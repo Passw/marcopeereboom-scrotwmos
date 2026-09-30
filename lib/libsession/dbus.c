@@ -26,10 +26,12 @@
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "lib/libcompat/closefrom.h"
 #include "lib/libsession/session.h"
 
 /*
@@ -44,23 +46,30 @@ overlay_append(const char *real, const char *tmp, const char *line)
 	FILE	*in, *out;
 	char	 buf[1024];
 	size_t	 n;
-	int	 readbad;
+	int	 readbad, fd;
 
 	/*
 	 * The copy must be complete, or a passwd cut short (or holding only
 	 * the one appended line, on an open failure) would be bound live
 	 * over the real one -- root and the dbus user gone from the
 	 * session's view.  Any read failure aborts the overlay before the
-	 * bind; the file stays as it was.
+	 * bind; the file stays as it was.  Neither is opened through a link:
+	 * root reads the root's own passwd, and writes its own /run.
 	 */
-	in = fopen(real, "re");
+	in = (fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) == -1 ? NULL :
+	    fdopen(fd, "r");
 	if (in == NULL) {
+		if (fd != -1)
+			(void)close(fd);
 		warn("user: %s", real);
 		return;
 	}
-	out = fopen(tmp, "we");
+	out = (fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+	    O_CLOEXEC, 0644)) == -1 ? NULL : fdopen(fd, "w");
 	if (out == NULL) {
 		warn("user: %s", tmp);
+		if (fd != -1)
+			(void)close(fd);
 		(void)fclose(in);
 		return;
 	}
@@ -135,11 +144,17 @@ session_user_ensure(uid_t uid, gid_t gid, const char *name, const char *home,
  * that is real host root (there is no user namespace), contained only
  * because its rootfs is trusted and read-only and no untrusted code runs
  * yet -- the browser's process does not exist until after the drop.  The
- * VM tier (guest.c) roots on the userland's volume, which is not trusted:
- * this is the volume's first code on guest-std, run as the guest's root,
- * and the VM is the boundary.  A container tier that ever roots on an untrusted (BYOL)
- * rootfs must not start the bus this way: start it after the drop as
- * the session uid.
+ * rootfs is trusted: root's store, /srv/<label>, root's all the way and
+ * what root loads for the bus root's (session_rootfs_ok); and no mount of
+ * the compositor's is in place yet (setup_rootfs_inner starts the bus
+ * first), which holds because dbus-daemon reads passwd and group before
+ * --fork returns and, as root after, opens only /dev/null.  It inherits
+ * no fd but stdio: fd 3 is the compositor's bus.  The VM tier (guest.c)
+ * roots on the userland's volume, which is not trusted: this is the
+ * volume's first code on guest-std, run as the guest's root, and the VM
+ * is the boundary.  A container tier that ever roots on an untrusted
+ * (BYOL) rootfs must not start the bus this way: start it after the drop
+ * as the session uid.
  */
 void
 session_dbus_system_start(void)
@@ -157,6 +172,7 @@ session_dbus_system_start(void)
 		return;
 	}
 	if (pid == 0) {
+		closefrom(3);
 		execl("/usr/bin/dbus-daemon", "dbus-daemon", "--system",
 		    "--fork", (char *)NULL);
 		_exit(127);

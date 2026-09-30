@@ -424,7 +424,7 @@ $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 $(B)/test_seat: test_seat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_ns_security: test_ns_security.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+$(B)/test_ns_security: test_ns_security.c root_store.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_ns_security.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/ns_verifier: ns_verifier.c | $(B)
@@ -455,10 +455,10 @@ $(B)/linger_session: linger_session.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ linger_session.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_launch_app: test_launch_app.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+$(B)/test_launch_app: test_launch_app.c root_store.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+$(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session_ns.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -1214,10 +1214,12 @@ check-seat: $(SEAT_CHECK) $(BUILDDIR)/bin/swm-wl/swm-wl
 	@sh test_seat_monitor.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 
+# A root in the store carries its .old_root: the launcher makes none.
 check-ns: $(NS_TESTS)
 	@echo "=== Running namespace security tests (requires sudo) ==="
 	@if [ -d "$(ROOTFS)/bin" ]; then \
-		sudo -n cp -f $(B)/ns_verifier $(ROOTFS)/bin/ns_verifier; \
+		sudo -n mkdir -p -m 0755 "$(ROOTFS)/.old_root"; \
+		sudo -n cp -f $(B)/ns_verifier "$(ROOTFS)/bin/ns_verifier"; \
 	fi
 	@sudo $(B)/test_ns_security $(ROOTFS)
 	@echo ""

@@ -143,7 +143,7 @@ if mount -o ro,nouuid "${LO}p2" "$M" 2>/dev/null; then
 	ck "exactly one kvm group" 1 "$(grep -c '^kvm:' "$M/etc/group" 2>/dev/null)"
 	ck "localtime resolves (tzdata)" yes "$([ -e "$M/usr/share/zoneinfo/UTC" ] && echo yes || echo no)"
 	ck "initramfs built" yes "$(ls "$M"/boot/initramfs-* >/dev/null 2>&1 && echo yes || echo no)"
-	ck "container foot present" yes "$([ -e "$M/var/lib/scrotwmos/rootfs/usr/bin/foot" ] && echo yes || echo no)"
+	ck "container foot present" yes "$([ -e "$M/srv/container/usr/bin/foot" ] && echo yes || echo no)"
 	if [ "$ARCH" = x86_64-musl ]; then
 		ck "libc is musl" yes "$([ -e "$M/lib/ld-musl-x86_64.so.1" ] && echo yes || echo no)"
 		ck "no glibc loader" yes "$([ -e "$M/lib64/ld-linux-x86-64.so.2" ] && echo no || echo yes)"

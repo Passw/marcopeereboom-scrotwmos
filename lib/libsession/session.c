@@ -48,6 +48,7 @@
 #include <unistd.h>
 
 #include <linux/capability.h>
+#include <linux/magic.h>
 #include <linux/openat2.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
@@ -389,98 +390,140 @@ setup_gpu(void)
 	return (found > 0 ? 0 : -1);
 }
 
-/*
- * Create mount point at dst.  For directories, create the full path.
- * For non-directories (files, sockets, device nodes), create parent
- * directories and touch an empty file at dst.
- */
+/* Whether path is p, or below it, on '/' boundaries ("/a" is not "/ab"'s). */
 static int
-create_mountpoint(const char *src, const char *dst)
+path_at_or_under(const char *path, const char *p)
 {
-	struct stat	 st;
-	char		*slash;
-	int		 fd;
-	char		 parent[SESSION_PATH_MAX];
+	size_t	len = strlen(p);
 
-	if (stat(src, &st) != 0)
-		return (-1);
-
-	if (S_ISDIR(st.st_mode))
-		return (mkdirp(dst, 0755));
-
-	/*
-	 * A target the root already carries is the mount point: an image
-	 * root is read-only from its first mount, and opening its file for
-	 * writing would fail EROFS.  A type mismatch fails at the mount.  A
-	 * symlink there is refused: the bind would land on wherever it
-	 * points.
-	 */
-	if (lstat(dst, &st) == 0)
-		return (S_ISLNK(st.st_mode) ? -1 : 0);
-
-	/* Non-directory: create parent dirs, then touch a file. */
-	if (strlen(dst) >= sizeof(parent))
-		return (-1);
-	memcpy(parent, dst, strlen(dst) + 1);
-	slash = strrchr(parent, '/');
-	if (slash != NULL && slash != parent) {
-		*slash = '\0';
-		if (mkdirp(parent, 0755) != 0)
-			return (-1);
-	}
-
-	fd = open(dst, O_CREAT | O_WRONLY, 0600);
-	if (fd < 0)
-		return (-1);
-	(void)close(fd);
-
-	return (0);
+	return (strncmp(path, p, len) == 0 &&
+	    (path[len] == '\0' || path[len] == '/'));
 }
 
 /*
- * Apply user-specified bind mounts.
- * Called BEFORE umount of old root — src paths via OLD_ROOT.
- *
- * Note: mount(2) follows symlinks in the destination path.  The
- * reserved-path check in mount_dst_reserved() operates on the
- * literal string, not the resolved path.  A symlink in the rootfs
- * (e.g. /safe -> /proc) could bypass the check.  This is safe as
- * long as the rootfs is trusted (admin-controlled host / or a
- * signed image).  Proper rootfs support should resolve symlinks
- * before the reserved check.
+ * A mount's dst, opened O_PATH with no link on the way: under /tmp or
+ * /run made first in the launcher's tmpfs, a part at a time beneath it
+ * (RESOLVE_NO_XDEV: never into a mount in it), a directory when isdir,
+ * else an empty file, 0755 and 0600 whatever the umask;
+ * anywhere else the root's own (session_rootfs_ok checked it from the
+ * pin), never made -- the launcher writes nothing in a root.  Its fd, or
+ * -1.
  */
 static int
-setup_mounts(const struct session_mount *mounts, int nmounts)
+mount_dst_open(const char *dst, int isdir)
 {
-	unsigned long	flags;
-	int		i;
-	char		src[SESSION_PATH_MAX];
+	struct open_how	 how;
+	const char	*top;
+	char		 walk[SESSION_PATH_MAX], *part, *next, *save;
+	mode_t		 mask;
+	int		 fd, nfd, cfd, e;
 
+	memset(&how, 0, sizeof(how));
+	how.flags = O_PATH | O_NOFOLLOW | O_CLOEXEC;
+	top = path_at_or_under(dst, "/tmp") ? "/tmp" :
+	    path_at_or_under(dst, "/run") ? "/run" : NULL;
+	if (top == NULL) {
+		how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
+		if ((fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) == -1)
+			return (-1);
+		nfd = (int)syscall(SYS_openat2, fd, dst + 1, &how, sizeof(how));
+		e = errno;
+		(void)close(fd);
+		errno = e;
+		return (nfd);
+	}
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV;
+	if (strlcpy(walk, dst + strlen(top), sizeof(walk)) >= sizeof(walk) ||
+	    (fd = open(top, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) ==
+	    -1)
+		return (-1);
+	mask = umask(0);
+	for (part = strtok_r(walk, "/", &save); part != NULL && fd != -1;
+	    part = next) {
+		next = strtok_r(NULL, "/", &save);
+		nfd = -1;
+		if (next != NULL || isdir) {
+			if (mkdirat(fd, part, 0755) == 0 || errno == EEXIST)
+				nfd = (int)syscall(SYS_openat2, fd, part, &how,
+				    sizeof(how));
+		} else if ((cfd = openat(fd, part, O_WRONLY | O_CREAT |
+		    O_NOFOLLOW | O_CLOEXEC, 0600)) != -1) {
+			(void)close(cfd);
+			nfd = (int)syscall(SYS_openat2, fd, part, &how,
+			    sizeof(how));
+		}
+		e = errno;
+		(void)close(fd);
+		errno = e;
+		fd = nfd;
+	}
+	(void)umask(mask);
+	return (fd);
+}
+
+/*
+ * The user bind mounts, in two steps (#open-rootfs-store).  mounts_clone,
+ * before the old root is detached: each src cloned from the host through
+ * OLD_ROOT (open_tree, as MS_BIND), nosuid, nodev and its read-only flag
+ * set on the clone, its type read from the clone.  mounts_place, after the
+ * detach and the bus: each clone moved onto its dst's fd (mount_dst_open).
+ * So nothing of the host is reachable while root runs the root's code,
+ * and no dst is resolved by name at the mount.  validate_mounts refused a
+ * dst at or under another's, and a reserved one.  fds[] -1 where none.
+ */
+static int
+mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
+    int *isdir)
+{
+	struct mount_attr	attr;
+	struct stat		st;
+	char			src[SESSION_PATH_MAX];
+	int			i;
+
+	for (i = 0; i < nmounts; i++)
+		fds[i] = -1;
 	for (i = 0; i < nmounts; i++) {
 		if (snprintf_safe(src, sizeof(src), OLD_ROOT "%s",
 		    mounts[i].src) != 0)
 			return (-1);
-
-		if (create_mountpoint(src, mounts[i].dst) != 0)
-			return (-1);
-
-		if (mount(src, mounts[i].dst, NULL, MS_BIND, NULL) != 0)
-			return (-1);
-
-		/*
-		 * MS_BIND ignores most flags on the initial call.
-		 * Always remount with MS_NOSUID|MS_NODEV to prevent
-		 * setuid execution and device node access from user
-		 * mounts.  Add MS_RDONLY if requested.
-		 */
-		flags = MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV;
+		memset(&attr, 0, sizeof(attr));
+		attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
 		if (mounts[i].flags == SESSION_MOUNT_RO)
-			flags |= MS_RDONLY;
-		if (mount(NULL, mounts[i].dst, NULL, flags, NULL) != 0)
+			attr.attr_set |= MOUNT_ATTR_RDONLY;
+		if ((fds[i] = open_tree(AT_FDCWD, src, OPEN_TREE_CLONE |
+		    OPEN_TREE_CLOEXEC)) == -1 || mount_setattr(fds[i], "",
+		    AT_EMPTY_PATH, &attr, sizeof(attr)) != 0 ||
+		    fstat(fds[i], &st) != 0) {
+			warn("mount: %s", mounts[i].src);
 			return (-1);
+		}
+		isdir[i] = S_ISDIR(st.st_mode);
 	}
-
 	return (0);
+}
+
+/* Each clone onto its dst; every fd of fds[] closed, placed or not. */
+static int
+mounts_place(const struct session_mount *mounts, int nmounts, int *fds,
+    const int *isdir)
+{
+	int	i, dfd, rv = 0;
+
+	for (i = 0; i < nmounts; i++) {
+		dfd = -1;
+		if (rv == 0 && ((dfd = mount_dst_open(mounts[i].dst,
+		    isdir[i])) == -1 || move_mount(fds[i], "", dfd, "",
+		    MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0)) {
+			warn("mount: %s on %s", mounts[i].src, mounts[i].dst);
+			rv = -1;
+		}
+		if (dfd != -1)
+			(void)close(dfd);
+		if (fds[i] != -1)
+			(void)close(fds[i]);
+		fds[i] = -1;
+	}
+	return (rv);
 }
 
 /*
@@ -490,9 +533,10 @@ setup_mounts(const struct session_mount *mounts, int nmounts)
  * Two classes:
  *   Sealed: block exact match AND children.  Mounting into
  *           /proc or /dev could shadow security-critical paths.
- *   Exact: block only the exact path.  /tmp is a tmpfs that
- *          user mounts are expected to populate (Wayland
- *          sockets, state files).
+ *   Exact: block only the exact path.  /tmp and /run are the
+ *          launcher's tmpfs, which user mounts are expected to
+ *          populate (Wayland sockets, state files); /run itself holds
+ *          the passwd overlay and the bus.
  *
  * Paths must be normalized (no double slashes, no trailing slash
  * except root "/").
@@ -504,7 +548,7 @@ mount_dst_reserved(const char *dst)
 		"/", "/proc", "/dev", "/sys", OLD_ROOT,
 	};
 	static const char	*exact[] = {
-		"/tmp",
+		"/tmp", "/run",
 	};
 	const char		*p;
 	size_t			 dstlen, i, len;
@@ -619,6 +663,19 @@ static const int seccomp_relay[] = {
 _Static_assert(sizeof(seccomp_relay) / sizeof(seccomp_relay[0])
     <= SECCOMP_MAX_RULES, "seccomp_relay exceeds SECCOMP_MAX_RULES");
 
+int	session_allow_host_rootfs;
+
+/* A container may root on "/": a dev build that allows it (session.h). */
+static int
+host_rootfs_ok(void)
+{
+#ifndef NDEBUG
+	return (session_allow_host_rootfs);
+#else
+	return (0);
+#endif
+}
+
 /*
  * Validate mount entries in a session config.
  */
@@ -671,14 +728,22 @@ validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 				    i, cfg->mounts[i].dst);
 			return (-1);
 		}
-		/* Reject duplicate destinations (mount stacking). */
+		/*
+		 * No dst at or under another's: a mount stacked on one, or
+		 * made through one, resolves in the earlier bind's src -- a
+		 * host dir -- not in the root the launcher checked.
+		 */
 		for (j = 0; j < i; j++) {
-			if (strcmp(cfg->mounts[i].dst,
-			    cfg->mounts[j].dst) == 0) {
+			if (path_at_or_under(cfg->mounts[i].dst,
+			    cfg->mounts[j].dst) ||
+			    path_at_or_under(cfg->mounts[j].dst,
+			    cfg->mounts[i].dst)) {
 				if (errbuf != NULL)
 					snprintf(errbuf, errlen,
-					    "mount[%d] duplicate dst: %s",
-					    i, cfg->mounts[i].dst);
+					    "mount[%d] dst %s: at or under "
+					    "mount[%d]'s %s", i,
+					    cfg->mounts[i].dst, j,
+					    cfg->mounts[j].dst);
 				return (-1);
 			}
 		}
@@ -1100,36 +1165,25 @@ session_config_validate(const struct session_config *cfg,
 		}
 
 		/*
-		 * Rootfs sanity check: if the directory exists and is not "/",
-		 * it should contain /bin or /usr/bin.  This catches wrong paths
-		 * and empty directories at config time.  Skip the check when the
-		 * directory doesn't exist yet -- it might be created between
-		 * validation and launch.
+		 * A container's or a daemon's root is root's
+		 * (#open-rootfs-store): SESSION_ROOTS_ROOT "/" and one label.
+		 * "/" is a daemon's -- no isolation: it runs on the host's
+		 * root (driver_none), which the privsep monitor refuses
+		 * anyway -- and a container's only in a dev build that allows
+		 * it (the tests).  A
+		 * VM never pivots: its rootfs is a placeholder.  The tree is
+		 * checked from the pin at launch (session_rootfs_ok).
 		 */
-		if (strcmp(cfg->rootfs, "/") != 0) {
-			struct stat	st;
-			char		probe[SESSION_PATH_MAX];
-			int		have_bin;
-
-			have_bin = 0;
-			if (lstat(cfg->rootfs, &st) == 0 && S_ISDIR(st.st_mode)) {
-				if (snprintf(probe, sizeof(probe), "%s/usr/bin",
-				    cfg->rootfs) < (int)sizeof(probe) &&
-				    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
-					have_bin = 1;
-				if (!have_bin &&
-				    snprintf(probe, sizeof(probe), "%s/bin",
-				    cfg->rootfs) < (int)sizeof(probe) &&
-				    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
-					have_bin = 1;
-				if (!have_bin) {
-					if (errbuf != NULL)
-						snprintf(errbuf, errlen,
-						    "rootfs %s: no /bin or "
-						    "/usr/bin", cfg->rootfs);
-					return (-1);
-				}
-			}
+		if (cfg->kind != SESSION_KIND_VM &&
+		    !(strcmp(cfg->rootfs, "/") == 0 ?
+		    cfg->kind == SESSION_KIND_DAEMON || host_rootfs_ok() :
+		    session_store_path_valid(SESSION_ROOTS_ROOT, cfg->rootfs))) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "session_rootfs "
+				    "must be %s/<label>: one [A-Za-z0-9._-] "
+				    "part, not \".\" or \"..\"",
+				    SESSION_ROOTS_ROOT);
+			return (-1);
 		}
 	}
 
@@ -2309,6 +2363,476 @@ session_same_inode(int fd, const char *path)
 	return (fst.st_dev == pst.st_dev && fst.st_ino == pst.st_ino);
 }
 
+/* A directory root's, no group or other write: 1 if so. */
+static int
+root_dir_ok(const struct stat *st)
+{
+	return (S_ISDIR(st->st_mode) && st->st_uid == 0 &&
+	    (st->st_mode & (S_IWGRP | S_IWOTH)) == 0);
+}
+
+/* The filesystems a root may be on: local, their owners the disk's. */
+static const uint64_t	root_fs_magic[] = {
+	XFS_SUPER_MAGIC, EXT4_SUPER_MAGIC /* ext2/3 too */, BTRFS_SUPER_MAGIC,
+	TMPFS_MAGIC, EROFS_SUPER_MAGIC_V1, SQUASHFS_MAGIC,
+};
+#define N_ROOT_FS_MAGIC	\
+	(sizeof(root_fs_magic) / sizeof(root_fs_magic[0]))
+
+/* statmount of mount id, the fields in mask, into sm of len bytes. */
+static int
+mount_stat(uint64_t id, uint64_t mask, struct statmount *sm, size_t len)
+{
+	struct mnt_id_req	req;
+
+	memset(&req, 0, sizeof(req));
+	req.size = MNT_ID_REQ_SIZE_VER0;
+	req.mnt_id = id;
+	req.param = mask;
+	return ((int)syscall(SYS_statmount, &req, sm, len, 0));
+}
+
+/*
+ * The mount id and every mount below it whose mount point lies under
+ * path: each on a filesystem of root_fs_magic, none idmapped.  A mount
+ * whose mount point is elsewhere is not followed: nothing of the root is
+ * below it.  Each is checked once, whether listmount gives a mount's
+ * children or its whole subtree (7.1 gives the subtree).  0, or -1 with
+ * errbuf filled.
+ */
+#define ROOT_MOUNTS_MAX	64		/* mounts under one root */
+#define STATMOUNT_BUF	4096		/* a statmount and its strings */
+
+static int
+root_mounts_ok(uint64_t id, const char *path, char *errbuf, size_t errlen)
+{
+	union {
+		struct statmount	sm;
+		char			b[STATMOUNT_BUF];
+	}		u;
+	struct mnt_id_req	req;
+	const uint64_t	want = STATMOUNT_SB_BASIC | STATMOUNT_MNT_BASIC |
+			    STATMOUNT_MNT_POINT;
+	uint64_t	todo[ROOT_MOUNTS_MAX], kids[ROOT_MOUNTS_MAX];
+	uint64_t	seen[ROOT_MOUNTS_MAX];
+	size_t		i, j, ntodo = 0, nseen = 0;
+	ssize_t		n, k;
+	int		first = 1;
+
+	todo[ntodo++] = seen[nseen++] = id;
+	while (ntodo > 0) {
+		id = todo[--ntodo];
+		memset(&u, 0, sizeof(u));
+		if (mount_stat(id, want, &u.sm, sizeof(u)) != 0 ||
+		    (u.sm.mask & want) != want) {
+			snprintf(errbuf, errlen, "rootfs %s: statmount: %s",
+			    path, strerror(errno));
+			return (-1);
+		}
+		for (i = 0; i < N_ROOT_FS_MAGIC; i++)
+			if (u.sm.sb_magic == root_fs_magic[i])
+				break;
+		if (i == N_ROOT_FS_MAGIC ||
+		    (u.sm.mnt_attr & MOUNT_ATTR_IDMAP) != 0) {
+			snprintf(errbuf, errlen, "rootfs %s: %s is on a %s "
+			    "filesystem (magic %#llx)", path, first ? path :
+			    u.sm.str + u.sm.mnt_point,
+			    i == N_ROOT_FS_MAGIC ? "non-local" : "idmapped",
+			    (unsigned long long)u.sm.sb_magic);
+			return (-1);
+		}
+		first = 0;
+		memset(&req, 0, sizeof(req));
+		req.size = MNT_ID_REQ_SIZE_VER0;
+		req.mnt_id = id;
+		do {
+			n = syscall(SYS_listmount, &req, kids,
+			    ROOT_MOUNTS_MAX, 0);
+			if (n < 0) {
+				snprintf(errbuf, errlen, "rootfs %s: listmount: "
+				    "%s", path, strerror(errno));
+				return (-1);
+			}
+			for (k = 0; k < n; k++) {
+				memset(&u, 0, sizeof(u));
+				if (mount_stat(kids[k], STATMOUNT_MNT_POINT,
+				    &u.sm, sizeof(u)) != 0 || (u.sm.mask &
+				    STATMOUNT_MNT_POINT) == 0) {
+					snprintf(errbuf, errlen, "rootfs %s: "
+					    "statmount: %s", path,
+					    strerror(errno));
+					return (-1);
+				}
+				if (!path_at_or_under(u.sm.str +
+				    u.sm.mnt_point, path))
+					continue;
+				for (j = 0; j < nseen && seen[j] != kids[k]; j++)
+					;
+				if (j < nseen)
+					continue;
+				if (nseen == ROOT_MOUNTS_MAX) {
+					snprintf(errbuf, errlen, "rootfs %s: "
+					    "more than %d mounts", path,
+					    ROOT_MOUNTS_MAX);
+					return (-1);
+				}
+				todo[ntodo++] = seen[nseen++] = kids[k];
+			}
+			if (n > 0)
+				req.param = kids[n - 1];
+		} while (n == ROOT_MOUNTS_MAX);
+	}
+	return (0);
+}
+
+int
+session_rootfs_pin(const char *path, const char *store, int *pin,
+    char *errbuf, size_t errlen)
+{
+	struct statx	sx;
+	struct stat	st;
+	char		walk[SESSION_PATH_MAX], *part, *save;
+	size_t		at = 0;
+	int		fd, nfd, e;
+
+	*pin = -1;
+	if (strcmp(path, "/") == 0 && !host_rootfs_ok()) {
+		snprintf(errbuf, errlen, "rootfs /: the host's root, a dev "
+		    "build's alone, with its flag");
+		return (-1);
+	}
+	if (strcmp(path, "/") != 0 && !session_store_path_valid(store, path)) {
+		snprintf(errbuf, errlen, "rootfs %s: not %s/<label>", path,
+		    store);
+		return (-1);
+	}
+	if (strlcpy(walk, path, sizeof(walk)) >= sizeof(walk)) {
+		snprintf(errbuf, errlen, "rootfs %s: too long", path);
+		return (-1);
+	}
+	if ((fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) == -1) {
+		snprintf(errbuf, errlen, "rootfs %s: %s", path,
+		    strerror(errno));
+		return (-1);
+	}
+	/* From "/", a part at a time, each root's; never through a link. */
+	for (part = strtok_r(walk, "/", &save);; part = strtok_r(NULL, "/",
+	    &save)) {
+		if (fstat(fd, &st) != 0 || !root_dir_ok(&st)) {
+			snprintf(errbuf, errlen, "rootfs %s: %.*s is not "
+			    "root's, or group or other can write it", path,
+			    at == 0 ? 1 : (int)at, path);
+			(void)close(fd);
+			return (-1);
+		}
+		if (part == NULL)
+			break;
+		at = (size_t)(part - walk) + strlen(part);
+		nfd = openat(fd, part, O_PATH | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		e = errno;
+		(void)close(fd);
+		if ((fd = nfd) == -1) {
+			snprintf(errbuf, errlen, "rootfs %s: %.*s: %s", path,
+			    (int)at, path, e == ENOTDIR || e == ELOOP ?
+			    "not a directory (a link?)" : strerror(e));
+			return (-1);
+		}
+	}
+	/* "/" (the tests'): the owner rule alone. */
+	if (strcmp(path, "/") != 0) {
+		if (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID_UNIQUE,
+		    &sx) != 0 ||
+		    (sx.stx_mask & STATX_MNT_ID_UNIQUE) == 0) {
+			snprintf(errbuf, errlen, "rootfs %s: its mount's id: %s",
+			    path, strerror(errno));
+			(void)close(fd);
+			return (-1);
+		}
+		if (root_mounts_ok(sx.stx_mnt_id, path, errbuf, errlen) != 0) {
+			(void)close(fd);
+			return (-1);
+		}
+	}
+	*pin = fd;
+	return (0);
+}
+
+/*
+ * rel beneath the pinned root, a part at a time: every directory on the
+ * way root's with no group or other write, never a link, never "." or
+ * "..".  Its last part: its fstat into *last; a link is refused unless
+ * follow and it is a top-level one, when its target is walked the same
+ * way and returned.  1 when there, 0 when a part is absent, -1 otherwise
+ * (with errbuf filled).
+ */
+static int
+tree_walk(int pin, const char *rel, int follow, struct stat *last,
+    char *errbuf, size_t errlen)
+{
+	struct stat	 st;
+	char		 walk[SESSION_PATH_MAX], lk[SESSION_PATH_MAX];
+	char		*part, *next, *save;
+	ssize_t		 n;
+	int		 fd, nfd, e;
+
+	if (strlcpy(walk, rel, sizeof(walk)) >= sizeof(walk)) {
+		snprintf(errbuf, errlen, "rootfs: %s: too long", rel);
+		return (-1);
+	}
+	if ((fd = dup(pin)) == -1) {
+		snprintf(errbuf, errlen, "rootfs: %s: %s", rel, strerror(errno));
+		return (-1);
+	}
+	for (part = strtok_r(walk, "/", &save); part != NULL; part = next) {
+		next = strtok_r(NULL, "/", &save);
+		if (strcmp(part, ".") == 0 || strcmp(part, "..") == 0) {
+			(void)close(fd);
+			snprintf(errbuf, errlen, "rootfs: %s: a \".\" or \"..\"",
+			    rel);
+			return (-1);
+		}
+		nfd = openat(fd, part, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+		e = errno;
+		(void)close(fd);
+		if ((fd = nfd) == -1) {
+			if (e == ENOENT)
+				return (0);
+			snprintf(errbuf, errlen, "rootfs: %s: %s", rel,
+			    strerror(e));
+			return (-1);
+		}
+		if (fstat(fd, &st) != 0) {
+			e = errno;
+			(void)close(fd);
+			snprintf(errbuf, errlen, "rootfs: %s: %s", rel,
+			    strerror(e));
+			return (-1);
+		}
+		if (next == NULL)
+			break;
+		if (!root_dir_ok(&st)) {
+			(void)close(fd);
+			snprintf(errbuf, errlen, "rootfs: %.*s, above %s, is "
+			    "not a directory root's with no group or other "
+			    "write", (int)(part - walk) + (int)strlen(part),
+			    rel, rel);
+			return (-1);
+		}
+	}
+	(void)close(fd);
+	if (part == NULL) {
+		snprintf(errbuf, errlen, "rootfs: an empty path");
+		return (-1);
+	}
+	if (!S_ISLNK(st.st_mode)) {
+		*last = st;
+		return (1);
+	}
+	/*
+	 * A link: refused, but a top-level one (lib, bin) when follow, whose
+	 * target -- beneath the root, whether it names it from / or not --
+	 * is walked the same way, a part at a time, and itself no link.
+	 */
+	if (!follow || strchr(rel, '/') != NULL) {
+		snprintf(errbuf, errlen, "rootfs: %s is a link", rel);
+		return (-1);
+	}
+	if ((n = readlinkat(pin, rel, lk, sizeof(lk))) <= 0 ||
+	    (size_t)n == sizeof(lk)) {
+		snprintf(errbuf, errlen, "rootfs: %s: its link: %s", rel,
+		    n < 0 ? strerror(errno) : "too long");
+		return (-1);
+	}
+	lk[n] = '\0';
+	return (tree_walk(pin, lk[0] == '/' ? lk + 1 : lk, 0, last, errbuf,
+	    errlen));
+}
+
+/* A regular file root's, no group or other write: 1 if so. */
+static int
+root_file_ok(const struct stat *st)
+{
+	return (S_ISREG(st->st_mode) && st->st_uid == 0 &&
+	    (st->st_mode & (S_IWGRP | S_IWOTH)) == 0);
+}
+
+/*
+ * What root reads or runs from a store root before its drop, beneath it:
+ * a directory or a file root's with no group or other write, walked with
+ * no link but a top-level one (follow); absent is no fault.  tree_files:
+ * the users the passwd overlay and dbus-daemon read, always; bus_chain:
+ * what root loads for the bus, when the root has a dbus-daemon.  The files
+ * in a directory held so are the root's store's: only root puts them there.
+ */
+struct tree_item {
+	const char	*rel;
+	int		 follow;
+	int		 dir;
+};
+static const struct tree_item	tree_files[] = {
+	{ "etc/passwd", 0, 0 },
+	{ "etc/group", 0, 0 },
+	{ "etc/nsswitch.conf", 0, 0 },
+};
+static const struct tree_item	bus_chain[] = {
+	{ "lib", 1, 1 },
+	{ "lib64", 1, 1 },
+	{ "usr/lib", 0, 1 },
+	{ "usr/lib/x86_64-linux-gnu", 0, 1 },
+	{ "usr/lib/aarch64-linux-gnu", 0, 1 },
+	{ "usr/share/dbus-1", 0, 1 },
+	{ "usr/share/dbus-1/system.conf", 0, 0 },
+	{ "etc/dbus-1", 0, 1 },
+	{ "etc/dbus-1/system.d", 0, 1 },
+	{ "etc/ld.so.cache", 0, 0 },
+};
+#define N_TREE_FILES	(sizeof(tree_files) / sizeof(tree_files[0]))
+#define N_BUS_CHAIN	(sizeof(bus_chain) / sizeof(bus_chain[0]))
+
+/* Each of the n items it held to its rule; what says why root needs it. */
+static int
+tree_items_ok(int pin, const char *root, const struct tree_item *it,
+    size_t n, const char *what, char *errbuf, size_t errlen)
+{
+	struct stat	st;
+	size_t		i;
+	int		r;
+
+	for (i = 0; i < n; i++) {
+		if ((r = tree_walk(pin, it[i].rel, it[i].follow, &st, errbuf,
+		    errlen)) == -1)
+			return (-1);
+		if (r == 1 && !(it[i].dir ? root_dir_ok(&st) :
+		    root_file_ok(&st))) {
+			snprintf(errbuf, errlen, "rootfs %s: /%s, %s, is not a "
+			    "%s root's with no group or other write", root,
+			    it[i].rel, what, it[i].dir ? "directory" : "file");
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * The fixed names real directories, never links; etc root's.  In "/"
+ * .old_root and share may be absent: the launcher makes them there.
+ */
+static int
+tree_fixed_ok(int pin, const struct session_config *cfg, char *errbuf,
+    size_t errlen)
+{
+	static const char	*fixed[] = {
+		".old_root", "proc", "sys", "tmp", "run", "dev", "etc", "share",
+	};
+	struct stat		 st;
+	size_t			 i;
+	int			 host = strcmp(cfg->rootfs, "/") == 0, etc;
+
+	for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+		if (strcmp(fixed[i], "share") == 0 && !cfg->share)
+			continue;
+		if (fstatat(pin, fixed[i], &st, AT_SYMLINK_NOFOLLOW) != 0) {
+			if (errno == ENOENT && host && (strcmp(fixed[i],
+			    ".old_root") == 0 || strcmp(fixed[i], "share") == 0))
+				continue;
+			snprintf(errbuf, errlen, "rootfs %s: /%s: %s",
+			    cfg->rootfs, fixed[i], strerror(errno));
+			return (-1);
+		}
+		etc = strcmp(fixed[i], "etc") == 0;
+		if (!S_ISDIR(st.st_mode) || (etc && !root_dir_ok(&st))) {
+			snprintf(errbuf, errlen, "rootfs %s: /%s is not a "
+			    "directory%s", cfg->rootfs, fixed[i], etc ?
+			    " root's with no group or other write" : "");
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/* Each mount's dst in the tree, but under /tmp or /run: none is made. */
+static int
+tree_dsts_ok(int pin, const struct session_config *cfg, char *errbuf,
+    size_t errlen)
+{
+	struct stat	 st;
+	const char	*dst;
+	int		 i, r, isdir;
+
+	for (i = 0; i < cfg->nmounts; i++) {
+		dst = cfg->mounts[i].dst;
+		if (path_at_or_under(dst, "/tmp") ||
+		    path_at_or_under(dst, "/run"))
+			continue;
+		if (stat(cfg->mounts[i].src, &st) != 0) {
+			snprintf(errbuf, errlen, "session_mount src %s: %s",
+			    cfg->mounts[i].src, strerror(errno));
+			return (-1);
+		}
+		isdir = S_ISDIR(st.st_mode);
+		if ((r = tree_walk(pin, dst + 1, 0, &st, errbuf, errlen)) == -1)
+			return (-1);
+		if (r == 0 || (S_ISDIR(st.st_mode) != 0) != isdir) {
+			snprintf(errbuf, errlen, "session_mount dst %s: %s in "
+			    "the root; make it there, or mount under /tmp or "
+			    "/run", dst, r == 0 ? "not" : isdir ?
+			    "not a directory" : "a directory");
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+int
+session_rootfs_ok(int pin, const struct session_config *cfg, char *errbuf,
+    size_t errlen)
+{
+	struct stat	st;
+	int		r;
+
+	if (tree_fixed_ok(pin, cfg, errbuf, errlen) != 0)
+		return (-1);
+	if (strcmp(cfg->rootfs, "/") != 0) {
+		if (!(tree_walk(pin, "usr/bin", 0, &st, errbuf, errlen) == 1 &&
+		    S_ISDIR(st.st_mode)) && !(tree_walk(pin, "bin", 1, &st,
+		    errbuf, errlen) == 1 && S_ISDIR(st.st_mode))) {
+			snprintf(errbuf, errlen, "rootfs %s: no /bin or "
+			    "/usr/bin", cfg->rootfs);
+			return (-1);
+		}
+		if (tree_items_ok(pin, cfg->rootfs, tree_files, N_TREE_FILES,
+		    "which root reads", errbuf, errlen) != 0)
+			return (-1);
+		/*
+		 * The bus, best-effort: its path walked always, so a root
+		 * with none cannot gain one but by root; its chain checked
+		 * when it has one.
+		 */
+		r = tree_walk(pin, "usr/bin/dbus-daemon", 0, &st, errbuf,
+		    errlen);
+		if (r == -1)
+			return (-1);
+		if (r == 1 && (!root_file_ok(&st) || tree_items_ok(pin,
+		    cfg->rootfs, bus_chain, N_BUS_CHAIN, "which root loads "
+		    "for the bus", errbuf, errlen) != 0)) {
+			if (!root_file_ok(&st))
+				snprintf(errbuf, errlen, "rootfs %s: "
+				    "/usr/bin/dbus-daemon, which root loads "
+				    "for the bus, is not a file root's with "
+				    "no group or other write", cfg->rootfs);
+			return (-1);
+		}
+		if (r == 1 && (fstatat(pin, "etc/ld.so.preload", &st,
+		    AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT)) {
+			snprintf(errbuf, errlen, "rootfs %s: an "
+			    "/etc/ld.so.preload", cfg->rootfs);
+			return (-1);
+		}
+	}
+	return (tree_dsts_ok(pin, cfg, errbuf, errlen));
+}
+
 int
 session_bus_fds(const struct session_config *cfg, int *keep)
 {
@@ -2969,14 +3493,18 @@ remount_recursive_ro(const struct session_config *cfg)
 }
 
 /*
- * Post-pivot mount setup: /proc, /tmp, /dev, GPU, user mounts,
- * detach old root, remount read-only, set hostname.
- * Called in the grandchild after pivot_root.
+ * Post-pivot mount setup: /proc, /sys, /tmp, /run, the runtime dir,
+ * /dev, GPU; the user mounts and the share cloned from the old root; the
+ * old root detached; the passwd record and the bus; the clones placed;
+ * remount read-only, set hostname.  Called in the grandchild after
+ * pivot_root.
  */
 static int
 setup_rootfs_inner(const struct session_config *cfg)
 {
 	char	hostname[SESSION_NAME_MAX];
+	int	mfd[SESSION_MOUNTS_MAX], misdir[SESSION_MOUNTS_MAX];
+	int	sfd = -1, dfd = -1, m;
 
 	if (mkdir("/proc", 0555) != 0 && errno != EEXIST)
 		return (-1);
@@ -3028,7 +3556,8 @@ setup_rootfs_inner(const struct session_config *cfg)
 	if (cfg->run_uid != 0) {
 		if (mkdir(SESSION_XDG_DIR, 0700) != 0 && errno != EEXIST)
 			return (-1);
-		if (chown(SESSION_XDG_DIR, cfg->run_uid, cfg->run_gid) != 0)
+		if (fchownat(AT_FDCWD, SESSION_XDG_DIR, cfg->run_uid,
+		    cfg->run_gid, AT_SYMLINK_NOFOLLOW) != 0)
 			return (-1);
 	}
 
@@ -3045,20 +3574,20 @@ setup_rootfs_inner(const struct session_config *cfg)
 			return (-1);
 	}
 
-	/* User bind mounts. */
-	if (setup_mounts(cfg->mounts, cfg->nmounts) != 0)
-		return (-1);
-
 	/*
-	 * The share, bound from the monitor's validated dirfd -- not by
-	 * re-walking share_dir, so the inode mounted is the exact one the
-	 * monitor checked.  Two calls: bind, then remount to add
-	 * nosuid,nodev (they do not take on the initial bind).  It stays
-	 * rw; remount_recursive_ro skips it.
+	 * What the session binds, cloned while the host is still at
+	 * OLD_ROOT: the user mounts (mounts_clone) and the share, from the
+	 * monitor's validated dirfd's inode -- the clone refused unless it IS
+	 * that inode, so a rename racing the monitor's check cannot swap in
+	 * another directory.  The share stays rw, nosuid and nodev
+	 * (remount_recursive_ro skips it).
 	 */
+	if (mounts_clone(cfg->mounts, cfg->nmounts, mfd, misdir) != 0)
+		goto fail;
 	if (cfg->share) {
-		char	src[SESSION_PATH_MAX + sizeof(OLD_ROOT)];
-		int	same;
+		struct mount_attr	sattr;
+		struct stat		a, b;
+		char			src[SESSION_PATH_MAX + sizeof(OLD_ROOT)];
 
 		/*
 		 * The share was asked for; a missing dirfd is a launch
@@ -3068,55 +3597,86 @@ setup_rootfs_inner(const struct session_config *cfg)
 		 */
 		if (cfg->share_fd <= 0) {
 			warnx("share: no dirfd for a share session");
-			return (-1);
+			goto fail;
 		}
-
-		/*
-		 * The host is still reachable at OLD_ROOT (detached just
-		 * below), so bind share_dir from there, the way the render
-		 * nodes are.  A path bind after pivot_root works where a
-		 * /proc/self/fd or open_tree bind of the dirfd returns
-		 * EINVAL.  Confinement is not lost: the monitor pinned and
-		 * validated the exact inode in cfg->share_fd, and we refuse
-		 * unless the inode the bind landed on IS that inode -- so a
-		 * rename racing between the monitor's check and this bind
-		 * cannot substitute another directory.
-		 */
-		if (mkdir("/share", 0755) != 0 && errno != EEXIST) {
-			warn("share: mkdir /share");
-			return (-1);
-		}
+		memset(&sattr, 0, sizeof(sattr));
+		sattr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
 		if (snprintf_safe(src, sizeof(src), "%s%s", OLD_ROOT,
-		    cfg->share_dir) != 0)
-			return (-1);
-		if (mount(src, "/share", NULL, MS_BIND, NULL) != 0) {
-			warn("share: bind %s -> /share", src);
-			return (-1);
+		    cfg->share_dir) != 0 ||
+		    (sfd = open_tree(AT_FDCWD, src, OPEN_TREE_CLONE |
+		    OPEN_TREE_CLOEXEC)) == -1 ||
+		    mount_setattr(sfd, "", AT_EMPTY_PATH, &sattr,
+		    sizeof(sattr)) != 0 || fstat(sfd, &a) != 0 ||
+		    fstat(cfg->share_fd, &b) != 0) {
+			warn("share: clone %s", cfg->share_dir);
+			goto fail;
 		}
-		same = session_same_inode(cfg->share_fd, "/share");
-		if (same != 1) {
-			if (same < 0)
-				warn("share: inode check on /share");
-			else
-				warnx("share: /share is not the validated "
-				    "directory");
-			return (-1);
-		}
-		/* Add nosuid,nodev; it stays rw (remount_recursive_ro skips). */
-		if (mount(NULL, "/share", NULL,
-		    MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV, NULL) != 0) {
-			warn("share: remount /share nosuid,nodev");
-			return (-1);
+		if (a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+			warnx("share: %s is not the validated directory",
+			    cfg->share_dir);
+			goto fail;
 		}
 		/* The dirfd has done its job.  (const is advisory post-fork.) */
 		(void)close(cfg->share_fd);
 		((struct session_config *)cfg)->share_fd = 0;
 	}
 
-	/* Detach old root now that all bind mounts are done. */
-	if (umount2(OLD_ROOT, MNT_DETACH) != 0)
-		return (-1);
-	(void)rmdir(OLD_ROOT);
+	/*
+	 * Detach old root now that all is cloned, never through a link: from
+	 * here nothing of the host is reachable by a path.  Only "/" had its
+	 * .old_root made: a store root and an image carry theirs, and an rmdir
+	 * there would detach another session's old root on that dentry.
+	 */
+	if (umount2(OLD_ROOT, MNT_DETACH | UMOUNT_NOFOLLOW) != 0)
+		goto fail;
+	if (cfg->image == NULL && strcmp(cfg->rootfs, "/") == 0)
+		(void)rmdir(OLD_ROOT);
+
+	/*
+	 * The session uid's passwd record, then the system bus -- after the
+	 * host is gone and before any mount of the compositor's is placed
+	 * (#open-rootfs-store): root runs the root's own dbus-daemon, which
+	 * reads passwd and group before --fork returns and, as root after,
+	 * opens only /dev/null; its user and its files are the root's.
+	 */
+	{
+		char		 hdir[SESSION_PATH_MAX];
+		const char	*shell = SESSION_DEFAULT_SHELL;
+		int		 i;
+
+		/* The first SHELL=, the one the session's getenv sees. */
+		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++)
+			if (strncmp(cfg->envp[i], "SHELL=", 6) == 0) {
+				shell = cfg->envp[i] + 6;
+				break;
+			}
+		if (cfg->kind == SESSION_KIND_CONTAINER && cfg->home != NULL &&
+		    session_home_path(cfg, hdir, sizeof(hdir)) == 0)
+			session_user_ensure(cfg->run_uid, cfg->run_gid,
+			    cfg->name, hdir, shell);
+		else
+			session_user_ensure(cfg->run_uid, cfg->run_gid,
+			    cfg->name, NULL, NULL);
+	}
+	session_dbus_system_start();
+
+	/* The clones onto their dsts: the user mounts, then the share. */
+	if (mounts_place(cfg->mounts, cfg->nmounts, mfd, misdir) != 0)
+		goto fail;
+	if (sfd != -1) {
+		if ((mkdir("/share", 0755) != 0 && errno != EEXIST) ||
+		    (dfd = mount_dst_open("/share", 1)) == -1 ||
+		    move_mount(sfd, "", dfd, "", MOVE_MOUNT_F_EMPTY_PATH |
+		    MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+			warn("share: /share");
+			if (dfd != -1)
+				(void)close(dfd);
+			goto fail;
+		}
+		(void)close(dfd);
+		(void)close(sfd);
+		sfd = -1;
+	}
 
 	/*
 	 * Remount all host bind mounts read-only.  Walks
@@ -3132,6 +3692,14 @@ setup_rootfs_inner(const struct session_config *cfg)
 	(void)sethostname(hostname, strlen(hostname));
 
 	return (0);
+
+fail:
+	for (m = 0; m < cfg->nmounts; m++)
+		if (mfd[m] != -1)
+			(void)close(mfd[m]);
+	if (sfd != -1)
+		(void)close(sfd);
+	return (-1);
 }
 
 /*
@@ -3175,9 +3743,11 @@ mount_home(const struct session_config *cfg, const char *staging)
 static int
 setup_rootfs(const struct session_config *cfg)
 {
-	const char	*rootfs;
-	char		 oldroot[SESSION_PATH_MAX];
-	char		 staging[SESSION_PATH_MAX];
+	struct mount_attr	 attr;
+	struct statx		 sx;
+	char			 oldroot[SESSION_PATH_MAX];
+	char			 staging[SESSION_PATH_MAX], why[256];
+	int			 host, tree;
 
 	/*
 	 * Make all mounts private so changes don't propagate
@@ -3257,49 +3827,46 @@ setup_rootfs(const struct session_config *cfg)
 		return (setup_rootfs_inner(cfg));
 	}
 
-	rootfs = cfg->rootfs;
-
 	/*
-	 * pivot_root(2) rejects new_root="/".  When the caller
-	 * wants to use the host root as rootfs, bind-mount it
-	 * to a random staging directory and pivot from there.
-	 * mkdtemp avoids TOCTOU on a predictable path.
+	 * The pinned root (#open-rootfs-store): child_setup made it the cwd
+	 * before the unshare, so "." is this namespace's copy of it.  Cloned
+	 * whole, moved onto itself, and pivoted into by relative names: the
+	 * path is never walked again.  A store root is read-only, nosuid and
+	 * nodev from the clone on (the launcher writes nothing in it), and its
+	 * mounts are checked again once they are this namespace's.  "/" (the
+	 * tests') is cloned as it was bound, read-write until
+	 * remount_recursive_ro, and gets its .old_root made, as it always did.
 	 */
-	if (strcmp(rootfs, "/") == 0) {
-		if (snprintf_safe(staging, sizeof(staging),
-		    "/tmp/.session_XXXXXX") != 0)
-			return (-1);
-		if (mkdtemp(staging) == NULL)
-			return (-1);
-		if (mount("/", staging, NULL,
-		    MS_BIND | MS_REC, NULL) != 0) {
-			(void)rmdir(staging);
-			return (-1);
-		}
-		rootfs = staging;
-	} else {
-		/* Bind-mount rootfs onto itself so pivot_root works. */
-		if (mount(rootfs, rootfs, NULL,
-		    MS_BIND | MS_REC, NULL) != 0)
-			return (-1);
+	host = strcmp(cfg->rootfs, "/") == 0;
+	if ((tree = open_tree(AT_FDCWD, ".", OPEN_TREE_CLONE | AT_RECURSIVE |
+	    OPEN_TREE_CLOEXEC)) == -1)
+		return (-1);
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
+	if ((!host && mount_setattr(tree, "", AT_EMPTY_PATH | AT_RECURSIVE,
+	    &attr, sizeof(attr)) != 0) ||
+	    move_mount(tree, "", AT_FDCWD, ".", MOVE_MOUNT_F_EMPTY_PATH) != 0 ||
+	    fchdir(tree) != 0) {
+		(void)close(tree);
+		return (-1);
 	}
-
-	if (chdir(rootfs) != 0)
+	(void)close(tree);
+	if (!host && (statx(AT_FDCWD, ".", 0, STATX_MNT_ID_UNIQUE, &sx) != 0 ||
+	    (sx.stx_mask & STATX_MNT_ID_UNIQUE) == 0)) {
+		warnx("rootfs %s: the clone's mount id", cfg->rootfs);
 		return (-1);
-
-	/* Create old_root mountpoint inside the new rootfs. */
-	if (snprintf_safe(oldroot, sizeof(oldroot), "%s/.old_root",
-	    rootfs) != 0)
+	}
+	if (!host && root_mounts_ok(sx.stx_mnt_id, cfg->rootfs, why,
+	    sizeof(why)) != 0) {
+		warnx("%s", why);
 		return (-1);
-	if (mkdir(oldroot, 0700) != 0 && errno != EEXIST)
+	}
+	if (host && mkdir(".old_root", 0700) != 0 && errno != EEXIST)
 		return (-1);
-
-	if (do_pivot_root(rootfs, oldroot) != 0)
+	if (do_pivot_root(".", ".old_root") != 0)
 		return (-1);
-
 	if (chdir("/") != 0)
 		return (-1);
-
 	return (setup_rootfs_inner(cfg));
 }
 
@@ -3623,9 +4190,14 @@ child_exec(const struct session_config *cfg, pid_t launcher)
  * init/reaper via reaper_exec().  It forks the actual application
  * as a great-grandchild, then enters a waitpid(-1) loop to reap
  * orphaned descendants from programs that double-fork.
+ *
+ * root is the pinned root (session_rootfs_pin), or -1 (a VM, an image):
+ * the child's cwd before its unshare, so the new mount namespace's copy
+ * of it is where setup_rootfs pivots -- the path is never walked again,
+ * and no fd of the host's tree reaches the relay or PID 1.
  */
 static void __attribute__((__noreturn__))
-child_setup(const struct session_config *cfg, int sync_fd)
+child_setup(const struct session_config *cfg, int sync_fd, int root)
 {
 	sigset_t	old;
 	pid_t		pid, launcher;
@@ -3677,6 +4249,12 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		}
 		child_exec(cfg, launcher);
 		/* NOTREACHED */
+	}
+
+	if (root >= 0) {
+		if (fchdir(root) != 0)
+			_exit(SESSION_EXIT_ROOTFS);
+		(void)close(root);
 	}
 
 	clone_flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
@@ -3816,29 +4394,6 @@ child_setup(const struct session_config *cfg, int sync_fd)
 
 	if (setup_rootfs(cfg) != 0)
 		_exit(SESSION_EXIT_ROOTFS);
-
-	/* Root, rootfs mounted, before the reaper drops privilege: give the
-	 * session uid a passwd record, then bring the system bus up. */
-	{
-		char		 hdir[SESSION_PATH_MAX];
-		const char	*shell = SESSION_DEFAULT_SHELL;
-		int		 i;
-
-		/* The first SHELL=, the one the session's getenv sees. */
-		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++)
-			if (strncmp(cfg->envp[i], "SHELL=", 6) == 0) {
-				shell = cfg->envp[i] + 6;
-				break;
-			}
-		if (cfg->kind == SESSION_KIND_CONTAINER && cfg->home != NULL &&
-		    session_home_path(cfg, hdir, sizeof(hdir)) == 0)
-			session_user_ensure(cfg->run_uid, cfg->run_gid,
-			    cfg->name, hdir, shell);
-		else
-			session_user_ensure(cfg->run_uid, cfg->run_gid,
-			    cfg->name, NULL, NULL);
-	}
-	session_dbus_system_start();
 
 	reaper_exec(cfg, &old);
 	/* NOTREACHED */
@@ -4057,10 +4612,28 @@ session_launch(struct session_config *cfg)
 	int	sv[2];
 	int	sync_fd[2];
 	int	do_cgroup;
+	int	root = -1;
 	char	errbuf[256];
 
+	errbuf[0] = '\0';
 	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0) {
 		warnx("session config invalid: %s", errbuf);
+		return (-1);
+	}
+
+	/*
+	 * A container's or a daemon's root, pinned and checked here, root,
+	 * before the fork (#open-rootfs-store): only root can change what was
+	 * checked, and the child uses this fd, never the path.  A VM never
+	 * pivots; an image session roots on its image.
+	 */
+	if (cfg->kind != SESSION_KIND_VM && cfg->image == NULL &&
+	    (session_rootfs_pin(cfg->rootfs, SESSION_ROOTS_ROOT, &root, errbuf,
+	    sizeof(errbuf)) != 0 || session_rootfs_ok(root, cfg, errbuf,
+	    sizeof(errbuf)) != 0)) {
+		warnx("session %s: %s", cfg->name, errbuf);
+		if (root >= 0)
+			(void)close(root);
 		return (-1);
 	}
 
@@ -4081,8 +4654,11 @@ session_launch(struct session_config *cfg)
 	 * into subsequent sessions.  The child clears CLOEXEC on
 	 * its end before execve.
 	 */
-	if (session_bus_pair(cfg, sv) != 0)
+	if (session_bus_pair(cfg, sv) != 0) {
+		if (root >= 0)
+			(void)close(root);
 		return (-1);
+	}
 
 	/*
 	 * Sync pipe for cgroup setup.  The child blocks on
@@ -4095,6 +4671,8 @@ session_launch(struct session_config *cfg)
 	if (do_cgroup) {
 		if (pipe2(sync_fd, O_CLOEXEC) != 0) {
 			close_bus_pair(sv);
+			if (root >= 0)
+				(void)close(root);
 			return (-1);
 		}
 	}
@@ -4102,6 +4680,9 @@ session_launch(struct session_config *cfg)
 	cfg->bus_fd = sv[1];
 
 	pid = fork();
+	/* The child has the pin (its cwd, then closed), or nobody does. */
+	if (pid != 0 && root >= 0)
+		(void)close(root);
 	if (pid < 0) {
 		close_bus_pair(sv);
 		if (sync_fd[0] >= 0)
@@ -4116,7 +4697,7 @@ session_launch(struct session_config *cfg)
 			(void)close(sv[0]);
 		if (sync_fd[1] >= 0)
 			(void)close(sync_fd[1]);
-		child_setup(cfg, sync_fd[0]);
+		child_setup(cfg, sync_fd[0], root);
 		/* NOTREACHED */
 	}
 

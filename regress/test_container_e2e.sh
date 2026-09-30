@@ -159,6 +159,30 @@ if [ -d "$FED_ROOT/usr/bin" ] && [ -x "$FED_ROOT/usr/bin/foot" ]; then
 	FED_GATE=1
 fi
 
+# The roots' store (doc/open-questions.html #open-rootfs-store): a
+# container's rootfs is /srv/<label>, root's, and the launcher makes
+# nothing in it.  swm-wl runs with ROOTFS bound at /srv/e2e in a mount
+# namespace of its own (see its start below); the tree's mount points are
+# made here once, root's, and said.  /srv itself is made on the host once
+# if absent, empty, and never removed.
+E2E_ROOT=/srv/e2e
+SCROTWMD_IN=/opt/scrotwmd/$(basename "$SCROTWMD")
+sudo -n mkdir -p -m 0755 /srv
+root_mkdirs() {
+	_tree=$1
+	shift
+	for _d in "$@"; do
+		[ -d "$_tree/$_d" ] && continue
+		echo "setup: making $_tree/$_d (a mount point the launcher" \
+		    "no longer makes)"
+		sudo -n sh -c 'umask 022 && mkdir -p -m 0755 "$1"' _ "$_tree/$_d"
+	done
+}
+root_mkdirs "$ROOTFS" .old_root share opt/scrotwmd home/test home/vault \
+    home/lo home/sha home/shb home/agentc ro probe data shro shrw
+[ "$UBU_GATE" -eq 1 ] && root_mkdirs "$UBU_ROOT" .old_root
+[ "$FED_GATE" -eq 1 ] && root_mkdirs "$FED_ROOT" .old_root
+
 NETPROBE_TARGET="${NETPROBE_TARGET:-example.com:443}"
 NT_HOST="${NETPROBE_TARGET%:*}"
 NT_PORT="${NETPROBE_TARGET#*:}"
@@ -194,14 +218,14 @@ share_dir		= $WORKDIR/share
 share_gid		= 500500
 session_isolation[test]	= container
 session_uid[test]	= 500001
-session_rootfs[test]	= $ROOTFS
-session_daemon[test]	= $SCROTWMD
+session_rootfs[test]	= $E2E_ROOT
+session_daemon[test]	= $SCROTWMD_IN
 session_net[test]	= host
 session_gpu[test]	= 1
 # The session daemon lives under the user's home (0700); reach it through
-# a mount whose intermediate dirs the monitor creates fresh (0755),
+# a mount at /opt/scrotwmd, the tree's own mount point (made above),
 # not through the user's home, which the session uid cannot traverse.
-session_mount[test]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[test]	= $SCROTWMD_DIR /opt/scrotwmd ro
 # A home the session owns (see the provisioning above), not the host's.
 session_mount[test]	= $WORKDIR/home/test /home/test rw
 # A read-only mount for the mount-policy probe below.
@@ -256,29 +280,29 @@ bind[ws_11]		= MOD+Shift+u
 bind[ws_12]		= MOD+Shift+i
 session_isolation[vault]	= container
 session_uid[vault]	= 500002
-session_rootfs[vault]	= $ROOTFS
-session_daemon[vault]	= $SCROTWMD
+session_rootfs[vault]	= $E2E_ROOT
+session_daemon[vault]	= $SCROTWMD_IN
 session_net[vault]	= none
-session_mount[vault]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[vault]	= $SCROTWMD_DIR /opt/scrotwmd ro
 session_mount[vault]	= $WORKDIR/probe /probe ro
 session_mount[vault]	= $WORKDIR/vaultdata /data rw
 session_mount[vault]	= $WORKDIR/home/vault /home/vault rw
 session_env[vault]	= HOME=/home/vault
 session_isolation[lo]	= container
 session_uid[lo]		= 500003
-session_rootfs[lo]	= $ROOTFS
-session_daemon[lo]	= $SCROTWMD
+session_rootfs[lo]	= $E2E_ROOT
+session_daemon[lo]	= $SCROTWMD_IN
 session_net[lo]		= loopback
-session_mount[lo]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[lo]	= $SCROTWMD_DIR /opt/scrotwmd ro
 session_mount[lo]	= $WORKDIR/probe /probe ro
 session_mount[lo]	= $WORKDIR/home/lo /home/lo rw
 session_env[lo]		= HOME=/home/lo
 session_isolation[sha]	= container
 session_uid[sha]	= 500004
-session_rootfs[sha]	= $ROOTFS
-session_daemon[sha]	= $SCROTWMD
+session_rootfs[sha]	= $E2E_ROOT
+session_daemon[sha]	= $SCROTWMD_IN
 session_net[sha]	= none
-session_mount[sha]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[sha]	= $SCROTWMD_DIR /opt/scrotwmd ro
 session_mount[sha]	= $WORKDIR/shared_ro /shro ro
 session_mount[sha]	= $WORKDIR/shared_rw /shrw rw
 session_mount[sha]	= $WORKDIR/home/sha /home/sha rw
@@ -286,10 +310,10 @@ session_env[sha]	= HOME=/home/sha
 session_share[sha]	= 1
 session_isolation[shb]	= container
 session_uid[shb]	= 500005
-session_rootfs[shb]	= $ROOTFS
-session_daemon[shb]	= $SCROTWMD
+session_rootfs[shb]	= $E2E_ROOT
+session_daemon[shb]	= $SCROTWMD_IN
 session_net[shb]	= none
-session_mount[shb]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[shb]	= $SCROTWMD_DIR /opt/scrotwmd ro
 session_mount[shb]	= $WORKDIR/shared_ro /shro ro
 session_mount[shb]	= $WORKDIR/shared_rw /shrw rw
 session_mount[shb]	= $WORKDIR/home/shb /home/shb rw
@@ -297,10 +321,10 @@ session_env[shb]	= HOME=/home/shb
 session_share[shb]	= 1
 session_isolation[agentc]	= container
 session_uid[agentc]	= 500006
-session_rootfs[agentc]	= $ROOTFS
-session_daemon[agentc]	= $SCROTWMD
+session_rootfs[agentc]	= $E2E_ROOT
+session_daemon[agentc]	= $SCROTWMD_IN
 session_net[agentc]	= none
-session_mount[agentc]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[agentc]	= $SCROTWMD_DIR /opt/scrotwmd ro
 session_mount[agentc]	= $WORKDIR/home/agentc /home/agentc rw
 session_env[agentc]	= HOME=/home/agentc
 session_pids_max[agentc]	= 64
@@ -362,9 +386,14 @@ echo "rootfs:     $ROOTFS"
 echo "shots:      $SHOTS"
 echo ""
 
-sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman \
-    XDG_RUNTIME_DIR="$WORKDIR" \
-    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$LOG" 2>&1 &
+# The store in swm-wl's own mount namespace: a tmpfs at /srv, ROOTFS
+# bound at $E2E_ROOT; the host's /srv is not touched.
+sudo unshare -m --propagation private sh -c '
+    mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /srv &&
+    mkdir /srv/e2e && mount --rbind "$1" /srv/e2e || exit 2
+    exec env WLR_BACKENDS=headless WLR_RENDERER=pixman \
+	XDG_RUNTIME_DIR="$2" "$3" -f "$4"' _ "$ROOTFS" "$WORKDIR" \
+    "$SWM_WL" "$WORKDIR/swm.conf" > "$LOG" 2>&1 &
 
 _i=0
 while [ $_i -lt 150 ]; do

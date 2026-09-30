@@ -28,6 +28,7 @@
 #define _GNU_SOURCE
 
 #include "lib/libsession/session.h"
+#include "regress/root_store.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -137,6 +138,7 @@ main(int argc, char *argv[])
 	struct session_config	cfg;
 	struct bus_conn		conn;
 	const char		*rootfs;
+	char			 store[SESSION_PATH_MAX];
 	pid_t			pid;
 	int			status;
 
@@ -156,6 +158,12 @@ main(int argc, char *argv[])
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "nstest";
 	cfg.rootfs = rootfs;
+	/* A tree it was given: bound in the roots' store (root_store.h). */
+	if (strcmp(rootfs, "/") != 0) {
+		if (root_store_bind(rootfs, "tree", store, sizeof(store)) != 0)
+			return (1);
+		cfg.rootfs = store;
+	}
 	cfg.socket_path = "/unused";	/* socketpair, not filesystem socket */
 	cfg.daemon_path = "/bin/scrotwmd";
 	cfg.gpu = 0;

@@ -56,6 +56,10 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
+#include <linux/unix_diag.h>
 #include "lib/libcompat/strl.h"
 
 /*
@@ -125,7 +129,7 @@ default_config(struct session_config *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->name = "test";
-	cfg->rootfs = "/tmp/scrotwm-test-rootfs";
+	cfg->rootfs = SESSION_ROOTS_ROOT "/test";
 	cfg->socket_path = "/tmp/scrotwm-test.sock";
 	cfg->daemon_path = "/bin/true";
 	cfg->gpu = 0;
@@ -201,7 +205,7 @@ test_validate_home(void)
 	    "validate: a home that is the root image is refused");
 	cfg.home = "/swmdata/images/ab.home";
 	cfg.image = NULL;
-	cfg.rootfs = "/tmp/scrotwm-test-rootfs";
+	cfg.rootfs = SESSION_ROOTS_ROOT "/test";
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
 	    "validate: a home without a root image is refused");
 	cfg.image = "/swmdata/images/ab.a";
@@ -3038,76 +3042,157 @@ static void
 test_validate_rootfs_host(void)
 {
 	struct session_config	cfg;
+	char			errbuf[256];
+	int			r;
 
 	TEST(validate_rootfs_host);
 	default_config(&cfg);
 	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_CONTAINER;
 	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
-	    "host rootfs '/' should pass");
+	    "a container's host rootfs '/' passes with the tests' flag");
+	session_allow_host_rootfs = 0;
+	errbuf[0] = '\0';
+	r = session_config_validate(&cfg, errbuf, sizeof(errbuf));
+	session_allow_host_rootfs = 1;
+	ASSERT(r == -1 &&
+	    strstr(errbuf, "session_rootfs must be /srv/<label>") != NULL,
+	    "a container's host rootfs '/' refused with the flag clear");
+	cfg.kind = SESSION_KIND_DAEMON;
+	session_allow_host_rootfs = 0;
+	r = session_config_validate(&cfg, NULL, 0);
+	session_allow_host_rootfs = 1;
+	ASSERT(r == 0,
+	    "a daemon's '/', the host's root it runs on, passes with it clear");
 	PASS();
 }
 
+/*
+ * A container's or a daemon's rootfs is root's store's (#open-rootfs-store):
+ * /srv and one label, or "/" (the flag); a VM's is a placeholder.  Each
+ * refusal says the rule; an image path is no root, a root path no image.
+ */
 static void
-test_validate_rootfs_nonexistent(void)
+test_validate_rootfs_store(void)
 {
+	static const struct {
+		int		 kind;
+		const char	*rootfs;
+		int		 ok;
+	} rows[] = {
+		{ SESSION_KIND_CONTAINER, "/srv/a", 1 },
+		{ SESSION_KIND_CONTAINER, "/srv/void-2.0_x", 1 },
+		{ SESSION_KIND_DAEMON, "/srv/a", 1 },
+		{ SESSION_KIND_VM, "/", 1 },
+		{ SESSION_KIND_VM, "/any/placeholder", 1 },
+		{ SESSION_KIND_CONTAINER, "/srv", 0 },
+		{ SESSION_KIND_CONTAINER, "/srv/", 0 },
+		{ SESSION_KIND_CONTAINER, "//srv/a", 0 },
+		{ SESSION_KIND_CONTAINER, "/srv/../x", 0 },
+		{ SESSION_KIND_CONTAINER, "/srv/.", 0 },
+		{ SESSION_KIND_CONTAINER, "/srv/..", 0 },
+		{ SESSION_KIND_CONTAINER, "/srvx/a", 0 },
+		{ SESSION_KIND_CONTAINER, "/srv/a/b", 0 },
+		{ SESSION_KIND_CONTAINER, "/srv/a:b", 0 },
+		{ SESSION_KIND_CONTAINER, "/swmdata/images/a", 0 },
+		{ SESSION_KIND_CONTAINER, "/tmp/scrotwm-test-rootfs", 0 },
+		{ SESSION_KIND_DAEMON, "/usr", 0 },
+	};
 	struct session_config	cfg;
+	char			errbuf[256], label[SESSION_IMAGE_LABEL_MAX + 2];
+	char			path[sizeof(SESSION_ROOTS_ROOT) + sizeof(label)];
+	size_t			i;
+	int			ok = 1, r;
 
-	TEST(validate_rootfs_nonexistent);
+	TEST(validate_rootfs_store);
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		default_config(&cfg);
+		cfg.kind = rows[i].kind;
+		cfg.rootfs = rows[i].rootfs;
+		if (cfg.kind == SESSION_KIND_VM)
+			cfg.kernel_path = "/boot/vmlinuz";
+		errbuf[0] = '\0';
+		r = session_config_validate(&cfg, errbuf, sizeof(errbuf));
+		if (rows[i].ok ? r != 0 : (r != -1 || strstr(errbuf,
+		    "session_rootfs must be /srv/<label>") == NULL)) {
+			printf("    row %zu: %s: %d, '%s'\n", i, rows[i].rootfs,
+			    r, errbuf);
+			ok = 0;
+		}
+	}
+	ASSERT(ok, "rootfs: /srv/<label> or the flagged \"/\" for a container "
+	    "or a daemon, each refusal the rule; a VM's a placeholder");
+	/* The label's bound: 128 bytes pass, 129 do not. */
+	memset(label, 'a', sizeof(label));
+	label[SESSION_IMAGE_LABEL_MAX] = '\0';
+	(void)snprintf(path, sizeof(path), SESSION_ROOTS_ROOT "/%s", label);
 	default_config(&cfg);
-	cfg.rootfs = "/no/such/rootfs/path";
-	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
-	    "nonexistent rootfs should pass (may be created later)");
+	cfg.rootfs = path;
+	ok = session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0;
+	label[SESSION_IMAGE_LABEL_MAX] = 'a';
+	label[SESSION_IMAGE_LABEL_MAX + 1] = '\0';
+	(void)snprintf(path, sizeof(path), SESSION_ROOTS_ROOT "/%s", label);
+	errbuf[0] = '\0';
+	ASSERT(ok && session_config_validate(&cfg, errbuf, sizeof(errbuf)) ==
+	    -1 && strstr(errbuf, "session_rootfs must be") != NULL,
+	    "rootfs: a 128-byte label passes, 129 bytes do not");
+	/* A root path is no image, an image path no root. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.image = SESSION_ROOTS_ROOT "/a";
+	errbuf[0] = '\0';
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_image must be") != NULL,
+	    "rootfs: a root's path is no image");
 	PASS();
 }
 
+/*
+ * The mounts a root's store asks for: no dst at or under another's, in
+ * either order, on '/' boundaries; /run itself reserved, under it free.
+ */
 static void
-test_validate_rootfs_empty_dir(void)
+test_validate_mount_store(void)
 {
+	static const struct {
+		const char	*dst0, *dst1, *src1;
+		int		 flags1, ok;
+		const char	*want;
+	} rows[] = {
+		{ "/a", "/a/b", "/usr", SESSION_MOUNT_RO, 0, "at or under" },
+		{ "/a/b", "/a", "/usr", SESSION_MOUNT_RO, 0, "at or under" },
+		{ "/a", "/a", "/usr", SESSION_MOUNT_RO, 0, "at or under" },
+		{ "/a", "/ab", "/usr", SESSION_MOUNT_RO, 1, NULL },
+		{ "/ab", "/a", "/usr", SESSION_MOUNT_RO, 1, NULL },
+		{ "/a", "/run", "/usr", SESSION_MOUNT_RO, 0, "reserved" },
+		{ "/a", "/run/x", "/usr", SESSION_MOUNT_RO, 1, NULL },
+	};
 	struct session_config	cfg;
 	char			errbuf[256];
-	char			tmpdir[] = "/tmp/rootfs_test.XXXXXX";
+	size_t			i;
+	int			ok = 1, r;
 
-	TEST(validate_rootfs_empty_dir);
-	ASSERT(mkdtemp(tmpdir) != NULL, "mkdtemp");
-	default_config(&cfg);
-	cfg.rootfs = tmpdir;
-	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
-	    "empty dir rootfs should fail");
-	ASSERT(strstr(errbuf, "/bin") != NULL,
-	    "errbuf should mention /bin");
-	(void)rmdir(tmpdir);
-	PASS();
-}
-
-static void
-test_validate_rootfs_valid(void)
-{
-	struct session_config	cfg;
-
-	TEST(validate_rootfs_valid);
-	default_config(&cfg);
-	/* /usr/bin exists, so rootfs="/usr" passes via the /bin probe. */
-	cfg.rootfs = "/usr";
-	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
-	    "/usr has bin/, should pass");
-	PASS();
-}
-
-static void
-test_validate_rootfs_not_a_directory(void)
-{
-	struct session_config	cfg;
-
-	TEST(validate_rootfs_not_a_directory);
-	default_config(&cfg);
-	/*
-	 * /etc/passwd is a regular file.  lstat succeeds but
-	 * S_ISDIR is false, so the /bin probe is skipped.
-	 * Treated same as nonexistent (lenient).
-	 */
-	cfg.rootfs = "/etc/passwd";
-	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
-	    "regular file rootfs should pass (lenient)");
+	TEST(validate_mount_store);
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		default_config(&cfg);
+		cfg.mounts[0].src = "/usr";
+		cfg.mounts[0].dst = rows[i].dst0;
+		cfg.mounts[0].flags = SESSION_MOUNT_RO;
+		cfg.mounts[1].src = rows[i].src1;
+		cfg.mounts[1].dst = rows[i].dst1;
+		cfg.mounts[1].flags = rows[i].flags1;
+		cfg.nmounts = 2;
+		errbuf[0] = '\0';
+		r = session_config_validate(&cfg, errbuf, sizeof(errbuf));
+		if (rows[i].ok ? r != 0 : (r != -1 ||
+		    strstr(errbuf, rows[i].want) == NULL)) {
+			printf("    row %zu: %s, %s: %d, '%s'\n", i,
+			    rows[i].dst0, rows[i].dst1, r, errbuf);
+			ok = 0;
+		}
+	}
+	ASSERT(ok, "mounts: no dst at or under another's, in either order; "
+	    "/run itself reserved");
 	PASS();
 }
 
@@ -3931,24 +4016,1094 @@ test_launch_no_rootfs(void)
 {
 	struct session_config	cfg;
 	pid_t			pid;
-	int			status;
 
 	TEST(launch_no_rootfs);
 	if (!have_cap_sys_admin())
 		SKIP("no CAP_SYS_ADMIN");
 
 	default_config(&cfg);
-	cfg.rootfs = "/nonexistent-rootfs-path";
+	cfg.rootfs = SESSION_ROOTS_ROOT "/scrotwm-no-such-root";
 	cfg.daemon_path = "/bin/true";
+	(void)session_cleanup(cfg.name);
 
+	/* The pin finds no root: refused before the fork, no cgroup. */
 	pid = session_launch(&cfg);
-	ASSERT(pid > 0, "fork should succeed");
+	ASSERT(pid == -1, "a root not in the store is refused before the fork");
+	ASSERT(access(SESSION_CGROUP_ROOT "/test", F_OK) != 0,
+	    "a refused launch makes no cgroup");
+	PASS();
+}
 
-	/* Child should exit SESSION_EXIT_ROOTFS (113). */
-	status = session_wait(pid);
-	ASSERT(WIFEXITED(status), "child should exit");
-	ASSERT(WEXITSTATUS(status) == SESSION_EXIT_ROOTFS,
-	    "child should exit SESSION_EXIT_ROOTFS on bad rootfs");
+/* --- a container's root, root's store (#open-rootfs-store) ----------- */
+
+#define ST_UID		500099		/* a uid's: not root */
+#define ST_T		SESSION_ROOTS_ROOT "/t"
+
+/*
+ * fn run in a child with a mount namespace of its own, propagation private
+ * first, a tmpfs mode 0755 at /srv: the store, nothing of the host's.  /srv
+ * is made once on the host if absent, root's, empty, and never removed (an
+ * rmdir would detach another run's store on that dentry).  The child's exit
+ * code, or -1.
+ */
+static int
+store_child(int (*fn)(void *), void *arg)
+{
+	struct stat	st;
+	pid_t		pid;
+	int		status;
+
+	if (stat(SESSION_ROOTS_ROOT, &st) != 0 &&
+	    mkdir(SESSION_ROOTS_ROOT, 0755) != 0)
+		return (-1);
+	fflush(stdout);
+	if ((pid = fork()) == -1)
+		return (-1);
+	if (pid == 0) {
+		(void)umask(022);
+		if (unshare(CLONE_NEWNS) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    mount("tmpfs", SESSION_ROOTS_ROOT, "tmpfs",
+		    MS_NOSUID | MS_NODEV, "mode=0755") != 0)
+			_exit(200);
+		status = fn(arg);
+		fflush(stdout);
+		_exit(status);
+	}
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return (-1);
+	return (WEXITSTATUS(status));
+}
+
+/* A file of one line, mode, root's. */
+static int
+st_file(const char *path, const char *line, mode_t mode)
+{
+	int	fd, rv;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+	    O_CLOEXEC, mode)) == -1)
+		return (-1);
+	rv = write(fd, line, strlen(line)) == (ssize_t)strlen(line) ? 0 : -1;
+	return (close(fd) != 0 ? -1 : rv);
+}
+
+/*
+ * A trusted tree at root: its fixed names, usr/bin, bin a link to it,
+ * usr/lib, lib and lib64 links to it, the bus's files (usr/bin/dbus-daemon,
+ * usr/share/dbus-1, etc/dbus-1/system.d, etc/ld.so.cache), a marker in
+ * etc.  Every part root's, 0755 (files 0644).  0, or -1.
+ */
+static int
+st_tree(const char *root, const char *marker)
+{
+	static const char	*dirs[] = { "", "/.old_root", "/proc", "/sys",
+		"/tmp", "/run", "/dev", "/etc", "/usr", "/usr/bin", "/usr/lib",
+		"/usr/share", "/usr/share/dbus-1", "/etc/dbus-1",
+		"/etc/dbus-1/system.d", "/var", "/var/lib", "/var/lib/dbus" };
+	char			p[SESSION_PATH_MAX];
+	size_t			i;
+
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s%s", root, dirs[i]);
+		if (mkdir(p, 0755) != 0)
+			return (-1);
+	}
+	(void)snprintf(p, sizeof(p), "%s/bin", root);
+	if (symlink("usr/bin", p) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/lib", root);
+	if (symlink("usr/lib", p) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/lib64", root);
+	if (symlink("usr/lib", p) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/usr/bin/dbus-daemon", root);
+	if (st_file(p, "#!/bin/sh\n", 0755) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/etc/ld.so.cache", root);
+	if (st_file(p, "", 0644) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/etc/marker", root);
+	return (st_file(p, marker, 0644));
+}
+
+/* One change to a trusted tree, a path beneath ST_T ("" is ST_T). */
+enum { SO_NONE, SO_CHOWN, SO_CHMOD, SO_LINK, SO_RM, SO_FILE, SO_DIR,
+	SO_MV, SO_OVERLAY, SO_IDMAP };
+struct st_op {
+	int		 op;
+	const char	*rel;		/* beneath ST_T; absolute: as named */
+	const char	*arg;		/* SO_LINK its target, SO_MV its name */
+	long		 n;		/* SO_CHOWN uid (gid 0); SO_CHMOD mode */
+};
+
+/*
+ * An idmapped clone of the tree at p, moved back onto p: a user namespace
+ * of a child's own maps 0 to ST_UID.  0; -2 when the kernel will not idmap
+ * this filesystem (the row is skipped, said); -1 otherwise.
+ */
+static int
+st_idmap(const char *p)
+{
+	struct mount_attr	attr;
+	char			path[64];
+	pid_t			pid;
+	int			ready[2], done[2], ns = -1, tfd = -1, rv = -1;
+	char			c;
+
+	if (pipe2(ready, O_CLOEXEC) != 0)
+		return (-1);
+	if (pipe2(done, O_CLOEXEC) != 0) {
+		(void)close(ready[0]);
+		(void)close(ready[1]);
+		return (-1);
+	}
+	if ((pid = fork()) == 0) {
+		(void)close(ready[0]);
+		(void)close(done[1]);
+		c = unshare(CLONE_NEWUSER) == 0;
+		(void)!write(ready[1], &c, 1);
+		(void)!read(done[0], &c, 1);
+		_exit(0);
+	}
+	(void)close(ready[1]);
+	(void)close(done[0]);
+	if (pid > 0 && read(ready[0], &c, 1) == 1 && c) {
+		(void)snprintf(path, sizeof(path), "/proc/%d/setgroups",
+		    (int)pid);
+		(void)st_file(path, "deny", 0644);
+		(void)snprintf(path, sizeof(path), "/proc/%d/uid_map", (int)pid);
+		if (st_file(path, "0 500099 1\n", 0644) == 0) {
+			(void)snprintf(path, sizeof(path), "/proc/%d/gid_map",
+			    (int)pid);
+			(void)st_file(path, "0 500099 1\n", 0644);
+			(void)snprintf(path, sizeof(path), "/proc/%d/ns/user",
+			    (int)pid);
+			ns = open(path, O_RDONLY | O_CLOEXEC);
+		}
+	}
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_set = MOUNT_ATTR_IDMAP;
+	attr.userns_fd = (uint64_t)ns;
+	if (ns != -1 && (tfd = open_tree(AT_FDCWD, p, OPEN_TREE_CLONE |
+	    OPEN_TREE_CLOEXEC)) != -1) {
+		if (mount_setattr(tfd, "", AT_EMPTY_PATH, &attr,
+		    sizeof(attr)) != 0)
+			rv = -2;
+		else if (move_mount(tfd, "", AT_FDCWD, p,
+		    MOVE_MOUNT_F_EMPTY_PATH) == 0)
+			rv = 0;
+	}
+	if (tfd != -1)
+		(void)close(tfd);
+	if (ns != -1)
+		(void)close(ns);
+	(void)close(done[1]);
+	(void)close(ready[0]);
+	if (pid > 0)
+		(void)waitpid(pid, NULL, 0);
+	return (rv);
+}
+
+static int
+st_apply(const struct st_op *o)
+{
+	char	p[SESSION_PATH_MAX], q[SESSION_PATH_MAX];
+	char	opts[3 * SESSION_PATH_MAX];
+
+	if (o->rel[0] == '/')
+		(void)strlcpy(p, o->rel, sizeof(p));
+	else
+		(void)snprintf(p, sizeof(p), ST_T "%s%s", o->rel[0] != '\0' ?
+		    "/" : "", o->rel);
+	switch (o->op) {
+	case SO_NONE:
+		return (0);
+	case SO_CHOWN:
+		return (lchown(p, (uid_t)o->n, 0));
+	case SO_CHMOD:
+		return (chmod(p, (mode_t)o->n));
+	case SO_LINK:
+		return (symlink(o->arg, p));
+	case SO_RM:
+		return (unlink(p) == 0 || rmdir(p) == 0 ? 0 : -1);
+	case SO_FILE:
+		return (st_file(p, "", 0644));
+	case SO_DIR:
+		return (mkdir(p, 0755));
+	case SO_MV:
+		/* Its new name beside it. */
+		(void)strlcpy(q, p, sizeof(q));
+		(void)snprintf(strrchr(q, '/') + 1, sizeof(q) -
+		    (size_t)(strrchr(q, '/') + 1 - q), "%s", strrchr(o->arg,
+		    '/') != NULL ? strrchr(o->arg, '/') + 1 : o->arg);
+		return (rename(p, q));
+	case SO_OVERLAY:
+		/* A read-only overlay of two trees at p. */
+		if (st_tree(SESSION_ROOTS_ROOT "/lo1", "lo1\n") != 0 ||
+		    mkdir(SESSION_ROOTS_ROOT "/lo2", 0755) != 0)
+			return (-1);
+		(void)snprintf(opts, sizeof(opts), "lowerdir=%s:%s",
+		    SESSION_ROOTS_ROOT "/lo1", SESSION_ROOTS_ROOT "/lo2");
+		return (mount("overlay", p, "overlay", MS_RDONLY, opts));
+	case SO_IDMAP:
+		return (st_idmap(p));
+	}
+	return (-1);
+}
+
+/*
+ * One row: the trusted tree at ST_T, up to four changes, a config's
+ * share, rootfs and one mount; pinned and checked.  ok: accepted; else
+ * refused with want in the reason.
+ */
+struct st_row {
+	const char	*what;
+	struct st_op	 ops[4];
+	const char	*rootfs;	/* NULL: ST_T */
+	int		 share;
+	const char	*src, *dst;	/* one mount, or NULL */
+	int		 ok;
+	const char	*want;
+};
+
+static int
+st_row_run(void *arg)
+{
+	const struct st_row	*r = arg;
+	struct session_config	 cfg;
+	char			 errbuf[512];
+	size_t			 i;
+	int			 pin = -1, rv;
+
+	if (st_tree(ST_T, "t\n") != 0)
+		return (201);
+	for (i = 0; i < 4 && r->ops[i].rel != NULL; i++)
+		if ((rv = st_apply(&r->ops[i])) == -2) {
+			printf("    %s: skipped: the kernel will not idmap a "
+			    "tmpfs here\n", r->what);
+			return (0);
+		} else if (rv != 0) {
+			printf("    setup %s: op %zu on %s: %s\n", r->what, i,
+			    r->ops[i].rel, strerror(errno));
+			return (202);
+		}
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "st";
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.rootfs = r->rootfs != NULL ? r->rootfs : ST_T;
+	cfg.share = r->share;
+	if (r->dst != NULL) {
+		cfg.mounts[0].src = r->src;
+		cfg.mounts[0].dst = r->dst;
+		cfg.mounts[0].flags = SESSION_MOUNT_RO;
+		cfg.nmounts = 1;
+	}
+	errbuf[0] = '\0';
+	rv = session_rootfs_pin(cfg.rootfs, SESSION_ROOTS_ROOT, &pin, errbuf,
+	    sizeof(errbuf)) == 0 && session_rootfs_ok(pin, &cfg, errbuf,
+	    sizeof(errbuf)) == 0;
+	if (pin >= 0)
+		(void)close(pin);
+	if (rv == r->ok && (r->ok || strstr(errbuf, r->want) != NULL))
+		return (0);
+	printf("    %s: %s, '%s'\n", r->what, rv ? "accepted" : "refused",
+	    errbuf);
+	return (1);
+}
+
+#define O1(o, r, a, n)	{ { (o), (r), (a), (n) } }
+#define NR		"is not root's"
+#define LK		"not a directory (a link?)"
+#define NOTD		"is not a directory"
+#define BUS		"which root loads for the bus"
+#define ABV		"is not a directory root's"
+#define NIN		"not in the root"
+
+static const struct st_row	st_rows[] = {
+	/* The pin: the store and the label. */
+	{ "trusted", O1(SO_NONE, "", NULL, 0), NULL, 0, NULL, NULL, 1, NULL },
+	{ "store a uid's", O1(SO_CHOWN, SESSION_ROOTS_ROOT, NULL, ST_UID),
+	    NULL, 0, NULL, NULL, 0, NR },
+	{ "store g+w", O1(SO_CHMOD, SESSION_ROOTS_ROOT, NULL, 0775), NULL, 0,
+	    NULL, NULL, 0, NR },
+	{ "store o+w", O1(SO_CHMOD, SESSION_ROOTS_ROOT, NULL, 0757), NULL, 0,
+	    NULL, NULL, 0, NR },
+	{ "store 1777", O1(SO_CHMOD, SESSION_ROOTS_ROOT, NULL, 01777), NULL, 0,
+	    NULL, NULL, 0, NR },
+	{ "label a link", { { SO_MV, "", "t.real", 0 },
+	    { SO_LINK, "", "t.real", 0 } }, NULL, 0, NULL, NULL, 0, LK },
+	{ "label a uid's", O1(SO_CHOWN, "", NULL, ST_UID), NULL, 0, NULL, NULL,
+	    0, NR },
+	{ "label g+w", O1(SO_CHMOD, "", NULL, 0775), NULL, 0, NULL, NULL, 0,
+	    NR },
+	{ "label absent", O1(SO_NONE, "", NULL, 0), SESSION_ROOTS_ROOT "/none",
+	    0, NULL, NULL, 0, "No such file" },
+	{ "label an overlay", O1(SO_OVERLAY, "", NULL, 0), NULL, 0, NULL, NULL,
+	    0, "non-local" },
+	{ "a submount an overlay", O1(SO_OVERLAY, "usr", NULL, 0), NULL, 0,
+	    NULL, NULL, 0, "/t/usr is on a non-local" },
+	{ "\"/\", the owner rule", O1(SO_NONE, "", NULL, 0), "/", 0, NULL, NULL,
+	    1, NULL },
+	/* The fixed names. */
+	{ ".old_root absent", O1(SO_RM, ".old_root", NULL, 0), NULL, 0, NULL,
+	    NULL, 0, "/.old_root: No such file" },
+	{ "proc absent", O1(SO_RM, "proc", NULL, 0), NULL, 0, NULL, NULL, 0,
+	    "/proc: No such file" },
+	{ "sys absent", O1(SO_RM, "sys", NULL, 0), NULL, 0, NULL, NULL, 0,
+	    "/sys: No such file" },
+	{ "tmp absent", O1(SO_RM, "tmp", NULL, 0), NULL, 0, NULL, NULL, 0,
+	    "/tmp: No such file" },
+	{ "run absent", O1(SO_RM, "run", NULL, 0), NULL, 0, NULL, NULL, 0,
+	    "/run: No such file" },
+	{ "dev absent", O1(SO_RM, "dev", NULL, 0), NULL, 0, NULL, NULL, 0,
+	    "/dev: No such file" },
+	{ "share absent, a share session", O1(SO_NONE, "", NULL, 0), NULL, 1,
+	    NULL, NULL, 0, "/share: No such file" },
+	{ "share there, a share session", O1(SO_DIR, "share", NULL, 0), NULL, 1,
+	    NULL, NULL, 1, NULL },
+	{ ".old_root a link", { { SO_RM, ".old_root", NULL, 0 },
+	    { SO_LINK, ".old_root", "usr", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/.old_root " NOTD },
+	{ "proc a link", { { SO_RM, "proc", NULL, 0 },
+	    { SO_LINK, "proc", "usr", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/proc " NOTD },
+	{ "tmp a link", { { SO_RM, "tmp", NULL, 0 },
+	    { SO_LINK, "tmp", "usr", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/tmp " NOTD },
+	{ "run a link", { { SO_RM, "run", NULL, 0 },
+	    { SO_LINK, "run", "usr", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/run " NOTD },
+	{ "dev a link", { { SO_RM, "dev", NULL, 0 },
+	    { SO_LINK, "dev", "usr", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/dev " NOTD },
+	{ "sys a link", { { SO_RM, "sys", NULL, 0 },
+	    { SO_LINK, "sys", "usr", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/sys " NOTD },
+	{ "etc a link", { { SO_MV, "etc", "etc.real", 0 },
+	    { SO_LINK, "etc", "etc.real", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/etc " NOTD },
+	{ ".old_root a file", { { SO_RM, ".old_root", NULL, 0 },
+	    { SO_FILE, ".old_root", NULL, 0 } }, NULL, 0, NULL, NULL, 0,
+	    "/.old_root " NOTD },
+	{ "etc a uid's", O1(SO_CHOWN, "etc", NULL, ST_UID), NULL, 0, NULL, NULL,
+	    0, "/etc " NOTD " root's" },
+	{ "etc g+w", O1(SO_CHMOD, "etc", NULL, 0775), NULL, 0, NULL, NULL, 0,
+	    "/etc " NOTD " root's" },
+	/* A bin. */
+	{ "no bin, no usr/bin", { { SO_RM, "bin", NULL, 0 },
+	    { SO_MV, "usr/bin", "usr/xbin", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "no /bin or /usr/bin" },
+	{ "a bin, no usr/bin", { { SO_RM, "bin", NULL, 0 },
+	    { SO_MV, "usr/bin", "usr/xbin", 0 }, { SO_DIR, "bin", NULL, 0 } },
+	    NULL, 0, NULL, NULL, 1, NULL },
+	/* The bus's chain, when there is a dbus-daemon. */
+	{ "dbus-daemon a uid's", O1(SO_CHOWN, "usr/bin/dbus-daemon", NULL,
+	    ST_UID), NULL, 0, NULL, NULL, 0, BUS },
+	{ "dbus-daemon g+w", O1(SO_CHMOD, "usr/bin/dbus-daemon", NULL, 0775),
+	    NULL, 0, NULL, NULL, 0, BUS },
+	{ "dbus-daemon a link", { { SO_RM, "usr/bin/dbus-daemon", NULL, 0 },
+	    { SO_LINK, "usr/bin/dbus-daemon", "true", 0 } }, NULL, 0, NULL,
+	    NULL, 0, "usr/bin/dbus-daemon is a link" },
+	{ "usr/bin a uid's", O1(SO_CHOWN, "usr/bin", NULL, ST_UID), NULL, 0,
+	    NULL, NULL, 0, ABV },
+	{ "usr/lib a uid's", O1(SO_CHOWN, "usr/lib", NULL, ST_UID), NULL, 0,
+	    NULL, NULL, 0, BUS },
+	{ "lib a link to a uid's", { { SO_DIR, "usr/lib2", NULL, 0 },
+	    { SO_CHOWN, "usr/lib2", NULL, ST_UID }, { SO_RM, "lib", NULL, 0 },
+	    { SO_LINK, "lib", "usr/lib2", 0 } }, NULL, 0, NULL, NULL, 0, BUS },
+	{ "lib64 an absolute link to a uid's", { { SO_DIR, "usr/lib2", NULL, 0 },
+	    { SO_CHOWN, "usr/lib2", NULL, ST_UID }, { SO_RM, "lib64", NULL, 0 },
+	    { SO_LINK, "lib64", "/usr/lib2", 0 } }, NULL, 0, NULL, NULL, 0,
+	    BUS },
+	{ "lib a link up and out", { { SO_RM, "lib", NULL, 0 },
+	    { SO_LINK, "lib", "../lo1", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "a \".\" or \"..\"" },
+	{ "lib a link to a link", { { SO_RM, "lib", NULL, 0 },
+	    { SO_LINK, "lib", "lib64", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "lib64 is a link" },
+	{ "lib a link through a uid's", { { SO_DIR, "usr/u", NULL, 0 },
+	    { SO_CHOWN, "usr/u", NULL, ST_UID }, { SO_RM, "lib", NULL, 0 },
+	    { SO_LINK, "lib", "usr/u/lib", 0 } }, NULL, 0, NULL, NULL, 0, ABV },
+	{ "dbus-daemon a directory", { { SO_RM, "usr/bin/dbus-daemon", NULL,
+	    0 }, { SO_DIR, "usr/bin/dbus-daemon", NULL, 0 } }, NULL, 0, NULL,
+	    NULL, 0, "is not a file" },
+	{ "no dbus-daemon, usr/bin a uid's", { { SO_RM, "usr/bin/dbus-daemon",
+	    NULL, 0 }, { SO_CHOWN, "usr/bin", NULL, ST_UID } }, NULL, 0, NULL,
+	    NULL, 0, ABV },
+	{ "etc/passwd a link", O1(SO_LINK, "etc/passwd", "/.old_root/etc/shadow",
+	    0), NULL, 0, NULL, NULL, 0, "etc/passwd is a link" },
+	{ "etc/passwd a uid's", { { SO_FILE, "etc/passwd", NULL, 0 },
+	    { SO_CHOWN, "etc/passwd", NULL, ST_UID } }, NULL, 0, NULL, NULL, 0,
+	    "which root reads" },
+	{ "etc/group g+w", { { SO_FILE, "etc/group", NULL, 0 },
+	    { SO_CHMOD, "etc/group", NULL, 0664 } }, NULL, 0, NULL, NULL, 0,
+	    "which root reads" },
+	{ "etc/nsswitch.conf a directory", O1(SO_DIR, "etc/nsswitch.conf", NULL,
+	    0), NULL, 0, NULL, NULL, 0, "which root reads" },
+	{ "an idmapped submount", O1(SO_IDMAP, "var", NULL, 0), NULL, 0, NULL,
+	    NULL, 0, "idmapped" },
+	{ "usr/share/dbus-1 a link", { { SO_RM, "usr/share/dbus-1", NULL, 0 },
+	    { SO_LINK, "usr/share/dbus-1", "../lib", 0 } }, NULL, 0, NULL, NULL,
+	    0, "usr/share/dbus-1 is a link" },
+	{ "etc/dbus-1 a uid's", O1(SO_CHOWN, "etc/dbus-1", NULL, ST_UID), NULL,
+	    0, NULL, NULL, 0, BUS },
+	{ "etc/dbus-1/system.d g+w", O1(SO_CHMOD, "etc/dbus-1/system.d", NULL,
+	    0775), NULL, 0, NULL, NULL, 0, BUS },
+	{ "etc/ld.so.cache a uid's", O1(SO_CHOWN, "etc/ld.so.cache", NULL,
+	    ST_UID), NULL, 0, NULL, NULL, 0, BUS },
+	{ "an etc/ld.so.preload", O1(SO_FILE, "etc/ld.so.preload", NULL, 0),
+	    NULL, 0, NULL, NULL, 0, "ld.so.preload" },
+	{ "no dbus-daemon: no bus, etc/dbus-1 a uid's", { { SO_RM,
+	    "usr/bin/dbus-daemon", NULL, 0 }, { SO_CHOWN, "etc/dbus-1", NULL,
+	    ST_UID } }, NULL, 0, NULL, NULL, 1, NULL },
+	/* The mount dsts. */
+	{ "dst absent", O1(SO_NONE, "", NULL, 0), NULL, 0, "/usr", "/opt", 0,
+	    NIN },
+	{ "dst there", O1(SO_DIR, "opt", NULL, 0), NULL, 0, "/usr", "/opt", 1,
+	    NULL },
+	{ "dst a link", O1(SO_LINK, "opt", "usr", 0), NULL, 0, "/usr", "/opt",
+	    0, "opt is a link" },
+	{ "dst's parent a uid's", { { SO_DIR, "opt", NULL, 0 },
+	    { SO_DIR, "opt/x", NULL, 0 }, { SO_CHOWN, "opt", NULL, ST_UID } },
+	    NULL, 0, "/usr", "/opt/x", 0, ABV },
+	{ "dst's parent g+w", { { SO_DIR, "opt", NULL, 0 },
+	    { SO_DIR, "opt/x", NULL, 0 }, { SO_CHMOD, "opt", NULL, 0775 } },
+	    NULL, 0, "/usr", "/opt/x", 0, ABV },
+	{ "dst's parent o+w", { { SO_DIR, "opt", NULL, 0 },
+	    { SO_DIR, "opt/x", NULL, 0 }, { SO_CHMOD, "opt", NULL, 0757 } },
+	    NULL, 0, "/usr", "/opt/x", 0, ABV },
+	{ "dst's parent 1777", { { SO_DIR, "opt", NULL, 0 },
+	    { SO_DIR, "opt/x", NULL, 0 }, { SO_CHMOD, "opt", NULL, 01777 } },
+	    NULL, 0, "/usr", "/opt/x", 0, ABV },
+	{ "dst's grandparent a uid's", { { SO_DIR, "opt", NULL, 0 },
+	    { SO_DIR, "opt/y", NULL, 0 }, { SO_CHOWN, "opt", NULL, ST_UID } },
+	    NULL, 0, "/usr", "/opt/y/z", 0, ABV },
+	{ "dst through a link", O1(SO_NONE, "", NULL, 0), NULL, 0, "/usr",
+	    "/lib/x", 0, ABV },
+	{ "a directory src, a file dst", O1(SO_FILE, "opt", NULL, 0), NULL, 0,
+	    "/usr", "/opt", 0, "not a directory in the root" },
+	{ "a file src, a directory dst", O1(SO_DIR, "opt", NULL, 0), NULL, 0,
+	    "/etc/passwd", "/opt", 0, "a directory in the root" },
+	{ "a file src, a file dst", O1(SO_FILE, "opt", NULL, 0), NULL, 0,
+	    "/etc/passwd", "/opt", 1, NULL },
+	{ "/tmp/a/b, the tree's /tmp a uid's", O1(SO_CHOWN, "tmp", NULL,
+	    ST_UID), NULL, 0, "/usr", "/tmp/a/b", 1, NULL },
+	{ "/run/a/b, the tree's /run a uid's", O1(SO_CHOWN, "run", NULL,
+	    ST_UID), NULL, 0, "/usr", "/run/a/b", 1, NULL },
+	{ "/tmpx/a walked", O1(SO_NONE, "", NULL, 0), NULL, 0, "/usr",
+	    "/tmpx/a", 0, NIN },
+	{ "/runner/a walked", O1(SO_NONE, "", NULL, 0), NULL, 0, "/usr",
+	    "/runner/a", 0, NIN },
+	{ "\"/\", a dst there", O1(SO_NONE, "", NULL, 0), "/", 0, "/var/tmp",
+	    "/var/tmp", 1, NULL },
+};
+
+/*
+ * The pin and the tree, a row a change (session_rootfs_pin,
+ * session_rootfs_ok): each row in a child of its own, on a trusted tree
+ * that passes without its change.
+ */
+static void
+test_rootfs_store(void)
+{
+	size_t	i;
+	int	ok = 1, r;
+
+	TEST(rootfs_store);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	for (i = 0; i < sizeof(st_rows) / sizeof(st_rows[0]); i++)
+		if ((r = store_child(st_row_run, (void *)&st_rows[i])) != 0) {
+			printf("    row %zu (%s): child %d\n", i,
+			    st_rows[i].what, r);
+			ok = 0;
+		}
+	ASSERT(ok, "rootfs: the store, the label, the fixed names, the bus's "
+	    "chain and each mount dst, one change a row");
+	PASS();
+}
+
+/* A launch into the store: what the child reports, the parent reads. */
+struct st_launch {
+	const char	*tree;		/* its marker */
+	int		 swap;		/* frozen: swap t and b */
+	int		 late;		/* frozen: an overlay at its var */
+	int		 noproc;	/* the tree without its proc: refused */
+	int		 bus;		/* a mount of m.sh over the bus */
+	int		 pw;		/* a marker passwd mounted over etc's */
+	const char	*fakebus;	/* the tree's dbus-daemon: this script */
+	const char	*dst;		/* one mount more: /usr at dst */
+	char		 dir[64];	/* the report's host dir */
+	int		 status;
+	int		 changed;	/* the swap or the overlay was made */
+	int		 fds_before, fds_after;
+	char		 report[512];
+};
+
+/* The fds this process holds. */
+static int
+st_nfds(void)
+{
+	struct dirent	*d;
+	DIR		*dp;
+	int		 n = 0;
+
+	if ((dp = opendir("/proc/self/fd")) == NULL)
+		return (-1);
+	while ((d = readdir(dp)) != NULL)
+		if (d->d_name[0] != '.')
+			n++;
+	(void)closedir(dp);
+	return (n - 1);		/* the DIR's own */
+}
+
+/* Write s to a cgroup file of the session's. */
+static int
+st_cg(const char *name, const char *file, const char *s)
+{
+	char	p[SESSION_PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), SESSION_CGROUP_ROOT "/%s/%s", name, file);
+	return (st_file(p, s, 0644));
+}
+
+/* Wait five seconds for "frozen 1" in the session's cgroup.events. */
+static int
+st_frozen(const char *name)
+{
+	struct pollfd	pfd;
+	char		p[SESSION_PATH_MAX], buf[256];
+	ssize_t		n;
+	int		fd, i, rv = 0;
+
+	(void)snprintf(p, sizeof(p), SESSION_CGROUP_ROOT "/%s/cgroup.events",
+	    name);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) == -1)
+		return (0);
+	for (i = 0; i < 50 && !rv; i++) {
+		if ((n = pread(fd, buf, sizeof(buf) - 1, 0)) > 0) {
+			buf[n] = '\0';
+			rv = strstr(buf, "frozen 1") != NULL;
+		}
+		if (!rv) {
+			pfd.fd = fd;
+			pfd.events = POLLPRI;
+			(void)poll(&pfd, 1, 100);
+		}
+	}
+	(void)close(fd);
+	return (rv);
+}
+
+/* pid's socket fds' links ("socket:[N]"), up to max: their count. */
+static int
+st_socks(int pid, char links[][32], int max)
+{
+	struct dirent	*d;
+	DIR		*dp;
+	char		 p[64 + NAME_MAX], lk[32];
+	ssize_t		 n;
+	int		 k = 0;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/fd", pid);
+	if ((dp = opendir(p)) == NULL)
+		return (0);
+	while (k < max && (d = readdir(dp)) != NULL) {
+		(void)snprintf(p, sizeof(p), "/proc/%d/fd/%s", pid, d->d_name);
+		if ((n = readlink(p, lk, sizeof(lk) - 1)) <= 0)
+			continue;
+		lk[n] = '\0';
+		if (strncmp(lk, "socket:", 7) == 0)
+			(void)strlcpy(links[k++], lk, sizeof(links[0]));
+	}
+	(void)closedir(dp);
+	return (k);
+}
+
+/* The inode of the unix socket ino's peer (sock_diag), or 0. */
+static unsigned long
+st_unix_peer(unsigned long ino)
+{
+	struct {
+		struct nlmsghdr		nh;
+		struct unix_diag_req	req;
+	}			q;
+	union {
+		struct nlmsghdr	nh;
+		char		b[8192];
+	}			a;
+	struct unix_diag_msg	*m;
+	struct rtattr		*rta;
+	unsigned long		 peer = 0;
+	ssize_t			 n;
+	int			 s, len;
+
+	if ((s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_SOCK_DIAG)) == -1)
+		return (0);
+	memset(&q, 0, sizeof(q));
+	q.nh.nlmsg_len = sizeof(q);
+	q.nh.nlmsg_type = SOCK_DIAG_BY_FAMILY;
+	q.nh.nlmsg_flags = NLM_F_REQUEST;
+	q.req.sdiag_family = AF_UNIX;
+	q.req.udiag_states = ~0U;
+	q.req.udiag_ino = (uint32_t)ino;
+	q.req.udiag_show = UDIAG_SHOW_PEER;
+	q.req.udiag_cookie[0] = q.req.udiag_cookie[1] = ~0U;
+	if (send(s, &q, sizeof(q), 0) == (ssize_t)sizeof(q) &&
+	    (n = recv(s, &a, sizeof(a), 0)) > 0 && NLMSG_OK(&a.nh, n) &&
+	    a.nh.nlmsg_type == SOCK_DIAG_BY_FAMILY) {
+		m = NLMSG_DATA(&a.nh);
+		len = (int)(a.nh.nlmsg_len - NLMSG_LENGTH(sizeof(*m)));
+		for (rta = (struct rtattr *)(m + 1); RTA_OK(rta, len);
+		    rta = RTA_NEXT(rta, len))
+			if (rta->rta_type == UNIX_DIAG_PEER &&
+			    RTA_PAYLOAD(rta) >= sizeof(uint32_t))
+				peer = *(uint32_t *)RTA_DATA(rta);
+	}
+	(void)close(s);
+	return (peer);
+}
+
+/*
+ * The bus, while the session runs: the cgroup's dbus-daemon, its exe the
+ * tree's (the host's /usr bound there), not the script mounted over it;
+ * its uid not 0; none of its sockets the session's bus, the peer of the
+ * end the launch handed back (busfd).  Into l->report.
+ */
+static void
+st_bus_look(struct st_launch *l, int busfd)
+{
+	struct stat	 tree, exe;
+	FILE		*fp;
+	char		 p[SESSION_PATH_MAX], line[256], comm[32];
+	char		 mine[32][32], want[32];
+	struct stat	 bst;
+	ssize_t		 n;
+	size_t		 len;
+	int		 pids[64], np = 0, i, j, nm = 0, fd, bus = -1;
+	int		 isexe = 0, uid = -1, held = 0;
+
+	if ((fp = fopen(SESSION_CGROUP_ROOT "/stl/cgroup.procs", "re")) ==
+	    NULL)
+		return;
+	while (np < 64 && fscanf(fp, "%d", &pids[np]) == 1)
+		np++;
+	(void)fclose(fp);
+	for (i = 0; i < np && bus == -1; i++) {
+		(void)snprintf(p, sizeof(p), "/proc/%d/comm", pids[i]);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) == -1)
+			continue;
+		n = read(fd, comm, sizeof(comm) - 1);
+		(void)close(fd);
+		comm[n > 0 ? n : 0] = '\0';
+		if (strcmp(comm, "dbus-daemon\n") == 0)
+			bus = pids[i];
+	}
+	if (bus != -1) {
+		(void)snprintf(p, sizeof(p), "/proc/%d/exe", bus);
+		isexe = stat(p, &exe) == 0 &&
+		    stat(ST_T "/usr/bin/dbus-daemon", &tree) == 0 &&
+		    exe.st_dev == tree.st_dev && exe.st_ino == tree.st_ino;
+		(void)snprintf(p, sizeof(p), "/proc/%d/status", bus);
+		if ((fp = fopen(p, "re")) != NULL) {
+			while (fgets(line, sizeof(line), fp) != NULL)
+				if (sscanf(line, "Uid: %d", &uid) == 1)
+					break;
+			(void)fclose(fp);
+		}
+		nm = st_socks(bus, mine, 32);
+		/*
+		 * No socket read, or no peer found: held -1, the row fails,
+		 * never passes blind.
+		 */
+		if (nm == 0 || fstat(busfd, &bst) != 0 ||
+		    snprintf(want, sizeof(want), "socket:[%lu]",
+		    st_unix_peer((unsigned long)bst.st_ino)) < 0 ||
+		    strcmp(want, "socket:[0]") == 0)
+			held = -1;
+		for (j = 0; held == 0 && j < nm; j++)
+			held = strcmp(mine[j], want) == 0;
+	}
+	len = strlen(l->report);
+	(void)snprintf(l->report + len, sizeof(l->report) - len,
+	    "dbus found %d exe %d uid %d held %d\n", bus != -1, isexe, uid,
+	    held);
+}
+
+/* One read-only mount more of cfg's. */
+static void
+st_mount(struct session_config *cfg, const char *src, const char *dst)
+{
+	cfg->mounts[cfg->nmounts].src = src;
+	cfg->mounts[cfg->nmounts].dst = dst;
+	cfg->mounts[cfg->nmounts].flags = SESSION_MOUNT_RO;
+	cfg->nmounts++;
+}
+
+/*
+ * The tree at ST_T with the host's /usr bound read-only in it (this
+ * child's namespace alone), etc's passwd, group and machine-id the
+ * host's; the report dir the session's uid's, bound at /run/w (made in
+ * the launcher's tmpfs), its script there.
+ */
+static int
+st_launch_run(void *arg)
+{
+	struct st_launch	*l = arg;
+	struct session_config	 cfg;
+	const char		*argv[2];
+	char			 p[SESSION_PATH_MAX], script[SESSION_PATH_MAX];
+	char			 mbus[SESSION_PATH_MAX], mpw[SESSION_PATH_MAX];
+	pid_t			 pid;
+	int			 i, fd, cg;
+
+	if (st_tree(ST_T, l->tree) != 0 || (l->swap &&
+	    st_tree(SESSION_ROOTS_ROOT "/b", "b\n") != 0))
+		return (201);
+	if (l->noproc && rmdir(ST_T "/proc") != 0)
+		return (201);
+	/* A tree the host's /usr can run in: /usr, passwd, the bus's id. */
+	if (mount("/usr", ST_T "/usr", NULL, MS_BIND | MS_REC, NULL) != 0 ||
+	    mount(NULL, ST_T "/usr", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY,
+	    NULL) != 0 ||
+	    (l->swap && (mount("/usr", SESSION_ROOTS_ROOT "/b/usr", NULL,
+	    MS_BIND | MS_REC, NULL) != 0)))
+		return (202);
+	(void)snprintf(p, sizeof(p), ST_T "/etc/passwd");
+	(void)unlink(p);
+	if (link("/etc/passwd", p) != 0 && st_file(p,
+	    "root:x:0:0::/:/bin/sh\ndbus:x:22:22::/:/bin/false\n", 0644) != 0)
+		return (203);
+	(void)st_file(ST_T "/etc/group", "root:x:0:\ndbus:x:22:\n", 0644);
+	(void)st_file(ST_T "/var/lib/dbus/machine-id",
+	    "0123456789abcdef0123456789abcdef\n", 0644);
+	/* The tree's own dbus-daemon a script of the row's, root's. */
+	if (l->fakebus != NULL && (st_file(ST_T "/fakebus", l->fakebus,
+	    0755) != 0 || mount(ST_T "/fakebus", ST_T "/usr/bin/dbus-daemon",
+	    NULL, MS_BIND, NULL) != 0))
+		return (203);
+	(void)snprintf(script, sizeof(script), "%s/s.sh", l->dir);
+	(void)session_cleanup("stl");
+	if (l->swap || l->late) {
+		if ((mkdir(SESSION_CGROUP_ROOT, 0755) != 0 && errno != EEXIST) ||
+		    mkdir(SESSION_CGROUP_ROOT "/stl", 0755) != 0 ||
+		    st_cg("stl", "cgroup.freeze", "1") != 0)
+			return (204);
+	}
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "stl";
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.net = SESSION_NET_NONE;
+	cfg.rootfs = ST_T;
+	cfg.daemon_path = "/run/w/s.sh";
+	argv[0] = cfg.daemon_path;
+	argv[1] = NULL;
+	cfg.argv = argv;
+	cfg.session_uid = SESSION_UID_FLOOR;
+	cfg.run_uid = cfg.run_gid = SESSION_UID_FLOOR;
+	cfg.mounts[0].src = l->dir;
+	cfg.mounts[0].dst = "/run/w";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	cfg.nmounts = 1;
+	if (l->bus) {
+		(void)snprintf(mbus, sizeof(mbus), "%s/m.sh", l->dir);
+		st_mount(&cfg, mbus, "/usr/bin/dbus-daemon");
+	}
+	if (l->pw) {
+		(void)snprintf(mpw, sizeof(mpw), "%s/pw", l->dir);
+		st_mount(&cfg, mpw, "/etc/passwd");
+	}
+	if (l->dst != NULL)
+		st_mount(&cfg, "/usr", l->dst);
+	l->fds_before = st_nfds();
+	pid = session_launch(&cfg);
+	/* Frozen after the pin, before the unshare: the change is made now. */
+	if (pid > 0 && (l->swap || l->late)) {
+		static const struct st_op	over = { SO_OVERLAY, "var", NULL,
+		    0 };
+
+		l->changed = st_frozen("stl") && (l->swap ?
+		    syscall(SYS_renameat2, AT_FDCWD, ST_T, AT_FDCWD,
+		    SESSION_ROOTS_ROOT "/b", RENAME_EXCHANGE) == 0 :
+		    st_apply(&over) == 0);
+		(void)st_cg("stl", "cgroup.freeze", "0");
+	}
+	if (pid > 0) {
+		(void)snprintf(p, sizeof(p), "%s/out", l->dir);
+		for (i = 0; i < 1000 && access(p, F_OK) != 0; i++)
+			(void)poll(NULL, 0, 10);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) != -1) {
+			ssize_t	n = read(fd, l->report, sizeof(l->report) - 1);
+
+			l->report[n > 0 ? n : 0] = '\0';
+			(void)close(fd);
+		}
+		/* The bus, while the session runs: its exe, uid and fds. */
+		if (l->bus)
+			st_bus_look(l, cfg.bus_fd);
+		(void)snprintf(p, sizeof(p), "%s/go", l->dir);
+		(void)st_file(p, "", 0644);
+		l->status = session_wait(pid);
+		l->status = WIFEXITED(l->status) ? WEXITSTATUS(l->status) :
+		    256 + WTERMSIG(l->status);
+		if ((fd = cfg.bus_fd) >= 0)
+			(void)close(fd);
+	} else
+		l->status = -1;
+	l->fds_after = st_nfds();
+	(void)snprintf(p, sizeof(p), SESSION_CGROUP_ROOT "/stl");
+	cg = access(p, F_OK) == 0;
+	(void)session_cleanup("stl");
+	/* The report crosses back: this is a child. */
+	(void)snprintf(p, sizeof(p), "%s/result", l->dir);
+	(void)snprintf(script, sizeof(script), "status %d fds %d %d cg %d "
+	    "treew %d changed %d\n%s", l->status, l->fds_before, l->fds_after,
+	    cg,
+	    access(ST_T "/run/w", F_OK) == 0 || access(SESSION_ROOTS_ROOT
+	    "/b/run/w", F_OK) == 0, l->changed, l->report);
+	(void)st_file(p, script, 0644);
+	return (0);
+}
+
+/* The dir of a launch row and all in it gone. */
+static void
+st_launch_rm(const struct st_launch *l)
+{
+	static const char	*f[] = { "s.sh", "m.sh", "pw", "out", "o.tmp",
+		"go", "ran", "result" };
+	char			 p[SESSION_PATH_MAX];
+	size_t			 i;
+
+	for (i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", l->dir, f[i]);
+		(void)unlink(p);
+	}
+	(void)rmdir(l->dir);
+}
+
+/*
+ * A launch row: the report dir (the session uid's, 0700) and its scripts
+ * made here, the launch in a store child, the child's result read back.
+ * 0, or -1 when the dir could not be made.
+ */
+static int
+st_launch(struct st_launch *l, char *res, size_t reslen)
+{
+	static const char	 body[] = "#!/bin/sh\n"
+	    "{ echo \"marker $(cat /etc/marker)\"\n"
+	    "  echo \"uid $(id -u)\"\n"
+	    "  echo \"pw $(grep -c zzmark /run/.passwd)\"\n"
+	    "  echo \"busseen $(cat /run/busseen 2>/dev/null)\"; } "
+	    "> /run/w/o.tmp && "
+	    "mv /run/w/o.tmp /run/w/out\n"
+	    "i=0; while [ ! -e /run/w/go ] && [ $i -lt 300 ]; do sleep 0.1; "
+	    "i=$((i + 1)); done\n";
+	char			 p[SESSION_PATH_MAX];
+	ssize_t			 n;
+	int			 fd, code;
+
+	(void)strlcpy(l->dir, "/var/tmp/scrotwm-stl.XXXXXX", sizeof(l->dir));
+	if (mkdtemp(l->dir) == NULL)
+		return (-1);
+	if (chown(l->dir, SESSION_UID_FLOOR, SESSION_UID_FLOOR) != 0 ||
+	    chmod(l->dir, 0700) != 0 ||
+	    snprintf(p, sizeof(p), "%s/s.sh", l->dir) < 0 ||
+	    st_file(p, body, 0755) != 0 ||
+	    snprintf(p, sizeof(p), "%s/m.sh", l->dir) < 0 ||
+	    st_file(p, "#!/bin/sh\ntouch /run/w/ran\n", 0755) != 0 ||
+	    snprintf(p, sizeof(p), "%s/pw", l->dir) < 0 ||
+	    st_file(p, "zzmark:x:9:9::/:/bin/false\n", 0644) != 0) {
+		st_launch_rm(l);
+		return (-1);
+	}
+	res[0] = '\0';
+	code = store_child(st_launch_run, l);
+	/* Whatever the child did: no session of the row's is left. */
+	(void)session_cleanup("stl");
+	(void)snprintf(p, sizeof(p), "%s/result", l->dir);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) != -1) {
+		n = read(fd, res, reslen - 1);
+		res[n > 0 ? n : 0] = '\0';
+		(void)close(fd);
+	} else
+		(void)snprintf(res, reslen, "no result: the store child %d\n",
+		    code);
+	return (0);
+}
+
+/*
+ * Launches into the store, as the session's uid: a trusted root runs
+ * and is left as it was (its mount dst made in the launcher's /run, not
+ * in the tree), the launch's fds all given back; a root missing a fixed
+ * name is refused before the fork -- no cgroup, no fd kept.
+ */
+static void
+test_rootfs_launch(void)
+{
+	struct st_launch	l;
+	char			res[1024], want[64];
+	int			ok;
+
+	TEST(rootfs_launch);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.pw = 1;
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs launch: its dir");
+	(void)snprintf(want, sizeof(want), "uid %u\n", SESSION_UID_FLOOR);
+	ok = strstr(res, "status 0 ") == res && strstr(res, " cg 1 treew 0 ")
+	    != NULL && strstr(res, "marker t\n") != NULL &&
+	    strstr(res, want) != NULL && strstr(res, "pw 0\n") != NULL;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs launch: a store root runs, as the session's uid; "
+	    "its dst made in the launcher's /run, not the tree; the passwd "
+	    "overlay the tree's, not a mount's over it");
+	ASSERT(sscanf(res, "status %*d fds %d %d", &l.fds_before,
+	    &l.fds_after) == 2 && l.fds_before == l.fds_after,
+	    "rootfs launch: every fd of the launch given back");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.noproc = 1;
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs refused: its dir");
+	ok = strstr(res, "status -1 ") == res && strstr(res, " cg 0 ") != NULL &&
+	    sscanf(res, "status %*d fds %d %d", &l.fds_before,
+	    &l.fds_after) == 2 && l.fds_before == l.fds_after;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs launch: a root with no /proc refused before the "
+	    "fork: no cgroup, no fd kept");
+	PASS();
+}
+
+/*
+ * The pin, not the path: the session's cgroup made frozen first, so its
+ * launcher freezes in its sync read, after the pin and before its unshare;
+ * the label's tree swapped for another (RENAME_EXCHANGE); thawed, the
+ * container reports the pinned tree's marker.
+ */
+static void
+test_rootfs_pinned(void)
+{
+	struct st_launch	l;
+	char			res[1024], want[32];
+	int			ok;
+
+	TEST(rootfs_pinned);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (access(SESSION_CGROUP_V2_ROOT "/cgroup.controllers", F_OK) != 0)
+		SKIP("no cgroup v2");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.swap = 1;
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs pinned: its dir");
+	ok = strstr(res, "status 0 ") == res && strstr(res, " changed 1\n") !=
+	    NULL && strstr(res, "marker t\n") != NULL &&
+	    strstr(res, "marker b\n") == NULL;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs pinned: the tree swapped under its label after the "
+	    "pin: the container roots on the pinned one");
+	/* An overlay put under the root after the pin: the clone refuses. */
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.late = 1;
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs late: its dir");
+	(void)snprintf(want, sizeof(want), "status %d ", SESSION_EXIT_ROOTFS);
+	ok = strstr(res, want) == res && strstr(res, " changed 1\n") != NULL;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs pinned: an overlay under the root after the pin: "
+	    "the clone's own check refuses it");
+	PASS();
+}
+
+/*
+ * The bus starts before any mount of the compositor's: a mount over
+ * /usr/bin/dbus-daemon of a script does not change what root ran -- the
+ * bus's exe is the root's, the script never ran; the bus runs as its own
+ * user and holds no fd of the session's bus.
+ */
+static void
+test_rootfs_bus(void)
+{
+	struct st_launch	l;
+	char			res[1024], p[SESSION_PATH_MAX];
+	int			ok, ran, uid = 0;
+
+	TEST(rootfs_bus);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (access("/usr/bin/dbus-daemon", X_OK) != 0)
+		SKIP("no /usr/bin/dbus-daemon on this host");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.bus = 1;
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs bus: its dir");
+	(void)snprintf(p, sizeof(p), "%s/ran", l.dir);
+	ran = access(p, F_OK) == 0;
+	ok = strstr(res, "status 0 ") == res &&
+	    strstr(res, "dbus found 1 exe 1 uid ") != NULL &&
+	    sscanf(strstr(res, "dbus found 1 exe 1 uid "),
+	    "dbus found 1 exe 1 uid %d", &uid) == 1 && uid > 0 &&
+	    strstr(res, " held 0\n") != NULL &&
+	    !ran;
+	if (!ok)
+		printf("    %s    ran %d\n", res, ran);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs bus: the root's own dbus-daemon, not the mount over "
+	    "it; not uid 0; no fd of the session's bus");
+	PASS();
+}
+
+/*
+ * The host gone before root runs the root's code (#open-rootfs-store):
+ * the tree's own dbus-daemon, a script of the row's, sees an empty
+ * .old_root; and what it leaves in the launcher's /tmp -- a link -- is
+ * never walked through to place a mount.
+ */
+static void
+test_rootfs_host_gone(void)
+{
+	struct st_launch	l;
+	char			res[1024], want[32];
+	int			ok;
+
+	TEST(rootfs_host_gone);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.fakebus = "#!/bin/sh\nls -A /.old_root | wc -l > /run/busseen\n";
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs gone: its dir");
+	ok = strstr(res, "status 0 ") == res &&
+	    strstr(res, "busseen 0\n") != NULL;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs gone: root runs the root's code with the host "
+	    "detached");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.fakebus = "#!/bin/sh\nmkdir /tmp/x && ln -s x /tmp/a\n";
+	l.dst = "/tmp/a/b";
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs gone: its dir");
+	(void)snprintf(want, sizeof(want), "status %d ", SESSION_EXIT_ROOTFS);
+	ok = strstr(res, want) == res;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs gone: a dst through a link in the launcher's /tmp "
+	    "is refused");
 	PASS();
 }
 
@@ -5136,6 +6291,9 @@ main(int argc, char *argv[])
 	(void)argc;
 	(void)argv;
 
+	/* The rows' direct launches root on "/" (a !NDEBUG build). */
+	session_allow_host_rootfs = 1;
+
 	printf("=== session unit tests ===\n\n");
 
 	/* Validation tests — always run. */
@@ -5181,11 +6339,9 @@ main(int argc, char *argv[])
 	/* Rootfs validation -- always run. */
 	printf("\n--- rootfs validation ---\n");
 	test_validate_rootfs_host();
-	test_validate_rootfs_nonexistent();
-	test_validate_rootfs_empty_dir();
-	test_validate_rootfs_valid();
+	test_validate_rootfs_store();
+	test_validate_mount_store();
 	test_validate_home();
-	test_validate_rootfs_not_a_directory();
 	test_validate_rootfs_relative();
 
 	/* Cgroup validation tests — always run. */
@@ -5232,6 +6388,11 @@ main(int argc, char *argv[])
 	/* Launch tests — need root. */
 	printf("\n--- launch (may skip without CAP_SYS_ADMIN) ---\n");
 	test_launch_no_rootfs();
+	test_rootfs_store();
+	test_rootfs_launch();
+	test_rootfs_pinned();
+	test_rootfs_bus();
+	test_rootfs_host_gone();
 	test_launch_invalid_config();
 	test_end_str();
 	test_validate_kind();

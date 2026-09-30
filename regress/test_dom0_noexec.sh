@@ -153,8 +153,10 @@ elif [ ! -x "$NSTEST" ]; then
 	skip_note "no $NSTEST" 2
 else
 	R=$WORK/world
+	# The fixed names a root in the store carries, .old_root among them:
+	# the launcher makes none (session_rootfs_ok).
 	mkdir -p "$R/bin" "$R/proc" "$R/dev" "$R/tmp" "$R/etc" "$R/run" \
-	    "$R/sys"
+	    "$R/sys" "$R/.old_root"
 	cp "$AGENT" "$R/bin/scrotwmd"
 	chmod 0755 "$R" "$R/bin/scrotwmd"
 	# The dom0's view of the disk: the rootfs on a noexec mount.  The

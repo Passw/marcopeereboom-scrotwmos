@@ -43,8 +43,8 @@ KERNEL=${KERNEL:-$H/installer.vmlinuz}
 INITRD=${INITRD:-$H/installer.initramfs.gz}
 PLAN=${PLAN:-$REPO/scripts/appliance/plan-container.conf}
 # The container session's rootfs volume (built by mk-session-volume.sh).  When
-# the plan's session=container, the installed dom0's fstab mounts it (LABEL=
-# swm-work) at /var/lib/scrotwmos/rootfs, so phase 2 attaches it as a disk.
+# the plan's session=container, the installer copies it (LABEL= swm-work) into
+# the roots' store, /srv/container, so phase 2 attaches it as a disk.
 WORKVOL=${WORKVOL:-$H/work.img}
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}

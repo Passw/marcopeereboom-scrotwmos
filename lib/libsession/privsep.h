@@ -95,19 +95,11 @@ extern int	privsep_async_fd;
 #define PRIVSEP_EXIT_CONFIG	122
 
 /*
- * Allow rootfs="/" in the privsep monitor.  Normally rejected because
- * it exposes the host filesystem to the container (read-only, but still).
- * session_launch() handles it correctly (bind-mount staging, pivot_root,
- * recursive read-only remount), so it IS safe — just not great practice.
- *
- * Set by --rootfsislash-is-ok-with-me before privsep_init().  The
- * monitor inherits this across the fork.
- *
- * Debug/testing only — compile out with NDEBUG.
+ * rootfs="/" in the privsep monitor: session_allow_host_rootfs
+ * (session.h), set by --rootfsislash-is-ok-with-me before privsep_init();
+ * the monitor inherits it across the fork.  Debug/testing only: a
+ * !NDEBUG build.
  */
-#ifndef NDEBUG
-extern int	privsep_allow_host_rootfs;
-#endif
 
 /*
  * Runtime USB hotplug toggle (allow_hotplug in dom0.conf).  Default 0: the

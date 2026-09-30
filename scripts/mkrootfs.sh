@@ -19,8 +19,10 @@
 #
 # Roots have flavors; flavors mean distros.  One rootfs serves any
 # number of sessions and both isolation tiers (containers bind it,
-# the VM tier builds a disk from it).  The rootfs is usable with
-# session_launch(cfg->rootfs = "<target>").
+# the VM tier builds a disk from it).  A container roots on it from the
+# roots' store, /srv/<label> (doc/open-questions.html #open-rootfs-store):
+# build it there, or bind it there.  The launcher makes nothing in a root,
+# so its mount points are made here.
 #
 # Requires root.
 #
@@ -28,8 +30,8 @@
 #     sudo ./mkrootfs.sh [-f void|ubuntu|fedora] <target_dir> [extra_packages...]
 #
 # Examples:
-#     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/base
-#     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/browser firefox mesa-dri
+#     sudo ./mkrootfs.sh /srv/base
+#     sudo ./mkrootfs.sh /srv/browser firefox mesa-dri
 #     sudo ./mkrootfs.sh -f ubuntu ~/scrotwmos-root-ubuntu foot
 #     sudo ./mkrootfs.sh -f fedora ~/scrotwmos-root-fedora foot
 #
@@ -716,6 +718,18 @@ echo "mkrootfs: installing session essentials"
 #
 echo "mkrootfs: installing workstation apps"
 "${FLAVOR}_apps"
+
+# --- mount points ----------------------------------------------------------
+#
+# The launcher makes nothing in a root: pivot_root's .old_root, the fixed
+# names it mounts over, the share's mount point, and the two a session
+# config binds (the daemon at /opt/scrotwmd, a home at /home/work).
+#
+echo "mkrootfs: making the mount points"
+for _d in .old_root proc sys run dev etc share opt/scrotwmd home/work; do
+	[ -d "$TARGET/$_d" ] || install -d -m 0755 "$TARGET/$_d"
+done
+[ -d "$TARGET/tmp" ] || install -d -m 1777 "$TARGET/tmp"
 
 # --- locale ----------------------------------------------------------------
 #

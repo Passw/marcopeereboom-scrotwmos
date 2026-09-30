@@ -170,6 +170,15 @@ session_name_valid(const char *name)
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
+ * A container's root: SESSION_ROOTS_ROOT "/" and a label, root's store
+ * (doc/open-questions.html #open-rootfs-store).  The compositor names a
+ * root and the launcher, root until its drop, pivots into it and runs its
+ * bus: so only root may put a tree there, and only root may change what
+ * the launcher resolves in it.  /srv: the appliance's roots are there,
+ * and dom0_fstab lets a root disk mount at /srv/<name>.
+ */
+#define SESSION_ROOTS_ROOT	"/srv"
+/*
  * Where the monitor mounts the world's share, an image in the store under
  * the key its share blob there seals (KEYS_BLOB_SHARE), at boot: a sharing
  * world's share_dir.
@@ -239,6 +248,19 @@ session_image_path_valid(const char *path)
 
 	return (path != NULL && strncmp(path, SESSION_IMAGE_ROOT "/", rl + 1) ==
 	    0 && session_image_label_valid(path + rl + 1));
+}
+/*
+ * A root's path, as a session names it (session_rootfs): store "/" and a
+ * label of one part by the image label's charset, no '/'.  1 if valid.
+ */
+static inline int
+session_store_path_valid(const char *store, const char *path)
+{
+	size_t	rl = strlen(store);
+
+	return (path != NULL && strncmp(path, store, rl) == 0 &&
+	    path[rl] == '/' && strchr(path + rl + 1, '/') == NULL &&
+	    session_image_label_valid(path + rl + 1));
 }
 /*
  * Every image in the store opened as dirfd given the store's own time,
@@ -717,6 +739,45 @@ void	session_template_unlock(int lock_fd, int clean);
  * same, 0 if different, -1 on error.
  */
 int	session_same_inode(int fd, const char *path);
+
+/*
+ * A container's root, pinned (doc/open-questions.html #open-rootfs-store):
+ * path is store "/" <label> (session_store_path_valid), or "/" (the tests'
+ * root: refused unless session_allow_host_rootfs, in a !NDEBUG build).
+ * Walked from "/" a part at a time, no
+ * link: "/", each part of store and the label root's with no group or
+ * other write.  Then the label's mount and every mount below it: a local
+ * filesystem (xfs, ext2/3/4, btrfs, tmpfs, erofs, squashfs), not idmapped.
+ * "/" is held to the owner rule alone.  *pin gets an O_PATH fd of the
+ * root; 0, or -1 with errbuf filled (errbuf is required, as in
+ * session_rootfs_ok).  session_launch calls it before its fork with
+ * SESSION_ROOTS_ROOT; the store is an argument for the tests.
+ */
+int	session_rootfs_pin(const char *path, const char *store, int *pin,
+	    char *errbuf, size_t errlen);
+
+/*
+ * The pinned root's tree, for cfg, a check only (nothing is made): the
+ * fixed names (.old_root, proc, sys, tmp, run, dev, etc; share for a
+ * share session) real directories, never links -- in "/" .old_root and
+ * share may be absent, the launcher makes them there; etc root's, no
+ * group or other write.  In a store root: a bin or usr/bin; etc/passwd,
+ * group and nsswitch.conf, when there, files root's with no group or
+ * other write, never links (the passwd overlay and the bus read them as
+ * root); usr/bin/dbus-daemon's path walked always, so a root with none
+ * cannot gain one but by root, and when it has one, what root loads for
+ * the bus root's (no group or other write, no link but lib and lib64,
+ * whose targets are walked the same way) and no etc/ld.so.preload.  Each
+ * mount dst not under /tmp or /run: present in
+ * the tree as a directory for a directory src, else not one, no part a
+ * link, every directory above it root's with no group or other write.
+ * 0, or -1 with errbuf filled.
+ */
+int	session_rootfs_ok(int pin, const struct session_config *cfg,
+	    char *errbuf, size_t errlen);
+
+/* A container may root on "/" (a !NDEBUG build and this set: the tests). */
+extern int	session_allow_host_rootfs;
 
 /*
  * The descriptors the exec'd program inherits, into keep of

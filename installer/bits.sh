@@ -223,14 +223,14 @@ if [ "$SESSION" = container ]; then
 	# from the swm-work source volume (the qemu vdb in the demo, or a USB
 	# partition on metal).  It must land on the TARGET disk because the box
 	# reboots off that disk, not off the install medium -- the medium is gone
-	# at runtime.  Copied as a writable directory (/var/lib/scrotwmos/rootfs):
-	# the container self-binds and pivot_roots into it, and a rw root lets the
-	# session machinery make its runtime mountpoints (.old_root, the binds) --
-	# a ro rootfs cannot.
+	# at runtime.  Copied into the roots' store, /srv/container: a container's
+	# rootfs is /srv/<label>, root's, and the launcher makes nothing in it
+	# (doc/open-questions.html #open-rootfs-store) -- so its mount points
+	# (.old_root, /opt/scrotwmd, /home/work) are made here, after the copy.
 	# scrotwmd runs INSIDE from the dom0 tree, bind-mounted at /opt/scrotwmd
 	# (its libs resolve from the rootfs).  Writable home /srv/work (uid 500001)
 	# bound at /home/work.
-	install -d -m 0755 "$ROOT/var/lib/scrotwmos/rootfs"
+	install -d -m 0755 "$ROOT/srv/container"
 	install -d -m 0700 "$ROOT/srv/work"
 	chown 500001:500001 "$ROOT/srv/work"
 	# The container source is REQUIRED for session=container: without it the
@@ -244,7 +244,9 @@ if [ "$SESSION" = container ]; then
 	mount -o ro,nouuid "$_srcdev" "$_srcmnt" 2>/dev/null || \
 	    die "cannot mount the swm-work source volume ($_srcdev)"
 	echo "bits: copying the container rootfs from $_srcdev (this takes a while)"
-	cp -a "$_srcmnt"/. "$ROOT/var/lib/scrotwmos/rootfs/"
+	cp -a "$_srcmnt"/. "$ROOT/srv/container/"
+	install -d -m 0755 "$ROOT/srv/container/.old_root" \
+	    "$ROOT/srv/container/opt/scrotwmd" "$ROOT/srv/container/home/work"
 	# The copy is already done; a stubborn ro/ramdisk umount must not
 	# fail the whole install under set -e (it dies at reboot anyway).
 	umount "$_srcmnt" 2>/dev/null || true
@@ -272,7 +274,7 @@ bind[poweroff]		= XF86PowerOff
 
 # The default session: a container holding the full app suite.
 session_isolation[work]	= container
-session_rootfs[work]	= /var/lib/scrotwmos/rootfs
+session_rootfs[work]	= /srv/container
 session_mount[work]	= /usr/lib/scrotwmos/build/bin/scrotwmd /opt/scrotwmd ro
 session_daemon[work]	= /opt/scrotwmd/scrotwmd
 session_net[work]	= host

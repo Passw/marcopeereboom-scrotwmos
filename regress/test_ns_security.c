@@ -35,6 +35,7 @@
 #define _GNU_SOURCE
 
 #include "lib/libsession/session.h"
+#include "regress/root_store.h"
 
 #include <errno.h>
 #include <sched.h>
@@ -135,6 +136,7 @@ main(int argc, char *argv[])
 {
 	struct session_config	cfg;
 	const char		*rootfs;
+	char			 store[SESSION_PATH_MAX];
 	ssize_t			total, n;
 	pid_t			pid;
 	int			status;
@@ -156,6 +158,12 @@ main(int argc, char *argv[])
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "nstest";
 	cfg.rootfs = rootfs;
+	/* A tree it was given: bound in the roots' store (root_store.h). */
+	if (strcmp(rootfs, "/") != 0) {
+		if (root_store_bind(rootfs, "tree", store, sizeof(store)) != 0)
+			return (1);
+		cfg.rootfs = store;
+	}
 	cfg.socket_path = "/unused";
 	cfg.daemon_path = "/bin/ns_verifier";
 	cfg.gpu = 0;

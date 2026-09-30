@@ -670,7 +670,7 @@ test_config_validate_basics(void)
 	/* Empty name. */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "";
-	cfg.rootfs = "/rootfs";
+	cfg.rootfs = SESSION_ROOTS_ROOT "/test";
 	cfg.socket_path = "/sock";
 	cfg.daemon_path = "/bin/daemon";
 	cfg.net = SESSION_NET_NONE;
@@ -690,7 +690,7 @@ test_config_validate_basics(void)
 	/* Invalid net policy (0 = uninitialized). */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "test";
-	cfg.rootfs = "/rootfs";
+	cfg.rootfs = SESSION_ROOTS_ROOT "/test";
 	cfg.socket_path = "/sock";
 	cfg.daemon_path = "/bin/daemon";
 	cfg.net = 0;
@@ -715,7 +715,7 @@ test_config_validate_basics(void)
 	/* Valid config. */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "test";
-	cfg.rootfs = "/rootfs";
+	cfg.rootfs = SESSION_ROOTS_ROOT "/test";
 	cfg.socket_path = "/sock";
 	cfg.daemon_path = "/bin/daemon";
 	cfg.net = SESSION_NET_NONE;
@@ -734,7 +734,7 @@ test_config_validate_mounts(void)
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "test";
-	cfg.rootfs = "/rootfs";
+	cfg.rootfs = SESSION_ROOTS_ROOT "/test";
 	cfg.socket_path = "/sock";
 	cfg.daemon_path = "/bin/daemon";
 	cfg.net = SESSION_NET_NONE;

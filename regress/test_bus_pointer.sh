@@ -65,6 +65,19 @@ PPMREGION="$ROOT/build/regress/ppm_region"
 [ -n "$GRIM" ] && [ -n "$WTYPE" ] && [ -n "$WLRCTL" ] && [ -x "$PPMREGION" ] ||
     skip "grim, wtype, wlrctl or ppm_region not available"
 
+# The roots' store (doc/open-questions.html #open-rootfs-store): a
+# container's rootfs is /srv/<label>, root's, and the launcher makes
+# nothing in it.  swm-wl runs with ROOTFS bound at /srv/e2e in a mount
+# namespace of its own; the tree's mount points are made here once,
+# root's, and said.  /srv is made on the host once if absent.
+sudo -n mkdir -p -m 0755 /srv
+for _d in .old_root opt/scrotwmd opt/regress home/work; do
+	[ -d "$ROOTFS/$_d" ] && continue
+	echo "setup: making $ROOTFS/$_d (a mount point the launcher no longer" \
+	    "makes)"
+	sudo -n sh -c 'umask 022 && mkdir -p -m 0755 "$1"' _ "$ROOTFS/$_d"
+done
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/busptr.XXXXXX")
 HOMEDIR="$WORK/home"
 mkdir -p "$HOMEDIR"
@@ -113,7 +126,7 @@ bar_font		= Terminus:pixelsize=16
 wayland_output_width	= 1280
 wayland_output_height	= 1024
 session_isolation[work]	= container
-session_rootfs[work]	= $ROOTFS
+session_rootfs[work]	= /srv/e2e
 session_mount[work]	= $(dirname "$SCROTWMD") /opt/scrotwmd ro
 session_mount[work]	= $ROOT/build/regress /opt/regress ro
 session_mount[work]	= $HOMEDIR /home/work rw
@@ -127,8 +140,12 @@ workspace_session[1]	= work
 program[app]		= /opt/regress/wl_test_client -c $_color -t $_tag$_g -d 120000
 bind[app]		= MOD+a
 EOF
-	sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 \
-	    XDG_RUNTIME_DIR="$WORK" "$SWM_WL" -f "$WORK/swm.conf" \
+	sudo unshare -m --propagation private sh -c '
+	    mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /srv &&
+	    mkdir /srv/e2e && mount --rbind "$1" /srv/e2e || exit 2
+	    exec env WLR_BACKENDS=headless WLR_RENDERER=pixman \
+		WLR_HEADLESS_OUTPUTS=1 XDG_RUNTIME_DIR="$2" "$3" -f "$4"' \
+	    _ "$ROOTFS" "$WORK" "$SWM_WL" "$WORK/swm.conf" \
 	    > "$WORK/wm.log" 2>&1 &
 	_i=0
 	while [ $_i -lt 200 ]; do

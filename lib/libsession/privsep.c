@@ -137,9 +137,6 @@ int				privsep_async_fd = -1;
 #define SCREEN_THROTTLE_MAX_S	60	/* doubling stops here */
 static unsigned int		screen_fails;
 static struct timespec		screen_notbefore;
-#ifndef NDEBUG
-int				privsep_allow_host_rootfs;
-#endif
 /*
  * Runtime USB hotplug, off by default (the appliance's BadUSB defense).  Set by
  * the compositor from allow_hotplug in dom0.conf BEFORE privsep_init(), so the
@@ -506,7 +503,7 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0' &&
 		    cfg->kind != SESSION_KIND_VM) {
 #ifndef NDEBUG
-			if (!privsep_allow_host_rootfs) {
+			if (!session_allow_host_rootfs) {
 #endif
 				(void)snprintf(errbuf, errlen,
 				    "rootfs must not be host root");

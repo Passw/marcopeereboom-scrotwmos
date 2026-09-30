@@ -46,6 +46,7 @@
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/session.h"	/* session_allow_host_rootfs */
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
 #include <sys/mount.h>			/* Linux mount(2) for the PID 1 bringup */
@@ -9635,19 +9636,18 @@ main(int argc, char **argv)
 	 * container sessions.  Must happen before getopt() which doesn't
 	 * understand long options.
 	 *
-	 * session_launch() handles rootfs="/" correctly (bind-mount staging,
-	 * pivot_root, recursive read-only remount), but it exposes the host
-	 * filesystem read-only.  The flag name is intentionally ridiculous.
+	 * session_launch() handles rootfs="/" as it does a store root (the
+	 * pinned tree cloned onto itself, pivot_root, recursive read-only
+	 * remount), but it exposes the host filesystem read-only.  The flag name is intentionally ridiculous.
 	 * Compiled out with NDEBUG.
 	 */
 	{
-		extern int privsep_allow_host_rootfs;
 		int	i, j;
 
 		for (i = 1; i < argc; i++) {
 			if (strcmp(argv[i],
 			    "--rootfsislash-is-ok-with-me") == 0) {
-				privsep_allow_host_rootfs = 1;
+				session_allow_host_rootfs = 1;
 				warnx("rootfs=/ allowed (you asked for it)");
 				/* Remove from argv so getopt doesn't choke. */
 				for (j = i; j < argc - 1; j++)

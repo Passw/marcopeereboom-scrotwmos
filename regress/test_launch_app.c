@@ -24,12 +24,17 @@
  *
  * Examples:
  *     sudo test_launch_app /usr/bin/foot
- *     sudo test_launch_app --rootfs /var/lib/scrotwmos/rootfs/terminal /usr/bin/foot
+ *     sudo test_launch_app --rootfs /srv/terminal /usr/bin/foot
+ *
+ * A --rootfs tree is bound in the roots' store, /srv/tree, in this
+ * program's own mount namespace (root_store.h): any tree, root's, with its
+ * mount points.
  */
 
 #define _GNU_SOURCE
 
 #include "lib/libsession/session.h"
+#include "regress/root_store.h"
 
 #include <errno.h>
 #include <sched.h>
@@ -78,6 +83,7 @@ main(int argc, char *argv[])
 	const char		*sudo_gid_str;
 	const char		*progname;
 	const char		*rootfs;
+	char			 store[SESSION_PATH_MAX];
 	pid_t			 pid;
 	int			 status;
 	char			 wl_sock_src[256];
@@ -96,7 +102,7 @@ main(int argc, char *argv[])
 		    "usage: %s [--rootfs <path>] <binary> [args...]\n"
 		    "\n"
 		    "example: sudo %s /usr/bin/foot\n"
-		    "         sudo %s --rootfs /var/lib/scrotwmos/rootfs/base "
+		    "         sudo %s --rootfs /srv/base "
 		    "/usr/bin/foot\n",
 		    progname, progname, progname);
 		return (1);
@@ -137,6 +143,12 @@ main(int argc, char *argv[])
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "app";
 	cfg.rootfs = rootfs;
+	/* A tree it was given: bound in the roots' store (root_store.h). */
+	if (strcmp(rootfs, "/") != 0) {
+		if (root_store_bind(rootfs, "tree", store, sizeof(store)) != 0)
+			return (1);
+		cfg.rootfs = store;
+	}
 	cfg.daemon_path = argv[1];
 	cfg.gpu = 1;
 	cfg.net = SESSION_NET_HOST;
