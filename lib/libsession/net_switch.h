@@ -198,6 +198,7 @@ struct net_switch_port {
 	int			fd;	/* -1: slot free */
 	uint64_t		cookie;	/* the socket itself, however dup'd */
 	uint16_t		tag;
+	int			tap;	/* a container's tap, not a socket */
 	int			polled;	/* poll asked for POLLIN since add */
 	int			down;	/* the peer is gone: never polled */
 	uint64_t		rate;	/* bytes a second */
@@ -273,6 +274,20 @@ void	net_switch_init(struct net_switch *sw);
 int	net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 	    uint64_t rate, uint64_t burst, uint64_t now);
 
+/*
+ * Take fd as the port for tag, as net_switch_port_add does, but a tap:
+ * a container's, in its own netns (stage 5).  Proved by fstat alone --
+ * a character device 10:200, /dev/net/tun -- as the trunk has no ioctl
+ * for it; the monitor proved its flags (IFF_TAP | IFF_NO_PI, no
+ * VNET_HDR) and made it non-blocking.  No identity check: every tun fd
+ * is the one /dev/net/tun inode, and the monitor makes each tap once and
+ * is the only sender; a second port on one tag is refused, as ever.
+ * -1 with errno EINVAL for a tag, rate or burst out of range or an fd
+ * that is no tun; EEXIST for a tag in use; ENOSPC.
+ */
+int	net_switch_tap_add(struct net_switch *sw, int fd, uint16_t tag,
+	    uint64_t rate, uint64_t burst, uint64_t now);
+
 /* Close and forget the port for tag.  -1 with errno ENOENT if none. */
 int	net_switch_port_del(struct net_switch *sw, uint16_t tag);
 
@@ -287,6 +302,8 @@ void	net_switch_close(struct net_switch *sw);
  */
 #define NET_SWITCH_CTL_LINK_DOWN 3
 #define NET_SWITCH_CTL_LINK_UP	4
+/* A container's tap (stage 5): an ADD, its fd a tap's. */
+#define NET_SWITCH_CTL_ADD_TAP	5
 
 /* One control record; host byte order, both ends one release. */
 struct net_switch_ctl {

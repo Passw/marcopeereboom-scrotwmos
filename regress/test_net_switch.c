@@ -29,14 +29,24 @@
 #include "lib/libsession/net_switch.h"
 #include "regress/fail_on.h"
 
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <arpa/inet.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <linux/if_tun.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <net/if.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1785,8 +1795,8 @@ test_ctl_proto(void)
 	proto("ctl: DEL with a burst: EPROTO", &r, sizeof(r), 0);
 	r = rec(0, 5, 0, 0);
 	proto("ctl: op 0: EPROTO", &r, sizeof(r), 0);
-	r = rec(5, 5, FREE, FREE);
-	proto("ctl: op 5: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(6, 5, FREE, FREE);
+	proto("ctl: op 6, none: EPROTO, the fd closed", &r, sizeof(r), 1);
 	r = rec(NET_SWITCH_CTL_LINK_UP, 1, 0, 0);
 	proto("ctl: LINK with a tag: EPROTO", &r, sizeof(r), 0);
 	r = rec(NET_SWITCH_CTL_LINK_DOWN, 0, 1, 0);
@@ -1961,6 +1971,433 @@ test_ctl_send(void)
 	close(m);
 }
 
+
+/* --- a container's tap (stage 5) --------------------------------------- */
+
+/*
+ * The tap rows run in a user namespace and a netns of their own: its root
+ * holds CAP_NET_ADMIN there, so a plain user makes taps, and the host's
+ * links are never touched.  IPv6 off first, so the kernel sends nothing
+ * of its own (RS, DAD, MLD) out a tap that goes up.
+ */
+static int
+tap_world(void)
+{
+	static const char	*ip6[] = {
+		"/proc/sys/net/ipv6/conf/all/disable_ipv6",
+		"/proc/sys/net/ipv6/conf/default/disable_ipv6"
+	};
+	size_t			 i;
+	int			 fd;
+
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+		return (-1);
+	for (i = 0; i < sizeof(ip6) / sizeof(ip6[0]); i++)
+		if ((fd = open(ip6[i], O_WRONLY | O_CLOEXEC)) != -1) {
+			(void)!write(fd, "1\n", 2);
+			(void)close(fd);
+		}
+	return (0);
+}
+
+/* A tap named name, as the monitor opens one: its fd, or -1. */
+static int
+tap_open(const char *name)
+{
+	struct ifreq	ifr;
+	int		fd;
+
+	if ((fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC)) == -1)
+		return (-1);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL;
+	if (ioctl(fd, TUNSETIFF, &ifr) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/* A link's flags (up or down) or MTU set: 0, or -1. */
+static int
+tap_link(const char *name, int up, int mtu)
+{
+	struct ifreq	ifr;
+	int		s, rv = -1;
+
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+	if (mtu > 0) {
+		ifr.ifr_mtu = mtu;
+		rv = ioctl(s, SIOCSIFMTU, &ifr);
+	} else if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+		if (up)
+			ifr.ifr_flags |= IFF_UP;
+		else
+			ifr.ifr_flags &= ~IFF_UP;
+		rv = ioctl(s, SIOCSIFFLAGS, &ifr);
+	}
+	(void)close(s);
+	return (rv);
+}
+
+/* A link deleted by name over rtnetlink, acked: 0, or -1. */
+static int
+tap_del(const char *name)
+{
+	struct {
+		struct nlmsghdr		h;
+		struct ifinfomsg	i;
+		struct rtattr		a;
+		char			n[IFNAMSIZ];
+	}			req;
+	struct {
+		struct nlmsghdr		h;
+		struct nlmsgerr		e;
+	}			ack;
+	int			s, rv = -1;
+
+	if ((s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1)
+		return (-1);
+	memset(&req, 0, sizeof(req));
+	req.h.nlmsg_len = sizeof(req);
+	req.h.nlmsg_type = RTM_DELLINK;
+	req.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+	req.i.ifi_family = AF_UNSPEC;
+	req.a.rta_type = IFLA_IFNAME;
+	req.a.rta_len = (unsigned short)RTA_LENGTH(IFNAMSIZ);
+	(void)strlcpy(req.n, name, sizeof(req.n));
+	if (send(s, &req, sizeof(req), 0) == (ssize_t)sizeof(req) &&
+	    recv(s, &ack, sizeof(ack), 0) >= (ssize_t)sizeof(ack.h) &&
+	    ack.h.nlmsg_type == NLMSG_ERROR && ack.e.error == 0)
+		rv = 0;
+	(void)close(s);
+	return (rv);
+}
+
+/*
+ * The container's side of a tap, a packet socket on it: what it sends
+ * goes out the tap to its reader, the switch; what the switch writes is
+ * what it hears.  Its fd, or -1.
+ */
+static int
+tap_peer(const char *name)
+{
+	struct sockaddr_ll	sll;
+	int			s;
+
+	if ((s = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    htons(ETH_P_ALL))) == -1)
+		return (-1);
+	memset(&sll, 0, sizeof(sll));
+	sll.sll_family = AF_PACKET;
+	sll.sll_protocol = htons(ETH_P_ALL);
+	if ((sll.sll_ifindex = (int)if_nametoindex(name)) == 0 ||
+	    bind(s, (struct sockaddr *)&sll, sizeof(sll)) != 0) {
+		(void)close(s);
+		return (-1);
+	}
+	return (s);
+}
+
+/* An incoming frame on the peer (not its own sends), into b: its size. */
+static ssize_t
+tap_heard(int s, uint8_t *b, size_t len)
+{
+	struct sockaddr_ll	from;
+	socklen_t		fl;
+	ssize_t			n;
+	int			i;
+
+	for (i = 0; i < 100; i++) {
+		fl = sizeof(from);
+		n = recvfrom(s, b, len, 0, (struct sockaddr *)&from, &fl);
+		if (n >= 0 && from.sll_pkttype != PACKET_OUTGOING)
+			return (n);
+		/* A link that went down leaves ENETDOWN once: not the end. */
+		if (n == -1 && errno != EAGAIN && errno != ENETDOWN)
+			return (-1);
+		if (n == -1)
+			(void)poll(NULL, 0, 10);
+	}
+	return (-1);
+}
+
+/* Poll the switch's ports until the kernel answers, bounded. */
+static ssize_t
+tap_up(struct net_switch *sw, struct pollfd *pfd)
+{
+	ssize_t	n;
+	int	i;
+
+	for (i = 0; i < 100; i++) {
+		(void)net_switch_poll(sw, pfd, 1, T0);
+		(void)poll(pfd, NET_SWITCH_PORTS, 10);
+		if ((n = net_switch_up(sw, pfd, seg, whole(TMAX), T0)) != 0)
+			return (n);
+	}
+	return (0);
+}
+
+static void
+test_tap_add(void)
+{
+	struct net_switch	sw;
+	int			a, b, d, sv[2], nul, fuse, ok;
+
+	net_switch_init(&sw);
+	a = tap_open("swmc2");
+	b = tap_open("swmc3");
+	CHECK(a != -1 && b != -1, "tap: two taps made, in the test's netns");
+	CHECK(net_switch_tap_add(&sw, a, 2, FREE, FREE, T0) == 0 &&
+	    net_switch_tap_add(&sw, b, 3, FREE, FREE, T0) == 0 &&
+	    sw.port[slot_of(&sw, 2)].tap && sw.port[slot_of(&sw, 3)].tap,
+	    "tap: two taps, every tun fd the one inode, both ports");
+	errno = 0;
+	d = dup(a);
+	ok = net_switch_tap_add(&sw, d, 2, FREE, FREE, T0) == -1 &&
+	    errno == EEXIST;
+	CHECK(ok, "tap: a second port on a tag in use: EEXIST");
+	if (d != -1)
+		close(d);
+	nul = open("/dev/null", O_RDWR | O_CLOEXEC);
+	fuse = open("/dev/fuse", O_RDWR | O_CLOEXEC);
+	ok = net_switch_pair(sv) == 0;
+	errno = 0;
+	ok = ok && net_switch_tap_add(&sw, sv[0], 4, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL;
+	errno = 0;
+	ok = ok && net_switch_tap_add(&sw, nul, 4, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL;
+	errno = 0;
+	ok = ok && fuse != -1 &&
+	    net_switch_tap_add(&sw, fuse, 4, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL;
+	errno = 0;
+	ok = ok && net_switch_tap_add(&sw, -1, 4, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL;
+	errno = 0;
+	ok = ok && net_switch_tap_add(&sw, a, 0, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL;
+	CHECK(ok, "tap: a socket, /dev/null, 10:229 (fuse), no fd, a bad tag: "
+	    "EINVAL");
+	errno = 0;
+	d = dup(a);
+	CHECK(net_switch_port_add(&sw, d, 4, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL, "tap: a tap as a socket port: EINVAL");
+	if (d != -1)
+		close(d);
+	CHECK(net_switch_port_add(&sw, sv[0], 4, FREE, FREE, T0) == 0 &&
+	    !sw.port[slot_of(&sw, 4)].tap,
+	    "tap: a socket port beside taps: added, a socket");
+	close(sv[1]);
+	close(nul);
+	if (fuse != -1)
+		close(fuse);
+	net_switch_close(&sw);
+}
+
+static void
+test_tap_frames(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[2000], g[2100];
+	int			fd, peer = -1, s;
+	ssize_t			n;
+
+	net_switch_init(&sw);
+	if ((fd = tap_open("swmc5")) == -1 || tap_link("swmc5", 1, 0) != 0 ||
+	    (peer = tap_peer("swmc5")) == -1 ||
+	    net_switch_tap_add(&sw, fd, 5, FREE, FREE, T0) != 0) {
+		CHECK(0, "tap frames: setup");
+		if (fd != -1)
+			close(fd);
+		if (peer != -1)
+			close(peer);
+		return;
+	}
+	s = slot_of(&sw, 5);
+	/* Up: the container sends; the switch reads it tagged. */
+	mkframe(f, 100, 0x88b5, 1);
+	memset(f, 0xff, ETH_ALEN);
+	n = send(peer, f, 100, 0);
+	CHECK(n == 100 && tap_up(&sw, pfd) == 104 && trunk[12] == 0x81 &&
+	    trunk[13] == 0x00 && trunk[15] == 5 &&
+	    memcmp(trunk + 16, f + 12, 88) == 0,
+	    "tap up: the container's frame, tagged with its port");
+	/* A frame past ETH_FRAME_LEN: read whole into the sink, dropped. */
+	(void)tap_link("swmc5", 0, 9000);
+	mkframe(f, 1600, 0x88b5, 2);
+	memset(f, 0xff, ETH_ALEN);
+	(void)send(peer, f, 1600, 0);
+	mkframe(f, 80, 0x88b5, 3);
+	memset(f, 0xff, ETH_ALEN);
+	(void)send(peer, f, 80, 0);
+	n = tap_up(&sw, pfd);
+	CHECK(n == 84 && trunk[16] == f[12] && sw.port[s].st.up_bad == 1 &&
+	    !sw.port[s].down,
+	    "tap up: a frame too big dropped, counted; the next whole");
+	/* Down: the switch writes; the container hears it, untagged. */
+	mktrunk(g, 120, ETH_P_8021Q, 5, 4);
+	memset(g, 0xff, ETH_ALEN);
+	down1(&sw, g, 120);
+	n = tap_heard(peer, f, sizeof(f));
+	CHECK(n == 116 && memcmp(f, g, 12) == 0 &&
+	    memcmp(f + 12, g + 16, 104) == 0 && sw.port[s].st.down_frames == 1,
+	    "tap down: the net VM's frame, its tag taken off");
+	/* Down to a tap that is down: EIO, dropped, the port kept. */
+	(void)tap_link("swmc5", 0, 0);
+	down1(&sw, g, 120);
+	CHECK(sw.port[s].st.down_full == 1 && sw.port[s].st.down_err == 0 &&
+	    !sw.port[s].down,
+	    "tap down: a tap down takes nothing (EIO): dropped, kept");
+	(void)tap_link("swmc5", 1, 0);
+	down1(&sw, g, 120);
+	CHECK(tap_heard(peer, f, sizeof(f)) == 116 &&
+	    sw.port[s].st.down_frames == 2, "tap down: up again, frames pass");
+	close(peer);
+	net_switch_close(&sw);
+}
+
+/* The device unregistered under the switch: POLLERR, then EBADFD. */
+static void
+test_tap_gone(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			g[120];
+	int			fd, s, i, err = 0;
+
+	net_switch_init(&sw);
+	if ((fd = tap_open("swmc6")) == -1)
+		s = -1;
+	else if (net_switch_tap_add(&sw, fd, 6, FREE, FREE, T0) != 0) {
+		close(fd);
+		s = -1;
+	} else if ((s = slot_of(&sw, 6)) >= 0 && tap_del("swmc6") != 0)
+		s = -1;
+	if (s < 0) {
+		CHECK(0, "tap gone: setup");
+		net_switch_close(&sw);
+		return;
+	}
+	for (i = 0; i < 100 && !sw.port[s].down; i++) {
+		(void)net_switch_poll(&sw, pfd, 1, T0);
+		(void)poll(pfd, NET_SWITCH_PORTS, 10);
+		err |= (pfd[s].revents & POLLERR) != 0;
+		(void)net_switch_up(&sw, pfd, seg, whole(TMAX), T0);
+	}
+	CHECK(err && sw.port[s].down,
+	    "tap gone: its device unregistered, POLLERR: the port down");
+	sw.port[s].down = 0;		/* as if the poll had not come yet */
+	mktrunk(g, sizeof(g), ETH_P_8021Q, 6, 7);
+	down1(&sw, g, sizeof(g));
+	CHECK(sw.port[s].down && sw.port[s].st.down_err == 1,
+	    "tap gone: a write, EBADFD: the port down, counted");
+	net_switch_close(&sw);
+}
+
+/* A trunk restart: frames queued in a tap reach the new switch. */
+static void
+test_tap_restart(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	int			fd, keep = -1, peer = -1, i, ok = 1;
+
+	net_switch_init(&sw);
+	if ((fd = tap_open("swmc7")) == -1 || (keep = dup(fd)) == -1 ||
+	    tap_link("swmc7", 1, 0) != 0 || (peer = tap_peer("swmc7")) == -1 ||
+	    net_switch_tap_add(&sw, fd, 7, FREE, FREE, T0) != 0) {
+		CHECK(0, "tap restart: setup");
+		if (fd != -1)
+			close(fd);
+		if (keep != -1)
+			close(keep);
+		if (peer != -1)
+			close(peer);
+		return;
+	}
+	for (i = 0; i < 3; i++) {
+		mkframe(f, 64, 0x88b5, (uint8_t)(10 + i));
+		memset(f, 0xff, ETH_ALEN);
+		(void)send(peer, f, 64, 0);
+	}
+	net_switch_close(&sw);		/* the net VM's VMM dies */
+	net_switch_init(&sw);
+	if (net_switch_tap_add(&sw, keep, 7, FREE, FREE, T0) != 0) {
+		close(keep);
+		ok = 0;
+	}
+	for (i = 0; ok && i < 3; i++)
+		if (tap_up(&sw, pfd) != 68 || trunk[16] != 0x88)
+			ok = 0;
+	CHECK(ok, "tap restart: frames queued in the tap reach the new switch "
+	    "through the monitor's fd");
+	close(peer);
+	net_switch_close(&sw);
+}
+
+/* ADD_TAP on the control socket: a tap taken; a socket refused. */
+static void
+test_tap_ctl(void)
+{
+	struct net_switch	sw;
+	struct net_switch_ctl	r;
+	uint32_t		tag;
+	int			link, m, t, fd, sv[2], free1;
+
+	net_switch_init(&sw);
+	if (ctl_pair(&m, &t) != 0 || (fd = tap_open("swmc8")) == -1 ||
+	    net_switch_pair(sv) != 0) {
+		CHECK(0, "tap ctl: setup");
+		return;
+	}
+	r = rec(NET_SWITCH_CTL_ADD_TAP, 8, FREE, FREE);
+	CHECK(net_switch_ctl_send(m, &r, fd) == 0 &&
+	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 8 &&
+	    sw.port[slot_of(&sw, 8)].tap, "tap ctl: ADD_TAP: the tap a port");
+	close(fd);
+	r = rec(NET_SWITCH_CTL_ADD_TAP, 9, FREE, FREE);
+	(void)net_switch_ctl_send(m, &r, sv[0]);
+	free1 = lowest_free();
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	    errno == EINVAL && lowest_free() == free1 && slot_of(&sw, 9) == -1,
+	    "tap ctl: ADD_TAP of a socket: EINVAL, the fd that came closed");
+	r = rec(NET_SWITCH_CTL_ADD_TAP, 9, FREE, FREE);
+	(void)net_switch_ctl_send(m, &r, -1);
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	    errno == EPROTO, "tap ctl: ADD_TAP with no fd: EPROTO");
+	close(sv[0]);
+	close(sv[1]);
+	close(m);
+	close(t);
+	net_switch_close(&sw);
+}
+
+static void
+test_tap(void)
+{
+	if (tap_world() != 0) {
+		CHECK(0, "tap: a user namespace and a netns of the test's own "
+		    "(unprivileged user namespaces off?)");
+		return;
+	}
+	test_tap_add();
+	test_tap_frames();
+	test_tap_gone();
+	test_tap_restart();
+	test_tap_ctl();
+}
+
 int
 main(void)
 {
@@ -1992,6 +2429,7 @@ main(void)
 	test_ctl_narrow();
 	test_ctl_cmsg();
 	test_ctl_send();
+	test_tap();		/* last: it leaves for a netns of its own */
 	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
 	return (failures != 0);
 }

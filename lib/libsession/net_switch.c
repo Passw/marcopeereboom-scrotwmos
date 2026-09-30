@@ -25,6 +25,9 @@
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 
 #include <errno.h>
@@ -217,18 +220,60 @@ sock_ok(int fd, int rights)
 	    getpeername(fd, (struct sockaddr *)&peer, &len) == 0);
 }
 
+/* A port's tag, rate and burst in range (net_switch_port_add). */
+static int
+port_args_ok(uint16_t tag, uint64_t rate, uint64_t burst)
+{
+	return (tag >= BUS_NET_TAG_MIN && tag <= BUS_NET_TAG_MAX &&
+	    rate != 0 && rate <= NET_SWITCH_RATE_MAX && burst != 0 &&
+	    burst <= NET_SWITCH_RATE_MAX && burst >= rate / 500);
+}
+
+/*
+ * The port in the first free slot, its tag taken; the socket's cookie,
+ * 0 for a tap.  -1 with errno EEXIST for a tag in use, ENOSPC.
+ */
+static int
+port_take(struct net_switch *sw, int fd, uint16_t tag, uint64_t rate,
+    uint64_t burst, uint64_t now, uint64_t cookie, int tap)
+{
+	struct net_switch_port	*p;
+	int			 i, slot = -1;
+
+	for (i = 0; i < NET_SWITCH_PORTS && slot == -1; i++)
+		if (sw->port[i].fd == -1)
+			slot = i;
+	if (sw->bytag[tag] != 0) {
+		errno = EEXIST;
+		return (-1);
+	}
+	if (slot == -1) {
+		errno = ENOSPC;
+		return (-1);
+	}
+	p = &sw->port[slot];
+	memset(p, 0, sizeof(*p));
+	p->fd = fd;
+	p->cookie = cookie;
+	p->tap = tap;
+	p->tag = tag;
+	p->rate = rate;
+	p->burst = burst;
+	p->tokens = (int64_t)burst;
+	p->stamp = now;
+	sw->bytag[tag] = (uint8_t)(slot + 1);
+	return (0);
+}
+
 int
 net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
     uint64_t rate, uint64_t burst, uint64_t now)
 {
-	struct net_switch_port	*p;
 	uint64_t		 cookie = 0;
 	socklen_t		 len;
-	int			 i, slot = -1;
+	int			 i;
 
-	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX ||
-	    rate == 0 || rate > NET_SWITCH_RATE_MAX || burst == 0 ||
-	    burst > NET_SWITCH_RATE_MAX || burst < rate / 500) {
+	if (!port_args_ok(tag, rate, burst)) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -247,34 +292,32 @@ net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 	 */
 	len = sizeof(cookie);
 	(void)getsockopt(fd, SOL_SOCKET, SO_COOKIE, &cookie, &len);
-	for (i = 0; i < NET_SWITCH_PORTS; i++) {
-		p = &sw->port[i];
-		if (p->fd != -1 && p->cookie == cookie) {
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		if (sw->port[i].fd != -1 && !sw->port[i].tap &&
+		    sw->port[i].cookie == cookie) {
 			errno = EEXIST;
 			return (-1);
 		}
-		if (p->fd == -1 && slot == -1)
-			slot = i;
-	}
-	if (sw->bytag[tag] != 0) {
-		errno = EEXIST;
+	return (port_take(sw, fd, tag, rate, burst, now, cookie, 0));
+}
+
+int
+net_switch_tap_add(struct net_switch *sw, int fd, uint16_t tag,
+    uint64_t rate, uint64_t burst, uint64_t now)
+{
+	struct stat	st;
+
+	if (!port_args_ok(tag, rate, burst)) {
+		errno = EINVAL;
 		return (-1);
 	}
-	if (slot == -1) {
-		errno = ENOSPC;
+	/* /dev/net/tun, 10:200, and nothing else. */
+	if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
+	    major(st.st_rdev) != 10 || minor(st.st_rdev) != 200) {
+		errno = EINVAL;
 		return (-1);
 	}
-	p = &sw->port[slot];
-	memset(p, 0, sizeof(*p));
-	p->fd = fd;
-	p->cookie = cookie;
-	p->tag = tag;
-	p->rate = rate;
-	p->burst = burst;
-	p->tokens = (int64_t)burst;
-	p->stamp = now;
-	sw->bytag[tag] = (uint8_t)(slot + 1);
-	return (0);
+	return (port_take(sw, fd, tag, rate, burst, now, 0, 1));
 }
 
 int
@@ -451,7 +494,7 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, int *link,
     uint32_t *tag)
 {
 	struct net_switch_ctl	rec;
-	int			fd, bad, saved;
+	int			fd, bad, saved, rv;
 
 	*tag = 0;
 	*link = -1;
@@ -470,7 +513,8 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, int *link,
 		return (0);
 	}
 	bad = rec.tag < BUS_NET_TAG_MIN || rec.tag > BUS_NET_TAG_MAX;
-	if (!bad && rec.op == NET_SWITCH_CTL_ADD)
+	if (!bad && (rec.op == NET_SWITCH_CTL_ADD ||
+	    rec.op == NET_SWITCH_CTL_ADD_TAP))
 		bad = fd == -1;
 	else if (!bad && rec.op == NET_SWITCH_CTL_DEL)
 		bad = fd != -1 || rec.rate != 0 || rec.burst != 0;
@@ -484,8 +528,13 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, int *link,
 	}
 	if (rec.op == NET_SWITCH_CTL_DEL)
 		return (net_switch_port_del(sw, (uint16_t)rec.tag));
-	if (net_switch_port_add(sw, fd, (uint16_t)rec.tag, rec.rate,
-	    rec.burst, now) == 0)
+	if (rec.op == NET_SWITCH_CTL_ADD_TAP)
+		rv = net_switch_tap_add(sw, fd, (uint16_t)rec.tag, rec.rate,
+		    rec.burst, now);
+	else
+		rv = net_switch_port_add(sw, fd, (uint16_t)rec.tag, rec.rate,
+		    rec.burst, now);
+	if (rv == 0)
 		return (0);
 	saved = errno;
 	(void)close(fd);	/* refused: the fd is still ours */
@@ -556,6 +605,7 @@ up_slot(struct net_switch_port *p, struct pollfd *pfd, struct iovec *iov,
 {
 	struct msghdr	msg;
 	uint8_t		tag[NET_SWITCH_TAGLEN];
+	uint8_t		sink;
 	ssize_t		n;
 
 	if (!p->polled || p->down) {
@@ -568,9 +618,30 @@ up_slot(struct net_switch_port *p, struct pollfd *pfd, struct iovec *iov,
 		return (0);
 	}
 	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = iov;
-	msg.msg_iovlen = (size_t)cnt;
-	n = recvmsg(p->fd, &msg, MSG_DONTWAIT);
+	if (p->tap) {
+		/*
+		 * A tap: its device unregistered (the netns gone) polls
+		 * POLLERR before a read says EBADFD.  A read takes one
+		 * frame, cut to the buffer with no flag, so the buffer is
+		 * one byte more: past ETH_FRAME_LEN is a frame too big.
+		 */
+		if ((pfd->revents & POLLERR) != 0) {
+			p->down = 1;
+			pfd->revents = 0;
+			return (0);
+		}
+		iov[cnt].iov_base = &sink;
+		iov[cnt].iov_len = 1;
+		n = readv(p->fd, iov, cnt + 1);
+		if (n > ETH_FRAME_LEN) {
+			n = ETH_FRAME_LEN;
+			msg.msg_flags = MSG_TRUNC;
+		}
+	} else {
+		msg.msg_iov = iov;
+		msg.msg_iovlen = (size_t)cnt;
+		n = recvmsg(p->fd, &msg, MSG_DONTWAIT);
+	}
 	if (n == -1 && errno == EAGAIN) {
 		pfd->revents = 0;
 		return (0);
@@ -581,7 +652,7 @@ up_slot(struct net_switch_port *p, struct pollfd *pfd, struct iovec *iov,
 		return (-1);
 	}
 	if (n == -1 || (n == 0 && peer_gone(p->fd))) {
-		p->down = 1;	/* EOF, ECONNRESET, ENOTCONN: the peer */
+		p->down = 1;	/* EOF, ECONNRESET, ENOTCONN; a tap's EBADFD */
 		pfd->revents = 0;
 		return (0);
 	}
@@ -608,7 +679,7 @@ ssize_t
 net_switch_up(struct net_switch *sw, struct pollfd *pfd,
     const struct iovec *dst, int dstcnt, uint64_t now)
 {
-	struct iovec	iov[NET_SWITCH_SEGS + 1];
+	struct iovec	iov[NET_SWITCH_SEGS + 2];	/* + a tap's sink */
 	ssize_t		n;
 	unsigned	k, i;
 	int		cnt;
@@ -649,6 +720,7 @@ net_switch_down(struct net_switch *sw, const struct iovec *src, int srccnt)
 	uint8_t			 hdr[HDR_LEN];
 	uint64_t		 len;
 	uint16_t		 tpid, vid;
+	ssize_t			 n;
 	int			 cnt;
 
 	if (srccnt > NET_SWITCH_SEGS) {
@@ -683,15 +755,25 @@ net_switch_down(struct net_switch *sw, const struct iovec *src, int srccnt)
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = iov;
 	msg.msg_iovlen = (size_t)cnt;
-	if (sendmsg(p->fd, &msg, MSG_DONTWAIT) != -1) {
+	if (p->tap)
+		n = writev(p->fd, iov, cnt);
+	else
+		n = sendmsg(p->fd, &msg, MSG_DONTWAIT);
+	if (n != -1) {
 		p->st.down_frames++;
 		p->st.down_bytes += len - NET_SWITCH_TAGLEN;
 		return;
 	}
-	if (errno == EPIPE || errno == ECONNRESET) {
-		p->down = 1;	/* the peer is gone */
+	/*
+	 * The peer gone: a socket's EPIPE or ECONNRESET, a tap's EBADFD
+	 * (its device unregistered).  A tap's EIO is its device down, as
+	 * it is until the container brings eth0 up: for now.
+	 */
+	if (errno == EPIPE || errno == ECONNRESET ||
+	    (p->tap && errno == EBADFD)) {
+		p->down = 1;
 		p->st.down_err++;
 		return;
 	}
-	p->st.down_full++;	/* EAGAIN, ENOBUFS: the port, for now */
+	p->st.down_full++;	/* EAGAIN, ENOBUFS, a tap's EIO: for now */
 }
