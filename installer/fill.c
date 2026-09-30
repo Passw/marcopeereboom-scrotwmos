@@ -39,6 +39,7 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
 
 #include <sys/stat.h>
@@ -440,14 +441,34 @@ root_desktop(int rootfd)
  * .old_root, the agent's directory, and, for a world with a home image,
  * the home's (a VM world's home is its guest's own, made by it), and a
  * rescue root's swmdata (the launcher binds it) and efi (its tools mount
- * it) -- and the agent; a rescue root's swmtool, tool, 0755.
+ * it) -- and the agent; a rescue root's swmtool, tool, 0755, and its motd,
+ * which bash's bashrc.d prints each interactive shell.
  */
+static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
+    "every disk; a world opens only with its password.\n"
+    "  swmtool add [--repo URL] USER PKG...  install packages into USER's "
+    "root\n"
+    "  swmtool open [--rw] USER              unlock USER's world: "
+    "/mnt/USER/{root,home}\n"
+    "  swmtool close USER                    lock it again\n"
+    "  swmtool passwd                        change a world's password\n"
+    "  swmtool upgrade RELEASE               new boot image: B keeps the "
+    "old one\n"
+    "  the store: " SESSION_IMAGE_ROOT "   the ESP is mounted only while "
+    "an update runs\n"
+    "  a mirror on your own network: --repo http://<host>/current\n";
+static const char	rescue_sh[] = "# scrotwmos rescue: what it does.\n"
+    "[ -r /etc/motd ] && cat /etc/motd\n";
+static const char *const	rescue_says[][3] = {
+    { "etc", "motd", rescue_motd },
+    { "etc/bash/bashrc.d", "scrotwmos-rescue.sh", rescue_sh } };
+
 static int
 root_session(int rootfd, const char *agent, const char *tool,
     const char *session, int home, int rescue)
 {
 	char	rel[PATH_MAX];
-	int	d, rc;
+	int	d, i, rc;
 
 	if (rescue) {
 		if (tool == NULL || dirs_in(rootfd, APPLIANCE_TOOL_DIR) != 0 ||
@@ -458,6 +479,14 @@ root_session(int rootfd, const char *agent, const char *tool,
 		}
 		rc = copy_file(tool, d, APPLIANCE_TOOL, 0755);
 		(void)close(d);
+		for (i = 0; rc == 0 && i < 2; i++) {
+			if (dirs_in(rootfd, rescue_says[i][0]) != 0 ||
+			    (d = dir_in(rootfd, rescue_says[i][0])) < 0)
+				return (-1);
+			rc = file_at(d, rescue_says[i][1], rescue_says[i][2],
+			    strlen(rescue_says[i][2]), 0644);
+			(void)close(d);
+		}
 		if (rc != 0)
 			return (-1);
 	}
@@ -470,7 +499,7 @@ root_session(int rootfd, const char *agent, const char *tool,
 	if (dirs_in(rootfd, ".old_root") != 0 ||
 	    (home && dirs_in(rootfd, rel) != 0) ||
 	    (rescue && (dirs_in(rootfd, "swmdata") != 0 ||
-	    dirs_in(rootfd, "efi") != 0)) ||
+	    dirs_in(rootfd, "efi") != 0 || dirs_in(rootfd, "mnt") != 0)) ||
 	    dirs_in(rootfd, "opt/scrotwmd") != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "opt/scrotwmd")) < 0) {

@@ -53,6 +53,7 @@
 
 #include "installer/appliance.h"
 #include "lib/libcompat/timingsafe.h"
+#include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
@@ -64,6 +65,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>	/* SYS_pivot_root */
+#include <sys/sysmacros.h>	/* major, minor */
 #include <sys/wait.h>
 
 #include <linux/capability.h>	/* CAP_* */
@@ -988,8 +990,10 @@ struct add_in {
 	char *const	*pkg;		/* npkg, then NULL */
 	size_t		 npkg;
 	int		 lex, sfd, fd;	/* the store, the root flocked */
+	int		 open, rw;	/* swmtool open, --rw */
+	uint8_t		*keys;		/* open's: root's, then home's */
 	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
-	char		 img[ADD_CONF_MAX];
+	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
 	char		 map[PROVISION_MAPNAME_MAX];
 	char		 mnt[sizeof(PROVISION_MNT_TEMPLATE)];
 };
@@ -1019,7 +1023,8 @@ conf_take(const char *name, const char *sel, enum conf_asop op,
 		to = a->world;
 	else if (a->lex == 1 && sel != NULL && strcmp(sel, a->world) == 0)
 		to = strcmp(name, "session_isolation") == 0 ? a->iso :
-		    strcmp(name, "session_image") == 0 ? a->img : NULL;
+		    strcmp(name, "session_image") == 0 ? a->img :
+		    strcmp(name, "session_home") == 0 ? a->home : NULL;
 	if (to != NULL && strlcpy(to, value, ADD_CONF_MAX) >= ADD_CONF_MAX)
 		to[0] = '\0';
 	return (0);
@@ -1050,13 +1055,13 @@ add_on(int espfd, void *arg)
 	explicit_bzero(in->pass, strlen(in->pass));
 	explicit_bzero(&kw, sizeof(kw));
 	if (!ok) {
-		warnx("add: no world opens with that username and password");
+		warnx("no world opens with that username and password");
 		goto out;
 	}
 	if (blob_open(espfd, master, KEYS_BLOB_CONFIG, in->user, UPGRADE_SLOTS,
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
 	    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0) {
-		warnx("add: the config does not open or parse");
+		warnx("the config does not open or parse");
 		goto out;
 	}
 	for (in->lex = 0; in->lex < 2; in->lex++)
@@ -1068,9 +1073,25 @@ add_on(int espfd, void *arg)
 	/* The config's and the username's last use. */
 	blob_free(&cfg);
 	explicit_bzero(in->user, strlen(in->user));
-	if (strcmp(in->iso, "container") != 0 ||
-	    !session_image_path_valid(in->img)) {
-		warnx("add: a VM, its home in its root, or no root: refused");
+	if ((!in->open && strcmp(in->iso, "container") != 0) ||
+	    !session_image_path_valid(in->img) || (in->home[0] != '\0' &&
+	    !session_image_path_valid(in->home))) {
+		warnx("a VM, its home in its root, or no root: refused");
+		goto out;
+	}
+	/* open's keys: the root's from the master, the home's sealed. */
+	if (in->open) {
+		if (keys_data_key(master, label, in->keys) != 0 ||
+		    (in->home[0] != '\0' && (blob_open(espfd, master,
+		    KEYS_BLOB_HOME, NULL, UPGRADE_SLOTS, KEYS_HOME_KEY_LEN +
+		    KEYS_BLOB_OVERHEAD, &cfg) != 0 || cfg.ptlen !=
+		    KEYS_HOME_KEY_LEN)))
+			warnx("open: the world's keys do not open");
+		else
+			rc = 0;
+		if (rc == 0 && in->home[0] != '\0')
+			memcpy(in->keys + KEYS_DATA_KEY_LEN, cfg.pt,
+			    KEYS_HOME_KEY_LEN);
 		goto out;
 	}
 	if ((in->sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -1197,6 +1218,119 @@ add_xbps(struct add_in *in)
 	    WEXITSTATUS(st) == 0 ? 0 : -1);
 }
 
+/* An open world's two images: top/<part>, its node top/.<part>. */
+static const char *const	add_part[] = { "root", "home" };
+
+/*
+ * The world open at top closed: each image unmounted, never lazily (one
+ * in use is said and stays), and unmapped, its flock with it; the store
+ * top/.store names given its one time.  0, or 1 said.
+ */
+static int
+add_close(const char *top)
+{
+	struct dmcrypt	 dc;
+	struct stat	 sb, ds, ts;
+	char		 d[PATH_MAX], s[PATH_MAX];
+	ssize_t		 n = -1;
+	int		 k, fd, rc = 0;
+
+	for (k = 0; k < 2; k++, n = -1) {
+		memset(&dc, 0, sizeof(dc));
+		dc.img_fd = dc.loop_fd = -1;
+		(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
+		(void)snprintf(dc.node, sizeof(dc.node), "%s/.%s", top,
+		    add_part[k]);
+		if (lstat(dc.node, &sb) != 0) {
+			(void)rmdir(d);
+			continue;
+		}
+		/* Open's own: a block node, mounted here or not at all. */
+		(void)snprintf(s, sizeof(s), "/sys/dev/block/%u:%u/dm/name",
+		    major(sb.st_rdev), minor(sb.st_rdev));
+		if (S_ISBLK(sb.st_mode) && stat(top, &ts) == 0 && stat(d,
+		    &ds) == 0 && (ds.st_dev == sb.st_rdev || ds.st_dev ==
+		    ts.st_dev) && (fd = open(s, O_RDONLY | O_CLOEXEC)) >= 0) {
+			n = read(fd, dc.name, sizeof(dc.name) - 1);
+			(void)close(fd);
+		}
+		if (n <= 0 || (dc.name[n - 1] = '\0', strncmp(dc.name,
+		    DMCRYPT_OPEN_PREFIX, 4)) != 0) {
+			warnx("close: the %s's node is not open's: it alone is "
+			    "removed", add_part[k]);
+			(void)unlink(dc.node);
+			rc = 1;
+		} else if ((ds.st_dev == sb.st_rdev && umount2(d,
+		    UMOUNT_NOFOLLOW) != 0) || dmcrypt_close(&dc) != 0 ||
+		    rmdir(d) != 0) {
+			warn("close: the %s: in use", add_part[k]);
+			rc = 1;
+		}
+	}
+	(void)snprintf(d, sizeof(d), "%s/.store", top);
+	if ((n = readlink(d, s, sizeof(s) - 1)) > 0 && (s[n] = '\0', fd =
+	    open(s, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		rc |= session_store_stamp(fd) != 0;
+		(void)close(fd);
+	}
+	if (rc == 0 && ((void)unlink(d), rmdir(top)) != 0)
+		rc = 1;
+	return (rc);
+}
+
+/*
+ * swmtool open: in's world at top/{root,home}, read-only unless in->rw,
+ * in rescue's namespace; mapped by dmcrypt_open, the loop holds the flock
+ * while the mapping lives.  top/.store names the store.  0, or 1 said.
+ */
+static int
+add_open(struct add_in *in, const char *esp, const char *efi,
+    const char *top)
+{
+	struct dmcrypt	 dc;
+	char		 d[PATH_MAX], n[PATH_MAX];
+	int		 k, fd, ns, made, rc;
+
+	if ((in->keys = provision_pages(2 * KEYS_DATA_KEY_LEN, "the keys")) ==
+	    NULL || (ns = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC)) < 0)
+		return (1);
+	/* The ESP read in a namespace of its own, then back to rescue's. */
+	rc = upgrade_mounted(esp, efi, add_on, in) != 0 ||
+	    setns(ns, CLONE_NEWNS) != 0;
+	(void)close(ns);
+	made = rc == 0 && ((void)mkdir("/mnt", 0755), mkdir(top, 0700)) == 0;
+	if (rc == 0 && !made)
+		warn("open: the world is open already, or no /mnt");
+	if (!made || (in->sfd = open(in->store, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		rc = 1;
+	for (k = 0; rc == 0 && k < 2 && (k == 0 || in->home[0] != '\0'); k++) {
+		(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
+		(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[k]);
+		if (mkdir(d, 0755) != 0 || (fd = openat(in->sfd, (k ? in->home :
+		    in->img) + sizeof(SESSION_IMAGE_ROOT), O_RDWR | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0 || dmcrypt_open(fd, in->keys + k *
+		    KEYS_DATA_KEY_LEN, KEYS_DATA_KEY_LEN,
+		    DMCRYPT_LUKS2_OFFSET_SECTORS, n, DMCRYPT_OPEN_PREFIX,
+		    &dc) != 0 || mount(n, d, "xfs", (in->rw ? 0 : MS_RDONLY) |
+		    MS_NOSUID | MS_NODEV, NULL) != 0) {
+			warn("open: the %s: in use, or does not open",
+			    add_part[k]);
+			rc = 1;
+		}
+	}
+	(void)snprintf(d, sizeof(d), "%s/.store", top);
+	if (rc == 0 && symlink(in->store, d) != 0)
+		rc = 1;
+	provision_pages_free(in->keys, 2 * KEYS_DATA_KEY_LEN);
+	if (made && rc != 0)
+		(void)add_close(top);
+	else if (rc == 0)
+		printf("the world is open, read-%s, at %s\n", in->rw ? "write" :
+		    "only", top);
+	return (rc);
+}
+
 int
 cmd_add(int argc, char **argv)
 {
@@ -1204,12 +1338,18 @@ cmd_add(int argc, char **argv)
 	struct prov_sig	 sig;
 	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
 	char		 dm[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	char		 top[PATH_MAX];
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	size_t		 ulen = 0, plen = 0;
-	int		 i, rc = 1;
+	int		 i, rc = 1, shut = strcmp(argv[0], "close") == 0;
 
 	memset(&in, 0, sizeof(in));
 	in.sfd = in.fd = -1;
+	in.open = strcmp(argv[0], "open") == 0;
+	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
+		argc--;
+		argv++;
+	}
 	for (i = 1; i + 2 < argc && argv[i][0] == '-'; i++)
 		if (strcmp(argv[i], "--passwords") == 0)
 			passfile = argv[++i];
@@ -1219,12 +1359,20 @@ cmd_add(int argc, char **argv)
 			in.repo = argv[++i];
 		else
 			break;
-	if (i + 2 > argc || argv[i][0] == '-' ||
-	    (in.repo != NULL && !answer_valid("repo", in.repo))) {
+	/* open's and close's world, at /mnt/<user>: a name, not a path. */
+	if (i >= argc || argv[i][0] == '-' || (in.open || shut ? i + 1 !=
+	    argc || argv[i][0] == '.' || argv[i][0] == '\0' ||
+	    strchr(argv[i], '/') != NULL :
+	    i + 2 > argc) || (in.repo != NULL && (in.open || shut ||
+	    !answer_valid("repo", in.repo)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
-		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n");
+		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n"
+		    "       swmtool open [--rw] [--passwords <file>] "
+		    "[--esp <dev>] <user>\n       swmtool close <user>\n");
 		return (2);
 	}
+	(void)snprintf(top, sizeof(top), "/mnt/%s", in.open || shut ?
+	    argv[i] : "");
 	/* The answer's rule for a world's apps: no word is an option. */
 	for (in.pkg = argv + i + 1; (p = in.pkg[in.npkg]) != NULL; in.npkg++)
 		if (*p == '\0' || strchr(p, ',') != NULL ||
@@ -1234,9 +1382,15 @@ cmd_add(int argc, char **argv)
 		}
 	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 	if (geteuid() != 0) {
-		warnx("add must run as root (it mounts the ESP and a root)");
+		warnx("must run as root (it mounts the ESP and a root)");
 		return (1);
 	}
+	if (shut && access(top, F_OK) != 0)
+		warnx("close: that world is not open");
+	else if (shut && (rc = add_close(top)) == 0)
+		printf("the world is closed\n");
+	if (shut)
+		return (rc);
 	if ((esp = esp_of(esp, dev)) == NULL)
 		return (1);
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
@@ -1260,8 +1414,11 @@ cmd_add(int argc, char **argv)
 		}
 		appliance_passfile_free(buf);
 	}
+	if (in.open && in.pass != NULL && provision_hold(&sig) == 0) {
+		rc = add_open(&in, esp, efi, top);
+		provision_release(&sig);
 	/* The ESP unmounted before xbps runs; the root mapped, locked. */
-	if (in.pass != NULL && provision_hold(&sig) == 0) {
+	} else if (in.pass != NULL && provision_hold(&sig) == 0) {
 		rc = upgrade_mounted(esp, efi, add_on, &in) != 0 ||
 		    add_xbps(&in) != 0;
 		/* Closed plain, else detached; locked while it is mapped. */
@@ -1285,7 +1442,7 @@ cmd_add(int argc, char **argv)
 			(void)close(in.sfd);
 		provision_release(&sig);
 	}
-	if (rc == 0) {
+	if (rc == 0 && !in.open) {
 		printf("the root: installed");
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf(" %s", in.pkg[i]);

@@ -711,6 +711,9 @@ usage(void)
 	    "                       [--esp <dev>] <release>\n"
 	    "       swmtool add [--passwords <file>] [--esp <dev>]\n"
 	    "                   [--repo <url>] <user> <pkg> ...\n"
+	    "       swmtool open [--rw] [--passwords <file>] [--esp <dev>]\n"
+	    "                    <user>\n"
+	    "       swmtool close <user>\n"
 	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n");
 }
 
@@ -761,7 +764,8 @@ main(int argc, char **argv)
 		return (cmd_upgrade(argc - 1, argv + 1));
 	if (strcmp(argv[1], "passwd") == 0)
 		return (cmd_passwd(argc - 1, argv + 1));
-	if (strcmp(argv[1], "add") == 0)
+	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||
+	    strcmp(argv[1], "close") == 0)
 		return (cmd_add(argc - 1, argv + 1));
 
 	usage();

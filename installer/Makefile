@@ -50,11 +50,12 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # libkeys for the key hierarchy; upgrade.c (the boot update) finds the ESP
 # by its label as the dom0 finds its disks (dom0_fstab.c), and drops
 # capabilities for swmtool add's xbps-install as the launcher does
-# (session_caps.c).  The closefrom and timingsafe_bcmp shims are compiled
-# in as source (empty where libc has closefrom) rather than linking the
-# libcompat archive, as are dom0_fstab.c and session_caps.c rather than
-# the libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c upgrade.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c
+# (session_caps.c), and maps swmtool open's images as the monitor does
+# (dmcrypt.c).  The closefrom and timingsafe_bcmp shims are compiled in
+# as source (empty where libc has closefrom) rather than linking the
+# libcompat archive, as are dom0_fstab.c, session_caps.c and dmcrypt.c
+# rather than the libsession archive.
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c upgrade.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
@@ -67,7 +68,7 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libcompat/timingsafe.h ../lib/libkeys/keys.h ../lib/libsession/session.h ../lib/libsession/dom0_fstab.h ../lib/libsession/session_caps.h provision.h $(KEYSLIB) | $(PROGDIR)
+$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libcompat/timingsafe.h ../lib/libkeys/keys.h ../lib/libsession/session.h ../lib/libsession/dmcrypt.h ../lib/libsession/dom0_fstab.h ../lib/libsession/session_caps.h provision.h $(KEYSLIB) | $(PROGDIR)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
 # (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make

@@ -251,7 +251,7 @@ struct upgrade_passwd_in {
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 /* `swmtool passwd ...': a world password changed, run in rescue. */
 int	cmd_passwd(int argc, char **argv);
-/* `swmtool add ...': packages into a slot's root in place, in rescue. */
+/* `swmtool add|open|close ...': a slot's root added to, its world opened. */
 int	cmd_add(int argc, char **argv);
 
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */

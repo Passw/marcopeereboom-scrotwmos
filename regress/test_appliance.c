@@ -88,8 +88,9 @@
  *     honoured on a disk that is not a loop device, the release beside the
  *     binary is read; a dry run with worlds renders the plan and no
  *     password; --passwords with no worlds is refused;
- *   - a rescue root holds the swmtool it was given, 0755; a world root
- *     none; a rescue root with none to copy is refused;
+ *   - a rescue root holds the swmtool it was given, 0755, and its motd
+ *     (add, open, close, a mirror), which its bashrc.d snippet prints; a
+ *     world root neither; a rescue root with none to copy is refused;
  *   - the boot update, upgrade_boot, on an ESP the provisioner laid (an
  *     A/B world at one version): A's boot blob is the release, B's A's old
  *     image, each config's files as they were and its boot field its new
@@ -181,6 +182,12 @@
  *     a process it leaves in the root ended with it; while it runs neither
  *     swmtool nor the two it forked holds the username or the config, and
  *     the mapping held open meanwhile is said still mapped, then goes;
+ *   - swmtool open and close, in a child's mount namespace with a tmpfs on
+ *     /mnt: marco's world read-only, its root's mark and its home, a write
+ *     refused; opened twice, or added to while open, refused; closed:
+ *     unmounted, unmapped, the store one time; --rw, a write lands in the
+ *     image; a close of a world not open, a wrong password, a root in use,
+ *     refused; a VM world, its one image at root;
  *   - read-boot-log copies a log's regular files only: a link or a
  *     directory planted there is left behind;
  *   - no log holds a password; no mapping, mount or loop device is left,
@@ -1185,7 +1192,7 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
 		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
-		w_add[] = "add", w_repo[] = "--repo";
+		w_add[] = "add", w_repo[] = "--repo", w_rw[] = "--rw";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -2996,6 +3003,146 @@ ppid_of(pid_t pid)
 }
 
 /*
+ * swmtool open or close of user (open with password pass, --rw when rw)
+ * on the ESP espdev, its output to dir/<log>; its exit status.
+ */
+static int
+open_run(const char *log, const char *espdev, const char *pf,
+    const char *verb, const char *user, const char *pass, int rw)
+{
+	char	 line[128], *av[10];
+	int	 n = 0;
+
+	(void)snprintf(line, sizeof(line), "%s %s\n", user, pass);
+	puts_to(pf, line, 0600);
+	av[n++] = swmtool;
+	av[n++] = (char *)verb;
+	if (rw)
+		av[n++] = w_rw;
+	if (strcmp(verb, "open") == 0) {
+		av[n++] = w_esp;
+		av[n++] = (char *)espdev;
+		av[n++] = w_passwords;
+		av[n++] = (char *)pf;
+	}
+	av[n++] = (char *)user;
+	av[n] = NULL;
+	return (run_log(log, NULL, NULL, av));
+}
+
+/* The swmtool open and close legs, by bit; each set is a leg that failed. */
+#define OPEN_LEGS	8
+static const char *const	open_leg[OPEN_LEGS] = {
+	"swmtool open: read-only, the root's mark, the home; no write",
+	"swmtool open refused: open twice; add refused while open",
+	"swmtool close: unmounted, unmapped, the store one time",
+	"swmtool open --rw: a write lands in the image",
+	"swmtool close refused: a world not open",
+	"swmtool open refused: a wrong password, a root in use",
+	"swmtool open: a VM world, its one image at root",
+	"swmtool close: a node not open's removed alone, its mapping kept",
+};
+
+/*
+ * The open legs, in a child in a mount namespace of its own with a tmpfs
+ * on /mnt (what they open never reaches this host's): the store at
+ * store under swmdata at smnt, the ESP espdev (SWM_EFI and SWM_STORE
+ * set).  The failed legs' bits.
+ */
+static int
+open_legs(const char *espdev, const char *smnt, const char *store,
+    const uint8_t master[KEYS_MASTER_LEN], char roots[4][64])
+{
+	struct stat	sb;
+	char		pf[600], got[600], img[600];
+	int		bad = 0, fd, rc, maps = count_maps();
+
+	/* /mnt as rescue has it (setup_rescue): nosuid, nodes allowed. */
+	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
+	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/mnt", "tmpfs",
+	    MS_NOSUID, "mode=0755") != 0)
+		return ((1 << OPEN_LEGS) - 1);
+	at("pwo", pf, sizeof(pf));
+	rc = open_run("lo0", espdev, pf, "open", users[0], passes[0], 0);
+	fd = open("/mnt/marco/root/x", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+	if (rc != 0 || fd >= 0 || errno != EROFS ||
+	    !logged("lo0", "the world is open, read-only") ||
+	    stat("/mnt/marco/root/mark", &sb) != 0 ||
+	    stat("/mnt/marco/home", &sb) != 0 ||
+	    sb.st_uid != APPLIANCE_SESSION_UID || logged_quiet("lo0", "slot"))
+		bad |= 1 << 0;
+	if (fd >= 0)
+		(void)close(fd);
+	if (open_run("lo1", espdev, pf, "open", users[0], passes[0], 0) !=
+	    1 || !logged("lo1", "the world is open already") ||
+	    stat("/mnt/marco/root/mark", &sb) != 0)
+		bad |= 1 << 1;
+	{
+		char	*av[10] = { swmtool, w_add, w_esp, (char *)espdev,
+		    w_passwords, pf, (char *)users[0], (char *)"htop", NULL };
+
+		if (run_log("lo2", NULL, NULL, av) != 1 ||
+		    !logged("lo2", "the root: not in the store, or in use"))
+			bad |= 1 << 1;
+	}
+	if (open_run("lo3", espdev, pf, "close", users[0], "", 0) != 0 ||
+	    !logged("lo3", "the world is closed") ||
+	    stat("/mnt/marco", &sb) == 0 || count_maps() != maps ||
+	    !store_one_time(store))
+		bad |= 1 << 2;
+	if (open_run("lo4", espdev, pf, "open", users[0], passes[0], 1) != 0 ||
+	    !logged("lo4", "read-write") ||
+	    (fd = open("/mnt/marco/root/rw-mark", O_WRONLY | O_CREAT |
+	    O_CLOEXEC, 0644)) < 0 || write(fd, "rw\n", 3) != 3 ||
+	    close(fd) != 0 ||
+	    open_run("lo5", espdev, pf, "close", users[0], "", 0) != 0 ||
+	    !store_one_time(store) || !root_holds(smnt, master, roots[0],
+	    "rw-mark", got, sizeof(got)) || strcmp(got, "rw\n") != 0)
+		bad |= 1 << 3;
+	if (open_run("lo6", espdev, pf, "close", users[0], "", 0) != 1 ||
+	    !logged("lo6", "that world is not open"))
+		bad |= 1 << 4;
+	if (open_run("lo7", espdev, pf, "open", users[1], "wrong1234", 0) !=
+	    1 || !logged("lo7", "no world opens with that username") ||
+	    stat("/mnt/marcob", &sb) == 0)
+		bad |= 1 << 5;
+	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[1]);
+	if ((fd = open(img, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    flock(fd, LOCK_EX | LOCK_NB) != 0 ||
+	    open_run("lo8", espdev, pf, "open", users[1], passes[1], 0) != 1 ||
+	    !logged("lo8", "open: the root: in use") ||
+	    stat("/mnt/marcob", &sb) == 0 || count_maps() != maps)
+		bad |= 1 << 5;
+	if (fd >= 0)
+		(void)close(fd);
+	if (open_run("lo9", espdev, pf, "open", users[3], passes[3], 0) != 0 ||
+	    stat("/mnt/decoy/root/mark", &sb) != 0 ||
+	    stat("/mnt/decoy/home", &sb) == 0 ||
+	    open_run("lo10", espdev, pf, "close", users[3], "", 0) != 0 ||
+	    count_maps() != maps)
+		bad |= 1 << 6;
+	/*
+	 * A node not open's: one of swmdata's own mapping, one a plain
+	 * file.  close removes the node alone; swmdata stays mapped.
+	 */
+	if (stat(smnt, &sb) != 0 || mkdir("/mnt/f1", 0700) != 0 ||
+	    mkdir("/mnt/f1/root", 0755) != 0 || mknod("/mnt/f1/.root",
+	    S_IFBLK | 0600, sb.st_dev) != 0 || mkdir("/mnt/f2", 0700) != 0 ||
+	    mkdir("/mnt/f2/root", 0755) != 0 ||
+	    (fd = open("/mnt/f2/.root", O_WRONLY | O_CREAT | O_CLOEXEC,
+	    0600)) < 0 || close(fd) != 0 ||
+	    open_run("lo11", espdev, pf, "close", "f1", "", 0) != 1 ||
+	    !logged("lo11", "the root's node is not open's") ||
+	    open_run("lo12", espdev, pf, "close", "f2", "", 0) != 1 ||
+	    !logged("lo12", "the root's node is not open's") ||
+	    access("/mnt/f1/.root", F_OK) == 0 ||
+	    access("/mnt/f2/.root", F_OK) == 0 || count_maps() != maps ||
+	    stat(store, &sb) != 0)
+		bad |= 1 << 7;
+	return (bad);
+}
+
+/*
  * swmtool add on the install (the ESP espdev at efi, swmdata dev's
  * partition 3 under disk, mounted here), the stand-in xbps-install
  * (xbps_standin) laid in marco's and marcob's roots, run as the root's
@@ -3242,6 +3389,30 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		PASS();
 	else
 		FAILM("taken, or something made through the link");
+
+	/* swmtool open and close, in a child: its mounts never reach here. */
+	{
+		pid_t	op;
+		int	st = -1;
+
+		(void)fflush(stdout);
+		if ((op = fork()) == 0) {
+			st = open_legs(espdev, smnt, store, master, roots);
+			(void)fflush(stdout);
+			_exit(st);
+		}
+		if (op < 0 || waitpid(op, &st, 0) != op || !WIFEXITED(st))
+			st = 0xff;
+		else
+			st = WEXITSTATUS(st);
+		for (k = 0; k < OPEN_LEGS; k++) {
+			TEST(open_leg[k]);
+			if (st & 1 << k)
+				FAILM("see the lo* logs");
+			else
+				PASS();
+		}
+	}
 
 	/* marco's config sealed anew naming no root, then put back. */
 	TEST("swmtool add refused: a config that names no root");
@@ -5139,7 +5310,9 @@ main(int argc, char **argv)
 		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
 		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR) &&
 		    absent("fr/swmdata") && absent("fr/efi") &&
-		    absent("fr/" APPLIANCE_TOOL_DIR "/" APPLIANCE_TOOL);
+		    absent("fr/" APPLIANCE_TOOL_DIR "/" APPLIANCE_TOOL) &&
+		    absent("fr/etc/motd") &&
+		    absent("fr/etc/bash/bashrc.d/scrotwmos-rescue.sh");
 		at("fr/opt/scrotwmd/scrotwmd", p, sizeof(p));
 		at("rel/" APPLIANCE_AGENT, q, sizeof(q));
 		got = slurp(p, &glen);
@@ -5156,7 +5329,7 @@ main(int argc, char **argv)
 		FAILM(buf);
 
 	TEST("no home image: no home mount point; a resolver link is kept; "
-	    "rescue: the disks' mount points, swmtool");
+	    "rescue: the disks' mount points, swmtool, its motd");
 	at("fr2", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	at("fr2/etc", p, sizeof(p));
@@ -5196,6 +5369,27 @@ main(int argc, char **argv)
 		ok = ok && got != NULL && want != NULL && glen == wlen &&
 		    memcmp(got, want, glen) == 0 && stat(p, &sb) == 0 &&
 		    (sb.st_mode & 07777) == 0755;
+		free(got);
+		free(want);
+		/*
+		 * Its motd says how to add, open and close; the bashrc.d
+		 * snippet, run here with the motd's path its own, prints it.
+		 */
+		at("fr2/etc/motd", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL && strstr((char *)got, "swmtool add "
+		    "[--repo URL] USER PKG...") != NULL &&
+		    strstr((char *)got, "swmtool open [--rw] USER") != NULL &&
+		    strstr((char *)got, "swmtool close USER") != NULL &&
+		    strstr((char *)got, "--repo http://<host>/current") != NULL;
+		at("fr2/etc/bash/bashrc.d/scrotwmos-rescue.sh", q, sizeof(q));
+		(void)snprintf(buf, sizeof(buf), "sed 's|/etc/motd|%s|g' '%s' "
+		    "| sh > '%s.out'", p, q, p);
+		(void)strlcat(p, ".out", sizeof(p));
+		want = system(buf) == 0 ? slurp(p, &wlen) : NULL;
+		ok = ok && want != NULL && got != NULL && wlen == glen &&
+		    memcmp(got, want, glen) == 0 && is("fr2/etc/bash/bashrc.d/"
+		    "scrotwmos-rescue.sh", S_IFREG);
 		free(got);
 		free(want);
 	}
@@ -6112,6 +6306,16 @@ main(int argc, char **argv)
 				aw[3] = NULL;
 				ok = run_log("ad0", NULL, NULL, aw) == 2 &&
 				    logged("ad0", "usage: swmtool add");
+				/* open's and close's user: empty, refused. */
+				aw[2] = (char *)"";
+				aw[1] = (char *)"close";
+				ok = ok && run_log("ad6", NULL, NULL, aw) ==
+				    2 && logged("ad6", "swmtool close <user>");
+				aw[1] = (char *)"open";
+				ok = ok && run_log("ad7", NULL, NULL, aw) ==
+				    2 && logged("ad7", "swmtool close <user>");
+				aw[1] = w_add;
+				aw[2] = (char *)"marco";
 				aw[3] = (char *)"htop";
 				for (w = 0; ok && w < 4; w++) {
 					aw[4] = (char *)bad[w];
