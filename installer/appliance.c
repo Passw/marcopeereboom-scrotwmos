@@ -21,7 +21,8 @@
  * carry, with a world config of its own (dom0.conf, fstab, hostname) and
  * a root of its own, named anew at random (label_new); a container
  * world has a home, named the same way, its slots share, a VM world's home is
- * inside its image.  The A/B worlds the answer names share one more image,
+ * inside its image; so is a VM session's, its own
+ * image in each slot.  The A/B worlds the answer names share one more image,
  * the share, mounted by the dom0 at SESSION_SHARE_ROOT.  The configs are
  * the ones the stick proved, less its test probes.  Nothing here touches
  * a disk.
@@ -49,13 +50,15 @@
 #include <unistd.h>
 
 /*
- * Each slot's session color (session_color: its window borders), by its
- * place in its world, A's or B's: by its place on the disk, a booted
- * decoy's would say how many slots come before it.  The bar keeps the
- * compositor's default: a dark tint under its text was unreadable.
+ * Each session's color (session_color: its window borders), by its slot's
+ * place in its world, A's or B's, and its own, the world's then each VM's:
+ * by its place on the disk, a booted decoy's would say how many slots come
+ * before it.  The bar keeps the compositor's default: a dark tint under its
+ * text was unreadable.
  */
-static const char *const	session_colors[PROV_SLOTS_MAX] = {
-	"#2e8bc0", "#8b2e2e",
+static const char *const	session_colors[][1 + INSTALL_SESSIONS_MAX] = {
+	{ "#2e8bc0", "#2e9e6b", "#8e5bb5", "#c08a2e", "#2eb3b3" },
+	{ "#8b2e2e", "#6b8e23", "#b5478e", "#c05a2e", "#5a6fb5" },
 };
 
 /*
@@ -183,19 +186,43 @@ out:
 }
 
 /*
+ * Session s's lines, of world w, u its place there: its uid past the
+ * world's (the monitor refuses two on one), its color.  An image VM boots
+ * the signed guest-std blob, found and verified by the launcher.
+ */
+static void
+session_lines(FILE *f, const struct install_answer *ans, const char *w,
+    const char *s, const char *iso, const char *root,
+    const char *const *color, const char *net, int u)
+{
+	fprintf(f,
+	    "session_isolation[%s]\t= %s\n"
+	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"
+	    "session_uid[%s]\t= %d\n"
+	    "session_color[%s]\t= %s\n"
+	    "session_net[%s]\t= %s\n",
+	    s, iso, s, root, s, APPLIANCE_SESSION_UID + u, s, color[u], s, net);
+	if (strcmp(iso, "vm") == 0)
+		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
+	if (ans->share != NULL && answer_has_set(ans->share, w))
+		fprintf(f, "session_share[%s]\t= 1\n", s);
+}
+
+/*
  * One slot's dom0.conf: the stick's keys and bar, less its test probes,
  * and its world.  A program is bound only when the world's package sets
  * bring it; foot always comes (the session essentials).  Every workspace
- * spawns into the world, the session_default, where the stick's, with no
- * world, routes to host: the dom0 runs no program of its own.  NULL on
- * failure.
+ * no VM session names spawns into the world, the session_default, where
+ * the stick's, with no world, routes to host: the dom0 runs no program of
+ * its own.  vms: each VM session's root, in order.  NULL on failure.
  */
 static char *
 slot_conf(const struct install_answer *ans, const struct install_world *w,
-    const char *user, const char *root, const char *home, const char *color)
+    const char *user, const char *root, const char *home,
+    const char *const *color, char *const *vms)
 {
 	char	*buf = NULL;
-	size_t	 len = 0;
+	size_t	 len = 0, i, k = 0, n;
 	FILE	*f;
 	int	 container = strcmp(w->isolation, "container") == 0;
 
@@ -259,14 +286,8 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* The rescue world's session is root, and runs alone (privsep.h). */
 	if (strcmp(w->kind, "rescue") == 0)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
-	fprintf(f,
-	    "session_isolation[%s]\t= %s\n"
-	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"
-	    "session_uid[%s]\t= %d\n"
-	    "session_color[%s]\t= %s\n"
-	    "session_net[%s]\t= %s\n",
-	    w->name, w->isolation, w->name, root, w->name,
-	    APPLIANCE_SESSION_UID, w->name, color, w->name, w->net);
+	session_lines(f, ans, w->name, w->name, w->isolation, root, color,
+	    w->net, 0);
 	if (container) {
 		/*
 		 * The container's network, language and process limit are
@@ -287,19 +308,20 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		if (strcmp(w->net, "host") == 0)
 			fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH
 			    " " SESSION_RESOLV_PATH " ro\n", w->name);
-	} else {
-		/*
-		 * An image VM boots the signed guest-std blob the dom0
-		 * package carries, found and verified by the launcher; its
-		 * memory is the launcher's default.
-		 */
-		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n",
-		    w->name);
+	}
+	for (i = 0; i < ans->nvm; i++) {
+		if (strcmp(ans->vm[i].world, w->name) != 0)
+			continue;
+		session_lines(f, ans, w->name, ans->vm[i].name, "vm", *vms++,
+		    color, ans->vm[i].net, (int)++k);
+		for (n = 1; n <= INSTALL_WS_MAX; n++)
+			if (answer_ws(ans->vm[i].ws) & 1U << (n - 1))
+				fprintf(f, "workspace_session[%zu]\t= %s\n", n,
+				    ans->vm[i].name);
 	}
 	if (ans->share != NULL && answer_has_set(ans->share, w->name))
 		fprintf(f, "share_dir\t\t= " SESSION_SHARE_ROOT "\n"
-		    "share_gid\t\t= %d\n"
-		    "session_share[%s]\t= 1\n", APPLIANCE_SHARE_GID, w->name);
+		    "share_gid\t\t= %d\n", APPLIANCE_SHARE_GID);
 	if (fclose(f) != 0) {
 		warn("fclose");
 		free(buf);
@@ -491,7 +513,7 @@ appliance_compute(const struct install_answer *ans,
 		for (i = 0; *u != '\0'; i++) {
 			size_t		 ulen = strcspn(u, ",");
 			struct prov_slot *s;
-			char		*root;
+			size_t		 r, k;
 
 			if (i == PROV_SLOTS_MAX ||
 			    (n = a->nslot) == KEYS_MAX_SLOTS) {
@@ -508,16 +530,28 @@ appliance_compute(const struct install_answer *ans,
 			u += ulen + (u[ulen] == ',');
 			a->nslot++;
 			pw->nslot = i + 1;
-			root = label_new();
-			if (root == NULL || (a->conf[n] = slot_conf(ans, aw,
-			    a->user[n], root, home,
-			    session_colors[i])) == NULL ||
+			/* The slot's root, then each VM session's, alike. */
+			r = a->in.nimage;
+			for (k = 0; k <= ans->nvm; k++) {
+				if ((k == 0 || strcmp(ans->vm[k - 1].world,
+				    aw->name) == 0) && add_image(a, w,
+				    label_new(), 0, argv_of(9, fill, "fill",
+				    "root", ans->repo, a->media.agent, k > 0 ?
+				    ans->vm[k - 1].name : aw->name,
+				    aw->packages, aw->apps, container &&
+				    k == 0 ? "home" : "nohome")) != 0) {
+					free(home);
+					return (-1);
+				}
+			}
+			if ((a->conf[n] = slot_conf(ans, aw, a->user[n],
+			    a->label[r], home, session_colors[i],
+			    &a->label[r + 1])) == NULL ||
 			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
 			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
 			    (a->host[n] = strdup(ans->hostname)) == NULL) {
 				warnx("world %s: its config", aw->name);
-				free(root);
 				free(home);
 				return (-1);
 			}
@@ -531,14 +565,6 @@ appliance_compute(const struct install_answer *ans,
 			    strlen(a->fstab[n]);
 			s->config.f[KEYS_CONFIG_HOST] = (uint8_t *)a->host[n];
 			s->config.len[KEYS_CONFIG_HOST] = strlen(a->host[n]);
-			/* The slot's root: the world's packages from repo. */
-			if (add_image(a, w, root, 0,
-			    argv_of(9, fill, "fill", "root", ans->repo,
-			    a->media.agent, aw->name, aw->packages, aw->apps,
-			    container ? "home" : "nohome")) != 0) {
-				free(home);
-				return (-1);
-			}
 		}
 		/* The world's home, from /etc/skel, the session uid's. */
 		if (container && add_image(a, w, home, 1,

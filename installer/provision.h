@@ -22,6 +22,7 @@
 #include <stdint.h>	/* uint64_t, uint8_t */
 #include <time.h>	/* struct timespec */
 
+#include "installer/install.h"	/* INSTALL_SESSIONS_MAX */
 #include "lib/libkeys/keys.h"	/* struct keys_config, KEYS_MAX_SLOTS */
 
 
@@ -88,8 +89,9 @@
 /* A world's slots: A, or A and B. */
 #define PROV_SLOTS_MAX			2
 #define PROV_WORLDS_MAX			KEYS_MAX_SLOTS
-/* An install's images: a root per slot, a home per world, a share. */
-#define PROVISION_IMAGES_MAX		(KEYS_MAX_SLOTS + PROV_WORLDS_MAX + 1)
+/* An install's images: roots per slot (its VM sessions'), homes, a share. */
+#define PROVISION_IMAGES_MAX		(KEYS_MAX_SLOTS * \
+    (1 + INSTALL_SESSIONS_MAX) + PROV_WORLDS_MAX + 1)
 /* The name the stub reads keys.wrap by. */
 #define PROVISION_WRAP_NAME		"keys.wrap"
 /* The encryption sector: dmcrypt.c maps with sector_size:4096. */

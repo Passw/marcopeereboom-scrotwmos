@@ -39,7 +39,13 @@
  *     workspace_session laid; a world's session fields, by default and
  *     as answered -- a container's network, LANG (TERM kept) and process
  *     limit, the resolver bind with host alone, a VM's network alone (nat
- *     with DHCP, none without) and no session_ram; built with the TEST
+ *     with DHCP, none without) and no session_ram; ab's VM sessions, a
+ *     root of each after each of ab's roots, filled as a VM world's,
+ *     each slot's config naming its own with a VM's lines, a uid of its
+ *     own, a color of its own by its place (the slot's row, A's or B's)
+ *     and its workspaces, parsing, the share reaching them in a sharing
+ *     world, rescue's and the decoy's naming none;
+ *     built with the TEST
  *     key each config has the verifier's probes, built with a release key
  *     none, and still parses (test_appliance_release: this file again,
  *     without the TEST flag, run to the slot configs and no further);
@@ -155,6 +161,9 @@
  *     ESP no one's after; the release it
  *     replaced, older, refused, and taken with --downgrade; off a loop
  *     device the hook is not honoured;
+ *   - ab's VM sessions laid down: each slot's config names its own image
+ *     for each, and each opens under ab's master (keys_data_key) with
+ *     its fill's mark, the session's name, nohome;
  *   - read-boot-log copies a log's regular files only: a link or a
  *     directory planted there is left behind;
  *   - no log holds a password; no mapping, mount or loop device is left,
@@ -223,6 +232,12 @@ static int	tests_run, tests_passed, tests_skipped;
 /* A second A/B world, work, given first: work and ab share. */
 #define SHARE_EXTRA	EXTRA_DEFAULT "share = ab,work\nworld[work] = ab\n" \
 			"world_users[work] = ann,annb\n"
+/* Two VM sessions of ab: vm1 nat, vm2 none. */
+#define VMS		"world_session[vm1] = ab\n" \
+			"world_session_ws[vm1] = 3-5,9\n" \
+			"world_session[vm2] = ab\n" \
+			"world_session_ws[vm2] = 10\n" \
+			"world_session_net[vm2] = none\n"
 #define REPO		"https://repo-fastly.voidlinux.org/current"
 /* mapper_ns's own exit: its namespace could not be set up. */
 #define MAPPER_NS_UNSET	125
@@ -3030,6 +3045,111 @@ share_legs(void)
 	}
 }
 
+/*
+ * As root: ab's VM sessions (VMS) laid down on a loop disk with no swap.
+ * Each of ab's slots names its own image for each, not its root and not
+ * the other slot's; each opens under ab's master, keys_data_key(master,
+ * label), and holds its fill's mark: the session's name, ab's packages,
+ * nohome.  Nothing is left mapped.
+ */
+static void
+session_legs(void)
+{
+	static const char *const	vm[2] = { "vm1", "vm2" };
+	uint8_t				m[2][KEYS_MASTER_LEN];
+	uint8_t				disk[KEYS_DISK_KEY_LEN];
+	uint8_t				key[KEYS_DATA_KEY_LEN];
+	uint8_t				*got;
+	struct keys_config		cfg;
+	struct dmcrypt			dcs, dci;
+	char				dev[64], p[600], esp[600], smnt[256];
+	char				mnt2[256], pw[512], buf[8192];
+	char				conf[4096];
+	char				want[64], lab[2][2][64], root[64];
+	size_t				i, j, len, pl = 0;
+	int				ok;
+
+	TEST("a VM session's image per slot opens under its world's master");
+	for (i = 0; i < 4; i++)
+		pl += (size_t)snprintf(pw + pl, sizeof(pw) - pl, "%s %s\n",
+		    users[i], passes[i]);
+	at("pwvm", p, sizeof(p));
+	put(p, pw, pl, 0600);
+	if (loop_disk("dvm.img", 512, dev, sizeof(dev)) != 0) {
+		FAILM("no loop disk");
+		return;
+	}
+	answer_at("vmr.conf", "us", dev, "UTC", REPO,
+	    EXTRA_DEFAULT VMS "swap = none\n");
+	ok = install("vmr.conf", "pwvm", "rel", "fill", "lvm", 0) == 0;
+	at("espvm", esp, sizeof(esp));
+	(void)mkdir(esp, 0700);
+	(void)snprintf(p, sizeof(p), "%sp1", dev);
+	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	for (i = 0; ok && i < 2; i++) {
+		ok = unwrap(esp, users[i], passes[i], m[i]) == 0 &&
+		    (len = (size_t)open_blob(esp, m[i], KEYS_BLOB_CONFIG,
+		    users[i], (uint8_t *)buf, sizeof(buf) - 1)) > 0 &&
+		    keys_config_parse((uint8_t *)buf, len, &cfg) == 0 &&
+		    cfg.len[KEYS_CONFIG_CONF] < sizeof(conf);
+		if (!ok)
+			break;
+		memcpy(conf, cfg.f[KEYS_CONFIG_CONF],
+		    cfg.len[KEYS_CONFIG_CONF]);
+		conf[cfg.len[KEYS_CONFIG_CONF]] = '\0';
+		ok = conf_label(conf, "session_image", "ab", root,
+		    sizeof(root)) == 0;
+		for (j = 0; ok && j < 2; j++)
+			ok = conf_label(conf, "session_image", vm[j], lab[i][j],
+			    sizeof(lab[i][j])) == 0 &&
+			    strcmp(lab[i][j], root) != 0;
+	}
+	ok = ok && strcmp(lab[0][0], lab[1][0]) != 0 &&
+	    strcmp(lab[0][1], lab[1][1]) != 0 &&
+	    strcmp(lab[0][0], lab[0][1]) != 0 &&
+	    memcmp(m[0], m[1], sizeof(m[0])) == 0 &&
+	    open_blob(esp, m[0], KEYS_BLOB_DISK, NULL, disk, sizeof(disk)) ==
+	    KEYS_DISK_KEY_LEN;
+	(void)umount(esp);
+	/* swmdata is partition 2: no swap. */
+	(void)snprintf(p, sizeof(p), "%sp2", dev);
+	ok = ok && dom0_mount(p, disk, "swmvm", &dcs, smnt, sizeof(smnt)) ==
+	    0;
+	if (ok) {
+		for (i = 0; ok && i < 4; i++) {
+			(void)snprintf(p, sizeof(p), "%s/images/%s", smnt,
+			    lab[i / 2][i % 2]);
+			ok = keys_data_key(m[i / 2], lab[i / 2][i % 2],
+			    key) == 0 && dom0_mount(p, key, "vmimg", &dci, mnt2,
+			    sizeof(mnt2)) == 0;
+			if (!ok)
+				break;
+			(void)snprintf(p, sizeof(p), "%s/mark", mnt2);
+			(void)snprintf(want, sizeof(want), "%s shell,firefox "
+			    "htop,mpv nohome\n", vm[i % 2]);
+			got = slurp(p, &len);
+			ok = got != NULL && strcmp((char *)got, want) == 0;
+			free(got);
+			dom0_umount(mnt2, &dci);
+		}
+		dom0_umount(smnt, &dcs);
+	}
+	loop_free(dev);
+	explicit_bzero(m, sizeof(m));
+	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(key, sizeof(key));
+	if (ok && no_mappers())
+		PASS();
+	else {
+		at("lvm", p, sizeof(p));
+		if ((got = slurp(p, &len)) != NULL) {
+			printf("\n%s", (char *)got);
+			free(got);
+		}
+		FAILM("a VM session's image, its label or its key is wrong");
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3447,6 +3567,110 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a session field's line is wrong");
+
+	/*
+	 * ab's VM sessions (VMS): after each of ab's roots, a root of each
+	 * session, filled as a VM world's, nohome; each slot's config names
+	 * its own, with a VM's lines, a uid and a color of its own, and
+	 * the session's workspaces, ab still the default, and parses (the
+	 * compositor refuses two sessions on one uid).  In a sharing world
+	 * the share reaches them too.
+	 */
+	TEST("a VM session: its image and lines in each slot, its workspaces");
+	{
+		static const char *const	ws[] = {
+		    "workspace_session[3]\t= vm1\n",
+		    "workspace_session[4]\t= vm1\n",
+		    "workspace_session[5]\t= vm1\n",
+		    "workspace_session[9]\t= vm1\n",
+		    "workspace_session[10]\t= vm2\n",
+		    "session_uid[ab]\t= 500001\n",
+		    "session_uid[vm1]\t= 500002\n",
+		    "session_uid[vm2]\t= 500003\n" };
+		struct built	nb;
+		char		cmd[1400], want[128], l[2][64];
+		size_t		k, s;
+
+		memset(&nb, 0, sizeof(nb));
+		nb.answer = "vm.conf";
+		nb.release = b.release;
+		nb.disk = b.disk;
+		nb.disk_bytes = b.disk_bytes;
+		nb.ram_bytes = b.ram_bytes;
+		answer_at("vm.conf", "us", FAKE_DISK, "UTC", REPO,
+		    EXTRA_DEFAULT VMS);
+		ok = caught(build, &nb, buf, sizeof(buf)) == 0 &&
+		    nb.app.in.nimage == 10 && nb.app.nslot == 4;
+		for (k = 0; ok && k < 7; k++)
+			ok = nb.app.image[k].world == 0 &&
+			    nb.app.image[k].home == (k == 6) &&
+			    label_is_new(nb.app.image[k].label);
+		for (s = 0; ok && s < 2; s++) {
+			for (k = 1; ok && k < 3; k++)
+				ok = strcmp(nb.app.image[3 * s + k].fill[5],
+				    k == 1 ? "vm1" : "vm2") == 0 &&
+				    strcmp(nb.app.image[3 * s + k].fill[6],
+				    "shell,firefox") == 0 &&
+				    strcmp(nb.app.image[3 * s + k].fill[8],
+				    "nohome") == 0;
+			conf = nb.app.conf[s];
+			ok = ok && conf_label(conf, "session_image", "ab",
+			    l[0], sizeof(l[0])) == 0 &&
+			    strcmp(l[0], nb.app.image[3 * s].label) == 0 &&
+			    conf_label(conf, "session_image", "vm1", l[0],
+			    sizeof(l[0])) == 0 &&
+			    strcmp(l[0], nb.app.image[3 * s + 1].label) == 0 &&
+			    conf_label(conf, "session_image", "vm2", l[1],
+			    sizeof(l[1])) == 0 &&
+			    strcmp(l[1], nb.app.image[3 * s + 2].label) == 0 &&
+			    count_of(conf, "session_isolation[vm1]\t= vm\n") ==
+			    1 && count_of(conf, "session_daemon[vm2]\t= "
+			    "/usr/local/bin/swm-vmm\n") == 1 &&
+			    count_of(conf, "session_uid[") == 3 &&
+			    count_of(conf, "session_daemon[ab]") == 1 &&
+			    count_of(conf, "session_net[vm1]\t= nat\n") == 1 &&
+			    count_of(conf, "session_net[vm2]\t= none\n") == 1 &&
+			    strstr(conf, "session_home[vm") == NULL &&
+			    strstr(conf, "session_share") == NULL &&
+			    strstr(conf, "session_default\t\t= ab\n") != NULL &&
+			    count_of(conf, "workspace_session[") == 5;
+			for (k = 0; ok && k < 3; k++) {
+				static const char *const	tint[2][3] = {
+				    { "#2e8bc0", "#2e9e6b", "#8e5bb5" },
+				    { "#8b2e2e", "#6b8e23", "#b5478e" } };
+
+				(void)snprintf(want, sizeof(want),
+				    "session_color[%s]\t= %s\n", k == 0 ? "ab" :
+				    k == 1 ? "vm1" : "vm2", tint[s][k]);
+				ok = count_of(conf, want) == 1 &&
+				    count_of(conf, "session_color[") == 3;
+			}
+			for (k = 0; ok && k < sizeof(ws) / sizeof(ws[0]); k++)
+				ok = count_of(conf, ws[k]) == 1;
+			(void)snprintf(want, sizeof(want), "conf.vm%zu", s);
+			at(want, p, sizeof(p));
+			puts_to(p, conf, 0600);
+			(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' '%s' "
+			    "2>&1", bindir, p);
+			ok = ok && system(cmd) == 0;
+		}
+		for (s = 2; ok && s < 4; s++)
+			ok = strstr(nb.app.conf[s], "vm1") == NULL &&
+			    strstr(nb.app.conf[s], "workspace_session") == NULL;
+		unbuild(&nb);
+		/* ab shares: so do its VM sessions; work's slots name none. */
+		answer_at("vm.conf", "us", FAKE_DISK, "UTC", REPO,
+		    SHARE_EXTRA VMS);
+		ok = ok && caught(build, &nb, buf, sizeof(buf)) == 0 &&
+		    count_of(nb.app.conf[2], "session_share[vm1]\t= 1\n") ==
+		    1 && count_of(nb.app.conf[3], "session_share[vm2]") ==
+		    1 && strstr(nb.app.conf[0], "vm1") == NULL;
+		unbuild(&nb);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
 
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	/* Built with the TEST key: the verifier's probes. */
@@ -6012,6 +6236,7 @@ main(int argc, char **argv)
 		explicit_bzero(rkey, sizeof(rkey));
 
 		share_legs();
+		session_legs();
 
 		/*
 		 * The old install's partition 1 -- its keys.wrap and sealed

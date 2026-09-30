@@ -83,6 +83,16 @@ struct install_world {
 	char	*pids_max;	/* process limit; NULL: none		*/
 };
 
+/* An A/B world's VM session beyond its own. */
+#define INSTALL_SESSIONS_MAX	4
+#define INSTALL_WS_MAX		10	/* the compositor's workspace_limit */
+struct install_session {
+	char	*name;
+	char	*world;		/* its world's name			*/
+	char	*ws;		/* its workspaces, "3-5" or "4,6"	*/
+	char	*net;		/* "nat" or "none", as a VM world's	*/
+};
+
 struct install_answer {
 	char	*base;		/* "dom0" (desert; default) or "byol"
 				   (Void base-system + a regular userland).
@@ -121,6 +131,8 @@ struct install_answer {
 				   share space, "ab,work"; unset: none	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
 	size_t			nworld;
+	struct install_session	vm[INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX];
+	size_t			nvm;
 };
 
 /*
@@ -157,6 +169,8 @@ extern const char *const	answer_langs[];
 int	answer_valid_gateway(const char *address, const char *gateway);
 /* Is s a world's name (the world keys' selector)? */
 int	answer_valid_world_name(const char *s);
+/* A workspace list, "3-5" or "4,6", none twice: bit n - 1 for n; 0: bad. */
+unsigned int	answer_ws(const char *s);
 /*
  * Is s a share list: two or more of the nab A/B world names ab, each once?
  * Rescue is pinned to no share and a decoy never holds one.

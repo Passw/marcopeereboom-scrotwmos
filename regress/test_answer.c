@@ -20,7 +20,8 @@
  * way a file can be wrong — a missing required key, a cleartext
  * password, an unknown or duplicate key, a selector or an operator the
  * flat grammar does not allow — is refused.  A world's session fields
- * come from their menus, default by kind, and each refusal holds.  Links
+ * come from their menus, default by kind, and each refusal holds; so do
+ * an A/B world's VM sessions, their workspace lists and networks.  Links
  * answer.c and conflex.c and nothing else; the run sits under a watchdog.
  *
  * The negative cases make the parser print diagnostics to stderr; that
@@ -359,6 +360,103 @@ test_world_fields(void)
 #undef ST
 }
 
+/*
+ * A world's VM sessions: taken, their network by
+ * the dom0's, each refusal.
+ */
+static void
+test_world_sessions(void)
+{
+	struct install_answer	ans;
+	char			many[2048];
+	size_t			off;
+	int			i;
+
+#define ST	"network = static\naddress = 192.168.1.20/24\n" \
+		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
+#define V1	"world_session[vm1] = ab\nworld_session_ws[vm1] = 3-5\n"
+#define V2	"world_session[vm2] = ab\nworld_session_ws[vm2] = 1,6\n"
+	check(parse(D W4 V1 V2 "world_session_net[vm2] = none\n", &ans) == 0 &&
+	    ans.nvm == 2 && streq(ans.vm[0].name, "vm1") &&
+	    streq(ans.vm[0].world, "ab") && streq(ans.vm[0].ws, "3-5") &&
+	    streq(ans.vm[0].net, "nat") && streq(ans.vm[1].name, "vm2") &&
+	    streq(ans.vm[1].ws, "1,6") && streq(ans.vm[1].net, "none"),
+	    "sessions: taken, nat by default on a dhcp dom0");
+	answer_free(&ans);
+	check(parse(D ST W4 V1, &ans) == 0 && streq(ans.vm[0].net, "none"),
+	    "sessions: none by default on a dom0 with no network");
+	answer_free(&ans);
+	check(answer_ws("3-5") == 0x1c && answer_ws("1,6") == 0x21 &&
+	    answer_ws("1-10") == 0x3ff && answer_ws("10") == 0x200 &&
+	    answer_ws("2,4-5,9") == 0x11a && answer_ws("3-3") == 0x4,
+	    "sessions: a workspace list's bits");
+	check(answer_ws("") == 0 && answer_ws("0") == 0 &&
+	    answer_ws("11") == 0 && answer_ws("1-11") == 0 &&
+	    answer_ws("-3") == 0 && answer_ws("3--5") == 0 &&
+	    answer_ws("5-3") == 0 && answer_ws("3-") == 0 &&
+	    answer_ws("3,3") == 0 && answer_ws("3-5,4") == 0 &&
+	    answer_ws("a") == 0 && answer_ws(" 3") == 0 &&
+	    answer_ws("3,") == 0 && answer_ws("3-5-7") == 0 &&
+	    answer_ws("1,2,3,4,5,6,7,8,9,10") == 0x3ff &&
+	    !parses(D W4 "world_session[vm1] = ab\n"
+	    "world_session_ws[vm1] = 3,3\n"),
+	    "refused: a workspace out of range, twice, or no list");
+	check(!parses(D W4 "world_session[vm1] = ab\n") &&
+	    !parses(D W4 "world_session_ws[vm1] = 3\n") &&
+	    !parses(D W4 V1 "world_session[vm1] = ab\n"),
+	    "refused: a session with no workspaces, no world, a key twice");
+	check(!parses(D W4 "world_session[vm1] = nosuch\n"
+	    "world_session_ws[vm1] = 3\n") &&
+	    !parses(D W4 "world_session[vm1] = rescue\n"
+	    "world_session_ws[vm1] = 3\n") &&
+	    !parses(D W4 "world_session[vm1] = orchid\n"
+	    "world_session_ws[vm1] = 3\n") &&
+	    !parses(D W4 "world_session[vm1] = decoy\n"
+	    "world_session_ws[vm1] = 3\n"),
+	    "refused: a session of an unknown world, of rescue or the decoy");
+	check(!parses(D W4 "world_session[rescue] = ab\n"
+	    "world_session_ws[rescue] = 3\n") &&
+	    !parses(D W4 "world_session[host] = ab\n"
+	    "world_session_ws[host] = 3\n") &&
+	    !parses(D "world[host] = ab\nworld_users[host] = a,b\n") &&
+	    !parses(D W4 "world_session[Vm1] = ab\n"
+	    "world_session_ws[Vm1] = 3\n"),
+	    "refused: a session named as a world, host, or not a name");
+	check(!parses(D W4 V1 "world_session[vm2] = ab\n"
+	    "world_session_ws[vm2] = 5-6\n") &&
+	    parses(D W4 V1 "world[work] = ab\nworld_users[work] = c,d\n"
+	    "world_session[vm2] = work\nworld_session_ws[vm2] = 5-6\n"),
+	    "refused: a workspace another session of its world has");
+	check(!parses(D W4 "world_session[vm1] = ab\n"
+	    "world_session_ws[vm1] = 1-10\n") &&
+	    !parses(D W4 V1 "world_session[vm2] = ab\n"
+	    "world_session_ws[vm2] = 1-2,6-10\n") &&
+	    parses(D W4 V1 "world_session[vm2] = ab\n"
+	    "world_session_ws[vm2] = 1,6-10\n"),
+	    "refused: sessions that leave their world no workspace");
+	check(!parses(D W4 V1 "world_session_net[vm1] = host\n") &&
+	    !parses(D W4 V1 "world_session_net[vm1] = switch\n") &&
+	    !parses(D ST W4 V1 "world_session_net[vm1] = nat\n") &&
+	    parses(D ST W4 V1 "world_session_net[vm1] = none\n"),
+	    "refused: a network not a VM's, nat on a dom0 with no network");
+	check(!parses(D V1) &&
+	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
+	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n" V1),
+	    "refused: a session with no worlds, on byol");
+	off = (size_t)snprintf(many, sizeof(many), "%s%s", D, W4);
+	for (i = 1; i <= INSTALL_SESSIONS_MAX; i++)
+		off += (size_t)snprintf(many + off, sizeof(many) - off,
+		    "world_session[s%d] = ab\nworld_session_ws[s%d] = %d\n", i,
+		    i, i);
+	check(parses(many), "sessions: INSTALL_SESSIONS_MAX a world taken");
+	(void)snprintf(many + off, sizeof(many) - off, "world_session[s9] = "
+	    "ab\nworld_session_ws[s9] = 9\n");
+	check(!parses(many), "refused: one more than INSTALL_SESSIONS_MAX");
+#undef V2
+#undef V1
+#undef ST
+}
+
 static void
 test_network(void)
 {
@@ -689,6 +787,7 @@ main(void)
 	test_worlds();
 	test_network();
 	test_world_fields();
+	test_world_sessions();
 	test_edges();
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

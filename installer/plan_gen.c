@@ -464,6 +464,8 @@ ask_user(const char *prompt)
 static char	*names[INSTALL_WORLDS_MAX];
 static int	 names_ab[INSTALL_WORLDS_MAX];
 static size_t	 nnames;
+static char	*vnames[INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX];
+static size_t	 nvnames;
 
 static int
 name_taken(const char *s)
@@ -473,27 +475,36 @@ name_taken(const char *s)
 	for (i = 0; i < nnames; i++)
 		if (strcmp(names[i], s) == 0)
 			return (1);
+	for (i = 0; i < nvnames; i++)
+		if (strcmp(vnames[i], s) == 0)
+			return (1);
 	return (0);
 }
 
-/* A new world name; def is offered only while it is free. */
+/* A new world name, or vm's (empty: NULL); def offered while it is free. */
 static char *
-ask_world_name(const char *def)
+ask_world_name(const char *prompt, const char *def, int vm)
 {
 	char	*name;
 
 	if (def != NULL && name_taken(def))
 		def = NULL;
 	for (;;) {
-		if ((name = ask("World name", def)) == NULL)
+		if ((name = ask(prompt, def)) == NULL)
 			errx(1, "aborted");
+		if (vm && name[0] == '\0') {
+			free(name);
+			return (NULL);
+		}
 		if (answer_valid_world_name(name) && !name_taken(name))
 			break;
 		warnx("'%s' will not do: a new short name, [a-z][a-z0-9-], "
-		    "up to 16", name);
+		    "up to 16, not host", name);
 		free(name);
 	}
-	if ((names[nnames++] = strdup(name)) == NULL)
+	if (vm)
+		vnames[nvnames++] = name;
+	else if ((names[nnames++] = strdup(name)) == NULL)
 		err(1, "strdup");
 	return (name);
 }
@@ -525,9 +536,11 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
-	const struct world_menu	*m;
+	const struct world_menu	*m, *vn = NULL;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp;
-	char			*bad, *v, arch[64];
+	char			*bad, *v, arch[64], q[80];
+	const char		*vs;
+	unsigned int		 used;
 	size_t			 i;
 	int			 ab = strcmp(kind, "ab") == 0, ok;
 	int			 decoy = strcmp(kind, "decoy") == 0;
@@ -537,7 +550,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	if (decoy)
 		printf("Give it a name that does not say what it is: the plan "
 		    "and the disk carry it.\n");
-	name = ask_world_name(decoy ? NULL : kind);
+	name = ask_world_name("World name", decoy ? NULL : kind, 0);
 	names_ab[nnames - 1] = ab;
 	if (ab) {
 		printf("Two slots, one home: each boots its own root image, so "
@@ -566,6 +579,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 * a VM's nat is on its menu.
 	 */
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
+		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
 		if (m->vm != (strcmp(iso, "vm") == 0))
 			continue;
 		v = ask_choice(m->ask, m->v, m->def);
@@ -598,6 +612,28 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	}
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
+	/* An A/B world's VM sessions, a VM's net. */
+	(void)snprintf(q, sizeof(q), "Add a VM session to %s (name, empty: "
+	    "none)", name);
+	for (i = 0, used = 0; ab && i < INSTALL_SESSIONS_MAX &&
+	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
+		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
+		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
+			if (v != NULL)
+				warnx("'%s' will not do: another session has "
+				    "one, or it leaves %s none", v, name);
+			free(v);
+			v = ask_valid("Its workspaces (e.g. 3-5 or 4,6)", NULL,
+			    "world_session_ws", 0, "workspaces 1 to 10, none "
+			    "twice");
+		}
+		used |= answer_ws(v);
+		cp = ask_choice(vn->ask, vn->v, vn->def);
+		fprintf(f, "world_session[%s]\t= %s\n"
+		    "world_session_ws[%s]\t= %s\n"
+		    "world_session_net[%s]\t= %s\n", vs, name, vs, v, vs, cp);
+		free(cp);
+	}
 	free(name);
 	free(u1);
 	free(u2);
@@ -1064,6 +1100,8 @@ cmd_plan(int argc, char **argv)
 		free(taken[i]);
 	for (i = 0; i < nnames; i++)
 		free(names[i]);
-	ntaken = nnames = 0;
+	for (i = 0; i < nvnames; i++)
+		free(vnames[i]);
+	ntaken = nnames = nvnames = 0;
 	return (rc);
 }

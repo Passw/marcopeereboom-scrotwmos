@@ -338,7 +338,8 @@ v_dns(const char *s)
 static int
 v_world_name(const char *s)
 {
-	if (strchr(LOWER, (unsigned char)s[0]) == NULL)
+	if (strchr(LOWER, (unsigned char)s[0]) == NULL ||
+	    strcmp(s, "host") == 0)
 		return (-1);
 	return (charset(s, LOWER DIGIT "-", 16));
 }
@@ -458,6 +459,34 @@ v_menu(const char *s)
 		if (on_menu(menus[i].v, s))
 			return (0);
 	return (-1);
+}
+
+unsigned int
+answer_ws(const char *s)
+{
+	char		 buf[64], *it[INSTALL_WS_MAX], *ep;
+	unsigned long	 lo, hi;
+	unsigned int	 m = 0, b = 0;
+	int		 n, i;
+
+	if ((size_t)snprintf(buf, sizeof(buf), "%s", s) >= sizeof(buf) ||
+	    (n = list_split(buf, it, INSTALL_WS_MAX)) < 0)
+		return (0);
+	for (i = 0; i < n; i++, m |= b) {
+		lo = strtoul(it[i], &ep, 10);
+		hi = *ep == '-' ? strtoul(ep + 1, &ep, 10) : lo;
+		if (charset(it[i], DIGIT "-", 5) != 0 || *ep != '\0' ||
+		    lo < 1 || hi < lo || hi > INSTALL_WS_MAX ||
+		    (m & (b = (2U << (hi - 1)) - (1U << (lo - 1)))) != 0)
+			return (0);
+	}
+	return (m);
+}
+
+static int
+v_ws(const char *s)
+{
+	return (answer_ws(s) != 0 ? 0 : -1);
 }
 
 const char *
@@ -580,6 +609,16 @@ static const struct field world_fields[] = {
 
 #define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
 
+/* A VM session's keys: its name the selector. */
+static const struct field session_fields[] = {
+	{ "world_session",	offsetof(struct install_session, world),	1, v_world_name },
+	{ "world_session_ws",	offsetof(struct install_session, ws),		1, v_ws },
+	{ "world_session_net",	offsetof(struct install_session, net),		0, v_menu },
+};
+
+#define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
+#define NSESSIONS	(INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX)
+
 static const struct field *
 field_in(const struct field *tab, size_t n, const char *name)
 {
@@ -597,22 +636,24 @@ field_slot(void *base, const struct field *f)
 	return ((char **)(void *)((char *)base + f->off));
 }
 
-/* The world named `name`, made if absent.  NULL when there is no room. */
-static struct install_world *
-world_get(struct install_answer *ans, const char *name)
+/* The world or session `name` of the *n in v, made if absent; NULL: full. */
+static void *
+named_get(void *v, size_t sz, size_t *n, size_t max, const char *name)
 {
-	struct install_world	*w;
-	size_t			 i;
+	char	**p;
+	size_t	  i;
 
-	for (i = 0; i < ans->nworld; i++)
-		if (strcmp(ans->world[i].name, name) == 0)
-			return (&ans->world[i]);
-	if (ans->nworld >= INSTALL_WORLDS_MAX)
+	for (i = 0; i < *n; i++) {
+		p = (char **)(void *)((char *)v + i * sz);
+		if (strcmp(*p, name) == 0)
+			return (p);
+	}
+	if (*n >= max)
 		return (NULL);
-	w = &ans->world[ans->nworld++];
-	if ((w->name = strdup(name)) == NULL)
+	p = (char **)(void *)((char *)v + (*n)++ * sz);
+	if ((*p = strdup(name)) == NULL)
 		err(1, "strdup");
-	return (w);
+	return (p);
 }
 
 int
@@ -621,7 +662,8 @@ answer_valid(const char *key, const char *value)
 	const struct field	*f;
 
 	if ((f = field_in(fields, NFIELDS, key)) == NULL &&
-	    (f = field_in(world_fields, NWORLD_FIELDS, key)) == NULL)
+	    (f = field_in(world_fields, NWORLD_FIELDS, key)) == NULL &&
+	    (f = field_in(session_fields, NSESSION_FIELDS, key)) == NULL)
 		return (0);
 	return (f->validate(value) == 0);
 }
@@ -645,7 +687,8 @@ answer_known(const char *name, void *arg, char **emsg)
 		return (-1);
 	}
 	if (field_in(fields, NFIELDS, name) == NULL &&
-	    field_in(world_fields, NWORLD_FIELDS, name) == NULL) {
+	    field_in(world_fields, NWORLD_FIELDS, name) == NULL &&
+	    field_in(session_fields, NSESSION_FIELDS, name) == NULL) {
 		if (asprintf(emsg, "unknown key: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
@@ -658,9 +701,10 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
     const char *value, void *arg, char **emsg)
 {
 	struct install_answer	*ans = arg;
-	struct install_world	*w;
 	const struct field	*f;
 	char			**slot;
+	void			*w;
+	int			 sess;
 
 	if (op != CONF_ASOP_BASIC) {
 		if (asprintf(emsg, "%s: only '=' is allowed", name) == -1)
@@ -681,15 +725,20 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 		/* A world key: the selector is the world's name. */
 		/* known: answer_known passed it */
 		f = field_in(world_fields, NWORLD_FIELDS, name);
+		if ((sess = f == NULL))		/* a session's: its name */
+			f = field_in(session_fields, NSESSION_FIELDS, name);
 		if (selector == NULL || v_world_name(selector) != 0) {
-			if (asprintf(emsg, "%s: needs a world name, "
+			if (asprintf(emsg, "%s: needs a name, "
 			    "%s[name]", name, name) == -1)
 				*emsg = NULL;
 			return (-1);
 		}
-		if ((w = world_get(ans, selector)) == NULL) {
-			if (asprintf(emsg, "more than %d worlds",
-			    INSTALL_WORLDS_MAX) == -1)
+		if ((w = sess ? named_get(ans->vm, sizeof(ans->vm[0]),
+		    &ans->nvm, NSESSIONS, selector) : named_get(ans->world,
+		    sizeof(ans->world[0]), &ans->nworld, INSTALL_WORLDS_MAX,
+		    selector)) == NULL) {
+			if (asprintf(emsg, "more than %d worlds, or %d "
+			    "sessions", INSTALL_WORLDS_MAX, NSESSIONS) == -1)
 				*emsg = NULL;
 			return (-1);
 		}
@@ -798,6 +847,44 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 }
 
 /*
+ * The VM sessions: of an A/B world, named as no world is, workspaces of
+ * their own and one left to it, INSTALL_SESSIONS_MAX a world; a VM's net.
+ */
+static int
+answer_sessions(const char *path, struct install_answer *ans, int dhcp)
+{
+	struct install_session	*s;
+	unsigned int		 used[INSTALL_WORLDS_MAX] = { 0 }, m = 0;
+	size_t			 n[INSTALL_WORLDS_MAX] = { 0 }, j, w;
+	int			 bad;
+
+	for (s = ans->vm; s < ans->vm + ans->nvm; s++) {
+		bad = s->world == NULL || s->ws == NULL || (s->net != NULL &&
+		    (!on_menu(net_vm, s->net) || (!dhcp && strcmp(s->net,
+		    "nat") == 0)));
+		for (j = 0, w = ans->nworld; !bad && j < ans->nworld; j++) {
+			bad = strcmp(ans->world[j].name, s->name) == 0;
+			if (strcmp(ans->world[j].name, s->world) == 0)
+				w = j;
+		}
+		if (bad || w == ans->nworld ||
+		    strcmp(ans->world[w].kind, "ab") != 0 ||
+		    (used[w] & (m = answer_ws(s->ws))) != 0 ||
+		    (used[w] | m) == (1U << INSTALL_WS_MAX) - 1 ||
+		    ++n[w] > INSTALL_SESSIONS_MAX) {
+			warnx("%s: session %s: of an A/B world, workspaces "
+			    "its own, one left to it, %d a world, named as no "
+			    "world, nat with a network", path, s->name,
+			    INSTALL_SESSIONS_MAX);
+			return (-1);
+		}
+		used[w] |= m;
+		answer_default(&s->net, dhcp ? "nat" : "none");
+	}
+	return (0);
+}
+
+/*
  * The worlds, whole: each world's shape; one A/B world at least, one
  * rescue and one decoy at most; no username in two slots -- the username
  * is what picks the world at the boot prompt; a share of A/B worlds
@@ -843,7 +930,7 @@ answer_worlds(const char *path, struct install_answer *ans)
 		warnx("%s: share: two or more A/B worlds, each once", path);
 		return (-1);
 	}
-	return (0);
+	return (answer_sessions(path, ans, strcmp(ans->network, "dhcp") == 0));
 }
 
 int
@@ -969,7 +1056,8 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * dom0, one list on byol.  (A dom0 answer with no world is the
 	 * pre-appliance install, until the appliance plan replaces it.)
 	 */
-	if ((!dom0 && ans->nworld > 0) || (dom0 && ans->packages != NULL)) {
+	if ((!dom0 && ans->nworld > 0) || (dom0 && ans->packages != NULL) ||
+	    (ans->nworld == 0 && ans->nvm > 0)) {
 		warnx("%s: world keys are dom0's, packages is byol's", path);
 		answer_free(ans);
 		return (-1);
@@ -1062,6 +1150,11 @@ answer_free(struct install_answer *ans)
 		free(ans->world[i].name);
 		for (j = 0; j < NWORLD_FIELDS; j++)
 			free(*field_slot(&ans->world[i], &world_fields[j]));
+	}
+	for (i = 0; i < ans->nvm; i++) {
+		free(ans->vm[i].name);
+		for (j = 0; j < NSESSION_FIELDS; j++)
+			free(*field_slot(&ans->vm[i], &session_fields[j]));
 	}
 	memset(ans, 0, sizeof(*ans));
 }
