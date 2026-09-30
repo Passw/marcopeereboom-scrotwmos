@@ -1540,8 +1540,10 @@ monitor_disks_open(int sync_fd)
 	}
 	explicit_bzero(key, sizeof(key));
 	(void)fclose(ff);
-	if (monitor_ndisks > 0)
+	if (monitor_ndisks > 0) {
 		monitor_store_stamp();
+		(void)monitor_share_open();
+	}
 }
 
 /*
@@ -1576,6 +1578,62 @@ monitor_image_map(const char *path, const uint8_t *key, size_t keylen,
 		}
 		(void)nanosleep(&ts, NULL);
 	}
+}
+
+/* The world's share, up for the box's life (privsep.h). */
+static struct dmcrypt	monitor_share;
+static int		monitor_share_up;
+
+int
+monitor_share_open(void)
+{
+	uint8_t	key[KEYS_SHARE_KEY_LEN];
+	char	label[SESSION_IMAGE_LABEL_MAX + 1], path[SESSION_PATH_MAX];
+	char	node[SESSION_PATH_MAX], err[128];
+	int	fd, rc;
+
+	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (1);
+	rc = monitor_keys_share(fd, key, sizeof(key), label, sizeof(label));
+	(void)close(fd);
+	if (rc == 0) {
+		(void)snprintf(path, sizeof(path), "%s/%s",
+		    SESSION_IMAGE_ROOT, label);
+		(void)snprintf(node, sizeof(node), "%s/.share",
+		    MONITOR_IMAGE_NODE_DIR);
+		if (monitor_node_dir(err, sizeof(err)) != 0 ||
+		    monitor_image_map(path, key, sizeof(key), node,
+		    &monitor_share, "share", err, sizeof(err)) != 0) {
+			warnx("monitor: %s", err);
+			rc = -1;
+		}
+	} else if (rc < 0)
+		warnx("monitor: the share's blob does not open");
+	explicit_bzero(key, sizeof(key));	/* its last use */
+	if (rc != 0)
+		return (rc);
+	(void)mkdir(SESSION_SHARE_ROOT, 0755);
+	if (mount(monitor_share.node, SESSION_SHARE_ROOT, "xfs",
+	    MS_NOSUID | MS_NODEV, NULL) != 0) {
+		warn("monitor: mount the share at %s", SESSION_SHARE_ROOT);
+		(void)dmcrypt_close(&monitor_share);
+		return (-1);
+	}
+	monitor_share_up = 1;
+	return (0);
+}
+
+void
+monitor_share_close(void)
+{
+	if (!monitor_share_up)
+		return;
+	if (umount2(SESSION_SHARE_ROOT, 0) != 0)
+		warn("monitor: umount %s", SESSION_SHARE_ROOT);
+	(void)dmcrypt_close(&monitor_share);
+	monitor_share_up = 0;
+	monitor_store_stamp();	/* its use moved the share's times */
 }
 
 /*
@@ -3601,11 +3659,13 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	monitor_boot_log_save();
 
 	/*
-	 * The sessions are down: unmount the crypt disks cleanly and tear their
-	 * mappings down, so the filesystem is consistent at power-off (no log
-	 * replay needed) and no decrypted mapping outlives the monitor.
+	 * The sessions are down: unmount the share and the crypt disks
+	 * cleanly and tear their mappings down, so the filesystem is
+	 * consistent at power-off (no log replay needed) and no decrypted
+	 * mapping outlives the monitor.
 	 */
 	sync();
+	monitor_share_close();
 	while (monitor_ndisks > 0) {
 		monitor_ndisks--;
 		if (umount2(monitor_disk_mnt[monitor_ndisks], 0) != 0)

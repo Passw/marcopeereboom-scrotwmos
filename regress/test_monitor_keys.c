@@ -22,13 +22,33 @@
  * mode (refused, destroyed); wrong owner, hard link, symlink and non-regular
  * files (refused, left alone).  The qemu boot tests prove the kernel side:
  * the stub's initrd unpacked to KEYS_HANDOFF_PATH.
+ *
+ * The world's share: its blob in the store opens under the held master to
+ * its key and label; no master, no blob or one that says none is none;
+ * one sealed under another master, not of the one length, or naming a
+ * label the store would not take, or bad args, refused.  As root, in a
+ * mount namespace and a root of the test's own (a store at
+ * SESSION_IMAGE_ROOT, /dev bound, /run a tmpfs), the monitor's boot step
+ * (monitor_share_open) maps a share image from its blob and mounts it
+ * xfs, nosuid and nodev, at SESSION_SHARE_ROOT; the close takes it down;
+ * a world whose blob says none gets nothing mounted.
  */
 
+#define _GNU_SOURCE	/* unshare, ST_NODEV */
+
 #include "lib/libsession/monitor_keys.h"
+#include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/privsep.h"
+#include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"
 
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
+
+#include <sched.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -267,6 +287,286 @@ test_load_file(const uint8_t blob[KEYS_HANDOFF_LEN])
 	fx_done(&f);
 }
 
+/* The share image's label, and its key, in the tests below. */
+#define SHARE_LABEL	"0123456789abcdef0123456789abcdef"
+#define SHARE_BYTES	(400ULL << 20)	/* a LUKS2 header and a small xfs */
+
+/*
+ * key || label, NUL-padded to KEYS_SHARE_BLOB_LEN (less short bytes),
+ * sealed under master as the world's share blob in dir; the name is
+ * master's own unless under names it (another master's blob at this
+ * one's name).  1 written.
+ */
+static int
+share_put_len(const char *dir, const uint8_t *master, const uint8_t *under,
+    const uint8_t *key, const char *label, size_t short_)
+{
+	uint8_t	pt[KEYS_SHARE_BLOB_LEN];
+	uint8_t	env[sizeof(pt) + KEYS_BLOB_OVERHEAD];
+	char	name[KEYS_BLOB_NAME_LEN + 1], path[256];
+	size_t	len;
+
+	if (keys_blob_name(master, KEYS_BLOB_SHARE, NULL, name) != 0)
+		return (0);
+	memset(pt, 0, sizeof(pt));
+	memcpy(pt, key, KEYS_SHARE_KEY_LEN);
+	memcpy(pt + KEYS_SHARE_KEY_LEN, label, strlen(label));
+	len = keys_blob_seal(under != NULL ? under : master, name, pt,
+	    sizeof(pt) - short_, env, sizeof(env));
+	(void)snprintf(path, sizeof(path), "%s/%s", dir, name);
+	return (len > 0 && put(path, env, len, 0600));
+}
+
+static int
+share_put(const char *dir, const uint8_t *master, const uint8_t *under,
+    const uint8_t *key, const char *label)
+{
+	return (share_put_len(dir, master, under, key, label, 0));
+}
+
+/* Remove master's share blob from dir. */
+static void
+share_rm(const char *dir, const uint8_t *master)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1], path[256];
+
+	if (keys_blob_name(master, KEYS_BLOB_SHARE, NULL, name) == 0 &&
+	    snprintf(path, sizeof(path), "%s/%s", dir, name) > 0)
+		(void)unlink(path);
+}
+
+/* monitor_keys_share: the world's share blob in the store, opened. */
+static void
+test_share_blob(const uint8_t blob[KEYS_HANDOFF_LEN],
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	uint8_t	key[KEYS_SHARE_KEY_LEN], got[KEYS_SHARE_KEY_LEN];
+	uint8_t	other[KEYS_MASTER_LEN], zero[KEYS_MASTER_LEN];
+	char	dir[] = "/tmp/test_monitor_keys.share.XXXXXX";
+	char	label[SESSION_IMAGE_LABEL_MAX + 1];
+	int	fd;
+
+	printf("--- the share blob ---\n");
+	memset(key, 0x7c, sizeof(key));
+	memset(other, 0x44, sizeof(other));
+	memset(zero, 0, sizeof(zero));
+	if (mkdtemp(dir) == NULL || (fd = open(dir, O_RDONLY |
+	    O_DIRECTORY)) < 0) {
+		check(0, "the store");
+		return;
+	}
+	/* A cleared master is zeros: a blob under zeros opens nothing. */
+	monitor_keys_clear();
+	check(share_put(dir, master, NULL, key, SHARE_LABEL) &&
+	    share_put(dir, zero, NULL, key, SHARE_LABEL) &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == 1, "share: no master, no share");
+	share_rm(dir, zero);
+	check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == 0 && eq(got, key, sizeof(key)) &&
+	    strcmp(label, SHARE_LABEL) == 0,
+	    "share: the blob opens to its key and label");
+	check(monitor_keys_share(fd, got, sizeof(got) - 1, label,
+	    sizeof(label)) == -1 && monitor_keys_share(fd, got, sizeof(got),
+	    label, SESSION_IMAGE_LABEL_MAX) == -1, "share: bad args refused");
+	check(share_put(dir, master, other, key, SHARE_LABEL) &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == -1,
+	    "share: a blob sealed under another master does not open");
+	check(share_put_len(dir, master, NULL, key, SHARE_LABEL, 1) &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == -1, "share: a blob not of the one length");
+	memset(got, 0, sizeof(got));
+	check(share_put(dir, master, NULL, got, "") &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == 1, "share: a blob that says none is none");
+	check(share_put(dir, master, NULL, key, "a/b") &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == -1 && share_put(dir, master, NULL, key, "..") &&
+	    monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == -1, "share: a label the store would not take");
+	share_rm(dir, master);
+	check(monitor_keys_share(fd, got, sizeof(got), label,
+	    sizeof(label)) == 1, "share: a world with no blob has none");
+	monitor_keys_clear();
+	explicit_bzero(got, sizeof(got));
+	(void)close(fd);
+	(void)rmdir(dir);
+}
+
+/* Run argv, its output to /dev/null; 1 if it exits 0. */
+static int
+run(const char *const argv[])
+{
+	pid_t	pid;
+	int	st, null;
+
+	if ((pid = fork()) == 0) {
+		null = open("/dev/null", O_WRONLY);
+		(void)dup2(null, 1);
+		(void)dup2(null, 2);
+		execvp(argv[0], (char *const *)argv);
+		_exit(127);
+	}
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0);
+}
+
+/*
+ * In root/: the store with the share image (a LUKS2 magic, then an xfs in
+ * its data area, under key) and the world's blob; /dev bound, /run a
+ * tmpfs.  In the caller's namespace, which must be its own.  1 made.
+ */
+static int
+share_root(const char *root, const uint8_t *master, const uint8_t *key)
+{
+	static const uint8_t	 magic[6] = { 'L', 'U', 'K', 'S', 0xba, 0xbe };
+	struct dmcrypt		 dc;
+	char			 p[512], store[256], node[256];
+	const char		*mkfs[] = { "mkfs.xfs", "-q", "-f", node,
+				    NULL };
+	int			 fd, ok;
+
+	(void)snprintf(store, sizeof(store), "%s" SESSION_IMAGE_ROOT, root);
+	(void)snprintf(p, sizeof(p), "%s" SESSION_SWMDATA_ROOT, root);
+	if (mkdir(p, 0755) != 0 || mkdir(store, 0755) != 0)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/dev", root);
+	if (mkdir(p, 0755) != 0 || mount("/dev", p, NULL, MS_BIND | MS_REC,
+	    NULL) != 0)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/run", root);
+	/* Not nodev: the mapper nodes are made on it, as on the dom0's. */
+	if (mkdir(p, 0755) != 0 || mount("tmpfs", p, "tmpfs", MS_NOSUID,
+	    "mode=0755") != 0)
+		return (0);
+	(void)snprintf(node, sizeof(node), "%s/run/mkfs.node", root);
+	(void)snprintf(p, sizeof(p), "%s/%s", store, SHARE_LABEL);
+	if ((fd = open(p, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
+		return (0);
+	if (write(fd, magic, sizeof(magic)) != (ssize_t)sizeof(magic) ||
+	    ftruncate(fd, (off_t)SHARE_BYTES) != 0) {
+		(void)close(fd);
+		return (0);
+	}
+	/* dmcrypt_open owns fd. */
+	if (dmcrypt_open(fd, key, KEYS_SHARE_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &dc) != 0)
+		return (0);
+	ok = run(mkfs);
+	(void)dmcrypt_close(&dc);
+	return (ok && share_put(store, master, NULL, key, SHARE_LABEL));
+}
+
+/* Is path a mount of its own: not its parent's device. */
+static int
+mounted(const char *path)
+{
+	struct stat	a, b;
+
+	return (stat(path, &a) == 0 && stat("/", &b) == 0 &&
+	    a.st_dev != b.st_dev);
+}
+
+/*
+ * The child's legs, in root (a chroot of its own namespace): the share
+ * from the world's blob, then the world with a blob that says none.
+ * Its failures.
+ */
+static int
+share_legs(const char *root, const uint8_t blob[KEYS_HANDOFF_LEN],
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	static const char	node[] = "/run/scrotwmos/img/.share";
+	uint8_t			none[KEYS_SHARE_KEY_LEN];
+	struct statfs		sf;
+	struct statvfs		sv;
+
+	if (chroot(root) != 0 || chdir("/") != 0) {
+		check(0, "share: chroot");
+		return (tests - passed);
+	}
+	check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	    monitor_share_open() == 0,
+	    "share: the monitor maps and mounts the world's share");
+	check(mounted(SESSION_SHARE_ROOT) && statfs(SESSION_SHARE_ROOT,
+	    &sf) == 0 && sf.f_type == 0x58465342 &&
+	    statvfs(SESSION_SHARE_ROOT, &sv) == 0 &&
+	    (sv.f_flag & (ST_NOSUID | ST_NODEV)) == (ST_NOSUID | ST_NODEV),
+	    "share: xfs at " SESSION_SHARE_ROOT ", nosuid and nodev");
+	monitor_share_close();
+	check(!mounted(SESSION_SHARE_ROOT) && access(node, F_OK) != 0,
+	    "share: the close unmounts it and takes its mapping down");
+	memset(none, 0, sizeof(none));
+	check(share_put(SESSION_IMAGE_ROOT, master, NULL, none, "") &&
+	    monitor_share_open() == 1 && !mounted(SESSION_SHARE_ROOT) &&
+	    access(node, F_OK) != 0,
+	    "share: a world whose blob says none: nothing mapped or mounted");
+	share_rm(SESSION_IMAGE_ROOT, master);
+	(void)unlink(SESSION_IMAGE_ROOT "/" SHARE_LABEL);
+	monitor_share_close();
+	monitor_keys_clear();
+	return (tests - passed);
+}
+
+/*
+ * As root: the monitor's boot step on a store of the test's own, in a
+ * child with its own mount namespace, so nothing it mounts reaches the
+ * host; the mappings it makes are closed before it exits.
+ */
+static void
+test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	uint8_t	key[KEYS_SHARE_KEY_LEN];
+	char	root[] = "/var/tmp/test_monitor_share.XXXXXX", p[256];
+	pid_t	pid;
+	int	st;
+
+	printf("--- the share, mounted ---\n");
+	if (geteuid() != 0) {
+		skip("the share mounted (needs root: dm-crypt, mounts)");
+		return;
+	}
+	memset(key, 0x5d, sizeof(key));
+	if (mkdtemp(root) == NULL) {
+		check(0, "share: mkdtemp");
+		return;
+	}
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL,
+		    MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    !share_root(root, master, key)) {
+			check(0, "share: a root of the test's own");
+			fflush(stdout);
+			_exit(1);
+		}
+		st = share_legs(root, blob, master) != 0;
+		fflush(stdout);
+		_exit(st);
+	}
+	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "share: the legs in their own namespace");
+	/* Its mounts went with it; what it left on disk goes here. */
+	(void)snprintf(p, sizeof(p), "%s" SESSION_IMAGE_ROOT "/" SHARE_LABEL,
+	    root);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s" SESSION_IMAGE_ROOT, root);
+	share_rm(p, master);
+	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s" SESSION_SWMDATA_ROOT, root);
+	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s" SESSION_SHARE_ROOT, root);
+	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s/dev", root);
+	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s/run", root);
+	(void)rmdir(p);
+	check(rmdir(root) == 0, "share: nothing of it is left");
+}
+
 int
 main(void)
 {
@@ -391,6 +691,8 @@ main(void)
 	explicit_bzero(nohome, sizeof(nohome));
 
 	test_load_file(blob);
+	test_share_blob(blob, master);
+	test_share_mount(blob, master);
 
 	printf("\n%d tests, %d passed, %d failed, %d skipped\n", tests,
 	    passed, tests - passed, skipped);

@@ -116,6 +116,17 @@ extern int	privsep_allow_hotplug;
 char	*kmsg_user_text(char *rec);
 
 /*
+ * The world's share (privsep.c), the monitor's at boot, and its unit
+ * test's: its image in the store, mapped under the key of the world's
+ * share blob there (monitor_keys_share) and mounted xfs, nosuid and
+ * nodev, at SESSION_SHARE_ROOT, for share_dir to name.  0 mounted, 1 the
+ * world has none, -1 failed (nothing left).  monitor_share_close
+ * unmounts and unmaps it.
+ */
+int	monitor_share_open(void);
+void	monitor_share_close(void);
+
+/*
  * dom0_net = dhcp in dom0.conf (default none): the root monitor takes a
  * wired address itself (net_dhcp; only in a build with SWM_DOM0_DHCP, and
  * only as PID 1).

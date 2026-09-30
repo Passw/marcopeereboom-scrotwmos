@@ -83,6 +83,18 @@ int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
  */
 int	monitor_keys_home_key(uint8_t *out, size_t outlen);
 
+/*
+ * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held
+ * master, in the image store open as storefd, into key (KEYS_SHARE_KEY_LEN
+ * bytes) and label (its image's, a store label with no '/'; labellen above
+ * SESSION_IMAGE_LABEL_MAX).  0 on success; 1 when the world's blob says
+ * "none" (an empty label), it has no blob, or no master is held (no
+ * world); -1 on bad args, or a blob that does not open or is not
+ * KEYS_SHARE_BLOB_LEN.  Caller wipes key at last use.
+ */
+int	monitor_keys_share(int storefd, uint8_t *key, size_t keylen,
+	    char *label, size_t labellen);
+
 /* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 

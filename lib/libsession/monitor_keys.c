@@ -274,6 +274,48 @@ monitor_keys_take_disk_key(uint8_t *out, size_t outlen)
 	return (0);
 }
 
+int
+monitor_keys_share(int storefd, uint8_t *key, size_t keylen, char *label,
+    size_t labellen)
+{
+	uint8_t	 blob[KEYS_BLOB_OVERHEAD + KEYS_SHARE_BLOB_LEN + 1], *pt;
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	 ptlen, n;
+	ssize_t	 r;
+	int	 fd, rv = -1;
+
+	if (key == NULL || keylen != KEYS_SHARE_KEY_LEN || label == NULL ||
+	    labellen <= SESSION_IMAGE_LABEL_MAX)
+		return (-1);
+	/* No master: no world, so no share of one. */
+	if (!monitor_keys_have())
+		return (1);
+	if (keys_blob_name(ms->master, KEYS_BLOB_SHARE, NULL, name) != 0)
+		return (-1);
+	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
+	if ((fd = openat(storefd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 1 : -1);
+	r = read(fd, blob, sizeof(blob));
+	(void)close(fd);
+	if (r > 0 && keys_blob_open(ms->master, name, blob, (size_t)r, &pt,
+	    &ptlen) == 0 && ptlen == KEYS_SHARE_BLOB_LEN) {
+		n = strnlen((char *)pt + KEYS_SHARE_KEY_LEN,
+		    SESSION_IMAGE_LABEL_MAX);
+		memcpy(label, pt + KEYS_SHARE_KEY_LEN, n);
+		label[n] = '\0';
+		if (n == 0)
+			rv = 1;		/* "none": the world does not share */
+		else if (session_image_label_valid(label) &&
+		    strchr(label, '/') == NULL) {
+			memcpy(key, pt, KEYS_SHARE_KEY_LEN);
+			rv = 0;
+		}
+	}
+	explicit_bzero(blob, sizeof(blob));	/* held the share key */
+	return (rv);
+}
+
 void
 monitor_keys_clear(void)
 {
