@@ -4333,7 +4333,7 @@ main(int argc, char **argv)
 		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
 		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR) &&
 		    absent("fr/swmdata") && absent("fr/efi") &&
-		    absent("fr/opt/scrotwmos");
+		    absent("fr/" APPLIANCE_TOOL_DIR "/" APPLIANCE_TOOL);
 		at("fr/opt/scrotwmd/scrotwmd", p, sizeof(p));
 		at("rel/" APPLIANCE_AGENT, q, sizeof(q));
 		got = slurp(p, &glen);

@@ -35,8 +35,11 @@
 #define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || header || dom0 image] */
 #define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
 #define APPLIANCE_AGENT		"scrotwmd"	/* the static session agent */
-/* Where a rescue root carries swmtool, from its root: swmtool upgrade. */
-#define APPLIANCE_TOOL_DIR	"opt/scrotwmos/bin"
+/*
+ * Where a rescue root carries swmtool, from its root: on the rescue
+ * shell's PATH (session.c's), so swmtool is found by its name.
+ */
+#define APPLIANCE_TOOL_DIR	"usr/local/bin"
 #define APPLIANCE_TOOL		"swmtool"
 
 /* The session uid every world's session runs as (session_uid). */
