@@ -54,16 +54,24 @@
 #include "installer/appliance.h"
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
+#include "lib/libsession/session.h"	/* session_store_stamp */
+#include "lib/libsession/session_caps.h"
+#include "lib/libswm/conflex.h"
 
 #include <sys/file.h>		/* flock */
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>	/* SYS_pivot_root */
+#include <sys/wait.h>
+
+#include <linux/capability.h>	/* CAP_* */
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,9 +129,11 @@ static int
 blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
     const char *user, int s, size_t max, struct upgrade_blob *b)
 {
-	char	what[32];
+	static const char *const	whose[] = { "slot A's", "slot B's",
+	    "the" };	/* s UPGRADE_SLOTS: no slot */
+	char				what[32];
 
-	(void)snprintf(what, sizeof(what), "slot %s's %s blob", slot_name[s],
+	(void)snprintf(what, sizeof(what), "%s %s blob", whose[s],
 	    kind == KEYS_BLOB_BOOT ? "boot" : "config");
 	if (keys_blob_name(master, kind, user, b->name) != 0 ||
 	    (b->buf = provision_read(espfd, b->name, what, KEYS_BLOB_OVERHEAD,
@@ -969,3 +979,320 @@ out:
 	cred_free(new, len[2]);
 	return (rc);
 }
+
+/* swmtool add: packages into the user's slot's root, in place. */
+#define ADD_CONF_MAX	256	/* past any root's path */
+struct add_in {
+	const char	*store, *xbps, *repo;
+	char		*user, *pass;	/* the password wiped at its last use */
+	char *const	*pkg;		/* npkg, then NULL */
+	size_t		 npkg;
+	int		 lex, sfd, fd;	/* the store, the root flocked */
+	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
+	char		 img[ADD_CONF_MAX];
+	char		 map[PROVISION_MAPNAME_MAX];
+	char		 mnt[sizeof(PROVISION_MNT_TEMPLATE)];
+};
+/* The root's own xbps-install, its root /. */
+#define ADD_XBPS	"/usr/bin/xbps-install"
+/* All xbps-install keeps: what a package's files and scripts need. */
+#define ADD_CAPS_KEEP	(1ULL << CAP_CHOWN | 1ULL << CAP_DAC_OVERRIDE | \
+	1ULL << CAP_FOWNER | 1ULL << CAP_FSETID | 1ULL << CAP_KILL | \
+	1ULL << CAP_SETUID | 1ULL << CAP_SETGID | 1ULL << CAP_SETFCAP | \
+	1ULL << CAP_NET_BIND_SERVICE | 1ULL << CAP_AUDIT_WRITE)
+
+static int
+conf_any(const char *name, void *arg, char **emsg)
+{
+	return (0);
+}
+
+/* The dom0.conf lexed twice: its world, then its isolation and root. */
+static int
+conf_take(const char *name, const char *sel, enum conf_asop op,
+    const char *value, void *arg, char **emsg)
+{
+	struct add_in	*a = arg;
+	char		*to = NULL;
+
+	if (a->lex == 0 && sel == NULL && strcmp(name, "session_default") == 0)
+		to = a->world;
+	else if (a->lex == 1 && sel != NULL && strcmp(sel, a->world) == 0)
+		to = strcmp(name, "session_isolation") == 0 ? a->iso :
+		    strcmp(name, "session_image") == 0 ? a->img : NULL;
+	if (to != NULL && strlcpy(to, value, ADD_CONF_MAX) >= ADD_CONF_MAX)
+		to[0] = '\0';
+	return (0);
+}
+
+/*
+ * On the ESP, which it only reads: the world opened, its config read and
+ * wiped, the username wiped; the root flocked (as a session maps it),
+ * mapped and mounted into in, the master wiped.  0, or -1 said.
+ */
+static int
+add_on(int espfd, void *arg)
+{
+	struct add_in		*in = arg;
+	struct upgrade_blob	 cfg;
+	struct keys_config	 c;
+	struct keys_wrap	 kw;
+	const char		*label = in->img + sizeof(SESSION_IMAGE_ROOT);
+	uint8_t			*master;
+	FILE			*fp;
+	int			 ok, rc = -1;
+
+	memset(&cfg, 0, sizeof(cfg));
+	if ((master = provision_pages(KEYS_MASTER_LEN, "the world's master")) ==
+	    NULL || wrap_open(espfd, "add", &kw) != 0)
+		goto out;
+	ok = keys_unwrap(&kw, in->user, in->pass, master) >= 0;
+	explicit_bzero(in->pass, strlen(in->pass));
+	explicit_bzero(&kw, sizeof(kw));
+	if (!ok) {
+		warnx("add: no world opens with that username and password");
+		goto out;
+	}
+	if (blob_open(espfd, master, KEYS_BLOB_CONFIG, in->user, UPGRADE_SLOTS,
+	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
+	    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0) {
+		warnx("add: the config does not open or parse");
+		goto out;
+	}
+	for (in->lex = 0; in->lex < 2; in->lex++)
+		if ((fp = fmemopen((void *)c.f[KEYS_CONFIG_CONF],
+		    c.len[KEYS_CONFIG_CONF], "r")) == NULL ||
+		    setvbuf(fp, NULL, _IONBF, 0) != 0 || conf_lex(fp,
+		    "the dom0.conf", conf_any, conf_take, in) != 0)
+			goto out;
+	/* The config's and the username's last use. */
+	blob_free(&cfg);
+	explicit_bzero(in->user, strlen(in->user));
+	if (strcmp(in->iso, "container") != 0 ||
+	    !session_image_path_valid(in->img)) {
+		warnx("add: a VM, its home in its root, or no root: refused");
+		goto out;
+	}
+	if ((in->sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || (in->fd = openat(in->sfd, label, O_RDWR |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || flock(in->fd, LOCK_EX |
+	    LOCK_NB) != 0) {
+		warn("add: the root: not in the store, or in use");
+		goto out;
+	}
+	rc = provision_image_open(in->fd, master, label, in->map, in->mnt);
+out:
+	blob_free(&cfg);
+	provision_pages_free(master, KEYS_MASTER_LEN);
+	explicit_bzero(in->pass, strlen(in->pass));
+	return (rc);
+}
+
+/* The sandbox's /dev: these, as rescue has them. */
+static const char *const	add_node[] = { "/dev/null", "/dev/zero",
+    "/dev/random", "/dev/urandom" };
+
+/* mnt and rel, one path, into p (PATH_MAX). */
+static char *
+add_at(char *p, const char *mnt, const char *rel)
+{
+	(void)snprintf(p, PATH_MAX, "%s%s", mnt, rel);
+	return (p);
+}
+
+/*
+ * Pid 1 of its own: the root at mnt made /, and nothing of rescue left
+ * in sight but its resolver, read-only; a fresh /dev of the four nodes sb
+ * (rescue's) and the fd links; a read-only proc of this pid namespace's
+ * processes alone (subset=pid); no /sys.  0, or -1.
+ */
+static int
+add_jail(const char *mnt, const struct stat sb[4])
+{
+	static const char *const	fdl[][2] = { { "/proc/self/fd",
+	    "/dev/fd" }, { "/proc/self/fd/0", "/dev/stdin" },
+	    { "/proc/self/fd/1", "/dev/stdout" },
+	    { "/proc/self/fd/2", "/dev/stderr" } };
+	static const char *const	dir[] = { "/etc", "/dev", "/proc" };
+	struct stat			ds;
+	char				p[PATH_MAX], q[PATH_MAX];
+	int				i, fd, made, st = 0;
+
+	/* Each a directory of the root's own, never a link out of it. */
+	for (i = 0; i < 3; i++)
+		if (lstat(add_at(p, mnt, dir[i]), &ds) != 0 ||
+		    !S_ISDIR(ds.st_mode))
+			return (-1);
+	if ((fd = open(add_at(p, mnt, SESSION_RESOLV_PATH), O_WRONLY |
+	    O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644)) < 0 || close(fd) != 0 ||
+	    mount(SESSION_RESOLV_PATH, p, NULL, MS_BIND, NULL) != 0 ||
+	    mount(NULL, p, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) != 0 ||
+	    mount("tmpfs", add_at(p, mnt, "/dev"), "tmpfs", MS_NOSUID |
+	    MS_NOEXEC, "mode=0755") != 0 || mount("proc", add_at(p, mnt,
+	    "/proc"), "proc", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+	    "subset=pid") != 0)
+		return (-1);
+	for (i = 0; i < 4; i++)
+		st |= mknod(add_at(p, mnt, add_node[i]), S_IFCHR | 0666,
+		    sb[i].st_rdev) | symlink(fdl[i][0], add_at(q, mnt,
+		    fdl[i][1]));
+	made = mkdir(add_at(p, mnt, "/.old_root"), 0700) == 0;
+	if (st != 0 || syscall(SYS_pivot_root, mnt, p) != 0 ||
+	    chdir("/") != 0 || umount2("/.old_root", MNT_DETACH) != 0 ||
+	    (made && rmdir("/.old_root") != 0))
+		return (-1);
+	return (0);
+}
+
+/*
+ * The root's own xbps-install, in its own mount and pid namespaces, run
+ * by their pid 1 in add_jail, a session of its own (no controlling tty);
+ * no capability but ADD_CAPS_KEEP, no new privileges (session_caps).
+ * 0, or -1.
+ */
+static int
+add_xbps(struct add_in *in)
+{
+	struct stat		 sb[4];
+	const char		**av;
+	size_t			 i;
+	pid_t			 pid;
+	int			 st = 0;
+
+	if ((av = calloc(in->npkg + 5, sizeof(*av))) == NULL) {
+		warn("calloc");
+		return (-1);
+	}
+	av[0] = in->xbps;
+	av[1] = "-Syu";
+	av[2] = "-R";
+	av[3] = in->repo;
+	memcpy(av + (in->repo != NULL ? 4 : 2), in->pkg, (in->npkg + 1) *
+	    sizeof(*av));
+	if ((pid = fork()) == 0) {
+		for (i = 0; i < 4; i++)
+			st |= stat(add_node[i], &sb[i]);
+		if (st != 0 || unshare(CLONE_NEWNS | CLONE_NEWPID) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    (pid = fork()) < 0) {
+			warn("add: the sandbox");
+			_exit(1);
+		}
+		if (pid > 0)
+			_exit(waitpid(pid, &st, 0) == pid && WIFEXITED(st) ?
+			    WEXITSTATUS(st) : 1);
+		if (add_jail(in->mnt, sb) != 0 ||
+		    session_caps_drop_phase1(ADD_CAPS_KEEP) != 0 ||
+		    session_caps_drop_phase2(ADD_CAPS_KEEP) != 0 ||
+		    setsid() < 0) {
+			warn("add: the sandbox");
+			_exit(1);
+		}
+		_exit(run_tool("the root: xbps-install", av, NULL) != 0);
+	}
+	free(av);
+	if (pid < 0)
+		warn("fork");
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+int
+cmd_add(int argc, char **argv)
+{
+	struct add_in	 in;
+	struct prov_sig	 sig;
+	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
+	char		 dm[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	const char	*passfile = NULL, *esp = NULL, *efi;
+	size_t		 ulen = 0, plen = 0;
+	int		 i, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	in.sfd = in.fd = -1;
+	for (i = 1; i + 2 < argc && argv[i][0] == '-'; i++)
+		if (strcmp(argv[i], "--passwords") == 0)
+			passfile = argv[++i];
+		else if (strcmp(argv[i], "--esp") == 0)
+			esp = argv[++i];
+		else if (strcmp(argv[i], "--repo") == 0)
+			in.repo = argv[++i];
+		else
+			break;
+	if (i + 2 > argc || argv[i][0] == '-' ||
+	    (in.repo != NULL && !answer_valid("repo", in.repo))) {
+		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
+		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n");
+		return (2);
+	}
+	/* The answer's rule for a world's apps: no word is an option. */
+	for (in.pkg = argv + i + 1; (p = in.pkg[in.npkg]) != NULL; in.npkg++)
+		if (*p == '\0' || strchr(p, ',') != NULL ||
+		    !answer_valid("world_apps", p)) {
+			warnx("add: %s: not a package name", p);
+			return (2);
+		}
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	if (geteuid() != 0) {
+		warnx("add must run as root (it mounts the ESP and a root)");
+		return (1);
+	}
+	if ((esp = esp_of(esp, dev)) == NULL)
+		return (1);
+	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
+	/* The password: passfile's one line, the user's, or asked. */
+	if ((in.user = cred_keep(argv[i], &ulen)) == NULL)
+		;
+	else if (passfile == NULL && !isatty(STDIN_FILENO))
+		warnx("no --passwords file, and no terminal to ask on");
+	else if (passfile == NULL) {
+		(void)setvbuf(stdin, NULL, _IONBF, 0);
+		in.pass = ask_keep("Password", &plen);
+	} else if ((buf = cur = appliance_passfile(passfile)) != NULL) {
+		if (appliance_passline(&cur, &u, &p) <= 0 ||
+		    strcmp(u, in.user) != 0 || (in.pass = cred_keep(p,
+		    &plen)) == NULL || appliance_passline(&cur, &u, &p) != 0) {
+			warnx("--passwords: not one line of the user's");
+			cred_free(in.pass, plen);
+			in.pass = NULL;
+		}
+		appliance_passfile_free(buf);
+	}
+	/* The ESP unmounted before xbps runs; the root mapped, locked. */
+	if (in.pass != NULL && provision_hold(&sig) == 0) {
+		rc = upgrade_mounted(esp, efi, add_on, &in) != 0 ||
+		    add_xbps(&in) != 0;
+		/* Closed plain, else detached; locked while it is mapped. */
+		(void)snprintf(dm, sizeof(dm), "%s%s", in.map[0] != '\0' ?
+		    "/dev/mapper/" : "", in.map);
+		if (provision_image_close(in.mnt, in.map, 0) != 0 &&
+		    provision_image_close(in.mnt, in.map, 1) != 0)
+			rc = 1;
+		if (in.map[0] != '\0' || access(dm, F_OK) == 0) {
+			warnx("the root is still mapped: reboot rescue before "
+			    "using it");
+			exit(1);
+		}
+		if (in.sfd >= 0 && session_store_stamp(in.sfd) != 0) {
+			warnx("add: the store's times are not one");
+			rc = 1;
+		}
+		if (in.fd >= 0)
+			(void)close(in.fd);
+		if (in.sfd >= 0)
+			(void)close(in.sfd);
+		provision_release(&sig);
+	}
+	if (rc == 0) {
+		printf("the root: installed");
+		for (i = 0; in.pkg[i] != NULL; i++)
+			printf(" %s", in.pkg[i]);
+		printf("\n");
+	}
+	cred_free(in.user, ulen);
+	cred_free(in.pass, plen);
+	return (rc);
+}
+

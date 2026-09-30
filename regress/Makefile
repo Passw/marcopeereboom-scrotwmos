@@ -252,8 +252,13 @@ include ../lib/libkeys/release.mk
 APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)'
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c
-$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test swmtool-nokey
+$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+
+# The root's own xbps-install for swmtool add's legs: static, as a test
+# world root has no libc of its own.
+$(B)/xbps_standin: xbps_standin.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ xbps_standin.c
 
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier

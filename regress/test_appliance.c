@@ -116,7 +116,10 @@
  *     a good one (by path or URL, fetched to a temp file removed after)
  *     checked, then root, then the credentials, --downgrade too; not
  *     dumpable while a fetch stalls, before anything is read; the rescue
- *     set carries curl; a URL that does not answer refused.
+ *     set carries curl; a URL that does not answer refused;
+ *   - swmtool add: a usage; a repo, or a package word off the answer's
+ *     rule (an option, a comma list, empty), refused before root; then a
+ *     passwords line of another username, or two lines.
  * As root, on a loop disk (a sparse file), `swmtool install --batch':
  *   - each refusal before the disk -- a short password, a passwords file
  *     others can read, another keyboard, a broken signature, a disk the
@@ -164,6 +167,20 @@
  *   - ab's VM sessions laid down: each slot's config names its own image
  *     for each, and each opens under ab's master (keys_data_key) with
  *     its fill's mark, the session's name, nohome;
+ *   - swmtool add on the install, the stand-in xbps-install (xbps_standin)
+ *     laid in the roots and run as the root's own (SWM_XBPS, the hook),
+ *     which holds its sandbox to the root alone (xbps_standin.c says how):
+ *     marco's root mapped, the stand-in on it with the packages (-R and
+ *     the mirror with --repo), its mark in that root and not in marcob's,
+ *     no mapping left, the store one time, the ESP's bytes as they were,
+ *     no slot or username said; refused: a wrong password, a username not
+ *     there, a VM world, a root that does not open under its key, the
+ *     root flocked by another, a config sealed anew naming no root, a
+ *     root whose /etc is a link out of it (nothing made through it); an
+ *     xbps-install that fails exits 1, closed plain, the store one time,
+ *     a process it leaves in the root ended with it; while it runs neither
+ *     swmtool nor the two it forked holds the username or the config, and
+ *     the mapping held open meanwhile is said still mapped, then goes;
  *   - read-boot-log copies a log's regular files only: a link or a
  *     directory planted there is left behind;
  *   - no log holds a password; no mapping, mount or loop device is left,
@@ -1167,7 +1184,8 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_force[] = "--force", w_passwords[] = "--passwords",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
-		w_downgrade[] = "--downgrade", w_passwd[] = "passwd";
+		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
+		w_add[] = "add", w_repo[] = "--repo";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -2683,6 +2701,570 @@ passwd_on_install(char *espdev, const char *efi, const char *mnt)
 		PASS();
 	else
 		FAILM("not changed, not back, or not unmounted");
+}
+
+/* dev's bytes, whole, hashed (FNV-1a 64); 0 if it cannot be read. */
+static uint64_t
+dev_hash(const char *dev)
+{
+	static uint8_t	 buf[1 << 20];
+	uint64_t	 h = 0xcbf29ce484222325ULL;
+	ssize_t		 r, i;
+	int		 fd;
+
+	if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	while ((r = read(fd, buf, sizeof(buf))) > 0)
+		for (i = 0; i < r; i++)
+			h = (h ^ buf[i]) * 0x100000001b3ULL;
+	(void)close(fd);
+	return (r == 0 ? h : 0);
+}
+
+/* Does pid's readable memory hold s?  1 if so, 0 if not, -1 unread. */
+static int
+mem_holds(pid_t pid, const char *s)
+{
+	char		 p[64], line[512], perm[8];
+	unsigned long	 lo, hi;
+	uint8_t		*buf;
+	ssize_t		 r;
+	FILE		*f;
+	int		 fd, found = 0;
+
+	(void)snprintf(p, sizeof(p), "/proc/%ld/maps", (long)pid);
+	if ((f = fopen(p, "r")) == NULL)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "/proc/%ld/mem", (long)pid);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0) {
+		(void)fclose(f);
+		return (-1);
+	}
+	while (!found && fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perm) != 3 ||
+		    perm[0] != 'r' || strstr(line, "[vvar") != NULL ||
+		    (buf = malloc(hi - lo)) == NULL)
+			continue;
+		if ((r = pread(fd, buf, hi - lo, (off_t)lo)) > 0 &&
+		    memmem(buf, (size_t)r, s, strlen(s)) != NULL) {
+			printf("\n    pid %ld holds '%s' at %s", (long)pid, s,
+			    line);
+			found = 1;
+		}
+		free(buf);
+	}
+	(void)close(fd);
+	(void)fclose(f);
+	return (found);
+}
+
+/* Is every image in store at the store's one time (session_store_stamp)? */
+static int
+store_one_time(const char *store)
+{
+	struct stat	 sd, st;
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[700];
+	int		 ok = 1;
+
+	if (stat(store, &sd) != 0 || (d = opendir(store)) == NULL)
+		return (0);
+	while (ok && (de = readdir(d)) != NULL) {
+		(void)snprintf(p, sizeof(p), "%s/%s", store, de->d_name);
+		if (de->d_name[0] == '.' || lstat(p, &st) != 0 ||
+		    !S_ISREG(st.st_mode))
+			continue;
+		ok = st.st_mtim.tv_sec == sd.st_mtim.tv_sec &&
+		    st.st_mtim.tv_nsec == sd.st_mtim.tv_nsec &&
+		    st.st_atim.tv_sec == sd.st_mtim.tv_sec &&
+		    st.st_atim.tv_nsec == sd.st_mtim.tv_nsec;
+		if (!ok)
+			printf("\n    %s: not the store's time", de->d_name);
+	}
+	(void)closedir(d);
+	return (ok);
+}
+
+/*
+ * The root image label in the store at smnt opened with key, its file
+ * rel read into out (NUL-ended, cap); 1 if it is there.
+ */
+static int
+root_holds(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label, const char *rel, char *out, size_t cap)
+{
+	struct dmcrypt	 dc;
+	uint8_t		 key[KEYS_DATA_KEY_LEN], *b;
+	char		 img[600], m[256], p[600];
+	size_t		 n;
+	int		 ok = 0;
+
+	(void)snprintf(img, sizeof(img), "%s/images/%s", smnt, label);
+	if (keys_data_key(master, label, key) != 0 ||
+	    dom0_mount(img, key, "addroot", &dc, m, sizeof(m)) != 0) {
+		explicit_bzero(key, sizeof(key));
+		return (0);
+	}
+	explicit_bzero(key, sizeof(key));
+	(void)snprintf(p, sizeof(p), "%s/%s", m, rel);
+	if ((b = slurp(p, &n)) != NULL && n < cap) {
+		memcpy(out, b, n + 1);
+		ok = 1;
+	}
+	free(b);
+	dom0_umount(m, &dc);
+	return (ok);
+}
+
+/*
+ * marco's config on the ESP espdev, mounted at m for the call: its
+ * session_image line renamed and sealed anew, the blob's bytes before
+ * into *was (malloc'd); or, *was given, those bytes put back.  0, or -1.
+ */
+static int
+config_noroot(const char *espdev, const char *m,
+    const uint8_t master[KEYS_MASTER_LEN], uint8_t **was, size_t *wlen)
+{
+	struct keys_config	 c;
+	char			 name[KEYS_BLOB_NAME_LEN + 1], p[700], *s;
+	uint8_t			 pt[KEYS_CONFIG_MAX], out[KEYS_CONFIG_MAX];
+	uint8_t			 conf[KEYS_CONFIG_CONF_MAX + 1], *env = NULL;
+	size_t			 envlen, n;
+	ssize_t			 len;
+	int			 dfd = -1, rc = -1;
+
+	if (mount(espdev, m, "vfat", 0, NULL) != 0)
+		return (-1);
+	if (keys_blob_name(master, KEYS_BLOB_CONFIG, users[0], name) != 0 ||
+	    (dfd = open(m, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		goto out;
+	if (*was != NULL) {
+		rc = provision_replace_at(dfd, name, *was, *wlen, NULL);
+		goto out;
+	}
+	(void)snprintf(p, sizeof(p), "%s/%s", m, name);
+	if ((*was = slurp(p, wlen)) == NULL || (len = open_blob(m, master,
+	    KEYS_BLOB_CONFIG, users[0], pt, sizeof(pt))) <= 0 ||
+	    keys_config_parse(pt, (size_t)len, &c) != 0 ||
+	    c.len[KEYS_CONFIG_CONF] >= sizeof(conf))
+		goto out;
+	memcpy(conf, c.f[KEYS_CONFIG_CONF], c.len[KEYS_CONFIG_CONF]);
+	conf[c.len[KEYS_CONFIG_CONF]] = '\0';
+	if ((s = strstr((char *)conf, "session_image[")) == NULL)
+		goto out;
+	s[12] = 'x';
+	c.f[KEYS_CONFIG_CONF] = conf;
+	if ((n = keys_config_build(&c, out, sizeof(out))) != 0 &&
+	    (env = provision_seal(master, KEYS_BLOB_CONFIG, users[0], out, n,
+	    name, &envlen)) != NULL)
+		rc = provision_replace_at(dfd, name, env, envlen, NULL);
+out:
+	free(env);
+	explicit_bzero(pt, sizeof(pt));
+	if (dfd >= 0)
+		(void)close(dfd);
+	if (umount(m) != 0)
+		rc = -1;
+	return (rc);
+}
+
+/* Where the stand-in xbps-install lies in a root (SWM_XBPS, the hook). */
+#define ADD_STANDIN	"/usr/bin/swm-xbps"
+
+/*
+ * The stand-in (xbps_standin, beside this test) in the root label of the
+ * store at smnt, at ADD_STANDIN, with the /etc, /dev and /proc every
+ * root has.  0, or -1.
+ */
+static int
+root_standin(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label)
+{
+	static const char *const	dirs[] = { "etc", "dev", "proc", "usr",
+	    "usr/bin" };
+	struct dmcrypt			dc;
+	uint8_t				key[KEYS_DATA_KEY_LEN];
+	char				img[600], m[256], p[600], s[600];
+	size_t				i;
+	int				rc;
+
+	(void)snprintf(img, sizeof(img), "%s/images/%s", smnt, label);
+	rc = keys_data_key(master, label, key) == 0 && dom0_mount(img, key,
+	    "standin", &dc, m, sizeof(m)) == 0 ? 0 : -1;
+	explicit_bzero(key, sizeof(key));
+	if (rc != 0)
+		return (-1);
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", m, dirs[i]);
+		if (mkdir(p, 0755) != 0 && errno != EEXIST)
+			rc = -1;
+	}
+	(void)snprintf(p, sizeof(p), "%s" ADD_STANDIN, m);
+	(void)snprintf(s, sizeof(s), "%s/xbps_standin", bindir);
+	(void)unlink(p);
+	if (rc != 0 || copy_file(s, AT_FDCWD, p, 0755) != 0 ||
+	    chmod(p, 0755) != 0)
+		rc = -1;
+	dom0_umount(m, &dc);
+	return (rc);
+}
+
+/*
+ * The root label's /etc a link to to, the real one kept aside; or, to
+ * NULL, the real one put back.  0, or -1.
+ */
+static int
+root_etc(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label, const char *to)
+{
+	struct dmcrypt	 dc;
+	uint8_t		 key[KEYS_DATA_KEY_LEN];
+	char		 img[600], m[256], e[600], k[600];
+	int		 rc;
+
+	(void)snprintf(img, sizeof(img), "%s/images/%s", smnt, label);
+	rc = keys_data_key(master, label, key) == 0 && dom0_mount(img, key,
+	    "etc", &dc, m, sizeof(m)) == 0 ? 0 : -1;
+	explicit_bzero(key, sizeof(key));
+	if (rc != 0)
+		return (-1);
+	(void)snprintf(e, sizeof(e), "%s/etc", m);
+	(void)snprintf(k, sizeof(k), "%s/etc.kept", m);
+	if (to != NULL)
+		rc = rename(e, k) == 0 && symlink(to, e) == 0 ? 0 : -1;
+	else
+		rc = unlink(e) == 0 && rename(k, e) == 0 ? 0 : -1;
+	dom0_umount(m, &dc);
+	return (rc);
+}
+
+/* The stand-in running, by its command line, waited for; or 0. */
+static pid_t
+standin_pid(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[300], c[64];
+	ssize_t		 n;
+	pid_t		 pid = 0;
+	int		 k, fd;
+
+	for (k = 0; pid == 0 && k < 100; k++) {
+		if ((d = opendir("/proc")) == NULL)
+			return (0);
+		while (pid == 0 && (de = readdir(d)) != NULL) {
+			if (de->d_name[0] < '0' || de->d_name[0] > '9')
+				continue;
+			(void)snprintf(p, sizeof(p), "/proc/%s/cmdline",
+			    de->d_name);
+			if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+				continue;
+			n = read(fd, c, sizeof(c) - 1);
+			(void)close(fd);
+			if (n > 0 && (c[n] = '\0', strcmp(c, ADD_STANDIN) == 0))
+				pid = (pid_t)atol(de->d_name);
+		}
+		(void)closedir(d);
+		if (pid == 0)
+			(void)usleep(100000);
+	}
+	return (pid);
+}
+
+/* pid's parent, from /proc/<pid>/stat; or 0. */
+static pid_t
+ppid_of(pid_t pid)
+{
+	char	 p[64], b[512], *s;
+	ssize_t	 n;
+	long	 pp = 0;
+	int	 fd;
+
+	(void)snprintf(p, sizeof(p), "/proc/%ld/stat", (long)pid);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	b[n] = '\0';
+	if ((s = strrchr(b, ')')) == NULL || sscanf(s + 1, " %*c %ld",
+	    &pp) != 1)
+		return (0);
+	return ((pid_t)pp);
+}
+
+/*
+ * swmtool add on the install (the ESP espdev at efi, swmdata dev's
+ * partition 3 under disk, mounted here), the stand-in xbps-install
+ * (xbps_standin) laid in marco's and marcob's roots, run as the root's
+ * own (SWM_XBPS, the hook), which holds its sandbox to the root alone:
+ * the packages in marco's root and not in marcob's, the root unmapped,
+ * the store one time, the ESP's bytes as they were; then each refusal.
+ */
+static void
+add_on_install(const char *espdev, const char *efi, const char *dev,
+    const uint8_t disk[KEYS_DISK_KEY_LEN],
+    const uint8_t master[KEYS_MASTER_LEN], char roots[4][64])
+{
+	struct dmcrypt		 dcs;
+	uint64_t		 h0;
+	char			 p3[80], smnt[256], store[300], img[600];
+	char			 pf[600], got[600], fake[300], p[300];
+	char			*av[12];
+	uint8_t			*was = NULL;
+	size_t			 wlen = 0;
+	pid_t			 pid, sp, one, mid;
+	int			 fd, k, ok, rc;
+
+	at("pwa", pf, sizeof(pf));
+	(void)snprintf(p3, sizeof(p3), "%sp3", dev);
+	TEST("swmtool add: A's root has the packages, B's none");
+	if (dom0_mount(p3, disk, "addswm", &dcs, smnt, sizeof(smnt)) != 0) {
+		FAILM("swmdata does not open");
+		return;
+	}
+	(void)snprintf(store, sizeof(store), "%s/images", smnt);
+	(void)setenv("SWM_EFI", efi, 1);
+	(void)setenv("SWM_STORE", store, 1);
+	(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+	av[0] = swmtool;
+	av[1] = w_add;
+	av[2] = w_esp;
+	av[3] = (char *)espdev;
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)users[0];
+	av[7] = (char *)"htop";
+	av[8] = NULL;
+	puts_to(pf, "marco banana12\n", 0600);
+	ok = root_standin(smnt, master, roots[0]) == 0 &&
+	    root_standin(smnt, master, roots[1]) == 0;
+	h0 = dev_hash(espdev);
+	rc = run_log("la0", NULL, NULL, av);
+	ok = ok && rc == 0 && logged("la0", "SWM_XBPS: a test hook") &&
+	    logged("la0", "xbps: done") &&
+	    logged("la0", "the root: installed htop\n") &&
+	    !logged_quiet("la0", "standin:") &&
+	    !logged_quiet("la0", "slot") && !logged_quiet("la0", users[0]);
+	/* --repo: the stand-in sees -R and the mirror. */
+	av[4] = w_repo;
+	av[5] = (char *)"https://mirror.lan/current";
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = (char *)users[0];
+	av[9] = (char *)"htop";
+	av[10] = (char *)"mpv";
+	av[11] = NULL;
+	rc = run_log("la1", NULL, NULL, av);
+	ok = ok && rc == 0 && logged("la1", "installed htop mpv\n") &&
+	    no_mappers() && store_one_time(store) &&
+	    dev_hash(espdev) == h0 && h0 != 0;
+	ok = ok && root_holds(smnt, master, roots[0], "added", got,
+	    sizeof(got)) && strcmp(got, "htop\n-R https://mirror.lan/current "
+	    "htop mpv\n") == 0 &&
+	    !root_holds(smnt, master, roots[1], "added", got, sizeof(got)) &&
+	    root_holds(smnt, master, roots[1], "mark", got, sizeof(got));
+	if (ok)
+		PASS();
+	else
+		FAILM("not added, not A's alone, or a time or the ESP moved");
+
+	TEST("swmtool add refused: a wrong password, a username not there");
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)users[0];
+	av[7] = (char *)"htop";
+	av[8] = NULL;
+	puts_to(pf, "marco banana13\n", 0600);
+	ok = run_log("la2", NULL, NULL, av) == 1 &&
+	    logged("la2", "no world opens with that username and password");
+	puts_to(pf, "nobody banana12\n", 0600);
+	av[6] = (char *)"nobody";
+	ok = ok && run_log("la3", NULL, NULL, av) == 1 &&
+	    logged("la3", "no world opens") && !logged_quiet("la3", "nobody") &&
+	    dev_hash(espdev) == h0 && no_mappers();
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, or the ESP moved");
+
+	TEST("swmtool add refused: a VM world, its home in its root");
+	puts_to(pf, "decoy decoy123\n", 0600);
+	av[6] = (char *)users[3];
+	ok = run_log("la4", NULL, NULL, av) == 1 &&
+	    logged("la4", "a VM, its home in its root") &&
+	    !logged_quiet("la4", "xbps: done") && no_mappers();
+	if (ok)
+		PASS();
+	else
+		FAILM("taken");
+
+	/* A store naming B's image by A's root's name: A's key opens none. */
+	TEST("swmtool add refused: a root that does not open under its key");
+	puts_to(pf, "marco banana12\n", 0600);
+	av[6] = (char *)users[0];
+	(void)snprintf(fake, sizeof(fake), "%s/fake", smnt);
+	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[1]);
+	(void)snprintf(got, sizeof(got), "%s/%s", fake, roots[0]);
+	ok = mkdir(fake, 0700) == 0 && link(img, got) == 0;
+	(void)setenv("SWM_STORE", fake, 1);
+	ok = ok && run_log("la7", NULL, NULL, av) == 1 &&
+	    logged("la7", "cryptsetup open failed") &&
+	    !logged_quiet("la7", "mount /dev/mapper") &&
+	    !logged_quiet("la7", "cryptsetup close") &&
+	    !logged_quiet("la7", "xbps-install failed") && no_mappers();
+	(void)setenv("SWM_STORE", store, 1);
+	(void)unlink(got);
+	(void)rmdir(fake);
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, or a mapping left");
+
+	TEST("swmtool add refused: the root held (another add's flock)");
+	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[0]);
+	fd = open(img, O_RDONLY | O_CLOEXEC);
+	ok = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0 &&
+	    run_log("la5", NULL, NULL, av) == 1 &&
+	    logged("la5", "the root: not in the store, or in use") &&
+	    !logged_quiet("la5", "xbps: done") && no_mappers();
+	if (fd >= 0)
+		(void)close(fd);
+	if (ok)
+		PASS();
+	else
+		FAILM("taken while held");
+
+	/* It fails, nothing left: closed plain, the store its one time. */
+	TEST("swmtool add: xbps-install fails, exit 1, closed plain");
+	av[7] = (char *)"fail-now";
+	rc = run_log("la9", NULL, NULL, av);
+	ok = rc == 1 && logged("la9", "xbps: broke") &&
+	    logged("la9", "the root: xbps-install failed") &&
+	    !logged_quiet("la9", "still mapped") &&
+	    !logged_quiet("la9", "installed") && no_mappers() &&
+	    store_one_time(store) && dev_hash(espdev) == h0;
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, left mapped, or detached");
+
+	/*
+	 * A process it leaves in the root ends with its pid namespace: the
+	 * root is closed plain after it all the same.
+	 */
+	TEST("swmtool add: a process left in the root ends with it");
+	av[7] = (char *)"leave-now";
+	rc = run_log("la6", NULL, NULL, av);
+	fd = open(img, O_RDONLY | O_CLOEXEC);
+	ok = rc == 1 && logged("la6", "xbps: broke") &&
+	    logged("la6", "the root: xbps-install failed") &&
+	    !logged_quiet("la6", "still mapped") &&
+	    !logged_quiet("la6", "installed") && no_mappers() &&
+	    store_one_time(store) && fd >= 0 &&
+	    flock(fd, LOCK_EX | LOCK_NB) == 0 && dev_hash(espdev) == h0;
+	if (fd >= 0)
+		(void)close(fd);
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, detached, or the root left mapped");
+
+	/*
+	 * marcob's add, looked at while its xbps-install runs (reached by
+	 * /proc/<pid>/root): swmtool and the two it forked hold neither the
+	 * username nor the config (its hostname, nowhere else).  The mapping
+	 * held open here meanwhile: the close cannot take it, and says so;
+	 * let go, it goes.
+	 */
+	TEST("swmtool add: nothing held while xbps runs; a held root said");
+	puts_to(pf, "marcob cherry12\n", 0600);
+	av[6] = (char *)users[1];
+	av[7] = (char *)"wait-now";
+	ok = (pid = spawn_log("la10", NULL, NULL, av, 0)) > 0 &&
+	    (sp = standin_pid()) > 0;
+	(void)snprintf(p, sizeof(p), "/proc/%ld/root/xready", ok ? (long)sp :
+	    0L);
+	for (k = 0; ok && k < 100 && access(p, F_OK) != 0; k++)
+		(void)usleep(100000);
+	one = ok ? ppid_of(sp) : 0;
+	mid = one > 0 ? ppid_of(one) : 0;
+	ok = ok && k < 100 && mid > 0 && ppid_of(mid) == pid &&
+	    mem_holds(pid, users[1]) == 0 && mem_holds(pid, "orchard") == 0 &&
+	    mem_holds(mid, users[1]) == 0 && mem_holds(mid, "orchard") == 0 &&
+	    mem_holds(one, users[1]) == 0 && mem_holds(one, "orchard") == 0;
+	(void)snprintf(got, sizeof(got), "/dev/mapper/swmimg-%ld-add",
+	    (long)pid);
+	fd = open(got, O_RDONLY | O_CLOEXEC);
+	if (ok) {
+		(void)snprintf(p, sizeof(p), "/proc/%ld/root/xgo", (long)sp);
+		puts_to(p, "", 0600);
+	}
+	if (pid > 0)
+		ok = waitpid(pid, &rc, 0) == pid && WIFEXITED(rc) &&
+		    WEXITSTATUS(rc) == 1 && ok && fd >= 0 &&
+		    logged("la10", "the root is still mapped: reboot rescue") &&
+		    !logged_quiet("la10", "installed");
+	if (fd >= 0)
+		(void)close(fd);
+	for (k = 0; k < 50 && !no_mappers(); k++)
+		(void)usleep(100000);
+	ok = ok && no_mappers();
+	puts_to(pf, "marco banana12\n", 0600);
+	av[6] = (char *)users[0];
+	av[7] = (char *)"htop";
+	if (ok)
+		PASS();
+	else
+		FAILM("held, not said, or the root left mapped");
+
+	/*
+	 * marcob's root, its /etc a link out of it to a directory here:
+	 * refused before anything is made through it; then put back.
+	 */
+	TEST("swmtool add refused: a root whose /etc is a link out of it");
+	at("etcout", got, sizeof(got));
+	puts_to(pf, "marcob cherry12\n", 0600);
+	av[6] = (char *)users[1];
+	ok = mkdir(got, 0700) == 0 &&
+	    root_etc(smnt, master, roots[1], got) == 0 &&
+	    run_log("la11", NULL, NULL, av) == 1 &&
+	    logged("la11", "add: the sandbox") &&
+	    !logged_quiet("la11", "xbps: done") && no_mappers();
+	/* Put back either way; the directory empty: nothing made there. */
+	ok = root_etc(smnt, master, roots[1], NULL) == 0 && rmdir(got) == 0 &&
+	    ok;
+	puts_to(pf, "marco banana12\n", 0600);
+	av[6] = (char *)users[0];
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, or something made through the link");
+
+	/* marco's config sealed anew naming no root, then put back. */
+	TEST("swmtool add refused: a config that names no root");
+	at("addesp", got, sizeof(got));
+	ok = mkdir(got, 0700) == 0 &&
+	    config_noroot(espdev, got, master, &was, &wlen) == 0 &&
+	    run_log("la8", NULL, NULL, av) == 1 &&
+	    logged("la8", "or no root: refused") &&
+	    !logged_quiet("la8", "xbps: done") && no_mappers();
+	ok = config_noroot(espdev, got, master, &was, &wlen) == 0 && ok;
+	(void)rmdir(got);
+	free(was);
+	(void)unsetenv("SWM_EFI");
+	(void)unsetenv("SWM_STORE");
+	(void)unsetenv("SWM_XBPS");
+	explicit_bzero(pf, sizeof(pf));
+	/* This test's reads moved the store's times: given back. */
+	(void)stamp_store(smnt);
+	dom0_umount(smnt, &dcs);
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, or not put back");
 }
 
 /* Is a loop device backed by a file whose path holds s? */
@@ -5510,6 +6092,87 @@ main(int argc, char **argv)
 				PASS();
 			else
 				FAILM("taken, or root not first");
+
+			/*
+			 * swmtool add: a usage, a repo or a package word off
+			 * the answer's rule refused first, then root; a
+			 * password file of another username, or of two lines.
+			 */
+			TEST("swmtool add: a usage, its words, root first");
+			{
+				static const char *const	bad[] = { "-f",
+				    "a,b", "", "x;y" };
+				char	*aw[10], pf[600];
+				size_t	 w;
+				int	 fd0, nul;
+
+				aw[0] = mine;
+				aw[1] = w_add;
+				aw[2] = (char *)"marco";
+				aw[3] = NULL;
+				ok = run_log("ad0", NULL, NULL, aw) == 2 &&
+				    logged("ad0", "usage: swmtool add");
+				aw[3] = (char *)"htop";
+				for (w = 0; ok && w < 4; w++) {
+					aw[4] = (char *)bad[w];
+					aw[5] = NULL;
+					ok = run_log("ad1", NULL, NULL, aw) ==
+					    2 && logged("ad1", "not a package");
+				}
+				aw[1] = w_add;
+				aw[2] = w_repo;
+				aw[3] = (char *)"ftp://mirror.lan/x";
+				aw[4] = (char *)"marco";
+				aw[5] = (char *)"htop";
+				aw[6] = NULL;
+				ok = ok && run_log("ad2", NULL, NULL, aw) ==
+				    2 && logged("ad2", "usage: swmtool add");
+				at("pwad", pf, sizeof(pf));
+				aw[2] = w_esp;
+				aw[3] = (char *)"/dev/null";
+				aw[4] = w_passwords;
+				aw[5] = pf;
+				aw[6] = (char *)"marco";
+				aw[7] = (char *)"htop";
+				aw[8] = NULL;
+				puts_to(pf, "marcob cherry12\n", 0600);
+				ok = ok && run_log("ad3", NULL, NULL, aw) ==
+				    1 && logged("ad3", geteuid() != 0 ?
+				    "must run as root" : "not one line of the "
+				    "user's") && !logged_quiet("ad3", "marcob");
+				puts_to(pf, "marco banana12\nmarco x\n", 0600);
+				ok = ok && run_log("ad4", NULL, NULL, aw) ==
+				    1 && logged("ad4", geteuid() != 0 ?
+				    "must run as root" : "not one line of the "
+				    "user's");
+				if (geteuid() != 0)
+					ok = ok && !logged_quiet("ad4",
+					    "--passwords");
+				/* No --passwords, and stdin no terminal. */
+				aw[4] = (char *)"marco";
+				aw[5] = (char *)"htop";
+				aw[6] = NULL;
+				if ((fd0 = dup(STDIN_FILENO)) < 0 ||
+				    (nul = open("/dev/null", O_RDONLY)) < 0 ||
+				    dup2(nul, STDIN_FILENO) < 0 ||
+				    close(nul) != 0)
+					err(1, "stdin");
+				ok = ok && run_log("ad5", NULL, NULL, aw) ==
+				    1 && logged("ad5", geteuid() != 0 ?
+				    "must run as root" : "no terminal to ask");
+				if (dup2(fd0, STDIN_FILENO) < 0 ||
+				    close(fd0) != 0)
+					err(1, "stdin back");
+				/* Refused so, nothing is mounted after. */
+				ok = ok && !logged_quiet("ad3", "mount ") &&
+				    !logged_quiet("ad4", "mount ") &&
+				    !logged_quiet("ad5", "mount ");
+				explicit_bzero(pf, sizeof(pf));
+			}
+			if (ok)
+				PASS();
+			else
+				FAILM("taken, or root not first");
 		}
 	}
 
@@ -6203,6 +6866,9 @@ main(int argc, char **argv)
 				FAILM("taken unasked, or not taken asked");
 
 			passwd_on_install(espdev, efi, mnt);
+			if (named)
+				add_on_install(espdev, efi, dev, disk,
+				    master[0], roots);
 
 			/* The hook, off a loop device: not honoured. */
 			TEST("swmtool upgrade off a loop device: no hook");
