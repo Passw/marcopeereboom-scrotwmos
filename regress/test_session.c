@@ -4543,6 +4543,8 @@ struct st_launch {
 	int		 pw;		/* a marker passwd mounted over etc's */
 	const char	*fakebus;	/* the tree's dbus-daemon: this script */
 	const char	*dst;		/* one mount more: /usr at dst */
+	const char	*xsrc;		/* a mount more: xsrc at /run/x */
+	int		 xro;		/* that mount read-only */
 	char		 dir[64];	/* the report's host dir */
 	int		 status;
 	int		 changed;	/* the swap or the overlay was made */
@@ -4826,6 +4828,13 @@ st_launch_run(void *arg)
 	}
 	if (l->dst != NULL)
 		st_mount(&cfg, "/usr", l->dst);
+	if (l->xsrc != NULL) {
+		cfg.mounts[cfg.nmounts].src = l->xsrc;
+		cfg.mounts[cfg.nmounts].dst = "/run/x";
+		cfg.mounts[cfg.nmounts].flags = l->xro ? SESSION_MOUNT_RO :
+		    SESSION_MOUNT_RW;
+		cfg.nmounts++;
+	}
 	l->fds_before = st_nfds();
 	pid = session_launch(&cfg);
 	/* Frozen after the pin, before the unshare: the change is made now. */
@@ -5079,6 +5088,76 @@ test_rootfs_bus(void)
  * .old_root; and what it leaves in the launcher's /tmp -- a link -- is
  * never walked through to place a mount.
  */
+/*
+ * A mount's src is reached as the session's uid: a
+ * src the uid owns binds read-write; a root's tree binds read-only (the
+ * uid reads it) but not read-write (it cannot write it); a src the uid
+ * cannot read is refused even read-only.
+ */
+static void
+test_mount_src_owner(void)
+{
+	struct st_launch	l;
+	char			res[1024], own[128], ro0[128], ro7[128];
+	char			want[32];
+	int			ok;
+
+	TEST(mount_src_owner);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	(void)snprintf(want, sizeof(want), "status %d ", SESSION_EXIT_ROOTFS);
+	/* Three srcs under /var/tmp: the uid's, root 0755, root 0700. */
+	(void)strlcpy(own, "/var/tmp/scrotwm-own.XXXXXX", sizeof(own));
+	(void)strlcpy(ro0, "/var/tmp/scrotwm-ro0.XXXXXX", sizeof(ro0));
+	(void)strlcpy(ro7, "/var/tmp/scrotwm-ro7.XXXXXX", sizeof(ro7));
+	if (mkdtemp(own) == NULL || chown(own, SESSION_UID_FLOOR,
+	    SESSION_UID_FLOOR) != 0 || mkdtemp(ro0) == NULL ||
+	    chmod(ro0, 0755) != 0 || mkdtemp(ro7) == NULL ||
+	    chmod(ro7, 0700) != 0)
+		FAIL("mount src: its dirs");
+	/* The uid's own, read-write: launches. */
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.xsrc = own;
+	ok = st_launch(&l, res, sizeof(res)) == 0 &&
+	    strstr(res, "status 0 ") == res;
+	if (!ok)
+		printf("    uid's own, rw: %s", res);
+	ASSERT(ok, "mount src: a src the uid owns binds read-write");
+	/* A root's tree, read-write: refused. */
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.xsrc = ro0;
+	ok = st_launch(&l, res, sizeof(res)) == 0 && strstr(res, want) == res;
+	if (!ok)
+		printf("    root-owned, rw: %s", res);
+	ASSERT(ok, "mount src: a root's tree read-write is refused");
+	/* The same root's tree, read-only: the uid reads it, launches. */
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.xsrc = ro0;
+	l.xro = 1;
+	ok = st_launch(&l, res, sizeof(res)) == 0 &&
+	    strstr(res, "status 0 ") == res;
+	if (!ok)
+		printf("    root-owned, ro: %s", res);
+	ASSERT(ok, "mount src: a root's tree read-only, the uid reads it, "
+	    "launches");
+	/* A src the uid cannot even read, read-only: refused. */
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.xsrc = ro7;
+	l.xro = 1;
+	ok = st_launch(&l, res, sizeof(res)) == 0 && strstr(res, want) == res;
+	if (!ok)
+		printf("    unreadable, ro: %s", res);
+	ASSERT(ok, "mount src: a src the uid cannot read is refused read-only");
+	(void)rmdir(own);
+	(void)rmdir(ro0);
+	(void)rmdir(ro7);
+	PASS();
+}
+
 static void
 test_rootfs_host_gone(void)
 {
@@ -7002,6 +7081,7 @@ main(int argc, char *argv[])
 	test_rootfs_launch();
 	test_rootfs_pinned();
 	test_rootfs_bus();
+	test_mount_src_owner();
 	test_rootfs_host_gone();
 	test_launch_invalid_config();
 	test_end_str();

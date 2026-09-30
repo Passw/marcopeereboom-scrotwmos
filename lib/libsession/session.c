@@ -468,6 +468,118 @@ mount_dst_open(const char *dst, int isdir)
 }
 
 /*
+ * The identity a VM's files are opened as.  A launcher that is root
+ * opening what an unprivileged compositor named would open anything
+ * on the host for a process that runs as the compositor's user; so
+ * for the opens it becomes that user, the way the session will be —
+ * its uid and gid, no supplementary groups — and the kernel judges
+ * each path as it would for the session itself.  A launcher that is
+ * not root, or a session with no identity change, opens as it is.
+ * OpenSSH's temporarily_use_uid, in the small: root's real uid lets
+ * the effective one back.
+ */
+struct as_session {
+	int	 switched;
+	int	 ngroups;
+	gid_t	*groups;	/* the launcher's own, to give back */
+};
+
+static int
+as_session_begin(const struct session_config *cfg, struct as_session *as)
+{
+	int	n;
+
+	as->switched = 0;
+	as->groups = NULL;
+	if (cfg->run_uid == 0 || geteuid() != 0)
+		return (0);
+	n = getgroups(0, NULL);
+	if (n < 0)
+		return (-1);
+	as->groups = calloc((size_t)n + 1, sizeof(gid_t));
+	if (as->groups == NULL)
+		return (-1);
+	as->ngroups = getgroups(n + 1, as->groups);
+	if (as->ngroups < 0)
+		return (-1);
+	if (setgroups(0, NULL) != 0)
+		return (-1);
+	as->switched = 1;
+	if (setegid(cfg->run_gid) != 0 || seteuid(cfg->run_uid) != 0)
+		return (-1);
+	return (0);
+}
+
+/* Back to root, or die: a launcher left as the user launches nothing. */
+static void
+as_session_end(struct as_session *as)
+{
+	if (as->switched) {
+		if (seteuid(0) != 0 || setegid(0) != 0 ||
+		    setgroups((size_t)as->ngroups, as->groups) != 0)
+			err(1, "session: cannot take the launcher's identity back");
+		as->switched = 0;
+	}
+	free(as->groups);
+	as->groups = NULL;
+}
+
+/*
+ * The session's own uid must reach a mount's src with the mode the bind
+ * needs: the launcher is root and binds the
+ * src through OLD_ROOT, so without this it could bind a host path the
+ * uid could never open, and a read-write bind of a root's tree (a
+ * /srv/<label>, which is root's) would write it.  Opened O_PATH as root
+ * (always reachable), then faccessat2 against the dropped uid: R_OK, plus
+ * X_OK for a directory, plus W_OK for a read-write bind.  A root's tree is
+ * refused read-write (the uid cannot write it) and allowed read-only (it
+ * can read it); /srv/work, the uid's own, passes read-write.  run_uid 0
+ * (a rescue or root session) reaches all, as it opens its files.  0, or
+ * -1 with errbuf filled.
+ */
+static int
+mount_src_ok(const char *src, int flags, const struct session_config *cfg,
+    char *errbuf, size_t errlen)
+{
+	struct as_session	as;
+	struct stat		st;
+	int			fd, mode, rv;
+
+	if (cfg->run_uid == 0)
+		return (0);
+	if ((fd = open(src, O_PATH | O_CLOEXEC)) == -1) {
+		snprintf(errbuf, errlen, "session_mount src %s: %s",
+		    src + sizeof(OLD_ROOT) - 1, strerror(errno));
+		return (-1);
+	}
+	mode = R_OK;
+	if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
+		mode |= X_OK;
+	if (flags != SESSION_MOUNT_RO)
+		mode |= W_OK;
+	if (as_session_begin(cfg, &as) != 0) {
+		snprintf(errbuf, errlen, "session_mount src %s: cannot drop to "
+		    "uid %u: %s", src + sizeof(OLD_ROOT) - 1,
+		    (unsigned)cfg->run_uid, strerror(errno));
+		as_session_end(&as);
+		(void)close(fd);
+		return (-1);
+	}
+	rv = (int)syscall(SYS_faccessat2, fd, "", mode,
+	    AT_EMPTY_PATH | AT_EACCESS);
+	as_session_end(&as);
+	(void)close(fd);
+	if (rv != 0) {
+		snprintf(errbuf, errlen, "session_mount src %s: the session's "
+		    "uid %u cannot %s it", src + sizeof(OLD_ROOT) - 1,
+		    (unsigned)cfg->run_uid, flags == SESSION_MOUNT_RO ?
+		    "read" : "write");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * The user bind mounts, in two steps (#open-rootfs-store).  mounts_clone,
  * before the old root is detached: each src cloned from the host through
  * OLD_ROOT (open_tree, as MS_BIND), nosuid, nodev and its read-only flag
@@ -479,11 +591,11 @@ mount_dst_open(const char *dst, int isdir)
  */
 static int
 mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
-    int *isdir)
+    int *isdir, const struct session_config *cfg)
 {
 	struct mount_attr	attr;
 	struct stat		st;
-	char			src[SESSION_PATH_MAX];
+	char			src[SESSION_PATH_MAX], why[256];
 	int			i;
 
 	for (i = 0; i < nmounts; i++)
@@ -492,6 +604,11 @@ mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
 		if (snprintf_safe(src, sizeof(src), OLD_ROOT "%s",
 		    mounts[i].src) != 0)
 			return (-1);
+		if (mount_src_ok(src, mounts[i].flags, cfg, why,
+		    sizeof(why)) != 0) {
+			warnx("%s", why);
+			return (-1);
+		}
 		memset(&attr, 0, sizeof(attr));
 		attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
 		if (mounts[i].flags == SESSION_MOUNT_RO)
@@ -1566,62 +1683,6 @@ session_config_validate(const struct session_config *cfg,
 	return (validate_mounts(cfg, errbuf, errlen));
 }
 
-/*
- * The identity a VM's files are opened as.  A launcher that is root
- * opening what an unprivileged compositor named would open anything
- * on the host for a process that runs as the compositor's user; so
- * for the opens it becomes that user, the way the session will be —
- * its uid and gid, no supplementary groups — and the kernel judges
- * each path as it would for the session itself.  A launcher that is
- * not root, or a session with no identity change, opens as it is.
- * OpenSSH's temporarily_use_uid, in the small: root's real uid lets
- * the effective one back.
- */
-struct as_session {
-	int	 switched;
-	int	 ngroups;
-	gid_t	*groups;	/* the launcher's own, to give back */
-};
-
-static int
-as_session_begin(const struct session_config *cfg, struct as_session *as)
-{
-	int	n;
-
-	as->switched = 0;
-	as->groups = NULL;
-	if (cfg->run_uid == 0 || geteuid() != 0)
-		return (0);
-	n = getgroups(0, NULL);
-	if (n < 0)
-		return (-1);
-	as->groups = calloc((size_t)n + 1, sizeof(gid_t));
-	if (as->groups == NULL)
-		return (-1);
-	as->ngroups = getgroups(n + 1, as->groups);
-	if (as->ngroups < 0)
-		return (-1);
-	if (setgroups(0, NULL) != 0)
-		return (-1);
-	as->switched = 1;
-	if (setegid(cfg->run_gid) != 0 || seteuid(cfg->run_uid) != 0)
-		return (-1);
-	return (0);
-}
-
-/* Back to root, or die: a launcher left as the user launches nothing. */
-static void
-as_session_end(struct as_session *as)
-{
-	if (as->switched) {
-		if (seteuid(0) != 0 || setegid(0) != 0 ||
-		    setgroups((size_t)as->ngroups, as->groups) != 0)
-			err(1, "session: cannot take the launcher's identity back");
-		as->switched = 0;
-	}
-	free(as->groups);
-	as->groups = NULL;
-}
 
 /*
  * One of the files: a regular file, opened with the flags given, and
@@ -3865,7 +3926,7 @@ setup_rootfs_inner(const struct session_config *cfg)
 	 * another directory.  The share stays rw, nosuid and nodev
 	 * (remount_recursive_ro skips it).
 	 */
-	if (mounts_clone(cfg->mounts, cfg->nmounts, mfd, misdir) != 0)
+	if (mounts_clone(cfg->mounts, cfg->nmounts, mfd, misdir, cfg) != 0)
 		goto fail;
 	if (cfg->share) {
 		struct mount_attr	sattr;
