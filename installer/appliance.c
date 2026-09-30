@@ -525,8 +525,8 @@ appliance_compute(const struct install_answer *ans,
 			s->config.len[KEYS_CONFIG_HOST] = strlen(a->host[n]);
 			/* The slot's root: the world's packages from repo. */
 			if (add_image(a, w, root, 0,
-			    argv_of(8, fill, "fill", "root", ans->repo,
-			    a->media.agent, aw->name, aw->packages,
+			    argv_of(9, fill, "fill", "root", ans->repo,
+			    a->media.agent, aw->name, aw->packages, aw->apps,
 			    container ? "home" : "nohome")) != 0) {
 				free(home);
 				return (-1);

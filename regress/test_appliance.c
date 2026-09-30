@@ -29,7 +29,8 @@
  *     each named anew (random hex, no two alike, none again in a second
  *     install, a second run of this program), each with its
  *     fill, a container root's saying home, the VM's nohome, and swmtool
- *     fill root takes that argv; each slot's config names its own root, a
+ *     fill root takes that argv, the world's own packages in it (not xbps
+ *     names: a misuse); each slot's config names its own root, a
  *     container its home and agent, the VM swm-vmm and no home, and parses
  *     (conf_check: its keys, its binds' key names); a program is bound only
  *     when its set is there; hotplug and dhcp follow the answer; built
@@ -236,6 +237,7 @@ static const char	answer_fmt[] =
 	"world[ab] = ab\n"
 	"world_users[ab] = marco,marcob\n"
 	"world_packages[ab] = shell,firefox\n"
+	"world_apps[ab] = htop,mpv\n"
 	"world[rescue] = rescue\n"
 	"world_users[rescue] = rescue\n"
 	"world[orchid] = decoy\n"
@@ -3072,18 +3074,22 @@ main(int argc, char **argv)
 			    strcmp(b.app.image[i].fill[2],
 			    home[i] ? "home" : "root") == 0;
 		/*
-		 * A root's fill: repo, agent, session, its sets, and whether
-		 * its world has a home image to mount.
+		 * A root's fill: repo, agent, session, its sets, its own
+		 * packages (none: empty), and whether its world has a home
+		 * image to mount.
 		 */
 		at("rel/" APPLIANCE_AGENT, p, sizeof(p));
 		ok = ok && strcmp(b.app.image[0].fill[3], REPO) == 0 &&
 		    strcmp(b.app.image[0].fill[4], p) == 0 &&
 		    strcmp(b.app.image[0].fill[5], "ab") == 0 &&
 		    strcmp(b.app.image[0].fill[6], "shell,firefox") == 0 &&
-		    strcmp(b.app.image[0].fill[7], "home") == 0 &&
-		    b.app.image[0].fill[8] == NULL &&
+		    strcmp(b.app.image[0].fill[7], "htop,mpv") == 0 &&
+		    strcmp(b.app.image[0].fill[8], "home") == 0 &&
+		    b.app.image[0].fill[9] == NULL &&
+		    strcmp(b.app.image[1].fill[7], "htop,mpv") == 0 &&
 		    strcmp(b.app.image[5].fill[5], "orchid") == 0 &&
-		    strcmp(b.app.image[5].fill[7], "nohome") == 0 &&
+		    strcmp(b.app.image[5].fill[7], "") == 0 &&
+		    strcmp(b.app.image[5].fill[8], "nohome") == 0 &&
 		    strcmp(b.app.image[2].fill[3], "500001") == 0 &&
 		    b.app.image[2].fill[4] == NULL &&
 		    strcmp(b.app.in.swmdata, FAKE_DISK "p3") == 0 &&
@@ -4733,6 +4739,7 @@ main(int argc, char **argv)
 		ok = caught(build, &b, buf, sizeof(buf)) == 0;
 		if (ok) {
 			char	*fv[12], fmnt[600], tool[600];
+			char	 w_bad_apps[] = "htop;id";
 			size_t	 k;
 
 			(void)snprintf(tool, sizeof(tool), "%s/swmtool-test",
@@ -4740,12 +4747,17 @@ main(int argc, char **argv)
 			at("fillmnt", fmnt, sizeof(fmnt));
 			(void)mkdir(fmnt, 0755);
 			fv[0] = tool;
-			for (k = 1; b.app.fill[0][k] != NULL && k < 10; k++)
+			for (k = 1; b.app.fill[0][k] != NULL && k < 11; k++)
 				fv[k] = b.app.fill[0][k];
 			fv[k++] = fmnt;
 			fv[k] = NULL;
-			ok = k == 9 && run_log("fillr", NULL, NULL, fv) == 1 &&
+			ok = k == 10 && run_log("fillr", NULL, NULL, fv) == 1 &&
 			    !logged_quiet("fillr", "usage");
+			/* Its own packages not xbps names: a misuse. */
+			fv[7] = w_bad_apps;
+			ok = ok && run_log("fillr3", NULL, NULL, fv) == 2 &&
+			    logged("fillr3", "its own packages");
+			fv[7] = b.app.fill[0][7];
 			/* One word short: a misuse. */
 			fv[k - 2] = fmnt;
 			fv[k - 1] = NULL;
@@ -4999,19 +5011,20 @@ main(int argc, char **argv)
 		(void)snprintf(swmtool, sizeof(swmtool), "%s/swmtool-test",
 		    bindir);
 		/*
-		 * The fill stand-in: a root gets its world's name, sets and
-		 * home word as a mark (no mirror here) and the directories
-		 * the packages script makes first, as it makes them; a home
-		 * the real fill; fill-bad's root fails.  Each says a word
-		 * on its stdout and one on its stderr, as a fill's xbps does.
+		 * The fill stand-in: a root gets its world's name, sets, own
+		 * packages and home word as a mark (no mirror here) and the
+		 * directories the packages script makes first, as it makes
+		 * them; a home the real fill; fill-bad's root fails.  Each
+		 * says a word on its stdout and one on its stderr, as a
+		 * fill's xbps does.
 		 */
 		at("fill", fill, sizeof(fill));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
 		    "echo fill-said-this; echo fill-warned-this >&2\n"
 		    "case $2 in\n"
-		    "root) mkdir -p \"$8/var/db/xbps/keys\" &&\n"
-		    "    echo \"$5 $6 $7\" > \"$8/mark\" &&\n"
-		    "    chmod 0755 \"$8\" ;;\n"
+		    "root) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
+		    "    echo \"$5 $6 $7 $8\" > \"$9/mark\" &&\n"
+		    "    chmod 0755 \"$9\" ;;\n"
 		    "home) exec '%s' fill home \"$3\" \"$4\" ;;\n"
 		    "*) exit 2 ;;\n"
 		    "esac\n", swmtool);
@@ -5298,10 +5311,10 @@ main(int argc, char **argv)
 		(void)umount(mnt);
 		if (ok) {
 			static const char *const	mark[4] = {
-			    "ab shell,firefox home\n",
-			    "ab shell,firefox home\n",
-			    "rescue shell,rescue home\n",
-			    "orchid shell nohome\n" };
+			    "ab shell,firefox htop,mpv home\n",
+			    "ab shell,firefox htop,mpv home\n",
+			    "rescue shell,rescue  home\n",
+			    "orchid shell  nohome\n" };
 			static const int		rw[4] = { 0, 0, 1, 2 };
 			DIR				*d;
 			struct timespec			 at, mt;

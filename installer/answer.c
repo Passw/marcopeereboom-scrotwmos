@@ -210,8 +210,8 @@ v_base(const char *s)
 	return (strcmp(s, "dom0") == 0 || strcmp(s, "byol") == 0 ? 0 : -1);
 }
 
-/* At most this many items in a comma list; the longest list is six sets. */
-#define LIST_MAX	8
+/* At most this many items in a comma list: a world's own packages. */
+#define LIST_MAX	32
 
 /*
  * Split buf (modified) at its commas into out[], at most max items.
@@ -239,7 +239,7 @@ list_split(char *buf, char **out, size_t max)
 static int
 v_list(const char *s, size_t max, int (*item)(const char *))
 {
-	char	 buf[256], *it[LIST_MAX];
+	char	 buf[2048], *it[LIST_MAX];
 	int	 n, i, j;
 
 	if (max > LIST_MAX ||
@@ -422,6 +422,25 @@ answer_pkgset_packages(const char *name)
 	return (NULL);
 }
 
+/*
+ * A Void package name, xbps's rule: letters, digits and ._+-, starting
+ * with a letter or digit; 32 of them fit v_list's buffer.
+ */
+static int
+v_pkgname(const char *s)
+{
+	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT "._+-", 63));
+}
+
+/* A world's own packages: none (empty), or a comma list, each once. */
+static int
+v_apps(const char *s)
+{
+	return (s[0] == '\0' ? 0 : v_list(s, LIST_MAX, v_pkgname));
+}
+
 int
 answer_repo_plain(const char *repo)
 {
@@ -495,6 +514,7 @@ static const struct field world_fields[] = {
 	{ "world_users",	offsetof(struct install_world, users),		1, v_users },
 	{ "world_isolation",	offsetof(struct install_world, isolation),	0, v_isolation },
 	{ "world_packages",	offsetof(struct install_world, packages),	0, v_pkgsets },
+	{ "world_apps",		offsetof(struct install_world, apps),		0, v_apps },
 };
 
 #define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
@@ -676,6 +696,7 @@ world_shape(const char *path, struct install_world *w)
 	}
 	answer_default(&w->isolation, decoy ? "vm" : "container");
 	answer_default(&w->packages, rescue ? "shell,rescue" : "shell");
+	answer_default(&w->apps, "");
 	/* Rescue is root in a container, with every repair tool. */
 	if (rescue && (strcmp(w->isolation, "container") != 0 ||
 	    !answer_has_set(w->packages, "rescue"))) {

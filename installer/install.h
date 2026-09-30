@@ -77,6 +77,7 @@ struct install_world {
 	char	*users;		/* "marco,marcob" (ab) or one name	*/
 	char	*isolation;	/* "container" or "vm"; decoy is a vm	*/
 	char	*packages;	/* package sets, "shell,firefox"	*/
+	char	*apps;		/* its own packages, "htop,mpv"; "" none */
 };
 
 struct install_answer {

@@ -512,15 +512,20 @@ show_pkgsets(void)
 
 /*
  * One world: its name, its users (two for A/B), its isolation (a decoy
- * is a vm, a rescue a container) and its package sets, written to f as
- * world keys.
+ * is a vm, a rescue a container), its package sets and its own packages,
+ * each in repo (repo_has), written to f as world keys.
  */
+static int	repo_has(const char *, const char *, const char *, int, char *,
+		    size_t, char *, char **);
+
 static void
-ask_world(FILE *f, const char *kind)
+ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
+    const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
-	char			*name, *u1, *u2 = NULL, *iso, *pk;
-	int			 ab = strcmp(kind, "ab") == 0;
+	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp;
+	char			*bad, arch[64];
+	int			 ab = strcmp(kind, "ab") == 0, ok;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
 
@@ -551,17 +556,39 @@ ask_world(FILE *f, const char *kind)
 	pk = ask_valid("Package sets (comma list)",
 	    rescue ? "shell,rescue" : "shell,firefox",
 	    "world_packages", 0, "known sets, each once, comma separated");
+	/* Asked again until the repo has each: never at the end. */
+	for (apps = NULL, ok = 0; !ok; free(cp)) {
+		free(apps);
+		apps = ask_valid("Other packages (comma list, empty: none)",
+		    NULL, "world_apps", 1, "package names, each once, up to "
+		    "32: letters, digits and ._+-");
+		if ((cp = strdup(apps)) == NULL)
+			err(1, "strdup");
+		/* The worlds are glibc (install_musl). */
+		if (!(ok = apps[0] == '\0' || repo_has(fetch, query, repo, 0,
+		    arch, sizeof(arch), cp, &bad))) {
+			/* No name asked: the index itself was not read. */
+			if (bad == NULL)
+				warnx("%s: its %s could not be read (the "
+				    "network?); empty asks nothing", repo,
+				    arch);
+			else
+				warnx("'%s' is not in %s", bad, repo);
+		}
+	}
 
 	fprintf(f, "world[%s]\t= %s\n", name, kind);
 	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
 	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
 	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
+	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
 	free(name);
 	free(u1);
 	free(u2);
 	free(iso);
 	free(pk);
+	free(apps);
 }
 
 /*
@@ -570,7 +597,7 @@ ask_world(FILE *f, const char *kind)
  * whether a decoy was given.
  */
 static int
-ask_worlds(FILE *f)
+ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 {
 	const char	*kinds[5];
 	char		*k;
@@ -580,7 +607,7 @@ ask_worlds(FILE *f)
 	    "username typed at\nboot picks one.  An A/B world is required; a "
 	    "rescue world is\nrecommended; a decoy is optional.  Passwords are "
 	    "asked at install time.\n");
-	ask_world(f, "ab");
+	ask_world(f, "ab", fetch, query, repo);
 	while (nnames < INSTALL_WORLDS_MAX) {
 		n = 0;
 		if (!rescue)
@@ -598,42 +625,19 @@ ask_worlds(FILE *f)
 		}
 		rescue |= strcmp(k, "rescue") == 0;
 		decoy |= strcmp(k, "decoy") == 0;
-		ask_world(f, k);
+		ask_world(f, k, fetch, query, repo);
 		free(k);
 	}
 	return (decoy);
 }
 
-/* The advanced questions, each with its default; skipped unless asked. */
-/*
- * Does repo hold the packages' index, <arch>[-musl]-repodata, as xbps
- * reads it?  A path is looked at; a URL is fetched by fetch (xbps-fetch,
- * or a test's stand-in) into a directory of our own, its words to
- * /dev/null, its exit the answer.  arch is its file's name, for the caller to say.  1 or 0.
- */
+/* av run, its words to /dev/null: did it exit 0?  1 or 0. */
 static int
-repo_has(const char *fetch, const char *repo, int musl, char *arch,
-    size_t alen)
+quiet(const char *const av[])
 {
-	struct utsname	 u;
-	struct stat	 sb;
-	char		 dir[] = "/tmp/swmrepo.XXXXXX", out[PATH_MAX];
-	char		 url[PATH_MAX];
-	pid_t		 pid;
-	int		 st, fd, ok = 0;
+	pid_t	pid;
+	int	st, fd;
 
-	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s%s-repodata",
-	    u.machine, musl ? "-musl" : "") >= alen ||
-	    (size_t)snprintf(url, sizeof(url), "%s/%s", repo, arch) >=
-	    sizeof(url))
-		return (0);
-	if (repo[0] == '/')
-		return (stat(url, &sb) == 0 && S_ISREG(sb.st_mode));
-	if (mkdtemp(dir) == NULL) {
-		warn("mkdtemp");
-		return (0);
-	}
-	(void)snprintf(out, sizeof(out), "%s/r", dir);
 	fflush(stdout);
 	if ((pid = fork()) == -1)
 		warn("fork");
@@ -643,21 +647,65 @@ repo_has(const char *fetch, const char *repo, int musl, char *arch,
 			(void)dup2(fd, 1);
 			(void)dup2(fd, 2);
 		}
-		execlp(fetch, fetch, "-o", out, url, (char *)NULL);
+		execvp(av[0], (char *const *)av);
 		_exit(127);
 	} else if (waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0)
-		ok = 1;
+		return (1);
+	return (0);
+}
+
+/*
+ * Does repo hold the packages' index, <arch>[-musl]-repodata, as xbps
+ * reads it?  A path is looked at; a URL is fetched by fetch (xbps-fetch,
+ * or a test's stand-in) into a directory of our own.  And each of pkgs (a
+ * comma list, cut up; NULL: none), asked of query (xbps-query, or a
+ * stand-in) rooted there: no repo of this host's is asked.  arch is the
+ * index's name, *bad the package not there, for the caller to say.
+ */
+static int
+repo_has(const char *fetch, const char *query, const char *repo, int musl,
+    char *arch, size_t alen, char *pkgs, char **bad)
+{
+	struct utsname	 u;
+	struct stat	 sb;
+	char		 dir[] = "/tmp/swmrepo.XXXXXX", out[PATH_MAX];
+	char		 url[PATH_MAX], at[PATH_MAX];
+	const char	*fv[] = { fetch, "-o", out, url, NULL };
+	const char	*qv[] = { query, "-r", dir, at, "-R", NULL, NULL };
+	int		 ok;
+
+	*bad = NULL;
+	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s%s-repodata",
+	    u.machine, musl ? "-musl" : "") >= alen ||
+	    (size_t)snprintf(url, sizeof(url), "%s/%s", repo, arch) >=
+	    sizeof(url))
+		return (0);
+	if (mkdtemp(dir) == NULL) {
+		warn("mkdtemp");
+		return (0);
+	}
+	(void)snprintf(out, sizeof(out), "%s/%s", dir, arch);
+	(void)snprintf(at, sizeof(at), "--repository=%s", repo[0] == '/' ?
+	    repo : dir);
+	ok = repo[0] == '/' ? stat(url, &sb) == 0 && S_ISREG(sb.st_mode) :
+	    quiet(fv);
+	while (ok && (qv[5] = *bad = strsep(&pkgs, ",")) != NULL)
+		ok = quiet(qv);
 	(void)unlink(out);
 	(void)rmdir(dir);
 	return (ok);
 }
 
-static void
+/*
+ * The advanced questions, each with its default; skipped unless asked.
+ * The repo, given or the worlds' default, for their packages; caller frees.
+ */
+static char *
 ask_advanced(FILE *f, int dom0, const char *fetch)
 {
 	const char *const	 yesno[] = { "no", "yes", NULL };
-	char			*adv, *s, arch[64];
+	char			*adv, *s = NULL, *bad, arch[64];
 	int			 fill, musl;
 
 	adv = ask_choice("\nAdvanced questions", yesno, "no");
@@ -708,7 +756,8 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			    "packages)" : "Package repository", musl ?
 			    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT,
 			    "repo", 0, "an https URL or an absolute path");
-			if (repo_has(fetch, s, musl, arch, sizeof(arch)))
+			if (repo_has(fetch, NULL, s, musl, arch, sizeof(arch),
+			    NULL, &bad))
 				break;
 			warnx("'%s' has no %s: not a package repository "
 			    "(a Void mirror's is under /current)", s, arch);
@@ -717,9 +766,12 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		if (answer_repo_plain(s))
 			printf("'%s': %s.\n", s, ANSWER_REPO_PLAIN);
 		fprintf(f, "repo           = %s\n", s);
-		free(s);
 	}
 	free(adv);
+	/* Not asked: the worlds' (glibc, install_musl). */
+	if (s == NULL && (s = strdup(INSTALL_REPO_DEFAULT)) == NULL)
+		err(1, "strdup");
+	return (s);
 }
 
 /*
@@ -788,8 +840,9 @@ cmd_plan(int argc, char **argv)
 	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
+	const char	*query = "xbps-query";
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
-	char		*rel;
+	char		*rel, *repo;
 	char		*encrypt = NULL, *user = NULL, *pass = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
@@ -806,10 +859,12 @@ cmd_plan(int argc, char **argv)
 			mark = argv[++ai];	/* the media's mark, the tests' */
 		else if (strcmp(argv[ai], "-F") == 0 && ai + 1 < argc)
 			fetch = argv[++ai];	/* the repo's fetch, the tests' */
+		else if (strcmp(argv[ai], "-Q") == 0 && ai + 1 < argc)
+			query = argv[++ai];	/* the packages' query, tests' */
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
 			    "[-S <sysfs block dir>] [-R <release dir>] "
-			    "[-M <media mark>] [-F <fetch>]\n");
+			    "[-M <media mark>] [-F <fetch>] [-Q <query>]\n");
 			return (2);
 		}
 	}
@@ -920,9 +975,10 @@ cmd_plan(int argc, char **argv)
 			    "install time (swmtool install --passphrase-file), "
 			    "never stored here.\n");
 	}
-	ask_advanced(f, dom0, fetch);
+	repo = ask_advanced(f, dom0, fetch);
 	if (dom0)
-		decoy = ask_worlds(f);
+		decoy = ask_worlds(f, fetch, query, repo);
+	free(repo);
 
 	if (fclose(f) != 0)
 		err(1, "the plan in memory");

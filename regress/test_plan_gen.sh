@@ -19,10 +19,13 @@
 # worlds (A/B, rescue, decoy), giving bad answers on the way that must be
 # asked again: a reserved username, a username already taken, an unknown
 # package set, an empty decoy name (a decoy is offered no name that says
-# what it is).  A byol run answers a login, its package sets and the
-# advanced questions.  Each plan must be written only once it parses; an
-# abort leaves the file that was there; the stdout form prints the plan
-# whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX.  A
+# what it is); a world's other packages, each asked of the repo (a
+# stand-in xbps-query) at the question, a name not there asked again,
+# empty none, even with no network.  A byol run answers a login, its
+# package sets and the advanced questions.  Each plan must be written
+# only once it parses; an abort leaves the file that was there; the
+# stdout form prints the plan whole, after the questions; the worlds
+# stop at INSTALL_WORLDS_MAX.  A
 # dom0's advanced questions ask the swap size (auto by default; a bad one
 # asked again) and swap_fill (yes by default, saying what no leaves; not
 # asked when the swap is none); a byol, or a run without them, is asked
@@ -42,7 +45,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=45
+PLAN=48
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -76,6 +79,15 @@ printf '%s\n' '#!/bin/sh' \
 chmod +x "$W/fetch"
 printf '%s\n' "https://repo-fastly.voidlinux.org/current/$_arch" \
     "http://mirror.test/current/$_arch" > "$W/fetch.ok"
+# xbps-query's stand-in: -r <dir> --repository=<repo> -R <name>; the
+# repo's index must be there (fetched, or the path's own) and <name> in
+# query.ok.  FETCH, when set, is the fetch instead (false: no network).
+printf '%s\n' '#!/bin/sh' \
+    "[ \"\$1\" = -r ] && [ \"\$4\" = -R ] &&" \
+    "    [ -f \"\${3#--repository=}/$_arch\" ] &&" \
+    "    grep -qxF \"\$5\" '$W/query.ok'" > "$W/query"
+chmod +x "$W/query"
+printf '%s\n' htop mpv > "$W/query.ok"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 # The release directory beside the wizard, REL, and the media's mark,
@@ -86,11 +98,12 @@ off_media() { REL="$W/norel"; MARK="$W/nomedia"; }
 on_media
 wizard() {
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" -F "$W/fetch" \
-		    -o "$3" \
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" \
+		    -F "${FETCH:-$W/fetch}" -Q "$W/query" -o "$3" \
 		    < "$1" > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" -F "$W/fetch" \
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" \
+		    -F "${FETCH:-$W/fetch}" -Q "$W/query" \
 		    < "$1" > "$2" 2>&1
 	fi
 	_rc=$?
@@ -101,10 +114,11 @@ printf '%s\n' \
     "" "" \
     "" \
     "" root marco marco marcob "" "shell,emacs" \
-    "shell,firefox,c-development" \
-    "" "" rescue "" \
-    decoy "" orchid guest "" \
+    "shell,firefox,c-development" "htop mpv" htop,nosuch htop,mpv \
+    "" "" rescue "" "" \
+    decoy "" orchid guest "" mpv \
     "" > "$W/dom0.in"
+_ls0=$(ls -d /tmp/swmrepo.* 2>/dev/null)
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
 [ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates" ||
@@ -130,6 +144,17 @@ grep -q "'shell,emacs' will not do" "$W/dom0.out" &&
     "$W/dom0.plan" &&
     pass "dom0: an unknown package set is asked again" ||
     fail "dom0: the A/B package sets are wrong"
+# Other packages: each asked of the repo at the question, so a name not
+# there is said and asked again; empty is none; any kind of world.
+grep -q "'htop mpv' will not do: package names" "$W/dom0.out" &&
+    grep -q "'nosuch' is not in https://repo-fastly.voidlinux.org/current" \
+    "$W/dom0.out" &&
+    grep -qx "world_apps\[ab\]	= htop,mpv" "$W/dom0.plan" &&
+    grep -qx "world_apps\[rescue\]	= " "$W/dom0.plan" &&
+    grep -qx "world_apps\[orchid\]	= mpv" "$W/dom0.plan" &&
+    [ "$(ls -d /tmp/swmrepo.* 2>/dev/null)" = "$_ls0" ] &&
+    pass "dom0: a package not in the repo is asked again; empty is none" ||
+    { show "$W/dom0.out"; fail "dom0: the other packages are wrong"; }
 grep -q "does not say what it is" "$W/dom0.out" &&
     grep -q "'' will not do: a new short name" "$W/dom0.out" &&
     grep -qx "world\[orchid\]	= decoy" "$W/dom0.plan" &&
@@ -288,7 +313,7 @@ on_media
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
 # a dom0's only.
-printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" done \
+printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -303,7 +328,7 @@ grep -q "earlier system wrote there stays readable to$" "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks swap_fill, says what no leaves, writes it" ||
     { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
-printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" done > "$W/dom0f.in"
+printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" done > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
     pass "dom0: swap_fill defaults to yes" ||
@@ -314,7 +339,8 @@ grep -qx "swap           = 8G" "$W/dom0r.plan" &&
     { show "$W/dom0r.plan";
       fail "dom0: the swap size not asked or not written"; }
 # A bad size is asked again; none asks no fill.
-printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" done > "$W/dom0n.in"
+printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" "" done \
+    > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
     [ "$(grep -o "Swap (auto" "$W/dom0n.out" | wc -l)" -ge 2 ] &&
@@ -327,6 +353,26 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
     "$W/byol.plan" &&
     pass "swap_fill is not asked without advanced, nor of a byol" ||
     fail "swap_fill was asked of a byol, or without advanced"
+
+# --- other packages: a repo on a path; no network --------------------------
+# A path's own index is asked (nothing fetched); a name not there, again.
+printf '%s\n' "" "" yes "" "" "" "" "$W/repo-dir" "" a b "" "" nosuch htop \
+    done > "$W/appdir.in"
+wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
+[ "$_rc" = 0 ] && grep -q "'nosuch' is not in $W/repo-dir" "$W/appdir.out" &&
+    grep -qx "world_apps\[ab\]	= htop" "$W/appdir.plan" &&
+    pass "other packages are asked of a repo on a path, its own index" ||
+    { show "$W/appdir.out"; fail "other packages from a path repo are wrong"; }
+# No network (the fetch fails): a name cannot be found, so is asked again;
+# empty asks nothing of the repo, and is taken.
+printf '%s\n' "" "" "" "" a b "" "" htop "" done > "$W/nonet.in"
+FETCH=false
+wizard "$W/nonet.in" "$W/nonet.out" "$W/nonet.plan"
+FETCH=
+[ "$_rc" = 0 ] && grep -q "current: its .*-repodata could not be read" \
+    "$W/nonet.out" && ! grep -q "'htop' is not in" "$W/nonet.out" && grep -qx "world_apps\[ab\]	= " "$W/nonet.plan" &&
+    pass "no network: said as such, asked again; empty taken unchecked" ||
+    { show "$W/nonet.out"; fail "no network: the other packages are wrong"; }
 
 # --- the disk list: each disk's model; a disk with data says --force ----
 grep -q "sdz .*Fixture Disk" "$W/byol.out" &&
@@ -344,7 +390,7 @@ on_media
     pass "a blank disk carries no --force hint" ||
     fail "a blank disk was given the --force hint"
 # On the media, which runs the install itself: erased, not how to.
-printf '%s\n' sdx "" "" "" a b "" "" done > "$W/sdxm.in"
+printf '%s\n' sdx "" "" "" a b "" "" "" done > "$W/sdxm.in"
 wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
 [ "$_rc" = 0 ] && grep -q "sdx holds data: the install erases it\.$" \
     "$W/sdxm.out" && ! grep -q -- "--force" "$W/sdxm.out" &&
@@ -353,7 +399,7 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keymap still the release's.
-printf '%s\n' "" sdx "" "" "" a b "" "" done > "$W/box.in"
+printf '%s\n' "" sdx "" "" "" a b "" "" "" done > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
 wizard "$W/box.in" "$W/box.out" "$W/box.plan"
@@ -402,7 +448,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' sdy "" "" "" a b "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" a b "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -417,11 +463,11 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" a0 b0 "" ""
+	printf '%s\n' "" "" "" "" a0 b0 "" "" ""
 	# The first extra world is first given the name already taken, "ab".
-	printf '%s\n' ab ab w1 a1 b1 "" ""
+	printf '%s\n' ab ab w1 a1 b1 "" "" ""
 	for _i in 2 3 4 5 6 7; do
-		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" ""
+		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" ""
 	done
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"

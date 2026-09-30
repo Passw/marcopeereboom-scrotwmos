@@ -704,7 +704,7 @@ usage(void)
 	    "                       [--passwords <file>] [--batch]\n"
 	    "                       [--log <file>]\n"
 	    "                       <answer-file>\n"
-	    "       swmtool fill root <repo> <agent> <session> <sets>\n"
+	    "       swmtool fill root <repo> <agent> <session> <sets> <apps>\n"
 	    "                         <home|nohome> <mnt>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool upgrade [--downgrade] [--passwords <file>]\n"

@@ -215,6 +215,41 @@ test_worlds(void)
 	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world_packages[ab] = shell,shell\n"),
 	    "worlds: a package set named twice is refused");
+	check(parse(D W4 "world_apps[ab] = htop,mpv,gtk+3,python3.12,"
+	    "libstdc++\nworld_apps[rescue] = ddrescue\nworld_apps[decoy] =\n",
+	    &ans) == 0 && streq(ans.world[0].apps, "htop,mpv,gtk+3,"
+	    "python3.12,libstdc++") && streq(ans.world[1].apps, "ddrescue") &&
+	    streq(ans.world[2].apps, ""),
+	    "worlds: named packages are taken, any kind; empty is none");
+	answer_free(&ans);
+	check(parse(D W4, &ans) == 0 && streq(ans.world[0].apps, ""),
+	    "worlds: no named packages default to none");
+	answer_free(&ans);
+	check(!parses(D W4 "world_apps[ab] = -htop\n") &&
+	    !parses(D W4 "world_apps[ab] = .htop\n") &&
+	    !parses(D W4 "world_apps[ab] = htop mpv\n") &&
+	    !parses(D W4 "world_apps[ab] = htop;id\n") &&
+	    !parses(D W4 "world_apps[ab] = htop,,mpv\n") &&
+	    !parses(D W4 "world_apps[ab] = htop,\n") &&
+	    !parses(D W4 "world_apps[ab] = htop,htop\n"),
+	    "worlds: a package name not xbps's, empty or twice is refused");
+	off = (size_t)snprintf(many, sizeof(many), "%s%sworld_apps[ab] = p0",
+	    D, W4);
+	for (i = 1; i < 32; i++)
+		off += (size_t)snprintf(many + off, sizeof(many) - off,
+		    ",p%d", i);
+	(void)snprintf(many + off, sizeof(many) - off, "\n");
+	check(parses(many), "worlds: 32 named packages are taken");
+	(void)snprintf(many + off, sizeof(many) - off, ",p32\n");
+	check(!parses(many), "worlds: 33 named packages are refused");
+	(void)snprintf(many, sizeof(many), "%s%sworld_apps[ab] = a%062d\n",
+	    D, W4, 0);
+	check(parses(many), "worlds: a package name of 63 is taken");
+	(void)snprintf(many, sizeof(many), "%s%sworld_apps[ab] = a%063d\n",
+	    D, W4, 0);
+	check(!parses(many), "worlds: a package name of 64 is refused");
+	check(!parses(D W4 "world_apps = htop\n"),
+	    "worlds: named packages with no world are refused");
 	check(!parses(D "world_users[ab] = a,b\n"),
 	    "worlds: a world with no kind is refused");
 	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
