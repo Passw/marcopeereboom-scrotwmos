@@ -1083,6 +1083,11 @@ rows(const char *name, int y0, int y1)
  * y 462..478; drawn only for an alert.
  */
 #define F4_WHAT		462, 478
+/*
+ * F10's third item, row 9 (items two rows apart from row 5): y 182..198.
+ * Unlocked it is power off; under the lock there are two items, no lock.
+ */
+#define F10_THIRD	182, 198
 
 /*
  * Whether either output's shot shows the panel over all of it: its
@@ -1114,6 +1119,39 @@ alt(const char *key)
 {
 	return (run((const char *[]){ "wtype", "-M", "alt", "-k", key, "-m",
 	    "alt", NULL }));
+}
+
+/*
+ * The dom0's lock, in a run of its own (-p): with no monitor it never
+ * unlocks.  MOD+Shift+Delete's "lock" goes to the dom0's own lock, and
+ * both say so; under it F10 has no lock item, and a client's Enter on
+ * it does nothing.
+ */
+static void
+lock_legs(void)
+{
+	char	conf[PATH_MAX + 16], log[PATH_MAX + 16];
+
+	(void)snprintf(conf, sizeof(conf), "%s/k.conf", work);
+	(void)snprintf(log, sizeof(log), "%s/k.log", work);
+	if (write_file(conf, panel_conf) != 0)
+		skip("cannot write the config");
+	start(conf, log, 0);
+	check(display(log) == 0, "the dom0 compositor starts, for the lock");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Delete", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "spawn_custom: lock: the dom0's own lock", 0) &&
+	    seen(log, "lock: the screen is locked", 0),
+	    "MOD+Shift+Delete locks the screen, and the log says so");
+	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
+	    green("klock10") == 1 && rows("klock10r", F10_THIRD) == 0,
+	    "under the lock F10 opens, with no lock item");
+	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 10: a client's keyboard does nothing here", 0) &&
+	    alive() && lines(log, "powering off") == 0 &&
+	    lines(log, "rebooting") == 0,
+	    "a client's Enter on it does nothing");
+	stop();
 }
 
 /*
@@ -1171,10 +1209,14 @@ panel_legs(void)
 	    seen(log, "panel 9: closed", 0),
 	    "MOD+F9 draws about; Esc closes it");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
-	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
-	    seen(log, "panel 10: a client's keyboard cannot power off", 0) &&
-	    alive() && lines(log, "powering off") == 0,
-	    "on F10 a client's Enter does not power the machine off");
+	    rows("p10", F10_THIRD) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
+	    "Return", NULL }) == 0 &&
+	    seen(log, "panel 10: a client's keyboard does nothing here", 0) &&
+	    alive() && lines(log, "powering off") == 0 &&
+	    lines(log, "rebooting") == 0 && lines(log, "locking the") == 0,
+	    "on F10 a client's Down and Enter lock, reboot and power off "
+	    "nothing");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 10: closed", 0), "Esc closes F10");
 	check(alt("F2") == 0 && seen(log, "panel 2: open", 0) &&
@@ -1266,6 +1308,7 @@ panel_legs(void)
 	    "closes");
 	reap(cw);
 	stop();
+	lock_legs();
 }
 
 /*

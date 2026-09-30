@@ -851,7 +851,11 @@ static pid_t			monitor_child_pid = -1;
  */
 static int			monitor_poweroff;
 
-/* Record the compositor's exit status: note a poweroff request. */
+/*
+ * Record the compositor's exit status: note a poweroff request; say a
+ * reboot one (PRIVSEP_EXIT_REBOOT), which the exit path does as PID 1 on
+ * any exit but a power off.
+ */
 static void
 note_compositor_exit(int status)
 {
@@ -862,6 +866,8 @@ note_compositor_exit(int status)
 		warnx("monitor: the compositor asked to power off");
 		monitor_poweroff = 1;
 	}
+	if (WEXITSTATUS(status) == PRIVSEP_EXIT_REBOOT)
+		warnx("monitor: the compositor asked to reboot");
 	if (WEXITSTATUS(status) == PRIVSEP_EXIT_CONFIG && getpid() == 1) {
 		warnx("monitor: the compositor refused its config; powering "
 		    "off, as a reboot would refuse it again");

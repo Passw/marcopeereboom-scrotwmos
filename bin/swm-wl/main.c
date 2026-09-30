@@ -287,6 +287,8 @@ static struct wl_event_source	*privsep_watch_source;
  * the naked and byol compositors -- the power button cannot act there, by
  * compilation and not merely by config. */
 static int			poweroff_requested;
+/* Set by action_reboot() (F10): main() exits PRIVSEP_EXIT_REBOOT. */
+static int			reboot_requested;
 #endif
 
 static void	restack_ws(struct swm_screen *, struct swm_region *);
@@ -2562,6 +2564,14 @@ action_poweroff(void)
 	poweroff_requested = 1;
 	wl_display_terminate(wl_dpy);
 }
+
+/* F10's reboot: as action_poweroff, the monitor reboots instead. */
+void
+action_reboot(void)
+{
+	reboot_requested = 1;
+	wl_display_terminate(wl_dpy);
+}
 #endif
 
 static void
@@ -3770,6 +3780,7 @@ action_spawn_custom(const char *name)
 	 * locks the screen against the monitor-held screen hash.
 	 */
 	if (name != NULL && strcmp(name, "lock") == 0) {
+		warnx("spawn_custom: lock: the dom0's own lock");
 		dom0_lock_activate();
 		return;
 	}
@@ -10580,6 +10591,8 @@ main(int argc, char **argv)
 	 */
 	if (poweroff_requested)
 		return (PRIVSEP_EXIT_POWEROFF);
+	if (reboot_requested)
+		return (PRIVSEP_EXIT_REBOOT);
 #endif
 
 	return (0);

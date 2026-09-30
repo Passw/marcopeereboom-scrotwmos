@@ -1286,6 +1286,7 @@ dom0_lock_activate(void)
 	}
 
 	locked = true;
+	warnx("lock: the screen is locked");
 	dom0_active = true;
 	explicit_bzero(dom0_pass, sizeof(dom0_pass));
 	dom0_pass_len = 0;

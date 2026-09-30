@@ -935,6 +935,132 @@ f4_key(xkb_keysym_t sym, bool real)
 }
 
 /*
+ * F10 power, a menu: lock the screen, reboot, power off,
+ * each on Enter; under the lock, no lock.  Enter acts only when a real
+ * keyboard opened F10, pressed it, and F10 is drawn, as the power off
+ * alone did.  None of these is 0.  The selection is the item, never its
+ * place: a client that locks or unlocks changes the list, and a real
+ * Enter must never land on an item it did not choose.
+ */
+#define F10_LOCK	1
+#define F10_REBOOT	2
+#define F10_OFF		3
+
+static int	f10_sel = F10_LOCK;
+
+/* The items the menu has now, into it[3]: how many. */
+static int
+f10_items(int it[3])
+{
+	int	n = 0;
+
+	if (!session_locked())
+		it[n++] = F10_LOCK;
+	it[n++] = F10_REBOOT;
+	it[n++] = F10_OFF;
+	return (n);
+}
+
+/* The selected item's place in it[n]; -1 when it is not in the list. */
+static int
+f10_at(const int it[3], int n)
+{
+	int	i;
+
+	for (i = 0; i < n; i++)
+		if (it[i] == f10_sel)
+			return (i);
+	return (-1);
+}
+
+static void
+f10_line(char *raw, size_t len, int idx)
+{
+	int	it[3], n;
+
+	n = f10_items(it);
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down selects    Enter does it    "
+		    "Esc closes");
+		return;
+	}
+	if (idx - 1 < n) {
+		(void)snprintf(raw, len, "%c %-18s %s", it[idx - 1] == f10_sel ?
+		    '>' : ' ', it[idx - 1] == F10_LOCK ? "lock the screen" :
+		    it[idx - 1] == F10_REBOOT ? "reboot" : "power off",
+		    it[idx - 1] == F10_LOCK ? "the world's password unlocks it" :
+		    "every session is stopped first");
+		return;
+	}
+	if (idx == n + 2)
+		(void)snprintf(raw, len, "  Only a real keyboard's Enter, on a "
+		    "panel a real keyboard opened.");
+}
+
+static void
+f10_key(xkb_keysym_t sym, bool real)
+{
+	int	it[3], n, at;
+
+	/* On an F10 a real keyboard opened, no client moves or acts. */
+	if (panel_real && !real) {
+		warnx("panel 10: a client's keyboard does nothing here");
+		return;
+	}
+	n = f10_items(it);
+	at = f10_at(it, n);
+	switch (sym) {
+	case XKB_KEY_Up:
+		f10_sel = it[at > 0 ? at - 1 : 0];
+		panel_draw();
+		return;
+	case XKB_KEY_Down:
+		f10_sel = it[at == -1 ? 0 : at < n - 1 ? at + 1 : n - 1];
+		panel_draw();
+		return;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		break;
+	default:
+		return;
+	}
+	if (!real || !panel_real) {
+		warnx("panel 10: a client's keyboard does nothing here");
+		return;
+	}
+	if (!panel_drawn) {
+		warnx("panel 10: not drawn; nothing done");
+		return;
+	}
+	/* The list changed under the selection (a lock came or went). */
+	if (at == -1) {
+		warnx("panel 10: the menu changed; nothing done");
+		f10_sel = it[0];
+		panel_draw();
+		return;
+	}
+	switch (f10_sel) {
+	case F10_LOCK:
+		warnx("panel 10: locking the screen");
+		panel_close();
+		dom0_lock_activate();
+		break;
+#ifdef SWM_DOM0
+	case F10_REBOOT:
+		warnx("panel 10: rebooting");
+		action_reboot();
+		break;
+	case F10_OFF:
+		warnx("panel 10: powering off");
+		action_poweroff();
+		break;
+#endif
+	default:
+		break;
+	}
+}
+
+/*
  * F3 log: this boot's last lines from the kernel log, the monitor's to
  * read (LOG_TAIL): every line written from userspace -- the dom0's, and
  * the sessions' daemons', which write the same log -- never the kernel's.
@@ -1121,14 +1247,6 @@ panel_words(char *raw, size_t len, int n, int idx)
 		"",
 		"Under the lock only F9 and F10 open."
 	};
-	static const char	*power[PANEL_LINES] = {
-		"Enter powers the machine off    Esc closes",
-		"",
-		"Enter powers the machine off.",
-		"",
-		"Only a real keyboard's Enter, on a panel a real keyboard opened.",
-		"", "", ""
-	};
 	struct utsname		 u;
 	char			 host[256];
 
@@ -1159,7 +1277,7 @@ panel_words(char *raw, size_t len, int n, int idx)
 		f8_line(raw, len, idx);
 		break;
 	case 10:
-		(void)snprintf(raw, len, "%s", power[idx]);
+		f10_line(raw, len, idx);
 		break;
 	case 9:
 		switch (idx) {
@@ -1657,6 +1775,9 @@ panel_toggle(int n, bool real)
 			f2_sel = 0;
 			f2_ask[0] = '\0';
 		}
+		/* And F10's: a client's selection never meets a real Enter. */
+		if (n == 10 && real && !panel_real)
+			f10_sel = session_locked() ? F10_REBOOT : F10_LOCK;
 		panel_real = panel_real || real;
 		panel_draw();
 		return;
@@ -1693,6 +1814,9 @@ panel_toggle(int n, bool real)
 	case 8:
 		f8_sample();
 		break;
+	case 10:
+		f10_sel = session_locked() ? F10_REBOOT : F10_LOCK;
+		break;
 	case 4:
 		f4_sel = 0;
 		break;
@@ -1720,10 +1844,11 @@ panel_toggle(int n, bool real)
 
 /*
  * A key press while a panel is open.  Esc closes it, but a panel a real
- * keyboard opened only a real Esc.  On F10 Enter powers the machine off
- * only when a real keyboard both opened the panel and pressed Enter, and
- * its words were drawn: a program cannot open F10 and wait for the
- * user's next Enter, nor power off through a panel nobody could read.
+ * keyboard opened only a real Esc.  On F10 Enter does the item selected
+ * (lock, reboot, power off) only when a real keyboard both opened the
+ * panel and pressed Enter, and its words were drawn: a program cannot
+ * open F10 and wait for the user's next Enter, nor act through a panel
+ * nobody could read.
  */
 void
 panel_key(xkb_keysym_t sym, bool real)
@@ -1745,21 +1870,8 @@ panel_key(xkb_keysym_t sym, bool real)
 		f4_key(sym, real);
 		return;
 	}
-	if (panel_open != 10 ||
-	    (sym != XKB_KEY_Return && sym != XKB_KEY_KP_Enter))
-		return;
-	if (!real || !panel_real) {
-		warnx("panel 10: a client's keyboard cannot power off");
-		return;
-	}
-	if (!panel_drawn) {
-		warnx("panel 10: not drawn; no power off");
-		return;
-	}
-	warnx("panel 10: powering off");
-#ifdef SWM_DOM0
-	action_poweroff();
-#endif
+	if (panel_open == 10)
+		f10_key(sym, real);
 }
 
 /*

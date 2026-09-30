@@ -77,6 +77,14 @@ extern int	privsep_async_fd;
 #define PRIVSEP_EXIT_POWEROFF	120
 
 /*
+ * Compositor exit status to reboot (F10's reboot): as PRIVSEP_EXIT_POWEROFF,
+ * the sessions and seat torn down (the disks synced and unmounted) first,
+ * then, as PID 1 alone, reboot(RB_AUTOBOOT), as on any other exit, but said
+ * as asked for.  Off PID 1 the run ends.
+ */
+#define PRIVSEP_EXIT_REBOOT	123	/* clear of SESSION_EXIT_* */
+
+/*
  * Compositor exit status for a config it refused to start on.  The
  * monitor as PID 1 powers off on it, as on PRIVSEP_EXIT_POWEROFF: a
  * reboot would boot the same config and refuse it again, unlocking the

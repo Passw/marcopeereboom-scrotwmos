@@ -407,6 +407,7 @@ extern const char	*buildstr;
 
 #ifdef SWM_DOM0
 void	action_poweroff(void);
+void	action_reboot(void);
 #endif
 
 /* --- wl_bar.c ------------------------------------------------------------ */
