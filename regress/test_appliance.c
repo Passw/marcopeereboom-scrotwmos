@@ -33,11 +33,12 @@
  *     names: a misuse); each slot's config names its own root, a
  *     container its home and agent, the VM swm-vmm and no home, and parses
  *     (conf_check: its keys, its binds' key names); a program is bound only
- *     when its set is there; hotplug and dhcp follow the answer; built
- *     with the TEST key each config has the verifier's probes, built with
- *     a release key none, and still parses (test_appliance_release: this
- *     file again, without the TEST flag, run to the slot configs and no
- *     further);
+ *     when its set is there; hotplug and dhcp follow the answer; each
+ *     slot's color is its place in its world (A's, B's; a one-slot
+ *     world's A's); built with the TEST key each config has the
+ *     verifier's probes, built with a release key none, and still parses
+ *     (test_appliance_release: this file again, without the TEST flag,
+ *     run to the slot configs and no further);
  *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at
  *     least one, whatever the disk), none, or sized, as
  *     partition 2 with swmdata after it; a disk with just room taken, one
@@ -3147,15 +3148,17 @@ main(int argc, char **argv)
 	    conf_label(conf, "session_image", "orchid", p, sizeof(p)) == 0 &&
 	    strcmp(p, b.app.image[5].label) == 0;
 	/*
-	 * Each slot's own color tints its session only: the bar keeps the
-	 * compositor's default, so no slot sets bar_color.
+	 * Each slot's color tints its session only: the bar keeps the
+	 * compositor's default, so no slot sets bar_color.  The color is
+	 * the slot's place in its world, A's or B's, a one-slot world's A's:
+	 * the decoy's says nothing of the slots before it.
 	 */
 	for (i = 0; ok && i < 4; i++) {
 		static const char *const	tint[4] = {
 		    "session_color[ab]\t= #2e8bc0\n",
 		    "session_color[ab]\t= #8b2e2e\n",
-		    "session_color[rescue]\t= #8b7d2e\n",
-		    "session_color[orchid]\t= #2e8b57\n" };
+		    "session_color[rescue]\t= #2e8bc0\n",
+		    "session_color[orchid]\t= #2e8bc0\n" };
 
 		ok = strcmp(b.app.host[i], "orchard") == 0 &&
 		    strcmp(b.app.fstab[i],

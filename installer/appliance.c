@@ -47,13 +47,13 @@
 #include <unistd.h>
 
 /*
- * Each slot's session color (session_color: its window borders), by
- * slot, the stick's four first.  The bar keeps the compositor's default: a
- * dark tint under its text was unreadable.
+ * Each slot's session color (session_color: its window borders), by its
+ * place in its world, A's or B's: by its place on the disk, a booted
+ * decoy's would say how many slots come before it.  The bar keeps the
+ * compositor's default: a dark tint under its text was unreadable.
  */
-static const char *const	session_colours[KEYS_MAX_SLOTS] = {
-	"#2e8bc0", "#8b2e2e", "#8b7d2e", "#2e8b57",
-	"#6a2e8b", "#2e6a8b", "#8b5a2e", "#5a5a5a",
+static const char *const	session_colors[PROV_SLOTS_MAX] = {
+	"#2e8bc0", "#8b2e2e",
 };
 
 /*
@@ -189,7 +189,7 @@ out:
  */
 static char *
 slot_conf(const struct install_answer *ans, const struct install_world *w,
-    const char *user, const char *root, const char *home, const char *colour)
+    const char *user, const char *root, const char *home, const char *color)
 {
 	char	*buf = NULL;
 	size_t	 len = 0;
@@ -264,7 +264,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "workspace_session[1]\t= %s\n"
 	    "workspace_session[2]\t= %s\n",
 	    w->name, w->isolation, w->name, root, w->name,
-	    APPLIANCE_SESSION_UID, w->name, colour, w->name, w->name);
+	    APPLIANCE_SESSION_UID, w->name, color, w->name, w->name);
 	if (container) {
 		/*
 		 * The container shares the dom0's network and reads the
@@ -500,7 +500,7 @@ appliance_compute(const struct install_answer *ans,
 			root = label_new();
 			if (root == NULL || (a->conf[n] = slot_conf(ans, aw,
 			    a->user[n], root, home,
-			    session_colours[n])) == NULL ||
+			    session_colors[i])) == NULL ||
 			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
 			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
