@@ -270,6 +270,13 @@ void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *root, int slot, const char *net, int u, int share);
 void	appliance_container_lines(FILE *f, const char *s, const char *lang,
 	    const char *pids, const char *home, const char *net);
+/*
+ * av in a jail around the image mounted at mnt: a tmpfs root of rescue's
+ * tools, read-only, the image at /target, a fresh /dev and a pid-only
+ * read-only proc, no capability but what a package's files and scripts
+ * need (SYS_CHROOT among them), no new privileges.  0, or -1 said.
+ */
+int	upgrade_fill_jail(const char *mnt, const char *const *av);
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);
 /*

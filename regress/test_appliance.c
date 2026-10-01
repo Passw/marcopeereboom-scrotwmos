@@ -4215,7 +4215,10 @@ conf_of(const char *espdev, const char *mnt, int s, char *conf, size_t cap,
 	return (rc);
 }
 
-/* swmtool session, its answers from script on stdin: its exit, or -1. */
+/*
+ * swmtool session, its answers from script on stdin, SWM_FILL the fill
+ * stand-in: its exit, or -1.
+ */
 static int
 session_run(const char *log, const char *script, char *const av[])
 {
@@ -4228,10 +4231,101 @@ session_run(const char *log, const char *script, char *const av[])
 		return (-1);
 	(void)dup2(fd, STDIN_FILENO);
 	(void)close(fd);
-	rc = run_log(log, NULL, NULL, av);
+	rc = run_log(log, NULL, "fill", av);
 	(void)dup2(save, STDIN_FILENO);
 	(void)close(save);
 	return (rc);
+}
+
+/* Does store hold an image of the label key[sel] names in conf? */
+static int
+in_store(const char *store, const char *conf, const char *key,
+    const char *sel, char *lab, size_t cap)
+{
+	struct stat	sb;
+	char		p[700];
+
+	if (conf_label(conf, key, sel, lab, cap) != 0)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/%s", store, lab);
+	return (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode));
+}
+
+/*
+ * swmtool session's add, list, dump and a container's removal, on the
+ * install session_change left: box, a container on workspace 6, and vm3,
+ * a VM on 7, each its own root per slot filled in the jail (the
+ * stand-in's mark), box a home of its own shared by both slots; list and
+ * dump say them; box removed takes its three images, vm3's stay.
+ */
+static void
+session_add_legs(char *espdev, const char *efi, const char *store,
+    char *const sv[])
+{
+	char		 c[2][4096], r[2][2][64], h[2][64], p[700], *lv[8];
+	uint8_t		 b[KEYS_CONFIG_BOOT_LEN];
+	struct stat	 sb;
+	struct timespec	 t;
+	int		 ok, s, i;
+
+	TEST("swmtool session add: a container and a VM, list, dump");
+	ok = session_run("lsa", "add\nbox\ncontainer\n6\n\n\n\n\n\n"
+	    "add\nvm3\nvm\n7\n\n\n\ndone\n", sv) == 0 &&
+	    logged("lsa", "session: written");
+	for (s = 0; ok && s < 2; s++)
+		ok = conf_of(espdev, efi, s, c[s], sizeof(c[s]), b) == 0 &&
+		    strstr(c[s], "session_isolation[box]\t= container\n") !=
+		    NULL && strstr(c[s], "session_uid[box]\t= 500004\n") !=
+		    NULL && strstr(c[s], "workspace_session[6]\t= box\n") !=
+		    NULL && strstr(c[s], "session_isolation[vm3]\t= vm\n") !=
+		    NULL && strstr(c[s], "workspace_session[7]\t= vm3\n") !=
+		    NULL && strstr(c[s], "session_daemon[vm3]\t= "
+		    "/usr/local/bin/swm-vmm\n") != NULL &&
+		    in_store(store, c[s], "session_image", "box", r[s][0],
+		    sizeof(r[s][0])) && in_store(store, c[s], "session_image",
+		    "vm3", r[s][1], sizeof(r[s][1])) && in_store(store, c[s],
+		    "session_home", "box", h[s], sizeof(h[s]));
+	ok = ok && strcmp(r[0][0], r[1][0]) != 0 &&
+	    strcmp(r[0][1], r[1][1]) != 0 && strcmp(h[0], h[1]) == 0;
+	t.tv_sec = 0;
+	ok = ok && one_mtime(store, &t, 1);
+	/* list and dump: they say, and write nothing. */
+	for (i = 0; i < 4; i++)
+		lv[i] = sv[i];
+	lv[4] = sv[4];
+	lv[5] = sv[5];
+	lv[6] = (char *)"list";
+	lv[7] = NULL;
+	ok = ok && session_run("lsl", "", lv) == 0 &&
+	    logged("lsl", "box: container") && logged("lsl", "vm3: vm") &&
+	    logged("lsl", "workspaces 6");
+	lv[6] = (char *)"dump";
+	ok = ok && session_run("lsd", "", lv) == 0 &&
+	    logged("lsd", "--- slot A's dom0.conf") &&
+	    logged("lsd", "session_isolation[box]");
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a session added is wrong, or list or dump");
+
+	TEST("swmtool session: a container session removed, its images too");
+	ok = ok && session_run("lsr", "box\nyes\ndone\n", sv) == 0;
+	for (s = 0; ok && s < 2; s++) {
+		ok = conf_of(espdev, efi, s, c[s], sizeof(c[s]), b) == 0 &&
+		    strstr(c[s], "[box]") == NULL &&
+		    strstr(c[s], "= box\n") == NULL &&
+		    strstr(c[s], "session_isolation[vm3]") != NULL;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, r[s][0]);
+		ok = ok && lstat(p, &sb) != 0;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, r[s][1]);
+		ok = ok && lstat(p, &sb) == 0;
+	}
+	(void)snprintf(p, sizeof(p), "%s/%s", store, h[0]);
+	ok = ok && lstat(p, &sb) != 0;
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a container session removed left its lines or images");
 }
 
 /*
@@ -4294,8 +4388,6 @@ session_change(char *espdev, const char *efi, const char *store,
 	}
 	t.tv_sec = 0;
 	ok = ok && one_mtime(store, &t, 1);
-	(void)unsetenv("SWM_STORE");
-	(void)unsetenv("SWM_EFI");
 	if (ok && !mounted_under(efi))
 		PASS();
 	else {
@@ -4313,6 +4405,9 @@ session_change(char *espdev, const char *efi, const char *store,
 		}
 		FAILM("a session change is wrong, or not in both slots");
 	}
+	session_add_legs(espdev, efi, store, sv);
+	(void)unsetenv("SWM_STORE");
+	(void)unsetenv("SWM_EFI");
 }
 
 static void
@@ -6944,6 +7039,9 @@ main(int argc, char **argv)
 		    "case $2 in\n"
 		    "root) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
 		    "    echo \"$5 $6 $7 $8\" > \"$9/mark\" &&\n"
+		    "    chmod 0755 \"$9\" ;;\n"
+		    "jail) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
+		    "    echo \"$5 $6 $7 $8 jail\" > \"$9/mark\" &&\n"
 		    "    chmod 0755 \"$9\" ;;\n"
 		    "home|share) exec '%s' fill \"$2\" \"$3\" \"$4\" ;;\n"
 		    "*) exit 2 ;;\n"

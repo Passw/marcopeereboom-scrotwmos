@@ -452,7 +452,8 @@ static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
     "/mnt/USER/{root,home}\n"
     "  swmtool close USER                    lock it again\n"
     "  swmtool passwd                        change a world's password\n"
-    "  swmtool session                       change a world's sessions\n"
+    "  swmtool session [list|dump]           a world's sessions: list, show,\n"
+    "                                        add, change, remove\n"
     "  swmtool share new|join|leave USER...  a share between worlds\n"
     "  swmtool upgrade RELEASE               new boot image: B keeps the "
     "old one\n"
@@ -669,6 +670,18 @@ cmd_fill(int argc, char **argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "root") == 0)
 		return (fill_root(argc - 1, argv + 1));
+	/*
+	 * jail: fill root's own words, run by rescue's swmtool in a jail of
+	 * rescue's tools around the image (upgrade_fill_jail), its package
+	 * scripts never reaching the rest of rescue.
+	 */
+	if (argc == 9 && strcmp(argv[1], "jail") == 0) {
+		const char	*av[] = { "/" APPLIANCE_TOOL_DIR "/"
+		    APPLIANCE_TOOL, "fill", "root", argv[2], argv[3], argv[4],
+		    argv[5], argv[6], argv[7], "/target", NULL };
+
+		return (upgrade_fill_jail(argv[8], av) != 0);
+	}
 	if (argc >= 2 && (strcmp(argv[1], "home") == 0 ||
 	    strcmp(argv[1], "share") == 0))
 		return (fill_home(argc - 1, argv + 1,

@@ -990,8 +990,9 @@ out:
  */
 #define SESSION_MAX	(1 + INSTALL_SESSIONS_MAX)
 struct sess_in {
-	const char	*user[UPGRADE_SLOTS], *store;
+	const char	*user[UPGRADE_SLOTS], *store, *fill, *repo;
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	int		 mode;			/* list, dump, or 0: change */
 	struct timespec	 stamp;
 };
 
@@ -1133,6 +1134,207 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 	return (0);
 }
 
+/* The next line of conf after l. */
+#define NEXT_LINE(l)	((l) + strcspn((l), "\n") + ((l)[strcspn((l), "\n")] == \
+			    '\n'))
+
+/*
+ * A session added to the world whose slots' conf these are: its name,
+ * isolation, workspaces and the install's menus asked; a root per slot
+ * made and filled in the fill jail, and a container's home under the
+ * world's home key; the install's lines appended to each conf.  Each image
+ * made named in made (nmade), for the caller to remove if no config is
+ * written.  0, 1 refused (said), or -1.
+ */
+static int
+sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
+    char *conf[UPGRADE_SLOTS], int dhcp, char **made, size_t *nmade)
+{
+	static const char *const	 isos[] = { "container", "vm", NULL };
+	const struct world_menu		*m;
+	struct upgrade_blob		 hb;
+	struct statvfs			 sv;
+	const char			*fill[10];
+	char				*nm = NULL, *iso = NULL, *ws = NULL;
+	char				*pk = NULL, *ap = NULL, *out, *l;
+	char				*v[3] = { NULL, NULL, NULL };
+	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
+	char				 probe[96], uid[16];
+	unsigned int			 used = 0, mask, w;
+	size_t				 olen, j;
+	int				 x, t, u = 0, vm, share, rc = -1;
+	FILE				*f;
+
+	memset(&hb, 0, sizeof(hb));
+	for (l = conf[UPGRADE_A]; *l != '\0'; l = NEXT_LINE(l)) {
+		if (sscanf(l, "session_uid[%*[^]]] = %d", &x) == 1 &&
+		    x - APPLIANCE_SESSION_UID > u)
+			u = x - APPLIANCE_SESSION_UID;
+		if (sscanf(l, "workspace_session[%u]", &w) == 1 && w >= 1 &&
+		    w <= INSTALL_WS_MAX)
+			used |= 1U << (w - 1);
+	}
+	if (++u > INSTALL_SESSIONS_MAX) {
+		warnx("session: a world has its own and %d more at most",
+		    INSTALL_SESSIONS_MAX);
+		return (1);
+	}
+	for (;;) {
+		if ((nm = ask_line("Its name", NULL)) == NULL)
+			goto out;
+		(void)snprintf(probe, sizeof(probe), "session_isolation[%s]",
+		    nm);
+		if (answer_valid("world_session", nm) && strcmp(nm, "host") !=
+		    0 && strlen(nm) < 64 && strstr(conf[UPGRADE_A], probe) ==
+		    NULL)
+			break;
+		warnx("'%s': a name of letters and digits, not host, not a "
+		    "session's already", nm);
+		free(nm);
+	}
+	iso = ask_choice("Isolation", isos, "vm");
+	vm = strcmp(iso, "vm") == 0;
+	for (;;) {
+		if ((ws = ask_line("Its workspaces (e.g. 3-5)", NULL)) == NULL)
+			goto out;
+		mask = answer_ws(ws);
+		if (mask != 0 && (mask & used) == 0 && (mask | used) !=
+		    (1U << INSTALL_WS_MAX) - 1)
+			break;
+		warnx("'%s': 1 to %d, none another session's, one left to the "
+		    "world", ws, INSTALL_WS_MAX);
+		free(ws);
+	}
+	for (j = 0; (m = world_menu(j)) != NULL; j++) {
+		if (m->vm != vm)
+			continue;
+		for (x = 0; strcmp(sess_key[x][0], m->key) != 0; x++)
+			;
+		while ((v[x] = ask_choice(m->ask, m->v, m->def)) != NULL &&
+		    strcmp(v[x], "nat") == 0 && !dhcp) {
+			warnx("nat needs the dom0's network (dom0_net = dhcp)");
+			free(v[x]);
+		}
+	}
+	do {
+		free(pk);
+		pk = ask_line("Package sets (comma list)", "shell");
+	} while (pk != NULL && !answer_valid("world_packages", pk));
+	do {
+		free(ap);
+		ap = ask_line("Other packages (comma list, empty: none)", "");
+	} while (ap != NULL && ap[0] != '\0' && !answer_valid("world_apps",
+	    ap));
+	if (pk == NULL || ap == NULL || fstatvfs(sfd, &sv) != 0)
+		goto out;
+	/* Its root, each slot's own, filled in the jail; a container's home. */
+	for (t = 0; t <= UPGRADE_SLOTS; t++) {
+		if (t == UPGRADE_SLOTS && vm)
+			break;
+		(void)snprintf(uid, sizeof(uid), "%d", APPLIANCE_SESSION_UID +
+		    u);
+		fill[0] = in->fill;
+		fill[1] = "fill";
+		if (t < UPGRADE_SLOTS) {
+			fill[2] = "jail";
+			fill[3] = in->repo;
+			fill[4] = SESSION_AGENT_PATH;
+			fill[5] = nm;
+			fill[6] = pk;
+			fill[7] = ap;
+			fill[8] = vm ? "nohome" : "home";
+			fill[9] = NULL;
+		} else {
+			fill[2] = "home";
+			fill[3] = uid;
+			fill[4] = NULL;
+			if (blob_open(espfd, master, KEYS_BLOB_HOME, NULL,
+			    UPGRADE_SLOTS, KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD,
+			    &hb) != 0 || hb.ptlen != KEYS_HOME_KEY_LEN)
+				goto out;
+		}
+		printf("session %s: its %s image, made and filled\n", nm,
+		    t < UPGRADE_SLOTS ? (t == UPGRADE_A ? "slot A root" :
+		    "slot B root") : "home");
+		if ((lab[t] = label_new()) == NULL ||
+		    provision_image_make(sfd, master, t < UPGRADE_SLOTS ? NULL :
+		    hb.pt, lab[t], (uint64_t)sv.f_blocks * sv.f_frsize,
+		    fill) != 0 || (made[(*nmade)++] = strdup(lab[t])) == NULL)
+			goto out;
+	}
+	share = strstr(conf[UPGRADE_A], "\nshare_dir") != NULL;
+	for (t = 0; t < UPGRADE_SLOTS; t++) {
+		out = NULL;
+		if ((f = open_memstream(&out, &olen)) == NULL)
+			goto out;
+		fputs(conf[t], f);
+		appliance_session_lines(f, nm, iso, lab[t], t, v[0], u, share);
+		if (!vm)
+			appliance_container_lines(f, nm, v[1], v[2],
+			    lab[UPGRADE_SLOTS], v[0]);
+		for (w = 1; w <= INSTALL_WS_MAX; w++)
+			if (mask & 1U << (w - 1))
+				fprintf(f, "workspace_session[%u]\t= %s\n", w,
+				    nm);
+		if (fclose(f) != 0) {
+			free(out);
+			goto out;
+		}
+		free(conf[t]);
+		conf[t] = out;
+	}
+	rc = 0;
+out:
+	blob_free(&hb);
+	for (t = 0; t <= UPGRADE_SLOTS; t++)
+		free(lab[t]);
+	for (j = 0; j < 3; j++)
+		free(v[j]);
+	free(nm);
+	free(iso);
+	free(ws);
+	free(pk);
+	free(ap);
+	return (rc);
+}
+
+/* list: each session and what its lines say; dump: each slot's conf. */
+static void
+sess_show(char *conf[UPGRADE_SLOTS], int mode)
+{
+	static const char *const	 key[][3] = {
+	    { "session_net", "", "net" }, { "session_env", "LANG=", "lang" },
+	    { "session_pids_max", "", "pids" },
+	    { "session_image", "", "root" }, { "session_home", "", "home" } };
+	char				 nm[64], iso[16], b[PATH_MAX], *l, *q;
+	const char			*v;
+	size_t				 j, n;
+	int				 t;
+
+	for (t = 0; mode == 'd' && t < UPGRADE_SLOTS; t++)
+		printf("--- slot %s's dom0.conf\n%s", slot_name[t], conf[t]);
+	for (l = conf[UPGRADE_A]; mode == 'l' && *l != '\0'; l = NEXT_LINE(l)) {
+		if (sscanf(l, "session_isolation[%63[^]]] = %15s", nm, iso) !=
+		    2)
+			continue;
+		printf("%s: %s", nm, iso);
+		for (j = 0; j < sizeof(key) / sizeof(key[0]); j++)
+			if ((v = conf_get(conf[UPGRADE_A], key[j][0], nm,
+			    key[j][1], NULL, b, sizeof(b))) != NULL)
+				printf(", %s %s", key[j][2], (q = strrchr(v,
+				    '/')) != NULL ? q + 1 : v);
+		printf(", workspaces");
+		for (q = conf[UPGRADE_A], n = 0; *q != '\0'; q = NEXT_LINE(q))
+			if (strncmp(q, "workspace_session[", 18) == 0 &&
+			    (v = line_val(q, &j), j == strlen(nm) &&
+			    strncmp(v, nm, j) == 0)) {
+				printf(" %d", atoi(q + 18));
+				n++;
+			}
+		printf("%s\n", n == 0 ? " the rest" : "");
+	}
+}
+
 static int
 session_on(int espfd, void *arg)
 {
@@ -1145,17 +1347,24 @@ session_on(int espfd, void *arg)
 	struct timespec		 ts[2];
 	const char		*name[SESSION_MAX + 1], *own;
 	char			*conf[UPGRADE_SLOTS] = { NULL, NULL };
-	char			*gone[UPGRADE_SLOTS][INSTALL_SESSIONS_MAX];
+	char			*gone[UPGRADE_SLOTS + 1][INSTALL_SESSIONS_MAX];
+	char			*made[INSTALL_SESSIONS_MAX * 3];
 	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
 	char			 own_b[64], img[PATH_MAX], *pick, *y, *l;
-	size_t			 n, ngone = 0, i, len[UPGRADE_SLOTS];
+	size_t			 n, ngone = 0, nmade = 0, i, len[UPGRADE_SLOTS];
 	int			 s, vm, dhcp, wrote = 0, rc = -1, sfd = -1;
 
 	memset(cfg, 0, sizeof(cfg));
 	memset(gone, 0, sizeof(gone));
+	memset(made, 0, sizeof(made));
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", in->store);
+		goto out;
+	}
 	if ((k = provision_pages(sizeof(*k), "the session's keys")) == NULL ||
 	    world_open(espfd, in->user, in->pass, k) != 0 ||
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, cfg, c) != 0)
@@ -1174,6 +1383,11 @@ session_on(int espfd, void *arg)
 	}
 	memcpy(own_b, own, n);
 	own_b[n] = '\0';
+	if (in->mode != 0) {
+		sess_show(conf, in->mode);
+		rc = 0;
+		goto out;
+	}
 	for (;;) {
 		for (n = 0, l = conf[UPGRADE_A]; *l != '\0' && n < SESSION_MAX;
 		    l += strcspn(l, "\n") + (l[strcspn(l, "\n")] == '\n'))
@@ -1184,19 +1398,33 @@ session_on(int espfd, void *arg)
 				printf("  %s: %s\n", nm[n], iso[n]);
 				n++;
 			}
-		name[n] = "done";
-		name[n + 1] = NULL;
-		pick = ask_choice("Session to change", name, "done");
-		for (i = 0; i < n && strcmp(name[i], pick) != 0; i++)
+		name[n] = "add";
+		name[n + 1] = "done";
+		name[n + 2] = NULL;
+		pick = ask_choice("Session to change, or add", name, "done");
+		for (i = 0; i < n + 1 && strcmp(name[i], pick) != 0; i++)
 			;
 		free(pick);
-		if (i == n)
+		if (i == n + 1)
 			break;
+		if (i == n) {
+			if (sess_add(in, espfd, sfd, k->master[UPGRADE_A], conf,
+			    dhcp, made, &nmade) < 0)
+				goto out;
+			continue;
+		}
 		vm = strcmp(iso[i], "vm") == 0;
-		y = vm && strcmp(nm[i], own_b) != 0 ? ask_choice("Remove this "
-		    "VM session", yesno, "no") : NULL;
+		y = strcmp(nm[i], own_b) != 0 && ngone < INSTALL_SESSIONS_MAX ?
+		    ask_choice("Remove this session", yesno, "no") : NULL;
 		if (y != NULL && strcmp(y, "yes") == 0) {
-			/* Its images, each slot's own, go once both are written. */
+			/*
+			 * Its images, each slot's root and a container's home,
+			 * go once both are written.
+			 */
+			if (conf_get(conf[UPGRADE_A], "session_home", nm[i], "",
+			    NULL, img, sizeof(img)) != NULL &&
+			    (gone[UPGRADE_SLOTS][ngone] = strdup(img)) == NULL)
+				goto out;
 			for (s = 0; s < UPGRADE_SLOTS; s++) {
 				if (conf_get(conf[s], "session_image", nm[i], "",
 				    NULL, img, sizeof(img)) != NULL &&
@@ -1241,14 +1469,7 @@ session_on(int espfd, void *arg)
 	}
 	rc = 0;
 	printf("session: written; it takes effect at the next boot\n");
-	if (ngone == 0)
-		goto out;
-	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
-		warn("%s", in->store);
-		rc = -1;
-		goto out;
-	}
-	for (s = 0; s < UPGRADE_SLOTS; s++)
+	for (s = 0; s <= UPGRADE_SLOTS; s++)
 		for (i = 0; i < ngone; i++) {
 			const char	*lb = gone[s][i] == NULL ? NULL :
 			    strrchr(gone[s][i], '/');
@@ -1259,11 +1480,18 @@ session_on(int espfd, void *arg)
 				rc = -1;
 			}
 		}
-	if (session_store_stamp(sfd) != 0) {
+out:
+	/* An image made for no config written: the store as it was. */
+	for (i = 0; i < nmade; i++) {
+		if (!wrote && session_image_label_valid(made[i]))
+			(void)unlinkat(sfd, made[i], 0);
+		free(made[i]);
+	}
+	if (sfd >= 0 && (nmade != 0 || ngone != 0) &&
+	    session_store_stamp(sfd) != 0) {
 		warnx("session: the store's times are not one");
 		rc = -1;
 	}
-out:
 	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
 		warnx("session: the ESP's times are not one");
 		rc = -1;
@@ -1273,9 +1501,10 @@ out:
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		free(conf[s]);
 		blob_free(&cfg[s]);
+	}
+	for (s = 0; s <= UPGRADE_SLOTS; s++)
 		for (i = 0; i < INSTALL_SESSIONS_MAX; i++)
 			free(gone[s][i]);
-	}
 	explicit_bzero(c, sizeof(c));
 	provision_pages_free(k, sizeof(*k));
 	provision_release(&sig);
@@ -1294,20 +1523,29 @@ cmd_session(int argc, char **argv)
 	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *efi;
+	char		*self = NULL;
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
 	int		 i, s, rc = 1;
 
 	memset(&in, 0, sizeof(in));
 	memset(ulen, 0, sizeof(ulen));
 	memset(plen, 0, sizeof(plen));
+	in.repo = INSTALL_REPO_DEFAULT;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
 			passfile = argv[++i];
 		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
 			esp = argv[++i];
+		else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc &&
+		    answer_valid("repo", argv[i + 1]))
+			in.repo = argv[++i];
+		else if (i == argc - 1 && (strcmp(argv[i], "list") == 0 ||
+		    strcmp(argv[i], "dump") == 0))
+			in.mode = argv[i][0];
 		else {
 			fprintf(stderr, "usage: swmtool session [--passwords "
-			    "<file>] [--esp <dev>]\n");
+			    "<file>] [--esp <dev>] [--repo <url>] "
+			    "[list | dump]\n");
 			return (2);
 		}
 	}
@@ -1320,6 +1558,10 @@ cmd_session(int argc, char **argv)
 		goto out;
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	/* A new session's images, filled by this swmtool's fill jail. */
+	if ((self = exe_near(NULL)) == NULL)
+		goto out;
+	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
 	if (creds(passfile, user, ulen, pass, plen) != 0)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
@@ -1335,6 +1577,7 @@ out:
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
 	}
+	free(self);
 	return (rc);
 }
 
@@ -1521,20 +1764,93 @@ add_jail(const char *mnt, const struct stat sb[4])
 	return (0);
 }
 
+/* A fill's jail root: rescue's tools read-only, the image at /target. */
+static const char *const	jail_ro[] = { "/usr", "/opt",
+    "/var/db/xbps/keys", "/etc/ssl" };
+static const char *const	jail_ln[][2] = { { "usr/bin", "/bin" },
+    { "usr/bin", "/sbin" }, { "usr/lib", "/lib" }, { "usr/lib", "/lib64" } };
+
 /*
- * The root's own xbps-install, in its own mount and pid namespaces, run
- * by their pid 1 in add_jail, a session of its own (no controlling tty);
- * no capability but ADD_CAPS_KEEP, no new privileges (session_caps).
- * 0, or -1.
+ * In jail, a tmpfs root of the tools in jail_ro, read-only, and of target,
+ * the image a fill fills, at /target: a script that leaves xbps's chroot
+ * finds rescue's tools and nothing else of it.  0, or -1.
  */
+static int
+jail_root(const char *jail, const char *target)
+{
+	static const char *const	dir[] = { "/etc", "/dev", "/proc",
+	    "/target", "/tmp", "/var/cache/xbps" };
+	char				p[PATH_MAX], q[PATH_MAX];
+	size_t				i;
+
+	if (mount("tmpfs", jail, "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=0755") != 0)
+		return (-1);
+	for (i = 0; i < sizeof(dir) / sizeof(dir[0]); i++)
+		if (mkdirs(add_at(p, jail, dir[i]), 0755) != 0)
+			return (-1);
+	for (i = 0; i < sizeof(jail_ln) / sizeof(jail_ln[0]); i++)
+		if (symlink(jail_ln[i][0], add_at(p, jail, jail_ln[i][1])) != 0)
+			return (-1);
+	for (i = 0; i < sizeof(jail_ro) / sizeof(jail_ro[0]); i++)
+		if (mkdirs(add_at(p, jail, jail_ro[i]), 0755) != 0 ||
+		    mount(jail_ro[i], p, NULL, MS_BIND | MS_REC, NULL) != 0 ||
+		    mount(NULL, p, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY |
+		    MS_NOSUID | MS_NODEV, NULL) != 0)
+			return (-1);
+	return (mount(target, add_at(q, jail, "/target"), NULL, MS_BIND,
+	    NULL));
+}
+
+/*
+ * av in its own mount and pid namespaces, run by their pid 1 in add_jail,
+ * a session of its own (no controlling tty); no capability but keep, no
+ * new privileges (session_caps).  root its root; with target, root is a
+ * jail_root around target instead.  who says the sandbox's failure, what
+ * av's.  0, or -1.
+ */
+static int
+jail_exec(const char *root, const char *target, const char *const *av,
+    uint64_t keep, const char *who, const char *what)
+{
+	struct stat	 sb[4];
+	size_t		 i;
+	pid_t		 pid;
+	int		 st = 0;
+
+	if ((pid = fork()) == 0) {
+		for (i = 0; i < 4; i++)
+			st |= stat(add_node[i], &sb[i]);
+		if (st != 0 || unshare(CLONE_NEWNS | CLONE_NEWPID) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    (pid = fork()) < 0) {
+			warn("%s: the sandbox", who);
+			_exit(1);
+		}
+		if (pid > 0)
+			_exit(waitpid(pid, &st, 0) == pid && WIFEXITED(st) ?
+			    WEXITSTATUS(st) : 1);
+		if ((target != NULL && jail_root(root, target) != 0) ||
+		    add_jail(root, sb) != 0 ||
+		    session_caps_drop_phase1(keep) != 0 ||
+		    session_caps_drop_phase2(keep) != 0 || setsid() < 0) {
+			warn("%s: the sandbox", who);
+			_exit(1);
+		}
+		_exit(run_tool(what, av, NULL) != 0);
+	}
+	if (pid < 0)
+		warn("fork");
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+/* The root's own xbps-install, in jail_exec on the root.  0, or -1. */
 static int
 add_xbps(struct add_in *in)
 {
-	struct stat		 sb[4];
-	const char		**av;
-	size_t			 i;
-	pid_t			 pid;
-	int			 st = 0;
+	const char	**av;
+	int		  rc;
 
 	if ((av = calloc(in->npkg + 5, sizeof(*av))) == NULL) {
 		warn("calloc");
@@ -1546,32 +1862,27 @@ add_xbps(struct add_in *in)
 	av[3] = in->repo;
 	memcpy(av + (in->repo != NULL ? 4 : 2), in->pkg, (in->npkg + 1) *
 	    sizeof(*av));
-	if ((pid = fork()) == 0) {
-		for (i = 0; i < 4; i++)
-			st |= stat(add_node[i], &sb[i]);
-		if (st != 0 || unshare(CLONE_NEWNS | CLONE_NEWPID) != 0 ||
-		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
-		    (pid = fork()) < 0) {
-			warn("add: the sandbox");
-			_exit(1);
-		}
-		if (pid > 0)
-			_exit(waitpid(pid, &st, 0) == pid && WIFEXITED(st) ?
-			    WEXITSTATUS(st) : 1);
-		if (add_jail(in->mnt, sb) != 0 ||
-		    session_caps_drop_phase1(ADD_CAPS_KEEP) != 0 ||
-		    session_caps_drop_phase2(ADD_CAPS_KEEP) != 0 ||
-		    setsid() < 0) {
-			warn("add: the sandbox");
-			_exit(1);
-		}
-		_exit(run_tool("the root: xbps-install", av, NULL) != 0);
-	}
+	rc = jail_exec(in->mnt, NULL, av, ADD_CAPS_KEEP, "add", "the root: "
+	    "xbps-install");
 	free(av);
-	if (pid < 0)
-		warn("fork");
-	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
-	    WEXITSTATUS(st) == 0 ? 0 : -1);
+	return (rc);
+}
+
+int
+upgrade_fill_jail(const char *mnt, const char *const *av)
+{
+	char	jail[] = "/tmp/.swmjail.XXXXXX";
+	int	rc;
+
+	/* xbps chroots a package's scripts: SYS_CHROOT, kept only here. */
+	if (mkdtemp(jail) == NULL) {
+		warn("fill: a jail");
+		return (-1);
+	}
+	rc = jail_exec(jail, mnt, av, ADD_CAPS_KEEP | 1ULL << CAP_SYS_CHROOT,
+	    "fill", "the fill");
+	(void)rmdir(jail);
+	return (rc);
 }
 
 /* An open world's two images: top/<part>, its node top/.<part>. */

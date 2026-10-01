@@ -98,6 +98,13 @@ ask(const char *prompt, const char *def)
 	return (line);
 }
 
+/* ask, for rescue's questions as the wizard's. */
+char *
+ask_line(const char *prompt, const char *def)
+{
+	return (ask(prompt, def));
+}
+
 /* Ask until the answer is one of a NULL-terminated choice list. */
 char *
 ask_choice(const char *prompt, const char *const *choices, const char *def)

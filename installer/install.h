@@ -149,6 +149,8 @@ int	answer_valid(const char *key, const char *value);
 char	*exe_near(const char *rel);
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
+/* A line asked, def on an empty one, NULL at EOF; the caller frees. */
+char	*ask_line(const char *prompt, const char *def);
 /* Ask until one of a NULL-terminated choice list; the caller frees. */
 char	*ask_choice(const char *prompt, const char *const *choices,
 	    const char *def);
