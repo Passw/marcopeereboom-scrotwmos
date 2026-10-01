@@ -1192,7 +1192,8 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
 		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
-		w_add[] = "add", w_repo[] = "--repo", w_rw[] = "--rw";
+		w_add[] = "add", w_repo[] = "--repo", w_rw[] = "--rw",
+		w_session[] = "session";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -3805,6 +3806,135 @@ share_legs(void)
  * label), and holds its fill's mark: the session's name, ab's packages,
  * nohome.  Nothing is left mapped.
  */
+/*
+ * slot s's dom0.conf (users[s], passes[s]) into conf, its boot field into
+ * boot, read from the ESP espdev mounted read-only at mnt.  0, or -1.
+ */
+static int
+conf_of(const char *espdev, const char *mnt, int s, char *conf, size_t cap,
+    uint8_t boot[KEYS_CONFIG_BOOT_LEN])
+{
+	struct keys_config	c;
+	uint8_t			m[KEYS_MASTER_LEN], buf[8192];
+	ssize_t			n;
+	int			rc = -1;
+
+	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	if (unwrap(mnt, users[s], passes[s], m) == 0 &&
+	    (n = open_blob(mnt, m, KEYS_BLOB_CONFIG, users[s], buf,
+	    sizeof(buf))) > 0 && keys_config_parse(buf, (size_t)n, &c) == 0 &&
+	    c.len[KEYS_CONFIG_CONF] < cap) {
+		memcpy(conf, c.f[KEYS_CONFIG_CONF], c.len[KEYS_CONFIG_CONF]);
+		conf[c.len[KEYS_CONFIG_CONF]] = '\0';
+		memcpy(boot, c.f[KEYS_CONFIG_BOOT], KEYS_CONFIG_BOOT_LEN);
+		rc = 0;
+	}
+	(void)umount(mnt);
+	explicit_bzero(m, sizeof(m));
+	return (rc);
+}
+
+/* swmtool session, its answers from script on stdin: its exit, or -1. */
+static int
+session_run(const char *log, const char *script, char *const av[])
+{
+	char	p[600];
+	int	fd, save, rc;
+
+	at("sessin", p, sizeof(p));
+	puts_to(p, script, 0600);
+	if ((fd = open(p, O_RDONLY)) < 0 || (save = dup(STDIN_FILENO)) < 0)
+		return (-1);
+	(void)dup2(fd, STDIN_FILENO);
+	(void)close(fd);
+	rc = run_log(log, NULL, NULL, av);
+	(void)dup2(save, STDIN_FILENO);
+	(void)close(save);
+	return (rc);
+}
+
+/*
+ * swmtool session on the install with ab's VM sessions vm1 and vm2 (its
+ * ESP espdev mounted by the command at efi, the store store): vm1
+ * removed, vm2's network nat, ab's language and process limit -- in both
+ * slots, every other line kept, the boot fields as they were, vm1's
+ * images gone and vm2's kept; nothing asked to change, nothing written.
+ */
+static void
+session_change(char *espdev, const char *efi, const char *store,
+    char lab[2][2][64])
+{
+	char		 pf[600], lines[160], *sv[7], c0[2][4096], c1[2][4096];
+	char		 p[600];
+	uint8_t		 b0[2][KEYS_CONFIG_BOOT_LEN], b1[2][KEYS_CONFIG_BOOT_LEN];
+	struct stat	 sb;
+	struct timespec	 t;
+	int		 ok = 1, s, rc;
+
+	c1[0][0] = c1[1][0] = '\0';
+	TEST("swmtool session: a VM session removed, fields set, both slots");
+	at("pwss", pf, sizeof(pf));
+	(void)snprintf(lines, sizeof(lines), "%s %s\n%s %s\n", users[0],
+	    passes[0], users[1], passes[1]);
+	puts_to(pf, lines, 0600);
+	sv[0] = swmtool;
+	sv[1] = w_session;
+	sv[2] = w_passwords;
+	sv[3] = pf;
+	/* --esp names the loop's ESP: the hooks are honoured on it alone. */
+	sv[4] = w_esp;
+	sv[5] = espdev;
+	sv[6] = NULL;
+	(void)setenv("SWM_EFI", efi, 1);
+	(void)setenv("SWM_STORE", store, 1);
+	for (s = 0; s < 2; s++)
+		ok = ok && conf_of(espdev, efi, s, c0[s], sizeof(c0[s]),
+		    b0[s]) == 0;
+	rc = session_run("lss0", "done\n", sv);
+	ok = ok && rc == 0 && logged("lss0", "nothing changed");
+	rc = session_run("lss", "vm1\nyes\nvm2\nno\nnat\nab\nhost\n"
+	    "en_US.UTF-8\n16384\ndone\n", sv);
+	ok = ok && rc == 0 && logged("lss", "session: written");
+	for (s = 0; ok && s < 2; s++) {
+		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
+		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
+		    strstr(c1[s], "[vm1]") == NULL &&
+		    strstr(c1[s], "= vm1\n") == NULL &&
+		    strstr(c1[s], "session_net[vm2]\t= nat\n") != NULL &&
+		    strstr(c1[s], "session_env[ab]\t= LANG=en_US.UTF-8\n") !=
+		    NULL && strstr(c1[s], "session_env[ab]\t= TERM=foot\n") !=
+		    NULL && strstr(c1[s], "session_pids_max[ab]\t= 16384\n") !=
+		    NULL && strstr(c1[s], "session_image[vm2]") != NULL &&
+		    strstr(c1[s], "workspace_session[10]\t= vm2\n") != NULL;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s][0]);
+		ok = ok && lstat(p, &sb) != 0 && errno == ENOENT;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s][1]);
+		ok = ok && lstat(p, &sb) == 0;
+	}
+	t.tv_sec = 0;
+	ok = ok && one_mtime(store, &t, 1);
+	(void)unsetenv("SWM_STORE");
+	(void)unsetenv("SWM_EFI");
+	if (ok && !mounted_under(efi))
+		PASS();
+	else {
+		const char *const	logs[] = { "lss0", "lss" };
+		uint8_t			*got;
+		size_t			 len;
+
+		for (s = 0; s < 2; s++) {
+			at(logs[s], p, sizeof(p));
+			if ((got = slurp(p, &len)) != NULL) {
+				printf("\n--- %s:\n%s", logs[s], (char *)got);
+				free(got);
+			}
+			printf("\n--- slot %d after:\n%s", s, c1[s]);
+		}
+		FAILM("a session change is wrong, or not in both slots");
+	}
+}
+
 static void
 session_legs(void)
 {
@@ -3884,6 +4014,11 @@ session_legs(void)
 			ok = got != NULL && strcmp((char *)got, want) == 0;
 			free(got);
 			dom0_umount(mnt2, &dci);
+		}
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/images", smnt);
+			(void)snprintf(mnt2, sizeof(mnt2), "%sp1", dev);
+			session_change(mnt2, esp, p, lab);
 		}
 		dom0_umount(smnt, &dcs);
 	}

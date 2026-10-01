@@ -99,7 +99,7 @@ ask(const char *prompt, const char *def)
 }
 
 /* Ask until the answer is one of a NULL-terminated choice list. */
-static char *
+char *
 ask_choice(const char *prompt, const char *const *choices, const char *def)
 {
 	char		*ans;

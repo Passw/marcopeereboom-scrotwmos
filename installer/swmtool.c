@@ -714,7 +714,8 @@ usage(void)
 	    "       swmtool open [--rw] [--passwords <file>] [--esp <dev>]\n"
 	    "                    <user>\n"
 	    "       swmtool close <user>\n"
-	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n");
+	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
+	    "       swmtool session [--passwords <file>] [--esp <dev>]\n");
 }
 
 int
@@ -767,6 +768,8 @@ main(int argc, char **argv)
 	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||
 	    strcmp(argv[1], "close") == 0)
 		return (cmd_add(argc - 1, argv + 1));
+	if (strcmp(argv[1], "session") == 0)
+		return (cmd_session(argc - 1, argv + 1));
 
 	usage();
 	return (2);

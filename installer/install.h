@@ -149,6 +149,9 @@ int	answer_valid(const char *key, const char *value);
 char	*exe_near(const char *rel);
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
+/* Ask until one of a NULL-terminated choice list; the caller frees. */
+char	*ask_choice(const char *prompt, const char *const *choices,
+	    const char *def);
 /*
  * A world's session field: its answer key, the
  * wizard's question, and a container's menu or a VM's; a kind with no

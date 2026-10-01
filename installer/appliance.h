@@ -253,6 +253,8 @@ int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 int	cmd_passwd(int argc, char **argv);
 /* `swmtool add|open|close ...': a slot's root added to, its world opened. */
 int	cmd_add(int argc, char **argv);
+/* `swmtool session ...': a world's sessions changed, in rescue. */
+int	cmd_session(int argc, char **argv);
 
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);

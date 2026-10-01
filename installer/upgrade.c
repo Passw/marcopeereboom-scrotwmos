@@ -982,6 +982,360 @@ out:
 	return (rc);
 }
 
+/*
+ * swmtool session: a world's sessions changed in rescue, in both slots'
+ * configs, each line asked for edited in place and every other kept.
+ */
+#define SESSION_MAX	(1 + INSTALL_SESSIONS_MAX)
+struct sess_in {
+	const char	*user[UPGRADE_SLOTS], *store;
+	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	struct timespec	 stamp;
+};
+
+/* Does line l (to its newline) set key[sel]? */
+static int
+line_is(const char *l, const char *key, const char *sel)
+{
+	size_t	k = strlen(key), s = strlen(sel);
+
+	if (strncmp(l, key, k) != 0 || l[k] != '[' ||
+	    strncmp(l + k + 1, sel, s) != 0 || l[k + 1 + s] != ']')
+		return (0);
+	for (l += k + s + 2; *l == ' ' || *l == '\t'; l++)
+		;
+	return (*l == '=');
+}
+
+/* Line l's value: past its '=' and blanks, to its newline. */
+static const char *
+line_val(const char *l, size_t *len)
+{
+	l = strchr(l, '=') + 1;
+	while (*l == ' ' || *l == '\t')
+		l++;
+	*len = strcspn(l, "\n");
+	return (l);
+}
+
+/*
+ * conf with key[sel]'s line, the one whose value starts pre, set to val
+ * (appended when there is none), or with every line of selector sel and
+ * every workspace_session naming sel dropped (val NULL).  A new string,
+ * conf freed; NULL on no memory.
+ */
+static char *
+conf_edit(char *conf, const char *key, const char *sel, const char *pre,
+    const char *val)
+{
+	char		*out = NULL, *l, *nl, *b, sb[SESSION_NAME_MAX + 3];
+	const char	*v;
+	size_t		 olen = 0, vlen;
+	FILE		*f;
+	int		 set = 0, drop;
+
+	if ((f = open_memstream(&out, &olen)) == NULL)
+		return (NULL);
+	(void)snprintf(sb, sizeof(sb), "[%s]", sel);
+	for (l = conf; *l != '\0'; l = nl) {
+		nl = l + strcspn(l, "\n");
+		if (*nl == '\n')
+			nl++;
+		/* Within the line: its first '[', and its '='. */
+		b = l + strcspn(l, "[\n");
+		if (val == NULL)
+			drop = (strncmp(l, "session_", 8) == 0 && *b == '[' &&
+			    strncmp(b, sb, strlen(sb)) == 0) ||
+			    (strncmp(l, "workspace_session[", 18) == 0 &&
+			    l[strcspn(l, "=\n")] == '=' &&
+			    (v = line_val(l, &vlen), vlen == strlen(sel) &&
+			    strncmp(v, sel, vlen) == 0));
+		else
+			drop = !set && line_is(l, key, sel) &&
+			    (v = line_val(l, &vlen), strncmp(v, pre,
+			    strlen(pre)) == 0);
+		if (drop && val != NULL) {
+			fprintf(f, "%s[%s]\t= %s%s\n", key, sel, pre, val);
+			set = 1;
+		} else if (!drop)
+			fwrite(l, 1, (size_t)(nl - l), f);
+	}
+	if (val != NULL && !set)
+		fprintf(f, "%s[%s]\t= %s%s\n", key, sel, pre, val);
+	free(conf);
+	if (fclose(f) != 0) {
+		free(out);
+		return (NULL);
+	}
+	return (out);
+}
+
+/* key[sel]'s value whose start is pre, past pre, into buf; def if none. */
+static const char *
+conf_get(const char *conf, const char *key, const char *sel, const char *pre,
+    const char *def, char *buf, size_t cap)
+{
+	const char	*l, *v;
+	size_t		 n, p = strlen(pre);
+
+	for (l = conf; *l != '\0'; l += strcspn(l, "\n") + (l[strcspn(l,
+	    "\n")] == '\n'))
+		if (line_is(l, key, sel) && (v = line_val(l, &n),
+		    n > p && n - p < cap && strncmp(v, pre, p) == 0)) {
+			memcpy(buf, v + p, n - p);
+			buf[n - p] = '\0';
+			return (buf);
+		}
+	return (def);
+}
+
+/* The menus' keys in a config: world_X answers, session lines. */
+static const char *const	sess_key[][3] = {
+	{ "world_net", "session_net", "" },
+	{ "world_lang", "session_env", "LANG=" },
+	{ "world_pids_max", "session_pids_max", "" },
+};
+
+/* Session s's fields asked, and set in both slots' conf.  -1 on memory. */
+static int
+sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
+{
+	const struct world_menu	*m;
+	const char		*cur;
+	char			 buf[64], *v;
+	size_t			 i, j;
+	int			 t;
+
+	for (i = 0; (m = world_menu(i)) != NULL; i++) {
+		if (m->vm != vm)
+			continue;
+		for (j = 0; strcmp(sess_key[j][0], m->key) != 0; j++)
+			;
+		cur = conf_get(conf[UPGRADE_A], sess_key[j][1], s,
+		    sess_key[j][2], m->def, buf, sizeof(buf));
+		for (;;) {
+			v = ask_choice(m->ask, m->v, cur);
+			if (strcmp(v, "nat") != 0 || dhcp)
+				break;
+			warnx("nat needs the dom0's network (dom0_net = dhcp)");
+			free(v);
+		}
+		for (t = 0; t < UPGRADE_SLOTS; t++)
+			if ((conf[t] = conf_edit(conf[t], sess_key[j][1], s,
+			    sess_key[j][2], v)) == NULL) {
+				free(v);
+				return (-1);
+			}
+		free(v);
+	}
+	return (0);
+}
+
+static int
+session_on(int espfd, void *arg)
+{
+	const char *const	 yesno[] = { "no", "yes", NULL };
+	struct sess_in		*in = arg;
+	struct upgrade_keys	*k = NULL;
+	struct upgrade_blob	 cfg[UPGRADE_SLOTS];
+	struct keys_config	 c[UPGRADE_SLOTS];
+	struct prov_sig		 sig;
+	struct timespec		 ts[2];
+	const char		*name[SESSION_MAX + 1], *own;
+	char			*conf[UPGRADE_SLOTS] = { NULL, NULL };
+	char			*gone[UPGRADE_SLOTS][INSTALL_SESSIONS_MAX];
+	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
+	char			 own_b[64], img[PATH_MAX], *pick, *y, *l;
+	size_t			 n, ngone = 0, i, len[UPGRADE_SLOTS];
+	int			 s, vm, dhcp, wrote = 0, rc = -1, sfd = -1;
+
+	memset(cfg, 0, sizeof(cfg));
+	memset(gone, 0, sizeof(gone));
+	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
+	    provision_hold(&sig) != 0)
+		goto early;
+	if ((k = provision_pages(sizeof(*k), "the session's keys")) == NULL ||
+	    world_open(espfd, in->user, in->pass, k) != 0 ||
+	    configs_open(espfd, k->master[UPGRADE_A], in->user, cfg, c) != 0)
+		goto out;
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		if ((conf[s] = strndup((const char *)c[s].f[KEYS_CONFIG_CONF],
+		    c[s].len[KEYS_CONFIG_CONF])) == NULL)
+			goto out;
+	dhcp = strstr(conf[UPGRADE_A], "\ndom0_net\t\t= dhcp\n") != NULL;
+	/* The world's own session, which stays; then each named. */
+	if ((own = strstr(conf[UPGRADE_A], "session_default")) == NULL ||
+	    strchr(own, '=') == NULL ||
+	    (own = line_val(own, &n), n == 0 || n >= sizeof(own_b))) {
+		warnx("session: slot A's config names no session_default");
+		goto out;
+	}
+	memcpy(own_b, own, n);
+	own_b[n] = '\0';
+	for (;;) {
+		for (n = 0, l = conf[UPGRADE_A]; *l != '\0' && n < SESSION_MAX;
+		    l += strcspn(l, "\n") + (l[strcspn(l, "\n")] == '\n'))
+			if (strncmp(l, "session_isolation[", 18) == 0 &&
+			    sscanf(l, "session_isolation[%63[^]]] = %15s",
+			    nm[n], iso[n]) == 2) {
+				name[n] = nm[n];
+				printf("  %s: %s\n", nm[n], iso[n]);
+				n++;
+			}
+		name[n] = "done";
+		name[n + 1] = NULL;
+		pick = ask_choice("Session to change", name, "done");
+		for (i = 0; i < n && strcmp(name[i], pick) != 0; i++)
+			;
+		free(pick);
+		if (i == n)
+			break;
+		vm = strcmp(iso[i], "vm") == 0;
+		y = vm && strcmp(nm[i], own_b) != 0 ? ask_choice("Remove this "
+		    "VM session", yesno, "no") : NULL;
+		if (y != NULL && strcmp(y, "yes") == 0) {
+			/* Its images, each slot's own, go once both are written. */
+			for (s = 0; s < UPGRADE_SLOTS; s++) {
+				if (conf_get(conf[s], "session_image", nm[i], "",
+				    NULL, img, sizeof(img)) != NULL &&
+				    (gone[s][ngone] = strdup(img)) == NULL)
+					goto out;
+				if ((conf[s] = conf_edit(conf[s], NULL, nm[i],
+				    NULL, NULL)) == NULL)
+					goto out;
+			}
+			ngone++;
+		} else if (sess_ask(conf, nm[i], vm, dhcp) != 0)
+			goto out;
+		free(y);
+	}
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		len[s] = strlen(conf[s]);
+	if (len[UPGRADE_A] == c[UPGRADE_A].len[KEYS_CONFIG_CONF] &&
+	    memcmp(conf[UPGRADE_A], c[UPGRADE_A].f[KEYS_CONFIG_CONF],
+	    len[UPGRADE_A]) == 0 &&
+	    len[UPGRADE_B] == c[UPGRADE_B].len[KEYS_CONFIG_CONF] &&
+	    memcmp(conf[UPGRADE_B], c[UPGRADE_B].f[KEYS_CONFIG_CONF],
+	    len[UPGRADE_B]) == 0) {
+		printf("session: nothing changed, nothing written\n");
+		rc = 0;
+		goto out;
+	}
+	/* Each slot's config, its boot field kept: B, then A, the commit. */
+	ts[0] = ts[1] = in->stamp;
+	wrote = 1;
+	for (s = UPGRADE_SLOTS - 1; s >= 0; s--) {
+		c[s].f[KEYS_CONFIG_CONF] = (const uint8_t *)conf[s];
+		c[s].len[KEYS_CONFIG_CONF] = len[s];
+		if ((n = keys_config_build(&c[s], k->cfg[s],
+		    KEYS_CONFIG_MAX)) == 0 ||
+		    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
+		    in->user[s], k->cfg[s], n) != 0) {
+			warnx("session: slot %s's config is not written%s",
+			    slot_name[s], s == UPGRADE_B ? "; A is as it was" :
+			    "; B has the change, A does not");
+			goto out;
+		}
+	}
+	rc = 0;
+	printf("session: written; it takes effect at the next boot\n");
+	if (ngone == 0)
+		goto out;
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("%s", in->store);
+		rc = -1;
+		goto out;
+	}
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		for (i = 0; i < ngone; i++) {
+			const char	*lb = gone[s][i] == NULL ? NULL :
+			    strrchr(gone[s][i], '/');
+
+			if (lb != NULL && session_image_label_valid(lb + 1) &&
+			    unlinkat(sfd, lb + 1, 0) != 0) {
+				warn("session: a removed session's image");
+				rc = -1;
+			}
+		}
+	if (session_store_stamp(sfd) != 0) {
+		warnx("session: the store's times are not one");
+		rc = -1;
+	}
+out:
+	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
+		warnx("session: the ESP's times are not one");
+		rc = -1;
+	}
+	if (sfd >= 0)
+		(void)close(sfd);
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		free(conf[s]);
+		blob_free(&cfg[s]);
+		for (i = 0; i < INSTALL_SESSIONS_MAX; i++)
+			free(gone[s][i]);
+	}
+	explicit_bzero(c, sizeof(c));
+	provision_pages_free(k, sizeof(*k));
+	provision_release(&sig);
+early:
+	update_unlock(espfd);
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		explicit_bzero(in->pass[s], strlen(in->pass[s]));
+	return (rc);
+}
+
+int
+cmd_session(int argc, char **argv)
+{
+	struct sess_in	 in;
+	char		 dev[UPGRADE_DEV_MAX];
+	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	const char	*passfile = NULL, *esp = NULL, *efi;
+	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
+	int		 i, s, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	memset(ulen, 0, sizeof(ulen));
+	memset(plen, 0, sizeof(plen));
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
+			passfile = argv[++i];
+		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
+			esp = argv[++i];
+		else {
+			fprintf(stderr, "usage: swmtool session [--passwords "
+			    "<file>] [--esp <dev>]\n");
+			return (2);
+		}
+	}
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	if (geteuid() != 0) {
+		warnx("session must run as root (it mounts the ESP)");
+		return (1);
+	}
+	if ((esp = esp_of(esp, dev)) == NULL)
+		goto out;
+	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	if (creds(passfile, user, ulen, pass, plen) != 0)
+		goto out;
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		in.user[s] = user[s];
+		in.pass[s] = pass[s];
+	}
+	if (provision_now(&in.stamp) != 0 ||
+	    upgrade_mounted(esp, efi, session_on, &in) != 0)
+		goto out;
+	rc = 0;
+out:
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		cred_free(user[s], ulen[s]);
+		cred_free(pass[s], plen[s]);
+	}
+	return (rc);
+}
+
 /* swmtool add: packages into the user's slot's root, in place. */
 #define ADD_CONF_MAX	256	/* past any root's path */
 struct add_in {
