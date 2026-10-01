@@ -236,6 +236,16 @@ int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
  * make_image closes one, detach on a failure.  0, or -1.
  */
 #define PROVISION_MAPNAME_MAX	64	/* "swmimg-<pid>-<n>" and the like */
+/*
+ * An image made in the store storefd, as the install makes one: thin, bytes
+ * large, LUKS2 and xfs under keys_data_key(master, label), or under home, a
+ * world's home key, when not NULL; filled by fill (argv, its mount path
+ * added last; NULL: empty).  Its keys wiped; a failure removes it.  0, or
+ * -1 said.
+ */
+int	provision_image_make(int storefd, const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t *home, const char *label, uint64_t bytes,
+	    const char *const *fill);
 int	provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
 	    const char *label, char *map, char *mnt);
 int	provision_image_close(char *mnt, char *map, int detach);

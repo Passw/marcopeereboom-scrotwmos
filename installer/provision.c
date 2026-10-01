@@ -1359,6 +1359,31 @@ provision_share(int storefd, const char *label, uint64_t bytes,
 }
 
 int
+provision_image_make(int storefd, const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t *home, const char *label, uint64_t bytes,
+    const char *const *fill)
+{
+	struct prov_image	 im = { 0, label, home != NULL, 0, bytes /
+	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill };
+	struct prov_install	 in = { .images = &im, .nimage = 1 };
+	struct prov_keys	*k;
+	int			 rc;
+
+	if ((k = keys_pages()) == NULL)
+		return (-1);
+	k->storefd = storefd;
+	memcpy(k->master[0], master, KEYS_MASTER_LEN);
+	if (home != NULL)
+		memcpy(k->home[0], home, KEYS_HOME_KEY_LEN);
+	rc = make_image(k, &in, 0);
+	k->storefd = -1;	/* the caller's */
+	keys_done(k, rc != 0);
+	if (rc != 0)
+		(void)unlinkat(storefd, label, 0);	/* a random name */
+	return (rc);
+}
+
+int
 provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
     const char *label, char *map, char *mnt)
 {
