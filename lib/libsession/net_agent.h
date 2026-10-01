@@ -20,10 +20,11 @@
 /*
  * net_agent -- the net VM's agent, one bus message at a time
  * (bus_msg.h's receiver rules).
- * The compositor relays the monitor's port plan; the agent brings a port
- * up on its ADD and down on its DEL, and answers every DEL with a
- * DROPPED once nothing keyed on the tag remains.  It keeps no other
- * state: a fresh net VM holds nothing, and the plan is replayed to it.
+ * The compositor relays the monitor's port plan; the agent asks PID 1 to
+ * bring a port up on its ADD and down on its DEL, and answers every DEL
+ * with a DROPPED once nothing keyed on the tag remains.  It keeps no
+ * other state: a fresh net VM holds nothing, and the plan is replayed to
+ * it.  It touches no device: PID 1 does the port's ioctls.
  */
 
 #include <sys/types.h>
@@ -33,41 +34,51 @@
 #include "lib/libbus/bus_msg.h"
 
 struct net_agent {
-	int		 s;		/* AF_INET, for the port ioctls */
-	const char	*lower;		/* the trunk's device, "eth0" */
+	const char	*lower;		/* the trunk's device, "eth0": its log */
 	uint64_t	 held;		/* bit tag - 1: a port it has up */
 	uint64_t	 peer_minor;	/* the compositor's bus minor */
 	void		(*say)(const char *line);	/* the log */
-	int		 flush;		/* PID 1's end for a DEL's flush; -1 none */
+	int		 pid1;		/* PID 1's end for a port's ADD and DEL */
 };
+
+/*
+ * A port asked of PID 1 on the agent's socket: a record of two uint32_t,
+ * { op, tag }, then one byte back, 0 when it is done.  No op is 0.
+ */
+#define NET_AGENT_ADD	1
+#define NET_AGENT_DEL	2
 
 /*
  * One message from the compositor.  NET_PORT_ADD: refused and said --
  * a tag past the switch's ports, held, or an address not the tag's
- * plan (net_port_add_valid) -- or the port brought up.  NET_PORT_DEL: the
- * port brought down, held or not; then, with flush, the tag's conntrack
- * flushed by PID 1 -- the tag, a uint32_t, written on flush and one
- * byte, 0, read back -- and a NET_PORT_DROPPED put in *reply for a peer
- * at minor 2 or more.  Any other type: said and dropped.
- * Returns 1 when *reply is to be sent, 0 when nothing is, and -1 when a
- * port could not go up or come down, or its flush was not said done: the
- * net VM stops, as a port half made or half gone is not served on, and
- * no DROPPED goes out.
+ * plan (net_port_add_valid) -- or the port asked up of PID 1.
+ * NET_PORT_DEL: the port asked down of PID 1, held or not -- its device
+ * and its conntrack gone -- and a NET_PORT_DROPPED put in *reply for a
+ * peer at minor 2 or more.  Any other type: said and dropped.
+ * Returns 1 when *reply is to be sent, 0 when nothing is, and -1 when
+ * PID 1 did not say a port up or down -- a write or read that fails or
+ * comes up short, EOF, or a byte not 0: the net VM stops, as a port half
+ * made or half gone is not served on, and no DROPPED goes out.
  */
 int	net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 	    struct bus_msg *reply);
 
 /*
- * PID 1's side of a DEL's flush: one record from the agent's socket on
- * fd, taken without a wait -- a record of another length or a tag past
- * the switch's ports is the agent's failure -- the tag flushed by flush
- * (net_nat_ct_flush: the address is the tag's plan's, never the agent's
- * word), and one byte, 0, sent without a wait: an agent that reads no
- * answer cannot hold PID 1.  1 with *tag when it flushed one; 0 when
+ * PID 1's side of a port: one record from the agent's socket on fd,
+ * taken without a wait -- a record of another length, an op not ADD or
+ * DEL, or a tag past the switch's ports is the agent's failure.  ADD:
+ * net_port_up on lower, the trunk PID 1 found, with the tag's plan.
+ * DEL: net_port_down, ENODEV too -- a tag never up has no device --
+ * then the tag flushed by flush (net_nat_ct_flush) all the same.  The
+ * device, the address and the conntrack are PID 1's, never the agent's
+ * word.  Then one byte, 0, sent without a wait: an agent that reads no
+ * answer cannot hold PID 1.  1 with *op and *tag when it did one; 0 when
  * there was nothing to read, or EOF (the agent's reap says that); -1
- * with errno for a bad record, a failed flush or an answer not sent.
+ * with errno for a bad record, a port not up or down, a failed flush or
+ * an answer not sent, and no answer goes.
  */
-int	net_agent_flush_serve(int fd, int (*flush)(uint32_t), uint32_t *tag);
+int	net_agent_port_serve(int fd, int s, const char *lower,
+	    int (*flush)(uint32_t), uint32_t *op, uint32_t *tag);
 
 /*
  * A record from the time socket (3d: swm-ntp's, n bytes of buf as read):
@@ -84,20 +95,17 @@ int	net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
 
 /*
  * The agent's cage, entered once its wire is open and its connection
- * set up: CAP_NET_ADMIN alone -- permitted, effective and bounding; none
+ * set up: no capability -- none permitted, effective, bounding,
  * inheritable or ambient; no_new_privs -- then a filter that lets through
- * read, write, writev, ppoll (the bus and the time socket), exit and
- * five interface ioctls (SIOCSIFVLAN,
- * SIOCSIFADDR, SIOCSIFNETMASK, SIOCSIFFLAGS, SIOCGIFFLAGS) and kills the
- * process on anything else.  What that holds: no open, so no sysctl --
- * ip_forward among them; no socket, so no netlink; no route ioctl, as it
- * is not among the five; no fork, no exec.  What it does not: seccomp
- * reads no ioctl argument, so those ioctls reach any device -- any
- * address and mask, any flag (eth0 down or promiscuous), any SIOCSIFVLAN
- * command (a VLAN on any device, the netns's name type, a VLAN's flags)
- * -- and the agent is trusted with which address sits on which port.  Its socket for the
- * ioctls is made before.  0, or -1 with errno and the process as it was
- * or half-caged: the caller exits.
+ * read, write, writev, ppoll (the bus, the time socket and PID 1's
+ * socket) and exit, and kills the process on anything else.  What that
+ * holds: no ioctl, so no device -- no address, flag or VLAN on the
+ * uplink, eth0 or a port; no open, so no sysctl; no socket, so no
+ * netlink; no fork, no exec.  A compromised agent still asks PID 1 for
+ * any tag's ADD or DEL, each at its plan, and says any DROPPED or
+ * NET_TIME the compositor takes.  The caller closes what it holds but
+ * these first: the cage lets no close through.  0, or -1 with errno and
+ * the process as it was or half-caged: the caller exits.
  */
 int	net_agent_cage(void);
 

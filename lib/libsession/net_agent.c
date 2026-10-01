@@ -14,14 +14,11 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 
-#include <linux/capability.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
-#include <linux/sockios.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -47,18 +44,18 @@ say(struct net_agent *a, const char *what, uint64_t tag)
 }
 
 /*
- * The tag's conntrack flushed by PID 1 (net_agent.h): the tag written,
- * one byte read, 0.  A write or read (read and write alone are in the
- * cage) that fails or comes up short, EOF -- PID 1 gone -- or another
- * byte is -1.
+ * A port asked of PID 1 (net_agent.h): { op, tag } written, one byte
+ * read, 0.  A write or read (read and write alone are in the cage) that
+ * fails or comes up short, EOF -- PID 1 gone -- or another byte is -1.
  */
 static int
-flush_tag(const struct net_agent *a, uint32_t tag)
+ask(const struct net_agent *a, uint32_t op, uint32_t tag)
 {
-	uint8_t	ok = 1;
+	uint32_t	rec[2] = { op, tag };
+	uint8_t		ok = 1;
 
-	if (write(a->flush, &tag, sizeof(tag)) != (ssize_t)sizeof(tag) ||
-	    read(a->flush, &ok, sizeof(ok)) != (ssize_t)sizeof(ok))
+	if (write(a->pid1, rec, sizeof(rec)) != (ssize_t)sizeof(rec) ||
+	    read(a->pid1, &ok, sizeof(ok)) != (ssize_t)sizeof(ok))
 		return (-1);
 	return (ok == 0 ? 0 : -1);
 }
@@ -94,24 +91,42 @@ net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
 }
 
 int
-net_agent_flush_serve(int fd, int (*flush)(uint32_t), uint32_t *tag)
+net_agent_port_serve(int fd, int s, const char *lower,
+    int (*flush)(uint32_t), uint32_t *op, uint32_t *tag)
 {
-	uint8_t	ok = 0;
-	ssize_t	n;
+	uint32_t	rec[2];
+	uint8_t		ok = 0;
+	ssize_t		n;
 
-	/* MSG_TRUNC: a longer record's length, not the 4 bytes taken. */
-	n = recv(fd, tag, sizeof(*tag), MSG_DONTWAIT | MSG_TRUNC);
+	/* MSG_TRUNC: a longer record's length, not the 8 bytes taken. */
+	n = recv(fd, rec, sizeof(rec), MSG_DONTWAIT | MSG_TRUNC);
 	if (n == 0 || (n < 0 && (errno == EAGAIN || errno == EINTR)))
 		return (0);
 	if (n < 0)
 		return (-1);
-	if (n != (ssize_t)sizeof(*tag) || *tag < 1 ||
-	    *tag > NET_SWITCH_PORTS) {
+	if (n != (ssize_t)sizeof(rec) || (rec[0] != NET_AGENT_ADD &&
+	    rec[0] != NET_AGENT_DEL) || rec[1] < 1 ||
+	    rec[1] > NET_SWITCH_PORTS) {
 		errno = EINVAL;
 		return (-1);
 	}
-	if (flush(*tag) != 0)
-		return (-1);
+	*op = rec[0];
+	*tag = rec[1];
+	if (*op == NET_AGENT_ADD) {
+		if (net_port_up(s, lower, *tag) != 0)
+			return (-1);
+	} else {
+		/* A tag never up has no device: nothing is left of it. */
+		if (net_port_down(s, lower, *tag) != 0 && errno != ENODEV)
+			return (-1);
+		/*
+		 * The device is gone, and with it an RCU grace period:
+		 * nothing of the tag confirms an entry after this, so the
+		 * flush is the last of its state.
+		 */
+		if (flush(*tag) != 0)
+			return (-1);
+	}
 	if (send(fd, &ok, sizeof(ok), MSG_DONTWAIT | MSG_NOSIGNAL) !=
 	    (ssize_t)sizeof(ok))
 		return (-1);
@@ -130,16 +145,10 @@ net_agent_cage(void)
 		SECCOMP_ALLOW(SYS_exit_group),
 		SECCOMP_ALLOW(SYS_rt_sigreturn),
 		SECCOMP_ALLOW(SYS_restart_syscall),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCSIFVLAN),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCSIFADDR),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCSIFNETMASK),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCSIFFLAGS),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCGIFFLAGS),
 	};
-	const uint64_t				keep = 1ULL << CAP_NET_ADMIN;
 
-	if (session_caps_drop_phase1(keep) != 0 ||
-	    session_caps_drop_phase2(keep) != 0)
+	if (session_caps_drop_phase1(0) != 0 ||
+	    session_caps_drop_phase2(0) != 0)
 		return (-1);
 	return (seccomp_install_rules(rules, sizeof(rules) / sizeof(rules[0]),
 	    SECCOMP_RET_KILL_PROCESS));
@@ -163,7 +172,7 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 			    "tag's plan", tag);
 			return (0);
 		}
-		if (net_port_up(a->s, a->lower, (uint32_t)tag) != 0) {
+		if (ask(a, NET_AGENT_ADD, (uint32_t)tag) != 0) {
 			say(a, "failed to come up", tag);
 			return (-1);
 		}
@@ -177,23 +186,13 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 			say(a, "DEL refused: past the ports", tag);
 			return (0);
 		}
-		/* A tag it never had up has no device: nothing is left. */
-		if (net_port_down(a->s, a->lower, (uint32_t)tag) != 0 &&
-		    errno != ENODEV) {
-			say(a, "failed to come down", tag);
+		/* Its device and its conntrack: until PID 1 says, no DROPPED. */
+		if (ask(a, NET_AGENT_DEL, (uint32_t)tag) != 0) {
+			say(a, "failed to come down or was not flushed", tag);
 			return (-1);
 		}
 		a->held &= ~(1ULL << (tag - 1));
 		say(a, "down", tag);
-		/*
-		 * The device is gone, and with it an RCU grace period: nothing
-		 * of the tag confirms an entry after this, so PID 1's flush
-		 * is the last of its state.  Until PID 1 says so, no DROPPED.
-		 */
-		if (a->flush != -1 && flush_tag(a, (uint32_t)tag) != 0) {
-			say(a, "was not flushed", tag);
-			return (-1);
-		}
 		if (a->peer_minor < BUS_MINOR_NET_PORT)
 			return (0);
 		reply->hdr.type = BUS_MSG_NET_PORT_DROPPED;

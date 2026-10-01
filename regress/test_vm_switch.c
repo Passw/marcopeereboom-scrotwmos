@@ -2009,14 +2009,15 @@ run1(void)
 	    "the release: held, the agent's DROPPED, then the control DEL"))
 		show("trunk: tag|eth0\\.3", 0, 8);
 	/*
-	 * The tag's conntrack is flushed after its device is gone: both
-	 * the net VM's console lines, one wire, in order.
+	 * The tag's conntrack is flushed after its device is gone, both
+	 * by PID 1, which then answers the agent: PID 1's flush line, then
+	 * the agent's "down", one wire, in order.
 	 */
 	row();
 	at = e2e_log_find(L(), RE_FLUSH3, 0);
 	at2 = e2e_log_find(L(), RE_DOWN3, 0);
-	if (!tally_check(at != -1 && at2 != -1 && at > at2,
-	    "the release: the port down, then its conntrack flushed"))
+	if (!tally_check(at != -1 && at2 != -1 && at2 > at,
+	    "the release: its conntrack flushed, then the agent's down"))
 		show("trunk: tag 3|eth0\\.3|tag 3: its", 0, 8);
 	row();
 	ok = probe_in_client("1", "p", RE_PROBE_F, SW, line, sizeof(line),

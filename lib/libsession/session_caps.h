@@ -47,8 +47,8 @@
  * keep is a mask of capabilities (1ULL << CAP_x) both leave: phase 1
  * keeps them in the bounding set, phase 2 sets permitted and effective
  * to them alone and inheritable to none.  An identity change passes 0.
- * A process that stays root and must keep one -- the net VM's agent, its
- * CAP_NET_ADMIN -- runs both, back to back, with that one kept: the
+ * A process that stays root and must keep one -- swm-ntp, its
+ * SWM_NTP_CAPS -- runs both, back to back, with those kept: the
  * bounding set alone does not take a capability the process holds.
  *
  * Both return 0, or -1 with errno set.

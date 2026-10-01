@@ -1518,10 +1518,11 @@ guest_debug_knobs(void)
 /*
  * The trunk's agent, the child PID 1 forks (guest_net_trunk): the wire
  * opened and its connection set up while it is still root, then the
- * cage (net_agent_cage: CAP_NET_ADMIN alone, a filter of read, write and
- * five interface ioctls), then the bus, as the server, and the
- * compositor's port plan, one message at a time (net_agent.c), each
- * port a VLAN on lower, the trunk's device.  Its log is guest_say, which
+ * cage (net_agent_cage: no capability, a filter of read, write, writev,
+ * ppoll and exit), then the bus, as the server, and the compositor's port
+ * plan, one message at a time (net_agent.c), each port asked of PID 1 on
+ * pid1 -- a VLAN on lower, the trunk's device, made by PID 1, which the
+ * agent names in its log alone.  Its log is guest_say, which
  * decided to tag each line when PID 1 said "hello", before this fork --
  * it would ask getpid, which the cage does not let through, only on a
  * first call.  The time socket, shut for writing, carries swm-ntp's
@@ -1529,7 +1530,7 @@ guest_debug_knobs(void)
  * exit, and PID 1 powers off on it.
  */
 static void __attribute__((__noreturn__))
-guest_net_agent(int s, const char *lower, int flush, int tfd)
+guest_net_agent(const char *lower, int pid1, int tfd)
 {
 	struct net_agent	a;
 	struct bus_conn		bus;
@@ -1559,11 +1560,10 @@ guest_net_agent(int s, const char *lower, int flush, int tfd)
 		_exit(1);
 	}
 	memset(&a, 0, sizeof(a));
-	a.s = s;
 	a.lower = lower;
 	a.peer_minor = bus.peer_minor;
 	a.say = guest_say;
-	a.flush = flush;
+	a.pid1 = pid1;
 	guest_say("net: the agent is on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = tfd;
@@ -1636,28 +1636,37 @@ net_links(int s, char *trunk, char *uplink)
 #define GUEST_UPLINK_TICK_MS	1000
 
 /*
- * A DEL's flush, asked by the agent (net_agent_flush_serve), said.  0, or
- * -1: a bad record, a failed flush or an answer that did not go, and the
- * net VM stops.
+ * A DEL's conntrack flushed (net_nat_ct_flush), said before the agent
+ * is answered: its "down" line comes after this one.  0 or -1.
  */
 static int
-flush_serve(int fd)
+flush_said(uint32_t tag)
 {
-	uint32_t	tag;
-	char		line[64];
+	char	line[64];
 
-	switch (net_agent_flush_serve(fd, net_nat_ct_flush, &tag)) {
-	case 0:
-		return (0);
-	case 1:
-		(void)snprintf(line, sizeof(line), "net: tag %u: its "
-		    "conntrack flushed\n", tag);
-		guest_say(line);
-		return (0);
-	default:
-		say_err("net: a DEL's flush", errno);
+	if (net_nat_ct_flush(tag) != 0)
 		return (-1);
-	}
+	(void)snprintf(line, sizeof(line), "net: tag %u: its conntrack "
+	    "flushed\n", tag);
+	guest_say(line);
+	return (0);
+}
+
+/*
+ * A port asked by the agent (net_agent_port_serve), on s and trunk,
+ * PID 1's: an ADD up, a DEL down and its conntrack flushed (flush_said).
+ * 0, or -1: a bad record, a port not up or down, a failed flush or an
+ * answer that did not go, and the net VM stops.
+ */
+static int
+port_serve(int fd, int s, const char *trunk)
+{
+	uint32_t	op, tag;
+
+	if (net_agent_port_serve(fd, s, trunk, flush_said, &op, &tag) >= 0)
+		return (0);
+	say_err("net: a port the agent asked", errno);
+	return (-1);
 }
 
 /* Where the clients' resolver's rules go (net_nat_dns): the router's. */
@@ -1943,19 +1952,20 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
 
 /*
  * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
- * second at a time: each DEL's flush the agent asks for (flush_serve);
- * with an uplink, its lease -- the engine served, and started again
- * GUEST_DHCP_RETRY_MS after one ends -- and the clients' resolver, each
- * pass (dns_tick: net_dns, conf, from the first).  And the net VM's time,
- * each pass (ntp_tick): swm-ntp on the lease's servers, its log relayed
- * (ntp_log).  The uplink's carrier on a 1 s deadline
+ * second at a time: each port the agent asks for on pid1 (port_serve,
+ * on s and trunk); with an uplink, its lease -- the engine served, and
+ * started again GUEST_DHCP_RETRY_MS after one ends -- and the clients'
+ * resolver, each pass (dns_tick: net_dns, conf, from the first).  And
+ * the net VM's time, each pass (ntp_tick): swm-ntp on the lease's
+ * servers, its log relayed (ntp_log).  The uplink's carrier on a 1 s deadline
  * (uplink_tick).  The agent's status when it ends, or -1 when it cannot
- * be reaped, a flush fails, or the resolver's or the time servers' rules
- * do not commit.
+ * be reaped, a port or its flush fails, or the resolver's or the time
+ * servers' rules do not commit.
  */
 static int
-net_watch(pid_t agent, const char *uplink, int flush,
-    const struct dns_rules *rules, uint32_t conf, struct ntp_run *ntp)
+net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
+    int pid1, const struct dns_rules *rules, uint32_t conf,
+    struct ntp_run *ntp)
 {
 	struct net_dhcp		nd;
 	struct net_carrier_line	lim;
@@ -1969,7 +1979,7 @@ net_watch(pid_t agent, const char *uplink, int flush,
 	net_carrier_line_init(&lim);
 	nd.apply = net_nat_lease_hook;	/* the lease's rules, first */
 	nd.apply_arg = rules->ports;
-	pfd[0].fd = flush;
+	pfd[0].fd = pid1;
 	pfd[0].events = POLLIN;
 	for (;;) {
 		if (uplink[0] != '\0' &&
@@ -1989,7 +1999,7 @@ net_watch(pid_t agent, const char *uplink, int flush,
 		(void)poll(pfd, 3, 1000);
 		if (pfd[2].revents != 0)
 			ntp_log(ntp);
-		if (pfd[0].revents != 0 && flush_serve(flush) != 0)
+		if (pfd[0].revents != 0 && port_serve(pid1, s, trunk) != 0)
 			return (-1);
 		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
 			net_dhcp_stop(&nd);
@@ -2102,14 +2112,15 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
  * The net VM's role (swm_net=trunk, which only -T writes): the policy
  * first, then the trunk's device -- a VLAN device will not open on a
  * lower device that is down -- as PID 1, with every capability; then the
- * agent, forked, which brings each port up and down as the compositor
- * relays the monitor's plan: no port at boot, and a DEL's flush asked
- * of PID 1 on a socket of its own.  With an uplink, the router's
- * rules, then PID 1 holds its lease (net_watch): net_dhcp, as the
- * monitor runs it in dom0 -- the engine this init exec'd again, sandboxed
- * -- IPv6 off on the uplink, each record checked and applied here, never
- * by the agent.  The clients' resolver: the operator's net_dns,
- * swm_dns= on the command line, checked again here -- a bad one is a
+ * agent, forked, which asks PID 1 for each port up and down, on a socket
+ * of its own, as the compositor relays the monitor's plan: no port
+ * at boot; PID 1 makes and removes the VLAN devices and flushes a DEL's
+ * conntrack, and the agent holds no device.  With an uplink, the
+ * router's rules, then PID 1 holds its lease (net_watch): net_dhcp,
+ * as the monitor runs it in dom0 -- the engine this init exec'd again,
+ * sandboxed -- IPv6 off on the uplink, each record checked and applied
+ * here, never by the agent.  The clients' resolver: the operator's
+ * net_dns, swm_dns= on the command line, checked again here -- a bad one is a
  * config error, not served on -- else the lease's.  The net VM's time:
  * swm-ntp on the operator's servers (net_ntp, swm_ntp=, checked
  * again here the same way), else the lease's (ntp_tick), its records to the
@@ -2162,11 +2173,12 @@ guest_net_trunk(const char *cmdline)
 		guest_halt(RB_POWER_OFF);
 	}
 	if (pid == 0) {
+		/* The ports' socket stays PID 1's: the agent asks. */
+		(void)close(s);
 		(void)close(fl[0]);
 		(void)close(tm[0]);
-		guest_net_agent(s, trunk, fl[1], tm[1]);
+		guest_net_agent(trunk, fl[1], tm[1]);
 	}
-	(void)close(s);
 	(void)close(fl[1]);
 	(void)close(tm[1]);
 	memset(&ntp, 0, sizeof(ntp));
@@ -2178,10 +2190,10 @@ guest_net_trunk(const char *cmdline)
 	memcpy(ntp.conf, ntpconf, sizeof(*ntpconf) * (size_t)nntp);
 	(void)strlcpy(log_prefix, "[swm-ntp] ", sizeof(log_prefix));
 	log_prefix_len = strlen(log_prefix);
-	st = net_watch(pid, uplink, fl[0], &rules, conf, &ntp);
+	st = net_watch(pid, s, trunk, uplink, fl[0], &rules, conf, &ntp);
 	if (st == -1)
 		(void)strlcpy(line, "net: the agent ended, unreaped, or a "
-		    "flush or rule failed\n", sizeof(line));
+		    "port or rule failed\n", sizeof(line));
 	else if (WIFSIGNALED(st))
 		(void)snprintf(line, sizeof(line), "net: the agent ended: "
 		    "signal %d\n", WTERMSIG(st));
