@@ -46,6 +46,7 @@
 #include <string.h>
 #include <strings.h>	/* strncasecmp */
 #include "lib/libcompat/strl.h"
+#include "lib/libcompat/mount_api.h"
 #include <unistd.h>
 
 #include <linux/capability.h>
