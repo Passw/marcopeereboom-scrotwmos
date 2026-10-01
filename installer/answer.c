@@ -614,6 +614,7 @@ static const struct field session_fields[] = {
 	{ "world_session",	offsetof(struct install_session, world),	1, v_world_name },
 	{ "world_session_ws",	offsetof(struct install_session, ws),		1, v_ws },
 	{ "world_session_net",	offsetof(struct install_session, net),		0, v_menu },
+	{ "world_session_kind",	offsetof(struct install_session, kind),		0, v_isolation },
 };
 
 #define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
@@ -856,12 +857,15 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 	struct install_session	*s;
 	unsigned int		 used[INSTALL_WORLDS_MAX] = { 0 }, m = 0;
 	size_t			 n[INSTALL_WORLDS_MAX] = { 0 }, j, w;
-	int			 bad;
+	int			 bad, vm;
 
 	for (s = ans->vm; s < ans->vm + ans->nvm; s++) {
+		/* A container session: its own root and home, a world's net. */
+		answer_default(&s->kind, "vm");
+		vm = strcmp(s->kind, "vm") == 0;
 		bad = s->world == NULL || s->ws == NULL || (s->net != NULL &&
-		    (!on_menu(net_vm, s->net) || (!dhcp && strcmp(s->net,
-		    "nat") == 0)));
+		    (!on_menu(vm ? net_vm : net_ct, s->net) || (!dhcp &&
+		    strcmp(s->net, "nat") == 0)));
 		for (j = 0, w = ans->nworld; !bad && j < ans->nworld; j++) {
 			bad = strcmp(ans->world[j].name, s->name) == 0;
 			if (strcmp(ans->world[j].name, s->world) == 0)
@@ -879,7 +883,7 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 			return (-1);
 		}
 		used[w] |= m;
-		answer_default(&s->net, dhcp ? "nat" : "none");
+		answer_default(&s->net, !vm ? "host" : dhcp ? "nat" : "none");
 	}
 	return (0);
 }

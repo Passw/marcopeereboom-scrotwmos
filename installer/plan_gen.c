@@ -543,8 +543,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
-	const struct world_menu	*m, *vn = NULL;
-	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp;
+	const struct world_menu	*m, *vn = NULL, *cn = NULL;
+	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
 	char			*bad, *v, arch[64], q[80];
 	const char		*vs;
 	unsigned int		 used;
@@ -587,6 +587,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 */
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
+		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
 		if (m->vm != (strcmp(iso, "vm") == 0))
 			continue;
 		v = ask_choice(m->ask, m->v, m->def);
@@ -619,8 +620,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	}
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
-	/* An A/B world's VM sessions, a VM's net. */
-	(void)snprintf(q, sizeof(q), "Add a VM session to %s (name, empty: "
+	/* An A/B world's sessions (#open-world-sessions): a VM or a container. */
+	(void)snprintf(q, sizeof(q), "Add a session to %s (name, empty: "
 	    "none)", name);
 	for (i = 0, used = 0; ab && i < INSTALL_SESSIONS_MAX &&
 	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
@@ -635,10 +636,16 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 			    "twice");
 		}
 		used |= answer_ws(v);
-		cp = ask_choice(vn->ask, vn->v, vn->def);
+		sk = ask_choice("Isolation", isos, "vm");
+		cp = ask_choice(strcmp(sk, "vm") == 0 ? vn->ask : cn->ask,
+		    strcmp(sk, "vm") == 0 ? vn->v : cn->v, strcmp(sk, "vm") ==
+		    0 ? vn->def : cn->def);
 		fprintf(f, "world_session[%s]\t= %s\n"
 		    "world_session_ws[%s]\t= %s\n"
-		    "world_session_net[%s]\t= %s\n", vs, name, vs, v, vs, cp);
+		    "world_session_kind[%s]\t= %s\n"
+		    "world_session_net[%s]\t= %s\n", vs, name, vs, v, vs, sk, vs,
+		    cp);
+		free(sk);
 		free(cp);
 	}
 	free(name);

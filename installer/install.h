@@ -90,7 +90,8 @@ struct install_session {
 	char	*name;
 	char	*world;		/* its world's name			*/
 	char	*ws;		/* its workspaces, "3-5" or "4,6"	*/
-	char	*net;		/* "nat" or "none", as a VM world's	*/
+	char	*net;		/* a VM's nat or none; a container's	*/
+	char	*kind;		/* "vm" (default) or "container"	*/
 };
 
 struct install_answer {

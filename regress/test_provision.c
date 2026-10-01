@@ -1222,7 +1222,7 @@ main(void)
 	in.swmdata = swm;
 	in.nimage = PROVISION_IMAGES_MAX + 1;
 	REFUSE("more than PROVISION_IMAGES_MAX images is refused",
-	    "at most 49 images");
+	    "at most 81 images");
 	in.nimage = 1;
 	in.swmdata = NULL;
 	im[0].label = "ab.a";

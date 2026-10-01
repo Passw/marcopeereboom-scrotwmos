@@ -252,7 +252,7 @@ appliance_share_lines(FILE *f, const char *s, int len)
 static char *
 slot_conf(const struct install_answer *ans, const struct install_world *w,
     const char *user, const char *root, const char *home, int slot,
-    char *const *vms)
+    char *const *vms, char *const *shome)
 {
 	char	*buf = NULL;
 	size_t	 len = 0, i, k = 0, n;
@@ -328,8 +328,11 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	for (i = 0; i < ans->nvm; i++) {
 		if (strcmp(ans->vm[i].world, w->name) != 0)
 			continue;
-		appliance_session_lines(f, ans->vm[i].name, "vm", *vms++,
-		    slot, ans->vm[i].net, (int)++k, share);
+		appliance_session_lines(f, ans->vm[i].name, ans->vm[i].kind,
+		    *vms++, slot, ans->vm[i].net, (int)++k, share);
+		if (strcmp(ans->vm[i].kind, "container") == 0)
+			appliance_container_lines(f, ans->vm[i].name, w->lang,
+			    w->pids_max, shome[k - 1], ans->vm[i].net);
 		for (n = 1; n <= INSTALL_WS_MAX; n++)
 			if (answer_ws(ans->vm[i].ws) & 1U << (n - 1))
 				fprintf(f, "workspace_session[%zu]\t= %s\n", n,
@@ -512,7 +515,9 @@ appliance_compute(const struct install_answer *ans,
 		struct prov_world		*pw = &a->world[w];
 		const char			*u = aw->users;
 		int				 container;
-		char				*home = NULL;
+		char				*home = NULL, suid[16];
+		char				*shome[INSTALL_SESSIONS_MAX];
+		size_t				 ns = 0, si;
 
 		if (w == PROV_WORLDS_MAX) {
 			warnx("more than %d worlds", PROV_WORLDS_MAX);
@@ -525,6 +530,13 @@ appliance_compute(const struct install_answer *ans,
 			sw = w + 1;
 		if (container && (home = label_new()) == NULL)
 			return (-1);
+		/* A container session's home, by its place among the world's. */
+		for (si = 0; si < ans->nvm && ns < INSTALL_SESSIONS_MAX; si++)
+			if (strcmp(ans->vm[si].world, aw->name) == 0 &&
+			    (shome[ns++] = strcmp(ans->vm[si].kind,
+			    "container") != 0 ? NULL : label_new()) == NULL &&
+			    strcmp(ans->vm[si].kind, "container") == 0)
+				return (-1);
 		for (i = 0; *u != '\0'; i++) {
 			size_t		 ulen = strcspn(u, ",");
 			struct prov_slot *s;
@@ -545,7 +557,7 @@ appliance_compute(const struct install_answer *ans,
 			u += ulen + (u[ulen] == ',');
 			a->nslot++;
 			pw->nslot = i + 1;
-			/* The slot's root, then each VM session's, alike. */
+			/* The slot's root, then each session's, alike. */
 			r = a->in.nimage;
 			for (k = 0; k <= ans->nvm; k++) {
 				if ((k == 0 || strcmp(ans->vm[k - 1].world,
@@ -553,15 +565,16 @@ appliance_compute(const struct install_answer *ans,
 				    label_new(), 0, argv_of(9, fill, "fill",
 				    "root", ans->repo, a->media.agent, k > 0 ?
 				    ans->vm[k - 1].name : aw->name,
-				    aw->packages, aw->apps, container &&
-				    k == 0 ? "home" : "nohome")) != 0) {
+				    aw->packages, aw->apps, (k == 0 ? container :
+				    strcmp(ans->vm[k - 1].kind, "container") ==
+				    0) ? "home" : "nohome")) != 0) {
 					free(home);
 					return (-1);
 				}
 			}
 			if ((a->conf[n] = slot_conf(ans, aw, a->user[n],
-			    a->label[r], home, (int)i, &a->label[r + 1])) ==
-			    NULL ||
+			    a->label[r], home, (int)i, &a->label[r + 1],
+			    shome)) == NULL ||
 			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
 			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
@@ -585,6 +598,16 @@ appliance_compute(const struct install_answer *ans,
 		if (container && add_image(a, w, home, 1,
 		    argv_of(4, fill, "fill", "home", uidstr)) != 0)
 			return (-1);
+		/* Each container session's home of its own, its uid's. */
+		for (si = 0; si < ns; si++) {
+			if (shome[si] == NULL)
+				continue;
+			(void)snprintf(suid, sizeof(suid), "%d",
+			    APPLIANCE_SESSION_UID + (int)si + 1);
+			if (add_image(a, w, shome[si], 1, argv_of(4, fill,
+			    "fill", "home", suid)) != 0)
+				return (-1);
+		}
 	}
 	/* The share, of the first world that shares: root's, the group's. */
 	if (sw != 0) {

@@ -125,7 +125,7 @@ printf '%s\n' \
     "" \
     "" root marco marco marcob "" nat loopback "" 16384 "shell,emacs" \
     "shell,firefox,c-development" "htop mpv" htop,nosuch htop,mpv \
-    ab host vm1 11 3-5 "" vm1 vm2 4,6 1-2,6-10 6-7 none "" \
+    ab host vm1 11 3-5 "" "" vm1 vm2 4,6 1-2,6-10 6-7 container none "" \
     "" "" rescue "" "" \
     decoy "" orchid guest "" "" mpv \
     "" > "$W/dom0.in"
@@ -200,7 +200,7 @@ grep -q "Network (nat/none) \[nat\]" "$W/dom0.out" &&
 # An A/B world's VM sessions: a world's name, host
 # or a session's name asked again, bad or taken workspaces, or the
 # world's last, asked again, the network a VM's.
-grep -q "Add a VM session to ab (name, empty: none): " "$W/dom0.out" &&
+grep -q "Add a session to ab (name, empty: none): " "$W/dom0.out" &&
     grep -q "'ab' will not do: a new short name" "$W/dom0.out" &&
     grep -q "'host' will not do: a new short name" "$W/dom0.out" &&
     grep -q "'vm1' will not do: a new short name" "$W/dom0.out" &&
@@ -213,13 +213,15 @@ grep -q "Add a VM session to ab (name, empty: none): " "$W/dom0.out" &&
     grep -qx "world_session_net\[vm1\]	= nat" "$W/dom0.plan" &&
     grep -qx "world_session\[vm2\]	= ab" "$W/dom0.plan" &&
     grep -qx "world_session_ws\[vm2\]	= 6-7" "$W/dom0.plan" &&
+    grep -qx "world_session_kind\[vm1\]	= vm" "$W/dom0.plan" &&
+    grep -qx "world_session_kind\[vm2\]	= container" "$W/dom0.plan" &&
     grep -qx "world_session_net\[vm2\]	= none" "$W/dom0.plan" &&
-    [ "$(grep -c '^world_session' "$W/dom0.plan")" = 6 ] &&
+    [ "$(grep -c '^world_session' "$W/dom0.plan")" = 8 ] &&
     pass "dom0: an A/B world takes VM sessions, their workspaces and net" ||
     { show "$W/dom0.out"; fail "dom0: the VM sessions are wrong"; }
-[ "$(grep -o "Add a VM session to ab" "$W/dom0.out" | wc -l)" = 6 ] &&
-    [ "$(grep -o "Add a VM session to" "$W/dom0.out" | wc -l)" = 6 ] &&
-    ! grep -q "Add a VM session to \(rescue\|orchid\)" "$W/dom0.out" &&
+[ "$(grep -o "Add a session to ab" "$W/dom0.out" | wc -l)" = 6 ] &&
+    [ "$(grep -o "Add a session to" "$W/dom0.out" | wc -l)" = 6 ] &&
+    ! grep -q "Add a session to \(rescue\|orchid\)" "$W/dom0.out" &&
     pass "dom0: VM sessions are asked of an A/B world, not decoy or rescue" ||
     { show "$W/dom0.out"; fail "dom0: VM sessions asked of the wrong worlds"; }
 ! grep -q "^encrypt\|^packages\|^user\|^password" "$W/dom0.plan" &&
@@ -532,8 +534,8 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" ""
 	# The first extra world is first given the name already taken, "ab",
 	# and four VM sessions, the most: a fifth is not asked.
-	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" s1 1 "" s2 2 "" \
-	    s3 3 "" s4 4 ""
+	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" s1 1 "" "" s2 2 "" "" \
+	    s3 3 "" "" s4 4 "" ""
 	for _i in 2 3 4 5 6 7; do
 		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" ""
 	done
@@ -546,7 +548,7 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
     grep -q "'ab' will not do: a new short name" "$W/cap.out" &&
     pass "the worlds stop at eight; a name given twice is asked again" ||
     { tail -5 "$W/cap.out"; fail "the world cap does not hold"; }
-[ "$(grep -o 'Add a VM session to w1' "$W/cap.out" | wc -l)" = 4 ] &&
+[ "$(grep -o 'Add a session to w1' "$W/cap.out" | wc -l)" = 4 ] &&
     [ "$(grep -c '^world_session\[' "$W/cap.plan")" = 4 ] &&
     grep -qx "world_session_ws\[s4\]	= 4" "$W/cap.plan" &&
     pass "a world's VM sessions stop at four" ||

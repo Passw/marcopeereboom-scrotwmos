@@ -5035,6 +5035,66 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
+	/*
+	 * A container session (world_session_kind): a root per slot filled
+	 * with a home's mount point, a home of its own, its uid's, both slots
+	 * naming the one home, and a container's lines; the configs parse.
+	 */
+	TEST("a container session: its roots, a home of its own, its lines");
+	{
+		struct built	nb;
+		char		cmd[1400], h[2][64], ah[64];
+		size_t		k, s, roots = 0, homes = 0;
+
+		memset(&nb, 0, sizeof(nb));
+		nb.answer = "ct.conf";
+		nb.release = b.release;
+		nb.disk = b.disk;
+		nb.disk_bytes = b.disk_bytes;
+		nb.ram_bytes = b.ram_bytes;
+		answer_at("ct.conf", "us", FAKE_DISK, "UTC", REPO,
+		    EXTRA_DEFAULT "world_session[box] = ab\n"
+		    "world_session_ws[box] = 8\n"
+		    "world_session_kind[box] = container\n");
+		ok = caught(build, &nb, buf, sizeof(buf)) == 0;
+		for (k = 0; ok && k < nb.app.in.nimage; k++) {
+			if (nb.app.image[k].world != 0)
+				continue;
+			roots += !nb.app.image[k].home &&
+			    strcmp(nb.app.image[k].fill[5], "box") == 0 &&
+			    strcmp(nb.app.image[k].fill[8], "home") == 0;
+			homes += nb.app.image[k].home &&
+			    strcmp(nb.app.image[k].fill[3], "500002") == 0;
+		}
+		ok = ok && roots == 2 && homes == 1;
+		for (s = 0; ok && s < 2; s++) {
+			conf = nb.app.conf[s];
+			ok = count_of(conf, "session_isolation[box]\t= "
+			    "container\n") == 1 && count_of(conf,
+			    "session_uid[box]\t= 500002\n") == 1 &&
+			    count_of(conf, "session_daemon[box]\t= "
+			    SESSION_AGENT_PATH "\n") == 1 &&
+			    count_of(conf, "session_net[box]\t= host\n") == 1 &&
+			    count_of(conf, "workspace_session[8]\t= box\n") ==
+			    1 && conf_label(conf, "session_home", "box", h[s],
+			    sizeof(h[s])) == 0 && conf_label(conf,
+			    "session_home", "ab", ah, sizeof(ah)) == 0 &&
+			    strcmp(h[s], ah) != 0;
+			(void)snprintf(cmd, sizeof(cmd), "conf.ct%zu", s);
+			at(cmd, p, sizeof(p));
+			puts_to(p, conf, 0600);
+			(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' '%s' "
+			    "2>&1", bindir, p);
+			ok = ok && system(cmd) == 0;
+		}
+		ok = ok && strcmp(h[0], h[1]) == 0;
+		unbuild(&nb);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	/* Built with the TEST key: the verifier's probes. */
 	TEST("the TEST key's build lays the verifier's probes, as the stick");
