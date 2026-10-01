@@ -27,7 +27,10 @@
  * B's entry counted (nf_conntrack_acct, on before it is made): B's exact
  * tuple sent by A, or by a LAN host on J, is dropped before conntrack --
  * B's packet count does not move.  Reverse path is off in every netns,
- * so the source chain alone is proven.  Then B's new flows at once: its
+ * so the source chain alone is proven.  A's ICMP error about its own
+ * flow, forged and its kernel's own, reaches I; the same forged error
+ * quoting B's flow, which conntrack calls RELATED, does not -- read by a
+ * raw ICMP socket in I.  Then B's new flows at once: its
  * burst taken and the rest dropped, A's taken; then 20 a second for a
  * minute, 16 a second taken, until B holds NET_NAT_CAP live and no more
  * -- its next dropped with a token in hand, A's taken, and, the net
@@ -60,6 +63,7 @@
 #include <net/route.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
+#include <netinet/ip_icmp.h>
 #include <netinet/udp.h>
 #include <linux/if_link.h>
 #include <linux/netlink.h>
@@ -371,6 +375,156 @@ forged(int ns, uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport,
 	return (rv);
 }
 
+/* The Internet checksum of len bytes (RFC 1071), as the packet holds it. */
+static uint16_t
+cksum(const void *p, size_t len)
+{
+	const uint8_t	*c = p;
+	uint32_t	 sum = 0;
+
+	for (; len > 1; len -= 2, c += 2)
+		sum += (uint32_t)(c[0] << 8 | c[1]);
+	if (len == 1)
+		sum += (uint32_t)(c[0] << 8);
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (htons((uint16_t)~sum));
+}
+
+/*
+ * From ns, as src, a port unreachable to dst that quotes the UDP datagram
+ * qsrc:qsport -> qdst:qdport (host order; one byte, its headers alone
+ * quoted, as RFC 792's 8 bytes allow) -- what a client's kernel sends
+ * about one it got with no socket for it.  0, or -1.
+ */
+static int
+unreach_forged(int ns, uint32_t src, uint32_t dst, uint32_t qsrc,
+    uint16_t qsport, uint32_t qdst, uint16_t qdport)
+{
+	uint8_t			pkt[2 * sizeof(struct iphdr) +
+				    sizeof(struct icmphdr) +
+				    sizeof(struct udphdr)];
+	struct iphdr		*ip = (struct iphdr *)pkt;
+	struct icmphdr		*ic = (struct icmphdr *)(ip + 1);
+	struct iphdr		*q = (struct iphdr *)(ic + 1);
+	struct udphdr		*u = (struct udphdr *)(q + 1);
+	struct sockaddr_in	d;
+	int			fd, one = 1, rv = -1;
+
+	if (e2e_ns_enter(ns) != 0)
+		return (-1);
+	fd = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_RAW);
+	(void)e2e_ns_enter(base);
+	if (fd == -1)
+		return (-1);
+	memset(pkt, 0, sizeof(pkt));
+	ip->version = q->version = 4;
+	ip->ihl = q->ihl = 5;
+	ip->tot_len = htons(sizeof(pkt));
+	ip->ttl = q->ttl = 64;
+	ip->protocol = IPPROTO_ICMP;
+	ip->saddr = htonl(src);
+	ip->daddr = htonl(dst);
+	ic->type = ICMP_DEST_UNREACH;
+	ic->code = ICMP_PORT_UNREACH;
+	q->tot_len = htons(sizeof(*q) + sizeof(*u) + 1);
+	q->protocol = IPPROTO_UDP;
+	q->saddr = htonl(qsrc);
+	q->daddr = htonl(qdst);
+	q->check = cksum(q, sizeof(*q));
+	u->source = htons(qsport);
+	u->dest = htons(qdport);
+	u->len = htons(sizeof(*u) + 1);
+	ic->checksum = cksum(ic, sizeof(pkt) - sizeof(*ip));
+	memset(&d, 0, sizeof(d));
+	d.sin_family = AF_INET;
+	d.sin_addr.s_addr = ip->daddr;
+	if (setsockopt(fd, IPPROTO_IP, IP_HDRINCL, &one, sizeof(one)) == 0 &&
+	    sendto(fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&d,
+	    sizeof(d)) == (ssize_t)sizeof(pkt))
+		rv = 0;
+	(void)close(fd);
+	return (rv);
+}
+
+/*
+ * A's own port unreachable: from A's sport to I's dport, then I's answer
+ * after A's socket is gone -- de-NATed to A, which has no socket for it.
+ * 0 once I has answered, or -1.
+ */
+static int
+unreach_real(uint16_t sport, uint16_t dport)
+{
+	struct sockaddr_in	from;
+	socklen_t		flen = sizeof(from);
+	struct pollfd		pfd;
+	char			c;
+	int			r, rv = -1;
+
+	if ((r = udp_bound(ns_i, ADDR_I, dport)) == -1)
+		return (-1);
+	pfd.fd = r;
+	pfd.events = POLLIN;
+	if (udp_send(ns_a, sport, ADDR_I, dport) == 0 &&
+	    poll(&pfd, 1, 1000) == 1 && recvfrom(r, &c, 1, 0,
+	    (struct sockaddr *)&from, &flen) == 1 &&
+	    sendto(r, "y", 1, 0, (struct sockaddr *)&from, flen) == 1)
+		rv = 0;
+	(void)close(r);
+	return (rv);
+}
+
+/* A raw ICMP socket in ns: a copy of each ICMP packet that comes in. */
+static int
+icmp_open(int ns)
+{
+	int	fd;
+
+	if (e2e_ns_enter(ns) != 0)
+		return (-1);
+	fd = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP);
+	(void)e2e_ns_enter(base);
+	return (fd);
+}
+
+/*
+ * Whether, within 1 s, fd gets a destination unreachable that quotes UDP
+ * from qsport; fd closed.  -1 if fd is not open.
+ */
+static int
+icmp_got(int fd, uint16_t qsport)
+{
+	uint8_t		buf[256];
+	struct pollfd	pfd;
+	struct iphdr	*ip = (struct iphdr *)buf, *q;
+	struct icmphdr	*ic;
+	struct udphdr	*u;
+	long long	end;
+	ssize_t		n;
+	int		hit = 0;
+
+	if (fd == -1)
+		return (-1);
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	end = e2e_ms() + 1000;
+	while (!hit && e2e_ms() < end &&
+	    poll(&pfd, 1, (int)(end - e2e_ms())) == 1) {
+		if ((n = recv(fd, buf, sizeof(buf), 0)) < (ssize_t)sizeof(*ip) ||
+		    n < (ssize_t)(ip->ihl * 4U + sizeof(*ic) + sizeof(*q)))
+			continue;
+		ic = (struct icmphdr *)(buf + ip->ihl * 4U);
+		q = (struct iphdr *)(ic + 1);
+		u = (struct udphdr *)((uint8_t *)q + q->ihl * 4U);
+		if (ic->type == ICMP_DEST_UNREACH &&
+		    q->protocol == IPPROTO_UDP &&
+		    (uint8_t *)(u + 1) <= buf + n && ntohs(u->source) == qsport)
+			hit = 1;
+	}
+	(void)close(fd);
+	return (hit);
+}
+
 /* The attribute type in the n bytes at p, or NULL. */
 static struct nlattr *
 attr(void *p, int n, uint16_t type)
@@ -593,7 +747,7 @@ run(int vlan)
 	const char	*m = vlan ? "vlan" : "tap";
 	char		name[160];
 	uint64_t	p1, p2, p3;
-	int		c, i, ok;
+	int		c, fd, i, ok;
 
 	if (wire(vlan) != 0) {
 		(void)snprintf(name, sizeof(name), "%s: wired and ruled "
@@ -619,6 +773,30 @@ run(int vlan)
 	(void)snprintf(name, sizeof(name), "%s: a client's .2, sent by a "
 	    "LAN host: dropped before conntrack, its entry untouched", m);
 	CHECK(ok && ct_count(ADDR_B, 7201, &p3) >= 1 && p3 == p1, name);
+
+	/*
+	 * A's ICMP errors: about its own flow, forged and real; about B's --
+	 * whose flow is one more B entry and one token, in a_burst's slack.
+	 */
+	fd = icmp_open(ns_i);
+	ok = arrives(ns_a, 7212, ADDR_I, 4512, ns_i, ADDR_I) == 1 &&
+	    unreach_forged(ns_a, ADDR_A, ADDR_I, ADDR_I, 4512, ADDR_A,
+	    7212) == 0;
+	(void)snprintf(name, sizeof(name), "%s: a client's ICMP error quoting "
+	    "its own flow reaches the peer", m);
+	CHECK(icmp_got(fd, 4512) == 1 && ok, name);
+	fd = icmp_open(ns_i);
+	ok = unreach_real(7213, 4513) == 0;
+	(void)snprintf(name, sizeof(name), "%s: a client kernel's own port "
+	    "unreachable reaches the peer", m);
+	CHECK(icmp_got(fd, 4513) == 1 && ok, name);
+	fd = icmp_open(ns_i);
+	ok = arrives(ns_b, 7211, ADDR_I, 4511, ns_i, ADDR_I) == 1 &&
+	    unreach_forged(ns_a, ADDR_A, ADDR_I, ADDR_I, 4511, ADDR_B,
+	    7211) == 0;
+	(void)snprintf(name, sizeof(name), "%s: a client's ICMP error quoting "
+	    "another's flow is dropped: the peer never sees it", m);
+	CHECK(icmp_got(fd, 4511) == 0 && ok, name);
 
 	/* The rate: 1100 new flows at once. */
 	ok = forged(ns_b, ADDR_B, 20000, ADDR_I, 4600, 1100) == 0;

@@ -116,15 +116,16 @@ expr_begin(struct nlbuf *b, const char *name)
 
 /*
  * payload: load the len bytes at `offset` of the header base (network or
- * transport) into reg1.
+ * transport) into register dreg.
  */
 static void
-expr_payload(struct nlbuf *b, uint32_t base, uint32_t offset, uint32_t len)
+expr_payload(struct nlbuf *b, uint32_t dreg, uint32_t base, uint32_t offset,
+    uint32_t len)
 {
 	size_t	e = expr_begin(b, "payload");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
 
-	nl_attr_be32(b, NFTA_PAYLOAD_DREG, NFT_REG_1);
+	nl_attr_be32(b, NFTA_PAYLOAD_DREG, dreg);
 	nl_attr_be32(b, NFTA_PAYLOAD_BASE, base);
 	nl_attr_be32(b, NFTA_PAYLOAD_OFFSET, offset);
 	nl_attr_be32(b, NFTA_PAYLOAD_LEN, len);
@@ -157,6 +158,27 @@ expr_bitwise(struct nlbuf *b, uint32_t mask)
 	nl_nest_end(b, e);
 }
 
+/*
+ * bitwise: reg1 ^= reg2, four bytes -- a cmp cannot compare two
+ * registers.  The two-register ops (NFTA_BITWISE_SREG2) are a 6.x
+ * kernel's; dom0's 7.x and the guest's 7.2.2 have them, and a kernel
+ * without them refuses the whole batch.
+ */
+static void
+expr_xor2(struct nlbuf *b)
+{
+	size_t	e = expr_begin(b, "bitwise");
+	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr_be32(b, NFTA_BITWISE_SREG, NFT_REG_1);
+	nl_attr_be32(b, NFTA_BITWISE_SREG2, NFT_REG_2);
+	nl_attr_be32(b, NFTA_BITWISE_DREG, NFT_REG_1);
+	nl_attr_be32(b, NFTA_BITWISE_LEN, 4);
+	nl_attr_be32(b, NFTA_BITWISE_OP, NFT_BITWISE_XOR);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+}
+
 /* cmp: reg1 `op` the `len` bytes of `data` (data in packet byte order). */
 static void
 expr_cmp(struct nlbuf *b, uint32_t op, const void *data, uint16_t len)
@@ -181,7 +203,7 @@ match_addr(struct nlbuf *b, uint32_t offset, uint32_t net, uint32_t mask,
 {
 	uint32_t	net_be = htonl(net);
 
-	expr_payload(b, NFT_PAYLOAD_NETWORK_HEADER, offset, 4);
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, offset, 4);
 	expr_bitwise(b, htonl(mask));
 	expr_cmp(b, op, &net_be, sizeof(net_be));
 }
@@ -332,7 +354,8 @@ match_dport(struct nlbuf *b, uint8_t proto, uint16_t port)
 
 	expr_meta(b, NFT_META_L4PROTO);
 	expr_cmp(b, NFT_CMP_EQ, &proto, sizeof(proto));
-	expr_payload(b, NFT_PAYLOAD_TRANSPORT_HEADER, 2, sizeof(port_be));
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_TRANSPORT_HEADER, 2,
+	    sizeof(port_be));
 	expr_cmp(b, NFT_CMP_EQ, &port_be, sizeof(port_be));
 }
 
@@ -460,6 +483,38 @@ ct_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 
 	match_if(b, NFT_META_IIFNAME, iif, len, op);
 	match_ct(b, NFT_CT_STATE, bits);
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * The quote's drop: from a port (the prefix iif), an ICMP error conntrack
+ * took as RELATED -- its quote matched a known flow -- whose quote's ip
+ * daddr is not its own ip saddr.  A client's real error quotes a packet
+ * it got, so the quote's destination is the client.  Its 8-byte ICMP
+ * header first: the quote's daddr is th + 24, whatever its ihl.  A load
+ * past a packet's end breaks the rule and passes it, but none can be
+ * RELATED: conntrack reads the quote's whole IP header first, and defrag
+ * has run before forward.  At forward the quote's daddr is not yet
+ * translated (the masquerade's inner rewrite is postrouting's).
+ */
+static void
+quote_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif)
+{
+	uint32_t	zero = 0;
+	uint8_t		icmp = IPPROTO_ICMP;
+	size_t		exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	match_ct(b, NFT_CT_STATE, NF_CT_STATE_BIT(IP_CT_RELATED));
+	expr_meta(b, NFT_META_L4PROTO);
+	expr_cmp(b, NFT_CMP_EQ, &icmp, sizeof(icmp));
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 12,
+	    4);						/* ip saddr */
+	expr_payload(b, NFT_REG_2, NFT_PAYLOAD_TRANSPORT_HEADER, 8 + 16,
+	    4);						/* the quote's daddr */
+	expr_xor2(b);
+	expr_cmp(b, NFT_CMP_NEQ, &zero, sizeof(zero));
 	expr_drop(b);
 	rule_end(b, exprs);
 }
@@ -690,7 +745,8 @@ source_limit_rule(struct nlbuf *b, uint16_t req, uint32_t seq,
 
 	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
 	match_ct(b, NFT_CT_STATE, NF_CT_STATE_BIT(IP_CT_NEW));
-	expr_payload(b, NFT_PAYLOAD_NETWORK_HEADER, 12, 4);	/* ip saddr */
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 12,
+	    4);						/* ip saddr */
 	e = expr_begin(b, "dynset");
 	data = nl_nest(b, NFTA_EXPR_DATA);
 	nl_attr_str(b, NFTA_DYNSET_SET_NAME, name);
@@ -796,11 +852,14 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * untracked packet, which NAT would pass on unmasqueraded, dropped; a
 	 * source that is not the client block (spoofed), and one that is not
 	 * the /30's .2 -- the one address net_tap_plan gives a client, which
-	 * a DEL's flush is by -- dropped; a new flow past its source's rate or
-	 * cap dropped; with an uplink, the jump to dns-fwd, which net_nat_dns
-	 * fills: the one path to the LAN a client has, its resolver's 53;
-	 * the jump to lease, which net_nat_lease fills: a client's packet out
-	 * any device but the lease's -- a route the agent's ioctls could make
+	 * a DEL's flush is by -- dropped; an ICMP error whose quote is not
+	 * to its sender -- one client's quoting another's flow, which conntrack
+	 * calls RELATED and the masquerade sends on as the router -- dropped;
+	 * a new flow past its source's rate or cap dropped; with an uplink,
+	 * the jump to dns-fwd, which net_nat_dns fills: the one path to the
+	 * LAN a client has, its resolver's 53; the jump to lease, which
+	 * net_nat_lease fills: a client's packet out any device but the
+	 * lease's -- a route the agent's ioctls could make
 	 * (an address on a port) leads nowhere -- and to the lease's own
 	 * subnet, a LAN outside the ranges next, dropped; client to client,
 	 * and client to 10/8, 172.16/12, 192.168/16 and 169.254/16, dropped;
@@ -822,6 +881,7 @@ net_nat_ensure(const char *ports, const char *oif)
 	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NET_TAP_GUEST,
 	    ~NET_TAP_MASK, NFT_CMP_NEQ, 0, 0);
+	quote_rule(&b, req, seq++, ports);
 	source_limit_rule(&b, req, seq++, ports, NAT_SET_RATE, NAT_SET_RATE_ID,
 	    elem_limit);
 	source_limit_rule(&b, req, seq++, ports, NAT_SET_CAP, NAT_SET_CAP_ID,
@@ -856,11 +916,11 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/*
 	 * The acked messages: the table, six chains, four flushes, two sets
-	 * and sixteen rules; with an uplink, the dns-fwd chain and its jump,
+	 * and seventeen rules; with an uplink, the dns-fwd chain and its jump,
 	 * and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
 	 * collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 34 : 29));
+	return (nat_commit(&b, seq, oif != NULL ? 35 : 30));
 }
 
 int

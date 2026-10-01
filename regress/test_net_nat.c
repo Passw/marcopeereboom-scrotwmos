@@ -734,25 +734,30 @@ main(void)
 	CHECK(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("forward", &s) == 12 && s.ct[1] && !s.ct[2] &&
+	CHECK(rule_walk("forward", &s) == 13 && s.ct[1] && !s.ct[2] &&
 	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
 	    NF_CT_STATE_UNTRACKED_BIT) &&
-	    strcmp(s.first[12], "payload") == 0 && s.verdict[6] == NFT_JUMP &&
-	    strcmp(s.chain[6], "lease") == 0,
-	    "ensure: twelve forward rules, in the order written: invalid or "
+	    strcmp(s.first[13], "payload") == 0 && s.verdict[7] == NFT_JUMP &&
+	    strcmp(s.chain[7], "lease") == 0,
+	    "ensure: thirteen forward rules, in the order written: invalid or "
 	    "untracked first; no uplink, no jump to dns-fwd; after the cap, "
 	    "the jump to lease");
-	CHECK(s.dynset[4] == 2 && s.ct[4] && s.verdict[4] == NF_DROP &&
+	CHECK(s.ct[4] && s.mask[4] == NF_CT_STATE_BIT(IP_CT_RELATED) &&
+	    s.proto[4] == IPPROTO_ICMP && s.verdict[4] == NF_DROP &&
+	    !s.dynset[4],
+	    "ensure: fourth, after the source drops, a related ICMP error's "
+	    "drop (its quote not to its sender)");
+	CHECK(s.dynset[5] == 2 && s.ct[5] && s.verdict[5] == NF_DROP &&
 	    s.rate == NET_NAT_RATE && s.unit == 1 &&
 	    s.burst == NET_NAT_BURST && s.rate_type == NFT_LIMIT_PKTS &&
-	    s.rate_flags == NFT_LIMIT_F_INV && !s.dynset[3],
-	    "ensure: the rate fourth -- after the source drops -- a new flow's "
+	    s.rate_flags == NFT_LIMIT_F_INV && !s.dynset[4],
+	    "ensure: the rate fifth -- after the source drops -- a new flow's "
 	    "source added to rate, dropped over NET_NAT_RATE a second past a "
 	    "burst of NET_NAT_BURST");
-	CHECK(s.dynset[5] == 1 && s.ct[5] && s.verdict[5] == NF_DROP &&
+	CHECK(s.dynset[6] == 1 && s.ct[6] && s.verdict[6] == NF_DROP &&
 	    s.cap_count == NET_NAT_CAP &&
-	    s.cap_flags == NFT_CONNLIMIT_F_INV && !s.dynset[6],
-	    "ensure: the cap fifth, a new flow's source added to cap, dropped "
+	    s.cap_flags == NFT_CONNLIMIT_F_INV && !s.dynset[7],
+	    "ensure: the cap sixth, a new flow's source added to cap, dropped "
 	    "over NET_NAT_CAP");
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("source", &s) == 2 &&
@@ -774,14 +779,15 @@ main(void)
 	    s.verdict[1] == NFT_JUMP,
 	    "ensure: with an uplink too, postrouting only jumps to masq");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 13 &&
-	    s.ct[1] && s.dynset[4] == 2 && s.dynset[5] == 1 &&
-	    s.verdict[6] == NFT_JUMP && strcmp(s.chain[6], "dns-fwd") == 0 &&
-	    s.verdict[7] == NFT_JUMP && strcmp(s.chain[7], "lease") == 0 &&
-	    strcmp(s.first[13], "payload") == 0,
-	    "ensure: one input; thirteen forward: after the source drops the "
-	    "rate and the cap, then the jump to dns-fwd -- DNS flows counted "
-	    "-- and then to lease");
+	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 14 &&
+	    s.ct[1] && s.proto[4] == IPPROTO_ICMP && s.dynset[5] == 2 &&
+	    s.dynset[6] == 1 &&
+	    s.verdict[7] == NFT_JUMP && strcmp(s.chain[7], "dns-fwd") == 0 &&
+	    s.verdict[8] == NFT_JUMP && strcmp(s.chain[8], "lease") == 0 &&
+	    strcmp(s.first[14], "payload") == 0,
+	    "ensure: one input; fourteen forward: after the source drops the "
+	    "quote's drop, the rate and the cap, then the jump to dns-fwd -- "
+	    "DNS flows counted -- and then to lease");
 	CHECK(rule_count("source") == 2,
 	    "ensure: a second call rebuilds the source chain, no more");
 	memset(&s, 0, sizeof(s));
