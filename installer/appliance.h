@@ -63,6 +63,9 @@
 #define APPLIANCE_ESP_MIN_MIB	1024
 /* An image's name: this many random bytes, in hex (label_new). */
 #define APPLIANCE_LABEL_BYTES	16
+char	*label_new(void);
+/* A dom0.conf's share lines: session s's (len bytes, -1 all), or the dir's. */
+void	 appliance_share_lines(FILE *f, const char *s, int len);
 
 struct appliance_media {
 	char		*stub;		/* its path */
@@ -251,7 +254,7 @@ struct upgrade_passwd_in {
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 /* `swmtool passwd ...': a world password changed, run in rescue. */
 int	cmd_passwd(int argc, char **argv);
-/* `swmtool add|open|close ...': a slot's root added to, its world opened. */
+/* `swmtool add|open|close|share ...': a slot's root, its world, the share. */
 int	cmd_add(int argc, char **argv);
 /* `swmtool session ...': a world's sessions changed, in rescue. */
 int	cmd_session(int argc, char **argv);

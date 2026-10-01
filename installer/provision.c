@@ -1336,6 +1336,29 @@ fail:
 }
 
 int
+provision_share(int storefd, const char *label, uint64_t bytes,
+    uint8_t pt[KEYS_SHARE_BLOB_LEN], const char *const *fill)
+{
+	struct prov_image	 im = { 0, label, 0, 1, bytes /
+	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill };
+	struct prov_install	 in = { .images = &im, .nimage = 1 };
+	struct prov_keys	*k;
+	int			 rc;
+
+	if ((k = keys_pages()) == NULL)
+		return (-1);
+	k->storefd = storefd;
+	memcpy(pt + KEYS_SHARE_KEY_LEN, label, strlen(label));
+	memcpy(k->share, pt, KEYS_SHARE_KEY_LEN);
+	rc = make_image(k, &in, 0);
+	k->storefd = -1;	/* the caller's */
+	keys_done(k, rc != 0);
+	if (rc != 0)
+		(void)unlinkat(storefd, label, 0);	/* a random name */
+	return (rc);
+}
+
+int
 provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
     const char *label, char *map, char *mnt)
 {

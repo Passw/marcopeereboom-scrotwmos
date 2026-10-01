@@ -205,7 +205,17 @@ session_lines(FILE *f, const struct install_answer *ans, const char *w,
 	if (strcmp(iso, "vm") == 0)
 		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
 	if (ans->share != NULL && answer_has_set(ans->share, w))
-		fprintf(f, "session_share[%s]\t= 1\n", s);
+		appliance_share_lines(f, s, -1);
+}
+
+void
+appliance_share_lines(FILE *f, const char *s, int len)
+{
+	if (s != NULL)
+		fprintf(f, "session_share[%.*s]\t= 1\n", len, s);
+	else
+		fprintf(f, "share_dir\t\t= " SESSION_SHARE_ROOT "\n"
+		    "share_gid\t\t= %d\n", APPLIANCE_SHARE_GID);
 }
 
 /*
@@ -320,8 +330,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 				    ans->vm[i].name);
 	}
 	if (ans->share != NULL && answer_has_set(ans->share, w->name))
-		fprintf(f, "share_dir\t\t= " SESSION_SHARE_ROOT "\n"
-		    "share_gid\t\t= %d\n", APPLIANCE_SHARE_GID);
+		appliance_share_lines(f, NULL, 0);
 	if (fclose(f) != 0) {
 		warn("fclose");
 		free(buf);
@@ -401,7 +410,7 @@ _Static_assert(2 * APPLIANCE_LABEL_BYTES <= SESSION_IMAGE_LABEL_MAX,
  * world holds the disk key, the decoy too, and sees the store's names.
  * NULL on failure, said.
  */
-static char *
+char *
 label_new(void)
 {
 	uint8_t	 r[APPLIANCE_LABEL_BYTES];

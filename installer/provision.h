@@ -240,6 +240,12 @@ int	provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
 	    const char *label, char *map, char *mnt);
 int	provision_image_close(char *mnt, char *map, int detach);
 /*
+ * The share label made in the store storefd as provision makes it, bytes
+ * thin, under pt's key, label put after it (its blob's).  0, or -1, gone.
+ */
+int	provision_share(int storefd, const char *label, uint64_t bytes,
+	    uint8_t pt[KEYS_SHARE_BLOB_LEN], const char *const *fill);
+/*
  * Hold off SIGINT/SIGTERM/SIGHUP/SIGQUIT until every return path has
  * cleaned up: a signal mid-run would strand a key, a mapping or a half
  * install.  A pending one lands when provision_release restores the
