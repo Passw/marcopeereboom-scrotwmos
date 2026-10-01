@@ -1549,12 +1549,12 @@ net_dhcp_stop(struct net_dhcp *nd)
 	pid_t	r;
 	int	status;
 
-	if (nd->fd != -1)
-		(void)close(nd->fd);
-	nd->fd = -1;
 	/*
 	 * The engine is ours and unreaped, so its pid is still its own: kill
-	 * it (a hostile one need not exit on the hang-up), then reap it.
+	 * it (a hostile one need not exit on the hang-up), then reap it.  The
+	 * kill comes before the socket's close: closed first, an engine that
+	 * saw the hang-up could exit 0 before the kill, and the stop would be
+	 * logged as an end of its own.
 	 */
 	if (nd->pid > 0) {
 		(void)kill(nd->pid, SIGKILL);
@@ -1569,6 +1569,9 @@ net_dhcp_stop(struct net_dhcp *nd)
 		}
 		nd->pid = -1;
 	}
+	if (nd->fd != -1)
+		(void)close(nd->fd);
+	nd->fd = -1;
 	lease_remove(nd);
 }
 
