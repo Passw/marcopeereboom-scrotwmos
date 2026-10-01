@@ -259,6 +259,17 @@ int	cmd_add(int argc, char **argv);
 /* `swmtool session ...': a world's sessions changed, in rescue. */
 int	cmd_session(int argc, char **argv);
 
+/*
+ * A session's lines in a slot's dom0.conf, the install's and rescue's: its
+ * isolation, root image, uid (APPLIANCE_SESSION_UID + u, u its place in
+ * its world), the color of its place for slot, its network, a VM's daemon,
+ * and its share line when share; then a container's own (its agent,
+ * language, process limit, home, the resolver bind for host).
+ */
+void	appliance_session_lines(FILE *f, const char *s, const char *iso,
+	    const char *root, int slot, const char *net, int u, int share);
+void	appliance_container_lines(FILE *f, const char *s, const char *lang,
+	    const char *pids, const char *home, const char *net);
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);
 /*

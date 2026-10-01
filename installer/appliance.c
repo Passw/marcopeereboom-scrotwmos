@@ -186,14 +186,13 @@ out:
 }
 
 /*
- * Session s's lines, of world w, u its place there: its uid past the
- * world's (the monitor refuses two on one), its color.  An image VM boots
- * the signed guest-std blob, found and verified by the launcher.
+ * Session s's lines, u its place in its world: its uid past the world's
+ * (the monitor refuses two on one), its color.  An image VM boots the
+ * signed guest-std blob, found and verified by the launcher.
  */
-static void
-session_lines(FILE *f, const struct install_answer *ans, const char *w,
-    const char *s, const char *iso, const char *root,
-    const char *const *color, const char *net, int u)
+void
+appliance_session_lines(FILE *f, const char *s, const char *iso,
+    const char *root, int slot, const char *net, int u, int share)
 {
 	fprintf(f,
 	    "session_isolation[%s]\t= %s\n"
@@ -201,11 +200,35 @@ session_lines(FILE *f, const struct install_answer *ans, const char *w,
 	    "session_uid[%s]\t= %d\n"
 	    "session_color[%s]\t= %s\n"
 	    "session_net[%s]\t= %s\n",
-	    s, iso, s, root, s, APPLIANCE_SESSION_UID + u, s, color[u], s, net);
+	    s, iso, s, root, s, APPLIANCE_SESSION_UID + u, s,
+	    session_colors[slot][u], s, net);
 	if (strcmp(iso, "vm") == 0)
 		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
-	if (ans->share != NULL && answer_has_set(ans->share, w))
+	if (share)
 		appliance_share_lines(f, s, -1);
+}
+
+void
+appliance_container_lines(FILE *f, const char *s, const char *lang,
+    const char *pids, const char *home, const char *net)
+{
+	/*
+	 * The container's network, language and process limit; a host
+	 * network reads the resolver file the dom0's DHCP client writes,
+	 * bound read-only.  Its home is read-write at /home/<session>.
+	 */
+	fprintf(f,
+	    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
+	    "session_gpu[%s]\t= 0\n"
+	    "session_env[%s]\t= TERM=foot\n"
+	    "session_env[%s]\t= LANG=%s\n"
+	    "session_pids_max[%s]\t= %s\n"
+	    "session_mem_max[%s]\t= 4G\n"
+	    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
+	    s, s, s, s, lang, s, pids, s, s, home);
+	if (strcmp(net, "host") == 0)
+		fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
+		    SESSION_RESOLV_PATH " ro\n", s);
 }
 
 void
@@ -228,13 +251,13 @@ appliance_share_lines(FILE *f, const char *s, int len)
  */
 static char *
 slot_conf(const struct install_answer *ans, const struct install_world *w,
-    const char *user, const char *root, const char *home,
-    const char *const *color, char *const *vms)
+    const char *user, const char *root, const char *home, int slot,
+    char *const *vms)
 {
 	char	*buf = NULL;
 	size_t	 len = 0, i, k = 0, n;
 	FILE	*f;
-	int	 container = strcmp(w->isolation, "container") == 0;
+	int	 container = strcmp(w->isolation, "container") == 0, share;
 
 	if ((f = open_memstream(&buf, &len)) == NULL) {
 		warn("open_memstream");
@@ -296,34 +319,17 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* The rescue world's session is root, and runs alone (privsep.h). */
 	if (strcmp(w->kind, "rescue") == 0)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
-	session_lines(f, ans, w->name, w->name, w->isolation, root, color,
-	    w->net, 0);
-	if (container) {
-		/*
-		 * The container's network, language and process limit are
-		 * its world's; a host network reads the resolver file the
-		 * dom0's DHCP client writes, bound read-only.  Its home is
-		 * read-write at /home/<session>.
-		 */
-		fprintf(f,
-		    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
-		    "session_gpu[%s]\t= 0\n"
-		    "session_env[%s]\t= TERM=foot\n"
-		    "session_env[%s]\t= LANG=%s\n"
-		    "session_pids_max[%s]\t= %s\n"
-		    "session_mem_max[%s]\t= 4G\n"
-		    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
-		    w->name, w->name, w->name, w->name, w->lang, w->name,
-		    w->pids_max, w->name, w->name, home);
-		if (strcmp(w->net, "host") == 0)
-			fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH
-			    " " SESSION_RESOLV_PATH " ro\n", w->name);
-	}
+	share = ans->share != NULL && answer_has_set(ans->share, w->name);
+	appliance_session_lines(f, w->name, w->isolation, root, slot, w->net,
+	    0, share);
+	if (container)
+		appliance_container_lines(f, w->name, w->lang, w->pids_max,
+		    home, w->net);
 	for (i = 0; i < ans->nvm; i++) {
 		if (strcmp(ans->vm[i].world, w->name) != 0)
 			continue;
-		session_lines(f, ans, w->name, ans->vm[i].name, "vm", *vms++,
-		    color, ans->vm[i].net, (int)++k);
+		appliance_session_lines(f, ans->vm[i].name, "vm", *vms++,
+		    slot, ans->vm[i].net, (int)++k, share);
 		for (n = 1; n <= INSTALL_WS_MAX; n++)
 			if (answer_ws(ans->vm[i].ws) & 1U << (n - 1))
 				fprintf(f, "workspace_session[%zu]\t= %s\n", n,
@@ -554,8 +560,8 @@ appliance_compute(const struct install_answer *ans,
 				}
 			}
 			if ((a->conf[n] = slot_conf(ans, aw, a->user[n],
-			    a->label[r], home, session_colors[i],
-			    &a->label[r + 1])) == NULL ||
+			    a->label[r], home, (int)i, &a->label[r + 1])) ==
+			    NULL ||
 			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
 			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
