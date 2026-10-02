@@ -156,6 +156,12 @@ char	*ask_line(const char *prompt, const char *def);
 char	*ask_choice(const char *prompt, const char *const *choices,
 	    const char *def);
 /*
+ * One world's questions, the install's (ask_world): its kind -- A/B,
+ * decoy or rescue -- then its world keys, written to f; its packages
+ * checked against repo.  0.
+ */
+int	plan_world(FILE *f, const char *repo);
+/*
  * A world's session field: its answer key, the
  * wizard's question, and a container's menu or a VM's; a kind with no
  * row for a key takes none.

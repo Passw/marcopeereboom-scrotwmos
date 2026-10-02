@@ -263,6 +263,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		warn("open_memstream");
 		return (NULL);
 	}
+	/* How many slots the world has: rescue removes it only whole. */
+	fprintf(f, "# world_slots\t\t= %d\n", strchr(w->users, ',') != NULL ?
+	    2 : 1);
 	fprintf(f,
 	    "modkey\t\t\t= Mod4\n"
 	    "session_default\t\t= %s\n"
@@ -486,10 +489,6 @@ int
 appliance_compute(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a)
 {
-	const char	*fill = t->fill;
-	char		 uidstr[16], gidstr[16];
-	size_t		 w, i, n, sw = 0;
-
 	a->diskfd = -1;
 	if (strcmp(ans->keyboard, a->media.keymap) != 0) {
 		warnx("keyboard %s: the install media's image has %s",
@@ -509,6 +508,23 @@ appliance_compute(const struct install_answer *ans,
 		warn("strdup");
 		return (-1);
 	}
+	if (appliance_worlds(ans, t->fill, "root", a) != 0 ||
+	    layout_of(ans, t, a) != 0)
+		return (-1);
+	a->in.release_pk = release_pk;
+	a->in.esp = a->esp;
+	a->in.swmdata = a->layout.swmdata;
+	/* The one time every file of the install is given. */
+	return (provision_now(&a->in.stamp));
+}
+
+int
+appliance_worlds(const struct install_answer *ans, const char *fill,
+    const char *how, struct appliance *a)
+{
+	char		 uidstr[16], gidstr[16];
+	size_t		 w, i, n, sw = 0;
+
 	(void)snprintf(uidstr, sizeof(uidstr), "%d", APPLIANCE_SESSION_UID);
 	for (w = 0; w < ans->nworld; w++) {
 		const struct install_world	*aw = &ans->world[w];
@@ -563,7 +579,7 @@ appliance_compute(const struct install_answer *ans,
 				if ((k == 0 || strcmp(ans->vm[k - 1].world,
 				    aw->name) == 0) && add_image(a, w,
 				    label_new(), 0, argv_of(9, fill, "fill",
-				    "root", ans->repo, a->media.agent, k > 0 ?
+				    how, ans->repo, a->media.agent, k > 0 ?
 				    ans->vm[k - 1].name : aw->name,
 				    aw->packages, aw->apps, (k == 0 ? container :
 				    strcmp(ans->vm[k - 1].kind, "container") ==
@@ -618,16 +634,10 @@ appliance_compute(const struct install_answer *ans,
 			return (-1);
 		a->image[a->in.nimage - 1].share = 1;
 	}
-	if (layout_of(ans, t, a) != 0)
-		return (-1);
-	a->in.release_pk = release_pk;
-	a->in.esp = a->esp;
 	a->in.worlds = a->world;
 	a->in.nworld = ans->nworld;
-	a->in.swmdata = a->layout.swmdata;
 	a->in.images = a->image;
-	/* The one time every file of the install is given. */
-	return (provision_now(&a->in.stamp));
+	return (0);
 }
 
 /* The slot whose username is user, or -1. */

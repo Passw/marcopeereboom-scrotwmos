@@ -147,6 +147,7 @@ struct prov_keys {
 	/* Each "" when not open. */
 	char			swmmap[PROVISION_MAPNAME_MAX];
 	char			swmmnt[sizeof(PROVISION_MNT_TEMPLATE)];
+	size_t			nimg;		/* images made in the store */
 	char			imgmap[PROVISION_MAPNAME_MAX];
 	char			imgmnt[sizeof(PROVISION_MNT_TEMPLATE)];
 };
@@ -1136,7 +1137,8 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 		return (0);
 	}
 	if (in->nimage > PROVISION_IMAGES_MAX ||
-	    (in->nimage > 0 && (in->images == NULL || in->swmdata == NULL))) {
+	    (in->nimage > 0 && (in->images == NULL || (in->swmdata == NULL &&
+	    in->wrap == NULL)))) {
 		warnx("provision: at most %d images, in a swmdata",
 		    PROVISION_IMAGES_MAX);
 		return (0);
@@ -1300,6 +1302,7 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 	if (alloc_image(k->storefd, im->label, im->bytes != 0 ? im->bytes :
 	    PROVISION_IMAGE_DEFAULT_BYTES) != 0)
 		goto fail;
+	k->nimg++;
 	if (asprintf(&path, "/proc/%ld/fd/%d/%s", (long)getpid(), k->storefd,
 	    im->label) < 0) {
 		warn("asprintf");
@@ -1516,6 +1519,7 @@ provision(const struct prov_install *in)
 	uint8_t			 id[KEYS_ID_LEN], *pt;
 	size_t			 w, i, n, wlen;
 	int			 rc = -1, espfd = -1, swmfd = -1, there;
+	int			 renamed = 0;
 
 	if (in == NULL) {
 		warnx("provision: no install");
@@ -1540,8 +1544,8 @@ provision(const struct prov_install *in)
 		warn("ESP %s", in->esp);
 		goto early;
 	}
-	if ((there = fstatat(espfd, PROVISION_WRAP_NAME, &sb,
-	    AT_SYMLINK_NOFOLLOW)) == 0 || errno != ENOENT) {
+	if (in->wrap == NULL && ((there = fstatat(espfd, PROVISION_WRAP_NAME,
+	    &sb, AT_SYMLINK_NOFOLLOW)) == 0 || errno != ENOENT)) {
 		if (there == 0)
 			warnx("ESP %s: %s is there already", in->esp,
 			    PROVISION_WRAP_NAME);
@@ -1564,15 +1568,19 @@ provision(const struct prov_install *in)
 	 * with a home.  Then one keys.wrap in memory: each slot wraps its
 	 * world's master under its credential.
 	 */
-	if (keys_random(k->disk, sizeof(k->disk)) != 0) {
+	if (in->wrap != NULL) {
+		memcpy(k->disk, in->disk, sizeof(k->disk));
+		k->kw = *in->wrap;
+	} else if (keys_random(k->disk, sizeof(k->disk)) != 0) {
 		warnx("keys_random (disk key)");
 		goto out;
-	}
-	keys_init(&k->kw);
-	if (keys_random(id, sizeof(id)) != 0 ||
-	    keys_set_id(&k->kw, id, sizeof(id)) != 0) {
-		warnx("keys.wrap id");
-		goto out;
+	} else {
+		keys_init(&k->kw);
+		if (keys_random(id, sizeof(id)) != 0 ||
+		    keys_set_id(&k->kw, id, sizeof(id)) != 0) {
+			warnx("keys.wrap id");
+			goto out;
+		}
 	}
 	for (w = 0; w < in->nworld; w++) {
 		wo = &in->worlds[w];
@@ -1607,7 +1615,9 @@ provision(const struct prov_install *in)
 	 * image (already release-signed: the installer never holds that key)
 	 * and the config; per world the disk key, and the home key if any.
 	 * A crash from here to keys.wrap leaves blobs and no keys.wrap: not an
-	 * install, and the installer makes the ESP afresh.
+	 * install, and the installer makes the ESP afresh.  A world added
+	 * leaves them, and its images, with no slot to open them: they stay
+	 * behind.
 	 */
 	for (w = 0; w < in->nworld; w++) {
 		wo = &in->worlds[w];
@@ -1634,8 +1644,13 @@ provision(const struct prov_install *in)
 		goto out;
 	}
 	/* With swmdata, every world's share blob first, under its master. */
-	if (k->swmfd >= 0 && (swmdata_make(k) != 0 ||
-	    share_blobs(k, in) != 0))
+	if (in->wrap != NULL && (k->storefd = fcntl(in->storefd,
+	    F_DUPFD_CLOEXEC, 0)) < 0) {
+		warn("the image store");
+		goto out;
+	}
+	if ((k->swmfd >= 0 && swmdata_make(k) != 0) ||
+	    (k->storefd >= 0 && share_blobs(k, in) != 0))
 		goto out;
 	worlds_done(k, in, 0);
 
@@ -1644,27 +1659,39 @@ provision(const struct prov_install *in)
 	 * after its last image; closed, and swmdata durable, before
 	 * keys.wrap.  With no swmdata the disk key's last use was its blobs.
 	 */
-	if (k->swmfd >= 0) {
+	if (k->storefd >= 0) {
 		for (i = 0; i < in->nimage; i++) {
 			if (make_image(k, in, i) != 0)
 				goto out;
 			worlds_done(k, in, i + 1);
 		}
-		if (store_stamp(k, in) != 0 ||
-		    swmdata_close(k, 0) != 0)
+		if (store_stamp(k, in) != 0 || (in->wrap != NULL &&
+		    fsync(k->storefd) != 0) || swmdata_close(k, 0) != 0)
 			goto out;
-		if (fsync(k->swmfd) != 0) {
+		if (k->swmfd >= 0 && fsync(k->swmfd) != 0) {
 			warn("fsync swmdata");
 			goto out;
 		}
 	}
 	explicit_bzero(k->disk, sizeof(k->disk));
 
-	/* keys.wrap last: an ESP with a keys.wrap is a whole install. */
-	if (write_new_at(k->espfd, PROVISION_WRAP_NAME, k->wrapbuf,
+	/*
+	 * keys.wrap last: an ESP with a keys.wrap is a whole install.  A
+	 * world added: the wrap with its slots, over the old.
+	 */
+	if (in->wrap != NULL) {
+		if (provision_replace_at(k->espfd, PROVISION_WRAP_NAME,
+		    k->wrapbuf, wlen, &renamed) != 0) {
+			/* Past the rename its slots are live: nothing goes. */
+			if (renamed)
+				warnx("provision: %s holds the world; it may "
+				    "not be on the disk yet", PROVISION_WRAP_NAME);
+			goto out;
+		}
+	} else if (write_new_at(k->espfd, PROVISION_WRAP_NAME, k->wrapbuf,
 	    wlen) != 0)
 		goto out;
-	if (fsync(k->espfd) != 0) {
+	else if (fsync(k->espfd) != 0) {
 		warn("fsync %s", in->esp);
 		(void)unlinkat(k->espfd, PROVISION_WRAP_NAME, 0);
 		goto out;
@@ -1673,7 +1700,15 @@ provision(const struct prov_install *in)
 out:
 	if (k != NULL)
 		passwords_done(in);	/* keys were made: on every path */
-	keys_done(k, rc != 0);
+	/* A world added and failed: its images and share blob go too. */
+	if (k != NULL && rc != 0 && in->wrap != NULL && !renamed) {
+		(void)provision_image_close(k->imgmnt, k->imgmap, 1);
+		for (i = 0; i < k->nimg; i++)
+			(void)unlinkat(in->storefd, in->images[i].label, 0);
+		for (i = 0; i < k->nsblob; i++)
+			(void)unlinkat(in->storefd, k->sblob[i], 0);
+	}
+	keys_done(k, rc != 0 && !renamed);
 	provision_release(&sig);
 early:
 	if (espfd >= 0)

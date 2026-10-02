@@ -219,6 +219,18 @@ keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 }
 
 int
+keys_slot_del(struct keys_wrap *kw, unsigned int slot)
+{
+	if (slot >= kw->nslots || slot >= KEYS_MAX_SLOTS)
+		return (-1);
+	memmove(&kw->slot[slot], &kw->slot[slot + 1],
+	    (kw->nslots - slot - 1) * sizeof(kw->slot[0]));
+	kw->nslots--;
+	explicit_bzero(&kw->slot[kw->nslots], sizeof(kw->slot[0]));
+	return (0);
+}
+
+int
 keys_rewrap(struct keys_wrap *kw, unsigned int slot,
     const uint8_t master[KEYS_MASTER_LEN], const char *user,
     const char *pass, uint32_t rounds)

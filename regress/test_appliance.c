@@ -1193,7 +1193,7 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
 		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
 		w_add[] = "add", w_repo[] = "--repo", w_rw[] = "--rw",
-		w_session[] = "session";
+		w_session[] = "session", w_world[] = "world", w_new[] = "--new";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -4191,8 +4191,8 @@ share_wizard_legs(void)
  * boot, read from the ESP espdev mounted read-only at mnt.  0, or -1.
  */
 static int
-conf_of(const char *espdev, const char *mnt, int s, char *conf, size_t cap,
-    uint8_t boot[KEYS_CONFIG_BOOT_LEN])
+conf_as(const char *espdev, const char *mnt, const char *user,
+    const char *pass, char *conf, size_t cap, uint8_t boot[KEYS_CONFIG_BOOT_LEN])
 {
 	struct keys_config	c;
 	uint8_t			m[KEYS_MASTER_LEN], buf[8192];
@@ -4201,8 +4201,8 @@ conf_of(const char *espdev, const char *mnt, int s, char *conf, size_t cap,
 
 	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
 		return (-1);
-	if (unwrap(mnt, users[s], passes[s], m) == 0 &&
-	    (n = open_blob(mnt, m, KEYS_BLOB_CONFIG, users[s], buf,
+	if (unwrap(mnt, user, pass, m) == 0 &&
+	    (n = open_blob(mnt, m, KEYS_BLOB_CONFIG, user, buf,
 	    sizeof(buf))) > 0 && keys_config_parse(buf, (size_t)n, &c) == 0 &&
 	    c.len[KEYS_CONFIG_CONF] < cap) {
 		memcpy(conf, c.f[KEYS_CONFIG_CONF], c.len[KEYS_CONFIG_CONF]);
@@ -4215,12 +4215,21 @@ conf_of(const char *espdev, const char *mnt, int s, char *conf, size_t cap,
 	return (rc);
 }
 
+/* Slot s's dom0.conf and boot field, conf_as with the answer's own. */
+static int
+conf_of(const char *espdev, const char *mnt, int s, char *conf, size_t cap,
+    uint8_t boot[KEYS_CONFIG_BOOT_LEN])
+{
+	return (conf_as(espdev, mnt, users[s], passes[s], conf, cap, boot));
+}
+
 /*
  * swmtool session, its answers from script on stdin, SWM_FILL the fill
  * stand-in: its exit, or -1.
  */
 static int
-session_run(const char *log, const char *script, char *const av[])
+script_run(const char *log, const char *script, const char *fill,
+    char *const av[])
 {
 	char	p[600];
 	int	fd, save, rc;
@@ -4231,10 +4240,58 @@ session_run(const char *log, const char *script, char *const av[])
 		return (-1);
 	(void)dup2(fd, STDIN_FILENO);
 	(void)close(fd);
-	rc = run_log(log, NULL, "fill", av);
+	rc = run_log(log, NULL, fill, av);
 	(void)dup2(save, STDIN_FILENO);
 	(void)close(save);
 	return (rc);
+}
+
+static int
+session_run(const char *log, const char *script, char *const av[])
+{
+	return (script_run(log, script, "fill", av));
+}
+
+/* How many slots keys.wrap on espdev holds, mounted at mnt; or -1. */
+static int
+slots_of(const char *espdev, const char *mnt)
+{
+	struct keys_wrap	 kw;
+	char			 p[600];
+	uint8_t			*buf;
+	size_t			 len;
+	int			 n = -1;
+
+	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s", mnt, PROVISION_WRAP_NAME);
+	if ((buf = slurp(p, &len)) != NULL && keys_deserialize(&kw, buf,
+	    len) == 0)
+		n = (int)kw.nslots;
+	free(buf);
+	(void)umount(mnt);
+	return (n);
+}
+
+/* How many entries top holds, or -1; espdev's root mounted at it, if any. */
+static int
+entries(const char *top, const char *espdev)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 n = 0;
+
+	if (espdev != NULL && mount(espdev, top, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	if ((d = opendir(top)) == NULL)
+		n = -1;
+	while (d != NULL && (de = readdir(d)) != NULL)
+		n += de->d_name[0] != '.';
+	if (d != NULL)
+		(void)closedir(d);
+	if (espdev != NULL)
+		(void)umount(top);
+	return (n);
 }
 
 /* Does store hold an image of the label key[sel] names in conf? */
@@ -4329,6 +4386,116 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 }
 
 /*
+ * swmtool world on the install session_add_legs left: w2, an A/B world,
+ * added -- both slots open, each with its config and root, one home --
+ * the install's worlds still open; a credential that opens a world
+ * already refused; the world that opened not removed; w2 removed, its
+ * slots and images gone.
+ */
+static void
+world_legs(char *espdev, const char *efi, const char *store)
+{
+	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
+	    "\n\n\n\n\n\n";
+	char			 pf[600], nf[600], c[2][4096], lab[3][64];
+	char			 p[700], *wv[9];
+	uint8_t			 b[KEYS_CONFIG_BOOT_LEN];
+	struct stat		 sb;
+	int			 ok, s, ne, ns, n0;
+
+	TEST("swmtool world add: an A/B world, its configs, roots and home");
+	at("pwwo", pf, sizeof(pf));
+	puts_to(pf, "marco banana12\n", 0600);
+	at("pwwn", nf, sizeof(nf));
+	puts_to(nf, "w2a grape123\nw2b lemon123\n", 0600);
+	wv[0] = swmtool;
+	wv[1] = w_world;
+	wv[2] = w_passwords;
+	wv[3] = pf;
+	wv[4] = w_new;
+	wv[5] = nf;
+	wv[6] = w_esp;
+	wv[7] = espdev;
+	wv[8] = NULL;
+	n0 = slots_of(espdev, efi);
+	ok = n0 > 0 && session_run("lwa", add, wv) == 0 &&
+	    logged("lwa", "world: added") && slots_of(espdev, efi) == n0 + 2;
+	for (s = 0; ok && s < 2; s++)
+		ok = conf_as(espdev, efi, s ? "w2b" : "w2a", s ? "lemon123" :
+		    "grape123", c[s], sizeof(c[s]), b) == 0 &&
+		    strstr(c[s], "session_default\t\t= w2\n") != NULL &&
+		    strstr(c[s], "dom0_net\t\t= dhcp\n") != NULL &&
+		    in_store(store, c[s], "session_image", "w2", lab[s],
+		    sizeof(lab[s]));
+	ok = ok && in_store(store, c[0], "session_home", "w2", lab[2],
+	    sizeof(lab[2])) && strcmp(lab[0], lab[1]) != 0 &&
+	    conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a world added is wrong, or the install's do not open");
+
+	TEST("swmtool world: a failed fill leaves no blob, image or slot");
+	puts_to(nf, "w4a grape123\nw4b lemon123\n", 0600);
+	ne = entries(efi, espdev);
+	ns = entries(store, NULL);
+	ok = ok && script_run("lwf", "add\nab\nw4\nw4a\nw4b\ncontainer\n"
+	    "\n\n\n\n\n\n", "fill-bad", wv) != 0 && ne > 0 && ns > 0 &&
+	    entries(efi, espdev) == ne && entries(store, NULL) == ns &&
+	    conf_as(espdev, efi, "w4a", "grape123", c[1], sizeof(c[1]), b) !=
+	    0 && conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
+	if (ok && !mounted_under(efi) && no_mappers())
+		PASS();
+	else {
+		uint8_t	*got;
+		size_t	 len;
+
+		at("lwf", p, sizeof(p));
+		if ((got = slurp(p, &len)) != NULL) {
+			printf("\n--- lwf (ESP %d then %d, store %d then %d):\n%s",
+			    ne, entries(efi, espdev), ns, entries(store, NULL),
+			    (char *)got);
+			free(got);
+		}
+		FAILM("a failed world add left something behind");
+	}
+
+	TEST("swmtool world: a credential that opens a world is refused");
+	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
+	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"
+	    "\n\n\n\n\n\n", wv) != 0 && logged("lwr", "open a world already");
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a world that opens with a credential in use was added");
+
+	TEST("swmtool world remove: whole, slots and images, not the opener");
+	puts_to(nf, "marco banana12\nmarcob cherry12\n", 0600);
+	ok = ok && session_run("lwx", "remove\n", wv) != 0 &&
+	    logged("lwx", "the world that opened is not removed");
+	/* Half an A/B world is not removed. */
+	puts_to(nf, "w2a grape123\n", 0600);
+	ok = ok && session_run("lwh", "remove\n", wv) != 0 &&
+	    logged("lwh", "says two slots: give each") &&
+	    slots_of(espdev, efi) == n0 + 2;
+	puts_to(nf, "w2a grape123\nw2b lemon123\n", 0600);
+	ok = ok && session_run("lwd", "remove\n", wv) == 0 &&
+	    logged("lwd", "world: removed\n") && conf_as(espdev, efi, "w2a",
+	    "grape123", c[0], sizeof(c[0]), b) != 0 && conf_as(espdev, efi,
+	    "w2b", "lemon123", c[0], sizeof(c[0]), b) != 0 &&
+	    conf_of(espdev, efi, 1, c[1], sizeof(c[1]), b) == 0 &&
+	    slots_of(espdev, efi) == n0;
+	for (s = 0; ok && s < 3; s++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s]);
+		ok = lstat(p, &sb) != 0 && errno == ENOENT;
+	}
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a world removed stays, or the opener was removed");
+}
+
+/*
  * swmtool session on the install with ab's VM sessions vm1 and vm2 (its
  * ESP espdev mounted by the command at efi, the store store): vm1
  * removed, vm2's network nat, ab's language and process limit -- in both
@@ -4406,6 +4573,7 @@ session_change(char *espdev, const char *efi, const char *store,
 		FAILM("a session change is wrong, or not in both slots");
 	}
 	session_add_legs(espdev, efi, store, sv);
+	world_legs(espdev, efi, store);
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_EFI");
 }
@@ -7090,7 +7258,7 @@ main(int argc, char **argv)
 		 * packages and home word as a mark (no mirror here) and the
 		 * directories the packages script makes first, as it makes
 		 * them; a home and the share the real fill; fill-bad's root
-		 * fails.  Each says a word on its stdout and one on its
+		 * fails, the install's or the jail's.  Each says a word on its stdout and one on its
 		 * stderr, as a fill's xbps does.
 		 */
 		at("fill", fill, sizeof(fill));
@@ -7108,8 +7276,8 @@ main(int argc, char **argv)
 		    "esac\n", swmtool);
 		puts_to(fill, buf, 0755);
 		at("fill-bad", q, sizeof(q));
-		puts_to(q, "#!/bin/sh\n[ \"$2\" = root ] && exit 1\nexit 0\n",
-		    0755);
+		puts_to(q, "#!/bin/sh\ncase \"$2\" in root|jail) exit 1;; esac\n"
+		    "exit 0\n", 0755);
 		/* fill-hold: says it runs, then holds its image till killed. */
 		at("hold.ready", p, sizeof(p));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"

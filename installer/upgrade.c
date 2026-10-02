@@ -503,41 +503,43 @@ ask_keep(const char *prompt, size_t *lenp)
 }
 
 /*
- * A's credential, then B's, from file (appliance_passfile: two lines,
- * "username password", A's then B's) or asked on the terminal, each
- * once, echo off.  Into user and pass, cred_keep's, their lengths in
- * ulen and plen.  Messages name a slot by letter or a line by number,
- * never a username.  0, or -1.
+ * Slot A's credential, then B's, from file (appliance_passfile: lo to hi
+ * lines, "username password", A's then B's) or asked on the terminal,
+ * each once, echo off, an empty username past lo the last.  Into user and
+ * pass, cred_keep's, their lengths in ulen and plen.  Messages name a
+ * slot by letter or a line by number, never a username.  How many, or -1.
  */
 static int
-creds(const char *file, char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
-    char *pass[UPGRADE_SLOTS], size_t plen[UPGRADE_SLOTS])
+creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
+    size_t ulen[UPGRADE_SLOTS], char *pass[UPGRADE_SLOTS],
+    size_t plen[UPGRADE_SLOTS])
 {
 	char	 prompt[64], *buf, *cur, *u, *p;
-	int	 s, got;
+	int	 s, got = 1;
 
 	if (file != NULL) {
 		if ((buf = appliance_passfile(file)) == NULL)
 			return (-1);
 		cur = buf;
-		for (s = 0; s < UPGRADE_SLOTS; s++) {
-			if ((got = appliance_passline(&cur, &u, &p)) <= 0) {
-				warnx("--passwords: line %d: not \"username "
-				    "password\" (A's, then B's)", s + 1);
+		for (s = 0; s < hi; s++) {
+			if ((got = appliance_passline(&cur, &u, &p)) <= 0)
+				break;
+			if ((user[s] = cred_keep(u, &ulen[s])) == NULL ||
+			    (pass[s] = cred_keep(p, &plen[s])) == NULL) {
+				got = -1;
 				break;
 			}
-			if ((user[s] = cred_keep(u, &ulen[s])) == NULL ||
-			    (pass[s] = cred_keep(p, &plen[s])) == NULL)
-				break;
 		}
-		if (s == UPGRADE_SLOTS &&
-		    appliance_passline(&cur, &u, &p) != 0) {
-			warnx("--passwords: more than two lines (A's, then "
-			    "B's)");
-			s = 0;
+		if (got < 0 || s < lo)
+			warnx("--passwords: line %d: not \"username password\" "
+			    "(A's, then B's)", s + 1);
+		else if (s == hi && appliance_passline(&cur, &u, &p) != 0) {
+			warnx("--passwords: more than %s (A's, then B's)",
+			    hi == 1 ? "one line" : "two lines");
+			got = -1;
 		}
 		appliance_passfile_free(buf);
-		return (s == UPGRADE_SLOTS ? 0 : -1);
+		return (got < 0 || s < lo ? -1 : s);
 	}
 	if (!isatty(STDIN_FILENO)) {
 		warnx("no --passwords file, and no terminal to ask on");
@@ -545,17 +547,19 @@ creds(const char *file, char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
 	}
 	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
-	for (s = 0; s < UPGRADE_SLOTS; s++) {
-		(void)snprintf(prompt, sizeof(prompt), "Slot %s username",
-		    slot_name[s]);
+	for (s = 0; s < hi; s++) {
+		(void)snprintf(prompt, sizeof(prompt), "Slot %s username%s",
+		    slot_name[s], s < lo ? "" : " (empty: none)");
 		if ((user[s] = ask_keep(prompt, &ulen[s])) == NULL)
 			return (-1);
+		if (s >= lo && user[s][0] == '\0')
+			break;
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s password",
 		    slot_name[s]);
 		if ((pass[s] = ask_keep(prompt, &plen[s])) == NULL)
 			return (-1);
 	}
-	return (0);
+	return (s);
 }
 
 /*
@@ -756,7 +760,8 @@ cmd_upgrade(int argc, char **argv)
 	if ((esp = esp_of(esp, dev)) == NULL)
 		goto out;
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
-	if (creds(passfile, user, ulen, pass, plen) != 0)
+	if (creds(passfile, UPGRADE_SLOTS, UPGRADE_SLOTS, user, ulen, pass,
+	    plen) < 0)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
@@ -1562,7 +1567,8 @@ cmd_session(int argc, char **argv)
 	if ((self = exe_near(NULL)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
-	if (creds(passfile, user, ulen, pass, plen) != 0)
+	if (creds(passfile, UPGRADE_SLOTS, UPGRADE_SLOTS, user, ulen, pass,
+	    plen) < 0)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
@@ -1576,6 +1582,430 @@ out:
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
+	}
+	free(self);
+	return (rc);
+}
+
+/*
+ * swmtool world: a world added with the install's questions, or one
+ * removed by its own credentials.  The world that
+ * opens -- the operator's -- gives the disk key, the boot image and the
+ * dom0's lines; rescue reaches no other world.
+ */
+struct world_in {
+	const char	*store, *fill, *repo, *efi, *newfile;
+	char		*user, *pass;		/* the opener's, wiped */
+	struct timespec	 stamp;
+};
+
+/* The keys world holds, in pages of their own: the opener's, then two. */
+struct world_keys {
+	struct keys_wrap	kw;
+	uint8_t			master[1 + UPGRADE_SLOTS][KEYS_MASTER_LEN];
+	uint8_t			disk[KEYS_DISK_KEY_LEN];
+	uint8_t			wrap[KEYS_WRAP_WIRE_LEN];
+};
+
+/*
+ * A world added: the plan keys of the opener's config c (its hostname,
+ * network and hotplug) and the install's questions for one world, laid
+ * out by appliance_worlds, each root filled in the jail, booting the
+ * opener's image boot; its passwords; made by provision into this
+ * install.  0, 1 refused (said), or -1.
+ */
+static int
+world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
+    const struct keys_config *c, const struct upgrade_blob *boot)
+{
+	struct install_answer	 ans;
+	struct appliance	*a = NULL;
+	struct statvfs		 ev, sv;
+	unsigned long long	 need, room;
+	uint8_t			 m[KEYS_MASTER_LEN];
+	char			*plan = NULL, *conf, path[64];
+	size_t			 plen = 0, i;
+	int			 fd = -1, test, parsed = 0, hit, rc = -1;
+	FILE			*f;
+
+	if ((conf = strndup((const char *)c->f[KEYS_CONFIG_CONF],
+	    c->len[KEYS_CONFIG_CONF])) == NULL)
+		return (-1);
+	if (strstr(conf, "\ndom0_net\t\t= dhcp\n") == NULL) {
+		warnx("world: the dom0 has no DHCP, and an install lays no "
+		    "other");
+		rc = 1;
+		goto out;
+	}
+	/* The parser's required keys too: a world added lays no disk. */
+	if ((f = open_memstream(&plan, &plen)) == NULL)
+		goto out;
+	fprintf(f, "base = dom0\nkeyboard = us\ndisk = only\ntimezone = UTC\n"
+	    "network = dhcp\nrepo = %s\nhostname = %.*s\n"
+	    "allow_hotplug = %s\n", in->repo, (int)c->len[KEYS_CONFIG_HOST],
+	    (const char *)c->f[KEYS_CONFIG_HOST], strstr(conf,
+	    "\nallow_hotplug\t\t= 1\n") != NULL ? "yes" : "no");
+	(void)plan_world(f, in->repo);
+	if (fclose(f) != 0)
+		goto out;
+	(void)snprintf(path, sizeof(path), "/proc/self/fd/%d", fd =
+	    memfd_create("world", MFD_CLOEXEC));
+	if (fd < 0 || write(fd, plan, plen) != (ssize_t)plen) {
+		warn("world: its plan");
+		goto out;
+	}
+	rc = answer_parse(path, &ans) != 0;
+	(void)ftruncate(fd, 0);		/* it names the world's users */
+	if (rc != 0)
+		goto out;
+	rc = -1;
+	parsed = 1;
+	if ((a = calloc(1, sizeof(*a))) == NULL ||
+	    (a->media.agent = strdup(SESSION_AGENT_PATH)) == NULL) {
+		warn("world");
+		goto out;
+	}
+	a->diskfd = -1;
+	a->media.image = boot->pt;
+	a->media.imagelen = boot->ptlen;
+	if (appliance_worlds(&ans, in->fill, "jail", a) != 0 ||
+	    appliance_passwords(a, in->newfile, 0) != 0)
+		goto out;
+	/* A credential that opens a world already would boot that one. */
+	for (i = 0; i < a->nslot; i++) {
+		hit = keys_unwrap(&k->kw, a->user[i], a->pass[i], m) >= 0;
+		explicit_bzero(m, sizeof(m));
+		if (hit) {
+			warnx("world: slot %zu: that username and password "
+			    "open a world already", i + 1);
+			rc = 1;
+			goto out;
+		}
+	}
+	/* The ESP's room: each slot's two blobs, the world's two, the wrap. */
+	need = a->nslot * (boot->ptlen + KEYS_CONFIG_MAX + 2ULL *
+	    KEYS_BLOB_OVERHEAD) + 2 * (KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD) +
+	    KEYS_WRAP_WIRE_LEN;
+	if (fstatvfs(espfd, &ev) != 0 || fstatvfs(sfd, &sv) != 0) {
+		warn("world: statvfs");
+		goto out;
+	}
+	if ((room = (unsigned long long)ev.f_bavail * ev.f_frsize) < need) {
+		warnx("world: the ESP has %llu KiB free, the world needs %llu",
+		    room >> 10, need >> 10);
+		rc = 1;
+		goto out;
+	}
+	/* Thin, swmdata's size, as an install makes them. */
+	for (i = 0; i < a->in.nimage; i++)
+		a->image[i].bytes = (uint64_t)sv.f_blocks * sv.f_frsize /
+		    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES;
+	a->in.release_pk = appliance_release_key(&test);
+	a->in.esp = in->efi;
+	a->in.wrap = &k->kw;
+	a->in.disk = k->disk;
+	a->in.storefd = sfd;
+	a->in.stamp = in->stamp;
+	if (a->in.release_pk == NULL || provision(&a->in) != 0)
+		goto out;
+	printf("world: added; its usernames boot it\n");
+	rc = 0;
+out:
+	if (fd >= 0)
+		(void)close(fd);
+	if (plan != NULL) {
+		explicit_bzero(plan, plen);
+		free(plan);
+	}
+	explicit_bzero(conf, strlen(conf));
+	free(conf);
+	if (parsed)
+		answer_free(&ans);
+	if (a != NULL) {
+		a->media.image = NULL;		/* boot's */
+		appliance_free(a);
+		free(a);
+	}
+	return (rc);
+}
+
+/* name under dirfd removed; one not there is gone already.  0, or -1. */
+static int
+unlink_said(int dirfd, const char *name, const char *what)
+{
+	if (unlinkat(dirfd, name, 0) == 0 || errno == ENOENT)
+		return (0);
+	warn("world: %s", what);
+	return (-1);
+}
+
+/*
+ * A world removed by its slots' credentials (from in->newfile or asked),
+ * never the opener's: its slots out of keys.wrap first, the commit (*wrote
+ * set); then its blobs on the ESP, its share blob and each image its
+ * configs name.  0, 1 refused (said), or -1.
+ */
+static int
+world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
+    int *wrote)
+{
+	static const int	 kind[] = { KEYS_BLOB_BOOT, KEYS_BLOB_CONFIG,
+	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE };
+	struct upgrade_blob	 cfg;
+	struct keys_config	 c;
+	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	char			 lab[4 * SESSION_MAX][SESSION_IMAGE_LABEL_MAX + 1];
+	char			 name[KEYS_BLOB_NAME_LEN + 1], img[PATH_MAX];
+	char			*conf = NULL, *l, *b;
+	const char		*v;
+	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
+	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, nlab = 0, vl, j;
+	int			 n, s, idx[UPGRADE_SLOTS], renamed = 0, late = 0;
+	int			 rc = 1;
+
+	memset(&cfg, 0, sizeof(cfg));
+	if ((n = creds(in->newfile, 1, UPGRADE_SLOTS, user, ulen, pass,
+	    plen)) < 0)
+		goto out;
+	for (s = 0; s < n; s++) {
+		idx[s] = keys_unwrap(&k->kw, user[s], pass[s],
+		    k->master[1 + s]);
+		explicit_bzero(pass[s], strlen(pass[s]));
+		if (idx[s] < 0) {
+			warnx("slot %s: no world opens with that username and "
+			    "password", slot_name[s]);
+			goto out;
+		}
+	}
+	if (n == UPGRADE_SLOTS && (idx[0] == idx[1] ||
+	    timingsafe_bcmp(k->master[1], k->master[2], KEYS_MASTER_LEN) !=
+	    0)) {
+		warnx("A and B are not one world");
+		goto out;
+	}
+	if (timingsafe_bcmp(k->master[0], k->master[1], KEYS_MASTER_LEN) ==
+	    0) {
+		warnx("world: the world that opened is not removed");
+		goto out;
+	}
+	/* Its images, each a line of a config names. */
+	rc = -1;
+	for (s = 0; s < n; s++) {
+		if (blob_open(espfd, k->master[1], KEYS_BLOB_CONFIG, user[s],
+		    s, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
+		    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0 ||
+		    (conf = strndup((const char *)c.f[KEYS_CONFIG_CONF],
+		    c.len[KEYS_CONFIG_CONF])) == NULL) {
+			warnx("slot %s's config does not open", slot_name[s]);
+			goto out;
+		}
+		blob_free(&cfg);
+		if (s == 0 && ((b = strstr(conf, "# world_slots\t\t= ")) ==
+		    NULL || atoi(b + 17) != n)) {
+			warnx("world: slot A's config says %s slots: give each "
+			    "of them", b == NULL ? "no count of its" :
+			    atoi(b + 17) == 1 ? "one" : "two");
+			rc = 1;
+			goto out;
+		}
+		for (l = conf; *l != '\0'; l = NEXT_LINE(l))
+			if ((strncmp(l, "session_image[", 14) == 0 ||
+			    strncmp(l, "session_home[", 13) == 0) &&
+			    l[strcspn(l, "=\n")] == '=' && (v = line_val(l,
+			    &vl), vl < sizeof(img))) {
+				if (nlab == 4 * SESSION_MAX) {
+					warnx("world: more images than %d",
+					    4 * SESSION_MAX);
+					goto out;
+				}
+				memcpy(img, v, vl);
+				img[vl] = '\0';
+				if ((b = strrchr(img, '/')) != NULL &&
+				    session_image_label_valid(b + 1))
+					(void)strlcpy(lab[nlab++], b + 1,
+					    sizeof(lab[0]));
+			}
+		explicit_bzero(conf, strlen(conf));
+		free(conf);
+		conf = NULL;
+	}
+	/* Its slots out, the later first: keys.wrap written is the commit. */
+	if (n == UPGRADE_SLOTS && idx[0] < idx[1]) {
+		s = idx[0];
+		idx[0] = idx[1];
+		idx[1] = s;
+	}
+	for (s = 0; s < n; s++)
+		(void)keys_slot_del(&k->kw, (unsigned int)idx[s]);
+	if (keys_serialize(&k->kw, k->wrap, sizeof(k->wrap)) == 0 ||
+	    provision_replace_at(espfd, PROVISION_WRAP_NAME, k->wrap,
+	    KEYS_WRAP_WIRE_LEN, &renamed) != 0) {
+		/* Past the rename the slots are gone: so do its files. */
+		warnx("world: %s %s", PROVISION_WRAP_NAME, renamed ? "may not "
+		    "be on the disk yet; its files go" : "is not written; the "
+		    "world is as it was");
+		if (!renamed)
+			goto out;
+		late = 1;
+	}
+	*wrote = 1;
+	/* Then what it held, which nothing opens now. */
+	rc = late ? -1 : 0;
+	for (j = 0; j < sizeof(kind) / sizeof(kind[0]); j++)
+		for (s = 0; s < (j < 2 ? n : 1); s++)
+			if (keys_blob_name(k->master[1], kind[j], j < 2 ?
+			    user[s] : NULL, name) != 0 ||
+			    unlink_said(kind[j] == KEYS_BLOB_SHARE ? sfd : espfd,
+			    name, "a blob of the world") != 0)
+				rc = -1;
+	for (j = 0; j < nlab; j++)
+		if (unlink_said(sfd, lab[j], "an image of the world") != 0)
+			rc = -1;
+	printf("world: removed%s\n", rc == 0 ? "" : "; some of its files stay");
+out:
+	blob_free(&cfg);
+	free(conf);
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		cred_free(user[s], ulen[s]);
+		cred_free(pass[s], plen[s]);
+	}
+	return (rc);
+}
+
+static int
+world_on(int espfd, void *arg)
+{
+	static const char *const acts[] = { "add", "remove", NULL };
+	struct world_in		*in = arg;
+	struct world_keys	*k = NULL;
+	struct upgrade_blob	 cfg, boot, disk;
+	struct keys_config	 c;
+	struct prov_sig		 sig;
+	struct timespec		 ts[2];
+	char			*act = NULL;
+	int			 sfd = -1, wrote = 0, rc = -1;
+
+	memset(&cfg, 0, sizeof(cfg));
+	memset(&boot, 0, sizeof(boot));
+	memset(&disk, 0, sizeof(disk));
+	/* Asked before a key is held. */
+	act = ask_choice("World: add one, or remove one", acts, "add");
+	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
+	    provision_hold(&sig) != 0)
+		goto early;
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", in->store);
+		goto out;
+	}
+	if ((k = provision_pages(sizeof(*k), "the world's keys")) == NULL ||
+	    wrap_open(espfd, "world", &k->kw) != 0)
+		goto out;
+	if (keys_unwrap(&k->kw, in->user, in->pass, k->master[0]) < 0) {
+		warnx("world: no world opens with that username and password");
+		goto out;
+	}
+	explicit_bzero(in->pass, strlen(in->pass));
+	if (strcmp(act, "remove") == 0)
+		rc = world_del(in, espfd, sfd, k, &wrote);
+	else if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, in->user,
+	    UPGRADE_SLOTS, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
+	    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0 ||
+	    blob_open(espfd, k->master[0], KEYS_BLOB_DISK, NULL, UPGRADE_SLOTS,
+	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &disk) != 0 ||
+	    disk.ptlen != KEYS_DISK_KEY_LEN ||
+	    blob_open(espfd, k->master[0], KEYS_BLOB_BOOT, in->user,
+	    UPGRADE_SLOTS, KEYS_BOOT_BLOB_MAX, &boot) != 0)
+		warnx("world: its config, disk key or boot image does not open");
+	else {
+		memcpy(k->disk, disk.pt, sizeof(k->disk));
+		blob_free(&disk);
+		rc = world_add(in, espfd, sfd, k, &c, &boot);
+		wrote = 1;	/* blobs made, or made and removed */
+	}
+	rc = rc == 0 ? 0 : -1;
+out:
+	if (sfd >= 0 && wrote && session_store_stamp(sfd) != 0) {
+		warnx("world: the store's times are not one");
+		rc = -1;
+	}
+	ts[0] = ts[1] = in->stamp;
+	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
+		warnx("world: the ESP's times are not one");
+		rc = -1;
+	}
+	if (sfd >= 0)
+		(void)close(sfd);
+	blob_free(&boot);
+	blob_free(&disk);
+	blob_free(&cfg);
+	explicit_bzero(&c, sizeof(c));
+	provision_pages_free(k, sizeof(*k));
+	provision_release(&sig);
+early:
+	update_unlock(espfd);
+	explicit_bzero(in->pass, strlen(in->pass));
+	free(act);
+	return (rc);
+}
+
+int
+cmd_world(int argc, char **argv)
+{
+	struct world_in	 in;
+	char		 dev[UPGRADE_DEV_MAX];
+	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	const char	*passfile = NULL, *esp = NULL;
+	char		*self = NULL;
+	size_t		 ulen[UPGRADE_SLOTS] = { 0, 0 };
+	size_t		 plen[UPGRADE_SLOTS] = { 0, 0 };
+	int		 i, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	in.repo = INSTALL_REPO_DEFAULT;
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
+			passfile = argv[++i];
+		else if (strcmp(argv[i], "--new") == 0 && i + 1 < argc)
+			in.newfile = argv[++i];
+		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
+			esp = argv[++i];
+		else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc &&
+		    answer_valid("repo", argv[i + 1]))
+			in.repo = argv[++i];
+		else {
+			fprintf(stderr, "usage: swmtool world [--passwords "
+			    "<file>] [--new <file>] [--esp <dev>] [--repo "
+			    "<url>]\n");
+			return (2);
+		}
+	}
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	if (geteuid() != 0) {
+		warnx("world must run as root (it mounts the ESP)");
+		return (1);
+	}
+	if ((esp = esp_of(esp, dev)) == NULL)
+		goto out;
+	in.efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	if ((self = exe_near(NULL)) == NULL)
+		goto out;
+	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
+	if (creds(passfile, 1, 1, user, ulen, pass, plen) < 0)
+		goto out;
+	in.user = user[0];
+	in.pass = pass[0];
+	if (provision_now(&in.stamp) != 0 ||
+	    upgrade_mounted(esp, in.efi, world_on, &in) != 0)
+		goto out;
+	rc = 0;
+out:
+	for (i = 0; i < UPGRADE_SLOTS; i++) {
+		cred_free(user[i], ulen[i]);
+		cred_free(pass[i], plen[i]);
 	}
 	free(self);
 	return (rc);

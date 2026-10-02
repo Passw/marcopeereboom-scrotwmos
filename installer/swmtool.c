@@ -717,7 +717,9 @@ usage(void)
 	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
 	    "       swmtool session [--passwords <file>] [--esp <dev>]\n"
 	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
-	    "                     new|join|leave <user> ...\n");
+	    "                     new|join|leave <user> ...\n"
+	    "       swmtool world [--passwords <file>] [--new <file>] "
+	    "[--esp <dev>]\n");
 }
 
 int
@@ -772,6 +774,8 @@ main(int argc, char **argv)
 		return (cmd_add(argc - 1, argv + 1));
 	if (strcmp(argv[1], "session") == 0)
 		return (cmd_session(argc - 1, argv + 1));
+	if (strcmp(argv[1], "world") == 0)
+		return (cmd_world(argc - 1, argv + 1));
 
 	usage();
 	return (2);

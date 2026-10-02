@@ -150,6 +150,15 @@ struct prov_install {
 	 * provision_now.  None refuses the install.
 	 */
 	struct timespec		 stamp;
+	/*
+	 * A world added to an install (swmtool world): its keys.wrap, its
+	 * disk key and its store, open, in place of a swmdata.  The worlds'
+	 * slots join wrap's, written over keys.wrap last; a failure removes
+	 * the blobs and images made too.  NULL: a new install.
+	 */
+	const struct keys_wrap	*wrap;
+	const uint8_t		*disk;		/* KEYS_DISK_KEY_LEN */
+	int			 storefd;
 };
 int	provision(const struct prov_install *in);
 /* Now, as an install stamp: whole seconds, rounded down to even. */

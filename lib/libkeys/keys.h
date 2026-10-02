@@ -167,6 +167,12 @@ int	keys_unwrap(const struct keys_wrap *kw, const char *user,
 	    const char *pass, uint8_t master_out[KEYS_MASTER_LEN]);
 
 /*
+ * Remove slot, the slots after it moved down one (keys_slot_add takes the
+ * next index), the last wiped.  Returns 0, or -1 on a bad index.
+ */
+int	keys_slot_del(struct keys_wrap *kw, unsigned int slot);
+
+/*
  * Re-wrap slot with the same master under a new credential (a password
  * change): the master is unchanged, so no data is re-encrypted.  Atomic --
  * the existing slot is preserved and only replaced once the new wrap

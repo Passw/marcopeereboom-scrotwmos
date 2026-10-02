@@ -144,6 +144,15 @@ char	*appliance_keymap(const char *dir);
 int	appliance_compute(const struct install_answer *ans,
 	    const struct appliance_target *t, struct appliance *a);
 
+/*
+ * appliance_compute's worlds alone: from ans and a->media (the boot image
+ * and the agent), each slot's config and user, each world, and the
+ * images, each root filled by "fill <how> ..." (root at install, jail in
+ * rescue), into a->in.  No disk, ESP or swmdata.  0, or -1 said.
+ */
+int	appliance_worlds(const struct install_answer *ans, const char *fill,
+	    const char *how, struct appliance *a);
+
 /* The machine's RAM in bytes (MemTotal), or 0 if it cannot be read. */
 unsigned long long	appliance_ram(void);
 
@@ -258,6 +267,8 @@ int	cmd_passwd(int argc, char **argv);
 int	cmd_add(int argc, char **argv);
 /* `swmtool session ...': a world's sessions changed, in rescue. */
 int	cmd_session(int argc, char **argv);
+/* `swmtool world ...': a world added or removed, in rescue. */
+int	cmd_world(int argc, char **argv);
 
 /*
  * A session's lines in a slot's dom0.conf, the install's and rescue's: its

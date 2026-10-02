@@ -716,6 +716,26 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 	return (decoy);
 }
 
+int
+plan_world(FILE *f, const char *repo)
+{
+	const char *const	 kinds[] = { "ab", "decoy", "rescue", NULL };
+	char			*k;
+
+	k = ask_choice("Its kind", kinds, "ab");
+	ask_world(f, k, "xbps-fetch", "xbps-query", repo);
+	free(k);
+	free(names[--nnames]);
+	while (ntaken > 0) {
+		ntaken--;
+		explicit_bzero(taken[ntaken], strlen(taken[ntaken]));
+		free(taken[ntaken]);
+	}
+	while (nvnames > 0)
+		free(vnames[--nvnames]);
+	return (0);
+}
+
 /* av run, its words to /dev/null: did it exit 0?  1 or 0. */
 static int
 quiet(const char *const av[])
