@@ -16,8 +16,8 @@
 
 /*
  * net_dhcp_run -- the monitor's side of the dom0 DHCP client, run the way
- * privsep.c runs it, on a named interface, for test_net_dhcp.sh.  Root, in
- * a throwaway network namespace.  It prints the engine's sandbox a second
+ * privsep.c runs it, on a named interface, for test_net_dhcp_wire.c.
+ * Root, in a throwaway network namespace.  It prints the engine's sandbox a second
  * in, then one line per change of lease, and stops the engine at the end;
  * net_dhcp itself logs how the engine ended.  The engine is this binary
  * exec'd again (net_dhcp_engine_main), as it is swm-wl in the dom0.

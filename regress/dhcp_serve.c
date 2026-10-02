@@ -15,7 +15,7 @@
  */
 
 /*
- * dhcp_serve -- a scripted DHCP server for test_net_dhcp.sh.  It answers
+ * dhcp_serve -- a scripted DHCP server for test_net_dhcp_wire.c.  It answers
  * on one interface, from 10.9.0.1, with 10.9.0.50/24, router 10.9.0.1,
  * name servers 10.9.0.53 and 9.9.9.9, time server 10.9.0.123 (option 42,
  * 3d), and a lease of LEASE seconds.  The mode bends it:

@@ -19,7 +19,7 @@
  * engine builds, the parser that reads hostile replies, the lease clocks,
  * the monitor's check of an engine record and its dispatch of one (over a
  * socketpair, the refusals, which touch no NIC), and the resolver file.
- * No root.  The live exchange is test_net_dhcp.sh (root, network
+ * No root.  The live exchange is test_net_dhcp_wire.c (root, network
  * namespaces); the link's up edge on a wire, test_dhcp_link.c.
  * And the up edge's pieces: the edge, the IFF_UP gate, net_dhcp_link.
  * Built with SWM_DOM0_DHCP from net_dhcp.c directly.

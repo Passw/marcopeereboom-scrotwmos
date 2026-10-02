@@ -52,7 +52,7 @@ BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
-NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link
+NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
 
@@ -273,13 +273,18 @@ $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 $(B)/net_udp: net_udp.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ net_udp.c
 
-# Helpers for the dom0 DHCP wire test (test_net_dhcp.sh, root): the
+# Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the
 # monitor side built in (SWM_DOM0_DHCP), and a scripted server.
 $(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ net_dhcp_run.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/dhcp_serve: dhcp_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
+
+# The dom0 DHCP wire test (root): the two helpers above on a veth.  Named
+# apart from test_net_dhcp, the parse and lease check (no root).
+$(B)/test_net_dhcp_wire: test_net_dhcp_wire.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_dhcp_wire.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # 4c-2 on a wire, in C (root): the engine told the link came up again,
 # dhcp_serve its server; the monitor side built in, as test_net_dhcp.
@@ -1155,7 +1160,7 @@ check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_ISO) $(NET_DHCP) $(B)/test_d
 	@sudo -n env FAIL_ON_SKIP=1 sh test_net_isolation.sh $(B)
 	@echo ""
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
-	@sudo -n env FAIL_ON_SKIP=1 sh test_net_dhcp.sh $(B)
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_dhcp_wire $(B)
 	@echo ""
 	@echo "=== Running the DHCP engine told its link came up ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dhcp_link $(B)/dhcp_serve
