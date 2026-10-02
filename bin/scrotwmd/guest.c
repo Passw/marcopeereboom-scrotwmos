@@ -135,7 +135,7 @@
  * PID 1 never writes for itself, at most this many bytes a boot.
  *
  * The number matters, and it is smaller than the host's: the VMM cuts
- * the whole serial at SERIAL_BUDGET (vmm/arch_x86_64.c) and drops
+ * the whole serial at SERIAL_BUDGET (vmm/serial.c) and drops
  * every byte after it, PID 1's included.  A relay budget above that
  * one would never bind — the userland would spend the host's cap
  * first and take PID 1's verdict down with it, which is the one line

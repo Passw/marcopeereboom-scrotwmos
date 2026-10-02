@@ -568,23 +568,20 @@ main(int argc, char **argv)
 	const char		*np;
 
 	/*
-	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
-	 * streams are set up so stdio never lazily allocates a buffer
-	 * after the seccomp filter is up — the allocation fstats and
-	 * ioctls the descriptor, which the filter refuses.  Both get an
-	 * explicit buffer here and neither touches the descriptor's
-	 * buffering again once the guest runs.
+	 * One write(2) per log line; see bin/swm-wl/main.c for why.  stderr
+	 * is set up so stdio never lazily allocates a buffer after the
+	 * seccomp filter is up -- the allocation fstats and ioctls the
+	 * descriptor, which the filter refuses.  It gets an explicit buffer
+	 * here and its buffering is not touched again once the guest runs.
 	 *
-	 * The guest's serial is line-buffered for the same reason
-	 * stderr is, and it is not optional: a port write is one byte,
-	 * so an unbuffered stdout is one write(2) per character, and
-	 * when two VMMs share this descriptor — which they do whenever
-	 * a compositor runs more than one VM session — their guests'
-	 * lines interleave a byte at a time.  Anything reading that
-	 * stream for a line then reads neither guest's.  A newline is
-	 * the unit a reader wants, so it is the unit written.
+	 * The guest's serial is one write(2) per line for the same reason,
+	 * and it is not optional: a port write is one byte, and when two
+	 * VMMs share our stdout -- which they do whenever a compositor runs
+	 * more than one VM session -- their guests' lines would interleave
+	 * a byte at a time.  serial.c holds a line and writes it whole, on
+	 * stdout's descriptor, with no stdio buffer (serial_start).
 	 */
-	static char		logbuf[BUFSIZ], serialbuf[BUFSIZ];
+	static char		logbuf[BUFSIZ];
 
 	/*
 	 * No other process of our uid reads our memory or our descriptors
@@ -594,7 +591,7 @@ main(int argc, char **argv)
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(VMM_EXIT_FAILURE, "PR_SET_DUMPABLE");
 	(void)setvbuf(stderr, logbuf, _IOLBF, sizeof(logbuf));
-	(void)setvbuf(stdout, serialbuf, _IOLBF, sizeof(serialbuf));
+	serial_start();
 	/*
 	 * The guest's serial console rides our stdout, and the verifier
 	 * reads the index from a pipe we write.  A reader that went away

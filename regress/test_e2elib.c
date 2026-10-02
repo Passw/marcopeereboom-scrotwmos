@@ -59,6 +59,7 @@
 #include "tally.h"
 #define VMSW_RE_TABLE
 #include "vmsw_re.h"
+#include "vmm/vmm.h"
 
 #define ROOT_ROWS	19
 #define NOBODY		65534
@@ -269,16 +270,56 @@ test_log(void)
 }
 
 /*
+ * The progname a dom0 line begins with, or NULL for none: "swm-wl: " for
+ * the compositor and monitor, "swm-vmm: " for the VMM's own stderr.
+ */
+static const char *
+dom0_progname(const char *hit)
+{
+	static const char	*progs[] = { "swm-wl: ", "swm-vmm: ", NULL };
+	int			 i;
+
+	for (i = 0; progs[i] != NULL; i++)
+		if (strncmp(hit, progs[i], strlen(progs[i])) == 0)
+			return (progs[i]);
+	return (NULL);
+}
+
+static int
+prefixed(const char *s, const char *pfx)
+{
+	return (strncmp(s, pfx, strlen(pfx)) == 0);
+}
+
+/* 1, said, when re takes line, a forge of another writer's. */
+static int
+forged(const char *re, const char *line)
+{
+	if (!e2e_match(re, line))
+		return (0);
+	printf("    forged: /%s/ on '%s'\n", re, line);
+	return (1);
+}
+
+/*
  * Every pattern test_vm_switch reads the log with: a line it must match,
- * taken from what the code prints, and a near miss it must not.
+ * taken from what the code prints, and a near miss it must not.  Each is
+ * also anchored to its writer (RE_DOM0, RE_VMM or RE_GUEST): a guest's
+ * copy of a dom0 line, or a dom0 copy of a guest's, must miss.
  */
 static void
 test_patterns(void)
 {
 	const struct vmsw_re	*r;
-	char			 re[512];
-	int			 bad = 0, n = 0;
+	const char		*prog;
+	char			 re[512], frame[SERIAL_PREFIX_MAX], f[1024];
+	size_t			 fl;
+	int			 bad = 0, anch = 0, n = 0;
 
+	(void)snprintf(frame, sizeof(frame), SERIAL_PREFIX_FMT, 7);
+	fl = strlen(frame);
+	tally_check(strcmp(frame, "vmm 7| ") == 0,
+	    "patterns: the table's guest frame is the VMM's, of pid 7");
 	for (r = vmsw_res; r->re != NULL; r++, n++) {
 		if (vmsw_fill(re, sizeof(re), r->re, r->arg) != 0 ||
 		    strstr(re, "%s") != NULL) {
@@ -294,9 +335,42 @@ test_patterns(void)
 			printf("    matched: /%s/ on '%s'\n", re, r->miss);
 			bad++;
 		}
+		/*
+		 * The writer, from the anchor: a dom0 line copied by a
+		 * guest, or one with a guest's frame after its progname,
+		 * misses; a guest line without its frame misses.
+		 */
+		prog = dom0_progname(r->hit);
+		if (prefixed(r->re, RE_DOM0) || prefixed(r->re, RE_VMM)) {
+			(void)snprintf(f, sizeof(f), "%s%s", frame, r->hit);
+			anch += forged(re, f);
+			if (prog != NULL) {
+				(void)snprintf(f, sizeof(f), "%s%s%s", prog,
+				    frame, r->hit + strlen(prog));
+				anch += forged(re, f);
+			}
+		} else if (prefixed(r->re, RE_GUEST)) {
+			if (strncmp(r->hit, frame, fl) == 0)
+				anch += forged(re, r->hit + fl);
+		} else if (strcmp(r->re, RE_CMD_DNS) != 0 &&
+		    strcmp(r->re, RE_CMD_NTP) != 0 &&
+		    strcmp(r->re, RE_SOCKLOG) != 0 &&
+		    (prog != NULL || e2e_match(RE_GUEST, r->hit))) {
+			/*
+			 * Not RE_CMD_DNS or RE_CMD_NTP, matched within a line
+			 * RE_CMD_TRUNK found, nor RE_SOCKLOG, a failure's
+			 * context across writers: a dom0 or guest line left
+			 * unanchored.
+			 */
+			printf("    unanchored: /%s/ on '%s'\n", r->re,
+			    r->hit);
+			anch++;
+		}
 	}
 	tally_check(bad == 0 && n > 0,
 	    "patterns: each of %d matches its line, and not its near miss", n);
+	tally_check(anch == 0, "patterns: each is anchored to its writer; a "
+	    "guest's copy of a dom0 line, and a dom0 copy of a guest's, miss");
 }
 
 /* A shell that stays (no exec) with argv the test can read. */
@@ -1166,7 +1240,7 @@ main(int argc, char *argv[])
 	(void)snprintf(tmp, sizeof(tmp), "/tmp/e2elib.XXXXXX");
 	if (mkdtemp(tmp) == NULL)
 		return (1);
-	tally_plan(9 + 8 + 1 + 12 + 3 + 7 + ROOT_ROWS);
+	tally_plan(9 + 8 + 3 + 12 + 3 + 7 + ROOT_ROWS);
 	printf("=== e2e library tests ===\n");
 	test_tally();
 	test_log();

@@ -23,6 +23,7 @@
 #include "vmm/acpi.h"
 #include "vmm/vmm_exit.h"
 
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -297,6 +298,29 @@ int	arch_handle_exit(struct vm *vm);
  * with the reason said.
  */
 int	vmm_seccomp_install(int trunk);
+
+/*
+ * serial.c — the guest's console, as lines on our stdout.  Each begins
+ * with SERIAL_PREFIX_FMT of our pid; a guest's line is cut at
+ * SERIAL_LINE_MAX bytes, so a framed one is at most PIPE_BUF, written
+ * whole in one write(2).
+ */
+#define SERIAL_PREFIX_FMT	"vmm %d| "
+#define SERIAL_PREFIX_MAX	sizeof("vmm -2147483648| ")
+#define SERIAL_LINE_MAX		(PIPE_BUF - SERIAL_PREFIX_MAX)
+#define SERIAL_FRAME_MAX	(SERIAL_PREFIX_MAX + 2)
+#define SERIAL_BUDGET		(1UL * 1024 * 1024)
+/*
+ * One guest byte c, or EOF to end an open line, framed into out: the
+ * count put there.  At a line's start (*col 0) out holds at least
+ * SERIAL_FRAME_MAX bytes; past it, two.  *col is the line's guest
+ * bytes so far.
+ */
+size_t	serial_frame(const char *prefix, size_t *col, int c, char *out);
+/* Our prefix, and serial_end at exit: before any guest byte. */
+void	serial_start(void);
+void	serial_put(int c);
+void	serial_end(void);
 
 /* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */
 /* Refuses a bus fd that is not a socket; the only check on it. */

@@ -32,89 +32,116 @@
  * run's) .5 and .6.
  */
 
-#define RE_WAYLAND	"Running on Wayland display [^ ]+$"
-#define RE_DEVRUN	"time: a dev run: records judged and logged, none " \
-			"applied$"
-#define RE_LAUNCHED_F	"session %s: launched \\(pid [0-9]+, bus fd"
-#define RE_LAUNCHFAIL_F	"session %s: launch failed"
-#define RE_PORT_SW1	"session vmsw1: net port tag 2, guest " \
+/*
+ * Who writes a line: dom0 (swm-wl, its compositor and monitor), the VMM
+ * itself (swm-vmm's own stderr), or a guest, relayed over its serial
+ * console with swm-vmm's "vmm <pid>| " prefix (vmm/vmm.h SERIAL_PREFIX_FMT).
+ */
+#define RE_DOM0		"^swm-wl: "
+#define RE_VMM		"^swm-vmm: "
+#define RE_GUEST	"^vmm [0-9]+\\| "
+/*
+ * A guest's PID 1 says a line under its tag, "guest-std " and, once
+ * known, its session's name (bin/scrotwmd/guest.c guest_say); the net
+ * agent's lines have none.  net_dhcp's are warnx(3), under the guest
+ * program's name.
+ */
+#define RE_GSAY		RE_GUEST "(guest-std ([^ ]+ )?)?"
+#define RE_GWARN	RE_GUEST "[^ ]+: "
+
+#define RE_WAYLAND	RE_DOM0 "Running on Wayland display [^ ]+$"
+#define RE_DEVRUN	RE_DOM0 "time: a dev run: records judged and " \
+			"logged, none applied$"
+#define RE_LAUNCHED_F	RE_DOM0 "session %s: launched \\(pid [0-9]+, bus fd"
+#define RE_LAUNCHFAIL_F	RE_DOM0 "session %s: launch failed"
+#define RE_PORT_SW1	RE_DOM0 "session vmsw1: net port tag 2, guest " \
 			"100\\.64\\.0\\.10$"
-#define RE_PORT_SW2	"session vmsw2: net port tag 3, guest " \
+#define RE_PORT_SW2	RE_DOM0 "session vmsw2: net port tag 3, guest " \
 			"100\\.64\\.0\\.14$"
-#define RE_PORT_SW1_ANY	"session vmsw1: net port tag"
-#define RE_PORT_NONE	"session vmnone: net port"
-#define RE_STARTED	"trunk: started \\(pid [0-9]+\\)"
-#define RE_READY	"trunk: ready, generation [0-9]+"
-#define RE_UP2		"net: eth0\\.2 up$"
-#define RE_UP3		"net: eth0\\.3 up$"
-#define RE_DOWN2	"net: eth0\\.2 down$"
-#define RE_DOWN3	"net: eth0\\.3 down$"
-#define RE_IPADDR1	"ipaddr=100\\.64\\.0\\.10,"
-#define RE_IPADDR2	"ipaddr=100\\.64\\.0\\.14,"
-#define RE_LEASE	"net: dhcp: .* 10\\.9\\.0\\.50/24, " \
+#define RE_PORT_SW1_ANY	RE_DOM0 "session vmsw1: net port tag"
+#define RE_PORT_NONE	RE_DOM0 "session vmnone: net port"
+#define RE_STARTED	RE_DOM0 "trunk: started \\(pid [0-9]+\\)"
+#define RE_READY	RE_DOM0 "trunk: ready, generation [0-9]+"
+#define RE_UP2		RE_GSAY "net: eth0\\.2 up$"
+#define RE_UP3		RE_GSAY "net: eth0\\.3 up$"
+#define RE_DOWN2	RE_GSAY "net: eth0\\.2 down$"
+#define RE_DOWN3	RE_GSAY "net: eth0\\.3 down$"
+#define RE_IPADDR1	RE_GUEST ".*ipaddr=100\\.64\\.0\\.10,"
+#define RE_IPADDR2	RE_GUEST ".*ipaddr=100\\.64\\.0\\.14,"
+#define RE_LEASE	RE_GWARN "net: dhcp: .* 10\\.9\\.0\\.50/24, " \
 			"router 10\\.9\\.0\\.1,"
-#define RE_LEASE_ANY	"net: dhcp: .* 10\\.9\\.0\\.50/24"
-#define RE_MAC1		"net: mac 02:00:64:40:00:0a$"
-#define RE_MAC2		"net: mac 02:00:64:40:00:0e$"
-#define RE_MACT		"net: mac 02:00:00:00:00:01$"
-#define RE_CMDLINE	"cmdline: "
-#define RE_CMD_TRUNK	"cmdline: .*swm_net=trunk( |$)"
-#define RE_CMD_ROLE	"cmdline: .*swm_net="
+#define RE_LEASE_ANY	RE_GWARN "net: dhcp: .* 10\\.9\\.0\\.50/24"
+#define RE_MAC1		RE_VMM "net: mac 02:00:64:40:00:0a$"
+#define RE_MAC2		RE_VMM "net: mac 02:00:64:40:00:0e$"
+#define RE_MACT		RE_VMM "net: mac 02:00:00:00:00:01$"
+#define RE_CMDLINE	RE_VMM "cmdline: "
+#define RE_CMD_TRUNK	RE_VMM "cmdline: .*swm_net=trunk( |$)"
+#define RE_CMD_ROLE	RE_VMM "cmdline: .*swm_net="
 #define RE_CMD_DNS	" swm_dns=10\\.9\\.0\\.54( |$)"
 #define RE_CMD_NTP	" swm_ntp=10\\.9\\.0\\.124( |$)"
-#define RE_NETNS_F	"monitor: uplink %s, in a netns of its own$"
-#define RE_DNS_NET	"net: dns: clients to 10\\.9\\.0\\.54 \\(net_dns\\)"
-#define RE_RESOLV1	"resolv: 100\\.64\\.0\\.9: bound"
-#define RE_RESOLV2	"resolv: 100\\.64\\.0\\.13: made"
-#define RE_MEMORY	"net: memory available [0-9]+ kB"
-#define RE_NTP_NET	"net: ntp: swm-ntp on 10\\.9\\.0\\.124 \\(net_ntp\\)"
-#define RE_STEP_DEV	"time: step of [0-9]+ ns taken; a dev run applies none"
-#define RE_STEP_TAKEN	"time: step of .* taken"
-#define RE_STEP_REFUSED	"time: step of .* refused"
-#define RE_OFF_CLAMP	"time: offset of 18[0-9]{10} ns taken as [0-9]+, its " \
-			"budget"
-#define RE_OFF_WHOLE	"time: offset of .* ns taken; a dev run"
-#define RE_REFUSED	"net: dhcp: .*refused a lease from the engine"
-#define RE_NTP_NONE	"net: ntp: no servers"
-#define RE_ENGINE_EXIT	"net: dhcp: .*engine exited"
-#define RE_HELD1	"trunk: tag 1 held until"
-#define RE_HELD2	"trunk: tag 2 held until"
-#define RE_HELD3	"trunk: tag 3 held until"
-#define RE_DROPPED2	"trunk: tag 2 dropped by the net VM"
-#define RE_DROPPED3	"trunk: tag 3 dropped by the net VM"
-#define RE_FLUSH3	"net: tag 3: its conntrack flushed"
-#define RE_KILLED9	"trunk: killed by signal 9$"
-#define RE_AGENT_DROP	"net: a .* from the compositor dropped"
-#define RE_NOREPLY_F	"trunk: pid %s had no reply through the compositor"
-#define RE_NOREPLY_ANY_F "trunk: pid %s had no reply"
-#define RE_TRUNK_END	"trunk: (exited|killed)"
+#define RE_NETNS_F	RE_DOM0 "monitor: uplink %s, in a netns of its own$"
+#define RE_DNS_NET	RE_GSAY "net: dns: clients to 10\\.9\\.0\\.54 " \
+			"\\(net_dns\\)"
+#define RE_RESOLV1	RE_GUEST ".*resolv: 100\\.64\\.0\\.9: bound"
+#define RE_RESOLV2	RE_GUEST ".*resolv: 100\\.64\\.0\\.13: made"
+#define RE_MEMORY	RE_GSAY "net: memory available [0-9]+ kB"
+#define RE_NTP_NET	RE_GSAY "net: ntp: swm-ntp on 10\\.9\\.0\\.124 " \
+			"\\(net_ntp\\)"
+#define RE_STEP_DEV	RE_DOM0 "time: step of [0-9]+ ns taken; a dev run " \
+			"applies none"
+#define RE_STEP_TAKEN	RE_DOM0 "time: step of .* taken"
+#define RE_STEP_REFUSED	RE_DOM0 "time: step of .* refused"
+#define RE_OFF_CLAMP	RE_DOM0 "time: offset of 18[0-9]{10} ns taken as " \
+			"[0-9]+, its budget"
+#define RE_OFF_WHOLE	RE_DOM0 "time: offset of .* ns taken; a dev run"
+#define RE_REFUSED	RE_GWARN "net: dhcp: .*refused a lease from the engine"
+#define RE_NTP_NONE	RE_GSAY "net: ntp: no servers"
+#define RE_ENGINE_EXIT	RE_GWARN "net: dhcp: .*engine exited"
+#define RE_HELD1	RE_DOM0 "trunk: tag 1 held until"
+#define RE_HELD2	RE_DOM0 "trunk: tag 2 held until"
+#define RE_HELD3	RE_DOM0 "trunk: tag 3 held until"
+#define RE_DROPPED2	RE_DOM0 "trunk: tag 2 dropped by the net VM"
+#define RE_DROPPED3	RE_DOM0 "trunk: tag 3 dropped by the net VM"
+#define RE_FLUSH3	RE_GSAY "net: tag 3: its conntrack flushed"
+#define RE_KILLED9	RE_DOM0 "trunk: killed by signal 9$"
+#define RE_AGENT_DROP	RE_GSAY "net: a .* from the compositor dropped"
+#define RE_NOREPLY_F	RE_DOM0 "trunk: pid %s had no reply through the " \
+			"compositor"
+#define RE_NOREPLY_ANY_F RE_DOM0 "trunk: pid %s had no reply"
+#define RE_TRUNK_END	RE_DOM0 "trunk: (exited|killed)"
 #define RE_SOCKLOG	"(trunk|is a socket|launch)"
 /* The alerts, raised or merged into one held. */
-#define RE_A_KILLED	"alert #05020002\\.[0-9A-F]{8} .*\\) (raised|merged)$"
-#define RE_A_KILL	"alert #05030001\\.[0-9A-F]{8} .*\\) (raised|merged)$"
-#define RE_A_GONE	"alert #05050001\\.[0-9A-F]{8} .*\\) (raised|merged)$"
-#define RE_A_REFUSED	"alert #05050002\\.[0-9A-F]{8} .*\\) (raised|merged)$"
+#define RE_A_KILLED	RE_DOM0 "alert #05020002\\.[0-9A-F]{8} .*\\) " \
+			"(raised|merged)$"
+#define RE_A_KILL	RE_DOM0 "alert #05030001\\.[0-9A-F]{8} .*\\) " \
+			"(raised|merged)$"
+#define RE_A_GONE	RE_DOM0 "alert #05050001\\.[0-9A-F]{8} .*\\) " \
+			"(raised|merged)$"
+#define RE_A_REFUSED	RE_DOM0 "alert #05050002\\.[0-9A-F]{8} .*\\) " \
+			"(raised|merged)$"
 /* The uplink. */
-#define RE_CARRIER_F	"monitor: uplink %s carrier (up|down|unread) " \
+#define RE_CARRIER_F	RE_DOM0 "monitor: uplink %s carrier (up|down|unread) " \
 			"\\([0-9]+ changes\\)$"
-#define RE_CDOWN_F	"monitor: uplink %s carrier down \\([0-9]+ changes\\)$"
-#define RE_CUP_F	"monitor: uplink %s carrier up \\([0-9]+ changes\\)$"
-#define RE_UP_AGAIN	"net: uplink carrier up again " \
+#define RE_CDOWN_F	RE_DOM0 "monitor: uplink %s carrier down " \
+			"\\([0-9]+ changes\\)$"
+#define RE_CUP_F	RE_DOM0 "monitor: uplink %s carrier up " \
+			"\\([0-9]+ changes\\)$"
+#define RE_UP_AGAIN	RE_GSAY "net: uplink carrier up again " \
 			"\\([0-9]+, count [0-9]+\\)$"
-#define RE_HOLDS	"net: dhcp: [^ ]+: the lease holds$"
-#define RE_GONE_F	"monitor: uplink %s is gone; the net VM keeps its " \
-			"lease, with no carrier$"
-#define RE_TAKEN_F	"monitor: uplink %s taken again, as [^ ]+$"
-#define RE_OTHER_F	"monitor: uplink %s: another NIC holds its name " \
-			"\\([^,]+, 52:54:00:3a:00:02\\); not taken$"
+#define RE_HOLDS	RE_GWARN "net: dhcp: [^ ]+: the lease holds$"
+#define RE_GONE_F	RE_DOM0 "monitor: uplink %s is gone; the net VM " \
+			"keeps its lease, with no carrier$"
+#define RE_TAKEN_F	RE_DOM0 "monitor: uplink %s taken again, as [^ ]+$"
+#define RE_OTHER_F	RE_DOM0 "monitor: uplink %s: another NIC holds its " \
+			"name \\([^,]+, 52:54:00:3a:00:02\\); not taken$"
 /* The probes' lines, and what each field must read. */
-#define RE_PROBE_F	"\\[compositor %s\\] .*swmprobe nat=[RT]"
-#define RE_PROBE2_F	"\\[compositor %s\\] .*swmprob2 nat=[RT]"
-#define RE_PROBE0_F	"\\[compositor %s\\] .*swmprob0 gw=[RT]"
-#define RE_PROBE3_F	"\\[compositor %s\\] .*swmprob3 nat=[RT]"
-#define RE_RTT_F	"\\[compositor %s\\] .*swmrtt [0-9]"
-#define RE_BULK_F	"\\[compositor %s\\] .*swmbulk [0-9]"
-#define RE_DNS_F	"\\[compositor %s\\] .*swmdns [0-9]"
+#define RE_PROBE_F	RE_GUEST "\\[compositor %s\\] .*swmprobe nat=[RT]"
+#define RE_PROBE2_F	RE_GUEST "\\[compositor %s\\] .*swmprob2 nat=[RT]"
+#define RE_PROBE0_F	RE_GUEST "\\[compositor %s\\] .*swmprob0 gw=[RT]"
+#define RE_PROBE3_F	RE_GUEST "\\[compositor %s\\] .*swmprob3 nat=[RT]"
+#define RE_RTT_F	RE_GUEST "\\[compositor %s\\] .*swmrtt [0-9]"
+#define RE_BULK_F	RE_GUEST "\\[compositor %s\\] .*swmbulk [0-9]"
+#define RE_DNS_F	RE_GUEST "\\[compositor %s\\] .*swmdns [0-9]"
 #define RE_F_NAT	"nat=R "
 #define RE_F_NAT3	"nat=R$"
 #define RE_F_GWS	"gw=T124 .*wh=T124 "
@@ -127,9 +154,11 @@
 			"100\\.64\\.0\\.13$"
 #define RE_F_PROBE0	"gw=R nat=T124$"
 /* A container on the switch (stage 5; runs 4 and 5). */
-#define RE_CT_SWITCH_F	"session %s: nat, on the switch: the net VM routes it$"
-#define RE_CT_NONE_F	"session %s: nat, but no net VM routes it: no network$"
-#define RE_PORT_F	"session %s: net port tag [0-9]+, guest "
+#define RE_CT_SWITCH_F	RE_DOM0 "session %s: nat, on the switch: the net VM " \
+			"routes it$"
+#define RE_CT_NONE_F	RE_DOM0 "session %s: nat, but no net VM routes it: " \
+			"no network$"
+#define RE_PORT_F	RE_DOM0 "session %s: net port tag [0-9]+, guest "
 /*
  * A container's program says its line through its scrotwmd's log, not a
  * guest's relay: a VM's line begins "[compositor ", never with a time.
@@ -138,15 +167,15 @@
 			"swmprobc nat=[RT]"
 #define RE_PROBEI	"^[0-9:.]+ \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
 			"swmprobi id=[0-9]+ "
-#define RE_PROBE4_F	"\\[compositor %s\\] .*swmprob4 nat=[RT]"
+#define RE_PROBE4_F	RE_GUEST "\\[compositor %s\\] .*swmprob4 nat=[RT]"
 #define RE_F_CT		"nat=R gw=T124 x=T124 lan=T124$"
 #define RE_F_CTNONE	"nat=T1 "
 #define RE_F_P4		"nat=R ct=T124$"
-#define RE_HELD_F	"trunk: tag %s held until"
-#define RE_DROPPED_F	"trunk: tag %s dropped by the net VM"
-#define RE_UP_F		"net: eth0\\.%s up$"
-#define RE_DOWN_F	"net: eth0\\.%s down$"
-#define RE_FLUSH_F	"net: tag %s: its conntrack flushed"
+#define RE_HELD_F	RE_DOM0 "trunk: tag %s held until"
+#define RE_DROPPED_F	RE_DOM0 "trunk: tag %s dropped by the net VM"
+#define RE_UP_F		RE_GSAY "net: eth0\\.%s up$"
+#define RE_DOWN_F	RE_GSAY "net: eth0\\.%s down$"
+#define RE_FLUSH_F	RE_GSAY "net: tag %s: its conntrack flushed"
 /* The servers' logs. */
 #define RE_SRV_UP	"^dhcp_serve: up on "
 #define RE_SRV_REBOOT	"^dhcp_serve: seen [0-9]+ REQUEST reboot xid "
@@ -216,20 +245,28 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "swm-wl: trunk: the launch failed" },
 	{ RE_READY, NULL, "swm-wl: trunk: ready, generation 1",
 	    "swm-wl: trunk: ready" },
-	{ RE_UP2, NULL, "net: eth0.2 up", "net: eth0.3 up" },
-	{ RE_UP3, NULL, "net: eth0.3 up", "net: eth0.33 up" },
-	{ RE_DOWN2, NULL, "net: eth0.2 down", "net: eth0.2 up" },
-	{ RE_DOWN3, NULL, "net: eth0.3 down", "net: eth0x3 down" },
-	{ RE_IPADDR1, NULL, "     device=eth0, hwaddr=02:00:64:40:00:0a, "
-	    "ipaddr=100.64.0.10, mask=255.255.255.252",
-	    "     device=eth0, ipaddr=100.64.0.100, mask=255.255.255.252" },
-	{ RE_IPADDR2, NULL, "     device=eth0, ipaddr=100.64.0.14, mask=x",
-	    "     device=eth0, ipaddr=100.64.0.140, mask=x" },
-	{ RE_LEASE, NULL, "net: dhcp: eth0 10.9.0.50/24, router 10.9.0.1, "
-	    "2 name servers", "net: dhcp: eth0 10.9.0.50/24, router "
-	    "10.9.0.10, 2 name servers" },
-	{ RE_LEASE_ANY, NULL, "net: dhcp: eth0 10.9.0.50/24, router 10.9.0.1, "
-	    "2 name servers", "net: dhcp: eth0 10.9.0.51/24, router 10.9.0.1, "
+	{ RE_UP2, NULL, "vmm 7| guest-std net: eth0.2 up",
+	    "vmm 7| guest-std net: eth0.3 up" },
+	{ RE_UP3, NULL, "vmm 7| guest-std net: eth0.3 up",
+	    "vmm 7| guest-std net: eth0.33 up" },
+	{ RE_DOWN2, NULL, "vmm 7| guest-std net: eth0.2 down",
+	    "vmm 7| guest-std net: eth0.2 up" },
+	{ RE_DOWN3, NULL, "vmm 7| guest-std vmnet net: eth0.3 down",
+	    "vmm 7| guest-std vmnet net: eth0x3 down" },
+	{ RE_IPADDR1, NULL, "vmm 7|      device=eth0, hwaddr=02:00:64:40:00:0a,"
+	    " ipaddr=100.64.0.10, mask=255.255.255.252",
+	    "vmm 7|      device=eth0, ipaddr=100.64.0.100, " \
+	    "mask=255.255.255.252" },
+	{ RE_IPADDR2, NULL, "vmm 7|      device=eth0, ipaddr=100.64.0.14, "
+	    "mask=x",
+	    "vmm 7|      device=eth0, ipaddr=100.64.0.140, mask=x" },
+	{ RE_LEASE, NULL, "vmm 7| scrotwmd: net: dhcp: eth0 10.9.0.50/24, "
+	    "router 10.9.0.1, 2 name servers",
+	    "vmm 7| scrotwmd: net: dhcp: eth0 10.9.0.50/24, router 10.9.0.10, "
+	    "2 name servers" },
+	{ RE_LEASE_ANY, NULL, "vmm 7| scrotwmd: net: dhcp: eth0 10.9.0.50/24, "
+	    "router 10.9.0.1, 2 name servers",
+	    "vmm 7| scrotwmd: net: dhcp: eth0 10.9.0.51/24, router 10.9.0.1, "
 	    "2 name servers" },
 	{ RE_MAC1, NULL, "swm-vmm: net: mac 02:00:64:40:00:0a",
 	    "swm-vmm: net: mac 02:00:64:40:00:0a0" },
@@ -251,17 +288,21 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_NETNS_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a, in a "
 	    "netns of its own", "swm-wl: monitor: uplink swmu4242a is gone; "
 	    "the net VM keeps its lease, with no carrier" },
-	{ RE_DNS_NET, NULL, "net: dns: clients to 10.9.0.54 (net_dns)",
-	    "net: dns: clients to 10.9.0.53 (the lease)" },
-	{ RE_RESOLV1, NULL, "[compositor vmsw1] resolv: 100.64.0.9: bound",
-	    "[compositor vmsw1] resolv: 100.64.0.99: bound" },
-	{ RE_RESOLV2, NULL, "[compositor vmsw2] resolv: 100.64.0.13: made",
-	    "[compositor vmsw2] resolv: 100.64.0.13: bound" },
-	{ RE_MEMORY, NULL, "net: memory available 400000 kB; conntrack max "
-	    "57344, buckets 16384, time_wait 30", "net: memory available "
-	    "unknown" },
-	{ RE_NTP_NET, NULL, "net: ntp: swm-ntp on 10.9.0.124 (net_ntp)",
-	    "net: ntp: swm-ntp on 10.9.0.123 (the lease)" },
+	{ RE_DNS_NET, NULL, "vmm 7| guest-std net: dns: clients to 10.9.0.54 "
+	    "(net_dns)",
+	    "vmm 7| guest-std net: dns: clients to 10.9.0.53 (the lease)" },
+	{ RE_RESOLV1, NULL, "vmm 7| [compositor vmsw1] resolv: 100.64.0.9: "
+	    "bound",
+	    "vmm 7| [compositor vmsw1] resolv: 100.64.0.99: bound" },
+	{ RE_RESOLV2, NULL, "vmm 7| [compositor vmsw2] resolv: 100.64.0.13: "
+	    "made",
+	    "vmm 7| [compositor vmsw2] resolv: 100.64.0.13: bound" },
+	{ RE_MEMORY, NULL, "vmm 7| guest-std net: memory available 400000 kB; "
+	    "conntrack max 57344, buckets 16384, time_wait 30",
+	    "vmm 7| guest-std net: memory available unknown" },
+	{ RE_NTP_NET, NULL, "vmm 7| guest-std net: ntp: swm-ntp on 10.9.0.124 "
+	    "(net_ntp)",
+	    "vmm 7| guest-std net: ntp: swm-ntp on 10.9.0.123 (the lease)" },
 	{ RE_STEP_DEV, NULL, "swm-wl: time: step of 181000000000 ns taken; a "
 	    "dev run applies none", "swm-wl: time: step of 181000000000 ns "
 	    "refused, too big (1 refused)" },
@@ -278,12 +319,14 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_OFF_WHOLE, NULL, "swm-wl: time: offset of 5 ns taken; a dev run "
 	    "applies none", "swm-wl: time: offset of 5 ns taken as 4, its "
 	    "budget; a dev run applies none" },
-	{ RE_REFUSED, NULL, "net: dhcp: eth0: refused a lease from the engine",
-	    "net: dhcp: eth0: apply the lease" },
-	{ RE_NTP_NONE, NULL, "net: ntp: no servers", "net: ntp: swm-ntp on "
-	    "10.9.0.124 (net_ntp)" },
-	{ RE_ENGINE_EXIT, NULL, "net: dhcp: eth0: engine exited 1: no server",
-	    "net: dhcp: eth0: engine killed by signal 9" },
+	{ RE_REFUSED, NULL, "vmm 7| scrotwmd: net: dhcp: eth0: refused a lease "
+	    "from the engine",
+	    "vmm 7| scrotwmd: net: dhcp: eth0: apply the lease" },
+	{ RE_NTP_NONE, NULL, "vmm 7| guest-std net: ntp: no servers",
+	    "vmm 7| guest-std net: ntp: swm-ntp on 10.9.0.124 (net_ntp)" },
+	{ RE_ENGINE_EXIT, NULL, "vmm 7| scrotwmd: net: dhcp: eth0: engine "
+	    "exited 1: no server",
+	    "vmm 7| scrotwmd: net: dhcp: eth0: engine killed by signal 9" },
 	{ RE_HELD1, NULL, "swm-wl: trunk: tag 1 held until the net VM drops "
 	    "it", "swm-wl: trunk: tag 11 held until the net VM drops it" },
 	{ RE_HELD2, NULL, "swm-wl: trunk: tag 2 held until the net VM drops "
@@ -296,12 +339,12 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_DROPPED3, NULL, "swm-wl: trunk: tag 3 dropped by the net VM; "
 	    "control DEL", "swm-wl: trunk: tag 2 dropped by the net VM; "
 	    "control DEL" },
-	{ RE_FLUSH3, NULL, "net: tag 3: its conntrack flushed",
-	    "net: tag 2: its conntrack flushed" },
+	{ RE_FLUSH3, NULL, "vmm 7| guest-std net: tag 3: its conntrack flushed",
+	    "vmm 7| guest-std net: tag 2: its conntrack flushed" },
 	{ RE_KILLED9, NULL, "swm-wl: trunk: killed by signal 9",
 	    "swm-wl: trunk: killed by signal 15" },
-	{ RE_AGENT_DROP, NULL, "net: a KEY from the compositor dropped",
-	    "net: eth0.2 dropped" },
+	{ RE_AGENT_DROP, NULL, "vmm 7| net: a KEY from the compositor dropped",
+	    "vmm 7| net: eth0.2 dropped" },
 	{ RE_NOREPLY_F, "4242", "swm-wl: trunk: pid 4242 had no reply through "
 	    "the compositor within the relay's deadline, killing it",
 	    "swm-wl: trunk: pid 42421 had no reply through the compositor "
@@ -333,10 +376,11 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_CUP_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a carrier up "
 	    "(2 changes)", "swm-wl: monitor: uplink swmu4242a carrier down "
 	    "(1 changes)" },
-	{ RE_UP_AGAIN, NULL, "net: uplink carrier up again (1, count 2)",
-	    "net: uplink carrier up" },
-	{ RE_HOLDS, NULL, "net: dhcp: eth1: the lease holds",
-	    "net: dhcp: eth1: the lease holds not" },
+	{ RE_UP_AGAIN, NULL, "vmm 7| guest-std net: uplink carrier up again "
+	    "(1, count 2)",
+	    "vmm 7| guest-std net: uplink carrier up" },
+	{ RE_HOLDS, NULL, "vmm 7| scrotwmd: net: dhcp: eth1: the lease holds",
+	    "vmm 7| scrotwmd: net: dhcp: eth1: the lease holds not" },
 	{ RE_GONE_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a is gone; "
 	    "the net VM keeps its lease, with no carrier", "swm-wl: monitor: "
 	    "uplink swmu4242a is not there; not taken" },
@@ -347,21 +391,24 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "NIC holds its name (swmu4242a, 52:54:00:3a:00:02); not taken",
 	    "swm-wl: monitor: uplink swmu4242a: another NIC holds its name "
 	    "(swmu4242a, 52:54:00:3a:00:01); not taken" },
-	{ RE_PROBE_F, "vmsw1", "[compositor vmsw1] swmprobe nat=R gw=T124 "
-	    "x=T124 wh=T124 lan=T124", "[compositor vmsw2] swmprobe nat=R" },
-	{ RE_PROBE2_F, "vmsw2", "[compositor vmsw2] swmprob2 nat=R gw=T124 "
-	    "x=T124", "[compositor vmsw2] swmprobe nat=R" },
-	{ RE_PROBE0_F, "vmsw1", "[compositor vmsw1] swmprob0 gw=R nat=T124",
-	    "[compositor vmsw1] swmprob0 gw=" },
-	{ RE_PROBE3_F, "vmsw1", "[compositor vmsw1] swmprob3 nat=R",
-	    "[compositor vmsw1] swmprobe nat=R" },
+	{ RE_PROBE_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprobe nat=R "
+	    "gw=T124 x=T124 wh=T124 lan=T124",
+	    "vmm 7| [compositor vmsw2] swmprobe nat=R" },
+	{ RE_PROBE2_F, "vmsw2", "vmm 7| [compositor vmsw2] swmprob2 nat=R "
+	    "gw=T124 x=T124",
+	    "vmm 7| [compositor vmsw2] swmprobe nat=R" },
+	{ RE_PROBE0_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob0 gw=R "
+	    "nat=T124",
+	    "vmm 7| [compositor vmsw1] swmprob0 gw=" },
+	{ RE_PROBE3_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob3 nat=R",
+	    "vmm 7| [compositor vmsw1] swmprobe nat=R" },
 	{ RE_F_NAT3, NULL, "swmprob3 nat=R", "swmprob3 nat=RR" },
-	{ RE_RTT_F, "vmsw1", "[compositor vmsw1] swmrtt 90 120 400 900",
-	    "[compositor vmsw1] swmrtt " },
-	{ RE_BULK_F, "vmsw1", "[compositor vmsw1] swmbulk 8388608",
-	    "[compositor vmsw3] swmbulk 8388608" },
-	{ RE_DNS_F, "vmsw2", "[compositor vmsw2] swmdns 198.51.100.1 "
-	    "nameserver 100.64.0.13", "[compositor vmsw2] swmdns " },
+	{ RE_RTT_F, "vmsw1", "vmm 7| [compositor vmsw1] swmrtt 90 120 400 900",
+	    "vmm 7| [compositor vmsw1] swmrtt " },
+	{ RE_BULK_F, "vmsw1", "vmm 7| [compositor vmsw1] swmbulk 8388608",
+	    "vmm 7| [compositor vmsw3] swmbulk 8388608" },
+	{ RE_DNS_F, "vmsw2", "vmm 7| [compositor vmsw2] swmdns 198.51.100.1 "
+	    "nameserver 100.64.0.13", "vmm 7| [compositor vmsw2] swmdns " },
 	{ RE_F_NAT, NULL, "swmprobe nat=R gw=T124", "swmprobe nat=T124 gw=R" },
 	{ RE_F_GWS, NULL, "nat=R gw=T124 x=T124 wh=T124 lan=T124",
 	    "nat=R gw=T124 x=T124 wh=R lan=T124" },
@@ -394,8 +441,9 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "'set --:78] swmprobi id=500004 cap=0000000000000000",
 	    "00:01:02.345 [INFO] [main.c:1713] [bash -c 'set --:78] swmprobi "
 	    "id= cap=0000000000000000" },
-	{ RE_PROBE4_F, "vmsw1", "[compositor vmsw1] swmprob4 nat=R ct=T124",
-	    "[compositor vmsw1] swmprobe nat=R ct=T124" },
+	{ RE_PROBE4_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob4 nat=R "
+	    "ct=T124",
+	    "vmm 7| [compositor vmsw1] swmprobe nat=R ct=T124" },
 	{ RE_F_CT, NULL, "swmprobc nat=R gw=T124 x=T124 lan=T124",
 	    "swmprobc nat=R gw=T124 x=T124 lan=R" },
 	{ RE_F_CTNONE, NULL, "swmprobc nat=T1 gw=T1", "swmprobc nat=T124 "
@@ -406,10 +454,12 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_DROPPED_F, "2", "swm-wl: trunk: tag 2 dropped by the net VM; "
 	    "control DEL", "swm-wl: trunk: tag 3 dropped by the net VM; "
 	    "control DEL" },
-	{ RE_UP_F, "2", "net: eth0.2 up", "net: eth0.22 up" },
-	{ RE_DOWN_F, "2", "net: eth0.2 down", "net: eth0.2 up" },
-	{ RE_FLUSH_F, "2", "net: tag 2: its conntrack flushed",
-	    "net: tag 20: its conntrack flushed" },
+	{ RE_UP_F, "2", "vmm 7| guest-std net: eth0.2 up",
+	    "vmm 7| guest-std net: eth0.22 up" },
+	{ RE_DOWN_F, "2", "vmm 7| guest-std net: eth0.2 down",
+	    "vmm 7| guest-std net: eth0.2 up" },
+	{ RE_FLUSH_F, "2", "vmm 7| guest-std net: tag 2: its conntrack flushed",
+	    "vmm 7| guest-std net: tag 20: its conntrack flushed" },
 	{ RE_SRV_UP, NULL, "dhcp_serve: up on swmu4242b, mode ok",
 	    "dhcp_serve: seen 5 DISCOVER xid 00000001" },
 	{ RE_SRV_REBOOT, NULL, "dhcp_serve: seen 5123 REQUEST reboot xid "

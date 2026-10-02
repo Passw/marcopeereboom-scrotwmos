@@ -291,7 +291,7 @@ else
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.out" \
 	    2> "$WORK/vmm.err" && \
 	    grep -q 'guest-std hello' "$WORK/vmm.out" && \
-	    grep -q '^guest-std no user named: userland runs as nobody' "$WORK/vmm.out" && \
+	    grep -q '^vmm [0-9][0-9]*| guest-std no user named: userland runs as nobody' "$WORK/vmm.out" && \
 	    grep -q 'guest powered off' "$WORK/vmm.err"; then
 		pass "swm-vmm boots the signed blob to hello, a nobody's userland; the guest powers off through ACPI"
 	else
@@ -939,7 +939,7 @@ else
 			grep 'sha256' "$WORK/vmm-host1.err" | sed 's/^/    /'
 			fail "host kernel: the VMM's record of what it booted is wrong"
 		fi
-		if grep -q '^guest-std hello$' "$WORK/vmm-host1.txt" && \
+		if grep -q '^vmm [0-9][0-9]*| guest-std hello$' "$WORK/vmm-host1.txt" && \
 		    grep -q 'ACPI: DSDT.*SWMVMM' "$WORK/vmm-host1.txt" && \
 		    grep 'Kernel command line:' "$WORK/vmm-host1.txt" | \
 		    grep -qv 'virtio_mmio.device=' && \
@@ -956,7 +956,7 @@ else
 		# list.  That the version came from the header and not from
 		# uname is test_mkguestrd's decoy case.
 		if grep -q "for $(uname -r)," "$WORK/mkguestrd.log" && \
-		    grep -q "^guest-std modules $_want loaded for $(uname -r)\$" \
+		    grep -q "^vmm [0-9][0-9]*| guest-std modules $_want loaded for $(uname -r)\$" \
 		    "$WORK/vmm-host1.txt" && \
 		    ! grep -q 'guest-std kernel skew' "$WORK/vmm-host1.txt"; then
 			pass "host kernel: mkguestrd's archive names $(uname -r), the agent finds no skew and inserted all $_want modules"
@@ -966,9 +966,9 @@ else
 			fail "host kernel: not every module loaded, or a skew was reported"
 		fi
 		for _n in 1 2; do
-			if grep -q '^guest-std nobody root on /dev/vda$' "$WORK/vmm-host$_n.txt" && \
-			    grep -q '^guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-host$_n.txt" && \
-			    grep -q "^guest-std nobody disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
+			if grep -q '^vmm [0-9][0-9]*| guest-std nobody root on /dev/vda$' "$WORK/vmm-host$_n.txt" && \
+			    grep -q '^vmm [0-9][0-9]*| guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-host$_n.txt" && \
+			    grep -q "^vmm [0-9][0-9]*| guest-std nobody disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'virtio_blk virtio[0-9]*: \[vda\]' "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-host$_n.txt"; then
 				pass "host kernel boot $_n: vda by the host's virtio_blk, XFS the root, counted $_n"
@@ -997,9 +997,9 @@ else
 			# the launcher printed, no other.
 			_wuid=$(sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' "$WORK/wire-host.txt" | head -1)
 			if [ "$RC" -eq 0 ] && grep -q 'WIRE PONG-OK' "$WORK/wire-host.txt" && \
-			    grep -q '^\[compositor wire\] wire ok$' "$WORK/wire-host.txt" && \
+			    grep -q '^vmm [0-9][0-9]*| \[compositor wire\] wire ok$' "$WORK/wire-host.txt" && \
 			    [ -n "$_wuid" ] && \
-			    grep -q "^guest-std wire compositor uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/wire-host.txt"; then
+			    grep -q "^vmm [0-9][0-9]*| guest-std wire compositor uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/wire-host.txt"; then
 				pass "host kernel: the wire answers through the none driver, kernel and initramfs as descriptors, from the session's user"
 			else
 				echo "    exit=$RC"
@@ -1042,9 +1042,9 @@ else
 			# left clean by the boot before: a root powered off
 			# read-write is recovered, not mounted clean.
 			tr -d '\r' < "$WORK/vmm-disk$_n.log" > "$WORK/vmm-disk$_n.txt"
-			if grep -q '^guest-std nobody root on /dev/vda$' "$WORK/vmm-disk$_n.txt" && \
-			    grep -q '^guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-disk$_n.txt" && \
-			    grep -q "^guest-std nobody disk boot $_n\$" "$WORK/vmm-disk$_n.txt" && \
+			if grep -q '^vmm [0-9][0-9]*| guest-std nobody root on /dev/vda$' "$WORK/vmm-disk$_n.txt" && \
+			    grep -q '^vmm [0-9][0-9]*| guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-disk$_n.txt" && \
+			    grep -q "^vmm [0-9][0-9]*| guest-std nobody disk boot $_n\$" "$WORK/vmm-disk$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-disk$_n.txt"; then
 				pass "boot $_n: the guest rooted on /dev/vda, mounted clean, counted $_n"
 			else
@@ -1120,14 +1120,14 @@ else
 		fi
 		_wuid=$(tr -d '\r' < "$WORK/vmm-wire.log" | sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' | head -1)
 		tr -d '\r' < "$WORK/vmm-wire.log" > "$WORK/vmm-wire.txt"
-		if grep -q '^\[compositor wire\] wire ok$' "$WORK/vmm-wire.txt" && \
+		if grep -q '^vmm [0-9][0-9]*| \[compositor wire\] wire ok$' "$WORK/vmm-wire.txt" && \
 		    [ -n "$_wuid" ] && \
-		    grep -q '^guest-std wire compositor holds no /dev/mem$' "$WORK/vmm-wire.txt" && \
+		    grep -q '^vmm [0-9][0-9]*| guest-std wire compositor holds no /dev/mem$' "$WORK/vmm-wire.txt" && \
 		    # No trailing anchor: PID 1 and the kernel share this console,
 		# and a printk can land between the words and the newline.
-		# Column 0 is the anchor that matters — it is what a
-		# relayed line, which always carries a prefix, cannot have.
-		grep -q "^guest-std wire compositor uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/vmm-wire.txt"; then
+		# The line's start, after the VMM's frame, is the anchor that
+		# matters: a relayed line carries its prefix there, never this.
+		grep -q "^vmm [0-9][0-9]*| guest-std wire compositor uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/vmm-wire.txt"; then
 			pass "swm-vmm session: guest reports handshake on serial, from the session's user, holding no /dev/mem"
 		else
 			grep 'guest-std\|WIRE UID' "$WORK/vmm-wire.log" | tail -4 | sed 's/^/    /'

@@ -649,35 +649,6 @@ com1_tx_irq(struct vm *vm)
 	(void)ioctl(vm->vm_fd, KVM_IRQ_LINE, &irq);
 }
 
-/*
- * The serial's budget: what a guest says is written to our stdout —
- * a log on disk, or the operator's terminal — and a userland that
- * writes without end must not fill either.  Past the budget the
- * bytes are dropped, said once on stderr; the limit is the host's,
- * where a limit on a guest belongs.  A mebibyte is fifty boots'
- * worth of a guest's own lines and a second of a guest that floods.
- */
-#define SERIAL_BUDGET	(1UL * 1024 * 1024)
-
-static void
-serial_put(int c)
-{
-	static unsigned long	written;
-	static int		spent;
-
-	if (spent)
-		return;
-	if (written >= SERIAL_BUDGET) {
-		spent = 1;
-		fflush(stdout);
-		warnx("serial budget of %lu bytes spent; the rest is dropped",
-		    SERIAL_BUDGET);
-		return;
-	}
-	written++;
-	(void)fputc(c, stdout);
-}
-
 static void
 io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 {
@@ -686,22 +657,10 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 	case 0x3f8:
 		/*
 		 * The guest's console byte, to whatever our stdout is: a
-		 * log, or under the launcher script a terminal.  Printable
-		 * ASCII, newline and tab pass; control bytes, escapes and
-		 * the 0x80-0xFF range (so any UTF-8 multibyte too) do not,
-		 * so a hostile guest cannot drive the operator's terminal
-		 * through its own console.
-		 *
-		 * Carriage return does not pass either, and that is not
-		 * cosmetic: it returns the cursor to column 0, which is
-		 * where PID 1's "[compositor] " prefix sits, so a guest
-		 * that emitted one could overwrite the prefix and print as
-		 * the witness.  Linux's console emits CRLF and every reader
-		 * here strips it, so nothing is lost.  Unbuffered: one write.
+		 * log, or under the launcher script a terminal, framed in
+		 * lines under our prefix and filtered (serial.c).
 		 */
-		if ((data[0] >= 0x20 && data[0] < 0x7f) || data[0] == '\n' ||
-		    data[0] == '\t')
-			serial_put(data[0]);
+		serial_put(data[0]);
 		if (com1_ier & 0x02)
 			com1_tx_irq(vm);
 		break;
