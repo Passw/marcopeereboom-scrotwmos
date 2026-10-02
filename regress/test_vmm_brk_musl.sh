@@ -25,8 +25,8 @@
 # every leg of test_vmm_brk runs to its end under the filter -- the
 # libc legs too, which on musl are writev, pwritev2 and tkill as well as fstat.
 #
-# The build is the chroot of scripts/appliance/mk-musl-swmwl.sh: bind
-# the tree in, make, unbind.  The binary is static, so it runs on the
+# The build is make musl-dom0's chroot (the Makefile's musl_chroot):
+# bind the tree in, make, unbind.  The binary is static, so it runs on the
 # host as it is.
 #
 # usage: sudo -n sh regress/test_vmm_brk_musl.sh
@@ -49,7 +49,7 @@ echo "=== test_vmm_brk under musl ($MUSLROOT) ==="
 [ -x "$MUSLROOT/usr/bin/gcc" ] || skip "no musl toolchain at $MUSLROOT"
 
 # Bind the tree and the kernel filesystems in; unbind on any exit.  The
-# trap is armed before the first mount, as in mk-musl-swmwl.sh.
+# trap is armed before the first mount, as in the Makefile's musl_chroot.
 mounted=""
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal

@@ -33,7 +33,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLAN=2
 
 [ -x "$MUSL_DOM0_WL" ] ||
-    skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+    skip "no musl dom0 swm-wl (make musl-dom0)"
 
 WORK=$(mktemp -d /tmp/d0auto.XXXXXX)
 [ -n "$WORK" ] && [ -d "$WORK" ] || exit 1

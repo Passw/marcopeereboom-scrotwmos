@@ -138,14 +138,18 @@ if [ "$FLAVOR" = host ]; then
 	# no triggers); the build user extracts it and the uid map below squashes
 	# the tree to 0 in the cpio.
 	PKG=$(ls "$BUILD"/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
-	[ -n "$PKG" ] || die "no scrotwmos package (sh scripts/appliance/mk-scrotwmos-pkg.sh)"
+	[ -n "$PKG" ] || die "no scrotwmos package (make pkg)"
 	# A package older than the compositor's sources would seal a stale dom0
 	# and a test would prove old code.  Refuse, and name the rebuild.
 	# The package carries swm-vmm and the guest-std and netvm blobs too,
 	# so vmm/ and the blobs count.  (Not the index: a host build rewrites
 	# it.)
-	_stale=$(cd "$ROOT" && find bin/swm-wl lib vmm -type f \( -name '*.[ch]' \
-	    -o -name Makefile \) -newer "$PKG" 2>/dev/null | head -1)
+	# The same inputs make pkg holds the binaries to (the Makefile's
+	# DOM0_SRCS).
+	_stale=$(cd "$ROOT" && find Makefile bin/swm-wl lib vmm -type f \( \
+	    -name '*.[ch]' -o -name Makefile -o -name '*.xml' \
+	    -o -name '*.data' -o -name '*.mk' \) -newer "$PKG" 2>/dev/null |
+	    head -1)
 	for _gf in guest-std netvm; do
 		_gblob=$(awk -v f="$_gf" '$1 == f { print $4; exit }' \
 		    "$OUT/index" 2>/dev/null)
@@ -153,8 +157,7 @@ if [ "$FLAVOR" = host ]; then
 		    ! [ "$OUT/$_gblob" -nt "$PKG" ] || _stale="$OUT/$_gblob"
 	done
 	[ -z "$_stale" ] || die "scrotwmos package is older than $_stale;" \
-	    "rebuild: sudo sh scripts/appliance/mk-musl-swmwl.sh &&" \
-	    "sh scripts/appliance/mk-scrotwmos-pkg.sh"
+	    "rebuild: make pkg"
 	DOM0ROOT="$OUT/dom0root"
 	rm -rf "$DOM0ROOT"; mkdir -p "$DOM0ROOT"
 	# The .xbps is a zstd+tar archive; take only its file tree (./usr ./etc),

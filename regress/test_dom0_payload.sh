@@ -202,11 +202,11 @@ _stale=""
 	-type f \( -name '*.[ch]' -o -name Makefile -o -name '*.sh' \) \
 	-newer "$PKG" | head -1)
 if [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
-	skip_note "no built package given (mk-scrotwmos-pkg.sh)" 1
+	skip_note "no built package given (make pkg)" 1
 elif ! command -v zstd > /dev/null 2>&1; then
 	skip_note "no zstd to open the package with" 1
 elif [ -n "$_stale" ]; then
-	skip_note "the package is older than $_stale (mk-scrotwmos-pkg.sh)" 1
+	skip_note "the package is older than $_stale (make pkg)" 1
 elif R=$WORK/real && mkdir -p "$R" &&
     ! { zstd -dcq "$PKG" | tar -C "$R" -xf - ./usr ./etc; }; then
 	fail "the built package opens ($(basename "$PKG"))"

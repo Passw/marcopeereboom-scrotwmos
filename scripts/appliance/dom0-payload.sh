@@ -16,7 +16,7 @@
 #
 # dom0-payload.sh -- the dom0 runs two programs, and nothing else lands on
 # it (doc/appliance-os.md, "Two programs, and nothing else").  Sourced by
-# the builds that make what the dom0 runs from: mk-scrotwmos-pkg.sh on the
+# the builds that make what the dom0 runs from: make pkg on the
 # package's tree, mkkernel.sh -f host on the image's.
 #
 # dom0_payload_why <root> <package|image>: 0 when the tree at root may be

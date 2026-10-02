@@ -1555,8 +1555,7 @@ main(int argc, char *argv[])
 	    rpanels ? " (the dom0 build's panels, root, the monitor)" :
 	    panels ? " (the dom0 build's panels)" : "");
 	if (panels && access(swm, X_OK) != 0)
-		skip("no dom0 swm-wl (sudo sh scripts/appliance/"
-		    "mk-musl-swmwl.sh)");
+		skip("no dom0 swm-wl (make musl-dom0)");
 	if (access(swm, X_OK) != 0 || access(ppm, X_OK) != 0 ||
 	    access(tc, X_OK) != 0 || access(lc, X_OK) != 0)
 		skip("no swm-wl, ppm_region, wl_test_client or wl_lock_client");

@@ -56,11 +56,11 @@ CACHE=${CACHE:-/var/cache/xbps-musl}
 # but check here too: this root must contain no glibc at all).
 # Exactly one package, or refuse: a lexical `ls | head -1` sorts 0.559 before
 # 0.560 and would bake a STALE payload into the signed UKI while a newer one
-# sits beside it.  mk-scrotwmos-pkg rm's older versions, so >1 here means that
+# sits beside it.  make pkg removes older versions, so >1 here means that
 # invariant broke -- fail rather than guess.
 set -- "$PKGREPO"/scrotwmos-*.x86_64-musl.xbps
-[ -e "$1" ] || { echo "mk-dom0-base: no scrotwmos package in $PKGREPO (sh scripts/appliance/mk-scrotwmos-pkg.sh)" >&2; exit 1; }
-[ "$#" -eq 1 ] || { echo "mk-dom0-base: $# scrotwmos packages in $PKGREPO -- expected exactly one; rebuild with mk-scrotwmos-pkg (it rm's old versions)" >&2; exit 1; }
+[ -e "$1" ] || { echo "mk-dom0-base: no scrotwmos package in $PKGREPO (make pkg)" >&2; exit 1; }
+[ "$#" -eq 1 ] || { echo "mk-dom0-base: $# scrotwmos packages in $PKGREPO -- expected exactly one; rebuild with make pkg (it removes old versions)" >&2; exit 1; }
 PKG=$1
 
 echo "mk-dom0-base: fresh musl target root -> $OUT"

@@ -26,8 +26,8 @@ CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I../..
 
 # The dom0 DHCP client (net_dhcp.c) is compiled in only with DOM0_DHCP=1,
-# which the dom0 build (scripts/appliance/mk-musl-swmwl.sh) sets.  Without
-# it net_dhcp.c is stubs: no DHCP code in the binary.
+# which the dom0 build (make musl-dom0) sets.  Without it net_dhcp.c is
+# stubs: no DHCP code in the binary.
 ifeq ($(DOM0_DHCP),1)
 CFLAGS += -DSWM_DOM0_DHCP
 endif

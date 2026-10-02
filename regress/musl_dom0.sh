@@ -29,7 +29,7 @@ MUSL_DOM0_WL=${MUSLROOT:-$_bs_home/musl-dev}/muslbuild/bin/swm-wl/dom0/swm-wl
 musl_dom0_why() {
 	if [ ! -x "$MUSL_DOM0_WL" ]; then
 		echo "no musl dom0 swm-wl" \
-		    "(sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+		    "(make musl-dom0)"
 		return
 	fi
 	_bs_ni=$(readelf -l "$MUSL_DOM0_WL" 2>/dev/null | grep -c INTERP)
@@ -44,6 +44,6 @@ musl_dom0_why() {
 	    head -1)
 	if [ -n "$_bs_stale" ]; then
 		echo "the musl dom0 swm-wl is older than $_bs_stale" \
-		    "(sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+		    "(make musl-dom0)"
 	fi
 }

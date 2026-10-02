@@ -3316,7 +3316,7 @@ preflight(int *made_root)
 	if (access(V.wl_src, X_OK) != 0)
 		tally_skip("no swm-wl at %s", V.wl_src);
 	if (access(V.vmm_src, X_OK) != 0)
-		tally_skip("no swm-vmm at %s (make vmm, or make musl-vmm)",
+		tally_skip("no swm-vmm at %s (make vmm, or make musl-dom0)",
 		    V.vmm_src);
 	if (stat(V.rootfs, &st) != 0 || !S_ISDIR(st.st_mode))
 		tally_skip("no rootfs at %s", V.rootfs);
@@ -3344,7 +3344,7 @@ stage_file(const char *src, const char *rel, mode_t mode)
 }
 
 /*
- * The tree the appliance ships (mk-scrotwmos-pkg.sh), root's, in /tmp:
+ * The tree the appliance ships (make pkg), root's, in /tmp:
  * the swm-wl and swm-vmm under test in bin, the marker the launcher's
  * walk looks for (session_launcher_tree_root), the tree key, and
  * build's signed index and kernels.  The monitor takes the trunk's VMM
