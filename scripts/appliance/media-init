@@ -143,6 +143,8 @@ stopped() {
 	stty sane < "$TTY" 2>/dev/null
 	say "stopped: nothing was written (exit $1)"
 	say "a shell; exit it to start the wizard again"
+	say "rescue an install: swmtool unlock <user>, then swmtool" \
+	    "session, world, add, open, share, passwd or upgrade"
 	setsid -c sh -i < "$TTY" > "$TTY" 2>&1
 }
 

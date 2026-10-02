@@ -124,7 +124,11 @@ install -m 0755 "$REPO/scripts/appliance/media-power" \
     "$LIVE/opt/scrotwmos/bin/poweroff"
 ln -sf poweroff "$LIVE/opt/scrotwmos/bin/halt"
 ln -sf poweroff "$LIVE/opt/scrotwmos/bin/reboot"
-install -d "$LIVE/var/cache/xbps" "$LIVE/mnt"
+install -d "$LIVE/var/cache/xbps" "$LIVE/mnt" "$LIVE/efi"
+# Rescue from the stick: the agent where a rescue root keeps it, for the
+# fill jail (swmtool session and world), which binds this /opt.
+install -d "$LIVE/opt/scrotwmd"
+ln -sf ../scrotwmos/release/scrotwmd "$LIVE/opt/scrotwmd/scrotwmd"
 : > "$LIVE/etc/resolv.conf"
 # What the media is, and its key: by it swmtool plan knows it runs on the
 # media, and media-init says TEST on its screen.

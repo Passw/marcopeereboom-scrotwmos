@@ -208,6 +208,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>	/* major, minor */
 #include <sys/wait.h>
 
 #include <linux/filter.h>
@@ -1193,7 +1194,8 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
 		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
 		w_add[] = "add", w_repo[] = "--repo", w_rw[] = "--rw",
-		w_session[] = "session", w_world[] = "world", w_new[] = "--new";
+		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
+		w_unlock[] = "unlock";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -4578,6 +4580,82 @@ session_change(char *espdev, const char *efi, const char *store,
 	(void)unsetenv("SWM_EFI");
 }
 
+/* The mapping whose node is node, and only it, removed; the node too. */
+static void
+unlock_close(const char *node)
+{
+	struct stat	 sb;
+	char		 p[128], name[160];
+	pid_t		 pid = -1;
+	FILE		*f;
+	int		 st;
+
+	if (stat(node, &sb) != 0 || !S_ISBLK(sb.st_mode))
+		return;
+	(void)snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/dm/name",
+	    major(sb.st_rdev), minor(sb.st_rdev));
+	if ((f = fopen(p, "r")) != NULL) {
+		if (fgets(name, sizeof(name), f) != NULL &&
+		    strncmp(name, DMCRYPT_OPEN_PREFIX, 4) == 0 &&
+		    (name[strcspn(name, "\n")] = '\0', (pid = fork()) == 0)) {
+			execlp("dmsetup", "dmsetup", "remove", name, (char *)NULL);
+			_exit(127);
+		} else if (pid > 0)
+			(void)waitpid(pid, &st, 0);
+		(void)fclose(f);
+	}
+	(void)unlink(node);
+}
+
+/*
+ * swmtool unlock, as on the install stick: marco's credential opens
+ * swmdata, by its label, at the hook's mount point, the store in it; a
+ * wrong password and a second unlock refused; its mapping closed after.
+ */
+static void
+unlock_leg(char *espdev, const char *efi)
+{
+	char		 pf[600], top[600], p[700], user[] = "marco", *uv[8];
+	struct stat	 sb;
+	int		 ok;
+
+	TEST("swmtool unlock: swmdata opens by a world's credential, once");
+	at("pwun", pf, sizeof(pf));
+	puts_to(pf, "marco banana12\n", 0600);
+	at("swmun", top, sizeof(top));
+	(void)setenv("SWM_EFI", efi, 1);
+	(void)setenv("SWM_SWMDATA", top, 1);
+	uv[0] = swmtool;
+	uv[1] = w_unlock;
+	uv[2] = w_passwords;
+	uv[3] = pf;
+	uv[4] = w_esp;
+	uv[5] = espdev;
+	uv[6] = user;
+	uv[7] = NULL;
+	puts_to(pf, "marco banana13\n", 0600);
+	ok = run_log("lunw", NULL, "fill", uv) != 0 &&
+	    logged("lunw", "no world opens") && !mounted_under(top);
+	puts_to(pf, "marco banana12\n", 0600);
+	ok = ok && run_log("lun", NULL, "fill", uv) == 0 &&
+	    logged("lun", "swmdata is open at");
+	(void)snprintf(p, sizeof(p), "%s/images", top);
+	ok = ok && stat(p, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+	    run_log("lun2", NULL, "fill", uv) != 0 &&
+	    logged("lun2", "is open already");
+	/* Unmounted, still mapped: refused too. */
+	(void)umount(top);
+	ok = ok && run_log("lun3", NULL, "fill", uv) != 0 &&
+	    logged("lun3", "is open already") && !mounted_under(top);
+	unlock_close("/dev/.swo-swmdata");
+	(void)unsetenv("SWM_SWMDATA");
+	(void)unsetenv("SWM_EFI");
+	if (ok && !mounted_under(top))
+		PASS();
+	else
+		FAILM("unlock did not open swmdata, or opened it twice");
+}
+
 static void
 session_legs(void)
 {
@@ -4664,6 +4742,8 @@ session_legs(void)
 			session_change(mnt2, esp, p, lab);
 		}
 		dom0_umount(smnt, &dcs);
+		(void)snprintf(mnt2, sizeof(mnt2), "%sp1", dev);
+		unlock_leg(mnt2, esp);
 	}
 	loop_free(dev);
 	explicit_bzero(m, sizeof(m));

@@ -2020,6 +2020,8 @@ struct add_in {
 	size_t		 npkg;
 	int		 lex, sfd, fd;	/* the store, the root flocked */
 	int		 open, rw;	/* swmtool open, --rw */
+	int		 unlock;	/* swmtool unlock: swmdata */
+	char		 fstab[KEYS_CONFIG_FSTAB_MAX + 1];	/* unlock's */
 	uint8_t		*keys;		/* open's: root's, then home's */
 	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
 	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
@@ -2091,6 +2093,22 @@ add_on(int espfd, void *arg)
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
 	    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0) {
 		warnx("the config does not open or parse");
+		goto out;
+	}
+	/* unlock's: the world's dom0.fstab and the disk key. */
+	if (in->unlock) {
+		memcpy(in->fstab, c.f[KEYS_CONFIG_FSTAB],
+		    c.len[KEYS_CONFIG_FSTAB]);
+		in->fstab[c.len[KEYS_CONFIG_FSTAB]] = '\0';
+		blob_free(&cfg);	/* the config's last use */
+		if (blob_open(espfd, master, KEYS_BLOB_DISK, NULL,
+		    UPGRADE_SLOTS, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD,
+		    &cfg) != 0 || cfg.ptlen != KEYS_DISK_KEY_LEN) {
+			warnx("unlock: the world's disk key does not open");
+			goto out;
+		}
+		memcpy(in->keys, cfg.pt, KEYS_DISK_KEY_LEN);
+		rc = 0;
 		goto out;
 	}
 	for (in->lex = 0; in->lex < 2; in->lex++)
@@ -2428,6 +2446,86 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 	return (rc);
 }
 
+/* unlock's swmdata node, in the root-only /dev. */
+#define UNLOCK_NODE	"/dev/.swo-swmdata"
+
+/*
+ * swmtool unlock, on the install stick: the world's swmdata line of its
+ * dom0.fstab opened under the disk key and mounted as the dom0 mounts it,
+ * in the stick's namespace, so every rescue command finds the store.  On
+ * an installed box the monitor has it open: refused.  0, or 1 said.
+ */
+static int
+add_unlock(struct add_in *in, const char *esp, const char *efi)
+{
+	struct dom0_fstab_ent	 e;
+	struct dmcrypt		 dc;
+	struct statx		 sx;
+	struct stat		 sb;
+	const char		*mnt;
+	char			 src[300];
+	FILE			*ff = NULL;
+	int			 ns, fd, r, got = 0, rc;
+
+	if ((in->keys = provision_pages(KEYS_DISK_KEY_LEN, "the disk key")) ==
+	    NULL)
+		return (1);
+	if ((ns = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC)) < 0) {
+		provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
+		return (1);
+	}
+	rc = upgrade_mounted(esp, efi, add_on, in) != 0 ||
+	    setns(ns, CLONE_NEWNS) != 0;
+	(void)close(ns);
+	if (rc == 0 && (ff = fmemopen(in->fstab, strlen(in->fstab), "r")) ==
+	    NULL)
+		rc = 1;
+	/* A refused line is passed over, as the monitor passes it. */
+	while (rc == 0 && !got && (r = dom0_fstab_next(ff, &e)) != 0)
+		got = r > 0 && e.crypt && strcmp(e.mnt, SESSION_SWMDATA_ROOT) ==
+		    0;
+	if (ff != NULL)
+		(void)fclose(ff);
+	explicit_bzero(in->fstab, sizeof(in->fstab));
+	if (rc == 0 && !got) {
+		warnx("unlock: the world's fstab has no crypt line for %s",
+		    SESSION_SWMDATA_ROOT);
+		rc = 1;
+	}
+	mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT, "swmdata mounts "
+	    "at");
+	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
+	/*
+	 * Open already: mounted (the kernel says, as monitor_mounted asks),
+	 * or mapped by an unlock before, its node there till poweroff.
+	 */
+	if (rc == 0 && ((statx(AT_FDCWD, mnt, AT_SYMLINK_NOFOLLOW, 0, &sx) ==
+	    0 && (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0) ||
+	    lstat(UNLOCK_NODE, &sb) == 0)) {
+		warnx("unlock: swmdata is open already");
+		rc = 1;
+	}
+	if (rc == 0 && (dom0_fstab_resolve(&e, src, sizeof(src)) != 0 ||
+	    (fd = open(src, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    dmcrypt_open(fd, in->keys, KEYS_DISK_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, UNLOCK_NODE,
+	    DMCRYPT_OPEN_PREFIX, &dc) != 0)) {
+		warnx("unlock: swmdata does not open");
+		rc = 1;
+	}
+	provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
+	in->keys = NULL;
+	if (rc == 0 && dom0_fstab_mount_one(&e, dc.node) != 0) {
+		(void)dmcrypt_close(&dc);
+		rc = 1;
+	}
+	if (rc == 0)
+		printf("swmdata is open at %s: session, add, open, share and "
+		    "world work now\n", mnt);
+	return (rc);
+}
+
 /* swmtool share new U1 U2, join U WITH, leave U; verb its first letter. */
 struct share_in {
 	const char	*store;
@@ -2688,6 +2786,7 @@ cmd_add(int argc, char **argv)
 	memset(&in, 0, sizeof(in));
 	in.sfd = in.fd = -1;
 	in.open = strcmp(argv[0], "open") == 0;
+	in.unlock = strcmp(argv[0], "unlock") == 0;
 	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
 		argc--;
 		argv++;
@@ -2706,14 +2805,17 @@ cmd_add(int argc, char **argv)
 	    strcmp(argv[i], "new") == 0 || strcmp(argv[i], "join") == 0 ? 3 : 0;
 	/* open's and close's world, at /mnt/<user>: a name, not a path. */
 	if (i >= argc || argv[i][0] == '-' || (sh ? n == 0 || i + n != argc :
-	    in.open || shut ? i + 1 != argc || argv[i][0] == '.' ||
+	    in.open || shut || in.unlock ? i + 1 != argc || argv[i][0] == '.' ||
 	    argv[i][0] == '\0' || strchr(argv[i], '/') != NULL :
 	    i + 2 > argc) || (in.repo != NULL && (in.open || shut || sh ||
+	    in.unlock ||
 	    !answer_valid("repo", in.repo)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n"
 		    "       swmtool open [--rw] [--passwords <file>] "
 		    "[--esp <dev>] <user>\n       swmtool close <user>\n"
+		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
+		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "
 		    "new|join|leave <user> ...\n");
 		return (2);
@@ -2721,7 +2823,8 @@ cmd_add(int argc, char **argv)
 	(void)snprintf(top, sizeof(top), "/mnt/%s", in.open || shut ?
 	    argv[i] : "");
 	/* The answer's rule for a world's apps: no word is an option. */
-	for (in.pkg = argv + i + 1; !sh && (p = in.pkg[in.npkg]) != NULL;
+	for (in.pkg = argv + i + 1; !sh && !in.unlock &&
+	    (p = in.pkg[in.npkg]) != NULL;
 	    in.npkg++)
 		if (*p == '\0' || strchr(p, ',') != NULL ||
 		    !answer_valid("world_apps", p)) {
@@ -2764,8 +2867,10 @@ cmd_add(int argc, char **argv)
 		}
 		appliance_passfile_free(buf);
 	}
-	if (in.open && in.pass != NULL && provision_hold(&sig) == 0) {
-		rc = add_open(&in, esp, efi, top);
+	if ((in.open || in.unlock) && in.pass != NULL &&
+	    provision_hold(&sig) == 0) {
+		rc = in.unlock ? add_unlock(&in, esp, efi) : add_open(&in, esp,
+		    efi, top);
 		provision_release(&sig);
 	/* The ESP unmounted before xbps runs; the root mapped, locked. */
 	} else if (in.pass != NULL && provision_hold(&sig) == 0) {
@@ -2792,7 +2897,7 @@ cmd_add(int argc, char **argv)
 			(void)close(in.sfd);
 		provision_release(&sig);
 	}
-	if (rc == 0 && !in.open) {
+	if (rc == 0 && !in.open && !in.unlock) {
 		printf("the root: installed");
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf(" %s", in.pkg[i]);
