@@ -113,11 +113,15 @@ TARBALL="$OUT/dl/linux-$VER.tar.xz"
 if [ ! -f "$TARBALL" ]; then
 	MAJOR="${VER%%.*}"
 	echo "mkkernel: fetching linux-$VER"
-	curl -sL -o "$TARBALL" \
-	    "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-$VER.tar.xz"
+	# An HTTP error fails, and a stalled fetch ends; what a failed fetch
+	# left is removed, or the next run would hash it again.
+	curl -fsSL --proto '=https' --max-time 1800 -o "$TARBALL" \
+	    "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-$VER.tar.xz" ||
+	    { rm -f "$TARBALL"; die "fetching linux-$VER failed"; }
 fi
 GOT=$(sha256sum "$TARBALL" | cut -d' ' -f1)
-[ "$GOT" = "$SHA" ] || die "linux-$VER.tar.xz hash mismatch: $GOT"
+[ "$GOT" = "$SHA" ] ||
+    { rm -f "$TARBALL"; die "linux-$VER.tar.xz hash mismatch: $GOT"; }
 
 SRC="$OUT/linux-$VER"
 if [ ! -d "$SRC" ]; then
