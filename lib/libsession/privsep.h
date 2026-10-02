@@ -230,5 +230,10 @@ int	privsep_net_status(struct helper_net_status *);
 /* The F6 panel's sessions' images, DISK_STATUS (helper.h); 0 or -1. */
 struct helper_disk_status;
 int	privsep_disk_status(struct helper_disk_status *);
+/*
+ * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
+ * monitor's reason (or why it could not be asked) in err.
+ */
+int	privsep_sleep(char *err, size_t errlen);
 
 #endif /* _SESSION_PRIVSEP_H_ */

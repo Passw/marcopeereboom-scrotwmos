@@ -1115,6 +1115,46 @@ handle_net_status(int ctl_fd)
 	return (0);
 }
 
+/*
+ * SLEEP: "mem" to
+ * /sys/power/state, which returns on the wake; the machine chooses what
+ * mem is (/sys/power/mem_sleep).  The compositor has the lock drawn
+ * first.  Only the box's init, the appliance's monitor (monitor_time_init:
+ * PID 1 of the first PID namespace, not of an unshare's): a dev run's
+ * never sleeps the host it runs on.  No body; the reply is a status, or
+ * the error.
+ */
+static int
+handle_sleep(int ctl_fd)
+{
+	struct helper_resp	 resp;
+	char			 err[HELPER_ERR_MAX];
+	int			 fd;
+
+	if (!monitor_time_init) {
+		warnx("monitor: sleep refused: not the box's init");
+		send_error(ctl_fd, "sleep is the appliance's");
+		return (0);
+	}
+	warnx("monitor: sleeping");
+	if ((fd = open("/sys/power/state", O_WRONLY | O_CLOEXEC)) < 0 ||
+	    write(fd, "mem", 3) != 3) {
+		(void)snprintf(err, sizeof(err), "sleep: /sys/power/state: %s",
+		    strerror(errno));
+		if (fd >= 0)
+			(void)close(fd);
+		warnx("monitor: %s", err);
+		send_error(ctl_fd, err);
+		return (0);
+	}
+	(void)close(fd);
+	warnx("monitor: awake");
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	return (send_resp(ctl_fd, &resp, -1) != 0 ? -1 : 0);
+}
+
 _Static_assert(HELPER_DISK_SESSIONS == MONITOR_MAX_SESSIONS,
     "a session a row");
 
@@ -3696,6 +3736,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_DISK_STATUS:
 				if (handle_disk_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_SLEEP:
+				if (handle_sleep(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SCREEN_VERIFY:

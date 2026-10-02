@@ -32,6 +32,7 @@
 #define LOG_SPAWN	"Log: MOD+F3, 'spawn_custom:' lines."
 #define LOG_NET		"Log: MOD+F3, 'trunk:' and 'net:' lines."
 #define LOG_UPLINK	"Log: MOD+F3, 'monitor: uplink' lines."
+#define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
 
 /* In code order; doc/running.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -131,6 +132,10 @@ static const struct alert_words	table[] = {
 	    "The uplink NIC is back but could not be taken.",
 	    "The log says why; fix that, and it is tried again.",
 	    LOG_UPLINK },
+	{ ALERT_SLEEP_REFUSED,
+	    "The machine did not sleep: the monitor refused or failed.",
+	    "The log says why; the screen stays locked.",
+	    LOG_SLEEP },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",

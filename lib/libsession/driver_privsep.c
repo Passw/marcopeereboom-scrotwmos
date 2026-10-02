@@ -610,6 +610,50 @@ bad:
 	return (-1);
 }
 
+/*
+ * SLEEP: ask the monitor to sleep the machine; it answers on the wake.
+ * 0, or -1 with the monitor's reason, or why it could not be asked, in
+ * err.  An error's words are read whole, so the stream stays in step.
+ */
+int
+privsep_sleep(char *err, size_t errlen)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	char			msg[HELPER_ERR_MAX + 1];
+	int			fd;
+
+	(void)snprintf(err, errlen, "no monitor to ask");
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_SLEEP;
+	(void)snprintf(err, errlen, "the monitor did not answer");
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd) != 0)
+		return (-1);
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	if (resp.status == 0 && resp.errlen == 0)
+		return (0);
+	msg[0] = '\0';
+	if (resp.errlen > 0 &&
+	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) {
+		(void)snprintf(err, errlen, "the monitor did not answer");
+		return (-1);
+	}
+	msg[resp.errlen] = '\0';
+	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
+	    "the monitor refused");
+	return (-1);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

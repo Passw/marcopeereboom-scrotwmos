@@ -347,6 +347,12 @@ void			lock_end_seat_grabs(const char *);
  * shutdown.
  */
 void	dom0_lock_activate(void);
+/* The lock, then the machine to sleep once the lock is shown (F10, lid). */
+void	dom0_sleep(const char *why);
+/* The power key does nothing while a sleep is entered or just woke. */
+bool	dom0_sleep_quiet(void);
+/* Whether a lid is closed (main.c; false off the dom0 build). */
+bool	lid_closed(void);
 int	dom0_lock_active(void);
 void	dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8,
 	    size_t utf8_len);

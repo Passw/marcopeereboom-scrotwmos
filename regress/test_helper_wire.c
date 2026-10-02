@@ -1128,6 +1128,75 @@ test_disk_status(void)
 	    "no monitor: -1 and nothing");
 	PASS("test_disk_status");
 }
+
+/*
+ * SLEEP against a fake monitor: the request is the bare command; a wake
+ * is 0; a refusal is -1 with its words, read whole, so a second request
+ * on the same stream finds its own answer; an errlen past the bound is
+ * refused unread; no monitor is -1.
+ */
+static void
+test_sleep(void)
+{
+	static const char	 no[] = "sleep is the appliance's";
+	struct helper_resp	 resp;
+	struct helper_cmd	 cmd;
+	char			 err[HELPER_ERR_MAX + 1];
+	pid_t			 pid;
+	int			 sv[2], status, rv[3];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		/* A refusal, then a wake, then an errlen past the bound. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.magic != HELPER_MAGIC_REQ ||
+		    cmd.version != HELPER_VERSION || cmd.op != HELPER_OP_SLEEP)
+			_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.status = 1;
+		resp.pid = -1;
+		resp.errlen = sizeof(no) - 1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    write(sv[1], no, sizeof(no) - 1) != (ssize_t)sizeof(no) - 1)
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_SLEEP)
+			_exit(1);
+		resp.status = 0;
+		resp.errlen = 0;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0)
+			_exit(1);
+		resp.status = 1;
+		resp.errlen = HELPER_ERR_MAX + 1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	rv[0] = privsep_sleep(err, sizeof(err));
+	ASSERT(rv[0] == -1, "a refusal is -1");
+	ASSERT_STR(err, no, "and says the monitor's words");
+	rv[1] = privsep_sleep(err, sizeof(err));
+	ASSERT(rv[1] == 0, "a wake after it is 0: the refusal was read whole");
+	rv[2] = privsep_sleep(err, sizeof(err));
+	ASSERT(rv[2] == -1, "an errlen past the bound is refused");
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "the requests on the wire were malformed");
+	ASSERT(privsep_sleep(err, sizeof(err)) == -1 &&
+	    strcmp(err, "no monitor to ask") == 0,
+	    "no monitor: -1, and says so");
+	PASS("test_sleep");
+}
 int
 main(void)
 {
@@ -1158,6 +1227,7 @@ main(void)
 	test_log_tail();
 	test_net_status();
 	test_disk_status();
+	test_sleep();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);

@@ -1876,7 +1876,7 @@ static int	f4_sel;
 
 /* The subsystems' names, S of #DSCCEEEE (alert.h). */
 static const char *const	f4_sub[] = {
-	"?", "disk", "session", "spawn", "alerts", "net"
+	"?", "disk", "session", "spawn", "alerts", "net", "power"
 };
 
 /* How many alerts F4 lists: those waiting, the lost line, those done. */
@@ -2021,27 +2021,31 @@ f4_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * F10 power, a menu: lock the screen, reboot, power off,
- * each on Enter; under the lock, no lock.  Enter acts only when a real
- * keyboard opened F10, pressed it, and F10 is drawn, as the power off
- * alone did.  None of these is 0.  The selection is the item, never its
- * place: a client that locks or unlocks changes the list, and a real
- * Enter must never land on an item it did not choose.
+ * F10 power, a menu (#open-panels-v3): lock the screen, sleep (the lock
+ * first), reboot, power off, each on Enter; under the
+ * lock, no lock.  Enter acts only when a real keyboard opened F10,
+ * pressed it, and F10 is drawn, as the power off alone did.  None of
+ * these is 0.  The selection is the item, never its place: a client
+ * that locks or unlocks changes the list, and a real Enter must never
+ * land on an item it did not choose.
  */
 #define F10_LOCK	1
 #define F10_REBOOT	2
 #define F10_OFF		3
+#define F10_SLEEP	4
+#define F10_ITEMS	4
 
 static int	f10_sel = F10_LOCK;
 
-/* The items the menu has now, into it[3]: how many. */
+/* The items the menu has now, into it[F10_ITEMS]: how many. */
 static int
-f10_items(int it[3])
+f10_items(int it[F10_ITEMS])
 {
 	int	n = 0;
 
 	if (!session_locked())
 		it[n++] = F10_LOCK;
+	it[n++] = F10_SLEEP;
 	it[n++] = F10_REBOOT;
 	it[n++] = F10_OFF;
 	return (n);
@@ -2049,7 +2053,7 @@ f10_items(int it[3])
 
 /* The selected item's place in it[n]; -1 when it is not in the list. */
 static int
-f10_at(const int it[3], int n)
+f10_at(const int it[F10_ITEMS], int n)
 {
 	int	i;
 
@@ -2062,7 +2066,7 @@ f10_at(const int it[3], int n)
 static void
 f10_line(char *raw, size_t len, int idx)
 {
-	int	it[3], n;
+	int	it[F10_ITEMS], n;
 
 	n = f10_items(it);
 	if (idx == 0) {
@@ -2073,9 +2077,11 @@ f10_line(char *raw, size_t len, int idx)
 	if (idx - 1 < n) {
 		(void)snprintf(raw, len, "%c %-18s %s", it[idx - 1] == f10_sel ?
 		    '>' : ' ', it[idx - 1] == F10_LOCK ? "lock the screen" :
+		    it[idx - 1] == F10_SLEEP ? "sleep" :
 		    it[idx - 1] == F10_REBOOT ? "reboot" : "power off",
 		    it[idx - 1] == F10_LOCK ? "the world's password unlocks it" :
-		    "every session is stopped first");
+		    it[idx - 1] == F10_SLEEP ? "locked first; it wakes to the "
+		    "lock" : "every session is stopped first");
 		return;
 	}
 	if (idx == n + 2)
@@ -2086,7 +2092,7 @@ f10_line(char *raw, size_t len, int idx)
 static void
 f10_key(xkb_keysym_t sym, bool real)
 {
-	int	it[3], n, at;
+	int	it[F10_ITEMS], n, at;
 
 	/* On an F10 a real keyboard opened, no client moves or acts. */
 	if (panel_real && !real) {
@@ -2132,6 +2138,11 @@ f10_key(xkb_keysym_t sym, bool real)
 		dom0_lock_activate();
 		break;
 #ifdef SWM_DOM0
+	case F10_SLEEP:
+		warnx("panel 10: sleeping");
+		panel_close();
+		dom0_sleep("panel 10");
+		break;
 	case F10_REBOOT:
 		warnx("panel 10: rebooting");
 		action_reboot();
@@ -2407,7 +2418,7 @@ static const char *const	f1_text[F1_SECTIONS - 1][F1_TEXT] = {
 	  "MOD+F7   devices",
 	  "MOD+F8   machine: cpu, heat, memory, battery",
 	  "MOD+F9   about",
-	  "MOD+F10  power: lock, reboot, power off",
+	  "MOD+F10  power: lock, sleep, reboot, power off",
 	  "",
 	  "MOD+Fn opens a panel; Esc closes it.  Under the lock only",
 	  "F9 and F10 open." },
@@ -2435,6 +2446,8 @@ static const char *const	f1_text[F1_SECTIONS - 1][F1_TEXT] = {
 	  "the dom0's." },
 	{ "POWER",
 	  "Power is the dom0's: MOD+F10, or the power button.",
+	  "Sleep, from F10 or the lid closed, locks the screen first;",
+	  "the machine wakes to the lock.",
 	  "",
 	  "A world cannot halt the machine: halt in a world is",
 	  "refused, by design.",
@@ -3149,7 +3162,7 @@ panel_toggle(int n, bool real)
 		}
 		/* And F10's: a client's selection never meets a real Enter. */
 		if (n == 10 && real && !panel_real)
-			f10_sel = session_locked() ? F10_REBOOT : F10_LOCK;
+			f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
 		panel_real = panel_real || real;
 		panel_draw();
 		return;
@@ -3195,7 +3208,7 @@ panel_toggle(int n, bool real)
 		f1_sel = 0;
 		break;
 	case 10:
-		f10_sel = session_locked() ? F10_REBOOT : F10_LOCK;
+		f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
 		break;
 	case 4:
 		f4_sel = 0;

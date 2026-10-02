@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		17	/* v17: DISK_STATUS, the F6 panel's;
+#define HELPER_VERSION		18	/* v18: SLEEP, F10's and the lid's;
+					 * v17: DISK_STATUS, the F6 panel's;
 					 * v16: LOG_TAIL, 30 lines, not 14;
 					 * v15: NET_STATUS, the F5 panel's;
 					 * v14: LOG_TAIL, the F3 panel's lines;
@@ -68,6 +69,7 @@
 #define HELPER_OP_LOG_TAIL	4	/* the kernel log's last user lines */
 #define HELPER_OP_NET_STATUS	5	/* the network, as the monitor holds it */
 #define HELPER_OP_DISK_STATUS	6	/* the sessions' images, their du */
+#define HELPER_OP_SLEEP		7	/* the machine to sleep, "mem" */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)

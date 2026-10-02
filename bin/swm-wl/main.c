@@ -29,6 +29,7 @@
 #include <wlr/backend/session.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_switch.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 
 #include <drm_fourcc.h>
@@ -5543,6 +5544,11 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			    (uint32_t)syms[0]);
 		if (bp != NULL && bp->action == FN_POWEROFF) {
 			key_set_pressed(wlkb, event->keycode, true);
+			/* The press that woke it ("Ignore it 5 s after"). */
+			if (dom0_sleep_quiet()) {
+				warnx("power: the key, ignored: a sleep is near");
+				return;
+			}
 			action_poweroff();
 			return;
 		}
@@ -6798,6 +6804,81 @@ input_rec_add(struct wlr_input_device *device, bool refused)
 	wl_signal_add(&device->events.destroy, &r->destroy);
 }
 
+#ifdef SWM_DOM0
+/*
+ * The lid: a switch device's lid
+ * closing sleeps the machine, the lock first (dom0_sleep) -- once the
+ * boot's devices are in (hotplug_locked): libinput sends a lid's state
+ * as it adds it, and a lid closed at boot sleeps nothing.
+ * Each lid's state is kept, for a wake with it still shut (lid_closed).
+ * A switch the hotplug lock refused never gets here.  The dom0 build's
+ * only: a dev run's lid is the host's.
+ */
+struct lid {
+	bool			closed;
+	struct wl_listener	toggle;
+	struct wl_listener	destroy;
+	struct wl_list		link;		/* lids */
+};
+
+static struct wl_list	lids = { &lids, &lids };
+
+static void
+lid_toggle_handler(struct wl_listener *listener, void *data)
+{
+	struct lid			*l = wl_container_of(listener, l, toggle);
+	struct wlr_switch_toggle_event	*ev = data;
+
+	if (ev->switch_type != WLR_SWITCH_TYPE_LID)
+		return;
+	l->closed = ev->switch_state == WLR_SWITCH_STATE_ON;
+	if (l->closed && hotplug_locked)
+		dom0_sleep("the lid closed");
+}
+
+static void
+lid_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct lid	*l = wl_container_of(listener, l, destroy);
+
+	(void)data;
+	wl_list_remove(&l->toggle.link);
+	wl_list_remove(&l->destroy.link);
+	wl_list_remove(&l->link);
+	free(l);
+}
+
+static void
+new_switch(struct wlr_input_device *device)
+{
+	struct lid	*l;
+
+	if ((l = calloc(1, sizeof(*l))) == NULL) {
+		warn("input: a switch, not watched for the lid");
+		return;
+	}
+	l->toggle.notify = lid_toggle_handler;
+	wl_signal_add(&wlr_switch_from_input_device(device)->events.toggle,
+	    &l->toggle);
+	l->destroy.notify = lid_destroy_handler;
+	wl_signal_add(&device->events.destroy, &l->destroy);
+	wl_list_insert(&lids, &l->link);
+}
+#endif
+
+bool
+lid_closed(void)
+{
+#ifdef SWM_DOM0
+	struct lid	*l;
+
+	wl_list_for_each(l, &lids, link)
+		if (l->closed)
+			return (true);
+#endif
+	return (false);
+}
+
 static void
 new_input_handler(struct wl_listener *listener, void *data)
 {
@@ -6858,6 +6939,11 @@ new_input_handler(struct wl_listener *listener, void *data)
 			}
 		}
 		break;
+#ifdef SWM_DOM0
+	case WLR_INPUT_DEVICE_SWITCH:
+		new_switch(device);
+		break;
+#endif
 	default:
 		break;
 	}

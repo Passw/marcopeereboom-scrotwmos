@@ -108,6 +108,7 @@ table_legs(void)
 	    alert_rank(ALERT_NET_UPLINK_REFUSED) == 1 &&
 	    alert_rank(ALERT_NET_UPLINK_ABSENT) == 1 &&
 	    alert_rank(ALERT_NET_UPLINK_NOTTAKEN) == 1 &&
+	    alert_rank(ALERT_SLEEP_REFUSED) == 1 &&
 	    alert_rank(ALERT_END_CRASH) == 1 && alert_rank(ALERT_LOST) == 1 &&
 	    alert_rank(0) == 0 && alert_rank(0x05010001) == 0,
 	    "rank: a dead end, then a hostile or filtered VM, then the rest; "
@@ -138,6 +139,7 @@ defined_legs(void)
 		ALERT_NET_STOPPED, ALERT_NET_KILL, ALERT_NET_BACKOFF,
 		ALERT_NET_UPLINK_GONE, ALERT_NET_UPLINK_REFUSED,
 		ALERT_NET_UPLINK_ABSENT, ALERT_NET_UPLINK_NOTTAKEN,
+		ALERT_SLEEP_REFUSED,
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};

@@ -1098,10 +1098,12 @@ rows(const char *name, int y0, int y1)
  */
 #define F4_WHAT		462, 478
 /*
- * F10's third item, row 9 (items two rows apart from row 5): y 182..198.
- * Unlocked it is power off; under the lock there are two items, no lock.
+ * F10's fourth item, row 11 (items two rows apart from row 5): y
+ * 222..238.  Unlocked it is power off; under the lock there are three
+ * items (sleep, reboot, power off), no lock.
  */
-#define F10_THIRD	182, 198
+#define F10_FOURTH	222, 238
+#define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
  * F2 opened on a session, one row apart: its processes' table header,
  * line 4, row 8: y 162..178.  The list's rows are two apart from row 5,
@@ -1194,12 +1196,13 @@ lock_legs(void)
 	    seen(log, "lock: the screen is locked", 0),
 	    "MOD+Shift+Delete locks the screen, and the log says so");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
-	    green("klock10") == 1 && rows("klock10r", F10_THIRD) == 0,
-	    "under the lock F10 opens, with no lock item");
+	    green("klock10") == 1 && rows("klock10r", F10_FOURTH) == 0 &&
+	    rows("klock10s", F10_THIRD) == 1,
+	    "under the lock F10 opens: sleep, reboot, power off, no lock");
 	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
 	    seen(log, "panel 10: a client's keyboard does nothing here", 0) &&
 	    alive() && lines(log, "powering off") == 0 &&
-	    lines(log, "rebooting") == 0,
+	    lines(log, "rebooting") == 0 && lines(log, "sleeping") == 0,
 	    "a client's Enter on it does nothing");
 	stop();
 }
@@ -1268,14 +1271,15 @@ panel_legs(void)
 	    seen(log, "panel 9: closed", 0),
 	    "MOD+F9 draws about; Esc closes it");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
-	    rows("p10", F10_THIRD) == 1 &&
+	    rows("p10", F10_FOURTH) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
 	    "Return", NULL }) == 0 &&
 	    seen(log, "panel 10: a client's keyboard does nothing here", 0) &&
 	    alive() && lines(log, "powering off") == 0 &&
-	    lines(log, "rebooting") == 0 && lines(log, "locking the") == 0,
-	    "on F10 a client's Down and Enter lock, reboot and power off "
-	    "nothing");
+	    lines(log, "rebooting") == 0 && lines(log, "locking the") == 0 &&
+	    lines(log, "sleeping") == 0,
+	    "on F10 a client's Down and Enter lock, sleep, reboot and power "
+	    "off nothing");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 10: closed", 0), "Esc closes F10");
 	check(alt("F2") == 0 && seen(log, "panel 2: open", 0) &&

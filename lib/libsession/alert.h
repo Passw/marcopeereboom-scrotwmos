@@ -45,6 +45,7 @@
 #define ALERT_S_SPAWN		3	/* the compositor: a spawn refused */
 #define ALERT_S_ALERT		4	/* the alerts themselves */
 #define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
+#define ALERT_S_POWER		6	/* the compositor: sleep */
 
 /* swmdata, the one dead end: nothing of the world can start. */
 #define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
@@ -94,6 +95,9 @@
 #define ALERT_NET_UPLINK_REFUSED ALERT_CODE(0, ALERT_S_NET, 5, 2)
 #define ALERT_NET_UPLINK_ABSENT	ALERT_CODE(0, ALERT_S_NET, 5, 3)
 #define ALERT_NET_UPLINK_NOTTAKEN ALERT_CODE(0, ALERT_S_NET, 5, 4)
+
+/* Sleep: the monitor refused it, or was not asked. */
+#define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)
 
 struct alert_words {
 	uint32_t	 code;
