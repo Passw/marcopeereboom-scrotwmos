@@ -19,7 +19,7 @@
 # walks it (session_launcher_tree_root: up from its binary to the
 # directory holding scripts/kernel-verify.sh).  The glibc compositor and
 # scrotwmctl, the static agent, swm-vmm, and the signed guest blob with
-# its index and the tree key.  mk-release.sh makes the release's; the
+# its index and the tree key.  make release makes the release's; the
 # install suites make their own.
 #
 # usage: sh scripts/appliance/mk-byol-tree.sh <dir>

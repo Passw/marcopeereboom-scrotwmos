@@ -28,7 +28,7 @@
 # strace; scp to take the logs off the machine),
 # swmtool built with the TEST release key (the only one there is until the
 # signer is wired: the media says TEST on its screen), the release directory
-# (mk-release.sh) with byol's tree, and media-init as /init.
+# (make release) with byol's tree, and media-init as /init.
 #
 # This writes the image FILE only; it never touches a block device.  The
 # stick is burned by a separate, deliberate dd.
@@ -64,7 +64,7 @@ asuser() { sudo -H -u "$USR" env -u LD_PRELOAD -u SWM_IMAGE_ARCH \
     -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY "$@"; }
 for _f in swmstub.efi dom0.signed keymap scrotwmd \
     byol/scripts/kernel-verify.sh; do
-	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (sh scripts/appliance/mk-release.sh)"
+	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (make RELEASE_KEY=test release)"
 done
 
 LOOP= MNT= SIGNED=
@@ -149,7 +149,7 @@ _pe="$BUILD/kernel/$_pe"
 # Signed with the installer key swminstall pins (mkkeys -i, the test signer).
 SIGNED=$(mktemp -d /var/tmp/swm-media-signed.XXXXXX)
 chown "$USR" "$SIGNED"
-# Its header as the release's (mk-release.sh): release/VERSION (a.b.c;
+# Its header as the release's (make release): release/VERSION (a.b.c;
 # mkkeys refuses anything else) and the commit's date, read as the
 # user (git refuses root in a user's tree).
 _ver=$(cat "$REPO/release/VERSION")
