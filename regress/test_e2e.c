@@ -38,6 +38,7 @@
 #include "lib/libbus/bus_msg.h"
 
 #include <dirent.h>
+#include <ftw.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -164,32 +165,25 @@ setup_tmpdir(void)
 	return (0);
 }
 
+static int
+cleanup_rm(const char *path, const struct stat *sb, int flag, struct FTW *ftw)
+{
+	(void)sb;
+	(void)flag;
+	(void)ftw;
+	return (remove(path));
+}
+
 /*
- * Remove tmpdir contents manually — no system() shell injection risk.
+ * Remove the test's directory, all of it: a spawned app writes there as
+ * its HOME (a GTK one its dconf, grim ~/screenshots).
  */
 static void
 cleanup_tmpdir(void)
 {
-	DIR		*d;
-	struct dirent	*ent;
-	char		 fpath[512];
-
 	if (tmpdir[0] == '\0')
 		return;
-
-	d = opendir(tmpdir);
-	if (d != NULL) {
-		while ((ent = readdir(d)) != NULL) {
-			if (strcmp(ent->d_name, ".") == 0 ||
-			    strcmp(ent->d_name, "..") == 0)
-				continue;
-			(void)snprintf(fpath, sizeof(fpath), "%s/%s",
-			    tmpdir, ent->d_name);
-			(void)unlink(fpath);
-		}
-		closedir(d);
-	}
-	(void)rmdir(tmpdir);
+	(void)nftw(tmpdir, cleanup_rm, 16, FTW_DEPTH | FTW_PHYS);
 	tmpdir[0] = '\0';
 }
 
@@ -287,6 +281,7 @@ launch_scrotwmd(int *out_bus_fd)
 
 		/* Isolated wayland socket directory. */
 		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+		setenv("HOME", tmpdir, 1);	/* ~/screenshots is here */
 
 		/* Force pixman renderer — no GPU needed. */
 		setenv("WLR_RENDERER", "pixman", 1);
@@ -1477,6 +1472,135 @@ test_spawn(void)
 	cleanup_tmpdir();
 
 	PASS("spawn");
+}
+
+/*
+ * A PNG's width and height from its IHDR, read once the file holds them:
+ * 0, or -1 when it is not a PNG (yet).
+ */
+static int
+png_size(const char *path, uint32_t *w, uint32_t *h)
+{
+	static const uint8_t	sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n',
+				    0x1a, '\n' };
+	uint8_t			b[24];
+	FILE			*f;
+	size_t			n;
+
+	if ((f = fopen(path, "r")) == NULL)
+		return (-1);
+	n = fread(b, 1, sizeof(b), f);
+	(void)fclose(f);
+	if (n != sizeof(b) || memcmp(b, sig, sizeof(sig)) != 0 ||
+	    memcmp(b + 12, "IHDR", 4) != 0)
+		return (-1);
+	*w = (uint32_t)b[16] << 24 | (uint32_t)b[17] << 16 |
+	    (uint32_t)b[18] << 8 | b[19];
+	*h = (uint32_t)b[20] << 24 | (uint32_t)b[21] << 16 |
+	    (uint32_t)b[22] << 8 | b[23];
+	return (0);
+}
+
+/*
+ * The screenshots: the dom0's
+ * MOD+s and MOD+Shift+s SPAWN grim in the world; the daemon's screencopy
+ * hands grim its own output, and xdg-output places -g.  The screen at its
+ * output's size, the window at the place given, each a PNG saved in the
+ * session.
+ */
+static void
+test_spawn_grim(void)
+{
+	static const char	 shot_all[] = "'sh' '-c' 'mkdir -p "
+	    "\"$HOME/screenshots\" && grim \"$HOME/screenshots/$(date "
+	    "+%Y%m%d-%H%M%S.%N).png\"'";
+	static const char	 shot_wind[] = "'sh' '-c' 'mkdir -p "
+	    "\"$HOME/screenshots\" && grim -g \"$1\" \"$HOME/screenshots/"
+	    "$(date +%Y%m%d-%H%M%S.%N)-window.png\"' 'sh' '10,20 64x48'";
+	struct bus_msg		 msg;
+	struct dirent		*de;
+	DIR			*d;
+	char			 path[512], file[1024];
+	uint32_t		 w = 0, h = 0;
+	int			 rv, i, nall, nwin;
+
+	if (access("/usr/bin/grim", X_OK) != 0) {
+		printf("  SKIP  spawn_grim (not installed)\n");
+		skip_count++;
+		return;
+	}
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
+	msg.hdr.len = sizeof(msg.u.output_size);
+	msg.u.output_size.width = 640;
+	msg.u.output_size.height = 480;
+	ASSERT(bus_conn_send(&bus, &msg) == 0, "send OUTPUT_SIZE");
+
+	/* The defaults (main.c), as spawn_custom quotes them for a world. */
+	for (i = 0; i < 3; i++) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN;
+		msg.hdr.len = sizeof(msg.u.spawn);
+		ASSERT(strlcpy((char *)msg.u.spawn.cmd, i < 2 ? shot_all :
+		    shot_wind, sizeof(msg.u.spawn.cmd)) <
+		    sizeof(msg.u.spawn.cmd), "the command fits a SPAWN");
+		ASSERT(bus_conn_send(&bus, &msg) == 0, "send SPAWN");
+	}
+
+	/* Three files in ~/screenshots, by date: none overwrote another. */
+	(void)snprintf(path, sizeof(path), "%s/screenshots", tmpdir);
+	for (i = 0, nall = nwin = 0; i < 100 && (nall < 2 || nwin < 1);
+	    i++) {
+		(void)usleep(100000);
+		nall = nwin = 0;
+		if ((d = opendir(path)) == NULL)
+			continue;
+		while ((de = readdir(d)) != NULL) {
+			if (strstr(de->d_name, ".png") == NULL)
+				continue;
+			(void)snprintf(file, sizeof(file), "%s/%s", path,
+			    de->d_name);
+			w = h = 0;
+			if (png_size(file, &w, &h) != 0)
+				continue;	/* still being written */
+			if (strstr(de->d_name, "-window.png") != NULL &&
+			    w == 64 && h == 48)
+				nwin++;
+			else if (w == 640 && h == 480)
+				nall++;
+		}
+		(void)closedir(d);
+	}
+	ASSERT(nall == 2,
+	    "MOD+s twice: two dated PNGs of the world's output, 640x480, in "
+	    "~/screenshots");
+	ASSERT(nwin == 1,
+	    "MOD+Shift+s: the window's place, 64x48, a -window.png there");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+	PASS("spawn_grim");
 }
 
 /*
@@ -3632,6 +3756,7 @@ main(void)
 	test_close_request();
 	test_configure_resize();
 	test_spawn();
+	test_spawn_grim();
 	test_spawn_grandchild();
 	test_spawn_wayland_surface();
 	test_rapid_create_destroy();

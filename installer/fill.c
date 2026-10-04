@@ -65,6 +65,8 @@ static const char *const	root_base[] = {
 	/* fonts, and X clients through xwayland */
 	"terminus-font", "dejavu-fonts-ttf", "xorg-server-xwayland",
 	"xwayland-satellite",
+	/* the screenshots MOD+s and MOD+Shift+s spawn */
+	"grim",
 	/* the software GL runtime apps need, and TLS roots */
 	"mesa-dri", "ca-certificates",
 };

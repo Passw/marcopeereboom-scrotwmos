@@ -3675,7 +3675,8 @@ action_reload(void)
  * Matches spectrwm's spawn_expand() — substitutes $bar_font,
  * $bar_color, $bar_font_color, $bar_color_selected,
  * $bar_font_color_selected, $dmenu_bottom, $region_index,
- * and $workspace_index.  Colors formatted as RRGGBB for wmenu.
+ * and $workspace_index, and $window_geometry (grim -g's, ours).  Colors
+ * formatted as RRGGBB for wmenu.
  *
  * Returns the expanded argc; caller frees real_args and its elements.
  */
@@ -3741,6 +3742,20 @@ spawn_expand(struct spawn_prog *prog, char ***ret_args)
 		} else if (strcasecmp(ap, "$region_index") == 0) {
 			if (asprintf(&real_args[c], "%d",
 			    get_region_index(r)) < 1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$window_geometry") == 0) {
+			/*
+			 * The focused window's place, as grim -g takes it --
+			 * the numbers a world's window is configured with
+			 * (send_surface_configure), so its own screencopy
+			 * finds it; the region's with no window focused.
+			 */
+			struct swm_geometry	g;
+
+			g = r && r->ws && r->ws->focus ? r->ws->focus->g :
+			    r ? r->g : (struct swm_geometry){ 0 };
+			if (asprintf(&real_args[c], "%d,%d %ux%u", g.x, g.y,
+			    g.w, g.h) < 1)
 				err(1, "spawn_expand: asprintf");
 		} else if (strcasecmp(ap, "$workspace_index") == 0) {
 			if (asprintf(&real_args[c], "%d",
@@ -9155,11 +9170,20 @@ setup_spawn_wayland(void)
 	    "wmenu -p Workspace -f $bar_font"
 	    " -N $bar_color -n $bar_font_color"
 	    " -S $bar_color_selected -s $bar_font_color_selected", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "screenshot_all", "grim", 0, NULL);
+	/*
+	 * The screenshots, run in the world: into
+	 * ~/screenshots, made if missing, each named by its time to the
+	 * nanosecond so none overwrites another; the window's place as $1.
+	 */
+	setconfspawn(SWM_ASOP_BASIC, "screenshot_all", "sh -c 'mkdir -p "
+	    "\"$HOME/screenshots\" && grim \"$HOME/screenshots/$(date "
+	    "+%Y%m%d-%H%M%S.%N).png\"'", 0, NULL);
 	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_all", "optional", 0,
 	    NULL);
-	setconfspawn(SWM_ASOP_BASIC, "screenshot_wind",
-	    "grim -g \"$(slurp)\"", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "screenshot_wind", "sh -c 'mkdir -p "
+	    "\"$HOME/screenshots\" && grim -g \"$1\" \"$HOME/screenshots/"
+	    "$(date +%Y%m%d-%H%M%S.%N)-window.png\"' sh $window_geometry", 0,
+	    NULL);
 	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_wind", "optional", 0,
 	    NULL);
 	setconfspawn(SWM_ASOP_BASIC, "initscr", "initscreen.sh", 0, NULL);
