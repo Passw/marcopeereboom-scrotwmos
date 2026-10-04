@@ -360,8 +360,8 @@ test_ntp_conf_want(void)
 
 /*
  * net_ntp as the monitor takes it (net_ntp_conf), a row a case, as
- * net_dns's table: absent, no net_uplink, another file, and each list
- * the format refuses.
+ * net_dns's table: absent, no net_uplink, another file (same 0: another
+ * inode, 2: another device), and each list the format refuses.
  */
 static void
 test_ntp_conf(void)
@@ -401,7 +401,9 @@ test_ntp_conf(void)
 		{ 1, 1, 1, "224.0.1.1", -1, 0, 0, 0 },
 		{ 1, 1, 1, "169.254.169.123", -1, 0, 0, 0 },
 		{ 1, 1, 1, "100.64.0.1", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.100000000", -1, 0, 0, 0 },
 		{ 1, 1, 0, "192.0.2.1", -1, 0, 0, 0 },
+		{ 1, 1, 2, "192.0.2.1", -1, 0, 0, 0 },
 	};
 	struct stat	st, up;
 	uint32_t	a[NET_DHCP_NTP_MAX];
@@ -413,8 +415,10 @@ test_ntp_conf(void)
 		memset(&up, 0, sizeof(up));
 		st.st_dev = up.st_dev = 7;
 		st.st_ino = up.st_ino = 42;
-		if (!t[i].same)
+		if (t[i].same == 0)
 			st.st_ino = 43;
+		else if (t[i].same == 2)
+			st.st_dev = 8;
 		memset(a, 0, sizeof(a));
 		n = 0;
 		r = net_ntp_conf(t[i].found, t[i].v, &st, t[i].uplink, &up, a,
