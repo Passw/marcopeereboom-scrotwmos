@@ -121,6 +121,13 @@ check-vm-switch: scrotwmd libcompat libsession musl-vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
 	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)"
 
+# F10's sleep and the switch's resume under QEMU, on a kept disk: make
+# it with `make check-appliance` or `sh scripts/appliance/run-install-proof.sh`,
+# with KEEP_DISK=1 DISK=<path>, then `make check-sleep-resume IMG=<path>`.
+# Not in check-all: it needs that disk.
+check-sleep-resume: libcompat libsession
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-sleep-resume IMG=$(IMG)
+
 check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
@@ -195,4 +202,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm musl-vmm stub media check-appliance check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm musl-vmm stub media check-appliance check-sleep-resume check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

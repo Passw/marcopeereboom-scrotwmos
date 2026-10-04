@@ -51,10 +51,10 @@
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu]
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
- *                     [--nic MODEL]
+ *                     [--nic MODEL] [--s3]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --wait N | --until LINE |
- *                      --powerdown]...
+ *                      --sleep-wake N | --powerdown]...
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
  * controller), not virtio, as the appliance's stick is on metal: the
@@ -82,14 +82,25 @@
  * their DMA through the IOMMU as it does a real device's.  Interrupt
  * remapping needs the IOAPIC in qemu, so KVM runs kernel-irqchip=split.
  *
- * After the marker, the --key/--keyshot/--type-env/--memdump/--wait/--until
- * steps run in argv order (a chord, a screendump, an env var typed then
- * Enter, a dump of all guest RAM, a wait, or a wait of at most 120 s for a
- * line on the serial), then --shot.  The serial keeps draining into the log
- * meanwhile, so a caller can grep the dumped log for what the session
- * printed in reply (e.g. a lock verdict).  A qemu that exits meanwhile (a
- * powerdown, or a reset: qemu runs -no-reboot) is said on stderr, as one
- * that exits before the marker is: a caller can prove the guest stayed up.
+ * --s3: the q35 chipset offers ACPI S3 (ICH9-LPC.disable_s3=0), so the
+ * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
+ * "suspended".
+ *
+ * After the marker, the --key/--keyshot/--type-env/--memdump/--wait/--until/
+ * --sleep-wake steps run in argv order (a chord, a screendump, an env var
+ * typed then Enter, a dump of all guest RAM, a wait, a wait of at most 120 s
+ * for a line on the serial, or a sleep and a wake), then --shot.  The
+ * serial keeps draining into the log meanwhile, so a caller can grep the
+ * dumped log for what the session printed in reply (e.g. a lock verdict).
+ * A qemu that exits meanwhile (a powerdown, or a reset: qemu runs
+ * -no-reboot) is said on stderr, as one that exits before the marker is: a
+ * caller can prove the guest stayed up.
+ *
+ * --sleep-wake N: the panel's power menu puts the session to sleep (Mod+F10,
+ * Down, Enter: one Down is Sleep), qemu's status must turn "suspended" in
+ * SLEEP_POLL_SECS, N s later QMP system_wakeup wakes the guest, and the
+ * status must turn "running" in SLEEP_POLL_SECS.  It needs --s3.  A status
+ * that does not turn ends the steps: exit 5.
  *
  * --memdump F: QMP dump-guest-memory (paging off) to F, an ELF core of every
  * byte of guest RAM, for a test to scan for secrets.  qemu stops the guest
@@ -116,21 +127,21 @@
 
 #define READ_CHUNK	4096
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
- * 4 net + 2*8 --disk + NULL */
-#define QARGV_MAX	70
+ * 4 net + 2 s3 + 2*8 --disk + NULL */
+#define QARGV_MAX	72
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
 #define MAX_STEPS	24
 
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
- * --memdump PATH, --wait SECONDS, or --powerdown. */
+ * --memdump PATH, --wait SECONDS, --sleep-wake SECONDS, or --powerdown. */
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_DUMP, STEP_POWER,
-    STEP_WAIT, STEP_UNTIL };
+    STEP_WAIT, STEP_UNTIL, STEP_SLEEP };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
-	int		 secs;		/* STEP_WAIT, STEP_UNTIL */
+	int		 secs;		/* STEP_WAIT, STEP_UNTIL, STEP_SLEEP */
 };
 
 struct rule {
@@ -262,21 +273,26 @@ qmp_screendump(const char *sock, const char *file)
 /*
  * Send one QMP command (a complete JSON line), wait up to QMP_REPLY_SECS
  * for its reply, and log it.  Events (a dump stops and resumes the guest:
- * STOP, RESUME, DUMP_COMPLETED) may come first, so read until a "return" or
- * an "error".  Used to send keys, to hot-add a USB keyboard (the post-boot
- * BadUSB insertion the appliance must reject), to press the ACPI power
- * button and to dump guest RAM.  Returns 0 on a "return", -1 otherwise.
+ * STOP, RESUME, DUMP_COMPLETED) may come first, so read until a whole
+ * "return" line or an "error".  Used to send keys, to hot-add a USB
+ * keyboard (the post-boot BadUSB insertion the appliance must reject), to
+ * press the ACPI power button, to dump guest RAM, and to ask and wake a
+ * sleeping guest.  The reply (events first) goes in reply when it is not
+ * NULL.  Returns 0 on a "return", -1 otherwise.
  */
 #define QMP_REPLY_SECS	600	/* a dump of GiBs of RAM takes a while */
 static int
-qmp_command(const char *sock, const char *cmd, const char *what)
+qmp_command(const char *sock, const char *cmd, const char *what, char *reply,
+    size_t replysz)
 {
 	struct sockaddr_un	sa;
-	char			buf[4096];
+	char			buf[4096], *ret;
 	size_t			have = 0;
 	time_t			end;
 	int			fd, i, rv = -1;
 
+	if (reply != NULL && replysz > 0)
+		reply[0] = '\0';
 	if (strlen(sock) >= sizeof(sa.sun_path))
 		return (-1);
 	memset(&sa, 0, sizeof(sa));
@@ -318,7 +334,8 @@ qmp_command(const char *sock, const char *cmd, const char *what)
 			break;
 		have += (size_t)rn;
 		buf[have] = '\0';
-		if (strstr(buf, "\"return\"") != NULL) {
+		if ((ret = strstr(buf, "\"return\"")) != NULL &&
+		    strchr(ret, '\n') != NULL) {
 			rv = 0;
 			break;
 		}
@@ -328,6 +345,8 @@ qmp_command(const char *sock, const char *cmd, const char *what)
 	buf[have] = '\0';
 	fprintf(stderr, "qemu_console: %s resp: %s%s", what, buf,
 	    rv == 0 ? "" : " (no return)\n");
+	if (reply != NULL && replysz > 0)
+		(void)snprintf(reply, replysz, "%s", buf);
 	(void)close(fd);
 	return (rv);
 }
@@ -363,7 +382,28 @@ qmp_sendkey(const char *sock, const char *chord)
 		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, "]}}\n");
 	if (off >= sizeof(cmd))
 		return (-1);
-	return (qmp_command(sock, cmd, "send-key"));
+	return (qmp_command(sock, cmd, "send-key", NULL, 0));
+}
+
+/*
+ * Ask qemu its run state (query-status) and compare it with want, e.g.
+ * "suspended" or "running".  1 on a match, else 0.  Read the value of
+ * "status": every reply also has a "running" key.
+ */
+static int
+qmp_status_is(const char *sock, const char *want)
+{
+	char	 reply[4096], *p;
+	size_t	 n = strlen(want);
+
+	if (qmp_command(sock, "{\"execute\":\"query-status\"}\n",
+	    "query-status", reply, sizeof(reply)) != 0 ||
+	    (p = strstr(reply, "\"status\"")) == NULL)
+		return (0);
+	p += strlen("\"status\"");
+	while (*p == ' ' || *p == ':')
+		p++;
+	return (*p == '"' && strncmp(p + 1, want, n) == 0 && p[1 + n] == '"');
 }
 
 /* The qemu child's process group, so a signal to us tears the whole VM down
@@ -470,14 +510,83 @@ check_type_env(const char *var)
 }
 
 /*
+ * Ask query-status once a second, with the serial drained between asks,
+ * until qemu's status is want, for at most SLEEP_POLL_SECS.  0 on want, -1
+ * at the deadline or when qemu closed the serial (it exited).
+ */
+#define SLEEP_POLL_SECS	20
+static int
+await_status(const char *sock, const char *want, int serial_fd)
+{
+	time_t	end = time(NULL) + SLEEP_POLL_SECS;
+
+	while (time(NULL) < end) {
+		if (qmp_status_is(sock, want))
+			return (0);
+		if (drain_serial(serial_fd, 1, NULL)) {
+			fprintf(stderr, "qemu_console: --sleep-wake: qemu "
+			    "exited before status \"%s\"\n", want);
+			return (-1);
+		}
+	}
+	fprintf(stderr, "qemu_console: --sleep-wake: status not \"%s\" in "
+	    "%d s\n", want, SLEEP_POLL_SECS);
+	return (-1);
+}
+
+/*
+ * --sleep-wake: Mod+F10, Down, Enter (the panel's power menu, Sleep), each
+ * with run_step's 3 s drain; the status must turn "suspended"; N s of
+ * drain; system_wakeup; the status must turn "running".  No key goes to a
+ * sleeping guest.  0 on a sleep and a wake, else -1 (said on stderr).
+ */
+static int
+sleep_wake(const char *sock, int secs, int serial_fd)
+{
+	static const char *const keys[] = { "meta_l f10", "down", "ret" };
+	size_t	i;
+
+	for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		fprintf(stderr, "qemu_console: --sleep-wake: send-key %s\n",
+		    keys[i]);
+		if (qmp_sendkey(sock, keys[i]) != 0)
+			fprintf(stderr, "qemu_console: send-key %s failed\n",
+			    keys[i]);
+		if (drain_serial(serial_fd, 3, NULL)) {
+			fprintf(stderr, "qemu_console: --sleep-wake: qemu "
+			    "exited before the sleep\n");
+			return (-1);
+		}
+	}
+	if (await_status(sock, "suspended", serial_fd) != 0)
+		return (-1);
+	fprintf(stderr, "qemu_console: --sleep-wake: suspended, wake in %d s\n",
+	    secs);
+	if (drain_serial(serial_fd, secs, NULL)) {
+		fprintf(stderr, "qemu_console: --sleep-wake: qemu exited "
+		    "while asleep\n");
+		return (-1);
+	}
+	if (qmp_command(sock, "{\"execute\":\"system_wakeup\"}\n",
+	    "system_wakeup", NULL, 0) != 0)
+		fprintf(stderr, "qemu_console: system_wakeup failed\n");
+	if (await_status(sock, "running", serial_fd) != 0)
+		return (-1);
+	fprintf(stderr, "qemu_console: --sleep-wake: running again\n");
+	return (0);
+}
+
+/*
  * One post-marker step, then 3s of serial drain so the session can react.
  * --type-env types an env var's value (a secret kept off argv, like
  * --send-env) then Enter, each char its qcode (type_qcode), and puts
  * "qemu_console: typed VAR" in the log.
- * 1 when qemu closed the serial meanwhile (drain_serial), else 0.
+ * 1 when qemu closed the serial meanwhile (drain_serial), else 0.  A
+ * --sleep-wake without its sleep and wake sets *failed.
  */
 static int
-run_step(const char *qmpsock, const struct step *s, int serial_fd)
+run_step(const char *qmpsock, const struct step *s, int serial_fd,
+    int *failed)
 {
 	const char	*v, *c, *q;
 	char		 k[2], cmd[PATH_MAX + 128];
@@ -498,14 +607,16 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		    "\"dump-guest-memory\",\"arguments\":{\"paging\":false,"
 		    "\"protocol\":\"file:%s\"}}\n", s->arg) >=
 		    (int)sizeof(cmd) ||
-		    qmp_command(qmpsock, cmd, "dump-guest-memory") != 0)
+		    qmp_command(qmpsock, cmd, "dump-guest-memory", NULL,
+		    0) != 0)
 			fprintf(stderr, "qemu_console: memdump to %s "
 			    "failed\n", s->arg);
 		break;
 	case STEP_POWER:
 		/* The ACPI power button, as a finger on the key would press it. */
 		(void)qmp_command(qmpsock,
-		    "{\"execute\":\"system_powerdown\"}\n", "powerdown");
+		    "{\"execute\":\"system_powerdown\"}\n", "powerdown", NULL,
+		    0);
 		break;
 	case STEP_TYPE:
 		/* Set and typeable: checked at parse, before the fork. */
@@ -524,6 +635,12 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		(void)snprintf(cmd, sizeof(cmd), "\nqemu_console: typed %s\n",
 		    s->arg);
 		log_append(cmd, strlen(cmd));
+		break;
+	case STEP_SLEEP:
+		if (sleep_wake(qmpsock, s->secs, serial_fd) != 0) {
+			*failed = 1;
+			return (0);
+		}
 		break;
 	case STEP_WAIT:
 	case STEP_UNTIL:
@@ -560,7 +677,7 @@ main(int argc, char **argv)
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
-	int		 closed = 0;
+	int		 closed = 0, s3 = 0, failed = 0;
 	pid_t		 pid;
 	time_t		 deadline;
 	int		 status;
@@ -601,6 +718,16 @@ main(int argc, char **argv)
 			steps[nsteps++].secs = parse_pos(arg_after(argc, argv,
 			    &i, "--wait"), "--wait");
 		}
+		else if (strcmp(argv[i], "--sleep-wake") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = STEP_SLEEP;
+			steps[nsteps].arg = NULL;
+			steps[nsteps++].secs = parse_pos(arg_after(argc, argv,
+			    &i, "--sleep-wake"), "--sleep-wake");
+		}
+		else if (strcmp(argv[i], "--s3") == 0)
+			s3 = 1;
 		else if (strcmp(argv[i], "--key") == 0 ||
 		    strcmp(argv[i], "--keyshot") == 0 ||
 		    strcmp(argv[i], "--type-env") == 0 ||
@@ -711,7 +838,10 @@ main(int argc, char **argv)
 		    "--done MARKER [--nogo MARKER]... [--want PAT]... "
 		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
-		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL]");
+		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL] "
+		    "[--s3] [--key CHORD | --keyshot F | --type-env VAR | "
+		    "--memdump F | --wait N | --until LINE | --sleep-wake N | "
+		    "--powerdown]...");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
 	    strcmp(nic, "igb") != 0 && strcmp(nic, "e1000") != 0 &&
 	    strcmp(nic, "rtl8139") != 0)
@@ -720,6 +850,9 @@ main(int argc, char **argv)
 		errx(2, "exactly one of --img or --esp is required");
 	if (usb_disk && nvme_disk)
 		errx(2, "--usb-disk and --nvme-disk are exclusive");
+	for (i = 0; i < nsteps; i++)
+		if (steps[i].kind == STEP_SLEEP && !s3)
+			errx(2, "--sleep-wake needs --s3");
 	if (mem == 0)
 		mem = (img != NULL) ? 2048 : 256;
 
@@ -733,6 +866,10 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-enable-kvm");
 		qadd(qargv, &qn, (char *)"-cpu");
 		qadd(qargv, &qn, (char *)"host");
+	}
+	if (s3) {
+		qadd(qargv, &qn, (char *)"-global");
+		qadd(qargv, &qn, (char *)"ICH9-LPC.disable_s3=0");
 	}
 	if (viommu) {
 		/* Ahead of every other PCI device, so each is behind it. */
@@ -1005,12 +1142,15 @@ main(int argc, char **argv)
 
 	/* Marker reached: optionally drive key chords into the session (--key,
 	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
-	 * Best-effort -- neither ever fails the run. */
+	 * Best-effort -- neither ever fails the run; a --sleep-wake can. */
 	if (rc == 0 && pid > 0 && (shot != NULL || nsteps > 0 || hotplug)) {
 		/* the session comes up */
 		closed = drain_serial(outpipe[0], 3, NULL);
-		for (i = 0; i < nsteps; i++)
-			closed |= run_step(qmpsock, &steps[i], outpipe[0]);
+		for (i = 0; i < nsteps && !failed; i++)
+			closed |= run_step(qmpsock, &steps[i], outpipe[0],
+			    &failed);
+		if (failed)
+			rc = 5;		/* --sleep-wake: no sleep, or no wake */
 		if (hotplug) {
 			/*
 			 * Post-boot USB insertion: wait out the appliance's boot
@@ -1027,7 +1167,7 @@ main(int argc, char **argv)
 			(void)qmp_command(qmpsock, "{\"execute\":\"device_add\","
 			    "\"arguments\":{\"driver\":\"usb-kbd\","
 			    "\"id\":\"hotkbd\",\"bus\":\"xhci0.0\"}}\n",
-			    "device_add");
+			    "device_add", NULL, 0);
 			closed |= drain_serial(outpipe[0], 6, NULL);
 		}
 		if (shot != NULL) {
@@ -1075,7 +1215,8 @@ main(int argc, char **argv)
 		(void)fwrite(logbuf, 1, loglen, stdout);
 	(void)fflush(stdout);
 	fprintf(stderr, "\nqemu_console: %s (answered %d prompt(s))\n",
-	    rc == 0 || rc == 4 ? "reached marker" : "did NOT reach marker",
+	    rc == 0 || rc == 4 || rc == 5 ? "reached marker" :
+	    "did NOT reach marker",
 	    answers);
 	if (child_exited) {
 		if (WIFEXITED(status))

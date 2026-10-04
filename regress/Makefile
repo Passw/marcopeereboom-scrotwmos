@@ -1061,6 +1061,19 @@ $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../install
 # serial console driver, the RAM scan, and the stub-way key reader.
 appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk
 
+# F10's sleep and the switch's resume under QEMU (S3, then a QMP wake),
+# on a disk the install proof kept.  KVM box only: /dev/kvm with nested
+# KVM.  Make the disk with `make check-appliance` or
+# `sh scripts/appliance/run-install-proof.sh`, with KEEP_DISK=1
+# DISK=<path>, then `make check-sleep-resume IMG=<path>`.  Not in
+# check-all: it needs that disk.
+$(B)/test_sleep_resume: test_sleep_resume.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sleep_resume.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+check-sleep-resume: $(B)/qemu_console $(B)/test_sleep_resume
+	@echo "=== Running sleep and resume (S3 under QEMU) ==="
+	@env FAIL_ON_SKIP=1 IMG=$(IMG) $(B)/test_sleep_resume $(B)/qemu_console
+
 # The keys tests alone, for a libkeys change: minutes, not make test's hours.
 check-keys: $(B)/test_keys
 	@echo "=== Running keys.wrap boot-crypto tests ==="
@@ -1247,4 +1260,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
