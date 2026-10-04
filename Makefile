@@ -86,9 +86,12 @@ check-ns: libsession libcompat
 check-seat: swm-wl libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
 
-# The musl dom0 swm-wl the dom0 legs run is built as root, in its chroot.
-check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scrotwmd
+# The musl dom0 swm-wl and swm-vmm the dom0 legs and check-vm-switch
+# run are built as root, in their chroot.
+musl-vmm:
 	sudo -n env MUSLROOT="$(MUSLROOT)" sh scripts/appliance/mk-musl-swmwl.sh
+
+check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scrotwmd musl-vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-root
 
 # The guest agent: scrotwmd, static, on a wlroots stack built from
@@ -111,11 +114,12 @@ kernel-host: agent
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
-check-vm: swm-wl scrotwmd libcompat
+check-vm: swm-wl scrotwmd libcompat vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS)
 
-check-vm-switch: swm-wl scrotwmd libcompat libsession
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch ROOTFS=$(ROOTFS)
+check-vm-switch: scrotwmd libcompat libsession musl-vmm
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
+	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)"
 
 check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
@@ -178,7 +182,7 @@ check-appliance: media
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-switch check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
@@ -191,4 +195,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm stub media check-appliance check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm musl-vmm stub media check-appliance check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

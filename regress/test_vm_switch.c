@@ -126,8 +126,12 @@
  * A baseline the shell took as a count is here a byte offset taken at the
  * same point; a wait is for a match past it.
  *
- * usage: test_vm_switch <swm-wl>, as root (check-vm: sudo -n env
- * FAIL_ON_SKIP=1 ROOTFS=...).  The run's logs and configs are kept in
+ * The swm-wl and swm-vmm under test run from a tree staged as the
+ * appliance ships it (stage), so the monitor's trunk and the clients run
+ * the swm-vmm named, and the launcher verifies the kernels there.
+ *
+ * usage: test_vm_switch <swm-wl> <swm-vmm>, as root (check-vm: sudo -n
+ * env FAIL_ON_SKIP=1 ROOTFS=...).  The run's logs and configs are kept in
  * build/regress/vmsw.<date>.<pid>/, said on the first and last line.
  */
 
@@ -274,8 +278,11 @@ struct run {
 
 static struct {
 	char		 root[1024];
-	char		 swm_wl[PATH_MAX];
-	char		 vmm[PATH_MAX];
+	char		 wl_src[PATH_MAX];	/* the swm-wl under test */
+	char		 vmm_src[PATH_MAX];	/* the swm-vmm under test */
+	char		 tree[64];		/* /tmp: the staged tree */
+	char		 swm_wl[PATH_MAX];	/* the tree's */
+	char		 vmm[PATH_MAX];		/* the tree's */
 	char		 rootfs[1100];
 	char		 blob[PATH_MAX];
 	char		 netvm[PATH_MAX];
@@ -423,6 +430,32 @@ run_file(const char *path, int flags)
 {
 	return (open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
 	    O_NOFOLLOW | flags, 0644));
+}
+
+/* A file copied to dst, made new, root's, at mode.  0, or -1. */
+static int
+copy_file(const char *src, const char *dst, mode_t mode)
+{
+	char	buf[65536];
+	ssize_t	n;
+	int	in, out, ok = 1;
+
+	if ((in = open(src, O_RDONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	if ((out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, mode)) == -1) {
+		(void)close(in);
+		return (-1);
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		if (write(out, buf, (size_t)n) != n) {
+			ok = 0;
+			break;
+		}
+	if (n < 0 || fchmod(out, mode) != 0)
+		ok = 0;
+	(void)close(in);
+	return (close(out) == 0 && ok ? 0 : -1);
 }
 
 /* A path under the run's kept directory. */
@@ -887,21 +920,21 @@ tree_ok(const char *path, int others_x, char *bad, size_t len)
 	return (ok);
 }
 
-/* The index's fourth field for a name, as a path under build/kernel. */
+/* The index's fourth field for a name, as a path under root's build/kernel. */
 static int
-kernel_file(const char *name, char *out, size_t len)
+kernel_file(const char *root, const char *name, char *out, size_t len)
 {
 	char	path[PATH_MAX], line[1024], f1[128], f4[512];
 	FILE	*f;
 	int	rv = -1;
 
-	(void)snprintf(path, sizeof(path), "%s/build/kernel/index", V.root);
+	(void)snprintf(path, sizeof(path), "%s/build/kernel/index", root);
 	if ((f = fopen(path, "re")) == NULL)
 		return (-1);
 	while (fgets(line, sizeof(line), f) != NULL)
 		if (sscanf(line, "%127s %*s %*s %511s", f1, f4) == 2 &&
 		    strcmp(f1, name) == 0) {
-			(void)snprintf(out, len, "%s/build/kernel/%s", V.root,
+			(void)snprintf(out, len, "%s/build/kernel/%s", root,
 			    f4);
 			rv = access(out, R_OK) == 0 ? 0 : -1;
 			break;
@@ -1127,15 +1160,17 @@ conf_prog(FILE *f, const char *name, const char *body, const char *key)
 }
 
 /*
- * A config in the kept directory, the operator's, no group or other
- * write (the monitor takes net_uplink only from such a file).
+ * A config in the staged tree's etc, root's, no group or other write:
+ * the monitor takes net_uplink only from a file no one but root or the
+ * operator -- the owner of the tree's swm-wl, root -- can change, up to
+ * /.  wm_start keeps a copy in the kept directory.
  */
 static FILE *
 conf_open(const char *name)
 {
 	int	fd;
 
-	run_path(V.conf, sizeof(V.conf), name);
+	(void)snprintf(V.conf, sizeof(V.conf), "%s/etc/%s", V.tree, name);
 	if ((fd = run_file(V.conf, 0)) == -1)
 		return (NULL);
 	return (fdopen(fd, "w"));
@@ -1156,6 +1191,10 @@ wm_start(struct run *r, const char *logname, int relay)
 
 	memset(r, 0, sizeof(*r));
 	r->wmpfd = -1;
+	/* The config, for the record: kept once, as the tree's is swept. */
+	run_path(e[0], sizeof(e[0]), strrchr(V.conf, '/') + 1);
+	if (copy_file(V.conf, e[0], 0644) != 0 && errno != EEXIST)
+		return (-1);
 	run_path(r->log_path, sizeof(r->log_path), logname);
 	if ((fd = run_file(r->log_path, O_APPEND)) == -1)
 		return (-1);
@@ -3274,10 +3313,11 @@ preflight(int *made_root)
 	struct stat	st;
 	char		p[PATH_MAX];
 
-	if (access(V.swm_wl, X_OK) != 0)
-		tally_skip("no swm-wl at %s", V.swm_wl);
-	if (access(V.vmm, X_OK) != 0)
-		tally_skip("no swm-vmm (make vmm)");
+	if (access(V.wl_src, X_OK) != 0)
+		tally_skip("no swm-wl at %s", V.wl_src);
+	if (access(V.vmm_src, X_OK) != 0)
+		tally_skip("no swm-vmm at %s (make vmm, or make musl-vmm)",
+		    V.vmm_src);
 	if (stat(V.rootfs, &st) != 0 || !S_ISDIR(st.st_mode))
 		tally_skip("no rootfs at %s", V.rootfs);
 	if (access("/dev/kvm", F_OK) != 0)
@@ -3289,8 +3329,73 @@ preflight(int *made_root)
 	(void)snprintf(p, sizeof(p), "%s/build/kernel/index", V.root);
 	if (access(p, R_OK) != 0)
 		tally_skip("no kernel artifacts (make kernel)");
-	if (kernel_file("guest-std", V.blob, sizeof(V.blob)) != 0)
+	if (kernel_file(V.root, "guest-std", V.blob, sizeof(V.blob)) != 0)
 		tally_skip("no guest-std blob");
+}
+
+/* A file copied into the staged tree at rel, root's, at mode. */
+static int
+stage_file(const char *src, const char *rel, mode_t mode)
+{
+	char	dst[PATH_MAX];
+
+	(void)snprintf(dst, sizeof(dst), "%s/%s", V.tree, rel);
+	return (copy_file(src, dst, mode));
+}
+
+/*
+ * The tree the appliance ships (mk-scrotwmos-pkg.sh), root's, in /tmp:
+ * the swm-wl and swm-vmm under test in bin, the marker the launcher's
+ * walk looks for (session_launcher_tree_root), the tree key, and
+ * build's signed index and kernels.  The monitor takes the trunk's VMM
+ * from it (monitor_trunk_find), the launcher verifies the kernels in it,
+ * and the clients run its swm-vmm; the configs are in its etc
+ * (conf_open).  Swept with the run.
+ */
+static int
+stage(void)
+{
+	static const char	*subs[] = { "bin", "etc", "scripts", "kernel",
+		"kernel/keys", "build", "build/kernel" };
+	static const char	*data[] = { "scripts/kernel-verify.sh",
+		"kernel/keys/kernel.pub", "build/kernel/index",
+		"build/kernel/index.sig" };
+	static const char	*blobs[] = { "guest-std", "netvm" };
+	char			 p[PATH_MAX];
+	size_t			 i, rl;
+
+	(void)strlcpy(V.tree, "/tmp/vmsw-tree.XXXXXX", sizeof(V.tree));
+	if (mkdtemp(V.tree) == NULL)
+		return (-1);
+	e2e_state("dir %s", V.tree);
+	if (chmod(V.tree, 0755) != 0)
+		return (-1);
+	for (i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", V.tree, subs[i]);
+		if (mkdir(p, 0755) != 0 || chmod(p, 0755) != 0)
+			return (-1);
+	}
+	if (stage_file(V.wl_src, "bin/swm-wl", 0755) != 0 ||
+	    stage_file(V.vmm_src, "bin/swm-vmm", 0755) != 0)
+		return (-1);
+	for (i = 0; i < sizeof(data) / sizeof(data[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", V.root, data[i]);
+		if (stage_file(p, data[i], 0644) != 0)
+			return (-1);
+	}
+	/* A blob the index does not name is left out: run() says so. */
+	rl = strlen(V.root) + 1;
+	for (i = 0; i < sizeof(blobs) / sizeof(blobs[0]); i++)
+		if (kernel_file(V.root, blobs[i], p, sizeof(p)) == 0 &&
+		    stage_file(p, p + rl, 0644) != 0)
+			return (-1);
+	(void)snprintf(V.swm_wl, sizeof(V.swm_wl), "%s/bin/swm-wl", V.tree);
+	(void)snprintf(V.vmm, sizeof(V.vmm), "%s/bin/swm-vmm", V.tree);
+	if (kernel_file(V.tree, "guest-std", V.blob, sizeof(V.blob)) != 0) {
+		errno = ENOENT;
+		return (-1);
+	}
+	return (0);
 }
 
 /* The run's directories and what the sweep must undo, said first. */
@@ -3378,14 +3483,19 @@ run(void *arg)
 		tally_skip_note(PLAN - 1, "no run");
 		return (tally_done());
 	}
-	if (kernel_file("netvm", V.netvm, sizeof(V.netvm)) != 0) {
+	if (stage() != 0) {
+		tally_fail("the staged tree %s: %s", V.tree, strerror(errno));
+		tally_skip_note(PLAN - 1, "no tree");
+		return (tally_done());
+	}
+	if (kernel_file(V.tree, "netvm", V.netvm, sizeof(V.netvm)) != 0) {
 		tally_fail("no netvm blob: the trunk has no kernel (make "
 		    "kernel)");
 		tally_skip_note(PLAN - 1, "no trunk to read");
 		return (tally_done());
 	}
 	bad[0] = '\0';
-	(void)snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", V.root);
+	(void)snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", V.tree);
 	(void)tree_ok(p, 0, bad, sizeof(bad));
 	(void)tree_ok(V.vmm, 1, bad, sizeof(bad));
 	if (bad[0] != '\0') {
@@ -3515,8 +3625,8 @@ main(int argc, char *argv[])
 	int		 i;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc != 2)
-		tally_skip("usage: test_vm_switch <swm-wl> | -s");
+	if (argc != 2 && argc != 3)
+		tally_skip("usage: test_vm_switch <swm-wl> <swm-vmm> | -s");
 	if (geteuid() != 0)
 		tally_skip("not root (check-vm runs it under sudo)");
 	/*
@@ -3530,6 +3640,8 @@ main(int argc, char *argv[])
 	/* -s: a run's state, left by a crash, swept alone. */
 	if (strcmp(argv[1], "-s") == 0)
 		return (e2e_sweep(VMSW_LOCK, VMSW_STATE));
+	if (argc != 3)
+		tally_skip("usage: test_vm_switch <swm-wl> <swm-vmm> | -s");
 	if (e2e_operator(&V.op) != 0)
 		tally_skip("no SUDO_UID and SUDO_GID: run it under sudo, as "
 		    "check-vm does");
@@ -3544,9 +3656,10 @@ main(int argc, char *argv[])
 	if (strlen(exe) >= sizeof(V.root))
 		return (1);
 	(void)strlcpy(V.root, exe, sizeof(V.root));
-	if (realpath(argv[1], V.swm_wl) == NULL)
-		(void)strlcpy(V.swm_wl, argv[1], sizeof(V.swm_wl));
-	(void)snprintf(V.vmm, sizeof(V.vmm), "%s/build/vmm/swm-vmm", V.root);
+	if (realpath(argv[1], V.wl_src) == NULL)
+		(void)strlcpy(V.wl_src, argv[1], sizeof(V.wl_src));
+	if (realpath(argv[2], V.vmm_src) == NULL)
+		(void)strlcpy(V.vmm_src, argv[2], sizeof(V.vmm_src));
 	if (getenv("ROOTFS") != NULL && getenv("ROOTFS")[0] != '\0')
 		(void)strlcpy(V.rootfs, getenv("ROOTFS"), sizeof(V.rootfs));
 	else

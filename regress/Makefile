@@ -988,13 +988,16 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 # that is missing.
 # The rootfs the VM's volume is made from: the one check-container uses.
 ROOTFS ?= $(HOME)/scrotwmos-root
-# The switch suite alone: the net VM's end-to-end run.
-check-vm-switch: $(BUILDDIR)/bin/swm-wl/swm-wl \
-    $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve $(B)/dns_serve \
-    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch
+# The switch suite alone: the one a stage's e2e run is, on the musl
+# swm-wl and swm-vmm the appliance ships (top-level check-vm-switch
+# builds them).
+MUSLBUILD = $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild
+check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
+    $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test \
+    $(B)/test_vm_switch
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
-	    $(BUILDDIR)/bin/swm-wl/swm-wl
+	    $(MUSLBUILD)/bin/swm-wl/dom0/swm-wl $(MUSLBUILD)/vmm/swm-vmm
 
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
@@ -1019,7 +1022,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
-	    $(BUILDDIR)/bin/swm-wl/swm-wl
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl

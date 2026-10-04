@@ -124,6 +124,7 @@ WL=$MUSLROOT$BD/bin/swm-wl/dom0/swm-wl
 VMM=$MUSLROOT$BD/vmm/swm-vmm
 assert_dom0_bin "$WL" swm-wl
 assert_dom0_bin "$VMM" swm-vmm
+chmod 0755 "$WL" "$VMM"
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says so (net_dhcp_parse
 # is extern only in a DHCP build).  nm must read the symbols at all, or an
 # absence would prove nothing.
