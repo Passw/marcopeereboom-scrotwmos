@@ -408,6 +408,7 @@ net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 	/* Lived: it came up (READY) and stayed -- not killed at its due. */
 	if (t->lived && now - t->start_ms >= NET_TRUNK_STABLE_MS) {
 		t->fails = 0;
+		t->at_cap = 0;
 		t->cap_said = 0;
 	}
 	quiet = t->quiet;

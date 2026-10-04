@@ -353,6 +353,13 @@ test_reap_backoff(void)
 		said += net_trunk_capped(&tr);
 	}
 	CHECK(said == 1, "capped: after a reset, said once again at the cap");
+	now = tr.next_ms;
+	net_trunk_started(&tr, 500, -1, now);
+	tr.lived = 1;
+	tr.quiet = 1;				/* a take's restart */
+	(void)net_trunk_reaped(&tr, 500, 0, now + NET_TRUNK_STABLE_MS);
+	CHECK(tr.at_cap == 0 && net_trunk_capped(&tr) == 0,
+	    "backoff: a lived trunk's quiet restart leaves the cap");
 	(void)close(t);
 }
 
