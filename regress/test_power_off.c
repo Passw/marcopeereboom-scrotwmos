@@ -1,0 +1,292 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_power_off -- a VM session's own end at the power button, under
+ * QEMU (doc/open-questions.html #open-destroy).  An installed appliance
+ * disk boots on OVMF, the decoy world's user logs in -- its session is a
+ * VM -- and once its guest answers the bus handshake QMP presses the
+ * power button.  The compositor destroys the session: its SHUTDOWN, then
+ * the monitor's grace.  Then the log must show, in this order:
+ *
+ *   A  the session destroyed;
+ *   B  then its guest powered itself off, and no VMM stopped its guest
+ *      on a signal;
+ *   C  qemu_console's exit 0: the box powered off.
+ *
+ * The disk is one the install proof kept (run-install-proof.sh with
+ * KEEP_DISK=1), as test_sleep_resume's; it boots, logs in and powers off.
+ *
+ * usage: test_power_off qemu_console [img]
+ *   env: IMG          the installed disk (argv wins)
+ *        SWM_DUSER    the decoy world's user (default decoy)
+ *        SWM_WPASS3   its password (default decoy123, the proof's)
+ *        OVMF         the firmware code (default edk2-x86_64-code.fd)
+ *        OVMF_VARS    the vars template, copied (default edk2-i386-vars)
+ * Needs /dev/kvm with nested KVM: the session's VM runs inside the guest.
+ */
+
+#define _GNU_SOURCE
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "e2e.h"
+#include "tally.h"
+
+#define PLAN		3
+#define RUN_MS		(600 * 1000)
+#define STOP_MS		10000
+
+#define RE_DESTROY	"session decoy: destroying"
+#define RE_OFF		"swm-vmm: guest powered off"
+#define RE_SIGNAL	"swm-vmm: signal [0-9]+, stopping guest"
+
+static char	dir[] = "/tmp/swm-poweroff.XXXXXX";
+static char	logp[64], varsp[64];
+
+static const char *
+env_or(const char *name, const char *def)
+{
+	const char	*v = getenv(name);
+
+	return (v != NULL && *v != '\0' ? v : def);
+}
+
+/* kvm_intel's or kvm_amd's nested parameter is Y or 1. */
+static int
+nested_kvm(void)
+{
+	static const char	*p[] = {
+		"/sys/module/kvm_intel/parameters/nested",
+		"/sys/module/kvm_amd/parameters/nested",
+	};
+	char			 c;
+	size_t			 i;
+	int			 fd;
+
+	for (i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
+		if ((fd = open(p[i], O_RDONLY | O_CLOEXEC)) == -1)
+			continue;
+		if (read(fd, &c, 1) == 1 && (c == 'Y' || c == '1')) {
+			(void)close(fd);
+			return (1);
+		}
+		(void)close(fd);
+	}
+	return (0);
+}
+
+static int
+copy_file(const char *from, const char *to)
+{
+	char	buf[65536];
+	ssize_t	n;
+	int	in, out, rv = -1;
+
+	if ((in = open(from, O_RDONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	if ((out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) == -1) {
+		(void)close(in);
+		return (-1);
+	}
+	for (;;) {
+		n = read(in, buf, sizeof(buf));
+		if (n == -1 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			if (n == 0)
+				rv = 0;
+			break;
+		}
+		if (write(out, buf, (size_t)n) != n)
+			break;
+	}
+	(void)close(in);
+	if (close(out) != 0)
+		rv = -1;
+	return (rv);
+}
+
+static int
+run(const char *qc, const char *img, const char *user, const char *pass,
+    const char *ovmf)
+{
+	static char	 pathenv[4096], passenv[256];
+	char		*envp[] = { pathenv, passenv, NULL };
+	const char	*argv[] = {
+		qc, "--img", img, "--nvme-disk", "--net",
+		"--ovmf", ovmf, "--vars", varsp,
+		"--mem", "3072",
+		"--expect", "username: ", "--send", user,
+		"--expect", "password: ", "--send-env", "SWM_TEST_PASS",
+		"--done", "session decoy: handshake ok",
+		"--nogo", "launch failed",
+		"--timeout", "300", "--settle", "12", "--wait", "10",
+		"--powerdown",
+		NULL
+	};
+	struct e2e_child	 c;
+	pid_t			 pid;
+	int			 out, pfd, st = -1;
+
+	if (snprintf(pathenv, sizeof(pathenv), "PATH=%s",
+	    env_or("PATH", "/usr/bin:/bin")) >= (int)sizeof(pathenv) ||
+	    snprintf(passenv, sizeof(passenv), "SWM_TEST_PASS=%s", pass) >=
+	    (int)sizeof(passenv)) {
+		tally_detail("PATH or the password too long");
+		return (-1);
+	}
+	if ((out = open(logp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) == -1) {
+		tally_detail("%s: %s", logp, strerror(errno));
+		return (-1);
+	}
+	memset(&c, 0, sizeof(c));
+	c.argv = (char *const *)argv;
+	c.envp = envp;
+	c.netns = -1;
+	c.out = out;
+	c.in = -1;
+	pid = e2e_spawn(&c, &pfd);
+	(void)close(out);
+	explicit_bzero(passenv, sizeof(passenv));
+	if (pid == -1) {
+		tally_detail("%s: %s", qc, strerror(errno));
+		return (-1);
+	}
+	/* No pidfd, no deadline: a hung power-off would block the run. */
+	if (pfd == -1) {
+		tally_detail("qemu_console: no pidfd, so no deadline: TERM");
+		(void)kill(pid, SIGTERM);
+		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+			;
+		return (-1);
+	}
+	if (e2e_pidfd_wait(pfd, RUN_MS) != 0) {
+		tally_detail("qemu_console past %d s, or stopped: TERM",
+		    RUN_MS / 1000);
+		st = e2e_stop(pid, pfd, STOP_MS);
+		(void)close(pfd);
+		return (st == -1 ? -1 : 1000);
+	}
+	(void)close(pfd);
+	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+		;
+	if (!WIFEXITED(st))
+		return (1000);
+	return (WEXITSTATUS(st));
+}
+
+static void
+cleanup(void)
+{
+	(void)unlink(logp);
+	(void)unlink(varsp);
+	if (rmdir(dir) != 0)
+		printf("  left %s: %s\n", dir, strerror(errno));
+}
+
+int
+main(int argc, char *argv[])
+{
+	struct e2e_log	 l;
+	const char	*qc, *img, *user, *pass, *ovmf, *vars;
+	long		 d, o, s;
+	int		 rc;
+
+	tally_plan(PLAN);
+	e2e_signals();
+	if (argc < 2 || argc > 3) {
+		fprintf(stderr, "usage: test_power_off qemu_console [img]\n");
+		return (2);
+	}
+	qc = argv[1];
+	img = argc == 3 ? argv[2] : env_or("IMG", NULL);
+	user = env_or("SWM_DUSER", "decoy");
+	pass = env_or("SWM_WPASS3", "decoy123");
+	ovmf = env_or("OVMF", "/usr/share/qemu/edk2-x86_64-code.fd");
+	vars = env_or("OVMF_VARS", "/usr/share/qemu/edk2-i386-vars.fd");
+
+	if (access("/dev/kvm", R_OK | W_OK) != 0)
+		tally_skip("no /dev/kvm this user can open");
+	if (!nested_kvm())
+		tally_skip("no nested KVM (kvm_intel or kvm_amd nested=N): "
+		    "the session's VM runs inside the guest");
+	if (img == NULL)
+		tally_skip("no IMG: make one with KEEP_DISK=1 DISK=<path> "
+		    "sh scripts/appliance/run-install-proof.sh");
+	if (access(img, R_OK | W_OK) != 0)
+		tally_skip("IMG %s: %s", img, strerror(errno));
+	if (access(ovmf, R_OK) != 0 || access(vars, R_OK) != 0)
+		tally_skip("no OVMF (%s, %s)", ovmf, vars);
+	if (access(qc, X_OK) != 0)
+		tally_skip("%s: %s", qc, strerror(errno));
+
+	if (mkdtemp(dir) == NULL) {
+		printf("FAIL: mkdtemp %s: %s\n", dir, strerror(errno));
+		return (1);
+	}
+	(void)snprintf(logp, sizeof(logp), "%s/qemu_console.log", dir);
+	(void)snprintf(varsp, sizeof(varsp), "%s/vars.fd", dir);
+	if (copy_file(vars, varsp) != 0) {
+		printf("FAIL: copy %s: %s\n", vars, strerror(errno));
+		return (1);
+	}
+	printf("=== power-off: %s, log %s ===\n", img, logp);
+	fflush(stdout);
+	rc = run(qc, img, user, pass, ovmf);
+
+	if (e2e_log_open(&l, logp) != 0) {
+		printf("FAIL: %s: %s\n", logp, strerror(errno));
+		return (1);
+	}
+	(void)e2e_log_poll(&l);
+
+	/* A: the power button destroys the session. */
+	d = e2e_log_find(&l, RE_DESTROY, 0);
+	if (!tally_check(d >= 0, "A: the decoy's session is destroyed"))
+		tally_detail("no \"%s\"", RE_DESTROY);
+
+	/* B: its guest's own end, no signal's. */
+	o = d < 0 ? -1 : e2e_log_find(&l, RE_OFF, (size_t)d);
+	s = d < 0 ? -1 : e2e_log_find(&l, RE_SIGNAL, (size_t)d);
+	if (!tally_check(o >= 0 && s < 0, "B: then its guest powered itself "
+	    "off, stopped by no signal"))
+		e2e_log_show(&l, "destroying|stopping guest|powered off", 0,
+		    10);
+
+	/* C: qemu_console's verdict: the box powered off. */
+	if (!tally_check(rc == 0, "C: qemu_console exits 0 (%d)", rc))
+		e2e_log_show(&l, "qemu_console|qemu-system", 0, 10);
+
+	e2e_log_close(&l);
+	rc = tally_done();
+	if (rc == 0)
+		cleanup();
+	else
+		printf("the run's files: %s\n", dir);
+	return (rc);
+}

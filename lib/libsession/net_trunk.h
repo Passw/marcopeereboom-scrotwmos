@@ -51,9 +51,10 @@ struct session_config;
  * start, DROPPED after a DEL.  The compositor can be away from its loop
  * for one blocking client launch at a time -- a handshake
  * (BUS_HANDSHAKE_TIMEOUT_S, 30 s) and a destroy on failure
- * (BUS_DESTROY_TIMEOUT_MS, 5 s) -- and it launches its configured
- * sessions one after another before its loop runs, so it can be away N x
- * 35 s.  120 s covers three hung launches in a row; more costs one trunk
+ * (BUS_DESTROY_TIMEOUT_MS, 19 s for the session's own end, 19 more after
+ * the SIGTERM) -- and it launches its configured sessions one after
+ * another before its loop runs, so it can be away N x 68 s.  120 s
+ * covers one hung launch; more costs one trunk
  * restart, never a hang.  Judged only after the pass has read the sync
  * channel.
  */

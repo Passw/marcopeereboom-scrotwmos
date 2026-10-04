@@ -66,8 +66,9 @@ struct session_driver {
 	pid_t		(*create)(struct session_config *cfg);
 
 	/*
-	 * Tear down a session.  Sends SIGTERM, waits up to
-	 * timeout_ms, then SIGKILL.  Cleans up cgroup if any.
+	 * Tear down a session told to end by its SHUTDOWN: waits up
+	 * to timeout_ms for its own end, then sends SIGTERM, waits up
+	 * to timeout_ms again, then SIGKILL.  Cleans up cgroup if any.
 	 * Returns 0 on success, -1 on error.
 	 */
 	int		(*destroy)(pid_t pid, const char *name,

@@ -825,8 +825,10 @@ pid_t	session_launch(struct session_config *cfg);
 int	session_wait(pid_t pid);
 
 /*
- * Send SIGTERM to a session, wait up to timeout_ms for exit,
- * then SIGKILL if still alive.  Returns 0 if exited, -1 on error.
+ * Wait up to grace_ms for a session to end itself (told to by its
+ * SHUTDOWN; 0 for one never told), then send SIGTERM, wait up to
+ * timeout_ms for exit, then SIGKILL if still alive.  Returns 0 if
+ * exited, -1 on error.
  * A session that already ended, or is no child of ours, is not
  * signalled.  *statusp, when not NULL, is the session's own end: the
  * wait status reaped before the SIGTERM, or after it by anything but
@@ -834,7 +836,7 @@ int	session_wait(pid_t pid);
  * caller that takes it names the end itself: the reaped pid's line is
  * logged only when statusp is NULL.
  */
-int	session_kill(pid_t pid, int timeout_ms, int *statusp);
+int	session_kill(pid_t pid, int grace_ms, int timeout_ms, int *statusp);
 
 /*
  * Clean up a session's cgroup directory.  Call after session_wait()

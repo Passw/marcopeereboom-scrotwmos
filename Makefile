@@ -128,6 +128,11 @@ check-vm-switch: scrotwmd libcompat libsession musl-vmm
 check-sleep-resume: libcompat libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-sleep-resume IMG=$(IMG)
 
+# A VM session's own end at the power button, on the same disk:
+# `make check-power-off IMG=<path>`.  Not in check-all: it needs that disk.
+check-power-off: libcompat libsession
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-power-off IMG=$(IMG)
+
 check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
@@ -204,4 +209,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm musl-vmm stub media check-appliance check-sleep-resume check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm musl-vmm stub media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

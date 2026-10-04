@@ -1967,7 +1967,7 @@ kill_all_sessions(void)
 
 	monitor_trunk_off = 1;
 	if (monitor_trunk.pid != -1) {
-		(void)session_kill(monitor_trunk.pid, 5000, NULL);
+		(void)session_kill(monitor_trunk.pid, 0, 5000, NULL);
 		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid, 0,
 		    (uint64_t)monitor_now_ms());
 		(void)session_cleanup(NET_TRUNK_NAME);
@@ -1976,7 +1976,8 @@ kill_all_sessions(void)
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (msessions[i].active) {
-			(void)session_kill(msessions[i].child_pid, 5000, NULL);
+			(void)session_kill(msessions[i].child_pid, 0, 5000,
+			    NULL);
 			/* The compositor died: a template update is interrupted,
 			 * so it stays dirty (not a clean exit). */
 			session_template_unlock(msessions[i].lock_fd, 0);
@@ -2827,7 +2828,7 @@ handle_create(int ctl_fd)
 	resp.errlen = 0;
 
 	if (send_resp(ctl_fd, &resp, bus_fd) != 0) {
-		(void)session_kill(child_pid, 5000, NULL);
+		(void)session_kill(child_pid, 0, 5000, NULL);
 		/* Killed mid-update: leave the template dirty. */
 		session_template_unlock(ms->lock_fd, 0);
 		ms->lock_fd = -1;
@@ -2945,18 +2946,23 @@ handle_destroy(int ctl_fd)
 	 * died before the handshake -- is the session's own: said by name
 	 * and raised as the reaper would, since session_kill reaps it and
 	 * the reaper never sees it.  session_kill says no end its own
-	 * SIGTERM or SIGKILL caused: that is the destroy asked for.
+	 * SIGTERM or SIGKILL caused: that is the destroy asked for.  The
+	 * compositor sent the session its SHUTDOWN first, so it has the
+	 * timeout to end itself before any signal.
 	 */
-	(void)session_kill(ms->child_pid, timeout, &st);
+	(void)session_kill(ms->child_pid, timeout, timeout, &st);
 	if (st != -1)
 		monitor_session_ended(ms, st);
 	/*
 	 * session_kill reaps the child itself, so reap_sessions never sees
 	 * it -- release the template lock here or the flock leaks for the
 	 * monitor's life and the image can never be updated again.  A
-	 * forced destroy is an interrupted update, so leave it dirty.
+	 * session that ended itself clean (exit 0) clears the dirty mark,
+	 * as in reap_sessions; a forced destroy is an interrupted update,
+	 * so it stays dirty.
 	 */
-	session_template_unlock(ms->lock_fd, 0);
+	session_template_unlock(ms->lock_fd,
+	    st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 	ms->lock_fd = -1;
 	monitor_session_release(ms);
 	(void)session_cleanup(ms->name);

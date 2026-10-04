@@ -320,6 +320,10 @@ $(B)/dns_serve: dns_serve.c | $(B)
 $(B)/bulk_serve: bulk_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
 
+# A template's own end clears its mark (#open-destroy), as root.
+$(B)/test_template_end: test_template_end.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_template_end.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
 # The switch, live, end to end (5b-5d, 3a-3d, stage 4), as root.
 $(B)/test_vm_switch: test_vm_switch.c e2e.c e2e.h tally.c tally.h vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vm_switch.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -1007,7 +1011,8 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
-    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch
+    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
+    $(B)/test_template_end
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -1032,6 +1037,10 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+	@echo "=== Running a template's own end ==="
+	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 
 # swmtool install, end to end against a loop-mounted image.  Needs root,
@@ -1079,6 +1088,25 @@ $(B)/test_sleep_resume: test_sleep_resume.c e2e.c e2e.h tally.c tally.h $(LIBSES
 check-sleep-resume: $(B)/qemu_console $(B)/test_sleep_resume
 	@echo "=== Running sleep and resume (S3 under QEMU) ==="
 	@env FAIL_ON_SKIP=1 IMG=$(IMG) $(B)/test_sleep_resume $(B)/qemu_console
+
+# A VM session's own end at the power button, under QEMU: the decoy
+# world's VM powers itself off.  The same kept disk and box as
+# check-sleep-resume: `make check-power-off IMG=<path>`.  Not in
+# check-all: it needs that disk.
+$(B)/test_power_off: test_power_off.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_power_off.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+check-power-off: $(B)/qemu_console $(B)/test_power_off
+	@echo "=== Running a VM session's power-off (under QEMU) ==="
+	@env FAIL_ON_SKIP=1 IMG=$(IMG) $(B)/test_power_off $(B)/qemu_console
+
+# A template's own end, as root on this host: one VM with no network, its
+# image's mark read while it runs and after the compositor ends.  Nothing
+# on the host is changed.  In check-vm too.
+check-template-end: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/test_template_end
+	@echo "=== Running a template's own end ==="
+	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 
 # The keys tests alone, for a libkeys change: minutes, not make test's hours.
 check-keys: $(B)/test_keys
@@ -1266,4 +1294,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean

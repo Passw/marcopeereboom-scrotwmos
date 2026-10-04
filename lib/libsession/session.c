@@ -5174,7 +5174,7 @@ session_wait(pid_t pid)
 }
 
 int
-session_kill(pid_t pid, int timeout_ms, int *statusp)
+session_kill(pid_t pid, int grace_ms, int timeout_ms, int *statusp)
 {
 	struct pollfd	dummy;
 	pid_t		ret;
@@ -5190,13 +5190,16 @@ session_kill(pid_t pid, int timeout_ms, int *statusp)
 	if (pid <= 0)
 		return (0);
 
+	if (grace_ms < 0)
+		grace_ms = 0;
 	if (timeout_ms < 0)
 		timeout_ms = 0;
 
 	/*
-	 * Poll in KILL_POLL_STEP_MS steps.  The first look is before the
-	 * SIGTERM: an end reaped then is the session's own, whatever its
-	 * status.  After it, an end by the signal sent is ours.
+	 * Poll in KILL_POLL_STEP_MS steps.  For grace_ms nothing is sent:
+	 * the session ends itself (its children killed, waited for, then
+	 * itself).  An end reaped before the SIGTERM is the session's own,
+	 * whatever its status.  After it, an end by the signal sent is ours.
 	 */
 	sent = 0;
 	elapsed = 0;
@@ -5235,13 +5238,14 @@ session_kill(pid_t pid, int timeout_ms, int *statusp)
 				return (0);	/* already reaped */
 			return (-1);
 		}
-		if (!sent) {
+		if (!sent && elapsed >= grace_ms) {
 			if (kill(pid, SIGTERM) != 0 && errno != ESRCH)
 				return (-1);
 			sent = 1;
+			elapsed = 0;
 			continue;
 		}
-		if (elapsed >= timeout_ms)
+		if (sent && elapsed >= timeout_ms)
 			break;
 
 		/* Sleep via poll with no fds. */

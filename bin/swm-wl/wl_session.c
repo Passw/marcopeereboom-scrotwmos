@@ -58,7 +58,7 @@
 #define BUS_SESSION_NAME_MAX		64
 #define BUS_MAX_SURFACES_PER_SESSION	256
 #define BUS_MAX_SESSIONS		32
-#define BUS_DESTROY_TIMEOUT_MS		5000	/* SIGTERM → SIGKILL grace */
+#define BUS_DESTROY_TIMEOUT_MS		19000	/* own end, then TERM → KILL */
 #define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
 /*
  * How many messages one session may have served in a single wakeup
