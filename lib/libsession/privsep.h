@@ -237,21 +237,28 @@ int	privsep_disk_status(struct helper_disk_status *);
  */
 int	privsep_sleep(char *err, size_t errlen);
 /*
- * INPUT_STAMP: TAKE stamps the device behind
- * the input node sysname, CHECK asks whether its stamp is kept
- * (HELPER_INPUT_*).  0 for taken or kept; -1 for no, no monitor, or a
- * wire error.
+ * DEVICE, mode a
+ * HELPER_DEVICE_*: TAKE stamps the device name names (an input node's
+ * sysname, or a USB port), CHECK asks whether its stamp is kept, SHUT
+ * says the boot window closed, SCAN opens F7's window and END ends it,
+ * ACCEPT takes the USB device at port name if it is id (vendor << 16 |
+ * product; 0 for the other modes).  0 for done; -1 for no, no monitor, or
+ * a wire error.
  */
-int	privsep_input_stamp(const char *sysname, uint32_t mode);
+int	privsep_device(const char *name, uint32_t mode, uint32_t id);
 
 /*
- * The monitor's side of INPUT_STAMP (privsep.c), and its unit test's: the
- * stamp of the device behind sysname under sysroot (/sys) taken and
- * kept, or checked; 0 for taken or kept, 1 for no.  And a uevent's
- * payload in a wake's window: 1 to re-send it to libudev-zero, 0 not.
+ * The monitor's side of DEVICE (privsep.c), and its unit test's, under
+ * sysroot (/sys): the stamp of the device name names taken and kept, or
+ * checked; USB authorization off and every USB device stamped; the USB
+ * device at port accepted -- each 0 for done, 1 for no.  And a uevent's
+ * payload in a window: 1 to re-send it to libudev-zero, 0 not, a stamped
+ * USB device's add authorized.
  */
-int	input_stamp_keep(const char *sysroot, const char *sysname,
+int	device_stamp_keep(const char *sysroot, const char *name,
 	    uint32_t mode);
+int	device_shut(const char *sysroot);
+int	device_accept(const char *sysroot, const char *port, uint32_t id);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
 
 #endif /* _SESSION_PRIVSEP_H_ */

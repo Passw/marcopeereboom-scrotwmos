@@ -655,15 +655,15 @@ privsep_sleep(char *err, size_t errlen)
 }
 
 /*
- * INPUT_STAMP: the stamp of the device
- * behind sysname taken, or checked.  The reply carries no fd and no
- * error, just the status: 0 for taken or kept, -1 for no or no answer.
+ * DEVICE: name (a sysname, a
+ * port, or ""), its mode and ACCEPT's id, sent.  The reply carries no fd
+ * and no error, just the status: 0 for done, -1 for no or no answer.
  */
 int
-privsep_input_stamp(const char *sysname, uint32_t mode)
+privsep_device(const char *name, uint32_t mode, uint32_t id)
 {
 	struct helper_cmd	cmd;
-	struct helper_input_stamp	body;
+	struct helper_device	body;
 	struct helper_resp	resp;
 	int			fd;
 
@@ -671,23 +671,24 @@ privsep_input_stamp(const char *sysname, uint32_t mode)
 		return (-1);
 	memset(&body, 0, sizeof(body));
 	body.mode = mode;
-	if (strlcpy(body.sysname, sysname, sizeof(body.sysname)) >=
-	    sizeof(body.sysname))
+	body.id = id;
+	if (strlcpy(body.name, name, sizeof(body.name)) >=
+	    sizeof(body.name))
 		return (-1);
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_INPUT_STAMP;
+	cmd.op = HELPER_OP_DEVICE;
 	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
 	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0 ||
 	    recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
-		warnx("driver-privsep: INPUT_STAMP: no answer");
+		warnx("driver-privsep: DEVICE: no answer");
 		return (-1);
 	}
 	if (fd >= 0)
 		(void)close(fd);
 	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0) {
-		warnx("driver-privsep: bad INPUT_STAMP response");
+		warnx("driver-privsep: bad DEVICE response");
 		return (-1);
 	}
 	return (resp.status == 0 ? 0 : -1);

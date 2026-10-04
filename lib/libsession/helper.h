@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		19	/* v19: INPUT_STAMP, a wake, a VT;
+#define HELPER_VERSION		20	/* v20: DEVICE, F7's scan, USB auth;
+					 * v19: INPUT_STAMP, a wake, a VT;
 					 * v18: SLEEP, F10's and the lid's;
 					 * v17: DISK_STATUS, the F6 panel's;
 					 * v16: LOG_TAIL, 30 lines, not 14;
@@ -71,7 +72,7 @@
 #define HELPER_OP_NET_STATUS	5	/* the network, as the monitor holds it */
 #define HELPER_OP_DISK_STATUS	6	/* the sessions' images, their du */
 #define HELPER_OP_SLEEP		7	/* the machine to sleep, "mem" */
-#define HELPER_OP_INPUT_STAMP	8	/* a boot input stamped, or checked */
+#define HELPER_OP_DEVICE	8	/* the devices: stamps, the scan */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -282,24 +283,34 @@ _Static_assert(sizeof(struct helper_disk_status) ==
     "helper_disk_status is packed");
 
 /*
- * INPUT_STAMP (the wake's and a VT's return's devices,
- * #open-wake-vt): this body, an input node's sysname ("event" and
- * digits, the monitor refuses any other).  TAKE stamps the device behind
- * it and keeps the stamp; CHECK asks whether its stamp is kept.  The
- * reply is a plain helper_resp, status 0 for taken or kept, 1 for no (a
- * full set, a bad body, outside a window), no fd, no error.
+ * DEVICE (the dom0's devices):
+ * this body, a mode and a name, an input node's sysname ("event" and
+ * digits) or a USB device's port ("1-2.3"), the monitor refusing any
+ * other.  TAKE stamps the device behind it and keeps the stamp; CHECK
+ * asks whether its stamp is kept, a yes only inside a window.  SHUT, no
+ * name: the boot window closed -- USB authorization off, every USB device
+ * present stamped.  SCAN, no name: F7's 30 s window; END ends it (Esc, F7
+ * closing).  ACCEPT, a port and the id F7 drew there, vendor << 16 |
+ * product: that unauthorized USB device, if it still is that id, stamped
+ * and authorized, inside a window.  id is 0 for every other mode.  The
+ * reply is a plain helper_resp, status 0 for done, 1 for no (a full set,
+ * a bad body, another id, outside a window), no fd, no error.
  */
-#define HELPER_INPUT_TAKE	1
-#define HELPER_INPUT_CHECK	2
-#define HELPER_INPUT_SYSNAME	32
+#define HELPER_DEVICE_TAKE	1
+#define HELPER_DEVICE_CHECK	2
+#define HELPER_DEVICE_SHUT	3
+#define HELPER_DEVICE_SCAN	4
+#define HELPER_DEVICE_ACCEPT	5
+#define HELPER_DEVICE_END	6
+#define HELPER_DEVICE_NAME	32
 
-struct helper_input_stamp {
-	uint32_t	mode;		/* HELPER_INPUT_TAKE or _CHECK */
-	uint32_t	pad;		/* 0 */
-	char		sysname[HELPER_INPUT_SYSNAME];	/* NUL-terminated */
+struct helper_device {
+	uint32_t	mode;		/* HELPER_DEVICE_* */
+	uint32_t	id;		/* ACCEPT's vendor << 16 | product */
+	char		name[HELPER_DEVICE_NAME];	/* NUL-terminated */
 };
-_Static_assert(sizeof(struct helper_input_stamp) ==
-    8 + HELPER_INPUT_SYSNAME, "helper_input_stamp is packed");
+_Static_assert(sizeof(struct helper_device) ==
+    8 + HELPER_DEVICE_NAME, "helper_device is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

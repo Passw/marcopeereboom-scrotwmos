@@ -46,7 +46,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_ntp.h"
-#include "lib/libsession/helper.h"	/* HELPER_INPUT_* */
+#include "lib/libsession/helper.h"	/* HELPER_DEVICE_* */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"	/* session_allow_host_rootfs */
 #ifdef SWM_DOM0
@@ -6733,6 +6733,13 @@ hotplug_lock_cb(void *data)
 	hotplug_locked = 1;
 	warnx("input: boot coldplug window closed; runtime hotplug %s",
 	    allow_hotplug ? "allowed (allow_hotplug=1)" : "refused (allow_hotplug=0)");
+	/*
+	 * And the monitor turns USB authorization off and stamps what is
+	 * here: a device plugged from now on binds no driver
+	 * until F7's scan accepts it, or a wake finds its stamp.
+	 */
+	if (!allow_hotplug && privsep_device("", HELPER_DEVICE_SHUT, 0) != 0)
+		warnx("input: the monitor did not shut USB authorization");
 	return (0);
 }
 #endif
@@ -6925,7 +6932,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 * session is unaffected.
 	 */
 	refused = hotplug_locked && !allow_hotplug && (sys == NULL ||
-	    privsep_input_stamp(sys, HELPER_INPUT_CHECK) != 0);
+	    privsep_device(sys, HELPER_DEVICE_CHECK, 0) != 0);
 	input_rec_add(device, sys, refused);
 	if (refused) {
 		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
@@ -6950,7 +6957,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 */
 #ifdef SWM_DOM0
 	if (swm_is_pid1 && !hotplug_locked && sys != NULL)
-		(void)privsep_input_stamp(sys, HELPER_INPUT_TAKE);
+		(void)privsep_device(sys, HELPER_DEVICE_TAKE, 0);
 #endif
 
 	switch (device->type) {
