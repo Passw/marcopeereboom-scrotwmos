@@ -257,20 +257,21 @@ wrap_open(int espfd, const char *who, struct keys_wrap *kw)
  */
 static int
 world_open(int espfd, const char *const user[UPGRADE_SLOTS],
-    char *const pass[UPGRADE_SLOTS], struct upgrade_keys *k)
+    char *const pass[UPGRADE_SLOTS], int ns, struct upgrade_keys *k)
 {
 	struct keys_wrap	 kw;
 	int			 s, rc;
 
 	/* One username is one slot: A and B would be one pair of blobs. */
-	if (strcmp(user[UPGRADE_A], user[UPGRADE_B]) == 0) {
+	if (ns == UPGRADE_SLOTS &&
+	    strcmp(user[UPGRADE_A], user[UPGRADE_B]) == 0) {
 		warnx("A and B are one username: two slots are two");
 		return (-1);
 	}
 	if (wrap_open(espfd, "upgrade", &kw) != 0)
 		return (-1);
 	rc = -1;
-	for (s = 0; s < UPGRADE_SLOTS; s++) {
+	for (s = 0; s < ns; s++) {
 		int	slot = keys_unwrap(&kw, user[s], pass[s],
 		    k->master[s]);
 
@@ -281,8 +282,8 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 			goto out;
 		}
 	}
-	if (timingsafe_bcmp(k->master[UPGRADE_A], k->master[UPGRADE_B],
-	    KEYS_MASTER_LEN) != 0) {
+	if (ns == UPGRADE_SLOTS && timingsafe_bcmp(k->master[UPGRADE_A],
+	    k->master[UPGRADE_B], KEYS_MASTER_LEN) != 0) {
 		warnx("A and B are not one world");
 		goto out;
 	}
@@ -296,12 +297,12 @@ out:
 /* Each slot's config under master, opened into cfg and parsed into c. */
 static int
 configs_open(int espfd, const uint8_t master[KEYS_MASTER_LEN],
-    const char *const user[UPGRADE_SLOTS],
+    const char *const user[UPGRADE_SLOTS], int ns,
     struct upgrade_blob cfg[UPGRADE_SLOTS], struct keys_config c[UPGRADE_SLOTS])
 {
 	int	s;
 
-	for (s = 0; s < UPGRADE_SLOTS; s++)
+	for (s = 0; s < ns; s++)
 		if (blob_open(espfd, master, KEYS_BLOB_CONFIG, user[s], s,
 		    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[s]) != 0 ||
 		    keys_config_parse(cfg[s].pt, cfg[s].ptlen, &c[s]) != 0) {
@@ -339,7 +340,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    provision_hold(&sig) != 0)
 		goto early;
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, k) != 0)
+	    world_open(espfd, in->user, in->pass, UPGRADE_SLOTS, k) != 0)
 		goto out;
 
 	/* A's boot image now, as the stub runs it: B's to be. */
@@ -372,7 +373,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	}
 	blob_free(&bboot);
 	/* Each slot's config: its files kept, its boot field anew. */
-	if (configs_open(espfd, k->master[UPGRADE_A], in->user, cfg, c) != 0)
+	if (configs_open(espfd, k->master[UPGRADE_A], in->user, UPGRADE_SLOTS,
+	    cfg, c) != 0)
 		goto out;
 	/*
 	 * A torn A -- its config names another boot image -- is a crash
@@ -997,6 +999,7 @@ out:
 struct sess_in {
 	const char	*user[UPGRADE_SLOTS], *store, *fill, *repo;
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	int		 nslot;			/* the world's: 1 or 2 */
 	int		 mode;			/* list, dump, or 0: change */
 	struct timespec	 stamp;
 };
@@ -1153,8 +1156,8 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 			free(v);
 		}
 		for (t = 0; t < UPGRADE_SLOTS; t++)
-			if ((conf[t] = conf_edit(conf[t], sess_key[j][1], s,
-			    sess_key[j][2], v)) == NULL) {
+			if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
+			    sess_key[j][1], s, sess_key[j][2], v)) == NULL) {
 				free(v);
 				return (-1);
 			}
@@ -1264,6 +1267,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	for (t = 0; t <= UPGRADE_SLOTS; t++) {
 		if (t == UPGRADE_SLOTS && vm)
 			break;
+		if (t < UPGRADE_SLOTS && conf[t] == NULL)
+			continue;	/* a one-slot world's B */
 		(void)snprintf(uid, sizeof(uid), "%d", APPLIANCE_SESSION_UID +
 		    u);
 		fill[0] = in->fill;
@@ -1296,7 +1301,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			goto out;
 	}
 	share = strstr(conf[UPGRADE_A], "\nshare_dir") != NULL;
-	for (t = 0; t < UPGRADE_SLOTS; t++) {
+	for (t = 0; t < UPGRADE_SLOTS && conf[t] != NULL; t++) {
 		out = NULL;
 		if ((f = open_memstream(&out, &olen)) == NULL)
 			goto out;
@@ -1344,7 +1349,7 @@ sess_show(char *conf[UPGRADE_SLOTS], int mode)
 	size_t				 j, n;
 	int				 t;
 
-	for (t = 0; mode == 'd' && t < UPGRADE_SLOTS; t++)
+	for (t = 0; mode == 'd' && t < UPGRADE_SLOTS && conf[t] != NULL; t++)
 		printf("--- slot %s's dom0.conf\n%s", slot_name[t], conf[t]);
 	for (l = conf[UPGRADE_A]; mode == 'l' && *l != '\0'; l = NEXT_LINE(l)) {
 		if (sscanf(l, "session_isolation[%63[^]]] = %15s", nm, iso) !=
@@ -1399,13 +1404,25 @@ session_on(int espfd, void *arg)
 		goto out;
 	}
 	if ((k = provision_pages(sizeof(*k), "the session's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, k) != 0 ||
-	    configs_open(espfd, k->master[UPGRADE_A], in->user, cfg, c) != 0)
+	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
+	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
+	    cfg, c) != 0)
 		goto out;
-	for (s = 0; s < UPGRADE_SLOTS; s++)
+	/* A one-slot world's slot B is none: its conf NULL, skipped. */
+	for (s = 0; s < in->nslot; s++)
 		if ((conf[s] = strndup((const char *)c[s].f[KEYS_CONFIG_CONF],
 		    c[s].len[KEYS_CONFIG_CONF])) == NULL)
 			goto out;
+	/* As many credentials as the world has slots: no half changed. */
+	if ((y = strstr(conf[UPGRADE_A], "# world_slots\t\t= ")) == NULL ?
+	    in->nslot != UPGRADE_SLOTS : atoi(y + 17) != in->nslot) {
+		warnx("session: slot A's config says %s slots: give each of "
+		    "them", y == NULL ? "no count of its" : atoi(y + 17) == 1 ?
+		    "one" : "two");
+		y = NULL;
+		goto out;
+	}
+	y = NULL;
 	dhcp = conf_networked(conf[UPGRADE_A]);
 	/* The world's own session, which stays; then each named. */
 	if ((own = strstr(conf[UPGRADE_A], "session_default")) == NULL ||
@@ -1458,7 +1475,7 @@ session_on(int espfd, void *arg)
 			    NULL, img, sizeof(img)) != NULL &&
 			    (gone[UPGRADE_SLOTS][ngone] = strdup(img)) == NULL)
 				goto out;
-			for (s = 0; s < UPGRADE_SLOTS; s++) {
+			for (s = 0; s < in->nslot; s++) {
 				if (conf_get(conf[s], "session_image", nm[i], "",
 				    NULL, img, sizeof(img)) != NULL &&
 				    (gone[s][ngone] = strdup(img)) == NULL)
@@ -1472,14 +1489,13 @@ session_on(int espfd, void *arg)
 			goto out;
 		free(y);
 	}
-	for (s = 0; s < UPGRADE_SLOTS; s++)
+	for (s = 0, i = 1; s < in->nslot; s++) {
 		len[s] = strlen(conf[s]);
-	if (len[UPGRADE_A] == c[UPGRADE_A].len[KEYS_CONFIG_CONF] &&
-	    memcmp(conf[UPGRADE_A], c[UPGRADE_A].f[KEYS_CONFIG_CONF],
-	    len[UPGRADE_A]) == 0 &&
-	    len[UPGRADE_B] == c[UPGRADE_B].len[KEYS_CONFIG_CONF] &&
-	    memcmp(conf[UPGRADE_B], c[UPGRADE_B].f[KEYS_CONFIG_CONF],
-	    len[UPGRADE_B]) == 0) {
+		if (len[s] != c[s].len[KEYS_CONFIG_CONF] || memcmp(conf[s],
+		    c[s].f[KEYS_CONFIG_CONF], len[s]) != 0)
+			i = 0;
+	}
+	if (i) {
 		printf("session: nothing changed, nothing written\n");
 		rc = 0;
 		goto out;
@@ -1487,7 +1503,7 @@ session_on(int espfd, void *arg)
 	/* Each slot's config, its boot field kept: B, then A, the commit. */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
-	for (s = UPGRADE_SLOTS - 1; s >= 0; s--) {
+	for (s = in->nslot - 1; s >= 0; s--) {
 		c[s].f[KEYS_CONFIG_CONF] = (const uint8_t *)conf[s];
 		c[s].len[KEYS_CONFIG_CONF] = len[s];
 		if ((n = keys_config_build(&c[s], k->cfg[s],
@@ -1543,7 +1559,7 @@ out:
 	provision_release(&sig);
 early:
 	update_unlock(espfd);
-	for (s = 0; s < UPGRADE_SLOTS; s++)
+	for (s = 0; s < in->nslot; s++)
 		explicit_bzero(in->pass[s], strlen(in->pass[s]));
 	return (rc);
 }
@@ -1595,8 +1611,9 @@ cmd_session(int argc, char **argv)
 	if ((self = exe_near(NULL)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
-	if (creds(passfile, UPGRADE_SLOTS, UPGRADE_SLOTS, user, ulen, pass,
-	    plen) < 0)
+	/* One credential for a one-slot world (the decoy, rescue). */
+	if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
+	    plen)) < 1)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
@@ -2686,8 +2703,9 @@ share_on(int espfd, void *arg)
 		    keys_unwrap(&kw, in->user[1][UPGRADE_A],
 		    in->pass[1][UPGRADE_A], m) < 0 : world_open(espfd,
 		    (const char *const *)in->user[w], in->pass[w],
-		    &k->w[w]) != 0 || configs_open(espfd, m,
-		    (const char *const *)in->user[w], cfg[w], c[w]) != 0) ||
+		    UPGRADE_SLOTS, &k->w[w]) != 0 || configs_open(espfd, m,
+		    (const char *const *)in->user[w], UPGRADE_SLOTS, cfg[w],
+		    c[w]) != 0) ||
 		    (w == 1 && timingsafe_bcmp(k->w[0].master[UPGRADE_A], m,
 		    KEYS_MASTER_LEN) == 0) || (s = share_read(sfd, m,
 		    k->pt)) < 0) {

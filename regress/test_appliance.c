@@ -4688,6 +4688,48 @@ world_legs(char *espdev, const char *efi, const char *store)
 }
 
 /*
+ * swmtool session on a one-slot world, by its one credential: rescue's own
+ * session changed (its network, language) in its one config; the decoy's
+ * listed.  One credential of an A/B world is refused: no half changed.
+ */
+static void
+session_one_slot(char *espdev, const char *efi)
+{
+	char		 pf[600], c[4096], *sv[8];
+	uint8_t		 b[KEYS_CONFIG_BOOT_LEN];
+	int		 ok;
+
+	TEST("swmtool session: a one-slot world by its one credential");
+	at("pws1", pf, sizeof(pf));
+	sv[0] = swmtool;
+	sv[1] = w_session;
+	sv[2] = w_passwords;
+	sv[3] = pf;
+	sv[4] = w_esp;
+	sv[5] = espdev;
+	sv[6] = NULL;
+	sv[7] = NULL;
+	puts_to(pf, "marco banana12\n", 0600);
+	ok = session_run("ls1h", "done\n", sv) != 0 &&
+	    logged("ls1h", "says two slots: give each of them");
+	puts_to(pf, "rescue rescue12\n", 0600);
+	ok = ok && session_run("ls1r", "rescue\nloopback\nen_US.UTF-8\n"
+	    "16384\ndone\n", sv) == 0 && logged("ls1r", "session: written") &&
+	    conf_as(espdev, efi, "rescue", "rescue12", c, sizeof(c), b) == 0 &&
+	    strstr(c, "session_net[rescue]\t= loopback\n") != NULL &&
+	    strstr(c, "session_env[rescue]\t= LANG=en_US.UTF-8\n") != NULL;
+	puts_to(pf, "decoy decoy123\n", 0600);
+	sv[6] = (char *)"list";
+	ok = ok && session_run("ls1d", "", sv) == 0 &&
+	    logged("ls1d", "orchid: vm");
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a one-slot world's session is not changed by its one "
+		    "credential, or an A/B world's half is");
+}
+
+/*
  * swmtool session on the install with ab's VM sessions vm1 and vm2 (its
  * ESP espdev mounted by the command at efi, the store store): vm1
  * removed, vm2's network nat, ab's network (host, off the menu beside the
@@ -4768,6 +4810,7 @@ session_change(char *espdev, const char *efi, const char *store,
 		FAILM("a session change is wrong, or not in both slots");
 	}
 	session_add_legs(espdev, efi, store, sv);
+	session_one_slot(espdev, efi);
 	world_legs(espdev, efi, store);
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_EFI");
