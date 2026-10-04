@@ -186,4 +186,9 @@ MNT=
 losetup -d "$LOOP"
 LOOP=
 chown "$USR" "$OUT"
+# Its digest beside it, by its own name: sha256sum -c in its directory
+# checks a copy fetched elsewhere.
+(cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")") > "$OUT.sha256" ||
+    die "sha256sum failed"
+chown "$USR" "$OUT.sha256"
 echo "mk-install-media: done -> $OUT ($(du -h "$_pe" | cut -f1) installer kernel)"
