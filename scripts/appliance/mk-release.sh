@@ -62,9 +62,9 @@ mkdir -p "$OUT"
 install -m 0644 "$BUILD/swmstub/swmstub.efi" "$OUT/swmstub.efi"
 install -m 0755 "$BUILD/agent/scrotwmd" "$OUT/scrotwmd"
 printf '%s\n' "$LAYOUT" > "$OUT/keymap"
-# Its header: the version release/VERSION says (mkkeys refuses one that
-# is not a number), the date the commit's; the nonce is fresh, so no two
-# signings match.
+# Its header: the version release/VERSION says (a.b.c, packed as keys.h
+# says; mkkeys refuses anything else), the date the commit's; the nonce is
+# fresh, so no two signings match.
 _ver=$(cat "$REPO/release/VERSION")
 _date=$(git -C "$REPO" log -1 --format=%ct) || die "no commit date"
 # The test signer's forging switches cleared: a stray export must not

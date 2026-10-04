@@ -173,6 +173,37 @@ env_num(const char *name, unsigned long long def, unsigned long long max)
 }
 
 /*
+ * The version from the environment: a whole number, the header's u32 as
+ * it is, or a.b.c as release/VERSION writes it, packed (keys.h); def when
+ * unset.  Anything else stops the run.
+ */
+static uint32_t
+env_version(const char *name, uint32_t def)
+{
+	const char		*v;
+	char			*end;
+	unsigned long long	 part[3];
+	int			 i;
+
+	if ((v = getenv(name)) == NULL || strchr(v, '.') == NULL)
+		return ((uint32_t)env_num(name, def, UINT32_MAX));
+	for (i = 0; i < 3; i++) {
+		/* Digits only: strtoull would take a sign and leading space. */
+		if (*v < '0' || *v > '9')
+			goto bad;
+		errno = 0;
+		part[i] = strtoull(v, &end, 10);
+		if (errno != 0 || part[i] > (i == 0 ? 0xffffULL : 0xffULL) ||
+		    *end != (i == 2 ? '\0' : '.'))
+			goto bad;
+		v = end + 1;
+	}
+	return ((uint32_t)(part[0] << 16 | part[1] << 8 | part[2]));
+bad:
+	errx(2, "%s: not a number up to %u, nor a.b.c", name, UINT32_MAX);
+}
+
+/*
  * The header's say for a payload signed with handoff: the version and
  * date from SWM_IMAGE_VERSION and SWM_IMAGE_DATE (required when need,
  * else 1 and 0), this build's architecture, that handoff.
@@ -184,7 +215,7 @@ meta_of(struct keys_image_hdr *m, unsigned int handoff, int need)
 	if (need && (getenv("SWM_IMAGE_VERSION") == NULL ||
 	    getenv("SWM_IMAGE_DATE") == NULL))
 		errx(2, "SWM_IMAGE_VERSION and SWM_IMAGE_DATE must be set");
-	m->version = (uint32_t)env_num("SWM_IMAGE_VERSION", 1, UINT32_MAX);
+	m->version = env_version("SWM_IMAGE_VERSION", 1);
 	m->date = env_num("SWM_IMAGE_DATE", 0, UINT64_MAX);
 	m->arch = KEYS_IMAGE_ARCH;
 	m->handoff = (uint16_t)handoff;

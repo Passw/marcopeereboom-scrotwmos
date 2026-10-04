@@ -1,11 +1,14 @@
 CC ?=		cc
 BUILDVERSION :=	$(shell cd ../.. && git rev-parse HEAD 2>/dev/null)
+# The release, as F9 says it: release/VERSION, the one place it is set.
+SWM_VERSION :=	$(shell cat ../../release/VERSION)
 CFLAGS +=	-Wall -Wextra -Werror -DHAVE_XCB_UTIL -DHAVE_XFT
 CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS +=	-Wno-unused-parameter
 CFLAGS +=	-ffunction-sections -fdata-sections
 CFLAGS +=	-g -fno-omit-frame-pointer
+CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
@@ -43,7 +46,7 @@ $(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c ../../release/VERSION | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

@@ -161,9 +161,12 @@ static void
 older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
     const struct keys_image_hdr *hb)
 {
-	warnx("upgrade: %s (version %u, date %llu) is older than slot %s's "
-	    "(version %u, date %llu): refused without --downgrade", a,
-	    ha->version, (unsigned long long)ha->date, b, hb->version,
+	warnx("upgrade: %s (version " KEYS_IMAGE_VERSION_FMT ", date %llu) "
+	    "is older than slot %s's (version " KEYS_IMAGE_VERSION_FMT
+	    ", date %llu): refused without --downgrade", a,
+	    KEYS_IMAGE_VERSION_ARGS(ha->version),
+	    (unsigned long long)ha->date, b,
+	    KEYS_IMAGE_VERSION_ARGS(hb->version),
 	    (unsigned long long)hb->date);
 }
 
@@ -772,8 +775,9 @@ cmd_upgrade(int argc, char **argv)
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
-	printf("upgraded: slot A boots the release (version %u), slot B "
-	    "A's old boot image\n", h.version);
+	printf("upgraded: slot A boots the release (version "
+	    KEYS_IMAGE_VERSION_FMT "), slot B A's old boot image\n",
+	    KEYS_IMAGE_VERSION_ARGS(h.version));
 	rc = 0;
 out:
 	for (s = 0; s < UPGRADE_SLOTS; s++) {

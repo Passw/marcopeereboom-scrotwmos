@@ -5089,9 +5089,9 @@ main(int argc, char **argv)
 	/*
 	 * mk-release.sh and mk-install-media.sh leave the check of
 	 * release/VERSION to mkkeys: it refuses what is not a number in its
-	 * field, and writes nothing.
+	 * field (or a.b.c, the version), and writes nothing.
 	 */
-	TEST("mkkeys -r refuses a version or date that is not a number");
+	TEST("mkkeys -r refuses a version or date it cannot read");
 	{
 		static const char *const	bad[] = {
 			"SWM_IMAGE_DATE=1",
@@ -5101,6 +5101,14 @@ main(int argc, char **argv)
 			"SWM_IMAGE_VERSION=1x SWM_IMAGE_DATE=1",
 			"SWM_IMAGE_VERSION=4294967296 SWM_IMAGE_DATE=1",
 			"SWM_IMAGE_VERSION=1 SWM_IMAGE_DATE=-1",
+			"SWM_IMAGE_VERSION=0.1 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=0.0.1.0 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=0.256.0 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=0.0.256 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=65536.0.0 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=0..1 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=0.-0.1 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=0.0.1x SWM_IMAGE_DATE=1",
 		};
 		int				wrote;
 
@@ -5116,6 +5124,42 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("mkkeys took a value it should refuse, or not the top one");
+
+	/* release/VERSION's a.b.c, packed: 0.0.1 is the 1 already out. */
+	TEST("mkkeys -r packs a.b.c into the header's version");
+	{
+		static const struct {
+			const char	*env;
+			uint32_t	 want;
+		} vers[] = {
+			{ "SWM_IMAGE_VERSION=0.0.1 SWM_IMAGE_DATE=1", 1 },
+			{ "SWM_IMAGE_VERSION=1.2.3 SWM_IMAGE_DATE=1", 0x010203 },
+			{ "SWM_IMAGE_VERSION=65535.255.255 SWM_IMAGE_DATE=1",
+			    UINT32_MAX },
+		};
+		struct keys_image_hdr		 h;
+		uint8_t				*s;
+		int				 wrote;
+
+		ok = 1;
+		for (i = 0; ok && i < sizeof(vers) / sizeof(vers[0]); i++) {
+			at("mkr/" APPLIANCE_IMAGE, p, sizeof(p));
+			ok = mkkeys_r("mkr", vers[i].env, &wrote) == 0 &&
+			    wrote && (s = slurp(p, &n)) != NULL;
+			if (ok) {
+				ok = n > KEYS_IMAGE_PREFIX_LEN &&
+				    keys_image_hdr_decode(s + KEYS_SIG_LEN,
+				    &h) == 0 && h.version == vers[i].want;
+				free(s);
+			}
+			if (!ok)
+				printf("\n    wrong: %s", vers[i].env);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("mkkeys did not pack a.b.c as keys.h says");
 
 	TEST("a release with a part missing or wrong is refused");
 	ok = 1;
@@ -7170,9 +7214,11 @@ main(int argc, char **argv)
 		u.pass[0] = passes[1];
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];
-		(void)snprintf(q, sizeof(q), "slot A's boot image (version %u, "
-		    "date %llu) is older than slot B's (version %u", UP_VERSION,
-		    UP_DATE, UP_VERSION + 1);
+		(void)snprintf(q, sizeof(q), "slot A's boot image (version "
+		    KEYS_IMAGE_VERSION_FMT ", date %llu) is older than slot "
+		    "B's (version " KEYS_IMAGE_VERSION_FMT,
+		    KEYS_IMAGE_VERSION_ARGS(UP_VERSION), UP_DATE,
+		    KEYS_IMAGE_VERSION_ARGS(UP_VERSION + 1));
 		if (up_refused(&u, q, buf, sizeof(buf)))
 			PASS();
 		else

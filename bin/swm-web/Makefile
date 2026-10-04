@@ -8,6 +8,8 @@ CFLAGS +=	-g -fno-omit-frame-pointer
 CFLAGS +=	-I../..
 # asprintf(3) behind ALLOCSTR in swm_internal.h; see lib/libswm/Makefile.
 CFLAGS +=	-D_GNU_SOURCE
+# The release: release/VERSION, the one place it is set.
+CFLAGS +=	-DSWM_VERSION=\"$(shell cat ../../release/VERSION)\"
 
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-web
@@ -38,7 +40,7 @@ www-sync: | $(B)
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c ../../release/VERSION | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

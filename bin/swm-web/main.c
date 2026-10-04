@@ -33,7 +33,7 @@
 #define SWM_NAME	"scrotwmos"
 #endif
 #ifndef SWM_VERSION
-#define SWM_VERSION	"0.1.0"
+#error "SWM_VERSION: the Makefile sets it from release/VERSION"
 #endif
 
 /* --- Globals ------------------------------------------------------------- */

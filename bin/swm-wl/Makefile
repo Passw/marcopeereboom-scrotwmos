@@ -1,5 +1,7 @@
 SCANNER	= wayland-scanner
 BUILDVERSION :=	$(shell cd ../.. && git rev-parse HEAD 2>/dev/null)
+# The release, as F9 says it: release/VERSION, the one place it is set.
+SWM_VERSION :=	$(shell cat ../../release/VERSION)
 CFLAGS	= -Wall -Wextra -Werror -I../.. \
 	  -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
 	  -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings \
@@ -8,6 +10,7 @@ CFLAGS	= -Wall -Wextra -Werror -I../.. \
 	  -g -fno-omit-frame-pointer \
 	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
+CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
@@ -41,7 +44,7 @@ $(OBJS): $(PROTO_HDR)
 
 DEPS	= $(OBJS:.o=.d)
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c ../../release/VERSION | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)
@@ -74,6 +77,7 @@ DOM0_CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 		-fdata-sections -g -fno-omit-frame-pointer -D_GNU_SOURCE \
 		-DWLR_USE_UNSTABLE -DSWM_NO_GBM -DSWM_DOM0 -I$(B) \
 		$(shell $(DOM0_PKG) --cflags $(DOM0_LIBS))
+DOM0_CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")
 DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
@@ -91,7 +95,7 @@ $(D):
 # Reuse the dynamic build's generated protocol headers (-I$(B)).
 $(DOM0_OBJS): $(PROTO_HDR)
 
-$(D)/%.o: %.c $(PROTO_HDR) | $(D)
+$(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION | $(D)
 	$(CC) $(DOM0_CFLAGS) -c -o $@ $<
 
 $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \

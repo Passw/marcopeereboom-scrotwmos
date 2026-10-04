@@ -149,8 +149,8 @@ _pe="$BUILD/kernel/$_pe"
 # Signed with the installer key swminstall pins (mkkeys -i, the test signer).
 SIGNED=$(mktemp -d /var/tmp/swm-media-signed.XXXXXX)
 chown "$USR" "$SIGNED"
-# Its header as the release's (mk-release.sh): release/VERSION (mkkeys
-# refuses one that is not a number) and the commit's date, read as the
+# Its header as the release's (mk-release.sh): release/VERSION (a.b.c;
+# mkkeys refuses anything else) and the commit's date, read as the
 # user (git refuses root in a user's tree).
 _ver=$(cat "$REPO/release/VERSION")
 _date=$(asuser git -C "$REPO" log -1 --format=%ct) || die "no commit date"

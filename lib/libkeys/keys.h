@@ -627,6 +627,15 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
 #else
 #error "libkeys: no KEYS_IMAGE_ARCH for this architecture"
 #endif
+/*
+ * The version as release/VERSION writes it, a.b.c, is the header's u32
+ * packed (a << 16) | (b << 8) | c, b and c each up to 255: 0.0.1 is 1, and
+ * a later release is a larger number.
+ */
+#define KEYS_IMAGE_VERSION_FMT	"%u.%u.%u"
+#define KEYS_IMAGE_VERSION_ARGS(v)					\
+	(unsigned int)((v) >> 16), (unsigned int)(((v) >> 8) & 0xff),	\
+	(unsigned int)((v) & 0xff)
 /* The handoff version of an image that takes none (the installer's). */
 #define KEYS_IMAGE_NO_HANDOFF	0U
 
