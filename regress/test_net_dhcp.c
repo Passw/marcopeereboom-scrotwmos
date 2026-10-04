@@ -30,6 +30,7 @@
  */
 
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_tap.h"
 #include "lib/libcompat/strl.h"
 
 #include <sys/mman.h>
@@ -1023,6 +1024,38 @@ test_link(void)
 	(void)close(sv[0]);
 }
 
+/*
+ * The NIC pick (net_if_choose), the dom0 DHCP client's and net_uplink =
+ * auto's: a wired NIC with carrier first, then the lowest index; a link
+ * that is not wired (wireless, a veth, a dummy) never; none, -1.
+ */
+static void
+test_pick(void)
+{
+	struct net_if_cand	c[4];
+
+	memset(c, 0, sizeof(c));
+	CHECK(net_if_choose(c, 0) == -1, "pick: no links: none");
+	c[0] = (struct net_if_cand){ "wlan0", 2, 0, 1 };
+	c[1] = (struct net_if_cand){ "veth0", 3, 0, 1 };
+	CHECK(net_if_choose(c, 2) == -1,
+	    "pick: wireless and virtual only: none");
+	c[2] = (struct net_if_cand){ "eth1", 5, 1, -1 };
+	c[3] = (struct net_if_cand){ "eth0", 4, 1, -1 };
+	CHECK(net_if_choose(c, 4) == 3,
+	    "pick: no carrier read: the lowest index wired NIC");
+	c[2].carrier = 1;
+	c[3].carrier = 0;
+	CHECK(net_if_choose(c, 4) == 2,
+	    "pick: carrier wins over a lower index");
+	c[3].carrier = 1;
+	CHECK(net_if_choose(c, 4) == 3,
+	    "pick: carrier on both: the lowest index");
+	c[0].index = 1;
+	CHECK(net_if_choose(c, 4) == 3,
+	    "pick: wireless with carrier at a lower index: never");
+}
+
 int
 main(void)
 {
@@ -1036,6 +1069,7 @@ main(void)
 	test_resolv();
 	test_link();
 	test_holds();
+	test_pick();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);
 }

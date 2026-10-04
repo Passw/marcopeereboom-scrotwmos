@@ -47,16 +47,23 @@
 #define NET_UPLINK_FRAME_MAX	ETH_FRAME_LEN
 #define NET_UPLINK_MTU		ETH_DATA_LEN
 
+/*
+ * net_uplink = auto: the monitor takes the wired NIC net_if_pick names
+ * at power-on.  A reserved name: no link by that name is ever taken.
+ */
+#define NET_UPLINK_AUTO		"auto"
+
 /* How long the monitor waits for the child that makes the socket. */
 #define NET_UPLINK_WAIT_MS	10000
 
 /*
- * Whether ifname, in the caller's netns, may be the uplink: a name; a
- * link; no bridge or bond port (a master); not a tun or tap; a wired NIC
- * (net_if_wired: Ethernet, a device behind it, not wireless) or a veth;
- * down -- a link in use is up; and no address, IPv4 or IPv6.  A veth's
- * peer stays where it was: where the peer is and who holds it are the
- * operator's to set up.  0, or -1 with why (a phrase) in why[len].
+ * Whether ifname, in the caller's netns, may be the uplink: a name, not
+ * NET_UPLINK_AUTO; a link; no bridge or bond port (a master); not a tun
+ * or tap; a wired NIC (net_if_wired: Ethernet, a device behind it, not
+ * wireless) or a veth; down -- a link in use is up; and no address, IPv4
+ * or IPv6.  A veth's peer stays where it was: where the peer is and who
+ * holds it are the operator's to set up.  0, or -1 with why (a phrase)
+ * in why[len].
  */
 int	net_uplink_check(const char *ifname, char *why, size_t len);
 

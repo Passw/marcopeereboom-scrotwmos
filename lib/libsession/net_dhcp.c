@@ -1167,39 +1167,6 @@ net_dhcp_link(struct net_dhcp *nd, long ups)
 	return (1);
 }
 
-/*
- * The wired NIC to use, index at most `max` (0: any): one with a cable in
- * first, then the lowest index.  Each candidate is brought up (net_if_up_nov6),
- * or its carrier could not be read: a second port with the cable is seen
- * the next time the monitor picks, after an engine on the first one found
- * no server.  -1: none.
- */
-static int
-nic_pick(char *name, size_t len, int max)
-{
-	struct if_nameindex	*ifs, *p;
-	unsigned int		 best = 0;
-	int			 best_up = 0, up;
-
-	if ((ifs = if_nameindex()) == NULL)
-		return (-1);
-	for (p = ifs; p->if_index != 0; p++) {
-		if (max > 0 && p->if_index > (unsigned int)max)
-			continue;
-		if (!net_if_wired(p->if_name) || net_if_up_nov6(p->if_name) != 0)
-			continue;
-		up = net_dhcp_carrier(p->if_name) == 1;
-		if (best == 0 || up > best_up ||
-		    (up == best_up && p->if_index < best)) {
-			best = p->if_index;
-			best_up = up;
-			(void)strlcpy(name, p->if_name, len);
-		}
-	}
-	if_freenameindex(ifs);
-	return (best == 0 ? -1 : 0);
-}
-
 int
 net_dhcp_ifindex_max(void)
 {
@@ -1411,12 +1378,18 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 
 	if (nd->fd != -1)
 		return (-1);
+	/*
+	 * No name: the wired NIC with a cable in, each brought up so its
+	 * carrier is read.  A second port with the cable is seen the next
+	 * time the monitor picks, after an engine on the first found no
+	 * server.
+	 */
 	if (ifname != NULL) {
 		if (strlcpy(nd->ifname, ifname, sizeof(nd->ifname)) >=
 		    sizeof(nd->ifname))
 			return (-1);
-	} else if (nic_pick(nd->ifname, sizeof(nd->ifname),
-	    max_ifindex) != 0)
+	} else if (net_if_pick(nd->ifname, sizeof(nd->ifname),
+	    max_ifindex, 1) != 0)
 		return (-2);
 
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)

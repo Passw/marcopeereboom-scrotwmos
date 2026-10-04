@@ -119,6 +119,8 @@ net_uplink_check(const char *ifname, char *why, size_t len)
 	if (ifname[0] == '\0' || ifname[0] == '.' ||
 	    strchr(ifname, '/') != NULL || strlen(ifname) >= IFNAMSIZ)
 		return (say(why, len, "\"%s\" is not a link name", ifname));
+	if (strcmp(ifname, NET_UPLINK_AUTO) == 0)
+		return (say(why, len, "\"%s\" is a reserved name", ifname));
 	if (if_nametoindex(ifname) == 0)
 		return (say(why, len, "link %s does not exist", ifname));
 	if (net_if_attr(ifname, "master", NULL, 0) == 0)

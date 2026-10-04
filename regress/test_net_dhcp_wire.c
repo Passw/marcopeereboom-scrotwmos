@@ -673,9 +673,9 @@ leg_unplug(void)
 
 /*
  * --- pick: no physical wired NIC, so the monitor takes none ---------
- * nic_pick reads /sys/class/net (net_if_wired): a sysfs of C's own, as ip
- * netns exec gave it, or the host's NICs are the candidates and the row
- * proves nothing.  Mounted in C (a sysfs is its mounter's netns's), in
+ * net_if_pick reads /sys/class/net (net_if_wired): a sysfs of C's own,
+ * as ip netns exec gave it, or the host's NICs are the candidates and
+ * the row proves nothing.  Mounted in C (a sysfs is its mounter's netns's), in
  * the test's own mount ns, which ends with it.  The named legs read no
  * sysfs.
  */

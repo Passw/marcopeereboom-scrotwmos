@@ -254,6 +254,7 @@ static void
 test_check(void)
 {
 	struct ifreq	ifr;
+	char		name[IFNAMSIZ];
 	int		tap, tun;
 
 	CHECK(refused("", "not a link name") &&
@@ -307,6 +308,17 @@ test_check(void)
 	    "check: a link down with an IPv6 address only");
 	CHECK(net_uplink_check("upv0", (char [160]){ 0 }, 160) == 0,
 	    "check: a veth end, down, with no address: taken");
+	if (link_add(NET_UPLINK_AUTO, "veth", "upauto") != 0) {
+		SKIP("no veth named auto: its row not run");
+	} else {
+		CHECK(refused(NET_UPLINK_AUTO, "reserved name"),
+		    "check: a link named auto: a reserved name");
+	}
+	/* net_uplink = auto's pick: veths, a dummy and lo, no wired NIC. */
+	net_ifr(&ifr, "upv0");
+	CHECK(net_if_pick(name, sizeof(name), 0, 0) == -1 &&
+	    if_ioctl(SIOCGIFFLAGS, &ifr) == 0 && (ifr.ifr_flags & IFF_UP) == 0,
+	    "check: auto with no wired NIC: none, and no link brought up");
 }
 
 /* One frame from the peer's packet socket: dst, ethertype, len bytes. */

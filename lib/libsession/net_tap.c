@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -362,6 +363,76 @@ net_if_wired(const char *name)
 	    net_if_attr(name, "wireless", NULL, 0) == 0)
 		return (0);
 	return (1);
+}
+
+/*
+ * The carrier sysfs reads for a link: 1, 0, or -1 (a link that is down,
+ * or a read that failed).  Kept apart from net_dhcp_carrier (netlink,
+ * net_dhcp.c): that one reads only a link already up, and net_if_pick
+ * runs over candidates before any of them is brought up.
+ */
+static int
+net_if_carrier(const char *name)
+{
+	char	buf[8];
+
+	if (net_if_attr(name, "carrier", buf, sizeof(buf)) != 0)
+		return (-1);
+	return (strcmp(buf, "1\n") == 0 ? 1 : 0);
+}
+
+int
+net_if_choose(const struct net_if_cand *c, size_t n)
+{
+	size_t	i, best = n;
+	int	up, best_up = 0;
+
+	for (i = 0; i < n && i < INT_MAX; i++) {
+		if (!c[i].wired)
+			continue;
+		up = c[i].carrier == 1;
+		if (best == n || up > best_up ||
+		    (up == best_up && c[i].index < c[best].index)) {
+			best = i;
+			best_up = up;
+		}
+	}
+	return (best == n ? -1 : (int)best);
+}
+
+int
+net_if_pick(char *name, size_t len, int max, int up)
+{
+	struct if_nameindex	*ifs, *p;
+	struct net_if_cand	*c;
+	size_t			 n = 0;
+	int			 w;
+
+	if ((ifs = if_nameindex()) == NULL)
+		return (-1);
+	for (p = ifs; p->if_index != 0; p++)
+		n++;
+	if ((c = calloc(n + 1, sizeof(*c))) == NULL) {
+		if_freenameindex(ifs);
+		return (-1);
+	}
+	n = 0;
+	for (p = ifs; p->if_index != 0; p++) {
+		if (max > 0 && p->if_index > (unsigned int)max)
+			continue;
+		(void)strlcpy(c[n].name, p->if_name, sizeof(c[n].name));
+		c[n].index = p->if_index;
+		c[n].wired = net_if_wired(p->if_name) &&
+		    (!up || net_if_up_nov6(p->if_name) == 0);
+		c[n].carrier = c[n].wired ? net_if_carrier(p->if_name) : -1;
+		n++;
+	}
+	if_freenameindex(ifs);
+	if ((w = net_if_choose(c, n)) != -1 &&
+	    strlcpy(name, c[w].name, len) >= len)
+		w = -1;
+	free(c);
+	return (w == -1 ? -1 : 0);
 }
 
 /*

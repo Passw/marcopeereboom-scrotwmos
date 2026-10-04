@@ -3040,6 +3040,7 @@ monitor_uplink_open(void)
 	struct net_uplink_from	f;
 	struct nl_link		l;
 	char			why[256], drv[NET_TRUNK_DRIVER];
+	char			pick[IFNAMSIZ];
 
 	if (privsep_uplink[0] == '\0')
 		return;
@@ -3071,6 +3072,20 @@ monitor_uplink_open(void)
 		    "VM may ask; no net trunk");
 		monitor_trunk_off = 1;
 		return;
+	}
+	/*
+	 * auto: the wired NIC net_if_pick names, no link brought up.  From
+	 * here on its kernel name is the uplink's, for the tick and each
+	 * line said.  None: absent, as a named link that is not there.
+	 */
+	if (strcmp(privsep_uplink, NET_UPLINK_AUTO) == 0) {
+		if (net_if_pick(pick, sizeof(pick), 0, 0) != 0) {
+			warnx("monitor: uplink auto: no wired NIC; not taken");
+			monitor_upl_alert(ALERT_NET_UPLINK_ABSENT);
+			return;
+		}
+		warnx("monitor: uplink auto is %s", pick);
+		(void)strlcpy(privsep_uplink, pick, sizeof(privsep_uplink));
 	}
 	/*
 	 * The first take, by the index read with its MACs: the pin,

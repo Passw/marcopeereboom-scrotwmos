@@ -141,6 +141,34 @@ int	net_if_up(int s, const char *name);
  */
 int	net_if_attr(const char *name, const char *leaf, char *buf, size_t len);
 int	net_if_wired(const char *name);
+
+/*
+ * A link a NIC pick weighs: its name, its index, whether it is wired
+ * (net_if_wired) and its carrier (1 up, 0 down, -1 unread).
+ */
+struct net_if_cand {
+	char		name[IFNAMSIZ];
+	unsigned int	index;
+	int		wired;
+	int		carrier;
+};
+
+/*
+ * The pick of n links: a wired one with carrier first, then the lowest
+ * index.  Its slot, or -1 for none.  It reads no link.
+ */
+int	net_if_choose(const struct net_if_cand *c, size_t n);
+
+/*
+ * The wired NIC to take, index at most max (0: any), by net_if_choose:
+ * its name into name and 0, or -1 for none.  With up, each wired NIC is
+ * first brought up (net_if_up_nov6), so its carrier can be read: one it
+ * cannot bring up is passed by.  Without up, no link changes, and a link
+ * that is down has no carrier to read: the lowest index wins.  The dom0
+ * DHCP client picks with up; the monitor's net_uplink = auto without.
+ */
+int	net_if_pick(char *name, size_t len, int max, int up);
+
 /* IPv6 off on a link, then up: an uplink, dom0's or the net VM's.  0, -1. */
 int	net_if_up_nov6(const char *name);
 int	net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask);
