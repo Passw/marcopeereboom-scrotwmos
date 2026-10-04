@@ -419,20 +419,23 @@ v_pkgsets(const char *s)
  * slots.  A container's network, language and process limit (512 is too
  * few for firefox); a VM's network alone, its locale in its image.
  * nat, the default with a network, is the switch the net VM routes for
- * an A/B world (net_uplink = auto); host has no network beside the
- * switch, the dom0 having none of its own.
+ * an A/B world (net_uplink = auto); host is off that world's menu, the
+ * dom0 having no network of its own beside the switch.  Rescue (the
+ * dom0's lease) and a dom0 with no network keep it.
  */
 const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8", NULL };
 static const char *const	net_ct[] = { "nat", "host", "loopback", "none",
     NULL };
+static const char *const	net_sw[] = { "nat", "loopback", "none", NULL };
 static const char *const	net_vm[] = { "nat", "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
 static const struct world_menu	menus[] = {
-	{ "world_net", "Network, nat through the net VM; host: no "
-	    "network beside the switch", 0, "nat", net_ct },
-	{ "world_net", "Network", 1, "nat", net_vm },
-	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs },
-	{ "world_pids_max", "Process limit", 0, "8192", pids },
+	{ "world_net", "Network, nat through the net VM", 0, "nat", net_ct,
+	    net_sw },
+	{ "world_net", "Network", 1, "nat", net_vm, net_vm },
+	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs,
+	    answer_langs },
+	{ "world_pids_max", "Process limit", 0, "8192", pids, pids },
 };
 
 #define NMENUS	(sizeof(menus) / sizeof(menus[0]))
@@ -825,10 +828,12 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 	}
 	/*
 	 * Each session field on its kind's menu, none on rescue, whose
-	 * session is pinned (session_rescue_ok), and nat alone on a dom0
-	 * with a network (without one, it has no NIC).  Not given: the
-	 * default; for nat with no network, or on rescue, whose root
-	 * session nat gives none, a VM's none and a container's host.
+	 * session is pinned (session_rescue_ok), nat alone on a dom0 with
+	 * a network (without one, it has no NIC), and host off the menu
+	 * beside the switch, which a dom0 with a network gives an A/B
+	 * world (net_uplink = auto).  Not given: the default; for nat with
+	 * no network, or on rescue, whose root session nat gives none, a
+	 * VM's none and a container's host.
 	 */
 	vm = strcmp(w->isolation, "vm") == 0;
 	for (j = 0; j < NWORLD_FIELDS; j++) {
@@ -844,6 +849,13 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 			warnx("%s: world %s: %s = %s: not on a %s world's menu",
 			    path, w->name, world_fields[j].name, *s, rescue ?
 			    "rescue" : vm ? "vm" : "container");
+			return (-1);
+		}
+		if (*s != NULL && dhcp && !on_menu(m->sw, *s)) {
+			warnx("%s: world %s: %s = %s: not beside the switch "
+			    "(net_uplink), the dom0 having no network of its "
+			    "own; nat, loopback or none", path, w->name,
+			    world_fields[j].name, *s);
 			return (-1);
 		}
 		if (m < menus + NMENUS) {
@@ -872,6 +884,13 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		/* A container session: its own root and home, a world's net. */
 		answer_default(&s->kind, "vm");
 		vm = strcmp(s->kind, "vm") == 0;
+		if (s->net != NULL && dhcp && !vm && strcmp(s->net, "host") ==
+		    0) {
+			warnx("%s: session %s: host is not beside the switch "
+			    "(net_uplink), the dom0 having no network of its "
+			    "own; nat, loopback or none", path, s->name);
+			return (-1);
+		}
 		bad = s->world == NULL || s->ws == NULL || (s->net != NULL &&
 		    (!on_menu(vm ? net_vm : net_ct, s->net) || (!dhcp &&
 		    strcmp(s->net, "nat") == 0)));

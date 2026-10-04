@@ -22,9 +22,8 @@
 # what it is); a world's other packages, each asked of the repo (a
 # stand-in xbps-query) at the question, a name not there asked again,
 # empty none, even with no network.  An A/B container is asked its
-# network (host by default, saying it has no network beside the
-# switch; nat, a VM's, asked again), language and process limit, each
-# from its menu; the
+# network (nat by default; host, off the menu beside the switch, asked
+# again), language and process limit, each from its menu; the
 # decoy, a VM, its network alone, nat by default; the rescue world
 # nothing.  An A/B world is asked its VM sessions: a world's name or host
 # asked again, workspaces out of range, another session's or the world's
@@ -124,7 +123,7 @@ wizard() {
 printf '%s\n' \
     "" "" \
     "" \
-    "" root marco marco marcob "" switch loopback "" 16384 "shell,emacs" \
+    "" root marco marco marcob "" host loopback "" 16384 "shell,emacs" \
     "shell,firefox,c-development" "htop mpv" htop,nosuch htop,mpv \
     ab host vm1 11 3-5 "" "" vm1 vm2 4,6 1-2,6-10 6-7 container none "" \
     "" "" rescue "" "" \
@@ -181,12 +180,12 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     grep -q "Rescue is root in a container." "$W/dom0.out" &&
     pass "dom0: A/B and rescue, with their defaults; rescue is not asked its isolation" ||
     { show "$W/dom0.plan"; fail "dom0: the worlds are wrong"; }
-# A container asked its network (switch, on no menu, asked again), nat by
-# default, language and process limit; a decoy VM its network alone, nat
-# by default; rescue none.
-grep -q "host: no network beside the switch (nat/host/loopback/none) \[nat\]" \
+# A container asked its network (host, off the menu beside the switch,
+# asked again), nat by default, language and process limit; a decoy VM
+# its network alone, nat by default; rescue none.
+grep -q "Network, nat through the net VM (nat/loopback/none) \[nat\]" \
     "$W/dom0.out" &&
-    grep -q "please answer one of: nat/host/loopback/none" "$W/dom0.out" &&
+    grep -q "please answer one of: nat/loopback/none" "$W/dom0.out" &&
     grep -qx "world_net\[ab\]	= loopback" "$W/dom0.plan" &&
     grep -qx "world_lang\[ab\]	= C.UTF-8" "$W/dom0.plan" &&
     grep -qx "world_pids_max\[ab\]	= 16384" "$W/dom0.plan" &&

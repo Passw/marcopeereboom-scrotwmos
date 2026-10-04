@@ -4500,7 +4500,8 @@ world_legs(char *espdev, const char *efi, const char *store)
 /*
  * swmtool session on the install with ab's VM sessions vm1 and vm2 (its
  * ESP espdev mounted by the command at efi, the store store): vm1
- * removed, vm2's network nat, ab's language and process limit -- in both
+ * removed, vm2's network nat, ab's network (host, off the menu beside the
+ * switch, asked again), language and process limit -- in both
  * slots, every other line kept, the boot fields as they were, vm1's
  * images gone and vm2's kept; nothing asked to change, nothing written.
  */
@@ -4537,14 +4538,16 @@ session_change(char *espdev, const char *efi, const char *store,
 	rc = session_run("lss0", "done\n", sv);
 	ok = ok && rc == 0 && logged("lss0", "nothing changed");
 	rc = session_run("lss", "vm1\nyes\nvm2\nno\nnat\nab\nhost\n"
-	    "en_US.UTF-8\n16384\ndone\n", sv);
-	ok = ok && rc == 0 && logged("lss", "session: written");
+	    "loopback\nen_US.UTF-8\n16384\ndone\n", sv);
+	ok = ok && rc == 0 && logged("lss", "session: written") &&
+	    logged("lss", "please answer one of: nat/loopback/none");
 	for (s = 0; ok && s < 2; s++) {
 		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
 		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
 		    strstr(c1[s], "[vm1]") == NULL &&
 		    strstr(c1[s], "= vm1\n") == NULL &&
 		    strstr(c1[s], "session_net[vm2]\t= nat\n") != NULL &&
+		    strstr(c1[s], "session_net[ab]\t= loopback\n") != NULL &&
 		    strstr(c1[s], "session_env[ab]\t= LANG=en_US.UTF-8\n") !=
 		    NULL && strstr(c1[s], "session_env[ab]\t= TERM=foot\n") !=
 		    NULL && strstr(c1[s], "session_pids_max[ab]\t= 16384\n") !=

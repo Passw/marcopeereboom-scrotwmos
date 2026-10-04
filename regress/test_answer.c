@@ -337,10 +337,10 @@ test_world_fields(void)
 	    streq(ans.world[1].net, "host") && streq(ans.world[2].net, "none"),
 	    "fields: no network: a container's host, a vm's none");
 	answer_free(&ans);
-	check(parse(D W4 "world_net[ab] = host\n", &ans) == 0 &&
-	    streq(ans.world[0].net, "host"),
-	    "fields: a container's host is still on its menu");
-	answer_free(&ans);
+	check(!parses(D W4 "world_net[ab] = host\n") &&
+	    parses(D ST W4 "world_net[ab] = host\n") &&
+	    answer_valid("world_net", "host"),
+	    "refused: host beside the switch; with no network, on its menu");
 	check(parse(D ST W4 "world_net[ab] = loopback\n"
 	    "world_lang[ab] = en_US.UTF-8\nworld_pids_max[ab] = 4096\n",
 	    &ans) == 0 && streq(ans.world[0].net, "loopback") &&
@@ -452,10 +452,15 @@ test_world_sessions(void)
 	    "world_session_ws[vm2] = 1,6-10\n"),
 	    "refused: sessions that leave their world no workspace");
 	check(!parses(D W4 V1 "world_session_net[vm1] = host\n") &&
+	    !parses(D W4 V1 "world_session_kind[vm1] = container\n"
+	    "world_session_net[vm1] = host\n") &&
+	    parses(D ST W4 V1 "world_session_kind[vm1] = container\n"
+	    "world_session_net[vm1] = host\n") &&
 	    !parses(D W4 V1 "world_session_net[vm1] = switch\n") &&
 	    !parses(D ST W4 V1 "world_session_net[vm1] = nat\n") &&
 	    parses(D ST W4 V1 "world_session_net[vm1] = none\n"),
-	    "refused: a network not a VM's, nat on a dom0 with no network");
+	    "refused: a network not a VM's, nat on a dom0 with no network, "
+	    "host beside the switch");
 	check(!parses(D V1) &&
 	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n" V1),

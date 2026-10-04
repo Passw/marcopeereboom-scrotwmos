@@ -163,8 +163,9 @@ char	*ask_choice(const char *prompt, const char *const *choices,
 int	plan_world(FILE *f, const char *repo);
 /*
  * A world's session field: its answer key, the
- * wizard's question, and a container's menu or a VM's; a kind with no
- * row for a key takes none.
+ * wizard's question, and a container's menu or a VM's, and that menu in
+ * an A/B world beside the switch (net_uplink); a kind with no row for a
+ * key takes none.
  */
 struct world_menu {
 	const char		*key;
@@ -172,6 +173,7 @@ struct world_menu {
 	int			 vm;
 	const char		*def;	/* nat: with a net; else none, host */
 	const char *const	*v;	/* NULL-terminated */
+	const char *const	*sw;	/* v beside the switch: no host */
 };
 /* The i'th menu, NULL past the last: the answer file's and the wizard's. */
 const struct world_menu	*world_menu(size_t i);

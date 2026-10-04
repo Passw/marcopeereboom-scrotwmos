@@ -1108,6 +1108,16 @@ conf_networked(const char *conf)
 	    strstr(conf, "\nnet_uplink\t\t= ") != NULL);
 }
 
+/*
+ * Menu m in a world whose config is conf: beside the switch (an A/B
+ * world's net VM's uplink), host is off it, the dom0 having no network.
+ */
+static const char *const *
+conf_menu(const char *conf, const struct world_menu *m)
+{
+	return (strstr(conf, "\nnet_uplink\t\t= ") != NULL ? m->sw : m->v);
+}
+
 /* The menus' keys in a config: world_X answers, session lines. */
 static const char *const	sess_key[][3] = {
 	{ "world_net", "session_net", "" },
@@ -1120,6 +1130,7 @@ static int
 sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 {
 	const struct world_menu	*m;
+	const char *const	*menu;
 	const char		*cur;
 	char			 buf[64], *v;
 	size_t			 i, j;
@@ -1130,10 +1141,11 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 			continue;
 		for (j = 0; strcmp(sess_key[j][0], m->key) != 0; j++)
 			;
+		menu = conf_menu(conf[UPGRADE_A], m);
 		cur = conf_get(conf[UPGRADE_A], sess_key[j][1], s,
 		    sess_key[j][2], m->def, buf, sizeof(buf));
 		for (;;) {
-			v = ask_choice(m->ask, m->v, cur);
+			v = ask_choice(m->ask, menu, cur);
 			if (strcmp(v, "nat") != 0 || dhcp)
 				break;
 			warnx("nat needs a network (net_uplink or dom0_net "
@@ -1230,8 +1242,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			;
 		def = strcmp(m->def, "nat") != 0 || dhcp ? m->def :
 		    vm ? "none" : "host";
-		while ((v[x] = ask_choice(m->ask, m->v, def)) != NULL &&
-		    strcmp(v[x], "nat") == 0 && !dhcp) {
+		while ((v[x] = ask_choice(m->ask, conf_menu(conf[UPGRADE_A],
+		    m), def)) != NULL && strcmp(v[x], "nat") == 0 && !dhcp) {
 			warnx("nat needs a network (net_uplink or dom0_net "
 			    "= dhcp)");
 			free(v[x]);

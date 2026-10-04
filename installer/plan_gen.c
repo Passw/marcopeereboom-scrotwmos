@@ -583,14 +583,15 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
 	/*
 	 * Its session fields, rescue's pinned.  The wizard's install has a
-	 * network: nat is on each menu, its default.
+	 * network: nat is on each menu, its default, and an A/B world is
+	 * beside the switch, host off its menu.
 	 */
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
 		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
 		if (m->vm != (strcmp(iso, "vm") == 0))
 			continue;
-		v = ask_choice(m->ask, m->v, m->def);
+		v = ask_choice(m->ask, m->sw, m->def);
 		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
 		free(v);
 	}
@@ -638,7 +639,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		used |= answer_ws(v);
 		sk = ask_choice("Isolation", isos, "vm");
 		cp = ask_choice(strcmp(sk, "vm") == 0 ? vn->ask : cn->ask,
-		    strcmp(sk, "vm") == 0 ? vn->v : cn->v, strcmp(sk, "vm") ==
+		    strcmp(sk, "vm") == 0 ? vn->sw : cn->sw, strcmp(sk, "vm") ==
 		    0 ? vn->def : cn->def);
 		fprintf(f, "world_session[%s]\t= %s\n"
 		    "world_session_ws[%s]\t= %s\n"
