@@ -1577,8 +1577,9 @@ provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
 		return (-1);
 	(void)snprintf(path, sizeof(path), "/proc/%ld/fd/%d", (long)getpid(),
 	    fd);
-	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/swmimg-%ld-add",
-	    (long)getpid());
+	/* One per image: update maps every root of a world at once. */
+	(void)snprintf(mapper, sizeof(mapper),
+	    "/dev/mapper/swmimg-%ld-add-%.8s", (long)getpid(), label);
 	if ((rc = keys_data_key(master, label, vk.map)) != 0)
 		warnx("keys_data_key");
 	else {

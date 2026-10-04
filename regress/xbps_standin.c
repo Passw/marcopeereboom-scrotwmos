@@ -18,7 +18,7 @@
  * xbps_standin -- the root's own xbps-install, as test_appliance lays it
  * in a world root for swmtool add, which runs it in its sandbox:
  *
- *   xbps_standin -Syu [-R <url>] <pkg> ...
+ *   xbps_standin -Syu [-R <url>] [<pkg> ...]	(none: swmtool update)
  *
  * Static, so it runs in a root with no libc of its own.  First it holds
  * the sandbox to what it must be, and says which check fails: / is the
@@ -169,10 +169,10 @@ main(int argc, char **argv)
 	FILE	*f;
 	int	 i;
 
-	if (argc < 3 || strcmp(argv[1], "-Syu") != 0)
-		no("not -Syu <pkg>");
+	if (argc < 2 || strcmp(argv[1], "-Syu") != 0)
+		no("not -Syu");
 	check();
-	i = strcmp(argv[2], "-R") == 0 ? 4 : 2;
+	i = argc > 2 && strcmp(argv[2], "-R") == 0 ? 4 : 2;
 	if (i < argc && strcmp(argv[i], "fail-now") == 0) {
 		printf("xbps: broke\n");
 		return (3);
@@ -198,8 +198,10 @@ main(int argc, char **argv)
 	}
 	if ((f = fopen("/added", "a")) == NULL)
 		no("no /added");
+	/* Its words, a line; no words (every package), an empty one. */
 	for (i = 2; i < argc; i++)
-		fprintf(f, "%s%s", argv[i], i + 1 < argc ? " " : "\n");
+		fprintf(f, "%s%s", argv[i], i + 1 < argc ? " " : "");
+	fputc('\n', f);
 	if (fclose(f) != 0)
 		no("/added not written");
 	printf("xbps: done\n");

@@ -2080,20 +2080,29 @@ out:
 
 /* swmtool add: packages into the user's slot's root, in place. */
 #define ADD_CONF_MAX	256	/* past any root's path */
+/* A world's roots: its own, and each session's. */
+#define ADD_ROOTS_MAX	(1 + INSTALL_SESSIONS_MAX)
+struct add_root {
+	char		 img[ADD_CONF_MAX];
+	int		 fd;		/* flocked while it is mapped */
+	char		 map[PROVISION_MAPNAME_MAX];
+	char		 mnt[sizeof(PROVISION_MNT_TEMPLATE)];
+};
 struct add_in {
 	const char	*store, *xbps, *repo;
 	char		*user, *pass;	/* the password wiped at its last use */
 	char *const	*pkg;		/* npkg, then NULL */
 	size_t		 npkg;
-	int		 lex, sfd, fd;	/* the store, the root flocked */
+	int		 lex, sfd;	/* the store */
 	int		 open, rw;	/* swmtool open, --rw */
+	int		 update;	/* swmtool update: every package */
 	int		 unlock;	/* swmtool unlock: swmdata */
 	char		 fstab[KEYS_CONFIG_FSTAB_MAX + 1];	/* unlock's */
 	uint8_t		*keys;		/* open's: root's, then home's */
 	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
 	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
-	char		 map[PROVISION_MAPNAME_MAX];
-	char		 mnt[sizeof(PROVISION_MNT_TEMPLATE)];
+	struct add_root	 r[ADD_ROOTS_MAX];	/* add's one; update's all */
+	size_t		 nr;
 };
 /* The root's own xbps-install, its root /. */
 #define ADD_XBPS	"/usr/bin/xbps-install"
@@ -2109,17 +2118,32 @@ conf_any(const char *name, void *arg, char **emsg)
 	return (0);
 }
 
-/* The dom0.conf lexed twice: its world, then its isolation and root. */
+/*
+ * The dom0.conf lexed twice: its world, then its isolation and root; for
+ * update, each other root it names too (a session's: every root in the
+ * config is the world's), after the world's own, each once.
+ */
 static int
 conf_take(const char *name, const char *sel, enum conf_asop op,
     const char *value, void *arg, char **emsg)
 {
 	struct add_in	*a = arg;
 	char		*to = NULL;
+	size_t		 i;
 
 	if (a->lex == 0 && sel == NULL && strcmp(name, "session_default") == 0)
 		to = a->world;
-	else if (a->lex == 1 && sel != NULL && strcmp(sel, a->world) == 0)
+	else if (a->update && a->lex == 1 && sel != NULL &&
+	    strcmp(sel, a->world) != 0 && strcmp(name, "session_image") == 0) {
+		for (i = 1; i < a->nr; i++)
+			if (strcmp(a->r[i].img, value) == 0)
+				return (0);
+		if (a->nr == ADD_ROOTS_MAX) {
+			*emsg = strdup("more roots than a world has");
+			return (-1);
+		}
+		to = a->r[a->nr++].img;
+	} else if (a->lex == 1 && sel != NULL && strcmp(sel, a->world) == 0)
 		to = strcmp(name, "session_isolation") == 0 ? a->iso :
 		    strcmp(name, "session_image") == 0 ? a->img :
 		    strcmp(name, "session_home") == 0 ? a->home : NULL;
@@ -2143,6 +2167,7 @@ add_on(int espfd, void *arg)
 	const char		*label = in->img + sizeof(SESSION_IMAGE_ROOT);
 	uint8_t			*master;
 	FILE			*fp;
+	size_t			 k;
 	int			 ok, rc = -1;
 
 	memset(&cfg, 0, sizeof(cfg));
@@ -2178,19 +2203,26 @@ add_on(int espfd, void *arg)
 		rc = 0;
 		goto out;
 	}
+	in->nr = 1;		/* r[0], the world's own, filled below */
 	for (in->lex = 0; in->lex < 2; in->lex++)
 		if ((fp = fmemopen((void *)c.f[KEYS_CONFIG_CONF],
 		    c.len[KEYS_CONFIG_CONF], "r")) == NULL ||
 		    setvbuf(fp, NULL, _IONBF, 0) != 0 || conf_lex(fp,
 		    "the dom0.conf", conf_any, conf_take, in) != 0)
 			goto out;
-	/* The config's and the username's last use. */
+	/*
+	 * The config's and the username's last use.  A VM's root is a root
+	 * as a container's: the same jail holds xbps to it, its home inside.
+	 */
 	blob_free(&cfg);
 	explicit_bzero(in->user, strlen(in->user));
-	if ((!in->open && strcmp(in->iso, "container") != 0) ||
-	    !session_image_path_valid(in->img) || (in->home[0] != '\0' &&
+	(void)strlcpy(in->r[0].img, in->img, sizeof(in->r[0].img));
+	for (k = 0; k < in->nr; k++)
+		if (!session_image_path_valid(in->r[k].img))
+			break;
+	if (k < in->nr || (in->home[0] != '\0' &&
 	    !session_image_path_valid(in->home))) {
-		warnx("a VM, its home in its root, or no root: refused");
+		warnx("no root: refused");
 		goto out;
 	}
 	/* open's keys: the root's from the master, the home's sealed. */
@@ -2208,14 +2240,33 @@ add_on(int espfd, void *arg)
 			    KEYS_HOME_KEY_LEN);
 		goto out;
 	}
+	/*
+	 * Every root flocked and mapped now, the master's last use: one in
+	 * use (its session running) refuses them all before any changes.
+	 */
 	if ((in->sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0 || (in->fd = openat(in->sfd, label, O_RDWR |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0 || flock(in->fd, LOCK_EX |
-	    LOCK_NB) != 0) {
-		warn("add: the root: not in the store, or in use");
+	    O_CLOEXEC)) < 0) {
+		warn("add: the store");
 		goto out;
 	}
-	rc = provision_image_open(in->fd, master, label, in->map, in->mnt);
+	for (k = 0; k < in->nr; k++) {
+		label = in->r[k].img + sizeof(SESSION_IMAGE_ROOT);
+		if ((in->r[k].fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0 || flock(in->r[k].fd, LOCK_EX |
+		    LOCK_NB) != 0) {
+			if (in->nr > 1)
+				warn("add: the world's root %zu: not in the "
+				    "store, or in use", k + 1);
+			else
+				warn("add: the root: not in the store, or in "
+				    "use");
+			goto out;
+		}
+		if (provision_image_open(in->r[k].fd, master, label,
+		    in->r[k].map, in->r[k].mnt) != 0)
+			goto out;
+	}
+	rc = 0;
 out:
 	blob_free(&cfg);
 	provision_pages_free(master, KEYS_MASTER_LEN);
@@ -2360,14 +2411,18 @@ jail_exec(const char *root, const char *target, const char *const *av,
 	    WEXITSTATUS(st) == 0 ? 0 : -1);
 }
 
-/* The root's own xbps-install, in jail_exec on the root.  0, or -1. */
+/*
+ * The root's own xbps-install -Syu of npkg packages (pkg, then NULL; none:
+ * every package), in jail_exec on the root.  0, or -1.
+ */
 static int
-add_xbps(struct add_in *in)
+add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
+    size_t npkg)
 {
 	const char	**av;
 	int		  rc;
 
-	if ((av = calloc(in->npkg + 5, sizeof(*av))) == NULL) {
+	if ((av = calloc(npkg + 5, sizeof(*av))) == NULL) {
 		warn("calloc");
 		return (-1);
 	}
@@ -2375,12 +2430,28 @@ add_xbps(struct add_in *in)
 	av[1] = "-Syu";
 	av[2] = "-R";
 	av[3] = in->repo;
-	memcpy(av + (in->repo != NULL ? 4 : 2), in->pkg, (in->npkg + 1) *
+	memcpy(av + (in->repo != NULL ? 4 : 2), pkg, (npkg + 1) *
 	    sizeof(*av));
-	rc = jail_exec(in->mnt, NULL, av, ADD_CAPS_KEEP, "add", "the root: "
+	rc = jail_exec(mnt, NULL, av, ADD_CAPS_KEEP, "add", "the root: "
 	    "xbps-install");
 	free(av);
 	return (rc);
+}
+
+/*
+ * add's packages; update's every package, xbps first: xbps-install
+ * refuses a system update while xbps itself has one.
+ */
+static int
+add_xbps(struct add_in *in, const char *mnt)
+{
+	static char	 xbps[] = "xbps";
+	char		*first[] = { xbps, NULL };
+
+	if (!in->update)
+		return (add_xbps_run(in, mnt, in->pkg, in->npkg));
+	return (add_xbps_run(in, mnt, first, 1) != 0 ||
+	    add_xbps_run(in, mnt, in->pkg, 0) != 0 ? -1 : 0);
 }
 
 int
@@ -2838,13 +2909,48 @@ out:
 	return (rc);
 }
 
+/*
+ * Every root add_on mapped, closed: plain, else detached; the store given
+ * its one time.  0, or 1 said; a root left mapped ends swmtool.
+ */
+static int
+add_close_roots(struct add_in *in)
+{
+	char	dm[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	size_t	k;
+	int	rc = 0;
+
+	for (k = 0; k < in->nr; k++) {
+		(void)snprintf(dm, sizeof(dm), "%s%s", in->r[k].map[0] !=
+		    '\0' ? "/dev/mapper/" : "", in->r[k].map);
+		if (provision_image_close(in->r[k].mnt, in->r[k].map, 0) != 0 &&
+		    provision_image_close(in->r[k].mnt, in->r[k].map, 1) != 0)
+			rc = 1;
+		if (in->r[k].map[0] != '\0' || access(dm, F_OK) == 0) {
+			warnx("the root is still mapped: reboot rescue before "
+			    "using it");
+			exit(1);
+		}
+		if (in->r[k].fd >= 0)
+			(void)close(in->r[k].fd);
+		in->r[k].fd = -1;
+	}
+	if (in->sfd >= 0 && session_store_stamp(in->sfd) != 0) {
+		warnx("add: the store's times are not one");
+		rc = 1;
+	}
+	if (in->sfd >= 0)
+		(void)close(in->sfd);
+	in->sfd = -1;
+	return (rc);
+}
+
 int
 cmd_add(int argc, char **argv)
 {
 	struct add_in	 in;
 	struct prov_sig	 sig;
 	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
-	char		 dm[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
 	char		 top[PATH_MAX];
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	size_t		 ulen = 0, plen = 0;
@@ -2852,8 +2958,11 @@ cmd_add(int argc, char **argv)
 	int		 sh = strcmp(argv[0], "share") == 0;
 
 	memset(&in, 0, sizeof(in));
-	in.sfd = in.fd = -1;
+	in.sfd = -1;
+	for (n = 0; n < ADD_ROOTS_MAX; n++)
+		in.r[n].fd = -1;
 	in.open = strcmp(argv[0], "open") == 0;
+	in.update = strcmp(argv[0], "update") == 0;
 	in.unlock = strcmp(argv[0], "unlock") == 0;
 	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
 		argc--;
@@ -2873,13 +2982,16 @@ cmd_add(int argc, char **argv)
 	    strcmp(argv[i], "new") == 0 || strcmp(argv[i], "join") == 0 ? 3 : 0;
 	/* open's and close's world, at /mnt/<user>: a name, not a path. */
 	if (i >= argc || argv[i][0] == '-' || (sh ? n == 0 || i + n != argc :
-	    in.open || shut || in.unlock ? i + 1 != argc || argv[i][0] == '.' ||
-	    argv[i][0] == '\0' || strchr(argv[i], '/') != NULL :
+	    in.open || shut || in.unlock || in.update ? i + 1 != argc ||
+	    argv[i][0] == '.' || argv[i][0] == '\0' ||
+	    strchr(argv[i], '/') != NULL :
 	    i + 2 > argc) || (in.repo != NULL && (in.open || shut || sh ||
 	    in.unlock ||
 	    !answer_valid("repo", in.repo)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n"
+		    "       swmtool update [--passwords <file>] [--esp <dev>] "
+		    "[--repo <url>] <user>\n"
 		    "       swmtool open [--rw] [--passwords <file>] "
 		    "[--esp <dev>] <user>\n       swmtool close <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
@@ -2942,30 +3054,23 @@ cmd_add(int argc, char **argv)
 		provision_release(&sig);
 	/* The ESP unmounted before xbps runs; the root mapped, locked. */
 	} else if (in.pass != NULL && provision_hold(&sig) == 0) {
-		rc = upgrade_mounted(esp, efi, add_on, &in) != 0 ||
-		    add_xbps(&in) != 0;
-		/* Closed plain, else detached; locked while it is mapped. */
-		(void)snprintf(dm, sizeof(dm), "%s%s", in.map[0] != '\0' ?
-		    "/dev/mapper/" : "", in.map);
-		if (provision_image_close(in.mnt, in.map, 0) != 0 &&
-		    provision_image_close(in.mnt, in.map, 1) != 0)
-			rc = 1;
-		if (in.map[0] != '\0' || access(dm, F_OK) == 0) {
-			warnx("the root is still mapped: reboot rescue before "
-			    "using it");
-			exit(1);
+		/* Every root mapped, then xbps in each, then each closed. */
+		rc = upgrade_mounted(esp, efi, add_on, &in) != 0;
+		for (n = 0; rc == 0 && (size_t)n < in.nr; n++) {
+			if (in.nr > 1) {
+				printf("the world's root %d of %zu\n", n + 1,
+				    in.nr);
+				(void)fflush(stdout);	/* before xbps's */
+			}
+			rc = add_xbps(&in, in.r[n].mnt) != 0;
 		}
-		if (in.sfd >= 0 && session_store_stamp(in.sfd) != 0) {
-			warnx("add: the store's times are not one");
+		if (add_close_roots(&in) != 0)
 			rc = 1;
-		}
-		if (in.fd >= 0)
-			(void)close(in.fd);
-		if (in.sfd >= 0)
-			(void)close(in.sfd);
 		provision_release(&sig);
 	}
-	if (rc == 0 && !in.open && !in.unlock) {
+	if (rc == 0 && in.update)
+		printf("the root: every package updated\n");
+	else if (rc == 0 && !in.open && !in.unlock) {
 		printf("the root: installed");
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf(" %s", in.pkg[i]);

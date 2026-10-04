@@ -1126,6 +1126,21 @@ byol_in(void *arg)
 	return (rc);
 }
 
+/* dir/<log>, printed, for a failure's reader. */
+static void
+show_log(const char *log)
+{
+	uint8_t	*got;
+	size_t	 len;
+	char	 p[600];
+
+	at(log, p, sizeof(p));
+	if ((got = slurp(p, &len)) != NULL) {
+		printf("\n--- %s:\n%s", log, (char *)got);
+		free(got);
+	}
+}
+
 /* Is dir/<rel> of type (S_IFDIR, S_IFREG, S_IFLNK), never followed? */
 static int
 is(const char *rel, mode_t type)
@@ -1223,7 +1238,8 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
 		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
-		w_add[] = "add", w_repo[] = "--repo", w_rw[] = "--rw",
+		w_add[] = "add", w_update[] = "update", w_repo[] = "--repo",
+		w_rw[] = "--rw",
 		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
 		w_unlock[] = "unlock";
 
@@ -3181,12 +3197,15 @@ open_legs(const char *espdev, const char *smnt, const char *store,
  * (xbps_standin) laid in marco's and marcob's roots, run as the root's
  * own (SWM_XBPS, the hook), which holds its sandbox to the root alone:
  * the packages in marco's root and not in marcob's, the root unmapped,
- * the store one time, the ESP's bytes as they were; then each refusal.
+ * the store one time, the ESP's bytes as they were; swmtool update, xbps
+ * first then every package, in A's, rescue's and the decoy's (a VM's,
+ * by its world's master in wm); then each refusal.
  */
 static void
 add_on_install(const char *espdev, const char *efi, const char *dev,
     const uint8_t disk[KEYS_DISK_KEY_LEN],
-    const uint8_t master[KEYS_MASTER_LEN], char roots[4][64])
+    const uint8_t master[KEYS_MASTER_LEN], char roots[4][64],
+    uint8_t wm[3][KEYS_MASTER_LEN])
 {
 	struct dmcrypt		 dcs;
 	uint64_t		 h0;
@@ -3270,16 +3289,78 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	else
 		FAILM("taken, or the ESP moved");
 
-	TEST("swmtool add refused: a VM world, its home in its root");
-	puts_to(pf, "decoy decoy123\n", 0600);
-	av[6] = (char *)users[3];
-	ok = run_log("la4", NULL, NULL, av) == 1 &&
-	    logged("la4", "a VM, its home in its root") &&
-	    !logged_quiet("la4", "xbps: done") && no_mappers();
+	TEST("swmtool update: xbps first, then every package, A's root alone");
+	av[1] = w_update;
+	av[4] = w_repo;
+	av[5] = (char *)"https://mirror.lan/current";
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = (char *)users[0];
+	av[9] = NULL;
+	puts_to(pf, "marco banana12\n", 0600);
+	rc = run_log("lu0", NULL, NULL, av);
+	ok = rc == 0 && logged("lu0", "the root: every package updated\n") &&
+	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
+	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
+	    strcmp(got, "htop\n-R https://mirror.lan/current htop mpv\n"
+	    "-R https://mirror.lan/current xbps\n"
+	    "-R https://mirror.lan/current\n") == 0 &&
+	    !root_holds(smnt, master, roots[1], "added", got, sizeof(got));
+	/* A package named is add's, not update's. */
+	av[9] = (char *)"htop";
+	av[10] = NULL;
+	ok = ok && run_log("lu1", NULL, NULL, av) == 2 &&
+	    logged("lu1", "usage: swmtool add");
+	av[1] = w_add;
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)users[0];
+	av[7] = (char *)"htop";
+	av[8] = NULL;
 	if (ok)
 		PASS();
 	else
-		FAILM("taken");
+		FAILM("not updated, not A's alone, or a time or the ESP moved");
+
+/* What update leaves in a root's /added, by --repo. */
+#define UPDATED_R	"-R https://mirror.lan/current xbps\n" \
+			"-R https://mirror.lan/current\n"
+	TEST("swmtool update: rescue's root and the decoy's (a VM's) too");
+	av[1] = w_update;
+	av[4] = w_repo;
+	av[5] = (char *)"https://mirror.lan/current";
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[9] = NULL;
+	ok = root_standin(smnt, wm[1], roots[2]) == 0 &&
+	    root_standin(smnt, wm[2], roots[3]) == 0;
+	puts_to(pf, "rescue rescue12\n", 0600);
+	av[8] = (char *)users[2];
+	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
+	    logged("lu2", "the root: every package updated\n") &&
+	    root_holds(smnt, wm[1], roots[2], "added", got, sizeof(got)) &&
+	    strcmp(got, UPDATED_R) == 0;
+	puts_to(pf, "decoy decoy123\n", 0600);
+	av[8] = (char *)users[3];
+	/* The store's times before this test's own reads move them. */
+	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
+	    logged("lu3", "the root: every package updated\n") &&
+	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
+	    root_holds(smnt, wm[2], roots[3], "added", got, sizeof(got)) &&
+	    strcmp(got, UPDATED_R) == 0;
+	av[1] = w_add;
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)users[0];
+	av[7] = (char *)"htop";
+	av[8] = NULL;
+	if (ok)
+		PASS();
+	else {
+		show_log("lu2");
+		show_log("lu3");
+		FAILM("a root not updated, or a time or the ESP moved");
+	}
 
 	/* A store naming B's image by A's root's name: A's key opens none. */
 	TEST("swmtool add refused: a root that does not open under its key");
@@ -3375,8 +3456,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    mem_holds(pid, users[1]) == 0 && mem_holds(pid, "orchard") == 0 &&
 	    mem_holds(mid, users[1]) == 0 && mem_holds(mid, "orchard") == 0 &&
 	    mem_holds(one, users[1]) == 0 && mem_holds(one, "orchard") == 0;
-	(void)snprintf(got, sizeof(got), "/dev/mapper/swmimg-%ld-add",
-	    (long)pid);
+	(void)snprintf(got, sizeof(got), "/dev/mapper/swmimg-%ld-add-%.8s",
+	    (long)pid, roots[1]);
 	fd = open(got, O_RDONLY | O_CLOEXEC);
 	if (ok) {
 		(void)snprintf(p, sizeof(p), "/proc/%ld/root/xgo", (long)sp);
@@ -3453,7 +3534,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = mkdir(got, 0700) == 0 &&
 	    config_noroot(espdev, got, master, &was, &wlen) == 0 &&
 	    run_log("la8", NULL, NULL, av) == 1 &&
-	    logged("la8", "or no root: refused") &&
+	    logged("la8", "no root: refused") &&
 	    !logged_quiet("la8", "xbps: done") && no_mappers();
 	ok = config_noroot(espdev, got, master, &was, &wlen) == 0 && ok;
 	(void)rmdir(got);
@@ -4464,6 +4545,58 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		PASS();
 	else
 		FAILM("a container session removed left its lines or images");
+
+	/*
+	 * Three roots, the world's, vm2's (session_change kept it) and
+	 * vm3's: update maps them all while the master is open, then runs
+	 * xbps in each (the stand-in, laid in each).
+	 */
+	TEST("swmtool update: every root of the world, its own and its VMs'");
+	{
+		uint8_t	 m[KEYS_MASTER_LEN];
+		char	 smnt[600], own[64], vm2[64], got[600], pf[600], *uv[8];
+		char	*sl;
+
+		(void)strlcpy(smnt, store, sizeof(smnt));
+		if ((sl = strrchr(smnt, '/')) != NULL)
+			*sl = '\0';
+		ok = ok && mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0;
+		ok = ok && unwrap(efi, users[0], passes[0], m) == 0;
+		(void)umount(efi);
+		ok = ok && in_store(store, c[0], "session_image", "ab", own,
+		    sizeof(own)) && in_store(store, c[0], "session_image",
+		    "vm2", vm2, sizeof(vm2)) && root_standin(smnt, m, own) ==
+		    0 && root_standin(smnt, m, vm2) == 0 &&
+		    root_standin(smnt, m, r[0][1]) == 0;
+		at("pwu4", pf, sizeof(pf));
+		puts_to(pf, "marco banana12\n", 0600);
+		uv[0] = swmtool;
+		uv[1] = w_update;
+		uv[2] = w_passwords;
+		uv[3] = pf;
+		uv[4] = w_esp;
+		uv[5] = espdev;
+		uv[6] = (char *)users[0];
+		uv[7] = NULL;
+		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
+		    logged("lu4", "the world's root 3 of 3\n") &&
+		    logged("lu4", "the root: every package updated\n") &&
+		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
+		    strcmp(got, "xbps\n\n") == 0 &&
+		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
+		    strcmp(got, "xbps\n\n") == 0 &&
+		    root_holds(smnt, m, r[0][1], "added", got, sizeof(got)) &&
+		    strcmp(got, "xbps\n\n") == 0 && no_mappers();
+		(void)unsetenv("SWM_XBPS");
+		explicit_bzero(m, sizeof(m));
+	}
+	if (ok && !mounted_under(efi))
+		PASS();
+	else {
+		show_log("lu4");
+		FAILM("a root of the world not updated");
+	}
 }
 
 /*
@@ -8433,7 +8566,7 @@ main(int argc, char **argv)
 			passwd_on_install(espdev, efi, mnt);
 			if (named)
 				add_on_install(espdev, efi, dev, disk,
-				    master[0], roots);
+				    master[0], roots, master);
 
 			/* The hook, off a loop device: not honoured. */
 			TEST("swmtool upgrade off a loop device: no hook");
