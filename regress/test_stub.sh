@@ -65,7 +65,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=59
+PLAN=62
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -184,31 +184,38 @@ grep -aqF "chainload_test: handoff home key: yes" "$PHOME" 2>/dev/null &&
 	     fail "swmstub: the home key did not ride the handoff"; }
 
 # The machine's firmware (MKKEYS_FIRMWARE): one blob from the disk key,
-# served first, ahead of the config and the handoff -- and none on the ESP
-# (the first boot) serves none and says nothing.  A blob that does not
-# open is said, and the boot goes on without it.
-grep -aqF "chainload_test: firmware initrd first" "$POK" 2>/dev/null ||
-    grep -aqF "FIRMWARE FAILED" "$POK" 2>/dev/null \
-	&& fail "swmstub: an ESP with no firmware blob served or said one" \
-	|| pass "swmstub: no firmware blob, none served, nothing said"
-mkdir -p "$WORK/esp-fw/EFI/BOOT"
-cp "$WORK/esp/EFI/BOOT/BOOTX64.EFI" "$WORK/esp-fw/EFI/BOOT/"
-FWBLOB=$(MKKEYS_FIRMWARE=1 "$MKKEYS" "$WORK/esp-fw/keys.wrap" "$TEST_USER" \
-    "$TEST_PASS" "$PAYLOAD" 2>/dev/null |
-    sed -n 's/^mkkeys: firmware blob -> \(.*\) (.*/\1/p')
-[ -n "$FWBLOB" ] && [ -f "$FWBLOB" ] ||
-    { fail "mkkeys (firmware) fixture"; tally_done; }
-for _leg in fw fwbad; do
-	[ "$_leg" = fwbad ] && printf '\377' | dd of="$FWBLOB" bs=1 seek=40 \
-	    conv=notrunc 2>/dev/null
-	cp "$OVMF_VARS" "$WORK/vars-$_leg.fd"
+# named in every world's config by its digest, served first, ahead of the
+# config and the handoff.  A config that names none (the first boot's)
+# serves none and says nothing.  One named that was tampered with, does
+# not check, is not the digest's, or is gone: said, and the boot goes on
+# without it.
+grep -aqF "chainload_test: payload OK" "$POK" 2>/dev/null &&
+    ! grep -aqF "chainload_test: firmware initrd first" "$POK" &&
+    ! grep -aqF "FIRMWARE FAILED" "$POK" \
+	&& pass "swmstub: a config that names no firmware: none served, nothing said" \
+	|| fail "swmstub: a config with no firmware served or said one"
+# fw_leg <leg> <MKKEYS_FIRMWARE> [tamper|gone]: its own ESP, booted.
+fw_leg() {
+	mkdir -p "$WORK/esp-$1/EFI/BOOT"
+	cp "$WORK/esp/EFI/BOOT/BOOTX64.EFI" "$WORK/esp-$1/EFI/BOOT/"
+	_fwb=$(MKKEYS_FIRMWARE=$2 "$MKKEYS" "$WORK/esp-$1/keys.wrap" \
+	    "$TEST_USER" "$TEST_PASS" "$PAYLOAD" 2>/dev/null |
+	    sed -n 's/^mkkeys: firmware blob -> \(.*\) (.*/\1/p')
+	[ -n "$_fwb" ] && [ -f "$_fwb" ] || return 1
+	case ${3:-} in
+	tamper)	printf '\377' | dd of="$_fwb" bs=1 seek=40 conv=notrunc \
+		    2>/dev/null ;;
+	gone)	rm -f "$_fwb" ;;
+	esac
+	cp "$OVMF_VARS" "$WORK/vars-$1.fd"
 	SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
-	    --esp "$WORK/esp-fw" --ovmf "$OVMF" --vars "$WORK/vars-$_leg.fd" \
+	    --esp "$WORK/esp-$1" --ovmf "$OVMF" --vars "$WORK/vars-$1.fd" \
 	    $KVM --expect "username: " --send "$TEST_USER" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
-	    > "$WORK/$_leg.log" 2>/dev/null
-done
+	    > "$WORK/$1.log" 2>/dev/null
+}
+fw_leg fw 1 || { fail "mkkeys (firmware) fixture"; tally_done; }
 grep -aqF "chainload_test: firmware initrd first, swm-test.fw in it" \
     "$WORK/fw.log" 2>/dev/null &&
     grep -aqF "$HO_OK image" "$WORK/fw.log" 2>/dev/null &&
@@ -217,12 +224,18 @@ grep -aqF "chainload_test: firmware initrd first, swm-test.fw in it" \
 	&& pass "swmstub: the firmware is served first, then the config and the handoff" \
 	|| { grep -aE 'chainload_test|FIRMWARE|UNLOCK' "$WORK/fw.log" | \
 	     sed 's/^/    /'; fail "swmstub: the firmware was not served first"; }
-grep -aqF "FIRMWARE FAILED -- BOOTING WITHOUT" "$WORK/fwbad.log" 2>/dev/null &&
-    ! grep -aqF "chainload_test: firmware initrd first" "$WORK/fwbad.log" &&
-    grep -aqF "$HO_OK image" "$WORK/fwbad.log" 2>/dev/null \
-	&& pass "swmstub: a tampered firmware blob is said and left out; the boot goes on" \
-	|| { grep -aE 'chainload_test|FIRMWARE|UNLOCK' "$WORK/fwbad.log" | \
-	     sed 's/^/    /'; fail "swmstub: a tampered firmware blob was not refused alone"; }
+for _l in "fwbad 1 tamper:a tampered blob" "fwcheck bad -:a record the check refuses" \
+    "fwstale stale -:a blob not the config's digest" "fwgone 1 gone:a blob the config names, gone"; do
+	_what=${_l#*:}
+	set -- ${_l%%:*}
+	fw_leg "$1" "$2" "$3" || { fail "mkkeys ($1) fixture"; continue; }
+	grep -aqF "FIRMWARE FAILED -- BOOTING WITHOUT" "$WORK/$1.log" &&
+	    ! grep -aqF "chainload_test: firmware initrd first" "$WORK/$1.log" &&
+	    grep -aqF "$HO_OK image" "$WORK/$1.log" \
+		&& pass "swmstub: $_what: said and left out; the boot goes on" \
+		|| { grep -aE 'chainload_test|FIRMWARE|UNLOCK' "$WORK/$1.log" | \
+		     sed 's/^/    /'; fail "swmstub: $_what: not refused alone"; }
+done
 
 # The handoff is no EFI variable: after ExitBootServices dom0 could not
 # delete one.

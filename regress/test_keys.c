@@ -888,6 +888,7 @@ test_config(void)
 	}
 
 	/* The plaintext: exact bytes, and back. */
+	memset(&c, 0, sizeof(c));
 	c.f[KEYS_CONFIG_CONF] = (const uint8_t *)"a = 1\n";
 	c.len[KEYS_CONFIG_CONF] = 6;
 	c.f[KEYS_CONFIG_FSTAB] = (const uint8_t *)"x\n";
@@ -1133,10 +1134,45 @@ test_config(void)
 	back.len[KEYS_CONFIG_FSTAB] = KEYS_CONFIG_FSTAB_MAX;
 	back.f[KEYS_CONFIG_HOST] = host;
 	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX;
+	back.f[KEYS_CONFIG_FW] = bdg;
+	back.len[KEYS_CONFIG_FW] = KEYS_CONFIG_FW_LEN;
 	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) ==
 	    KEYS_CONFIG_CPIO_MAX, "world config cpio: the largest is CPIO_MAX");
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
 	    KEYS_CONFIG_MAX, "world config: the largest is KEYS_CONFIG_MAX");
+
+	/*
+	 * The firmware's digest: its frame written only when it is there, so
+	 * a config with none is the one written before it; read back either
+	 * way; a frame of no bytes, or of another length, refused.
+	 */
+	{
+		struct keys_config	f = c;
+		size_t			n4, n5;
+		uint8_t			fdg[KEYS_CONFIG_FW_LEN];
+
+		memset(fdg, 0x7f, sizeof(fdg));
+		n4 = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
+		check(n4 > 0 && keys_config_parse(pt, n4, &back) == 0 &&
+		    back.len[KEYS_CONFIG_FW] == 0 &&
+		    back.f[KEYS_CONFIG_FW] == NULL,
+		    "world config: no firmware, no frame; read back none");
+		f.f[KEYS_CONFIG_FW] = fdg;
+		f.len[KEYS_CONFIG_FW] = sizeof(fdg);
+		n5 = keys_config_build(&f, pt, KEYS_CONFIG_MAX);
+		check(n5 == n4 + 4 + sizeof(fdg) &&
+		    keys_config_parse(pt, n5, &back) == 0 &&
+		    back.len[KEYS_CONFIG_FW] == sizeof(fdg) &&
+		    eq(back.f[KEYS_CONFIG_FW], fdg, sizeof(fdg)),
+		    "world config: the firmware's digest, framed last, and back");
+		memset(pt + n4, 0, 4);
+		check(keys_config_parse(pt, n4 + 4, &back) == -1,
+		    "world config: a firmware frame of no bytes is refused");
+		f.len[KEYS_CONFIG_FW] = sizeof(fdg) - 1;
+		check(keys_config_build(&f, pt, KEYS_CONFIG_MAX) == 0,
+		    "world config: a firmware digest of another length is "
+		    "refused");
+	}
 
 	/* Sealed under its name, as mkkeys writes and the stub opens it. */
 	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
@@ -1402,6 +1438,109 @@ test_firmware(void)
 	check(keys_firmware_cpio(pt, k, arc, sizeof(arc)) ==
 	    KEYS_CPIO_ALIGN(110 + sizeof("TRAILER!!!")),
 	    "firmware cpio: no records, the trailer alone");
+
+	/* A file, then a file under a directory of its name: refused. */
+	k = 0;
+	check(keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a", data,
+	    1) == 0 && keys_firmware_rec(pt, sizeof(pt), &k,
+	    "lib/firmware/a/b", data, 1) == -1 &&
+	    keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a.b", data,
+	    1) == 0, "firmware: a file's name as the next one's directory is "
+	    "refused; a sibling taken");
+	/* The same pair hand-made past keys_firmware_rec. */
+	{
+		static const uint8_t	two[] = { 'S', 'W', 'M', 'F', 'W', '0',
+		    '0', '1', 14, 0, 'l', 'i', 'b', '/', 'f', 'i', 'r', 'm',
+		    'w', 'a', 'r', 'e', '/', 'a', 0, 0, 0, 0,
+		    16, 0, 'l', 'i', 'b', '/', 'f', 'i', 'r', 'm', 'w', 'a',
+		    'r', 'e', '/', 'a', '/', 'b', 0, 0, 0, 0 };
+
+		check(keys_firmware_cpio(two, sizeof(two), NULL, 0) == 0,
+		    "firmware cpio: a file then a directory of its name is "
+		    "refused");
+	}
+	/* Shared directories, deep: each laid once. */
+	{
+		static const char *const	deep[] = {
+		    "lib/firmware/a/b/c", "lib/firmware/a/b/d",
+		    "lib/firmware/a/e", "lib/firmware/f/g" };
+		static const char *const	dirs[] = { "lib",
+		    "lib/firmware", "lib/firmware/a", "lib/firmware/a/b",
+		    "lib/firmware/f" };
+		size_t	nd = 0, nfile = 0;
+
+		k = 0;
+		for (i = 0, ok = 1; i < 4; i++)
+			if (keys_firmware_rec(pt, sizeof(pt), &k, deep[i], data,
+			    2) != 0)
+				ok = 0;
+		alen = keys_firmware_cpio(pt, k, arc, sizeof(arc));
+		for (off = 0; ok && alen > 0 && off + 110 <= alen; ) {
+			nl = (size_t)cpio_field(arc + off, 94);
+			fl = (size_t)cpio_field(arc + off, 54);
+			if (cpio_field(arc + off, 14) == 040755) {
+				if (nd >= 5 || strcmp((const char *)arc + off +
+				    110, dirs[nd]) != 0)
+					ok = 0;
+				nd++;
+			} else if (cpio_field(arc + off, 14) == 0100644)
+				nfile++;
+			off += KEYS_CPIO_ALIGN(110 + nl) + KEYS_CPIO_ALIGN(fl);
+		}
+		check(ok && alen > 0 && nd == 5 && nfile == 4,
+		    "firmware cpio: deep shared directories, each laid once, "
+		    "in order");
+	}
+	/* A middle record's length past the end: refused, nothing read. */
+	k = 0;
+	(void)keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/x", data, 3);
+	saved = k;
+	(void)keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/y", data, 3);
+	pt[saved - 3 - 4] = 0xff;	/* x's data length, now past the end */
+	check(keys_firmware_cpio(pt, k, NULL, 0) == 0,
+	    "firmware cpio: a middle record's length past the end is refused");
+	/* The writer: only its own buffer, never past the cap. */
+	k = 3;
+	check(keys_firmware_rec(pt, sizeof(pt), &k, names[1], data, 1) == -1 &&
+	    k == 3, "firmware: a length the writer did not leave is refused");
+	{
+		uint8_t	*huge;
+
+		k = 0;
+		huge = calloc(1, (size_t)KEYS_FIRMWARE_MAX + 1);
+		check(huge != NULL && keys_firmware_rec(huge,
+		    (size_t)KEYS_FIRMWARE_MAX + 1, &k, names[1], huge,
+		    KEYS_FIRMWARE_MAX) == -1 && k == 0,
+		    "firmware: a record past KEYS_FIRMWARE_MAX is refused");
+		free(huge);
+	}
+	/*
+	 * Many deep names in a small plaintext: every one of a few thousand
+	 * records lays some ninety directories, an archive past
+	 * KEYS_FIRMWARE_CPIO_MAX from a megabyte -- refused, not laid.
+	 */
+	{
+		uint8_t	*many;
+		char	 deepn[KEYS_FIRMWARE_NAME_MAX + 1];
+		size_t	 cap = 2 * 1024 * 1024, d;
+
+		many = malloc(cap);
+		k = 0;
+		for (i = 0, ok = many != NULL; ok && i < 5000; i++) {
+			(void)snprintf(deepn, sizeof(deepn),
+			    KEYS_FIRMWARE_DIR "%04zx", i);
+			for (d = strlen(deepn); d + 2 <= KEYS_FIRMWARE_NAME_MAX;
+			    d += 2)
+				memcpy(deepn + d, "/a", 3);
+			if (keys_firmware_rec(many, cap, &k, deepn, data, 1) !=
+			    0)
+				ok = 0;
+		}
+		check(ok && k < cap && keys_firmware_cpio(many, k, NULL, 0) ==
+		    0, "firmware cpio: an archive past KEYS_FIRMWARE_CPIO_MAX "
+		    "is refused");
+		free(many);
+	}
 }
 
 int

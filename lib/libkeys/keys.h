@@ -448,9 +448,10 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 #define KEYS_CONFIG_FSTAB_MAX	4096
 #define KEYS_CONFIG_HOST_MAX	63
 #define KEYS_CONFIG_BOOT_LEN	64	/* KEYS_IMAGE_SHA_LEN: a SHA-512 */
-#define KEYS_CONFIG_MAX		(4 * 4 + KEYS_CONFIG_CONF_MAX + \
+#define KEYS_CONFIG_FW_LEN	64	/* keys_firmware_digest: a SHA-512 */
+#define KEYS_CONFIG_MAX		(5 * 4 + KEYS_CONFIG_CONF_MAX + \
 				 KEYS_CONFIG_FSTAB_MAX + KEYS_CONFIG_HOST_MAX + \
-				 KEYS_CONFIG_BOOT_LEN)
+				 KEYS_CONFIG_BOOT_LEN + KEYS_CONFIG_FW_LEN)
 #define KEYS_CONFIG_CONF_FILE	"etc/scrotwmos/dom0.conf"
 #define KEYS_CONFIG_FSTAB_FILE	"etc/scrotwmos/dom0.fstab"
 #define KEYS_CONFIG_HOST_FILE	"etc/hostname"
@@ -468,10 +469,17 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
 /*
  * The fields, in order: conf, fstab, hostname -- the files, the first
- * KEYS_CONFIG_NFILES -- then the boot image's header digest.
+ * KEYS_CONFIG_NFILES -- then the boot image's header digest, then the
+ * machine's firmware's digest (keys_firmware_digest), the one firmware
+ * blob this world takes: sealed under the world's own master, so another
+ * world, which holds the disk key the blob is sealed under, cannot plant
+ * firmware for it.  The firmware field is the one that may be left out
+ * (len 0): a config written before it, or an install with no firmware --
+ * then the stub serves none.  keys_config_build writes its frame only
+ * when it is there.
  */
 enum { KEYS_CONFIG_CONF, KEYS_CONFIG_FSTAB, KEYS_CONFIG_HOST,
-    KEYS_CONFIG_BOOT, KEYS_CONFIG_NFIELDS };
+    KEYS_CONFIG_BOOT, KEYS_CONFIG_FW, KEYS_CONFIG_NFIELDS };
 #define KEYS_CONFIG_NFILES	KEYS_CONFIG_BOOT
 struct keys_config {
 	const uint8_t	*f[KEYS_CONFIG_NFIELDS];
@@ -493,18 +501,25 @@ size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
  * the name (no NUL), le32 data length, the data; names strictly
  * increasing (memcmp, then length), each "lib/firmware/" and components
  * of [A-Za-z0-9._+-] (not "." or ".."), or one of the two early
- * microcode files.  keys_firmware_rec appends one record at out + *len
- * (0, or -1: a bad name, out of order, or no room).
+ * microcode files, and no file's name the directory of the next.
+ * keys_firmware_rec appends one record at out + *len, the magic first
+ * when *len is 0 (0, or -1: a bad name, out of order, no room, past
+ * KEYS_FIRMWARE_MAX, or a *len it did not leave).  keys_firmware_digest is
+ * SHA-512 of the plaintext, which each world's config holds
+ * (KEYS_CONFIG_FW).
  *
  * keys_firmware_cpio checks the whole plaintext and lays the archive the
  * stub serves first in the initrd: for each file the directories above
  * it not laid yet (root, 0755), the file (root, 0644), then the trailer --
  * never a stored archive, so nothing but firmware lands in the rootfs (the
- * kernel unpacks it over the image's initramfs).  out NULL: the length it
- * needs.  Returns the archive's length, 0 on any deviation or a short
+ * kernel unpacks it over the image's initramfs).  Never longer than
+ * KEYS_FIRMWARE_CPIO_MAX: a plaintext of many deep names would make an
+ * archive past it, refused.  out NULL: the length it needs.  Returns the archive's length, 0 on any deviation or a short
  * outcap.  Freestanding: the stub links it.
  */
 #define KEYS_FIRMWARE_MAX	(64U * 1024 * 1024)	/* plaintext */
+/* The archive's bound: the plaintext's and an eighth for the headers. */
+#define KEYS_FIRMWARE_CPIO_MAX	(KEYS_FIRMWARE_MAX + KEYS_FIRMWARE_MAX / 8)
 #define KEYS_FIRMWARE_MAGIC	"SWMFW001"
 #define KEYS_FIRMWARE_MAGIC_LEN	8
 #define KEYS_FIRMWARE_NAME_MAX	200
@@ -517,6 +532,8 @@ int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
 	    const char *name, const uint8_t *data, uint32_t dlen);
 size_t	keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 	    size_t outcap);
+void	keys_firmware_digest(const uint8_t *pt, size_t len,
+	    uint8_t out[KEYS_CONFIG_FW_LEN]);
 
 /*
  * The boot-blob envelope: a world's whole encrypted boot image on the ESP.

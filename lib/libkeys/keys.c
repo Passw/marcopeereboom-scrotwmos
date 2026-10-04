@@ -533,7 +533,10 @@ config_ok(const struct keys_config *c)
 
 	if (c == NULL || c->len[KEYS_CONFIG_CONF] == 0 ||
 	    c->len[KEYS_CONFIG_BOOT] != KEYS_CONFIG_BOOT_LEN ||
-	    c->f[KEYS_CONFIG_BOOT] == NULL)
+	    c->f[KEYS_CONFIG_BOOT] == NULL ||
+	    (c->len[KEYS_CONFIG_FW] != 0 &&
+	    (c->len[KEYS_CONFIG_FW] != KEYS_CONFIG_FW_LEN ||
+	    c->f[KEYS_CONFIG_FW] == NULL)))
 		return (0);
 	for (i = 0; i < KEYS_CONFIG_NFILES; i++) {
 		if (c->len[i] > max[i] || (c->len[i] > 0 && c->f[i] == NULL))
@@ -549,15 +552,17 @@ size_t
 keys_config_build(const struct keys_config *c, uint8_t *out, size_t outcap)
 {
 	size_t	need = 0, n = 0;
-	int	i;
+	int	i, nf;
 
 	if (!config_ok(c) || out == NULL)
 		return (0);
-	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++)
+	/* The firmware's frame only when it is there (KEYS_CONFIG_FW). */
+	nf = c->len[KEYS_CONFIG_FW] > 0 ? KEYS_CONFIG_NFIELDS : KEYS_CONFIG_FW;
+	for (i = 0; i < nf; i++)
 		need += 4 + c->len[i];
 	if (outcap < need)
 		return (0);
-	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+	for (i = 0; i < nf; i++) {
 		store_le32(out + n, (uint32_t)c->len[i]);
 		n += 4;
 		if (c->len[i] > 0)
@@ -579,11 +584,14 @@ keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c)
 	if (pt == NULL)
 		return (-1);
 	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+		/* A config with no firmware ends after the boot digest. */
+		if (i == KEYS_CONFIG_FW && n == len)
+			break;
 		if (len - n < 4)
 			goto bad;
 		l = load_le32(pt + n);
 		n += 4;
-		if (l > len - n)
+		if (l > len - n || (i == KEYS_CONFIG_FW && l == 0))
 			goto bad;
 		c->f[i] = pt + n;
 		c->len[i] = l;
@@ -690,12 +698,18 @@ fw_name_ok(const uint8_t *n, size_t len)
 	return (1);
 }
 
-/* a before b: memcmp over the shorter, then the shorter first. */
+/*
+ * a before b: memcmp over the shorter, then the shorter first -- and a
+ * not b's directory: a file a then a/x would make the archive lay a
+ * directory over the file.
+ */
 static int
 fw_before(const uint8_t *a, size_t al, const uint8_t *b, size_t bl)
 {
 	int	r = memcmp(a, b, al < bl ? al : bl);
 
+	if (r == 0 && al < bl && b[al] == '/')
+		return (0);
 	return (r < 0 || (r == 0 && al < bl));
 }
 
@@ -703,11 +717,14 @@ int
 keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
     const uint8_t *data, uint32_t dlen)
 {
-	size_t		 nl = strlen(name), at = *len, pl, pn;
+	size_t		 nl = strlen(name), at = *len, pl, pn, dl;
 	const uint8_t	*p;
 
+	if (cap > KEYS_FIRMWARE_MAX)
+		cap = KEYS_FIRMWARE_MAX;
 	if (!fw_name_ok((const uint8_t *)name, nl) ||
 	    cap < KEYS_FIRMWARE_MAGIC_LEN || at > cap ||
+	    (at > 0 && at < KEYS_FIRMWARE_MAGIC_LEN) ||
 	    cap - at < 2 + nl + 4 || cap - at - 2 - nl - 4 < dlen)
 		return (-1);
 	if (at == 0) {
@@ -720,13 +737,21 @@ keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
 		p = out + KEYS_FIRMWARE_MAGIC_LEN;
 		pl = pn = 0;
 		while ((size_t)(p - out) < at) {
+			if (at - (size_t)(p - out) < 2)
+				return (-1);
 			pl = (size_t)p[0] | (size_t)p[1] << 8;
 			pn = (size_t)(p - out) + 2;
+			if (at - pn < pl + 4)
+				return (-1);
 			p += 2 + pl;
-			p += 4 + ((size_t)p[0] | (size_t)p[1] << 8 |
-			    (size_t)p[2] << 16 | (size_t)p[3] << 24);
+			dl = (size_t)p[0] | (size_t)p[1] << 8 |
+			    (size_t)p[2] << 16 | (size_t)p[3] << 24;
+			if (at - (size_t)(p - out) - 4 < dl)
+				return (-1);
+			p += 4 + dl;
 		}
-		if (!fw_before(out + pn, pl, (const uint8_t *)name, nl))
+		if (pn == 0 ||
+		    !fw_before(out + pn, pl, (const uint8_t *)name, nl))
 			return (-1);
 	}
 	out[at] = (uint8_t)nl;
@@ -762,6 +787,8 @@ keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 		if (lay == 1) {
 			need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
 			    sizeof(KEYS_CPIO_TRAILER));
+			if (need > KEYS_FIRMWARE_CPIO_MAX)
+				return (0);
 			if (out == NULL)
 				return (need);
 			if (outcap < need)
@@ -791,18 +818,21 @@ keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 				    prev[i] == '/' && memcmp(prev, nm, i) == 0))
 					continue;
 				nm[i] = '\0';
-				if (lay == 0)
-					need += KEYS_CPIO_ALIGN(
-					    KEYS_CPIO_HDR_LEN + i + 1);
-				else
+				if (lay == 0 && (need += KEYS_CPIO_ALIGN(
+				    KEYS_CPIO_HDR_LEN + i + 1)) >
+				    KEYS_FIRMWARE_CPIO_MAX)
+					return (0);
+				if (lay == 1)
 					p = cpio_entry(p, ino++, 040755, 0, nm,
 					    i + 1);
 				nm[i] = '/';
 			}
-			if (lay == 0)
-				need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
-				    nl + 1) + KEYS_CPIO_ALIGN(dl);
-			else {
+			/* Each add checked: no length wraps, none runs away. */
+			if (lay == 0 && (need += KEYS_CPIO_ALIGN(
+			    KEYS_CPIO_HDR_LEN + nl + 1) + KEYS_CPIO_ALIGN(dl)) >
+			    KEYS_FIRMWARE_CPIO_MAX)
+				return (0);
+			if (lay == 1) {
 				p = cpio_entry(p, ino++, 0100644, (uint32_t)dl,
 				    nm, nl + 1);
 				if (dl > 0)
@@ -817,6 +847,13 @@ keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));
 	return ((size_t)(p - out));
+}
+
+void
+keys_firmware_digest(const uint8_t *pt, size_t len,
+    uint8_t out[KEYS_CONFIG_FW_LEN])
+{
+	crypto_hash(out, pt, (unsigned long long)len);
 }
 
 int

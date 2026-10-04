@@ -159,6 +159,12 @@ struct prov_install {
 	const struct keys_wrap	*wrap;
 	const uint8_t		*disk;		/* KEYS_DISK_KEY_LEN */
 	int			 storefd;
+	/*
+	 * The machine's firmware, keys_firmware_rec's plaintext (firmware.h),
+	 * sealed as KEYS_BLOB_FIRMWARE on a new install; fw_len 0: none.
+	 */
+	const uint8_t		*fw;
+	size_t			 fw_len;
 };
 int	provision(const struct prov_install *in);
 /* Now, as an install stamp: whole seconds, rounded down to even. */
@@ -193,7 +199,8 @@ const char	*provision_image_bad(const uint8_t *release_pk,
 /*
  * A slot's config as it is sealed, into pt (KEYS_CONFIG_MAX): the three
  * files of files, and the boot field the stub holds them to -- the digest
- * of the header of the signed boot image img.  Its length, or 0.
+ * of the header of the signed boot image img -- and the firmware's digest
+ * as files has it (KEYS_CONFIG_FW; provision sets it).  Its length, or 0.
  */
 size_t	provision_config(const struct keys_config *files, const uint8_t *img,
 	    size_t imglen, uint8_t *pt);

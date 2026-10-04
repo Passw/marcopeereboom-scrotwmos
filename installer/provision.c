@@ -103,9 +103,9 @@ _Static_assert(KEYS_DATA_KEY_LEN * 8 == 512, "LUKS2 key size is the data key");
 #define PROVISION_SLOTPASS_LEN	32
 
 
-/* The blobs an install writes: two per slot, two per world. */
+/* The blobs an install writes: two per slot, two per world, the firmware. */
 #define PROVISION_ESP_FILES_MAX	\
-	(2 * KEYS_MAX_SLOTS + 2 * PROV_WORLDS_MAX)
+	(2 * KEYS_MAX_SLOTS + 2 * PROV_WORLDS_MAX + 1)
 
 _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DATA_KEY_LEN &&
     KEYS_SHARE_KEY_LEN == KEYS_DATA_KEY_LEN,
@@ -1029,6 +1029,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
     const uint8_t *release_pk, uint8_t *pt)
 {
 	struct keys_image_hdr	h;
+	struct keys_config	cf;
 	const char		*why;
 
 	/* A world the stub cannot type is a world that cannot boot. */
@@ -1050,7 +1051,10 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 		return (0);
 	}
 	/* The config the stub would refuse is refused here. */
-	if (provision_config(&s->config, s->image, s->imagelen, pt) == 0) {
+	cf = s->config;
+	cf.f[KEYS_CONFIG_FW] = NULL;
+	cf.len[KEYS_CONFIG_FW] = 0;
+	if (provision_config(&cf, s->image, s->imagelen, pt) == 0) {
 		warnx("provision: world %zu slot %zu: a config the stub would "
 		    "refuse", w, i);
 		return (0);
@@ -1213,6 +1217,44 @@ provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
 		return (NULL);
 	}
 	return (env);
+}
+
+/*
+ * The digest of the firmware blob on the ESP at espfd (KEYS_BLOB_FIRMWARE,
+ * under the disk key's firmware master), for a world added to an install
+ * that has one.  1 with dg; 0 when there is none, or it does not open --
+ * said: that world then takes none.
+ */
+static int
+fw_digest_at(int espfd, const uint8_t *disk, uint8_t dg[KEYS_CONFIG_FW_LEN])
+{
+	struct stat	 st;
+	char		 name[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t		 fwm[KEYS_MASTER_LEN], *env = NULL, *pt;
+	size_t		 len;
+	int		 fd, rc = 0;
+
+	keys_firmware_master(disk, fwm);
+	if (keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, name) != 0 ||
+	    (fd = openat(espfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		explicit_bzero(fwm, sizeof(fwm));
+		return (0);
+	}
+	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+	    st.st_size <= (off_t)KEYS_FIRMWARE_MAX + KEYS_BLOB_OVERHEAD &&
+	    (env = malloc((size_t)st.st_size)) != NULL &&
+	    read(fd, env, (size_t)st.st_size) == (ssize_t)st.st_size &&
+	    keys_blob_open(fwm, name, env, (size_t)st.st_size, &pt,
+	    &len) == 0) {
+		keys_firmware_digest(pt, len, dg);
+		rc = 1;
+	} else
+		warnx("provision: the firmware on the ESP does not open: the "
+		    "world added takes none");
+	(void)close(fd);
+	free(env);
+	explicit_bzero(fwm, sizeof(fwm));
+	return (rc);
 }
 
 /*
@@ -1516,10 +1558,12 @@ provision(const struct prov_install *in)
 	const struct prov_world	*wo;
 	const struct prov_slot	*s;
 	struct stat		 sb;
+	struct keys_config	 cf;
 	uint8_t			 id[KEYS_ID_LEN], *pt;
+	uint8_t			 fwdg[KEYS_CONFIG_FW_LEN];
 	size_t			 w, i, n, wlen;
 	int			 rc = -1, espfd = -1, swmfd = -1, there;
-	int			 renamed = 0;
+	int			 renamed = 0, have_fw = 0;
 
 	if (in == NULL) {
 		warnx("provision: no install");
@@ -1611,6 +1655,16 @@ provision(const struct prov_install *in)
 	passwords_done(in);
 
 	/*
+	 * The firmware every world's config names by its digest: a new
+	 * install's, sealed below; a world added takes the one the ESP has.
+	 */
+	if (in->wrap == NULL && in->fw_len > 0) {
+		keys_firmware_digest(in->fw, in->fw_len, fwdg);
+		have_fw = 1;
+	} else if (in->wrap != NULL)
+		have_fw = fw_digest_at(k->espfd, k->disk, fwdg);
+
+	/*
 	 * The blobs, each named from its world's master: per slot the boot
 	 * image (already release-signed: the installer never holds that key)
 	 * and the config; per world the disk key, and the home key if any.
@@ -1626,8 +1680,11 @@ provision(const struct prov_install *in)
 			if (seal_blob(k, k->master[w], KEYS_BLOB_BOOT,
 			    s->user, s->image, s->imagelen) != 0)
 				goto out;
-			n = provision_config(&s->config, s->image,
-			    s->imagelen, pt);
+			/* The firmware this world takes, by its digest. */
+			cf = s->config;
+			cf.f[KEYS_CONFIG_FW] = have_fw ? fwdg : NULL;
+			cf.len[KEYS_CONFIG_FW] = have_fw ? sizeof(fwdg) : 0;
+			n = provision_config(&cf, s->image, s->imagelen, pt);
 			if (seal_blob(k, k->master[w], KEYS_BLOB_CONFIG,
 			    s->user, pt, n) != 0)
 				goto out;
@@ -1637,6 +1694,22 @@ provision(const struct prov_install *in)
 			goto out;
 		if (wo->home && seal_blob(k, k->master[w], KEYS_BLOB_HOME,
 		    NULL, k->home[w], sizeof(k->home[w])) != 0)
+			goto out;
+	}
+	/*
+	 * The machine's firmware, one blob for every world, under the disk
+	 * key's firmware master (keys_firmware_master).  A new install only:
+	 * a world added finds it there.
+	 */
+	if (in->wrap == NULL && in->fw_len > 0) {
+		uint8_t	fwm[KEYS_MASTER_LEN];
+		int	sealed;
+
+		keys_firmware_master(k->disk, fwm);
+		sealed = seal_blob(k, fwm, KEYS_BLOB_FIRMWARE, NULL, in->fw,
+		    in->fw_len);
+		explicit_bzero(fwm, sizeof(fwm));
+		if (sealed != 0)
 			goto out;
 	}
 	if (fsync(k->espfd) != 0) {

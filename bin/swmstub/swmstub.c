@@ -201,6 +201,8 @@ static struct {
 	EFI_BOOT_SERVICES	*bs;	/* fw's pool */
 	uint8_t			*fw;	/* the firmware archive, or NULL */
 	size_t			fw_len;
+	int			fw_want;	/* the config names firmware */
+	uint8_t			fw_dg[KEYS_CONFIG_FW_LEN];	/* its digest */
 } handoff;
 
 static void
@@ -213,6 +215,8 @@ handoff_wipe(void)
 		handoff.bs->FreePool(handoff.fw);
 	handoff.fw = NULL;
 	handoff.fw_len = 0;
+	handoff.fw_want = 0;
+	explicit_bzero(handoff.fw_dg, sizeof(handoff.fw_dg));
 }
 
 /* Halt for good.  No handoff outlives a boot that went nowhere. */
@@ -336,6 +340,9 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 		handoff.len = keys_config_cpio(&c, handoff.buf,
 		    KEYS_CONFIG_CPIO_MAX);
 		memcpy(boot, c.f[KEYS_CONFIG_BOOT], KEYS_CONFIG_BOOT_LEN);
+		if ((handoff.fw_want = c.len[KEYS_CONFIG_FW] != 0))
+			memcpy(handoff.fw_dg, c.f[KEYS_CONFIG_FW],
+			    KEYS_CONFIG_FW_LEN);
 	}
 	blob_free(st, blob, blob_len);
 	return (handoff.len > 0 ? 0 : -1);
@@ -344,26 +351,37 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 /*
  * The machine's firmware (KEYS_BLOB_FIRMWARE), one blob for every world,
  * named and keyed from the disk key (keys_firmware_master), checked and
- * laid as an archive by keys_firmware_cpio, never passed through.  None on
- * the ESP (an install that fetched none) boots on, silent; one that does
- * not open or check boots on without it, said: the box still runs, only
- * without the devices that need it.
+ * laid as an archive by keys_firmware_cpio, never passed through -- only
+ * when this world's config names it by its digest (KEYS_CONFIG_FW), which
+ * the world's own master sealed: every world holds the disk key, so the
+ * digest is what keeps one world from planting firmware for another, or
+ * a hand on the ESP from removing or rolling it back.  A config that
+ * names none: none read, silent.  One named that is not there, does not
+ * open, is not the digest's or does not check: boots on without it, said
+ * -- the box still runs, only without the devices that need it.
  */
 static void
 firmware_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const uint8_t disk_key[KEYS_DISK_KEY_LEN])
 {
-	uint8_t		 fwm[KEYS_MASTER_LEN];
+	uint8_t		 fwm[KEYS_MASTER_LEN], dg[KEYS_CONFIG_FW_LEN];
 	void		*blob, *out;
 	UINTN		 blob_len;
 	uint8_t		*pt;
 	size_t		 len, need = 0;
 	int		 rc;
 
+	if (!handoff.fw_want)
+		return;
 	keys_firmware_master(disk_key, fwm);
 	rc = blob_read(image, st, fwm, KEYS_BLOB_FIRMWARE, NULL,
 	    KEYS_FIRMWARE_MAX, &blob, &blob_len, &pt, &len);
 	explicit_bzero(fwm, sizeof(fwm));
+	if (rc == 0) {
+		keys_firmware_digest(pt, len, dg);
+		if (memcmp(dg, handoff.fw_dg, sizeof(dg)) != 0)
+			rc = -2;
+	}
 	if (rc == 0 && (need = keys_firmware_cpio(pt, len, NULL, 0)) > 0 &&
 	    st->BootServices->AllocatePool(EfiLoaderData, need, &out) ==
 	    EFI_SUCCESS) {
@@ -374,7 +392,7 @@ firmware_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 		} else
 			st->BootServices->FreePool(out);
 	}
-	if (rc != -1 && handoff.fw == NULL)
+	if (handoff.fw == NULL)
 		puts16(st, u"** FIRMWARE FAILED -- BOOTING WITHOUT **\r\n");
 	blob_free(st, blob, blob_len);
 }

@@ -230,6 +230,24 @@ config_len(const UINT8 *buf, UINTN len)
  */
 static int	fw_test;
 
+/* An entry's name (nsz with its NUL) the firmware archive may hold. */
+static int
+fw_name(const UINT8 *n, UINTN nsz)
+{
+	static const char *const	 exact[] = { "lib", "lib/firmware",
+					    "kernel", "kernel/x86",
+					    "kernel/x86/microcode",
+					    KEYS_FIRMWARE_UCODE_INTEL,
+					    KEYS_FIRMWARE_UCODE_AMD };
+	UINTN				 i;
+
+	for (i = 0; i < sizeof(exact) / sizeof(exact[0]); i++)
+		if (nsz == strlen(exact[i]) + 1 && same(n, exact[i], nsz))
+			return (1);
+	return (nsz > sizeof(KEYS_FIRMWARE_DIR) &&
+	    same(n, KEYS_FIRMWARE_DIR, sizeof(KEYS_FIRMWARE_DIR) - 1));
+}
+
 static UINTN
 fw_len(const UINT8 *buf, UINTN len)
 {
@@ -258,8 +276,7 @@ fw_len(const UINT8 *buf, UINTN len)
 		if (nsz == sizeof(KEYS_CPIO_TRAILER) &&
 		    same(h + KEYS_CPIO_HDR_LEN, KEYS_CPIO_TRAILER, nsz))
 			return (off);
-		if (!same(h + KEYS_CPIO_HDR_LEN, "lib", 3) &&
-		    !same(h + KEYS_CPIO_HDR_LEN, "kernel", 6))
+		if (!fw_name(h + KEYS_CPIO_HDR_LEN, nsz))
 			return (0);
 		if (nsz == sizeof(test) && same(h + KEYS_CPIO_HDR_LEN, test,
 		    nsz) && fsz == 10 && same(buf + off, "swm-fw-ok\n", 10))
