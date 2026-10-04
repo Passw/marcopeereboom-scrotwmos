@@ -546,6 +546,14 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		step_mark_secret(p);
 		explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
 		free(creds);
+
+		/*
+		 * byol is on dhcp: base-system carries dhcpcd and its runit
+		 * service, enabled by its link.  dom0 runs no net daemon.
+		 */
+		step_cmd(p, "enable dhcpcd (byol is on dhcp)", NULL,
+		    "chroot", target, "ln", "-sf", "/etc/sv/dhcpcd",
+		    "/etc/runit/runsvdir/default/dhcpcd", (char *)NULL);
 	}
 
 	/*

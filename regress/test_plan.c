@@ -111,6 +111,18 @@ cmd_has(const struct step *s, const char *arg)
 	return (0);
 }
 
+/* First command step with arg among its argv, or -1. */
+static int
+find_arg(const struct plan *p, const char *arg)
+{
+	size_t	i;
+
+	for (i = 0; i < p->n; i++)
+		if (p->step[i].kind == STEP_CMD && cmd_has(&p->step[i], arg))
+			return ((int)i);
+	return (-1);
+}
+
 static struct install_answer *
 answer_from(const char *body)
 {
@@ -237,6 +249,14 @@ main(void)
 	check(i_user >= 0 && cmd_has(&p.step[i_user], "marco") &&
 	    cmd_has(&p.step[i_user], "kvm,wheel"),
 	    "the login user is created in kvm and wheel");
+	{
+		int	id = find_arg(&p, "/etc/sv/dhcpcd");
+
+		check(id >= 0 && strcmp(p.step[id].argv[0], "chroot") == 0 &&
+		    cmd_has(&p.step[id], "ln") &&
+		    cmd_has(&p.step[id], "/etc/runit/runsvdir/default/dhcpcd"),
+		    "byol enables the dhcpcd runit service");
+	}
 	{
 		/* The hash is set via chpasswd on stdin, never in argv. */
 		int	ip = find_chroot(&p, "chpasswd");
@@ -402,6 +422,8 @@ main(void)
 		check(find_chroot(&dp, "useradd") < 0 &&
 		    find_chroot(&dp, "chpasswd") < 0,
 		    "dom0 creates no login user");
+		check(find_arg(&dp, "/etc/sv/dhcpcd") < 0,
+		    "dom0 enables no dhcpcd");
 		db = find_cmd(&dp, "env");
 		check(db >= 0 && cmd_has(&dp.step[db], "SWM_BASE=dom0"),
 		    "dom0 tells bits.sh SWM_BASE=dom0");
