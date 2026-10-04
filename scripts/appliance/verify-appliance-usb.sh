@@ -36,10 +36,13 @@
 #     slot's own root image with keys_data_key(master, <root>), the name
 #     its config gives, which the monitor's log names -- and the world's
 #     home with its own key: marco and marcob hold one master's home key;
-#   the dom0's DHCP client takes qemu's user-network lease (qemu_console
-#     --net: 10.0.2.15/24, router 10.0.2.2), and on the first slot the
-#     session reads the dom0's resolver file and fetches qemu's 10.0.2.100
-#     (the MOD+Shift+F9 probe, read back off the home);
+#   the network (qemu_console --net: 10.0.2.15/24, router 10.0.2.2): on
+#     decoy and rescue the dom0's DHCP client takes the lease; on the A/B
+#     slots the monitor takes the NIC (net_uplink = auto) into a netns of
+#     its own and the session is on the switch (the net VM drops its
+#     on-link 10.0.2.0/24, so the reach is check-vm-switch's to prove:
+#     the first slot's MOD+Shift+F10 probe, read back off the home, need
+#     only have run);
 #   the session launches from the decrypted image -- a container, or for the
 #     decoy a VM whose disk is the mapped image, booted on the packaged
 #     guest-std blob the launcher verified, its guest answering the bus;
@@ -255,12 +258,14 @@ dhcp_why() {
 	fi
 }
 
-# <net probe> <mountinfo probe>: the session reads the dom0's resolver file
-# (the DHCP client's, bound read-only over the image's own), routes by the
-# lease's default route, pings the gateway, and reached qemu's
-# 10.0.2.100.  Why not.
+# <net probe> <mountinfo probe> <session>: the session reads the dom0's
+# resolver file (the DHCP client's, bound read-only over the image's own),
+# routes by the lease's default route, pings the gateway, and reached
+# qemu's 10.0.2.100.  On ab the net VM routes it and drops the lease's
+# on-link subnet (net_nat_lease): the probe ran, no more.  Why not.
 net_probe_why() {
 	[ -s "$1" ] || { echo "no network probe from the session"; return; }
+	[ "$3" = ab ] && return
 	grep -qx "# written by the dom0 DHCP client" "$1" &&
 	    grep -qx "nameserver 10.0.2.3" "$1" ||
 	    { echo "the session does not see the dom0's resolver file"; return; }
@@ -311,6 +316,17 @@ boot_world() {
 	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
 	_done="session $_ss: launched"
 	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
+	# ab: the monitor takes the NIC (net_uplink = auto) and the net VM
+	# routes the session.  decoy and rescue: the dom0's DHCP lease.
+	_net="a DHCP address"
+	set --
+	if [ "$_ss" = ab ]; then
+		_net="the uplink in its own netns, the session on the switch"
+		set -- --want "monitor: uplink auto is " \
+		    --want ", in a netns of its own" \
+		    --want "session ab: nat, on the switch: the net VM routes it" \
+		    --nogo "uplink auto: no wired NIC"
+	fi
 	_ram="$W/ram.elf"
 	rm -f "$_ram"
 	if [ -n "$_pd" ]; then
@@ -335,7 +351,7 @@ boot_world() {
 	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
-	    --done "$_done" --nogo "launch failed" --timeout 300 \
+	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
 	    --settle 12 \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
@@ -356,7 +372,7 @@ boot_world() {
 	[ -n "$_why" ] || [ "$_iso" = vm ] ||
 	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
-	[ -n "$_why" ] || _why=$(dhcp_why "$_log")
+	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
 	if [ -z "$_why" ]; then
 		_v=$(tr -d '\r' < "$_log" |
 		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
@@ -443,7 +459,7 @@ boot_world() {
 			_why=$_pw
 		elif _pw=$(probe_why "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
 			_why=$_pw
-		elif _pw=$(net_probe_why "$W/bootlog/net.probe" "$W/bootlog/mnt.probe") && [ -n "$_pw" ]; then
+		elif _pw=$(net_probe_why "$W/bootlog/net.probe" "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
 			sed 's/^/    net: /' "$W/bootlog/net.probe" 2>/dev/null
 			_why=$_pw
 		else
@@ -460,7 +476,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, a DHCP address, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
