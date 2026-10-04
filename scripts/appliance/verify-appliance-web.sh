@@ -26,8 +26,9 @@
 #   MOD+Shift+F12 opens the page in firefox, and the screen is kept for
 #     the eye ($OUTDIR/wikipedia.png).
 # Then the power button, and ~/web.probe is read back off the world's home
-# (read-boot-log.sh).  The keys wait for the dom0's lease first (--until
-# its resolver line): a NIC metal has (--nic e1000e) takes its lease some
+# (read-boot-log.sh).  The keys wait for the lease first (--until the
+# clients' resolver line: the net VM's, which takes the NIC for an A/B
+# world on net_uplink = auto, or the dom0's for the decoy): a NIC metal has (--nic e1000e) takes its lease some
 # seconds after the session starts.  Then the decoy, a nat VM: in its foot,
 # `xbps-fetch` of a page over TLS, and on success a second foot -- a
 # window the dom0 logs after the typed line, one alone before it -- the
@@ -109,7 +110,7 @@ SWM_TEST_PASS="$SWM_WPASS1" timeout 420 "$DRIVER" --img "$IMG" \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session ab: launched" --nogo "launch failed" --timeout 300 \
-    --settle 12 --until "monitor: dhcp: nat clients' resolver" \
+    --settle 12 --until "net: dns: clients to " \
     --key "meta_l shift f11" --wait 25 \
     --key "meta_l shift f12" --wait 45 --keyshot "$_shot" \
     --powerdown > "$_log" 2>&1
@@ -118,8 +119,8 @@ _rc=$?
 _why=""
 [ "$_rc" = 0 ] || _why="boot rc=$_rc"
 [ -n "$_why" ] || tr -d '\r' < "$_log" |
-    grep -aqE "monitor: dhcp: [a-z0-9]+ $_lease" ||
-    _why="the dom0 took no DHCP address"
+    grep -aqE "(monitor|net): dhcp: [a-z0-9]+ $_lease" ||
+    _why="no DHCP lease, the dom0's or the net VM's"
 if [ -z "$_why" ]; then
 	# The password rides the environment through sudo, never its argv.
 	SWM_WPASS="$SWM_WPASS1" READ_HOME=1 \
