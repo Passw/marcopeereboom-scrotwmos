@@ -33,10 +33,13 @@
  * reply is written with a trailing carriage return -- GRUB reads the
  * serial raw and takes CR (not NL) as Enter, the kernel tty maps CR->NL,
  * and the EFI console takes CR too.  Success is --done MARKER appearing
- * (exit 0).  An optional --nogo MARKER is a negative test's expected
- * failure line: seeing it exits 3 at once, so a negative leg need not wait
- * out the timeout -- positive and negative tests stay fast enough to run
- * every time.  A timeout with neither marker exits 1.
+ * (exit 0).  An optional --nogo MARKER (repeatable) is a negative test's
+ * expected failure line: seeing one exits 3 at once, so a negative leg
+ * need not wait out the timeout -- positive and negative tests stay fast
+ * enough to run every time.  A timeout with neither marker exits 1.
+ * Each --want PAT must show in the log by the end of the run (the marker,
+ * its steps, or a power-off): one missing turns a reached marker into
+ * exit 4.
  *
  * A settle delay separates a matched prompt from the reply: a reader
  * (dracut, the EFI console) may print the prompt and only then switch
@@ -44,7 +47,7 @@
  *
  * usage: qemu_console --ovmf F --vars F (--img F | --esp DIR)
  *                     [--expect PAT (--send V | --send-env VAR)]...
- *                     --done MARKER [--nogo MARKER]
+ *                     --done MARKER [--nogo MARKER]... [--want PAT]...
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu]
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
@@ -116,6 +119,8 @@
  * 4 net + 2*8 --disk + NULL */
 #define QARGV_MAX	70
 #define MAX_RULES	8
+#define MAX_WANTS	8
+#define MAX_NOGOS	4
 #define MAX_STEPS	24
 
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
@@ -537,7 +542,8 @@ int
 main(int argc, char **argv)
 {
 	const char	*ovmf = NULL, *vars = NULL, *img = NULL, *esp = NULL;
-	const char	*done = NULL, *nogo = NULL, *shot = NULL;
+	const char	*done = NULL, *shot = NULL;
+	const char	*wants[MAX_WANTS], *nogos[MAX_NOGOS];
 	const char	*extradisks[8];
 	struct step	 steps[MAX_STEPS];
 	char		 qmpsock[PATH_MAX], qmparg[PATH_MAX + 32];
@@ -547,7 +553,8 @@ main(int argc, char **argv)
 	static char	 nicarg[64];
 	const char	*nic = "virtio-net-pci";
 	static char	 diskbuf[8][600];
-	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
+	int		 nrules = 0, nwants = 0, nnogos = 0, timeout = 180;
+	int		 settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
@@ -640,8 +647,16 @@ main(int argc, char **argv)
 			hotplug = 1;	/* device_add usb-kbd once the marker hits */
 		else if (strcmp(argv[i], "--done") == 0)
 			done = arg_after(argc, argv, &i, "--done");
-		else if (strcmp(argv[i], "--nogo") == 0)
-			nogo = arg_after(argc, argv, &i, "--nogo");
+		else if (strcmp(argv[i], "--nogo") == 0) {
+			if (nnogos >= MAX_NOGOS)
+				errx(2, "too many --nogo (max %d)", MAX_NOGOS);
+			nogos[nnogos++] = arg_after(argc, argv, &i, "--nogo");
+		}
+		else if (strcmp(argv[i], "--want") == 0) {
+			if (nwants >= MAX_WANTS)
+				errx(2, "too many --want (max %d)", MAX_WANTS);
+			wants[nwants++] = arg_after(argc, argv, &i, "--want");
+		}
 		else if (strcmp(argv[i], "--shot") == 0)
 			shot = arg_after(argc, argv, &i, "--shot");
 		else if (strcmp(argv[i], "--expect") == 0) {
@@ -693,7 +708,8 @@ main(int argc, char **argv)
 	if (ovmf == NULL || vars == NULL || done == NULL)
 		errx(2, "usage: qemu_console --ovmf F --vars F (--img F | "
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
-		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
+		    "--done MARKER [--nogo MARKER]... [--want PAT]... "
+		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL]");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
@@ -920,10 +936,11 @@ main(int argc, char **argv)
 			 * every time.  Checked after done so a real success is
 			 * never masked.
 			 */
-			if (nogo != NULL && strstr(logbuf, nogo) != NULL) {
-				rc = 3;
+			for (r = 0; r < nnogos; r++)
+				if (strstr(logbuf, nogos[r]) != NULL)
+					rc = 3;
+			if (rc == 3)
 				break;
-			}
 			/*
 			 * Fire each rule on every fresh occurrence of its
 			 * pattern, in log order, up to the global cap.  A rule
@@ -1046,11 +1063,20 @@ main(int argc, char **argv)
 		}
 	}
 
+	/* A reached marker, but a wanted line never shown: exit 4. */
+	for (i = 0; rc == 0 && i < nwants; i++)
+		if (strstr(logbuf, wants[i]) == NULL) {
+			fprintf(stderr, "qemu_console: never saw wanted "
+			    "\"%s\"\n", wants[i]);
+			rc = 4;
+		}
+
 	if (logbuf != NULL && loglen > 0)
 		(void)fwrite(logbuf, 1, loglen, stdout);
 	(void)fflush(stdout);
 	fprintf(stderr, "\nqemu_console: %s (answered %d prompt(s))\n",
-	    rc == 0 ? "reached marker" : "did NOT reach marker", answers);
+	    rc == 0 || rc == 4 ? "reached marker" : "did NOT reach marker",
+	    answers);
 	if (child_exited) {
 		if (WIFEXITED(status))
 			fprintf(stderr, "qemu_console: qemu exited %d%s\n",
