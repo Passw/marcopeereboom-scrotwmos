@@ -253,12 +253,14 @@ rc=$?
 	&& pass "encrypt with an empty passphrase is refused (exit 3)" \
 	|| fail "empty passphrase not refused" "$out"
 
-# 6: a too-short passphrase is refused.
+# 6: a short passphrase is taken, said (no floor past one character,
+# 305f18f): the install goes on to the disk's checks, which refuse this one.
 out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "too short" \
-	&& pass "a too-short passphrase is refused (exit 3)" \
-	|| fail "short passphrase not refused" "$out"
+[ $rc -eq 3 ] && echo "$out" | grep -q "easy to guess.*taking it" &&
+    echo "$out" | grep -q "not a loop device" \
+	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
+	|| fail "a short passphrase was not taken with a warning" "$out"
 
 # 7: a newline-only passphrase file is refused (not a zero-length key).
 printf '\n' > "$WORK/pp"
