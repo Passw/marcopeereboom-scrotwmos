@@ -1433,6 +1433,8 @@ device_cases(const char *r)
 	    "DEVPATH=/devices/pci0/usb1/1-7\0SUBSYSTEM=usb\0"
 	    "DEVTYPE=usb_device\0";
 	char			 rel[PATH_MAX], name[32], v[8];
+	const uint32_t		 acc = HELPER_DEVICE_ACCEPT;
+	const uint32_t		 rem = HELPER_DEVICE_REMOVE;
 	int			 i, n;
 
 	ASSERT(fake_usb(r, "1-2", "c52b", "ABC123", 5, "1") == 0 &&
@@ -1512,23 +1514,41 @@ device_cases(const char *r)
 	ASSERT(fake_usb(r, "1-5", "c077", "M5", 8, "0") == 0 &&
 	    fake_usb(r, "1-6", "c078", "M6", 9, "0") == 0 &&
 	    fake_usb(r, "1-7", "c079", "M7", 99, "0") == 0, "the waiting");
-	ASSERT(device_accept(r, "1-5", 0x046dc078) == 1 &&
-	    device_accept(r, "1-5", 0) == 1,
+	ASSERT(device_accept(r, "1-5", 0x046dc078, acc) == 1 &&
+	    device_accept(r, "1-5", 0, acc) == 1,
 	    "ACCEPT refuses a waiting one that is not the id F7 drew");
-	ASSERT(device_accept(r, "1-5", 0x046dc077) == 0,
+	ASSERT(device_accept(r, "1-5", 0x046dc077, acc) == 0,
 	    "ACCEPT takes a waiting one, its id as drawn");
 	ASSERT(fake_get(r, "devices/pci0/usb1/1-5/authorized", v,
 	    sizeof(v)) == 0 && strcmp(v, "1") == 0, "and authorizes it");
 	ASSERT(device_stamp_keep(r, "event8", HELPER_DEVICE_CHECK) == 0,
 	    "its input node is kept: the compositor takes it");
-	ASSERT(device_accept(r, "1-5", 0x046dc077) == 1 &&
-	    device_accept(r, "1-2", 0x046dc52b) == 1,
+	ASSERT(device_accept(r, "1-5", 0x046dc077, acc) == 1 &&
+	    device_accept(r, "1-2", 0x046dc52b, acc) == 1,
 	    "ACCEPT refuses a device authorized already");
-	ASSERT(device_accept(r, "1-9", 1) == 1 &&
-	    device_accept(r, "../1-5", 0x046dc077) == 1 &&
-	    device_accept(r, "event9", 1) == 1 &&
-	    device_accept(r, "1-5.", 0x046dc077) == 1 &&
-	    device_accept(r, "usb1", 1) == 1, "and a bad or absent port");
+	ASSERT(device_accept(r, "1-9", 1, acc) == 1 &&
+	    device_accept(r, "../1-5", 0x046dc077, acc) == 1 &&
+	    device_accept(r, "event9", 1, acc) == 1 &&
+	    device_accept(r, "1-5.", 0x046dc077, acc) == 1 &&
+	    device_accept(r, "usb1", 1, acc) == 1, "and a bad or absent port");
+	/* REMOVE: authorization off, the stamp dropped. */
+	ASSERT(device_accept(r, "1-5", 0x046dc078, rem) == 1 &&
+	    device_accept(r, "1-5", 0, rem) == 1 &&
+	    device_accept(r, "1-5", 0x046dc077, 99) == 1 &&
+	    device_accept(r, "1-5", 0x046dc077, HELPER_DEVICE_TAKE) == 1,
+	    "REMOVE refuses another id, and a bad mode");
+	ASSERT(device_accept(r, "1-5", 0x046dc077, rem) == 0,
+	    "REMOVE puts out an authorized one, its id as drawn");
+	ASSERT(fake_get(r, "devices/pci0/usb1/1-5/authorized", v,
+	    sizeof(v)) == 0 && strcmp(v, "0") == 0, "its authorization off");
+	ASSERT(device_stamp_keep(r, "1-5", HELPER_DEVICE_CHECK) == 1 &&
+	    device_stamp_keep(r, "event8", HELPER_DEVICE_CHECK) == 1,
+	    "its stamp dropped: a wake does not take it back");
+	ASSERT(device_accept(r, "1-5", 0x046dc077, rem) == 1,
+	    "REMOVE refuses one put out already");
+	ASSERT(device_accept(r, "1-5", 0x046dc077, acc) == 0 &&
+	    device_stamp_keep(r, "event8", HELPER_DEVICE_CHECK) == 0,
+	    "a scan's ACCEPT brings it back");
 	/* The wake: a stamped device's add authorized, a stranger's not. */
 	ASSERT(device_stamp_keep(r, "1-6", HELPER_DEVICE_TAKE) == 0,
 	    "1-6 stamped");

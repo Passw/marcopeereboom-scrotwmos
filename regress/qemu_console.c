@@ -1153,14 +1153,14 @@ main(int argc, char **argv)
 			rc = 5;		/* --sleep-wake: no sleep, or no wake */
 		if (hotplug) {
 			/*
-			 * Post-boot USB insertion: wait out the appliance's boot
-			 * coldplug grace (HOTPLUG_GRACE_MS in swm-wl, 5s), then
+			 * Post-boot USB insertion: wait out the appliance's
+			 * boot debounce (MONITOR_BOOT_MS, 11 s), then
 			 * hot-add a usb-kbd and drain serial ~6s.  A locked-down
 			 * appliance must NOT enumerate it (allow_hotplug=0); the
 			 * log dumped at exit is the verdict.
 			 */
 			const char	*ws = getenv("SWM_HP_WAIT");
-			int		 gw = ws != NULL ? atoi(ws) : 8;
+			int		 gw = ws != NULL ? atoi(ws) : 14;
 
 			if (gw > 0)	/* boot grace */
 				closed |= drain_serial(outpipe[0], gw, NULL);

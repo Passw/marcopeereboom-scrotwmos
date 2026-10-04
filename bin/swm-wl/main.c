@@ -87,10 +87,6 @@ const char	*buildstr = SWM_VERSION;
 #define KB_REPEAT_DELAY		600	/* milliseconds before repeat starts */
 #define DEFAULT_CURSOR_SIZE	24	/* default xcursor size in pixels */
 #define DEFAULT_ACCEL_SPEED	1.0	/* libinput pointer speed (-1.0..1.0) */
-#define HOTPLUG_QUIET_MS	3000	/* input must be quiet this long, then lock */
-#define INPUT_SETTLE_STEP_MS	100	/* coldplug settle poll interval */
-#define INPUT_SETTLE_QUIET_MS	400	/* input stable this long => enumerated */
-#define INPUT_SETTLE_MAX_MS	4000	/* hard cap on the settle wait */
 #define DMABUF_PROBE_SIZE	64	/* test buffer for dmabuf probe */
 #define LINUX_DMABUF_VERSION	4	/* linux-dmabuf protocol version */
 
@@ -101,21 +97,6 @@ struct wl_screen	 wscr;
 
 struct wl_display	*wl_dpy;
 struct wlr_backend	*backend;
-
-/*
- * The boot coldplug window has closed (appliance only): from here on
- * new_input_handler refuses input devices that appear at runtime unless
- * allow_hotplug is set.  Stays 0 in every non-appliance build/run, so normal
- * hotplug is unaffected.
- *
- * hotplug_timer is the quiet-countdown: each device that arrives during the
- * window resets it, so the window stays open while boot devices are still
- * enumerating and closes only once input goes quiet for one interval.  A
- * device landing near a tick resets the clock instead of racing it -- there is
- * no single tick to miss.
- */
-static int			 hotplug_locked;
-static struct wl_event_source	*hotplug_timer;
 struct wlr_renderer	*renderer;
 struct wlr_allocator	*allocator;
 struct wlr_scene	*scene;
@@ -6691,74 +6672,6 @@ new_keyboard(struct wlr_input_device *device)
 	}
 }
 
-#ifdef SWM_DOM0
-/*
- * Coldplug settle: wait for input devices to finish enumerating BEFORE the
- * backend's one-shot scan.  USB HID probes asynchronously -- a keyboard can
- * land a beat after PID 1 starts -- and the daemonless appliance has no
- * reliable hotplug to pick up a device that appears after the scan (that same
- * absence is what shuts the BadUSB vector).  So poll /sys/class/input until it
- * has been stable briefly, bounded, then let wlr_backend_start scan.  This only
- * orders the single coldplug scan; it is not hotplug and adds no runtime path.
- */
-static void
-dom0_input_settle(void)
-{
-	int	last = -1, cur = 0, stable = 0, waited = 0;
-
-	for (;;) {
-		DIR		*d;
-		struct dirent	*e;
-
-		cur = 0;
-		if ((d = opendir("/sys/class/input")) != NULL) {
-			while ((e = readdir(d)) != NULL)
-				if (strncmp(e->d_name, "input", 5) == 0)
-					cur++;
-			(void)closedir(d);
-		}
-		stable = (cur == last) ? stable + INPUT_SETTLE_STEP_MS : 0;
-		last = cur;
-		if (cur > 0 && stable >= INPUT_SETTLE_QUIET_MS)
-			break;
-		if (waited >= INPUT_SETTLE_MAX_MS)
-			break;
-		{
-			struct timespec	ts = { 0, INPUT_SETTLE_STEP_MS * 1000000L };
-			(void)nanosleep(&ts, NULL);
-		}
-		waited += INPUT_SETTLE_STEP_MS;
-	}
-	warnx("input: coldplug settle: %d device(s), %dms", cur, waited);
-}
-
-/*
- * Input has been quiet for HOTPLUG_QUIET_MS: boot enumeration has settled, so
- * close the runtime-hotplug window.  From here new_input_handler refuses
- * devices that appear later (unless allow_hotplug), shutting the BadUSB vector
- * on the appliance.  Each boot device re-armed this timer, so this fires only
- * after the last one -- there is no single tick to miss.
- */
-static int
-hotplug_lock_cb(void *data)
-{
-	extern bool	allow_hotplug;
-
-	(void)data;
-	hotplug_locked = 1;
-	warnx("input: boot coldplug window closed; runtime hotplug %s",
-	    allow_hotplug ? "allowed (allow_hotplug=1)" : "refused (allow_hotplug=0)");
-	/*
-	 * And the monitor turns USB authorization off and stamps what is
-	 * here: a device plugged from now on binds no driver
-	 * until F7's scan accepts it, or a wake finds its stamp.
-	 */
-	if (!allow_hotplug && privsep_device("", HELPER_DEVICE_SHUT, 0) != 0)
-		warnx("input: the monitor did not shut USB authorization");
-	return (0);
-}
-#endif
-
 /*
  * F7's record of the input devices (wl.h): slots 0..input_nrec - 1 are
  * filled; a full record reuses the oldest gone, else the oldest, in its
@@ -6827,14 +6740,14 @@ input_rec_add(struct wlr_input_device *device, const char *sys, bool refused)
 #ifdef SWM_DOM0
 /*
  * The lid: a switch device's lid
- * closing sleeps the machine, the lock first (dom0_sleep) -- once the
- * boot's devices are in (hotplug_locked): libinput sends a lid's state
- * as it adds it, and a lid closed at boot sleeps nothing.
- * Nor on any add, a VT's return's included ("only record
- * it"): the state sent as the lid is added only sets it -- adding, until
- * an idle callback once the add's events are through.  Each lid's state
- * is kept, for a wake with it still shut (lid_closed).  A switch the
- * hotplug lock refused never gets here.  The dom0 build's only: a dev
+ * closing sleeps the machine, the lock first (dom0_sleep) -- never as
+ * it is added: libinput sends a lid's state as it adds it, and a lid
+ * closed at boot sleeps nothing ("Nothing").  Nor on any add, a VT's
+ * return's included (#open-wake-vt, "Only record it"): the state sent as
+ * the lid is added only sets it -- adding, until an idle callback once
+ * the add's events are through.  Each lid's state is kept, for a wake
+ * with it still shut (lid_closed).  A switch the monitor refused never
+ * gets here.  The dom0 build's only: a dev
  * run's lid is the host's.
  */
 struct lid {
@@ -6856,7 +6769,7 @@ lid_toggle_handler(struct wl_listener *listener, void *data)
 	if (ev->switch_type != WLR_SWITCH_TYPE_LID)
 		return;
 	l->closed = ev->switch_state == WLR_SWITCH_STATE_ON;
-	if (l->closed && hotplug_locked && l->adding == NULL)
+	if (l->closed && l->adding == NULL)
 		dom0_sleep("the lid closed");
 }
 
@@ -6918,7 +6831,9 @@ lid_closed(void)
 static void
 new_input_handler(struct wl_listener *listener, void *data)
 {
+#ifdef SWM_DOM0
 	extern bool		 allow_hotplug;
+#endif
 	struct wlr_input_device	*device = data;
 	const char		*sys = NULL;
 	bool			 refused;
@@ -6938,42 +6853,26 @@ new_input_handler(struct wl_listener *listener, void *data)
 		    wlr_libinput_get_device_handle(device));
 
 	/*
-	 * Appliance hotplug lock: once the boot coldplug window has closed, a
-	 * device that appears at runtime is the BadUSB vector.  Refuse it --
-	 * do not wire it to the seat or cursor, so its events reach nothing --
-	 * unless the operator opted back in with allow_hotplug, or the monitor
-	 * kept its stamp: one taken at boot, back after a wake.
-	 * hotplug_locked is only ever set on the PID-1 appliance, so a normal
-	 * session is unaffected.
+	 * Appliance: the monitor says.  In the boot, its
+	 * debounce, every device is taken and stamped, for a wake; after it,
+	 * a device that appears is the BadUSB vector unless its stamp is kept
+	 * (#open-wake-1): one taken at boot, back after a wake.  Refused, it
+	 * is not wired to the seat or cursor, so its events reach nothing --
+	 * unless the operator opted back in with allow_hotplug.  Only the
+	 * PID-1 appliance; a normal session is unaffected.
 	 */
-	refused = hotplug_locked && !allow_hotplug && (sys == NULL ||
+#ifdef SWM_DOM0
+	refused = swm_is_pid1 && !allow_hotplug && (sys == NULL ||
 	    privsep_device(sys, HELPER_DEVICE_CHECK, 0) != 0);
+#else
+	refused = false;
+#endif
 	input_rec_add(device, sys, refused);
 	if (refused) {
 		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
 		    device->name != NULL ? device->name : "(unnamed)");
 		return;
 	}
-	if (hotplug_locked && !allow_hotplug)
-		warnx("input: '%s' is stamped: taken back",
-		    device->name != NULL ? device->name : "(unnamed)");
-
-	/*
-	 * Still inside the boot window: this device is boot-present, so reset
-	 * the quiet-countdown -- the window closes only once no device has
-	 * arrived for HOTPLUG_QUIET_MS.  NULL (non-appliance) => no-op.
-	 */
-	if (hotplug_timer != NULL && !hotplug_locked)
-		wl_event_source_timer_update(hotplug_timer, HOTPLUG_QUIET_MS);
-
-	/*
-	 * And the monitor stamps it, for a wake: the appliance's alone, from
-	 * the coldplug scan in wlr_backend_start, before the timer exists.
-	 */
-#ifdef SWM_DOM0
-	if (swm_is_pid1 && !hotplug_locked && sys != NULL)
-		(void)privsep_device(sys, HELPER_DEVICE_TAKE, 0);
-#endif
 
 	switch (device->type) {
 	case WLR_INPUT_DEVICE_KEYBOARD:
@@ -10610,16 +10509,6 @@ main(int argc, char **argv)
 	/* Children are told this; the compositor's own env is not. */
 	wl_socket_name = socket;
 
-#ifdef SWM_DOM0
-	/*
-	 * Appliance: let boot-present input (USB HID especially) finish
-	 * enumerating before the coldplug scan below, so a USB-only keyboard is
-	 * not missed.  Only PID 1; a dev/x11 run scans immediately as before.
-	 */
-	if (swm_is_pid1)
-		dom0_input_settle();
-#endif
-
 	if (!wlr_backend_start(backend)) {
 		restore_console();
 		errx(1, "the backend could not be started");
@@ -10688,29 +10577,6 @@ main(int argc, char **argv)
 	 * teardown now, not to the failure handler.
 	 */
 	startup_incomplete = 0;
-
-#ifdef SWM_DOM0
-	/*
-	 * Appliance: close the USB hotplug vector.  Boot-present input can probe
-	 * a beat after PID 1 starts (USB HID especially), so keep a window open
-	 * that each arriving device re-arms (new_input_handler), and lock once
-	 * input has been quiet for HOTPLUG_QUIET_MS -- new_input_handler then
-	 * refuses later devices unless allow_hotplug.  Only the PID-1 appliance;
-	 * a dev/x11 run keeps normal hotplug.  Fail closed: if the timer cannot
-	 * be armed, lock now rather than leave the vector open.
-	 */
-	if (swm_is_pid1) {
-		hotplug_timer = wl_event_loop_add_timer(
-		    wl_display_get_event_loop(wl_dpy), hotplug_lock_cb, NULL);
-		if (hotplug_timer != NULL)
-			wl_event_source_timer_update(hotplug_timer,
-			    HOTPLUG_QUIET_MS);
-		else {
-			warnx("hotplug lock timer failed; locking immediately");
-			hotplug_locked = 1;
-		}
-	}
-#endif
 
 	/* Main event loop. */
 	wl_display_run(wl_dpy);

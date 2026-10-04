@@ -48,7 +48,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		20	/* v20: DEVICE, F7's scan, USB auth;
+#define HELPER_VERSION		21	/* v21: DEVICE's REMOVE, the boot's
+					 * TAKE and SHUT the monitor's;
+					 * v20: DEVICE, F7's scan, USB auth;
 					 * v19: INPUT_STAMP, a wake, a VT;
 					 * v18: SLEEP, F10's and the lid's;
 					 * v17: DISK_STATUS, the F6 panel's;
@@ -286,15 +288,16 @@ _Static_assert(sizeof(struct helper_disk_status) ==
  * DEVICE (the dom0's devices):
  * this body, a mode and a name, an input node's sysname ("event" and
  * digits) or a USB device's port ("1-2.3"), the monitor refusing any
- * other.  TAKE stamps the device behind it and keeps the stamp; CHECK
- * asks whether its stamp is kept, a yes only inside a window.  SHUT, no
- * name: the boot window closed -- USB authorization off, every USB device
- * present stamped.  SCAN, no name: F7's 30 s window; END ends it (Esc, F7
- * closing).  ACCEPT, a port and the id F7 drew there, vendor << 16 |
+ * other.  CHECK asks whether its stamp is kept, a yes only inside a
+ * window; in the boot, the monitor's own debounce, it is
+ * taken and stamped.  SCAN, no name: F7's 30 s window; END ends it (Esc,
+ * F7 closing).  ACCEPT, a port and the id F7 drew there, vendor << 16 |
  * product: that unauthorized USB device, if it still is that id, stamped
- * and authorized, inside a window.  id is 0 for every other mode.  The
- * reply is a plain helper_resp, status 0 for done, 1 for no (a full set,
- * a bad body, another id, outside a window), no fd, no error.
+ * and authorized, inside a window.  REMOVE, the same: that authorized
+ * one, its stamp dropped and its authorization off.  id is 0 for every
+ * other mode.  TAKE and SHUT are the monitor's alone, refused on the
+ * wire.  The reply is a plain helper_resp, status 0 for done, 1 for no (a
+ * full set, a bad body, another id, outside a window), no fd, no error.
  */
 #define HELPER_DEVICE_TAKE	1
 #define HELPER_DEVICE_CHECK	2
@@ -302,6 +305,7 @@ _Static_assert(sizeof(struct helper_disk_status) ==
 #define HELPER_DEVICE_SCAN	4
 #define HELPER_DEVICE_ACCEPT	5
 #define HELPER_DEVICE_END	6
+#define HELPER_DEVICE_REMOVE	7
 #define HELPER_DEVICE_NAME	32
 
 struct helper_device {

@@ -1279,12 +1279,22 @@ handle_net_status(int ctl_fd)
  * a USB one authorized; an ACCEPT inside it alone.  uevent_wake_until
  * is a CHECK's window: those, and a VT's return's (#open-wake-vt),
  * which relays and authorizes nothing.
+ *
+ * The boot: the box's
+ * init takes every device until monitor_boot_until, MONITOR_BOOT_MS after
+ * the last USB device's add or input's CHECK; every uevent is relayed,
+ * every CHECK taken.  With allow_hotplug=0 it waits for the compositor's
+ * first CHECK (MONITOR_BOOT_WAIT), so a slow start refuses no boot input.
+ * Then, with allow_hotplug=0, device_shut; and 0.
  */
 #define MONITOR_WAKE_MS	10000
 #define MONITOR_SCAN_MS	30000
+#define MONITOR_BOOT_MS	11000
+#define MONITOR_BOOT_WAIT	LLONG_MAX	/* no input's CHECK yet */
 static int		uevent_fd = -1;
 static long long	uevent_wake_until;	/* ms; 0 for no window */
 static long long	uevent_relay_until;	/* ms: a wake's or a scan's */
+static long long	monitor_boot_until;	/* ms; 0 once the boot is in */
 static int		uevent_relay_open(void);
 
 /*
@@ -1420,10 +1430,10 @@ device_stamp(const char *sysroot, const char *name, int strings,
 }
 
 /*
- * TAKE stamps the device name names and keeps it; CHECK says whether
- * its stamp is kept, a USB device's strings read only when a kept cheap
- * one matched, so a stranger costs no device lock (privsep.h).  0 for
- * taken or kept, 1 for no.
+ * TAKE stamps the device name names and keeps it, REMOVE drops its
+ * stamp if kept; CHECK says whether its stamp is kept, a USB device's
+ * strings read only when a kept cheap one matched, so a stranger costs
+ * no device lock (privsep.h).  0 for taken, dropped or kept, 1 for no.
  */
 int
 device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
@@ -1447,12 +1457,18 @@ device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
 				return (0);
 		return (1);
 	}
-	if (mode != HELPER_DEVICE_TAKE ||
+	if ((mode != HELPER_DEVICE_TAKE && mode != HELPER_DEVICE_REMOVE) ||
 	    device_stamp(sysroot, name, 1, cheap, full) != 0)
 		return (1);
 	for (i = 0; i < device_nstamps; i++)
-		if (memcmp(full, device_stamps[i].full, SHA256_LEN) == 0)
+		if (memcmp(full, device_stamps[i].full, SHA256_LEN) == 0) {
+			if (mode == HELPER_DEVICE_REMOVE)
+				device_stamps[i] =
+				    device_stamps[--device_nstamps];
 			return (0);
+		}
+	if (mode == HELPER_DEVICE_REMOVE)
+		return (0);		/* none kept: none to drop */
 	if (device_nstamps == DEVICE_STAMPS) {
 		warnx("monitor: device %s: %d stamps kept, no room", name,
 		    DEVICE_STAMPS);
@@ -1525,12 +1541,15 @@ device_shut(const char *sysroot)
 /*
  * ACCEPT: the USB device
  * at port, unauthorized and still the id F7 drew (vendor << 16 |
- * product), stamped and authorized: its drivers bind.  0, 1 when port is
- * not a USB device, is another id or authorized already, or the stamp or
- * the write fails.
+ * product), stamped and authorized: its drivers bind.  REMOVE
+ * takes one authorized, its stamp
+ * dropped and its authorization off: its drivers unbind, and a wake does
+ * not take it back.  0, 1 when port is not a USB device, is another id
+ * or already so, or the stamp or the write fails.
  */
 int
-device_accept(const char *sysroot, const char *port, uint32_t id)
+device_accept(const char *sysroot, const char *port, uint32_t id,
+    uint32_t mode)
 {
 	static const char *const	 at[] = { "authorized", "idVendor",
 		"idProduct" };
@@ -1538,7 +1557,7 @@ device_accept(const char *sysroot, const char *port, uint32_t id)
 	unsigned long			 vid, pid;
 	size_t				 i;
 	ssize_t				 n;
-	int				 fd;
+	int				 fd, on;
 
 	if (!device_port_ok(port))
 		return (1);
@@ -1553,12 +1572,15 @@ device_accept(const char *sysroot, const char *port, uint32_t id)
 	}
 	vid = strtoul(v[1], NULL, 16);
 	pid = strtoul(v[2], NULL, 16);
-	if (v[0][0] != '0' || id == 0 || vid != id >> 16 ||
+	on = mode == HELPER_DEVICE_ACCEPT;
+	if ((mode != HELPER_DEVICE_ACCEPT && mode != HELPER_DEVICE_REMOVE) ||
+	    v[0][0] != (on ? '0' : '1') || id == 0 || vid != id >> 16 ||
 	    pid != (id & 0xffff))
 		return (1);
 	(void)snprintf(rel, sizeof(rel), "bus/usb/devices/%s/authorized", port);
-	if (device_stamp_keep(sysroot, port, HELPER_DEVICE_TAKE) != 0 ||
-	    device_write(sysroot, rel, "1") != 0)
+	if (device_stamp_keep(sysroot, port, on ? HELPER_DEVICE_TAKE :
+	    HELPER_DEVICE_REMOVE) != 0 ||
+	    device_write(sysroot, rel, on ? "1" : "0") != 0)
 		return (1);
 	return (0);
 }
@@ -1618,18 +1640,21 @@ uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
 }
 
 /*
- * DEVICE: the body, the mode
- * done, the status said.  A CHECK and an ACCEPT are a yes only inside a
- * window, a wake's, a VT's return's or a scan's: outside one, a device
- * copying a kept stamp is not taken.  SHUT and SCAN are the box's init's
- * alone, and only with allow_hotplug=0: authorization
- * stays on otherwise.  A bad body is a no; the stream stays in step.
+ * DEVICE: the
+ * body, the mode done, the status said.  A CHECK is taken in the boot,
+ * and a yes after it only inside a window, a wake's, a VT's return's or
+ * a scan's: outside one, a device copying a kept stamp is not taken.  An
+ * ACCEPT only in a wake's or a scan's.  SCAN is the box's init's alone,
+ * and only with allow_hotplug=0 ("No, as today"): authorization stays on
+ * otherwise.  REMOVE is the box's init's, either way ("just mark it
+ * removed").  TAKE and SHUT are the monitor's own now, refused.  A bad
+ * body is a no; the stream stays in step.
  */
 static int
 handle_device(int ctl_fd)
 {
 	static const char	*what[] = { "a bad mode", "take", "check",
-				    "shut", "scan", "accept", "end" };
+				    "shut", "scan", "accept", "end", "remove" };
 	struct helper_device	body;
 	struct helper_resp	resp;
 	long long		now;
@@ -1642,14 +1667,14 @@ handle_device(int ctl_fd)
 	body.name[sizeof(body.name) - 1] = '\0';
 	now = monitor_now_ms();
 	gated = monitor_time_init && !privsep_allow_hotplug;
-	plain = body.id == 0;		/* every mode's but ACCEPT's */
-	if (plain && body.mode == HELPER_DEVICE_TAKE)
-		no = device_stamp_keep("/sys", body.name, body.mode);
-	else if (plain && body.mode == HELPER_DEVICE_CHECK &&
+	plain = body.id == 0;		/* every mode's but ACCEPT's, REMOVE's */
+	if (plain && body.mode == HELPER_DEVICE_CHECK &&
+	    monitor_boot_until != 0) {
+		no = device_stamp_keep("/sys", body.name, HELPER_DEVICE_TAKE);
+		monitor_boot_until = now + MONITOR_BOOT_MS;	/* an input in */
+	} else if (plain && body.mode == HELPER_DEVICE_CHECK &&
 	    now < uevent_wake_until)
 		no = device_stamp_keep("/sys", body.name, body.mode);
-	else if (plain && body.mode == HELPER_DEVICE_SHUT && gated)
-		no = device_shut("/sys");
 	else if (plain && body.mode == HELPER_DEVICE_SCAN && gated) {
 		if (uevent_fd < 0)
 			uevent_fd = uevent_relay_open();
@@ -1668,9 +1693,11 @@ handle_device(int ctl_fd)
 		no = 0;
 	} else if (body.mode == HELPER_DEVICE_ACCEPT && gated &&
 	    now < uevent_relay_until)
-		no = device_accept("/sys", body.name, body.id);
+		no = device_accept("/sys", body.name, body.id, body.mode);
+	else if (body.mode == HELPER_DEVICE_REMOVE && monitor_time_init)
+		no = device_accept("/sys", body.name, body.id, body.mode);
 	warnx("monitor: device %s: %s: %s", body.name,
-	    body.mode <= HELPER_DEVICE_END ? what[body.mode] : what[0],
+	    body.mode <= HELPER_DEVICE_REMOVE ? what[body.mode] : what[0],
 	    no ? "no" : "yes");
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
@@ -3178,7 +3205,14 @@ uevent_relay_pump(void)
 			    MONITOR_BAT_EVENT_MS < monitor_bat_next ?
 			    monitor_bat_polled + MONITOR_BAT_EVENT_MS :
 			    monitor_bat_next;
-		if (!privsep_allow_hotplug &&
+		/* A started boot: a USB device's add holds it open. */
+		if (monitor_boot_until != 0 &&
+		    monitor_boot_until != MONITOR_BOOT_WAIT &&
+		    memmem(buf, (size_t)n, "SUBSYSTEM=usb", 14) != NULL &&
+		    memmem(buf, (size_t)n, "DEVTYPE=usb_device", 19) != NULL &&
+		    strncmp(buf, "add@", 4) == 0)
+			monitor_boot_until = monitor_now_ms() + MONITOR_BOOT_MS;
+		if (!privsep_allow_hotplug && monitor_boot_until == 0 &&
 		    (monitor_now_ms() >= uevent_relay_until ||
 		    !uevent_wake_pass("/sys", buf, (size_t)n)))
 			continue;	/* not a wake's or a scan's: dropped */
@@ -4126,6 +4160,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	    (uevent_fd = uevent_relay_open()) >= 0)
 		warnx("monitor: kernel uevents heard%s", privsep_allow_hotplug ?
 		    " and relayed (allow_hotplug=1)" : "");
+	/* The boot's devices, every one, until it is in. */
+	if (monitor_time_init)
+		monitor_boot_until = privsep_allow_hotplug ?
+		    monitor_now_ms() + MONITOR_BOOT_MS : MONITOR_BOOT_WAIT;
 
 	/*
 	 * The wired address: only when dom0.conf asks (dom0_net = dhcp), and
@@ -4280,6 +4318,22 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
+		/*
+		 * The boot is in: with allow_hotplug=0 USB authorization
+		 * off, every USB device stamped; said either way.
+		 */
+		if (monitor_boot_until != 0 &&
+		    monitor_now_ms() >= monitor_boot_until) {
+			monitor_boot_until = 0;
+			if (privsep_allow_hotplug)
+				warnx("monitor: the boot's devices are in; "
+				    "runtime hotplug allowed (allow_hotplug=1)");
+			else
+				warnx("monitor: the boot's devices are in; "
+				    "runtime hotplug refused (allow_hotplug=0)%s",
+				    device_shut("/sys") == 0 ? "" :
+				    ", USB authorization not all off");
+		}
 		pfd[5].fd = net_trunk_wants_write(&monitor_trunk) ?
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;
