@@ -161,10 +161,14 @@ struct prov_install {
 	int			 storefd;
 	/*
 	 * The machine's firmware, keys_firmware_rec's plaintext (firmware.h),
-	 * sealed as KEYS_BLOB_FIRMWARE on a new install; fw_len 0: none.
+	 * sealed as KEYS_BLOB_FIRMWARE on a new install; fw_len 0: none.  A
+	 * world added takes fw_dg, the digest the opener's own config names
+	 * (KEYS_CONFIG_FW; NULL: none) -- never the blob's, which any world
+	 * holding the disk key could have sealed.
 	 */
 	const uint8_t		*fw;
 	size_t			 fw_len;
+	const uint8_t		*fw_dg;		/* KEYS_CONFIG_FW_LEN */
 };
 int	provision(const struct prov_install *in);
 /* Now, as an install stamp: whole seconds, rounded down to even. */

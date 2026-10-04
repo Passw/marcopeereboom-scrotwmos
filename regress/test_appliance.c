@@ -1151,8 +1151,13 @@ spawn_log(const char *log, const char *release, const char *fill,
 		(void)dup2(fd, STDERR_FILENO);
 		(void)unsetenv("SWM_RELEASE");
 		(void)unsetenv("SWM_FILL");
-		if (release != NULL)
+		(void)unsetenv("SWM_FIRMWARE");
+		if (release != NULL) {
 			(void)setenv("SWM_RELEASE", r, 1);
+			/* Every install lays the fixture's firmware (fw_fixture). */
+			at("fw", r, sizeof(r));
+			(void)setenv("SWM_FIRMWARE", r, 1);
+		}
 		if (fill != NULL)
 			(void)setenv("SWM_FILL", f, 1);
 		execv(av[0], av);
@@ -4189,6 +4194,55 @@ share_wizard_legs(void)
  * nohome.  Nothing is left mapped.
  */
 /*
+ * The firmware every install here lays (SWM_FIRMWARE, the test hook): one
+ * record, written to dir/fw, its digest into fw_dg.
+ */
+static uint8_t	fw_dg[KEYS_CONFIG_FW_LEN];
+
+static void
+fw_fixture(void)
+{
+	static const uint8_t	data[] = "fixture\n";
+	uint8_t			pt[128];
+	size_t			len = 0;
+	char			p[600];
+
+	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/fixture.fw",
+	    data, sizeof(data) - 1) != 0)
+		errx(1, "fw_fixture");
+	keys_firmware_digest(pt, len, fw_dg);
+	at("fw", p, sizeof(p));
+	put(p, (const char *)pt, len, 0644);
+}
+
+/*
+ * The firmware digest user's config names (KEYS_CONFIG_FW) into dg, from
+ * the ESP espdev mounted read-only at mnt: 1, 0 when it names none, -1.
+ */
+static int
+fw_of(const char *espdev, const char *mnt, const char *user,
+    const char *pass, uint8_t dg[KEYS_CONFIG_FW_LEN])
+{
+	struct keys_config	c;
+	uint8_t			m[KEYS_MASTER_LEN], buf[8192];
+	ssize_t			n;
+	int			rc = -1;
+
+	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	if (unwrap(mnt, user, pass, m) == 0 &&
+	    (n = open_blob(mnt, m, KEYS_BLOB_CONFIG, user, buf,
+	    sizeof(buf))) > 0 && keys_config_parse(buf, (size_t)n, &c) == 0) {
+		rc = c.len[KEYS_CONFIG_FW] == KEYS_CONFIG_FW_LEN;
+		if (rc)
+			memcpy(dg, c.f[KEYS_CONFIG_FW], KEYS_CONFIG_FW_LEN);
+	}
+	(void)umount(mnt);
+	explicit_bzero(m, sizeof(m));
+	return (rc);
+}
+
+/*
  * slot s's dom0.conf (users[s], passes[s]) into conf, its boot field into
  * boot, read from the ESP espdev mounted read-only at mnt.  0, or -1.
  */
@@ -4432,6 +4486,17 @@ world_legs(char *espdev, const char *efi, const char *store)
 	ok = ok && in_store(store, c[0], "session_home", "w2", lab[2],
 	    sizeof(lab[2])) && strcmp(lab[0], lab[1]) != 0 &&
 	    conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
+	/* The firmware: the opener's digest, the install's, in both slots. */
+	{
+		uint8_t	d0[KEYS_CONFIG_FW_LEN], d1[KEYS_CONFIG_FW_LEN];
+
+		ok = ok && fw_of(espdev, efi, "marco", "banana12", d0) == 1 &&
+		    memcmp(d0, fw_dg, sizeof(d0)) == 0;
+		for (s = 0; ok && s < 2; s++)
+			ok = fw_of(espdev, efi, s ? "w2b" : "w2a", s ?
+			    "lemon123" : "grape123", d1) == 1 &&
+			    memcmp(d1, d0, sizeof(d1)) == 0;
+	}
 	if (ok && !mounted_under(efi))
 		PASS();
 	else
@@ -4785,6 +4850,7 @@ main(int argc, char **argv)
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)chmod(dir, 0755);
+	fw_fixture();
 	if (atexit(cleanup) != 0)
 		err(1, "atexit");
 	/* A run that hangs is a failure, not a wait. */

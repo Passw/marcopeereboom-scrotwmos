@@ -898,13 +898,13 @@ appliance_passwords(struct appliance *a, const char *file, int batch)
  */
 static unsigned long
 esp_mib(unsigned long long stub, unsigned long long image,
-    unsigned long long nslot, unsigned long long nworld)
+    unsigned long long nslot, unsigned long long nworld, unsigned long long fw)
 {
 	unsigned long long	b;
 
 	b = stub + nslot * (image + KEYS_CONFIG_MAX + 2 * KEYS_BLOB_OVERHEAD) +
 	    nworld * 2 * (KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD) +
-	    KEYS_WRAP_WIRE_LEN;
+	    KEYS_WRAP_WIRE_LEN + (fw != 0 ? fw + KEYS_BLOB_OVERHEAD : 0);
 	b = (b + b / 4 + (1ULL << 20) - 1) >> 20;
 	return (b < APPLIANCE_ESP_MIN_MIB ? APPLIANCE_ESP_MIN_MIB :
 	    (unsigned long)b);
@@ -914,7 +914,7 @@ unsigned long
 appliance_esp_mib(const struct appliance *a)
 {
 	return (esp_mib(a->media.stubsize, a->media.imagelen, a->nslot,
-	    a->in.nworld));
+	    a->in.nworld, a->in.fw_len));
 }
 
 /*
@@ -951,7 +951,8 @@ appliance_shred(void *arg)
 	if (disk_part_extent(a->diskfd, a->layout.esp, &start, &len) != 0)
 		return (0);
 	cap = (unsigned long long)esp_mib(KEYS_BOOT_BLOB_MAX,
-	    KEYS_BOOT_BLOB_MAX, KEYS_MAX_SLOTS, KEYS_MAX_SLOTS) << 20;
+	    KEYS_BOOT_BLOB_MAX, KEYS_MAX_SLOTS, KEYS_MAX_SLOTS,
+	    KEYS_FIRMWARE_MAX) << 20;
 	if (len * 512 > cap)
 		len = cap / 512;
 	/* Written through the held disk itself, not a name. */
@@ -1168,5 +1169,6 @@ appliance_free(struct appliance *a)
 	free(a->media.agent);
 	free(a->media.image);
 	free(a->media.keymap);
+	free(a->fw);
 	memset(a, 0, sizeof(*a));
 }

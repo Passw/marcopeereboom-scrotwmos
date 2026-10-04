@@ -235,6 +235,23 @@ decoy_ram_why() {
 # the last DHCP line, after the last session's teardown began ("session
 # <name>: destroying") and before the kernel powers down.  Anywhere else
 # the engine ended under a running dom0: a death.
+# <boot log>: the machine's firmware, fetched at the install and served by
+# the stub first in the initrd: every world's config names it, so the stub
+# says nothing, and the dom0's kernel finds what qemu's devices ask for --
+# cfg80211's regulatory.db, always asked, and its signature, which takes
+# it.  The dom0's lines only: a VM's guest kernel ("vmm <pid>| ") has its
+# own, and no firmware.
+fw_why() {
+	grep -aq 'FIRMWARE FAILED' "$1" &&
+	    { echo "the stub refused the firmware"; return; }
+	tr -d '\r' < "$1" | grep -av '^vmm [0-9]*| ' > "$W/fw.log"
+	grep -aqE 'Direct firmware load for regulatory\.db(\.p7s)? failed' \
+	    "$W/fw.log" &&
+	    { echo "the dom0 has no firmware (regulatory.db)"; return; }
+	grep -aq 'cfg80211: loaded regulatory.db is malformed' "$W/fw.log" &&
+	    echo "the dom0's regulatory.db did not check"
+}
+
 dhcp_why() {
 	tr -d '\r' < "$1" > "$W/dhcp.log"
 	grep -aqE 'monitor: dhcp: [a-z0-9]+ 10\.0\.2\.15/24, router 10\.0\.2\.2, 1 name server$' "$W/dhcp.log" ||
@@ -373,6 +390,7 @@ boot_world() {
 	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
+	[ -n "$_why" ] || _why=$(fw_why "$_log")
 	if [ -z "$_why" ]; then
 		_v=$(tr -d '\r' < "$_log" |
 		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
@@ -476,7 +494,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

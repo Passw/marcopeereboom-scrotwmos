@@ -22,6 +22,7 @@
  */
 
 #include "installer/appliance.h"
+#include "installer/firmware.h"
 #include "installer/install.h"
 
 #include <sys/mman.h>
@@ -49,6 +50,34 @@ wipe_free(char **sp)
 		free(*sp);
 		*sp = NULL;
 	}
+}
+
+/*
+ * SWM_FIRMWARE's file (a test's ready-made firmware plaintext), whole, at
+ * most KEYS_FIRMWARE_MAX: malloc'd, *len its bytes; NULL, said, when it
+ * cannot be read -- the install goes on without.
+ */
+static uint8_t *
+fw_file(const char *path, size_t *len)
+{
+	struct stat	 st;
+	uint8_t		*buf = NULL;
+	int		 fd;
+
+	*len = 0;
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size > (off_t)KEYS_FIRMWARE_MAX ||
+	    (buf = malloc((size_t)st.st_size)) == NULL ||
+	    read(fd, buf, (size_t)st.st_size) != (ssize_t)st.st_size) {
+		warnx("SWM_FIRMWARE: %s: not read", path);
+		free(buf);
+		buf = NULL;
+	} else
+		*len = (size_t)st.st_size;
+	if (fd >= 0)
+		(void)close(fd);
+	return (buf);
 }
 
 char *
@@ -450,6 +479,29 @@ cmd_install(int argc, char **argv)
 				    "filled by %s", self != NULL ? self : "?");
 			}
 		}
+		/*
+		 * The machine's firmware (firmware.h): fetched now, before the
+		 * ESP is sized; a dry run fetches nothing.  On a loop device
+		 * (a test) only SWM_FIRMWARE, a plaintext ready made, said.
+		 */
+		if (dry)
+			printf("firmware: fetched from %s at the install\n",
+			    ans.repo);
+		else if (disk_is_loop(disk)) {
+			if (getenv("SWM_FIRMWARE") != NULL) {
+				warnx("SWM_FIRMWARE: a test hook: the firmware "
+				    "from %s", getenv("SWM_FIRMWARE"));
+				app.fw = fw_file(getenv("SWM_FIRMWARE"),
+				    &app.in.fw_len);
+			}
+		} else if (firmware_collect(ans.repo, &app.fw,
+		    &app.in.fw_len) != 0) {
+			warnx("firmware: out of memory");
+			free(rel);
+			free(self);
+			goto out;
+		}
+		app.in.fw = app.fw;
 		t.disk = disk;
 		t.disk_bytes = disk_bytes(sysroot, disk);
 		t.ram_bytes = appliance_ram();

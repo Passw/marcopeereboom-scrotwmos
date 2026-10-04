@@ -106,6 +106,7 @@ struct appliance {
 	char			*disk;		/* the disk the gates passed */
 	int			 diskfd;	/* it, held (disk_claim), or -1 */
 	char			*esp;		/* where it mounts */
+	uint8_t			*fw;		/* in.fw: firmware_collect's */
 };
 
 /*

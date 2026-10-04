@@ -1733,6 +1733,9 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	a->in.wrap = &k->kw;
 	a->in.disk = k->disk;
 	a->in.storefd = sfd;
+	/* The firmware the opener's own config names: none, none. */
+	if (c->len[KEYS_CONFIG_FW] == KEYS_CONFIG_FW_LEN)
+		a->in.fw_dg = c->f[KEYS_CONFIG_FW];
 	a->in.stamp = in->stamp;
 	if (a->in.release_pk == NULL || provision(&a->in) != 0)
 		goto out;

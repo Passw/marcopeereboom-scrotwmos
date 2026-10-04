@@ -1220,44 +1220,6 @@ provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
 }
 
 /*
- * The digest of the firmware blob on the ESP at espfd (KEYS_BLOB_FIRMWARE,
- * under the disk key's firmware master), for a world added to an install
- * that has one.  1 with dg; 0 when there is none, or it does not open --
- * said: that world then takes none.
- */
-static int
-fw_digest_at(int espfd, const uint8_t *disk, uint8_t dg[KEYS_CONFIG_FW_LEN])
-{
-	struct stat	 st;
-	char		 name[KEYS_BLOB_NAME_LEN + 1];
-	uint8_t		 fwm[KEYS_MASTER_LEN], *env = NULL, *pt;
-	size_t		 len;
-	int		 fd, rc = 0;
-
-	keys_firmware_master(disk, fwm);
-	if (keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, name) != 0 ||
-	    (fd = openat(espfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		explicit_bzero(fwm, sizeof(fwm));
-		return (0);
-	}
-	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
-	    st.st_size <= (off_t)KEYS_FIRMWARE_MAX + KEYS_BLOB_OVERHEAD &&
-	    (env = malloc((size_t)st.st_size)) != NULL &&
-	    read(fd, env, (size_t)st.st_size) == (ssize_t)st.st_size &&
-	    keys_blob_open(fwm, name, env, (size_t)st.st_size, &pt,
-	    &len) == 0) {
-		keys_firmware_digest(pt, len, dg);
-		rc = 1;
-	} else
-		warnx("provision: the firmware on the ESP does not open: the "
-		    "world added takes none");
-	(void)close(fd);
-	free(env);
-	explicit_bzero(fwm, sizeof(fwm));
-	return (rc);
-}
-
-/*
  * provision_seal as a new file under k->espfd, recorded so a failure
  * removes it.  0, or -1.
  */
@@ -1656,13 +1618,21 @@ provision(const struct prov_install *in)
 
 	/*
 	 * The firmware every world's config names by its digest: a new
-	 * install's, sealed below; a world added takes the one the ESP has.
+	 * install's, sealed below; a world added takes the opener's.
 	 */
 	if (in->wrap == NULL && in->fw_len > 0) {
-		keys_firmware_digest(in->fw, in->fw_len, fwdg);
+		/* What the stub would refuse is not sealed: none, said. */
+		if (keys_firmware_cpio(in->fw, in->fw_len, NULL, 0) == 0)
+			warnx("provision: the firmware does not check: none "
+			    "laid down");
+		else {
+			keys_firmware_digest(in->fw, in->fw_len, fwdg);
+			have_fw = 1;
+		}
+	} else if (in->wrap != NULL && in->fw_dg != NULL) {
+		memcpy(fwdg, in->fw_dg, sizeof(fwdg));
 		have_fw = 1;
-	} else if (in->wrap != NULL)
-		have_fw = fw_digest_at(k->espfd, k->disk, fwdg);
+	}
 
 	/*
 	 * The blobs, each named from its world's master: per slot the boot
@@ -1701,7 +1671,7 @@ provision(const struct prov_install *in)
 	 * key's firmware master (keys_firmware_master).  A new install only:
 	 * a world added finds it there.
 	 */
-	if (in->wrap == NULL && in->fw_len > 0) {
+	if (in->wrap == NULL && have_fw) {
 		uint8_t	fwm[KEYS_MASTER_LEN];
 		int	sealed;
 

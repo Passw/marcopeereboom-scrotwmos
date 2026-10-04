@@ -333,3 +333,10 @@ CONFIG_USB_USBNET=y
 CONFIG_USB_NET_AX88179_178A=y
 CONFIG_USB_NET_CDCETHER=y
 CONFIG_USB_NET_CDC_NCM=y
+
+# The machine's firmware (KEYS_BLOB_FIRMWARE, served by the stub as an
+# initrd): Void ships it zstd'd (name.fw.zst), and the installer lays it
+# down as shipped; the loader takes the .zst when the plain name is not
+# there.
+CONFIG_FW_LOADER_COMPRESS=y
+CONFIG_FW_LOADER_COMPRESS_ZSTD=y
