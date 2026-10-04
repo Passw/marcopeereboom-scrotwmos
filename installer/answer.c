@@ -197,14 +197,7 @@ v_swap(const char *s)
 	    -1 : 0);
 }
 
-/* session: which default session bits.sh generates -- "host" or "container". */
-static int
-v_session(const char *s)
-{
-	return (strcmp(s, "host") == 0 || strcmp(s, "container") == 0 ? 0 : -1);
-}
-
-/* base: "dom0" (the desert) or "byol" (Void base-system + a userland). */
+/* base: "dom0" (the appliance) or "byol" (Void base-system + a userland). */
 static int
 v_base(const char *s)
 {
@@ -395,6 +388,20 @@ static const struct {
 	    "jq zip unzip psmisc procps-ng pciutils usbutils tree ripgrep" },
 };
 
+/* The session essentials (install.h): world roots and byol both. */
+const char *const	answer_essentials[] = {
+	/* a shell, a terminal, a menu, the bus */
+	"bash", "loksh", "foot", "wmenu", "dbus",
+	/* fonts, and X clients through xwayland */
+	"terminus-font", "dejavu-fonts-ttf", "xorg-server-xwayland",
+	"xwayland-satellite",
+	/* the screenshots MOD+s and MOD+Shift+s spawn */
+	"grim",
+	/* the software GL runtime apps need, and TLS roots */
+	"mesa-dri", "ca-certificates",
+	NULL
+};
+
 static int
 v_pkgset(const char *s)
 {
@@ -577,8 +584,6 @@ static const struct field fields[] = {
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
 	{ "encrypt",		offsetof(struct install_answer, encrypt),	0, v_yesno },
-	{ "session",		offsetof(struct install_answer, session),	0, v_session },
-	{ "gpu",		offsetof(struct install_answer, gpu),		0, v_yesno },
 	/* The network: dhcp, or static with the three below (checked after
 	 * the walk). */
 	{ "network",		offsetof(struct install_answer, network),	0, v_network },
@@ -1084,32 +1089,30 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 
 	/*
-	 * Worlds are the dom0's; byol is one OS.  Package sets: per world on
-	 * dom0, one list on byol.  (A dom0 answer with no world is the
-	 * pre-appliance install, until the appliance plan replaces it.)
+	 * Worlds are the dom0's, at least one; byol is one OS.  Package sets:
+	 * per world on dom0, one list on byol.
 	 */
-	if ((!dom0 && ans->nworld > 0) || (dom0 && ans->packages != NULL) ||
-	    (ans->nworld == 0 && ans->nvm > 0)) {
-		warnx("%s: world keys are dom0's, packages is byol's", path);
+	if ((dom0 && ans->nworld == 0) || (!dom0 && (ans->nworld > 0 ||
+	    ans->nvm > 0)) || (dom0 && ans->packages != NULL)) {
+		warnx("%s: a dom0 is its worlds (world keys, one at least); "
+		    "byol has none, and packages is byol's", path);
 		answer_free(ans);
 		return (-1);
 	}
 	/*
-	 * A dom0 with worlds is the appliance: always encrypted, no login,
-	 * its sessions are its worlds.  The pre-appliance keys have no
-	 * meaning there, and taking one silently would misstate the install.
+	 * A dom0 is the appliance: always encrypted, no login, its sessions
+	 * are its worlds.  byol's keys have no meaning there, and taking one
+	 * silently would misstate the install.
 	 */
-	if (dom0 && ans->nworld > 0 && (ans->encrypt != NULL ||
-	    ans->user != NULL || ans->password_hash != NULL ||
-	    ans->session != NULL || ans->gpu != NULL)) {
-		warnx("%s: a dom0 with worlds takes no encrypt, user, "
-		    "password_hash, session or gpu: it is always encrypted, and "
-		    "its worlds are its logins and sessions", path);
+	if (dom0 && (ans->encrypt != NULL || ans->user != NULL ||
+	    ans->password_hash != NULL)) {
+		warnx("%s: a dom0 takes no encrypt, user or password_hash: it "
+		    "is always encrypted, and its worlds are its logins", path);
 		answer_free(ans);
 		return (-1);
 	}
 	if (answer_network(path, ans) != 0 ||
-	    (dom0 && ans->nworld > 0 && answer_worlds(path, ans) != 0)) {
+	    (dom0 && answer_worlds(path, ans) != 0)) {
 		answer_free(ans);
 		return (-1);
 	}
@@ -1121,13 +1124,13 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * or left as the disk had it.
 	 */
 	if ((ans->swap != NULL || ans->swap_fill != NULL ||
-	    ans->share != NULL) && !(dom0 && ans->nworld > 0)) {
+	    ans->share != NULL) && !dom0) {
 		warnx("%s: swap, swap_fill and share are for a dom0 with "
 		    "worlds", path);
 		answer_free(ans);
 		return (-1);
 	}
-	if (dom0 && ans->nworld > 0) {
+	if (dom0) {
 		answer_default(&ans->swap, "auto");
 		answer_default(&ans->swap_fill, "yes");
 	}
@@ -1135,17 +1138,10 @@ answer_parse(const char *path, struct install_answer *ans)
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");
 
-	/* repo defaults to the mirror for the packages' libc. */
-	answer_default(&ans->repo, install_musl(dom0, ans->nworld) ?
-	    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT);
+	/* repo defaults to the glibc mirror: byol and the worlds are glibc. */
+	answer_default(&ans->repo, INSTALL_REPO_DEFAULT);
 
 	return (0);
-}
-
-int
-install_musl(int dom0, size_t nworld)
-{
-	return (dom0 && nworld == 0);
 }
 
 void
@@ -1167,8 +1163,6 @@ answer_free(struct install_answer *ans)
 	free(ans->repo);
 	free(ans->serial_console);
 	free(ans->encrypt);
-	free(ans->session);
-	free(ans->gpu);
 	free(ans->network);
 	free(ans->address);
 	free(ans->gateway);

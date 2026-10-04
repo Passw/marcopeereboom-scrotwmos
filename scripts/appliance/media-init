@@ -293,13 +293,19 @@ done
 
 if [ -n "$PROOF" ]; then
 	# The proof: handed in, nothing asked.  The passwords are read where
-	# fw_cfg holds them (root's, 0400): no copy of them anywhere.
-	[ -r "$FW/swmpass/raw" ] ||
-	    failed "a plan by fw_cfg but no passwords file"
+	# fw_cfg holds them (root's, 0400): no copy of them anywhere.  A
+	# byol plan has no worlds and takes none; a dom0's without them is
+	# install's refusal (--batch never asks).
 	( umask 077; cat "$FW/swmplan/raw" > /run/plan )
-	say "the plan and the passwords came by fw_cfg (a test)"
-	"$SWMTOOL" install --batch --allow-real-disk --log "$LOG" \
-	    --passwords "$FW/swmpass/raw" /run/plan >> "$LOG" 2>&1
+	if [ -r "$FW/swmpass/raw" ]; then
+		set -- --passwords "$FW/swmpass/raw"
+		say "the plan and the passwords came by fw_cfg (a test)"
+	else
+		set --
+		say "the plan came by fw_cfg (a test)"
+	fi
+	"$SWMTOOL" install --batch --allow-real-disk --log "$LOG" "$@" \
+	    /run/plan >> "$LOG" 2>&1
 	_rc=$?
 	if [ "$_rc" -ne 0 ]; then
 		tail -20 "$LOG" > /dev/console

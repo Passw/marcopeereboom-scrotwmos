@@ -1101,6 +1101,22 @@ files_in(void *arg)
 	return (rc);
 }
 
+/* fill_byol_files on dir/<root>, the tree dir/bt, user marco, keyboard de. */
+static int
+byol_in(void *arg)
+{
+	char	r[512], tree[512];
+	int	fd, rc;
+
+	at(arg, r, sizeof(r));
+	at("bt", tree, sizeof(tree));
+	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = fill_byol_files(fd, r, "marco", "de", tree);
+	(void)close(fd);
+	return (rc);
+}
+
 /* Is dir/<rel> of type (S_IFDIR, S_IFREG, S_IFLNK), never followed? */
 static int
 is(const char *rel, mode_t type)
@@ -6685,6 +6701,103 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a link was followed");
+
+#define BYOL_HEAD	"#!/bin/sh\nSWM_USER='marco'\nSWM_KEYBOARD='de'\n"
+	TEST("byol's root: the tree, PATH, its config and service, the getty");
+	{
+		static const char *const	tree[] = {
+		    "bt/build/bin/swm-wl/swm-wl",
+		    "bt/build/bin/scrotwmctl/scrotwmctl",
+		    "bt/scripts/kernel-verify.sh" };
+		static const char *const	mk[] = { "bt", "bt/build",
+		    "bt/build/bin", "bt/build/bin/swm-wl",
+		    "bt/build/bin/scrotwmctl", "bt/scripts", "fb", "fb/etc",
+		    "fb/etc/runit", "fb/etc/runit/runsvdir",
+		    "fb/etc/runit/runsvdir/default" };
+		uint8_t		*got;
+		size_t		 glen;
+		struct stat	 sb;
+		ssize_t		 l;
+		mode_t		 om;
+
+		for (i = 0; i < sizeof(mk) / sizeof(mk[0]); i++) {
+			at(mk[i], p, sizeof(p));
+			(void)mkdir(p, 0755);
+		}
+		for (i = 0; i < sizeof(tree) / sizeof(tree[0]); i++) {
+			at(tree[i], p, sizeof(p));
+			puts_to(p, tree[i], 0755);
+		}
+		at("fb/etc/runit/runsvdir/default/agetty-tty1", p, sizeof(p));
+		ok = symlink("/etc/sv/agetty-tty1", p) == 0;
+		at("fb/etc/runit/runsvdir/default/agetty-tty2", p, sizeof(p));
+		ok = ok && symlink("/etc/sv/agetty-tty2", p) == 0;
+		om = umask(022);
+		ok = ok && caught(byol_in, (void *)"fb", buf, sizeof(buf)) == 0;
+		(void)umask(om);
+		at("fb/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl", p,
+		    sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strcmp((char *)got, tree[0]) == 0 &&
+		    stat(p, &sb) == 0 && sb.st_uid == geteuid() &&
+		    (sb.st_mode & 07777) == 0755 &&
+		    is("fb/usr/lib/scrotwmos/scripts/kernel-verify.sh",
+		    S_IFREG);
+		free(got);
+		at("fb/usr/local/bin/swm-wl", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q,
+		    "/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl") == 0 &&
+		    is("fb/usr/local/bin/scrotwmctl", S_IFLNK);
+		at("fb/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "session_default\t\t= host\n") != NULL;
+		free(got);
+		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strncmp((char *)got, BYOL_HEAD,
+		    sizeof(BYOL_HEAD) - 1) == 0 &&
+		    strstr((char *)got, "-f /etc/scrotwmos/swm-wl.conf") &&
+		    strstr((char *)got, "-- sh -c \\\n    'exec stdbuf") &&
+		    strstr((char *)got, "no user $SWM_USER") &&
+		    strstr((char *)got, "WLR_RENDERER") == NULL &&
+		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755;
+		free(got);
+		at("fb/etc/runit/runsvdir/default/dhcpcd", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q, "/etc/sv/dhcpcd") == 0 &&
+		    is("fb/etc/runit/runsvdir/default/swm-wl", S_IFLNK) &&
+		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&
+		    absent("fb/etc/runit/runsvdir/default/agetty-tty2") &&
+		    is("fb/etc/sv/agetty-tty2/down", S_IFREG) &&
+		    absent("fb/etc/sv/agetty-tty1/down");
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol's root: a link in it never sends a write out");
+	at("fb2", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fb2/etc", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("bout", q, sizeof(q));
+	(void)mkdir(q, 0755);
+	at("fb2/etc/sv", p, sizeof(p));
+	ok = symlink(q, p) == 0 &&
+	    caught(byol_in, (void *)"fb2", buf, sizeof(buf)) != 0 &&
+	    absent("bout/swm-wl");
+	at("bout", q, sizeof(q));
+	ok = ok && rmdir(q) == 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("a link was followed");
+#undef BYOL_HEAD
 
 	/* ---- the boot update: upgrade_boot on an ESP directory ---- */
 	{

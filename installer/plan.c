@@ -15,12 +15,12 @@
  */
 
 /*
- * plan_compute turns an answer and a blank disk into the ordered list
- * of steps that installs a bootable Void dom0: partition the disk, lay
- * a minimal base with a kernel and GRUB, write fstab, give the machine
- * its identity, and run installer/bits.sh to provision scrotwmos.  The
- * layout is the future-proof one -- an ESP and one root, /boot inside
- * the root -- so when LUKS lands the geometry does not move.  Computing
+ * plan_compute turns a byol answer and a blank disk into the ordered list
+ * of steps that installs a bootable Void with scrotwm: partition the
+ * disk, fill the root (swmtool fill byol: the base, the kernel and GRUB,
+ * the userland, scrotwmos), write fstab, install GRUB and give the
+ * machine its identity.  The layout is the future-proof one -- an ESP
+ * and one root, /boot inside the root.  Computing
  * is pure and touches no disk; only plan_execute (elsewhere) runs it.
  */
 
@@ -149,13 +149,12 @@ part_name(const char *disk, int n)
 
 int
 plan_compute(const struct install_answer *ans, const char *disk,
-    const char *target, const char *bits_path, const char *passphrase,
-    const char *luks_uuid, struct plan *p)
+    const char *target, const char *tool, const char *tree,
+    const char *passphrase, const char *luks_uuid, struct plan *p)
 {
 	char		*esp = part_name(disk, 1);
 	char		*root = part_name(disk, 2);
 	char		*efidir = xasprintf("%s/boot/efi", target);
-	char		*keydir = xasprintf("%s/var/db/xbps/keys", target);
 	char		*devdir = xasprintf("%s/dev", target);
 	char		*procdir = xasprintf("%s/proc", target);
 	char		*sysdir = xasprintf("%s/sys", target);
@@ -164,19 +163,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	char		*bootx64 = xasprintf("%s/boot/efi/EFI/BOOT/BOOTX64.EFI",
 			    target);
 	char		*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
-	/* dom0 = the desert (no base-system, no login user); byol = a
-	 * normal Void base.  bits.sh reads SWM_BASE to pick _swm vs a real
-	 * login user.  user is NULL on dom0, so guard the env string. */
-	char		*envbase = xasprintf("SWM_BASE=%s",
-			    ans->base != NULL ? ans->base : "dom0");
-	char		*envuser = xasprintf("SWM_USER=%s",
-			    ans->user != NULL ? ans->user : "");
-	char		*envkbd = xasprintf("SWM_KEYBOARD=%s", ans->keyboard);
-	char		*envrepo = xasprintf("SWM_REPO=%s", ans->repo);
-	char		*envsession = xasprintf("SWM_SESSION=%s",
-			    ans->session != NULL ? ans->session : "host");
-	char		*envgpu = xasprintf("SWM_GPU=%s",
-			    ans->gpu != NULL ? ans->gpu : "no");
+	char		*creds;
 	/*
 	 * Encryption (at-rest FDE): the root partition becomes a LUKS2
 	 * container, and everything downstream -- mkfs, mount, fstab, GRUB --
@@ -186,7 +173,6 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * passphrase == NULL leaves everything plaintext.
 	 */
 	int		 encrypt = passphrase != NULL;
-	int		 dom0 = ans->base == NULL || strcmp(ans->base, "dom0") == 0;
 	const char	*mapname = "swmroot";
 	char		*rootdev = encrypt ?
 	    xasprintf("/dev/mapper/%s", mapname) : xstrdup(root);
@@ -286,117 +272,32 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "mount", esp, efidir, (char *)NULL);
 
 	/*
-	 * Seed the repo signing keys into the target before installing,
-	 * or xbps-install -y still stops to ask about trusting them.  No key
-	 * copied stops the install (the glob left as it is fails the cp):
-	 * xbps would otherwise trust whatever key the mirror serves.
-	 */
-	step_cmd(p, "make the xbps key directory", NULL,
-	    "mkdir", "-p", keydir, (char *)NULL);
-	step_cmd(p, "seed the repo signing keys", NULL,
-	    "sh", "-c", KEYS_SEED_SCRIPT, "seed", "/var/db/xbps/keys", keydir,
-	    (char *)NULL);
-
-	/*
-	 * Two things this firewall pins.  (1) Firmware-less: a qemu/virtio guest
-	 * and a thin dom0 touch none of the ~1.2G of driver blobs base-system's
-	 * `linux` -> linux-base -> linux-firmware and wifi-firmware would pull.
-	 * (2) The KERNEL SERIES: Void's `linux` metapackage tracks the LTS series
-	 * (currently linux6.18), but the dom0 must match the guest blob and the
-	 * dev box -- the 7.2 series.  So ignore `linux` and `linux6.18` and
-	 * install `linux7.2` by name below.  The same ignorepkg conf the bundled
-	 * repo was built under, so the target asks for exactly what the repo
-	 * carries, and stays firmware-less / on 7.2 for later xbps-install too.
-	 * (A real-hardware image re-adds its own NIC/GPU firmware here.)
+	 * The KERNEL SERIES: Void's `linux` metapackage tracks the LTS series
+	 * (currently linux6.18), but byol runs the 7.2 series, as the guest
+	 * blob and the dev box do.  So ignore `linux` and `linux6.18`; the
+	 * fill installs `linux7.2` by name, and the target stays on 7.2 for
+	 * later xbps-install too.  byol is a normal Void on its machine: its
+	 * firmware comes with base-system.
 	 */
 	step_cmd(p, "make the target xbps.d dir", NULL,
 	    "mkdir", "-p", xbpsd, (char *)NULL);
-	step_write(p, "firewall firmware + the LTS kernel out of the target",
-	    xasprintf("%s/etc/xbps.d/00-appliance-lean.conf", target),
+	step_write(p, "pin the kernel series to 7.2",
+	    xasprintf("%s/etc/xbps.d/00-kernel-7.2.conf", target),
 	    xstrdup(
-	    "# generated by swmtool install -- firmware-less, kernel pinned to 7.2\n"
+	    "# generated by swmtool install -- the kernel pinned to 7.2\n"
 	    "ignorepkg=linux\n"
-	    "ignorepkg=linux6.18\n"
-	    "ignorepkg=linux-firmware\n"
-	    "ignorepkg=linux-firmware-network\n"
-	    "ignorepkg=linux-firmware-amd\n"
-	    "ignorepkg=linux-firmware-intel\n"
-	    "ignorepkg=linux-firmware-nvidia\n"
-	    "ignorepkg=linux-firmware-broadcom\n"
-	    "ignorepkg=wifi-firmware\n"
-	    "ignorepkg=sof-firmware\n"
-	    "ignorepkg=alsa-firmware\n"), 0644);
+	    "ignorepkg=linux6.18\n"), 0644);
 
 	/*
-	 * linux-base explicitly: it carries dracut + the kernel post-install
-	 * hook that BUILDS the initramfs.  Void's `linux` metapackage pulls it,
-	 * but we ignore `linux` (to pin 7.2), and linux7.2 alone does NOT depend
-	 * on linux-base -- omit it and the target gets no dracut, no initramfs,
-	 * and panics "unable to mount root fs" at boot.
+	 * The root, filled as a world root is (swmtool fill): the Void base,
+	 * the kernel and GRUB, the session essentials, the rescue set, the
+	 * answer's sets and the compositor's runtime from the repo; then in
+	 * C the scrotwmos tree, the compositor's config and service, the
+	 * network.  The user and the keyboard are words the answer checked.
 	 */
-	/*
-	 * The base is a mode.  dom0 lays the DESERT: only the appliance
-	 * closure, never Void base-system (which drags in dhcpcd, sshd,
-	 * iptables, wpa_supplicant, lvm, acpid, nvi, man-pages, sudo -- a
-	 * whole userland the trusted base must not carry; see
-	 * doc/appliance-os.md and doc/open-questions.html).  The static
-	 * swm-wl links wlroots/pixman/freetype in, so no mesa/lua/fontconfig
-	 * either.  byol brings base-system for a normal user OS.  Both pin
-	 * linux7.2 + linux-base (dracut) by name, `linux`/LTS firewalled.
-	 */
-	if (dom0)
-		/*
-		 * dom0 is musl (byol=glibc, dom0=musl): the libc
-		 * package is musl, and cmd_install sets XBPS_ARCH=x86_64-musl for
-		 * the whole run so this (non-chroot) install resolves the musl
-		 * repo/packages; the later chrooted xbps-reconfigure runs the
-		 * target's own musl xbps.  The compositor bits.sh stages is the
-		 * musl swm-wl (ld-musl), matching this libc.
-		 */
-		step_cmd(p, "install the dom0 desert (musl), 7.2 kernel and GRUB",
-		    NULL,
-		    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
-		    /* the foundation, pinned explicitly so a trim can't strip it
-		     * (base-files pulls only xbps-triggers; musl otherwise only
-		     * rides in transitively) */
-		    "musl", "base-files", "runit-void", "eudev",
-		    /* swm-wl reads only these at runtime: xkb keymap data and the
-		     * bar font.  Everything else (wlroots/pixman/freetype/libinput/
-		     * libudev-zero/libffi) is linked into the fully-static binary. */
-		    "xkeyboard-config", "terminus-font",
-		    /* the install + boot + run script's own userland */
-		    "kbd", "xfsprogs", "dosfstools", "sed", "grep", "tar", "xbps",
-		    /* tzdata: the timezone step ln -sf's into /usr/share/zoneinfo;
-		     * nothing else pulls it, so without it /etc/localtime dangles
-		     * and every zone silently becomes UTC. */
-		    "tzdata",
-		    /* dracut (from linux-base, builds the initramfs) is a bash
-		     * script that shells out to find/xargs -- without bash and
-		     * findutils it fails and the kernel panics with no root fs.
-		     * coreutils/gzip/kmod/util-linux are its own deps; awk rides
-		     * in with runit-void.  Named here as a boot-critical guard. */
-		    "bash", "findutils", "coreutils", "gzip", "kmod", "util-linux",
-		    /* kernel + bootloader */
-		    "linux7.2", "linux-base", "grub-x86_64-efi",
-		    (char *)NULL);
-	else
-		step_cmd(p, "install the byol base, 7.2 kernel and GRUB", NULL,
-		    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
-		    "base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
-		    (char *)NULL);
-
-	/*
-	 * When encrypting, cryptsetup must be in the TARGET, not just on the
-	 * installer host: dracut's crypt module is omitted unless the
-	 * cryptsetup binary is present, and without it the initramfs cannot
-	 * unlock the root at boot (it drops to an emergency shell).
-	 * base-system does not include it, so install it before the initramfs
-	 * is (re)generated.
-	 */
-	if (encrypt)
-		step_cmd(p, "install cryptsetup into the target (dracut needs it)",
-		    NULL, "xbps-install", "-y", "-r", target, "-R", ans->repo,
-		    "cryptsetup", (char *)NULL);
+	step_cmd(p, "fill the root (swmtool fill byol)", NULL,
+	    tool, "fill", "byol", ans->repo, ans->packages, ans->user,
+	    ans->keyboard, tree, target, (char *)NULL);
 
 	/* The chroot needs the kernel interfaces bound in. */
 	step_cmd(p, "bind /dev into the target", NULL,
@@ -517,60 +418,34 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    (char *)NULL);
 
 	/*
-	 * Identity, byol only.  A byol base is a normal OS with a login
-	 * account: create the kvm group and the login user, set the crypt(3)
-	 * hash.  dom0 has NO login user (the boot username is the world
-	 * selector) and no shadow in the desert, so there is no groupadd/
-	 * useradd to run in the target -- bits.sh writes the _swm system
-	 * account and the kvm group straight into /etc/passwd and /etc/group.
+	 * Identity.  byol is a normal OS with a login account: the kvm group
+	 * and the login user, its shell bash as a session's
+	 * (SESSION_DEFAULT_SHELL), its crypt(3) hash set.
 	 */
-	if (!dom0) {
-		step_cmd(p, "create the kvm group", NULL,
-		    "chroot", target, "groupadd", "-f", "kvm", (char *)NULL);
-		step_cmd(p, "create the login user", NULL,
-		    "chroot", target, "useradd", "-m", "-G", "kvm,wheel",
-		    "-s", "/bin/sh", ans->user, (char *)NULL);
-		/*
-		 * Set the password from its crypt(3) hash via chpasswd on
-		 * stdin, not usermod -p on argv: a hash is a secret
-		 * (offline-crackable), so it must not sit in the process
-		 * arguments (visible in ps and in the dry run).  The step is
-		 * marked secret so its stored copy is wiped the instant
-		 * chpasswd has consumed it.
-		 */
-		char	*creds = xasprintf("%s:%s\n", ans->user,
-		    ans->password_hash);
-
-		step_cmd(p, "set the login password (hash, off argv)", creds,
-		    "chroot", target, "chpasswd", "--encrypted", (char *)NULL);
-		step_mark_secret(p);
-		explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
-		free(creds);
-
-		/*
-		 * byol is on dhcp: base-system carries dhcpcd and its runit
-		 * service, enabled by its link.  dom0 runs no net daemon.
-		 */
-		step_cmd(p, "enable dhcpcd (byol is on dhcp)", NULL,
-		    "chroot", target, "ln", "-sf", "/etc/sv/dhcpcd",
-		    "/etc/runit/runsvdir/default/dhcpcd", (char *)NULL);
-	}
-
+	step_cmd(p, "create the kvm group", NULL,
+	    "chroot", target, "groupadd", "-f", "kvm", (char *)NULL);
+	step_cmd(p, "create the login user", NULL,
+	    "chroot", target, "useradd", "-m", "-G", "kvm,wheel",
+	    "-s", "/bin/bash", ans->user, (char *)NULL);
 	/*
-	 * Provision scrotwmos with the one bits script, told the user and
-	 * the keyboard through the environment it already reads.  Run it
-	 * through sh rather than exec'ing it, so it does not depend on an
-	 * execute bit that a copy or an install may not carry.
+	 * Set the password from its crypt(3) hash via chpasswd on stdin, not
+	 * usermod -p on argv: a hash is a secret (offline-crackable), so it
+	 * must not sit in the process arguments (visible in ps and in the dry
+	 * run).  The step is marked secret so its stored copy is wiped the
+	 * instant chpasswd has consumed it.
 	 */
-	step_cmd(p, "provision scrotwmos (bits.sh)", NULL,
-	    "env", envbase, envuser, envkbd, envrepo, envsession, envgpu, "sh",
-	    bits_path, target, (char *)NULL);
+	creds = xasprintf("%s:%s\n", ans->user, ans->password_hash);
+	step_cmd(p, "set the login password (hash, off argv)", creds,
+	    "chroot", target, "chpasswd", "--encrypted", (char *)NULL);
+	step_mark_secret(p);
+	explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
+	free(creds);
 
 	/*
 	 * Record exactly which packages this install resolved to, so the
 	 * tree it produced is auditable and replayable -- the base repo
 	 * floats, so the answer file alone does not pin the output.  The
-	 * manifest lands in the config dir bits.sh just created.
+	 * manifest lands in the config dir the fill made.
 	 */
 	step_cmd(p, "record the package manifest", NULL,
 	    "chroot", target, "xbps-query", "-l", (char *)NULL);
@@ -597,7 +472,6 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(root);
 	free(rootdev);
 	free(efidir);
-	free(keydir);
 	free(devdir);
 	free(procdir);
 	free(sysdir);
@@ -605,12 +479,6 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(xbpsd);
 	free(bootx64);
 	free(zone);
-	free(envbase);
-	free(envuser);
-	free(envkbd);
-	free(envrepo);
-	free(envsession);
-	free(envgpu);
 	return (0);
 }
 

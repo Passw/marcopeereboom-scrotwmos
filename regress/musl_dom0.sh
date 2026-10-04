@@ -14,12 +14,9 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# bits_src.sh -- the source tree bits.sh provisions from, sourced by the
-# install suites (test_boot.sh, test_install.sh).  The dom0 compositor is
-# the fully-static musl swm-wl from the musl root; there is no glibc dom0
-# build.  The suites stage it, with everything else bits.sh
-# takes, into their own work directory, as mk-installer.sh stages its
-# tree, and never write the checkout's build/.  Needs ROOT set.
+# musl_dom0.sh -- the fully-static musl dom0 swm-wl from the musl root,
+# sourced by the dom0 suites (test_dom0_*.sh): where it is, and whether it
+# can be used.  There is no glibc dom0 build (a367365).  Needs ROOT set.
 
 _bs_home=$HOME
 [ -n "${SUDO_USER:-}" ] && _bs_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
@@ -48,35 +45,5 @@ musl_dom0_why() {
 	if [ -n "$_bs_stale" ]; then
 		echo "the musl dom0 swm-wl is older than $_bs_stale" \
 		    "(sudo sh scripts/appliance/mk-musl-swmwl.sh)"
-	fi
-}
-
-# bits_src_why <dir> <base>: stage bits.sh's inputs for base (dom0|byol)
-# under dir.  Prints why it failed, or nothing.
-bits_src_why() {
-	_bs_why=$(musl_dom0_why)
-	if [ -n "$_bs_why" ]; then
-		echo "$_bs_why"
-		return
-	fi
-	# What bits.sh reads: its preflight, its tar list and start-swm.
-	_bs_files="build/bin/scrotwmd/scrotwmd build/kernel/index \
-	    build/kernel/index.sig kernel/keys/kernel.pub \
-	    scripts/kernel-verify.sh scripts/start-swm.sh"
-	[ "$2" = dom0 ] || _bs_files="$_bs_files build/bin/swm-wl/swm-wl \
-	    build/bin/swm-x11/swm-x11 build/bin/swm-web/swm-web \
-	    build/bin/scrotwmctl/scrotwmctl build/installer/swmtool \
-	    build/vmm/swm-vmm"
-	for _bs_f in $_bs_files \
-	    $(cd "$ROOT" && ls build/kernel/Image-guest-std-* 2>/dev/null); do
-		if ! mkdir -p "$1/$(dirname "$_bs_f")" ||
-		    ! cp -p "$ROOT/$_bs_f" "$1/$_bs_f"; then
-			echo "cannot stage $_bs_f"
-			return
-		fi
-	done
-	if ! mkdir -p "$1/build/bin/swm-wl/dom0" ||
-	    ! cp -p "$MUSL_DOM0_WL" "$1/build/bin/swm-wl/dom0/swm-wl"; then
-		echo "cannot stage the musl dom0 swm-wl"
 	fi
 }

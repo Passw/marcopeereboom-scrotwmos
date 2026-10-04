@@ -16,7 +16,7 @@
 #
 # mk-release.sh -- the release directory the installer lays an appliance
 # down from (installer/appliance.h): the stub, the one dom0 image signed,
-# the keymap that image carries, the session agent.
+# the keymap that image carries, the session agent, and byol's tree.
 #
 #   swmstub.efi   the stub, built with the release key
 #   dom0.signed   [sig || header || the host kernel with the dom0 OS] (mkkeys
@@ -24,6 +24,8 @@
 #                 the commit's)
 #   keymap        the layout baked into that image (SWM_KEYMAP_LAYOUT)
 #   scrotwmd      the static session agent
+#   byol/         byol's scrotwmos tree, as swmtool fill byol copies it
+#                 (mk-byol-tree.sh)
 #
 # The key is the TEST key (RELEASE_KEY=test): a real release names its own,
 # signed offline, when the signer is wired.  Run as the user (the kernel's
@@ -71,7 +73,10 @@ env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
     SWM_IMAGE_VERSION=$_ver SWM_IMAGE_DATE=$_date \
     "$BUILD/regress/mkkeys" -r "$OUT" "$BUILD/kernel/$_img" ||
     die "mkkeys -r failed"
-for _f in swmstub.efi dom0.signed keymap scrotwmd; do
+echo "mk-release: byol's tree (mk-byol-tree.sh)"
+sh "$REPO/scripts/appliance/mk-byol-tree.sh" "$OUT/byol"
+for _f in swmstub.efi dom0.signed keymap scrotwmd \
+    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl; do
 	[ -s "$OUT/$_f" ] || die "$_f is missing"
 done
 echo "mk-release: $OUT ($_img, layout $LAYOUT, the TEST key)"

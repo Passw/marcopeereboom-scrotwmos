@@ -30,6 +30,12 @@
 #   down: every slot through the stub, its world, its session, the lock,
 #   the IOMMU, the probes, the RAM scan, a wrong password refused.
 #
+# BASE=byol: the media lays a byol instead (a login, the shell set, no
+#   passwords file), and phase 2 boots the disk through its own GRUB on a
+#   NIC, then reads it: swm-wl came up on its display, dhcpcd took a lease
+#   (byol is on the host's DHCP), the login is bash, and the session
+#   essentials, the shell and rescue sets and swm-wl's runtime are there.
+#
 # Files only: the target is a file; no real disk is touched.  The whole run
 # is in <outdir>/proof.log; the live system's packages in
 # <outdir>/live-packages.txt.
@@ -44,6 +50,7 @@
 #        DISK_GB its size (default 16)
 #        MIRROR the repo the installer fetches the worlds' packages from
 #               (default the installer's, repo-fastly.voidlinux.org)
+#        BASE   dom0 (default) or byol
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -55,12 +62,14 @@ KEEP_DISK="${KEEP_DISK:-0}"
 DISK_GB="${DISK_GB:-16}"
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
+BASE="${BASE:-dom0}"
 # The test passwords, in the verifier's slot order.
 export SWM_WPASS1=banana12 SWM_WPASS2=cherry12 SWM_WPASS3=decoy123 \
     SWM_WPASS4=rescue12
 unset LD_PRELOAD
 
 die() { echo "run-install-proof: $*" >&2; exit 1; }
+case $BASE in dom0 | byol) ;; *) die "BASE=$BASE: dom0 or byol" ;; esac
 [ "$(id -u)" -ne 0 ] || die "run as the user"
 # Everything both phases need, before the hour phase 1 takes.
 for _f in "$MEDIA" "$OVMF" "$OVMF_VARS" "$BUILD/regress/qemu_console" \
@@ -79,8 +88,13 @@ DISK="${DISK:-$W/target.img}"
 SERIAL="$OUTDIR/install.serial"
 QPID=
 TPID=
+LOOP=
 cleanup() {
 	[ -z "$QPID" ] || kill "$QPID" 2>/dev/null || true
+	if [ -n "$LOOP" ]; then
+		sudo -n umount "$W/root" 2>/dev/null || true
+		sudo -n losetup -d "$LOOP" 2>/dev/null || true
+	fi
 	if [ "$KEEP_DISK" = 1 ]; then
 		rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log"
 		echo "run-install-proof: the target disk is kept: $DISK"
@@ -107,7 +121,22 @@ else
 	echo "run-install-proof: no live system at $LIVE: no package list"
 fi
 
-cat > "$W/plan" <<'EOF'
+if [ "$BASE" = byol ]; then
+	# The login's hash is a stand-in: nothing logs in.
+	cat > "$W/plan" <<'EOF'
+base = byol
+keyboard = us
+disk = /dev/nvme0n1
+timezone = UTC
+hostname = orchard
+user = marco
+password_hash = $6$rounds=4096$abcd$0123456789
+packages = shell
+serial_console = ttyS0,115200
+repo = https://repo-fastly.voidlinux.org/current
+EOF
+else
+	cat > "$W/plan" <<'EOF'
 base = dom0
 keyboard = us
 disk = /dev/nvme0n1
@@ -123,6 +152,7 @@ world_users[decoy] = decoy
 world[rescue] = rescue
 world_users[rescue] = rescue
 EOF
+fi
 # The worlds' packages from MIRROR, when named: a slow mirror is the
 # proof's hour.
 [ -z "${MIRROR:-}" ] || sed -i "s|^repo = .*|repo = $MIRROR|" "$W/plan"
@@ -132,7 +162,10 @@ cp "$OVMF_VARS" "$W/vars.fd"
 rm -f "$DISK"
 truncate -s "${DISK_GB}G" "$DISK"
 
-echo "run-install-proof: phase 1 -- install onto a blank ${DISK_GB} GiB NVMe disk"
+# A byol takes no passwords file: it has no worlds.
+PWCFG="name=opt/swmpass,file=$W/pw"
+[ "$BASE" = dom0 ] || PWCFG=
+echo "run-install-proof: phase 1 -- install a $BASE onto a blank ${DISK_GB} GiB NVMe disk"
 # The install fetches the worlds' packages: allow it an hour.
 timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
     -m 6G \
@@ -145,7 +178,7 @@ timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
     -device nvme,drive=target,serial=swmtarget \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
     -fw_cfg name=opt/swmplan,file="$W/plan" \
-    -fw_cfg name=opt/swmpass,file="$W/pw" \
+    ${PWCFG:+-fw_cfg} ${PWCFG:+"$PWCFG"} \
     -display none -serial file:"$SERIAL" -no-reboot &
 QPID=$!
 # A failure is said at once, and the installer then waits at a shell: stop
@@ -158,7 +191,7 @@ while kill -0 "$QPID" 2>/dev/null; do
 		die "phase 1: INSTALL FAILED (see $SERIAL)"
 	fi
 	[ "$_t" -lt 300 ] || grep -aq \
-	    'swm-install: the plan and the passwords came by fw_cfg' \
+	    'swm-install: the plan.* came by fw_cfg' \
 	    "$SERIAL" 2>/dev/null || {
 		tail -30 "$SERIAL" 2>/dev/null
 		die "phase 1: the plan was not taken by fw_cfg in 5 minutes (see $SERIAL)"
@@ -181,6 +214,84 @@ grep -aq 'swm-install: INSTALL OK' "$SERIAL" ||
 grep -aq 'reboot: Power down' "$SERIAL" ||
     die "phase 1: INSTALL OK, but the kernel did not power down (see $SERIAL)"
 echo "run-install-proof: phase 1 PASS -- installed"
+
+if [ "$BASE" = byol ]; then
+	echo "run-install-proof: phase 2 -- boot the byol, then read its disk"
+	BSERIAL="$OUTDIR/byol-boot.log"
+	rm -f "$BSERIAL"
+	cp "$OVMF_VARS" "$W/vars.fd"
+	qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4G \
+	    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
+	    -drive if=pflash,format=raw,file="$W/vars.fd" \
+	    -drive if=none,id=target,format=raw,file="$DISK" \
+	    -device nvme,drive=target,serial=swmtarget \
+	    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+	    -vga std -display none -serial file:"$BSERIAL" -no-reboot &
+	QPID=$!
+	# The lease on the console (runit's dhcpcd), then a minute and a
+	# half for swm-wl to start and the page cache to reach the disk:
+	# the boot is cut off, and the root's log replayed at the mount.
+	_t=0
+	while [ "$_t" -lt 300 ] && kill -0 "$QPID" 2>/dev/null &&
+	    ! grep -aq 'leased' "$BSERIAL" 2>/dev/null; do
+		sleep 5
+		_t=$(( _t + 5 ))
+	done
+	kill -0 "$QPID" 2>/dev/null ||
+	    die "phase 2: the byol boot ended (see $BSERIAL)"
+	sleep 90
+	kill "$QPID"
+	wait "$QPID" 2>/dev/null || true
+	QPID=
+	LOOP=$(sudo -n losetup -fP --show "$DISK") || die "losetup $DISK"
+	sudo -n udevadm settle
+	_dev=$(sudo -n blkid -o device -t LABEL=void-root "$LOOP"p*) ||
+	    die "phase 2: no void-root on $DISK"
+	mkdir -p "$W/root"
+	sudo -n mount -o ro "$_dev" "$W/root" || die "mount $_dev"
+	R=$W/root
+	_fail=0
+	# check <what> <command>: said either way; a failure fails the phase.
+	check() {
+		_what=$1
+		shift
+		if "$@"; then
+			echo "run-install-proof: ok: $_what"
+		else
+			echo "run-install-proof: FAIL: $_what"
+			_fail=1
+		fi
+	}
+	# has <file>...: each there and executable.
+	has() {
+		for _b in "$@"; do
+			[ -x "$R/usr/bin/$_b" ] || return 1
+		done
+	}
+	check "swm-wl came up on its display" sudo -n grep -q \
+	    "Running on Wayland display" "$R/var/log/swm-wl.log"
+	check "dhcpcd took a lease (byol is on the host's DHCP)" sudo -n sh -c \
+	    'ls "$1"/var/db/dhcpcd/*.lease' sh "$R"
+	check "the login is marco, with bash" grep -q "^marco:.*:/bin/bash$" \
+	    "$R/etc/passwd"
+	check "the session essentials: bash, loksh, foot, wmenu, grim" \
+	    has bash ksh foot wmenu grim
+	check "the shell set: tmux, vim, git, rg" has tmux vim git rg
+	check "the rescue set: cryptsetup, ddrescue, nvme, parted" \
+	    has cryptsetup ddrescue nvme parted
+	check "swm-wl's runtime: wlroots 0.20" sh -c \
+	    'ls "$1"/usr/lib/libwlroots-0.20.so*' sh "$R"
+	check "a login on tty1" test -L \
+	    "$R/etc/runit/runsvdir/default/agetty-tty1"
+	check "no login on tty2, swm-wl's" test ! -L \
+	    "$R/etc/runit/runsvdir/default/agetty-tty2"
+	if [ "$_fail" != 0 ]; then
+		sudo -n tail -30 "$R/var/log/swm-wl.log" 2>/dev/null
+		die "phase 2: the byol is wrong (see $BSERIAL)"
+	fi
+	echo "run-install-proof: PASS -- the media installs a byol, and it boots"
+	exit 0
+fi
 
 echo "run-install-proof: phase 2 -- the full verifier on the installed disk"
 DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \

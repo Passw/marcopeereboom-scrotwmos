@@ -25,12 +25,12 @@
 
 /*
  * swmtool install -- the disk half of a Void install, packaged as
- * stage 2 of a Void-based install.  It partitions a blank disk,
- * lays a minimal Void base with a kernel and GRUB, then runs
- * installer/bits.sh against the new root.  This header is the seam the
- * unit tests reach through: an answer file parses to a struct, a struct
- * plus a resolved disk computes to an ordered plan, and only the last
- * step -- running the plan -- needs root and a real disk.
+ * stage 2 of the MVP-rides-Void direction.  A byol: it partitions a
+ * blank disk and fills the root (swmtool fill byol), then lays GRUB and
+ * the login; a dom0 is the appliance (plan_appliance).  This header is
+ * the seam the unit tests reach through: an answer file parses to a
+ * struct, a struct plus a resolved disk computes to an ordered plan, and
+ * only the last step -- running the plan -- needs root and a real disk.
  */
 
 /*
@@ -56,12 +56,11 @@
 /*
  * The answer file: flat key = value, the config idiom (lib/libswm's
  * conf_lex), resolved against the survey.  keyboard, disk and timezone
- * are required; the rest default (repo to the public Void mirror for the
- * libc of what the packages go into: install_musl) or are the base's own: a
- * byol login, a dom0's worlds (world[name] keys).  The password
- * is a crypt(3) hash, never a cleartext word -- a cleartext `password'
- * key is refused by name so a fleet file cannot carry a secret in the
- * clear.
+ * are required; the rest default (repo to the public Void mirror) or are
+ * the base's own: a byol login, a dom0's worlds (world[name] keys).
+ * The password is a crypt(3) hash, never a cleartext word -- a cleartext
+ * `password' key is refused by name so a fleet file cannot carry a secret
+ * in the clear.
  */
 /*
  * A world (dom0): the unit the boot username selects.  Its name is the
@@ -95,9 +94,9 @@ struct install_session {
 };
 
 struct install_answer {
-	char	*base;		/* "dom0" (desert; default) or "byol"
-				   (Void base-system + a regular userland).
-				   dom0 lays only the appliance closure	*/
+	char	*base;		/* "dom0" (the appliance, its worlds;
+				   default) or "byol" (Void base-system
+				   + a regular userland)		*/
 	char	*keyboard;	/* xkb layout, e.g. "us"			*/
 	char	*disk;		/* a rule ("largest-nvme") or a /dev path*/
 	char	*hostname;
@@ -109,12 +108,6 @@ struct install_answer {
 	char	*repo;		/* xbps repo URL or local path		*/
 	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/
 	char	*encrypt;	/* "yes" to LUKS the root; unset = plaintext */
-	char	*session;	/* default session: "host" (bare) or "container";
-				   unset = host.  bits.sh generates dom0.conf	*/
-	char	*gpu;		/* "yes" to pass a render node to sessions;
-				   unset/"no" = software.  A container session
-				   with gpu=yes fails hard where no render node
-				   exists (e.g. qemu without virgl)		*/
 	char	*network;	/* "dhcp" (default) or "static"		*/
 	char	*address;	/* static: CIDR, "192.168.1.20/24"	*/
 	char	*gateway;	/* static: "192.168.1.1"		*/
@@ -195,6 +188,12 @@ int	answer_valid_share(const char *s, const char *const *ab,
 const char	*answer_pkgset(size_t i);
 /* A package set's packages, space-separated, or NULL for no such set. */
 const char	*answer_pkgset_packages(const char *name);
+/*
+ * What every session has (a shell, a terminal, a menu, the bus, fonts,
+ * xwayland, screenshots, software GL, TLS roots): a world root on its
+ * base-container, a byol on its base-system.  NULL-terminated.
+ */
+extern const char *const	answer_essentials[];
 /* Does the comma list sets name set?  1 or 0. */
 int	answer_has_set(const char *sets, const char *set);
 /*
@@ -208,25 +207,10 @@ int	answer_repo_plain(const char *repo);
 	"old packages"
 
 /*
- * The libc of what an install's packages go into, the one rule: musl only
- * for a dom0 with no worlds (the pre-appliance dom0 lays its own base
- * from the mirror).  A dom0 with worlds is the appliance: its own image
- * is ours, not a package install, and the package sets fill the worlds,
- * which are glibc; a byol is glibc.  The repo default and XBPS_ARCH both
- * follow it -- Void keeps its musl packages in a repository of their own
- * under the mirror, and an x86_64-musl install finds no repodata at the
- * glibc root.
+ * The packages' mirror: glibc, as a byol and the worlds are.  The dom0's
+ * own image is ours, not a package install.
  */
 #define INSTALL_REPO_DEFAULT	"https://repo-fastly.voidlinux.org/current"
-#define INSTALL_REPO_DEFAULT_MUSL	INSTALL_REPO_DEFAULT "/musl"
-
-/*
- * The repo signing keys from $1 into $2: every *.plist, or the script fails
- * (an empty $1 leaves the glob as it is, and cp refuses it).  plan.c's
- * target install runs it; the test runs it on an empty directory.
- */
-#define KEYS_SEED_SCRIPT	"set -eu; cp \"$1\"/*.plist \"$2\"/"
-int	install_musl(int dom0, size_t nworld);
 
 /*
  * Parse path into ans (zeroed first).  Returns 0 on a complete, valid
@@ -285,15 +269,16 @@ struct plan {
 #define INSTALL_LABEL_SWMDATA	"swmdata"
 
 /*
- * Build the ordered plan for ans onto a blank disk (a /dev path),
- * assembled under the mountpoint target, provisioning scrotwmos with
- * the bits script at bits_path.  plan is zeroed first.  Returns 0; the
- * only failure is allocation, on which it calls err(3) and exits (the
- * int return is kept for callers and a future fallible variant).
+ * Build the ordered plan for a byol answer onto a blank disk (a /dev
+ * path), assembled under the mountpoint target, its root filled by tool
+ * (swmtool fill byol) with the byol tree at tree.  plan is zeroed first.
+ * Returns 0; the only failure is allocation, on which it calls err(3) and
+ * exits (the int return is kept for callers and a future fallible
+ * variant).
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
-	    const char *target, const char *bits_path, const char *passphrase,
-	    const char *luks_uuid, struct plan *plan);
+	    const char *target, const char *tool, const char *tree,
+	    const char *passphrase, const char *luks_uuid, struct plan *plan);
 
 /*
  * The appliance's disk (a dom0 with worlds): an ESP of esp_mib, a swap
@@ -474,9 +459,8 @@ unsigned long long	disk_seq(const char *sysroot, const char *path);
 int	disk_part_extent(int diskfd, const char *part,
 	    unsigned long long *start, unsigned long long *size);
 
-/* Where the target is assembled, and the provisioning script. */
+/* Where the target is assembled. */
 #define INSTALL_TARGET		"/mnt"
-#define INSTALL_BITS_DEFAULT	"installer/bits.sh"
 
 /*
  * The `swmtool install' subcommand.  argv[0] is "install".  Parses

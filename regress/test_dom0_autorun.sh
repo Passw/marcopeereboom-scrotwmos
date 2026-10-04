@@ -29,7 +29,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-. "$ROOT/regress/bits_src.sh"
+. "$ROOT/regress/musl_dom0.sh"
 PLAN=2
 
 [ -x "$MUSL_DOM0_WL" ] ||

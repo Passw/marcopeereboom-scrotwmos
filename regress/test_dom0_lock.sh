@@ -44,7 +44,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-. "$ROOT/regress/bits_src.sh"
+. "$ROOT/regress/musl_dom0.sh"
 
 PLAN=9
 TESTAPP=${1:?usage: test_dom0_lock.sh <wl_testapp>}

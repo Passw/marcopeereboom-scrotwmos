@@ -253,7 +253,7 @@ plan_execute(struct plan *p)
 
 	/*
 	 * run_cmd resolves each tool from the fixed system PATH itself.  The
-	 * steps' own children (chroot's command, the bits script's tools)
+	 * steps' own children (chroot's command, the fill's tools)
 	 * resolve from the PATH they inherit, so set that one too -- every
 	 * one runs as root, so a hostile inherited PATH is fatal, not a
 	 * warning.

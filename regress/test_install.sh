@@ -17,12 +17,14 @@
 # swmtool install, end to end, against a file standing in for a disk.
 #
 # A blank image on a loop device is the disk; swmtool install partitions
-# it, lays a Void base with a kernel and GRUB, and provisions scrotwmos
-# through bits.sh -- the whole real, destructive path.  Then the image is
-# mounted back and read like a schema: the ESP carries a removable GRUB,
-# the root a kernel, an initramfs and grub.cfg, fstab names the label,
-# the login user and its group exist, and the scrotwmos tree and its
-# swm-wl service (with the keyboard on its launch env) are in place.
+# it and fills the root (swmtool fill byol: the Void base with a kernel
+# and GRUB, the userland, scrotwmos from the release's byol tree) -- the
+# whole real, destructive path.  Then the image is mounted back and read
+# like a schema: the ESP carries a removable GRUB, the root a kernel, an
+# initramfs and grub.cfg, fstab names the label, the login user (bash) and
+# its group exist, the rescue set is there, and the scrotwmos tree and
+# its swm-wl service (the glibc compositor, the keyboard on its launch
+# env) are in place, dhcpcd on and VT 2's getty off.
 #
 # Test box only: it needs root (partition, mkfs, loop, chroot), the Void
 # install tools, and a reachable repo for xbps.  Every one of those is a
@@ -30,27 +32,24 @@
 # under-qemu leg is the next step; this proves the bytes on the disk.
 #
 # usage: sh test_install.sh
+#   env: MIRROR  the repo the install fetches from (default the
+#                installer's, repo-fastly.voidlinux.org)
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
-BITS="$ROOT/installer/bits.sh"
 USER_NAME=installtest
 KBD=us
 HOSTNAME=installbox
 
 . "$ROOT/regress/tally.sh"
-PLAN=15
+PLAN=19
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-. "$ROOT/regress/bits_src.sh"
-[ -x "$MUSL_DOM0_WL" ] ||
-    skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
-[ -x "$ROOT/build/bin/scrotwmd/scrotwmd" ] || skip "no built scrotwmd (make)"
-# And byol's own glibc binaries, the ones bits.sh stages past the dom0 set.
-for _b in bin/swm-wl/swm-wl bin/swm-x11/swm-x11 bin/swm-web/swm-web \
-    bin/scrotwmctl/scrotwmctl installer/swmtool vmm/swm-vmm; do
+# byol's tree, the one list (mk-byol-tree.sh): its binaries built.
+for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
+    vmm/swm-vmm; do
 	[ -x "$ROOT/build/$_b" ] || skip "no built $_b (make && make vmm)"
 done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
@@ -95,11 +94,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-# bits.sh's inputs, staged here and never in the checkout's build/.  A
-# stage that fails stops the suite: an install from whatever is lying
-# around would prove the wrong binary.
-_why=$(bits_src_why "$WORK/src" byol)
-[ -z "$_why" ] || { fail "$_why"; exit 1; }
+# byol's tree, made here as the release makes it, never in the checkout's
+# build/.  One that fails stops the suite: an install from whatever is
+# lying around would prove the wrong binary.
+sh "$ROOT/scripts/appliance/mk-byol-tree.sh" "$WORK/release/byol" ||
+    { fail "mk-byol-tree.sh failed"; exit 1; }
 
 # An 8 GiB sparse image, on a partition-scanning loop device.
 truncate -s 8G "$IMG"
@@ -109,9 +108,7 @@ LOOP=$(sudo -n losetup -fP --show "$IMG") || {
 }
 
 # Build the answer file naming the loop device explicitly (it is blank).
-# byol by name: this proves the login user, its groups and the byol tree,
-# and an unset base is dom0, which has none of them.  The dom0
-# install is test_boot.sh's.
+# byol by name: an unset base is dom0, which takes worlds.
 cat > "$WORK/answer" <<EOF
 base = byol
 keyboard = $KBD
@@ -121,6 +118,7 @@ user = $USER_NAME
 password_hash = \$6\$rounds=4096\$abcd\$0123456789
 timezone = UTC
 EOF
+[ -z "${MIRROR:-}" ] || echo "repo = $MIRROR" >> "$WORK/answer"
 
 # The kernel's word first: the loop held as active swap -- an exclusive
 # claim that neither the mounts file nor sysfs holders show -- is refused
@@ -129,8 +127,8 @@ _held=""
 if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
     sudo -n swapon "$LOOP" 2>/dev/null; then
 	_held=1
-	sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
-	    SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$WORK/answer" \
+	sudo -n env SWM_TARGET="$TARGET" SWM_RELEASE="$WORK/release" \
+	    "$SWMTOOL" install "$WORK/answer" \
 	    > "$WORK/held.log" 2>&1
 	_rc=$?
 	sudo -n swapoff "$LOOP" 2>/dev/null || true
@@ -144,14 +142,14 @@ if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
 fi
 [ -n "$_held" ] || skip_note "mkswap/swapon on the loop failed" 1
 
-if sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
-    SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$WORK/answer" \
+if sudo -n env SWM_TARGET="$TARGET" SWM_RELEASE="$WORK/release" \
+    "$SWMTOOL" install "$WORK/answer" \
     > "$LOG" 2>&1; then
 	pass "swmtool install ran to completion"
 else
 	sed 's/^/    /' "$LOG" | tail -40
 	fail "swmtool install failed"
-	skip_note "install did not complete; skipping the on-disk checks" 13
+	skip_note "install did not complete; skipping the on-disk checks" 17
 	tally_done
 fi
 
@@ -190,9 +188,9 @@ sudo -n grep -qx "$HOSTNAME" "$CHECK/etc/hostname" 2>/dev/null \
 	&& pass "the hostname is set" \
 	|| fail "the hostname is not set"
 
-sudo -n grep -q "^$USER_NAME:" "$CHECK/etc/passwd" 2>/dev/null \
-	&& pass "the login user exists" \
-	|| fail "the login user is missing"
+sudo -n grep -q "^$USER_NAME:.*:/bin/bash$" "$CHECK/etc/passwd" 2>/dev/null \
+	&& pass "the login user exists, its shell bash" \
+	|| fail "the login user is missing, or not on bash"
 
 sudo -n grep -q "^kvm:.*[:,]$USER_NAME" "$CHECK/etc/group" 2>/dev/null \
 	&& pass "the user is in the kvm group" \
@@ -203,8 +201,19 @@ sudo -n test -L "$CHECK/etc/localtime" \
 	|| fail "the timezone is not set"
 
 sudo -n test -x "$CHECK/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl" \
+	&& sudo -n test -f "$CHECK/usr/lib/scrotwmos/scripts/kernel-verify.sh" \
 	&& pass "the scrotwmos tree is provisioned" \
 	|| fail "the scrotwmos tree is missing"
+
+[ "$(sudo -n readlink "$CHECK/usr/local/bin/swm-wl")" = \
+    /usr/lib/scrotwmos/build/bin/swm-wl/swm-wl ] \
+	&& pass "swm-wl is the glibc compositor, not the dom0's" \
+	|| fail "swm-wl links elsewhere"
+
+sudo -n sh -c 'for b in cryptsetup ddrescue nvme parted tmux; do
+	[ -x "$1/usr/bin/$b" ] || exit 1; done' _ "$CHECK" \
+	&& pass "the rescue and shell sets are installed" \
+	|| fail "a rescue or shell package is missing"
 
 sudo -n test -f "$CHECK/etc/sv/swm-wl/run" \
 	&& pass "the swm-wl runit service is installed" \
@@ -215,6 +224,13 @@ sudo -n grep -q "XKB_DEFAULT_LAYOUT" "$CHECK/etc/sv/swm-wl/run" 2>/dev/null \
 	    2>/dev/null \
 	&& pass "the keyboard rides onto the compositor's launch env" \
 	|| fail "the keyboard did not reach the service"
+
+[ "$(sudo -n readlink "$CHECK/etc/runit/runsvdir/default/dhcpcd")" = \
+    /etc/sv/dhcpcd ] && ! sudo -n test -L \
+    "$CHECK/etc/runit/runsvdir/default/agetty-tty2" \
+    && sudo -n test -f "$CHECK/etc/sv/agetty-tty2/down" \
+	&& pass "dhcpcd is on, VT 2's getty off" \
+	|| fail "dhcpcd off, or a getty on VT 2"
 
 sudo -n test -s "$CHECK/etc/scrotwmos/install-manifest.txt" \
 	&& pass "the package manifest was recorded (reproducibility)" \

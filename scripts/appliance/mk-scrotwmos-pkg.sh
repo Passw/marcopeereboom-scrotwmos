@@ -28,7 +28,6 @@
 # compositor uses; bundling only the data keeps the package (and the UKI it
 # feeds) lean.  One self-contained package drives every path:
 #   - the UKI initramfs-as-OS  (mkkernel -f host: extract the package)
-#   - the disk install         (plan.c / bits.sh: xbps-install)
 #   - updates                  (xbps-install -u scrotwmos)
 #
 # XXX bake the xkb keymap and

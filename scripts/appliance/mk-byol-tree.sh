@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# mk-byol-tree.sh -- byol's scrotwmos tree, the one list: what swmtool
+# fill byol copies under /usr/lib/scrotwmos, laid out as the launcher
+# walks it (session_launcher_tree_root: up from its binary to the
+# directory holding scripts/kernel-verify.sh).  The glibc compositor and
+# scrotwmctl, the static agent, swm-vmm, and the signed guest blob with
+# its index and the tree key.  mk-release.sh makes the release's; the
+# install suites make their own.
+#
+# usage: sh scripts/appliance/mk-byol-tree.sh <dir>
+#   env: BUILDDIR  the build tree (default build/ in the checkout)
+
+set -eu
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD="${BUILDDIR:-$REPO/build}"
+
+die() { echo "mk-byol-tree: $*" >&2; exit 1; }
+[ $# -eq 1 ] || die "usage: mk-byol-tree.sh <dir>"
+OUT=$1
+
+_guest=$(awk '$1 == "guest-std" { print $4; exit }' "$BUILD/kernel/index" \
+    2>/dev/null) || :
+[ -n "$_guest" ] || die "no guest-std in $BUILD/kernel/index (make kernel)"
+for _f in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
+    vmm/swm-vmm kernel/index kernel/index.sig "kernel/$_guest" \
+    "kernel/$_guest.sig"; do
+	[ -s "$BUILD/$_f" ] || die "no $BUILD/$_f (make && make vmm && make kernel)"
+done
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+install -D -m 0755 "$BUILD/bin/swm-wl/swm-wl" "$OUT/build/bin/swm-wl/swm-wl"
+install -D -m 0755 "$BUILD/bin/scrotwmctl/scrotwmctl" \
+    "$OUT/build/bin/scrotwmctl/scrotwmctl"
+install -D -m 0755 "$BUILD/agent/scrotwmd" "$OUT/build/bin/scrotwmd/scrotwmd"
+install -D -m 0755 "$BUILD/vmm/swm-vmm" "$OUT/build/vmm/swm-vmm"
+for _f in index index.sig "$_guest" "$_guest.sig"; do
+	install -D -m 0644 "$BUILD/kernel/$_f" "$OUT/build/kernel/$_f"
+done
+install -D -m 0644 "$REPO/kernel/keys/kernel.pub" "$OUT/kernel/keys/kernel.pub"
+install -D -m 0755 "$REPO/scripts/kernel-verify.sh" \
+    "$OUT/scripts/kernel-verify.sh"

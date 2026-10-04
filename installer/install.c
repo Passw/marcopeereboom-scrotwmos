@@ -97,33 +97,6 @@ exe_near(const char *rel)
 }
 
 /*
- * Locate bits.sh relative to the running binary, so a real install does
- * not depend on being run from the repo root.  Tries the build-tree
- * layout (<repo>/build/installer/swmtool -> <repo>/installer/bits.sh)
- * and an installed sibling, else the cwd-relative default.
- */
-static const char *
-resolve_bits(void)
-{
-	static const char *const	near[] = { "../../installer/bits.sh",
-	    "bits.sh" };
-	static char			buf[PATH_MAX];
-	char				*p;
-	size_t				 i;
-
-	for (i = 0; i < sizeof(near) / sizeof(near[0]); i++) {
-		if ((p = exe_near(near[i])) != NULL && access(p, R_OK) == 0 &&
-		    strlen(p) < sizeof(buf)) {
-			memcpy(buf, p, strlen(p) + 1);
-			free(p);
-			return (buf);
-		}
-		free(p);
-	}
-	return (INSTALL_BITS_DEFAULT);
-}
-
-/*
  * The --log, for appending: a regular file of this user's alone, 0600.
  * Not through a symlink; a FIFO fails the open (O_NONBLOCK, no reader)
  * rather than hang it, and one with a reader is no regular file; a second
@@ -173,6 +146,39 @@ install_usage(void)
 	    "                       <answer-file>\n"
 	    "exit: 0 installed, 1 failed once the disk was written, 2 a misuse,\n"
 	    "      3 refused before anything was written\n");
+}
+
+/*
+ * The LUKS passphrase at the terminal, twice, until the two agree and it
+ * is not empty; NULL when ask_secret refuses a line (the terminal ended,
+ * a line too long or holding a NUL: said).  No stdio buffer keeps what is
+ * typed: only ask_secret's, wiped.  Caller wipes and frees.
+ */
+static char *
+ask_passphrase(void)
+{
+	char	*p1, *p2;
+	int	 same;
+
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	for (;;) {
+		if ((p1 = ask_secret("Disk passphrase (LUKS)")) == NULL)
+			return (NULL);
+		if ((p2 = ask_secret("Again")) == NULL) {
+			explicit_bzero(p1, strlen(p1));
+			free(p1);
+			return (NULL);
+		}
+		same = strcmp(p1, p2) == 0;
+		explicit_bzero(p2, strlen(p2));
+		free(p2);
+		if (same && *p1 != '\0')
+			return (p1);
+		warnx(same ? "the passphrase is empty; again" :
+		    "they differ; again");
+		explicit_bzero(p1, strlen(p1));
+		free(p1);
+	}
 }
 
 /*
@@ -237,6 +243,28 @@ read_passphrase(const char *file)
 }
 
 /*
+ * byol's tree from the release, as fill byol copies it: its launcher
+ * marker there (the walk's root), and the compositor.  0, or -1 said.
+ */
+static int
+byol_tree_why(const char *tree)
+{
+	static const char *const	need[] = { "scripts/kernel-verify.sh",
+	    "build/bin/swm-wl/swm-wl" };
+	char				 p[PATH_MAX];
+	size_t				 i;
+
+	for (i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", tree, need[i]);
+		if (access(p, R_OK) != 0) {
+			warn("%s: byol's tree from the release", p);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
  * A pinned random (v4) UUID for the LUKS container, so fstab, crypttab and
  * the kernel cmdline can name it without depending on a value cryptsetup
  * produced -- and so it can later be the keys.wrap binding id.  Caller frees.
@@ -266,10 +294,11 @@ cmd_install(int argc, char **argv)
 	struct install_answer	 ans;
 	struct appliance	 app;
 	struct plan		 plan;
-	const char		*bits, *target, *passfile = NULL, *sysroot = NULL;
+	const char		*target, *passfile = NULL, *sysroot = NULL;
 	const char		*wpassfile = NULL, *logpath = NULL;
 	char			*disk = NULL, *passphrase = NULL;
-	char			*luks_uuid = NULL;
+	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
+	char			*tree = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 encrypt, have_plan = 0, worlds;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
@@ -281,7 +310,7 @@ cmd_install(int argc, char **argv)
 	 * What the install lays down has the modes it gives, not its caller's
 	 * umask: 022, which only ever takes bits away (a 0600 file stays so).
 	 * Set once, here, for the whole tree the install runs -- the plan's
-	 * tools, bits.sh, provision and each image's fill (swmtool fill), and
+	 * tools, provision and each image's fill (swmtool fill), and
 	 * the scripts and xbps it runs -- which inherits it: under a 077 one
 	 * every directory they made was closed to the session's uid.
 	 */
@@ -362,20 +391,6 @@ cmd_install(int argc, char **argv)
 	}
 
 	/*
-	 * A musl install (install_musl: the dom0 with no worlds) sets
-	 * XBPS_ARCH for the whole run so the non-chroot xbps-install steps
-	 * resolve the musl repo and packages.  It is inherited across chroot
-	 * into xbps-reconfigure too -- which is correct here only because the
-	 * target IS musl (same arch), not because chroot isolates it.  A glibc
-	 * install never sets it, so it stays x86_64.
-	 */
-	if (install_musl(ans.base == NULL || strcmp(ans.base, "dom0") == 0,
-	    ans.nworld)) {
-		if (setenv("XBPS_ARCH", "x86_64-musl", 1) != 0)
-			warn("setenv XBPS_ARCH");
-	}
-
-	/*
 	 * The tools' output to the log, opened once, here, and appended to:
 	 * swmtool's own lines and questions stay on its stdout and stderr.
 	 * A log that log_open refuses stops the install before the disk.
@@ -398,19 +413,35 @@ cmd_install(int argc, char **argv)
 	diskseq = disk_seq(sysroot, disk);
 
 	/*
-	 * SWM_BITS / SWM_TARGET are test hooks and only honoured when the
-	 * disk is a loop device (the test path).  A real-disk install runs
-	 * as root and must not let an inherited environment redirect
-	 * provisioning to an attacker's script or aim it at a live target,
-	 * so it uses the trusted defaults regardless of the environment.
+	 * What the install lays down from: the release beside this binary
+	 * (the stub, the signed image, its key and keymap, the agent, byol's
+	 * tree) and the fill this binary is.  SWM_TARGET, SWM_RELEASE and
+	 * SWM_FILL are test hooks, honoured on a loop device only (the test
+	 * path), and said aloud when they are: a real-disk install runs as
+	 * root and must not let an inherited environment aim it elsewhere.
 	 */
-	bits = resolve_bits();
 	target = INSTALL_TARGET;
+	rel = exe_near("../release");
+	self = exe_near(NULL);
 	if (disk_is_loop(disk)) {
-		if (getenv("SWM_BITS") != NULL)
-			bits = getenv("SWM_BITS");
 		if (getenv("SWM_TARGET") != NULL)
 			target = getenv("SWM_TARGET");
+		if (getenv("SWM_RELEASE") != NULL) {
+			free(rel);
+			rel = strdup(getenv("SWM_RELEASE"));
+			warnx("SWM_RELEASE: a test hook: the release from %s",
+			    rel != NULL ? rel : "?");
+		}
+		if (getenv("SWM_FILL") != NULL) {
+			free(self);
+			self = strdup(getenv("SWM_FILL"));
+			warnx("SWM_FILL: a test hook: every root filled by %s",
+			    self != NULL ? self : "?");
+		}
+	}
+	if (rel == NULL || self == NULL) {
+		warnx("no release directory beside swmtool, or no swmtool");
+		goto out;
 	}
 
 	/*
@@ -428,6 +459,14 @@ cmd_install(int argc, char **argv)
 	} else if (encrypt) {
 		passphrase = read_passphrase(passfile);
 		(void)unsetenv("SWM_LUKS_PASSPHRASE");	/* even on the file path */
+		/* None handed in: asked at the terminal (the media's). */
+		if (passphrase == NULL && passfile == NULL && !batch &&
+		    isatty(STDIN_FILENO)) {
+			if ((passphrase = ask_passphrase()) == NULL) {
+				warnx("encrypt = yes: no passphrase given");
+				goto out;
+			}
+		}
 		if (passphrase == NULL) {
 			warnx("encrypt = yes but no passphrase supplied "
 			    "(set SWM_LUKS_PASSPHRASE or --passphrase-file)");
@@ -451,34 +490,12 @@ cmd_install(int argc, char **argv)
 	}
 
 	if (worlds) {
-		/*
-		 * The appliance: what the install media release (the stub, the
-		 * signed image, its key and keymap, the agent), the worlds
-		 * made into provision's input, the fill this binary is.
-		 * SWM_RELEASE and SWM_FILL are test hooks, honoured on a loop
-		 * device only, as SWM_BITS, and said aloud when they are.
-		 */
+		/* The appliance: the worlds made into provision's input. */
 		struct appliance_target	 t;
 		struct appliance_calls	 calls;
-		char			*rel = exe_near("../release");
-		char			*self = exe_near(NULL);
 		char			 what[160];
 		int			 ok;
 
-		if (disk_is_loop(disk)) {
-			if (getenv("SWM_RELEASE") != NULL) {
-				free(rel);
-				rel = strdup(getenv("SWM_RELEASE"));
-				warnx("SWM_RELEASE: a test hook: the release "
-				    "from %s", rel != NULL ? rel : "?");
-			}
-			if (getenv("SWM_FILL") != NULL) {
-				free(self);
-				self = strdup(getenv("SWM_FILL"));
-				warnx("SWM_FILL: a test hook: every image "
-				    "filled by %s", self != NULL ? self : "?");
-			}
-		}
 		/*
 		 * The machine's firmware (firmware.h): fetched now, before the
 		 * ESP is sized; a dry run fetches nothing.  On a loop device
@@ -497,8 +514,6 @@ cmd_install(int argc, char **argv)
 		} else if (firmware_collect(ans.repo, &app.fw,
 		    &app.in.fw_len) != 0) {
 			warnx("firmware: out of memory");
-			free(rel);
-			free(self);
 			goto out;
 		}
 		app.in.fw = app.fw;
@@ -507,11 +522,8 @@ cmd_install(int argc, char **argv)
 		t.ram_bytes = appliance_ram();
 		t.esp = target;
 		t.fill = self;
-		ok = rel != NULL && self != NULL &&
-		    appliance_media(rel, &app.media) == 0 &&
+		ok = appliance_media(rel, &app.media) == 0 &&
 		    appliance_compute(&ans, &t, &app) == 0;
-		free(rel);
-		free(self);
 		if (!ok)
 			goto out;
 		(void)snprintf(what, sizeof(what), "lay the worlds down: "
@@ -525,9 +537,17 @@ cmd_install(int argc, char **argv)
 		calls.what = what;
 		if (plan_appliance(disk, &app.layout, &calls, &plan) != 0)
 			goto out;
-	} else if (plan_compute(&ans, disk, target, bits, passphrase,
-	    luks_uuid, &plan) != 0)
-		goto out;
+	} else {
+		/* byol: its root filled from the release's byol tree. */
+		if (asprintf(&tree, "%s/byol", rel) < 0) {
+			tree = NULL;
+			warn("asprintf");
+			goto out;
+		}
+		if (plan_compute(&ans, disk, target, self, tree, passphrase,
+		    luks_uuid, &plan) != 0)
+			goto out;
+	}
 	have_plan = 1;
 
 	/*
@@ -577,13 +597,11 @@ cmd_install(int argc, char **argv)
 		 * answer file; and everything provision will check, checked
 		 * now, before the disk is claimed or touched.
 		 */
-	} else if (!worlds && access(bits, R_OK) != 0) {
+	} else if (!worlds && byol_tree_why(tree) != 0) {
 		/*
-		 * byol provisions scrotwmos with bits.sh, last: with none
-		 * here (the install media carries none), it would erase the
-		 * disk and then fail.  Refused before the disk.
+		 * byol's tree, from the release: with none, the install would
+		 * erase the disk and then fail.  Refused before the disk.
 		 */
-		warn("%s: the byol provisioning script", bits);
 	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0) {
 		/*
 		 * Not the disk the gates passed, or the kernel holds it: in
@@ -605,6 +623,9 @@ out:
 	if (have_plan)
 		plan_free(&plan);
 	free(disk);
+	free(rel);
+	free(self);
+	free(tree);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
 	if (diskfd >= 0)

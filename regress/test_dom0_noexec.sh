@@ -46,7 +46,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-. "$ROOT/regress/bits_src.sh"
+. "$ROOT/regress/musl_dom0.sh"
 
 PLAN=6
 NSTEST=${1:?usage: test_dom0_noexec.sh <test_session_ns>}

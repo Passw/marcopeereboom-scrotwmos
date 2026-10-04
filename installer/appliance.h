@@ -305,5 +305,14 @@ int	cmd_fill(int argc, char **argv);
  */
 int	fill_root_files(int rootfd, const char *agent, const char *tool,
 	    const char *session, int home, int rescue);
+/*
+ * What C lays in a byol root, rootfd mounted at mnt (swmtool fill byol):
+ * the tree under /usr/lib/scrotwmos, root's, swm-wl and scrotwmctl on
+ * PATH, the compositor's config and runit service for user with
+ * keyboard, the swm-wl and dhcpcd services on, VT 2's getty off.  0, or
+ * -1 with the reason on stderr.
+ */
+int	fill_byol_files(int rootfd, const char *mnt, const char *user,
+	    const char *keyboard, const char *tree);
 
 #endif /* SWMTOOL_APPLIANCE_H */

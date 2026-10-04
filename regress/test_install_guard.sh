@@ -53,6 +53,7 @@ trap 'exit 1' INT TERM HUP
 # A well-formed answer naming a real (non-loop) device that does not
 # exist on this box, so nothing can be harmed even if the guard failed.
 cat > "$WORK/answer" <<'EOF'
+base = byol
 keyboard = us
 disk = /dev/swmtool-guard-not-a-real-disk
 hostname = guardbox
@@ -239,6 +240,7 @@ rc=$?
 
 # 5: encrypt = yes with no passphrase is refused (before any disk work).
 cat > "$WORK/enc" <<'EOF'
+base = byol
 keyboard = us
 disk = /dev/swmtool-guard-not-a-real-disk
 hostname = guardbox

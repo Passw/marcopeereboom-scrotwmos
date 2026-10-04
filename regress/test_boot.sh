@@ -24,20 +24,23 @@
 #     image really unlocks and boots -- not just that the on-disk artifacts
 #     look right.
 #
-# serial_console is a real dom0 feature, so nothing is tampered with after
-# the install.  swm-wl itself does not composite headless (no VT/DRM to
+# The install is a byol (the Void base, its kernel and GRUB, filled by
+# swmtool fill byol from a byol tree made here).  serial_console is a real
+# install answer, so nothing is tampered with after the install.  swm-wl
+# itself does not composite headless (no VT/DRM to
 # observe here); that is proven on real glass, not in this test.
 #
 # Test box only: root, the Void toolchain, a repo, /dev/kvm and the edk2
 # firmware -- each a clean skip when absent.
 #
 # usage: sh test_boot.sh
+#   env: MIRROR  the repo the install fetches from (default the
+#                installer's, repo-fastly.voidlinux.org)
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
-BITS="$ROOT/installer/bits.sh"
 DRIVER="$ROOT/build/regress/qemu_console"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
@@ -48,10 +51,11 @@ CRYPT_PASS="correct horse battery staple"
 PLAN=7
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-. "$ROOT/regress/bits_src.sh"
-[ -x "$MUSL_DOM0_WL" ] ||
-    skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
-[ -x "$ROOT/build/bin/scrotwmd/scrotwmd" ] || skip "no built scrotwmd (make)"
+# byol's tree, the one list (mk-byol-tree.sh): its binaries built.
+for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
+    vmm/swm-vmm; do
+	[ -x "$ROOT/build/$_b" ] || skip "no built $_b (make && make vmm)"
+done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
@@ -92,11 +96,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-# bits.sh's inputs, staged here and never in the checkout's build/.  A
-# stage that fails stops the suite: an install from whatever is lying
-# around would prove the wrong binary.
-_why=$(bits_src_why "$WORK/src" dom0)
-[ -z "$_why" ] || { fail "$_why"; exit 1; }
+# byol's tree, made here as the release makes it, never in the checkout's
+# build/.  One that fails stops the suite: an install from whatever is
+# lying around would prove the wrong binary.
+sh "$ROOT/scripts/appliance/mk-byol-tree.sh" "$WORK/release/byol" ||
+    { fail "mk-byol-tree.sh failed"; exit 1; }
 
 # build_image <tag> <img> <hostname> <encrypt:yes|no> -- writes an answer,
 # installs onto a fresh loop-backed image, detaches the loop.  Returns 0 on
@@ -113,12 +117,14 @@ build_image() {
 	LOOP=$(sudo -n losetup -fP --show "$_img") || return 1
 
 	{
+		printf 'base = byol\n'
 		printf 'keyboard = us\n'
 		printf 'disk = %s\n' "$LOOP"
 		printf 'hostname = %s\n' "$_host"
 		printf 'user = marco\n'
 		printf 'password_hash = $6$rounds=4096$abcd$0123456789\n'
 		printf 'timezone = UTC\n'
+		[ -z "${MIRROR:-}" ] || printf 'repo = %s\n' "$MIRROR"
 		printf 'serial_console = ttyS0,115200\n'
 		[ "$_enc" = yes ] && printf 'encrypt = yes\n'
 	} > "$_ans"
@@ -128,8 +134,8 @@ build_image() {
 	else
 		_penv="SWM_IGNORED=1"
 	fi
-	if sudo -n env "$_penv" SWM_TARGET="$_target" SWM_BITS="$BITS" \
-	    SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$_ans" \
+	if sudo -n env "$_penv" SWM_TARGET="$_target" \
+	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$_ans" \
 	    > "$_ilog" 2>&1; then
 		_rc=0
 	else

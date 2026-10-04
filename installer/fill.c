@@ -29,6 +29,14 @@
  *	root 0755, the session agent, and in a rescue root this swmtool,
  *	which rescue runs to update the boot (swmtool upgrade).
  *
+ *   swmtool fill byol <repo> <sets> <user> <keyboard> <tree> <mnt>
+ *	A byol root, filled as a world root is: the Void base with its
+ *	kernel and GRUB, the session essentials, the rescue set, the sets
+ *	and the compositor's runtime (packages_script); in C the locales,
+ *	foot's font, the scrotwmos tree (tree: the release's byol, laid
+ *	out as the launcher walks it), the compositor's config and runit
+ *	service for user on VT 2, dhcpcd enabled, VT 2's getty not.
+ *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
  *
@@ -57,19 +65,23 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The packages every world root has: the base and a session's essentials. */
-static const char *const	root_base[] = {
-	"base-container",
-	/* a shell, a terminal, a menu, the bus */
-	"bash", "loksh", "foot", "wmenu", "dbus",
-	/* fonts, and X clients through xwayland */
-	"terminus-font", "dejavu-fonts-ttf", "xorg-server-xwayland",
-	"xwayland-satellite",
-	/* the screenshots MOD+s and MOD+Shift+s spawn */
-	"grim",
-	/* the software GL runtime apps need, and TLS roots */
-	"mesa-dri", "ca-certificates",
+/* A world root's base; the session's essentials are answer_essentials. */
+static const char *const	root_base[] = { "base-container", NULL };
+
+/*
+ * byol's: Void with its kernel and GRUB (linux7.2 by name, linux-base for
+ * dracut), and the glibc compositor's runtime -- wlroots0.20 brings its
+ * libraries, fontconfig and xkeyboard-config its font and keymap lookups.
+ */
+static const char *const	byol_base[] = {
+	"base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
+	"wlroots0.20", "fontconfig", "xkeyboard-config", NULL
 };
+
+/* Where byol's scrotwmos tree goes: the launcher walks up to its root. */
+#define FILL_BYOL_TREE		"usr/lib/scrotwmos"
+
+static int	copy_tree(const char *, const char *, uid_t);
 
 /* The locale a world's image names its default. */
 #define FILL_LOCALE		"en_US.UTF-8"
@@ -82,6 +94,8 @@ fill_usage(void)
 {
 	fprintf(stderr, "usage: swmtool fill root <repo> <agent> <session> "
 	    "<sets> <apps> <home|nohome> <mnt>\n"
+	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
+	    "<mnt>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n");
 }
@@ -239,27 +253,29 @@ read_at(int dirfd, const char *name, size_t *lenp)
 }
 
 /*
- * A world root's packages, one command (sh -c, embedded: no file to change
- * under us): <root> <repo> <package>....  The repo keys this system
- * trusts, then the packages from repo into root (fetched once into this
- * system's cache, so a second slot installs locally).
+ * A root's packages, one command (sh -c, embedded: no file to change
+ * under us): <root> <repo> <cache> <package>....  The repo keys this
+ * system trusts, then the packages from repo into root, fetched into
+ * cache: a world's, this system's, so a second slot installs locally; a
+ * byol's, its own disk's, never the install media's memory.
  */
 static const char	packages_script[] =
 	"set -eu\n"
-	"root=$1 repo=$2\n"
-	"shift 2\n"
+	"root=$1 repo=$2 cache=$3\n"
+	"shift 3\n"
 	"mkdir -p \"$root/var/db/xbps/keys\"\n"
 	"cp /var/db/xbps/keys/*.plist \"$root/var/db/xbps/keys/\"\n"
-	"xbps-install -S -y -r \"$root\" -R \"$repo\" -c /var/cache/xbps "
+	"xbps-install -S -y -r \"$root\" -R \"$repo\" -c \"$cache\" "
 	"\"$@\"\n";
 
 /*
- * The packages script on mnt: the base, the world's own packages (apps,
- * a comma list) and the sets' packages, from repo.
+ * The packages script on mnt, fetched into cache: the base
+ * (NULL-terminated), the session essentials, the world's own packages
+ * (apps, a comma list) and the sets' packages, from repo.
  */
 static int
-root_packages(const char *repo, const char *sets, const char *apps,
-    const char *mnt)
+root_packages(const char *repo, const char *const *base, const char *sets,
+    const char *apps, const char *mnt, const char *cache)
 {
 	const char	*av[FILL_ARGS_MAX + 1];
 	char		*words = NULL, *set, *p, *setlist;
@@ -272,8 +288,11 @@ root_packages(const char *repo, const char *sets, const char *apps,
 	av[n++] = "packages";
 	av[n++] = mnt;
 	av[n++] = repo;
-	for (i = 0; i < sizeof(root_base) / sizeof(root_base[0]); i++)
-		av[n++] = root_base[i];
+	av[n++] = cache;
+	for (i = 0; base[i] != NULL; i++)
+		av[n++] = base[i];
+	for (i = 0; answer_essentials[i] != NULL; i++)
+		av[n++] = answer_essentials[i];
 	if ((setlist = strdup(sets)) == NULL ||
 	    (words = strdup(apps)) == NULL) {
 		warn("strdup");
@@ -546,7 +565,8 @@ fill_root(int argc, char **argv)
 		    "(or none), home or nohome");
 		return (2);
 	}
-	if (root_packages(repo, sets, apps, mnt) != 0)
+	if (root_packages(repo, root_base, sets, apps, mnt,
+	    "/var/cache/xbps") != 0)
 		return (1);
 	if ((rootfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -566,6 +586,211 @@ fill_root(int argc, char **argv)
 
 		rc = run_tool("locales", av, NULL) != 0 ? 1 : 0;
 	}
+	return (rc);
+}
+
+/*
+ * byol's compositor: its config, and its runit service, run as root at
+ * boot: it names the user the root monitor drops the compositor to and
+ * the keyboard (both words the answer checked, quoted all the same), and
+ * runs it on VT 2 with its own monitor as the seat -- no logind, no
+ * seatd, no getty there.  It picks its renderer (GLES, else pixman).
+ */
+static const char	byol_conf[] =
+    "# scrotwmos byol -- written by swmtool install.\n"
+    "modkey\t\t\t= Mod4\n"
+    "session_default\t\t= host\n"
+    "bar_enabled\t\t= 1\n"
+    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+    "program[term]\t\t= foot\n"
+    "bind[term]\t\t= MOD+Shift+Return\n";
+static const char	byol_run[] =
+    "exec 2>&1\n"
+    "export PATH=/usr/local/bin:/usr/bin:/bin\n"
+    "\n"
+    "# KVM plumbing for the VM tier (nested KVM on capable hardware).\n"
+    "modprobe kvm_intel 2>/dev/null || modprobe kvm_amd 2>/dev/null || true\n"
+    "if [ -e /dev/kvm ]; then\n"
+    "\tchgrp kvm /dev/kvm 2>/dev/null || true\n"
+    "\tchmod 660 /dev/kvm 2>/dev/null || true\n"
+    "fi\n"
+    "\n"
+    "# The identity the root monitor drops the compositor to: privsep\n"
+    "# learns it by SUDO_UID/GID, as from sudo.\n"
+    "U=$(id -u \"$SWM_USER\") && G=$(id -g \"$SWM_USER\") ||\n"
+    "    { echo \"swm-wl: no user $SWM_USER\"; exit 1; }\n"
+    "export SUDO_UID=\"$U\" SUDO_GID=\"$G\"\n"
+    "export HOME=\"/home/$SWM_USER\" USER=\"$SWM_USER\" "
+    "LOGNAME=\"$SWM_USER\"\n"
+    "export XKB_DEFAULT_LAYOUT=\"$SWM_KEYBOARD\"\n"
+    "\n"
+    "# No logind, so nothing makes /run/user/$U.\n"
+    "export XDG_RUNTIME_DIR=/run/swm\n"
+    "mkdir -p \"$XDG_RUNTIME_DIR\"\n"
+    "chown \"$U:$G\" \"$XDG_RUNTIME_DIR\"\n"
+    "chmod 700 \"$XDG_RUNTIME_DIR\"\n"
+    "\n"
+    "# The root monitor is the seat server.\n"
+    "export SEATD_SOCK=/run/scrotwmos/seat.sock\n"
+    "export LIBSEAT_BACKEND=seatd\n"
+    "\n"
+    "# VT 2; the compositor's words to its log, line-buffered, the log\n"
+    "# truncated per start.\n"
+    "export SWM_VT=2\n"
+    "exec openvt -c 2 -f -s -w -- sh -c \\\n"
+    "    'exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
+    "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1'\n";
+
+/* What byol's PATH runs from the tree: <name> -> tree/<rel>. */
+static const char *const	byol_links[][2] = {
+	{ "swm-wl", "build/bin/swm-wl/swm-wl" },
+	{ "scrotwmctl", "build/bin/scrotwmctl/scrotwmctl" }
+};
+
+/* A link name -> to in rel under rootfd, replacing one there.  0, or -1. */
+static int
+link_in(int rootfd, const char *rel, const char *name, const char *to)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, rel) != 0 || (d = dir_in(rootfd, rel)) < 0) {
+		warnx("%s in the image", rel);
+		return (-1);
+	}
+	(void)unlinkat(d, name, 0);
+	if ((rc = symlinkat(to, d, name)) != 0)
+		warn("%s/%s in the image", rel, name);
+	(void)close(d);
+	return (rc);
+}
+
+int
+fill_byol_files(int rootfd, const char *mnt, const char *user,
+    const char *keyboard, const char *tree)
+{
+	char	 path[PATH_MAX], to[PATH_MAX], *run = NULL;
+	size_t	 i;
+	int	 d, rc = -1;
+
+	/*
+	 * The tree, its filler's -- root's, as install runs -- and no one
+	 * else's to write: the launcher refuses one others can write.
+	 */
+	if (dirs_in(rootfd, FILL_BYOL_TREE) != 0 ||
+	    under(path, sizeof(path), mnt, FILL_BYOL_TREE) != 0 ||
+	    copy_tree(tree, path, geteuid()) != 0)
+		return (-1);
+	for (i = 0; i < sizeof(byol_links) / sizeof(byol_links[0]); i++) {
+		(void)snprintf(to, sizeof(to), "/" FILL_BYOL_TREE "/%s",
+		    byol_links[i][1]);
+		if (link_in(rootfd, "usr/local/bin", byol_links[i][0], to) != 0)
+			return (-1);
+	}
+	if (dirs_in(rootfd, "etc/scrotwmos") != 0 ||
+	    (d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
+		warn("etc/scrotwmos in the image");
+		return (-1);
+	}
+	rc = file_at(d, "swm-wl.conf", byol_conf, strlen(byol_conf), 0644);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	if (asprintf(&run, "#!/bin/sh\nSWM_USER='%s'\nSWM_KEYBOARD='%s'\n%s",
+	    user, keyboard, byol_run) < 0) {
+		warn("asprintf");
+		return (-1);
+	}
+	rc = -1;
+	if (dirs_in(rootfd, "etc/sv/swm-wl") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {
+		warn("etc/sv/swm-wl in the image");
+		goto out;
+	}
+	rc = file_at(d, "run", run, strlen(run), 0755);
+	(void)close(d);
+	if (rc != 0)
+		goto out;
+	/*
+	 * The services: the compositor, and dhcpcd (byol is on the host's
+	 * DHCP; base-system carries it and its service).  VT 2 is the
+	 * compositor's: its getty goes, the others stay, for the users.  Its
+	 * down file keeps it gone: runit-void's post-install links
+	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
+	 */
+	rc = -1;
+	if (link_in(rootfd, "etc/runit/runsvdir/default", "swm-wl",
+	    "/etc/sv/swm-wl") != 0 || link_in(rootfd,
+	    "etc/runit/runsvdir/default", "dhcpcd", "/etc/sv/dhcpcd") != 0)
+		goto out;
+	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/agetty-tty2")) < 0) {
+		warn("etc/sv/agetty-tty2 in the image");
+		goto out;
+	}
+	if (file_at(d, "down", "", 0, 0644) != 0) {
+		(void)close(d);
+		goto out;
+	}
+	(void)close(d);
+	if ((d = dir_in(rootfd, "etc/runit/runsvdir/default")) < 0) {
+		warn("etc/runit/runsvdir/default in the image");
+		goto out;
+	}
+	if (unlinkat(d, "agetty-tty2", 0) != 0 && errno != ENOENT)
+		warn("agetty-tty2 in the image");
+	else
+		rc = 0;
+	(void)close(d);
+out:
+	free(run);
+	return (rc);
+}
+
+/* A byol root. */
+static int
+fill_byol(int argc, char **argv)
+{
+	const char	*repo, *user, *keyboard, *tree, *mnt;
+	char		*sets = NULL, cache[PATH_MAX];
+	int		 rootfd, rc = 1;
+
+	if (argc != 7) {
+		fill_usage();
+		return (2);
+	}
+	repo = argv[1];
+	user = argv[3];
+	keyboard = argv[4];
+	tree = argv[5];
+	mnt = argv[6];
+	if (mnt[0] != '/' || tree[0] != '/' || !answer_valid("repo", repo) ||
+	    !answer_valid("packages", argv[2]) || !answer_valid("user", user) ||
+	    !answer_valid("keyboard", keyboard)) {
+		warnx("fill byol: a repo, the package sets, a login, a "
+		    "keyboard, a tree and a mount by absolute path");
+		return (2);
+	}
+	/* The rescue set always: a byol is its own rescue. */
+	if (asprintf(&sets, "%s%s", argv[2], answer_has_set(argv[2],
+	    "rescue") ? "" : ",rescue") < 0) {
+		warn("asprintf");
+		return (1);
+	}
+	if (under(cache, sizeof(cache), mnt, "var/cache/xbps") != 0 ||
+	    root_packages(repo, byol_base, sets, "", mnt, cache) != 0)
+		goto out;
+	if ((rootfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", mnt);
+		goto out;
+	}
+	/* The locale enabled: the plan's xbps-reconfigure generates it. */
+	if (root_locale(rootfd) == 0 && root_desktop(rootfd) == 0 &&
+	    fill_byol_files(rootfd, mnt, user, keyboard, tree) == 0)
+		rc = 0;
+	(void)close(rootfd);
+out:
+	free(sets);
 	return (rc);
 }
 
@@ -622,7 +847,7 @@ copy_tree(const char *from, const char *to, uid_t uid)
 			if (symlink(link, dst) != 0)
 				rc = -1;
 		} else
-			continue;	/* no device or fifo in a home */
+			continue;	/* no device or fifo: a home, a tree */
 		if (rc == 0 && lchown(dst, uid, uid) != 0)
 			rc = -1;
 		if (rc != 0)
@@ -672,6 +897,8 @@ cmd_fill(int argc, char **argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "root") == 0)
 		return (fill_root(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol") == 0)
+		return (fill_byol(argc - 1, argv + 1));
 	/*
 	 * jail: fill root's own words, run by rescue's swmtool in a jail of
 	 * rescue's tools around the image (upgrade_fill_jail), its package

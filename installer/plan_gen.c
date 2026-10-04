@@ -535,7 +535,7 @@ show_pkgsets(void)
  * and its own packages, each in repo (repo_has), written to f as world
  * keys.
  */
-static int	repo_has(const char *, const char *, const char *, int, char *,
+static int	repo_has(const char *, const char *, const char *, char *,
 		    size_t, char *, char **);
 
 static void
@@ -607,8 +607,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		    "32: letters, digits and ._+-");
 		if ((cp = strdup(apps)) == NULL)
 			err(1, "strdup");
-		/* The worlds are glibc (install_musl). */
-		if (!(ok = apps[0] == '\0' || repo_has(fetch, query, repo, 0,
+		if (!(ok = apps[0] == '\0' || repo_has(fetch, query, repo,
 		    arch, sizeof(arch), cp, &bad))) {
 			/* No name asked: the index itself was not read. */
 			if (bad == NULL)
@@ -762,7 +761,7 @@ quiet(const char *const av[])
 }
 
 /*
- * Does repo hold the packages' index, <arch>[-musl]-repodata, as xbps
+ * Does repo hold the packages' index, <arch>-repodata (glibc), as xbps
  * reads it?  A path is looked at; a URL is fetched by fetch (xbps-fetch,
  * or a test's stand-in) into a directory of our own.  And each of pkgs (a
  * comma list, cut up; NULL: none), asked of query (xbps-query, or a
@@ -770,8 +769,8 @@ quiet(const char *const av[])
  * index's name, *bad the package not there, for the caller to say.
  */
 static int
-repo_has(const char *fetch, const char *query, const char *repo, int musl,
-    char *arch, size_t alen, char *pkgs, char **bad)
+repo_has(const char *fetch, const char *query, const char *repo, char *arch,
+    size_t alen, char *pkgs, char **bad)
 {
 	struct utsname	 u;
 	struct stat	 sb;
@@ -782,8 +781,8 @@ repo_has(const char *fetch, const char *query, const char *repo, int musl,
 	int		 ok;
 
 	*bad = NULL;
-	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s%s-repodata",
-	    u.machine, musl ? "-musl" : "") >= alen ||
+	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s-repodata",
+	    u.machine) >= alen ||
 	    (size_t)snprintf(url, sizeof(url), "%s/%s", repo, arch) >=
 	    sizeof(url))
 		return (0);
@@ -812,7 +811,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 {
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	char			*adv, *s = NULL, *bad, arch[64];
-	int			 fill, musl;
+	int			 fill;
 
 	adv = ask_choice("\nAdvanced questions", yesno, "no");
 	if (strcmp(adv, "yes") == 0) {
@@ -851,19 +850,13 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			fprintf(f, "swap_fill      = %s\n", s);
 			free(s);
 		}
-		/*
-		 * The mirror for the packages' libc (install_musl).  The
-		 * worlds are asked after this, and the wizard's dom0 has at
-		 * least WIZARD_DOM0_WORLDS_MIN (ask_worlds asks an A/B first).
-		 */
-		musl = install_musl(dom0, dom0 ? WIZARD_DOM0_WORLDS_MIN : 0);
 		/* Asked again until it holds the packages: never at the end. */
 		for (;;) {
 			s = ask_valid(dom0 ? "Package repository (the worlds' "
-			    "packages)" : "Package repository", musl ?
-			    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT,
-			    "repo", 0, "an https URL or an absolute path");
-			if (repo_has(fetch, NULL, s, musl, arch, sizeof(arch),
+			    "packages)" : "Package repository",
+			    INSTALL_REPO_DEFAULT, "repo", 0,
+			    "an https URL or an absolute path");
+			if (repo_has(fetch, NULL, s, arch, sizeof(arch),
 			    NULL, &bad))
 				break;
 			warnx("'%s' has no %s: not a package repository "
@@ -875,7 +868,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		fprintf(f, "repo           = %s\n", s);
 	}
 	free(adv);
-	/* Not asked: the worlds' (glibc, install_musl). */
+	/* Not asked: the default mirror. */
 	if (s == NULL && (s = strdup(INSTALL_REPO_DEFAULT)) == NULL)
 		err(1, "strdup");
 	return (s);
@@ -981,12 +974,11 @@ cmd_plan(int argc, char **argv)
 		err(1, "open_memstream");
 
 	/*
-	 * The type of install, then the required details.  On the install
-	 * media -- its mark, not a release directory, which a build box has
-	 * beside this binary too -- it is the appliance, not asked: the media
-	 * carries no byol provisioning.  The media runs the install itself,
-	 * so there the screen never speaks of this tool.  The release
-	 * directory gives a dom0 its keymap, on the media or off it.
+	 * The type of install first, then the required details, on the
+	 * install media and off it.  The media -- its mark, not a release
+	 * directory, which a build box has beside this binary too -- runs the
+	 * install itself, so there the screen never speaks of this tool.  The
+	 * release directory gives a dom0 its keymap, on the media or off it.
 	 */
 	if (release != NULL) {
 		if ((rel = strdup(release)) == NULL)
@@ -999,13 +991,8 @@ cmd_plan(int argc, char **argv)
 	else
 		printf("swmtool plan -- answer the install questions; writes "
 		    "%s\n", out != NULL ? out : "the plan to stdout");
-	if (media) {
-		if ((base = strdup("dom0")) == NULL)
-			err(1, "strdup");
-		printf("Install: dom0, the appliance (the install media)\n");
-	} else
-		base = ask_choice("Install (dom0: the appliance, worlds; byol: "
-		    "Void with scrotwm)", bases, "dom0");
+	base = ask_choice("Install (dom0: the appliance, worlds; byol: "
+	    "Void with scrotwm)", bases, "dom0");
 	dom0 = strcmp(base, "dom0") == 0;
 	if (dom0) {
 		/*
@@ -1077,7 +1064,8 @@ cmd_plan(int argc, char **argv)
 		    "packages", 0, "known sets, each once, comma separated");
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
-		if (strcmp(encrypt, "yes") == 0)
+		/* On the media, install asks it at the terminal. */
+		if (strcmp(encrypt, "yes") == 0 && !media)
 			printf("\nNote: the LUKS passphrase is entered at "
 			    "install time (swmtool install --passphrase-file), "
 			    "never stored here.\n");

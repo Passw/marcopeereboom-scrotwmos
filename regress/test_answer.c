@@ -91,6 +91,8 @@ streq(const char *a, const char *b)
 
 /* The dom0 part every world case shares. */
 #define D	"keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n"
+/* A dom0's least: one A/B world. */
+#define DW	D "world[ab] = ab\nworld_users[ab] = a,b\n"
 /* The stick's worlds: A/B, rescue, decoy. */
 #define W4	"world[ab] = ab\nworld_users[ab] = marco,marcob\n" \
 		"world_packages[ab] = shell,firefox,c-development\n" \
@@ -147,9 +149,10 @@ test_worlds(void)
 	    "swap: under the floor, no unit, another unit, seven digits, "
 	    "a sign, a leading zero are refused");
 #define B	"base = byol\n" D "user = u\npassword_hash = $6$abc$def\n"
-	check(parses(D) && parses(B) && !parses(D "swap = 1G\n") &&
-	    !parses(B "swap = 1G\n"),
-	    "swap: refused for an answer with no worlds (each parses without)");
+	check(!parses(D) && !parses(D "user = u\npassword_hash = $6$abc$def\n"),
+	    "worlds: a dom0 with no world is refused, a login or not");
+	check(parses(B) && !parses(B "swap = 1G\n"),
+	    "swap: refused for a byol (which parses without)");
 	check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);
@@ -164,8 +167,7 @@ test_worlds(void)
 	    !parses(D W4 "swap_fill = YES\n") &&
 	    !parses(D W4 "swap_fill = no\nswap_fill = no\n"),
 	    "swap_fill: empty, 1, YES and a second one are refused");
-	check(!parses(D "swap_fill = no\n") && !parses(B "swap_fill = yes\n"),
-	    "swap_fill: refused for an answer with no worlds");
+	check(!parses(B "swap_fill = yes\n"), "swap_fill: refused for a byol");
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
 	check(parse(D W5 "share = ab,work\n", &ans) == 0 &&
 	    streq(ans.share, "ab,work") && parses(D W5 "share = work,ab\n") &&
@@ -186,8 +188,7 @@ test_worlds(void)
 	    !parses(D W5 "share = ab,\n") && !parses(D W5 "share = Ab,work\n"),
 	    "share: an unknown world, the decoy, rescue, a world twice, one "
 	    "world, empty, a bad name are refused");
-	check(!parses(D "share = ab,work\n") && !parses(B "share = ab,work\n"),
-	    "share: refused for an answer with no worlds");
+	check(!parses(B "share = ab,work\n"), "share: refused for a byol");
 	{
 		const char	*ab[2] = { "ab", "work" };
 
@@ -302,7 +303,7 @@ test_worlds(void)
 		"password_hash = $6$abc$def\ntimezone = UTC\n"
 	check(!parses(B "world[ab] = ab\nworld_users[ab] = a,b\n"),
 	    "byol: a world is refused");
-	check(!parses(D "packages = shell\n"),
+	check(!parses(D W4 "packages = shell\n"),
 	    "dom0: the flat packages key is refused (worlds have theirs)");
 	check(parse(B, &ans) == 0 && streq(ans.packages, "shell"),
 	    "byol: packages defaults to the shell set");
@@ -485,7 +486,7 @@ test_network(void)
 	struct install_answer	ans;
 
 #define S	"network = static\n"
-	check(parse(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	check(parse(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 192.168.1.1,9.9.9.9\n", &ans) == 0 &&
 	    streq(ans.network, "static") &&
 	    streq(ans.address, "192.168.1.20/24") &&
@@ -493,32 +494,33 @@ test_network(void)
 	    streq(ans.dns, "192.168.1.1,9.9.9.9"),
 	    "network: a static address parses");
 	answer_free(&ans);
-	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"),
+	check(!parses(DW S "address = 192.168.1.20/24\n"
+	    "gateway = 192.168.1.1\n"),
 	    "network: static with no dns is refused");
-	check(!parses(D "address = 192.168.1.20/24\n"),
+	check(!parses(DW "address = 192.168.1.20/24\n"),
 	    "network: an address with dhcp is refused");
-	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.2.1\n"
+	check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.2.1\n"
 	    "dns = 9.9.9.9\n"),
 	    "network: a gateway off the subnet is refused");
-	check(!parses(D S "address = 192.168.1.20/24\n"
+	check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.20\ndns = 9.9.9.9\n"),
 	    "network: the address as its own gateway is refused");
 	/* A /31 has no host that is neither its network nor its broadcast
 	 * address, so the host rule refuses it before the prefix bound can. */
-	check(!parses(D S "address = 192.168.1.20/31\ngateway = 192.168.1.21\n"
+	check(!parses(DW S "address = 192.168.1.20/31\ngateway = 192.168.1.21\n"
 	    "dns = 9.9.9.9\n"), "network: a /31 is refused");
-	check(!parses(D S "address = 192.168.1.0/24\ngateway = 192.168.1.1\n"
+	check(!parses(DW S "address = 192.168.1.0/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"), "network: the network address is refused");
-	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4\n"),
 	    "network: four name servers are refused");
-	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9;reboot\n") &&
-	    !parses(D S "address = 192.168.1.x/24\ngateway = 192.168.1.1\n"
+	    !parses(DW S "address = 192.168.1.x/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"),
 	    "network: an address that is not a dotted quad is refused");
-	check(!parses(D "network = wifi\n"), "network: only dhcp or static");
-	check(parse(D "allow_hotplug = yes\n", &ans) == 0 &&
+	check(!parses(DW "network = wifi\n"), "network: only dhcp or static");
+	check(parse(DW "allow_hotplug = yes\n", &ans) == 0 &&
 	    streq(ans.allow_hotplug, "yes"), "allow_hotplug = yes is taken");
 	answer_free(&ans);
 #undef S
@@ -558,36 +560,36 @@ test_edges(void)
 	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "encrypt = no\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\nuser = u\n") &&
-	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
-	    "session = container\n"),
-	    "edges: a dom0 with worlds takes no encrypt, user or session");
+	    !parses(DW "session = container\n") && !parses(DW "gpu = yes\n"),
+	    "edges: a dom0 takes no encrypt or user; session and gpu are no "
+	    "keys");
 #define S	"network = static\n"
-	check(!parses(D S "address = 192.168.1.20/24\n"
+	check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.255\ndns = 9.9.9.9\n") &&
-	    !parses(D S "address = 192.168.1.20/24\n"
+	    !parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.0\ndns = 9.9.9.9\n"),
 	    "edges: the subnet's broadcast or network address as gateway is "
 	    "refused");
-	check(!parses(D S "address = 192.168.1.255/24\ngateway = 192.168.1.1\n"
+	check(!parses(DW S "address = 192.168.1.255/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"), "edges: the broadcast address is refused");
-	check(!parses(D S "address = 10.1.2.3/7\ngateway = 10.1.2.1\n"
-	    "dns = 9.9.9.9\n") && parses(D S "address = 10.1.2.3/8\n"
+	check(!parses(DW S "address = 10.1.2.3/7\ngateway = 10.1.2.1\n"
+	    "dns = 9.9.9.9\n") && parses(DW S "address = 10.1.2.3/8\n"
 	    "gateway = 10.1.2.1\ndns = 9.9.9.9\n") &&
-	    parses(D S "address = 10.1.2.1/30\ngateway = 10.1.2.2\n"
+	    parses(DW S "address = 10.1.2.1/30\ngateway = 10.1.2.2\n"
 	    "dns = 9.9.9.9\n"),
 	    "edges: /8 and /30 are taken, /7 is refused");
-	check(!parses(D S "address = 10.1.2.3/08\ngateway = 10.1.2.1\n"
+	check(!parses(DW S "address = 10.1.2.3/08\ngateway = 10.1.2.1\n"
 	    "dns = 9.9.9.9\n"), "edges: a prefix with a leading zero is "
 	    "refused");
-	check(!parses(D S "address = 127.0.0.5/8\ngateway = 127.0.0.1\n"
+	check(!parses(DW S "address = 127.0.0.5/8\ngateway = 127.0.0.1\n"
 	    "dns = 9.9.9.9\n") &&
-	    !parses(D S "address = 224.0.0.5/8\ngateway = 224.0.0.1\n"
+	    !parses(DW S "address = 224.0.0.5/8\ngateway = 224.0.0.1\n"
 	    "dns = 9.9.9.9\n") &&
-	    !parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    !parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 0.0.0.0\n") &&
-	    !parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    !parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 255.255.255.255\n") &&
-	    !parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    !parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 127.0.0.53\n"),
 	    "edges: loopback, multicast, 0.0.0.0 and broadcast are no host");
 #undef S
@@ -595,6 +597,7 @@ test_edges(void)
 
 static const char *good =
 	"# a fleet answer\n"
+	"base = byol\n"
 	"keyboard = us\n"
 	"disk = largest-nvme\n"
 	"hostname = echo\n"
@@ -623,32 +626,19 @@ main(void)
 	    streq(ans.password_hash, "$6$abc$def") &&
 	    streq(ans.timezone, "UTC"),
 	    "a complete answer parses field for field");
-	/* The one optional key defaults to the public mirror, the musl
-	 * one: an unset base is dom0, and dom0 is musl. */
-	check(streq(ans.repo, INSTALL_REPO_DEFAULT_MUSL),
-	    "an unset repo defaults to the public musl mirror for dom0");
-	/* base defaults to the desert; hostname is advanced/defaulted. */
-	check(streq(ans.base, "dom0"), "an unset base defaults to dom0");
 	answer_free(&ans);
 
-	/* The one libc rule: musl only for a dom0 with no worlds. */
-	check(install_musl(1, 0), "a dom0 with no worlds is musl");
-	check(!install_musl(1, 1) && !install_musl(1, 8),
-	    "a dom0 with worlds is glibc (the worlds' packages)");
-	check(!install_musl(0, 0), "a byol is glibc");
-
-	/* dom0 (the default) needs no login user: user/password_hash absent
-	 * and hostname absent both parse, hostname defaulting. */
-	check(parse(
-	    "keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n", &ans) == 0 &&
-	    streq(ans.base, "dom0") && streq(ans.hostname, "scrotwmos") &&
-	    ans.user == NULL && ans.password_hash == NULL,
+	/* base defaults to dom0, its worlds' logins; hostname defaulted. */
+	check(parse(D W4, &ans) == 0 && streq(ans.base, "dom0") &&
+	    streq(ans.hostname, "scrotwmos") && ans.user == NULL &&
+	    ans.password_hash == NULL,
 	    "dom0 parses with no user/password and a defaulted hostname");
 	answer_free(&ans);
 
 	/* byol is glibc: its unset repo is the mirror's root. */
 	check(parse(
-	    "base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n"
+	    "base = byol\n"
+	    "keyboard = us\ndisk = largest-nvme\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
 	    streq(ans.repo, INSTALL_REPO_DEFAULT),
 	    "an unset repo defaults to the public glibc mirror for byol");
@@ -656,12 +646,14 @@ main(void)
 
 	/* byol is a normal OS: it requires a login user + password_hash. */
 	check(parse(
-	    "base = byol\nkeyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
+	    "base = byol\n"
+	    "keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "byol without user/password_hash is refused");
 	answer_free(&ans);
 	check(parse(
-	    "base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n"
+	    "base = byol\n"
+	    "keyboard = us\ndisk = largest-nvme\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
 	    streq(ans.base, "byol"),
 	    "byol with user/password_hash parses");
@@ -676,6 +668,7 @@ main(void)
 
 	/* An explicit repo is kept, not overridden by the default. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n"
 	    "repo = /mnt/mirror/current\n", &ans) == 0 &&
@@ -689,6 +682,7 @@ main(void)
 
 	/* A missing required key is refused (timezone; hostname now defaults). */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\n"
 	    "user = u\npassword_hash = $6$abc$def\n", &ans) == -1,
 	    "a missing required key (timezone) is refused");
@@ -696,6 +690,7 @@ main(void)
 
 	/* A cleartext password is refused by name. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
 	    "user = u\npassword = hunter2\ntimezone = UTC\n", &ans) == -1,
 	    "a cleartext password key is refused");
@@ -703,6 +698,7 @@ main(void)
 
 	/* An unknown key is refused. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nnonsense = 1\n", &ans) == -1,
 	    "an unknown key is refused");
@@ -710,6 +706,7 @@ main(void)
 
 	/* A duplicate key is refused. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\nkeyboard = de\ndisk = largest-nvme\n"
 	    "hostname = h\nuser = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
 	    &ans) == -1,
@@ -718,6 +715,7 @@ main(void)
 
 	/* The flat grammar allows no selector. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk[nvme] = largest\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
 	    "a [selector] is refused");
@@ -725,6 +723,7 @@ main(void)
 
 	/* The flat grammar allows only '='. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk += largest\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
 	    "a += operator is refused");
@@ -739,6 +738,7 @@ main(void)
 
 	/* An empty required value is refused (would be useradd "" etc.). */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname =\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
 	    &ans) == -1,
@@ -747,6 +747,7 @@ main(void)
 
 	/* A real crypt hash carries '=' (yescrypt/rounds); it survives whole. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$rounds=4096$salt$0123456789abcdef\n"
 	    "timezone = UTC\n", &ans) == 0 &&
@@ -756,7 +757,8 @@ main(void)
 
 	/* Shell metacharacters in keyboard are refused (the RCE vector). */
 	check(parse(
-	    "keyboard = us; rm -rf /\ndisk = largest-nvme\nhostname = h\n"
+	    "base = byol\nkeyboard = us; rm -rf /\ndisk = largest-nvme\n"
+	    "hostname = h\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "a keyboard value with shell metacharacters is refused");
@@ -764,6 +766,7 @@ main(void)
 
 	/* A user value that could inject a flag is refused. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
 	    "user = -oPasswordAuthentication\npassword_hash = $6$abc$def\n"
 	    "timezone = UTC\n", &ans) == -1,
@@ -772,6 +775,7 @@ main(void)
 
 	/* A timezone traversal is refused. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = ../../etc/shadow\n",
 	    &ans) == -1,
@@ -780,6 +784,7 @@ main(void)
 
 	/* A disk that is neither a rule nor a /dev path is refused. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = whatever\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
 	    "a disk that is neither a rule nor a /dev path is refused");
@@ -787,6 +792,7 @@ main(void)
 
 	/* A repo with shell metacharacters is refused. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n"
 	    "repo = http://evil/`reboot`\n", &ans) == -1,
@@ -795,12 +801,14 @@ main(void)
 
 	/* encrypt accepts only yes/no. */
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = yes\n",
 	    &ans) == 0 && streq(ans.encrypt, "yes"),
 	    "encrypt = yes is accepted");
 	answer_free(&ans);
 	check(parse(
+	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = maybe\n",
 	    &ans) == -1, "encrypt = maybe is refused");

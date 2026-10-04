@@ -28,7 +28,7 @@
 # strace; scp to take the logs off the machine),
 # swmtool built with the TEST release key (the only one there is until the
 # signer is wired: the media says TEST on its screen), the release directory
-# (mk-release.sh), and media-init as /init.
+# (mk-release.sh) with byol's tree, and media-init as /init.
 #
 # This writes the image FILE only; it never touches a block device.  The
 # stick is burned by a separate, deliberate dd.
@@ -62,7 +62,8 @@ USR="${SUDO_USER:-}"
 # export must not reach the media, whatever sudoers keeps.
 asuser() { sudo -H -u "$USR" env -u LD_PRELOAD -u SWM_IMAGE_ARCH \
     -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY "$@"; }
-for _f in swmstub.efi dom0.signed keymap scrotwmd; do
+for _f in swmstub.efi dom0.signed keymap scrotwmd \
+    byol/scripts/kernel-verify.sh; do
 	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (sh scripts/appliance/mk-release.sh)"
 done
 
@@ -118,6 +119,8 @@ install -d "$LIVE/opt/scrotwmos/release"
 install -m 0644 "$RELEASE/swmstub.efi" "$RELEASE/dom0.signed" \
     "$RELEASE/keymap" "$LIVE/opt/scrotwmos/release/"
 install -m 0755 "$RELEASE/scrotwmd" "$LIVE/opt/scrotwmos/release/"
+# byol's tree, as swmtool fill byol copies it.
+cp -R "$RELEASE/byol" "$LIVE/opt/scrotwmos/release/byol"
 install -m 0755 "$REPO/scripts/appliance/media-init" "$LIVE/init"
 # poweroff, halt and reboot: the media has no init system to ask.
 install -m 0755 "$REPO/scripts/appliance/media-power" \

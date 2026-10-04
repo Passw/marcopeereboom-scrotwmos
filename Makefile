@@ -165,17 +165,19 @@ check-hostboot: libkeys
 # The appliance from this tree (doc/building.md): the static musl swm-wl
 # built in MUSLROOT (a root of mk-musl-root.sh; give each worker its own,
 # or two builds swap binaries under each other), the scrotwmos package,
-# the signed release, then the install media.  MIRROR is where Void's
+# the signed release, then the install media, which carries the byol tree
+# too (the glibc binaries, swm-vmm).  MIRROR is where Void's
 # packages come from.  sudo -n: the musl build chroots, the media build
 # loop-mounts.
 MUSLROOT ?= $(HOME)/musl-dev
 MIRROR ?= https://repo-fastly.voidlinux.org/current
-media: swmtool kernel
+media: all vmm swmtool kernel
 	sudo -n env MUSLROOT="$(MUSLROOT)" sh scripts/appliance/mk-musl-swmwl.sh
 	env MUSLBUILD="$(MUSLROOT)/muslbuild" MIRROR="$(MIRROR)" \
 	    sh scripts/appliance/mk-scrotwmos-pkg.sh
 	sh scripts/appliance/mk-release.sh
-	sudo -n -E env MIRROR="$(MIRROR)" sh scripts/appliance/mk-install-media.sh
+	sudo -n -E env MIRROR="$(MIRROR)" MUSLROOT="$(MUSLROOT)" \
+	    sh scripts/appliance/mk-install-media.sh
 
 # The media proven in qemu: its screens, an install onto a disk and every
 # world booted off it (verify-appliance-usb), then the installs that must

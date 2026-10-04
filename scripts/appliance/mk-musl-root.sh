@@ -23,8 +23,8 @@
 #
 #   sudo sh scripts/appliance/mk-musl-root.sh    # this: root + mkagent prefix
 #   sudo sh scripts/appliance/mk-musl-swmwl.sh   # the static musl swm-wl
-#   sudo sh scripts/appliance/mk-installer.sh    # bundles + stages musl
-#   sudo sh scripts/appliance/verify-dom0.sh     # the gate
+#   make media                                  # the release, the media
+#   make check-appliance                        # the gate
 #
 # Idempotent-ish: re-running xbps-install is a no-op on an up-to-date root;
 # mkagent rebuilds its prefix only when a pin or option changed.  Pass

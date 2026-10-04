@@ -31,7 +31,8 @@
 # none.  A
 # hand-written plan naming nat for a VM on a dom0 with no network is
 # refused by name.  A byol run answers a login, its package
-# sets and the advanced questions.  Each plan must be written only once
+# sets and the advanced questions, off the media and on it (the base is
+# asked on both).  Each plan must be written only once
 # it parses; an abort leaves the file that was there; the stdout form
 # prints the plan whole, after the questions; the worlds stop at
 # INSTALL_WORLDS_MAX, and with two A/B worlds or more the share is asked
@@ -55,7 +56,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=55
+PLAN=56
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -101,20 +102,23 @@ printf '%s\n' htop mpv > "$W/query.ok"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 # The release directory beside the wizard, REL, and the media's mark,
-# MARK: on the media by default (a dom0, not asked); off it (nomedia) the
-# base is asked, and a byol run has no release (norel).
+# MARK: on the media by default; off it (nomedia) a byol run has no
+# release (norel).  The base is asked on both: on the media the wizard
+# answers it MEDIA_BASE first ("", dom0, unless named).
 on_media() { REL="$W/rel"; MARK="$W/media"; }
 off_media() { REL="$W/norel"; MARK="$W/nomedia"; }
 on_media
 wizard() {
+	{ [ "$MARK" != "$W/media" ] || printf '%s\n' "${MEDIA_BASE:-}"
+	  cat "$1"; } > "$W/wizard.in"
 	if [ -n "${3:-}" ]; then
 		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" -o "$3" \
-		    < "$1" > "$2" 2>&1
+		    < "$W/wizard.in" > "$2" 2>&1
 	else
 		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" \
-		    < "$1" > "$2" 2>&1
+		    < "$W/wizard.in" > "$2" 2>&1
 	fi
 	_rc=$?
 }
@@ -230,11 +234,10 @@ grep -q "Add a session to ab (name, empty: none): " "$W/dom0.out" &&
     fail "dom0: the plan carries byol keys"
 [ "$(stat -c %a "$W/dom0.plan")" = 600 ] &&
     pass "dom0: the plan is 0600" || fail "dom0: the plan is not 0600"
-grep -q "Install: dom0, the appliance (the install media)" "$W/dom0.out" &&
-    ! grep -q "Install (dom0" "$W/dom0.out" &&
+grep -q "^Install (dom0" "$W/dom0.out" &&
     grep -qx "base           = dom0" "$W/dom0.plan" &&
-    pass "the install media: a dom0, the base not asked" ||
-    { show "$W/dom0.out"; fail "the media asked the base, or laid another"; }
+    pass "the install media: the base asked, dom0 by default" ||
+    { show "$W/dom0.out"; fail "the media did not ask the base, or laid another"; }
 grep -qx "keyboard       = de" "$W/dom0.plan" &&
     grep -qx "timezone       = UTC" "$W/dom0.plan" &&
     grep -q "Keyboard layout: de (the install media's image)" \
@@ -318,6 +321,22 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
+# The media installs a byol too: its keyboard asked (no image's keymap),
+# its login and sets, and the media's words (no tool, no "Install it").
+sed 1d "$W/byol.in" > "$W/mbyol.in"
+MEDIA_BASE=byol
+on_media
+wizard "$W/mbyol.in" "$W/mbyol.out" "$W/mbyol.plan"
+off_media
+MEDIA_BASE=
+[ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/mbyol.out" &&
+    ! grep -q "swmtool\|Install it" "$W/mbyol.out" &&
+    grep -qx "base           = byol" "$W/mbyol.plan" &&
+    grep -qx "keyboard       = us" "$W/mbyol.plan" &&
+    grep -qx "user           = u" "$W/mbyol.plan" &&
+    grep -qx "packages       = shell,go-development" "$W/mbyol.plan" &&
+    pass "the install media: a byol, its keyboard, login and sets asked" ||
+    { show "$W/mbyol.out"; fail "the media does not lay a byol"; }
 
 # --- a repo without the packages is asked again, not found at the end ---
 # A mirror's root (its repodata is under /current), then a directory

@@ -17,16 +17,15 @@
 /*
  * test_plan — the install plan is a pure function of the answer and the
  * disk, so the whole of it is checked here without a disk in sight: the
- * partition layout, the labelled filesystems, the base install, the
- * bootloader, fstab by label, the identity steps, the bits handoff, and
- * that they come in an order a real install could run.  Links plan.c,
- * answer.c and conflex.c; the run sits under a watchdog.
+ * partition layout, the labelled filesystems, the kernel pin, the fill
+ * (swmtool fill byol), the bootloader, fstab by label, the identity
+ * steps, and that they come in an order a real install could run.  Links
+ * plan.c, answer.c and conflex.c; the run sits under a watchdog.
  */
 
 #include "installer/install.h"
 
 #include <err.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,18 +110,6 @@ cmd_has(const struct step *s, const char *arg)
 	return (0);
 }
 
-/* First command step with arg among its argv, or -1. */
-static int
-find_arg(const struct plan *p, const char *arg)
-{
-	size_t	i;
-
-	for (i = 0; i < p->n; i++)
-		if (p->step[i].kind == STEP_CMD && cmd_has(&p->step[i], arg))
-			return ((int)i);
-	return (-1);
-}
-
 static struct install_answer *
 answer_from(const char *body)
 {
@@ -145,8 +132,7 @@ answer_from(const char *body)
 	return (&ans);
 }
 
-/* byol: the full base with a login user -- exercises base-system, useradd
- * and chpasswd.  The dom0 desert is a separate case at the end. */
+/* byol, the plan's one base: a login user -- useradd and chpasswd. */
 static const char *good =
 	"base = byol\n"
 	"keyboard = us\n"
@@ -163,7 +149,7 @@ main(void)
 	struct plan		 p;
 	struct sigaction	 sa;
 	char			*s;
-	int			 i_part, i_mkroot, i_xbps, i_grub, i_bits;
+	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
 	memset(&sa, 0, sizeof(sa));
@@ -188,7 +174,7 @@ main(void)
 	free(s);
 
 	ans = answer_from(good);
-	check(plan_compute(ans, "/dev/vda", "/mnt", "installer/bits.sh",
+	check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool", "/rel/byol",
 	    NULL, NULL, &p) == 0, "plan_compute succeeds");
 
 	/* --- partition --- */
@@ -215,13 +201,30 @@ main(void)
 	    && cmd_has(&p.step[i_mkroot], "parent=0"),
 	    "the root xfs disables the incompat features GRUB cannot read");
 
-	/* --- the base install --- */
-	i_xbps = find_cmd(&p, "xbps-install");
-	check(i_xbps >= 0 && cmd_has(&p.step[i_xbps], "base-system") &&
-	    cmd_has(&p.step[i_xbps], "grub-x86_64-efi") &&
-	    cmd_has(&p.step[i_xbps], "/mnt") &&
-	    cmd_has(&p.step[i_xbps], INSTALL_REPO_DEFAULT),
-	    "xbps installs base-system + grub into /mnt from the repo");
+	/* --- the root, filled as a world root is --- */
+	i_xbps = find_cmd(&p, "/opt/swmtool");
+	check(i_xbps >= 0 && strcmp(p.step[i_xbps].argv[1], "fill") == 0 &&
+	    strcmp(p.step[i_xbps].argv[2], "byol") == 0 &&
+	    strcmp(p.step[i_xbps].argv[3], INSTALL_REPO_DEFAULT) == 0 &&
+	    strcmp(p.step[i_xbps].argv[4], "shell") == 0 &&
+	    strcmp(p.step[i_xbps].argv[5], "marco") == 0 &&
+	    strcmp(p.step[i_xbps].argv[6], "us") == 0 &&
+	    strcmp(p.step[i_xbps].argv[7], "/rel/byol") == 0 &&
+	    strcmp(p.step[i_xbps].argv[8], "/mnt") == 0 &&
+	    p.step[i_xbps].argv[9] == NULL,
+	    "swmtool fill byol fills /mnt: repo, sets, login, keyboard, tree");
+	check(find_cmd(&p, "xbps-install") < 0,
+	    "no package is installed but by the fill");
+	{
+		int	ik = find_write(&p, "/etc/xbps.d/00-kernel-7.2.conf");
+
+		check(ik >= 0 && ik < i_xbps &&
+		    strstr(p.step[ik].content, "ignorepkg=linux\n") &&
+		    strstr(p.step[ik].content, "ignorepkg=linux6.18\n") &&
+		    strstr(p.step[ik].content, "firmware") == NULL,
+		    "the kernel is pinned to 7.2 before the fill, no firmware "
+		    "ignored");
+	}
 
 	/* --- fstab by label, not UUID --- */
 	i_fstab = find_write(&p, "/etc/fstab");
@@ -249,14 +252,8 @@ main(void)
 	check(i_user >= 0 && cmd_has(&p.step[i_user], "marco") &&
 	    cmd_has(&p.step[i_user], "kvm,wheel"),
 	    "the login user is created in kvm and wheel");
-	{
-		int	id = find_arg(&p, "/etc/sv/dhcpcd");
-
-		check(id >= 0 && strcmp(p.step[id].argv[0], "chroot") == 0 &&
-		    cmd_has(&p.step[id], "ln") &&
-		    cmd_has(&p.step[id], "/etc/runit/runsvdir/default/dhcpcd"),
-		    "byol enables the dhcpcd runit service");
-	}
+	check(cmd_has(&p.step[i_user], "/bin/bash"),
+	    "the login's shell is bash, a session's");
 	{
 		/* The hash is set via chpasswd on stdin, never in argv. */
 		int	ip = find_chroot(&p, "chpasswd");
@@ -270,19 +267,11 @@ main(void)
 		    "the password hash is never in argv");
 	}
 
-	/* --- bits handoff carries user + keyboard --- */
-	i_bits = find_cmd(&p, "env");
-	check(i_bits >= 0 && cmd_has(&p.step[i_bits], "SWM_USER=marco") &&
-	    cmd_has(&p.step[i_bits], "SWM_KEYBOARD=us") &&
-	    cmd_has(&p.step[i_bits], "installer/bits.sh") &&
-	    cmd_has(&p.step[i_bits], "/mnt"),
-	    "bits.sh runs on /mnt with the user and keyboard in its env");
-
 	/* --- order: a real install could run it front to back --- */
 	i_umount = find_cmd(&p, "umount");
 	check(i_part < i_mkroot && i_mkroot < i_xbps && i_xbps < i_grub &&
-	    i_grub < i_user && i_user < i_bits && i_bits < i_umount,
-	    "partition < mkfs < base < grub < user < bits < umount");
+	    i_grub < i_user && i_user < i_umount,
+	    "partition < mkfs < fill < grub < user < umount");
 	check(i_umount == (int)p.n - 1, "the unmount is the last step");
 
 	/*
@@ -311,48 +300,10 @@ main(void)
 				i_mkefi = (int)k;
 		}
 		check(i_mroot >= 0 && i_mkroot < i_mroot && i_mroot < i_xbps,
-		    "root is formatted, then mounted, then the base installed");
+		    "root is formatted, then mounted, then filled");
 		check(i_mesp >= 0 && i_mkefi >= 0 && i_mkefi < i_mesp &&
 		    i_mesp < i_xbps,
-		    "the ESP is made and mounted before the base install");
-	}
-
-	/*
-	 * The repo keys are seeded before the base install, and no key
-	 * stops it: the step's script, run on an empty key directory,
-	 * fails and copies nothing; run on one key, it copies it.
-	 */
-	{
-		char		 src[] = "/tmp/keys-src.XXXXXX";
-		char		 dst[] = "/tmp/keys-dst.XXXXXX";
-		char		 cmd[512], f[128];
-		size_t		 k;
-		int		 i_seed = -1, fd, e1 = -1, e2 = -1;
-
-		for (k = 0; k < p.n; k++)
-			if (p.step[k].kind == STEP_CMD &&
-			    strcmp(p.step[k].argv[0], "sh") == 0 &&
-			    p.step[k].argv[2] != NULL &&
-			    strcmp(p.step[k].argv[2], KEYS_SEED_SCRIPT) == 0)
-				i_seed = (int)k;
-		check(i_seed >= 0 && i_seed < i_xbps,
-		    "the repo keys are seeded before the base install");
-		if (mkdtemp(src) != NULL && mkdtemp(dst) != NULL) {
-			(void)snprintf(cmd, sizeof(cmd), "sh -c '%s' seed %s %s "
-			    "2>/dev/null", KEYS_SEED_SCRIPT, src, dst);
-			e1 = system(cmd);
-			(void)snprintf(f, sizeof(f), "%s/void.plist", src);
-			if ((fd = open(f, O_WRONLY | O_CREAT, 0644)) >= 0)
-				(void)close(fd);
-			e2 = system(cmd);
-			(void)snprintf(f, sizeof(f), "%s/void.plist", dst);
-			check(e1 != 0 && e2 == 0 && access(f, F_OK) == 0,
-			    "no repo key stops the seeding; one key is copied");
-			(void)snprintf(cmd, sizeof(cmd), "rm -rf %s %s", src,
-			    dst);
-			(void)system(cmd);
-		} else
-			check(0, "no repo key stops the seeding (mkdtemp)");
+		    "the ESP is made and mounted before the fill");
 	}
 
 	/* The resolved package manifest is captured (reproducibility). */
@@ -380,68 +331,19 @@ main(void)
 	plan_free(&p);
 	answer_free(ans);	/* answer_from reuses one static; free before reuse */
 
-	/* --- dom0 (the desert): the default base, no base-system, no user --- */
-	{
-		struct install_answer	*da = answer_from(
-		    "base = dom0\nkeyboard = us\ndisk = largest\n"
-		    "timezone = UTC\n");
-		struct plan		 dp;
-		int			 dx, db;
-
-		check(plan_compute(da, "/dev/vda", "/mnt", "b", NULL, NULL,
-		    &dp) == 0, "dom0 plan_compute succeeds");
-		dx = find_cmd(&dp, "xbps-install");
-		check(dx >= 0 && cmd_has(&dp.step[dx], "base-files") &&
-		    cmd_has(&dp.step[dx], "runit-void") &&
-		    !cmd_has(&dp.step[dx], "base-system"),
-		    "dom0 lays the desert (base-files/runit-void), not base-system");
-		/* dracut (linux-base) shells out to bash + find/xargs to build
-		 * the initramfs; without them the kernel panics with no root fs.
-		 * kbd (openvt) launches the compositor's VT.  Guard the whole
-		 * dracut/boot toolset so a trim can't silently re-break boot. */
-		check(cmd_has(&dp.step[dx], "bash") &&
-		    cmd_has(&dp.step[dx], "findutils") &&
-		    cmd_has(&dp.step[dx], "kmod") &&
-		    cmd_has(&dp.step[dx], "kbd") &&
-		    cmd_has(&dp.step[dx], "linux-base") &&
-		    cmd_has(&dp.step[dx], "grub-x86_64-efi"),
-		    "dom0 carries the dracut/boot toolset (bash, findutils, kmod, kbd)");
-		/* dom0 is musl (byol=glibc); musl pins the foundation, tzdata
-		 * backs the timezone symlink step (without it /etc/localtime
-		 * dangles and silently -> UTC).  Both were holes found the hard
-		 * way; keep them pinned. */
-		check(cmd_has(&dp.step[dx], "musl") &&
-		    !cmd_has(&dp.step[dx], "glibc") &&
-		    cmd_has(&dp.step[dx], "tzdata"),
-		    "dom0 pins musl (not glibc) and tzdata");
-		/* And fetches them from the musl repository: the glibc root
-		 * has no x86_64-musl repodata, so xbps finds nothing. */
-		check(cmd_has(&dp.step[dx], INSTALL_REPO_DEFAULT_MUSL) &&
-		    !cmd_has(&dp.step[dx], INSTALL_REPO_DEFAULT),
-		    "dom0 installs from the musl mirror by default");
-		check(find_chroot(&dp, "useradd") < 0 &&
-		    find_chroot(&dp, "chpasswd") < 0,
-		    "dom0 creates no login user");
-		check(find_arg(&dp, "/etc/sv/dhcpcd") < 0,
-		    "dom0 enables no dhcpcd");
-		db = find_cmd(&dp, "env");
-		check(db >= 0 && cmd_has(&dp.step[db], "SWM_BASE=dom0"),
-		    "dom0 tells bits.sh SWM_BASE=dom0");
-		plan_free(&dp);
-		answer_free(da);
-	}
-
 	/* With serial_console set, the console rides onto the kernel cmdline. */
 	{
 		struct install_answer	*ans2 = answer_from(
-		    "keyboard = us\ndisk = largest\nhostname = h\nuser = u\n"
+		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
+		    "user = u\n"
 		    "password_hash = $6$a$b\ntimezone = UTC\n"
 		    "serial_console = ttyS0,115200\n");
 		struct plan		 sp;
 		int			 ig;
 
-		check(plan_compute(ans2, "/dev/vda", "/mnt", "b", NULL, NULL,
-		    &sp) == 0, "plan_compute succeeds with a serial console");
+		check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r", NULL,
+		    NULL, &sp) == 0,
+		    "plan_compute succeeds with a serial console");
 		ig = find_write(&sp, "/etc/default/grub");
 		check(ig >= 0 &&
 		    strstr(sp.step[ig].content, "console=ttyS0,115200") &&
@@ -454,14 +356,15 @@ main(void)
 	/* --- encrypted: LUKS the root, and the plan reflects it end to end --- */
 	{
 		struct install_answer	*ans3 = answer_from(
-		    "keyboard = us\ndisk = largest\nhostname = h\nuser = u\n"
+		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
+		    "user = u\n"
 		    "password_hash = $6$a$b\ntimezone = UTC\nencrypt = yes\n");
 		struct plan		 ep;
 		const char		*uuid = "abcd1234-0000-4000-8000-0123456789ab";
 		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_grub2;
 		int			 i_ct, i_close, i_umnt2;
 
-		check(plan_compute(ans3, "/dev/vda", "/mnt", "b", "s3kr1t",
+		check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r", "s3kr1t",
 		    uuid, &ep) == 0, "plan_compute succeeds with encryption");
 
 		/* Find the luksFormat step by role (a teardown 'close' precedes it). */
@@ -533,22 +436,14 @@ main(void)
 		    strstr(ep.step[i_grub2].content, uuid),
 		    "grub enables cryptodisk and passes rd.luks.uuid");
 
-		/* cryptsetup must be installed into the target, or dracut omits
-		 * the crypt module and the encrypted root cannot unlock at boot. */
-		{
-			size_t	k;
-			int	i_cs = -1;
-
-			for (k = 0; k < ep.n; k++)
-				if (ep.step[k].kind == STEP_CMD &&
-				    strcmp(ep.step[k].argv[0], "xbps-install") == 0 &&
-				    cmd_has(&ep.step[k], "cryptsetup")) {
-					i_cs = (int)k;
-					break;
-				}
-			check(i_cs >= 0 && i_cs < i_grub2,
-			    "cryptsetup is installed into the target before initramfs");
-		}
+		/*
+		 * cryptsetup must be in the target before the initramfs, or
+		 * dracut omits the crypt module: the fill's rescue set brings
+		 * it, and the fill comes first.
+		 */
+		check(find_cmd(&ep, "t") >= 0 && find_cmd(&ep, "t") < i_grub2 &&
+		    find_chroot(&ep, "xbps-reconfigure") > i_grub2,
+		    "the fill (cryptsetup, rescue's) precedes the initramfs");
 
 		i_ct = find_write(&ep, "/etc/crypttab");
 		check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
