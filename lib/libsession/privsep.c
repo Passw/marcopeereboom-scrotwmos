@@ -1121,7 +1121,8 @@ handle_net_status(int ctl_fd)
  * uevent_relay_pump: the loop's, -1 when none.  Open for the run with
  * allow_hotplug; otherwise from a sleep's ask to MONITOR_WAKE_MS after
  * its wake, when only the input devices whose
- * stamp is kept go through.
+ * stamp is kept go through.  The window's end is a CHECK's too, set by a
+ * VT's return as well.
  */
 #define MONITOR_WAKE_MS	10000
 static int		uevent_fd = -1;
@@ -1129,37 +1130,44 @@ static long long	uevent_wake_until;	/* ms; 0 for no window */
 static int		uevent_relay_open(void);
 
 /*
- * The stamps of the USB devices behind the inputs the compositor took at
- * boot: each a hash of the cheap attributes, and of
- * those and the strings.
+ * The stamps of the inputs the compositor took at boot (a wake's,
+ * #open-wake-vt): each a hash of the cheap attributes, and of those and
+ * the strings.
  */
-#define USB_STAMPS	32
+#define INPUT_STAMPS	32
 static struct {
 	uint8_t	cheap[SHA256_LEN];
 	uint8_t	full[SHA256_LEN];
-} usb_stamps[USB_STAMPS];
-static int	usb_nstamps;
+} input_stamps[INPUT_STAMPS];
+static int	input_nstamps;
 
 /*
- * The stamp of the USB device behind the input node sysname, under
- * sysroot (/sys): SHA-256 over its port path (the device's directory's
- * name), idVendor, idProduct, bcdDevice and the class triple into cheap,
- * then on with serial, manufacturer and product into full when strings
- * (read under the device's lock: only when the cheap one matched).  An
- * attribute absent counts as empty.  0, 1 when the node has no USB
- * device (i8042, the lid) or is not an event node, -1 when unreadable.
+ * The stamp of the device behind the input node sysname, under sysroot
+ * (/sys), SHA-256.  A USB device's: its port path (the device's
+ * directory's name), idVendor, idProduct, bcdDevice and the class triple
+ * into cheap, then on with serial, manufacturer and product into full
+ * when strings (read under the device's lock: only when the cheap one
+ * matched).  Any other's (i8042, i2c-hid, the lid, #open-wake-vt): the
+ * path of its inputN's parent under devices (inputN is renumbered on a
+ * probe, its parent is not), the inputN's name and id, into both.  An
+ * attribute absent counts as empty.  0, 1 when sysname is not an event
+ * node or lies outside devices, -1 when unreadable.
  */
 static int
-usb_stamp(const char *sysroot, const char *sysname, int strings,
+input_stamp(const char *sysroot, const char *sysname, int strings,
     uint8_t cheap[SHA256_LEN], uint8_t full[SHA256_LEN])
 {
-	static const char *const	 attr[] = { "idVendor", "idProduct",
+	static const char *const	 usb[] = { "idVendor", "idProduct",
 		"bcdDevice", "bDeviceClass", "bDeviceSubClass",
 		"bDeviceProtocol", "serial", "manufacturer", "product" };
+	static const char *const	 inp[] = { "name", "id/bustype",
+		"id/vendor", "id/product", "id/version" };
+	const char *const		*attr;
 	struct sha256_ctx		 c, s;
-	char				 path[PATH_MAX], dev[PATH_MAX];
-	char				 top[PATH_MAX], buf[256], *p;
-	size_t				 i, toplen;
+	char				 path[PATH_MAX], ev[PATH_MAX];
+	char				 dev[PATH_MAX], top[PATH_MAX], buf[256];
+	char				*p;
+	size_t				 i, toplen, nattr, ncheap;
 	ssize_t				 n;
 	int				 fd, r;
 
@@ -1173,23 +1181,44 @@ usb_stamp(const char *sysroot, const char *sysname, int strings,
 	toplen = strlen(top);
 	r = snprintf(path, sizeof(path), "%s/class/input/%s", sysroot,
 	    sysname);
-	if (r < 0 || (size_t)r >= sizeof(path) || realpath(path, dev) == NULL)
+	if (r < 0 || (size_t)r >= sizeof(path) || realpath(path, ev) == NULL)
 		return (-1);
-	for (;;) {
-		if (strncmp(dev, top, toplen) != 0 || dev[toplen] != '/')
-			return (1);
+	if (strncmp(ev, top, toplen) != 0 || ev[toplen] != '/')
+		return (1);
+	(void)strlcpy(dev, ev, sizeof(dev));
+	while (dev[0] != '\0') {
 		r = snprintf(path, sizeof(path), "%s/idVendor", dev);
 		if (r >= 0 && (size_t)r < sizeof(path) &&
 		    access(path, F_OK) == 0)
 			break;
 		p = strrchr(dev, '/');
 		*p = '\0';
+		if (strlen(dev) <= toplen)
+			dev[0] = '\0';		/* devices reached: not USB */
 	}
 	sha256_init(&c);
-	p = strrchr(dev, '/') + 1;
-	sha256_update(&c, p, strlen(p) + 1);
-	for (i = 0; i < sizeof(attr) / sizeof(attr[0]); i++) {
-		if (i == 6) {
+	if (dev[0] != '\0') {
+		attr = usb;
+		nattr = sizeof(usb) / sizeof(usb[0]);
+		ncheap = 6;			/* the strings after */
+		sha256_update(&c, "usb", 4);
+		p = strrchr(dev, '/') + 1;
+		sha256_update(&c, p, strlen(p) + 1);
+	} else {
+		attr = inp;
+		nattr = ncheap = sizeof(inp) / sizeof(inp[0]);
+		(void)strlcpy(dev, ev, sizeof(dev));
+		*strrchr(dev, '/') = '\0';	/* inputN */
+		p = strrchr(dev, '/');
+		if ((size_t)(p - dev) <= toplen)
+			return (1);
+		*p = '\0';			/* its parent */
+		sha256_update(&c, "input", 6);
+		sha256_update(&c, dev + toplen, strlen(dev + toplen) + 1);
+		*p = '/';
+	}
+	for (i = 0; i < nattr; i++) {
+		if (i == ncheap) {
 			s = c;
 			sha256_final(&s, cheap);
 			if (!strings)
@@ -1207,49 +1236,52 @@ usb_stamp(const char *sysroot, const char *sysname, int strings,
 		sha256_update(&c, buf, strlen(buf) + 1);
 	}
 	sha256_final(&c, full);
+	if (ncheap == nattr)
+		memcpy(cheap, full, SHA256_LEN);
 	return (0);
 }
 
 /*
- * TAKE stamps the USB device behind sysname and keeps it; CHECK says
- * whether its stamp is kept, the strings read only when a kept cheap
+ * TAKE stamps the device behind sysname and keeps it; CHECK says whether
+ * its stamp is kept, a USB device's strings read only when a kept cheap
  * one matched, so a stranger costs no device lock (privsep.h).  0 for
  * taken or kept, 1 for no.
  */
 int
-usb_stamp_keep(const char *sysroot, const char *sysname, uint32_t mode)
+input_stamp_keep(const char *sysroot, const char *sysname, uint32_t mode)
 {
 	uint8_t	cheap[SHA256_LEN], full[SHA256_LEN];
 	int	i;
 
-	if (mode == HELPER_USB_CHECK) {
-		if (usb_stamp(sysroot, sysname, 0, cheap, full) != 0)
+	if (mode == HELPER_INPUT_CHECK) {
+		if (input_stamp(sysroot, sysname, 0, cheap, full) != 0)
 			return (1);
-		for (i = 0; i < usb_nstamps; i++)
-			if (memcmp(cheap, usb_stamps[i].cheap, SHA256_LEN) == 0)
+		for (i = 0; i < input_nstamps; i++)
+			if (memcmp(cheap, input_stamps[i].cheap,
+			    SHA256_LEN) == 0)
 				break;
-		if (i == usb_nstamps ||
-		    usb_stamp(sysroot, sysname, 1, cheap, full) != 0)
+		if (i == input_nstamps ||
+		    input_stamp(sysroot, sysname, 1, cheap, full) != 0)
 			return (1);
-		for (i = 0; i < usb_nstamps; i++)
-			if (memcmp(full, usb_stamps[i].full, SHA256_LEN) == 0)
+		for (i = 0; i < input_nstamps; i++)
+			if (memcmp(full, input_stamps[i].full, SHA256_LEN) == 0)
 				return (0);
 		return (1);
 	}
-	if (mode != HELPER_USB_TAKE ||
-	    usb_stamp(sysroot, sysname, 1, cheap, full) != 0)
+	if (mode != HELPER_INPUT_TAKE ||
+	    input_stamp(sysroot, sysname, 1, cheap, full) != 0)
 		return (1);
-	for (i = 0; i < usb_nstamps; i++)
-		if (memcmp(full, usb_stamps[i].full, SHA256_LEN) == 0)
+	for (i = 0; i < input_nstamps; i++)
+		if (memcmp(full, input_stamps[i].full, SHA256_LEN) == 0)
 			return (0);
-	if (usb_nstamps == USB_STAMPS) {
-		warnx("monitor: usb %s: %d stamps kept, no room", sysname,
-		    USB_STAMPS);
+	if (input_nstamps == INPUT_STAMPS) {
+		warnx("monitor: input %s: %d stamps kept, no room", sysname,
+		    INPUT_STAMPS);
 		return (1);
 	}
-	memcpy(usb_stamps[usb_nstamps].cheap, cheap, SHA256_LEN);
-	memcpy(usb_stamps[usb_nstamps].full, full, SHA256_LEN);
-	usb_nstamps++;
+	memcpy(input_stamps[input_nstamps].cheap, cheap, SHA256_LEN);
+	memcpy(input_stamps[input_nstamps].full, full, SHA256_LEN);
+	input_nstamps++;
 	return (0);
 }
 
@@ -1281,33 +1313,33 @@ uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
 		return (1);
 	if (strcmp(action, "add") != 0 || strncmp(name, "input/", 6) != 0)
 		return (0);
-	return (usb_stamp_keep(sysroot, name + 6, HELPER_USB_CHECK) == 0);
+	return (input_stamp_keep(sysroot, name + 6, HELPER_INPUT_CHECK) == 0);
 }
 
 /*
- * USB_STAMP: the body, the stamp taken or checked, the
- * status said.  A CHECK is a yes only inside a wake's window: libinput
- * enumerates again on a VT's return too, and a device copying a kept
- * stamp is not taken then.  A bad body is a no; the stream stays in step.
+ * INPUT_STAMP: the body, the stamp taken or checked, the
+ * status said.  A CHECK is a yes only inside a window, a wake's or a VT's
+ * return's: outside one, a device copying a kept stamp
+ * is not taken.  A bad body is a no; the stream stays in step.
  */
 static int
-handle_usb_stamp(int ctl_fd)
+handle_input_stamp(int ctl_fd)
 {
-	struct helper_usb_stamp	body;
+	struct helper_input_stamp	body;
 	struct helper_resp	resp;
 	int			no = 1;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
-		warnx("monitor: failed to read USB_STAMP body");
+		warnx("monitor: failed to read INPUT_STAMP body");
 		return (-1);	/* stream dead */
 	}
 	body.sysname[sizeof(body.sysname) - 1] = '\0';
-	if (body.pad == 0 && (body.mode != HELPER_USB_CHECK ||
+	if (body.pad == 0 && (body.mode != HELPER_INPUT_CHECK ||
 	    monitor_now_ms() < uevent_wake_until))
-		no = usb_stamp_keep("/sys", body.sysname, body.mode);
-	warnx("monitor: usb %s: %s: %s", body.sysname,
-	    body.mode == HELPER_USB_TAKE ? "take" :
-	    body.mode == HELPER_USB_CHECK ? "check" : "a bad mode",
+		no = input_stamp_keep("/sys", body.sysname, body.mode);
+	warnx("monitor: input %s: %s: %s", body.sysname,
+	    body.mode == HELPER_INPUT_TAKE ? "take" :
+	    body.mode == HELPER_INPUT_CHECK ? "check" : "a bad mode",
 	    no ? "no" : "yes");
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
@@ -3859,8 +3891,14 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			monitor_vt_release = 0;
 			seat_vt_release(seat_client);
 		}
+		/*
+		 * A VT's return: the seat enabled, libinput adds every device
+		 * again, and each taken at boot comes back, its stamp checked
+		 * inside the window opened here first.
+		 */
 		if (monitor_vt_acquire) {
 			monitor_vt_acquire = 0;
+			uevent_wake_until = monitor_now_ms() + MONITOR_WAKE_MS;
 			seat_vt_acquire(seat_client);
 		}
 
@@ -3970,8 +4008,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				if (handle_disk_status(ctl_fd) != 0)
 					goto fatal;
 				break;
-			case HELPER_OP_USB_STAMP:
-				if (handle_usb_stamp(ctl_fd) != 0)
+			case HELPER_OP_INPUT_STAMP:
+				if (handle_input_stamp(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SLEEP:

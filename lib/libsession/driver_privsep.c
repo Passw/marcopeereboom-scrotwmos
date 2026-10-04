@@ -655,15 +655,15 @@ privsep_sleep(char *err, size_t errlen)
 }
 
 /*
- * USB_STAMP: the stamp of the USB device behind sysname
- * taken, or checked.  The reply carries no fd and no error, just the
- * status: 0 for taken or kept, -1 for no or no answer.
+ * INPUT_STAMP: the stamp of the device
+ * behind sysname taken, or checked.  The reply carries no fd and no
+ * error, just the status: 0 for taken or kept, -1 for no or no answer.
  */
 int
-privsep_usb_stamp(const char *sysname, uint32_t mode)
+privsep_input_stamp(const char *sysname, uint32_t mode)
 {
 	struct helper_cmd	cmd;
-	struct helper_usb_stamp	body;
+	struct helper_input_stamp	body;
 	struct helper_resp	resp;
 	int			fd;
 
@@ -677,17 +677,17 @@ privsep_usb_stamp(const char *sysname, uint32_t mode)
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_USB_STAMP;
+	cmd.op = HELPER_OP_INPUT_STAMP;
 	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
 	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0 ||
 	    recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
-		warnx("driver-privsep: USB_STAMP: the monitor did not answer");
+		warnx("driver-privsep: INPUT_STAMP: no answer");
 		return (-1);
 	}
 	if (fd >= 0)
 		(void)close(fd);
 	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0) {
-		warnx("driver-privsep: bad USB_STAMP response");
+		warnx("driver-privsep: bad INPUT_STAMP response");
 		return (-1);
 	}
 	return (resp.status == 0 ? 0 : -1);

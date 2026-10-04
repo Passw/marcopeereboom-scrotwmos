@@ -635,6 +635,7 @@ seat_server_dispatch(int client_fd)
 static int	seat_vt_fd = -1;
 static int	seat_vt_num;
 static int	seat_vt_kd_saved = -1;
+static int	seat_vt_kb_saved = -1;	/* its keyboard mode, KDGKBMODE */
 
 int
 seat_vt_relsig(void)
@@ -709,6 +710,17 @@ seat_vt_setup(void)
 	(void)ioctl(seat_vt_fd, KDSETMODE, KD_GRAPHICS);
 
 	/*
+	 * And stop it taking keys: the kernel's own keyboard handler reads
+	 * every input device, one the compositor refused too, and its
+	 * Alt+Fn would switch the VT behind the compositor's back -- and
+	 * open the stamps' window on the return.  The
+	 * compositor's own keys switch it from here.
+	 */
+	if (ioctl(seat_vt_fd, KDGKBMODE, &seat_vt_kb_saved) != 0)
+		seat_vt_kb_saved = -1;
+	(void)ioctl(seat_vt_fd, KDSKBMODE, K_OFF);
+
+	/*
 	 * VT_PROCESS means the kernel asks before switching instead of
 	 * switching and telling us afterwards.  Asking is the only
 	 * reason any of this works: it is the window in which the
@@ -722,6 +734,8 @@ seat_vt_setup(void)
 	if (ioctl(seat_vt_fd, VT_SETMODE, &mode) != 0) {
 		if (seat_vt_kd_saved != -1)
 			(void)ioctl(seat_vt_fd, KDSETMODE, seat_vt_kd_saved);
+		(void)ioctl(seat_vt_fd, KDSKBMODE, seat_vt_kb_saved != -1 ?
+		    seat_vt_kb_saved : K_UNICODE);
 		(void)close(seat_vt_fd);
 		seat_vt_fd = -1;
 		return (-1);
@@ -794,6 +808,8 @@ seat_vt_teardown(void)
 		(void)ioctl(seat_vt_fd, KDSETMODE, seat_vt_kd_saved);
 	else
 		(void)ioctl(seat_vt_fd, KDSETMODE, KD_TEXT);
+	(void)ioctl(seat_vt_fd, KDSKBMODE, seat_vt_kb_saved != -1 ?
+	    seat_vt_kb_saved : K_UNICODE);
 	(void)close(seat_vt_fd);
 	seat_vt_fd = -1;
 }

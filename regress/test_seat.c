@@ -37,6 +37,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/kd.h>
 #include <linux/vt.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -743,7 +744,7 @@ test_vt_setup_and_teardown(void)
 	struct vt_mode	 mode;
 	const char	*want;
 	char		 buf[8], vtpath[32];
-	int		 got, vtfd;
+	int		 got, vtfd, kb, kb0;
 
 	if (geteuid() != 0) {
 		skip_note("taking a VT needs root");
@@ -756,6 +757,12 @@ test_vt_setup_and_teardown(void)
 	}
 	(void)snprintf(buf, sizeof(buf), "%s", want);
 	(void)setenv("SWM_VT", buf, 1);
+	(void)snprintf(vtpath, sizeof(vtpath), "/dev/tty%s", buf);
+	kb0 = -1;
+	if ((vtfd = open(vtpath, O_RDWR | O_NOCTTY | O_CLOEXEC)) != -1) {
+		(void)ioctl(vtfd, KDGKBMODE, &kb0);
+		(void)close(vtfd);
+	}
 
 	got = seat_vt_setup();
 	if (got == -1) {
@@ -771,7 +778,6 @@ test_vt_setup_and_teardown(void)
 	 * is the difference between being consulted before a switch
 	 * and being told after one.
 	 */
-	(void)snprintf(vtpath, sizeof(vtpath), "/dev/tty%s", buf);
 	vtfd = open(vtpath, O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (vtfd == -1) {
 		skip_note("could not reopen the VT to read its mode back");
@@ -780,6 +786,10 @@ test_vt_setup_and_teardown(void)
 		check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
 		    mode.mode == VT_PROCESS,
 		    "the kernel agrees it must ask before switching");
+		kb = -1;
+		check(ioctl(vtfd, KDGKBMODE, &kb) == 0 && kb == K_OFF,
+		    "its keyboard is off: no key reaches the kernel's VT "
+		    "handler");
 		check(mode.relsig == seat_vt_relsig() &&
 		    mode.acqsig == seat_vt_acqsig(),
 		    "the signals it will use are the ones we handle");
@@ -797,6 +807,9 @@ test_vt_setup_and_teardown(void)
 		check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
 		    mode.mode == VT_AUTO,
 		    "teardown gives the console back to the kernel");
+		kb = -1;
+		check(kb0 == -1 || (ioctl(vtfd, KDGKBMODE, &kb) == 0 &&
+		    kb == kb0), "and its keyboard as it was");
 		(void)close(vtfd);
 	} else
 		skip_note("could not reopen the VT after teardown");

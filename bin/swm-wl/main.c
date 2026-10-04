@@ -46,7 +46,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_ntp.h"
-#include "lib/libsession/helper.h"	/* HELPER_USB_* */
+#include "lib/libsession/helper.h"	/* HELPER_INPUT_* */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"	/* session_allow_host_rootfs */
 #ifdef SWM_DOM0
@@ -6808,15 +6808,19 @@ input_rec_add(struct wlr_input_device *device, const char *sys, bool refused)
  * closing sleeps the machine, the lock first (dom0_sleep) -- once the
  * boot's devices are in (hotplug_locked): libinput sends a lid's state
  * as it adds it, and a lid closed at boot sleeps nothing.
- * Each lid's state is kept, for a wake with it still shut (lid_closed).
- * A switch the hotplug lock refused never gets here.  The dom0 build's
- * only: a dev run's lid is the host's.
+ * Nor on any add, a VT's return's included ("only record
+ * it"): the state sent as the lid is added only sets it -- adding, until
+ * an idle callback once the add's events are through.  Each lid's state
+ * is kept, for a wake with it still shut (lid_closed).  A switch the
+ * hotplug lock refused never gets here.  The dom0 build's only: a dev
+ * run's lid is the host's.
  */
 struct lid {
-	bool			closed;
-	struct wl_listener	toggle;
-	struct wl_listener	destroy;
-	struct wl_list		link;		/* lids */
+	bool			 closed;
+	struct wl_event_source	*adding;	/* idle; NULL once added */
+	struct wl_listener	 toggle;
+	struct wl_listener	 destroy;
+	struct wl_list		 link;		/* lids */
 };
 
 static struct wl_list	lids = { &lids, &lids };
@@ -6830,8 +6834,16 @@ lid_toggle_handler(struct wl_listener *listener, void *data)
 	if (ev->switch_type != WLR_SWITCH_TYPE_LID)
 		return;
 	l->closed = ev->switch_state == WLR_SWITCH_STATE_ON;
-	if (l->closed && hotplug_locked)
+	if (l->closed && hotplug_locked && l->adding == NULL)
 		dom0_sleep("the lid closed");
+}
+
+static void
+lid_added(void *data)
+{
+	struct lid	*l = data;
+
+	l->adding = NULL;		/* the loop frees an idle source */
 }
 
 static void
@@ -6840,6 +6852,8 @@ lid_destroy_handler(struct wl_listener *listener, void *data)
 	struct lid	*l = wl_container_of(listener, l, destroy);
 
 	(void)data;
+	if (l->adding != NULL)
+		wl_event_source_remove(l->adding);
 	wl_list_remove(&l->toggle.link);
 	wl_list_remove(&l->destroy.link);
 	wl_list_remove(&l->link);
@@ -6861,6 +6875,8 @@ new_switch(struct wlr_input_device *device)
 	l->destroy.notify = lid_destroy_handler;
 	wl_signal_add(&device->events.destroy, &l->destroy);
 	wl_list_insert(&lids, &l->link);
+	l->adding = wl_event_loop_add_idle(wl_display_get_event_loop(wl_dpy),
+	    lid_added, l);
 }
 #endif
 
@@ -6909,7 +6925,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 * session is unaffected.
 	 */
 	refused = hotplug_locked && !allow_hotplug && (sys == NULL ||
-	    privsep_usb_stamp(sys, HELPER_USB_CHECK) != 0);
+	    privsep_input_stamp(sys, HELPER_INPUT_CHECK) != 0);
 	input_rec_add(device, sys, refused);
 	if (refused) {
 		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
@@ -6934,7 +6950,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 */
 #ifdef SWM_DOM0
 	if (swm_is_pid1 && !hotplug_locked && sys != NULL)
-		(void)privsep_usb_stamp(sys, HELPER_USB_TAKE);
+		(void)privsep_input_stamp(sys, HELPER_INPUT_TAKE);
 #endif
 
 	switch (device->type) {
