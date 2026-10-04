@@ -44,7 +44,7 @@ KBD=us
 HOSTNAME=installbox
 
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=18
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -149,7 +149,7 @@ if sudo -n env SWM_TARGET="$TARGET" SWM_RELEASE="$WORK/release" \
 else
 	sed 's/^/    /' "$LOG" | tail -40
 	fail "swmtool install failed"
-	skip_note "install did not complete; skipping the on-disk checks" 17
+	skip_note "install did not complete; skipping the on-disk checks" 16
 	tally_done
 fi
 
