@@ -204,6 +204,7 @@ static int			monitor_dhcp_closed;	/* uplink closed */
 static int			monitor_dhcp_maxidx;	/* 0: any NIC */
 static unsigned int		monitor_dhcp_fails;	/* ends, no lease */
 static long long		monitor_dhcp_start_ms, monitor_dhcp_next_ms;
+static long long		monitor_dhcp_link_ms;	/* the next link read */
 
 /*
  * The net VM's trunk (monitor_trunk_tick, net_trunk.c): the monitor's own
@@ -3213,11 +3214,14 @@ static void	uevent_relay_pump(void) { }
  * has a higher index (the BadUSB default the uevent relay keeps for
  * input).  Before the first address, the uplink is closed to connections
  * opened from outside (net_nat_uplink_close); if it cannot be, there is
- * no address.
+ * no address.  Each MONITOR_DHCP_LINK_MS the NIC's carrier_up_count goes
+ * to net_dhcp_link, as the net VM's PID 1 does (uplink_tick): an up edge,
+ * after a resume or a cable plugged back, has the engine ask again.
  */
 #define MONITOR_DHCP_RETRY_MS		5000
 #define MONITOR_DHCP_BACKOFF_MS		60000
 #define MONITOR_DHCP_COLDPLUG_MS	15000
+#define MONITOR_DHCP_LINK_MS		1000
 
 /* Wait longer each time, up to MONITOR_DHCP_BACKOFF_MS. */
 static void
@@ -3238,6 +3242,14 @@ monitor_dhcp_tick(void)
 	if (!privsep_allow_hotplug && monitor_dhcp_maxidx == 0 &&
 	    now >= monitor_dhcp_start_ms + MONITOR_DHCP_COLDPLUG_MS)
 		monitor_dhcp_maxidx = net_dhcp_ifindex_max();
+	/* The NIC's name stays after the engine stops: the baseline holds. */
+	if (monitor_dhcp.ifname[0] != '\0' && now >= monitor_dhcp_link_ms) {
+		monitor_dhcp_link_ms = now + MONITOR_DHCP_LINK_MS;
+		if (net_dhcp_link(&monitor_dhcp,
+		    net_dhcp_ups(monitor_dhcp.ifname)) == -1)
+			warnx("monitor: dhcp: %s: link edge not sent to the "
+			    "engine", monitor_dhcp.ifname);
+	}
 	if (monitor_dhcp.fd >= 0 || now < monitor_dhcp_next_ms)
 		return;
 	monitor_dhcp_next_ms = now + MONITOR_DHCP_RETRY_MS;
