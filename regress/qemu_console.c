@@ -50,7 +50,8 @@
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
  *                     [--nic MODEL]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
- *                      --memdump F | --wait N | --powerdown]...
+ *                      --memdump F | --wait N | --until LINE |
+ *                      --powerdown]...
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
  * controller), not virtio, as the appliance's stick is on metal: the
@@ -78,9 +79,10 @@
  * their DMA through the IOMMU as it does a real device's.  Interrupt
  * remapping needs the IOAPIC in qemu, so KVM runs kernel-irqchip=split.
  *
- * After the marker, the --key/--keyshot/--type-env/--memdump/--wait steps run
- * in argv order (a chord, a screendump, an env var typed then Enter, a dump
- * of all guest RAM, or a wait), then --shot.  The serial keeps draining into the log
+ * After the marker, the --key/--keyshot/--type-env/--memdump/--wait/--until
+ * steps run in argv order (a chord, a screendump, an env var typed then
+ * Enter, a dump of all guest RAM, a wait, or a wait of at most 120 s for a
+ * line on the serial), then --shot.  The serial keeps draining into the log
  * meanwhile, so a caller can grep the dumped log for what the session
  * printed in reply (e.g. a lock verdict).  A qemu that exits meanwhile (a
  * powerdown, or a reset: qemu runs -no-reboot) is said on stderr, as one
@@ -119,11 +121,11 @@
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
  * --memdump PATH, --wait SECONDS, or --powerdown. */
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_DUMP, STEP_POWER,
-    STEP_WAIT };
+    STEP_WAIT, STEP_UNTIL };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
-	int		 secs;		/* STEP_WAIT */
+	int		 secs;		/* STEP_WAIT, STEP_UNTIL */
 };
 
 struct rule {
@@ -373,13 +375,14 @@ teardown_and_exit(int sig)
 }
 
 /*
- * Read the guest's serial into the log for secs seconds.  The post-marker
- * phase (steps, hotplug, the settle before --shot) waits this way instead of
- * sleeping, so what the guest prints meanwhile lands in the dumped log.
- * 1 when qemu closed the serial (it exited), else 0.
+ * Read the guest's serial into the log for secs seconds, or until the log
+ * holds until (NULL: the whole time).  The post-marker phase (steps,
+ * hotplug, the settle before --shot) waits this way instead of sleeping,
+ * so what the guest prints meanwhile lands in the dumped log.  1 when
+ * qemu closed the serial (it exited), else 0.
  */
 static int
-drain_serial(int fd, int secs)
+drain_serial(int fd, int secs, const char *until)
 {
 	struct timespec	now, end;
 
@@ -392,10 +395,17 @@ drain_serial(int fd, int secs)
 		char		hb[READ_CHUNK];
 		ssize_t		n;
 
+		if (until != NULL && logbuf != NULL &&
+		    strstr(logbuf, until) != NULL)
+			break;
 		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
 		    now.tv_sec > end.tv_sec || (now.tv_sec == end.tv_sec &&
-		    now.tv_nsec >= end.tv_nsec))
+		    now.tv_nsec >= end.tv_nsec)) {
+			if (until != NULL)
+				fprintf(stderr, "qemu_console: --until %s: not "
+				    "seen in %d s\n", until, secs);
 			break;
+		}
 		FD_ZERO(&rfds);
 		FD_SET(fd, &rfds);
 		if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0 &&
@@ -457,7 +467,8 @@ check_type_env(const char *var)
 /*
  * One post-marker step, then 3s of serial drain so the session can react.
  * --type-env types an env var's value (a secret kept off argv, like
- * --send-env) then Enter; each char its qcode (type_qcode).
+ * --send-env) then Enter, each char its qcode (type_qcode), and puts
+ * "qemu_console: typed VAR" in the log.
  * 1 when qemu closed the serial meanwhile (drain_serial), else 0.
  */
 static int
@@ -504,8 +515,13 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		}
 		if (qmp_sendkey(qmpsock, "ret") != 0)
 			fprintf(stderr, "qemu_console: send-key ret failed\n");
+		/* In the log, so a caller can order what follows by it. */
+		(void)snprintf(cmd, sizeof(cmd), "\nqemu_console: typed %s\n",
+		    s->arg);
+		log_append(cmd, strlen(cmd));
 		break;
 	case STEP_WAIT:
+	case STEP_UNTIL:
 		break;
 	}
 	/*
@@ -513,7 +529,8 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 	 * for as long as it says (a page loading, say).
 	 */
 	return (drain_serial(serial_fd, s->kind == STEP_POWER ? 20 :
-	    s->kind == STEP_WAIT ? s->secs : 3));
+	    s->kind == STEP_WAIT || s->kind == STEP_UNTIL ? s->secs : 3,
+	    s->kind == STEP_UNTIL ? s->arg : NULL));
 }
 
 int
@@ -560,6 +577,14 @@ main(int argc, char **argv)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
 			steps[nsteps].kind = STEP_POWER;
 			steps[nsteps++].arg = NULL;
+		}
+		else if (strcmp(argv[i], "--until") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = STEP_UNTIL;
+			steps[nsteps].arg = arg_after(argc, argv, &i,
+			    "--until");
+			steps[nsteps++].secs = 120;
 		}
 		else if (strcmp(argv[i], "--wait") == 0) {
 			if (nsteps >= MAX_STEPS)
@@ -965,7 +990,8 @@ main(int argc, char **argv)
 	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
 	 * Best-effort -- neither ever fails the run. */
 	if (rc == 0 && pid > 0 && (shot != NULL || nsteps > 0 || hotplug)) {
-		closed = drain_serial(outpipe[0], 3); /* the session comes up */
+		/* the session comes up */
+		closed = drain_serial(outpipe[0], 3, NULL);
 		for (i = 0; i < nsteps; i++)
 			closed |= run_step(qmpsock, &steps[i], outpipe[0]);
 		if (hotplug) {
@@ -980,16 +1006,16 @@ main(int argc, char **argv)
 			int		 gw = ws != NULL ? atoi(ws) : 8;
 
 			if (gw > 0)	/* boot grace */
-				closed |= drain_serial(outpipe[0], gw);
+				closed |= drain_serial(outpipe[0], gw, NULL);
 			(void)qmp_command(qmpsock, "{\"execute\":\"device_add\","
 			    "\"arguments\":{\"driver\":\"usb-kbd\","
 			    "\"id\":\"hotkbd\",\"bus\":\"xhci0.0\"}}\n",
 			    "device_add");
-			closed |= drain_serial(outpipe[0], 6);
+			closed |= drain_serial(outpipe[0], 6, NULL);
 		}
 		if (shot != NULL) {
 			/* settle, then shot */
-			closed |= drain_serial(outpipe[0], settle);
+			closed |= drain_serial(outpipe[0], settle, NULL);
 			if (qmp_screendump(qmpsock, shot) != 0)
 				fprintf(stderr,
 				    "qemu_console: screendump to %s failed\n", shot);

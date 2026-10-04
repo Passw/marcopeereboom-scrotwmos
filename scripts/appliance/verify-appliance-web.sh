@@ -26,12 +26,13 @@
 #   MOD+Shift+F12 opens the page in firefox, and the screen is kept for
 #     the eye ($OUTDIR/wikipedia.png).
 # Then the power button, and ~/web.probe is read back off the world's home
-# (read-boot-log.sh).  The keys wait LEASE_WAIT seconds first: a NIC metal
-# has (--nic e1000e) takes its lease some seconds after the session starts.
-# Then the decoy, a nat VM: in its foot, `xbps-fetch` of a page over TLS,
-# and on success a second foot, which the dom0 logs as the session's
-# surface 2 -- the guest's resolver (its gateway), the dom0's DNAT to the
-# lease's name server and the masquerade, all in one window.  It passes on
+# (read-boot-log.sh).  The keys wait for the dom0's lease first (--until
+# its resolver line): a NIC metal has (--nic e1000e) takes its lease some
+# seconds after the session starts.  Then the decoy, a nat VM: in its foot,
+# `xbps-fetch` of a page over TLS, and on success a second foot -- a
+# window the dom0 logs after the typed line, one alone before it -- the
+# guest's resolver (its gateway), the dom0's DNAT to the lease's name
+# server and the masquerade, all in one window.  It passes on
 # a name that resolved and an HTTP 200 in marco, and that window.
 #
 # An offline box is a SKIP, said so, never a pass (FAIL_ON_SKIP=1 makes it
@@ -74,7 +75,6 @@ case ${SWM_WPASS3:-} in
 	echo "verify-appliance-web: SWM_WPASS3 (decoy) unset or not [a-z0-9]" >&2
 	exit 1 ;;
 esac
-LEASE_WAIT=15
 if ! getent hosts en.wikipedia.org >/dev/null 2>&1; then
 	echo "verify-appliance-web: SKIP -- this box cannot resolve" \
 	    "en.wikipedia.org (offline?)"
@@ -109,7 +109,7 @@ SWM_TEST_PASS="$SWM_WPASS1" timeout 420 "$DRIVER" --img "$IMG" \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session ab: launched" --nogo "launch failed" --timeout 300 \
-    --settle 12 --wait $LEASE_WAIT \
+    --settle 12 --until "monitor: dhcp: nat clients' resolver" \
     --key "meta_l shift f11" --wait 25 \
     --key "meta_l shift f12" --wait 45 --keyshot "$_shot" \
     --powerdown > "$_log" 2>&1
@@ -163,7 +163,7 @@ SWM_TEST_PASS="$SWM_WPASS3" SWM_TEST_FETCH="$_fetch && foot" \
     --expect "username: " --send decoy \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session decoy: launched" --nogo "launch failed" --timeout 300 \
-    --settle 12 --wait $LEASE_WAIT \
+    --settle 12 --until "monitor: dhcp: nat clients' resolver" \
     --key "meta_l shift ret" --wait 8 --type-env SWM_TEST_FETCH --wait 30 \
     --keyshot "$_dshot" --powerdown > "$_dlog" 2>&1
 _rc=$?
@@ -173,8 +173,11 @@ _rc=$?
 [ -n "$_why" ] || tr -d '\r' < "$_dlog" |
     grep -aqE 'resolv: 100\.[0-9.]+: bound' ||
     _why="the decoy's resolver is not its gateway"
-[ -n "$_why" ] || tr -d '\r' < "$_dlog" |
-    grep -aq 'init: session decoy: surface 2 created' ||
+# One window (the first foot) before the typed line, one more after it.
+[ -n "$_why" ] || tr -d '\r' < "$_dlog" | awk '
+    /qemu_console: typed SWM_TEST_FETCH/ { t = 1; next }
+    /init: session decoy: surface [0-9]+ created/ { if (t) a++; else b++ }
+    END { exit !(t && b == 1 && a >= 1) }' ||
     _why="the decoy fetched no page over TLS (no second foot)"
 if [ -n "$_why" ]; then
 	echo "verify-appliance-web: FAIL ($_why); log $_dlog"
