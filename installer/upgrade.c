@@ -1625,6 +1625,7 @@ struct world_in {
 	const char	*store, *fill, *repo, *efi, *newfile;
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
+	int		 crash;			/* SWM_CRASH, a test's */
 };
 
 /* The keys world holds, in pages of their own: the opener's, then two. */
@@ -1733,6 +1734,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	a->in.wrap = &k->kw;
 	a->in.disk = k->disk;
 	a->in.storefd = sfd;
+	a->in.crash_test = in->crash;
 	/* The firmware the opener's own config names: none, none. */
 	if (c->len[KEYS_CONFIG_FW] == KEYS_CONFIG_FW_LEN)
 		a->in.fw_dg = c->f[KEYS_CONFIG_FW];
@@ -1933,6 +1935,14 @@ world_on(int espfd, void *arg)
 	if ((k = provision_pages(sizeof(*k), "the world's keys")) == NULL ||
 	    wrap_open(espfd, "world", &k->kw) != 0)
 		goto out;
+	/* A world added and cut off before: its files go first. */
+	switch (provision_reclaim(espfd, sfd)) {
+	case -1:
+		goto out;
+	case 1:
+		wrote = 1;	/* files removed: every time one again */
+		break;
+	}
 	if (keys_unwrap(&k->kw, in->user, in->pass, k->master[0]) < 0) {
 		warnx("world: no world opens with that username and password");
 		goto out;
@@ -1988,7 +1998,7 @@ cmd_world(int argc, char **argv)
 	char		 dev[UPGRADE_DEV_MAX];
 	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
-	const char	*passfile = NULL, *esp = NULL;
+	const char	*passfile = NULL, *esp = NULL, *v;
 	char		*self = NULL;
 	size_t		 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t		 plen[UPGRADE_SLOTS] = { 0, 0 };
@@ -2025,6 +2035,11 @@ cmd_world(int argc, char **argv)
 	if ((self = exe_near(NULL)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
+	/* A test's crash before keys.wrap, a world added cut off. */
+	if ((v = hook(esp, "SWM_CRASH", NULL, "an add cut off at keys.wrap:")) !=
+	    NULL)
+		in.crash = strcmp(v, "after") == 0 ? PROVISION_CRASH_AFTER :
+		    PROVISION_CRASH_BEFORE;
 	if (creds(passfile, 1, 1, user, ulen, pass, plen) < 0)
 		goto out;
 	in.user = user[0];

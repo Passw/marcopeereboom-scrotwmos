@@ -169,8 +169,23 @@ struct prov_install {
 	const uint8_t		*fw;
 	size_t			 fw_len;
 	const uint8_t		*fw_dg;		/* KEYS_CONFIG_FW_LEN */
+	int			 crash_test;	/* a test: PROVISION_CRASH_* */
 };
 int	provision(const struct prov_install *in);
+/*
+ * A world added and cut off before its keys.wrap (a crash, a power cut):
+ * the store's journal PROVISION_ADDING names its files and keys.wrap's
+ * bytes then.  keys.wrap on espfd byte for byte as it was: the files are
+ * removed, said; any other: the add landed, or something since changed
+ * it, and the journal alone goes.  1 when it removed a journal, 0 when
+ * there was none, -1 said (one that does not parse is left).
+ * PROVISION_CRASH_BEFORE and _AFTER (a test's hook, crash_test) end the
+ * add just before keys.wrap's rename, or just after it.
+ */
+#define PROVISION_ADDING	".adding"
+#define PROVISION_CRASH_BEFORE	1
+#define PROVISION_CRASH_AFTER	2
+int	provision_reclaim(int espfd, int storefd);
 /* Now, as an install stamp: whole seconds, rounded down to even. */
 int	provision_now(struct timespec *ts);
 /*

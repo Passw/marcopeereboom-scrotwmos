@@ -4527,6 +4527,131 @@ world_legs(char *espdev, const char *efi, const char *store)
 		FAILM("a failed world add left something behind");
 	}
 
+	TEST("swmtool world: an add cut off before keys.wrap is reclaimed");
+	{
+		char	pw[600], j[700];
+		struct timespec	t1;
+		int	cut, n1;
+
+		puts_to(nf, "w5a grape123\nw5b lemon123\n", 0600);
+		ne = entries(efi, espdev);
+		ns = entries(store, NULL);
+		n1 = slots_of(espdev, efi);
+		(void)snprintf(j, sizeof(j), "%s/%s", store, PROVISION_ADDING);
+		(void)setenv("SWM_CRASH", "1", 1);
+		cut = script_run("lwc", "add\nab\nw5\nw5a\nw5b\ncontainer\n"
+		    "\n\n\n\n\n\n", "fill", wv);
+		(void)unsetenv("SWM_CRASH");
+		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
+		    entries(efi, espdev) > ne && entries(store, NULL) > ns &&
+		    slots_of(espdev, efi) == n1;
+		/* The next world, even one refused, reclaims it first. */
+		at("pwwr", pw, sizeof(pw));
+		puts_to(pw, "marco wrongpass9\n", 0600);
+		wv[3] = pw;
+		ok = ok && script_run("lwr", "add\n", "fill", wv) != 0 &&
+		    logged("lwr", "reclaim: a world added and cut off before "
+		    "keys.wrap") && lstat(j, &sb) != 0 && errno == ENOENT &&
+		    entries(efi, espdev) == ne && entries(store, NULL) == ns &&
+		    slots_of(espdev, efi) == n1;
+		/* The store's one time, though the world was refused. */
+		t1.tv_sec = 0;
+		ok = ok && one_mtime(store, &t1, 1);
+		wv[3] = pf;
+		if (ok && !mounted_under(efi) && no_mappers())
+			PASS();
+		else
+			FAILM("an add cut off left files, or a reclaim took "
+			    "more");
+
+		TEST("swmtool world: an add cut off after keys.wrap stays");
+		puts_to(nf, "w6a grape123\nw6b lemon123\n", 0600);
+		(void)setenv("SWM_CRASH", "after", 1);
+		cut = script_run("lwk", "add\nab\nw6\nw6a\nw6b\ncontainer\n"
+		    "\n\n\n\n\n\n", "fill", wv);
+		(void)unsetenv("SWM_CRASH");
+		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
+		    slots_of(espdev, efi) == n1 + 2;
+		wv[3] = pw;
+		ns = entries(store, NULL);
+		ok = ok && script_run("lwq", "add\n", "fill", wv) != 0 &&
+		    !logged("lwq", "reclaim:") && lstat(j, &sb) != 0 &&
+		    errno == ENOENT && entries(store, NULL) == ns &&
+		    slots_of(espdev, efi) == n1 + 2 &&
+		    conf_as(espdev, efi, "w6a", "grape123", c[0], sizeof(c[0]),
+		    b) == 0;
+		/* Gone again, as a world is removed, for the legs after. */
+		wv[3] = pf;
+		ok = ok && session_run("lwy", "remove\n", wv) == 0 &&
+		    slots_of(espdev, efi) == n1;
+		if (ok && !mounted_under(efi) && no_mappers())
+			PASS();
+		else {
+			const char *const	lg[] = { "lwk", "lwq", "lwy" };
+			uint8_t			*got;
+			size_t			 len, x;
+
+			printf("\n--- cut %d, journal %d, slots %d (n1 %d), "
+			    "store %d (was %d)\n", cut, lstat(j, &sb) == 0,
+			    slots_of(espdev, efi), n1, entries(store, NULL),
+			    ns);
+			for (x = 0; x < 3; x++) {
+				at(lg[x], p, sizeof(p));
+				if ((got = slurp(p, &len)) != NULL) {
+					printf("--- %s:\n%s", lg[x],
+					    (char *)got);
+					free(got);
+				}
+			}
+			FAILM("a landed add's journal took its files, or "
+			    "stayed");
+		}
+
+		TEST("swmtool world: a planted journal removes hex names alone");
+		{
+			char	jb[4096], hx[2 * KEYS_WRAP_WIRE_LEN + 1];
+			char	dummy[700], other[700], wp[700];
+			uint8_t	*w = NULL;
+			size_t	 wl = 0, x;
+
+			(void)snprintf(dummy, sizeof(dummy), "%s/%s", store,
+			    "0123456789abcdef0123456789abcdef");
+			(void)snprintf(other, sizeof(other), "%s/zz", store);
+			puts_to(dummy, "x", 0600);
+			puts_to(other, "x", 0600);
+			if (mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0) {
+				(void)snprintf(wp, sizeof(wp), "%s/%s", efi,
+				    PROVISION_WRAP_NAME);
+				w = slurp(wp, &wl);
+				(void)umount(efi);
+			}
+			for (x = 0; w != NULL && x < wl &&
+			    x < KEYS_WRAP_WIRE_LEN; x++)
+				(void)snprintf(hx + 2 * x, 3, "%02x", w[x]);
+			free(w);
+			(void)snprintf(jb, sizeof(jb), "swm-adding 2\nwrap %s\n"
+			    "store ../zz\nesp %s\nstore zz\nstore "
+			    "0123456789abcdef0123456789abcdef\n", wl > 0 ? hx :
+			    "", PROVISION_WRAP_NAME);
+			puts_to(j, jb, 0600);
+			wv[3] = pw;
+			ok = ok && wl > 0 &&
+			    script_run("lwp", "add\n", "fill", wv) != 0 &&
+			    logged("lwp", "1 of its files removed") &&
+			    lstat(dummy, &sb) != 0 && lstat(other, &sb) == 0 &&
+			    slots_of(espdev, efi) == n1 &&
+			    lstat(j, &sb) != 0;
+			wv[3] = pf;
+			(void)unlink(other);
+			(void)unlink(dummy);
+			if (ok && !mounted_under(efi))
+				PASS();
+			else
+				FAILM("a planted journal removed what is not a "
+				    "blob's or a label's name");
+		}
+	}
+
 	TEST("swmtool world: a credential that opens a world is refused");
 	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
 	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"

@@ -1220,6 +1220,176 @@ provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
 }
 
 /*
+ * A world added, in flight: before its first file, the store holds
+ * PROVISION_ADDING -- keys.wrap's bytes then, in hex, and the name of every
+ * ESP blob and store file the add will make -- and loses it once keys.wrap
+ * holds the new slots, or the add is undone.  A crash between leaves it:
+ * provision_reclaim, at the next swmtool world, finds keys.wrap byte for
+ * byte as it was (the add never landed) and removes exactly those files;
+ * any other keys.wrap -- the add landed, or anything since changed it --
+ * and the journal alone goes: the worst is a leak, never a loss.  Written
+ * whole or not at all (provision_replace_at), so a journal that does not
+ * parse is not ours.
+ */
+#define ADDING_MAX	16384
+#define ADDING_HEAD	"swm-adding 2\nwrap "
+
+static int
+adding_line(char *buf, size_t *n, const char *kind, const char *name)
+{
+	int	r = snprintf(buf + *n, ADDING_MAX - *n, "%s %s\n", kind, name);
+
+	if (r < 0 || (size_t)r >= ADDING_MAX - *n)
+		return (-1);
+	*n += (size_t)r;
+	return (0);
+}
+
+/* keys.wrap's bytes under espfd as hex into buf at *n, then a newline. */
+static int
+adding_wrap(int espfd, char *buf, size_t *n)
+{
+	static const char	hex[] = "0123456789abcdef";
+	uint8_t			w[KEYS_WRAP_WIRE_LEN + 1];
+	ssize_t			r;
+	size_t			i;
+	int			fd;
+
+	if ((fd = openat(espfd, PROVISION_WRAP_NAME, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	r = read(fd, w, sizeof(w));
+	(void)close(fd);
+	if (r <= 0 || (size_t)r > KEYS_WRAP_WIRE_LEN ||
+	    ADDING_MAX - *n < 2 * (size_t)r + 1)
+		return (-1);
+	for (i = 0; i < (size_t)r; i++) {
+		buf[(*n)++] = hex[w[i] >> 4];
+		buf[(*n)++] = hex[w[i] & 0x0f];
+	}
+	buf[(*n)++] = '\n';
+	return (0);
+}
+
+static int
+adding_write(struct prov_keys *k, const struct prov_install *in)
+{
+	const struct prov_world	*wo;
+	char			 buf[ADDING_MAX], name[KEYS_BLOB_NAME_LEN + 1];
+	size_t			 n, w, i;
+
+	memcpy(buf, ADDING_HEAD, sizeof(ADDING_HEAD) - 1);
+	n = sizeof(ADDING_HEAD) - 1;
+	if (adding_wrap(k->espfd, buf, &n) != 0) {
+		warnx("provision: %s, for the journal", PROVISION_WRAP_NAME);
+		return (-1);
+	}
+	for (w = 0; w < in->nworld; w++) {
+		wo = &in->worlds[w];
+		for (i = 0; i < wo->nslot; i++)
+			if (keys_blob_name(k->master[w], KEYS_BLOB_BOOT,
+			    wo->slot[i].user, name) != 0 ||
+			    adding_line(buf, &n, "esp", name) != 0 ||
+			    keys_blob_name(k->master[w], KEYS_BLOB_CONFIG,
+			    wo->slot[i].user, name) != 0 ||
+			    adding_line(buf, &n, "esp", name) != 0)
+				return (-1);
+		if (keys_blob_name(k->master[w], KEYS_BLOB_DISK, NULL,
+		    name) != 0 || adding_line(buf, &n, "esp", name) != 0 ||
+		    keys_blob_name(k->master[w], KEYS_BLOB_HOME, NULL,
+		    name) != 0 || adding_line(buf, &n, "esp", name) != 0 ||
+		    keys_blob_name(k->master[w], KEYS_BLOB_SHARE, NULL,
+		    name) != 0 || adding_line(buf, &n, "store", name) != 0)
+			return (-1);
+	}
+	for (i = 0; i < in->nimage; i++)
+		if (adding_line(buf, &n, "store", in->images[i].label) != 0)
+			return (-1);
+	/* Whole or not at all: a temporary, synced, renamed, the store too. */
+	if (provision_replace_at(in->storefd, PROVISION_ADDING,
+	    (const uint8_t *)buf, n, NULL) != 0) {
+		warn("provision: %s", PROVISION_ADDING);
+		return (-1);
+	}
+	return (0);
+}
+
+/* A name the journal may hold: hex, as blob names and labels are. */
+static int
+adding_name_ok(const char *s)
+{
+	size_t	n = strlen(s), i;
+
+	if (n != KEYS_BLOB_NAME_LEN && n != 32)
+		return (0);
+	for (i = 0; i < n; i++)
+		if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' &&
+		    s[i] <= 'f')))
+			return (0);
+	return (1);
+}
+
+int
+provision_reclaim(int espfd, int storefd)
+{
+	char		 buf[ADDING_MAX + 1], now[2 * KEYS_WRAP_WIRE_LEN + 2];
+	char		*line, *next, *name, *wrap, *e;
+	size_t		 gone = 0, n = 0;
+	ssize_t		 r;
+	int		 fd, landed, rc = 0;
+
+	if ((fd = openat(storefd, PROVISION_ADDING, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	r = read(fd, buf, ADDING_MAX);
+	(void)close(fd);
+	if (r < 0)
+		r = 0;
+	buf[r] = '\0';
+	wrap = buf + sizeof(ADDING_HEAD) - 1;
+	if ((size_t)r < sizeof(ADDING_HEAD) - 1 ||
+	    memcmp(buf, ADDING_HEAD, sizeof(ADDING_HEAD) - 1) != 0 ||
+	    (e = strchr(wrap, '\n')) == NULL) {
+		warnx("reclaim: %s is not a journal this writes: left",
+		    PROVISION_ADDING);
+		return (-1);
+	}
+	*e = '\0';
+	/* keys.wrap now, the same hex: byte for byte, or the add landed. */
+	landed = adding_wrap(espfd, now, &n) != 0 ||
+	    (now[n - 1] = '\0', strcmp(now, wrap) != 0);
+	for (line = e + 1; !landed && *line != '\0'; line = next) {
+		if ((next = strchr(line, '\n')) == NULL)
+			break;		/* a cut line names nothing */
+		*next++ = '\0';
+		if (strncmp(line, "esp ", 4) == 0)
+			fd = espfd;
+		else if (strncmp(line, "store ", 6) == 0)
+			fd = storefd;
+		else
+			continue;
+		name = strchr(line, ' ') + 1;
+		if (!adding_name_ok(name))
+			continue;
+		if (unlinkat(fd, name, 0) == 0)
+			gone++;
+		else if (errno != ENOENT) {
+			warn("reclaim: %s", name);
+			rc = -1;
+		}
+	}
+	if (!landed)
+		printf("reclaim: a world added and cut off before keys.wrap: "
+		    "%zu of its files removed\n", gone);
+	if (rc == 0 && (unlinkat(storefd, PROVISION_ADDING, 0) != 0 ||
+	    fsync(storefd) != 0 || fsync(espfd) != 0)) {
+		warn("reclaim: %s", PROVISION_ADDING);
+		rc = -1;
+	}
+	return (rc != 0 ? -1 : 1);
+}
+
+/*
  * provision_seal as a new file under k->espfd, recorded so a failure
  * removes it.  0, or -1.
  */
@@ -1525,7 +1695,7 @@ provision(const struct prov_install *in)
 	uint8_t			 fwdg[KEYS_CONFIG_FW_LEN];
 	size_t			 w, i, n, wlen;
 	int			 rc = -1, espfd = -1, swmfd = -1, there;
-	int			 renamed = 0, have_fw = 0;
+	int			 renamed = 0, have_fw = 0, journaled = 0;
 
 	if (in == NULL) {
 		warnx("provision: no install");
@@ -1643,6 +1813,11 @@ provision(const struct prov_install *in)
 	 * leaves them, and its images, with no slot to open them: they stay
 	 * behind.
 	 */
+	if (in->wrap != NULL) {
+		if (adding_write(k, in) != 0)
+			goto out;
+		journaled = 1;
+	}
 	for (w = 0; w < in->nworld; w++) {
 		wo = &in->worlds[w];
 		for (i = 0; i < wo->nslot; i++) {
@@ -1722,6 +1897,8 @@ provision(const struct prov_install *in)
 	 * keys.wrap last: an ESP with a keys.wrap is a whole install.  A
 	 * world added: the wrap with its slots, over the old.
 	 */
+	if (in->wrap != NULL && in->crash_test == PROVISION_CRASH_BEFORE)
+		_exit(9);	/* a test's crash: provision_reclaim's to find */
 	if (in->wrap != NULL) {
 		if (provision_replace_at(k->espfd, PROVISION_WRAP_NAME,
 		    k->wrapbuf, wlen, &renamed) != 0) {
@@ -1731,6 +1908,12 @@ provision(const struct prov_install *in)
 				    "not be on the disk yet", PROVISION_WRAP_NAME);
 			goto out;
 		}
+		if (in->crash_test == PROVISION_CRASH_AFTER)
+			_exit(9);	/* landed, the journal still there */
+		/* Landed: the journal goes at once, the window short. */
+		if (unlinkat(in->storefd, PROVISION_ADDING, 0) == 0)
+			(void)fsync(in->storefd);
+		journaled = 0;
 	} else if (write_new_at(k->espfd, PROVISION_WRAP_NAME, k->wrapbuf,
 	    wlen) != 0)
 		goto out;
@@ -1752,6 +1935,13 @@ out:
 			(void)unlinkat(in->storefd, k->sblob[i], 0);
 	}
 	keys_done(k, rc != 0 && !renamed);
+	/*
+	 * Undone above: no journal.  Failed past the rename: kept, for the
+	 * reclaim to judge by the keys.wrap that reached the disk.
+	 */
+	if (journaled && !renamed &&
+	    unlinkat(in->storefd, PROVISION_ADDING, 0) == 0)
+		(void)fsync(in->storefd);
 	provision_release(&sig);
 early:
 	if (espfd >= 0)
