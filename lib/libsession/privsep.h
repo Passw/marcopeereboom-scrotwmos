@@ -261,4 +261,11 @@ int	device_shut(const char *sysroot);
 int	device_accept(const char *sysroot, const char *port, uint32_t id);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
 
+/*
+ * The battery's poll (privsep.c), the monitor's, and its unit
+ * test's: under sysroot (/sys) at now (ms), 0 for nothing done, the alert
+ * code raised, or 1 for the power-off begun.
+ */
+int	monitor_battery(const char *sysroot, long long now);
+
 #endif /* _SESSION_PRIVSEP_H_ */

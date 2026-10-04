@@ -890,6 +890,155 @@ note_compositor_exit(int status)
 }
 
 /*
+ * The battery: the monitor's, the
+ * box's init alone, so the firmware run through the EC each read stalls
+ * the monitor's loop, never the compositor's.  Every system battery
+ * (type Battery, scope not Device: a HID mouse's capacity is a control
+ * transfer to it), the fullest counted -- a ThinkPad drains one before
+ * the other -- each MONITOR_BAT_DRAIN_MS while one discharges, each
+ * MONITOR_BAT_AC_MS otherwise.  Discharging, at
+ * BAT_LOW_PCT or below ALERT_BATTERY_LOW, at BAT_OFF_PCT or below
+ * ALERT_BATTERY_OFF, both amber ("Amber band, urgent words"), each once
+ * a crossing and again only once it charged back above; at BAT_DOWN_PCT
+ * or below the clean power-off, its alert first if it was not up, the
+ * monitor's quit path ("Power off cleanly"; sleep is not offered).
+ */
+#define MONITOR_BAT_DRAIN_MS	30000
+#define MONITOR_BAT_AC_MS	300000
+#define BAT_LOW_PCT		15
+#define BAT_OFF_PCT		5
+#define BAT_DOWN_PCT		3
+static long long	monitor_bat_next;
+static int		monitor_bat_said;	/* the last level raised; 0 */
+static long long	monitor_bat_down;	/* when 3% was read; 0 none */
+static long long	monitor_bat_polled;	/* the last poll's time */
+#define MONITOR_BAT_EVENT_MS	5000	/* an event's poll: so far apart */
+
+/*
+ * One poll under sysroot (/sys) at now: 0 for nothing done or no
+ * battery, the alert code raised, or 1 for the power-off begun
+ * (privsep.h, its unit test's).
+ */
+int
+monitor_battery(const char *sysroot, long long now)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 path[PATH_MAX];
+	FILE		*f;
+	int		 pct = -1, drain = 0, mains = 0, online = 0, i, rv = 0;
+
+	if (now < monitor_bat_next)
+		return (0);
+	monitor_bat_polled = now;
+	(void)snprintf(path, sizeof(path), "%s/class/power_supply", sysroot);
+	if ((d = opendir(path)) == NULL) {
+		monitor_bat_next = now + MONITOR_BAT_AC_MS;
+		return (0);
+	}
+	while ((de = readdir(d)) != NULL) {
+		static const char *const	at[] = { "type", "scope",
+			"capacity", "status" };
+		char				a[4][32];
+
+		if (de->d_name[0] == '.')
+			continue;
+		for (i = 0; i < 4; i++) {
+			a[i][0] = '\0';
+			(void)snprintf(path, sizeof(path),
+			    "%s/class/power_supply/%s/%s", sysroot, de->d_name,
+			    at[i]);
+			if (strcmp(at[i], "capacity") == 0 &&
+			    (strcmp(a[0], "Battery") != 0 ||
+			    strcmp(a[1], "Device") == 0))
+				break;		/* read no device's capacity */
+			if ((f = fopen(path, "re")) == NULL)
+				continue;
+			if (fgets(a[i], sizeof(a[i]), f) == NULL)
+				a[i][0] = '\0';
+			a[i][strcspn(a[i], "\n")] = '\0';
+			(void)fclose(f);
+		}
+		if (strcmp(a[0], "Mains") == 0) {	/* AC: online or not */
+			mains = 1;
+			(void)snprintf(path, sizeof(path),
+			    "%s/class/power_supply/%s/online", sysroot,
+			    de->d_name);
+			if ((f = fopen(path, "re")) != NULL) {
+				if (fgetc(f) == '1')
+					online = 1;
+				(void)fclose(f);
+			}
+			continue;
+		}
+		if (i < 4 || a[2][0] == '\0')
+			continue;
+		i = (int)strtol(a[2], NULL, 10);
+		if (i >= 0 && i <= 100 && i > pct)
+			pct = i;
+		if (strcmp(a[3], "Discharging") == 0)
+			drain = 1;
+	}
+	(void)closedir(d);
+	if (mains && !online)
+		drain = 1;	/* "AC offline means draining" */
+	monitor_bat_next = now + (drain ? MONITOR_BAT_DRAIN_MS :
+	    MONITOR_BAT_AC_MS);
+	if (pct < 0 || !drain || pct > BAT_DOWN_PCT)
+		monitor_bat_down = 0;
+	if (pct < 0)
+		return (0);
+	if (pct > BAT_LOW_PCT)
+		monitor_bat_said = 0;
+	else if (pct > BAT_OFF_PCT && monitor_bat_said == BAT_OFF_PCT)
+		monitor_bat_said = BAT_LOW_PCT;
+	if (!drain)
+		return (0);
+	if (pct <= BAT_DOWN_PCT) {
+		if (monitor_poweroff && monitor_quit)
+			return (0);	/* begun */
+		/*
+		 * Said first, its alert if none was up; and only on the next
+		 * poll still at it ("Confirm on the next poll"), a draining
+		 * poll's 30 s on -- not an event's, which the firmware sends
+		 * in a burst, its 0 cached the second (battery.c) -- as a
+		 * glitch at boot or a battery's insert reads 0 for a moment.
+		 */
+		if (monitor_bat_down != 0 &&
+		    now - monitor_bat_down < MONITOR_BAT_DRAIN_MS)
+			return (0);	/* not yet the next poll */
+		if (monitor_bat_down == 0) {
+			monitor_bat_down = now > 0 ? now : 1;
+			warnx("monitor: battery at %d%%, draining: powering "
+			    "off if the next poll agrees", pct);
+			if (monitor_bat_said == BAT_OFF_PCT)
+				return (0);
+			monitor_bat_said = BAT_OFF_PCT;
+			mon_async_raise(&monitor_alerts, ALERT_BATTERY_OFF,
+			    ALERT_OBJ_NONE, NULL, (uint64_t)now);
+			return ((int)ALERT_BATTERY_OFF);
+		}
+		warnx("monitor: battery at %d%%, draining: powering off", pct);
+		monitor_poweroff = 1;
+		monitor_quit = 1;
+		return (1);
+	}
+	if (pct <= BAT_OFF_PCT && monitor_bat_said != BAT_OFF_PCT) {
+		monitor_bat_said = BAT_OFF_PCT;
+		rv = (int)ALERT_BATTERY_OFF;
+	} else if (pct <= BAT_LOW_PCT && monitor_bat_said == 0) {
+		monitor_bat_said = BAT_LOW_PCT;
+		rv = (int)ALERT_BATTERY_LOW;
+	}
+	if (rv != 0) {
+		warnx("monitor: battery at %d%%, draining", pct);
+		mon_async_raise(&monitor_alerts, (uint32_t)rv, ALERT_OBJ_NONE,
+		    NULL, (uint64_t)now);
+	}
+	return (rv);
+}
+
+/*
  * The dom0's log: PID 1 points every
  * stderr at /dev/kmsg, and this reads it back, one record a read, for
  * the save below and the F3 panel's LOG_TAIL.  fn has each record; a
@@ -1118,20 +1267,23 @@ handle_net_status(int ctl_fd)
 		return (-1);	/* the stream is dead */
 	return (0);
 }
-
 /*
- * The kernel's uevents, re-sent to libudev-zero's group by
- * uevent_relay_pump: the loop's, -1 when none.  Open for the run with
- * allow_hotplug; otherwise from a sleep's ask to MONITOR_WAKE_MS after
- * its wake, or MONITOR_SCAN_MS from F7's scan,
- * when only the devices whose stamp is kept go
- * through.  The window's end is a CHECK's and an ACCEPT's too, set by a
- * VT's return as well.
+ * The kernel's uevents, heard by uevent_relay_pump on the loop's socket,
+ * -1 when none: the box's init's for the run (a power_supply event polls
+ * the battery), allow_hotplug's too.  Re-sent to
+ * libudev-zero's group for the run with allow_hotplug; otherwise only
+ * until uevent_relay_until -- MONITOR_WAKE_MS after a sleep's wake
+ * (#open-wake-1, "10 s"), or MONITOR_SCAN_MS from F7's scan
+ * (#open-wake-2, "30 s") -- and only the devices whose stamp is kept,
+ * a USB one authorized; an ACCEPT inside it alone.  uevent_wake_until
+ * is a CHECK's window: those, and a VT's return's (#open-wake-vt),
+ * which relays and authorizes nothing.
  */
 #define MONITOR_WAKE_MS	10000
 #define MONITOR_SCAN_MS	30000
 static int		uevent_fd = -1;
 static long long	uevent_wake_until;	/* ms; 0 for no window */
+static long long	uevent_relay_until;	/* ms: a wake's or a scan's */
 static int		uevent_relay_open(void);
 
 /*
@@ -1503,14 +1655,18 @@ handle_device(int ctl_fd)
 		if (uevent_fd >= 0) {
 			if (uevent_wake_until < now + MONITOR_SCAN_MS)
 				uevent_wake_until = now + MONITOR_SCAN_MS;
+			if (uevent_relay_until < now + MONITOR_SCAN_MS)
+				uevent_relay_until = now + MONITOR_SCAN_MS;
 			no = 0;
 		}
 	} else if (plain && body.mode == HELPER_DEVICE_END && gated) {
 		if (uevent_wake_until > now)
-			uevent_wake_until = now;	/* the pump closes */
+			uevent_wake_until = now;
+		if (uevent_relay_until > now)
+			uevent_relay_until = now;	/* nothing relayed */
 		no = 0;
 	} else if (body.mode == HELPER_DEVICE_ACCEPT && gated &&
-	    now < uevent_wake_until)
+	    now < uevent_relay_until)
 		no = device_accept("/sys", body.name, body.id);
 	warnx("monitor: device %s: %s: %s", body.name,
 	    body.mode <= HELPER_DEVICE_END ? what[body.mode] : what[0],
@@ -1555,18 +1711,14 @@ handle_sleep(int ctl_fd)
 		if (fd >= 0)
 			(void)close(fd);
 		warnx("monitor: %s", err);
-		if (!privsep_allow_hotplug && uevent_fd >= 0 &&
-		    monitor_now_ms() >= uevent_wake_until) {
-			(void)close(uevent_fd);
-			uevent_fd = -1;
-		}
 		send_error(ctl_fd, err);
 		return (0);
 	}
 	(void)close(fd);
 	warnx("monitor: awake");
 	if (!privsep_allow_hotplug && uevent_fd >= 0) {
-		uevent_wake_until = monitor_now_ms() + MONITOR_WAKE_MS;
+		uevent_wake_until = uevent_relay_until = monitor_now_ms() +
+		    MONITOR_WAKE_MS;
 		warnx("monitor: the stamped devices back for %d s",
 		    MONITOR_WAKE_MS / 1000);
 	}
@@ -2997,8 +3149,9 @@ uevent_relay_open(void)
 }
 
 /*
- * Re-send what the kernel said; in a wake's window only what
- * uevent_wake_pass passes, and past its end nothing: the relay closes.
+ * Hear what the kernel said: a power_supply event brings the battery's
+ * poll forward; re-send it with allow_hotplug, or before
+ * uevent_relay_until only what uevent_wake_pass passes; else drop it.
  */
 static void
 uevent_relay_pump(void)
@@ -3014,20 +3167,20 @@ uevent_relay_pump(void)
 		struct iovec	iov;
 		struct msghdr	hdr;
 
-		if (!privsep_allow_hotplug &&
-		    monitor_now_ms() >= uevent_wake_until) {
-			(void)close(uevent_fd);
-			uevent_fd = -1;
-			uevent_wake_until = 0;
-			warnx("monitor: the wake's window closed");
-			break;
-		}
 		n = recv(uevent_fd, buf, sizeof(buf), 0);
 		if (n <= 0)
 			break;			/* drained (EAGAIN) or error */
+		/* A battery's or AC's change: poll it now. */
+		if (n > 23 && memmem(buf, (size_t)n, "SUBSYSTEM=power_supply",
+		    23) != NULL)
+			monitor_bat_next = monitor_bat_polled +
+			    MONITOR_BAT_EVENT_MS < monitor_bat_next ?
+			    monitor_bat_polled + MONITOR_BAT_EVENT_MS :
+			    monitor_bat_next;
 		if (!privsep_allow_hotplug &&
-		    !uevent_wake_pass("/sys", buf, (size_t)n))
-			continue;
+		    (monitor_now_ms() >= uevent_relay_until ||
+		    !uevent_wake_pass("/sys", buf, (size_t)n)))
+			continue;	/* not a wake's or a scan's: dropped */
 		memset(&iov, 0, sizeof(iov));
 		iov.iov_base = buf;
 		iov.iov_len = (size_t)n;
@@ -3951,13 +4104,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	seat_client = -1;
 
 	/*
-	 * Kernel uevent relay, off unless the operator set allow_hotplug=1.  A
-	 * failure only loses hotplug (coldplug devices still work), so it is not
-	 * fatal to the monitor.
+	 * Kernel uevents: relayed for the run with allow_hotplug=1, and for
+	 * the box's init heard always -- a battery's or AC's change polls the
+	 * battery at once -- relayed
+	 * then only inside a window.  A failure loses hotplug and the event,
+	 * not the monitor: the poll's timer stays.
 	 */
-	if (privsep_allow_hotplug &&
+	if ((privsep_allow_hotplug || monitor_time_init) &&
 	    (uevent_fd = uevent_relay_open()) >= 0)
-		warnx("monitor: uevent relay on (allow_hotplug=1)");
+		warnx("monitor: kernel uevents heard%s", privsep_allow_hotplug ?
+		    " and relayed (allow_hotplug=1)" : "");
 
 	/*
 	 * The wired address: only when dom0.conf asks (dom0_net = dhcp), and
@@ -4110,6 +4266,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 * while an ADD waits -- never for input (net_trunk.c). */
 		trunk_wait = monitor_trunk_tick();
 		monitor_time_floor(0);
+		if (monitor_time_init)	/* the battery, the box's init's */
+			(void)monitor_battery("/sys", monitor_now_ms());
 		pfd[5].fd = net_trunk_wants_write(&monitor_trunk) ?
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;

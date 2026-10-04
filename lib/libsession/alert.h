@@ -45,7 +45,7 @@
 #define ALERT_S_SPAWN		3	/* the compositor: a spawn refused */
 #define ALERT_S_ALERT		4	/* the alerts themselves */
 #define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
-#define ALERT_S_POWER		6	/* the compositor: sleep */
+#define ALERT_S_POWER		6	/* sleep; the monitor: the battery */
 
 /* swmdata, the one dead end: nothing of the world can start. */
 #define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
@@ -98,6 +98,14 @@
 
 /* Sleep: the monitor refused it, or was not asked. */
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)
+
+/*
+ * The battery, discharging: at 15% or below, low; at 5% or
+ * below, the power-off next (at 3%).  Both amber: the screen stays to
+ * save on.
+ */
+#define ALERT_BATTERY_LOW	ALERT_CODE(0, ALERT_S_POWER, 2, 1)
+#define ALERT_BATTERY_OFF	ALERT_CODE(0, ALERT_S_POWER, 2, 2)
 
 struct alert_words {
 	uint32_t	 code;

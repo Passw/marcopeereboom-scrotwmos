@@ -33,6 +33,7 @@
 #define LOG_NET		"Log: MOD+F3, 'trunk:' and 'net:' lines."
 #define LOG_UPLINK	"Log: MOD+F3, 'monitor: uplink' lines."
 #define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
+#define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 
 /* In code order; doc/running.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -136,6 +137,14 @@ static const struct alert_words	table[] = {
 	    "The machine did not sleep: the monitor refused or failed.",
 	    "The log says why; the screen stays locked.",
 	    LOG_SLEEP },
+	{ ALERT_BATTERY_LOW,
+	    "The battery is low: 15% or less, and draining.",
+	    "Plug the machine in, or save your work.",
+	    LOG_BATTERY },
+	{ ALERT_BATTERY_OFF,
+	    "The battery is at 5% or less: at 3% the machine powers off.",
+	    "Save your work now, or plug the machine in.",
+	    LOG_BATTERY },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",

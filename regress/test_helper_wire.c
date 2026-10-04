@@ -23,6 +23,7 @@
 #define _XOPEN_SOURCE 700	/* nftw, a fake sysfs removed */
 #define _DEFAULT_SOURCE	/* mkdtemp, symlink */
 
+#include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/privsep.h"
 
@@ -40,6 +41,8 @@
 
 static int	pass_count;
 static int	fail_count;
+
+static void	test_battery(void);	/* at the end */
 
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
@@ -1599,10 +1602,106 @@ main(void)
 	test_log_tail();
 	test_net_status();
 	test_disk_status();
+	test_battery();
 	test_sleep();
 	test_device_wire();
 	test_device();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);
+}
+
+/* --- The battery's poll ------------------------------------------- */
+
+/* The fake battery's capacity and status. */
+static int
+fake_bat(const char *root, const char *pct, const char *status)
+{
+	return (fake_sys(root, "class/power_supply/BAT0/capacity", pct) != 0 ||
+	    fake_sys(root, "class/power_supply/BAT0/status", status) != 0 ?
+	    -1 : 0);
+}
+
+static void
+battery_cases(const char *r, const char *dev)
+{
+	ASSERT(fake_sys(dev, "class/power_supply/hid-mouse/type", "Battery")
+	    == 0 && fake_sys(dev, "class/power_supply/hid-mouse/scope",
+	    "Device") == 0 && fake_sys(dev,
+	    "class/power_supply/hid-mouse/capacity", "1") == 0 &&
+	    fake_sys(dev, "class/power_supply/hid-mouse/status",
+	    "Discharging") == 0, "the fake mouse");
+	ASSERT(fake_sys(dev, "class/power_supply/BAT1/type", "Battery") == 0 &&
+	    fake_sys(dev, "class/power_supply/BAT1/capacity", "3") == 0 &&
+	    fake_sys(dev, "class/power_supply/BAT1/status", "Discharging") ==
+	    0 && fake_sys(dev, "class/power_supply/BAT0/type", "Battery") ==
+	    0 && fake_sys(dev, "class/power_supply/BAT0/capacity", "100") ==
+	    0 && fake_sys(dev, "class/power_supply/BAT0/status",
+	    "Not charging") == 0, "two fake batteries");
+	ASSERT(monitor_battery(dev, 0) == 0,
+	    "a device's own battery at 1% is never the machine's, nor one "
+	    "of two at 3% beside a full one");
+	ASSERT(fake_sys(dev, "class/power_supply/BAT1/capacity", "100") ==
+	    0 && fake_sys(dev, "class/power_supply/BAT1/status",
+	    "Not charging") == 0 && fake_sys(dev,
+	    "class/power_supply/BAT0/capacity", "3") == 0 && fake_sys(dev,
+	    "class/power_supply/BAT0/status", "Discharging") == 0 &&
+	    monitor_battery(dev, 300000) == 0,
+	    "nor the other of the two: whichever is listed first");
+	ASSERT(fake_sys(r, "class/power_supply/AC/type", "Mains") == 0 &&
+	    fake_sys(r, "class/power_supply/AC/online", "0") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/scope", "System") == 0 &&
+	    fake_bat(r, "50", "Discharging") == 0, "the fake battery");
+	ASSERT(monitor_battery(r, 400000) == 0, "50% draining: nothing");
+	ASSERT(fake_bat(r, "14", "Discharging") == 0 &&
+	    monitor_battery(r, 410000) == 0,
+	    "not due: 30 s between polls while draining");
+	ASSERT(monitor_battery(r, 430000) == (int)ALERT_BATTERY_LOW,
+	    "14%: the low alert");
+	ASSERT(fake_bat(r, "12", "Discharging") == 0 &&
+	    monitor_battery(r, 460000) == 0, "and once a crossing");
+	ASSERT(fake_bat(r, "5", "Discharging") == 0 &&
+	    monitor_battery(r, 490000) == (int)ALERT_BATTERY_OFF,
+	    "5%: the power-off next");
+	ASSERT(fake_bat(r, "4", "Discharging") == 0 &&
+	    monitor_battery(r, 520000) == 0, "and once a crossing");
+	ASSERT(fake_sys(r, "class/power_supply/AC/online", "1") == 0 &&
+	    fake_bat(r, "20", "Charging") == 0 &&
+	    monitor_battery(r, 550000) == 0, "charging back above 15%");
+	ASSERT(fake_bat(r, "14", "Discharging") == 0 &&
+	    monitor_battery(r, 800000) == 0, "on AC, 5 min between polls");
+	ASSERT(fake_sys(r, "class/power_supply/AC/online", "0") == 0 &&
+	    fake_bat(r, "14", "Not charging") == 0 &&
+	    monitor_battery(r, 850000) == (int)ALERT_BATTERY_LOW,
+	    "AC offline, the battery 'Not charging': draining, low again");
+	ASSERT(fake_bat(r, "3", "Discharging") == 0 &&
+	    monitor_battery(r, 880000) == (int)ALERT_BATTERY_OFF,
+	    "3% once: the power-off's alert, not yet the power-off");
+	ASSERT(fake_bat(r, "10", "Discharging") == 0 &&
+	    monitor_battery(r, 910000) == 0,
+	    "the next poll above 3%: no power-off (a glitch)");
+	ASSERT(fake_bat(r, "3", "Discharging") == 0 &&
+	    monitor_battery(r, 940000) == (int)ALERT_BATTERY_OFF,
+	    "3% again: said again");
+	ASSERT(monitor_battery(r, 970000) == 1,
+	    "3% on the next poll too: the power-off begun");
+	ASSERT(monitor_battery(r, 1000000) == 0, "begun once");
+	PASS("test_battery");
+}
+
+static void
+test_battery(void)
+{
+	char	r[] = "/tmp/test_battery.XXXXXX";
+	char	d[] = "/tmp/test_battery.XXXXXX";
+
+	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL) {
+		fprintf(stderr, "FAIL test_battery: a temp dir\n");
+		fail_count++;
+		return;
+	}
+	battery_cases(r, d);
+	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(d, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
