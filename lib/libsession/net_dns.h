@@ -42,10 +42,11 @@ int	net_dns_ok(uint32_t a, const struct net_dhcp_lease *l);
 /*
  * net_dns as the config gives it, decided for the monitor: found is
  * conf_early's result for the key (1, 0 or -1), v its value and st the
- * file it read; uplink whether a net_uplink was read, from upst.  0: none
- * -- absent, or with no net_uplink (the caller says so); 1 with *a, host
- * order: one address that passes net_dns_ok, read from net_uplink's own
- * file; -1: anything else, and the monitor starts no trunk.
+ * file it read; uplink whether its router's key was read -- net_uplink,
+ * or dom0_net = dhcp -- from upst.  0: none -- absent, or with no such key
+ * (the caller says so); 1 with *a, host order: one address that passes
+ * net_dns_ok, read from that key's own file; -1: anything else, and the
+ * monitor starts no trunk and takes no lease.
  */
 int	net_dns_conf(int found, const char *v, const struct stat *st,
 	    int uplink, const struct stat *upst, uint32_t *a);
@@ -61,10 +62,10 @@ uint32_t	net_dns_want(uint32_t conf, const struct net_dhcp *nd,
 		    uint32_t *refused);
 
 /*
- * l's first DNS server that passes net_dns_ok, else 0; *refused as
- * net_dns_want's.
+ * net_dns_want's choice against the lease l (NULL: none held), for a
+ * caller that holds l before it is applied -- dom0's apply.
  */
-uint32_t	net_dns_lease(const struct net_dhcp_lease *l,
+uint32_t	net_dns_pick(uint32_t conf, const struct net_dhcp_lease *l,
 		    uint32_t *refused);
 
 /*

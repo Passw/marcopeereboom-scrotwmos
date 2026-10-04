@@ -424,6 +424,8 @@ struct session_config {
 	int			 net_port;	/* switch: the switch end;
 						 * trunk: the monitor's end */
 	uint32_t		 net_tag;	/* switch: the port's tag */
+	int			 net_gw_dns;	/* nat: the dom0's lease sends
+						 * the gateway's 53 on (dns0) */
 	int			 net_uplink;	/* trunk: the uplink (-L), the
 						 * monitor's copy; 0 none */
 	uint32_t		 net_dns;	/* trunk: its clients' resolver

@@ -2391,6 +2391,8 @@ handle_create(int ctl_fd)
 			    "no network" : "but no net VM routes it: no "
 			    "network");
 	}
+	/* dom0's lease DNATs a nat client's gateway 53 (monitor_lease_apply). */
+	cfg.net_gw_dns = monitor_dhcp_on;
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_share;
@@ -2929,10 +2931,14 @@ monitor_dhcp_tick(void)
 
 /*
  * The dom0's apply for a lease: the nat clients' rules (net_nat_lease_hook),
- * then their resolver -- the lease's first that net_dns_ok passes, which
- * a client asks at its gateway (dns0 in its ip=) -- as the net VM's PID 1
- * does for its clients.  Either failing refuses the lease.
+ * then their resolver -- net_dns, else the lease's first that net_dns_ok
+ * passes (net_dns_pick), which a client asks at its gateway (dns0 in its
+ * ip=) -- as the net VM's PID 1 does for its clients.  Either
+ * failing refuses the lease.  monitor_dns_drop empties the resolver's
+ * rules when the lease goes.
  */
+static int	monitor_dns_set;	/* net_nat_dns holds a resolver */
+
 static int
 monitor_lease_apply(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
     const void *ports)
@@ -2943,17 +2949,40 @@ monitor_lease_apply(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
 
 	if (net_nat_lease_hook(nd, l, ports) != 0)
 		return (-1);
-	dns = net_dns_lease(l, &refused);
+	dns = net_dns_pick(privsep_dns, l, &refused);
 	if (net_nat_dns(ports, nd->ifname, dns) != 0)
 		return (-1);
+	monitor_dns_set = dns != 0;
 	in.s_addr = htonl(dns != 0 ? dns : refused);
 	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
 	if (dns != 0)
-		warnx("monitor: dhcp: nat clients' resolver %s", a);
+		warnx("monitor: dhcp: nat clients' resolver %s (%s)", a,
+		    privsep_dns != 0 ? "net_dns" : "the lease");
 	else
 		warnx("monitor: dhcp: no nat clients' resolver%s%s",
 		    refused != 0 ? ", refused " : "", refused != 0 ? a : "");
 	return (0);
+}
+
+/*
+ * The lease gone (lost, or its engine stopped): its resolver's DNAT and
+ * accept go with it, so no route made before the next lease reaches the
+ * old resolver ahead of the LAN drops.  If they cannot be emptied, no
+ * more leases (fail closed).
+ */
+static void
+monitor_dns_drop(void)
+{
+	if (!monitor_dns_set || monitor_dhcp.bound)
+		return;
+	if (net_nat_dns(NET_TAP_PREFIX, "", 0) != 0) {
+		warn("monitor: dhcp: the nat clients' resolver stays; no "
+		    "address");
+		monitor_dhcp_on = 0;
+		net_dhcp_stop(&monitor_dhcp);
+		return;
+	}
+	monitor_dns_set = 0;
 }
 
 /* The engine is done (it ended, or broke the protocol): stop it, wait. */
@@ -2961,6 +2990,7 @@ static void
 monitor_dhcp_ended(void)
 {
 	net_dhcp_stop(&monitor_dhcp);
+	monitor_dns_drop();
 	monitor_dhcp_backoff();
 }
 
@@ -3755,6 +3785,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	if (privsep_dhcp && getpid() == 1 && !monitor_dhcp_on)
 		warnx("monitor: dom0_net = dhcp, but no DHCP client in this "
 		    "build or no resolver file: no address");
+	/* A net_dns that is not one address: no lease (fail closed). */
+	if (monitor_dhcp_on && privsep_dns_bad) {
+		warnx("monitor: dom0_net = dhcp, but net_dns is not one "
+		    "address in this file: no address");
+		monitor_dhcp_on = 0;
+	}
 	/*
 	 * The nat clients' rules before any lease: out
 	 * nowhere until one, then the masquerade out its NIC alone and its
@@ -3954,6 +3990,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				monitor_dhcp_ended();
 			else if (monitor_dhcp.bound)
 				monitor_dhcp_fails = 0;
+			else
+				monitor_dns_drop();	/* lost */
 		}
 
 		/*

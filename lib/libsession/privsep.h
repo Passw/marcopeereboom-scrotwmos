@@ -161,11 +161,12 @@ extern dev_t		privsep_uplink_dev;	/* that file, as it was read */
 extern ino_t		privsep_uplink_ino;
 
 /*
- * net_dns in the same config, beside net_uplink alone: the clients'
- * resolver the operator names, host order, 0 for none -- the net VM then
- * takes the lease's.  privsep_dns_bad when it was there but is not one
- * address (too long, a selector, not a dotted quad, or another file than
- * net_uplink's): the monitor starts no trunk.  Fail closed.
+ * net_dns in the same config, beside net_uplink or dom0_net = dhcp:
+ * the clients' resolver the operator names, host order, 0 for none -- the
+ * router then takes the lease's.  privsep_dns_bad when it was there but
+ * is not one address (too long, a selector, not a dotted quad, or another
+ * file than its router's key): the monitor starts no trunk and takes no
+ * lease.  Fail closed.
  */
 extern uint32_t		privsep_dns;
 extern int		privsep_dns_bad;

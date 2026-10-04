@@ -9430,22 +9430,27 @@ report_startup_failure_to_tty(void)
 
 /*
  * net_dns, early, for the monitor (privsep.h, net_dns_conf): read only
- * beside a net_uplink, from the file read for it (upst).  Without a
- * net_uplink it is said and taken for nothing.
+ * beside a net_uplink, from the file read for it (upst), or beside
+ * dom0_net = dhcp, from the file read for that -- the router whose nat
+ * clients it names.  Beside neither it is said and taken for nothing.
  */
 static void
 net_dns_early(const struct stat *upst)
 {
-	struct stat	st;
-	char		v[INET_ADDRSTRLEN];
-	int		found;
+	struct stat	st, dst;
+	char		v[INET_ADDRSTRLEN], d[16];
+	int		found, anchor = privsep_uplink[0] != '\0';
 
+	if (!anchor && privsep_dhcp &&
+	    conf_early(conf_file, "dom0_net", d, sizeof(d), &dst) == 1) {
+		anchor = 1;
+		upst = &dst;
+	}
 	found = conf_early(conf_file, "net_dns", v, sizeof(v), &st);
-	if (found != 0 && privsep_uplink[0] == '\0')
-		warnx("%s: net_dns without a net_uplink: none taken",
-		    conf_file);
-	switch (net_dns_conf(found, v, &st, privsep_uplink[0] != '\0', upst,
-	    &privsep_dns)) {
+	if (found != 0 && !anchor)
+		warnx("%s: net_dns without a net_uplink or dom0_net = dhcp: "
+		    "none taken", conf_file);
+	switch (net_dns_conf(found, v, &st, anchor, upst, &privsep_dns)) {
 	case -1:
 		privsep_dns = 0;
 		privsep_dns_bad = 1;
