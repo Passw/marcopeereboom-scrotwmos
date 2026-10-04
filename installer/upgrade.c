@@ -1176,8 +1176,8 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 
 /*
  * A session added to the world whose slots' conf these are: its name,
- * isolation, workspaces and the install's menus asked; a root per slot
- * made and filled in the fill jail, and a container's home under the
+ * isolation, workspaces and the install's menus asked; one root, its
+ * slots', made and filled in the fill jail, and a container's home under the
  * world's home key; the install's lines appended to each conf.  Each image
  * made named in made (nmade), for the caller to remove if no config is
  * written.  0, 1 refused (said), or -1.
@@ -1267,12 +1267,15 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	    ap));
 	if (pk == NULL || ap == NULL || fstatvfs(sfd, &sv) != 0)
 		goto out;
-	/* Its root, each slot's own, filled in the jail; a container's home. */
-	for (t = 0; t <= UPGRADE_SLOTS; t++) {
+	/*
+	 * Its root, one its slots share (A and B switch only the boot
+	 * image), filled in the jail (t is A); then a container's home
+	 * (t past the slots).
+	 */
+	for (t = UPGRADE_A; t <= UPGRADE_SLOTS; t = t == UPGRADE_A ?
+	    UPGRADE_SLOTS : UPGRADE_SLOTS + 1) {
 		if (t == UPGRADE_SLOTS && vm)
 			break;
-		if (t < UPGRADE_SLOTS && conf[t] == NULL)
-			continue;	/* a one-slot world's B */
 		(void)snprintf(uid, sizeof(uid), "%d", APPLIANCE_SESSION_UID +
 		    u);
 		fill[0] = in->fill;
@@ -1296,8 +1299,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 				goto out;
 		}
 		printf("session %s: its %s image, made and filled\n", nm,
-		    t < UPGRADE_SLOTS ? (t == UPGRADE_A ? "slot A root" :
-		    "slot B root") : "home");
+		    t < UPGRADE_SLOTS ? "root" : "home");
 		if ((lab[t] = label_new()) == NULL ||
 		    provision_image_make(sfd, master, t < UPGRADE_SLOTS ? NULL :
 		    hb.pt, lab[t], (uint64_t)sv.f_blocks * sv.f_frsize,
@@ -1310,7 +1312,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		if ((f = open_memstream(&out, &olen)) == NULL)
 			goto out;
 		fputs(conf[t], f);
-		appliance_session_lines(f, nm, iso, lab[t], t, v[0], u, share);
+		appliance_session_lines(f, nm, iso, lab[UPGRADE_A], t, v[0], u,
+		    share);
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
 			    lab[UPGRADE_SLOTS], v[0]);
@@ -1390,7 +1393,8 @@ session_on(int espfd, void *arg)
 	const char		*name[SESSION_MAX + 1], *own;
 	char			*conf[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*gone[UPGRADE_SLOTS + 1][INSTALL_SESSIONS_MAX];
-	char			*made[INSTALL_SESSIONS_MAX * 3];
+	/* A root and a home a session. */
+	char			*made[INSTALL_SESSIONS_MAX * 2];
 	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
 	char			 own_b[64], img[PATH_MAX], *pick, *y, *l;
 	size_t			 n, ngone = 0, nmade = 0, i, len[UPGRADE_SLOTS];
@@ -1472,8 +1476,8 @@ session_on(int espfd, void *arg)
 		    ask_choice("Remove this session", yesno, "no") : NULL;
 		if (y != NULL && strcmp(y, "yes") == 0) {
 			/*
-			 * Its images, each slot's root and a container's home,
-			 * go once both are written.
+			 * Its images, its root (both slots') and a container's
+			 * home, go once both are written.
 			 */
 			if (conf_get(conf[UPGRADE_A], "session_home", nm[i], "",
 			    NULL, img, sizeof(img)) != NULL &&
@@ -1527,6 +1531,11 @@ session_on(int espfd, void *arg)
 			const char	*lb = gone[s][i] == NULL ? NULL :
 			    strrchr(gone[s][i], '/');
 
+			/* A's and B's root are one: removed once, by A. */
+			if (s != UPGRADE_A && s < UPGRADE_SLOTS &&
+			    gone[s][i] != NULL && gone[UPGRADE_A][i] != NULL &&
+			    strcmp(gone[s][i], gone[UPGRADE_A][i]) == 0)
+				continue;
 			if (lb != NULL && session_image_label_valid(lb + 1) &&
 			    unlinkat(sfd, lb + 1, 0) != 0) {
 				warn("session: a removed session's image");

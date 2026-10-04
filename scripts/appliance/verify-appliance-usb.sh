@@ -187,9 +187,10 @@ home_keys_why() {
 }
 
 # Each slot's root as its own sealed config names it, opened the stub's way
-# (keys_open_disk -c): a random name, 32 hex, and no slot's another's.  Into
-# $W/roots, one "<user> <name>" a line, for the boots to find in the
-# monitor's log.  Why not, or nothing.
+# (keys_open_disk -c): a random name, 32 hex; the slots of one world name
+# one root (A and B switch only the boot image), and no other world names
+# it.  Into $W/roots, one "<user> <world> <name>" a line, for the boots to
+# find in the monitor's log.  Why not, or nothing.
 roots_why() {
 	rm -rf "$W/c"; mkdir -m 0700 "$W/c"; : > "$W/roots"
 	_i=1
@@ -204,9 +205,13 @@ roots_why() {
 		_re="$_re/swmdata/images/\([0-9a-f]\{32\}\)\$"
 		_l=$(sed -n "s|$_re|\1|p" "$W/c/$_u.conf")
 		[ -n "$_l" ] || { echo "$_u's config names no random root"; return; }
-		! grep -q " $_l\$" "$W/roots" ||
-		    { echo "$_u's root is another slot's"; return; }
-		echo "$_u $_l" >> "$W/roots"
+		_w=$(sed -n "s/^[^ ]* $_ss //p" "$W/roots" | head -1)
+		[ -z "$_w" ] || [ "$_w" = "$_l" ] ||
+		    { echo "$_u's root is not its world's other slot's"
+		      return; }
+		! grep -v "^[^ ]* $_ss " "$W/roots" | grep -q " $_l\$" ||
+		    { echo "$_u's root is another world's"; return; }
+		echo "$_u $_ss $_l" >> "$W/roots"
 	done
 	rm -rf "$W/c"
 }
@@ -510,12 +515,12 @@ if [ -n "$_why" ]; then
 	echo "verify-appliance-usb[roots]: FAIL ($_why)"
 	fails=$(( fails + 1 ))
 else
-	echo "verify-appliance-usb[roots]: PASS -- each slot's own config names its root, a random name, no two alike"
+	echo "verify-appliance-usb[roots]: PASS -- each slot's config names its world's root, a random name: marco and marcob one, rescue and the decoy their own"
 fi
 _n=1
 for _sl in $SLOTS; do
 	_u=${_sl%%:*}; _r=${_sl#*:}; _ss=${_r%%:*}; _iso=${_r#*:}
-	_root=$(sed -n "s/^$_u //p" "$W/roots")
+	_root=$(sed -n "s/^$_u $_ss //p" "$W/roots")
 	# The first slot ends with the power button: the boot_log proof.
 	boot_world "$_u" "$_ss" "$_iso" "$_root" "SWM_WPASS$_n" \
 	    "$([ "$_n" = 1 ] && echo powerdown)"

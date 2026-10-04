@@ -4137,9 +4137,9 @@ setup_rootfs(const struct session_config *cfg)
 		/*
 		 * The image filesystem is XFS (the installer/rescue mkfs.xfs it
 		 * inside the LUKS2 image; see [[xfs-over-ext]]).  Read-only
-		 * from the first mount: a root is updated out of band, and one
-		 * slot's root is the other's fallback, so nothing a session or
-		 * its launcher does may write it -- not even the mount points,
+		 * from the first mount: a root is updated out of band (swmtool
+		 * update, in rescue), so nothing a session or its launcher does
+		 * may write it -- not even the mount points,
 		 * which the root image carries (.old_root, the binds, the
 		 * home's).  MS_NODEV + MS_NOSUID as well: an image a world has
 		 * held could carry a device node or a setuid-root binary.  A

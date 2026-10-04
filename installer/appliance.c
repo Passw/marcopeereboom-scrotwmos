@@ -18,11 +18,12 @@
  * The appliance, a dom0 with worlds: the answer's worlds made into
  * provision's input.  Each world is a session of the world's name; each
  * of its slots (A and B, or the one) boots the one signed image the media
- * carry, with a world config of its own (dom0.conf, fstab, hostname) and
- * a root of its own, named anew at random (label_new); a container
- * world has a home, named the same way, its slots share, a VM world's home is
- * inside its image; so is a VM session's, its own
- * image in each slot.  The A/B worlds the answer names share one more image,
+ * carry, with a world config of its own (dom0.conf, fstab, hostname).  A
+ * world has one root, named anew at random (label_new), its slots share:
+ * A and B switch the boot image, never the root.  A container world has a
+ * home, named the same way, its slots share; a VM world's home is inside
+ * its image; so is a VM session's, one image its
+ * slots share.  The A/B worlds the answer names share one more image,
  * the share, mounted by the dom0 at SESSION_SHARE_ROOT.  The configs are
  * the ones the stick proved, less its test probes.  Nothing here touches
  * a disk.
@@ -539,7 +540,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		int				 container;
 		char				*home = NULL, suid[16];
 		char				*shome[INSTALL_SESSIONS_MAX];
-		size_t				 ns = 0, si;
+		size_t				 ns = 0, si, r, k;
 
 		if (w == PROV_WORLDS_MAX) {
 			warnx("more than %d worlds", PROV_WORLDS_MAX);
@@ -559,10 +560,24 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    "container") != 0 ? NULL : label_new()) == NULL &&
 			    strcmp(ans->vm[si].kind, "container") == 0)
 				return (-1);
+		/* The world's root, then each session's: one, its slots'. */
+		r = a->in.nimage;
+		for (k = 0; k <= ans->nvm; k++) {
+			if ((k == 0 || strcmp(ans->vm[k - 1].world,
+			    aw->name) == 0) && add_image(a, w,
+			    label_new(), 0, argv_of(9, fill, "fill",
+			    how, ans->repo, a->media.agent, k > 0 ?
+			    ans->vm[k - 1].name : aw->name,
+			    aw->packages, aw->apps, (k == 0 ? container :
+			    strcmp(ans->vm[k - 1].kind, "container") ==
+			    0) ? "home" : "nohome")) != 0) {
+				free(home);
+				return (-1);
+			}
+		}
 		for (i = 0; *u != '\0'; i++) {
 			size_t		 ulen = strcspn(u, ",");
 			struct prov_slot *s;
-			size_t		 r, k;
 
 			if (i == PROV_SLOTS_MAX ||
 			    (n = a->nslot) == KEYS_MAX_SLOTS) {
@@ -579,21 +594,6 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			u += ulen + (u[ulen] == ',');
 			a->nslot++;
 			pw->nslot = i + 1;
-			/* The slot's root, then each session's, alike. */
-			r = a->in.nimage;
-			for (k = 0; k <= ans->nvm; k++) {
-				if ((k == 0 || strcmp(ans->vm[k - 1].world,
-				    aw->name) == 0) && add_image(a, w,
-				    label_new(), 0, argv_of(9, fill, "fill",
-				    how, ans->repo, a->media.agent, k > 0 ?
-				    ans->vm[k - 1].name : aw->name,
-				    aw->packages, aw->apps, (k == 0 ? container :
-				    strcmp(ans->vm[k - 1].kind, "container") ==
-				    0) ? "home" : "nohome")) != 0) {
-					free(home);
-					return (-1);
-				}
-			}
 			if ((a->conf[n] = slot_conf(ans, aw, a->user[n],
 			    a->label[r], home, (int)i, &a->label[r + 1],
 			    shome)) == NULL ||

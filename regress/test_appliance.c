@@ -25,7 +25,8 @@
  *     for a signature or over the cap; an image not signed by the release
  *     key is refused by provision_check;
  *   - an answer of three worlds (A/B, rescue, a decoy VM) makes four
- *     slots and six images: a root per slot, a home per container world,
+ *     slots and five images: a root per world (A and B name one), a home
+ *     per container world,
  *     each named anew (random hex, no two alike, none again in a second
  *     install, a second run of this program), each with its
  *     fill, a container root's saying home, the VM's nohome, and swmtool
@@ -136,10 +137,11 @@
  *     stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2,
  *     filled; each slot's credential unwraps its world's master and opens
  *     its sealed config, whose hostname is the answer's and whose image is
- *     its own root, named anew (random hex, the four roots no two alike,
- *     one home for A and B and another for rescue: the names the later
- *     legs open by); the disk key opens swmdata; the six images are there,
- *     each thin and as large as swmdata, all six with one access and
+ *     its world's root, named anew (random hex: A and B one root, rescue
+ *     and the decoy their own, one home for A and B and another for
+ *     rescue: the names the later legs open by); the disk key opens
+ *     swmdata; the five images are there, each thin and as large as
+ *     swmdata, all five with one access and
  *     modify time; each root opens with
  *     keys_data_key(master, label) and holds its fill's mark, 0644, and
  *     the directories its fill made 0755 (the install's umask, which each
@@ -241,7 +243,12 @@ static int	tests_run, tests_passed, tests_skipped;
 #define SKIPM(m)	do { tests_skipped++; tests_run--; \
 			    printf("SKIP: %s\n", (m)); } while (0)
 
-/* The loop disk: room for the ESP, swap and swmdata's six thin images. */
+/*
+ * The base install's images: ab's root (its slots share it) and home,
+ * rescue's root and home, the decoy's root.
+ */
+#define BASE_IMAGES	5
+/* The loop disk: room for the ESP, swap and swmdata's five thin images. */
 #define DISK_BYTES	(8ULL << 30)
 /* The whole run, root half included, well inside this. */
 #define WATCHDOG_S	1800
@@ -757,9 +764,9 @@ labels_of(const char *d)
  * -1.
  */
 static int
-install_labels(char lab[6][2 * APPLIANCE_LABEL_BYTES + 1])
+install_labels(char lab[BASE_IMAGES][2 * APPLIANCE_LABEL_BYTES + 1])
 {
-	char	 got[6 * (2 * APPLIANCE_LABEL_BYTES + 1) + 1];
+	char	 got[BASE_IMAGES * (2 * APPLIANCE_LABEL_BYTES + 1) + 1];
 	char	*l, *save;
 	size_t	 len = 0, n;
 	ssize_t	 r;
@@ -788,11 +795,11 @@ install_labels(char lab[6][2 * APPLIANCE_LABEL_BYTES + 1])
 		return (-1);
 	for (n = 0, l = strtok_r(got, "\n", &save); l != NULL;
 	    n++, l = strtok_r(NULL, "\n", &save)) {
-		if (n == 6 || !label_is_new(l))
+		if (n == BASE_IMAGES || !label_is_new(l))
 			return (-1);
 		(void)snprintf(lab[n], sizeof(lab[n]), "%s", l);
 	}
-	return (n == 6 ? 0 : -1);
+	return (n == BASE_IMAGES ? 0 : -1);
 }
 
 /* The passwords leg: file (a name under dir) or NULL, batch. */
@@ -3219,7 +3226,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 
 	at("pwa", pf, sizeof(pf));
 	(void)snprintf(p3, sizeof(p3), "%sp3", dev);
-	TEST("swmtool add: A's root has the packages, B's none");
+	TEST("swmtool add: the packages in A's root, which is B's");
 	if (dom0_mount(p3, disk, "addswm", &dcs, smnt, sizeof(smnt)) != 0) {
 		FAILM("swmdata does not open");
 		return;
@@ -3238,8 +3245,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[7] = (char *)"htop";
 	av[8] = NULL;
 	puts_to(pf, "marco banana12\n", 0600);
-	ok = root_standin(smnt, master, roots[0]) == 0 &&
-	    root_standin(smnt, master, roots[1]) == 0;
+	ok = strcmp(roots[0], roots[1]) == 0 &&
+	    root_standin(smnt, master, roots[0]) == 0;
 	h0 = dev_hash(espdev);
 	rc = run_log("la0", NULL, NULL, av);
 	ok = ok && rc == 0 && logged("la0", "SWM_XBPS: a test hook") &&
@@ -3263,12 +3270,11 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = ok && root_holds(smnt, master, roots[0], "added", got,
 	    sizeof(got)) && strcmp(got, "htop\n-R https://mirror.lan/current "
 	    "htop mpv\n") == 0 &&
-	    !root_holds(smnt, master, roots[1], "added", got, sizeof(got)) &&
-	    root_holds(smnt, master, roots[1], "mark", got, sizeof(got));
+	    !root_holds(smnt, wm[1], roots[2], "added", got, sizeof(got));
 	if (ok)
 		PASS();
 	else
-		FAILM("not added, not A's alone, or a time or the ESP moved");
+		FAILM("not added, or a time or the ESP moved");
 
 	TEST("swmtool add refused: a wrong password, a username not there");
 	av[4] = w_passwords;
@@ -3289,7 +3295,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	else
 		FAILM("taken, or the ESP moved");
 
-	TEST("swmtool update: xbps first, then every package, A's root alone");
+	TEST("swmtool update: xbps first, then every package");
 	av[1] = w_update;
 	av[4] = w_repo;
 	av[5] = (char *)"https://mirror.lan/current";
@@ -3304,8 +3310,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
 	    strcmp(got, "htop\n-R https://mirror.lan/current htop mpv\n"
 	    "-R https://mirror.lan/current xbps\n"
-	    "-R https://mirror.lan/current\n") == 0 &&
-	    !root_holds(smnt, master, roots[1], "added", got, sizeof(got));
+	    "-R https://mirror.lan/current\n") == 0;
 	/* A package named is add's, not update's. */
 	av[9] = (char *)"htop";
 	av[10] = NULL;
@@ -3320,7 +3325,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	if (ok)
 		PASS();
 	else
-		FAILM("not updated, not A's alone, or a time or the ESP moved");
+		FAILM("not updated, or a time or the ESP moved");
 
 /* What update leaves in a root's /added, by --repo. */
 #define UPDATED_R	"-R https://mirror.lan/current xbps\n" \
@@ -3362,12 +3367,12 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		FAILM("a root not updated, or a time or the ESP moved");
 	}
 
-	/* A store naming B's image by A's root's name: A's key opens none. */
+	/* A store naming rescue's image by A's root's name: no key opens it. */
 	TEST("swmtool add refused: a root that does not open under its key");
 	puts_to(pf, "marco banana12\n", 0600);
 	av[6] = (char *)users[0];
 	(void)snprintf(fake, sizeof(fake), "%s/fake", smnt);
-	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[1]);
+	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[2]);
 	(void)snprintf(got, sizeof(got), "%s/%s", fake, roots[0]);
 	ok = mkdir(fake, 0700) == 0 && link(img, got) == 0;
 	(void)setenv("SWM_STORE", fake, 1);
@@ -4473,9 +4478,9 @@ in_store(const char *store, const char *conf, const char *key,
 /*
  * swmtool session's add, list, dump and a container's removal, on the
  * install session_change left: box, a container on workspace 6, and vm3,
- * a VM on 7, each its own root per slot filled in the jail (the
+ * a VM on 7, each one root its slots share filled in the jail (the
  * stand-in's mark), box a home of its own shared by both slots; list and
- * dump say them; box removed takes its three images, vm3's stay.
+ * dump say them; box removed takes its two images, vm3's stay.
  */
 static void
 session_add_legs(char *espdev, const char *efi, const char *store,
@@ -4504,8 +4509,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    sizeof(r[s][0])) && in_store(store, c[s], "session_image",
 		    "vm3", r[s][1], sizeof(r[s][1])) && in_store(store, c[s],
 		    "session_home", "box", h[s], sizeof(h[s]));
-	ok = ok && strcmp(r[0][0], r[1][0]) != 0 &&
-	    strcmp(r[0][1], r[1][1]) != 0 && strcmp(h[0], h[1]) == 0;
+	ok = ok && strcmp(r[0][0], r[1][0]) == 0 &&
+	    strcmp(r[0][1], r[1][1]) == 0 && strcmp(h[0], h[1]) == 0;
 	t.tv_sec = 0;
 	ok = ok && one_mtime(store, &t, 1);
 	/* list and dump: they say, and write nothing. */
@@ -4642,7 +4647,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		    in_store(store, c[s], "session_image", "w2", lab[s],
 		    sizeof(lab[s]));
 	ok = ok && in_store(store, c[0], "session_home", "w2", lab[2],
-	    sizeof(lab[2])) && strcmp(lab[0], lab[1]) != 0 &&
+	    sizeof(lab[2])) && strcmp(lab[0], lab[1]) == 0 &&
 	    conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
 	/* The firmware: the opener's digest, the install's, in both slots. */
 	{
@@ -5067,7 +5072,7 @@ session_legs(void)
 	size_t				i, j, len, pl = 0;
 	int				ok;
 
-	TEST("a VM session's image per slot opens under its world's master");
+	TEST("a VM session's image, its slots' one, opens by its world's master");
 	for (i = 0; i < 4; i++)
 		pl += (size_t)snprintf(pw + pl, sizeof(pw) - pl, "%s %s\n",
 		    users[i], passes[i]);
@@ -5102,8 +5107,9 @@ session_legs(void)
 			    sizeof(lab[i][j])) == 0 &&
 			    strcmp(lab[i][j], root) != 0;
 	}
-	ok = ok && strcmp(lab[0][0], lab[1][0]) != 0 &&
-	    strcmp(lab[0][1], lab[1][1]) != 0 &&
+	/* A and B name one image a session: they switch only the boot image. */
+	ok = ok && strcmp(lab[0][0], lab[1][0]) == 0 &&
+	    strcmp(lab[0][1], lab[1][1]) == 0 &&
 	    strcmp(lab[0][0], lab[0][1]) != 0 &&
 	    memcmp(m[0], m[1], sizeof(m[0])) == 0 &&
 	    open_blob(esp, m[0], KEYS_BLOB_DISK, NULL, disk, sizeof(disk)) ==
@@ -5396,25 +5402,27 @@ main(int argc, char **argv)
 	/* ---- the answer made into the lay-down ---- */
 	b.answer = "a.conf";
 	(void)caught(build, &b, buf, sizeof(buf));
-	TEST("three worlds: four slots, six images, each with its fill");
+	TEST("three worlds: four slots, five images, each with its fill");
 	{
-		static const int		home[6] = { 0, 0, 1, 0, 1, 0 };
+		static const int		home[BASE_IMAGES] = {
+		    0, 1, 0, 1, 0 };
 
 		ok = b.app.nslot == 4 && b.app.in.nworld == 3 &&
-		    b.app.in.nimage == 6 && b.app.world[0].nslot == 2 &&
+		    b.app.in.nimage == BASE_IMAGES &&
+		    b.app.world[0].nslot == 2 &&
 		    b.app.world[0].home && b.app.world[1].home &&
 		    !b.app.world[2].home;
 		/*
 		 * Every image named anew: random hex and nothing else, so no
 		 * world's name and no count, and no two alike.
 		 */
-		for (i = 0; ok && i < 6; i++) {
+		for (i = 0; ok && i < BASE_IMAGES; i++) {
 			ok = label_is_new(b.app.image[i].label);
 			for (n = 0; ok && n < i; n++)
 				ok = strcmp(b.app.image[i].label,
 				    b.app.image[n].label) != 0;
 		}
-		for (i = 0; ok && i < 6; i++)
+		for (i = 0; ok && i < BASE_IMAGES; i++)
 			ok = b.app.image[i].home == home[i] &&
 			    b.app.image[i].fill != NULL &&
 			    strcmp(b.app.image[i].fill[0], "/fill") == 0 &&
@@ -5433,18 +5441,17 @@ main(int argc, char **argv)
 		    strcmp(b.app.image[0].fill[7], "htop,mpv") == 0 &&
 		    strcmp(b.app.image[0].fill[8], "home") == 0 &&
 		    b.app.image[0].fill[9] == NULL &&
-		    strcmp(b.app.image[1].fill[7], "htop,mpv") == 0 &&
-		    strcmp(b.app.image[5].fill[5], "orchid") == 0 &&
-		    strcmp(b.app.image[5].fill[7], "") == 0 &&
-		    strcmp(b.app.image[5].fill[8], "nohome") == 0 &&
-		    strcmp(b.app.image[2].fill[3], "500001") == 0 &&
-		    b.app.image[2].fill[4] == NULL &&
+		    strcmp(b.app.image[4].fill[5], "orchid") == 0 &&
+		    strcmp(b.app.image[4].fill[7], "") == 0 &&
+		    strcmp(b.app.image[4].fill[8], "nohome") == 0 &&
+		    strcmp(b.app.image[1].fill[3], "500001") == 0 &&
+		    b.app.image[1].fill[4] == NULL &&
 		    strcmp(b.app.in.swmdata, FAKE_DISK "p3") == 0 &&
 		    strcmp(b.app.layout.swap, FAKE_DISK "p2") == 0 &&
 		    strcmp(b.app.layout.esp, FAKE_DISK "p1") == 0 &&
 		    b.app.diskfd == -1;
 		/* Thin: no image has a size before the lay-down. */
-		for (i = 0; ok && i < 6; i++)
+		for (i = 0; ok && i < BASE_IMAGES; i++)
 			ok = b.app.image[i].bytes == 0;
 	}
 	if (ok)
@@ -5460,12 +5467,12 @@ main(int argc, char **argv)
 	 */
 	TEST("a second install names every image anew");
 	{
-		char	one[6][2 * APPLIANCE_LABEL_BYTES + 1];
-		char	two[6][2 * APPLIANCE_LABEL_BYTES + 1];
+		char	one[BASE_IMAGES][2 * APPLIANCE_LABEL_BYTES + 1];
+		char	two[BASE_IMAGES][2 * APPLIANCE_LABEL_BYTES + 1];
 
 		ok = install_labels(one) == 0 && install_labels(two) == 0;
-		for (i = 0; ok && i < 6; i++)
-			for (n = 0; ok && n < 6; n++)
+		for (i = 0; ok && i < BASE_IMAGES; i++)
+			for (n = 0; ok && n < BASE_IMAGES; n++)
 				ok = strcmp(one[i], two[n]) != 0;
 	}
 	if (ok)
@@ -5473,13 +5480,13 @@ main(int argc, char **argv)
 	else
 		FAILM("an image name came twice: its key would too");
 
-	TEST("each slot's config: own root, home+agent or VM, session tint");
+	TEST("each slot's config: its world's root, home+agent or VM, tint");
 	ok = 1;
-	conf = b.app.conf[1];		/* marcob: A/B's slot B */
+	conf = b.app.conf[1];		/* marcob: A/B's slot B, A's root */
 	ok = conf_label(conf, "session_image", "ab", p, sizeof(p)) == 0 &&
-	    strcmp(p, b.app.image[1].label) == 0 &&
+	    strcmp(p, b.app.image[0].label) == 0 &&
 	    conf_label(conf, "session_home", "ab", p, sizeof(p)) == 0 &&
-	    strcmp(p, b.app.image[2].label) == 0 &&
+	    strcmp(p, b.app.image[1].label) == 0 &&
 	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") !=
 	    NULL &&
 	    strstr(conf, "session_uid[ab]\t= 500001\n") != NULL &&
@@ -5492,7 +5499,7 @@ main(int argc, char **argv)
 	    strstr(conf, "session_daemon[orchid]\t= /usr/local/bin/swm-vmm\n")
 	    != NULL && strstr(conf, "session_home") == NULL &&
 	    conf_label(conf, "session_image", "orchid", p, sizeof(p)) == 0 &&
-	    strcmp(p, b.app.image[5].label) == 0;
+	    strcmp(p, b.app.image[4].label) == 0;
 	/*
 	 * Each slot's color tints its session only: the bar keeps the
 	 * compositor's default, so no slot sets bar_color.  The color is
@@ -5622,12 +5629,12 @@ main(int argc, char **argv)
 		FAILM("a session field's line is wrong");
 
 	/*
-	 * ab's VM sessions (VMS): after each of ab's roots, a root of each
-	 * session, filled as a VM world's, nohome; each slot's config names
-	 * its own, with a VM's lines, a uid and a color of its own, and
-	 * the session's workspaces, ab still the default, and parses (the
-	 * compositor refuses two sessions on one uid).  In a sharing world
-	 * the share reaches them too.
+	 * ab's VM sessions (VMS): after ab's root, a root of each session,
+	 * filled as a VM world's, nohome, its slots' (A and B switch only
+	 * the boot image); each slot's config names them, with a VM's lines,
+	 * a uid and a color of its own, and the session's workspaces, ab
+	 * still the default, and parses (the compositor refuses two sessions
+	 * on one uid).  In a sharing world the share reaches them too.
 	 */
 	TEST("a VM session: its image and lines in each slot, its workspaces");
 	{
@@ -5653,29 +5660,27 @@ main(int argc, char **argv)
 		answer_at("vm.conf", "us", FAKE_DISK, "UTC", REPO,
 		    EXTRA_DEFAULT VMS);
 		ok = caught(build, &nb, buf, sizeof(buf)) == 0 &&
-		    nb.app.in.nimage == 10 && nb.app.nslot == 4;
-		for (k = 0; ok && k < 7; k++)
+		    nb.app.in.nimage == BASE_IMAGES + 2 && nb.app.nslot == 4;
+		for (k = 0; ok && k < 4; k++)
 			ok = nb.app.image[k].world == 0 &&
-			    nb.app.image[k].home == (k == 6) &&
+			    nb.app.image[k].home == (k == 3) &&
 			    label_is_new(nb.app.image[k].label);
+		for (k = 1; ok && k < 3; k++)
+			ok = strcmp(nb.app.image[k].fill[5], k == 1 ? "vm1" :
+			    "vm2") == 0 && strcmp(nb.app.image[k].fill[6],
+			    "shell,firefox") == 0 &&
+			    strcmp(nb.app.image[k].fill[8], "nohome") == 0;
 		for (s = 0; ok && s < 2; s++) {
-			for (k = 1; ok && k < 3; k++)
-				ok = strcmp(nb.app.image[3 * s + k].fill[5],
-				    k == 1 ? "vm1" : "vm2") == 0 &&
-				    strcmp(nb.app.image[3 * s + k].fill[6],
-				    "shell,firefox") == 0 &&
-				    strcmp(nb.app.image[3 * s + k].fill[8],
-				    "nohome") == 0;
 			conf = nb.app.conf[s];
 			ok = ok && conf_label(conf, "session_image", "ab",
 			    l[0], sizeof(l[0])) == 0 &&
-			    strcmp(l[0], nb.app.image[3 * s].label) == 0 &&
+			    strcmp(l[0], nb.app.image[0].label) == 0 &&
 			    conf_label(conf, "session_image", "vm1", l[0],
 			    sizeof(l[0])) == 0 &&
-			    strcmp(l[0], nb.app.image[3 * s + 1].label) == 0 &&
+			    strcmp(l[0], nb.app.image[1].label) == 0 &&
 			    conf_label(conf, "session_image", "vm2", l[1],
 			    sizeof(l[1])) == 0 &&
-			    strcmp(l[1], nb.app.image[3 * s + 2].label) == 0 &&
+			    strcmp(l[1], nb.app.image[2].label) == 0 &&
 			    count_of(conf, "session_isolation[vm1]\t= vm\n") ==
 			    1 && count_of(conf, "session_daemon[vm2]\t= "
 			    "/usr/local/bin/swm-vmm\n") == 1 &&
@@ -5726,8 +5731,9 @@ main(int argc, char **argv)
 		FAILM(buf);
 
 	/*
-	 * A container session (world_session_kind): a root per slot filled
-	 * with a home's mount point, a home of its own, its uid's, both slots
+	 * A container session (world_session_kind): one root, its slots',
+	 * filled with a home's mount point, a home of its own, its uid's,
+	 * both slots
 	 * naming the one home, and a container's lines; the configs parse.
 	 */
 	TEST("a container session: its roots, a home of its own, its lines");
@@ -5756,7 +5762,7 @@ main(int argc, char **argv)
 			homes += nb.app.image[k].home &&
 			    strcmp(nb.app.image[k].fill[3], "500002") == 0;
 		}
-		ok = ok && roots == 2 && homes == 1;
+		ok = ok && roots == 1 && homes == 1;
 		for (s = 0; ok && s < 2; s++) {
 			conf = nb.app.conf[s];
 			ok = count_of(conf, "session_isolation[box]\t= "
@@ -5897,13 +5903,13 @@ main(int argc, char **argv)
 		s.ram_bytes = 4 * GIB;
 		answer_at("s.conf", "us", FAKE_DISK, "UTC", REPO, SHARE_EXTRA);
 		ok = caught(build, &s, buf, sizeof(buf)) == 0 &&
-		    s.app.in.nimage == 10 && s.app.nslot == 6;
-		im = &s.app.image[9];
+		    s.app.in.nimage == BASE_IMAGES + 3 && s.app.nslot == 6;
+		im = &s.app.image[BASE_IMAGES + 2];
 		ok = ok && im->share && im->world == 0 && !im->home &&
 		    label_is_new(im->label) && strcmp(im->fill[2], "share") ==
 		    0 && strcmp(im->fill[3], "510000") == 0 &&
 		    im->fill[4] == NULL;
-		for (i = 0; ok && i < 9; i++)
+		for (i = 0; ok && i < BASE_IMAGES + 2; i++)
 			ok = !s.app.image[i].share;
 		for (i = 0; ok && i < 4; i++)
 			ok = s.app.world[i].share == (i < 2);
@@ -6606,7 +6612,7 @@ main(int argc, char **argv)
 			if (nw == 4)
 				ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
 				    b.app.nslot == KEYS_MAX_SLOTS &&
-				    b.app.in.nimage == 12;
+				    b.app.in.nimage == 8;	/* 2 a world */
 			else
 				ok = ok && caught(build, &b, buf,
 				    sizeof(buf)) != 0 &&
@@ -7526,7 +7532,7 @@ main(int argc, char **argv)
 		    logged("dry", "3. prove the partitions") &&
 		    logged("dry", "4. the ESP vfat") &&
 		    logged("dry", "5. lay the worlds down: 3 worlds, 4 slots, "
-		    "6 images") && logged("dry", "the TEST release key") &&
+		    "5 images") && logged("dry", "the TEST release key") &&
 		    log_secret_free("dry"))
 			PASS();
 		else
@@ -8097,7 +8103,7 @@ main(int argc, char **argv)
 		    !logged_quiet("l5", "fill-said-this") &&
 		    !logged_quiet("l5", "fill-warned-this") &&
 		    logged("l5", "[4/5] the ESP vfat, swap filled (512 MiB)") &&
-		    logged("l5", "filling image 1 of 6");
+		    logged("l5", "filling image 1 of 5");
 		if (ok)
 			PASS();
 		else
@@ -8186,12 +8192,14 @@ main(int argc, char **argv)
 				ok = 0;
 		}
 		/*
-		 * Four roots, no two alike; A and B share one home, and
-		 * rescue's is another.  The later legs open by these names,
-		 * so they run only when all were read.
+		 * Three roots: A and B share one (they switch only the boot
+		 * image), rescue's and the decoy's their own; A and B share
+		 * one home, and rescue's is another.  The later legs open by
+		 * these names, so they run only when all were read.
 		 */
-		for (k = 0; ok && k < 4; k++)
-			for (j = 0; ok && j < k; j++)
+		ok = ok && strcmp(roots[0], roots[1]) == 0;
+		for (k = 1; ok && k < 4; k++)
+			for (j = 1; ok && j < k; j++)
 				ok = strcmp(roots[k], roots[j]) != 0;
 		ok = ok && strcmp(homes[0], homes[1]) != 0;
 		named = ok;
@@ -8200,7 +8208,7 @@ main(int argc, char **argv)
 		else
 			FAILM("a slot does not unwrap, or its config is wrong");
 
-		TEST("swmdata opens with the disk key; six thin images, one time; roots");
+		TEST("swmdata opens by the disk key; five thin images");
 		(void)snprintf(p, sizeof(p), "%sp3", dev);
 		ok = part_bytes(p, &bytes) == 0 &&
 		    open_blob(mnt, master[0], KEYS_BLOB_DISK, NULL, disk,
@@ -8288,7 +8296,7 @@ main(int argc, char **argv)
 				}
 				(void)closedir(d);
 			}
-			ok = ok && n == 6 && named;
+			ok = ok && n == BASE_IMAGES && named;
 			/* No share: a blob a world all the same, each none. */
 			ok = ok && store_blobs(store) == 3;
 			for (k = 0; ok && k < 3; k++) {

@@ -2356,8 +2356,8 @@ monitor_share_close(void)
  * or opens as the disk (VM).  The KEY never came over the wire: the monitor
  * derives it here from its own held world master, uses it, and wipes it.
  * Its label is the image's path in the store (monitor_keys_session_key =
- * keys_data_key(master, label)): two images of one session -- the A/B
- * slots' roots -- are keyed apart, and an image named for its session
+ * keys_data_key(master, label)): two images of one world are keyed
+ * apart (A and B name one root: one key), and an image named for its session
  * keeps the key it had when the label was the session name.  Then the
  * world's home image, when the session names one, under the home key the
  * handoff carried.  Returns 0, or -1 with errbuf filled and nothing left
