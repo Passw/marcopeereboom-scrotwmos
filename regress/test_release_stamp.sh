@@ -31,6 +31,8 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=19
+# The rows read the compile lines: a caller's make -s must not hide them.
+unset MAKEFLAGS MFLAGS
 
 # The test keys as release.mk has them, and two keys that are no test key.
 TEST_RELEASE_PK=$(sed -n 's/^TEST_RELEASE_PK = //p' "$ROOT/lib/libkeys/release.mk")
@@ -105,6 +107,12 @@ build "" "$W/m5" RELEASE_PK="$OTHER_PK" INSTALLER_PK="$OTHER2_PK" &&
 ! grep -q "mnt\.probe" "$W/swmtool" &&
     pass "a real key's swmtool carries no probe" ||
     fail "a real key's swmtool carries the probes"
+
+# The stub is x86_64 EFI, built with x86 flags: its 11 rows need that host.
+if [ "$(uname -m)" != x86_64 ]; then
+	skip_note "the stub is x86_64 EFI; this host is $(uname -m)" 11
+	tally_done
+fi
 
 make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY=test > "$W/s1" 2>&1 &&
     pass "the stub builds with the TEST key" ||
