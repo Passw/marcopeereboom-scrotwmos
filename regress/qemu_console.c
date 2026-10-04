@@ -47,7 +47,8 @@
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu]
- *                     [--usb-disk | --nvme-disk] [--net]
+ *                     [--usb-disk | --nvme-disk] [--net] [--lan]
+ *                     [--nic MODEL]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --wait N | --powerdown]...
  *
@@ -63,6 +64,13 @@
  * 10.0.2.15/24, router 10.0.2.2, name server 10.0.2.3.  A TCP connection to
  * 10.0.2.100:80 gets one HTTP answer, "swm-net-ok": a session proves it
  * reached the network without the host's.
+ *
+ * --lan: --net addressed as a home LAN is: 192.168.1.0/24, router
+ * 192.168.1.1, name server 192.168.1.3, the lease from 192.168.1.145, the
+ * domain localdomain; the HTTP answer at 192.168.1.100:80.
+ *
+ * --nic MODEL: the --net NIC is MODEL, a NIC metal has (e1000e, igb, e1000,
+ * rtl8139), not virtio: its own driver, offloads and link timing.
  *
  * --viommu: an Intel vIOMMU (VT-d) with interrupt remapping, so the dom0's
  * own IOMMU policy can be seen at work.  The virtio disks and GPU then
@@ -402,32 +410,60 @@ drain_serial(int fd, int secs)
 }
 
 /*
- * What --type-env VAR will type must be set and [a-z0-9] only (each char is
- * its own qcode).  Checked while parsing argv, before qemu is forked: an
- * errx after the fork would orphan it.
+ * The chord that types c: [a-z0-9] are their own qcode, and a space, '.',
+ * '-', '/', ';', ':', '_' and '&' theirs -- enough for a command line
+ * and a URL.  NULL for any other.
+ */
+static const char *
+type_qcode(char c, char k[2])
+{
+	if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+		k[0] = c;
+		k[1] = '\0';
+		return (k);
+	}
+	switch (c) {
+	case ' ':	return ("spc");
+	case '.':	return ("dot");
+	case '-':	return ("minus");
+	case '/':	return ("slash");
+	case ';':	return ("semicolon");
+	case ':':	return ("shift semicolon");
+	case '_':	return ("shift minus");
+	case '&':	return ("shift 7");
+	}
+	return (NULL);
+}
+
+/*
+ * What --type-env VAR will type must be set and typeable (type_qcode).
+ * Checked while parsing argv, before qemu is forked: an errx after the
+ * fork would orphan it.
  */
 static void
 check_type_env(const char *var)
 {
 	const char	*v, *c;
+	char		 k[2];
 
 	if ((v = getenv(var)) == NULL)
 		errx(2, "%s not set", var);
 	for (c = v; *c != '\0'; c++)
-		if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')))
-			errx(2, "--type-env %s: [a-z0-9] only", var);
+		if (type_qcode(*c, k) == NULL)
+			errx(2, "--type-env %s: [a-z0-9] and \" .-/;:_&\" only",
+			    var);
 }
 
 /*
  * One post-marker step, then 3s of serial drain so the session can react.
  * --type-env types an env var's value (a secret kept off argv, like
- * --send-env) then Enter; only [a-z0-9] are typed, each its own qcode.
+ * --send-env) then Enter; each char its qcode (type_qcode).
  * 1 when qemu closed the serial meanwhile (drain_serial), else 0.
  */
 static int
 run_step(const char *qmpsock, const struct step *s, int serial_fd)
 {
-	const char	*v, *c;
+	const char	*v, *c, *q;
 	char		 k[2], cmd[PATH_MAX + 128];
 
 	switch (s->kind) {
@@ -456,14 +492,13 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		    "{\"execute\":\"system_powerdown\"}\n", "powerdown");
 		break;
 	case STEP_TYPE:
-		/* Set and [a-z0-9] only: checked at parse, before the fork. */
+		/* Set and typeable: checked at parse, before the fork. */
 		if ((v = getenv(s->arg)) == NULL)
 			break;
 		/* A failure is said without the key: it is part of a secret. */
 		for (c = v; *c != '\0'; c++) {
-			k[0] = *c;
-			k[1] = '\0';
-			if (qmp_sendkey(qmpsock, k) != 0)
+			if ((q = type_qcode(*c, k)) == NULL ||
+			    qmp_sendkey(qmpsock, q) != 0)
 				fprintf(stderr, "qemu_console: send-key of "
 				    "--type-env %s failed\n", s->arg);
 		}
@@ -492,11 +527,13 @@ main(int argc, char **argv)
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
+	static char	 nicarg[64];
+	const char	*nic = "virtio-net-pci";
 	static char	 diskbuf[8][600];
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
-	int		 usb_disk = 0, nvme_disk = 0, net = 0;
+	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0;
@@ -566,6 +603,12 @@ main(int argc, char **argv)
 			nvme_disk = 1;
 		else if (strcmp(argv[i], "--net") == 0)
 			net = 1;
+		else if (strcmp(argv[i], "--lan") == 0)
+			net = lan = 1;
+		else if (strcmp(argv[i], "--nic") == 0) {
+			nic = arg_after(argc, argv, &i, "--nic");
+			net = 1;
+		}
 		else if (strcmp(argv[i], "--usb-hcd") == 0)
 			usb_hcd = 1;	/* xHCI at boot, no device (for hotplug) */
 		else if (strcmp(argv[i], "--hotplug-after-marker") == 0)
@@ -627,7 +670,11 @@ main(int argc, char **argv)
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
 		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
-		    "[--usb-disk | --nvme-disk] [--net]");
+		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL]");
+	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
+	    strcmp(nic, "igb") != 0 && strcmp(nic, "e1000") != 0 &&
+	    strcmp(nic, "rtl8139") != 0)
+		errx(2, "--nic: virtio-net-pci, e1000e, igb, e1000 or rtl8139");
 	if ((img == NULL) == (esp == NULL))
 		errx(2, "exactly one of --img or --esp is required");
 	if (usb_disk && nvme_disk)
@@ -668,10 +715,17 @@ main(int argc, char **argv)
 	if (net) {
 		/* guestfwd's cmd runs per connection, on the socket. */
 		qadd(qargv, &qn, (char *)"-netdev");
-		qadd(qargv, &qn, (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
+		qadd(qargv, &qn, lan ? (char *)"user,id=n0,net=192.168.1.0/24,"
+		    "host=192.168.1.1,dns=192.168.1.3,dhcpstart=192.168.1.145,"
+		    "domainname=localdomain,guestfwd=tcp:192.168.1.100:80-"
+		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'" :
+		    (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
 		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'");
+		if (snprintf(nicarg, sizeof(nicarg), "%s,netdev=n0", nic) >=
+		    (int)sizeof(nicarg))
+			errx(2, "nic too long");
 		qadd(qargv, &qn, (char *)"-device");
-		qadd(qargv, &qn, (char *)"virtio-net-pci,netdev=n0");
+		qadd(qargv, &qn, nicarg);
 	}
 	if (snprintf(memarg, sizeof(memarg), "%d", mem) >= (int)sizeof(memarg))
 		errx(2, "mem too long");

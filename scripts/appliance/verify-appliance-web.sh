@@ -26,7 +26,13 @@
 #   MOD+Shift+F12 opens the page in firefox, and the screen is kept for
 #     the eye ($OUTDIR/wikipedia.png).
 # Then the power button, and ~/web.probe is read back off the world's home
-# (read-boot-log.sh).  It passes on a name that resolved and an HTTP 200.
+# (read-boot-log.sh).  The keys wait LEASE_WAIT seconds first: a NIC metal
+# has (--nic e1000e) takes its lease some seconds after the session starts.
+# Then the decoy, a nat VM: in its foot, `xbps-fetch` of a page over TLS,
+# and on success a second foot, which the dom0 logs as the session's
+# surface 2 -- the guest's resolver (its gateway), the dom0's DNAT to the
+# lease's name server and the masquerade, all in one window.  It passes on
+# a name that resolved and an HTTP 200 in marco, and that window.
 #
 # An offline box is a SKIP, said so, never a pass (FAIL_ON_SKIP=1 makes it
 # a failure).
@@ -36,6 +42,10 @@
 #
 # usage: sh verify-appliance-web.sh [image] [outdir]
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
+#        SWM_WPASS3  the decoy slot's password, [a-z0-9]
+#        DISK_BUS    usb (default) or nvme: the image is a stick or a disk
+#        NIC         the NIC model (qemu_console --nic; default virtio)
+#        LAN=1       qemu's user network addressed as a home LAN (--lan)
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -45,6 +55,9 @@ OUTDIR=${2:-/var/tmp/swmiso/shots/usb-web}
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
+DISK_BUS=${DISK_BUS:-usb}
+NIC=${NIC:-virtio-net-pci}
+LAN=${LAN:-0}
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-web: run as the user" >&2; exit 1; }
@@ -56,11 +69,27 @@ case ${SWM_WPASS1:-} in
 	echo "verify-appliance-web: SWM_WPASS1 (marco) unset or not [a-z0-9]" >&2
 	exit 1 ;;
 esac
+case ${SWM_WPASS3:-} in
+'' | *[!a-z0-9]*)
+	echo "verify-appliance-web: SWM_WPASS3 (decoy) unset or not [a-z0-9]" >&2
+	exit 1 ;;
+esac
+LEASE_WAIT=15
 if ! getent hosts en.wikipedia.org >/dev/null 2>&1; then
 	echo "verify-appliance-web: SKIP -- this box cannot resolve" \
 	    "en.wikipedia.org (offline?)"
 	[ "${FAIL_ON_SKIP:-0}" = 1 ] && exit 1
 	exit 0
+fi
+
+case $DISK_BUS in usb | nvme) ;; *)
+	echo "verify-appliance-web: DISK_BUS is usb or nvme" >&2; exit 1 ;;
+esac
+_lease='10\.0\.2\.15/24, router 10\.0\.2\.2'
+_lan=""
+if [ "$LAN" = 1 ]; then
+	_lease='192\.168\.3\.145/24, router 192\.168\.3\.1'
+	_lan=--lan
 fi
 
 mkdir -p "$OUTDIR"
@@ -72,13 +101,15 @@ _log="$OUTDIR/marco-boot.log"
 _shot="$OUTDIR/wikipedia.ppm"
 rm -f "$_shot"
 
-echo "verify-appliance-web: booting marco on qemu's user network"
-SWM_TEST_PASS="$SWM_WPASS1" timeout 420 "$DRIVER" --img "$IMG" --usb-disk \
-    --net --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
+echo "verify-appliance-web: booting marco on qemu's user network" \
+    "($NIC${_lan:+, a home LAN})"
+SWM_TEST_PASS="$SWM_WPASS1" timeout 420 "$DRIVER" --img "$IMG" \
+    --$DISK_BUS-disk --net --nic "$NIC" $_lan --ovmf "$OVMF" \
+    --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session ab: launched" --nogo "launch failed" --timeout 300 \
-    --settle 12 \
+    --settle 12 --wait $LEASE_WAIT \
     --key "meta_l shift f11" --wait 25 \
     --key "meta_l shift f12" --wait 45 --keyshot "$_shot" \
     --powerdown > "$_log" 2>&1
@@ -87,7 +118,7 @@ _rc=$?
 _why=""
 [ "$_rc" = 0 ] || _why="boot rc=$_rc"
 [ -n "$_why" ] || tr -d '\r' < "$_log" |
-    grep -aqE 'monitor: dhcp: [a-z0-9]+ 10\.0\.2\.15/24, router 10\.0\.2\.2' ||
+    grep -aqE "monitor: dhcp: [a-z0-9]+ $_lease" ||
     _why="the dom0 took no DHCP address"
 if [ -z "$_why" ]; then
 	# The password rides the environment through sudo, never its argv.
@@ -117,6 +148,39 @@ if [ -n "$_why" ]; then
 	exit 1
 fi
 cp "$_probe" "$OUTDIR/web.probe"
+
+# The decoy: the probe typed into its first foot (surface 1).
+_dlog="$OUTDIR/decoy-boot.log"
+_dshot="$OUTDIR/decoy-fetch.ppm"
+rm -f "$_dshot"
+cp "$OVMF_VARS" "$W/vars.fd"
+echo "verify-appliance-web: booting the decoy, a nat VM"
+_fetch="cd /tmp; xbps-fetch https://en.wikipedia.org/wiki/wikipedia"
+SWM_TEST_PASS="$SWM_WPASS3" SWM_TEST_FETCH="$_fetch && foot" \
+    timeout 420 "$DRIVER" --img "$IMG" \
+    --$DISK_BUS-disk --net --nic "$NIC" $_lan --ovmf "$OVMF" \
+    --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
+    --expect "username: " --send decoy \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "session decoy: launched" --nogo "launch failed" --timeout 300 \
+    --settle 12 --wait $LEASE_WAIT \
+    --key "meta_l shift ret" --wait 8 --type-env SWM_TEST_FETCH --wait 30 \
+    --keyshot "$_dshot" --powerdown > "$_dlog" 2>&1
+_rc=$?
+[ -s "$_dshot" ] && command -v magick >/dev/null 2>&1 &&
+    magick "$_dshot" "${_dshot%.ppm}.png" 2>/dev/null
+[ "$_rc" = 0 ] || _why="decoy boot rc=$_rc"
+[ -n "$_why" ] || tr -d '\r' < "$_dlog" |
+    grep -aqE 'resolv: 100\.[0-9.]+: bound' ||
+    _why="the decoy's resolver is not its gateway"
+[ -n "$_why" ] || tr -d '\r' < "$_dlog" |
+    grep -aq 'init: session decoy: surface 2 created' ||
+    _why="the decoy fetched no page over TLS (no second foot)"
+if [ -n "$_why" ]; then
+	echo "verify-appliance-web: FAIL ($_why); log $_dlog"
+	exit 1
+fi
 echo "verify-appliance-web: PASS -- the dom0's lease, en.wikipedia.org" \
     "resolved through its resolver file, the Main Page over TLS (200);" \
-    "firefox on it in $OUTDIR"
+    "firefox on it in $OUTDIR; the decoy VM resolved through its" \
+    "gateway and fetched a page over TLS"

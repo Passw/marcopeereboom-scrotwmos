@@ -399,14 +399,18 @@ boot_world() {
 		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
 		    "$W/bootlog" > "$W/readlog.out" 2>&1
 		_rl=$?
-		# This boot's logs only: boot-<epoch>.log, the epoch at or
-		# after its start.  A stick keeps every boot's.
+		# This boot's log: the newest, boot-0.log (the monitor keeps
+		# five, rotated, as kmsg records "pri,seq,usec,-;text"), and
+		# this boot's only if it holds the session's launch line at
+		# the kernel time the serial showed -- no other boot logs
+		# that same line at that microsecond.
 		_bl=
-		for _f in "$W"/bootlog/boot-*.log; do
-			_e=${_f##*/boot-}; _e=${_e%.log}
-			case $_e in '' | *[!0-9]*) continue ;; esac
-			[ "$_e" -lt "$_t0" ] || _bl="$_bl $_f"
-		done
+		_mark=$(tr -d '\r' < "$_log" | sed -n "s/^\[ *\([0-9]*\)\.\
+\([0-9]\{6\}\)\] \(init: session $_ss: launched .*\)/\1\2,-;\3/p" |
+		    sed -n '1s/^0*//p')
+		[ -n "$_mark" ] && [ -f "$W/bootlog/boot-0.log" ] &&
+		    grep -aqF ",$_mark" "$W/bootlog/boot-0.log" &&
+		    _bl="$W/bootlog/boot-0.log"
 		if [ "$_rl" != 0 ]; then
 			sed 's/^/    readlog: /' "$W/readlog.out"
 			_why="read-boot-log failed (rc $_rl)"
