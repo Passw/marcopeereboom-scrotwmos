@@ -28,7 +28,11 @@
  *      before the sleep, then the lease holds (2 rows);
  *   D  one "trunk: started" in the whole log: the trunk lived through it;
  *   E  qemu_console's exit 0, and a keyshot after the wake that is not
- *      one color (2 rows).
+ *      one color (2 rows);
+ *   F  after the wake, no RCU stall and no soft lockup, in the dom0 or
+ *      the net VM, whose carrier line (C) proves its log is there: a
+ *      sleep of SLEEP_S, past the stall timeout, with a clock that must
+ *      not jump (kvm-clock: the host KVM marks each vCPU stopped).
  *
  * The disk is one the install proof kept (run-install-proof.sh with
  * KEEP_DISK=1), reused run after run, and qemu opens it read-write: this
@@ -61,7 +65,7 @@
 #include "e2e.h"
 #include "tally.h"
 
-#define PLAN		10
+#define PLAN		11
 #define RUN_MS		(900 * 1000)
 #define STOP_MS		10000
 
@@ -73,6 +77,9 @@
 #define RE_CARRIER	"carrier up again \\([0-9]+, count [0-9]+\\)"
 #define RE_LEASE	"the lease holds"
 #define RE_TRUNK	"trunk: started"
+#define RE_STALL	"detected (expedited )?stalls? on CPUs|self-detected stall|" \
+			"soft lockup"
+#define SLEEP_S		"60"	/* past RCU_CPU_STALL_TIMEOUT, 21 s */
 
 static char	dir[] = "/tmp/swm-sleep.XXXXXX";
 static char	logp[64], varsp[64], shotp[64];
@@ -227,7 +234,7 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		"--expect", "password: ", "--send-env", "SWM_TEST_PASS",
 		"--done", "session ab: launched", "--nogo", "launch failed",
 		"--timeout", "300", "--settle", "12", "--wait", "75",
-		"--sleep-wake", "8", "--keyshot", shotp,
+		"--sleep-wake", SLEEP_S, "--keyshot", shotp,
 		"--want", "PM: suspend entry (deep)",
 		"--want", "monitor: awake",
 		"--want", "monitor: a resume",
@@ -404,6 +411,12 @@ main(int argc, char *argv[])
 	v = ppm_varied(shotp);
 	tally_check(v == 1, "E: the keyshot after the wake is not one color"
 	    " (%s)", v == 1 ? "varied" : v == 0 ? "one color" : "unreadable");
+
+	/* F: no stall after the wake; C's line proves the net VM's log. */
+	at = w < 0 ? -1 : e2e_log_find(&l, RE_STALL, (size_t)w);
+	if (!tally_check(w >= 0 && c >= 0 && at < 0, "F: no RCU stall or "
+	    "soft lockup after a %s s sleep", SLEEP_S))
+		show(&l, at);
 
 	e2e_log_close(&l);
 	rc = tally_done();
