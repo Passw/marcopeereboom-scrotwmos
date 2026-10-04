@@ -15,11 +15,11 @@
  */
 
 /*
- * The two pieces of the brk heap that are ours (brk_malloc.h says
- * why the heap exists): how it moves the break, and aligned_alloc,
- * which dlmalloc 2.8.6 predates.  Without aligned_alloc here, a
- * static musl link would pull musl's own, and with it musl's
- * allocator, which maps memory.
+ * The pieces of the brk heap that are ours (brk_malloc.h says why the
+ * heap exists): how it moves the break, aligned_alloc, which dlmalloc
+ * 2.8.6 predates, and musl's internal __libc_calloc.  Without the last
+ * two here, a static musl link would pull musl's own, and with them
+ * musl's allocator, which maps memory.
  */
 
 #include "vmm/brk_malloc.h"
@@ -84,4 +84,19 @@ void *
 aligned_alloc(size_t align, size_t size)
 {
 	return (memalign(align, size));
+}
+
+/*
+ * The calloc musl keeps for itself: atexit(3) takes a block from it
+ * once its 32 built-in slots are used.  The reference is linked
+ * whether or not the block is ever taken, and musl's __libc_calloc
+ * calls __libc_malloc, musl's allocator, which maps memory.  Here it
+ * is the brk heap's calloc.  The name is musl's, not an API: a musl
+ * that renames it links its allocator again, and the nm checks
+ * (Makefile, regress/test_vmm_brk_musl.sh) refuse the binary.
+ */
+void *
+__libc_calloc(size_t nmemb, size_t size)
+{
+	return (calloc(nmemb, size));
 }

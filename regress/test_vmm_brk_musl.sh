@@ -34,7 +34,7 @@
 #        FAIL_ON_SKIP=1 turns a missing root or musl root into a failure
 
 T="$(cd "$(dirname "$0")" && pwd)/tally.sh"
-PLAN=5
+PLAN=6
 . "$T"
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -113,6 +113,16 @@ if nm "$BIN" | grep -q ' T brk_morecore$' &&
 	pass "the brk heap is the malloc in the binary"
 else
 	fail "the brk heap is not the malloc in the binary"
+fi
+# musl's atexit calls __libc_calloc, its internal calloc, which brings
+# musl's allocator with it.  The test calls atexit, so the reference is
+# linked; brk_malloc.c defines __libc_calloc.  A musl that renames the
+# call would pull its allocator back in, and the check above fails.
+if nm "$BIN" | grep -q ' T atexit$' &&
+    nm "$BIN" | grep -q ' T __libc_calloc$'; then
+	pass "atexit is linked, and __libc_calloc is the brk heap's"
+else
+	fail "atexit or the brk heap's __libc_calloc is not in the binary"
 fi
 
 OUT=$("$BIN" 2>&1)

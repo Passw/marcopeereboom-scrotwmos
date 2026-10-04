@@ -35,6 +35,9 @@
  *   bound    fifty rounds of fill-then-free, then fifty of half
  *	      freed and refilled: the heap reuses what is freed and
  *	      plateaus, and malloc_trim gives the break back.
+ *   atexit   forty atexit handlers, past musl's 32 in place, so its
+ *	      __libc_calloc is called; and __libc_calloc itself: zeroed,
+ *	      the brk heap's, an overflow refused.  Every handler runs.
  *
  *   libc     the calls the VMM's libc makes for it after setup, each
  *	      in its own child: the vcpu kick (pthread_kill, tkill on
@@ -1114,9 +1117,68 @@ libc_io(struct vfs_server *s, int rd)
  * Run fn in a child under the filter.  The child exits 0 on success;
  * the status is returned for the caller to read.
  */
+/*
+ * atexit past its built-in slots, and __libc_calloc itself.  musl's
+ * atexit keeps 32 handlers in place and takes a block from
+ * __libc_calloc for the 33rd: ATEXIT_N handlers make that call happen,
+ * under the filter.  The first handler registered runs last and ends
+ * the child with the verdict, so every other handler must have run.
+ * The leg itself returns through exit(3), not _exit (run).
+ */
+#define ATEXIT_N	40
+
+static int	atexit_ran;
+
+static void
+atexit_one(void)
+{
+	atexit_ran++;
+}
+
+static void
+atexit_last(void)
+{
+	_exit(atexit_ran == ATEXIT_N - 1 ? 0 : 4);
+}
+
+static int
+leg_atexit(void)
+{
+	unsigned char	*p;
+	size_t		 i, n = 1000 * 8;
+	uintptr_t	 top;
+	int		 ok = 1;
+
+	/* Zeroed, from the brk heap: below the break, and free takes it. */
+	p = __libc_calloc(1000, 8);
+	top = cur_brk();
+	if (p == NULL || (uintptr_t)p + n > top)
+		ok = 0;
+	for (i = 0; ok && i < n; i++)
+		if (p[i] != 0)
+			ok = 0;
+	free(p);	/* FOOTERS: a pointer not the heap's aborts */
+	check(ok, "atexit: __libc_calloc is zeroed, below the break, freed");
+
+	/* dlmalloc's calloc: NULL, and errno as it was (its own way). */
+	p = __libc_calloc(SIZE_MAX / 2 + 1, 2);
+	check(p == NULL,
+	    "atexit: __libc_calloc refuses n * size past SIZE_MAX");
+	free(p);
+
+	ok = 1;
+	if (atexit(atexit_last) != 0)
+		ok = 0;
+	for (i = 1; i < ATEXIT_N; i++)
+		if (atexit(atexit_one) != 0)
+			ok = 0;
+	check(ok, "atexit: 40 handlers registered, past the 32 in place");
+	return (failures != 0);
+}
+
 enum leg { L_CONTROL, L_CONTROL_RWF, L_CHURN, L_THREADS, L_FUSE, L_BOUND,
-    L_KICK, L_FSTAT, L_STDIO, L_NET, L_TRUNK, L_TRUNK_STACKED, L_EPIPE,
-    L_KILL, L_OPENDIR, L_WRITE, L_READ };	/* the FUSE legs last */
+    L_ATEXIT, L_KICK, L_FSTAT, L_STDIO, L_NET, L_TRUNK, L_TRUNK_STACKED,
+    L_EPIPE, L_KILL, L_OPENDIR, L_WRITE, L_READ };	/* the FUSE legs last */
 
 static int
 run(enum leg leg, int rootfd)
@@ -1183,6 +1245,11 @@ run(enum leg leg, int rootfd)
 		break;
 	case L_BOUND:
 		rv = leg_bound();
+		break;
+	case L_ATEXIT:
+		/* exit, not _exit: the handlers run, the last has the say. */
+		if ((rv = leg_atexit()) == 0)
+			exit(0);
 		break;
 	case L_KICK:
 		rv = libc_kick(t[0]);
@@ -1282,6 +1349,8 @@ main(void)
 	verdict(run(L_THREADS, rootfd), "threads leg ran to its end");
 	verdict(run(L_FUSE, rootfd), "fuse leg ran to its end");
 	verdict(run(L_BOUND, rootfd), "bound leg ran to its end");
+	verdict(run(L_ATEXIT, rootfd),
+	    "atexit leg: every handler ran at exit, under the filter");
 
 	verdict(run(L_KICK, rootfd), "libc: pthread_kill of a waiting thread");
 	verdict(run(L_FSTAT, rootfd), "libc: fstat(fd)");

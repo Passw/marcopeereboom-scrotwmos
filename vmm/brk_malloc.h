@@ -80,6 +80,7 @@
 
 void	*brk_morecore(intptr_t);
 size_t	 brk_malloc_seed(void);
+void	*__libc_calloc(size_t, size_t);	/* musl's own, ours here */
 
 #ifdef BRK_DLMALLOC_TU
 #include <time.h>	/* its prototype first, then the name is ours */
