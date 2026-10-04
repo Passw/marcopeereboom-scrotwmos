@@ -825,6 +825,8 @@ check_in(void *arg)
 /* Between looks at the slave's echo flag, and at the child's output. */
 #define TTY_POLL_NS	1000000L
 #define TTY_READ_MS	50
+/* A typed line that is no line: a Ctrl-C (SIGINT) at that prompt. */
+#define TTY_INTR	"^C"
 
 /* The passwords asked on a terminal: what is typed, what came out. */
 struct tty_leg {
@@ -834,6 +836,7 @@ struct tty_leg {
 	char			 out[4096];	/* the child's stdout */
 	char			 err[4096];	/* its stderr */
 	char			 echo[4096];	/* what the terminal echoed */
+	int			 echo_on;	/* the echo, after the child */
 };
 
 /* Monotonic milliseconds. */
@@ -1018,6 +1021,11 @@ tty_passwords(struct tty_leg *t)
 			ok = now_ms() < end;
 			(void)nanosleep(&pause, NULL);
 		}
+		if (strcmp(t->typed[i], TTY_INTR) == 0) {
+			if (ok && kill(pid, SIGINT) != 0)
+				ok = 0;
+			continue;
+		}
 		r = snprintf(line, sizeof(line), "%s\n", t->typed[i]);
 		if (ok && (r < 0 || (size_t)r >= sizeof(line) ||
 		    write(m, line, (size_t)r) != r))
@@ -1037,6 +1045,7 @@ tty_passwords(struct tty_leg *t)
 	while (now_ms() < end + TTY_WAIT_MS &&
 	    drain(po[0], t->out, sizeof(t->out), &olen, TTY_READ_MS) == 0)
 		;
+	t->echo_on = tcgetattr(sl, &tio) == 0 && (tio.c_lflag & ECHO) != 0;
 	/* What the terminal echoed back, if anything. */
 	if (fcntl(m, F_SETFL, O_NONBLOCK) == 0)
 		(void)drain(m, t->echo, sizeof(t->echo), &elen, 0);
@@ -6233,6 +6242,36 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a slot's password, a prompt, or what was said is wrong");
+	unbuild(&b);
+
+	/*
+	 * Ctrl-C at a prompt (media-init): the prompt gives nothing and the
+	 * passwords are refused, the echo back on -- not a death by SIGINT,
+	 * which the install could not tell from one past the disk.
+	 */
+	TEST("Ctrl-C at a password: refused, not killed, the echo back");
+	(void)caught(build, &b, buf, sizeof(buf));
+	{
+		static const char *const	typed[] = { "banana12",
+		    TTY_INTR };
+		static struct tty_leg		tl;
+		int				rc;
+
+		tl.b = &b;
+		tl.typed = typed;
+		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
+		rc = tty_passwords(&tl);
+		ok = rc == 2 && tl.echo_on &&
+		    strstr(tl.err, "interrupted: nothing taken") != NULL &&
+		    secrets_none(tl.err);
+		if (!ok)
+			printf("\n    exit %d, echo %s; stderr:\n%s\n", rc,
+			    tl.echo_on ? "on" : "off", tl.err);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("Ctrl-C at a prompt was not a refusal");
 	unbuild(&b);
 
 	TEST("a password the stub cannot type is refused before the disk");

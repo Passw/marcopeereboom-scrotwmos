@@ -209,13 +209,19 @@ ask_disk(const char *sysroot, int media)
 
 /* Saved terminal state while echo is off, so a terminating signal during the
  * read can restore it before dying instead of leaving the operator's terminal
- * echo-disabled. */
+ * echo-disabled.  Ctrl-C is no terminating signal here: it ends the read
+ * (no SA_RESTART), and the prompt gives nothing, as at EOF -- the install
+ * then refuses before the disk, and says it wrote nothing. */
 static struct termios		secret_tio;
-static volatile sig_atomic_t	secret_tio_off;
+static volatile sig_atomic_t	secret_tio_off, secret_intr;
 
 static void
 secret_onsig(int sig)
 {
+	if (sig == SIGINT) {
+		secret_intr = 1;
+		return;
+	}
 	if (secret_tio_off)
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &secret_tio);
 	(void)signal(sig, SIG_DFL);	/* default action, right exit status */
@@ -238,12 +244,13 @@ ask_secret(const char *prompt)
 	struct termios	 raw;
 	char		*line;
 	size_t		 n = 0;
-	int		 c, tty = isatty(STDIN_FILENO), over = 0, nul = 0;
+	int		 c = EOF, tty = isatty(STDIN_FILENO), over = 0, nul = 0;
 
 	if ((line = malloc(ASK_SECRET_MAX + 1)) == NULL)
 		err(1, "malloc");
 	printf("%s: ", prompt);
 	fflush(stdout);
+	secret_intr = 0;
 	if (tty && tcgetattr(STDIN_FILENO, &secret_tio) == 0) {
 		memset(&sa, 0, sizeof(sa));
 		sa.sa_handler = secret_onsig;
@@ -255,7 +262,7 @@ ask_secret(const char *prompt)
 		secret_tio_off = 1;
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 	}
-	while ((c = getchar()) != EOF && c != '\n') {
+	while (!secret_intr && (c = getchar()) != EOF && c != '\n') {
 		if (c == '\0')
 			nul = 1;	/* read to its end, refuse it */
 		else if (n == ASK_SECRET_MAX)
@@ -273,11 +280,14 @@ ask_secret(const char *prompt)
 	}
 	printf("\n");
 	fflush(stdout);		/* before any refusal on stderr */
-	if (over)
+	if (secret_intr) {
+		clearerr(stdin);	/* the read's EINTR, not the end */
+		warnx("interrupted: nothing taken");
+	} else if (over)
 		warnx("longer than %d characters: refused", ASK_SECRET_MAX);
 	else if (nul)
 		warnx("a NUL character: refused");
-	if ((c == EOF && n == 0) || over || nul) {
+	if ((c == EOF && n == 0) || over || nul || secret_intr) {
 		explicit_bzero(line, ASK_SECRET_MAX + 1);
 		free(line);
 		return (NULL);

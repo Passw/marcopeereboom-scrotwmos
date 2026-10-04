@@ -324,9 +324,10 @@ fi
 # Until the disk is confirmed nothing is written, and Ctrl-C stops the
 # wizard (a shell).  From the confirmation /run/rc is there: Ctrl-C no
 # longer stops the install halfway, the install ends and says how, and
-# /run/rc holds its exit.  An install a password prompt ended by Ctrl-C
-# (before the disk is claimed) counts as failed all the same: this loop
-# never says "nothing was written" of an install it did not see refuse.
+# /run/rc holds its exit.  Ctrl-C at a password prompt (before the disk
+# is claimed) is the prompt's alone: swmtool refuses, exit $NOTHING, and
+# the wizard starts again.  This loop never says "nothing was written" of
+# an install it did not see refuse.
 # Each outcome is said to the serial console too.
 chvt 1 2>/dev/null
 while :; do
