@@ -46,6 +46,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_ntp.h"
+#include "lib/libsession/helper.h"	/* HELPER_USB_* */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"	/* session_allow_host_rootfs */
 #ifdef SWM_DOM0
@@ -6762,11 +6763,10 @@ input_rec_gone(struct wl_listener *listener, void *data)
 }
 
 static void
-input_rec_add(struct wlr_input_device *device, bool refused)
+input_rec_add(struct wlr_input_device *device, const char *sys, bool refused)
 {
 	struct input_rec	*r;
 	struct timespec		 ts;
-	const char		*sys;
 	int			 i, use = -1;
 
 	if (input_nrec < INPUT_RECS)
@@ -6793,9 +6793,7 @@ input_rec_add(struct wlr_input_device *device, bool refused)
 	    INPUT_REC_TOUCH : device->type == WLR_INPUT_DEVICE_TABLET ?
 	    INPUT_REC_TABLET : device->type == WLR_INPUT_DEVICE_TABLET_PAD ?
 	    INPUT_REC_PAD : INPUT_REC_SWITCH;
-	if (wlr_input_device_is_libinput(device) &&
-	    (sys = libinput_device_get_sysname(
-	    wlr_libinput_get_device_handle(device))) != NULL)
+	if (sys != NULL)
 		(void)strlcpy(r->sysname, sys, sizeof(r->sysname));
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	r->at_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
@@ -6884,6 +6882,8 @@ new_input_handler(struct wl_listener *listener, void *data)
 {
 	extern bool		 allow_hotplug;
 	struct wlr_input_device	*device = data;
+	const char		*sys = NULL;
+	bool			 refused;
 
 	(void)listener;
 
@@ -6895,21 +6895,30 @@ new_input_handler(struct wl_listener *listener, void *data)
 	    device->type == WLR_INPUT_DEVICE_POINTER ? "pointer" :
 	    device->type == WLR_INPUT_DEVICE_TOUCH ? "touch" : "device",
 	    device->name != NULL ? device->name : "(unnamed)");
-	input_rec_add(device, hotplug_locked && !allow_hotplug);
+	if (wlr_input_device_is_libinput(device))
+		sys = libinput_device_get_sysname(
+		    wlr_libinput_get_device_handle(device));
 
 	/*
 	 * Appliance hotplug lock: once the boot coldplug window has closed, a
 	 * device that appears at runtime is the BadUSB vector.  Refuse it --
 	 * do not wire it to the seat or cursor, so its events reach nothing --
-	 * unless the operator opted back in with allow_hotplug.  hotplug_locked
-	 * is only ever set on the PID-1 appliance, so a normal session is
-	 * unaffected.
+	 * unless the operator opted back in with allow_hotplug, or the monitor
+	 * kept its stamp: one taken at boot, back after a wake.
+	 * hotplug_locked is only ever set on the PID-1 appliance, so a normal
+	 * session is unaffected.
 	 */
-	if (hotplug_locked && !allow_hotplug) {
+	refused = hotplug_locked && !allow_hotplug && (sys == NULL ||
+	    privsep_usb_stamp(sys, HELPER_USB_CHECK) != 0);
+	input_rec_add(device, sys, refused);
+	if (refused) {
 		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
 		    device->name != NULL ? device->name : "(unnamed)");
 		return;
 	}
+	if (hotplug_locked && !allow_hotplug)
+		warnx("input: '%s' is stamped: taken back",
+		    device->name != NULL ? device->name : "(unnamed)");
 
 	/*
 	 * Still inside the boot window: this device is boot-present, so reset
@@ -6918,6 +6927,15 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 */
 	if (hotplug_timer != NULL && !hotplug_locked)
 		wl_event_source_timer_update(hotplug_timer, HOTPLUG_QUIET_MS);
+
+	/*
+	 * And the monitor stamps it, for a wake: the appliance's alone, from
+	 * the coldplug scan in wlr_backend_start, before the timer exists.
+	 */
+#ifdef SWM_DOM0
+	if (swm_is_pid1 && !hotplug_locked && sys != NULL)
+		(void)privsep_usb_stamp(sys, HELPER_USB_TAKE);
+#endif
 
 	switch (device->type) {
 	case WLR_INPUT_DEVICE_KEYBOARD:

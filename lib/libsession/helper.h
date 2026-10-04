@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		18	/* v18: SLEEP, F10's and the lid's;
+#define HELPER_VERSION		19	/* v19: USB_STAMP, the wake's devices;
+					 * v18: SLEEP, F10's and the lid's;
 					 * v17: DISK_STATUS, the F6 panel's;
 					 * v16: LOG_TAIL, 30 lines, not 14;
 					 * v15: NET_STATUS, the F5 panel's;
@@ -70,6 +71,7 @@
 #define HELPER_OP_NET_STATUS	5	/* the network, as the monitor holds it */
 #define HELPER_OP_DISK_STATUS	6	/* the sessions' images, their du */
 #define HELPER_OP_SLEEP		7	/* the machine to sleep, "mem" */
+#define HELPER_OP_USB_STAMP	8	/* a USB input stamped, or checked */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -278,6 +280,26 @@ _Static_assert(sizeof(struct helper_disk_session) ==
 _Static_assert(sizeof(struct helper_disk_status) ==
     8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),
     "helper_disk_status is packed");
+
+/*
+ * USB_STAMP (the wake's devices):
+ * this body, an input node's sysname ("event" and digits, the monitor
+ * refuses any other).  TAKE stamps the USB device behind it and keeps
+ * the stamp; CHECK asks whether its stamp is kept.  The reply is a plain
+ * helper_resp, status 0 for taken or kept, 1 for no (not USB, a full
+ * set, a bad body), no fd, no error.
+ */
+#define HELPER_USB_TAKE		1
+#define HELPER_USB_CHECK	2
+#define HELPER_USB_SYSNAME	32
+
+struct helper_usb_stamp {
+	uint32_t	mode;		/* HELPER_USB_TAKE or _CHECK */
+	uint32_t	pad;		/* 0 */
+	char		sysname[HELPER_USB_SYSNAME];	/* NUL-terminated */
+};
+_Static_assert(sizeof(struct helper_usb_stamp) == 8 + HELPER_USB_SYSNAME,
+    "helper_usb_stamp is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

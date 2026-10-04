@@ -20,13 +20,19 @@
  * monitor on a socketpair.
  */
 
+#define _XOPEN_SOURCE 700	/* nftw, a fake sysfs removed */
+#define _DEFAULT_SOURCE	/* mkdtemp, symlink */
+
 #include "lib/libsession/helper.h"
 #include "lib/libsession/privsep.h"
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <errno.h>
+#include <ftw.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1197,6 +1203,246 @@ test_sleep(void)
 	    "no monitor: -1, and says so");
 	PASS("test_sleep");
 }
+
+/* --- USB_STAMP ----------------------------------------------------------- */
+
+static void
+test_usb_stamp_wire(void)
+{
+	struct helper_usb_stamp	 body;
+	struct helper_resp	 resp;
+	struct helper_cmd	 cmd;
+	char			 big[HELPER_USB_SYSNAME + 8];
+	pid_t			 pid;
+	int			 sv[2], status, rv[3];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		/* A take said yes, a check said no, then a bad magic. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.magic != HELPER_MAGIC_REQ ||
+		    cmd.version != HELPER_VERSION ||
+		    cmd.op != HELPER_OP_USB_STAMP ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+		    body.mode != HELPER_USB_TAKE || body.pad != 0 ||
+		    strcmp(body.sysname, "event3") != 0)
+			_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_USB_STAMP ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+		    body.mode != HELPER_USB_CHECK)
+			_exit(1);
+		resp.status = 1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0)
+			_exit(1);
+		resp.status = 0;
+		resp.magic = HELPER_MAGIC_REQ;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	memset(big, 'e', sizeof(big) - 1);
+	big[sizeof(big) - 1] = '\0';
+	ASSERT(privsep_usb_stamp(big, HELPER_USB_TAKE) == -1,
+	    "a sysname past the body is refused, unsent");
+	rv[0] = privsep_usb_stamp("event3", HELPER_USB_TAKE);
+	rv[1] = privsep_usb_stamp("event3", HELPER_USB_CHECK);
+	rv[2] = privsep_usb_stamp("event3", HELPER_USB_CHECK);
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "the requests on the wire were malformed");
+	ASSERT(rv[0] == 0, "status 0 is taken");
+	ASSERT(rv[1] == -1, "status 1 is no");
+	ASSERT(rv[2] == -1, "a bad magic is no, though its status is 0");
+	ASSERT(privsep_usb_stamp("event3", HELPER_USB_CHECK) == -1,
+	    "no monitor: no");
+	PASS("test_usb_stamp_wire");
+}
+
+/* A fake sysfs: one file, its directories made. */
+static int
+fake_sys(const char *root, const char *rel, const char *val)
+{
+	char	path[PATH_MAX], *p;
+	FILE	*f;
+
+	if (snprintf(path, sizeof(path), "%s/%s", root, rel) >=
+	    (int)sizeof(path))
+		return (-1);
+	for (p = path + strlen(root) + 1; (p = strchr(p, '/')) != NULL; p++) {
+		*p = '\0';
+		if (mkdir(path, 0755) != 0 && errno != EEXIST)
+			return (-1);
+		*p = '/';
+	}
+	if (val == NULL)
+		return (mkdir(path, 0755) != 0 && errno != EEXIST ? -1 : 0);
+	if ((f = fopen(path, "w")) == NULL)
+		return (-1);
+	(void)fprintf(f, "%s\n", val);
+	return (fclose(f));
+}
+
+/*
+ * A USB device at port with these ids and serial (NULL: none), its event
+ * node evN, linked from class/input as the kernel links it.
+ */
+static int
+fake_usb(const char *root, const char *port, const char *pid,
+    const char *serial, int ev)
+{
+	static const char *const	 at[] = { "idVendor", "046d",
+		"bcdDevice", "1201", "bDeviceClass", "00",
+		"bDeviceSubClass", "00", "bDeviceProtocol", "00",
+		"manufacturer", "Logitech", "product", "USB Receiver" };
+	char				 rel[PATH_MAX], dev[256];
+	size_t				 i;
+
+	(void)snprintf(dev, sizeof(dev), "devices/pci0/usb1/%s", port);
+	for (i = 0; i < sizeof(at) / sizeof(at[0]); i += 2) {
+		(void)snprintf(rel, sizeof(rel), "%s/%s", dev, at[i]);
+		if (fake_sys(root, rel, at[i + 1]) != 0)
+			return (-1);
+	}
+	(void)snprintf(rel, sizeof(rel), "%s/idProduct", dev);
+	if (fake_sys(root, rel, pid) != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "%s/serial", dev);
+	if (serial != NULL && fake_sys(root, rel, serial) != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "%s/%s:1.0/input/input%d/event%d",
+	    dev, port, ev, ev);
+	if (fake_sys(root, rel, NULL) != 0)
+		return (-1);
+	(void)snprintf(dev, sizeof(dev), "%s/class/input/event%d", root, ev);
+	(void)snprintf(rel, sizeof(rel),
+	    "../../devices/pci0/usb1/%s/%s:1.0/input/input%d/event%d",
+	    port, port, ev, ev);
+	if (fake_sys(root, "class/input/.keep", "") != 0)
+		return (-1);
+	return (symlink(rel, dev));
+}
+
+static int
+fake_sys_rm(const char *path, const struct stat *sb, int flag,
+    struct FTW *ftw)
+{
+	(void)sb;
+	(void)flag;
+	(void)ftw;
+	return (remove(path));
+}
+
+static void
+usb_stamp_cases(const char *r)
+{
+	static const char	 add5[] = "add@/devices/x\0ACTION=add\0"
+	    "SUBSYSTEM=input\0DEVNAME=input/event5\0SEQNUM=7";
+	static const char	 add1[] = "add@/devices/x\0ACTION=add\0"
+	    "SUBSYSTEM=input\0DEVNAME=input/event1\0";
+	static const char	 rm9[] = "remove@/devices/x\0ACTION=remove\0"
+	    "SUBSYSTEM=input\0DEVNAME=input/event9\0";
+	static const char	 usb5[] = "add@/devices/x\0ACTION=add\0"
+	    "SUBSYSTEM=usb\0DEVNAME=input/event5\0";
+	static const char	 inp5[] = "add@/devices/x\0ACTION=add\0"
+	    "SUBSYSTEM=input\0";
+	char			 rel[PATH_MAX], name[32];
+	int			 i, n;
+
+	ASSERT(fake_usb(r, "1-2", "c52b", "ABC123", 5) == 0 &&
+	    fake_usb(r, "1-3", "c52b", "ABC123", 6) == 0 &&
+	    fake_usb(r, "1-4", "c534", NULL, 7) == 0 &&
+	    fake_sys(r, "devices/platform/i8042/serio0/input/input1/event1",
+	    NULL) == 0 && symlink("../../devices/platform/i8042/serio0/"
+	    "input/input1/event1", "class/input/event1") == 0,
+	    "the fake sysfs");
+	ASSERT(usb_stamp_keep(r, "event5", HELPER_USB_CHECK) == 1,
+	    "nothing kept: no");
+	ASSERT(usb_stamp_keep(r, "event5", HELPER_USB_TAKE) == 0,
+	    "a USB keyboard's take");
+	ASSERT(usb_stamp_keep(r, "event5", HELPER_USB_CHECK) == 0,
+	    "and its check");
+	ASSERT(usb_stamp_keep(r, "event6", HELPER_USB_CHECK) == 1,
+	    "the same device on another port: no");
+	ASSERT(fake_sys(r, "devices/pci0/usb1/1-2/serial", "ABC124") == 0 &&
+	    usb_stamp_keep(r, "event5", HELPER_USB_CHECK) == 1,
+	    "its serial changed: no");
+	ASSERT(fake_sys(r, "devices/pci0/usb1/1-2/serial", "ABC123") == 0 &&
+	    fake_sys(r, "devices/pci0/usb1/1-2/product", "Keyboard") == 0 &&
+	    usb_stamp_keep(r, "event5", HELPER_USB_CHECK) == 1,
+	    "its product string changed: no");
+	ASSERT(fake_sys(r, "devices/pci0/usb1/1-2/product", "USB Receiver")
+	    == 0 && usb_stamp_keep(r, "event5", HELPER_USB_CHECK) == 0,
+	    "back as it was: kept");
+	ASSERT(usb_stamp_keep(r, "event7", HELPER_USB_TAKE) == 0 &&
+	    usb_stamp_keep(r, "event7", HELPER_USB_CHECK) == 0,
+	    "a device with no serial: taken and kept");
+	ASSERT(usb_stamp_keep(r, "event1", HELPER_USB_TAKE) == 1 &&
+	    usb_stamp_keep(r, "event1", HELPER_USB_CHECK) == 1,
+	    "i8042 is not USB: never taken, never kept");
+	ASSERT(usb_stamp_keep(r, "../event5", HELPER_USB_CHECK) == 1 &&
+	    usb_stamp_keep(r, "event", HELPER_USB_CHECK) == 1 &&
+	    usb_stamp_keep(r, "mouse0", HELPER_USB_CHECK) == 1 &&
+	    usb_stamp_keep(r, "event5x", HELPER_USB_CHECK) == 1 &&
+	    usb_stamp_keep(r, "event5", 0) == 1 &&
+	    usb_stamp_keep(r, "event5", 3) == 1,
+	    "a bad sysname or mode: no");
+	ASSERT(uevent_wake_pass(r, add5, sizeof(add5) - 1) == 1,
+	    "the wake: a kept device's add goes through");
+	ASSERT(uevent_wake_pass(r, add1, sizeof(add1)) == 0,
+	    "an unkept one's does not");
+	ASSERT(uevent_wake_pass(r, rm9, sizeof(rm9)) == 1,
+	    "every input remove does");
+	ASSERT(uevent_wake_pass(r, usb5, sizeof(usb5)) == 0 &&
+	    uevent_wake_pass(r, inp5, sizeof(inp5)) == 0,
+	    "another subsystem, or an input with no node, does not");
+	/* Two kept; 30 more fill the set, the 33rd has no room. */
+	for (i = 0, n = 0; i < 31; i++) {
+		(void)snprintf(rel, sizeof(rel), "2-%d", i + 1);
+		(void)snprintf(name, sizeof(name), "S%d", i);
+		ASSERT(fake_usb(r, rel, "c52b", name, 10 + i) == 0,
+		    "the fake sysfs, filled");
+		(void)snprintf(name, sizeof(name), "event%d", 10 + i);
+		if (usb_stamp_keep(r, name, HELPER_USB_TAKE) == 0)
+			n++;
+	}
+	ASSERT(n == 30, "32 stamps kept, the 33rd refused");
+	ASSERT(usb_stamp_keep(r, "event5", HELPER_USB_TAKE) == 0,
+	    "a full set takes back one it keeps");
+	PASS("test_usb_stamp");
+}
+
+static void
+test_usb_stamp(void)
+{
+	char	root[] = "/tmp/test_usb_stamp.XXXXXX", cwd[PATH_MAX];
+
+	if (mkdtemp(root) == NULL || getcwd(cwd, sizeof(cwd)) == NULL ||
+	    chdir(root) != 0) {
+		fprintf(stderr, "FAIL test_usb_stamp: a temp dir\n");
+		fail_count++;
+		return;
+	}
+	usb_stamp_cases(root);
+	(void)chdir(cwd);
+	(void)nftw(root, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+}
+
 int
 main(void)
 {
@@ -1228,6 +1474,8 @@ main(void)
 	test_net_status();
 	test_disk_status();
 	test_sleep();
+	test_usb_stamp_wire();
+	test_usb_stamp();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);

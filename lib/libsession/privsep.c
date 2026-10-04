@@ -47,6 +47,7 @@
 #include "lib/libsession/net_uplink.h"
 #include "lib/libsession/net_time.h"
 #include "lib/libkeys/keys.h"
+#include "lib/libdigest/sha256.h"
 
 #include <err.h>
 #include <errno.h>
@@ -1116,13 +1117,215 @@ handle_net_status(int ctl_fd)
 }
 
 /*
+ * The kernel's uevents, re-sent to libudev-zero's group by
+ * uevent_relay_pump: the loop's, -1 when none.  Open for the run with
+ * allow_hotplug; otherwise from a sleep's ask to MONITOR_WAKE_MS after
+ * its wake, when only the input devices whose
+ * stamp is kept go through.
+ */
+#define MONITOR_WAKE_MS	10000
+static int		uevent_fd = -1;
+static long long	uevent_wake_until;	/* ms; 0 for no window */
+static int		uevent_relay_open(void);
+
+/*
+ * The stamps of the USB devices behind the inputs the compositor took at
+ * boot: each a hash of the cheap attributes, and of
+ * those and the strings.
+ */
+#define USB_STAMPS	32
+static struct {
+	uint8_t	cheap[SHA256_LEN];
+	uint8_t	full[SHA256_LEN];
+} usb_stamps[USB_STAMPS];
+static int	usb_nstamps;
+
+/*
+ * The stamp of the USB device behind the input node sysname, under
+ * sysroot (/sys): SHA-256 over its port path (the device's directory's
+ * name), idVendor, idProduct, bcdDevice and the class triple into cheap,
+ * then on with serial, manufacturer and product into full when strings
+ * (read under the device's lock: only when the cheap one matched).  An
+ * attribute absent counts as empty.  0, 1 when the node has no USB
+ * device (i8042, the lid) or is not an event node, -1 when unreadable.
+ */
+static int
+usb_stamp(const char *sysroot, const char *sysname, int strings,
+    uint8_t cheap[SHA256_LEN], uint8_t full[SHA256_LEN])
+{
+	static const char *const	 attr[] = { "idVendor", "idProduct",
+		"bcdDevice", "bDeviceClass", "bDeviceSubClass",
+		"bDeviceProtocol", "serial", "manufacturer", "product" };
+	struct sha256_ctx		 c, s;
+	char				 path[PATH_MAX], dev[PATH_MAX];
+	char				 top[PATH_MAX], buf[256], *p;
+	size_t				 i, toplen;
+	ssize_t				 n;
+	int				 fd, r;
+
+	if (strncmp(sysname, "event", 5) != 0 || sysname[5] == '\0' ||
+	    strspn(sysname + 5, "0123456789") != strlen(sysname + 5) ||
+	    strlen(sysname + 5) > 9)
+		return (1);
+	r = snprintf(path, sizeof(path), "%s/devices", sysroot);
+	if (r < 0 || (size_t)r >= sizeof(path) || realpath(path, top) == NULL)
+		return (-1);
+	toplen = strlen(top);
+	r = snprintf(path, sizeof(path), "%s/class/input/%s", sysroot,
+	    sysname);
+	if (r < 0 || (size_t)r >= sizeof(path) || realpath(path, dev) == NULL)
+		return (-1);
+	for (;;) {
+		if (strncmp(dev, top, toplen) != 0 || dev[toplen] != '/')
+			return (1);
+		r = snprintf(path, sizeof(path), "%s/idVendor", dev);
+		if (r >= 0 && (size_t)r < sizeof(path) &&
+		    access(path, F_OK) == 0)
+			break;
+		p = strrchr(dev, '/');
+		*p = '\0';
+	}
+	sha256_init(&c);
+	p = strrchr(dev, '/') + 1;
+	sha256_update(&c, p, strlen(p) + 1);
+	for (i = 0; i < sizeof(attr) / sizeof(attr[0]); i++) {
+		if (i == 6) {
+			s = c;
+			sha256_final(&s, cheap);
+			if (!strings)
+				return (0);
+		}
+		buf[0] = '\0';
+		r = snprintf(path, sizeof(path), "%s/%s", dev, attr[i]);
+		if (r >= 0 && (size_t)r < sizeof(path) &&
+		    (fd = open(path, O_RDONLY | O_CLOEXEC)) >= 0) {
+			n = read(fd, buf, sizeof(buf) - 1);
+			(void)close(fd);
+			buf[n > 0 ? n : 0] = '\0';
+			buf[strcspn(buf, "\n")] = '\0';
+		}
+		sha256_update(&c, buf, strlen(buf) + 1);
+	}
+	sha256_final(&c, full);
+	return (0);
+}
+
+/*
+ * TAKE stamps the USB device behind sysname and keeps it; CHECK says
+ * whether its stamp is kept, the strings read only when a kept cheap
+ * one matched, so a stranger costs no device lock (privsep.h).  0 for
+ * taken or kept, 1 for no.
+ */
+int
+usb_stamp_keep(const char *sysroot, const char *sysname, uint32_t mode)
+{
+	uint8_t	cheap[SHA256_LEN], full[SHA256_LEN];
+	int	i;
+
+	if (mode == HELPER_USB_CHECK) {
+		if (usb_stamp(sysroot, sysname, 0, cheap, full) != 0)
+			return (1);
+		for (i = 0; i < usb_nstamps; i++)
+			if (memcmp(cheap, usb_stamps[i].cheap, SHA256_LEN) == 0)
+				break;
+		if (i == usb_nstamps ||
+		    usb_stamp(sysroot, sysname, 1, cheap, full) != 0)
+			return (1);
+		for (i = 0; i < usb_nstamps; i++)
+			if (memcmp(full, usb_stamps[i].full, SHA256_LEN) == 0)
+				return (0);
+		return (1);
+	}
+	if (mode != HELPER_USB_TAKE ||
+	    usb_stamp(sysroot, sysname, 1, cheap, full) != 0)
+		return (1);
+	for (i = 0; i < usb_nstamps; i++)
+		if (memcmp(full, usb_stamps[i].full, SHA256_LEN) == 0)
+			return (0);
+	if (usb_nstamps == USB_STAMPS) {
+		warnx("monitor: usb %s: %d stamps kept, no room", sysname,
+		    USB_STAMPS);
+		return (1);
+	}
+	memcpy(usb_stamps[usb_nstamps].cheap, cheap, SHA256_LEN);
+	memcpy(usb_stamps[usb_nstamps].full, full, SHA256_LEN);
+	usb_nstamps++;
+	return (0);
+}
+
+/*
+ * A kernel uevent's payload in a wake's window (privsep.h): 1 to re-send
+ * it, 0 not.  The input subsystem's alone: every remove (libinput keeps a
+ * dead device's syspath otherwise, and takes no new one on it), and an
+ * event node's add whose stamp is kept.
+ */
+int
+uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
+{
+	const char	*p, *end, *e, *action = "", *subsys = "", *name = "";
+
+	end = buf + len;
+	for (p = buf; p < end; p = e + 1) {
+		if ((e = memchr(p, '\0', (size_t)(end - p))) == NULL)
+			break;
+		if (strncmp(p, "ACTION=", 7) == 0)
+			action = p + 7;
+		else if (strncmp(p, "SUBSYSTEM=", 10) == 0)
+			subsys = p + 10;
+		else if (strncmp(p, "DEVNAME=", 8) == 0)
+			name = p + 8;
+	}
+	if (strcmp(subsys, "input") != 0)
+		return (0);
+	if (strcmp(action, "remove") == 0)
+		return (1);
+	if (strcmp(action, "add") != 0 || strncmp(name, "input/", 6) != 0)
+		return (0);
+	return (usb_stamp_keep(sysroot, name + 6, HELPER_USB_CHECK) == 0);
+}
+
+/*
+ * USB_STAMP: the body, the stamp taken or checked, the
+ * status said.  A CHECK is a yes only inside a wake's window: libinput
+ * enumerates again on a VT's return too, and a device copying a kept
+ * stamp is not taken then.  A bad body is a no; the stream stays in step.
+ */
+static int
+handle_usb_stamp(int ctl_fd)
+{
+	struct helper_usb_stamp	body;
+	struct helper_resp	resp;
+	int			no = 1;
+
+	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		warnx("monitor: failed to read USB_STAMP body");
+		return (-1);	/* stream dead */
+	}
+	body.sysname[sizeof(body.sysname) - 1] = '\0';
+	if (body.pad == 0 && (body.mode != HELPER_USB_CHECK ||
+	    monitor_now_ms() < uevent_wake_until))
+		no = usb_stamp_keep("/sys", body.sysname, body.mode);
+	warnx("monitor: usb %s: %s: %s", body.sysname,
+	    body.mode == HELPER_USB_TAKE ? "take" :
+	    body.mode == HELPER_USB_CHECK ? "check" : "a bad mode",
+	    no ? "no" : "yes");
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = no ? 1 : 0;
+	resp.pid = -1;
+	return (send_resp(ctl_fd, &resp, -1) != 0 ? -1 : 0);
+}
+
+/*
  * SLEEP: "mem" to
  * /sys/power/state, which returns on the wake; the machine chooses what
  * mem is (/sys/power/mem_sleep).  The compositor has the lock drawn
  * first.  Only the box's init, the appliance's monitor (monitor_time_init:
  * PID 1 of the first PID namespace, not of an unshare's): a dev run's
  * never sleeps the host it runs on.  No body; the reply is a status, or
- * the error.
+ * the error.  The relay is bound before the write, so what the kernel
+ * says of a resume's devices while userspace is frozen waits in its
+ * socket, and runs MONITOR_WAKE_MS after the wake.
  */
 static int
 handle_sleep(int ctl_fd)
@@ -1136,6 +1339,8 @@ handle_sleep(int ctl_fd)
 		send_error(ctl_fd, "sleep is the appliance's");
 		return (0);
 	}
+	if (uevent_fd < 0)
+		uevent_fd = uevent_relay_open();
 	warnx("monitor: sleeping");
 	if ((fd = open("/sys/power/state", O_WRONLY | O_CLOEXEC)) < 0 ||
 	    write(fd, "mem", 3) != 3) {
@@ -1144,11 +1349,21 @@ handle_sleep(int ctl_fd)
 		if (fd >= 0)
 			(void)close(fd);
 		warnx("monitor: %s", err);
+		if (!privsep_allow_hotplug && uevent_fd >= 0 &&
+		    monitor_now_ms() >= uevent_wake_until) {
+			(void)close(uevent_fd);
+			uevent_fd = -1;
+		}
 		send_error(ctl_fd, err);
 		return (0);
 	}
 	(void)close(fd);
 	warnx("monitor: awake");
+	if (!privsep_allow_hotplug && uevent_fd >= 0) {
+		uevent_wake_until = monitor_now_ms() + MONITOR_WAKE_MS;
+		warnx("monitor: the stamped devices back for %d s",
+		    MONITOR_WAKE_MS / 1000);
+	}
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
@@ -2536,30 +2751,32 @@ monitor_stdout_null(void)
 #define MONITOR_QUIT_DEADLINE_MS	10000
 
 /*
- * Kernel uevent relay -- ONLY when privsep_allow_hotplug (allow_hotplug=1).
- * The compositor's libinput links libudev-zero, whose hotplug monitor listens
+ * Kernel uevent relay -- for the run when privsep_allow_hotplug
+ * (allow_hotplug=1), and a sleep's window otherwise (handle_sleep).  The
+ * compositor's libinput links libudev-zero, whose hotplug monitor listens
  * on netlink group 0x4, a group only a device manager rebroadcasts kernel
  * uevents onto.  The daemonless appliance has none, so without this relay a
  * device inserted while running is never delivered to the compositor -- which
  * is exactly the default (allow_hotplug=0): the vector stays shut.  When an
  * operator opts in, the root monitor (it has CAP_NET_ADMIN; the compositor
  * child does not) binds the kernel group (1) and re-sends each event to 0x4.
+ * Its buffer holds a resume's burst, said while the monitor slept.
  */
 #ifdef __linux__
 static int
 uevent_relay_open(void)
 {
 	struct sockaddr_nl	sa;
-	int			fd;
+	int			fd, sz = 1024 * 1024;
 
-	if (!privsep_allow_hotplug)
-		return (-1);			/* default: no delivery path */
 	fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    NETLINK_KOBJECT_UEVENT);
 	if (fd < 0) {
 		warn("monitor: uevent relay socket");
 		return (-1);
 	}
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &sz, sizeof(sz)) != 0)
+		warn("monitor: uevent relay buffer");
 	memset(&sa, 0, sizeof(sa));
 	sa.nl_family = AF_NETLINK;
 	sa.nl_groups = 1;			/* the kernel's uevent group */
@@ -2568,12 +2785,15 @@ uevent_relay_open(void)
 		(void)close(fd);
 		return (-1);
 	}
-	warnx("monitor: uevent relay on (allow_hotplug=1)");
 	return (fd);
 }
 
+/*
+ * Re-send what the kernel said; in a wake's window only what
+ * uevent_wake_pass passes, and past its end nothing: the relay closes.
+ */
 static void
-uevent_relay_pump(int fd)
+uevent_relay_pump(void)
 {
 	struct sockaddr_nl	dst;
 	char			buf[8192];
@@ -2586,9 +2806,20 @@ uevent_relay_pump(int fd)
 		struct iovec	iov;
 		struct msghdr	hdr;
 
-		n = recv(fd, buf, sizeof(buf), 0);
+		if (!privsep_allow_hotplug &&
+		    monitor_now_ms() >= uevent_wake_until) {
+			(void)close(uevent_fd);
+			uevent_fd = -1;
+			uevent_wake_until = 0;
+			warnx("monitor: the wake's window closed");
+			break;
+		}
+		n = recv(uevent_fd, buf, sizeof(buf), 0);
 		if (n <= 0)
 			break;			/* drained (EAGAIN) or error */
+		if (!privsep_allow_hotplug &&
+		    !uevent_wake_pass("/sys", buf, (size_t)n))
+			continue;
 		memset(&iov, 0, sizeof(iov));
 		iov.iov_base = buf;
 		iov.iov_len = (size_t)n;
@@ -2597,12 +2828,12 @@ uevent_relay_pump(int fd)
 		hdr.msg_namelen = sizeof(dst);
 		hdr.msg_iov = &iov;
 		hdr.msg_iovlen = 1;
-		(void)sendmsg(fd, &hdr, 0);	/* re-broadcast to group 0x4 */
+		(void)sendmsg(uevent_fd, &hdr, 0); /* re-broadcast to 0x4 */
 	}
 }
 #else
 static int	uevent_relay_open(void) { return (-1); }
-static void	uevent_relay_pump(int fd) { (void)fd; }
+static void	uevent_relay_pump(void) { }
 #endif
 
 /*
@@ -3427,7 +3658,6 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
 	int			child_gone;	/* broke on compositor EOF/HUP */
-	int			uevent_fd;	/* -1 unless allow_hotplug */
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
 
 	/* Close unnecessary fds inherited from before fork. */
@@ -3445,7 +3675,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * failure only loses hotplug (coldplug devices still work), so it is not
 	 * fatal to the monitor.
 	 */
-	uevent_fd = uevent_relay_open();
+	if (privsep_allow_hotplug &&
+	    (uevent_fd = uevent_relay_open()) >= 0)
+		warnx("monitor: uevent relay on (allow_hotplug=1)");
 
 	/*
 	 * The wired address: only when dom0.conf asks (dom0_net = dhcp), and
@@ -3633,9 +3865,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		}
 
 		/* Re-broadcast kernel uevents to the compositor's hotplug
-		 * monitor (only armed when allow_hotplug=1). */
+		 * monitor (allow_hotplug=1, or a wake's window). */
 		if (uevent_fd >= 0 && (pfd[3].revents & POLLIN))
-			uevent_relay_pump(uevent_fd);
+			uevent_relay_pump();
 
 		/*
 		 * The trunk's control end hung up while an ADD waited: the
@@ -3736,6 +3968,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_DISK_STATUS:
 				if (handle_disk_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_USB_STAMP:
+				if (handle_usb_stamp(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SLEEP:

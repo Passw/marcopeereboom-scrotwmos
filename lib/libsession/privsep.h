@@ -235,5 +235,21 @@ int	privsep_disk_status(struct helper_disk_status *);
  * monitor's reason (or why it could not be asked) in err.
  */
 int	privsep_sleep(char *err, size_t errlen);
+/*
+ * USB_STAMP: TAKE stamps the USB device behind the input
+ * node sysname, CHECK asks whether its stamp is kept (HELPER_USB_*).  0
+ * for taken or kept; -1 for no, no monitor, or a wire error.
+ */
+int	privsep_usb_stamp(const char *sysname, uint32_t mode);
+
+/*
+ * The monitor's side of USB_STAMP (privsep.c), and its unit test's: the
+ * stamp of the USB device behind sysname under sysroot (/sys) taken and
+ * kept, or checked; 0 for taken or kept, 1 for no.  And a uevent's
+ * payload in a wake's window: 1 to re-send it to libudev-zero, 0 not.
+ */
+int	usb_stamp_keep(const char *sysroot, const char *sysname,
+	    uint32_t mode);
+int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
 
 #endif /* _SESSION_PRIVSEP_H_ */
