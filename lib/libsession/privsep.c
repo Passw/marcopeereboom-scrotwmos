@@ -40,6 +40,7 @@
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
@@ -2926,6 +2927,35 @@ monitor_dhcp_tick(void)
 		monitor_dhcp_backoff();
 }
 
+/*
+ * The dom0's apply for a lease: the nat clients' rules (net_nat_lease_hook),
+ * then their resolver -- the lease's first that net_dns_ok passes, which
+ * a client asks at its gateway (dns0 in its ip=) -- as the net VM's PID 1
+ * does for its clients.  Either failing refuses the lease.
+ */
+static int
+monitor_lease_apply(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
+    const void *ports)
+{
+	struct in_addr	in;
+	uint32_t	dns, refused;
+	char		a[INET_ADDRSTRLEN];
+
+	if (net_nat_lease_hook(nd, l, ports) != 0)
+		return (-1);
+	dns = net_dns_lease(l, &refused);
+	if (net_nat_dns(ports, nd->ifname, dns) != 0)
+		return (-1);
+	in.s_addr = htonl(dns != 0 ? dns : refused);
+	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+	if (dns != 0)
+		warnx("monitor: dhcp: nat clients' resolver %s", a);
+	else
+		warnx("monitor: dhcp: no nat clients' resolver%s%s",
+		    refused != 0 ? ", refused " : "", refused != 0 ? a : "");
+	return (0);
+}
+
 /* The engine is done (it ended, or broke the protocol): stop it, wait. */
 static void
 monitor_dhcp_ended(void)
@@ -3737,7 +3767,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_dhcp_on = 0;
 	}
 	if (monitor_dhcp_on) {
-		monitor_dhcp.apply = net_nat_lease_hook;
+		monitor_dhcp.apply = monitor_lease_apply;
 		monitor_dhcp.apply_arg = NET_TAP_PREFIX;
 	}
 	monitor_nat_nic = getpid() != 1 || monitor_dhcp_on;

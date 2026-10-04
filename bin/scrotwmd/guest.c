@@ -827,7 +827,8 @@ share_mount(const char *cmdline)
  * A switch client's resolver: its gateway, the dns0 its ip= carries,
  * where the volume's /etc/resolv.conf names it -- a file bound over, or
  * one a link names made on /run (resolv_bind) -- or the volume's own
- * kept, said.  A client with no dns0 (a nat VM) keeps its volume's.
+ * kept, said.  A client with no dns0 (a dev run's nat VM) keeps its
+ * volume's.
  * Never fatal: a guest with the volume's resolver still runs.
  */
 static void

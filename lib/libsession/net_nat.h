@@ -81,7 +81,7 @@
 /*
  * Ensure the swm-nat table and its isolation ruleset exist, for the
  * clients whose interfaces begin with ports; oif the net VM's uplink's
- * whole name, which makes its dns-fwd and ntp-out, or NULL (dom0).
+ * whole name, which makes its ntp-out, or NULL (dom0).
  * Idempotent.  0 on success, -1 on any failure (the kernel refused a
  * message, or the socket could not be spoken to).
  */
@@ -139,12 +139,12 @@ int	net_nat_uplink_close(const char *ports);
  * The clients' resolver: in the same table, two chains of their own,
  * rebuilt in one transaction.  dns, nat at prerouting: from a port (the
  * prefix ports), UDP and TCP to any gateway's 53 go to dns (host order),
- * the port kept.  dns-fwd, which net_nat_ensure jumps to from a port when
- * it names an uplink: a flow DNAT'd to dns's 53, out oif, is accepted --
+ * the port kept.  dns-fwd, which net_nat_ensure jumps to from a port: a
+ * flow DNAT'd to dns's 53, out oif, is accepted --
  * the one hole in the LAN drops, and a flow DNAT'd to an older LAN
  * resolver falls through to them.  dns 0 empties both: no resolver; any
- * other needs oif.  The net VM's PID 1, at each change of resolver.  0
- * on success, -1 on failure.
+ * other needs oif.  The net VM's PID 1, at each change of resolver, and
+ * dom0's, at each lease (privsep.c).  0 on success, -1 on failure.
  */
 int	net_nat_dns(const char *ports, const char *oif, uint32_t dns);
 

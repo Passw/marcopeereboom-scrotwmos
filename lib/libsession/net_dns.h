@@ -61,6 +61,13 @@ uint32_t	net_dns_want(uint32_t conf, const struct net_dhcp *nd,
 		    uint32_t *refused);
 
 /*
+ * l's first DNS server that passes net_dns_ok, else 0; *refused as
+ * net_dns_want's.
+ */
+uint32_t	net_dns_lease(const struct net_dhcp_lease *l,
+		    uint32_t *refused);
+
+/*
  * Bring the resolver in force (*in_force, host order; 0 none) to want:
  * nothing when they match (0); else apply(want, arg) -- net_nat_dns, with
  * its ports and uplink in arg -- and on its success *in_force = want (1);

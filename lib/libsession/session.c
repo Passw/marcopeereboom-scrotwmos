@@ -2349,10 +2349,12 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	/*
 	 * Its ip= value, made before anything is opened and set once all
 	 * is; a switch client's resolver is its gateway, which the net VM
-	 * sends on.
+	 * sends on, and so is a nat client's of a dom0 as PID 1, which
+	 * its lease's apply sends on (monitor_lease_apply).  A dev run's nat
+	 * client keeps its volume's resolver.
 	 */
-	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH, ip,
-	    sizeof(ip)) != 0) {
+	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH ||
+	    getpid() == 1, ip, sizeof(ip)) != 0) {
 		snprintf(errbuf, errlen, "net: the ip= value does not fit");
 		return (-1);
 	}

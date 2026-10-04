@@ -855,9 +855,10 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * a DEL's flush is by -- dropped; an ICMP error whose quote is not
 	 * to its sender -- one client's quoting another's flow, which conntrack
 	 * calls RELATED and the masquerade sends on as the router -- dropped;
-	 * a new flow past its source's rate or cap dropped; with an uplink,
-	 * the jump to dns-fwd, which net_nat_dns fills: the one path to the
-	 * LAN a client has, its resolver's 53; the jump to lease, which
+	 * a new flow past its source's rate or cap dropped; the jump to
+	 * dns-fwd, which net_nat_dns fills, the net VM's and dom0's alike:
+	 * the one path to the LAN a client has, its resolver's 53; the
+	 * jump to lease, which
 	 * net_nat_lease fills: a client's packet out any device but the
 	 * lease's -- a route the agent's ioctls could make
 	 * (an address on a port) leads nowhere -- and to the lease's own
@@ -870,8 +871,7 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * from a port is the uplink chains' to judge.  dns-fwd is made here,
 	 * never flushed here, so a second call keeps it.
 	 */
-	if (oif != NULL)
-		nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
+	nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
 	nat_chain(&b, req, seq++, NAT_CHAIN_FWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_FWD);
@@ -886,9 +886,7 @@ net_nat_ensure(const char *ports, const char *oif)
 	    elem_limit);
 	source_limit_rule(&b, req, seq++, ports, NAT_SET_CAP, NAT_SET_CAP_ID,
 	    elem_connlimit);
-	if (oif != NULL)
-		jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
-		    NAT_CHAIN_DNSFWD);
+	jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NAT_CHAIN_DNSFWD);
 	jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NAT_CHAIN_LEASE);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK);
@@ -915,12 +913,11 @@ net_nat_ensure(const char *ports, const char *oif)
 	}
 
 	/*
-	 * The acked messages: the table, six chains, four flushes, two sets
-	 * and seventeen rules; with an uplink, the dns-fwd chain and its jump,
-	 * and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
-	 * collect.
+	 * The acked messages: the table, seven chains, four flushes, two
+	 * sets and eighteen rules; with an uplink, ntp-out, its flush and its
+	 * drop -- an NLMSG_ERROR each to collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 35 : 30));
+	return (nat_commit(&b, seq, oif != NULL ? 35 : 32));
 }
 
 int

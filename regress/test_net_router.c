@@ -41,10 +41,11 @@
  * the router, so B's flows outlive the minute.
  *
  * Then the lease's rules (net_nat_lease): its on-link subnet
- * dropped and a host past its router reached; the net VM's resolver on
- * that subnet reached through a gateway alone; out the lease's NIC alone,
- * or any device with none held; out nowhere before one; the old subnet
- * kept till the next; and a launch's ensure leaves them be.
+ * dropped and a host past its router reached; the resolver on that
+ * subnet, the net VM's and dom0's, reached through a gateway alone; out
+ * the lease's NIC alone, or any device with none held; out nowhere before
+ * one; the old subnet kept till the next; and a launch's ensure leaves
+ * them be.
  *
  * Needs root.  FAIL_ON_SKIP=1 makes a skip the failure.
  */
@@ -439,8 +440,9 @@ lease(int vlan, const char *oif, uint32_t net, uint32_t onet)
 /*
  * Run vlan (its rows named with m): the lease's rules.  Its
  * on-link subnet (I's, 203.0.113.0/24) dropped and a host past its
- * router (192.0.2.1) reached; the net VM's resolver on that subnet still
- * reached through a gateway, the resolver's hole ahead of the drop; out
+ * router (192.0.2.1) reached; the resolver on that subnet still reached
+ * through a gateway, the net VM's and dom0's alike (monitor_lease_apply),
+ * the resolver's hole ahead of the drop; out
  * the lease's NIC alone -- J out up1 is not, with the masquerade out any
  * device (a dev run's dom0) it is; out nowhere before a lease; a new
  * subnet dropped with the old one kept; and a launch's ensure leaves it
@@ -459,19 +461,16 @@ lease_rows(int vlan)
 	    "dropped; a host past its router is reached", m);
 	CHECK(ok && nw_arrives(nw_a, 7301, ADDR_I, 4701, nw_i, ADDR_I) == 0 &&
 	    nw_arrives(nw_a, 7302, BEYOND, 4702, nw_i, BEYOND) == 1, name);
-	if (vlan) {
-		ok = e2e_ns_enter(nw_r) == 0 &&
-		    net_nat_dns(ports, "up0", ADDR_I) == 0 &&
-		    e2e_ns_enter(e2e_ns_base()) == 0;
-		(void)snprintf(name, sizeof(name), "%s: a resolver on the "
-		    "lease's subnet is reached through a gateway alone", m);
-		CHECK(ok &&
-		    nw_arrives(nw_a, 7303, GW_A, 53, nw_i, ADDR_I) == 1 &&
-		    nw_arrives(nw_a, 7304, ADDR_I, 53, nw_i, ADDR_I) == 0, name);
-		if (e2e_ns_enter(nw_r) == 0) {
-			(void)net_nat_dns(ports, "up0", 0);
-			(void)e2e_ns_enter(e2e_ns_base());
-		}
+	ok = e2e_ns_enter(nw_r) == 0 &&
+	    net_nat_dns(ports, "up0", ADDR_I) == 0 &&
+	    e2e_ns_enter(e2e_ns_base()) == 0;
+	(void)snprintf(name, sizeof(name), "%s: a resolver on the lease's "
+	    "subnet is reached through a gateway alone", m);
+	CHECK(ok && nw_arrives(nw_a, 7303, GW_A, 53, nw_i, ADDR_I) == 1 &&
+	    nw_arrives(nw_a, 7304, ADDR_I, 53, nw_i, ADDR_I) == 0, name);
+	if (e2e_ns_enter(nw_r) == 0) {
+		(void)net_nat_dns(ports, "up0", 0);
+		(void)e2e_ns_enter(e2e_ns_base());
 	}
 	(void)snprintf(name, sizeof(name), "%s: out the lease's NIC alone; "
 	    "with none held (a dev run), out any device", m);

@@ -62,7 +62,6 @@ uint32_t
 net_dns_want(uint32_t conf, const struct net_dhcp *nd, uint32_t *refused)
 {
 	const struct net_dhcp_lease	*l = nd->bound ? &nd->lease : NULL;
-	uint32_t			 i, a;
 
 	*refused = 0;
 	if (conf != 0) {
@@ -71,8 +70,15 @@ net_dns_want(uint32_t conf, const struct net_dhcp *nd, uint32_t *refused)
 		*refused = conf;
 		return (0);
 	}
-	if (l == NULL)
-		return (0);
+	return (l == NULL ? 0 : net_dns_lease(l, refused));
+}
+
+uint32_t
+net_dns_lease(const struct net_dhcp_lease *l, uint32_t *refused)
+{
+	uint32_t	i, a;
+
+	*refused = 0;
 	for (i = 0; i < l->ndns && i < NET_DHCP_DNS_MAX; i++) {
 		a = ntohl(l->dns[i]);
 		if (net_dns_ok(a, l))

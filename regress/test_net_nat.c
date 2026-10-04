@@ -734,14 +734,15 @@ main(void)
 	CHECK(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("forward", &s) == 13 && s.ct[1] && !s.ct[2] &&
+	CHECK(rule_walk("forward", &s) == 14 && s.ct[1] && !s.ct[2] &&
 	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
 	    NF_CT_STATE_UNTRACKED_BIT) &&
-	    strcmp(s.first[13], "payload") == 0 && s.verdict[7] == NFT_JUMP &&
-	    strcmp(s.chain[7], "lease") == 0,
-	    "ensure: thirteen forward rules, in the order written: invalid or "
-	    "untracked first; no uplink, no jump to dns-fwd; after the cap, "
-	    "the jump to lease");
+	    strcmp(s.first[14], "payload") == 0 && s.verdict[7] == NFT_JUMP &&
+	    strcmp(s.chain[7], "dns-fwd") == 0 && s.verdict[8] == NFT_JUMP &&
+	    strcmp(s.chain[8], "lease") == 0,
+	    "ensure: fourteen forward rules, in the order written: invalid or "
+	    "untracked first; after the cap the jump to dns-fwd, uplink or "
+	    "none -- dom0's lease fills it too -- then to lease");
 	CHECK(s.ct[4] && s.mask[4] == NF_CT_STATE_BIT(IP_CT_RELATED) &&
 	    s.proto[4] == IPPROTO_ICMP && s.verdict[4] == NF_DROP &&
 	    !s.dynset[4],
