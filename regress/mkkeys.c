@@ -415,6 +415,35 @@ reseal(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
 }
 
 /*
+ * MKKEYS_FIRMWARE: the machine's firmware blob, one for every world, from
+ * the disk key (keys_firmware_master): one file, lib/firmware/swm-test.fw,
+ * "swm-fw-ok\n", which the stub test's payload looks for.
+ */
+static void
+seal_firmware(const char *dir, const uint8_t *disk)
+{
+	static const uint8_t	data[] = "swm-fw-ok\n";
+	char			name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	uint8_t			fwm[KEYS_MASTER_LEN], pt[128];
+	uint8_t			env[128 + KEYS_BLOB_OVERHEAD];
+	size_t			len = 0, n;
+	int			fd;
+
+	keys_firmware_master(disk, fwm);
+	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/swm-test.fw",
+	    data, sizeof(data) - 1) != 0 ||
+	    keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, name) != 0 ||
+	    (n = keys_blob_seal(fwm, name, pt, len, env, sizeof(env))) == 0)
+		errx(1, "firmware blob");
+	explicit_bzero(fwm, sizeof(fwm));
+	blob_path(dir, name, path, sizeof(path));
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+	    0644)) < 0 || write(fd, env, n) != (ssize_t)n || close(fd) != 0)
+		err(1, "%s", path);
+	printf("mkkeys: firmware blob -> %s (%zu bytes, sealed)\n", path, n);
+}
+
+/*
  * A control's own check, after its reseal: the boot blob still opens (the
  * reseal is sound, so a loader's refusal is the signature's), no longer
  * verifies under the release key, and, given its signer's public key,
@@ -826,6 +855,9 @@ main(int argc, char *argv[])
 		if (w == 0 && (out = getenv("SWM_DISK_OUT")) != NULL &&
 		    out[0] != '\0')
 			dump(out, key, len, "DISK KEY");
+		if (w == 0 && getenv("MKKEYS_FIRMWARE") != NULL &&
+		    len == KEYS_DISK_KEY_LEN)
+			seal_firmware(dir, key);
 		explicit_bzero(key, len);
 		free(key);
 		if (worlds[w].home) {

@@ -1276,6 +1276,134 @@ test_ab_slots(void)
 	explicit_bzero(kb, sizeof(kb));
 }
 
+/*
+ * The machine's firmware: its master from the disk key, its records, and
+ * the archive the stub makes of them -- only firmware and the microcode
+ * files, never a name that lands elsewhere in the rootfs.
+ */
+static void
+test_firmware(void)
+{
+	static const char *const	 names[] = {
+	    KEYS_FIRMWARE_UCODE_INTEL,
+	    "lib/firmware/i915/rkl_dmc_ver2_03.bin",
+	    "lib/firmware/regulatory.db",
+	    "lib/firmware/rtl_nic/rtl8168h-2.fw" };
+	static const char *const	 bad[] = {
+	    "init", "usr/local/bin/swm-wl", "/lib/firmware/x",
+	    "lib/firmware/", "lib/firmware/../init", "lib/firmware/a/../b",
+	    "lib/firmware/./x", "lib/firmware/a//b", "lib/firmware/a/",
+	    "lib/firmware/a b", "lib/firmwarex/y", "lib/firmware/a\\b",
+	    "kernel/x86/microcode/GenuineIntel.bin.x", "lib/firmware/a:b" };
+	/* The archive's entries, in order: name and mode. */
+	static const struct { const char *n; long m; }	want[] = {
+	    { "kernel", 040755 }, { "kernel/x86", 040755 },
+	    { "kernel/x86/microcode", 040755 },
+	    { KEYS_FIRMWARE_UCODE_INTEL, 0100644 },
+	    { "lib", 040755 }, { "lib/firmware", 040755 },
+	    { "lib/firmware/i915", 040755 },
+	    { "lib/firmware/i915/rkl_dmc_ver2_03.bin", 0100644 },
+	    { "lib/firmware/regulatory.db", 0100644 },
+	    { "lib/firmware/rtl_nic", 040755 },
+	    { "lib/firmware/rtl_nic/rtl8168h-2.fw", 0100644 },
+	    { "TRAILER!!!", 0 } };
+	uint8_t		 disk[KEYS_DISK_KEY_LEN], fwm[KEYS_MASTER_LEN];
+	uint8_t		 fwm2[KEYS_MASTER_LEN], pt[1024], arc[4096];
+	uint8_t		 data[5] = { 1, 2, 3, 4, 5 };
+	char		 nb[KEYS_BLOB_NAME_LEN + 1], longn[256];
+	size_t		 len = 0, alen, need, off, nl, fl, i, k, saved;
+	int		 ok;
+
+	memset(disk, 0x5a, sizeof(disk));
+	keys_firmware_master(disk, fwm);
+	keys_firmware_master(disk, fwm2);
+	check(memcmp(fwm, fwm2, sizeof(fwm)) == 0 &&
+	    memcmp(fwm, disk, sizeof(fwm)) != 0,
+	    "firmware: its master is the disk key's, not the disk key");
+	disk[0] ^= 1;
+	keys_firmware_master(disk, fwm2);
+	check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
+	    "firmware: another disk key, another master");
+	check(keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, nb) == 0 &&
+	    strlen(nb) == KEYS_BLOB_NAME_LEN &&
+	    keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, "marco", nb) == -1,
+	    "firmware: one name, no username");
+
+	for (i = 0, ok = 1; i < sizeof(names) / sizeof(names[0]); i++)
+		if (keys_firmware_rec(pt, sizeof(pt), &len, names[i], data,
+		    (uint32_t)(i + 1)) != 0)
+			ok = 0;
+	check(ok && memcmp(pt, KEYS_FIRMWARE_MAGIC,
+	    KEYS_FIRMWARE_MAGIC_LEN) == 0, "firmware: four records, in order");
+	saved = len;
+	check(keys_firmware_rec(pt, sizeof(pt), &len, names[1], data, 1) ==
+	    -1 && keys_firmware_rec(pt, sizeof(pt), &len, names[3], data,
+	    1) == -1 && len == saved,
+	    "firmware: a record out of order or twice is refused");
+	for (i = 0, ok = 1; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		k = 0;
+		if (keys_firmware_rec(arc, sizeof(arc), &k, bad[i], data, 1) !=
+		    -1 || k != 0)
+			ok = 0;
+	}
+	memset(longn, 'a', sizeof(longn) - 1);
+	longn[sizeof(longn) - 1] = '\0';
+	memcpy(longn, KEYS_FIRMWARE_DIR, sizeof(KEYS_FIRMWARE_DIR) - 1);
+	k = 0;
+	check(ok && keys_firmware_rec(arc, sizeof(arc), &k, longn, data, 1) ==
+	    -1, "firmware: names outside lib/firmware, a path out, an empty "
+	    "or odd component, a name too long: refused");
+	k = 0;
+	check(keys_firmware_rec(arc, 30, &k, names[1], data, 1) == -1 &&
+	    k == 0, "firmware: a record with no room is refused");
+
+	need = keys_firmware_cpio(pt, len, NULL, 0);
+	memset(arc, 0xee, sizeof(arc));
+	alen = keys_firmware_cpio(pt, len, arc, sizeof(arc));
+	check(need > 0 && alen == need && alen % 4 == 0 && arc[alen] == 0xee,
+	    "firmware cpio: the length it said, 4-aligned, nothing past it");
+	for (i = 0, off = 0, ok = 1; i < sizeof(want) / sizeof(want[0]);
+	    i++) {
+		if (off + 110 > alen || memcmp(arc + off, "070701", 6) != 0) {
+			ok = 0;
+			break;
+		}
+		nl = (size_t)cpio_field(arc + off, 94);
+		fl = (size_t)cpio_field(arc + off, 54);
+		if (strcmp((const char *)arc + off + 110, want[i].n) != 0 ||
+		    cpio_field(arc + off, 14) != want[i].m ||
+		    cpio_field(arc + off, 22) != 0 ||
+		    cpio_field(arc + off, 30) != 0)
+			ok = 0;
+		off += KEYS_CPIO_ALIGN(110 + nl) + KEYS_CPIO_ALIGN(fl);
+	}
+	check(ok && off == alen, "firmware cpio: each directory once, root "
+	    "0755, before its files; the files root 0644; the trailer");
+	check(keys_firmware_cpio(pt, len, arc, alen - 1) == 0,
+	    "firmware cpio: a short out is refused");
+	check(keys_firmware_cpio(pt, len - 1, NULL, 0) == 0 &&
+	    keys_firmware_cpio(pt, KEYS_FIRMWARE_MAGIC_LEN - 1, NULL, 0) == 0,
+	    "firmware cpio: a truncated plaintext is refused");
+	pt[0] ^= 1;
+	check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
+	    "firmware cpio: another magic is refused");
+	pt[0] ^= 1;
+	/* A record hand-made past keys_firmware_rec: a name it would refuse. */
+	memcpy(pt + KEYS_FIRMWARE_MAGIC_LEN + 2, "kernel/x86/microcode/"
+	    "GenuineIntel.bix", sizeof(KEYS_FIRMWARE_UCODE_INTEL) - 1);
+	check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
+	    "firmware cpio: a name outside the set is refused");
+	memcpy(pt + KEYS_FIRMWARE_MAGIC_LEN + 2, "lib/firmware/zzzzzzzzzzzz"
+	    "zzzzzzzzzzzz", sizeof(KEYS_FIRMWARE_UCODE_INTEL) - 1);
+	check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
+	    "firmware cpio: names out of order are refused");
+	k = KEYS_FIRMWARE_MAGIC_LEN;
+	memcpy(pt, KEYS_FIRMWARE_MAGIC, k);
+	check(keys_firmware_cpio(pt, k, arc, sizeof(arc)) ==
+	    KEYS_CPIO_ALIGN(110 + sizeof("TRAILER!!!")),
+	    "firmware cpio: no records, the trailer alone");
+}
+
 int
 main(void)
 {
@@ -1309,6 +1437,8 @@ main(void)
 	test_ab_slots();
 	/* The lay-down: a sealed config per world */
 	test_config();
+	/* The machine's firmware, one blob for every world */
+	test_firmware();
 
 	/* --- AEAD directly (with associated data) --- */
 	{

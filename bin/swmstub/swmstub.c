@@ -187,7 +187,10 @@ drain(EFI_SYSTEM_TABLE *st)
  *
  * The buffer is two archives back to back: the world's config
  * (config_build: its dom0.conf, fstab and hostname, over the image's
- * defaults) and then the handoff.  The kernel unpacks them in turn.
+ * defaults) and then the handoff.  The kernel unpacks them in turn.  The
+ * machine's firmware, when the ESP holds it (firmware_build), goes first,
+ * from a pool buffer of its own: the early microcode loader looks at the
+ * start of the initrd.
  */
 static struct {
 	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* the kernel calls it as This */
@@ -195,6 +198,9 @@ static struct {
 	size_t			len;	/* the bytes of buf in use */
 	uint8_t			buf[KEYS_CONFIG_CPIO_MAX +
 				    KEYS_HANDOFF_CPIO_LEN];
+	EFI_BOOT_SERVICES	*bs;	/* fw's pool */
+	uint8_t			*fw;	/* the firmware archive, or NULL */
+	size_t			fw_len;
 } handoff;
 
 static void
@@ -203,6 +209,10 @@ handoff_wipe(void)
 	explicit_bzero(handoff.buf, sizeof(handoff.buf));
 	handoff.len = 0;
 	handoff.live = 0;
+	if (handoff.fw != NULL)
+		handoff.bs->FreePool(handoff.fw);
+	handoff.fw = NULL;
+	handoff.fw_len = 0;
 }
 
 /* Halt for good.  No handoff outlives a boot that went nowhere. */
@@ -242,12 +252,14 @@ handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
 		return (EFI_UNSUPPORTED);
 	if (!handoff.live)
 		return (EFI_NOT_FOUND);		/* consumed or wiped */
-	if (buf == NULL || *size < handoff.len) {
-		*size = handoff.len;
+	if (buf == NULL || *size < handoff.fw_len + handoff.len) {
+		*size = handoff.fw_len + handoff.len;
 		return (EFI_BUFFER_TOO_SMALL);
 	}
-	memcpy(buf, handoff.buf, handoff.len);
-	*size = handoff.len;
+	if (handoff.fw_len > 0)
+		memcpy(buf, handoff.fw, handoff.fw_len);
+	memcpy((uint8_t *)buf + handoff.fw_len, handoff.buf, handoff.len);
+	*size = handoff.fw_len + handoff.len;
 	handoff_wipe();			/* the kernel holds the only copy */
 	return (EFI_SUCCESS);
 }
@@ -330,6 +342,44 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 }
 
 /*
+ * The machine's firmware (KEYS_BLOB_FIRMWARE), one blob for every world,
+ * named and keyed from the disk key (keys_firmware_master), checked and
+ * laid as an archive by keys_firmware_cpio, never passed through.  None on
+ * the ESP (an install that fetched none) boots on, silent; one that does
+ * not open or check boots on without it, said: the box still runs, only
+ * without the devices that need it.
+ */
+static void
+firmware_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const uint8_t disk_key[KEYS_DISK_KEY_LEN])
+{
+	uint8_t		 fwm[KEYS_MASTER_LEN];
+	void		*blob, *out;
+	UINTN		 blob_len;
+	uint8_t		*pt;
+	size_t		 len, need = 0;
+	int		 rc;
+
+	keys_firmware_master(disk_key, fwm);
+	rc = blob_read(image, st, fwm, KEYS_BLOB_FIRMWARE, NULL,
+	    KEYS_FIRMWARE_MAX, &blob, &blob_len, &pt, &len);
+	explicit_bzero(fwm, sizeof(fwm));
+	if (rc == 0 && (need = keys_firmware_cpio(pt, len, NULL, 0)) > 0 &&
+	    st->BootServices->AllocatePool(EfiLoaderData, need, &out) ==
+	    EFI_SUCCESS) {
+		if (keys_firmware_cpio(pt, len, out, need) == need) {
+			handoff.bs = st->BootServices;
+			handoff.fw = out;
+			handoff.fw_len = need;
+		} else
+			st->BootServices->FreePool(out);
+	}
+	if (rc != -1 && handoff.fw == NULL)
+		puts16(st, u"** FIRMWARE FAILED -- BOOTING WITHOUT **\r\n");
+	blob_free(st, blob, blob_len);
+}
+
+/*
  * Build the handoff, after the config.  The disk key (D1: the same in
  * every world) is sealed per world on the ESP under a master-derived name,
  * so open this world's copy first; no disk blob means no handoff (the
@@ -366,6 +416,8 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	    KEYS_HOME_KEY_LEN, &hblob, &hblob_len, &home_key, &home_len) != 0 ||
 	    home_len != KEYS_HOME_KEY_LEN)
 		home_key = NULL;
+	if (rc == 0 && disk_len == KEYS_DISK_KEY_LEN)
+		firmware_build(image, st, disk_key);
 	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN)
 		puts16(st, u"** DISK KEY FAILED -- NO DATA UNLOCK **\r\n");
 	else if (keys_handoff_cpio(master, screen_hash, disk_key, home_key,

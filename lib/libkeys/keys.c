@@ -63,12 +63,15 @@ static const char disk_name_label[] = "swm-disk-blob-name";
 static const char home_name_label[] = "swm-home-blob-name";
 static const char config_name_label[] = "swm-config-blob-name";
 static const char share_name_label[] = "swm-share-blob-name";
+static const char fw_name_label[] = "swm-fw-blob-name";
+static const char fw_master_label[] = "swm-firmware-master";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
 _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(disk_name_label) <= NAME_LABEL_MAX &&
     sizeof(home_name_label) <= NAME_LABEL_MAX &&
-    sizeof(share_name_label) <= NAME_LABEL_MAX,
+    sizeof(share_name_label) <= NAME_LABEL_MAX &&
+    sizeof(fw_name_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
@@ -190,15 +193,17 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * The master is a uniform secret, so a hash suffices.
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
-	    kind == KEYS_BLOB_SHARE) {
+	    kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_FIRMWARE) {
 		const char	*label;
 
 		if (kind == KEYS_BLOB_DISK)
 			label = disk_name_label;
 		else if (kind == KEYS_BLOB_HOME)
 			label = home_name_label;
-		else
+		else if (kind == KEYS_BLOB_SHARE)
 			label = share_name_label;
+		else
+			label = fw_name_label;
 		if (user != NULL)
 			return (-1);
 		llen = strlen(label);
@@ -628,6 +633,186 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 		if (c->len[i] > 0)
 			memcpy(p, c->f[i], c->len[i]);
 		p = cpio_pad(p, c->len[i]);
+	}
+	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
+	    sizeof(KEYS_CPIO_TRAILER));
+	return ((size_t)(p - out));
+}
+
+void
+keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
+    uint8_t out[KEYS_MASTER_LEN])
+{
+	uint8_t	buf[KEYS_DISK_KEY_LEN + sizeof(fw_master_label)];
+	uint8_t	dg[KEYS_HASH_LEN];
+
+	memcpy(buf, disk, KEYS_DISK_KEY_LEN);
+	memcpy(buf + KEYS_DISK_KEY_LEN, fw_master_label,
+	    sizeof(fw_master_label) - 1);
+	crypto_hash(dg, buf, (unsigned long long)(KEYS_DISK_KEY_LEN +
+	    sizeof(fw_master_label) - 1));
+	memcpy(out, dg, KEYS_MASTER_LEN);
+	explicit_bzero(buf, sizeof(buf));	/* held the disk key */
+	explicit_bzero(dg, sizeof(dg));
+}
+
+/* A firmware name: one of the microcode files, or under lib/firmware/. */
+static int
+fw_name_ok(const uint8_t *n, size_t len)
+{
+	size_t	dl = sizeof(KEYS_FIRMWARE_DIR) - 1, i, c = 0;
+
+	if (len == sizeof(KEYS_FIRMWARE_UCODE_INTEL) - 1 &&
+	    memcmp(n, KEYS_FIRMWARE_UCODE_INTEL, len) == 0)
+		return (1);
+	if (len == sizeof(KEYS_FIRMWARE_UCODE_AMD) - 1 &&
+	    memcmp(n, KEYS_FIRMWARE_UCODE_AMD, len) == 0)
+		return (1);
+	if (len <= dl || len > KEYS_FIRMWARE_NAME_MAX ||
+	    memcmp(n, KEYS_FIRMWARE_DIR, dl) != 0)
+		return (0);
+	/* Components after the directory: [A-Za-z0-9._+-]+, not . or .. */
+	for (i = dl; i <= len; i++) {
+		if (i == len || n[i] == '/') {
+			if (c == 0 || (c == 1 && n[i - 1] == '.') ||
+			    (c == 2 && n[i - 1] == '.' && n[i - 2] == '.'))
+				return (0);
+			c = 0;
+			continue;
+		}
+		if (!((n[i] >= 'a' && n[i] <= 'z') ||
+		    (n[i] >= 'A' && n[i] <= 'Z') ||
+		    (n[i] >= '0' && n[i] <= '9') || n[i] == '.' ||
+		    n[i] == '_' || n[i] == '+' || n[i] == '-'))
+			return (0);
+		c++;
+	}
+	return (1);
+}
+
+/* a before b: memcmp over the shorter, then the shorter first. */
+static int
+fw_before(const uint8_t *a, size_t al, const uint8_t *b, size_t bl)
+{
+	int	r = memcmp(a, b, al < bl ? al : bl);
+
+	return (r < 0 || (r == 0 && al < bl));
+}
+
+int
+keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
+    const uint8_t *data, uint32_t dlen)
+{
+	size_t		 nl = strlen(name), at = *len, pl, pn;
+	const uint8_t	*p;
+
+	if (!fw_name_ok((const uint8_t *)name, nl) ||
+	    cap < KEYS_FIRMWARE_MAGIC_LEN || at > cap ||
+	    cap - at < 2 + nl + 4 || cap - at - 2 - nl - 4 < dlen)
+		return (-1);
+	if (at == 0) {
+		memcpy(out, KEYS_FIRMWARE_MAGIC, KEYS_FIRMWARE_MAGIC_LEN);
+		at = KEYS_FIRMWARE_MAGIC_LEN;
+		if (cap - at < 2 + nl + 4 || cap - at - 2 - nl - 4 < dlen)
+			return (-1);
+	} else {
+		/* The last record's name: walk from the magic. */
+		p = out + KEYS_FIRMWARE_MAGIC_LEN;
+		pl = pn = 0;
+		while ((size_t)(p - out) < at) {
+			pl = (size_t)p[0] | (size_t)p[1] << 8;
+			pn = (size_t)(p - out) + 2;
+			p += 2 + pl;
+			p += 4 + ((size_t)p[0] | (size_t)p[1] << 8 |
+			    (size_t)p[2] << 16 | (size_t)p[3] << 24);
+		}
+		if (!fw_before(out + pn, pl, (const uint8_t *)name, nl))
+			return (-1);
+	}
+	out[at] = (uint8_t)nl;
+	out[at + 1] = (uint8_t)(nl >> 8);
+	memcpy(out + at + 2, name, nl);
+	at += 2 + nl;
+	out[at] = (uint8_t)dlen;
+	out[at + 1] = (uint8_t)(dlen >> 8);
+	out[at + 2] = (uint8_t)(dlen >> 16);
+	out[at + 3] = (uint8_t)(dlen >> 24);
+	if (dlen > 0)
+		memcpy(out + at + 4, data, dlen);
+	*len = at + 4 + dlen;
+	return (0);
+}
+
+size_t
+keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
+    size_t outcap)
+{
+	char		 nm[KEYS_FIRMWARE_NAME_MAX + 1];
+	const uint8_t	*prev = NULL, *n, *d;
+	size_t		 at, nl, dl, pl = 0, need = 0, i;
+	uint32_t	 ino = 2;
+	uint8_t		*p = out;
+	int		 lay;
+
+	if (len < KEYS_FIRMWARE_MAGIC_LEN || len > KEYS_FIRMWARE_MAX ||
+	    memcmp(pt, KEYS_FIRMWARE_MAGIC, KEYS_FIRMWARE_MAGIC_LEN) != 0)
+		return (0);
+	/* Two passes: the first checks and counts, the second lays. */
+	for (lay = 0; lay < 2; lay++) {
+		if (lay == 1) {
+			need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
+			    sizeof(KEYS_CPIO_TRAILER));
+			if (out == NULL)
+				return (need);
+			if (outcap < need)
+				return (0);
+			prev = NULL;
+			pl = 0;
+		}
+		for (at = KEYS_FIRMWARE_MAGIC_LEN; at < len; ) {
+			if (len - at < 2)
+				return (0);
+			nl = (size_t)pt[at] | (size_t)pt[at + 1] << 8;
+			n = pt + at + 2;
+			if (len - at - 2 < nl + 4)
+				return (0);
+			d = n + nl;
+			dl = (size_t)d[0] | (size_t)d[1] << 8 |
+			    (size_t)d[2] << 16 | (size_t)d[3] << 24;
+			d += 4;
+			if (len - at - 2 - nl - 4 < dl || !fw_name_ok(n, nl) ||
+			    (prev != NULL && !fw_before(prev, pl, n, nl)))
+				return (0);
+			memcpy(nm, n, nl);
+			nm[nl] = '\0';
+			/* Each directory above it the last file was not in. */
+			for (i = 1; i < nl; i++) {
+				if (nm[i] != '/' || (prev != NULL && pl > i &&
+				    prev[i] == '/' && memcmp(prev, nm, i) == 0))
+					continue;
+				nm[i] = '\0';
+				if (lay == 0)
+					need += KEYS_CPIO_ALIGN(
+					    KEYS_CPIO_HDR_LEN + i + 1);
+				else
+					p = cpio_entry(p, ino++, 040755, 0, nm,
+					    i + 1);
+				nm[i] = '/';
+			}
+			if (lay == 0)
+				need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
+				    nl + 1) + KEYS_CPIO_ALIGN(dl);
+			else {
+				p = cpio_entry(p, ino++, 0100644, (uint32_t)dl,
+				    nm, nl + 1);
+				if (dl > 0)
+					memcpy(p, d, dl);
+				p = cpio_pad(p, dl);
+			}
+			prev = n;
+			pl = nl;
+			at += 2 + nl + 4 + dl;
+		}
 	}
 	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));

@@ -234,6 +234,11 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   one blob of one size per world.  It lives in the
  *                   image store on swmdata, not the ESP: the monitor,
  *                   which holds the master, opens it.
+ *   KEYS_BLOB_FIRMWARE the machine's firmware, one on the ESP for every
+ *                   world: named and keyed not by a master but by
+ *                   keys_firmware_master, from the disk key every world
+ *                   opens (D1).  The stub opens it and serves the archive
+ *                   keys_firmware_cpio makes of it first in the initrd.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -242,6 +247,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_HOME		2
 #define KEYS_BLOB_CONFIG	3
 #define KEYS_BLOB_SHARE		4
+#define KEYS_BLOB_FIRMWARE	5
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
@@ -255,7 +261,8 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
  * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
  * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT and
  * KEYS_BLOB_CONFIG (no longer than KEYS_WORLD_USER_MAX) and must be NULL
- * for KEYS_BLOB_DISK, KEYS_BLOB_HOME and KEYS_BLOB_SHARE.
+ * for KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE and
+ * KEYS_BLOB_FIRMWARE (whose "master" is keys_firmware_master's).
  * 0 on success; -1 on a bad kind or user, with out set to "".
  */
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
@@ -474,6 +481,41 @@ size_t	keys_config_build(const struct keys_config *c, uint8_t *out,
 	    size_t outcap);
 int	keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c);
 size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
+	    size_t outcap);
+
+/*
+ * The machine's firmware (KEYS_BLOB_FIRMWARE), picked per machine at
+ * install.  keys_firmware_master derives the 32 bytes its blob is named and
+ * sealed under from the disk key: SHA-512(disk key || label), so every
+ * world, and the installer, reach the one blob, and no master names it.
+ *
+ * Its plaintext: KEYS_FIRMWARE_MAGIC, then records, each le16 name length,
+ * the name (no NUL), le32 data length, the data; names strictly
+ * increasing (memcmp, then length), each "lib/firmware/" and components
+ * of [A-Za-z0-9._+-] (not "." or ".."), or one of the two early
+ * microcode files.  keys_firmware_rec appends one record at out + *len
+ * (0, or -1: a bad name, out of order, or no room).
+ *
+ * keys_firmware_cpio checks the whole plaintext and lays the archive the
+ * stub serves first in the initrd: for each file the directories above
+ * it not laid yet (root, 0755), the file (root, 0644), then the trailer --
+ * never a stored archive, so nothing but firmware lands in the rootfs (the
+ * kernel unpacks it over the image's initramfs).  out NULL: the length it
+ * needs.  Returns the archive's length, 0 on any deviation or a short
+ * outcap.  Freestanding: the stub links it.
+ */
+#define KEYS_FIRMWARE_MAX	(64U * 1024 * 1024)	/* plaintext */
+#define KEYS_FIRMWARE_MAGIC	"SWMFW001"
+#define KEYS_FIRMWARE_MAGIC_LEN	8
+#define KEYS_FIRMWARE_NAME_MAX	200
+#define KEYS_FIRMWARE_DIR	"lib/firmware/"
+#define KEYS_FIRMWARE_UCODE_INTEL "kernel/x86/microcode/GenuineIntel.bin"
+#define KEYS_FIRMWARE_UCODE_AMD	"kernel/x86/microcode/AuthenticAMD.bin"
+void	keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
+	    uint8_t out[KEYS_MASTER_LEN]);
+int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
+	    const char *name, const uint8_t *data, uint32_t dlen);
+size_t	keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 	    size_t outcap);
 
 /*

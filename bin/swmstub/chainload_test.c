@@ -221,12 +221,63 @@ config_len(const UINT8 *buf, UINTN len)
 	return (off);
 }
 
+/*
+ * The firmware archive at the front, when the stub served one: entries up
+ * to the trailer, each newc, none with a name outside lib/ or kernel/.
+ * fw_test is set when lib/firmware/swm-test.fw holds "swm-fw-ok\n" (the
+ * blob mkkeys seals with MKKEYS_FIRMWARE).  Returns the archive's length;
+ * 0 when the front is not a firmware archive (the config is).
+ */
+static int	fw_test;
+
+static UINTN
+fw_len(const UINT8 *buf, UINTN len)
+{
+	static const char	test[] = "lib/firmware/swm-test.fw";
+	UINTN			off = 0, nsz, fsz;
+	const UINT8		*h;
+
+	if (len < KEYS_CPIO_HDR_LEN + 4 || (!same(buf + KEYS_CPIO_HDR_LEN,
+	    "lib", 4) && !same(buf + KEYS_CPIO_HDR_LEN, "kernel", 7)))
+		return (0);
+	for (;;) {
+		if (len - off < KEYS_CPIO_HDR_LEN)
+			return (0);
+		h = buf + off;
+		if (!same(h, "070701", 6) || field(h, 94) < 1 ||
+		    field(h, 54) < 0)
+			return (0);
+		nsz = (UINTN)field(h, 94);
+		fsz = (UINTN)field(h, 54);
+		if (len - off < KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz) ||
+		    h[KEYS_CPIO_HDR_LEN + nsz - 1] != 0)
+			return (0);
+		off += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz);
+		if (len - off < KEYS_CPIO_ALIGN(fsz))
+			return (0);
+		if (nsz == sizeof(KEYS_CPIO_TRAILER) &&
+		    same(h + KEYS_CPIO_HDR_LEN, KEYS_CPIO_TRAILER, nsz))
+			return (off);
+		if (!same(h + KEYS_CPIO_HDR_LEN, "lib", 3) &&
+		    !same(h + KEYS_CPIO_HDR_LEN, "kernel", 6))
+			return (0);
+		if (nsz == sizeof(test) && same(h + KEYS_CPIO_HDR_LEN, test,
+		    nsz) && fsz == 10 && same(buf + off, "swm-fw-ok\n", 10))
+			fw_test = 1;
+		off += KEYS_CPIO_ALIGN(fsz);
+	}
+}
+
+/* The largest firmware archive this test takes. */
+#define CHAIN_FW_MAX	65536
+
 /* Did the handoff carry a home key (its flags word)?  -1: not read. */
 static int	home_flag = -1;
 
 /*
- * Take the initrd as the kernel does: the config archive, then the
- * handoff archive, or the config alone when the stub built no handoff.
+ * Take the initrd as the kernel does: the firmware archive when there is
+ * one, the config archive, then the handoff archive, or the config alone
+ * when the stub built no handoff.
  * Returns the verdict to print.
  */
 static const CHAR16 *
@@ -239,7 +290,7 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_LOAD_FILE2_PROTOCOL		*lf2;
 	EFI_HANDLE			 h;
 	UINT8				*buf;
-	UINTN				 size = 0, want, cfg = 0;
+	UINTN				 size = 0, want, cfg = 0, fw = 0;
 	int				 ok, held = 0;
 
 	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
@@ -249,16 +300,20 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		return (u"chainload_test: handoff FAIL no LoadFile2\r\n");
 	if (lf2->LoadFile(lf2, dp, 0, &size, (VOID *)0) !=
 	    EFI_BUFFER_TOO_SMALL || size == 0 ||
-	    size > KEYS_CONFIG_CPIO_MAX + KEYS_HANDOFF_CPIO_LEN)
+	    size > CHAIN_FW_MAX + KEYS_CONFIG_CPIO_MAX + KEYS_HANDOFF_CPIO_LEN)
 		return (u"chainload_test: handoff FAIL size query\r\n");
 	want = size;
 	if (bs->AllocatePool(EfiLoaderData, size, (VOID **)&buf) !=
 	    EFI_SUCCESS)
 		return (u"chainload_test: handoff FAIL AllocatePool\r\n");
 	ok = lf2->LoadFile(lf2, dp, 0, &size, buf) == EFI_SUCCESS &&
-	    size == want && (cfg = config_len(buf, size)) != 0 &&
-	    (size == cfg || (size - cfg == KEYS_HANDOFF_CPIO_LEN &&
-	    archive_ok(buf + cfg)));
+	    size == want;
+	if (ok) {
+		fw = fw_len(buf, size);
+		cfg = fw + config_len(buf + fw, size - fw);
+	}
+	ok = ok && cfg > fw && (size == cfg ||
+	    (size - cfg == KEYS_HANDOFF_CPIO_LEN && archive_ok(buf + cfg)));
 	if (ok && size > cfg) {
 		const UINT8	*pl = buf + cfg + KEYS_CPIO_ALIGN(
 				    KEYS_CPIO_HDR_LEN + sizeof(KEYS_HANDOFF_FILE));
@@ -278,6 +333,9 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	size = 0;
 	if (lf2->LoadFile(lf2, dp, 0, &size, (VOID *)0) != EFI_NOT_FOUND)
 		return (u"chainload_test: handoff FAIL served twice\r\n");
+	if (fw_test)
+		say(st, u"chainload_test: firmware initrd first, swm-test.fw "
+		    u"in it\r\n");
 	if (want == cfg)
 		return (u"chainload_test: config initrd OK, no handoff, "
 		    u"served once\r\n");
