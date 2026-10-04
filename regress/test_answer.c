@@ -325,13 +325,21 @@ test_world_fields(void)
 
 #define ST	"network = static\naddress = 192.168.1.20/24\n" \
 		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
-	check(parse(D W4, &ans) == 0 && streq(ans.world[0].net, "host") &&
+	check(parse(D W4, &ans) == 0 && streq(ans.world[0].net, "nat") &&
 	    streq(ans.world[0].lang, "C.UTF-8") &&
 	    streq(ans.world[0].pids_max, "8192") &&
 	    streq(ans.world[1].net, "host") &&
 	    streq(ans.world[2].net, "nat") && ans.world[2].lang == NULL &&
 	    ans.world[2].pids_max == NULL,
 	    "fields: none given, its kind's defaults; a vm's net alone");
+	answer_free(&ans);
+	check(parse(D ST W4, &ans) == 0 && streq(ans.world[0].net, "host") &&
+	    streq(ans.world[1].net, "host") && streq(ans.world[2].net, "none"),
+	    "fields: no network: a container's host, a vm's none");
+	answer_free(&ans);
+	check(parse(D W4 "world_net[ab] = host\n", &ans) == 0 &&
+	    streq(ans.world[0].net, "host"),
+	    "fields: a container's host is still on its menu");
 	answer_free(&ans);
 	check(parse(D ST W4 "world_net[ab] = loopback\n"
 	    "world_lang[ab] = en_US.UTF-8\nworld_pids_max[ab] = 4096\n",
@@ -346,7 +354,6 @@ test_world_fields(void)
 	    !parses(D W4 "world_pids_max[ab] = 512\n") &&
 	    !parses(D W4 "world_net[ab] = switch\n") &&
 	    !parses(D W4 "world_lang[ab] = host\n") &&
-	    !parses(D W4 "world_net[ab] = nat\n") &&
 	    !parses(D W4 "world_net[decoy] = host\n"),
 	    "refused: a value on no menu, or not on its kind's");
 	check(!parses(D W4 "world_lang[decoy] = C.UTF-8\n") &&
@@ -355,7 +362,9 @@ test_world_fields(void)
 	check(!parses(D W4 "world_net[rescue] = host\n"),
 	    "refused: a session field on rescue, its default even");
 	check(parses(D W4 "world_net[decoy] = nat\n") &&
-	    !parses(D ST W4 "world_net[decoy] = nat\n"),
+	    !parses(D ST W4 "world_net[decoy] = nat\n") &&
+	    parses(D W4 "world_net[ab] = nat\n") &&
+	    !parses(D ST W4 "world_net[ab] = nat\n"),
 	    "refused: nat on a dom0 with no network");
 #undef ST
 }
@@ -385,6 +394,14 @@ test_world_sessions(void)
 	answer_free(&ans);
 	check(parse(D ST W4 V1, &ans) == 0 && streq(ans.vm[0].net, "none"),
 	    "sessions: none by default on a dom0 with no network");
+	answer_free(&ans);
+	check(parse(D W4 V1 "world_session_kind[vm1] = container\n", &ans) ==
+	    0 && streq(ans.vm[0].net, "nat"),
+	    "sessions: a container's nat by default with a network");
+	answer_free(&ans);
+	check(parse(D ST W4 V1 "world_session_kind[vm1] = container\n",
+	    &ans) == 0 && streq(ans.vm[0].net, "host"),
+	    "sessions: a container's host by default with no network");
 	answer_free(&ans);
 	check(answer_ws("3-5") == 0x1c && answer_ws("1,6") == 0x21 &&
 	    answer_ws("1-10") == 0x3ff && answer_ws("10") == 0x200 &&

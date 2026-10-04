@@ -1097,6 +1097,17 @@ conf_get(const char *conf, const char *key, const char *sel, const char *pre,
 	return (def);
 }
 
+/*
+ * Whether a world's config gives it a network: the dom0's lease (the
+ * rescue world's) or a net VM's uplink (an A/B world's).
+ */
+static int
+conf_networked(const char *conf)
+{
+	return (strstr(conf, "\ndom0_net\t\t= dhcp\n") != NULL ||
+	    strstr(conf, "\nnet_uplink\t\t= ") != NULL);
+}
+
 /* The menus' keys in a config: world_X answers, session lines. */
 static const char *const	sess_key[][3] = {
 	{ "world_net", "session_net", "" },
@@ -1125,7 +1136,8 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 			v = ask_choice(m->ask, m->v, cur);
 			if (strcmp(v, "nat") != 0 || dhcp)
 				break;
-			warnx("nat needs the dom0's network (dom0_net = dhcp)");
+			warnx("nat needs a network (net_uplink or dom0_net "
+			    "= dhcp)");
 			free(v);
 		}
 		for (t = 0; t < UPGRADE_SLOTS; t++)
@@ -1162,6 +1174,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	const char			*fill[10];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l;
+	const char			*def;
 	char				*v[3] = { NULL, NULL, NULL };
 	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
 	char				 probe[96], uid[16];
@@ -1215,9 +1228,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			continue;
 		for (x = 0; strcmp(sess_key[x][0], m->key) != 0; x++)
 			;
-		while ((v[x] = ask_choice(m->ask, m->v, m->def)) != NULL &&
+		def = strcmp(m->def, "nat") != 0 || dhcp ? m->def :
+		    vm ? "none" : "host";
+		while ((v[x] = ask_choice(m->ask, m->v, def)) != NULL &&
 		    strcmp(v[x], "nat") == 0 && !dhcp) {
-			warnx("nat needs the dom0's network (dom0_net = dhcp)");
+			warnx("nat needs a network (net_uplink or dom0_net "
+			    "= dhcp)");
 			free(v[x]);
 		}
 	}
@@ -1378,7 +1394,7 @@ session_on(int espfd, void *arg)
 		if ((conf[s] = strndup((const char *)c[s].f[KEYS_CONFIG_CONF],
 		    c[s].len[KEYS_CONFIG_CONF])) == NULL)
 			goto out;
-	dhcp = strstr(conf[UPGRADE_A], "\ndom0_net\t\t= dhcp\n") != NULL;
+	dhcp = conf_networked(conf[UPGRADE_A]);
 	/* The world's own session, which stays; then each named. */
 	if ((own = strstr(conf[UPGRADE_A], "session_default")) == NULL ||
 	    strchr(own, '=') == NULL ||
@@ -1631,9 +1647,9 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	if ((conf = strndup((const char *)c->f[KEYS_CONFIG_CONF],
 	    c->len[KEYS_CONFIG_CONF])) == NULL)
 		return (-1);
-	if (strstr(conf, "\ndom0_net\t\t= dhcp\n") == NULL) {
-		warnx("world: the dom0 has no DHCP, and an install lays no "
-		    "other");
+	if (!conf_networked(conf)) {
+		warnx("world: the world has no network (net_uplink or "
+		    "dom0_net = dhcp), and an install lays no other");
 		rc = 1;
 		goto out;
 	}

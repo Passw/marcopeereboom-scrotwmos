@@ -19,8 +19,9 @@
  * each into a fresh context.  Exit 0 when every one parses; 1, with the
  * parser's reason on stderr, at the first that does not.  What it proves:
  * every key is one the compositor knows, every line has the grammar's
- * shape, and a key name in a bind[] resolves as swm-wl resolves it.  What
- * it does not: the backend's session_* handler is the test stub, so the
+ * shape, a key name in a bind[] resolves as swm-wl resolves it, and PID
+ * 1's early read of the dom0's network (dom0_net_early) is not fatal.
+ * What it does not: the backend's session_* handler is the test stub, so the
  * values of those lines are not checked (the qemu proof boots them).
  */
 
@@ -32,8 +33,9 @@
 int
 main(int argc, char **argv)
 {
-	struct swm_ctx	*c;
-	int		 i, rv;
+	struct dom0_net_early	 d;
+	struct swm_ctx		*c;
+	int			 i, rv;
 
 	if (argc < 2) {
 		fprintf(stderr, "usage: conf_check <file>...\n");
@@ -45,6 +47,12 @@ main(int argc, char **argv)
 		swm_shutdown(c);
 		if (rv != 0) {
 			fprintf(stderr, "conf_check: %s: refused\n", argv[i]);
+			return (1);
+		}
+		dom0_net_early(argv[i], &d);
+		if (d.fatal != NULL) {
+			fprintf(stderr, "conf_check: %s: %s\n", argv[i],
+			    d.fatal);
 			return (1);
 		}
 	}

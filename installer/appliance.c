@@ -317,8 +317,14 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 #endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
+	/*
+	 * A network: an A/B world's net VM takes the wired NIC the monitor
+	 * picks (net_uplink = auto), and the dom0 takes no lease; the rescue
+	 * and decoy worlds have no switch, so the dom0 takes the lease.
+	 */
 	if (strcmp(ans->network, "dhcp") == 0)
-		fprintf(f, "dom0_net\t\t= dhcp\n");
+		fputs(strcmp(w->kind, "ab") == 0 ?
+		    "net_uplink\t\t= auto\n" : "dom0_net\t\t= dhcp\n", f);
 	/* The rescue world's session is root, and runs alone (privsep.h). */
 	if (strcmp(w->kind, "rescue") == 0)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);

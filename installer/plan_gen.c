@@ -371,11 +371,11 @@ warn_deferred(const char *encrypt)
 	    "  * Backups: NONE configured.  There is no backup target and no\n"
 	    "    snapshot shipping -- you have no backups.  DEFERRED, and it\n"
 	    "    sucks; do not run anything you cannot lose.\n"
-	    "  * Timekeeping: this install does not sync the clock.  Time comes\n"
-	    "    from the net VM (ntpd), and this install runs none (dom0_net\n"
-	    "    = dhcp); the clock only never goes back past the time it\n"
-	    "    last saved (hourly, and at power-off).  DEFERRED -- expect\n"
-	    "    clock drift.\n");
+	    "  * Timekeeping: an A/B world's clock comes from the net VM\n"
+	    "    (ntpd), which takes the wired NIC (net_uplink = auto).\n"
+	    "    The rescue world runs no net VM (dom0_net = dhcp): its\n"
+	    "    clock only never goes back past the time it last saved\n"
+	    "    (hourly, and at power-off).\n");
 }
 
 /*
@@ -582,8 +582,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
 	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
 	/*
-	 * Its session fields, rescue's pinned.  The wizard's dom0 has DHCP:
-	 * a VM's nat is on its menu.
+	 * Its session fields, rescue's pinned.  The wizard's install has a
+	 * network: nat is on each menu, its default.
 	 */
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;

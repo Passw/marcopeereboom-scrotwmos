@@ -4426,7 +4426,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		ok = conf_as(espdev, efi, s ? "w2b" : "w2a", s ? "lemon123" :
 		    "grape123", c[s], sizeof(c[s]), b) == 0 &&
 		    strstr(c[s], "session_default\t\t= w2\n") != NULL &&
-		    strstr(c[s], "dom0_net\t\t= dhcp\n") != NULL &&
+		    strstr(c[s], "\nnet_uplink\t\t= auto\n") != NULL &&
 		    in_store(store, c[s], "session_image", "w2", lab[s],
 		    sizeof(lab[s]));
 	ok = ok && in_store(store, c[0], "session_home", "w2", lab[2],
@@ -5071,7 +5071,10 @@ main(int argc, char **argv)
 		    strcmp(b.app.fstab[i],
 		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
 		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
-		    strstr(b.app.conf[i], "dom0_net\t\t= dhcp\n") != NULL &&
+		    (i < 2 ? strstr(b.app.conf[i], "\nnet_uplink\t\t= auto\n")
+		    != NULL && strstr(b.app.conf[i], "dom0_net") == NULL :
+		    strstr(b.app.conf[i], "\ndom0_net\t\t= dhcp\n") != NULL &&
+		    strstr(b.app.conf[i], "net_uplink") == NULL) &&
 		    strstr(b.app.conf[i], tint[i]) != NULL &&
 		    strstr(b.app.conf[i], "bar_color") == NULL &&
 		    (i == 2 ? strstr(b.app.conf[i],
@@ -5118,8 +5121,8 @@ main(int argc, char **argv)
 			const char	*extra, *ab[3], *vm;
 			size_t		 mount;
 		} leg[] = {
-			{ EXTRA_DEFAULT, { "host", "C.UTF-8", "8192" }, "nat",
-			    1 },
+			{ EXTRA_DEFAULT, { "nat", "C.UTF-8", "8192" }, "nat",
+			    0 },
 			{ "network = static\naddress = 192.168.1.20/24\n"
 			    "gateway = 192.168.1.1\ndns = 192.168.1.1\n"
 			    "world_net[ab] = loopback\n"
@@ -5322,7 +5325,7 @@ main(int argc, char **argv)
 			    "session_uid[box]\t= 500002\n") == 1 &&
 			    count_of(conf, "session_daemon[box]\t= "
 			    SESSION_AGENT_PATH "\n") == 1 &&
-			    count_of(conf, "session_net[box]\t= host\n") == 1 &&
+			    count_of(conf, "session_net[box]\t= nat\n") == 1 &&
 			    count_of(conf, "workspace_session[8]\t= box\n") ==
 			    1 && conf_label(conf, "session_home", "box", h[s],
 			    sizeof(h[s])) == 0 && conf_label(conf,
@@ -6086,14 +6089,15 @@ main(int argc, char **argv)
 	else
 		FAILM("taken, or refused for another reason");
 
-	TEST("no hotplug: dom0_net = dhcp stays; a static address: none");
+	TEST("no hotplug: the network stays; a static address: none");
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
 	    "allow_hotplug = no\n");
 	b.answer = "ns.conf";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0;
 	for (i = 0; ok && i < b.app.nslot; i++)
 		ok = strstr(b.app.conf[i], "allow_hotplug") == NULL &&
-		    strstr(b.app.conf[i], "dom0_net\t\t= dhcp\n") != NULL;
+		    strstr(b.app.conf[i], i < 2 ? "\nnet_uplink\t\t= auto\n" :
+		    "\ndom0_net\t\t= dhcp\n") != NULL;
 	unbuild(&b);
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
 	    "allow_hotplug = yes\nnetwork = static\n"
@@ -6103,6 +6107,7 @@ main(int argc, char **argv)
 	for (i = 0; ok && i < b.app.nslot; i++)
 		ok = strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
 		    strstr(b.app.conf[i], "dom0_net") == NULL &&
+		    strstr(b.app.conf[i], "net_uplink") == NULL &&
 		    strstr(b.app.conf[i], "dhcp") == NULL;
 	unbuild(&b);
 	b.answer = "a.conf";

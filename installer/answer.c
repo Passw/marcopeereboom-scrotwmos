@@ -418,15 +418,18 @@ v_pkgsets(const char *s)
  * menu, never free text: a config the compositor refuses costs both
  * slots.  A container's network, language and process limit (512 is too
  * few for firefox); a VM's network alone, its locale in its image.
- * switch and trunk are on no menu.
+ * nat, the default with a network, is the switch the net VM routes for
+ * an A/B world (net_uplink = auto); host has no network beside the
+ * switch, the dom0 having none of its own.
  */
 const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8", NULL };
-static const char *const	net_ct[] = { "host", "loopback", "none", NULL };
+static const char *const	net_ct[] = { "nat", "host", "loopback", "none",
+    NULL };
 static const char *const	net_vm[] = { "nat", "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
 static const struct world_menu	menus[] = {
-	{ "world_net", "Network, host shares the dom0's network", 0, "host",
-	    net_ct },
+	{ "world_net", "Network, nat through the net VM; host: no "
+	    "network beside the switch", 0, "nat", net_ct },
 	{ "world_net", "Network", 1, "nat", net_vm },
 	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs },
 	{ "world_pids_max", "Process limit", 0, "8192", pids },
@@ -783,6 +786,7 @@ static int
 world_shape(const char *path, struct install_world *w, int dhcp)
 {
 	const struct world_menu	*m;
+	const char		*net_def;
 	char			 buf[128], *u[2], **s;
 	int			 nu, decoy, rescue, vm;
 	size_t			 j;
@@ -823,7 +827,8 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 	 * Each session field on its kind's menu, none on rescue, whose
 	 * session is pinned (session_rescue_ok), and nat alone on a dom0
 	 * with a network (without one, it has no NIC).  Not given: the
-	 * default, a VM's none on a dom0 with no network.
+	 * default; for nat with no network, or on rescue, whose root
+	 * session nat gives none, a VM's none and a container's host.
 	 */
 	vm = strcmp(w->isolation, "vm") == 0;
 	for (j = 0; j < NWORLD_FIELDS; j++) {
@@ -841,8 +846,12 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 			    "rescue" : vm ? "vm" : "container");
 			return (-1);
 		}
-		if (m < menus + NMENUS)
-			answer_default(s, vm && !dhcp ? "none" : m->def);
+		if (m < menus + NMENUS) {
+			net_def = strcmp(m->def, "nat") != 0 ||
+			    (dhcp && !rescue) ? m->def :
+			    vm ? "none" : "host";
+			answer_default(s, net_def);
+		}
 	}
 	return (0);
 }
@@ -883,7 +892,7 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 			return (-1);
 		}
 		used[w] |= m;
-		answer_default(&s->net, !vm ? "host" : dhcp ? "nat" : "none");
+		answer_default(&s->net, dhcp ? "nat" : vm ? "none" : "host");
 	}
 	return (0);
 }

@@ -170,7 +170,7 @@ struct world_menu {
 	const char		*key;
 	const char		*ask;
 	int			 vm;
-	const char		*def;	/* a VM's nat: on a dom0 with DHCP */
+	const char		*def;	/* nat: with a net; else none, host */
 	const char *const	*v;	/* NULL-terminated */
 };
 /* The i'th menu, NULL past the last: the answer file's and the wizard's. */
