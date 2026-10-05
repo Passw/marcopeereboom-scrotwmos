@@ -19,3 +19,14 @@ verify-world-encrypted.sh
 mk-usb.sh
 	The GRUB installer stick.  Not used: the install media boots a
 	kernel PE through swminstall, no GRUB (doc/open-questions.html).
+mk-appliance-iso.sh
+	The bare stick: one dom0 image on an ESP, no installer.  Replaced
+	by make release and the install media (mk-install-media.sh); nothing
+	called it.
+mk-dom0-base.sh, mk-dom0-initramfs.sh, mk-mode-initramfs.sh,
+mk-mode-guest.sh, run-mode.sh, run-all-modes.sh, dom0-init
+	The run-mode demos: a dom0 root with a shell and a modular kernel,
+	its initramfs per mode, a guest image, and the qemu runner.  Only
+	run-all-modes.sh called them, and nothing called it; mk-mode-guest
+	read swm-wl from a path make no longer writes.  The appliance's dom0
+	is make kernel-host's (the package's tree).
