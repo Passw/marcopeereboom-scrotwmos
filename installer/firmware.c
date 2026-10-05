@@ -36,7 +36,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define FW_MARK		"Direct firmware load for "
 #define FW_SRC		"usr/lib/firmware/"
 #define FW_KEYS		"/var/db/xbps/keys"
 #define FW_REGDB	"regulatory.db"
@@ -84,23 +83,56 @@ fw_line(const char *log, const char *m)
 	return (words == 1 && *s != ' ');
 }
 
+/*
+ * How a failed ask reads: the loader's line, and the line of a driver that
+ * asks with firmware_request_nowarn and says it itself -- the loader then
+ * says nothing (r8169: rtl_fw_request_firmware).  The name lies between a
+ * mark and its end.
+ */
+static const struct {
+	const char	*mark, *end;
+} fw_marks[] = {
+	{ "Direct firmware load for ", " failed" },
+	{ "Unable to load firmware ", " (" },		/* r8169 */
+};
+
+/* The first mark in p, its index in *mi; NULL for none. */
+static const char *
+fw_next(const char *p, size_t *mi)
+{
+	const char	*m, *first = NULL;
+	size_t		 i;
+
+	for (i = 0; i < sizeof(fw_marks) / sizeof(fw_marks[0]); i++)
+		if ((m = strstr(p, fw_marks[i].mark)) != NULL &&
+		    (first == NULL || m < first)) {
+			first = m;
+			*mi = i;
+		}
+	return (first);
+}
+
 int
 firmware_names(const char *log, char **names, int max)
 {
-	const char	*p, *e;
+	const char	*p, *e, *eol;
 	char		 name[KEYS_FIRMWARE_NAME_MAX + 1];
-	size_t		 n;
+	size_t		 n, mi = 0;
 	int		 i, k = 0;
 
-	for (p = log; (p = strstr(p, FW_MARK)) != NULL; p = e) {
-		e = p + sizeof(FW_MARK) - 1;
+	for (p = log; (p = fw_next(p, &mi)) != NULL; p = e) {
+		e = p + strlen(fw_marks[mi].mark);
 		if (!fw_line(log, p))
 			continue;
 		p = e;
-		if ((e = strstr(p, " failed")) == NULL)
-			break;
+		/* The end on the mark's own line, or the line is passed. */
+		eol = p + strcspn(p, "\n");
+		if ((e = strstr(p, fw_marks[mi].end)) == NULL || e > eol) {
+			e = eol;
+			continue;
+		}
 		n = (size_t)(e - p);
-		if (n == 0 || n >= sizeof(name) || memchr(p, '\n', n) != NULL)
+		if (n == 0 || n >= sizeof(name))
 			continue;
 		memcpy(name, p, n);
 		name[n] = '\0';

@@ -48,10 +48,11 @@ test_names(void)
 	static const char	log[] =
 	    "<4>[    0.60] faux_driver regulatory: Direct firmware load for "
 	    "regulatory.db failed with error -2\n"
-	    "<4>[    2.43] r8169 0000:02:00.0: Direct firmware load for "
-	    "rtl_nic/rtl8168h-2.fw failed with error -2\n"
-	    "<4>[    2.44] r8169 0000:02:00.0: Direct firmware load for "
-	    "rtl_nic/rtl8168h-2.fw failed with error -2\n"
+	    /* r8169 asks nowarn and says it itself: the loader is silent. */
+	    "<4>[    2.43] r8169 0000:02:00.0: Unable to load firmware "
+	    "rtl_nic/rtl8168h-2.fw (-2)\n"
+	    "<4>[    2.44] r8169 0000:02:00.0: Unable to load firmware "
+	    "rtl_nic/rtl8168h-2.fw (-2)\n"
 	    "<4>[    2.50] x: Direct firmware load for ../../init failed "
 	    "with error -2\n"
 	    "<4>[    2.51] x: Direct firmware load for a b failed with "
@@ -66,8 +67,8 @@ test_names(void)
 	check(n == 3 && strcmp(names[0], "regulatory.db") == 0 &&
 	    strcmp(names[1], "rtl_nic/rtl8168h-2.fw") == 0 &&
 	    strcmp(names[2], "i915/rkl_dmc_ver2_03.bin") == 0,
-	    "names: each asked for once, in order; a path out, a space and "
-	    "a torn line left out");
+	    "names: each asked for once, in order, by the loader's line or "
+	    "r8169's; a path out, a space and a torn line left out");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	n = firmware_names(log, names, 1);
@@ -88,6 +89,15 @@ test_names(void)
 	check(n == 1 && strcmp(names[0], "rtl_nic/rtl8168h-2.fw") == 0,
 	    "names: only after \"<driver> <device>: \" -- a USB product "
 	    "string, a third word, or none, not taken");
+	for (i = 0; i < n; i++)
+		free(names[i]);
+	/* A line with no end of its own is passed, not the log's end. */
+	n = firmware_names("<4>[    2.00] r8169 0000:02:00.0: Unable to load "
+	    "firmware file torn.fw\n"
+	    "<4>[    2.20] i915 0000:00:02.0: Direct firmware load for "
+	    "i915/a.bin failed with error -2\n", names, 8);
+	check(n == 1 && strcmp(names[0], "i915/a.bin") == 0,
+	    "names: a torn line, no end on it, passed; the next taken");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 }

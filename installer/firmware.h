@@ -18,7 +18,8 @@
  * The machine's firmware, picked at install (the
  * lay-down; "The firmware as built").  The installer's kernel is the
  * dom0's config, so the files its drivers asked for and did not find --
- * "Direct firmware load for <name> failed" in its log -- are the ones the
+ * "Direct firmware load for <name> failed" in its log, or a driver's own
+ * "Unable to load firmware <name> (" (r8169 asks nowarn) -- are the ones the
  * dom0 will ask for; with them, this CPU's early microcode.  They come
  * from Void's packages on the install's repo (signatures checked by
  * xbps), installed into an empty scratch root that has no shell, so no
