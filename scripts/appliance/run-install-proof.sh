@@ -1,6 +1,4 @@
-SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" release \
-    > "$OUTDIR/release-r2.log" 2>&1 ||
-    die "phase 3: make release at revision 2 (see $OUTDIR/release-r2.log)"#!/bin/sh
+#!/bin/sh
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
