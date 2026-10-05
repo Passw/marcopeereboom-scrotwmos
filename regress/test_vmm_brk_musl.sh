@@ -77,7 +77,7 @@ done
 # A clean build every time: the flags are not a make dependency.
 chroot "$MUSLROOT" /bin/sh -eu -c '
 	unset LD_PRELOAD
-	rm -f '"$BD"'/regress/test_vmm_brk '"$BD"'/regress/brk_dlmalloc.o
+	rm -f '"$BD"'/regress/test_vmm_brk '"$BD"'/vmm/brk_dlmalloc.o
 	make -C /scrotwmos/regress '"$BD"'/regress/test_vmm_brk \
 	    BUILDDIR='"$BD"' CC="cc -static"
 '

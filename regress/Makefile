@@ -396,24 +396,20 @@ $(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
 $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_osrelease.c ../kernel/osrelease.c
 
-# The brk heap: dlmalloc compiled verbatim with our settings forced in
-# and upstream's warnings off (vmm/VENDOR), then the test, the glue,
-# the VMM's real filter and the FUSE server with our warnings.
+# The brk heap: the test, the glue, the VMM's real filter and the FUSE
+# server with our warnings, over vmm's own dlmalloc object -- the one that
+# ships, with its seed and its checks (vmm/Makefile, brk_malloc.h).
 # test_vmm_brk_musl.sh builds the same thing static against musl.
-# -fno-builtin: this file IS malloc.  Without it, gcc -O2 turns
-# calloc's malloc-then-memset into a call to calloc, which here is
-# calloc itself, and every calloc loops forever.
-BRK_VCFLAGS = -I.. -include ../vmm/brk_malloc.h -fno-builtin -g -O2 -w
 BRK_SRCS = test_vmm_brk.c ../vmm/brk_malloc.c ../vmm/seccomp_vmm.c \
     ../lib/libsession/seccomp.c ../vmm/fuse_srv.c \
     ../lib/libsession/net_switch.c ../lib/libsession/seccomp_app.c
+VMM_BRK = $(BUILDDIR)/vmm/brk_dlmalloc.o
+$(VMM_BRK): vmm-brk
+	cd ../vmm && $(MAKE) BUILDDIR=$(BUILDDIR) $@
+vmm-brk:
 
-$(B)/brk_dlmalloc.o: ../vmm/VENDOR/malloc-2.8.6.c ../vmm/brk_malloc.h | $(B)
-	$(CC) $(BRK_VCFLAGS) -c -o $@ ../vmm/VENDOR/malloc-2.8.6.c
-
-$(B)/test_vmm_brk: $(BRK_SRCS) $(B)/brk_dlmalloc.o ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) \
-	    $(B)/brk_dlmalloc.o
+$(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) $(VMM_BRK)
 
 $(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h tally.c tally.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_serial.c ../vmm/serial.c tally.c
@@ -1296,7 +1292,7 @@ check-ns: $(NS_TESTS)
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
-		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify $(B)/brk_dlmalloc.o \
+		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
@@ -1307,4 +1303,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: vmm-brk appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
