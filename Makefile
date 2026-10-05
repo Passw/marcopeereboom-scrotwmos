@@ -126,7 +126,7 @@ agent: libbus libcompat
 #               and the keymap SWM_KEYMAP_LAYOUT names (default us)
 #   installer   the host's config and kernel/installer.fragment; the live
 #               installer's tree, INSTALLER_ROOT, as its initramfs
-#               (mk-install-media.sh)
+#               (make install-media)
 #
 # The kernel key is SCROTWMOS_KEYDIR's (default ~/.scrotwmos/signify),
 # made there on first use, and must match the tree's kernel/keys/
@@ -365,7 +365,7 @@ check-build: kernel
 kernel-host: agent
 	$(MAKE) $(call KDONE,host)
 
-# The install media's kernel (mk-install-media.sh, with INSTALLER_ROOT).
+# The install media's kernel (make install-media, with INSTALLER_ROOT).
 kernel-installer:
 	@[ -n "$(INSTALLER_ROOT)" ] && [ -x "$(INSTALLER_ROOT)/init" ] || \
 	    { echo "kernel: no installer tree (INSTALLER_ROOT, with /init)" >&2; \
@@ -707,7 +707,7 @@ $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
 # The appliance from this tree (doc/building.md): the scrotwmos package
 # (make pkg, after the kernels it carries), the signed release, then the
 # install media.  sudo -n: the media build loop-mounts.  RELEASE_KEY,
-# RELEASE_SEC and INSTALLER_SEC as make release and mk-install-media.sh
+# RELEASE_SEC and INSTALLER_SEC as make release and make install-media
 # take them; the TEST keys when RELEASE_KEY is not given.
 MEDIA_KEY = $(or $(RELEASE_KEY),test)
 media: all vmm swmtool kernel
@@ -715,11 +715,169 @@ media: all vmm swmtool kernel
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) release
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) install-media
 
-# The install media alone, from the release make release made.
+# --- the install media -------------------------------------------------------
+#
+# The live installer the media boots, each part made again only from what
+# changed: a glibc Void tree (the packages below, from MIRROR), remade when
+# the list or the mirror changes; swmtool, the release and media-init
+# staged into it; the installer kernel, that tree as its initramfs (make
+# kernel-installer's targets); that kernel signed with the installer key
+# swminstall pins (mkkeys -i for the TEST key, swmtool release sign -i with
+# INSTALLER_SEC for a key directory); then the image: one MBR partition of
+# type 0xef (an MBR, not a GPT: the image goes to a stick of any size, and a
+# GPT's backup header would sit at the image's end), FAT, swminstall as the
+# loader and the signed PE beside it, and its sha256.  The package install,
+# the tree's ownership and the loop mount are root's (sudo -n); the rest is
+# the user's.  RELEASE_OUT is the release it stages, MEDIA_OUT the image.
+MEDIA_DIR = $(BUILDDIR)/media
+LIVE = $(MEDIA_DIR)/live
+MEDIA_OUT ?= $(BUILDDIR)/install-media.img
+MEDIA_NAME = $(if $(filter test,$(MEDIA_KEY)),test,$(notdir $(abspath $(MEDIA_KEY))))
+MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
+	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
+	ca-certificates tzdata vim binutils openssh less file procps-ng \
+	pciutils usbutils iputils psmisc lsof strace
+# What swmtool and media-init run, and the mirror's TLS roots: all there,
+# or the media fails on metal only, after the erase.
+LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
+	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
+	xbps-reconfigure chroot vim scp ssh strings readelf less lspci
+
 install-media:
-	sudo -n -E env MIRROR="$(MIRROR)" MUSLROOT="$(MUSLROOT)" \
-	    RELEASE_KEY="$(MEDIA_KEY)" INSTALLER_SEC="$(INSTALLER_SEC)" \
-	    sh scripts/appliance/mk-install-media.sh
+	@[ "$(MEDIA_KEY)" = test ] || { [ -s "$(MEDIA_KEY)/installer.pub" ] && \
+	    [ -s "$(INSTALLER_SEC)" ]; } || { echo "install-media:" \
+	    "RELEASE_KEY=$(MEDIA_KEY): its installer.pub, and INSTALLER_SEC" >&2; \
+	    exit 1; }
+	@[ "$(MEDIA_KEY)" = test ] || [ "$(MEDIA_NAME)" != test ] || \
+	    { echo "install-media: RELEASE_KEY=$(MEDIA_KEY): a key directory" \
+	    "named test" >&2; exit 1; }
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) stub
+ifeq ($(MEDIA_KEY),test)
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
+endif
+	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(MEDIA_KEY) \
+	    PROG=$(MEDIA_DIR)/swmtool
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) INSTALLER_ROOT=$(LIVE) media-files
+
+media-files: $(MEDIA_OUT).sha256
+
+$(MEDIA_DIR)/live-pkgs: media-stamps
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' > $@
+$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs
+	@echo "install-media: the live system, from $(MIRROR)"
+	sudo -n rm -rf $(LIVE)
+	sudo -n install -d $(LIVE)/var/db/xbps/keys
+	sudo -n sh -c 'cp /var/db/xbps/keys/*.plist $(LIVE)/var/db/xbps/keys/'
+	sudo -n env XBPS_ARCH=x86_64 xbps-install -S -y -r $(LIVE) -R $(MIRROR) \
+	    -c /var/cache/xbps $(MEDIA_PKGS) >/dev/null
+	sudo -n env XBPS_ARCH=x86_64 xbps-reconfigure -r $(LIVE) -a \
+	    > $(MEDIA_DIR)/reconfigure.log 2>&1 || { echo "install-media:" \
+	    "xbps-reconfigure failed ($(MEDIA_DIR)/reconfigure.log)" >&2; exit 1; }
+	@for t in $(LIVE_TOOLS); do \
+		[ -x $(LIVE)/usr/bin/$$t ] || [ -x $(LIVE)/usr/sbin/$$t ] || \
+		    { echo "install-media: the live system has no $$t" >&2; exit 1; }; \
+	done
+	@[ -s $(LIVE)/etc/ssl/certs/ca-certificates.crt ] || \
+	    { echo "install-media: the live system has no CA bundle (the" \
+	    "mirror is https)" >&2; exit 1; }
+# The build user's tree from here: the kernel's initramfs maps it to 0.
+	sudo -n chown -R $$(id -u):$$(id -g) $(LIVE)
+	touch $@
+
+# What the media is, and its key: by it swmtool plan knows it runs on the
+# media, and media-init says TEST on its screen for the TEST keys, and NOT
+# A RELEASE for a key directory marked not-a-release (the nightly's).
+$(MEDIA_DIR)/media-key: media-stamps
+	@mkdir -p $(@D)
+	@{ printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(MEDIA_KEY)" = test ] || \
+	    [ ! -e "$(MEDIA_KEY)/not-a-release" ] || printf 'release=no\n'; } | \
+	    cmp -s - $@ 2>/dev/null || { printf 'key=%s\n' '$(MEDIA_NAME)'; \
+	    [ "$(MEDIA_KEY)" = test ] || [ ! -e "$(MEDIA_KEY)/not-a-release" ] || \
+	    printf 'release=no\n'; } > $@
+
+# swmtool, the release (byol's tree and the worlds' repo with it), and
+# media-init as /init; poweroff, halt and reboot, as the media has no init
+# system to ask.
+$(LIVE)/.staged: $(LIVE)/.base $(MEDIA_DIR)/swmtool $(MEDIA_DIR)/media-key \
+    $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power
+	@echo "install-media: swmtool, the release, media-init"
+	rm -f $@
+	install -D -m 0755 $(MEDIA_DIR)/swmtool $(LIVE)/opt/scrotwmos/bin/swmtool
+	rm -rf $(LIVE)/opt/scrotwmos/release
+	install -d $(LIVE)/opt/scrotwmos/release
+	install -m 0644 $(REL)/swmstub.efi $(REL)/dom0.signed $(REL)/keymap \
+	    $(LIVE)/opt/scrotwmos/release/
+	cp -R $(REL)/byol $(LIVE)/opt/scrotwmos/release/byol
+	rm -f $(LIVE)/opt/scrotwmos/release/byol/.made
+	cp -R $(REL)/repo $(LIVE)/opt/scrotwmos/release/repo
+	install -m 0755 scripts/appliance/media-init $(LIVE)/init
+	install -m 0755 scripts/appliance/media-power \
+	    $(LIVE)/opt/scrotwmos/bin/poweroff
+	ln -sf poweroff $(LIVE)/opt/scrotwmos/bin/halt
+	ln -sf poweroff $(LIVE)/opt/scrotwmos/bin/reboot
+	install -d $(LIVE)/var/cache/xbps $(LIVE)/mnt $(LIVE)/efi
+	: > $(LIVE)/etc/resolv.conf
+	install -m 0644 $(MEDIA_DIR)/media-key $(LIVE)/etc/scrotwmos-media
+	touch $@
+# The installer kernel packs the staged tree.
+ifeq ($(INSTALLER_ROOT),$(LIVE))
+$(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(LIVE)/.staged
+endif
+
+# Its header as the release's: release/VERSION and the commit's date.
+$(MEDIA_DIR)/media-sign: media-stamps
+	@mkdir -p $(@D)
+	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
+	    $(MEDIA_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' "$$v" > $@
+$(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign
+	rm -f $@
+	v=$$(cut -d' ' -f1 $(MEDIA_DIR)/media-sign); \
+	d=$$(cut -d' ' -f2 $(MEDIA_DIR)/media-sign); \
+	if [ "$(MEDIA_KEY)" = test ]; then \
+		rm -rf $@.d && mkdir -p $@.d && \
+		env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
+		    SWM_IMAGE_VERSION=$$v SWM_IMAGE_DATE=$$d \
+		    $(BUILDDIR)/regress/mkkeys -i $@.d $(call KBLOB,installer) && \
+		mv $@.d/installer.signed $@ && rm -rf $@.d; \
+	else \
+		$(MEDIA_DIR)/swmtool release sign -i -s $(INSTALLER_SEC) \
+		    -p $(MEDIA_KEY)/installer.pub -v $$v -d $$d -o $@ \
+		    $(call KBLOB,installer); \
+	fi
+
+# The image.  The partition is filled as root, through a loop device; the
+# signed PE is read as the user and written by root.
+$(MEDIA_OUT): $(MEDIA_DIR)/installer.signed $(BUILDDIR)/swmstub/swminstall.efi
+	@mib=$$(( $$(stat -c %s $<) / 1048576 + 64 )); [ $$mib -ge 256 ] || \
+	    mib=256; echo "install-media: $@ (ESP $$mib MiB)"; \
+	rm -f $@ $@.tmp && truncate -s "$$(( mib + 2 ))M" $@.tmp && \
+	printf 'label: dos\nstart=1MiB, size=%sMiB, type=ef, bootable\n' \
+	    "$$mib" | sfdisk --quiet $@.tmp
+	cat $< | sudo -n sh -euc ' \
+		loop=; mnt=; \
+		cleanup() { [ -z "$$mnt" ] || { umount "$$mnt" 2>/dev/null; \
+		    rmdir "$$mnt"; }; [ -z "$$loop" ] || losetup -d "$$loop"; }; \
+		trap cleanup EXIT; \
+		loop=$$(losetup -f --show -P "$$1"); n=0; \
+		while [ ! -b "$${loop}p1" ] && [ $$n -lt 50 ]; do \
+			sleep 0.1; n=$$((n + 1)); done; \
+		mkfs.vfat -F 32 -n SWMINSTALL "$${loop}p1" >/dev/null; \
+		mnt=$$(mktemp -d /var/tmp/swm-media.XXXXXX); \
+		mount "$${loop}p1" "$$mnt"; \
+		install -d "$$mnt/EFI/BOOT"; \
+		cp "$$2" "$$mnt/EFI/BOOT/BOOTX64.EFI"; \
+		cat > "$$mnt/installer.signed"; sync' \
+	    sh $@.tmp $(BUILDDIR)/swmstub/swminstall.efi
+	mv $@.tmp $@
+	@echo "install-media: done -> $@"
+# Its digest beside it, by its own name: sha256sum -c in its directory
+# checks a copy fetched elsewhere.
+$(MEDIA_OUT).sha256: $(MEDIA_OUT)
+	cd $(dir $<) && sha256sum $(notdir $<) > $(notdir $@)
+media-stamps:
 
 # The release directory the installer lays an appliance down from
 # (installer/appliance.h), in RELEASE_OUT:
@@ -778,26 +936,64 @@ release: all vmm kernel stub swmtool agent kernel-host
 ifeq ($(RELEASE_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
 endif
-	img=$$(awk '$$1 == "host" { print $$4; exit }' $(BUILDDIR)/kernel/index) && \
-	[ -n "$$img" ] && [ -f "$(BUILDDIR)/kernel/$$img" ] || \
-	    { echo "release: no host image indexed" >&2; exit 1; }; \
-	date=$$(git log -1 --format=%ct) || \
-	    { echo "release: no commit date" >&2; exit 1; }; \
-	rm -rf $(RELEASE_OUT) && mkdir -p $(RELEASE_OUT) && \
-	install -m 0644 $(BUILDDIR)/swmstub/swmstub.efi $(RELEASE_OUT)/swmstub.efi && \
-	printf '%s\n' "$(SWM_KEYMAP_LAYOUT)" > $(RELEASE_OUT)/keymap && \
-	$(call release_sign,$$(cat release/VERSION),$$date,$(BUILDDIR)/kernel/$$img)
-	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh \
-	    $(RELEASE_OUT)/byol
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY) \
 	    PROG=$(BUILDDIR)/release-tool/swmtool
-	sh scripts/appliance/mk-world-repo.sh $(RELEASE_OUT)/repo \
-	    $(BUILDDIR)/agent/scrotwmd $(BUILDDIR)/release-tool/swmtool
+	$(MAKE) release-files
+
+# The release's files, each made again only from what changed: the stub
+# and the keymap copied; dom0.signed signed again when the host image, the
+# version, the commit's date or the key changes (a signing's nonce is
+# fresh, so an unchanged image is never signed twice); byol's tree and the
+# worlds' repo when what they carry changes.
+REL = $(RELEASE_OUT)
+RELEASE_FILES = $(REL)/swmstub.efi $(REL)/keymap $(REL)/dom0.signed \
+	$(REL)/byol/.made $(REL)/repo/x86_64-repodata
+release-files: $(RELEASE_FILES)
 	@for f in swmstub.efi dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    repo/x86_64-repodata; do \
-	    [ -s $(RELEASE_OUT)/$$f ] || \
+	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
+
+$(REL)/swmstub.efi: $(BUILDDIR)/swmstub/swmstub.efi
+	@mkdir -p $(@D)
+	install -m 0644 $< $@
+$(REL)/keymap: release-stamps
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' > $@
+# What a signing says besides the image: the version, the commit's date,
+# the key.
+$(REL)/.sign: release-stamps
+	@mkdir -p $(@D)
+	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
+	    $(RELEASE_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' "$$v" > $@
+$(REL)/dom0.signed: $(call KBLOB,host) $(REL)/.sign
+	rm -f $@
+	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
+	    $(REL)/.sign),$<)
+# byol's tree: what mk-byol-tree.sh copies.
+BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
+	kernel/keys/kernel.pub $(BUILDDIR)/bin/swm-wl/swm-wl \
+	$(BUILDDIR)/bin/scrotwmctl/scrotwmctl $(BUILDDIR)/agent/scrotwmd \
+	$(BUILDDIR)/vmm/swm-vmm $(KOUT)/index $(KOUT)/index.sig \
+	$(call KBLOB,guest-std) $(call KBLOB,netvm)
+$(REL)/byol/.made: $(BYOL_INPUTS)
+	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh $(REL)/byol
+	touch $@
+# The worlds' repo: the agent and the release's swmtool, versioned by the
+# commit count and SWM_PKG_REV.
+$(REL)/.repo: release-stamps
+	@mkdir -p $(@D)
+	@v="$$(git rev-list --count HEAD) $(or $(SWM_PKG_REV),1)"; \
+	    printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' "$$v" > $@
+$(REL)/repo/x86_64-repodata: scripts/appliance/mk-world-repo.sh \
+    $(BUILDDIR)/agent/scrotwmd $(BUILDDIR)/release-tool/swmtool $(REL)/.repo
+	sh scripts/appliance/mk-world-repo.sh $(REL)/repo \
+	    $(BUILDDIR)/agent/scrotwmd $(BUILDDIR)/release-tool/swmtool
+release-stamps:
 
 # The media proven in qemu: its screens, an install onto a disk and every
 # world booted off it (verify-appliance-usb), then the installs that must
@@ -826,4 +1022,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin
+.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps

@@ -5452,7 +5452,7 @@ main(int argc, char **argv)
 		FAILM("the header does not say what mkkeys was given");
 
 	/*
-	 * make release and mk-install-media.sh leave the check of
+	 * make release and make install-media leave the check of
 	 * release/VERSION to mkkeys: it refuses what is not a number in its
 	 * field (or a.b.c, the version), and writes nothing.
 	 */

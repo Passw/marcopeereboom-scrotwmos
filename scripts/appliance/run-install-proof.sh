@@ -17,7 +17,7 @@
 # run-install-proof.sh -- the install media, proved in qemu: it installs a
 # dom0 with worlds onto a blank disk, and every world of that disk opens.
 #
-# Phase 1: the media image (mk-install-media.sh) boots under OVMF as a USB
+# Phase 1: the media image (make install-media) boots under OVMF as a USB
 #   stick on xHCI, as it boots from the stick; a blank NVMe disk is the
 #   target.  The plan and the passwords file come by fw_cfg (test only):
 #   the stick's worlds -- A/B (marco, marcob; shell and firefox), the decoy
@@ -53,7 +53,7 @@
 #        BASE   dom0 (default) or byol
 #        UPDATE=1  then the update proof (dom0): a release and media of
 #               the worlds' repo at revision 2 (make release,
-#               mk-install-media.sh), booted on the installed disk with
+#               make install-media), booted on the installed disk with
 #               the worlds to update by fw_cfg: swmtool update in each
 #               world (marco's, rescue's, the decoy's), each root's agent
 #               then scrotwmd-0.*_2; and the full verifier again: every
@@ -314,8 +314,8 @@ MEDIA2=$OUTDIR/install-media-r2.img
 SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" release \
     > "$OUTDIR/release-r2.log" 2>&1 ||
     die "phase 3: make release at revision 2 (see $OUTDIR/release-r2.log)"
-sudo -n -E env RELEASE="$REL2" OUT="$MEDIA2" ${MIRROR:+MIRROR="$MIRROR"} \
-    sh "$REPO/scripts/appliance/mk-install-media.sh" \
+make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" MEDIA_OUT="$MEDIA2" \
+    ${MIRROR:+MIRROR="$MIRROR"} install-media \
     > "$OUTDIR/media-r2.log" 2>&1 ||
     die "phase 3: the media at revision 2 (see $OUTDIR/media-r2.log)"
 # The worlds to update, by fw_cfg: the repo, then a user and password each.

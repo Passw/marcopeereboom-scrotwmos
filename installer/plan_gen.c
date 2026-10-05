@@ -62,7 +62,7 @@
 #define ASK_PROMPT_MAX	512
 /*
  * What says this runs from the install media: the media writes it
- * (scripts/appliance/mk-install-media.sh), a build box has none.
+ * (make install-media), a build box has none.
  */
 #define WIZARD_MEDIA_MARK	"/etc/scrotwmos-media"
 

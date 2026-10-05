@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # media-init -- the install media's /init (PID 1 of the installer kernel,
-# mk-install-media.sh).  The kernel boots green (installer.fragment); this
+# make install-media).  The kernel boots green (installer.fragment); this
 # paints the banner, takes an address and proves the mirror answers (the
 # worlds' packages come from it), and runs swmtool:
 #
