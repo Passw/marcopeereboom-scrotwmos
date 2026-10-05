@@ -63,6 +63,7 @@ static const char disk_name_label[] = "swm-disk-blob-name";
 static const char home_name_label[] = "swm-home-blob-name";
 static const char config_name_label[] = "swm-config-blob-name";
 static const char share_name_label[] = "swm-share-blob-name";
+static const char swap_name_label[] = "swm-swap-blob-name";
 static const char fw_name_label[] = "swm-fw-blob-name";
 static const char fw_master_label[] = "swm-firmware-master";
 /* keys_blob_name sizes its buffer by the longest name label. */
@@ -71,6 +72,7 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(disk_name_label) <= NAME_LABEL_MAX &&
     sizeof(home_name_label) <= NAME_LABEL_MAX &&
     sizeof(share_name_label) <= NAME_LABEL_MAX &&
+    sizeof(swap_name_label) <= NAME_LABEL_MAX &&
     sizeof(fw_name_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
@@ -189,7 +191,8 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * The master is a uniform secret, so a hash suffices.
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
-	    kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_FIRMWARE) {
+	    kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_FIRMWARE ||
+	    kind == KEYS_BLOB_SWAP) {
 		const char	*label;
 
 		if (kind == KEYS_BLOB_DISK)
@@ -198,6 +201,8 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 			label = home_name_label;
 		else if (kind == KEYS_BLOB_SHARE)
 			label = share_name_label;
+		else if (kind == KEYS_BLOB_SWAP)
+			label = swap_name_label;
 		else
 			label = fw_name_label;
 		if (user != NULL)

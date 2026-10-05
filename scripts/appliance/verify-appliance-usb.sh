@@ -396,6 +396,20 @@ boot_world() {
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
 	[ -n "$_why" ] || _why=$(fw_why "$_log")
+	# The swap, under the one static key (KEYS_BLOB_SWAP); the
+	# decoy has none.
+	if [ -z "$_why" ]; then
+		_sw=0
+		tr -d '\r' < "$_log" |
+		    grep -aq "monitor: swap on$" && _sw=1
+		_swp=
+		[ "$_u" != decoy ] || _swp="no swap (the decoy)"
+		if [ "$_u" = decoy ] && [ "$_sw" = 1 ]; then
+			_why="the decoy has swap"
+		elif [ "$_u" != decoy ] && [ "$_sw" = 0 ]; then
+			_why="swap not on"
+		fi
+	fi
 	if [ -z "$_why" ]; then
 		_v=$(tr -d '\r' < "$_log" |
 		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
@@ -499,7 +513,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

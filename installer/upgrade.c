@@ -138,7 +138,7 @@ blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 
 	(void)snprintf(what, sizeof(what), "%s %s blob", whose[s],
 	    kind == KEYS_BLOB_BOOT ? "boot" : kind == KEYS_BLOB_SHARE ?
-	    "share" : "config");
+	    "share" : kind == KEYS_BLOB_SWAP ? "swap" : "config");
 	if (keys_blob_name(master, kind, user, b->name) != 0 ||
 	    (b->buf = provision_read(espfd, b->name, what, KEYS_BLOB_OVERHEAD,
 	    max, &b->len)) == NULL)
@@ -149,6 +149,32 @@ blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 }
 
 static const uint8_t	share_none[KEYS_SHARE_BLOB_LEN];
+
+/*
+ * master's swap key, A/B's and rescue's one, from its blob in the store
+ * sfd into key (KEYS_SWAP_KEY_LEN): 1 read, 0 none (the decoy, a disk
+ * with no swap), or -1 said.
+ */
+static int
+swap_key_read(int sfd, const uint8_t *master, uint8_t *key)
+{
+	struct upgrade_blob	b;
+	int			rc;
+
+	memset(&b, 0, sizeof(b));
+	if (keys_blob_name(master, KEYS_BLOB_SWAP, NULL, b.name) != 0)
+		return (-1);
+	if (faccessat(sfd, b.name, F_OK, AT_SYMLINK_NOFOLLOW) != 0 &&
+	    errno == ENOENT)
+		return (0);
+	rc = blob_open(sfd, master, KEYS_BLOB_SWAP, NULL, UPGRADE_SLOTS,
+	    KEYS_SWAP_KEY_LEN + KEYS_BLOB_OVERHEAD, &b) != 0 ||
+	    b.ptlen != KEYS_SWAP_KEY_LEN ? -1 : 1;
+	if (rc == 1)
+		memcpy(key, b.pt, KEYS_SWAP_KEY_LEN);
+	blob_free(&b);
+	return (rc);
+}
 
 /*
  * master's share blob in the store sfd into pt, and its image's label,
@@ -1724,6 +1750,7 @@ struct world_keys {
 	struct keys_wrap	kw;
 	uint8_t			master[1 + UPGRADE_SLOTS][KEYS_MASTER_LEN];
 	uint8_t			disk[KEYS_DISK_KEY_LEN];
+	uint8_t			swap[KEYS_SWAP_KEY_LEN];	/* the opener's */
 	uint8_t			wrap[KEYS_WRAP_WIRE_LEN];
 };
 
@@ -1745,7 +1772,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	uint8_t			 m[KEYS_MASTER_LEN];
 	char			*plan = NULL, *conf, path[64];
 	size_t			 plen = 0, i;
-	int			 fd = -1, test, parsed = 0, hit, rc = -1;
+	int			 fd = -1, test, parsed = 0, hit, sw, rc = -1;
 	FILE			*f;
 
 	if ((conf = strndup((const char *)c->f[KEYS_CONFIG_CONF],
@@ -1826,11 +1853,25 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	a->in.disk = k->disk;
 	a->in.storefd = sfd;
 	a->in.crash_test = in->crash;
+	/*
+	 * The world added swaps, unless it is the decoy, under the one swap
+	 * key A/B and rescue hold: the opener's.  An opener with none (the
+	 * decoy, or a disk with no swap) gives none: no swap, said.
+	 */
+	if ((sw = swap_key_read(sfd, k->master[0], k->swap)) < 0)
+		goto out;
+	a->world[0].swap = sw && strcmp(ans.world[0].kind, "decoy") != 0;
+	a->in.swap_key = k->swap;
+	if (!sw && strcmp(ans.world[0].kind, "decoy") != 0)
+		printf("world: no swap: the world that opened holds no swap "
+		    "key\n");
 	/* The firmware the opener's own config names: none, none. */
 	if (c->len[KEYS_CONFIG_FW] == KEYS_CONFIG_FW_LEN)
 		a->in.fw_dg = c->f[KEYS_CONFIG_FW];
 	a->in.stamp = in->stamp;
-	if (a->in.release_pk == NULL || provision(&a->in) != 0)
+	sw = a->in.release_pk == NULL || provision(&a->in) != 0;
+	explicit_bzero(k->swap, sizeof(k->swap));	/* its last use */
+	if (sw)
 		goto out;
 	printf("world: added; its usernames boot it\n");
 	rc = 0;
@@ -1875,7 +1916,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
     int *wrote)
 {
 	static const int	 kind[] = { KEYS_BLOB_BOOT, KEYS_BLOB_CONFIG,
-	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE };
+	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP };
 	struct upgrade_blob	 cfg;
 	struct keys_config	 c;
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
@@ -1996,7 +2037,8 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		for (s = 0; s < (j < 2 ? n : 1); s++)
 			if (keys_blob_name(k->master[1], kind[j], j < 2 ?
 			    user[s] : NULL, name) != 0 ||
-			    unlink_said(kind[j] == KEYS_BLOB_SHARE ? sfd : espfd,
+			    unlink_said(kind[j] == KEYS_BLOB_SHARE ||
+			    kind[j] == KEYS_BLOB_SWAP ? sfd : espfd,
 			    name, "a blob of the world") != 0)
 				rc = -1;
 	for (j = 0; j < nlab; j++)

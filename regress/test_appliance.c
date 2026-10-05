@@ -3849,6 +3849,30 @@ killed_left(pid_t pid, const char *esp, prov_mnt *pts, int npts)
 	return (ok);
 }
 
+/* How many blobs in store are size bytes; -1 if store does not open. */
+static int
+store_blobs_of(const char *store, off_t size)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	char		 p[700];
+	DIR		*d;
+	int		 n = 0;
+
+	if ((d = opendir(store)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN)
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, de->d_name);
+		if (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) &&
+		    sb.st_size == size)
+			n++;
+	}
+	(void)closedir(d);
+	return (n);
+}
+
 /*
  * The share blobs in store (names of KEYS_BLOB_NAME_LEN): how many, all
  * regular files of one size; -1 if not.
@@ -5239,8 +5263,13 @@ unlock_leg(char *espdev, const char *efi)
 	(void)unsetenv("SWM_EFI");
 	if (ok && !mounted_under(top))
 		PASS();
-	else
+	else {
+		show_log("lunw");
+		show_log("lun");
+		show_log("lun2");
+		show_log("lun3");
 		FAILM("unlock did not open swmdata, or opened it twice");
+	}
 }
 
 static void
@@ -8551,8 +8580,14 @@ main(int argc, char **argv)
 				(void)closedir(d);
 			}
 			ok = ok && n == BASE_IMAGES && named;
-			/* No share: a blob a world all the same, each none. */
-			ok = ok && store_blobs(store) == 3;
+			/*
+			 * No share: a blob a world all the same, each none;
+			 * and the swap's, A/B's and rescue's, one size too.
+			 */
+			ok = ok && store_blobs_of(store,
+			    KEYS_SHARE_BLOB_LEN + KEYS_BLOB_OVERHEAD) == 3 &&
+			    store_blobs_of(store,
+			    KEYS_SWAP_KEY_LEN + KEYS_BLOB_OVERHEAD) == 2;
 			for (k = 0; ok && k < 3; k++) {
 				memset(buf, 1, KEYS_SHARE_BLOB_LEN);
 				ok = open_blob(store, master[k],
@@ -8595,6 +8630,32 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("swmdata, an image or a root is wrong (a mode?)");
+
+		/*
+		 * The swap: one static key A/B and rescue hold, each world's
+		 * blob under its own master (rescue reads what A/B paged
+		 * out); the decoy none (KEYS_BLOB_SWAP).
+		 */
+		TEST("swap key: A/B's and rescue's one, the decoy none");
+		{
+			uint8_t	sk[3][KEYS_SWAP_KEY_LEN];
+			char	st[300], nm[KEYS_BLOB_NAME_LEN + 1], bp[600];
+
+			(void)snprintf(st, sizeof(st), "%s/images", smnt);
+			for (k = 0, ok = swm_up && named; ok && k < 2; k++)
+				ok = open_blob(st, master[k], KEYS_BLOB_SWAP,
+				    NULL, sk[k], sizeof(sk[k])) ==
+				    KEYS_SWAP_KEY_LEN;
+			ok = ok && memcmp(sk[0], sk[1], sizeof(sk[0])) == 0 &&
+			    keys_blob_name(master[2], KEYS_BLOB_SWAP, NULL,
+			    nm) == 0 && snprintf(bp, sizeof(bp), "%s/%s", st,
+			    nm) > 0 && access(bp, F_OK) != 0 && errno == ENOENT;
+			explicit_bzero(sk, sizeof(sk));
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("a swap key missing, not one, or the decoy's");
 
 		TEST("each home: its world's key, the session's, 0700, skel");
 		ok = swm_up && named;

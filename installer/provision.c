@@ -137,8 +137,10 @@ struct prov_keys {
 	char			blob[PROVISION_ESP_FILES_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nblob;
-	/* The share's blobs, in the store. */
-	char			sblob[PROV_WORLDS_MAX]
+	/* The swap key, A/B's and rescue's one (swap_blobs). */
+	uint8_t			swap[KEYS_SWAP_KEY_LEN];
+	/* The store's blobs, each world's share and swap. */
+	char			sblob[2 * PROV_WORLDS_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nsblob;
 	int			espfd;
@@ -1301,6 +1303,10 @@ adding_write(struct prov_keys *k, const struct prov_install *in)
 		    keys_blob_name(k->master[w], KEYS_BLOB_SHARE, NULL,
 		    name) != 0 || adding_line(buf, &n, "store", name) != 0)
 			return (-1);
+		if (wo->swap && (keys_blob_name(k->master[w], KEYS_BLOB_SWAP,
+		    NULL, name) != 0 ||
+		    adding_line(buf, &n, "store", name) != 0))
+			return (-1);
 	}
 	for (i = 0; i < in->nimage; i++)
 		if (adding_line(buf, &n, "store", in->images[i].label) != 0)
@@ -1452,6 +1458,47 @@ share_blobs(struct prov_keys *k, const struct prov_install *in)
 		k->nsblob++;
 	}
 	return (0);
+}
+
+/*
+ * A swap blob for each world that swaps (prov_world: A/B and rescue on a
+ * disk with swap, never the decoy), every one the same key (rescue
+ * reads what A/B paged out), sealed under each such
+ * world's master: the one in->swap_key gives (a world added: the
+ * opener's), or one random key made here.  The monitor maps the swap
+ * partition with it at every boot.  A world with no blob runs with no
+ * swap.  0, or -1.
+ */
+static int
+swap_blobs(struct prov_keys *k, const struct prov_install *in)
+{
+	uint8_t		*env;
+	size_t		 w, envlen;
+	int		 rc = 0;
+
+	if (in->swap_key != NULL)
+		memcpy(k->swap, in->swap_key, sizeof(k->swap));
+	else if (keys_random(k->swap, sizeof(k->swap)) != 0) {
+		warnx("keys_random (swap key)");
+		return (-1);
+	}
+	for (w = 0; rc == 0 && w < in->nworld; w++) {
+		if (!in->worlds[w].swap)
+			continue;
+		if ((env = provision_seal(k->master[w], KEYS_BLOB_SWAP, NULL,
+		    k->swap, sizeof(k->swap), k->sblob[k->nsblob],
+		    &envlen)) == NULL) {
+			rc = -1;
+			break;
+		}
+		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
+		    envlen);
+		free(env);
+		if (rc == 0)
+			k->nsblob++;
+	}
+	explicit_bzero(k->swap, sizeof(k->swap));	/* its last use */
+	return (rc != 0 ? -1 : 0);
 }
 
 /*
@@ -1871,7 +1918,8 @@ provision(const struct prov_install *in)
 		goto out;
 	}
 	if ((k->swmfd >= 0 && swmdata_make(k) != 0) ||
-	    (k->storefd >= 0 && share_blobs(k, in) != 0))
+	    (k->storefd >= 0 && (share_blobs(k, in) != 0 ||
+	    swap_blobs(k, in) != 0)))
 		goto out;
 	worlds_done(k, in, 0);
 

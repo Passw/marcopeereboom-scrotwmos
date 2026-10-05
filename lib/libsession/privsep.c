@@ -47,6 +47,7 @@
 #include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX, net_carrier_line */
 #include "lib/libsession/net_uplink.h"
 #include "lib/libsession/net_time.h"
+#include "lib/libsession/swap_part.h"
 #include "lib/libkeys/keys.h"
 #include "lib/libdigest/sha256.h"
 
@@ -70,10 +71,12 @@
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/swap.h>
 #include <sys/syscall.h>
 #include <sys/timex.h>
 #include <sys/wait.h>
@@ -81,6 +84,7 @@
 #include <arpa/inet.h>		/* ntohl: a lease's rules */
 #ifdef __linux__
 #include <linux/capability.h>
+#include <linux/fs.h>		/* BLKGETSIZE64: the swap's size */
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
 #include <linux/openat2.h>
@@ -2336,6 +2340,8 @@ monitor_disk_alert(int sync_fd, uint32_t code)
 static struct dmcrypt	monitor_disks[MONITOR_DISKS_MAX];
 static char		monitor_disk_mnt[MONITOR_DISKS_MAX][256];
 static int		monitor_ndisks;
+/* swmdata's partition, /dev/..., once open: the swap is on its disk. */
+static char		monitor_swm_dev[300];
 
 static void
 monitor_disks_open(int sync_fd)
@@ -2420,6 +2426,10 @@ monitor_disks_open(int sync_fd)
 		}
 		(void)snprintf(monitor_disk_mnt[n], sizeof(monitor_disk_mnt[n]),
 		    "%s", e.mnt);
+		/* Its disk holds the swap (monitor_swap_open). */
+		if (swm)
+			(void)snprintf(monitor_swm_dev, sizeof(monitor_swm_dev),
+			    "%s", src);
 		monitor_ndisks = ++n;
 	}
 	explicit_bzero(key, sizeof(key));
@@ -2427,6 +2437,7 @@ monitor_disks_open(int sync_fd)
 	if (monitor_ndisks > 0) {
 		monitor_store_stamp();
 		(void)monitor_share_open();
+		(void)monitor_swap_open();
 	}
 }
 
@@ -2518,6 +2529,121 @@ monitor_share_close(void)
 	(void)dmcrypt_close(&monitor_share);
 	monitor_share_up = 0;
 	monitor_store_stamp();	/* its use moved the share's times */
+}
+
+/* The world's swap, up for the box's life (privsep.h). */
+static struct dmcrypt	monitor_swap;
+static int		monitor_swap_up;
+
+/*
+ * The swap partition beside swmdata (swap_part_find: the GPT name the
+ * install gave, on swmdata's disk) mapped plain under key at node.  Key
+ * is the caller's to wipe.  0, or -1 said.
+ */
+static int
+monitor_swap_map(const uint8_t *key, size_t keylen, const char *node)
+{
+	char		dev[300], err[128];
+	struct stat	sb;
+	int		fd;
+
+	if (monitor_swm_dev[0] == '\0' || swap_part_find("/sys/class/block",
+	    monitor_swm_dev, dev, sizeof(dev)) != 0) {
+		warnx("monitor: no swap partition beside swmdata");
+		return (-1);
+	}
+	if ((fd = open(dev, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0 ||
+	    fstat(fd, &sb) != 0 || !S_ISBLK(sb.st_mode)) {
+		warn("monitor: the swap partition %s", dev);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	if (monitor_node_dir(err, sizeof(err)) != 0) {
+		warnx("monitor: %s", err);
+		(void)close(fd);
+		return (-1);
+	}
+	/* dmcrypt_open owns fd, on failure too. */
+	if (dmcrypt_open(fd, key, keylen, 0, node, NULL, &monitor_swap) != 0) {
+		warnx("monitor: the swap partition does not map");
+		return (-1);
+	}
+	return (0);
+}
+
+/* The mapped swap's page 0, written anew each boot.  0, or -1 said. */
+static int
+monitor_swap_header(void)
+{
+	uint8_t		 uuid[SWAP_HDR_UUID_LEN], *page = NULL;
+	uint64_t	 bytes = 0;
+	long		 sc = sysconf(_SC_PAGESIZE);
+	size_t		 ps = sc > 0 ? (size_t)sc : 0;
+	int		 fd, rc = -1;
+
+	if (ps == 0 || (page = malloc(ps)) == NULL ||
+	    (fd = open(monitor_swap.node, O_RDWR | O_CLOEXEC)) < 0) {
+		warn("monitor: the swap's mapping");
+		free(page);
+		return (-1);
+	}
+	if (ioctl(fd, BLKGETSIZE64, &bytes) == 0 &&
+	    getentropy(uuid, sizeof(uuid)) == 0 &&
+	    swap_hdr_make(page, ps, bytes, uuid) == 0 &&
+	    pwrite(fd, page, ps, 0) == (ssize_t)ps && fsync(fd) == 0)
+		rc = 0;
+	else
+		warn("monitor: the swap's header");
+	(void)close(fd);
+	free(page);
+	return (rc);
+}
+
+int
+monitor_swap_open(void)
+{
+	uint8_t		key[KEYS_SWAP_KEY_LEN];
+	char		node[SESSION_PATH_MAX];
+	int		fd, rc;
+
+	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (1);
+	rc = monitor_keys_swap(fd, key, sizeof(key));
+	(void)close(fd);
+	if (rc == 0) {
+		(void)snprintf(node, sizeof(node), "%s/.swap",
+		    MONITOR_IMAGE_NODE_DIR);
+		rc = monitor_swap_map(key, sizeof(key), node);
+	} else if (rc < 0)
+		warnx("monitor: the swap's blob does not open");
+	explicit_bzero(key, sizeof(key));	/* its last use */
+	if (rc != 0)
+		return (rc);
+	if (monitor_swap_header() != 0)
+		goto fail;
+	if (swapon(monitor_swap.node, 0) != 0) {
+		warn("monitor: swapon");
+		goto fail;
+	}
+	monitor_swap_up = 1;
+	warnx("monitor: swap on");
+	return (0);
+fail:
+	(void)dmcrypt_close(&monitor_swap);
+	return (-1);
+}
+
+void
+monitor_swap_close(void)
+{
+	if (!monitor_swap_up)
+		return;
+	if (swapoff(monitor_swap.node) != 0)
+		warn("monitor: swapoff");
+	(void)dmcrypt_close(&monitor_swap);
+	monitor_swap_up = 0;
 }
 
 /*
@@ -4774,6 +4900,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * mapping outlives the monitor.
 	 */
 	sync();
+	monitor_swap_close();
 	monitor_share_close();
 	while (monitor_ndisks > 0) {
 		monitor_ndisks--;

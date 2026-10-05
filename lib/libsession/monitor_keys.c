@@ -316,6 +316,36 @@ monitor_keys_share(int storefd, uint8_t *key, size_t keylen, char *label,
 	return (rv);
 }
 
+int
+monitor_keys_swap(int storefd, uint8_t *key, size_t keylen)
+{
+	uint8_t	 blob[KEYS_BLOB_OVERHEAD + KEYS_SWAP_KEY_LEN + 1], *pt;
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	 ptlen;
+	ssize_t	 r;
+	int	 fd, rv = -1;
+
+	if (key == NULL || keylen != KEYS_SWAP_KEY_LEN)
+		return (-1);
+	if (!monitor_keys_have())
+		return (1);
+	if (keys_blob_name(ms->master, KEYS_BLOB_SWAP, NULL, name) != 0)
+		return (-1);
+	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
+	if ((fd = openat(storefd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 1 : -1);
+	r = read(fd, blob, sizeof(blob));
+	(void)close(fd);
+	if (r > 0 && keys_blob_open(ms->master, name, blob, (size_t)r, &pt,
+	    &ptlen) == 0 && ptlen == KEYS_SWAP_KEY_LEN) {
+		memcpy(key, pt, KEYS_SWAP_KEY_LEN);
+		rv = 0;
+	}
+	explicit_bzero(blob, sizeof(blob));	/* held the swap key */
+	return (rv);
+}
+
 void
 monitor_keys_clear(void)
 {

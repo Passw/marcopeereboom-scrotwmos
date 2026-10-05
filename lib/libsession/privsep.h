@@ -128,6 +128,17 @@ int	monitor_share_open(void);
 void	monitor_share_close(void);
 
 /*
+ * The world's swap (privsep.c), the monitor's at boot: the partition
+ * the install named "swap" on swmdata's disk (swap_part_find), mapped
+ * plain under the world's own static key (monitor_keys_swap), a fresh
+ * header written, then swapon.  0 on, 1 the world has no swap key (a
+ * disk with none, or the decoy), -1 failed (nothing left).
+ * monitor_swap_close turns it off and unmaps it.
+ */
+int	monitor_swap_open(void);
+void	monitor_swap_close(void);
+
+/*
  * dom0_net = dhcp in dom0.conf (default none): the root monitor takes a
  * wired address itself (net_dhcp; only in a build with SWM_DOM0_DHCP, and
  * only as PID 1).

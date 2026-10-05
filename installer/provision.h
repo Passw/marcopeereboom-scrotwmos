@@ -62,7 +62,8 @@
  * label) for a root, the world's home key for a home, a random key for
  * a share, sealed with its label under its own world's master alone as
  * a KEYS_BLOB_SHARE blob in the store (every other world's blob there
- * says "none", or its own share, one size); mount it, run its fill on it, and close it;
+ * says "none", or its own share, one size); mount it, run its fill on
+ * it, and close it;
  * give every image one access and modify time; close swmdata; and last
  * write keys.wrap, each slot wrapping its world's master under its
  * (user, pass).  An ESP with a
@@ -122,6 +123,7 @@ struct prov_world {
 	size_t			 nslot;
 	int			 home;		/* the world has a home */
 	int			 share;		/* the world shares space */
+	int			 swap;		/* a swap key (never the decoy) */
 };
 struct prov_image {
 	size_t			 world;		/* its world, by index */
@@ -159,6 +161,9 @@ struct prov_install {
 	 */
 	const struct keys_wrap	*wrap;
 	const uint8_t		*disk;		/* KEYS_DISK_KEY_LEN */
+	/* A world added: the swap key the others hold (KEYS_SWAP_KEY_LEN), the
+	 * opener's; NULL: a new install makes one. */
+	const uint8_t		*swap_key;
 	int			 storefd;
 	/*
 	 * The machine's firmware, keys_firmware_rec's plaintext (firmware.h),

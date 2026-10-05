@@ -95,6 +95,15 @@ int	monitor_keys_home_key(uint8_t *out, size_t outlen);
 int	monitor_keys_share(int storefd, uint8_t *key, size_t keylen,
 	    char *label, size_t labellen);
 
+/*
+ * The world's swap key (KEYS_BLOB_SWAP): its blob, named by the held
+ * master, in the image store open as storefd, into key
+ * (KEYS_SWAP_KEY_LEN bytes).  0 on success; 1 when it has no blob (a
+ * disk with no swap) or no master is held; -1 on bad args, or a blob
+ * that does not open or is not KEYS_SWAP_KEY_LEN.  Caller wipes key.
+ */
+int	monitor_keys_swap(int storefd, uint8_t *key, size_t keylen);
+
 /* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 
