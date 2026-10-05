@@ -169,35 +169,26 @@ test_worlds(void)
 	    "swap_fill: empty, 1, YES and a second one are refused");
 	check(!parses(B "swap_fill = yes\n"), "swap_fill: refused for a byol");
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
-	check(parse(D W5 "share = ab,work\n", &ans) == 0 &&
-	    streq(ans.share, "ab,work") && parses(D W5 "share = work,ab\n") &&
-	    parses(D "share = ab,work\n" W5),
-	    "share: two A/B worlds taken, in any order, before the worlds");
+	/* Each world's own share, its sessions'. */
+	check(parse(D W5, &ans) == 0 && streq(ans.world[0].share, "yes") &&
+	    streq(ans.world[1].share, "no") &&
+	    streq(ans.world[2].share, "no") &&
+	    streq(ans.world[3].share, "yes"),
+	    "share: each A/B world its own by default; rescue, decoy none");
 	answer_free(&ans);
-	check(parse(D W5, &ans) == 0 && ans.share == NULL,
-	    "share: none unless given");
+	check(parse(D W5 "world_share[work] = no\n", &ans) == 0 &&
+	    streq(ans.world[3].share, "no") &&
+	    streq(ans.world[0].share, "yes") &&
+	    parses(D W5 "world_share[rescue] = no\n"),
+	    "share: an A/B world without one; no on rescue taken");
 	answer_free(&ans);
-	check(!parses(D W5 "share = ab,nope\n") &&
-	    !parses(D W5 "share = ab,work,nope\n") &&
-	    !parses(D W5 "share = ab,decoy\n") &&
-	    !parses(D W5 "share = ab,work,decoy\n") &&
-	    !parses(D W5 "share = ab,rescue\n") &&
-	    !parses(D W5 "share = ab,ab\n") &&
-	    !parses(D W5 "share = ab,work,ab\n") &&
-	    !parses(D W5 "share = ab\n") && !parses(D W5 "share = \n") &&
-	    !parses(D W5 "share = ab,\n") && !parses(D W5 "share = Ab,work\n"),
-	    "share: an unknown world, the decoy, rescue, a world twice, one "
-	    "world, empty, a bad name are refused");
-	check(!parses(B "share = ab,work\n"), "share: refused for a byol");
-	{
-		const char	*ab[2] = { "ab", "work" };
-
-		check(answer_valid_share("work,ab", ab, 2) &&
-		    !answer_valid_share("work", ab, 2) &&
-		    !answer_valid_share("ab,work", ab, 1) &&
-		    !answer_valid_share("ab,work,ab", ab, 2),
-		    "share: the wizard's check is the parser's");
-	}
+	check(!parses(D W5 "world_share[rescue] = yes\n") &&
+	    !parses(D W5 "world_share[decoy] = yes\n") &&
+	    !parses(D W5 "world_share[ab] = maybe\n") &&
+	    !parses(D W5 "world_share[nope] = yes\n") &&
+	    !parses(D W5 "share = ab,work\n"),
+	    "share: refused on rescue and the decoy, a word not yes or no, "
+	    "no world, and a share between worlds");
 #undef W5
 #undef B
 	check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),

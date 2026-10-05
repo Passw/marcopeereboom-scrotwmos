@@ -56,7 +56,7 @@
 /*
  * The share's group (share_gid): above the session uid floor, no session's
  * uid and no dom0 group.  The share's top is root's, this group's, 2770;
- * each sharing world's session joins it.
+ * each session of the world that shares joins it.
  */
 #define APPLIANCE_SHARE_GID	510000
 /*

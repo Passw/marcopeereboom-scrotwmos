@@ -148,6 +148,46 @@ blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	    &b->ptlen));
 }
 
+static const uint8_t	share_none[KEYS_SHARE_BLOB_LEN];
+
+/*
+ * master's share blob in the store sfd into pt, and its image's label,
+ * checked as the store's are, into label (SESSION_IMAGE_LABEL_MAX + 1):
+ * 1 a share's, 0 none -- a world laid before share blobs has no blob,
+ * as the monitor reads it (monitor_keys_share) -- or -1.
+ */
+static int
+share_read(int sfd, const uint8_t *master, uint8_t *pt, char *label)
+{
+	struct upgrade_blob	b;
+	int			rc;
+
+	memset(&b, 0, sizeof(b));
+	label[0] = '\0';
+	if (keys_blob_name(master, KEYS_BLOB_SHARE, NULL, b.name) != 0)
+		return (-1);
+	if (faccessat(sfd, b.name, F_OK, AT_SYMLINK_NOFOLLOW) != 0 &&
+	    errno == ENOENT) {
+		memset(pt, 0, KEYS_SHARE_BLOB_LEN);
+		return (0);
+	}
+	if ((rc = blob_open(sfd, master, KEYS_BLOB_SHARE, NULL, UPGRADE_SLOTS,
+	    KEYS_SHARE_BLOB_LEN + KEYS_BLOB_OVERHEAD, &b) != 0 ||
+	    b.ptlen != KEYS_SHARE_BLOB_LEN ? -1 : 0) == 0)
+		memcpy(pt, b.pt, KEYS_SHARE_BLOB_LEN);
+	blob_free(&b);
+	if (rc != 0 || memcmp(pt, share_none, KEYS_SHARE_BLOB_LEN) == 0)
+		return (rc != 0 ? -1 : 0);
+	(void)snprintf(label, SESSION_IMAGE_LABEL_MAX + 1, "%.*s",
+	    (int)(KEYS_SHARE_BLOB_LEN - KEYS_SHARE_KEY_LEN),
+	    (const char *)pt + KEYS_SHARE_KEY_LEN);
+	if (!session_image_label_valid(label) || strchr(label, '/') != NULL) {
+		warnx("the share blob names no image of the store");
+		return (-1);
+	}
+	return (1);
+}
+
 /* Is a older than b: by version, then date. */
 static int
 older(const struct keys_image_hdr *a, const struct keys_image_hdr *b)
@@ -1827,7 +1867,8 @@ unlink_said(int dirfd, const char *name, const char *what)
  * A world removed by its slots' credentials (from in->newfile or asked),
  * never the opener's: its slots out of keys.wrap first, the commit (*wrote
  * set); then its blobs on the ESP, its share blob and each image its
- * configs name.  0, 1 refused (said), or -1.
+ * configs name, and its share's, which its blob names.  0, 1 refused
+ * (said), or -1.
  */
 static int
 world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
@@ -1842,6 +1883,8 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	char			 lab[4 * SESSION_MAX][SESSION_IMAGE_LABEL_MAX + 1];
 	char			 name[KEYS_BLOB_NAME_LEN + 1], img[PATH_MAX];
 	char			*conf = NULL, *l, *b;
+	uint8_t			 spt[KEYS_SHARE_BLOB_LEN];
+	char			 slab[SESSION_IMAGE_LABEL_MAX + 1];
 	const char		*v;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, nlab = 0, vl, j;
@@ -1914,6 +1957,19 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		free(conf);
 		conf = NULL;
 	}
+	/* Its share, its own (no other world holds it): named in its blob. */
+	if ((s = share_read(sfd, k->master[1], spt, slab)) < 0) {
+		warnx("world: its share's blob does not open");
+		goto out;
+	}
+	if (s == 1) {
+		if (nlab == 4 * SESSION_MAX) {
+			warnx("world: more images than %d", 4 * SESSION_MAX);
+			goto out;
+		}
+		(void)strlcpy(lab[nlab++], slab, sizeof(lab[0]));
+	}
+	explicit_bzero(spt, sizeof(spt));
 	/* Its slots out, the later first: keys.wrap written is the commit. */
 	if (n == UPGRADE_SLOTS && idx[0] < idx[1]) {
 		s = idx[0];
@@ -1949,6 +2005,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	printf("world: removed%s\n", rc == 0 ? "" : "; some of its files stay");
 out:
 	blob_free(&cfg);
+	explicit_bzero(spt, sizeof(spt));
 	free(conf);
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
@@ -2725,41 +2782,27 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	return (rc);
 }
 
-/* swmtool share new U1 U2, join U WITH, leave U; verb its first letter. */
+/*
+ * swmtool share new U, leave U: a world's own share, its sessions'
+ * alone (no world shares with another); verb its first
+ * letter.
+ */
 struct share_in {
 	const char	*store;
-	char		*user[2][UPGRADE_SLOTS], *pass[2][UPGRADE_SLOTS];
-	size_t		 ulen[2][UPGRADE_SLOTS], plen[2][UPGRADE_SLOTS];
+	char		*user[UPGRADE_SLOTS], *pass[UPGRADE_SLOTS];
+	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
 	int		 verb;
 	struct timespec	 stamp;
 };
-/* In pages of their own: the worlds' keys, the share's, a conf. */
+/* In pages of their own: the world's keys, the share's, a conf. */
 struct share_keys {
-	struct upgrade_keys	w[2];
+	struct upgrade_keys	w;
 	uint8_t			pt[KEYS_SHARE_BLOB_LEN];
 	char			conf[KEYS_CONFIG_CONF_MAX];
 };
-static const uint8_t	share_none[KEYS_SHARE_BLOB_LEN];
-
-/* master's share blob in the store sfd into pt: 1 a share's, 0 none, -1. */
-static int
-share_read(int sfd, const uint8_t *master, uint8_t *pt)
-{
-	struct upgrade_blob	b;
-	int			rc;
-
-	memset(&b, 0, sizeof(b));
-	if ((rc = blob_open(sfd, master, KEYS_BLOB_SHARE, NULL, UPGRADE_SLOTS,
-	    KEYS_SHARE_BLOB_LEN + KEYS_BLOB_OVERHEAD, &b) != 0 ||
-	    b.ptlen != KEYS_SHARE_BLOB_LEN ? -1 : 0) == 0)
-		memcpy(pt, b.pt, KEYS_SHARE_BLOB_LEN);
-	blob_free(&b);
-	return (rc ? -1 : memcmp(pt, share_none, KEYS_SHARE_BLOB_LEN) != 0);
-}
-
-/* c's dom0.conf, share lines gone (join: anew), built into out; or 0. */
+/* c's dom0.conf, share lines gone (on: anew), built into out; or 0. */
 static size_t
-share_config(struct keys_config *c, int join, char *conf, uint8_t *out)
+share_config(struct keys_config *c, int on, char *conf, uint8_t *out)
 {
 	static const char *const key[] = { "share_dir", "share_gid",
 	    "session_share[", "session_isolation[" };
@@ -2780,11 +2823,11 @@ share_config(struct keys_config *c, int join, char *conf, uint8_t *out)
 			if (j < 3)
 				continue;
 			(void)fwrite(l, 1, n, f);
-			if (join && j == 3 && (s = memchr(l, ']', n)) != NULL)
+			if (on && j == 3 && (s = memchr(l, ']', n)) != NULL)
 				appliance_share_lines(f, l + k, (int)(s - l) -
 				    (int)k);
 		}
-		if (join)
+		if (on)
 			appliance_share_lines(f, NULL, 0);
 		len = ferror(f) ? -1 : ftell(f);
 	}
@@ -2801,62 +2844,49 @@ share_config(struct keys_config *c, int join, char *conf, uint8_t *out)
 }
 
 /*
- * On the ESP, locked: each world opened, sharing only if it leaves; new
- * makes the share.  Its blob, B's config, A's; a leave's blob last, none.
+ * On the ESP, locked: the world opened, sharing only if it leaves; new
+ * makes its share.  Its blob, B's config, A's; a leave's blob last,
+ * none, then its image.
  */
 static int
 share_on(int espfd, void *arg)
 {
 	struct share_in		*in = arg;
 	struct share_keys	*k = NULL;
-	struct upgrade_blob	 cfg[2][UPGRADE_SLOTS];
-	struct keys_config	 c[2][UPGRADE_SLOTS];
-	struct keys_wrap	 kw;
+	struct upgrade_blob	 cfg[UPGRADE_SLOTS];
+	struct keys_config	 c[UPGRADE_SLOTS];
 	struct statvfs		 sv;
 	struct timespec		 ts[2];
 	uint8_t			*m;
+	char			 old[SESSION_IMAGE_LABEL_MAX + 1];
 	char			*self = NULL, *label = NULL, gid[16];
 	const char		*fill[] = { NULL, "fill", "share", gid, NULL };
-	size_t			 w, n, nw = in->verb == 'n' ? 2 : 1;
-	int			 s, j, sfd = -1, wrote = 0, rc = -1;
+	size_t			 n;
+	int			 s, sfd = -1, wrote = 0, rc = -1;
 
 	memset(cfg, 0, sizeof(cfg));
 	ts[0] = ts[1] = in->stamp;
 	(void)snprintf(gid, sizeof(gid), "%d", APPLIANCE_SHARE_GID);
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0)
 		goto early;
-	if ((k = provision_pages(sizeof(*k), "the worlds' keys")) == NULL ||
+	if ((k = provision_pages(sizeof(*k), "the world's keys")) == NULL ||
 	    (sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
 		warn("share: the store");
 		goto out;
 	}
-	/* WITH, join's world 2, by its one slot: its blob is the share's. */
-	for (w = 0; w < (in->verb == 'l' ? 1 : 2); w++) {
-		m = k->w[w].master[UPGRADE_A];
-		j = in->verb == 'j' && w == 1;
-		if ((j ? wrap_open(espfd, "share", &kw) != 0 ||
-		    keys_unwrap(&kw, in->user[1][UPGRADE_A],
-		    in->pass[1][UPGRADE_A], m) < 0 : world_open(espfd,
-		    (const char *const *)in->user[w], in->pass[w],
-		    UPGRADE_SLOTS, &k->w[w]) != 0 || configs_open(espfd, m,
-		    (const char *const *)in->user[w], UPGRADE_SLOTS, cfg[w],
-		    c[w]) != 0) ||
-		    (w == 1 && timingsafe_bcmp(k->w[0].master[UPGRADE_A], m,
-		    KEYS_MASTER_LEN) == 0) || (s = share_read(sfd, m,
-		    k->pt)) < 0) {
-			warnx("share: world %zu: refused", w + 1);
-			goto out;
-		}
-		if (s != (in->verb == 'l' || j)) {
-			warnx(s ? "share: world %zu shares already: use join" :
-			    "share: world %zu does not share", w + 1);
-			goto out;
-		}
+	m = k->w.master[UPGRADE_A];
+	if (world_open(espfd, (const char *const *)in->user, in->pass,
+	    UPGRADE_SLOTS, &k->w) != 0 || configs_open(espfd, m,
+	    (const char *const *)in->user, UPGRADE_SLOTS, cfg, c) != 0 ||
+	    (s = share_read(sfd, m, k->pt, old)) < 0) {
+		warnx("share: the world: refused");
+		goto out;
 	}
-	if (in->verb == 'j') {	/* WITH's last use */
-		explicit_bzero(in->pass[1][UPGRADE_A], in->plen[1][UPGRADE_A]);
-		explicit_bzero(k->w[1].master[UPGRADE_A], KEYS_MASTER_LEN);
+	if (s != (in->verb == 'l')) {
+		warnx(s ? "share: the world has its share already" :
+		    "share: the world has no share");
+		goto out;
 	}
 	/* new: the share made, a random key and name, thin. */
 	if (in->verb == 'n' && (keys_random(k->pt, KEYS_SHARE_KEY_LEN) != 0 ||
@@ -2868,25 +2898,27 @@ share_on(int espfd, void *arg)
 		goto out;
 	}
 	wrote = 1;
-	for (w = 0; w < nw; w++) {
-		m = k->w[w].master[UPGRADE_A];
-		if (in->verb != 'l' && blob_write(sfd, m, KEYS_BLOB_SHARE,
-		    NULL, k->pt, KEYS_SHARE_BLOB_LEN) != 0)
-			break;
-		for (s = UPGRADE_B; s >= UPGRADE_A; s--)
-			if ((n = share_config(&c[w][s], in->verb != 'l',
-			    k->conf, k->w[w].cfg[s])) == 0 ||
-			    blob_write(espfd, m, KEYS_BLOB_CONFIG,
-			    in->user[w][s], k->w[w].cfg[s], n) != 0)
-				break;
-		if (s >= UPGRADE_A || (in->verb == 'l' && blob_write(sfd, m,
-		    KEYS_BLOB_SHARE, NULL, share_none, KEYS_SHARE_BLOB_LEN) !=
-		    0))
-			break;
-		explicit_bzero(m, KEYS_MASTER_LEN);	/* its last use */
-	}
-	if ((rc = w == nw ? 0 : -1) != 0)
-		warnx("share: world %zu is not written whole", w + 1);
+	if (in->verb != 'l' && blob_write(sfd, m, KEYS_BLOB_SHARE, NULL,
+	    k->pt, KEYS_SHARE_BLOB_LEN) != 0)
+		goto said;
+	for (s = UPGRADE_B; s >= UPGRADE_A; s--)
+		if ((n = share_config(&c[s], in->verb != 'l', k->conf,
+		    k->w.cfg[s])) == 0 || blob_write(espfd, m,
+		    KEYS_BLOB_CONFIG, in->user[s], k->w.cfg[s], n) != 0)
+			goto said;
+	/*
+	 * leave: the blob none, then the image, which no world holds the key
+	 * to now (a share is its world's alone): its data goes.
+	 */
+	if (in->verb == 'l' && (blob_write(sfd, m, KEYS_BLOB_SHARE, NULL,
+	    share_none, KEYS_SHARE_BLOB_LEN) != 0 ||
+	    unlink_said(sfd, old, "the share") != 0))
+		goto said;
+	explicit_bzero(m, KEYS_MASTER_LEN);	/* its last use */
+	rc = 0;
+said:
+	if (rc != 0)
+		warnx("share: the world is not written whole");
 out:
 	if ((wrote && provision_stamp_tree(espfd, ts) != 0) ||
 	    (sfd >= 0 && session_store_stamp(sfd) != 0)) {
@@ -2895,10 +2927,9 @@ out:
 	}
 	if (sfd >= 0)
 		(void)close(sfd);
-	for (w = 0; w < 2 * UPGRADE_SLOTS; w++)
-		blob_free(&cfg[w / 2][w % 2]);
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		blob_free(&cfg[s]);
 	explicit_bzero(c, sizeof(c));
-	explicit_bzero(&kw, sizeof(kw));
 	provision_pages_free(k, sizeof(*k));
 	free(self);
 	free(label);
@@ -2908,8 +2939,8 @@ early:
 }
 
 /*
- * share av: each world's A (the user named) and B, WITH's A alone, by the
- * passwords file's lines or asked; then share_on.  0, or 1 said.
+ * share av: the world's A (the user named) and B, by the passwords file's
+ * lines or asked; then share_on.  0, or 1 said.
  */
 static int
 share_run(char *const *av, const char *passfile, const char *esp,
@@ -2918,7 +2949,6 @@ share_run(char *const *av, const char *passfile, const char *esp,
 	struct share_in	 in;
 	struct prov_sig	 sig;
 	char		*buf = NULL, *cur = NULL, *u, *p;
-	size_t		 w;
 	int		 s, rc = 1;
 
 	memset(&in, 0, sizeof(in));
@@ -2931,26 +2961,22 @@ share_run(char *const *av, const char *passfile, const char *esp,
 		return (1);
 	}
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
-	for (w = 0; av[w + 1] != NULL; w++)
-		for (s = 0; s < (in.verb == 'j' && w ? 1 : 2); s++) {
-			if (buf != NULL && (appliance_passline(&cur, &u, &p) <=
-			    0 || (s == 0 && strcmp(u, av[w + 1]) != 0))) {
-				warnx("--passwords: no \"username password\" "
-				    "line of world %zu slot %s", w + 1,
-				    slot_name[s]);
-				goto out;
-			}
-			if (buf == NULL)
-				printf("World %zu, slot %s\n", w + 1,
-				    slot_name[s]);
-			if ((in.user[w][s] = s == 0 ? cred_keep(av[w + 1],
-			    &in.ulen[w][s]) : buf != NULL ? cred_keep(u,
-			    &in.ulen[w][s]) : ask_keep("Username",
-			    &in.ulen[w][s])) == NULL || (in.pass[w][s] = buf !=
-			    NULL ? cred_keep(p, &in.plen[w][s]) :
-			    ask_keep("Password", &in.plen[w][s])) == NULL)
-				goto out;
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		if (buf != NULL && (appliance_passline(&cur, &u, &p) <= 0 ||
+		    (s == 0 && strcmp(u, av[1]) != 0))) {
+			warnx("--passwords: no \"username password\" line of "
+			    "slot %s", slot_name[s]);
+			goto out;
 		}
+		if (buf == NULL)
+			printf("Slot %s\n", slot_name[s]);
+		if ((in.user[s] = s == 0 ? cred_keep(av[1], &in.ulen[s]) :
+		    buf != NULL ? cred_keep(u, &in.ulen[s]) :
+		    ask_keep("Username", &in.ulen[s])) == NULL ||
+		    (in.pass[s] = buf != NULL ? cred_keep(p, &in.plen[s]) :
+		    ask_keep("Password", &in.plen[s])) == NULL)
+			goto out;
+	}
 	if (buf != NULL && appliance_passline(&cur, &u, &p) != 0)
 		warnx("--passwords: more lines than the credentials asked");
 	else if (provision_now(&in.stamp) == 0 && provision_hold(&sig) == 0) {
@@ -2959,13 +2985,13 @@ share_run(char *const *av, const char *passfile, const char *esp,
 	}
 	if (rc == 0)
 		printf("share: %s at the next boot\n", in.verb != 'l' ?
-		    "the worlds share" : "the world leaves the share; its data "
-		    "stays in the store");
+		    "the world's sessions share" : "the world has no share; "
+		    "its data is gone");
 out:
 	appliance_passfile_free(buf);
-	for (w = 0; w < 2 * UPGRADE_SLOTS; w++) {
-		cred_free(in.user[w / 2][w % 2], in.ulen[w / 2][w % 2]);
-		cred_free(in.pass[w / 2][w % 2], in.plen[w / 2][w % 2]);
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		cred_free(in.user[s], in.ulen[s]);
+		cred_free(in.pass[s], in.plen[s]);
 	}
 	return (rc);
 }
@@ -3070,9 +3096,9 @@ cmd_add(int argc, char **argv)
 			in.repo = argv[++i];
 		else
 			break;
-	/* share's words: new U1 U2, join U WITH, leave U. */
-	n = !sh || i >= argc ? 0 : strcmp(argv[i], "leave") == 0 ? 2 :
-	    strcmp(argv[i], "new") == 0 || strcmp(argv[i], "join") == 0 ? 3 : 0;
+	/* share's words: new U, leave U -- one world's own. */
+	n = !sh || i >= argc ? 0 : strcmp(argv[i], "leave") == 0 ||
+	    strcmp(argv[i], "new") == 0 ? 2 : 0;
 	/* open's and close's world, at /mnt/<user>: a name, not a path. */
 	if (i >= argc || argv[i][0] == '-' || (sh ? n == 0 || i + n != argc :
 	    in.open || shut || in.unlock || in.update ? i + 1 != argc ||
@@ -3090,7 +3116,7 @@ cmd_add(int argc, char **argv)
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
 		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "
-		    "new|join|leave <user> ...\n");
+		    "new|leave <user>\n");
 		return (2);
 	}
 	(void)snprintf(top, sizeof(top), "/mnt/%s", in.open || shut ?

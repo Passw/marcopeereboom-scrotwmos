@@ -2811,8 +2811,8 @@ handle_create(int ctl_fd)
 	 * already holds it -- one uid for two sessions is one session
 	 * reading the other's files.  This is the authority, unique among
 	 * this monitor's sessions; the compositor checks the same for a
-	 * clearer message.  (Two monitors do not yet share a uid space --
-	 * the share is where that matters.)
+	 * clearer message.  (Two monitors share no uid space: a share is one
+	 * world's, its sessions' alone.)
 	 */
 	{
 		uid_t	taken[MONITOR_MAX_SESSIONS];

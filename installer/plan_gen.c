@@ -456,9 +456,8 @@ ask_user(const char *prompt)
 	return (u);
 }
 
-/* The worlds' names, so no name is given twice, and which are A/B. */
+/* The worlds' names, so no name is given twice. */
 static char	*names[INSTALL_WORLDS_MAX];
-static int	 names_ab[INSTALL_WORLDS_MAX];
 static size_t	 nnames;
 static char	*vnames[INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX];
 static size_t	 nvnames;
@@ -594,6 +593,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
+	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
 	char			*spk, *sap, *v, q[80];
@@ -609,7 +609,6 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		printf("Give it a name that does not say what it is: the plan "
 		    "and the disk carry it.\n");
 	name = ask_world_name("World name", decoy ? NULL : kind, 0);
-	names_ab[nnames - 1] = ab;
 	if (ab) {
 		printf("Its own session is the default session.\n");
 		u1 = ask_user("Slot A username");
@@ -676,6 +675,13 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		free(spk);
 		free(sap);
 	}
+	/* Its own share, which its sessions mount: no other world's. */
+	if (ab) {
+		v = ask_choice("Share space between its sessions", yesno,
+		    "yes");
+		fprintf(f, "world_share[%s]\t= %s\n", name, v);
+		free(v);
+	}
 	free(name);
 	free(u1);
 	free(u2);
@@ -686,17 +692,14 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 
 /*
  * The worlds (dom0): an A/B world first, then any more -- another A/B,
- * one rescue, one decoy -- until done or INSTALL_WORLDS_MAX; then, with
- * two A/B worlds or more, the ones that share space.  Returns whether a
- * decoy was given.
+ * one rescue, one decoy -- until done or INSTALL_WORLDS_MAX.  Returns
+ * whether a decoy was given.
  */
 static int
 ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 {
 	const char	*kinds[5];
-	const char	*ab[INSTALL_WORLDS_MAX];
 	char		*k;
-	size_t		 i, nab = 0;
 	int		 rescue = 0, decoy = 0, n;
 
 	printf("\nWorlds.  Each world is its own encrypted desktop; the "
@@ -722,23 +725,6 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		rescue |= strcmp(k, "rescue") == 0;
 		decoy |= strcmp(k, "decoy") == 0;
 		ask_world(f, k, fetch, query, repo);
-		free(k);
-	}
-	for (i = 0; i < nnames; i++)
-		if (names_ab[i])
-			ab[nab++] = names[i];
-	while (nab >= 2) {
-		if ((k = ask("\nWorlds that share space, comma separated, or "
-		    "Enter for none", NULL)) == NULL)
-			errx(1, "aborted");
-		if (k[0] == '\0' || answer_valid_share(k, ab, nab)) {
-			if (k[0] != '\0')
-				fprintf(f, "share          = %s\n", k);
-			free(k);
-			break;
-		}
-		warnx("'%s' will not do: two or more A/B worlds, each once",
-		    k);
 		free(k);
 	}
 	return (decoy);

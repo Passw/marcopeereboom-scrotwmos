@@ -23,8 +23,9 @@
  * A and B switch the boot image, never the root.  A container world has a
  * home, named the same way, its slots share; a VM world's home is inside
  * its image; so is a VM session's, one image its
- * slots share.  The A/B worlds the answer names share one more image,
- * the share, mounted by the dom0 at SESSION_SHARE_ROOT.  The configs are
+ * slots share.  An A/B world that shares (world_share) has one more
+ * image, its share, mounted by its dom0 at SESSION_SHARE_ROOT for its
+ * sessions alone.  The configs are
  * the ones the stick proved, less its test probes.  Nothing here touches
  * a disk.
  */
@@ -372,7 +373,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* The rescue world's session is root, and runs alone (privsep.h). */
 	if (strcmp(w->kind, "rescue") == 0)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
-	share = ans->share != NULL && answer_has_set(ans->share, w->name);
+	share = strcmp(w->share, "yes") == 0;
 	appliance_session_lines(f, w->name, w->isolation, root, slot, w->net,
 	    0, share);
 	if (container)
@@ -391,7 +392,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 				fprintf(f, "workspace_session[%zu]\t= %s\n", n,
 				    ans->vm[i].name);
 	}
-	if (ans->share != NULL && answer_has_set(ans->share, w->name))
+	if (share)
 		appliance_share_lines(f, NULL, 0);
 	if (fclose(f) != 0) {
 		warn("fclose");
@@ -583,7 +584,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
     const char *how, struct appliance *a)
 {
 	char		 uidstr[16], gidstr[16];
-	size_t		 w, i, n, sw = 0;
+	size_t		 w, i, n;
 
 	(void)snprintf(uidstr, sizeof(uidstr), "%d", APPLIANCE_SESSION_UID);
 	for (w = 0; w < ans->nworld; w++) {
@@ -601,9 +602,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		}
 		container = strcmp(aw->isolation, "container") == 0;
 		pw->home = container;
-		if ((pw->share = ans->share != NULL &&
-		    answer_has_set(ans->share, aw->name)) && sw == 0)
-			sw = w + 1;
+		pw->share = strcmp(aw->share, "yes") == 0;
 		if (container && (home = label_new()) == NULL)
 			return (-1);
 		/* A container session's home, by its place among the world's. */
@@ -685,15 +684,15 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    "fill", "home", suid)) != 0)
 				return (-1);
 		}
-	}
-	/* The share, of the first world that shares: root's, the group's. */
-	if (sw != 0) {
-		(void)snprintf(gidstr, sizeof(gidstr), "%d",
-		    APPLIANCE_SHARE_GID);
-		if (add_image(a, sw - 1, label_new(), 0,
-		    argv_of(4, fill, "fill", "share", gidstr)) != 0)
-			return (-1);
-		a->image[a->in.nimage - 1].share = 1;
+		/* Its share, its sessions' alone: root's, the group's. */
+		if (pw->share) {
+			(void)snprintf(gidstr, sizeof(gidstr), "%d",
+			    APPLIANCE_SHARE_GID);
+			if (add_image(a, w, label_new(), 0, argv_of(4, fill,
+			    "fill", "share", gidstr)) != 0)
+				return (-1);
+			a->image[a->in.nimage - 1].share = 1;
+		}
 	}
 	a->in.worlds = a->world;
 	a->in.nworld = ans->nworld;

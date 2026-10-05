@@ -720,7 +720,7 @@ usage(void)
 	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
 	    "       swmtool session [--passwords <file>] [--esp <dev>]\n"
 	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
-	    "                     new|join|leave <user> ...\n"
+	    "                     new|leave <user>\n"
 	    "       swmtool world [--passwords <file>] [--new <file>] "
 	    "[--esp <dev>]\n"
 	    "       swmtool release sign {-r | -i} -s key.sec -p key.pub\n"

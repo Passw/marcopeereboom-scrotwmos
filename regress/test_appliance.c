@@ -261,9 +261,14 @@ static int	tests_run, tests_passed, tests_skipped;
 			    APPLIANCE_SWMDATA_MIN_BYTES)
 /* What an answer adds when the leg says nothing. */
 #define EXTRA_DEFAULT	"allow_hotplug = yes\n"
-/* A second A/B world, work, given first: work and ab share. */
-#define SHARE_EXTRA	EXTRA_DEFAULT "share = ab,work\nworld[work] = ab\n" \
-			"world_users[work] = ann,annb\n"
+/*
+ * ab without its share, unless a leg names it (answer_at): the share's
+ * own legs give it one.
+ */
+#define NOSHARE		"world_share[ab] = no\n"
+/* A second A/B world, work, given first: each with its own share. */
+#define SHARE_EXTRA	EXTRA_DEFAULT "world[work] = ab\n" \
+			"world_users[work] = ann,annb\nworld_share[ab] = yes\n"
 /* Two VM sessions of ab: vm1 nat, vm2 none. */
 #define VMS		"world_session[vm1] = ab\n" \
 			"world_session_ws[vm1] = 3-5,9\n" \
@@ -436,19 +441,27 @@ mkkeys_r(const char *name, const char *env, int *wrote)
 	return (st == -1 || !WIFEXITED(st) ? -1 : WEXITSTATUS(st));
 }
 
-/* An answer at dir/<name>; extra (NULL: EXTRA_DEFAULT) adds keys. */
+/*
+ * An answer at dir/<name>; extra (NULL: EXTRA_DEFAULT) adds keys, and
+ * NOSHARE unless it names ab's share.
+ */
 static void
 answer_at(const char *name, const char *kbd, const char *disk,
     const char *tz, const char *repo, const char *extra)
 {
-	char	p[512], *s;
+	char	p[512], *s, *x;
 
 	at(name, p, sizeof(p));
-	if (asprintf(&s, answer_fmt, kbd, disk, tz, repo, extra != NULL ?
-	    extra : EXTRA_DEFAULT) < 0)
+	if (extra == NULL)
+		extra = EXTRA_DEFAULT;
+	if (asprintf(&x, "%s%s", extra, strstr(extra, "world_share[ab]") !=
+	    NULL ? "" : NOSHARE) < 0)
+		err(1, "asprintf");
+	if (asprintf(&s, answer_fmt, kbd, disk, tz, repo, x) < 0)
 		err(1, "asprintf");
 	puts_to(p, s, 0600);
 	free(s);
+	free(x);
 }
 
 /* The passwords file at dir/<name>, mode; badone makes slot 4's non-ASCII. */
@@ -3869,11 +3882,12 @@ store_blobs(const char *store)
 }
 
 /*
- * As root: the share (SHARE_EXTRA, work and ab) laid down on a loop disk
- * with no swap.  Each slot's config carries the share keys only in a
- * sharing world; the store holds one share blob a world, one size, each
- * opening under its master: work's and ab's to one key and label,
- * rescue's and the decoy's to none; ab's not under rescue's; the blobs
+ * As root: a share a world (SHARE_EXTRA, work and ab, each its own)
+ * laid down on a loop disk with no swap.  Each slot's config carries the
+ * share keys only in a sharing world; the store holds one share blob a
+ * world, one size, each opening under its master: work's to its own
+ * key and label, ab's to another, rescue's and the decoy's to none;
+ * ab's does not open under rescue's master; the blobs
  * keep the images' one modify time (reading them moves their access
  * time); the share image opens with the key, its top root's, the share
  * group's, 2770.  Nothing is left mapped.
@@ -3948,12 +3962,17 @@ share_legs(void)
 			    sizeof(pt[i]));
 		/*
 		 * Every world's blob opens, one length: work's and ab's (A/B
-		 * slots, one master each) to one key and label, rescue's and
-		 * the decoy's to none; the store holds one blob a world.
+		 * slots, one master each) each to its own key and label, no
+		 * world's the other's; rescue's and the decoy's to none; the
+		 * store holds one blob a world.
 		 */
 		for (i = 0, ok = 1; i < 6; i++)
 			ok = ok && n[i] == KEYS_SHARE_BLOB_LEN;
-		ok = ok && memcmp(pt[0], pt[2], sizeof(pt[0])) == 0 &&
+		ok = ok && memcmp(pt[0], pt[2], KEYS_SHARE_KEY_LEN) != 0 &&
+		    memcmp(pt[0] + KEYS_SHARE_KEY_LEN,
+		    pt[2] + KEYS_SHARE_KEY_LEN,
+		    KEYS_SHARE_BLOB_LEN - KEYS_SHARE_KEY_LEN) != 0 &&
+		    memcmp(pt[2], none, KEYS_SHARE_KEY_LEN) != 0 &&
 		    memcmp(pt[0], pt[1], sizeof(pt[0])) == 0 &&
 		    memcmp(pt[2], pt[3], sizeof(pt[0])) == 0 &&
 		    memcmp(pt[0], none, KEYS_SHARE_KEY_LEN) != 0 &&
@@ -4004,12 +4023,13 @@ share_legs(void)
 	}
 }
 
-/* ---- swmtool share: new, join, leave, on an install with no share ---- */
+/* ---- swmtool share: new, leave, on an install with no share -------- */
 
-/* Three A/B worlds, work, ab and lab, then rescue and the decoy. */
+/* Three A/B worlds, work, ab and lab, none sharing; rescue, the decoy. */
 #define SW_EXTRA	EXTRA_DEFAULT "world[work] = ab\n" \
 			"world_users[work] = ann,annb\nworld[lab] = ab\n" \
-			"world_users[lab] = lee,leeb\nswap = none\n"
+			"world_users[lab] = lee,leeb\nswap = none\n" \
+			"world_share[work] = no\nworld_share[lab] = no\n"
 #define SW_SLOTS	8
 #define SW_WORLDS	5
 static const char *const	sw_user[SW_SLOTS] = { "ann", "annb", "lee",
@@ -4018,8 +4038,6 @@ static const char *const	sw_pass[SW_SLOTS] = { "apple123", "grape123",
     "melon123", "lemon123", "banana12", "cherry12", "rescue12", "decoy123" };
 /* Each slot's world, in the answer's order (work, lab given first). */
 static const int		sw_world[SW_SLOTS] = { 0, 0, 1, 1, 2, 2, 3, 4 };
-static const char *const	sw_wname[SW_WORLDS] = { "work", "lab", "ab",
-    "rescue", "orchid" };
 
 /* What the ESP and the store hold: each slot's config, each world's blob. */
 struct sw_snap {
@@ -4183,21 +4201,21 @@ sw_refused(const char *log, const char *espdev, const char *esp,
 }
 
 /*
- * As root: three A/B worlds and no share on a loop disk.  share new makes
- * the share of work and ab: both blobs one key and label, the image there
- * (root's, the group's, 2770), each of their slots' configs the share
- * lines more and every other byte kept; lab's, rescue's and the decoy's
- * blobs and configs as they were; the ESP and the store one time.  join
- * lab with ab's one credential: lab the same key and label.  leave lab:
- * its blob none, one size, its configs as before the join, the image
- * kept.  Refused, all kept: the decoy, rescue, a share of one, a world
- * that shares already (new, join), a WITH or a leaver that does not, a
- * wrong password (a world's, WITH's), a line of another username.
+ * As root: three A/B worlds and no share on a loop disk.  share new work
+ * makes work's own share: its blob a key and label, the image there
+ * (root's, the group's, 2770), its slots' configs the share lines more
+ * and every other byte kept; every other world's blob and configs as they
+ * were; the ESP and the store one time.  share new ab: ab's own, another
+ * key and label (no world holds another's).  leave ab: its blob none, one
+ * size, its configs as before, the image kept.  Refused, all kept: the
+ * decoy, rescue, a world that shares already, a leaver with none, two
+ * worlds' slots, a wrong password, a line of another username; two
+ * worlds named, or join, a usage.
  */
 static void
 share_wizard_legs(void)
 {
-	static struct sw_snap	 s0, s1, s2, s3;
+	static struct sw_snap	 s0, s1, s2, s3, s4;
 	uint8_t			 m[KEYS_MASTER_LEN], disk[KEYS_DISK_KEY_LEN];
 	struct dmcrypt		 dcs, dci;
 	struct timespec		 t;
@@ -4205,11 +4223,13 @@ share_wizard_legs(void)
 	char			 dev[64], p[600], esp[600], efi[600];
 	char			 smnt[256], store[300], mnt2[256], pw[512];
 	char			 img[700] = "";
+	char			 img2[700] = "", bpath[700];
+	char			 label2[KEYS_BLOB_NAME_LEN + 1];
 	char			 label[2 * APPLIANCE_LABEL_BYTES + 1];
 	size_t			 i, pl = 0;
 	int			 ok, up = 0;
 
-	TEST("swmtool share new: work and ab, a share made, both blobs");
+	TEST("swmtool share new: work, its own share made, its blob alone");
 	for (i = 0; i < SW_SLOTS; i++)
 		pl += (size_t)snprintf(pw + pl, sizeof(pw) - pl, "%s %s\n",
 		    sw_user[i], sw_pass[i]);
@@ -4241,15 +4261,14 @@ share_wizard_legs(void)
 	ok = ok && sw_snap(p, esp, store, &s0) == 0;
 	for (i = 0; ok && i < SW_WORLDS; i++)
 		ok = sw_shares(&s0, i) == 0;
-	ok = ok && sw_run("lsw0", p, "ann apple123\nannb grape123\n"
-	    "marco banana12\nmarcob cherry12\n", "new", "ann", "marco") == 0 &&
-	    logged("lsw0", "share: the worlds share at the next boot") &&
-	    !logged_quiet("lsw0", "annb") && !logged_quiet("lsw0", "marco") &&
+	ok = ok && sw_run("lsw0", p, "ann apple123\nannb grape123\n", "new",
+	    "ann", NULL) == 0 &&
+	    logged("lsw0", "share: the world's sessions share at the next "
+	    "boot") && !logged_quiet("lsw0", "annb") &&
 	    /* Before anything here reads the store, and moves an atime. */
 	    store_one_time(store) && sw_snap(p, esp, store, &s1) == 0;
-	/* work's and ab's: one key and label, a share; the rest kept. */
-	ok = ok && sw_shares(&s1, 0) == 1 && sw_shares(&s1, 2) == 1 &&
-	    memcmp(s1.pt[0], s1.pt[2], KEYS_SHARE_BLOB_LEN) == 0 &&
+	/* work's: a key and label of its own, a share; the rest kept. */
+	ok = ok && sw_shares(&s1, 0) == 1 &&
 	    strnlen((char *)s1.pt[0] + KEYS_SHARE_KEY_LEN, sizeof(label)) ==
 	    sizeof(label) - 1 && store_blobs(store) == SW_WORLDS;
 	if (ok) {
@@ -4257,9 +4276,8 @@ share_wizard_legs(void)
 		ok = label_is_new(label);
 	}
 	for (i = 0; ok && i < SW_SLOTS; i++)
-		ok = sw_world[i] == 0 || sw_world[i] == 2 ?
-		    sw_same(s0.cfg[i], s0.clen[i], s1.cfg[i], s1.clen[i],
-		    sw_wname[sw_world[i]], 1) : sw_kept(&s0, &s1, i);
+		ok = sw_world[i] == 0 ? sw_same(s0.cfg[i], s0.clen[i],
+		    s1.cfg[i], s1.clen[i], "work", 1) : sw_kept(&s0, &s1, i);
 	memset(&t, 0, sizeof(t));
 	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
 	if (ok) {
@@ -4277,95 +4295,124 @@ share_wizard_legs(void)
 		if (ok)
 			dom0_umount(mnt2, &dci);
 	}
-	/* The rewritten configs parse as the compositor's do. */
-	for (i = 0; ok && i < 5; i += 4) {	/* work's A, ab's A */
+	/* The rewritten config parses as the compositor's do. */
+	if (ok) {
 		struct keys_config	c;
 		char			cmd[1024], cf[KEYS_CONFIG_CONF_MAX + 1];
 
-		ok = keys_config_parse(s1.cfg[i], (size_t)s1.clen[i], &c) == 0;
-		if (!ok)
-			break;
-		memcpy(cf, c.f[KEYS_CONFIG_CONF], c.len[KEYS_CONFIG_CONF]);
-		cf[c.len[KEYS_CONFIG_CONF]] = '\0';
-		at("conf.sw", mnt2, sizeof(mnt2));
-		puts_to(mnt2, cf, 0600);
-		(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' '%s' 2>&1",
-		    bindir, mnt2);
-		ok = system(cmd) == 0;
+		ok = keys_config_parse(s1.cfg[0], (size_t)s1.clen[0], &c) == 0;
+		if (ok) {
+			memcpy(cf, c.f[KEYS_CONFIG_CONF],
+			    c.len[KEYS_CONFIG_CONF]);
+			cf[c.len[KEYS_CONFIG_CONF]] = '\0';
+			at("conf.sw", mnt2, sizeof(mnt2));
+			puts_to(mnt2, cf, 0600);
+			(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' "
+			    "'%s' 2>&1", bindir, mnt2);
+			ok = system(cmd) == 0;
+		}
 	}
 	if (ok)
 		PASS();
 	else
 		FAILM("no share, its blobs or configs wrong, or a time moved");
 
-	TEST("swmtool share join: lab, by ab's one credential");
-	ok = ok && sw_run("lsw1", p, "lee melon123\nleeb lemon123\n"
-	    "marco banana12\n", "join", "lee", "marco") == 0 &&
-	    store_one_time(store) &&
-	    sw_snap(p, esp, store, &s2) == 0 && sw_shares(&s2, 1) == 1 &&
-	    memcmp(s2.pt[1], s1.pt[0], KEYS_SHARE_BLOB_LEN) == 0 &&
-	    store_blobs(store) == SW_WORLDS;
+	/* No world holds another's share. */
+	TEST("swmtool share new: ab, its own, another key and label");
+	ok = ok && sw_run("lsw1", p, "marco banana12\nmarcob cherry12\n",
+	    "new", "marco", NULL) == 0 && store_one_time(store) &&
+	    sw_snap(p, esp, store, &s2) == 0 && sw_shares(&s2, 2) == 1 &&
+	    memcmp(s2.pt[2], s1.pt[0], KEYS_SHARE_KEY_LEN) != 0 &&
+	    memcmp(s2.pt[2] + KEYS_SHARE_KEY_LEN, s1.pt[0] +
+	    KEYS_SHARE_KEY_LEN, KEYS_SHARE_BLOB_LEN - KEYS_SHARE_KEY_LEN) !=
+	    0 && store_blobs(store) == SW_WORLDS;
 	for (i = 0; ok && i < SW_SLOTS; i++)
-		ok = sw_world[i] == 1 ? sw_same(s0.cfg[i], s0.clen[i],
-		    s2.cfg[i], s2.clen[i], "lab", 1) : sw_kept(&s1, &s2, i);
+		ok = sw_world[i] == 2 ? sw_same(s0.cfg[i], s0.clen[i],
+		    s2.cfg[i], s2.clen[i], "ab", 1) : sw_kept(&s1, &s2, i);
+	/* ab's image, there and opened by its own key. */
+	if (ok) {
+		memcpy(label, s2.pt[2] + KEYS_SHARE_KEY_LEN, sizeof(label));
+		(void)snprintf(img2, sizeof(img2), "%s/%s", store, label);
+		ok = label_is_new(label) && dom0_mount(img2, s2.pt[2],
+		    "sharesw2", &dci, mnt2, sizeof(mnt2)) == 0;
+		if (ok)
+			dom0_umount(mnt2, &dci);
+	}
 	if (ok)
 		PASS();
 	else
-		FAILM("lab did not join, or another world changed");
+		FAILM("ab has no share of its own, or another world changed");
 
-	TEST("swmtool share leave: lab's blob none, its configs as before");
-	ok = ok && sw_run("lsw2", p, "lee melon123\nleeb lemon123\n",
-	    "leave", "lee", NULL) == 0 &&
-	    logged("lsw2", "its data stays in the store") &&
+	TEST("swmtool share leave: ab's blob none, its configs as before");
+	ok = ok && sw_run("lsw2", p, "marco banana12\nmarcob cherry12\n",
+	    "leave", "marco", NULL) == 0 &&
+	    logged("lsw2", "its data is gone") &&
 	    store_one_time(store) &&
-	    sw_snap(p, esp, store, &s3) == 0 && sw_shares(&s3, 1) == 0 &&
+	    sw_snap(p, esp, store, &s3) == 0 && sw_shares(&s3, 2) == 0 &&
 	    store_blobs(store) == SW_WORLDS;
 	for (i = 0; ok && i < SW_SLOTS; i++)
-		ok = sw_world[i] == 1 ? s3.clen[i] == s0.clen[i] &&
+		ok = sw_world[i] == 2 ? s3.clen[i] == s0.clen[i] &&
 		    memcmp(s3.cfg[i], s0.cfg[i], (size_t)s0.clen[i]) == 0 :
 		    sw_kept(&s2, &s3, i);
-	ok = ok && stat(img, &sb) == 0;
+	/* ab's image gone, whose key no world holds; work's kept. */
+	ok = ok && lstat(img2, &sb) != 0 && errno == ENOENT &&
+	    stat(img, &sb) == 0;
 	if (ok)
 		PASS();
 	else
-		FAILM("lab did not leave, or another world changed");
+		FAILM("ab did not leave, or another world changed");
 
-	TEST("swmtool share refused: decoy, rescue, one, sharing, wrong");
-	ok = ok && sw_refused("lsw3", p, esp, store, &s3, "decoy decoy123\n"
-	    "rescue rescue12\nmarco banana12\nmarcob cherry12\n", "new",
-	    "decoy", "marco", "A and B are not one world") &&
-	    sw_refused("lsw4", p, esp, store, &s3, "rescue rescue12\n"
-	    "decoy decoy123\nlee melon123\nleeb lemon123\n", "new", "rescue",
-	    "lee", "A and B are not one world") &&
-	    sw_refused("lsw5", p, esp, store, &s3, "lee melon123\n"
-	    "leeb lemon123\nleeb lemon123\nlee melon123\n", "new", "lee",
-	    "leeb", "share: world 2: refused") &&
-	    sw_refused("lsw6", p, esp, store, &s3, "lee melon123\n"
-	    "leeb lemon123\nmarco banana12\nmarcob cherry12\n", "new", "lee",
-	    "marco", "world 2 shares already: use join") &&
-	    sw_refused("lsw7", p, esp, store, &s3, "marco banana12\n"
-	    "marcob cherry12\nann apple123\n", "join", "marco", "ann",
-	    "world 1 shares already: use join") &&
-	    sw_refused("lsw8", p, esp, store, &s3, "lee melon123\n"
-	    "leeb lemon123\nrescue rescue12\n", "join", "lee", "rescue",
-	    "world 2 does not share") &&
-	    sw_refused("lsw9", p, esp, store, &s3, "lee melon123\n"
-	    "leeb lemon123\n", "leave", "lee", NULL,
-	    "world 1 does not share") &&
-	    sw_refused("lsw10", p, esp, store, &s3, "marco banana13\n"
+	/*
+	 * A world laid before share blobs has none: read as no share, as
+	 * the monitor reads it, so new makes its share.
+	 */
+	TEST("swmtool share new: a world with no share blob, as none");
+	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	if (ok) {
+		ok = unwrap(esp, "lee", "melon123", m) == 0 &&
+		    keys_blob_name(m, KEYS_BLOB_SHARE, NULL, label2) == 0;
+		explicit_bzero(m, sizeof(m));
+		(void)umount(esp);
+	}
+	(void)snprintf(bpath, sizeof(bpath), "%s/%s", store, label2);
+	ok = ok && unlink(bpath) == 0 && sw_run("lsw2n", p, "lee melon123\n"
+	    "leeb lemon123\n", "new", "lee", NULL) == 0 &&
+	    lstat(bpath, &sb) == 0;
+	ok = ok && store_one_time(store) && sw_snap(p, esp, store, &s4) == 0 &&
+	    sw_shares(&s4, 1) == 1;
+	if (ok)
+		PASS();
+	else
+		FAILM("a world with no share blob was refused");
+
+	TEST("swmtool share refused: decoy, rescue, sharing, none, wrong");
+	ok = ok && sw_refused("lsw3", p, esp, store, &s4, "decoy decoy123\n"
+	    "rescue rescue12\n", "new", "decoy", NULL,
+	    "A and B are not one world") &&
+	    sw_refused("lsw4", p, esp, store, &s4, "rescue rescue12\n"
+	    "decoy decoy123\n", "new", "rescue", NULL,
+	    "A and B are not one world") &&
+	    sw_refused("lsw5", p, esp, store, &s4, "ann apple123\n"
+	    "annb grape123\n", "new", "ann", NULL,
+	    "the world has its share already") &&
+	    sw_refused("lsw6", p, esp, store, &s4, "marco banana12\n"
 	    "marcob cherry12\n", "leave", "marco", NULL,
+	    "the world has no share") &&
+	    sw_refused("lsw7", p, esp, store, &s4, "lee melon123\n"
+	    "marcob cherry12\n", "new", "lee", NULL,
+	    "A and B are not one world") &&
+	    sw_refused("lsw8", p, esp, store, &s4, "marco banana13\n"
+	    "marcob cherry12\n", "new", "marco", NULL,
 	    "slot A: no world opens with that username and password") &&
-	    sw_refused("lsw11", p, esp, store, &s3, "lee melon123\n"
-	    "leeb lemon123\nmarco banana13\n", "join", "lee", "marco",
-	    "share: world 2: refused") &&
-	    sw_refused("lsw12", p, esp, store, &s3, "ann apple123\n"
+	    sw_refused("lsw9", p, esp, store, &s4, "ann apple123\n"
 	    "marcob cherry12\n", "leave", "marco", NULL,
-	    "no \"username password\" line of world 1 slot A") &&
-	    sw_run("lsw13", p, "", "new", "marco", NULL) == 2;
-	for (i = 3; ok && i <= 13; i++) {
+	    "no \"username password\" line of slot A") &&
+	    sw_run("lsw10", p, "", "new", "marco", "ann") == 2 &&
+	    sw_run("lsw11", p, "", "join", "lee", "marco") == 2;
+	for (i = 3; ok && i <= 11; i++) {
 		(void)snprintf(mnt2, sizeof(mnt2), "lsw%zu", i);
 		ok = !logged_quiet(mnt2, "marcob") && !logged_quiet(mnt2,
-		    "leeb");
+		    "leeb") && !logged_quiet(mnt2, "annb");
 	}
 	if (ok)
 		PASS();
@@ -4466,6 +4513,32 @@ conf_as(const char *espdev, const char *mnt, const char *user,
 	}
 	(void)umount(mnt);
 	explicit_bzero(m, sizeof(m));
+	return (rc);
+}
+
+/*
+ * The label of user's world's own share, from its blob in store, the ESP
+ * espdev mounted at mnt for the call.  0, or -1: no share, or no blob.
+ */
+static int
+share_label_as(const char *espdev, const char *mnt, const char *store,
+    const char *user, const char *pass, char *label, size_t cap)
+{
+	static const uint8_t	none[KEYS_SHARE_BLOB_LEN];
+	uint8_t			m[KEYS_MASTER_LEN], pt[KEYS_SHARE_BLOB_LEN];
+	int			rc = -1;
+
+	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	if (unwrap(mnt, user, pass, m) == 0 && open_blob(store, m,
+	    KEYS_BLOB_SHARE, NULL, pt, sizeof(pt)) == KEYS_SHARE_BLOB_LEN &&
+	    memcmp(pt, none, sizeof(pt)) != 0 && snprintf(label, cap, "%.*s",
+	    (int)(KEYS_SHARE_BLOB_LEN - KEYS_SHARE_KEY_LEN),
+	    (char *)pt + KEYS_SHARE_KEY_LEN) > 0 && label_is_new(label))
+		rc = 0;
+	(void)umount(mnt);
+	explicit_bzero(m, sizeof(m));
+	explicit_bzero(pt, sizeof(pt));
 	return (rc);
 }
 
@@ -4702,8 +4775,11 @@ static void
 world_legs(char *espdev, const char *efi, const char *store)
 {
 	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
-	    "\n\n\n\n\n\n";
-	char			 pf[600], nf[600], c[2][4096], lab[3][64];
+	    "\n\n\n\n\n\n\n";
+	char			 pf[600], nf[600], c[2][4096], lab[4][64];
+	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
+	char			 sname[KEYS_BLOB_NAME_LEN + 1];
+	size_t			 wlen = 0, ilen = 0;
 	char			 p[700], *wv[9];
 	uint8_t			 b[KEYS_CONFIG_BOOT_LEN];
 	struct stat		 sb;
@@ -4724,15 +4800,37 @@ world_legs(char *espdev, const char *efi, const char *store)
 	wv[7] = espdev;
 	wv[8] = NULL;
 	n0 = slots_of(espdev, efi);
-	ok = n0 > 0 && session_run("lwa", add, wv) == 0 &&
-	    logged("lwa", "world: added") && slots_of(espdev, efi) == n0 + 2;
+	/* The opener's share blob, which an add leaves byte for byte. */
+	ok = mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0;
+	if (ok) {
+		ok = unwrap(efi, "marco", "banana12", m0) == 0 &&
+		    keys_blob_name(m0, KEYS_BLOB_SHARE, NULL, sname) == 0;
+		explicit_bzero(m0, sizeof(m0));
+		(void)umount(efi);
+	}
+	(void)snprintf(p, sizeof(p), "%s/%s", store, sname);
+	ok = ok && (was = slurp(p, &wlen)) != NULL;
+	ok = ok && n0 > 0 && session_run("lwa", add, wv) == 0 &&
+	    logged("lwa", "world: added") && slots_of(espdev, efi) == n0 + 2 &&
+	    (is = slurp(p, &ilen)) != NULL && ilen == wlen &&
+	    memcmp(is, was, wlen) == 0;
+	free(was);
+	free(is);
 	for (s = 0; ok && s < 2; s++)
 		ok = conf_as(espdev, efi, s ? "w2b" : "w2a", s ? "lemon123" :
 		    "grape123", c[s], sizeof(c[s]), b) == 0 &&
 		    strstr(c[s], "session_default\t\t= w2\n") != NULL &&
 		    strstr(c[s], "\nnet_uplink\t\t= auto\n") != NULL &&
+		    /* Its own share, its default (world_share). */
+		    strstr(c[s], "\nshare_dir\t\t= /share\n") != NULL &&
+		    strstr(c[s], "\nsession_share[w2]\t= 1\n") != NULL &&
 		    in_store(store, c[s], "session_image", "w2", lab[s],
 		    sizeof(lab[s]));
+	/* Its share: its blob a share's, the image in the store. */
+	ok = ok && share_label_as(espdev, efi, store, "w2a", "grape123", lab[3],
+	    sizeof(lab[3])) == 0;
+	(void)snprintf(p, sizeof(p), "%s/%s", store, lab[3]);
+	ok = ok && lstat(p, &sb) == 0 && S_ISREG(sb.st_mode);
 	ok = ok && in_store(store, c[0], "session_home", "w2", lab[2],
 	    sizeof(lab[2])) && strcmp(lab[0], lab[1]) == 0 &&
 	    conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
@@ -4757,7 +4855,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	ne = entries(efi, espdev);
 	ns = entries(store, NULL);
 	ok = ok && script_run("lwf", "add\nab\nw4\nw4a\nw4b\ncontainer\n"
-	    "\n\n\n\n\n\n", "fill-bad", wv) != 0 && ne > 0 && ns > 0 &&
+	    "\n\n\n\n\n\n\n", "fill-bad", wv) != 0 && ne > 0 && ns > 0 &&
 	    entries(efi, espdev) == ne && entries(store, NULL) == ns &&
 	    conf_as(espdev, efi, "w4a", "grape123", c[1], sizeof(c[1]), b) !=
 	    0 && conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
@@ -4790,7 +4888,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		(void)snprintf(j, sizeof(j), "%s/%s", store, PROVISION_ADDING);
 		(void)setenv("SWM_CRASH", "1", 1);
 		cut = script_run("lwc", "add\nab\nw5\nw5a\nw5b\ncontainer\n"
-		    "\n\n\n\n\n\n", "fill", wv);
+		    "\n\n\n\n\n\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    entries(efi, espdev) > ne && entries(store, NULL) > ns &&
@@ -4818,7 +4916,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		puts_to(nf, "w6a grape123\nw6b lemon123\n", 0600);
 		(void)setenv("SWM_CRASH", "after", 1);
 		cut = script_run("lwk", "add\nab\nw6\nw6a\nw6b\ncontainer\n"
-		    "\n\n\n\n\n\n", "fill", wv);
+		    "\n\n\n\n\n\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    slots_of(espdev, efi) == n1 + 2;
@@ -4905,7 +5003,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	TEST("swmtool world: a credential that opens a world is refused");
 	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
 	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"
-	    "\n\n\n\n\n\n", wv) != 0 && logged("lwr", "open a world already");
+	    "\n\n\n\n\n\n\n", wv) != 0 && logged("lwr", "open a world already");
 	if (ok && !mounted_under(efi))
 		PASS();
 	else
@@ -4931,6 +5029,9 @@ world_legs(char *espdev, const char *efi, const char *store)
 		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s]);
 		ok = lstat(p, &sb) != 0 && errno == ENOENT;
 	}
+	/* Its share too, which only its blob named. */
+	(void)snprintf(p, sizeof(p), "%s/%s", store, lab[3]);
+	ok = ok && lstat(p, &sb) != 0 && errno == ENOENT;
 	if (ok && !mounted_under(efi))
 		PASS();
 	else
@@ -5972,18 +6073,20 @@ main(int argc, char **argv)
 		FAILM("a binding is wrong");
 
 	/*
-	 * A share of two A/B worlds (work, given first, is world 0): one
-	 * image more, the last, of the first sharer, filled root's and the
-	 * group's; share keys in the sharers' slot configs (they parse), in
-	 * no other, and in none with no share.
+	 * Two A/B worlds, each its own share (work, given first, is world
+	 * 0; no world shares with another): one share
+	 * image a world, of that world, filled root's and the group's; share
+	 * keys in each sharer's slot configs (they parse), naming its own
+	 * session, in no other, and in none with no share.
 	 */
-	TEST("a share: its image; share keys in its worlds' configs only");
+	TEST("a share a world: its image; share keys in its configs only");
 	{
 		static const char	 sh[] = "share_dir\t\t= /share\n"
 		    "share_gid\t\t= 510000\n";
 		struct built		 s;
 		const struct prov_image	*im;
 		char			 cmd[1400], want[64];
+		int			 seen[2] = { 0, 0 };
 
 		memset(&s, 0, sizeof(s));
 		s.answer = "s.conf";
@@ -5993,21 +6096,27 @@ main(int argc, char **argv)
 		s.ram_bytes = 4 * GIB;
 		answer_at("s.conf", "us", FAKE_DISK, "UTC", REPO, SHARE_EXTRA);
 		ok = caught(build, &s, buf, sizeof(buf)) == 0 &&
-		    s.app.in.nimage == BASE_IMAGES + 3 && s.app.nslot == 6;
-		im = &s.app.image[BASE_IMAGES + 2];
-		ok = ok && im->share && im->world == 0 && !im->home &&
-		    label_is_new(im->label) && strcmp(im->fill[2], "share") ==
-		    0 && strcmp(im->fill[3], "510000") == 0 &&
-		    im->fill[4] == NULL;
-		for (i = 0; ok && i < BASE_IMAGES + 2; i++)
-			ok = !s.app.image[i].share;
+		    s.app.in.nimage == BASE_IMAGES + 4 && s.app.nslot == 6;
+		for (i = 0; ok && i < s.app.in.nimage; i++) {
+			im = &s.app.image[i];
+			if (!im->share)
+				continue;
+			ok = im->world < 2 && !seen[im->world]++ && !im->home &&
+			    label_is_new(im->label) &&
+			    strcmp(im->fill[2], "share") == 0 &&
+			    strcmp(im->fill[3], "510000") == 0 &&
+			    im->fill[4] == NULL;
+		}
+		ok = ok && seen[0] == 1 && seen[1] == 1;
 		for (i = 0; ok && i < 4; i++)
 			ok = s.app.world[i].share == (i < 2);
 		for (i = 0; ok && i < s.app.nslot; i++) {
 			(void)snprintf(want, sizeof(want),
 			    "session_share[%s]\t= 1\n", i < 2 ? "work" : "ab");
 			ok = i < 4 ? strstr(s.app.conf[i], sh) != NULL &&
-			    strstr(s.app.conf[i], want) != NULL :
+			    strstr(s.app.conf[i], want) != NULL &&
+			    strstr(s.app.conf[i], i < 2 ? "session_share[ab]" :
+			    "session_share[work]") == NULL :
 			    strstr(s.app.conf[i], "share") == NULL;
 		}
 		for (i = 0; ok && i < b.app.nslot; i++)
@@ -6727,7 +6836,8 @@ main(int argc, char **argv)
 			if (nw == 4)
 				ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
 				    b.app.nslot == KEYS_MAX_SLOTS &&
-				    b.app.in.nimage == 8;	/* 2 a world */
+				    /* Root, home, share. */
+				    b.app.in.nimage == 12;
 			else
 				ok = ok && caught(build, &b, buf,
 				    sizeof(buf)) != 0 &&
@@ -6827,6 +6937,7 @@ main(int argc, char **argv)
 		at("fr", p, sizeof(p));
 		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
 		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR) &&
+		    is("fr/share", S_IFDIR) &&
 		    absent("fr/swmdata") && absent("fr/efi") &&
 		    absent("fr/" APPLIANCE_REPO_DIR) &&
 		    absent("fr/etc/motd") &&

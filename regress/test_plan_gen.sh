@@ -36,9 +36,9 @@
 # off the media and on it (the base is asked on both), and is not asked
 # a network: dhcp.  Each plan must be written only once it parses; an
 # abort leaves the file that was there; the stdout form prints the plan
-# whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX, and
-# with two A/B worlds or more the share is asked (a bad list asked
-# again), with one it is not.  A dom0's advanced questions ask the swap
+# whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX; each
+# A/B world is asked its own share, its sessions', yes by default, and
+# no share between worlds is.  A dom0's advanced questions ask the swap
 # size (auto by default; a bad one asked again) and the fill (yes by
 # default; not asked when the swap is none); a byol, or a run without
 # them, is asked neither.  A dom0 is not asked its keyboard or timezone,
@@ -130,7 +130,7 @@ printf '%s\n' \
     "" root marco marco marcob "" host none "" 16384 "shell,emacs" \
     "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" \
     ab host vm1 11 3-5 "" "" "" "" \
-    vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" "" \
+    vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" "" "" \
     "" "" rescue "" "" \
     decoy "" orchid guest "" "" mpv "" \
     "" > "$W/dom0.in"
@@ -404,7 +404,7 @@ on_media
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
 # a dom0's only.
-printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -417,7 +417,7 @@ grep -q "Fill the swap with random data (no/yes) \[yes\]: " "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks the fill, no prose, writes it" ||
     { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
-printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
@@ -429,7 +429,7 @@ grep -qx "swap           = 8G" "$W/dom0r.plan" &&
     { show "$W/dom0r.plan";
       fail "dom0: the swap size not asked or not written"; }
 # A bad size is asked again; none asks no fill.
-printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
@@ -448,7 +448,7 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.
 printf '%s\n' "" "" yes "" "" "" "" "$W/repo-dir" "" a b "" "" "" "" \
-    "" nosuch htop "" "" done > "$W/appdir.in"
+    "" nosuch htop "" "" "" done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch' is not in $W/repo-dir" "$W/appdir.out" &&
     grep -qx "world_apps\[ab\]	= htop" "$W/appdir.plan" &&
@@ -456,7 +456,7 @@ wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
     { show "$W/appdir.out"; fail "other packages from a path repo are wrong"; }
 # No network (the fetch fails): a name cannot be found, so is asked again;
 # empty asks nothing of the repo, and is taken.
-printf '%s\n' "" "" "" "" a b "" "" "" "" "" htop "" "" done > "$W/nonet.in"
+printf '%s\n' "" "" "" "" a b "" "" "" "" "" htop "" "" "" done > "$W/nonet.in"
 FETCH=false
 wizard "$W/nonet.in" "$W/nonet.out" "$W/nonet.plan"
 FETCH=
@@ -482,7 +482,7 @@ grep -q "^Select a disk that will be wiped \[sdz\]: " "$W/byol.out" &&
     pass "the disk prompt says it is wiped, the blank disk the default" ||
     { show "$W/byol.out"; fail "the disk prompt is wrong"; }
 # On the media, which runs the install itself: taken, no more said.
-printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" done > "$W/sdxm.in"
+printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/sdxm.in"
 wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
 [ "$_rc" = 0 ] && ! grep -q "holds data\|erases\|--force" "$W/sdxm.out" &&
     grep -qx "disk           = /dev/sdx" "$W/sdxm.plan" &&
@@ -490,7 +490,7 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keymap still the release's.
-printf '%s\n' "" sdx "" "" "" a b "" "" "" "" "" "" "" done > "$W/box.in"
+printf '%s\n' "" sdx "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
 wizard "$W/box.in" "$W/box.out" "$W/box.plan"
@@ -539,7 +539,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -554,16 +554,14 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" ""
+	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" "" ""
 	# The first extra world is first given the name already taken, "ab",
 	# and four VM sessions, the most: a fifth is not asked.
 	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" s1 1 "" "" "" "" \
-	    s2 2 "" "" "" "" s3 3 "" "" "" "" s4 4 "" "" "" ""
+	    s2 2 "" "" "" "" s3 3 "" "" "" "" s4 4 "" "" "" "" no
 	for _i in 2 3 4 5 6 7; do
-		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" ""
+		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" "" ""
 	done
-	# The share: a world twice, one alone, then two.
-	printf '%s\n' w1,w1 w1 ab,w1
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
 [ "$_rc" = 0 ] && [ "$(grep -c '^world\[' "$W/cap.plan")" = 8 ] &&
@@ -576,14 +574,16 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
     grep -qx "world_session_ws\[s4\]	= 4" "$W/cap.plan" &&
     pass "a world's VM sessions stop at four" ||
     { show "$W/cap.plan"; fail "the VM session cap does not hold"; }
-# Two A/B worlds or more: the share asked once, after the worlds.
-[ "$(grep -o 'Worlds that share space' "$W/cap.out" | wc -l)" = 3 ] &&
-    grep -q "'w1,w1' will not do: two or more A/B" "$W/cap.out" &&
-    grep -q "'w1' will not do: two or more A/B" "$W/cap.out" &&
-    grep -qx "share          = ab,w1" "$W/cap.plan" &&
-    ! grep -q "Worlds that share space" "$W/dom0.out" &&
-    ! grep -q "^share" "$W/dom0.plan" &&
-    pass "share: asked with two A/B worlds, again if bad; not with one" ||
+# Each A/B world asked its own share, its sessions', yes by default; no
+# share between worlds asked.
+[ "$(grep -o 'Share space between its sessions (no/yes) \[yes\]' \
+    "$W/cap.out" | wc -l)" = 8 ] &&
+    grep -qx "world_share\[ab\]	= yes" "$W/cap.plan" &&
+    grep -qx "world_share\[w1\]	= no" "$W/cap.plan" &&
+    grep -qx "world_share\[ab\]	= yes" "$W/dom0.plan" &&
+    ! grep -q "^world_share\[\(rescue\|orchid\)\]" "$W/dom0.plan" &&
+    ! grep -q "Worlds that share\|^share" "$W/cap.out" "$W/cap.plan" &&
+    pass "share: each A/B world its own, yes by default; none between" ||
     { tail -8 "$W/cap.out"; fail "share: asked wrong, or not written"; }
 
 tally_done

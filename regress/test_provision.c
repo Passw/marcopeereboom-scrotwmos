@@ -1222,7 +1222,7 @@ main(void)
 	in.swmdata = swm;
 	in.nimage = PROVISION_IMAGES_MAX + 1;
 	REFUSE("more than PROVISION_IMAGES_MAX images is refused",
-	    "at most 81 images");
+	    "at most 84 images");
 	in.nimage = 1;
 	in.swmdata = NULL;
 	im[0].label = "ab.a";
@@ -1274,15 +1274,16 @@ main(void)
 	im[0].share = 1;
 	REFUSE("a share of a world that does not share is refused",
 	    "image 0: a share of a world that shares");
-	w[0].share = w[1].share = 1;
+	w[1].share = 1;
 	im[0].share = 0;
-	REFUSE("two sharing worlds with no share image are refused",
-	    "a share is one image of two worlds or more");
-	w[0].share = 0;
+	REFUSE("a sharing world with no share image is refused",
+	    "world 1: a share is one image of its own world");
+	/* World 1's share is its own: world 0 holds none of it. */
+	w[0].share = 1;
 	im[0].share = 1;
-	REFUSE("a share of one world is refused",
-	    "a share is one image of two worlds or more");
-	w[1].share = 0;
+	REFUSE("a share of another world is no world's own: refused",
+	    "world 0: a share is one image of its own world");
+	w[0].share = w[1].share = 0;
 	im[0].share = 0;
 	{
 		static const char *const badl[] = { "", ".", "..", "../x",

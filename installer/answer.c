@@ -337,13 +337,6 @@ v_world_name(const char *s)
 	return (charset(s, LOWER DIGIT "-", 16));
 }
 
-/* The worlds that share space: a comma list of world names. */
-static int
-v_share(const char *s)
-{
-	return (v_list(s, INSTALL_WORLDS_MAX, v_world_name));
-}
-
 /* A world's kind. */
 static int
 v_kind(const char *s)
@@ -589,8 +582,6 @@ static const struct field fields[] = {
 	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
 	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
-	/* The A/B worlds that share space (checked after the walk). */
-	{ "share",		offsetof(struct install_answer, share),		0, v_share },
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
@@ -610,6 +601,7 @@ static const struct field world_fields[] = {
 	{ "world_net",		offsetof(struct install_world, net),		0, v_menu },
 	{ "world_lang",		offsetof(struct install_world, lang),		0, v_menu },
 	{ "world_pids_max",	offsetof(struct install_world, pids_max),	0, v_menu },
+	{ "world_share",	offsetof(struct install_world, share),		0, v_yesno },
 };
 
 #define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
@@ -820,6 +812,13 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 	answer_default(&w->isolation, decoy ? "vm" : "container");
 	answer_default(&w->packages, rescue ? "shell,rescue" : "shell");
 	answer_default(&w->apps, "");
+	/* Its own share: an A/B world's, never another's. */
+	answer_default(&w->share, strcmp(w->kind, "ab") == 0 ? "yes" : "no");
+	if (strcmp(w->kind, "ab") != 0 && strcmp(w->share, "yes") == 0) {
+		warnx("%s: world %s: a share is an A/B world's", path,
+		    w->name);
+		return (-1);
+	}
 	/* Rescue is root in a container, with every repair tool. */
 	if (rescue && (strcmp(w->isolation, "container") != 0 ||
 	    !answer_has_set(w->packages, "rescue"))) {
@@ -924,15 +923,14 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 /*
  * The worlds, whole: each world's shape; one A/B world at least, one
  * rescue and one decoy at most; no username in two slots -- the username
- * is what picks the world at the boot prompt; a share of A/B worlds
- * (answer_valid_share).  -1 with the reason on stderr.
+ * is what picks the world at the boot prompt.  -1 with the reason on
+ * stderr.
  */
 static int
 answer_worlds(const char *path, struct install_answer *ans)
 {
 	char		 buf[INSTALL_WORLDS_MAX][128];
 	char		*u[INSTALL_WORLDS_MAX * 2];
-	const char	*ab[INSTALL_WORLDS_MAX];
 	size_t		 i, j, nab = 0, nrescue = 0, ndecoy = 0, nu = 0;
 	int		 n;
 
@@ -941,7 +939,7 @@ answer_worlds(const char *path, struct install_answer *ans)
 		    strcmp(ans->network, "dhcp") == 0) != 0)
 			return (-1);
 		if (strcmp(ans->world[i].kind, "ab") == 0)
-			ab[nab++] = ans->world[i].name;
+			nab++;
 		else if (strcmp(ans->world[i].kind, "rescue") == 0)
 			nrescue++;
 		else
@@ -963,26 +961,7 @@ answer_worlds(const char *path, struct install_answer *ans)
 		    "and at most one decoy", path);
 		return (-1);
 	}
-	if (ans->share != NULL && !answer_valid_share(ans->share, ab, nab)) {
-		warnx("%s: share: two or more A/B worlds, each once", path);
-		return (-1);
-	}
 	return (answer_sessions(path, ans, strcmp(ans->network, "dhcp") == 0));
-}
-
-int
-answer_valid_share(const char *s, const char *const *ab, size_t nab)
-{
-	size_t	i, n = 0, items = 1;
-
-	if (s == NULL || v_share(s) != 0)
-		return (0);
-	for (i = 0; s[i] != '\0'; i++)
-		items += s[i] == ',';
-	/* Each item once (v_share): every one is an A/B world's name. */
-	for (i = 0; i < nab; i++)
-		n += (size_t)answer_has_set(s, ab[i]);
-	return (n == items && n >= 2);
 }
 
 /*
@@ -1123,10 +1102,9 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * Swap is the appliance's: partition 2 of its disk, or none; filled
 	 * or left as the disk had it.
 	 */
-	if ((ans->swap != NULL || ans->swap_fill != NULL ||
-	    ans->share != NULL) && !dom0) {
-		warnx("%s: swap, swap_fill and share are for a dom0 with "
-		    "worlds", path);
+	if ((ans->swap != NULL || ans->swap_fill != NULL) && !dom0) {
+		warnx("%s: swap and swap_fill are for a dom0 with worlds",
+		    path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1170,7 +1148,6 @@ answer_free(struct install_answer *ans)
 	free(ans->allow_hotplug);
 	free(ans->swap);
 	free(ans->swap_fill);
-	free(ans->share);
 	free(ans->packages);
 	for (i = 0; i < ans->nworld; i++) {
 		free(ans->world[i].name);

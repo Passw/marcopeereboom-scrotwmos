@@ -80,6 +80,8 @@ struct install_world {
 	char	*net;		/* world_menu's: its network,		*/
 	char	*lang;		/* a container's LANG and		*/
 	char	*pids_max;	/* process limit; NULL: none		*/
+	char	*share;		/* "yes" (A/B's default) or "no": its own
+				   share, which its sessions mount	*/
 };
 
 /* An A/B world's VM session beyond its own. */
@@ -123,8 +125,6 @@ struct install_answer {
 				   that part of the disk as it was	*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
-	char	*share;		/* dom0 with worlds: the A/B worlds that
-				   share space, "ab,work"; unset: none	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
 	size_t			nworld;
 	struct install_session	vm[INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX];
@@ -186,12 +186,6 @@ int	answer_valid_gateway(const char *address, const char *gateway);
 int	answer_valid_world_name(const char *s);
 /* A workspace list, "3-5" or "4,6", none twice: bit n - 1 for n; 0: bad. */
 unsigned int	answer_ws(const char *s);
-/*
- * Is s a share list: two or more of the nab A/B world names ab, each once?
- * Rescue is pinned to no share and a decoy never holds one.
- */
-int	answer_valid_share(const char *s, const char *const *ab,
-	    size_t nab);
 /* The i'th package set name, or NULL past the last (the one list). */
 const char	*answer_pkgset(size_t i);
 /* A package set's packages, space-separated, or NULL for no such set. */

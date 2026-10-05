@@ -39,8 +39,8 @@
  * for the stub or not signed by release_pk (the key the stub trusts), a
  * config keys_config_build refuses, more than PROVISION_IMAGES_MAX images
  * or images with no swmdata, an image of no world or a home its world
- * lacks, a share of a world that does not share, a share image that is
- * not the one of two sharing worlds or more, an image label the monitor
+ * lacks, a share of a world that does not share, a sharing world without
+ * one share image of its own, an image label the monitor
  * would not key by (session_image_label_valid) or with a '/', two images
  * with one label, an image size under PROVISION_IMAGE_MIN_BYTES or not
  * whole PROVISION_SECTOR_BYTES sectors, a fill with no command or more
@@ -60,9 +60,9 @@
  * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
  * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
  * label) for a root, the world's home key for a home, a random key for
- * the share, sealed with its label under each sharing world's master as
+ * a share, sealed with its label under its own world's master alone as
  * a KEYS_BLOB_SHARE blob in the store (every other world's blob there
- * says "none", one size); mount it, run its fill on it, and close it;
+ * says "none", or its own share, one size); mount it, run its fill on it, and close it;
  * give every image one access and modify time; close swmdata; and last
  * write keys.wrap, each slot wrapping its world's master under its
  * (user, pass).  An ESP with a
@@ -91,10 +91,11 @@
 #define PROV_WORLDS_MAX			KEYS_MAX_SLOTS
 /*
  * An install's images: roots per slot (its sessions'), homes (a world's,
- * its container sessions'), a share.
+ * its container sessions'), a share a sharing world (at most half the
+ * slots: A/B).
  */
 #define PROVISION_IMAGES_MAX		((KEYS_MAX_SLOTS + PROV_WORLDS_MAX) * \
-    (1 + INSTALL_SESSIONS_MAX) + 1)
+    (1 + INSTALL_SESSIONS_MAX) + KEYS_MAX_SLOTS / 2)
 /* The name the stub reads keys.wrap by. */
 #define PROVISION_WRAP_NAME		"keys.wrap"
 /* The encryption sector: dmcrypt.c maps with sector_size:4096. */
@@ -126,7 +127,7 @@ struct prov_image {
 	size_t			 world;		/* its world, by index */
 	const char		*label;		/* its name in the store */
 	int			 home;		/* the world's home */
-	int			 share;		/* the sharing worlds' share */
+	int			 share;		/* its world's share */
 	uint64_t		 bytes;		/* 0: the default */
 	/*
 	 * Run as root on the mounted image, its mount path added as the
