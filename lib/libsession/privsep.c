@@ -1771,6 +1771,176 @@ monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
 }
 
 /*
+ * The fans: the monitor's, so a
+ * firmware fan's read -- Dell SMM, a ThinkPad's EC, an ASUS or HP WMI
+ * method -- stalls the monitor's loop, never the compositor's ("use
+ * monitor loop").  Every hwmon's every fanN_input, each
+ * MONITOR_FAN_MS, whether F8 is
+ * open or not; FAN_STATUS hands the last
+ * pass to F8.
+ */
+#define MONITOR_FAN_MS		5000
+#define MONITOR_FAN_HWMONS	64	/* the hwmons looked at, in order */
+#define MONITOR_FAN_CHANS	16	/* fanN_input looked at, per hwmon */
+static struct helper_fan_status	monitor_fan_status;
+static long long		monitor_fan_next;
+
+static int
+monitor_fan_cmp(const void *a, const void *b)
+{
+	unsigned int	x = *(const unsigned int *)a;
+	unsigned int	y = *(const unsigned int *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+/*
+ * The numbers N of the names pre N suf ("hwmon" N, "fan" N "_input") in
+ * the directory dir, into n[], in order, at most max: their count.  N is
+ * digits alone, and suf ends the name.
+ */
+static int
+monitor_fan_list(const char *dir, const char *pre, const char *suf,
+    unsigned int *n, int max)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		*end;
+	unsigned long	 v;
+	size_t		 pl = strlen(pre);
+	int		 k = 0;
+
+	if ((d = opendir(dir)) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL && k < max) {
+		if (strncmp(de->d_name, pre, pl) != 0 ||
+		    de->d_name[pl] < '0' || de->d_name[pl] > '9')
+			continue;
+		errno = 0;
+		v = strtoul(de->d_name + pl, &end, 10);
+		if (errno != 0 || v > UINT_MAX || strcmp(end, suf) != 0)
+			continue;
+		n[k++] = (unsigned int)v;
+	}
+	(void)closedir(d);
+	qsort(n, (size_t)k, sizeof(n[0]), monitor_fan_cmp);
+	return (k);
+}
+
+/*
+ * A sysfs file's first line under dir, its newline cut, into buf (empty
+ * when there is none): 0, or -1.
+ */
+static int
+monitor_fan_line(const char *dir, const char *file, char *buf, size_t len)
+{
+	char	path[PATH_MAX];
+	FILE	*fp;
+
+	buf[0] = '\0';
+	if (snprintf(path, sizeof(path), "%s/%s", dir, file) >=
+	    (int)sizeof(path) || (fp = fopen(path, "re")) == NULL)
+		return (-1);
+	if (fgets(buf, (int)len, fp) == NULL)
+		buf[0] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	(void)fclose(fp);
+	return (0);
+}
+
+/*
+ * One pass under sysroot (/sys) at now, into *out: 0 for not yet its
+ * time, 1 for a pass done (privsep.h, its unit test's).  A hwmon's fans
+ * are its own files, or its device's where an old driver registered it
+ * with no attributes of its own (f71882fg, w83627hf: hwmonN/device/
+ * fanN_input, its name there too).  A fan whose device is runtime-
+ * suspended is not read, as the read would wake it (an Intel Arc dGPU,
+ * i915's fan1_input, never sleeping under a pass each 5 s): it is
+ * HELPER_FAN_ASLEEP.
+ */
+int
+monitor_fans(const char *sysroot, long long now, struct helper_fan_status *out)
+{
+	unsigned int		 hw[MONITOR_FAN_HWMONS], ch[MONITOR_FAN_CHANS];
+	char			 dir[PATH_MAX], fdir[PATH_MAX], path[PATH_MAX];
+	char			 name[HELPER_FAN_NAME], pm[16];
+	struct helper_fan	*f;
+	FILE			*fp;
+	int			 nhw, nch, i, j, asleep;
+
+	if (now < monitor_fan_next)
+		return (0);
+	monitor_fan_next = now + MONITOR_FAN_MS;
+	memset(out, 0, sizeof(*out));
+	if (snprintf(dir, sizeof(dir), "%s/class/hwmon", sysroot) >=
+	    (int)sizeof(dir))
+		return (1);
+	nhw = monitor_fan_list(dir, "hwmon", "", hw, MONITOR_FAN_HWMONS);
+	for (i = 0; i < nhw && out->n < HELPER_FANS; i++) {
+		if (snprintf(dir, sizeof(dir), "%s/class/hwmon/hwmon%u",
+		    sysroot, hw[i]) >= (int)sizeof(dir) ||
+		    snprintf(fdir, sizeof(fdir), "%s/device", dir) >=
+		    (int)sizeof(fdir))
+			continue;
+		nch = monitor_fan_list(dir, "fan", "_input", ch,
+		    MONITOR_FAN_CHANS);
+		if (nch == 0 && (nch = monitor_fan_list(fdir, "fan", "_input",
+		    ch, MONITOR_FAN_CHANS)) == 0)
+			continue;
+		if (monitor_fan_line(dir, "name", name, sizeof(name)) != 0)
+			(void)monitor_fan_line(fdir, "name", name,
+			    sizeof(name));
+		asleep = monitor_fan_line(fdir, "power/runtime_status", pm,
+		    sizeof(pm)) == 0 && strcmp(pm, "suspended") == 0;
+		for (j = 0; j < nch && out->n < HELPER_FANS; j++) {
+			if (ch[j] == 0)
+				continue;
+			f = &out->f[out->n++];
+			(void)strlcpy(f->name, name, sizeof(f->name));
+			f->chan = ch[j];
+			f->rpm = asleep ? HELPER_FAN_ASLEEP : HELPER_FAN_UNREAD;
+			if (asleep)
+				continue;
+			/* Its own file, else its device's. */
+			if (snprintf(path, sizeof(path), "%s/fan%u_input",
+			    dir, ch[j]) >= (int)sizeof(path))
+				continue;
+			if ((fp = fopen(path, "re")) == NULL) {
+				if (snprintf(path, sizeof(path),
+				    "%s/fan%u_input", fdir, ch[j]) >=
+				    (int)sizeof(path) ||
+				    (fp = fopen(path, "re")) == NULL)
+					continue;
+			}
+			if (fscanf(fp, "%u", &f->rpm) != 1 ||
+			    f->rpm >= HELPER_FAN_ASLEEP)
+				f->rpm = HELPER_FAN_UNREAD;
+			(void)fclose(fp);
+		}
+	}
+	return (1);
+}
+
+/*
+ * FAN_STATUS: the fans as the monitor's last pass read them, for the F8
+ * panel.  No body; the reply is a status and the record.
+ */
+static int
+handle_fan_status(int ctl_fd)
+{
+	struct helper_resp	resp;
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	    writen(ctl_fd, &monitor_fan_status,
+	    sizeof(monitor_fan_status)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
+}
+
+/*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
  * for the F6 panel.  No body; the reply is a status and the record.
@@ -4324,6 +4494,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
+		(void)monitor_fans("/sys", monitor_now_ms(),
+		    &monitor_fan_status);
 		/*
 		 * The boot is in: with allow_hotplug=0 USB authorization
 		 * off, every USB device stamped; said either way.
@@ -4488,6 +4660,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_NET_STATUS:
 				if (handle_net_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_FAN_STATUS:
+				if (handle_fan_status(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_DISK_STATUS:

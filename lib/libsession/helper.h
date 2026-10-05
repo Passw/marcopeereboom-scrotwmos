@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		21	/* v21: DEVICE's REMOVE, the boot's
+#define HELPER_VERSION		22	/* v22: FAN_STATUS, the F8 panel's;
+					 * v21: DEVICE's REMOVE, the boot's
 					 * TAKE and SHUT the monitor's;
 					 * v20: DEVICE, F7's scan, USB auth;
 					 * v19: INPUT_STAMP, a wake, a VT;
@@ -75,6 +76,7 @@
 #define HELPER_OP_DISK_STATUS	6	/* the sessions' images, their du */
 #define HELPER_OP_SLEEP		7	/* the machine to sleep, "mem" */
 #define HELPER_OP_DEVICE	8	/* the devices: stamps, the scan */
+#define HELPER_OP_FAN_STATUS	9	/* the fans, as the monitor read them */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -315,6 +317,38 @@ struct helper_device {
 };
 _Static_assert(sizeof(struct helper_device) ==
     8 + HELPER_DEVICE_NAME, "helper_device is packed");
+
+/*
+ * FAN_STATUS (the dom0's F8 panel): no
+ * request body; the reply is a helper_resp (status 0, no fd, no error)
+ * then this, zeroed and filled: every fan the kernel reads, each hwmon's
+ * fanN_input, as the monitor read them on its last pass (each
+ * MONITOR_FAN_MS), in the hwmons' and the channels' order; its rpm,
+ * HELPER_FAN_UNREAD where the read failed, or HELPER_FAN_ASLEEP where its
+ * device is runtime-suspended and was not read.  chan is N, never 0; the
+ * compositor refuses an n past HELPER_FANS or a chan of 0, and makes each
+ * name NUL-terminated.
+ */
+#define HELPER_FANS		16
+#define HELPER_FAN_NAME		32
+#define HELPER_FAN_UNREAD	UINT32_MAX	/* rpm: its read failed */
+#define HELPER_FAN_ASLEEP	(UINT32_MAX - 1) /* rpm: its device asleep */
+
+struct helper_fan {
+	char		name[HELPER_FAN_NAME];	/* its hwmon's name */
+	uint32_t	chan;			/* N of fanN_input, >= 1 */
+	uint32_t	rpm;			/* or HELPER_FAN_UNREAD */
+};
+struct helper_fan_status {
+	uint32_t		n;		/* <= HELPER_FANS */
+	uint32_t		pad;		/* 0 */
+	struct helper_fan	f[HELPER_FANS];
+};
+_Static_assert(sizeof(struct helper_fan) == HELPER_FAN_NAME + 8,
+    "helper_fan is packed");
+_Static_assert(sizeof(struct helper_fan_status) ==
+    8 + HELPER_FANS * sizeof(struct helper_fan),
+    "helper_fan_status is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

@@ -114,3 +114,66 @@ CONFIG_I2C_AMD_MP2=y
 # states of each generation from its own tables (drivers/idle/intel_idle.c,
 # MTL included).
 CONFIG_INTEL_IDLE=y
+
+# Fans and temperatures, read by the monitor for F8.  The
+# CPU's: coretemp (Intel, each core's thermal MSR) and k10temp (AMD, each
+# node's SMN or PCI register).  A desktop board's fans: its Super I/O
+# chip on the LPC bus, found by its id at the ports 0x2e and 0x4e: ITE
+# IT87xx, Fintek F71xxx and the Winbond W83627HF family.  Built in, each
+# writes its own entry key to both ports on every machine at boot.
+# nct6775, nct6683 and w83627ehf are not here: on a chip they do not know
+# they still write "return to wait for key" (superio_exit), which takes an
+# ITE chip out of the configuration mode it87 keeps it in -- the IT8792E,
+# IT8795E and IT87952E on Gigabyte boards, whose access hangs on it
+# (it87.c, FEAT_NOCONF).  A Nuvoton board's fan is then not read.
+#
+# A laptop's or a board's fans, through its firmware: Dell SMM, ThinkPad
+# (its ACPI EC), ASUS laptops (WMI), ASUS boards (WMI and EC), HP (WMI),
+# Acer Predator laptops (WMI; acer-wmi registers no fan on another Acer)
+# and the ChromeOS EC of a Chromebook or a Framework laptop (a fan is
+# its memory map read: port reads, or an Intel Framework's EMI window
+# under the ACPI mutex ECMT).  msi-ec reads no fan in 7.2 (the
+# battery's charge limits only); it is here for its EC.  Every dependency
+# is the base's.  The laptop drivers bring their hotkeys, LEDs and rfkill
+# too; what the dom0 does with those keys is later.  A machine with an
+# ACPI fan alone (PNP0C0B, on or off, no speed: an Acer XC-1660, whose
+# fans the BIOS reads in SMM, behind a WMI method no driver calls) has
+# ACPI_FAN, the base's.
+CONFIG_SENSORS_CORETEMP=y
+CONFIG_SENSORS_K10TEMP=y
+CONFIG_SENSORS_IT87=y
+CONFIG_SENSORS_F71882FG=y
+CONFIG_SENSORS_W83627HF=y
+# CONFIG_SENSORS_NCT6775 is not set
+# CONFIG_SENSORS_NCT6683 is not set
+# CONFIG_SENSORS_W83627EHF is not set
+CONFIG_SENSORS_DELL_SMM=y
+CONFIG_THINKPAD_ACPI=y
+CONFIG_ASUS_WMI=y
+CONFIG_ASUS_NB_WMI=y
+CONFIG_SENSORS_ASUS_WMI=y
+CONFIG_SENSORS_ASUS_EC=y
+CONFIG_SENSORS_HP_WMI=y
+CONFIG_ACER_WMI=y
+CONFIG_MSI_EC=y
+CONFIG_CHROME_PLATFORMS=y
+CONFIG_CROS_EC=y
+CONFIG_CROS_EC_LPC=y
+CONFIG_MFD_CROS_EC_DEV=y
+CONFIG_SENSORS_CROS_EC=y
+# What those bring by default and nothing reads, off as the other trims:
+# /dev/cros_ec (any EC host command, flash and reboot among them), the
+# EC's sysfs (its reboot), its lightbar, sensor hub and USB-PD notifier
+# and the chargers on it; asus-wmi's deprecated BIOS attributes;
+# thinkpad_acpi's NVRAM hotkey poll (a kernel thread polling NVRAM
+# for old models' keys) and its video output switch.
+# CONFIG_CROS_EC_CHARDEV is not set
+# CONFIG_CROS_EC_SYSFS is not set
+# CONFIG_CROS_EC_LIGHTBAR is not set
+# CONFIG_CROS_EC_SENSORHUB is not set
+# CONFIG_CROS_USBPD_NOTIFY is not set
+# CONFIG_CHARGER_CROS_PCHG is not set
+# CONFIG_CHARGER_CROS_CONTROL is not set
+# CONFIG_ASUS_WMI_DEPRECATED_ATTRS is not set
+# CONFIG_THINKPAD_ACPI_HOTKEY_POLL is not set
+# CONFIG_THINKPAD_ACPI_VIDEO is not set

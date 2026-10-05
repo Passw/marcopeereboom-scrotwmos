@@ -231,6 +231,9 @@ int	privsep_net_status(struct helper_net_status *);
 /* The F6 panel's sessions' images, DISK_STATUS (helper.h); 0 or -1. */
 struct helper_disk_status;
 int	privsep_disk_status(struct helper_disk_status *);
+/* The F8 panel's fans, FAN_STATUS (helper.h); 0 or -1. */
+struct helper_fan_status;
+int	privsep_fan_status(struct helper_fan_status *);
 /*
  * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
  * monitor's reason (or why it could not be asked) in err.
@@ -268,5 +271,13 @@ int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
  * code raised, or 1 for the power-off begun.
  */
 int	monitor_battery(const char *sysroot, long long now);
+
+/*
+ * The fans' pass (privsep.c), the monitor's, and its unit
+ * test's: under sysroot (/sys) at now (ms), every hwmon's fanN_input into
+ * *out; 0 for not yet its time, 1 for a pass done.
+ */
+int	monitor_fans(const char *sysroot, long long now,
+	    struct helper_fan_status *out);
 
 #endif /* _SESSION_PRIVSEP_H_ */

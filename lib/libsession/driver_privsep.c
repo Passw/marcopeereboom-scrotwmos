@@ -611,6 +611,54 @@ bad:
 }
 
 /*
+ * The F8 panel's fans: FAN_STATUS, into *s.  0, or -1 with *s zeroed (no
+ * monitor, a broken reply, an n past HELPER_FANS, a chan of 0).  The
+ * names are made NUL-terminated here whatever came.
+ */
+int
+privsep_fan_status(struct helper_fan_status *s)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	uint32_t		i;
+	int			fd;
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_FAN_STATUS;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+		warnx("driver-privsep: failed to send fan-status request");
+		return (-1);
+	}
+	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+		warnx("driver-privsep: failed to receive fan-status "
+		    "response");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
+	    s->n > HELPER_FANS)
+		goto bad;
+	for (i = 0; i < s->n; i++) {
+		if (s->f[i].chan == 0)
+			goto bad;
+		s->f[i].name[HELPER_FAN_NAME - 1] = '\0';
+	}
+	return (0);
+bad:
+	warnx("driver-privsep: bad fan-status response");
+	memset(s, 0, sizeof(*s));
+	return (-1);
+}
+
+/*
  * SLEEP: ask the monitor to sleep the machine; it answers on the wake.
  * 0, or -1 with the monitor's reason, or why it could not be asked, in
  * err.  An error's words are read whole, so the stream stays in step.

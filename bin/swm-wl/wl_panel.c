@@ -1472,9 +1472,9 @@ static int		 f8_bat = F2_NONE;	/* percent */
 static char		 f8_bat_status[16];
 static long long	 f8_bat_mw = F2_NONE;	/* its draw, milliwatts */
 static long long	 f8_bat_min = F2_NONE;	/* to empty or to full */
-static int		 f8_fan = F2_NONE;	/* rpm */
-static char		 f8_fan_name[32], f8_fan_path[64];
-static bool		 f8_fan_looked;
+/* The fans, from the monitor (FAN_STATUS): its last pass, each 5 s. */
+static struct helper_fan_status	 f8fs;
+static bool			 f8fs_ok;
 
 /*
  * The graphs' rings, once a second: the whole machine's cpu in tenths
@@ -1703,51 +1703,6 @@ f8_battery(void)
 	(void)closedir(dir);
 }
 
-/*
- * The fan, fan1_input of the first hwmon of these kinds, found once: a
- * desktop's Super I/O and monitor chips.  A laptop's fan is its EC's or
- * SMM's (thinkpad, asus-wmi, dell_smm), which runs firmware on each
- * read, and a GPU's its firmware's: none of those, on the compositor's
- * loop once a second: register-read fans only.  Not all of these
- * read registers either: nct6775 on some ASUS and MSI boards reads
- * through ACPI WMI, and the nct7 and w83 parts on I2C are SMBus
- * transfers; the dom0 kernel builds none of them now.
- */
-static void
-f8_fan_find(void)
-{
-	static const char	*chip[] = { "nct6", "nct7", "it8", "f71",
-				    "w83" };
-	char			 path[64], name[32];
-	FILE			*f;
-	size_t			 j;
-	int			 i;
-
-	f8_fan_looked = true;
-	for (i = 0; i < 32; i++) {
-		(void)snprintf(path, sizeof(path),
-		    "/sys/class/hwmon/hwmon%d/name", i);
-		if ((f = fopen(path, "re")) == NULL)
-			continue;
-		name[0] = '\0';
-		if (fgets(name, sizeof(name), f) != NULL)
-			name[strcspn(name, "\n")] = '\0';
-		(void)fclose(f);
-		for (j = 0; j < sizeof(chip) / sizeof(chip[0]); j++)
-			if (strncmp(name, chip[j], strlen(chip[j])) == 0)
-				break;
-		if (j == sizeof(chip) / sizeof(chip[0]))
-			continue;
-		(void)snprintf(path, sizeof(path),
-		    "/sys/class/hwmon/hwmon%d/fan1_input", i);
-		if (access(path, R_OK) != 0)
-			continue;
-		(void)strlcpy(f8_fan_path, path, sizeof(f8_fan_path));
-		(void)strlcpy(f8_fan_name, name, sizeof(f8_fan_name));
-		return;
-	}
-}
-
 /* The number after key in /proc/meminfo, in MiB, or F2_NONE. */
 static long long
 f8_meminfo(const char *key)
@@ -1781,14 +1736,7 @@ f8_sample(void)
 	f8_cache = f8_meminfo("Cached");
 	f8_swap = f8_meminfo("SwapTotal");
 	f8_swap_free = f8_meminfo("SwapFree");
-	if (!f8_fan_looked)
-		f8_fan_find();
-	f8_fan = F2_NONE;
-	if (f8_fan_path[0] != '\0' && (f = fopen(f8_fan_path, "re")) != NULL) {
-		if (fscanf(f, "%d", &f8_fan) != 1 || f8_fan < 0)
-			f8_fan = F2_NONE;
-		(void)fclose(f);
-	}
+	f8fs_ok = privsep_fan_status(&f8fs) == 0;
 	f8_load[0] = '\0';
 	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
 		if (fgets(line, sizeof(line), f) != NULL &&
@@ -1830,7 +1778,9 @@ f8_sample(void)
 static void
 f8_line(char *raw, size_t len, int idx)
 {
-	char	a[64], b[64], c[32], d[32];
+	char		a[64], b[64], c[32], d[32];
+	size_t		o;
+	uint32_t	i;
 
 	switch (idx) {
 	case 0:
@@ -1898,15 +1848,36 @@ f8_line(char *raw, size_t len, int idx)
 			    f6_gib(b, sizeof(b), f8_swap));
 		break;
 	case 10:
-		if (f8_fan_path[0] == '\0')
+		/* Each hwmon's name, then its fans: "dell_smm 3104 3087". */
+		if (!f8fs_ok) {
 			(void)snprintf(raw, len, "  fan       not read: no "
-			    "register-read fan");
-		else if (f8_fan == F2_NONE)
-			(void)snprintf(raw, len, "  fan       -   %.16s",
-			    f8_fan_name);
-		else
-			(void)snprintf(raw, len, "  fan       %d rpm   %.16s",
-			    f8_fan, f8_fan_name);
+			    "monitor to ask");
+			break;
+		}
+		if (f8fs.n == 0) {
+			(void)snprintf(raw, len, "  fan       none the kernel "
+			    "reads");
+			break;
+		}
+		o = (size_t)snprintf(raw, len, "  fan      ");
+		for (i = 0; i < f8fs.n && o < len; i++) {
+			if (i == 0 || strcmp(f8fs.f[i].name,
+			    f8fs.f[i - 1].name) != 0)
+				o += (size_t)snprintf(raw + o, len - o,
+				    " %.16s", f8fs.f[i].name);
+			if (o >= len)
+				break;
+			if (f8fs.f[i].rpm == HELPER_FAN_ASLEEP)
+				o += (size_t)snprintf(raw + o, len - o,
+				    " asleep");
+			else if (f8fs.f[i].rpm == HELPER_FAN_UNREAD)
+				o += (size_t)snprintf(raw + o, len - o, " -");
+			else
+				o += (size_t)snprintf(raw + o, len - o, " %u",
+				    f8fs.f[i].rpm);
+		}
+		if (o < len)
+			(void)snprintf(raw + o, len - o, " rpm");
 		break;
 	case 7:
 		if (f8_up == F2_NONE)

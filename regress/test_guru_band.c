@@ -1041,6 +1041,81 @@ cells(const char *name, int x0, int y0, int x1, int y1)
  */
 #define F8_CORE_CELLS	131, 382, 729, 398
 #define F8_FAN		462, 478
+#define F8_FAN_Y0	462
+#define F8_FAN_Y1	478
+#define F8_TEXT_COL	3	/* a line's first cell: its text's column 0 */
+
+/* A sysfs file's first line, its newline cut, into buf ("" for none). */
+static void
+sys_line(const char *path, char *buf, size_t len)
+{
+	FILE	*f;
+
+	buf[0] = '\0';
+	if ((f = fopen(path, "re")) == NULL)
+		return;
+	if (fgets(buf, (int)len, f) == NULL)
+		buf[0] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	(void)fclose(f);
+}
+
+/*
+ * The length, in cells, of the fan line F8 draws from the monitor's pass
+ * on this host: "  fan      ", then each hwmon's name (16 at most) where
+ * it changes and each fan's rpm, "-" or "asleep", then " rpm" -- the
+ * hwmons and the fans in number order, HELPER_FANS (16) at most, a fan's
+ * file its hwmon's or its device's, a suspended device's fan not read, as
+ * monitor_fans takes them.  The line for no fan at all, "none the kernel
+ * reads", is 33.
+ */
+static int
+fan_line_len(void)
+{
+	char		 path[160], name[64], prev[64] = "", pm[16], v[32];
+	const char	*sub;
+	int		 h, c, n = 0, len = 11, own;
+
+	for (h = 0; h < 64 && n < 16; h++) {
+		own = 0;
+		for (c = 1; c <= 16 && !own; c++) {
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/hwmon/hwmon%d/fan%d_input", h, c);
+			own = access(path, F_OK) == 0;
+		}
+		sub = own ? "" : "/device";
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/hwmon/hwmon%d/name", h);
+		if (access(path, F_OK) != 0)
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/hwmon/hwmon%d/device/name", h);
+		sys_line(path, name, sizeof(name));
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/hwmon/hwmon%d/device/power/runtime_status", h);
+		sys_line(path, pm, sizeof(pm));
+		for (c = 1; c <= 16 && n < 16; c++) {
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/hwmon/hwmon%d%s/fan%d_input", h, sub,
+			    c);
+			if (access(path, F_OK) != 0)
+				continue;
+			if (n == 0 || strcmp(name, prev) != 0)
+				len += 1 + (int)strnlen(name, 16);
+			(void)strlcpy(prev, name, sizeof(prev));
+			n++;
+			if (strcmp(pm, "suspended") == 0) {
+				len += 7;		/* " asleep" */
+				continue;
+			}
+			sys_line(path, v, sizeof(v));
+			if (v[0] >= '0' && v[0] <= '9')
+				len += 1 + (int)strspn(v, "0123456789");
+			else
+				len += 2;		/* " -" */
+		}
+	}
+	return (n == 0 ? 33 : len + 4);
+}
 /*
  * F7, one row apart: its first USB device, line 15, row 19: y 382..398
  * (the test boxes have one); its first output, line 24, row 28: y
@@ -1492,6 +1567,23 @@ root_panel_legs(void)
 	    rows("PF6head", F6_IMG_HEAD) == 1 &&
 	    rows("PF6img", F6_IMAGE) == 1,
 	    "F6 has live's row among the sessions' images, from DISK_STATUS");
+	/*
+	 * F8's fans from the monitor's pass (FAN_STATUS): this
+	 * host's fans, read here as the monitor reads them, make the line F8
+	 * draws: its last cells lit and none past them, which the line with
+	 * no monitor (39 cells) is not, nor a line of other fans.  Its rpm
+	 * are read again by then: a digit more or less moves the end a cell.
+	 */
+	i = fan_line_len();
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 6: closed", 0) && alt("F8") == 0 &&
+	    seen(log, "panel 8: open", 0) &&
+	    cells("PF8end", (F8_TEXT_COL + i - 3) * 10, F8_FAN_Y0,
+	    (F8_TEXT_COL + i) * 10, F8_FAN_Y1) == 1 &&
+	    cells("PF8past", (F8_TEXT_COL + i + 2) * 10, F8_FAN_Y0, 1270,
+	    F8_FAN_Y1) == 0 &&
+	    lines(log, "bad fan-status response") == 0,
+	    "F8 draws this host's fans from the monitor, each hwmon's");
 	stop();
 }
 
