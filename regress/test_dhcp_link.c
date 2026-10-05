@@ -77,7 +77,7 @@ static int	tests;
 	}								\
 } while (0)
 
-#define PLAN		28		/* the checks every leg makes */
+#define PLAN		29		/* the checks every leg makes */
 #define MIN_MS		(NET_DHCP_BACKOFF_MIN * 1000)
 #define LEASE_ADDR	"10.9.0.50"
 
@@ -665,6 +665,42 @@ leg_long(void)
 	return (0);
 }
 
+/* Has the engine ended (its socket gone)? */
+static int
+engine_dead(void)
+{
+	return (L.dead);
+}
+
+/*
+ * flapping: no offer ever (silentdisc), no address, the link flapped
+ * every FLAP_EVERY_MS, less than NET_DHCP_SELECT_MAX: the engine still
+ * ends for no offer that long after its first DISCOVER, so the monitor
+ * can pick another NIC -- an edge asks again, it does not restart the
+ * wait.
+ */
+#define FLAP_EVERY_MS	20000
+static int
+leg_flapping(void)
+{
+	long long	t, end;
+	int		flaps = 0;
+
+	if (leg_up("silentdisc", 3600) != 0)
+		return (leg_skip("flapping"));
+	t = e2e_ms();
+	end = t + NET_DHCP_SELECT_MAX * 1000 + NET_DHCP_BACKOFF_MAX * 1000;
+	while (!L.dead && e2e_ms() < end)
+		if (!pump(FLAP_EVERY_MS, engine_dead) && flap(300) == 0)
+			flaps++;
+	CHECK(L.dead && flaps >= NET_DHCP_SELECT_MAX * 1000 / FLAP_EVERY_MS -
+	    1 && L.nedge >= flaps && count(NULL, t) >= 2,
+	    "flapping: no offer, edges inside NET_DHCP_SELECT_MAX: the engine "
+	    "still ends, timed from its first DISCOVER");
+	leg_down();
+	return (0);
+}
+
 /* rebootforeign: an ACK for another address ignored; then SELECTING. */
 static int
 leg_foreign(void)
@@ -926,6 +962,7 @@ main(int argc, char *argv[])
 	skips += leg_dark();
 	skips += leg_foreign();
 	skips += leg_long();
+	skips += leg_flapping();
 	skips += leg_expiry();
 	skips += leg_renew("renew", 0);
 	skips += leg_renew("rebind", 1);

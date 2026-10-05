@@ -567,7 +567,8 @@ struct engine {
 	uint32_t		addr;
 	struct net_dhcp_reply	offer;
 	long long		next, t1, t2, expiry;	/* ms */
-	long long		select_start;		/* ms */
+	/* The first DISCOVER since the last lease (0: none yet), ms. */
+	long long		select_start;
 	long long		disc;			/* the last DISCOVER */
 };
 
@@ -675,6 +676,7 @@ engine_bind(struct engine *e, const struct net_dhcp_reply *rp, long long now)
 
 	e->addr = rp->yiaddr;
 	e->state = S_BOUND;
+	e->select_start = 0;
 	e->t1 = now + (long long)t1 * 1000;
 	e->t2 = now + (long long)t2 * 1000;
 	e->expiry = now + (long long)lease * 1000;
@@ -712,7 +714,15 @@ engine_timeout(struct engine *e, long long now)
 		engine_xid(e);
 		e->backoff = NET_DHCP_BACKOFF_MIN;
 		e->state = S_SELECTING;
-		e->select_start = now;
+		/*
+		 * The wait for an offer runs from the first DISCOVER, not
+		 * from an edge: a link that flaps faster than
+		 * NET_DHCP_SELECT_MAX would hold a NIC with no server for
+		 * ever, and the monitor never picks another.  A lease
+		 * bound starts it again.
+		 */
+		if (e->select_start == 0)
+			e->select_start = now;
 		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
 		e->disc = now;
 		e->next = now + e->backoff * 1000;
