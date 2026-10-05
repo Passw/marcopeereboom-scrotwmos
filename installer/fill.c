@@ -858,11 +858,38 @@ out:
 	return (rc);
 }
 
+/*
+ * The prompt: the session's name (a world's own session is the world's)
+ * and the directory, for the login shell foot runs (login-shell=yes),
+ * bash or loksh, from /etc/profile.  The name is the parser's, letters,
+ * digits and '-': nothing a shell reads inside single quotes.
+ */
+static int
+root_prompt(int rootfd, const char *session)
+{
+	char	buf[128];
+	int	d, n, rc;
+
+	n = snprintf(buf, sizeof(buf), "# scrotwmos: the session, the "
+	    "directory.\nPS1='%s:\\W \\$ '\n", session);
+	if (n < 0 || (size_t)n >= sizeof(buf) ||
+	    !answer_valid_world_name(session) ||
+	    dirs_in(rootfd, "etc/profile.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/profile.d")) < 0) {
+		warnx("etc/profile.d/scrotwmos-prompt.sh in the image");
+		return (-1);
+	}
+	rc = file_at(d, "scrotwmos-prompt.sh", buf, (size_t)n, 0644);
+	(void)close(d);
+	return (rc);
+}
+
 int
 fill_root_files(int rootfd, const char *mnt, const char *own,
     const char *session, int home, int rescue)
 {
 	if (root_locale(rootfd) != 0 || root_desktop(rootfd) != 0 ||
+	    root_prompt(rootfd, session) != 0 ||
 	    root_session(rootfd, mnt, own, session, home, rescue) != 0)
 		return (-1);
 	return (0);
@@ -921,6 +948,37 @@ copy_tree(const char *from, const char *to, uid_t uid)
 	return (rc);
 }
 
+/*
+ * The home's .bashrc: skel's (Void's) less its PS1, which bash reads
+ * after /etc/profile and so would hide the root's prompt
+ * (root_prompt).  uid's, as the rest of the home.  0, or -1.
+ */
+static int
+home_bashrc(const char *mnt, uid_t uid)
+{
+	static const char	rc[] = "# .bashrc\n\n"
+	    "# If not running interactively, don't do anything\n"
+	    "[[ $- != *i* ]] && return\n\n"
+	    "alias ls='ls --color=auto'\n"
+	    "# The prompt: /etc/profile.d/scrotwmos-prompt.sh.\n";
+	int			d, fd, r;
+
+	if ((d = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	fd = regular_at(d, ".bashrc", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	(void)close(d);
+	if (fd < 0)
+		return (-1);
+	r = write(fd, rc, sizeof(rc) - 1) != (ssize_t)(sizeof(rc) - 1) ||
+	    fchown(fd, uid, uid) != 0 || fchmod(fd, 0644) != 0 ? -1 : 0;
+	if (close(fd) != 0)
+		r = -1;
+	if (r != 0)
+		warn(".bashrc in the home");
+	return (r);
+}
+
 /* A world home, or (share) the share's top. */
 static int
 fill_home(int argc, char **argv, int share)
@@ -947,6 +1005,7 @@ fill_home(int argc, char **argv, int share)
 		bad = chown(mnt, 0, (gid_t)uid) != 0 || chmod(mnt, 02770) != 0;
 	else
 		bad = copy_tree("/etc/skel", mnt, (uid_t)uid) != 0 ||
+		    home_bashrc(mnt, (uid_t)uid) != 0 ||
 		    chown(mnt, (uid_t)uid, (uid_t)uid) != 0 ||
 		    chmod(mnt, 0700) != 0;
 	if (bad) {

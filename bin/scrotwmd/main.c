@@ -1993,6 +1993,7 @@ bus_handle_spawn(struct bus_msg *msg)
 		char		*argv[4];
 		char		*envp[SPAWN_ENV_MAX];
 		const char	*shell;
+		int		 i;
 		sigset_t	 set;
 
 		(void)setsid();
@@ -2030,6 +2031,17 @@ bus_handle_spawn(struct bus_msg *msg)
 			_exit(1);
 
 		spawn_build_envp(envp, SPAWN_ENV_MAX, tokbuf);
+
+		/*
+		 * The program starts in its HOME, as a login would; one
+		 * that is not there, in /, where the agent is.
+		 */
+		for (i = 0; envp[i] != NULL; i++)
+			if (strncmp(envp[i], "HOME=", 5) == 0) {
+				if (chdir(envp[i] + 5) != 0)
+					(void)chdir("/");
+				break;
+			}
 
 		/*
 		 * Hard-code /bin/sh.  SHELL from environ may point

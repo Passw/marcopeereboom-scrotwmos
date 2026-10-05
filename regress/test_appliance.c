@@ -5578,7 +5578,7 @@ main(int argc, char **argv)
 	    NULL &&
 	    strstr(conf, "session_uid[ab]\t= 500001\n") != NULL &&
 	    strstr(conf, "session_pids_max[ab]\t= 8192\n") != NULL &&
-	    strstr(conf, "bar_format\t\t= marcob ") != NULL &&
+	    strstr(conf, "bar_format\t\t= marcob:+E:+I   ") != NULL &&
 	    conf_label(b.app.conf[0], "session_image", "ab", p,
 	    sizeof(p)) == 0 && strcmp(p, b.app.image[0].label) == 0;
 	conf = b.app.conf[3];		/* decoy: the VM */
@@ -6814,6 +6814,12 @@ main(int argc, char **argv)
 		got = slurp(p, &glen);
 		ok = ok && got != NULL &&
 		    strstr((char *)got, "font=Terminus") != NULL;
+		free(got);
+		/* The prompt: the session's name and the directory. */
+		at("fr/etc/profile.d/scrotwmos-prompt.sh", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL &&
+		    strstr((char *)got, "\nPS1='ab:\\W \\$ '\n") != NULL;
 		free(got);
 		at("fr/etc/resolv.conf", p, sizeof(p));
 		ok = ok && lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) &&
@@ -8507,6 +8513,14 @@ main(int argc, char **argv)
 				}
 				(void)closedir(d);
 			}
+			/* Its .bashrc sets no prompt: the root's shows. */
+			(void)snprintf(p, sizeof(p), "%s/.bashrc", home);
+			got = ok ? slurp(p, &glen) : NULL;
+			ok = ok && got != NULL &&
+			    strstr((char *)got, "PS1") == NULL &&
+			    lstat(p, &sb) == 0 &&
+			    sb.st_uid == APPLIANCE_SESSION_UID;
+			free(got);
 			dom0_umount(home, &dci);
 		}
 		/* The two homes are two keys: the A/B one is not rescue's. */

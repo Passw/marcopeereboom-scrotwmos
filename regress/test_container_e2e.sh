@@ -252,7 +252,7 @@ program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\
 bind[ffspawn]		= MOD+Shift+b
 program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --disable-gpu
 bind[crspawn]		= MOD+Shift+c
-program[rotest]		= sh -c 'touch /ro/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
+program[rotest]		= sh -c 'touch /ro/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW; [ "\$PWD" = "\$HOME" ] && echo SPAWN-IN-HOME || echo SPAWN-IN-\$PWD'
 bind[rotest]		= MOD+Shift+m
 program[tapp]		= /probe/wl_testapp -t tapp -c 336699 -e 'transient 300x200 stripes'
 bind[tapp]		= MOD+Shift+a
@@ -909,7 +909,8 @@ echo "--- test 6: mount policy (ro is ro, tmp is rw) ---"
 key m alt shift
 _i=0
 while [ $_i -lt 50 ]; do
-	grep -qE '] MOUNT-POLICY-(RO|RW)$' "$LOG" 2>/dev/null && break
+	# The probe's last line: the ones before it are in too.
+	grep -q '] SPAWN-IN-' "$LOG" 2>/dev/null && break
 	sleep 0.1
 	_i=$((_i + 1))
 done
@@ -926,6 +927,13 @@ if grep -q '] TMP-RW$' "$LOG"; then
 	pass "container /tmp writable"
 else
 	fail "container /tmp not writable"
+fi
+
+# A program starts in its HOME, not the agent's /.
+if grep -q '] SPAWN-IN-HOME$' "$LOG"; then
+	pass "a program starts in its HOME"
+else
+	fail "a program does not start in its HOME"
 fi
 
 # ── Test 7: frame path alive end to end ─────────────────────────────

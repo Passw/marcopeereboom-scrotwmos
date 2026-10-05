@@ -443,6 +443,7 @@ bar_replace_seq(char *fmt, char *fmtrep, struct swm_region *r, size_t *offrep,
     size_t sz)
 {
 	struct swm_win		*w, *cfw;
+	struct swm_session	*ss;
 	char			*ptr, *cur = fmt;
 	char			 tmp[SWM_BAR_MAX];
 	int			 size, num;
@@ -502,6 +503,12 @@ bar_replace_seq(char *fmt, char *fmtrep, struct swm_region *r, size_t *offrep,
 		break;
 	case 'D':
 		bar_workspace_name(tmp, sizeof tmp, r->ws, &limit);
+		break;
+	case 'E':
+		/* The workspace's session: "default" for session_default. */
+		ss = ws_spawn_session(r->ws);
+		bar_strlcat_esc(tmp, ss == NULL ? "" : ss == r->s->session_default ?
+		    "default" : ss->name, sizeof tmp, &limit);
 		break;
 	case 'F':
 		bar_window_state(tmp, sizeof tmp, cfw);

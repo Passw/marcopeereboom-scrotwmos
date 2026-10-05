@@ -119,7 +119,7 @@ session_default		= host
 bar_enabled		= 1
 bar_font		= Terminus:style=Bold:pixelsize=20
 bar_color		= $_color
-bar_format		= $_u   %a %b %e  %H:%M %Z
+bar_format		= $_u:+E:+I   %a %b %e  %H:%M %Z
 CONF
 		: > "$CONFDIR/$_u.fstab"
 		printf '%s\n' "$_u" > "$CONFDIR/$_u.hostname"

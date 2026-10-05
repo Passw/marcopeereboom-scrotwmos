@@ -56,7 +56,7 @@ session_default		= host
 bar_enabled		= 1
 bar_font		= Terminus:style=Bold:pixelsize=20
 bar_color		= $COLOR
-bar_format		= $HOST   %a %b %e  %H:%M %Z
+bar_format		= $HOST:+E:+I   %a %b %e  %H:%M %Z
 program[term]		= foot
 bind[term]		= MOD+Shift+Return
 program[edit]		= gvim

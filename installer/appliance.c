@@ -315,7 +315,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "session_default\t\t= %s\n"
 	    "bar_enabled\t\t= 1\n"
 	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
-	    "bar_format\t\t= %s   %%a %%b %%e  %%H:%%M %%Z\n"
+	    "bar_format\t\t= %s:+E:+I   %%a %%b %%e  %%H:%%M %%Z\n"
 	    "program[term]\t\t= foot\n"
 	    "bind[term]\t\t= MOD+Shift+Return\n", w->name, user);
 	if (answer_has_set(w->packages, "shell"))

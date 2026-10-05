@@ -2425,6 +2425,44 @@ TEST(ws_spawn_session_none_without_default)
 	ASSERT(ws_spawn_session(NULL) == NULL);
 }
 
+/* +E: the workspace's session, "default" for session_default, else none. */
+TEST(bar_session_of_workspace)
+{
+	struct swm_session	*ab, *dev;
+	char			*emsg = NULL, out[SWM_BAR_MAX];
+	char			 fmt[] = "marco:+E:+I";
+
+	init_test_env();
+	test_ws.idx = 3;
+	ab = session_find_or_create(&test_screen, "ab", &emsg);
+	dev = session_find_or_create(&test_screen, "development", &emsg);
+	test_screen.session_default = ab;
+	test_ws.session = NULL;
+	memset(out, 0, sizeof(out));
+	bar_replace(fmt, out, &test_region, sizeof(out));
+	ASSERT_STR_EQ(out, "marco:default:4");
+	test_ws.session = dev;
+	memset(out, 0, sizeof(out));
+	bar_replace(fmt, out, &test_region, sizeof(out));
+	ASSERT_STR_EQ(out, "marco:development:4");
+	/* Named the default by its workspace: still the default. */
+	test_ws.session = ab;
+	memset(out, 0, sizeof(out));
+	bar_replace(fmt, out, &test_region, sizeof(out));
+	ASSERT_STR_EQ(out, "marco:default:4");
+	/* A name with the bar's markup in it: escaped, as +D. */
+	test_ws.session = session_find_or_create(&test_screen, "a+b", &emsg);
+	memset(out, 0, sizeof(out));
+	bar_replace(fmt, out, &test_region, sizeof(out));
+	ASSERT_STR_EQ(out, "marco:a++b:4");
+	test_ws.session = NULL;
+	test_screen.session_default = NULL;
+	memset(out, 0, sizeof(out));
+	bar_replace(fmt, out, &test_region, sizeof(out));
+	ASSERT_STR_EQ(out, "marco::4");
+	session_cfg_cleanup(&test_screen);
+}
+
 TEST(session_default_cleared_on_cleanup)
 {
 	struct swm_session	*c;
@@ -2859,6 +2897,7 @@ main(void)
 	run_ws_spawn_session_uses_workspace();
 	run_ws_spawn_session_falls_to_default();
 	run_ws_spawn_session_none_without_default();
+	run_bar_session_of_workspace();
 	run_session_default_cleared_on_cleanup();
 	run_session_default_cleared_on_reload_reset();
 	run_swm_frame_clip_geometry();
