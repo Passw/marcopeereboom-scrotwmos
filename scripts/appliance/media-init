@@ -212,6 +212,8 @@ EOF
 EOF
 	[ "$KEY" = test ] && printf '\033[1;32m    %s\n\n' \
 	    "TEST MEDIA: the test key and test probes.  Never ship." > "$TTY"
+	[ "$NOTREL" = no ] && printf '\033[1;32m    %s\n\n' \
+	    "NIGHTLY MEDIA: not a release.  For testing only." > "$TTY"
 	printf '\033[0;32m' > "$TTY"
 }
 
@@ -233,6 +235,7 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 : > "$LOG"
 chmod 0600 "$LOG"
 KEY=$(sed -n 's/^key=//p' /etc/scrotwmos-media 2>/dev/null)
+NOTREL=$(sed -n 's/^release=//p' /etc/scrotwmos-media 2>/dev/null)
 # The proof: under qemu, on TEST media only, the plan comes by fw_cfg.
 PROOF=
 if [ "$KEY" = test ] && [ -r "$FW/swmplan/raw" ]; then

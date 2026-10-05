@@ -180,27 +180,15 @@ env_num(const char *name, unsigned long long def, unsigned long long max)
 static uint32_t
 env_version(const char *name, uint32_t def)
 {
-	const char		*v;
-	char			*end;
-	unsigned long long	 part[3];
-	int			 i;
+	const char	*v;
+	uint32_t	 n;
 
 	if ((v = getenv(name)) == NULL || strchr(v, '.') == NULL)
 		return ((uint32_t)env_num(name, def, UINT32_MAX));
-	for (i = 0; i < 3; i++) {
-		/* Digits only: strtoull would take a sign and leading space. */
-		if (*v < '0' || *v > '9')
-			goto bad;
-		errno = 0;
-		part[i] = strtoull(v, &end, 10);
-		if (errno != 0 || part[i] > (i == 0 ? 0xffffULL : 0xffULL) ||
-		    *end != (i == 2 ? '\0' : '.'))
-			goto bad;
-		v = end + 1;
-	}
-	return ((uint32_t)(part[0] << 16 | part[1] << 8 | part[2]));
-bad:
-	errx(2, "%s: not a number up to %u, nor a.b.c", name, UINT32_MAX);
+	if (keys_image_version(v, &n) != 0)
+		errx(2, "%s: not a number up to %u, nor a.b.c", name,
+		    UINT32_MAX);
+	return (n);
 }
 
 /*

@@ -46,6 +46,13 @@ const int	pinned_is_test = 1;
 #else
 const int	pinned_is_test = 0;
 #endif
+/* A key directory marked not-a-release (lib/libkeys/release.mk). */
+#ifdef SWM_PINNED_PK_NOT_RELEASE
+#pragma message "key.c: building with a key that is not a release's (not-a-release)"
+const int	pinned_not_release = 1;
+#else
+const int	pinned_not_release = 0;
+#endif
 /* A short initializer would zero-pad the key without a word. */
 _Static_assert(sizeof((const uint8_t[])SWM_PINNED_PK) == KEYS_SIGN_PK_LEN,
     "SWM_PINNED_PK is not KEYS_SIGN_PK_LEN bytes");

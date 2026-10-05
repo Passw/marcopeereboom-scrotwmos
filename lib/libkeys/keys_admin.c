@@ -29,7 +29,10 @@
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_secretbox */
+#include "lib/libsignify/file.h"
 
+#include <errno.h>
+#include <stdio.h>	/* snprintf */
 #include <stdlib.h>	/* abort, malloc, free */
 #include <string.h>
 #include <unistd.h>	/* getentropy */
@@ -404,4 +407,127 @@ keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
 		return (0);
 	memcpy(out, sm, KEYS_SIG_LEN);
 	return (imglen + KEYS_IMAGE_PREFIX_LEN);
+}
+
+/*
+ * signify's key files (signify.c): a pubkey is pkalg "Ed", keynum[8] and
+ * the key; a secret key is pkalg "Ed", kdfalg "BK", kdfrounds (big-endian,
+ * 0 for none), salt[16], checksum[8] (the first bytes of the SHA-512 of the
+ * secret key), keynum[8] and the secret key, XORed with bcrypt_pbkdf's
+ * output when it has a passphrase.
+ */
+#define SIGNIFY_PUB_LEN		(2 + 8 + KEYS_SIGN_PK_LEN)
+#define SIGNIFY_SALT_LEN	16
+#define SIGNIFY_SUM_LEN		8
+#define SIGNIFY_SEC_LEN		(2 + 2 + 4 + SIGNIFY_SALT_LEN + \
+				    SIGNIFY_SUM_LEN + 8 + KEYS_SIGN_SK_LEN)
+/* Room for any signify file's body, so a key of the other kind is named. */
+#define SIGNIFY_BODY_MAX	256
+
+/* As keys.h says: a whole number, or a.b.c packed. */
+int
+keys_image_version(const char *s, uint32_t *v)
+{
+	unsigned long long	 part[3];
+	char			*end;
+	int			 i, n;
+
+	n = strchr(s, '.') == NULL ? 1 : 3;
+	for (i = 0; i < n; i++) {
+		/* Digits only: strtoull would take a sign and leading space. */
+		if (*s < '0' || *s > '9')
+			return (-1);
+		errno = 0;
+		part[i] = strtoull(s, &end, 10);
+		if (errno != 0 || part[i] > (n == 1 ? 0xffffffffULL :
+		    i == 0 ? 0xffffULL : 0xffULL) ||
+		    *end != (i == n - 1 ? '\0' : '.'))
+			return (-1);
+		s = end + 1;
+	}
+	*v = n == 1 ? (uint32_t)part[0] :
+	    (uint32_t)(part[0] << 16 | part[1] << 8 | part[2]);
+	return (0);
+}
+
+int
+keys_signify_pubkey(const char *path, uint8_t pk[KEYS_SIGN_PK_LEN],
+    char *err, size_t errlen)
+{
+	uint8_t	buf[SIGNIFY_BODY_MAX];
+	int	n;
+
+	memset(pk, 0, KEYS_SIGN_PK_LEN);
+	if ((n = signify_read(path, buf, sizeof(buf), err, errlen)) < 0)
+		return (-1);
+	if (n != SIGNIFY_PUB_LEN || memcmp(buf, "Ed", 2) != 0) {
+		snprintf(err, errlen, "%s: not a signify public key", path);
+		return (-1);
+	}
+	memcpy(pk, buf + 10, KEYS_SIGN_PK_LEN);
+	return (0);
+}
+
+int
+keys_signify_seckey(const char *path, const char *pass,
+    uint8_t sk[KEYS_SIGN_SK_LEN], char *err, size_t errlen)
+{
+	uint8_t		buf[SIGNIFY_BODY_MAX], pad[KEYS_SIGN_SK_LEN];
+	uint8_t		sum[crypto_hash_BYTES], d = 0;
+	const uint8_t	*salt = buf + 8, *want = buf + 24;
+	uint8_t		*key = buf + 40;
+	uint32_t	rounds;
+	size_t		i;
+	int		n, rv = -1;
+
+	memset(sk, 0, KEYS_SIGN_SK_LEN);
+	if ((n = signify_read(path, buf, sizeof(buf), err, errlen)) < 0)
+		goto out;
+	if (n != SIGNIFY_SEC_LEN || memcmp(buf, "Ed", 2) != 0 ||
+	    memcmp(buf + 2, "BK", 2) != 0) {
+		snprintf(err, errlen, "%s: not a signify secret key", path);
+		goto out;
+	}
+	rounds = (uint32_t)buf[4] << 24 | (uint32_t)buf[5] << 16 |
+	    (uint32_t)buf[6] << 8 | buf[7];
+	if ((rounds == 0) != (pass == NULL)) {
+		snprintf(err, errlen, "%s: %s", path, rounds == 0 ?
+		    "has no passphrase" : "has a passphrase");
+		rv = -2;
+		goto out;
+	}
+	/* As keys.wrap's slots are held: a hostile count would hang here. */
+	if (rounds > KEYS_MAX_ROUNDS) {
+		snprintf(err, errlen, "%s: %u bcrypt rounds, past %u", path,
+		    rounds, KEYS_MAX_ROUNDS);
+		goto out;
+	}
+	if (pass != NULL && *pass == '\0') {
+		snprintf(err, errlen, "%s: an empty passphrase", path);
+		goto out;
+	}
+	if (rounds != 0) {
+		if (bcrypt_pbkdf(pass, strlen(pass), salt, SIGNIFY_SALT_LEN,
+		    pad, sizeof(pad), rounds) != 0) {
+			snprintf(err, errlen, "%s: bcrypt_pbkdf failed", path);
+			goto out;
+		}
+		for (i = 0; i < KEYS_SIGN_SK_LEN; i++)
+			key[i] ^= pad[i];
+	}
+	crypto_hash(sum, key, KEYS_SIGN_SK_LEN);
+	for (i = 0; i < SIGNIFY_SUM_LEN; i++)
+		d |= sum[i] ^ want[i];
+	if (d != 0) {
+		snprintf(err, errlen, "%s: %s", path, rounds != 0 ?
+		    "the wrong passphrase" : "a damaged key");
+		goto out;
+	}
+	memcpy(sk, key, KEYS_SIGN_SK_LEN);
+	rv = 0;
+out:
+	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(pad, sizeof(pad));
+	explicit_bzero(sum, sizeof(sum));
+	return (rv);
 }

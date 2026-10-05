@@ -48,15 +48,17 @@ SRCS = alert.c session.c session_uid.c session_caps.c seccomp.c seccomp_app.c db
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
 OBJS += $(B)/sha256.o
-# The in-process signify verifier kernel_blob.c uses: our glue (verify.c,
-# built with our warnings) over the vendored OpenBSD ed25519 + sha512,
+# The in-process signify verifier kernel_blob.c uses: our glue (verify.c
+# and file.c, the format it reads, built with our warnings) over the
+# vendored OpenBSD ed25519 + sha512,
 # which is compiled verbatim -- with upstream's warnings, not ours -- so
 # the files stay byte-identical to lib/libsignify/VENDOR.  sha512.c is
 # -DSHA512_SMALL for the self-contained C block; compat.h supplies the
 # libc-internal macros it and sha2.h use.
 SIGDIR = ../libsignify
 SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
-OBJS += $(B)/verify.o $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
+OBJS += $(B)/verify.o $(B)/sigfile.o
+OBJS += $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 # -DVERIFYONLY drops the vendored sign/keypair code (and its arc4random_buf
 # dependency) at the preprocessor, so the verifier carries verify only.
 SIGVCFLAGS = -I../.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
@@ -74,6 +76,9 @@ $(B)/sha256.o: ../libdigest/sha256.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/verify.o: $(SIGDIR)/verify.c | $(B)
+	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
+
+$(B)/sigfile.o: $(SIGDIR)/file.c | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
 $(B)/sig_%.o: $(SIGDIR)/%.c | $(B)

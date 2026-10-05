@@ -29,13 +29,19 @@
  * unknown type; the signed image: its header laid big-endian where keys.h
  * says, the decoder's refusals, the key number's known answer, sign's
  * fields, fresh nonce and digest, verify's refusal of every tamper, a
- * wrong key, key number or length; and arc4random_buf is libc's (no
- * zeros), not one of ours.  Links libkeys; low bcrypt rounds keep it fast.
+ * wrong key, key number or length; the signify key files read, against
+ * signify/ (RFC 8032 test 1's key, written by another implementation):
+ * the key with and without its passphrase, and every refusal; and
+ * arc4random_buf is libc's (no zeros), not one of ours.  Links libkeys;
+ * low bcrypt rounds keep it fast.
  */
 
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/aead.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"	/* the NaCl primitives, for KATs */
+#include "lib/libsignify/file.h"
+
+#include <sys/stat.h>
 
 #include <err.h>
 #include <signal.h>
@@ -1543,6 +1549,223 @@ test_firmware(void)
 	}
 }
 
+/* A file of len bytes at path; the run stops if it cannot be made. */
+static void
+put_file(const char *path, const void *buf, size_t len)
+{
+	FILE	*f;
+
+	if ((f = fopen(path, "w")) == NULL ||
+	    fwrite(buf, 1, len, f) != len || fclose(f) != 0)
+		err(1, "%s", path);
+}
+
+/* blob as a signify file at path: a comment line, then its base64. */
+static void
+put_signify(const char *path, const uint8_t *blob, size_t len)
+{
+	static const char	 b64[] =
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char			 s[512];
+	size_t			 i, o;
+	uint32_t		 v;
+
+	o = (size_t)snprintf(s, sizeof(s), "untrusted comment: regress\n");
+	for (i = 0; i < len; i += 3) {
+		v = (uint32_t)blob[i] << 16;
+		if (i + 1 < len)
+			v |= (uint32_t)blob[i + 1] << 8;
+		if (i + 2 < len)
+			v |= blob[i + 2];
+		s[o++] = b64[v >> 18 & 63];
+		s[o++] = b64[v >> 12 & 63];
+		s[o++] = i + 1 < len ? b64[v >> 6 & 63] : '=';
+		s[o++] = i + 2 < len ? b64[v & 63] : '=';
+	}
+	s[o++] = '\n';
+	put_file(path, s, o);
+}
+
+/*
+ * Key files damaged or malformed, made from signify/'s (layout: pkalg 0,
+ * kdfalg 2, rounds 4, salt 8, checksum 24, keynum 32, key 40; a pubkey's
+ * key at 10), each refused for its own reason: the checksum and the seed
+ * each fail the checksum, not the public half; a truncated key, another
+ * kdf, too many rounds, another pkalg; and what signify_read refuses.
+ */
+static void
+test_signify_damage(void)
+{
+	char	 dir[] = "/tmp/test_keys.XXXXXX", path[64], why[256];
+	char	 big[5000];
+	uint8_t	 sec[104], pub[42], b[104], sk[KEYS_SIGN_SK_LEN];
+	uint8_t	 pk[KEYS_SIGN_PK_LEN];
+
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	(void)snprintf(path, sizeof(path), "%s/k", dir);
+	if (signify_read("signify/test-release.sec", sec, sizeof(sec), why,
+	    sizeof(why)) != (int)sizeof(sec) ||
+	    signify_read("signify/test-release.pub", pub, sizeof(pub), why,
+	    sizeof(why)) != (int)sizeof(pub))
+		errx(1, "signify/: %s", why);
+
+	memcpy(b, sec, sizeof(b));
+	b[24] ^= 1;
+	put_signify(path, b, sizeof(b));
+	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	    strstr(why, "a damaged key") != NULL,
+	    "signify: a checksum byte changed: a damaged key");
+	memcpy(b, sec, sizeof(b));
+	b[40] ^= 1;
+	put_signify(path, b, sizeof(b));
+	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	    strstr(why, "a damaged key") != NULL,
+	    "signify: a seed byte changed: a damaged key");
+	put_signify(path, sec, sizeof(sec) - 1);
+	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	    strstr(why, "not a signify secret key") != NULL,
+	    "signify: a secret key a byte short: refused");
+	memcpy(b, sec, sizeof(b));
+	b[2] = 'X';
+	put_signify(path, b, sizeof(b));
+	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	    strstr(why, "not a signify secret key") != NULL,
+	    "signify: a kdf not bcrypt's: refused");
+	memcpy(b, sec, sizeof(b));
+	b[7] = KEYS_MAX_ROUNDS + 1;
+	put_signify(path, b, sizeof(b));
+	check(keys_signify_seckey(path, "x", sk, why, sizeof(why)) == -1 &&
+	    strstr(why, "bcrypt rounds") != NULL,
+	    "signify: rounds past KEYS_MAX_ROUNDS: refused, none run");
+	memcpy(b, pub, sizeof(pub));
+	b[0] = 'X';
+	put_signify(path, b, sizeof(pub));
+	check(keys_signify_pubkey(path, pk, why, sizeof(why)) == -1 &&
+	    strstr(why, "not a signify public key") != NULL,
+	    "signify: a public key of another pkalg: refused");
+
+	put_file(path, "untrusted comment: x\n!!!!\n", 26);
+	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	    strstr(why, "malformed base64") != NULL,
+	    "signify_read: malformed base64: refused");
+	put_file(path, "untrusted comment: x", 20);
+	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	    strstr(why, "no base64 line") != NULL,
+	    "signify_read: no newline: refused");
+	put_file(path, "", 0);
+	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	    strstr(why, "empty or too large") != NULL,
+	    "signify_read: an empty file: refused");
+	memset(big, 'A', sizeof(big));
+	big[10] = '\n';
+	put_file(path, big, sizeof(big));
+	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	    strstr(why, "empty or too large") != NULL,
+	    "signify_read: a file past its bound: refused");
+	check(signify_read(dir, b, sizeof(b), why, sizeof(why)) == -1 &&
+	    strstr(why, "not a regular file") != NULL,
+	    "signify_read: a directory: refused");
+
+	(void)unlink(path);
+	(void)rmdir(dir);
+}
+
+/*
+ * The signify key files (keys_signify_seckey, keys_signify_pubkey), read
+ * from signify/: RFC 8032 test 1's key -- the TEST release key -- as
+ * signify keeps it, written by another implementation; one secret key
+ * without a passphrase, one with "regress" (16 rounds).  Run from regress/.
+ */
+static void
+test_signify(void)
+{
+	static const uint8_t	want[KEYS_SIGN_SK_LEN] = {
+		    0x9d,0x61,0xb1,0x9d,0xef,0xfd,0x5a,0x60,
+		    0xba,0x84,0x4a,0xf4,0x92,0xec,0x2c,0xc4,
+		    0x44,0x49,0xc5,0x69,0x7b,0x32,0x69,0x19,
+		    0x70,0x3b,0xac,0x03,0x1c,0xae,0x7f,0x60,
+		    0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,
+		    0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,
+		    0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,
+		    0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a
+	};
+	uint8_t	sk[KEYS_SIGN_SK_LEN], pk[KEYS_SIGN_PK_LEN];
+	char	why[256];
+
+	check(keys_signify_seckey("signify/test-release.sec", NULL, sk, why,
+	    sizeof(why)) == 0 && eq(sk, want, sizeof(want)),
+	    "signify: a secret key without a passphrase: RFC 8032 test 1's");
+	check(keys_signify_seckey("signify/test-release-pass.sec", "regress",
+	    sk, why, sizeof(why)) == 0 && eq(sk, want, sizeof(want)),
+	    "signify: a secret key with its passphrase: RFC 8032 test 1's");
+	memset(sk, 0xa5, sizeof(sk));
+	check(keys_signify_seckey("signify/test-release-pass.sec", "regres",
+	    sk, why, sizeof(why)) == -1 && all_zero(sk, sizeof(sk)) &&
+	    strstr(why, "the wrong passphrase") != NULL,
+	    "signify: the wrong passphrase: refused, the key zeroed");
+	check(keys_signify_seckey("signify/test-release-pass.sec", "", sk,
+	    why, sizeof(why)) == -1 && all_zero(sk, sizeof(sk)) &&
+	    strstr(why, "an empty passphrase") != NULL,
+	    "signify: an empty passphrase: refused");
+	check(keys_signify_seckey("signify/test-release-pass.sec", NULL, sk,
+	    why, sizeof(why)) == -2 && all_zero(sk, sizeof(sk)),
+	    "signify: a key with a passphrase, none given: -2");
+	check(keys_signify_seckey("signify/test-release.sec", "regress", sk,
+	    why, sizeof(why)) == -2 && all_zero(sk, sizeof(sk)),
+	    "signify: a key without one, one given: -2");
+	check(keys_signify_seckey("signify/test-release.pub", NULL, sk, why,
+	    sizeof(why)) == -1 && strstr(why, "not a signify secret key") !=
+	    NULL, "signify: a public key is not a secret key");
+	check(keys_signify_seckey("signify/none.sec", NULL, sk, why,
+	    sizeof(why)) == -1, "signify: no file: refused");
+	check(keys_signify_pubkey("signify/test-release.pub", pk, why,
+	    sizeof(why)) == 0 && eq(pk, want + KEYS_SIGN_SK_LEN -
+	    KEYS_SIGN_PK_LEN, KEYS_SIGN_PK_LEN),
+	    "signify: the public key: RFC 8032 test 1's");
+	memset(pk, 0xa5, sizeof(pk));
+	check(keys_signify_pubkey("signify/test-release.sec", pk, why,
+	    sizeof(why)) == -1 && all_zero(pk, sizeof(pk)),
+	    "signify: a secret key is not a public key, the key zeroed");
+	test_signify_damage();
+}
+
+/*
+ * keys_image_version: a whole number up to UINT32_MAX as it is, a.b.c
+ * packed, each part at its bound and one past it, and what is neither.
+ */
+static void
+test_image_version(void)
+{
+	static const struct {
+		const char	*s;
+		int		 rv;
+		uint32_t	 v;
+	} t[] = {
+		{ "0", 0, 0 }, { "7", 0, 7 }, { "4294967295", 0, 0xffffffffU },
+		{ "4294967296", -1, 0 }, { "0.0.1", 0, 1 },
+		{ "1.2.3", 0, 0x010203 }, { "65535.255.255", 0, 0xffffffffU },
+		{ "65536.0.0", -1, 0 }, { "0.256.0", -1, 0 },
+		{ "0.0.256", -1, 0 }, { "1.2", -1, 0 }, { "1.2.3.4", -1, 0 },
+		{ "1..3", -1, 0 }, { ".1.2", -1, 0 }, { "1.2.", -1, 0 },
+		{ "", -1, 0 }, { "-1", -1, 0 }, { " 1", -1, 0 },
+		{ "1.-2.3", -1, 0 }, { "1x", -1, 0 }, { "1.2.3x", -1, 0 } };
+	uint32_t	v;
+	size_t		i;
+	int		ok = 1;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		v = 0xa5a5a5a5;
+		if (keys_image_version(t[i].s, &v) != t[i].rv ||
+		    (t[i].rv == 0 && v != t[i].v)) {
+			printf("    version \"%s\": not as wanted\n", t[i].s);
+			ok = 0;
+		}
+	}
+	check(ok, "image version: whole numbers and a.b.c, at and past "
+	    "each bound, and what is neither");
+}
+
 int
 main(void)
 {
@@ -1567,6 +1790,8 @@ main(void)
 	/* two-key crypto core */
 	test_sign_keypair();
 	test_image_sign();
+	test_signify();
+	test_image_version();
 	test_data_key();
 	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();

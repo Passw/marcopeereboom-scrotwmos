@@ -15,7 +15,7 @@
  */
 
 /*
- * libkeys internal (not public API): the one symbol shared between the
+ * libkeys internal (not public API): the symbols shared between the
  * read TU (keys.c: deserialize + unwrap) and the write TU (keys_admin.c:
  * create + rewrap + serialize).  The split lets the boot stub link only
  * the read TU -- it never provisions -- so the create/rewrap/serialize
@@ -25,6 +25,10 @@
 #define LIBKEYS_KEYS_INTERNAL_H
 
 #include "lib/libkeys/keys.h"
+
+/* bcrypt_pbkdf has no upstream header in this vendoring; declare it. */
+int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
+	    uint8_t *, size_t, unsigned int);
 
 /* Derive the key-encrypting key for one slot's salt/rounds. */
 int	keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,

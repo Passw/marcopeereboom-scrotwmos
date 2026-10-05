@@ -96,6 +96,10 @@ endif
 ifdef INSTALLER_PK_TEST
 INSTALL_KEY += -DSWM_PINNED_PK_IS_TEST
 endif
+ifdef RELEASE_PK_NOTREL
+STUB_KEY += -DSWM_PINNED_PK_NOT_RELEASE
+INSTALL_KEY += -DSWM_PINNED_PK_NOT_RELEASE
+endif
 
 # libkeys' own code: strict + keys includes.
 OWN_CFLAGS  = $(STRICT) $(EFI_BASE) $(KEYS_INC)

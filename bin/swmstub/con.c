@@ -95,6 +95,9 @@ welcome(EFI_SYSTEM_TABLE *st)
 	if (pinned_is_test)
 		puts16(st, u"                       ** TEST KEY -- NOT FOR "
 		    u"PRODUCTION **\r\n\r\n");
+	else if (pinned_not_release)
+		puts16(st, u"                       ** NIGHTLY KEY -- NOT A "
+		    u"RELEASE **\r\n\r\n");
 }
 
 /* Stop for good: the power button is the way out. */

@@ -722,7 +722,9 @@ usage(void)
 	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
 	    "                     new|join|leave <user> ...\n"
 	    "       swmtool world [--passwords <file>] [--new <file>] "
-	    "[--esp <dev>]\n");
+	    "[--esp <dev>]\n"
+	    "       swmtool release sign {-r | -i} -s key.sec -p key.pub\n"
+	    "                            -v version -d date -o out kernel\n");
 }
 
 int
@@ -772,6 +774,8 @@ main(int argc, char **argv)
 		return (cmd_upgrade(argc - 1, argv + 1));
 	if (strcmp(argv[1], "passwd") == 0)
 		return (cmd_passwd(argc - 1, argv + 1));
+	if (strcmp(argv[1], "release") == 0)
+		return (cmd_release(argc - 1, argv + 1));
 	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||
 	    strcmp(argv[1], "close") == 0 || strcmp(argv[1], "share") == 0 ||
 	    strcmp(argv[1], "unlock") == 0 || strcmp(argv[1], "update") == 0)

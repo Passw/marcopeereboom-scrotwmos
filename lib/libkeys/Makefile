@@ -30,7 +30,7 @@ LIB = $(B)/libkeys.a
 # vendored in VENDOR); only the password KDF stays OpenBSD (bcrypt_pbkdf +
 # blowfish -- NaCl has no bcrypt).  bcrypt's crypto_hash_sha512 is routed to
 # TweetNaCl's crypto_hash_sha512_tweet, so no OpenBSD SHA-512 is needed.
-OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/aead.o
+OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/aead.o $(B)/sigfile.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
 
@@ -48,10 +48,13 @@ $(OBJS): Makefile
 $(B)/keys.o: keys.c keys.h keys_internal.h aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys.c
 $(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h \
-    VENDOR/tweetnacl.h | $(B)
+    VENDOR/tweetnacl.h ../libsignify/file.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c
+# The signify file format keys_admin.c reads the release keys in.
+$(B)/sigfile.o: ../libsignify/file.c ../libsignify/file.h | $(B)
+	$(CC) $(OWN_CFLAGS) -c -o $@ ../libsignify/file.c
 
 # bcrypt_pbkdf calls crypto_hash_sha512; route it to TweetNaCl's.  Its one
 # arc4random_buf, the scrub of its output on bad arguments, is explicit_bzero:

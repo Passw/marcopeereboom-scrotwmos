@@ -83,6 +83,22 @@ static const int	release_test = 1;
 #else
 static const int	release_test = 0;
 #endif
+#ifdef APPLIANCE_RELEASE_PK_NOT_RELEASE
+#pragma message "swmtool: built with a key that is not a release's (not-a-release)"
+static const int	release_notrel = 1;
+#else
+static const int	release_notrel = 0;
+#endif
+/* The installer key: what an installer kernel is signed with. */
+#ifdef APPLIANCE_INSTALLER_PK
+_Static_assert(sizeof((const uint8_t[])APPLIANCE_INSTALLER_PK) ==
+    KEYS_SIGN_PK_LEN, "APPLIANCE_INSTALLER_PK is not KEYS_SIGN_PK_LEN bytes");
+static const uint8_t	installer_key[KEYS_SIGN_PK_LEN] =
+    APPLIANCE_INSTALLER_PK;
+static const uint8_t	*const installer_pk = installer_key;
+#else
+static const uint8_t	*const installer_pk = NULL;
+#endif
 
 /* The keymap file: one layout name and a newline, no more. */
 #define APPLIANCE_KEYMAP_MAX	64
@@ -136,6 +152,21 @@ appliance_release_key(int *test)
 	return (release_pk);
 }
 
+const uint8_t *
+appliance_installer_key(void)
+{
+	if (installer_pk == NULL)
+		warnx("this swmtool was built with no installer key "
+		    "(RELEASE_KEY)");
+	return (installer_pk);
+}
+
+int
+appliance_not_release(void)
+{
+	return (release_notrel);
+}
+
 int
 appliance_media(const char *dir, struct appliance_media *m)
 {
@@ -150,6 +181,9 @@ appliance_media(const char *dir, struct appliance_media *m)
 		warnx("the TEST release key (RFC 8032, its secret public), and "
 		    "the test probes in every world: dev/regress only -- never "
 		    "ship this install");
+	else if (release_notrel)
+		warnx("a release key that is not a release's (not-a-release: "
+		    "the nightly's): for testing, not for a real machine");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
 	    (m->agent = media_path(dir, APPLIANCE_AGENT)) == NULL ||
 	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL)

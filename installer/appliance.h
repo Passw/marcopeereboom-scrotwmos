@@ -124,6 +124,14 @@ int	appliance_media(const char *dir, struct appliance_media *m);
  * key.  NULL, said, when none is built in.
  */
 const uint8_t	*appliance_release_key(int *test);
+/*
+ * The installer key built in (RELEASE_KEY): the key swminstall trusts,
+ * which an installer kernel must be signed with.  NULL, said, when none is
+ * built in.
+ */
+const uint8_t	*appliance_installer_key(void);
+/* 1 when the keys built in are marked not-a-release (the nightly's). */
+int		 appliance_not_release(void);
 
 /*
  * The keymap the release directory dir says its image carries (one layout
@@ -294,6 +302,8 @@ void	appliance_container_lines(FILE *f, const char *s, const char *lang,
 int	upgrade_fill_jail(const char *mnt, const char *const *av);
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);
+/* `swmtool release sign ...': a kernel signed (installer/release.c). */
+int	cmd_release(int argc, char **argv);
 /*
  * A world root's own files, once its packages are in, under the root open
  * as rootfd and never through a link or into a FIFO in it: each

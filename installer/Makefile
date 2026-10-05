@@ -36,6 +36,14 @@ endif
 ifdef RELEASE_PK_TEST
 CFLAGS += -DAPPLIANCE_RELEASE_PK_IS_TEST
 endif
+# The installer key, which swmtool release sign -i holds an installer
+# kernel to; and the not-a-release mark (lib/libkeys/release.mk).
+ifdef INSTALLER_PK
+CFLAGS += -DAPPLIANCE_INSTALLER_PK='$(INSTALLER_PK)'
+endif
+ifdef RELEASE_PK_NOTREL
+CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
+endif
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/installer
@@ -51,11 +59,12 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # by its label as the dom0 finds its disks (dom0_fstab.c), and drops
 # capabilities for swmtool add's xbps-install as the launcher does
 # (session_caps.c), and maps swmtool open's images as the monitor does
-# (dmcrypt.c).  The closefrom and timingsafe_bcmp shims are compiled in
-# as source (empty where libc has closefrom) rather than linking the
-# libcompat archive, as are dom0_fstab.c, session_caps.c and dmcrypt.c
-# rather than the libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c firmware.c upgrade.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c
+# (dmcrypt.c); release.c signs a release's kernels with libkeys.  The
+# closefrom and timingsafe_bcmp shims are compiled in as source (empty
+# where libc has closefrom) rather than linking the libcompat archive, as
+# are dom0_fstab.c, session_caps.c and dmcrypt.c rather than the
+# libsession archive.
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c firmware.c upgrade.c release.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the

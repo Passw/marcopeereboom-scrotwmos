@@ -708,7 +708,7 @@ $(B)/test_guru_band: test_guru_band.c $(LIBCOMPAT) | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk
+check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test
 	@sh test_tally.sh
 	@echo ""
 	@echo "=== Running the e2e library (the C tally, the log, /proc, the spawn, the sweep) ==="
@@ -747,6 +747,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running install guard test (through the binary) ==="
 	@sh test_install_guard.sh
+	@echo ""
+	@echo "=== Running release sign test (through the binary) ==="
+	@sh test_release_sign.sh $(B)/swmtool-test
 	@echo ""
 	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
 	@$(B)/test_media_key

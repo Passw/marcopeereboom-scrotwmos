@@ -497,5 +497,6 @@ int	initrd_offer(EFI_BOOT_SERVICES *, EFI_LOAD_FILE2_PROTOCOL *);
 extern const UINT8 pinned_pk[] __attribute__((visibility("hidden")));
 /* Nonzero when that key is a TEST key: welcome() says so on the screen. */
 extern const int pinned_is_test __attribute__((visibility("hidden")));
+extern const int pinned_not_release __attribute__((visibility("hidden")));
 
 #endif /* SWMSTUB_EFI_H */

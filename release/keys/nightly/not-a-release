@@ -1,0 +1,2 @@
+These keys sign the nightly, not a release: what is built with them
+says so at compile time and on screen (lib/libkeys/release.mk).

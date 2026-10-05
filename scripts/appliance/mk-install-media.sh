@@ -26,9 +26,10 @@
 # xbps), what brings the system up (udev, an address by DHCP, a shell), and
 # what to look into it with from that shell (vim, binutils, less, ps, lspci,
 # strace; scp to take the logs off the machine),
-# swmtool built with the TEST release key (the only one there is until the
-# signer is wired: the media says TEST on its screen), the release directory
-# (make release) with byol's tree, and media-init as /init.
+# swmtool built with the release key (the TEST key, unless RELEASE_KEY
+# names the key directory: then the media does not say TEST on its
+# screen), the release directory (make release) with byol's tree, and
+# media-init as /init.
 #
 # This writes the image FILE only; it never touches a block device.  The
 # stick is burned by a separate, deliberate dd.
@@ -38,6 +39,10 @@
 #        RELEASE  the release directory (default build/release)
 #        MIRROR   the Void mirror the live system comes from
 #                 (default https://repo-fastly.voidlinux.org/current)
+#        RELEASE_KEY    test (the default), or the key directory
+#                       (lib/libkeys/release.mk) the release was made with
+#        INSTALLER_SEC  with a key directory: the secret half of its
+#                       installer.pub, which signs the installer kernel
 
 set -eu
 umask 022
@@ -49,10 +54,12 @@ MIRROR="${MIRROR:-https://repo-fastly.voidlinux.org/current}"
 MEDIA="$BUILD/media"
 LIVE="$MEDIA/live"
 CACHE=/var/cache/xbps
-# The keys everything here is built with, and signed with (mkkeys -i is
-# the test signer): the TEST keys, the only ones until the signer is
-# wired.  The media names it (key=), and media-init says TEST for it.
-RELEASE_KEY=test
+# The keys everything here is built with, and signed with: the TEST keys
+# (mkkeys -i, the test signer), or the key directory's (swmtool release
+# sign, INSTALLER_SEC).  The media names it (key=, the directory's own
+# name), and media-init says TEST for the TEST keys.
+RELEASE_KEY="${RELEASE_KEY:-test}"
+INSTALLER_SEC="${INSTALLER_SEC:-}"
 
 die() { echo "mk-install-media: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo -E)"
@@ -64,8 +71,19 @@ asuser() { sudo -H -u "$USR" env -u LD_PRELOAD -u SWM_IMAGE_ARCH \
     -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY "$@"; }
 for _f in swmstub.efi dom0.signed keymap scrotwmd \
     byol/scripts/kernel-verify.sh; do
-	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (make RELEASE_KEY=test release)"
+	[ -s "$RELEASE/$_f" ] ||
+	    die "no $RELEASE/$_f (make RELEASE_KEY=$RELEASE_KEY release)"
 done
+if [ "$RELEASE_KEY" = test ]; then
+	MEDIA_KEY=test
+else
+	[ -s "$RELEASE_KEY/installer.pub" ] && [ -s "$INSTALLER_SEC" ] ||
+	    die "RELEASE_KEY=$RELEASE_KEY: its installer.pub, and INSTALLER_SEC"
+	MEDIA_KEY=$(basename "$RELEASE_KEY")
+	# key=test is the TEST media's alone (media-init's proof hook).
+	[ "$MEDIA_KEY" != test ] ||
+	    die "RELEASE_KEY=$RELEASE_KEY: a key directory named test"
+fi
 
 LOOP= MNT= SIGNED=
 cleanup() {
@@ -79,13 +97,15 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-echo "mk-install-media: swminstall and mkkeys, with the TEST keys"
+echo "mk-install-media: swminstall, with the $MEDIA_KEY keys"
 asuser make -C "$REPO" BUILDDIR="$BUILD" RELEASE_KEY="$RELEASE_KEY" stub \
     >/dev/null
-asuser make -C "$REPO/regress" BUILDDIR="$BUILD" "$BUILD/regress/mkkeys" \
-    >/dev/null
+if [ "$RELEASE_KEY" = test ]; then
+	asuser make -C "$REPO/regress" BUILDDIR="$BUILD" \
+	    "$BUILD/regress/mkkeys" >/dev/null
+fi
 
-echo "mk-install-media: swmtool, with the TEST release key"
+echo "mk-install-media: swmtool, with the $MEDIA_KEY release key"
 asuser make -C "$REPO/installer" BUILDDIR="$BUILD" \
     RELEASE_KEY="$RELEASE_KEY" \
     PROG="$MEDIA/swmtool" >/dev/null
@@ -134,8 +154,13 @@ install -d "$LIVE/opt/scrotwmd"
 ln -sf ../scrotwmos/release/scrotwmd "$LIVE/opt/scrotwmd/scrotwmd"
 : > "$LIVE/etc/resolv.conf"
 # What the media is, and its key: by it swmtool plan knows it runs on the
-# media, and media-init says TEST on its screen.
-printf 'key=%s\n' "$RELEASE_KEY" > "$LIVE/etc/scrotwmos-media"
+# media, and media-init says TEST on its screen for the TEST keys, and
+# NOT A RELEASE for a key directory marked not-a-release (the nightly's).
+{
+	printf 'key=%s\n' "$MEDIA_KEY"
+	[ "$RELEASE_KEY" = test ] || [ ! -e "$RELEASE_KEY/not-a-release" ] ||
+	    printf 'release=no\n'
+} > "$LIVE/etc/scrotwmos-media"
 # The build user's tree: mkkernel, as the user, maps it to uid 0.
 chown -R "$USR" "$LIVE"
 
@@ -146,7 +171,7 @@ asuser env BUILDDIR="$BUILD" INSTALLER_ROOT="$LIVE" \
 _pe=$(awk '$1 == "installer" { print $4; exit }' "$BUILD/kernel/index")
 [ -n "$_pe" ] && [ -f "$BUILD/kernel/$_pe" ] || die "no installer kernel"
 _pe="$BUILD/kernel/$_pe"
-# Signed with the installer key swminstall pins (mkkeys -i, the test signer).
+# Signed with the installer key swminstall pins.
 SIGNED=$(mktemp -d /var/tmp/swm-media-signed.XXXXXX)
 chown "$USR" "$SIGNED"
 # Its header as the release's (make release): release/VERSION (a.b.c;
@@ -154,9 +179,16 @@ chown "$USR" "$SIGNED"
 # user (git refuses root in a user's tree).
 _ver=$(cat "$REPO/release/VERSION")
 _date=$(asuser git -C "$REPO" log -1 --format=%ct) || die "no commit date"
-asuser SWM_IMAGE_VERSION="$_ver" SWM_IMAGE_DATE="$_date" \
-    "$BUILD/regress/mkkeys" -i "$SIGNED" "$_pe" ||
-    die "mkkeys -i failed"
+if [ "$RELEASE_KEY" = test ]; then
+	asuser SWM_IMAGE_VERSION="$_ver" SWM_IMAGE_DATE="$_date" \
+	    "$BUILD/regress/mkkeys" -i "$SIGNED" "$_pe" ||
+	    die "mkkeys -i failed"
+else
+	asuser "$MEDIA/swmtool" release sign -i -s "$INSTALLER_SEC" \
+	    -p "$RELEASE_KEY/installer.pub" -v "$_ver" -d "$_date" \
+	    -o "$SIGNED/installer.signed" "$_pe" ||
+	    die "swmtool release sign failed"
+fi
 
 # The ESP: the loader, the signed PE and room; at least 256 MiB.
 _mib=$(( $(stat -c %s "$SIGNED/installer.signed") / 1048576 + 64 ))

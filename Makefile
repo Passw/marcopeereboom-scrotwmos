@@ -415,41 +415,51 @@ pkg: $(PKG_STAMP)
 
 # The appliance from this tree (doc/building.md): the scrotwmos package
 # (make pkg, after the kernels it carries), the signed release, then the
-# install media.  sudo -n: the media build loop-mounts.
+# install media.  sudo -n: the media build loop-mounts.  RELEASE_KEY,
+# RELEASE_SEC and INSTALLER_SEC as make release and mk-install-media.sh
+# take them; the TEST keys when RELEASE_KEY is not given.
+MEDIA_KEY = $(or $(RELEASE_KEY),test)
 media: all vmm swmtool kernel
 	$(MAKE) pkg
-	$(MAKE) RELEASE_KEY=test release
-	$(MAKE) install-media
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) release
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) install-media
 
 # The install media alone, from the release make release made.
 install-media:
 	sudo -n -E env MIRROR="$(MIRROR)" MUSLROOT="$(MUSLROOT)" \
+	    RELEASE_KEY="$(MEDIA_KEY)" INSTALLER_SEC="$(INSTALLER_SEC)" \
 	    sh scripts/appliance/mk-install-media.sh
 
 # The release directory the installer lays an appliance down from
 # (installer/appliance.h), in RELEASE_OUT:
 #
 #   swmstub.efi   the stub, built with the release key
-#   dom0.signed   [sig || header || the host kernel with the dom0 OS] (mkkeys
-#                 -r; the header's version is release/VERSION, a.b.c as
-#                 keys.h packs it, its date the commit's)
+#   dom0.signed   [sig || header || the host kernel with the dom0 OS]; the
+#                 header's version is release/VERSION, a.b.c as keys.h
+#                 packs it, its date the commit's
 #   keymap        the layout baked into that image (SWM_KEYMAP_LAYOUT)
 #   scrotwmd      the static session agent
 #   byol/         byol's scrotwmos tree, as swmtool fill byol copies it
 #                 (mk-byol-tree.sh)
 #
-# The key is the TEST key: mkkeys signs with it alone, so a stub built
-# with any other could not open the image.  A real release names its own
-# when the signer is wired.  Run as the user (the kernel's signify keys
-# are the user's).  The dom0 image needs the scrotwmos package current
-# (mkkernel says how to rebuild it when it is not).  The header's nonce
-# is fresh, so no two signings match.
+# RELEASE_KEY=test signs with the TEST key (mkkeys -r).  A real release
+# names its key directory (lib/libkeys/release.mk) and RELEASE_SEC, the
+# secret half of its release.pub: swmtool release sign signs with it, and
+# asks for its passphrase when it has one.  Run as the user (the kernel's
+# signify keys are the user's).  The dom0 image needs the scrotwmos
+# package current (mkkernel says how to rebuild it when it is not).  The
+# header's nonce is fresh, so no two signings match.
 RELEASE_OUT ?= $(BUILDDIR)/release
 SWM_KEYMAP_LAYOUT ?= us
 # Refused before anything builds.
 ifneq ($(filter release,$(MAKECMDGOALS)),)
+ifeq ($(RELEASE_KEY),)
+$(error release: RELEASE_KEY=test, or the key directory)
+endif
 ifneq ($(RELEASE_KEY),test)
-$(error release: RELEASE_KEY=test (the signer is not wired))
+ifeq ($(wildcard $(RELEASE_SEC)),)
+$(error release: RELEASE_SEC, the secret key of $(RELEASE_KEY)/release.pub)
+endif
 endif
 ifeq ($(shell id -u),0)
 $(error release: run as the user (the kernel's signify keys))
@@ -461,9 +471,20 @@ ifeq ($(SWM_KEYMAP_LAYOUT),)
 $(error release: SWM_KEYMAP_LAYOUT is empty)
 endif
 endif
+ifeq ($(RELEASE_KEY),test)
+release_sign = env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
+    SWM_IMAGE_VERSION=$(1) SWM_IMAGE_DATE=$(2) \
+    $(BUILDDIR)/regress/mkkeys -r $(RELEASE_OUT) $(3)
+else
+release_sign = $(BUILDDIR)/installer/swmtool release sign -r \
+    -s $(RELEASE_SEC) -p $(RELEASE_KEY)/release.pub -v $(1) -d $(2) \
+    -o $(RELEASE_OUT)/dom0.signed $(3)
+endif
 release: export SWM_KEYMAP_LAYOUT := $(SWM_KEYMAP_LAYOUT)
-release: all vmm kernel stub agent kernel-host
+release: all vmm kernel stub swmtool agent kernel-host
+ifeq ($(RELEASE_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
+endif
 	img=$$(awk '$$1 == "host" { print $$4; exit }' $(BUILDDIR)/kernel/index) && \
 	[ -n "$$img" ] && [ -f "$(BUILDDIR)/kernel/$$img" ] || \
 	    { echo "release: no host image indexed" >&2; exit 1; }; \
@@ -473,9 +494,7 @@ release: all vmm kernel stub agent kernel-host
 	install -m 0644 $(BUILDDIR)/swmstub/swmstub.efi $(RELEASE_OUT)/swmstub.efi && \
 	install -m 0755 $(BUILDDIR)/agent/scrotwmd $(RELEASE_OUT)/scrotwmd && \
 	printf '%s\n' "$(SWM_KEYMAP_LAYOUT)" > $(RELEASE_OUT)/keymap && \
-	env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
-	    SWM_IMAGE_VERSION=$$(cat release/VERSION) SWM_IMAGE_DATE=$$date \
-	    $(BUILDDIR)/regress/mkkeys -r $(RELEASE_OUT) $(BUILDDIR)/kernel/$$img
+	$(call release_sign,$$(cat release/VERSION),$$date,$(BUILDDIR)/kernel/$$img)
 	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh \
 	    $(RELEASE_OUT)/byol
 	@for f in swmstub.efi dom0.signed keymap scrotwmd \

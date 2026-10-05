@@ -152,9 +152,8 @@ struct prov_keys {
 	char			imgmnt[sizeof(PROVISION_MNT_TEMPLATE)];
 };
 
-/* Write the whole buffer to fd, retrying short and interrupted writes. */
-static int
-write_all(int fd, const void *buf, size_t len)
+int
+provision_write_all(int fd, const void *buf, size_t len)
 {
 	const uint8_t	*p = buf;
 	size_t		 off = 0;
@@ -257,7 +256,7 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 		warn("create %s", name);
 		return (-1);
 	}
-	if (write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
+	if (provision_write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
 		warn("write %s", name);
 		(void)close(fd);
 		(void)unlinkat(dirfd, name, 0);
@@ -343,7 +342,7 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 		warn("create a blob");
 		return (-1);
 	}
-	if (write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
+	if (provision_write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
 		warn("write a blob");
 		goto fail;
 	}

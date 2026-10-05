@@ -77,10 +77,6 @@ static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
 static const char screen_salt_label[] = "swm-screen-salt";
 
-/* bcrypt_pbkdf has no upstream header in this vendoring; declare it. */
-int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
-	    uint8_t *, size_t, unsigned int);
-
 #define KEYS_CRED_MAX	1024	/* username + NUL + password, bounded */
 
 static uint32_t

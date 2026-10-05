@@ -636,6 +636,12 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
 #define KEYS_IMAGE_VERSION_ARGS(v)					\
 	(unsigned int)((v) >> 16), (unsigned int)(((v) >> 8) & 0xff),	\
 	(unsigned int)((v) & 0xff)
+/*
+ * keys_image_version reads s as the header's version: a whole number up
+ * to UINT32_MAX, the u32 as it is, or a.b.c, packed (a up to 65535).
+ * Digits only, no sign or space.  0, or -1 if s is neither.
+ */
+int	keys_image_version(const char *s, uint32_t *v);
 /* The handoff version of an image that takes none (the installer's). */
 #define KEYS_IMAGE_NO_HANDOFF	0U
 
@@ -705,6 +711,23 @@ int	keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
  */
 int	keys_sign_keypair(uint8_t pk[KEYS_SIGN_PK_LEN],
 	    uint8_t sk[KEYS_SIGN_SK_LEN]);
+
+/*
+ * A signify key (signify -G) as libkeys signs and verifies with it; the
+ * release and installer keys are signify keys, made and kept as the
+ * kernel key is.  keys_signify_seckey reads the secret key at path: its
+ * passphrase applied (bcrypt_pbkdf, as signify does), its checksum held,
+ * so a wrong passphrase or a damaged file is refused.  pass is NULL for a
+ * key made without one (signify -n).  sk is seed || public key, as signify
+ * keeps it; the caller wipes it.  keys_signify_pubkey reads the public key
+ * at path.  Each returns 0, -1 (err says why, the key zeroed), and the
+ * secret key -2 when it has a passphrase and pass is NULL, or none and
+ * pass is not.  Write path.
+ */
+int	keys_signify_seckey(const char *path, const char *pass,
+	    uint8_t sk[KEYS_SIGN_SK_LEN], char *err, size_t errlen);
+int	keys_signify_pubkey(const char *path, uint8_t pk[KEYS_SIGN_PK_LEN],
+	    char *err, size_t errlen);
 
 /*
  * Sign image under sk into out, [sig || header || image]; out_cap must be
