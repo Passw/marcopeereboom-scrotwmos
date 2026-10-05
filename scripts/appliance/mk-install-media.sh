@@ -69,8 +69,8 @@ USR="${SUDO_USER:-}"
 # export must not reach the media, whatever sudoers keeps.
 asuser() { sudo -H -u "$USR" env -u LD_PRELOAD -u SWM_IMAGE_ARCH \
     -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY "$@"; }
-for _f in swmstub.efi dom0.signed keymap scrotwmd \
-    byol/scripts/kernel-verify.sh; do
+for _f in swmstub.efi dom0.signed keymap \
+    byol/scripts/kernel-verify.sh repo/x86_64-repodata; do
 	[ -s "$RELEASE/$_f" ] ||
 	    die "no $RELEASE/$_f (make RELEASE_KEY=$RELEASE_KEY release)"
 done
@@ -138,9 +138,10 @@ install -D -m 0755 "$MEDIA/swmtool" "$LIVE/opt/scrotwmos/bin/swmtool"
 install -d "$LIVE/opt/scrotwmos/release"
 install -m 0644 "$RELEASE/swmstub.efi" "$RELEASE/dom0.signed" \
     "$RELEASE/keymap" "$LIVE/opt/scrotwmos/release/"
-install -m 0755 "$RELEASE/scrotwmd" "$LIVE/opt/scrotwmos/release/"
-# byol's tree, as swmtool fill byol copies it.
+# byol's tree, as swmtool fill byol copies it; the worlds' repo, each
+# root's packages of ours.
 cp -R "$RELEASE/byol" "$LIVE/opt/scrotwmos/release/byol"
+cp -R "$RELEASE/repo" "$LIVE/opt/scrotwmos/release/repo"
 install -m 0755 "$REPO/scripts/appliance/media-init" "$LIVE/init"
 # poweroff, halt and reboot: the media has no init system to ask.
 install -m 0755 "$REPO/scripts/appliance/media-power" \
@@ -148,10 +149,6 @@ install -m 0755 "$REPO/scripts/appliance/media-power" \
 ln -sf poweroff "$LIVE/opt/scrotwmos/bin/halt"
 ln -sf poweroff "$LIVE/opt/scrotwmos/bin/reboot"
 install -d "$LIVE/var/cache/xbps" "$LIVE/mnt" "$LIVE/efi"
-# Rescue from the stick: the agent where a rescue root keeps it, for the
-# fill jail (swmtool session and world), which binds this /opt.
-install -d "$LIVE/opt/scrotwmd"
-ln -sf ../scrotwmos/release/scrotwmd "$LIVE/opt/scrotwmd/scrotwmd"
 : > "$LIVE/etc/resolv.conf"
 # What the media is, and its key: by it swmtool plan knows it runs on the
 # media, and media-init says TEST on its screen for the TEST keys, and

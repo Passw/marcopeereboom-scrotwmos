@@ -34,13 +34,22 @@
 #define APPLIANCE_STUB		"swmstub.efi"	/* \EFI\BOOT\BOOTX64.EFI */
 #define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || header || dom0 image] */
 #define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
-#define APPLIANCE_AGENT		"scrotwmd"	/* the static session agent */
 /*
  * Where a rescue root carries swmtool, from its root: on the rescue
  * shell's PATH (session.c's), so swmtool is found by its name.
  */
 #define APPLIANCE_TOOL_DIR	"usr/local/bin"
 #define APPLIANCE_TOOL		"swmtool"
+/*
+ * The worlds' repo (mk-world-repo.sh): our packages a root installs, the
+ * agent every root's, swmtool rescue's.  It is the release's repo, beside
+ * the release's swmtool: on the stick and a build box ../release/repo of
+ * its swmtool, and in rescue's root a copy at the same place of rescue's
+ * (APPLIANCE_REPO_DIR, under APPLIANCE_TOOL_DIR's parent).
+ */
+#define APPLIANCE_REPO_NAME	"repo"
+#define APPLIANCE_REPO		"../release/" APPLIANCE_REPO_NAME
+#define APPLIANCE_REPO_DIR	"usr/local/release"
 
 /* The session uid every world's session runs as (session_uid). */
 #define APPLIANCE_SESSION_UID	500001
@@ -70,7 +79,7 @@ void	 appliance_share_lines(FILE *f, const char *s, int len);
 struct appliance_media {
 	char		*stub;		/* its path */
 	size_t		 stubsize;
-	char		*agent;		/* its path */
+	char		*repo;		/* the worlds' repo: its path */
 	uint8_t		*image;		/* [sig || header || image] */
 	size_t		 imagelen;
 	char		*keymap;
@@ -110,13 +119,15 @@ struct appliance {
 };
 
 /*
- * Read the release directory dir into m: the stub and the agent (paths,
- * checked to be regular files, the agent executable), the signed image and
- * the keymap (one layout name).  The key the image is checked against is
- * built in (RELEASE_KEY); a swmtool built with none refuses here.  0, or
- * -1 with the reason on stderr.
+ * Read the release directory dir into m: the stub (a path, checked to be
+ * a regular file) and the worlds' repo (a path, its index there), the
+ * signed image and the keymap (one layout name).  The key the image is
+ * checked against is built in (RELEASE_KEY); a swmtool built with none
+ * refuses here.  0, or -1 with the reason on stderr.
  */
 int	appliance_media(const char *dir, struct appliance_media *m);
+/* Is dir a local xbps repo, its x86_64 index there?  0, or -1. */
+int	repo_is(const char *dir);
 
 /*
  * The release key built in (RELEASE_KEY): the key the stub trusts, which
@@ -155,7 +166,7 @@ int	appliance_compute(const struct install_answer *ans,
 
 /*
  * appliance_compute's worlds alone: from ans and a->media (the boot image
- * and the agent), each slot's config and user, each world, and the
+ * and the worlds' repo), each slot's config and user, each world, and the
  * images, each root filled by "fill <how> ..." (root at install, jail in
  * rescue), into a->in.  No disk, ESP or swmdata.  0, or -1 said.
  */
@@ -309,12 +320,19 @@ int	cmd_release(int argc, char **argv);
  * as rootfd and never through a link or into a FIFO in it: each
  * language's locale enabled in libc-locales, one made the default, the
  * desktop's fonts and foot, the resolver file, the root 0755, .old_root,
- * the home's mount point when home, swmdata and efi when rescue, the
- * agent, and when rescue the swmtool tool at APPLIANCE_TOOL_DIR, 0755.
- * 0, or -1 with the reason on stderr.
+ * the home's mount point when home, swmdata and efi when rescue, and
+ * when rescue own, the worlds' repo, copied beside its swmtool
+ * (fill_repo_copy; the root mounted at mnt).  The agent and rescue's
+ * swmtool came as packages.  0, or -1 with the reason on stderr.
  */
-int	fill_root_files(int rootfd, const char *agent, const char *tool,
+int	fill_root_files(int rootfd, const char *mnt, const char *own,
 	    const char *session, int home, int rescue);
+/*
+ * own, the worlds' repo, copied into the root rootfd (mounted at mnt) at
+ * APPLIANCE_REPO_DIR/APPLIANCE_REPO_NAME, beside the place of its
+ * swmtool, replacing one there whole or not at all.  0, or -1 said.
+ */
+int	fill_repo_copy(int rootfd, const char *mnt, const char *own);
 /*
  * What C lays in a byol root, rootfd mounted at mnt (swmtool fill byol):
  * the tree under /usr/lib/scrotwmos, root's, swm-wl and scrotwmctl on

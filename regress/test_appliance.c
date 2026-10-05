@@ -379,8 +379,12 @@ release_of(const char *name, int sigflip, unsigned int version,
 	(void)mkdir(d, 0755);
 	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_STUB);
 	puts_to(p, "MZ the test stub\n", 0644);
-	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_AGENT);
-	puts_to(p, "#!/bin/sh\nexit 0\n", 0755);
+	/* The worlds' repo: its index, what appliance_media asks of it. */
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_REPO_NAME);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/%s/x86_64-repodata", d,
+	    APPLIANCE_REPO_NAME);
+	puts_to(p, "the test repo\n", 0644);
 	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KEYMAP);
 	puts_to(p, "us\n", 0644);
 	for (i = 0; i < sizeof(raw); i++)
@@ -1089,30 +1093,29 @@ secrets_none(const char *s)
 
 /*
  * fill_root_files on dir/<root>, its home and rescue flags, the release's
- * stub standing in for the swmtool it copies (none when notool); stderr
+ * worlds' repo the one rescue copies (one not there when norepo); stderr
  * caught.
  */
 struct files {
 	const char	*root;
 	int		 home;
 	int		 rescue;
-	int		 notool;
+	int		 norepo;	/* the worlds' repo not there */
 };
 
 static int
 files_in(void *arg)
 {
 	struct files	*f = arg;
-	char		 r[512], agent[512], tool[512];
+	char		 r[512], own[512];
 	int		 fd, rc;
 
 	at(f->root, r, sizeof(r));
-	at("rel/" APPLIANCE_AGENT, agent, sizeof(agent));
-	at("rel/" APPLIANCE_STUB, tool, sizeof(tool));
+	at(f->norepo ? "rel/none" : "rel/" APPLIANCE_REPO_NAME, own,
+	    sizeof(own));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_root_files(fd, agent, f->notool ? NULL : tool, "ab",
-	    f->home, f->rescue);
+	rc = fill_root_files(fd, r, own, "ab", f->home, f->rescue);
 	(void)close(fd);
 	return (rc);
 }
@@ -2849,6 +2852,65 @@ store_one_time(const char *store)
 	return (ok);
 }
 
+/* label's root, opened under master at m (dc): 0, or -1. */
+static int
+root_open(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label, struct dmcrypt *dc, char *m, size_t cap)
+{
+	uint8_t	key[KEYS_DATA_KEY_LEN];
+	char	img[600];
+	int	rc;
+
+	(void)snprintf(img, sizeof(img), "%s/images/%s", smnt, label);
+	rc = keys_data_key(master, label, key) == 0 && dom0_mount(img, key,
+	    "rootw", dc, m, cap) == 0 ? 0 : -1;
+	explicit_bzero(key, sizeof(key));
+	return (rc);
+}
+
+/* s, a file at rel in label's root, its directories made.  0, or -1. */
+static int
+root_plant(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label, const char *rel, const char *s)
+{
+	struct dmcrypt	 dc;
+	char		 m[256], p[600], *c;
+	int		 rc;
+
+	if (root_open(smnt, master, label, &dc, m, sizeof(m)) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s", m, rel);
+	for (c = p + strlen(m) + 1, rc = 0; rc == 0 &&
+	    (c = strchr(c, '/')) != NULL; c++) {
+		*c = '\0';
+		if (mkdir(p, 0755) != 0 && errno != EEXIST)
+			rc = -1;
+		*c = '/';
+	}
+	if (rc == 0)
+		puts_to(p, s, 0755);
+	dom0_umount(m, &dc);
+	return (rc);
+}
+
+/* Is rel in label's root, anything, never followed?  1 or 0. */
+static int
+root_has(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label, const char *rel)
+{
+	struct dmcrypt	 dc;
+	struct stat	 sb;
+	char		 m[256], p[600];
+	int		 has;
+
+	if (root_open(smnt, master, label, &dc, m, sizeof(m)) != 0)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/%s", m, rel);
+	has = lstat(p, &sb) == 0;
+	dom0_umount(m, &dc);
+	return (has);
+}
+
 /*
  * The root image label in the store at smnt opened with key, its file
  * rel read into out (NUL-ended, cap); 1 if it is there.
@@ -2931,6 +2993,15 @@ out:
 		rc = -1;
 	return (rc);
 }
+
+/*
+ * What update leaves in a root's /added (the stand-in's words): xbps
+ * first, then every package, from the worlds' repo bound in, and by
+ * --repo too (UPDATED_R).
+ */
+#define UPDATED		"-R /.swmrepo xbps\n-R /.swmrepo\n"
+#define UPDATED_R	"-R /.swmrepo -R https://mirror.lan/current xbps\n" \
+			"-R /.swmrepo -R https://mirror.lan/current\n"
 
 /* Where the stand-in xbps-install lies in a root (SWM_XBPS, the hook). */
 #define ADD_STANDIN	"/usr/bin/swm-xbps"
@@ -3268,7 +3339,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    no_mappers() && store_one_time(store) &&
 	    dev_hash(espdev) == h0 && h0 != 0;
 	ok = ok && root_holds(smnt, master, roots[0], "added", got,
-	    sizeof(got)) && strcmp(got, "htop\n-R https://mirror.lan/current "
+	    sizeof(got)) && strcmp(got, "-R /.swmrepo htop\n"
+	    "-R /.swmrepo -R https://mirror.lan/current "
 	    "htop mpv\n") == 0 &&
 	    !root_holds(smnt, wm[1], roots[2], "added", got, sizeof(got));
 	if (ok)
@@ -3308,9 +3380,9 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = rc == 0 && logged("lu0", "the root: every package updated\n") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
-	    strcmp(got, "htop\n-R https://mirror.lan/current htop mpv\n"
-	    "-R https://mirror.lan/current xbps\n"
-	    "-R https://mirror.lan/current\n") == 0;
+	    strcmp(got, "-R /.swmrepo htop\n"
+	    "-R /.swmrepo -R https://mirror.lan/current htop mpv\n"
+	    UPDATED_R) == 0;
 	/* A package named is add's, not update's. */
 	av[9] = (char *)"htop";
 	av[10] = NULL;
@@ -3328,8 +3400,6 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		FAILM("not updated, or a time or the ESP moved");
 
 /* What update leaves in a root's /added, by --repo. */
-#define UPDATED_R	"-R https://mirror.lan/current xbps\n" \
-			"-R https://mirror.lan/current\n"
 	TEST("swmtool update: rescue's root and the decoy's (a VM's) too");
 	av[1] = w_update;
 	av[4] = w_repo;
@@ -3339,10 +3409,26 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[9] = NULL;
 	ok = root_standin(smnt, wm[1], roots[2]) == 0 &&
 	    root_standin(smnt, wm[2], roots[3]) == 0;
+	/*
+	 * Rescue's root as the packages leave it: its swmtool, and the
+	 * worlds' repo beside it, here stale (an old package): update
+	 * replaces it whole with the one it installed from.
+	 */
+	ok = ok && root_plant(smnt, wm[1], roots[2], APPLIANCE_TOOL_DIR "/"
+	    APPLIANCE_TOOL, "#!/bin/sh\n") == 0 && root_plant(smnt, wm[1],
+	    roots[2], APPLIANCE_REPO_DIR "/" APPLIANCE_REPO_NAME "/old.xbps",
+	    "old\n") == 0;
 	puts_to(pf, "rescue rescue12\n", 0600);
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
 	    logged("lu2", "the root: every package updated\n") &&
+	    logged("lu2", "the root: its worlds' repo replaced\n") &&
+	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
+	    APPLIANCE_REPO_NAME "/x86_64-repodata", got, sizeof(got)) &&
+	    strcmp(got, "the test repo\n") == 0 &&
+	    !root_has(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
+	    APPLIANCE_REPO_NAME "/old.xbps") &&
+	    !root_has(smnt, wm[1], roots[2], ".swmrepo") &&
 	    root_holds(smnt, wm[1], roots[2], "added", got, sizeof(got)) &&
 	    strcmp(got, UPDATED_R) == 0;
 	puts_to(pf, "decoy decoy123\n", 0600);
@@ -3350,6 +3436,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	/* The store's times before this test's own reads move them. */
 	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
 	    logged("lu3", "the root: every package updated\n") &&
+	    !logged_quiet("lu3", "worlds' repo replaced") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, wm[2], roots[3], "added", got, sizeof(got)) &&
 	    strcmp(got, UPDATED_R) == 0;
@@ -4588,11 +4675,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    logged("lu4", "the world's root 3 of 3\n") &&
 		    logged("lu4", "the root: every package updated\n") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
-		    strcmp(got, "xbps\n\n") == 0 &&
+		    strcmp(got, UPDATED) == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
-		    strcmp(got, "xbps\n\n") == 0 &&
+		    strcmp(got, UPDATED) == 0 &&
 		    root_holds(smnt, m, r[0][1], "added", got, sizeof(got)) &&
-		    strcmp(got, "xbps\n\n") == 0 && no_mappers();
+		    strcmp(got, UPDATED) == 0 && no_mappers();
 		(void)unsetenv("SWM_XBPS");
 		explicit_bzero(m, sizeof(m));
 	}
@@ -5327,10 +5414,10 @@ main(int argc, char **argv)
 			{ APPLIANCE_STUB, LINK, NULL, 0, 0, "the stub" },
 			{ APPLIANCE_STUB, HUGE, NULL, KEYS_BOOT_BLOB_MAX + 1,
 			    0644, "the stub" },
-			{ APPLIANCE_AGENT, PUT, "x", 1, 0644,
-			    "the session agent" },
-			{ APPLIANCE_AGENT, LINK, NULL, 0, 0,
-			    "the session agent" },
+			{ APPLIANCE_REPO_NAME "/x86_64-repodata", GONE, NULL,
+			    0, 0, "the worlds' repo" },
+			{ APPLIANCE_REPO_NAME "/x86_64-repodata", LINK, NULL,
+			    0, 0, "the worlds' repo" },
 			{ APPLIANCE_KEYMAP, PUT, "u s\n", 4, 0644,
 			    "not a keyboard layout" },
 			{ APPLIANCE_KEYMAP, PUT, "\n", 1, 0644,
@@ -5429,11 +5516,11 @@ main(int argc, char **argv)
 			    strcmp(b.app.image[i].fill[2],
 			    home[i] ? "home" : "root") == 0;
 		/*
-		 * A root's fill: repo, agent, session, its sets, its own
-		 * packages (none: empty), and whether its world has a home
-		 * image to mount.
+		 * A root's fill: repo, the worlds' repo, session, its sets,
+		 * its own packages (none: empty), and whether its world has a
+		 * home image to mount.
 		 */
-		at("rel/" APPLIANCE_AGENT, p, sizeof(p));
+		at("rel/" APPLIANCE_REPO_NAME, p, sizeof(p));
 		ok = ok && strcmp(b.app.image[0].fill[3], REPO) == 0 &&
 		    strcmp(b.app.image[0].fill[4], p) == 0 &&
 		    strcmp(b.app.image[0].fill[5], "ab") == 0 &&
@@ -6661,8 +6748,7 @@ main(int argc, char **argv)
 	}
 	if (ok) {
 		static const char *const	made[] = { "fr/.old_root",
-		    "fr/opt", "fr/opt/scrotwmd", "fr/home", "fr/home/ab",
-		    "fr/etc/xdg", "fr/etc/xdg/foot" };
+		    "fr/home", "fr/home/ab", "fr/etc/xdg", "fr/etc/xdg/foot" };
 		struct stat			ms;
 
 		for (i = 0; ok && i < sizeof(made) / sizeof(made[0]); i++) {
@@ -6673,8 +6759,8 @@ main(int argc, char **argv)
 		}
 	}
 	if (ok) {
-		uint8_t		*got, *want;
-		size_t		 glen, wlen;
+		uint8_t		*got;
+		size_t		 glen;
 		struct stat	 sb;
 		ssize_t		 l;
 
@@ -6708,18 +6794,10 @@ main(int argc, char **argv)
 		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
 		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR) &&
 		    absent("fr/swmdata") && absent("fr/efi") &&
-		    absent("fr/" APPLIANCE_TOOL_DIR "/" APPLIANCE_TOOL) &&
+		    absent("fr/" APPLIANCE_REPO_DIR) &&
 		    absent("fr/etc/motd") &&
-		    absent("fr/etc/bash/bashrc.d/scrotwmos-rescue.sh");
-		at("fr/opt/scrotwmd/scrotwmd", p, sizeof(p));
-		at("rel/" APPLIANCE_AGENT, q, sizeof(q));
-		got = slurp(p, &glen);
-		want = slurp(q, &wlen);
-		ok = ok && got != NULL && want != NULL && glen == wlen &&
-		    memcmp(got, want, glen) == 0 && stat(p, &sb) == 0 &&
-		    (sb.st_mode & 07777) == 0755;
-		free(got);
-		free(want);
+		    absent("fr/etc/bash/bashrc.d/scrotwmos-rescue.sh") &&
+		    absent("fr/opt");	/* the agent is a package's */
 	}
 	if (ok)
 		PASS();
@@ -6727,7 +6805,7 @@ main(int argc, char **argv)
 		FAILM(buf);
 
 	TEST("no home image: no home mount point; a resolver link is kept; "
-	    "rescue: the disks' mount points, swmtool, its motd");
+	    "rescue: the disks' mount points, the worlds' repo, its motd");
 	at("fr2", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	at("fr2/etc", p, sizeof(p));
@@ -6753,22 +6831,36 @@ main(int argc, char **argv)
 		    "C.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n") == 0;
 		free(got);
 		/*
-		 * The swmtool it was given, 0755: rescue runs it.  What
-		 * fill_root gives (the swmtool running, exe_near, and rescue
-		 * by the root's sets) runs only past xbps-install, in
-		 * check-appliance's qemu install: there a rescue root with
-		 * no swmtool to copy fails the install.  A copy not made at
-		 * all is caught by neither.
+		 * The worlds' repo, copied beside rescue's swmtool (a
+		 * package's), for the roots rescue makes: its index byte
+		 * for byte, and no .new left beside it.
 		 */
-		at("fr2/" APPLIANCE_TOOL_DIR "/" APPLIANCE_TOOL, p, sizeof(p));
-		at("rel/" APPLIANCE_STUB, q, sizeof(q));
+		at("fr2/" APPLIANCE_REPO_DIR "/" APPLIANCE_REPO_NAME
+		    "/x86_64-repodata", p, sizeof(p));
+		at("rel/" APPLIANCE_REPO_NAME "/x86_64-repodata", q,
+		    sizeof(q));
 		got = slurp(p, &glen);
 		want = slurp(q, &wlen);
 		ok = ok && got != NULL && want != NULL && glen == wlen &&
 		    memcmp(got, want, glen) == 0 && stat(p, &sb) == 0 &&
-		    (sb.st_mode & 07777) == 0755;
+		    (sb.st_mode & 07777) == 0644 &&
+		    absent("fr2/" APPLIANCE_REPO_DIR "/." APPLIANCE_REPO_NAME
+		    ".new");
 		free(got);
 		free(want);
+		/*
+		 * Again, a stale package planted in the copy: replaced whole,
+		 * the stale one gone, nothing left beside it.
+		 */
+		at("fr2/" APPLIANCE_REPO_DIR "/" APPLIANCE_REPO_NAME
+		    "/stale.xbps", p, sizeof(p));
+		puts_to(p, "stale\n", 0644);
+		ok = ok && caught(files_in, &fl, buf, sizeof(buf)) == 0 &&
+		    absent("fr2/" APPLIANCE_REPO_DIR "/" APPLIANCE_REPO_NAME
+		    "/stale.xbps") && is("fr2/" APPLIANCE_REPO_DIR "/"
+		    APPLIANCE_REPO_NAME "/x86_64-repodata", S_IFREG) &&
+		    absent("fr2/" APPLIANCE_REPO_DIR "/." APPLIANCE_REPO_NAME
+		    ".new");
 		/*
 		 * Its motd says how to add, open and close; the bashrc.d
 		 * snippet, run here with the motd's path its own, prints it.
@@ -6796,19 +6888,19 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
-	TEST("rescue with no swmtool to copy: refused");
+	TEST("rescue with no worlds' repo to copy: refused");
 	at("fr3", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	fl.root = "fr3";
 	fl.home = 0;
 	fl.rescue = 1;
-	fl.notool = 1;
+	fl.norepo = 1;
 	if (caught(files_in, &fl, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "no swmtool") != NULL)
+	    strstr(buf, "the worlds' repo") != NULL)
 		PASS();
 	else
 		FAILM("taken");
-	fl.notool = 0;
+	fl.norepo = 0;
 
 	TEST("the locale files: a link, a FIFO, over the cap -- refused");
 	ok = 1;
@@ -6869,23 +6961,25 @@ main(int argc, char **argv)
 	{
 		/*
 		 * Each root: the directories it has (mk, in order), a link in
-		 * it (link) to a place out of it (to), and what must never
-		 * appear there.
+		 * it (link) to a place out of it (to), what must never appear
+		 * there, and whether it is rescue's (the worlds' repo copied).
 		 */
 		static const struct {
 			const char	*root, *mk[4], *link, *to, *never;
+			int		 rescue;
 		} hostile[] = {
-			{ "h1", { NULL }, "etc", "out", "out/locale.conf" },
+			{ "h1", { NULL }, "etc", "out", "out/locale.conf", 0 },
 			{ "h2", { "etc", NULL }, "etc/locale.conf", "out/lc",
-			    "out/lc" },
-			{ "h3", { "etc", NULL }, "etc/xdg", "out", "out/foot" },
-			{ "h4", { "etc", NULL }, "opt", "out", "out/scrotwmd" },
-			{ "h5", { "etc", NULL }, "home", "out", "out/ab" },
+			    "out/lc", 0 },
+			{ "h3", { "etc", NULL }, "etc/xdg", "out", "out/foot",
+			    0 },
+			/* Where rescue's copy of the worlds' repo goes. */
+			{ "h4", { "etc", "usr", "usr/local", NULL },
+			    "usr/local/release", "out", "out/repo", 1 },
+			{ "h5", { "etc", NULL }, "home", "out", "out/ab", 0 },
 			{ "h6", { "etc", NULL }, ".old_root", "out",
-			    "out/.old_root" },
-			/* The agent's own name, planted: never written. */
-			{ "h7", { "etc", "opt", "opt/scrotwmd", NULL },
-			    "opt/scrotwmd/scrotwmd", "out/agent", "out/agent" },
+			    "out/.old_root", 0 },
+			{ "h7", { "etc", NULL }, "swmdata", "out", "out/x", 1 },
 		};
 		char	r[256], target[600];
 		size_t	m;
@@ -6907,7 +7001,7 @@ main(int argc, char **argv)
 				err(1, "symlink %s", p);
 			fl.root = hostile[i].root;
 			fl.home = 1;
-			fl.rescue = 0;
+			fl.rescue = hostile[i].rescue;
 			if (caught(files_in, &fl, buf, sizeof(buf)) == 0 ||
 			    !absent(hostile[i].never)) {
 				printf("\n    leg %zu (%s): taken, or wrote out",
@@ -7877,7 +7971,13 @@ main(int argc, char **argv)
 		}
 	}
 
-	/* ---- as root: swmtool install on a loop disk ---- */
+	/*
+	 * ---- as root: swmtool install on a loop disk ----
+	 * The worlds' repo the rescue commands bind in and copy: the fake
+	 * release's (SWM_OWN_REPO, honoured on a loop device alone).
+	 */
+	at("rel/" APPLIANCE_REPO_NAME, p, sizeof(p));
+	(void)setenv("SWM_OWN_REPO", p, 1);
 	if (geteuid() != 0) {
 		TEST("swmtool install lays the worlds down on a loop disk");
 		SKIPM("needs root (loop, cryptsetup, dm-crypt, mounts)");
@@ -7925,6 +8025,7 @@ main(int argc, char **argv)
 		    "echo fill-said-this; echo fill-warned-this >&2\n"
 		    "case $2 in\n"
 		    "root) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
+		    "    echo \"$4\" > \"$9/own\" &&\n"
 		    "    echo \"$5 $6 $7 $8\" > \"$9/mark\" &&\n"
 		    "    chmod 0755 \"$9\" ;;\n"
 		    "jail) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
@@ -8322,6 +8423,16 @@ main(int argc, char **argv)
 					    lstat(p, &sb) == 0 &&
 					    (sb.st_mode & 07777) == 0644 &&
 					    made_0755(home, "var/db/xbps/keys");
+					free(got);
+					/* Its fill had the release's repo. */
+					(void)snprintf(p, sizeof(p), "%s/own",
+					    home);
+					(void)snprintf(q, sizeof(q),
+					    "%s/rel/%s\n", dir,
+					    APPLIANCE_REPO_NAME);
+					got = ok ? slurp(p, &glen) : NULL;
+					ok = got != NULL &&
+					    strcmp((char *)got, q) == 0;
 					free(got);
 					dom0_umount(home, &dci);
 				}

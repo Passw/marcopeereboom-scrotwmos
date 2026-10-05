@@ -706,9 +706,11 @@ install-media:
 #                 header's version is release/VERSION, a.b.c as keys.h
 #                 packs it, its date the commit's
 #   keymap        the layout baked into that image (SWM_KEYMAP_LAYOUT)
-#   scrotwmd      the static session agent
 #   byol/         byol's scrotwmos tree, as swmtool fill byol copies it
 #                 (mk-byol-tree.sh)
+#   repo/         the worlds' own xbps repo: scrotwmd, every root's agent,
+#                 and swmtool, rescue's, built with RELEASE_KEY, so updates
+#                 are xbps (mk-world-repo.sh)
 #
 # RELEASE_KEY=test signs with the TEST key (mkkeys -r).  A real release
 # names its key directory (lib/libkeys/release.mk) and RELEASE_SEC, the
@@ -760,13 +762,17 @@ endif
 	    { echo "release: no commit date" >&2; exit 1; }; \
 	rm -rf $(RELEASE_OUT) && mkdir -p $(RELEASE_OUT) && \
 	install -m 0644 $(BUILDDIR)/swmstub/swmstub.efi $(RELEASE_OUT)/swmstub.efi && \
-	install -m 0755 $(BUILDDIR)/agent/scrotwmd $(RELEASE_OUT)/scrotwmd && \
 	printf '%s\n' "$(SWM_KEYMAP_LAYOUT)" > $(RELEASE_OUT)/keymap && \
 	$(call release_sign,$$(cat release/VERSION),$$date,$(BUILDDIR)/kernel/$$img)
 	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh \
 	    $(RELEASE_OUT)/byol
-	@for f in swmstub.efi dom0.signed keymap scrotwmd \
-	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl; do \
+	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY) \
+	    PROG=$(BUILDDIR)/release-tool/swmtool
+	sh scripts/appliance/mk-world-repo.sh $(RELEASE_OUT)/repo \
+	    $(BUILDDIR)/agent/scrotwmd $(BUILDDIR)/release-tool/swmtool
+	@for f in swmstub.efi dom0.signed keymap \
+	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
+	    repo/x86_64-repodata; do \
 	    [ -s $(RELEASE_OUT)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 

@@ -236,9 +236,12 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 chmod 0600 "$LOG"
 KEY=$(sed -n 's/^key=//p' /etc/scrotwmos-media 2>/dev/null)
 NOTREL=$(sed -n 's/^release=//p' /etc/scrotwmos-media 2>/dev/null)
-# The proof: under qemu, on TEST media only, the plan comes by fw_cfg.
+# The proof: under qemu, on TEST media only, the plan comes by fw_cfg; or
+# the update's list (an installed disk's worlds to update: the update
+# proof, run-install-proof.sh UPDATE=1).
 PROOF=
-if [ "$KEY" = test ] && [ -r "$FW/swmplan/raw" ]; then
+if [ "$KEY" = test ] && { [ -r "$FW/swmplan/raw" ] ||
+    [ -r "$FW/swmupdate/raw" ]; }; then
 	PROOF=1
 fi
 chvt 1 2>/dev/null
@@ -293,6 +296,38 @@ while :; do
 	[ -z "$PROOF" ] || failed "no network (the proof)"
 	enter "plug in a wired cable, then press Enter to try again"
 done
+
+# The update proof, TEST media only: "repo <url>" and then "<user>
+# <password>" lines by fw_cfg.  swmdata opened by the first world's
+# credential, as on the stick; each world updated from the stick's repo
+# and the mirror; then each root opened read-only and its agent's version
+# said, and closed.  Each password in a file of its own in /run (tmpfs,
+# 0600), gone after its world.
+if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
+	_repo=$(sed -n 's/^repo //p' "$FW/swmupdate/raw")
+	say "the update list came by fw_cfg (a test)"
+	_first=1
+	sed -n '/^repo /!p' "$FW/swmupdate/raw" | while read -r _u _p; do
+		( umask 077; printf '%s %s\n' "$_u" "$_p" > /run/upw )
+		if [ -n "$_first" ]; then
+			"$SWMTOOL" unlock --passwords /run/upw "$_u" \
+			    >> "$LOG" 2>&1 || { rm -f /run/upw
+			    failed "swmtool unlock $_u"; }
+			_first=
+		fi
+		"$SWMTOOL" update --passwords /run/upw ${_repo:+--repo "$_repo"} \
+		    "$_u" >> "$LOG" 2>&1 || { rm -f /run/upw
+		    tail -20 "$LOG" > /dev/console; failed "update $_u"; }
+		"$SWMTOOL" open --passwords /run/upw "$_u" >> "$LOG" 2>&1 ||
+		    { rm -f /run/upw; failed "open $_u"; }
+		rm -f /run/upw
+		say "update: $_u: $(xbps-query -r "/mnt/$_u/root" scrotwmd |
+		    sed -n 's/^pkgver: //p')"
+		"$SWMTOOL" close "$_u" >> "$LOG" 2>&1 || failed "close $_u"
+	done || exit 1
+	say "UPDATE OK"
+	off
+fi
 
 if [ -n "$PROOF" ]; then
 	# The proof: handed in, nothing asked.  The passwords are read where

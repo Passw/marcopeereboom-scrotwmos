@@ -1,4 +1,6 @@
-#!/bin/sh
+SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" release \
+    > "$OUTDIR/release-r2.log" 2>&1 ||
+    die "phase 3: make release at revision 2 (see $OUTDIR/release-r2.log)"#!/bin/sh
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -51,6 +53,13 @@
 #        MIRROR the repo the installer fetches the worlds' packages from
 #               (default the installer's, repo-fastly.voidlinux.org)
 #        BASE   dom0 (default) or byol
+#        UPDATE=1  then the update proof (dom0): a release and media of
+#               the worlds' repo at revision 2 (make release,
+#               mk-install-media.sh), booted on the installed disk with
+#               the worlds to update by fw_cfg: swmtool update in each
+#               world (marco's, rescue's, the decoy's), each root's agent
+#               then scrotwmd-0.*_2; and the full verifier again: every
+#               world still opens
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -297,4 +306,65 @@ echo "run-install-proof: phase 2 -- the full verifier on the installed disk"
 DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
     "$OUTDIR" ||
     die "phase 2: the verifier failed (see $OUTDIR)"
-echo "run-install-proof: PASS -- the media installs, and every world opens"
+[ "${UPDATE:-0}" = 1 ] ||
+    { echo "run-install-proof: PASS -- the media installs, and every world opens"
+      exit 0; }
+
+echo "run-install-proof: phase 3 -- the update: the worlds' repo at revision 2"
+REL2=$W/release-r2
+MEDIA2=$OUTDIR/install-media-r2.img
+SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" release \
+    > "$OUTDIR/release-r2.log" 2>&1 ||
+    die "phase 3: make release at revision 2 (see $OUTDIR/release-r2.log)"
+sudo -n -E env RELEASE="$REL2" OUT="$MEDIA2" ${MIRROR:+MIRROR="$MIRROR"} \
+    sh "$REPO/scripts/appliance/mk-install-media.sh" \
+    > "$OUTDIR/media-r2.log" 2>&1 ||
+    die "phase 3: the media at revision 2 (see $OUTDIR/media-r2.log)"
+# The worlds to update, by fw_cfg: the repo, then a user and password each.
+( umask 077; { [ -z "${MIRROR:-}" ] || echo "repo $MIRROR"
+  printf 'marco %s\nrescue %s\ndecoy %s\n' "$SWM_WPASS1" "$SWM_WPASS4" \
+      "$SWM_WPASS3"; } > "$W/upd" )
+USERIAL="$OUTDIR/update.serial"
+rm -f "$USERIAL"
+cp "$OVMF_VARS" "$W/vars.fd"
+timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
+    -m 6G \
+    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
+    -drive if=pflash,format=raw,file="$W/vars.fd" \
+    -device qemu-xhci \
+    -drive if=none,id=media,format=raw,readonly=on,file="$MEDIA2" \
+    -device usb-storage,drive=media,removable=on,bootindex=0 \
+    -drive if=none,id=target,format=raw,file="$DISK" \
+    -device nvme,drive=target,serial=swmtarget \
+    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+    -fw_cfg name=opt/swmupdate,file="$W/upd" \
+    -display none -serial file:"$USERIAL" -no-reboot &
+QPID=$!
+while kill -0 "$QPID" 2>/dev/null; do
+	if grep -aq 'swm-install: INSTALL FAILED' "$USERIAL" 2>/dev/null; then
+		tail -30 "$USERIAL"
+		die "phase 3: the update failed (see $USERIAL)"
+	fi
+	sleep 5
+done
+_rc=0
+wait "$QPID" || _rc=$?
+QPID=
+rm -f "$W/upd"
+grep -a 'swm-install: update:' "$USERIAL"
+grep -aq 'swm-install: UPDATE OK' "$USERIAL" ||
+    die "phase 3: no UPDATE OK, qemu exit $_rc (see $USERIAL)"
+# The serial ends its lines in CR LF.
+for _u in marco rescue decoy; do
+	tr -d '\r' < "$USERIAL" |
+	    grep -aqE "swm-install: update: $_u: scrotwmd-0\.[0-9]+_2\$" ||
+	    die "phase 3: $_u's root has no scrotwmd at revision 2 (see $USERIAL)"
+done
+echo "run-install-proof: phase 3 PASS -- each world's root updated: scrotwmd at revision 2"
+
+echo "run-install-proof: phase 4 -- the full verifier on the updated disk"
+mkdir -p "$OUTDIR/after-update"
+DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
+    "$OUTDIR/after-update" ||
+    die "phase 4: the verifier failed after the update (see $OUTDIR/after-update)"
+echo "run-install-proof: PASS -- the media installs, every world opens, and swmtool update takes the agent at revision 2 with every world still opening"

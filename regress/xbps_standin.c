@@ -18,7 +18,8 @@
  * xbps_standin -- the root's own xbps-install, as test_appliance lays it
  * in a world root for swmtool add, which runs it in its sandbox:
  *
- *   xbps_standin -Syu [-R <url>] [<pkg> ...]	(none: swmtool update)
+ *   xbps_standin -Syu [-R <url>] -R /.swmrepo [<pkg> ...]
+ *	(no pkg: swmtool update; /.swmrepo: the worlds' repo, bound in)
  *
  * Static, so it runs in a root with no libc of its own.  First it holds
  * the sandbox to what it must be, and says which check fails: / is the
@@ -172,7 +173,19 @@ main(int argc, char **argv)
 	if (argc < 2 || strcmp(argv[1], "-Syu") != 0)
 		no("not -Syu");
 	check();
-	i = argc > 2 && strcmp(argv[2], "-R") == 0 ? 4 : 2;
+	/*
+	 * The repos: the worlds' one bound in, its index read through it,
+	 * and read-only: no write reaches the release.
+	 */
+	for (i = 2; i + 1 < argc && strcmp(argv[i], "-R") == 0; i += 2) {
+		if (strcmp(argv[i + 1], "/.swmrepo") != 0)
+			continue;
+		if (access("/.swmrepo/x86_64-repodata", R_OK) != 0)
+			no("the worlds' repo is not in the jail");
+		if (open("/.swmrepo/w", O_WRONLY | O_CREAT, 0644) >= 0 ||
+		    errno != EROFS)
+			no("the worlds' repo takes a write");
+	}
 	if (i < argc && strcmp(argv[i], "fail-now") == 0) {
 		printf("xbps: broke\n");
 		return (3);

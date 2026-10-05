@@ -655,6 +655,30 @@ hook(const char *esp, const char *var, const char *what, const char *said)
 }
 
 /*
+ * The worlds' repo (APPLIANCE_REPO): beside this swmtool, the stick's or
+ * a build box's release's, or the copy in rescue's root; SWM_OWN_REPO on a
+ * loop device, a test's.  Its index must be there.  *p holds the path for
+ * the caller to free.  The path, or NULL said.
+ */
+static const char *
+own_repo(const char *esp, char **p)
+{
+	const char	*own;
+
+	if ((*p = exe_near(APPLIANCE_REPO)) == NULL) {
+		warn("exe_near");
+		return (NULL);
+	}
+	own = hook(esp, "SWM_OWN_REPO", *p, "the worlds' repo is");
+	if (repo_is(own) != 0) {
+		warnx("%s: no worlds' repo beside swmtool (its packages: the "
+		    "agent, rescue's swmtool)", own);
+		return (NULL);
+	}
+	return (own);
+}
+
+/*
  * Mount esp at efi in a mount namespace of our own, private (nothing
  * mounted reaches the host, or outlives us), run fn on it, unmount it and
  * flush the device: vfat has no sync_fs, and what the unmount writes
@@ -1001,7 +1025,7 @@ out:
  */
 #define SESSION_MAX	(1 + INSTALL_SESSIONS_MAX)
 struct sess_in {
-	const char	*user[UPGRADE_SLOTS], *store, *fill, *repo;
+	const char	*user[UPGRADE_SLOTS], *store, *fill, *repo, *own;
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;			/* the world's: 1 or 2 */
 	int		 mode;			/* list, dump, or 0: change */
@@ -1283,7 +1307,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		if (t < UPGRADE_SLOTS) {
 			fill[2] = "jail";
 			fill[3] = in->repo;
-			fill[4] = SESSION_AGENT_PATH;
+			fill[4] = in->own;
 			fill[5] = nm;
 			fill[6] = pk;
 			fill[7] = ap;
@@ -1586,6 +1610,7 @@ cmd_session(int argc, char **argv)
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	char		*self = NULL;
+	char		*ownp = NULL;
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
 	int		 i, s, rc = 1;
 
@@ -1620,8 +1645,12 @@ cmd_session(int argc, char **argv)
 		goto out;
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
-	/* A new session's images, filled by this swmtool's fill jail. */
-	if ((self = exe_near(NULL)) == NULL)
+	/*
+	 * A new session's images, filled by this swmtool's fill jail from
+	 * the worlds' repo; list and dump fill nothing.
+	 */
+	if ((self = exe_near(NULL)) == NULL || (in.mode == 0 &&
+	    (in.own = own_repo(esp, &ownp)) == NULL))
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
 	/* One credential for a one-slot world (the decoy, rescue). */
@@ -1642,6 +1671,7 @@ out:
 		cred_free(pass[s], plen[s]);
 	}
 	free(self);
+	free(ownp);
 	return (rc);
 }
 
@@ -1652,7 +1682,7 @@ out:
  * dom0's lines; rescue reaches no other world.
  */
 struct world_in {
-	const char	*store, *fill, *repo, *efi, *newfile;
+	const char	*store, *fill, *repo, *own, *efi, *newfile;
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
@@ -1720,7 +1750,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	rc = -1;
 	parsed = 1;
 	if ((a = calloc(1, sizeof(*a))) == NULL ||
-	    (a->media.agent = strdup(SESSION_AGENT_PATH)) == NULL) {
+	    (a->media.repo = strdup(in->own)) == NULL) {
 		warn("world");
 		goto out;
 	}
@@ -2030,6 +2060,7 @@ cmd_world(int argc, char **argv)
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *v;
 	char		*self = NULL;
+	char		*ownp = NULL;
 	size_t		 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t		 plen[UPGRADE_SLOTS] = { 0, 0 };
 	int		 i, rc = 1;
@@ -2062,7 +2093,8 @@ cmd_world(int argc, char **argv)
 		goto out;
 	in.efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
-	if ((self = exe_near(NULL)) == NULL)
+	if ((self = exe_near(NULL)) == NULL || (in.own = own_repo(esp,
+	    &ownp)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
 	/* A test's crash before keys.wrap, a world added cut off. */
@@ -2084,6 +2116,7 @@ out:
 		cred_free(pass[i], plen[i]);
 	}
 	free(self);
+	free(ownp);
 	return (rc);
 }
 
@@ -2099,6 +2132,7 @@ struct add_root {
 };
 struct add_in {
 	const char	*store, *xbps, *repo;
+	const char	*own;		/* the worlds' repo, in the jail */
 	char		*user, *pass;	/* the password wiped at its last use */
 	char *const	*pkg;		/* npkg, then NULL */
 	size_t		 npkg;
@@ -2295,14 +2329,19 @@ add_at(char *p, const char *mnt, const char *rel)
 	return (p);
 }
 
+/* Where the worlds' repo is in add's jail, read-only. */
+#define ADD_OWN_AT	"/.swmrepo"
+
 /*
  * Pid 1 of its own: the root at mnt made /, and nothing of rescue left
- * in sight but its resolver, read-only; a fresh /dev of the four nodes sb
- * (rescue's) and the fd links; a read-only proc of this pid namespace's
- * processes alone (subset=pid); no /sys.  0, or -1.
+ * in sight but its resolver, read-only, and own, the worlds' repo, when
+ * there is one, read-only at ADD_OWN_AT (the caller removes the mount
+ * point after); a fresh /dev of the four nodes sb (rescue's) and the fd
+ * links; a read-only proc of this pid namespace's processes alone
+ * (subset=pid); no /sys.  0, or -1.
  */
 static int
-add_jail(const char *mnt, const struct stat sb[4])
+add_jail(const char *mnt, const struct stat sb[4], const char *own)
 {
 	static const char *const	fdl[][2] = { { "/proc/self/fd",
 	    "/dev/fd" }, { "/proc/self/fd/0", "/dev/stdin" },
@@ -2326,6 +2365,12 @@ add_jail(const char *mnt, const struct stat sb[4])
 	    MS_NOEXEC, "mode=0755") != 0 || mount("proc", add_at(p, mnt,
 	    "/proc"), "proc", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
 	    "subset=pid") != 0)
+		return (-1);
+	if (own != NULL && ((mkdir(add_at(p, mnt, ADD_OWN_AT), 0755) != 0 &&
+	    errno != EEXIST) || lstat(p, &ds) != 0 || !S_ISDIR(ds.st_mode) ||
+	    mount(own, p, NULL, MS_BIND, NULL) != 0 || mount(NULL, p, NULL,
+	    MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) !=
+	    0))
 		return (-1);
 	for (i = 0; i < 4; i++)
 		st |= mknod(add_at(p, mnt, add_node[i]), S_IFCHR | 0666,
@@ -2385,8 +2430,8 @@ jail_root(const char *jail, const char *target)
  * av's.  0, or -1.
  */
 static int
-jail_exec(const char *root, const char *target, const char *const *av,
-    uint64_t keep, const char *who, const char *what)
+jail_exec(const char *root, const char *target, const char *own,
+    const char *const *av, uint64_t keep, const char *who, const char *what)
 {
 	struct stat	 sb[4];
 	size_t		 i;
@@ -2406,7 +2451,7 @@ jail_exec(const char *root, const char *target, const char *const *av,
 			_exit(waitpid(pid, &st, 0) == pid && WIFEXITED(st) ?
 			    WEXITSTATUS(st) : 1);
 		if ((target != NULL && jail_root(root, target) != 0) ||
-		    add_jail(root, sb) != 0 ||
+		    add_jail(root, sb, own) != 0 ||
 		    session_caps_drop_phase1(keep) != 0 ||
 		    session_caps_drop_phase2(keep) != 0 || setsid() < 0) {
 			warn("%s: the sandbox", who);
@@ -2429,20 +2474,35 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
     size_t npkg)
 {
 	const char	**av;
+	char		  at[PATH_MAX];
+	size_t		  n = 0;
 	int		  rc;
 
-	if ((av = calloc(npkg + 5, sizeof(*av))) == NULL) {
+	if ((av = calloc(npkg + 7, sizeof(*av))) == NULL) {
 		warn("calloc");
 		return (-1);
 	}
-	av[0] = in->xbps;
-	av[1] = "-Syu";
-	av[2] = "-R";
-	av[3] = in->repo;
-	memcpy(av + (in->repo != NULL ? 4 : 2), pkg, (npkg + 1) *
-	    sizeof(*av));
-	rc = jail_exec(mnt, NULL, av, ADD_CAPS_KEEP, "add", "the root: "
-	    "xbps-install");
+	av[n++] = in->xbps;
+	av[n++] = "-Syu";
+	/*
+	 * Ours, the agent and swmtool, from the worlds' repo, bound in:
+	 * first, so no mirror's package of the same name stands in for it.
+	 */
+	av[n++] = "-R";
+	av[n++] = ADD_OWN_AT;
+	if (in->repo != NULL) {
+		av[n++] = "-R";
+		av[n++] = in->repo;
+	}
+	memcpy(av + n, pkg, (npkg + 1) * sizeof(*av));
+	rc = jail_exec(mnt, NULL, in->own, av, ADD_CAPS_KEEP, "add",
+	    "the root: xbps-install");
+	/* Its mount point: the jail's namespace and the bind are gone. */
+	if ((size_t)snprintf(at, sizeof(at), "%s%s", mnt, ADD_OWN_AT) >=
+	    sizeof(at) || (rmdir(at) != 0 && errno != ENOENT)) {
+		warn("%s", at);
+		rc = -1;
+	}
 	free(av);
 	return (rc);
 }
@@ -2474,7 +2534,8 @@ upgrade_fill_jail(const char *mnt, const char *const *av)
 		warn("fill: a jail");
 		return (-1);
 	}
-	rc = jail_exec(jail, mnt, av, ADD_CAPS_KEEP | 1ULL << CAP_SYS_CHROOT,
+	rc = jail_exec(jail, mnt, NULL, av,
+	    ADD_CAPS_KEEP | 1ULL << CAP_SYS_CHROOT,
 	    "fill", "the fill");
 	(void)rmdir(jail);
 	return (rc);
@@ -2919,6 +2980,38 @@ out:
 }
 
 /*
+ * Rescue's root (its swmtool there, a package's) has the worlds' repo
+ * beside it replaced by in's, the one this update installed from, so the
+ * roots rescue makes take the same -- one lost or half made is laid anew.
+ * Another root: nothing.  0, or -1 said.
+ */
+static int
+add_repo_refresh(struct add_in *in, const char *mnt)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+	int		fd, rc;
+
+	if ((size_t)snprintf(p, sizeof(p), "%s/%s/%s", mnt,
+	    APPLIANCE_TOOL_DIR, APPLIANCE_TOOL) >= sizeof(p)) {
+		warnx("%s: too long", mnt);
+		return (-1);
+	}
+	if (lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
+		return (0);
+	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", mnt);
+		return (-1);
+	}
+	rc = fill_repo_copy(fd, mnt, in->own);
+	(void)close(fd);
+	if (rc == 0)
+		printf("the root: its worlds' repo replaced\n");
+	return (rc);
+}
+
+/*
  * Every root add_on mapped, closed: plain, else detached; the store given
  * its one time.  0, or 1 said; a root left mapped ends swmtool.
  */
@@ -2960,7 +3053,7 @@ cmd_add(int argc, char **argv)
 	struct add_in	 in;
 	struct prov_sig	 sig;
 	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
-	char		 top[PATH_MAX];
+	char		 top[PATH_MAX], *ownp = NULL;
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	size_t		 ulen = 0, plen = 0;
 	int		 i, n, rc = 1, shut = strcmp(argv[0], "close") == 0;
@@ -3038,6 +3131,12 @@ cmd_add(int argc, char **argv)
 	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
 	if (sh)
 		return (share_run(argv + i, passfile, esp, efi, in.store));
+	/* add's and update's: the worlds' repo, bound into the jail. */
+	if (!in.open && !in.unlock && (in.own = own_repo(esp, &ownp)) ==
+	    NULL) {
+		free(ownp);
+		return (1);
+	}
 	/* The password: passfile's one line, the user's, or asked. */
 	if ((in.user = cred_keep(argv[i], &ulen)) == NULL)
 		;
@@ -3071,7 +3170,9 @@ cmd_add(int argc, char **argv)
 				    in.nr);
 				(void)fflush(stdout);	/* before xbps's */
 			}
-			rc = add_xbps(&in, in.r[n].mnt) != 0;
+			rc = add_xbps(&in, in.r[n].mnt) != 0 ||
+			    (in.update && add_repo_refresh(&in,
+			    in.r[n].mnt) != 0);
 		}
 		if (add_close_roots(&in) != 0)
 			rc = 1;
@@ -3087,6 +3188,7 @@ cmd_add(int argc, char **argv)
 	}
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
+	free(ownp);
 	return (rc);
 }
 

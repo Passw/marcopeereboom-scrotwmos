@@ -167,6 +167,19 @@ appliance_not_release(void)
 	return (release_notrel);
 }
 
+/* Is dir a local xbps repo, its x86_64 index a regular file?  0, or -1. */
+int
+repo_is(const char *dir)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+
+	if ((size_t)snprintf(p, sizeof(p), "%s/x86_64-repodata", dir) >=
+	    sizeof(p) || lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
+		return (-1);
+	return (0);
+}
+
 int
 appliance_media(const char *dir, struct appliance_media *m)
 {
@@ -185,7 +198,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 		warnx("a release key that is not a release's (not-a-release: "
 		    "the nightly's): for testing, not for a real machine");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
-	    (m->agent = media_path(dir, APPLIANCE_AGENT)) == NULL ||
+	    (m->repo = media_path(dir, APPLIANCE_REPO_NAME)) == NULL ||
 	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL)
 		goto out;
 	if (lstat(m->stub, &sb) != 0 || !S_ISREG(sb.st_mode) ||
@@ -196,9 +209,9 @@ appliance_media(const char *dir, struct appliance_media *m)
 		goto out;
 	}
 	m->stubsize = (size_t)sb.st_size;
-	if (lstat(m->agent, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-	    (sb.st_mode & S_IXUSR) == 0) {
-		warnx("%s: the session agent is not there", m->agent);
+	if (repo_is(m->repo) != 0) {
+		warnx("%s: the worlds' repo is not there (mk-world-repo.sh)",
+		    m->repo);
 		goto out;
 	}
 	/* The image, signed: the stub's blob cap bounds what is read. */
@@ -213,7 +226,7 @@ out:
 	free(impath);
 	if (rc != 0) {
 		free(m->stub);
-		free(m->agent);
+		free(m->repo);
 		free(m->image);
 		memset(m, 0, sizeof(*m));
 	}
@@ -600,7 +613,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			if ((k == 0 || strcmp(ans->vm[k - 1].world,
 			    aw->name) == 0) && add_image(a, w,
 			    label_new(), 0, argv_of(9, fill, "fill",
-			    how, ans->repo, a->media.agent, k > 0 ?
+			    how, ans->repo, a->media.repo, k > 0 ?
 			    ans->vm[k - 1].name : aw->name,
 			    aw->packages, aw->apps, (k == 0 ? container :
 			    strcmp(ans->vm[k - 1].kind, "container") ==
@@ -1200,7 +1213,7 @@ appliance_free(struct appliance *a)
 	free(a->layout.swap);
 	free(a->layout.swmdata);
 	free(a->media.stub);
-	free(a->media.agent);
+	free(a->media.repo);
 	free(a->media.image);
 	free(a->media.keymap);
 	free(a->fw);

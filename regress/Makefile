@@ -751,6 +751,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo "=== Running release sign test (through the binary) ==="
 	@sh test_release_sign.sh $(B)/swmtool-test
 	@echo ""
+	@echo "=== Running the worlds' repo test (real xbps, the agent an update) ==="
+	@sh test_world_repo.sh
+	@echo ""
 	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
 	@$(B)/test_media_key
 	@echo ""
