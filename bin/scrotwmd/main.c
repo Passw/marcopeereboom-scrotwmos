@@ -2525,6 +2525,9 @@ sigchld_handler(int signum, void *data)
 		pid = waitpid(-1, &status, WNOHANG);
 		if (pid <= 0)
 			break;
+		/* The satellite gone: the stop signals no reused pid. */
+		if (pid == xwl_pid)
+			xwl_pid = -1;
 
 		st = spawn_track_find(pid);
 		name = (st != NULL) ? st->cmd : "unknown";
@@ -2670,6 +2673,9 @@ usage(void)
 }
 
 #define XWL_SATELLITE	"/usr/bin/xwayland-satellite"
+/* How long the stop waits for it to go, and how often it looks. */
+#define XWL_STOP_MS		1000
+#define XWL_STOP_STEP_MS	10
 
 /*
  * Start the session's X server, if the image ships one.  Deterministic
@@ -2706,6 +2712,15 @@ xwl_start(void)
 		return;
 	}
 	if (p == 0) {
+		sigset_t	set;
+
+		/*
+		 * The loop's signals (SIGTERM among them) are blocked for its
+		 * signalfd, and a mask outlives execve: cleared, as a spawn
+		 * clears it, or the stop's SIGTERM is never seen.
+		 */
+		sigemptyset(&set);
+		(void)sigprocmask(SIG_SETMASK, &set, NULL);
 		/*
 		 * It talks to us as a wayland client; hand it our socket and
 		 * nothing that would send it to another compositor.  -ac: no
@@ -2726,10 +2741,33 @@ xwl_start(void)
 static void
 xwl_stop(void)
 {
-	if (xwl_pid > 0) {
-		(void)kill(xwl_pid, SIGTERM);
-		xwl_pid = -1;
+	const struct timespec	step = { 0, XWL_STOP_STEP_MS * 1000000L };
+	int			i, st;
+
+	if (xwl_pid <= 0)
+		return;
+	/*
+	 * Gone before our display is: a satellite that outlives it panics
+	 * on the flush that fails (EPIPE), its last words in the log.  The
+	 * loop's reaper runs no more, so it is reaped here; a satellite
+	 * that will not go is killed.
+	 */
+	(void)kill(xwl_pid, SIGTERM);
+	for (i = 0; i < XWL_STOP_MS / XWL_STOP_STEP_MS; i++) {
+		if (waitpid(xwl_pid, &st, WNOHANG) != 0)
+			break;
+		(void)nanosleep(&step, NULL);
 	}
+	if (i == XWL_STOP_MS / XWL_STOP_STEP_MS) {
+		wlr_log(WLR_ERROR, "xwayland-satellite (pid %d) did not stop "
+		    "in %d ms: killed", (int)xwl_pid, XWL_STOP_MS);
+		(void)kill(xwl_pid, SIGKILL);
+		/* Bounded too: one stuck in the kernel holds no shutdown. */
+		for (i = 0; i < XWL_STOP_MS / XWL_STOP_STEP_MS &&
+		    waitpid(xwl_pid, &st, WNOHANG) == 0; i++)
+			(void)nanosleep(&step, NULL);
+	}
+	xwl_pid = -1;
 }
 
 int
