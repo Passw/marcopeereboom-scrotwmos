@@ -63,12 +63,15 @@ MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 	installer/swmtool-answer.5 doc/scrotwmos.7 bin/swm-wl/swm-wl.1 \
 	bin/swm-x11/swm-x11.1 bin/scrotwmd/scrotwmd.8 vmm/swm-vmm.8
 
-test: lint-man libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd
+test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
 
-# The man pages: mandoc's lint, warnings and up, fails the build.
-lint-man:
+# The man pages: mandoc's lint, warnings and up, fails the build; run
+# again when a page changes.
+$(BUILDDIR)/man.lint: $(MANPAGES)
 	mandoc -Tlint -W warning $(MANPAGES)
+	@mkdir -p $(@D) && touch $@
+lint-man: $(BUILDDIR)/man.lint
 
 check-x11: swm-x11 libswm libbus libsession libcompat libkeys
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11

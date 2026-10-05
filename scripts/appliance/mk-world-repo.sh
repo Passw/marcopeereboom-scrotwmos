@@ -24,7 +24,7 @@
 #              rescue's root's
 #
 # Each is versioned 0.<commits>_<rev>, so a newer build wins xbps's version
-# compare, as the dom0's scrotwmos package is (mk-scrotwmos-pkg.sh).  The
+# compare, as the dom0's scrotwmos package is (make pkg).  The
 # repo is a local one, on the release (and the stick, and in rescue's root):
 # xbps checks each package against the index's sha256.
 #
