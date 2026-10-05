@@ -71,13 +71,13 @@ for _src in $AGENT_SRCS; do
 	fi
 done
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
-    "$ROOT/scripts/mkkernel.sh" $AGENT_SRCS; do
+    "$ROOT/scripts/kconfig-check.sh" $AGENT_SRCS; do
 	[ -f "$_src" ] || continue
-	if [ "$_src" -nt "$OUT/index" ]; then
+	if [ "$_src" -nt "$OUT/.indexed-guest-std" ]; then
 		skip "kernel artifacts older than $_src (rebuild: make kernel)"
 	fi
 done
-if [ "$ROOT/build/agent/scrotwmd" -nt "$OUT/index" ]; then
+if [ "$ROOT/build/agent/scrotwmd" -nt "$OUT/.indexed-guest-std" ]; then
 	skip "kernel artifacts older than the agent (rebuild: make kernel)"
 fi
 

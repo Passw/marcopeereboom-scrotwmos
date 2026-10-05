@@ -87,8 +87,8 @@ printf '%s\n' "$HOST" > "$W/conf/$USER_.hostname"
 # The one UKI; the world config above is sealed beside it (SWM_CONFDIR),
 # and the stub serves it over the image's defaults.
 echo "verify-world[$USER_]: building the UKI (world host=$HOST, bar $COLOR)"
-sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null 2>&1 ||
-    { echo "verify-world[$USER_]: mkkernel failed" >&2; exit 1; }
+make -C "$REPO" BUILDDIR="$BUILD" kernel-host >/dev/null 2>&1 ||
+    { echo "verify-world[$USER_]: make kernel-host failed" >&2; exit 1; }
 UKI=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
 [ -n "$UKI" ] || { echo "verify-world[$USER_]: no UKI" >&2; exit 1; }
 cp "$UKI" "$W/$USER_.pe"

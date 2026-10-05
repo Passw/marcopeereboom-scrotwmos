@@ -24,7 +24,7 @@
 # compositor needs -- into build/agent/prefix, then links scrotwmd
 # against those archives alone (bin/scrotwmd/Makefile, target static).
 # The result is build/agent/scrotwmd, one stripped file with no
-# interpreter, which mkkernel.sh and mkguestrd.sh install as /init,
+# interpreter, which make kernel and mkguestrd.sh install as /init,
 # and build/agent/scrotwmd.debug, its symbols, tied to it by build id.
 #
 # Trust: the digest in bin/scrotwmd/upstream is the whole of it.  A

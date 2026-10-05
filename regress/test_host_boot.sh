@@ -85,7 +85,7 @@ command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
 
 # The host blob, found through the signed index (its presence there is also
-# proof mkkernel signed and indexed it).  Skip -- do not fail -- when the host
+# proof make kernel-host signed and indexed it).  Skip -- do not fail -- when the host
 # flavor was not built: check-kernel builds guest-std, kernel-host builds host.
 LINE=$(grep "^$FLAVOR " "$OUT/index" | head -1)
 [ -n "$LINE" ] || skip "no '$FLAVOR' flavor in the kernel index (build with: make kernel-host)"
@@ -93,7 +93,7 @@ BLOB="$OUT/$(echo "$LINE" | awk '{print $4}')"
 [ -f "$BLOB" ] || skip "kernel index names $BLOB but it is missing (rebuild: make kernel-host)"
 
 # ── unit: the host blob is a real EFISTUB PE ────────────────────────
-# Cheap, and it catches a mkkernel/config regression that drops EFI_STUB
+# Cheap, and it catches a kernel config regression that drops EFI_STUB
 # without paying for a three-minute qemu boot to discover it.  An x86 bzImage
 # built with CONFIG_EFI_STUB is a PE32+: "MZ" at 0, and the little-endian
 # offset at 0x3c points at the "PE\0\0" signature.

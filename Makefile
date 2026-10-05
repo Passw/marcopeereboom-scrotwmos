@@ -98,16 +98,257 @@ check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scro
 agent: libbus libcompat
 	BUILDDIR=$(BUILDDIR) sh scripts/mkagent.sh
 
+# --- the kernels (doc/building.md) -----------------------------------------
+#
+# A kernel flavor, signed and indexed, each step a target of its own: the
+# source pinned in kernel/upstream, fetched once and held to its sha256;
+# a build tree per flavor (KOBJ/<flavor>), so building one never undoes
+# another; its config, the base and the fragments merged and read back
+# (kconfig-check.sh), remade only when their content changes; the image,
+# by kbuild's own make, which redoes only what changed; the blob, copied
+# only when its bytes change, its signature, and its line in the signed
+# index (newest first, every earlier entry kept), checked as the launcher
+# will (kernel-verify.sh).  A step that fails leaves its target unmade,
+# and the next make starts there.
+#
+#   guest-std   a guest's: the static agent as /init
+#   netvm       guest-std's config and kernel/netvm.fragment (802.1Q, no
+#               IPv6); the agent and the static swm-ntp
+#   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
+#               and the keymap SWM_KEYMAP_LAYOUT names (default us)
+#   installer   the host's config and kernel/installer.fragment; the live
+#               installer's tree, INSTALLER_ROOT, as its initramfs
+#               (mk-install-media.sh)
+#
+# The kernel key is SCROTWMOS_KEYDIR's (default ~/.scrotwmos/signify),
+# made there on first use, and must match the tree's kernel/keys/
+# kernel.pub.  KERNEL_FRAGMENT names another fragment to build against
+# (test_build.sh's copy, so a suite never edits the tree's).
+KUPSTREAM := $(shell cat kernel/upstream 2>/dev/null)
+KVER = $(word 1,$(KUPSTREAM))
+KSHA = $(word 2,$(KUPSTREAM))
+KOUT = $(BUILDDIR)/kernel
+KTAR = $(KOUT)/dl/linux-$(KVER).tar.xz
+KSRC = $(KOUT)/src/linux-$(KVER)
+KOBJ = $(KOUT)/obj
+KHOSTARCH := $(shell uname -m)
+KARCH = $(if $(filter aarch64,$(KHOSTARCH)),arm64,$(KHOSTARCH))
+KIMAGE = $(if $(filter aarch64,$(KHOSTARCH)),Image,bzImage)
+KBASE = kernel/config.base.$(KHOSTARCH)
+SCROTWMOS_KEYDIR ?= $(HOME)/.scrotwmos/signify
+SWM_KEYMAP_LAYOUT ?= us
+
+# A flavor's config flavor, fragment, per-arch fragment, overlay.
+kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm,$(1)),guest-std,$(1)))
+kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
+karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
+kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
+# Its initramfs source and the uid kbuild maps it from: a cpio list for a
+# guest (its entries root's), a tree the build user owns for the dom0 and
+# the installer.
+kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
+	$(filter netvm,$(1)),$(KOUT)/initramfs-netvm.list,$(if \
+	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
+	$(KOUT)/installer.devnodes)))
+kiuid = $(if $(filter guest-std netvm,$(1)),0,$(shell id -u))
+kigid = $(if $(filter guest-std netvm,$(1)),0,$(shell id -g))
+KBLOB = $(KOUT)/Image-$(1)-$(KVER)
+KDONE = $(KOUT)/.indexed-$(1)
+
+# The source, held to its pin.  What a failed fetch left is removed, or
+# the next make would hash it again.
+$(KTAR):
+	@[ -n "$(KVER)" ] && [ -n "$(KSHA)" ] || \
+	    { echo "kernel: kernel/upstream malformed" >&2; exit 1; }
+	@case $(KHOSTARCH) in x86_64|aarch64) ;; *) echo "kernel: unsupported" \
+	    "arch: $(KHOSTARCH)" >&2; exit 1 ;; esac
+	mkdir -p $(@D)
+	curl -fsSL --proto '=https' --max-time 1800 -o $@.tmp \
+	    https://cdn.kernel.org/pub/linux/kernel/v$(firstword $(subst ., ,$(KVER))).x/linux-$(KVER).tar.xz || \
+	    { rm -f $@.tmp; echo "kernel: fetching linux-$(KVER) failed" >&2; exit 1; }
+	mv $@.tmp $@
+
+# Extracted once its digest is the pin's (a cached tarball is checked as
+# a fetched one is).
+$(KSRC)/Makefile: $(KTAR) kernel/upstream
+	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
+	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
+	    "mismatch: $$got" >&2; exit 1; }
+	rm -rf $(KSRC) && mkdir -p $(KOUT)/src
+	tar -C $(KOUT)/src -xf $(KTAR)
+	touch $@
+
+# The base: on an arch with none, the kernel's defconfig, kept in the tree
+# so later builds are deterministic.
+$(KBASE): | $(KSRC)/Makefile
+	rm -rf $(KOBJ)/defconfig
+	make -C $(KSRC) O=$(KOBJ)/defconfig ARCH=$(KARCH) defconfig >/dev/null
+	cp $(KOBJ)/defconfig/.config $@
+
+# A guest's /init, and the net VM's swm-ntp: static, copied only when
+# they change (mtime kept), so an unchanged agent is an unchanged
+# initramfs.  The lists are written only when their lines change: kbuild
+# names them as the cpio's prerequisites.
+$(KOUT)/init: $(BUILDDIR)/agent/scrotwmd
+	@! readelf -l $< | grep -q INTERP || \
+	    { echo "kernel: $< is not static" >&2; exit 1; }
+	mkdir -p $(@D)
+	cmp -s $< $@ || cp -p $< $@
+$(KOUT)/swm-ntp: $(BUILDDIR)/bin/swm-ntp/swm-ntp
+	@! readelf -l $< | grep -q INTERP || \
+	    { echo "kernel: $< is not static" >&2; exit 1; }
+	mkdir -p $(@D)
+	cmp -s $< $@ || cp -p $< $@
+KLIST = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\nfile /init $(KOUT)/init 0755 0 0\n
+$(KOUT)/initramfs.list: $(KOUT)/init kernel-lists
+	@printf '$(KLIST)' | cmp -s - $@ 2>/dev/null || printf '$(KLIST)' > $@
+$(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
+	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
+	    cmp -s - $@ 2>/dev/null || \
+	    printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' > $@
+$(KOUT)/%.devnodes:
+	mkdir -p $(@D)
+	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
+kernel-lists:
+
+# The dom0's root, from the scrotwmos package (a zstd tar; its file tree,
+# not the xbps plists), with no world baked in: one image serves every
+# world, whose dom0.conf, dom0.fstab and hostname the stub serves as an
+# initrd over these defaults (keys_config_cpio).  The keymap is the
+# layout compiled to a self-contained keymap swm-wl loads at boot, so no
+# xkb tree ships; mkkeymap links the host's libxkbcommon.  An empty
+# resolv.conf for the dom0's DHCP client to fill.  The compositor's
+# identity, PID 1's mount points, kvm the group /dev/kvm gets; /init the
+# static compositor.  Held to the dom0's two programs (dom0-payload.sh)
+# as it will be packed.  Remade when the package or the layout changes.
+$(KOUT)/mkkeymap: regress/mkkeymap.c
+	mkdir -p $(@D)
+	cc -O2 -o $@ $< $$(pkg-config --cflags --libs xkbcommon) || \
+	    { echo "kernel: cannot build mkkeymap (host libxkbcommon" \
+	    "needed)" >&2; exit 1; }
+$(KOUT)/keymap-layout: kernel-layout
+	@case '$(SWM_KEYMAP_LAYOUT)' in '' | *[!a-z0-9_-]*) echo "kernel:" \
+	    "SWM_KEYMAP_LAYOUT '$(SWM_KEYMAP_LAYOUT)' is not a layout" >&2; \
+	    exit 1 ;; esac
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' > $@
+kernel-layout:
+
+# A flavor's config inputs, by content: the base, its fragments and the
+# initramfs lines, so a fragment put back with its old mtime still remakes
+# the config.
+$(KOBJ)/%/inputs: kernel-inputs
+	@mkdir -p $(@D)
+	@{ cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*); \
+	    printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
+	    } | sha256sum | cmp -s - $@ 2>/dev/null || \
+	    { cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*); \
+	    printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
+	    } | sha256sum > $@
+kernel-inputs:
+
+# The config: the base, the fragments merged over it, the initramfs lines
+# last, olddefconfig, and every line the fragments state read back.  A
+# line that did not take is a hardening claim that is not true, and no
+# config is left for the build to use.
+$(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KBASE) scripts/kconfig-check.sh \
+    $(KSRC)/Makefile
+	@[ -f $(call kfrag,$*) ] || { echo "kernel: no fragment at" \
+	    "$(call kfrag,$*)" >&2; exit 1; }
+	@[ -z "$(call kover,$*)" ] || [ -f "$(call kover,$*)" ] || \
+	    { echo "kernel: no overlay at $(call kover,$*)" >&2; exit 1; }
+	printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n' > $(@D)/local.fragment
+	cp $(KBASE) $@
+	cd $(KSRC) && ./scripts/kconfig/merge_config.sh -m -O $(@D) $@ \
+	    $(abspath $(call kfrag,$*) $(call karch,$*) $(call kover,$*)) \
+	    $(@D)/local.fragment >/dev/null
+	make -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null
+	sh scripts/kconfig-check.sh $(if $(call kover,$*),-o $(call kover,$*)) \
+	    $@ $(call kfrag,$*) $(call karch,$*) || { rm -f $@; exit 1; }
+
+# The image: kbuild every time, which finds nothing to do when nothing
+# changed.  Identical inputs give identical bytes (the blob is signed and
+# its digest is the index's): no clock, user, host or link count in
+# UTS_VERSION.
+KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
+	KBUILD_BUILD_USER=swm KBUILD_BUILD_HOST=scrotwmos KBUILD_BUILD_VERSION=1
+$(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
+	@echo "kernel: building $* $(KVER) ($(KHOSTARCH), $$(nproc) jobs)"
+	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
+	    -j$$(nproc) $(KIMAGE) > $(KOBJ)/$*/build.log 2>&1 || \
+	    { tail -20 $(KOBJ)/$*/build.log >&2; echo "kernel: build failed" \
+	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }
+kernel-image:
+# Each flavor's initramfs, there before kbuild packs it.
+$(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
+$(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
+$(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
+
+# The blob, only when its bytes change, so what carries it (the package)
+# is not made stale by a rebuild of the same bytes.
+$(KOUT)/Image-%-$(KVER): $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE)
+	cmp -s $< $@ || cp $< $@
+
+# Its signature, with the kernel key; a key made on first use, whose
+# public half the tree then takes.  The tree's key is the one a launcher
+# pins: a key directory that does not match it signs nothing.
+$(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
+	@k=$(SCROTWMOS_KEYDIR); if [ ! -f $$k/kernel.sec ]; then \
+		echo "kernel: generating signify keypair in $$k"; \
+		mkdir -p $$k && chmod 700 $$k && \
+		signify -G -n -p $$k/kernel.pub -s $$k/kernel.sec || exit 1; \
+	fi; \
+	if [ ! -f kernel/keys/kernel.pub ]; then \
+		cp $$k/kernel.pub kernel/keys/kernel.pub; \
+	elif ! cmp -s $$k/kernel.pub kernel/keys/kernel.pub; then \
+		echo "kernel: $$k/kernel.pub does not match tree key" \
+		    "kernel/keys/kernel.pub" >&2; exit 1; \
+	fi
+	signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec -m $< -x $@
+
+# Its line in the index, newest first, every other entry kept; the index
+# signed again only when it changed; then the flavor checked from the
+# index as the launcher will.  The stamp is newer than every input the
+# flavor was made from (its config too), even when the blob's bytes did
+# not change: the suites hold their sources to it.
+$(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
+    $(KOBJ)/%/.config
+	rm -f $@
+	sha=$$(sha256sum $< | cut -d' ' -f1); i=$(KOUT)/index; \
+	[ -f $$i ] || : > $$i; \
+	{ printf '%s %s %s %s\n' $* $(KVER) $$sha $(notdir $<); \
+	    grep -v '^$* $(KVER) ' $$i || :; } > $$i.tmp; \
+	if cmp -s $$i.tmp $$i && [ -f $$i.sig ]; then rm -f $$i.tmp; else \
+		mv $$i.tmp $$i && signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
+		    -m $$i -x $$i.sig || exit 1; \
+	fi
+	sh scripts/kernel-verify.sh $* $(KOUT)
+	@echo "kernel: done -- $* $(KVER) $(KHOSTARCH)" \
+	    "($$(du -h $< | cut -f1)) signed, indexed"
+	touch $@
+
+# Each step's file is kept: they are what the next make reads, not
+# intermediates to remove.
+.PRECIOUS: $(KOBJ)/%/inputs $(KOBJ)/%/.config \
+    $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE) $(KOUT)/Image-%-$(KVER) \
+    $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
+
 # Every VM's kernel: guest-std, and the net VM's (the trunk, -T).
 kernel: agent swm-ntp
-	sh scripts/mkkernel.sh
-	sh scripts/mkkernel.sh -f netvm
+	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm)
 
-# The appliance kernel: the `host` flavor -- EFISTUB PE, CONFIG_MODULES=n,
+# The appliance kernel: the host flavor -- EFISTUB PE, CONFIG_MODULES=n,
 # initramfs compiled in -- that swmstub decrypts, verifies and chainloads.
-# Same builder as `kernel`, the flavor is the only delta (kernel/host.fragment).
 kernel-host: agent
-	sh scripts/mkkernel.sh -f host
+	$(MAKE) $(call KDONE,host)
+
+# The install media's kernel (mk-install-media.sh, with INSTALLER_ROOT).
+kernel-installer:
+	@[ -n "$(INSTALLER_ROOT)" ] && [ -x "$(INSTALLER_ROOT)/init" ] || \
+	    { echo "kernel: no installer tree (INSTALLER_ROOT, with /init)" >&2; \
+	    exit 1; }
+	$(MAKE) $(call KDONE,installer)
 
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -258,7 +499,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) scripts/mkagent.sh bin/swm-wl/upstream
 
 musl-root: $(MUSL_PREFIX_DONE)
 
-# The static swm-wl and swm-vmm, from the sources mkkernel holds the
+# The static swm-wl and swm-vmm, from the sources the host kernel holds the
 # package to: the C, the Makefiles, the protocol XML the headers are made
 # from, ge25519_base.data (mod_ge25519.c includes it), and this Makefile.
 # DOM0_DHCP: 1 (the default) builds the dom0 DHCP client in
@@ -328,7 +569,7 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP)
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM)
 
-# The scrotwmos package, in the local repo $(PKGREPO) (mkkernel -f host
+# The scrotwmos package, in the local repo $(PKGREPO) (make kernel-host
 # extracts it as the dom0's root): no dependencies.  It carries the static
 # swm-wl and swm-vmm, stripped; the default dom0 config; the bar font,
 # straight from terminus-font's .xbps (all of Terminus' .otb, so bar_font
@@ -413,6 +654,33 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) scripts/kernel-verify.sh \
 
 pkg: $(PKG_STAMP)
 
+# The host kernel's initramfs is the dom0's root, made from the package
+# (the kernels above); here, after the package's rule, so make knows it.
+$(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
+    scripts/appliance/dom0-payload.sh
+	rm -f $@
+	r=$(KOUT)/dom0root; rm -rf $$r && mkdir -p $$r && \
+	pkg=$$(ls $(PKGREPO)/scrotwmos-*.$(MUSL_ARCH).xbps | head -1) && \
+	zstd -dcq $$pkg | tar -C $$r -xf - ./usr ./etc && \
+	[ -x $$r/usr/local/bin/swm-wl ] && \
+	install -d $$r/etc/scrotwmos && \
+	$(KOUT)/mkkeymap $$(cat $(KOUT)/keymap-layout) > \
+	    $$r/etc/scrotwmos/keymap.xkb && \
+	install -m 0644 /dev/null $$r/etc/resolv.conf && \
+	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > $$r/etc/passwd && \
+	printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n' > $$r/etc/group && \
+	install -d -m 0700 $$r/home/_swm && \
+	for d in proc sys dev run tmp dev/pts dev/shm run/scrotwmos; do \
+		install -d $$r/$$d || exit 1; \
+	done && \
+	ln -sf usr/local/bin/swm-wl $$r/init && \
+	. scripts/appliance/dom0-payload.sh && \
+	why=$$(dom0_payload_why $$r image) || \
+	    { echo "kernel: the dom0 image may not hold it: $$why" >&2; exit 1; }
+	touch $@
+$(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
+    $(KOUT)/dom0.devnodes
+
 # The appliance from this tree (doc/building.md): the scrotwmos package
 # (make pkg, after the kernels it carries), the signed release, then the
 # install media.  sudo -n: the media build loop-mounts.  RELEASE_KEY,
@@ -447,7 +715,7 @@ install-media:
 # secret half of its release.pub: swmtool release sign signs with it, and
 # asks for its passphrase when it has one.  Run as the user (the kernel's
 # signify keys are the user's).  The dom0 image needs the scrotwmos
-# package current (mkkernel says how to rebuild it when it is not).  The
+# package current (make kernel-host remakes it when it is not).  The
 # header's nonce is fresh, so no two signings match.
 RELEASE_OUT ?= $(BUILDDIR)/release
 SWM_KEYMAP_LAYOUT ?= us
@@ -529,4 +797,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

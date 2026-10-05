@@ -19,7 +19,7 @@
 # The compositor comes from ONE place: the `scrotwmos` xbps package (the
 # fully-static musl swm-wl + its config + the bar fonts).  This script does
 # not stage a swm-wl by hand -- it xbps-installs the package, exactly as the
-# UKI (mkkernel -f host) and the disk installer do.  Everything else here is
+# UKI (make kernel-host) and the disk installer do.  Everything else here is
 # the initramfs-as-OS *scaffolding* the demo's dom0-init shell needs before
 # it execs the compositor: a shell, coreutils, mount/switch_root, modprobe,
 # udev, ip, and the modular Void kernel this demo boots (-kernel/-initrd).

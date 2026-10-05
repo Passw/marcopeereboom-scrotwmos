@@ -166,16 +166,16 @@ for _src in $AGENT_SRCS; do
 	fi
 done
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
-    "$ROOT/scripts/mkkernel.sh" $AGENT_SRCS; do
+    "$ROOT/scripts/kconfig-check.sh" $AGENT_SRCS; do
 	[ -f "$_src" ] || continue
-	if [ "$_src" -nt "$ROOT/build/kernel/index" ]; then
+	if [ "$_src" -nt "$ROOT/build/kernel/.indexed-guest-std" ]; then
 		skip "kernel artifacts older than $_src (make kernel)"
 	fi
 done
 # And the blob must carry the agent that is on disk: a rebuilt agent
 # that never reached the blob boots a previous-era guest, and every
 # assert about the guest then fails for the wrong reason.
-if [ "$ROOT/build/agent/scrotwmd" -nt "$ROOT/build/kernel/index" ]; then
+if [ "$ROOT/build/agent/scrotwmd" -nt "$ROOT/build/kernel/.indexed-guest-std" ]; then
 	skip "the blob is older than the agent (make kernel)"
 fi
 [ -x "$SWM_WL" ] || skip "no swm-wl"

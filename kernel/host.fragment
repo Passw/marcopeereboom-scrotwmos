@@ -1,10 +1,10 @@
 # host — the dom0 appliance kernel, kconfig fragment over config.base.<arch>.
 # Symbols that exist on one arch only are in host.fragment.<arch>, which
-# mkkernel.sh merges after this one and checks the same way.
+# make merges it after this one and checks the same way.
 #
 # The dom0's OWN kernel (arch.html: the `host` flavor): monolithic
 # (CONFIG_MODULES=n, everything built in, no module-loading surface), the
-# initramfs compiled IN via CONFIG_INITRAMFS_SOURCE (mkkernel.sh), emitted as
+# initramfs compiled IN via CONFIG_INITRAMFS_SOURCE (the kernel targets), emitted as
 # ONE EFISTUB PE that swmstub decrypts, verifies and LoadImage/StartImages.
 # An x86 bzImage built with CONFIG_EFI_STUB is itself that bootable EFI PE.
 #
@@ -251,7 +251,7 @@ CONFIG_USER_NS=y
 
 # Attack-surface trims (carried from guest-std) -- each an exploitation
 # primitive or a driver with no device behind it on the dom0, removed at no
-# functional loss.  mkkernel.sh fails a fragment line kconfig does not write
+# functional loss.  kconfig-check.sh fails a fragment line kconfig does not write
 # back, so a selector reintroducing one is caught by name at build time.
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set

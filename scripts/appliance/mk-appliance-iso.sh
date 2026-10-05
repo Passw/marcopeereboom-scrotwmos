@@ -32,7 +32,7 @@
 #   passwordless (SWM_WORLDS empty):  the UKI itself as BOOTX64.EFI; UEFI boots
 #     the EFISTUB PE with no stub and no unlock.
 #
-# The per-world UKI build (mkkernel) and the sealing (mkkeys) run as the
+# The per-world UKI build (make kernel-host) and the sealing (mkkeys) run as the
 # invoking user (signify keys + build cache live in the user's home); only the
 # FAT image assembly needs root.  So run it under sudo:
 #
@@ -56,7 +56,7 @@ MKKEYS=${MKKEYS:-$BUILD/regress/mkkeys}
 for t in sfdisk losetup mkfs.vfat; do
 	command -v "$t" >/dev/null 2>&1 || { echo "mk-appliance-iso: need $t" >&2; exit 1; }
 done
-# The unprivileged half (mkkernel/mkkeys) runs as the invoking user.
+# The unprivileged half (make kernel-host, mkkeys) runs as the invoking user.
 RUNUSER=${SUDO_USER:-root}
 asuser() { if [ "$RUNUSER" != root ]; then sudo -u "$RUNUSER" "$@"; else "$@"; fi; }
 
@@ -89,9 +89,9 @@ trap cleanup EXIT INT TERM HUP
 mkdir -p "$STAGE/EFI/BOOT"
 if [ "$NW" -eq 0 ]; then
 	echo "mk-appliance-iso: passwordless -- building one UKI"
-	asuser sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
+	asuser make -C "$REPO" BUILDDIR="$BUILD" kernel-host >/dev/null
 	_uki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
-	[ -n "$_uki" ] || { echo "mk-appliance-iso: mkkernel produced no UKI" >&2; exit 1; }
+	[ -n "$_uki" ] || { echo "mk-appliance-iso: make kernel-host produced no UKI" >&2; exit 1; }
 	install -m 0644 "$_uki" "$STAGE/EFI/BOOT/BOOTX64.EFI"
 else
 	[ -x "$SWMSTUB" ] || { echo "mk-appliance-iso: no swmstub at $SWMSTUB (make stub)" >&2; exit 1; }
@@ -101,7 +101,7 @@ else
 	# disks, its hostname) that mkkeys seals beside it (SWM_CONFDIR) and the
 	# stub serves over the image's defaults.
 	echo "mk-appliance-iso: building the UKI"
-	asuser sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
+	asuser make -C "$REPO" BUILDDIR="$BUILD" kernel-host >/dev/null
 	_wuki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
 	[ -n "$_wuki" ] || { echo "mk-appliance-iso: no UKI" >&2; exit 1; }
 	cp "$_wuki" "$UKIDIR/dom0.pe"

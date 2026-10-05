@@ -18,7 +18,7 @@
 # Its \EFI\BOOT\BOOTX64.EFI is swminstall, the media's loader: it paints the
 # green screen, then verifies and starts \installer.signed -- the installer
 # kernel (the host kernel with the live installer compiled in as its
-# initramfs, mkkernel -f installer), signed with the installer key.  No GRUB:
+# initramfs, make kernel-installer), signed with the installer key.  No GRUB:
 # it boots on metal from the stick.
 #
 # The live installer: a glibc Void userland with only what swmtool forks
@@ -161,12 +161,13 @@ ln -sf ../scrotwmos/release/scrotwmd "$LIVE/opt/scrotwmd/scrotwmd"
 	[ "$RELEASE_KEY" = test ] || [ ! -e "$RELEASE_KEY/not-a-release" ] ||
 	    printf 'release=no\n'
 } > "$LIVE/etc/scrotwmos-media"
-# The build user's tree: mkkernel, as the user, maps it to uid 0.
+# The build user's tree: make kernel-installer, as the user, maps it to
+# uid 0.
 chown -R "$USR" "$LIVE"
 
-echo "mk-install-media: the installer kernel (mkkernel -f installer)"
-asuser env BUILDDIR="$BUILD" INSTALLER_ROOT="$LIVE" \
-    sh "$REPO/scripts/mkkernel.sh" -f installer >/dev/null
+echo "mk-install-media: the installer kernel (make kernel-installer)"
+asuser make -C "$REPO" BUILDDIR="$BUILD" INSTALLER_ROOT="$LIVE" \
+    kernel-installer >/dev/null
 # The index is newest first.
 _pe=$(awk '$1 == "installer" { print $4; exit }' "$BUILD/kernel/index")
 [ -n "$_pe" ] && [ -f "$BUILD/kernel/$_pe" ] || die "no installer kernel"

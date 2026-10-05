@@ -1,6 +1,6 @@
 # The install media: the host kernel (host.fragment, merged first) with the
 # live installer as its initramfs, and what only the installer needs.  A
-# symbol stated here wins over the host's (mkkernel checks this line, not
+# symbol stated here wins over the host's (kconfig-check.sh checks this line, not
 # the host's).
 #
 # qemu hands the installer its plan and passwords file by fw_cfg (the

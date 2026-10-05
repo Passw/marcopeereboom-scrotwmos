@@ -37,7 +37,7 @@ ARCH=$(uname -m)
 _ver=$(awk '$1 == "guest-std" { print $2 }' "$OUT/index" 2> /dev/null)
 [ -n "$_ver" ] || skip "no guest-std entry in $OUT/index (build: make kernel)"
 BLOB="$OUT/Image-guest-std-$_ver"
-SRCDIR="$OUT/linux-$_ver"
+SRCDIR="$OUT/src/linux-$_ver"
 [ -f "$BLOB" ] || skip "no blob at $BLOB (build: make kernel)"
 [ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
 
@@ -158,7 +158,7 @@ cp -p "$WORK/fragment.orig" "$FRAG"
 # block tracer.  Read them off the config the blob was built with.
 # The positive first: two greps that find nothing are also two greps
 # on a file that is not there, and "off" must not mean "unreadable".
-_cfg="$SRCDIR/.config"
+_cfg="$OUT/obj/guest-std/.config"
 if grep -q '^CONFIG_' "$_cfg" 2> /dev/null &&
     ! grep -q '^CONFIG_IO_URING=y' "$_cfg" &&
     ! grep -q '^CONFIG_DEBUG_FS=y' "$_cfg"; then

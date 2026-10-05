@@ -1,6 +1,6 @@
 # The net VM: guest-std (guest-std.fragment, merged first) and what only
 # the trunk's guest needs.  A symbol stated here wins over guest-std's
-# (mkkernel checks this line, not guest-std's).  Its initramfs is
+# (kconfig-check.sh checks this line, not guest-std's).  Its initramfs is
 # guest-std's, the agent as /init, which the trunk's VMM tells its role
 # (swm_net=trunk); doc/open-questions.html #open-netvm.
 

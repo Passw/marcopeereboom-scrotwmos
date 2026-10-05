@@ -556,7 +556,7 @@ test_blob(void)
 	 * runs under FAIL_ON_SKIP in check-root, where a skip would fail the
 	 * whole session suite on an unrelated kernel artifact.  The signed
 	 * blob path is covered live by check-kernel.  A signed tree from
-	 * `mkkernel -f host` alone (the appliance builders) lists only host,
+	 * `make kernel-host` alone (the appliance builders) lists only host,
 	 * not the guest-std this test resolves, so it is not built either.
 	 */
 	if (access(pub, R_OK) != 0 || access(sig, R_OK) != 0 ||

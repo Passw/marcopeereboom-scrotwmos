@@ -1,4 +1,4 @@
-# host, x86_64 -- the per-arch half of host.fragment.  mkkernel.sh merges it
+# host, x86_64 -- the per-arch half of host.fragment.  make merges it
 # after the shared fragment and reads every line back, as it does the shared
 # one: a line that did not take stops the build.
 

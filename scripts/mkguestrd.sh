@@ -36,7 +36,7 @@
 # nothing else, and the agent, told the version, says so if it is
 # ever booted by another kernel.
 #
-# Operator tooling, like mkkernel: it runs where the kernel's modules
+# Operator tooling, like make kernel: it runs where the kernel's modules
 # are and it writes an archive.  dom0 never runs it; the appliance
 # never carries it.  The cpio is written here rather than by cpio(1)
 # because the console node cannot be made without root and newc is

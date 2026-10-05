@@ -17,7 +17,7 @@
 # dom0-payload.sh -- the dom0 runs two programs, and nothing else lands on
 # it (doc/appliance-os.md, "Two programs, and nothing else").  Sourced by
 # the builds that make what the dom0 runs from: make pkg on the
-# package's tree, mkkernel.sh -f host on the image's.
+# package's tree, make kernel-host on the image's.
 #
 # dom0_payload_why <root> <package|image>: 0 when the tree at root may be
 # the dom0's; otherwise the reason on stdout and 1.  The status is the
