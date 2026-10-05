@@ -708,204 +708,519 @@ $(B)/test_guru_band: test_guru_band.c $(LIBCOMPAT) | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test
+# Each suite a stamp target of its own ($(OK)/<suite>): a suite whose
+# inputs did not change since it passed is not run again, and a run that
+# stops at a failure starts there next time.  A C test's inputs are its
+# binary (make knows its sources) and the files it reads; a script's are
+# itself, every file the build made (BUILD_TREE) and every tracked file
+# (SRC_TREE), since a script reads whatever it likes.  The suites run one
+# at a time, in this order.  make -C regress check-clean forgets every
+# pass.
+OK = $(B)/ok
+$(OK):
+	mkdir -p $@
+# The build's files, and the tracked tree with its changes: stamps
+# rewritten only when they change.
+BUILD_TREE = $(OK)/.build-tree
+SRC_TREE = $(OK)/.src-tree
+TREE_FILES = find $(BUILDDIR) -type f ! -path '$(OK)/*' ! -path '$(B)/cover/*' \
+	! -path '$(B)/fuzz_check/*' -printf '%P %T@\n' | sort
+SRC_FILES = { git -C .. ls-files -s; git -C .. diff --no-ext-diff HEAD; }
+$(BUILD_TREE): suite-trees | $(OK)
+	@$(TREE_FILES) | sha256sum | cmp -s - $@ 2>/dev/null || \
+	    { $(TREE_FILES) | sha256sum > $@; }
+$(SRC_TREE): suite-trees | $(OK)
+	@$(SRC_FILES) | sha256sum | cmp -s - $@ 2>/dev/null || \
+	    { $(SRC_FILES) | sha256sum > $@; }
+suite-trees:
+X86_OKS = $(patsubst $(B)/%,$(OK)/%,$(X86_TESTS))
+$(X86_OKS): $(OK)/%: $(B)/% | $(OK)
+	@echo "=== Running $(B)/$* ==="
+	@$<
+	@echo ""
+	@touch $@
+SUITES = test_tally \
+	test_e2elib \
+	test_dom0_payload \
+	test_libswm \
+	test_safe_text \
+	test_alert \
+	test_guru_set \
+	test_conflex \
+	test_answer \
+	test_plan \
+	test_disk \
+	test_execute \
+	test_install_guard \
+	test_release_sign \
+	test_world_repo \
+	test_media_key \
+	test_plan_gen \
+	test_release_stamp \
+	test_keys \
+	test_firmware \
+	test_home_keys \
+	test_ping_range \
+	test_bus_msg \
+	test_bus_conn \
+	test_session \
+	test_driver \
+	test_helper_wire \
+	test_net_tap \
+	test_net_nat \
+	test_net_dns \
+	test_net_time \
+	test_swap_part \
+	test_swm_ntp \
+	test_net_uplink \
+	test_net_switch \
+	test_net_trunk \
+	test_mon_sync \
+	test_mon_async \
+	test_net_dhcp \
+	test_dhcp_flags \
+	test_dmcrypt \
+	test_dom0_paths \
+	test_monitor_keys \
+	test_provision \
+	test_appliance \
+	test_appliance_release \
+	test_shm_alloc \
+	test_isolation \
+	test_vcon \
+	test_vblk \
+	test_vballoon \
+	test_vnet \
+	test_vfs_fuse \
+	test_virtio_fs \
+	test_acpi \
+	test_vmm_serial \
+	test_sha256 \
+	test_seccomp \
+	test_vmm_brk \
+	test_fb_cmdline \
+	test_resolv \
+	test_count \
+	test_modules \
+	test_osrelease \
+	test_mkguestrd \
+	test_mkrootfs
+OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover $(OK)/fuzz-check
+
+$(OK)/test_tally: test_tally.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running test_tally ==="
 	@sh test_tally.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_e2elib: $(B)/test_e2elib $(BUILD_TREE) | $(OK)
 	@echo "=== Running the e2e library (the C tally, the log, /proc, the spawn, the sweep) ==="
-	@# The root rows skip here; check-root runs them.
 	@FAIL_ON_SKIP= $(B)/test_e2elib
 	@echo ""
+	@touch $@
+
+$(OK)/test_dom0_payload: test_dom0_payload.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running dom0 payload (two programs) tests ==="
 	@sh test_dom0_payload.sh $$(ls -t $(BUILDDIR)/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
 	@echo ""
+	@touch $@
+
+$(OK)/test_libswm: $(B)/test_libswm | $(OK)
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""
+	@touch $@
+
+$(OK)/test_safe_text: $(B)/test_safe_text | $(OK)
 	@echo "=== Running safe_text (the sanitiser) unit tests ==="
 	@$(B)/test_safe_text
 	@echo ""
+	@touch $@
+
+$(OK)/test_alert: $(B)/test_alert ../doc/running.md | $(OK)
 	@echo "=== Running the dom0 alert codes tests ==="
 	@$(B)/test_alert ../doc/running.md
 	@echo ""
+	@touch $@
+
+$(OK)/test_guru_set: $(B)/test_guru_set | $(OK)
 	@echo "=== Running the guru's set (what waits to be shown) ==="
 	@$(B)/test_guru_set
 	@echo ""
+	@touch $@
+
+$(OK)/test_conflex: $(B)/test_conflex | $(OK)
 	@echo "=== Running conflex (config lexer) unit tests ==="
 	@$(B)/test_conflex
 	@echo ""
+	@touch $@
+
+$(OK)/test_answer: $(B)/test_answer | $(OK)
 	@echo "=== Running install answer-file parser tests ==="
 	@$(B)/test_answer
 	@echo ""
+	@touch $@
+
+$(OK)/test_plan: $(B)/test_plan | $(OK)
 	@echo "=== Running install plan tests ==="
 	@$(B)/test_plan
 	@echo ""
+	@touch $@
+
+$(OK)/test_disk: $(B)/test_disk | $(OK)
 	@echo "=== Running install disk-selection tests ==="
 	@$(B)/test_disk
 	@echo ""
+	@touch $@
+
+$(OK)/test_execute: $(B)/test_execute | $(OK)
 	@echo "=== Running install plan-executor tests ==="
 	@$(B)/test_execute
 	@echo ""
+	@touch $@
+
+$(OK)/test_install_guard: test_install_guard.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running install guard test (through the binary) ==="
 	@sh test_install_guard.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_release_sign: test_release_sign.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running release sign test (through the binary) ==="
 	@sh test_release_sign.sh $(B)/swmtool-test
 	@echo ""
+	@touch $@
+
+$(OK)/test_world_repo: test_world_repo.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running the worlds' repo test (real xbps, the agent an update) ==="
 	@sh test_world_repo.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_media_key: $(B)/test_media_key | $(OK)
 	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
 	@$(B)/test_media_key
 	@echo ""
+	@touch $@
+
+$(OK)/test_plan_gen: test_plan_gen.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
 	@sh test_plan_gen.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_release_stamp: test_release_stamp.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running release key stamp test (a key change rebuilds) ==="
 	@sh test_release_stamp.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_keys: $(B)/test_keys $(wildcard signify/*) | $(OK)
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
 	@echo ""
+	@touch $@
+
+$(OK)/test_firmware: $(B)/test_firmware | $(OK)
 	@echo "=== Running the installer's firmware pick tests ==="
 	@$(B)/test_firmware
 	@echo ""
+	@touch $@
+
+$(OK)/test_home_keys: test_home_keys.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running home key provisioning tests ==="
 	@sh test_home_keys.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running ping range test (command line vs the uid floor) ==="
 	@sh test_ping_range.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_bus_msg: $(B)/test_bus_msg | $(OK)
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg
 	@echo ""
+	@touch $@
+
+$(OK)/test_bus_conn: $(B)/test_bus_conn | $(OK)
 	@echo "=== Running bus_conn integration tests ==="
 	@$(B)/test_bus_conn
 	@echo ""
+	@touch $@
+
+$(OK)/test_session: $(B)/test_session $(BUILD_TREE) | $(OK)
 	@echo "=== Running session unit tests ==="
-	@# Unprivileged by design: the root-only cases are supposed to
-	@# skip here, so this run does not answer to FAIL_ON_SKIP.
-	@# check-root is where those cases must actually execute.
 	@FAIL_ON_SKIP= $(B)/test_session
 	@echo ""
+	@touch $@
+
+$(OK)/test_driver: $(B)/test_driver $(BUILD_TREE) | $(OK)
 	@echo "=== Running session driver tests ==="
 	@$(B)/test_driver
 	@echo ""
+	@touch $@
+
+$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) | $(OK)
 	@echo "=== Running helper wire tests ==="
 	@$(B)/test_helper_wire
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_tap: $(B)/test_net_tap | $(OK)
 	@echo "=== Running net tap tests (address plan; live tap needs root) ==="
 	@$(B)/test_net_tap
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_nat: $(B)/test_net_nat | $(OK)
 	@echo "=== Running net nat tests (live rule needs root) ==="
 	@$(B)/test_net_nat
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_dns: $(B)/test_net_dns | $(OK)
 	@echo "=== Running the clients' resolver tests (which, when, ip= dns0) ==="
 	@$(B)/test_net_dns
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_time: $(B)/test_net_time | $(OK)
 	@echo "=== Running dom0's clock tests (the monitor's rules, a stub clock) ==="
 	@$(B)/test_net_time
 	@echo ""
+	@touch $@
+
+$(OK)/test_swap_part: $(B)/test_swap_part | $(OK)
 	@echo "=== Running the swap's tests (its header, its partition) ==="
 	@$(B)/test_swap_part
 	@echo ""
+	@touch $@
+
+$(OK)/test_swm_ntp: $(B)/test_swm_ntp | $(OK)
 	@echo "=== Running swm-ntp tests (the net VM's ntpd: ours, stubs, pledge) ==="
 	@$(B)/test_swm_ntp
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_uplink: $(B)/test_net_uplink | $(OK)
 	@echo "=== Running net uplink tests (namespaces of its own) ==="
 	@$(B)/test_net_uplink
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_switch: $(B)/test_net_switch | $(OK)
 	@echo "=== Running net switch tests (socketpairs, no root) ==="
 	@$(B)/test_net_switch
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_trunk: $(B)/test_net_trunk | $(OK)
 	@echo "=== Running net trunk tests (the monitor's book, no VM) ==="
 	@$(B)/test_net_trunk
 	@echo ""
+	@touch $@
+
+$(OK)/test_mon_sync: $(B)/test_mon_sync | $(OK)
 	@echo "=== Running sync channel tests (the records, the relay) ==="
 	@$(B)/test_mon_sync
 	@echo ""
+	@touch $@
+
+$(OK)/test_mon_async: $(B)/test_mon_async | $(OK)
 	@echo "=== Running async channel tests (the pair, the record, drops) ==="
 	@$(B)/test_mon_async
 	@echo ""
+	@touch $@
+
+$(OK)/test_net_dhcp: $(B)/test_net_dhcp | $(OK)
 	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
 	@$(B)/test_net_dhcp
 	@echo ""
+	@touch $@
+
+$(OK)/test_dhcp_flags: test_dhcp_flags.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running the DHCP engine's build flags (dom0, net VM, neither) ==="
 	@sh test_dhcp_flags.sh "$(CC)" "$(CFLAGS)" $(BUILDDIR)/bin/scrotwmd/net_dhcp.o
 	@echo ""
+	@touch $@
+
+$(OK)/test_dmcrypt: $(B)/test_dmcrypt | $(OK)
 	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
 	@$(B)/test_dmcrypt
 	@echo ""
+	@touch $@
+
+$(OK)/test_dom0_paths: $(B)/test_dom0_paths $(BUILD_TREE) | $(OK)
 	@echo "=== Running dom0 path rules (fstab mount points, image labels) ==="
 	@$(B)/test_dom0_paths
 	@echo ""
+	@touch $@
+
+$(OK)/test_monitor_keys: $(B)/test_monitor_keys | $(OK)
 	@echo "=== Running monitor keys tests (held master, handoff file) ==="
 	@$(B)/test_monitor_keys
 	@echo ""
+	@touch $@
+
+$(OK)/test_provision: $(B)/test_provision $(BUILD_TREE) | $(OK)
 	@echo "=== Running the provisioner test (its image half needs root) ==="
 	@$(B)/test_provision
 	@echo ""
+	@touch $@
+
+$(OK)/test_appliance: $(B)/test_appliance ../scripts/appliance/read-boot-log.sh $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(BUILD_TREE) | $(OK)
 	@echo "=== Running the appliance lay-down test (its install half needs root) ==="
 	@$(B)/test_appliance
 	@echo ""
+	@touch $@
+
+$(OK)/test_appliance_release: $(B)/test_appliance_release $(BUILD_TREE) | $(OK)
 	@echo "=== Running the appliance's slot configs, as a release build ==="
 	@$(B)/test_appliance_release
 	@echo ""
+	@touch $@
+
+$(OK)/test_shm_alloc: $(B)/test_shm_alloc | $(OK)
 	@echo "=== Running scrotwmd allocator tests ==="
 	@$(B)/test_shm_alloc
 	@echo ""
+	@touch $@
+
+$(OK)/test_isolation: $(B)/test_isolation $(BUILD_TREE) | $(OK)
 	@echo "=== Running isolation guard tests ==="
 	@$(B)/test_isolation
 	@echo ""
+	@touch $@
+
+$(OK)/test_vcon: $(B)/test_vcon | $(OK)
 	@echo "=== Running virtio console device tests ==="
 	@$(B)/test_vcon
 	@echo ""
+	@touch $@
+
+$(OK)/test_vblk: $(B)/test_vblk | $(OK)
 	@echo "=== Running virtio block device tests ==="
 	@$(B)/test_vblk
+	@echo ""
+	@touch $@
+
+$(OK)/test_vballoon: $(B)/test_vballoon | $(OK)
+	@echo "=== Running test_vballoon ==="
 	@$(B)/test_vballoon
-	@# The real-tap leg needs a user and network namespace; where the
-	@# box gives none it skips here.  check-root runs it strict.
+	@echo ""
+	@touch $@
+
+$(OK)/test_vnet: $(B)/test_vnet | $(OK)
+	@echo "=== Running test_vnet ==="
 	@FAIL_ON_SKIP= $(B)/test_vnet
+	@echo ""
+	@touch $@
+
+$(OK)/test_vfs_fuse: $(B)/test_vfs_fuse | $(OK)
+	@echo "=== Running test_vfs_fuse ==="
 	@$(B)/test_vfs_fuse
+	@echo ""
+	@touch $@
+
+$(OK)/test_virtio_fs: $(B)/test_virtio_fs | $(OK)
+	@echo "=== Running test_virtio_fs ==="
 	@$(B)/test_virtio_fs
 	@echo ""
+	@touch $@
+
+$(OK)/test_acpi: $(B)/test_acpi | $(OK)
 	@echo "=== Running ACPI table tests ==="
 	@$(B)/test_acpi
+	@echo ""
+	@touch $@
+
+$(OK)/test_vmm_serial: $(B)/test_vmm_serial | $(OK)
+	@echo "=== Running test_vmm_serial ==="
 	@$(B)/test_vmm_serial
 	@echo ""
+	@touch $@
+
+$(OK)/test_sha256: $(B)/test_sha256 | $(OK)
 	@echo "=== Running digest tests ==="
 	@$(B)/test_sha256
 	@echo ""
+	@touch $@
+
+$(OK)/test_seccomp: $(B)/test_seccomp | $(OK)
 	@echo "=== Running seccomp builder tests ==="
 	@$(B)/test_seccomp
 	@echo ""
+	@touch $@
+
+$(OK)/test_vmm_brk: $(B)/test_vmm_brk | $(OK)
 	@echo "=== Running the brk heap under the VMM filter ==="
 	@$(B)/test_vmm_brk
 	@echo ""
+	@touch $@
+
+$(OK)/test_fb_cmdline: $(B)/test_fb_cmdline | $(OK)
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline
 	@echo ""
+	@touch $@
+
+$(OK)/test_resolv: $(B)/test_resolv | $(OK)
 	@echo "=== Running a switch client's resolver bind (the binds need root) ==="
 	@$(B)/test_resolv
 	@echo ""
+	@touch $@
+
+$(OK)/test_count: $(B)/test_count | $(OK)
 	@echo "=== Running guest boot count, module list and os-release tests ==="
 	@$(B)/test_count
+	@echo ""
+	@touch $@
+
+$(OK)/test_modules: $(B)/test_modules | $(OK)
+	@echo "=== Running test_modules ==="
 	@$(B)/test_modules
+	@echo ""
+	@touch $@
+
+$(OK)/test_osrelease: $(B)/test_osrelease | $(OK)
+	@echo "=== Running test_osrelease ==="
 	@$(B)/test_osrelease
 	@echo ""
+	@touch $@
+
+$(OK)/test_mkguestrd: test_mkguestrd.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running initramfs builder tests ==="
 	@sh test_mkguestrd.sh
 	@echo ""
+	@touch $@
+
+$(OK)/test_mkrootfs: test_mkrootfs.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running build tool tests ==="
 	@sh test_mkrootfs.sh
 	@echo ""
-	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
-	@echo ""
+	@touch $@
+
+$(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Coverage: the files held to 100% ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) cover
 	@echo ""
+	@touch $@
+
+$(OK)/fuzz-check: $(B)/fuzz_bus_msg | $(OK)
 	@echo "=== Fuzzing the bus validators: a fixed seed, 2000000 runs ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
+	@touch $@
+
+check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+
+.NOTPARALLEL: check
+
+check-clean:
+	rm -rf $(OK)
 
 # The kernel targets' own properties (test_build.sh): a rebuild is
 # byte-identical, a fragment line that does not take stops the build.  It
@@ -1311,7 +1626,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: vmm-brk check-build appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: vmm-brk check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
