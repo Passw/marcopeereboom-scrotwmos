@@ -1503,12 +1503,12 @@ check-musl-vmm:
 # swmtool built with the TEST release key, for test_appliance's root half:
 # the installer's own build, its binary named apart, so it is never the one
 # a release ships.
-swmtool-test:
+swmtool-test: $(LIBKEYS)
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test PROG=$(abspath $(B))/swmtool-test
 
 # swmtool built with no release key, which must lay no appliance down: its
 # own name, so the test never depends on how the tree's swmtool was built.
-swmtool-nokey:
+swmtool-nokey: $(LIBKEYS)
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
 check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client

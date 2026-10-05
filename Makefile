@@ -40,7 +40,7 @@ scrotwmctl: libbus libcompat
 
 # Host tooling: swmtool survey maps hardware to achievable isolation.
 # Self-contained (libc only), so it depends on no library here.
-swmtool:
+swmtool: libkeys
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
 
 # The M6 appliance EFI boot stub: freestanding, its own build (no library
@@ -757,7 +757,7 @@ LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
 	xbps-reconfigure chroot vim scp ssh strings readelf less lspci
 
-install-media:
+install-media: libkeys
 	@[ "$(MEDIA_KEY)" = test ] || { [ -s "$(MEDIA_KEY)/installer.pub" ] && \
 	    [ -s "$(INSTALLER_SEC)" ]; } || { echo "install-media:" \
 	    "RELEASE_KEY=$(MEDIA_KEY): its installer.pub, and INSTALLER_SEC" >&2; \
@@ -1031,6 +1031,8 @@ regress: swm-x11
 # seat manager, check-vm and check-container share one rootfs and both
 # take sudo, and the X and Wayland suites fight over displays.  Running
 # them at once produces failures that cost an afternoon to disbelieve.
+# The kernel targets share build/kernel's index and source tree as well.
+# Only this level is serial: each sub-make runs -j when make is given it.
 #
 .NOTPARALLEL:
 # A recipe that fails leaves no target behind to pass for made.

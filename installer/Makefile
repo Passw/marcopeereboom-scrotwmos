@@ -80,12 +80,10 @@ all: $(PROG)
 $(PROG): $(SRCS) $(PROG).release install.h appliance.h firmware.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libcompat/timingsafe.h ../lib/libkeys/keys.h ../lib/libsession/session.h ../lib/libsession/dmcrypt.h ../lib/libsession/dom0_fstab.h ../lib/libsession/session_caps.h provision.h $(KEYSLIB) | $(PROGDIR)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
-# (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make
-# writes into the same tree after the cd, whether BUILDDIR is relative (a bare
-# `make -C installer`) or already absolute (the top-level build).
-$(KEYSLIB): force-libkeys
-	cd ../lib/libkeys && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR))
-force-libkeys:
+# libkeys is the caller's to build (the top Makefile's libkeys, which
+# swmtool, release and install-media need): two swmtool builds at once
+# (regress's swmtool-test and swmtool-nokey under -j) each making it again
+# raced on its objects.
 
 # The key built in: the stamp holds the keys themselves (release.mk), so a
 # change of RELEASE_KEY, or of a key under the same name, rebuilds swmtool.
@@ -99,7 +97,7 @@ $(PROGDIR):
 clean:
 	rm -f $(PROG) $(PROG).release
 
-.PHONY: all clean force-libkeys release-stamp
+.PHONY: all clean release-stamp
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
