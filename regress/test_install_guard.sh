@@ -37,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=27
+PLAN=29
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -263,6 +263,22 @@ rc=$?
     echo "$out" | grep -q "not a loop device" \
 	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
 	|| fail "a short passphrase was not taken with a warning" "$out"
+
+# 6a-6b: the advice's boundary (INSTALL_PASSPHRASE_ADVISE, 12): eleven
+# characters are advised against, twelve are not; both go on to the guard.
+out=$(SWM_LUKS_PASSPHRASE=abcdefghijk "$SWMTOOL" install -S "$WORK/sys" \
+    "$WORK/enc" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "easy to guess" \
+	&& pass "eleven characters: advised against, taken (exit 3)" \
+	|| fail "eleven characters not advised against" "$out"
+out=$(SWM_LUKS_PASSPHRASE=abcdefghijkl "$SWMTOOL" install -S "$WORK/sys" \
+    "$WORK/enc" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && ! echo "$out" | grep -q "easy to guess" \
+	&& echo "$out" | grep -q "not a loop device" \
+	&& pass "twelve characters: taken, no advice (exit 3, the guard)" \
+	|| fail "twelve characters advised against" "$out"
 
 # 7: a newline-only passphrase file is refused (not a zero-length key).
 printf '\n' > "$WORK/pp"
