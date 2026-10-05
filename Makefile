@@ -176,9 +176,18 @@ $(KTAR):
 	    { rm -f $@.tmp; echo "kernel: fetching linux-$(KVER) failed" >&2; exit 1; }
 	mv $@.tmp $@
 
+# The pin by content: a checkout's new mtime on kernel/upstream is not a
+# new kernel, and a cached source tree stays.
+KPIN = $(KOUT)/src/.pin
+$(KPIN): kernel-pin
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(KUPSTREAM)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(KUPSTREAM)' > $@
+kernel-pin:
+
 # Extracted once its digest is the pin's (a cached tarball is checked as
 # a fetched one is).
-$(KSRC)/Makefile: $(KTAR) kernel/upstream
+$(KSRC)/Makefile: $(KTAR) $(KPIN)
 	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
 	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
 	    "mismatch: $$got" >&2; exit 1; }
@@ -243,16 +252,17 @@ $(KOUT)/keymap-layout: kernel-layout
 	    printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' > $@
 kernel-layout:
 
-# A flavor's config inputs, by content: the base, its fragments and the
-# initramfs lines, so a fragment put back with its old mtime still remakes
-# the config.
+# A flavor's config inputs, by content: the base, its fragments, the
+# check and the initramfs lines, so a fragment put back with its old mtime
+# still remakes the config, and a checkout's new mtimes on unchanged files
+# do not (a cached build tree stays built).
 $(KOBJ)/%/inputs: kernel-inputs
 	@mkdir -p $(@D)
-	@{ cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*); \
-	    printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
+	@{ cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
+	    scripts/kconfig-check.sh; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
 	    } | sha256sum | cmp -s - $@ 2>/dev/null || \
-	    { cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*); \
-	    printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
+	    { cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
+	    scripts/kconfig-check.sh; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
 	    } | sha256sum > $@
 kernel-inputs:
 
@@ -260,8 +270,7 @@ kernel-inputs:
 # last, olddefconfig, and every line the fragments state read back.  A
 # line that did not take is a hardening claim that is not true, and no
 # config is left for the build to use.
-$(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KBASE) scripts/kconfig-check.sh \
-    $(KSRC)/Makefile
+$(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	@[ -f $(call kfrag,$*) ] || { echo "kernel: no fragment at" \
 	    "$(call kfrag,$*)" >&2; exit 1; }
 	@[ -z "$(call kover,$*)" ] || [ -f "$(call kover,$*)" ] || \
@@ -816,4 +825,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build
+.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin
