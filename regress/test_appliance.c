@@ -7164,7 +7164,7 @@ main(int argc, char **argv)
 		FAILM("a link was followed");
 
 #define BYOL_HEAD	"#!/bin/sh\nSWM_USER='marco'\nSWM_KEYBOARD='de'\n"
-	TEST("byol's root: the tree, PATH, its config and service, the getty");
+	TEST("byol's root: the tree, PATH, its config, services, the getty");
 	{
 		static const char *const	tree[] = {
 		    "bt/build/bin/swm-wl/swm-wl",
@@ -7229,7 +7229,13 @@ main(int argc, char **argv)
 		at("fb/etc/runit/runsvdir/default/dhcpcd", p, sizeof(p));
 		l = readlink(p, q, sizeof(q) - 1);
 		q[l > 0 ? l : 0] = '\0';
-		ok = ok && strcmp(q, "/etc/sv/dhcpcd") == 0 &&
+		ok = ok && strcmp(q, "/etc/sv/dhcpcd") == 0;
+		/* Its clock: openntpd on. */
+		at("fb/etc/runit/runsvdir/default/openntpd", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q, "/etc/sv/openntpd") == 0;
+		ok = ok &&
 		    is("fb/etc/runit/runsvdir/default/swm-wl", S_IFLNK) &&
 		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&
 		    absent("fb/etc/runit/runsvdir/default/agetty-tty2") &&

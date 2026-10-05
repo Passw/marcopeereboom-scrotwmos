@@ -38,7 +38,8 @@
  *	and the compositor's runtime (packages_script); in C the locales,
  *	foot's font, the scrotwmos tree (tree: the release's byol, laid
  *	out as the launcher walks it), the compositor's config and runit
- *	service for user on VT 2, dhcpcd enabled, VT 2's getty not.
+ *	service for user on VT 2, dhcpcd and openntpd enabled, VT 2's
+ *	getty not.
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -80,11 +81,12 @@ static const char *const	rescue_base[] = { "base-container",
 /*
  * byol's: Void with its kernel and GRUB (linux7.2 by name, linux-base for
  * dracut), and the glibc compositor's runtime -- wlroots0.20 brings its
- * libraries, fontconfig and xkeyboard-config its font and keymap lookups.
+ * libraries, fontconfig and xkeyboard-config its font and keymap lookups;
+ * openntpd its clock (no dom0 or net VM keeps it).
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
-	"wlroots0.20", "fontconfig", "xkeyboard-config", NULL
+	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", NULL
 };
 
 /* Where byol's scrotwmos tree goes: the launcher walks up to its root. */
@@ -778,8 +780,9 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	if (rc != 0)
 		goto out;
 	/*
-	 * The services: the compositor, and dhcpcd (byol is on the host's
-	 * DHCP; base-system carries it and its service).  VT 2 is the
+	 * The services: the compositor, dhcpcd (byol is on the host's DHCP;
+	 * base-system carries it and its service) and openntpd (its package,
+	 * in byol_base).  VT 2 is the
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
@@ -787,7 +790,9 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	rc = -1;
 	if (link_in(rootfd, "etc/runit/runsvdir/default", "swm-wl",
 	    "/etc/sv/swm-wl") != 0 || link_in(rootfd,
-	    "etc/runit/runsvdir/default", "dhcpcd", "/etc/sv/dhcpcd") != 0)
+	    "etc/runit/runsvdir/default", "dhcpcd", "/etc/sv/dhcpcd") != 0 ||
+	    link_in(rootfd, "etc/runit/runsvdir/default", "openntpd",
+	    "/etc/sv/openntpd") != 0)
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/agetty-tty2")) < 0) {
