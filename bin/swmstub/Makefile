@@ -71,7 +71,7 @@ KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
 # Our stub code: strict warnings + freestanding.  (The stub includes
 # lib/libkeys/keys.h via -I$(TOP); the compat shim is only needed by
 # libkeys' own and vendored sources.)
-STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
+STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP) -MMD -MP
 
 # The one key each loader trusts, baked into its key object (key.c, built
 # twice): key-release.o, the release key, which swmstub links; and
@@ -102,10 +102,10 @@ INSTALL_KEY += -DSWM_PINNED_PK_NOT_RELEASE
 endif
 
 # libkeys' own code: strict + keys includes.
-OWN_CFLAGS  = $(STRICT) $(EFI_BASE) $(KEYS_INC)
+OWN_CFLAGS  = $(STRICT) $(EFI_BASE) $(KEYS_INC) -MMD -MP
 # Vendored crypto (bcrypt_pbkdf, blowfish, TweetNaCl): warning-free
 # (byte-identical upstream).
-VEND_CFLAGS = -w $(EFI_BASE) $(KEYS_INC)
+VEND_CFLAGS = -w $(EFI_BASE) $(KEYS_INC) -MMD -MP
 
 # EFI application subsystem (10), entry efi_main, base relocations on,
 # strip.  NOT --gc-sections: it breaks ld's i386pep cross-object symbol
@@ -233,3 +233,9 @@ $(B)/release.key: release-stamp | $(B)
 release-stamp:
 
 .PHONY: all clean payload release-stamp
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:
+
+# Each object's headers, as the compiler saw them (-MMD).
+-include $(wildcard $(B)/*.d)

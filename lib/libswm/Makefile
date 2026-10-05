@@ -48,6 +48,7 @@ LIB = $(B)/libswm.a
 all: $(LIB)
 
 $(LIB): $(OBJS)
+	rm -f $@
 	$(AR) rcs $@ $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
@@ -71,3 +72,6 @@ clean:
 	rm -f $(OBJS) $(DEPS) $(LIB)
 
 .PHONY: all clean check-headers
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

@@ -14,6 +14,7 @@ OWN_CFLAGS += -I../.. -IVENDOR -I../libsignify -D_GNU_SOURCE
 # compat.h shims the OpenBSD __bounded__/DEF_WEAK attributes the vendored
 # blowfish header (blf.h) carries.
 OWN_CFLAGS += -include ../libsignify/compat.h
+OWN_CFLAGS += -MMD -MP
 
 # Vendored crypto (OpenBSD bcrypt_pbkdf/blowfish + TweetNaCl): built
 # warning-free (third-party, upstream but for the local modifications
@@ -21,6 +22,7 @@ OWN_CFLAGS += -include ../libsignify/compat.h
 VEND_CFLAGS = -w -ffunction-sections -fdata-sections -g \
 	-I../.. -IVENDOR -I../libsignify -D_GNU_SOURCE
 VEND_CFLAGS += -include ../libsignify/compat.h
+VEND_CFLAGS += -MMD -MP
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libkeys
@@ -76,3 +78,9 @@ clean:
 	rm -f $(OBJS) $(LIB)
 
 .PHONY: all clean
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:
+
+# Each object's headers, as the compiler saw them (-MMD).
+-include $(wildcard $(B)/*.d)

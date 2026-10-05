@@ -68,6 +68,7 @@ LIB = $(B)/libsession.a
 all: $(LIB)
 
 $(LIB): $(OBJS)
+	rm -f $@
 	$(AR) rcs $@ $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
@@ -89,10 +90,22 @@ $(B)/%.o: %.c | $(B)
 
 -include $(DEPS)
 
+# The epoch is a flag, which make does not see change: a stamp, written
+# only when it does, rebuilds what reads NET_TIME_FLOOR_MIN (net_time.h).
+EPOCH_STAMP = $(B)/.net-time-epoch
+$(EPOCH_STAMP): epoch-stamp | $(B)
+	@printf '%s\n' '$(NET_TIME_EPOCH)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(NET_TIME_EPOCH)' > $@
+epoch-stamp:
+$(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): $(EPOCH_STAMP)
+
 $(B):
 	mkdir -p $@
 
 clean:
 	rm -f $(OBJS) $(DEPS) $(LIB)
 
-.PHONY: all clean
+.PHONY: all clean epoch-stamp
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

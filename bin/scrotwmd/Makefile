@@ -147,3 +147,6 @@ clean:
 	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug
 
 .PHONY: all clean static
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

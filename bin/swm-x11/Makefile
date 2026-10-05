@@ -51,10 +51,22 @@ $(B)/%.o: %.c ../../release/VERSION | $(B)
 
 -include $(DEPS)
 
+# The commit is a flag, which make does not see change: a stamp, written
+# only when it does, rebuilds main.o (SWM_BUILDSTR).
+BUILD_STAMP = $(B)/.buildstr
+$(BUILD_STAMP): buildstr-stamp | $(B)
+	@printf '%s\n' '$(BUILDVERSION)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(BUILDVERSION)' > $@
+buildstr-stamp:
+$(B)/main.o: $(BUILD_STAMP)
+
 $(B):
 	mkdir -p $@
 
 clean:
 	rm -f $(OBJS) $(DEPS) $(PROG)
 
-.PHONY: all clean
+.PHONY: all clean buildstr-stamp
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

@@ -28,6 +28,7 @@ CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -D_GNU_SOURCE -I../.. -Icompat -IVENDOR -include compat/compat.h
+CFLAGS += -MMD -MP
 
 # The vendored files, byte-identical to upstream (VENDOR/CREDITS), are
 # compiled as they are -- upstream's warnings, not ours -- with the shim
@@ -36,6 +37,7 @@ VCFLAGS = -g -D_GNU_SOURCE -ffunction-sections -fdata-sections \
 	-Icompat -IVENDOR -include compat/compat.h -w
 VENDOR = ntpd ntp client ntp_msg util ntp_dns log config imsg imsg-buffer
 OURS = main swm_ntp compat pledge
+VCFLAGS += -MMD -MP
 
 # The calls that are ours (compat.c, swm_ntp.c), by --wrap.
 WRAP = -Wl,--wrap=getpwnam,--wrap=getservbyname,--wrap=endservent \
@@ -71,3 +73,9 @@ clean:
 	rm -rf $(B)
 
 .PHONY: all clean
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:
+
+# Each object's headers, as the compiler saw them (-MMD).
+-include $(wildcard $(B)/*.d)

@@ -65,3 +65,6 @@ clean:
 	rm -rf $(B)/www
 
 .PHONY: all clean deps www-sync
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

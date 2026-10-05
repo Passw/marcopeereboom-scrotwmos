@@ -100,3 +100,6 @@ clean:
 	rm -f $(PROG) $(PROG).release
 
 .PHONY: all clean force-libkeys release-stamp
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

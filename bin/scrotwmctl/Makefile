@@ -48,3 +48,6 @@ clean:
 	rm -f $(B)/main.o $(B)/main.d $(PROG)
 
 .PHONY: all clean
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

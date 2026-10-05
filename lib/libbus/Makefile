@@ -35,6 +35,7 @@ LIB = $(B)/libbus.a
 all: $(LIB)
 
 $(LIB): $(OBJS)
+	rm -f $@
 	$(AR) rcs $@ $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
@@ -51,3 +52,6 @@ clean:
 	rm -f $(OBJS) $(DEPS) $(LIB)
 
 .PHONY: all clean
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

@@ -381,7 +381,7 @@ $(B)/test_seat_live: test_seat_live.c | $(B)
 $(B)/test_resolv: test_resolv.c ../kernel/resolv.c ../kernel/resolv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_resolv.c ../kernel/resolv.c
 
-$(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession/session_uid.c | $(B)
+$(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h ../lib/libbus/bus_msg.h ../lib/libsession/session_uid.c ../lib/libsession/session_uid.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession/session_uid.c
 
 $(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
@@ -1304,3 +1304,6 @@ clean:
 	rm -rf $(COVER) $(B)/fuzz_check
 
 .PHONY: vmm-brk appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:

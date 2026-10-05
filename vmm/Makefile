@@ -165,3 +165,6 @@ clean:
 	rm -f $(B)/sha256.o $(B)/sha256.d	# orphan from before the rename
 
 .PHONY: all clean
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:
