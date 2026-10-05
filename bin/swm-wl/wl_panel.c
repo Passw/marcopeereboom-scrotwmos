@@ -2398,141 +2398,354 @@ about_line(char *raw, size_t len, int i)
 }
 
 /*
- * F1 help, in sections: real help, navigated in the panel;
- * and "f1 gains f9": About among them.  The sections down the left, Up
- * and Down to move, the one selected on the right; one row apart.  The
- * keys are the defaults of the dom0 build (lib/libswm/keybind.c, the
- * installer's per-world programs, the panels).
+ * F1 help: the window manager explained, live.  "keys" is
+ * every binding the compositor holds when F1 opens, its chord and its
+ * action's line (the action table's, scrotwmos.conf(5)'s words); the
+ * tutorial names the key each step is bound to now; the rest is the man
+ * page's text and the dom0's own.  Up and Down move between the sections,
+ * Page Up and Page Down scroll the one selected.
  */
-#define F1_SECTIONS	7
-#define F1_TEXT		14	/* a section's lines at most */
+#define F1_SECTIONS	10
+#define F1_TEXT		27	/* a section's lines on screen: the smallest grid's */
 #define F1_LINES	(3 + F1_TEXT)
+#define F1_KEYS		256	/* the bindings listed at most */
+#define F1_CHORD	24	/* the chord's column */
+#define F1_ABOUT	(F1_SECTIONS - 1)
+#define F1_KEYS_SEC	0
+#define F1_TUTOR_SEC	4
 
-static int	f1_sel;
+static int	f1_sel, f1_top;
+static char	f1_keys[F1_KEYS][PANEL_RAW];
+static int	f1_nkeys;
+static char	f1_tutor[16][PANEL_RAW];
+static int	f1_ntutor;
 
 static const char *const	f1_name[F1_SECTIONS] = {
-	"keys", "workspaces", "panels", "worlds", "alerts", "power", "about"
+	"keys", "tiling", "layouts", "window states", "tutorial", "panels",
+	"worlds", "alerts", "power", "about"
 };
 
-static const char *const	f1_text[F1_SECTIONS - 1][F1_TEXT] = {
-	{ "KEYS",
-	  "MOD+Shift+Return    a terminal, in this workspace's world",
-	  "MOD+p               the menu, in this workspace's world",
-	  "MOD+x               close the window;  MOD+Shift+x  kill it",
-	  "MOD+j / MOD+k       the next / the previous window",
-	  "MOD+Return          swap it with the main one",
-	  "MOD+Space           the next layout;  MOD+t  float or tile it",
-	  "MOD+e               maximize;  MOD+Shift+e  full screen",
-	  "MOD+h / MOD+l       shrink / grow the main area",
-	  "MOD+s               a screenshot;  MOD+Shift+s  of the window",
-	  "MOD+Shift+Delete    lock the screen",
-	  "MOD+q               read the config again",
-	  "",
-	  "MOD is the Super key.  Bare F1..F12 go to the program." },
-	{ "WORKSPACES",
-	  "MOD+1 .. MOD+0            workspaces 1 to 10",
-	  "MOD+Ctrl+1 .. 0, -, =     workspaces 11 to 22",
-	  "MOD+Shift+1 .. 0          move the window to 1 to 10",
-	  "MOD+Ctrl+Shift+1 .. =     move it to 11 to 22",
-	  "MOD+Left / MOD+Right      the previous / the next workspace",
-	  "MOD+a                     the workspace you were on",
-	  "MOD+/                     find a workspace;  MOD+f  a window",
-	  "",
-	  "A workspace shows one session, a world's container or VM:",
-	  "a program started there runs in that session." },
-	{ "PANELS",
-	  "MOD+F1   help: this, and about",
-	  "MOD+F2   top: the sessions; Enter opens one",
-	  "MOD+F3   log: this boot's last lines",
-	  "MOD+F4   alerts: each taken apart",
-	  "MOD+F5   network: the uplink, the net VM, the sessions",
-	  "MOD+F6   disks: reads, writes, mounts; Enter opens one",
-	  "MOD+F7   devices",
-	  "MOD+F8   machine: cpu, heat, memory, battery",
-	  "MOD+F9   about",
-	  "MOD+F10  power: lock, sleep, reboot, power off",
-	  "",
-	  "MOD+Fn opens a panel; Esc closes it.  Under the lock only",
-	  "F9 and F10 open." },
-	{ "WORLDS AND SESSIONS",
-	  "A world is what you open at boot, with its name and",
-	  "password: its own encrypted disks and key, and its own",
-	  "sessions.",
-	  "",
-	  "A session is where programs run inside a world: a sealed",
-	  "container or a virtual machine.  MOD+F2 lists them; Enter",
-	  "opens one and shows what runs in it.",
-	  "",
-	  "The dom0 draws the screen and these panels, and runs",
-	  "nothing of its own." },
-	{ "ALERTS",
-	  "Amber, a Recoverable Alert: something stopped; the rest",
-	  "goes on.",
-	  "Red, a Software Failure: something the dom0 needs is gone.",
-	  "",
-	  "Either has the keyboard until it is continued: Esc, or a",
-	  "click on it (and Enter for red).  MOD+F4 lists them and",
-	  "takes each apart; MOD+F3 has the log.",
-	  "",
-	  "An alert never asks for a password.  One that does is not",
-	  "the dom0's." },
-	{ "POWER",
-	  "Power is the dom0's: MOD+F10, or the power button.",
-	  "Sleep, from F10 or the lid closed, locks the screen first;",
-	  "the machine wakes to the lock.",
-	  "",
-	  "A world cannot halt the machine: halt in a world is",
-	  "refused, by design.",
-	  "",
-	  "To end a world's session: MOD+F2, select it, Delete, y.",
-	  "Its next program starts it again." }
+/* The text sections, NULL-ended; "keys" and the tutorial are built. */
+static const char *const	f1_tiling[] = {
+	"HOW TILING WORKS",
+	"The window manager places every window for you. A new",
+	"window takes its share of the screen, and the others make",
+	"room. Nothing overlaps unless you ask for it, and there are",
+	"no title bars to drag.",
+	"",
+	"Each monitor is a region, and each region shows one",
+	"workspace. A workspace splits its region in two: the",
+	"master area holds the main window, and the stack area",
+	"holds the rest. The layout decides how the two are placed.",
+	"You move focus, swap windows, and grow or shrink the",
+	"master area from the keyboard.",
+	"",
+	"A program starts on the workspace in front of you, in that",
+	"workspace's session. A window cannot move to a workspace",
+	"that belongs to another session.",
+	NULL
 };
+static const char *const	f1_layouts[] = {
+	"LAYOUTS (STACK MODES)",
+	"vertical: The master area is on the left and the stack",
+	"area on the right. The stack windows tile top to bottom.",
+	"vertical flipped: The same, with the two areas swapped.",
+	"horizontal: The master area is on top and the stack area",
+	"below. The stack windows tile left to right.",
+	"horizontal flipped: The same, with the two areas swapped.",
+	"max: The focused window fills the region, except for the",
+	"bar.",
+	"floating: Nothing is tiled. Every window can be moved and",
+	"resized.",
+	NULL
+};
+static const char *const	f1_states[] = {
+	"WINDOW STATES",
+	"Each state has a toggle action.",
+	"floating: The window sits above the tiles and can be moved",
+	"and resized anywhere.",
+	"below: The window floats, but below the others.",
+	"maximized: The window fills the work area, the region",
+	"without the bar. It stops being maximized when another",
+	"window takes the focus.",
+	"fullscreen: The window fills the whole region. It stays",
+	"fullscreen when another window takes the focus.",
+	"free: The window floats and belongs to no workspace or",
+	"region. It stays on screen everywhere until you hide it.",
+	NULL
+};
+static const char *const	f1_panels[] = {
+	"PANELS",
+	"F1   help: this, and about",
+	"F2   top: the sessions; Enter opens one",
+	"F3   log: this boot's last lines",
+	"F4   alerts: each taken apart",
+	"F5   network: the uplink, the net VM, the sessions",
+	"F6   disks: reads, writes, mounts; Enter opens one",
+	"F7   devices: USB, a scan, accept and remove",
+	"F8   machine: cpu, heat, fans, memory, battery",
+	"F9   about",
+	"F10  power: lock, sleep, reboot, power off",
+	"",
+	"The keys section names the chord that opens each.  Esc",
+	"closes a panel.  Under the lock only F9 and F10 open.",
+	NULL
+};
+static const char *const	f1_worlds[] = {
+	"WORLDS AND SESSIONS",
+	"A world is what you open at boot, with its name and",
+	"password: its own encrypted disks and key, and its own",
+	"sessions.",
+	"",
+	"A session is where programs run inside a world: a sealed",
+	"container or a virtual machine.  F2 lists them; Enter",
+	"opens one and shows what runs in it.",
+	"",
+	"The dom0 draws the screen and these panels, and runs",
+	"nothing of its own.",
+	NULL
+};
+static const char *const	f1_alerts[] = {
+	"ALERTS",
+	"Amber, a Recoverable Alert: something stopped; the rest",
+	"goes on.",
+	"Red, a Software Failure: something the dom0 needs is gone.",
+	"",
+	"Either has the keyboard until it is continued: Esc, or a",
+	"click on it (and Enter for red).  F4 lists them and takes",
+	"each apart; F3 has the log.",
+	"",
+	"An alert never asks for a password.  One that does is not",
+	"the dom0's.",
+	NULL
+};
+static const char *const	f1_power[] = {
+	"POWER",
+	"Power is the dom0's: F10, or the power button.",
+	"Sleep, from F10 or the lid closed, locks the screen first;",
+	"the machine wakes to the lock.",
+	"",
+	"A world cannot halt the machine: halt in a world is",
+	"refused, by design.",
+	"",
+	"To end a world's session: F2, select it, Delete, y.  Its",
+	"next program starts it again.",
+	NULL
+};
+static const char *const *const	f1_text[F1_SECTIONS] = {
+	NULL, f1_tiling, f1_layouts, f1_states, NULL, f1_panels,
+	f1_worlds, f1_alerts, f1_power, NULL
+};
+
+/*
+ * An action's line for binding bp: "n" the binding's number where the
+ * action is numbered (ws_%d's "Switch to workspace n."); a program's
+ * binding its program's name alone ("term").
+ */
+static void
+f1_line_of(const struct swm_binding *bp, char *out, size_t len)
+{
+	const char	*d = actions[bp->action].desc, *p;
+	size_t		 o = 0;
+
+	out[0] = '\0';
+	if (bp->spawn_name != NULL) {
+		(void)snprintf(out, len, "%.40s", bp->spawn_name);
+		return;
+	}
+	if (d == NULL)
+		d = actions[bp->action].name;
+	for (p = d; *p != '\0' && o + 12 < len; p++) {
+		if (*p == 'n' && p > d && p[-1] == ' ' &&
+		    (p[1] == '.' || p[1] == ' ' || p[1] == '\'') &&
+		    strstr(actions[bp->action].name, "%d") != NULL)
+			o += (size_t)snprintf(out + o, len - o, "%d", bp->num);
+		else
+			out[o++] = *p;
+	}
+	out[o] = '\0';
+}
+
+/* Bindings in the action table's order, then by their number. */
+static int
+f1_key_cmp(const void *a, const void *b)
+{
+	const struct swm_binding	*x = *(const struct swm_binding *const *)a;
+	const struct swm_binding	*y = *(const struct swm_binding *const *)b;
+
+	if (x->action != y->action)
+		return (x->action < y->action ? -1 : 1);
+	if (x->num != y->num)
+		return (x->num < y->num ? -1 : 1);
+	return (0);
+}
+
+/* The chord of the first binding of action a, number num, program spawn. */
+static int
+f1_chord_of(enum swm_actionid a, int num, const char *spawn, char *out,
+    size_t len)
+{
+	struct swm_binding	*bp;
+
+	RB_FOREACH(bp, swm_binding_tree, &bindings) {
+		if (bp->action != a || bp->num != num ||
+		    (spawn != NULL && (bp->spawn_name == NULL ||
+		    strcmp(bp->spawn_name, spawn) != 0)))
+			continue;
+		if (binding_chord(bp, out, len) == 0)
+			return (0);
+	}
+	(void)snprintf(out, len, "(not bound)");
+	return (-1);
+}
+
+/*
+ * The live sections, built as F1 opens: every binding, and the tutorial
+ * with the keys its steps are bound to now.
+ */
+static void
+f1_build(void)
+{
+	static const struct {
+		enum swm_actionid	 a;
+		int			 num;
+		const char		*spawn;
+		const char		*what;
+	} steps[] = {
+		{ FN_SPAWN_CUSTOM, 0, "term", "Open a terminal." },
+		{ FN_SPAWN_CUSTOM, 0, "term", "Open a second one beside it." },
+		{ FN_FOCUS_NEXT, 0, NULL, "Move the focus to the other one." },
+		{ FN_SWAP_MAIN, 0, NULL, "Make it the main window." },
+		{ FN_CYCLE_LAYOUT, 0, NULL, "Switch layouts. Press it again." },
+		{ FN_MASTER_GROW, 0, NULL, "Grow the master area." },
+		{ FN_MVWS_N, 2, NULL, "Send the window to workspace 2." },
+		{ FN_WS_N, 2, NULL, "Follow it to workspace 2." },
+		{ FN_WIND_DEL, 0, NULL, "Close the window." },
+		{ FN_WS_N, 1, NULL, "Go back to workspace 1." },
+	};
+	struct swm_binding	*bp, *bs[F1_KEYS];
+	char			 chord[40], line[PANEL_RAW - 48];
+	size_t			 i;
+	int			 n = 0;
+
+	RB_FOREACH(bp, swm_binding_tree, &bindings)
+		if (n < F1_KEYS)
+			bs[n++] = bp;
+	qsort(bs, (size_t)n, sizeof(bs[0]), f1_key_cmp);
+	f1_nkeys = 0;
+	for (i = 0; i < (size_t)n; i++) {
+		if (binding_chord(bs[i], chord, sizeof(chord)) != 0)
+			continue;
+		f1_line_of(bs[i], line, sizeof(line));
+		(void)snprintf(f1_keys[f1_nkeys++], PANEL_RAW, "%-*s %s",
+		    F1_CHORD - 1, chord, line);
+	}
+	warnx("panel 1: keys, %d bindings", f1_nkeys);
+	f1_ntutor = 0;
+	for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+		(void)f1_chord_of(steps[i].a, steps[i].num, steps[i].spawn,
+		    chord, sizeof(chord));
+		(void)snprintf(f1_tutor[f1_ntutor++], PANEL_RAW,
+		    "%2zu  %-34s %s", i + 1, steps[i].what, chord);
+	}
+}
+
+/* Line i of the section selected, "" past its end. */
+static const char *
+f1_text_line(int i)
+{
+	const char *const	*t;
+	int			 k;
+
+	if (f1_sel == F1_KEYS_SEC)
+		return (i < f1_nkeys ? f1_keys[i] : "");
+	if (f1_sel == F1_TUTOR_SEC)
+		return (i < f1_ntutor ? f1_tutor[i] : "");
+	if ((t = f1_text[f1_sel]) == NULL)
+		return ("");
+	for (k = 0; k < i && t[k] != NULL; k++)
+		;
+	return (t[k] != NULL ? t[k] : "");
+}
+
+/* A section's length, its heading left out where it has one. */
+static int
+f1_text_len(void)
+{
+	const char *const	*t;
+	int			 k;
+
+	if (f1_sel == F1_KEYS_SEC)
+		return (f1_nkeys);
+	if (f1_sel == F1_TUTOR_SEC)
+		return (f1_ntutor);
+	if ((t = f1_text[f1_sel]) == NULL)
+		return (0);
+	for (k = 0; t[k] != NULL; k++)
+		;
+	return (k - 1);
+}
 
 static void
 f1_line(char *raw, size_t len, int idx)
 {
 	char		right[PANEL_RAW];
-	const char	*t = "";
+	const char	*head;
 	int		i;
 
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down a section    Esc closes");
+		(void)snprintf(raw, len, "Up/Down a section    PgUp/PgDn "
+		    "scroll    Esc closes");
 		return;
 	}
 	if (idx == 1) {
-		(void)snprintf(raw, len, "  %-16s  %s", "SECTIONS",
-		    f1_sel == F1_SECTIONS - 1 ? "ABOUT" : f1_text[f1_sel][0]);
+		head = f1_sel == F1_ABOUT ? "ABOUT" : f1_sel == F1_KEYS_SEC ?
+		    "KEYS" : f1_sel == F1_TUTOR_SEC ? "TUTORIAL" :
+		    f1_text_line(0);
+		(void)snprintf(raw, len, "  %-16s  %s", "SECTIONS", head);
+		if (f1_text_len() > F1_TEXT)
+			(void)snprintf(raw + strlen(raw), len - strlen(raw),
+			    "  (%d of %d)", f1_top + 1, f1_text_len());
 		return;
 	}
 	i = idx - 3;		/* the section list and its text */
 	if (i < 0 || i >= F1_TEXT)
 		return;
 	right[0] = '\0';
-	if (f1_sel == F1_SECTIONS - 1)
+	if (f1_sel == F1_ABOUT)
 		about_line(right, sizeof(right), i);
-	else if (i + 1 < F1_TEXT && f1_text[f1_sel][i + 1] != NULL)
-		t = f1_text[f1_sel][i + 1];
-	if (right[0] == '\0' && t[0] != '\0')
-		(void)strlcpy(right, t, sizeof(right));
+	else
+		(void)strlcpy(right, f1_text_line(f1_top + i +
+		    (f1_sel == F1_KEYS_SEC || f1_sel == F1_TUTOR_SEC ? 0 : 1)),
+		    sizeof(right));
 	(void)snprintf(raw, len, "%c %-16s  %s", i < F1_SECTIONS &&
 	    i == f1_sel ? '>' : ' ', i < F1_SECTIONS ? f1_name[i] : "", right);
 }
 
 /*
- * A key on F1: Up and Down move between the sections, only a real
- * keyboard's on an F1 a real keyboard opened, as F2's.
+ * A key on F1: Up and Down move between the sections, Page Up and Page
+ * Down scroll the one selected; only a real keyboard's on an F1 a real
+ * keyboard opened, as F2's.
  */
 static void
 f1_key(xkb_keysym_t sym, bool real)
 {
+	int	page = F1_TEXT - 1, max = f1_text_len() - F1_TEXT;
+
 	if (panel_real && !real) {
 		warnx("panel 1: a client's keyboard cannot move the section");
 		return;
 	}
-	if (sym == XKB_KEY_Up && f1_sel > 0)
+	if (sym == XKB_KEY_Up && f1_sel > 0) {
 		f1_sel--;
-	else if (sym == XKB_KEY_Down && f1_sel < F1_SECTIONS - 1)
+		f1_top = 0;
+	} else if (sym == XKB_KEY_Down && f1_sel < F1_SECTIONS - 1) {
 		f1_sel++;
+		f1_top = 0;
+	} else if (sym == XKB_KEY_Next && max > 0 && f1_top < max)
+		f1_top = f1_top + page < max ? f1_top + page : max;
+	else if (sym == XKB_KEY_Prior && f1_top > 0)
+		f1_top = f1_top > page ? f1_top - page : 0;
 	else
 		return;
 	panel_draw();
@@ -3331,6 +3544,8 @@ panel_toggle(int n, bool real)
 		break;
 	case 1:
 		f1_sel = 0;
+		f1_top = 0;
+		f1_build();
 		break;
 	case 10:
 		f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;

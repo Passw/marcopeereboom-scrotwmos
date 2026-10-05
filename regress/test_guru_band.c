@@ -170,6 +170,24 @@ lines(const char *file, const char *pat)
 	return (n);
 }
 
+/* The bindings F1 listed when it last opened ("panel 1: keys, N"), or -1. */
+static int
+keys_count(const char *file)
+{
+	FILE		*f;
+	char		 line[1024];
+	const char	*p;
+	int		 n = -1;
+
+	if ((f = fopen(file, "r")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if ((p = strstr(line, "panel 1: keys, ")) != NULL)
+			n = atoi(p + 15);
+	(void)fclose(f);
+	return (n);
+}
+
 /*
  * Until file has more than above lines matching pat: 1, or 0 when
  * WAIT_TENTHS passed, or the compositor is gone and the log is all.
@@ -1186,11 +1204,11 @@ rows(const char *name, int y0, int y1)
  */
 #define F2_OPENED	162, 178
 /*
- * F1, one row apart: its section's line 11 (the keys' "MOD+q"), row 17:
- * y 342..358.  About's four lines and the seven sections' names end
- * above it.
+ * F1, one row apart: its section's line 23, row 30: y 602..618.  The
+ * keys, every binding the compositor holds, reach it; About's four lines
+ * and the ten sections' names end above it.
  */
-#define F1_DEEP		342, 358
+#define F1_DEEP		602, 618
 /*
  * F2's first session row, row 7, its graph from column 78 (x 780) for
  * 46 cells, on a base at y 157: the box x 790..1230, y 142..158.  Opened,
@@ -1297,7 +1315,8 @@ panel_legs(void)
 	char	conf[PATH_MAX + 16], log[PATH_MAX + 16];
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
-	int	fi, fo, g = 0, i;
+	char	more[sizeof(panel_conf) + 64];
+	int	fi, fo, g = 0, i, nk, nl;
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/p.log", work);
@@ -1326,17 +1345,34 @@ panel_legs(void)
 	    lines(log, "reloading config") == 0,
 	    "its keys are the panel's (MOD+q reloads nothing), and MOD+F1 "
 	    "again only redraws it: MOD+Fn never closes");
-	/* Help's sections: the keys fill row 17, About does not. */
+	/* Help's sections: the keys fill row 30, About does not. */
 	check(rows("p1keys", F1_DEEP) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
-	    "Down", "-k", "Down", "-k", "Down", "-k", "Down", NULL }) == 0 &&
+	    "Down", "-k", "Down", "-k", "Down", "-k", "Down", "-k", "Down",
+	    "-k", "Down", "-k", "Down", NULL }) == 0 &&
 	    rows("p1about", F1_DEEP) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Up", "-k", "Up", "-k", "Up",
-	    "-k", "Up", "-k", "Up", "-k", "Up", NULL }) == 0 &&
+	    "-k", "Up", "-k", "Up", "-k", "Up", "-k", "Up", "-k", "Up", "-k",
+	    "Up", NULL }) == 0 &&
 	    rows("p1back", F1_DEEP) == 1,
 	    "help moves between its sections: keys, down to About, and back");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 1: closed", 0), "Esc closes it");
+	/*
+	 * The keys are the compositor's: a binding the config
+	 * adds, read again with MOD+q, is one more line when F1 opens next.
+	 */
+	nk = keys_count(log);
+	nl = lines(log, "panel 1: keys, ");
+	(void)snprintf(more, sizeof(more), "%sbind[flip_layout]\t= "
+	    "MOD+Control+y\n", panel_conf);
+	check(nk > 0 && write_file(conf, more) == 0 &&
+	    alt("q") == 0 && seen(log, "reloading config", 0) &&
+	    alt("F1") == 0 && seen(log, "panel 1: keys, ", nl) &&
+	    keys_count(log) == nk + 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 1: closed", 1),
+	    "F1's keys are the live bindings: one the config adds is listed");
 	check(seen(win, "^FOCUS_IN$", fi) && green("p1off") == 0,
 	    "closed, nothing is green and the window has the keyboard back");
 

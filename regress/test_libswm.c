@@ -205,6 +205,52 @@ TEST(swm_init_installs_default_keybindings)
 	swm_shutdown(c);
 }
 
+/*
+ * Every action has its line: F1's and scrotwmos.conf(5)'s,
+ * at most SWM_ACTION_DESC_MAX, a sentence ending in a full stop, no "--".
+ */
+TEST(every_action_has_its_line)
+{
+	int	i;
+
+	for (i = 0; i < FN_INVALID; i++) {
+		if (actions[i].name[0] == '\0')
+			continue;	/* an id the table leaves unnamed */
+		ASSERT(actions[i].desc != NULL);
+		ASSERT(strlen(actions[i].desc) <= SWM_ACTION_DESC_MAX);
+		ASSERT(actions[i].desc[strlen(actions[i].desc) - 1] == '.');
+		ASSERT(strstr(actions[i].desc, "--") == NULL);
+	}
+}
+
+/*
+ * Each default binding's chord (binding_chord, F1's) parses back to the
+ * same binding: its modifiers, its kind and its key or button.
+ */
+TEST(every_default_chord_parses_back)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	enum swm_binding_type	 type;
+	uint32_t		 val, flags;
+	uint16_t		 mod;
+	char			 chord[128], *emsg = NULL;
+	int			 n = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+	RB_FOREACH(bp, swm_binding_tree, &bindings) {
+		ASSERT(binding_chord(bp, chord, sizeof(chord)) == 0);
+		ASSERT(parsebinding(chord, &mod, &type, &val, &flags,
+		    &emsg) == 0);
+		ASSERT_EQ(mod, bp->mod);
+		ASSERT_EQ(type, bp->type);
+		ASSERT_EQ(val, bp->value);
+		n++;
+	}
+	ASSERT(n > 0);
+	swm_shutdown(c);
+}
+
 TEST(swm_init_installs_default_quirks)
 {
 	struct swm_ctx		*c;
@@ -2700,6 +2746,8 @@ main(void)
 	printf("swm_init / swm_shutdown:\n");
 	run_swm_init_returns_context();
 	run_swm_init_installs_default_keybindings();
+	run_every_action_has_its_line();
+	run_every_default_chord_parses_back();
 	run_swm_init_installs_default_quirks();
 	run_swm_shutdown_frees_cleanly();
 	run_swm_init_double_init_shutdown();

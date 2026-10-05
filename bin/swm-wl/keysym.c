@@ -51,3 +51,22 @@ get_string_keysym(const char *name)
 
 	return ((uint32_t)sym);
 }
+
+/*
+ * The inverse, for F1's chords: xkb_keysym_get_name() gives the name's
+ * length, or -1 for none; one that does not fit is refused, not cut.
+ */
+int
+get_keysym_string(uint32_t ks, char *buf, size_t len)
+{
+	int	n;
+
+	if (len == 0 || ks == SWM_NO_SYMBOL)
+		return (-1);
+	n = xkb_keysym_get_name((xkb_keysym_t)ks, buf, len);
+	if (n <= 0 || (size_t)n >= len) {
+		buf[0] = '\0';
+		return (-1);
+	}
+	return (0);
+}

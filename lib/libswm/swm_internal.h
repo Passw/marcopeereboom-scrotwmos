@@ -529,10 +529,18 @@ union swm_arg {
 	char	**argv;
 };
 
+/*
+ * An action: its config name, flags, default argument, and its line (F1's
+ * and scrotwmos.conf(5)'s BINDINGS, the same words, at most
+ * SWM_ACTION_DESC_MAX; an action numbered by its binding says "n" for
+ * the number).
+ */
+#define SWM_ACTION_DESC_MAX	60
 struct swm_action {
 	char			name[SWM_FUNCNAME_LEN];
 	uint32_t		flags;
 	union swm_arg		args;
+	const char		*desc;
 };
 
 /* --- Window type name table ---------------------------------------------- */
@@ -812,6 +820,7 @@ void		 update_modkey(uint16_t);
 int		 parsebinding(const char *, uint16_t *,
 		    enum swm_binding_type *, uint32_t *, uint32_t *,
 		    char **);
+int		 binding_chord(const struct swm_binding *, char *, size_t);
 void		 setup_keybindings(void);
 void		 setup_btnbindings(void);
 void		 clear_bindings(void);
@@ -937,6 +946,11 @@ char		*scan_config(void);
  * -Wmissing-prototypes.
  */
 uint32_t	get_string_keysym(const char *);
+/*
+ * The inverse: keysym ks's name ("Return", "j", "F1") into buf; 0, or -1 for
+ * none (F1's chords, binding_chord).
+ */
+int		get_keysym_string(uint32_t, char *, size_t);
 int		setconfcolor(uint8_t, const char *, const char *, int,
 		    char **);
 int		setconfcolorlist(uint8_t, const char *, const char *, int,
