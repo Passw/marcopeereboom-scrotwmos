@@ -59,8 +59,16 @@ stub:
 clean:
 	rm -rf $(BUILDDIR)
 
-test: libswm libbus libsession libcompat libkeys swmtool swm-ntp
+MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
+	installer/swmtool-answer.5 doc/scrotwmos.7 bin/swm-wl/swm-wl.1 \
+	bin/swm-x11/swm-x11.1 bin/scrotwmd/scrotwmd.8 vmm/swm-vmm.8
+
+test: lint-man libswm libbus libsession libcompat libkeys swmtool swm-ntp
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
+
+# The man pages: mandoc's lint, warnings and up, fails the build.
+lint-man:
+	mandoc -Tlint -W warning $(MANPAGES)
 
 check-x11: swm-x11 libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11
@@ -803,4 +811,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
