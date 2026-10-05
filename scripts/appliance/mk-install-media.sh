@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# mk-install-media.sh -- the install media: a GPT disk image with one ESP.
+# mk-install-media.sh -- the install media: an MBR disk image with one ESP.
 # Its \EFI\BOOT\BOOTX64.EFI is swminstall, the media's loader: it paints the
 # green screen, then verifies and starts \installer.signed -- the installer
 # kernel (the host kernel with the live installer compiled in as its
@@ -196,8 +196,12 @@ _mib=$(( $(stat -c %s "$SIGNED/installer.signed") / 1048576 + 64 ))
 echo "mk-install-media: $OUT (ESP $_mib MiB)"
 rm -f "$OUT"
 truncate -s "$(( _mib + 2 ))M" "$OUT"
-printf 'label: gpt\nstart=1MiB, size=%sMiB, type=uefi, name="EFI System"\n' \
-    "$_mib" | sfdisk --quiet "$OUT"
+# An MBR, not a GPT: the image is written to a stick of any size, and a
+# GPT's backup header must be at the disk's end -- here it would be at the
+# image's, and the kernel and the firmware call the table broken.  UEFI
+# boots an MBR partition of type 0xef as it boots a GPT ESP.
+printf 'label: dos\nstart=1MiB, size=%sMiB, type=ef, bootable\n' "$_mib" |
+    sfdisk --quiet "$OUT"
 LOOP=$(losetup -f --show -P "$OUT")
 _n=0
 while [ ! -b "${LOOP}p1" ] && [ "$_n" -lt 50 ]; do
