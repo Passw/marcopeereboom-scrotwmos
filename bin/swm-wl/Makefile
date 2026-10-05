@@ -66,13 +66,13 @@ clean:
 	rm -rf $(D)
 
 # --- the dom0 compositor: static, minimal wlroots --------------------------
-# scripts/mkagent.sh MKAGENT_FLAVOR=dom0 builds the static stack (drm+
+# mk/agent.mk FLAVOR=dom0 builds the static stack (drm+
 # libinput backends, pixman renderer, no gbm/mesa/EGL/vulkan/xwayland,
 # libseat client-only) into DOM0_PREFIX.  This target links swm-wl against
 # those archives with the XWayland stub (wl_xwayland_stub.c) and no
 # fontconfig/gbm/xcb -- SWM_NO_GBM guards the one gbm probe, wl_bar.c is
 # freetype-only, and main.c/wl.h are X11-free.  Fully static: libudev is
-# libudev-zero (static, daemonless, built into the prefix by mkagent), so
+# libudev-zero (static, daemonless, built into the prefix by mk/agent.mk), so
 # libinput/wlroots link libudev.a and the -static link below leaves NO
 # interpreter and NO DT_NEEDED -- one binary, the initramfs-as-OS TCB.
 DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix

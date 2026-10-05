@@ -104,7 +104,7 @@ check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scro
 # pinned sources (bin/scrotwmd/upstream).  The blob and mkguestrd's
 # initramfs carry it as /init.
 agent: libbus libcompat
-	BUILDDIR=$(BUILDDIR) sh scripts/mkagent.sh
+	$(MAKE) -f mk/agent.mk BUILDDIR=$(BUILDDIR) FLAVOR=agent
 
 # --- the kernels (doc/building.md) -----------------------------------------
 #
@@ -433,7 +433,7 @@ check-hostboot: libkeys
 # The dom0 is musl.  Its build root is a Void musl chroot in MUSLROOT (give
 # each worker its own: two builds in one root swap binaries under each
 # other), with the toolchain, and in it the static wlroots/libinput prefix
-# mkagent builds (MKAGENT_FLAVOR=dom0, bin/swm-wl/upstream's pins).  In the
+# mk/agent.mk builds (FLAVOR=dom0, bin/swm-wl/upstream's pins).  In the
 # root, against that prefix, the static swm-wl and swm-vmm; then the
 # scrotwmos package, which carries them, their data and the signed guest
 # kernels.  The root is root's: xbps-install -r, chroot and the bind mounts
@@ -478,7 +478,7 @@ musl_chroot = sudo -n sh -euc ' \
 	chroot "$$1" /bin/sh -euc "unset LD_PRELOAD; cd /scrotwmos; $$3"' \
 	sh $(MUSLROOT) $(CURDIR) '$(1)'
 
-# The root: the toolchain, and the build deps of mkagent's musl stack (the
+# The root: the toolchain, and the build deps of mk/agent.mk's musl stack (the
 # stack itself is built from source into the prefix).  base-files lays the
 # /bin, /lib and /sbin links: without it a fresh root has no /bin/sh to
 # chroot into.  No eudev-libudev-devel: libudev is libudev-zero, built
@@ -508,11 +508,11 @@ $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
 	test -x $(MUSLROOT)/usr/bin/gcc
 	sudo -n touch $@
 
-# mkagent fetches its sources from inside the root: the host's resolver,
-# or no name resolves there.  mkagent keeps its own stamp of what it built;
-# this one says it ran to its end.
-MUSL_AGENT = MKAGENT_FLAVOR=dom0 BUILDDIR=$(MUSL_BD) sh scripts/mkagent.sh
-$(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) scripts/mkagent.sh bin/swm-wl/upstream
+# mk/agent.mk fetches its sources from inside the root: the host's
+# resolver, or no name resolves there.  It keeps a stamp per library and
+# rebuilds only what changed; this one says it ran to its end.
+MUSL_AGENT = make -f mk/agent.mk FLAVOR=dom0 BUILDDIR=$(MUSL_BD)
+$(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
 	$(call musl_chroot,$(MUSL_AGENT))

@@ -87,14 +87,14 @@ $(B):
 
 # --- the guest agent: the same sources, linked static -----------------------
 #
-# scripts/mkagent.sh builds the wlroots stack as static archives into
+# mk/agent.mk builds the wlroots stack as static archives into
 # AGENT_PREFIX and then asks for this target.  The prefix's pkgconfig
 # comes first so its archives shadow the host's shared libraries; the
 # host contributes only libffi, expat and libc, found where its own
 # pkg-config looks.  The archives are prerequisites, so a rebuilt
 # prefix relinks the agent; so is this file, since its flags are the
 # agent's.  The link keeps its symbols in build/agent/scrotwmd, which
-# mkagent.sh splits into a stripped agent and its .debug beside it.
+# mk/agent.mk splits into a stripped agent and its .debug beside it.
 # The one link warning glibc issues (getpwuid, the container path's
 # HOME fallback) is cosmetic: the guest never reaches that call.
 
@@ -140,7 +140,7 @@ $(A)/obj:
 	mkdir -p $@
 
 # The agent's own objects and binaries go; the prefix, the sources
-# and the pinned tarballs under build/agent are mkagent.sh's, rebuilt
+# and the pinned tarballs under build/agent are mk/agent.mk's, rebuilt
 # only when a pin changes, and stay.
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)

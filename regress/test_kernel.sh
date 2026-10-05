@@ -50,13 +50,13 @@ esac
 # rebuild even when content matches — that is the cheap side of the
 # trade.
 # The agent is scrotwmd (bin/scrotwmd) on libbus and libcompat,
-# linked static by scripts/mkagent.sh against the stack pinned in
+# linked static by mk/agent.mk against the stack pinned in
 # bin/scrotwmd/upstream: any of those edited is a blob to rebuild too.
 # Two artifacts, two source lists.  The agent is built from its own
 # sources; the kernel's config and fragment are not among them, so
 # they must not be read as making it stale.  The blob is built from
 # everything, the agent included, so it is stale when either is.
-AGENT_SRCS="$ROOT/scripts/mkagent.sh $ROOT/bin/scrotwmd/* \
+AGENT_SRCS="$ROOT/mk/agent.mk $ROOT/bin/scrotwmd/* \
     $ROOT/bin/swm-wl/wlr-layer-shell-unstable-v1.xml \
     $ROOT/lib/libbus/* $ROOT/lib/libcompat/* \
     $ROOT/lib/libsession/session_uid.c $ROOT/lib/libsession/session_uid.h \
