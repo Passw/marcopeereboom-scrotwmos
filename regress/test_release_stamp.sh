@@ -77,8 +77,9 @@ build() {
 # scratch tree, before any swmtool.
 make -C "$ROOT/lib/libkeys" BUILDDIR="$W/b" > "$W/libkeys.log" 2>&1 ||
     { cat "$W/libkeys.log"; exit 1; }
-# Did the build in log compile swmtool?
-compiled() { grep -q 'swmtool\.c' "$1"; }
+# Did the build in log compile swmtool's key (appliance.c, the one source
+# that reads it; the rest are objects every swmtool shares)?
+compiled() { grep -q -- '-c -o .*\.appliance\.o appliance\.c' "$1"; }
 # What the binary says of its key.
 says() { "$W/swmtool" install --dry-run -S "$W/sys" "$W/a.conf" 2>&1; }
 

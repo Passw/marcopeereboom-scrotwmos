@@ -1521,7 +1521,8 @@ swmtool-test: $(LIBKEYS)
 
 # swmtool built with no release key, which must lay no appliance down: its
 # own name, so the test never depends on how the tree's swmtool was built.
-swmtool-nokey: $(LIBKEYS)
+# After swmtool-test: the two share the installer's objects.
+swmtool-nokey: $(LIBKEYS) swmtool-test
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
 check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client

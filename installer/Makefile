@@ -31,18 +31,18 @@ CFLAGS += -I.. -D_GNU_SOURCE
 RELEASE_KEY ?=
 include ../lib/libkeys/release.mk
 ifdef RELEASE_PK
-CFLAGS += -DAPPLIANCE_RELEASE_PK='$(RELEASE_PK)'
+KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK='$(RELEASE_PK)'
 endif
 ifdef RELEASE_PK_TEST
-CFLAGS += -DAPPLIANCE_RELEASE_PK_IS_TEST
+KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_IS_TEST
 endif
 # The installer key, which swmtool release sign -i holds an installer
 # kernel to; and the not-a-release mark (lib/libkeys/release.mk).
 ifdef INSTALLER_PK
-CFLAGS += -DAPPLIANCE_INSTALLER_PK='$(INSTALLER_PK)'
+KEY_CFLAGS += -DAPPLIANCE_INSTALLER_PK='$(INSTALLER_PK)'
 endif
 ifdef RELEASE_PK_NOTREL
-CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
+KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
 endif
 
 BUILDDIR ?= ../build
@@ -77,8 +77,26 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) $(PROG).release install.h appliance.h firmware.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libcompat/timingsafe.h ../lib/libkeys/keys.h ../lib/libsession/session.h ../lib/libsession/dmcrypt.h ../lib/libsession/dom0_fstab.h ../lib/libsession/session_caps.h provision.h $(KEYSLIB) | $(PROGDIR)
-	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
+# Every source but appliance.c compiled once, into objects every swmtool
+# shares (swmtool, swmtool-test, swmtool-nokey, the release's and the
+# media's); appliance.c, the one that reads the key, compiled per binary
+# beside it with that binary's key.
+OBJDIR = $(B)/obj
+COMMON_SRCS = $(filter-out appliance.c,$(SRCS))
+COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o)))
+APP_OBJ = $(PROG).appliance.o
+vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession
+
+$(OBJDIR)/%.o: %.c Makefile | $(OBJDIR)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(APP_OBJ): appliance.c $(PROG).release Makefile | $(PROGDIR)
+	$(CC) $(CFLAGS) $(KEY_CFLAGS) -MMD -MP -c -o $@ appliance.c
+$(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) | $(PROGDIR)
+	$(CC) $(CFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) $(LDLIBS)
+-include $(wildcard $(OBJDIR)/*.d $(PROG).appliance.d)
+
+$(OBJDIR):
+	mkdir -p $@
 
 # libkeys is the caller's to build (the top Makefile's libkeys, which
 # swmtool, release and install-media need): two swmtool builds at once
@@ -95,7 +113,8 @@ $(PROGDIR):
 	mkdir -p $@
 
 clean:
-	rm -f $(PROG) $(PROG).release
+	rm -f $(PROG) $(PROG).release $(APP_OBJ) $(PROG).appliance.d
+	rm -rf $(OBJDIR)
 
 .PHONY: all clean release-stamp
 
