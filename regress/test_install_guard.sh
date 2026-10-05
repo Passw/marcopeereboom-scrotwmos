@@ -259,7 +259,7 @@ rc=$?
 # 305f18f): the install goes on to the disk's checks, which refuse this one.
 out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "easy to guess.*taking it" &&
+[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure passphrase: use at least 12" &&
     echo "$out" | grep -q "not a loop device" \
 	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
 	|| fail "a short passphrase was not taken with a warning" "$out"
@@ -269,13 +269,13 @@ rc=$?
 out=$(SWM_LUKS_PASSPHRASE=abcdefghijk "$SWMTOOL" install -S "$WORK/sys" \
     "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "easy to guess" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure passphrase" \
 	&& pass "eleven characters: advised against, taken (exit 3)" \
 	|| fail "eleven characters not advised against" "$out"
 out=$(SWM_LUKS_PASSPHRASE=abcdefghijkl "$SWMTOOL" install -S "$WORK/sys" \
     "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && ! echo "$out" | grep -q "easy to guess" \
+[ $rc -eq 3 ] && ! echo "$out" | grep -q "Insecure passphrase" \
 	&& echo "$out" | grep -q "not a loop device" \
 	&& pass "twelve characters: taken, no advice (exit 3, the guard)" \
 	|| fail "twelve characters advised against" "$out"

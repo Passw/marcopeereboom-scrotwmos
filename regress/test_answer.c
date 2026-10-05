@@ -342,9 +342,9 @@ test_world_fields(void)
 	    parses(D ST W4 "world_net[ab] = host\n") &&
 	    answer_valid("world_net", "host"),
 	    "refused: host beside the switch; with no network, on its menu");
-	check(parse(D ST W4 "world_net[ab] = loopback\n"
+	check(parse(D ST W4 "world_net[ab] = none\n"
 	    "world_lang[ab] = en_US.UTF-8\nworld_pids_max[ab] = 4096\n",
-	    &ans) == 0 && streq(ans.world[0].net, "loopback") &&
+	    &ans) == 0 && streq(ans.world[0].net, "none") &&
 	    streq(ans.world[0].lang, "en_US.UTF-8") &&
 	    streq(ans.world[0].pids_max, "4096") &&
 	    streq(ans.world[2].net, "none"),
@@ -386,8 +386,8 @@ test_world_sessions(void)
 		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
 #define V1	"world_session[vm1] = ab\nworld_session_ws[vm1] = 3-5\n"
 #define V2	"world_session[vm2] = ab\nworld_session_ws[vm2] = 1,6\n"
-	check(parse(D W4 V1 V2 "world_session_net[vm2] = none\n", &ans) == 0 &&
-	    ans.nvm == 2 && streq(ans.vm[0].name, "vm1") &&
+	check(parse(D W4 V1 V2 "world_session_net[vm2] = none\n", &ans) ==
+	    0 && ans.nvm == 2 && streq(ans.vm[0].name, "vm1") &&
 	    streq(ans.vm[0].world, "ab") && streq(ans.vm[0].ws, "3-5") &&
 	    streq(ans.vm[0].net, "nat") && streq(ans.vm[1].name, "vm2") &&
 	    streq(ans.vm[1].ws, "1,6") && streq(ans.vm[1].net, "none"),
@@ -396,13 +396,24 @@ test_world_sessions(void)
 	check(parse(D ST W4 V1, &ans) == 0 && streq(ans.vm[0].net, "none"),
 	    "sessions: none by default on a dom0 with no network");
 	answer_free(&ans);
-	check(parse(D W4 V1 "world_session_kind[vm1] = container\n", &ans) ==
-	    0 && streq(ans.vm[0].net, "nat"),
+	check(parse(D W4 V1 "world_session_kind[vm1] = container\n",
+	    &ans) == 0 && streq(ans.vm[0].net, "nat"),
 	    "sessions: a container's nat by default with a network");
 	answer_free(&ans);
 	check(parse(D ST W4 V1 "world_session_kind[vm1] = container\n",
 	    &ans) == 0 && streq(ans.vm[0].net, "host"),
 	    "sessions: a container's host by default with no network");
+	answer_free(&ans);
+	check(parse(D W4 "world_apps[ab] = htop\n" V1 V2
+	    "world_session_packages[vm2] = shell\n"
+	    "world_session_apps[vm2] = mpv\n", &ans) == 0 &&
+	    streq(ans.vm[0].packages, "shell,firefox,c-development") &&
+	    streq(ans.vm[0].apps, "htop") &&
+	    streq(ans.vm[1].packages, "shell") &&
+	    streq(ans.vm[1].apps, "mpv") &&
+	    !parses(D W4 V1 "world_session_packages[vm1] = nosuch\n") &&
+	    !parses(D W4 V1 "world_session_apps[vm1] = a;b\n"),
+	    "sessions: packages their world's by default, their own taken");
 	answer_free(&ans);
 	check(answer_ws("3-5") == 0x1c && answer_ws("1,6") == 0x21 &&
 	    answer_ws("1-10") == 0x3ff && answer_ws("10") == 0x200 &&
@@ -519,7 +530,8 @@ test_network(void)
 	    !parses(DW S "address = 192.168.1.x/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"),
 	    "network: an address that is not a dotted quad is refused");
-	check(!parses(DW "network = wifi\n"), "network: only dhcp or static");
+	check(!parses(DW "network = wifi\n") && !parses(DW "network = none\n"),
+	    "network: only dhcp or static");
 	check(parse(DW "allow_hotplug = yes\n", &ans) == 0 &&
 	    streq(ans.allow_hotplug, "yes"), "allow_hotplug = yes is taken");
 	answer_free(&ans);

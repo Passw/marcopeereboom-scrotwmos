@@ -288,19 +288,44 @@ gen_luks_uuid(void)
 	return (u);
 }
 
+/*
+ * The machine's firmware (firmware.h), fetched once the passwords are in;
+ * then the disk laid out again, the ESP sized for it, and the plan made
+ * again.  0, or -1 said.
+ */
+static int
+machine_firmware(const struct install_answer *ans,
+    const struct appliance_target *t, struct appliance *a,
+    const struct appliance_calls *c, struct plan *p)
+{
+	printf("Fetching the firmware for this machine\n");
+	fflush(stdout);
+	if (firmware_collect(ans->repo, &a->fw, &a->in.fw_len) != 0) {
+		warnx("firmware: not collected: the install stops");
+		return (-1);
+	}
+	a->in.fw = a->fw;
+	plan_free(p);
+	return (appliance_layout(ans, t, a) != 0 ||
+	    plan_appliance(t->disk, &a->layout, c, p) != 0 ? -1 : 0);
+}
+
 int
 cmd_install(int argc, char **argv)
 {
 	struct install_answer	 ans;
 	struct appliance	 app;
+	struct appliance_target	 t;
+	struct appliance_calls	 calls;
 	struct plan		 plan;
+	char			 what[160];
 	const char		*target, *passfile = NULL, *sysroot = NULL;
 	const char		*wpassfile = NULL, *logpath = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
 	char			*tree = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
-	int			 encrypt, have_plan = 0, worlds;
+	int			 encrypt, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
 	int			 diskfd = -1, logfd = -1;
 	unsigned long long	 diskseq = 0;
@@ -477,9 +502,8 @@ cmd_install(int argc, char **argv)
 			goto out;
 		}
 		if (strlen(passphrase) < INSTALL_PASSPHRASE_ADVISE)
-			warnx("a passphrase under %d characters is easy to "
-			    "guess from a stolen disk; taking it",
-			    INSTALL_PASSPHRASE_ADVISE);
+			warnx("Insecure passphrase: use at least %d "
+			    "characters", INSTALL_PASSPHRASE_ADVISE);
 		/* Keep it off swap for its brief life (best effort). */
 		if (mlock(passphrase, strlen(passphrase) + 1) != 0)
 			warn("mlock passphrase");
@@ -491,15 +515,13 @@ cmd_install(int argc, char **argv)
 
 	if (worlds) {
 		/* The appliance: the worlds made into provision's input. */
-		struct appliance_target	 t;
-		struct appliance_calls	 calls;
-		char			 what[160];
-		int			 ok;
+		int	ok;
 
 		/*
-		 * The machine's firmware (firmware.h): fetched now, before the
-		 * ESP is sized; a dry run fetches nothing.  On a loop device
-		 * (a test) only SWM_FIRMWARE, a plaintext ready made, said.
+		 * The machine's firmware (firmware.h): fetched once the
+		 * passwords are in (machine_firmware); a dry run fetches
+		 * nothing.  On a loop device (a test) only SWM_FIRMWARE, a
+		 * plaintext ready made, said.
 		 */
 		if (dry)
 			printf("firmware: fetched from %s at the install\n",
@@ -511,11 +533,8 @@ cmd_install(int argc, char **argv)
 				app.fw = fw_file(getenv("SWM_FIRMWARE"),
 				    &app.in.fw_len);
 			}
-		} else if (firmware_collect(ans.repo, &app.fw,
-		    &app.in.fw_len) != 0) {
-			warnx("firmware: out of memory");
-			goto out;
-		}
+		} else
+			fwlater = 1;
 		app.in.fw = app.fw;
 		t.disk = disk;
 		t.disk_bytes = disk_bytes(sysroot, disk);
@@ -526,10 +545,9 @@ cmd_install(int argc, char **argv)
 		    appliance_compute(&ans, &t, &app) == 0;
 		if (!ok)
 			goto out;
-		(void)snprintf(what, sizeof(what), "lay the worlds down: "
-		    "%zu worlds, %zu slots, %zu images, keys.wrap, then the boot "
-		    "loader",
-		    app.in.nworld, app.nslot, app.in.nimage);
+		(void)snprintf(what, sizeof(what), "Creating the boot loader "
+		    "and %zu worlds in %zu disk images", app.in.nworld,
+		    app.in.nimage);
 		calls.shred = appliance_shred;
 		calls.parts = appliance_parts;
 		calls.laydown = appliance_laydown;
@@ -591,11 +609,13 @@ cmd_install(int argc, char **argv)
 		/* Verify the target is really a block device, not a name. */
 		warnx("refusing to install to %s: not a block device", disk);
 	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
+	    (fwlater && machine_firmware(&ans, &t, &app, &calls, &plan) != 0) ||
 	    provision_check(&app.in) != 0)) {
 		/*
 		 * The world passwords, from --passwords or asked, never the
-		 * answer file; and everything provision will check, checked
-		 * now, before the disk is claimed or touched.
+		 * answer file; then the machine's firmware; and everything
+		 * provision will check, checked now, before the disk is
+		 * claimed or touched.
 		 */
 	} else if (!worlds && byol_tree_why(tree) != 0) {
 		/*

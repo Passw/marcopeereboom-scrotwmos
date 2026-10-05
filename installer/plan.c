@@ -565,26 +565,28 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	memset(p, 0, sizeof(*p));
 	s = plan_push(p);
 	s->kind = STEP_CALL;
-	s->desc = xstrdup("shred the old partition 1 (an old install's ESP)");
+	s->desc = xstrdup("Erasing the old boot partition");
 	s->call = c->shred;
 	s->arg = c->arg;
 
-	step_cmd(p, d->swap != NULL ? "the GPT: ESP, swap, swmdata" :
-	    "the GPT: ESP, swmdata", NULL, "sh", "-c", part_script, "parts",
+	step_cmd(p, d->swap != NULL ? "Partitioning the disk: boot, swap and "
+	    "data" : "Partitioning the disk: boot and data", NULL, "sh", "-c",
+	    part_script, "parts",
 	    disk, mib, smib, d->esp, swap, d->swmdata, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 
 	s = plan_push(p);
 	s->kind = STEP_CALL;
-	s->desc = xstrdup("prove the partitions the disk's, zero the ESP");
+	s->desc = xstrdup("Checking the new partitions");
 	s->call = c->parts;
 	s->arg = c->arg;
 
 	if (d->swap == NULL)
-		fdesc = xstrdup("the ESP vfat");
+		fdesc = xstrdup("Formatting the boot partition");
 	else
-		fdesc = xasprintf("the ESP vfat, swap %s (%lu MiB)",
-		    d->swap_fill ? "filled" : "left as it was", d->swap_mib);
+		fdesc = xasprintf("Formatting the boot partition and %lu "
+		    "MiB of swap%s", d->swap_mib, d->swap_fill ?
+		    ", filled with random data" : "");
 	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
 	    d->esp, fill, (char *)NULL);
 	p->step[p->n - 1].clean = 1;

@@ -190,11 +190,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 	memset(m, 0, sizeof(*m));
 	if (appliance_release_key(&test) == NULL)
 		return (-1);
-	if (test)
-		warnx("the TEST release key (RFC 8032, its secret public), and "
-		    "the test probes in every world: dev/regress only -- never "
-		    "ship this install");
-	else if (release_notrel)
+	if (!test && release_notrel)
 		warnx("a release key that is not a release's (not-a-release: "
 		    "the nightly's): for testing, not for a real machine");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
@@ -554,22 +550,32 @@ appliance_compute(const struct install_answer *ans,
 		    "its own is not laid down yet)", ans->timezone);
 		return (-1);
 	}
-	/* A mirror over plain http is the operator's to name; said. */
-	if (answer_repo_plain(ans->repo))
-		warnx("repo %s: %s", ans->repo, ANSWER_REPO_PLAIN);
 	if ((a->disk = strdup(t->disk)) == NULL ||
 	    (a->esp = strdup(t->esp)) == NULL) {
 		warn("strdup");
 		return (-1);
 	}
 	if (appliance_worlds(ans, t->fill, "root", a) != 0 ||
-	    layout_of(ans, t, a) != 0)
+	    appliance_layout(ans, t, a) != 0)
 		return (-1);
 	a->in.release_pk = release_pk;
 	a->in.esp = a->esp;
-	a->in.swmdata = a->layout.swmdata;
 	/* The one time every file of the install is given. */
 	return (provision_now(&a->in.stamp));
+}
+
+int
+appliance_layout(const struct install_answer *ans,
+    const struct appliance_target *t, struct appliance *a)
+{
+	free(a->layout.esp);
+	free(a->layout.swap);
+	free(a->layout.swmdata);
+	memset(&a->layout, 0, sizeof(a->layout));
+	if (layout_of(ans, t, a) != 0)
+		return (-1);
+	a->in.swmdata = a->layout.swmdata;
+	return (0);
 }
 
 int
@@ -615,7 +621,9 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    label_new(), 0, argv_of(9, fill, "fill",
 			    how, ans->repo, a->media.repo, k > 0 ?
 			    ans->vm[k - 1].name : aw->name,
-			    aw->packages, aw->apps, (k == 0 ? container :
+			    k > 0 ? ans->vm[k - 1].packages : aw->packages,
+			    k > 0 ? ans->vm[k - 1].apps : aw->apps,
+			    (k == 0 ? container :
 			    strcmp(ans->vm[k - 1].kind, "container") ==
 			    0) ? "home" : "nohome")) != 0) {
 				free(home);
@@ -707,8 +715,7 @@ slot_of(const struct appliance *a, const char *user)
 
 /*
  * Keep s as slot n's password, in locked memory; s is wiped either way.  A
- * short one is taken, and said to be a bad idea (INSTALL_PASSPHRASE_ADVISE),
- * naming the slot by number, as every passwords message does.
+ * short one is taken, and said to be a bad idea (INSTALL_PASSPHRASE_ADVISE).
  */
 static int
 keep_pass(struct appliance *a, size_t n, char *s)
@@ -716,9 +723,8 @@ keep_pass(struct appliance *a, size_t n, char *s)
 	size_t	len = strlen(s);
 
 	if (len < INSTALL_PASSPHRASE_ADVISE)
-		warnx("slot %zu: a password under %d characters is easy to "
-		    "guess from a stolen disk; taking it", n + 1,
-		    INSTALL_PASSPHRASE_ADVISE);
+		warnx("Insecure password: use at least %d characters, or a "
+		    "passphrase", INSTALL_PASSPHRASE_ADVISE);
 	if ((a->pass[n] = malloc(len + 1)) == NULL) {
 		warn("malloc");
 		explicit_bzero(s, len);

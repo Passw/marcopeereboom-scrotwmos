@@ -39,7 +39,7 @@
 #include <string.h>	/* strlen */
 
 /* Network policy for a session.  0 is invalid (catches uninitialized). */
-#define SESSION_NET_NONE	1	/* new net namespace, no connectivity */
+#define SESSION_NET_NONE	1	/* new net namespace, 127.0.0.1 alone */
 #define SESSION_NET_LOOPBACK	2	/* loopback only */
 #define SESSION_NET_HOST	3	/* share host network (no CLONE_NEWNET) */
 #define SESSION_NET_NAT		4	/* routed tap, isolated + NAT'd (VM) */

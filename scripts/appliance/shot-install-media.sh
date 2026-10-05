@@ -19,7 +19,7 @@
 # handed in (no fw_cfg), so media-init takes the metal path.  Three shots:
 # swminstall's splash while the kernel loads (before Linux runs), the page
 # media-init draws on the first console (the boot is quiet), and the
-# wizard under the page and the glossary once the mirror answers (nothing
+# wizard under the page and the glossary once the network is up (nothing
 # cleared), still running then: its start is the last word on the serial.
 # Then the power button (ACPI, by QMP), which must power it off.  Each
 # shot must be green on black: green pixels, and no white one (the
@@ -170,7 +170,7 @@ until_serial 'swm-install: network: asking' 90
 shot page
 verdict page "the page, green on black"
 
-until_serial 'swm-install: network: .*the mirror answers' 180
+until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 sleep 4
 shot wizard
 grep -aq 'swm-install: the scrotwmos installer' "$SER" ||
@@ -214,7 +214,7 @@ until_serial 'swm-install: no address' 180
     die "qmp set_link on failed"
 sleep 2
 "$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
-until_serial 'swm-install: network: .*the mirror answers' 180
+until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 sleep 4
 _why=
 [ "$(grep -ac 'swm-install: network: asking' "$SER")" = 2 ] ||

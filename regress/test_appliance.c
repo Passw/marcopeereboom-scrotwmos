@@ -2740,7 +2740,7 @@ passwd_on_install(char *espdev, const char *efi, const char *mnt)
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw1", NULL, NULL, pv);
 	ok = ok && rc != 0 && logged("lpw1", "the new password must be 1-") &&
-	    !logged_quiet("lpw1", "easy to guess");
+	    !logged_quiet("lpw1", "Insecure password");
 	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
 	    users[0], passes[0], users[0]);
 	puts_to(pf, lines, 0600);
@@ -4963,10 +4963,10 @@ session_one_slot(char *espdev, const char *efi)
 	ok = session_run("ls1h", "done\n", sv) != 0 &&
 	    logged("ls1h", "says two slots: give each of them");
 	puts_to(pf, "rescue rescue12\n", 0600);
-	ok = ok && session_run("ls1r", "rescue\nloopback\nen_US.UTF-8\n"
+	ok = ok && session_run("ls1r", "rescue\nnone\nen_US.UTF-8\n"
 	    "16384\ndone\n", sv) == 0 && logged("ls1r", "session: written") &&
 	    conf_as(espdev, efi, "rescue", "rescue12", c, sizeof(c), b) == 0 &&
-	    strstr(c, "session_net[rescue]\t= loopback\n") != NULL &&
+	    strstr(c, "session_net[rescue]\t= none\n") != NULL &&
 	    strstr(c, "session_env[rescue]\t= LANG=en_US.UTF-8\n") != NULL;
 	puts_to(pf, "decoy decoy123\n", 0600);
 	sv[6] = (char *)"list";
@@ -5020,16 +5020,16 @@ session_change(char *espdev, const char *efi, const char *store,
 	rc = session_run("lss0", "done\n", sv);
 	ok = ok && rc == 0 && logged("lss0", "nothing changed");
 	rc = session_run("lss", "vm1\nyes\nvm2\nno\nnat\nab\nhost\n"
-	    "loopback\nen_US.UTF-8\n16384\ndone\n", sv);
+	    "none\nen_US.UTF-8\n16384\ndone\n", sv);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
-	    logged("lss", "please answer one of: nat/loopback/none");
+	    logged("lss", "please answer one of: nat/none");
 	for (s = 0; ok && s < 2; s++) {
 		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
 		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
 		    strstr(c1[s], "[vm1]") == NULL &&
 		    strstr(c1[s], "= vm1\n") == NULL &&
 		    strstr(c1[s], "session_net[vm2]\t= nat\n") != NULL &&
-		    strstr(c1[s], "session_net[ab]\t= loopback\n") != NULL &&
+		    strstr(c1[s], "session_net[ab]\t= none\n") != NULL &&
 		    strstr(c1[s], "session_env[ab]\t= LANG=en_US.UTF-8\n") !=
 		    NULL && strstr(c1[s], "session_env[ab]\t= TERM=foot\n") !=
 		    NULL && strstr(c1[s], "session_pids_max[ab]\t= 16384\n") !=
@@ -5658,10 +5658,10 @@ main(int argc, char **argv)
 			    0 },
 			{ "network = static\naddress = 192.168.1.20/24\n"
 			    "gateway = 192.168.1.1\ndns = 192.168.1.1\n"
-			    "world_net[ab] = loopback\n"
+			    "world_net[ab] = none\n"
 			    "world_lang[ab] = en_US.UTF-8\n"
 			    "world_pids_max[ab] = 16384\n",
-			    { "loopback", "en_US.UTF-8", "16384" }, "none", 0 },
+			    { "none", "en_US.UTF-8", "16384" }, "none", 0 },
 		};
 		struct built	nb;
 		char		w[4][128];
@@ -5745,7 +5745,8 @@ main(int argc, char **argv)
 		nb.disk_bytes = b.disk_bytes;
 		nb.ram_bytes = b.ram_bytes;
 		answer_at("vm.conf", "us", FAKE_DISK, "UTC", REPO,
-		    EXTRA_DEFAULT VMS);
+		    EXTRA_DEFAULT VMS "world_session_packages[vm2] = shell\n"
+		    "world_session_apps[vm2] = mpv\n");
 		ok = caught(build, &nb, buf, sizeof(buf)) == 0 &&
 		    nb.app.in.nimage == BASE_IMAGES + 2 && nb.app.nslot == 4;
 		for (k = 0; ok && k < 4; k++)
@@ -5755,7 +5756,9 @@ main(int argc, char **argv)
 		for (k = 1; ok && k < 3; k++)
 			ok = strcmp(nb.app.image[k].fill[5], k == 1 ? "vm1" :
 			    "vm2") == 0 && strcmp(nb.app.image[k].fill[6],
-			    "shell,firefox") == 0 &&
+			    k == 1 ? "shell,firefox" : "shell") == 0 &&
+			    strcmp(nb.app.image[k].fill[7], k == 1 ? "htop,mpv" :
+			    "mpv") == 0 &&
 			    strcmp(nb.app.image[k].fill[8], "nohome") == 0;
 		for (s = 0; ok && s < 2; s++) {
 			conf = nb.app.conf[s];
@@ -6114,7 +6117,8 @@ main(int argc, char **argv)
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL &&
 		    strcmp(plan.step[3].desc,
-		    "the ESP vfat, swap filled (5120 MiB)") == 0;
+		    "Formatting the boot partition and 5120 MiB of swap, "
+		    "filled with random data") == 0;
 		plan_free(&plan);
 		/*
 		 * swap_fill = no, from the answer: the GPT still makes the
@@ -6139,7 +6143,7 @@ main(int argc, char **argv)
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], "-") == 0 && fv[6] == NULL &&
 		    strcmp(plan.step[3].desc,
-		    "the ESP vfat, swap left as it was (5120 MiB)") == 0;
+		    "Formatting the boot partition and 5120 MiB of swap") == 0;
 		if (planned)
 			plan_free(&plan);
 		unbuild(&nb);
@@ -6358,8 +6362,8 @@ main(int argc, char **argv)
 		FAILM(buf);
 	unbuild(&b);
 
-	/* No floor but one character: under 12 is said, by slot, and taken. */
-	TEST("a short password is taken and said, by its slot number alone");
+	/* No floor but one character: under 12 is said, each, and taken. */
+	TEST("a short password is taken and said, no username named");
 	(void)caught(build, &b, buf, sizeof(buf));
 	at("pwshort", p, sizeof(p));
 	puts_to(p, "marco b\nmarcob cherry-orchard-12\nrescue rescue12\n"
@@ -6367,9 +6371,7 @@ main(int argc, char **argv)
 	pw.file = "pwshort";
 	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
 	    strcmp(b.app.world[0].slot[0].pass, "b") == 0 &&
-	    strstr(buf, "slot 1: a password under 12") != NULL &&
-	    strstr(buf, "slot 2:") == NULL &&
-	    strstr(buf, "slot 3: a password under 12") != NULL &&
+	    count_of(buf, "Insecure password: use at least 12") == 3 &&
 	    strstr(buf, "marco") == NULL && strstr(buf, "rescue") == NULL &&
 	    strstr(buf, "decoy") == NULL;
 	if (ok)
@@ -6605,7 +6607,7 @@ main(int argc, char **argv)
 		FAILM("taken, or refused for another reason");
 
 	/* ---- the answer's refusals ---- */
-	TEST("another keyboard, another zone: refused; plain http said");
+	TEST("another keyboard, another zone: refused; plain http taken");
 	ok = 1;
 	{
 		static const struct {
@@ -6635,11 +6637,10 @@ main(int argc, char **argv)
 			ok = 0;
 		}
 		unbuild(&b);
-		/* A LAN mirror over plain http: taken, its risk said. */
+		/* A LAN mirror over plain http: taken. */
 		answer_at("abad.conf", "us", FAKE_DISK, "UTC",
 		    "http://m.example/current", NULL);
-		if (caught(build, &b, buf, sizeof(buf)) != 0 ||
-		    strstr(buf, ANSWER_REPO_PLAIN) == NULL) {
+		if (caught(build, &b, buf, sizeof(buf)) != 0) {
 			printf("\n    a plain-http mirror: %s", buf);
 			ok = 0;
 		}
@@ -6673,6 +6674,33 @@ main(int argc, char **argv)
 		    strstr(b.app.conf[i], "dhcp") == NULL;
 	unbuild(&b);
 	b.answer = "a.conf";
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	/* install.c's machine_firmware: the firmware after the passwords. */
+	TEST("the firmware fetched last: the disk laid out again, the ESP its");
+	ok = caught(build, &b, buf, sizeof(buf)) == 0;
+	{
+		struct appliance_target	 t;
+		unsigned long		 esp0 = b.app.layout.esp_mib;
+
+		t.disk = b.disk;
+		t.disk_bytes = b.disk_bytes;
+		t.ram_bytes = b.ram_bytes;
+		t.esp = "/mnt";
+		t.fill = "/fill";
+		/* Past the ESP's floor (APPLIANCE_ESP_MIN_MIB), so it grows. */
+		b.app.in.fw_len = APPLIANCE_ESP_MIN_MIB * MIB;
+		ok = ok && appliance_layout(&b.ans, &t, &b.app) == 0 &&
+		    b.app.layout.esp_mib > esp0 &&
+		    b.app.layout.esp_mib == appliance_esp_mib(&b.app) &&
+		    b.app.in.swmdata == b.app.layout.swmdata &&
+		    b.app.layout.swmdata != NULL;
+		b.app.in.fw_len = 0;
+	}
+	unbuild(&b);
 	if (ok)
 		PASS();
 	else
@@ -7621,12 +7649,12 @@ main(int argc, char **argv)
 			dv[8] = NULL;
 			ok = run_log("dry", NULL, NULL, dv) == 0;
 		}
-		if (ok && logged("dry", "1. shred the old partition 1") &&
-		    logged("dry", "2. the GPT: ESP") &&
-		    logged("dry", "3. prove the partitions") &&
-		    logged("dry", "4. the ESP vfat") &&
-		    logged("dry", "5. lay the worlds down: 3 worlds, 4 slots, "
-		    "5 images") && logged("dry", "the TEST release key") &&
+		if (ok && logged("dry", "1. Erasing the old boot partition") &&
+		    logged("dry", "2. Partitioning the disk: boot") &&
+		    logged("dry", "3. Checking the new partitions") &&
+		    logged("dry", "4. Formatting the boot partition") &&
+		    logged("dry", "5. Creating the boot loader and 3 "
+		    "worlds in 5 disk images") &&
 		    log_secret_free("dry"))
 			PASS();
 		else
@@ -8145,7 +8173,8 @@ main(int argc, char **argv)
 			(void)snprintf(q, sizeof(q), "%sp2", dev);
 			ok = ok && install("nfr.conf", "pw", "rel", "fill-bad",
 			    "l4n", 0) == 1 &&
-			    logged("l4n", "swap left as it was (512 MiB)") &&
+			    logged("l4n", "[4/5] Formatting the boot partition "
+			    "and 512 MiB of swap\n") &&
 			    logged("l4n", "fill (image 0) failed") &&
 			    part_bytes(q, &bytes) == 0 && bytes == 512 * MIB &&
 			    (fd = open(q, O_RDONLY | O_CLOEXEC)) >= 0;
@@ -8203,7 +8232,8 @@ main(int argc, char **argv)
 		    logged("t5", "fill-warned-this\n") &&
 		    !logged_quiet("l5", "fill-said-this") &&
 		    !logged_quiet("l5", "fill-warned-this") &&
-		    logged("l5", "[4/5] the ESP vfat, swap filled (512 MiB)") &&
+		    logged("l5", "[4/5] Formatting the boot partition and "
+		    "512 MiB of swap, filled") &&
 		    logged("l5", "filling image 1 of 5");
 		if (ok)
 			PASS();

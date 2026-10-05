@@ -4645,10 +4645,11 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	}
 
 	/*
-	 * A fresh netns has lo DOWN; loopback mode is only loopback
-	 * if someone raises it.  Done here while still privileged.
+	 * A fresh netns has lo DOWN; none and loopback have 127.0.0.1
+	 * only if someone raises it.  Done here while still privileged.
 	 */
-	if (cfg->net == SESSION_NET_LOOPBACK && setup_loopback() != 0)
+	if ((cfg->net == SESSION_NET_NONE || cfg->net ==
+	    SESSION_NET_LOOPBACK) && setup_loopback() != 0)
 		_exit(SESSION_EXIT_NET);
 
 	/*

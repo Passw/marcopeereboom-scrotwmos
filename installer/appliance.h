@@ -165,6 +165,13 @@ int	appliance_compute(const struct install_answer *ans,
 	    const struct appliance_target *t, struct appliance *a);
 
 /*
+ * The disk laid out again, as appliance_compute does: after the firmware,
+ * whose size the ESP's takes.  0, or -1 said.
+ */
+int	appliance_layout(const struct install_answer *ans,
+	    const struct appliance_target *t, struct appliance *a);
+
+/*
  * appliance_compute's worlds alone: from ans and a->media (the boot image
  * and the worlds' repo), each slot's config and user, each world, and the
  * images, each root filled by "fill <how> ..." (root at install, jail in

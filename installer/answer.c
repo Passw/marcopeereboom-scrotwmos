@@ -428,17 +428,17 @@ v_pkgsets(const char *s)
  * nat, the default with a network, is the switch the net VM routes for
  * an A/B world (net_uplink = auto); host is off that world's menu, the
  * dom0 having no network of its own beside the switch.  Rescue (the
- * dom0's lease) and a dom0 with no network keep it.
+ * dom0's lease) and a dom0 with no network keep it.  none is a network
+ * of its own with 127.0.0.1 alone (none only, no
+ * loopback beside it).
  */
 const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8", NULL };
-static const char *const	net_ct[] = { "nat", "host", "loopback", "none",
-    NULL };
-static const char *const	net_sw[] = { "nat", "loopback", "none", NULL };
+static const char *const	net_ct[] = { "nat", "host", "none", NULL };
+static const char *const	net_sw[] = { "nat", "none", NULL };
 static const char *const	net_vm[] = { "nat", "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
 static const struct world_menu	menus[] = {
-	{ "world_net", "Network, nat through the net VM", 0, "nat", net_ct,
-	    net_sw },
+	{ "world_net", "Network", 0, "nat", net_ct, net_sw },
 	{ "world_net", "Network", 1, "nat", net_vm, net_vm },
 	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs,
 	    answer_langs },
@@ -540,12 +540,6 @@ v_apps(const char *s)
 }
 
 int
-answer_repo_plain(const char *repo)
-{
-	return (strncmp(repo, "http://", 7) == 0);
-}
-
-int
 answer_has_set(const char *sets, const char *set)
 {
 	const char	*p;
@@ -626,6 +620,8 @@ static const struct field session_fields[] = {
 	{ "world_session_ws",	offsetof(struct install_session, ws),		1, v_ws },
 	{ "world_session_net",	offsetof(struct install_session, net),		0, v_menu },
 	{ "world_session_kind",	offsetof(struct install_session, kind),		0, v_isolation },
+	{ "world_session_packages", offsetof(struct install_session, packages), 0, v_pkgsets },
+	{ "world_session_apps",	offsetof(struct install_session, apps),		0, v_apps },
 };
 
 #define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
@@ -859,7 +855,7 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 		if (*s != NULL && dhcp && !on_menu(m->sw, *s)) {
 			warnx("%s: world %s: %s = %s: not beside the switch "
 			    "(net_uplink), the dom0 having no network of its "
-			    "own; nat, loopback or none", path, w->name,
+			    "own; nat or none", path, w->name,
 			    world_fields[j].name, *s);
 			return (-1);
 		}
@@ -875,7 +871,8 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 
 /*
  * The VM sessions: of an A/B world, named as no world is, workspaces of
- * their own and one left to it, INSTALL_SESSIONS_MAX a world; a VM's net.
+ * their own and one left to it, INSTALL_SESSIONS_MAX a world; a VM's net;
+ * its packages its world's when not given.
  */
 static int
 answer_sessions(const char *path, struct install_answer *ans, int dhcp)
@@ -893,7 +890,7 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		    0) {
 			warnx("%s: session %s: host is not beside the switch "
 			    "(net_uplink), the dom0 having no network of its "
-			    "own; nat, loopback or none", path, s->name);
+			    "own; nat or none", path, s->name);
 			return (-1);
 		}
 		bad = s->world == NULL || s->ws == NULL || (s->net != NULL &&
@@ -917,6 +914,9 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		}
 		used[w] |= m;
 		answer_default(&s->net, dhcp ? "nat" : vm ? "none" : "host");
+		/* Its packages: not given, its world's. */
+		answer_default(&s->packages, ans->world[w].packages);
+		answer_default(&s->apps, ans->world[w].apps);
 	}
 	return (0);
 }

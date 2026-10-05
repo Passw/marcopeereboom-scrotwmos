@@ -19,37 +19,37 @@
 # worlds (A/B, rescue, decoy), giving bad answers on the way that must be
 # asked again: a reserved username, a username already taken, an unknown
 # package set, an empty decoy name (a decoy is offered no name that says
-# what it is); a world's other packages, each asked of the repo (a
-# stand-in xbps-query) at the question, a name not there asked again,
-# empty none, even with no network.  An A/B container is asked its
-# network (nat by default; host, off the menu beside the switch, asked
-# again), language and process limit, each from its menu; the
-# decoy, a VM, its network alone, nat by default; the rescue world
-# nothing.  An A/B world is asked its VM sessions: a world's name or host
-# asked again, workspaces out of range, another session's or the world's
-# last asked again, a VM's network; four at most; the decoy and rescue
-# none.  A
-# hand-written plan naming nat for a VM on a dom0 with no network is
-# refused by name.  A byol run answers a login, its package
-# sets and the advanced questions, off the media and on it (the base is
-# asked on both).  Each plan must be written only once
-# it parses; an abort leaves the file that was there; the stdout form
-# prints the plan whole, after the questions; the worlds stop at
-# INSTALL_WORLDS_MAX, and with two A/B worlds or more the share is asked
-# (a bad list asked again), with one it is not.  A
-# dom0's advanced questions ask the swap size (auto by default; a bad one
-# asked again) and swap_fill (yes by default, saying what no leaves; not
-# asked when the swap is none); a byol, or a run without them, is asked
-# neither.  A dom0 is not asked its keyboard or timezone: they are the
-# install media's keymap and UTC, and with no keymap on the media the
-# wizard refuses.
-# The network is DHCP, never asked: the wizard does not offer the static
-# address install refuses, and install still refuses one in a plan.  On
-# the media (its mark, -M), which runs the install itself, the screen
-# never names the tool: a plain heading, a disk with data said to be
-# erased, and at the end only that the plan is valid; off it, the tool's
-# heading and how to install the plan -- a build box too, whose release
-# directory beside the wizard gives a dom0 its keymap and nothing more.
+# what it is); a world's other packages, one a line until an empty one,
+# each asked of the repo (a stand-in xbps-query) at the question, a name
+# not there, not a name or given already asked again, even with no
+# network.  A dom0 is asked no network, nor told one: the install type
+# gives it.  An A/B container is asked its network (nat by default; host,
+# off the menu beside the switch, asked again), language and process
+# limit, each from its menu; the decoy, a VM, its network alone, nat by
+# default; the rescue world nothing.  An A/B world is
+# asked its VM sessions: a world's name or host asked again, workspaces
+# out of range, another session's or the world's last asked again, a
+# VM's network, its own package sets (its world's by default) and other
+# packages; four at most; the decoy and rescue none.  A hand-written plan
+# naming nat for a VM on a dom0 with no network is refused by name.  A
+# byol run answers a login, its package sets and the advanced questions,
+# off the media and on it (the base is asked on both), and is not asked
+# a network: dhcp.  Each plan must be written only once it parses; an
+# abort leaves the file that was there; the stdout form prints the plan
+# whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX, and
+# with two A/B worlds or more the share is asked (a bad list asked
+# again), with one it is not.  A dom0's advanced questions ask the swap
+# size (auto by default; a bad one asked again) and the fill (yes by
+# default; not asked when the swap is none); a byol, or a run without
+# them, is asked neither.  A dom0 is not asked its keyboard or timezone,
+# nor told them: they are the install media's keymap and UTC, and with no
+# keymap on the media the wizard refuses.  The wizard never offers the
+# static address install refuses, and install still refuses one in a
+# plan.  On the media (its mark, -M), which runs the install itself, the
+# screen never names the tool: a plain heading, and at the end only that
+# the plan is valid; off it, the tool's heading and how to install the
+# plan -- a build box too, whose release directory beside the wizard
+# gives a dom0 its keymap and nothing more.
 #
 # usage: test_plan_gen.sh [swmtool]
 
@@ -127,23 +127,22 @@ wizard() {
 printf '%s\n' \
     "" "" \
     "" \
-    "" root marco marco marcob "" host loopback "" 16384 "shell,emacs" \
-    "shell,firefox,c-development" "htop mpv" htop,nosuch htop,mpv \
-    ab host vm1 11 3-5 "" "" vm1 vm2 4,6 1-2,6-10 6-7 container none "" \
+    "" root marco marco marcob "" host none "" 16384 "shell,emacs" \
+    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" \
+    ab host vm1 11 3-5 "" "" "" "" \
+    vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" "" \
     "" "" rescue "" "" \
-    decoy "" orchid guest "" "" mpv \
+    decoy "" orchid guest "" "" mpv "" \
     "" > "$W/dom0.in"
 _ls0=$(ls -d /tmp/swmrepo.* 2>/dev/null)
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
 [ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates" ||
     { show "$W/dom0.out"; fail "dom0: the wizard failed (rc $_rc)"; }
-grep -qx "Network: dhcp" "$W/dom0.out" && ! grep -q "Network (dhcp" \
-    "$W/dom0.out" && ! grep -q static "$W/dom0.out" &&
-    grep -qx "network        = dhcp" "$W/dom0.plan" &&
-    ! grep -q "^address\|^gateway\|^dns" "$W/dom0.plan" &&
-    pass "dom0: the network is dhcp, not asked; static is never offered" ||
-    { show "$W/dom0.out"; fail "dom0: the network was asked, or is not dhcp"; }
+! grep -q "Network (none\|Network: \|static" "$W/dom0.out" &&
+    ! grep -q "^network\|^address\|^gateway\|^dns" "$W/dom0.plan" &&
+    pass "dom0: no network asked or said: the install type gives it" ||
+    { show "$W/dom0.out"; fail "dom0: a network was asked or written"; }
 [ "$(sed -n 1p "$W/dom0.out")" = "The install questions" ] &&
     ! grep -q "swmtool plan\|swmtool install\|Install it\|Wrote and" \
     "$W/dom0.out" &&
@@ -159,9 +158,12 @@ grep -q "'shell,emacs' will not do" "$W/dom0.out" &&
     "$W/dom0.plan" &&
     pass "dom0: an unknown package set is asked again" ||
     fail "dom0: the A/B package sets are wrong"
-# Other packages: each asked of the repo at the question, so a name not
-# there is said and asked again; empty is none; any kind of world.
-grep -q "'htop mpv' will not do: package names" "$W/dom0.out" &&
+# Other packages: one a line, each asked of the repo at the question, so
+# a name not there, not a name or given already is said and asked again;
+# empty ends them; any kind of world.
+grep -q "'htop mpv' will not do: a package name" "$W/dom0.out" &&
+    grep -q "'htop' will not do: a package name not given already" \
+    "$W/dom0.out" &&
     grep -q "'nosuch' is not in https://repo-fastly.voidlinux.org/current" \
     "$W/dom0.out" &&
     grep -qx "world_apps\[ab\]	= htop,mpv" "$W/dom0.plan" &&
@@ -187,10 +189,9 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
 # A container asked its network (host, off the menu beside the switch,
 # asked again), nat by default, language and process limit; a decoy VM
 # its network alone, nat by default; rescue none.
-grep -q "Network, nat through the net VM (nat/loopback/none) \[nat\]" \
-    "$W/dom0.out" &&
-    grep -q "please answer one of: nat/loopback/none" "$W/dom0.out" &&
-    grep -qx "world_net\[ab\]	= loopback" "$W/dom0.plan" &&
+grep -q "Network (nat/none) \[nat\]" "$W/dom0.out" &&
+    grep -q "please answer one of: nat/none" "$W/dom0.out" &&
+    grep -qx "world_net\[ab\]	= none" "$W/dom0.plan" &&
     grep -qx "world_lang\[ab\]	= C.UTF-8" "$W/dom0.plan" &&
     grep -qx "world_pids_max\[ab\]	= 16384" "$W/dom0.plan" &&
     pass "dom0: an A/B container is asked its session fields from menus" ||
@@ -205,7 +206,7 @@ grep -q "Network (nat/none) \[nat\]" "$W/dom0.out" &&
 # An A/B world's VM sessions: a world's name, host
 # or a session's name asked again, bad or taken workspaces, or the
 # world's last, asked again, the network a VM's.
-grep -q "Add a session to ab (name, empty: none): " "$W/dom0.out" &&
+grep -q "Add a session to ab, or Enter for none: " "$W/dom0.out" &&
     grep -q "'ab' will not do: a new short name" "$W/dom0.out" &&
     grep -q "'host' will not do: a new short name" "$W/dom0.out" &&
     grep -q "'vm1' will not do: a new short name" "$W/dom0.out" &&
@@ -221,8 +222,13 @@ grep -q "Add a session to ab (name, empty: none): " "$W/dom0.out" &&
     grep -qx "world_session_kind\[vm1\]	= vm" "$W/dom0.plan" &&
     grep -qx "world_session_kind\[vm2\]	= container" "$W/dom0.plan" &&
     grep -qx "world_session_net\[vm2\]	= none" "$W/dom0.plan" &&
-    [ "$(grep -c '^world_session' "$W/dom0.plan")" = 8 ] &&
-    pass "dom0: an A/B world takes VM sessions, their workspaces and net" ||
+    grep -qx "world_session_packages\[vm1\]	= shell,firefox,c-development" \
+    "$W/dom0.plan" &&
+    grep -qx "world_session_apps\[vm1\]	= " "$W/dom0.plan" &&
+    grep -qx "world_session_packages\[vm2\]	= shell" "$W/dom0.plan" &&
+    grep -qx "world_session_apps\[vm2\]	= mpv" "$W/dom0.plan" &&
+    [ "$(grep -c '^world_session' "$W/dom0.plan")" = 12 ] &&
+    pass "dom0: an A/B world takes sessions, workspaces, net and packages" ||
     { show "$W/dom0.out"; fail "dom0: the VM sessions are wrong"; }
 [ "$(grep -o "Add a session to ab" "$W/dom0.out" | wc -l)" = 6 ] &&
     [ "$(grep -o "Add a session to" "$W/dom0.out" | wc -l)" = 6 ] &&
@@ -240,10 +246,8 @@ grep -q "^Install (dom0" "$W/dom0.out" &&
     { show "$W/dom0.out"; fail "the media did not ask the base, or laid another"; }
 grep -qx "keyboard       = de" "$W/dom0.plan" &&
     grep -qx "timezone       = UTC" "$W/dom0.plan" &&
-    grep -q "Keyboard layout: de (the install media's image)" \
-    "$W/dom0.out" && ! grep -q "Keyboard layout \[" "$W/dom0.out" &&
-    ! grep -q "Timezone \[" "$W/dom0.out" &&
-    pass "dom0: keyboard the media's keymap, timezone UTC, both unasked" ||
+    ! grep -q "Keyboard\|Timezone" "$W/dom0.out" &&
+    pass "dom0: keyboard the media's keymap, timezone UTC, neither said" ||
     { show "$W/dom0.out"; fail "dom0: the keyboard or timezone is wrong"; }
 if "$SWMTOOL" plan -S "$W/sys" -R "$W/norel" -M "$W/media" \
     -o "$W/norel.plan" < "$W/dom0.in" > "$W/norel.out" 2>&1; then
@@ -262,7 +266,8 @@ grep -q "sdy .*removable" "$W/dom0.out" &&
 # the wizard, refuses it, since no install lays one down yet.  Its decoy
 # and its VM sessions name no network, so take none: nat with no dom0
 # network is refused before, by name.
-sed -e 's|^network .*|network        = static\
+sed -e 's|^\(hostname .*\)|\1\
+network        = static\
 address        = 192.168.1.20/24\
 gateway        = 192.168.1.1\
 dns            = 192.168.1.1|' -e '/^world_net\[orchid\]/d' \
@@ -352,8 +357,7 @@ wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
     "$W/mirror.out" &&
     grep -q "'$W/repo-empty' has no $_arch" "$W/mirror.out" &&
     grep -qx "repo           = http://mirror.test/current" "$W/mirror.plan" &&
-    grep -q "'http://mirror.test/current': plain http: anyone on the path" \
-    "$W/mirror.out" &&
+    ! grep -q "plain http" "$W/mirror.out" &&
     pass "a repo without the packages is said, and the repo asked again" ||
     { show "$W/mirror.out"; fail "a repo without the packages was taken"; }
 printf '%s\n' byol "" "" u pw-9-long pw-9-long "" "" "" \
@@ -408,12 +412,10 @@ wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
     "$W/dom0r.plan" &&
     pass "dom0: the advanced repo defaults to the glibc mirror (worlds)" ||
     { show "$W/dom0r.plan"; fail "dom0: the advanced repo default is wrong"; }
-grep -q "earlier system wrote there stays readable to$" "$W/dom0r.out" &&
-    grep -q "^anyone holding the disk.  For quick and test installs.$" \
-    "$W/dom0r.out" &&
-    grep -q "(swap_fill)" "$W/dom0r.out" &&
+grep -q "Fill the swap with random data (no/yes) \[yes\]: " "$W/dom0r.out" &&
+    ! grep -q "earlier system" "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
-    pass "dom0: advanced asks swap_fill, says what no leaves, writes it" ||
+    pass "dom0: advanced asks the fill, no prose, writes it" ||
     { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
 printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" "" "" "" "" done \
     > "$W/dom0f.in"
@@ -434,18 +436,19 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
     [ "$(grep -o "Swap (auto" "$W/dom0n.out" | wc -l)" -ge 2 ] &&
     pass "dom0: a bad swap size is asked again" ||
     { show "$W/dom0n.out"; fail "dom0: a bad swap size was taken"; }
-! grep -q "swap_fill" "$W/dom0n.out" "$W/dom0n.plan" &&
+! grep -q "Fill the swap" "$W/dom0n.out" &&
+    ! grep -q swap_fill "$W/dom0n.plan" &&
     pass "dom0: swap none asks no fill" ||
     { show "$W/dom0n.out"; fail "dom0: swap none still asked the fill"; }
-! grep -q "swap_fill" "$W/dom0.out" "$W/dom0.plan" "$W/byol.out" \
-    "$W/byol.plan" &&
+! grep -q "Fill the swap" "$W/dom0.out" "$W/byol.out" &&
+    ! grep -q swap_fill "$W/dom0.plan" "$W/byol.plan" &&
     pass "swap_fill is not asked without advanced, nor of a byol" ||
     fail "swap_fill was asked of a byol, or without advanced"
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.
 printf '%s\n' "" "" yes "" "" "" "" "$W/repo-dir" "" a b "" "" "" "" \
-    "" nosuch htop "" done > "$W/appdir.in"
+    "" nosuch htop "" "" done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch' is not in $W/repo-dir" "$W/appdir.out" &&
     grep -qx "world_apps\[ab\]	= htop" "$W/appdir.plan" &&
@@ -462,7 +465,7 @@ FETCH=
     pass "no network: said as such, asked again; empty taken unchecked" ||
     { show "$W/nonet.out"; fail "no network: the other packages are wrong"; }
 
-# --- the disk list: each disk's model; a disk with data says --force ----
+# --- the disk list: each disk's model; a disk with data, taken unsaid ----
 grep -q "sdz .*Fixture Disk" "$W/byol.out" &&
     pass "the wizard shows each disk's model" ||
     { show "$W/byol.out"; fail "the model is not shown"; }
@@ -470,20 +473,20 @@ sed '3s/^$/sdx/' "$W/byol.in" > "$W/sdx.in"
 off_media
 wizard "$W/sdx.in" "$W/sdx.out" "$W/sdx.plan"
 on_media
-[ "$_rc" = 0 ] && grep -q "sdx holds data: install wipes it only with --force" \
-    "$W/sdx.out" && grep -qx "disk           = /dev/sdx" "$W/sdx.plan" &&
-    pass "a disk with data, typed, is taken and says it needs --force" ||
-    { show "$W/sdx.out"; fail "the --force hint is missing"; }
-! grep -q "wipes it only with --force" "$W/byol.out" &&
-    pass "a blank disk carries no --force hint" ||
-    fail "a blank disk was given the --force hint"
-# On the media, which runs the install itself: erased, not how to.
+[ "$_rc" = 0 ] && grep -q "sdx .*\[has data\]" "$W/sdx.out" &&
+    ! grep -q "holds data\|--force" "$W/sdx.out" &&
+    grep -qx "disk           = /dev/sdx" "$W/sdx.plan" &&
+    pass "a disk with data, typed, is taken; the list says it, no more" ||
+    { show "$W/sdx.out"; fail "a disk with data: wrong words or not taken"; }
+grep -q "^Select a disk that will be wiped \[sdz\]: " "$W/byol.out" &&
+    pass "the disk prompt says it is wiped, the blank disk the default" ||
+    { show "$W/byol.out"; fail "the disk prompt is wrong"; }
+# On the media, which runs the install itself: taken, no more said.
 printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" done > "$W/sdxm.in"
 wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
-[ "$_rc" = 0 ] && grep -q "sdx holds data: the install erases it\.$" \
-    "$W/sdxm.out" && ! grep -q -- "--force" "$W/sdxm.out" &&
+[ "$_rc" = 0 ] && ! grep -q "holds data\|erases\|--force" "$W/sdxm.out" &&
     grep -qx "disk           = /dev/sdx" "$W/sdxm.plan" &&
-    pass "the media: a disk with data is said to be erased, no --force" ||
+    pass "the media: a disk with data is taken, no more said" ||
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keymap still the release's.
@@ -502,10 +505,10 @@ _head="swmtool plan -- answer the install questions; writes $W/box.plan"
     "$W/box.out" &&
     pass "a release beside the wizard is not the media: the base asked" ||
     { show "$W/box.out"; fail "a build box was taken for the media"; }
-grep -q "sdx holds data: install wipes it only with --force" "$W/box.out" &&
-    ! grep -q "the install erases it" "$W/box.out" &&
-    pass "a build box: a disk with data says --force, not erased" ||
-    { show "$W/box.out"; fail "a build box was told the install erases"; }
+grep -qx "disk           = /dev/sdx" "$W/box.plan" &&
+    ! grep -q "holds data\|erases\|--force" "$W/box.out" &&
+    pass "a build box: a disk with data is taken, no more said" ||
+    { show "$W/box.out"; fail "a build box's disk with data is wrong"; }
 
 # --- end to end: a plan naming the USB disk, resolved by install ----------
 sed 's|^disk .*|disk           = /dev/sdy|' "$W/byol.plan" > "$W/usb.plan"
@@ -554,8 +557,8 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" ""
 	# The first extra world is first given the name already taken, "ab",
 	# and four VM sessions, the most: a fifth is not asked.
-	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" s1 1 "" "" s2 2 "" "" \
-	    s3 3 "" "" s4 4 "" ""
+	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" s1 1 "" "" "" "" \
+	    s2 2 "" "" "" "" s3 3 "" "" "" "" s4 4 "" "" "" ""
 	for _i in 2 3 4 5 6 7; do
 		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" ""
 	done

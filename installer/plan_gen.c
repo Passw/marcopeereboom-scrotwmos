@@ -58,6 +58,8 @@
  * CRYPT_MAX_PASSPHRASE_SIZE, less its NUL); a longer line is refused.
  */
 #define ASK_SECRET_MAX	511
+/* A prompt built of a list, the package sets' (ask_sets). */
+#define ASK_PROMPT_MAX	512
 /*
  * What says this runs from the install media: the media writes it
  * (scripts/appliance/mk-install-media.sh), a build box has none.
@@ -139,11 +141,10 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 	}
 }
 
-/* The disk step: always show every disk, default the biggest, require a pick.
- * Returns a /dev path.  On the install media, which runs the install
- * itself, a disk that holds data is said to be erased, not how to. */
+/* The disk step: always show every disk, default the biggest blank one,
+ * require a pick.  Returns a /dev path. */
 static char *
-ask_disk(const char *sysroot, int media)
+ask_disk(const char *sysroot)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	int		 n, i, big = -1;
@@ -175,12 +176,8 @@ ask_disk(const char *sysroot, int media)
 		    (big < 0 || devs[i].size > devs[big].size))
 			big = i;
 	}
-	if (big < 0)
-		printf("\nNo fixed disk is blank -- there is no safe default "
-		    "(a removable disk is never one).  Type a disk name to WIPE "
-		    "it.\n");
 	for (;;) {
-		char	*pick = ask("\nTarget disk (name)",
+		char	*pick = ask("\nSelect a disk that will be wiped",
 		    big >= 0 ? devs[big].name : NULL);
 
 		if (pick == NULL)
@@ -191,12 +188,6 @@ ask_disk(const char *sysroot, int media)
 		}
 		for (i = 0; i < n; i++)
 			if (strcmp(pick, devs[i].name) == 0) {
-				/* Whichever disk: say so where it is picked. */
-				if (devs[i].has_parts)
-					printf(media ? "%s holds data: the "
-					    "install erases it.\n" : "%s holds "
-					    "data: install wipes it only with "
-					    "--force.\n", pick);
 				if (asprintf(&path, "/dev/%s", pick) < 0)
 					err(1, "asprintf");
 				free(pick);
@@ -366,26 +357,14 @@ warn_deferred(const char *encrypt)
 {
 	int	enc = strcmp(encrypt, "yes") == 0;
 
-	fprintf(stderr,
-	    "\n"
-	    "!!! NOT SOLVED YET -- plan around these !!!\n");
-	if (enc) {
+	fprintf(stderr, "\nNot done yet:\n");
+	if (enc)
 		fprintf(stderr,
-	    "  * TPM sealing: NONE.  The OS is not measured-boot / TPM-sealed,\n"
-	    "    so unlock is a passphrase every boot, not automatic.  DEFERRED.\n"
-	    "  * Recovery key: NONE generated.  keys.wrap has no recovery slot,\n"
-	    "    so a forgotten password means the data is GONE.  DEFERRED --\n"
-	    "    keep the password safe.\n");
-	}
-	fprintf(stderr,
-	    "  * Backups: NONE configured.  There is no backup target and no\n"
-	    "    snapshot shipping -- you have no backups.  DEFERRED, and it\n"
-	    "    sucks; do not run anything you cannot lose.\n"
-	    "  * Timekeeping: an A/B world's clock comes from the net VM\n"
-	    "    (ntpd), which takes the wired NIC (net_uplink = auto).\n"
-	    "    The rescue world runs no net VM (dom0_net = dhcp): its\n"
-	    "    clock only never goes back past the time it last saved\n"
-	    "    (hourly, and at power-off).\n");
+		    "  * TPM sealing: none.  The password is asked at each "
+		    "boot.\n"
+		    "  * Recovery key: none.  A forgotten password loses the "
+		    "data.\n");
+	fprintf(stderr, "  * Backups: none.\n");
 }
 
 /*
@@ -526,28 +505,90 @@ ask_world_name(const char *prompt, const char *def, int vm)
 	return (name);
 }
 
-/* Show the package sets, from the parser's one list. */
-static void
-show_pkgsets(void)
+/*
+ * The package sets, a comma list of the parser's one list, which the
+ * prompt shows; def the default, key the parser's.  Caller frees.
+ */
+static char *
+ask_sets(const char *def, const char *key)
 {
+	char		 p[ASK_PROMPT_MAX];
 	const char	*s;
-	size_t		 i;
+	size_t		 i, off;
+	int		 w;
 
-	printf("Package sets:");
-	for (i = 0; (s = answer_pkgset(i)) != NULL; i++)
-		printf(" %s", s);
-	printf("\n");
+	(void)snprintf(p, sizeof(p), "Package sets (");
+	for (i = 0, off = strlen(p); (s = answer_pkgset(i)) != NULL; i++) {
+		w = snprintf(p + off, sizeof(p) - off, "%s%s)", i > 0 ? "/" :
+		    "", s);
+		if (w < 0 || (size_t)w >= sizeof(p) - off)
+			errx(1, "the package sets: longer than a prompt");
+		off += (size_t)w - 1;	/* the ")" is the next one's */
+	}
+	return (ask_valid(p, def, key, 0, "known sets, each once, comma "
+	    "separated"));
+}
+
+static int	repo_has(const char *, const char *, const char *, char *,
+		    size_t, char *, char **);
+static void	repo_done(void);
+
+/*
+ * The package sets and other packages of a world or a session, pdef the
+ * sets' default.  The other packages one a line until an empty one, each
+ * asked again until the list takes it (world_apps: a name, once, 32 at
+ * most) and the repo has it (repo_has): never at the end.  Caller frees.
+ */
+static void
+ask_pkgs(const char *pdef, const char *fetch, const char *query,
+    const char *repo, char **pk, char **apps)
+{
+	char	*a, *next, *bad, arch[64];
+
+	*pk = ask_sets(pdef, "world_packages");
+	if ((*apps = strdup("")) == NULL)
+		err(1, "strdup");
+	for (;;) {
+		if ((a = ask((*apps)[0] == '\0' ? "Add a package, or Enter for "
+		    "none" : "Add another package, or Enter when done",
+		    NULL)) == NULL)
+			errx(1, "aborted");
+		if (a[0] == '\0') {
+			free(a);
+			return;
+		}
+		if (asprintf(&next, "%s%s%s", *apps, (*apps)[0] != '\0' ?
+		    "," : "", a) < 0)
+			err(1, "asprintf");
+		if (strchr(a, ',') != NULL || !answer_valid("world_apps",
+		    next))
+			warnx("'%s' will not do: a package name not given "
+			    "already, 32 at most: letters, digits and ._+-", a);
+		else if (!repo_has(fetch, query, repo, arch, sizeof(arch), a,
+		    &bad)) {
+			/* No name asked: the index itself was not read. */
+			if (bad == NULL)
+				warnx("%s: its %s could not be read (the "
+				    "network?); Enter asks nothing", repo,
+				    arch);
+			else
+				warnx("'%s' is not in %s", bad, repo);
+		} else {
+			free(*apps);
+			*apps = next;
+			next = NULL;
+		}
+		free(next);
+		free(a);
+	}
 }
 
 /*
  * One world: its name, its users (two for A/B), its isolation (a decoy
- * is a vm, a rescue a container), its session fields, its package sets
- * and its own packages, each in repo (repo_has), written to f as world
- * keys.
+ * is a vm, a rescue a container), its session fields (the menus beside
+ * the switch: nat their default, host off them), its packages, and an
+ * A/B world's sessions, each with its own, written to f as world keys.
  */
-static int	repo_has(const char *, const char *, const char *, char *,
-		    size_t, char *, char **);
-
 static void
 ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
@@ -555,11 +596,11 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
-	char			*bad, *v, arch[64], q[80];
+	char			*spk, *sap, *v, q[80];
 	const char		*vs;
 	unsigned int		 used;
 	size_t			 i;
-	int			 ab = strcmp(kind, "ab") == 0, ok;
+	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
 
@@ -570,9 +611,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	name = ask_world_name("World name", decoy ? NULL : kind, 0);
 	names_ab[nnames - 1] = ab;
 	if (ab) {
-		printf("Two slots, one home: each boots its own root image, so "
-		    "one is the\nfallback while the other is updated.  The "
-		    "username picks the slot.\n");
+		printf("Its own session is the default session.\n");
 		u1 = ask_user("Slot A username");
 		u2 = ask_user("Slot B username");
 	} else
@@ -591,11 +630,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
 	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
 	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
-	/*
-	 * Its session fields, rescue's pinned.  The wizard's install has a
-	 * network: nat is on each menu, its default, and an A/B world is
-	 * beside the switch, host off its menu.
-	 */
+	/* Its session fields, rescue's pinned. */
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
 		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
@@ -605,34 +640,13 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
 		free(v);
 	}
-	show_pkgsets();
-	pk = ask_valid("Package sets (comma list)",
-	    rescue ? "shell,rescue" : "shell,firefox",
-	    "world_packages", 0, "known sets, each once, comma separated");
-	/* Asked again until the repo has each: never at the end. */
-	for (apps = NULL, ok = 0; !ok; free(cp)) {
-		free(apps);
-		apps = ask_valid("Other packages (comma list, empty: none)",
-		    NULL, "world_apps", 1, "package names, each once, up to "
-		    "32: letters, digits and ._+-");
-		if ((cp = strdup(apps)) == NULL)
-			err(1, "strdup");
-		if (!(ok = apps[0] == '\0' || repo_has(fetch, query, repo,
-		    arch, sizeof(arch), cp, &bad))) {
-			/* No name asked: the index itself was not read. */
-			if (bad == NULL)
-				warnx("%s: its %s could not be read (the "
-				    "network?); empty asks nothing", repo,
-				    arch);
-			else
-				warnx("'%s' is not in %s", bad, repo);
-		}
-	}
+	ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
+	    repo, &pk, &apps);
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
 	/* An A/B world's sessions (#open-world-sessions): a VM or a container. */
-	(void)snprintf(q, sizeof(q), "Add a session to %s (name, empty: "
-	    "none)", name);
+	(void)snprintf(q, sizeof(q), "Add a session to %s, or Enter for none",
+	    name);
 	for (i = 0, used = 0; ab && i < INSTALL_SESSIONS_MAX &&
 	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
 		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
@@ -641,22 +655,26 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 				warnx("'%s' will not do: another session has "
 				    "one, or it leaves %s none", v, name);
 			free(v);
-			v = ask_valid("Its workspaces (e.g. 3-5 or 4,6)", NULL,
+			v = ask_valid("Its workspaces, e.g. 3-5 or 4,6", NULL,
 			    "world_session_ws", 0, "workspaces 1 to 10, none "
 			    "twice");
 		}
 		used |= answer_ws(v);
 		sk = ask_choice("Isolation", isos, "vm");
-		cp = ask_choice(strcmp(sk, "vm") == 0 ? vn->ask : cn->ask,
-		    strcmp(sk, "vm") == 0 ? vn->sw : cn->sw, strcmp(sk, "vm") ==
-		    0 ? vn->def : cn->def);
+		m = strcmp(sk, "vm") == 0 ? vn : cn;
+		cp = ask_choice(m->ask, m->sw, m->def);
+		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
 		fprintf(f, "world_session[%s]\t= %s\n"
 		    "world_session_ws[%s]\t= %s\n"
 		    "world_session_kind[%s]\t= %s\n"
-		    "world_session_net[%s]\t= %s\n", vs, name, vs, v, vs, sk, vs,
-		    cp);
+		    "world_session_net[%s]\t= %s\n"
+		    "world_session_packages[%s]\t= %s\n"
+		    "world_session_apps[%s]\t= %s\n", vs, name, vs, v, vs, sk,
+		    vs, cp, vs, spk, vs, sap);
 		free(sk);
 		free(cp);
+		free(spk);
+		free(sap);
 	}
 	free(name);
 	free(u1);
@@ -710,8 +728,8 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		if (names_ab[i])
 			ab[nab++] = names[i];
 	while (nab >= 2) {
-		if ((k = ask("\nWorlds that share space (comma list, empty: "
-		    "none)", NULL)) == NULL)
+		if ((k = ask("\nWorlds that share space, comma separated, or "
+		    "Enter for none", NULL)) == NULL)
 			errx(1, "aborted");
 		if (k[0] == '\0' || answer_valid_share(k, ab, nab)) {
 			if (k[0] != '\0')
@@ -724,6 +742,13 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		free(k);
 	}
 	return (decoy);
+}
+
+void
+plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps)
+{
+	ask_pkgs(pdef, "xbps-fetch", "xbps-query", repo, pk, apps);
+	repo_done();
 }
 
 int
@@ -743,6 +768,7 @@ plan_world(FILE *f, const char *repo)
 	}
 	while (nvnames > 0)
 		free(vnames[--nvnames]);
+	repo_done();
 	return (0);
 }
 
@@ -771,12 +797,37 @@ quiet(const char *const av[])
 }
 
 /*
+ * The URL repo whose index was fetched, and where: kept for the run, so
+ * each package typed asks the index already here, not a fetch of its
+ * own.  repo_done removes it.
+ */
+#define RH_TEMPLATE	"/tmp/swmrepo.XXXXXX"
+static char	 rh_dir[sizeof(RH_TEMPLATE)], *rh_repo;
+
+static void
+repo_done(void)
+{
+	char	out[PATH_MAX + 80];
+	struct utsname	u;
+
+	if (rh_repo == NULL)
+		return;
+	if (uname(&u) == 0 && (size_t)snprintf(out, sizeof(out),
+	    "%s/%s-repodata", rh_dir, u.machine) < sizeof(out))
+		(void)unlink(out);
+	(void)rmdir(rh_dir);
+	free(rh_repo);
+	rh_repo = NULL;
+}
+
+/*
  * Does repo hold the packages' index, <arch>-repodata (glibc), as xbps
  * reads it?  A path is looked at; a URL is fetched by fetch (xbps-fetch,
- * or a test's stand-in) into a directory of our own.  And each of pkgs (a
- * comma list, cut up; NULL: none), asked of query (xbps-query, or a
- * stand-in) rooted there: no repo of this host's is asked.  arch is the
- * index's name, *bad the package not there, for the caller to say.
+ * or a test's stand-in) into a directory of our own, once a run
+ * (repo_done).  And each of pkgs (a comma list, cut up; NULL: none),
+ * asked of query (xbps-query, or a stand-in) rooted there: no repo of
+ * this host's is asked.  arch is the index's name, *bad the package not
+ * there, for the caller to say.
  */
 static int
 repo_has(const char *fetch, const char *query, const char *repo, char *arch,
@@ -784,11 +835,11 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 {
 	struct utsname	 u;
 	struct stat	 sb;
-	char		 dir[] = "/tmp/swmrepo.XXXXXX", out[PATH_MAX];
+	char		 dir[] = RH_TEMPLATE, out[PATH_MAX];
 	char		 url[PATH_MAX], at[PATH_MAX];
 	const char	*fv[] = { fetch, "-o", out, url, NULL };
 	const char	*qv[] = { query, "-r", dir, at, "-R", NULL, NULL };
-	int		 ok;
+	int		 ok, fetched = 0;
 
 	*bad = NULL;
 	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s-repodata",
@@ -796,7 +847,10 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 	    (size_t)snprintf(url, sizeof(url), "%s/%s", repo, arch) >=
 	    sizeof(url))
 		return (0);
-	if (mkdtemp(dir) == NULL) {
+	if (repo[0] != '/' && rh_repo != NULL && strcmp(rh_repo, repo) == 0) {
+		(void)snprintf(dir, sizeof(dir), "%s", rh_dir);
+		fetched = 1;
+	} else if (mkdtemp(dir) == NULL) {
 		warn("mkdtemp");
 		return (0);
 	}
@@ -804,11 +858,25 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 	(void)snprintf(at, sizeof(at), "--repository=%s", repo[0] == '/' ?
 	    repo : dir);
 	ok = repo[0] == '/' ? stat(url, &sb) == 0 && S_ISREG(sb.st_mode) :
-	    quiet(fv);
+	    fetched || quiet(fv);
+	if (ok && repo[0] != '/' && !fetched) {
+		static int	reg;
+
+		/* This repo's index from now on; another's goes. */
+		repo_done();
+		if (!reg++)
+			(void)atexit(repo_done);	/* an errx too */
+		if ((rh_repo = strdup(repo)) == NULL)
+			err(1, "strdup");
+		(void)snprintf(rh_dir, sizeof(rh_dir), "%s", dir);
+		fetched = 1;
+	}
 	while (ok && (qv[5] = *bad = strsep(&pkgs, ",")) != NULL)
 		ok = quiet(qv);
-	(void)unlink(out);
-	(void)rmdir(dir);
+	if (!fetched) {
+		(void)unlink(out);
+		(void)rmdir(dir);
+	}
 	return (ok);
 }
 
@@ -825,13 +893,13 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 
 	adv = ask_choice("\nAdvanced questions", yesno, "no");
 	if (strcmp(adv, "yes") == 0) {
-		s = ask_valid("Serial console (e.g. ttyS0,115200; empty: none)",
+		s = ask_valid("Serial console, e.g. ttyS0,115200, or Enter for "
+		    "none",
 		    NULL, "serial_console", 1, "tty<name>[,speed]");
 		if (s[0] != '\0')
 			fprintf(f, "serial_console = %s\n", s);
 		free(s);
-		s = ask_choice("Accept devices plugged in after boot "
-		    "(allow_hotplug)", yesno, "no");
+		s = ask_choice("Allow hotplug after boot", yesno, "no");
 		fprintf(f, "allow_hotplug  = %s\n", s);
 		free(s);
 		/*
@@ -842,8 +910,8 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		 */
 		fill = 0;
 		if (dom0) {
-			s = ask_valid("Swap (auto, none, or a size: 8G, "
-			    "4096M)", "auto", "swap", 0,
+			s = ask_valid("Swap (auto/none/8G/4096M)", "auto",
+			    "swap", 0,
 			    "auto, none, or 1-6 digits and M or G");
 			fprintf(f, "swap           = %s\n", s);
 			/* none: nothing to fill. */
@@ -851,19 +919,14 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			free(s);
 		}
 		if (fill) {
-			printf("no: the swap is not filled, and whatever an "
-			    "earlier system wrote there stays readable to\n"
-			    "anyone holding the disk.  For quick and test "
-			    "installs.\n");
-			s = ask_choice("Fill the swap with random data "
-			    "(swap_fill)", yesno, "yes");
+			s = ask_choice("Fill the swap with random data", yesno,
+			    "yes");
 			fprintf(f, "swap_fill      = %s\n", s);
 			free(s);
 		}
 		/* Asked again until it holds the packages: never at the end. */
 		for (;;) {
-			s = ask_valid(dom0 ? "Package repository (the worlds' "
-			    "packages)" : "Package repository",
+			s = ask_valid("Package repository",
 			    INSTALL_REPO_DEFAULT, "repo", 0,
 			    "an https URL or an absolute path");
 			if (repo_has(fetch, NULL, s, arch, sizeof(arch),
@@ -873,8 +936,6 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			    "(a Void mirror's is under /current)", s, arch);
 			free(s);
 		}
-		if (answer_repo_plain(s))
-			printf("'%s': %s.\n", s, ANSWER_REPO_PLAIN);
 		fprintf(f, "repo           = %s\n", s);
 	}
 	free(adv);
@@ -1001,8 +1062,7 @@ cmd_plan(int argc, char **argv)
 	else
 		printf("swmtool plan -- answer the install questions; writes "
 		    "%s\n", out != NULL ? out : "the plan to stdout");
-	base = ask_choice("Install (dom0: the appliance, worlds; byol: "
-	    "Void with scrotwm)", bases, "dom0");
+	base = ask_choice("Install", bases, "dom0");
 	dom0 = strcmp(base, "dom0") == 0;
 	if (dom0) {
 		/*
@@ -1013,12 +1073,10 @@ cmd_plan(int argc, char **argv)
 		if (rel == NULL || (kbd = appliance_keymap(rel)) == NULL)
 			errx(1, "the install media's release directory has no "
 			    "keymap: nothing to lay an appliance down from");
-		printf("Keyboard layout: %s (the install media's image)\n",
-		    kbd);
 	} else
 		kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
 		    "an xkb layout, e.g. us or de");
-	disk = ask_disk(sysroot, media);
+	disk = ask_disk(sysroot);
 	if (!dom0) {			/* byol: a real login account */
 		user = ask_valid("Login user", "swm", "user", 0,
 		    "a lowercase name, [a-z][a-z0-9_-], not root or nobody");
@@ -1029,7 +1087,6 @@ cmd_plan(int argc, char **argv)
 	if (dom0) {
 		if ((tz = strdup("UTC")) == NULL)
 			err(1, "strdup");
-		printf("Timezone: UTC (a dom0 with worlds runs UTC)\n");
 	} else {
 		for (;;) {	/* a real zone, not just a well-formed one */
 			tz = ask("Timezone", "UTC");
@@ -1055,11 +1112,12 @@ cmd_plan(int argc, char **argv)
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
 	/*
-	 * The network is DHCP, not asked: the parser reads a static address,
-	 * but no install lays one down yet, so the wizard never offers it.
+	 * The network, not asked: the install type gives it.  A dom0 has
+	 * none of its own (its worlds' is theirs: the net VM, rescue's
+	 * lease); byol's is dhcp.  No install lays a static address yet.
 	 */
-	printf("Network: dhcp\n");
-	fprintf(f, "network        = dhcp\n");
+	if (!dom0)
+		fprintf(f, "network        = dhcp\n");
 
 	/*
 	 * byol: one OS, its disk encrypted or not, its package sets on top of
@@ -1067,11 +1125,9 @@ cmd_plan(int argc, char **argv)
 	 * each name their own sets.
 	 */
 	if (!dom0) {
-		encrypt = ask_choice("Encrypt the disk (LUKS)", yesno, "no");
+		encrypt = ask_choice("Encrypt the disk", yesno, "no");
 		fprintf(f, "encrypt        = %s\n", encrypt);
-		show_pkgsets();
-		pk = ask_valid("Package sets (comma list)", "shell",
-		    "packages", 0, "known sets, each once, comma separated");
+		pk = ask_sets("shell", "packages");
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
 		/* On the media, install asks it at the terminal. */
@@ -1113,6 +1169,7 @@ cmd_plan(int argc, char **argv)
 	warn_deferred(dom0 ? "yes" : encrypt);
 
  done:
+	repo_done();
 	if (pass != NULL) {
 		explicit_bzero(pass, strlen(pass));
 		free(pass);

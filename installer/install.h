@@ -91,6 +91,8 @@ struct install_session {
 	char	*ws;		/* its workspaces, "3-5" or "4,6"	*/
 	char	*net;		/* a VM's nat or none; a container's	*/
 	char	*kind;		/* "vm" (default) or "container"	*/
+	char	*packages;	/* its sets; default its world's	*/
+	char	*apps;		/* its other packages; its world's	*/
 };
 
 struct install_answer {
@@ -155,6 +157,12 @@ char	*ask_choice(const char *prompt, const char *const *choices,
  */
 int	plan_world(FILE *f, const char *repo);
 /*
+ * A session's package sets (pdef the default) and its other packages,
+ * one a line, each checked against repo, as the wizard asks a world's.
+ * Caller frees.
+ */
+void	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
+/*
  * A world's session field: its answer key, the
  * wizard's question, and a container's menu or a VM's, and that menu in
  * an A/B world beside the switch (net_uplink); a kind with no row for a
@@ -196,16 +204,6 @@ const char	*answer_pkgset_packages(const char *name);
 extern const char *const	answer_essentials[];
 /* Does the comma list sets name set?  1 or 0. */
 int	answer_has_set(const char *sets, const char *set);
-/*
- * Is repo a mirror over plain http?  1 or 0.  Taken, and said: package
- * signatures say who made a package, not that it is the latest, so
- * anyone on the path can serve an old one.  A mirror on the operator's
- * own network has no certificate a public CA signs; https is the default.
- */
-int	answer_repo_plain(const char *repo);
-#define ANSWER_REPO_PLAIN	"plain http: anyone on the path can serve " \
-	"old packages"
-
 /*
  * The packages' mirror: glibc, as a byol and the worlds are.  The dom0's
  * own image is ours, not a package install.

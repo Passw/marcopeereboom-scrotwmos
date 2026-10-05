@@ -288,8 +288,7 @@ while :; do
 		_w="$_addr; the mirror does not answer ($MIRROR)"
 		say_end "network: $_w" "$_w"
 	else
-		say_end "network: $_addr; the mirror answers" \
-		    "$_addr; the mirror answers"
+		say_end "network: $_addr" "$_addr"
 		dhcpcd -4 -p -b >> "$LOG" 2>&1
 		break
 	fi

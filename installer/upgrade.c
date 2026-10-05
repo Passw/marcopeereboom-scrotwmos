@@ -959,9 +959,8 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 	if (newpass_bad(*new))
 		return (-1);
 	if (len[2] < INSTALL_PASSPHRASE_ADVISE)
-		warnx("passwd: a password under %d characters is easy to "
-		    "guess from a stolen disk; taking it",
-		    INSTALL_PASSPHRASE_ADVISE);
+		warnx("Insecure password: use at least %d characters, or a "
+		    "passphrase", INSTALL_PASSPHRASE_ADVISE);
 	return (0);
 }
 
@@ -1256,7 +1255,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	iso = ask_choice("Isolation", isos, "vm");
 	vm = strcmp(iso, "vm") == 0;
 	for (;;) {
-		if ((ws = ask_line("Its workspaces (e.g. 3-5)", NULL)) == NULL)
+		if ((ws = ask_line("Its workspaces, e.g. 3-5", NULL)) == NULL)
 			goto out;
 		mask = answer_ws(ws);
 		if (mask != 0 && (mask & used) == 0 && (mask | used) !=
@@ -1280,16 +1279,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			free(v[x]);
 		}
 	}
-	do {
-		free(pk);
-		pk = ask_line("Package sets (comma list)", "shell");
-	} while (pk != NULL && !answer_valid("world_packages", pk));
-	do {
-		free(ap);
-		ap = ask_line("Other packages (comma list, empty: none)", "");
-	} while (ap != NULL && ap[0] != '\0' && !answer_valid("world_apps",
-	    ap));
-	if (pk == NULL || ap == NULL || fstatvfs(sfd, &sv) != 0)
+	plan_pkgs("shell", in->repo, &pk, &ap);
+	if (fstatvfs(sfd, &sv) != 0)
 		goto out;
 	/*
 	 * Its root, one its slots share (A and B switch only the boot
