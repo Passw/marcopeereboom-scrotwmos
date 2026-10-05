@@ -36,6 +36,7 @@ unexport SWM_STARTED SWM_RESTART LD_PRELOAD
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/regress
+RO = $(B)/obj
 
 WL_CFLAGS = $(shell pkg-config --cflags wayland-client 2>/dev/null)
 WL_LIBS = $(shell pkg-config --libs wayland-client 2>/dev/null)
@@ -170,15 +171,15 @@ $(B)/test_swap_part: test_swap_part.c ../lib/libsession/swap_part.c ../lib/libse
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_net_router: test_net_router.c e2e.c e2e.h net_world.c net_world.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c e2e.c net_world.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_router: test_net_router.c $(RO)/e2e.o net_world.c net_world.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c $(RO)/e2e.o net_world.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # The dataplane isolation test (root): net_nat's ruleset in packets.
-$(B)/test_net_isolation: test_net_isolation.c e2e.c e2e.h net_world.c net_world.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_isolation.c e2e.c net_world.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_isolation: test_net_isolation.c $(RO)/e2e.o net_world.c net_world.h $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_isolation.c $(RO)/e2e.o net_world.c $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_e2elib: test_e2elib.c e2e.c e2e.h tally.c tally.h vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2elib.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_e2elib: test_e2elib.c $(RO)/e2e.o $(RO)/tally.o vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2elib.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_net_uplink: test_net_uplink.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_uplink.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -285,8 +286,8 @@ $(B)/dhcp_serve: dhcp_serve.c | $(B)
 
 # The dom0 DHCP wire test (root): the two helpers above on a veth.  Named
 # apart from test_net_dhcp, the parse and lease check (no root).
-$(B)/test_net_dhcp_wire: test_net_dhcp_wire.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_dhcp_wire.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_dhcp_wire: test_net_dhcp_wire.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_dhcp_wire.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # 4c-2 on a wire, in C (root): the engine told the link came up again,
 # dhcp_serve its server; the monitor side built in, as test_net_dhcp.
@@ -325,37 +326,37 @@ $(B)/bulk_serve: bulk_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
 
 # A template's own end clears its mark (#open-destroy), as root.
-$(B)/test_template_end: test_template_end.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_template_end.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_template_end: test_template_end.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_template_end.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # The switch, live, end to end (5b-5d, 3a-3d, stage 4), as root.
-$(B)/test_vm_switch: test_vm_switch.c e2e.c e2e.h tally.c tally.h vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vm_switch.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_vm_switch: test_vm_switch.c $(RO)/e2e.o $(RO)/tally.o vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vm_switch.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
 
-$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c ../vmm/virtqueue.c
+$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o
 
-$(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+$(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o
 
-$(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
+$(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o
 
-$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
-$(B)/test_virtio_fs: test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+$(B)/test_virtio_fs: test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c \
+		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c
 
 # The in-process signify verifier over the real signed index; links the
@@ -396,6 +397,18 @@ $(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
 $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_osrelease.c ../kernel/osrelease.c
 
+# The sources many tests link, compiled once (their objects, not each
+# test's own copy): the C tally, the e2e library, the virtqueue.
+$(RO):
+	mkdir -p $@
+$(RO)/tally.o: tally.c | $(RO)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(RO)/e2e.o: e2e.c | $(RO)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(RO)/virtqueue.o: ../vmm/virtqueue.c | $(RO)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+-include $(wildcard $(RO)/*.d)
+
 # The brk heap: the test, the glue, the VMM's real filter and the FUSE
 # server with our warnings, over vmm's own dlmalloc object -- the one that
 # ships, with its seed and its checks (vmm/Makefile, brk_malloc.h).
@@ -411,15 +424,15 @@ vmm-brk:
 $(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) $(VMM_BRK)
 
-$(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h tally.c tally.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_serial.c ../vmm/serial.c tally.c
+$(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h $(RO)/tally.o | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_serial.c ../vmm/serial.c $(RO)/tally.o
 
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c \
+		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
@@ -524,9 +537,9 @@ bench-vnet: $(B)/bench_vnet
 bench-trunk: $(B)/vm_wire_test
 	$(B)/vm_wire_test -B 1000
 
-$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
+$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -pthread -o $@ bench_vnet.c \
-		../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c
+		../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c
 
 cover: | $(B)
 	rm -rf $(COVER) && mkdir -p $(COVER)
@@ -1414,8 +1427,8 @@ appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk
 # `sh scripts/appliance/run-install-proof.sh`, with KEEP_DISK=1
 # DISK=<path>, then `make check-sleep-resume IMG=<path>`.  Not in
 # check-all: it needs that disk.
-$(B)/test_sleep_resume: test_sleep_resume.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sleep_resume.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_sleep_resume: test_sleep_resume.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sleep_resume.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 check-sleep-resume: $(B)/qemu_console $(B)/test_sleep_resume
 	@echo "=== Running sleep and resume (S3 under QEMU) ==="
@@ -1425,8 +1438,8 @@ check-sleep-resume: $(B)/qemu_console $(B)/test_sleep_resume
 # world's VM powers itself off.  The same kept disk and box as
 # check-sleep-resume: `make check-power-off IMG=<path>`.  Not in
 # check-all: it needs that disk.
-$(B)/test_power_off: test_power_off.c e2e.c e2e.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_power_off.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_power_off: test_power_off.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_power_off.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 check-power-off: $(B)/qemu_console $(B)/test_power_off
 	@echo "=== Running a VM session's power-off (under QEMU) ==="

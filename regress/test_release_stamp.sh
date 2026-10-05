@@ -73,6 +73,10 @@ build() {
 	make -C "$ROOT/installer" BUILDDIR="$W/b" RELEASE_KEY="$_k" \
 	    PROG="$W/swmtool" "$@" > "$_l" 2>&1
 }
+# libkeys is the caller's to build (installer/Makefile): once, into the
+# scratch tree, before any swmtool.
+make -C "$ROOT/lib/libkeys" BUILDDIR="$W/b" > "$W/libkeys.log" 2>&1 ||
+    { cat "$W/libkeys.log"; exit 1; }
 # Did the build in log compile swmtool?
 compiled() { grep -q 'swmtool\.c' "$1"; }
 # What the binary says of its key.
