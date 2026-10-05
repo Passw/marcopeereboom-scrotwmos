@@ -87,6 +87,8 @@
 #define RE_MEMORY	RE_GSAY "net: memory available [0-9]+ kB"
 #define RE_NTP_NET	RE_GSAY "net: ntp: swm-ntp on 10\\.9\\.0\\.124 " \
 			"\\(net_ntp\\)"
+#define RE_NTP_LEASE	RE_GSAY "net: ntp: swm-ntp on 10\\.9\\.0\\.123 " \
+			"\\(the lease\\)"
 #define RE_STEP_DEV	RE_DOM0 "time: step of [0-9]+ ns taken; a dev run " \
 			"applies none"
 #define RE_STEP_TAKEN	RE_DOM0 "time: step of .* taken"

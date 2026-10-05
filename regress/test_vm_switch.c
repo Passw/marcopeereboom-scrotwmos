@@ -119,9 +119,10 @@
  *  83       run4    its uid, no caps, its own netns
  *  84       run4    a new trunk takes the tap; the container out again
  *  85       run4    its end: held, DROPPED, down, flushed; no tun fd left
- *  86       run5    no net VM: said, no network
- *  87       run5    no port, no trunk, no swmc link
- *  88       run5    its probe fails at once
+ *  86       run4    no net_ntp: the lease's time server; dom0 one STEP
+ *  87       run5    no net VM: said, no network
+ *  88       run5    no port, no trunk, no swmc link
+ *  89       run5    its probe fails at once
  *
  * A baseline the shell took as a count is here a byte offset taken at the
  * same point; a wait is for a match past it.
@@ -172,12 +173,12 @@
 #include "vmsw_re.h"
 #include "root_store.h"
 
-#define PLAN		88
+#define PLAN		89
 #define PLAN_RUN1	49		/* rows 1-49 */
 #define PLAN_RUN2	6		/* rows 50-55 */
 #define PLAN_S4		20		/* rows 58-77 */
-#define PLAN_RUN4	8		/* rows 78-85 */
-#define PLAN_RUN5	3		/* rows 86-88 */
+#define PLAN_RUN4	9		/* rows 78-86 */
+#define PLAN_RUN5	3		/* rows 87-89 */
 
 #define NO		"vmnone"
 #define NO_UID		500002
@@ -3047,7 +3048,7 @@ port_tag(const char *name)
  * Run 4, stage 5's container on the switch: one switch VM, the control,
  * and a nat container, its tap its port -- the monitor's fd, the trunk's
  * the same open file; out through the NAT and nothing else; what it is;
- * a trunk restart; its end: rows 78-85.
+ * a trunk restart; its end; the lease's time server: rows 78-86.
  */
 static void
 run4(void)
@@ -3058,6 +3059,10 @@ run4(void)
 	char		 re[256], line[1024], tag[16], want[64];
 	char		*dns[] = { V.dnsd, (char *)"10.9.0.54",
 		    (char *)"198.51.100.1", (char *)"3600", NULL };
+	/* The lease's time server (option 42), 97 s ahead: no net_ntp here. */
+	char		*ntps[] = { V.ntpd, (char *)"10.9.0.123", (char *)"97",
+		    (char *)"3600", NULL };
+	long long	 step;
 	FILE		*f;
 	size_t		 m, md;
 	pid_t		 tpid = 0, tnew = 0;
@@ -3068,6 +3073,7 @@ run4(void)
 	lname(ups, 'k');
 	srv_stop(&V.srv);
 	srv_stop(&V.dns);
+	srv_stop(&V.ntpp);
 	if (V.uns != -1)
 		(void)close(V.uns);
 	(void)strlcpy(V.upl, upl, sizeof(V.upl));
@@ -3075,6 +3081,7 @@ run4(void)
 	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(upl, ups, 1) == 0 &&
 	    dhcp_start("ok", ups) == 0 &&
 	    srv_spawn(&V.dns, "dns-s5.log", dns) == 0 &&
+	    srv_spawn(&V.ntpp, "ntp-s5.log", ntps) == 0 &&
 	    ct_home(home, sizeof(home)) == 0 && (root = ct_root()) != NULL &&
 	    (f = conf_open("swm-s5.conf")) != NULL;
 	if (ok) {
@@ -3187,6 +3194,29 @@ run4(void)
 	    tun_fds(tnew, fds, 4) == 0 && !swmc_left(), "5: the container "
 	    "gone: held, DROPPED, down, flushed; no tun fd, no swmc link"))
 		show("trunk: tag|eth0\\.|tag [0-9]+: its", m, 8);
+	/*
+	 * The time with no net_ntp, as an install lays it down: the
+	 * net VM's ntpd asks the lease's server (option 42), and its 97 s
+	 * step reaches dom0 as one STEP, taken.  The trunk restarted above
+	 * is a new boot of the net VM, which steps again; a dev run applied
+	 * none, so dom0 is still 97 s off, and the closed window refuses it.
+	 */
+	row();
+	step = 0;
+	if (wait_re(RE_STEP_DEV, 0, 90000) != -1) {
+		e2e_log_line(L(), e2e_log_find(L(), RE_STEP_DEV, 0), line,
+		    sizeof(line));
+		(void)field_after(line, "time: step of ", &step);
+	}
+	if (!tally_check(seen(RE_NTP_LEASE, 0) &&
+	    e2e_log_find(&V.ntpp.log, RE_NTP_ASKED, 0) != -1 &&
+	    step > 96500000000LL && step < 97500000000LL &&
+	    count(RE_STEP_TAKEN, 0) == 1,
+	    "5: no net_ntp: the net VM's ntpd asks the lease's server; its "
+	    "97 s step reaches dom0 as one STEP, taken")) {
+		show("net: ntp|time: ", 0, 8);
+		e2e_log_show(&V.ntpp.log, ".", 0, 2);
+	}
 out:
 	if (V.r == &V.r4)
 		wm_stop(&V.r4);
@@ -3204,7 +3234,7 @@ out:
 
 /*
  * Run 5: no net_uplink, a nat container alone.  No net VM routes it, so
- * it has no network, said -- never the dom0's tap: rows 86-88.
+ * it has no network, said -- never the dom0's tap: rows 87-89.
  */
 static void
 run5(void)
