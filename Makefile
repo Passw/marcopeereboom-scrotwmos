@@ -610,23 +610,43 @@ musl-dom0: $(MUSL_WL) $(MUSL_VMM)
 PKGREPO = $(BUILDDIR)/pkg
 PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
-PKG_CACHE = $(BUILDDIR)/pkg-cache
 PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 PKG_BLOBS := $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
 	'($$1 == "guest-std" || $$1 == "netvm") && !s[$$1]++ { print $$4 }' \
 	$(BUILDDIR)/kernel/index 2>/dev/null))
 PKG_KT = $(PKG_STAGE)/usr/local
+# The bar font: terminus-font's .xbps, downloaded once (into a private
+# root, so xbps writes its metadata there and uses only the musl repos
+# named, not the host's) and kept; fetched again when the mirror changes.
+FONT_DIR = $(BUILDDIR)/pkg-font
+FONT_XBPS = $(FONT_DIR)/terminus-font.xbps
+$(FONT_DIR)/mirror: pkg-font-stamp
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(MIRROR)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(MIRROR)' > $@
+pkg-font-stamp:
+$(FONT_XBPS): $(FONT_DIR)/mirror
+	rm -rf $(FONT_DIR)/root $(FONT_DIR)/pkgs
+	install -d $(FONT_DIR)/root/var/db/xbps/keys
+	cp /var/db/xbps/keys/*.plist $(FONT_DIR)/root/var/db/xbps/keys/
+	XBPS_ARCH=$(MUSL_ARCH) xbps-install -y -S -r $(FONT_DIR)/root \
+	    -c $(FONT_DIR)/pkgs -D -R $(MIRROR)/musl \
+	    -R $(MIRROR)/musl/nonfree terminus-font >/dev/null
+	mv $(FONT_DIR)/pkgs/terminus-font-*.xbps $@
+	touch $@
+	rm -rf $(FONT_DIR)/root $(FONT_DIR)/pkgs
+
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl and swm-vmm, self-contained)
 
-$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) scripts/kernel-verify.sh \
+$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) $(FONT_XBPS) scripts/kernel-verify.sh \
     kernel/keys/kernel.pub scripts/appliance/dom0.conf \
     scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
 	@[ $(words $(PKG_BLOBS)) -eq 2 ] || { echo "pkg: no guest-std and" \
 	    "netvm blobs in $(BUILDDIR)/kernel (make kernel)" >&2; exit 1; }
-	rm -rf $(PKG_STAGE) $(PKG_CACHE)
+	rm -rf $(PKG_STAGE)
 	install -D -m 0755 $(MUSL_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
 	install -D -m 0755 $(MUSL_VMM) $(PKG_KT)/bin/swm-vmm
@@ -644,14 +664,8 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) scripts/kernel-verify.sh \
 		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
 		    "packed $$f tree does not verify" >&2; exit 1; }; \
 	done
-# Downloaded into a private root, so xbps writes its metadata there and
-# uses only the musl repos named, not the host's.
-	install -d $(PKG_CACHE)/var/db/xbps/keys
-	cp /var/db/xbps/keys/*.plist $(PKG_CACHE)/var/db/xbps/keys/
-	XBPS_ARCH=$(MUSL_ARCH) xbps-install -y -S -r $(PKG_CACHE) \
-	    -c $(PKG_CACHE)/pkgs -D -R $(MIRROR)/musl \
-	    -R $(MIRROR)/musl/nonfree terminus-font >/dev/null
-	zstd -dcq $(PKG_CACHE)/pkgs/terminus-font-*.xbps | \
+# The bar font's files, from the kept .xbps.
+	zstd -dcq $(FONT_XBPS) | \
 	    tar -C $(PKG_STAGE) -xf - ./usr/share/fonts/terminus
 	test -e $(PKG_STAGE)/usr/share/fonts/terminus/ter-u16n.otb
 	install -d -m 0755 $(PKG_STAGE)/usr/share/libinput
@@ -672,7 +686,7 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) scripts/kernel-verify.sh \
 	XBPS_ARCH=$(MUSL_ARCH) xbps-rindex -c $(PKGREPO)
 	XBPS_ARCH=$(MUSL_ARCH) xbps-rindex -a \
 	    $(PKGREPO)/$(PKGVER).$(MUSL_ARCH).xbps
-	rm -rf $(PKG_STAGE) $(PKG_CACHE)
+	rm -rf $(PKG_STAGE)
 	touch $@
 
 pkg: $(PKG_STAMP)
@@ -1022,4 +1036,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps
+.PHONY: lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
