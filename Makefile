@@ -526,24 +526,21 @@ musl-root: $(MUSL_PREFIX_DONE)
 # from, ge25519_base.data (mod_ge25519.c includes it), and this Makefile.
 # DOM0_DHCP: 1 (the default) builds the dom0 DHCP client in
 # (lib/libsession/net_dhcp.c), 0 stubs it; its stamp rebuilds them when it
-# changes.  The dom0 objects go first, so the link always reruns: make
-# keys swm-wl off its objects, not off the prefix it links, and a prefix
-# rebuilt (a new pin) would otherwise leave the old binary.  The chroot has
-# no wayland-scanner on PATH; the prefix's is named.
+# changes.  Each sub-make keeps its own objects and redoes only what
+# changed (their -MMD, the DHCP stamp, swm-wl relinked on the prefix's
+# archives).  The chroot has no wayland-scanner on PATH; the prefix's is
+# named.
 DOM0_DHCP ?= 1
 MUSL_MALLOC = __libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context
 DOM0_SRCS := Makefile $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
 DOM0_STAMP = $(BUILDDIR)/dom0-dhcp
-DOM0_BUILD = rm -f $(MUSL_BD)/lib/libsession/net_dhcp.o; \
-	for l in libcompat libswm libbus libsession libkeys; do \
+DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
 		make -C lib/$$l BUILDDIR=$(MUSL_BD) DOM0_DHCP=$(DOM0_DHCP); \
 	done; \
-	rm -rf $(MUSL_BD)/bin/swm-wl/dom0; \
 	make -C bin/swm-wl static BUILDDIR=$(MUSL_BD) \
 	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner; \
-	make -C vmm clean BUILDDIR=$(MUSL_BD); \
 	make -C vmm BUILDDIR=$(MUSL_BD)
 
 # A dom0 binary is the initramfs-as-OS TCB: fully static (no interpreter,
@@ -568,25 +565,29 @@ $(DOM0_STAMP): dom0-stamp
 	    printf '%s\n' '$(DOM0_DHCP)' > $@
 dom0-stamp:
 
-$(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP)
-	$(call musl_chroot,$(DOM0_BUILD))
-	@$(call dom0_static,$(MUSL_WL),swm-wl)
-	@$(call dom0_static,$(MUSL_VMM),swm-vmm)
+# The checks of what was built; a binary that fails one is removed (it is
+# root's: make's own delete on error cannot), or the next make would
+# trust it.
+DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
+	$(call dom0_static,$(MUSL_VMM),swm-vmm) && \
+	{ nm $(MUSL_WL) | grep -q ' T main$$' || \
+	    { echo "nm cannot read swm-wl's symbols" >&2; exit 1; }; } && \
+	d=0 && { ! nm $(MUSL_WL) | grep -q ' T net_dhcp_parse$$' || d=1; } && \
+	{ [ $$d = $(DOM0_DHCP) ] || { echo "swm-wl has the DHCP client:" \
+	    "$$d, DOM0_DHCP=$(DOM0_DHCP)" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
+	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
+	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
+	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }; }
+
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says (net_dhcp_parse
 # is extern only in a DHCP build); nm must read its symbols, or an absence
-# would prove nothing.
-	@nm $(MUSL_WL) | grep -q ' T main$$' || \
-	    { echo "nm cannot read swm-wl's symbols" >&2; exit 1; }
-	@d=0; ! nm $(MUSL_WL) | grep -q ' T net_dhcp_parse$$' || d=1; \
-	    [ $$d = $(DOM0_DHCP) ] || { echo "swm-wl has the DHCP client:" \
-	    "$$d, DOM0_DHCP=$(DOM0_DHCP)" >&2; exit 1; }
-# The VMM's filter kills it on mmap: its heap is the brk heap, and musl's
-# allocator, which maps, is not in it at all.
-	@! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
-	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }
-	@nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
-	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }
-# Built as root in the chroot; check-vm-switch runs swm-vmm as the user.
+# would prove nothing.  The VMM's filter kills it on mmap: its heap is the
+# brk heap, and musl's allocator, which maps, is not in it at all.  Built
+# as root in the chroot; check-vm-switch runs swm-vmm as the user.
+$(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP)
+	$(call musl_chroot,$(DOM0_BUILD))
+	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM)

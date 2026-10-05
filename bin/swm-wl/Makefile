@@ -105,11 +105,15 @@ $(D):
 $(DOM0_OBJS): $(PROTO_HDR)
 
 $(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION | $(D)
-	$(CC) $(DOM0_CFLAGS) -c -o $@ $<
+	$(CC) $(DOM0_CFLAGS) -MMD -MP -c -o $@ $<
 
+-include $(wildcard $(D)/*.d)
+
+# Relinked when the prefix's archives change (a new pin), not only ours.
 $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
-    $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(D)
+    $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a \
+    $(wildcard $(DOM0_PREFIX)/lib/*.a) | $(D)
 	$(CC) $(LDFLAGS) -static -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS)
 
 .PHONY: all clean buildstr-stamp static

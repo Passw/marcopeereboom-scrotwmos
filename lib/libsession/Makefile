@@ -90,6 +90,14 @@ $(B)/%.o: %.c | $(B)
 
 -include $(DEPS)
 
+# DOM0_DHCP is a flag too: net_dhcp.o is remade when it changes.
+DHCP_STAMP = $(B)/.dom0-dhcp
+$(DHCP_STAMP): dhcp-stamp | $(B)
+	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(DOM0_DHCP)' > $@
+dhcp-stamp:
+$(B)/net_dhcp.o: $(DHCP_STAMP)
+
 # The epoch is a flag, which make does not see change: a stamp, written
 # only when it does, rebuilds what reads NET_TIME_FLOOR_MIN (net_time.h).
 EPOCH_STAMP = $(B)/.net-time-epoch
@@ -105,7 +113,7 @@ $(B):
 clean:
 	rm -f $(OBJS) $(DEPS) $(LIB)
 
-.PHONY: all clean epoch-stamp
+.PHONY: all clean epoch-stamp dhcp-stamp
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
