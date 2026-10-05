@@ -896,7 +896,6 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@sh test_mkguestrd.sh
 	@echo ""
 	@echo "=== Running build tool tests ==="
-	@sh test_build.sh
 	@sh test_mkrootfs.sh
 	@echo ""
 	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
@@ -906,6 +905,15 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Fuzzing the bus validators: a fixed seed, 2000000 runs ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
+	@echo ""
+
+# The kernel targets' own properties (test_build.sh): a rebuild is
+# byte-identical, a fragment line that does not take stops the build.  It
+# runs make kernel, so it is not part of check; check-build runs it after
+# the kernels are built (check-all, the nightly).
+check-build:
+	@echo "=== Running build tool tests (make kernel) ==="
+	@sh test_build.sh
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
@@ -1303,7 +1311,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: vmm-brk appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: vmm-brk check-build appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
