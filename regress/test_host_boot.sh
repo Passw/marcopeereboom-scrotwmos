@@ -54,6 +54,8 @@
 #
 # Then a second boot on qemu's std VGA alone, a GPU the dom0 has no driver
 # for: the compositor comes up on simpledrm, over OVMF's framebuffer.
+# Each boot opens F9 and its screendump is read: the IOMMU and a shared
+# group under the vIOMMU, "none" without one.
 #
 # usage: sh test_host_boot.sh
 #   env: FLAVOR  kernel flavor to boot (default host)
@@ -65,6 +67,7 @@ STUB="$ROOT/build/swmstub/swmstub.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
 SCAN="$ROOT/build/regress/handoff_scan"
+PPM="$ROOT/build/regress/ppm_region"
 OUT="$ROOT/build/kernel"
 FLAVOR="${FLAVOR:-host}"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
@@ -77,12 +80,13 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=19
+PLAN=21
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 [ -x "$SCAN" ] || skip "no handoff_scan (make -C regress)"
+[ -x "$PPM" ] || skip "no ppm_region (make -C regress)"
 [ -f "$OUT/index" ] || skip "no kernel artifacts (build with: make kernel-host)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
@@ -190,6 +194,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "$HOTPLUG_MARK" --timeout "$BOOT_SECS" \
     --key "alt shift ret" --wait 2 --key "alt shift slash" --wait 2 \
+    --key "alt f9" --wait 2 --keyshot "$WORK/f9.ppm" \
     --memdump "$RAM/ram.elf" \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
@@ -285,6 +290,25 @@ WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
 	&& pass "guest RAM: no handoff copy, the monitor's master only" \
 	|| fail "guest RAM: $WHY"
 
+# F9 on the glass, behind the vIOMMU: MOD+F9 drew the
+# IOMMU line as "VT-d, 1 unit" -- its last three cells lit (to x 208 at
+# 1280x800, 8-pixel cells from x 8) and dark past them -- and the two non-bridge
+# functions of the ICH9 device (00:1f.2, 00:1f.3), one group, marked
+# shared (x 624..672, rows y 320..352).
+# dark: ppm_region's share under its band (exit 1), not an error (2).
+dark() {
+	"$PPM" "$@" 0.01 100 >/dev/null 2>&1
+	[ $? -eq 1 ]
+}
+f9_ok() {
+	"$PPM" "$1" $(($2 - 24)) 96 "$2" 112 1 100 >/dev/null 2>&1 &&
+	    dark "$1" "$3" 96 1270 112
+}
+f9_ok "$WORK/f9.ppm" 208 212 &&
+    "$PPM" "$WORK/f9.ppm" 624 320 672 352 1 100 >/dev/null 2>&1 \
+	&& pass "F9 under VT-d: the IOMMU and its unit, a shared group marked" \
+	|| fail "F9 under VT-d: not the IOMMU line or no shared mark (f9.ppm)"
+
 # The password must never appear on the console, on any path.
 if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then
 	fail "swmstub: the password was echoed to the console -- LEAK"
@@ -305,6 +329,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "$INIT_MARK" --timeout "$BOOT_SECS" \
+    --key "alt f9" --wait 2 --keyshot "$WORK/vf9.ppm" \
     > "$VLOG" 2>"$WORK/vdrv.log"
 RC=$?
 [ $RC -eq 0 ] && grep -aqF "$INIT_MARK" "$VLOG" 2>/dev/null &&
@@ -313,5 +338,12 @@ RC=$?
 	|| { grep -aE 'drm|simple|Wayland|backend' "$VLOG" | tail -15 |
 	     sed 's/^/    /'; \
 	     fail "a GPU with no driver: no display on simpledrm (rc=$RC)"; }
+
+# F9 with no IOMMU: "none: every device can reach all memory", lit to x
+# 424 and dark past it, and nothing marked shared.
+f9_ok "$WORK/vf9.ppm" 424 432 &&
+    dark "$WORK/vf9.ppm" 616 240 1270 400 \
+	&& pass "F9 with no IOMMU: says every device can reach all memory" \
+	|| fail "F9 with no IOMMU: not its line, or a mark (vf9.ppm)"
 
 tally_done
