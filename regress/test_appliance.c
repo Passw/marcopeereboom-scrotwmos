@@ -4152,27 +4152,25 @@ sw_same(const uint8_t *was, ssize_t wlen, const uint8_t *is, ssize_t ilen,
 	conf[c.len[KEYS_CONFIG_CONF]] = '\0';
 	(void)snprintf(want, sizeof(want), "session_share[%s]\t= 1\n",
 	    sess != NULL ? sess : "");
+	if (count_of(conf, dirs) != withdir || count_of(conf, "share_dir") !=
+	    withdir || (sess != NULL && count_of(conf, want) != 1))
+		return (0);
 	for (l = conf, on = 0; *l != '\0'; l = e) {
 		e = l + strcspn(l, "\n");
 		e += *e == '\n';
-		on += strncmp(l, "session_share[", 14) == 0 &&
-		    strncmp(e - 5, "\t= 1\n", 5) == 0;
-	}
-	if (count_of(conf, dirs) != withdir || count_of(conf, "share_dir") !=
-	    withdir || on != (sess != NULL) ||
-	    (sess != NULL && count_of(conf, want) != 1))
-		return (0);
-	for (l = conf; *l != '\0'; l = e) {
-		e = l + strcspn(l, "\n");
-		e += *e == '\n';
+		if (strncmp(l, "session_share[", 14) == 0) {
+			on += strncmp(e - 5, "\t= 1\n", 5) == 0;
+			continue;
+		}
 		if (strncmp(l, "share_dir", 9) == 0 ||
-		    strncmp(l, "share_gid", 9) == 0 ||
-		    strncmp(l, "session_share[", 14) == 0)
+		    strncmp(l, "share_gid", 9) == 0)
 			continue;
 		k = (size_t)(e - l);
 		memcpy(kept + n, l, k);
 		n += k;
 	}
+	if (on != (sess != NULL))
+		return (0);
 	c.f[KEYS_CONFIG_CONF] = (uint8_t *)kept;
 	c.len[KEYS_CONFIG_CONF] = n;
 	k = keys_config_build(&c, out, sizeof(out));

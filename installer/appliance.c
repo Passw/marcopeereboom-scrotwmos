@@ -231,31 +231,11 @@ out:
 	return (rc);
 }
 
-/* The first of slot's colors no session of conf has (appliance.h). */
-int
-appliance_color_free(const char *conf, int slot)
+/* Slot's color c (appliance.h). */
+const char *
+appliance_color(int slot, int c)
 {
-	const char	*l, *v;
-	unsigned int	 used = 0;
-	size_t		 n;
-	int		 c;
-
-	for (l = conf; *l != '\0'; l += n + (l[n] == '\n')) {
-		n = strcspn(l, "\n");
-		if (strncmp(l, "session_color[", 14) != 0 ||
-		    (v = memchr(l, '=', n)) == NULL)
-			continue;
-		for (v++; *v == ' ' || *v == '\t'; v++)
-			;
-		for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
-			if (strncmp(v, session_colors[slot][c],
-			    strlen(session_colors[slot][c])) == 0)
-				used |= 1U << c;
-	}
-	for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
-		if ((used & 1U << c) == 0)
-			return (c);
-	return (0);
+	return (session_colors[slot][c]);
 }
 
 /*

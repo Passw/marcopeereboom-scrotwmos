@@ -312,12 +312,8 @@ int	cmd_world(int argc, char **argv);
 void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *root, int slot, const char *net, int u, int c,
 	    int share);
-/*
- * The first of slot's colors no session of conf has (a uid is never given
- * again, so a place no longer names a color): one is always free, a world
- * having its own and INSTALL_SESSIONS_MAX more at most.
- */
-int	appliance_color_free(const char *conf, int slot);
+/* Slot's color c, c below 1 + INSTALL_SESSIONS_MAX. */
+const char	*appliance_color(int slot, int c);
 void	appliance_container_lines(FILE *f, const char *s, const char *lang,
 	    const char *pids, const char *home, const char *net);
 /*

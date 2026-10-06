@@ -1613,6 +1613,36 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 			    '\n'))
 
 /*
+ * The first of slot's colors no session of conf has (a uid is never given
+ * again, so a place no longer names a color): one is always free, a world
+ * having its own and INSTALL_SESSIONS_MAX more at most.
+ */
+static int
+color_free(const char *conf, int slot)
+{
+	const char	*l, *v, *col;
+	unsigned int	 used = 0;
+	size_t		 n;
+	int		 c;
+
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
+		if (strncmp(l, "session_color[", 14) != 0 ||
+		    l[strcspn(l, "=\n")] != '=')
+			continue;
+		v = line_val(l, &n);
+		for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++) {
+			col = appliance_color(slot, c);
+			if (n == strlen(col) && memcmp(v, col, n) == 0)
+				used |= 1U << c;
+		}
+	}
+	for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
+		if ((used & 1U << c) == 0)
+			return (c);
+	return (0);
+}
+
+/*
  * The world's session uids, by their place past APPLIANCE_SESSION_UID:
  * the highest ever given, the marker's (UID_TOP, kept as sessions go) or
  * a session's that is there (a marker unread, past every place); *n (if
@@ -1801,7 +1831,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			goto out;
 		fputs(conf[t], f);
 		appliance_session_lines(f, nm, iso, lab[UPGRADE_A], t, v[0], u,
-		    appliance_color_free(conf[t], t), share);
+		    color_free(conf[t], t), share);
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
 			    lab[UPGRADE_SLOTS], v[0]);
