@@ -23,7 +23,7 @@
 # every byte of the target still zero:
 #   no-network  a NIC with nothing behind it (a hub port of its own): no
 #               DHCP lease, "no network";
-#   no-pass     a plan by fw_cfg but no passwords file;
+#   no-pass     a plan by fw_cfg but no passwords file: swmtool refuses;
 #   no-disk     a plan naming a disk the machine does not have
 #               (/dev/nvme1n1): swmtool refuses it;
 # but for one leg, whose target must be written and not boot:
@@ -203,7 +203,8 @@ verdict no-network "swm-install: INSTALL FAILED: no network"
 echo "run-install-negative[no-pass]: booting (a plan, no passwords file)"
 boot_leg no-pass "user,id=n0" "$W/plan" ""
 verdict no-pass \
-    "swm-install: INSTALL FAILED: a plan by fw_cfg but no passwords file"
+    "swmtool: no --passwords file (--batch never asks)" \
+    "swm-install: INSTALL FAILED: swmtool install exited 3"
 
 echo "run-install-negative[no-disk]: booting (a plan naming /dev/nvme1n1)"
 boot_leg no-disk "user,id=n0" "$W/plan.nodisk" "$W/pw"
