@@ -1770,6 +1770,16 @@ panel_legs(void)
 	    "MOD+Ctrl+1 goes to workspace 11, and MOD+1 back");
 
 	/*
+	 * MOD+Shift+q quits nothing in the dom0: its exit is PID 1's
+	 * reboot.  The log says so and the compositor runs on.
+	 */
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift",
+	    "-k", "q", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "quit: refused", 0) && alive() &&
+	    lines(log, "quit: refused") == 1,
+	    "MOD+Shift+q quits nothing in the dom0; the compositor runs on");
+
+	/*
 	 * Last, since a band then has the keyboard: an alert to take apart.
 	 * Workspace 2 is work's, which cannot start as a user, so a spawn
 	 * there raises #03010002.00000002; F4 draws its detail.

@@ -2524,10 +2524,19 @@ action_resize_step(int dw, int dh)
 	border_update(ww, true);
 }
 
+/*
+ * Quit ends the loop.  Not in the dom0: its compositor's exit is PID 1's
+ * reboot, so MOD+Shift+q was a reboot no session was asked about.  The
+ * dom0's power is F10's.
+ */
 static void
 action_quit(void)
 {
+#ifdef SWM_DOM0
+	warnx("quit: refused, the dom0 does not quit; F10 has power");
+#else
 	wl_display_terminate(wl_dpy);
+#endif
 }
 
 #ifdef SWM_DOM0
