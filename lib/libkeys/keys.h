@@ -502,9 +502,11 @@ size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
 
 /*
  * The machine's firmware (KEYS_BLOB_FIRMWARE), picked per machine at
- * install.  keys_firmware_master derives the 32 bytes its blob is named and
- * sealed under from the disk key: SHA-512(disk key || label), so every
- * world, and the installer, reach the one blob, and no master names it.
+ * install or by swmtool firmware refresh.  keys_firmware_master derives
+ * the 32 bytes a blob is named and sealed under from the disk key and the
+ * blob's own digest: SHA-512(disk key || label || digest).  So every world
+ * reaches the blob its config names, no master names it, and a refresh
+ * writes a new blob beside the old: a world not resealed keeps its own.
  *
  * Its plaintext: KEYS_FIRMWARE_MAGIC, then records, each le16 name length,
  * the name (no NUL), le32 data length, the data; names strictly
@@ -526,7 +528,14 @@ size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
  * archive past it, refused.  out NULL: the length it needs.  Returns the archive's length, 0 on any deviation or a short
  * outcap.  Freestanding: the stub links it.
  */
-#define KEYS_FIRMWARE_MAX	(64U * 1024 * 1024)	/* plaintext */
+/*
+ * The plaintext's bound: the stub reads the blob off a plain ESP before
+ * any tag is checked, so a bound keeps the record and cpio arithmetic
+ * (32-bit sizes) safe and refuses early.  Not derived from a real set:
+ * the x86_64 kernel's built-in drivers name ~11 MB in all; a host GPU
+ * (amdgpu, nouveau's GSP at 63.6 MB) would need far more.
+ */
+#define KEYS_FIRMWARE_MAX	(256U * 1024 * 1024)
 /* The archive's bound: the plaintext's and an eighth for the headers. */
 #define KEYS_FIRMWARE_CPIO_MAX	(KEYS_FIRMWARE_MAX + KEYS_FIRMWARE_MAX / 8)
 #define KEYS_FIRMWARE_MAGIC	"SWMFW001"
@@ -536,6 +545,7 @@ size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
 #define KEYS_FIRMWARE_UCODE_INTEL "kernel/x86/microcode/GenuineIntel.bin"
 #define KEYS_FIRMWARE_UCODE_AMD	"kernel/x86/microcode/AuthenticAMD.bin"
 void	keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
+	    const uint8_t fw[KEYS_CONFIG_FW_LEN],
 	    uint8_t out[KEYS_MASTER_LEN]);
 int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
 	    const char *name, const uint8_t *data, uint32_t dlen);

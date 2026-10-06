@@ -16,14 +16,16 @@
 
 /*
  * test_firmware -- the installer's pick of the machine's firmware
- * (installer/firmware.c): the names a kernel log asked for, each once, and
- * only the ones keys_firmware_rec takes; the package each comes from; this
+ * (installer/firmware.c): the names the device table's drivers want for
+ * the devices under a sysfs, each once, and only the ones
+ * keys_firmware_rec takes; the package each comes from; this
  * CPU's early microcode from /proc/cpuinfo's text.
  */
 
 #include "installer/firmware.h"
 #include "lib/libkeys/keys.h"
 
+#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,64 +44,86 @@ check(int cond, const char *what)
 	}
 }
 
+/*
+ * The table the tests pick by, firmware.c's firmware_map: r8169 claims one
+ * NIC, i915 any Intel display controller, cfg80211 no device (every
+ * machine's), tg3 a NIC this machine does not have.  A bad name (a path
+ * out) is said and left.
+ */
+static const struct fwmap_ent	t_alias[] = {
+	{ "r8169", "pci:v000010ECd00008168sv*sd*bc*sc*i*" },
+	{ "i915", "pci:v00008086d*sv*sd*bc03sc*i*" },
+	{ "tg3", "pci:v000014E4d00001677sv*sd*bc*sc*i*" },
+	{ NULL, NULL }
+};
+static const struct fwmap_ent	t_fw[] = {
+	{ "cfg80211", "regulatory.db" },
+	{ "cfg80211", "regulatory.db.p7s" },
+	{ "i915", "i915/adlp_dmc.bin" },
+	{ "i915", "../../init" },
+	{ "r8169", "rtl_nic/rtl8168h-2.fw" },
+	{ "r8169", "rtl_nic/rtl8168h-2.fw" },
+	{ "tg3", "tigon/tg3.bin" },
+	{ NULL, NULL }
+};
+const struct fwmap	firmware_map = { "test", t_alias, t_fw };
+
+/* A device under sys: bus/<bus>/devices/<dev>/modalias holding alias. */
+static void
+mkdev(const char *sys, const char *bus, const char *dev, const char *alias)
+{
+	char	path[512];
+	FILE	*f;
+
+	(void)snprintf(path, sizeof(path), "mkdir -p %s/bus/%s/devices/%s",
+	    sys, bus, dev);
+	if (system(path) != 0)
+		errx(1, "%s", path);
+	if (alias == NULL)
+		return;
+	(void)snprintf(path, sizeof(path), "%s/bus/%s/devices/%s/modalias",
+	    sys, bus, dev);
+	if ((f = fopen(path, "w")) == NULL || fprintf(f, "%s\n", alias) < 0 ||
+	    fclose(f) != 0)
+		err(1, "%s", path);
+}
+
 static void
 test_names(void)
 {
-	static const char	log[] =
-	    "<4>[    0.60] faux_driver regulatory: Direct firmware load for "
-	    "regulatory.db failed with error -2\n"
-	    /* r8169 asks nowarn and says it itself: the loader is silent. */
-	    "<4>[    2.43] r8169 0000:02:00.0: Unable to load firmware "
-	    "rtl_nic/rtl8168h-2.fw (-2)\n"
-	    "<4>[    2.44] r8169 0000:02:00.0: Unable to load firmware "
-	    "rtl_nic/rtl8168h-2.fw (-2)\n"
-	    "<4>[    2.50] x: Direct firmware load for ../../init failed "
-	    "with error -2\n"
-	    "<4>[    2.51] x: Direct firmware load for a b failed with "
-	    "error -2\n"
-	    "<4>[    2.60] i915 0000:00:02.0: Direct firmware load for "
-	    "i915/rkl_dmc_ver2_03.bin failed with error -2\n"
-	    "<4>[    2.70] x: Direct firmware load for torn\n";
-	char			*names[8];
-	int			 n, i;
+	char	 sys[] = "/tmp/test-fw-sys.XXXXXX", cmd[64], *names[8];
+	int	 n, i;
 
-	n = firmware_names(log, names, 8);
-	check(n == 3 && strcmp(names[0], "regulatory.db") == 0 &&
-	    strcmp(names[1], "rtl_nic/rtl8168h-2.fw") == 0 &&
-	    strcmp(names[2], "i915/rkl_dmc_ver2_03.bin") == 0,
-	    "names: each asked for once, in order, by the loader's line or "
-	    "r8169's; a path out, a space and a torn line left out");
+	if (mkdtemp(sys) == NULL)
+		err(1, "mkdtemp");
+	n = firmware_names(&firmware_map, sys, names, 8);
+	check(n == 2 && strcmp(names[0], "regulatory.db") == 0 &&
+	    strcmp(names[1], "regulatory.db.p7s") == 0,
+	    "names: no devices, only the drivers that claim none");
 	for (i = 0; i < n; i++)
 		free(names[i]);
-	n = firmware_names(log, names, 1);
-	check(n == 1 && strcmp(names[0], "regulatory.db") == 0,
-	    "names: at most max");
-	if (n == 1)
-		free(names[0]);
-	check(firmware_names("nothing asked\n", names, 8) == 0,
-	    "names: a log with none, none");
-	/* A device's own string the kernel prints is not a driver's ask. */
-	n = firmware_names("<6>[    3.01] usb 1-1: Product: Direct firmware "
-	    "load for evil.bin failed with error -2\n"
-	    "<6>[    3.02] usb 1-1: Manufacturer: x: Direct firmware load for "
-	    "evil2.bin failed\n"
-	    "<4>[    3.10] Direct firmware load for bare.bin failed\n"
-	    "<4>[    3.20] r8169 0000:02:00.0: Direct firmware load for "
-	    "rtl_nic/rtl8168h-2.fw failed with error -2\n", names, 8);
-	check(n == 1 && strcmp(names[0], "rtl_nic/rtl8168h-2.fw") == 0,
-	    "names: only after \"<driver> <device>: \" -- a USB product "
-	    "string, a third word, or none, not taken");
+	mkdev(sys, "pci", "0000:02:00.0",
+	    "pci:v000010ECd00008168sv00001043sd0000208Fbc02sc00i00");
+	mkdev(sys, "pci", "0000:00:02.0",
+	    "pci:v00008086d000046A6sv00001043sd00001A13bc03sc00i00");
+	mkdev(sys, "usb", "1-1", "usb:v0BDAp8153d3100dc00dsc00dp00ic02");
+	mkdev(sys, "pci", "0000:00:1f.0", NULL);	/* no modalias */
+	n = firmware_names(&firmware_map, sys, names, 8);
+	check(n == 4 && strcmp(names[0], "regulatory.db") == 0 &&
+	    strcmp(names[1], "regulatory.db.p7s") == 0 &&
+	    strcmp(names[2], "i915/adlp_dmc.bin") == 0 &&
+	    strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0,
+	    "names: each present driver's, once; tg3's NIC absent; a path "
+	    "out left");
 	for (i = 0; i < n; i++)
 		free(names[i]);
-	/* A line with no end of its own is passed, not the log's end. */
-	n = firmware_names("<4>[    2.00] r8169 0000:02:00.0: Unable to load "
-	    "firmware file torn.fw\n"
-	    "<4>[    2.20] i915 0000:00:02.0: Direct firmware load for "
-	    "i915/a.bin failed with error -2\n", names, 8);
-	check(n == 1 && strcmp(names[0], "i915/a.bin") == 0,
-	    "names: a torn line, no end on it, passed; the next taken");
+	n = firmware_names(&firmware_map, sys, names, 3);
+	check(n == 3, "names: at most max");
 	for (i = 0; i < n; i++)
 		free(names[i]);
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", sys);
+	if (system(cmd) != 0)
+		errx(1, "%s", cmd);
 }
 
 static void

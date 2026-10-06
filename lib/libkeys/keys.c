@@ -650,16 +650,20 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 
 void
 keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
-    uint8_t out[KEYS_MASTER_LEN])
+    const uint8_t fw[KEYS_CONFIG_FW_LEN], uint8_t out[KEYS_MASTER_LEN])
 {
-	uint8_t	buf[KEYS_DISK_KEY_LEN + sizeof(fw_master_label)];
+	uint8_t	buf[KEYS_DISK_KEY_LEN + sizeof(fw_master_label) +
+		    KEYS_CONFIG_FW_LEN];
 	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	n = 0;
 
 	memcpy(buf, disk, KEYS_DISK_KEY_LEN);
-	memcpy(buf + KEYS_DISK_KEY_LEN, fw_master_label,
-	    sizeof(fw_master_label) - 1);
-	crypto_hash(dg, buf, (unsigned long long)(KEYS_DISK_KEY_LEN +
-	    sizeof(fw_master_label) - 1));
+	n += KEYS_DISK_KEY_LEN;
+	memcpy(buf + n, fw_master_label, sizeof(fw_master_label) - 1);
+	n += sizeof(fw_master_label) - 1;
+	memcpy(buf + n, fw, KEYS_CONFIG_FW_LEN);
+	n += KEYS_CONFIG_FW_LEN;
+	crypto_hash(dg, buf, (unsigned long long)n);
 	memcpy(out, dg, KEYS_MASTER_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the disk key */
 	explicit_bzero(dg, sizeof(dg));

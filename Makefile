@@ -782,7 +782,7 @@ ifeq ($(MEDIA_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
 endif
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(MEDIA_KEY) \
-	    PROG=$(MEDIA_DIR)/swmtool
+	    PROG=$(MEDIA_DIR)/swmtool FWMAP_REQUIRE=1
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) INSTALLER_ROOT=$(LIVE) media-files
 
 media-files: $(MEDIA_OUT).sha256
@@ -962,7 +962,7 @@ ifeq ($(RELEASE_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
 endif
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY) \
-	    PROG=$(BUILDDIR)/release-tool/swmtool
+	    PROG=$(BUILDDIR)/release-tool/swmtool FWMAP_REQUIRE=1
 	$(MAKE) release-files
 
 # The release's files, each made again only from what changed: the stub

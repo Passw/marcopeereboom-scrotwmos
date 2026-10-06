@@ -718,6 +718,10 @@ usage(void)
 	    "       swmtool close <user>\n"
 	    "       swmtool unlock [--passwords <file>] [--esp <dev>] <user>\n"
 	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
+	    "       swmtool firmware scan [--repo <url>]\n"
+	    "       swmtool firmware refresh [--repo <url>] "
+	    "[--passwords <file>]\n"
+	    "                        [--esp <dev>]\n"
 	    "       swmtool session [--passwords <file>] [--esp <dev>]\n"
 	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
 	    "                     join|part <user> <session>\n"
@@ -772,6 +776,8 @@ main(int argc, char **argv)
 		return (cmd_fill(argc - 1, argv + 1));
 	if (strcmp(argv[1], "upgrade") == 0)
 		return (cmd_upgrade(argc - 1, argv + 1));
+	if (strcmp(argv[1], "firmware") == 0)
+		return (cmd_firmware(argc - 1, argv + 1));
 	if (strcmp(argv[1], "passwd") == 0)
 		return (cmd_passwd(argc - 1, argv + 1));
 	if (strcmp(argv[1], "release") == 0)

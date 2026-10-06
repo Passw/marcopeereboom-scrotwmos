@@ -349,9 +349,10 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 }
 
 /*
- * The machine's firmware (KEYS_BLOB_FIRMWARE), one blob for every world,
- * named and keyed from the disk key (keys_firmware_master), checked and
- * laid as an archive by keys_firmware_cpio, never passed through -- only
+ * The machine's firmware (KEYS_BLOB_FIRMWARE): the blob this world's
+ * config names, named and keyed from the disk key and that digest
+ * (keys_firmware_master), so a refresh's new blob leaves it be.  Checked
+ * and laid as an archive by keys_firmware_cpio, never passed through -- only
  * when this world's config names it by its digest (KEYS_CONFIG_FW), which
  * the world's own master sealed: every world holds the disk key, so the
  * digest is what keeps one world from planting firmware for another, or
@@ -373,7 +374,7 @@ firmware_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 
 	if (!handoff.fw_want)
 		return;
-	keys_firmware_master(disk_key, fwm);
+	keys_firmware_master(disk_key, handoff.fw_dg, fwm);
 	rc = blob_read(image, st, fwm, KEYS_BLOB_FIRMWARE, NULL,
 	    KEYS_FIRMWARE_MAX, &blob, &blob_len, &pt, &len);
 	explicit_bzero(fwm, sizeof(fwm));

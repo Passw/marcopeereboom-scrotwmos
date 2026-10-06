@@ -290,6 +290,8 @@ struct upgrade_passwd_in {
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 /* `swmtool passwd ...': a world password changed, run in rescue. */
 int	cmd_passwd(int argc, char **argv);
+/* swmtool firmware: the machine's firmware scanned, or a world refreshed. */
+int	cmd_firmware(int argc, char **argv);
 /*
  * `swmtool add|open|close|share|unlock ...': a slot's root, its world, the
  * share, swmdata on the install stick.

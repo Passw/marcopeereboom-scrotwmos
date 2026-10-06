@@ -1356,19 +1356,26 @@ test_firmware(void)
 	    { "TRAILER!!!", 0 } };
 	uint8_t		 disk[KEYS_DISK_KEY_LEN], fwm[KEYS_MASTER_LEN];
 	uint8_t		 fwm2[KEYS_MASTER_LEN], pt[1024], arc[4096];
+	uint8_t		 fdg[KEYS_CONFIG_FW_LEN];
 	uint8_t		 data[5] = { 1, 2, 3, 4, 5 };
 	char		 nb[KEYS_BLOB_NAME_LEN + 1], longn[256];
 	size_t		 len = 0, alen, need, off, nl, fl, i, k, saved;
 	int		 ok;
 
 	memset(disk, 0x5a, sizeof(disk));
-	keys_firmware_master(disk, fwm);
-	keys_firmware_master(disk, fwm2);
+	memset(fdg, 0x33, sizeof(fdg));
+	keys_firmware_master(disk, fdg, fwm);
+	keys_firmware_master(disk, fdg, fwm2);
 	check(memcmp(fwm, fwm2, sizeof(fwm)) == 0 &&
 	    memcmp(fwm, disk, sizeof(fwm)) != 0,
 	    "firmware: its master is the disk key's, not the disk key");
+	fdg[0] ^= 1;
+	keys_firmware_master(disk, fdg, fwm2);
+	check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
+	    "firmware: another digest, another master (a refresh's blob)");
+	fdg[0] ^= 1;
 	disk[0] ^= 1;
-	keys_firmware_master(disk, fwm2);
+	keys_firmware_master(disk, fdg, fwm2);
 	check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
 	    "firmware: another disk key, another master");
 	check(keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, nb) == 0 &&

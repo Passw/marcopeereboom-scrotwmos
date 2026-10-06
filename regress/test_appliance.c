@@ -1191,6 +1191,13 @@ absent(const char *rel)
 }
 
 /*
+ * The firmware a run takes without a release (SWM_FIRMWARE): a refresh's,
+ * firmware_legs's; "" none.
+ */
+static char	fw_over[600];
+static void	firmware_legs(char *, const char *);
+
+/*
  * Start av with its output to dir/<log>, SWM_RELEASE and SWM_FILL set to
  * dir/<release> and dir/<fill> when named, unset when not; in a process
  * group of its own when group (set by both sides of the fork, so it holds
@@ -1224,7 +1231,8 @@ spawn_log(const char *log, const char *release, const char *fill,
 			/* Every install lays the fixture's firmware (fw_fixture). */
 			at("fw", r, sizeof(r));
 			(void)setenv("SWM_FIRMWARE", r, 1);
-		}
+		} else if (fw_over[0] != '\0')
+			(void)setenv("SWM_FIRMWARE", fw_over, 1);
 		if (fill != NULL)
 			(void)setenv("SWM_FILL", f, 1);
 		execv(av[0], av);
@@ -1268,7 +1276,8 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_add[] = "add", w_update[] = "update", w_repo[] = "--repo",
 		w_rw[] = "--rw",
 		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
-		w_unlock[] = "unlock";
+		w_unlock[] = "unlock", w_firmware[] = "firmware",
+		w_refresh[] = "refresh";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -5316,8 +5325,150 @@ session_change(char *espdev, const char *efi, const char *store,
 	session_add_legs(espdev, efi, store, sv);
 	session_one_slot(espdev, efi);
 	world_legs(espdev, efi, store);
+	firmware_legs(espdev, efi);
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_EFI");
+}
+
+/*
+ * The firmware blob dg names, opened under user's disk key on the ESP
+ * espdev mounted read-only at mnt: 1 it opens, 0 not, -1.
+ */
+static int
+fw_blob_opens(const char *espdev, const char *mnt, const char *user,
+    const char *pass, const uint8_t dg[KEYS_CONFIG_FW_LEN])
+{
+	uint8_t	m[KEYS_MASTER_LEN], disk[KEYS_DISK_KEY_LEN + 16];
+	uint8_t	fwm[KEYS_MASTER_LEN], pt[256];
+	int	rc = -1;
+
+	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	if (unwrap(mnt, user, pass, m) == 0 && open_blob(mnt, m,
+	    KEYS_BLOB_DISK, NULL, disk, sizeof(disk)) == KEYS_DISK_KEY_LEN) {
+		keys_firmware_master(disk, dg, fwm);
+		rc = open_blob(mnt, fwm, KEYS_BLOB_FIRMWARE, NULL, pt,
+		    sizeof(pt)) > 0;
+	}
+	(void)umount(mnt);
+	explicit_bzero(m, sizeof(m));
+	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(fwm, sizeof(fwm));
+	return (rc);
+}
+
+/* How many files the ESP espdev holds, mounted read-only at mnt; -1. */
+static int
+esp_files(const char *espdev, const char *mnt)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 n = 0;
+
+	if (mount(espdev, mnt, "vfat", MS_RDONLY, NULL) != 0)
+		return (-1);
+	if ((d = opendir(mnt)) == NULL)
+		n = -1;
+	else {
+		while ((de = readdir(d)) != NULL)
+			if (de->d_type == DT_REG)
+				n++;
+		(void)closedir(d);
+	}
+	(void)umount(mnt);
+	return (n);
+}
+
+/* A test's firmware plaintext, one record of data, at dir/name; its dg. */
+static void
+fw_make(const char *name, const char *data, uint8_t dg[KEYS_CONFIG_FW_LEN])
+{
+	uint8_t	pt[128];
+	size_t	len = 0;
+
+	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/fixture.fw",
+	    (const uint8_t *)data, (uint32_t)strlen(data)) != 0)
+		errx(1, "fw_make");
+	keys_firmware_digest(pt, len, dg);
+	at(name, fw_over, sizeof(fw_over));
+	put(fw_over, (const char *)pt, len, 0644);
+}
+
+/* Whether user's config names dg (fw_of). */
+static int
+fw_is(const char *espdev, const char *efi, const char *user,
+    const char *pass, const uint8_t dg[KEYS_CONFIG_FW_LEN])
+{
+	uint8_t	d[KEYS_CONFIG_FW_LEN];
+
+	return (fw_of(espdev, efi, user, pass, d) == 1 &&
+	    memcmp(d, dg, sizeof(d)) == 0);
+}
+
+/*
+ * swmtool firmware refresh on the install's ESP, the firmware a test's
+ * (SWM_FIRMWARE): A/B's configs take d2, its blob one file more beside
+ * the install's; rescue and the decoy keep the install's, whose blob still
+ * opens.  Again: nothing written, no file more.  Rescue's own: d2's blob
+ * taken as it is, no file more.  Then d3 for B alone (a refresh cut short
+ * after B), then A and B: A takes it, B is as it was, the blob reused.
+ * The decoy names the install's to the end.
+ */
+static void
+firmware_legs(char *espdev, const char *efi)
+{
+	uint8_t	d2[KEYS_CONFIG_FW_LEN], d3[KEYS_CONFIG_FW_LEN];
+	char	pf[600], *fv[8];
+	int	ok, n0, n1;
+
+	TEST("swmtool firmware refresh: one world, a blob of its own");
+	at("pwfw", pf, sizeof(pf));
+	fv[0] = swmtool;
+	fv[1] = w_firmware;
+	fv[2] = w_refresh;
+	fv[3] = w_passwords;
+	fv[4] = pf;
+	fv[5] = w_esp;
+	fv[6] = espdev;
+	fv[7] = NULL;
+	fw_make("fw2", "fixture two\n", d2);
+	n0 = esp_files(espdev, efi);
+	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
+	ok = n0 > 0 && run_log("lfw", NULL, NULL, fv) == 0 &&
+	    logged("lfw", "takes the new firmware from its next boot") &&
+	    fw_is(espdev, efi, "marco", "banana12", d2) &&
+	    fw_is(espdev, efi, "marcob", "cherry12", d2) &&
+	    fw_is(espdev, efi, "rescue", "rescue12", fw_dg) &&
+	    fw_is(espdev, efi, "decoy", "decoy123", fw_dg) &&
+	    fw_blob_opens(espdev, efi, "marco", "banana12", d2) == 1 &&
+	    fw_blob_opens(espdev, efi, "rescue", "rescue12", fw_dg) == 1 &&
+	    (n1 = esp_files(espdev, efi)) == n0 + 1;
+	ok = ok && run_log("lfw2", NULL, NULL, fv) == 0 &&
+	    logged("lfw2", "takes it already: nothing written") &&
+	    esp_files(espdev, efi) == n1;
+	puts_to(pf, "rescue rescue12\n", 0600);
+	ok = ok && run_log("lfw3", NULL, NULL, fv) == 0 &&
+	    logged("lfw3", "takes the new firmware") &&
+	    fw_is(espdev, efi, "rescue", "rescue12", d2) &&
+	    esp_files(espdev, efi) == n1;
+	fw_make("fw3", "fixture three\n", d3);
+	puts_to(pf, "marcob cherry12\n", 0600);
+	ok = ok && run_log("lfw4", NULL, NULL, fv) == 0 &&
+	    fw_is(espdev, efi, "marcob", "cherry12", d3) &&
+	    fw_is(espdev, efi, "marco", "banana12", d2) &&
+	    esp_files(espdev, efi) == n1 + 1;
+	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
+	ok = ok && run_log("lfw5", NULL, NULL, fv) == 0 &&
+	    logged("lfw5", "takes the new firmware") &&
+	    fw_is(espdev, efi, "marco", "banana12", d3) &&
+	    fw_is(espdev, efi, "marcob", "cherry12", d3) &&
+	    esp_files(espdev, efi) == n1 + 1 &&
+	    fw_is(espdev, efi, "decoy", "decoy123", fw_dg);
+	fw_over[0] = '\0';
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a world's firmware is wrong, or another world's moved");
 }
 
 /* The mapping whose node is node, and only it, removed; the node too. */

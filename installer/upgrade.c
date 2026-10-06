@@ -52,6 +52,7 @@
  */
 
 #include "installer/appliance.h"
+#include "installer/firmware.h"
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
@@ -138,7 +139,8 @@ blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 
 	(void)snprintf(what, sizeof(what), "%s %s blob", whose[s],
 	    kind == KEYS_BLOB_BOOT ? "boot" : kind == KEYS_BLOB_SHARE ?
-	    "share" : kind == KEYS_BLOB_SWAP ? "swap" : "config");
+	    "share" : kind == KEYS_BLOB_SWAP ? "swap" : kind == KEYS_BLOB_DISK ?
+	    "disk" : kind == KEYS_BLOB_FIRMWARE ? "firmware" : "config");
 	if (keys_blob_name(master, kind, user, b->name) != 0 ||
 	    (b->buf = provision_read(espfd, b->name, what, KEYS_BLOB_OVERHEAD,
 	    max, &b->len)) == NULL)
@@ -1081,6 +1083,334 @@ out:
 	cred_free(user, len[0]);
 	cred_free(old, len[1]);
 	cred_free(new, len[2]);
+	return (rc);
+}
+
+/*
+ * swmtool firmware: the machine's firmware picked again, in rescue
+ * (firmware.h: this machine's devices, by the device table), and one
+ * world's configs pointed at it.  scan prints the pick and writes
+ * nothing; refresh seals it as a blob of its own, named by its digest
+ * (keys_firmware_master), beside any other, and reseals the opening
+ * world's configs with that digest, each other field byte for byte.  A
+ * world not opened keeps the blob its configs name: run refresh with its
+ * credentials too.  A blob no config names any more is left: no world
+ * can tell which the others name.
+ */
+struct fw_in {
+	const char	*user[UPGRADE_SLOTS];
+	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	int		 nslot;			/* the world's: 1 or 2 */
+	const uint8_t	*fw;			/* the pick's plaintext */
+	size_t		 fwlen;
+	struct timespec	 stamp;
+};
+
+/* The firmware's own blob under disk: 1 there with its digest dg, 0 not. */
+static int
+fw_blob_there(int espfd, const uint8_t *disk, const uint8_t *dg,
+    uint8_t fwm[KEYS_MASTER_LEN])
+{
+	struct upgrade_blob	b;
+	uint8_t			got[KEYS_CONFIG_FW_LEN];
+	int			there;
+
+	memset(&b, 0, sizeof(b));
+	keys_firmware_master(disk, dg, fwm);
+	if (keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, b.name) != 0 ||
+	    faccessat(espfd, b.name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+		return (0);
+	there = blob_open(espfd, fwm, KEYS_BLOB_FIRMWARE, NULL, UPGRADE_SLOTS,
+	    KEYS_FIRMWARE_MAX + KEYS_BLOB_OVERHEAD, &b) == 0;
+	if (there) {
+		keys_firmware_digest(b.pt, b.ptlen, got);
+		there = memcmp(got, dg, sizeof(got)) == 0;
+	}
+	blob_free(&b);
+	return (there);
+}
+
+/*
+ * The ESP's room for what the refresh writes, each file beside its old
+ * one and rounded up to a cluster: the blob when blob, and the configs.
+ * 0, or -1 said.
+ */
+static int
+fw_room(int espfd, const struct fw_in *in, int blob)
+{
+	struct statvfs		ev;
+	unsigned long long	need, room;
+
+	if (fstatvfs(espfd, &ev) != 0) {
+		warn("firmware: statvfs");
+		return (-1);
+	}
+	need = (unsigned long long)in->nslot * (KEYS_CONFIG_MAX +
+	    KEYS_BLOB_OVERHEAD + ev.f_bsize);
+	if (blob)
+		need += in->fwlen + KEYS_BLOB_OVERHEAD + ev.f_bsize;
+	room = (unsigned long long)ev.f_bavail * ev.f_frsize;
+	if (room < need) {
+		warnx("firmware: the ESP has %llu KiB free, the firmware needs "
+		    "%llu", room >> 10, need >> 10);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * Each slot's config c[s] whose firmware digest is not dg, sealed again
+ * with dg and every other field byte for byte: B's first, A's last.
+ * *wrote set when one is.  0, or -1 said.
+ */
+static int
+fw_reseal(int espfd, const struct fw_in *in, struct upgrade_keys *k,
+    const struct keys_config c[UPGRADE_SLOTS],
+    const uint8_t dg[KEYS_CONFIG_FW_LEN], int *wrote)
+{
+	struct keys_config	nc;
+	size_t			n;
+	int			s;
+
+	for (s = in->nslot - 1; s >= 0; s--) {
+		if (c[s].len[KEYS_CONFIG_FW] == KEYS_CONFIG_FW_LEN &&
+		    memcmp(c[s].f[KEYS_CONFIG_FW], dg, KEYS_CONFIG_FW_LEN) == 0)
+			continue;
+		nc = c[s];
+		nc.f[KEYS_CONFIG_FW] = dg;
+		nc.len[KEYS_CONFIG_FW] = KEYS_CONFIG_FW_LEN;
+		*wrote = 1;
+		if ((n = keys_config_build(&nc, k->cfg[s], sizeof(k->cfg[s]))) ==
+		    0 || blob_write(espfd, k->master[UPGRADE_A],
+		    KEYS_BLOB_CONFIG, in->user[s], k->cfg[s], n) != 0) {
+			warnx("firmware: slot %s's config is not written",
+			    slot_name[s]);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * The world in opens: its disk key, then the firmware's blob (unless
+ * there already, a run cut short), then its configs (fw_reseal).  Every
+ * ESP file one time again on any run that gets this far and ends well,
+ * as on any that wrote: a run cut short after its last write leaves
+ * them so.  0, or -1 said.
+ */
+static int
+firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
+{
+	struct upgrade_blob	 cfg[UPGRADE_SLOTS], disk;
+	struct keys_config	 c[UPGRADE_SLOTS];
+	struct timespec		 ts[2];
+	uint8_t			 dg[KEYS_CONFIG_FW_LEN], fwm[KEYS_MASTER_LEN];
+	int			 s, there, rc = -1, wrote = 0;
+
+	memset(cfg, 0, sizeof(cfg));
+	memset(&disk, 0, sizeof(disk));
+	memset(fwm, 0, sizeof(fwm));
+	keys_firmware_digest(in->fw, in->fwlen, dg);
+	if (world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
+	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
+	    cfg, c) != 0)
+		goto out;
+	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_DISK, NULL,
+	    UPGRADE_SLOTS, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &disk) != 0 ||
+	    disk.ptlen != KEYS_DISK_KEY_LEN) {
+		warnx("firmware: the world's disk key does not open");
+		goto out;
+	}
+	there = fw_blob_there(espfd, disk.pt, dg, fwm);
+	if (fw_room(espfd, in, !there) != 0)
+		goto out;
+	if (!there) {
+		wrote = 1;
+		if (blob_write(espfd, fwm, KEYS_BLOB_FIRMWARE, NULL, in->fw,
+		    in->fwlen) != 0)
+			goto out;
+	}
+	if (fw_reseal(espfd, in, k, c, dg, &wrote) != 0)
+		goto out;
+	printf("firmware: %s\n", wrote ? "the world takes the new firmware "
+	    "from its next boot" : "the world takes it already: nothing "
+	    "written");
+	rc = 0;
+out:
+	ts[0] = ts[1] = in->stamp;
+	if ((wrote || rc == 0) && provision_stamp_tree(espfd, ts) != 0) {
+		warnx("firmware: the ESP's times are not one");
+		rc = -1;
+	}
+	explicit_bzero(fwm, sizeof(fwm));
+	blob_free(&disk);
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		blob_free(&cfg[s]);
+	return (rc);
+}
+
+/* firmware_refresh, on the ESP upgrade_mounted opened, locked. */
+static int
+firmware_on(int espfd, void *arg)
+{
+	struct fw_in		*in = arg;
+	struct upgrade_keys	*k;
+	struct prov_sig		 sig;
+	int			 rc = -1;
+
+	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0)
+		return (-1);
+	if (provision_hold(&sig) != 0)
+		goto out;
+	if ((k = provision_pages(sizeof(*k), "the world's keys")) != NULL) {
+		rc = firmware_refresh(espfd, in, k);
+		provision_pages_free(k, sizeof(*k));
+	}
+	provision_release(&sig);
+out:
+	update_unlock(espfd);
+	return (rc);
+}
+
+static void
+firmware_usage(void)
+{
+	fprintf(stderr, "usage: swmtool firmware scan [--repo url]\n"
+	    "       swmtool firmware refresh [--repo url] [--passwords file] "
+	    "[--esp dev]\n");
+}
+
+/*
+ * The pick: this machine's, fetched from repo, or on a loop ESP a test's
+ * plaintext (SWM_FIRMWARE, as install takes it: a qemu guest's devices
+ * want none).  NULL with *len 0: none.  -1 on no memory or a test file
+ * that does not read.
+ */
+static int
+firmware_pick(const char *esp, const char *repo, uint8_t **fw, size_t *len)
+{
+	const char	*plain = NULL;
+
+	if (esp != NULL)
+		plain = hook(esp, "SWM_FIRMWARE", NULL, "the firmware is");
+	if (plain == NULL)
+		return (firmware_collect(repo, fw, len));
+	if ((*fw = provision_read(AT_FDCWD, plain, "the test's firmware",
+	    KEYS_FIRMWARE_MAGIC_LEN, KEYS_FIRMWARE_MAX, len)) == NULL)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The pick said: none, one that does not check, or its size.  1 when a
+ * refresh goes on with it; 0 done (a scan, or none); -1 refused.
+ */
+static int
+firmware_said(const uint8_t *fw, size_t fwlen, int refresh)
+{
+	if (fw == NULL) {
+		printf("firmware: none for this machine%s\n", refresh ?
+		    ": nothing written" : "");
+		return (0);
+	}
+	if (keys_firmware_cpio(fw, fwlen, NULL, 0) == 0) {
+		warnx("firmware: the pick does not check: nothing written");
+		return (-1);
+	}
+	printf("firmware: %zu bytes picked\n", fwlen);
+	return (refresh);
+}
+
+/* swmtool firmware's words.  0, or -1 with the usage said. */
+struct fw_args {
+	const char	*repo, *passfile, *esp;
+	int		 refresh;
+};
+
+static int
+firmware_args(int argc, char **argv, struct fw_args *a)
+{
+	int	i;
+
+	a->repo = INSTALL_REPO_DEFAULT;
+	a->passfile = a->esp = NULL;
+	if (argc < 2 || (strcmp(argv[1], "scan") != 0 &&
+	    strcmp(argv[1], "refresh") != 0))
+		goto usage;
+	a->refresh = strcmp(argv[1], "refresh") == 0;
+	for (i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc)
+			a->repo = argv[++i];
+		else if (a->refresh && strcmp(argv[i], "--passwords") == 0 &&
+		    i + 1 < argc)
+			a->passfile = argv[++i];
+		else if (a->refresh && strcmp(argv[i], "--esp") == 0 &&
+		    i + 1 < argc)
+			a->esp = argv[++i];
+		else
+			goto usage;
+	}
+	return (0);
+usage:
+	firmware_usage();
+	return (-1);
+}
+
+int
+cmd_firmware(int argc, char **argv)
+{
+	struct fw_in	 in;
+	struct fw_args	 a;
+	char		 dev[UPGRADE_DEV_MAX];
+	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	const char	*esp, *efi;
+	uint8_t		*fw = NULL;
+	size_t		 fwlen = 0, ulen[UPGRADE_SLOTS] = { 0, 0 };
+	size_t		 plen[UPGRADE_SLOTS] = { 0, 0 };
+	int		 s, refresh, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	if (firmware_args(argc, argv, &a) != 0)
+		return (2);
+	refresh = a.refresh;
+	esp = a.esp;
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	if (geteuid() != 0) {
+		warnx("firmware must run as root (it fetches into a root of "
+		    "its own%s)", refresh ? " and mounts the ESP" : "");
+		return (1);
+	}
+	if (refresh && (esp = esp_of(esp, dev)) == NULL)
+		goto out;
+	/* Fetched before any credential is asked or the ESP is locked. */
+	if (firmware_pick(esp, a.repo, &fw, &fwlen) != 0)
+		goto out;
+	if ((s = firmware_said(fw, fwlen, refresh)) <= 0) {
+		rc = -s;
+		goto out;
+	}
+	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	/* One credential for a one-slot world (the decoy, rescue). */
+	if ((in.nslot = creds(a.passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
+	    plen)) < 1)
+		goto out;
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		in.user[s] = user[s];
+		in.pass[s] = pass[s];
+	}
+	in.fw = fw;
+	in.fwlen = fwlen;
+	if (provision_now(&in.stamp) != 0 ||
+	    upgrade_mounted(esp, efi, firmware_on, &in) != 0)
+		goto out;
+	rc = 0;
+out:
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		cred_free(user[s], ulen[s]);
+		cred_free(pass[s], plen[s]);
+	}
+	free(fw);
 	return (rc);
 }
 

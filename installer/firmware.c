@@ -20,9 +20,9 @@
 #include "install.h"
 #include "lib/libkeys/keys.h"
 
-#include <sys/klog.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
 
 #include <linux/openat2.h>
 
@@ -30,6 +30,8 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
+#include <glob.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,8 +40,8 @@
 
 #define FW_SRC		"usr/lib/firmware/"
 #define FW_KEYS		"/var/db/xbps/keys"
-#define FW_REGDB	"regulatory.db"
 #define FW_CPUINFO_MAX	(1024 * 1024)
+#define FW_MODALIAS_MAX	4096		/* sysfs's page */
 
 /* Whether keys_firmware_rec takes lib/firmware/name. */
 static int
@@ -58,105 +60,134 @@ name_ok(const char *name)
 }
 
 /*
- * Whether the marker at m opens its message as a driver says it: after
- * the line's "<level>[time] " (klogctl's), exactly "<driver> <device>: ".
- * A device's own strings the kernel prints -- a USB product name, say --
- * come after a third word, and are not taken.
+ * Every device's modalias under sys: *dev (malloc'd, each malloc'd) and
+ * *ndev.  A device that has none, or cannot be read, is not one.  0; 1
+ * when sys cannot be walked; -1 on no memory.
  */
 static int
-fw_line(const char *log, const char *m)
+dev_aliases(const char *sys, char ***dev, size_t *ndev)
 {
-	const char	*s = m, *b;
-	int		 words = 0;
+	char	 pat[PATH_MAX], buf[FW_MODALIAS_MAX], **v = NULL;
+	glob_t	 g;
+	size_t	 i, k = 0;
+	ssize_t	 r;
+	int	 fd, rc = -1;
 
-	while (s > log && s[-1] != '\n')
-		s--;
-	if ((b = memchr(s, ']', (size_t)(m - s))) != NULL)
-		s = b + 1;
-	while (s < m && *s == ' ')
-		s++;
-	if (m - s < 3 || m[-1] != ' ' || m[-2] != ':')
+	*dev = NULL;
+	*ndev = 0;
+	if (snprintf(pat, sizeof(pat), "%s/bus/*/devices/*/modalias", sys) >=
+	    (int)sizeof(pat))
+		return (1);
+	switch (glob(pat, 0, NULL, &g)) {
+	case 0:
+		break;
+	case GLOB_NOMATCH:
+		globfree(&g);
 		return (0);
-	for (b = s; b < m - 1; b++)
-		if (*b == ' ')
-			words++;
-	return (words == 1 && *s != ' ');
+	case GLOB_NOSPACE:
+		globfree(&g);
+		return (-1);
+	default:
+		globfree(&g);
+		return (1);
+	}
+	if ((v = calloc(g.gl_pathc, sizeof(*v))) == NULL)
+		goto out;
+	for (i = 0; i < g.gl_pathc; i++) {
+		if ((fd = open(g.gl_pathv[i], O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		r = read(fd, buf, sizeof(buf) - 1);
+		(void)close(fd);
+		if (r <= 0)
+			continue;
+		buf[r] = '\0';
+		buf[strcspn(buf, "\n")] = '\0';
+		if (buf[0] != '\0' && (v[k++] = strdup(buf)) == NULL)
+			goto out;
+	}
+	*dev = v;
+	*ndev = k;
+	v = NULL;
+	rc = 0;
+out:
+	while (v != NULL && k > 0)
+		free(v[--k]);
+	free(v);
+	globfree(&g);
+	return (rc);
 }
 
 /*
- * How a failed ask reads: the loader's line, and the line of a driver that
- * asks with firmware_request_nowarn and says it itself -- the loader then
- * says nothing (r8169: rtl_fw_request_firmware).  The name lies between a
- * mark and its end.
+ * Whether this machine has map's driver mod: a device whose modalias one
+ * of its ids matches, or it claims no device at all.
  */
-static const struct {
-	const char	*mark, *end;
-} fw_marks[] = {
-	{ "Direct firmware load for ", " failed" },
-	{ "Unable to load firmware ", " (" },		/* r8169 */
-};
-
-/* The first mark in p, its index in *mi; NULL for none. */
-static const char *
-fw_next(const char *p, size_t *mi)
+static int
+mod_present(const struct fwmap *map, const char *mod, char *const *dev,
+    size_t ndev)
 {
-	const char	*m, *first = NULL;
-	size_t		 i;
+	const struct fwmap_ent	*a;
+	size_t			 i;
+	int			 claims = 0;
 
-	for (i = 0; i < sizeof(fw_marks) / sizeof(fw_marks[0]); i++)
-		if ((m = strstr(p, fw_marks[i].mark)) != NULL &&
-		    (first == NULL || m < first)) {
-			first = m;
-			*mi = i;
-		}
-	return (first);
+	for (a = map->alias; a->mod != NULL; a++) {
+		if (strcmp(a->mod, mod) != 0)
+			continue;
+		claims = 1;
+		for (i = 0; i < ndev; i++)
+			if (fnmatch(a->val, dev[i], 0) == 0)
+				return (1);
+	}
+	return (!claims);
 }
 
 int
-firmware_names(const char *log, char **names, int max)
+firmware_names(const struct fwmap *map, const char *sys, char **names,
+    int max)
 {
-	const char	*p, *e, *eol;
-	char		 name[KEYS_FIRMWARE_NAME_MAX + 1];
-	size_t		 n, mi = 0;
-	int		 i, k = 0;
+	const struct fwmap_ent	*f;
+	const char		*mod = NULL;
+	char			**dev;
+	size_t			 ndev;
+	int			 i, k = 0, have = 0;
 
-	for (p = log; (p = fw_next(p, &mi)) != NULL; p = e) {
-		e = p + strlen(fw_marks[mi].mark);
-		if (!fw_line(log, p))
-			continue;
-		p = e;
-		/* The end on the mark's own line, or the line is passed. */
-		eol = p + strcspn(p, "\n");
-		if ((e = strstr(p, fw_marks[mi].end)) == NULL || e > eol) {
-			e = eol;
-			continue;
+	if ((i = dev_aliases(sys, &dev, &ndev)) != 0) {
+		if (i < 0)
+			return (-1);
+		warnx("firmware: cannot read the devices under %s", sys);
+		return (0);
+	}
+	for (f = map->fw; f->mod != NULL; f++) {
+		if (mod == NULL || strcmp(mod, f->mod) != 0) {
+			mod = f->mod;
+			have = mod_present(map, mod, dev, ndev);
 		}
-		n = (size_t)(e - p);
-		if (n == 0 || n >= sizeof(name))
+		if (!have)
 			continue;
-		memcpy(name, p, n);
-		name[n] = '\0';
 		for (i = 0; i < k; i++)
-			if (strcmp(names[i], name) == 0)
+			if (strcmp(names[i], f->val) == 0)
 				break;
 		if (i < k)
 			continue;
-		if (!name_ok(name)) {
-			warnx("firmware: %s: not a name to lay down", name);
+		if (!name_ok(f->val)) {
+			warnx("firmware: %s: not a name to lay down", f->val);
 			continue;
 		}
 		if (k == max) {
-			warnx("firmware: more than %d asked for: %s and the "
-			    "rest left out", max, name);
+			warnx("firmware: more than %d wanted: %s and the rest "
+			    "left out", max, f->val);
 			break;
 		}
-		if ((names[k] = strdup(name)) == NULL) {
+		if ((names[k] = strdup(f->val)) == NULL) {
 			while (k > 0)
 				free(names[--k]);
-			return (-1);
+			k = -1;
+			break;
 		}
 		k++;
 	}
+	while (ndev > 0)
+		free(dev[--ndev]);
+	free(dev);
 	return (k);
 }
 
@@ -274,24 +305,6 @@ slurp(const char *path, size_t max)
 	while (n < max && (r = read(fd, buf + n, max - n)) > 0)
 		n += (size_t)r;
 	(void)close(fd);
-	buf[n] = '\0';
-	return (buf);
-}
-
-/* The kernel's log, NUL-terminated, malloc'd; NULL when it cannot be read. */
-static char *
-kernel_log(void)
-{
-	char	*buf;
-	int	 size, n;
-
-	if ((size = klogctl(10 /* SYSLOG_ACTION_SIZE_BUFFER */, NULL, 0)) <=
-	    0 || (buf = malloc((size_t)size + 1)) == NULL)
-		return (NULL);
-	if ((n = klogctl(3 /* SYSLOG_ACTION_READ_ALL */, buf, size)) < 0) {
-		free(buf);
-		return (NULL);
-	}
 	buf[n] = '\0';
 	return (buf);
 }
@@ -430,30 +443,46 @@ fw_keys(const char *root)
 	return (rc);
 }
 
+/*
+ * The names this machine's devices want, by the device table this swmtool
+ * was built with; said when there is none, or it is another kernel's.
+ */
+static int
+fw_wanted(char **names)
+{
+	struct utsname	u;
+
+	if (firmware_map.fw[0].mod == NULL) {
+		warnx("firmware: this swmtool has no device table (built "
+		    "without the kernel): no device's firmware");
+		return (0);
+	}
+	if (uname(&u) == 0 && strcmp(u.release, firmware_map.release) != 0)
+		warnx("firmware: the device table is kernel %s's, this is "
+		    "%s: taken as it is", firmware_map.release, u.release);
+	return (firmware_names(&firmware_map, "/sys", names,
+	    FIRMWARE_NAMES_MAX));
+}
+
 int
 firmware_collect(const char *repo, uint8_t **out, size_t *len)
 {
-	char		*names[FIRMWARE_NAMES_MAX], *log, *cpu, root[] =
+	char		*names[FIRMWARE_NAMES_MAX], *cpu, root[] =
 			    "/tmp/swm-fw.XXXXXX", cache[PATH_MAX];
 	char		 ufile[64], rec[KEYS_FIRMWARE_NAME_MAX + 1];
 	const char	*pkgs[FIRMWARE_NAMES_MAX + 1], *upkg = NULL;
 	char		 nonfree[PATH_MAX];
 	const char	*urec = NULL;
 	const char	*rm[] = { "rm", "-rf", root, NULL };
-	struct fw_file	 files[FIRMWARE_NAMES_MAX + 1];
+	struct fw_file	*files = NULL;
 	uint8_t		*buf = NULL, *data;
-	size_t		 cap, nf = 0, i, k;
-	int		 n = 0, np = 0, j, rc = 0, made = 0, rootfd = -1, nk;
+	size_t		 cap, nf = 0, i, k, gone = 0;
+	int		 n, np = 0, j, rc = 0, made = 0, rootfd = -1, nk;
 
 	*out = NULL;
 	*len = 0;
-	if ((log = kernel_log()) == NULL)
-		warnx("firmware: cannot read the kernel's log: none asked for");
-	else if ((n = firmware_names(log, names, FIRMWARE_NAMES_MAX)) < 0) {
-		free(log);
+	if ((n = fw_wanted(names)) < 0)
 		return (-1);
-	}
-	free(log);
 	if ((cpu = slurp("/proc/cpuinfo", FW_CPUINFO_MAX)) != NULL &&
 	    firmware_ucode(cpu, &upkg, ufile, sizeof(ufile), &urec) != 0)
 		upkg = NULL;
@@ -516,24 +545,24 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		goto done;
 	}
 
+	if ((files = calloc((size_t)n + 1, sizeof(*files))) == NULL) {
+		rc = -1;
+		goto done;
+	}
+	/*
+	 * A driver names every firmware it may ask for, often more than a
+	 * package ships (older versions): those are counted, not each said.
+	 */
 	for (j = 0; j < n; j++) {
 		(void)snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s",
 		    names[j]);
 		if (fw_find(rootfd, names[j], rec, &files[nf]) == 0)
 			nf++;
 		else
-			warnx("firmware: %s: not in %s", names[j],
-			    firmware_pkg(names[j]));
-		/*
-		 * cfg80211 asks regulatory.db's signature only once it has
-		 * the database, so the installer's kernel never asks it: it
-		 * goes with it.
-		 */
-		if (strcmp(names[j], FW_REGDB) == 0 && nf < FIRMWARE_NAMES_MAX &&
-		    fw_find(rootfd, FW_REGDB ".p7s", KEYS_FIRMWARE_DIR FW_REGDB
-		    ".p7s", &files[nf]) == 0)
-			nf++;
+			gone++;
 	}
+	if (gone > 0)
+		printf("firmware: %zu of %d names no package ships\n", gone, n);
 	if (upkg != NULL) {
 		if (fw_find(rootfd, ufile, urec, &files[nf]) == 0 &&
 		    strcmp(files[nf].rec, urec) == 0)
@@ -572,6 +601,7 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 	} else
 		free(buf);
 done:
+	free(files);
 	if (rootfd >= 0)
 		(void)close(rootfd);
 	if (made)

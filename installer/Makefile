@@ -83,7 +83,8 @@ all: $(PROG)
 # beside it with that binary's key.
 OBJDIR = $(B)/obj
 COMMON_SRCS = $(filter-out appliance.c,$(SRCS))
-COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o)))
+COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o))) \
+	$(OBJDIR)/fwmap.o
 APP_OBJ = $(PROG).appliance.o
 vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession
 
@@ -97,6 +98,30 @@ $(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) | $(PROGDIR)
 
 $(OBJDIR):
 	mkdir -p $@
+
+# The device table firmware.c picks by (firmware.h), from the host
+# kernel's build (scripts/mkfwmap.sh): made again every make, replaced only
+# when its bytes change.  No host build: an empty table, and swmtool says
+# so -- unless FWMAP_REQUIRE (the release's and the media's swmtool), which
+# must have it.
+FWMAP_KOBJ = $(BUILDDIR)/kernel/obj/host
+FWMAP_C = $(B)/fwmap.c
+$(FWMAP_C): fwmap-stamp | $(OBJDIR)
+	@if [ -s $(FWMAP_KOBJ)/modules.builtin.modinfo ]; then \
+		sh ../scripts/mkfwmap.sh $(FWMAP_KOBJ)/modules.builtin.modinfo \
+		    "$$(cat $(FWMAP_KOBJ)/include/config/kernel.release)" \
+		    $@.new >/dev/null; \
+	elif [ -n "$(FWMAP_REQUIRE)" ]; then \
+		echo "swmtool: no $(FWMAP_KOBJ)/modules.builtin.modinfo" \
+		    "(make kernel-host): no device table" >&2; exit 1; \
+	else \
+		sh ../scripts/mkfwmap.sh -e $@.new; \
+	fi
+	@cmp -s $@.new $@ 2>/dev/null || mv $@.new $@
+	@rm -f $@.new
+fwmap-stamp:
+$(OBJDIR)/fwmap.o: $(FWMAP_C) firmware.h | $(OBJDIR)
+	$(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
 
 # libkeys is the caller's to build (the top Makefile's libkeys, which
 # swmtool, release and install-media need): two swmtool builds at once
@@ -116,7 +141,7 @@ clean:
 	rm -f $(PROG) $(PROG).release $(APP_OBJ) $(PROG).appliance.d
 	rm -rf $(OBJDIR)
 
-.PHONY: all clean release-stamp
+.PHONY: all clean release-stamp fwmap-stamp
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

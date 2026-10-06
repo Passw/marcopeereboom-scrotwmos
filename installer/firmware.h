@@ -15,12 +15,14 @@
  */
 
 /*
- * The machine's firmware, picked at install (the
- * lay-down; "The firmware as built").  The installer's kernel is the
- * dom0's config, so the files its drivers asked for and did not find --
- * "Direct firmware load for <name> failed" in its log, or a driver's own
- * "Unable to load firmware <name> (" (r8169 asks nowarn) -- are the ones the
- * dom0 will ask for; with them, this CPU's early microcode.  They come
+ * The machine's firmware, picked at install and again by swmtool firmware
+ * refresh in rescue (doc/open-questions.html, the lay-down; "The firmware
+ * as built").  The names come from the devices, never a log: each device's
+ * modalias under /sys/bus/ is matched against the device table
+ * (firmware_map, mkfwmap.sh), the dom0 kernel's built-in drivers that
+ * declare firmware, with the ids they claim; a driver that claims none
+ * (cfg80211) is every machine's.  Each such driver's names are taken, as
+ * its package ships them; with them, this CPU's early microcode.  They come
  * from Void's packages on the install's repo (signatures checked by
  * xbps), installed into an empty scratch root that has no shell, so no
  * package script runs, and only the files named are read out.  The
@@ -35,15 +37,33 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FIRMWARE_NAMES_MAX	64	/* names taken from one log */
+#define FIRMWARE_NAMES_MAX	512	/* names taken from one table */
 
 /*
- * The names the kernel log log (NUL-terminated text) says were asked for
- * and not found, each once, at most FIRMWARE_NAMES_MAX, each a name
- * keys_firmware_rec takes under lib/firmware/ (others are said and left).
- * names[i] are malloc'd; the count, or -1 on no memory.
+ * The device table: per driver, its firmware names (fw) and the device ids
+ * it claims (alias, fnmatch patterns as modalias reads), each list ended
+ * by a NULL mod.  release is the kernel's uname -r; "" and no names: a
+ * swmtool built without the kernel.  firmware_map is the generated one.
  */
-int		 firmware_names(const char *log, char **names, int max);
+struct fwmap_ent {
+	const char	*mod;
+	const char	*val;
+};
+struct fwmap {
+	const char		*release;
+	const struct fwmap_ent	*alias;
+	const struct fwmap_ent	*fw;
+};
+extern const struct fwmap	firmware_map;
+
+/*
+ * The names map's drivers want for the devices under sys (/sys): each
+ * once, at most max, each a name keys_firmware_rec takes under
+ * lib/firmware/ (others are said and left).  names[i] are malloc'd; the
+ * count, or -1 on no memory.
+ */
+int		 firmware_names(const struct fwmap *map, const char *sys,
+		    char **names, int max);
 
 /* The Void package that ships name (a name under /usr/lib/firmware). */
 const char	*firmware_pkg(const char *name);
@@ -57,7 +77,7 @@ int		 firmware_ucode(const char *cpuinfo, const char **pkg,
 		    char *file, size_t filelen, const char **rec);
 
 /*
- * The whole pick, from this kernel's log and CPU, fetched from repo:
+ * The whole pick, from this machine's devices and CPU, fetched from repo:
  * *out (malloc'd) and *len, keys_firmware_rec's plaintext; none at all is
  * 0 with *out NULL.  What it cannot fetch or find it says, and goes on
  * without: a box with no firmware still installs.  -1 only on no memory.

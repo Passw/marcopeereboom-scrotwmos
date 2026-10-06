@@ -1893,14 +1893,14 @@ provision(const struct prov_install *in)
 	}
 	/*
 	 * The machine's firmware, one blob for every world, under the disk
-	 * key's firmware master (keys_firmware_master).  A new install only:
-	 * a world added finds it there.
+	 * key's and its digest's firmware master (keys_firmware_master).  A
+	 * new install only: a world added finds it there.
 	 */
 	if (in->wrap == NULL && have_fw) {
 		uint8_t	fwm[KEYS_MASTER_LEN];
 		int	sealed;
 
-		keys_firmware_master(k->disk, fwm);
+		keys_firmware_master(k->disk, fwdg, fwm);
 		sealed = seal_blob(k, fwm, KEYS_BLOB_FIRMWARE, NULL, in->fw,
 		    in->fw_len);
 		explicit_bzero(fwm, sizeof(fwm));

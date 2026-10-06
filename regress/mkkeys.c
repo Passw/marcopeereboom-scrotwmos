@@ -439,10 +439,21 @@ reseal(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
  * swm-test.fw, "swm-fw-ok\n", which the stub test's payload looks for.
  * "bad": one record whose name the stub's check refuses (lib/firmware/..),
  * hand-made past keys_firmware_rec.  "stale": the good one, then (after
- * provision, fw_stale) another sealed over it, so the configs' digest is
- * not the blob's.
+ * provision, fw_stale) another sealed over it under the configs' name, so
+ * the blob the configs name does not hold their digest.
  */
 static uint8_t	fw_pt[128];
+static size_t	fw_len;
+
+/* The firmware master of fw_pt's blob: the one the configs name. */
+static void
+fw_master(const uint8_t *disk, uint8_t fwm[KEYS_MASTER_LEN])
+{
+	uint8_t	dg[KEYS_CONFIG_FW_LEN];
+
+	keys_firmware_digest(fw_pt, fw_len, dg);
+	keys_firmware_master(disk, dg, fwm);
+}
 
 static size_t
 fw_plain(const char *how)
@@ -474,7 +485,7 @@ fw_stale(const char *dir, const uint8_t *disk)
 	size_t			len = 0, n;
 	int			fd;
 
-	keys_firmware_master(disk, fwm);
+	fw_master(disk, fwm);
 	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/swm-test.fw",
 	    data, sizeof(data) - 1) != 0 ||
 	    keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, name) != 0 ||
@@ -865,7 +876,7 @@ main(int argc, char *argv[])
 	in.nworld = nworld;
 	if ((out = getenv("MKKEYS_FIRMWARE")) != NULL) {
 		in.fw = fw_pt;
-		in.fw_len = fw_plain(out);
+		in.fw_len = fw_len = fw_plain(out);
 	}
 	if (provision(&in) != 0)
 		errx(1, "provision failed");
@@ -910,7 +921,7 @@ main(int argc, char *argv[])
 
 			if (strcmp(getenv("MKKEYS_FIRMWARE"), "stale") == 0)
 				fw_stale(dir, key);
-			keys_firmware_master(key, fwm);
+			fw_master(key, fwm);
 			if (keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL,
 			    fwn) != 0)
 				errx(1, "firmware blob name");
