@@ -9505,7 +9505,7 @@ main(int argc, char **argv)
 		(void)setvbuf(stderr, errbuf, _IOLBF, sizeof(errbuf));
 	}
 
-#ifndef NDEBUG
+#ifdef SWM_HOST_ROOTFS
 	/*
 	 * Scan for the absurdly-named flag that allows rootfs="/" in
 	 * container sessions.  Must happen before getopt() which doesn't
@@ -9513,8 +9513,9 @@ main(int argc, char **argv)
 	 *
 	 * session_launch() handles rootfs="/" as it does a store root (the
 	 * pinned tree cloned onto itself, pivot_root, recursive read-only
-	 * remount), but it exposes the host filesystem read-only.  The flag name is intentionally ridiculous.
-	 * Compiled out with NDEBUG.
+	 * remount), but it exposes the host filesystem read-only.  The flag
+	 * name is intentionally ridiculous.  A dev and test build's alone
+	 * (SWM_HOST_ROOTFS): the dom0 build has no such flag.
 	 */
 	{
 		int	i, j;

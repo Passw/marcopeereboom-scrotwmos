@@ -516,13 +516,13 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 		 */
 		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0' &&
 		    cfg->kind != SESSION_KIND_VM) {
-#ifndef NDEBUG
+#ifdef SWM_HOST_ROOTFS
 			if (!session_allow_host_rootfs) {
 #endif
 				(void)snprintf(errbuf, errlen,
 				    "rootfs must not be host root");
 				return (-1);
-#ifndef NDEBUG
+#ifdef SWM_HOST_ROOTFS
 			}
 			warnx("privsep: allowing rootfs=/ "
 			    "(--rootfsislash-is-ok-with-me)");

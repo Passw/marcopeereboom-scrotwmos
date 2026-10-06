@@ -97,8 +97,8 @@ extern int	privsep_async_fd;
 /*
  * rootfs="/" in the privsep monitor: session_allow_host_rootfs
  * (session.h), set by --rootfsislash-is-ok-with-me before privsep_init();
- * the monitor inherits it across the fork.  Debug/testing only: a
- * !NDEBUG build.
+ * the monitor inherits it across the fork.  Dev and tests only: a
+ * SWM_HOST_ROOTFS build, never the dom0's.
  */
 
 /*

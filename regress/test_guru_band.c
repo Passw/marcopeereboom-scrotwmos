@@ -380,11 +380,7 @@ start(const char *conf, const char *log, int root)
 	(void)unsetenv("WAYLAND_DISPLAY");
 	(void)unsetenv("DISPLAY");
 	(void)unsetenv("LD_PRELOAD");
-	if (root)
-		execl(swm, swm, "-f", conf, "--rootfsislash-is-ok-with-me",
-		    (char *)NULL);
-	else
-		execl(swm, swm, "-f", conf, (char *)NULL);
+	execl(swm, swm, "-f", conf, (char *)NULL);
 	_exit(127);
 }
 
@@ -1810,11 +1806,11 @@ panel_legs(void)
 static void
 root_panel_legs(void)
 {
-	char	log[PATH_MAX + 16], text[4 * PATH_MAX], d[PATH_MAX + 16];
+	char	log[PATH_MAX + 16], text[4 * PATH_MAX];
 	char	src[PATH_MAX], cmd[2 * PATH_MAX + 64];
-	int	fd, i, ok = 1, g = 0;
+	int	fd, i, ok = 1, g = 0, srv;
 
-	(void)root_setup();
+	srv = root_setup();
 	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
 	    "the dom0 compositor starts as root, under its monitor");
 	if (lines(log, "no usable font") != 0)
@@ -1842,26 +1838,33 @@ root_panel_legs(void)
 
 	/*
 	 * A session with a cgroup: a container on the real scrotwmd, under
-	 * the monitor (rootfs "/", which -P's start allows).  F2's row for
+	 * the monitor, on a store root (/srv/live): the dom0 build takes no
+	 * host root (SWM_HOST_ROOTFS is a dev build's).  F2's row for
 	 * it has its graph, and F2 opened on it lists its processes, read
 	 * from its cgroup and /proc.
 	 */
 	if (realpath(smd, src) == NULL)
 		skip("no scrotwmd beside the build's swm-wl (make scrotwmd)");
 	/*
-	 * A copy in the work dir, which the session's uid can search
-	 * (root_setup's 0711): the build's may sit where it cannot.
+	 * The store root, a tmpfs at /srv/live in the test's namespace (the
+	 * host is never written): the fixed directories, the host's /usr
+	 * bound read-only with its root's links to it, and scrotwmd, the
+	 * daemon, at its top.
 	 */
-	(void)snprintf(d, sizeof(d), "%s/scrotwmd", work);
-	(void)snprintf(cmd, sizeof(cmd), "install -m 0755 '%s' '%s'", src, d);
-	if (system(cmd) != 0)
-		skip("cannot copy scrotwmd into the work dir");
+	(void)snprintf(cmd, sizeof(cmd), "mount -t tmpfs -o "
+	    "mode=0755,nosuid,nodev tmpfs /srv/live && cd /srv/live && "
+	    "mkdir -m 0700 .old_root && mkdir proc sys tmp run dev etc usr && "
+	    "for l in bin sbin lib lib64; do ln -s \"$(readlink /$l)\" $l; "
+	    "done && mount --bind /usr usr && mount -o remount,bind,ro usr && "
+	    "install -m 0755 '%s' scrotwmd", src);
+	if (!srv || mkdir("/srv/live", 0755) != 0 || system(cmd) != 0)
+		skip("cannot make the store root /srv/live in the namespace");
 	(void)snprintf(text, sizeof(text), "%s"
 	    "session_default\t\t= live\n"
 	    "session_isolation[live]\t= container\n"
-	    "session_rootfs[live]\t= /\n"
+	    "session_rootfs[live]\t= /srv/live\n"
 	    "session_uid[live]\t= 500001\n"
-	    "session_daemon[live]\t= %s\n", root_conf, d);
+	    "session_daemon[live]\t= /scrotwmd\n", root_conf);
 	check(root_start("", text, "Plive", log, sizeof(log)) == 0 &&
 	    seen(log, "session live: launched", 0),
 	    "under its monitor, with a container live on the real scrotwmd");

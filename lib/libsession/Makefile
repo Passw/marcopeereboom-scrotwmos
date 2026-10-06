@@ -32,6 +32,14 @@ ifeq ($(DOM0_DHCP),1)
 CFLAGS += -DSWM_DOM0_DHCP
 endif
 
+# A container on the host's own root (--rootfsislash-is-ok-with-me): a dev
+# and test build's alone.  HOST_ROOTFS=1, the default, builds it in; the
+# dom0 build (make musl-dom0) passes 0: the shipped PID 1 has no such flag.
+HOST_ROOTFS ?= 1
+ifeq ($(HOST_ROOTFS),1)
+CFLAGS += -DSWM_HOST_ROOTFS
+endif
+
 # The clock's least floor (net_time.h): the build's own time, so a box
 # whose RTC died boots no further back than its build -- within a STEP's
 # year.  SOURCE_DATE_EPOCH first, as a reproducible build sets it, else

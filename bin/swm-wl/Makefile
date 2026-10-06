@@ -11,6 +11,9 @@ CFLAGS	= -Wall -Wextra -Werror -I../.. \
 	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
 CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
+# The host's root as a container's (--rootfsislash-is-ok-with-me): this
+# build's, a dev and test one; the dom0's (DOM0_CFLAGS) has no such flag.
+CFLAGS +=	-DSWM_HOST_ROOTFS
 ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif

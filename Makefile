@@ -540,7 +540,8 @@ DOM0_SRCS := Makefile $(shell find bin/swm-wl lib vmm -type f \( \
 	-o -name '*.mk' \))
 DOM0_STAMP = $(BUILDDIR)/dom0-dhcp
 DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
-		make -C lib/$$l BUILDDIR=$(MUSL_BD) DOM0_DHCP=$(DOM0_DHCP); \
+		make -C lib/$$l BUILDDIR=$(MUSL_BD) DOM0_DHCP=$(DOM0_DHCP) \
+		    HOST_ROOTFS=0; \
 	done; \
 	make -C bin/swm-wl static BUILDDIR=$(MUSL_BD) \
 	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner; \
@@ -578,6 +579,8 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	d=0 && { ! nm $(MUSL_WL) | grep -q ' T net_dhcp_parse$$' || d=1; } && \
 	{ [ $$d = $(DOM0_DHCP) ] || { echo "swm-wl has the DHCP client:" \
 	    "$$d, DOM0_DHCP=$(DOM0_DHCP)" >&2; exit 1; }; } && \
+	{ ! grep -qa 'rootfsislash-is-ok-with-me' $(MUSL_WL) || \
+	    { echo "swm-wl takes the host-root flag" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
 	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
 	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
@@ -585,7 +588,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says (net_dhcp_parse
 # is extern only in a DHCP build); nm must read its symbols, or an absence
-# would prove nothing.  The VMM's filter kills it on mmap: its heap is the
+# would prove nothing.  The host-root flag is a dev build's
+# (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The VMM's
+# filter kills it on mmap: its heap is the
 # brk heap, and musl's allocator, which maps, is not in it at all.  Built
 # as root in the chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP)

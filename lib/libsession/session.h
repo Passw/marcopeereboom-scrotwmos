@@ -772,7 +772,7 @@ int	session_same_inode(int fd, const char *path);
 /*
  * A container's root, pinned (doc/open-questions.html #open-rootfs-store):
  * path is store "/" <label> (session_store_path_valid), or "/" (the tests'
- * root: refused unless session_allow_host_rootfs, in a !NDEBUG build).
+ * root: refused unless session_allow_host_rootfs, in a SWM_HOST_ROOTFS build).
  * Walked from "/" a part at a time, no
  * link: "/", each part of store and the label root's with no group or
  * other write.  Then the label's mount and every mount below it: a local
@@ -805,7 +805,7 @@ int	session_rootfs_pin(const char *path, const char *store, int *pin,
 int	session_rootfs_ok(int pin, const struct session_config *cfg,
 	    char *errbuf, size_t errlen);
 
-/* A container may root on "/" (a !NDEBUG build and this set: the tests). */
+/* A container may root on "/": a SWM_HOST_ROOTFS build, this set (tests). */
 extern int	session_allow_host_rootfs;
 
 /*

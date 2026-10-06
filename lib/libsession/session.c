@@ -812,7 +812,7 @@ int	session_allow_host_rootfs;
 static int
 host_rootfs_ok(void)
 {
-#ifndef NDEBUG
+#ifdef SWM_HOST_ROOTFS
 	return (session_allow_host_rootfs);
 #else
 	return (0);
