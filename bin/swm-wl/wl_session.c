@@ -1970,6 +1970,35 @@ session_bus_output_size_changed(void)
 		bus_session_send_output_size(bs);
 }
 
+/*
+ * Whether the session's PRIMARY and CLIPBOARD are one
+ * (wayland_clipboard_sync): sent at launch and after a reload, to a
+ * session whose bus has CLIP_SYNC.  An older one keeps its own, one.
+ */
+static void
+bus_session_send_clip_sync(struct bus_session *bs)
+{
+	struct bus_msg	msg;
+
+	if (bs->conn.peer_minor < BUS_MINOR_CLIP_SYNC)
+		return;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_CLIP_SYNC;
+	msg.hdr.len = sizeof(msg.u.clip_sync);
+	msg.u.clip_sync.on = wayland_clipboard_sync != 0;
+	if (bus_conn_send(&bs->conn, &msg) != 0)
+		warnx("session %s: send_clip_sync failed", bs->name);
+}
+
+void
+session_bus_clip_sync_changed(void)
+{
+	struct bus_session	*bs;
+
+	wl_list_for_each(bs, &bus_sessions, link)
+		bus_session_send_clip_sync(bs);
+}
+
 /* --- session lifecycle --------------------------------------------------- */
 
 static void
@@ -2348,6 +2377,7 @@ session_bus_launch(struct swm_session *ss)
 	 */
 	bus_session_send_output_size(bs);
 	bus_session_send_keymap(bs, wlr_seat_get_keyboard(seat));
+	bus_session_send_clip_sync(bs);
 
 	warnx("session %s: launched (pid %d, bus fd %d)",
 	    ss->name, (int)bs->pid, bs->bus_fd);

@@ -314,35 +314,12 @@ test_clipboard(struct bus_conn *conn)
 {
 	struct bus_msg	msg;
 
-	/* OFFER */
+	/* The one clipboard message: PRIMARY and CLIPBOARD one. */
 	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_CLIP_OFFER;
-	msg.hdr.len = sizeof(msg.u.clip_offer);
-	msg.u.clip_offer.mime_type = BUS_MIME_TEXT_UTF8;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_OFFER");
-
-	/* REQUEST */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_CLIP_REQUEST;
-	msg.hdr.len = sizeof(msg.u.clip_request);
-	msg.u.clip_request.mime_type = BUS_MIME_TEXT_UTF8;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_REQUEST");
-
-	/* DATA */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_CLIP_DATA;
-	msg.hdr.len = sizeof(msg.u.clip_data);
-	msg.u.clip_data.mime_type = BUS_MIME_TEXT_UTF8;
-	msg.u.clip_data.buf_offset = 0x1000;
-	msg.u.clip_data.buf_len = 512;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_DATA");
-
-	/* DENY */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_CLIP_DENY;
-	msg.hdr.len = sizeof(msg.u.clip_deny);
-	msg.u.clip_deny.mime_type = BUS_MIME_IMAGE_PNG;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_DENY");
+	msg.hdr.type = BUS_MSG_CLIP_SYNC;
+	msg.hdr.len = sizeof(msg.u.clip_sync);
+	msg.u.clip_sync.on = 1;
+	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_SYNC");
 }
 
 static void
@@ -411,6 +388,11 @@ static void
 test_direction_violations(void)
 {
 	/* --- TO_SESSION: compositor rejects, session accepts --- */
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_SYNC, -1,
+	    "direction: compositor rejects CLIP_SYNC");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_SYNC, 0,
+	    "direction: session accepts CLIP_SYNC");
 
 	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SHUTDOWN, -1,
 	    "direction: compositor rejects SHUTDOWN");
@@ -500,25 +482,6 @@ test_direction_violations(void)
 	check_direction(BUS_ROLE_SESSION, BUS_MSG_PONG, 0,
 	    "direction: session accepts PONG");
 
-	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_OFFER, 0,
-	    "direction: compositor accepts CLIP_OFFER");
-	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_OFFER, 0,
-	    "direction: session accepts CLIP_OFFER");
-
-	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_REQUEST, 0,
-	    "direction: compositor accepts CLIP_REQUEST");
-	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_REQUEST, 0,
-	    "direction: session accepts CLIP_REQUEST");
-
-	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_DATA, 0,
-	    "direction: compositor accepts CLIP_DATA");
-	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_DATA, 0,
-	    "direction: session accepts CLIP_DATA");
-
-	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_DENY, 0,
-	    "direction: compositor accepts CLIP_DENY");
-	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_DENY, 0,
-	    "direction: session accepts CLIP_DENY");
 }
 
 /*

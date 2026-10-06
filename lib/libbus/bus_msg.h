@@ -21,7 +21,7 @@
  * bus_msg — wire protocol between compositor and session daemon.
  *
  * All fields are uint64_t, native endian (negotiated at handshake).
- * No strings.  Large payloads (pixel buffers, clipboard data) are
+ * No strings.  Large payloads (pixel buffers) are
  * referenced out-of-band via offset+length, never serialized inline.
  *
  * The first field of every message is the type.  A type the receiver
@@ -34,13 +34,16 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	3	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	4	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
-					 * answered; 3: NET_TIME */
+					 * answered; 3: NET_TIME; 4:
+					 * CLIP_SYNC */
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /* The minor NET_TIME needs from the net VM (see below). */
 #define BUS_MINOR_NET_TIME	3
+/* The minor CLIP_SYNC needs from a session (see below). */
+#define BUS_MINOR_CLIP_SYNC	4
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -103,11 +106,13 @@
  */
 #define BUS_MSG_KEYMAP		0x0205
 
-/* Clipboard channel — bidirectional, policy-gated */
-#define BUS_MSG_CLIP_OFFER	0x0300
-#define BUS_MSG_CLIP_REQUEST	0x0301
-#define BUS_MSG_CLIP_DATA	0x0302
-#define BUS_MSG_CLIP_DENY	0x0303
+/*
+ * The clipboard never leaves its session: each session's compositor
+ * holds its own, and no clipboard data rides the bus.  CLIP_SYNC goes
+ * compositor to session, to a peer at minor 4 or more: whether the
+ * session's PRIMARY and CLIPBOARD are one (wayland_clipboard_sync).
+ */
+#define BUS_MSG_CLIP_SYNC	0x0304	/* PRIMARY and CLIPBOARD one, or not */
 
 /* Shared memory — session → compositor */
 #define BUS_MSG_SHM_CREATE	0x0400	/* create region, fd via SCM_RIGHTS */
@@ -161,12 +166,6 @@
 
 #define BUS_FMT_ARGB8888	1
 #define BUS_FMT_XRGB8888	2
-
-/* --- Clipboard MIME type enums (no strings) ------------------------------ */
-
-#define BUS_MIME_TEXT_PLAIN	1
-#define BUS_MIME_TEXT_UTF8	2
-#define BUS_MIME_IMAGE_PNG	3
 
 /* --- Surface create flags ------------------------------------------------ */
 
@@ -404,26 +403,9 @@ struct bus_keymap {
 	uint64_t	size;
 };
 
-/* BUS_MSG_CLIP_OFFER */
-struct bus_clip_offer {
-	uint64_t	mime_type;	/* BUS_MIME_* */
-};
-
-/* BUS_MSG_CLIP_REQUEST */
-struct bus_clip_request {
-	uint64_t	mime_type;	/* BUS_MIME_* */
-};
-
-/* BUS_MSG_CLIP_DATA */
-struct bus_clip_data {
-	uint64_t	mime_type;	/* BUS_MIME_* */
-	uint64_t	buf_offset;	/* offset into shared region */
-	uint64_t	buf_len;
-};
-
-/* BUS_MSG_CLIP_DENY */
-struct bus_clip_deny {
-	uint64_t	mime_type;	/* BUS_MIME_* */
+/* BUS_MSG_CLIP_SYNC */
+struct bus_clip_sync {
+	uint64_t	on;		/* 0 or 1 */
 };
 
 /* BUS_MSG_SHM_CREATE — session sends memfd to compositor via SCM_RIGHTS */
@@ -510,10 +492,7 @@ struct bus_msg {
 		struct bus_enter_leave		enter_leave;
 		struct bus_scroll		scroll;
 		struct bus_keymap		keymap;
-		struct bus_clip_offer		clip_offer;
-		struct bus_clip_request		clip_request;
-		struct bus_clip_data		clip_data;
-		struct bus_clip_deny		clip_deny;
+		struct bus_clip_sync		clip_sync;
 		struct bus_shm_create		shm_create;
 		struct bus_shm_destroy		shm_destroy;
 		struct bus_spawn		spawn;
@@ -634,6 +613,12 @@ int		bus_msg_validate_output_size(
  * Returns 0 if valid, -1 otherwise.
  */
 int		bus_msg_validate_keymap(const struct bus_keymap *km);
+
+/*
+ * Validate a CLIP_SYNC payload: on is 0 or 1.  Returns 0 if valid, -1
+ * otherwise.
+ */
+int		bus_msg_validate_clip_sync(const struct bus_clip_sync *cs);
 
 /*
  * Validate a NET_PORT_ADD payload: tag in BUS_NET_TAG_MIN..maxtag (at

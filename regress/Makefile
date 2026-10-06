@@ -637,6 +637,13 @@ $(B)/xdg-shell-protocol.h: $(WP_DIR)/stable/xdg-shell/xdg-shell.xml | $(B)
 $(B)/xdg-shell-protocol.c: $(WP_DIR)/stable/xdg-shell/xdg-shell.xml | $(B)
 	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
+PRIMARY_PROTO_XML = $(WP_DIR)/unstable/primary-selection/primary-selection-unstable-v1.xml
+$(B)/primary-selection-protocol.h: $(PRIMARY_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
+
+$(B)/primary-selection-protocol.c: $(PRIMARY_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
+
 LAYER_PROTO_XML = ../bin/swm-wl/wlr-layer-shell-unstable-v1.xml
 ACTIVATION_PROTO_XML = $(WP_DIR)/staging/xdg-activation/xdg-activation-v1.xml
 DECORATION_PROTO_XML = $(WP_DIR)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
@@ -688,10 +695,12 @@ $(B)/x11_test_client: x11_test_client.c | $(B)
 # corner markers, keystroke echo, size reporting, command-driven
 # transients — replaces real apps in WM tests.
 $(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
-    $(B)/xdg-shell-protocol.c $(LIBCOMPAT) | $(B)
+    $(B)/xdg-shell-protocol.c $(B)/primary-selection-protocol.h \
+    $(B)/primary-selection-protocol.c $(LIBCOMPAT) | $(B)
 	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) \
 		$(shell pkg-config --cflags xkbcommon) -I.. -I$(B) \
 		-o $@ wl_testapp.c $(B)/xdg-shell-protocol.c \
+		$(B)/primary-selection-protocol.c \
 		$(WL_LIBS) $(shell pkg-config --libs xkbcommon) $(COMPAT)
 
 # A keyboard a test holds and types on when it says so.
@@ -1268,6 +1277,10 @@ check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region $(B)/test_session_
 	@echo ""
 	@echo "=== Running the guru's band (headless, two outputs) ==="
 	@$(B)/test_guru_band $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
+	@echo ""
+	@echo "=== Running the clipboard (headless, real clients) ==="
+	@sh test_clipboard.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp \
+	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo ""
 	@echo "=== Running dom0 autorun test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_autorun.sh

@@ -332,11 +332,6 @@ enum {
 #define SWM_SESSION_CLASS_NONE		0
 #define SWM_SESSION_CLASS_TEMPLATE	1
 
-/* Session clipboard policy. */
-#define SWM_CLIP_ALLOW		0
-#define SWM_CLIP_DENY		1
-#define SWM_CLIP_PROMPT		2
-
 /* Session network modes (match SESSION_NET_* values in session.h). */
 #define SWM_SESSION_NET_NONE		1
 #define SWM_SESSION_NET_LOOPBACK	2
@@ -389,7 +384,6 @@ struct swm_session {
 	int			 boot_isolation;
 	uint32_t		 boot_uid;
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
-	int			 clipboard;	/* SWM_CLIP_* */
 	int			 net;		/* SWM_SESSION_NET_* */
 	int			 gpu;		/* bind-mount render nodes */
 	int			 share;		/* bind the shared dir at /share */
@@ -428,7 +422,6 @@ TAILQ_HEAD(swm_session_list, swm_session);
 enum {
 	SWM_S_SESSION_ISOLATION,
 	SWM_S_SESSION_COLOR,
-	SWM_S_SESSION_CLIPBOARD,
 	SWM_S_SESSION_NET,
 	SWM_S_SESSION_ROOTFS,
 	SWM_S_SESSION_IMAGE,

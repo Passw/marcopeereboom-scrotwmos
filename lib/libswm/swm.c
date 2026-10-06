@@ -154,7 +154,7 @@ float		wayland_scale = 0;	/* 0 = use output's native scale */
 int		wayland_cursor_size = 24;
 int		wayland_output_width = 0;	/* 0 = use preferred mode */
 int		wayland_output_height = 0;
-int		wayland_clipboard_sync = 0;
+int		wayland_clipboard_sync = 1;	/* PRIMARY and CLIPBOARD one */
 
 /* --- String config globals (all start NULL, set by config parser) --------- */
 
@@ -297,7 +297,7 @@ setup_defaults(void)
 	wayland_cursor_size = 24;
 	wayland_output_width = 0;
 	wayland_output_height = 0;
-	wayland_clipboard_sync = 0;
+	wayland_clipboard_sync = 1;
 
 	/* --- String config globals (free + reset) --- */
 	free(bar_argv[0]);

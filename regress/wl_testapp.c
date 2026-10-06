@@ -40,6 +40,17 @@
  *   maximize 0|1                             request state
  *   title TEXT                               set toplevel title
  *   report                                   dump current state
+ *   focus                                    wait for the keyboard (-e: the
+ *                                            next command waits for it)
+ *   sync                                     wait until the compositor has
+ *                                            sent all it had (-e: the next
+ *                                            command waits for it)
+ *   copy TEXT / pcopy TEXT                   own the clipboard / the primary
+ *                                            selection, holding TEXT
+ *   paste / ppaste                           read the clipboard / the primary
+ *                                            selection: PASTE / PPASTE text,
+ *                                            or none (-e: the next command
+ *                                            waits for it)
  *   quit                                     exit
  *
  * Events (one per line):
@@ -48,6 +59,7 @@
  *   FOCUS_IN / FOCUS_OUT / KEY press|release NAME code=N mods=M
  *   POINTER_ENTER / POINTER_LEAVE / BUTTON N press|release / AXIS A V
  *   POPUP_MAPPED / POPUP_DONE (the compositor ended the menu's grab)
+ *   PASTE text|none / PPASTE text|none
  *   CLOSED / OK cmd / ERR reason / DONE
  *
  * Corner markers (24px): TL red, TR green, BL blue, BR white.
@@ -83,6 +95,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "xdg-shell-protocol.h"
+#include "primary-selection-protocol.h"
 
 #define MARKER		24	/* corner marker size in px */
 
@@ -149,10 +162,37 @@ static const char	*win_title = "wl_testapp";
 static const char	*app_id = "wl_testapp";	/* -a: any bytes */
 static const char	*sock_path;
 static char		*startup_cmds;	/* -e: run once mapped */
+static char		*startup_next;	/* -e: where it stopped, waiting */
 static int		 listen_fd = -1;
 static int		 client_fd = -1;
 
+/*
+ * The clipboard and the primary selection: what this window owns, the
+ * offer it last saw, and a paste in flight (read from its pipe by the
+ * main loop, so a paste of its own selection does not wait on itself).
+ */
+#define CLIP_MIME	"text/plain;charset=utf-8"
+#define CLIP_TEXT_MAX	256
+#define PASTE_MS	3000
+static struct wl_data_device_manager		*ddm;
+static struct wl_data_device			*ddev;
+static struct zwp_primary_selection_device_manager_v1	*pdm;
+static struct zwp_primary_selection_device_v1	*pdev;
+static struct wl_data_offer			*clip_offer;
+static struct zwp_primary_selection_offer_v1	*prim_offer;
+static char		 clip_text[CLIP_TEXT_MAX];
+static char		 prim_text[CLIP_TEXT_MAX];
+static uint32_t		 kbd_serial;	/* a selection needs one */
+static enum { WAIT_NONE, WAIT_FOCUS, WAIT_SYNC, WAIT_PASTE } waiting;
+static bool		 has_focus;
+static int		 paste_fd = -1;
+static const char	*paste_tag;
+static char		 paste_buf[CLIP_TEXT_MAX];
+static size_t		 paste_len;
+static long		 paste_deadline;
+
 static void	run_startup_cmds(void);
+static long	now_ms(void);
 
 /* --- Event output (stdout + socket client) -------------------------------- */
 
@@ -351,9 +391,14 @@ kbd_enter(void *data, struct wl_keyboard *kbd, uint32_t serial,
 {
 	(void)data;
 	(void)kbd;
-	(void)serial;
 	(void)keys;
+	kbd_serial = serial;
+	has_focus = true;
 	emit("FOCUS_IN %s", surf_name(surf));
+	if (waiting == WAIT_FOCUS) {
+		waiting = WAIT_NONE;
+		emit("OK focus");
+	}
 }
 
 static void
@@ -363,6 +408,7 @@ kbd_leave(void *data, struct wl_keyboard *kbd, uint32_t serial,
 	(void)data;
 	(void)kbd;
 	(void)serial;
+	has_focus = false;
 	emit("FOCUS_OUT %s", surf_name(surf));
 }
 
@@ -376,8 +422,8 @@ kbd_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
 
 	(void)data;
 	(void)kbd;
-	(void)serial;
 	(void)time;
+	kbd_serial = serial;
 
 	if (xkb_st != NULL) {
 		sym = xkb_state_key_get_one_sym(xkb_st, key + 8);
@@ -939,7 +985,13 @@ registry_global(void *data, struct wl_registry *reg, uint32_t name,
 		wm_base = wl_registry_bind(reg, name,
 		    &xdg_wm_base_interface, 2);
 		xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
-	}
+	} else if (strcmp(iface, wl_data_device_manager_interface.name) == 0)
+		ddm = wl_registry_bind(reg, name,
+		    &wl_data_device_manager_interface, 3);
+	else if (strcmp(iface,
+	    zwp_primary_selection_device_manager_v1_interface.name) == 0)
+		pdm = wl_registry_bind(reg, name,
+		    &zwp_primary_selection_device_manager_v1_interface, 1);
 }
 
 static void
@@ -954,6 +1006,283 @@ static const struct wl_registry_listener registry_listener = {
 	.global = registry_global,
 	.global_remove = registry_global_remove,
 };
+
+/* --- The clipboard and the primary selection ------------------------------ */
+
+/* An owner's source asked for its text: write it and close. */
+static void
+put_text(int32_t fd, const char *text)
+{
+	size_t	off, len;
+	ssize_t	n;
+
+	len = strlen(text);
+	for (off = 0; off < len; off += (size_t)n) {
+		n = write(fd, text + off, len - off);
+		if (n <= 0)
+			break;
+	}
+	close(fd);
+}
+
+static void
+src_target(void *data, struct wl_data_source *src, const char *mime)
+{
+	(void)data;
+	(void)src;
+	(void)mime;
+}
+
+static void
+src_send(void *data, struct wl_data_source *src, const char *mime,
+    int32_t fd)
+{
+	(void)data;
+	(void)src;
+	(void)mime;
+	put_text(fd, clip_text);
+}
+
+/* Another owns the clipboard now. */
+static void
+src_cancelled(void *data, struct wl_data_source *src)
+{
+	(void)data;
+	wl_data_source_destroy(src);
+	emit("CLIP_LOST");
+}
+
+static const struct wl_data_source_listener src_listener = {
+	.target = src_target,
+	.send = src_send,
+	.cancelled = src_cancelled,
+};
+
+static void
+psrc_send(void *data, struct zwp_primary_selection_source_v1 *src,
+    const char *mime, int32_t fd)
+{
+	(void)data;
+	(void)src;
+	(void)mime;
+	put_text(fd, prim_text);
+}
+
+static void
+psrc_cancelled(void *data, struct zwp_primary_selection_source_v1 *src)
+{
+	(void)data;
+	zwp_primary_selection_source_v1_destroy(src);
+	emit("PRIM_LOST");
+}
+
+static const struct zwp_primary_selection_source_v1_listener psrc_listener = {
+	.send = psrc_send,
+	.cancelled = psrc_cancelled,
+};
+
+static void
+ddev_data_offer(void *data, struct wl_data_device *dev,
+    struct wl_data_offer *offer)
+{
+	(void)data;
+	(void)dev;
+	(void)offer;
+}
+
+static void
+ddev_enter(void *data, struct wl_data_device *dev, uint32_t serial,
+    struct wl_surface *surf, wl_fixed_t x, wl_fixed_t y,
+    struct wl_data_offer *offer)
+{
+	(void)data;
+	(void)dev;
+	(void)serial;
+	(void)surf;
+	(void)x;
+	(void)y;
+	if (offer != NULL)
+		wl_data_offer_destroy(offer);
+}
+
+static void
+ddev_leave(void *data, struct wl_data_device *dev)
+{
+	(void)data;
+	(void)dev;
+}
+
+static void
+ddev_motion(void *data, struct wl_data_device *dev, uint32_t time,
+    wl_fixed_t x, wl_fixed_t y)
+{
+	(void)data;
+	(void)dev;
+	(void)time;
+	(void)x;
+	(void)y;
+}
+
+static void
+ddev_drop(void *data, struct wl_data_device *dev)
+{
+	(void)data;
+	(void)dev;
+}
+
+/* The clipboard as this window sees it now: an offer, or none. */
+static void
+ddev_selection(void *data, struct wl_data_device *dev,
+    struct wl_data_offer *offer)
+{
+	(void)data;
+	(void)dev;
+	if (clip_offer != NULL)
+		wl_data_offer_destroy(clip_offer);
+	clip_offer = offer;
+}
+
+static const struct wl_data_device_listener ddev_listener = {
+	.data_offer = ddev_data_offer,
+	.enter = ddev_enter,
+	.leave = ddev_leave,
+	.motion = ddev_motion,
+	.drop = ddev_drop,
+	.selection = ddev_selection,
+};
+
+static void
+pdev_data_offer(void *data, struct zwp_primary_selection_device_v1 *dev,
+    struct zwp_primary_selection_offer_v1 *offer)
+{
+	(void)data;
+	(void)dev;
+	(void)offer;
+}
+
+static void
+pdev_selection(void *data, struct zwp_primary_selection_device_v1 *dev,
+    struct zwp_primary_selection_offer_v1 *offer)
+{
+	(void)data;
+	(void)dev;
+	if (prim_offer != NULL)
+		zwp_primary_selection_offer_v1_destroy(prim_offer);
+	prim_offer = offer;
+}
+
+static const struct zwp_primary_selection_device_v1_listener pdev_listener = {
+	.data_offer = pdev_data_offer,
+	.selection = pdev_selection,
+};
+
+/* sync: the compositor answered, so all it sent before is in. */
+static void
+sync_done(void *data, struct wl_callback *cb, uint32_t serial)
+{
+	(void)data;
+	(void)serial;
+	wl_callback_destroy(cb);
+	if (waiting == WAIT_SYNC)
+		waiting = WAIT_NONE;
+	emit("OK sync");
+}
+
+static const struct wl_callback_listener sync_listener = {
+	.done = sync_done,
+};
+
+/* copy or pcopy: own the selection, holding text. */
+static void
+own_selection(bool primary, const char *text)
+{
+	struct wl_data_source			*src;
+	struct zwp_primary_selection_source_v1	*psrc;
+
+	if (primary ? pdev == NULL : ddev == NULL) {
+		emit("ERR %s: no %s device", primary ? "pcopy" : "copy",
+		    primary ? "primary selection" : "data");
+		return;
+	}
+	if (primary) {
+		(void)strlcpy(prim_text, text, sizeof(prim_text));
+		psrc = zwp_primary_selection_device_manager_v1_create_source(
+		    pdm);
+		zwp_primary_selection_source_v1_add_listener(psrc,
+		    &psrc_listener, NULL);
+		zwp_primary_selection_source_v1_offer(psrc, CLIP_MIME);
+		zwp_primary_selection_device_v1_set_selection(pdev, psrc,
+		    kbd_serial);
+	} else {
+		(void)strlcpy(clip_text, text, sizeof(clip_text));
+		src = wl_data_device_manager_create_data_source(ddm);
+		wl_data_source_add_listener(src, &src_listener, NULL);
+		wl_data_source_offer(src, CLIP_MIME);
+		wl_data_device_set_selection(ddev, src, kbd_serial);
+	}
+	emit("OK %s", primary ? "pcopy" : "copy");
+}
+
+/*
+ * paste or ppaste: ask the selection's owner for its text into a pipe
+ * the main loop reads; PASTE (PPASTE) text, or none when no one owns
+ * it.  The main loop says it once the owner closes its end.
+ */
+static void
+start_paste(bool primary)
+{
+	int	p[2];
+
+	paste_tag = primary ? "PPASTE" : "PASTE";
+	if (paste_fd >= 0) {
+		emit("ERR %s: a paste is in flight", paste_tag);
+		return;
+	}
+	if (primary ? prim_offer == NULL : clip_offer == NULL) {
+		emit("%s none", paste_tag);
+		return;
+	}
+	if (pipe(p) != 0) {
+		emit("ERR %s: pipe", paste_tag);
+		return;
+	}
+	if (primary)
+		zwp_primary_selection_offer_v1_receive(prim_offer, CLIP_MIME,
+		    p[1]);
+	else
+		wl_data_offer_receive(clip_offer, CLIP_MIME, p[1]);
+	close(p[1]);
+	wl_display_flush(display);
+	paste_fd = p[0];
+	paste_len = 0;
+	paste_deadline = now_ms() + PASTE_MS;
+	waiting = WAIT_PASTE;
+}
+
+/* The pipe readable, or the paste out of time: say what came. */
+static void
+read_paste(bool timed_out)
+{
+	ssize_t	n;
+
+	if (!timed_out) {
+		n = read(paste_fd, paste_buf + paste_len,
+		    sizeof(paste_buf) - 1 - paste_len);
+		if (n > 0) {
+			paste_len += (size_t)n;
+			if (paste_len < sizeof(paste_buf) - 1)
+				return;
+		}
+	}
+	paste_buf[paste_len] = '\0';
+	close(paste_fd);
+	paste_fd = -1;
+	waiting = WAIT_NONE;
+	if (timed_out)
+		emit("%s timeout", paste_tag);
+	else
+		emit("%s %s", paste_tag, paste_len > 0 ? paste_buf : "none");
+}
 
 /* --- Command handling ------------------------------------------------------ */
 
@@ -1063,7 +1392,26 @@ handle_command(char *line)
 	} else if (strcmp(cmd, "quit") == 0) {
 		emit("OK quit");
 		running = false;
-	} else
+	} else if (strcmp(cmd, "focus") == 0) {
+		if (has_focus)
+			emit("OK focus");
+		else
+			waiting = WAIT_FOCUS;
+	} else if (strcmp(cmd, "sync") == 0) {
+		wl_callback_add_listener(wl_display_sync(display),
+		    &sync_listener, NULL);
+		waiting = WAIT_SYNC;
+	} else if (strcmp(cmd, "copy") == 0 || strcmp(cmd, "pcopy") == 0) {
+		if (arg == NULL) {
+			emit("ERR %s TEXT", cmd);
+			return;
+		}
+		own_selection(cmd[0] == 'p', arg);
+	} else if (strcmp(cmd, "paste") == 0)
+		start_paste(false);
+	else if (strcmp(cmd, "ppaste") == 0)
+		start_paste(true);
+	else
 		emit("ERR unknown command '%s'", cmd);
 }
 
@@ -1115,27 +1463,34 @@ feed_lines(struct linebuf *lb, const char *data, ssize_t n)
 /*
  * -e startup commands, semicolon-separated, run once the main window
  * is mapped — lets a spawn line script the app where no command
- * channel reaches (e.g. inside a container session).
+ * channel reaches (e.g. inside a container session).  A command that
+ * waits (focus, paste) holds the rest until it is done; the main loop
+ * calls again.
  */
 static void
 run_startup_cmds(void)
 {
-	char	*cmd, *next;
+	char	*cmd;
 
 	if (startup_cmds == NULL)
 		return;
+	if (startup_next == NULL)
+		startup_next = startup_cmds;
 
-	for (cmd = startup_cmds; cmd != NULL; cmd = next) {
-		next = strchr(cmd, ';');
-		if (next != NULL)
-			*next++ = '\0';
+	while ((cmd = startup_next) != NULL && waiting == WAIT_NONE) {
+		startup_next = strchr(cmd, ';');
+		if (startup_next != NULL)
+			*startup_next++ = '\0';
 		while (*cmd == ' ')
 			cmd++;
 		if (*cmd != '\0')
 			handle_command(cmd);
 	}
-	free(startup_cmds);
-	startup_cmds = NULL;
+	/* Every command issued: a last one still waiting holds no text. */
+	if (startup_next == NULL) {
+		free(startup_cmds);
+		startup_cmds = NULL;
+	}
 }
 
 /* --- Main ------------------------------------------------------------------ */
@@ -1153,7 +1508,7 @@ int
 main(int argc, char **argv)
 {
 	struct linebuf	stdin_lb, sock_lb;
-	struct pollfd	pfd[4];
+	struct pollfd	pfd[5];
 	long		deadline;
 	bool		stdin_open = true;
 	int		ch, nfds, wl_fd, timeout;
@@ -1256,6 +1611,18 @@ main(int argc, char **argv)
 		fprintf(stderr, "missing wayland globals\n");
 		return (1);
 	}
+	/* The selections: a compositor that offers none leaves copy and
+	 * paste saying so. */
+	if (seat != NULL && ddm != NULL) {
+		ddev = wl_data_device_manager_get_data_device(ddm, seat);
+		wl_data_device_add_listener(ddev, &ddev_listener, NULL);
+	}
+	if (seat != NULL && pdm != NULL) {
+		pdev = zwp_primary_selection_device_manager_v1_get_device(pdm,
+		    seat);
+		zwp_primary_selection_device_v1_add_listener(pdev,
+		    &pdev_listener, NULL);
+	}
 
 	surface = wl_compositor_create_surface(compositor);
 	xsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
@@ -1272,7 +1639,7 @@ main(int argc, char **argv)
 	deadline = duration_ms > 0 ? now_ms() + duration_ms : 0;
 
 	while (running) {
-		int	wl_i, in_i, ls_i, cl_i;
+		int	wl_i, in_i, ls_i, cl_i, pa_i;
 
 		if (deadline != 0 && now_ms() >= deadline)
 			break;
@@ -1305,6 +1672,13 @@ main(int argc, char **argv)
 			pfd[nfds].events = POLLIN;
 			pfd[nfds++].revents = 0;
 		}
+		pa_i = -1;
+		if (paste_fd >= 0) {
+			pa_i = nfds;
+			pfd[nfds].fd = paste_fd;
+			pfd[nfds].events = POLLIN;
+			pfd[nfds++].revents = 0;
+		}
 
 		timeout = 200;
 		if (deadline != 0) {
@@ -1324,6 +1698,14 @@ main(int argc, char **argv)
 				break;
 		} else if (pfd[wl_i].revents & (POLLHUP | POLLERR))
 			break;
+
+		if (pa_i >= 0 && pfd[pa_i].revents != 0)
+			read_paste(false);
+		else if (paste_fd >= 0 && now_ms() >= paste_deadline)
+			read_paste(true);
+		/* -e: what a focus or a paste held, once it is done. */
+		if (mapped && startup_cmds != NULL && waiting == WAIT_NONE)
+			run_startup_cmds();
 
 		if (in_i >= 0 && pfd[in_i].revents != 0) {
 			char	buf[256];

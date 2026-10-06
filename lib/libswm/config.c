@@ -683,6 +683,7 @@ enum {
 	SWM_S_GURU_GRAB,
 	SWM_S_BOOT_LOG,
 	SWM_S_DHCP,
+	SWM_S_SESSION_CLIPBOARD,
 	SWM_S_DOM0_NET,
 	SWM_S_NET_UPLINK,
 	SWM_S_NET_DNS,
@@ -956,6 +957,10 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		break;
 	case SWM_S_DHCP:
 		ALLOCSTR(emsg, "dhcp is gone: write dom0_net = dhcp");
+		return (1);
+	case SWM_S_SESSION_CLIPBOARD:
+		ALLOCSTR(emsg, "session_clipboard is gone: the clipboard never "
+		    "leaves its session");
 		return (1);
 	case SWM_S_DOM0_NET:
 		if ((n = dom0_net_parse(value)) == -1) {
@@ -1850,7 +1855,7 @@ struct config_option configopt[] = {
 	{ "screenshot_app",			NULL,			0 },
 	{ "screenshot_enabled",			NULL,			0 },
 	{ "session_class",			setconfsession,		SWM_S_SESSION_CLASS },
-	{ "session_clipboard",			setconfsession,		SWM_S_SESSION_CLIPBOARD },
+	{ "session_clipboard",			setconfvalue,		SWM_S_SESSION_CLIPBOARD },	/* gone */
 	{ "session_color",			setconfsession,		SWM_S_SESSION_COLOR },
 	{ "session_cpu_max",			setconfsession,		SWM_S_SESSION_CPU_MAX },
 	{ "session_cpu_weight",			setconfsession,		SWM_S_SESSION_CPU_WEIGHT },

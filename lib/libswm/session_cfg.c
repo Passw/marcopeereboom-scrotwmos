@@ -85,7 +85,6 @@ session_find_or_create(struct swm_screen *s, const char *name, char **emsg)
 
 	strlcpy(ss->name, name, sizeof(ss->name));
 	ss->isolation = SWM_SESSION_NONE;
-	ss->clipboard = SWM_CLIP_DENY;
 	ss->net = SWM_SESSION_NET_NONE;
 	/*
 	 * "host" is reserved: a workspace or the default that names it

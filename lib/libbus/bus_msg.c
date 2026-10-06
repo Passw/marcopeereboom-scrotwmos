@@ -69,14 +69,8 @@ static const struct msg_info msg_table[] = {
 	    "LEAVE",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SCROLL,		sizeof(struct bus_scroll),
 	    "SCROLL",		BUS_DIR_TO_SESSION },
-	{ BUS_MSG_CLIP_OFFER,		sizeof(struct bus_clip_offer),
-	    "CLIP_OFFER",	BUS_DIR_BIDIR },
-	{ BUS_MSG_CLIP_REQUEST,		sizeof(struct bus_clip_request),
-	    "CLIP_REQUEST",	BUS_DIR_BIDIR },
-	{ BUS_MSG_CLIP_DATA,		sizeof(struct bus_clip_data),
-	    "CLIP_DATA",	BUS_DIR_BIDIR },
-	{ BUS_MSG_CLIP_DENY,		sizeof(struct bus_clip_deny),
-	    "CLIP_DENY",	BUS_DIR_BIDIR },
+	{ BUS_MSG_CLIP_SYNC,		sizeof(struct bus_clip_sync),
+	    "CLIP_SYNC",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SHM_CREATE,		sizeof(struct bus_shm_create),
 	    "SHM_CREATE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SHM_DESTROY,		sizeof(struct bus_shm_destroy),
@@ -240,6 +234,14 @@ bus_msg_validate_keymap(const struct bus_keymap *km)
 	if (km == NULL)
 		return (-1);
 	if (km->size == 0 || km->size > BUS_KEYMAP_MAX)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_clip_sync(const struct bus_clip_sync *cs)
+{
+	if (cs == NULL || cs->on > 1)
 		return (-1);
 	return (0);
 }

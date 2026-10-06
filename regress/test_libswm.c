@@ -435,6 +435,25 @@ TEST(conf_refused_value_stops_the_parse)
 	swm_shutdown(c);
 }
 
+TEST(conf_clipboard)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	extern int	wayland_clipboard_sync;
+
+	/* The two selections one by default; a line keeps them apart. */
+	ASSERT_EQ(wayland_clipboard_sync, 1);
+	ASSERT_EQ(conf_parse("wayland_clipboard_sync = 0\n"), 0);
+	ASSERT_EQ(wayland_clipboard_sync, 0);
+	swm_shutdown(c);
+	c = swm_init(NULL, NULL, NULL);
+	ASSERT_EQ(wayland_clipboard_sync, 1);
+	/* The clipboard never leaves its session: the old policy is gone. */
+	ASSERT_EQ(conf_parse("session_clipboard[work] = allow\n"), -1);
+	ASSERT_EQ(conf_parse("session_clipboard = deny\n"), -1);
+	swm_shutdown(c);
+}
+
 TEST(conf_stops_at_the_first_bad_line)
 {
 	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
@@ -2338,7 +2357,6 @@ TEST(session_find_or_create_new)
 	ASSERT(emsg == NULL);
 	ASSERT_STR_EQ(ss->name, "mysession");
 	ASSERT_EQ(ss->isolation, SWM_SESSION_NONE);
-	ASSERT_EQ(ss->clipboard, SWM_CLIP_DENY);
 	ASSERT_EQ(ss->net, SWM_SESSION_NET_NONE);
 	ASSERT(ss->rootfs == NULL);
 	ASSERT(ss->daemon_path == NULL);
@@ -2763,6 +2781,7 @@ main(void)
 	run_conf_unterminated_selector_stops_the_parse();
 	run_conf_leading_equals_stops_the_parse();
 	run_conf_refused_value_stops_the_parse();
+	run_conf_clipboard();
 	run_conf_stops_at_the_first_bad_line();
 	run_conf_blank_and_comment_lines_are_not_errors();
 	run_conf_absent_file_is_not_a_broken_file();

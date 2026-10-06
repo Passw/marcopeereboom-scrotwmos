@@ -93,10 +93,10 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		(void)msg.u.hello.endian;
 		(void)msg.u.hello.version_major;
 		break;
-	case BUS_MSG_CLIP_DATA:
-		(void)msg.u.clip_data.mime_type;
-		(void)msg.u.clip_data.buf_offset;
-		(void)msg.u.clip_data.buf_len;
+	case BUS_MSG_CLIP_SYNC:
+		if (bus_msg_validate_clip_sync(&msg.u.clip_sync) == 0 &&
+		    msg.u.clip_sync.on > 1)
+			abort();
 		break;
 	case BUS_MSG_NET_PORT_ADD:
 		if (bus_msg_validate_net_port_add(&msg.u.net_port_add,

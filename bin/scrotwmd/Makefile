@@ -63,7 +63,10 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_ntp.c \
 	../../lib/libsession/net_nat.c \
 	../../lib/libsession/net_nl.c
-OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o)))
+# The seat's clipboard, swm-wl's own (wl_clip.h).
+CLIP_SRCS = ../swm-wl/wl_clip.c
+OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
+	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
@@ -75,6 +78,9 @@ $(B)/guest.o: guest.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
 
 $(B)/%.o: ../../kernel/%.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/%.o: ../swm-wl/%.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/%.o: ../../lib/libsession/%.c | $(B)
@@ -111,7 +117,8 @@ AGENT_CFLAGS = $(filter-out -I$(B) $(shell pkg-config --cflags $(AGENT_LIBS) 2>/
 AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) -lm -lrt -pthread
 AGENT_ARCHIVES = $(addprefix $(AGENT_PREFIX)/lib/, libwlroots-0.20.a libwayland-server.a libwayland-client.a libpixman-1.a libxkbcommon.a libdrm.a)
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o \
-	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o)))
+	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
+	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
 AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 
@@ -126,6 +133,9 @@ $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
 $(A)/obj/%.o: %.c $(AGENT_PROTO_HDR) | $(A)/obj
+	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(A)/obj/%.o: ../swm-wl/%.c | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
 
 $(A)/obj/%.o: ../../kernel/%.c | $(A)/obj

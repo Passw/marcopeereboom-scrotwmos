@@ -102,18 +102,9 @@ test_payload_len_known(void)
 static void
 test_payload_len_clipboard(void)
 {
-	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_OFFER, NULL) ==
-	    sizeof(struct bus_clip_offer),
-	    "payload_len CLIP_OFFER");
-	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_REQUEST, NULL) ==
-	    sizeof(struct bus_clip_request),
-	    "payload_len CLIP_REQUEST");
-	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_DATA, NULL) ==
-	    sizeof(struct bus_clip_data),
-	    "payload_len CLIP_DATA");
-	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_DENY, NULL) ==
-	    sizeof(struct bus_clip_deny),
-	    "payload_len CLIP_DENY");
+	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_SYNC, NULL) ==
+	    sizeof(struct bus_clip_sync),
+	    "payload_len CLIP_SYNC");
 	CHECK(bus_msg_payload_len(BUS_MSG_SHM_CREATE, NULL) ==
 	    sizeof(struct bus_shm_create),
 	    "payload_len SHM_CREATE");
@@ -150,8 +141,8 @@ test_type_name(void)
 	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_DAMAGE),
 	    "SURFACE_DAMAGE") == 0,
 	    "type_name SURFACE_DAMAGE");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_CLIP_DENY), "CLIP_DENY") == 0,
-	    "type_name CLIP_DENY");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_CLIP_SYNC), "CLIP_SYNC") == 0,
+	    "type_name CLIP_SYNC");
 	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SHM_CREATE), "SHM_CREATE") == 0,
 	    "type_name SHM_CREATE");
 	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SHM_DESTROY), "SHM_DESTROY") == 0,
@@ -298,14 +289,8 @@ test_struct_sanity(void)
 	    "sizeof bus_pointer aligned");
 	CHECK(sizeof(struct bus_enter_leave) % 8 == 0,
 	    "sizeof bus_enter_leave aligned");
-	CHECK(sizeof(struct bus_clip_offer) % 8 == 0,
-	    "sizeof bus_clip_offer aligned");
-	CHECK(sizeof(struct bus_clip_request) % 8 == 0,
-	    "sizeof bus_clip_request aligned");
-	CHECK(sizeof(struct bus_clip_data) % 8 == 0,
-	    "sizeof bus_clip_data aligned");
-	CHECK(sizeof(struct bus_clip_deny) % 8 == 0,
-	    "sizeof bus_clip_deny aligned");
+	CHECK(sizeof(struct bus_clip_sync) % 8 == 0,
+	    "sizeof bus_clip_sync aligned");
 	CHECK(sizeof(struct bus_shm_create) % 8 == 0,
 	    "sizeof bus_shm_create aligned");
 	CHECK(sizeof(struct bus_shm_destroy) % 8 == 0,
@@ -491,15 +476,9 @@ test_direction(void)
 	CHECK(bus_msg_direction(BUS_MSG_SCROLL) == BUS_DIR_TO_SESSION,
 	    "direction SCROLL is TO_SESSION");
 
-	/* Clipboard — BIDIR */
-	CHECK(bus_msg_direction(BUS_MSG_CLIP_OFFER) == BUS_DIR_BIDIR,
-	    "direction CLIP_OFFER is BIDIR");
-	CHECK(bus_msg_direction(BUS_MSG_CLIP_REQUEST) == BUS_DIR_BIDIR,
-	    "direction CLIP_REQUEST is BIDIR");
-	CHECK(bus_msg_direction(BUS_MSG_CLIP_DATA) == BUS_DIR_BIDIR,
-	    "direction CLIP_DATA is BIDIR");
-	CHECK(bus_msg_direction(BUS_MSG_CLIP_DENY) == BUS_DIR_BIDIR,
-	    "direction CLIP_DENY is BIDIR");
+	/* Clipboard — TO_SESSION */
+	CHECK(bus_msg_direction(BUS_MSG_CLIP_SYNC) == BUS_DIR_TO_SESSION,
+	    "direction CLIP_SYNC is TO_SESSION");
 
 	/* Surface — TO_SESSION */
 	CHECK(bus_msg_direction(BUS_MSG_SURFACE_CONFIGURE) == BUS_DIR_TO_SESSION,
@@ -1024,6 +1003,22 @@ test_validate_output_size(void)
 }
 
 static void
+test_validate_clip_sync(void)
+{
+	struct bus_clip_sync	cs;
+
+	cs.on = 0;
+	CHECK(bus_msg_validate_clip_sync(&cs) == 0, "validate_clip_sync 0");
+	cs.on = 1;
+	CHECK(bus_msg_validate_clip_sync(&cs) == 0, "validate_clip_sync 1");
+	cs.on = 2;
+	CHECK(bus_msg_validate_clip_sync(&cs) == -1,
+	    "validate_clip_sync 2 refused");
+	CHECK(bus_msg_validate_clip_sync(NULL) == -1,
+	    "validate_clip_sync NULL");
+}
+
+static void
 test_validate_keymap(void)
 {
 	struct bus_keymap	km;
@@ -1107,6 +1102,7 @@ main(void)
 	test_validate_surface_meta();
 	test_validate_surface_request();
 	test_validate_output_size();
+	test_validate_clip_sync();
 	test_validate_keymap();
 	test_validate_shm_create();
 	test_validate_buf_range();

@@ -35,6 +35,7 @@
  */
 
 #include "bin/scrotwmd/guest.h"
+#include "bin/swm-wl/wl_clip.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/net_dhcp.h"
@@ -76,6 +77,7 @@
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
@@ -175,6 +177,8 @@ static struct wlr_output_layout		*output_layout;
 static struct wlr_xdg_shell		*xdg_shell;
 static struct wlr_layer_shell_v1	*layer_shell;
 static struct wlr_seat			*seat;
+/* PRIMARY and CLIPBOARD one: the compositor's CLIP_SYNC, 1 until it says. */
+static int				 clip_sync = 1;
 static struct wlr_output		*headless_output;
 static struct wlr_scene_output		*scene_output;
 
@@ -2208,6 +2212,15 @@ bus_handle_msg(struct bus_msg *msg)
 	case BUS_MSG_KEYMAP:
 		bus_handle_keymap();
 		break;
+	case BUS_MSG_CLIP_SYNC:
+		if (bus_msg_validate_clip_sync(&msg->u.clip_sync) != 0) {
+			wlr_log(WLR_ERROR, "CLIP_SYNC: invalid payload");
+			break;
+		}
+		clip_sync = (int)msg->u.clip_sync.on;
+		wlr_log(WLR_INFO, "clipboard: primary and clipboard %s",
+		    clip_sync ? "one" : "apart");
+		break;
 	case BUS_MSG_SURFACE_CLOSE:
 		bus_handle_close(msg);
 		break;
@@ -3048,6 +3061,11 @@ main(int argc, char *argv[])
 
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");
+	/* The clipboard, this session's alone: approved, and one with the
+	 * primary selection while clip_sync says so. */
+	if (wlr_primary_selection_v1_device_manager_create(wl_dpy) == NULL)
+		errx(1, "wlr_primary_selection_v1_device_manager_create failed");
+	wl_clip_init(wl_dpy, seat, NULL, &clip_sync);
 
 	/* Wire output listener. */
 	new_output_listener.notify = new_output_handler;
@@ -3151,6 +3169,7 @@ main(int argc, char *argv[])
 		wl_list_remove(&output_frame_listener.link);
 		wl_list_remove(&output_destroy_listener.link);
 	}
+	wl_clip_fini();
 
 	wlr_keyboard_finish(&bus_keyboard);
 	wl_display_destroy_clients(wl_dpy);

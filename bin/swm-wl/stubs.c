@@ -1013,20 +1013,6 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			    ((uint32_t)g << 8) |
 			    (uint32_t)b;
 			break;
-		case SWM_S_SESSION_CLIPBOARD:
-			if (strcasecmp(value, "allow") == 0)
-				ss->clipboard = SWM_CLIP_ALLOW;
-			else if (strcasecmp(value, "deny") == 0)
-				ss->clipboard = SWM_CLIP_DENY;
-			else if (strcasecmp(value, "prompt") == 0)
-				ss->clipboard = SWM_CLIP_PROMPT;
-			else {
-				ALLOCSTR(emsg,
-				    "invalid clipboard: %s (allow|deny|prompt)",
-				    value);
-				return (1);
-			}
-			break;
 		case SWM_S_SESSION_NET:
 			if (strcasecmp(value, "none") == 0)
 				ss->net = SWM_SESSION_NET_NONE;
