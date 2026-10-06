@@ -1533,20 +1533,27 @@ test_firmware(void)
 		free(huge);
 	}
 	/*
-	 * Many deep names in a small plaintext: every one of a few thousand
-	 * records lays some ninety directories, an archive past
-	 * KEYS_FIRMWARE_CPIO_MAX from a megabyte -- refused, not laid.
+	 * Many deep names in a small plaintext: each record lays at least
+	 * dirs directories of its own, each at least 112 bytes of archive
+	 * (a newc header and a name), so n records make an archive past
+	 * KEYS_FIRMWARE_CPIO_MAX from a few megabytes -- refused, not laid.
+	 * n follows the bound, whatever it is.
 	 */
 	{
 		uint8_t	*many;
 		char	 deepn[KEYS_FIRMWARE_NAME_MAX + 1];
-		size_t	 cap = 2 * 1024 * 1024, d;
+		size_t	 dirs, n, cap, d;
 
+		dirs = (KEYS_FIRMWARE_NAME_MAX - (sizeof(KEYS_FIRMWARE_DIR) - 1) -
+		    5) / 2;
+		n = (size_t)KEYS_FIRMWARE_CPIO_MAX / (dirs * 112) + 1;
+		cap = n * (KEYS_FIRMWARE_NAME_MAX + 64) + 64;
 		many = malloc(cap);
 		k = 0;
-		for (i = 0, ok = many != NULL; ok && i < 5000; i++) {
+		for (i = 0, ok = many != NULL && n <= 0xfffff; ok && i < n;
+		    i++) {
 			(void)snprintf(deepn, sizeof(deepn),
-			    KEYS_FIRMWARE_DIR "%04zx", i);
+			    KEYS_FIRMWARE_DIR "%05zx", i);
 			for (d = strlen(deepn); d + 2 <= KEYS_FIRMWARE_NAME_MAX;
 			    d += 2)
 				memcpy(deepn + d, "/a", 3);
