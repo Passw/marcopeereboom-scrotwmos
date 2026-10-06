@@ -18,6 +18,8 @@
 
 #include "wl_clip.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -74,222 +76,445 @@ request_set_primary_selection(struct wl_listener *listener, void *data)
 }
 
 /*
- * The sync (*clip_sync nonzero).
+ * The sync (*clip_sync nonzero): PRIMARY (select, middle click) and
+ * CLIPBOARD (Ctrl-C, Ctrl-V) are one.
  *
- * Wayland separates PRIMARY (select-to-copy, middle-click paste) from
- * CLIPBOARD (Ctrl-C/Ctrl-V) into entirely different protocol objects
- * with no built-in synchronization.  X11 had autocutsel; Wayland has
- * nothing.  Bridge sources proxy between the two so that selecting text
- * in any window makes it available to both paste mechanisms.
- *
- * When the PRIMARY selection changes, we create a wlr_data_source that
- * forwards send() calls to the PRIMARY source, and set it as CLIPBOARD.
- * When the CLIPBOARD changes, we do the reverse.  A recursion guard
- * prevents the obvious infinite loop.
+ * Once the two have settled (CLIP_SETTLE_MS after the last change),
+ * the text of the one that changed last is read into the compositor and
+ * set as the other, served from that copy.  Never a proxy that reads
+ * the other source at paste time: an X11 bridge (wlroots' xwm,
+ * xwayland-satellite) relays both X11 selections, and a proxy between
+ * them makes it serve one X11 selection by reading the other through
+ * itself -- a paste that hangs, or pipes until none are left.  And not
+ * at once: an X11 client sets CLIPBOARD and PRIMARY back to back, and
+ * the X11 bridge, told the other changed, would claim it at CurrentTime
+ * just after the client did.  Text alone is carried, at most
+ * CLIP_COPY_MAX bytes, in the first text type the source offers; a
+ * selection that offers none, or more, leaves the other as it was.
  */
+#define CLIP_SETTLE_MS	100
+#define CLIP_READ_MS	2000
+#define CLIP_COPY_MAX	(1024 * 1024)
 
-/* Bridge: PRIMARY source wrapped as a CLIPBOARD data source. */
-struct clip_bridge {
-	struct wlr_data_source			base;
-	struct wlr_primary_selection_source	*origin;
-	struct wl_listener			origin_destroy;
-};
+static const char *const clip_mimes[] = { "text/plain;charset=utf-8",
+    "UTF8_STRING", "text/plain", "STRING", "TEXT" };
+#define N_CLIP_MIMES	(sizeof(clip_mimes) / sizeof(clip_mimes[0]))
 
-static void
-clip_bridge_send(struct wlr_data_source *source, const char *mime_type,
-    int32_t fd)
+enum clip_which { CLIP_NONE, CLIP_PRIMARY, CLIP_CLIPBOARD };
+
+/* The first text type in a source's list, or NULL. */
+static const char *
+clip_text_mime(struct wl_array *types)
 {
-	struct clip_bridge	*b;
+	char	**t;
+	size_t	  i;
 
-	b = wl_container_of(source, b, base);
-	if (b->origin != NULL)
-		wlr_primary_selection_source_send(b->origin, mime_type, fd);
-	else
-		close(fd);
-}
-
-static void
-clip_bridge_destroy(struct wlr_data_source *source)
-{
-	struct clip_bridge	*b;
-
-	b = wl_container_of(source, b, base);
-	wl_list_remove(&b->origin_destroy.link);
-	free(b);
-}
-
-static const struct wlr_data_source_impl clip_bridge_impl = {
-	.send = clip_bridge_send,
-	.destroy = clip_bridge_destroy,
-};
-
-static void
-clip_bridge_origin_destroyed(struct wl_listener *listener, void *data)
-{
-	struct clip_bridge	*b;
-
-	(void)data;
-	b = wl_container_of(listener, b, origin_destroy);
-	b->origin = NULL;
-	/* Unlink from the now-dead source's signal list; re-init so
-	 * clip_bridge_destroy's wl_list_remove is a safe no-op. */
-	wl_list_remove(&b->origin_destroy.link);
-	wl_list_init(&b->origin_destroy.link);
-}
-
-/* Bridge: CLIPBOARD source wrapped as a PRIMARY selection source. */
-struct pri_bridge {
-	struct wlr_primary_selection_source	base;
-	struct wlr_data_source			*origin;
-	struct wl_listener			origin_destroy;
-};
-
-static void
-pri_bridge_send(struct wlr_primary_selection_source *source,
-    const char *mime_type, int fd)
-{
-	struct pri_bridge	*b;
-
-	b = wl_container_of(source, b, base);
-	if (b->origin != NULL)
-		wlr_data_source_send(b->origin, mime_type, fd);
-	else
-		close(fd);
-}
-
-static void
-pri_bridge_destroy(struct wlr_primary_selection_source *source)
-{
-	struct pri_bridge	*b;
-
-	b = wl_container_of(source, b, base);
-	wl_list_remove(&b->origin_destroy.link);
-	free(b);
-}
-
-static const struct wlr_primary_selection_source_impl pri_bridge_impl = {
-	.send = pri_bridge_send,
-	.destroy = pri_bridge_destroy,
-};
-
-static void
-pri_bridge_origin_destroyed(struct wl_listener *listener, void *data)
-{
-	struct pri_bridge	*b;
-
-	(void)data;
-	b = wl_container_of(listener, b, origin_destroy);
-	b->origin = NULL;
-	/* Unlink from the now-dead source's signal list; re-init so
-	 * pri_bridge_destroy's wl_list_remove is a safe no-op. */
-	wl_list_remove(&b->origin_destroy.link);
-	wl_list_init(&b->origin_destroy.link);
+	for (i = 0; i < N_CLIP_MIMES; i++)
+		wl_array_for_each(t, types)
+			if (strcmp(*t, clip_mimes[i]) == 0)
+				return (clip_mimes[i]);
+	return (NULL);
 }
 
 /*
- * Copy mime types from a wl_array of char* pointers.  The source array
- * contains pointers to strings; each must be strdup'd into the target.
+ * A selection's text may be a password: every copy is wiped before it
+ * is freed.
  */
-static int
-copy_mime_types(struct wl_array *dst, const struct wl_array *src)
+static void
+wipe_free(void *p, size_t len)
 {
-	char	**sp, **dp;
+	if (p == NULL)
+		return;
+	explicit_bzero(p, len);
+	free(p);
+}
 
-	wl_array_for_each(sp, src) {
-		dp = wl_array_add(dst, sizeof(char *));
-		if (dp == NULL)
-			return (-1);
-		*dp = strdup(*sp);
-		if (*dp == NULL)
+/*
+ * --- Serving a copy: written as the reader takes it, never blocking. ----
+ *
+ * A reader that asks and never reads holds a writer: each ends after
+ * CLIP_WRITE_MS, and no more than CLIP_WRITERS_MAX are open; past that
+ * an ask is closed unanswered.
+ */
+#define CLIP_WRITE_MS		2000
+#define CLIP_WRITERS_MAX	8
+
+struct clip_writer {
+	int			 fd;
+	char			*buf;
+	size_t			 len, off;
+	struct wl_event_source	*src, *timer;
+};
+static int	clip_writers;
+
+static void
+writer_end(struct clip_writer *w)
+{
+	if (w->src != NULL)
+		wl_event_source_remove(w->src);
+	if (w->timer != NULL)
+		wl_event_source_remove(w->timer);
+	close(w->fd);
+	wipe_free(w->buf, w->len);
+	free(w);
+	clip_writers--;
+}
+
+static int
+writer_late(void *data)
+{
+	writer_end(data);
+	return (0);
+}
+
+static int
+writer_ready(int fd, uint32_t mask, void *data)
+{
+	struct clip_writer	*w = data;
+	ssize_t			 n;
+
+	(void)fd;
+	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
+		writer_end(w);
+		return (0);
+	}
+	n = write(w->fd, w->buf + w->off, w->len - w->off);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return (0);
+	if (n <= 0 || (w->off += (size_t)n) == w->len)
+		writer_end(w);
+	return (0);
+}
+
+/* Write buf (len) to fd, which is the writer's from here on. */
+static void
+clip_serve(const char *buf, size_t len, int fd)
+{
+	struct clip_writer	*w;
+	struct wl_event_loop	*loop;
+
+	if (len == 0 || clip_writers >= CLIP_WRITERS_MAX ||
+	    (w = calloc(1, sizeof(*w))) == NULL) {
+		close(fd);
+		return;
+	}
+	clip_writers++;
+	w->fd = fd;
+	w->len = len;
+	loop = wl_display_get_event_loop(clip_dpy);
+	if ((w->buf = malloc(len)) == NULL ||
+	    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == -1 ||
+	    (w->src = wl_event_loop_add_fd(loop, fd, WL_EVENT_WRITABLE,
+	    writer_ready, w)) == NULL ||
+	    (w->timer = wl_event_loop_add_timer(loop, writer_late,
+	    w)) == NULL) {
+		writer_end(w);
+		return;
+	}
+	memcpy(w->buf, buf, len);
+	wl_event_source_timer_update(w->timer, CLIP_WRITE_MS);
+}
+
+/* The copies set as a selection: what they hold, offered as text. */
+struct clip_copy {
+	char	*buf;
+	size_t	 len;
+};
+
+static int
+copy_offer(struct wl_array *types)
+{
+	char	**t;
+	size_t	  i;
+
+	for (i = 0; i < N_CLIP_MIMES; i++) {
+		if ((t = wl_array_add(types, sizeof(*t))) == NULL ||
+		    (*t = strdup(clip_mimes[i])) == NULL)
 			return (-1);
 	}
 	return (0);
 }
 
-/* PRIMARY changed → sync to CLIPBOARD. */
+struct clip_data_copy {
+	struct wlr_data_source	base;
+	struct clip_copy	copy;
+};
+
 static void
-primary_changed(struct wl_listener *listener, void *data)
+data_copy_send(struct wlr_data_source *source, const char *mime,
+    int32_t fd)
 {
-	struct clip_bridge			*b;
-	struct wlr_primary_selection_source	*ps;
+	struct clip_data_copy	*c = wl_container_of(source, c, base);
 
-	(void)listener;
-	(void)data;
+	(void)mime;
+	clip_serve(c->copy.buf, c->copy.len, fd);
+}
 
-	if (clip_sync == NULL || *clip_sync == 0 || syncing_selection)
-		return;
+static void
+data_copy_destroy(struct wlr_data_source *source)
+{
+	struct clip_data_copy	*c = wl_container_of(source, c, base);
 
-	ps = clip_seat->primary_selection_source;
-	if (ps == NULL) {
-		/* PRIMARY cleared — clear CLIPBOARD too. */
-		syncing_selection = true;
-		wlr_seat_set_selection(clip_seat, NULL,
-		    wl_display_next_serial(clip_dpy));
-		syncing_selection = false;
-		return;
-	}
+	wipe_free(c->copy.buf, c->copy.len);
+	free(c);
+}
 
-	b = calloc(1, sizeof(*b));
-	if (b == NULL)
-		return;
+static const struct wlr_data_source_impl data_copy_impl = {
+	.send = data_copy_send,
+	.destroy = data_copy_destroy,
+};
 
-	wlr_data_source_init(&b->base, &clip_bridge_impl);
-	if (copy_mime_types(&b->base.mime_types, &ps->mime_types) == -1) {
-		wlr_data_source_destroy(&b->base);
-		return;
-	}
+struct clip_prim_copy {
+	struct wlr_primary_selection_source	base;
+	struct clip_copy			copy;
+};
 
-	b->origin = ps;
-	b->origin_destroy.notify = clip_bridge_origin_destroyed;
-	wl_signal_add(&ps->events.destroy, &b->origin_destroy);
+static void
+prim_copy_send(struct wlr_primary_selection_source *source,
+    const char *mime, int fd)
+{
+	struct clip_prim_copy	*c = wl_container_of(source, c, base);
+
+	(void)mime;
+	clip_serve(c->copy.buf, c->copy.len, fd);
+}
+
+static void
+prim_copy_destroy(struct wlr_primary_selection_source *source)
+{
+	struct clip_prim_copy	*c = wl_container_of(source, c, base);
+
+	wipe_free(c->copy.buf, c->copy.len);
+	free(c);
+}
+
+static const struct wlr_primary_selection_source_impl prim_copy_impl = {
+	.send = prim_copy_send,
+	.destroy = prim_copy_destroy,
+};
+
+/* Set buf (len, the caller's no more) as the selection to. */
+static void
+clip_publish(enum clip_which to, char *buf, size_t len)
+{
+	struct clip_data_copy	*d;
+	struct clip_prim_copy	*p;
 
 	syncing_selection = true;
-	wlr_seat_set_selection(clip_seat, &b->base,
-	    wl_display_next_serial(clip_dpy));
+	if (to == CLIP_CLIPBOARD) {
+		if ((d = calloc(1, sizeof(*d))) == NULL) {
+			wipe_free(buf, len);
+			goto out;
+		}
+		wlr_data_source_init(&d->base, &data_copy_impl);
+		d->copy.buf = buf;
+		d->copy.len = len;
+		if (copy_offer(&d->base.mime_types) == -1) {
+			wlr_data_source_destroy(&d->base);
+			goto out;
+		}
+		wlr_seat_set_selection(clip_seat, &d->base,
+		    wl_display_next_serial(clip_dpy));
+	} else {
+		if ((p = calloc(1, sizeof(*p))) == NULL) {
+			wipe_free(buf, len);
+			goto out;
+		}
+		wlr_primary_selection_source_init(&p->base, &prim_copy_impl);
+		p->copy.buf = buf;
+		p->copy.len = len;
+		if (copy_offer(&p->base.mime_types) == -1) {
+			wlr_primary_selection_source_destroy(&p->base);
+			goto out;
+		}
+		wlr_seat_set_primary_selection(clip_seat, &p->base,
+		    wl_display_next_serial(clip_dpy));
+	}
+out:
 	syncing_selection = false;
 }
 
-/* CLIPBOARD changed → sync to PRIMARY. */
+/* --- Reading the one that changed: one read at a time. ----------------- */
+
+static struct {
+	enum clip_which		 to;	/* CLIP_NONE: no read */
+	int			 fd;
+	char			*buf;
+	size_t			 len, cap;
+	struct wl_event_source	*src, *timer;
+} rd = { CLIP_NONE, -1, NULL, 0, 0, NULL, NULL };
+
 static void
-selection_changed(struct wl_listener *listener, void *data)
+read_end(void)
 {
-	struct pri_bridge	*b;
-	struct wlr_data_source	*ds;
+	if (rd.src != NULL)
+		wl_event_source_remove(rd.src);
+	if (rd.timer != NULL)
+		wl_event_source_remove(rd.timer);
+	if (rd.fd >= 0)
+		close(rd.fd);
+	wipe_free(rd.buf, rd.cap);
+	rd.to = CLIP_NONE;
+	rd.fd = -1;
+	rd.buf = NULL;
+	rd.len = rd.cap = 0;
+	rd.src = rd.timer = NULL;
+}
 
-	(void)listener;
+static int
+read_ready(int fd, uint32_t mask, void *data)
+{
+	char	*nb;
+	ssize_t	 n;
+
+	(void)fd;
+	(void)mask;
 	(void)data;
+	/* Grown by a copy, the old wiped: realloc would free it as it is. */
+	if (rd.cap - rd.len < 65536) {
+		if ((nb = malloc(rd.cap + 65536)) == NULL) {
+			read_end();
+			return (0);
+		}
+		if (rd.buf != NULL)
+			memcpy(nb, rd.buf, rd.len);
+		wipe_free(rd.buf, rd.cap);
+		rd.buf = nb;
+		rd.cap += 65536;
+	}
+	n = read(rd.fd, rd.buf + rd.len, 65536);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return (0);
+	if (n > 0) {
+		if ((rd.len += (size_t)n) > CLIP_COPY_MAX)
+			read_end();	/* too much: the other stays */
+		return (0);
+	}
+	/* The end: what came is the other's, if anything came. */
+	if (n == 0 && rd.len > 0) {
+		enum clip_which	 to = rd.to;
+		char		*buf = rd.buf;
+		size_t		 len = rd.len;
 
-	if (clip_sync == NULL || *clip_sync == 0 || syncing_selection)
-		return;
+		rd.buf = NULL;
+		read_end();
+		clip_publish(to, buf, len);
+	} else
+		read_end();
+	return (0);
+}
 
-	ds = clip_seat->selection_source;
-	if (ds == NULL) {
-		/* CLIPBOARD cleared — clear PRIMARY too. */
+static int
+read_late(void *data)
+{
+	(void)data;
+	read_end();
+	return (0);
+}
+
+/* The selection from has settled: read its text for the other. */
+static void
+clip_follow(enum clip_which from)
+{
+	struct wlr_data_source			*ds = NULL;
+	struct wlr_primary_selection_source	*ps = NULL;
+	struct wl_event_loop			*loop;
+	const char				*mime;
+	int					 p[2];
+
+	read_end();
+	if (from == CLIP_PRIMARY) {
+		ps = clip_seat->primary_selection_source;
+		mime = ps != NULL ? clip_text_mime(&ps->mime_types) : NULL;
+	} else {
+		ds = clip_seat->selection_source;
+		mime = ds != NULL ? clip_text_mime(&ds->mime_types) : NULL;
+	}
+	if (ps == NULL && ds == NULL) {
+		/* Cleared: clear the other too. */
 		syncing_selection = true;
-		wlr_seat_set_primary_selection(clip_seat, NULL,
-		    wl_display_next_serial(clip_dpy));
+		if (from == CLIP_PRIMARY)
+			wlr_seat_set_selection(clip_seat, NULL,
+			    wl_display_next_serial(clip_dpy));
+		else
+			wlr_seat_set_primary_selection(clip_seat, NULL,
+			    wl_display_next_serial(clip_dpy));
 		syncing_selection = false;
 		return;
 	}
-
-	b = calloc(1, sizeof(*b));
-	if (b == NULL)
+	if (mime == NULL || pipe(p) != 0)
 		return;
-
-	wlr_primary_selection_source_init(&b->base, &pri_bridge_impl);
-	if (copy_mime_types(&b->base.mime_types, &ds->mime_types) == -1) {
-		wlr_primary_selection_source_destroy(&b->base);
+	(void)fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(p[1], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
+	loop = wl_display_get_event_loop(clip_dpy);
+	rd.to = from == CLIP_PRIMARY ? CLIP_CLIPBOARD : CLIP_PRIMARY;
+	rd.fd = p[0];
+	if ((rd.src = wl_event_loop_add_fd(loop, p[0], WL_EVENT_READABLE,
+	    read_ready, NULL)) == NULL ||
+	    (rd.timer = wl_event_loop_add_timer(loop, read_late,
+	    NULL)) == NULL) {
+		close(p[1]);
+		read_end();
 		return;
 	}
+	wl_event_source_timer_update(rd.timer, CLIP_READ_MS);
+	/* The source owns p[1] from here. */
+	if (ps != NULL)
+		wlr_primary_selection_source_send(ps, mime, p[1]);
+	else
+		wlr_data_source_send(ds, mime, p[1]);
+}
 
-	b->origin = ds;
-	b->origin_destroy.notify = pri_bridge_origin_destroyed;
-	wl_signal_add(&ds->events.destroy, &b->origin_destroy);
+/* --- Settling: the last change, CLIP_SETTLE_MS on. ---------------------- */
 
-	syncing_selection = true;
-	wlr_seat_set_primary_selection(clip_seat, &b->base,
-	    wl_display_next_serial(clip_dpy));
-	syncing_selection = false;
+static struct wl_event_source	*settle_timer;
+static enum clip_which		 settle;
+
+static int
+settled(void *data)
+{
+	enum clip_which	from = settle;
+
+	(void)data;
+	settle = CLIP_NONE;
+	if (clip_seat != NULL && clip_sync != NULL && *clip_sync != 0 &&
+	    from != CLIP_NONE)
+		clip_follow(from);
+	return (0);
+}
+
+/* A selection changed, not by the sync: follow it once settled. */
+static void
+changed(enum clip_which which)
+{
+	if (clip_sync == NULL || *clip_sync == 0 || syncing_selection)
+		return;
+	read_end();		/* a read of the older change is stale */
+	if (settle_timer == NULL) {
+		settle_timer = wl_event_loop_add_timer(
+		    wl_display_get_event_loop(clip_dpy), settled, NULL);
+		if (settle_timer == NULL)
+			return;
+	}
+	settle = which;
+	wl_event_source_timer_update(settle_timer, CLIP_SETTLE_MS);
+}
+
+static void
+primary_changed(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+	changed(CLIP_PRIMARY);
+}
+
+static void
+selection_changed(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+	changed(CLIP_CLIPBOARD);
 }
 
 void
@@ -309,7 +534,7 @@ wl_clip_init(struct wl_display *dpy, struct wlr_seat *seat,
 	wl_signal_add(&seat->events.request_set_primary_selection,
 	    &request_set_primary_selection_listener);
 
-	/* The PRIMARY and CLIPBOARD bridge. */
+	/* The sync. */
 	set_selection_listener.notify = selection_changed;
 	wl_signal_add(&seat->events.set_selection, &set_selection_listener);
 	set_primary_selection_listener.notify = primary_changed;
@@ -326,5 +551,11 @@ wl_clip_fini(void)
 	wl_list_remove(&request_set_primary_selection_listener.link);
 	wl_list_remove(&set_selection_listener.link);
 	wl_list_remove(&set_primary_selection_listener.link);
+	read_end();
+	if (settle_timer != NULL) {
+		wl_event_source_remove(settle_timer);
+		settle_timer = NULL;
+	}
+	settle = CLIP_NONE;
 	clip_seat = NULL;
 }

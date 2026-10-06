@@ -73,6 +73,7 @@
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_ext_data_control_v1.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
@@ -3062,9 +3063,13 @@ main(int argc, char *argv[])
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");
 	/* The clipboard, this session's alone: approved, and one with the
-	 * primary selection while clip_sync says so. */
+	 * primary selection while clip_sync says so.  Data control too:
+	 * xwayland-satellite carries the X11 CLIPBOARD through it, and a
+	 * client here reaches this session's selections and no other's. */
 	if (wlr_primary_selection_v1_device_manager_create(wl_dpy) == NULL)
 		errx(1, "wlr_primary_selection_v1_device_manager_create failed");
+	if (wlr_ext_data_control_manager_v1_create(wl_dpy, 1) == NULL)
+		errx(1, "wlr_ext_data_control_manager_v1_create failed");
 	wl_clip_init(wl_dpy, seat, NULL, &clip_sync);
 
 	/* Wire output listener. */

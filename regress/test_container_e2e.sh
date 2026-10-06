@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=70
+PLAN=77
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -82,11 +82,13 @@ PPM_REGION="$(dirname "$TEST_CLIENT")/ppm_region"
 # suite's cwd means nothing.
 TESTAPP_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/wl_testapp"
 NETPROBE_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/netprobe"
+X11_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/x11_test_client"
 [ -n "$GRIM" ] || skip "grim not installed"
 [ -n "$WTYPE" ] || skip "wtype not installed"
 [ -x "$PPM_REGION" ] || skip "ppm_region not built"
 [ -x "$TESTAPP_BIN" ] || skip "wl_testapp not built"
 [ -x "$NETPROBE_BIN" ] || skip "netprobe not built"
+[ -x "$X11_BIN" ] || skip "x11_test_client not built"
 [ -x "$ROOTFS/usr/bin/gvim" ] || skip "gvim not in rootfs"
 [ -x "$ROOTFS/usr/bin/foot" ] || skip "foot not in rootfs"
 
@@ -111,6 +113,8 @@ cp "$(dirname "$NETPROBE_BIN")/secprobe" "$WORKDIR/probe/secprobe"
 # wl_testapp is a host binary under the user's home (0700, the session uid
 # cannot traverse it); stage it where /probe reaches it, like netprobe.
 cp "$TESTAPP_BIN" "$WORKDIR/probe/wl_testapp"
+cp "$X11_BIN" "$WORKDIR/probe/x11_test_client"
+chmod 755 "$WORKDIR/probe/x11_test_client"
 chmod 755 "$WORKDIR/probe/secprobe" "$WORKDIR/probe/wl_testapp"
 chmod 755 "$WORKDIR" "$WORKDIR/probe" "$WORKDIR/probe/netprobe" \
     "$WORKDIR/shared_ro"
@@ -260,6 +264,19 @@ program[gcalc]		= galculator
 bind[gcalc]		= MOD+Shift+k
 program[mpad]		= mousepad
 bind[mpad]		= MOD+Shift+n
+# The clipboard across X11 (xwayland-satellite) and wayland, test 5e.
+program[xa]		= /probe/x11_test_client -t xa -d 60000 -e 'focus;copy xs-clip'
+bind[xa]		= MOD+Shift+F1
+program[wa]		= /probe/wl_testapp -t wa -e 'focus;sync;paste;ppaste'
+bind[wa]		= MOD+Shift+F2
+program[wb]		= /probe/wl_testapp -t wb -e 'focus;copy ws-clip'
+bind[wb]		= MOD+Shift+F3
+program[xb]		= /probe/x11_test_client -t xb -d 60000 -e 'focus;paste;ppaste'
+bind[xb]		= MOD+Shift+F4
+program[xr]		= /probe/x11_test_client -t xr -d 60000 -e 'focus;copy xr-clip;pcopy xr-prim'
+bind[xr]		= MOD+Shift+F5
+program[xq]		= /probe/x11_test_client -t xq -d 60000 -e 'focus;paste;ppaste'
+bind[xq]		= MOD+Shift+F6
 bind[ws_3]		= MOD+3
 bind[ws_4]		= MOD+4
 program[ftile]		= foot -o colors-dark.background=$CT_TILE_COLOR loksh
@@ -895,6 +912,90 @@ else
 	cat "$WORKDIR/m3.txt" 2>/dev/null | sed 's/^/    /'
 	fail "container transient marker not found"
 fi
+
+# ── Test 5e: the clipboard across X11 and wayland, in a session ─────────
+#
+# The session's own compositor holds its clipboard, and its X11 apps
+# reach it through xwayland-satellite.  An X11 copy pastes in a wayland
+# window and the reverse; with the selections one (the default) the
+# primary follows.  An X11 client that copies and at once selects is
+# the race that ran wlroots' own xwm out of pipes through the sync.
+# xwayland-satellite 0.8.2 loses those two selections itself, sync or
+# not, so what is held here is ours: the pastes answer, the
+# session's clipboard works after it, and nothing ran out of
+# descriptors.
+
+echo ""
+echo "--- test 5e: the clipboard across X11 and wayland ---"
+
+# clip_says <title> <pattern> <what>: the app of that title said it.
+clip_says() {
+	_cs=0
+	while [ $_cs -lt 100 ]; do
+		grep -aq "'-t' '$1' .*\] $2" "$LOG" 2>/dev/null && break
+		sleep 0.1
+		_cs=$((_cs + 1))
+	done
+	if grep -aq "'-t' '$1' .*\] $2" "$LOG"; then
+		pass "$3"
+	else
+		grep -a "'-t' '$1'" "$LOG" | tail -5 | sed 's/^/    /'
+		fail "$3"
+	fi
+}
+clip_said() {
+	_cs=0
+	while [ $_cs -lt 100 ]; do
+		grep -aq "'-t' '$1' .*\] $2" "$LOG" 2>/dev/null && return 0
+		sleep 0.1
+		_cs=$((_cs + 1))
+	done
+	return 1
+}
+
+key 5 alt
+sleep 1
+key F1 alt shift
+clip_said xa 'OK copy$' || true
+key F2 alt shift
+clip_says wa 'PASTE xs-clip$' "an X11 copy pastes in a wayland window"
+clip_says wa 'PPASTE xs-clip$' "and as its primary (one)"
+key F3 alt shift
+clip_said wb 'OK copy$' || true
+key F4 alt shift
+clip_says xb 'PASTE ws-clip$' "a wayland copy pastes in an X11 window"
+clip_says xb 'PPASTE ws-clip$' "and as its primary (one)"
+key F5 alt shift
+clip_said xr 'OK pcopy$' || true
+key F6 alt shift
+clip_says xq 'PPASTE ' "an X11 copy and select at once: the pastes answer"
+key F3 alt shift
+_cs=0
+while [ $_cs -lt 100 ] && [ "$(grep -ac "'-t' 'wb' .*\] OK copy$" \
+    "$LOG")" -lt 2 ]; do
+	sleep 0.1
+	_cs=$((_cs + 1))
+done
+key F4 alt shift
+_cs=0
+while [ $_cs -lt 100 ] && [ "$(grep -ac "'-t' 'xb' .*\] PASTE ws-clip$" \
+    "$LOG")" -lt 2 ]; do
+	sleep 0.1
+	_cs=$((_cs + 1))
+done
+if [ "$(grep -ac "'-t' 'xb' .*\] PASTE ws-clip$" "$LOG")" -ge 2 ]; then
+	pass "and after it a wayland copy still pastes in an X11 window"
+else
+	grep -a "'-t' 'x[bq]'" "$LOG" | tail -6 | sed 's/^/    /'
+	fail "and after it a wayland copy still pastes in an X11 window"
+fi
+if ! grep -aqE 'Too many open files|EMFILE' "$LOG"; then
+	pass "and nothing ran out of descriptors"
+else
+	grep -aE 'Too many open files|EMFILE' "$LOG" | head -3 | sed 's/^/    /'
+	fail "and nothing ran out of descriptors"
+fi
+
 
 # ── Test 6: mount policy — ro means ro ──────────────────────────────
 #

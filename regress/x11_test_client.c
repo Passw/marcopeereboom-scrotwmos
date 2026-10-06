@@ -23,8 +23,16 @@
  * tooltip, a menu) and says OR_MAPPED; or_unmap unmaps it and says
  * OR_UNMAPPED.
  *
+ * With -e it runs a script of commands, semicolon-separated, once the
+ * main window is mapped, as wl_testapp does: focus waits for the main
+ * window's focus; copy TEXT and pcopy TEXT own CLIPBOARD and PRIMARY
+ * holding TEXT (OK copy, OK pcopy; CLIP_LOST, PRIM_LOST when another
+ * takes it); paste and ppaste wait up to 3 s for an owner with text, read
+ * as UTF8_STRING (PASTE text, PPASTE text, or none).  A command that waits
+ * holds the rest.
+ *
  * Usage: x11_test_client [-C] [-S] [-G] [-L] [-I] [-c RRGGBB] [-t title]
- *                        [-d ms]
+ *                        [-d ms] [-e cmds]
  */
 
 #include <err.h>
@@ -56,6 +64,17 @@ static uint32_t		 fill_color = 0x003366;
 static const char	*win_title = "x11_test";
 static int		 duration_ms = 2000;
 static int		 strut_top;	/* -U: the main window's top strut */
+
+/* -e: the script, where it stopped, and what holds it. */
+#define SEL_TEXT_MAX	256
+#define PASTE_MS	3000
+static char		*script, *script_next;
+static bool		 mapped, focused;
+static enum { HOLD_NONE, HOLD_FOCUS, HOLD_OWNER, HOLD_NOTIFY } hold;
+static xcb_atom_t	 a_clipboard, a_utf8, a_targets, a_xsel;
+static xcb_atom_t	 paste_sel;
+static long		 paste_deadline;
+static char		 clip_text[SEL_TEXT_MAX], prim_text[SEL_TEXT_MAX];
 
 static const char *
 win_name(xcb_window_t w)
@@ -205,6 +224,154 @@ read_command(void)
 	}
 }
 
+static void
+say(const char *s1, const char *s2)
+{
+	printf("%s%s%s\n", s1, s2 != NULL ? " " : "", s2 != NULL ? s2 : "");
+	fflush(stdout);
+}
+
+/* copy, pcopy: own the selection, holding text. */
+static void
+own(xcb_atom_t sel, const char *text)
+{
+	(void)snprintf(sel == XCB_ATOM_PRIMARY ? prim_text : clip_text,
+	    SEL_TEXT_MAX, "%s", text);
+	xcb_set_selection_owner(conn, main_win, sel, XCB_CURRENT_TIME);
+	xcb_flush(conn);
+	say(sel == XCB_ATOM_PRIMARY ? "OK pcopy" : "OK copy", NULL);
+}
+
+/* Another asked for what we own: TARGETS, or the text, or nothing. */
+static void
+answer(xcb_selection_request_event_t *rq)
+{
+	xcb_selection_notify_event_t	 sn;
+	xcb_atom_t			 targets[3];
+	const char			*text;
+
+	text = rq->selection == XCB_ATOM_PRIMARY ? prim_text : clip_text;
+	memset(&sn, 0, sizeof(sn));
+	sn.response_type = XCB_SELECTION_NOTIFY;
+	sn.time = rq->time;
+	sn.requestor = rq->requestor;
+	sn.selection = rq->selection;
+	sn.target = rq->target;
+	sn.property = rq->property != XCB_ATOM_NONE ? rq->property :
+	    rq->target;
+	if (rq->target == a_targets) {
+		targets[0] = a_targets;
+		targets[1] = a_utf8;
+		targets[2] = XCB_ATOM_STRING;
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, rq->requestor,
+		    sn.property, XCB_ATOM_ATOM, 32, 3, targets);
+	} else if (rq->target == a_utf8 || rq->target == XCB_ATOM_STRING)
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, rq->requestor,
+		    sn.property, rq->target, 8, (uint32_t)strlen(text), text);
+	else
+		sn.property = XCB_ATOM_NONE;
+	xcb_send_event(conn, 0, rq->requestor, XCB_EVENT_MASK_NO_EVENT,
+	    (const char *)&sn);
+	xcb_flush(conn);
+}
+
+/* paste, ppaste: once the selection has an owner, ask it. */
+static void
+paste_ask(void)
+{
+	xcb_get_selection_owner_reply_t	*r;
+	xcb_window_t			 owner;
+
+	r = xcb_get_selection_owner_reply(conn,
+	    xcb_get_selection_owner(conn, paste_sel), NULL);
+	owner = r != NULL ? r->owner : XCB_WINDOW_NONE;
+	free(r);
+	if (owner == XCB_WINDOW_NONE) {
+		if (now_ms() < paste_deadline)
+			return;			/* still HOLD_OWNER */
+		say(paste_sel == XCB_ATOM_PRIMARY ? "PPASTE" : "PASTE",
+		    "none");
+		hold = HOLD_NONE;
+		return;
+	}
+	xcb_convert_selection(conn, main_win, paste_sel, a_utf8, a_xsel,
+	    XCB_CURRENT_TIME);
+	xcb_flush(conn);
+	hold = HOLD_NOTIFY;
+}
+
+/*
+ * The owner answered: what it put in our property.  Nothing, before the
+ * deadline, is asked again: a bridge (xwayland-satellite) that took the
+ * selection on our focus may answer the first ask before its source is
+ * in, as no hand pastes that fast.
+ */
+static void
+paste_read(xcb_selection_notify_event_t *sn)
+{
+	xcb_get_property_reply_t	*p;
+	char				 buf[SEL_TEXT_MAX];
+	int				 n;
+	const char			*tag;
+
+	tag = sn->selection == XCB_ATOM_PRIMARY ? "PPASTE" : "PASTE";
+	p = sn->property == XCB_ATOM_NONE ? NULL : xcb_get_property_reply(conn,
+	    xcb_get_property(conn, 1, main_win, sn->property,
+	    XCB_GET_PROPERTY_TYPE_ANY, 0, SEL_TEXT_MAX / 4), NULL);
+	n = p != NULL ? xcb_get_property_value_length(p) : 0;
+	if (n <= 0 && now_ms() < paste_deadline) {
+		free(p);
+		hold = HOLD_OWNER;	/* the main loop asks again */
+		return;
+	}
+	hold = HOLD_NONE;
+	if (n <= 0) {
+		say(tag, "none");
+	} else {
+		if (n > (int)sizeof(buf) - 1)
+			n = (int)sizeof(buf) - 1;
+		memcpy(buf, xcb_get_property_value(p), (size_t)n);
+		buf[n] = '\0';
+		say(tag, buf);
+	}
+	free(p);
+}
+
+/* -e: the next commands, until one holds. */
+static void
+run_script(void)
+{
+	char	*cmd, *arg;
+
+	while (hold == HOLD_NONE && (cmd = script_next) != NULL) {
+		script_next = strchr(cmd, ';');
+		if (script_next != NULL)
+			*script_next++ = '\0';
+		while (*cmd == ' ')
+			cmd++;
+		if ((arg = strchr(cmd, ' ')) != NULL)
+			*arg++ = '\0';
+		if (strcmp(cmd, "focus") == 0) {
+			if (focused)
+				say("OK focus", NULL);
+			else
+				hold = HOLD_FOCUS;
+		} else if (strcmp(cmd, "copy") == 0 && arg != NULL)
+			own(a_clipboard, arg);
+		else if (strcmp(cmd, "pcopy") == 0 && arg != NULL)
+			own(XCB_ATOM_PRIMARY, arg);
+		else if (strcmp(cmd, "paste") == 0 ||
+		    strcmp(cmd, "ppaste") == 0) {
+			paste_sel = cmd[0] == 'p' && cmd[1] == 'p' ?
+			    XCB_ATOM_PRIMARY : a_clipboard;
+			paste_deadline = now_ms() + PASTE_MS;
+			hold = HOLD_OWNER;
+			paste_ask();
+		} else if (*cmd != '\0')
+			say("ERR", cmd);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -212,7 +379,7 @@ main(int argc, char **argv)
 	long			 deadline;
 	int			 ch, screen_num;
 
-	while ((ch = getopt(argc, argv, "CSGLIU:c:t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "CSGLIU:c:t:d:e:")) != -1) {
 		switch (ch) {
 		case 'C':
 			dialog_mode = true;
@@ -242,9 +409,14 @@ main(int argc, char **argv)
 		case 'U':
 			strut_top = atoi(optarg);
 			break;
+		case 'e':
+			if ((script = strdup(optarg)) == NULL)
+				err(1, "strdup");
+			script_next = script;
+			break;
 		default:
 			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L] [-I]"
-			    " [-U rows] [-c RRGGBB] [-t title] [-d ms]\n");
+			    " [-U rows] [-c RRGGBB] [-t title] [-d ms] [-e cmds]\n");
 			return (1);
 		}
 	}
@@ -268,6 +440,10 @@ main(int argc, char **argv)
 		a_take_focus = r ? r->atom : XCB_ATOM_NONE;
 		free(r);
 	}
+	a_clipboard = intern("CLIPBOARD");
+	a_utf8 = intern("UTF8_STRING");
+	a_targets = intern("TARGETS");
+	a_xsel = intern("SWM_XSEL");
 
 	main_win = create_win(640, 480, win_title, XCB_WINDOW_NONE);
 	xcb_flush(conn);
@@ -286,6 +462,7 @@ main(int argc, char **argv)
 					fflush(stdout);
 				} else if (mn->window == main_win) {
 					printf("MAPPED\n");
+					mapped = true;
 					fflush(stdout);
 					if (dialog_mode && !dialog_mapped) {
 						dialog_mapped = true;
@@ -356,6 +533,13 @@ main(int argc, char **argv)
 
 				printf("FOCUS_IN %s\n", win_name(fe->event));
 				fflush(stdout);
+				if (fe->event == main_win) {
+					focused = true;
+					if (hold == HOLD_FOCUS) {
+						hold = HOLD_NONE;
+						say("OK focus", NULL);
+					}
+				}
 				break;
 			}
 			case XCB_FOCUS_OUT: {
@@ -364,6 +548,8 @@ main(int argc, char **argv)
 
 				printf("FOCUS_OUT %s\n", win_name(fe->event));
 				fflush(stdout);
+				if (fe->event == main_win)
+					focused = false;
 				break;
 			}
 			case XCB_KEY_PRESS: {
@@ -404,6 +590,17 @@ main(int argc, char **argv)
 				}
 				break;
 			}
+			case XCB_SELECTION_REQUEST:
+				answer((xcb_selection_request_event_t *)ev);
+				break;
+			case XCB_SELECTION_CLEAR:
+				say(((xcb_selection_clear_event_t *)ev)->selection ==
+				    XCB_ATOM_PRIMARY ? "PRIM_LOST" : "CLIP_LOST", NULL);
+				break;
+			case XCB_SELECTION_NOTIFY:
+				if (hold == HOLD_NOTIFY)
+					paste_read((xcb_selection_notify_event_t *)ev);
+				break;
 			case 0: {
 				/* An X error: say which, or or_map just never
 				 * says OR_MAPPED. */
@@ -423,6 +620,17 @@ main(int argc, char **argv)
 		}
 		if (xcb_connection_has_error(conn))
 			break;
+		if (hold == HOLD_OWNER)
+			paste_ask();
+		else if (hold == HOLD_NOTIFY && now_ms() >= paste_deadline) {
+			/* An owner that never answers: none, not a wait
+			 * for ever. */
+			say(paste_sel == XCB_ATOM_PRIMARY ? "PPASTE" : "PASTE",
+			    "none");
+			hold = HOLD_NONE;
+		}
+		if (mapped && script_next != NULL)
+			run_script();
 		{
 			struct pollfd	pfd[2];
 			long		left;

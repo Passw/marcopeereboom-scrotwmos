@@ -30,7 +30,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 
-PLAN=15
+PLAN=17
 SWM_WL=${1:?usage: test_clipboard.sh <swm-wl> <wl_testapp> <scrotwmd>}
 TESTAPP=${2:?usage: test_clipboard.sh <swm-wl> <wl_testapp> <scrotwmd>}
 SCROTWMD=${3:?usage: test_clipboard.sh <swm-wl> <wl_testapp> <scrotwmd>}
@@ -114,6 +114,7 @@ app a 'focus;copy one-clip'
 wait_lines_above "$WORK/a.log" '^OK copy' 0 50
 app b 'focus;sync;paste;ppaste'
 done_says b '^PASTE one-clip$' "a copy pastes in the next window"
+wait_lines_above "$WORK/b.log" '^PPASTE ' 0 50
 
 # 2. The two are one by default: C's primary pastes from both.
 app c 'focus;pcopy two-prim'
@@ -121,6 +122,7 @@ wait_lines_above "$WORK/c.log" '^OK pcopy' 0 50
 app d 'focus;sync;paste;ppaste'
 done_says d '^PASTE two-prim$' "a primary copy pastes as the clipboard (sync)"
 done_says d '^PPASTE two-prim$' "and as the primary selection"
+wait_lines_above "$WORK/d.log" '^PPASTE ' 0 50
 done_says b '^PPASTE one-clip$' "a clipboard copy pastes as the primary (sync)"
 
 # 3. wayland_clipboard_sync = 0, reloaded: E's primary stays primary.
@@ -155,7 +157,7 @@ APPS=""
 
 WTYPE=$(command -v wtype 2> /dev/null || true)
 if [ -z "$WTYPE" ] || [ ! -x "$SCROTWMD" ]; then
-	skip_note "wtype or scrotwmd not available" 8
+	skip_note "wtype or scrotwmd not available" 10
 	tally_done
 fi
 
@@ -253,7 +255,8 @@ says sd 'PASTE s-prim$' "in a session, a primary copy pastes as the clipboard"
 # Session two sees none of it.
 key 3 alt
 key e alt shift
-if said se 'PPASTE ' && grep -aq "'-t' 'se' .*\] PASTE none$" \
+if wait_lines_above "$WORK/wm.log" "'-t' 'se' .*\] PPASTE " 0 100 &&
+    grep -aq "'-t' 'se' .*\] PASTE none$" \
     "$WORK/wm.log" && grep -aq "'-t' 'se' .*\] PPASTE none$" \
     "$WORK/wm.log"; then
 	pass "another session pastes nothing of it"
@@ -295,6 +298,58 @@ if ! grep -aqE 'Assertion|Aborted|core dumped' "$WORK/wm.log"; then
 else
 	grep -aE 'Assertion|Aborted|core dumped' "$WORK/wm.log" | sed 's/^/    /'
 	fail "the sessions' compositors end clean"
+fi
+
+
+# --- X11 in the dom0: wlroots' xwm relays X11 selections ----------------
+#
+# An X11 client that copies and at once selects: the bridge waits for
+# the two to settle, so the xwm never serves a selection from itself (it
+# ran out of pipes when the bridge acted at once).  Both paste the last.
+
+X11C="$(dirname "$TESTAPP")/x11_test_client"
+if ! command -v Xwayland > /dev/null 2>&1 || [ ! -x "$X11C" ]; then
+	skip_note "Xwayland or x11_test_client not available" 2
+	tally_done
+fi
+conf ""
+: > "$WORK/wm.log"
+env -i PATH=/usr/bin:/bin HOME="$WORK" WLR_BACKENDS=headless \
+    WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
+    "$SWM_WL" -f "$WORK/c.conf" > "$WORK/wm.log" 2>&1 &
+WM_PID=$!
+XD=""
+_i=0
+while [ $_i -lt 100 ]; do
+	XD=$(sed -n 's/.*XWayland ready on \(:[0-9]*\).*/\1/p' \
+	    "$WORK/wm.log" | head -1)
+	[ -n "$XD" ] && break
+	sleep 0.1
+	_i=$((_i + 1))
+done
+xapp() {
+	env -u WAYLAND_DISPLAY DISPLAY="$XD" XDG_RUNTIME_DIR="$WORK" \
+	    "$X11C" -t "$1" -d 15000 -e "$2" > "$WORK/$1.log" 2>&1 &
+	APPS="$APPS $!"
+}
+xapp xr 'focus;copy xr-clip;pcopy xr-prim'
+wait_lines_above "$WORK/xr.log" '^OK pcopy' 0 50
+xapp xq 'focus;paste;ppaste'
+wait_lines_above "$WORK/xq.log" '^PPASTE ' 0 100
+xapp xs 'focus;paste;ppaste'
+if wait_lines_above "$WORK/xs.log" '^PPASTE ' 0 100 &&
+    grep -q '^PASTE xr-prim$' "$WORK/xs.log" &&
+    grep -q '^PPASTE xr-prim$' "$WORK/xs.log"; then
+	pass "X11: a copy then a select at once, both paste the select"
+else
+	sed 's/^/    /' "$WORK/xq.log" "$WORK/xs.log"
+	fail "X11: a copy then a select at once, both paste the select"
+fi
+if ! grep -aq 'Too many open files' "$WORK/wm.log"; then
+	pass "X11: and the compositor ran out of nothing"
+else
+	grep -a 'Too many open files' "$WORK/wm.log" | head -2 | sed 's/^/    /'
+	fail "X11: and the compositor ran out of nothing"
 fi
 
 tally_done

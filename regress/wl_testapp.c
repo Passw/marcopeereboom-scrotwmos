@@ -74,6 +74,7 @@
 
 #define _GNU_SOURCE	/* strlcpy, accept4, POSIX 2008 on glibc */
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -1081,13 +1082,97 @@ static const struct zwp_primary_selection_source_v1_listener psrc_listener = {
 	.cancelled = psrc_cancelled,
 };
 
+/*
+ * The text types, as a toolkit offers them and in the order one takes
+ * them: an X11 owner (xwayland-satellite, the xwm) names its own.  An
+ * offer keeps the ones it was offered as a mask, its user data.
+ */
+static const char *const text_mimes[] = { CLIP_MIME, "UTF8_STRING",
+    "text/plain", "STRING", "TEXT" };
+#define N_TEXT_MIMES	(sizeof(text_mimes) / sizeof(text_mimes[0]))
+
+static unsigned
+mime_bit(const char *mime)
+{
+	size_t	i;
+
+	for (i = 0; i < N_TEXT_MIMES; i++)
+		if (strcmp(mime, text_mimes[i]) == 0)
+			return (1U << i);
+	return (0);
+}
+
+/* The best text type in mask, or NULL. */
+static const char *
+mime_pick(const unsigned *mask)
+{
+	size_t	i;
+
+	for (i = 0; mask != NULL && i < N_TEXT_MIMES; i++)
+		if (*mask & (1U << i))
+			return (text_mimes[i]);
+	return (NULL);
+}
+
+static void
+doffer_offer(void *data, struct wl_data_offer *offer, const char *mime)
+{
+	(void)offer;
+	*(unsigned *)data |= mime_bit(mime);
+}
+
+static void
+doffer_source_actions(void *data, struct wl_data_offer *offer, uint32_t a)
+{
+	(void)data;
+	(void)offer;
+	(void)a;
+}
+
+static void
+doffer_action(void *data, struct wl_data_offer *offer, uint32_t a)
+{
+	(void)data;
+	(void)offer;
+	(void)a;
+}
+
+static const struct wl_data_offer_listener doffer_listener = {
+	.offer = doffer_offer,
+	.source_actions = doffer_source_actions,
+	.action = doffer_action,
+};
+
+static void
+poffer_offer(void *data, struct zwp_primary_selection_offer_v1 *offer,
+    const char *mime)
+{
+	(void)offer;
+	*(unsigned *)data |= mime_bit(mime);
+}
+
+static const struct zwp_primary_selection_offer_v1_listener poffer_listener = {
+	.offer = poffer_offer,
+};
+
+static void
+drop_doffer(struct wl_data_offer *offer)
+{
+	free(wl_data_offer_get_user_data(offer));
+	wl_data_offer_destroy(offer);
+}
+
 static void
 ddev_data_offer(void *data, struct wl_data_device *dev,
     struct wl_data_offer *offer)
 {
+	unsigned	*mask;
+
 	(void)data;
 	(void)dev;
-	(void)offer;
+	if ((mask = calloc(1, sizeof(*mask))) == NULL)
+		err(1, "calloc");
+	wl_data_offer_add_listener(offer, &doffer_listener, mask);
 }
 
 static void
@@ -1102,7 +1187,7 @@ ddev_enter(void *data, struct wl_data_device *dev, uint32_t serial,
 	(void)x;
 	(void)y;
 	if (offer != NULL)
-		wl_data_offer_destroy(offer);
+		drop_doffer(offer);
 }
 
 static void
@@ -1138,7 +1223,7 @@ ddev_selection(void *data, struct wl_data_device *dev,
 	(void)data;
 	(void)dev;
 	if (clip_offer != NULL)
-		wl_data_offer_destroy(clip_offer);
+		drop_doffer(clip_offer);
 	clip_offer = offer;
 }
 
@@ -1155,9 +1240,14 @@ static void
 pdev_data_offer(void *data, struct zwp_primary_selection_device_v1 *dev,
     struct zwp_primary_selection_offer_v1 *offer)
 {
+	unsigned	*mask;
+
 	(void)data;
 	(void)dev;
-	(void)offer;
+	if ((mask = calloc(1, sizeof(*mask))) == NULL)
+		err(1, "calloc");
+	zwp_primary_selection_offer_v1_add_listener(offer, &poffer_listener,
+	    mask);
 }
 
 static void
@@ -1166,8 +1256,10 @@ pdev_selection(void *data, struct zwp_primary_selection_device_v1 *dev,
 {
 	(void)data;
 	(void)dev;
-	if (prim_offer != NULL)
+	if (prim_offer != NULL) {
+		free(zwp_primary_selection_offer_v1_get_user_data(prim_offer));
 		zwp_primary_selection_offer_v1_destroy(prim_offer);
+	}
 	prim_offer = offer;
 }
 
@@ -1198,6 +1290,7 @@ own_selection(bool primary, const char *text)
 {
 	struct wl_data_source			*src;
 	struct zwp_primary_selection_source_v1	*psrc;
+	size_t					 i;
 
 	if (primary ? pdev == NULL : ddev == NULL) {
 		emit("ERR %s: no %s device", primary ? "pcopy" : "copy",
@@ -1210,14 +1303,17 @@ own_selection(bool primary, const char *text)
 		    pdm);
 		zwp_primary_selection_source_v1_add_listener(psrc,
 		    &psrc_listener, NULL);
-		zwp_primary_selection_source_v1_offer(psrc, CLIP_MIME);
+		for (i = 0; i < N_TEXT_MIMES; i++)
+			zwp_primary_selection_source_v1_offer(psrc,
+			    text_mimes[i]);
 		zwp_primary_selection_device_v1_set_selection(pdev, psrc,
 		    kbd_serial);
 	} else {
 		(void)strlcpy(clip_text, text, sizeof(clip_text));
 		src = wl_data_device_manager_create_data_source(ddm);
 		wl_data_source_add_listener(src, &src_listener, NULL);
-		wl_data_source_offer(src, CLIP_MIME);
+		for (i = 0; i < N_TEXT_MIMES; i++)
+			wl_data_source_offer(src, text_mimes[i]);
 		wl_data_device_set_selection(ddev, src, kbd_serial);
 	}
 	emit("OK %s", primary ? "pcopy" : "copy");
@@ -1225,38 +1321,61 @@ own_selection(bool primary, const char *text)
 
 /*
  * paste or ppaste: ask the selection's owner for its text into a pipe
- * the main loop reads; PASTE (PPASTE) text, or none when no one owns
- * it.  The main loop says it once the owner closes its end.
+ * the main loop reads; PASTE (PPASTE) text.  Nothing there, or nothing
+ * read, is asked again until PASTE_MS is out, then none: a bridge (the
+ * sync, xwayland-satellite) may still be filling the selection in.
  */
-static void
-start_paste(bool primary)
-{
-	int	p[2];
+static bool	paste_primary;
+static long	paste_retry_at;
 
-	paste_tag = primary ? "PPASTE" : "PASTE";
-	if (paste_fd >= 0) {
-		emit("ERR %s: a paste is in flight", paste_tag);
-		return;
-	}
-	if (primary ? prim_offer == NULL : clip_offer == NULL) {
+static void
+paste_try(void)
+{
+	const char	*mime;
+	int		 p[2];
+
+	if (paste_primary)
+		mime = prim_offer == NULL ? NULL : mime_pick(
+		    zwp_primary_selection_offer_v1_get_user_data(prim_offer));
+	else
+		mime = clip_offer == NULL ? NULL :
+		    mime_pick(wl_data_offer_get_user_data(clip_offer));
+	if (mime == NULL) {
+		if (now_ms() < paste_deadline) {
+			paste_retry_at = now_ms() + 100;
+			return;			/* still WAIT_PASTE */
+		}
+		waiting = WAIT_NONE;
 		emit("%s none", paste_tag);
 		return;
 	}
 	if (pipe(p) != 0) {
+		waiting = WAIT_NONE;
 		emit("ERR %s: pipe", paste_tag);
 		return;
 	}
-	if (primary)
-		zwp_primary_selection_offer_v1_receive(prim_offer, CLIP_MIME,
-		    p[1]);
+	if (paste_primary)
+		zwp_primary_selection_offer_v1_receive(prim_offer, mime, p[1]);
 	else
-		wl_data_offer_receive(clip_offer, CLIP_MIME, p[1]);
+		wl_data_offer_receive(clip_offer, mime, p[1]);
 	close(p[1]);
 	wl_display_flush(display);
 	paste_fd = p[0];
 	paste_len = 0;
+}
+
+static void
+start_paste(bool primary)
+{
+	if (waiting == WAIT_PASTE) {
+		emit("ERR %s: a paste is in flight", paste_tag);
+		return;
+	}
+	paste_tag = primary ? "PPASTE" : "PASTE";
+	paste_primary = primary;
 	paste_deadline = now_ms() + PASTE_MS;
 	waiting = WAIT_PASTE;
+	paste_try();
 }
 
 /* The pipe readable, or the paste out of time: say what came. */
@@ -1277,6 +1396,10 @@ read_paste(bool timed_out)
 	paste_buf[paste_len] = '\0';
 	close(paste_fd);
 	paste_fd = -1;
+	if (!timed_out && paste_len == 0 && now_ms() < paste_deadline) {
+		paste_retry_at = now_ms() + 100;
+		return;				/* still WAIT_PASTE */
+	}
 	waiting = WAIT_NONE;
 	if (timed_out)
 		emit("%s timeout", paste_tag);
@@ -1703,6 +1826,9 @@ main(int argc, char **argv)
 			read_paste(false);
 		else if (paste_fd >= 0 && now_ms() >= paste_deadline)
 			read_paste(true);
+		else if (waiting == WAIT_PASTE && paste_fd < 0 &&
+		    now_ms() >= paste_retry_at)
+			paste_try();
 		/* -e: what a focus or a paste held, once it is done. */
 		if (mapped && startup_cmds != NULL && waiting == WAIT_NONE)
 			run_startup_cmds();

@@ -1271,7 +1271,7 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
+check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
@@ -1344,7 +1344,7 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
 	@sh test_container_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
