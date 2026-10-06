@@ -69,7 +69,7 @@
 
 /* The tabs and the title bar: each panel's name. */
 static const char	*panel_name[11] = {
-	"", "help", "top", "log", "alerts", "network", "disks", "devices",
+	"", "help", "top", "log", "alerts", "network", "disks", "usb",
 	"machine", "about", "power"
 };
 
@@ -1132,7 +1132,7 @@ f6_detail_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  and %d more", f6p_more);
 }
 /*
- * F7 devices: the dom0's devices, named.  The input devices
+ * F7 usb: the dom0's devices.  The input devices
  * the compositor was handed, from its record (main.c): each its name --
  * the device's own words, escaped when drawn: a BadUSB names itself what
  * it likes -- its kind, where it is plugged (its phys), when it came,
@@ -1140,7 +1140,13 @@ f6_detail_line(char *raw, size_t len, int idx)
  * newest first.  Then the USB devices, not the hubs but a waiting one,
  * each its port,
  * vendor and product and class, not its name (its lock, f7_line) and no
- * time (a sysfs node's times move).  Then the outputs, each its name,
+ * time (a sysfs node's times move).  A device of class 00 or ef
+ * (miscellaneous) says nothing by its class: its interfaces' classes are
+ * shown, every configuration's, from its descriptors as the kernel cached
+ * them at enumeration -- read without the device's lock, a waiting one's
+ * too: what an accept binds.  A class not known, or none read: "unknown".
+ * Then the
+ * outputs, each its name,
  * make and model, mode, scale and place, and the one with the focus.
  * Nothing from inside a world.  One row apart, sampled on open.  Its scan
  * is s: it asks the monitor for a 30 s window, and the USB
@@ -1156,6 +1162,8 @@ f6_detail_line(char *raw, size_t len, int idx)
 #define F7_USBS		6
 #define F7_OUTS		4
 #define F7_LINES	29
+#define F7_IFCLS	4	/* a class 00 or ef device's interfaces' */
+#define F7_DESC		4096	/* its descriptors read, at most */
 
 struct f7_in {
 	char		name[64];
@@ -1168,6 +1176,9 @@ struct f7_in {
 struct f7_usb {
 	char		port[NAME_MAX + 1];
 	unsigned int	vid, pid, cls;
+	unsigned char	ifcls[F7_IFCLS]; /* class 00, ef: its interfaces' */
+	int		nif;		/* ifcls held */
+	bool		ifmore;		/* more than ifcls, or unread */
 	bool		waiting;	/* unauthorized: no driver yet */
 	bool		removed;	/* waiting, F7 put it out */
 };
@@ -1218,8 +1229,11 @@ f7_sample(void)
 	struct f7_usb			 u;
 	struct dirent			*de;
 	DIR				*d;
+	FILE				*f;
+	unsigned char			 db[F7_DESC];
 	char				 path[PATH_MAX], v[16], w[4];
-	int				 i, j, n;
+	size_t				 dn, o;
+	int				 i, j, k, n;
 
 	/* The record, newest first: a device refused now is never "more". */
 	rec = input_recs(&n);
@@ -1291,6 +1305,38 @@ f7_sample(void)
 			    "/sys/bus/usb/devices/%s/idProduct", de->d_name);
 			f7_read(path, v, sizeof(v));
 			f7u[i].pid = (unsigned int)strtoul(v, NULL, 16);
+			/*
+			 * Class 00 or ef: each interface descriptor's class,
+			 * every configuration's, each once.  The device
+			 * descriptor first (18 bytes), then each
+			 * configuration's, each descriptor its length and
+			 * its type first.
+			 */
+			f7u[i].nif = 0;
+			f7u[i].ifmore = false;
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/usb/devices/%s/descriptors", de->d_name);
+			if ((f7u[i].cls != 0x00 && f7u[i].cls != 0xef) ||
+			    (f = fopen(path, "re")) == NULL)
+				continue;
+			dn = fread(db, 1, sizeof(db), f);
+			(void)fclose(f);
+			f7u[i].ifmore = dn == sizeof(db);
+			for (o = 18; o + 2 <= dn && db[o] >= 2; o += db[o]) {
+				if (db[o + 1] != 0x04 || db[o] < 9 ||
+				    o + 9 > dn)
+					continue;
+				for (k = 0; k < f7u[i].nif &&
+				    f7u[i].ifcls[k] != db[o + 5]; k++)
+					;
+				if (k < f7u[i].nif)
+					continue;
+				if (f7u[i].nif == F7_IFCLS) {
+					f7u[i].ifmore = true;
+					break;
+				}
+				f7u[i].ifcls[f7u[i].nif++] = db[o + 5];
+			}
 		}
 		(void)closedir(d);
 	}
@@ -1335,31 +1381,47 @@ f7_sample(void)
 	}
 }
 
-/* A USB device's class (usb.org's base class codes), in words. */
+/* A USB device's or interface's class (usb.org's base class codes). */
 static const char *
 f7_class(unsigned int cls)
 {
 	switch (cls) {
-	case 0x00:
-		return ("each interface its own");
+	case 0x01:
+		return ("audio");
 	case 0x02:
 		return ("communications");
 	case 0x03:
 		return ("human interface");
+	case 0x05:
+		return ("physical");
 	case 0x06:
 		return ("image");
 	case 0x07:
 		return ("printer");
 	case 0x08:
 		return ("mass storage");
+	case 0x09:
+		return ("hub");
 	case 0x0a:
 		return ("cdc data");
 	case 0x0b:
 		return ("smart card");
+	case 0x0d:
+		return ("content security");
 	case 0x0e:
 		return ("video");
+	case 0x0f:
+		return ("healthcare");
+	case 0x10:
+		return ("audio/video");
 	case 0x11:
 		return ("billboard");
+	case 0x12:
+		return ("usb-c bridge");
+	case 0x13:
+		return ("bulk display");
+	case 0x3c:
+		return ("i3c");
 	case 0xdc:
 		return ("diagnostic");
 	case 0xe0:
@@ -1371,7 +1433,7 @@ f7_class(unsigned int cls)
 	case 0xff:
 		return ("vendor's own");
 	default:
-		return ("-");
+		return ("unknown");
 	}
 }
 
@@ -1388,8 +1450,9 @@ f7_line(char *raw, size_t len, int idx)
 	const struct f7_in	*in;
 	const struct f7_usb	*u;
 	const struct f7_out	*o;
-	char			 came[32];
+	char			 came[32], cls[F7_IFCLS * 24];
 	uint64_t		 s, now;
+	int			 i;
 
 	now = f2_now_ms();
 	if (idx == 0 && now < f7_scan_until)
@@ -1421,8 +1484,8 @@ f7_line(char *raw, size_t len, int idx)
 	} else if (idx == 2 + F7_INPUTS && f7i_n > F7_INPUTS)
 		(void)snprintf(raw, len, "  and %d more", f7i_n - F7_INPUTS);
 	else if (idx == 14)
-		(void)snprintf(raw, len, "  %-12s %-9s %s", "usb", "id",
-		    "class");
+		(void)snprintf(raw, len, "  %-12s %-9s %-18s %s", "usb", "id",
+		    "state", "class");
 	else if (idx == 15 && f7u_n == 0)
 		(void)snprintf(raw, len, "  no USB devices");
 	else if (idx >= 15 && idx - 15 < f7u_n) {
@@ -1432,11 +1495,18 @@ f7_line(char *raw, size_t len, int idx)
 		 * seconds a transfer -- on the compositor's loop.
 		 */
 		u = &f7u[idx - 15];
-		(void)snprintf(raw, len, "%c %-12.12s %04x:%04x %02x %s%s",
+		cls[0] = '\0';
+		for (i = 0; i < u->nif; i++)
+			(void)snprintf(cls + strlen(cls), sizeof(cls) -
+			    strlen(cls), "%s%s", i > 0 ? ", " : "",
+			    f7_class(u->ifcls[i]));
+		(void)snprintf(raw, len,
+		    "%c %-12.12s %04x:%04x %-18s %02x %s%s",
 		    idx - 15 == f7_sel ? '>' : ' ', u->port, u->vid & 0xffff,
-		    u->pid & 0xffff, u->cls & 0xff, f7_class(u->cls),
-		    u->removed ? "    removed" : u->waiting ?
-		    "    waiting: no driver" : "");
+		    u->pid & 0xffff, u->removed ? "removed" : u->waiting ?
+		    "waiting: no driver" : "", u->cls & 0xff, u->cls != 0x00 &&
+		    u->cls != 0xef ? f7_class(u->cls) : u->nif > 0 ? cls :
+		    "unknown", u->ifmore ? ", more" : "");
 	} else if (idx == 15 + F7_USBS && f7u_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f7u_more);
 	else if (idx == 23)
@@ -2482,7 +2552,7 @@ static const char *const	f1_panels[] = {
 	"F4   alerts: each taken apart",
 	"F5   network: the uplink, the net VM, the sessions",
 	"F6   disks: reads, writes, mounts; Enter opens one",
-	"F7   devices: USB, a scan, accept and remove",
+	"F7   usb: a scan, accept and remove; the inputs, the outputs",
 	"F8   machine: cpu, heat, fans, memory, battery",
 	"F9   about",
 	"F10  power: lock, sleep, reboot, power off",

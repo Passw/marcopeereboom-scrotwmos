@@ -68,6 +68,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -1134,12 +1135,102 @@ fan_line_len(void)
 	}
 	return (n == 0 ? 33 : len + 4);
 }
+
+/*
+ * The length, in cells, of F7's USB row row (0 the first) on this host,
+ * 0 for none: its device in the directory's order, not an interface,
+ * not a hub (the test boxes' are authorized: none waiting; six at
+ * most).  47 cells to the class's two digits and a space, then the
+ * class in f7_class's words ("unknown" for a class it has none for), or
+ * for class 00 or ef its interfaces' classes, every configuration's,
+ * each once, four at most, joined by ", ", then ", more" past four;
+ * "unknown" when none is read.
+ */
+static int
+usb_line_len(int row)
+{
+	static const char	*word[] = { "01audio", "02communications",
+				    "03human interface", "05physical",
+				    "06image", "07printer", "08mass storage",
+				    "09hub", "0acdc data", "0bsmart card",
+				    "0dcontent security", "0evideo",
+				    "0fhealthcare", "10audio/video",
+				    "11billboard", "12usb-c bridge",
+				    "13bulk display", "3ci3c", "dcdiagnostic",
+				    "e0wireless", "efmiscellaneous",
+				    "feapplication", "ffvendor's own" };
+	unsigned char		 db[4096];
+	char			 path[PATH_MAX], v[16];
+	struct dirent		*de;
+	DIR			*d;
+	FILE			*f;
+	size_t			 dn, o, w;
+	unsigned int		 cls[4];
+	int			 i, k, n = 0, len = 47, more = 0;
+
+	if ((d = opendir("/sys/bus/usb/devices")) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL) {
+		if (strchr(de->d_name, '-') == NULL ||
+		    strchr(de->d_name, ':') != NULL)
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/usb/devices/%s/bDeviceClass", de->d_name);
+		sys_line(path, v, sizeof(v));
+		if (v[0] != '\0' && strtoul(v, NULL, 16) != 0x09 &&
+		    row-- == 0)
+			break;
+	}
+	if (de == NULL) {
+		(void)closedir(d);
+		return (0);
+	}
+	cls[n++] = (unsigned int)strtoul(v, NULL, 16);
+	if (cls[0] == 0x00 || cls[0] == 0xef) {
+		n = 0;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/usb/devices/%s/descriptors", de->d_name);
+		if ((f = fopen(path, "re")) != NULL) {
+			dn = fread(db, 1, sizeof(db), f);
+			(void)fclose(f);
+			more = dn == sizeof(db);
+			for (o = 18; o + 2 <= dn && db[o] >= 2; o += db[o]) {
+				if (db[o + 1] != 0x04 || db[o] < 9 ||
+				    o + 9 > dn)
+					continue;
+				for (k = 0; k < n && cls[k] != db[o + 5]; k++)
+					;
+				if (k < n)
+					continue;
+				if (n == 4) {
+					more = 1;
+					break;
+				}
+				cls[n++] = db[o + 5];
+			}
+		}
+		if (n == 0)
+			len += 7;			/* "unknown" */
+	}
+	(void)closedir(d);
+	for (i = 0; i < n; i++) {
+		len += i > 0 ? 2 : 0;
+		for (w = 0; w < sizeof(word) / sizeof(word[0]) &&
+		    strtoul((char [3]){ word[w][0], word[w][1], '\0' }, NULL,
+		    16) != cls[i]; w++)
+			;
+		len += w < sizeof(word) / sizeof(word[0]) ?
+		    (int)strlen(word[w] + 2) : 7;	/* "unknown" */
+	}
+	return (len + (more ? 6 : 0));
+}
 /*
  * F7, one row apart: its first USB device, line 15, row 19: y 382..398
  * (the test boxes have one); its first output, line 24, row 28: y
  * 562..578, a headless one here.  The old F7's last line was row 17.
  */
 #define F7_USB		382, 398
+#define F7_USB_Y0	382	/* its first row's top; a row is 20 pixels */
 #define F7_OUTPUT	562, 578
 
 /*
@@ -1316,7 +1407,7 @@ panel_legs(void)
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
-	int	fi, fo, g = 0, i, nk, nl;
+	int	fi, fo, g = 0, i, nk, nl, ok, r, y;
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/p.log", work);
@@ -1440,11 +1531,28 @@ panel_legs(void)
 	    "Esc goes back to the disks, and Esc again closes");
 	check(alt("F7") == 0 && seen(log, "panel 7: open", 0) &&
 	    green("p7") == 1 && rows("p7usb", F7_USB) == 1 &&
-	    rows("p7out", F7_OUTPUT) == 1 &&
-	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
-	    seen(log, "panel 7: closed", 0),
-	    "MOD+F7 names devices: a USB device's row and an output's; Esc "
-	    "closes");
+	    rows("p7out", F7_OUTPUT) == 1,
+	    "MOD+F7 draws usb: a device's row and an output's");
+	/*
+	 * F7's first two USB rows, 20 pixels apart, end where this host's
+	 * devices' classes end, a class 00 or ef device's its interfaces'
+	 * classes: each row's last cells lit and none past them, to the
+	 * cell.  A row with no device is not looked at.
+	 */
+	for (ok = 1, r = 0; r < 2; r++) {
+		i = usb_line_len(r);
+		y = F7_USB_Y0 + 20 * r;
+		if (i > 0)
+			ok = ok && cells(r ? "p7usb1end" : "p7usb0end",
+			    (F8_TEXT_COL + i - 3) * 10, y,
+			    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
+			    cells(r ? "p7usb1past" : "p7usb0past",
+			    (F8_TEXT_COL + i) * 10, y, 1270, y + 16) == 0;
+	}
+	check(ok, "F7 names a USB device's class, a class 00 or ef one's by "
+	    "its interfaces");
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 7: closed", 0), "Esc closes F7");
 	check(alt("F8") == 0 && seen(log, "panel 8: open", 0) &&
 	    green("p8") == 1, "MOD+F8 draws machine");
 	/* Its cpu graph needs two of the rings' seconds: wait for it. */
