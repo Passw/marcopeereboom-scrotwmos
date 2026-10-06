@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=69
+PLAN=70
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
