@@ -56,13 +56,15 @@
 #     userspace, so none of its DMA reaches the IOMMU; nothing is claimed
 #     for it.
 #   the share (ab only): its monitor mounts it once, and no other world's
-#     mounts one; on the first slot ab's three sessions -- its own
-#     container, /share bound in, and two VMs, vm1 and vm2, /share over
-#     virtio-fs (FUSE) -- each write and read /share (MOD+Shift+F8), read
-#     back off the home: root's, group 510000, 2770, a file of each the
-#     group's, the others' read and appended to, and one its own, the
-#     others denied.  Two VMs beside the container and the net VM: the
-#     dom0 has 6 GiB.
+#     mounts one; vm3, an ab session not put in it, is given no route to
+#     it (no share on its VM's command line, no virtio-fs device); on the
+#     first slot ab's three sessions in it -- its own container, /share
+#     bound in, and two VMs, vm1 and vm2, /share over virtio-fs (FUSE) --
+#     each write and read /share (MOD+Shift+F8), read back off the home:
+#     root's, group 510000 named share, 2770, every owner by its session's
+#     name, a file of each the group's, the others' read and appended to,
+#     and one its own, the others denied.  Three VMs beside the container
+#     and the net VM: the dom0 has 6 GiB.
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
@@ -91,6 +93,14 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
+# ab's sessions in its share, uid:name, as run-install-proof.sh plans
+# them: its own and vm1 and vm2 (vm3 is not in it); the probes name their
+# files by uid.  The list a VM in it is told (swm_share_peers=).
+SHARED="500001:ab 500002:vm1 500003:vm2"
+SHARE_GID=510000	# APPLIANCE_SHARE_GID
+PEERS=$(echo "$SHARED" | awk '{ for (i = 1; i <= NF; i++) {
+	split($i, p, ":")
+	printf "%s%s:%s", (i > 1 ? "," : ""), p[2], p[1] } }')
 # username:session:isolation -- as run-install-proof.sh
 # plans them and the installer lays them down.
 SLOTS="marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container"
@@ -320,31 +330,41 @@ stale_why() {
 	done
 }
 
-# <share probe>: ab's three sessions -- its own, a container with /share
-# bound in (uid 500001), and vm1 and vm2 (500002, 500003), /share over
-# virtio-fs (FUSE) -- each in /share by MOD+Shift+F8 (ab, vm1, vm2, vm1,
-# ab), its files named by its uid: the share root's, group 510000, 2770;
-# each session in that group; each one's files its own uid's, the group's;
-# its .pub (660) read and appended to by both others (ab's holds both VMs'
-# lines), its .priv (600) neither read nor written by either.  Why not, or
-# nothing.
+# <share probe>: ab's three sessions in its share -- its own, a container
+# with /share bound in (uid 500001), and vm1 and vm2 (500002, 500003),
+# /share over virtio-fs (FUSE) -- each in /share by MOD+Shift+F8 (ab, vm1,
+# vm2, vm1, ab), its files named by its uid: the share root's, group
+# 510000, 2770; each session in that group; each one's files its own
+# uid's, the group's; every owner seen by its session's name and the group
+# as share; its .pub (660) read and appended to by both others (ab's holds
+# both VMs' lines), its .priv (600) neither read nor written by either.
+# Why not, or nothing.
 share_why() {
 	[ -s "$1" ] || { echo "no share probe from the session"; return; }
-	awk '
+	awk -v shared="$SHARED" -v gid="$SHARE_GID" '
+	BEGIN { k = split(shared, sh, " ")
+		for (i = 1; i <= k; i++) {
+			split(sh[i], p, ":")
+			nm[p[1]] = p[2]
+		}
+		split(sh[1], p, ":")
+		own = p[1] }
 	function who(f) { sub(/\.[a-z]+$/, "", f); return f }
 	$1 == "who" { s = $2; seen[s] = 1; g = 0
-		for (i = 3; i <= NF; i++) if ($i == 510000) g = 1
+		for (i = 3; i <= NF; i++) if ($i == gid) g = 1
 		if (!g) bad = bad " " s ":group"
 		next }
-	$1 == "." { if ($0 != ". 0 510000 2770") bad = bad " " s ":dir"
+	$1 == "." { if ($0 != ". 0 " gid " 2770 root share")
+			bad = bad " " s ":dir"
 		next }
-	NF == 4 && $1 ~ /^[0-9]+\.(pub|priv)$/ {
-		if ($2 != who($1) || $3 != 510000 ||
-		    $4 != ($1 ~ /pub$/ ? 660 : 600))
+	NF == 6 && $1 ~ /^[0-9]+\.(pub|priv)$/ {
+		if ($2 != who($1) || $3 != gid ||
+		    $4 != ($1 ~ /pub$/ ? 660 : 600) || $5 != nm[$2] ||
+		    $6 != "share")
 			bad = bad " " s ":" $1
 		next }
 	($1 == "r" || $1 == "w") && who($2) == s {
-		if ($1 == "r" && $2 == "500001.pub")
+		if ($1 == "r" && $2 == own ".pub")
 			abpub = $0
 		next }
 	($1 == "r" || $1 == "w") && $2 ~ /\.pub$/ { n[s, who($2), $1]++
@@ -354,20 +374,59 @@ share_why() {
 		next }
 	{ bad = bad " " s ":" $1 }
 	END {
-		split("500001 500002 500003", u, " ")
-		for (i = 1; i <= 3; i++) {
+		nu = split(shared, u, " ")
+		for (i = 1; i <= nu; i++)
+			sub(/:.*/, "", u[i])
+		for (i = 1; i <= nu; i++) {
 			if (!seen[u[i]])
 				bad = bad " " u[i] ":no-probe"
-			for (j = 1; j <= 3; j++)
+			for (j = 1; j <= nu; j++)
 				if (i != j && (!n[u[i], u[j], "r"] ||
 				    !n[u[i], u[j], "w"] ||
 				    n[u[i], u[j], "d"] < 2))
 					bad = bad " " u[i] "-" u[j]
 		}
-		if (abpub !~ / 500002( |$)/ || abpub !~ / 500003( |$)/)
-			bad = bad " 500001.pub:no-vm-lines"
+		for (i = 2; i <= nu; i++)
+			if (abpub !~ (" " u[i] "( |$)"))
+				bad = bad " " own ".pub:no-" u[i]
 		if (bad != "")
 			print "the share:" bad
+	}' "$1"
+}
+
+# <chmod probe>: ab's three sessions in its share, each by MOD+Shift+F7
+# (ab, vm1, vm2, vm1, ab; files by uid), the same over the bind and over
+# FUSE: its own file chmod 640 and chgrp to its own group (allowed in
+# both), seen so; chgrp to 0 refused; back to the
+# share's; every other's chmod and chgrp refused; every file 640 the
+# share's at each session's last.  Why not, or nothing.
+cg_why() {
+	[ -s "$1" ] || { echo "no chmod probe from the session"; return; }
+	awk -v shared="$SHARED" -v gid="$SHARE_GID" '
+	match($0, /[0-9]+\.cg/) { f = substr($0, RSTART, RLENGTH) }
+	/^chmod: .*Operation not permitted$/ { m[f]++; next }
+	/^chgrp: .*Operation not permitted$/ { g[f]++; next }
+	NF == 3 && $1 ~ /^[0-9]+\.cg$/ && $2 == 640 {
+		if ($3 == gid)
+			fin[$1]++
+		else if ($3 "" == substr($1, 1, length($1) - 3))
+			own[$1]++
+		else
+			bad = bad " " $1 ":" $3
+		next }
+	{ bad = bad " ?" $1 }
+	END {
+		nu = split(shared, u, " ")
+		for (i = 1; i <= nu; i++) {
+			sub(/:.*/, "", u[i])
+			f = u[i] ".cg"
+			if (own[f] != 1 || m[f] != 2 || g[f] != 3 ||
+			    fin[f] != 3)
+				bad = bad " " f ":own" own[f] "/chmod" m[f] \
+				    "/chgrp" g[f] "/end" fin[f]
+		}
+		if (bad != "")
+			print "chmod and chgrp:" bad
 	}' "$1"
 }
 
@@ -407,9 +466,9 @@ boot_world() {
 		    --want ", in a netns of its own" \
 		    --want "session ab: nat, on the switch: the net VM routes it" \
 		    --nogo "uplink auto: no wired NIC" \
-		    --until "session vm2: launched"
-		# The compositor launches ab, vm1, vm2 in turn, each VM to
-		# its handshake, before its event loop runs: no key before.
+		    --until "session vm3: launched"
+		# The compositor launches ab, vm1, vm2, vm3 in turn, each VM
+		# to its handshake, before its event loop runs: no key before.
 	fi
 	_ram="$W/ram.elf"
 	rm -f "$_ram"
@@ -440,14 +499,19 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    ${_pd:+--key} ${_pd:+"meta_l 2"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    ${_pd:+--key} ${_pd:+"meta_l 3"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    ${_pd:+--key} ${_pd:+"meta_l 2"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    ${_pd:+--key} ${_pd:+"meta_l 1"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
@@ -481,14 +545,33 @@ boot_world() {
 			_why="swap not on"
 		fi
 	fi
-	# The share: ab's alone, mounted once by its monitor; no other
-	# world mounts one.
+	# The share: ab's alone, mounted once by its monitor; no other world
+	# mounts one.  vm3, an ab session not in it, has no route to it: its
+	# VMM was given none (no swm_share on its guest's command line) and
+	# its guest found no virtio-fs device; vm1 and vm2, in it, were told
+	# its sessions by name.
 	if [ -z "$_why" ]; then
-		_sh=$(tr -d '\r' < "$_log" | grep -ac "monitor: share on\$")
+		tr -d '\r' < "$_log" > "$W/sh.log"
+		_sh=$(grep -ac "monitor: share on\$" "$W/sh.log")
+		_c=$(grep -a 'swm-vmm: cmdline: .* swm_user=vm3:' "$W/sh.log")
+		_p=$(sed -n \
+		    's/.*init: session vm3: launched (pid \([0-9]*\),.*/\1/p' \
+		    "$W/sh.log" | head -1)
 		if [ "$_ss" = ab ] && [ "$_sh" != 1 ]; then
 			_why="ab's share mounted $_sh times, not once"
 		elif [ "$_ss" != ab ] && [ "$_sh" != 0 ]; then
 			_why="the $_ss world mounted a share"
+		elif [ "$_ss" != ab ]; then
+			:
+		elif [ -z "$_c" ] || [ -z "$_p" ]; then
+			_why="vm3 did not launch"
+		elif echo "$_c" | grep -q 'swm_share'; then
+			_why="vm3, not in the share, was given it"
+		elif grep -aq "^vmm $_p| .*virtiofs" "$W/sh.log"; then
+			_why="vm3, not in the share, has a virtio-fs device"
+		elif [ "$(grep -a 'swm-vmm: cmdline: ' "$W/sh.log" |
+		    grep -acE "swm_share_peers=$PEERS( |\$)")" != 2 ]; then
+			_why="vm1 and vm2 were not told the share's sessions"
 		fi
 	fi
 	if [ -z "$_why" ]; then
@@ -577,7 +660,8 @@ boot_world() {
 			    2>/dev/null
 			_why="the image store's times are not one"
 		elif _pw=$(stale_why "$_t0" "$W/bootlog/mnt.probe" \
-		    "$W/bootlog/net.probe" "$W/bootlog/share.probe") &&
+		    "$W/bootlog/net.probe" "$W/bootlog/share.probe" \
+		    "$W/bootlog/cg.probe") &&
 		    [ -n "$_pw" ]; then
 			_why=$_pw
 		elif _pw=$(probe_why "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
@@ -587,6 +671,9 @@ boot_world() {
 			_why=$_pw
 		elif _pw=$(share_why "$W/bootlog/share.probe") && [ -n "$_pw" ]; then
 			sed 's/^/    share: /' "$W/bootlog/share.probe" 2>/dev/null
+			_why=$_pw
+		elif _pw=$(cg_why "$W/bootlog/cg.probe") && [ -n "$_pw" ]; then
+			sed 's/^/    cg: /' "$W/bootlog/cg.probe" 2>/dev/null
 			_why=$_pw
 		else
 			cp $_bl "$OUTDIR/"
@@ -602,7 +689,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

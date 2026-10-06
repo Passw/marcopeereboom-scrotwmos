@@ -60,11 +60,6 @@
 #define ASK_SECRET_MAX	511
 /* A prompt built of a list, the package sets' (ask_sets). */
 #define ASK_PROMPT_MAX	512
-/*
- * What says this runs from the install media: the media writes it
- * (make install-media), a build box has none.
- */
-#define WIZARD_MEDIA_MARK	"/etc/scrotwmos-media"
 
 /* Read a line from stdin into a malloc'd string (newline stripped).  Returns
  * NULL on EOF.  On empty input returns a copy of def (which may be NULL). */
@@ -596,7 +591,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
-	char			*spk, *sap, *v, q[80];
+	char			*spk, *sap, *sh, *v, q[80];
 	const char		*vs;
 	unsigned int		 used;
 	size_t			 i;
@@ -643,6 +638,17 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	    repo, &pk, &apps);
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
+	/*
+	 * An A/B world's share (/share), its own: each session asked, its
+	 * own first, none in it by default; no other world's ever sees it.
+	 */
+	if (ab) {
+		printf("The world's share: /share, in each of its sessions "
+		    "you put in it, no other.\n");
+		v = ask_choice("Its own session in the share", yesno, "no");
+		fprintf(f, "world_share[%s]\t= %s\n", name, v);
+		free(v);
+	}
 	/* An A/B world's sessions (#open-world-sessions): a VM or a container. */
 	(void)snprintf(q, sizeof(q), "Add a session to %s, or Enter for none",
 	    name);
@@ -663,24 +669,20 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
 		cp = ask_choice(m->ask, m->sw, m->def);
 		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
+		sh = ask_choice("In the share", yesno, "no");
 		fprintf(f, "world_session[%s]\t= %s\n"
 		    "world_session_ws[%s]\t= %s\n"
 		    "world_session_kind[%s]\t= %s\n"
 		    "world_session_net[%s]\t= %s\n"
 		    "world_session_packages[%s]\t= %s\n"
-		    "world_session_apps[%s]\t= %s\n", vs, name, vs, v, vs, sk,
-		    vs, cp, vs, spk, vs, sap);
+		    "world_session_apps[%s]\t= %s\n"
+		    "world_session_share[%s]\t= %s\n", vs, name, vs, v, vs, sk,
+		    vs, cp, vs, spk, vs, sap, vs, sh);
+		free(sh);
 		free(sk);
 		free(cp);
 		free(spk);
 		free(sap);
-	}
-	/* Its own share, which its sessions mount: no other world's. */
-	if (ab) {
-		v = ask_choice("Share space between its sessions", yesno,
-		    "yes");
-		fprintf(f, "world_share[%s]\t= %s\n", name, v);
-		free(v);
 	}
 	free(name);
 	free(u1);

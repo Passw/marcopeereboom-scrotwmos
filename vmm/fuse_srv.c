@@ -104,6 +104,7 @@ struct vfs_server {
 	size_t		max_ino;	/* live-inode ceiling */
 	size_t		max_fh;		/* open-handle ceiling */
 	uint32_t	share_gid;	/* the share's group; 0 = not told */
+	uint32_t	own_gid;	/* the session's own, the VMM's egid */
 	int		init_done;
 	uint32_t	minor;
 	/*
@@ -339,9 +340,11 @@ vfs_server_set_limits(struct vfs_server *s, size_t max_inodes,
 }
 
 void
-vfs_server_set_share_gid(struct vfs_server *s, uint32_t share_gid)
+vfs_server_set_share_gid(struct vfs_server *s, uint32_t share_gid,
+    uint32_t own_gid)
 {
 	s->share_gid = share_gid;
+	s->own_gid = own_gid;
 }
 
 /*
@@ -1293,26 +1296,25 @@ op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
 		return;
 	}
 	/*
-	 * A guest may not chgrp a share file off the share group.  The server
-	 * holds share_gid only as a supplementary group, so the kernel would
-	 * let it chgrp to kvm or its own gid and orphan the file out of the
-	 * share; refuse any FATTR_GID but share_gid, and do it here -- before
-	 * the reopen and the chmod below -- so a refused SETATTR mutates
-	 * nothing.  EPERM is the kernel's own chgrp refusal, indistinguishable
-	 * to the guest, and it is guest overreach rather than an
-	 * operator-fixable state, so it is kept out of the operator log
-	 * (deny_class).  This bounds the chgrp vector only: a guest can still
-	 * chmod the setgid bit off a directory it owns and create files there
-	 * under its private run_gid -- self-scoped, since no peer session
-	 * holds run_gid.  Untold (share_gid 0, only a test -- the transport
-	 * never binds a share to gid 0), the kernel's bound is the only one.
+	 * A guest chgrps a share file to a group its session holds, as a
+	 * container's owner may (allowed in both): the
+	 * share's or its own gid, the VMM's egid -- so an owner may take its
+	 * file out of the share group.  The VMM holds kvm besides, which the
+	 * kernel would let it chgrp to and which no session holds: refuse
+	 * any FATTR_GID but those two, and do it here -- before the reopen
+	 * and the chmod below -- so a refused SETATTR mutates nothing.  EPERM
+	 * is the kernel's own chgrp refusal, indistinguishable to the guest,
+	 * and it is guest overreach rather than an operator-fixable state, so
+	 * it is kept out of the operator log (deny_class).  Untold
+	 * (share_gid 0, only a test -- the transport never binds a share to
+	 * gid 0), the kernel's bound is the only one.
 	 * FATTR_UID is left to the kernel: non-root without CAP_CHOWN a uid
 	 * change to another owner is EPERM, so a guest can neither give a file
 	 * away nor steal one -- an invariant the VMM's privilege drop holds,
 	 * not this file.
 	 */
 	if ((in->valid & FATTR_GID) && s->share_gid != 0 &&
-	    in->gid != s->share_gid) {
+	    in->gid != s->share_gid && in->gid != s->own_gid) {
 		reply_error(r, h->unique, EPERM);
 		return;
 	}

@@ -56,7 +56,7 @@
 /*
  * The share's group (share_gid): above the session uid floor, no session's
  * uid and no dom0 group.  The share's top is root's, this group's, 2770;
- * each session of the world that shares joins it.
+ * each session in the share holds it, and no other session.
  */
 #define APPLIANCE_SHARE_GID	510000
 /*
@@ -73,8 +73,8 @@
 /* An image's name: this many random bytes, in hex (label_new). */
 #define APPLIANCE_LABEL_BYTES	16
 char	*label_new(void);
-/* A dom0.conf's share lines: session s's (len bytes, -1 all), or the dir's. */
-void	 appliance_share_lines(FILE *f, const char *s, int len);
+/* A dom0.conf's share lines: session s's, or (NULL) the dir's. */
+void	 appliance_share_lines(FILE *f, const char *s);
 
 struct appliance_media {
 	char		*stub;		/* its path */
@@ -303,12 +303,19 @@ int	cmd_world(int argc, char **argv);
 /*
  * A session's lines in a slot's dom0.conf, the install's and rescue's: its
  * isolation, root image, uid (APPLIANCE_SESSION_UID + u, u its place in
- * its world), the color of its place for slot, its network, a VM's daemon,
- * and its share line when share; then a container's own (its agent,
- * language, process limit, home, the resolver bind for host).
+ * its world), slot's color c, its network, a VM's daemon, and its share
+ * line when share; then a container's own (its agent, language, process
+ * limit, home, the resolver bind for host).
  */
 void	appliance_session_lines(FILE *f, const char *s, const char *iso,
-	    const char *root, int slot, const char *net, int u, int share);
+	    const char *root, int slot, const char *net, int u, int c,
+	    int share);
+/*
+ * The first of slot's colors no session of conf has (a uid is never given
+ * again, so a place no longer names a color): one is always free, a world
+ * having its own and INSTALL_SESSIONS_MAX more at most.
+ */
+int	appliance_color_free(const char *conf, int slot);
 void	appliance_container_lines(FILE *f, const char *s, const char *lang,
 	    const char *pids, const char *home, const char *net);
 /*

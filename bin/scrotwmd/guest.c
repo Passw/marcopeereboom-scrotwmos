@@ -159,6 +159,7 @@ struct guest_user {
 	char		name[SESSION_USER_MAX + 1];
 	uint32_t	uid, gid;
 	uint32_t	share_gid;	/* the shared group to join, 0 = none */
+	char		share_peers[SESSION_SHARE_PEERS_MAX]; /* its sessions */
 	char		home[sizeof("/home/") + SESSION_USER_MAX];
 	char		rundir[sizeof("/run/user/") + 10];
 };
@@ -586,6 +587,8 @@ static void
 user_parse(const char *cmdline, struct guest_user *u, int say)
 {
 	u->share_gid = share_cmdline_gid(cmdline);
+	(void)share_cmdline_peers(cmdline, u->share_peers,
+	    sizeof(u->share_peers));
 	if (user_cmdline_parse(cmdline, u->name, sizeof(u->name), &u->uid,
 	    &u->gid) != 0) {
 		(void)strlcpy(u->name, NOBODY_NAME, sizeof(u->name));
@@ -2276,6 +2279,9 @@ guest_init(void)
 	 * the guest's programs -- as root PID 1 before the compositor is
 	 * forked; /run is the tmpfs runtime_mounts made. */
 	session_user_ensure(u.uid, u.gid, u.name, NULL, NULL);
+	/* The share's other sessions, by name, and its group. */
+	if (u.share_gid != 0)
+		session_share_names(u.share_peers, u.share_gid, u.uid);
 	/*
 	 * The resolver after the user's /run places, the passwd copies and the
 	 * runtime directory -- a link into one is refused -- and before the

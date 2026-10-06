@@ -65,7 +65,7 @@
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]
- *                [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |
+ *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
 
@@ -421,8 +421,8 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
-    const struct guest_user *user, const char *ipcfg, int trunk, uint32_t dns,
-    const uint32_t *ntp, int nntp)
+    const char *peers, const struct guest_user *user, const char *ipcfg,
+    int trunk, uint32_t dns, const uint32_t *ntp, int nntp)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
@@ -431,7 +431,9 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 			    INET_ADDRSTRLEN];
 	char		fbarg[64];
 	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
-	char		sharearg[sizeof(" swm_share=") + 16];
+	char		sharearg[sizeof(" swm_share=") + 16 +
+			    sizeof(" swm_share_peers=") +
+			    SESSION_SHARE_PEERS_MAX];
 	char		iparg[80];
 	int		n, i;
 
@@ -483,11 +485,14 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * directory is writable.  The guest mounts the virtio-fs tag only
 	 * where it is told the device exists, so a VM without a share
 	 * attempts no mount and a real mount failure is loud rather than
-	 * mistaken for "no share".
+	 * mistaken for "no share".  swm_share_peers=, the share's sessions
+	 * (-S), so the guest names their files.
 	 */
 	sharearg[0] = '\0';
-	if (share >= 0 && snprintf(sharearg, sizeof(sharearg), " swm_share=%u",
-	    share_gid) >= (int)sizeof(sharearg))
+	if (share >= 0 && snprintf(sharearg, sizeof(sharearg),
+	    " swm_share=%u%s%s", share_gid, peers != NULL ?
+	    " swm_share_peers=" : "", peers != NULL ? peers : "") >=
+	    (int)sizeof(sharearg))
 		errx(VMM_EXIT_FAILURE, "share cmdline too long");
 	/*
 	 * A nat or switch guest's static network, pre-formatted by the
@@ -558,6 +563,7 @@ main(int argc, char **argv)
 	uint64_t		 ram = VMM_RAM_SIZE;
 	unsigned		 devs;
 	uint32_t		 share_gid = 0;
+	const char		*peers = NULL;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 net = -1, ctl = -1, upl = -1;
@@ -604,7 +610,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:D:d:F:f:g:I:i:K:k:L:m:N:n:P:s:T:t:u:")) != -1) {
+	    "b:D:d:F:f:g:I:i:K:k:L:m:N:n:P:S:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -642,6 +648,13 @@ main(int argc, char **argv)
 			break;
 		case 'g':
 			share_gid = (uint32_t)parse_num(optarg, 0, "g");
+			break;
+		case 'S':
+			/* The share's sessions, as the guest takes them. */
+			if (!session_peers_ok(optarg))
+				errx(VMM_EXIT_FAILURE, "-S %s: not the share's "
+				    "sessions", optarg);
+			peers = optarg;
 			break;
 		case 'd':
 			dopt = optarg;
@@ -703,6 +716,9 @@ main(int argc, char **argv)
 	if ((share >= 0) != (share_gid != 0))
 		errx(VMM_EXIT_FAILURE,
 		    "-s and -g go together: a share names the group to join");
+	if (peers != NULL && share < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-S needs -s: no share, no sessions in it");
 	/*
 	 * The trunk is the net device and has no share; its bus takes no
 	 * descriptor, and its stdio is no socket, as its filter lets
@@ -830,8 +846,8 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user,
-	    netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
+	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
+	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;

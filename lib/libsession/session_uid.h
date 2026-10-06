@@ -58,4 +58,24 @@
 
 int	session_user_ok(const char *name);
 
+/*
+ * The sessions in a share, "name:uid,...", as they reach a VM's kernel
+ * command line (swm_share_peers=, inside CMDLINE_MAX 512): a world's own
+ * and INSTALL_SESSIONS_MAX (4) more, names of 16 at most and six-digit
+ * uids, are 119 bytes -- they fit, barely; the monitor refuses more.
+ */
+#define SESSION_SHARE_PEERS_MAX	128
+/* The share's group's name in each of its sessions; no session's name. */
+#define SESSION_SHARE_GROUP	"share"
+
+/*
+ * A share's list of its sessions, "name:uid,..." (the monitor's, from the
+ * pins), shorter than SESSION_SHARE_PEERS_MAX: each name session_user_ok's
+ * -- so it splits no record, the list on a VM's command line nor a passwd
+ * or group line -- and each uid a plain decimal from the floor up, below
+ * the no-user value.  1 or 0.  The monitor makes no other; the VMM and the
+ * guest take no other.
+ */
+int	session_peers_ok(const char *list);
+
 #endif /* _SESSION_UID_H_ */

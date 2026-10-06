@@ -2907,7 +2907,8 @@ handle_create(int ctl_fd)
 	 */
 	if (session_rescue_ok(&cfg, privsep_rescue, errbuf,
 	    sizeof(errbuf)) != 0 || session_pin_ok(&cfg, &privsep_pins,
-	    errbuf, sizeof(errbuf)) != 0) {
+	    errbuf, sizeof(errbuf)) != 0 || session_share_peers(&cfg,
+	    &privsep_pins, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_free;
 	}

@@ -23,9 +23,10 @@
  * A and B switch the boot image, never the root.  A container world has a
  * home, named the same way, its slots share; a VM world's home is inside
  * its image; so is a VM session's, one image its
- * slots share.  An A/B world that shares (world_share) has one more
- * image, its share, mounted by its dom0 at SESSION_SHARE_ROOT for its
- * sessions alone.  The configs are
+ * slots share.  An A/B world a session of which is in its share
+ * (world_share, world_session_share: each asked, none by default) has
+ * one more image, its share, mounted by its dom0 at SESSION_SHARE_ROOT
+ * for those sessions alone.  The configs are
  * the ones the stick proved, less its test probes.  Nothing here touches
  * a disk.
  */
@@ -230,14 +231,41 @@ out:
 	return (rc);
 }
 
+/* The first of slot's colors no session of conf has (appliance.h). */
+int
+appliance_color_free(const char *conf, int slot)
+{
+	const char	*l, *v;
+	unsigned int	 used = 0;
+	size_t		 n;
+	int		 c;
+
+	for (l = conf; *l != '\0'; l += n + (l[n] == '\n')) {
+		n = strcspn(l, "\n");
+		if (strncmp(l, "session_color[", 14) != 0 ||
+		    (v = memchr(l, '=', n)) == NULL)
+			continue;
+		for (v++; *v == ' ' || *v == '\t'; v++)
+			;
+		for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
+			if (strncmp(v, session_colors[slot][c],
+			    strlen(session_colors[slot][c])) == 0)
+				used |= 1U << c;
+	}
+	for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
+		if ((used & 1U << c) == 0)
+			return (c);
+	return (0);
+}
+
 /*
  * Session s's lines, u its place in its world: its uid past the world's
- * (the monitor refuses two on one), its color.  An image VM boots the
+ * (the monitor refuses two on one), slot's color c.  An image VM boots the
  * signed guest-std blob, found and verified by the launcher.
  */
 void
 appliance_session_lines(FILE *f, const char *s, const char *iso,
-    const char *root, int slot, const char *net, int u, int share)
+    const char *root, int slot, const char *net, int u, int c, int share)
 {
 	fprintf(f,
 	    "session_isolation[%s]\t= %s\n"
@@ -246,11 +274,11 @@ appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    "session_color[%s]\t= %s\n"
 	    "session_net[%s]\t= %s\n",
 	    s, iso, s, root, s, APPLIANCE_SESSION_UID + u, s,
-	    session_colors[slot][u], s, net);
+	    session_colors[slot][c], s, net);
 	if (strcmp(iso, "vm") == 0)
 		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
 	if (share)
-		appliance_share_lines(f, s, -1);
+		appliance_share_lines(f, s);
 }
 
 void
@@ -277,10 +305,10 @@ appliance_container_lines(FILE *f, const char *s, const char *lang,
 }
 
 void
-appliance_share_lines(FILE *f, const char *s, int len)
+appliance_share_lines(FILE *f, const char *s)
 {
 	if (s != NULL)
-		fprintf(f, "session_share[%.*s]\t= 1\n", len, s);
+		fprintf(f, "session_share[%s]\t= 1\n", s);
 	else
 		fprintf(f, "share_dir\t\t= " SESSION_SHARE_ROOT "\n"
 		    "share_gid\t\t= %d\n", APPLIANCE_SHARE_GID);
@@ -329,7 +357,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f, "program[cr]\t\t= chromium\n"
 		    "bind[cr]\t\t= MOD+Shift+c\n");
 	fprintf(f, "bind[poweroff]\t\t= XF86PowerOff\n");
-	share = strcmp(w->share, "yes") == 0;
+	share = answer_world_shares(ans, w);
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	/*
 	 * The test probes the full verifier drives (verify-appliance-usb.sh):
@@ -341,10 +369,14 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * the proof's qemu page; MOD+Shift+F11 a real name and page over TLS;
 	 * MOD+Shift+F12 that page in firefox.  Each into its home.  A sharing
 	 * world's MOD+Shift+F8: the session in /share, named by its uid --
-	 * its groups; the share's and every file's owner, group and mode; a
-	 * file of its own the group may write (.pub) and one it may not
-	 * (.priv); each file it reads and appends to -- into /share/<uid>.log,
-	 * and every session's log into its home.
+	 * its groups; the share's and every file's owner, group and mode,
+	 * by number and by name; a file of its own the group may write
+	 * (.pub) and one it may not (.priv); each file it reads and appends
+	 * to -- into /share/<uid>.log, and every session's log into its home.
+	 * And its MOD+Shift+F7: chmod and chgrp in /share -- its own file
+	 * 640, to its own group (said), to group 0, back to the share's;
+	 * every other's chmod and chgrp tried -- into /share/<uid>.cgl, and
+	 * every session's into its home.
 	 */
 	fprintf(f,
 	    "boot_log\t\t= 1\n"
@@ -370,10 +402,18 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f,
 		    "program[shareprobe]\t= sh -c 's=`id -u`;cd /share;umask 7;"
 		    "touch $s.pub $s.priv;chmod 600 $s.priv;{ echo who $s "
-		    "`id -G`;stat -c\"%%n %%u %%g %%a\" . *.p*;for f in *.p*;do "
-		    "x=`cat $f`&&echo r $f $x;echo $s>>$f&&echo w $f;done;}>$s.log "
-		    "2>&1;cat *.log>~/share.probe'\n"
-		    "bind[shareprobe]\t= MOD+Shift+F8\n");
+		    "`id -G`;stat -c\"%%n %%u %%g %%a %%U %%G\" . *.p*;"
+		    "for f in *.p*;do x=`cat $f`&&echo r $f $x;"
+		    "echo $s>>$f&&echo w $f;done;}>$s.log 2>&1;"
+		    "cat *.log>~/share.probe'\n"
+		    "bind[shareprobe]\t= MOD+Shift+F8\n"
+		    "program[chprobe]\t= sh -c 's=`id -u`;cd /share;f=$s.cg;"
+		    "touch $f;{ chmod 640 $f;chgrp $s $f;"
+		    "stat -c\"%%n %%a %%g\" $f;chgrp 0 $f;chgrp %d $f;"
+		    "for o in *.cg;do [ $o = $f ]||{ chmod 666 $o;"
+		    "chgrp $s $o;};done;stat -c\"%%n %%a %%g\" *.cg;}"
+		    ">$s.cgl 2>&1;cat *.cgl>~/cg.probe'\n"
+		    "bind[chprobe]\t\t= MOD+Shift+F7\n", APPLIANCE_SHARE_GID);
 #endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
@@ -388,16 +428,19 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* The rescue world's session is root, and runs alone (privsep.h). */
 	if (strcmp(w->kind, "rescue") == 0)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
+	/* Each session in the share only as asked: none by default. */
 	appliance_session_lines(f, w->name, w->isolation, root, slot, w->net,
-	    0, share);
+	    0, 0, strcmp(w->share, "yes") == 0);
 	if (container)
 		appliance_container_lines(f, w->name, w->lang, w->pids_max,
 		    home, w->net);
 	for (i = 0; i < ans->nvm; i++) {
 		if (strcmp(ans->vm[i].world, w->name) != 0)
 			continue;
+		k++;
 		appliance_session_lines(f, ans->vm[i].name, ans->vm[i].kind,
-		    *vms++, slot, ans->vm[i].net, (int)++k, share);
+		    *vms++, slot, ans->vm[i].net, (int)k, (int)k,
+		    strcmp(ans->vm[i].share, "yes") == 0);
 		if (strcmp(ans->vm[i].kind, "container") == 0)
 			appliance_container_lines(f, ans->vm[i].name, w->lang,
 			    w->pids_max, shome[k - 1], ans->vm[i].net);
@@ -407,7 +450,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 				    ans->vm[i].name);
 	}
 	if (share)
-		appliance_share_lines(f, NULL, 0);
+		appliance_share_lines(f, NULL);
 	if (fclose(f) != 0) {
 		warn("fclose");
 		free(buf);
@@ -622,7 +665,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		}
 		container = strcmp(aw->isolation, "container") == 0;
 		pw->home = container;
-		pw->share = strcmp(aw->share, "yes") == 0;
+		pw->share = answer_world_shares(ans, aw);
 		if (container && (home = label_new()) == NULL)
 			return (-1);
 		/* A container session's home, by its place among the world's. */

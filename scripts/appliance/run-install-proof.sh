@@ -20,9 +20,10 @@
 # Phase 1: the media image (make install-media) boots under OVMF as a USB
 #   stick on xHCI, as it boots from the stick; a blank NVMe disk is the
 #   target.  The plan and the passwords file come by fw_cfg (test only):
-#   the stick's worlds -- A/B (marco, marcob; shell and firefox; its share,
-#   its own container session and two VM sessions, vm1 and vm2, on
-#   workspaces 2 and 3), the decoy (a VM), rescue -- on the NVMe disk.
+#   the stick's worlds -- A/B (marco, marcob; shell and firefox; its own
+#   container session and three VM sessions, vm1, vm2 and vm3, on
+#   workspaces 2, 3 and 4; its share, its own, vm1 and vm2 put in it and
+#   vm3 not), the decoy (a VM), rescue -- on the NVMe disk.
 #   The installer takes qemu's user-network lease and fetches the worlds'
 #   packages from the mirror (the one proof that needs the network).
 #   It must say
@@ -156,14 +157,21 @@ allow_hotplug = yes
 world[ab] = ab
 world_users[ab] = marco,marcob
 world_packages[ab] = shell,firefox
+world_share[ab] = yes
 world_session[vm1] = ab
 world_session_kind[vm1] = vm
 world_session_ws[vm1] = 2
 world_session_packages[vm1] = shell
+world_session_share[vm1] = yes
 world_session[vm2] = ab
 world_session_kind[vm2] = vm
 world_session_ws[vm2] = 3
 world_session_packages[vm2] = shell
+world_session_share[vm2] = yes
+world_session[vm3] = ab
+world_session_kind[vm3] = vm
+world_session_ws[vm3] = 4
+world_session_packages[vm3] = shell
 world[decoy] = decoy
 world_users[decoy] = decoy
 world[rescue] = rescue

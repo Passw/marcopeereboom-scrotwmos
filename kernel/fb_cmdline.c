@@ -195,6 +195,37 @@ share_cmdline_gid(const char *line)
 }
 
 /*
+ * The share's sessions: the token "swm_share_peers=<name:uid,...>",
+ * whole, at the line start or after a space, shorter than len and a list
+ * session_peers_ok takes, copied to out.  0, or -1 with out "" when
+ * absent or malformed -- then the guest names no peer, and the share
+ * works as before, by number.
+ */
+int
+share_cmdline_peers(const char *line, char *out, size_t len)
+{
+	const char	*p;
+	size_t		 n;
+
+	if (len == 0)
+		return (-1);
+	out[0] = '\0';
+	if (line == NULL || (p = cmdline_token(line,
+	    "swm_share_peers=")) == NULL)
+		return (-1);
+	n = strcspn(p, " \n");
+	if (n == 0 || n >= len)
+		return (-1);
+	memcpy(out, p, n);
+	out[n] = '\0';
+	if (!session_peers_ok(out)) {
+		out[0] = '\0';
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * Whether the machine was told it has a share.  The guest mounts the
  * virtio-fs tag only when this says so, so a share that should mount and
  * does not is a loud failure, not silence.

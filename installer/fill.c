@@ -473,10 +473,10 @@ root_desktop(int rootfd)
 /*
  * The session's own: the root 0755 (the session's uid traverses it), the
  * mount points a read-only root cannot make at run time -- pivot_root's
- * .old_root, the share's (SESSION_SHARE_ROOT: a world that shares, now
- * or after swmtool share new, binds it there), and, for a world with a
- * home image, the home's (a VM world's home is its guest's own, made by
- * it), and a rescue root's swmdata (the
+ * .old_root, the share's (SESSION_SHARE_ROOT: a session in its world's
+ * share, now or after swmtool share join, binds it there), and, for a
+ * world with a home image, the home's (a VM world's home is its guest's
+ * own, made by it), and a rescue root's swmdata (the
  * launcher binds it) and efi (its tools mount it); a rescue root's copy
  * of own, the worlds' repo, beside its swmtool (APPLIANCE_REPO), for the
  * roots it makes, and its motd, which bash's bashrc.d prints each
@@ -494,7 +494,8 @@ static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
     "  swmtool passwd                        change a world's password\n"
     "  swmtool session [list|dump]           a world's sessions: list, show,\n"
     "                                        add, change, remove\n"
-    "  swmtool share new|leave USER          a world's share, its sessions'\n"
+    "  swmtool share join|part USER SESSION  a session in its world's share,\n"
+    "                                        or out; its data is kept\n"
     "  swmtool upgrade RELEASE               new boot image: B keeps the "
     "old one\n"
     "  the store: " SESSION_IMAGE_ROOT "   the ESP is mounted only while "

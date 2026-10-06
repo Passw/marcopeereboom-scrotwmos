@@ -535,54 +535,65 @@ as_session_end(struct as_session *as)
  * needs: the launcher is root and binds the
  * src through OLD_ROOT, so without this it could bind a host path the
  * uid could never open, and a read-write bind of a root's tree (a
- * /srv/<label>, which is root's) would write it.  Opened O_PATH as root
- * (always reachable), then faccessat2 against the dropped uid: R_OK, plus
- * X_OK for a directory, plus W_OK for a read-write bind.  A root's tree is
- * refused read-write (the uid cannot write it) and allowed read-only (it
- * can read it); /srv/work, the uid's own, passes read-write.  run_uid 0
- * (a rescue or root session) reaches all, as it opens its files.  0, or
- * -1 with errbuf filled.
+ * /srv/<label>, which is root's) would write it.  Opened O_PATH as the
+ * dropped uid, so the kernel judges every directory on the way as it
+ * would the session's own walk -- a world's share (2770, a group the
+ * walk does not hold) stops it, whatever the src names past it -- then
+ * faccessat2 against that uid: R_OK, plus X_OK for a directory, plus
+ * W_OK for a read-write bind.  A root's tree is refused read-write (the
+ * uid cannot write it) and allowed read-only (it can read it); /srv/work,
+ * the uid's own, passes read-write.  run_uid 0 (a rescue or root session)
+ * reaches all, as it opens its files.  The O_PATH fd, the one the clone
+ * is made from, or -1 with errbuf filled.
  */
 static int
-mount_src_ok(const char *src, int flags, const struct session_config *cfg,
+mount_src_open(const char *src, int flags, const struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
 	struct as_session	as;
 	struct stat		st;
-	int			fd, mode, rv;
+	int			fd, mode, rv, e;
 
-	if (cfg->run_uid == 0)
-		return (0);
-	if ((fd = open(src, O_PATH | O_CLOEXEC)) == -1) {
-		snprintf(errbuf, errlen, "session_mount src %s: %s",
-		    src + sizeof(OLD_ROOT) - 1, strerror(errno));
-		return (-1);
+	if (cfg->run_uid == 0) {
+		if ((fd = open(src, O_PATH | O_CLOEXEC)) == -1)
+			snprintf(errbuf, errlen, "session_mount src %s: %s",
+			    src + sizeof(OLD_ROOT) - 1, strerror(errno));
+		return (fd);
 	}
-	mode = R_OK;
-	if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
-		mode |= X_OK;
-	if (flags != SESSION_MOUNT_RO)
-		mode |= W_OK;
 	if (as_session_begin(cfg, &as) != 0) {
 		snprintf(errbuf, errlen, "session_mount src %s: cannot drop to "
 		    "uid %u: %s", src + sizeof(OLD_ROOT) - 1,
 		    (unsigned)cfg->run_uid, strerror(errno));
 		as_session_end(&as);
-		(void)close(fd);
 		return (-1);
 	}
-	rv = (int)syscall(SYS_faccessat2, fd, "", mode,
-	    AT_EMPTY_PATH | AT_EACCESS);
+	fd = open(src, O_PATH | O_CLOEXEC);
+	e = errno;
+	rv = -1;
+	if (fd != -1) {
+		mode = R_OK;
+		if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
+			mode |= X_OK;
+		if (flags != SESSION_MOUNT_RO)
+			mode |= W_OK;
+		rv = (int)syscall(SYS_faccessat2, fd, "", mode,
+		    AT_EMPTY_PATH | AT_EACCESS);
+	}
 	as_session_end(&as);
-	(void)close(fd);
+	if (fd == -1) {
+		snprintf(errbuf, errlen, "session_mount src %s: %s",
+		    src + sizeof(OLD_ROOT) - 1, strerror(e));
+		return (-1);
+	}
 	if (rv != 0) {
 		snprintf(errbuf, errlen, "session_mount src %s: the session's "
 		    "uid %u cannot %s it", src + sizeof(OLD_ROOT) - 1,
 		    (unsigned)cfg->run_uid, flags == SESSION_MOUNT_RO ?
 		    "read" : "write");
+		(void)close(fd);
 		return (-1);
 	}
-	return (0);
+	return (fd);
 }
 
 /*
@@ -602,7 +613,7 @@ mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
 	struct mount_attr	attr;
 	struct stat		st;
 	char			src[SESSION_PATH_MAX], why[256];
-	int			i;
+	int			i, sfd;
 
 	for (i = 0; i < nmounts; i++)
 		fds[i] = -1;
@@ -610,8 +621,8 @@ mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
 		if (snprintf_safe(src, sizeof(src), OLD_ROOT "%s",
 		    mounts[i].src) != 0)
 			return (-1);
-		if (mount_src_ok(src, mounts[i].flags, cfg, why,
-		    sizeof(why)) != 0) {
+		if ((sfd = mount_src_open(src, mounts[i].flags, cfg, why,
+		    sizeof(why))) == -1) {
 			warnx("%s", why);
 			return (-1);
 		}
@@ -619,8 +630,11 @@ mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
 		attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
 		if (mounts[i].flags == SESSION_MOUNT_RO)
 			attr.attr_set |= MOUNT_ATTR_RDONLY;
-		if ((fds[i] = open_tree(AT_FDCWD, src, OPEN_TREE_CLONE |
-		    OPEN_TREE_CLOEXEC)) == -1 || mount_setattr(fds[i], "",
+		/* The clone of what the session's walk reached, not a name. */
+		fds[i] = open_tree(sfd, "", OPEN_TREE_CLONE |
+		    OPEN_TREE_CLOEXEC | AT_EMPTY_PATH);
+		(void)close(sfd);
+		if (fds[i] == -1 || mount_setattr(fds[i], "",
 		    AT_EMPTY_PATH, &attr, sizeof(attr)) != 0 ||
 		    fstat(fds[i], &st) != 0) {
 			warn("mount: %s", mounts[i].src);
@@ -1180,7 +1194,8 @@ session_pin_line(const char *key, const char *sel, const char *val,
 		if (end == val || *end != '\0' || u >= (uid_t)-1)
 			p->bad = 1;
 		p->pin[i].uid = (uid_t)u;
-	}
+	} else if (strcasecmp(key, "session_share") == 0)
+		p->pin[i].share = atoi(val) != 0;	/* as the compositor */
 	if (dst != NULL && strlcpy(dst, val, SESSION_PATH_MAX) >=
 	    SESSION_PATH_MAX)
 		p->bad = 1;
@@ -1199,12 +1214,44 @@ session_pin_ok(const struct session_config *cfg,
 		if (strcasecmp(p->pin[i].name, cfg->name) == 0 &&
 		    strcmp(p->pin[i].image, cfg->image != NULL ? cfg->image :
 		    "") == 0 && strcmp(p->pin[i].home, cfg->home != NULL ?
-		    cfg->home : "") == 0 && p->pin[i].uid == cfg->session_uid)
+		    cfg->home : "") == 0 && p->pin[i].uid == cfg->session_uid &&
+		    p->pin[i].share == (cfg->share != 0))
 			return (0);
 	if (errbuf != NULL)
 		(void)snprintf(errbuf, errlen, "a session only as the sealed "
-		    "config names it: its image, home and uid");
+		    "config names it: its image, home, uid and share");
 	return (-1);
+}
+
+int
+session_share_peers(struct session_config *cfg, const struct session_pins *p,
+    char *errbuf, size_t errlen)
+{
+	size_t	i, off = 0;
+	int	n;
+
+	cfg->share_peers[0] = '\0';
+	if (!cfg->share || !p->armed)
+		return (0);
+	for (i = 0; i < p->n; i++) {
+		if (!p->pin[i].share)
+			continue;
+		if ((n = snprintf(cfg->share_peers + off,
+		    sizeof(cfg->share_peers) - off, "%s%s:%u", off ? "," : "",
+		    p->pin[i].name, (unsigned)p->pin[i].uid)) < 0 ||
+		    (size_t)n >= sizeof(cfg->share_peers) - off)
+			break;
+		off += (size_t)n;
+	}
+	/* The one list the VMM and the guest take, or none. */
+	if (i < p->n || !session_peers_ok(cfg->share_peers)) {
+		cfg->share_peers[0] = '\0';
+		if (errbuf != NULL)
+			(void)snprintf(errbuf, errlen, "the share's sessions: "
+			    "a bad name or uid, or more than fit");
+		return (-1);
+	}
+	return (0);
 }
 
 int
@@ -3159,17 +3206,18 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most twenty-six: the program, the bus, a kernel and an initramfs
- * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
- * group (-s -g), a NIC and its ip= (-n -N), a VM's RAM (-m), a VM's user
- * (-u), and the NULL end.  The trunk's uplink (-L), its clients'
- * resolver (-D) and its time servers (-P), six, come only where -s, -g,
- * -N and -u, eight, never do.  The trunk's text, each number at its
+ * At most twenty-eight: the program, the bus, a kernel and an initramfs
+ * each with its digest (-k -K -i -I), a disk (-b), a share dirfd, its
+ * group and its sessions (-s -g -S), a NIC and its ip= (-n -N), a VM's
+ * RAM (-m), a VM's user (-u), and the NULL end.  The trunk's uplink (-L),
+ * its clients' resolver (-D) and its time servers (-P), six, come only
+ * where -s, -g, -S, -N and -u, ten, never do.  -S is the config's own
+ * text, not buf's.  The trunk's text, each number at its
  * longest: six descriptors (-f -k -i -b -T -L), 12 bytes each with the
  * NUL; the resolver, 16; four time servers, 64; its RAM (-m), 21 -- 173
  * bytes.  Past the buffer, the argv fails, never truncates.
  */
-_Static_assert(SESSION_ARGV_MAX >= 26, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 28, "the bus argv fits");
 _Static_assert(SESSION_ARGBUF_MAX >= 6 * 12 + INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
 _Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
@@ -3222,6 +3270,11 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argfmt(buf, len, &off, "%u",
 		    (unsigned)cfg->share_gid)) == NULL)
 			return (-1);
+		/* Its sessions, the monitor's from the pins: named. */
+		if (cfg->share_peers[0] != '\0') {
+			argv[ac++] = (char *)"-S";
+			argv[ac++] = (char *)cfg->share_peers;
+		}
 	}
 	/* The NIC -- a nat guest's routed tap or a switch guest's port, from
 	 * session_net_open -- and the guest's static ip= so the kernel brings
@@ -4011,6 +4064,10 @@ setup_rootfs_inner(const struct session_config *cfg)
 		else
 			session_user_ensure(cfg->run_uid, cfg->run_gid,
 			    cfg->name, NULL, NULL);
+		/* The share's other sessions, by name, and its group. */
+		if (cfg->share)
+			session_share_names(cfg->share_peers, cfg->share_gid,
+			    cfg->run_uid);
 	}
 	session_dbus_system_start();
 

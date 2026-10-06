@@ -230,6 +230,36 @@ main(void)
 	    share_cmdline_gid(NULL) == 0,
 	    "a below-floor, off, malformed, empty, spaced or absent token "
 	    "is no share");
+	{
+		char	pe[128], two[8];
+
+		check(share_cmdline_peers("console=ttyS0 swm_share=510000 "
+		    "swm_share_peers=ab:500001,vm1:500002 swm_user=vm1:500002:"
+		    "500002", pe, sizeof(pe)) == 0 &&
+		    strcmp(pe, "ab:500001,vm1:500002") == 0 &&
+		    share_cmdline_peers("swm_share_peers=ab:500001\n", pe,
+		    sizeof(pe)) == 0 && strcmp(pe, "ab:500001") == 0,
+		    "swm_share_peers= is the share's sessions, whole");
+		check(share_cmdline_peers("swm_share=510000", pe,
+		    sizeof(pe)) == -1 && pe[0] == '\0' &&
+		    share_cmdline_peers("swm_share_peers=", pe,
+		    sizeof(pe)) == -1 &&
+		    share_cmdline_peers("swm_share_peers=root:0;x", pe,
+		    sizeof(pe)) == -1 &&
+		    share_cmdline_peers("swm_share_peers=-ab:500001", pe,
+		    sizeof(pe)) == -1 &&
+		    share_cmdline_peers("swm_share_peers=ab:12", pe,
+		    sizeof(pe)) == -1 &&
+		    share_cmdline_peers("swm_share_peers=ab:500001,", pe,
+		    sizeof(pe)) == -1 &&
+		    share_cmdline_peers("noswm_share_peers=ab:500001", pe,
+		    sizeof(pe)) == -1 &&
+		    share_cmdline_peers("swm_share_peers=ab:500001", two,
+		    sizeof(two)) == -1 && two[0] == '\0' &&
+		    share_cmdline_peers(NULL, pe, sizeof(pe)) == -1,
+		    "an absent, empty, foreign, dashed, below-floor, "
+		    "trailing, glued or too-long peer list names none");
+	}
 	check(share_cmdline_present("swm_share=1") == 0 &&
 	    share_cmdline_present("console=ttyS0 panic=-1") == 0 &&
 	    share_cmdline_present(NULL) == 0,

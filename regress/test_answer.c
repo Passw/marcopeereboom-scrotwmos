@@ -169,18 +169,24 @@ test_worlds(void)
 	    "swap_fill: empty, 1, YES and a second one are refused");
 	check(!parses(B "swap_fill = yes\n"), "swap_fill: refused for a byol");
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
-	/* Each world's own share, its sessions'. */
-	check(parse(D W5, &ans) == 0 && streq(ans.world[0].share, "yes") &&
+	/*
+	 * Each world's own share, each session in it
+	 * only as asked: none by default.
+	 */
+	check(parse(D W5, &ans) == 0 && streq(ans.world[0].share, "no") &&
 	    streq(ans.world[1].share, "no") &&
 	    streq(ans.world[2].share, "no") &&
-	    streq(ans.world[3].share, "yes"),
-	    "share: each A/B world its own by default; rescue, decoy none");
-	answer_free(&ans);
-	check(parse(D W5 "world_share[work] = no\n", &ans) == 0 &&
 	    streq(ans.world[3].share, "no") &&
-	    streq(ans.world[0].share, "yes") &&
+	    !answer_world_shares(&ans, &ans.world[0]),
+	    "share: no session in one by default, no world with one");
+	answer_free(&ans);
+	check(parse(D W5 "world_share[work] = yes\n", &ans) == 0 &&
+	    streq(ans.world[3].share, "yes") &&
+	    streq(ans.world[0].share, "no") &&
+	    answer_world_shares(&ans, &ans.world[3]) &&
+	    !answer_world_shares(&ans, &ans.world[0]) &&
 	    parses(D W5 "world_share[rescue] = no\n"),
-	    "share: an A/B world without one; no on rescue taken");
+	    "share: an A/B world's own session in its own; no on rescue taken");
 	answer_free(&ans);
 	check(!parses(D W5 "world_share[rescue] = yes\n") &&
 	    !parses(D W5 "world_share[decoy] = yes\n") &&
@@ -405,6 +411,15 @@ test_world_sessions(void)
 	    !parses(D W4 V1 "world_session_packages[vm1] = nosuch\n") &&
 	    !parses(D W4 V1 "world_session_apps[vm1] = a;b\n"),
 	    "sessions: packages their world's by default, their own taken");
+	answer_free(&ans);
+	check(parse(D W4 V1 V2 "world_session_share[vm2] = yes\n", &ans) ==
+	    0 && streq(ans.vm[0].share, "no") &&
+	    streq(ans.vm[1].share, "yes") &&
+	    streq(ans.world[0].share, "no") &&
+	    answer_world_shares(&ans, &ans.world[0]) &&
+	    !parses(D W4 V1 "world_session_share[vm1] = maybe\n"),
+	    "sessions: in the share only as asked; one in it, its world has "
+	    "one");
 	answer_free(&ans);
 	check(answer_ws("3-5") == 0x1c && answer_ws("1,6") == 0x21 &&
 	    answer_ws("1-10") == 0x3ff && answer_ws("10") == 0x200 &&

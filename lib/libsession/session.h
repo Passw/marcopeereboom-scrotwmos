@@ -38,6 +38,8 @@
 #include <stdint.h>
 #include <string.h>	/* strlen */
 
+#include "lib/libsession/session_uid.h"	/* SESSION_SHARE_PEERS_MAX */
+
 /* Network policy for a session.  0 is invalid (catches uninitialized). */
 #define SESSION_NET_NONE	1	/* new net namespace, 127.0.0.1 alone */
 #define SESSION_NET_LOOPBACK	2	/* loopback only */
@@ -289,7 +291,7 @@ int	session_store_stamp(int dirfd);
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	26
+#define SESSION_ARGV_MAX	28
 #define SESSION_ARGBUF_MAX	192
 /* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
  * and the trunk's uplink. */
@@ -500,12 +502,16 @@ struct session_config {
 	 * share by path but refuses unless the bound inode is that fd's,
 	 * so a rename cannot substitute another dir.  share_gid is the
 	 * sharers' group, added to the session's supplementary groups so
-	 * the setgid dir lets two session_uids share.
+	 * the setgid dir lets two session_uids share.  share_peers names
+	 * the sessions in the share, "name:uid,...", so each sees the
+	 * others' files by name: the monitor's, from the sealed config's
+	 * pins (session_share_peers), never the compositor's.
 	 */
 	int			 share;		/* opt-in: bind /share */
 	const char		*share_dir;	/* host path; monitor opens it */
 	gid_t			 share_gid;	/* the sharers' group */
 	int			 share_fd;	/* monitor-opened dirfd; 0 none */
+	char			 share_peers[SESSION_SHARE_PEERS_MAX];
 
 	/* Guest RAM in bytes for a VM; 0 = the VMM's compile-time default. */
 	uint64_t		 vm_ram;
@@ -566,10 +572,11 @@ int	session_rescue_ok(struct session_config *cfg, const char *rescue,
 
 /*
  * The sealed config's pin on each session it names: its session_image,
- * session_home and session_uid ("", 0: none), read by PID 1 before the fork
- * (privsep_pins, conf_early_each: session_pin_line; a line not taken marks
- * them bad).  Armed, session_pin_ok takes a launch only as its pin names
- * it, and bad none: -1, said in errbuf (if non-NULL).
+ * session_home, session_uid and session_share ("", 0: none), read by PID 1
+ * before the fork (privsep_pins, conf_early_each: session_pin_line; a line
+ * not taken marks them bad).  Armed, session_pin_ok takes a launch only as
+ * its pin names it -- in the share only if its pin is, and never if not --
+ * and bad none: -1, said in errbuf (if non-NULL).
  */
 #define SESSION_PINS_MAX	32	/* MONITOR_MAX_SESSIONS */
 struct session_pins {
@@ -581,11 +588,21 @@ struct session_pins {
 		char	 image[SESSION_PATH_MAX];
 		char	 home[SESSION_PATH_MAX];
 		uid_t	 uid;
+		int	 share;
 	}		 pin[SESSION_PINS_MAX];
 };
 int	session_pin_line(const char *key, const char *sel, const char *val,
 	    void *arg);
 int	session_pin_ok(const struct session_config *cfg,
+	    const struct session_pins *p, char *errbuf, size_t errlen);
+/*
+ * cfg->share_peers from the pins: every session pinned in the share,
+ * "name:uid" each, a comma between; "" when cfg is not in the share or the
+ * pins are not armed.  -1, said in errbuf (if non-NULL): a list
+ * session_peers_ok does not take -- a name no user name, a uid below the
+ * floor or none -- or more than fit.
+ */
+int	session_share_peers(struct session_config *cfg,
 	    const struct session_pins *p, char *errbuf, size_t errlen);
 
 /*
@@ -710,6 +727,16 @@ int	session_share_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_share_close(struct session_config *cfg);
 void	session_dbus_system_start(void);
+/*
+ * The share's sessions by name in this one (peers "name:uid,...", as
+ * session_share_peers makes it): a passwd and group record for each but
+ * self, as session_user_ensure's, and SESSION_SHARE_GROUP for gid, every
+ * peer its member.  A list session_peers_ok does not take names none; a
+ * peer with the group's name, or one the root has already, is named by
+ * no record of its own.
+ * Best-effort, as root, after session_user_ensure.
+ */
+void	session_share_names(const char *peers, gid_t gid, uid_t self);
 void	session_user_ensure(uid_t uid, gid_t gid, const char *name,
 	    const char *home, const char *shell);
 /*

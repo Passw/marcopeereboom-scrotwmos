@@ -80,8 +80,8 @@ struct install_world {
 	char	*net;		/* world_menu's: its network,		*/
 	char	*lang;		/* a container's LANG and		*/
 	char	*pids_max;	/* process limit; NULL: none		*/
-	char	*share;		/* "yes" (A/B's default) or "no": its own
-				   share, which its sessions mount	*/
+	char	*share;		/* "yes" or "no" (default): its own session
+				   in its share, an A/B world's alone	*/
 };
 
 /* An A/B world's VM session beyond its own. */
@@ -95,6 +95,8 @@ struct install_session {
 	char	*kind;		/* "vm" (default) or "container"	*/
 	char	*packages;	/* its sets; default its world's	*/
 	char	*apps;		/* its other packages; its world's	*/
+	char	*share;		/* "yes" or "no" (default): in its
+				   world's share			*/
 };
 
 struct install_answer {
@@ -196,8 +198,16 @@ const char	*answer_pkgset_packages(const char *name);
  * base-container, a byol on its base-system.  NULL-terminated.
  */
 extern const char *const	answer_essentials[];
+/*
+ * What says this runs from the install media: the media writes it
+ * (make install-media), a build box and an installed root have none.
+ */
+#define WIZARD_MEDIA_MARK	"/etc/scrotwmos-media"
 /* Does the comma list sets name set?  1 or 0. */
 int	answer_has_set(const char *sets, const char *set);
+/* Has world w a share: a session of it, its own or one added, in it?  1/0. */
+int	answer_world_shares(const struct install_answer *ans,
+	    const struct install_world *w);
 /*
  * The packages' mirror: glibc, as a byol and the worlds are.  The dom0's
  * own image is ours, not a package install.

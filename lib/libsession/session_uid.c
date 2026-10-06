@@ -16,7 +16,10 @@
 
 #include "lib/libsession/session_uid.h"
 
+#include <sys/types.h>
+
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 int
@@ -39,4 +42,32 @@ session_user_ok(const char *name)
 			return (0);
 	}
 	return (1);
+}
+
+int
+session_peers_ok(const char *list)
+{
+	char		 name[SESSION_USER_MAX + 1], *e;
+	const char	*p, *c;
+	unsigned long	 u;
+	size_t		 n;
+
+	if (list == NULL || *list == '\0' ||
+	    strlen(list) >= SESSION_SHARE_PEERS_MAX)
+		return (0);
+	for (p = list;; p = e + 1) {
+		if ((c = strchr(p, ':')) == NULL ||
+		    (n = (size_t)(c - p)) > SESSION_USER_MAX)
+			return (0);
+		memcpy(name, p, n);
+		name[n] = '\0';
+		if (!session_user_ok(name) || c[1] < '0' || c[1] > '9')
+			return (0);
+		u = strtoul(c + 1, &e, 10);
+		if (u < SESSION_UID_FLOOR || u >= (uid_t)-1 ||
+		    (*e != ',' && *e != '\0'))
+			return (0);
+		if (*e == '\0')
+			return (1);
+	}
 }

@@ -24,6 +24,7 @@
 
 #include "installer/install.h"
 #include "lib/libswm/conflex.h"
+#include "lib/libsession/session_uid.h"	/* SESSION_SHARE_GROUP */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -331,8 +332,9 @@ v_dns(const char *s)
 static int
 v_world_name(const char *s)
 {
+	/* Nor the share's group's name, which a session's would shadow. */
 	if (strchr(LOWER, (unsigned char)s[0]) == NULL ||
-	    strcmp(s, "host") == 0)
+	    strcmp(s, "host") == 0 || strcmp(s, SESSION_SHARE_GROUP) == 0)
 		return (-1);
 	return (charset(s, LOWER DIGIT "-", 16));
 }
@@ -545,6 +547,21 @@ answer_has_set(const char *sets, const char *set)
 	return (0);
 }
 
+int
+answer_world_shares(const struct install_answer *ans,
+    const struct install_world *w)
+{
+	size_t	i;
+
+	if (strcmp(w->share, "yes") == 0)
+		return (1);
+	for (i = 0; i < ans->nvm; i++)
+		if (strcmp(ans->vm[i].world, w->name) == 0 &&
+		    strcmp(ans->vm[i].share, "yes") == 0)
+			return (1);
+	return (0);
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -614,6 +631,7 @@ static const struct field session_fields[] = {
 	{ "world_session_kind",	offsetof(struct install_session, kind),		0, v_isolation },
 	{ "world_session_packages", offsetof(struct install_session, packages), 0, v_pkgsets },
 	{ "world_session_apps",	offsetof(struct install_session, apps),		0, v_apps },
+	{ "world_session_share", offsetof(struct install_session, share),	0, v_yesno },
 };
 
 #define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
@@ -812,8 +830,11 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 	answer_default(&w->isolation, decoy ? "vm" : "container");
 	answer_default(&w->packages, rescue ? "shell,rescue" : "shell");
 	answer_default(&w->apps, "");
-	/* Its own share: an A/B world's, never another's. */
-	answer_default(&w->share, strcmp(w->kind, "ab") == 0 ? "yes" : "no");
+	/*
+	 * Its own session in its share (an A/B world's,
+	 * never another's; each session asked, none by default).
+	 */
+	answer_default(&w->share, "no");
 	if (strcmp(w->kind, "ab") != 0 && strcmp(w->share, "yes") == 0) {
 		warnx("%s: world %s: a share is an A/B world's", path,
 		    w->name);
@@ -916,6 +937,7 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		/* Its packages: not given, its world's. */
 		answer_default(&s->packages, ans->world[w].packages);
 		answer_default(&s->apps, ans->world[w].apps);
+		answer_default(&s->share, "no");
 	}
 	return (0);
 }

@@ -1627,7 +1627,10 @@ main(void)
 		}
 	}
 
-	/* SETATTR chgrp is bounded to share_gid once the server is told it. */
+	/*
+	 * SETATTR chgrp is bounded, once the server is told the share's
+	 * group, to the two its session holds: that one and its own.
+	 */
 	{
 		struct vfs_server	*tg = vfs_server_new(rootfd);
 		struct fuse_init_in	 gii;
@@ -1659,7 +1662,8 @@ main(void)
 			 * share_gid is our own gid, which the kernel will let a
 			 * non-root chgrp set: a chgrp to it is allowed.
 			 */
-			vfs_server_set_share_gid(tg, (uint32_t)getgid());
+			vfs_server_set_share_gid(tg, (uint32_t)getgid(),
+			    (uint32_t)getegid());
 			sa = (void *)buf;
 			memset(sa, 0, sizeof(*sa));
 			sa->valid = FATTR_GID;
@@ -1670,18 +1674,54 @@ main(void)
 
 			/*
 			 * Now make share_gid a group we are NOT: a chgrp to our
-			 * own gid is one the kernel WOULD allow, so the EPERM can
-			 * only be the server's own refusal, not the kernel's --
-			 * the check is what is under test, isolated.
+			 * own gid, the session's own, is still allowed (an owner
+			 * may take its file out of the share group, as in a
+			 * container).
 			 */
-			vfs_server_set_share_gid(tg, (uint32_t)getgid() + 1000000u);
+			vfs_server_set_share_gid(tg,
+			    (uint32_t)getgid() + 1000000u, (uint32_t)getegid());
 			sa = (void *)buf;
 			memset(sa, 0, sizeof(*sa));
 			sa->valid = FATTR_GID;
-			sa->gid = (uint32_t)getgid();		/* kernel would allow */
+			sa->gid = (uint32_t)getgid();
 			rl = mkreq(FUSE_SETATTR, gf, buf, sizeof(*sa));
-			check(serve(tg, rl, NULL, NULL) == -EPERM,
-			    "SETATTR chgrp off share_gid is refused by the server");
+			check(serve(tg, rl, NULL, NULL) == 0,
+			    "SETATTR chgrp to the session's own gid is "
+			    "allowed");
+
+			/*
+			 * A group we may chgrp to that is neither (the VMM's
+			 * kvm; here one of ours, or as root any): the kernel
+			 * WOULD allow it, so the EPERM can only be the server's
+			 * own refusal -- the check is what is under test,
+			 * isolated.  None to be had: nothing to ask.
+			 */
+			{
+				gid_t	gl[64], og;
+				int	gn, gi;
+
+				gn = getgroups((int)(sizeof(gl) /
+				    sizeof(gl[0])), gl);
+				for (gi = 0; gi < gn && gl[gi] == getgid();
+				    gi++)
+					;
+				og = gi < gn ? gl[gi] : geteuid() == 0 ?
+				    getgid() + 1 : getgid();
+				if (og != getgid()) {
+					sa = (void *)buf;
+					memset(sa, 0, sizeof(*sa));
+					sa->valid = FATTR_GID;
+					sa->gid = (uint32_t)og;
+					rl = mkreq(FUSE_SETATTR, gf, buf,
+					    sizeof(*sa));
+					check(serve(tg, rl, NULL, NULL) ==
+					    -EPERM, "SETATTR chgrp to a group "
+					    "the VMM holds and no session does "
+					    "is refused by the server");
+				} else
+					printf("  (skip: no group held but "
+					    "our own to refuse)\n");
+			}
 
 			memset(&rr, 0, sizeof(rr));
 			rr.fh = gfh;

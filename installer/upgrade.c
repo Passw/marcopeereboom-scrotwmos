@@ -1097,16 +1097,22 @@ struct sess_in {
 	struct timespec	 stamp;
 };
 
-/* Does line l (to its newline) set key[sel]? */
+/* Does line l (to its newline) set key[sel], or (sel NULL) key? */
 static int
 line_is(const char *l, const char *key, const char *sel)
 {
-	size_t	k = strlen(key), s = strlen(sel);
+	size_t	k = strlen(key), s = sel != NULL ? strlen(sel) : 0;
 
-	if (strncmp(l, key, k) != 0 || l[k] != '[' ||
-	    strncmp(l + k + 1, sel, s) != 0 || l[k + 1 + s] != ']')
+	if (strncmp(l, key, k) != 0)
 		return (0);
-	for (l += k + s + 2; *l == ' ' || *l == '\t'; l++)
+	if (sel == NULL)
+		l += k;
+	else if (l[k] != '[' || strncmp(l + k + 1, sel, s) != 0 ||
+	    l[k + 1 + s] != ']')
+		return (0);
+	else
+		l += k + s + 2;
+	for (; *l == ' ' || *l == '\t'; l++)
 		;
 	return (*l == '=');
 }
@@ -1122,11 +1128,22 @@ line_val(const char *l, size_t *len)
 	return (l);
 }
 
+/* A config line, key[sel] or (sel NULL) key, as the install lays it. */
+static void
+conf_line(FILE *f, const char *key, const char *sel, const char *pre,
+    const char *val)
+{
+	if (sel != NULL)
+		fprintf(f, "%s[%s]\t= %s%s\n", key, sel, pre, val);
+	else
+		fprintf(f, "%s\t\t= %s%s\n", key, pre, val);
+}
+
 /*
- * conf with key[sel]'s line, the one whose value starts pre, set to val
- * (appended when there is none), or with every line of selector sel and
- * every workspace_session naming sel dropped (val NULL).  A new string,
- * conf freed; NULL on no memory.
+ * conf with key[sel]'s line (sel NULL: key's), the one whose value starts
+ * pre, set to val (appended when there is none), or with every line of
+ * selector sel and every workspace_session naming sel dropped (val NULL).
+ * A new string, conf freed; NULL on no memory.
  */
 static char *
 conf_edit(char *conf, const char *key, const char *sel, const char *pre,
@@ -1138,9 +1155,11 @@ conf_edit(char *conf, const char *key, const char *sel, const char *pre,
 	FILE		*f;
 	int		 set = 0, drop;
 
-	if ((f = open_memstream(&out, &olen)) == NULL)
+	if ((f = open_memstream(&out, &olen)) == NULL) {
+		free(conf);
 		return (NULL);
-	(void)snprintf(sb, sizeof(sb), "[%s]", sel);
+	}
+	(void)snprintf(sb, sizeof(sb), "[%s]", sel != NULL ? sel : "");
 	for (l = conf; *l != '\0'; l = nl) {
 		nl = l + strcspn(l, "\n");
 		if (*nl == '\n')
@@ -1159,13 +1178,13 @@ conf_edit(char *conf, const char *key, const char *sel, const char *pre,
 			    (v = line_val(l, &vlen), strncmp(v, pre,
 			    strlen(pre)) == 0);
 		if (drop && val != NULL) {
-			fprintf(f, "%s[%s]\t= %s%s\n", key, sel, pre, val);
+			conf_line(f, key, sel, pre, val);
 			set = 1;
 		} else if (!drop)
 			fwrite(l, 1, (size_t)(nl - l), f);
 	}
 	if (val != NULL && !set)
-		fprintf(f, "%s[%s]\t= %s%s\n", key, sel, pre, val);
+		conf_line(f, key, sel, pre, val);
 	free(conf);
 	if (fclose(f) != 0) {
 		free(out);
@@ -1264,6 +1283,51 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 			    '\n'))
 
 /*
+ * The world's session uids, by their place past APPLIANCE_SESSION_UID:
+ * the highest ever given, the marker's (UID_TOP, kept as sessions go) or
+ * a session's that is there (a marker unread, past every place); *n (if
+ * n), how many sessions are there.  A uid once
+ * given is never given again: a session added after one removed is no
+ * owner of what that one left, in its share above all, whose data is
+ * never deleted.
+ */
+#define UID_TOP		"# session_uid_top"
+static int
+uid_top(const char *conf, int *n)
+{
+	const char	*l;
+	char		 b[16], *e;
+	int		 x, top;
+
+	/* Bounded: no place is past the share's gid (sess_add's refusal). */
+	top = (int)strtol(conf_get(conf, UID_TOP, NULL, "", "0", b, sizeof(b)),
+	    &e, 10);
+	if (*e != '\0' || top < 0 ||
+	    top > APPLIANCE_SHARE_GID - APPLIANCE_SESSION_UID)
+		top = APPLIANCE_SHARE_GID - APPLIANCE_SESSION_UID;
+	if (n != NULL)
+		*n = 0;
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l))
+		if (sscanf(l, "session_uid[%*[^]]] = %d", &x) == 1) {
+			if (n != NULL)
+				(*n)++;
+			if (x - APPLIANCE_SESSION_UID > top)
+				top = x - APPLIANCE_SESSION_UID;
+		}
+	return (top);
+}
+
+/* conf with its UID_TOP at top (conf_edit's: conf freed, NULL). */
+static char *
+uid_top_set(char *conf, int top)
+{
+	char	b[16];
+
+	(void)snprintf(b, sizeof(b), "%d", top);
+	return (conf_edit(conf, UID_TOP, NULL, "", b));
+}
+
+/*
  * A session added to the world whose slots' conf these are: its name,
  * isolation, workspaces and the install's menus asked; one root, its
  * slots', made and filled in the fill jail, and a container's home under the
@@ -1276,31 +1340,36 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
     char *conf[UPGRADE_SLOTS], int dhcp, char **made, size_t *nmade)
 {
 	static const char *const	 isos[] = { "container", "vm", NULL };
+	static const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu		*m;
 	struct upgrade_blob		 hb;
 	struct statvfs			 sv;
 	const char			*fill[10];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
-	char				*pk = NULL, *ap = NULL, *out, *l;
+	char				*pk = NULL, *ap = NULL, *out, *l, *sh;
 	const char			*def;
 	char				*v[3] = { NULL, NULL, NULL };
 	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
 	char				 probe[96], uid[16];
 	unsigned int			 used = 0, mask, w;
 	size_t				 olen, j;
-	int				 x, t, u = 0, vm, share, rc = -1;
+	int				 x, t, u, n, vm, share, rc = -1;
 	FILE				*f;
 
 	memset(&hb, 0, sizeof(hb));
-	for (l = conf[UPGRADE_A]; *l != '\0'; l = NEXT_LINE(l)) {
-		if (sscanf(l, "session_uid[%*[^]]] = %d", &x) == 1 &&
-		    x - APPLIANCE_SESSION_UID > u)
-			u = x - APPLIANCE_SESSION_UID;
+	for (l = conf[UPGRADE_A]; *l != '\0'; l = NEXT_LINE(l))
 		if (sscanf(l, "workspace_session[%u]", &w) == 1 && w >= 1 &&
 		    w <= INSTALL_WS_MAX)
 			used |= 1U << (w - 1);
+	/* Its uid past every one the world ever gave; n sessions, its own. */
+	u = uid_top(conf[UPGRADE_A], &n);
+	if (conf[UPGRADE_B] != NULL && (x = uid_top(conf[UPGRADE_B], NULL)) > u)
+		u = x;
+	if (APPLIANCE_SESSION_UID + ++u >= APPLIANCE_SHARE_GID) {
+		warnx("session: the world's session uids are spent");
+		return (1);
 	}
-	if (++u > INSTALL_SESSIONS_MAX) {
+	if (n > INSTALL_SESSIONS_MAX) {
 		warnx("session: a world has its own and %d more at most",
 		    INSTALL_SESSIONS_MAX);
 		return (1);
@@ -1346,6 +1415,15 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		}
 	}
 	plan_pkgs("shell", in->repo, &pk, &ap);
+	/* In the world's share only as asked; swmtool share join, later. */
+	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
+	    sizeof(probe)) != NULL;
+	if (share) {
+		if ((sh = ask_choice("In the share", yesno, "no")) == NULL)
+			goto out;
+		share = strcmp(sh, "yes") == 0;
+		free(sh);
+	}
 	if (fstatvfs(sfd, &sv) != 0)
 		goto out;
 	/*
@@ -1387,14 +1465,13 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		    fill) != 0 || (made[(*nmade)++] = strdup(lab[t])) == NULL)
 			goto out;
 	}
-	share = strstr(conf[UPGRADE_A], "\nshare_dir") != NULL;
 	for (t = 0; t < UPGRADE_SLOTS && conf[t] != NULL; t++) {
 		out = NULL;
 		if ((f = open_memstream(&out, &olen)) == NULL)
 			goto out;
 		fputs(conf[t], f);
 		appliance_session_lines(f, nm, iso, lab[UPGRADE_A], t, v[0], u,
-		    share);
+		    appliance_color_free(conf[t], t), share);
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
 			    lab[UPGRADE_SLOTS], v[0]);
@@ -1407,7 +1484,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			goto out;
 		}
 		free(conf[t]);
-		conf[t] = out;
+		if ((conf[t] = uid_top_set(out, u)) == NULL)
+			goto out;
 	}
 	rc = 0;
 out:
@@ -1547,6 +1625,12 @@ session_on(int espfd, void *arg)
 		if (i == n + 1)
 			break;
 		if (i == n) {
+			/* A root and a home an add: what one run can hold. */
+			if (nmade + 2 > sizeof(made) / sizeof(made[0])) {
+				warnx("session: no more adds in this run; "
+				    "write what is done, then run again");
+				continue;
+			}
 			if (sess_add(in, espfd, sfd, k->master[UPGRADE_A], conf,
 			    dhcp, made, &nmade) < 0)
 				goto out;
@@ -1569,7 +1653,10 @@ session_on(int espfd, void *arg)
 				    NULL, img, sizeof(img)) != NULL &&
 				    (gone[s][ngone] = strdup(img)) == NULL)
 					goto out;
-				if ((conf[s] = conf_edit(conf[s], NULL, nm[i],
+				/* Its uid kept as given: never again. */
+				if ((conf[s] = uid_top_set(conf[s],
+				    uid_top(conf[s], NULL))) == NULL ||
+				    (conf[s] = conf_edit(conf[s], NULL, nm[i],
 				    NULL, NULL)) == NULL)
 					goto out;
 			}
@@ -1907,16 +1994,18 @@ unlink_said(int dirfd, const char *name, const char *what)
 /*
  * A world removed by its slots' credentials (from in->newfile or asked),
  * never the opener's: its slots out of keys.wrap first, the commit (*wrote
- * set); then its blobs on the ESP, its share blob and each image its
- * configs name, and its share's, which its blob names.  0, 1 refused
- * (said), or -1.
+ * set); then its blobs on the ESP and each image its configs name.  Its
+ * share, the image and the blob naming it, stays (share data
+ * is never deleted) -- and is opened by nothing: its key, sealed under
+ * the world's master, goes with the world's slots.  0, 1 refused (said),
+ * or -1.
  */
 static int
 world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
     int *wrote)
 {
 	static const int	 kind[] = { KEYS_BLOB_BOOT, KEYS_BLOB_CONFIG,
-	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP };
+	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SWAP };
 	struct upgrade_blob	 cfg;
 	struct keys_config	 c;
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
@@ -1924,8 +2013,6 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	char			 lab[4 * SESSION_MAX][SESSION_IMAGE_LABEL_MAX + 1];
 	char			 name[KEYS_BLOB_NAME_LEN + 1], img[PATH_MAX];
 	char			*conf = NULL, *l, *b;
-	uint8_t			 spt[KEYS_SHARE_BLOB_LEN];
-	char			 slab[SESSION_IMAGE_LABEL_MAX + 1];
 	const char		*v;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, nlab = 0, vl, j;
@@ -1998,19 +2085,6 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		free(conf);
 		conf = NULL;
 	}
-	/* Its share, its own (no other world holds it): named in its blob. */
-	if ((s = share_read(sfd, k->master[1], spt, slab)) < 0) {
-		warnx("world: its share's blob does not open");
-		goto out;
-	}
-	if (s == 1) {
-		if (nlab == 4 * SESSION_MAX) {
-			warnx("world: more images than %d", 4 * SESSION_MAX);
-			goto out;
-		}
-		(void)strlcpy(lab[nlab++], slab, sizeof(lab[0]));
-	}
-	explicit_bzero(spt, sizeof(spt));
 	/* Its slots out, the later first: keys.wrap written is the commit. */
 	if (n == UPGRADE_SLOTS && idx[0] < idx[1]) {
 		s = idx[0];
@@ -2037,8 +2111,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		for (s = 0; s < (j < 2 ? n : 1); s++)
 			if (keys_blob_name(k->master[1], kind[j], j < 2 ?
 			    user[s] : NULL, name) != 0 ||
-			    unlink_said(kind[j] == KEYS_BLOB_SHARE ||
-			    kind[j] == KEYS_BLOB_SWAP ? sfd : espfd,
+			    unlink_said(kind[j] == KEYS_BLOB_SWAP ? sfd : espfd,
 			    name, "a blob of the world") != 0)
 				rc = -1;
 	for (j = 0; j < nlab; j++)
@@ -2047,7 +2120,6 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	printf("world: removed%s\n", rc == 0 ? "" : "; some of its files stay");
 out:
 	blob_free(&cfg);
-	explicit_bzero(spt, sizeof(spt));
 	free(conf);
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
@@ -2825,12 +2897,14 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 }
 
 /*
- * swmtool share new U, leave U: a world's own share, its sessions'
- * alone (no world shares with another); verb its first
- * letter.
+ * swmtool share join U S, part U S: session S of U's world in its share,
+ * or out of it (no world shares with another;
+ * each session in it only as asked, and no share's data is
+ * ever deleted).  join makes the world's share when it has none; part
+ * leaves the share and its data as they are.  verb its first letter.
  */
 struct share_in {
-	const char	*store;
+	const char	*store, *sess;
 	char		*user[UPGRADE_SLOTS], *pass[UPGRADE_SLOTS];
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
 	int		 verb;
@@ -2842,53 +2916,79 @@ struct share_keys {
 	uint8_t			pt[KEYS_SHARE_BLOB_LEN];
 	char			conf[KEYS_CONFIG_CONF_MAX];
 };
-/* c's dom0.conf, share lines gone (on: anew), built into out; or 0. */
+/*
+ * c's dom0.conf with session sess in the share (join, = 1) or out of it
+ * (= 0, as the compositor and the pin read it), built into out (conf the
+ * text's room); the share's dir and group lines once a session is in it,
+ * and kept after (its data is the world's).  *changed: whether it was not
+ * so already -- a slot that is, as a join or part cut off between the
+ * slots leaves one, is left as it is, and the other brought to it.  Its
+ * length, 1 when unchanged; 0, said: sess no session of the world.
+ */
 static size_t
-share_config(struct keys_config *c, int on, char *conf, uint8_t *out)
+share_config(struct keys_config *c, const char *sess, int join, char *conf,
+    uint8_t *out, int *changed)
 {
-	static const char *const key[] = { "share_dir", "share_gid",
-	    "session_share[", "session_isolation[" };
-	const char	*l = (const char *)c->f[KEYS_CONFIG_CONF], *e, *s;
-	const char	*end = l + c->len[KEYS_CONFIG_CONF];
-	size_t		 n = 0, j, k = 0;
-	long		 len = -1;
-	FILE		*f;
+	char	*t, *d = NULL, b[SESSION_PATH_MAX];
+	size_t	 n, dl = 0;
+	int	 dir;
+	FILE	*f;
 
-	if ((f = fmemopen(conf, KEYS_CONFIG_CONF_MAX, "w")) != NULL &&
-	    setvbuf(f, NULL, _IONBF, 0) == 0) {
-		for (; l < end; l = e) {
-			e = memchr(l, '\n', (size_t)(end - l));
-			n = (size_t)((e = e != NULL ? e + 1 : end) - l);
-			for (j = 0; j < 4 && (n <= (k = strlen(key[j])) ||
-			    memcmp(l, key[j], k) != 0); j++)
-				;
-			if (j < 3)
-				continue;
-			(void)fwrite(l, 1, n, f);
-			if (on && j == 3 && (s = memchr(l, ']', n)) != NULL)
-				appliance_share_lines(f, l + k, (int)(s - l) -
-				    (int)k);
-		}
-		if (on)
-			appliance_share_lines(f, NULL, 0);
-		len = ferror(f) ? -1 : ftell(f);
-	}
-	if (f != NULL)
-		(void)fclose(f);
-	c->f[KEYS_CONFIG_CONF] = (uint8_t *)conf;
-	c->len[KEYS_CONFIG_CONF] = (size_t)len;
-	if (len <= 0 || len >= KEYS_CONFIG_CONF_MAX ||
-	    (n = keys_config_build(c, out, KEYS_CONFIG_MAX)) == 0) {
-		warnx("share: a config the stub would refuse");
+	if ((t = strndup((const char *)c->f[KEYS_CONFIG_CONF],
+	    c->len[KEYS_CONFIG_CONF])) == NULL) {
+		warn("share: the config");
 		return (0);
+	}
+	if (conf_get(t, "session_isolation", sess, "", NULL, b,
+	    sizeof(b)) == NULL) {
+		warnx("share: %s: no session of the world", sess);
+		n = 0;
+		goto out;
+	}
+	n = 1;
+	if ((*changed = (atoi(conf_get(t, "session_share", sess, "", "0", b,
+	    sizeof(b))) != 0) != join) == 0)
+		goto out;
+	dir = conf_get(t, "share_dir", NULL, "", NULL, b, sizeof(b)) != NULL;
+	if ((t = conf_edit(t, "session_share", sess, "", join ? "1" : "0")) !=
+	    NULL && join && !dir) {
+		/* The share's lines, as the install lays them. */
+		if ((f = open_memstream(&d, &dl)) != NULL) {
+			fputs(t, f);
+			appliance_share_lines(f, NULL);
+			if (fclose(f) != 0) {
+				free(d);
+				d = NULL;
+			}
+		}
+		explicit_bzero(t, strlen(t));
+		free(t);
+		t = d;
+	}
+	if (t == NULL || (n = strlen(t)) >= KEYS_CONFIG_CONF_MAX) {
+		warnx("share: the config is not made");
+		n = 0;
+		goto out;
+	}
+	memcpy(conf, t, n);
+	c->f[KEYS_CONFIG_CONF] = (uint8_t *)conf;
+	c->len[KEYS_CONFIG_CONF] = n;
+	if ((n = keys_config_build(c, out, KEYS_CONFIG_MAX)) == 0)
+		warnx("share: a config the stub would refuse");
+out:
+	if (t != NULL) {
+		explicit_bzero(t, strlen(t));
+		free(t);
 	}
 	return (n);
 }
 
 /*
- * On the ESP, locked: the world opened, sharing only if it leaves; new
- * makes its share.  Its blob, B's config, A's; a leave's blob last,
- * none, then its image.
+ * On the ESP, locked: the world opened, both its configs built (a
+ * refused session refused before anything is made, and a session in it,
+ * or out, in both already); a join to a world with no share makes it,
+ * and its blob; then B's config, A's, each that changes.  Nothing is
+ * removed.
  */
 static int
 share_on(int espfd, void *arg)
@@ -2900,11 +3000,12 @@ share_on(int espfd, void *arg)
 	struct statvfs		 sv;
 	struct timespec		 ts[2];
 	uint8_t			*m;
-	char			 old[SESSION_IMAGE_LABEL_MAX + 1];
+	char			 lab[SESSION_IMAGE_LABEL_MAX + 1];
 	char			*self = NULL, *label = NULL, gid[16];
 	const char		*fill[] = { NULL, "fill", "share", gid, NULL };
-	size_t			 n;
-	int			 s, sfd = -1, wrote = 0, rc = -1;
+	size_t			 n[UPGRADE_SLOTS];
+	int			 ch[UPGRADE_SLOTS];
+	int			 s, t, sfd = -1, wrote = 0, rc = -1;
 
 	memset(cfg, 0, sizeof(cfg));
 	ts[0] = ts[1] = in->stamp;
@@ -2921,17 +3022,25 @@ share_on(int espfd, void *arg)
 	if (world_open(espfd, (const char *const *)in->user, in->pass,
 	    UPGRADE_SLOTS, &k->w) != 0 || configs_open(espfd, m,
 	    (const char *const *)in->user, UPGRADE_SLOTS, cfg, c) != 0 ||
-	    (s = share_read(sfd, m, k->pt, old)) < 0) {
+	    (s = share_read(sfd, m, k->pt, lab)) < 0) {
 		warnx("share: the world: refused");
 		goto out;
 	}
-	if (s != (in->verb == 'l')) {
-		warnx(s ? "share: the world has its share already" :
-		    "share: the world has no share");
+	if (!s && in->verb == 'p') {
+		warnx("share: the world has no share");
 		goto out;
 	}
-	/* new: the share made, a random key and name, thin. */
-	if (in->verb == 'n' && (keys_random(k->pt, KEYS_SHARE_KEY_LEN) != 0 ||
+	for (t = UPGRADE_A; t < UPGRADE_SLOTS; t++)
+		if ((n[t] = share_config(&c[t], in->sess, in->verb == 'j',
+		    k->conf, k->w.cfg[t], &ch[t])) == 0)
+			goto out;
+	if (!ch[UPGRADE_A] && !ch[UPGRADE_B]) {
+		warnx(in->verb == 'j' ? "share: %s: in the share already" :
+		    "share: %s: not in the share", in->sess);
+		goto out;
+	}
+	/* The first join: the share made, a random key and name, thin. */
+	if (!s && (keys_random(k->pt, KEYS_SHARE_KEY_LEN) != 0 ||
 	    (label = label_new()) == NULL ||
 	    (fill[0] = self = exe_near(NULL)) == NULL ||
 	    fstatvfs(sfd, &sv) != 0 || provision_share(sfd, label,
@@ -2940,22 +3049,13 @@ share_on(int espfd, void *arg)
 		goto out;
 	}
 	wrote = 1;
-	if (in->verb != 'l' && blob_write(sfd, m, KEYS_BLOB_SHARE, NULL,
-	    k->pt, KEYS_SHARE_BLOB_LEN) != 0)
+	if (!s && blob_write(sfd, m, KEYS_BLOB_SHARE, NULL, k->pt,
+	    KEYS_SHARE_BLOB_LEN) != 0)
 		goto said;
-	for (s = UPGRADE_B; s >= UPGRADE_A; s--)
-		if ((n = share_config(&c[s], in->verb != 'l', k->conf,
-		    k->w.cfg[s])) == 0 || blob_write(espfd, m,
-		    KEYS_BLOB_CONFIG, in->user[s], k->w.cfg[s], n) != 0)
+	for (t = UPGRADE_B; t >= UPGRADE_A; t--)
+		if (ch[t] && blob_write(espfd, m, KEYS_BLOB_CONFIG,
+		    in->user[t], k->w.cfg[t], n[t]) != 0)
 			goto said;
-	/*
-	 * leave: the blob none, then the image, which no world holds the key
-	 * to now (a share is its world's alone): its data goes.
-	 */
-	if (in->verb == 'l' && (blob_write(sfd, m, KEYS_BLOB_SHARE, NULL,
-	    share_none, KEYS_SHARE_BLOB_LEN) != 0 ||
-	    unlink_said(sfd, old, "the share") != 0))
-		goto said;
 	explicit_bzero(m, KEYS_MASTER_LEN);	/* its last use */
 	rc = 0;
 said:
@@ -2981,8 +3081,8 @@ early:
 }
 
 /*
- * share av: the world's A (the user named) and B, by the passwords file's
- * lines or asked; then share_on.  0, or 1 said.
+ * share av (verb, user, session): the world's A (the user named) and B,
+ * by the passwords file's lines or asked; then share_on.  0, or 1 said.
  */
 static int
 share_run(char *const *av, const char *passfile, const char *esp,
@@ -2994,8 +3094,15 @@ share_run(char *const *av, const char *passfile, const char *esp,
 	int		 s, rc = 1;
 
 	memset(&in, 0, sizeof(in));
+	/* A world's sessions share with each other, put so from its rescue. */
+	if (access(WIZARD_MEDIA_MARK, F_OK) == 0) {
+		warnx("share: from the install media, refused: a world's "
+		    "rescue puts its sessions in its share");
+		return (1);
+	}
 	in.store = store;
 	in.verb = av[0][0];
+	in.sess = av[2];
 	if ((passfile == NULL && !isatty(STDIN_FILENO)) || (passfile != NULL &&
 	    (buf = cur = appliance_passfile(passfile)) == NULL)) {
 		if (passfile == NULL)
@@ -3026,9 +3133,8 @@ share_run(char *const *av, const char *passfile, const char *esp,
 		provision_release(&sig);
 	}
 	if (rc == 0)
-		printf("share: %s at the next boot\n", in.verb != 'l' ?
-		    "the world's sessions share" : "the world has no share; "
-		    "its data is gone");
+		printf("share: %s %s the share at the next boot; its data "
+		    "is kept\n", in.sess, in.verb == 'j' ? "in" : "out of");
 out:
 	appliance_passfile_free(buf);
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
@@ -3138,9 +3244,10 @@ cmd_add(int argc, char **argv)
 			in.repo = argv[++i];
 		else
 			break;
-	/* share's words: new U, leave U -- one world's own. */
-	n = !sh || i >= argc ? 0 : strcmp(argv[i], "leave") == 0 ||
-	    strcmp(argv[i], "new") == 0 ? 2 : 0;
+	/* share's words: join U S, part U S -- one session of a world. */
+	n = !sh || i >= argc ? 0 : (strcmp(argv[i], "join") == 0 ||
+	    strcmp(argv[i], "part") == 0) && i + 2 < argc &&
+	    answer_valid_world_name(argv[i + 2]) ? 3 : 0;
 	/* open's and close's world, at /mnt/<user>: a name, not a path. */
 	if (i >= argc || argv[i][0] == '-' || (sh ? n == 0 || i + n != argc :
 	    in.open || shut || in.unlock || in.update ? i + 1 != argc ||
@@ -3158,7 +3265,7 @@ cmd_add(int argc, char **argv)
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
 		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "
-		    "new|leave <user>\n");
+		    "join|part <user> <session>\n");
 		return (2);
 	}
 	(void)snprintf(top, sizeof(top), "/mnt/%s", in.open || shut ?

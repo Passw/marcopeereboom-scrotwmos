@@ -56,6 +56,12 @@ int	user_cmdline_parse(const char *line, char *name, size_t namelen,
 uint32_t	share_cmdline_gid(const char *line);
 
 /*
+ * The share's sessions, "name:uid,...", from swm_share_peers=, into out
+ * (len bytes): 0, or -1 with out "" when absent or malformed.
+ */
+int	share_cmdline_peers(const char *line, char *out, size_t len);
+
+/*
  * Whether the machine has a share (a valid swm_share=<gid> token).  The
  * guest mounts the virtio-fs share only when this is set.
  */

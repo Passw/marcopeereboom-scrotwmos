@@ -28,25 +28,30 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "lib/libcompat/closefrom.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/session_uid.h"
 
 /*
  * Copy a real /etc file onto the /run tmpfs with one line appended, then
  * bind the copy over the original.  Per session, so nothing in the
  * shared rootfs is touched, and read-only /etc is no obstacle: a bind is
- * a mount-table change, not a write to the file's filesystem.
+ * a mount-table change, not a write to the file's filesystem.  Once
+ * bound, real is the copy (one inode): a later line is appended to it,
+ * never truncating it to that line alone.
  */
 static void
 overlay_append(const char *real, const char *tmp, const char *line)
 {
-	FILE	*in, *out;
-	char	 buf[1024];
-	size_t	 n;
-	int	 readbad, fd;
+	struct stat	 si, so;
+	FILE		*in, *out;
+	char		 buf[1024];
+	size_t		 n;
+	int		 readbad, fd;
 
 	/*
 	 * The copy must be complete, or a passwd cut short (or holding only
@@ -64,12 +69,29 @@ overlay_append(const char *real, const char *tmp, const char *line)
 		warn("user: %s", real);
 		return;
 	}
-	out = (fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
-	    O_CLOEXEC, 0644)) == -1 ? NULL : fdopen(fd, "w");
-	if (out == NULL) {
+	out = (fd = open(tmp, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0644)) == -1 ? NULL : fdopen(fd, "w");
+	if (out == NULL || fstat(fileno(in), &si) != 0 ||
+	    fstat(fileno(out), &so) != 0) {
 		warn("user: %s", tmp);
-		if (fd != -1)
+		if (out != NULL)
+			(void)fclose(out);
+		else if (fd != -1)
 			(void)close(fd);
+		(void)fclose(in);
+		return;
+	}
+	/* Bound already: real is the copy; the line goes on its end. */
+	if (si.st_dev == so.st_dev && si.st_ino == so.st_ino) {
+		(void)fclose(in);
+		if (fseek(out, 0, SEEK_END) != 0 || fputs(line, out) == EOF ||
+		    fclose(out) != 0)
+			warn("user: append %s", tmp);
+		return;
+	}
+	if (ftruncate(fileno(out), 0) != 0) {
+		warn("user: %s", tmp);
+		(void)fclose(out);
 		(void)fclose(in);
 		return;
 	}
@@ -87,6 +109,30 @@ overlay_append(const char *real, const char *tmp, const char *line)
 	}
 	if (mount(tmp, real, NULL, MS_BIND, NULL) != 0)
 		warn("user: bind %s", real);
+}
+
+/*
+ * Has path a record named name (a line "name:...")?  Read, not asked of
+ * NSS: the guest's agent is static.  A file that does not open has none.
+ */
+static int
+record_named(const char *path, const char *name)
+{
+	FILE	*f;
+	char	 l[1024];
+	size_t	 n = strlen(name);
+	int	 fd, has = 0;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) == -1 ||
+	    (f = fdopen(fd, "r")) == NULL) {
+		if (fd != -1)
+			(void)close(fd);
+		return (0);
+	}
+	while (!has && fgets(l, sizeof(l), f) != NULL)
+		has = strncmp(l, name, n) == 0 && l[n] == ':';
+	(void)fclose(f);
+	return (has);
 }
 
 /*
@@ -123,6 +169,41 @@ session_user_ensure(uid_t uid, gid_t gid, const char *name, const char *home,
 		overlay_append("/etc/passwd", "/run/.passwd", line);
 	r = snprintf(line, sizeof(line), "%s:x:%u:\n", name, (unsigned)gid);
 	if (r > 0 && (size_t)r < sizeof(line))
+		overlay_append("/etc/group", "/run/.group", line);
+}
+
+void
+session_share_names(const char *peers, gid_t gid, uid_t self)
+{
+	char		 buf[SESSION_SHARE_PEERS_MAX];
+	char		 grp[SESSION_SHARE_PEERS_MAX];
+	char		 line[SESSION_SHARE_PEERS_MAX + 64], *last, *w, *c;
+	unsigned long	 u;
+	size_t		 off = 0;
+	int		 n;
+
+	if (!session_peers_ok(peers) ||
+	    strlcpy(buf, peers, sizeof(buf)) >= sizeof(buf))
+		return;
+	grp[0] = '\0';
+	for (w = strtok_r(buf, ",", &last); w != NULL;
+	    w = strtok_r(NULL, ",", &last)) {
+		/* session_peers_ok took it: a name, ':', a uid. */
+		c = strchr(w, ':');
+		*c++ = '\0';
+		u = strtoul(c, NULL, 10);
+		/* A peer is named by no name the root has already. */
+		if ((uid_t)u != self && !record_named("/etc/passwd", w) &&
+		    strcmp(w, SESSION_SHARE_GROUP) != 0)
+			session_user_ensure((uid_t)u, (gid_t)u, w, NULL, NULL);
+		n = snprintf(grp + off, sizeof(grp) - off, "%s%s",
+		    off ? "," : "", w);
+		if (n > 0 && (size_t)n < sizeof(grp) - off)
+			off += (size_t)n;
+	}
+	n = snprintf(line, sizeof(line), SESSION_SHARE_GROUP ":x:%u:%s\n",
+	    (unsigned)gid, grp);
+	if (gid != 0 && n > 0 && (size_t)n < sizeof(line))
 		overlay_append("/etc/group", "/run/.group", line);
 }
 

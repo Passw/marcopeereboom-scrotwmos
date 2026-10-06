@@ -458,7 +458,7 @@ viofs_start(struct vm *vm, int root_fd, uint32_t share_gid)
 		return (-1);
 	}
 	viofs_fit_limits(vf.srv);
-	vfs_server_set_share_gid(vf.srv, share_gid);
+	vfs_server_set_share_gid(vf.srv, share_gid, (uint32_t)getegid());
 	memset(vfs_config, 0, sizeof(vfs_config));
 	memcpy(vfs_config, VFS_TAG, sizeof(VFS_TAG) - 1);	/* NUL-padded */
 	memcpy(vfs_config + VFS_CFG_NUM_QUEUES, &nq, sizeof(nq));

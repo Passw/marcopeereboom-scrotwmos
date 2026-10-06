@@ -1106,6 +1106,96 @@ rescue_config(struct session_config *cfg)
 }
 
 /*
+ * The share in the pins (each session in it only as asked):
+ * a session the sealed config puts in it is taken only with it, and one
+ * it does not, whatever the compositor asks, is refused it.  The share's
+ * sessions named from the pins alone: "name:uid,..." for a session in it,
+ * none for one not, none unarmed; a name that would split a record, a
+ * session in it with no uid, or more than fit, refused.
+ */
+static void
+test_pin_share(void)
+{
+	static const char *const	line[][3] = {
+	    { "session_uid", "ab", "500001" },
+	    { "session_share", "ab", "1" },
+	    { "session_uid", "vm1", "500002" },
+	    { "session_share", "vm1", "1" },
+	    { "session_uid", "vm2", "500003" },
+	    { "session_uid", "vm3", "500004" },
+	    { "session_share", "vm3", "0" } };
+	static struct session_pins	pins;
+	struct session_config		cfg;
+	char				errbuf[256], sel[32];
+	size_t				i;
+
+	TEST(pin_share);
+	memset(&pins, 0, sizeof(pins));
+	for (i = 0; i < sizeof(line) / sizeof(line[0]); i++)
+		(void)session_pin_line(line[i][0], line[i][1], line[i][2],
+		    &pins);
+	pins.armed = 1;
+	rescue_config(&cfg);
+	cfg.image = NULL;
+	cfg.name = "ab";
+	cfg.session_uid = 500001;
+	cfg.share = 1;
+	ASSERT(!pins.bad && session_pin_ok(&cfg, &pins, errbuf,
+	    sizeof(errbuf)) == 0 && session_share_peers(&cfg, &pins, errbuf,
+	    sizeof(errbuf)) == 0 && strcmp(cfg.share_peers,
+	    "ab:500001,vm1:500002") == 0,
+	    "pin_share: a session in the share, taken with it, its sessions "
+	    "named");
+	cfg.share = 0;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "share") != NULL,
+	    "pin_share: a session in the share, asked without it, refused");
+	cfg.name = "vm2";
+	cfg.session_uid = 500003;
+	cfg.share = 1;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_share: a session never put in it, asked with it, refused");
+	cfg.name = "vm3";
+	cfg.session_uid = 500004;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_share: a session put out of it, asked with it, refused");
+	cfg.share = 0;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0 &&
+	    session_share_peers(&cfg, &pins, errbuf, sizeof(errbuf)) == 0 &&
+	    cfg.share_peers[0] == '\0',
+	    "pin_share: a session not in it, taken without it, names none");
+	pins.armed = 0;
+	cfg.share = 1;
+	ASSERT(session_share_peers(&cfg, &pins, errbuf, sizeof(errbuf)) ==
+	    0 && cfg.share_peers[0] == '\0',
+	    "pin_share: unarmed, none named");
+	pins.armed = 1;
+	(void)session_pin_line("session_share", "a,b", "1", &pins);
+	ASSERT(session_share_peers(&cfg, &pins, errbuf, sizeof(errbuf)) ==
+	    -1 && cfg.share_peers[0] == '\0',
+	    "pin_share: a name with a comma is refused");
+	memset(&pins, 0, sizeof(pins));
+	pins.armed = 1;
+	(void)session_pin_line("session_uid", "ab", "500001", &pins);
+	(void)session_pin_line("session_share", "ab", "1", &pins);
+	(void)session_pin_line("session_share", "nouid", "1", &pins);
+	ASSERT(session_share_peers(&cfg, &pins, errbuf, sizeof(errbuf)) ==
+	    -1 && cfg.share_peers[0] == '\0',
+	    "pin_share: a session in it with no uid is refused, none named");
+	memset(&pins, 0, sizeof(pins));
+	pins.armed = 1;
+	for (i = 0; i < 8; i++) {
+		(void)snprintf(sel, sizeof(sel), "session-number-%zu", i);
+		(void)session_pin_line("session_uid", sel, "500001", &pins);
+		(void)session_pin_line("session_share", sel, "1", &pins);
+	}
+	ASSERT(session_share_peers(&cfg, &pins, errbuf, sizeof(errbuf)) ==
+	    -1 && cfg.share_peers[0] == '\0',
+	    "pin_share: more sessions than fit are refused, none named");
+	PASS();
+}
+
+/*
  * The sealed config's pins (session_pin_line, session_pin_ok), fed as PID 1
  * feeds them from a slot's config: a container and a VM session on images
  * of their own, and a bare dom0's, a container on a rootfs and a daemon
@@ -2244,6 +2334,14 @@ test_bus_argv(void)
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[3] == 9 &&
 	    keep[4] == 11,
 	    "bus fds: a sharing vm also keeps the share dirfd, last");
+	/* Its sessions named (the monitor's, from the pins): -S after -g. */
+	(void)strlcpy(cfg.share_peers, "ab:500001,test:500042",
+	    sizeof(cfg.share_peers));
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[17], "-S") == 0 && argv[18] == cfg.share_peers &&
+	    strcmp(argv[19], "-u") == 0 && argv[21] == NULL,
+	    "bus argv: a sharing vm's sessions, -S name:uid,..., after -g");
+	cfg.share_peers[0] = '\0';
 	cfg.share = 0;
 	cfg.share_fd = 0;
 
@@ -7160,6 +7258,7 @@ main(int argc, char *argv[])
 	test_backoff();
 	test_rescue_ok();
 	test_pin_ok();
+	test_pin_share();
 	test_store_stamp();
 	test_caps_keep();
 	test_exec_open();
