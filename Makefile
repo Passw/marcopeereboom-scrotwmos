@@ -676,6 +676,8 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) $(FONT_XBPS) scripts/kernel-ve
 	    $(PKG_STAGE)/usr/share/libinput/
 	install -D -m 0644 scripts/appliance/dom0.conf \
 	    $(PKG_STAGE)/etc/scrotwmos/dom0.conf
+# The builder's umask is not the dom0's: no one but the owner writes.
+	chmod -R go-w $(PKG_STAGE)
 	. scripts/appliance/dom0-payload.sh && \
 	    why=$$(dom0_payload_why $(PKG_STAGE) package) || \
 	    { echo "pkg: refused: $$why" >&2; exit 1; }
@@ -714,6 +716,7 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 		install -d $$r/$$d || exit 1; \
 	done && \
 	ln -sf usr/local/bin/swm-wl $$r/init && \
+	chmod -R go-w $$r && \
 	. scripts/appliance/dom0-payload.sh && \
 	why=$$(dom0_payload_why $$r image) || \
 	    { echo "kernel: the dom0 image may not hold it: $$why" >&2; exit 1; }

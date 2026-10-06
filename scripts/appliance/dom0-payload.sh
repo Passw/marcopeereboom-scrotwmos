@@ -25,13 +25,14 @@
 # does not stop it there) and refuses on 1.  The tree passes when
 # usr/local/bin/swm-wl and usr/local/bin/swm-vmm are regular, executable
 # and fully static ELF; no other file is an ELF or has an execute bit;
-# nothing is setuid or setgid; a kernel image (PE or bzImage) is only
-# under usr/local/build/kernel/, the guests'; nothing is a device node,
-# FIFO or socket; nothing is a link but, in an image, /init naming
-# usr/local/bin/swm-wl; a package holds only usr and etc at its top, as
-# the image takes it (no INSTALL or REMOVE for xbps to run); and no path
-# holds a newline.  It fails closed: a tool it needs missing, a file it
-# cannot read, a directory it cannot search, and the tree is refused.
+# nothing is setuid or setgid, nor writable by the group or others; a
+# kernel image (PE or bzImage) is only under usr/local/build/kernel/, the
+# guests'; nothing is a device node, FIFO or socket; nothing is a link
+# but, in an image, /init naming usr/local/bin/swm-wl; a package holds
+# only usr and etc at its top, as the image takes it (no INSTALL or
+# REMOVE for xbps to run); and no path holds a newline.  It fails
+# closed: a tool it needs missing, a file it cannot read, a directory it
+# cannot search, and the tree is refused.
 
 _dp_two='./usr/local/bin/swm-vmm
 ./usr/local/bin/swm-wl'
@@ -127,6 +128,15 @@ dom0_payload_why() {
 		return 1
 	fi
 
+	# Nothing others or the group may write: the monitor trusts the
+	# tree its verifier sits in only when no one but its owner can
+	# change it, and a builder's umask must not decide that.
+	_dp_s=$(cd "$_dp_root" && find . ! -type l \( -perm -0020 -o \
+	    -perm -0002 \) -print | head -1)
+	if [ -n "$_dp_s" ]; then
+		echo "the group or others may write: $_dp_s"
+		return 1
+	fi
 	_dp_s=$(cd "$_dp_root" && find . \( -perm -4000 -o -perm -2000 \) \
 	    -print | head -1)
 	if [ -n "$_dp_s" ]; then

@@ -28,11 +28,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/scripts/appliance/dom0-payload.sh"
 
-PLAN=29
+PLAN=32
 PKG=${1:-}
 [ -z "$PKG" ] || [ ! -f "$PKG" ] ||
     PKG="$(cd "$(dirname "$PKG")" && pwd)/$(basename "$PKG")"
 
+# The trees are made as the builds leave theirs: no one but the owner
+# writes, whatever the caller's umask.
+umask 022
 WORK=$(mktemp -d /tmp/d0pay.XXXXXX)
 [ -n "$WORK" ] && [ -d "$WORK" ] || exit 1
 # A leg makes a directory unreadable: give it back before removing.
@@ -120,6 +123,12 @@ good "$T" package; chmod 4755 "$T/usr/local/bin/swm-wl"
 refused "swm-wl setuid" package 'setuid or setgid.*swm-wl'
 good "$T" package; mkdir -m 2755 "$T/usr/var"
 refused "a setgid directory" package 'setuid or setgid.*usr/var'
+good "$T" package; chmod 0775 "$T/usr/local/scripts"
+refused "a directory the group may write" package 'may write.*usr/local/scripts'
+good "$T" image; chmod 0757 "$T"
+refused "a top others may write" image 'may write: \.$'
+good "$T" package; chmod 0646 "$T/etc/scrotwmos/dom0.conf"
+refused "a file others may write" package 'may write.*dom0.conf'
 good "$T" package; mkfifo "$T/etc/fifo"
 refused "a FIFO" package 'FIFO.*etc/fifo'
 good "$T" package; ln -s /bin/sh "$T/usr/local/bin/sh"
