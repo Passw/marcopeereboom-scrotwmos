@@ -51,7 +51,7 @@
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu]
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
- *                     [--nic MODEL] [--s3]
+ *                     [--nic MODEL] [--s3] [--vga-std]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --wait N | --until LINE |
  *                      --sleep-wake N | --powerdown]...
@@ -81,6 +81,10 @@
  * negotiate VIRTIO_F_ACCESS_PLATFORM (iommu_platform=on): the guest maps
  * their DMA through the IOMMU as it does a real device's.  Interrupt
  * remapping needs the IOAPIC in qemu, so KVM runs kernel-irqchip=split.
+ *
+ * --vga-std: qemu's std VGA is the only display, no virtio-gpu: the dom0
+ * has no driver for it, so it draws on the framebuffer OVMF left, through
+ * simpledrm, as on a machine whose GPU it does not drive.
  *
  * --s3: the q35 chipset offers ACPI S3 (ICH9-LPC.disable_s3=0), so the
  * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
@@ -675,6 +679,7 @@ main(int argc, char **argv)
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
+	int		 vga_std = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0, s3 = 0, failed = 0;
@@ -756,6 +761,8 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "--usb-kbd") == 0)
 			usb_kbd = 1;
+		else if (strcmp(argv[i], "--vga-std") == 0)
+			vga_std = 1;
 		else if (strcmp(argv[i], "--usb-disk") == 0)
 			usb_disk = 1;
 		else if (strcmp(argv[i], "--nvme-disk") == 0)
@@ -839,8 +846,8 @@ main(int argc, char **argv)
 		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL] "
-		    "[--s3] [--key CHORD | --keyshot F | --type-env VAR | "
-		    "--memdump F | --wait N | --until LINE | --sleep-wake N | "
+		    "[--s3] [--vga-std] [--key CHORD | --keyshot F | "
+		    "--type-env VAR | --memdump F | --wait N | --until LINE | --sleep-wake N | "
 		    "--powerdown]...");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
 	    strcmp(nic, "igb") != 0 && strcmp(nic, "e1000") != 0 &&
@@ -960,11 +967,16 @@ main(int argc, char **argv)
 	}
 	/* virtio-gpu the ONLY display: without -vga none qemu also has the
 	 * default std-VGA, OVMF draws its console there, and a screendump grabs
-	 * that (frozen at the stub) instead of the compositor on virtio-gpu. */
+	 * that (frozen at the stub) instead of the compositor on virtio-gpu.
+	 * --vga-std: the std-VGA alone, the compositor on simpledrm there. */
 	qadd(qargv, &qn, (char *)"-vga");
-	qadd(qargv, &qn, (char *)"none");
-	qadd(qargv, &qn, (char *)"-device");
-	qadd(qargv, &qn, (char *)"virtio-gpu");
+	if (vga_std)
+		qadd(qargv, &qn, (char *)"std");
+	else {
+		qadd(qargv, &qn, (char *)"none");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"virtio-gpu");
+	}
 	qadd(qargv, &qn, (char *)"-display");
 	qadd(qargv, &qn, (char *)"none");
 	qadd(qargv, &qn, (char *)"-serial");

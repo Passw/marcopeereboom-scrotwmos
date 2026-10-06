@@ -177,3 +177,25 @@ CONFIG_SENSORS_CROS_EC=y
 # CONFIG_ASUS_WMI_DEPRECATED_ATTRS is not set
 # CONFIG_THINKPAD_ACPI_HOTKEY_POLL is not set
 # CONFIG_THINKPAD_ACPI_VIDEO is not set
+
+# The GPUs swm-wl draws through.  The base had i915 alone (virtio-gpu is
+# in host.fragment): an AMD or an NVIDIA machine, or an Intel one only xe
+# drives, had no display, and the firmware the installer fetches for
+# them (installer/firmware.c: amdgpu/, radeon/, nvidia/, xe/) had no
+# driver.  Built in (CONFIG_MODULES is off); each loads its firmware from
+# the stub's initrd at probe.  amdgpu takes GCN 3 and later, its display
+# core (DRM_AMD_DC) with it; radeon the older ones (SI and CIK stay
+# radeon's: amdgpu's SI and CIK are off by default); nouveau NVIDIA's;
+# xe the Intel parts i915 does not take.  simpledrm draws on the
+# framebuffer the UEFI firmware left (SYSFB_SIMPLEFB makes it a device):
+# a GPU with no driver here still has a display, and a real driver takes
+# the framebuffer over when it probes (aperture).  i915 is stated so a
+# base change that drops it trips the check.
+CONFIG_DRM_I915=y
+CONFIG_DRM_AMDGPU=y
+CONFIG_DRM_AMD_DC=y
+CONFIG_DRM_RADEON=y
+CONFIG_DRM_NOUVEAU=y
+CONFIG_DRM_XE=y
+CONFIG_SYSFB_SIMPLEFB=y
+CONFIG_DRM_SIMPLEDRM=y

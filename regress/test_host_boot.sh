@@ -52,6 +52,9 @@
 # compositor says it runs under its exec filter, PID 1 says the flags
 # /dev got, and no fork reaches an exec.
 #
+# Then a second boot on qemu's std VGA alone, a GPU the dom0 has no driver
+# for: the compositor comes up on simpledrm, over OVMF's framebuffer.
+#
 # usage: sh test_host_boot.sh
 #   env: FLAVOR  kernel flavor to boot (default host)
 
@@ -74,7 +77,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=18
+PLAN=19
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -162,6 +165,11 @@ SWM_CONFDIR="$WORK/conf" SWM_WPASS1="$TEST_PASS" SWM_HOME_OUT1="$WORK/home.key" 
 rm -f "$WORK/home.key"
 
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
+# The VM's memory: the stub holds the sealed blob and its decryption,
+# and the kernel's EFI stub unpacks the image (80 MB with the GPU drivers)
+# below its limit; qemu_console's 256 MB --esp default no longer holds
+# them.  The other appliance legs give 3072; 1024 keeps the RAM scan short.
+MEM="--mem 1024"
 
 cp "$OVMF_VARS" "$WORK/vars.fd"
 LOG="$WORK/boot.log"
@@ -177,7 +185,7 @@ INIT_MARK="Running on Wayland display"
 # refused, and the boot times out).
 HOTPLUG_MARK="runtime hotplug allowed (allow_hotplug=1)"
 SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
-    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM --viommu \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM $MEM --viommu \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "$HOTPLUG_MARK" --timeout "$BOOT_SECS" \
@@ -283,5 +291,27 @@ if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then
 else
 	pass "swmstub: the password was never echoed (no leak)"
 fi
+
+# ── boot again: a GPU the dom0 has no driver for ───────────────────────
+# qemu's std VGA alone (qemu_console --vga-std): the dom0 has no bochs
+# driver, so it draws on the framebuffer OVMF left, through simpledrm
+# (host.fragment.x86_64's GPUs), as on a machine whose GPU it does not
+# drive.  The kernel says simpledrm took the framebuffer, and swm-wl
+# serves its display on it.
+cp "$OVMF_VARS" "$WORK/vars.fd"
+VLOG="$WORK/vga.log"
+SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM $MEM --vga-std \
+    --expect "username: " --send "$TEST_USER" \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "$INIT_MARK" --timeout "$BOOT_SECS" \
+    > "$VLOG" 2>"$WORK/vdrv.log"
+RC=$?
+[ $RC -eq 0 ] && grep -aqF "$INIT_MARK" "$VLOG" 2>/dev/null &&
+    grep -aqE '\[drm\] Initialized simpledrm ' "$VLOG" 2>/dev/null \
+	&& pass "a GPU with no driver: swm-wl serves its display on simpledrm" \
+	|| { grep -aE 'drm|simple|Wayland|backend' "$VLOG" | tail -15 |
+	     sed 's/^/    /'; \
+	     fail "a GPU with no driver: no display on simpledrm (rc=$RC)"; }
 
 tally_done
