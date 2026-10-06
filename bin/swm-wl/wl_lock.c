@@ -196,7 +196,7 @@ lock_hide_normal(void)
 
 	/* The band hides; its alerts wait, and the lock counts them. */
 	guru_refresh();
-	/* A panel the lock does not allow closes; F9 and F10 stay. */
+	/* A panel the lock does not allow closes; F10 stays. */
 	panel_refresh();
 }
 

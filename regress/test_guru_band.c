@@ -1289,6 +1289,117 @@ rows(const char *name, int y0, int y1)
 #define F10_FOURTH	222, 238
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
+ * F9, one row apart: its iommu line, line 2, row 6: y
+ * 122..138; its first device, line 11, row 15: y 302..318, each next
+ * device 20 pixels below.
+ */
+#define F9_IOMMU_Y	122
+#define F9_DEV_Y	302
+
+/*
+ * The length, in cells, of F9's iommu line on this host: "  iommu    ",
+ * then the kind and its units ("VT-d, 2 units"), or none's words.
+ */
+static int
+iommu_line_len(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	const char	*kind = NULL;
+	int		 n = 0;
+
+	if ((d = opendir("/sys/class/iommu")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (strncmp(de->d_name, "dmar", 4) == 0)
+				kind = "VT-d";
+			else if (strncmp(de->d_name, "ivhd", 4) == 0)
+				kind = "AMD-Vi";
+			else
+				continue;
+			n++;
+		}
+		(void)closedir(d);
+	}
+	if (kind == NULL)
+		return (11 + (int)strlen("none: every device can reach all "
+		    "memory"));
+	return (11 + (int)strlen(kind) + 2 + snprintf(NULL, 0, "%d", n) +
+	    (n == 1 ? 5 : 6));
+}
+
+/*
+ * The length, in cells, of F9's device row row (0 the first) on this
+ * host, 0 for none, as F9 lists them: each PCI device by its group (none
+ * last), then its address.  34 cells to the class, padded to 17 (no class
+ * word is longer), two, then the driver ("none" for none), or, when the
+ * device's group has more than one function not a bridge (class 06) and
+ * it is not one, the driver padded to 20 and "  shared".  *shared says
+ * which.
+ */
+static int
+iommu_dev_len(int row, int *shared)
+{
+	static char	 addr[128][16], drv[128][24];
+	static int	 grp[128], bridge[128], at[128];
+	struct dirent	*de;
+	DIR		*d;
+	char		 path[PATH_MAX], v[64], l[256], *p;
+	ssize_t		 n;
+	int		 i, j, k, t, nd = 0;
+
+	*shared = 0;
+	if ((d = opendir("/sys/bus/pci/devices")) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL && nd < 128) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)strlcpy(addr[nd], de->d_name, sizeof(addr[nd]));
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/pci/devices/%s/class", de->d_name);
+		sys_line(path, v, sizeof(v));
+		bridge[nd] = strtoul(v, NULL, 16) >> 16 == 0x06;
+		grp[nd] = -1;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/pci/devices/%s/iommu_group", de->d_name);
+		if ((n = readlink(path, l, sizeof(l) - 1)) > 0) {
+			l[n] = '\0';
+			p = strrchr(l, '/');
+			grp[nd] = (int)strtol(p != NULL ? p + 1 : l, NULL, 10);
+		}
+		(void)strlcpy(drv[nd], "none", sizeof(drv[nd]));
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/pci/devices/%s/driver", de->d_name);
+		if ((n = readlink(path, l, sizeof(l) - 1)) > 0) {
+			l[n] = '\0';
+			p = strrchr(l, '/');
+			(void)strlcpy(drv[nd], p != NULL ? p + 1 : l,
+			    sizeof(drv[nd]));
+		}
+		at[nd] = nd;
+		nd++;
+	}
+	(void)closedir(d);
+	for (i = 1; i < nd; i++)
+		for (j = i; j > 0 && ((unsigned int)grp[at[j - 1]] >
+		    (unsigned int)grp[at[j]] || (grp[at[j - 1]] ==
+		    grp[at[j]] && strcmp(addr[at[j - 1]], addr[at[j]]) > 0));
+		    j--) {
+			t = at[j];
+			at[j] = at[j - 1];
+			at[j - 1] = t;
+		}
+	if (row >= nd)
+		return (0);
+	i = at[row];
+	for (j = k = 0; j < nd; j++)
+		if (grp[j] == grp[i] && !bridge[j])
+			k++;
+	*shared = grp[i] >= 0 && !bridge[i] && k > 1;
+	return (*shared ? 34 + 17 + 2 + 20 + 8 :
+	    34 + 17 + 2 + (int)strnlen(drv[i], 20));
+}
+
+/*
  * F2 opened on a session, one row apart: its processes' table header,
  * line 4, row 8: y 162..178.  The list's rows are two apart from row 5,
  * so row 8 is blank there.
@@ -1395,8 +1506,8 @@ lock_legs(void)
  * The dom0 build's panels (-p): MOD+F1..F12, drawn green over the
  * focused output; its keys are the panel's; MOD+Fn only opens and Esc
  * closes; F10's Enter is refused from a client's keyboard (the real one
- * that powers off is not reached headless); under the lock only F9 and
- * F10 open, drawn over it, and what does not open is read from the log,
+ * that powers off is not reached headless); under the lock only F10
+ * opens, drawn over it, and what does not open is read from the log,
  * not from missing pixels.  With workspace_limit = 22 the number row
  * reaches workspace 11.
  */
@@ -1407,7 +1518,8 @@ panel_legs(void)
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
-	int	fi, fo, g = 0, i, nk, nl, ok, r, y;
+	int	fi, fo, g = 0, i, nk, nl, ok, r, s, sh, y;
+	char	nm[32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/p.log", work);
@@ -1467,11 +1579,60 @@ panel_legs(void)
 	check(seen(win, "^FOCUS_IN$", fi) && green("p1off") == 0,
 	    "closed, nothing is green and the window has the keyboard back");
 
+	/*
+	 * F9 is the IOMMU (About is F1's): its iommu line and
+	 * its device rows end where this host's do, to the cell -- each
+	 * device's driver, or a shared group's mark past it.
+	 */
 	check(alt("F9") == 0 && seen(log, "panel 9: open", 0) &&
-	    green("p9") == 1 &&
-	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
-	    seen(log, "panel 9: closed", 0),
-	    "MOD+F9 draws about; Esc closes it");
+	    green("p9") == 1, "MOD+F9 draws iommu");
+	i = iommu_line_len();
+	check(cells("p9iommuend", (F8_TEXT_COL + i - 3) * 10, F9_IOMMU_Y,
+	    (F8_TEXT_COL + i) * 10, F9_IOMMU_Y + 16) == 1 &&
+	    cells("p9iommupast", (F8_TEXT_COL + i) * 10, F9_IOMMU_Y, 1270,
+	    F9_IOMMU_Y + 16) == 0, "F9 names this host's IOMMU and its units");
+	for (ok = 1, sh = -1, r = 0; r < 19 && ok; r++) {
+		if ((i = iommu_dev_len(r, &s)) == 0)
+			break;
+		if (s && sh < 0)
+			sh = r;
+		y = F9_DEV_Y + 20 * r;
+		(void)snprintf(nm, sizeof(nm), "p9dev%dend", r);
+		ok = cells(nm, (F8_TEXT_COL + i - 3) * 10, y,
+		    (F8_TEXT_COL + i) * 10, y + 16) == 1;
+		(void)snprintf(nm, sizeof(nm), "p9dev%dpast", r);
+		ok = ok && cells(nm, (F8_TEXT_COL + i) * 10, y, 1270,
+		    y + 16) == 0;
+	}
+	printf("  (F9: %d device rows looked at, the first shared: %d)\n",
+	    r, sh);
+	check(ok && r > 0, "F9 lists this host's devices by group, each its "
+	    "driver, a shared group's marked");
+	/*
+	 * More devices than rows: Down scrolls a row, Up back, seen on the
+	 * first row whose length the scroll changes.
+	 */
+	for (r = 0; r < 18 && iommu_dev_len(19, &s) > 0 &&
+	    iommu_dev_len(r, &s) == iommu_dev_len(r + 1, &s); r++)
+		;
+	if (r < 18 && iommu_dev_len(19, &s) > 0) {
+		y = F9_DEV_Y + 20 * r;
+		i = iommu_dev_len(r + 1, &s);
+		check(run((const char *[]){ "wtype", "-k", "Down", NULL }) ==
+		    0 && cells("p9down", (F8_TEXT_COL + i - 3) * 10, y,
+		    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
+		    cells("p9downpast", (F8_TEXT_COL + i) * 10, y, 1270,
+		    y + 16) == 0,
+		    "Down scrolls F9's devices a row");
+		i = iommu_dev_len(r, &s);
+		check(run((const char *[]){ "wtype", "-k", "Up", NULL }) ==
+		    0 && cells("p9up", (F8_TEXT_COL + i - 3) * 10, y,
+		    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
+		    cells("p9uppast", (F8_TEXT_COL + i) * 10, y, 1270,
+		    y + 16) == 0, "and Up scrolls it back");
+	}
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 9: closed", 0), "Esc closes F9");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
 	    rows("p10", F10_FOURTH) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
@@ -1584,17 +1745,18 @@ panel_legs(void)
 	    "MOD+F5 draws the network (here: no monitor to ask, one row); "
 	    "Esc closes");
 
-	/* Under the lock: only F9 and F10, and the log says which. */
+	/* Under the lock: only F10, and the log says which. */
 	(void)snprintf(out, sizeof(out), "%s/plock.out", work);
 	lk = spawn((const char *[]){ lc, "-u", "-d", "8000", NULL }, out);
 	check(seen(out, "^LOCKED$", 0) && alt("F2") == 0 &&
 	    seen(log, "panel 2: not under the lock", 0) &&
-	    alt("F9") == 0 && seen(log, "panel 9: open", 1) &&
-	    green("pl9") == 1 &&
+	    alt("F9") == 0 && seen(log, "panel 9: not under the lock", 0) &&
+	    alt("F10") == 0 && seen(log, "panel 10: open", 1) &&
+	    green("pl10") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
-	    seen(log, "panel 9: closed", 1),
-	    "under the lock MOD+F2 opens nothing and MOD+F9 does, drawn "
-	    "over the lock");
+	    seen(log, "panel 10: closed", 1),
+	    "under the lock MOD+F2 and MOD+F9 open nothing and MOD+F10 does, "
+	    "drawn over the lock");
 	check(seen(out, "^UNLOCKED$", 0), "the lock goes");
 	reap(lk);
 

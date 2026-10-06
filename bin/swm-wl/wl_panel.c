@@ -22,9 +22,9 @@
  * nothing (guru_button).  MOD+Fn only opens its panel; Esc closes it, and
  * a panel a real keyboard opened only a real Esc closes, so no program can
  * take the user's panel away and leave its own fake showing.  Under the
- * lock only F9 and F10 open, above the lock, and the lock keeps its seat.
+ * lock only F10 opens, above the lock, and the lock keeps its seat.
  * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
- * devices, F8 machine, F9 about, F10 power; F11 and F12 reserved.
+ * devices, F8 machine, F9 iommu, F10 power; F11 and F12 reserved.
  * Its words are ours but the world's, the sessions', the disks' and the
  * links' names, the cpu's model and the log's lines, which are escaped.
  */
@@ -70,7 +70,7 @@
 /* The tabs and the title bar: each panel's name. */
 static const char	*panel_name[11] = {
 	"", "help", "top", "log", "alerts", "network", "disks", "usb",
-	"machine", "about", "power"
+	"machine", "iommu", "power"
 };
 
 static struct wlr_scene_tree	*panel_tree;	/* above the lock */
@@ -2433,9 +2433,361 @@ f5_line(char *raw, size_t len, int idx)
 }
 
 /*
+ * F9 iommu: what the machine has to keep a device from
+ * the memory it was not given, and how it is set.  The cpu's
+ * virtualization; the IOMMU's kind and each unit, a VT-d unit's
+ * interrupt remapping, queued invalidation, pass-through, scalable mode
+ * and posted interrupts from its cap and ecap (the VT-d spec's bits), an
+ * AMD-Vi unit's features as hex; the groups' domain types counted, DMA-FQ
+ * said lazy; then each PCI device by its group, its address, its slot's
+ * name, its class and its driver.  A group of more than one function,
+ * its bridges not counted, is marked shared: none of them is kept from
+ * the others' memory.  Sampled on open from sysfs, plain attributes, no
+ * device lock (a group's type takes the group's mutex, held while a
+ * device joins or leaves it, not through a probe); Up and Down scroll the devices a row, Page Up and Page
+ * Down a page, a real keyboard's alone on an F9 one opened, as F1.
+ */
+#define F9_UNITS	3
+#define F9_DEVS		96
+#define F9_ROWS		19	/* the devices' rows on the smallest grid */
+#define F9_DEV0		11	/* the first device's line */
+#define F9_LINES	(F9_DEV0 + F9_ROWS)
+
+struct f9_unit {
+	char		name[16];
+	char		ver[8];
+	char		used[12], supp[12];
+	uint64_t	cap, ecap;	/* VT-d's; AMD-Vi's features in ecap */
+};
+
+struct f9_dev {
+	char		addr[16];
+	char		slot[16];
+	char		drv[24];
+	unsigned int	cls;
+	int		group;		/* -1: none */
+	bool		shared;
+};
+
+static char		f9_cpu[16];
+static char		f9_kind[8];	/* "VT-d", "AMD-Vi", "" */
+static struct f9_unit	f9u[F9_UNITS];
+static int		f9u_n, f9u_more;
+static int		f9_ngroups;
+static int		f9_types[5];	/* DMA, DMA-FQ, identity, blocked, ? */
+static struct f9_dev	f9d[F9_DEVS];
+static int		f9d_n, f9d_more, f9_top;
+
+static void
+f9_sample(void)
+{
+	static const char	*dtype[] = { "DMA", "DMA-FQ", "identity",
+				    "blocked" };
+	struct f9_dev		 t;
+	struct dirent		*de;
+	DIR			*d;
+	FILE			*f;
+	static char		 cpu[8192];	/* /proc/cpuinfo's start */
+	char			 path[PATH_MAX], v[64], line[256], *p, *e;
+	size_t			 cn;
+	ssize_t			 n;
+	int			 i, j, k;
+
+	/* The cpu's flags: vmx or svm, the first cpu's, its line whole. */
+	f9_cpu[0] = '\0';
+	if ((f = fopen("/proc/cpuinfo", "re")) != NULL) {
+		cn = fread(cpu, 1, sizeof(cpu) - 2, f);
+		(void)fclose(f);
+		cpu[cn] = '\0';
+		if ((p = strstr(cpu, "\nflags")) != NULL &&
+		    (e = strchr(p + 1, '\n')) != NULL) {
+			e[0] = ' ';
+			e[1] = '\0';
+			if (strstr(p, " vmx ") != NULL)
+				(void)strlcpy(f9_cpu, "vmx (VT-x)",
+				    sizeof(f9_cpu));
+			else if (strstr(p, " svm ") != NULL)
+				(void)strlcpy(f9_cpu, "svm (AMD-V)",
+				    sizeof(f9_cpu));
+		}
+	}
+
+	/* The units: dmarN (VT-d) or ivhdN (AMD-Vi). */
+	f9_kind[0] = '\0';
+	f9u_n = f9u_more = 0;
+	if ((d = opendir("/sys/class/iommu")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.')
+				continue;
+			if (strncmp(de->d_name, "dmar", 4) == 0)
+				(void)strlcpy(f9_kind, "VT-d", sizeof(f9_kind));
+			else if (strncmp(de->d_name, "ivhd", 4) == 0)
+				(void)strlcpy(f9_kind, "AMD-Vi",
+				    sizeof(f9_kind));
+			else
+				continue;
+			if (f9u_n == F9_UNITS) {
+				f9u_more++;
+				continue;
+			}
+			(void)strlcpy(f9u[f9u_n].name, de->d_name,
+			    sizeof(f9u[f9u_n].name));
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/iommu/%s/intel-iommu/version",
+			    de->d_name);
+			f7_read(path, f9u[f9u_n].ver, sizeof(f9u[f9u_n].ver));
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/iommu/%s/%s",
+			    de->d_name, de->d_name[0] == 'd' ?
+			    "intel-iommu/cap" : "amd-iommu/cap");
+			f7_read(path, v, sizeof(v));
+			f9u[f9u_n].cap = strtoull(v, NULL, 16);
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/iommu/%s/%s",
+			    de->d_name, de->d_name[0] == 'd' ?
+			    "intel-iommu/ecap" : "amd-iommu/features");
+			f7_read(path, v, sizeof(v));
+			f9u[f9u_n].ecap = strtoull(v, NULL, 16);
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/iommu/%s/intel-iommu/domains_used",
+			    de->d_name);
+			f7_read(path, f9u[f9u_n].used, sizeof(f9u[f9u_n].used));
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/iommu/%s/intel-iommu/domains_supported",
+			    de->d_name);
+			f7_read(path, f9u[f9u_n].supp, sizeof(f9u[f9u_n].supp));
+			f9u_n++;
+		}
+		(void)closedir(d);
+	}
+
+	/* The groups' domain types. */
+	f9_ngroups = 0;
+	memset(f9_types, 0, sizeof(f9_types));
+	if ((d = opendir("/sys/kernel/iommu_groups")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.')
+				continue;
+			f9_ngroups++;
+			(void)snprintf(path, sizeof(path),
+			    "/sys/kernel/iommu_groups/%s/type", de->d_name);
+			f7_read(path, v, sizeof(v));
+			for (k = 0; k < 4 && strcmp(v, dtype[k]) != 0; k++)
+				;
+			f9_types[k]++;
+		}
+		(void)closedir(d);
+	}
+
+	/* The devices, each its group, slot, class and driver. */
+	f9d_n = f9d_more = 0;
+	if ((d = opendir("/sys/bus/pci/devices")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.')
+				continue;
+			if (f9d_n == F9_DEVS) {
+				f9d_more++;
+				continue;
+			}
+			memset(&t, 0, sizeof(t));
+			(void)strlcpy(t.addr, de->d_name, sizeof(t.addr));
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/pci/devices/%s/class", de->d_name);
+			f7_read(path, v, sizeof(v));
+			t.cls = (unsigned int)strtoul(v, NULL, 16);
+			t.group = -1;
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/pci/devices/%s/iommu_group", de->d_name);
+			if ((n = readlink(path, line, sizeof(line) - 1)) > 0) {
+				line[n] = '\0';
+				p = strrchr(line, '/');
+				t.group = (int)strtol(p != NULL ? p + 1 : line,
+				    NULL, 10);
+			}
+			(void)strlcpy(t.drv, "none", sizeof(t.drv));
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/pci/devices/%s/driver", de->d_name);
+			if ((n = readlink(path, line, sizeof(line) - 1)) > 0) {
+				line[n] = '\0';
+				p = strrchr(line, '/');
+				(void)strlcpy(t.drv, p != NULL ? p + 1 : line,
+				    sizeof(t.drv));
+			}
+			f9d[f9d_n++] = t;
+		}
+		(void)closedir(d);
+	}
+	/* A slot names its bus and device: domain:bus:dev, no function. */
+	if ((d = opendir("/sys/bus/pci/slots")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.')
+				continue;
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/pci/slots/%s/address", de->d_name);
+			f7_read(path, v, sizeof(v));
+			for (i = 0; v[0] != '\0' && i < f9d_n; i++)
+				if (strncmp(f9d[i].addr, v, strlen(v)) == 0 &&
+				    f9d[i].addr[strlen(v)] == '.')
+					(void)strlcpy(f9d[i].slot, de->d_name,
+					    sizeof(f9d[i].slot));
+		}
+		(void)closedir(d);
+	}
+	/* By group, then address; none last. */
+	for (i = 1; i < f9d_n; i++)
+		for (j = i; j > 0 && ((unsigned int)f9d[j - 1].group >
+		    (unsigned int)f9d[j].group || (f9d[j - 1].group ==
+		    f9d[j].group && strcmp(f9d[j - 1].addr, f9d[j].addr) >
+		    0)); j--) {
+			t = f9d[j];
+			f9d[j] = f9d[j - 1];
+			f9d[j - 1] = t;
+		}
+	/* Shared: more than one function in its group, bridges not. */
+	for (i = 0; i < f9d_n; i++) {
+		for (j = k = 0; j < f9d_n; j++)
+			if (f9d[j].group == f9d[i].group &&
+			    f9d[j].cls >> 16 != 0x06)
+				k++;
+		f9d[i].shared = f9d[i].group >= 0 && f9d[i].cls >> 16 !=
+		    0x06 && k > 1;
+	}
+}
+
+/* A PCI device's base class (the PCI SIG's codes), in words. */
+static const char *
+f9_class(unsigned int cls)
+{
+	static const char *const	base[] = { "unclassified", "storage",
+					    "network", "display", "multimedia",
+					    "memory", "bridge", "communication",
+					    "system peripheral", "input",
+					    "docking station", "processor",
+					    "serial bus", "wireless",
+					    "intelligent i/o", "satellite",
+					    "encryption", "signal processing",
+					    "accelerator", "instrumentation" };
+
+	cls >>= 16;
+	if (cls < sizeof(base) / sizeof(base[0]))
+		return (base[cls]);
+	return (cls == 0xff ? "vendor's own" : "unknown");
+}
+
+static void
+f9_line(char *raw, size_t len, int idx)
+{
+	static const char	*type[] = { "strict (DMA)", "lazy (DMA-FQ)",
+				    "identity: not translated", "blocked",
+				    "unknown" };
+	const struct f9_unit	*u;
+	const struct f9_dev	*p;
+	char			 g[16];
+	int			 i, k;
+
+	if (idx == 0)
+		(void)snprintf(raw, len, "sampled on open    Up Down PgUp PgDn "
+		    "scroll    Esc closes");
+	else if (idx == 1)
+		(void)snprintf(raw, len, "  %-8s %s", "cpu", f9_cpu[0] != '\0' ?
+		    f9_cpu : "none, or off in the firmware");
+	else if (idx == 2 && f9_kind[0] == '\0')
+		(void)snprintf(raw, len, "  %-8s none: every device can reach "
+		    "all memory", "iommu");
+	else if (idx == 2)
+		(void)snprintf(raw, len, "  %-8s %s, %d unit%s", "iommu",
+		    f9_kind, f9u_n + f9u_more, f9u_n + f9u_more == 1 ? "" :
+		    "s");
+	else if (idx == 3 && f9u_n > 0)
+		(void)snprintf(raw, len, "  %-8s %-5s %-10s %-13s %-13s "
+		    "%-9s %-11s %s", "unit", "ver", "irq remap", "queued inval",
+		    "pass-through", "scalable", "posted irq", "domains");
+	else if (idx >= 4 && idx - 4 < f9u_n &&
+	    strcmp(f9_kind, "AMD-Vi") == 0) {
+		u = &f9u[idx - 4];
+		(void)snprintf(raw, len, "  %-8.8s features %016" PRIx64,
+		    u->name, u->ecap);
+	} else if (idx >= 4 && idx - 4 < f9u_n) {
+		/* VT-d: ecap QI 1, IR 3, PT 6, SMTS 43; cap PI 59. */
+		u = &f9u[idx - 4];
+		(void)snprintf(raw, len, "  %-8.8s %-5.5s %-10s %-13s %-13s "
+		    "%-9s %-11s %s of %s", u->name, u->ver,
+		    u->ecap >> 3 & 1 ? "yes" : "no",
+		    u->ecap >> 1 & 1 ? "yes" : "no",
+		    u->ecap >> 6 & 1 ? "yes" : "no",
+		    u->ecap >> 43 & 1 ? "yes" : "no",
+		    u->cap >> 59 & 1 ? "yes" : "no",
+		    u->used[0] != '\0' ? u->used : "?",
+		    u->supp[0] != '\0' ? u->supp : "?");
+	} else if (idx == 4 + F9_UNITS && f9u_more > 0)
+		(void)snprintf(raw, len, "  and %d more", f9u_more);
+	else if (idx == 8 && f9_ngroups > 0) {
+		(void)snprintf(raw, len, "  %-8s %d:", "groups", f9_ngroups);
+		for (k = 0; k < 5; k++)
+			if (f9_types[k] > 0)
+				(void)snprintf(raw + strlen(raw), len -
+				    strlen(raw), "  %d %s", f9_types[k],
+				    type[k]);
+	} else if (idx == 10) {
+		(void)snprintf(raw, len, "  %5s  %-13s  %-8s  %-17s  %-20s",
+		    "group", "address", "slot", "class", "driver");
+		if (f9d_n > F9_ROWS)
+			(void)snprintf(raw + strlen(raw), len - strlen(raw),
+			    "  (%d of %d)", f9_top + 1, f9d_n);
+	} else if (idx >= F9_DEV0 && idx - F9_DEV0 < F9_ROWS) {
+		i = f9_top + idx - F9_DEV0;
+		if (i == f9d_n && f9d_more > 0) {
+			(void)snprintf(raw, len, "  and %d more", f9d_more);
+			return;
+		}
+		if (i >= f9d_n)
+			return;
+		p = &f9d[i];
+		if (p->group >= 0)
+			(void)snprintf(g, sizeof(g), "%d", p->group);
+		else
+			(void)strlcpy(g, "-", sizeof(g));
+		(void)snprintf(raw, len, "  %5s  %-13.13s  %-8.8s  %-17s  "
+		    "%-20.20s%s", g, p->addr, p->slot[0] != '\0' ? p->slot :
+		    "-", f9_class(p->cls), p->drv, p->shared ? "  shared" :
+		    "");
+	}
+}
+
+/*
+ * A key on F9: Up and Down scroll the devices a row, Page Up and Page
+ * Down a page; only a real keyboard's on an F9 a real keyboard opened,
+ * as F1's.
+ */
+static void
+f9_key(xkb_keysym_t sym, bool real)
+{
+	int	max = f9d_n + (f9d_more > 0) - F9_ROWS;
+
+	if (panel_real && !real) {
+		warnx("panel 9: a client's keyboard cannot scroll");
+		return;
+	}
+	if (max < 0)
+		max = 0;
+	if (sym == XKB_KEY_Up && f9_top > 0)
+		f9_top--;
+	else if (sym == XKB_KEY_Down && f9_top < max)
+		f9_top++;
+	else if (sym == XKB_KEY_Next && f9_top < max)
+		f9_top = f9_top + F9_ROWS - 1 < max ? f9_top + F9_ROWS - 1 :
+		    max;
+	else if (sym == XKB_KEY_Prior && f9_top > 0)
+		f9_top = f9_top > F9_ROWS - 1 ? f9_top - F9_ROWS + 1 : 0;
+	else
+		return;
+	panel_draw();
+}
+
+/*
  * About, line i (0..3): the release, the build when it says more, the
- * kernel, the world's name (outside words, escaped when drawn).  F9's,
- * and F1's About.
+ * kernel, the world's name (outside words, escaped when drawn).  F1's
+ * About.
  */
 static void
 about_line(char *raw, size_t len, int i)
@@ -2554,11 +2906,11 @@ static const char *const	f1_panels[] = {
 	"F6   disks: reads, writes, mounts; Enter opens one",
 	"F7   usb: a scan, accept and remove; the inputs, the outputs",
 	"F8   machine: cpu, heat, fans, memory, battery",
-	"F9   about",
+	"F9   iommu: each device's group, the shared marked",
 	"F10  power: lock, sleep, reboot, power off",
 	"",
 	"The keys section names the chord that opens each.  Esc",
-	"closes a panel.  Under the lock only F9 and F10 open.",
+	"closes a panel.  Under the lock only F10 opens.",
 	NULL
 };
 static const char *const	f1_worlds[] = {
@@ -2861,19 +3213,7 @@ panel_words(char *raw, size_t len, int n, int idx)
 		f10_line(raw, len, idx);
 		break;
 	case 9:
-		switch (idx) {
-		case 0:
-			(void)snprintf(raw, len, "Esc closes");
-			break;
-		case 2:
-		case 3:
-		case 4:
-		case 5:
-			about_line(raw, len, idx - 2);
-			break;
-		default:
-			break;
-		}
+		f9_line(raw, len, idx);
 		break;
 	default:
 		break;
@@ -3230,10 +3570,10 @@ panel_draw(void)
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
-	    PANEL_LINES;
+	    panel_open == 9 ? F9_LINES : PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
-	    panel_open == 6 || panel_open == 7 ? 1 : 2;
+	    panel_open == 6 || panel_open == 7 || panel_open == 9 ? 1 : 2;
 	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
 	    (int)f3.n - (g.rows - 7) : 0;
 	for (i = 0; i < nl - skip; i++) {
@@ -3579,7 +3919,7 @@ panel_toggle(int n, bool real)
 		    "opened", panel_open);
 		return;
 	}
-	if (session_locked() && n != 9 && n != 10) {
+	if (session_locked() && n != 10) {
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
@@ -3611,6 +3951,10 @@ panel_toggle(int n, bool real)
 		break;
 	case 8:
 		f8_sample();
+		break;
+	case 9:
+		f9_top = 0;
+		f9_sample();
 		break;
 	case 1:
 		f1_sel = 0;
@@ -3704,6 +4048,10 @@ panel_key(xkb_keysym_t sym, bool real)
 		f4_key(sym, real);
 		return;
 	}
+	if (panel_open == 9) {
+		f9_key(sym, real);
+		return;
+	}
 	if (panel_open == 10)
 		f10_key(sym, real);
 }
@@ -3717,7 +4065,7 @@ panel_refresh(void)
 {
 	if (panel_open == PANEL_NONE)
 		return;
-	if (session_locked() && panel_open != 9 && panel_open != 10) {
+	if (session_locked() && panel_open != 10) {
 		panel_close();
 		return;
 	}
