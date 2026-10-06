@@ -755,6 +755,7 @@ $(X86_OKS): $(OK)/%: $(B)/% | $(OK)
 SUITES = test_tally \
 	test_e2elib \
 	test_dom0_payload \
+	test_conf_man \
 	test_libswm \
 	test_safe_text \
 	test_alert \
@@ -835,6 +836,13 @@ $(OK)/test_e2elib: $(B)/test_e2elib $(BUILD_TREE) | $(OK)
 $(OK)/test_dom0_payload: test_dom0_payload.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running dom0 payload (two programs) tests ==="
 	@sh test_dom0_payload.sh $$(ls -t $(BUILDDIR)/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
+	@echo ""
+	@touch $@
+
+$(OK)/test_conf_man: test_conf_man.sh ../lib/libswm/config.c \
+    ../lib/libswm/scrotwmos.conf.5 | $(OK)
+	@echo "=== Running scrotwmos.conf(5) keyword tests ==="
+	@sh test_conf_man.sh
 	@echo ""
 	@touch $@
 
