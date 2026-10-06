@@ -749,6 +749,12 @@ media: all vmm swmtool kernel
 # loader and the signed PE beside it, and its sha256.  The package install,
 # the tree's ownership and the loop mount are root's (sudo -n); the rest is
 # the user's.  RELEASE_OUT is the release it stages, MEDIA_OUT the image.
+# Set here, before a rule names the release's files: make expands a
+# rule's prerequisites as it reads the rule.
+RELEASE_OUT ?= $(BUILDDIR)/release
+REL = $(RELEASE_OUT)
+RELEASE_FILES = $(REL)/swmstub.efi $(REL)/keymap $(REL)/dom0.signed \
+	$(REL)/byol/.made $(REL)/repo/x86_64-repodata
 MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
@@ -920,7 +926,6 @@ media-stamps:
 # signify keys are the user's).  The dom0 image needs the scrotwmos
 # package current (make kernel-host remakes it when it is not).  The
 # header's nonce is fresh, so no two signings match.
-RELEASE_OUT ?= $(BUILDDIR)/release
 SWM_KEYMAP_LAYOUT ?= us
 # Refused before anything builds.
 ifneq ($(filter release,$(MAKECMDGOALS)),)
@@ -965,9 +970,6 @@ endif
 # version, the commit's date or the key changes (a signing's nonce is
 # fresh, so an unchanged image is never signed twice); byol's tree and the
 # worlds' repo when what they carry changes.
-REL = $(RELEASE_OUT)
-RELEASE_FILES = $(REL)/swmstub.efi $(REL)/keymap $(REL)/dom0.signed \
-	$(REL)/byol/.made $(REL)/repo/x86_64-repodata
 release-files: $(RELEASE_FILES)
 	@for f in swmstub.efi dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \

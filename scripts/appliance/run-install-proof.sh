@@ -314,8 +314,8 @@ MEDIA2=$OUTDIR/install-media-r2.img
 SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" release \
     > "$OUTDIR/release-r2.log" 2>&1 ||
     die "phase 3: make release at revision 2 (see $OUTDIR/release-r2.log)"
-make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" MEDIA_OUT="$MEDIA2" \
-    ${MIRROR:+MIRROR="$MIRROR"} install-media \
+SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" \
+    MEDIA_OUT="$MEDIA2" ${MIRROR:+MIRROR="$MIRROR"} install-media \
     > "$OUTDIR/media-r2.log" 2>&1 ||
     die "phase 3: the media at revision 2 (see $OUTDIR/media-r2.log)"
 # The worlds to update, by fw_cfg: the repo, then a user and password each.
