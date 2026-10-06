@@ -20,8 +20,9 @@
 # Phase 1: the media image (make install-media) boots under OVMF as a USB
 #   stick on xHCI, as it boots from the stick; a blank NVMe disk is the
 #   target.  The plan and the passwords file come by fw_cfg (test only):
-#   the stick's worlds -- A/B (marco, marcob; shell and firefox), the decoy
-#   (a VM), rescue -- on the NVMe disk.  The installer takes qemu's
+#   the stick's worlds -- A/B (marco, marcob; shell and firefox; its share
+#   and a container session, work, on workspace 2, beside its own), the
+#   decoy (a VM), rescue -- on the NVMe disk.  The installer takes qemu's
 #   user-network lease and fetches the worlds' packages from the mirror
 #   (the one proof that needs the network).  It must say
 #   INSTALL OK and power off: the kernel's "reboot: Power down", qemu's
@@ -154,6 +155,10 @@ allow_hotplug = yes
 world[ab] = ab
 world_users[ab] = marco,marcob
 world_packages[ab] = shell,firefox
+world_session[work] = ab
+world_session_kind[work] = container
+world_session_ws[work] = 2
+world_session_packages[work] = shell
 world[decoy] = decoy
 world_users[decoy] = decoy
 world[rescue] = rescue

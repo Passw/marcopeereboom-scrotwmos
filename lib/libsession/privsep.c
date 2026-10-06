@@ -2516,6 +2516,7 @@ monitor_share_open(void)
 		return (-1);
 	}
 	monitor_share_up = 1;
+	warnx("monitor: share on");
 	return (0);
 }
 

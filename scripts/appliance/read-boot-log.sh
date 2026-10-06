@@ -98,11 +98,14 @@ done
 mount -o ro "$P1" "$W/esp"
 "$TOOL" "$W/esp" "$USER_" "$W/disk.key" ${READ_HOME:+"$W/home.key"}
 # The home's name is random: the slot's own config names it, and only a
-# name as the installer makes them (32 hex) is taken.
+# name as the installer makes them (32 hex) is taken.  The world's own
+# session's home (session_default), not a session added to the world.
 HOME_IMG=
 if [ -n "${READ_HOME:-}" ]; then
 	"$TOOL" -c "$W/esp" "$USER_" "$W/dom0.conf"
-	_re='^session_home\[[^]]*\][[:space:]]*=[[:space:]]*'
+	_s=$(sed -n 's/^session_default[[:space:]]*=[[:space:]]*\([a-z0-9]*\)$/\1/p' \
+	    "$W/dom0.conf")
+	_re="^session_home\[$_s\][[:space:]]*=[[:space:]]*"
 	_re="$_re/swmdata/images/\([0-9a-f]\{32\}\)\$"
 	HOME_IMG=$(sed -n "s|$_re|\1|p" "$W/dom0.conf")
 	[ -n "$HOME_IMG" ] ||
@@ -144,16 +147,17 @@ if [ -n "${READ_HOME:-}" ]; then
 	# session wrote (an application's profile lives in ~/.config/...).
 	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
 	    sort) > "$OUTDIR/home.ls"
-	# The stick's probes (MOD+Shift+F9, F10, F11), when they ran: mounts,
-	# the network, the internet.  Their mtimes kept: the caller tells
-	# this boot's from an earlier one's.
-	for _p in mnt.probe net.probe web.probe; do
+	# The stick's probes (MOD+Shift+F9, F10, F11, F8), when they ran:
+	# mounts, the network, the internet, the share.  Their mtimes kept:
+	# the caller tells this boot's from an earlier one's.
+	for _p in mnt.probe net.probe web.probe share.probe; do
 		[ -f "$W/home/$_p" ] && [ ! -L "$W/home/$_p" ] || continue
 		cp -p "$W/home/$_p" "$OUTDIR/$_p"
 	done
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
-	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" 2>/dev/null || true
+	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" "$OUTDIR/share.probe" \
+	    2>/dev/null || true
 	chmod 0644 "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" "$OUTDIR/net.probe" \
-	    "$OUTDIR/web.probe" 2>/dev/null || true
+	    "$OUTDIR/web.probe" "$OUTDIR/share.probe" 2>/dev/null || true
 	echo "read-boot-log: the home ($HOME_IMG) listed in $OUTDIR/home.ls"
 fi

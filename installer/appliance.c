@@ -329,6 +329,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f, "program[cr]\t\t= chromium\n"
 		    "bind[cr]\t\t= MOD+Shift+c\n");
 	fprintf(f, "bind[poweroff]\t\t= XF86PowerOff\n");
+	share = strcmp(w->share, "yes") == 0;
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	/*
 	 * The test probes the full verifier drives (verify-appliance-usb.sh):
@@ -338,7 +339,12 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * the session sees mounted and whether its root takes a write;
 	 * MOD+Shift+F10 its resolver file, routes, a ping of the gateway and
 	 * the proof's qemu page; MOD+Shift+F11 a real name and page over TLS;
-	 * MOD+Shift+F12 that page in firefox.  Each into its home.
+	 * MOD+Shift+F12 that page in firefox.  Each into its home.  A sharing
+	 * world's MOD+Shift+F8: the session in /share -- who it is; the
+	 * share's and every file's owner, group and mode; a file of its own
+	 * the group may write (.pub) and one it may not (.priv); each file it
+	 * reads and appends to -- into /share/<session>.log, and every
+	 * session's log into its home.
 	 */
 	fprintf(f,
 	    "boot_log\t\t= 1\n"
@@ -359,6 +365,15 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "program[wiki]\t\t= firefox https://en.wikipedia.org/wiki/"
 	    "Main_Page\n"
 	    "bind[wiki]\t\t= MOD+Shift+F12\n");
+	/* Short: a spawn's quoted argv is at most BUS_SPAWN_CMD_MAX. */
+	if (share)
+		fprintf(f,
+		    "program[shareprobe]\t= sh -c 's=`uname -n`;cd /share;umask 7;"
+		    "touch $s.pub $s.priv;chmod 600 $s.priv;{ echo who $s `id -u` "
+		    "`id -G`;stat -c\"%%n %%u %%g %%a\" . *.p*;for f in *.p*;do "
+		    "x=`cat $f`&&echo r $f $x;echo $s>>$f&&echo w $f;done;}>$s.log "
+		    "2>&1;cat *.log>~/share.probe'\n"
+		    "bind[shareprobe]\t= MOD+Shift+F8\n");
 #endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
@@ -373,7 +388,6 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* The rescue world's session is root, and runs alone (privsep.h). */
 	if (strcmp(w->kind, "rescue") == 0)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
-	share = strcmp(w->share, "yes") == 0;
 	appliance_session_lines(f, w->name, w->isolation, root, slot, w->net,
 	    0, share);
 	if (container)

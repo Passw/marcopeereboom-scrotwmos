@@ -55,6 +55,11 @@
 #     (iommu_check.sh).  The decoy's VM emulates its devices in dom0
 #     userspace, so none of its DMA reaches the IOMMU; nothing is claimed
 #     for it.
+#   the share (ab only): its monitor mounts it once, and no other world's
+#     mounts one; on the first slot ab's own session and work, the one
+#     added, each write and read /share (MOD+Shift+F8), read back off the
+#     home: root's, group 510000, 2770, a file of each the group's, the
+#     other's read and appended to, and one its own, the other denied.
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
@@ -312,6 +317,51 @@ stale_why() {
 	done
 }
 
+# <share probe>: ab's two sessions, ab its own and work the one added, each
+# in /share by MOD+Shift+F8 (ab, work, then ab again): the share is root's,
+# group 510000, 2770; each session in that group, a uid of its own; each
+# one's .pub (660) the group's, which the other reads and appends to (ab's
+# holds work's line), its .priv (600) its own, which the other can neither
+# read nor write.  Why not, or nothing.
+share_why() {
+	[ -s "$1" ] || { echo "no share probe from the session"; return; }
+	awk '
+	function who(f) { sub(/\.[a-z]+$/, "", f); return f }
+	$1 == "who" { s = $2; uid[s] = $3; g = 0
+		for (i = 4; i <= NF; i++) if ($i == 510000) g = 1
+		if (!g) bad = bad " " s ":group"
+		next }
+	$1 == "." { if ($0 != ". 0 510000 2770") bad = bad " " s ":dir"
+		next }
+	NF == 4 && $1 ~ /\.(pub|priv)$/ { own[$1] = $2
+		if ($3 != 510000 || $4 != ($1 ~ /pub$/ ? 660 : 600))
+			bad = bad " " s ":" $1
+		next }
+	($1 == "r" || $1 == "w") && who($2) == s { if ($0 ~ /^r ab\.pub /)
+			abpub = $0
+		next }
+	($1 == "r" || $1 == "w") && $2 ~ /\.pub$/ { n[s, $1]++; next }
+	/Permission denied/ && /\.priv/ { n[s, "d"]++; next }
+	{ bad = bad " " s ":" $1 }
+	END {
+		if (uid["ab"] == "" || uid["work"] == "" ||
+		    uid["ab"] == uid["work"])
+			bad = bad " uids"
+		for (f in own)
+			if (own[f] != uid[who(f)])
+				bad = bad " owner:" f
+		if (abpub !~ / work( |$)/)
+			bad = bad " ab.pub:no-work"
+		split("ab work", ss, " ")
+		for (i = 1; i <= 2; i++)
+			if (!n[ss[i], "r"] || !n[ss[i], "w"] ||
+			    n[ss[i], "d"] < 2)
+				bad = bad " " ss[i] ":rw-denied"
+		if (bad != "")
+			print "the share:" bad
+	}' "$1"
+}
+
 # <mountinfo probe>: the root is read-only and takes no write; the home is
 # read-write, nosuid, nodev.  Why not, or nothing.
 probe_why() {
@@ -378,6 +428,11 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--key} ${_pd:+"meta_l 2"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--key} ${_pd:+"meta_l 1"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} ${_pd:+--wait} ${_pd:+3} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -410,6 +465,16 @@ boot_world() {
 			_why="swap not on"
 		fi
 	fi
+	# The share: ab's alone, mounted once by its monitor; no other
+	# world mounts one.
+	if [ -z "$_why" ]; then
+		_sh=$(tr -d '\r' < "$_log" | grep -ac "monitor: share on\$")
+		if [ "$_ss" = ab ] && [ "$_sh" != 1 ]; then
+			_why="ab's share mounted $_sh times, not once"
+		elif [ "$_ss" != ab ] && [ "$_sh" != 0 ]; then
+			_why="the $_ss world mounted a share"
+		fi
+	fi
 	if [ -z "$_why" ]; then
 		_v=$(tr -d '\r' < "$_log" |
 		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
@@ -438,8 +503,12 @@ boot_world() {
 		sed 's/^    //' "$W/ram.out"
 	fi
 	if [ -z "$_why" ] && [ -n "$_pd" ]; then
+		# The home key: the monitor's, and dm-crypt's for each home
+		# it mapped (ab's and work's: one world, one key).
+		_hk=$(tr -d '\r' < "$_log" |
+		    grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ')
 		_why=$(SWM_WPASS="$SWM_TEST_PASS" ram_why "$SCAN" "$_ram" \
-		    "$W/esp" "$_u" 1 2 2>"$W/ram.out")
+		    "$W/esp" "$_u" 1 $(( _hk + 1 )) 2>"$W/ram.out")
 		sed 's/^    //' "$W/ram.out"
 	fi
 	rm -f "$_ram"
@@ -492,12 +561,16 @@ boot_world() {
 			    2>/dev/null
 			_why="the image store's times are not one"
 		elif _pw=$(stale_why "$_t0" "$W/bootlog/mnt.probe" \
-		    "$W/bootlog/net.probe") && [ -n "$_pw" ]; then
+		    "$W/bootlog/net.probe" "$W/bootlog/share.probe") &&
+		    [ -n "$_pw" ]; then
 			_why=$_pw
 		elif _pw=$(probe_why "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
 			_why=$_pw
 		elif _pw=$(net_probe_why "$W/bootlog/net.probe" "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
 			sed 's/^/    net: /' "$W/bootlog/net.probe" 2>/dev/null
+			_why=$_pw
+		elif _pw=$(share_why "$W/bootlog/share.probe") && [ -n "$_pw" ]; then
+			sed 's/^/    share: /' "$W/bootlog/share.probe" 2>/dev/null
 			_why=$_pw
 		else
 			cp $_bl "$OUTDIR/"
@@ -513,7 +586,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's two sessions share /share}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

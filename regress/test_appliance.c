@@ -6030,7 +6030,11 @@ main(int argc, char **argv)
 		    strstr(b.app.conf[i], "curl -s -m 3 http://10.0.2.100/") !=
 		    NULL &&
 		    strstr(b.app.conf[i], "-w \"%{http_code}\\n\" https://") !=
-		    NULL;
+		    NULL &&
+		    /* The share probe: a sharing world's slots alone. */
+		    (strstr(b.app.conf[i], "share_dir\t\t= ") != NULL) ==
+		    (strstr(b.app.conf[i],
+		    "bind[shareprobe]\t= MOD+Shift+F8\n") != NULL);
 	if (ok)
 		PASS();
 	else
