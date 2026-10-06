@@ -132,7 +132,7 @@
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
-#define MAX_STEPS	24
+#define MAX_STEPS	32
 
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
  * --memdump PATH, --wait SECONDS, --sleep-wake SECONDS, or --powerdown. */

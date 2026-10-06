@@ -340,11 +340,11 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * MOD+Shift+F10 its resolver file, routes, a ping of the gateway and
 	 * the proof's qemu page; MOD+Shift+F11 a real name and page over TLS;
 	 * MOD+Shift+F12 that page in firefox.  Each into its home.  A sharing
-	 * world's MOD+Shift+F8: the session in /share -- who it is; the
-	 * share's and every file's owner, group and mode; a file of its own
-	 * the group may write (.pub) and one it may not (.priv); each file it
-	 * reads and appends to -- into /share/<session>.log, and every
-	 * session's log into its home.
+	 * world's MOD+Shift+F8: the session in /share, named by its uid --
+	 * its groups; the share's and every file's owner, group and mode; a
+	 * file of its own the group may write (.pub) and one it may not
+	 * (.priv); each file it reads and appends to -- into /share/<uid>.log,
+	 * and every session's log into its home.
 	 */
 	fprintf(f,
 	    "boot_log\t\t= 1\n"
@@ -368,8 +368,8 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* Short: a spawn's quoted argv is at most BUS_SPAWN_CMD_MAX. */
 	if (share)
 		fprintf(f,
-		    "program[shareprobe]\t= sh -c 's=`uname -n`;cd /share;umask 7;"
-		    "touch $s.pub $s.priv;chmod 600 $s.priv;{ echo who $s `id -u` "
+		    "program[shareprobe]\t= sh -c 's=`id -u`;cd /share;umask 7;"
+		    "touch $s.pub $s.priv;chmod 600 $s.priv;{ echo who $s "
 		    "`id -G`;stat -c\"%%n %%u %%g %%a\" . *.p*;for f in *.p*;do "
 		    "x=`cat $f`&&echo r $f $x;echo $s>>$f&&echo w $f;done;}>$s.log "
 		    "2>&1;cat *.log>~/share.probe'\n"

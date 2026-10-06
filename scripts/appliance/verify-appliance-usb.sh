@@ -56,10 +56,13 @@
 #     userspace, so none of its DMA reaches the IOMMU; nothing is claimed
 #     for it.
 #   the share (ab only): its monitor mounts it once, and no other world's
-#     mounts one; on the first slot ab's own session and work, the one
-#     added, each write and read /share (MOD+Shift+F8), read back off the
-#     home: root's, group 510000, 2770, a file of each the group's, the
-#     other's read and appended to, and one its own, the other denied.
+#     mounts one; on the first slot ab's three sessions -- its own
+#     container, /share bound in, and two VMs, vm1 and vm2, /share over
+#     virtio-fs (FUSE) -- each write and read /share (MOD+Shift+F8), read
+#     back off the home: root's, group 510000, 2770, a file of each the
+#     group's, the others' read and appended to, and one its own, the
+#     others denied.  Two VMs beside the container and the net VM: the
+#     dom0 has 6 GiB.
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
@@ -317,46 +320,52 @@ stale_why() {
 	done
 }
 
-# <share probe>: ab's two sessions, ab its own and work the one added, each
-# in /share by MOD+Shift+F8 (ab, work, then ab again): the share is root's,
-# group 510000, 2770; each session in that group, a uid of its own; each
-# one's .pub (660) the group's, which the other reads and appends to (ab's
-# holds work's line), its .priv (600) its own, which the other can neither
-# read nor write.  Why not, or nothing.
+# <share probe>: ab's three sessions -- its own, a container with /share
+# bound in (uid 500001), and vm1 and vm2 (500002, 500003), /share over
+# virtio-fs (FUSE) -- each in /share by MOD+Shift+F8 (ab, vm1, vm2, vm1,
+# ab), its files named by its uid: the share root's, group 510000, 2770;
+# each session in that group; each one's files its own uid's, the group's;
+# its .pub (660) read and appended to by both others (ab's holds both VMs'
+# lines), its .priv (600) neither read nor written by either.  Why not, or
+# nothing.
 share_why() {
 	[ -s "$1" ] || { echo "no share probe from the session"; return; }
 	awk '
 	function who(f) { sub(/\.[a-z]+$/, "", f); return f }
-	$1 == "who" { s = $2; uid[s] = $3; g = 0
-		for (i = 4; i <= NF; i++) if ($i == 510000) g = 1
+	$1 == "who" { s = $2; seen[s] = 1; g = 0
+		for (i = 3; i <= NF; i++) if ($i == 510000) g = 1
 		if (!g) bad = bad " " s ":group"
 		next }
 	$1 == "." { if ($0 != ". 0 510000 2770") bad = bad " " s ":dir"
 		next }
-	NF == 4 && $1 ~ /\.(pub|priv)$/ { own[$1] = $2
-		if ($3 != 510000 || $4 != ($1 ~ /pub$/ ? 660 : 600))
+	NF == 4 && $1 ~ /^[0-9]+\.(pub|priv)$/ {
+		if ($2 != who($1) || $3 != 510000 ||
+		    $4 != ($1 ~ /pub$/ ? 660 : 600))
 			bad = bad " " s ":" $1
 		next }
-	($1 == "r" || $1 == "w") && who($2) == s { if ($0 ~ /^r ab\.pub /)
+	($1 == "r" || $1 == "w") && who($2) == s {
+		if ($1 == "r" && $2 == "500001.pub")
 			abpub = $0
 		next }
-	($1 == "r" || $1 == "w") && $2 ~ /\.pub$/ { n[s, $1]++; next }
-	/Permission denied/ && /\.priv/ { n[s, "d"]++; next }
+	($1 == "r" || $1 == "w") && $2 ~ /\.pub$/ { n[s, who($2), $1]++
+		next }
+	/Permission denied/ && match($0, /[0-9]+\.priv/) {
+		n[s, who(substr($0, RSTART, RLENGTH)), "d"]++
+		next }
 	{ bad = bad " " s ":" $1 }
 	END {
-		if (uid["ab"] == "" || uid["work"] == "" ||
-		    uid["ab"] == uid["work"])
-			bad = bad " uids"
-		for (f in own)
-			if (own[f] != uid[who(f)])
-				bad = bad " owner:" f
-		if (abpub !~ / work( |$)/)
-			bad = bad " ab.pub:no-work"
-		split("ab work", ss, " ")
-		for (i = 1; i <= 2; i++)
-			if (!n[ss[i], "r"] || !n[ss[i], "w"] ||
-			    n[ss[i], "d"] < 2)
-				bad = bad " " ss[i] ":rw-denied"
+		split("500001 500002 500003", u, " ")
+		for (i = 1; i <= 3; i++) {
+			if (!seen[u[i]])
+				bad = bad " " u[i] ":no-probe"
+			for (j = 1; j <= 3; j++)
+				if (i != j && (!n[u[i], u[j], "r"] ||
+				    !n[u[i], u[j], "w"] ||
+				    n[u[i], u[j], "d"] < 2))
+					bad = bad " " u[i] "-" u[j]
+		}
+		if (abpub !~ / 500002( |$)/ || abpub !~ / 500003( |$)/)
+			bad = bad " 500001.pub:no-vm-lines"
 		if (bad != "")
 			print "the share:" bad
 	}' "$1"
@@ -397,7 +406,10 @@ boot_world() {
 		set -- --want "monitor: uplink auto is " \
 		    --want ", in a netns of its own" \
 		    --want "session ab: nat, on the switch: the net VM routes it" \
-		    --nogo "uplink auto: no wired NIC"
+		    --nogo "uplink auto: no wired NIC" \
+		    --until "session vm2: launched"
+		# The compositor launches ab, vm1, vm2 in turn, each VM to
+		# its handshake, before its event loop runs: no key before.
 	fi
 	_ram="$W/ram.elf"
 	rm -f "$_ram"
@@ -419,8 +431,8 @@ boot_world() {
 	# This boot's start: a boot log or a probe older is another boot's.
 	_t0=$(date +%s)
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
-	    timeout 420 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net \
-	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
+	    timeout 600 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net \
+	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 6144 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
@@ -428,11 +440,15 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
-	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    ${_pd:+--key} ${_pd:+"meta_l 2"} \
-	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
+	    ${_pd:+--key} ${_pd:+"meta_l 3"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
+	    ${_pd:+--key} ${_pd:+"meta_l 2"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    ${_pd:+--key} ${_pd:+"meta_l 1"} \
-	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -504,7 +520,7 @@ boot_world() {
 	fi
 	if [ -z "$_why" ] && [ -n "$_pd" ]; then
 		# The home key: the monitor's, and dm-crypt's for each home
-		# it mapped (ab's and work's: one world, one key).
+		# it mapped (one world, one key; a VM's home is in its image).
 		_hk=$(tr -d '\r' < "$_log" |
 		    grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ')
 		_why=$(SWM_WPASS="$SWM_TEST_PASS" ram_why "$SCAN" "$_ram" \
@@ -586,7 +602,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's two sessions share /share}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
