@@ -25,11 +25,13 @@
  */
 
 #include "lib/libswm/conflex.h"
+#include "lib/libcompat/fparseln.h"
 
 #include <ctype.h>	/* isspace */
-#include <err.h>	/* warnx */
-#include <stdlib.h>	/* free, realloc */
-#include <string.h>	/* strspn, strcspn, memcpy, explicit_bzero */
+#include <err.h>	/* warn, warnx */
+#include <errno.h>
+#include <stdlib.h>	/* free */
+#include <string.h>	/* strspn, strcspn, explicit_bzero */
 
 /* The grammar's word separators: space, tab, newline. */
 #define CONFLEX_WS	" \t\n"
@@ -38,58 +40,46 @@ int
 conf_lex(FILE *fp, const char *filename, conf_lex_known known,
     conf_lex_apply apply, void *arg)
 {
-	char		*line = NULL, *cp, *optsub, *optval, *emsg, *name;
-	size_t		 linesize = 0;
-	ssize_t		 linelen;
-	int		 lineno = 0;
+	char		*line, *cp, *optsub, *optval, *emsg, *name;
+	size_t		 linelen, lineno = 0;
 	int		 wordlen;
 	enum conf_asop	 asop;
 
-	while ((linelen = getline(&line, &linesize, fp)) != -1) {
-		lineno++;
+	/*
+	 * No stdio buffer: one would hold the file's lines, which may name
+	 * a user, and fclose frees it unwiped (fparseln wipes its own).
+	 */
+	if (setvbuf(fp, NULL, _IONBF, 0) != 0) {
+		warn("%s", filename);
+		fclose(fp);
+		return (-1);
+	}
 
-		/* Strip trailing newline. */
-		if (linelen > 0 && line[linelen - 1] == '\n')
-			line[--linelen] = '\0';
+	/*
+	 * A line is read as spectrwm read it (fparseln(3), libcompat): a
+	 * '#' starts a comment wherever it is, a '\' at the end continues
+	 * the line, and "\#" is a '#' that is part of the value.
+	 */
+	for (;;) {
+		/* NULL is the end, or (errno set) a read error or no memory. */
+		errno = 0;
+		if ((line = fparseln(fp, &linelen, &lineno, NULL,
+		    FPARSELN_UNESCCOMM | FPARSELN_UNESCCONT)) == NULL)
+			break;
 
-		/* Handle line continuation. */
-		while (linelen > 0 && line[linelen - 1] == '\\') {
-			char	*more = NULL;
-			size_t	 moresize = 0;
-			ssize_t	 morelen;
-
-			line[--linelen] = '\0';
-			morelen = getline(&more, &moresize, fp);
-			if (morelen <= 0) {
-				free(more);
-				break;
-			}
-			lineno++;
-			/* Append to line. */
-			if ((size_t)(linelen + morelen + 1) > linesize) {
-				linesize = linelen + morelen + 1;
-				line = realloc(line, linesize);
-				if (line == NULL)
-					err(1, "conf_lex: realloc");
-			}
-			memcpy(line + linelen, more, morelen + 1);
-			linelen += morelen;
-			explicit_bzero(more, moresize);
-			free(more);
-			if (line[linelen - 1] == '\n')
-				line[--linelen] = '\0';
-		}
-
-		/* Skip blank lines and comments. */
+		/* Skip blank lines. */
 		cp = line;
 		cp += strspn(cp, CONFLEX_WS);
-		if (*cp == '\0' || *cp == '#')
+		if (*cp == '\0') {
+			explicit_bzero(line, linelen);
+			free(line);
 			continue;
+		}
 
 		/* Get option name (stop at '[' for selector). */
 		wordlen = strcspn(cp, CONFLEX_WS "=+-[");
 		if (wordlen == 0) {
-			warnx("%s: line %d: syntax error", filename, lineno);
+			warnx("%s: line %zu: syntax error", filename, lineno);
 			goto bad;
 		}
 		/*
@@ -109,7 +99,7 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 		 */
 		emsg = NULL;
 		if (known(name, arg, &emsg)) {
-			warnx("%s: line %d: %s", filename, lineno,
+			warnx("%s: line %zu: %s", filename, lineno,
 			    emsg ? emsg : "error");
 			free(emsg);
 			free(name);
@@ -130,7 +120,7 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 				}
 			}
 			if (count > 0) {
-				warnx("%s: line %d: unterminated selector",
+				warnx("%s: line %zu: unterminated selector",
 				    filename, lineno);
 				free(name);
 				goto bad;
@@ -152,7 +142,7 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 			asop = CONF_ASOP_BASIC;
 			cp++;
 		} else {
-			warnx("%s: line %d: expected '='", filename, lineno);
+			warnx("%s: line %zu: expected '='", filename, lineno);
 			free(name);
 			goto bad;
 		}
@@ -170,17 +160,22 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 		/* Hand the fully parsed line to the caller for its meaning. */
 		emsg = NULL;
 		if (apply(name, optsub, asop, optval, arg, &emsg)) {
-			warnx("%s: line %d: %s", filename, lineno,
+			warnx("%s: line %zu: %s", filename, lineno,
 			    emsg ? emsg : "error");
 			free(emsg);
 			free(name);
 			goto bad;
 		}
 		free(name);
+		explicit_bzero(line, linelen);
+		free(line);
 	}
 
-	explicit_bzero(line, linesize);
-	free(line);
+	if (errno != 0 || ferror(fp)) {
+		warn("%s: line %zu", filename, lineno);
+		fclose(fp);
+		return (-1);
+	}
 	fclose(fp);
 	return (0);
 bad:
@@ -190,7 +185,7 @@ bad:
 	 * rest of the errors: the operator fixes the line the message
 	 * names and runs it again.
 	 */
-	explicit_bzero(line, linesize);
+	explicit_bzero(line, linelen);
 	free(line);
 	fclose(fp);
 	return (-1);

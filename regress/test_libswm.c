@@ -561,12 +561,14 @@ TEST(conf_early_agrees_with_the_full_parse)
 		{ "dom0_net = none\ndom0_net = dhcp\n", 0, 1, 0 },
 		{ "# dom0_net = dhcp\n", 0, 0, 0 },
 		{ "dom0_net = \\\ndhcp\n", 0, 1, 0 },
-		{ "# a note \\\ndom0_net = dhcp\n", 0, 0, 0 },
+		/* spectrwm's comments: the '\' is the comment's, no join. */
+		{ "# a note \\\ndom0_net = dhcp\n", 0, 1, 0 },
 		{ "bar_enabled = 0 \\\n dom0_net = dhcp\n", 0, 0, 0 },
 		{ "dom0_net = DHCP\n", 1, 0, -1 },
-		{ "dom0_net = dhcp # x\n", 1, 0, -1 },
-		{ "dom0_net = abcdefghijklmno\n", 1, 0, -1 },	/* 15: bad */
-		{ "dom0_net = abcdefghijklmnop\n", 1, 0, -1 },	/* 16: long */
+		{ "dom0_net = dhcp # x\n", 0, 1, 0 },
+		{ "dom0_net = dh\\#cp\n", 1, 0, -1 },
+		{ "dom0_net = abcdefghijklmno\n", 1, 0, -1 },	/* 16: bad */
+		{ "dom0_net = abcdefghijklmnop\n", 1, 0, -1 },	/* 17: long */
 		{ "dom0_net = abcdefghijklmnop\ndom0_net = dhcp\n", 1, 0, -1 },
 		{ "dom0_net = dhcp\ndom0_net = abcdefghijklmnop\n", 1, 0, -1 },
 		{ "dom0_net = \n", 1, 0, -1 },
@@ -624,7 +626,7 @@ TEST(conf_early_bool_agrees_with_the_full_parse)
 		{ "allow_hotplug = -1\n", 1, 0 },
 		{ "ALLOW_HOTPLUG = 1\n", 1, 0 },
 		{ "allow_hotplug = 0\n", 0, 0 },
-		{ "allow_hotplug = 1 # on\n", 0, 0 },
+		{ "allow_hotplug = 1 # on\n", 1, 0 },
 		{ "allow_hotplug = 1x\n", 0, 0 },
 		{ "allow_hotplug = yes\n", 0, 0 },
 		{ "allow_hotplug = 99999999999\n", 0, 0 },

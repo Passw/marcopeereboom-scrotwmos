@@ -1517,6 +1517,10 @@ open_blob(const char *esp, const uint8_t master[KEYS_MASTER_LEN], int kind,
 /* A signed image here: a payload of 4096 bytes and its prefix. */
 #define UP_IMG_MAX	8192
 
+/* A line esp_at adds to slot esp_conf_slot's config (a test's), or NULL. */
+static const char	*esp_conf_extra;
+static size_t		 esp_conf_slot;
+
 /*
  * An ESP at dir/<name>, laid by the provisioner (mkkeys -m): the A/B
  * world, marco and marcob, each slot's boot image a payload of its own
@@ -1530,7 +1534,7 @@ esp_at(const char *name, unsigned int version, unsigned long long date,
 {
 	static const char *const	who[3] = { "marco", "marcob", "decoy" };
 	char				d[512], cfg[512], pa[600], pb[600];
-	char				p[700], cmd[4096];
+	char				p[700], cmd[4096], line[256];
 	uint8_t				raw[4096];
 	size_t				i, k;
 
@@ -1538,8 +1542,11 @@ esp_at(const char *name, unsigned int version, unsigned long long date,
 	(void)mkdir(cfg, 0755);
 	for (k = 0; k < 3; k++) {
 		(void)snprintf(p, sizeof(p), "%s/%s.conf", cfg, who[k]);
-		puts_to(p, k == 2 ? "session_default = orchid\n" :
-		    "session_default = ab\n", 0644);
+		(void)snprintf(line, sizeof(line), "%s%s", k == 2 ?
+		    "session_default = orchid\n" : "session_default = ab\n",
+		    k == esp_conf_slot && esp_conf_extra != NULL ?
+		    esp_conf_extra : "");
+		puts_to(p, line, 0644);
 		(void)snprintf(p, sizeof(p), "%s/%s.fstab", cfg, who[k]);
 		puts_to(p, "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n",
 		    0644);
@@ -6003,10 +6010,10 @@ main(int argc, char **argv)
 	 */
 	for (i = 0; ok && i < 4; i++) {
 		static const char *const	tint[4] = {
-		    "session_color[ab]\t= #2e8bc0\n",
-		    "session_color[ab]\t= #8b2e2e\n",
-		    "session_color[rescue]\t= #2e8bc0\n",
-		    "session_color[orchid]\t= #2e8bc0\n" };
+		    "session_color[ab]\t= rgb:2e/8b/c0\n",
+		    "session_color[ab]\t= rgb:8b/2e/2e\n",
+		    "session_color[rescue]\t= rgb:2e/8b/c0\n",
+		    "session_color[orchid]\t= rgb:2e/8b/c0\n" };
 
 		ok = strcmp(b.app.host[i], "orchard") == 0 &&
 		    strcmp(b.app.fstab[i],
@@ -6192,8 +6199,8 @@ main(int argc, char **argv)
 			    count_of(conf, "workspace_session[") == 5;
 			for (k = 0; ok && k < 3; k++) {
 				static const char *const	tint[2][3] = {
-				    { "#2e8bc0", "#2e9e6b", "#8e5bb5" },
-				    { "#8b2e2e", "#6b8e23", "#b5478e" } };
+				    { "rgb:2e/8b/c0", "rgb:2e/9e/6b", "rgb:8e/5b/b5" },
+				    { "rgb:8b/2e/2e", "rgb:6b/8e/23", "rgb:b5/47/8e" } };
 
 				(void)snprintf(want, sizeof(want),
 				    "session_color[%s]\t= %s\n", k == 0 ? "ab" :
@@ -7687,6 +7694,33 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("taken");
+		TEST("upgrade refused: a slot's session color #rrggbb (a "
+		    "comment now)");
+		u.esp = "up2hash";
+		esp_conf_extra = "session_color[ab]\t= #2e8bc0\n";
+		if (esp_at("up2hash", UP_VERSION, UP_DATE, 0, "") != 0)
+			errx(1, "esp_at up2hash");
+		esp_conf_extra = NULL;
+		u.rel = "r6";
+		if (up_refused(&u, "slot A's config writes a session color as "
+		    "#rrggbb", buf, sizeof(buf)))
+			PASS();
+		else
+			FAILM("taken");
+		TEST("upgrade refused: slot B's session color #rrggbb, spaced");
+		u.esp = "up2hashb";
+		esp_conf_slot = 1;
+		esp_conf_extra = "session_color[ab] =   #8b2e2e\n";
+		if (esp_at("up2hashb", UP_VERSION, UP_DATE, 0, "") != 0)
+			errx(1, "esp_at up2hashb");
+		esp_conf_extra = NULL;
+		esp_conf_slot = 0;
+		if (up_refused(&u, "slot B's config writes a session color as "
+		    "#rrggbb", buf, sizeof(buf)))
+			PASS();
+		else
+			FAILM("taken");
+		u.esp = "up2";
 		TEST("upgrade refused: an older version than A's");
 		u.rel = "r4";
 		if (up_refused(&u, "older than slot A's", buf, sizeof(buf)))

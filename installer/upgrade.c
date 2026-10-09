@@ -384,6 +384,40 @@ configs_open(int espfd, const uint8_t master[KEYS_MASTER_LEN],
 	return (0);
 }
 
+/*
+ * A slot whose config the release's compositor would refuse: the install
+ * wrote session_color as #rrggbb until conf_lex read a '#' as spectrwm
+ * did, a comment, which leaves the value empty.  The boot update keeps a
+ * config byte for byte, so it refuses such a slot, said: a reinstall
+ * writes rgb:rr/gg/bb.  1 if so.
+ */
+static int
+config_hash_color(const struct keys_config *c, const char *slot)
+{
+	static const char	 key[] = "session_color[";
+	const char		*l, *nl, *v, *e;
+
+	l = (const char *)c->f[KEYS_CONFIG_CONF];
+	e = l + c->len[KEYS_CONFIG_CONF];
+	for (; l < e; l = nl < e ? nl + 1 : e) {
+		if ((nl = memchr(l, '\n', (size_t)(e - l))) == NULL)
+			nl = e;
+		if ((size_t)(nl - l) < sizeof(key) - 1 ||
+		    strncmp(l, key, sizeof(key) - 1) != 0 ||
+		    (v = memchr(l, '=', (size_t)(nl - l))) == NULL)
+			continue;
+		for (v++; v < nl && (*v == ' ' || *v == '\t'); v++)
+			;
+		if (v < nl && *v == '#') {
+			warnx("upgrade: slot %s's config writes a session color "
+			    "as #rrggbb, which this release reads as a comment: "
+			    "reinstall the world; nothing done", slot);
+			return (1);
+		}
+	}
+	return (0);
+}
+
 int
 upgrade_boot(int espfd, const struct upgrade_in *in)
 {
@@ -461,6 +495,9 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		    "nothing done");
 		goto out;
 	}
+	if (config_hash_color(&c[UPGRADE_A], "A") ||
+	    config_hash_color(&c[UPGRADE_B], "B"))
+		goto out;
 	if ((n[UPGRADE_B] = provision_config(&c[UPGRADE_B], aboot.pt,
 	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0 ||
 	    (n[UPGRADE_A] = provision_config(&c[UPGRADE_A], in->image,
@@ -2771,8 +2808,7 @@ add_on(int espfd, void *arg)
 	in->nr = 1;		/* r[0], the world's own, filled below */
 	for (in->lex = 0; in->lex < 2; in->lex++)
 		if ((fp = fmemopen((void *)c.f[KEYS_CONFIG_CONF],
-		    c.len[KEYS_CONFIG_CONF], "r")) == NULL ||
-		    setvbuf(fp, NULL, _IONBF, 0) != 0 || conf_lex(fp,
+		    c.len[KEYS_CONFIG_CONF], "r")) == NULL || conf_lex(fp,
 		    "the dom0.conf", conf_any, conf_take, in) != 0)
 			goto out;
 	/*

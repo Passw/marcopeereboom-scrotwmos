@@ -1941,9 +1941,8 @@ const int configopt_count = LENGTH(configopt);
 /* --- conf_load / scan_config --------------------------------------------- */
 
 /*
- * conf_load: parse a configuration file.
- *
- * Uses getline() for portability (no fparseln dependency).
+ * conf_load: parse a configuration file, a line read as spectrwm read it
+ * (conf_lex, fparseln).
  */
 int
 conf_load(const char *filename)

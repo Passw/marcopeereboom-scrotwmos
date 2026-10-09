@@ -283,6 +283,36 @@ main(void)
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "foobar"),
 	    "a trailing backslash joins the next line");
 
+	/* spectrwm's comments: a '#' anywhere, "\#" a '#' of the value. */
+	check(run("k = v # a note\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "v"),
+	    "a '#' after the value starts a comment");
+	check(run("k = #2e8bc0\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, ""),
+	    "a value that starts with '#' is a comment: empty");
+	check(run("k = a\\#b\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "a#b"),
+	    "\"\\#\" is a '#' of the value");
+	check(run("k = foo\\\nbar # a note\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "foobar"),
+	    "a comment ends a continued line");
+	check(run("# a note \\\nk = v\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "v"),
+	    "a '\\' inside a comment does not continue the line");
+	check(run("k = a\\\\b\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "a\\b"),
+	    "\"\\\\\" is one '\\' of the value (spectrwm's)");
+	check(run("k[a#b] = v\n") == -1 && nrec == 0,
+	    "a '#' in a selector starts a comment: unterminated");
+	{
+		char	errbuf[256];
+
+		check(run_capture("a = 1\n# c\nk = foo\\\nbar\nbad\n", errbuf,
+		    sizeof(errbuf)) == -1 && strstr(errbuf, "line 5:") != NULL,
+		    "an error names the file's line, comments and "
+		    "continuations counted");
+	}
+
 	/* An escaped bracket does not close the selector. */
 	check(run("k[a\\]b] = v\n") == 0 &&
 	    rec_is(0, "k", "a\\]b", CONF_ASOP_BASIC, "v"),

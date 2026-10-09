@@ -107,18 +107,18 @@ $(B)/conf_check: conf_check.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMP
 
 # The config-idiom lexer, linked against conflex.c alone — no libswm, no
 # compositor.  The short link line is the standing proof of the split.
-$(B)/test_conflex: test_conflex.c ../lib/libswm/conflex.c ../lib/libswm/conflex.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_conflex.c ../lib/libswm/conflex.c
+$(B)/test_conflex: test_conflex.c ../lib/libswm/conflex.c ../lib/libswm/conflex.h ../lib/libcompat/fparseln.c ../lib/libcompat/fparseln.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_conflex.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 
 # The install answer-file parser, on answer.c + the shared lexer alone —
 # no compositor, no libswm archive.
-$(B)/test_answer: test_answer.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h ../lib/libswm/conflex.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_answer.c ../installer/answer.c ../lib/libswm/conflex.c
+$(B)/test_answer: test_answer.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h ../lib/libswm/conflex.h ../lib/libcompat/fparseln.c ../lib/libcompat/fparseln.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_answer.c ../installer/answer.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 
 # The install plan, a pure function of answer + disk: computed and
 # checked with no disk touched.  Links plan.c + answer.c + conflex.c.
-$(B)/test_plan: test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h ../lib/libswm/conflex.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c
+$(B)/test_plan: test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h ../lib/libswm/conflex.h ../lib/libcompat/fparseln.c ../lib/libcompat/fparseln.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 
 # Disk selection against a fixture /sys/block.  Links disk.c alone.
 $(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h | $(B)
@@ -258,7 +258,7 @@ $(B)/test_provision: test_provision.c ../installer/provision.c ../installer/exec
 include ../lib/libkeys/release.mk
 APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)'
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
-APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c
+APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 $(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
@@ -849,9 +849,9 @@ $(OK)/test_dom0_payload: test_dom0_payload.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@touch $@
 
 $(OK)/test_conf_man: test_conf_man.sh ../lib/libswm/config.c \
-    ../lib/libswm/scrotwmos.conf.5 | $(OK)
+    ../lib/libswm/scrotwmos.conf.5 $(B)/conf_check | $(OK)
 	@echo "=== Running scrotwmos.conf(5) keyword tests ==="
-	@sh test_conf_man.sh
+	@BUILDDIR=$(BUILDDIR) sh test_conf_man.sh
 	@echo ""
 	@touch $@
 

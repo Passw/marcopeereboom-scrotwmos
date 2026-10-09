@@ -60,8 +60,10 @@
  * text was unreadable.
  */
 static const char *const	session_colors[][1 + INSTALL_SESSIONS_MAX] = {
-	{ "#2e8bc0", "#2e9e6b", "#8e5bb5", "#c08a2e", "#2eb3b3" },
-	{ "#8b2e2e", "#6b8e23", "#b5478e", "#c05a2e", "#5a6fb5" },
+	{ "rgb:2e/8b/c0", "rgb:2e/9e/6b", "rgb:8e/5b/b5", "rgb:c0/8a/2e",
+	    "rgb:2e/b3/b3" },
+	{ "rgb:8b/2e/2e", "rgb:6b/8e/23", "rgb:b5/47/8e", "rgb:c0/5a/2e",
+	    "rgb:5a/6f/b5" },
 };
 
 /*

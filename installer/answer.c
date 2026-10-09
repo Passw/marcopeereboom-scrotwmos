@@ -150,14 +150,18 @@ v_disk(const char *s)
 	return (charset(s, LOWER UPPER DIGIT "/_-", 128));
 }
 
-/* A repo: a local absolute path or an http(s) URL, no shell metachars. */
+/*
+ * A repo: a local absolute path or an http(s) URL, no shell metachars.
+ * No '#': a plan's line is read as spectrwm read it, and a '#' starts
+ * its comment (conf_lex); a repo has no fragment.
+ */
 static int
 v_repo(const char *s)
 {
 	if (s[0] != '/' && strncmp(s, "http://", 7) != 0 &&
 	    strncmp(s, "https://", 8) != 0)
 		return (-1);
-	return (charset(s, LOWER UPPER DIGIT "/._~:?#@!$&'()*+,;=%-", 256));
+	return (charset(s, LOWER UPPER DIGIT "/._~:?@!$&'()*+,;=%-", 256));
 }
 
 /* A serial console: a tty device with an optional speed, e.g. ttyS0,115200. */
