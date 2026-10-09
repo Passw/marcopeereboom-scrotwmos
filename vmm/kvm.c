@@ -42,12 +42,16 @@
 
 int	vmm_halt;
 
-/* The vcpu's mmapped kvm_run, for vm_kick() from signal handlers. */
-static struct kvm_run	*vcpu_run;
+/*
+ * The vm whose vcpus vm_kick() stores into, from signal handlers.  Set,
+ * with every vcpu's kvm_run mapped and nvcpu final, before the handlers
+ * that read it are installed.
+ */
+static struct vm	*kick_vm;
 
 /*
- * Async-signal-safe: one store into the vcpu's mmapped kvm_run.  A
- * signal that lands between vm_run()'s stop check and the KVM_RUN
+ * Async-signal-safe: one store into each vcpu's mmapped kvm_run.  A
+ * signal that lands between a run loop's stop check and the KVM_RUN
  * ioctl is consumed outside the guest; without this store a spinning
  * guest then never exits.  With it, KVM_RUN returns EINTR at once and
  * the loop sees the flag it raced.
@@ -55,8 +59,15 @@ static struct kvm_run	*vcpu_run;
 void
 vm_kick(void)
 {
-	if (vcpu_run != NULL)
-		vcpu_run->immediate_exit = 1;
+	int	i;
+
+	struct vm	*vm;
+
+	if ((vm = __atomic_load_n(&kick_vm, __ATOMIC_ACQUIRE)) == NULL)
+		return;
+	for (i = 0; i < vm->nvcpu; i++)
+		if (vm->vcpu[i].run != NULL)
+			vm->vcpu[i].run->immediate_exit = 1;
 }
 
 /* SIGUSR1 exists only to make KVM_RUN return; see vm_halt(). */
@@ -68,13 +79,32 @@ kick_handler(int sig)
 }
 
 /*
- * A device model, from any thread, ends the guest: record why, then
- * kick the vcpu thread out of KVM_RUN so vm_run() sees it.  The
- * reasons are numbered by severity and the worse one stands: a guest
- * that lied to a device and then powers itself off, or whose peer
- * hangs up a moment later, is hostile; a guest that asked to reboot
- * as its peer hung up rebooted.  The reason that reaches the exit
- * code is the worst one recorded, never the last.
+ * Every vcpu thread out of KVM_RUN: SIGUSR1 to each one live.  A vcpu
+ * thread clears its live flag under the same lock before it returns, so
+ * none is signalled once it is gone -- an io thread's vm_halt may come
+ * at any time, and pthread_kill of a joined thread is undefined.
+ */
+static void
+vm_kick_all(struct vm *vm)
+{
+	int	i;
+
+	(void)pthread_mutex_lock(&vm->lock);
+	for (i = 0; i < vm->nvcpu; i++)
+		if (vm->vcpu[i].live)
+			(void)pthread_kill(vm->vcpu[i].thread, SIGUSR1);
+	(void)pthread_mutex_unlock(&vm->lock);
+}
+
+/*
+ * A device model or a vcpu, from any thread, ends the guest: record
+ * why, then kick every vcpu thread out of KVM_RUN so each run loop sees
+ * it.  The reasons are numbered by severity and the worse one stands: a
+ * guest that lied to a device and then powers itself off, or whose
+ * peer hangs up a moment later, is hostile; a guest that asked to
+ * reboot as its peer hung up rebooted; one vcpu's triple fault is the
+ * guest's crash whatever the others were doing.  The reason that
+ * reaches the exit code is the worst one recorded, never the last.
  */
 void
 vm_halt(struct vm *vm, int why)
@@ -86,7 +116,7 @@ vm_halt(struct vm *vm, int why)
 	    !__atomic_compare_exchange_n(&vmm_halt, &cur, why, 0,
 	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		;
-	(void)pthread_kill(vm->vcpu_thread, SIGUSR1);
+	vm_kick_all(vm);
 }
 
 /*
@@ -112,7 +142,7 @@ vm_verdict(int code)
 int
 vm_stopping(void)
 {
-	return (vmm_stop != 0 ||
+	return (__atomic_load_n(&vmm_stop, __ATOMIC_ACQUIRE) != 0 ||
 	    __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE) != 0);
 }
 
@@ -234,13 +264,15 @@ vm_fb(struct vm *vm)
 }
 
 int
-vm_create(struct vm *vm, size_t ram_size, int kvm_fd)
+vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu)
 {
 	struct sigaction	sa;
-	int			ver;
+	struct vcpu		*v;
+	int			ver, max, i;
 
+	/* A handler of a vm made before must not read this one half-made. */
+	__atomic_store_n(&kick_vm, NULL, __ATOMIC_RELEASE);
 	memset(vm, 0, sizeof(*vm));
-	vm->vcpu_fd = -1;
 	/*
 	 * Zero is a descriptor like any other — stdin, here, since the
 	 * guest's serial rides inherited stdio.  Say what "no window"
@@ -249,11 +281,14 @@ vm_create(struct vm *vm, size_t ram_size, int kvm_fd)
 	vm->fb_fd = -1;
 	vm->fb = MAP_FAILED;
 	vm->ram_fd = -1;
-	vm->vcpu_thread = pthread_self();
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = kick_handler;
-	if (sigaction(SIGUSR1, &sa, NULL) != 0) {
-		warn("sigaction");
+	for (i = 0; i < VMM_NVCPU_MAX; i++)
+		vm->vcpu[i].fd = -1;
+	if (nvcpu < 1 || nvcpu > VMM_NVCPU_MAX) {
+		warnx("%d vcpus is outside [1, %d]", nvcpu, VMM_NVCPU_MAX);
+		return (-1);
+	}
+	if (pthread_mutex_init(&vm->lock, NULL) != 0) {
+		warnx("vm lock");
 		return (-1);
 	}
 
@@ -278,43 +313,65 @@ vm_create(struct vm *vm, size_t ram_size, int kvm_fd)
 		warn("KVM_CREATE_VM");
 		return (-1);
 	}
+	max = ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_MAX_VCPUS);
+	if (max > 0 && nvcpu > max) {
+		warnx("%d vcpus: kvm takes %d", nvcpu, max);
+		return (-1);
+	}
 
 	if (vm_ram(vm, ram_size) != 0)
 		return (-1);
+	/* The irqchip before any vcpu: each comes up with its LAPIC. */
 	if (arch_vm_init(vm) != 0)
 		return (-1);
 
-	/* vcpu 0 of VMM_NVCPU; the device models are written to that. */
-	vm->vcpu_fd = ioctl(vm->vm_fd, KVM_CREATE_VCPU, VMM_NVCPU - 1);
-	if (vm->vcpu_fd == -1) {
-		warn("KVM_CREATE_VCPU");
-		return (-1);
-	}
-
 	vm->run_size = (size_t)ioctl(vm->kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
-	vm->run = mmap(NULL, vm->run_size, PROT_READ | PROT_WRITE,
-	    MAP_SHARED, vm->vcpu_fd, 0);
-	if (vm->run == MAP_FAILED) {
-		warn("mmap kvm_run");
+	for (i = 0; i < nvcpu; i++) {
+		v = &vm->vcpu[i];
+		v->vm = vm;
+		v->id = i;
+		v->fd = ioctl(vm->vm_fd, KVM_CREATE_VCPU, i);
+		if (v->fd == -1) {
+			warn("KVM_CREATE_VCPU %d", i);
+			return (-1);
+		}
+		v->run = mmap(NULL, vm->run_size, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, v->fd, 0);
+		if (v->run == MAP_FAILED) {
+			v->run = NULL;
+			warn("mmap kvm_run %d", i);
+			return (-1);
+		}
+		vm->nvcpu = i + 1;
+	}
+	/* vcpu 0 is this thread, live from the start. */
+	vm->vcpu[0].thread = pthread_self();
+	vm->vcpu[0].live = 1;
+
+	/* Every run mapped and nvcpu final before the handler can read them. */
+	__atomic_store_n(&kick_vm, vm, __ATOMIC_RELEASE);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = kick_handler;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+		warn("sigaction");
 		return (-1);
 	}
-	vcpu_run = vm->run;
-
 	return (0);
 }
 
 /* The registers at a triple fault, for bisecting a guest's boot. */
 static void
-dump_shutdown(struct vm *vm)
+dump_shutdown(struct vcpu *v)
 {
 	struct kvm_regs		r;
 	struct kvm_sregs	sr;
 
-	if (ioctl(vm->vcpu_fd, KVM_GET_REGS, &r) != 0 ||
-	    ioctl(vm->vcpu_fd, KVM_GET_SREGS, &sr) != 0) {
-		warnx("guest shutdown (no regs)");
+	if (ioctl(v->fd, KVM_GET_REGS, &r) != 0 ||
+	    ioctl(v->fd, KVM_GET_SREGS, &sr) != 0) {
+		warnx("vcpu %d shutdown (no regs)", v->id);
 		return;
 	}
+	warnx("vcpu %d shut down", v->id);
 	warnx("cs: limit=0x%x g=%u type=%u s=%u p=%u "
 	    "ds: limit=0x%x g=%u type=%u",
 	    sr.cs.limit, sr.cs.g, sr.cs.type, sr.cs.s, sr.cs.present,
@@ -333,41 +390,61 @@ dump_shutdown(struct vm *vm)
  * A halt or a signal pending?  1 with the run's result, 0 to keep
  * going.  Checked every pass, not only on EINTR: either can land while
  * the vcpu thread is in an exit handler rather than in KVM_RUN.
- * Hostile wins: vm_halt() never lowers it, and it is read first.
+ * Hostile wins: vm_halt() never lowers it, and it is read first.  say:
+ * the reason goes to the log -- once, by vm_run after every vcpu is out,
+ * so it is the worst any recorded, not the first one vcpu saw.
  */
 static int
-vm_stopped(int *result)
+vm_stopped(int *result, int say)
 {
 	int	halt;
 
 	halt = __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE);
 	if (halt == VMM_HALT_HOSTILE) {
-		warnx("hostile guest, stopping");
+		if (say)
+			warnx("hostile guest, stopping");
 		*result = VMM_EXIT_HOSTILE;
 	} else if (halt == VMM_HALT_PEER) {
-		warnx("peer hung up, stopping guest");
+		if (say)
+			warnx("peer hung up, stopping guest");
 		*result = VMM_EXIT_CLEAN;
 	} else if (halt == VMM_HALT_GUEST) {
-		warnx("guest powered off");
+		if (say)
+			warnx("guest powered off");
 		*result = VMM_EXIT_CLEAN;
 	} else if (halt == VMM_HALT_REBOOT) {
-		warnx("guest asked to reboot");
+		if (say)
+			warnx("guest asked to reboot");
 		*result = VMM_EXIT_REBOOT;
 	} else if (halt == VMM_HALT_BROKEN) {
-		warnx("a host peer broke its protocol, stopping guest");
+		if (say)
+			warnx("a host peer broke its protocol, stopping guest");
 		*result = VMM_EXIT_FAILURE;
-	} else if (vmm_stop) {
-		warnx("signal %d, stopping guest", (int)vmm_stop);
+	} else if (halt == VMM_HALT_FAILURE) {
+		*result = -1;
+	} else if (halt == VMM_HALT_CRASH) {
+		*result = VMM_EXIT_CRASH;
+	} else if (__atomic_load_n(&vmm_stop, __ATOMIC_ACQUIRE) != 0) {
+		if (say)
+			warnx("signal %d, stopping guest", (int)vmm_stop);
 		*result = VMM_EXIT_CLEAN;
 	} else
 		return (0);
 	return (1);
 }
 
-int
-vm_run(struct vm *vm)
+/*
+ * One vcpu's run loop, on its own thread, until the guest ends.  Every
+ * way a vcpu ends goes through vm_halt, so every other vcpu and the
+ * devices see it: a triple fault or an instruction the emulator cannot
+ * take is the guest's crash, a KVM failure the VMM's.  Returns what the
+ * stop check concluded.
+ */
+static int
+vcpu_loop(struct vcpu *v)
 {
-	int	result;
+	struct vm	*vm = v->vm;
+	int		 result;
 
 	for (;;) {
 		/*
@@ -377,21 +454,26 @@ vm_run(struct vm *vm)
 		 * Clearing after the check would reopen the race this
 		 * closes.
 		 */
-		vm->run->immediate_exit = 0;
-		if (vm_stopped(&result))
+		v->run->immediate_exit = 0;
+		if (vm_stopped(&result, 0))
 			return (result);
-		if (ioctl(vm->vcpu_fd, KVM_RUN, 0) != 0) {
-			if (errno == EINTR)
+		if (ioctl(v->fd, KVM_RUN, 0) != 0) {
+			/*
+			 * EAGAIN: an AP that INIT/SIPI (or a spurious wakeup)
+			 * moved out of its wait, with no exit to read.
+			 */
+			if (errno == EINTR || errno == EAGAIN)
 				continue;
-			warn("KVM_RUN");
-			return (-1);
+			warn("KVM_RUN vcpu %d", v->id);
+			vm_halt(vm, VMM_HALT_FAILURE);
+			continue;
 		}
 
-		switch (vm->run->exit_reason) {
+		switch (v->run->exit_reason) {
 		case KVM_EXIT_IO:
 		case KVM_EXIT_MMIO:
-			if (arch_handle_exit(vm) < 0)
-				return (-1);
+			if (arch_handle_exit(v) < 0)
+				vm_halt(vm, VMM_HALT_FAILURE);
 			break;
 		case KVM_EXIT_HLT:
 			/*
@@ -402,17 +484,20 @@ vm_run(struct vm *vm)
 			 * instead (panic=-1 on its command line) and is exit
 			 * 4 at once.  Kept for the day the irqchip moves.
 			 */
-			warnx("guest halted");
-			return (vm_verdict(VMM_EXIT_CLEAN));
+			warnx("vcpu %d halted", v->id);
+			vm_halt(vm, VMM_HALT_GUEST);
+			break;
 		case KVM_EXIT_SHUTDOWN:
 			/* A triple fault: the guest crashed, not stopped. */
-			dump_shutdown(vm);
-			return (vm_verdict(VMM_EXIT_CRASH));
+			dump_shutdown(v);
+			vm_halt(vm, VMM_HALT_CRASH);
+			break;
 		case KVM_EXIT_FAIL_ENTRY:
-			warnx("KVM_EXIT_FAIL_ENTRY: reason 0x%llx",
-			    (unsigned long long)vm->run->
+			warnx("KVM_EXIT_FAIL_ENTRY: vcpu %d reason 0x%llx",
+			    v->id, (unsigned long long)v->run->
 			    fail_entry.hardware_entry_failure_reason);
-			return (-1);
+			vm_halt(vm, VMM_HALT_FAILURE);
+			break;
 		case KVM_EXIT_INTERNAL_ERROR:
 			/*
 			 * An instruction the emulator cannot handle is the
@@ -420,19 +505,91 @@ vm_run(struct vm *vm)
 			 * to call that a failure of ours.  Anything else is
 			 * KVM's, and is.
 			 */
-			if (vm->run->internal.suberror ==
+			if (v->run->internal.suberror ==
 			    KVM_INTERNAL_ERROR_EMULATION) {
-				warnx("guest ran an instruction the emulator "
-				    "cannot handle");
-				return (vm_verdict(VMM_EXIT_CRASH));
+				warnx("vcpu %d ran an instruction the emulator "
+				    "cannot handle", v->id);
+				vm_halt(vm, VMM_HALT_CRASH);
+				break;
 			}
-			warnx("KVM internal error %u",
-			    vm->run->internal.suberror);
-			return (-1);
+			warnx("KVM internal error %u on vcpu %d",
+			    v->run->internal.suberror, v->id);
+			vm_halt(vm, VMM_HALT_FAILURE);
+			break;
 		default:
-			warnx("unhandled exit reason %u",
-			    vm->run->exit_reason);
-			return (-1);
+			warnx("unhandled exit reason %u on vcpu %d",
+			    v->run->exit_reason, v->id);
+			vm_halt(vm, VMM_HALT_FAILURE);
+			break;
 		}
 	}
+}
+
+/* An AP's thread: live while it runs, never signalled once it is not. */
+static void *
+vcpu_thread(void *arg)
+{
+	struct vcpu	*v = arg;
+
+	(void)pthread_mutex_lock(&v->vm->lock);
+	v->thread = pthread_self();
+	v->live = 1;
+	(void)pthread_mutex_unlock(&v->vm->lock);
+	(void)vcpu_loop(v);
+	(void)pthread_mutex_lock(&v->vm->lock);
+	v->live = 0;
+	(void)pthread_mutex_unlock(&v->vm->lock);
+	return (NULL);
+}
+
+int
+vm_vcpus_start(struct vm *vm)
+{
+	sigset_t	set, old;
+	int		i, rv = 0;
+
+	/*
+	 * TERM, INT and ALRM are the main thread's (stop_handler), as they
+	 * are for the io threads; USR1, the kick, each vcpu takes itself.
+	 */
+	sigemptyset(&set);
+	sigaddset(&set, SIGALRM);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGINT);
+	if (pthread_sigmask(SIG_BLOCK, &set, &old) != 0) {
+		warnx("vcpu threads: sigmask");
+		return (-1);
+	}
+	for (i = 1; i < vm->nvcpu && rv == 0; i++)
+		if (pthread_create(&vm->vcpu[i].handle, NULL, vcpu_thread,
+		    &vm->vcpu[i]) != 0) {
+			warnx("vcpu %d: thread", i);
+			rv = -1;	/* main ends the VMM: none is joined */
+		}
+	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+	return (rv);
+}
+
+int
+vm_run(struct vm *vm)
+{
+	int	result, i;
+
+	(void)vcpu_loop(&vm->vcpu[0]);
+	/*
+	 * vcpu 0 is out: the guest has ended, by whatever reason any vcpu
+	 * or device recorded, or by the signal.  The others see it at their
+	 * next pass; kick them out of KVM_RUN (a signal reached this thread
+	 * only) and join them before the devices they may be in are torn
+	 * down.  The verdict is the worst once they are all out.
+	 */
+	(void)pthread_mutex_lock(&vm->lock);
+	vm->vcpu[0].live = 0;
+	(void)pthread_mutex_unlock(&vm->lock);
+	vm_kick_all(vm);
+	for (i = 1; i < vm->nvcpu; i++)
+		(void)pthread_join(vm->vcpu[i].handle, NULL);
+	if (!vm_stopped(&result, 1))	/* the worst, said once */
+		result = -1;
+	return (result == -1 ? -1 : vm_verdict(result));
 }

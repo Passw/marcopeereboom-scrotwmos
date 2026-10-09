@@ -39,6 +39,7 @@
 
 #include <err.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -427,7 +428,8 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	 * the boot protocol carries the RSDP address, so no scan of the
 	 * BIOS area is needed, and e820 says the block is ACPI data.
 	 */
-	if (acpi_build(vm->ram + ACPI_GPA, ACPI_SIZE, ACPI_GPA, devs) == 0) {
+	if (acpi_build(vm->ram + ACPI_GPA, ACPI_SIZE, ACPI_GPA, devs,
+	    vm->nvcpu) == 0) {
 		warnx("acpi tables do not fit");
 		free(img);
 		return (-1);
@@ -489,51 +491,108 @@ flat_seg(struct kvm_segment *s, uint8_t type)
 }
 
 /*
- * The host's leaves carry the APIC id of whichever core answered
- * KVM_GET_SUPPORTED_CPUID: leaf 1's EBX[31:24] and the x2APIC id in
- * EDX of leaves 0xb and 0x1f.  The guest's one vcpu is APIC id 0, as
- * the MADT and the local APIC say, and a kernel that finds three
- * answers calls it a firmware bug.
+ * The cpuid one vcpu of n sees.  The host's leaves carry the APIC id of
+ * whichever core answered KVM_GET_SUPPORTED_CPUID and the host's own
+ * topology (on a hybrid part, module and die levels too); the in-kernel
+ * LAPIC makes vcpu i APIC id i, and the MADT says so, so the leaves must
+ * agree or a kernel calls it a firmware bug.  Leaf 1: the APIC id, the
+ * logical count, HTT; leaf 4: n cores, the L3 shared by all; leaves 0xb
+ * and 0x1f rewritten whole -- KVM hands subleaf 0 zeroed -- as n cores of
+ * one thread: subleaf 0 SMT (shift 0, one), subleaf 1 core (the shift
+ * that holds n, n), subleaf 2 the end.  c has room for the new entries
+ * (setup_cpuid); c->nent grows.
  */
-static void
-cpuid_one_vcpu(struct kvm_cpuid2 *c)
+#define CPUID_SIGNIFICANT	KVM_CPUID_FLAG_SIGNIFCANT_INDEX
+
+void
+cpuid_vcpu(struct kvm_cpuid2 *c, uint32_t room, int id, int n)
 {
 	struct kvm_cpuid_entry2	*e;
-	uint32_t		 i;
+	uint32_t		 i, j, shift;
 
-	for (i = 0; i < c->nent; i++) {
+	for (shift = 0; (1U << shift) < (uint32_t)n; shift++)
+		;
+	for (i = j = 0; i < c->nent; i++) {
 		e = &c->entries[i];
-		if (e->function == 1)
-			e->ebx &= 0x00ffffffU;
-		else if (e->function == 0xb || e->function == 0x1f)
-			e->edx = 0;
+		if (e->function == 0xb || e->function == 0x1f)
+			continue;	/* dropped; written below */
+		if (e->function == 1) {
+			e->ebx = (e->ebx & 0x0000ffffU) | (uint32_t)id << 24 |
+			    (uint32_t)(n > 255 ? 255 : n) << 16;
+			if (n > 1)
+				e->edx |= 1U << 28;	/* HTT */
+			else
+				e->edx &= ~(1U << 28);
+		} else if (e->function == 4 && (e->eax & 0x1f) != 0) {
+			/* n cores; the L3 shared by all, the rest own */
+			e->eax &= 0x00003fffU;
+			e->eax |= (uint32_t)(n - 1) << 26;
+			if (((e->eax >> 5) & 0x7) == 3)
+				e->eax |= (uint32_t)(n - 1) << 14;
+		}
+		c->entries[j++] = *e;
+	}
+	c->nent = j;
+	for (i = 0; i < 2; i++) {
+		uint32_t	func = i == 0 ? 0xb : 0x1f;
+
+		if (c->nent + 3 > room)
+			break;
+		e = &c->entries[c->nent++];
+		memset(e, 0, sizeof(*e));
+		e->function = func;
+		e->index = 0;
+		e->flags = CPUID_SIGNIFICANT;
+		e->eax = 0;
+		e->ebx = 1;
+		e->ecx = 0 | 1U << 8;			/* SMT */
+		e->edx = (uint32_t)id;
+		e = &c->entries[c->nent++];
+		memset(e, 0, sizeof(*e));
+		e->function = func;
+		e->index = 1;
+		e->flags = CPUID_SIGNIFICANT;
+		e->eax = shift;
+		e->ebx = (uint32_t)n;
+		e->ecx = 1 | 2U << 8;			/* core */
+		e->edx = (uint32_t)id;
+		e = &c->entries[c->nent++];
+		memset(e, 0, sizeof(*e));
+		e->function = func;
+		e->index = 2;
+		e->flags = CPUID_SIGNIFICANT;
+		e->ecx = 2;				/* invalid: the end */
+		e->edx = (uint32_t)id;
 	}
 }
 
+/* Room for the host's leaves and the six topology subleaves added. */
+#define CPUID_ROOM	134
+
 static int
-setup_cpuid(struct vm *vm)
+setup_cpuid(struct vcpu *v)
 {
 	struct kvm_cpuid2	*c;
 	size_t			 sz;
 	int			 rv;
 
-	sz = sizeof(*c) + 128 * sizeof(struct kvm_cpuid_entry2);
+	sz = sizeof(*c) + CPUID_ROOM * sizeof(struct kvm_cpuid_entry2);
 	c = calloc(1, sz);
 	if (c == NULL) {
 		warn("calloc cpuid");
 		return (-1);
 	}
-	c->nent = 128;
-	if (ioctl(vm->kvm_fd, KVM_GET_SUPPORTED_CPUID, c) != 0) {
+	c->nent = CPUID_ROOM - 6;
+	if (ioctl(v->vm->kvm_fd, KVM_GET_SUPPORTED_CPUID, c) != 0) {
 		warn("KVM_GET_SUPPORTED_CPUID");
 		free(c);
 		return (-1);
 	}
-	cpuid_one_vcpu(c);
-	rv = ioctl(vm->vcpu_fd, KVM_SET_CPUID2, c);
+	cpuid_vcpu(c, CPUID_ROOM, v->id, v->vm->nvcpu);
+	rv = ioctl(v->fd, KVM_SET_CPUID2, c);
 	free(c);
 	if (rv != 0) {
-		warn("KVM_SET_CPUID2");
+		warn("KVM_SET_CPUID2 vcpu %d", v->id);
 		return (-1);
 	}
 	return (0);
@@ -555,7 +614,7 @@ setup_cpuid(struct vm *vm)
 #define MTRR_TYPE_WB		0x06U
 
 static int
-setup_mtrr(struct vm *vm)
+setup_mtrr(struct vcpu *v)
 {
 	struct {
 		struct kvm_msrs		hdr;
@@ -574,7 +633,7 @@ setup_mtrr(struct vm *vm)
 	 * errno untouched.  Reporting that last one with warn(3)
 	 * prints whatever errno happened to hold.
 	 */
-	rv = ioctl(vm->vcpu_fd, KVM_SET_MSRS, &msrs);
+	rv = ioctl(v->fd, KVM_SET_MSRS, &msrs);
 	if (rv < 0) {
 		warn("KVM_SET_MSRS: the guest's default memory type");
 		return (-1);
@@ -586,18 +645,25 @@ setup_mtrr(struct vm *vm)
 	return (0);
 }
 
+/*
+ * Every vcpu's cpuid and memory types (Linux complains when CPUs
+ * disagree), before any runs; the registers for vcpu 0 alone, the boot
+ * CPU -- the others wait for the guest's INIT/SIPI, which the in-kernel
+ * LAPIC carries out, and start where the guest sends them.
+ */
 int
 arch_vcpu_init(struct vm *vm)
 {
 	struct kvm_sregs	sregs;
 	struct kvm_regs		regs;
+	int			i;
 
-	if (setup_cpuid(vm) != 0)
-		return (-1);
-	if (setup_mtrr(vm) != 0)
-		return (-1);
+	for (i = 0; i < vm->nvcpu; i++)
+		if (setup_cpuid(&vm->vcpu[i]) != 0 ||
+		    setup_mtrr(&vm->vcpu[i]) != 0)
+			return (-1);
 
-	if (ioctl(vm->vcpu_fd, KVM_GET_SREGS, &sregs) != 0) {
+	if (ioctl(vm->vcpu[0].fd, KVM_GET_SREGS, &sregs) != 0) {
 		warn("KVM_GET_SREGS");
 		return (-1);
 	}
@@ -606,7 +672,7 @@ arch_vcpu_init(struct vm *vm)
 	sregs.es = sregs.fs = sregs.gs = sregs.ss = sregs.ds;
 	sregs.cr0 |= 0x1;		/* PE, paging off */
 	sregs.cr4 = 0;
-	if (ioctl(vm->vcpu_fd, KVM_SET_SREGS, &sregs) != 0) {
+	if (ioctl(vm->vcpu[0].fd, KVM_SET_SREGS, &sregs) != 0) {
 		warn("KVM_SET_SREGS");
 		return (-1);
 	}
@@ -616,7 +682,7 @@ arch_vcpu_init(struct vm *vm)
 	regs.rip = KERNEL_GPA;		/* startup_32 */
 	regs.rsi = BOOT_PARAMS_GPA;
 	regs.rsp = 0x8000;
-	if (ioctl(vm->vcpu_fd, KVM_SET_REGS, &regs) != 0) {
+	if (ioctl(vm->vcpu[0].fd, KVM_SET_REGS, &regs) != 0) {
 		warn("KVM_SET_REGS");
 		return (-1);
 	}
@@ -628,8 +694,14 @@ arch_vcpu_init(struct vm *vm)
  * the transmitter empty so the polled 8250 path never stalls.  PCI
  * config reads return all-ones: an empty bus, probed and forgotten.
  */
-/* COM1 interrupt-enable shadow; the transmitter is always ready. */
-static uint8_t	com1_ier;
+/*
+ * COM1 interrupt-enable shadow; the transmitter is always ready.  Any
+ * vcpu may take a port exit, so every port -- COM1's shadow, the console
+ * line serial.c holds and the pulse, the sleep and reset ports -- is
+ * served under one lock (arch_handle_exit).
+ */
+static uint8_t		com1_ier;
+static pthread_mutex_t	port_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * Pulse IRQ4.  printk writes the console with polled IO, but the tty
@@ -724,15 +796,17 @@ io_in(struct vm *vm, uint16_t port, uint8_t *data, uint32_t size)
 }
 
 int
-arch_handle_exit(struct vm *vm)
+arch_handle_exit(struct vcpu *v)
 {
-	struct kvm_run	*run = vm->run;
+	struct vm	*vm = v->vm;
+	struct kvm_run	*run = v->run;
 	uint8_t		*p;
 	uint32_t	 i;
 
 	switch (run->exit_reason) {
 	case KVM_EXIT_IO:
 		p = (uint8_t *)run + run->io.data_offset;
+		(void)pthread_mutex_lock(&port_lock);
 		for (i = 0; i < run->io.count; i++) {
 			if (run->io.direction == KVM_EXIT_IO_OUT)
 				io_out(vm, run->io.port, p, run->io.size);
@@ -740,6 +814,7 @@ arch_handle_exit(struct vm *vm)
 				io_in(vm, run->io.port, p, run->io.size);
 			p += run->io.size;
 		}
+		(void)pthread_mutex_unlock(&port_lock);
 		return (0);
 	case KVM_EXIT_MMIO:
 		if (vcon_mmio(vm, run->mmio.phys_addr, run->mmio.len,

@@ -801,6 +801,24 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				return (1);
 			}
 			break;
+		case SWM_S_SESSION_VCPUS: {
+			char		*end;
+			unsigned long	 v;
+
+			/* The authoritative range check re-runs at launch. */
+			errno = 0;
+			v = strtoul(value, &end, 10);
+			if (!isdigit((unsigned char)value[0]) ||
+			    errno != 0 || end == value || *end != '\0' ||
+			    v == 0 || v > 64) {	/* SESSION_VCPUS_MAX */
+				ALLOCSTR(emsg,
+				    "invalid session_vcpus: %s (1-64)",
+				    value);
+				return (1);
+			}
+			ss->vm_vcpus = (int)v;
+			break;
+		}
 		case SWM_S_SESSION_MEM_MAX:
 			if (parse_size(value, &ss->cg_mem_max)) {
 				ALLOCSTR(emsg,

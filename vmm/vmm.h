@@ -48,26 +48,39 @@ _Static_assert(VMM_RAM_MIN <= VMM_RAM_SIZE, "the default RAM is below the floor"
 #define VMM_MMIO_DATA_MAX	sizeof(((struct kvm_run *)0)->mmio.data)
 
 /*
- * One vcpu.  More than a size: the block device serves requests from
- * MMIO exits without a lock because there is exactly one thread that
- * can take one, and it asserts on this at compile time.  Raising it
- * means giving that device its lock first.
+ * vcpus: up to the guest kernel's NR_CPUS (kernel/config.base.*), the
+ * count -c gives (1 without it).  Each runs KVM_RUN on a thread of its
+ * own -- vcpu 0 on the main thread, the rest on threads made before the
+ * seccomp filter, which allows no clone -- and every device takes its
+ * own mutex around an MMIO access, so any of them may serve an exit.
  */
-#define VMM_NVCPU	1
+#define VMM_NVCPU_MAX	64
+
+struct vm;
+
+struct vcpu {
+	struct vm	*vm;
+	int		 id;		/* the vcpu id, its APIC id */
+	int		 fd;
+	struct kvm_run	*run;		/* mmapped; vm_kick stores into it */
+	pthread_t	 thread;	/* its own, set under vm->lock */
+	pthread_t	 handle;	/* pthread_create's, for the join */
+	int		 live;		/* kickable now: under vm->lock */
+};
 
 struct vm {
 	int		 kvm_fd;
 	int		 vm_fd;
-	int		 vcpu_fd;
-	struct kvm_run	*run;
+	int		 nvcpu;
 	size_t		 run_size;
+	struct vcpu	 vcpu[VMM_NVCPU_MAX];
+	pthread_mutex_t	 lock;		/* the vcpus' live flags */
 	uint8_t		*ram;		/* guest physical 0.. */
 	size_t		 ram_size;
 	int		 ram_fd;	/* memfd: what vmm-gfx will map */
 	uint8_t		*fb;		/* guest physical VMM_FB_BASE.. */
 	size_t		 fb_size;
 	int		 fb_fd;		/* memfd; goes to the compositor */
-	pthread_t	 vcpu_thread;	/* the thread inside KVM_RUN */
 };
 
 extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
@@ -96,7 +109,9 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 #define VMM_HALT_GUEST		2	/* the guest powered off */
 #define VMM_HALT_REBOOT		3	/* the guest asked to reboot */
 #define VMM_HALT_BROKEN		4	/* a host peer broke protocol */
-#define VMM_HALT_HOSTILE	5	/* the guest lied to a device */
+#define VMM_HALT_FAILURE	5	/* the VMM itself failed: KVM_RUN */
+#define VMM_HALT_CRASH		6	/* a vcpu triple-faulted, or worse */
+#define VMM_HALT_HOSTILE	7	/* the guest lied to a device */
 extern int vmm_halt;
 
 /*
@@ -118,14 +133,14 @@ int	vm_stopping(void);
 
 /*
  * The framebuffer window: a second memory slot, and the only guest
- * memory anyone outside the VMM ever sees.
+ * memory the compositor ever sees.
  *
- * Guest RAM stays private and anonymous on purpose.  Handing the
- * compositor the whole of a guest's memory to get at its pixels
- * would make the guest transparent to the process that composites
- * it, which is the opposite of what a VM session is for.  Only this
- * window is shared, it holds nothing but pixels, and the guest can
- * write nowhere else that the host will read.
+ * Guest RAM is never the compositor's.  Handing it the whole of a
+ * guest's memory to get at its pixels would make the guest transparent
+ * to the process that composites it, which is the opposite of what a VM
+ * session is for.  Only this window goes to it, it holds nothing but
+ * pixels, and the guest can write nowhere else that the compositor will
+ * read.  (Guest RAM is a memfd too, for vmm-gfx alone.)
  *
  * Its size is the bus's one region size (BUS_SHM_REGION_SIZE): the
  * guest's compositor ships one composited frame into it exactly as
@@ -262,10 +277,20 @@ _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
     "the framebuffer wraps the address space");
 
 /* kvm.c — arch-independent KVM plumbing. */
-int	vm_create(struct vm *vm, size_t ram_size, int kvm_fd);
+int	vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu);
+/*
+ * The vcpus after vcpu 0, each on a thread of its own, made before the
+ * seccomp filter; they wait in KVM_RUN for the guest's INIT/SIPI.
+ * Returns 0, or -1 with the reason said.
+ */
+int	vm_vcpus_start(struct vm *vm);
 /* The shared pixel window; -1 if it could not be made. */
 int	vm_fb(struct vm *vm);
-/* Returns a VMM_EXIT_* code, or -1 when the VMM itself failed. */
+/*
+ * Runs vcpu 0 on this thread until the guest ends, stops and joins the
+ * others, and returns the worst a vcpu or a device recorded: a
+ * VMM_EXIT_* code, or -1 when the VMM itself failed.
+ */
 int	vm_run(struct vm *vm);
 
 /* arch backend. */
@@ -288,10 +313,15 @@ int	arch_load_kernel(struct vm *vm, int kernel, int initrd,
 	    const char *rd_expect);
 int	arch_vcpu_init(struct vm *vm);
 /*
+ * The cpuid vcpu id of n sees, from KVM's supported leaves in c (room
+ * entries): its APIC id, and n cores of one thread (arch_x86_64.c).
+ */
+void	cpuid_vcpu(struct kvm_cpuid2 *c, uint32_t room, int id, int n);
+/*
  * Returns 0 = handled, -1 = fatal.  A guest that ends itself does so
  * through vm_halt(VMM_HALT_GUEST) from the sleep port.
  */
-int	arch_handle_exit(struct vm *vm);
+int	arch_handle_exit(struct vcpu *v);
 
 /*
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done

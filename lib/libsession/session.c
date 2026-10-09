@@ -1726,6 +1726,13 @@ session_config_validate(const struct session_config *cfg,
 			    "cg_mem_high exceeds cg_mem_max");
 		return (-1);
 	}
+	if (cfg->vm_vcpus < 0 || cfg->vm_vcpus > SESSION_VCPUS_MAX ||
+	    (cfg->vm_vcpus != 0 && cfg->kind != SESSION_KIND_VM)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "session_vcpus %d: 1 to %d, "
+			    "a vm's alone", cfg->vm_vcpus, SESSION_VCPUS_MAX);
+		return (-1);
+	}
 	/*
 	 * A guest that faults in its whole RAM puts that many bytes of RSS
 	 * on the VMM process, which the cgroup caps.  Guest RAM above
@@ -3254,10 +3261,11 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most thirty: the program, the bus, a kernel and an initramfs
+ * At most thirty-two: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), /dev/kvm (-M), a
  * share dirfd, its group and its sessions (-s -g -S), a NIC and its
- * ip= (-n -N), a VM's RAM (-m), a VM's user (-u), and the NULL end.
+ * ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a VM's user (-u), and
+ * the NULL end.
  * The trunk's uplink (-L), its clients' resolver (-D) and its time
  * servers (-P), six, come only where -s, -g, -S, -N and -u, ten, never
  * do.  -S is the config's own text, not buf's.  The trunk's text, each
@@ -3266,11 +3274,26 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * RAM (-m), 21 -- 185 bytes.  Past the buffer, the argv fails, never
  * truncates.
  */
-_Static_assert(SESSION_ARGV_MAX >= 30, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 32, "the bus argv fits");
 _Static_assert(SESSION_ARGBUF_MAX >= 7 * 12 + INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
 _Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
     NET_DHCP_NTP_MAX * sizeof(uint32_t), "net_ntp holds the lease's most");
+
+int
+session_vm_vcpus(const struct session_config *cfg, long online)
+{
+	long	n;
+
+	if (cfg->vm_vcpus > 0)
+		return (cfg->vm_vcpus);
+	n = SESSION_VCPUS_DEFAULT_MAX;
+	if (online > 0 && online < n)
+		n = online;
+	if (cfg->cg_cpu_max != 0 && ((long)cfg->cg_cpu_max + 99) / 100 < n)
+		n = ((long)cfg->cg_cpu_max + 99) / 100;
+	return (n < 1 ? 1 : (int)n);
+}
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -3389,6 +3412,17 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
 		    cfg->name, (unsigned)cfg->session_uid,
 		    (unsigned)cfg->session_uid)) == NULL)
+			return (-1);
+	}
+	/*
+	 * Last, its vcpus: the session's, or the default
+	 * (session_vm_vcpus).  The net VM gets none: one, the VMM's own.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK) {
+		argv[ac++] = (char *)"-c";
+		if ((argv[ac++] = argfmt(buf, len, &off, "%d",
+		    session_vm_vcpus(cfg, sysconf(_SC_NPROCESSORS_ONLN)))) ==
+		    NULL)
 			return (-1);
 	}
 	argv[ac] = NULL;

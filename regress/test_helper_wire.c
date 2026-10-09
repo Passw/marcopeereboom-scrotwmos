@@ -192,6 +192,7 @@ test_full_config(void)
 	in.sclass = SESSION_CLASS_TEMPLATE;
 	in.resume = 1;
 	in.vm_ram = 3ULL << 30;
+	in.vm_vcpus = 6;
 
 	/* Mounts. */
 	in.mounts[0].src = "/home/user/code";
@@ -239,6 +240,7 @@ test_full_config(void)
 	ASSERT(out.sclass == SESSION_CLASS_TEMPLATE, "sclass");
 	ASSERT(out.resume == 1, "resume");
 	ASSERT(out.vm_ram == (3ULL << 30), "vm_ram");
+	ASSERT(out.vm_vcpus == 6, "vm_vcpus");
 
 	ASSERT(out.nmounts == 2, "nmounts");
 	ASSERT_STR(out.mounts[0].src, "/home/user/code", "mount[0].src");

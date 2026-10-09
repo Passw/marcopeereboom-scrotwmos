@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		25	/* v25: LOG_TAIL's boot, a saved one;
+#define HELPER_VERSION		26	/* v26: vm_vcpus, a VM's processors;
+					 * v25: LOG_TAIL's boot, a saved one;
 					 * v24: FW_STATUS, F8's and F1's;
 					 * v23: LOG_TAIL's request, an end,
 					 * a page back and a word; 120 lines;
@@ -128,6 +129,7 @@ struct helper_req {
 	uint32_t	sclass;		/* SESSION_CLASS_* */
 	uint32_t	resume;		/* clear a crash-dirty template */
 	uint64_t	vm_ram;		/* guest RAM bytes; 0 = VMM default */
+	uint32_t	vm_vcpus;	/* guest vcpus; 0 = session_vm_vcpus */
 	uint32_t	mount_flags[SESSION_MOUNTS_MAX];
 	uint32_t	nstrings;	/* expected string count */
 	uint32_t	str_total;	/* total bytes of string data */

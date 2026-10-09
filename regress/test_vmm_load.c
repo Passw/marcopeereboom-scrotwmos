@@ -333,6 +333,7 @@ ram_for(struct vm *v, size_t size)
 		err(1, "mmap ram");
 	v->ram_size = size;
 	v->fb = MAP_FAILED;	/* no pixel window: three e820 entries */
+	v->nvcpu = 1;		/* the MADT has one LAPIC a vCPU, none 0 */
 }
 
 int

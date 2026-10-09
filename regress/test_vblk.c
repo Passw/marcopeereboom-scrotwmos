@@ -50,6 +50,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -103,7 +104,7 @@ void
 vm_halt(struct vm *v, int why)
 {
 	(void)v;
-	vmm_halt = why;
+	__atomic_store_n(&vmm_halt, why, __ATOMIC_RELEASE);
 	halts++;
 }
 
@@ -952,6 +953,40 @@ test_stop(void)
 	next_used++;
 }
 
+
+/* Two vcpus at once: a FLUSH, the chain at descriptor 0, again and again. */
+static void
+two_vcpus_post(void)
+{
+	avail_push(0);
+}
+
+static void
+two_vcpus_notify(void)
+{
+	reg_write(R_QUEUE_NOTIFY, 0);
+}
+
+static uint16_t
+two_vcpus_used(void)
+{
+	return (used_idx());
+}
+
+#include "two_vcpus.h"
+
+static void
+test_two_vcpus(void)
+{
+	uint32_t	len;
+
+	CHECK(submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len) == VIRTIO_BLK_S_OK,
+	    "two vcpus: a flush, the chain they post");
+	CHECK(two_vcpus(),
+	    "two vcpus at the device at once, every chain served");
+	next_used = used_idx();
+}
+
 int
 main(void)
 {
@@ -990,6 +1025,7 @@ main(void)
 	CHECK(vblk_start(&vm, disk) == 0, "start: the device takes the disk");
 	test_probe();
 	test_io();
+	test_two_vcpus();
 	test_framing();
 	test_wrong();
 	test_alias();

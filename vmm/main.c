@@ -64,7 +64,8 @@
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-u name:uid:gid]
+ *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
+ *                [-u name:uid:gid]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
@@ -572,7 +573,7 @@ main(int argc, char **argv)
 	uint32_t		 share_gid = 0;
 	const char		*peers = NULL;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
-	int			 kvm = -1;
+	int			 kvm = -1, ncpu = 1;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
@@ -623,7 +624,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:D:d:F:f:g:I:i:K:k:L:M:m:N:n:P:S:s:T:t:u:")) != -1) {
+	    "b:c:D:d:F:f:g:I:i:K:k:L:M:m:N:n:P:S:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -649,6 +650,13 @@ main(int argc, char **argv)
 			break;
 		case 'M':
 			kvm = parse_num(optarg, 0, "M");
+			break;
+		case 'c':
+			ncpu = parse_num(optarg, 1, "c");
+			if (ncpu > VMM_NVCPU_MAX)
+				errx(VMM_EXIT_FAILURE,
+				    "-c %d: at most %d vcpus", ncpu,
+				    VMM_NVCPU_MAX);
 			break;
 		case 'm':
 			ram = parse_bytes(optarg, "m");
@@ -710,6 +718,7 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
+			    " [-c vcpus]"
 			    " [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]]]");
@@ -815,7 +824,7 @@ main(int argc, char **argv)
 			err(VMM_EXIT_FAILURE, "open %s", blob);
 		expect = hash;
 	}
-	if (vm_create(&vm, ram, kvm) != 0)
+	if (vm_create(&vm, ram, kvm, ncpu) != 0)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */
@@ -928,6 +937,14 @@ main(int argc, char **argv)
 	 * Setup is done and said; from here the VMM serves a guest and
 	 * needs nothing more than that takes (seccomp_vmm.c).
 	 */
+	/*
+	 * The vcpus after the first, each on its thread, before the filter
+	 * that allows no clone; they wait for the guest's INIT/SIPI.  After
+	 * the signal handlers and every device: a vcpu thread may take an
+	 * exit the moment the guest starts it.
+	 */
+	if (vm_vcpus_start(&vm) != 0)
+		errx(VMM_EXIT_FAILURE, "vcpu threads failed");
 	if (vmm_seccomp_install(ctl >= 0) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
@@ -936,8 +953,10 @@ main(int argc, char **argv)
 	viofs_stop();
 	vbal_stop();
 	vnet_stop();
-	/* The device threads are joined: the verdict is complete. */
-	if (rv >= 0)
-		rv = vm_verdict(rv);
+	/*
+	 * The device threads are joined: the verdict is complete.  A
+	 * hostile one outranks a failure of ours too.
+	 */
+	rv = vm_verdict(rv);
 	return (rv < 0 ? VMM_EXIT_FAILURE : rv);
 }

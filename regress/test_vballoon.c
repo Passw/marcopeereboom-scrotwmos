@@ -38,6 +38,7 @@
 #include <linux/kvm.h>
 
 #include <err.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -85,7 +86,7 @@ void
 vm_halt(struct vm *v, int why)
 {
 	(void)v;
-	vmm_halt = why;
+	__atomic_store_n(&vmm_halt, why, __ATOMIC_RELEASE);
 	halts++;
 }
 
@@ -281,6 +282,38 @@ all_bytes(uint64_t addr, uint32_t len, uint8_t b)
 	return (1);
 }
 
+
+/* Two vcpus at once: a one-page report, the chain at descriptor 0. */
+static void
+two_vcpus_post(void)
+{
+	avail_push(0);
+}
+
+static void
+two_vcpus_notify(void)
+{
+	reg_write(R_QUEUE_NOTIFY, 2);		/* the reporting queue */
+}
+
+static uint16_t
+two_vcpus_used(void)
+{
+	return (used_idx());
+}
+
+#include "two_vcpus.h"
+
+static void
+test_two_vcpus(void)
+{
+	desc_set(0, REPORT_BUF, (uint32_t)sysconf(_SC_PAGESIZE), DESC_F_WRITE,
+	    0);
+	CHECK(two_vcpus(),
+	    "two vcpus at the device at once, every chain served");
+	next_used = used_idx();
+}
+
 int
 main(void)
 {
@@ -344,6 +377,7 @@ main(void)
 	    "a report on the reporting queue is consumed and answered");
 	CHECK(all_bytes(REPORT_BUF, 2 * (uint32_t)pg, 0x00),
 	    "the reported range is discarded: it reads back as zero");
+	test_two_vcpus();
 	CHECK(line == 1, "the used-buffer interrupt is raised");
 
 	/* A two-descriptor chain: both ranges discarded. */

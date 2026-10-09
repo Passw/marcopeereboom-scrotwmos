@@ -2333,8 +2333,10 @@ test_bus_argv(void)
 	    strcmp(argv[9], "-I") == 0 && argv[10] == cfg.initrd_hash &&
 	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
 	    strcmp(argv[13], "-u") == 0 &&
-	    strcmp(argv[14], "test:500042:500042") == 0 && argv[15] == NULL,
-	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D -u name:uid:gid");
+	    strcmp(argv[14], "test:500042:500042") == 0 &&
+	    strcmp(argv[15], "-c") == 0 && argv[17] == NULL,
+	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D "
+	    "-u name:uid:gid -c N");
 	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
 	    "bus fds: the bus and the three files, in that order");
@@ -2349,7 +2351,8 @@ test_bus_argv(void)
 	    strcmp(argv[13], "-s") == 0 && strcmp(argv[14], "11") == 0 &&
 	    strcmp(argv[15], "-g") == 0 && strcmp(argv[16], "500500") == 0 &&
 	    strcmp(argv[17], "-u") == 0 &&
-	    strcmp(argv[18], "test:500042:500042") == 0 && argv[19] == NULL,
+	    strcmp(argv[18], "test:500042:500042") == 0 &&
+	    strcmp(argv[19], "-c") == 0 && argv[21] == NULL,
 	    "bus argv: a sharing vm adds -s <dirfd> -g <gid> before -u");
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[3] == 9 &&
 	    keep[4] == 11,
@@ -2359,7 +2362,7 @@ test_bus_argv(void)
 	    sizeof(cfg.share_peers));
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[17], "-S") == 0 && argv[18] == cfg.share_peers &&
-	    strcmp(argv[19], "-u") == 0 && argv[21] == NULL,
+	    strcmp(argv[19], "-u") == 0 && argv[23] == NULL,
 	    "bus argv: a sharing vm's sessions, -S name:uid,..., after -g");
 	cfg.share_peers[0] = '\0';
 	cfg.share = 0;
@@ -2373,7 +2376,7 @@ test_bus_argv(void)
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[13], "-n") == 0 && strcmp(argv[14], "13") == 0 &&
 	    strcmp(argv[15], "-N") == 0 && argv[16] == cfg.net_ip &&
-	    strcmp(argv[17], "-u") == 0 && argv[19] == NULL,
+	    strcmp(argv[17], "-u") == 0 && argv[21] == NULL,
 	    "bus argv: a nat vm adds -n <tapfd> -N <ip=> before -u");
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[4] == 13,
 	    "bus fds: a nat vm keeps the tap fd, last");
@@ -2385,7 +2388,7 @@ test_bus_argv(void)
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[13], "-n") == 0 && strcmp(argv[14], "13") == 0 &&
 	    strcmp(argv[15], "-N") == 0 && argv[16] == cfg.net_ip &&
-	    strcmp(argv[17], "-u") == 0 && argv[19] == NULL,
+	    strcmp(argv[17], "-u") == 0 && argv[21] == NULL,
 	    "bus argv: a switch vm adds -n <client end> -N <ip=>, no peer");
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[4] == 13,
 	    "bus fds: a switch vm keeps the client end, never the switch end");
@@ -2479,7 +2482,8 @@ test_bus_argv(void)
 	    sizeof(cfg.net_ip));
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[13], "-n") == 0 && strcmp(argv[17], "-u") == 0 &&
-	    argv[19] == NULL && session_bus_fds(&cfg, keep) == 5,
+	    strcmp(argv[19], "-c") == 0 && argv[21] == NULL &&
+	    session_bus_fds(&cfg, keep) == 5,
 	    "bus argv: an uplink on a switch vm's config: no -L, not kept");
 	cfg.net_uplink = 0;
 	cfg.net = SESSION_NET_NONE;
@@ -2939,6 +2943,83 @@ test_template(void)
 	(void)unlink(path);
 	tests_passed++;
 	printf("PASS: template one-writer lock\n");
+}
+
+/*
+ * A VM's vcpus: session_vcpus becomes the VMM's -c; none means the
+ * smallest of SESSION_VCPUS_DEFAULT_MAX, the online CPUs and the cpu
+ * quota in whole CPUs; the net VM gets no -c; and the range, and a vm's
+ * alone, are what the validator takes.
+ */
+static void
+test_vm_vcpus(void)
+{
+	struct session_config	cfg;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			errbuf[256];
+	const char		*c;
+	int			i;
+
+	tests_run++;
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	ASSERT(session_vm_vcpus(&cfg, 32) == SESSION_VCPUS_DEFAULT_MAX,
+	    "vcpus: unset, many CPUs: the default's most");
+	ASSERT(session_vm_vcpus(&cfg, 3) == 3,
+	    "vcpus: unset, three CPUs online: three");
+	ASSERT(session_vm_vcpus(&cfg, -1) == SESSION_VCPUS_DEFAULT_MAX,
+	    "vcpus: unset, the CPU count unknown: the default's most");
+	cfg.cg_cpu_max = 250;
+	ASSERT(session_vm_vcpus(&cfg, 32) == 3,
+	    "vcpus: unset, a quota of 250%: three, never past it");
+	cfg.cg_cpu_max = 50;
+	ASSERT(session_vm_vcpus(&cfg, 32) == 1,
+	    "vcpus: unset, half a CPU's quota: one, never none");
+	cfg.cg_cpu_max = 0;
+	cfg.vm_vcpus = 12;
+	ASSERT(session_vm_vcpus(&cfg, 4) == 12,
+	    "vcpus: named, the session's word stands");
+
+	cfg.daemon_path = "/usr/bin/swm-vmm";
+	cfg.bus_fd = 5;
+	cfg.session_uid = 500042;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "vcpus: a vm builds an argv");
+	for (c = NULL, i = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-c") == 0)
+			c = argv[i + 1];
+	ASSERT(c != NULL && strcmp(c, "12") == 0, "vcpus: -c carries them");
+	cfg.net = SESSION_NET_TRUNK;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "vcpus: the trunk builds an argv");
+	for (c = NULL, i = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-c") == 0)
+			c = argv[i + 1];
+	ASSERT(c == NULL, "vcpus: the net VM gets no -c, the VMM's one");
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = 500042;
+	cfg.vm_vcpus = SESSION_VCPUS_MAX;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "vcpus: the most validates");
+	cfg.vm_vcpus = SESSION_VCPUS_MAX + 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_vcpus") != NULL,
+	    "vcpus: one past the most is refused");
+	cfg.vm_vcpus = -1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "vcpus: a negative count is refused");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.vm_vcpus = 2;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "a vm's alone") != NULL,
+	    "vcpus: a non-vm's are refused");
+
+	tests_passed++;
+	printf("PASS: vcpus: the default, the argv, the range\n");
 }
 
 /*
@@ -7526,6 +7607,7 @@ main(int argc, char *argv[])
 	test_share();
 	test_template();
 	test_vm_ram();
+	test_vm_vcpus();
 	test_blob();
 	test_launcher_tree();
 	test_tree_file_ok();

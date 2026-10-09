@@ -339,11 +339,11 @@ $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 $(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o
 
-$(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o
+$(B)/test_vblk: test_vblk.c two_vcpus.h ../vmm/virtio_blk.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o
 
-$(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o
+$(B)/test_vballoon: test_vballoon.c two_vcpus.h ../vmm/virtio_balloon.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o
 
 $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
@@ -351,13 +351,15 @@ $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsess
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
-$(B)/test_virtio_fs: test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o
+$(B)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=pthread_kill -o $@ \
+	    test_vmm_halt.c \
 		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+		../lib/libsession/seccomp.c
 
 # The in-process signify verifier over the real signed index; links the
 # vendored crypto in via libsession, so it needs no vmm backend and runs
@@ -405,6 +407,35 @@ $(RO)/tally.o: tally.c | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 $(RO)/e2e.o: e2e.c | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+# The device models under clang's ThreadSanitizer: two vcpus at a
+# register block at once (test_two_vcpus) is a
+# race reported if a device's mutex is missing, which a plain build of the
+# same test cannot see.  clang, since gcc has no libtsan here.
+TSAN_CC ?= clang
+TS = $(B)/tsan
+TSAN_FLAGS = $(CFLAGS) -fsanitize=thread -O1 -pthread
+$(TS):
+	mkdir -p $@
+$(TS)/test_vblk: test_vblk.c two_vcpus.h ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+$(TS)/test_vballoon: test_vballoon.c two_vcpus.h ../vmm/virtio_balloon.c ../vmm/virtqueue.c ../vmm/vmm.h | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
+$(TS)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+
+check-tsan:
+	@if ! command -v $(TSAN_CC) > /dev/null; then \
+		echo "SKIP: check-tsan: no $(TSAN_CC)"; exit 0; fi; \
+	$(MAKE) BUILDDIR=$(BUILDDIR) tsan-run
+
+tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs
+	@echo "=== Running the device models under ThreadSanitizer ==="
+	@for t in test_vblk test_vballoon test_virtio_fs; do \
+		TSAN_OPTIONS=halt_on_error=1:exitcode=66 $(TS)/$$t > $(TS)/$$t.log 2>&1 || \
+		    { tail -40 $(TS)/$$t.log; echo "FAIL: $$t under tsan"; exit 1; }; \
+		grep -h 'passed ---' $(TS)/$$t.log; \
+	done
+
 $(RO)/virtqueue.o: ../vmm/virtqueue.c | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 -include $(wildcard $(RO)/*.d)
@@ -1678,7 +1709,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: vmm-brk check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-tsan vmm-brk check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

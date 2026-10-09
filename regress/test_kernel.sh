@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and seventy over swm-vmm; the qemu boot leg (hello plus
+# verifier) and seventy-one over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
 # in where swm-vmm cannot run.
-PLAN=$((77 + (1 - VMM_OK) * 3))
+PLAN=$((78 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -279,7 +279,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 65
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 66
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -798,6 +798,21 @@ else
 	else
 		tail -3 "$WORK/vmm-M.log" | sed 's/^/    /'
 		fail "swm-vmm did not boot on its -M descriptor"
+	fi
+
+	# Four vcpus (-c): the signed guest brings every one up, by the
+	# MADT, the per-vcpu cpuid and KVM's INIT/SIPI, and powers off.
+	timeout 60 "$VMM" -d "$OUT" -c 4 -t 30 < /dev/null \
+	    > "$WORK/vmm-c4.out" 2> "$WORK/vmm-c4.log"
+	RC=$?
+	if [ "$RC" -eq 0 ] &&
+	    grep -aq 'smp: Brought up 1 node, 4 CPUs' "$WORK/vmm-c4.out" &&
+	    grep -aq 'guest powered off' "$WORK/vmm-c4.log"; then
+		pass "swm-vmm -c 4: the guest brings up 4 CPUs and powers off"
+	else
+		grep -a 'smp:\|smpboot' "$WORK/vmm-c4.out" | sed 's/^/    /'
+		tail -3 "$WORK/vmm-c4.log" | sed 's/^/    /'
+		fail "swm-vmm -c 4: not 4 CPUs, or no clean end (rc=$RC)"
 	fi
 
 	# A kernel that crashes: a bzImage whose payload is ud2, with the

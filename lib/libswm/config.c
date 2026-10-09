@@ -1884,6 +1884,7 @@ struct config_option configopt[] = {
 	{ "session_net",			setconfsession,		SWM_S_SESSION_NET },
 	{ "session_pids_max",			setconfsession,		SWM_S_SESSION_PIDS_MAX },
 	{ "session_ram",			setconfsession,		SWM_S_SESSION_RAM },
+	{ "session_vcpus",			setconfsession,		SWM_S_SESSION_VCPUS },
 	{ "session_resume",			setconfsession,		SWM_S_SESSION_RESUME },
 	{ "session_rootfs",			setconfsession,		SWM_S_SESSION_ROOTFS },
 	{ "session_share",			setconfsession,		SWM_S_SESSION_SHARE },

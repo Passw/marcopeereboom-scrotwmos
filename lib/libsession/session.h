@@ -290,8 +290,17 @@ int	session_store_stamp(int dirfd);
  * the build if they ever drift.
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
+/*
+ * A VM's vcpus: at most the guest kernel's NR_CPUS (swm-vmm's
+ * VMM_NVCPU_MAX); with session_vcpus unset, the smallest of
+ * SESSION_VCPUS_DEFAULT_MAX, the host's online CPUs and the cpu quota
+ * (session_vm_vcpus) -- a browser's WebGL scales with them, and vcpus
+ * past the quota only get throttled.
+ */
+#define SESSION_VCPUS_MAX		64
+#define SESSION_VCPUS_DEFAULT_MAX	8
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	30
+#define SESSION_ARGV_MAX	32
 #define SESSION_ARGBUF_MAX	192
 /* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
  * the trunk's uplink, /dev/kvm, and a VMM's own binary (child_exec). */
@@ -517,6 +526,8 @@ struct session_config {
 
 	/* Guest RAM in bytes for a VM; 0 = the VMM's compile-time default. */
 	uint64_t		 vm_ram;
+	/* A VM's vcpus, 1..SESSION_VCPUS_MAX; 0 = session_vm_vcpus' choice. */
+	int			 vm_vcpus;
 
 	/*
 	 * Cgroup resource limits (cgroup v2).  Applied from the parent
@@ -819,6 +830,13 @@ extern int	session_allow_host_rootfs;
  * count.
  */
 int	session_bus_fds(const struct session_config *cfg, int *keep);
+/*
+ * The vcpus a VM gets: vm_vcpus when the config named it, else the
+ * smallest of SESSION_VCPUS_DEFAULT_MAX, online CPUs (online, as the
+ * caller counts them) and the cpu quota rounded up to whole CPUs; never
+ * under one.
+ */
+int	session_vm_vcpus(const struct session_config *cfg, long online);
 
 /*
  * The bus-mode argv: daemon_path -f <bus>, then for a VM each open

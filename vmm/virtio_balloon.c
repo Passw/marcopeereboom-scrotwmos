@@ -30,10 +30,10 @@
  * caps the VMM; the balloon is only how a cooperative guest gives
  * headroom back.
  *
- * Because it is guest-initiated it needs no thread and no lock: every
- * report is an MMIO exit on the one vcpu thread, served synchronously
- * in the QueueNotify exit, exactly like the disk (VMM_NVCPU == 1, the
- * assertion below).  It needs no fd and no config, so it is always
+ * Because it is guest-initiated it needs no thread: every report is an
+ * MMIO exit on whichever vcpu thread took it, served synchronously in
+ * the QueueNotify exit under the device's mutex, exactly like the
+ * disk.  It needs no fd and no config, so it is always
  * present and costs nothing until a guest reports a page.
  *
  * Trust boundary: the ring is the guest's and hostile.  Each reported
@@ -60,10 +60,9 @@
 
 #include <err.h>
 #include <errno.h>
+#include <pthread.h>
 #include <string.h>
 
-_Static_assert(VMM_NVCPU == 1,
-    "virtio-balloon serves reports without a lock: one vcpu, or add one");
 
 #define VBAL_VENDOR	0x006d7773	/* "swm" */
 #define VBAL_NQUEUES	3		/* inflate 0, deflate 1, reporting 2 */
@@ -74,6 +73,7 @@ _Static_assert(VMM_NVCPU == 1,
 #define VBAL_FEATURES	VBAL_F_PAGE_REPORTING
 
 static struct {
+	pthread_mutex_t	mtx;		/* any vcpu's MMIO access */
 	int		enabled;
 	int		refused;	/* the first madvise failure was logged */
 	uint64_t	reclaimed;	/* lifetime bytes madvise'd away */
@@ -88,7 +88,9 @@ static struct {
 	struct vq	q[VBAL_NQUEUES];
 
 	struct vq_seg	segs[VBAL_NSEGS];
-} vba;
+} vba = {
+	.mtx = PTHREAD_MUTEX_INITIALIZER,
+};
 
 /* The used-buffer interrupt: note it in the isr, then raise the line. */
 static void
@@ -325,6 +327,7 @@ vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	if (len > VMM_MMIO_DATA_MAX)
 		return (1);
 
+	(void)pthread_mutex_lock(&vba.mtx);
 	if (is_write) {
 		if (len == sizeof(v)) {
 			memcpy(&v, data, sizeof(v));
@@ -337,6 +340,7 @@ vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 			memcpy(data, &v, sizeof(v));
 		}
 	}
+	(void)pthread_mutex_unlock(&vba.mtx);
 	return (1);
 }
 

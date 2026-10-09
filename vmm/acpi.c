@@ -47,7 +47,7 @@
 #define OFF_XSDT	0x040
 #define OFF_FADT	0x080
 #define OFF_MADT	0x200
-#define OFF_DSDT	0x300
+#define OFF_DSDT	0x480	/* past a MADT of VMM_NVCPU_MAX LAPICs */
 #define BLOCK_MAX	0x1000
 
 _Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= 0x100000000ULL,
@@ -116,6 +116,7 @@ _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
 #define MADT_TYPE_IOAPIC	1
 #define MADT_IOAPIC_LEN	12
 #define LAPIC_ENABLED	1
+#define MADT_LEN(n)	(HDR_LEN + 8 + (n) * MADT_LAPIC_LEN + MADT_IOAPIC_LEN)
 
 /* AML opcodes and prefixes (20.2.2 names, 20.2.3 data, 20.2.5 terms). */
 #define AML_SCOPE	0x10
@@ -477,13 +478,17 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs)
 	return (a.n);
 }
 
-size_t
-acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs)
-{
-	uint8_t	*t;
-	size_t	 aml, dsdt_len;
+_Static_assert(OFF_MADT + MADT_LEN(VMM_NVCPU_MAX) <= OFF_DSDT,
+    "a MADT of every vcpu runs into the DSDT");
 
-	if (len < BLOCK_MAX)
+size_t
+acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu)
+{
+	uint8_t	*t, *e;
+	size_t	 aml, dsdt_len;
+	int	 i;
+
+	if (len < BLOCK_MAX || nvcpu < 1 || nvcpu > VMM_NVCPU_MAX)
 		return (0);
 	memset(buf, 0, BLOCK_MAX);
 
@@ -514,25 +519,30 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs)
 	gas_io(t, FADT_SLEEP_STS, ACPI_SLEEP_STS_PORT);
 	checksum(t, FADT_LEN, HDR_CHECKSUM);
 
-	/* MADT: one local APIC, enabled, and the IOAPIC at GSI 0. */
+	/*
+	 * MADT: a local APIC for each vcpu, enabled, processor and APIC id
+	 * the vcpu id (the in-kernel LAPIC's), and the IOAPIC at GSI 0.
+	 */
 	t = buf + OFF_MADT;
-	header(t, "APIC", HDR_LEN + MADT_LAPIC_LEN + MADT_IOAPIC_LEN + 8,
-	    MADT_REV);
+	header(t, "APIC", MADT_LEN(nvcpu), MADT_REV);
 	wr32(t, MADT_LAPIC_ADDR, LAPIC_ADDR);
 	wr32(t, MADT_FLAGS, MADT_PCAT_COMPAT);
-	wr8(t, MADT_ENTRIES + 0, MADT_TYPE_LAPIC);
-	wr8(t, MADT_ENTRIES + 1, MADT_LAPIC_LEN);
-	wr8(t, MADT_ENTRIES + 2, 0);		/* ACPI processor id */
-	wr8(t, MADT_ENTRIES + 3, 0);		/* APIC id */
-	wr32(t, MADT_ENTRIES + 4, LAPIC_ENABLED);
-	wr8(t, MADT_ENTRIES + 8, MADT_TYPE_IOAPIC);
-	wr8(t, MADT_ENTRIES + 9, MADT_IOAPIC_LEN);
-	wr8(t, MADT_ENTRIES + 10, 0);		/* IOAPIC id */
-	wr8(t, MADT_ENTRIES + 11, 0);
-	wr32(t, MADT_ENTRIES + 12, IOAPIC_ADDR);
-	wr32(t, MADT_ENTRIES + 16, 0);		/* GSI base */
-	checksum(t, HDR_LEN + MADT_LAPIC_LEN + MADT_IOAPIC_LEN + 8,
-	    HDR_CHECKSUM);
+	for (i = 0; i < nvcpu; i++) {
+		e = t + MADT_ENTRIES + i * MADT_LAPIC_LEN;
+		wr8(e, 0, MADT_TYPE_LAPIC);
+		wr8(e, 1, MADT_LAPIC_LEN);
+		wr8(e, 2, (uint8_t)i);		/* ACPI processor id */
+		wr8(e, 3, (uint8_t)i);		/* APIC id */
+		wr32(e, 4, LAPIC_ENABLED);
+	}
+	e = t + MADT_ENTRIES + nvcpu * MADT_LAPIC_LEN;
+	wr8(e, 0, MADT_TYPE_IOAPIC);
+	wr8(e, 1, MADT_IOAPIC_LEN);
+	wr8(e, 2, 0);				/* IOAPIC id */
+	wr8(e, 3, 0);
+	wr32(e, 4, IOAPIC_ADDR);
+	wr32(e, 8, 0);				/* GSI base */
+	checksum(t, MADT_LEN(nvcpu), HDR_CHECKSUM);
 
 	/* XSDT: the FADT and the MADT. */
 	t = buf + OFF_XSDT;

@@ -27,10 +27,10 @@
  * decision about what the request may reach is the server's; this file
  * only moves bytes and answers the ring.
  *
- * Threading: none, as virtio-blk.  Every access is an MMIO exit on the
- * one vcpu thread, and a request is served synchronously inside the
- * QueueNotify exit.  The static assertion below fails a second vcpu
- * before it fails the guest.
+ * Threading: no io thread, as virtio-blk.  Every access is an MMIO exit
+ * on whichever vcpu thread took it, under the device's mutex, and a
+ * request is served synchronously inside the QueueNotify exit -- the
+ * FUSE server's scratch (vfs_req, vfs_rep) with it.
  *
  * Trust boundary: the ring is the guest's and hostile, walked by
  * virtqueue.c so every buffer is inside guest RAM before a byte moves;
@@ -58,11 +58,10 @@
 #include <err.h>
 #include <fcntl.h>
 #include <malloc.h>
+#include <pthread.h>
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(VMM_NVCPU == 1,
-    "virtio-fs serves requests without a lock: one vcpu, or add one");
 
 #define VFS_VENDOR	0x006d7773	/* "swm" */
 #define VFS_NQUEUES	2		/* hiprio (0) and one request queue (1) */
@@ -78,6 +77,7 @@ _Static_assert(VMM_NVCPU == 1,
 #define VFS_BUF_MAX	((1U << 20) + 4096)
 
 static struct {
+	pthread_mutex_t		mtx;		/* any vcpu's MMIO */
 	int			enabled;
 	int			root_fd;	/* the share dirfd; -1 = none */
 	struct vfs_server	*srv;
@@ -92,6 +92,7 @@ static struct {
 
 	struct vq_seg		segs[VFS_NSEGS];
 } vf = {
+	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.root_fd = -1,
 };
 
@@ -344,6 +345,8 @@ viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 		return (1);
 	off = addr - VFS_MMIO_BASE;
 
+	(void)pthread_mutex_lock(&vf.mtx);
+
 	if (!is_write && off >= R_CONFIG &&
 	    off - R_CONFIG < sizeof(vfs_config)) {
 		size_t	base = (size_t)(off - R_CONFIG), i;
@@ -351,6 +354,7 @@ viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 		memset(data, 0, len);
 		for (i = 0; i < len && base + i < sizeof(vfs_config); i++)
 			data[i] = vfs_config[base + i];
+		(void)pthread_mutex_unlock(&vf.mtx);
 		return (1);
 	}
 	if (is_write) {
@@ -365,6 +369,7 @@ viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 			memcpy(data, &v, sizeof(v));
 		}
 	}
+	(void)pthread_mutex_unlock(&vf.mtx);
 	return (1);
 }
 

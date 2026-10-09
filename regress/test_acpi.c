@@ -22,9 +22,9 @@
  * rather than assumed, the hardware-reduced flag and the boot-arch
  * flags that keep a kernel from probing an RTC and a VGA that are not
  * there, the sleep registers a guest powers itself off through, the
- * one vcpu and the IOAPIC, and the DSDT's AML compared byte for byte
- * against an encoding worked out by hand from the grammar, for none,
- * one and two devices.
+ * vcpus (one, eight, the most) and the IOAPIC, and the DSDT's AML
+ * compared byte for byte against an encoding worked out by hand from
+ * the grammar, for none, one and two devices.
  */
 
 #include "vmm/acpi.h"
@@ -230,10 +230,10 @@ main(void)
 
 	fprintf(stderr, "--- test_acpi ---\n");
 
-	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE) == 0,
+	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1) == 0,
 	    "a block under the 4K the tables are laid out in is refused");
 
-	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK);
+	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK, 1);
 	CHECK(used > 0 && used <= LEN, "both devices fit in the block");
 
 	rsdp = buf;
@@ -317,7 +317,7 @@ main(void)
 
 	/* CONSOLE, DISK and the share: the third device joins the body. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS);
+	    ACPI_DEV_FS, 1);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "three devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -341,7 +341,7 @@ main(void)
 
 	/* CONSOLE, DISK, the share and the balloon: the fourth device. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS | ACPI_DEV_BALLOON);
+	    ACPI_DEV_FS | ACPI_DEV_BALLOON, 1);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "four devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -366,7 +366,7 @@ main(void)
 
 	/* CONSOLE, DISK, share, balloon and net: the fifth device joins. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET);
+	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET, 1);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "five devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -389,7 +389,7 @@ main(void)
 	    sizeof(net_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: the net device, byte for byte, checksum");
 
-	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK);
+	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK, 1);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "one device: built, the chain lands");
 	if (dsdt == NULL) {
@@ -406,7 +406,7 @@ main(void)
 	    sizeof(disk_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: one device, a two-byte PkgLength of 114, checksum");
 
-	used = acpi_build(buf, LEN, BASE, 0);
+	used = acpi_build(buf, LEN, BASE, 0, 1);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "no device: built, the chain lands");
 	if (dsdt == NULL) {
@@ -421,6 +421,45 @@ main(void)
 	    memcmp(aml + 7, com1_dev, sizeof(com1_dev)) == 0 &&
 	    sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: no virtio devices, the serial port alone, still valid");
+
+	/*
+	 * A MADT for every vcpu: n LAPICs, processor and APIC id the vcpu
+	 * id, then the IOAPIC, at 1, 8 and VMM_NVCPU_MAX -- and the DSDT
+	 * after it still whole.  None and one too many are refused.
+	 */
+	{
+		static const int	ns[] = { 1, 8, VMM_NVCPU_MAX };
+		size_t			k;
+		int			n, i, ok;
+
+		for (k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
+			n = ns[k];
+			used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
+			    ACPI_DEV_DISK, n);
+			dsdt = chain(buf, &fadt, &madt);
+			ok = used > 0 && dsdt != NULL && madt != NULL &&
+			    memcmp(madt, "APIC", 4) == 0 &&
+			    rd32(madt, 4) == (uint32_t)(36 + 8 + n * 8 + 12) &&
+			    sums_to_zero(madt, rd32(madt, 4)) &&
+			    sums_to_zero(dsdt, rd32(dsdt, 4)) &&
+			    madt + rd32(madt, 4) <= dsdt;
+			for (i = 0; ok && i < n; i++)
+				ok = madt[44 + i * 8] == 0 &&
+				    madt[45 + i * 8] == 8 &&
+				    madt[46 + i * 8] == i &&
+				    madt[47 + i * 8] == i &&
+				    rd32(madt, 48 + i * 8) == 1;
+			ok = ok && madt[44 + n * 8] == 1 &&
+			    madt[45 + n * 8] == 12 &&
+			    rd32(madt, 48 + n * 8) == 0xfec00000U;
+			fprintf(stderr, "  %d vcpus:\n", n);
+			CHECK(ok, "MADT: a LAPIC for each vcpu, then the "
+			    "IOAPIC, the DSDT after it whole");
+		}
+		CHECK(acpi_build(buf, LEN, BASE, 0, 0) == 0 &&
+		    acpi_build(buf, LEN, BASE, 0, VMM_NVCPU_MAX + 1) == 0,
+		    "MADT: no vcpu, and one past the most, refused");
+	}
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

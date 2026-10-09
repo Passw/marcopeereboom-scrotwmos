@@ -46,6 +46,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -105,7 +106,7 @@ void
 vm_halt(struct vm *v, int why)
 {
 	(void)v;
-	vmm_halt = why;
+	__atomic_store_n(&vmm_halt, why, __ATOMIC_RELEASE);
 }
 
 int
@@ -777,6 +778,41 @@ test_scatter(void)
 	next_used[1] = want;
 }
 
+
+/* Two vcpus at once: a GETATTR of the root, request queue 1's chain. */
+static void
+two_vcpus_post(void)
+{
+	avail_push(1, 0);
+}
+
+static void
+two_vcpus_notify(void)
+{
+	reg_write(R_QUEUE_NOTIFY, 1);
+}
+
+static uint16_t
+two_vcpus_used(void)
+{
+	return (used_idx(1));
+}
+
+#include "two_vcpus.h"
+
+static void
+test_two_vcpus(void)
+{
+	uint32_t	rlen;
+
+	rlen = mkfuse(FUSE_GETATTR, 1, NULL, 0);
+	desc_set(Q1_DESC, 0, REQ_BUF, rlen, DESC_F_NEXT, 1);
+	desc_set(Q1_DESC, 1, REP_BUF, 256, DESC_F_WRITE, 0);
+	CHECK(two_vcpus(),
+	    "two vcpus at the device at once, every chain served");
+	next_used[1] = used_idx(1);
+}
+
 int
 main(void)
 {
@@ -813,6 +849,7 @@ main(void)
 	CHECK(viofs_start(&vm, rootfd, 0) == 0, "start: the device takes the dir");
 	test_probe();
 	test_roundtrip();
+	test_two_vcpus();
 	test_framing();
 	test_scatter();
 	test_forget();

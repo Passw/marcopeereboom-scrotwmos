@@ -247,10 +247,12 @@ vq_iov(const struct vq_seg *segs, uint32_t n, uint64_t skip, uint64_t max,
  * declares (acpi.c) delivers without losing a completion that lands
  * while the previous interrupt is in service; an edge-mode 8259, for
  * a guest that ignored the tables, would too.  KVM_IRQ_LINE on the
- * VM fd is safe from
- * any thread.  A line that cannot be set is a guest waiting on its
- * I/O for ever; say so once, since a guest that notifies in a loop
- * must not turn it into a log flood.
+ * VM fd is safe from any thread; a device raises and lowers its line
+ * under its own mutex, with the InterruptStatus that says why, so a
+ * raise after an ack is never lost to a lower from another vcpu.  A
+ * line that cannot be set is a guest waiting on its I/O for ever; say
+ * so once, since a guest that notifies in a loop must not turn it into
+ * a log flood.
  */
 void
 vq_irq(struct vm *vm, int irq, int level)
@@ -261,11 +263,9 @@ vq_irq(struct vm *vm, int irq, int level)
 	memset(&il, 0, sizeof(il));
 	il.irq = irq;
 	il.level = level;
-	if (ioctl(vm->vm_fd, KVM_IRQ_LINE, &il) != 0) {
-		if (!said)
-			warn("KVM_IRQ_LINE %d", irq);
-		said = 1;
-	}
+	if (ioctl(vm->vm_fd, KVM_IRQ_LINE, &il) != 0 &&
+	    !__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+		warn("KVM_IRQ_LINE %d", irq);
 }
 
 static void

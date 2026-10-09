@@ -27,15 +27,15 @@
  * The file is leased for the VMM's lifetime: a second VMM handed the
  * same file is refused before its guest exists.
  *
- * Threading: none.  Every access is an MMIO exit on the one vcpu
- * thread, and a request is served synchronously inside the
- * QueueNotify exit with preadv(2)/pwritev(2) straight into the
- * guest's buffers.  The guest waits on its own I/O, as it would on a
- * disk; there is no io thread, no mutex, and nothing for one to
- * protect — which is true only while VMM_NVCPU is one, and the
- * static assertion below is what makes a second vcpu fail this file
- * before it fails the guest.  The console is different because its
- * peer is a socket that may not be ready.
+ * Threading: no io thread.  Every access is an MMIO exit on whichever
+ * vcpu thread took it, under the device's mutex, as the console's and
+ * the net's are, and a request is served synchronously inside the
+ * QueueNotify exit with preadv(2)/pwritev(2) straight into the guest's
+ * buffers, its interrupt raised under the same mutex.  The guest waits
+ * on its own I/O, as it would on a disk; another vcpu touching this
+ * device meanwhile -- its interrupt handler reading InterruptStatus, too
+ * -- waits for the request to finish.  The console is different because
+ * its peer is a socket that may not be ready.
  *
  * Trust boundary: as the console's, and this device is the newer and
  * larger guest-to-host surface, because a request names sectors and
@@ -67,11 +67,10 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(VMM_NVCPU == 1,
-    "virtio-blk serves requests without a lock: one vcpu, or add one");
 
 #define VBLK_VENDOR	0x006d7773	/* "swm" */
 #define VBLK_NQUEUES	1
@@ -83,6 +82,7 @@ _Static_assert(VMM_NVCPU == 1,
 #define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_FLUSH)
 
 static struct {
+	pthread_mutex_t	mtx;		/* any vcpu's MMIO access */
 	int		enabled;
 	int		fd;
 	uint64_t	capacity;	/* sectors */
@@ -111,6 +111,7 @@ static struct {
 	uint64_t	writable;	/* of which device-writable */
 	int		oversize;	/* a data segment over SIZE_MAX */
 } vb = {
+	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.fd = -1,
 };
 
@@ -505,6 +506,7 @@ vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	if (len > VMM_MMIO_DATA_MAX)
 		return (1);
 
+	(void)pthread_mutex_lock(&vb.mtx);
 	if (is_write) {
 		if (len == sizeof(v)) {
 			memcpy(&v, data, sizeof(v));
@@ -517,6 +519,7 @@ vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 			memcpy(data, &v, sizeof(v));
 		}
 	}
+	(void)pthread_mutex_unlock(&vb.mtx);
 	return (1);
 }
 

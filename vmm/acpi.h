@@ -63,7 +63,7 @@
  * used, 0 when len is under the 4K block the tables are laid out in.
  */
 size_t	acpi_build(uint8_t *buf, size_t len, uint64_t base,
-	    unsigned devs);
+	    unsigned devs, int nvcpu);
 
 
 /*

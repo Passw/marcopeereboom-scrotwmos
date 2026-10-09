@@ -507,7 +507,7 @@ main(void)
 	    mprotect(base + page, RAM_SIZE, PROT_READ | PROT_WRITE) != 0)
 		err(1, "guest RAM");
 	memset(&vm, 0, sizeof(vm));
-	vm.kvm_fd = vm.vm_fd = vm.vcpu_fd = -1;
+	vm.kvm_fd = vm.vm_fd = -1;
 	vm.ram = base + page;
 	vm.ram_size = RAM_SIZE;
 	mkframe();

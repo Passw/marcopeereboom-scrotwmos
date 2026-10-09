@@ -2223,6 +2223,7 @@ session_bus_launch(struct swm_session *ss)
 	else
 		bs->cfg.kind = SESSION_KIND_DAEMON;
 	bs->cfg.vm_ram = ss->vm_ram;
+	bs->cfg.vm_vcpus = ss->vm_vcpus;
 	bs->cfg.cg_mem_max = ss->cg_mem_max;
 	bs->cfg.cg_mem_high = ss->cg_mem_high;
 	bs->cfg.cg_swap_max = ss->cg_swap_max;
@@ -2621,6 +2622,21 @@ session_bus_launch_configured(void)
 			if (ss->vm_ram != 0 && ss->isolation != SWM_SESSION_VM)
 				warnx("session %s: session_ram has no effect on "
 				    "a non-vm session", ss->name);
+			if (ss->vm_vcpus != 0 &&
+			    ss->isolation != SWM_SESSION_VM) {
+				warnx("session %s: session_vcpus has no effect "
+				    "on a non-vm session", ss->name);
+				ss->vm_vcpus = 0;
+			}
+			/*
+			 * vcpus past the quota only wait for it: the guest's
+			 * lock holders get throttled.  Said, not refused.
+			 */
+			if (ss->vm_vcpus != 0 && ss->cg_cpu_max != 0 &&
+			    (uint32_t)ss->vm_vcpus * 100 > ss->cg_cpu_max)
+				warnx("session %s: %d vcpus on a quota of %u%% "
+				    "of one CPU: throttled", ss->name,
+				    ss->vm_vcpus, ss->cg_cpu_max);
 			if (ss->daemon_path == NULL ||
 			    ss->daemon_path[0] == '\0') {
 				if (ss->isolation == SWM_SESSION_CONTAINER ||
