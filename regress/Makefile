@@ -90,7 +90,7 @@ KEYSYM =	../bin/swm-wl/keysym.c $(shell pkg-config --cflags --libs xkbcommon)
 $(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_safe_text.c ../lib/libswm/safe_text.c
 
-# The dom0's alert codes, against doc/running.md's table.
+# The dom0's alert codes, against doc/installing.md's table.
 $(B)/test_alert: test_alert.c ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c ../lib/libsession/alert.c
 
@@ -560,7 +560,7 @@ cover: | $(B)
 	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/alert test_alert.c \
 		../lib/libsession/alert.c
-	$(COVER)/alert ../doc/running.md
+	$(COVER)/alert ../doc/installing.md
 	gcov -n -b -c $(COVER)/alert-alert.gcda > $(COVER)/alert.txt 2>&1
 	@$(call COVER_GATE,alert.c,$(COVER)/alert.txt)
 	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/guru test_guru_set.c \
@@ -867,9 +867,9 @@ $(OK)/test_safe_text: $(B)/test_safe_text | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_alert: $(B)/test_alert ../doc/running.md | $(OK)
+$(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
 	@echo "=== Running the dom0 alert codes tests ==="
-	@$(B)/test_alert ../doc/running.md
+	@$(B)/test_alert ../doc/installing.md
 	@echo ""
 	@touch $@
 

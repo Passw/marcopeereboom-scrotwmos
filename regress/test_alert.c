@@ -19,9 +19,9 @@
  * order, each code once, none 0, three lines each of at most 64 columns, a
  * dead end only for swmdata.  The id's layout, and the alert each end
  * of a session raises, a hostile one only for a VM.  The docs:
- * doc/running.md's alert table is the C table, row for row.
+ * doc/installing.md's alert table is the C table, row for row.
  *
- * usage: test_alert [path/to/running.md]
+ * usage: test_alert [path/to/installing.md]
  */
 
 #include "lib/libsession/alert.h"
@@ -273,7 +273,7 @@ doc_legs(const char *path)
 
 	t = alert_table(&n);
 	if ((f = fopen(path, "r")) == NULL) {
-		check(0, "doc/running.md opens");
+		check(0, "doc/installing.md opens");
 		return;
 	}
 	while (fgets(line, sizeof(line), f) != NULL) {
@@ -303,7 +303,7 @@ doc_legs(const char *path)
 	(void)fclose(f);
 	if (same && i != n)
 		printf("    the doc has %zu rows, the C table %zu\n", i, n);
-	check(same && i == n, "doc/running.md's alert table is the C table");
+	check(same && i == n, "doc/installing.md's alert table is the C table");
 }
 
 int
@@ -316,7 +316,7 @@ main(int argc, char *argv[])
 	id_legs();
 	end_legs();
 	trunk_end_legs();
-	doc_legs(argc > 1 ? argv[1] : "../doc/running.md");
+	doc_legs(argc > 1 ? argv[1] : "../doc/installing.md");
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0);
 }

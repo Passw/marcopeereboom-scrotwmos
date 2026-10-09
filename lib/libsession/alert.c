@@ -35,7 +35,7 @@
 #define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 
-/* In code order; doc/running.md has the same rows. */
+/* In code order; doc/installing.md has the same rows. */
 static const struct alert_words	table[] = {
 	{ ALERT_DISK_LINE,
 	    "A disk line in the world's fstab was not mounted.",
