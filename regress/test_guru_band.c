@@ -477,15 +477,23 @@ layer_legs(void)
 	stop();
 }
 
+/*
+ * The band's config.  It starts on the host session alone: work, which
+ * cannot start as a user, would raise its boot alert (#02030001) and bring
+ * the band at once.  WORK, read again with MOD+q before the spawn, adds
+ * it: a reload starts no session, so the spawn into it is refused and its
+ * alert is the band's first.
+ */
 static const char	user_conf[] =
     "modkey\t\t\t= Mod1\n"
-    "session_default\t\t= work\n"
-    "session_isolation[work]\t= container\n"
-    "session_daemon[work]\t= /nonexistent/scrotwmd\n"
-    "session_uid[work]\t= 500001\n"
     "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
     "wayland_output_width\t= 1280\n"
     "wayland_output_height\t= 800\n";
+#define WORK								\
+    "session_default\t\t= work\n"					\
+    "session_isolation[work]\t= container\n"				\
+    "session_daemon[work]\t= /nonexistent/scrotwmd\n"			\
+    "session_uid[work]\t= 500001\n"
 
 #define REFUSED	"alert #03010002\\.00000001 work: .* "
 
@@ -494,13 +502,16 @@ user_legs(void)
 {
 	char	conf[PATH_MAX + 16], log[PATH_MAX + 16], p[PATH_MAX + 32];
 	char	out[PATH_MAX + 16], win[PATH_MAX + 16];
+	char	more[sizeof(user_conf) + sizeof(WORK)];
 	pid_t	lk, cw, mh;
 	int	i, on = 0, off = 0, bleed = 0, text = 0, b, c, e, k, l, w;
 
 	(void)snprintf(conf, sizeof(conf), "%s/a.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/a.log", work);
 	(void)snprintf(win, sizeof(win), "%s/win.out", work);
-	if (write_file(conf, user_conf) != 0)
+	(void)snprintf(more, sizeof(more), "%s"
+	    "session_default\t\t= host\n", user_conf);
+	if (write_file(conf, more) != 0)
 		skip("cannot write the config");
 	start(conf, log, 0);
 	check(display(log) == 0,
@@ -534,6 +545,13 @@ user_legs(void)
 	    seen(log, "workspace 11 is past workspace_limit \\(10\\): "
 	    "refused", 1) && lines(win, "^FOCUS_OUT$") == w,
 	    "a workspace key past workspace_limit is refused and said");
+
+	(void)snprintf(more, sizeof(more), "%s" WORK, user_conf);
+	check(write_file(conf, more) == 0 &&
+	    run((const char *[]){ "wtype", "-M", "alt", "-k", "q", "-m",
+	    "alt", NULL }) == 0 && seen(log, "reloading config", 0) &&
+	    lines(log, "session work: launch") == 0,
+	    "MOD+q reads work in, and starts no session");
 
 	/* The pointer held still where the band will come. */
 	check(point(640, 60) == 0 && seen(win, "^PTR enter ", 0),
@@ -618,7 +636,7 @@ user_legs(void)
 	    NULL }) == 0 && seen(win, "^PTR motion ", e) &&
 	    lines(win, "^(KEY|MODS) ") == k &&
 	    lines(log, "dismissed") == 0 &&
-	    lines(log, "reloading config") == 0 &&
+	    lines(log, "reloading config") == 1 &&
 	    shot("HEADLESS-1", "keys", p, sizeof(p)) == 0 &&
 	    any(p, AMBER, STRIP),
 	    "a client's Esc and Mod+q reach no window and no binding, and do "
@@ -987,6 +1005,10 @@ root_legs(void)
 	stop();
 }
 
+/*
+ * The panels' config: work cannot start as a user, so the boot raises its
+ * alert (#02030001); guru_grab off, the band takes no key from a panel.
+ */
 static const char	panel_conf[] =
     "modkey\t\t\t= Mod1\n"
     "session_default\t\t= host\n"
@@ -995,6 +1017,7 @@ static const char	panel_conf[] =
     "session_daemon[work]\t= /nonexistent/scrotwmd\n"
     "session_uid[work]\t= 500001\n"
     "workspace_session[2]\t= work\n"
+    "guru_grab\t\t= 0\n"
     "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
     "wayland_output_width\t= 1280\n"
     "wayland_output_height\t= 800\n";
@@ -1731,11 +1754,17 @@ panel_legs(void)
 	    seen(log, "panel 3: closed", 0),
 	    "MOD+F3 draws the log (here: no monitor to read it, one row); "
 	    "Esc closes");
+	/*
+	 * Work did not start at boot: its alert, #02030001.FFFFFFFF (a
+	 * session's, no object), and F4 opens on it, taken apart.
+	 */
+	check(seen(log, "alert #02030001\\.FFFFFFFF work: .* raised", 0),
+	    "work did not start at boot: its alert is raised");
 	check(alt("F4") == 0 && seen(log, "panel 4: open", 0) &&
-	    green("p4") == 1 && rows("p4none", F4_WHAT) == 0 &&
+	    green("p4") == 1 && rows("p4boot", F4_WHAT) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 4: closed", 0),
-	    "MOD+F4 draws the alerts (here: none, no detail); Esc closes");
+	    "MOD+F4 takes the boot's alert apart; Esc closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
 	    green("p5") == 1 && rows("p5rows", F5_ROWS) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&

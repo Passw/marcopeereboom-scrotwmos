@@ -2650,8 +2650,11 @@ session_bus_launch_configured(void)
 			ss->boot_uid = ss->uid;
 			if (session_bus_launch(ss) != 0) {
 				warnx("session %s: launch failed — skipping; "
-				    "its workspace will refuse spawns",
+				    "a spawn on its workspace tries again",
 				    ss->name);
+				guru_raise(ALERT_START_FAILED, ALERT_OBJ_NONE,
+				    ss->name, 1);
+				guru_refresh();
 				continue;
 			}
 		}
