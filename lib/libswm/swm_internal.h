@@ -465,6 +465,7 @@ enum {
 #define SWM_SPAWN_CLOSE_FD	(1 << 1)
 #define SWM_SPAWN_XTERM_FONTADJ	(1 << 2)
 #define SWM_SPAWN_WS		(1 << 3)
+#define SWM_SPAWN_PID		(1 << 4)
 #define SWM_SPAWN_NOSPAWNWS	(1 << 5)
 
 struct spawn_prog {

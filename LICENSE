@@ -29,15 +29,17 @@ Vendored code
 Some files in this tree are not ours.  Each keeps its own header; the
 notices below are theirs.  The CREDITS and VENDOR files say where each
 came from: lib/libkeys/VENDOR/CREDITS, lib/libsignify/VENDOR,
-bin/swm-ntp/VENDOR/CREDITS, vmm/VENDOR/CREDITS.  What a built image
-links or carries from outside this tree (wlroots and its stack, musl,
-the kernel, the Void packages, the font) is under its own licenses,
-not listed here.
+lib/libswmhack/VENDOR, bin/swm-ntp/VENDOR/CREDITS, vmm/VENDOR/CREDITS.
+What a built image links or carries from outside this tree (wlroots and
+its stack, musl, the kernel, the Void packages, the font) is under its
+own licenses, not listed here.
 
 ISC license, the text above, each with its own copyright line:
   lib/libkeys/VENDOR/bcrypt_pbkdf.c        Ted Unangst
   lib/libsignify/sha512.c                  Joel Sing
   lib/libcompat/strl.c                     Todd C. Miller
+  lib/libswmhack/swm_hack.c                Marco Peereboom, Ryan McBride,
+                                           Reginald Kennedy (and below)
   bin/swm-ntp/VENDOR (ntpd, imsg)          Henning Brauer, Alexander Guy,
                                            Mike Miller, Claudio Jeker,
                                            Pierre-Yves Ritschard,
@@ -135,6 +137,31 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+lib/libswmhack/swm_hack.c (spectrwm's, its basic hack mechanism taken
+from e_hack.c in e17), the part not ISC:
+
+Copyright (C) 2005-2007 Carsten Haitzler
+Copyright (C) 2006-2007 Kim Woelders
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies of the Software, its documentation and marketing & publicity
+materials, and acknowledgment shall be given in the documentation, materials
+and software packages that this Software was used.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 lib/libswm/compat/tree.h:
 

@@ -64,6 +64,7 @@ static uint32_t		 fill_color = 0x003366;
 static const char	*win_title = "x11_test";
 static int		 duration_ms = 2000;
 static int		 strut_top;	/* -U: the main window's top strut */
+static int		 wait_ms;	/* -W: a slow start, before any window */
 
 /* -e: the script, where it stopped, and what holds it. */
 #define SEL_TEXT_MAX	256
@@ -379,7 +380,7 @@ main(int argc, char **argv)
 	long			 deadline;
 	int			 ch, screen_num;
 
-	while ((ch = getopt(argc, argv, "CSGLIU:c:t:d:e:")) != -1) {
+	while ((ch = getopt(argc, argv, "CSGLIU:W:c:t:d:e:")) != -1) {
 		switch (ch) {
 		case 'C':
 			dialog_mode = true;
@@ -409,6 +410,9 @@ main(int argc, char **argv)
 		case 'U':
 			strut_top = atoi(optarg);
 			break;
+		case 'W':
+			wait_ms = atoi(optarg);
+			break;
 		case 'e':
 			if ((script = strdup(optarg)) == NULL)
 				err(1, "strdup");
@@ -416,7 +420,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L] [-I]"
-			    " [-U rows] [-c RRGGBB] [-t title] [-d ms] [-e cmds]\n");
+			    " [-U rows] [-W ms] [-c RRGGBB] [-t title] [-d ms]"
+			    " [-e cmds]\n");
 			return (1);
 		}
 	}
@@ -445,6 +450,9 @@ main(int argc, char **argv)
 	a_targets = intern("TARGETS");
 	a_xsel = intern("SWM_XSEL");
 
+	/* A program slow to its first window, as a browser is. */
+	if (wait_ms > 0)
+		usleep((useconds_t)wait_ms * 1000);
 	main_win = create_win(640, 480, win_title, XCB_WINDOW_NONE);
 	xcb_flush(conn);
 

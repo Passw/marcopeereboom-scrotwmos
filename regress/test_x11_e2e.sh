@@ -17,7 +17,7 @@ SWM_X11="$1"
 CLIENT="$2"
 PPM="$3"
 
-PLAN=12
+PLAN=17
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 for tool in Xvfb xdotool import; do
@@ -72,10 +72,22 @@ DPY=":$DPY"
 pass "Xvfb up on $DPY"
 
 # ── swm-x11 ─────────────────────────────────────────────────────────
+# An autorun program says what it was given: libswmhack first in its
+# LD_PRELOAD, its workspace, its own pid.
+cat > "$WORK/env.sh" <<'EOF'
+#!/bin/sh
+printf '%s|%s|%s|%s\n' "${LD_PRELOAD:-}" "${_SWM_WS:-}" "${_SWM_PID:-}" "$$" \
+    > "${0%/*}/env.txt"
+EOF
+chmod 755 "$WORK/env.sh"
 cat > "$WORK/swm.conf" <<EOF
 bar_enabled		= 0
 bind[cycle_layout]	= MOD+space
 bind[focus_prev]	= MOD+k
+program[late]		= $CLIENT -W 3000 -c 8844ff -t late -d 60000
+bind[late]		= MOD+l
+autorun			= ws[3]:$CLIENT -W 2000 -c 44ccaa -t auto -d 600000
+autorun			= ws[4]:$WORK/env.sh
 EOF
 
 env -u WAYLAND_DISPLAY -u LD_PRELOAD DISPLAY="$DPY" \
@@ -280,6 +292,67 @@ if [ "$_b" = ok ]; then
 else
 	sed 's/^/    /' "$WORK/b.txt"
 	fail "the band is not taken back after the strut window goes"
+fi
+
+# ── a slow program opens where it was started (libswmhack) ──────────
+#
+# Started from ws 1 by a binding, it takes 3 s to its first window; the
+# user is on ws 2 by then.  swm-x11 preloads libswmhack into it, which
+# stamps _SWM_WS (1) on the window: it opens on ws 1, not on ws 2.
+key alt+l
+key alt+2
+sleep 4
+snap x11_12_late_ws2
+_n=ok
+"$PPM" -c 8844ff "$WORK/shot.ppm" 20 20 1260 780 0.1 > "$WORK/n.txt" 2>&1 && _n=bad
+if [ "$_n" = ok ]; then
+	pass "a slow program does not open on the workspace switched to"
+else
+	sed 's/^/    /' "$WORK/n.txt"
+	fail "the slow program opened on ws 2, not where it was started"
+fi
+key alt+1
+snap x11_13_late_ws1
+_y=ok
+"$PPM" -c 8844ff "$WORK/shot.ppm" 20 20 1260 780 0.3 > "$WORK/y.txt" 2>&1 || _y=bad
+if [ "$_y" = ok ]; then
+	pass "the slow program opened on the workspace it was started from"
+else
+	sed 's/^/    /' "$WORK/y.txt"
+	fail "the slow program is not on ws 1"
+fi
+
+# ── autorun: on its workspace, with what spawn() gives ──────────────
+#
+# autorun ws[3] (2 s to its window) ran at the start, on ws 1: it is on
+# ws 3, never on ws 1.  The ws[4] script was given libswmhack first in
+# LD_PRELOAD, _SWM_WS 3 (ws 4, from 0) and its own pid as _SWM_PID.
+_a=ok
+"$PPM" -c 44ccaa "$WORK/shot.ppm" 20 20 1260 780 0.1 > "$WORK/a.txt" 2>&1 && _a=bad
+key alt+3
+snap x11_14_autorun_ws3
+"$PPM" -c 44ccaa "$WORK/shot.ppm" 20 20 1260 780 0.3 > "$WORK/a3.txt" 2>&1 || _a=bad
+if [ "$_a" = ok ]; then
+	pass "an autorun program opens on its workspace, slow or not"
+else
+	cat "$WORK/a.txt" "$WORK/a3.txt" 2>/dev/null | sed 's/^/    /'
+	fail "the autorun program is not on ws 3 alone"
+fi
+key alt+1
+_lib=$(cd "$(dirname "$SWM_X11")/../../lib/libswmhack" && pwd)/libswmhack.so
+IFS='|' read -r _pre _ws _pid _self < "$WORK/env.txt" 2>/dev/null || true
+if [ "${_pre%%:*}" = "$_lib" ] && [ "$_ws" = 3 ] && [ -n "$_pid" ] && \
+    [ "$_pid" = "$_self" ]; then
+	pass "autorun's environment: libswmhack, its workspace, its pid"
+else
+	echo "    got: LD_PRELOAD=$_pre _SWM_WS=$_ws _SWM_PID=$_pid pid=$_self"
+	fail "autorun's environment is not spawn()'s"
+fi
+if [ -r "$_lib" ] && ! grep -q 'libswmhack' "$WORK/wm.log"; then
+	pass "the library is where swm-x11 was built to find it"
+else
+	grep -i swmhack "$WORK/wm.log" | sed 's/^/    /'
+	fail "swm-x11 did not find libswmhack"
 fi
 
 # ── clean shutdown ──────────────────────────────────────────────────

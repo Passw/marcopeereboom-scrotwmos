@@ -13,6 +13,8 @@ ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 CFLAGS +=	-I../..
+# The preload spawn() puts in a program's LD_PRELOAD (lib/libswmhack).
+CFLAGS +=	-DSWM_LIB=\"$(abspath $(BUILDDIR))/lib/libswmhack/libswmhack.so\"
 # asprintf(3) behind ALLOCSTR from swm_internal.h; see lib/libswm/Makefile.
 CFLAGS +=	-D_GNU_SOURCE
 CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
@@ -60,13 +62,21 @@ $(BUILD_STAMP): buildstr-stamp | $(B)
 buildstr-stamp:
 $(B)/main.o: $(BUILD_STAMP)
 
+# SWM_LIB, the build's path, is a flag too: a tree moved rebuilds main.o.
+LIB_STAMP = $(B)/.swmlib
+$(LIB_STAMP): swmlib-stamp | $(B)
+	@printf '%s\n' '$(abspath $(BUILDDIR))' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(abspath $(BUILDDIR))' > $@
+swmlib-stamp:
+$(B)/main.o: $(LIB_STAMP)
+
 $(B):
 	mkdir -p $@
 
 clean:
 	rm -f $(OBJS) $(DEPS) $(PROG)
 
-.PHONY: all clean buildstr-stamp
+.PHONY: all clean buildstr-stamp swmlib-stamp
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

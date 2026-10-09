@@ -207,7 +207,9 @@ setautorun(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
 	struct pid_e		*p;
+	union swm_arg		a;
 	int			ws_id, argc = 0, n;
+	unsigned int		sf;
 	pid_t			pid;
 	char			*ap, *sp, *str;
 	char			**argv = NULL;
@@ -252,22 +254,19 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 		err(1, "setautorun: realloc");
 	argv[argc] = NULL;
 
+	/*
+	 * spectrwm's: spawn() with the spawn_flags in force at this line,
+	 * the workspace and pid stamped unless they say nospawnws.
+	 */
+	sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
+	if (!(sf & SWM_SPAWN_NOSPAWNWS))
+		sf |= SWM_SPAWN_WS | SWM_SPAWN_PID;
+
+	memset(&a, 0, sizeof(a));
+	a.argv = argv;
 	if ((pid = fork()) == 0) {
-		/* child */
-		close(xcb_get_file_descriptor(conn));
-		setsid();
-		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
-			warn("autorun: signal");
-			_exit(1);
-		}
-		{
-			sigset_t set;
-			sigemptyset(&set);
-			sigprocmask(SIG_SETMASK, &set, NULL);
-		}
-		closefrom(STDERR_FILENO + 1);
-		execvp(argv[0], argv);
-		warn("autorun: execvp %s", argv[0]);
+		spawn(ws_id, &a, sf);
+		/* NOTREACHED */
 		_exit(1);
 	}
 	if (pid < 0)
@@ -275,12 +274,13 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 	free(argv);
 	free(str);
 
-	if (pid > 0) {
+	if (pid > 0 && (sf & SWM_SPAWN_PID)) {
 		/* parent */
-		p = calloc(1, sizeof(*p));
-		if (p == NULL)
-			return (1);
-		TAILQ_INSERT_TAIL(&pidlist, p, entry);
+		if ((p = find_pid(pid)) == NULL) {
+			if ((p = calloc(1, sizeof(*p))) == NULL)
+				return (1);
+			TAILQ_INSERT_TAIL(&pidlist, p, entry);
+		}
 		p->pid = pid;
 		p->ws = ws_id;
 	}

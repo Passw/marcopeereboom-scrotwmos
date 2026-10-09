@@ -625,6 +625,7 @@ void		 update_bars(struct swm_screen *);
 void		 update_layout(struct swm_screen *);
 int		 refresh_strut(struct swm_screen *);
 void		 spawn(int, union swm_arg *, unsigned int);
+struct pid_e	*find_pid(pid_t);
 void		 quit(struct swm_screen *, union swm_arg *, int);
 void		 restart(struct swm_screen *, union swm_arg *, int);
 void		 reload(struct swm_screen *, union swm_arg *, int);

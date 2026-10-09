@@ -250,6 +250,9 @@ void		*bsect = NULL;
 
 struct swm_ctx	*ctx;
 
+/* libswmhack is where the build put it (SWM_LIB): checked once at start. */
+static bool	swmhack_ok;
+
 /* What libswm asks of this backend as it changes state. */
 static struct swm_backend_ops	x11_ops = {
 	.update_win_layer = update_win_layer,
@@ -628,6 +631,13 @@ main(int argc, char *argv[])
 	 * button bindings, and quirks via the library.
 	 */
 	ctx = swm_init(&x11_ops, NULL, NULL);
+
+	/*
+	 * Not there, a preload of it fails in every program and their
+	 * children, each saying so: none, said once here.
+	 */
+	if (!(swmhack_ok = access(SWM_LIB, R_OK) == 0))
+		warn("%s: programs open on the workspace in view", SWM_LIB);
 
 	/* Backend-specific setup. */
 	setup_globals();
@@ -2903,14 +2913,47 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 	 */
 	close(xcb_get_file_descriptor(conn));
 
-	if (flags & SWM_SPAWN_WS) {
-		if (asprintf(&ret, "%d", ws_idx) == -1) {
-			warn("spawn: asprintf SWM_WS");
-			_exit(1);
+	/*
+	 * spectrwm's: libswmhack preloaded, and what it stamps on the
+	 * program's windows in its environment -- the workspace it was
+	 * started on, its pid, an xterm's font keys let through.
+	 */
+	if (swmhack_ok &&
+	    (flags & (SWM_SPAWN_WS | SWM_SPAWN_PID | SWM_SPAWN_XTERM_FONTADJ))) {
+		if ((ret = getenv("LD_PRELOAD"))) {
+			if (asprintf(&ret, "%s:%s", SWM_LIB, ret) == -1) {
+				warn("spawn: asprintf LD_PRELOAD");
+				_exit(1);
+			}
+			setenv("LD_PRELOAD", ret, 1);
+			free(ret);
+			ret = NULL;
+		} else {
+			setenv("LD_PRELOAD", SWM_LIB, 1);
 		}
-		setenv("_SWM_WS", ret, 1);
-		free(ret);
-		ret = NULL;
+
+		if (flags & SWM_SPAWN_WS) {
+			if (asprintf(&ret, "%d", ws_idx) == -1) {
+				warn("spawn: asprintf SWM_WS");
+				_exit(1);
+			}
+			setenv("_SWM_WS", ret, 1);
+			free(ret);
+			ret = NULL;
+		}
+
+		if (flags & SWM_SPAWN_PID) {
+			if (asprintf(&ret, "%d", getpid()) == -1) {
+				warn("spawn: asprintf _SWM_PID");
+				_exit(1);
+			}
+			setenv("_SWM_PID", ret, 1);
+			free(ret);
+			ret = NULL;
+		}
+
+		if (flags & SWM_SPAWN_XTERM_FONTADJ)
+			setenv("_SWM_XTERM_FONTADJ", "", 1);
 	}
 
 	if (setsid() == -1) {

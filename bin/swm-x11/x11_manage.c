@@ -1363,7 +1363,7 @@ reparent_window(struct swm_win *win)
  * pid_e entry (which records the workspace the process was spawned onto)
  * or NULL if untracked.  Extracted from spectrwm.c find_pid() (~line 3393).
  */
-static struct pid_e *
+struct pid_e *
 find_pid(pid_t pid)
 {
 	struct pid_e	*p;
