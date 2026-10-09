@@ -3023,8 +3023,15 @@ f1_chord_of(enum swm_actionid a, int num, const char *spawn, char *out,
 
 /*
  * The live sections, built as F1 opens: every binding, and the tutorial
- * with the keys its steps are bound to now.
+ * with the keys its steps are bound to now.  Its move goes to the first
+ * other workspace of the focused one's session, the only kind a move
+ * may reach, and its last step back to where it began; a session with
+ * no other workspace has no move to show.  A num of F1_WS_OTHER or
+ * F1_WS_START is one of those, resolved here.
  */
+#define F1_WS_OTHER	(-1)
+#define F1_WS_START	(-2)
+
 static void
 f1_build(void)
 {
@@ -3040,15 +3047,18 @@ f1_build(void)
 		{ FN_SWAP_MAIN, 0, NULL, "Make it the main window." },
 		{ FN_CYCLE_LAYOUT, 0, NULL, "Switch layouts. Press it again." },
 		{ FN_MASTER_GROW, 0, NULL, "Grow the master area." },
-		{ FN_MVWS_N, 2, NULL, "Send the window to workspace 2." },
-		{ FN_WS_N, 2, NULL, "Follow it to workspace 2." },
+		{ FN_MVWS_N, F1_WS_OTHER, NULL,
+		    "Send the window to workspace" },
+		{ FN_WS_N, F1_WS_OTHER, NULL, "Follow it to workspace" },
 		{ FN_WIND_DEL, 0, NULL, "Close the window." },
-		{ FN_WS_N, 1, NULL, "Go back to workspace 1." },
+		{ FN_WS_N, F1_WS_START, NULL, "Go back to workspace" },
 	};
 	struct swm_binding	*bp, *bs[F1_KEYS];
-	char			 chord[40], line[PANEL_RAW - 48];
+	struct swm_workspace	*cur, *ws;
+	extern int		 workspace_limit;
+	char			 chord[40], line[PANEL_RAW - 48], what[48];
 	size_t			 i;
-	int			 n = 0;
+	int			 n = 0, k, num, start, other = -1;
 
 	RB_FOREACH(bp, swm_binding_tree, &bindings)
 		if (n < F1_KEYS)
@@ -3063,12 +3073,35 @@ f1_build(void)
 		    F1_CHORD - 1, chord, line);
 	}
 	warnx("panel 1: keys, %d bindings", f1_nkeys);
+	cur = wscr.base.r_focus != NULL ? wscr.base.r_focus->ws : NULL;
+	start = cur != NULL ? cur->idx : 0;
+	for (k = 0; cur != NULL && other == -1 && k < workspace_limit; k++)
+		if (k != cur->idx && (ws = get_workspace(&wscr.base, k)) !=
+		    NULL && ws_spawn_session(ws) == ws_spawn_session(cur))
+			other = k;
+	if (other >= 0)
+		warnx("panel 1: the tutorial moves to workspace %d", other + 1);
+	else
+		warnx("panel 1: the tutorial has no workspace to move to");
 	f1_ntutor = 0;
 	for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
-		(void)f1_chord_of(steps[i].a, steps[i].num, steps[i].spawn,
-		    chord, sizeof(chord));
+		num = steps[i].num;
+		(void)strlcpy(what, steps[i].what, sizeof(what));
+		if (num == F1_WS_OTHER || num == F1_WS_START) {
+			num = (num == F1_WS_OTHER ? other : start) + 1;
+			if (num > 0)
+				(void)snprintf(what, sizeof(what), "%s %d.",
+				    steps[i].what, num);
+			else
+				(void)snprintf(what, sizeof(what), "%s: none "
+				    "of this session", steps[i].what);
+		}
+		chord[0] = '\0';
+		if (num > 0 || steps[i].num == 0)
+			(void)f1_chord_of(steps[i].a, num, steps[i].spawn,
+			    chord, sizeof(chord));
 		(void)snprintf(f1_tutor[f1_ntutor++], PANEL_RAW,
-		    "%2zu  %-34s %s", i + 1, steps[i].what, chord);
+		    "%2zu  %-34s %s", i + 1, what, chord);
 	}
 }
 

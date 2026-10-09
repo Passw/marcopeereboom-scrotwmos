@@ -1580,6 +1580,14 @@ panel_legs(void)
 	    "Up", NULL }) == 0 &&
 	    rows("p1back", F1_DEEP) == 1,
 	    "help moves between its sections: keys, down to About, and back");
+	/*
+	 * The tutorial's move goes where a move may: workspace 2 is work's,
+	 * workspace 1 the host's (session_default), so the first other
+	 * workspace of the host's is 3.
+	 */
+	check(seen(log, "panel 1: the tutorial moves to workspace 3$", 0),
+	    "the tutorial's move goes to a workspace of this session: 3, not "
+	    "work's 2");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 1: closed", 0), "Esc closes it");
 	/*
