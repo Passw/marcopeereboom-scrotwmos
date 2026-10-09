@@ -1004,7 +1004,7 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		}
 		if (ctx) {
 			for (i = 0; i < ctx->num_screens; i++) {
-				ws = get_workspace(&ctx->screens[i], ws_id);
+				ws = get_workspace(ctx->screens[i], ws_id);
 				if (ws)
 					ws->bar_enabled = (conf_atoi(value, 0) != 0);
 			}
@@ -1359,8 +1359,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 			workspace_limit = SWM_WS_MAX;
 		else if (workspace_limit < 1)
 			workspace_limit = 1;
-		/* Backend calls ewmh_update_desktops() per-screen after
-		 * config reload. */
+		if (ctx && ctx->ops && ctx->ops->update_workspaces)
+			for (i = 0; i < ctx->num_screens; i++)
+				ctx->ops->update_workspaces(ctx->screens[i]);
 		break;
 	case SWM_S_WORKSPACE_INDICATOR:
 		if (parse_workspace_indicator(value, &workspace_indicator,
@@ -1385,7 +1386,7 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		}
 		if (ctx) {
 			for (i = 0; i < ctx->num_screens; i++) {
-				ws = get_workspace(&ctx->screens[i], ws_id);
+				ws = get_workspace(ctx->screens[i], ws_id);
 				if (ws) {
 					free(ws->name);
 					ws->name = strdup(value);
@@ -1393,10 +1394,11 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 						err(1, "setconfvalue: "
 						    "name strdup");
 				}
+				if (ws && ctx->ops && ctx->ops->update_workspaces)
+					ctx->ops->update_workspaces(
+					    ctx->screens[i]);
 			}
 		}
-		/* Backend calls ewmh_update_desktop_names() per-screen
-		 * after config reload. */
 		break;
 	case SWM_S_FOCUS_MARK_NONE:
 		free(focus_mark_none);

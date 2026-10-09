@@ -797,6 +797,18 @@ ewmh_update_desktop_viewports(struct swm_screen *s)
 	free(vals);
 }
 
+/*
+ * libswm's op: a config key changed the workspaces' count or names.  Each
+ * desktop has its name and its viewport, so all three go out together.
+ */
+void
+ewmh_update_workspaces(struct swm_screen *s)
+{
+	ewmh_update_desktops(s);
+	ewmh_update_desktop_names(s);
+	ewmh_update_desktop_viewports(s);
+}
+
 void
 ewmh_update_workarea(struct swm_screen *s)
 {

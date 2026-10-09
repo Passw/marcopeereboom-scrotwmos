@@ -483,7 +483,7 @@ swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 	 */
 	if (ctx != NULL)
 		for (i = 0; i < ctx->num_screens; i++)
-			session_cfg_reload_reset(&ctx->screens[i]);
+			session_cfg_reload_reset(ctx->screens[i]);
 
 	/* Clear existing bindings. */
 	RB_FOREACH_SAFE(bp, swm_binding_tree, &bindings, bpnext) {

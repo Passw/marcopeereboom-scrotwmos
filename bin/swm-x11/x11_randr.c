@@ -631,6 +631,7 @@ setup_screens(void)
 		TAILQ_INIT(&s->fl);
 		TAILQ_INIT(&s->iconified);
 		TAILQ_INIT(&s->managed);
+		session_cfg_init(s);
 
 		X11_REGION(s->r)->id = XCB_WINDOW_NONE; /* Not needed for root region. */
 		X(s->r) = 0;
@@ -762,6 +763,18 @@ setup_screens(void)
 			xcb_randr_select_input(conn, X11_SCREEN(s)->root,
 			    XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
 	}
+
+	/*
+	 * libswm reaches them through ctx: a workspace's name,
+	 * session_default (which swm-x11 keeps as a name; it routes
+	 * nothing through it).
+	 */
+	if ((ctx->screens = calloc(num_screens, sizeof(*ctx->screens))) ==
+	    NULL)
+		err(1, "setup_screens: calloc");
+	for (i = 0; i < num_screens; i++)
+		ctx->screens[i] = &screens[i].base;
+	ctx->num_screens = num_screens;
 }
 
 /*

@@ -3651,7 +3651,7 @@ action_reload(void)
 		 * until a reload that parses restores it.
 		 */
 		for (i = 0; i < ctx->num_screens; i++)
-			ctx->screens[i].session_default = NULL;
+			ctx->screens[i]->session_default = NULL;
 	}
 	session_bus_clip_sync_changed();
 	bar_font_setup();
@@ -8740,6 +8740,9 @@ xdg_new_toplevel_decoration_handler(struct wl_listener *listener, void *data)
 
 /* --- Screen / region setup ----------------------------------------------- */
 
+/* libswm's list of the screens: the one, wscr. */
+static struct swm_screen	*screen_list[1];
+
 static void
 setup_screen(void)
 {
@@ -8784,7 +8787,8 @@ setup_screen(void)
 	wl_list_init(&outputs);
 	next_ws_idx = 0;
 
-	ctx->screens = s;
+	screen_list[0] = s;
+	ctx->screens = screen_list;
 	ctx->num_screens = 1;
 }
 

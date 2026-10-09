@@ -29,8 +29,9 @@
  *
  * session_lookup/session_find_or_create manage the per-screen session
  * list.  setconfwssession maps workspaces to sessions.  The main
- * setconfsession handler lives in the backend (stubs.c) because it
- * needs parse_hex_color for session_color.
+ * setconfsession handler lives in the backend (swm-wl's stubs.c):
+ * swm-x11 ignores the session_* keys, and keeps workspace_session and
+ * session_default as names it routes nothing through.
  */
 
 #include "lib/libswm/swm_internal.h"
@@ -145,10 +146,10 @@ setconfwssession(uint8_t asop, const char *selector, const char *value,
 		return (0);
 
 	for (i = 0; i < ctx->num_screens; i++) {
-		ss = session_find_or_create(&ctx->screens[i], value, emsg);
+		ss = session_find_or_create(ctx->screens[i], value, emsg);
 		if (ss == NULL)
 			return (1);
-		ws = get_workspace(&ctx->screens[i], ws_id);
+		ws = get_workspace(ctx->screens[i], ws_id);
 		if (ws != NULL)
 			ws->session = ss;
 	}
@@ -190,10 +191,10 @@ setconfsessiondefault(uint8_t asop, const char *selector, const char *value,
 		return (0);
 
 	for (i = 0; i < ctx->num_screens; i++) {
-		ss = session_find_or_create(&ctx->screens[i], value, emsg);
+		ss = session_find_or_create(ctx->screens[i], value, emsg);
 		if (ss == NULL)
 			return (1);
-		ctx->screens[i].session_default = ss;
+		ctx->screens[i]->session_default = ss;
 	}
 
 	return (0);

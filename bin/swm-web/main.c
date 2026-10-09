@@ -2852,6 +2852,9 @@ sig_handler(int sig)
 
 /* --- Screen / region setup ----------------------------------------------- */
 
+/* libswm's list of the screens: the one, wscr. */
+static struct swm_screen	*screen_list[1];
+
 static void
 setup_screen(void)
 {
@@ -2917,8 +2920,8 @@ setup_screen(void)
 	s->focus = NULL;
 	s->managed_count = 0;
 
-	/* Wire ctx->screens. */
-	ctx->screens = s;
+	screen_list[0] = s;
+	ctx->screens = screen_list;
 	ctx->num_screens = 1;
 }
 

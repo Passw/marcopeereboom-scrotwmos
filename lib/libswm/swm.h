@@ -642,6 +642,12 @@ enum {
 struct swm_backend_ops {
 	/* A window's stacking layer may have changed (swm-x11 caches it). */
 	void	(*update_win_layer)(struct swm_win *);
+	/*
+	 * workspace_limit or a workspace's name changed: swm-x11 publishes
+	 * the count and the names (EWMH), which spectrwm's handlers for
+	 * the two keys publish.
+	 */
+	void	(*update_workspaces)(struct swm_screen *);
 };
 
 /* --- Public API ---------------------------------------------------------- */

@@ -2509,7 +2509,7 @@ session_bus_check_uids(void)
 	if (ctx == NULL)
 		return;
 	for (i = 0; i < ctx->num_screens; i++) {
-		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
+		TAILQ_FOREACH(ss, &ctx->screens[i]->sessions, entry) {
 			if (!ss->defined || ss->host)
 				continue;
 			if (ss->isolation != SWM_SESSION_CONTAINER &&
@@ -2520,7 +2520,7 @@ session_bus_check_uids(void)
 				    "required for an isolated session",
 				    ss->name);
 			for (j = 0; j < ctx->num_screens; j++)
-				TAILQ_FOREACH(os, &ctx->screens[j].sessions,
+				TAILQ_FOREACH(os, &ctx->screens[j]->sessions,
 				    entry) {
 					if (!os->defined || os->host ||
 					    os->uid != ss->uid)
@@ -2562,7 +2562,7 @@ session_bus_check_spawnable(void)
 		return;
 
 	for (i = 0; i < ctx->num_screens; i++)
-		if (ctx->screens[i].session_default == NULL)
+		if (ctx->screens[i]->session_default == NULL)
 			config_fatal("config error: no session_default -- it "
 			    "owns every workspace no workspace_session names.  "
 			    "Add 'session_default = host' (or a session) to "
@@ -2588,7 +2588,7 @@ session_bus_launch_configured(void)
 	 * maintained.
 	 */
 	for (i = 0; i < ctx->num_screens; i++) {
-		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
+		TAILQ_FOREACH(ss, &ctx->screens[i]->sessions, entry) {
 			/*
 			 * The reserved host session is a marker for the
 			 * spawn router, not a session to launch: nothing

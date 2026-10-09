@@ -260,6 +260,7 @@ struct swm_ctx	*ctx;
 /* What libswm asks of this backend as it changes state. */
 static struct swm_backend_ops	x11_ops = {
 	.update_win_layer = update_win_layer,
+	.update_workspaces = ewmh_update_workspaces,
 };
 
 /* --- Signal handler ------------------------------------------------------ */
@@ -637,6 +638,9 @@ main(int argc, char *argv[])
 	setup_globals();
 	setup_extensions();
 	setup_screens();
+	/* Before the config, as spectrwm: its names are published to X. */
+	for (i = 0; i < num_screens; i++)
+		ewmh_setup(&screens[i].base);
 	setup_spawn();
 
 	/* Load config file. */
@@ -689,12 +693,10 @@ main(int argc, char *argv[])
 	if (getenv("SWM_RESTART"))
 		unsetenv("SWM_RESTART");
 
-	/* EWMH and bar setup on all screens. */
-	for (i = 0; i < num_screens; i++) {
-		ewmh_setup(&screens[i].base);
+	/* Setup bars on all regions. */
+	for (i = 0; i < num_screens; i++)
 		TAILQ_FOREACH(r, &screens[i].base.rl, entry)
 			bar_setup(r);
-	}
 
 #ifdef __OpenBSD__
 	if (unveil("/", "rx") == -1)
@@ -2482,6 +2484,7 @@ shutdown_cleanup(void)
 			xcb_free_gc(conn, xs->gc);
 
 		clear_colors(s);
+		session_cfg_cleanup(s);
 		xft_free(xs);
 		clear_stack(s);
 
@@ -2528,6 +2531,11 @@ shutdown_cleanup(void)
 		}
 
 		free(s->r);
+	}
+	if (ctx != NULL) {
+		free(ctx->screens);
+		ctx->screens = NULL;
+		ctx->num_screens = 0;
 	}
 	free(screens);
 
@@ -3340,7 +3348,7 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 			if (ws->r == NULL)
 				unmap_workspace(ws);
 
-		ewmh_update_desktops(&screens[i].base);
+		ewmh_update_workspaces(&screens[i].base);
 		update_bars(&screens[i].base);
 	}
 

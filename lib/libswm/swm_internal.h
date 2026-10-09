@@ -697,7 +697,12 @@ struct swm_ctx {
 	struct swm_config	cfg;
 	struct swm_backend_ops	*ops;
 	void			*backend_ctx;
-	struct swm_screen	*screens;
+	/*
+	 * Each backend's screens, by pointer: a backend's screen embeds
+	 * struct swm_screen first and is bigger, so an array of them is
+	 * not an array of struct swm_screen.
+	 */
+	struct swm_screen	**screens;
 	int			num_screens;
 	struct swm_layout	layouts[SWM_STACK_COUNT];
 	struct swm_layout	*layout_order[SWM_STACK_COUNT];

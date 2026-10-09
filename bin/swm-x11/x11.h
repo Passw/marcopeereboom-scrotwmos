@@ -460,6 +460,7 @@ void		ewmh_update_client_list(struct swm_screen *);
 void		ewmh_update_client_list_stacking(struct swm_screen *);
 void		ewmh_update_current_desktop(struct swm_screen *);
 void		ewmh_update_desktop_names(struct swm_screen *);
+void		ewmh_update_workspaces(struct swm_screen *);
 void		ewmh_get_desktop_names(struct swm_screen *);
 void		ewmh_get_wm_state(struct swm_win *);
 uint32_t	ewmh_apply_flags(struct swm_win *, uint32_t);

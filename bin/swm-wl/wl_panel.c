@@ -202,7 +202,7 @@ f2_sample(void)
 	f2_n = f2_more = 0;
 	if (ctx == NULL || ctx->num_screens < 1)
 		return;
-	TAILQ_FOREACH(ss, &ctx->screens[0].sessions, entry) {
+	TAILQ_FOREACH(ss, &ctx->screens[0]->sessions, entry) {
 		if (ss->host || !ss->defined)
 			continue;
 		if (f2_n == F2_ROWS) {

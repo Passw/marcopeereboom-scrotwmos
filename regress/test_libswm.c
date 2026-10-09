@@ -793,6 +793,96 @@ TEST(conf_early_takes_the_longest_net_ntp)
 	unlink(path);
 }
 
+/* --- Two screens --------------------------------------------------------- */
+
+/*
+ * libswm reaches a backend's screens through ctx->screens: two, as
+ * swm-x11 has on a two-screen X display, so a key for every screen and
+ * a key that names one are both exercised.  The backend op counts what
+ * libswm asks it to publish.
+ */
+extern struct swm_ctx	*ctx;	/* regress/stubs.c, the backend's */
+
+static struct swm_screen	 two_screen[2];
+static struct swm_screen	*two_screens[2];
+static int			 two_published[2];
+
+static void
+two_publish(struct swm_screen *s)
+{
+	two_published[s->idx]++;
+}
+
+static struct swm_backend_ops	two_ops = {
+	.update_workspaces = two_publish,
+};
+
+static struct swm_ctx *
+two_ctx(void)
+{
+	struct swm_ctx	*c = swm_init(&two_ops, NULL, NULL);
+	int		 i;
+
+	memset(two_screen, 0, sizeof(two_screen));
+	memset(two_published, 0, sizeof(two_published));
+	for (i = 0; i < 2; i++) {
+		two_screen[i].idx = i;
+		RB_INIT(&two_screen[i].workspaces);
+		session_cfg_init(&two_screen[i]);
+		two_screens[i] = &two_screen[i];
+	}
+	c->screens = two_screens;
+	c->num_screens = 2;
+	ctx = c;
+	return (c);
+}
+
+static void
+two_done(struct swm_ctx *c)
+{
+	struct swm_workspace	*ws;
+	int			 i;
+
+	for (i = 0; i < 2; i++) {
+		while ((ws = RB_ROOT(&two_screen[i].workspaces)) != NULL)
+			workspace_remove(ws);
+		session_cfg_cleanup(&two_screen[i]);
+	}
+	c->screens = NULL;
+	c->num_screens = 0;
+	ctx = NULL;
+	swm_shutdown(c);
+}
+
+/*
+ * A workspace's keys reach every screen, whatever the backend's screen
+ * is, and the backend is asked to publish the names and the count
+ * (swm-x11: EWMH).  swm-x11 never handed libswm its screens: these
+ * keys did nothing there.
+ */
+TEST(workspace_keys_reach_every_screen)
+{
+	struct swm_ctx		*c = two_ctx();
+	struct swm_workspace	*ws;
+	int			 i;
+
+	ASSERT_EQ(conf_parse("name = ws[2]:mail\n"
+	    "bar_enabled_ws[3] = 0\n"
+	    "workspace_limit = 6\n"
+	    "session_default = host\n"), 0);
+	for (i = 0; i < 2; i++) {
+		ws = workspace_lookup(&two_screen[i], 1);
+		ASSERT(ws != NULL && ws->name != NULL);
+		ASSERT_STR_EQ(ws->name, "mail");
+		ws = workspace_lookup(&two_screen[i], 2);
+		ASSERT(ws != NULL && !ws->bar_enabled);
+		ASSERT(two_screen[i].session_default != NULL);
+		/* Once for the name, once for the limit. */
+		ASSERT_EQ(two_published[i], 2);
+	}
+	two_done(c);
+}
+
 /* --- Window predicate tests ----------------------------------------------- */
 
 TEST(win_floating_default_is_false)
@@ -2917,6 +3007,9 @@ main(void)
 	run_conf_early_reads_a_key();
 	run_conf_early_each_reads_every_line();
 	run_conf_early_takes_the_longest_net_ntp();
+
+	printf("\nTwo screens:\n");
+	run_workspace_keys_reach_every_screen();
 
 	printf("\nWindow predicates:\n");
 	run_win_floating_default_is_false();

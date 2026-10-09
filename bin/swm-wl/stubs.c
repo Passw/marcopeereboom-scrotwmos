@@ -421,7 +421,7 @@ setlayout(uint8_t asop, const char *selector, const char *value,
 	}
 
 	/* Wayland backend: single screen via ctx. */
-	ws = get_workspace(ctx->screens, ws_id);
+	ws = get_workspace(ctx->screens[0], ws_id);
 	if (ws == NULL)
 		return (0);
 
@@ -980,7 +980,7 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		return (0);
 
 	for (i = 0; i < ctx->num_screens; i++) {
-		ss = session_find_or_create(&ctx->screens[i], selector, emsg);
+		ss = session_find_or_create(ctx->screens[i], selector, emsg);
 		if (ss == NULL)
 			return (1);
 
