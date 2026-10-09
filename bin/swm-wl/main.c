@@ -9831,8 +9831,17 @@ main(int argc, char **argv)
 		errx(1, "wlr_data_device_manager_create failed");
 	if (wlr_primary_selection_v1_device_manager_create(wl_dpy) == NULL)
 		errx(1, "wlr_primary_selection_v1_device_manager_create failed");
+#ifndef SWM_DOM0
+	/*
+	 * Data-control lets any client read and set every selection
+	 * without focus: a clipboard manager on a bare wl or byol
+	 * desktop wants it.  The dom0 runs no native clients and the
+	 * clipboard never leaves its session, so there it is only
+	 * exposure.
+	 */
 	if (wlr_data_control_manager_v1_create(wl_dpy) == NULL)
 		errx(1, "wlr_data_control_manager_v1_create failed");
+#endif
 
 	/* Scene graph — layers ordered bottom to top:
 	 * background -> bottom -> tile_tree -> bar -> top ->
