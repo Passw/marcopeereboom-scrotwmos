@@ -1208,6 +1208,13 @@ mapnotify(xcb_map_notify_event_t *e)
 {
 	struct swm_win		*win;
 
+	/*
+	 * spectrwm's own gate (spectrwm.c mapnotify): windows are managed
+	 * on MapRequest; this handler only keeps the debug count.
+	 */
+	if (!(swm_debug & SWM_D_EVENT))
+		return;
+
 	DNPRINTF(SWM_D_EVENT, "event: %#x, win %#x, override_redirect: %u\n",
 	    e->event, e->window, e->override_redirect);
 
