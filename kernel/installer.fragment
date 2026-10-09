@@ -15,7 +15,11 @@ CONFIG_MAGIC_SYSRQ=y
 # fbcon; the installer is a text program on tty1, so it needs one: the
 # firmware's framebuffer from the first moment (efidrm), then whichever
 # DRM driver takes the display over (i915, amdgpu), through fbdev
-# emulation, under the framebuffer console.
+# emulation, under the framebuffer console.  efidrm takes the firmware's
+# framebuffer only when sysfb leaves it an efi-framebuffer: the x86_64
+# host makes it a simple-framebuffer for simpledrm (SYSFB_SIMPLEFB), and
+# with that on efidrm does not build, so the installer turns it off.
+# CONFIG_SYSFB_SIMPLEFB is not set
 CONFIG_DRM_EFIDRM=y
 CONFIG_DRM_FBDEV_EMULATION=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
