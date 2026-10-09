@@ -614,7 +614,10 @@ musl-dom0: $(MUSL_WL) $(MUSL_VMM)
 # what makes xbps-install -u an update).  The tree is held to the dom0's
 # two programs (dom0-payload.sh) before it is packed, and the repo keeps
 # one scrotwmos.  Run after make kernel (make media does): the blobs it
-# depends on are read from the kernel index when make starts.
+# packs are read from the kernel index when make starts.  It depends on
+# each flavor's index stamp, not the blob: a blob made again here (an
+# input changed since make kernel) is then signed and indexed too, not
+# copied unsigned to fail the verify below.
 PKGREPO = $(BUILDDIR)/pkg
 PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
@@ -647,7 +650,8 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl and swm-vmm, self-contained)
 
-$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(PKG_BLOBS) $(FONT_XBPS) scripts/kernel-verify.sh \
+$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(call KDONE,guest-std) \
+    $(call KDONE,netvm) $(FONT_XBPS) scripts/kernel-verify.sh \
     kernel/keys/kernel.pub scripts/appliance/dom0.conf \
     scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
