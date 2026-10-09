@@ -3885,7 +3885,7 @@ panel_close(void)
 /*
  * MOD+Fn: panel n opens; pressed again on the open one it only redraws
  * it (never a close: a program's fake could then take its place).  Under
- * the lock only F9 and F10, and the lock keeps its seat: the panel has
+ * the lock only F10, and the lock keeps its seat: the panel has
  * the keys without it.  real: a real keyboard pressed it, which the
  * panel keeps (panel_key).  A panel with nowhere to be drawn does not
  * open.

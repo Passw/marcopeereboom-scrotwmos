@@ -3287,7 +3287,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		rc = 1;
 	}
 	if (rc == 0)
-		printf("swmdata is open at %s: session, add, open, share and "
+		printf("swmdata is open at %s: session, add, update, open and "
 		    "world work now\n", mnt);
 	return (rc);
 }

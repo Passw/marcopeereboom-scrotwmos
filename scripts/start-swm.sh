@@ -74,8 +74,8 @@ export SWM_VT
 
 # Container and VM sessions are built by the privsep monitor, which
 # needs the privileges it then drops: namespaces, mounts, cgroups,
-# /dev/kvm.  Re-exec under sudo rather than let the driver fall back
-# to none and run supposedly-isolated apps on the host.  HOME must
+# /dev/kvm.  Re-exec under sudo: without the monitor a container session
+# is refused and a VM runs as you (driver none).  HOME must
 # survive: sudo would hand the monitor /root, and it refuses a home
 # that is not the invoking user's.
 if [ "$(id -u)" -ne 0 ] && grep -qE \

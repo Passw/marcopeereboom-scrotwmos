@@ -704,9 +704,7 @@ usage(void)
 	    "                       [--passwords <file>] [--batch]\n"
 	    "                       [--log <file>]\n"
 	    "                       <answer-file>\n"
-	    "       swmtool fill root <repo> <agent> <session> <sets> <apps>\n"
-	    "                         <home|nohome> <mnt>\n"
-	    "       swmtool fill home <uid> <mnt>\n"
+	    "       swmtool fill root | byol | home | share ...\n"
 	    "       swmtool upgrade [--downgrade] [--passwords <file>]\n"
 	    "                       [--esp <dev>] <release>\n"
 	    "       swmtool add [--passwords <file>] [--esp <dev>]\n"
@@ -723,10 +721,12 @@ usage(void)
 	    "[--passwords <file>]\n"
 	    "                        [--esp <dev>]\n"
 	    "       swmtool session [--passwords <file>] [--esp <dev>]\n"
+	    "                       [--repo <url>] [list | dump]\n"
 	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
 	    "                     join|part <user> <session>\n"
 	    "       swmtool world [--passwords <file>] [--new <file>] "
 	    "[--esp <dev>]\n"
+	    "                     [--repo <url>]\n"
 	    "       swmtool release sign {-r | -i} -s key.sec -p key.pub\n"
 	    "                            -v version -d date -o out kernel\n");
 }
