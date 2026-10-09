@@ -2214,6 +2214,89 @@ TEST(set_ws_focus)
 	ASSERT(test_ws.focus == &w);
 }
 
+/*
+ * What set_ws_focus asked of the backend: each window, the workspace's
+ * focus then, and whether the window was raised then.
+ */
+static struct {
+	struct swm_win	*w, *focus;
+	bool		 raised;
+} layer_asked[4];
+static int		 nlayer_asked;
+
+static void
+layer_cb(struct swm_win *w)
+{
+	if (nlayer_asked < 4) {
+		layer_asked[nlayer_asked].w = w;
+		layer_asked[nlayer_asked].focus = w->ws->focus;
+		layer_asked[nlayer_asked].raised = win_raised(w);
+		nlayer_asked++;
+	}
+}
+
+/*
+ * spectrwm's set_ws_focus: the old focus's layer again, and the new
+ * one's when the workspace keeps its focus raised, each once the focus
+ * is the new window's (the layer reads it); nothing when the focus does
+ * not change, with no op, or with no context.  Through the backend's op
+ * (swm-x11 caches layers).  ctx is put back before anything is asserted.
+ */
+TEST(set_ws_focus_layers)
+{
+	extern struct swm_ctx	*ctx;
+	struct swm_backend_ops	 ops = { .update_win_layer = layer_cb };
+	struct swm_backend_ops	 noop = { .update_win_layer = NULL };
+	struct swm_ctx		 tctx, *saved = ctx;
+	struct swm_win		 a, b;
+	int			 n1, n2, n3, n4, n5;
+	bool			 ok1, ok2;
+
+	init_test_env();
+	init_test_win(&a);
+	init_test_win(&b);
+	memset(&tctx, 0, sizeof(tctx));
+	tctx.ops = &ops;
+	ctx = &tctx;
+
+	nlayer_asked = 0;
+	test_ws.focus = &a;
+	set_ws_focus(&test_ws, &b);
+	n1 = nlayer_asked;
+	ok1 = layer_asked[0].w == &a && layer_asked[0].focus == &b &&
+	    !layer_asked[0].raised;
+
+	nlayer_asked = 0;
+	test_ws.always_raise = true;
+	set_ws_focus(&test_ws, &a);
+	n2 = nlayer_asked;
+	ok2 = layer_asked[0].w == &b && layer_asked[0].focus == &a &&
+	    !layer_asked[0].raised && layer_asked[1].w == &a &&
+	    layer_asked[1].raised;
+
+	nlayer_asked = 0;
+	set_ws_focus(&test_ws, &a);
+	n3 = nlayer_asked;
+
+	tctx.ops = &noop;
+	set_ws_focus(&test_ws, &b);
+	n4 = nlayer_asked;
+
+	ctx = NULL;
+	set_ws_focus(&test_ws, &a);
+	n5 = nlayer_asked;
+	ctx = saved;
+
+	ASSERT_EQ(n1, 1);
+	ASSERT(ok1);
+	ASSERT_EQ(n2, 2);
+	ASSERT(ok2);
+	ASSERT_EQ(n3, 0);
+	ASSERT_EQ(n4, 0);
+	ASSERT_EQ(n5, 0);
+	ASSERT(test_ws.focus == &a);
+}
+
 TEST(set_ws_focus_null)
 {
 	init_test_env();
@@ -2972,6 +3055,7 @@ main(void)
 	run_get_ws_focus_returns_focus();
 	run_get_ws_focus_null();
 	run_set_ws_focus();
+	run_set_ws_focus_layers();
 	run_set_ws_focus_null();
 
 	printf("\nConfig utilities:\n");

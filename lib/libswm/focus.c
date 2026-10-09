@@ -34,6 +34,8 @@
 
 #include "lib/libswm/swm_internal.h"
 
+extern struct swm_ctx	*ctx;	/* the backend's: its ops */
+
 /* --- Focus queries ------------------------------------------------------- */
 
 /*
@@ -314,21 +316,31 @@ set_focus_prev(struct swm_win *win)
 void
 set_ws_focus(struct swm_workspace *ws, struct swm_win *win)
 {
+	struct swm_win	*w;
+
 	if (ws == NULL || win == NULL)
 		return;
 
 	DNPRINTF(SWM_D_FOCUS, "screen:%d ws:%d win:%#lx\n", ws->s->idx,
 	    ws->idx, WINID(win));
 
-	if (ws->focus != win) {
+	/* The window's own workspace, as spectrwm's set_ws_focus. */
+	if (win->ws == NULL)
+		return;
+	if ((w = win->ws->focus) != win) {
+		win->ws->focus = win;
+		win->ws->focus_raise = NULL;
 		/*
-		 * In spectrwm, update_win_layer() is called here
-		 * to recalculate the stacking layer of the old and new
-		 * focus.  This will become an ops callback once the
-		 * context is threaded through.
+		 * The old focus's layer, and an always-raised new one's, once
+		 * the focus is the new one's: win_raised reads it.
 		 */
-		ws->focus = win;
-		ws->focus_raise = NULL;
+		if (ctx != NULL && ctx->ops != NULL &&
+		    ctx->ops->update_win_layer != NULL) {
+			if (w != NULL)
+				ctx->ops->update_win_layer(w);
+			if (win->ws->always_raise)
+				ctx->ops->update_win_layer(win);
+		}
 	}
 	set_focus_redirect(win);
 }

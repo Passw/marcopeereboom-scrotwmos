@@ -55,6 +55,7 @@ static xcb_atom_t	 a_take_focus;
 static uint32_t		 fill_color = 0x003366;
 static const char	*win_title = "x11_test";
 static int		 duration_ms = 2000;
+static int		 strut_top;	/* -U: the main window's top strut */
 
 static const char *
 win_name(xcb_window_t w)
@@ -73,6 +74,19 @@ now_ms(void)
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ((long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+static xcb_atom_t
+intern(const char *name)
+{
+	xcb_intern_atom_reply_t	*r;
+	xcb_atom_t		 a;
+
+	r = xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0,
+	    (uint16_t)strlen(name), name), NULL);
+	a = r != NULL ? r->atom : XCB_ATOM_NONE;
+	free(r);
+	return (a);
 }
 
 static xcb_window_t
@@ -102,6 +116,18 @@ create_win(int w, int h, const char *title, xcb_window_t transient_for)
 		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
 		    XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1,
 		    &transient_for);
+	else if (strut_top > 0) {
+		/* The screen's top strut_top rows, its whole width. */
+		uint32_t	part[12] = { 0, 0, (uint32_t)strut_top, 0,
+				    0, 0, 0, 0, 0,
+				    (uint32_t)screen->width_in_pixels - 1, 0, 0 };
+
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+		    intern("_NET_WM_STRUT_PARTIAL"), XCB_ATOM_CARDINAL, 32,
+		    12, part);
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+		    intern("_NET_WM_STRUT"), XCB_ATOM_CARDINAL, 32, 4, part);
+	}
 
 	if (globally_active) {
 		/*
@@ -186,7 +212,7 @@ main(int argc, char **argv)
 	long			 deadline;
 	int			 ch, screen_num;
 
-	while ((ch = getopt(argc, argv, "CSGLIc:t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "CSGLIU:c:t:d:")) != -1) {
 		switch (ch) {
 		case 'C':
 			dialog_mode = true;
@@ -213,9 +239,12 @@ main(int argc, char **argv)
 		case 'd':
 			duration_ms = atoi(optarg);
 			break;
+		case 'U':
+			strut_top = atoi(optarg);
+			break;
 		default:
 			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L] [-I]"
-			    " [-c RRGGBB] [-t title] [-d ms]\n");
+			    " [-U rows] [-c RRGGBB] [-t title] [-d ms]\n");
 			return (1);
 		}
 	}

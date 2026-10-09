@@ -17,7 +17,7 @@ SWM_X11="$1"
 CLIENT="$2"
 PPM="$3"
 
-PLAN=10
+PLAN=12
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 for tool in Xvfb xdotool import; do
@@ -240,6 +240,46 @@ else
 	grep -E 'FOCUS|KEY|STOLE|LATE' "$WORK/cl.log" | tail -6 | \
 	    sed 's/^/    /'
 	fail "late transient lost exclusive focus"
+fi
+
+# ── a strut: the tiled window gives the band up, and takes it back ──
+#
+# A window that reserves the top 100 rows (_NET_WM_STRUT_PARTIAL) maps:
+# the usable area changes, so the screen is laid out again and nothing
+# is tiled in the band (the root's black shows; below it a window).  It
+# goes: laid out again, the tiled window has the band.
+kill "$CA" 2>/dev/null
+wait "$CA" 2>/dev/null
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" \
+    "$CLIENT" -c cc4400 -t tiled -d 60000 > "$WORK/ct.log" 2>&1 &
+CA=$!
+sleep 2
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" \
+    "$CLIENT" -U 100 -c 2244cc -t strut -d 60000 > "$WORK/cu.log" 2>&1 &
+CB=$!
+sleep 2
+snap x11_10_strut
+_b=ok; _t=ok
+"$PPM" -c 000000 "$WORK/shot.ppm" 20 10 1260 90 > "$WORK/b.txt" 2>&1 || _b=bad
+"$PPM" -c 000000 "$WORK/shot.ppm" 20 150 1260 780 0.5 > "$WORK/t.txt" 2>&1 && _t=bad
+if [ "$_b" = ok ] && [ "$_t" = ok ]; then
+	pass "a strut's map lays out again: nothing tiled in the band"
+else
+	cat "$WORK/b.txt" "$WORK/t.txt" 2>/dev/null | sed 's/^/    /'
+	fail "the strut's band is not given up (band=$_b below=$_t)"
+fi
+kill "$CB" 2>/dev/null
+wait "$CB" 2>/dev/null
+CB=""
+sleep 2
+snap x11_11_strut_gone
+_b=ok
+"$PPM" -c cc4400 "$WORK/shot.ppm" 1100 10 1260 90 > "$WORK/b.txt" 2>&1 || _b=bad
+if [ "$_b" = ok ]; then
+	pass "the strut gone: laid out again, the band the tiled window's"
+else
+	sed 's/^/    /' "$WORK/b.txt"
+	fail "the band is not taken back after the strut window goes"
 fi
 
 # ── clean shutdown ──────────────────────────────────────────────────

@@ -257,6 +257,11 @@ void		*bsect = NULL;
 
 struct swm_ctx	*ctx;
 
+/* What libswm asks of this backend as it changes state. */
+static struct swm_backend_ops	x11_ops = {
+	.update_win_layer = update_win_layer,
+};
+
 /* --- Signal handler ------------------------------------------------------ */
 
 static void
@@ -626,7 +631,7 @@ main(int argc, char *argv[])
 	 * swm_init() sets config defaults, installs default keybindings,
 	 * button bindings, and quirks via the library.
 	 */
-	ctx = swm_init(NULL, NULL, NULL);
+	ctx = swm_init(&x11_ops, NULL, NULL);
 
 	/* Backend-specific setup. */
 	setup_globals();
@@ -787,7 +792,8 @@ main(int argc, char *argv[])
 	}
 done:
 	shutdown_cleanup();
-	swm_shutdown(ctx);
+	if (ctx != NULL)
+		swm_shutdown(ctx);
 
 	return (0);
 }
@@ -1212,7 +1218,8 @@ mapnotify(xcb_map_notify_event_t *e)
 
 	/*
 	 * spectrwm's own gate (spectrwm.c mapnotify): windows are managed
-	 * on MapRequest; this handler only keeps the debug count.
+	 * on MapRequest.  Under SWM_D_EVENT the handler runs as spectrwm's
+	 * does, manage_window and the debug count of pending maps.
 	 */
 	if (!(swm_debug & SWM_D_EVENT))
 		return;
@@ -1248,7 +1255,7 @@ maprequest(xcb_map_request_event_t *e)
 	struct swm_screen	*s;
 	struct swm_workspace	*ws;
 	struct swm_win		*win, *w, *pfw = NULL;
-	bool			setfocus = false;
+	bool			follow, setfocus = false;
 
 	DNPRINTF(SWM_D_EVENT, "win %#x, parent: %#x\n", e->window, e->parent);
 
@@ -1259,13 +1266,18 @@ maprequest(xcb_map_request_event_t *e)
 	ws = win->ws;
 	win->mapped = false;
 
+	/*
+	 * Asked once, as spectrwm does: each ask is a pointer round trip,
+	 * and a flush between two of them can change the answer.
+	 */
+	follow = follow_pointer(s, SWM_FOCUS_TYPE_MAP);
 	/* Set new focus unless a quirk says otherwise. */
-	if (!follow_pointer(s, SWM_FOCUS_TYPE_MAP) &&
-	    !(win->quirks & SWM_Q_NOFOCUSONMAP)) {
+	if (!follow && !(win->quirks & SWM_Q_NOFOCUSONMAP)) {
 		w = NULL;
 		if (win->quirks & SWM_Q_FOCUSONMAP_SINGLE) {
 			TAILQ_FOREACH(w, &ws->winlist, entry) {
-				if (w == win || !w->mapped)
+				if (w == win || (!w->mapped &&
+				    !win_mapped_ws(w)))
 					continue;
 				if (w->class_name && win->class_name &&
 				    strcmp(w->class_name,
@@ -1314,13 +1326,13 @@ maprequest(xcb_map_request_event_t *e)
 		}
 		update_mapping(s);
 
-		if (!follow_pointer(s, SWM_FOCUS_TYPE_MAP)) {
+		if (!follow) {
 			update_focus(s);
 			center_pointer(ws->r);
 		}
 
-		flush();
-		if (follow_pointer(s, SWM_FOCUS_TYPE_MAP)) {
+		flush(); /* win can be freed. */
+		if (follow) {
 			if (pointer_window != XCB_WINDOW_NONE)
 				focus_window(pointer_window);
 			else if (ws->focus == NULL &&
@@ -3116,7 +3128,9 @@ restart(struct swm_screen *s, union swm_arg *a, int n)
 	DNPRINTF(SWM_D_MISC, "%s\n", start_argv[0]);
 
 	shutdown_cleanup();
+	/* Gone before the exec; NULL if the exec fails and the loop ends. */
 	swm_shutdown(ctx);
+	ctx = NULL;
 
 	/*
 	 * SWM_RESTART marks the re-exec, whichever flavour: it is unset

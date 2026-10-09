@@ -152,6 +152,17 @@ ws_focused(struct swm_workspace *ws)
 	return (ws->r && ws->s->r_focus == ws->r);
 }
 
+/*
+ * Mapped, or to be mapped with its workspace: not hidden, and its
+ * workspace maps every window or this one is the focus's (spectrwm's).
+ */
+bool
+win_mapped_ws(struct swm_win *win)
+{
+	return (win && (win->mapped || (!HIDDEN(win) &&
+	    (!ws_maponfocus(win->ws) || win_related(win->ws->focus, win)))));
+}
+
 bool
 ws_maponfocus(struct swm_workspace *ws)
 {

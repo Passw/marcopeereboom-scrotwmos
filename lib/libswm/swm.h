@@ -635,9 +635,13 @@ enum {
 
 /* --- Backend ops (grows as extraction reveals needs) --------------------- */
 
+/*
+ * What libswm asks of the backend as it changes state; a NULL op is one
+ * the backend has no need of.
+ */
 struct swm_backend_ops {
-	/* Callbacks are added as the backends need them. */
-	void	*_reserved;
+	/* A window's stacking layer may have changed (swm-x11 caches it). */
+	void	(*update_win_layer)(struct swm_win *);
 };
 
 /* --- Public API ---------------------------------------------------------- */
