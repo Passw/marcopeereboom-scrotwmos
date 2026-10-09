@@ -27,7 +27,9 @@
 #       and never reaches the host; that too is asserted.  The server's
 #       own EACCES on such a path is exercised by the unit suite, since a
 #       cooperative guest never sends that request.)
-#   F3  a chgrp off share_gid and a symlink into the share are refused,
+#   F3  a chgrp to a group the session does not hold (0) and a symlink
+#       into the share are refused (its own group and the share's it
+#       may take, as a container's owner may: 6204716),
 #       and "/share/.." never names the host's share (the server's own
 #       ".." refusal is a unit-suite concern; a cooperative guest cannot
 #       forge that lookup).
@@ -49,11 +51,14 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # and A6 a directory write through as session_uid:share_gid, A7 a write
 # the guest itself forbids is denied with nothing reaching the host, A8 a
 # write the guest cannot foresee (store full) fails and A9 is logged for
-# the operator, A10 a chgrp off share_gid is refused and A11 the group
+# the operator, A10 a chgrp to group 0 is refused and A11 the group
 # holds, A12 a symlink into the share is refused, A13 a "/share/.." write
 # never lands on the host, A14 a listing of the share names what is in it,
-# A15 the session still answers after the listing.
-PLAN=15
+# A15 the clipboard: the guest's compositor is told the two selections
+# are one (CLIP_SYNC), A16 a copy in the guest pastes in its next window,
+# A17 a primary copy there pastes as the clipboard, A18 the session still
+# answers after the listing and the clipboard.
+PLAN=18
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -181,6 +186,10 @@ sudo -n chmod 0664 "$SHARE/seed" || skip "cannot mode the seed"
 sudo -n mkdir "$SHARE/ro" || skip "cannot make the ro dir"
 sudo -n chown 0:0 "$SHARE/ro" || skip "cannot own the ro dir"
 sudo -n chmod 0755 "$SHARE/ro" || skip "cannot mode the ro dir"
+# The clipboard's instrument, run from the share: the guest has no copy.
+[ -x "$ROOT/build/regress/wl_testapp" ] || skip "wl_testapp not built"
+sudo -n install -m 0755 -o 0 -g "$SHGID" "$ROOT/build/regress/wl_testapp" \
+    "$SHARE/wl_testapp" || skip "cannot stage wl_testapp in the share"
 
 # The guest's disk, made once from the rootfs by the volume tool.  A
 # flipped VM runs as its session_uid and the monitor opens the disk as
@@ -245,12 +254,20 @@ program[neg]	= sh -c 'if [ -d /share/ro ]; then touch /share/ro/x 2>/dev/null &&
 bind[neg]	= MOD+Shift+n
 program[big]	= sh -c 'dd if=/dev/zero of=/share/big bs=64k count=64 conv=fsync 2>/dev/null; echo ZB=\$?; echo ZBEND'
 bind[big]	= MOD+Shift+b
-program[grp]	= sh -c 'if [ -f /share/wf ]; then chgrp \$(id -g) /share/wf 2>/dev/null && echo ZC=ok || echo ZC=deny; else echo ZC=nofile; fi; echo ZCEND'
+program[grp]	= sh -c 'if [ -f /share/wf ]; then chgrp 0 /share/wf 2>/dev/null && echo ZC=ok || echo ZC=deny; else echo ZC=nofile; fi; echo ZCEND'
 bind[grp]	= MOD+Shift+g
 program[esc]	= sh -c 'if stat -f -c %T /share | grep -q fuseblk; then ln -s /etc/passwd /share/evil 2>/dev/null && echo ZL=ok || echo ZL=deny; else echo ZL=nomount; fi; touch /share/../esc 2>/dev/null; echo ZEEND'
 bind[esc]	= MOD+Shift+e
 program[lsd]	= sh -c 'ls -a /share > /tmp/zl 2>&1; echo ZD=\$?; grep -qx seed /tmp/zl && grep -qx wd /tmp/zl && echo ZDS=ok; echo ZDEND'
 bind[lsd]	= MOD+Shift+l
+program[vca]	= /share/wl_testapp -t vca -e 'focus;copy vm-clip'
+bind[vca]	= MOD+Shift+c
+program[vcb]	= /share/wl_testapp -t vcb -e 'focus;sync;paste;ppaste'
+bind[vcb]	= MOD+Shift+v
+program[vcp]	= /share/wl_testapp -t vcp -e 'focus;pcopy vm-prim'
+bind[vcp]	= MOD+Shift+p
+program[vcd]	= /share/wl_testapp -t vcd -e 'focus;sync;paste;ppaste'
+bind[vcd]	= MOD+Shift+o
 program[alive]	= sh -c 'echo ZAL=up; echo ZALEND'
 bind[alive]	= MOD+Shift+a
 EOF
@@ -266,7 +283,7 @@ if wait_log 'session vm: launched (pid' "$LOG" 1200; then
 else
 	tail -6 "$LOG" | sed 's/^/    /'
 	fail "the vm session did not launch"
-	skip_note "no session, the share is not exercised" 14
+	skip_note "no session, the share is not exercised" 17
 	tally_done
 fi
 
@@ -281,13 +298,13 @@ else
 fi
 
 if [ -z "$WTYPE" ]; then
-	skip_note "wtype missing; the share probes not driven" 13
+	skip_note "wtype missing; the share probes not driven" 16
 	tally_done
 fi
 
 _sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 if [ -z "$_sock" ]; then
-	skip_note "no wayland socket parsed; the share probes not driven" 13
+	skip_note "no wayland socket parsed; the share probes not driven" 16
 	tally_done
 fi
 
@@ -374,14 +391,16 @@ else
 	fail "the host-side denial did not reach the operator log"
 fi
 
-# --- F3: chgrp off share_gid is refused, group unchanged.  The probe
+# --- F3: chgrp to a group the session does not hold (0) is refused, the
+# group unchanged; its own group it may take (6204716), so that is not
+# what is tried.  The probe
 # gates on wf existing (else "nofile"), so "deny" is the server's refusal,
 # not a missing file. ---
 key g ZCEND || true
 if said 'ZC=deny'; then
-	pass "a guest chgrp off share_gid is refused"
+	pass "a guest chgrp to group 0 is refused"
 else
-	fail "a guest chgrp off share_gid was not refused"
+	fail "a guest chgrp to group 0 was not refused"
 fi
 if [ "$(sudo -n stat -c '%g' "$SHARE/wf")" = "$SHGID" ]; then
 	pass "the share file's group is unchanged after the refused chgrp"
@@ -419,9 +438,50 @@ else
 	grep -a 'session vm:' "$LOG" | tail -3 | sed 's/^/    /'
 	fail "a guest ls of the share did not list it"
 fi
+# A15-A17: the clipboard in a VM session.  The guest's own compositor
+# holds it (scrotwmd, the agent, the same wl_clip.c as everywhere):
+# told by CLIP_SYNC that the two selections are one, a copy pastes in the
+# next window, and a primary copy pastes as the clipboard.  The apps are
+# wl_testapp from the share; their lines are matched after the prefix's
+# own '-t' 'title' and the "]" that closes it.
+# vsaid <title> <text>: that app printed text as its own output.
+vsaid() { grep -qa "'-t' '$1' .*\] $2" "$SERIAL"; }
+vwait() {
+	_v=0
+	while [ "$_v" -lt 200 ]; do
+		vsaid "$1" "$2" && return 0
+		sleep 0.1
+		_v=$((_v + 1))
+	done
+	return 1
+}
+if grep -qa 'clipboard: primary and clipboard one' "$SERIAL" "$LOG"; then
+	pass "the guest compositor is told: one (CLIP_SYNC)"
+else
+	grep -a 'clipboard:' "$SERIAL" "$LOG" | sed 's/^/    /'
+	fail "the guest compositor is told: one (CLIP_SYNC)"
+fi
+key c 'OK copy' || true
+key v 'PPASTE ' || true
+vwait vcb 'PPASTE ' || true
+if vsaid vcb 'PASTE vm-clip$' && vsaid vcb 'PPASTE vm-clip$'; then
+	pass "in a VM session, a copy pastes in its next window"
+else
+	grep -a "'-t' 'vc[ab]'" "$SERIAL" | sed 's/^/    /'
+	fail "in a VM session, a copy pastes in its next window"
+fi
+key p 'OK pcopy' || true
+key o 'PPASTE ' || true
+vwait vcd 'PPASTE ' || true
+if vsaid vcd 'PASTE vm-prim$'; then
+	pass "in a VM session, a primary copy pastes as the clipboard"
+else
+	grep -a "'-t' 'vc[pd]'" "$SERIAL" | sed 's/^/    /'
+	fail "in a VM session, a primary copy pastes as the clipboard"
+fi
 key a ZALEND || true
 if said 'ZAL=up'; then
-	pass "the session still answers after the listing"
+	pass "the session still answers after the listing and the clipboard"
 else
 	grep -a 'session vm:' "$LOG" | tail -3 | sed 's/^/    /'
 	fail "the session is gone after the listing"
