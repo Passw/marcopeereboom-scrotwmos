@@ -136,7 +136,7 @@ tenth(void)
 static int
 alive(void)
 {
-	if (wm == -1)
+	if (wm <= 0)
 		return (0);
 	if (waitpid(wm, NULL, WNOHANG) != 0) {
 		wm = -1;
@@ -389,7 +389,7 @@ stop(void)
 {
 	int	i;
 
-	if (wm == -1)
+	if (wm <= 0)
 		return;
 	(void)kill(wm, SIGTERM);
 	for (i = 0; i < 100 && alive(); i++)
@@ -659,7 +659,8 @@ user_legs(void)
 	reap(lk);
 
 	/* Its keys are the band's, so the reload is SIGHUP's. */
-	check(kill(wm, SIGHUP) == 0 && seen(log, "reloading config", 0) &&
+	check(wm > 0 && kill(wm, SIGHUP) == 0 &&
+	    seen(log, "reloading config", 0) &&
 	    shot("HEADLESS-1", "reload", p, sizeof(p)) == 0 &&
 	    any(p, AMBER, STRIP) && lines(log, "dismissed") == 0,
 	    "a reload keeps the alert that waits");
@@ -748,7 +749,8 @@ relaunch_legs(void)
 	    "wayland_output_width\t= 1280\n"
 	    "wayland_output_height\t= 800\n", d, t);
 	pid = live_pid(log);
-	check(write_file(conf, text) == 0 && kill(wm, SIGHUP) == 0 &&
+	check(write_file(conf, text) == 0 && wm > 0 &&
+	    kill(wm, SIGHUP) == 0 &&
 	    seen(log, "reloading config", 0) && pid > 1 &&
 	    kill(pid, SIGKILL) == 0 &&
 	    seen(log, "session live: .*session gone", 1),
