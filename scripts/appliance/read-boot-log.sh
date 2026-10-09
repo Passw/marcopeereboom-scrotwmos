@@ -135,7 +135,7 @@ if [ -d "$W/swm/log" ] && [ -n "$(ls -A "$W/swm/log")" ]; then
 	echo "read-boot-log: copied to $OUTDIR:"
 	ls -la "$W/swm/log"
 else
-	echo "read-boot-log: no boot logs on swmdata (boot_log off, or no clean poweroff yet)"
+	echo "read-boot-log: no boot logs on swmdata (no boot of this world's dom0 yet)"
 fi
 if [ -n "${READ_HOME:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \

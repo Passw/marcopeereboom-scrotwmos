@@ -291,4 +291,13 @@ int	monitor_battery(const char *sysroot, long long now);
 int	monitor_fans(const char *sysroot, long long now,
 	    struct helper_fan_status *out);
 
+/*
+ * The dom0's log on swmdata (privsep.c), the monitor's and its
+ * unit test's: open rotates dir's boot-N.log, opens boot-0.log O_APPEND |
+ * O_SYNC and writes what kmsg holds, 0 or -1; more appends what kmsg has
+ * had since, and with end closes both.
+ */
+int	monitor_boot_log_open(const char *dir, const char *kmsg);
+void	monitor_boot_log_more(int end);
+
 #endif /* _SESSION_PRIVSEP_H_ */

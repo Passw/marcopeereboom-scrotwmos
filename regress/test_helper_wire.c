@@ -31,7 +31,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
 #include <stdio.h>
@@ -45,6 +47,7 @@ static int	fail_count;
 static void	test_battery(void);	/* at the end */
 static void	test_fans(void);	/* at the end */
 static void	test_fan_status(void);	/* at the end */
+static void	test_boot_log(void);	/* at the end */
 
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
@@ -1627,6 +1630,7 @@ main(void)
 	test_battery();
 	test_fans();
 	test_fan_status();
+	test_boot_log();
 	test_sleep();
 	test_device_wire();
 	test_device();
@@ -1926,4 +1930,114 @@ test_fan_status(void)
 	ASSERT(privsep_fan_status(&s) == -1 && s.n == 0,
 	    "no monitor: -1 and nothing");
 	PASS("test_fan_status");
+}
+
+/*
+ * The dom0's log on swmdata: open rotates boot-0..3 to 1..4
+ * (boot-4 gone) and writes into boot-0.log what the kernel log held; a
+ * record that comes after is in the file once more reads it -- before
+ * any close, which a crash or a power loss would never reach -- and the
+ * file is open O_APPEND | O_SYNC.  After the end nothing more is read.
+ * The kernel log is a file here: each read is its next bytes.
+ */
+static void
+test_boot_log(void)
+{
+	char		 r[] = "/tmp/test_boot_log.XXXXXX";
+	char		 dir[PATH_MAX], kmsg[PATH_MAX], p[PATH_MAX + 16];
+	char		 buf[512], v[64], fdinfo[PATH_MAX];
+	struct dirent	*de;
+	DIR		*d;
+	FILE		*f;
+	ssize_t		 n;
+	unsigned long	 flags = 0;
+	int		 fd, synced = 0;
+
+	if (mkdtemp(r) == NULL) {
+		fprintf(stderr, "FAIL test_boot_log: a temp dir\n");
+		fail_count++;
+		return;
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/log", r);
+	(void)snprintf(kmsg, sizeof(kmsg), "%s/kmsg", r);
+	ASSERT(fake_sys(r, "log/boot-0.log", "boot zero") == 0 &&
+	    fake_sys(r, "log/boot-3.log", "boot three") == 0 &&
+	    fake_sys(r, "log/boot-4.log", "boot four") == 0 &&
+	    fake_sys(r, "kmsg", "6,1,0,-;the first") == 0,
+	    "the logs before and the kernel log");
+	ASSERT(monitor_boot_log_open(dir, kmsg) == 0, "open");
+	ASSERT(fake_get(r, "log/boot-1.log", v, sizeof(v)) == 0 &&
+	    strcmp(v, "boot zero") == 0 &&
+	    fake_get(r, "log/boot-4.log", v, sizeof(v)) == 0 &&
+	    strcmp(v, "boot three") == 0,
+	    "the boots before rotated, the oldest gone");
+	ASSERT(fake_get(r, "log/boot-0.log", v, sizeof(v)) == 0 &&
+	    strcmp(v, "6,1,0,-;the first") == 0,
+	    "boot-0.log has what the kernel log held");
+
+	/* Its fd's flags, from /proc: append and sync. */
+	if ((d = opendir("/proc/self/fd")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			(void)snprintf(p, sizeof(p), "/proc/self/fd/%s",
+			    de->d_name);
+			n = readlink(p, buf, sizeof(buf) - 1);
+			if (n <= 0)
+				continue;
+			buf[n] = '\0';
+			if (strstr(buf, "/log/boot-0.log") == NULL)
+				continue;
+			(void)snprintf(fdinfo, sizeof(fdinfo),
+			    "/proc/self/fdinfo/%s", de->d_name);
+			if ((f = fopen(fdinfo, "r")) != NULL) {
+				while (fgets(buf, sizeof(buf), f) != NULL)
+					if (sscanf(buf, "flags: %lo", &flags) ==
+					    1)
+						break;
+				(void)fclose(f);
+			}
+			synced = (flags & O_APPEND) && (flags & O_SYNC) ==
+			    O_SYNC;
+		}
+		(void)closedir(d);
+	}
+	ASSERT(synced, "boot-0.log is open O_APPEND | O_SYNC");
+
+	/* A record after: in the file at the next read, nothing closed. */
+	if ((f = fopen(kmsg, "a")) != NULL) {
+		(void)fputs("6,2,0,-;the second\n", f);
+		(void)fclose(f);
+	}
+	monitor_boot_log_more(0);
+	(void)snprintf(p, sizeof(p), "%s/boot-0.log", dir);
+	n = -1;
+	if ((fd = open(p, O_RDONLY)) >= 0) {
+		n = read(fd, buf, sizeof(buf) - 1);
+		(void)close(fd);
+	}
+	buf[n > 0 ? n : 0] = '\0';
+	ASSERT(strcmp(buf, "6,1,0,-;the first\n6,2,0,-;the second\n") == 0,
+	    "a record that came after is in the file, before any close");
+
+	/* The end reads the rest; after it, nothing. */
+	if ((f = fopen(kmsg, "a")) != NULL) {
+		(void)fputs("6,3,0,-;the third\n", f);
+		(void)fclose(f);
+	}
+	monitor_boot_log_more(1);
+	if ((f = fopen(kmsg, "a")) != NULL) {
+		(void)fputs("6,4,0,-;the fourth\n", f);
+		(void)fclose(f);
+	}
+	monitor_boot_log_more(0);
+	n = -1;
+	if ((fd = open(p, O_RDONLY)) >= 0) {
+		n = read(fd, buf, sizeof(buf) - 1);
+		(void)close(fd);
+	}
+	buf[n > 0 ? n : 0] = '\0';
+	ASSERT(strstr(buf, "the third") != NULL &&
+	    strstr(buf, "the fourth") == NULL,
+	    "the end reads the rest, and nothing after it");
+	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	PASS("test_boot_log");
 }

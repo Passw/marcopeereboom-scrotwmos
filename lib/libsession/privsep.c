@@ -1046,18 +1046,16 @@ monitor_battery(const char *sysroot, long long now)
 /*
  * The dom0's log: PID 1 points every
  * stderr at /dev/kmsg, and this reads it back, one record a read, for
- * the save below and the F3 panel's LOG_TAIL.  fn has each record; a
- * record overwritten under the reader (EPIPE) is skipped.
+ * the log on swmdata below and the F3 panel's LOG_TAIL.  fn has each
+ * record kfd holds now, from where kfd last read; a record overwritten
+ * under the reader (EPIPE) is skipped.
  */
 static void
-monitor_kmsg_each(void (*fn)(char *, size_t, void *), void *arg)
+monitor_kmsg_read(int kfd, void (*fn)(char *, size_t, void *), void *arg)
 {
 	char	rec[8192];
 	ssize_t	n;
-	int	kfd;
 
-	if ((kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
-		return;
 	for (;;) {
 		n = read(kfd, rec, sizeof(rec) - 1);
 		if (n < 0 && errno == EPIPE)
@@ -1067,6 +1065,17 @@ monitor_kmsg_each(void (*fn)(char *, size_t, void *), void *arg)
 		rec[n] = '\0';
 		fn(rec, (size_t)n, arg);
 	}
+}
+
+/* Every record the kernel log holds, from its start. */
+static void
+monitor_kmsg_each(void (*fn)(char *, size_t, void *), void *arg)
+{
+	int	kfd;
+
+	if ((kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
+		return;
+	monitor_kmsg_read(kfd, fn, arg);
 	(void)close(kfd);
 }
 
@@ -1094,15 +1103,22 @@ kmsg_user_text(char *rec)
 }
 
 /*
- * The save: at the monitor's exit tail, before poweroff or reboot, the
- * whole kernel log to /swmdata/log/boot-0.log, the last MONITOR_BOOT_LOGS
- * boots kept and the older rotated out, so
- * a metal box with no serial console leaves its record behind.  PID 1
- * alone: a dev run's monitor never writes the host.  Best effort: a
- * failure only loses the log.
+ * The log: PID 1's, on swmdata, the last MONITOR_BOOT_LOGS boots kept
+ * and the older rotated out, so a metal box
+ * with no serial console leaves its record behind.  At the loop's start,
+ * with swmdata mounted (monitor_time_dir open), the boots before are
+ * rotated, boot-0.log is opened O_APPEND | O_SYNC, the kernel log so far
+ * is written to it, and each record after as the loop hears it: a
+ * crash or a power loss keeps every line but the one being written.  At
+ * the end the rest, then both closed, before swmdata is unmounted.  A
+ * dev run's monitor never writes the host.  Best effort: a failure only
+ * loses the log.
  */
 #define MONITOR_BOOT_LOG_DIR	SESSION_SWMDATA_ROOT "/log"
 #define MONITOR_BOOT_LOGS	5
+
+static int	monitor_log_fd = -1;	/* boot-0.log, appended */
+static int	monitor_kmsg_fd = -1;	/* the kernel log, read for it */
 
 static void
 monitor_boot_log_write(char *rec, size_t n, void *arg)
@@ -1115,33 +1131,48 @@ monitor_boot_log_write(char *rec, size_t n, void *arg)
 	}
 }
 
-static void
-monitor_boot_log_save(void)
+int
+monitor_boot_log_open(const char *dir, const char *kmsg)
 {
-	char	from[64], to[64];
-	int	i, lfd;
+	char	from[PATH_MAX], to[PATH_MAX];
+	int	i;
 
-	if (getpid() != 1)
-		return;
-	if (mkdir(MONITOR_BOOT_LOG_DIR, 0700) != 0 && errno != EEXIST)
-		return;
+	if (mkdir(dir, 0700) != 0 && errno != EEXIST)
+		return (-1);
 	for (i = MONITOR_BOOT_LOGS - 1; i > 0; i--) {
-		(void)snprintf(from, sizeof(from), "%s/boot-%d.log",
-		    MONITOR_BOOT_LOG_DIR, i - 1);
-		(void)snprintf(to, sizeof(to), "%s/boot-%d.log",
-		    MONITOR_BOOT_LOG_DIR, i);
+		(void)snprintf(from, sizeof(from), "%s/boot-%d.log", dir,
+		    i - 1);
+		(void)snprintf(to, sizeof(to), "%s/boot-%d.log", dir, i);
 		(void)rename(from, to);
 	}
-	(void)snprintf(to, sizeof(to), "%s/boot-0.log", MONITOR_BOOT_LOG_DIR);
-	lfd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
-	    0600);
-	if (lfd < 0)
-		return;
-	monitor_kmsg_each(monitor_boot_log_write, &lfd);
-	if (lfd >= 0) {
-		(void)fsync(lfd);
-		(void)close(lfd);
+	(void)snprintf(to, sizeof(to), "%s/boot-0.log", dir);
+	if ((monitor_log_fd = open(to, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_APPEND | O_SYNC | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	if ((monitor_kmsg_fd = open(kmsg, O_RDONLY | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		(void)close(monitor_log_fd);
+		monitor_log_fd = -1;
+		return (-1);
 	}
+	monitor_boot_log_more(0);
+	return (0);
+}
+
+void
+monitor_boot_log_more(int end)
+{
+	if (monitor_kmsg_fd < 0)
+		return;
+	monitor_kmsg_read(monitor_kmsg_fd, monitor_boot_log_write,
+	    &monitor_log_fd);
+	if (!end && monitor_log_fd >= 0)
+		return;
+	(void)close(monitor_kmsg_fd);
+	monitor_kmsg_fd = -1;
+	if (monitor_log_fd >= 0)
+		(void)close(monitor_log_fd);
+	monitor_log_fd = -1;
 }
 
 /* LOG_TAIL's ring: the last HELPER_LOG_LINES user records. */
@@ -4435,7 +4466,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
     int async_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[8];
+	struct pollfd		pfd[9];
 	struct helper_cmd	cmd;
 	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
@@ -4451,6 +4482,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * crypt swmdata.
 	 */
 	monitor_time_boot();
+	/* swmdata mounted: the log, as it comes. */
+	if (getpid() == 1 && monitor_time_dir != -1)
+		(void)monitor_boot_log_open(MONITOR_BOOT_LOG_DIR, "/dev/kmsg");
 	seat_client = -1;
 
 	/*
@@ -4654,9 +4688,13 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[7].fd = monitor_take.ch;
 		pfd[7].events = POLLIN;
 		pfd[7].revents = 0;
+		/* The kernel log's new records, for the log on swmdata. */
+		pfd[8].fd = monitor_kmsg_fd;	/* -1 => poll ignores it */
+		pfd[8].events = POLLIN;
+		pfd[8].revents = 0;
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
-		nfds = poll(pfd, 8, trunk_wait);
+		nfds = poll(pfd, 9, trunk_wait);
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -4690,6 +4728,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 * monitor (allow_hotplug=1, or a wake's window). */
 		if (uevent_fd >= 0 && (pfd[3].revents & POLLIN))
 			uevent_relay_pump();
+
+		/* The kernel log's new records, appended to its log. */
+		if (pfd[8].fd >= 0 && (pfd[8].revents & (POLLIN | POLLERR)))
+			monitor_boot_log_more(0);
 
 		/*
 		 * The trunk's control end hung up while an ADD waited: the
@@ -4893,7 +4935,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	if (monitor_time_dir != -1)
 		(void)close(monitor_time_dir);	/* else swmdata stays busy */
 	monitor_time_dir = -1;
-	monitor_boot_log_save();
+	monitor_boot_log_more(1);
 
 	/*
 	 * The sessions are down: unmount the share and the crypt disks

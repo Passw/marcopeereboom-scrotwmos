@@ -46,6 +46,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +56,7 @@
 #include "e2e.h"
 #include "tally.h"
 
-#define PLAN		3
+#define PLAN		4
 #define RUN_MS		(600 * 1000)
 #define STOP_MS		10000
 
@@ -132,7 +133,7 @@ copy_file(const char *from, const char *to)
 
 static int
 run(const char *qc, const char *img, const char *user, const char *pass,
-    const char *ovmf)
+    const char *ovmf, const char *log, int cut)
 {
 	static char	 pathenv[4096], passenv[256];
 	char		*envp[] = { pathenv, passenv, NULL };
@@ -145,7 +146,7 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		"--done", "session decoy: handshake ok",
 		"--nogo", "launch failed",
 		"--timeout", "300", "--settle", "12", "--wait", "10",
-		"--powerdown",
+		cut ? NULL : "--powerdown",
 		NULL
 	};
 	struct e2e_child	 c;
@@ -159,9 +160,9 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		tally_detail("PATH or the password too long");
 		return (-1);
 	}
-	if ((out = open(logp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+	if ((out = open(log, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
 	    0600)) == -1) {
-		tally_detail("%s: %s", logp, strerror(errno));
+		tally_detail("%s: %s", log, strerror(errno));
 		return (-1);
 	}
 	memset(&c, 0, sizeof(c));
@@ -200,12 +201,67 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 	return (WEXITSTATUS(st));
 }
 
+/*
+ * The boot logs off img's swmdata into out, by read-boot-log.sh as root
+ * (the world's credential opens swmdata, read-only): 0, or -1.  The
+ * password goes in the environment, never on an argv.
+ */
+static int
+read_logs(const char *img, const char *user, const char *pass,
+    const char *out)
+{
+	char	cmd[1024];
+	int	st;
+
+	if (snprintf(cmd, sizeof(cmd), "sudo -n --preserve-env=SWM_WPASS sh "
+	    "'%s' '%s' '%s' '%s' >/dev/null 2>&1",
+	    env_or("READ_BOOT_LOG", "../scripts/appliance/read-boot-log.sh"),
+	    img, user, out) >= (int)sizeof(cmd) ||
+	    setenv("SWM_WPASS", pass, 1) != 0)
+		return (-1);
+	st = system(cmd);
+	(void)unsetenv("SWM_WPASS");
+	return (st == 0 ? 0 : -1);
+}
+
+/* A file whole, NUL-terminated, into *buf (the caller frees): 0, or -1. */
+static int
+slurp(const char *path, char **buf)
+{
+	struct stat	st;
+	ssize_t		n;
+	int		fd;
+
+	*buf = NULL;
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	if (fstat(fd, &st) != 0 || (*buf = malloc((size_t)st.st_size +
+	    1)) == NULL ||
+	    (n = read(fd, *buf, (size_t)st.st_size)) != st.st_size) {
+		(void)close(fd);
+		free(*buf);
+		*buf = NULL;
+		return (-1);
+	}
+	(*buf)[n] = '\0';
+	(void)close(fd);
+	return (0);
+}
+
+/* nftw's: each file and directory of the run's, removed. */
+static int
+rm_one(const char *path, const struct stat *sb, int flag, struct FTW *f)
+{
+	(void)sb;
+	(void)flag;
+	(void)f;
+	return (remove(path) != 0 ? -1 : 0);
+}
+
 static void
 cleanup(void)
 {
-	(void)unlink(logp);
-	(void)unlink(varsp);
-	if (rmdir(dir) != 0)
+	if (nftw(dir, rm_one, 8, FTW_DEPTH | FTW_PHYS) != 0)
 		printf("  left %s: %s\n", dir, strerror(errno));
 }
 
@@ -214,8 +270,10 @@ main(int argc, char *argv[])
 {
 	struct e2e_log	 l;
 	const char	*qc, *img, *user, *pass, *ovmf, *vars;
+	char		 la[64], lb[64], lcut[64], lafter[64], p[96];
+	char		*a0 = NULL, *b1 = NULL, *b2 = NULL;
 	long		 d, o, s;
-	int		 rc;
+	int		 rc, ok;
 
 	tally_plan(PLAN);
 	e2e_signals();
@@ -257,7 +315,7 @@ main(int argc, char *argv[])
 	}
 	printf("=== power-off: %s, log %s ===\n", img, logp);
 	fflush(stdout);
-	rc = run(qc, img, user, pass, ovmf);
+	rc = run(qc, img, user, pass, ovmf, logp, 0);
 
 	if (e2e_log_open(&l, logp) != 0) {
 		printf("FAIL: %s: %s\n", logp, strerror(errno));
@@ -283,6 +341,43 @@ main(int argc, char *argv[])
 		e2e_log_show(&l, "qemu_console|qemu-system", 0, 10);
 
 	e2e_log_close(&l);
+
+	/*
+	 * D: the log on swmdata as it comes.  The logs read after
+	 * that clean power-off (a); a boot cut at the session's handshake --
+	 * qemu ended, no shutdown -- and a clean one after it, whose mount
+	 * replays swmdata's journal; the logs read again (b).  The cut boot
+	 * rotated at its start and wrote as it ran: b's boot-1.log is its
+	 * own, past the handshake, and b's boot-2.log is a's boot-0.log.  A
+	 * log written only at the exit loses the cut boot whole: b's boot-1
+	 * would be a's boot-0.
+	 */
+	(void)snprintf(la, sizeof(la), "%s/a", dir);
+	(void)snprintf(lb, sizeof(lb), "%s/b", dir);
+	(void)snprintf(lcut, sizeof(lcut), "%s/cut.log", dir);
+	(void)snprintf(lafter, sizeof(lafter), "%s/after.log", dir);
+	(void)snprintf(p, sizeof(p), "%s/boot-0.log", la);
+	ok = rc == 0 && read_logs(img, user, pass, la) == 0 &&
+	    slurp(p, &a0) == 0;
+	ok = ok && run(qc, img, user, pass, ovmf, lcut, 1) >= 0 &&
+	    run(qc, img, user, pass, ovmf, lafter, 0) == 0 &&
+	    read_logs(img, user, pass, lb) == 0;
+	(void)snprintf(p, sizeof(p), "%s/boot-1.log", lb);
+	ok = ok && slurp(p, &b1) == 0;
+	(void)snprintf(p, sizeof(p), "%s/boot-2.log", lb);
+	ok = ok && slurp(p, &b2) == 0;
+	if (!tally_check(ok && strcmp(b2, a0) == 0 && strcmp(b1, a0) != 0 &&
+	    strstr(b1, "session decoy: handshake ok") != NULL,
+	    "D: a boot cut at the handshake kept its log on swmdata, its "
+	    "lines past the handshake"))
+		tally_detail("read: %s; boot-2 is a's boot-0: %s; boot-1 has "
+		    "the handshake: %s", ok ? "yes" : "no",
+		    ok && strcmp(b2, a0) == 0 ? "yes" : "no",
+		    ok && strstr(b1, "session decoy: handshake ok") != NULL ?
+		    "yes" : "no");
+	free(a0);
+	free(b1);
+	free(b2);
 	rc = tally_done();
 	if (rc == 0)
 		cleanup();
