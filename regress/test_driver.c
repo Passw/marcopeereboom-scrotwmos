@@ -182,6 +182,28 @@ find_helper(const char *name)
 }
 
 /*
+ * ignore_term's readiness byte: it is past execve, its TERM ignored.  On
+ * a miss the helper is killed and reaped here: a failed test leaves no
+ * pid behind that TERM cannot end.
+ */
+static int
+helper_ready(pid_t pid, int fd)
+{
+	struct pollfd	pfd;
+	char		b;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 5000) == 1 && read(fd, &b, 1) == 1 && b == 'R')
+		return (1);
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, NULL, 0);
+	(void)close(fd);
+	return (0);
+}
+
+/*
  * The KILL escalation, observed.  Every well-behaved daemon dies on
  * TERM, so without a target that refuses, deleting the SIGKILL path
  * passes every suite.  ignore_term refuses: destroy must ride out
@@ -222,17 +244,7 @@ test_none_kill_escalation(void)
 	 * its fork-to-exec window, where the default action still
 	 * rules and the escalation never gets its stubborn target.
 	 */
-	{
-		struct pollfd	pfd;
-		char		b;
-
-		pfd.fd = cfg.bus_fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		ASSERT(poll(&pfd, 1, 5000) == 1, "helper never came up");
-		ASSERT(read(cfg.bus_fd, &b, 1) == 1 && b == 'R',
-		    "helper readiness byte");
-	}
+	ASSERT(helper_ready(pid, cfg.bus_fd), "helper never came up");
 
 	(void)alarm(30);	/* a hung escalation is a FAIL, not a hang */
 	ASSERT(clock_gettime(CLOCK_MONOTONIC, &t0) == 0, "clock_gettime");
@@ -250,6 +262,68 @@ test_none_kill_escalation(void)
 
 	(void)close(cfg.bus_fd);
 	PASS("none_kill_escalation");
+}
+
+/*
+ * The compositor blocks TERM, HUP, INT and CHLD for its signalfd
+ * sources, and a blocked mask outlives fork and execve.  The daemon
+ * must start with none blocked, or none_destroy's TERM never lands
+ * and the compositor's event loop sits out the whole timeout (the
+ * compositor e2e's junk session: nineteen seconds frozen).
+ */
+static void
+test_none_daemon_mask_clear(void)
+{
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	sigset_t			 block, old;
+	const char			*daemon;
+	char				 path[64], line[128];
+	unsigned long long		 blk = ~0ULL;
+	FILE				*f;
+	pid_t				 pid;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	daemon = find_helper("ignore_term");
+	if (daemon == NULL) {
+		SKIP("none_daemon_mask_clear (ignore_term not found)");
+		return;
+	}
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "mask";
+	cfg.rootfs = "/";
+	cfg.daemon_path = daemon;
+	cfg.net = SESSION_NET_HOST;
+
+	sigemptyset(&block);
+	sigaddset(&block, SIGTERM);
+	sigaddset(&block, SIGHUP);
+	sigaddset(&block, SIGINT);
+	sigaddset(&block, SIGCHLD);
+	ASSERT(sigprocmask(SIG_BLOCK, &block, &old) == 0, "sigprocmask");
+	pid = d->create(&cfg);
+	(void)sigprocmask(SIG_SETMASK, &old, NULL);
+	ASSERT(pid > 0, "create returned <= 0");
+
+	/* After the readiness byte the helper is past execve. */
+	ASSERT(helper_ready(pid, cfg.bus_fd), "helper never came up");
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	f = fopen(path, "r");
+	if (f != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL)
+			if (sscanf(line, "SigBlk: %llx", &blk) == 1)
+				break;
+		(void)fclose(f);
+	}
+	(void)d->destroy(pid, cfg.name, 300);
+	(void)close(cfg.bus_fd);
+
+	ASSERT(blk == 0, "the daemon kept the compositor's blocked signals");
+	PASS("none_daemon_mask_clear");
 }
 
 /*
@@ -605,6 +679,7 @@ main(void)
 	test_none_get_bus_fd_before_create();
 	test_none_lifecycle();
 	test_none_kill_escalation();
+	test_none_daemon_mask_clear();
 	test_none_destroy_reaped();
 	test_container_destroy_reaped();
 

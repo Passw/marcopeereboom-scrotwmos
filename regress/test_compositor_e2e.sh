@@ -612,10 +612,11 @@ printf 'bar_enabled\t= 0\nbogus_key\t= 1\n' > "$CWORK/bad.conf"
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
     XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/bad.conf" \
     > "$CWORK/bad.log" 2>&1 && _brc=0 || _brc=$?
-# errx(1), asserted exactly: timeout(1) exits 124 when it has to kill a
-# process, and 124 is also non-zero, so "-ne 0" would pass a compositor
-# that printed the refusal and then hung.
-if [ "$_brc" -eq 1 ] &&
+# config_fatal's PRIVSEP_EXIT_CONFIG (122, lib/libsession/privsep.h: the
+# monitor powers off on it), asserted exactly: timeout(1) exits 124 when
+# it has to kill a process, and 124 is also non-zero, so "-ne 0" would
+# pass a compositor that printed the refusal and then hung.
+if [ "$_brc" -eq 122 ] &&
     grep -q 'line 2: unknown option: bogus_key' "$CWORK/bad.log" &&
     grep -q 'refusing to start' "$CWORK/bad.log" &&
     ! grep -q 'Running on Wayland display' "$CWORK/bad.log" &&
@@ -635,14 +636,14 @@ printf 'first_bogus\t= 1\nbar_enabled\t= 0\nsecond_bogus\t= 2\n' \
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
     XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/two.conf" \
     > "$CWORK/two.log" 2>&1 && _trc=0 || _trc=$?
-if [ "$_trc" -eq 1 ] &&
+if [ "$_trc" -eq 122 ] &&
     grep -q 'line 1: unknown option: first_bogus' "$CWORK/two.log" &&
     ! grep -q 'second_bogus' "$CWORK/two.log"; then
 	pass "the parse stops at the first bad line and never reaches the second"
 else
 	echo "    exit=$_trc"
 	sed 's/^/    /' "$CWORK/two.log" | tail -4
-	fail "the parse ran past the first bad line, or did not exit 1"
+	fail "the parse ran past the first bad line, or did not exit 122"
 fi
 
 # The host is a routing target, not a session.  A session_* key on the
@@ -653,7 +654,7 @@ printf 'bar_enabled\t= 0\nsession_isolation[host]\t= container\n' \
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
     XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/host.conf" \
     > "$CWORK/host.log" 2>&1 && _hrc=0 || _hrc=$?
-if [ "$_hrc" -eq 1 ] &&
+if [ "$_hrc" -eq 122 ] &&
     grep -q "reserved for the host" "$CWORK/host.log" &&
     ! grep -q 'Running on Wayland display' "$CWORK/host.log"; then
 	pass "a session_* key on the reserved host name refuses to start"
@@ -734,7 +735,7 @@ fi
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
     XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nosuch.conf" \
     > "$CWORK/named.log" 2>&1 && _nrc=0 || _nrc=$?
-if [ "$_nrc" -eq 1 ] &&
+if [ "$_nrc" -eq 122 ] &&
     grep -q 'refusing to start' "$CWORK/named.log" &&
     ! grep -q 'Running on Wayland display' "$CWORK/named.log"; then
 	pass "a config named with -f and not there refuses to start"

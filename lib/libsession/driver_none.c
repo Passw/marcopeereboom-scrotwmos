@@ -150,6 +150,8 @@ none_create(struct session_config *cfg)
 	}
 
 	if (pid == 0) {
+		sigset_t	empty;
+
 		/* Child: close compositor's end. */
 		(void)close(sv[0]);
 		cfg->bus_fd = sv[1];
@@ -168,6 +170,17 @@ none_create(struct session_config *cfg)
 		}
 		if (session_bus_argv(cfg, argv, argbuf, sizeof(argbuf)) != 0)
 			_exit(SESSION_EXIT_FDSETUP);
+
+		/*
+		 * The compositor keeps its signals blocked for its
+		 * signalfd sources (wl_event_loop_add_signal), and a mask
+		 * outlives execve: the daemon would never see the TERM
+		 * none_destroy() sends, and the compositor would sit in
+		 * its timeout.  Reset, as the other drivers' child does
+		 * (session.c).
+		 */
+		sigemptyset(&empty);
+		(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 		execve(cfg->daemon_path, argv, envp);
 		_exit(SESSION_EXIT_EXEC);
 	}

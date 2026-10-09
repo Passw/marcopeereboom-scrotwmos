@@ -1235,10 +1235,10 @@ EOF
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$CDIR" \
     "$SWM_WL" -f "$CDIR/swm.conf" > "$CDIR/out.log" 2>&1
 _crc=$?
-# errx(1), not merely non-zero: timeout(1) exits 124 when it kills a
-# process, and 124 is non-zero, so "-ne 0" would let a compositor that
-# printed the refusal and then failed to exit pass a case whose whole
-# property is that it exits.
+# config_fatal's 122 (PRIVSEP_EXIT_CONFIG), not merely non-zero:
+# timeout(1) exits 124 when it kills a process, and 124 is non-zero, so
+# "-ne 0" would let a compositor that printed the refusal and then failed
+# to exit pass a case whose whole property is that it exits.
 if [ "$_crc" -eq 122 ] && \
     grep -q "share session_uid .*; give each its own" "$CDIR/out.log" && \
     ! grep -q 'session vm1: launched' "$CDIR/out.log" && \
