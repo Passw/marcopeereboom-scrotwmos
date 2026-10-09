@@ -133,23 +133,6 @@ struct swm_strut {
 };
 SLIST_HEAD(swm_strut_list, swm_strut);
 
-/* --- Color --------------------------------------------------------------- */
-
-/* SWM_S_COLOR_* enum is in swm_internal.h (shared with libswm config). */
-
-struct swm_color {
-	uint16_t	r;
-	uint16_t	g;
-	uint16_t	b;
-	uint16_t	a;
-	uint16_t	r_orig;
-	uint16_t	g_orig;
-	uint16_t	b_orig;
-	uint32_t	pixel;
-	XftColor	xft_color;
-	bool		manual;
-};
-
 /* --- Extended X11 screen ------------------------------------------------- */
 
 /*
@@ -171,11 +154,6 @@ struct x11_screen {
 
 	struct swm_stack_list	stack;
 	struct swm_strut_list	struts;
-
-	struct {
-		struct swm_color	**colors;
-		int			count;
-	} c[SWM_S_COLOR_MAX];
 
 	uint8_t			depth;
 	xcb_timestamp_t		rate;
@@ -526,7 +504,6 @@ void		 spawn_custom(struct swm_screen *, union swm_arg *,
 void		 spawn_select(struct swm_region *, union swm_arg *,
 		     const char *, pid_t *);
 void		 print_win_geom(xcb_window_t);
-void		 setup_colors(struct swm_screen *);
 void		 update_debug(struct swm_screen *);
 void		 debug_refresh(struct swm_win *);
 const char	*get_wm_state_label(uint32_t);
@@ -537,7 +514,7 @@ struct swm_region *region_under(struct swm_screen *, int, int);
 struct swm_region *get_pointer_region(struct swm_screen *);
 void		 focus_window_region(xcb_window_t);
 uint32_t	 getcolorpixel(struct swm_screen *, int, int);
-XftColor	*getcolorxft(struct swm_screen *, int, int);
+XftColor	*getcolorxft(struct swm_screen *, int, int, XftColor *);
 xcb_window_t	 get_input_focus(void);
 void		 set_input_focus(xcb_window_t, bool);
 void		 kill_refs(struct swm_win *);
@@ -651,14 +628,12 @@ void		 spawn(int, union swm_arg *, unsigned int);
 void		 quit(struct swm_screen *, union swm_arg *, int);
 void		 restart(struct swm_screen *, union swm_arg *, int);
 void		 reload(struct swm_screen *, union swm_arg *, int);
-/* x11_conf.c helpers */
-void		 setscreencolor(struct swm_screen *, const char *, int, int);
-void		 freecolortype(struct swm_screen *, int);
+/* x11_conf.c: the color ops libswm asks of the backend */
+int		 x11_color_lookup(struct swm_screen *, const char *,
+		     struct swm_color *);
+int		 x11_color_pixel(struct swm_screen *, struct swm_color *);
 
 /* Backend config handlers (resolve libswm extern refs) */
-int		 setconfcolor(uint8_t, const char *, const char *, int, char **);
-int		 setconfcolorlist(uint8_t, const char *, const char *, int,
-		     char **);
 int		 setconfregion(uint8_t, const char *, const char *, int, char **);
 int		 setautorun(uint8_t, const char *, const char *, int, char **);
 int		 setlayout(uint8_t, const char *, const char *, int, char **);

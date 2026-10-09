@@ -686,81 +686,57 @@ wl_win_from_node(struct wlr_scene_node *node)
 
 /* --- Window border management -------------------------------------------- */
 
-/*
- * Border colors: matches spectrwm defaults (red focus, gray unfocus).
- * Overridden by setconfcolor() (stubs.c) from color_focus/color_unfocus.
- *
- * Indexed by border_color_idx (SWM_BC_*) — 12 variants matching the
- * X11 backend: focused/urgent/unfocused × normal/maximized × tiled/free.
- */
-#define SWM_RED		{ 1.0f, 0.0f, 0.0f }
-#define SWM_GRAY	{ 0.533f, 0.533f, 0.533f }
-#define SWM_YELLOW	{ 1.0f, 1.0f, 0.0f }
-
-struct border_rgb	border_colors[SWM_BC_MAX] = {
-	[SWM_BC_FOCUS]			= SWM_RED,
-	[SWM_BC_FOCUS_MAX]		= SWM_YELLOW,
-	[SWM_BC_UNFOCUS]		= SWM_GRAY,
-	[SWM_BC_UNFOCUS_MAX]		= SWM_GRAY,
-	[SWM_BC_URGENT]			= SWM_RED,
-	[SWM_BC_URGENT_MAX]		= SWM_RED,
-	[SWM_BC_FOCUS_FREE]		= SWM_RED,
-	[SWM_BC_FOCUS_MAX_FREE]		= SWM_YELLOW,
-	[SWM_BC_UNFOCUS_FREE]		= SWM_GRAY,
-	[SWM_BC_UNFOCUS_MAX_FREE]	= SWM_GRAY,
-	[SWM_BC_URGENT_FREE]		= SWM_RED,
-	[SWM_BC_URGENT_MAX_FREE]	= SWM_RED,
-};
-
-#undef SWM_RED
-#undef SWM_GRAY
-#undef SWM_YELLOW
+/* No color (a slot the config emptied) is black, as swm-x11's pixel 0. */
+void
+color_float(const struct swm_color *c, float rgba[static 4])
+{
+	rgba[0] = c != NULL ? (float)c->r / 65535.0f : 0.0f;
+	rgba[1] = c != NULL ? (float)c->g / 65535.0f : 0.0f;
+	rgba[2] = c != NULL ? (float)c->b / 65535.0f : 0.0f;
+	rgba[3] = 1.0f;
+}
 
 /*
- * border_get_color: select the right border color for a window given
- * its focused/urgent/free/maximized state.  Priority: focused > urgent >
- * unfocused, each with maximized and free (floating) sub-variants,
- * matching spectrwm's X11 backend (x11_manage.c).
+ * border_get_color: the color slot for a window given its
+ * focused/urgent/free/maximized state.  Priority: focused > urgent >
+ * unfocused, each with maximized and free (floating) sub-variants, as
+ * swm-x11 (x11_manage.c); libswm's getcolor() falls an unset one back.
  */
-static const struct border_rgb *
+static int
 border_get_color(struct swm_win *w, bool focused)
 {
-	enum border_color_idx	idx;
-	bool			isfree, ismax;
+	bool	isfree, ismax;
 
 	isfree = win_free(w);
 	ismax = MAXIMIZED(w);
 
 	if (focused) {
 		if (isfree)
-			idx = ismax ? SWM_BC_FOCUS_MAX_FREE :
-			    SWM_BC_FOCUS_FREE;
-		else
-			idx = ismax ? SWM_BC_FOCUS_MAX : SWM_BC_FOCUS;
-	} else if (win_urgent(w)) {
-		if (isfree)
-			idx = ismax ? SWM_BC_URGENT_MAX_FREE :
-			    SWM_BC_URGENT_FREE;
-		else
-			idx = ismax ? SWM_BC_URGENT_MAX : SWM_BC_URGENT;
-	} else {
-		if (isfree)
-			idx = ismax ? SWM_BC_UNFOCUS_MAX_FREE :
-			    SWM_BC_UNFOCUS_FREE;
-		else
-			idx = ismax ? SWM_BC_UNFOCUS_MAX : SWM_BC_UNFOCUS;
+			return (ismax ? SWM_S_COLOR_FOCUS_MAXIMIZED_FREE :
+			    SWM_S_COLOR_FOCUS_FREE);
+		return (ismax ? SWM_S_COLOR_FOCUS_MAXIMIZED :
+		    SWM_S_COLOR_FOCUS);
 	}
-
-	return (&border_colors[idx]);
+	if (win_urgent(w)) {
+		if (isfree)
+			return (ismax ? SWM_S_COLOR_URGENT_MAXIMIZED_FREE :
+			    SWM_S_COLOR_URGENT_FREE);
+		return (ismax ? SWM_S_COLOR_URGENT_MAXIMIZED :
+		    SWM_S_COLOR_URGENT);
+	}
+	if (isfree)
+		return (ismax ? SWM_S_COLOR_UNFOCUS_MAXIMIZED_FREE :
+		    SWM_S_COLOR_UNFOCUS_FREE);
+	return (ismax ? SWM_S_COLOR_UNFOCUS_MAXIMIZED : SWM_S_COLOR_UNFOCUS);
 }
 
 void
 border_create(struct wl_win *ww)
 {
-	const struct border_rgb	*c = &border_colors[SWM_BC_UNFOCUS];
-	float			 color[4] = { c->r, c->g, c->b, 1.0f };
+	float			 color[4];
 	int			 i;
 
+	color_float(getcolor(&wscr.base, SWM_S_COLOR_UNFOCUS, 0), color);
 	for (i = 0; i < 4; i++) {
 		ww->border[i] = wlr_scene_rect_create(ww->scene_tree,
 		    1, 1, color);
@@ -778,8 +754,6 @@ border_update(struct wl_win *ww, bool focused)
 {
 	extern int		 border_width;
 	struct swm_win		*w = &ww->w;
-	const struct border_rgb	*c;
-	struct border_rgb	 sc;
 	float			 color[4];
 	int			 bw, i;
 
@@ -795,15 +769,17 @@ border_update(struct wl_win *ww, bool focused)
 		return;
 	}
 
-	c = border_get_color(w, focused);
+	color_float(getcolor(&wscr.base, border_get_color(w, focused), 0),
+	    color);
 
 	/*
 	 * Per-session color: a window whose workspace runs a session
 	 * with a color set carries it on its border, so which session
 	 * owns the workspace is visible at a glance and not only on the
 	 * one focused window.  Focused full, unfocused dimmed so focus
-	 * still reads.  Urgent keeps the global color: a demand for
-	 * attention must never be masked by the session hue.
+	 * still reads.  Urgent keeps color_urgent, which is
+	 * color_unfocus unless set (spectrwm's default): the session hue
+	 * never stands in for it.
 	 */
 	if (!win_urgent(w) && w->ws != NULL &&
 	    ws_spawn_session(w->ws) != NULL &&
@@ -811,16 +787,10 @@ border_update(struct wl_win *ww, bool focused)
 		uint32_t	argb = ws_spawn_session(w->ws)->color;
 		float		k = focused ? 1.0f : 0.5f;
 
-		sc.r = (float)((argb >> 16) & 0xff) / 255.0f * k;
-		sc.g = (float)((argb >> 8) & 0xff) / 255.0f * k;
-		sc.b = (float)(argb & 0xff) / 255.0f * k;
-		c = &sc;
+		color[0] = (float)((argb >> 16) & 0xff) / 255.0f * k;
+		color[1] = (float)((argb >> 8) & 0xff) / 255.0f * k;
+		color[2] = (float)(argb & 0xff) / 255.0f * k;
 	}
-
-	color[0] = c->r;
-	color[1] = c->g;
-	color[2] = c->b;
-	color[3] = 1.0f;
 
 	for (i = 0; i < 4; i++) {
 		if (ww->border[i] == NULL)
@@ -3663,6 +3633,23 @@ action_reload(void)
 }
 
 /*
+ * Slot c's first color as wmenu takes it, RRGGBB; the caller frees it.
+ * No color is black, as color_float() has it.
+ */
+static char *
+wmenu_color(struct swm_screen *s, int c)
+{
+	struct swm_color	*color;
+	char			*str;
+
+	color = getcolor(s, c, 0);
+	if (asprintf(&str, "%02x%02x%02x", color ? color->r >> 8 : 0,
+	    color ? color->g >> 8 : 0, color ? color->b >> 8 : 0) == -1)
+		err(1, "wmenu_color: asprintf");
+	return (str);
+}
+
+/*
  * spawn_expand: expand $variables in spawn arguments.
  *
  * Matches spectrwm's spawn_expand() — substitutes $bar_font,
@@ -3677,10 +3664,6 @@ static int
 spawn_expand(struct spawn_prog *prog, char ***ret_args)
 {
 	extern bool		 bar_at_bottom;
-	extern uint8_t		 bar_bg_r, bar_bg_g, bar_bg_b;
-	extern uint8_t		 bar_fg_r, bar_fg_g, bar_fg_b;
-	extern uint8_t		 bar_bg_sel_r, bar_bg_sel_g, bar_bg_sel_b;
-	extern uint8_t		 bar_fg_sel_r, bar_fg_sel_g, bar_fg_sel_b;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 	int			 i, c;
@@ -3717,21 +3700,15 @@ spawn_expand(struct spawn_prog *prog, char ***ret_args)
 					err(1, "spawn_expand: asprintf");
 			}
 		} else if (strcasecmp(ap, "$bar_color") == 0) {
-			if (asprintf(&real_args[c], "%02x%02x%02x",
-			    bar_bg_r, bar_bg_g, bar_bg_b) == -1)
-				err(1, "spawn_expand: asprintf");
+			real_args[c] = wmenu_color(s, SWM_S_COLOR_BAR);
 		} else if (strcasecmp(ap, "$bar_font_color") == 0) {
-			if (asprintf(&real_args[c], "%02x%02x%02x",
-			    bar_fg_r, bar_fg_g, bar_fg_b) == -1)
-				err(1, "spawn_expand: asprintf");
+			real_args[c] = wmenu_color(s, SWM_S_COLOR_BAR_FONT);
 		} else if (strcasecmp(ap, "$bar_color_selected") == 0) {
-			if (asprintf(&real_args[c], "%02x%02x%02x",
-			    bar_bg_sel_r, bar_bg_sel_g, bar_bg_sel_b) == -1)
-				err(1, "spawn_expand: asprintf");
+			real_args[c] = wmenu_color(s,
+			    SWM_S_COLOR_BAR_SELECTED);
 		} else if (strcasecmp(ap, "$bar_font_color_selected") == 0) {
-			if (asprintf(&real_args[c], "%02x%02x%02x",
-			    bar_fg_sel_r, bar_fg_sel_g, bar_fg_sel_b) == -1)
-				err(1, "spawn_expand: asprintf");
+			real_args[c] = wmenu_color(s,
+			    SWM_S_COLOR_BAR_FONT_SELECTED);
 		} else if (strcasecmp(ap, "$region_index") == 0) {
 			if (asprintf(&real_args[c], "%d",
 			    get_region_index(r)) < 1)
@@ -8790,6 +8767,8 @@ setup_screen(void)
 	screen_list[0] = s;
 	ctx->screens = screen_list;
 	ctx->num_screens = 1;
+
+	setup_colors(s);
 }
 
 /* --- Config file --------------------------------------------------------- */
@@ -10409,6 +10388,7 @@ main(int argc, char **argv)
 
 	session_bus_cleanup();
 	session_cfg_cleanup(&wscr.base);
+	clear_colors(&wscr.base);
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
 	panel_cleanup();

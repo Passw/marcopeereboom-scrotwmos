@@ -45,90 +45,27 @@
 #include <wlr/interfaces/wlr_buffer.h>
 
 /*
- * Bar background color: black by default (matches spectrwm).  Overridden
- * by setconfcolor()/setconfcolorlist() (stubs.c) from bar_color.
+ * The colors a text is drawn in: fg on bg, ARGB8888.  With s, +@fg=n;
+ * and +@bg=n; pick entry n of fg_type and bg_type from libswm, as
+ * swm-x11's bar does; without, the markup keeps fg and bg.
  */
-uint8_t		bar_bg_r = 0x00;
-uint8_t		bar_bg_g = 0x00;
-uint8_t		bar_bg_b = 0x00;
-#define BAR_BG_PIXEL	(0xff000000u | ((uint32_t)bar_bg_r << 16) |	\
-			    ((uint32_t)bar_bg_g << 8) | (uint32_t)bar_bg_b)
+struct bar_ink {
+	uint32_t		 fg;
+	uint32_t		 bg;
+	struct swm_screen	*s;
+	int			 fg_type;
+	int			 bg_type;
+};
 
-/*
- * Bar text color: light gray by default (matches spectrwm rgb:a0/a0/a0).
- * Overridden from bar_font_color.
- */
-uint8_t		bar_fg_r = 0xa0;
-uint8_t		bar_fg_g = 0xa0;
-uint8_t		bar_fg_b = 0xa0;
-
-/*
- * Bar border color: teal by default (matches spectrwm rgb:00/80/80).
- * Overridden from bar_border color config.
- */
-uint8_t		bar_border_r = 0x00;
-uint8_t		bar_border_g = 0x80;
-uint8_t		bar_border_b = 0x80;
-
-/*
- * Bar border unfocused color (matches spectrwm rgb:00/40/40).
- */
-uint8_t		bar_border_unfocus_r = 0x00;
-uint8_t		bar_border_unfocus_g = 0x40;
-uint8_t		bar_border_unfocus_b = 0x40;
-
-/*
- * Bar background color for unfocused workspace (same default as bar_bg).
- */
-uint8_t		bar_bg_unfocus_r = 0x00;
-uint8_t		bar_bg_unfocus_g = 0x00;
-uint8_t		bar_bg_unfocus_b = 0x00;
-
-/*
- * Bar text color for unfocused workspace (same default as bar_fg).
- */
-uint8_t		bar_fg_unfocus_r = 0xa0;
-uint8_t		bar_fg_unfocus_g = 0xa0;
-uint8_t		bar_fg_unfocus_b = 0xa0;
-
-/*
- * Bar background color for free (floating focus) workspace
- * (same default as bar_bg).
- */
-uint8_t		bar_bg_free_r = 0x00;
-uint8_t		bar_bg_free_g = 0x00;
-uint8_t		bar_bg_free_b = 0x00;
-
-/*
- * Bar text color for free (floating focus) workspace
- * (same default as bar_fg).
- */
-uint8_t		bar_fg_free_r = 0xa0;
-uint8_t		bar_fg_free_g = 0xa0;
-uint8_t		bar_fg_free_b = 0xa0;
-
-/*
- * Bar border color for free (floating focus) workspace
- * (same default as bar_border).
- */
-uint8_t		bar_border_free_r = 0x00;
-uint8_t		bar_border_free_g = 0x80;
-uint8_t		bar_border_free_b = 0x80;
-
-/*
- * Bar selected background color (matches spectrwm rgb:00/80/80).
- * Used for the current workspace indicator.
- */
-uint8_t		bar_bg_sel_r = 0x00;
-uint8_t		bar_bg_sel_g = 0x80;
-uint8_t		bar_bg_sel_b = 0x80;
-
-/*
- * Bar selected font color (matches spectrwm default: black).
- */
-uint8_t		bar_fg_sel_r = 0x00;
-uint8_t		bar_fg_sel_g = 0x00;
-uint8_t		bar_fg_sel_b = 0x00;
+/* A libswm color as an opaque ARGB8888 pixel; none is black. */
+static uint32_t
+color_argb(const struct swm_color *c)
+{
+	if (c == NULL)
+		return (0xff000000u);
+	return (0xff000000u | (uint32_t)(c->r >> 8) << 16 |
+	    (uint32_t)(c->g >> 8) << 8 | (uint32_t)(c->b >> 8));
+}
 
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
@@ -191,11 +128,10 @@ static const struct wlr_buffer_impl bar_pixbuf_impl = {
 };
 
 /*
- * Allocate a pixel buffer with the given dimensions, filled with the
- * bar background color.
+ * Allocate a pixel buffer with the given dimensions, filled with bg.
  */
 static struct bar_pixbuf *
-bar_pixbuf_create(int w, int h)
+bar_pixbuf_create(int w, int h, uint32_t bg)
 {
 	struct bar_pixbuf	*pb;
 	size_t			 npx;
@@ -216,7 +152,7 @@ bar_pixbuf_create(int w, int h)
 	pb->stride = (size_t)w * sizeof(uint32_t);
 
 	for (i = 0; i < npx; i++)
-		pb->data[i] = BAR_BG_PIXEL;
+		pb->data[i] = bg;
 
 	wlr_buffer_init(&pb->base, &bar_pixbuf_impl, w, h);
 	return (pb);
@@ -367,13 +303,14 @@ measure_text_width(const char *text)
 }
 
 /*
- * Render a UTF-8 string into an existing pixel buffer at a given X offset.
- * Glyphs are clipped to [x_clip_min, x_clip_max) horizontally.
- * Skips +@...; markup and collapses "++" to "+".
+ * Render a UTF-8 string into an existing pixel buffer at a given X offset,
+ * in ink's colors.  Glyphs are clipped to [x_clip_min, x_clip_max)
+ * horizontally.  Skips +@...; markup and collapses "++" to "+".
  */
 static void
 render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
-    int x_clip_min, int x_clip_max, int buf_width, int buf_height)
+    int x_clip_min, int x_clip_max, int buf_width, int buf_height,
+    const struct bar_ink *ink)
 {
 	const unsigned char	*p;
 	uint32_t		 cp;
@@ -386,20 +323,15 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 	int			 gx, gy, px, py;
 	uint8_t			 alpha;
 	uint32_t		 r, g, b;
-	uint8_t			 fg_r, fg_g, fg_b;
-	uint8_t			 bg_r, bg_g, bg_b;
+	uint32_t		 fg, bg;
 	bool			 stop_markup;
 
 	if (!ft_ready)
 		return;
 
 	/* Current foreground/background (may change via +@ markup). */
-	fg_r = bar_fg_r;
-	fg_g = bar_fg_g;
-	fg_b = bar_fg_b;
-	bg_r = bar_bg_r;
-	bg_g = bar_bg_g;
-	bg_b = bar_bg_b;
+	fg = ink->fg;
+	bg = ink->bg;
 	stop_markup = false;
 
 	/* Compute baseline for vertical centering. */
@@ -417,45 +349,39 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 			const unsigned char	*m = p + 2;
 
 			/*
-			 * +@fg=N; — switch foreground color.
-			 *   N=0: default bar font color.
-			 *   N>0: selected bar font color.
-			 * +@bg=N; — switch background color.
-			 *   N=0: default bar background.
-			 *   N>0: selected bar background.
+			 * +@fg=N; — switch to foreground color N of
+			 *           bar_font_color's list.
+			 * +@bg=N; — switch to background color N of
+			 *           bar_color's list.
+			 *   An N past the list, or not ended by ';',
+			 *   leaves the color, as swm-x11's scan_markup;
+			 *   the sequence is skipped, where swm-x11 draws
+			 *   it.
 			 * +@fn=N; — switch font (single font, ignored).
 			 * +@stp;  — stop markup processing for
 			 *           the rest of this section.
 			 */
 			if (m[0] == 'f' && m[1] == 'g' && m[2] == '=') {
-				int	idx;
+				char	*t;
+				long	 idx;
 
-				idx = (int)strtol((const char *)m + 3,
-				    NULL, 10);
-				if (idx > 0) {
-					fg_r = bar_fg_sel_r;
-					fg_g = bar_fg_sel_g;
-					fg_b = bar_fg_sel_b;
-				} else {
-					fg_r = bar_fg_r;
-					fg_g = bar_fg_g;
-					fg_b = bar_fg_b;
-				}
+				idx = strtol((const char *)m + 3, &t, 10);
+				if (ink->s != NULL && *t == ';' &&
+				    idx >= 0 && idx <
+				    ink->s->c[SWM_S_COLOR_BAR_FONT].count)
+					fg = color_argb(getcolor(ink->s,
+					    ink->fg_type, (int)idx));
 			} else if (m[0] == 'b' && m[1] == 'g' &&
 			    m[2] == '=') {
-				int	idx;
+				char	*t;
+				long	 idx;
 
-				idx = (int)strtol((const char *)m + 3,
-				    NULL, 10);
-				if (idx > 0) {
-					bg_r = bar_bg_sel_r;
-					bg_g = bar_bg_sel_g;
-					bg_b = bar_bg_sel_b;
-				} else {
-					bg_r = bar_bg_r;
-					bg_g = bar_bg_g;
-					bg_b = bar_bg_b;
-				}
+				idx = strtol((const char *)m + 3, &t, 10);
+				if (ink->s != NULL && *t == ';' &&
+				    idx >= 0 && idx <
+				    ink->s->c[SWM_S_COLOR_BAR].count)
+					bg = color_argb(getcolor(ink->s,
+					    ink->bg_type, (int)idx));
 			} else if (m[0] == 's' && m[1] == 't' &&
 			    m[2] == 'p' && m[3] == ';') {
 				/* Stop markup processing. */
@@ -493,19 +419,15 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 		 * advance columns with the new bg color before blending
 		 * text on top, matching the X11 backend's filled rectangle.
 		 */
-		if (bg_r != bar_bg_r || bg_g != bar_bg_g ||
-		    bg_b != bar_bg_b) {
-			uint32_t	bgpx;
-			int		adv, cx, cy;
+		if (bg != ink->bg) {
+			int	adv, cx, cy;
 
-			bgpx = 0xff000000u | ((uint32_t)bg_r << 16) |
-			    ((uint32_t)bg_g << 8) | (uint32_t)bg_b;
 			adv = (int)(slot->advance.x >> 6);
 			for (cx = x_off; cx < x_off + adv; cx++) {
 				if (cx < x_clip_min || cx >= x_clip_max)
 					continue;
 				for (cy = 0; cy < buf_height; cy++)
-					pb->data[cy * buf_width + cx] = bgpx;
+					pb->data[cy * buf_width + cx] = bg;
 			}
 		}
 
@@ -546,12 +468,12 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 				 * Blend text color onto current background.
 				 * All pixels remain fully opaque (A=0xff).
 				 */
-				r = ((uint32_t)fg_r * alpha +
-				    (uint32_t)bg_r * (255u - alpha)) / 255u;
-				g = ((uint32_t)fg_g * alpha +
-				    (uint32_t)bg_g * (255u - alpha)) / 255u;
-				b = ((uint32_t)fg_b * alpha +
-				    (uint32_t)bg_b * (255u - alpha)) / 255u;
+				r = ((fg >> 16 & 0xff) * alpha +
+				    (bg >> 16 & 0xff) * (255u - alpha)) / 255u;
+				g = ((fg >> 8 & 0xff) * alpha +
+				    (bg >> 8 & 0xff) * (255u - alpha)) / 255u;
+				b = ((fg & 0xff) * alpha +
+				    (bg & 0xff) * (255u - alpha)) / 255u;
 				pb->data[py * buf_width + px] =
 				    0xff000000u | (r << 16) | (g << 8) | b;
 			}
@@ -1049,13 +971,13 @@ bar_build_sections(struct swm_region *r, int avail_width)
  * bar_build_sections().
  */
 static struct bar_pixbuf *
-render_bar(int width, int height)
+render_bar(int width, int height, const struct bar_ink *ink)
 {
 	struct bar_pixbuf	*pb;
 	struct bar_section	*bsect;
 	int			 i, numsect, clip_min, clip_max;
 
-	pb = bar_pixbuf_create(width, height);
+	pb = bar_pixbuf_create(width, height, ink->bg);
 
 	if (!ft_ready)
 		return (pb);
@@ -1072,7 +994,7 @@ render_bar(int width, int height)
 
 		render_text_into(pb, bsect[i].fmtrep,
 		    bsect[i].text_start, clip_min, clip_max,
-		    width, height);
+		    width, height, ink);
 	}
 
 	return (pb);
@@ -1119,37 +1041,25 @@ bar_font_height(void)
  * to the caller (wrap it in a wlr_scene_buffer, then wlr_buffer_drop() the
  * caller's reference), or NULL if no font is loaded.
  *
- * This reuses the bar's FreeType glyph pipeline verbatim by borrowing the
- * bar_fg/bar_bg color globals for the duration, exactly as bar_update_one()
- * does, so the lock screen never reimplements font handling.
+ * This reuses the bar's FreeType glyph pipeline, so the lock screen
+ * never reimplements font handling.  Opaque, as the bar is: fg and bg's
+ * alpha is not read.
  */
 struct wlr_buffer *
 bar_text_buffer(const char *text, int w, int h, int x_start,
     uint32_t fg_argb, uint32_t bg_argb)
 {
 	struct bar_pixbuf	*pb;
-	uint8_t			 sv_fg_r, sv_fg_g, sv_fg_b;
-	uint8_t			 sv_bg_r, sv_bg_g, sv_bg_b;
+	struct bar_ink		 ink;
 
 	if (!ft_ready || w <= 0 || h <= 0)
 		return (NULL);
 
-	sv_fg_r = bar_fg_r; sv_fg_g = bar_fg_g; sv_fg_b = bar_fg_b;
-	sv_bg_r = bar_bg_r; sv_bg_g = bar_bg_g; sv_bg_b = bar_bg_b;
-
-	bar_fg_r = (uint8_t)((fg_argb >> 16) & 0xff);
-	bar_fg_g = (uint8_t)((fg_argb >> 8) & 0xff);
-	bar_fg_b = (uint8_t)(fg_argb & 0xff);
-	bar_bg_r = (uint8_t)((bg_argb >> 16) & 0xff);
-	bar_bg_g = (uint8_t)((bg_argb >> 8) & 0xff);
-	bar_bg_b = (uint8_t)(bg_argb & 0xff);
-
-	/* bar_pixbuf_create() pre-fills with BAR_BG_PIXEL == our bg. */
-	pb = bar_pixbuf_create(w, h);
-	render_text_into(pb, text, x_start, 0, w, w, h);
-
-	bar_fg_r = sv_fg_r; bar_fg_g = sv_fg_g; bar_fg_b = sv_fg_b;
-	bar_bg_r = sv_bg_r; bar_bg_g = sv_bg_g; bar_bg_b = sv_bg_b;
+	memset(&ink, 0, sizeof(ink));
+	ink.fg = 0xff000000u | (fg_argb & 0xffffff);
+	ink.bg = 0xff000000u | (bg_argb & 0xffffff);
+	pb = bar_pixbuf_create(w, h, ink.bg);
+	render_text_into(pb, text, x_start, 0, w, w, h, &ink);
 
 	return (&pb->base);
 }
@@ -1200,10 +1110,7 @@ bar_create(struct swm_region *r)
 	}
 
 	/* Border rects (created first so they're behind the bg rect). */
-	color[0] = (float)bar_border_r / 255.0f;
-	color[1] = (float)bar_border_g / 255.0f;
-	color[2] = (float)bar_border_b / 255.0f;
-	color[3] = 1.0f;
+	color_float(getcolor(r->s, SWM_S_COLOR_BAR_BORDER, 0), color);
 	for (i = 0; i < 4; i++) {
 		b->border[i] = wlr_scene_rect_create(b->tree, 1, 1, color);
 		if (b->border[i] == NULL) {
@@ -1214,10 +1121,7 @@ bar_create(struct swm_region *r)
 		}
 	}
 
-	color[0] = (float)bar_bg_r / 255.0f;
-	color[1] = (float)bar_bg_g / 255.0f;
-	color[2] = (float)bar_bg_b / 255.0f;
-	color[3] = 1.0f;
+	color_float(getcolor(r->s, SWM_S_COLOR_BAR, 0), color);
 
 	/* Background rect (inside the border). */
 	b->rect = wlr_scene_rect_create(b->tree, 1, 1, color);
@@ -1304,11 +1208,8 @@ bar_update_one(struct wl_bar *b)
 	struct swm_region	*r;
 	struct swm_win		*focus;
 	struct bar_pixbuf	*pb;
-	uint8_t			 act_bg_r, act_bg_g, act_bg_b;
-	uint8_t			 act_fg_r, act_fg_g, act_fg_b;
-	uint8_t			 act_bd_r, act_bd_g, act_bd_b;
-	uint8_t			 sv_bg_r, sv_bg_g, sv_bg_b;
-	uint8_t			 sv_fg_r, sv_fg_g, sv_fg_b;
+	struct bar_ink		 ink;
+	int			 bd_type;
 	int			 w, bw;
 
 	r = b->r;
@@ -1339,58 +1240,39 @@ bar_update_one(struct wl_bar *b)
 	if (r == NULL || r->ws == NULL)
 		return;
 
-	/* Select bar colors based on focus state. */
+	/* Select bar colors based on focus state, as swm-x11's bar. */
+	memset(&ink, 0, sizeof(ink));
+	ink.s = r->s;
 	switch (bar_focus_state(r)) {
 	case BAR_FOCUS_FREE:
-		act_bg_r = bar_bg_free_r;
-		act_bg_g = bar_bg_free_g;
-		act_bg_b = bar_bg_free_b;
-		act_fg_r = bar_fg_free_r;
-		act_fg_g = bar_fg_free_g;
-		act_fg_b = bar_fg_free_b;
-		act_bd_r = bar_border_free_r;
-		act_bd_g = bar_border_free_g;
-		act_bd_b = bar_border_free_b;
+		ink.fg_type = SWM_S_COLOR_BAR_FONT_FREE;
+		ink.bg_type = SWM_S_COLOR_BAR_FREE;
+		bd_type = SWM_S_COLOR_BAR_BORDER_FREE;
 		break;
 	case BAR_FOCUS_NORMAL:
-		act_bg_r = bar_bg_r;
-		act_bg_g = bar_bg_g;
-		act_bg_b = bar_bg_b;
-		act_fg_r = bar_fg_r;
-		act_fg_g = bar_fg_g;
-		act_fg_b = bar_fg_b;
-		act_bd_r = bar_border_r;
-		act_bd_g = bar_border_g;
-		act_bd_b = bar_border_b;
+		ink.fg_type = SWM_S_COLOR_BAR_FONT;
+		ink.bg_type = SWM_S_COLOR_BAR;
+		bd_type = SWM_S_COLOR_BAR_BORDER;
 		break;
 	case BAR_FOCUS_UNFOCUSED:
-		act_bg_r = bar_bg_unfocus_r;
-		act_bg_g = bar_bg_unfocus_g;
-		act_bg_b = bar_bg_unfocus_b;
-		act_fg_r = bar_fg_unfocus_r;
-		act_fg_g = bar_fg_unfocus_g;
-		act_fg_b = bar_fg_unfocus_b;
-		act_bd_r = bar_border_unfocus_r;
-		act_bd_g = bar_border_unfocus_g;
-		act_bd_b = bar_border_unfocus_b;
+	default:
+		ink.fg_type = SWM_S_COLOR_BAR_FONT_UNFOCUS;
+		ink.bg_type = SWM_S_COLOR_BAR_UNFOCUS;
+		bd_type = SWM_S_COLOR_BAR_BORDER_UNFOCUS;
 		break;
 	}
+	ink.fg = color_argb(getcolor(r->s, ink.fg_type, 0));
+	ink.bg = color_argb(getcolor(r->s, ink.bg_type, 0));
 
 	/* Update background rect and border colors. */
 	{
 		float	color[4];
 		int	i;
 
-		color[0] = (float)act_bg_r / 255.0f;
-		color[1] = (float)act_bg_g / 255.0f;
-		color[2] = (float)act_bg_b / 255.0f;
-		color[3] = 1.0f;
+		color_float(getcolor(r->s, ink.bg_type, 0), color);
 		wlr_scene_rect_set_color(b->rect, color);
 
-		color[0] = (float)act_bd_r / 255.0f;
-		color[1] = (float)act_bd_g / 255.0f;
-		color[2] = (float)act_bd_b / 255.0f;
-		color[3] = 1.0f;
+		color_float(getcolor(r->s, bd_type, 0), color);
 		for (i = 0; i < 4; i++) {
 			if (b->border[i] != NULL) {
 				wlr_scene_rect_set_color(b->border[i], color);
@@ -1400,24 +1282,6 @@ bar_update_one(struct wl_bar *b)
 			}
 		}
 	}
-
-	/*
-	 * Set bar_bg/bar_fg globals to the active focus-state colors
-	 * so bar_pixbuf_create() and render_text_into() use them.
-	 * Restore after rendering.
-	 */
-	sv_bg_r = bar_bg_r;
-	sv_bg_g = bar_bg_g;
-	sv_bg_b = bar_bg_b;
-	sv_fg_r = bar_fg_r;
-	sv_fg_g = bar_fg_g;
-	sv_fg_b = bar_fg_b;
-	bar_bg_r = act_bg_r;
-	bar_bg_g = act_bg_g;
-	bar_bg_b = act_bg_b;
-	bar_fg_r = act_fg_r;
-	bar_fg_g = act_fg_g;
-	bar_fg_b = act_fg_b;
 
 	/*
 	 * Compute the text area and build the section layout.
@@ -1457,15 +1321,7 @@ bar_update_one(struct wl_bar *b)
 			rh = 1;
 
 		bar_build_sections(r, rw);
-		pb = render_bar(rw, rh);
-
-		/* Restore config globals. */
-		bar_bg_r = sv_bg_r;
-		bar_bg_g = sv_bg_g;
-		bar_bg_b = sv_bg_b;
-		bar_fg_r = sv_fg_r;
-		bar_fg_g = sv_fg_g;
-		bar_fg_b = sv_fg_b;
+		pb = render_bar(rw, rh, &ink);
 
 		/* Create or update the scene buffer. */
 		if (b->scbuf == NULL) {

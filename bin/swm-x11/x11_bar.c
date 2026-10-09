@@ -273,6 +273,7 @@ bar_print(struct swm_region *r, const char *s)
 	int32_t			 x = 0;
 	XGlyphInfo		 info;
 	XftDraw			*draw;
+	XftColor		 xc;
 	XftFont			*xf;
 
 	len = strlen(s);
@@ -310,9 +311,9 @@ bar_print(struct swm_region *r, const char *s)
 	if (draw == NULL)
 		return;
 
-	XftDrawStringUtf8(draw, getcolorxft(r->s, SWM_S_COLOR_BAR_FONT, 0), xf,
-	    x, (HEIGHT(bar) + xf->height) / 2 - xf->descent, (FcChar8 *)s,
-	    len);
+	XftDrawStringUtf8(draw, getcolorxft(r->s, SWM_S_COLOR_BAR_FONT, 0, &xc),
+	    xf, x, (HEIGHT(bar) + xf->height) / 2 - xf->descent,
+	    (FcChar8 *)s, len);
 
 	XftDrawDestroy(draw);
 
@@ -338,7 +339,6 @@ bar_print(struct swm_region *r, const char *s)
 static bool
 scan_markup(struct swm_screen *s, char *f, int *n, size_t *size)
 {
-	struct x11_screen	*xs = X11_SCREEN(s);
 	char			*c = f, *t;
 
 	*size = 0;
@@ -351,7 +351,7 @@ scan_markup(struct swm_screen *s, char *f, int *n, size_t *size)
 	if ((*c == 'b') && (*(c + 1) == 'g') && (*(c + 2) == '=')) {
 		*n = strtol((c + 3), &t, 10);
 		*size = t - f + 1;
-		if (*t == ';' && *n >= 0 && *n < xs->c[SWM_S_COLOR_BAR].count)
+		if (*t == ';' && *n >= 0 && *n < s->c[SWM_S_COLOR_BAR].count)
 			return (true);
 		else
 			return (false);
@@ -361,7 +361,7 @@ scan_markup(struct swm_screen *s, char *f, int *n, size_t *size)
 		*n = strtol((c + 3), &t, 10);
 		*size = t - f + 1;
 		if (*t == ';' && *n >= 0 &&
-		    *n < xs->c[SWM_S_COLOR_BAR_FONT].count)
+		    *n < s->c[SWM_S_COLOR_BAR_FONT].count)
 			return (true);
 		else
 			return (false);
@@ -559,6 +559,7 @@ bar_print_layout(struct swm_region *r)
 	xcb_rectangle_t		rect;
 	xcb_point_t		points[5];
 	XftDraw			*xft_draw = NULL;
+	XftColor		 xc;
 	XRectangle		x_rect;
 	XftFont			*xf;
 	GC			draw = 0;
@@ -691,7 +692,7 @@ bar_print_layout(struct swm_region *r)
 			} else {
 				xf = xs->bar_xftfonts[fn];
 				XftDrawStringUtf8(xft_draw, getcolorxft(r->s,
-				    fg_type, fg), xf, xpos, bar_border_width +
+				    fg_type, fg, &xc), xf, xpos, bar_border_width +
 				    (HEIGHT(bar) + xf->height) / 2
 				    - xf->descent, (FcChar8 *)frag->text,
 				    frag->length);

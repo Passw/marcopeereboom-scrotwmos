@@ -221,13 +221,26 @@ int			 layout_order_count = 0;
  * Matches spectrwm's load_defaults().
  */
 void
-setup_defaults(void)
+setup_defaults(struct swm_ctx *ctx)
 {
+	int	i;
+
 #define SETMARK(var, val) do {						\
 	free(var);							\
 	if (((var) = strdup(val)) == NULL)				\
 		err(1, "setup_defaults: strdup");			\
 } while (0)
+
+	/*
+	 * --- Colors: a reload's screens back to the defaults; at
+	 * swm_init() there are none yet, and each backend gives a screen
+	 * its defaults as it makes it ---
+	 */
+	if (ctx != NULL)
+		for (i = 0; i < ctx->num_screens; i++) {
+			clear_colors(ctx->screens[i]);
+			setup_colors(ctx->screens[i]);
+		}
 
 	/* --- wayland_setenv's lines: a reload takes the file's anew --- */
 	while (nspawn_env > 0)
@@ -385,7 +398,7 @@ swm_init(struct swm_backend_ops *ops, void *backend_ctx,
 	time_started = time(NULL);
 
 	/* Set all config globals to compiled-in defaults. */
-	setup_defaults();
+	setup_defaults(ctx);
 
 	/* Install default key and button bindings. */
 	setup_keybindings();
@@ -497,7 +510,7 @@ swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 	clear_spawns();
 
 	/* Reset all config globals to compiled-in defaults. */
-	setup_defaults();
+	setup_defaults(ctx);
 
 	/* Re-install default bindings and quirks. */
 	setup_keybindings();

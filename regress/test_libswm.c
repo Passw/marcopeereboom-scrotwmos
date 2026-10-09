@@ -883,6 +883,221 @@ TEST(workspace_keys_reach_every_screen)
 	two_done(c);
 }
 
+/* --- Colors -------------------------------------------------------------- */
+
+/*
+ * One color model for every backend, in libswm: what the config says,
+ * per screen, with spectrwm's defaults and fallbacks.
+ */
+static struct swm_ctx *
+color_ctx(void)
+{
+	struct swm_ctx	*c = two_ctx();
+
+	setup_colors(&two_screen[0]);
+	setup_colors(&two_screen[1]);
+	return (c);
+}
+
+static void
+color_done(struct swm_ctx *c)
+{
+	clear_colors(&two_screen[0]);
+	clear_colors(&two_screen[1]);
+	two_done(c);
+}
+
+/* Slot c, entry i of screen n is r/g/b, 8 bits a channel. */
+static int
+color_is(int n, int c, int i, unsigned int r, unsigned int g, unsigned int b)
+{
+	struct swm_color	*color;
+
+	color = getcolor(&two_screen[n], c, i);
+	return (color != NULL && color->r == (r << 8 | r) &&
+	    color->g == (g << 8 | g) && color->b == (b << 8 | b));
+}
+
+TEST(color_parse_forms)
+{
+	struct swm_color	c;
+
+	ASSERT_EQ(color_parse(NULL, "rgb:f/0/8", &c), 0);
+	ASSERT(c.r == 0xffff && c.g == 0 && c.b == 0x8888 && c.a == 0xffff);
+	ASSERT_EQ(color_parse(NULL, "rgb:12/ab/CD", &c), 0);
+	ASSERT(c.r == 0x1212 && c.g == 0xabab && c.b == 0xcdcd);
+	ASSERT_EQ(color_parse(NULL, "rgb:123/4567/0", &c), 0);
+	ASSERT(c.r == 0x1231 && c.g == 0x4567 && c.b == 0);
+	ASSERT_EQ(color_parse(NULL, "rgba:ff/00/00/80", &c), 0);
+	ASSERT(c.r == 0xffff && c.a == 0x8080);
+	ASSERT_EQ(color_parse(NULL, "#0a0b0c", &c), 0);
+	ASSERT(c.r == 0x0a0a && c.g == 0x0b0b && c.b == 0x0c0c);
+	/* X's green, not the web's 008000. */
+	ASSERT_EQ(color_parse(NULL, "Green", &c), 0);
+	ASSERT(c.r == 0 && c.g == 0xffff && c.b == 0);
+
+	ASSERT(color_parse(NULL, "rgb:ff/ff", &c) != 0);
+	ASSERT(color_parse(NULL, "rgb:ff/ff/ffz", &c) != 0);
+	ASSERT(color_parse(NULL, "rgb:/00/00", &c) != 0);
+	ASSERT(color_parse(NULL, "rgb:12345/0/0", &c) != 0);
+	ASSERT(color_parse(NULL, "rgba:1/2/3", &c) != 0);
+	ASSERT(color_parse(NULL, "#12345", &c) != 0);
+	ASSERT(color_parse(NULL, "#1234567", &c) != 0);
+	ASSERT(color_parse(NULL, "#12345g", &c) != 0);
+	ASSERT(color_parse(NULL, "nosuchcolor", &c) != 0);
+}
+
+TEST(color_defaults_are_spectrwms)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS, 0, 0xff, 0, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_UNFOCUS, 0, 0x88, 0x88, 0x88));
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS_FREE, 0, 0xff, 0xff, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_UNFOCUS_FREE, 0, 0x88, 0x88, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR, 0, 0, 0, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_FREE, 0, 0x40, 0x40, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_FONT, 0, 0xa0, 0xa0, 0xa0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_FONT_FREE, 0, 0xff, 0xff, 0xff));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_BORDER, 0, 0, 0x80, 0x80));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_BORDER_FREE, 0, 0x80, 0x80, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_BORDER_UNFOCUS, 0, 0, 0x40, 0x40));
+
+	/* The rest fall back. */
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS_MAXIMIZED, 0, 0xff, 0, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_URGENT, 0, 0x88, 0x88, 0x88));
+	ASSERT(color_is(0, SWM_S_COLOR_URGENT_MAXIMIZED, 0, 0x88, 0x88, 0x88));
+	ASSERT(color_is(0, SWM_S_COLOR_URGENT_FREE, 0, 0x88, 0x88, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_UNFOCUS, 0, 0, 0, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_SELECTED, 0, 0, 0x80, 0x80));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_FONT_SELECTED, 0, 0, 0, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_FONT_UNFOCUS, 0, 0xa0, 0xa0, 0xa0));
+	color_done(c);
+}
+
+TEST(color_fallback_follows_the_config)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT_EQ(conf_parse("color_focus = rgb:00/00/ff\n"
+	    "bar_color = rgb:11/22/33\n"
+	    "color_unfocus = rgb:44/55/66\n"), 0);
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS_MAXIMIZED, 0, 0, 0, 0xff));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_UNFOCUS, 0, 0x11, 0x22, 0x33));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_FONT_SELECTED, 0, 0x11, 0x22,
+	    0x33));
+	ASSERT(color_is(0, SWM_S_COLOR_URGENT, 0, 0x44, 0x55, 0x66));
+	color_done(c);
+}
+
+TEST(color_selector_is_a_screen)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT_EQ(conf_parse("color_focus = rgb:00/00/ff\n"
+	    "color_unfocus[2] = rgb:00/ff/00\n"), 0);
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS, 0, 0, 0, 0xff));
+	ASSERT(color_is(1, SWM_S_COLOR_FOCUS, 0, 0, 0, 0xff));
+	ASSERT(color_is(0, SWM_S_COLOR_UNFOCUS, 0, 0x88, 0x88, 0x88));
+	ASSERT(color_is(1, SWM_S_COLOR_UNFOCUS, 0, 0, 0xff, 0));
+	ASSERT(conf_parse("color_focus[3] = red\n") != 0);
+	color_done(c);
+}
+
+TEST(color_list_and_add)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT_EQ(conf_parse("bar_color = red, rgb:00/ff/00\n"
+	    "bar_color += blue\n"), 0);
+	ASSERT_EQ(two_screen[0].c[SWM_S_COLOR_BAR].count, 3);
+	ASSERT(color_is(0, SWM_S_COLOR_BAR, 1, 0, 0xff, 0));
+	ASSERT(color_is(1, SWM_S_COLOR_BAR, 2, 0, 0, 0xff));
+	/* Unfocused bars fall back entry by entry. */
+	ASSERT(color_is(0, SWM_S_COLOR_BAR_UNFOCUS, 2, 0, 0, 0xff));
+
+	ASSERT_EQ(conf_parse("bar_color = black\n"), 0);
+	ASSERT_EQ(two_screen[0].c[SWM_S_COLOR_BAR].count, 1);
+	ASSERT(getcolor(&two_screen[0], SWM_S_COLOR_BAR, 1) == NULL);
+
+	/* One color where one is taken. */
+	ASSERT(conf_parse("color_focus = red, blue\n") != 0);
+	ASSERT(conf_parse("color_focus += red\n") != 0);
+	color_done(c);
+}
+
+TEST(color_bad_changes_nothing)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT(conf_parse("bar_color = rgb:00/ff/00, nosuchcolor\n") != 0);
+	ASSERT_EQ(two_screen[0].c[SWM_S_COLOR_BAR].count, 1);
+	ASSERT(color_is(0, SWM_S_COLOR_BAR, 0, 0, 0, 0));
+
+	/*
+	 * No color empties nothing: an empty list would leave the bar,
+	 * and $bar_color in a menu's arguments, with no color at all.
+	 * A bare #rrggbb is a comment, so the value is empty too.
+	 */
+	ASSERT(conf_parse("bar_color =\n") != 0);
+	ASSERT(conf_parse("bar_color = , ,\n") != 0);
+	ASSERT(conf_parse("bar_color += \n") != 0);
+	ASSERT(conf_parse("color_focus = #0000ff\n") != 0);
+	ASSERT_EQ(two_screen[0].c[SWM_S_COLOR_BAR].count, 1);
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS, 0, 0xff, 0, 0));
+	color_done(c);
+}
+
+TEST(color_list_entries_trimmed)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT_EQ(conf_parse("bar_color = red , rgb:00/ff/00\t,blue\n"
+	    "color_focus = \\#0000ff\n"), 0);
+	ASSERT_EQ(two_screen[0].c[SWM_S_COLOR_BAR].count, 3);
+	ASSERT(color_is(0, SWM_S_COLOR_BAR, 0, 0xff, 0, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_BAR, 1, 0, 0xff, 0));
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS, 0, 0, 0, 0xff));
+	color_done(c);
+}
+
+TEST(color_reload_restores_defaults)
+{
+	struct swm_ctx	*c = color_ctx();
+
+	ASSERT_EQ(conf_parse("color_focus = rgb:00/00/ff\n"
+	    "color_urgent = rgb:00/ff/00\n"
+	    "bar_color = red, green, blue\n"), 0);
+	swm_reload_config(c, NULL);
+	ASSERT(color_is(0, SWM_S_COLOR_FOCUS, 0, 0xff, 0, 0));
+	ASSERT(color_is(1, SWM_S_COLOR_URGENT, 0, 0x88, 0x88, 0x88));
+	ASSERT_EQ(two_screen[1].c[SWM_S_COLOR_BAR].count, 1);
+	color_done(c);
+}
+
+TEST(color_rgb_for_a_program)
+{
+	struct swm_ctx	*c = color_ctx();
+	char		*rgb;
+
+	ASSERT_EQ(conf_parse("bar_border = rgb:1/23/456\n"), 0);
+	rgb = getcolorrgb(&two_screen[0], SWM_S_COLOR_BAR_SELECTED, 0);
+	ASSERT_STR_EQ(rgb, "rgb:1111/2323/4564");
+	free(rgb);
+	color_done(c);
+}
+
+/* A check of the file has no screen: colors are checked, not set. */
+TEST(color_without_a_screen)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(conf_parse("color_focus[5] = red\n"
+	    "bar_color = black, rgb:00/ff/00\n"), 0);
+	ASSERT(conf_parse("color_focus = nosuchcolor\n") != 0);
+	swm_shutdown(c);
+}
+
 /* --- Window predicate tests ----------------------------------------------- */
 
 TEST(win_floating_default_is_false)
@@ -3010,6 +3225,18 @@ main(void)
 
 	printf("\nTwo screens:\n");
 	run_workspace_keys_reach_every_screen();
+
+	printf("\nColors:\n");
+	run_color_parse_forms();
+	run_color_defaults_are_spectrwms();
+	run_color_fallback_follows_the_config();
+	run_color_selector_is_a_screen();
+	run_color_list_and_add();
+	run_color_bad_changes_nothing();
+	run_color_list_entries_trimmed();
+	run_color_reload_restores_defaults();
+	run_color_rgb_for_a_program();
+	run_color_without_a_screen();
 
 	printf("\nWindow predicates:\n");
 	run_win_floating_default_is_false();

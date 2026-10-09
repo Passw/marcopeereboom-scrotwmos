@@ -40,6 +40,7 @@
 #include <stdint.h>
 
 /* Forward declarations. */
+struct swm_color;
 struct swm_win;
 struct swm_workspace;
 struct swm_region;
@@ -648,6 +649,15 @@ struct swm_backend_ops {
 	 * the two keys publish.
 	 */
 	void	(*update_workspaces)(struct swm_screen *);
+	/*
+	 * A color name, from the backend's own database (swm-x11: the
+	 * server's); without the op libswm's table answers.  Nonzero when
+	 * the name is unknown.
+	 */
+	int	(*color_lookup)(struct swm_screen *, const char *,
+		    struct swm_color *);
+	/* The screen's pixel for a color; nonzero when it has none. */
+	int	(*color_pixel)(struct swm_screen *, struct swm_color *);
 };
 
 /* --- Public API ---------------------------------------------------------- */

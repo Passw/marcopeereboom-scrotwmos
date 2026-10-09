@@ -78,13 +78,6 @@ const char	*buildstr = SWM_VERSION;
 				"-*-*-*-*-*-r-*-*-*-*-*-*-*-*,"		\
 				"-*-*-*-*-*-*-*-*-*-*-*-*-*-*"
 
-#define SWM_TO_XRENDER_COLOR(sc, xrc) do {				\
-	(xrc).red = (sc).r;						\
-	(xrc).green = (sc).g;						\
-	(xrc).blue = (sc).b;						\
-	(xrc).alpha = (sc).a;						\
-} while (0)
-
 /* --- Globals ------------------------------------------------------------- */
 
 Display			*display;
@@ -261,6 +254,8 @@ struct swm_ctx	*ctx;
 static struct swm_backend_ops	x11_ops = {
 	.update_win_layer = update_win_layer,
 	.update_workspaces = ewmh_update_workspaces,
+	.color_lookup = x11_color_lookup,
+	.color_pixel = x11_color_pixel,
 };
 
 /* --- Signal handler ------------------------------------------------------ */
@@ -2047,8 +2042,6 @@ fontset_init(void)
 static int
 xft_init(struct x11_screen *s)
 {
-	struct swm_color	*c;
-	XRenderColor		color;
 	int			i;
 
 	DNPRINTF(SWM_D_INIT, "loading bar_fonts: %s\n", bar_fonts);
@@ -2075,38 +2068,6 @@ xft_init(struct x11_screen *s)
 			warnx("unable to load font %s", bar_fontname_pua);
 		else
 			font_pua_index = num_xftfonts;
-	}
-
-	for (i = 0; i < s->c[SWM_S_COLOR_BAR_FONT].count; i++) {
-		c = s->c[SWM_S_COLOR_BAR_FONT].colors[i];
-		SWM_TO_XRENDER_COLOR(*c, color);
-		if (!XftColorAllocValue(display, s->xvisual, s->colormap,
-		    &color, &c->xft_color))
-			warnx("Xft error: unable to allocate color.");
-	}
-
-	for (i = 0; i < s->c[SWM_S_COLOR_BAR_FONT_FREE].count; i++) {
-		c = s->c[SWM_S_COLOR_BAR_FONT_FREE].colors[i];
-		SWM_TO_XRENDER_COLOR(*c, color);
-		if (!XftColorAllocValue(display, s->xvisual, s->colormap,
-		    &color, &c->xft_color))
-			warnx("Xft error: unable to allocate color.");
-	}
-
-	for (i = 0; i < s->c[SWM_S_COLOR_BAR_FONT_UNFOCUS].count; i++) {
-		c = s->c[SWM_S_COLOR_BAR_FONT_UNFOCUS].colors[i];
-		SWM_TO_XRENDER_COLOR(*c, color);
-		if (!XftColorAllocValue(display, s->xvisual, s->colormap,
-		    &color, &c->xft_color))
-			warnx("Xft error: unable to allocate color.");
-	}
-
-	if (s->c[SWM_S_COLOR_BAR].count > 0) {
-		c = s->c[SWM_S_COLOR_BAR].colors[0];
-		SWM_TO_XRENDER_COLOR(*c, color);
-		if (!XftColorAllocValue(display, s->xvisual, s->colormap,
-		    &color, &c->xft_color))
-			warnx("Xft error: unable to allocate color.");
 	}
 
 	if (s->bar_xftfonts[0] == NULL)
@@ -2352,19 +2313,6 @@ cursors_load(void)
 
 	if (cf != XCB_NONE)
 		xcb_close_font(conn, cf);
-}
-
-/*
- * clear_colors: Free all allocated color entries for a screen.
- * Extracted from spectrwm.c's clear_colors().
- */
-static void
-clear_colors(struct swm_screen *s)
-{
-	int	i;
-
-	for (i = 0; i < SWM_S_COLOR_MAX; i++)
-		freecolortype(s, i);
 }
 
 /*
@@ -3002,19 +2950,6 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
  * spawn_expand: expand $variables in a spawn program's arguments.
  * Extracted from spectrwm.c:11717.
  */
-static char *
-getcolorrgb(struct swm_screen *s, int c, int i)
-{
-	uint32_t	pixel;
-	char		*str;
-
-	pixel = getcolorpixel(s, c, i);
-	if (asprintf(&str, "rgb:%02x/%02x/%02x",
-	    (pixel >> 16) & 0xff, (pixel >> 8) & 0xff, pixel & 0xff) == -1)
-		err(1, "getcolorrgb");
-	return (str);
-}
-
 int
 spawn_expand(struct swm_screen *s, struct spawn_prog *prog, int wsid,
     char ***ret_args)
@@ -3272,7 +3207,6 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 	clear_bindings();
 
 	for (i = 0; i < num_screens; i++) {
-		clear_colors(&screens[i].base);
 		xft_free(&screens[i]);
 		TAILQ_FOREACH(r, &screens[i].base.rl, entry)
 			bar_cleanup(r);
@@ -3292,10 +3226,8 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 		bar_fs = NULL;
 	}
 
-	/* Restore defaults via libswm. */
+	/* Restore defaults via libswm, the colors' too. */
 	swm_reload_config(ctx, NULL);
-	for (i = 0; i < num_screens; i++)
-		setup_colors(&screens[i].base);
 	setup_spawn();
 
 	/*

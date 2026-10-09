@@ -164,74 +164,7 @@ win_globallyactive(struct swm_win *win)
 
 /* --- Color lookup -------------------------------------------------------- */
 
-static struct swm_color *
-getcolor(struct swm_screen *s, int c, int i)
-{
-	struct x11_screen	*xs = X11_SCREEN(s);
-
-	if (c >= 0 && c < SWM_S_COLOR_MAX &&
-	    xs->c[c].colors != NULL &&
-	    i < xs->c[c].count && xs->c[c].colors[i])
-		return (xs->c[c].colors[i]);
-
-	/* Try fallbacks. */
-	switch (c) {
-	case SWM_S_COLOR_BAR_UNFOCUS:
-	case SWM_S_COLOR_BAR_FREE:
-		c = SWM_S_COLOR_BAR;
-		break;
-	case SWM_S_COLOR_BAR_SELECTED:
-		c = SWM_S_COLOR_BAR_BORDER;
-		break;
-	case SWM_S_COLOR_BAR_FONT_UNFOCUS:
-	case SWM_S_COLOR_BAR_FONT_FREE:
-		c = SWM_S_COLOR_BAR_FONT;
-		break;
-	case SWM_S_COLOR_BAR_FONT_SELECTED:
-		c = SWM_S_COLOR_BAR;
-		break;
-	case SWM_S_COLOR_FOCUS_MAXIMIZED:
-		c = SWM_S_COLOR_FOCUS;
-		break;
-	case SWM_S_COLOR_UNFOCUS_MAXIMIZED:
-		c = SWM_S_COLOR_UNFOCUS;
-		break;
-	case SWM_S_COLOR_URGENT_MAXIMIZED:
-		c = SWM_S_COLOR_URGENT;
-		if (i >= xs->c[c].count || xs->c[c].colors[i] == NULL)
-			c = SWM_S_COLOR_UNFOCUS;
-		break;
-	case SWM_S_COLOR_FOCUS_MAXIMIZED_FREE:
-		c = SWM_S_COLOR_FOCUS_FREE;
-		break;
-	case SWM_S_COLOR_UNFOCUS_MAXIMIZED_FREE:
-		c = SWM_S_COLOR_UNFOCUS_FREE;
-		break;
-	case SWM_S_COLOR_URGENT_MAXIMIZED_FREE:
-		c = SWM_S_COLOR_URGENT_FREE;
-		if (i >= xs->c[c].count || xs->c[c].colors[i] == NULL)
-			c = SWM_S_COLOR_UNFOCUS_FREE;
-		break;
-	case SWM_S_COLOR_URGENT:
-		c = SWM_S_COLOR_UNFOCUS;
-		break;
-	case SWM_S_COLOR_URGENT_FREE:
-		c = SWM_S_COLOR_UNFOCUS_FREE;
-		break;
-	default:
-		DNPRINTF(SWM_D_BAR, "no fallback [%d][%d]\n", c, i);
-		return (NULL);
-	}
-
-	if (c >= 0 && c < SWM_S_COLOR_MAX &&
-	    xs->c[c].colors != NULL &&
-	    i < xs->c[c].count && xs->c[c].colors[i])
-		return (xs->c[c].colors[i]);
-
-	DNPRINTF(SWM_D_BAR, "missing fallback [%d][%d]\n", c, i);
-	return (NULL);
-}
-
+/* The pixel for entry i of slot c (libswm's getcolor and its fallbacks). */
 uint32_t
 getcolorpixel(struct swm_screen *s, int c, int i)
 {
@@ -244,18 +177,28 @@ getcolorpixel(struct swm_screen *s, int c, int i)
 	return (0);
 }
 
+/*
+ * The same color for Xft, in xc: the pixel, and the channels
+ * premultiplied as XRender takes them.  NULL if there is no color.
+ */
 XftColor *
-getcolorxft(struct swm_screen *s, int c, int i)
+getcolorxft(struct swm_screen *s, int c, int i, XftColor *xc)
 {
 	struct swm_color	*color;
 
 	color = getcolor(s, c, i);
-	if (color)
-		return (&color->xft_color);
+	if (color == NULL) {
+		DNPRINTF(SWM_D_BAR, "invalid color index\n");
+		return (NULL);
+	}
 
-	DNPRINTF(SWM_D_BAR, "invalid color index\n");
-
-	return (NULL);
+	xc->pixel = color->pixel;
+	xc->color.red = (unsigned short)(color->r * (double)color->a / 0xffff);
+	xc->color.green = (unsigned short)(color->g * (double)color->a /
+	    0xffff);
+	xc->color.blue = (unsigned short)(color->b * (double)color->a / 0xffff);
+	xc->color.alpha = color->a;
+	return (xc);
 }
 
 /* --- XCB queries --------------------------------------------------------- */

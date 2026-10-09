@@ -29,7 +29,8 @@
  * libswm's configopt[] dispatch table references.
  *
  * Each function handles a config option that requires platform-specific
- * operations (XCB color allocation, region setup, autorun, etc.).
+ * operations (region setup, autorun, etc.).  The color ops libswm asks
+ * of the backend (a name, a pixel) are here too.
  *
  * Also contains conf_load() and scan_config() — file I/O that
  * doesn't belong in the pure library.
@@ -44,341 +45,92 @@
 uint32_t		cancel_key = 0xff1b;	/* XK_Escape */
 uint32_t		cancel_keycode = 0;
 
-/* --- Color helpers ------------------------------------------------------- */
+/* --- Colors -------------------------------------------------------------- */
 
 /*
- * expand_component: replicate hex digits to fill 16 bits per X11 spec.
- *
- * The X11 color specification says components are scaled by replication:
- *   1 hex digit  (4 bits):  h    -> hhhh   (val * 0x1111)
- *   2 hex digits (8 bits):  hh   -> hhhh   (val | val << 8)
- *   3 hex digits (12 bits): hhh  -> hhhh   ((val << 4) | (val >> 8))
- *   4 hex digits (16 bits): hhhh -> hhhh   (val as-is)
+ * x11_color_lookup: a color name from the server's database, as
+ * spectrwm's parse_color() asks it: the color the screen's visual shows.
  */
-static uint16_t
-expand_component(unsigned int val, int ndigits)
+int
+x11_color_lookup(struct swm_screen *s, const char *name, struct swm_color *c)
 {
-	switch (ndigits) {
-	case 1:
-		return ((uint16_t)(val * 0x1111));
-	case 2:
-		return ((uint16_t)(val | val << 8));
-	case 3:
-		return ((uint16_t)((val << 4) | (val >> 8)));
-	case 4:
-		return ((uint16_t)val);
-	default:
-		return (0);
-	}
-}
+	xcb_lookup_color_reply_t	*lcr;
 
-/*
- * count_hex_digits: count hex digits in str up to the next '/' or '\0'.
- */
-static int
-count_hex_digits(const char *str)
-{
-	int	n = 0;
-
-	while (*str != '\0' && *str != '/') {
-		if ((*str >= '0' && *str <= '9') ||
-		    (*str >= 'a' && *str <= 'f') ||
-		    (*str >= 'A' && *str <= 'F'))
-			n++;
-		else
-			break;
-		str++;
-	}
-	return (n);
-}
-
-/*
- * parse_rgba: parse "rgba:rr/gg/bb/aa" into components.
- * Returns 0 on success, 1 on failure.
- */
-static int
-parse_rgba(const char *rgba, uint16_t *rr, uint16_t *gg, uint16_t *bb,
-    uint16_t *aa)
-{
-	const char	*p;
-	unsigned int	r, g, b, a;
-	int		nr, ng, nb, na;
-
-	if (sscanf(rgba, "rgba:%x/%x/%x/%x", &r, &g, &b, &a) != 4)
+	lcr = xcb_lookup_color_reply(conn, xcb_lookup_color(conn,
+	    X11_SCREEN(s)->colormap, strlen(name), name), NULL);
+	if (lcr == NULL)
 		return (1);
-
-	/* Count digits per component for proper expansion. */
-	p = rgba + 5;	/* skip "rgba:" */
-	nr = count_hex_digits(p);
-	p += nr + 1;	/* skip digits + '/' */
-	ng = count_hex_digits(p);
-	p += ng + 1;
-	nb = count_hex_digits(p);
-	p += nb + 1;
-	na = count_hex_digits(p);
-
-	if (nr < 1 || nr > 4 || ng < 1 || ng > 4 ||
-	    nb < 1 || nb > 4 || na < 1 || na > 4)
-		return (1);
-
-	*rr = expand_component(r, nr);
-	*gg = expand_component(g, ng);
-	*bb = expand_component(b, nb);
-	*aa = expand_component(a, na);
+	c->r = lcr->visual_red;
+	c->g = lcr->visual_green;
+	c->b = lcr->visual_blue;
+	free(lcr);
 	return (0);
 }
 
 /*
- * parse_rgb: parse "rgb:rr/gg/bb" or "#rrggbb" into components.
- * Returns 0 on success, 1 on failure.
+ * x11_color_pixel: the screen's pixel for a color, from spectrwm's
+ * setscreencolor().  Only a TrueColor visual with bits beyond its RGB
+ * has an alpha; on any other the color is opaque.
  */
-static int
-parse_rgb(const char *rgb, uint16_t *rr, uint16_t *gg, uint16_t *bb)
-{
-	const char	*p;
-	unsigned int	r, g, b;
-	int		nr, ng, nb;
-
-	if (sscanf(rgb, "rgb:%x/%x/%x", &r, &g, &b) != 3) {
-		if (*rgb != '#' ||
-		    sscanf(rgb + 1, "%02x%02x%02x", &r, &g, &b) != 3)
-			return (1);
-		/* "#rrggbb" is always 2 digits per component. */
-		*rr = expand_component(r, 2);
-		*gg = expand_component(g, 2);
-		*bb = expand_component(b, 2);
-		return (0);
-	}
-
-	/* Count digits per component for proper expansion. */
-	p = rgb + 4;	/* skip "rgb:" */
-	nr = count_hex_digits(p);
-	p += nr + 1;	/* skip digits + '/' */
-	ng = count_hex_digits(p);
-	p += ng + 1;
-	nb = count_hex_digits(p);
-
-	if (nr < 1 || nr > 4 || ng < 1 || ng > 4 || nb < 1 || nb > 4)
-		return (1);
-
-	*rr = expand_component(r, nr);
-	*gg = expand_component(g, ng);
-	*bb = expand_component(b, nb);
-	return (0);
-}
-
-/*
- * setscreencolor: allocate and set a color for a screen's color slot.
- *
- * Uses xcb_lookup_color() for named colors, matching spectrwm.
- */
-void
-setscreencolor(struct swm_screen *s, const char *val, int cidx, int index)
+int
+x11_color_pixel(struct swm_screen *s, struct swm_color *c)
 {
 	struct x11_screen		*xs = X11_SCREEN(s);
-	struct swm_color		*c;
 	xcb_screen_t			*scr;
 	xcb_visualtype_t		*vis;
 	xcb_alloc_color_reply_t		*cr;
-	xcb_lookup_color_reply_t	*lcr;
-	uint32_t			mask;
-	uint16_t			rr, gg, bb, aa;
-	int				rgbdepth = 0;
+	uint32_t			 mask, r, g, b;
+	int				 rgbdepth = 0;
 
-	if ((c = calloc(1, sizeof(*c))) == NULL)
-		err(1, "setscreencolor: calloc");
+	if ((scr = get_screen(s->idx)) == NULL ||
+	    (vis = xcb_aux_find_visual_by_id(scr, xs->visual)) == NULL)
+		return (1);
 
-	/* Try rgba, then rgb, then named color via xcb_lookup_color. */
-	aa = 0xffff;
-	if (parse_rgba(val, &rr, &gg, &bb, &aa) != 0 &&
-	    parse_rgb(val, &rr, &gg, &bb) != 0) {
-		/* Named color — use xcb_lookup_color like spectrwm. */
-		lcr = xcb_lookup_color_reply(conn, xcb_lookup_color(conn,
-		    xs->colormap, strlen(val), val), NULL);
-		if (lcr) {
-			rr = lcr->exact_red;
-			gg = lcr->exact_green;
-			bb = lcr->exact_blue;
-			free(lcr);
-		} else {
-			warnx("color '%s' not found", val);
-			free(c);
-			return;
-		}
+	/* Count RGB bits. */
+	mask = vis->red_mask | vis->green_mask | vis->blue_mask;
+	while (mask) {
+		if (mask & 0x1)
+			rgbdepth++;
+		mask >>= 1;
 	}
 
-	c->r = c->r_orig = rr;
-	c->g = c->g_orig = gg;
-	c->b = c->b_orig = bb;
-	c->a = aa;
-	c->manual = false;
+	if (vis->_class != XCB_VISUAL_CLASS_TRUE_COLOR || xs->depth <= rgbdepth)
+		/* No extra bits for alpha. */
+		c->a = 0xffff;
 
-	scr = get_screen(s->idx);
-	vis = (scr != NULL) ?
-	    xcb_aux_find_visual_by_id(scr, xs->visual) : NULL;
+	if (vis->_class == XCB_VISUAL_CLASS_TRUE_COLOR) {
+		/* Roll our own pixel, alpha premultiplied. */
+		r = (uint32_t)(c->r * (double)c->a / 0xffff);
+		g = (uint32_t)(c->g * (double)c->a / 0xffff);
+		b = (uint32_t)(c->b * (double)c->a / 0xffff);
 
-	if (vis != NULL) {
-		/* Count RGB bits to detect alpha channel. */
-		mask = vis->red_mask | vis->green_mask | vis->blue_mask;
-		while (mask) {
-			if (mask & 0x1)
-				rgbdepth++;
-			mask >>= 1;
-		}
-
-		if (xs->depth <= rgbdepth)
-			c->a = 0xffff;
-	}
-
-	if (vis != NULL && vis->_class == XCB_VISUAL_CLASS_TRUE_COLOR) {
-		/*
-		 * Roll our own pixel — xcb_alloc_color doesn't set
-		 * alpha bits for 32-bit ARGB visuals.
-		 */
-
-		/* Premultiply alpha. */
-		c->r = (uint32_t)(c->r * (double)c->a / 0xffff);
-		c->g = (uint32_t)(c->g * (double)c->a / 0xffff);
-		c->b = (uint32_t)(c->b * (double)c->a / 0xffff);
-
+		/* Fit color values into pixel masks. */
 #define FITMASK(cv, m)	((uint32_t)((double)(cv)/0xffff * (m)) & (m))
-		c->pixel = FITMASK(c->r, vis->red_mask) |
-		    FITMASK(c->g, vis->green_mask) |
-		    FITMASK(c->b, vis->blue_mask);
+		c->pixel = FITMASK(r, vis->red_mask) |
+		    FITMASK(g, vis->green_mask) |
+		    FITMASK(b, vis->blue_mask);
 
 		if (xs->depth > rgbdepth) {
-			/* Extra bits are alpha. */
+			/* Assume extra bits are for alpha. */
 			mask = ~(vis->red_mask | vis->green_mask |
 			    vis->blue_mask);
 			c->pixel |= FITMASK(c->a, mask);
 		}
 #undef FITMASK
-	} else {
-		/* Non-TrueColor: get pixel from server. */
-		cr = xcb_alloc_color_reply(conn,
-		    xcb_alloc_color(conn, xs->colormap, rr, gg, bb), NULL);
-		if (cr) {
-			c->pixel = cr->pixel;
-			free(cr);
-		}
+		return (0);
 	}
 
-#ifdef HAVE_XFT
-	c->xft_color.pixel = c->pixel;
-	c->xft_color.color.red = c->r;
-	c->xft_color.color.green = c->g;
-	c->xft_color.color.blue = c->b;
-	c->xft_color.color.alpha = c->a;
-#endif
-
-	/* Grow the color array as needed. */
-	if (index >= xs->c[cidx].count) {
-		xs->c[cidx].colors = reallocarray(xs->c[cidx].colors,
-		    index + 1, sizeof(struct swm_color *));
-		if (xs->c[cidx].colors == NULL)
-			err(1, "setscreencolor: reallocarray");
-		/* Zero new slots. */
-		while (xs->c[cidx].count <= index) {
-			xs->c[cidx].colors[xs->c[cidx].count] = NULL;
-			xs->c[cidx].count++;
-		}
-	}
-
-	free(xs->c[cidx].colors[index]);
-	xs->c[cidx].colors[index] = c;
-}
-
-/*
- * freecolortype: free all colors in a screen's color slot.
- */
-void
-freecolortype(struct swm_screen *s, int cidx)
-{
-	struct x11_screen	*xs = X11_SCREEN(s);
-	int			i;
-
-	for (i = 0; i < xs->c[cidx].count; i++)
-		free(xs->c[cidx].colors[i]);
-	free(xs->c[cidx].colors);
-	xs->c[cidx].colors = NULL;
-	xs->c[cidx].count = 0;
-}
-
-/* --- Backend config handlers --------------------------------------------- */
-
-/*
- * parseconfcolor: shared implementation for setconfcolor/setconfcolorlist.
- */
-static int
-parseconfcolor(uint8_t asop, const char *selector, const char *value,
-    int flags, bool multi, char **emsg)
-{
-	int		first, last, i, n;
-	char		*b, *str, *sp;
-
-	first = 0;
-	last = num_screens - 1;
-
-	/* Screen indices begin at 1; handle values <= 0 as 'all screens.' */
-	if (selector && strlen(selector)) {
-		i = (int)strtol(selector, NULL, 10);
-		if (i > num_screens) {
-			ALLOCSTR(emsg, "invalid screen index: %d", i);
-			return (1);
-		}
-		if (i > 0)
-			first = last = i - 1;
-	}
-
-	if ((sp = str = strdup(value)) == NULL)
-		err(1, "parseconfcolor: strdup");
-
-	if (asop == SWM_ASOP_BASIC)
-		for (i = first; i <= last; ++i)
-			freecolortype(&screens[i].base, flags);
-
-	n = 0;
-	while ((b = strsep(&sp, SWM_CONF_DELIMLIST)) != NULL) {
-		while (isblank((unsigned char)*b)) b++;
-		if (*b == '\0')
-			continue;
-
-		if (n > 0 && !multi) {
-			ALLOCSTR(emsg, "option value must be a single color");
-			free(str);
-			return (1);
-		}
-		/* Append color. */
-		for (i = first; i <= last; ++i) {
-			setscreencolor(&screens[i].base, b, flags,
-			    X11_SCREEN(&screens[i].base)->c[flags].count);
-		}
-		n++;
-	}
-	free(str);
-
+	/* Get pixel from server. */
+	cr = xcb_alloc_color_reply(conn, xcb_alloc_color(conn, xs->colormap,
+	    c->r, c->g, c->b), NULL);
+	if (cr == NULL)
+		return (1);
+	c->pixel = cr->pixel;
+	free(cr);
 	return (0);
 }
 
-int
-setconfcolor(uint8_t asop, const char *name, const char *val,
-    int flags, char **emsg)
-{
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	return (parseconfcolor(asop, name, val, flags, false, emsg));
-}
-
-int
-setconfcolorlist(uint8_t asop, const char *name, const char *val,
-    int flags, char **emsg)
-{
-	if (asopcheck(asop, SWM_ASOP_BASIC | SWM_ASOP_ADD, emsg))
-		return (1);
-
-	return (parseconfcolor(asop, name, val, flags, true, emsg));
-}
+/* --- Backend config handlers --------------------------------------------- */
 
 /*
  * setconfregion: handle region config option.

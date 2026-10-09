@@ -18,7 +18,7 @@
  * Backend stubs for unit tests.
  *
  * libswm's config.o and keybind.o reference functions that live in
- * a backend (color allocation, and so on).  These stubs satisfy the
+ * a backend (regions, autorun, and so on).  These stubs satisfy the
  * linker for test builds.  Keysym resolution is not stubbed: the tests
  * link the Wayland backend's own (bin/swm-wl/keysym.c), so a key name
  * resolves as the compositor resolves it.
@@ -31,30 +31,6 @@
 struct swm_ctx	*ctx;
 
 /* Config option stubs — all return success without doing anything. */
-int
-setconfcolor(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
-setconfcolorlist(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
 int
 setconfregion(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)

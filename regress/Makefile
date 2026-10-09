@@ -1317,6 +1317,14 @@ check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_test_client $(B)/
 		$(B)/x11_test_client \
 		$(B)/ppm_region
 	@echo ""
+	@echo "=== Running color tests (both backends) ==="
+	@sh test_colors.sh \
+		$(BUILDDIR)/bin/swm-wl/swm-wl \
+		$(B)/wl_testapp \
+		$(BUILDDIR)/bin/swm-x11/swm-x11 \
+		$(B)/x11_test_client \
+		$(B)/ppm_region
+	@echo ""
 	@echo "=== Running compositor e2e tests ==="
 	@sh test_compositor_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \

@@ -89,8 +89,6 @@ struct cursors {
 };
 extern struct cursors	cursors[];
 
-/* setscreencolor, freecolortype: now prototyped in x11.h (x11_conf.c). */
-
 /* --- Screen enumeration ---------------------------------------------- */
 
 /*
@@ -765,7 +763,7 @@ setup_screens(void)
 	}
 
 	/*
-	 * libswm reaches them through ctx: a workspace's name,
+	 * libswm reaches them through ctx: a workspace's name, its colors,
 	 * session_default (which swm-x11 keeps as a name; it routes
 	 * nothing through it).
 	 */
@@ -775,26 +773,6 @@ setup_screens(void)
 	for (i = 0; i < num_screens; i++)
 		ctx->screens[i] = &screens[i].base;
 	ctx->num_screens = num_screens;
-}
-
-/*
- * setup_colors: set default screen colors.
- * Extracted from spectrwm.c:6128.
- */
-void
-setup_colors(struct swm_screen *s)
-{
-	setscreencolor(s, "red", SWM_S_COLOR_FOCUS, 0);
-	setscreencolor(s, "rgb:88/88/88", SWM_S_COLOR_UNFOCUS, 0);
-	setscreencolor(s, "yellow", SWM_S_COLOR_FOCUS_FREE, 0);
-	setscreencolor(s, "rgb:88/88/00", SWM_S_COLOR_UNFOCUS_FREE, 0);
-	setscreencolor(s, "rgb:00/80/80", SWM_S_COLOR_BAR_BORDER, 0);
-	setscreencolor(s, "rgb:80/80/00", SWM_S_COLOR_BAR_BORDER_FREE, 0);
-	setscreencolor(s, "rgb:00/40/40", SWM_S_COLOR_BAR_BORDER_UNFOCUS, 0);
-	setscreencolor(s, "black", SWM_S_COLOR_BAR, 0);
-	setscreencolor(s, "rgb:40/40/00", SWM_S_COLOR_BAR_FREE, 0);
-	setscreencolor(s, "rgb:a0/a0/a0", SWM_S_COLOR_BAR_FONT, 0);
-	setscreencolor(s, "rgb:ff/ff/ff", SWM_S_COLOR_BAR_FONT_FREE, 0);
 }
 
 /*

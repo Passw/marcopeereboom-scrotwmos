@@ -528,6 +528,7 @@ debug_refresh(struct swm_win *win)
 	struct swm_win		*w;
 #ifdef HAVE_XFT
 	XftDraw			*draw;
+	XftColor		 xc;
 	XGlyphInfo		info;
 #endif
 	GC			l_draw;
@@ -719,7 +720,7 @@ debug_refresh(struct swm_win *win)
 			for (i = 0; i < rows; i++)
 				XftDrawStringUtf8(draw,
 				    getcolorxft(s,
-				    SWM_S_COLOR_BAR_FONT, 0),
+				    SWM_S_COLOR_BAR_FONT, 0, &xc),
 				    X11_SCREEN(s)->bar_xftfonts[0],
 				    2,
 				    (height +
@@ -3626,6 +3627,7 @@ create_search_win(struct swm_win *win, int index)
 	XRectangle		l_ibox, l_lbox = {0, 0, 0, 0};
 #ifdef HAVE_XFT
 	XftDraw			*draw;
+	XftColor		 xc;
 	XGlyphInfo		info;
 #endif
 
@@ -3693,7 +3695,7 @@ create_search_win(struct swm_win *win, int index)
 		draw = XftDrawCreate(display, w, X11_SCREEN(s)->xvisual,
 		    X11_SCREEN(s)->colormap);
 
-		XftDrawStringUtf8(draw, getcolorxft(s, SWM_S_COLOR_BAR, 0),
+		XftDrawStringUtf8(draw, getcolorxft(s, SWM_S_COLOR_BAR, 0, &xc),
 		    X11_SCREEN(s)->bar_xftfonts[0], 2, height - 2 -
 		    X11_SCREEN(s)->bar_xftfonts[0]->descent,
 		    (FcChar8 *)str, len);

@@ -316,6 +316,19 @@ enum {
 	SWM_S_COLOR_MAX
 };
 
+/*
+ * A color as the config gave it, 16 bits a channel as X has them; a is
+ * 0xffff unless rgba: said otherwise.  pixel is the backend's for the
+ * screen (swm_backend_ops.color_pixel); swm-wl reads the channels.
+ */
+struct swm_color {
+	uint16_t	r;
+	uint16_t	g;
+	uint16_t	b;
+	uint16_t	a;
+	uint32_t	pixel;
+};
+
 /* --- Session ------------------------------------------------------------- */
 
 /* Session isolation modes. */
@@ -689,6 +702,10 @@ struct swm_screen {
 						   workspace_session; NULL means
 						   an unnamed workspace spawns
 						   nothing */
+	struct {
+		struct swm_color	**colors;
+		int			count;
+	} c[SWM_S_COLOR_MAX];			/* color.c */
 };
 
 /* --- Context ------------------------------------------------------------- */
@@ -846,6 +863,16 @@ struct swm_workspace *workspace_insert(struct swm_screen *, int);
 void		 workspace_remove(struct swm_workspace *);
 struct swm_workspace *get_workspace(struct swm_screen *, int);
 
+/* color.c */
+int		 color_parse(struct swm_screen *, const char *,
+		    struct swm_color *);
+void		 setscreencolor(struct swm_screen *, const char *, int, int);
+void		 freecolortype(struct swm_screen *, int);
+struct swm_color *getcolor(struct swm_screen *, int, int);
+char		*getcolorrgb(struct swm_screen *, int, int);
+void		 setup_colors(struct swm_screen *);
+void		 clear_colors(struct swm_screen *);
+
 /* config.c */
 char		*argsep(char **);
 char		*expand_tilde(const char *);
@@ -857,7 +884,7 @@ struct spawn_prog *spawn_find(const char *);
 void		 setspawn(const char *, const char *, unsigned int);
 int		 parse_workspace_indicator(const char *, uint32_t *, char **);
 int		 setlayoutorder(const char *, char **);
-void		 setup_defaults(void);
+void		 setup_defaults(struct swm_ctx *);
 void		 spawn_env_apply(void);
 void		 layout_order_reset(void);
 int		 setconfvalue(uint8_t, const char *, const char *, int,

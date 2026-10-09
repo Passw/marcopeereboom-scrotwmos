@@ -263,31 +263,12 @@ wl_win_surface(struct wl_win *ww)
 
 /* --- main.c -------------------------------------------------------------- */
 
-/* Border color indices and storage. */
-enum border_color_idx {
-	SWM_BC_FOCUS,
-	SWM_BC_FOCUS_MAX,
-	SWM_BC_UNFOCUS,
-	SWM_BC_UNFOCUS_MAX,
-	SWM_BC_URGENT,
-	SWM_BC_URGENT_MAX,
-	SWM_BC_FOCUS_FREE,
-	SWM_BC_FOCUS_MAX_FREE,
-	SWM_BC_UNFOCUS_FREE,
-	SWM_BC_UNFOCUS_MAX_FREE,
-	SWM_BC_URGENT_FREE,
-	SWM_BC_URGENT_MAX_FREE,
-	SWM_BC_MAX
-};
-
-struct border_rgb {
-	float	r;
-	float	g;
-	float	b;
-};
-
-extern struct border_rgb	border_colors[SWM_BC_MAX];
-
+/*
+ * A libswm color as a scene rect takes it.  Opaque: the bar's text is
+ * blended onto an opaque background, and a window's border is opaque
+ * as on an X screen with no alpha bits.
+ */
+void	color_float(const struct swm_color *, float[static 4]);
 void	do_stack(void);
 bool	focus_view(struct wl_win *);
 /* The seat goes nowhere: the one path off a window to no window. */

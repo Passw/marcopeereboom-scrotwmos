@@ -133,30 +133,6 @@ get_keysym_string(uint32_t ks, char *buf, size_t len)
 
 /* Config option stubs — return success without doing anything. */
 int
-setconfcolor(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
-setconfcolorlist(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
 setconfregion(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
