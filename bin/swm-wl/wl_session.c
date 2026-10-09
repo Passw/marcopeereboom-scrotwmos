@@ -2068,7 +2068,7 @@ session_bus_launch(struct swm_session *ss)
 	struct bus_session		*bs;
 	struct wl_event_loop		*event_loop;
 	const char			*driver_name;
-	int				 i;
+	int				 i, j;
 
 	if (ss->name[0] == '\0') {
 		warnx("session_bus_launch: empty name");
@@ -2271,6 +2271,21 @@ session_bus_launch(struct swm_session *ss)
 	/* Copy environment variables. */
 	for (i = 0; i < ss->nenvp && i < SESSION_ENV_MAX; i++)
 		bs->cfg.envp[i] = ss->envp[i];
+	/*
+	 * A session with no isolation gets wayland_setenv's lines, after
+	 * its own (the first match wins), as every program this compositor
+	 * starts does: the none driver hands its daemon this process's
+	 * environment, which the lines are kept out of.
+	 */
+	if (strcmp(driver_name, "none") == 0) {
+		if (i + nspawn_env > SESSION_ENV_MAX) {
+			warnx("session %s: session_env and wayland_setenv are "
+			    "more than %d lines", ss->name, SESSION_ENV_MAX);
+			goto fail;
+		}
+		for (j = 0; j < nspawn_env; j++)
+			bs->cfg.envp[i++] = spawn_env[j];
+	}
 	bs->cfg.nenvp = i;
 
 	warnx("session %s: launching (driver=%s)", ss->name, driver_name);

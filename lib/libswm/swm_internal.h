@@ -852,6 +852,7 @@ void		 setspawn(const char *, const char *, unsigned int);
 int		 parse_workspace_indicator(const char *, uint32_t *, char **);
 int		 setlayoutorder(const char *, char **);
 void		 setup_defaults(void);
+void		 spawn_env_apply(void);
 void		 layout_order_reset(void);
 int		 setconfvalue(uint8_t, const char *, const char *, int,
 		    char **);
@@ -925,6 +926,8 @@ extern struct swm_binding_tree		bindings;
 extern struct swm_quirk_list		quirks;
 extern struct spawn_list		spawns;
 extern unsigned int			spawn_flags;
+extern char				**spawn_env;
+extern int				nspawn_env;
 extern struct config_option		configopt[];
 extern const int			configopt_count;
 

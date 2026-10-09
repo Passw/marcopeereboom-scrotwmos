@@ -449,13 +449,16 @@ static struct wl_event_source	*bar_extra_source;
 static const char	*wl_socket_name;
 
 /*
- * Hand a child the display sockets, in the child, after the last fork.
- * Called between closefrom() and exec in every spawn path, autorun's
- * (stubs.c spawn) included.
+ * Hand a child wayland_setenv's lines and the display sockets, in the
+ * child, after the last fork.  Called after closefrom() in every spawn
+ * path, autorun's (stubs.c spawn) included, and before the spawn's own
+ * _SWM_WS and XDG_ACTIVATION_TOKEN: a wayland_setenv line names neither
+ * those nor (the sockets go last here) another display.
  */
 void
 spawn_export_display(void)
 {
+	spawn_env_apply();
 	if (wl_socket_name != NULL)
 		setenv("WAYLAND_DISPLAY", wl_socket_name, 1);
 	{
@@ -3995,6 +3998,7 @@ toolong:
 		sigprocmask(SIG_UNBLOCK, &set, NULL);
 
 		closefrom(STDERR_FILENO + 1);
+		spawn_export_display();
 
 		/* Set _SWM_WS so spawned apps land on the current ws. */
 		if (s->r_focus != NULL && s->r_focus->ws != NULL) {
@@ -4010,7 +4014,6 @@ toolong:
 		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
 			warn("spawn_custom: SIGPIPE");
 
-		spawn_export_display();
 		execvp(real_args[0], real_args);
 		warn("spawn_custom: exec '%s'", real_args[0]);
 		_exit(1);

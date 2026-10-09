@@ -229,6 +229,12 @@ setup_defaults(void)
 		err(1, "setup_defaults: strdup");			\
 } while (0)
 
+	/* --- wayland_setenv's lines: a reload takes the file's anew --- */
+	while (nspawn_env > 0)
+		free(spawn_env[--nspawn_env]);
+	free(spawn_env);
+	spawn_env = NULL;
+
 	/* --- Scalar config globals --- */
 	border_width = 1;
 	region_padding = 0;
@@ -413,6 +419,12 @@ swm_shutdown(struct swm_ctx *ctx)
 
 	/* Free spawns. */
 	clear_spawns();
+
+	/* Free wayland_setenv's lines. */
+	while (nspawn_env > 0)
+		free(spawn_env[--nspawn_env]);
+	free(spawn_env);
+	spawn_env = NULL;
 
 	/* Free config strings and NULL them for safe re-init. */
 	free(bar_format);		bar_format = NULL;

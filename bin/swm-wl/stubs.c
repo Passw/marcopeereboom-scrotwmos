@@ -217,6 +217,14 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 	if (argv == NULL || argv[0] == NULL)
 		_exit(1);
 
+	/*
+	 * wayland_setenv's lines and the display sockets: the child's, not
+	 * the compositor's env (39e3155); without the sockets an autorun
+	 * client connects to whatever wayland-0 is, the outer compositor
+	 * when this one is nested.  Before _SWM_WS and the token, which win.
+	 */
+	spawn_export_display();
+
 	if (flags & SWM_SPAWN_WS) {
 		if (asprintf(&ret, "%d", ws_idx) == -1) {
 			warn("spawn: asprintf SWM_WS");
@@ -255,12 +263,6 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
 		err(1, "could not reset SIGPIPE");
 
-	/*
-	 * The display sockets are the child's, not the compositor's env
-	 * as set below; without them an autorun client connects to whatever
-	 * wayland-0 is, the outer compositor when this one is nested.
-	 */
-	spawn_export_display();
 	execvp(argv[0], argv);
 
 	warn("spawn: execvp");

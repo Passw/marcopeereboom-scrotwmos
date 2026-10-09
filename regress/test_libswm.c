@@ -27,6 +27,7 @@
  */
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include "lib/libswm/swm.h"
 #include "lib/libswm/swm_internal.h"
@@ -35,6 +36,7 @@
 #include <arpa/inet.h>
 
 #include <assert.h>
+#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -451,6 +453,42 @@ TEST(conf_clipboard)
 	/* The clipboard never leaves its session: the old policy is gone. */
 	ASSERT_EQ(conf_parse("session_clipboard[work] = allow\n"), -1);
 	ASSERT_EQ(conf_parse("session_clipboard = deny\n"), -1);
+	swm_shutdown(c);
+}
+
+/*
+ * wayland_setenv: kept for the children, never put in this process's
+ * environment; a child puts it in its own; a reload takes the file anew.
+ */
+TEST(conf_wayland_setenv)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	pid_t		 pid;
+	int		 st;
+
+	(void)unsetenv("SWM_TEST_SCALE");
+	ASSERT_EQ(conf_parse("wayland_setenv = SWM_TEST_SCALE=1.5\n"), 0);
+	ASSERT_EQ(nspawn_env, 1);
+	ASSERT(getenv("SWM_TEST_SCALE") == NULL);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		const char	*v;
+
+		spawn_env_apply();
+		v = getenv("SWM_TEST_SCALE");
+		_exit(v != NULL && strcmp(v, "1.5") == 0 ? 0 : 1);
+	}
+	ASSERT_EQ(waitpid(pid, &st, 0), pid);
+	ASSERT(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	/* No cap of its own: swm-x11 ignores the keyword, never refuses it. */
+	for (st = 0; st < 40; st++)
+		ASSERT_EQ(conf_parse("wayland_setenv = SWM_TEST_MANY=1\n"), 0);
+	ASSERT_EQ(nspawn_env, 41);
+	ASSERT_EQ(conf_parse("wayland_setenv = =1\n"), -1);
+	ASSERT_EQ(conf_parse("wayland_setenv = NOEQUALS\n"), -1);
+	swm_reload_config(c, NULL);
+	ASSERT_EQ(nspawn_env, 0);
 	swm_shutdown(c);
 }
 
@@ -2784,6 +2822,7 @@ main(void)
 	run_conf_leading_equals_stops_the_parse();
 	run_conf_refused_value_stops_the_parse();
 	run_conf_clipboard();
+	run_conf_wayland_setenv();
 	run_conf_stops_at_the_first_bad_line();
 	run_conf_blank_and_comment_lines_are_not_errors();
 	run_conf_absent_file_is_not_a_broken_file();

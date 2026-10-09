@@ -185,6 +185,8 @@ extern void			fancy_stacker(struct swm_workspace *);
 
 struct spawn_list	spawns = TAILQ_HEAD_INITIALIZER(spawns);
 unsigned int		spawn_flags;
+char			**spawn_env;	/* wayland_setenv's lines */
+int			nspawn_env;
 
 char *
 argsep(char **sp) {
@@ -1677,7 +1679,7 @@ setconfspawnflags(uint8_t asop, const char *selector, const char *value,
 }
 
 /*
- * setconfenv: set an environment variable from the config file.
+ * setconfenv: wayland_setenv, a KEY=VALUE for every program swm-wl starts.
  *
  * This abomination exists solely because Wayland's scaling model is broken
  * by design.  X11 solved HiDPI scaling decades ago: set Xft.dpi in
@@ -1709,12 +1711,12 @@ setconfspawnflags(uint8_t asop, const char *selector, const char *value,
  * Every toolkit reinvents the same wheel that X11's Xft.dpi turned once
  * for everyone.
  *
- * These variables must be set in the compositor process before forking
- * children.  The autorun directive forks, so setenv() in a child does not
- * propagate back to the compositor or its future children.  Hence this
- * config directive: it calls setenv() during config load, in the
- * compositor process, so every subsequently spawned application inherits
- * the correct values.
+ * The compositor's own environment is never touched: the lines are kept
+ * here, and each spawned child puts them in its own environment after the
+ * fork (spawn_env_apply, from swm-wl's spawn_export_display), as it does
+ * the display sockets; a session with no isolation gets them after its
+ * session_env (wl_session.c).  swm-x11 starts nothing with them.  A
+ * reload takes the file's lines anew (setup_defaults empties the list).
  *
  * Twenty years of X11 DPI handling replaced by per-toolkit env var hacks
  * in a config file.  Progress.
@@ -1725,7 +1727,8 @@ static int
 setconfenv(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
-	char	*copy, *eq;
+	const char	*eq;
+	char		**ne;
 
 	/* Suppress warnings. */
 	(void)asop;
@@ -1736,31 +1739,35 @@ setconfenv(uint8_t asop, const char *selector, const char *value,
 		ALLOCSTR(emsg, "setenv: missing value");
 		return (1);
 	}
-
-	copy = strdup(value);
-	if (copy == NULL) {
-		ALLOCSTR(emsg, "setenv: strdup failed");
-		return (1);
-	}
-
-	eq = strchr(copy, '=');
-	if (eq == NULL || eq == copy) {
+	eq = strchr(value, '=');
+	if (eq == NULL || eq == value) {
 		ALLOCSTR(emsg, "setenv: expected KEY=VALUE, got: %s", value);
-		free(copy);
 		return (1);
 	}
+	if ((ne = reallocarray(spawn_env, (size_t)nspawn_env + 1,
+	    sizeof(*spawn_env))) == NULL)
+		err(1, "setconfenv: reallocarray");
+	spawn_env = ne;
+	if ((spawn_env[nspawn_env] = strdup(value)) == NULL)
+		err(1, "setconfenv: strdup");
+	nspawn_env++;
 
-	*eq = '\0';
-	if (setenv(copy, eq + 1, 1) == -1) {
-		ALLOCSTR(emsg, "setenv: setenv failed: %s", value);
-		free(copy);
-		return (1);
-	}
-
-	DNPRINTF(SWM_D_CONF, "setenv: %s=%s\n", copy, eq + 1);
-	free(copy);
-
+	DNPRINTF(SWM_D_CONF, "setenv: %s\n", value);
 	return (0);
+}
+
+/*
+ * spawn_env_apply: wayland_setenv's lines into this process's environment.
+ * Only a spawned child calls it, after the fork, before the exec.
+ */
+void
+spawn_env_apply(void)
+{
+	int	i;
+
+	for (i = 0; i < nspawn_env; i++)
+		if (putenv(spawn_env[i]) != 0)
+			warn("wayland_setenv: %s", spawn_env[i]);
 }
 
 /* --- Dispatch table ------------------------------------------------------ */
