@@ -645,7 +645,7 @@ void		 event_handle(xcb_generic_event_t *);
 void		 clientmessage(xcb_client_message_event_t *);
 void		 update_bars(struct swm_screen *);
 void		 update_layout(struct swm_screen *);
-void		 refresh_strut(struct swm_screen *);
+int		 refresh_strut(struct swm_screen *);
 void		 spawn(int, union swm_arg *, unsigned int);
 void		 quit(struct swm_screen *, union swm_arg *, int);
 void		 restart(struct swm_screen *, union swm_arg *, int);

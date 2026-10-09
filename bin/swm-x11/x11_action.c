@@ -1884,8 +1884,12 @@ switchws(struct swm_screen *s, struct swm_workspace *ws, bool noclamp,
 	apply_unfocus(ws, nfw);
 	refresh_stack(s);
 	update_stacking(s);
-	refresh_strut(s);
-	update_layout(s);
+	if (refresh_strut(s))
+		update_layout(s);
+	else {
+		stack(other_r);
+		stack(r);
+	}
 	update_mapping(s);
 
 	/* Unmap old windows. */
@@ -3011,10 +3015,8 @@ transfer_win(struct swm_win *win, struct swm_workspace *ws)
 	refresh_stack(s);
 	update_stacking(s);
 
-	if (ows->r != ws->r) {
-		refresh_strut(s);
+	if (ows->r != ws->r && refresh_strut(s))
 		update_layout(s);
-	}
 
 	stack(ows->r);
 	if (ws->r) {

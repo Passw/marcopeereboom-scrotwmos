@@ -1091,9 +1091,10 @@ destroynotify(xcb_destroy_notify_event_t *e)
 	unmanage_window(win);
 
 	if (ws->r) {
-		refresh_strut(s);
-		update_layout(s);
-		stack(ws->r);
+		if (refresh_strut(s))
+			update_layout(s);
+		else
+			stack(ws->r);
 		update_mapping(s);
 
 		if (!follow) {
@@ -1179,9 +1180,10 @@ unmapnotify(xcb_unmap_notify_event_t *e)
 	update_stacking(s);
 
 	if (ws->r) {
-		refresh_strut(s);
-		update_layout(s);
-		stack(ws->r);
+		if (refresh_strut(s))
+			update_layout(s);
+		else
+			stack(ws->r);
 		update_mapping(s);
 
 		if (!follow) {
@@ -1303,11 +1305,13 @@ maprequest(xcb_map_request_event_t *e)
 	update_stacking(s);
 
 	if (ws->r) {
-		refresh_strut(s);
-		update_layout(s);
-		stack(ws->r);
-		if (pfw && pfw->ws != ws)
-			stack(pfw->ws->r);
+		if (refresh_strut(s))
+			update_layout(s);
+		else {
+			stack(ws->r);
+			if (pfw && pfw->ws != ws)
+				stack(pfw->ws->r);
+		}
 		update_mapping(s);
 
 		if (!follow_pointer(s, SWM_FOCUS_TYPE_MAP)) {
@@ -1634,9 +1638,10 @@ clientmessage(xcb_client_message_event_t *e)
 			prioritize_window(win);
 			refresh_stack(s);
 			update_stacking(s);
-			refresh_strut(s);
-			update_layout(s);
-			stack(win->ws->r);
+			if (refresh_strut(s))
+				update_layout(s);
+			else
+				stack(win->ws->r);
 			update_mapping(s);
 
 			if (win->mapped)
@@ -1771,9 +1776,10 @@ clientmessage(xcb_client_message_event_t *e)
 		update_win_layer_related(win);
 		refresh_stack(s);
 		update_stacking(s);
-		refresh_strut(s);
-		update_layout(s);
-		stack(win->ws->r);
+		if (refresh_strut(s))
+			update_layout(s);
+		else
+			stack(win->ws->r);
 		update_mapping(s);
 
 		r = get_current_region(s);
@@ -1796,9 +1802,10 @@ clientmessage(xcb_client_message_event_t *e)
 		update_stacking(s);
 		if (s->focus == win && !follow)
 			set_focus(s, get_focus_other(win));
-		refresh_strut(s);
-		update_layout(s);
-		stack(win->ws->r);
+		if (refresh_strut(s))
+			update_layout(s);
+		else
+			stack(win->ws->r);
 		update_mapping(s);
 
 		r = get_current_region(s);
@@ -2599,13 +2606,19 @@ apply_struts(struct swm_screen *s, struct swm_geometry *g)
 	}
 }
 
-void
+/*
+ * The usable area of each region, its struts taken out; its bar moved to
+ * fit.  How many regions changed, as spectrwm's: a caller lays out again
+ * only then, and otherwise stacks the region it touched.
+ */
+int
 refresh_strut(struct swm_screen *s)
 {
 	struct swm_region	*r;
 	struct swm_geometry	g;
 	struct x11_bar		*bar;
 	uint32_t		wc[4];
+	int			changed = 0;
 
 	g = s->r->g;
 	apply_struts(s, &g);
@@ -2620,6 +2633,7 @@ refresh_strut(struct swm_screen *s)
 			continue;
 
 		r->g_usable = (g.w > 0 && g.h > 0) ? g : r->g;
+		changed++;
 
 		DNPRINTF(SWM_D_MISC, "r%d usable:%dx%d+%d+%d\n",
 		    get_region_index(r), r->g_usable.w, r->g_usable.h,
@@ -2648,6 +2662,7 @@ refresh_strut(struct swm_screen *s)
 	}
 
 	ewmh_update_workarea(s);
+	return (changed);
 }
 
 /*
