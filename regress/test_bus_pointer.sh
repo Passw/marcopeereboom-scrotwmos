@@ -81,6 +81,9 @@ done
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/busptr.XXXXXX")
 HOMEDIR="$WORK/home"
 mkdir -p "$HOMEDIR"
+# The launcher opens a session_mount's src as the session's uid, every
+# directory on the way judged (64b5556): mktemp's 0700 stops the walk.
+chmod 711 "$WORK"
 chmod 777 "$HOMEDIR"
 WM_PID=""
 
