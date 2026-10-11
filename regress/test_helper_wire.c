@@ -52,6 +52,7 @@ static void	test_boot_log(void);	/* at the end */
 static void	test_firmware(void);	/* at the end */
 static void	test_fw_status(void);	/* at the end */
 static void	test_crash_mark(void);	/* at the end */
+static void	test_gpu_hold(void);	/* at the end */
 
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
@@ -1856,6 +1857,7 @@ main(void)
 	test_sleep();
 	test_device_wire();
 	test_device();
+	test_gpu_hold();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);
@@ -2618,3 +2620,256 @@ test_crash_mark(void)
 	(void)rmdir(dir);
 	PASS("test_crash_mark");
 }
+/* --- The GPUs at boot (device_gpu_hold) -------------------------------- */
+
+/*
+ * A fake PCI function under r: its class, vendor, boot_vga ("" for none),
+ * the driver bound ("" for none) and a resource line.  A writable
+ * driver_override and power/control; the driver's unbind.
+ */
+static int
+fake_pci(const char *r, const char *addr, const char *cls,
+    const char *vendor, const char *boot, const char *drv, const char *res)
+{
+	char	rel[PATH_MAX], lnk[PATH_MAX], tgt[PATH_MAX];
+
+	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/class", addr);
+	if (fake_sys(r, rel, cls) != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/vendor", addr);
+	if (fake_sys(r, rel, vendor) != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/driver_override",
+	    addr);
+	if (fake_sys(r, rel, "") != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/power/control",
+	    addr);
+	if (fake_sys(r, rel, "on") != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/resource", addr);
+	if (fake_sys(r, rel, res) != 0)
+		return (-1);
+	if (boot[0] != '\0') {
+		(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/boot_vga",
+		    addr);
+		if (fake_sys(r, rel, boot) != 0)
+			return (-1);
+	}
+	if (drv[0] == '\0')
+		return (0);
+	(void)snprintf(rel, sizeof(rel), "bus/pci/drivers/%s/unbind", drv);
+	if (fake_sys(r, rel, "") != 0)
+		return (-1);
+	(void)snprintf(lnk, sizeof(lnk), "%s/bus/pci/devices/%s/driver", r,
+	    addr);
+	(void)snprintf(tgt, sizeof(tgt), "../../drivers/%s", drv);
+	return (symlink(tgt, lnk));
+}
+
+/* addr's file (driver_override, power/control) as written, or "?". */
+static const char *
+pci_got(const char *r, const char *addr, const char *file)
+{
+	static char	v[64];
+	char		rel[PATH_MAX];
+
+	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/%s", addr, file);
+	if (fake_get(r, rel, v, sizeof(v)) != 0)
+		(void)strlcpy(v, "?", sizeof(v));
+	return (v);
+}
+
+#define NOBAR	"0x0 0x0 0x0"
+
+/* The last scratch sysroot gpu_root made, removed by the next. */
+static char	gpu_last[64];
+
+static void
+gpu_root_rm(void)
+{
+	if (gpu_last[0] != '\0')
+		(void)nftw(gpu_last, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	gpu_last[0] = '\0';
+}
+
+/* A sysroot with pci-stub's files, and an empty iomem beside it. */
+static int
+gpu_root(char *r, char *iomem, size_t len)
+{
+	gpu_root_rm();
+	(void)strlcpy(r, "/tmp/test_gpu_hold.XXXXXX", len);
+	if (mkdtemp(r) == NULL)
+		return (-1);
+	(void)strlcpy(gpu_last, r, sizeof(gpu_last));
+	(void)snprintf(iomem, len, "%s/iomem", r);
+	return (fake_sys(r, "bus/pci/drivers/pci-stub/remove_id", "") ||
+	    fake_sys(r, "bus/pci/drivers/pci-stub/unbind", "") ||
+	    fake_sys(r, "bus/pci/drivers_probe", "") ||
+	    fake_sys(r, "iomem", "") ? -1 : 0);
+}
+
+static void
+gpu_cases(void)
+{
+	char	r[96], io[96], rel[PATH_MAX];
+	int	i, ok;
+
+	/* The boot VGA device, a dGPU with its audio and USB-C, a NIC. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_pci(r, "0000:00:02.0", "0x030000", "0x8086", "1", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x030000", "0x10de", "0", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.1", "0x040300", "0x10de", "",
+	    "snd_hda_intel", NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.2", "0x0c0330", "0x10de", "", "", NOBAR) ==
+	    0 && fake_pci(r, "0000:03:00.0", "0x020000", "0x8086", "", "igc",
+	    NOBAR) == 0, "a dGPU box");
+	ASSERT(device_gpu_hold(r, io) == 2,
+	    "the dGPU and its USB-C held (read back; the audio's fake driver"
+	    " stays)");
+	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "pci-stub",
+	    "the dGPU: pci-stub's");
+	ASSERT_STR(pci_got(r, "0000:01:00.0", "power/control"), "auto",
+	    "the dGPU: runtime power management on");
+	ASSERT_STR(pci_got(r, "0000:01:00.1", "driver_override"), "pci-stub",
+	    "its audio: pci-stub's");
+	ASSERT_STR(pci_got(r, "0000:01:00.2", "driver_override"), "pci-stub",
+	    "its USB-C: pci-stub's");
+	ASSERT(fake_get(r, "bus/pci/drivers/snd_hda_intel/unbind", rel,
+	    sizeof(rel)) == 0 && strcmp(rel, "0000:01:00.1") == 0,
+	    "its audio: unbound from dom0's driver");
+	ASSERT_STR(pci_got(r, "0000:00:02.0", "driver_override"), "",
+	    "the boot VGA device: no override");
+	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
+	    sizeof(rel)) == 0 && strcmp(rel, "0000:00:02.0") == 0,
+	    "the boot VGA device: released from pci-stub");
+	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/remove_id", rel,
+	    sizeof(rel)) == 0 && strncmp(rel, "ffffffff ffffffff", 17) == 0,
+	    "pci-stub's ids removed");
+	ASSERT_STR(pci_got(r, "0000:03:00.0", "driver_override"), "",
+	    "a NIC elsewhere: untouched");
+	PASS("gpu: a dGPU held with its card's functions, the display "
+	    "released");
+
+	/* An AMD APU held: its slot's CPU USB and PSP are not the card's. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_pci(r, "0000:03:00.0", "0x030000", "0x10de", "1", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:c4:00.0", "0x030000", "0x1002", "0", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:c4:00.1", "0x040300", "0x1002", "",
+	    "snd_hda_intel", NOBAR) == 0 &&
+	    fake_pci(r, "0000:c4:00.2", "0x108000", "0x1022", "", "ccp",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:c4:00.3", "0x0c0330", "0x1022", "", "xhci_hcd",
+	    NOBAR) == 0, "an APU box");
+	(void)device_gpu_hold(r, io);
+	ASSERT_STR(pci_got(r, "0000:c4:00.0", "driver_override"), "pci-stub",
+	    "the APU's GPU held");
+	ASSERT_STR(pci_got(r, "0000:c4:00.1", "driver_override"), "pci-stub",
+	    "its HDMI audio held");
+	ASSERT_STR(pci_got(r, "0000:c4:00.3", "driver_override"), "",
+	    "the CPU's USB kept on its driver");
+	ASSERT_STR(pci_got(r, "0000:c4:00.2", "driver_override"), "",
+	    "the PSP kept on its driver");
+	PASS("gpu: an APU held, its slot's other vendor's functions kept");
+
+	/* The framebuffer's device wins over boot_vga; one GPU released. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_sys(r, "iomem", "  4000000000-400fffffff : BOOTFB") == 0 &&
+	    fake_pci(r, "0000:00:02.0", "0x030000", "0x1234", "1", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x038000", "0x1234", "", "pci-stub",
+	    "0x00000000a0000000 0x00000000a0ffffff 0x40200\n"
+	    "0x0000004000000000 0x00000043ffffffff 0x14220c") == 0,
+	    "an fb box");
+	ASSERT(device_gpu_hold(r, io) == 1, "the boot VGA device held");
+	ASSERT_STR(pci_got(r, "0000:00:02.0", "driver_override"), "pci-stub",
+	    "the boot VGA device: pci-stub's");
+	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
+	    sizeof(rel)) == 0 && strcmp(rel, "0000:01:00.0") == 0,
+	    "the framebuffer's device released");
+	PASS("gpu: the framebuffer's device is the display GPU, alone");
+
+	/* A second display function in the display GPU's slot: not held. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x030000", "0x1002", "1", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.1", "0x038000", "0x1002", "", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.2", "0x040300", "0x1002", "",
+	    "snd_hda_intel", NOBAR) == 0, "a dual-head box");
+	ASSERT(device_gpu_hold(r, io) == 0, "nothing held");
+	ASSERT_STR(pci_got(r, "0000:01:00.1", "driver_override"), "",
+	    "the second head: not held");
+	ASSERT_STR(pci_got(r, "0000:01:00.2", "driver_override"), "",
+	    "the display card's audio: not held");
+	PASS("gpu: nothing in the display GPU's slot is held");
+
+	/* No display GPU found: every GPU released, nothing held. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_pci(r, "0000:00:02.0", "0x030000", "0x8086", "0", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x030200", "0x10de", "", "pci-stub",
+	    NOBAR) == 0, "a box with no boot VGA");
+	ASSERT(device_gpu_hold(r, io) == 0, "no display GPU: nothing held");
+	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "",
+	    "no display GPU: none held");
+	PASS("gpu: no display GPU found, nothing held");
+
+	/* remove_id fails: the display GPU is not released (back to stub). */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    snprintf(rel, sizeof(rel), "%s/bus/pci/drivers/pci-stub/remove_id",
+	    r) > 0 && remove(rel) == 0 &&
+	    fake_pci(r, "0000:00:02.0", "0x030000", "0x8086", "1", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x030000", "0x10de", "0", "pci-stub",
+	    NOBAR) == 0, "a box with no remove_id");
+	(void)device_gpu_hold(r, io);
+	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
+	    sizeof(rel)) == 0 && strcmp(rel, "0000:00:02.0") != 0,
+	    "remove_id failed: the display GPU not released from pci-stub");
+	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "pci-stub",
+	    "remove_id failed: the dGPU still held");
+	PASS("gpu: remove_id failed, the display GPU left held");
+
+	/* No pci-stub: nothing written. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_pci(r, "0000:00:02.0", "0x030000", "0x8086", "1", "i915",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x030000", "0x10de", "0", "nouveau",
+	    NOBAR) == 0, "a box with no pci-stub");
+	(void)snprintf(rel, sizeof(rel), "%s/bus/pci/drivers/pci-stub", r);
+	(void)nftw(rel, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	ASSERT(device_gpu_hold(r, io) == 0, "no pci-stub: 0");
+	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "",
+	    "no pci-stub: nothing written");
+	PASS("gpu: no pci-stub, nothing written");
+
+	/* More functions than one read: none dropped. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0, "a big box");
+	for (ok = 1, i = 0; i < 200 && ok; i++) {
+		(void)snprintf(rel, sizeof(rel), "0000:%02x:00.0", i + 0x20);
+		ok = fake_pci(r, rel, "0x060400", "0x8086", "", "pcieport",
+		    NOBAR) == 0;
+	}
+	ASSERT(ok && fake_pci(r, "0000:ff:00.0", "0x030000", "0x8086", "1",
+	    "pci-stub", NOBAR) == 0 &&
+	    fake_pci(r, "0000:fe:00.0", "0x030000", "0x10de", "0", "pci-stub",
+	    NOBAR) == 0, "a big box's GPUs");
+	ASSERT(device_gpu_hold(r, io) == 1, "a big box: the dGPU held");
+	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
+	    sizeof(rel)) == 0 && strcmp(rel, "0000:ff:00.0") == 0,
+	    "a big box: the display GPU released");
+	PASS("gpu: 202 functions, none dropped");
+}
+
+static void
+test_gpu_hold(void)
+{
+	gpu_cases();
+	gpu_root_rm();
+}
+

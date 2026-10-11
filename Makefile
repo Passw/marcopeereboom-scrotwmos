@@ -401,6 +401,12 @@ check-sleep-resume: libcompat libsession
 check-power-off: libcompat libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-power-off IMG=$(IMG)
 
+# The GPUs at boot (doc/gpu.md, the driver policy) under qemu: the host
+# config with a test /init that runs device_gpu_hold.  Compiles a kernel
+# of its own: not in check-all.
+check-gpu-hold: $(KSRC)/Makefile libsession libkeys libcompat
+	sh regress/test_gpu_hold_boot.sh $(KSRC) $(KOUT)/gpuhold $(BUILDDIR)
+
 check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
@@ -1100,4 +1106,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-gpu-hold libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

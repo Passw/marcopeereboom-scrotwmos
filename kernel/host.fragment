@@ -67,7 +67,15 @@ CONFIG_CMDLINE_BOOL=y
 # regress/test_ping_range.sh holds the floor here to session_uid.h.
 # init_net's value, the dom0's: the host-network sessions share it.  The
 # quotes keep the space inside one argument (lib/cmdline.c next_arg).
-CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1 sysctl.net.ipv4.ping_group_range=\"500000 4294967294\""
+# pci-stub.ids: pci-stub holds every display-class and accelerator-class
+# device (classes 0x03 and 0x12, any vendor and device; drivers/pci/
+# pci-stub.c pci_stub_init) before a GPU driver can bind it: pci/ links
+# ahead of gpu/ in drivers/Makefile, so its initcall registers first.
+# The monitor then releases the display GPU to its own driver and keeps
+# the rest for VMs (doc/gpu.md, the driver policy; device_gpu_hold).
+# A kernel with no pci-stub (aarch64's) ignores the word.  One word for
+# every box: no per-box choice reaches this line.
+CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1 sysctl.net.ipv4.ping_group_range=\"500000 4294967294\" pci-stub.ids=ffffffff:ffffffff:ffffffff:ffffffff:00030000:00ff0000,ffffffff:ffffffff:ffffffff:ffffffff:00120000:00ff0000"
 CONFIG_CMDLINE_OVERRIDE=y
 # And no second channel for boot parameters.  Bootconfig reads kernel
 # parameters from the initrd (init/main.c), with BOOT_CONFIG_FORCE even

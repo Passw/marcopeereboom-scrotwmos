@@ -1,0 +1,147 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+#
+# test_gpu_hold_boot.sh -- the GPUs at boot on the host kernel's config,
+# in qemu (make check-gpu-hold).  The host config (config.base,
+# host.fragment, host.fragment.x86_64, read back by kconfig-check.sh)
+# with regress/gpu_hold_init.c as its only program (device_gpu_hold, the
+# monitor's pass, linked from libsession), booted five ways:
+#
+#   1. a boot VGA device and a second GPU: pci-stub holds both at boot;
+#      the boot VGA device is released to its driver, the second stays
+#      held (driver_override pci-stub, unbound: it can runtime-suspend);
+#   2. the boot VGA device at the higher address, the second GPU and a
+#      NIC behind one PCI bridge (one IOMMU group): the GPU held, the NIC
+#      kept on its driver;
+#   3. UEFI, a framebuffer in a BAR (bochs-display), a legacy VGA device
+#      and a third GPU: the framebuffer's device alone released, the
+#      legacy VGA device and the third held;
+#   4. no boot VGA device: nothing held;
+#   5. a USB controller of another vendor in a held GPU's slot (an AMD
+#      APU's CPU USB beside its GPU): kept on its driver.
+#
+# Not here: a function of the GPU's own vendor on a dom0 driver in its
+# slot, moved off it (qemu has no GPU with an audio or USB-C function of
+# its vendor); test_helper_wire writes it, an RTX 2000 Ada shows it.
+#
+# usage: sh regress/test_gpu_hold_boot.sh <kernel source> <out dir>
+#     <build dir>
+# Compiles a kernel (minutes); not in check-all.
+#
+
+set -e
+KSRC=$(cd "$1" && pwd)
+OUT=$2
+BUILD=$(cd "$3" && pwd)
+TREE=$(cd "$(dirname "$0")/.." && pwd)
+OVMF_CODE=${OVMF_CODE:-/usr/share/edk2/x64/OVMF_CODE.4m.fd}
+OVMF_VARS=${OVMF_VARS:-/usr/share/edk2/x64/OVMF_VARS.4m.fd}
+fail=0
+
+mkdir -p "$OUT/obj"
+OUT=$(cd "$OUT" && pwd)
+cc -static -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$TREE" -o "$OUT/init" "$TREE/regress/gpu_hold_init.c" \
+    -Wl,--gc-sections -L"$BUILD/lib/libsession" -lsession \
+    "$BUILD/lib/libkeys/libkeys.a" -L"$BUILD/lib/libcompat" -lcompat \
+    2>"$OUT/link.log" || { cat "$OUT/link.log"; exit 1; }
+{
+	echo "dir /dev 0755 0 0"
+	echo "nod /dev/console 0600 0 0 c 5 1"
+	echo "dir /proc 0755 0 0"
+	echo "dir /sys 0755 0 0"
+	echo "file /init $OUT/init 0755 0 0"
+} > "$OUT/initramfs.list"
+{
+	echo "CONFIG_INITRAMFS_SOURCE=\"$OUT/initramfs.list\""
+	echo "CONFIG_INITRAMFS_ROOT_UID=0"
+	echo "CONFIG_INITRAMFS_ROOT_GID=0"
+} > "$OUT/local.fragment"
+cp "$TREE/kernel/config.base.x86_64" "$OUT/obj/.config"
+(cd "$KSRC" && ./scripts/kconfig/merge_config.sh -m -O "$OUT/obj" \
+    "$OUT/obj/.config" "$TREE/kernel/host.fragment" \
+    "$TREE/kernel/host.fragment.x86_64" "$OUT/local.fragment" >/dev/null)
+make -C "$KSRC" O="$OUT/obj" ARCH=x86_64 olddefconfig >/dev/null
+(cd "$TREE" && sh scripts/kconfig-check.sh "$OUT/obj/.config" \
+    kernel/host.fragment kernel/host.fragment.x86_64)
+make -C "$KSRC" O="$OUT/obj" ARCH=x86_64 -j"$(nproc)" bzImage \
+    > "$OUT/build.log" 2>&1 || { tail -20 "$OUT/build.log"; exit 1; }
+KERNEL=$OUT/obj/arch/x86/boot/bzImage
+
+# run name qemu-args...: boot, keep the console in $OUT/name.log.
+run() {
+	name=$1
+	shift
+	timeout 180 qemu-system-x86_64 -machine q35,kernel-irqchip=split \
+	    -accel kvm -cpu host -m 1G -smp 2 \
+	    -device intel-iommu,intremap=on -kernel "$KERNEL" \
+	    -display none -serial stdio -no-reboot -nic none "$@" \
+	    2>&1 | tr -d '\r' > "$OUT/$name.log" || true
+}
+
+# expect name line-pattern why: a line of name's log matches.
+expect() {
+	if grep -Eq "$2" "$OUT/$1.log"; then
+		echo "PASS: $1: $3"
+	else
+		echo "FAIL: $1: $3"
+		fail=1
+	fi
+}
+
+after() {
+	echo "gpuhold: after $1 class [0-9a-fx]+ boot_vga [-01]+" \
+	    "driver $2 override $3\$"
+}
+
+run two -device virtio-vga,addr=0x2 -device virtio-gpu-pci,addr=0x3
+expect two "pci-stub 0000:00:03.0: claimed by stub" \
+    "pci-stub holds a GPU at boot"
+expect two "$(after 0000:00:02.0 virtio-pci -)" "boot VGA device released"
+expect two "$(after 0000:00:03.0 none pci-stub)" "second GPU held"
+
+run group -device pcie-pci-bridge,id=br,addr=0x4 \
+    -device virtio-gpu-pci,bus=br,addr=0x1 \
+    -device virtio-net-pci,bus=br,addr=0x2 -device virtio-vga,addr=0x10
+expect group "$(after 0000:00:10.0 virtio-pci -)" \
+    "boot VGA device at the higher address released"
+expect group "$(after 0000:01:01.0 none pci-stub)" "GPU behind the bridge held"
+expect group "$(after 0000:01:02.0 virtio-pci -)" \
+    "NIC in its group kept on its driver"
+
+cp "$OVMF_VARS" "$OUT/vars.fd"
+run uefi -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
+    -drive if=pflash,format=raw,file="$OUT/vars.fd" \
+    -device bochs-display,addr=0x2 -device VGA,addr=0x5 \
+    -device virtio-gpu-pci,addr=0x6
+expect uefi "$(after 0000:00:02.0 none -)" "framebuffer's device released"
+expect uefi "$(after 0000:00:05.0 none pci-stub)" "legacy VGA device held"
+expect uefi "$(after 0000:00:06.0 none pci-stub)" "third GPU held"
+
+run none -vga none -device virtio-gpu-pci,addr=0x3
+expect none "gpuhold: held 0" "no boot VGA device: nothing held"
+expect none "$(after 0000:00:03.0 virtio-pci -)" \
+    "no boot VGA device: GPU released"
+
+run slot -device virtio-vga,addr=0x2 \
+    -device virtio-gpu-pci,multifunction=on,addr=0x3.0 \
+    -device qemu-xhci,addr=0x3.1
+expect slot "$(after 0000:00:03.0 none pci-stub)" "GPU held"
+expect slot "$(after 0000:00:03.1 xhci_hcd -)" \
+    "another vendor's USB in its slot kept on its driver"
+
+exit $fail

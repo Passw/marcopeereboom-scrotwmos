@@ -9391,6 +9391,13 @@ dom0_pid1_bringup(void)
 		    (sv.f_flag & ST_NOSUID) ? ",nosuid" : "",
 		    (sv.f_flag & ST_NOEXEC) ? ",noexec" : "");
 	/*
+	 * The GPUs pci-stub holds from boot (host.fragment): the display GPU
+	 * released to its driver, the rest kept for VMs (device_gpu_hold).
+	 * Here, with /sys and /dev up and before anything looks for the
+	 * display GPU: its card and render node exist from here on.
+	 */
+	(void)device_gpu_hold("/sys", "/proc/iomem");
+	/*
 	 * /dev/kvm: devtmpfs makes it root 0600, and no udev runs here to
 	 * give it to the kvm group.  A VM session's VMM runs as its own uid
 	 * and keeps exactly the kvm group (session.c child_exec), so do what

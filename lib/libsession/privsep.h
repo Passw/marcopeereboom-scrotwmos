@@ -277,10 +277,14 @@ int	privsep_device(const char *name, uint32_t mode, uint32_t id);
  * stamped; the USB device at port accepted or removed (mode) -- each 0
  * for done, 1 for no.  And a uevent's payload in a window: 1 to re-send
  * it to libudev-zero, 0 not, a stamped USB device's add authorized.
+ * device_gpu_hold: the GPUs at boot under sysroot and iomem
+ * (/proc/iomem), the display GPU released to its driver, the rest held
+ * by pci-stub for VMs; the functions held, or -1.
  */
 int	device_stamp_keep(const char *sysroot, const char *name,
 	    uint32_t mode);
 int	device_shut(const char *sysroot);
+int	device_gpu_hold(const char *sysroot, const char *iomem);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,
 	    uint32_t mode);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
