@@ -744,7 +744,7 @@ help(void)
 {
 	printf("swmtool: the appliance's tool, as root, from the stick or "
 	    "in rescue\n"
-	    "  unlock USER               first, once: for update, add, open, "
+	    "  unlock USER               first, once: for add, open, "
 	    "session, world\n"
 	    "  update [RELEASE]          a new build: the boot image, then "
 	    "every package\n"

@@ -933,7 +933,7 @@ repo_ask(void)
 }
 
 static int	update_roots(const char *, const char *, const char *,
-		    const char *, char *, char *);
+		    const char *, char *, char *, int);
 
 /* upgrade_boot, on the ESP upgrade_mounted opened. */
 static int
@@ -958,8 +958,8 @@ cmd_upgrade(int argc, char **argv)
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
 	const char		*repo = NULL, *ownr = NULL;
 	char			*own = NULL, *ownp = NULL, *asked = NULL, *t;
-	char			*rk[2] = { NULL, NULL };	/* user, pass */
-	size_t			 rklen[2] = { 0, 0 };
+	char			*rk[4] = { NULL, NULL, NULL, NULL };
+	size_t			 rklen[4] = { 0, 0, 0, 0 };
 	uint8_t			*img = NULL;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
@@ -1045,10 +1045,11 @@ cmd_upgrade(int argc, char **argv)
 	}
 	/*
 	 * The roots' credentials, slot A's, kept apart: the boot update
-	 * wipes its own at their last use.
+	 * wipes its own at their last use; rk[0..1] open swmdata, rk[2..3]
+	 * the roots, each wiped at its own use.
 	 */
-	for (s = 0; roots && s < 2; s++) {
-		if ((t = strdup(s ? pass[UPGRADE_A] : user[UPGRADE_A])) ==
+	for (s = 0; roots && s < 4; s++) {
+		if ((t = strdup(s % 2 ? pass[UPGRADE_A] : user[UPGRADE_A])) ==
 		    NULL) {
 			warn("strdup");
 			goto out;
@@ -1058,6 +1059,9 @@ cmd_upgrade(int argc, char **argv)
 		if (rk[s] == NULL)
 			goto out;
 	}
+	/* swmdata open before anything is written: the roots are in it. */
+	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1], 1) != 0)
+		goto out;
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
@@ -1070,7 +1074,7 @@ cmd_upgrade(int argc, char **argv)
 	else
 		printf("slot B left as it is\n");
 	/* Then the world's roots, opened by slot A's credentials. */
-	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1]) != 0)
+	if (roots && update_roots(esp, efi, ownr, repo, rk[2], rk[3], 0) != 0)
 		goto out;
 	rc = 0;
 out:
@@ -1078,8 +1082,8 @@ out:
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
 	}
-	cred_free(rk[0], rklen[0]);
-	cred_free(rk[1], rklen[1]);
+	for (s = 0; s < 4; s++)
+		cred_free(rk[s], rklen[s]);
 	free(img);
 	free(ownp);
 	free(asked);
@@ -3828,14 +3832,18 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 /*
  * swmtool update's roots, after its boot image: update-root's, the world
  * user and pass open (kept as cred_keep keeps them, the originals wiped),
- * with the worlds' repo own and repo.  0, or 1, said.
+ * with the worlds' repo own and repo.  With unlock, before the boot image:
+ * swmdata opened by them as swmtool unlock opens it, the store not there
+ * yet; there, nothing.  0, or 1, said.
  */
 static int
 update_roots(const char *esp, const char *efi, const char *own,
-    const char *repo, char *user, char *pass)
+    const char *repo, char *user, char *pass, int unlock)
 {
 	static char *const	 none[] = { NULL };
 	struct add_in		 in;
+	struct prov_sig		 sig;
+	struct stat		 sb;
 	size_t			 ulen = 0, plen = 0;
 	int			 n, rc = 1;
 
@@ -3844,15 +3852,22 @@ update_roots(const char *esp, const char *efi, const char *own,
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
 	in.update = 1;
+	in.unlock = unlock;
 	in.pkg = none;
 	in.own = own;
 	in.repo = repo;
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
-	if ((in.user = cred_keep(user, &ulen)) != NULL &&
-	    (in.pass = cred_keep(pass, &plen)) != NULL)
+	if (unlock && stat(in.store, &sb) == 0 && S_ISDIR(sb.st_mode))
+		rc = 0;
+	else if ((in.user = cred_keep(user, &ulen)) != NULL &&
+	    (in.pass = cred_keep(pass, &plen)) != NULL && unlock &&
+	    provision_hold(&sig) == 0) {
+		rc = add_unlock(&in, esp, efi);
+		provision_release(&sig);
+	} else if (in.pass != NULL && !unlock)
 		rc = add_roots(&in, esp, efi);
-	if (rc == 0)
+	if (rc == 0 && !unlock)
 		printf("the root: every package updated\n");
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);

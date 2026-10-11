@@ -145,7 +145,7 @@ stopped() {
 	say "stopped: nothing was written (exit $1)"
 	say "a shell; exit it to start the wizard again"
 	say "swmtool help: what swmtool does; man swmtool: examples"
-	say "  swmtool unlock <user>      first, once"
+	say "  swmtool unlock <user>      first, once, for add"
 	say "  swmtool update             a new build, from this stick"
 	say "  swmtool add <user> <pkg>   install a package"
 	setsid -c sh -i <> "$TTY" >&0 2>&0

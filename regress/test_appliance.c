@@ -5719,15 +5719,59 @@ static void
 unlock_leg(char *espdev, const char *efi)
 {
 	char		 pf[600], top[600], p[700], user[] = "marco", *uv[8];
+	char		 rel[600], *upv[10];
+	const char	*o;
+	uint8_t		*lg;
 	struct stat	 sb;
+	size_t		 len;
 	int		 ok;
 
-	TEST("swmtool unlock: swmdata opens by a world's credential, once");
+	/*
+	 * swmtool update with swmdata not open: it opens it by slot A's
+	 * credentials, as unlock does, before the boot image, then the
+	 * roots in it.
+	 */
+	TEST("swmtool update: swmdata opened first, then the boot, the roots");
 	at("pwun", pf, sizeof(pf));
-	puts_to(pf, "marco banana12\n", 0600);
+	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	at("swmun", top, sizeof(top));
+	(void)snprintf(p, sizeof(p), "%s/images", top);
+	release_of("relun", 0, REL_VERSION + 6, REL_DATE, "");
+	at("relun/" APPLIANCE_IMAGE, rel, sizeof(rel));
 	(void)setenv("SWM_EFI", efi, 1);
 	(void)setenv("SWM_SWMDATA", top, 1);
+	(void)setenv("SWM_STORE", p, 1);
+	(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+	upv[0] = swmtool;
+	upv[1] = (char *)"update";
+	upv[2] = w_repo;
+	upv[3] = (char *)"https://mirror.lan/current";
+	upv[4] = w_passwords;
+	upv[5] = pf;
+	upv[6] = w_esp;
+	upv[7] = espdev;
+	upv[8] = rel;
+	upv[9] = NULL;
+	ok = run_log("lunu", NULL, "fill", upv) == 0 &&
+	    logged("lunu", "the root: every package updated\n");
+	at("lunu", p, sizeof(p));
+	lg = slurp(p, &len);
+	ok = ok && lg != NULL && (o = strstr((char *)lg,
+	    "swmdata is open at")) != NULL && strstr(o, "updated:") != NULL;
+	free(lg);
+	(void)unsetenv("SWM_XBPS");
+	(void)unsetenv("SWM_STORE");
+	(void)umount(top);
+	unlock_close("/dev/.swo-swmdata");
+	if (ok && !mounted_under(top))
+		PASS();
+	else {
+		show_log("lunu");
+		FAILM("update did not open swmdata first, or not the roots");
+	}
+
+	TEST("swmtool unlock: swmdata opens by a world's credential, once");
+	puts_to(pf, "marco banana12\n", 0600);
 	uv[0] = swmtool;
 	uv[1] = w_unlock;
 	uv[2] = w_passwords;
@@ -8550,7 +8594,7 @@ main(int argc, char **argv)
 			dv[2] = NULL;
 			if (run_log("uhelp", NULL, NULL, dv) == 0 &&
 			    logged("uhelp", "\n  unlock USER  ") &&
-			    logged("uhelp", "first, once: for update, add, "
+			    logged("uhelp", "first, once: for add, "
 			    "open, session, world\n  update [RELEASE] ") &&
 			    logged("uhelp", "\n  update-root USER ") &&
 			    (dv[1] = (char *)"bogus") != NULL &&
