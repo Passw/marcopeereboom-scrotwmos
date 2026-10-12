@@ -2966,16 +2966,15 @@ ns_ino(const char *path)
 }
 
 /*
- * The container's home under the runtime dir, CT_UID's: the launcher
- * binds it as root before its drop, so the dir above need not be.
+ * The container's home, CT_UID's, beside the runtime dir and not under
+ * it: the launcher opens it as CT_UID, every directory on the way judged
+ * (64b5556), and the runtime dir stays 0700.  dirs() makes it.
  */
 static int
 ct_home(char *home, size_t len)
 {
-	(void)snprintf(home, len, "%s/ct-home", V.work);
-	if (mkdir(home, 0700) != 0 && errno != EEXIST)
-		return (-1);
-	return (chown(home, CT_UID, CT_UID));
+	(void)snprintf(home, len, "%s.ct-home", V.work);
+	return (0);
 }
 
 /*
@@ -3451,6 +3450,12 @@ dirs(int made_root)
 	e2e_state("mounts %s", V.work);
 	e2e_state("dir %s", V.work);
 	if (chown(V.work, V.op.uid, V.op.gid) != 0)
+		return (-1);
+	(void)ct_home(p, sizeof(p));
+	if (mkdir(p, 0700) != 0)
+		return (-1);
+	e2e_state("dir %s", p);
+	if (chown(p, CT_UID, CT_UID) != 0)
 		return (-1);
 	(void)snprintf(V.voldir, sizeof(V.voldir), "%s/build/regress/"
 	    "vmsw.vol.%d", V.root, (int)getpid());
