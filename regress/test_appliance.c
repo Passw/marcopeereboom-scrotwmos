@@ -4928,6 +4928,48 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		show_log("lu4");
 		FAILM("a root of the world not updated");
 	}
+
+	/*
+	 * No --passwords: the repo asked first, as install asks it; a bad
+	 * one asked again, Enter the default, a typed one taken.  With
+	 * --repo it is not asked.  No terminal here, so the password then
+	 * refuses: what was taken is said before it.
+	 */
+	TEST("swmtool update asks the repo with no --repo; Enter, the default");
+	{
+		char	*uv[8];
+
+		uv[0] = swmtool;
+		uv[1] = w_update;
+		uv[2] = w_esp;
+		uv[3] = espdev;
+		uv[4] = (char *)users[0];
+		uv[5] = NULL;
+		ok = script_run("lu5", "ftp://nope\n\n", NULL, uv) == 1 &&
+		    logged("lu5", "Package repository [" INSTALL_REPO_DEFAULT
+		    "]: ") && logged("lu5", "'ftp://nope' will not do") &&
+		    logged("lu5", "the repo: " INSTALL_REPO_DEFAULT "\n") &&
+		    logged("lu5", "no terminal to ask on");
+		ok = ok && script_run("lu6", "https://mirror.lan/current\n",
+		    NULL, uv) == 1 &&
+		    logged("lu6", "the repo: https://mirror.lan/current\n");
+		uv[2] = w_repo;
+		uv[3] = (char *)"https://mirror.lan/current";
+		uv[4] = w_esp;
+		uv[5] = espdev;
+		uv[6] = (char *)users[0];
+		uv[7] = NULL;
+		ok = ok && script_run("lu7", "\n", NULL, uv) == 1 &&
+		    !logged_quiet("lu7", "Package repository") &&
+		    !logged_quiet("lu7", "the repo:") &&
+		    logged("lu7", "no terminal to ask on") && no_mappers();
+	}
+	if (ok && !mounted_under(efi))
+		PASS();
+	else {
+		show_log("lu5");
+		FAILM("the repo not asked, or asked with --repo");
+	}
 }
 
 /*

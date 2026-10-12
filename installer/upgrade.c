@@ -3687,7 +3687,7 @@ cmd_add(int argc, char **argv)
 	struct add_in	 in;
 	struct prov_sig	 sig;
 	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
-	char		 top[PATH_MAX], *ownp = NULL;
+	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	size_t		 ulen = 0, plen = 0;
 	int		 i, n, rc = 1, shut = strcmp(argv[0], "close") == 0;
@@ -3772,6 +3772,24 @@ cmd_add(int argc, char **argv)
 		free(ownp);
 		return (1);
 	}
+	/*
+	 * No --repo, and the password asked, not read: the repo asked too,
+	 * as install asks it; Enter is the default mirror (Enter should
+	 * pick the default or whatever the user typed takes over").
+	 */
+	while (!in.open && !in.unlock && passfile == NULL && in.repo == NULL &&
+	    (asked = ask_line("Package repository", INSTALL_REPO_DEFAULT)) !=
+	    NULL) {
+		if (answer_valid("repo", asked)) {
+			in.repo = asked;
+			printf("the repo: %s\n", in.repo);
+		} else {
+			warnx("'%s' will not do: an https URL or an absolute "
+			    "path", asked);
+			free(asked);
+			asked = NULL;
+		}
+	}
 	/* The password: passfile's one line, the user's, or asked. */
 	if ((in.user = cred_keep(argv[i], &ulen)) == NULL)
 		;
@@ -3824,6 +3842,7 @@ cmd_add(int argc, char **argv)
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	free(ownp);
+	free(asked);
 	return (rc);
 }
 
