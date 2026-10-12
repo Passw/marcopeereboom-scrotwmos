@@ -34,6 +34,7 @@
 #define LOG_UPLINK	"Log: MOD+F3, 'monitor: uplink' lines."
 #define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
+#define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
 
 /* In code order; doc/installing.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -149,6 +150,10 @@ static const struct alert_words	table[] = {
 	    "The battery is at 5% or less: at 3% the machine powers off.",
 	    "Save your work now, or plug the machine in.",
 	    LOG_BATTERY },
+	{ ALERT_DOM0_CRASH,
+	    "The window manager crashed; the machine restarted.",
+	    "Every world was stopped: work not saved in them is lost.",
+	    LOG_CRASH },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",

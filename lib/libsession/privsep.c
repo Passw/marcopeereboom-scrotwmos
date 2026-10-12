@@ -255,6 +255,10 @@ static int			monitor_time_init;	/* the box's init */
 static long long		monitor_time_floor_ms;	/* last written */
 #define MONITOR_TIME_FLOOR_MS	(3600LL * 1000)		/* hourly */
 
+/* The log's home on swmdata, and the crash's mark (monitor_boot_log_open). */
+#define MONITOR_BOOT_LOG_DIR	SESSION_SWMDATA_ROOT "/log"
+#define MONITOR_BOOT_LOGS	5
+
 /* The async channel's monitor end (mon_async.h): the alerts, droppable. */
 static struct mon_async		monitor_alerts = { .fd = -1 };
 
@@ -873,12 +877,15 @@ static int			monitor_poweroff;
 /*
  * Record the compositor's exit status: note a poweroff request; say a
  * reboot one (PRIVSEP_EXIT_REBOOT), which the exit path does as PID 1 on
- * any exit but a power off.
+ * any exit but a power off; say a crash, marked on swmdata for the next
+ * boot's alert when PID 1 has it mounted.
  */
 static void
 note_compositor_exit(int status)
 {
 	monitor_child_pid = -1;
+	(void)monitor_crash_mark(getpid() == 1 && monitor_time_dir != -1 ?
+	    MONITOR_BOOT_LOG_DIR : NULL, status, monitor_quit);
 	if (!WIFEXITED(status))
 		return;
 	if (WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF) {
@@ -1114,9 +1121,6 @@ kmsg_user_text(char *rec)
  * dev run's monitor never writes the host.  Best effort: a failure only
  * loses the log.
  */
-#define MONITOR_BOOT_LOG_DIR	SESSION_SWMDATA_ROOT "/log"
-#define MONITOR_BOOT_LOGS	5
-
 static int	monitor_log_fd = -1;	/* boot-0.log, appended */
 static int	monitor_kmsg_fd = -1;	/* the kernel log, read for it */
 
@@ -1173,6 +1177,63 @@ monitor_boot_log_more(int end)
 	if (monitor_log_fd >= 0)
 		(void)close(monitor_log_fd);
 	monitor_log_fd = -1;
+}
+
+/*
+ * A compositor end no one asked for is a crash: a signal, or an exit
+ * that is none of 0, the power off, the reboot and the refused config.
+ * Said in words, the signal's name too; then, with dir, dir/crashed is
+ * made, synced, the next boot's to find (monitor_crash_seen).  1 a
+ * crash, 0 not; a mark not made only loses the next boot's alert.
+ */
+int
+monitor_crash_mark(const char *dir, int status, int asked)
+{
+	char	path[PATH_MAX];
+	int	fd;
+
+	if (asked)
+		return (0);
+	if (WIFSIGNALED(status))
+		warnx("monitor: swm-wl crashed: signal %d, %s; the worlds "
+		    "stop, then the machine restarts", WTERMSIG(status),
+		    strsignal(WTERMSIG(status)));
+	else if (WIFEXITED(status) && WEXITSTATUS(status) != 0 &&
+	    WEXITSTATUS(status) != PRIVSEP_EXIT_POWEROFF &&
+	    WEXITSTATUS(status) != PRIVSEP_EXIT_REBOOT &&
+	    WEXITSTATUS(status) != PRIVSEP_EXIT_CONFIG)
+		warnx("monitor: swm-wl crashed: exit %d; the worlds stop, "
+		    "then the machine restarts", WEXITSTATUS(status));
+	else
+		return (0);
+	if (dir == NULL || snprintf(path, sizeof(path), "%s/crashed",
+	    dir) >= (int)sizeof(path))
+		return (1);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0 || fsync(fd) != 0)
+		warn("monitor: the crash's mark %s", path);
+	if (fd >= 0)
+		(void)close(fd);
+	return (1);
+}
+
+/*
+ * The boot before crashed: dir/crashed was there, and is gone now, so
+ * its alert is raised once.  1 it was, 0 not.
+ */
+int
+monitor_crash_seen(const char *dir)
+{
+	char	path[PATH_MAX];
+
+	if (snprintf(path, sizeof(path), "%s/crashed", dir) >=
+	    (int)sizeof(path))
+		return (0);
+	if (unlink(path) == 0)
+		return (1);
+	if (errno != ENOENT)
+		warn("monitor: the crash's mark %s", path);
+	return (0);
 }
 
 /*
@@ -4907,9 +4968,19 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * crypt swmdata.
 	 */
 	monitor_time_boot();
-	/* swmdata mounted: the log, as it comes. */
-	if (getpid() == 1 && monitor_time_dir != -1)
+	/*
+	 * swmdata mounted: the log, as it comes; the boot before's crash,
+	 * its alert.
+	 */
+	if (getpid() == 1 && monitor_time_dir != -1) {
 		(void)monitor_boot_log_open(MONITOR_BOOT_LOG_DIR, "/dev/kmsg");
+		if (monitor_crash_seen(MONITOR_BOOT_LOG_DIR)) {
+			warnx("monitor: the boot before ended in a swm-wl "
+			    "crash");
+			mon_async_raise(&monitor_alerts, ALERT_DOM0_CRASH,
+			    ALERT_OBJ_NONE, NULL, (uint64_t)monitor_now_ms());
+		}
+	}
 	seat_client = -1;
 
 	/*

@@ -5512,6 +5512,27 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		return;
 	}
 
+#ifdef SWM_TEST_CRASH
+	/*
+	 * A TEST release's swm-wl alone (make RELEASE_KEY=test): a real
+	 * keyboard's Ctrl+Alt+Shift+Pause ends it on SIGSEGV, so the crash
+	 * proof sees the monitor say the crash, restart the machine and
+	 * raise its alert at the next boot.  No real release has it.
+	 */
+	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+	    mods == (SWM_MOD_CONTROL | SWM_MOD_1 | SWM_MOD_SHIFT) &&
+	    wlr_input_device_get_virtual_keyboard(&kb->base) == NULL) {
+		const xkb_keysym_t	*base;
+
+		if (xkb_keymap_key_get_syms_by_level(kb->keymap,
+		    event->keycode + EVDEV_XKB_OFFSET, 0, 0, &base) == 1 &&
+		    base[0] == XKB_KEY_Pause) {
+			warnx("swm-wl: the TEST release's crash key: SIGSEGV");
+			(void)raise(SIGSEGV);
+		}
+	}
+#endif
+
 #ifdef SWM_DOM0
 	/*
 	 * Power button (dom0 appliance build only — SWM_DOM0): intercept

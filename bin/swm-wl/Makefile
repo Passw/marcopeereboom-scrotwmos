@@ -59,15 +59,17 @@ $(B)/%.o: %.c ../../release/VERSION | $(B)
 
 -include $(DEPS)
 
-# The version and date are flags, which make does not see change: a
-# stamp, written only when they do, rebuilds main.o and wl_panel.o.
+# The version, the date and TEST_CRASH are flags, which make does not see
+# change: a stamp, written only when they do, rebuilds main.o and
+# wl_panel.o.
 BUILD_STAMP = $(B)/.buildstr
 $(BUILD_STAMP): buildstr-stamp | $(B)
-	@printf '%s %s\n' '$(BUILDVERSION)' '$(BUILDDATE)' | \
-	    cmp -s - $@ 2>/dev/null || \
-	    printf '%s %s\n' '$(BUILDVERSION)' '$(BUILDDATE)' > $@
+	@printf '%s %s %s\n' '$(BUILDVERSION)' '$(BUILDDATE)' \
+	    '$(TEST_CRASH)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s %s %s\n' '$(BUILDVERSION)' '$(BUILDDATE)' \
+	    '$(TEST_CRASH)' > $@
 buildstr-stamp:
-$(B)/main.o $(D)/main.o $(B)/wl_panel.o $(D)/wl_panel.o: $(BUILD_STAMP)
+$(B)/main.o $(B)/wl_panel.o: $(BUILD_STAMP)
 
 $(B):
 	mkdir -p $@
@@ -102,6 +104,11 @@ ifneq ("$(BUILDVERSION)", "")
 DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 DOM0_CFLAGS +=	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
+# A TEST release's swm-wl (the top Makefile's DOM0_TEST): its crash key.
+TEST_CRASH ?=	0
+ifeq ($(TEST_CRASH),1)
+DOM0_CFLAGS +=	-DSWM_TEST_CRASH
+endif
 DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c wl_bar.c wl_clip.c wl_guru.c \
 		wl_layer.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
@@ -115,6 +122,8 @@ $(D):
 
 # Reuse the dynamic build's generated protocol headers (-I$(B)).
 $(DOM0_OBJS): $(PROTO_HDR)
+# The stamp above, here: D is set only now.
+$(D)/main.o $(D)/wl_panel.o: $(BUILD_STAMP)
 
 $(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION | $(D)
 	$(CC) $(DOM0_CFLAGS) -MMD -MP -c -o $@ $<

@@ -36,6 +36,7 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,7 @@ static void	test_fan_status(void);	/* at the end */
 static void	test_boot_log(void);	/* at the end */
 static void	test_firmware(void);	/* at the end */
 static void	test_fw_status(void);	/* at the end */
+static void	test_crash_mark(void);	/* at the end */
 
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
@@ -1850,6 +1852,7 @@ main(void)
 	test_boot_log();
 	test_firmware();
 	test_fw_status();
+	test_crash_mark();
 	test_sleep();
 	test_device_wire();
 	test_device();
@@ -2544,4 +2547,60 @@ test_fw_status(void)
 	ASSERT(privsep_fw_status(&s) == -1 && s.n == 0,
 	    "no monitor: -1 and nothing");
 	PASS("test_fw_status");
+}
+
+/* An exit's and a signal's wait status, as waitpid(2) gives them. */
+#define EXITED(c)	(((c) & 0xff) << 8)
+#define SIGNALED(s)	((s) & 0x7f)
+
+/*
+ * A compositor crash: an end no one asked for leaves dir/crashed, 0600,
+ * and the next boot finds it once.  The ends that are asked for, or are
+ * the power off, the reboot or a refused config, leave none.
+ */
+static void
+test_crash_mark(void)
+{
+	static const int	 calm[] = { EXITED(0),
+	    EXITED(PRIVSEP_EXIT_POWEROFF), EXITED(PRIVSEP_EXIT_REBOOT),
+	    EXITED(PRIVSEP_EXIT_CONFIG) };
+	char			 dir[] = "/tmp/test_crash_mark.XXXXXX";
+	char			 p[PATH_MAX];
+	struct stat		 st;
+	size_t			 i;
+	int			 none = 1;
+
+	if (mkdtemp(dir) == NULL) {
+		fprintf(stderr, "FAIL test_crash_mark: a temp dir\n");
+		fail_count++;
+		return;
+	}
+	(void)snprintf(p, sizeof(p), "%s/crashed", dir);
+
+	ASSERT(monitor_crash_seen(dir) == 0, "no mark, no crash before");
+	ASSERT(monitor_crash_mark(dir, SIGNALED(SIGSEGV), 0) == 1 &&
+	    lstat(p, &st) == 0 && S_ISREG(st.st_mode) &&
+	    (st.st_mode & 07777) == 0600,
+	    "a SIGSEGV is a crash, marked 0600");
+	ASSERT(monitor_crash_seen(dir) == 1 && lstat(p, &st) != 0 &&
+	    errno == ENOENT, "the next boot finds the mark and takes it");
+	ASSERT(monitor_crash_seen(dir) == 0, "and only once");
+	ASSERT(monitor_crash_mark(dir, EXITED(1), 0) == 1 &&
+	    monitor_crash_seen(dir) == 1, "an exit 1 is a crash");
+	ASSERT(monitor_crash_mark(NULL, SIGNALED(SIGABRT), 0) == 1 &&
+	    monitor_crash_seen(dir) == 0,
+	    "with no swmdata a crash is said, not marked");
+
+	for (i = 0; i < sizeof(calm) / sizeof(calm[0]); i++)
+		if (monitor_crash_mark(dir, calm[i], 0) != 0 ||
+		    lstat(p, &st) == 0)
+			none = 0;
+	ASSERT(none, "exit 0, the power off, the reboot and a refused "
+	    "config are no crash");
+	ASSERT(monitor_crash_mark(dir, SIGNALED(SIGTERM), 1) == 0 &&
+	    monitor_crash_mark(dir, SIGNALED(SIGKILL), 1) == 0 &&
+	    lstat(p, &st) != 0, "the monitor's own quit is no crash");
+
+	(void)rmdir(dir);
+	PASS("test_crash_mark");
 }

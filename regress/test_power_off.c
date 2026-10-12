@@ -27,8 +27,8 @@
  *      on a signal;
  *   C  qemu_console's exit 0: the box powered off.
  *
- * D, the log on swmdata as it comes, and E, F3 on the boot before, boot
- * the disk again (their comments below).
+ * D, the log on swmdata as it comes, E, F3 on the boot before, and F, a
+ * compositor crash, boot the disk again (their comments below).
  *
  * The disk is one the install proof kept (run-install-proof.sh with
  * KEEP_DISK=1), as test_sleep_resume's; it boots, logs in and powers off.
@@ -59,13 +59,16 @@
 #include "e2e.h"
 #include "tally.h"
 
-#define PLAN		5
+#define PLAN		6
 #define RUN_MS		(600 * 1000)
 #define STOP_MS		10000
 
 #define RE_DESTROY	"session decoy: destroying"
 #define RE_OFF		"swm-vmm: guest powered off"
 #define RE_SIGNAL	"swm-vmm: signal [0-9]+, stopping guest"
+#define CRASH_KEY	"ctrl alt shift pause"	/* a TEST swm-wl's */
+#define RE_CRASHED	"monitor: swm-wl crashed: signal 11"
+#define RE_BEFORE	"monitor: the boot before ended in a swm-wl crash"
 
 static char	dir[] = "/tmp/swm-poweroff.XXXXXX";
 static char	logp[64], varsp[64];
@@ -134,9 +137,14 @@ copy_file(const char *from, const char *to)
 	return (rv);
 }
 
+/*
+ * One boot of img to the session's handshake, then: with off the power
+ * button; with crash the TEST swm-wl's crash key, and its line awaited;
+ * neither, qemu ended there (a cut).  want, a line the serial must show.
+ */
 static int
 run(const char *qc, const char *img, const char *user, const char *pass,
-    const char *ovmf, const char *log, int cut)
+    const char *ovmf, const char *log, int off, int crash, const char *want)
 {
 	static char	 pathenv[4096], passenv[256];
 	char		*envp[] = { pathenv, passenv, NULL };
@@ -149,9 +157,14 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		"--done", "session decoy: handshake ok",
 		"--nogo", "launch failed",
 		"--timeout", "300", "--settle", "12", "--wait", "10",
-		/* Not cut: F3 on the boot before (D), then the button. */
-		cut ? NULL : "--key", "meta_l f3", "--key", "left",
-		"--until", "panel 3: 1 boot before", "--powerdown",
+		"--want", want != NULL ? want : "handshake ok",
+		/* off: F3 on the boot before (E), then the button. */
+		crash || off ? "--key" : NULL,
+		crash ? CRASH_KEY : "meta_l f3",
+		crash ? "--until" : "--key",
+		crash ? "then the machine restarts" : "left",
+		crash ? NULL : "--until", "panel 3: 1 boot before",
+		"--powerdown",
 		NULL
 	};
 	struct e2e_child	 c;
@@ -298,6 +311,7 @@ main(int argc, char *argv[])
 	struct e2e_log	 l;
 	const char	*qc, *img, *user, *pass, *ovmf, *vars;
 	char		 la[64], lb[64], lcut[64], lafter[64], p[96];
+	char		 lc[64], lcrash[64], lnext[64];
 	char		*a0 = NULL, *b1 = NULL, *b2 = NULL, *after = NULL;
 	char		*c;
 	long		 d, o, s, shown, saved;
@@ -343,7 +357,7 @@ main(int argc, char *argv[])
 	}
 	printf("=== power-off: %s, log %s ===\n", img, logp);
 	fflush(stdout);
-	rc = run(qc, img, user, pass, ovmf, logp, 0);
+	rc = run(qc, img, user, pass, ovmf, logp, 1, 0, NULL);
 
 	if (e2e_log_open(&l, logp) != 0) {
 		printf("FAIL: %s: %s\n", logp, strerror(errno));
@@ -387,8 +401,8 @@ main(int argc, char *argv[])
 	(void)snprintf(p, sizeof(p), "%s/boot-0.log", la);
 	ok = rc == 0 && read_logs(img, user, pass, la) == 0 &&
 	    slurp(p, &a0) == 0;
-	ok = ok && run(qc, img, user, pass, ovmf, lcut, 1) >= 0 &&
-	    run(qc, img, user, pass, ovmf, lafter, 0) == 0 &&
+	ok = ok && run(qc, img, user, pass, ovmf, lcut, 0, 0, NULL) >= 0 &&
+	    run(qc, img, user, pass, ovmf, lafter, 1, 0, NULL) == 0 &&
 	    read_logs(img, user, pass, lb) == 0;
 	(void)snprintf(p, sizeof(p), "%s/boot-1.log", lb);
 	ok = ok && slurp(p, &b1) == 0;
@@ -420,6 +434,35 @@ main(int argc, char *argv[])
 		    saved);
 	free(after);
 	free(a0);
+	free(b1);
+	free(b2);
+
+	/*
+	 * F: a compositor crash.  The TEST swm-wl's crash key past the
+	 * handshake: the monitor says the crash, stops the worlds and
+	 * restarts the machine (qemu, -no-reboot, ends there).  The next
+	 * boot raises the crash's alert and says so; the logs read after
+	 * its clean power-off hold both: boot-1.log the crash, boot-0.log
+	 * the alert.
+	 */
+	b1 = b2 = NULL;
+	(void)snprintf(lc, sizeof(lc), "%s/c", dir);
+	(void)snprintf(lcrash, sizeof(lcrash), "%s/crash.log", dir);
+	(void)snprintf(lnext, sizeof(lnext), "%s/next.log", dir);
+	ok = run(qc, img, user, pass, ovmf, lcrash, 0, 1, RE_CRASHED) == 0 &&
+	    run(qc, img, user, pass, ovmf, lnext, 1, 0, RE_BEFORE) == 0 &&
+	    read_logs(img, user, pass, lc) == 0;
+	(void)snprintf(p, sizeof(p), "%s/boot-1.log", lc);
+	ok = ok && slurp(p, &b1) == 0;
+	(void)snprintf(p, sizeof(p), "%s/boot-0.log", lc);
+	ok = ok && slurp(p, &b2) == 0;
+	if (!tally_check(ok && strstr(b1, RE_CRASHED) != NULL &&
+	    strstr(b2, RE_BEFORE) != NULL, "F: a swm-wl crash is said, "
+	    "and the next boot raises its alert"))
+		tally_detail("ran and read: %s; boot-1 says the crash: %s; "
+		    "boot-0 the alert: %s", ok ? "yes" : "no",
+		    ok && strstr(b1, RE_CRASHED) != NULL ? "yes" : "no",
+		    ok && strstr(b2, RE_BEFORE) != NULL ? "yes" : "no");
 	free(b1);
 	free(b2);
 	rc = tally_done();

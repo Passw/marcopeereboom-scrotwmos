@@ -46,6 +46,7 @@
 #define ALERT_S_ALERT		4	/* the alerts themselves */
 #define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
 #define ALERT_S_POWER		6	/* sleep; the monitor: the battery */
+#define ALERT_S_DOM0		7	/* the monitor: the compositor */
 
 /* swmdata, the one dead end: nothing of the world can start. */
 #define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
@@ -108,6 +109,12 @@
  */
 #define ALERT_BATTERY_LOW	ALERT_CODE(0, ALERT_S_POWER, 2, 1)
 #define ALERT_BATTERY_OFF	ALERT_CODE(0, ALERT_S_POWER, 2, 2)
+
+/*
+ * The boot before ended in a compositor crash: the monitor marked it
+ * (monitor_crash_mark) and raises this at the next boot, once.
+ */
+#define ALERT_DOM0_CRASH	ALERT_CODE(0, ALERT_S_DOM0, 1, 1)
 
 struct alert_words {
 	uint32_t	 code;

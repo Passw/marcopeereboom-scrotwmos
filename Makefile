@@ -535,15 +535,18 @@ musl-root: $(MUSL_PREFIX_DONE)
 # DOM0_DHCP: 1 (the default) builds the dom0 DHCP client in
 # (lib/libsession/net_dhcp.c), 0 stubs it; its stamp rebuilds them when it
 # changes.  Each sub-make keeps its own objects and redoes only what
-# changed (their -MMD, the DHCP stamp, swm-wl relinked on the prefix's
-# archives).  The chroot has no wayland-scanner on PATH; the prefix's is
-# named.
+# changed (their -MMD, the flags' stamp, swm-wl relinked on the prefix's
+# archives).  DOM0_TEST: 1 for a TEST release (RELEASE_KEY=test) builds
+# swm-wl's crash key in (SWM_TEST_CRASH), the crash proof's; a real
+# release's swm-wl has none.  The chroot has no wayland-scanner on PATH;
+# the prefix's is named.
 DOM0_DHCP ?= 1
+DOM0_TEST = $(if $(filter test,$(RELEASE_KEY)),1,0)
 MUSL_MALLOC = __libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context
 DOM0_SRCS := Makefile $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
-DOM0_STAMP = $(BUILDDIR)/dom0-dhcp
+DOM0_STAMP = $(BUILDDIR)/dom0-flags
 # The version and date (scripts/version.sh), read here: the musl root has
 # no git.  The stamp remakes swm-wl when they change.
 DOM0_VER := $(shell scripts/version.sh)
@@ -555,7 +558,8 @@ DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
 	done; \
 	make -C bin/swm-wl static BUILDDIR=$(MUSL_BD) \
 	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner \
-	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE); \
+	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE) \
+	    TEST_CRASH=$(DOM0_TEST); \
 	make -C vmm BUILDDIR=$(MUSL_BD)
 
 # A dom0 binary is the initramfs-as-OS TCB: fully static (no interpreter,
@@ -576,8 +580,9 @@ $(DOM0_STAMP): dom0-stamp
 	@case '$(DOM0_DHCP)' in 0|1) ;; *) \
 	    echo "DOM0_DHCP is 0 or 1" >&2; exit 1 ;; esac
 	@mkdir -p $(BUILDDIR)
-	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(DOM0_DHCP)' > $@
+	@printf '%s %s\n' '$(DOM0_DHCP)' '$(DOM0_TEST)' | cmp -s - $@ \
+	    2>/dev/null || \
+	    printf '%s %s\n' '$(DOM0_DHCP)' '$(DOM0_TEST)' > $@
 dom0-stamp:
 $(DOM0_VER_STAMP): dom0-stamp
 	@[ -n '$(DOM0_VER)' ] || { echo "scripts/version.sh: no version" >&2; \
@@ -598,6 +603,10 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    "$$d, DOM0_DHCP=$(DOM0_DHCP)" >&2; exit 1; }; } && \
 	{ ! grep -qa 'rootfsislash-is-ok-with-me' $(MUSL_WL) || \
 	    { echo "swm-wl takes the host-root flag" >&2; exit 1; }; } && \
+	t=0 && { ! grep -qa 'the TEST release.s crash key' $(MUSL_WL) || \
+	    t=1; } && \
+	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the crash key:" \
+	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
 	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
 	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
@@ -606,7 +615,8 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says (net_dhcp_parse
 # is extern only in a DHCP build); nm must read its symbols, or an absence
 # would prove nothing.  The host-root flag is a dev build's
-# (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The VMM's
+# (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The crash
+# key's words are in swm-wl exactly when DOM0_TEST says.  The VMM's
 # filter kills it on mmap: its heap is the
 # brk heap, and musl's allocator, which maps, is not in it at all.  Built
 # as root in the chroot; check-vm-switch runs swm-vmm as the user.

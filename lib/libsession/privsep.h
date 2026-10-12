@@ -328,6 +328,14 @@ int	monitor_boot_log_open(const char *dir, const char *kmsg);
 void	monitor_boot_log_more(int end);
 
 /*
+ * A compositor crash (privsep.c): mark says an end no one asked for
+ * (asked: the monitor's own quit) and, with dir, leaves dir/crashed; 1
+ * a crash.  seen takes the mark away at the next boot: 1 it was there.
+ */
+int	monitor_crash_mark(const char *dir, int status, int asked);
+int	monitor_crash_seen(const char *dir);
+
+/*
  * LOG_TAIL's reply (helper.h, privsep.c), the monitor's and its unit
  * test's: each calls its fn with every kernel log record, oldest first;
  * req's match NUL-terminated; dir holds the boots before (boot-N.log).
