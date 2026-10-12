@@ -27,6 +27,9 @@
  *      on a signal;
  *   C  qemu_console's exit 0: the box powered off.
  *
+ * D, the log on swmdata as it comes, and E, F3 on the boot before, boot
+ * the disk again (their comments below).
+ *
  * The disk is one the install proof kept (run-install-proof.sh with
  * KEEP_DISK=1), as test_sleep_resume's; it boots, logs in and powers off.
  *
@@ -56,7 +59,7 @@
 #include "e2e.h"
 #include "tally.h"
 
-#define PLAN		4
+#define PLAN		5
 #define RUN_MS		(600 * 1000)
 #define STOP_MS		10000
 
@@ -146,7 +149,9 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		"--done", "session decoy: handshake ok",
 		"--nogo", "launch failed",
 		"--timeout", "300", "--settle", "12", "--wait", "10",
-		cut ? NULL : "--powerdown",
+		/* Not cut: F3 on the boot before (D), then the button. */
+		cut ? NULL : "--key", "meta_l f3", "--key", "left",
+		"--until", "panel 3: 1 boot before", "--powerdown",
 		NULL
 	};
 	struct e2e_child	 c;
@@ -248,6 +253,28 @@ slurp(const char *path, char **buf)
 	return (0);
 }
 
+/*
+ * The user records of a saved log, as the monitor counts them for F3: a
+ * line that starts with its priority, a facility past the kernel's.
+ */
+static long
+user_records(const char *log)
+{
+	const char	*l;
+	char		*e;
+	long		 n = 0, pri;
+
+	for (l = log; l != NULL && *l != '\0'; l = strchr(l, '\n'),
+	    l = l != NULL ? l + 1 : NULL) {
+		if (*l < '0' || *l > '9')
+			continue;
+		pri = strtol(l, &e, 10);
+		if (*e == ',' && (pri >> 3) != 0)
+			n++;
+	}
+	return (n);
+}
+
 /* nftw's: each file and directory of the run's, removed. */
 static int
 rm_one(const char *path, const struct stat *sb, int flag, struct FTW *f)
@@ -271,8 +298,9 @@ main(int argc, char *argv[])
 	struct e2e_log	 l;
 	const char	*qc, *img, *user, *pass, *ovmf, *vars;
 	char		 la[64], lb[64], lcut[64], lafter[64], p[96];
-	char		*a0 = NULL, *b1 = NULL, *b2 = NULL;
-	long		 d, o, s;
+	char		*a0 = NULL, *b1 = NULL, *b2 = NULL, *after = NULL;
+	char		*c;
+	long		 d, o, s, shown, saved;
 	int		 rc, ok;
 
 	tally_plan(PLAN);
@@ -375,6 +403,22 @@ main(int argc, char *argv[])
 		    ok && strcmp(b2, a0) == 0 ? "yes" : "no",
 		    ok && strstr(b1, "session decoy: handshake ok") != NULL ?
 		    "yes" : "no");
+
+	/*
+	 * E: F3 on the boot before.  The clean boot's F3, Left: swm-wl says
+	 * how many lines the monitor gave for one boot back, and that is
+	 * every user record of the cut boot's log on swmdata, b's boot-1.
+	 */
+	shown = -1;
+	if (ok && slurp(lafter, &after) == 0 &&
+	    (c = strstr(after, "panel 3: 1 boot before, ")) != NULL)
+		(void)sscanf(c, "panel 3: 1 boot before, %ld lines", &shown);
+	saved = ok ? user_records(b1) : -1;
+	if (!tally_check(shown > 0 && shown == saved, "E: F3's Left shows "
+	    "the boot before, every user line of its saved log"))
+		tally_detail("F3 said %ld lines, boot-1.log holds %ld", shown,
+		    saved);
+	free(after);
 	free(a0);
 	free(b1);
 	free(b2);

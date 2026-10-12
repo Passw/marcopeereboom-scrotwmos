@@ -234,9 +234,12 @@ void	privsep_power_off(void);
  * caller must wipe its own copy.
  */
 int	privsep_screen_verify(const char *pass);
-/* The F3 panel's lines, LOG_TAIL (helper.h): end, back, match; 0 or -1. */
+/*
+ * The F3 panel's lines, LOG_TAIL (helper.h): boot, end, back, match; 0
+ * or -1.
+ */
 struct helper_log_tail;
-int	privsep_log_tail(uint64_t, uint32_t, const char *,
+int	privsep_log_tail(uint32_t, uint64_t, uint32_t, const char *,
 	    struct helper_log_tail *);
 /* The F5 panel's network, NET_STATUS (helper.h); 0 or -1. */
 struct helper_net_status;
@@ -327,11 +330,11 @@ void	monitor_boot_log_more(int end);
 /*
  * LOG_TAIL's reply (helper.h, privsep.c), the monitor's and its unit
  * test's: each calls its fn with every kernel log record, oldest first;
- * req's match NUL-terminated.
+ * req's match NUL-terminated; dir holds the boots before (boot-N.log).
  */
 struct helper_log_req;
 void	monitor_log_tail(void (*each)(void (*)(char *, size_t, void *),
-	    void *), const struct helper_log_req *req,
+	    void *), const char *dir, const struct helper_log_req *req,
 	    struct helper_log_tail *out);
 
 #endif /* _SESSION_PRIVSEP_H_ */

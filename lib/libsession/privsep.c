@@ -1214,16 +1214,64 @@ monitor_log_keep(char *rec, size_t n, void *arg)
 }
 
 /*
+ * A saved boot's log, path, record by record to fn as monitor_kmsg_read
+ * gives the kernel's: a record is a line that starts with its priority's
+ * digit; a dictionary's lines, indented, are not records.  None saved,
+ * nothing.
+ */
+static void
+monitor_log_file_each(const char *path,
+    void (*fn)(char *, size_t, void *), void *arg)
+{
+	FILE	*f;
+	char	*line = NULL;
+	size_t	 cap = 0;
+	ssize_t	 n;
+	int	 fd;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	if ((f = fdopen(fd, "r")) == NULL) {
+		(void)close(fd);
+		return;
+	}
+	while ((n = getline(&line, &cap, f)) > 0)
+		if (isdigit((unsigned char)line[0]))
+			fn(line, (size_t)n, arg);
+	free(line);
+	(void)fclose(f);
+}
+
+/*
+ * One pass of LOG_TAIL's over the log req names: boot 0 this boot's,
+ * each's; a boot before, dir's boot-N.log.
+ */
+static void
+monitor_log_pass(void (*each)(void (*)(char *, size_t, void *), void *),
+    const char *dir, uint32_t boot, struct monitor_log_page *p)
+{
+	char	path[PATH_MAX];
+
+	if (boot == 0)
+		each(monitor_log_keep, p);
+	else if (dir != NULL && snprintf(path, sizeof(path), "%s/boot-%u.log",
+	    dir, boot) < (int)sizeof(path))
+		monitor_log_file_each(path, monitor_log_keep, p);
+}
+
+/*
  * LOG_TAIL's reply into *out (helper.h): one pass over the log counts the
  * records before end that hold match, a second keeps the page that ends
  * back before the last.  The end counted to goes back in the reply, so a
  * record written between the passes, or after, never moves the page; one
  * the kernel drops from the log's start only shortens it from the top.
- * each is monitor_kmsg_each, or the unit test's.
+ * each is monitor_kmsg_each, or the unit test's; dir holds the boots
+ * before, boot-1.log on.
  */
 void
 monitor_log_tail(void (*each)(void (*)(char *, size_t, void *), void *),
-    const struct helper_log_req *req, struct helper_log_tail *out)
+    const char *dir, const struct helper_log_req *req,
+    struct helper_log_tail *out)
 {
 	struct monitor_log_page	p;
 
@@ -1233,7 +1281,7 @@ monitor_log_tail(void (*each)(void (*)(char *, size_t, void *), void *),
 	p.match = req->match;
 	p.end = req->end;
 	p.last = UINT64_MAX;
-	each(monitor_log_keep, &p);
+	monitor_log_pass(each, dir, req->boot, &p);
 	if (p.end == 0)
 		p.end = p.last == UINT64_MAX ? 0 : p.last + 1;
 	out->end = p.end;
@@ -1243,12 +1291,15 @@ monitor_log_tail(void (*each)(void (*)(char *, size_t, void *), void *),
 	p.hi = p.seen - req->back;
 	p.lo = p.hi > HELPER_LOG_LINES ? p.hi - HELPER_LOG_LINES : 0;
 	p.seen = 0;
-	each(monitor_log_keep, &p);
+	monitor_log_pass(each, dir, req->boot, &p);
 }
 
+_Static_assert(HELPER_LOG_BOOTS == MONITOR_BOOT_LOGS, "the boots kept");
+
 /*
- * LOG_TAIL: the body is a helper_log_req, a pad not 0 ends the stream as
- * a short one does, its match made NUL-terminated here; the reply is a status and the fixed tail.
+ * LOG_TAIL: the body is a helper_log_req, a boot past the kept ends the
+ * stream as a short one does, its match made NUL-terminated here; the
+ * reply is a status and the fixed tail.
  */
 static int
 handle_log_tail(int ctl_fd)
@@ -1257,12 +1308,13 @@ handle_log_tail(int ctl_fd)
 	struct helper_log_req		 req;
 	struct helper_resp		 resp;
 
-	if (readn(ctl_fd, &req, sizeof(req)) != 0 || req.pad != 0) {
+	if (readn(ctl_fd, &req, sizeof(req)) != 0 ||
+	    req.boot >= HELPER_LOG_BOOTS) {
 		warnx("monitor: a bad LOG_TAIL body");
 		return (-1);	/* the stream is dead */
 	}
 	req.match[sizeof(req.match) - 1] = '\0';
-	monitor_log_tail(monitor_kmsg_each, &req, &out);
+	monitor_log_tail(monitor_kmsg_each, MONITOR_BOOT_LOG_DIR, &req, &out);
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;

@@ -464,15 +464,17 @@ privsep_screen_verify(const char *pass)
 }
 
 /*
- * The F3 panel's lines: LOG_TAIL, the page of user records before end (0:
- * all) that hold match (NULL is ""; cut to fit) and end back before the
- * last, oldest first, into *t.  0, or -1 with *t zeroed (no monitor, a
- * broken reply).  n is capped at HELPER_LOG_LINES and at
- * total - back, and each line is made NUL-terminated here whatever came.
+ * The F3 panel's lines: LOG_TAIL, of boot (0 this one, 1 the one before,
+ * up to HELPER_LOG_BOOTS - 1; one past, -1 and nothing sent), the page
+ * of user records before end (0: all) that hold match (NULL is ""; cut
+ * to fit) and end back before the last, oldest first, into *t.  0, or
+ * -1 with *t zeroed (no monitor, a broken reply).  n is capped at
+ * HELPER_LOG_LINES and at total - back, and each line is made
+ * NUL-terminated here whatever came.
  */
 int
-privsep_log_tail(uint64_t end, uint32_t back, const char *match,
-    struct helper_log_tail *t)
+privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
+    const char *match, struct helper_log_tail *t)
 {
 	struct helper_cmd	cmd;
 	struct helper_log_req	req;
@@ -481,7 +483,7 @@ privsep_log_tail(uint64_t end, uint32_t back, const char *match,
 	int			fd;
 
 	memset(t, 0, sizeof(*t));
-	if (privsep_monitor_fd < 0)
+	if (privsep_monitor_fd < 0 || boot >= HELPER_LOG_BOOTS)
 		return (-1);
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
@@ -490,6 +492,7 @@ privsep_log_tail(uint64_t end, uint32_t back, const char *match,
 	memset(&req, 0, sizeof(req));
 	req.end = end;
 	req.back = back;
+	req.boot = boot;
 	if (match != NULL)
 		(void)strlcpy(req.match, match, sizeof(req.match));
 	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||

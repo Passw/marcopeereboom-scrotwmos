@@ -2312,8 +2312,9 @@ f10_key(xkb_keysym_t sym, bool real)
  * the log's end then (end, its seq, as LOG_TAIL gave it), so lines that
  * come, or that the kernel drops from the log's start, never move it.
  * A word, typed after "/", keeps only the lines that hold it (case
- * ignored).  Sampled on open, on a key, and once a second while open
- * and following.
+ * ignored).  Left steps to the boot before, as the monitor saved its log
+ * on swmdata (up to four), Right back toward this one.  Sampled on open,
+ * on a key, and once a second while open and following this boot.
  */
 #define F3_LINES	(1 + HELPER_LOG_LINES)
 
@@ -2323,6 +2324,7 @@ static char			 f3_match[HELPER_LOG_MATCH];
 static bool			 f3_typing;	/* "/" typed, no Enter yet */
 static uint64_t			 f3_end;	/* 0: following */
 static uint32_t			 f3_back;	/* records from the last */
+static uint32_t			 f3_boot;	/* 0 this; boots before */
 /* The log's lines on the body, at most a reply's. */
 static uint32_t
 f3_rows(void)
@@ -2334,7 +2336,8 @@ f3_rows(void)
 static void
 f3_sample(void)
 {
-	f3_ok = privsep_log_tail(f3_end, f3_back, f3_match, &f3) == 0;
+	f3_ok = privsep_log_tail(f3_boot, f3_end, f3_back, f3_match,
+	    &f3) == 0;
 }
 
 /* The lines drawn: the body's rows of the newest the reply holds. */
@@ -2358,17 +2361,23 @@ f3_line(char *raw, size_t len, int idx)
 		    "Esc clears", f3_match);
 	else if (idx == 0 && f3_ok) {
 		b = f3.total > f3_back ? f3.total - f3_back : 0;
-		if (n > 0)
-			(void)snprintf(raw, len, "lines %u-%u of %u",
-			    b - n + 1, b, f3.total);
+		if (f3_boot > 0)
+			(void)snprintf(raw, len, "%u boot%s before: ", f3_boot,
+			    f3_boot > 1 ? "s" : "");
 		else
-			(void)snprintf(raw, len, "no lines of %u",
-			    f3.total);
+			raw[0] = '\0';
+		if (n > 0)
+			(void)snprintf(raw + strlen(raw), len - strlen(raw),
+			    "lines %u-%u of %u", b - n + 1, b, f3.total);
+		else
+			(void)snprintf(raw + strlen(raw), len - strlen(raw),
+			    "no lines of %u", f3.total);
 		if (f3_match[0] != '\0')
 			(void)snprintf(raw + strlen(raw), len - strlen(raw),
 			    " holding \"%s\"", f3_match);
 		(void)snprintf(raw + strlen(raw), len - strlen(raw),
-		    "    Up Down PgUp PgDn scroll    / filters    Esc closes");
+		    "    Up Down PgUp PgDn scroll    Left Right boots    "
+		    "/ filters    Esc closes");
 	} else if (idx == 0)
 		(void)snprintf(raw, len, "this boot, newest last, once a "
 		    "second    Esc closes");
@@ -2380,7 +2389,8 @@ f3_line(char *raw, size_t len, int idx)
 }
 
 /*
- * A key on F3: Up and Down scroll a line, Page Up and Page Down a page;
+ * A key on F3: Up and Down scroll a line, Page Up and Page Down a page,
+ * Left and Right step a boot back and forth;
  * "/" starts a word, printable keys and Backspace edit it, each asked
  * again as typed, Enter keeps it (Esc clears it, panel_key).  Only a
  * real keyboard's on an F3 a real keyboard opened, as F9's.
@@ -2424,6 +2434,17 @@ f3_key(xkb_keysym_t sym, bool real)
 		f3_end = 0;
 		f3_back = 0;
 		f3_sample();
+		panel_draw();
+		return;
+	}
+	if ((sym == XKB_KEY_Left && f3_boot + 1 < HELPER_LOG_BOOTS) ||
+	    (sym == XKB_KEY_Right && f3_boot > 0)) {
+		f3_boot += sym == XKB_KEY_Left ? 1 : -1;
+		f3_end = 0;
+		f3_back = 0;
+		f3_sample();
+		warnx("panel 3: %u boot%s before, %u lines", f3_boot,
+		    f3_boot == 1 ? "" : "s", f3_ok ? f3.total : 0);
 		panel_draw();
 		return;
 	}
@@ -3108,7 +3129,7 @@ static const char *const	f1_panels[] = {
 	"PANELS",
 	"F1   help: this, and about",
 	"F2   top: the sessions; Enter opens one",
-	"F3   log: this boot's lines; / filters by a word",
+	"F3   log: this boot's lines, Left the boots before; / filters",
 	"F4   alerts: each taken apart",
 	"F5   network: the uplink, the net VM, the sessions",
 	"F6   disks: reads, writes, mounts; Enter opens one",
@@ -3895,8 +3916,8 @@ f2_tick(void *data)
 	f8_ring();
 	if (panel_open == 2 && f2_open[0] != '\0')
 		f2_proc_sample();
-	if (panel_open == 3 && f3_end == 0)
-		f3_sample();	/* scrolled back, its page is held */
+	if (panel_open == 3 && f3_end == 0 && f3_boot == 0)
+		f3_sample();	/* scrolled back, or a boot before: held */
 	else if (panel_open == 6)
 		f6_images();
 	else if (panel_open == 5)
@@ -4319,8 +4340,10 @@ panel_toggle(int n, bool real)
 			f2_ask[0] = '\0';
 			f2_open[0] = '\0';
 		}
-		if (n == 3 && real && !panel_real)
+		if (n == 3 && real && !panel_real) {
+			f3_boot = 0;
 			f3_clear();
+		}
 		if (n == 6 && real && !panel_real) {
 			f6_sel = 0;
 			f6_open[0] = '\0';
@@ -4388,6 +4411,7 @@ panel_toggle(int n, bool real)
 		f4_sel = 0;
 		break;
 	case 3:
+		f3_boot = 0;
 		f3_clear();
 		break;
 	case 5:

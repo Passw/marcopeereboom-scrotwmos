@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		24	/* v24: FW_STATUS, F8's and F1's;
+#define HELPER_VERSION		25	/* v25: LOG_TAIL's boot, a saved one;
+					 * v24: FW_STATUS, F8's and F1's;
 					 * v23: LOG_TAIL's request, an end,
 					 * a page back and a word; 120 lines;
 					 * v22: FAN_STATUS, the F8 panel's;
@@ -191,17 +192,20 @@ struct helper_screen_verify {
  * before the last; total is how many hold match before end, and end the
  * one the reply counted to: the panel sends it back to keep its page
  * where it is as the log grows and wraps.  back past total gives n 0.
- * Each text NUL-terminated and cut to fit.  A pad not 0 ends the stream;
- * the monitor makes match NUL-terminated; the compositor checks n against
- * total - back and each NUL.
+ * Each text NUL-terminated and cut to fit.  The monitor makes match
+ * NUL-terminated; the compositor checks n against total - back and each
+ * NUL.  boot 0 is this boot's kernel log; 1 to HELPER_LOG_BOOTS - 1 a
+ * boot before, its log as the monitor saved it on swmdata (none saved:
+ * n and total 0); one past ends the stream.
  */
 #define HELPER_LOG_LINES	120	/* the tallest F3 a screen holds */
 #define HELPER_LOG_LINE		200
 #define HELPER_LOG_MATCH	32
+#define HELPER_LOG_BOOTS	5	/* this boot and the saved four */
 struct helper_log_req {
 	uint64_t	end;		/* records before this seq; 0 all */
 	uint32_t	back;		/* records skipped from the last */
-	uint32_t	pad;		/* 0 */
+	uint32_t	boot;		/* 0 this; < HELPER_LOG_BOOTS */
 	char		match[HELPER_LOG_MATCH];	/* NUL-terminated */
 };
 _Static_assert(sizeof(struct helper_log_req) == 16 + HELPER_LOG_MATCH,
