@@ -87,6 +87,7 @@
 #define AMBER		"ffb000"
 #define RED		"ff3326"
 #define GREEN		"33ff66"
+#define DIM		"1f9f3f"	/* the panels' hints, their foot */
 #define WAIT_TENTHS	150		/* a log line, 15 s */
 #define BLINK_SHOTS	40		/* a blink seen both ways */
 
@@ -1253,6 +1254,16 @@ usb_line_len(int row)
 #define F7_USB		382, 398
 #define F7_USB_Y0	382	/* its first row's top; a row is 20 pixels */
 #define F7_OUTPUT	562, 578
+/*
+ * F7's foot, the hint line, row 39: y 782..798, from column 2; the
+ * panel draws 122 cells of it.  Its words with hotplug refused, the
+ * keys first: the old foot's last key, s scans, past 122, was cut.
+ */
+#define F7_FOOT_Y0	782
+#define F7_FOOT_COL	2
+#define F7_FOOT		"Up Down mark    d delete    r rescan    Esc " \
+			"closes    a device plugged in now: refused, once " \
+			"the boot's are in"
 
 /*
  * Whether either output's shot shows the panels' green in rows y0..y1
@@ -1540,7 +1551,7 @@ panel_legs(void)
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
 	int	fi, fo, g = 0, i, nk, nl, ok, r, s, sh, y;
-	char	nm[32];
+	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/p.log", work);
@@ -1741,6 +1752,20 @@ panel_legs(void)
 	}
 	check(ok, "F7 names a USB device's class, a class 00 or ef one's by "
 	    "its interfaces");
+	/* The foot, dim, on the output F7 is on: its last cells, none past. */
+	i = (int)strlen(F7_FOOT);
+	for (ok = 0, s = 0; s < 2; s++) {
+		(void)snprintf(nm, sizeof(nm), "p7foot-%d", s + 1);
+		if (shot(s ? "HEADLESS-2" : "HEADLESS-1", nm, sp,
+		    sizeof(sp)) != 0)
+			break;
+		if (none(sp, DIM, (F7_FOOT_COL + i) * 10, F7_FOOT_Y0, 1270,
+		    F7_FOOT_Y0 + 16) == 0)
+			break;
+		ok = ok || any(sp, DIM, (F7_FOOT_COL + i - 3) * 10,
+		    F7_FOOT_Y0, (F7_FOOT_COL + i) * 10, F7_FOOT_Y0 + 16);
+	}
+	check(s == 2 && ok, "F7's foot names d and r and is not cut");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 7: closed", 0), "Esc closes F7");
 	check(alt("F8") == 0 && seen(log, "panel 8: open", 0) &&

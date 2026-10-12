@@ -1149,14 +1149,15 @@ f6_detail_line(char *raw, size_t len, int idx)
  * outputs, each its name,
  * make and model, mode, scale and place, and the one with the focus.
  * Nothing from inside a world.  One row apart, sampled on open.  Its scan
- * is s: it asks the monitor for a 30 s window, and the USB
- * devices plugged in since the boot, unauthorized -- no driver -- are
+ * key, r (rescan), asks the monitor for a 30 s window, and the
+ * USB devices plugged in since the boot, unauthorized -- no driver -- are
  * listed first as waiting, sampled each tick while it lasts; Up and Down
  * mark one, Enter accepts it, Esc ends
- * the scan.  r removes the marked one: its authorization
- * off, shown removed until a scan brings it back.  A real keyboard's
- * alone.  F7 is not open under the lock, so neither is its scan ("No,
- * refused").
+ * the scan.  d (delete) removes the marked one (#open-wake-5): its
+ * authorization off, shown removed until a scan brings it back.  A real
+ * keyboard's alone.  F7 is not open under the lock, so neither is its
+ * scan ("No, refused").  The keys first on the foot, so its cut never
+ * takes one.
  */
 #define F7_INPUTS	10
 #define F7_USBS		6
@@ -1460,10 +1461,10 @@ f7_line(char *raw, size_t len, int idx)
 		    "Up Down mark    Enter accepts the device marked    Esc "
 		    "ends", (f7_scan_until - now + 999) / 1000);
 	else if (idx == 0)
-		(void)snprintf(raw, len, "sampled on open    Esc closes    "
-		    "Up Down mark    r removes    a device plugged in now: %s",
-		    allow_hotplug ? "taken" :
-		    "refused, once the boot's are in    s scans");
+		(void)snprintf(raw, len, "Up Down mark    d delete    %sEsc "
+		    "closes    a device plugged in now: %s", allow_hotplug ? "" :
+		    "r rescan    ", allow_hotplug ? "taken" :
+		    "refused, once the boot's are in");
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-13s %-8s %9s  %-22s %s", "input",
 		    "kind", "came", "where", "name");
@@ -3812,9 +3813,9 @@ f6_key(xkb_keysym_t sym, bool real)
 
 /*
  * A key on F7, a real keyboard's only on an F7 a real
- * keyboard opened: Up and Down mark a USB device; r removes the one
+ * keyboard opened: Up and Down mark a USB device; d removes the one
  * marked if it has its driver,
- * shown removed until a scan.  s scans -- the monitor opens its window,
+ * shown removed until a scan.  r scans -- the monitor opens its window,
  * refused with allow_hotplug=1 or off the appliance -- and while it
  * lasts Enter accepts a waiting device marked.
  */
@@ -3833,7 +3834,7 @@ f7_key(xkb_keysym_t sym, bool real)
 		id = (f7u[f7_sel].vid & 0xffff) << 16 |
 		    (f7u[f7_sel].pid & 0xffff);
 	switch (sym) {
-	case XKB_KEY_s:
+	case XKB_KEY_r:
 		if (privsep_device("", HELPER_DEVICE_SCAN, 0) != 0) {
 			warnx("panel 7: the monitor refused the scan");
 			return;
@@ -3854,7 +3855,7 @@ f7_key(xkb_keysym_t sym, bool real)
 		    HELPER_DEVICE_ACCEPT, id) == 0 ? "accepted" :
 		    "the monitor refused it");
 		break;
-	case XKB_KEY_r:
+	case XKB_KEY_d:
 		if (f7_sel < f7u_wait || f7_sel >= f7u_n)
 			return;
 		if (privsep_device(f7u[f7_sel].port, HELPER_DEVICE_REMOVE,
