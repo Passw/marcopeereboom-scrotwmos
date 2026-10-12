@@ -2932,8 +2932,8 @@ f9_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * About, line i (0..3): the release, the build when it says more, the
- * kernel, the world's name (outside words, escaped when drawn).  F1's
+ * About, line i (0..3): the version (scripts/version.sh), the commit's
+ * date, the kernel, the world's name (outside words, escaped when drawn).  F1's
  * About.
  */
 static void
@@ -2944,12 +2944,13 @@ about_line(char *raw, size_t len, int i)
 
 	switch (i) {
 	case 0:
-		(void)snprintf(raw, len, "%s %s", SWM_NAME, SWM_VERSION);
+		/* A release's version, or a nightly's or dev build's commit. */
+		(void)snprintf(raw, len, "%s %s", SWM_NAME, buildstr);
 		break;
 	case 1:
-		/* A build string only when it says more. */
-		if (strcmp(buildstr, SWM_VERSION) != 0)
-			(void)snprintf(raw, len, "build %s", buildstr);
+#ifdef SWM_BUILDDATE
+		(void)snprintf(raw, len, "built %s", SWM_BUILDDATE);
+#endif
 		break;
 	case 2:
 		if (uname(&u) == 0)

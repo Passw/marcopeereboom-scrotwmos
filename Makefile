@@ -544,12 +544,18 @@ DOM0_SRCS := Makefile $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
 DOM0_STAMP = $(BUILDDIR)/dom0-dhcp
+# The version and date (scripts/version.sh), read here: the musl root has
+# no git.  The stamp remakes swm-wl when they change.
+DOM0_VER := $(shell scripts/version.sh)
+DOM0_DATE := $(shell scripts/version.sh -d)
+DOM0_VER_STAMP = $(BUILDDIR)/dom0-version
 DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
 		make -C lib/$$l BUILDDIR=$(MUSL_BD) DOM0_DHCP=$(DOM0_DHCP) \
 		    HOST_ROOTFS=0; \
 	done; \
 	make -C bin/swm-wl static BUILDDIR=$(MUSL_BD) \
-	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner; \
+	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner \
+	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE); \
 	make -C vmm BUILDDIR=$(MUSL_BD)
 
 # A dom0 binary is the initramfs-as-OS TCB: fully static (no interpreter,
@@ -573,6 +579,12 @@ $(DOM0_STAMP): dom0-stamp
 	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' '$(DOM0_DHCP)' > $@
 dom0-stamp:
+$(DOM0_VER_STAMP): dom0-stamp
+	@[ -n '$(DOM0_VER)' ] || { echo "scripts/version.sh: no version" >&2; \
+	    exit 1; }
+	@mkdir -p $(BUILDDIR)
+	@printf '%s %s\n' '$(DOM0_VER)' '$(DOM0_DATE)' | cmp -s - $@ \
+	    2>/dev/null || printf '%s %s\n' '$(DOM0_VER)' '$(DOM0_DATE)' > $@
 
 # The checks of what was built; a binary that fails one is removed (it is
 # root's: make's own delete on error cannot), or the next make would
@@ -599,7 +611,7 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # brk heap, and musl's allocator, which maps, is not in it at all.  Built
 # as root in the chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
-    $(MUSL_TREE)
+    $(DOM0_VER_STAMP) $(MUSL_TREE)
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
@@ -843,11 +855,11 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs
 # A RELEASE for a key directory marked not-a-release (the nightly's).
 $(MEDIA_DIR)/media-key: media-stamps
 	@mkdir -p $(@D)
-	@{ printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(MEDIA_KEY)" = test ] || \
-	    [ ! -e "$(MEDIA_KEY)/not-a-release" ] || printf 'release=no\n'; } | \
-	    cmp -s - $@ 2>/dev/null || { printf 'key=%s\n' '$(MEDIA_NAME)'; \
-	    [ "$(MEDIA_KEY)" = test ] || [ ! -e "$(MEDIA_KEY)/not-a-release" ] || \
-	    printf 'release=no\n'; } > $@
+	@v=$$(scripts/version.sh) && d=$$(scripts/version.sh -d) && \
+	    { printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(MEDIA_KEY)" = test ] || \
+	    [ ! -e "$(MEDIA_KEY)/not-a-release" ] || printf 'release=no\n'; \
+	    printf 'version=%s\nbuilt=%s\n' "$$v" "$$d"; } > $@.tmp && \
+	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 
 # swmtool, the release (byol's tree and the worlds' repo with it), and
 # media-init as /init; poweroff, halt and reboot, as the media has no init
@@ -984,6 +996,7 @@ release_sign = $(BUILDDIR)/installer/swmtool release sign -r \
 endif
 release: export SWM_KEYMAP_LAYOUT := $(SWM_KEYMAP_LAYOUT)
 release: all vmm kernel stub swmtool agent kernel-host
+	@scripts/version.sh > /dev/null
 ifeq ($(RELEASE_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
 endif

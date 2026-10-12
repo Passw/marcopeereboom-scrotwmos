@@ -213,6 +213,8 @@ EOF
     Just because you're paranoid doesn't mean they aren't watching you.
 
 EOF
+	printf '\033[1;32m    scrotwmos %s, built %s\n\n' "${VERSION:-?}" \
+	    "${BUILT:-?}" > "$TTY"
 	[ "$KEY" = test ] && printf '\033[1;32m    %s\n\n' \
 	    "TEST MEDIA: the test key and test probes.  Never ship." > "$TTY"
 	[ "$NOTREL" = no ] && printf '\033[1;32m    %s\n\n' \
@@ -239,6 +241,8 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 chmod 0600 "$LOG"
 KEY=$(sed -n 's/^key=//p' /etc/scrotwmos-media 2>/dev/null)
 NOTREL=$(sed -n 's/^release=//p' /etc/scrotwmos-media 2>/dev/null)
+VERSION=$(sed -n 's/^version=//p' /etc/scrotwmos-media 2>/dev/null)
+BUILT=$(sed -n 's/^built=//p' /etc/scrotwmos-media 2>/dev/null)
 # The proof: under qemu, on TEST media only, the plan comes by fw_cfg; or
 # the update's list (an installed disk's worlds to update: the update
 # proof, run-install-proof.sh UPDATE=1).

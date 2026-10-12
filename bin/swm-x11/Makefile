@@ -1,5 +1,10 @@
 CC ?=		cc
-BUILDVERSION :=	$(shell cd ../.. && git rev-parse HEAD 2>/dev/null)
+# The build's version (scripts/version.sh): VERSION on a release, else
+# VERSION+g<commit>; a tag that disagrees with VERSION stops the build.
+BUILDVERSION :=	$(shell ../../scripts/version.sh)
+ifeq ("$(BUILDVERSION)", "")
+$(error scripts/version.sh: no version)
+endif
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
 CFLAGS +=	-Wall -Wextra -Werror -DHAVE_XCB_UTIL -DHAVE_XFT

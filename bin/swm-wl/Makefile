@@ -1,5 +1,11 @@
 SCANNER	= wayland-scanner
-BUILDVERSION :=	$(shell cd ../.. && git rev-parse HEAD 2>/dev/null)
+# The build's version (scripts/version.sh): VERSION on a release, else
+# VERSION+g<commit>; a tag that disagrees with VERSION stops the build.
+BUILDVERSION :=	$(shell ../../scripts/version.sh)
+ifeq ("$(BUILDVERSION)", "")
+$(error scripts/version.sh: no version)
+endif
+BUILDDATE :=	$(shell ../../scripts/version.sh -d)
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
 CFLAGS	= -Wall -Wextra -Werror -I../.. \
@@ -17,6 +23,7 @@ CFLAGS +=	-DSWM_HOST_ROOTFS
 ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
+CFLAGS +=	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-wl
@@ -52,14 +59,15 @@ $(B)/%.o: %.c ../../release/VERSION | $(B)
 
 -include $(DEPS)
 
-# The commit is a flag, which make does not see change: a stamp, written
-# only when it does, rebuilds main.o (SWM_BUILDSTR).
+# The version and date are flags, which make does not see change: a
+# stamp, written only when they do, rebuilds main.o and wl_panel.o.
 BUILD_STAMP = $(B)/.buildstr
 $(BUILD_STAMP): buildstr-stamp | $(B)
-	@printf '%s\n' '$(BUILDVERSION)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(BUILDVERSION)' > $@
+	@printf '%s %s\n' '$(BUILDVERSION)' '$(BUILDDATE)' | \
+	    cmp -s - $@ 2>/dev/null || \
+	    printf '%s %s\n' '$(BUILDVERSION)' '$(BUILDDATE)' > $@
 buildstr-stamp:
-$(B)/main.o $(D)/main.o: $(BUILD_STAMP)
+$(B)/main.o $(D)/main.o $(B)/wl_panel.o $(D)/wl_panel.o: $(BUILD_STAMP)
 
 $(B):
 	mkdir -p $@
@@ -93,6 +101,7 @@ DOM0_CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")
 DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
+DOM0_CFLAGS +=	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c wl_bar.c wl_clip.c wl_guru.c \
 		wl_layer.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
