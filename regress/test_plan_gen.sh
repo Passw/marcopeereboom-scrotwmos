@@ -577,9 +577,10 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
     { show "$W/cap.plan"; fail "the VM session cap does not hold"; }
 # Each A/B world's share its own; each session asked, its own first, no
 # by default; no share between worlds asked.
-[ "$(grep -o 'Its own session in the share (no/yes) \[no\]' \
+[ "$(grep -o "Give the world's own session the share (no/yes) \\[no\\]" \
     "$W/cap.out" | wc -l)" = 8 ] &&
-    [ "$(grep -o 'In the share (no/yes) \[no\]' "$W/cap.out" |
+    [ "$(grep -o 'Give this session the share (no/yes) \[no\]' \
+    "$W/cap.out" |
     wc -l)" = 4 ] &&
     grep -qx "world_share\[ab\]	= yes" "$W/cap.plan" &&
     grep -qx "world_share\[w1\]	= no" "$W/cap.plan" &&

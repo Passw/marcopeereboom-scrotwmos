@@ -1850,7 +1850,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
 	    sizeof(probe)) != NULL;
 	if (share) {
-		if ((sh = ask_choice("In the share", yesno, "no")) == NULL)
+		if ((sh = ask_choice("Give this session the share", yesno,
+		    "no")) == NULL)
 			goto out;
 		share = strcmp(sh, "yes") == 0;
 		free(sh);

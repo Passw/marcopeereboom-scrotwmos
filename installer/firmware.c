@@ -476,7 +476,7 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 	const char	*rm[] = { "rm", "-rf", root, NULL };
 	struct fw_file	*files = NULL;
 	uint8_t		*buf = NULL, *data;
-	size_t		 cap, nf = 0, i, k, gone = 0;
+	size_t		 cap, nf = 0, i, k, gone = 0, laid = 0;
 	int		 n, np = 0, j, rc = 0, made = 0, rootfd = -1, nk;
 
 	*out = NULL;
@@ -592,9 +592,10 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 			continue;
 		}
 		free(data);
-		printf("firmware: %s (%lld bytes)\n", files[i].rec,
-		    (long long)files[i].size);
+		laid++;
 	}
+	if (laid > 0)
+		printf("firmware: %zu files laid down, %zu bytes\n", laid, k);
 	if (k > 0) {
 		*out = buf;
 		*len = k;

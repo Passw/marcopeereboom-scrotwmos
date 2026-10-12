@@ -643,9 +643,11 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 * own first, none in it by default; no other world's ever sees it.
 	 */
 	if (ab) {
-		printf("The world's share: /share, in each of its sessions "
-		    "you put in it, no other.\n");
-		v = ask_choice("Its own session in the share", yesno, "no");
+		printf("The share: /share, a folder to pass files between "
+		    "this world's sessions.\nA session sees it only if you "
+		    "say yes for it.  No other world sees it.\n");
+		v = ask_choice("Give the world's own session the share", yesno,
+		    "no");
 		fprintf(f, "world_share[%s]\t= %s\n", name, v);
 		free(v);
 	}
@@ -669,7 +671,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
 		cp = ask_choice(m->ask, m->sw, m->def);
 		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
-		sh = ask_choice("In the share", yesno, "no");
+		sh = ask_choice("Give this session the share", yesno, "no");
 		fprintf(f, "world_session[%s]\t= %s\n"
 		    "world_session_ws[%s]\t= %s\n"
 		    "world_session_kind[%s]\t= %s\n"
