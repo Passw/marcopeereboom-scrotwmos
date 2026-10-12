@@ -21,11 +21,12 @@
 _bs_home=$HOME
 [ -n "${SUDO_USER:-}" ] && _bs_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 MUSL_DOM0_WL=${MUSLROOT:-$_bs_home/musl-dev}/muslbuild/bin/swm-wl/dom0/swm-wl
+MUSL_DOM0_TREE=${MUSLROOT:-$_bs_home/musl-dev}/muslbuild/.tree
 
 # musl_dom0_why: why the musl dom0 swm-wl cannot be used, or nothing.
-# It must be there, fully static (the desert has no ld-musl), and no
-# older than the sources it is built from, or a test of it would prove
-# old code.
+# It must be there, fully static (the desert has no ld-musl), built from
+# this tree (the root's build is one per box, its .tree names the tree)
+# and no older than its sources, or a test of it would prove other code.
 musl_dom0_why() {
 	if [ ! -x "$MUSL_DOM0_WL" ]; then
 		echo "no musl dom0 swm-wl" \
@@ -37,6 +38,12 @@ musl_dom0_why() {
 	if [ "$_bs_ni" != 0 ] || [ "$_bs_nn" != 0 ]; then
 		echo "the musl dom0 swm-wl is not fully static" \
 		    "(INTERP=$_bs_ni DT_NEEDED=$_bs_nn)"
+		return
+	fi
+	_bs_tree=$(cat "$MUSL_DOM0_TREE" 2>/dev/null || :)
+	if [ "$_bs_tree" != "$(cd "$ROOT" && pwd -P)" ]; then
+		echo "the musl dom0 swm-wl is from ${_bs_tree:-no tree named}," \
+		    "not this tree (make musl-dom0)"
 		return
 	fi
 	_bs_stale=$(cd "$ROOT" && find bin/swm-wl lib -type f \

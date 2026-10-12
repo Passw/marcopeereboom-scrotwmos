@@ -458,6 +458,7 @@ MUSL_PKGS_STAMP = $(MUSLROOT)/.root-pkgs
 MUSL_PREFIX_DONE = $(MUSLBUILD)/dom0/.prefix-done
 MUSL_WL = $(MUSLBUILD)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLBUILD)/vmm/swm-vmm
+MUSL_TREE = $(MUSLBUILD)/.tree
 
 # $(1), run as root in the musl root, this tree at /scrotwmos and the
 # kernel's /dev, /proc and /sys bound in, as the build has always had
@@ -597,12 +598,24 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # filter kills it on mmap: its heap is the
 # brk heap, and musl's allocator, which maps, is not in it at all.  Built
 # as root in the chroot; check-vm-switch runs swm-vmm as the user.
-$(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP)
+$(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
+    $(MUSL_TREE)
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM)
+
+# One MUSLBUILD per box, and every checkout builds into it: another tree's
+# objects and binaries are newer than this tree's sources, and make took
+# them as current (a stick: one tree's kernel, another's swm-wl).
+# The stamp names the tree they are from; another tree's are removed and
+# built again from this one.  The prefix is the pins', not a tree's.
+$(MUSL_TREE): musl-tree | $(MUSL_PREFIX_DONE)
+	@printf '%s\n' '$(CURDIR)' | cmp -s - $@ 2>/dev/null || { \
+	    sudo -n rm -rf $(MUSLBUILD)/lib $(MUSLBUILD)/bin $(MUSLBUILD)/vmm && \
+	    printf '%s\n' '$(CURDIR)' | sudo -n tee $@ >/dev/null; }
+musl-tree:
 
 # The scrotwmos package, in the local repo $(PKGREPO) (make kernel-host
 # extracts it as the dom0's root): no dependencies.  It carries the static
@@ -1059,4 +1072,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
