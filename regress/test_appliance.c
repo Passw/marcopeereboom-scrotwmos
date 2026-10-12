@@ -8353,6 +8353,29 @@ main(int argc, char **argv)
 			uv[2] = nopw;
 			uv[3] = nopw;
 			uv[4] = NULL;
+			/*
+			 * The stick has no man page: swmtool help says each
+			 * command, unlock and update first; the usage points
+			 * at it.
+			 */
+			TEST("swmtool help: each command, unlock and update "
+			    "first");
+			dv[0] = mine;
+			dv[1] = (char *)"help";
+			dv[2] = NULL;
+			if (run_log("uhelp", NULL, NULL, dv) == 0 &&
+			    logged("uhelp", "\n  unlock USER  ") &&
+			    logged("uhelp", "first, once: for update, add, "
+			    "open, session, world\n  update [RELEASE] ") &&
+			    logged("uhelp", "\n  update-root USER ") &&
+			    (dv[1] = (char *)"bogus") != NULL &&
+			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
+			    logged("uhelp2", "swmtool help: what each command "
+			    "does\n"))
+				PASS();
+			else
+				FAILM("no help, or the usage does not name it");
+
 			TEST("swmtool update-boot: "
 			    "one release at most, or a "
 			    "usage");

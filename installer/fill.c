@@ -502,7 +502,8 @@ static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
     "old one\n"
     "  the store: " SESSION_IMAGE_ROOT "   the ESP is mounted only while "
     "an update runs\n"
-    "  a mirror on your own network: --repo http://<host>/current\n";
+    "  a mirror on your own network: --repo http://<host>/current\n"
+    "  swmtool help: every command\n";
 static const char	rescue_sh[] = "# scrotwmos rescue: what it does.\n"
     "[ -r /etc/motd ] && cat /etc/motd\n";
 static const char *const	rescue_says[][3] = {

@@ -143,12 +143,10 @@ stopped() {
 	stty sane < "$TTY" 2>/dev/null
 	say "stopped: nothing was written (exit $1)"
 	say "a shell; exit it to start the wizard again"
-	say "rescue an install: swmtool unlock <user>, then swmtool" \
-	    "session, world, add, update, update-root, open, passwd or" \
-	    "update-boot"
-	say "a new build: swmtool update does both, from this stick's" \
-	    "release; swmtool update-boot changes what boots;" \
-	    "swmtool update-root <user> updates the packages in the roots"
+	say "swmtool help: what swmtool does; man swmtool: examples"
+	say "  swmtool unlock <user>      first, once"
+	say "  swmtool update             a new build, from this stick"
+	say "  swmtool add <user> <pkg>   install a package"
 	setsid -c sh -i < "$TTY" > "$TTY" 2>&1
 }
 

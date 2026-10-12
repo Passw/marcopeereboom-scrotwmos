@@ -800,12 +800,12 @@ MEDIA_NAME = $(if $(filter test,$(MEDIA_KEY)),test,$(notdir $(abspath $(MEDIA_KE
 MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
 	ca-certificates tzdata vim binutils openssh less file procps-ng \
-	pciutils usbutils iputils psmisc lsof strace
+	pciutils usbutils iputils psmisc lsof strace mdocml
 # What swmtool and media-init run, and the mirror's TLS roots: all there,
 # or the media fails on metal only, after the erase.
 LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
-	xbps-reconfigure chroot vim scp ssh strings readelf less lspci
+	xbps-reconfigure chroot vim scp ssh strings readelf less lspci mandoc
 
 install-media: libkeys
 	@[ "$(MEDIA_KEY)" = test ] || { [ -s "$(MEDIA_KEY)/installer.pub" ] && \
@@ -861,14 +861,19 @@ $(MEDIA_DIR)/media-key: media-stamps
 	    printf 'version=%s\nbuilt=%s\n' "$$v" "$$d"; } > $@.tmp && \
 	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 
-# swmtool, the release (byol's tree and the worlds' repo with it), and
-# media-init as /init; poweroff, halt and reboot, as the media has no init
-# system to ask.
+# swmtool and its manual (man swmtool: mandoc as man), the release
+# (byol's tree and the worlds' repo with it), and media-init as /init;
+# poweroff, halt and reboot, as the media has no init system to ask.
 $(LIVE)/.staged: $(LIVE)/.base $(MEDIA_DIR)/swmtool $(MEDIA_DIR)/media-key \
-    $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power
+    $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power \
+    installer/swmtool.8
 	@echo "install-media: swmtool, the release, media-init"
 	rm -f $@
 	install -D -m 0755 $(MEDIA_DIR)/swmtool $(LIVE)/opt/scrotwmos/bin/swmtool
+	install -D -m 0644 installer/swmtool.8 \
+	    $(LIVE)/usr/share/man/man8/swmtool.8
+	ln -sf mandoc $(LIVE)/usr/bin/man
+	makewhatis $(LIVE)/usr/share/man
 	rm -rf $(LIVE)/opt/scrotwmos/release
 	install -d $(LIVE)/opt/scrotwmos/release
 	install -m 0644 $(REL)/swmstub.efi $(REL)/dom0.signed $(REL)/keymap \

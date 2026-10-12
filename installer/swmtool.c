@@ -730,7 +730,40 @@ usage(void)
 	    "[--esp <dev>]\n"
 	    "                     [--repo <url>]\n"
 	    "       swmtool release sign {-r | -i} -s key.sec -p key.pub\n"
-	    "                            -v version -d date -o out kernel\n");
+	    "                            -v version -d date -o out kernel\n"
+	    "swmtool help: what each command does\n");
+}
+
+/*
+ * swmtool help: each command a line, what it does, unlock and update
+ * first (a new build, the one everyone runs), update-boot and
+ * update-root last (each half alone); man swmtool, its examples.
+ */
+static void
+help(void)
+{
+	printf("swmtool: the appliance's tool, as root, from the stick or "
+	    "in rescue\n"
+	    "  unlock USER               first, once: for update, add, open, "
+	    "session, world\n"
+	    "  update [RELEASE]          a new build: the boot image, then "
+	    "every package\n"
+	    "  add USER PKG...           install packages into USER's world\n"
+	    "  open [--rw] USER          mount USER's world at /mnt/USER\n"
+	    "  close USER                unmount it, locked again\n"
+	    "  passwd                    change a world's password\n"
+	    "  session [list|dump]       a world's sessions: list, add, "
+	    "change, remove\n"
+	    "  world                     add or remove a world\n"
+	    "  share join|part USER SES  a session into its world's share, "
+	    "or out\n"
+	    "  firmware scan|refresh     the firmware this machine needs; "
+	    "fetch it\n"
+	    "  survey [--json]           what this machine has\n"
+	    "  update-boot [RELEASE]     the boot image alone\n"
+	    "  update-root USER          USER's packages alone\n"
+	    "Most take --passwords FILE, --esp DEV and --repo URL; "
+	    "man swmtool: examples.\n");
 }
 
 int
@@ -753,6 +786,10 @@ main(int argc, char **argv)
 	if (argc < 2) {
 		usage();
 		return (2);
+	}
+	if (argc == 2 && strcmp(argv[1], "help") == 0) {
+		help();
+		return (0);
 	}
 
 	/*
