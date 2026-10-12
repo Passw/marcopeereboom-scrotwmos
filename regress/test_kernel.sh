@@ -857,13 +857,21 @@ else
 	RC=$?
 	_bytes=$(wc -c < "$WORK/vmm-flood.out" | tr -d ' ')
 	_said=$(grep -c 'serial budget of .* spent' "$WORK/vmm-flood.err")
-	# Exactly the budget: the counter stops on the first byte at or
-	# over it and nothing else in the VMM writes stdout, so a loose
-	# window here would let an off-by-one or a broken counter through.
-	if [ "$RC" -eq 0 ] && [ "$_said" -eq 1 ] && [ "$_bytes" -eq 1048576 ]; then
-		pass "a guest that floods its serial is cut at exactly the budget, said once"
+	# The budget counts whole framed lines (vmm/serial.c), the guest's
+	# cut at SERIAL_LINE_MAX: the flood is one line, "vmm <pid>| " and
+	# its bytes, over and over.  Exactly as many of them as fit the
+	# budget: one more is past it, one fewer is a broken counter, and
+	# the prefix's length is the pid's, so the line is read back.
+	_line=$(head -n 1 "$WORK/vmm-flood.out" | wc -c | tr -d ' ')
+	_kinds=$(sort -u "$WORK/vmm-flood.out" | wc -l | tr -d ' ')
+	_want=-1
+	[ "$_line" -gt 0 ] && _want=$((1048576 / _line * _line))
+	if [ "$RC" -eq 0 ] && [ "$_said" -eq 1 ] && [ "$_kinds" -eq 1 ] && \
+	    head -n 1 "$WORK/vmm-flood.out" | grep -q '^vmm [0-9][0-9]*| AA*$' && \
+	    [ "$_bytes" -eq "$_want" ]; then
+		pass "a guest that floods its serial is cut at the budget in whole lines, said once"
 	else
-		echo "    exit=$RC bytes=$_bytes said=$_said"
+		echo "    exit=$RC bytes=$_bytes want=$_want line=$_line kinds=$_kinds said=$_said"
 		tail -3 "$WORK/vmm-flood.err" | sed 's/^/    /'
 		fail "a flooding guest was not cut at the serial budget"
 	fi
@@ -1093,7 +1101,7 @@ else
 				fail "swm-vmm has a thread outside its seccomp filter"
 			fi
 		else
-			tail -5 "$WORK/vmm-hold.out" "$WORK/vmm-hold.err" | sed 's/^/    /'
+			tail -n 5 "$WORK/vmm-hold.out" "$WORK/vmm-hold.err" | sed 's/^/    /'
 			fail "swm-vmm never reached the hold; the filter on its threads not asserted"
 		fi
 		echo >&4
