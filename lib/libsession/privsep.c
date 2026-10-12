@@ -2024,6 +2024,331 @@ handle_fan_status(int ctl_fd)
 }
 
 /*
+ * The firmware's versions (FW_STATUS, F8 and F1's About): read when they
+ * ask, at most each MONITOR_FW_MS -- a version changes with a flash and a
+ * boot, a GPU's blob with its driver's probe.  The monitor's: ESRT, the
+ * ME and the kernel log are root's.
+ */
+#define MONITOR_FW_MS		10000
+#define MONITOR_FW_DIRS		64	/* the names looked at, per directory */
+static struct monitor_fw_kept	monitor_fw_kept;
+static struct helper_fw_status	monitor_fw_status;
+
+/* s, its blanks cut at both ends, in place. */
+static char *
+monitor_fw_trim(char *s)
+{
+	size_t	n;
+
+	while (*s == ' ' || *s == '\t')
+		s++;
+	n = strlen(s);
+	while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+		s[--n] = '\0';
+	return (s);
+}
+
+/* One more, unless out is full or it has no version; each cut to fit. */
+static void
+monitor_fw_add(struct helper_fw_status *out, const char *what,
+    const char *ver, const char *about)
+{
+	struct helper_fw	*f;
+
+	if (out->n >= HELPER_FWS || what[0] == '\0' || ver[0] == '\0')
+		return;
+	f = &out->f[out->n++];
+	(void)strlcpy(f->what, what, sizeof(f->what));
+	(void)strlcpy(f->ver, ver, sizeof(f->ver));
+	(void)strlcpy(f->about, about, sizeof(f->about));
+}
+
+/*
+ * dir's names that start with pre, sorted, at most MONITOR_FW_DIRS: their
+ * count, in *v (monitor_fw_free's); 0 when dir cannot be read.
+ */
+static int
+monitor_fw_names(const char *dir, const char *pre, struct dirent ***v)
+{
+	struct dirent	**d;
+	int		  n, i, k = 0;
+
+	*v = NULL;
+	if ((n = scandir(dir, &d, NULL, alphasort)) < 0)
+		return (0);
+	for (i = 0; i < n; i++) {
+		if (k < MONITOR_FW_DIRS &&
+		    strncmp(d[i]->d_name, pre, strlen(pre)) == 0)
+			d[k++] = d[i];
+		else
+			free(d[i]);
+	}
+	*v = d;
+	return (k);
+}
+
+static void
+monitor_fw_free(struct dirent **v, int n)
+{
+	while (n > 0)
+		free(v[--n]);
+	free(v);
+}
+
+/*
+ * A kernel record that says a firmware file's version, kept in *k by its
+ * driver and kind ("i915 GuC"), the last said: "i915 0000:00:02.0: [drm]
+ * GT0: GuC firmware i915/mtl_guc_70.bin version 70.36.0", "xe 0000:00:02.0:
+ * [drm] Finished loading DMC firmware i915/lnl_dmc.bin (v2.22)"; a
+ * version starts with a digit ("version (none)" is none).  The kernel's
+ * alone: a record userspace wrote has a facility.
+ */
+static void
+monitor_fw_log(char *rec, size_t n, void *arg)
+{
+	struct monitor_fw_kept	*k = arg;
+	struct helper_fw	 f;
+	char			*text, *p, *kind, *file, *ver;
+	size_t			 dl, kl, fl, vl;
+	uint32_t		 i;
+
+	(void)n;
+	if (kmsg_user_text(rec) != NULL || (text = strchr(rec, ';')) == NULL)
+		return;
+	text++;
+	text[strcspn(text, "\n")] = '\0';
+	if ((p = strstr(text, " firmware ")) == NULL)
+		return;
+	for (kind = p; kind > text && kind[-1] != ' '; kind--)
+		;
+	kl = (size_t)(p - kind);
+	file = p + strlen(" firmware ");
+	if (strncmp(file, "from ", 5) == 0)
+		file += 5;
+	fl = strcspn(file, " ");
+	ver = file + fl;
+	if (strncmp(ver, " version ", 9) == 0) {
+		ver += 9;
+		vl = strcspn(ver, " ,;");
+	} else if (strncmp(ver, " (v", 3) == 0) {
+		ver += 3;
+		if (ver[vl = strcspn(ver, ")")] != ')')
+			return;
+	} else
+		return;
+	dl = strspn(text, "abcdefghijklmnopqrstuvwxyz0123456789_");
+	if (dl == 0 || text[dl] != ' ' || kl == 0 || kl > 8 ||
+	    strspn(kind, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	    "0123456789") < kl || fl == 0 || memchr(file, '/', fl) == NULL ||
+	    vl == 0 || vl >= HELPER_FW_VER || ver[0] < '0' || ver[0] > '9')
+		return;
+	memset(&f, 0, sizeof(f));
+	(void)snprintf(f.what, sizeof(f.what), "%.*s %.*s", (int)dl, text,
+	    (int)kl, kind);
+	(void)snprintf(f.ver, sizeof(f.ver), "%.*s", (int)vl, ver);
+	(void)snprintf(f.about, sizeof(f.about), "%.*s", (int)fl, file);
+	for (i = 0; i < k->n && strcmp(k->f[i].what, f.what) != 0; i++)
+		;
+	if (i < MONITOR_FW_LOG) {
+		k->f[i] = f;
+		if (i == k->n)
+			k->n++;
+	}
+}
+
+int
+monitor_firmware(const char *sysroot, const char *procroot,
+    void (*each)(void (*)(char *, size_t, void *), void *),
+    long long now, struct monitor_fw_kept *kept,
+    struct helper_fw_status *out)
+{
+	static const char *const	 amd[] = { "smc", "sos", "mec", "dmcub",
+					    "vcn" };
+	static const char *const	 esrt[] = { "uefi", "uefi system",
+					    "uefi device", "uefi driver" };
+	struct dirent			**v;
+	char				 dir[PATH_MAX], sub[PATH_MAX];
+	char				 a[128], b[128], c[128], line[256];
+	char				*p, *e;
+	unsigned long long		 n;
+	FILE				*fp;
+	size_t				 j;
+	uint32_t			 i;
+	int				 nv, k;
+
+	if (now < kept->next)
+		return (0);
+	kept->next = now + MONITOR_FW_MS;
+	memset(out, 0, sizeof(*out));
+
+	/* The BIOS and the EC, as DMI has them. */
+	if (snprintf(dir, sizeof(dir), "%s/class/dmi/id", sysroot) <
+	    (int)sizeof(dir)) {
+		(void)monitor_fan_line(dir, "bios_version", a, sizeof(a));
+		(void)monitor_fan_line(dir, "bios_vendor", b, sizeof(b));
+		(void)monitor_fan_line(dir, "bios_date", c, sizeof(c));
+		(void)snprintf(line, sizeof(line), "%s%s%s",
+		    monitor_fw_trim(b), b[0] != '\0' && c[0] != '\0' ? ", " :
+		    "", monitor_fw_trim(c));
+		monitor_fw_add(out, "bios", monitor_fw_trim(a), line);
+		(void)monitor_fan_line(dir, "ec_firmware_release", a,
+		    sizeof(a));
+		monitor_fw_add(out, "ec", monitor_fw_trim(a), "");
+	}
+
+	/* The CPU's microcode: the first cpu's, as all have it. */
+	if (snprintf(sub, sizeof(sub), "%s/cpuinfo", procroot) <
+	    (int)sizeof(sub) && (fp = fopen(sub, "re")) != NULL) {
+		while (fgets(line, sizeof(line), fp) != NULL)
+			if (strncmp(line, "microcode", 9) == 0 &&
+			    (p = strchr(line, ':')) != NULL) {
+				p[1 + strcspn(p + 1, "\n")] = '\0';
+				monitor_fw_add(out, "microcode",
+				    monitor_fw_trim(p + 1), "cpu0");
+				break;
+			}
+		(void)fclose(fp);
+	}
+
+	/* The ME: its first line, "0:16.1.30.2307", the running one. */
+	if (snprintf(dir, sizeof(dir), "%s/class/mei", sysroot) <
+	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "mei", &v)) > 0) {
+		if (snprintf(sub, sizeof(sub), "%s/%s", dir, v[0]->d_name) <
+		    (int)sizeof(sub) &&
+		    monitor_fan_line(sub, "fw_ver", a, sizeof(a)) == 0) {
+			p = (e = strchr(a, ':')) != NULL ? e + 1 : a;
+			monitor_fw_add(out, "intel me", monitor_fw_trim(p),
+			    v[0]->d_name);
+		}
+		monitor_fw_free(v, nv);
+	}
+
+	/* A GPU's blobs: amdgpu's sysfs, then the log's (i915's, xe's). */
+	if (snprintf(dir, sizeof(dir), "%s/class/drm", sysroot) <
+	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "card", &v)) > 0) {
+		for (k = 0; k < nv; k++) {
+			if (strchr(v[k]->d_name, '-') != NULL)
+				continue;	/* a connector */
+			for (j = 0; j < sizeof(amd) / sizeof(amd[0]); j++) {
+				if (snprintf(sub, sizeof(sub),
+				    "%s/%s/device/fw_version", dir,
+				    v[k]->d_name) >= (int)sizeof(sub) ||
+				    snprintf(b, sizeof(b), "%s_fw_version",
+				    amd[j]) >= (int)sizeof(b) ||
+				    monitor_fan_line(sub, b, a, sizeof(a)) != 0)
+					continue;
+				(void)snprintf(c, sizeof(c), "amdgpu %s",
+				    amd[j]);
+				monitor_fw_add(out, c, monitor_fw_trim(a),
+				    v[k]->d_name);
+			}
+		}
+		monitor_fw_free(v, nv);
+	}
+	if (each != NULL)
+		each(monitor_fw_log, kept);
+	for (i = 0; i < kept->n; i++)
+		monitor_fw_add(out, kept->f[i].what, kept->f[i].ver,
+		    kept->f[i].about);
+
+	/* Each UEFI capsule ESRT names: its kind, its version, its GUID. */
+	if (snprintf(dir, sizeof(dir), "%s/firmware/efi/esrt/entries",
+	    sysroot) < (int)sizeof(dir) &&
+	    (nv = monitor_fw_names(dir, "entry", &v)) > 0) {
+		for (k = 0; k < nv; k++) {
+			if (snprintf(sub, sizeof(sub), "%s/%s", dir,
+			    v[k]->d_name) >= (int)sizeof(sub) ||
+			    monitor_fan_line(sub, "fw_version", a,
+			    sizeof(a)) != 0)
+				continue;
+			errno = 0;
+			n = strtoull(a, &e, 0);
+			if (errno != 0 || e == a || n > UINT32_MAX)
+				continue;
+			(void)snprintf(a, sizeof(a), "0x%08llx", n);
+			(void)monitor_fan_line(sub, "fw_type", b, sizeof(b));
+			j = strtoul(b, &e, 10);
+			if (e == b || j >= sizeof(esrt) / sizeof(esrt[0]))
+				j = 0;
+			(void)monitor_fan_line(sub, "fw_class", c, sizeof(c));
+			monitor_fw_add(out, esrt[j], a, monitor_fw_trim(c));
+		}
+		monitor_fw_free(v, nv);
+	}
+
+	/* Each Thunderbolt router's NVM. */
+	if (snprintf(dir, sizeof(dir), "%s/bus/thunderbolt/devices",
+	    sysroot) < (int)sizeof(dir) &&
+	    (nv = monitor_fw_names(dir, "", &v)) > 0) {
+		for (k = 0; k < nv; k++) {
+			if (v[k]->d_name[0] == '.' ||
+			    snprintf(sub, sizeof(sub), "%s/%s", dir,
+			    v[k]->d_name) >= (int)sizeof(sub) ||
+			    monitor_fan_line(sub, "nvm_version", a,
+			    sizeof(a)) != 0)
+				continue;
+			(void)monitor_fan_line(sub, "device_name", b,
+			    sizeof(b));
+			(void)snprintf(c, sizeof(c), "tb %.12s", v[k]->d_name);
+			monitor_fw_add(out, c, monitor_fw_trim(a),
+			    monitor_fw_trim(b));
+		}
+		monitor_fw_free(v, nv);
+	}
+
+	/* Each NVMe, then each disk: its firmware's revision, its model. */
+	if (snprintf(dir, sizeof(dir), "%s/class/nvme", sysroot) <
+	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "nvme", &v)) > 0) {
+		for (k = 0; k < nv; k++) {
+			if (snprintf(sub, sizeof(sub), "%s/%s", dir,
+			    v[k]->d_name) >= (int)sizeof(sub) ||
+			    monitor_fan_line(sub, "firmware_rev", a,
+			    sizeof(a)) != 0)
+				continue;
+			(void)monitor_fan_line(sub, "model", b, sizeof(b));
+			monitor_fw_add(out, v[k]->d_name, monitor_fw_trim(a),
+			    monitor_fw_trim(b));
+		}
+		monitor_fw_free(v, nv);
+	}
+	if (snprintf(dir, sizeof(dir), "%s/block", sysroot) <
+	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "sd", &v)) > 0) {
+		for (k = 0; k < nv; k++) {
+			if (snprintf(sub, sizeof(sub), "%s/%s/device", dir,
+			    v[k]->d_name) >= (int)sizeof(sub) ||
+			    monitor_fan_line(sub, "rev", a, sizeof(a)) != 0)
+				continue;
+			(void)monitor_fan_line(sub, "model", b, sizeof(b));
+			monitor_fw_add(out, v[k]->d_name, monitor_fw_trim(a),
+			    monitor_fw_trim(b));
+		}
+		monitor_fw_free(v, nv);
+	}
+	return (1);
+}
+
+/*
+ * FW_STATUS: the firmware's versions, read again when the last read is
+ * MONITOR_FW_MS old.  No body; the reply is a status and the record.
+ */
+static int
+handle_fw_status(int ctl_fd)
+{
+	struct helper_resp	resp;
+
+	(void)monitor_firmware("/sys", "/proc", monitor_kmsg_each,
+	    monitor_now_ms(), &monitor_fw_kept, &monitor_fw_status);
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	    writen(ctl_fd, &monitor_fw_status,
+	    sizeof(monitor_fw_status)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
+}
+
+/*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
  * for the F6 panel.  No body; the reply is a status and the record.
@@ -4882,6 +5207,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_FAN_STATUS:
 				if (handle_fan_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_FW_STATUS:
+				if (handle_fw_status(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_DISK_STATUS:

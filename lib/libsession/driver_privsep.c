@@ -672,6 +672,56 @@ bad:
 }
 
 /*
+ * The firmware's versions for F8 and F1: FW_STATUS, into *s.  0, or -1
+ * with *s zeroed (no monitor, a broken reply, an n past HELPER_FWS, an
+ * empty what).  The strings are made NUL-terminated here whatever came.
+ */
+int
+privsep_fw_status(struct helper_fw_status *s)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	uint32_t		i;
+	int			fd;
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_FW_STATUS;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+		warnx("driver-privsep: failed to send fw-status request");
+		return (-1);
+	}
+	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+		warnx("driver-privsep: failed to receive fw-status "
+		    "response");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
+	    s->n > HELPER_FWS)
+		goto bad;
+	for (i = 0; i < s->n; i++) {
+		s->f[i].what[HELPER_FW_WHAT - 1] = '\0';
+		s->f[i].ver[HELPER_FW_VER - 1] = '\0';
+		s->f[i].about[HELPER_FW_ABOUT - 1] = '\0';
+		if (s->f[i].what[0] == '\0')
+			goto bad;
+	}
+	return (0);
+bad:
+	warnx("driver-privsep: bad fw-status response");
+	memset(s, 0, sizeof(*s));
+	return (-1);
+}
+
+/*
  * SLEEP: ask the monitor to sleep the machine; it answers on the wake.
  * 0, or -1 with the monitor's reason, or why it could not be asked, in
  * err.  An error's words are read whole, so the stream stays in step.

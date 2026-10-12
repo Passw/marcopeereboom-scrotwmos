@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "lib/libsession/net_dhcp.h"	/* NET_DHCP_NTP_MAX */
+#include "lib/libsession/helper.h"	/* struct helper_fw */
 #include "lib/libsession/session.h"	/* struct session_pins */
 
 /*
@@ -246,6 +247,10 @@ int	privsep_disk_status(struct helper_disk_status *);
 /* The F8 panel's fans, FAN_STATUS (helper.h); 0 or -1. */
 struct helper_fan_status;
 int	privsep_fan_status(struct helper_fan_status *);
+
+/* The firmware's versions for F8 and F1, FW_STATUS (helper.h); 0 or -1. */
+struct helper_fw_status;
+int	privsep_fw_status(struct helper_fw_status *);
 /*
  * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
  * monitor's reason (or why it could not be asked) in err.
@@ -291,6 +296,24 @@ int	monitor_battery(const char *sysroot, long long now);
  */
 int	monitor_fans(const char *sysroot, long long now,
 	    struct helper_fan_status *out);
+
+/*
+ * The firmware's versions (FW_STATUS, privsep.c), the monitor's, and its
+ * unit test's: under sysroot (/sys) and procroot (/proc), and the kernel
+ * log's lines each has (monitor_kmsg_each), at now (ms), into *out; 0 for
+ * not yet its time, 1 for a pass done.  *kept holds what the log said,
+ * pass to pass: a line the log has dropped since is still known.
+ */
+#define MONITOR_FW_LOG		8
+struct monitor_fw_kept {
+	long long		next;	/* the next pass's time, ms */
+	uint32_t		n;
+	struct helper_fw	f[MONITOR_FW_LOG];
+};
+int	monitor_firmware(const char *sysroot, const char *procroot,
+	    void (*each)(void (*)(char *, size_t, void *), void *),
+	    long long now, struct monitor_fw_kept *kept,
+	    struct helper_fw_status *out);
 
 /*
  * The dom0's log on swmdata (privsep.c), the monitor's and its

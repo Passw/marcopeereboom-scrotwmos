@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		23	/* v23: LOG_TAIL's request, an end,
+#define HELPER_VERSION		24	/* v24: FW_STATUS, F8's and F1's;
+					 * v23: LOG_TAIL's request, an end,
 					 * a page back and a word; 120 lines;
 					 * v22: FAN_STATUS, the F8 panel's;
 					 * v21: DEVICE's REMOVE, the boot's
@@ -79,6 +80,7 @@
 #define HELPER_OP_SLEEP		7	/* the machine to sleep, "mem" */
 #define HELPER_OP_DEVICE	8	/* the devices: stamps, the scan */
 #define HELPER_OP_FAN_STATUS	9	/* the fans, as the monitor read them */
+#define HELPER_OP_FW_STATUS	10	/* the firmware's versions */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -370,6 +372,39 @@ _Static_assert(sizeof(struct helper_fan) == HELPER_FAN_NAME + 8,
 _Static_assert(sizeof(struct helper_fan_status) ==
     8 + HELPER_FANS * sizeof(struct helper_fan),
     "helper_fan_status is packed");
+
+/*
+ * FW_STATUS (the dom0's F8 panel and F1's About): no request body; the
+ * reply is a helper_resp (status 0, no fd, no error) then this, zeroed
+ * and filled: each firmware the machine runs that says its version, as
+ * the monitor read it at most MONITOR_FW_MS ago -- the BIOS, the EC, the
+ * CPU's microcode, the ME, each UEFI capsule (ESRT), each NVMe and disk,
+ * each Thunderbolt router, a GPU's blobs (amdgpu's sysfs; i915's and
+ * xe's from the kernel's own log lines).  what names it ("bios",
+ * "nvme0", "i915 GuC"), ver is its version, about is the rest (a model,
+ * a file, a GUID).  The compositor refuses an n past HELPER_FWS or an
+ * empty what, and makes each string NUL-terminated.
+ */
+#define HELPER_FWS		24
+#define HELPER_FW_WHAT		16
+#define HELPER_FW_VER		40
+#define HELPER_FW_ABOUT		40
+
+struct helper_fw {
+	char		what[HELPER_FW_WHAT];
+	char		ver[HELPER_FW_VER];
+	char		about[HELPER_FW_ABOUT];
+};
+struct helper_fw_status {
+	uint32_t		n;		/* <= HELPER_FWS */
+	uint32_t		pad;		/* 0 */
+	struct helper_fw	f[HELPER_FWS];
+};
+_Static_assert(sizeof(struct helper_fw) ==
+    HELPER_FW_WHAT + HELPER_FW_VER + HELPER_FW_ABOUT, "helper_fw is packed");
+_Static_assert(sizeof(struct helper_fw_status) ==
+    8 + HELPER_FWS * sizeof(struct helper_fw),
+    "helper_fw_status is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

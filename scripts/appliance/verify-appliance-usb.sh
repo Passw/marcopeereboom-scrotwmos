@@ -459,6 +459,16 @@ end_why() {
 	    echo "the end's shot has no eye at its centre"
 }
 
+# The panels' shots (MOD+F8, MOD+F7, F1's About): each taken, and the
+# monitor's firmware answer whole.
+panel_why() {
+	for _p in "$2-f8.ppm" "$2-f7.ppm" "$2-f1.ppm"; do
+		[ -s "$_p" ] || { echo "no shot $_p"; return; }
+	done
+	grep -aq 'bad fw-status response' "$1" &&
+	    echo "the compositor refused the monitor's firmware answer"
+}
+
 # <user> <session> <isolation> <root> <password-env> [powerdown]: boot,
 # unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
 # after the lock leg, then end with the power button instead of a kill
@@ -499,7 +509,10 @@ boot_world() {
 	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
 	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
 	_endshot="$OUTDIR/$_u-end.ppm"
-	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot"
+	_f8="$OUTDIR/$_u-f8.ppm"; _f7="$OUTDIR/$_u-f7.ppm"
+	_f1="$OUTDIR/$_u-f1.ppm"
+	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
+	    "$_f1"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
@@ -511,7 +524,7 @@ boot_world() {
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
-	    --settle 12 \
+	    --settle 12 ${_pd:+--usb-kbd} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
@@ -529,6 +542,17 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"meta_l 1"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f8"} \
+	    ${_pd:+--key} ${_pd:+"meta_l f8"} ${_pd:+--keyshot} ${_pd:+"$_f8"} \
+	    ${_pd:+--key} ${_pd:+"esc"} \
+	    ${_pd:+--key} ${_pd:+"meta_l f7"} ${_pd:+--keyshot} ${_pd:+"$_f7"} \
+	    ${_pd:+--key} ${_pd:+"esc"} \
+	    ${_pd:+--key} ${_pd:+"meta_l f1"} \
+	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
+	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
+	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
+	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
+	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--keyshot} ${_pd:+"$_f1"} \
+	    ${_pd:+--key} ${_pd:+"esc"} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -548,6 +572,8 @@ boot_world() {
 	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
 	[ -n "$_why" ] || _why=$(fw_why "$_log")
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
+	[ -n "$_why" ] || [ -z "$_pd" ] ||
+	    _why=$(panel_why "$_log" "$OUTDIR/$_u")
 	# The swap, under the one static key (KEYS_BLOB_SWAP); the
 	# decoy has none.
 	if [ -z "$_why" ]; then

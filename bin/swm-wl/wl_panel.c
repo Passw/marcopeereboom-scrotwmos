@@ -1148,7 +1148,8 @@ f6_detail_line(char *raw, size_t len, int idx)
  * and whether it was taken, refused by the hotplug lock, or is gone,
  * newest first.  Then the USB devices, not the hubs but a waiting one,
  * each its port,
- * vendor and product and class, not its name (its lock, f7_line) and no
+ * vendor and product, its firmware's release (bcdDevice) and class, not
+ * its name (its lock, f7_line) and no
  * time (a sysfs node's times move).  A device of class 00 or ef
  * (miscellaneous) says nothing by its class: its interfaces' classes are
  * shown, every configuration's, from its descriptors as the kernel cached
@@ -1186,6 +1187,7 @@ struct f7_in {
 struct f7_usb {
 	char		port[NAME_MAX + 1];
 	unsigned int	vid, pid, cls;
+	unsigned int	bcd;		/* bcdDevice: its firmware's release */
 	unsigned char	ifcls[F7_IFCLS]; /* class 00, ef: its interfaces' */
 	int		nif;		/* ifcls held */
 	bool		ifmore;		/* more than ifcls, or unread */
@@ -1315,6 +1317,10 @@ f7_sample(void)
 			    "/sys/bus/usb/devices/%s/idProduct", de->d_name);
 			f7_read(path, v, sizeof(v));
 			f7u[i].pid = (unsigned int)strtoul(v, NULL, 16);
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/usb/devices/%s/bcdDevice", de->d_name);
+			f7_read(path, v, sizeof(v));
+			f7u[i].bcd = (unsigned int)strtoul(v, NULL, 16);
 			/*
 			 * Class 00 or ef: each interface descriptor's class,
 			 * every configuration's, each once.  The device
@@ -1494,8 +1500,8 @@ f7_line(char *raw, size_t len, int idx)
 	} else if (idx == 2 + F7_INPUTS && f7i_n > F7_INPUTS)
 		(void)snprintf(raw, len, "  and %d more", f7i_n - F7_INPUTS);
 	else if (idx == 14)
-		(void)snprintf(raw, len, "  %-12s %-9s %-18s %s", "usb", "id",
-		    "state", "class");
+		(void)snprintf(raw, len, "  %-12s %-9s %-5s %-18s %s", "usb",
+		    "id", "fw", "state", "class");
 	else if (idx == 15 && f7u_n == 0)
 		(void)snprintf(raw, len, "  no USB devices");
 	else if (idx >= 15 && idx - 15 < f7u_n) {
@@ -1511,9 +1517,10 @@ f7_line(char *raw, size_t len, int idx)
 			    strlen(cls), "%s%s", i > 0 ? ", " : "",
 			    f7_class(u->ifcls[i]));
 		(void)snprintf(raw, len,
-		    "%c %-12.12s %04x:%04x %-18s %02x %s%s",
+		    "%c %-12.12s %04x:%04x %2x.%02x %-18s %02x %s%s",
 		    idx - 15 == f7_sel ? '>' : ' ', u->port, u->vid & 0xffff,
-		    u->pid & 0xffff, u->removed ? "removed" : u->waiting ?
+		    u->pid & 0xffff, u->bcd >> 8 & 0xff, u->bcd & 0xff,
+		    u->removed ? "removed" : u->waiting ?
 		    "waiting: no driver" : "", u->cls & 0xff, u->cls != 0x00 &&
 		    u->cls != 0xef ? f7_class(u->cls) : u->nif > 0 ? cls :
 		    "unknown", u->ifmore ? ", more" : "");
@@ -1536,10 +1543,14 @@ f7_line(char *raw, size_t len, int idx)
  * F8 machine: the cpus, each core's use, the memory and the
  * swap, the battery, its draw and its time left, the fan, and how long
  * it has been up, from /proc and /sys; never the kernel's command line.
+ * Below, each firmware that says its version, as the monitor read it
+ * (FW_STATUS): the BIOS, the microcode, a GPU's blobs, each disk's.
  * Sampled on open and once a second while open; the rings from the
  * start.  Each session's memory is on F2, opened or listed.
  */
-#define F8_LINES	11
+#define F8_FW_LINE	12	/* the firmware's first, then one row apart */
+#define F8_FW_ROWS	16	/* the firmware listed at most */
+#define F8_LINES	(F8_FW_LINE + 1 + F8_FW_ROWS)
 #define F8_CORES	64	/* the cores drawn a bar each */
 #define F8_BAR_COL	13	/* where the memory's and the cores' bars start */
 static long		 f8_cpus;
@@ -1555,6 +1566,9 @@ static long long	 f8_bat_min = F2_NONE;	/* to empty or to full */
 /* The fans, from the monitor (FAN_STATUS): its last pass, each 5 s. */
 static struct helper_fan_status	 f8fs;
 static bool			 f8fs_ok;
+/* The firmware's versions, from the monitor (FW_STATUS): F8's and F1's. */
+static struct helper_fw_status	 panel_fw;
+static bool			 panel_fw_ok;
 
 /*
  * The graphs' rings, once a second: the whole machine's cpu in tenths
@@ -1817,6 +1831,7 @@ f8_sample(void)
 	f8_swap = f8_meminfo("SwapTotal");
 	f8_swap_free = f8_meminfo("SwapFree");
 	f8fs_ok = privsep_fan_status(&f8fs) == 0;
+	panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 	f8_load[0] = '\0';
 	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
 		if (fgets(line, sizeof(line), f) != NULL &&
@@ -1968,6 +1983,25 @@ f8_line(char *raw, size_t len, int idx)
 			    f8_up % 86400 / 3600, f8_up % 3600 / 60);
 		break;
 	default:
+		/* The firmware, a line each: what, its version, the rest. */
+		i = (uint32_t)(idx - F8_FW_LINE);
+		if (idx < F8_FW_LINE)
+			break;
+		if (!panel_fw_ok) {
+			if (i == 0)
+				(void)snprintf(raw, len, "  firmware  not read: "
+				    "no monitor to ask");
+		} else if (panel_fw.n == 0) {
+			if (i == 0)
+				(void)snprintf(raw, len, "  firmware  none says "
+				    "its version");
+		} else if (i < F8_FW_ROWS && i < panel_fw.n)
+			(void)snprintf(raw, len, "  %-9s %-12.12s %-28.39s %.40s",
+			    i == 0 ? "firmware" : "", panel_fw.f[i].what,
+			    panel_fw.f[i].ver, panel_fw.f[i].about);
+		else if (i == F8_FW_ROWS && panel_fw.n > F8_FW_ROWS)
+			(void)snprintf(raw, len, "            and %u more",
+			    panel_fw.n - F8_FW_ROWS);
 		break;
 	}
 }
@@ -2933,15 +2967,18 @@ f9_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * About, line i (0..3): the version (scripts/version.sh), the commit's
- * date, the kernel, the world's name (outside words, escaped when drawn).  F1's
+ * About, line i (0..4): the version (scripts/version.sh), the commit's
+ * date, the kernel, the world's name (outside words, escaped when drawn),
+ * the BIOS and the microcode (FW_STATUS, read as F1 opens).  F1's
  * About.
  */
 static void
 about_line(char *raw, size_t len, int i)
 {
-	struct utsname	u;
-	char		host[256];
+	const struct helper_fw	*bios = NULL, *ucode = NULL;
+	struct utsname		 u;
+	char			 host[256];
+	uint32_t		 j;
 
 	switch (i) {
 	case 0:
@@ -2962,6 +2999,23 @@ about_line(char *raw, size_t len, int i)
 			host[sizeof(host) - 1] = '\0';
 			(void)snprintf(raw, len, "world %.64s", host);
 		}
+		break;
+	case 4:
+		/* The BIOS and the microcode, as F8 lists them. */
+		for (j = 0; j < panel_fw.n; j++)
+			if (strcmp(panel_fw.f[j].what, "bios") == 0)
+				bios = &panel_fw.f[j];
+			else if (strcmp(panel_fw.f[j].what, "microcode") == 0)
+				ucode = &panel_fw.f[j];
+		if (bios != NULL || ucode != NULL)
+			(void)snprintf(raw, len, "firmware%s%s%s%s%s%s%s",
+			    bios != NULL ? " bios " : "",
+			    bios != NULL ? bios->ver : "",
+			    bios != NULL && bios->about[0] != '\0' ? ", " : "",
+			    bios != NULL ? bios->about : "",
+			    bios != NULL && ucode != NULL ? ";" : "",
+			    ucode != NULL ? " microcode " : "",
+			    ucode != NULL ? ucode->ver : "");
 		break;
 	default:
 		break;
@@ -3771,7 +3825,7 @@ panel_draw(void)
 
 	/*
 	 * The body: the panel's lines from row 5 to g.rows - 3, two rows
-	 * apart (F3, a log, one); its line 0, its keys, on the hint line
+	 * apart (F3, a log, one; F8's firmware one); its line 0, its keys, on the hint line
 	 * at the foot.  F1 and F9 page by the body's height, F3 asks for
 	 * more than it holds and draws the newest that fit; what each
 	 * scrolls to is marked at the body's foot.
@@ -3793,6 +3847,8 @@ panel_draw(void)
 		if (raw[0] == '\0')
 			continue;
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
+		if (panel_open == 8 && i > F8_FW_LINE)	/* the firmware's */
+			r = 5 + (F8_FW_LINE - 1) * step + i - F8_FW_LINE;
 		if (r > g.rows - 3 && i != 0)
 			break;
 		if (panel_put(&g, r, i == 0 ? 2 : 3, g.cols - 6, raw,
@@ -4323,6 +4379,7 @@ panel_toggle(int n, bool real)
 		f1_sel = 0;
 		f1_top = 0;
 		f1_build();
+		panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 		break;
 	case 10:
 		f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;

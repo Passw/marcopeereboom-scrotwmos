@@ -48,6 +48,8 @@ static void	test_battery(void);	/* at the end */
 static void	test_fans(void);	/* at the end */
 static void	test_fan_status(void);	/* at the end */
 static void	test_boot_log(void);	/* at the end */
+static void	test_firmware(void);	/* at the end */
+static void	test_fw_status(void);	/* at the end */
 
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
@@ -1771,6 +1773,8 @@ main(void)
 	test_fans();
 	test_fan_status();
 	test_boot_log();
+	test_firmware();
+	test_fw_status();
 	test_sleep();
 	test_device_wire();
 	test_device();
@@ -2180,4 +2184,289 @@ test_boot_log(void)
 	    "the end reads the rest, and nothing after it");
 	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 	PASS("test_boot_log");
+}
+
+/* --- The firmware's versions (FW_STATUS) ------------------------------- */
+
+/*
+ * The kernel log the firmware pass reads: the kernel's records (a
+ * facility of 0) and one userspace wrote, which says the same and is not
+ * taken; fw_log_more adds one more after the first pass.
+ */
+static int	fw_log_more;
+
+static void
+fw_log_each(void (*fn)(char *, size_t, void *), void *arg)
+{
+	static const char *const	 rec[] = {
+		"6,100,1000,-;i915 0000:00:02.0: [drm] GT0: GuC firmware "
+		    "i915/mtl_guc_70.bin version 70.36.0\n SUBSYSTEM=pci",
+		"6,101,1001,-;i915 0000:00:02.0: [drm] GT0: HuC firmware "
+		    "i915/mtl_huc_gsc.bin version 8.5.4",
+		"6,102,1002,-;i915 0000:00:02.0: [drm] Finished loading DMC "
+		    "firmware i915/mtl_dmc.bin (v2.21)",
+		"6,103,1003,-;xe 0000:03:00.0: [drm] Using GuC firmware from "
+		    "xe/bmg_guc_70.bin version 70.44.1",
+		"14,104,1004,-;i915 0000:00:02.0: [drm] GT0: GSC firmware "
+		    "i915/fake.bin version 6.6.6",
+		"6,105,1005,-;r8169 0000:01:00.0: firmware: failed to load "
+		    "rtl_nic/rtl8168h-2.fw (-2)",
+		"6,106,1006,-;i915 0000:00:02.0: [drm] GT0: GuC firmware "
+		    "i915/mtl_guc_70.bin version (none)",
+	};
+	char	buf[256];
+	size_t	i;
+
+	for (i = 0; i < sizeof(rec) / sizeof(rec[0]); i++) {
+		(void)strlcpy(buf, rec[i], sizeof(buf));
+		fn(buf, strlen(buf), arg);
+	}
+	if (fw_log_more) {
+		(void)strlcpy(buf, "6,200,2000,-;i915 0000:00:02.0: [drm] GT0: "
+		    "GuC firmware i915/mtl_guc_70.bin version 70.40.0",
+		    sizeof(buf));
+		fn(buf, strlen(buf), arg);
+	}
+}
+
+static void
+fw_log_none(void (*fn)(char *, size_t, void *), void *arg)
+{
+	(void)fn;
+	(void)arg;
+}
+
+/* The entry what names in s, or NULL. */
+static const struct helper_fw *
+fw_find(const struct helper_fw_status *s, const char *what)
+{
+	uint32_t	i;
+
+	for (i = 0; i < s->n; i++)
+		if (strcmp(s->f[i].what, what) == 0)
+			return (&s->f[i]);
+	return (NULL);
+}
+
+/*
+ * The pass under a fake sysroot and procroot: DMI's BIOS and EC, the
+ * first cpu's microcode, the ME's running version, amdgpu's blobs, the
+ * log's (the kernel's alone, by driver and kind, the last said, kept when
+ * the log no longer has it), ESRT, Thunderbolt, NVMe, disks; nothing
+ * again before MONITOR_FW_MS; HELPER_FWS at most.
+ */
+static void
+firmware_cases(const char *r, const char *pr)
+{
+	static struct helper_fw_status	s;
+	static struct monitor_fw_kept	k;
+	const struct helper_fw		*f;
+	char				rel[64];
+	int				i;
+
+	ASSERT(fake_sys(r, "class/dmi/id/bios_version", "N3HET88W (1.60) ")
+	    == 0 && fake_sys(r, "class/dmi/id/bios_vendor", "LENOVO") == 0 &&
+	    fake_sys(r, "class/dmi/id/bios_date", "03/02/2025") == 0 &&
+	    fake_sys(r, "class/dmi/id/ec_firmware_release", "1.32") == 0 &&
+	    fake_sys(pr, "cpuinfo", "processor\t: 0\nmodel name\t: x\n"
+	    "microcode\t: 0x12f\nprocessor\t: 1\nmicrocode\t: 0x99") == 0 &&
+	    fake_sys(r, "class/mei/mei0/fw_ver", "0:16.1.30.2307\n"
+	    "0:16.1.30.2307\n0:16.0.15.1810") == 0 &&
+	    fake_sys(r, "class/drm/card1/device/fw_version/smc_fw_version",
+	    "0x00552b00") == 0 &&
+	    fake_sys(r, "class/drm/card1/device/fw_version/vcn_fw_version",
+	    "0x0711a00b") == 0 &&
+	    fake_sys(r, "class/drm/card1-DP-1/device/fw_version/"
+	    "smc_fw_version", "0xdead") == 0 &&
+	    fake_sys(r, "firmware/efi/esrt/entries/entry0/fw_version",
+	    "22020096") == 0 &&
+	    fake_sys(r, "firmware/efi/esrt/entries/entry0/fw_type", "1") ==
+	    0 && fake_sys(r, "firmware/efi/esrt/entries/entry0/fw_class",
+	    "a7c8f4a6-37a5-4b8d-a1cf-61d28fb2fd5b") == 0 &&
+	    fake_sys(r, "firmware/efi/esrt/entries/entry1/fw_version",
+	    "junk") == 0 &&
+	    fake_sys(r, "bus/thunderbolt/devices/0-0/nvm_version", "36.0") ==
+	    0 && fake_sys(r, "bus/thunderbolt/devices/0-0/device_name",
+	    "Meteor Lake") == 0 &&
+	    fake_sys(r, "bus/thunderbolt/devices/0-0:1.1/authorized", "1") ==
+	    0 && fake_sys(r, "class/nvme/nvme0/firmware_rev", "4B2QJXD7 ") ==
+	    0 && fake_sys(r, "class/nvme/nvme0/model",
+	    "Samsung SSD 980 PRO 1TB      ") == 0 &&
+	    fake_sys(r, "block/sda/device/rev", "1.00") == 0 &&
+	    fake_sys(r, "block/sda/device/model", "Elements 25A3") == 0 &&
+	    fake_sys(r, "block/sda1/size", "1") == 0,
+	    "the fake firmware");
+	ASSERT(monitor_firmware(r, pr, fw_log_each, 1000000, &k, &s) == 1,
+	    "the first pass runs");
+	ASSERT((f = fw_find(&s, "bios")) != NULL, "the BIOS");
+	ASSERT_STR(f->ver, "N3HET88W (1.60)", "its version, trimmed");
+	ASSERT_STR(f->about, "LENOVO, 03/02/2025", "its vendor and date");
+	ASSERT(s.f == f, "the BIOS first");
+	ASSERT((f = fw_find(&s, "ec")) != NULL, "the EC");
+	ASSERT_STR(f->ver, "1.32", "the EC's release");
+	ASSERT((f = fw_find(&s, "microcode")) != NULL, "the microcode");
+	ASSERT_STR(f->ver, "0x12f", "the first cpu's");
+	ASSERT((f = fw_find(&s, "intel me")) != NULL, "the ME");
+	ASSERT_STR(f->ver, "16.1.30.2307", "the running one, its index cut");
+	ASSERT((f = fw_find(&s, "amdgpu smc")) != NULL, "amdgpu's smc");
+	ASSERT_STR(f->ver, "0x00552b00", "its version");
+	ASSERT_STR(f->about, "card1", "its card, not a connector's");
+	ASSERT(fw_find(&s, "amdgpu vcn") != NULL &&
+	    fw_find(&s, "amdgpu sos") == NULL, "a blob it has, not one it "
+	    "has not");
+	ASSERT((f = fw_find(&s, "i915 GuC")) != NULL, "i915's GuC");
+	ASSERT_STR(f->ver, "70.36.0", "its version");
+	ASSERT_STR(f->about, "i915/mtl_guc_70.bin", "its file");
+	ASSERT((f = fw_find(&s, "i915 HuC")) != NULL, "i915's HuC");
+	ASSERT_STR(f->ver, "8.5.4", "the HuC's version");
+	ASSERT((f = fw_find(&s, "i915 DMC")) != NULL, "i915's DMC");
+	ASSERT_STR(f->ver, "2.21", "the DMC's, out of its (v)");
+	ASSERT((f = fw_find(&s, "xe GuC")) != NULL, "xe's GuC, \"from\"");
+	ASSERT_STR(f->ver, "70.44.1", "xe's version");
+	ASSERT(fw_find(&s, "i915 GSC") == NULL,
+	    "a record userspace wrote is not taken");
+	ASSERT(fw_find(&s, "r8169 failed") == NULL && fw_find(&s,
+	    "r8169 firmware:") == NULL, "a failed load is no version");
+	ASSERT((f = fw_find(&s, "uefi system")) != NULL, "ESRT's system");
+	ASSERT_STR(f->ver, "0x01500000", "its version in hex");
+	ASSERT_STR(f->about, "a7c8f4a6-37a5-4b8d-a1cf-61d28fb2fd5b",
+	    "its GUID");
+	ASSERT(fw_find(&s, "uefi") == NULL, "a version not a number: none");
+	ASSERT((f = fw_find(&s, "tb 0-0")) != NULL, "the TB router");
+	ASSERT_STR(f->ver, "36.0", "its NVM");
+	ASSERT_STR(f->about, "Meteor Lake", "its name");
+	ASSERT(fw_find(&s, "tb 0-0:1.1") == NULL, "not a router: none");
+	ASSERT((f = fw_find(&s, "nvme0")) != NULL, "the NVMe");
+	ASSERT_STR(f->ver, "4B2QJXD7", "its firmware's revision");
+	ASSERT_STR(f->about, "Samsung SSD 980 PRO 1TB", "its model");
+	ASSERT((f = fw_find(&s, "sda")) != NULL, "the disk");
+	ASSERT_STR(f->ver, "1.00", "its revision");
+	ASSERT(fw_find(&s, "sda1") == NULL, "a partition: none");
+	ASSERT(s.n == 14, "fourteen in all");
+
+	fw_log_more = 1;
+	ASSERT(monitor_firmware(r, pr, fw_log_each, 1009999, &k, &s) == 0 &&
+	    strcmp(fw_find(&s, "i915 GuC")->ver, "70.36.0") == 0,
+	    "nothing before MONITOR_FW_MS");
+	ASSERT(monitor_firmware(r, pr, fw_log_each, 1010000, &k, &s) == 1 &&
+	    strcmp(fw_find(&s, "i915 GuC")->ver, "70.40.0") == 0,
+	    "the next pass: the last said");
+	ASSERT(monitor_firmware(r, pr, fw_log_none, 1020000, &k, &s) == 1 &&
+	    fw_find(&s, "i915 DMC") != NULL, "a line the log dropped is kept");
+	for (i = 0; i < 30; i++) {
+		(void)snprintf(rel, sizeof(rel), "block/sdz%02d/device/rev",
+		    i);
+		ASSERT(fake_sys(r, rel, "1") == 0, "a disk more");
+	}
+	ASSERT(monitor_firmware(r, pr, NULL, 1030000, &k, &s) == 1 &&
+	    s.n == HELPER_FWS, "HELPER_FWS at most");
+	memset(&k, 0, sizeof(k));
+	ASSERT(monitor_firmware("/nonexistent", "/nonexistent", NULL,
+	    1040000, &k, &s) == 1 && s.n == 0, "nothing to read: none");
+	PASS("test_firmware");
+}
+
+static void
+test_firmware(void)
+{
+	char	r[] = "/tmp/test_firmware.XXXXXX";
+	char	p[] = "/tmp/test_firmware.XXXXXX";
+
+	if (mkdtemp(r) == NULL || mkdtemp(p) == NULL) {
+		fprintf(stderr, "FAIL test_firmware: a temp dir\n");
+		fail_count++;
+		return;
+	}
+	firmware_cases(r, p);
+	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+/*
+ * FW_STATUS against a fake monitor: the request is the bare command, and
+ * a good reply arrives whole; a hostile one's strings with no NUL are
+ * cut; an n past HELPER_FWS, or an empty what, is refused, all zeroed.
+ */
+static void
+test_fw_status(void)
+{
+	static struct helper_fw_status	s, sent;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	int				sv[2], i, status, rv;
+
+	for (i = 0; i < 4; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_FW_STATUS)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			sent.n = 2;
+			(void)snprintf(sent.f[0].what, HELPER_FW_WHAT, "bios");
+			(void)snprintf(sent.f[0].ver, HELPER_FW_VER, "1.60");
+			(void)snprintf(sent.f[0].about, HELPER_FW_ABOUT,
+			    "LENOVO");
+			(void)snprintf(sent.f[1].what, HELPER_FW_WHAT,
+			    "microcode");
+			(void)snprintf(sent.f[1].ver, HELPER_FW_VER, "0x12f");
+			switch (i) {
+			case 1:
+				memset(sent.f[1].what, 'x', HELPER_FW_WHAT);
+				memset(sent.f[1].ver, 'x', HELPER_FW_VER);
+				memset(sent.f[1].about, 'x', HELPER_FW_ABOUT);
+				break;
+			case 2:
+				sent.n = HELPER_FWS + 1;
+				break;
+			case 3:
+				sent.f[1].what[0] = '\0';
+				break;
+			default:
+				break;
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_fw_status(&s);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the request on the wire was malformed");
+		if (i == 0) {
+			ASSERT(rv == 0, "a good reply is taken");
+			ASSERT(s.n == 2, "the reply arrives whole");
+			ASSERT_STR(s.f[0].about, "LENOVO", "the BIOS's vendor");
+			ASSERT_STR(s.f[1].ver, "0x12f", "the microcode");
+		} else if (i == 1) {
+			ASSERT(rv == 0, "a reply with long strings is taken");
+			ASSERT(strlen(s.f[1].what) == HELPER_FW_WHAT - 1 &&
+			    strlen(s.f[1].ver) == HELPER_FW_VER - 1 &&
+			    strlen(s.f[1].about) == HELPER_FW_ABOUT - 1,
+			    "strings with no NUL are cut, not read past");
+		} else
+			ASSERT(rv == -1 && s.n == 0 && s.f[0].what[0] == '\0',
+			    "an n past HELPER_FWS, an empty what: refused, "
+			    "zeroed");
+	}
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_fw_status(&s) == -1 && s.n == 0,
+	    "no monitor: -1 and nothing");
+	PASS("test_fw_status");
 }
