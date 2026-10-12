@@ -420,6 +420,7 @@ extern const char	*buildstr;
 #ifdef SWM_DOM0
 void	action_poweroff(void);
 void	action_reboot(void);
+void	panel_the_end(void);
 #endif
 
 /* --- wl_bar.c ------------------------------------------------------------ */
@@ -430,6 +431,11 @@ void	bar_font_setup(void);
 bool	bar_font_ready(void);
 int	bar_text_width(const char *);
 int	bar_font_height(void);
+/*
+ * A new opaque ARGB8888 buffer, w by h, black, its pixels at *px for the
+ * caller to draw (rows of w); the caller's reference, as bar_text_buffer's.
+ */
+struct wlr_buffer *bar_pixels(int w, int h, uint32_t **px);
 struct wlr_buffer *bar_text_buffer(const char *text, int w, int h,
 	    int x_start, uint32_t fg_argb, uint32_t bg_argb);
 void	bar_update(void);
@@ -509,6 +515,9 @@ void	session_bus_launch_configured(void);
 void	session_bus_check_uids(void);
 void	session_bus_check_spawnable(void);
 void	session_bus_cleanup(void);
+void	session_bus_stop_all(void);
+int	session_bus_left(void);
+void	session_bus_hurry(void);
 int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);
 void	send_surface_configure(struct bus_session *, struct wl_win *);

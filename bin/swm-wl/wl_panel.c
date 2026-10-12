@@ -49,6 +49,7 @@
 #include <err.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4100,6 +4101,144 @@ panel_close(void)
 	seat_give_back();
 }
 
+#ifdef SWM_DOM0
+/*
+ * The end: F10's power off and reboot, and the power key (action_poweroff,
+ * action_reboot).  Every session is told to stop at once and the loop runs
+ * on while they do, so the end is drawn: black, and on each output a red
+ * eye that pulses.  When the last session is gone (one beat at least), or
+ * at EYE_WAIT_MS, as long as one session's destroy would wait, it flashes
+ * bright and goes dark, and the loop ends.  The teardown then finds no
+ * session left to wait for, or ends the ones that did not stop at once.
+ * No timer, no eye: the loop ends at once, as before.
+ */
+#define EYE_TICK_MS	33		/* a frame */
+#define EYE_BEAT_MS	1400		/* one pulse */
+#define EYE_FLASH_MS	500		/* bright, then dark */
+#define EYE_WAIT_MS	19000		/* BUS_DESTROY_TIMEOUT_MS */
+#define EYE_PX		128		/* drawn so, scaled up */
+#define EYE_OUTS	8
+
+static struct wl_event_source	*eye_timer;
+static struct wlr_scene_buffer	*eye_sb[EYE_OUTS];
+static int			 eye_n;
+static uint64_t			 eye_t0, eye_flash;	/* 0: not yet */
+
+static uint32_t
+eye_c8(float v)
+{
+	return (v <= 0.0f ? 0 : v >= 1.0f ? 255 : (uint32_t)(v * 255.0f));
+}
+
+/*
+ * One frame: a red glow around a hot centre, at brightness a (its pulse
+ * tops at 1, a flash goes past it), and white, the flash's, mixed in.
+ */
+static void
+eye_draw(float a, float white)
+{
+	struct wlr_buffer	*buf;
+	uint32_t		*px;
+	float			 dx, dy, d2, glow, core;
+	int			 i, x, y;
+
+	if (eye_n == 0)
+		return;
+	buf = bar_pixels(EYE_PX, EYE_PX, &px);
+	for (y = 0; y < EYE_PX; y++)
+		for (x = 0; x < EYE_PX; x++) {
+			dx = (x + 0.5f) / (EYE_PX / 2.0f) - 1.0f;
+			dy = (y + 0.5f) / (EYE_PX / 2.0f) - 1.0f;
+			d2 = dx * dx + dy * dy;
+			glow = expf(-d2 * 9.0f);
+			core = expf(-d2 * 90.0f);
+			px[y * EYE_PX + x] = 0xff000000u |
+			    eye_c8(a * (0.85f * glow + core)) << 16 |
+			    eye_c8(a * (0.55f * core + white * glow)) << 8 |
+			    eye_c8(a * (0.45f * core + white * glow));
+		}
+	for (i = 0; i < eye_n; i++)
+		wlr_scene_buffer_set_buffer(eye_sb[i], buf);
+	wlr_buffer_drop(buf);
+}
+
+static int
+eye_tick(void *data)
+{
+	uint64_t	now = f2_now_ms(), t = now - eye_t0;
+	float		f, s;
+	int		left = session_bus_left();
+
+	(void)data;
+	if (eye_flash == 0 && ((left == 0 && t >= EYE_BEAT_MS) ||
+	    t >= EYE_WAIT_MS)) {
+		if (left > 0) {
+			warnx("the end: %d session(s) not stopped, ended",
+			    left);
+			session_bus_hurry();
+		}
+		eye_flash = now;
+	}
+	if (eye_flash == 0) {
+		s = sinf((float)M_PI * (float)t / EYE_BEAT_MS);
+		eye_draw(0.35f + 0.65f * s * s, 0.0f);
+	} else if ((f = (float)(now - eye_flash) / EYE_FLASH_MS) < 0.3f)
+		eye_draw(1.0f + 2.0f * f / 0.3f, f / 0.3f);
+	else if (f < 1.0f)
+		eye_draw(3.0f * (1.0f - f) / 0.7f, (1.0f - f) / 0.7f);
+	else {
+		eye_draw(0.0f, 0.0f);
+		wl_display_terminate(wl_dpy);
+		return (0);
+	}
+	wl_event_source_timer_update(eye_timer, EYE_TICK_MS);
+	return (0);
+}
+
+void
+panel_the_end(void)
+{
+	struct wlr_output_layout_output	*lo;
+	struct wlr_scene_tree		*tree = NULL;
+	struct wlr_scene_rect		*r;
+	struct wlr_box			 box;
+	float				 black[4];
+	int				 side;
+
+	panel_close();
+	session_bus_stop_all();
+	warnx("the end: %d session(s) told to stop", session_bus_left());
+	argb_to_float(PANEL_BLACK, black);
+	if (panel_tree != NULL)
+		tree = wlr_scene_tree_create(panel_tree);
+	wl_list_for_each(lo, &output_layout->outputs, link) {
+		wlr_output_layout_get_box(output_layout, lo->output, &box);
+		if (tree == NULL || eye_n == EYE_OUTS || box.width <= 0 ||
+		    box.height <= 0)
+			continue;
+		if ((r = wlr_scene_rect_create(tree, box.width, box.height,
+		    black)) != NULL)
+			wlr_scene_node_set_position(&r->node, box.x, box.y);
+		if ((eye_sb[eye_n] = wlr_scene_buffer_create(tree, NULL)) ==
+		    NULL)
+			continue;
+		side = (box.width < box.height ? box.width : box.height) / 2;
+		wlr_scene_buffer_set_dest_size(eye_sb[eye_n], side, side);
+		wlr_scene_node_set_position(&eye_sb[eye_n]->node,
+		    box.x + (box.width - side) / 2,
+		    box.y + (box.height - side) / 2);
+		eye_n++;
+	}
+	eye_t0 = f2_now_ms();
+	if ((eye_timer = wl_event_loop_add_timer(
+	    wl_display_get_event_loop(wl_dpy), eye_tick, NULL)) == NULL) {
+		wl_display_terminate(wl_dpy);
+		return;
+	}
+	(void)eye_tick(NULL);
+}
+#endif
+
 /*
  * MOD+Fn: panel n opens; pressed again on the open one it only redraws
  * it (never a close: a program's fake could then take its place).  Under
@@ -4113,6 +4252,10 @@ panel_toggle(int n, bool real)
 {
 	bool	took;
 
+#ifdef SWM_DOM0
+	if (eye_t0 != 0)
+		return;		/* the end: no panel over the eye */
+#endif
 	if (n == panel_open) {
 		/* A real press takes a client's F2 over, from the top row. */
 		if (n == 2 && real && !panel_real) {
@@ -4324,5 +4467,11 @@ panel_cleanup(void)
 		wlr_scene_node_destroy(&sheet->node);
 	sheet = NULL;
 	panel_watch(NULL);
+#ifdef SWM_DOM0
+	if (eye_timer != NULL)
+		wl_event_source_remove(eye_timer);
+	eye_timer = NULL;
+	eye_n = 0;		/* the nodes go with the scene */
+#endif
 	panel_tree = NULL;
 }

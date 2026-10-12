@@ -1046,6 +1046,16 @@ bar_font_height(void)
  * alpha is not read.
  */
 struct wlr_buffer *
+bar_pixels(int w, int h, uint32_t **px)
+{
+	struct bar_pixbuf	*pb;
+
+	pb = bar_pixbuf_create(w, h, 0xff000000u);
+	*px = pb->data;
+	return (&pb->base);
+}
+
+struct wlr_buffer *
 bar_text_buffer(const char *text, int w, int h, int x_start,
     uint32_t fg_argb, uint32_t bg_argb)
 {

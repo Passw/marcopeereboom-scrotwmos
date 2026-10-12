@@ -93,6 +93,7 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
+PPM="$BUILD/regress/ppm_region"
 # ab's sessions in its share, uid:name, as run-install-proof.sh plans
 # them: its own and vm1 and vm2 (vm3 is not in it); the probes name their
 # files by uid.  The list a VM in it is told (swm_share_peers=).
@@ -113,7 +114,7 @@ usb | nvme) ;;
 *)	echo "verify-appliance-usb: DISK_BUS '$DISK_BUS': usb or nvme" >&2
 	exit 1 ;;
 esac
-for f in "$IMG" "$DRIVER" "$SCAN" "$OPEN" "$OVMF" "$OVMF_VARS"; do
+for f in "$IMG" "$DRIVER" "$SCAN" "$PPM" "$OPEN" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
 _n=1
@@ -446,10 +447,23 @@ probe_why() {
 	    echo "the home is not rw,nosuid,nodev at /home/$2"
 }
 
+# The end (the power button), a second in: the eye's screen, black over the
+# desktop (its bar gone from the top) and lit at its centre.
+end_why() {
+	[ -s "$1" ] || { echo "no shot of the end"; return; }
+	set -- "$1" $(sed -n 2p "$1")
+	! "$PPM" "$1" 0 0 "$2" $(( $3 / 20 )) 1 >/dev/null ||
+	    { echo "the end's shot is not black at its top"; return; }
+	"$PPM" "$1" $(( $2 / 2 - 8 )) $(( $3 / 2 - 8 )) $(( $2 / 2 + 8 )) \
+	    $(( $3 / 2 + 8 )) 50 >/dev/null ||
+	    echo "the end's shot has no eye at its centre"
+}
+
 # <user> <session> <isolation> <root> <password-env> [powerdown]: boot,
 # unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
-# after the lock leg, then end with the power button instead of a kill, and
-# prove boot_log left the kernel log on swmdata.  A vm session is done when
+# after the lock leg, then end with the power button instead of a kill
+# (its screen shot a second in: end_why), and prove boot_log left the
+# kernel log on swmdata.  A vm session is done when
 # its guest answers the bus handshake, not when its VMM is forked, so the
 # keys reach a guest that is up.
 boot_world() {
@@ -473,7 +487,8 @@ boot_world() {
 	_ram="$W/ram.elf"
 	rm -f "$_ram"
 	if [ -n "$_pd" ]; then
-		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm --powerdown"
+		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm"
+		_end="$_end --powershot $OUTDIR/$_u-end.ppm"
 	elif [ "$_iso" = vm ]; then
 		# The decoy's RAM too: scanned for the A/B world's secrets.
 		_end="--memdump $_ram --shot $OUTDIR/$_u.ppm"
@@ -483,7 +498,8 @@ boot_world() {
 	_log="$OUTDIR/$_u-boot.log"
 	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
 	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
-	rm -f "$_desk" "$_lock" "$_deny" "$_shot"
+	_endshot="$OUTDIR/$_u-end.ppm"
+	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
@@ -531,6 +547,7 @@ boot_world() {
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
 	[ -n "$_why" ] || _why=$(fw_why "$_log")
+	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
 	# The swap, under the one static key (KEYS_BLOB_SWAP); the
 	# decoy has none.
 	if [ -z "$_why" ]; then
@@ -685,11 +702,12 @@ boot_world() {
 		return
 	fi
 	if command -v magick >/dev/null 2>&1; then
-		for _s in "$_desk" "$_lock" "$_deny" "$_shot"; do
+		for _s in "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot"; do
+			[ -e "$_s" ] || continue
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, the end drawn}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

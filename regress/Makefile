@@ -1448,7 +1448,8 @@ $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../install
 
 # The host tools the appliance proof drives (make check-appliance): the
 # serial console driver, the RAM scan, and the stub-way key reader.
-appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk
+appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
+    $(B)/ppm_region
 
 # F10's sleep and the switch's resume under QEMU (S3, then a QMP wake),
 # on a disk the install proof kept.  KVM box only: /dev/kvm with nested

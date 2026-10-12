@@ -54,7 +54,7 @@
  *                     [--nic MODEL] [--s3] [--vga-std]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --wait N | --until LINE |
- *                      --sleep-wake N | --powerdown]...
+ *                      --sleep-wake N | --powerdown | --powershot F]...
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
  * controller), not virtio, as the appliance's stick is on metal: the
@@ -105,6 +105,9 @@
  * SLEEP_POLL_SECS, N s later QMP system_wakeup wakes the guest, and the
  * status must turn "running" in SLEEP_POLL_SECS.  It needs --s3.  A status
  * that does not turn ends the steps: exit 5.
+ *
+ * --powershot F: --powerdown, and a screendump to F one second after the
+ * press, while the dom0 is ending: what the end draws.
  *
  * --memdump F: QMP dump-guest-memory (paging off) to F, an ELF core of every
  * byte of guest RAM, for a test to scan for secrets.  qemu stops the guest
@@ -621,6 +624,14 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		(void)qmp_command(qmpsock,
 		    "{\"execute\":\"system_powerdown\"}\n", "powerdown", NULL,
 		    0);
+		/* --powershot: the screen a second into the end. */
+		if (s->arg != NULL) {
+			if (drain_serial(serial_fd, 1, NULL) != 0)
+				return (1);
+			if (qmp_screendump(qmpsock, s->arg) != 0)
+				fprintf(stderr, "qemu_console: screendump to %s "
+				    "failed\n", s->arg);
+		}
 		break;
 	case STEP_TYPE:
 		/* Set and typeable: checked at parse, before the fork. */
@@ -651,10 +662,11 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		break;
 	}
 	/*
-	 * A powerdown drains until qemu exits (EOF), or at most 20 s; a wait
-	 * for as long as it says (a page loading, say).
+	 * A powerdown drains until qemu exits (EOF), or at most 40 s, more
+	 * than the dom0 gives its sessions to stop (19 s); a wait for as long
+	 * as it says (a page loading, say).
 	 */
-	return (drain_serial(serial_fd, s->kind == STEP_POWER ? 20 :
+	return (drain_serial(serial_fd, s->kind == STEP_POWER ? 40 :
 	    s->kind == STEP_WAIT || s->kind == STEP_UNTIL ? s->secs : 3,
 	    s->kind == STEP_UNTIL ? s->arg : NULL));
 }
@@ -701,11 +713,14 @@ main(int argc, char **argv)
 				errx(2, "too many --disk (max 8)");
 			extradisks[nextra++] = arg_after(argc, argv, &i, "--disk");
 		}
-		else if (strcmp(argv[i], "--powerdown") == 0) {
+		else if (strcmp(argv[i], "--powerdown") == 0 ||
+		    strcmp(argv[i], "--powershot") == 0) {
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
 			steps[nsteps].kind = STEP_POWER;
-			steps[nsteps++].arg = NULL;
+			steps[nsteps].arg = strcmp(argv[i], "--powershot") ==
+			    0 ? arg_after(argc, argv, &i, "--powershot") : NULL;
+			nsteps++;
 		}
 		else if (strcmp(argv[i], "--until") == 0) {
 			if (nsteps >= MAX_STEPS)

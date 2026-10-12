@@ -59,6 +59,7 @@
 #define BUS_MAX_SURFACES_PER_SESSION	256
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		19000	/* own end, then TERM → KILL */
+#define BUS_HURRY_TIMEOUT_MS		1000	/* the end: its own end is past */
 #define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
 /*
  * How many messages one session may have served in a single wakeup
@@ -172,6 +173,8 @@ struct bus_session {
 static struct wl_list		 bus_sessions;
 static struct wl_display	*session_dpy;
 static uint32_t			 session_count;
+/* What a destroy gives a session to end itself (session_bus_hurry). */
+static int			 destroy_ms = BUS_DESTROY_TIMEOUT_MS;
 
 /* --- surface lookup ------------------------------------------------------ */
 
@@ -2035,7 +2038,7 @@ bus_session_destroy(struct bus_session *bs)
 	 */
 	if (bs->driver != NULL) {
 		if (bs->driver->destroy(bs->pid, bs->name,
-		    BUS_DESTROY_TIMEOUT_MS) != 0)
+		    destroy_ms) != 0)
 			warnx("session %s: destroy failed", bs->name);
 	}
 
@@ -2659,6 +2662,38 @@ session_bus_launch_configured(void)
 			}
 		}
 	}
+}
+
+/*
+ * The end (power off, reboot): every session told to stop at once, the
+ * loop still running, so they stop together and not one after another.
+ * Each one gone closes its bus, and bus_session_gone destroys it; how
+ * many are left, session_bus_left says.
+ */
+void
+session_bus_stop_all(void)
+{
+	struct bus_session	*bs;
+
+	wl_list_for_each(bs, &bus_sessions, link)
+		bus_session_send_shutdown(bs);
+}
+
+int
+session_bus_left(void)
+{
+	return ((int)session_count);
+}
+
+/*
+ * The end waited as long as one session's destroy would: a session not
+ * gone by then is not going by itself, and the teardown's destroy ends
+ * it at once rather than waiting its whole time again.
+ */
+void
+session_bus_hurry(void)
+{
+	destroy_ms = BUS_HURRY_TIMEOUT_MS;
 }
 
 void

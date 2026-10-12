@@ -2518,24 +2518,29 @@ action_quit(void)
  * an appliance that runs no login, no getty, and — deliberately — no acpid
  * or any other resident daemon: the compositor is already the seat server
  * and already sees every input device, so the power key is just another key.
- * We do not reboot(2) here: the compositor is unprivileged.  We terminate
- * the loop so the normal teardown runs (which sends BUS_shutdown to the
- * containers), then main() exits with PRIVSEP_EXIT_POWEROFF and the root
- * monitor, as PID 1, powers the box off.
+ * We do not reboot(2) here: the compositor is unprivileged.  The end
+ * (panel_the_end) tells every session to stop and draws the eye while they
+ * do, then terminates the loop so the normal teardown runs; main() exits
+ * with PRIVSEP_EXIT_POWEROFF and the root monitor, as PID 1, powers the
+ * box off.  Asked again while the end is under way, nothing more.
  */
 void
 action_poweroff(void)
 {
+	if (poweroff_requested || reboot_requested)
+		return;
 	poweroff_requested = 1;
-	wl_display_terminate(wl_dpy);
+	panel_the_end();
 }
 
 /* F10's reboot: as action_poweroff, the monitor reboots instead. */
 void
 action_reboot(void)
 {
+	if (poweroff_requested || reboot_requested)
+		return;
 	reboot_requested = 1;
-	wl_display_terminate(wl_dpy);
+	panel_the_end();
 }
 #endif
 
