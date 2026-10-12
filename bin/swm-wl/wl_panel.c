@@ -80,6 +80,14 @@ static struct wl_listener	 panel_output_destroy;
 static int			 panel_open = PANEL_NONE;
 static bool			 panel_real;	/* a real keyboard opened it */
 static bool			 panel_drawn;	/* its words are on the glass */
+/*
+ * The body's lines, rows 5 to the grid's g.rows - 3 (PANEL_EDGE rows are
+ * not the body's), as panel_draw last drew them: the panels that scroll
+ * page by it (F1, F3, F9).  A key before a draw, or between a resize and
+ * its draw, or after a draw that gave up, pages by the last height.
+ */
+#define PANEL_EDGE	7
+static int			 panel_body;
 
 static void	panel_close(void);
 static void	panel_draw(void);
@@ -2280,11 +2288,13 @@ static char			 f3_match[HELPER_LOG_MATCH];
 static bool			 f3_typing;	/* "/" typed, no Enter yet */
 static uint64_t			 f3_end;	/* 0: following */
 static uint32_t			 f3_back;	/* records from the last */
-/*
- * The body's rows, as panel_draw last drew them: f3_key pages by it, so a
- * key between a resize and its draw pages by the old height.
- */
-static uint32_t			 f3_rows;
+/* The log's lines on the body, at most a reply's. */
+static uint32_t
+f3_rows(void)
+{
+	return ((uint32_t)(panel_body < HELPER_LOG_LINES ? panel_body :
+	    HELPER_LOG_LINES));
+}
 
 static void
 f3_sample(void)
@@ -2298,7 +2308,7 @@ f3_shown(void)
 {
 	if (!f3_ok)
 		return (0);
-	return (f3.n < f3_rows ? f3.n : f3_rows);
+	return (f3.n < f3_rows() ? f3.n : f3_rows());
 }
 
 /* Line idx of F3 into raw. */
@@ -2384,8 +2394,8 @@ f3_key(xkb_keysym_t sym, bool real)
 	}
 	if (!f3_ok)
 		return;
-	max = f3.total > f3_rows ? f3.total - f3_rows : 0;
-	page = f3_rows > 1 ? f3_rows - 1 : 1;
+	max = f3.total > f3_rows() ? f3.total - f3_rows() : 0;
+	page = f3_rows() > 1 ? f3_rows() - 1 : 1;
 	back = f3_back;
 	if (sym == XKB_KEY_Up && back < max)
 		back++;
@@ -2574,9 +2584,7 @@ f5_line(char *raw, size_t len, int idx)
  */
 #define F9_UNITS	3
 #define F9_DEVS		96
-#define F9_ROWS		19	/* the devices' rows on the smallest grid */
 #define F9_DEV0		11	/* the first device's line */
-#define F9_LINES	(F9_DEV0 + F9_ROWS)
 
 struct f9_unit {
 	char		name[16];
@@ -2602,6 +2610,20 @@ static int		f9_ngroups;
 static int		f9_types[5];	/* DMA, DMA-FQ, identity, blocked, ? */
 static struct f9_dev	f9d[F9_DEVS];
 static int		f9d_n, f9d_more, f9_top;
+
+/* The devices' rows: the body's from F9_DEV0 down, 0 when it ends above. */
+static int
+f9_rows(void)
+{
+	return (panel_body >= F9_DEV0 ? panel_body - F9_DEV0 + 1 : 0);
+}
+
+/* The devices' lines F9 scrolls: each device, and "and N more". */
+static int
+f9_len(void)
+{
+	return (f9d_n + (f9d_more > 0));
+}
 
 static void
 f9_sample(void)
@@ -2856,10 +2878,10 @@ f9_line(char *raw, size_t len, int idx)
 	} else if (idx == 10) {
 		(void)snprintf(raw, len, "  %5s  %-13s  %-8s  %-17s  %-20s",
 		    "group", "address", "slot", "class", "driver");
-		if (f9d_n > F9_ROWS)
+		if (f9_len() > f9_rows())
 			(void)snprintf(raw + strlen(raw), len - strlen(raw),
 			    "  (%d of %d)", f9_top + 1, f9d_n);
-	} else if (idx >= F9_DEV0 && idx - F9_DEV0 < F9_ROWS) {
+	} else if (idx >= F9_DEV0 && idx - F9_DEV0 < f9_rows()) {
 		i = f9_top + idx - F9_DEV0;
 		if (i == f9d_n && f9d_more > 0) {
 			(void)snprintf(raw, len, "  and %d more", f9d_more);
@@ -2887,7 +2909,7 @@ f9_line(char *raw, size_t len, int idx)
 static void
 f9_key(xkb_keysym_t sym, bool real)
 {
-	int	max = f9d_n + (f9d_more > 0) - F9_ROWS;
+	int	max = f9_len() - f9_rows(), page;
 
 	if (panel_real && !real) {
 		warnx("panel 9: a client's keyboard cannot scroll");
@@ -2895,15 +2917,15 @@ f9_key(xkb_keysym_t sym, bool real)
 	}
 	if (max < 0)
 		max = 0;
+	page = f9_rows() > 1 ? f9_rows() - 1 : 1;
 	if (sym == XKB_KEY_Up && f9_top > 0)
 		f9_top--;
 	else if (sym == XKB_KEY_Down && f9_top < max)
 		f9_top++;
 	else if (sym == XKB_KEY_Next && f9_top < max)
-		f9_top = f9_top + F9_ROWS - 1 < max ? f9_top + F9_ROWS - 1 :
-		    max;
+		f9_top = f9_top + page < max ? f9_top + page : max;
 	else if (sym == XKB_KEY_Prior && f9_top > 0)
-		f9_top = f9_top > F9_ROWS - 1 ? f9_top - F9_ROWS + 1 : 0;
+		f9_top = f9_top > page ? f9_top - page : 0;
 	else
 		return;
 	panel_draw();
@@ -2953,8 +2975,6 @@ about_line(char *raw, size_t len, int i)
  * Page Up and Page Down scroll the one selected.
  */
 #define F1_SECTIONS	10
-#define F1_TEXT		27	/* a section's lines on screen: the smallest grid's */
-#define F1_LINES	(3 + F1_TEXT)
 #define F1_KEYS		256	/* the bindings listed at most */
 #define F1_CHORD	24	/* the chord's column */
 #define F1_ABOUT	(F1_SECTIONS - 1)
@@ -2962,6 +2982,13 @@ about_line(char *raw, size_t len, int i)
 #define F1_TUTOR_SEC	4
 
 static int	f1_sel, f1_top;
+
+/* A section's lines on screen: the body's from line 3 down. */
+static int
+f1_rows(void)
+{
+	return (panel_body >= 3 ? panel_body - 2 : 0);
+}
 static char	f1_keys[F1_KEYS][PANEL_RAW];
 static int	f1_nkeys;
 static char	f1_tutor[16][PANEL_RAW];
@@ -3283,13 +3310,13 @@ f1_line(char *raw, size_t len, int idx)
 		    "KEYS" : f1_sel == F1_TUTOR_SEC ? "TUTORIAL" :
 		    f1_text_line(0);
 		(void)snprintf(raw, len, "  %-16s  %s", "SECTIONS", head);
-		if (f1_text_len() > F1_TEXT)
+		if (f1_text_len() > f1_rows())
 			(void)snprintf(raw + strlen(raw), len - strlen(raw),
 			    "  (%d of %d)", f1_top + 1, f1_text_len());
 		return;
 	}
 	i = idx - 3;		/* the section list and its text */
-	if (i < 0 || i >= F1_TEXT)
+	if (i < 0 || i >= f1_rows())
 		return;
 	right[0] = '\0';
 	if (f1_sel == F1_ABOUT)
@@ -3310,12 +3337,14 @@ f1_line(char *raw, size_t len, int idx)
 static void
 f1_key(xkb_keysym_t sym, bool real)
 {
-	int	page = F1_TEXT - 1, max = f1_text_len() - F1_TEXT;
+	int	page, max;
 
 	if (panel_real && !real) {
 		warnx("panel 1: a client's keyboard cannot move the section");
 		return;
 	}
+	page = f1_rows() > 1 ? f1_rows() - 1 : 1;
+	max = f1_text_len() - f1_rows();
 	if (sym == XKB_KEY_Up && f1_sel > 0) {
 		f1_sel--;
 		f1_top = 0;
@@ -3741,20 +3770,21 @@ panel_draw(void)
 	/*
 	 * The body: the panel's lines from row 5 to g.rows - 3, two rows
 	 * apart (F3, a log, one); its line 0, its keys, on the hint line
-	 * at the foot.  F3 asks for more than the body holds and draws the
-	 * newest that fit; what it scrolls to is marked at the body's foot.
+	 * at the foot.  F1 and F9 page by the body's height, F3 asks for
+	 * more than it holds and draws the newest that fit; what each
+	 * scrolls to is marked at the body's foot.
 	 */
-	nl = panel_open == 1 ? F1_LINES : panel_open == 3 ? F3_LINES :
+	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
+	nl = panel_open == 1 || panel_open == 9 ? 1 + panel_body :
+	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
-	    panel_open == 9 ? F9_LINES : PANEL_LINES;
+	    PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
 	    panel_open == 6 || panel_open == 7 || panel_open == 9 ? 1 : 2;
-	f3_rows = g.rows <= 7 ? 0 : g.rows - 7 < HELPER_LOG_LINES ?
-	    (uint32_t)(g.rows - 7) : HELPER_LOG_LINES;
 	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
 	for (i = 0; i < nl - skip; i++) {
 		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
@@ -3769,6 +3799,11 @@ panel_draw(void)
 	}
 	if (panel_open == 3 && f3_ok)
 		panel_more(&g, f3_back + f3_shown() < f3.total, f3_back > 0);
+	else if (panel_open == 9)
+		panel_more(&g, f9_top > 0,
+		    f9_top + f9_rows() < f9_len());
+	else if (panel_open == 1 && f1_sel != F1_ABOUT)
+		panel_more(&g, f1_top > 0, f1_top + f1_rows() < f1_text_len());
 	panel_graphs(&g, green, dim);
 }
 

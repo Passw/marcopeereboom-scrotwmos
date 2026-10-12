@@ -1329,6 +1329,11 @@ rows(const char *name, int y0, int y1)
  */
 #define F9_IOMMU_Y	122
 #define F9_DEV_Y	302
+/*
+ * Its device rows: the body's, lines 11 to 33 (rows 15 to 37, the body's
+ * last at 40 rows); 19 before the body set the page.
+ */
+#define F9_DEV_ROWS	23
 
 /*
  * The length, in cells, of F9's iommu line on this host: "  iommu    ",
@@ -1445,6 +1450,12 @@ iommu_dev_len(int row, int *shared)
  * and the ten sections' names end above it.
  */
 #define F1_DEEP		602, 618
+/*
+ * Its section's line 31, row 37, the body's last at 40 rows: y 742..758.
+ * The keys reach it since the body sets the page (27 lines before); the
+ * test's config holds more than 31 bindings, the defaults.
+ */
+#define F1_FOOT		742, 758
 /*
  * F2's first session row, row 7, its graph from column 78 (x 780) for
  * 46 cells, on a base at y 157: the box x 790..1230, y 142..158.  Opened,
@@ -1582,8 +1593,8 @@ panel_legs(void)
 	    lines(log, "reloading config") == 0,
 	    "its keys are the panel's (MOD+q reloads nothing), and MOD+F1 "
 	    "again only redraws it: MOD+Fn never closes");
-	/* Help's sections: the keys fill row 30, About does not. */
-	check(rows("p1keys", F1_DEEP) == 1 &&
+	/* Help's sections: the keys fill the body, About does not. */
+	check(rows("p1keys", F1_DEEP) == 1 && rows("p1foot", F1_FOOT) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
 	    "Down", "-k", "Down", "-k", "Down", "-k", "Down", "-k", "Down",
 	    "-k", "Down", "-k", "Down", NULL }) == 0 &&
@@ -1633,7 +1644,7 @@ panel_legs(void)
 	    (F8_TEXT_COL + i) * 10, F9_IOMMU_Y + 16) == 1 &&
 	    cells("p9iommupast", (F8_TEXT_COL + i) * 10, F9_IOMMU_Y, 1270,
 	    F9_IOMMU_Y + 16) == 0, "F9 names this host's IOMMU and its units");
-	for (ok = 1, sh = -1, r = 0; r < 19 && ok; r++) {
+	for (ok = 1, sh = -1, r = 0; r < F9_DEV_ROWS && ok; r++) {
 		if ((i = iommu_dev_len(r, &s)) == 0)
 			break;
 		if (s && sh < 0)
@@ -1654,10 +1665,11 @@ panel_legs(void)
 	 * More devices than rows: Down scrolls a row, Up back, seen on the
 	 * first row whose length the scroll changes.
 	 */
-	for (r = 0; r < 18 && iommu_dev_len(19, &s) > 0 &&
+	for (r = 0; r < F9_DEV_ROWS - 1 &&
+	    iommu_dev_len(F9_DEV_ROWS, &s) > 0 &&
 	    iommu_dev_len(r, &s) == iommu_dev_len(r + 1, &s); r++)
 		;
-	if (r < 18 && iommu_dev_len(19, &s) > 0) {
+	if (r < F9_DEV_ROWS - 1 && iommu_dev_len(F9_DEV_ROWS, &s) > 0) {
 		y = F9_DEV_Y + 20 * r;
 		i = iommu_dev_len(r + 1, &s);
 		check(run((const char *[]){ "wtype", "-k", "Down", NULL }) ==
