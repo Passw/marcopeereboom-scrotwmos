@@ -874,20 +874,27 @@ test_kmsg_user_text(void)
 }
 
 /*
- * LOG_TAIL against a fake monitor: the request is the bare command, and
- * the reply's lines arrive; a hostile reply (n past the cap, a line with
- * no NUL) is clamped and cut, never read past.
+ * LOG_TAIL against a fake monitor: the request is the command and a
+ * helper_log_req (end, back, match NUL-terminated, a match too long cut),
+ * and the reply's lines arrive; a hostile reply (n past the cap or past
+ * total - back, a line with no NUL) is clamped and cut, never read past.
  */
 static void
 test_log_tail(void)
 {
+	static const char	*want[] = {
+		"Monitor",
+		"",
+		"0123456789012345678901234567890123456789",
+	};
 	struct helper_log_tail	t, sent;
+	struct helper_log_req	req;
 	struct helper_resp	resp;
 	struct helper_cmd	cmd;
 	pid_t			pid;
 	int			sv[2], i, status, rv;
 
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < 3; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -895,7 +902,13 @@ test_log_tail(void)
 			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 			    cmd.magic != HELPER_MAGIC_REQ ||
 			    cmd.version != HELPER_VERSION ||
-			    cmd.op != HELPER_OP_LOG_TAIL)
+			    cmd.op != HELPER_OP_LOG_TAIL ||
+			    fake_readn(sv[1], &req, sizeof(req)) != 0 ||
+			    req.end != (uint64_t)i * 1000 ||
+			    req.back != (uint32_t)i * 120 || req.pad != 0 ||
+			    req.match[HELPER_LOG_MATCH - 1] != '\0' ||
+			    strncmp(req.match, want[i],
+			    HELPER_LOG_MATCH - 1) != 0)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -903,12 +916,14 @@ test_log_tail(void)
 			memset(&sent, 0, sizeof(sent));
 			if (i == 0) {
 				sent.n = 2;
+				sent.total = 2;
 				(void)snprintf(sent.line[0], HELPER_LOG_LINE,
 				    "init: monitor: one");
 				(void)snprintf(sent.line[1], HELPER_LOG_LINE,
 				    "init: session w: two");
 			} else {
-				sent.n = 99;
+				sent.n = i == 1 ? 999 : 50;
+				sent.total = i == 1 ? 5000 : 243;
 				memset(sent.line, 'x', sizeof(sent.line));
 			}
 			if (write(sv[1], &resp, sizeof(resp)) !=
@@ -920,7 +935,8 @@ test_log_tail(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_log_tail(&t);
+		rv = privsep_log_tail((uint64_t)i * 1000, (uint32_t)i * 120,
+		    i == 1 ? NULL : want[i], &t);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -929,19 +945,142 @@ test_log_tail(void)
 		    "the request on the wire was malformed");
 		ASSERT(rv == 0, "a good reply is taken");
 		if (i == 0) {
-			ASSERT(t.n == 2, "two lines");
+			ASSERT(t.n == 2 && t.total == 2, "two lines");
 			ASSERT_STR(t.line[1], "init: session w: two",
 			    "the lines, oldest first");
-		} else {
-			ASSERT(t.n == HELPER_LOG_LINES, "n clamped to the cap");
+		} else if (i == 1) {
+			ASSERT(t.n == HELPER_LOG_LINES && t.total == 5000,
+			    "n clamped to the cap");
 			ASSERT(strlen(t.line[0]) == HELPER_LOG_LINE - 1,
 			    "a line with no NUL is cut, not read past");
-		}
+		} else
+			ASSERT(t.n == 3 && t.total == 243,
+			    "n clamped to total - back");
 	}
 	privsep_monitor_fd = -1;
-	ASSERT(privsep_log_tail(&t) == -1 && t.n == 0,
+	ASSERT(privsep_log_tail(0, 0, "", &t) == -1 && t.n == 0,
 	    "no monitor: -1 and nothing");
 	PASS("test_log_tail");
+}
+
+/*
+ * The monitor's LOG_TAIL page over a fake kernel log: 300 user records
+ * "rec N" (every 7th "rec N Boom"), a kernel record between each.
+ */
+#define LOG_PAGE_RECS	300
+
+static int	log_page_from, log_page_to = LOG_PAGE_RECS;
+
+static void
+log_page_each(void (*fn)(char *, size_t, void *), void *arg)
+{
+	char	rec[128];
+	int	i;
+
+	for (i = log_page_from; i < log_page_to; i++) {
+		(void)snprintf(rec, sizeof(rec), "6,%d,0,-;kernel %d boom\n",
+		    2 * i, i);
+		fn(rec, strlen(rec), arg);
+		(void)snprintf(rec, sizeof(rec), "14,%d,0,-;rec %d%s\n",
+		    2 * i + 1, i, i % 7 == 0 ? " Boom" : "");
+		fn(rec, strlen(rec), arg);
+	}
+}
+
+/*
+ * The page: total counts what holds match, a kernel record never; back 0
+ * is the newest HELPER_LOG_LINES, oldest first; back moves it older; the
+ * oldest page is short; back at or past total is empty; match is a
+ * substring with ASCII case ignored.  end is the seq past the last record
+ * counted; sent back, it holds the page as the log grows and as its start
+ * is dropped.
+ */
+static void
+test_log_tail_page(void)
+{
+	static struct helper_log_tail	t;
+	struct helper_log_req		req;
+	char				w[HELPER_LOG_LINE];
+
+	memset(&req, 0, sizeof(req));
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.total == LOG_PAGE_RECS && t.n == HELPER_LOG_LINES,
+	    "\"\" holds every user record, a full page");
+	(void)snprintf(w, sizeof(w), "rec %d", LOG_PAGE_RECS -
+	    HELPER_LOG_LINES);
+	ASSERT_STR(t.line[0], w, "back 0: the page's oldest first");
+	ASSERT_STR(t.line[HELPER_LOG_LINES - 1], "rec 299",
+	    "back 0: the newest last");
+	ASSERT(t.end == 2 * LOG_PAGE_RECS, "end: past the last record's seq");
+
+	req.back = 100;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.n == HELPER_LOG_LINES, "back 100: a full page");
+	ASSERT_STR(t.line[0], "rec 80", "back 100: its oldest");
+	ASSERT_STR(t.line[HELPER_LOG_LINES - 1], "rec 199",
+	    "back 100: ends 100 before the newest");
+
+	req.back = 250;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.n == 50 && t.total == LOG_PAGE_RECS,
+	    "back 250: the short oldest page");
+	ASSERT_STR(t.line[0], "rec 0 Boom", "back 250: from the oldest");
+	ASSERT_STR(t.line[49], "rec 49 Boom", "back 250: to its end");
+
+	req.back = LOG_PAGE_RECS;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.n == 0 && t.total == LOG_PAGE_RECS, "back at total: n 0");
+	req.back = UINT32_MAX;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.n == 0, "back past total: n 0");
+
+	req.back = 0;
+	(void)strlcpy(req.match, "bOOm", sizeof(req.match));
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.total == 43 && t.n == 43,
+	    "match: case ignored, kernel records never");
+	ASSERT_STR(t.line[0], "rec 0 Boom", "match: oldest first");
+	ASSERT_STR(t.line[42], "rec 294 Boom", "match: the newest last");
+	req.back = 40;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.n == 3 && t.total == 43, "match and back");
+	ASSERT_STR(t.line[2], "rec 14 Boom", "match and back: its end");
+
+	(void)strlcpy(req.match, "nothing", sizeof(req.match));
+	req.back = 0;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.n == 0 && t.total == 0, "no record holds it");
+
+	/*
+	 * Held at end 400 (user records 0..199), back 100: the page ends at
+	 * "rec 99".  The log grows by 100 and drops its first 50: the same
+	 * page; total counts only what is left before end.
+	 */
+	req.match[0] = '\0';
+	req.end = 400;
+	req.back = 100;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.total == 200 && t.n == 100 && t.end == 400,
+	    "end 400: two hundred before it, a page of a hundred");
+	ASSERT_STR(t.line[99], "rec 99", "end 400, back 100: its last");
+	log_page_from = 50;
+	log_page_to = LOG_PAGE_RECS + 100;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.total == 150 && t.end == 400,
+	    "grown and dropped: what is left before end");
+	ASSERT(t.n == 50, "grown and dropped: the page loses its top only");
+	ASSERT_STR(t.line[49], "rec 99", "grown and dropped: the same last");
+	req.end = 0;
+	req.back = 0;
+	monitor_log_tail(log_page_each, &req, &t);
+	ASSERT(t.total == 350 && t.end == 2 * (LOG_PAGE_RECS + 100),
+	    "end 0 follows the grown log");
+	ASSERT_STR(t.line[HELPER_LOG_LINES - 1], "rec 399 Boom",
+	    "end 0: the newest last");
+	log_page_from = 0;
+	log_page_to = LOG_PAGE_RECS;
+	memset(&req, 0, sizeof(req));
+	PASS("test_log_tail_page");
 }
 
 /*
@@ -1625,6 +1764,7 @@ main(void)
 	test_screen_verify_no_monitor();
 	test_kmsg_user_text();
 	test_log_tail();
+	test_log_tail_page();
 	test_net_status();
 	test_disk_status();
 	test_battery();

@@ -48,7 +48,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		22	/* v22: FAN_STATUS, the F8 panel's;
+#define HELPER_VERSION		23	/* v23: LOG_TAIL's request, an end,
+					 * a page back and a word; 120 lines;
+					 * v22: FAN_STATUS, the F8 panel's;
 					 * v21: DEVICE's REMOVE, the boot's
 					 * TAKE and SHUT the monitor's;
 					 * v20: DEVICE, F7's scan, USB auth;
@@ -177,21 +179,40 @@ struct helper_screen_verify {
 };
 
 /*
- * LOG_TAIL (the dom0's F3 panel): no
- * request body; the reply is a helper_resp (status 0, no fd, no error)
- * then this, zeroed and filled: the kernel log's last records written
- * from userspace (a kernel record never), oldest first, each's text
- * NUL-terminated and cut to fit.  The compositor checks n and each NUL.
+ * LOG_TAIL (the dom0's F3 panel, doc/open-questions.html #open-log): the
+ * request body is a helper_log_req; the reply is a helper_resp (status 0,
+ * no fd, no error) then a helper_log_tail, zeroed and filled.  Of the
+ * kernel log's records written from userspace (a kernel record never)
+ * that hold match (a substring, ASCII case ignored; "" holds every one)
+ * and come before end (a record's seq; 0 is past the newest), the reply
+ * is up to HELPER_LOG_LINES of them, oldest first, that end back records
+ * before the last; total is how many hold match before end, and end the
+ * one the reply counted to: the panel sends it back to keep its page
+ * where it is as the log grows and wraps.  back past total gives n 0.
+ * Each text NUL-terminated and cut to fit.  A pad not 0 ends the stream;
+ * the monitor makes match NUL-terminated; the compositor checks n against
+ * total - back and each NUL.
  */
-#define HELPER_LOG_LINES	30	/* what the full-screen F3 holds */
+#define HELPER_LOG_LINES	120	/* the tallest F3 a screen holds */
 #define HELPER_LOG_LINE		200
+#define HELPER_LOG_MATCH	32
+struct helper_log_req {
+	uint64_t	end;		/* records before this seq; 0 all */
+	uint32_t	back;		/* records skipped from the last */
+	uint32_t	pad;		/* 0 */
+	char		match[HELPER_LOG_MATCH];	/* NUL-terminated */
+};
+_Static_assert(sizeof(struct helper_log_req) == 16 + HELPER_LOG_MATCH,
+    "helper_log_req is packed");
+
 struct helper_log_tail {
 	uint32_t	n;		/* lines filled, <= HELPER_LOG_LINES */
-	uint32_t	pad;		/* 0 */
+	uint32_t	total;		/* records that hold match before end */
+	uint64_t	end;		/* the end counted to, to send back */
 	char		line[HELPER_LOG_LINES][HELPER_LOG_LINE];
 };
 _Static_assert(sizeof(struct helper_log_tail) ==
-    8 + HELPER_LOG_LINES * HELPER_LOG_LINE, "helper_log_tail is packed");
+    16 + HELPER_LOG_LINES * HELPER_LOG_LINE, "helper_log_tail is packed");
 
 /*
  * NET_STATUS (the dom0's F5 panel): no

@@ -464,16 +464,20 @@ privsep_screen_verify(const char *pass)
 }
 
 /*
- * The F3 panel's lines: LOG_TAIL, the kernel log's last user records,
- * oldest first, into *t.  0, or -1 with t->n 0 (no monitor, a broken
- * reply).  Each line is made NUL-terminated here whatever came.
+ * The F3 panel's lines: LOG_TAIL, the page of user records before end (0:
+ * all) that hold match (NULL is ""; cut to fit) and end back before the
+ * last, oldest first, into *t.  0, or -1 with *t zeroed (no monitor, a
+ * broken reply).  n is capped at HELPER_LOG_LINES and at
+ * total - back, and each line is made NUL-terminated here whatever came.
  */
 int
-privsep_log_tail(struct helper_log_tail *t)
+privsep_log_tail(uint64_t end, uint32_t back, const char *match,
+    struct helper_log_tail *t)
 {
 	struct helper_cmd	cmd;
+	struct helper_log_req	req;
 	struct helper_resp	resp;
-	uint32_t		i;
+	uint32_t		i, max;
 	int			fd;
 
 	memset(t, 0, sizeof(*t));
@@ -483,7 +487,13 @@ privsep_log_tail(struct helper_log_tail *t)
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
 	cmd.op = HELPER_OP_LOG_TAIL;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+	memset(&req, 0, sizeof(req));
+	req.end = end;
+	req.back = back;
+	if (match != NULL)
+		(void)strlcpy(req.match, match, sizeof(req.match));
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, &req, sizeof(req)) != 0) {
 		warnx("driver-privsep: failed to send log-tail request");
 		return (-1);
 	}
@@ -502,6 +512,9 @@ privsep_log_tail(struct helper_log_tail *t)
 	}
 	if (t->n > HELPER_LOG_LINES)
 		t->n = HELPER_LOG_LINES;
+	max = t->total > back ? t->total - back : 0;
+	if (t->n > max)
+		t->n = max;
 	for (i = 0; i < HELPER_LOG_LINES; i++)
 		t->line[i][HELPER_LOG_LINE - 1] = '\0';
 	return (0);

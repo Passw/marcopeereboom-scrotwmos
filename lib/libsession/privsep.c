@@ -1175,46 +1175,94 @@ monitor_boot_log_more(int end)
 	monitor_log_fd = -1;
 }
 
-/* LOG_TAIL's ring: the last HELPER_LOG_LINES user records. */
-struct monitor_log_ring {
+/*
+ * LOG_TAIL's page: of the user records before end that hold match, those
+ * at [lo, hi) counted from the oldest go to t, in order; last is the seq
+ * of the last record counted.
+ */
+struct monitor_log_page {
 	struct helper_log_tail	*t;
-	uint32_t		 seen;
+	const char		*match;
+	uint64_t		 end, last;
+	uint32_t		 seen;	/* records that hold match */
+	uint32_t		 lo, hi;
 };
 
 static void
 monitor_log_keep(char *rec, size_t n, void *arg)
 {
-	struct monitor_log_ring	*r = arg;
-	char			*text;
+	struct monitor_log_page	*p = arg;
+	unsigned long long	 seq;
+	char			*text, *c, *e;
 
 	(void)n;
-	if ((text = kmsg_user_text(rec)) == NULL)
+	if ((c = strchr(rec, ',')) == NULL)
 		return;
-	(void)strlcpy(r->t->line[r->seen % HELPER_LOG_LINES], text,
-	    HELPER_LOG_LINE);
-	r->seen++;
+	errno = 0;
+	seq = strtoull(c + 1, &e, 10);
+	if (errno != 0 || e == c + 1 || *e != ',' ||
+	    (p->end != 0 && seq >= p->end))
+		return;
+	p->last = seq;
+	if ((text = kmsg_user_text(rec)) == NULL ||
+	    strcasestr(text, p->match) == NULL)
+		return;
+	if (p->seen >= p->lo && p->seen < p->hi &&
+	    p->t->n < HELPER_LOG_LINES)
+		(void)strlcpy(p->t->line[p->t->n++], text, HELPER_LOG_LINE);
+	p->seen++;
 }
 
 /*
- * LOG_TAIL: the kernel log's last user records, oldest first, for the
- * F3 panel.  No body; the reply is a status and the fixed tail.
+ * LOG_TAIL's reply into *out (helper.h): one pass over the log counts the
+ * records before end that hold match, a second keeps the page that ends
+ * back before the last.  The end counted to goes back in the reply, so a
+ * record written between the passes, or after, never moves the page; one
+ * the kernel drops from the log's start only shortens it from the top.
+ * each is monitor_kmsg_each, or the unit test's.
+ */
+void
+monitor_log_tail(void (*each)(void (*)(char *, size_t, void *), void *),
+    const struct helper_log_req *req, struct helper_log_tail *out)
+{
+	struct monitor_log_page	p;
+
+	memset(out, 0, sizeof(*out));
+	memset(&p, 0, sizeof(p));
+	p.t = out;
+	p.match = req->match;
+	p.end = req->end;
+	p.last = UINT64_MAX;
+	each(monitor_log_keep, &p);
+	if (p.end == 0)
+		p.end = p.last == UINT64_MAX ? 0 : p.last + 1;
+	out->end = p.end;
+	out->total = p.seen;
+	if (req->back >= p.seen || p.end == 0)
+		return;
+	p.hi = p.seen - req->back;
+	p.lo = p.hi > HELPER_LOG_LINES ? p.hi - HELPER_LOG_LINES : 0;
+	p.seen = 0;
+	each(monitor_log_keep, &p);
+}
+
+/*
+ * LOG_TAIL: the body is a helper_log_req, a pad not 0 ends the stream as
+ * a short one does, its match made NUL-terminated here; the reply is a status and the fixed tail.
  */
 static int
 handle_log_tail(int ctl_fd)
 {
-	static struct helper_log_tail	 ring, out;
-	struct monitor_log_ring		 r = { &ring, 0 };
+	static struct helper_log_tail	 out;
+	struct helper_log_req		 req;
 	struct helper_resp		 resp;
-	uint32_t			 i, first;
 
-	memset(&ring, 0, sizeof(ring));
-	memset(&out, 0, sizeof(out));
-	monitor_kmsg_each(monitor_log_keep, &r);
-	out.n = r.seen < HELPER_LOG_LINES ? r.seen : HELPER_LOG_LINES;
-	first = r.seen < HELPER_LOG_LINES ? 0 : r.seen % HELPER_LOG_LINES;
-	for (i = 0; i < out.n; i++)
-		memcpy(out.line[i], ring.line[(first + i) % HELPER_LOG_LINES],
-		    HELPER_LOG_LINE);
+	if (readn(ctl_fd, &req, sizeof(req)) != 0 || req.pad != 0) {
+		warnx("monitor: a bad LOG_TAIL body");
+		return (-1);	/* the stream is dead */
+	}
+	req.match[sizeof(req.match) - 1] = '\0';
+	monitor_log_tail(monitor_kmsg_each, &req, &out);
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;

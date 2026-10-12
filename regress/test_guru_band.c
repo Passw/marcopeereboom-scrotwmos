@@ -1304,10 +1304,12 @@ rows(const char *name, int y0, int y1)
  */
 #define F3_ROWS		142, 218
 /*
- * F3's line 20, row 24: y 482..498; LOG_TAIL held 14 before v16.  -P
- * writes twenty lines of its own, so the 20th is there.
+ * F3's line 20, row 24: y 482..498; LOG_TAIL held 14 before v16.  Its
+ * line 33, row 37, the body's last: y 742..758; LOG_TAIL held 30 before
+ * v23.  -P writes forty lines of its own, so both are there.
  */
 #define F3_DEEP		482, 498
+#define F3_FOOT		742, 758
 /*
  * F4, one row apart: its detail's "what happened", line 19, row 23:
  * y 462..478; drawn only for an alert.
@@ -1862,8 +1864,9 @@ panel_legs(void)
 
 /*
  * The dom0 build's panels as root (-P), from the real monitor: F3 draws
- * the log's lines the monitor read (twenty the test writes to
- * /dev/kmsg first, so its 20th row is there), and F5 draws the network
+ * the log's lines the monitor read (forty the test writes to /dev/kmsg
+ * first, so its body is full to its last row), a word no line holds
+ * leaves it empty and Esc clears the word, and F5 draws the network
  * in all its rows -- with no monitor both draw a row saying so, and
  * nothing below.
  */
@@ -1879,19 +1882,41 @@ root_panel_legs(void)
 	    "the dom0 compositor starts as root, under its monitor");
 	if (lines(log, "no usable font") != 0)
 		skip("no usable font here: the panels would have no words");
-	if ((fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC)) == -1)
-		ok = 0;
-	for (i = 0; ok && i < 20; i++)
-		ok = write(fd, "test_guru_band: a line for F3\n", 30) == 30;
-	if (fd != -1)
-		(void)close(fd);
-	check(ok, "twenty lines written to the kernel log");
+	/*
+	 * One open a line: off the dom0 the kernel limits each open of
+	 * /dev/kmsg to ten lines in five seconds (printk_devkmsg is
+	 * "ratelimit") and drops the rest unsaid; the dom0 lifts it.
+	 */
+	for (i = 0; ok && i < 40; i++) {
+		if ((fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC)) == -1)
+			ok = 0;
+		else {
+			ok = write(fd, "test_guru_band: a line for F3\n",
+			    30) == 30;
+			(void)close(fd);
+		}
+	}
+	check(ok, "forty lines written to the kernel log");
 	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
 	    rows("P3rows", F3_ROWS) == 1 && rows("P3deep", F3_DEEP) == 1 &&
+	    rows("P3foot", F3_FOOT) == 1,
+	    "MOD+F3 draws the log's lines from the monitor to the body's last "
+	    "row, past the old thirty");
+	check(run((const char *[]){ "wtype", "/zqxjzqxj", NULL }) == 0 &&
+	    seen(log, "panel 3: a filter typed", 0) &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 3: the filter kept", 0) &&
+	    rows("P3none", F3_ROWS) == 0,
+	    "F3: / and a word no line holds, kept by Enter, leave the body "
+	    "empty");
+	check(run((const char *[]){ "wtype", "/", NULL }) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 3: the filter cleared", 0) &&
+	    rows("P3back", F3_FOOT) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 3: closed", 0),
-	    "MOD+F3 draws the log's lines from the monitor, twenty and more, "
-	    "past the old fourteen; Esc closes");
+	    "F3: Esc while a word is typed clears it, the lines back; Esc "
+	    "again closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
 	    rows("P5rows", F5_ROWS) == 1 &&
 	    lines(log, "bad net-status response") == 0 &&

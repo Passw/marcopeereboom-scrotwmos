@@ -2261,34 +2261,158 @@ f10_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * F3 log: this boot's last lines from the kernel log, the monitor's to
- * read (LOG_TAIL): every line written from userspace -- the dom0's, and
- * the sessions' daemons', which write the same log -- never the kernel's.
- * Sampled on open and once a second while open.
+ * F3 log: this boot's lines from the kernel log, the monitor's to read
+ * (LOG_TAIL): every line written from userspace -- the dom0's, and the
+ * sessions' daemons', which write the same log -- never the kernel's.
+ * The body's rows of them, newest last.  At the foot it follows the
+ * log; scrolled back (back records from the last), the page is held at
+ * the log's end then (end, its seq, as LOG_TAIL gave it), so lines that
+ * come, or that the kernel drops from the log's start, never move it.
+ * A word, typed after "/", keeps only the lines that hold it (case
+ * ignored).  Sampled on open, on a key, and once a second while open
+ * and following.
  */
 #define F3_LINES	(1 + HELPER_LOG_LINES)
 
 static struct helper_log_tail	 f3;
 static bool			 f3_ok;
+static char			 f3_match[HELPER_LOG_MATCH];
+static bool			 f3_typing;	/* "/" typed, no Enter yet */
+static uint64_t			 f3_end;	/* 0: following */
+static uint32_t			 f3_back;	/* records from the last */
+/*
+ * The body's rows, as panel_draw last drew them: f3_key pages by it, so a
+ * key between a resize and its draw pages by the old height.
+ */
+static uint32_t			 f3_rows;
 
 static void
 f3_sample(void)
 {
-	f3_ok = privsep_log_tail(&f3) == 0;
+	f3_ok = privsep_log_tail(f3_end, f3_back, f3_match, &f3) == 0;
+}
+
+/* The lines drawn: the body's rows of the newest the reply holds. */
+static uint32_t
+f3_shown(void)
+{
+	if (!f3_ok)
+		return (0);
+	return (f3.n < f3_rows ? f3.n : f3_rows);
 }
 
 /* Line idx of F3 into raw. */
 static void
 f3_line(char *raw, size_t len, int idx)
 {
-	if (idx == 0)
-		(void)snprintf(raw, len, "this boot, newest last, once a second    "
-		    "Esc closes");
+	uint32_t	n, b;
+
+	n = f3_shown();
+	if (idx == 0 && f3_typing)
+		(void)snprintf(raw, len, "filter: %s_    Enter keeps    "
+		    "Esc clears", f3_match);
+	else if (idx == 0 && f3_ok) {
+		b = f3.total > f3_back ? f3.total - f3_back : 0;
+		if (n > 0)
+			(void)snprintf(raw, len, "lines %u-%u of %u",
+			    b - n + 1, b, f3.total);
+		else
+			(void)snprintf(raw, len, "no lines of %u",
+			    f3.total);
+		if (f3_match[0] != '\0')
+			(void)snprintf(raw + strlen(raw), len - strlen(raw),
+			    " holding \"%s\"", f3_match);
+		(void)snprintf(raw + strlen(raw), len - strlen(raw),
+		    "    Up Down PgUp PgDn scroll    / filters    Esc closes");
+	} else if (idx == 0)
+		(void)snprintf(raw, len, "this boot, newest last, once a "
+		    "second    Esc closes");
 	else if (!f3_ok && idx == 1)
 		(void)snprintf(raw, len, "  no log here: no monitor to read "
 		    "it");
 	else if (f3_ok && (uint32_t)(idx - 1) < f3.n)
 		(void)snprintf(raw, len, "  %s", f3.line[idx - 1]);
+}
+
+/*
+ * A key on F3: Up and Down scroll a line, Page Up and Page Down a page;
+ * "/" starts a word, printable keys and Backspace edit it, each asked
+ * again as typed, Enter keeps it (Esc clears it, panel_key).  Only a
+ * real keyboard's on an F3 a real keyboard opened, as F9's.
+ */
+static void
+f3_key(xkb_keysym_t sym, bool real)
+{
+	size_t		len;
+	uint32_t	max, page, back;
+
+	if (panel_real && !real) {
+		warnx("panel 3: a client's keyboard cannot scroll or filter");
+		return;
+	}
+	if (f3_typing) {
+		if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+			f3_typing = false;
+			warnx("panel 3: the filter kept");
+			panel_draw();
+			return;
+		}
+		len = strlen(f3_match);
+		if (sym == XKB_KEY_BackSpace && len > 0)
+			f3_match[len - 1] = '\0';
+		else if (sym >= 0x20 && sym <= 0x7e &&
+		    len + 1 < sizeof(f3_match)) {
+			f3_match[len] = (char)sym;	/* ASCII keysyms */
+			f3_match[len + 1] = '\0';
+		} else
+			return;
+		f3_end = 0;
+		f3_back = 0;
+		f3_sample();
+		panel_draw();
+		return;
+	}
+	if (sym == XKB_KEY_slash) {
+		warnx("panel 3: a filter typed");
+		f3_typing = true;
+		f3_match[0] = '\0';
+		f3_end = 0;
+		f3_back = 0;
+		f3_sample();
+		panel_draw();
+		return;
+	}
+	if (!f3_ok)
+		return;
+	max = f3.total > f3_rows ? f3.total - f3_rows : 0;
+	page = f3_rows > 1 ? f3_rows - 1 : 1;
+	back = f3_back;
+	if (sym == XKB_KEY_Up && back < max)
+		back++;
+	else if (sym == XKB_KEY_Down && back > 0)
+		back--;
+	else if (sym == XKB_KEY_Prior && back < max)
+		back = max - back > page ? back + page : max;
+	else if (sym == XKB_KEY_Next && back > 0)
+		back = back > page ? back - page : 0;
+	else
+		return;
+	/* Held where the page was; at the foot, following again. */
+	f3_end = back > 0 ? f3.end : 0;
+	f3_back = back;
+	f3_sample();
+	panel_draw();
+}
+
+/* No filter, at the newest: on open, and Esc while a word is typed. */
+static void
+f3_clear(void)
+{
+	f3_typing = false;
+	f3_match[0] = '\0';
+	f3_end = 0;
+	f3_back = 0;
+	f3_sample();
 }
 
 /*
@@ -2901,7 +3025,7 @@ static const char *const	f1_panels[] = {
 	"PANELS",
 	"F1   help: this, and about",
 	"F2   top: the sessions; Enter opens one",
-	"F3   log: this boot's last lines",
+	"F3   log: this boot's lines; / filters by a word",
 	"F4   alerts: each taken apart",
 	"F5   network: the uplink, the net VM, the sessions",
 	"F6   disks: reads, writes, mounts; Enter opens one",
@@ -3327,6 +3451,27 @@ panel_put(const struct panel_grid *g, int row, int col, int w,
 	return (0);
 }
 
+/*
+ * A panel that scrolls marks, where the eye is, that it has more: at
+ * the body's foot, on the border, right.
+ */
+static void
+panel_more(const struct panel_grid *g, bool above, bool below)
+{
+	char	raw[32];
+	int	w;
+
+	if (!above && !below)
+		return;
+	(void)snprintf(raw, sizeof(raw), " more %s%s%s ", above ? "above" :
+	    "", above && below ? " and " : "", below ? "below" : "");
+	w = (int)strlen(raw);
+	if (g->rows < 3 || g->cols - 3 - w < 0)
+		return;
+	(void)panel_put(g, g->rows - 2, g->cols - 3 - w, w, raw, PANEL_GREEN,
+	    PANEL_BLACK);
+}
+
 /* A green line of the frame. */
 static void
 panel_rect(int x, int y, int w, int h, const float color[4])
@@ -3594,10 +3739,10 @@ panel_draw(void)
 	panel_rect(x1, y0, t, y1 - y0 + t, green);
 
 	/*
-	 * The body: the panel's lines from row 5, two rows apart (F3, a
-	 * log, one); its line 0, its keys, on the hint line at the foot.
-	 * A log longer than the body holds loses its oldest lines, never
-	 * its newest.
+	 * The body: the panel's lines from row 5 to g.rows - 3, two rows
+	 * apart (F3, a log, one); its line 0, its keys, on the hint line
+	 * at the foot.  F3 asks for more than the body holds and draws the
+	 * newest that fit; what it scrolls to is marked at the body's foot.
 	 */
 	nl = panel_open == 1 ? F1_LINES : panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
@@ -3608,8 +3753,9 @@ panel_draw(void)
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
 	    panel_open == 6 || panel_open == 7 || panel_open == 9 ? 1 : 2;
-	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
-	    (int)f3.n - (g.rows - 7) : 0;
+	f3_rows = g.rows <= 7 ? 0 : g.rows - 7 < HELPER_LOG_LINES ?
+	    (uint32_t)(g.rows - 7) : HELPER_LOG_LINES;
+	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
 	for (i = 0; i < nl - skip; i++) {
 		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
 		if (raw[0] == '\0')
@@ -3621,6 +3767,8 @@ panel_draw(void)
 		    i == 0 ? PANEL_DIM : PANEL_GREEN, PANEL_BLACK) == 0)
 			panel_drawn = true;
 	}
+	if (panel_open == 3 && f3_ok)
+		panel_more(&g, f3_back + f3_shown() < f3.total, f3_back > 0);
 	panel_graphs(&g, green, dim);
 }
 
@@ -3654,8 +3802,8 @@ f2_tick(void *data)
 	f8_ring();
 	if (panel_open == 2 && f2_open[0] != '\0')
 		f2_proc_sample();
-	if (panel_open == 3)
-		f3_sample();
+	if (panel_open == 3 && f3_end == 0)
+		f3_sample();	/* scrolled back, its page is held */
 	else if (panel_open == 6)
 		f6_images();
 	else if (panel_open == 5)
@@ -3936,6 +4084,8 @@ panel_toggle(int n, bool real)
 			f2_ask[0] = '\0';
 			f2_open[0] = '\0';
 		}
+		if (n == 3 && real && !panel_real)
+			f3_clear();
 		if (n == 6 && real && !panel_real) {
 			f6_sel = 0;
 			f6_open[0] = '\0';
@@ -4002,7 +4152,7 @@ panel_toggle(int n, bool real)
 		f4_sel = 0;
 		break;
 	case 3:
-		f3_sample();
+		f3_clear();
 		break;
 	case 5:
 		f5_sample();
@@ -4053,6 +4203,12 @@ panel_key(xkb_keysym_t sym, bool real)
 			panel_draw();
 			return;
 		}
+		if (panel_open == 3 && f3_typing) {
+			warnx("panel 3: the filter cleared");
+			f3_clear();
+			panel_draw();
+			return;
+		}
 		if (panel_open == 7 && f2_now_ms() < f7_scan_until) {
 			warnx("panel 7: the scan ended");
 			f7_scan_end();
@@ -4084,6 +4240,10 @@ panel_key(xkb_keysym_t sym, bool real)
 	}
 	if (panel_open == 9) {
 		f9_key(sym, real);
+		return;
+	}
+	if (panel_open == 3) {
+		f3_key(sym, real);
 		return;
 	}
 	if (panel_open == 10)
