@@ -112,6 +112,11 @@ CONFIG_I2C_HID_ACPI=y
 CONFIG_HID_MULTITOUCH=y
 CONFIG_HID_ALPS=y
 
+# An Apple keyboard has no PgUp, PgDn, Home or End keys: fn plus an arrow
+# is each, and hid-apple makes them; under hid-generic fn sends nothing
+# and the panels cannot page.
+CONFIG_HID_APPLE=y
+
 # DMA isolation: every device DMA goes through the IOMMU, and an unmap
 # invalidates the IOTLB before it returns.  The signed cmdline cannot be
 # amended (CMDLINE_OVERRIDE, above, and no efivarfs), so the policy is set
