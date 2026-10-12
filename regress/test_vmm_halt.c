@@ -112,7 +112,7 @@ vm_at(struct vm *vm)
 {
 	struct kvm_regs	regs;
 
-	if (vm_create(vm, RAM_SIZE) != 0)
+	if (vm_create(vm, RAM_SIZE, -1) != 0)
 		errx(1, "vm_create");
 	if (arch_vcpu_init(vm) != 0)
 		errx(1, "arch_vcpu_init");

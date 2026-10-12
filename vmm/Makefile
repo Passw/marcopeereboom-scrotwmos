@@ -73,10 +73,18 @@ OBJS += $(B)/timingsafe.o
 # dependency) at the preprocessor: the VMM links no archive and does not
 # gc-sections, so without this it would carry dead signing code.
 SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
-    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
+    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w \
+    -fPIE
 PROG = $(B)/swm-vmm
 
-# A musl build is the dom0's VMM: fully static, and on the brk heap.
+# Static and position independent on every libc: under the monitor the
+# VMM's root is empty, so there is no
+# loader to find, and -static-pie keeps the ASLR plain -static gives up.
+LDFLAGS += -static-pie
+CFLAGS += -fPIE
+READELF ?= readelf
+
+# A musl build is the dom0's VMM, on the brk heap.
 # musl's malloc maps memory, which the filter refuses, and has no
 # mallopt to stop it; the vendored dlmalloc (VENDOR/, brk_malloc.h)
 # replaces it by name.  virtio_fs.c's glibc mallopt pin compiles
@@ -84,13 +92,13 @@ PROG = $(B)/swm-vmm
 # none of this and is the same binary as before.
 MUSL := $(findstring musl,$(shell $(CC) -dumpmachine))
 ifneq ($(MUSL),)
-LDFLAGS += -static
 OBJS += $(B)/brk_malloc.o $(B)/brk_dlmalloc.o
 $(B)/virtio_fs.o: CFLAGS += -include brk_malloc.h
 endif
 # -fno-builtin: this file IS malloc; gcc -O2 would turn its calloc into
 # a call to calloc, that is, to itself.
-BRKVCFLAGS = -I.. -include brk_malloc.h -DBRK_DLMALLOC_TU -fno-builtin -g -O2 -w
+BRKVCFLAGS = -I.. -include brk_malloc.h -DBRK_DLMALLOC_TU -fno-builtin -g -O2 -w \
+    -fPIE
 
 ifeq ($(ARCH),x86_64)
 all: $(PROG)
@@ -99,8 +107,16 @@ all:
 	@echo "vmm: no $(ARCH) backend yet, skipping"
 endif
 
+# A dynamic VMM would fail only at exec, with no loader in its root.
 $(PROG): $(OBJS) | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS)
+	$(CC) $(LDFLAGS) -o $@.tmp $(OBJS) || { rm -f $@.tmp; exit 1; }
+	@command -v $(READELF) > /dev/null || \
+	    { echo "vmm: no $(READELF) to check $@" >&2; rm -f $@.tmp; exit 1; }
+	@! $(READELF) -l $@.tmp | grep -q INTERP && \
+	    ! $(READELF) -d $@.tmp | grep -qE 'NEEDED|TEXTREL' && \
+	    $(READELF) -h $@.tmp | grep -q 'DYN ' || \
+	    { echo "vmm: $@ is not static-pie" >&2; rm -f $@.tmp; exit 1; }
+	mv $@.tmp $@
 
 $(B)/digest_sha256.o: ../lib/libdigest/sha256.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<

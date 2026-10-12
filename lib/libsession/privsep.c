@@ -3863,6 +3863,18 @@ handle_create(int ctl_fd)
 	 * and wipes it inside monitor_image_setup.  The mapping is recorded on ms
 	 * and torn down unconditionally on session exit.
 	 */
+	/*
+	 * A VM is never in the host's netns: there its VMM would see the
+	 * host's sockets in /proc/self/net and reach its abstract unix
+	 * sockets, which no mount namespace hides.  Said here, before
+	 * anything is opened for it; the
+	 * launcher refuses it too.  Only the none driver, unprivileged, runs
+	 * one so.
+	 */
+	if (cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_HOST) {
+		send_error(ctl_fd, "a vm session may not have net=host");
+		goto out_free;
+	}
 	if (cfg.image != NULL &&
 	    monitor_image_setup(ms, &cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);

@@ -42,16 +42,17 @@
  * takes none, and reaches no link but its own: net_uplink.h); a socket
  * the launcher leaked above stdio is the launcher's to close
  * before exec.
- * What it does not hold: that process is the session user's uid in
- * the host's mount namespace, so an escaped guest is that user; it can
- * speak on the descriptors it holds — its disk, the bus socket into
- * the compositor's parser, and on the trunk every session's port --
- * and signal the user's processes.
- * Until LUKS puts a secret through the VMM and the VMM gets a uid
- * and a mount namespace of its own, as containers do, this filter is
- * a fence, not a wall
- * (doc/open-questions.html) — built now so it sits in
- * its right place and is never bolted on later.  Installed with
+ * What holds beside it: the VMM runs as the session's own uid, which
+ * owns no other process, in mount, IPC, UTS and cgroup namespaces of
+ * its own and its netns, its root an empty read-only tmpfs with only
+ * its own subset=pid /proc (lib/libsession/session.c, setup_vmm_root).
+ * It opens no host file by name:
+ * the share's opens stay beneath the share's detached clone, whose
+ * ".." stops at its own root.  What it does not hold: an escaped guest
+ * can speak on the descriptors the VMM holds -- its disk, the bus
+ * socket into the compositor's parser, /dev/kvm, and on the trunk
+ * every session's port.  With the jail this filter is a wall, not a
+ * fence: it is the VMM's whole syscall surface.  Installed with
  * TSYNC: the console's io thread already runs, and a filter that
  * reached the vcpu thread alone would leave the thread that reads
  * the peer outside it.

@@ -20,13 +20,14 @@
 #include <sys/mount.h>	/* the mount API where libc has it; features.h */
 
 /*
- * The new mount API -- open_tree(2), mount_setattr(2), move_mount(2), and
- * struct mount_attr with its MOUNT_ATTR_* and OPEN_TREE_* / MOVE_MOUNT_*
- * flags.  glibc >= 2.36 has the calls in <sys/mount.h>; older glibc and
- * musl do not, so the dom0's musl build had no prototype for them.  On a
- * libc that lacks them, the kernel's <linux/mount.h> has the struct and
- * the flags, and mount_api.c the calls, by syscall(2).  __GLIBC_PREREQ
- * stays nested behind defined(__GLIBC__), as closefrom.h's.
+ * The new mount API -- open_tree(2), mount_setattr(2), move_mount(2),
+ * fsopen(2), fsconfig(2), fsmount(2), and struct mount_attr with its
+ * MOUNT_ATTR_*, OPEN_TREE_*, MOVE_MOUNT_*, FSOPEN_*, FSCONFIG_* and
+ * FSMOUNT_* flags.  glibc >= 2.36 has the calls in <sys/mount.h>; older
+ * glibc and musl do not, so the dom0's musl build had no prototype for
+ * them.  On a libc that lacks them, the kernel's <linux/mount.h> has the
+ * struct and the flags, and mount_api.c the calls, by syscall(2).
+ * __GLIBC_PREREQ stays nested behind defined(__GLIBC__), as closefrom.h's.
  */
 #if defined(__linux__)
 #  if defined(__GLIBC__)
@@ -46,6 +47,9 @@ int	open_tree(int, const char *, unsigned int);
 int	mount_setattr(int, const char *, unsigned int, struct mount_attr *,
 	    size_t);
 int	move_mount(int, const char *, int, const char *, unsigned int);
+int	fsopen(const char *, unsigned int);
+int	fsconfig(int, unsigned int, const char *, const void *, int);
+int	fsmount(int, unsigned int, unsigned int);
 #endif
 
 #endif /* LIBCOMPAT_MOUNT_API_H */

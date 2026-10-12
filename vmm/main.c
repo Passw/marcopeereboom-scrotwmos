@@ -64,7 +64,7 @@
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]
+ *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-u name:uid:gid]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
@@ -99,6 +99,12 @@ _Static_assert(VMM_RAM_SIZE == SESSION_VM_RAM_DEFAULT,
 #include <ctype.h>
 #include <err.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+
+#include <linux/major.h>		/* MISC_MAJOR */
+
+/* /dev/kvm's minor: the kernel's miscdevice.h, which is not uapi. */
+#define KVM_MINOR	232
 
 #include <errno.h>
 #include <fcntl.h>
@@ -189,14 +195,14 @@ struct fdopt {
 
 /*
  * One descriptor option: above stdio — 0..2 are the guest's console
- * and our log — open, read-only when the option only reads, and
- * close-on-exec so it never reaches the verifier's shell.  What the
- * file is stays the device's or the loader's judgement; this judges
- * only that the number names a file at all, before the VMM's own
- * descriptors could reuse it.
+ * and our log — open, opened as the option needs it (mode: O_RDONLY,
+ * O_RDWR, or -1 for either), and close-on-exec so it never reaches the
+ * verifier's shell.  What the file is stays the device's or the
+ * loader's judgement; this judges only that the number names a file at
+ * all, before the VMM's own descriptors could reuse it.
  */
 static void
-fd_option(struct fdopt *o, int fd, const char *opt, int ro)
+fd_option(struct fdopt *o, int fd, const char *opt, int mode)
 {
 	int	fl;
 
@@ -210,8 +216,9 @@ fd_option(struct fdopt *o, int fd, const char *opt, int ro)
 	fl = fcntl(fd, F_GETFL);
 	if (fl == -1 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
 		err(VMM_EXIT_FAILURE, "-%s %d", opt, fd);
-	if (ro && (fl & O_ACCMODE) != O_RDONLY)
-		errx(VMM_EXIT_FAILURE, "-%s %d: not read-only", opt, fd);
+	if (mode != -1 && (fl & O_ACCMODE) != mode)
+		errx(VMM_EXIT_FAILURE, "-%s %d: not %s", opt, fd,
+		    mode == O_RDONLY ? "read-only" : "read-write");
 }
 
 /*
@@ -555,7 +562,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[6];	/* -T, -L: never -n, -s */
+	struct fdopt		 fds[7];	/* fbkiM, then sn or TL */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -565,6 +572,7 @@ main(int argc, char **argv)
 	uint32_t		 share_gid = 0;
 	const char		*peers = NULL;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
+	int			 kvm = -1;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
@@ -596,6 +604,11 @@ main(int argc, char **argv)
 	 */
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(VMM_EXIT_FAILURE, "PR_SET_DUMPABLE");
+	/*
+	 * Exec'd by descriptor (the launcher's execveat), a kernel before
+	 * 6.14 names us "N", the descriptor's number: say who we are.
+	 */
+	(void)prctl(PR_SET_NAME, "swm-vmm", 0, 0, 0);
 	(void)setvbuf(stderr, logbuf, _IOLBF, sizeof(logbuf));
 	serial_start();
 	/*
@@ -610,7 +623,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:D:d:F:f:g:I:i:K:k:L:m:N:n:P:S:s:T:t:u:")) != -1) {
+	    "b:D:d:F:f:g:I:i:K:k:L:M:m:N:n:P:S:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -633,6 +646,9 @@ main(int argc, char **argv)
 			break;
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
+			break;
+		case 'M':
+			kvm = parse_num(optarg, 0, "M");
 			break;
 		case 'm':
 			ram = parse_bytes(optarg, "m");
@@ -693,7 +709,8 @@ main(int argc, char **argv)
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
-			    " [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]"
+			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
+			    " [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]]]");
 		}
@@ -747,21 +764,33 @@ main(int argc, char **argv)
 	/* Every descriptor option, before anything is opened. */
 	nfd = 0;
 	if (bus >= 0)
-		fd_option(&fds[nfd++], bus, "f", 0);
+		fd_option(&fds[nfd++], bus, "f", -1);
 	if (disk >= 0)
-		fd_option(&fds[nfd++], disk, "b", 0);
+		fd_option(&fds[nfd++], disk, "b", -1);
 	if (kernel >= 0)
-		fd_option(&fds[nfd++], kernel, "k", 1);
+		fd_option(&fds[nfd++], kernel, "k", O_RDONLY);
 	if (initrd >= 0)
-		fd_option(&fds[nfd++], initrd, "i", 1);
+		fd_option(&fds[nfd++], initrd, "i", O_RDONLY);
 	if (share >= 0)
-		fd_option(&fds[nfd++], share, "s", 0);
+		fd_option(&fds[nfd++], share, "s", -1);
 	if (net >= 0)
-		fd_option(&fds[nfd++], net, "n", 0);
+		fd_option(&fds[nfd++], net, "n", -1);
 	if (ctl >= 0)
-		fd_option(&fds[nfd++], ctl, "T", 0);
+		fd_option(&fds[nfd++], ctl, "T", -1);
 	if (upl >= 0)
-		fd_option(&fds[nfd++], upl, "L", 0);
+		fd_option(&fds[nfd++], upl, "L", -1);
+	/*
+	 * /dev/kvm, opened by the launcher: under the monitor the VMM's root
+	 * has no /dev.  The kvm device and nothing else, read-write.
+	 */
+	if (kvm >= 0) {
+		fd_option(&fds[nfd], kvm, "M", O_RDWR);
+		if (!S_ISCHR(fds[nfd].st.st_mode) ||
+		    major(fds[nfd].st.st_rdev) != MISC_MAJOR ||
+		    minor(fds[nfd].st.st_rdev) != KVM_MINOR)
+			errx(VMM_EXIT_FAILURE, "-M %d: not /dev/kvm", kvm);
+		nfd++;
+	}
 	fd_distinct(fds, nfd);
 
 	/*
@@ -786,7 +815,7 @@ main(int argc, char **argv)
 			err(VMM_EXIT_FAILURE, "open %s", blob);
 		expect = hash;
 	}
-	if (vm_create(&vm, ram) != 0)
+	if (vm_create(&vm, ram, kvm) != 0)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */

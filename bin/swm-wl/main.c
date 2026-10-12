@@ -9361,7 +9361,6 @@ dom0_set_hostname(void)
 static void
 dom0_pid1_bringup(void)
 {
-	struct group	*gr;
 	struct passwd	*pw;
 	struct statvfs	 sv;
 	char		 buf[32];
@@ -9398,17 +9397,10 @@ dom0_pid1_bringup(void)
 	 */
 	(void)device_gpu_hold("/sys", "/proc/iomem");
 	/*
-	 * /dev/kvm: devtmpfs makes it root 0600, and no udev runs here to
-	 * give it to the kvm group.  A VM session's VMM runs as its own uid
-	 * and keeps exactly the kvm group (session.c child_exec), so do what
-	 * udev does: root:kvm 0660.  No kvm group, or no /dev/kvm (a CPU
-	 * without it), leaves the node as the kernel made it, and a VM
-	 * fails closed at open.
+	 * /dev/kvm stays as devtmpfs makes it, root 0600: the monitor opens
+	 * it for each VMM and hands it over (-M), and no VMM is in a kvm
+	 * group (session.c child_exec).
 	 */
-	if ((gr = getgrnam("kvm")) != NULL &&
-	    (chown("/dev/kvm", 0, gr->gr_gid) != 0 ||
-	    chmod("/dev/kvm", 0660) != 0) && errno != ENOENT)
-		warn("dom0 init: /dev/kvm");
 	/* Not nodev: the monitor makes its dm-crypt nodes under /run
 	 * (MONITOR_IMAGE_NODE_DIR) and mounts through them; only root can
 	 * make a node, and root is the trusted base. */

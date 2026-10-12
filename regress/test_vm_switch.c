@@ -68,61 +68,62 @@
  *   9  :708  run1   the control pair; the trunk's five sockets
  *  10  :730  run1   the trunk's bus: trunk and compositor alone
  *  11  :743  run1   not dumpable, with its control
- *  12-15 :762 run1  the probe: nat=R, gw/wh T124, x T124, lan T124
- *  16  :797  run1   the MACs
- *  17-18 :811 run1  the second's probe: nat=R, gw and x T124
- *  19  :845  run1   swm_net= on the trunk's cmdline alone
- *  20  :862  run1   the uplink left the host's netns
- *  21  :869  run1   the lease
- *  22  :876  run1   the lease present with the link's MAC
- *  23  :882  run1   the trunk stopped, the lease silent
- *  24  :891  run1   8 MiB counted; its host saw the lease
- *  25  :905  run1   net_dns on the cmdline and used; resolv bound
- *  26  :914  run1   a client resolves through its gateway
- *  27  :926  run1   a linked resolv.conf
- *  28  :936  run1   a LAN host through the lease: T124 both
- *  29  :947  run1   the uplink socket: monitor and trunk alone
- *  30  :955  run1   the conntrack table fits
- *  31  :988  run1   net_ntp asked
- *  32  :999  run1   one 181 s STEP taken, none refused
- *  33  :1011 run1   an OFFSET clamped, none taken whole
- *  34  :1029 run1   a bad lease refused
- *  35  :1049 run1   no server, then a lease
- *  36  :1064 run1   swm-ntp on net_ntp again
- *  37  :1074 run1   a released port's end held by none
- *  38  :1089 run1   held, then DROPPED
- *  39  :1104 run1   down, then flushed
- *  40  :1114 run1   the first client still reaches out
- *  41  :1125 run1   a new trunk takes the live port
- *  42  :1146 run1   the same uplink socket, a lease again
- *  43  :1157 run1   after the restart: tag 2 alone
- *  44  :1168 run1   the new trunk's sockets
- *  45  :1188 run1   the client through the new trunk
- *  46  :1198 run1   the agent took the plan alone
- *  47  :1208 run1   the trunk stopped: the slot held
- *  48  :1226 run1   a DROPPED read late, before the deadline
- *  49  :1252 run1   the monitor gone, the trunk gone
- *  50  :1274 run2   a socket stdio: the trunk takes its port
- *  51  :1350 run2   the trunk's stdio /dev/null; a client lent the socket
- *  52  :1368 run2   no uplink: the gateway, nothing past
- *  53  :1379 run2   the trunk stopped: the slot held
- *  54  :1388 run2   no DROPPED by the deadline: killed, said, freed
- *  55  :1402 run2   the lease's time server asked by no one
- *  56-57    rows4a  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
+ *  12  :1730 run1   each VMM in an empty root of its own
+ *  13-16 :762 run1  the probe: nat=R, gw/wh T124, x T124, lan T124
+ *  17  :797  run1   the MACs
+ *  18-19 :811 run1  the second's probe: nat=R, gw and x T124
+ *  20  :845  run1   swm_net= on the trunk's cmdline alone
+ *  21  :862  run1   the uplink left the host's netns
+ *  22  :869  run1   the lease
+ *  23  :876  run1   the lease present with the link's MAC
+ *  24  :882  run1   the trunk stopped, the lease silent
+ *  25  :891  run1   8 MiB counted; its host saw the lease
+ *  26  :905  run1   net_dns on the cmdline and used; resolv bound
+ *  27  :914  run1   a client resolves through its gateway
+ *  28  :926  run1   a linked resolv.conf
+ *  29  :936  run1   a LAN host through the lease: T124 both
+ *  30  :947  run1   the uplink socket: monitor and trunk alone
+ *  31  :955  run1   the conntrack table fits
+ *  32  :988  run1   net_ntp asked
+ *  33  :999  run1   one 181 s STEP taken, none refused
+ *  34  :1011 run1   an OFFSET clamped, none taken whole
+ *  35  :1029 run1   a bad lease refused
+ *  36  :1049 run1   no server, then a lease
+ *  37  :1064 run1   swm-ntp on net_ntp again
+ *  38  :1074 run1   a released port's end held by none
+ *  39  :1089 run1   held, then DROPPED
+ *  40  :1104 run1   down, then flushed
+ *  41  :1114 run1   the first client still reaches out
+ *  42  :1125 run1   a new trunk takes the live port
+ *  43  :1146 run1   the same uplink socket, a lease again
+ *  44  :1157 run1   after the restart: tag 2 alone
+ *  45  :1168 run1   the new trunk's sockets
+ *  46  :1188 run1   the client through the new trunk
+ *  47  :1198 run1   the agent took the plan alone
+ *  48  :1208 run1   the trunk stopped: the slot held
+ *  49  :1226 run1   a DROPPED read late, before the deadline
+ *  50  :1252 run1   the monitor gone, the trunk gone
+ *  51  :1274 run2   a socket stdio: the trunk takes its port
+ *  52  :1350 run2   the trunk's stdio /dev/null; a client lent the socket
+ *  53  :1368 run2   no uplink: the gateway, nothing past
+ *  54  :1379 run2   the trunk stopped: the slot held
+ *  55  :1388 run2   no DROPPED by the deadline: killed, said, freed
+ *  56  :1402 run2   the lease's time server asked by no one
+ *  57-58    rows4a  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
  *                   run 2's deadline
- *  58-77    run3    stage 4
- *  78       run4    a nat container on the switch, as tag 2, said
- *  79       run4    the monitor's tap and the trunk's tun fd: one file
- *  80       run4    its probe: nat=R, gw, the VM, the LAN T124; witness
- *  81       run4    the VM's probe of the container: T124
- *  82       run4    its resolver its gateway, read-only; a name resolved
- *  83       run4    its uid, no caps, its own netns
- *  84       run4    a new trunk takes the tap; the container out again
- *  85       run4    its end: held, DROPPED, down, flushed; no tun fd left
- *  86       run4    no net_ntp: the lease's time server; dom0 one STEP
- *  87       run5    no net VM: said, no network
- *  88       run5    no port, no trunk, no swmc link
- *  89       run5    its probe fails at once
+ *  59-78    run3    stage 4
+ *  79       run4    a nat container on the switch, as tag 2, said
+ *  80       run4    the monitor's tap and the trunk's tun fd: one file
+ *  81       run4    its probe: nat=R, gw, the VM, the LAN T124; witness
+ *  82       run4    the VM's probe of the container: T124
+ *  83       run4    its resolver its gateway, read-only; a name resolved
+ *  84       run4    its uid, no caps, its own netns
+ *  85       run4    a new trunk takes the tap; the container out again
+ *  86       run4    its end: held, DROPPED, down, flushed; no tun fd left
+ *  87       run4    no net_ntp: the lease's time server; dom0 one STEP
+ *  88       run5    no net VM: said, no network
+ *  89       run5    no port, no trunk, no swmc link
+ *  90       run5    its probe fails at once
  *
  * A baseline the shell took as a count is here a byte offset taken at the
  * same point; a wait is for a match past it.
@@ -173,12 +174,12 @@
 #include "vmsw_re.h"
 #include "root_store.h"
 
-#define PLAN		89
-#define PLAN_RUN1	49		/* rows 1-49 */
-#define PLAN_RUN2	6		/* rows 50-55 */
-#define PLAN_S4		20		/* rows 58-77 */
-#define PLAN_RUN4	9		/* rows 78-86 */
-#define PLAN_RUN5	3		/* rows 87-89 */
+#define PLAN		90
+#define PLAN_RUN1	50		/* rows 1-50 */
+#define PLAN_RUN2	6		/* rows 51-56 */
+#define PLAN_S4		20		/* rows 59-78 */
+#define PLAN_RUN4	9		/* rows 79-87 */
+#define PLAN_RUN5	3		/* rows 88-90 */
 
 #define NO		"vmnone"
 #define NO_UID		500002
@@ -344,6 +345,48 @@ stop_check(void)
 		fflush(stdout);
 		_exit(1);
 	}
+}
+
+/*
+ * A VMM's jail from outside, as root: its mount namespace not ours, its
+ * root's names exactly "proc", and two mounts, the root and its proc.  1
+ * jailed, 0 not, -1 unreadable.
+ */
+static int
+vmm_jailed(pid_t pid)
+{
+	struct dirent	*de;
+	DIR		*d;
+	FILE		*f;
+	char		 path[64], a[64], b[64], line[512];
+	ssize_t		 n, m;
+	int		 names = 0, onlyproc = 1, mounts = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/ns/mnt", (int)pid);
+	n = readlink(path, a, sizeof(a) - 1);
+	m = readlink("/proc/self/ns/mnt", b, sizeof(b) - 1);
+	if (n <= 0 || m <= 0)
+		return (-1);
+	a[n] = b[m] = '\0';
+	(void)snprintf(path, sizeof(path), "/proc/%d/root", (int)pid);
+	if ((d = opendir(path)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0)
+			continue;
+		names++;
+		if (strcmp(de->d_name, "proc") != 0)
+			onlyproc = 0;
+	}
+	(void)closedir(d);
+	(void)snprintf(path, sizeof(path), "/proc/%d/mountinfo", (int)pid);
+	if ((f = fopen(path, "r")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		mounts++;
+	(void)fclose(f);
+	return (strcmp(a, b) != 0 && names == 1 && onlyproc && mounts == 2);
 }
 
 /* The next row: a marker in the running log, so a reader lines them up. */
@@ -1448,7 +1491,7 @@ changes_of(const char *line)
 
 /*
  * Run 1: the none VM and two switch clients, the uplink and its servers:
- * rows 1-49.
+ * rows 1-50.
  */
 static void
 run1(void)
@@ -1701,6 +1744,23 @@ run1(void)
 			tally_detail("ids: trunk %d client %d; a peer of each "
 			    "read: %d %d; the VMM read: %d %d (1 read, 0 "
 			    "EACCES, -1 other)", idt, idv, ct, cv, rt, rv);
+	}
+
+	/*
+	 * Jailed: the trunk and a client
+	 * VMM each in a mount namespace not the host's, its root holding
+	 * proc and nothing else.  The trunk is a different launch shape --
+	 * no share, its uplink -- so both.
+	 */
+	row();
+	{
+		int	jt = vmm_jailed(tpid), jv = vmm_jailed(vpid);
+
+		if (!tally_check(jt == 1 && jv == 1,
+		    "the trunk and a client VMM each in an empty root of its "
+		    "own"))
+			tally_detail("jailed: trunk %d client %d (1 yes, 0 no, "
+			    "-1 unreadable)", jt, jv);
 	}
 
 	/*
@@ -2222,7 +2282,7 @@ run1(void)
  * Run 2: a monitor whose stdio is a socket, as under a journal: the trunk
  * it starts has /dev/null there, as its VMM refuses a socket; a client VM
  * is lent the socket.  One switch client, under vm_wire_test -0, which
- * relays the socket to this run's log: rows 50-55.
+ * relays the socket to this run's log: rows 51-56.
  */
 static int
 run2(void)
@@ -2495,7 +2555,7 @@ taken_as(const char *line, const char *name)
  * Run 3, the uplink's own: one switch client, a new uplink and its servers,
  * every limiter fresh -- the carrier's lines, the net VM's edges
  * and INIT-REBOOT, the uplink gone and taken again by its pin, and
- * another NIC under its name: rows 58-77.  Each leg's evidence is
+ * another NIC under its name: rows 59-78.  Each leg's evidence is
  * read from an offset taken at its start.
  */
 static void
@@ -3047,7 +3107,7 @@ port_tag(const char *name)
  * Run 4, stage 5's container on the switch: one switch VM, the control,
  * and a nat container, its tap its port -- the monitor's fd, the trunk's
  * the same open file; out through the NAT and nothing else; what it is;
- * a trunk restart; its end; the lease's time server: rows 78-86.
+ * a trunk restart; its end; the lease's time server: rows 79-87.
  */
 static void
 run4(void)
@@ -3233,7 +3293,7 @@ out:
 
 /*
  * Run 5: no net_uplink, a nat container alone.  No net VM routes it, so
- * it has no network, said -- never the dom0's tap: rows 87-89.
+ * it has no network, said -- never the dom0's tap: rows 88-90.
  */
 static void
 run5(void)
@@ -3588,7 +3648,7 @@ run(void *arg)
 	stop_check();
 	if (access(V.wiretest, X_OK) != 0) {
 		tally_skip_note(PLAN_RUN2 + 1, "vm_wire_test not built (make "
-		    "check-kernel builds it): rows 50-55 and 4a's second");
+		    "check-kernel builds it): rows 51-56 and 4a's second");
 		V.row += PLAN_RUN2;
 		rows4a(0);
 		V.row++;		/* 4a's second, skipped */

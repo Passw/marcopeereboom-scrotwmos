@@ -98,6 +98,16 @@ container_init(void)
 static pid_t
 container_create(struct session_config *cfg)
 {
+	/*
+	 * A VM is the monitor's to launch: it opens the guest's files and
+	 * /dev/kvm (session_vm_files_open), which this driver never does, and
+	 * a VMM in its empty root has no other way to them.
+	 */
+	if (cfg->kind == SESSION_KIND_VM) {
+		warnx("driver-container: a vm session is the monitor's to "
+		    "launch");
+		return (-1);
+	}
 	return (session_launch(cfg));
 }
 

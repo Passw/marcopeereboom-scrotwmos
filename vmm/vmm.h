@@ -261,7 +261,7 @@ _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
     "the framebuffer wraps the address space");
 
 /* kvm.c — arch-independent KVM plumbing. */
-int	vm_create(struct vm *vm, size_t ram_size);
+int	vm_create(struct vm *vm, size_t ram_size, int kvm_fd);
 /* The shared pixel window; -1 if it could not be made. */
 int	vm_fb(struct vm *vm);
 /* Returns a VMM_EXIT_* code, or -1 when the VMM itself failed. */

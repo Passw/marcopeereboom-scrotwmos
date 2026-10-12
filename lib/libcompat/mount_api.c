@@ -43,4 +43,23 @@ move_mount(int from_dfd, const char *from, int to_dfd, const char *to,
 	    flags));
 }
 
+int
+fsopen(const char *fsname, unsigned int flags)
+{
+	return ((int)syscall(SYS_fsopen, fsname, flags));
+}
+
+int
+fsconfig(int fd, unsigned int cmd, const char *key, const void *value,
+    int aux)
+{
+	return ((int)syscall(SYS_fsconfig, fd, cmd, key, value, aux));
+}
+
+int
+fsmount(int fd, unsigned int flags, unsigned int attr_flags)
+{
+	return ((int)syscall(SYS_fsmount, fd, flags, attr_flags));
+}
+
 #endif /* SWM_NEED_MOUNT_API */

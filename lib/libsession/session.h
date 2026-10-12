@@ -291,11 +291,11 @@ int	session_store_stamp(int dirfd);
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	28
+#define SESSION_ARGV_MAX	30
 #define SESSION_ARGBUF_MAX	192
 /* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
- * and the trunk's uplink. */
-#define SESSION_KEEP_MAX	7
+ * the trunk's uplink, /dev/kvm, and a VMM's own binary (child_exec). */
+#define SESSION_KEEP_MAX	9
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
@@ -320,6 +320,7 @@ int	session_store_stamp(int dirfd);
 #define SESSION_EXIT_SECCOMP	119	/* seccomp filter install failed */
 #define SESSION_EXIT_NET	120	/* the network's bring-up failed */
 #define SESSION_EXIT_PDEATH	121	/* parent-death signal refused */
+#define SESSION_EXIT_RLIMIT	122	/* a resource limit refused */
 #define SESSION_EXIT_EXEC	127	/* execve(2) failed */
 
 const char	*session_exit_str(int code);
@@ -417,6 +418,7 @@ struct session_config {
 	int			 kernel_fd;
 	int			 initrd_fd;
 	int			 disk_fd;
+	int			 kvm_fd;	/* /dev/kvm, handed over (-M) */
 	char			 kernel_hash[SESSION_HASH_MAX];
 	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */
@@ -488,10 +490,10 @@ struct session_config {
 	/*
 	 * The session's own uid (session_uid): the identity its userland
 	 * runs as.  A container runs as it on the host now (run_uid ==
-	 * session_uid); a vm's guest runs as it inside, while the vm's
-	 * host-side VMM still runs as the compositor until the volume is
-	 * owned by it.  The monitor derives run_uid from it
-	 * (session_runs_as_own_uid).  0 = unset.
+	 * session_uid); a vm's guest runs as it inside, and the vm's
+	 * host-side VMM runs as it too, in a jail of its own (child_setup).
+	 * The monitor derives run_uid from it (session_runs_as_own_uid).
+	 * 0 = unset.
 	 */
 	uid_t			 session_uid;
 
@@ -552,8 +554,8 @@ int	session_uid_ok(uid_t uid, int kind, const uid_t *taken,
 
 /*
  * Does this session run as its own session_uid?  True for a container
- * with a session_uid; false for a plain daemon and (for now) a vm,
- * which run as the compositor.  The monitor derives run_uid from this.
+ * or a vm with a session_uid; false for a plain daemon, which runs as
+ * the compositor.  The monitor derives run_uid from this.
  */
 int	session_runs_as_own_uid(int kind, uid_t session_uid);
 
@@ -709,14 +711,17 @@ const char	*session_id_real(uid_t id);
 uint64_t	session_backoff(unsigned *fails, uint64_t base, uint64_t max);
 
 /*
- * Whether the session daemon at path is safe to exec: 0 if it is a
- * regular file with no setuid/setgid bit, -1 otherwise (a symlink is
- * refused too, via O_NOFOLLOW).  A VM's daemon runs on the host fs with
- * no nosuid mount under it, so a setuid-root daemon_path would regain
- * root across the flip; this is the gate.  The caller execve()s the
- * path when this returns 0.  Exposed for tests.
+ * The session daemon at path, opened O_PATH|O_NOFOLLOW|O_CLOEXEC and
+ * checked on that descriptor: a regular file with no setuid/setgid bit
+ * (a symlink is refused by O_NOFOLLOW).  Returns the descriptor, or -1.
+ * A VM's daemon runs from the host's tree, which no nosuid mount covers,
+ * so a setuid-root daemon_path would regain root across the identity
+ * flip; this is the gate.  A VM execs this very descriptor (execveat,
+ * AT_EMPTY_PATH: its root holds no file to exec by name); a container
+ * closes it and execs the path inside its nosuid root.  Exposed for
+ * tests.
  */
-int	session_exec_ok(const char *path);
+int	session_exec_open(const char *path);
 
 /*
  * Open and validate share_dir as the monitor (O_PATH, a directory,

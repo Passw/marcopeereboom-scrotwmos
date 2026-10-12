@@ -139,7 +139,7 @@ $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
@@ -462,8 +462,16 @@ $(B)/secprobe: secprobe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ secprobe.c
 
 # A daemon that ignores TERM: the KILL escalation's only real target.
-$(B)/ignore_term: ignore_term.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ ignore_term.c
+# Static: test_session's vm_pdeathsig runs it as a VMM, in a VMM's empty
+# root, where there is no loader (and remade when this rule changes: a
+# dynamic copy fails there only at exec).
+$(B)/ignore_term: ignore_term.c Makefile | $(B)
+	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ ignore_term.c
+
+# A VMM's jail seen from inside (test_session's vm_jail): run as a VMM, in
+# a VMM's empty root, so static too.
+$(B)/vmjail_probe: vmjail_probe.c Makefile | $(B)
+	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ vmjail_probe.c
 
 # A daemon that handshakes then writes junk: drives the compositor's
 # recv-error funnel, the path a clean crash (HANGUP) never takes.

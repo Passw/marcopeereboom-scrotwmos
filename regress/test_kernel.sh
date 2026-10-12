@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and sixty-eight over swm-vmm; the qemu boot leg (hello plus
+# verifier) and seventy over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
 # in where swm-vmm cannot run.
-PLAN=$((75 + (1 - VMM_OK) * 3))
+PLAN=$((77 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -279,7 +279,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 63
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 65
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -775,6 +775,28 @@ else
 	else
 		tail -2 "$WORK/vmm-stdio.log" | sed 's/^/    /'
 		fail "stdin was refused for the wrong reason"
+	fi
+
+	# /dev/kvm by descriptor (-M), as the monitor hands it to a VMM
+	# whose root has no /dev: the kvm device, read-write, and nothing
+	# else.  Without -M (every other leg here) the VMM opens it itself.
+	if timeout 30 "$VMM" -M 9 -k 8 -t 1 8< "$OUT/$BLOB" 9<> /dev/null \
+	    < /dev/null > "$WORK/vmm-M-file.log" 2>&1; then
+		fail "swm-vmm accepted another device as /dev/kvm"
+	elif grep -q 'not /dev/kvm' "$WORK/vmm-M-file.log"; then
+		pass "swm-vmm refuses -M on a descriptor that is not /dev/kvm"
+	else
+		tail -2 "$WORK/vmm-M-file.log" | sed 's/^/    /'
+		fail "-M on another device was refused for the wrong reason"
+	fi
+	timeout 30 "$VMM" -M 9 -k 8 -t 2 8< "$OUT/$BLOB" 9<> /dev/kvm \
+	    < /dev/null > "$WORK/vmm-M.out" 2> "$WORK/vmm-M.log"
+	if grep -q 'booting kernel fd 8' "$WORK/vmm-M.log" &&
+	    ! grep -q 'vm setup failed' "$WORK/vmm-M.log"; then
+		pass "swm-vmm boots on the /dev/kvm it was handed (-M)"
+	else
+		tail -3 "$WORK/vmm-M.log" | sed 's/^/    /'
+		fail "swm-vmm did not boot on its -M descriptor"
 	fi
 
 	# A kernel that crashes: a bzImage whose payload is ud2, with the

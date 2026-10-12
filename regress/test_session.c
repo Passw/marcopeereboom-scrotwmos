@@ -43,6 +43,7 @@
 #include <pwd.h>
 #include <poll.h>
 #include <sched.h>
+#include <sys/sysmacros.h>
 #include <sys/mount.h>
 #include <signal.h>
 #include <stdio.h>
@@ -319,6 +320,9 @@ test_vm_files_open(void)
 	int			fd, before;
 
 	tests_run++;
+	/* The opener hands every VM /dev/kvm (vm_files_kvm tests that). */
+	if (access("/dev/kvm", R_OK | W_OK) != 0)
+		SKIP("vm files: no /dev/kvm to open");
 	if (mkdtemp(dir) == NULL) {
 		printf("  mkdtemp: %s\n", strerror(errno));
 		FAIL("vm files: mkdtemp");
@@ -529,6 +533,8 @@ test_blob(void)
 	int			before, fd;
 
 	tests_run++;
+	if (access("/dev/kvm", R_OK | W_OK) != 0)
+		SKIP("blob: no /dev/kvm, which the opener opens first");
 
 	/*
 	 * The verifier now checks a real signify signature over the index,
@@ -1590,11 +1596,12 @@ test_backoff(void)
 }
 
 /*
- * The exec gate (session_exec_ok): a session daemon must be a plain
+ * The exec gate (session_exec_open): a session daemon must be a plain
  * regular file with no setuid/setgid bit, reached with no final-symlink
  * follow.  A compositor that named a setuid-root binary as daemon_path
- * would regain root across the flip; this refuses it.  Testable as one
- * uid: the owner may set the setuid bit on its own file.
+ * would regain root across the flip; this refuses it.  What it returns is
+ * the file it checked, close-on-exec: a VM execs that descriptor.
+ * Testable as one uid: the owner may set the setuid bit on its own file.
  */
 static void
 test_exec_open(void)
@@ -1613,26 +1620,39 @@ test_exec_open(void)
 	    write_file(suid, "#!/bin/sh\n", 0755) != 0)
 		FAIL("exec: write files");
 
-	/* A plain regular executable is accepted. */
-	ASSERT(session_exec_ok(plain) == 0, "exec: a plain regular file is ok");
+	/* A plain regular executable is accepted, as the file checked. */
+	{
+		struct stat	a, b;
+		int		fd;
+
+		fd = session_exec_open(plain);
+		ASSERT(fd >= 0, "exec: a plain regular file is ok");
+		ASSERT(fd >= 0 && fstat(fd, &a) == 0 && stat(plain, &b) == 0 &&
+		    a.st_dev == b.st_dev && a.st_ino == b.st_ino,
+		    "exec: the descriptor is the file checked");
+		ASSERT(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
+		    "exec: the descriptor is close-on-exec");
+		if (fd >= 0)
+			(void)close(fd);
+	}
 
 	/* A setuid file is refused -- the whole point. */
 	if (chmod(suid, 04755) != 0)
 		FAIL("exec: chmod setuid");
-	ASSERT(session_exec_ok(suid) == -1,
+	ASSERT(session_exec_open(suid) == -1,
 	    "exec: a setuid daemon_path is refused");
 
 	/* A symlink to a good file is refused (O_NOFOLLOW). */
 	if (symlink(plain, link) != 0)
 		FAIL("exec: symlink");
-	ASSERT(session_exec_ok(link) == -1,
+	ASSERT(session_exec_open(link) == -1,
 	    "exec: a symlinked daemon_path is refused");
 
 	/* A directory and a missing path are refused. */
 	if (mkdir(sub, 0755) != 0)
 		FAIL("exec: mkdir");
-	ASSERT(session_exec_ok(sub) == -1, "exec: a directory is refused");
-	ASSERT(session_exec_ok("/nonexistent/daemon") == -1,
+	ASSERT(session_exec_open(sub) == -1, "exec: a directory is refused");
+	ASSERT(session_exec_open("/nonexistent/daemon") == -1,
 	    "exec: a missing daemon_path is refused");
 
 	unlink(plain);
@@ -2439,14 +2459,19 @@ test_bus_argv(void)
 	cfg.net_dns = 0;
 	cfg.net_ntp_n = 0;
 
-	/* Every kept descriptor at once is the most the keep set holds. */
+	/*
+	 * Every kept descriptor at once is the most the keep set holds, but
+	 * one: child_exec adds a VMM's own binary.
+	 */
 	cfg.share = 1;
 	cfg.share_fd = 11;
-	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX,
-	    "bus fds: the bus, three files, a share, a NIC and an uplink "
-	    "fill the set");
+	cfg.kvm_fd = 12;
+	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 1,
+	    "bus fds: the bus, three files, /dev/kvm, a share, a NIC and an "
+	    "uplink fill the set but the binary's place");
 	cfg.share = 0;
 	cfg.share_fd = 0;
+	cfg.kvm_fd = 0;
 
 	/* An uplink is the trunk's alone: a switch vm is given none. */
 	cfg.net = SESSION_NET_SWITCH;
@@ -6343,6 +6368,256 @@ test_pdeathsig_cascade(void)
 }
 
 /*
+ * /dev/kvm by descriptor: the opener hands every VM the kvm device, read
+ * and write, close-on-exec, above stdio; the bus argv names it -M, the
+ * keep set holds it, and close lets it go.  And with no /dev/kvm -- a
+ * mount namespace of our own with an empty /dev, as root -- the open fails
+ * with the reason and leaves nothing open.
+ */
+static void
+test_vm_files_kvm(void)
+{
+	struct session_config	 cfg;
+	struct stat		 st;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			 errbuf[256], num[16];
+	char			 kernel[] = "/tmp/vmkvm-XXXXXX";
+	int			 keep[SESSION_KEEP_MAX], before, i, n, found;
+	int			 status, kfd;
+	pid_t			 pid;
+
+	TEST(vm_files_kvm);
+	if (access("/dev/kvm", R_OK | W_OK) != 0)
+		SKIP("no /dev/kvm to open");
+	/* A kernel of its own: none named means the signed blob's lookup. */
+	if ((kfd = mkstemp(kernel)) == -1 || write(kfd, "k", 1) != 1 ||
+	    close(kfd) != 0)
+		FAIL("a kernel file");
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = kernel;
+	before = open_fds();
+	errbuf[0] = '\0';
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+	ASSERT(cfg.kvm_fd > 2 && fstat(cfg.kvm_fd, &st) == 0 &&
+	    S_ISCHR(st.st_mode) && major(st.st_rdev) == 10 &&
+	    minor(st.st_rdev) == 232, "the kvm fd is /dev/kvm, above stdio");
+	ASSERT((fcntl(cfg.kvm_fd, F_GETFL) & O_ACCMODE) == O_RDWR &&
+	    (fcntl(cfg.kvm_fd, F_GETFD) & FD_CLOEXEC) != 0,
+	    "the kvm fd is read-write and close-on-exec");
+	cfg.bus_fd = -1;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0, "bus argv");
+	(void)snprintf(num, sizeof(num), "%d", cfg.kvm_fd);
+	for (found = 0, i = 0; argv[i] != NULL && argv[i + 1] != NULL; i++)
+		if (strcmp(argv[i], "-M") == 0 && strcmp(argv[i + 1], num) == 0)
+			found = 1;
+	ASSERT(found, "the bus argv says -M and the kvm fd");
+	n = session_bus_fds(&cfg, keep);
+	for (found = 0, i = 0; i < n; i++)
+		if (keep[i] == cfg.kvm_fd)
+			found = 1;
+	ASSERT(found, "the keep set holds the kvm fd");
+	session_vm_files_close(&cfg);
+	ASSERT(cfg.kvm_fd == 0 && open_fds() == before,
+	    "close lets the kvm fd go");
+
+	if (!have_cap_sys_admin()) {
+		(void)unlink(kernel);
+		PASS();
+	}
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		if (unshare(CLONE_NEWNS) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    mount("tmpfs", "/dev", "tmpfs", 0, "size=4k") != 0)
+			_exit(2);
+		default_config(&cfg);
+		cfg.rootfs = "/";
+		cfg.kind = SESSION_KIND_VM;
+		cfg.kernel_path = kernel;
+		before = open_fds();
+		n = session_vm_files_open(&cfg, errbuf, sizeof(errbuf));
+		_exit(n == -1 && strstr(errbuf, "/dev/kvm") != NULL &&
+		    cfg.kvm_fd == 0 && open_fds() == before ? 0 : 1);
+	}
+	(void)unlink(kernel);
+	ASSERT(pid > 0 && waitpid(pid, &status, 0) == pid &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "no /dev/kvm: refused with the reason, nothing left open");
+	PASS();
+}
+
+/*
+ * A VMM's jail from inside: a VM-kind
+ * session whose daemon is vmjail_probe, with a share, /dev/kvm and a
+ * session uid, reports what an escaped guest would find -- the root holds
+ * only proc, /proc only itself, no host file by name, the share's ".."
+ * stays at the share's root, nothing open but what its options name --
+ * and its namespaces, which must not be ours.  Each fails on a launcher
+ * that leaves the VMM in the host's mount namespace.
+ */
+static void
+test_vm_jail(void)
+{
+	struct session_config	 cfg;
+	char			 helper[PATH_MAX], pub[64], sdir[64], buf[4096];
+	char			 line[256], errbuf[256], mine[128], key[64];
+	const char		*why = NULL;
+	char			*p, *nl;
+	struct pollfd		 pfd;
+	size_t			 off = 0;
+	ssize_t			 n;
+	pid_t			 pid = -1;
+	int			 bus = -1, status, oks = 0, bads = 0, nss = 0;
+	int			 end = 0, in = -1, o = -1;
+
+	TEST(vm_jail);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	if (access("/dev/kvm", R_OK | W_OK) != 0)
+		SKIP("no /dev/kvm");
+	n = readlink("/proc/self/exe", helper, sizeof(helper) - 1);
+	ASSERT(n > 0, "readlink self");
+	helper[n] = '\0';
+	*strrchr(helper, '/') = '\0';
+	ASSERT(strlcat(helper, "/vmjail_probe", sizeof(helper)) <
+	    sizeof(helper), "probe path");
+	if (access(helper, X_OK) != 0)
+		SKIP("vmjail_probe not built");
+
+	/*
+	 * World-traversable copies: the session uid execs and shares them.
+	 * From here every way out goes through out:, which takes them back.
+	 */
+	(void)snprintf(pub, sizeof(pub), "/tmp/vmjail-probe.%d", (int)getpid());
+	(void)snprintf(sdir, sizeof(sdir), "/tmp/vmjail-share.%d",
+	    (int)getpid());
+	(void)session_cleanup("vmjail");
+	default_config(&cfg);
+	if ((in = open(helper, O_RDONLY)) == -1 ||
+	    (o = open(pub, O_WRONLY | O_CREAT | O_TRUNC, 0755)) == -1) {
+		why = "copy the probe";
+		goto out;
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		if (write(o, buf, (size_t)n) != n) {
+			why = "copy the probe";
+			goto out;
+		}
+	/* Closed before the exec: a file open for writing is ETXTBSY. */
+	(void)close(in);
+	(void)close(o);
+	in = o = -1;
+	if (mkdir(sdir, 0770) != 0 || chown(sdir, 0, 500555) != 0 ||
+	    chmod(sdir, 02770) != 0) {
+		why = "the share dir, root's, setgid";
+		goto out;
+	}
+
+	cfg.name = "vmjail";
+	cfg.rootfs = "/";
+	cfg.daemon_path = pub;
+	cfg.kind = SESSION_KIND_VM;
+	cfg.net = SESSION_NET_NONE;
+	cfg.run_uid = cfg.run_gid = cfg.session_uid = 500777;
+	cfg.share = 1;
+	cfg.share_dir = sdir;
+	cfg.share_gid = 500555;		/* a bare number, no real group */
+	if (session_share_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		why = errbuf;
+		goto out;
+	}
+	if ((cfg.kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) < 3) {
+		why = "open /dev/kvm";
+		goto out;
+	}
+	pid = session_launch(&cfg);		/* cfg.bus_fd: our end */
+	if (pid <= 0) {
+		why = "launch the probe as a VM";
+		goto out;
+	}
+
+	/* Its report on the bus, until "end" or ten seconds. */
+	bus = cfg.bus_fd;
+	pfd.fd = bus;
+	pfd.events = POLLIN;
+	while (!end && off < sizeof(buf) - 1 && poll(&pfd, 1, 10000) == 1 &&
+	    (n = read(bus, buf + off, sizeof(buf) - 1 - off)) > 0) {
+		off += (size_t)n;
+		buf[off] = '\0';
+		end = strstr(buf, "\nend\n") != NULL;
+	}
+	buf[off] = '\0';
+	for (p = buf; (nl = strchr(p, '\n')) != NULL; p = nl + 1) {
+		*nl = '\0';
+		if (strncmp(p, "ok ", 3) == 0)
+			oks++;
+		else if (strncmp(p, "bad ", 4) == 0) {
+			bads++;
+			printf("\n    probe: %s", p);
+		} else if (sscanf(p, "ns %63s %127s", key, line) == 2) {
+			(void)snprintf(errbuf, sizeof(errbuf),
+			    "/proc/self/ns/%s", key);
+			n = readlink(errbuf, mine, sizeof(mine) - 1);
+			mine[n > 0 ? n : 0] = '\0';
+			if (strcmp(line, mine) != 0)
+				nss++;
+			else
+				printf("\n    probe: %s namespace is ours",
+				    key);
+		}
+	}
+	if (!end)
+		why = "the probe ran in its jail and reported";
+	else if (bads != 0 || oks != 8)
+		why = "the jail holds from inside";
+	else if (nss != 4)
+		why = "mnt, ipc, uts and cgroup namespaces its own";
+
+	/* A VM in the host's netns: the launcher refuses it, by its code. */
+	if (why == NULL) {
+		(void)close(bus);
+		bus = -1;
+		(void)waitpid(pid, &status, 0);
+		(void)session_cleanup("vmjail");
+		cfg.net = SESSION_NET_HOST;
+		cfg.bus_fd = -1;
+		if ((pid = session_launch(&cfg)) <= 0 ||
+		    waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+		    WEXITSTATUS(status) != SESSION_EXIT_NET)
+			why = "net=host: the launcher refuses a VM, "
+			    "with its code";
+		pid = -1;
+		bus = cfg.bus_fd;
+	}
+out:
+	if (in != -1)
+		(void)close(in);
+	if (o != -1)
+		(void)close(o);
+	if (bus != -1)
+		(void)close(bus);
+	if (pid > 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &status, 0);
+	}
+	if (cfg.kvm_fd > 0)
+		(void)close(cfg.kvm_fd);
+	if (cfg.share_fd > 0)
+		(void)close(cfg.share_fd);
+	(void)session_cleanup("vmjail");
+	(void)unlink(pub);
+	(void)rmdir(sdir);
+	if (why != NULL)
+		FAIL(why);
+	PASS();
+}
+
+/*
  * The VM kind's death containment, portably: no KVM needed — any
  * bus-mode binary is a fake VMM, and ignore_term is already in the
  * tree.  Launch kind=VM from a sacrificial launcher child, then
@@ -6423,7 +6698,7 @@ test_vm_pdeathsig(void)
 		cfg.name = "vmpd";
 		cfg.rootfs = "/";
 		cfg.daemon_path = pubhelper;
-		cfg.net = SESSION_NET_HOST;
+		cfg.net = SESSION_NET_NONE;	/* a VM never has the host's */
 		cfg.kind = SESSION_KIND_VM;
 		pid = session_launch(&cfg);
 		if (pid <= 0)
@@ -7244,6 +7519,7 @@ main(int argc, char *argv[])
 	test_net_open_switch();
 	test_validate_vm_paths();
 	test_vm_files_open();
+	test_vm_files_kvm();
 	test_bus_argv();
 	test_flip_helpers();
 	test_session_uid();
@@ -7279,6 +7555,7 @@ main(int argc, char *argv[])
 	test_relay_signal_death();
 	test_pdeathsig_cascade();
 	test_vm_pdeathsig();
+	test_vm_jail();
 
 	/* Environment passthrough — needs root. */
 	printf("\n--- envp e2e (may skip) ---\n");

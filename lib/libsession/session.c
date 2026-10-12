@@ -64,6 +64,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -130,6 +131,7 @@ session_exit_str(int code)
 	case SESSION_EXIT_NET:
 		return ("the network's bring-up failed");
 	case SESSION_EXIT_PDEATH:	return ("parent-death signal refused");
+	case SESSION_EXIT_RLIMIT:	return ("a resource limit refused");
 	case SESSION_EXIT_EXEC:		return ("execve failed");
 	default:			return (NULL);
 	}
@@ -225,6 +227,20 @@ static int
 do_pivot_root(const char *new_root, const char *put_old)
 {
 	return ((int)syscall(SYS_pivot_root, new_root, put_old));
+}
+
+/*
+ * A procfs of this namespace's own at target, nosuid, nodev, noexec, with
+ * its options (NULL for none): a container's whole /proc, a VMM's
+ * subset=pid one.
+ */
+static int
+mount_proc(const char *target, const char *opts)
+{
+	if (mkdir(target, 0555) != 0 && errno != EEXIST)
+		return (-1);
+	return (mount("proc", target, "proc",
+	    MS_NOSUID | MS_NODEV | MS_NOEXEC, opts));
 }
 
 /*
@@ -1099,10 +1115,9 @@ session_runs_as_own_uid(int kind, uid_t session_uid)
 	/*
 	 * A container and a vm's host-side VMM each run as their own
 	 * session_uid; that is the flip.  A vm can flip because everything
-	 * it touches -- the disk, kernel, initrd and bus -- arrives as an
-	 * already-open fd, and /dev/kvm stays reachable through the kvm
-	 * group it keeps across the identity change (child_exec).  A plain
-	 * daemon runs as the compositor.
+	 * it touches -- the disk, kernel, initrd, bus, share and /dev/kvm
+	 * -- arrives as an already-open fd; its root is empty
+	 * (setup_vmm_root).  A plain daemon runs as the compositor.
 	 */
 	return ((kind == SESSION_KIND_CONTAINER || kind == SESSION_KIND_VM) &&
 	    session_uid != 0);
@@ -2044,7 +2059,7 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	off_t			 len;
 	int			 rv;
 
-	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
+	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = cfg->kvm_fd = 0;
 	if (vm_files_check(cfg, errbuf, errlen) != 0)
 		return (-1);
 	name = cfg->name != NULL ? cfg->name : "-";
@@ -2104,6 +2119,35 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		warnx("session %s: disk (encrypted image) %s", name,
 		    cfg->image_node);
 	}
+	/*
+	 * /dev/kvm, opened by the launcher and handed over (-M): the VMM's
+	 * root holds no /dev, and it needs no kvm group.  As the launcher:
+	 * the monitor (root), or the none driver's user, who would have
+	 * opened it the same way.  Last of the launcher's own opens, so
+	 * every failure before it has nothing of it to close.
+	 */
+	if (cfg->kind == SESSION_KIND_VM) {
+		struct stat	st;
+
+		int	kfd;
+
+		if ((kfd = open("/dev/kvm", O_RDWR | O_CLOEXEC | O_NOCTTY)) <
+		    0) {
+			snprintf(errbuf, errlen, "/dev/kvm: %s",
+			    strerror(errno));
+			session_vm_files_close(cfg);
+			return (-1);
+		}
+		/* Stdio closed would make it fd 0, which close never sees. */
+		if (kfd < 3 || fstat(kfd, &st) != 0 || !S_ISCHR(st.st_mode)) {
+			snprintf(errbuf, errlen, "/dev/kvm: not the kvm device "
+			    "above stdio");
+			(void)close(kfd);
+			session_vm_files_close(cfg);
+			return (-1);
+		}
+		cfg->kvm_fd = kfd;
+	}
 	if (cfg->kernel_path == NULL && cfg->disk_path == NULL)
 		return (0);
 	if (as_session_begin(cfg, &as) != 0) {
@@ -2156,7 +2200,9 @@ session_vm_files_close(struct session_config *cfg)
 		(void)close(cfg->initrd_fd);
 	if (cfg->disk_fd > 0)
 		(void)close(cfg->disk_fd);
-	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
+	if (cfg->kvm_fd > 0)
+		(void)close(cfg->kvm_fd);
+	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = cfg->kvm_fd = 0;
 }
 
 int
@@ -3165,6 +3211,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->initrd_fd;
 	if (cfg->disk_fd > 0)
 		keep[n++] = cfg->disk_fd;
+	if (cfg->kvm_fd > 0)
+		keep[n++] = cfg->kvm_fd;
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
@@ -3206,19 +3254,20 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most twenty-eight: the program, the bus, a kernel and an initramfs
- * each with its digest (-k -K -i -I), a disk (-b), a share dirfd, its
- * group and its sessions (-s -g -S), a NIC and its ip= (-n -N), a VM's
- * RAM (-m), a VM's user (-u), and the NULL end.  The trunk's uplink (-L),
- * its clients' resolver (-D) and its time servers (-P), six, come only
- * where -s, -g, -S, -N and -u, ten, never do.  -S is the config's own
- * text, not buf's.  The trunk's text, each number at its
- * longest: six descriptors (-f -k -i -b -T -L), 12 bytes each with the
- * NUL; the resolver, 16; four time servers, 64; its RAM (-m), 21 -- 173
- * bytes.  Past the buffer, the argv fails, never truncates.
+ * At most thirty: the program, the bus, a kernel and an initramfs
+ * each with its digest (-k -K -i -I), a disk (-b), /dev/kvm (-M), a
+ * share dirfd, its group and its sessions (-s -g -S), a NIC and its
+ * ip= (-n -N), a VM's RAM (-m), a VM's user (-u), and the NULL end.
+ * The trunk's uplink (-L), its clients' resolver (-D) and its time
+ * servers (-P), six, come only where -s, -g, -S, -N and -u, ten, never
+ * do.  -S is the config's own text, not buf's.  The trunk's text, each
+ * number at its longest: seven descriptors (-f -k -i -b -M -T -L), 12
+ * bytes each with the NUL; the resolver, 16; four time servers, 64; its
+ * RAM (-m), 21 -- 185 bytes.  Past the buffer, the argv fails, never
+ * truncates.
  */
-_Static_assert(SESSION_ARGV_MAX >= 28, "the bus argv fits");
-_Static_assert(SESSION_ARGBUF_MAX >= 6 * 12 + INET_ADDRSTRLEN +
+_Static_assert(SESSION_ARGV_MAX >= 30, "the bus argv fits");
+_Static_assert(SESSION_ARGBUF_MAX >= 7 * 12 + INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
 _Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
     NET_DHCP_NTP_MAX * sizeof(uint32_t), "net_ntp holds the lease's most");
@@ -3256,6 +3305,11 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->disk_fd > 0) {
 		argv[ac++] = (char *)"-b";
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	if (cfg->kvm_fd > 0) {
+		argv[ac++] = (char *)"-M";
+		if ((argv[ac++] = argnum(cfg->kvm_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}
 	/*
@@ -3489,7 +3543,7 @@ relay_and_exit(pid_t child, const sigset_t *oldmask)
 
 /* Forward declaration; defined after close_all_but(). */
 static void __attribute__((__noreturn__))
-child_exec(const struct session_config *cfg, pid_t launcher);
+child_exec(const struct session_config *cfg, pid_t launcher, int exefd);
 
 /*
  * Signal forwarding for the PID 1 reaper.
@@ -3529,7 +3583,7 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	if (pid == 0) {
 		/* Great-grandchild: the actual application. */
 		(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
-		child_exec(cfg, 0);
+		child_exec(cfg, 0, -1);
 		/* NOTREACHED */
 	}
 
@@ -3908,10 +3962,7 @@ setup_rootfs_inner(const struct session_config *cfg)
 	int	mfd[SESSION_MOUNTS_MAX], misdir[SESSION_MOUNTS_MAX];
 	int	sfd = -1, dfd = -1, m;
 
-	if (mkdir("/proc", 0555) != 0 && errno != EEXIST)
-		return (-1);
-	if (mount("proc", "/proc", "proc",
-	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
+	if (mount_proc("/proc", NULL) != 0)
 		return (-1);
 
 	/*
@@ -4151,6 +4202,91 @@ mount_home(const struct session_config *cfg, const char *staging)
 	return (rv);
 }
 
+/*
+ * A VMM's root (doc/arch.html): an empty
+ * tmpfs, read-only, holding /proc and nothing else.  Everything the VMM
+ * uses is a descriptor the launcher opened -- the binary it execs, the
+ * guest's files, /dev/kvm, the share's detached clone -- so a guest that
+ * escapes into the VMM finds no host file by name.  /proc is the VMM's
+ * own only (subset=pid: no /proc/sys, no kcore; hidepid=invisible: no
+ * process but its uid's, and that uid owns nothing else), kept because the
+ * share reopens its files through /proc/self/fd.
+ *
+ * Called in the new mount namespace, still root.  The tmpfs is made
+ * detached (fsmount) and moved onto /proc of this namespace's copy -- a
+ * detached mount can be neither mounted on nor pivoted to, and /proc is a
+ * mount point every host has, never a symlink -- then pivoted into by "."
+ * over ".", and the old root, stacked under it, detached.
+ */
+static int
+setup_vmm_root(void)
+{
+	int	fsfd, mfd;
+
+	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+		return (-1);
+	if ((fsfd = fsopen("tmpfs", FSOPEN_CLOEXEC)) == -1)
+		return (-1);
+	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "mode", "0555", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "size", "4k", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "16", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) != 0 ||
+	    (mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_NOSUID |
+	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)) == -1) {
+		(void)close(fsfd);
+		return (-1);
+	}
+	(void)close(fsfd);
+	if (move_mount(mfd, "", AT_FDCWD, "/proc", MOVE_MOUNT_F_EMPTY_PATH) !=
+	    0 ||
+	    fchdir(mfd) != 0) {
+		(void)close(mfd);
+		return (-1);
+	}
+	(void)close(mfd);
+	if (mount_proc("proc", "hidepid=invisible,subset=pid") != 0)
+		return (-1);
+	if (do_pivot_root(".", ".") != 0 ||
+	    umount2(".", MNT_DETACH) != 0 || chdir("/") != 0)
+		return (-1);
+	/* The superblock read-only, not the mount alone; all four at once. */
+	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NOSUID |
+	    MS_NODEV | MS_NOEXEC, NULL) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The share a VMM serves, as a detached clone onto the monitor's own
+ * descriptor number: ".." from a detached mount stops at its root, where
+ * from the monitor's host mount it climbs to the host's /.  nosuid,
+ * nodev, noexec, no symlink followed on the way through, and private, so
+ * no mount event of the host's reaches it.  Not recursive: a mount below
+ * the share dir is not in it.  Made before the unshare, from the host's
+ * namespace: the new one may not clone a host mount.
+ */
+static int
+vmm_share_clone(int sharefd)
+{
+	struct mount_attr	 attr;
+	int			 c;
+
+	if ((c = open_tree(sharefd, "", OPEN_TREE_CLONE | AT_EMPTY_PATH)) ==
+	    -1)
+		return (-1);
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV |
+	    MOUNT_ATTR_NOEXEC | MOUNT_ATTR_NOSYMFOLLOW;
+	attr.propagation = MS_PRIVATE;
+	if (mount_setattr(c, "", AT_EMPTY_PATH, &attr, sizeof(attr)) != 0 ||
+	    dup2(c, sharefd) == -1) {
+		(void)close(c);
+		return (-1);
+	}
+	(void)close(c);
+	return (0);
+}
+
 static int
 setup_rootfs(const struct session_config *cfg)
 {
@@ -4362,32 +4498,22 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 }
 
 /*
- * exec the session daemon from a descriptor we opened and checked, not
- * by path.  A VM's daemon runs on the host filesystem with no nosuid
+ * The exec gate.  A VM's daemon runs from the host's tree, with no nosuid
  * mount under it (unlike a container's pivoted, nosuid rootfs), so a
  * compositor that named a setuid-root binary as daemon_path would regain
- * root across the identity flip.  Refuse any setuid/setgid bit and any
- * final symlink (O_NOFOLLOW), then execve the path.  (fexecve of the
- * checked fd would close the check-to-exec window, but the kernel
- * refuses execveat(AT_EMPTY_PATH) with EPERM on the nosuid mount a
- * container pivots onto; the window is a fixed path in the child, and
- * on that nosuid mount setuid is stripped regardless.)  Returns only on
- * failure; the caller _exit()s.
+ * root across the identity flip.  The binary is opened O_PATH with
+ * O_NOFOLLOW (a final symlink is not S_ISREG) and checked by fstat on
+ * that descriptor: a regular file, no setuid or setgid bit.  A VM execs
+ * the descriptor itself (child_exec), so what was checked is what runs;
+ * a container closes it and execs the path, a fixed name inside its own
+ * nosuid root.
  */
 int
-session_exec_ok(const char *path)
+session_exec_open(const char *path)
 {
 	struct stat	st;
 	int		fd;
 
-	/*
-	 * O_PATH is enough to stat the target without reading it, and
-	 * O_NOFOLLOW refuses a symlinked daemon_path outright (a symlink is
-	 * not S_ISREG).  fexecve of this fd would be TOCTOU-free, but the
-	 * kernel refuses execveat(AT_EMPTY_PATH) with EPERM on the nosuid
-	 * mount a container pivots onto, so the caller execve()s the path
-	 * after this check instead.
-	 */
 	fd = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0)
 		return (-1);
@@ -4396,15 +4522,17 @@ session_exec_ok(const char *path)
 		(void)close(fd);
 		return (-1);
 	}
-	(void)close(fd);
-	return (0);
+	return (fd);
 }
 
 static void
 exec_daemon_checked(const char *path, char *const argv[], char *const envp[])
 {
-	if (session_exec_ok(path) != 0)
+	int	fd;
+
+	if ((fd = session_exec_open(path)) < 0)
 		return;
+	(void)close(fd);
 	(void)execve(path, argv, envp);
 }
 
@@ -4415,7 +4543,7 @@ exec_daemon_checked(const char *path, char *const argv[], char *const envp[])
  * Custom mode (argv != NULL): exec daemon_path with caller's argv/envp.
  */
 static void __attribute__((__noreturn__))
-child_exec(const struct session_config *cfg, pid_t launcher)
+child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 {
 	char		*full_envp[SESSION_ENVP_MAX];
 	char		*bus_argv[SESSION_ARGV_MAX];
@@ -4427,25 +4555,13 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	char		 xdgenv_tmp[] = "XDG_RUNTIME_DIR=/tmp";
 	/*
 	 * The owned dir exists only on the rootfs path, where
-	 * setup_rootfs_inner made it; a VM runs in the host namespace
-	 * and keeps /tmp.
+	 * setup_rootfs_inner made it.  A VM's root holds no /tmp at all;
+	 * the VMM makes no socket by name, and the variable is only what
+	 * every daemon is handed.
 	 */
 	char		*xdgenv = (cfg->run_uid != 0 &&
 	    cfg->kind != SESSION_KIND_VM) ? xdgenv_owned : xdgenv_tmp;
-	struct group	*gr;
-	gid_t		 kvm_gid = 0;
-	int		 have_kvm = 0;
-
-	/*
-	 * The kvm group a VM keeps (below), looked up before the sweep: the
-	 * lookup may open descriptors of its own, and the sweep is what
-	 * makes the kept set exact.
-	 */
-	if (cfg->run_uid != 0 && cfg->kind == SESSION_KIND_VM &&
-	    (gr = getgrnam("kvm")) != NULL) {
-		kvm_gid = gr->gr_gid;
-		have_kvm = 1;
-	}
+	int		 nkeep;
 
 	/*
 	 * The descriptors go before the identity changes, as the container's
@@ -4461,8 +4577,22 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 */
 	if (cfg->argv != NULL)
 		close_all_but(NULL, 0);
-	else
-		close_all_but(keep, session_bus_fds(cfg, keep));
+	else {
+		nkeep = session_bus_fds(cfg, keep);
+		if (exefd >= 0) {
+			if (nkeep >= SESSION_KEEP_MAX)
+				_exit(SESSION_EXIT_FDSETUP);
+			keep[nkeep++] = exefd;
+		}
+		close_all_but(keep, nkeep);
+		/*
+		 * The sweep clears close-on-exec on what it keeps; the binary's
+		 * descriptor is for the exec alone, never the VMM's: it is a
+		 * host mount's.
+		 */
+		if (exefd >= 0 && fcntl(exefd, F_SETFD, FD_CLOEXEC) == -1)
+			_exit(SESSION_EXIT_FDSETUP);
+	}
 
 	/*
 	 * Drop capabilities and optionally change identity.
@@ -4479,34 +4609,13 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	if (cfg->run_uid != 0) {
 		if (session_caps_drop_phase1(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
-		/*
-		 * A VM session IS the kvm consumer: /dev/kvm is
-		 * group-gated on sane hosts, and clearing every
-		 * supplementary group strips the one this kind
-		 * exists to use.  Keep exactly kvm -- and, when the VM
-		 * shares, the sharers' group too, so its files in the
-		 * share are group-writable to the peers (as a
-		 * container's are).  Nothing else; daemons keep the
-		 * empty set.  No kvm group on the host degrades to
-		 * whatever remains, and the VMM fails closed at
-		 * open(2) with the honest errno.
-		 */
-		if (cfg->kind == SESSION_KIND_VM) {
-			gid_t		 gids[2];
-			int		 n = 0;
-
-			if (have_kvm)
-				gids[n++] = kvm_gid;
-			if (cfg->share && cfg->share_gid != 0)
-				gids[n++] = cfg->share_gid;
-			if (setgroups((size_t)n, gids) != 0)
-				_exit(SESSION_EXIT_SETID);
-		} else if (cfg->share && cfg->share_gid != 0) {
+		if (cfg->share && cfg->share_gid != 0) {
 			/*
-			 * A sharing container keeps exactly the sharers'
-			 * group, so the setgid /share dir and umask 002
+			 * A sharing session keeps exactly the sharers'
+			 * group, so the setgid share dir and umask 002
 			 * (below) make its files group-writable to the
-			 * other sessions.  Nothing else.
+			 * other sessions.  Nothing else: a VM is handed
+			 * /dev/kvm open (-M), so it needs no kvm group.
 			 */
 			gid_t	sg = cfg->share_gid;
 
@@ -4544,10 +4653,20 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 * that window.
 	 */
 	if (cfg->kind == SESSION_KIND_VM) {
+		struct rlimit	nocore = { 0, 0 };
+
 		if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
 			_exit(SESSION_EXIT_PDEATH);
 		if (getppid() != launcher)
 			_exit(SESSION_EXIT_PDEATH);
+		/*
+		 * No core file of guest RAM.  This stops a file core only (and
+		 * the read-only root has nowhere to put one): a pipe
+		 * core_pattern ignores the limit.  The control there is the
+		 * VMM's own PR_SET_DUMPABLE 0, from its first steps on.
+		 */
+		if (setrlimit(RLIMIT_CORE, &nocore) != 0)
+			_exit(SESSION_EXIT_RLIMIT);
 	}
 
 	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
@@ -4582,7 +4701,15 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 */
 	child_build_envp(cfg, full_envp, pathenv, xdgenv);
 
-	exec_daemon_checked(cfg->daemon_path, bus_argv, full_envp);
+	/*
+	 * A VM's root is empty: the binary it execs is the descriptor the
+	 * gate checked before the pivot.  Never the path as a fallback.
+	 */
+	if (exefd >= 0)
+		(void)syscall(SYS_execveat, exefd, "", bus_argv, full_envp,
+		    AT_EMPTY_PATH);
+	else
+		exec_daemon_checked(cfg->daemon_path, bus_argv, full_envp);
 	_exit(SESSION_EXIT_EXEC);
 }
 
@@ -4639,26 +4766,46 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	launcher = getppid();
 
 	/*
-	 * A VM session: the guest is the jail, so no PID/mount
-	 * namespaces, no double fork, no reaper.  The network policy
-	 * still binds, though — an escaped guest must find the netns
-	 * the config promised, never the host's — so the one
-	 * namespace a VM does get is netns, while still privileged.
-	 * The bus fd crosses namespaces untouched.  Then
-	 * child_exec()'s bus mode is exactly the recipe — identity,
-	 * caps, fd hygiene, parent-death signal, seccomp, exec
-	 * swm-vmm -f <fd> — so monitor death takes the VMM the way
-	 * PID 1's death takes a container.
+	 * A VM session: no PID namespace, no double fork, no reaper (a
+	 * VMM that is PID 1 ignores the monitor's signals; its uid owns no
+	 * other process, and its /proc shows none).  Everything else a
+	 * container gets: mount, IPC, UTS and cgroup namespaces, and the
+	 * netns the config promised -- never the host's: there the VMM would
+	 * see the host's sockets in /proc/self/net and reach its abstract
+	 * unix sockets, which no mount namespace hides (only the none
+	 * driver, unprivileged, which never comes here, runs a VM so).  Its
+	 * root is empty
+	 * (setup_vmm_root).  Before the unshare, while the host's tree is
+	 * ours: the binary is opened and checked (the gate), and the share
+	 * is cloned detached, onto its own descriptor -- the monitor's opens
+	 * a host mount, whose ".." climbs to the host's /, while a detached
+	 * clone's stops at its own root, and a host mount cannot be cloned
+	 * from the new namespace.  Then child_exec()'s bus mode -- identity,
+	 * caps, fd hygiene, parent-death signal, seccomp, exec swm-vmm -f
+	 * <fd> -- so monitor death takes the VMM the way PID 1's death takes
+	 * a container.  The gate opens the binary as root, before the
+	 * identity drop: the directories on its way are searched as root, and
+	 * the exec still checks the file's own execute permission as the
+	 * session's uid.
 	 */
 	if (cfg->kind == SESSION_KIND_VM) {
-		if (cfg->net != SESSION_NET_HOST) {
-			if (unshare(CLONE_NEWNET) != 0)
-				_exit(SESSION_EXIT_UNSHARE);
-			if (cfg->net == SESSION_NET_LOOPBACK &&
-			    setup_loopback() != 0)
-				_exit(SESSION_EXIT_NET);
-		}
-		child_exec(cfg, launcher);
+		int	exefd;
+
+		if (cfg->net == SESSION_NET_HOST)
+			_exit(SESSION_EXIT_NET);
+		if ((exefd = session_exec_open(cfg->daemon_path)) < 0)
+			_exit(SESSION_EXIT_EXEC);
+		if (cfg->share && cfg->share_fd > 0 &&
+		    vmm_share_clone(cfg->share_fd) != 0)
+			_exit(SESSION_EXIT_ROOTFS);
+		if (unshare(CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS |
+		    CLONE_NEWCGROUP | CLONE_NEWNET) != 0)
+			_exit(SESSION_EXIT_UNSHARE);
+		if (setup_vmm_root() != 0)
+			_exit(SESSION_EXIT_ROOTFS);
+		if (cfg->net == SESSION_NET_LOOPBACK && setup_loopback() != 0)
+			_exit(SESSION_EXIT_NET);
+		child_exec(cfg, launcher, exefd);
 		/* NOTREACHED */
 	}
 

@@ -223,7 +223,7 @@ fail:
 }
 
 int
-vm_create(struct vm *vm, size_t ram_size)
+vm_create(struct vm *vm, size_t ram_size, int kvm_fd)
 {
 	struct sigaction	sa;
 	int			ver;
@@ -245,8 +245,12 @@ vm_create(struct vm *vm, size_t ram_size)
 		return (-1);
 	}
 
-	vm->kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
-	if (vm->kvm_fd == -1) {
+	/*
+	 * The launcher's /dev/kvm (-M: the monitor's, or the none driver's,
+	 * opened as its user), or, run standalone with none, opened by name.
+	 */
+	if ((vm->kvm_fd = kvm_fd) == -1 &&
+	    (vm->kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) == -1) {
 		warn("open /dev/kvm");
 		return (-1);
 	}

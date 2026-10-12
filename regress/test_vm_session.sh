@@ -22,11 +22,12 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # 5 before either leg — the session_uid collision, the missing
 # session_uid, the below-floor session_uid, session_env, and the
 # control that says the uid check does not refuse distinct uids
-# — then leg 1 (driver none) 54 and leg 2 (privsep) 56.  Each leg is
+# — then leg 1 (driver none) 54 and leg 2 (privsep) 59, its VMM's
+# jail three of them (vmm_jail).  Each leg is
 # its own body plus the five per-leg cases: vm_pixels 13, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.
-PLAN=117
+PLAN=120
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -307,6 +308,43 @@ bind[mvws_3]		= MOD+Shift+3
 bind[ws_6]		= MOD+6
 EOF
 
+# The VMM's jail, from outside, as root:
+# a mount, IPC, UTS and cgroup namespace of its own; a root of two mounts,
+# a read-only tmpfs and a subset=pid proc, hidepid=invisible; no kvm group
+# (/dev/kvm is a descriptor it holds), and not its own binary's descriptor
+# (that was the exec's alone).  $1 the VMM's pid, $2 the session.
+vmm_jail() {
+	_p=$1
+	_ok=1
+	for _ns in mnt ipc uts cgroup; do
+		[ "$(sudo -n readlink /proc/$_p/ns/$_ns)" != \
+		    "$(sudo -n readlink /proc/1/ns/$_ns)" ] || {
+			echo "    $2: $_ns namespace is the host's"; _ok=0; }
+	done
+	[ $_ok = 1 ] && pass "$2: the VMM has its own mnt, ipc, uts, cgroup namespaces" ||
+	    fail "$2: the VMM shares a namespace with the host"
+	_mi=$(sudo -n cat /proc/$_p/mountinfo 2>/dev/null)
+	if [ "$(printf '%s\n' "$_mi" | wc -l)" = 2 ] &&
+	    printf '%s\n' "$_mi" | grep -q ' / / ro,[^ ]* .*- tmpfs ' &&
+	    printf '%s\n' "$_mi" | grep -q ' / /proc [^ ]*nosuid,nodev,noexec[^ ]* .*- proc proc .*hidepid=invisible.*subset=pid'; then
+		pass "$2: the VMM's mounts are a read-only tmpfs and its own proc"
+	else
+		printf '%s\n' "$_mi" | sed 's/^/    /'
+		fail "$2: the VMM's mounts are not its jail's"
+	fi
+	_kvm=$(getent group kvm | cut -d: -f3)
+	_g=$(sudo -n sed -n 's/^Groups:[[:space:]]*//p' /proc/$_p/status)
+	_fds=$(sudo -n ls -l /proc/$_p/fd 2>/dev/null)
+	if ! printf ' %s ' "$_g" | grep -q " ${_kvm:-none} " &&
+	    printf '%s\n' "$_fds" | grep -q ' -> /dev/kvm$' &&
+	    ! printf '%s\n' "$_fds" | grep -q 'swm-vmm$'; then
+		pass "$2: /dev/kvm a descriptor, no kvm group, no binary's fd"
+	else
+		echo "    groups: $_g"; printf '%s\n' "$_fds" | sed 's/^/    /'
+		fail "$2: the VMM's groups or descriptors are wrong"
+	fi
+}
+
 # The guest's compositor answers the bus, and what it puts on screen
 # is its clients'.  The spawn key on the host's workspace runs on the
 # host and nothing reaches the guest; on the VM's workspace it runs
@@ -317,6 +355,7 @@ EOF
 # whose window hides with its workspace — and a spawn there touches
 # nothing on the host.  Separate asserts because each fails in a
 # different place.  $1 names the leg.
+
 vm_pixels() {
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ]; then
 		skip_note "grim/wtype/ppm_region missing; the spawns, identity, tile, pixels, border, keys and hiding not asserted ($1)" 13
@@ -1767,17 +1806,18 @@ else
 	vm_two privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
-	# kind=vm crossed the wire, structurally: the session pid IS
-	# the VMM (comm) and shares the host mount namespace — a
-	# daemon-kind launch would make the host pid a relay in its
-	# own mnt ns.
+	# kind=vm crossed the wire, structurally: the session pid IS the
+	# VMM (comm), with no relay above it, and its root is a VMM's: an
+	# empty tmpfs holding only proc (a daemon-kind launch would make the
+	# host pid a relay whose root is the host's).
 	if [ -n "$VM_PID" ]; then
 		if [ "$(sudo -n cat /proc/$VM_PID/comm 2>/dev/null)" = "swm-vmm" ] && \
-		    [ "$(sudo -n readlink /proc/$VM_PID/ns/mnt 2>/dev/null)" = "$(sudo -n readlink /proc/1/ns/mnt)" ]; then
-			pass "session pid is the VMM in the host mount ns (kind crossed)"
+		    [ "$(sudo -n ls -A /proc/$VM_PID/root 2>/dev/null)" = "proc" ]; then
+			pass "session pid is the VMM, its root a VMM's (kind crossed)"
 		else
 			fail "session pid shape wrong: kind did not cross the wire"
 		fi
+		vmm_jail "$VM_PID" vm1
 	fi
 	if [ -n "$VM_PID" ]; then
 		sudo -n kill -9 "$VM_PID" 2>/dev/null

@@ -151,6 +151,8 @@ static const int seccomp_app[] = {
 
 	/* Process management. */
 	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4, SYS_waitid,
+	SYS_execveat,		/* execve by descriptor: no more power; the
+				 * launcher execs a VMM so, its root empty */
 	/*
 	 * Namespace calls for a browser's own sandbox layered inside the
 	 * container: unshare(CLONE_NEWUSER|CLONE_NEWPID|...) is the probe
