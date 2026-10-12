@@ -437,10 +437,8 @@ reseal(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
  * MKKEYS_FIRMWARE: the machine's firmware, handed to provision, which
  * seals it and names it in every config: one file, lib/firmware/
  * swm-test.fw, "swm-fw-ok\n", which the stub test's payload looks for.
- * "bad": one record whose name the stub's check refuses (lib/firmware/..),
- * hand-made past keys_firmware_rec.  "stale": the good one, then (after
- * provision, fw_stale) another sealed over it under the configs' name, so
- * the blob the configs name does not hold their digest.
+ * "bad" (fw_bad) and "stale" (fw_stale) start from it and go past
+ * provision after it: provision seals only firmware that checks.
  */
 static uint8_t	fw_pt[128];
 static size_t	fw_len;
@@ -456,46 +454,90 @@ fw_master(const uint8_t *disk, uint8_t fwm[KEYS_MASTER_LEN])
 }
 
 static size_t
-fw_plain(const char *how)
+fw_plain(void)
 {
 	static const uint8_t	data[] = "swm-fw-ok\n";
-	static const uint8_t	bad[] = { 'S', 'W', 'M', 'F', 'W', '0', '0',
-	    '1', 15, 0, 'l', 'i', 'b', '/', 'f', 'i', 'r', 'm', 'w', 'a', 'r',
-	    'e', '/', '.', '.', 1, 0, 0, 0, 'x' };
 	size_t			len = 0;
 
-	if (strcmp(how, "bad") == 0) {
-		memcpy(fw_pt, bad, sizeof(bad));
-		return (sizeof(bad));
-	}
 	if (keys_firmware_rec(fw_pt, sizeof(fw_pt), &len,
 	    "lib/firmware/swm-test.fw", data, sizeof(data) - 1) != 0)
 		errx(1, "firmware plaintext");
 	return (len);
 }
 
-/* "stale": another plaintext sealed over the blob provision wrote. */
+/* Seal len bytes of pt as the blob fw_pt's digest names. */
 static void
-fw_stale(const char *dir, const uint8_t *disk)
+fw_seal(const char *dir, const uint8_t *disk, const uint8_t *pt, size_t len)
 {
-	static const uint8_t	data[] = "swm-fw-no\n";
-	char			name[KEYS_BLOB_NAME_LEN + 1], path[4096];
-	uint8_t			fwm[KEYS_MASTER_LEN], pt[128];
-	uint8_t			env[128 + KEYS_BLOB_OVERHEAD];
-	size_t			len = 0, n;
-	int			fd;
+	char	name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	uint8_t	fwm[KEYS_MASTER_LEN], env[sizeof(fw_pt) + KEYS_BLOB_OVERHEAD];
+	size_t	n;
+	int	fd;
 
 	fw_master(disk, fwm);
-	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/swm-test.fw",
-	    data, sizeof(data) - 1) != 0 ||
-	    keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, name) != 0 ||
+	if (keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, name) != 0 ||
 	    (n = keys_blob_seal(fwm, name, pt, len, env, sizeof(env))) == 0)
 		errx(1, "firmware blob");
 	explicit_bzero(fwm, sizeof(fwm));
 	blob_path(dir, name, path, sizeof(path));
-	if ((fd = open(path, O_WRONLY | O_TRUNC | O_NOFOLLOW)) < 0 ||
-	    write(fd, env, n) != (ssize_t)n || close(fd) != 0)
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+	    0600)) < 0 || write(fd, env, n) != (ssize_t)n || close(fd) != 0)
 		err(1, "%s", path);
+}
+
+/*
+ * "stale": another plaintext sealed over the blob provision wrote, under
+ * the configs' name, so the blob the configs name does not hold their
+ * digest.
+ */
+static void
+fw_stale(const char *dir, const uint8_t *disk)
+{
+	static const uint8_t	data[] = "swm-fw-no\n";
+	uint8_t			pt[sizeof(fw_pt)];
+	size_t			len = 0;
+
+	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/swm-test.fw",
+	    data, sizeof(data) - 1) != 0)
+		errx(1, "firmware plaintext");
+	fw_seal(dir, disk, pt, len);
+}
+
+/*
+ * "bad": one record whose name the stub's check refuses (lib/firmware/..),
+ * hand-made past keys_firmware_rec, sealed beside the blob provision
+ * wrote under its own digest; then each of pw's configs (under master)
+ * is resealed naming that digest, so the blob opens, is the digest's,
+ * and only the check refuses it.
+ */
+static void
+fw_bad(const char *dir, const uint8_t *disk,
+    const uint8_t master[KEYS_MASTER_LEN], const struct prov_world *pw)
+{
+	static const uint8_t	bad[] = { 'S', 'W', 'M', 'F', 'W', '0', '0',
+	    '1', 15, 0, 'l', 'i', 'b', '/', 'f', 'i', 'r', 'm', 'w', 'a', 'r',
+	    'e', '/', '.', '.', 1, 0, 0, 0, 'x' };
+	struct keys_config	c;
+	char			path[4096];
+	uint8_t			*pt;
+	size_t			i, len;
+
+	memcpy(fw_pt, bad, sizeof(bad));
+	fw_len = sizeof(bad);
+	fw_seal(dir, disk, fw_pt, fw_len);
+	for (i = 0; i < pw->nslot; i++) {
+		open_blob(dir, master, KEYS_BLOB_CONFIG, pw->slot[i].user,
+		    path, sizeof(path), &pt, &len);
+		/* The firmware digest is the config's last field. */
+		if (keys_config_parse(pt, len, &c) != 0 ||
+		    c.len[KEYS_CONFIG_FW] != KEYS_CONFIG_FW_LEN)
+			errx(1, "%s: names no firmware", path);
+		keys_firmware_digest(fw_pt, fw_len,
+		    pt + len - KEYS_CONFIG_FW_LEN);
+		reseal(dir, master, KEYS_BLOB_CONFIG, pw->slot[i].user, pt,
+		    len);
+		free(pt);
+	}
 }
 
 /*
@@ -876,7 +918,7 @@ main(int argc, char *argv[])
 	in.nworld = nworld;
 	if ((out = getenv("MKKEYS_FIRMWARE")) != NULL) {
 		in.fw = fw_pt;
-		in.fw_len = fw_len = fw_plain(out);
+		in.fw_len = fw_len = fw_plain();
 	}
 	if (provision(&in) != 0)
 		errx(1, "provision failed");
@@ -921,6 +963,8 @@ main(int argc, char *argv[])
 
 			if (strcmp(getenv("MKKEYS_FIRMWARE"), "stale") == 0)
 				fw_stale(dir, key);
+			else if (strcmp(getenv("MKKEYS_FIRMWARE"), "bad") == 0)
+				fw_bad(dir, key, master, &worlds[w]);
 			fw_master(key, fwm);
 			if (keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL,
 			    fwn) != 0)
