@@ -642,8 +642,8 @@ musl-tree:
 # version is the commit count, so a newer build wins xbps' compare (that is
 # what makes xbps-install -u an update).  The tree is held to the dom0's
 # two programs (dom0-payload.sh) before it is packed, and the repo keeps
-# one scrotwmos.  Run after make kernel (make media does): the blobs it
-# packs are read from the kernel index when make starts.  It depends on
+# one scrotwmos.  The blobs it packs are read from the kernel index when
+# the recipe runs, after the kernels it depends on.  It depends on
 # each flavor's index stamp, not the blob: a blob made again here (an
 # input changed since make kernel) is then signed and indexed too, not
 # copied unsigned to fail the verify below.
@@ -652,7 +652,7 @@ PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
 PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
-PKG_BLOBS := $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
+PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
 	'($$1 == "guest-std" || $$1 == "netvm") && !s[$$1]++ { print $$4 }' \
 	$(BUILDDIR)/kernel/index 2>/dev/null))
 PKG_KT = $(PKG_STAGE)/usr/local
