@@ -207,15 +207,50 @@ check_rootfs_readonly(void)
 }
 
 /*
- * /.old_root must not exist — the old root must be unmounted.
+ * The old root must be unmounted.  A store root carries its .old_root
+ * and the launcher only detaches it there (an rmdir is "/"'s alone), so
+ * /.old_root is absent, or a directory that is no mount and holds
+ * nothing.
  */
 static void
 check_old_root_gone(void)
 {
-	struct stat	st;
+	struct statx	 sx;
+	struct dirent	*de;
+	DIR		*d;
+	int		 entries = 0;
 
-	if (stat("/.old_root", &st) == 0)
-		fail("old_root_gone", "/.old_root still exists");
+	if (statx(AT_FDCWD, "/.old_root", AT_SYMLINK_NOFOLLOW, 0, &sx) != 0) {
+		if (errno == ENOENT)
+			pass("old_root_gone");
+		else
+			fail("old_root_gone", "cannot statx /.old_root");
+		return;
+	}
+	if (!S_ISDIR(sx.stx_mode)) {
+		fail("old_root_gone", "/.old_root is not a directory");
+		return;
+	}
+	if ((sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) == 0) {
+		fail("old_root_gone",
+		    "no STATX_ATTR_MOUNT_ROOT from the kernel");
+		return;
+	}
+	if ((sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0) {
+		fail("old_root_gone", "/.old_root is still a mount");
+		return;
+	}
+	if ((d = opendir("/.old_root")) == NULL) {
+		fail("old_root_gone", "cannot open /.old_root");
+		return;
+	}
+	while ((de = readdir(d)) != NULL)
+		if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0)
+			entries++;
+	(void)closedir(d);
+	if (entries != 0)
+		fail("old_root_gone", "/.old_root is not empty");
 	else
 		pass("old_root_gone");
 }
