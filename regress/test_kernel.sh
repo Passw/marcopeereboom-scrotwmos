@@ -476,7 +476,8 @@ else
 	# timeout: a lost kick must FAIL here, not hang the harness.
 	if [ -x "$HALTTEST" ]; then
 		if timeout 60 "$HALTTEST" > "$WORK/halt.out" 2>&1; then
-			pass "swm-vmm halts a spinning guest: hostile 2, peer 0, deadline 0"
+			pass "swm-vmm halts a spinning guest: hostile 2, peer 0," \
+			    "deadline 0; its RAM a memfd another process maps"
 		else
 			sed 's/^/    /' "$WORK/halt.out"
 			fail "swm-vmm halt did not reach a spinning guest"

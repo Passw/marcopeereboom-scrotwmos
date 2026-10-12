@@ -19,10 +19,10 @@
 # The unit suite (test_vballoon) drives the balloon's ring; this proves
 # the payoff on a booted guest: virtio-balloon free-page reporting means
 # a cooperative guest's freed pages leave the VMM's host RSS without the
-# host asking.  The guest RAM is the VMM's own
-# MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE mapping, so a page the guest
-# touches faults a host page (RSS up) and a page the guest frees and
-# reports is madvise(MADV_DONTNEED)'d away (RSS down).  So: hog a fixed
+# host asking.  The guest RAM is the VMM's own memfd, mapped shared, so a
+# page the guest touches faults a host page (RSS up) and a page the guest
+# frees and reports is madvise(MADV_REMOVE)'d away, out of the memfd too
+# (RSS down).  So: hog a fixed
 # amount of the guest's tmpfs, watch the VMM's VmRSS climb, free it, watch
 # VmRSS settle back.
 #

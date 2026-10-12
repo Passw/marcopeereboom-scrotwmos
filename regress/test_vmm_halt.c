@@ -27,15 +27,21 @@
  * triple-faults: a crash, 3, with no halt recorded.  And a hostile
  * verdict once recorded is not lowered by a power-off or a hang-up
  * after it, nor by a crash.  The exit codes are the numbers the
- * launcher reads, and are pinned as numbers.  Needs /dev/kvm and
- * x86_64; the run sits under a watchdog.
+ * launcher reads, and are pinned as numbers.  And guest RAM is a
+ * memfd: another process maps what the guest wrote.  Needs /dev/kvm
+ * and x86_64; the run sits under a watchdog.
  */
+
+#define _GNU_SOURCE	/* F_GET_SEALS, F_SEAL_* */
 
 #include "vmm/vmm.h"
 
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 
 #include <err.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -184,6 +190,71 @@ run_kicked(int why)
 	last_ms = now_ms() - last_ms;
 	(void)pthread_join(t, NULL);
 	return (rv);
+}
+
+/*
+ * Guest RAM is a memfd another process maps:
+ * the guest stores a word and spins; once it is halted a
+ * child -- a separate process, as vmm-gfx will be -- maps the memfd and
+ * finds the guest's word, and writes one the VMM's own mapping then
+ * reads.  The memfd is sealed against resizing.
+ */
+static void
+shared_ram(void)
+{
+	/* movl $'SWVM', 0x2000; jmp $ */
+	static const uint8_t	code[] = {
+		0xc7, 0x05, 0x00, 0x20, 0x00, 0x00, 'S', 'W', 'V', 'M',
+		0xeb, 0xfe
+	};
+	struct vm	vm;
+	struct kick	k;
+	sigset_t	set, old;
+	pthread_t	t;
+	pid_t		pid;
+	int		rv, status, seals;
+
+	vm_at(&vm);
+	memcpy(vm.ram + SPIN_GPA, code, sizeof(code));
+	vmm_halt = 0;
+	vmm_stop = 0;
+	k.vm = &vm;
+	k.why = VMM_HALT_PEER;
+	sigemptyset(&set);
+	sigaddset(&set, SIGALRM);
+	sigaddset(&set, SIGUSR1);
+	(void)pthread_sigmask(SIG_BLOCK, &set, &old);
+	rv = pthread_create(&t, NULL, kicker, &k);
+	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+	if (rv != 0)
+		errx(1, "pthread_create");
+	CHECK(vm_run(&vm) == 0, "ram: the guest stores a word and is halted");
+	(void)pthread_join(t, NULL);
+	CHECK(memcmp(vm.ram + 0x2000, "SWVM", 4) == 0,
+	    "ram: the guest's word is in the VMM's own mapping");
+
+	seals = fcntl(vm.ram_fd, F_GET_SEALS);
+	CHECK(vm.ram_fd > 2 && seals != -1 &&
+	    (seals & (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) ==
+	    (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) &&
+	    (seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) == 0,
+	    "ram: a memfd, sealed against resizing and more seals, writable");
+
+	if ((pid = fork()) == 0) {
+		uint8_t	*m;
+
+		m = mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    vm.ram_fd, 0);
+		if (m == MAP_FAILED || memcmp(m + 0x2000, "SWVM", 4) != 0)
+			_exit(1);
+		memcpy(m + 0x3000, "GFX!", 4);
+		_exit(0);
+	}
+	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "ram: another process maps the memfd and reads the guest's word");
+	CHECK(memcmp(vm.ram + 0x3000, "GFX!", 4) == 0,
+	    "ram: and what it writes is in the guest's RAM");
 }
 
 int
@@ -346,6 +417,9 @@ main(void)
 		    vm_verdict(VMM_EXIT_CRASH) == 3,
 		    "verdict: with no hostile halt the loop's own code stands");
 	}
+
+	(void)alarm(WATCHDOG_S);
+	shared_ram();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

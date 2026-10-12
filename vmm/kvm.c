@@ -35,6 +35,11 @@
 #include <string.h>
 #include <unistd.h>
 
+/* glibc and musl may predate it; the kernel's value (6.3). */
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL	0x0008U
+#endif
+
 int	vmm_halt;
 
 /* The vcpu's mmapped kvm_run, for vm_kick() from signal handlers. */
@@ -111,12 +116,75 @@ vm_stopping(void)
 	    __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE) != 0);
 }
 
-/* Guest RAM: one anonymous mapping, one memslot at guest physical 0. */
+/*
+ * A memfd of size bytes, sealed against resizing, mapped shared, and
+ * made memslot slot at guest physical gpa.  A memfd rather than anonymous
+ * memory because another process maps it: the compositor the pixel
+ * window, vmm-gfx guest RAM.  Sealed against resizing before anyone else
+ * holds it, so a mapping of it can never be made to fall off its end;
+ * then seals, those that must wait for our own mapping (the window's
+ * F_SEAL_FUTURE_WRITE), and last F_SEAL_SEAL, so no holder adds one --
+ * a write seal would make every MADV_REMOVE fail.  Never executable
+ * (MFD_NOEXEC_SEAL): what a guest writes is never run by descriptor.  0
+ * with *fdp and *mapp set, or -1 with nothing left open or mapped.
+ */
+static int
+vm_memfd_slot(struct vm *vm, const char *name, uint32_t slot, uint64_t gpa,
+    size_t size, unsigned int seals, int *fdp, uint8_t **mapp)
+{
+	struct kvm_userspace_memory_region	 region;
+	uint8_t					*p = MAP_FAILED;
+	int					 fd;
+
+	if ((fd = memfd_create(name, MFD_CLOEXEC | MFD_ALLOW_SEALING |
+	    MFD_NOEXEC_SEAL)) == -1) {
+		warn("memfd_create %s", name);
+		return (-1);
+	}
+	if (ftruncate(fd, (off_t)size) != 0 ||
+	    fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
+		warn("size and seal %s", name);
+		goto fail;
+	}
+	p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED) {
+		warn("mmap %s", name);
+		goto fail;
+	}
+	if (fcntl(fd, F_ADD_SEALS, seals | F_SEAL_SEAL) != 0) {
+		warn("seal %s", name);
+		goto fail;
+	}
+	memset(&region, 0, sizeof(region));
+	region.slot = slot;
+	region.guest_phys_addr = gpa;
+	region.memory_size = size;
+	region.userspace_addr = (uintptr_t)p;
+	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
+		warn("KVM_SET_USER_MEMORY_REGION %s", name);
+		goto fail;
+	}
+	*fdp = fd;
+	*mapp = p;
+	return (0);
+
+fail:
+	if (p != MAP_FAILED)
+		(void)munmap(p, size);
+	(void)close(fd);
+	return (-1);
+}
+
+/*
+ * Guest RAM: one memfd, memslot 0 at guest physical 0 -- one vmm-gfx will
+ * map, to read and write a guest's GPU buffers in place.  Its pages are
+ * made as the guest touches them
+ * -- a read too, where anonymous memory mapped the zero page -- and the
+ * balloon gives them back with MADV_REMOVE (virtio_balloon.c).
+ */
 static int
 vm_ram(struct vm *vm, size_t ram_size)
 {
-	struct kvm_userspace_memory_region	region;
-
 	/*
 	 * Bound the launcher's number to the address-space layout: RAM must
 	 * end at or below the first device window (VCON_MMIO_BASE) or it
@@ -129,97 +197,40 @@ vm_ram(struct vm *vm, size_t ram_size)
 		    (unsigned long long)VCON_MMIO_BASE);
 		return (-1);
 	}
+	/* KVM's memslot is whole pages; say so, not EINVAL. */
+	if (ram_size % (size_t)sysconf(_SC_PAGESIZE) != 0) {
+		warnx("guest ram %zu is not whole pages", ram_size);
+		return (-1);
+	}
+	if (vm_memfd_slot(vm, "swm-vmm-ram", 0, 0, ram_size, 0, &vm->ram_fd,
+	    &vm->ram) != 0)
+		return (-1);
 	vm->ram_size = ram_size;
-	vm->ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (vm->ram == MAP_FAILED) {
-		warn("mmap guest ram");
-		return (-1);
-	}
-
-	memset(&region, 0, sizeof(region));
-	region.slot = 0;
-	region.guest_phys_addr = 0;
-	region.memory_size = ram_size;
-	region.userspace_addr = (uintptr_t)vm->ram;
-	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
-		warn("KVM_SET_USER_MEMORY_REGION");
-		return (-1);
-	}
 	return (0);
 }
 
 /*
- * The pixel window.  A memfd rather than anonymous memory because
- * the whole point is that somebody else can map it: the descriptor
- * goes to the compositor, which maps the same pages the guest draws
- * into.  Nothing is copied and nothing is parsed — the guest writes
- * pixels and says where, and the compositor reads exactly there.
- *
- * Sealed against resizing before it is shared.  A guest cannot
- * shrink a memfd it does not hold the descriptor for, but the seal
- * costs nothing and removes the question: the compositor's mapping
- * can never be made to fall off the end of the object.  Sealed
- * against future writes once our own mapping exists: that mapping,
- * the one the guest draws through, keeps working, and the descriptor
- * that goes to the compositor can neither be mapped writable nor
- * written — a compromised compositor cannot write into memory the
- * guest reads, and no second, read-only descriptor has to be minted
- * by name.
+ * The pixel window, memslot 1 at VMM_FB_BASE.  The descriptor goes to the
+ * compositor, which maps the same pages the guest draws into.  Nothing is
+ * copied and nothing is parsed -- the guest writes pixels and says where,
+ * and the compositor reads exactly there.  Sealed against future writes
+ * once our own mapping exists: that mapping, the one the guest draws
+ * through, keeps working, and the descriptor that goes to the compositor
+ * can neither be mapped writable nor written -- a compromised compositor
+ * cannot write into memory the guest reads, and no second, read-only
+ * descriptor has to be minted by name.
  */
 int
 vm_fb(struct vm *vm)
 {
-	struct kvm_userspace_memory_region	region;
-
 	vm->fb = MAP_FAILED;
 	vm->fb_size = 0;
-	vm->fb_fd = memfd_create("swm-vmm-fb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-	if (vm->fb_fd == -1) {
-		warn("memfd_create fb");
-		return (-1);
-	}
-	if (ftruncate(vm->fb_fd, (off_t)BUS_SHM_REGION_SIZE) != 0) {
-		warn("ftruncate fb");
-		goto fail;
-	}
-	if (fcntl(vm->fb_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
-		warn("seal fb");
-		goto fail;
-	}
-
-	vm->fb = mmap(NULL, BUS_SHM_REGION_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-	    vm->fb_fd, 0);
-	if (vm->fb == MAP_FAILED) {
-		warn("mmap fb");
-		goto fail;
-	}
-	if (fcntl(vm->fb_fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE) != 0) {
-		warn("seal fb against writes");
-		(void)munmap(vm->fb, BUS_SHM_REGION_SIZE);
-		vm->fb = MAP_FAILED;
-		goto fail;
-	}
-	vm->fb_size = BUS_SHM_REGION_SIZE;
-
-	memset(&region, 0, sizeof(region));
-	region.slot = 1;
-	region.guest_phys_addr = VMM_FB_BASE;
-	region.memory_size = BUS_SHM_REGION_SIZE;
-	region.userspace_addr = (uintptr_t)vm->fb;
-	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
-		warn("KVM_SET_USER_MEMORY_REGION fb");
-		(void)munmap(vm->fb, BUS_SHM_REGION_SIZE);
-		vm->fb = MAP_FAILED;
-		vm->fb_size = 0;
-		goto fail;
-	}
-	return (0);
-
-fail:
-	(void)close(vm->fb_fd);
 	vm->fb_fd = -1;
-	return (-1);
+	if (vm_memfd_slot(vm, "swm-vmm-fb", 1, VMM_FB_BASE,
+	    BUS_SHM_REGION_SIZE, F_SEAL_FUTURE_WRITE, &vm->fb_fd, &vm->fb) != 0)
+		return (-1);
+	vm->fb_size = BUS_SHM_REGION_SIZE;
+	return (0);
 }
 
 int
@@ -237,6 +248,7 @@ vm_create(struct vm *vm, size_t ram_size, int kvm_fd)
 	 */
 	vm->fb_fd = -1;
 	vm->fb = MAP_FAILED;
+	vm->ram_fd = -1;
 	vm->vcpu_thread = pthread_self();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = kick_handler;

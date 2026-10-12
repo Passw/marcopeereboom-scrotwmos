@@ -17,11 +17,11 @@
 /*
  * virtio-balloon device test: play the driver against vbal_mmio() with
  * no KVM.  The interrupt line is interposed (ioctl), guest RAM is a real
- * anonymous mapping between guard pages, and the reporting queue is
+ * memfd mapping between guard pages, and the reporting queue is
  * driven through the register block.  The point the device exists for is
  * checked directly: a reported range is discarded, so memory the driver
- * hands back reads as zero afterwards -- MADV_DONTNEED on an anonymous
- * mapping is exactly that.  A range outside guest RAM is refused by the
+ * hands back reads as zero afterwards -- MADV_REMOVE on the memfd guest
+ * RAM is exactly that.  A range outside guest RAM is refused by the
  * ring walk and wedges the guest; a notify on the idle inflate/deflate
  * queues does nothing.
  */
@@ -286,17 +286,27 @@ main(void)
 {
 	long	pg = sysconf(_SC_PAGESIZE);
 	uint8_t	*map;
+	int	fd;
 
 	(void)signal(SIGSEGV, fatal_handler);
 	(void)signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
 
+	/*
+	 * Guest RAM as the VMM has it, a shared memfd mapping (kvm.c
+	 * vm_ram), between guard pages: the balloon's MADV_REMOVE frees a
+	 * memfd's pages, and refuses an anonymous private mapping.
+	 */
 	map = mmap(NULL, RAM_SIZE + 2 * (size_t)pg, PROT_NONE,
 	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (map == MAP_FAILED)
 		err(1, "mmap ram");
-	if (mprotect(map + pg, RAM_SIZE, PROT_READ | PROT_WRITE) != 0)
-		err(1, "mprotect ram");
+	if ((fd = memfd_create("test-ram", MFD_CLOEXEC)) == -1 ||
+	    ftruncate(fd, RAM_SIZE) != 0)
+		err(1, "memfd ram");
+	if (mmap(map + pg, RAM_SIZE, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED)
+		err(1, "mmap ram");
 	vm.ram = map + pg;
 	vm.ram_size = RAM_SIZE;
 	vm.vm_fd = -1;		/* the interposed ioctl expects this */

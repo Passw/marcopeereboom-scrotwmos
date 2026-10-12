@@ -21,12 +21,14 @@
  * fills its free RAM with page cache and holds it, so the host's RSS
  * ratchets to the high-water mark and stays.  Free page reporting lets
  * the GUEST hand back what it is not using, on its own, and the host
- * discards those pages with madvise(MADV_DONTNEED); guest RAM is
- * MAP_ANONYMOUS, so a page faults back in as zero if the guest ever
- * reuses it.  This is guest-initiated: there is no host-driven inflate
- * or deflate here, which is the forced cap we do not want -- the memslot
- * bounds the guest and the operator's cgroup caps the VMM; the balloon
- * is only how a cooperative guest gives headroom back.
+ * discards those pages with madvise(MADV_REMOVE), which frees the
+ * memfd's pages under them (MADV_DONTNEED would only drop this
+ * mapping's view, the memfd keeping every page); a page faults back in
+ * as zero if the guest ever reuses it.  This is guest-initiated: there
+ * is no host-driven inflate or deflate here, which is the forced cap we
+ * do not want -- the memslot bounds the guest and the operator's cgroup
+ * caps the VMM; the balloon is only how a cooperative guest gives
+ * headroom back.
  *
  * Because it is guest-initiated it needs no thread and no lock: every
  * report is an MMIO exit on the one vcpu thread, served synchronously
@@ -48,7 +50,7 @@
  * target (num_pages) is zero, and a notify on them is ignored.
  */
 
-#define _GNU_SOURCE	/* MADV_DONTNEED */
+#define _GNU_SOURCE	/* MADV_REMOVE */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
@@ -156,16 +158,15 @@ report_drain(struct vm *vm)
 			 * madvise wants a page-aligned start and rounds the
 			 * length up to a page; an unaligned start it refuses
 			 * with EINVAL, which is a guest that did not report
-			 * whole pages -- ignored, its own affair.  ram_size
-			 * itself need not be page-aligned (-m takes any byte
-			 * count); the kernel rounds the mapping and this length
-			 * to the same page, so a tail cannot leave the mapping.
+			 * whole pages -- ignored, its own affair.  ram_size is
+			 * whole pages (vm_ram refuses another: KVM's memslot
+			 * wants them), so a rounded tail stays in the mapping.
 			 */
 			if (madvise(vba.segs[i].p, vba.segs[i].len,
-			    MADV_DONTNEED) != 0) {
+			    MADV_REMOVE) != 0) {
 				if (!vba.refused) {
 					vba.refused = 1;
-					warnx("virtio-balloon: madvise(DONTNEED) "
+					warnx("virtio-balloon: madvise(REMOVE) "
 					    "of a reported range failed: %s",
 					    strerror(errno));
 				}

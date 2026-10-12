@@ -63,6 +63,7 @@ struct vm {
 	size_t		 run_size;
 	uint8_t		*ram;		/* guest physical 0.. */
 	size_t		 ram_size;
+	int		 ram_fd;	/* memfd: what vmm-gfx will map */
 	uint8_t		*fb;		/* guest physical VMM_FB_BASE.. */
 	size_t		 fb_size;
 	int		 fb_fd;		/* memfd; goes to the compositor */
