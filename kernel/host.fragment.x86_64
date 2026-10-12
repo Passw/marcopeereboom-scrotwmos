@@ -239,3 +239,14 @@ CONFIG_DRM_I915_CAPTURE_ERROR=y
 # CONFIG_HOTPLUG_PCI_PCIE is not set
 # CONFIG_HOTPLUG_PCI_ACPI is not set
 # CONFIG_HOTPLUG_PCI_SHPC is not set
+
+# A GPU hang stalls the dom0 ~0.1 s, not 0.64 s or 7.5 s (a default, no
+# setting).  A context that does not
+# yield within the timeout is reset so the next runs: the dom0's
+# compositor waits that long behind a session's hung or hogging batch.
+# i915's copy and video engines take PREEMPT_TIMEOUT, Gen12's render and
+# compute engines PREEMPT_TIMEOUT_COMPUTE; xe's is in microseconds and
+# covers every engine but GSC's.  The prompts are under EXPERT.
+CONFIG_DRM_I915_PREEMPT_TIMEOUT=100
+CONFIG_DRM_I915_PREEMPT_TIMEOUT_COMPUTE=100
+CONFIG_DRM_XE_PREEMPT_TIMEOUT=100000
