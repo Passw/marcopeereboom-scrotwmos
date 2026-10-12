@@ -33,6 +33,7 @@
 #define _GNU_SOURCE	/* setns, unshare, pipe2 */
 
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_tap.h"
 
 #include <sys/file.h>
 #include <sys/prctl.h>
@@ -61,7 +62,7 @@
 #include "vmsw_re.h"
 #include "vmm/vmm.h"
 
-#define ROOT_ROWS	19
+#define ROOT_ROWS	20
 #define NOBODY		65534
 
 static char	self[4096];
@@ -1128,7 +1129,7 @@ root_veth(int ns, int ns2)
 static void
 root_paths(int ns, int ns2)
 {
-	int	i, rv, fd, wit;
+	int	i, rv, fd, fwd, wit;
 
 	/* From ns2: ARP learns ns's end. */
 	(void)e2e_ns_enter(ns2);
@@ -1143,14 +1144,20 @@ root_paths(int ns, int ns2)
 	    e2e_neigh_del("e2eb", 0x0a090032) == 0,
 	    "neigh: REACHABLE with the MAC; dropped; dropped again is no "
 	    "error");
-	/* R: nothing listens; T: a route into a void; C: a listener. */
+	/*
+	 * R: nothing listens; T: a route into a void; C: a listener.  The
+	 * void is ns2 not forwarding: a new netns takes ip_forward from the
+	 * host, and one that forwards answers net unreachable instead.
+	 */
 	(void)e2e_ns_enter(ns);
 	tally_check(e2e_route(0xc6336400, 0xffffff00, 0x0a090001, 1) == 0,
 	    "route: added through a gateway");
 	(void)e2e_ns_enter(ns2);
+	fwd = net_ip_forward(0);
 	fd = listen_on(0x0a090001, 7);
 	wit = e2e_syn_open("e2eb");
 	(void)e2e_ns_enter(ns);
+	tally_check(fwd == 0, "ns2: ip_forward off");
 	rv = fd != -1 && e2e_connect(0x0a090001, 9, 2000) == 'R' &&
 	    e2e_connect(0x0a090001, 7, 2000) == 'C';
 	tally_check(rv && e2e_connect(0xc6336401, 9, 500) == 'T',
