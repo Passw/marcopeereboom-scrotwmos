@@ -305,7 +305,8 @@ done
 # The update proof, TEST media only: "repo <url>" and then "<user>
 # <password>" lines by fw_cfg.  swmdata opened by the first world's
 # credential, as on the stick; each world updated from the stick's repo
-# and the mirror; then each root opened read-only and its agent's version
+# and the mirror, its boot from the stick's release by its one
+# credential; then each root opened read-only and its agent's version
 # said, and closed.  Each password in a file of its own in /run (tmpfs,
 # 0600), gone after its world.
 if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
@@ -324,6 +325,15 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		    ${_repo:+--repo "$_repo"} "$_u" >> "$LOG" 2>&1 ||
 		    { rm -f /run/upw
 		    tail -20 "$LOG" > /dev/console; failed "update $_u"; }
+		# Its boot too, the stick's release, by its one credential:
+		# B left empty (rescue, the decoy; marco's B as it is).
+		"$SWMTOOL" update-boot --passwords /run/upw \
+		    > /run/upb 2>> "$LOG" ||
+		    { rm -f /run/upw; cat /run/upb >> "$LOG"
+		    tail -20 "$LOG" > /dev/console; failed "update-boot $_u"; }
+		cat /run/upb >> "$LOG"
+		say "update-boot: $_u: $(sed -n 's/^updated: //p' /run/upb)"
+		rm -f /run/upb
 		"$SWMTOOL" open --passwords /run/upw "$_u" >> "$LOG" 2>&1 ||
 		    { rm -f /run/upw; failed "open $_u"; }
 		rm -f /run/upw

@@ -59,8 +59,10 @@
 #               make install-media), booted on the installed disk with
 #               the worlds to update by fw_cfg: swmtool update-root in each
 #               world (marco's, rescue's, the decoy's), each root's agent
-#               then scrotwmd-0.*_2; and the full verifier again: every
-#               world still opens
+#               then scrotwmd-0.*_2, and swmtool update-boot by its one
+#               credential (B left: rescue, the decoy, and marco's B as
+#               it is); and the full verifier again: every world, B too,
+#               still opens
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -375,12 +377,14 @@ for _u in marco rescue decoy; do
 	tr -d '\r' < "$USERIAL" |
 	    grep -aqE "swm-install: update: $_u: scrotwmd-0\.[0-9]+_2\$" ||
 	    die "phase 3: $_u's root has no scrotwmd at revision 2 (see $USERIAL)"
+	tr -d '\r' < "$USERIAL" | grep -aqE "swm-install: update-boot: $_u: slot A boots the release \(version [^)]*\), slot B left as it is\$" ||
+	    die "phase 3: $_u's boot was not updated, one slot alone (see $USERIAL)"
 done
-echo "run-install-proof: phase 3 PASS -- each world's root updated: scrotwmd at revision 2"
+echo "run-install-proof: phase 3 PASS -- each world's root updated: scrotwmd at revision 2; each world's boot, one slot alone"
 
 echo "run-install-proof: phase 4 -- the full verifier on the updated disk"
 mkdir -p "$OUTDIR/after-update"
 DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
     "$OUTDIR/after-update" ||
     die "phase 4: the verifier failed after the update (see $OUTDIR/after-update)"
-echo "run-install-proof: PASS -- the media installs, every world opens, and swmtool update-root takes the agent at revision 2 with every world still opening"
+echo "run-install-proof: PASS -- the media installs, every world opens, and swmtool update-root and update-boot (one slot each) take every world to revision 2 with every world still opening"

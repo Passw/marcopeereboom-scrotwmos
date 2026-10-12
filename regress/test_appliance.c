@@ -1578,7 +1578,7 @@ esp_at(const char *name, unsigned int version, unsigned long long date,
 struct up {
 	const char	*esp;
 	const char	*rel;
-	const char	*user[2];
+	const char	*user[2];	/* user[1] NULL: B's left empty */
 	const char	*pass[2];
 	int		 downgrade;
 	time_t		 stamp;		/* 0: UP_STAMP */
@@ -1605,7 +1605,9 @@ up_run(void *arg)
 	in.release_pk = appliance_release_key(&test);
 	in.image = img;
 	in.imagelen = len;
-	for (k = 0; k < 2; k++) {
+	in.nslot = u->user[1] == NULL ? 1 : 2;
+	memset(pw, 0, sizeof(pw));
+	for (k = 0; k < (size_t)in.nslot; k++) {
 		(void)snprintf(pw[k], sizeof(pw[k]), "%s", u->pass[k]);
 		in.user[k] = u->user[k];
 		in.pass[k] = pw[k];
@@ -1928,6 +1930,68 @@ up_done(const struct up_state *was, const struct up_state *is,
 			printf("\n    slot %zu's config names another", k);
 			ok = 0;
 		}
+	}
+	free(img);
+	return (ok);
+}
+
+/*
+ * An update of one slot, user's (pass its password), with dir/<rel>'s
+ * release: user's boot image is the release and its config its files as
+ * they were, its boot field the release's header digest; ab_was and ab_is,
+ * the A/B world's slots before and after, byte for byte one.  Said when
+ * not.
+ */
+static int
+up_one_done(const char *esp, const char *user, const char *pass,
+    const struct up_state *ab_was, const struct up_state *ab_is,
+    const uint8_t *cfg_was, ssize_t cfglen_was, const char *rel)
+{
+	static uint8_t		 boot[UP_IMG_MAX], cfg[KEYS_CONFIG_MAX];
+	struct keys_config	 c0, c1;
+	uint8_t			 master[KEYS_MASTER_LEN];
+	uint8_t			 dg[KEYS_IMAGE_SHA_LEN], *img;
+	char			 e[512], d[512], r[600];
+	ssize_t			 bl, cl;
+	size_t			 len, f;
+	int			 ok = 1;
+
+	at(rel, d, sizeof(d));
+	(void)snprintf(r, sizeof(r), "%s/%s", d, APPLIANCE_IMAGE);
+	at(esp, e, sizeof(e));
+	if ((img = slurp(r, &len)) == NULL || unwrap(e, user, pass,
+	    master) != 0) {
+		free(img);
+		return (0);
+	}
+	bl = open_blob(e, master, KEYS_BLOB_BOOT, user, boot, sizeof(boot));
+	cl = open_blob(e, master, KEYS_BLOB_CONFIG, user, cfg, sizeof(cfg));
+	explicit_bzero(master, sizeof(master));
+	if (bl < 0 || (size_t)bl != len || memcmp(boot, img, len) != 0) {
+		printf("\n    its boot image is not the release");
+		ok = 0;
+	}
+	if (ok && (cl < 0 || keys_config_parse(cfg_was, (size_t)cfglen_was,
+	    &c0) != 0 || keys_config_parse(cfg, (size_t)cl, &c1) != 0 ||
+	    keys_image_hdr_digest(boot, (size_t)bl, dg) != 0)) {
+		printf("\n    its config does not open");
+		ok = 0;
+	}
+	for (f = 0; ok && f < KEYS_CONFIG_NFILES; f++)
+		if (c0.len[f] != c1.len[f] || memcmp(c0.f[f], c1.f[f],
+		    c0.len[f]) != 0) {
+			printf("\n    its config's files changed");
+			ok = 0;
+		}
+	if (ok && (c1.len[KEYS_CONFIG_BOOT] != sizeof(dg) ||
+	    memcmp(c1.f[KEYS_CONFIG_BOOT], dg, sizeof(dg)) != 0)) {
+		printf("\n    its config names another boot image");
+		ok = 0;
+	}
+	if (ok && ab_was != NULL && memcmp(ab_was, ab_is,
+	    sizeof(*ab_was)) != 0) {
+		printf("\n    the A/B world changed");
+		ok = 0;
 	}
 	free(img);
 	return (ok);
@@ -8101,6 +8165,91 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM(buf);
+		u.downgrade = 0;
+
+		/*
+		 * B's username left empty: A alone takes the release, B's
+		 * boot image and config as they were, byte for byte.
+		 */
+		TEST("update-boot: B left empty: A alone, B as it was");
+		u.esp = "up1one";
+		u.rel = "r6";
+		u.user[1] = NULL;
+		u.pass[1] = NULL;
+		ok = esp_at("up1one", UP_VERSION, UP_DATE, 0, "") == 0 &&
+		    up_state_of("up1one", &was) == 0 &&
+		    caught(up_run, &u, buf, sizeof(buf)) == 0 && u.wiped &&
+		    up_state_of("up1one", &is) == 0 &&
+		    up_one_done("up1one", users[0], passes[0], NULL, NULL,
+		    was.cfg[0], was.cfglen[0], "r6");
+		ok = ok && is.bootlen[1] == was.bootlen[1] &&
+		    memcmp(is.boot[1], was.boot[1],
+		    (size_t)was.bootlen[1]) == 0 &&
+		    is.cfglen[1] == was.cfglen[1] && memcmp(is.cfg[1],
+		    was.cfg[1], (size_t)was.cfglen[1]) == 0 &&
+		    is.wraplen == was.wraplen && memcmp(is.wrap, was.wrap,
+		    was.wraplen) == 0;
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		/*
+		 * The decoy, a world of one slot: its one credential, B left
+		 * empty, takes the release; the A/B world beside it is as it
+		 * was, byte for byte.
+		 */
+		TEST("update-boot: the decoy alone; the A/B world as it was");
+		{
+			static uint8_t	dcfg[KEYS_CONFIG_MAX];
+			uint8_t		m[KEYS_MASTER_LEN];
+			char		de[512];
+			ssize_t		dl = -1;
+
+			u.esp = "up1decoy";
+			u.user[0] = users[3];
+			u.pass[0] = passes[3];
+			at("up1decoy", de, sizeof(de));
+			ok = esp_at("up1decoy", UP_VERSION, UP_DATE, 1, "") == 0 &&
+			    up_state_of("up1decoy", &was) == 0 &&
+			    unwrap(de, users[3], passes[3], m) == 0 &&
+			    (dl = open_blob(de, m, KEYS_BLOB_CONFIG, users[3],
+			    dcfg, sizeof(dcfg))) > 0;
+			explicit_bzero(m, sizeof(m));
+			ok = ok && caught(up_run, &u, buf, sizeof(buf)) == 0 &&
+			    up_state_of("up1decoy", &is) == 0 &&
+			    up_one_done("up1decoy", users[3], passes[3], &was, &is,
+			    dcfg, dl, "r6");
+			if (ok)
+				PASS();
+			else
+				FAILM(buf);
+
+			TEST("update-boot refused: the decoy alone, an older "
+			    "release");
+			u.esp = "up1decoyo";
+			u.rel = "r4";
+			if (esp_at("up1decoyo", UP_VERSION, UP_DATE, 1, "") == 0 &&
+			    up_refused(&u, "is older than slot A's", buf,
+			    sizeof(buf)))
+				PASS();
+			else
+				FAILM("taken");
+			TEST("update-boot refused: the decoy alone, a wrong "
+			    "password");
+			u.rel = "r6";
+			u.pass[0] = passes[0];
+			if (up_refused(&u, "slot A: no world opens", buf,
+			    sizeof(buf)))
+				PASS();
+			else
+				FAILM("taken");
+		}
+		u.user[0] = users[0];
+		u.pass[0] = passes[0];
+		u.user[1] = users[1];
+		u.pass[1] = passes[1];
+		u.rel = "r6";
 
 		/*
 		 * A and B named the other way round, on up1 as its first leg

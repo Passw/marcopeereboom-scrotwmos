@@ -26,9 +26,12 @@
  * swmtool (on the stick /opt/scrotwmos/release/dom0.signed).  It is
  * checked the way the stub runs it before anything is asked.  Then slot
  * A's username and password, then slot B's: both must open keys.wrap to
- * one master.  A release older than A's boot image, by version and then
- * date, is refused unless --force; so is A's boot image older than
- * B's, which B would get (A and B named the other way round).
+ * one master.  B's username left empty, B is left as it is: A alone
+ * takes the release -- a world of one slot (the decoy, rescue), or A of
+ * an A/B world whose B keeps the image it has.  A release older than A's
+ * boot image, by version and then date, is refused unless --force; so
+ * is A's boot image older than B's, which B would get (A and B named the
+ * other way round).
  *
  * Boot is not root: only the ESP's sealed boot blobs and each slot's
  * sealed config change, never a root, a home or swmdata.  B is sealed
@@ -486,13 +489,16 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
-	phase(in->said, "update-boot: opening the world (slot A's and B's "
-	    "passwords)");
+	phase(in->said, in->nslot == UPGRADE_SLOTS ? "update-boot: opening the "
+	    "world (slot A's and B's passwords)" : "update-boot: opening the "
+	    "world (slot A's password; slot B left as it is)");
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, UPGRADE_SLOTS, k) != 0)
+	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0)
 		goto out;
 
-	phase(in->said, "update-boot: reading slot A's and B's boot images");
+	phase(in->said, in->nslot == UPGRADE_SLOTS ? "update-boot: reading slot "
+	    "A's and B's boot images" : "update-boot: reading slot A's boot "
+	    "image");
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
@@ -510,14 +516,15 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 * B's image now, said with A's before either refusal.  One B cannot
 	 * open or run is overwritten as it is.
 	 */
-	bruns = blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
-	    in->user[UPGRADE_B], UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
+	bruns = in->nslot == UPGRADE_SLOTS && blob_open(espfd,
+	    k->master[UPGRADE_A], KEYS_BLOB_BOOT, in->user[UPGRADE_B],
+	    UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
 	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
 	    &hb) == NULL;
 	hdr_said(in->said, "slot A now", &hold);
 	if (bruns)
 		hdr_said(in->said, "slot B now", &hb);
-	else
+	else if (in->nslot == UPGRADE_SLOTS)
 		phase(in->said, "update-boot: slot B now: none that runs");
 	if (older(&hnew, &hold) && !in->downgrade) {
 		older_said("the release", &hnew, "A", &hold);
@@ -533,7 +540,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	}
 	blob_free(&bboot);
 	/* Each slot's config: its files kept, its boot field anew. */
-	if (configs_open(espfd, k->master[UPGRADE_A], in->user, UPGRADE_SLOTS,
+	if (configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
 		goto out;
 	/*
@@ -551,10 +558,12 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		goto out;
 	}
 	if (config_hash_color(&c[UPGRADE_A], "A") ||
-	    config_hash_color(&c[UPGRADE_B], "B"))
+	    (in->nslot == UPGRADE_SLOTS &&
+	    config_hash_color(&c[UPGRADE_B], "B")))
 		goto out;
-	if ((n[UPGRADE_B] = provision_config(&c[UPGRADE_B], aboot.pt,
-	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0 ||
+	if ((in->nslot == UPGRADE_SLOTS &&
+	    (n[UPGRADE_B] = provision_config(&c[UPGRADE_B], aboot.pt,
+	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0) ||
 	    (n[UPGRADE_A] = provision_config(&c[UPGRADE_A], in->image,
 	    in->imagelen, k->cfg[UPGRADE_A])) == 0) {
 		warnx("update-boot: a config the stub would refuse");
@@ -564,28 +573,34 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/*
 	 * B's pair, then A's boot image, then A's config: the commit.  From
 	 * the first, a stale temp file's removal on, the ESP has changed:
-	 * whatever follows, its times are made one again.
+	 * whatever follows, its times are made one again.  With no B, A's
+	 * pair alone: a crash inside it leaves A refused by the stub until
+	 * this is run again.
 	 */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
-	phase(in->said, "update-boot: writing slot B");
-	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
-	    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
-	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
-	    in->user[UPGRADE_B], k->cfg[UPGRADE_B], n[UPGRADE_B]) != 0) {
-		warnx("update-boot: "
-		    "slot B is not written whole; slot A is as it "
-		    "was");
-		goto out;
+	if (in->nslot == UPGRADE_SLOTS) {
+		phase(in->said, "update-boot: writing slot B");
+		if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
+		    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
+		    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
+		    in->user[UPGRADE_B], k->cfg[UPGRADE_B],
+		    n[UPGRADE_B]) != 0) {
+			warnx("update-boot: "
+			    "slot B is not written whole; slot A is as it "
+			    "was");
+			goto out;
+		}
 	}
 	phase(in->said, "update-boot: writing slot A");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 	    in->user[UPGRADE_A], k->cfg[UPGRADE_A], n[UPGRADE_A]) != 0) {
-		warnx("update-boot: "
-		    "slot A is not written whole; slot B boots A's "
-		    "old boot image");
+		warnx(in->nslot == UPGRADE_SLOTS ? "update-boot: slot A is not "
+		    "written whole; slot B boots A's old boot image" :
+		    "update-boot: slot A is not written whole; run the "
+		    "update again");
 		goto out;
 	}
 	rc = 0;
@@ -608,7 +623,8 @@ out:
 early:
 	update_unlock(espfd);
 	for (s = 0; s < UPGRADE_SLOTS; s++)
-		explicit_bzero(in->pass[s], strlen(in->pass[s]));
+		if (in->pass[s] != NULL)
+			explicit_bzero(in->pass[s], strlen(in->pass[s]));
 	return (rc);
 }
 
@@ -1016,8 +1032,9 @@ cmd_upgrade(int argc, char **argv)
 			goto out;
 		repo = asked;
 	}
-	if (creds(passfile, UPGRADE_SLOTS, UPGRADE_SLOTS, user, ulen, pass,
-	    plen) < 0)
+	/* B's username left empty: A alone (the decoy, rescue, or A). */
+	if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
+	    plen)) < 1)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
@@ -1042,8 +1059,9 @@ cmd_upgrade(int argc, char **argv)
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
 	printf("updated: slot A boots the release (version "
-	    KEYS_IMAGE_VERSION_FMT "), slot B A's old boot image\n",
-	    KEYS_IMAGE_VERSION_ARGS(h.version));
+	    KEYS_IMAGE_VERSION_FMT "), %s\n",
+	    KEYS_IMAGE_VERSION_ARGS(h.version), in.nslot == UPGRADE_SLOTS ?
+	    "slot B A's old boot image" : "slot B left as it is");
 	/* Then the world's roots, opened by slot A's credentials. */
 	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1]) != 0)
 		goto out;

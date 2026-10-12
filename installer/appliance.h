@@ -251,7 +251,10 @@ void	appliance_free(struct appliance *a);
  * and of the disk and home blobs, every root and home are as they were.
  * Refused, nothing is written.  The keys are in pages of their own, pinned
  * (provision_pages: failing to pin is a refusal).  Messages name a slot by
- * letter, never a username.  0, or -1 said.
+ * letter, never a username.  With nslot 1 (B's username left empty: a
+ * world of one slot, the decoy or rescue, or A alone) B is not opened,
+ * asked of or written: A's boot blob and config alone change.  0, or -1
+ * said.
  */
 #define UPGRADE_A	0
 #define UPGRADE_B	1
@@ -262,6 +265,7 @@ struct upgrade_in {
 	size_t		 imagelen;
 	const char	*user[UPGRADE_SLOTS];
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	int		 nslot;		/* 2: A's and B's; 1: A's, B left */
 	int		 downgrade;
 	int		 said;		/* each phase said as it starts */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
