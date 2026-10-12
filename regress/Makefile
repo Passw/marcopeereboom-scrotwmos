@@ -1525,7 +1525,7 @@ check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(BUILDDIR)/swmstub/swminstall.efi $
 # Skips cleanly when the host kernel is not built (check-kernel builds
 # guest-std; this needs `make kernel-host`).
 check-hostboot: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys \
-    $(B)/handoff_scan
+    $(B)/handoff_scan $(B)/ppm_region
 	@echo "=== Running host EFISTUB kernel boot test (qemu/OVMF) ==="
 	@sh test_host_boot.sh
 
