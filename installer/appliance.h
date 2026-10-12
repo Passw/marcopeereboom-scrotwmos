@@ -267,7 +267,7 @@ struct upgrade_in {
 	struct timespec	 stamp;		/* provision_now's: whole, even */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
-/* `swmtool upgrade ...': the boot update, run in rescue. */
+/* swmtool update-boot and update: the boot image, run in rescue. */
 int	cmd_upgrade(int argc, char **argv);
 
 /*

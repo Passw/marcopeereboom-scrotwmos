@@ -57,7 +57,7 @@
 #        UPDATE=1  then the update proof (dom0): a release and media of
 #               the worlds' repo at revision 2 (make release,
 #               make install-media), booted on the installed disk with
-#               the worlds to update by fw_cfg: swmtool update in each
+#               the worlds to update by fw_cfg: swmtool update-root in each
 #               world (marco's, rescue's, the decoy's), each root's agent
 #               then scrotwmd-0.*_2; and the full verifier again: every
 #               world still opens
@@ -383,4 +383,4 @@ mkdir -p "$OUTDIR/after-update"
 DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
     "$OUTDIR/after-update" ||
     die "phase 4: the verifier failed after the update (see $OUTDIR/after-update)"
-echo "run-install-proof: PASS -- the media installs, every world opens, and swmtool update takes the agent at revision 2 with every world still opening"
+echo "run-install-proof: PASS -- the media installs, every world opens, and swmtool update-root takes the agent at revision 2 with every world still opening"

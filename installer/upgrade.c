@@ -15,11 +15,11 @@
  */
 
 /*
- * swmtool upgrade -- the boot update, run in rescue (open-questions.html,
+ * swmtool update-boot -- the boot update, run in rescue (open-questions.html,
  * #open-update: "The boot update: boot alone, no
  * root").
  *
- *   swmtool upgrade [--force] [--passwords FILE] [--esp DEV] [RELEASE]
+ *   swmtool update-boot [--force] [--passwords FILE] [--esp DEV] [RELEASE]
  *
  * RELEASE is a signed dom0 image, [sig || header || image], by path or
  * fetched over http(s) to a private temp file; none named, the one beside
@@ -259,7 +259,7 @@ hdr_said(int said, const char *who, const struct keys_image_hdr *h)
 
 	if (!said)
 		return;
-	printf("upgrade: %s: version " KEYS_IMAGE_VERSION_FMT ", %s\n", who,
+	printf("update-boot: %s: version " KEYS_IMAGE_VERSION_FMT ", %s\n", who,
 	    KEYS_IMAGE_VERSION_ARGS(h->version), hdr_date(h, d, sizeof(d)));
 	(void)fflush(stdout);
 }
@@ -271,7 +271,7 @@ older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
 {
 	char	da[40], db[40];
 
-	warnx("upgrade: %s (version " KEYS_IMAGE_VERSION_FMT ", %s) "
+	warnx("update-boot: %s (version " KEYS_IMAGE_VERSION_FMT ", %s) "
 	    "is older than slot %s's (version " KEYS_IMAGE_VERSION_FMT
 	    ", %s): refused without --force", a,
 	    KEYS_IMAGE_VERSION_ARGS(ha->version), hdr_date(ha, da, sizeof(da)),
@@ -305,7 +305,7 @@ static int
 stamp_bad(const struct timespec *t)
 {
 	if (t->tv_sec <= 0 || t->tv_nsec != 0 || t->tv_sec % 2 != 0) {
-		warnx("upgrade: no time for the ESP (whole, even seconds)");
+		warnx("update-boot: no time for the ESP (whole, even seconds)");
 		return (1);
 	}
 	return (0);
@@ -322,7 +322,7 @@ static int
 update_lock(int espfd)
 {
 	if (flock(espfd, LOCK_EX | LOCK_NB) != 0) {
-		warn("upgrade: another update holds the ESP: refused");
+		warn("update-boot: another update holds the ESP: refused");
 		return (-1);
 	}
 	return (0);
@@ -380,7 +380,7 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 		warnx("A and B are one username: two slots are two");
 		return (-1);
 	}
-	if (wrap_open(espfd, "upgrade", &kw) != 0)
+	if (wrap_open(espfd, "update-boot", &kw) != 0)
 		return (-1);
 	rc = -1;
 	for (s = 0; s < ns; s++) {
@@ -450,7 +450,8 @@ config_hash_color(const struct keys_config *c, const char *slot)
 		for (v++; v < nl && (*v == ' ' || *v == '\t'); v++)
 			;
 		if (v < nl && *v == '#') {
-			warnx("upgrade: slot %s's config writes a session color "
+			warnx("update-boot: "
+			    "slot %s's config writes a session color "
 			    "as #rrggbb, which this release reads as a comment: "
 			    "reinstall the world; nothing done", slot);
 			return (1);
@@ -479,29 +480,30 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/* The release, as the stub would run it: before anything else. */
 	if ((why = provision_image_bad(in->release_pk, in->image,
 	    in->imagelen, &hnew)) != NULL) {
-		warnx("upgrade: the release: %s", why);
+		warnx("update-boot: the release: %s", why);
 		goto early;
 	}
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
-	phase(in->said, "upgrade: opening the world (slot A's and B's "
+	phase(in->said, "update-boot: opening the world (slot A's and B's "
 	    "passwords)");
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
 	    world_open(espfd, in->user, in->pass, UPGRADE_SLOTS, k) != 0)
 		goto out;
 
-	phase(in->said, "upgrade: reading slot A's and B's boot images");
+	phase(in->said, "update-boot: reading slot A's and B's boot images");
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
-		warnx("upgrade: slot A's boot blob is not there, or does not "
+		warnx("update-boot: "
+		    "slot A's boot blob is not there, or does not "
 		    "open");
 		goto out;
 	}
 	if ((why = provision_image_bad(in->release_pk, aboot.pt, aboot.ptlen,
 	    &hold)) != NULL) {
-		warnx("upgrade: slot A: %s", why);
+		warnx("update-boot: slot A: %s", why);
 		goto out;
 	}
 	/*
@@ -516,7 +518,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (bruns)
 		hdr_said(in->said, "slot B now", &hb);
 	else
-		phase(in->said, "upgrade: slot B now: none that runs");
+		phase(in->said, "update-boot: slot B now: none that runs");
 	if (older(&hnew, &hold) && !in->downgrade) {
 		older_said("the release", &hnew, "A", &hold);
 		goto out;
@@ -543,7 +545,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (keys_image_hdr_digest(aboot.pt, aboot.ptlen, dg) != 0 ||
 	    timingsafe_bcmp(c[UPGRADE_A].f[KEYS_CONFIG_BOOT], dg,
 	    sizeof(dg)) != 0) {
-		warnx("upgrade: slot A's boot image and config are not one "
+		warnx("update-boot: slot A's boot image and config are not one "
 		    "pair (a crash inside its update): mend it by hand; "
 		    "nothing done");
 		goto out;
@@ -555,7 +557,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0 ||
 	    (n[UPGRADE_A] = provision_config(&c[UPGRADE_A], in->image,
 	    in->imagelen, k->cfg[UPGRADE_A])) == 0) {
-		warnx("upgrade: a config the stub would refuse");
+		warnx("update-boot: a config the stub would refuse");
 		goto out;
 	}
 
@@ -566,21 +568,23 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
-	phase(in->said, "upgrade: writing slot B");
+	phase(in->said, "update-boot: writing slot B");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 	    in->user[UPGRADE_B], k->cfg[UPGRADE_B], n[UPGRADE_B]) != 0) {
-		warnx("upgrade: slot B is not written whole; slot A is as it "
+		warnx("update-boot: "
+		    "slot B is not written whole; slot A is as it "
 		    "was");
 		goto out;
 	}
-	phase(in->said, "upgrade: writing slot A");
+	phase(in->said, "update-boot: writing slot A");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 	    in->user[UPGRADE_A], k->cfg[UPGRADE_A], n[UPGRADE_A]) != 0) {
-		warnx("upgrade: slot A is not written whole; slot B boots A's "
+		warnx("update-boot: "
+		    "slot A is not written whole; slot B boots A's "
 		    "old boot image");
 		goto out;
 	}
@@ -591,7 +595,7 @@ out:
 	 * whole or not: none says which world changed.
 	 */
 	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("upgrade: the ESP's times are not one");
+		warnx("update-boot: the ESP's times are not one");
 		rc = -1;
 	}
 	blob_free(&aboot);
@@ -611,7 +615,9 @@ early:
 static void
 upgrade_usage(void)
 {
-	fprintf(stderr, "usage: swmtool upgrade [--force] "
+	fprintf(stderr, "usage: swmtool update [--force] "
+	    "[--passwords <file>] [--esp <dev>] [--repo <url>] [<release>]\n"
+	    "       swmtool update-boot [--force] "
 	    "[--passwords <file>] [--esp <dev>] [<release>]\n"
 	    "the release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
 	    "(on the stick /opt/scrotwmos/release/" APPLIANCE_IMAGE ")\n");
@@ -794,8 +800,8 @@ esp_of(const char *esp, char dev[UPGRADE_DEV_MAX])
 {
 	if (esp != NULL)
 		return (esp);
-	if (dom0_label_dev("upgrade", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT, dev,
-	    UPGRADE_DEV_MAX) != 0) {
+	if (dom0_label_dev("update-boot", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
+	    dev, UPGRADE_DEV_MAX) != 0) {
 		warnx("no one partition labelled %s: name it (--esp)",
 		    INSTALL_LABEL_ESP);
 		return (NULL);
@@ -883,6 +889,34 @@ upgrade_mounted(const char *esp, const char *efi, int (*fn)(int, void *),
 	return (rc);
 }
 
+/*
+ * The repo, asked as install asks it, when no --repo and the password is
+ * asked, not read; Enter is the default mirror ("an enter should pick the
+ * default or whatever the user typed takes over").  A bad one asked
+ * again.  The answer, said, for the caller to free; NULL at the end of
+ * input.
+ */
+static char *
+repo_ask(void)
+{
+	char	*asked;
+
+	while ((asked = ask_line("Package repository",
+	    INSTALL_REPO_DEFAULT)) != NULL) {
+		if (answer_valid("repo", asked)) {
+			printf("the repo: %s\n", asked);
+			return (asked);
+		}
+		warnx("'%s' will not do: an https URL or an absolute path",
+		    asked);
+		free(asked);
+	}
+	return (NULL);
+}
+
+static int	update_roots(const char *, const char *, const char *,
+		    const char *, char *, char *);
+
 /* upgrade_boot, on the ESP upgrade_mounted opened. */
 static int
 boot_on(int espfd, void *arg)
@@ -891,7 +925,7 @@ boot_on(int espfd, void *arg)
 
 	if (upgrade_boot(espfd, in) != 0)
 		return (-1);
-	phase(in->said, "upgrade: flushing the ESP to the disk");
+	phase(in->said, "update-boot: flushing the ESP to the disk");
 	return (0);
 }
 
@@ -904,12 +938,17 @@ cmd_upgrade(int argc, char **argv)
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
-	char			*own = NULL;
+	const char		*repo = NULL, *ownr = NULL;
+	char			*own = NULL, *ownp = NULL, *asked = NULL, *t;
+	char			*rk[2] = { NULL, NULL };	/* user, pass */
+	size_t			 rklen[2] = { 0, 0 };
 	uint8_t			*img = NULL;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 len;
 	int			 i, s, rc = 1, test;
+	/* swmtool update: update-boot's, then update-root's, asked once. */
+	int			 roots = strcmp(argv[0], "update") == 0;
 
 	memset(&in, 0, sizeof(in));
 	in.said = 1;
@@ -920,6 +959,9 @@ cmd_upgrade(int argc, char **argv)
 			passfile = argv[++i];
 		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
 			esp = argv[++i];
+		else if (roots && strcmp(argv[i], "--repo") == 0 &&
+		    i + 1 < argc && answer_valid("repo", argv[i + 1]))
+			repo = argv[++i];
 		else
 			break;
 	}
@@ -943,22 +985,22 @@ cmd_upgrade(int argc, char **argv)
 			warn("exe_near");
 			return (1);
 		}
-		printf("upgrade: the release: %s\n", own);
+		printf("update-boot: the release: %s\n", own);
 	}
-	phase(1, "upgrade: reading and checking the release");
+	phase(1, "update-boot: reading and checking the release");
 	img = release_read(own != NULL ? own : argv[i], &len);
 	free(own);
 	if (img == NULL)
 		return (1);
 	if ((why = provision_image_bad(in.release_pk, img, len, &h)) != NULL) {
-		warnx("upgrade: the release: %s", why);
+		warnx("update-boot: the release: %s", why);
 		goto out;
 	}
 	hdr_said(in.said, "the new release", &h);
 	in.image = img;
 	in.imagelen = len;
 	if (geteuid() != 0) {
-		warnx("upgrade must run as root (it mounts the ESP)");
+		warnx("update-boot must run as root (it mounts the ESP)");
 		goto out;
 	}
 
@@ -966,6 +1008,14 @@ cmd_upgrade(int argc, char **argv)
 	if ((esp = esp_of(esp, dev)) == NULL)
 		goto out;
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	/* update's roots: the worlds' repo and the repo, before a password. */
+	if (roots && (ownr = own_repo(esp, &ownp)) == NULL)
+		goto out;
+	if (roots && repo == NULL && passfile == NULL) {
+		if ((asked = repo_ask()) == NULL)
+			goto out;
+		repo = asked;
+	}
 	if (creds(passfile, UPGRADE_SLOTS, UPGRADE_SLOTS, user, ulen, pass,
 	    plen) < 0)
 		goto out;
@@ -973,19 +1023,41 @@ cmd_upgrade(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
+	/*
+	 * The roots' credentials, slot A's, kept apart: the boot update
+	 * wipes its own at their last use.
+	 */
+	for (s = 0; roots && s < 2; s++) {
+		if ((t = strdup(s ? pass[UPGRADE_A] : user[UPGRADE_A])) ==
+		    NULL) {
+			warn("strdup");
+			goto out;
+		}
+		rk[s] = cred_keep(t, &rklen[s]);
+		free(t);
+		if (rk[s] == NULL)
+			goto out;
+	}
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
-	printf("upgraded: slot A boots the release (version "
+	printf("updated: slot A boots the release (version "
 	    KEYS_IMAGE_VERSION_FMT "), slot B A's old boot image\n",
 	    KEYS_IMAGE_VERSION_ARGS(h.version));
+	/* Then the world's roots, opened by slot A's credentials. */
+	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1]) != 0)
+		goto out;
 	rc = 0;
 out:
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
 	}
+	cred_free(rk[0], rklen[0]);
+	cred_free(rk[1], rklen[1]);
 	free(img);
+	free(ownp);
+	free(asked);
 	return (rc);
 }
 
@@ -3360,8 +3432,8 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		rc = 1;
 	}
 	if (rc == 0)
-		printf("swmdata is open at %s: session, add, update, open and "
-		    "world work now\n", mnt);
+		printf("swmdata is open at %s: session, add, update, "
+		    "update-root, open and world work now\n", mnt);
 	return (rc);
 }
 
@@ -3681,6 +3753,69 @@ add_close_roots(struct add_in *in)
 	return (rc);
 }
 
+/*
+ * add's and update-root's roots: the ESP unmounted before xbps runs, the
+ * root mapped, locked; every root mapped, then xbps in each, then each
+ * closed.  0, or 1.
+ */
+static int
+add_roots(struct add_in *in, const char *esp, const char *efi)
+{
+	struct prov_sig	sig;
+	size_t		n;
+	int		rc;
+
+	if (provision_hold(&sig) != 0)
+		return (1);
+	rc = upgrade_mounted(esp, efi, add_on, in) != 0;
+	for (n = 0; rc == 0 && n < in->nr; n++) {
+		if (in->nr > 1) {
+			printf("the world's root %zu of %zu\n", n + 1, in->nr);
+			(void)fflush(stdout);	/* before xbps's */
+		}
+		rc = add_xbps(in, in->r[n].mnt) != 0 ||
+		    (in->update && add_repo_refresh(in, in->r[n].mnt) != 0);
+	}
+	if (add_close_roots(in) != 0)
+		rc = 1;
+	provision_release(&sig);
+	return (rc);
+}
+
+/*
+ * swmtool update's roots, after its boot image: update-root's, the world
+ * user and pass open (kept as cred_keep keeps them, the originals wiped),
+ * with the worlds' repo own and repo.  0, or 1, said.
+ */
+static int
+update_roots(const char *esp, const char *efi, const char *own,
+    const char *repo, char *user, char *pass)
+{
+	static char *const	 none[] = { NULL };
+	struct add_in		 in;
+	size_t			 ulen = 0, plen = 0;
+	int			 n, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	in.sfd = -1;
+	for (n = 0; n < ADD_ROOTS_MAX; n++)
+		in.r[n].fd = -1;
+	in.update = 1;
+	in.pkg = none;
+	in.own = own;
+	in.repo = repo;
+	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
+	if ((in.user = cred_keep(user, &ulen)) != NULL &&
+	    (in.pass = cred_keep(pass, &plen)) != NULL)
+		rc = add_roots(&in, esp, efi);
+	if (rc == 0)
+		printf("the root: every package updated\n");
+	cred_free(in.user, ulen);
+	cred_free(in.pass, plen);
+	return (rc);
+}
+
 int
 cmd_add(int argc, char **argv)
 {
@@ -3698,7 +3833,7 @@ cmd_add(int argc, char **argv)
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
 	in.open = strcmp(argv[0], "open") == 0;
-	in.update = strcmp(argv[0], "update") == 0;
+	in.update = strcmp(argv[0], "update-root") == 0;
 	in.unlock = strcmp(argv[0], "unlock") == 0;
 	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
 		argc--;
@@ -3727,8 +3862,8 @@ cmd_add(int argc, char **argv)
 	    !answer_valid("repo", in.repo)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n"
-		    "       swmtool update [--passwords <file>] [--esp <dev>] "
-		    "[--repo <url>] <user>\n"
+		    "       swmtool update-root [--passwords <file>] "
+		    "[--esp <dev>] [--repo <url>] <user>\n"
 		    "       swmtool open [--rw] [--passwords <file>] "
 		    "[--esp <dev>] <user>\n       swmtool close <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
@@ -3772,24 +3907,10 @@ cmd_add(int argc, char **argv)
 		free(ownp);
 		return (1);
 	}
-	/*
-	 * No --repo, and the password asked, not read: the repo asked too,
-	 * as install asks it; Enter is the default mirror (Enter should
-	 * pick the default or whatever the user typed takes over").
-	 */
-	while (!in.open && !in.unlock && passfile == NULL && in.repo == NULL &&
-	    (asked = ask_line("Package repository", INSTALL_REPO_DEFAULT)) !=
-	    NULL) {
-		if (answer_valid("repo", asked)) {
-			in.repo = asked;
-			printf("the repo: %s\n", in.repo);
-		} else {
-			warnx("'%s' will not do: an https URL or an absolute "
-			    "path", asked);
-			free(asked);
-			asked = NULL;
-		}
-	}
+	/* No --repo, and the password asked, not read: the repo asked too. */
+	if (!in.open && !in.unlock && passfile == NULL && in.repo == NULL &&
+	    (asked = repo_ask()) != NULL)
+		in.repo = asked;
 	/* The password: passfile's one line, the user's, or asked. */
 	if ((in.user = cred_keep(argv[i], &ulen)) == NULL)
 		;
@@ -3813,24 +3934,8 @@ cmd_add(int argc, char **argv)
 		rc = in.unlock ? add_unlock(&in, esp, efi) : add_open(&in, esp,
 		    efi, top);
 		provision_release(&sig);
-	/* The ESP unmounted before xbps runs; the root mapped, locked. */
-	} else if (in.pass != NULL && provision_hold(&sig) == 0) {
-		/* Every root mapped, then xbps in each, then each closed. */
-		rc = upgrade_mounted(esp, efi, add_on, &in) != 0;
-		for (n = 0; rc == 0 && (size_t)n < in.nr; n++) {
-			if (in.nr > 1) {
-				printf("the world's root %d of %zu\n", n + 1,
-				    in.nr);
-				(void)fflush(stdout);	/* before xbps's */
-			}
-			rc = add_xbps(&in, in.r[n].mnt) != 0 ||
-			    (in.update && add_repo_refresh(&in,
-			    in.r[n].mnt) != 0);
-		}
-		if (add_close_roots(&in) != 0)
-			rc = 1;
-		provision_release(&sig);
-	}
+	} else if (in.pass != NULL)
+		rc = add_roots(&in, esp, efi);
 	if (rc == 0 && in.update)
 		printf("the root: every package updated\n");
 	else if (rc == 0 && !in.open && !in.unlock) {

@@ -19,7 +19,7 @@
  * in a world root for swmtool add, which runs it in its sandbox:
  *
  *   xbps_standin -Syu [-R <url>] -R /.swmrepo [<pkg> ...]
- *	(no pkg: swmtool update; /.swmrepo: the worlds' repo, bound in)
+ *	(no pkg: swmtool update-root; /.swmrepo: the worlds' repo, bound in)
  *
  * Static, so it runs in a root with no libc of its own.  First it holds
  * the sandbox to what it must be, and says which check fails: / is the

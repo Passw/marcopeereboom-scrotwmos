@@ -31,7 +31,7 @@
  *     for a crypt line, LUKS2 for a plain one), a label one byte longer,
  *     a LUKS1 header with the label where LUKS2 keeps it;
  *   - dom0_label_dev (root, loop devices), a FAT32 volume label (the
- *     installer's ESP, which swmtool upgrade finds by it): the one disk
+ *     installer's ESP, which swmtool update-boot finds by it): the one disk
  *     with it, its padding spaces not part of it; none counted of a label
  *     one byte longer, an XFS disk with the label, a FAT32 sector with no
  *     0x55aa; two: none (-2), each named;
@@ -312,7 +312,8 @@ vfat_is(const char *lab, const char *dev, int want)
 	int	rc;
 
 	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
-	rc = dom0_label_dev("upgrade", lab, DOM0_LABEL_VFAT, out, sizeof(out));
+	rc = dom0_label_dev("update-boot", lab, DOM0_LABEL_VFAT, out,
+	    sizeof(out));
 	if (rc == want && (want != 0 || strcmp(out, dev) == 0) &&
 	    (want == 0 || strcmp(out, UNWRITTEN) == 0))
 		return (1);
@@ -380,13 +381,13 @@ vfat_legs(void)
 	said[n > 0 ? n : 0] = '\0';
 	(void)close(fd);
 	/* Its caller's lines: who begins them. */
-	(void)snprintf(want[0], sizeof(want[0]), "upgrade: labelled '%s': %s\n",
-	    lab, loop_dev[0]);
-	(void)snprintf(want[1], sizeof(want[1]), "upgrade: labelled '%s': %s\n",
-	    lab, loop_dev[1]);
+	(void)snprintf(want[0], sizeof(want[0]),
+	    "update-boot: labelled '%s': %s\n", lab, loop_dev[0]);
+	(void)snprintf(want[1], sizeof(want[1]),
+	    "update-boot: labelled '%s': %s\n", lab, loop_dev[1]);
 	check(rc && strstr(said, want[0]) != NULL &&
 	    strstr(said, want[1]) != NULL &&
-	    strstr(said, "upgrade: 2 disks") != NULL,
+	    strstr(said, "update-boot: 2 disks") != NULL,
 	    "two FAT32 disks with the label: none, each named");
 	loop_down(1);
 	loop_down(0);

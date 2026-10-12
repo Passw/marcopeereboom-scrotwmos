@@ -113,7 +113,7 @@
  *     A's old boot image paired with its own config, A's config as it was;
  *     each way every entry the update's one time.  A stale .new is removed
  *     first;
- *   - swmtool upgrade: a usage; no release key, a release not there, or a
+ *   - swmtool update-boot: a usage; no release key, a release not there, or a
  *     broken one (by path or URL) refused before any credential is asked;
  *     a good one (by path or URL, fetched to a temp file removed after)
  *     checked, then root, then the credentials, --force too; not
@@ -159,7 +159,7 @@
  *     order, the install having written each again;
  *   - the install's ESP found by its FAT32 label, as mkfs.vfat wrote it
  *     (or, this host with an ESP of its own, named among those found);
- *   - swmtool upgrade: a passwords file of one line or three, or none
+ *   - swmtool update-boot: a passwords file of one line or three, or none
  *     and no terminal, refused before the ESP is mounted; then on the
  *     install's ESP (SWM_EFI, the hook, on a loop device): A the release,
  *     B A's old image, each paired, the stub and keys.wrap as they were,
@@ -1271,9 +1271,10 @@ static char	swmtool[1024];
 static char	w_install[] = "install", w_batch[] = "--batch",
 		w_force[] = "--force", w_passwords[] = "--passwords",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
-		w_upgrade[] = "upgrade", w_esp[] = "--esp",
+		w_upgrade[] = "update-boot", w_esp[] = "--esp",
 		w_passwd[] = "passwd",
-		w_add[] = "add", w_update[] = "update", w_repo[] = "--repo",
+		w_add[] = "add", w_update[] = "update-root",
+		w_repo[] = "--repo",
 		w_rw[] = "--rw",
 		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
 		w_unlock[] = "unlock", w_firmware[] = "firmware",
@@ -2049,8 +2050,8 @@ reborn(const struct statx_timestamp *was, size_t n,
 static int
 esp_by_label(void *arg)
 {
-	return (dom0_label_dev("upgrade", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
-	    arg, LABEL_DEV_MAX));
+	return (dom0_label_dev("update-boot", INSTALL_LABEL_ESP,
+	    DOM0_LABEL_VFAT, arg, LABEL_DEV_MAX));
 }
 
 /* Does dir/<esp> hold a name ending ".new"? */
@@ -2168,7 +2169,7 @@ served(pid_t pid)
 }
 
 /*
- * swmtool upgrade's words uv, their release (uv[6]) the URL of dir/<rel>'s
+ * swmtool update-boot's words uv, their release (uv[6]) the URL of dir/<rel>'s
  * image, served once: its output in dir/<log>.  1 if it exited 1 and the
  * server was asked.
  */
@@ -2190,7 +2191,7 @@ fetched(const char *rel, const char *log, char *uv[])
 }
 
 /*
- * swmtool upgrade's words uv, their release (uv[6]) a URL on 127.0.0.1
+ * swmtool update-boot's words uv, their release (uv[6]) a URL on 127.0.0.1
  * that takes the connection and never answers: while it waits, is its
  * /proc entry root's (up to 10 s)?  Then the listener goes, the fetch
  * fails and it exits 1, its output in dir/<log>.  1 if it was root's
@@ -2238,7 +2239,7 @@ stall_dumpable(const char *log, char *uv[])
 	    WEXITSTATUS(st) == 1 && logged(log, "fetch the release failed"));
 }
 
-/* How many fetched releases /tmp holds (swmtool upgrade's temp files). */
+/* How many fetched releases /tmp holds (swmtool update-boot's temp files). */
 static int
 fetched_left(void)
 {
@@ -3400,7 +3401,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	else
 		FAILM("taken, or the ESP moved");
 
-	TEST("swmtool update: xbps first, then every package");
+	TEST("swmtool update-root: "
+	    "xbps first, then every package");
 	av[1] = w_update;
 	av[4] = w_repo;
 	av[5] = (char *)"https://mirror.lan/current";
@@ -3433,7 +3435,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		FAILM("not updated, or a time or the ESP moved");
 
 /* What update leaves in a root's /added, by --repo. */
-	TEST("swmtool update: rescue's root and the decoy's (a VM's) too");
+	TEST("swmtool update-root: "
+	    "rescue's root and the decoy's (a VM's) too");
 	av[1] = w_update;
 	av[4] = w_repo;
 	av[5] = (char *)"https://mirror.lan/current";
@@ -4882,7 +4885,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	 * vm3's: update maps them all while the master is open, then runs
 	 * xbps in each (the stand-in, laid in each).
 	 */
-	TEST("swmtool update: every root of the world, its own and its VMs'");
+	TEST("swmtool update-root: "
+	    "every root of the world, its own and its VMs'");
 	{
 		uint8_t	 m[KEYS_MASTER_LEN];
 		char	 smnt[600], own[64], vm2[64], got[600], pf[600], *uv[8];
@@ -4935,7 +4939,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	 * --repo it is not asked.  No terminal here, so the password then
 	 * refuses: what was taken is said before it.
 	 */
-	TEST("swmtool update asks the repo with no --repo; Enter, the default");
+	TEST("swmtool update-root asks "
+	    "the repo with no --repo; Enter, the default");
 	{
 		char	*uv[8];
 
@@ -4969,6 +4974,66 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	else {
 		show_log("lu5");
 		FAILM("the repo not asked, or asked with --repo");
+	}
+
+	/*
+	 * swmtool update: update-boot's, then update-root's, on one set of
+	 * answers -- the repo first (no --passwords), then slot A's and B's
+	 * lines; A boots the newer release, then every root of the world
+	 * slot A's credentials open is updated, from --repo too.
+	 */
+	TEST("swmtool update: the boot image, then every root, asked once");
+	{
+		char		 pf[600], rel[600], lines[160], *uv[12];
+		const char	*o;
+		uint8_t		*lg;
+		size_t		 len;
+
+		release_of("relu", 0, REL_VERSION + 5, REL_DATE, "");
+		at("relu/" APPLIANCE_IMAGE, rel, sizeof(rel));
+		at("pwu8", pf, sizeof(pf));
+		(void)snprintf(lines, sizeof(lines), "%s %s\n%s %s\n",
+		    users[0], passes[0], users[1], passes[1]);
+		puts_to(pf, lines, 0600);
+		uv[0] = swmtool;
+		uv[1] = (char *)"update";
+		uv[2] = w_esp;
+		uv[3] = espdev;
+		uv[4] = rel;
+		uv[5] = NULL;
+		/* No --passwords: the repo asked before any password. */
+		ok = script_run("lu8", "\n", NULL, uv) == 1 &&
+		    logged("lu8", "Package repository [" INSTALL_REPO_DEFAULT
+		    "]: ") && logged("lu8", "the repo: " INSTALL_REPO_DEFAULT
+		    "\n") && logged("lu8", "no terminal to ask on") &&
+		    !logged_quiet("lu8", "updated:");
+		uv[4] = w_repo;
+		uv[5] = (char *)"https://mirror.lan/current";
+		uv[6] = w_passwords;
+		uv[7] = pf;
+		uv[8] = rel;
+		uv[9] = NULL;
+		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+		ok = ok && run_log("lu9", NULL, NULL, uv) == 0 &&
+		    !logged_quiet("lu9", "Package repository") &&
+		    logged("lu9", "updated: slot A boots the release") &&
+		    logged("lu9", "the world's root 3 of 3\n") &&
+		    logged("lu9", "the root: every package updated\n") &&
+		    no_mappers();
+		(void)unsetenv("SWM_XBPS");
+		/* The boot first, then the roots. */
+		at("lu9", p, sizeof(p));
+		lg = slurp(p, &len);
+		ok = ok && lg != NULL && (o = strstr((char *)lg,
+		    "updated:")) != NULL && strstr(o,
+		    "the world's root 1 of 3\n") != NULL;
+		free(lg);
+	}
+	if (ok && !mounted_under(efi))
+		PASS();
+	else {
+		show_log("lu9");
+		FAILM("not both, or not in order, or asked twice");
 	}
 }
 
@@ -7676,7 +7741,8 @@ main(int argc, char **argv)
 		u.pass[0] = passes[0];
 		u.pass[1] = passes[1];
 
-		TEST("upgrade: A boots the release, B A's old, each paired");
+		TEST("update-boot: "
+		    "A boots the release, B A's old, each paired");
 		u.esp = "up1";
 		u.rel = "r6";
 		at("up1", e, sizeof(e));
@@ -7691,7 +7757,8 @@ main(int argc, char **argv)
 		else
 			FAILM(buf);
 
-		TEST("upgrade: no .new left; every ESP file the update's time");
+		TEST("update-boot: "
+		    "no .new left; every ESP file the update's time");
 		memset(&t, 0, sizeof(t));
 		at("up1", e, sizeof(e));
 		if (ok && !has_new("up1") && one_mtime(e, &t, 0) &&
@@ -7704,7 +7771,7 @@ main(int argc, char **argv)
 		 * Every file born again, the ones not changed too, in name
 		 * order: no creation time says which were written.
 		 */
-		TEST("upgrade: every ESP file born again, in name order");
+		TEST("update-boot: every ESP file born again, in name order");
 		if (ok && btimes(e, bt1, UP_FILES, &nb1) == 0 &&
 		    reborn(bt0, nb0, bt1, nb1))
 			PASS();
@@ -7715,28 +7782,28 @@ main(int argc, char **argv)
 		u.esp = "up2";
 		if (esp_at("up2", UP_VERSION, UP_DATE, 0, "") != 0)
 			errx(1, "esp_at up2");
-		TEST("upgrade refused: a release not the release key's");
+		TEST("update-boot refused: a release not the release key's");
 		u.rel = "r6bad";
 		if (up_refused(&u, "the release: the boot image is not signed "
 		    "by the release key", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: a release for another architecture");
+		TEST("update-boot refused: a release for another architecture");
 		u.rel = "r6arch";
 		if (up_refused(&u, "the release: the boot image is for another "
 		    "architecture or handoff", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: a release for another handoff");
+		TEST("update-boot refused: a release for another handoff");
 		u.rel = "r6hand";
 		if (up_refused(&u, "another architecture or handoff", buf,
 		    sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: a slot's session color #rrggbb (a "
+		TEST("update-boot refused: a slot's session color #rrggbb (a "
 		    "comment now)");
 		u.esp = "up2hash";
 		esp_conf_extra = "session_color[ab]\t= #2e8bc0\n";
@@ -7749,7 +7816,8 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: slot B's session color #rrggbb, spaced");
+		TEST("update-boot refused: "
+		    "slot B's session color #rrggbb, spaced");
 		u.esp = "up2hashb";
 		esp_conf_slot = 1;
 		esp_conf_extra = "session_color[ab] =   #8b2e2e\n";
@@ -7763,19 +7831,20 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 		u.esp = "up2";
-		TEST("upgrade refused: an older version than A's");
+		TEST("update-boot refused: an older version than A's");
 		u.rel = "r4";
 		if (up_refused(&u, "older than slot A's", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: A's version, an older date");
+		TEST("update-boot refused: A's version, an older date");
 		u.rel = "r5old";
 		if (up_refused(&u, "older than slot A's", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: an ESP time not whole, even seconds");
+		TEST("update-boot refused: "
+		    "an ESP time not whole, even seconds");
 		u.rel = "r6";
 		u.stamp = UP_STAMP + 1;
 		if (up_refused(&u, "no time for the ESP", buf, sizeof(buf)))
@@ -7784,7 +7853,7 @@ main(int argc, char **argv)
 			FAILM("taken");
 		u.stamp = 0;
 		/* One update at a time: another's lock, nothing read. */
-		TEST("upgrade refused: another update holds the ESP");
+		TEST("update-boot refused: another update holds the ESP");
 		held = esp_held("up2");
 		if (held >= 0 && up_refused(&u, "another update holds the ESP",
 		    buf, sizeof(buf)))
@@ -7793,7 +7862,7 @@ main(int argc, char **argv)
 			FAILM("taken");
 		if (held >= 0)
 			(void)close(held);
-		TEST("upgrade refused: A and B one username");
+		TEST("update-boot refused: A and B one username");
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];
 		if (up_refused(&u, "A and B are one username", buf,
@@ -7802,7 +7871,8 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 		u.user[1] = users[1];
-		TEST("upgrade refused: a wrong password for A, no name said");
+		TEST("update-boot refused: "
+		    "a wrong password for A, no name said");
 		u.pass[0] = "wrong-one";
 		u.pass[1] = passes[1];
 		if (up_refused(&u, "slot A: no world opens with that username "
@@ -7810,7 +7880,8 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade refused: a wrong password for B, no name said");
+		TEST("update-boot refused: "
+		    "a wrong password for B, no name said");
 		u.pass[0] = passes[0];
 		u.pass[1] = "wrong-one";
 		if (up_refused(&u, "slot B: no world opens with that username "
@@ -7822,7 +7893,7 @@ main(int argc, char **argv)
 		passwd_legs();
 		u.pass[1] = passes[1];
 
-		TEST("upgrade refused: A and B of two worlds");
+		TEST("update-boot refused: A and B of two worlds");
 		u.esp = "up3";
 		u.user[1] = users[3];
 		u.pass[1] = passes[3];
@@ -7835,7 +7906,8 @@ main(int argc, char **argv)
 		u.user[1] = users[1];
 		u.pass[1] = passes[1];
 
-		TEST("upgrade refused: A's boot image not the release key's");
+		TEST("update-boot refused: "
+		    "A's boot image not the release key's");
 		u.esp = "up4";
 		if (esp_at("up4", UP_VERSION, UP_DATE, 0,
 		    "MKKEYS_OTHERKEY=1") == 0 && up_refused(&u, "slot A: the "
@@ -7845,7 +7917,7 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 
-		TEST("upgrade refused: an ESP with no keys.wrap");
+		TEST("update-boot refused: an ESP with no keys.wrap");
 		u.esp = "up5";
 		at("up5/" PROVISION_WRAP_NAME, p, sizeof(p));
 		if (esp_at("up5", UP_VERSION, UP_DATE, 0, "") == 0 &&
@@ -7855,7 +7927,7 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 
-		TEST("upgrade refused: a keys.wrap that does not parse");
+		TEST("update-boot refused: a keys.wrap that does not parse");
 		u.esp = "up5b";
 		at("up5b/" PROVISION_WRAP_NAME, p, sizeof(p));
 		ok = esp_at("up5b", UP_VERSION, UP_DATE, 0, "") == 0 &&
@@ -7871,7 +7943,7 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 
-		TEST("upgrade refused: A's boot blob gone");
+		TEST("update-boot refused: A's boot blob gone");
 		u.esp = "up6";
 		ok = esp_at("up6", UP_VERSION, UP_DATE, 0, "") == 0 &&
 		    up_blob_name("up6", KEYS_BLOB_BOOT, 0, bn) == 0;
@@ -7883,7 +7955,7 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 
-		TEST("upgrade refused: B's config blob gone");
+		TEST("update-boot refused: B's config blob gone");
 		u.esp = "up13";
 		ok = esp_at("up13", UP_VERSION, UP_DATE, 0, "") == 0 &&
 		    up_blob_name("up13", KEYS_BLOB_CONFIG, 1, bn) == 0;
@@ -7899,7 +7971,8 @@ main(int argc, char **argv)
 		 * A crash inside A's pair: A's config put back as it was
 		 * before an update, so it names A's old boot image.
 		 */
-		TEST("upgrade refused: a torn A, its config not its image's");
+		TEST("update-boot refused: "
+		    "a torn A, its config not its image's");
 		u.esp = "up7";
 		ok = esp_at("up7", UP_VERSION, UP_DATE, 0, "") == 0 &&
 		    up_blob_name("up7", KEYS_BLOB_CONFIG, 0, bn) == 0;
@@ -7927,7 +8000,8 @@ main(int argc, char **argv)
 		 * config, A's config as it was.  Each way the ESP's times are
 		 * one again.
 		 */
-		TEST("upgrade: a blob not written: A whole, B A's old or as "
+		TEST("update-boot: "
+		    "a blob not written: A whole, B A's old or as "
 		    "was");
 		ok = 1;
 		for (k = 0; ok && k < 4; k++) {
@@ -7989,7 +8063,7 @@ main(int argc, char **argv)
 			FAILM("written, out of order, or a time "
 			    "left");
 
-		TEST("upgrade: a stale .new file is removed first");
+		TEST("update-boot: a stale .new file is removed first");
 		u.esp = "up10";
 		ok = esp_at("up10", UP_VERSION, UP_DATE, 0, "") == 0 &&
 		    up_blob_name("up10", KEYS_BLOB_CONFIG, 0, bn) == 0;
@@ -8005,7 +8079,7 @@ main(int argc, char **argv)
 		else
 			FAILM(buf);
 
-		TEST("upgrade: A's version and date again is taken");
+		TEST("update-boot: A's version and date again is taken");
 		u.esp = "up11";
 		u.rel = "r5";
 		if (esp_at("up11", UP_VERSION, UP_DATE, 0, "") == 0 &&
@@ -8016,7 +8090,7 @@ main(int argc, char **argv)
 		else
 			FAILM(buf);
 
-		TEST("upgrade: an older release with --force is taken");
+		TEST("update-boot: an older release with --force is taken");
 		u.esp = "up12";
 		u.rel = "r4";
 		u.downgrade = 1;
@@ -8035,7 +8109,7 @@ main(int argc, char **argv)
 		 * refused; taken with --force, marcob then r6 and marco
 		 * r5.
 		 */
-		TEST("upgrade refused: B would go back (A and B swapped)");
+		TEST("update-boot refused: B would go back (A and B swapped)");
 		u.esp = "up1";
 		u.rel = "r6";
 		u.downgrade = 0;
@@ -8062,7 +8136,7 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade: B going back with --force is taken");
+		TEST("update-boot: B going back with --force is taken");
 		u.downgrade = 1;
 		ok = up_state_of("up1", &was) == 0 &&
 		    caught(up_run, &u, buf, sizeof(buf)) == 0 &&
@@ -8084,7 +8158,8 @@ main(int argc, char **argv)
 		 * 0, and as root no capability past it (the ESP is root's
 		 * own then).  Refused before a master is unwrapped.
 		 */
-		TEST("upgrade refused: keys that cannot be locked in memory");
+		TEST("update-boot refused: "
+		    "keys that cannot be locked in memory");
 		u.esp = "up14";
 		if (esp_at("up14", UP_VERSION, UP_DATE, 0, "") != 0)
 			errx(1, "esp_at up14");
@@ -8262,7 +8337,7 @@ main(int argc, char **argv)
 			FAILM("taken");
 
 		/*
-		 * swmtool upgrade: the release read and checked before any
+		 * swmtool update-boot: the release read and checked before any
 		 * credential is asked.  --passwords names no file, so a
 		 * credential asked for is said; --esp /dev/null, so none of
 		 * the host's is found by its label.
@@ -8278,10 +8353,11 @@ main(int argc, char **argv)
 			uv[2] = nopw;
 			uv[3] = nopw;
 			uv[4] = NULL;
-			TEST("swmtool upgrade: one release at most, or a "
+			TEST("swmtool update-boot: "
+			    "one release at most, or a "
 			    "usage");
 			if (run_log("ulu", NULL, NULL, uv) == 2 &&
-			    logged("ulu", "usage: swmtool upgrade") &&
+			    logged("ulu", "usage: swmtool update") &&
 			    logged("ulu", "/opt/scrotwmos/release/dom0.signed"))
 				PASS();
 			else
@@ -8292,7 +8368,8 @@ main(int argc, char **argv)
 			 * stick (bin/swmtool, release/dom0.signed), said by
 			 * its path; a TEST key is not said again.
 			 */
-			TEST("swmtool upgrade: no release, the one beside "
+			TEST("swmtool update-boot: "
+			    "no release, the one beside "
 			    "swmtool");
 			{
 				char	ob[600], orl[600], *ov[3];
@@ -8315,7 +8392,8 @@ main(int argc, char **argv)
 				ov[1] = w_upgrade;
 				ov[2] = NULL;
 				if (run_log("ulo", NULL, NULL, ov) == 1 &&
-				    logged("ulo", "upgrade: the release: ") &&
+				    logged("ulo",
+				    "update-boot: the release: ") &&
 				    logged("ulo", "own/bin/../release/"
 				    APPLIANCE_IMAGE) &&
 				    logged("ulo", "not signed by the release "
@@ -8326,7 +8404,8 @@ main(int argc, char **argv)
 					FAILM("not the one beside swmtool");
 			}
 
-			TEST("swmtool upgrade: with no release key, nothing");
+			TEST("swmtool update-boot: "
+			    "with no release key, nothing");
 			(void)snprintf(rel, sizeof(rel), "%s/swmtool-nokey",
 			    bindir);
 			uv[0] = rel;
@@ -8340,7 +8419,8 @@ main(int argc, char **argv)
 				FAILM("taken");
 			uv[0] = mine;
 
-			TEST("swmtool upgrade: a release not there, said once");
+			TEST("swmtool update-boot: "
+			    "a release not there, said once");
 			if (run_log("ulr", NULL, NULL, uv) == 1 &&
 			    logged("ulr", "the release: No such file") &&
 			    !logged_quiet("ulr", "no boot image"))
@@ -8348,7 +8428,8 @@ main(int argc, char **argv)
 			else
 				FAILM("taken, or said twice");
 
-			TEST("swmtool upgrade: a broken release, before any "
+			TEST("swmtool update-boot: "
+			    "a broken release, before any "
 			    "credential");
 			at("r6bad/" APPLIANCE_IMAGE, rel, sizeof(rel));
 			uv[2] = w_passwords;
@@ -8364,7 +8445,8 @@ main(int argc, char **argv)
 				FAILM("a credential asked for first, or taken");
 
 			/* Root: the credentials next; else refused for it. */
-			TEST("swmtool upgrade: a good release, then root, then "
+			TEST("swmtool update-boot: "
+			    "a good release, then root, then "
 			    "the credentials");
 			at("r6/" APPLIANCE_IMAGE, rel, sizeof(rel));
 			uv[2] = w_esp;
@@ -8386,7 +8468,7 @@ main(int argc, char **argv)
 				FAILM("out of order, or taken");
 
 			/* --force, a word the command takes: no usage. */
-			TEST("swmtool upgrade --force: taken as a word");
+			TEST("swmtool update-boot --force: taken as a word");
 			dv[0] = mine;
 			dv[1] = w_upgrade;
 			dv[2] = w_force;
@@ -8413,7 +8495,8 @@ main(int argc, char **argv)
 			 * dumpable.  As root every entry is root's: the
 			 * unprivileged run is the proof.
 			 */
-			TEST("swmtool upgrade: not dumpable before anything is "
+			TEST("swmtool update-boot: "
+			    "not dumpable before anything is "
 			    "read");
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
@@ -8427,7 +8510,8 @@ main(int argc, char **argv)
 			}
 
 			/* Rescue runs the URL form: its own set fetches. */
-			TEST("swmtool upgrade: the rescue set carries curl");
+			TEST("swmtool update-boot: "
+			    "the rescue set carries curl");
 			(void)snprintf(q, sizeof(q), " %s ",
 			    answer_pkgset_packages("rescue"));
 			if (strstr(q, " curl ") != NULL)
@@ -8435,7 +8519,8 @@ main(int argc, char **argv)
 			else
 				FAILM("no curl in rescue");
 
-			TEST("swmtool upgrade: a release by URL, fetched, "
+			TEST("swmtool update-boot: "
+			    "a release by URL, fetched, "
 			    "checked, removed");
 			left = fetched_left();
 			if (system("command -v curl >/dev/null 2>&1") != 0)
@@ -8453,7 +8538,8 @@ main(int argc, char **argv)
 				FAILM("not fetched, or not removed");
 
 			/* Port 1 on the loopback: nothing listens. */
-			TEST("swmtool upgrade: a URL that does not answer");
+			TEST("swmtool update-boot: "
+			    "a URL that does not answer");
 			uv[6] = (char *)"http://127.0.0.1:1/dom0.signed";
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
@@ -9148,9 +9234,9 @@ main(int argc, char **argv)
 			FAILM("a home is wrong, or a mapping stayed");
 
 		/*
-		 * swmtool upgrade on the install's own vfat ESP: mounted in a
-		 * namespace of its own (at SWM_EFI, the hook, as the ESP is on
-		 * a loop device), updated, unmounted; then the ESP opened
+		 * swmtool update-boot on the install's own vfat ESP: mounted in
+		 * a namespace of its own (at SWM_EFI, the hook, as the ESP is
+		 * on a loop device), updated, unmounted; then the ESP opened
 		 * read-only holds the new pair -- A the release, B A's old
 		 * image, each paired, keys.wrap and the stub as they were, one
 		 * time on every entry -- and no one holds it.
@@ -9177,7 +9263,7 @@ main(int argc, char **argv)
 			(void)snprintf(espdev, sizeof(espdev), "%sp1", dev);
 
 			/*
-			 * The ESP by its label, as swmtool upgrade finds it
+			 * The ESP by its label, as swmtool update-boot finds it
 			 * with no --esp: mkfs.vfat's own FAT32 boot sector
 			 * read.  This host may have an ESP of its own: then
 			 * none is taken, and each is named, this one too.
@@ -9205,7 +9291,8 @@ main(int argc, char **argv)
 			 * three, or none and no terminal, refused before the
 			 * ESP is mounted.
 			 */
-			TEST("swmtool upgrade: A's and B's lines, or a tty");
+			TEST("swmtool update-boot: "
+			    "A's and B's lines, or a tty");
 			put(pwu, pwl, (size_t)(strchr(pwl, '\n') - pwl + 1),
 			    0600);
 			ok = run_log("lu0", NULL, NULL, uv) == 1 &&
@@ -9249,7 +9336,8 @@ main(int argc, char **argv)
 			else
 				FAILM("no creation time, or out of order");
 
-			TEST("swmtool upgrade on the install's ESP: A new, B "
+			TEST("swmtool update-boot on "
+			    "the install's ESP: A new, B "
 			    "A's old");
 			ok = mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			ok = ok && up_state_of("esp", &uw) == 0;
@@ -9260,7 +9348,7 @@ main(int argc, char **argv)
 			rc = run_log("lu", NULL, NULL, uv);
 			(void)unsetenv("SWM_EFI");
 			ok = ok && rc == 0 && logged("lu", "SWM_EFI: a test "
-			    "hook") && logged("lu", "upgraded:") &&
+			    "hook") && logged("lu", "updated:") &&
 			    !mounted_under(dir);
 			/* Unmounted: the device is no one's. */
 			fd = open(espdev, O_RDONLY | O_EXCL | O_CLOEXEC);
@@ -9297,7 +9385,8 @@ main(int argc, char **argv)
 			 * (rel8): refused, the ESP as it was; with --force
 			 * taken, A rel again and B rel8.
 			 */
-			TEST("swmtool upgrade: an older release, then "
+			TEST("swmtool update-boot: "
+			    "an older release, then "
 			    "--force");
 			at("rel/" APPLIANCE_IMAGE, relo, sizeof(relo));
 			uv[6] = relo;
@@ -9320,7 +9409,7 @@ main(int argc, char **argv)
 			    memcmp(&uw, &ui, sizeof(uw)) == 0;
 			(void)umount(mnt);
 			ok = ok && run_log("lud2", NULL, NULL, dv) == 0 &&
-			    logged("lud2", "upgraded:") &&
+			    logged("lud2", "updated:") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			(void)unsetenv("SWM_EFI");
 			ok = ok && up_state_of("esp", &uw) == 0 &&
@@ -9340,7 +9429,7 @@ main(int argc, char **argv)
 				    master[0], roots, master);
 
 			/* The hook, off a loop device: not honoured. */
-			TEST("swmtool upgrade off a loop device: no hook");
+			TEST("swmtool update-boot off a loop device: no hook");
 			uv[3] = (char *)"/dev/null";
 			(void)setenv("SWM_EFI", efi, 1);
 			rc = run_log("lu2", NULL, NULL, uv);

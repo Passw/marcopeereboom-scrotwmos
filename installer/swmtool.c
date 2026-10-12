@@ -705,12 +705,14 @@ usage(void)
 	    "                       [--log <file>]\n"
 	    "                       <answer-file>\n"
 	    "       swmtool fill root | byol | home | share ...\n"
-	    "       swmtool upgrade [--force] [--passwords <file>]\n"
-	    "                       [--esp <dev>] [<release>]\n"
+	    "       swmtool update [--force] [--passwords <file>]\n"
+	    "                      [--esp <dev>] [--repo <url>] [<release>]\n"
+	    "       swmtool update-boot [--force] [--passwords <file>]\n"
+	    "                           [--esp <dev>] [<release>]\n"
 	    "       swmtool add [--passwords <file>] [--esp <dev>]\n"
 	    "                   [--repo <url>] <user> <pkg> ...\n"
-	    "       swmtool update [--passwords <file>] [--esp <dev>]\n"
-	    "                      [--repo <url>] <user>\n"
+	    "       swmtool update-root [--passwords <file>] [--esp <dev>]\n"
+	    "                           [--repo <url>] <user>\n"
 	    "       swmtool open [--rw] [--passwords <file>] [--esp <dev>]\n"
 	    "                    <user>\n"
 	    "       swmtool close <user>\n"
@@ -774,7 +776,8 @@ main(int argc, char **argv)
 		return (cmd_plan(argc - 1, argv + 1));
 	if (strcmp(argv[1], "fill") == 0)
 		return (cmd_fill(argc - 1, argv + 1));
-	if (strcmp(argv[1], "upgrade") == 0)
+	if (strcmp(argv[1], "update") == 0 ||
+	    strcmp(argv[1], "update-boot") == 0)
 		return (cmd_upgrade(argc - 1, argv + 1));
 	if (strcmp(argv[1], "firmware") == 0)
 		return (cmd_firmware(argc - 1, argv + 1));
@@ -784,7 +787,8 @@ main(int argc, char **argv)
 		return (cmd_release(argc - 1, argv + 1));
 	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||
 	    strcmp(argv[1], "close") == 0 || strcmp(argv[1], "share") == 0 ||
-	    strcmp(argv[1], "unlock") == 0 || strcmp(argv[1], "update") == 0)
+	    strcmp(argv[1], "unlock") == 0 ||
+	    strcmp(argv[1], "update-root") == 0)
 		return (cmd_add(argc - 1, argv + 1));
 	if (strcmp(argv[1], "session") == 0)
 		return (cmd_session(argc - 1, argv + 1));

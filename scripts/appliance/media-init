@@ -144,10 +144,11 @@ stopped() {
 	say "stopped: nothing was written (exit $1)"
 	say "a shell; exit it to start the wizard again"
 	say "rescue an install: swmtool unlock <user>, then swmtool" \
-	    "session, world, add, update, open, passwd or upgrade"
-	say "a new build: swmtool upgrade changes what boots" \
-	    "(this stick's release); swmtool update <user> updates" \
-	    "the packages in the roots"
+	    "session, world, add, update, update-root, open, passwd or" \
+	    "update-boot"
+	say "a new build: swmtool update does both, from this stick's" \
+	    "release; swmtool update-boot changes what boots;" \
+	    "swmtool update-root <user> updates the packages in the roots"
 	setsid -c sh -i < "$TTY" > "$TTY" 2>&1
 }
 
@@ -321,8 +322,9 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 			    failed "swmtool unlock $_u"; }
 			_first=
 		fi
-		"$SWMTOOL" update --passwords /run/upw ${_repo:+--repo "$_repo"} \
-		    "$_u" >> "$LOG" 2>&1 || { rm -f /run/upw
+		"$SWMTOOL" update-root --passwords /run/upw \
+		    ${_repo:+--repo "$_repo"} "$_u" >> "$LOG" 2>&1 ||
+		    { rm -f /run/upw
 		    tail -20 "$LOG" > /dev/console; failed "update $_u"; }
 		"$SWMTOOL" open --passwords /run/upw "$_u" >> "$LOG" 2>&1 ||
 		    { rm -f /run/upw; failed "open $_u"; }
