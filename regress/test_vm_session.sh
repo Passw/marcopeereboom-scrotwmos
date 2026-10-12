@@ -253,9 +253,12 @@ sudo -n env VOLUME_LANG="$VM_LANG" sh "$ROOT/scripts/mkvolume.sh" \
 # The VM owns workspace 2, not the one focused at startup: its window
 # must land there, unhinted.  A fat focus border in a color the guest
 # never paints, so the capture can tell the border from the window on
-# every side.
+# every side.  No real seat headless: a band that grabbed the keyboard
+# would eat every wtype key after the first refused spawn raises one,
+# so no binding would fire; guru_grab off, as test_vm_switch has it.
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
+guru_grab		= 0
 modkey			= Mod4
 border_width		= $VM_BORDER
 color_focus		= rgb:ff/00/00
