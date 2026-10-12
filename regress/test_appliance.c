@@ -98,7 +98,7 @@
  *     image's header digest, keys.wrap as it was, no .new left, every
  *     entry the update's one time, every file born again (statx btime)
  *     in name order; A's version and date again taken, an
- *     older release taken with --downgrade, and B going back (A and B
+ *     older release taken with --force, and B going back (A and B
  *     named the other way round) too.  Refused, the ESP as it was
  *     (contents and modify times), both passwords wiped, no username said:
  *     a release not the release key's, for another architecture or
@@ -107,7 +107,7 @@
  *     A and B one username; a wrong password for A, for B; A and B of two
  *     worlds; A's boot image not the release key's; no keys.wrap, one that
  *     does not parse; A's boot blob or B's config gone; a torn A; B going
- *     back without --downgrade; keys that cannot be locked in memory.  A
+ *     back without --force; keys that cannot be locked in memory.  A
  *     blob that cannot be written, each in turn: B's boot image leaves
  *     all as it was; B's config, A as it was; A's boot image or config, B
  *     A's old boot image paired with its own config, A's config as it was;
@@ -116,7 +116,7 @@
  *   - swmtool upgrade: a usage; no release key, a release not there, or a
  *     broken one (by path or URL) refused before any credential is asked;
  *     a good one (by path or URL, fetched to a temp file removed after)
- *     checked, then root, then the credentials, --downgrade too; not
+ *     checked, then root, then the credentials, --force too; not
  *     dumpable while a fetch stalls, before anything is read; the rescue
  *     set carries curl; a URL that does not answer refused;
  *   - swmtool add: a usage; a repo, or a package word off the answer's
@@ -165,7 +165,7 @@
  *     B A's old image, each paired, the stub and keys.wrap as they were,
  *     one time on every entry, every file born again in name order, the
  *     ESP no one's after; the release it
- *     replaced, older, refused, and taken with --downgrade; off a loop
+ *     replaced, older, refused, and taken with --force; off a loop
  *     device the hook is not honoured;
  *   - ab's VM sessions laid down: each slot's config names its own image
  *     for each, and each opens under ab's master (keys_data_key) with
@@ -1272,7 +1272,7 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_force[] = "--force", w_passwords[] = "--passwords",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
-		w_downgrade[] = "--downgrade", w_passwd[] = "passwd",
+		w_passwd[] = "passwd",
 		w_add[] = "add", w_update[] = "update", w_repo[] = "--repo",
 		w_rw[] = "--rw",
 		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
@@ -7974,7 +7974,7 @@ main(int argc, char **argv)
 		else
 			FAILM(buf);
 
-		TEST("upgrade: an older release with --downgrade is taken");
+		TEST("upgrade: an older release with --force is taken");
 		u.esp = "up12";
 		u.rel = "r4";
 		u.downgrade = 1;
@@ -7990,7 +7990,7 @@ main(int argc, char **argv)
 		 * A and B named the other way round, on up1 as its first leg
 		 * left it: marco runs r6, marcob r5.  With marcob as A, r6
 		 * is not older than A's, but marco, B, would go back to r5:
-		 * refused; taken with --downgrade, marcob then r6 and marco
+		 * refused; taken with --force, marcob then r6 and marco
 		 * r5.
 		 */
 		TEST("upgrade refused: B would go back (A and B swapped)");
@@ -8001,16 +8001,26 @@ main(int argc, char **argv)
 		u.pass[0] = passes[1];
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];
-		(void)snprintf(q, sizeof(q), "slot A's boot image (version "
-		    KEYS_IMAGE_VERSION_FMT ", date %llu) is older than slot "
-		    "B's (version " KEYS_IMAGE_VERSION_FMT,
-		    KEYS_IMAGE_VERSION_ARGS(UP_VERSION), UP_DATE,
-		    KEYS_IMAGE_VERSION_ARGS(UP_VERSION + 1));
+		{
+			/* UP_DATE as the refusal says it, UTC. */
+			struct tm	tm;
+			time_t		ut = (time_t)UP_DATE;
+			char		d[40];
+
+			(void)gmtime_r(&ut, &tm);
+			(void)strftime(d, sizeof(d), "%Y-%m-%d %H:%M UTC",
+			    &tm);
+			(void)snprintf(q, sizeof(q), "slot A's boot image "
+			    "(version " KEYS_IMAGE_VERSION_FMT ", %s) is older "
+			    "than slot B's (version " KEYS_IMAGE_VERSION_FMT,
+			    KEYS_IMAGE_VERSION_ARGS(UP_VERSION), d,
+			    KEYS_IMAGE_VERSION_ARGS(UP_VERSION + 1));
+		}
 		if (up_refused(&u, q, buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
-		TEST("upgrade: B going back with --downgrade is taken");
+		TEST("upgrade: B going back with --force is taken");
 		u.downgrade = 1;
 		ok = up_state_of("up1", &was) == 0 &&
 		    caught(up_run, &u, buf, sizeof(buf)) == 0 &&
@@ -8333,11 +8343,11 @@ main(int argc, char **argv)
 			else
 				FAILM("out of order, or taken");
 
-			/* --downgrade, a word the command takes: no usage. */
-			TEST("swmtool upgrade --downgrade: taken as a word");
+			/* --force, a word the command takes: no usage. */
+			TEST("swmtool upgrade --force: taken as a word");
 			dv[0] = mine;
 			dv[1] = w_upgrade;
-			dv[2] = w_downgrade;
+			dv[2] = w_force;
 			for (k = 2; uv[k] != NULL; k++)
 				dv[k + 1] = uv[k];
 			dv[k + 1] = NULL;
@@ -8416,7 +8426,7 @@ main(int argc, char **argv)
 			/* A password changed: its words, then root, first. */
 			TEST("swmtool passwd: a usage, then root first");
 			uv[1] = w_passwd;
-			uv[2] = w_downgrade;
+			uv[2] = w_force;
 			uv[3] = NULL;
 			ok = run_log("pwc0", NULL, NULL, uv) == 2 &&
 			    logged("pwc0", "usage: swmtool passwd");
@@ -9242,16 +9252,16 @@ main(int argc, char **argv)
 
 			/*
 			 * The release it ran before, rel, older now than A's
-			 * (rel8): refused, the ESP as it was; with --downgrade
+			 * (rel8): refused, the ESP as it was; with --force
 			 * taken, A rel again and B rel8.
 			 */
 			TEST("swmtool upgrade: an older release, then "
-			    "--downgrade");
+			    "--force");
 			at("rel/" APPLIANCE_IMAGE, relo, sizeof(relo));
 			uv[6] = relo;
 			dv[0] = swmtool;
 			dv[1] = w_upgrade;
-			dv[2] = w_downgrade;
+			dv[2] = w_force;
 			for (k = 2; uv[k] != NULL; k++)
 				dv[k + 1] = uv[k];
 			dv[k + 1] = NULL;

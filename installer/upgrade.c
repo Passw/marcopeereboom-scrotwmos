@@ -19,7 +19,7 @@
  * #open-update: "The boot update: boot alone, no
  * root").
  *
- *   swmtool upgrade [--downgrade] [--passwords FILE] [--esp DEV] [RELEASE]
+ *   swmtool upgrade [--force] [--passwords FILE] [--esp DEV] [RELEASE]
  *
  * RELEASE is a signed dom0 image, [sig || header || image], by path or
  * fetched over http(s) to a private temp file; none named, the one beside
@@ -27,7 +27,7 @@
  * checked the way the stub runs it before anything is asked.  Then slot
  * A's username and password, then slot B's: both must open keys.wrap to
  * one master.  A release older than A's boot image, by version and then
- * date, is refused unless --downgrade; so is A's boot image older than
+ * date, is refused unless --force; so is A's boot image older than
  * B's, which B would get (A and B named the other way round).
  *
  * Boot is not root: only the ESP's sealed boot blobs and each slot's
@@ -81,6 +81,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Where rescue mounts the ESP for the update (fill.c makes it). */
@@ -237,18 +238,45 @@ older(const struct keys_image_hdr *a, const struct keys_image_hdr *b)
 	    a->date < b->date));
 }
 
+/* A release's date, UTC, as people read it. */
+static const char *
+hdr_date(const struct keys_image_hdr *h, char *buf, size_t len)
+{
+	struct tm	tm;
+	time_t		t = (time_t)h->date;
+
+	if (gmtime_r(&t, &tm) == NULL ||
+	    strftime(buf, len, "%Y-%m-%d %H:%M UTC", &tm) == 0)
+		(void)snprintf(buf, len, "%llu", (unsigned long long)h->date);
+	return (buf);
+}
+
+/* A release's version and date, said: whose, what. */
+static void
+hdr_said(int said, const char *who, const struct keys_image_hdr *h)
+{
+	char	d[40];
+
+	if (!said)
+		return;
+	printf("upgrade: %s: version " KEYS_IMAGE_VERSION_FMT ", %s\n", who,
+	    KEYS_IMAGE_VERSION_ARGS(h->version), hdr_date(h, d, sizeof(d)));
+	(void)fflush(stdout);
+}
+
 /* Refuse a, older than b, whose it would be: both by version and date. */
 static void
 older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
     const struct keys_image_hdr *hb)
 {
-	warnx("upgrade: %s (version " KEYS_IMAGE_VERSION_FMT ", date %llu) "
+	char	da[40], db[40];
+
+	warnx("upgrade: %s (version " KEYS_IMAGE_VERSION_FMT ", %s) "
 	    "is older than slot %s's (version " KEYS_IMAGE_VERSION_FMT
-	    ", date %llu): refused without --downgrade", a,
-	    KEYS_IMAGE_VERSION_ARGS(ha->version),
-	    (unsigned long long)ha->date, b,
-	    KEYS_IMAGE_VERSION_ARGS(hb->version),
-	    (unsigned long long)hb->date);
+	    ", %s): refused without --force", a,
+	    KEYS_IMAGE_VERSION_ARGS(ha->version), hdr_date(ha, da, sizeof(da)),
+	    b, KEYS_IMAGE_VERSION_ARGS(hb->version),
+	    hdr_date(hb, db, sizeof(db)));
 }
 
 /*
@@ -443,7 +471,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	const char		*why;
 	uint8_t			 dg[KEYS_IMAGE_SHA_LEN];
 	size_t			 n[UPGRADE_SLOTS];
-	int			 s, wrote = 0, rc = -1;
+	int			 s, bruns, wrote = 0, rc = -1;
 
 	memset(&aboot, 0, sizeof(aboot));
 	memset(&bboot, 0, sizeof(bboot));
@@ -476,19 +504,28 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		warnx("upgrade: slot A: %s", why);
 		goto out;
 	}
+	/*
+	 * B's image now, said with A's before either refusal.  One B cannot
+	 * open or run is overwritten as it is.
+	 */
+	bruns = blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
+	    in->user[UPGRADE_B], UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
+	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
+	    &hb) == NULL;
+	hdr_said(in->said, "slot A now", &hold);
+	if (bruns)
+		hdr_said(in->said, "slot B now", &hb);
+	else
+		phase(in->said, "upgrade: slot B now: none that runs");
 	if (older(&hnew, &hold) && !in->downgrade) {
 		older_said("the release", &hnew, "A", &hold);
 		goto out;
 	}
 	/*
 	 * Nor does B go back unasked: A's image, B's to be, older than the
-	 * one B runs is A and B named the other way round.  One B cannot
-	 * open or run is overwritten as it is.
+	 * one B runs is A and B named the other way round.
 	 */
-	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
-	    in->user[UPGRADE_B], UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
-	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
-	    &hb) == NULL && older(&hold, &hb) && !in->downgrade) {
+	if (bruns && older(&hold, &hb) && !in->downgrade) {
 		older_said("slot A's boot image", &hold, "B", &hb);
 		goto out;
 	}
@@ -574,7 +611,7 @@ early:
 static void
 upgrade_usage(void)
 {
-	fprintf(stderr, "usage: swmtool upgrade [--downgrade] "
+	fprintf(stderr, "usage: swmtool upgrade [--force] "
 	    "[--passwords <file>] [--esp <dev>] [<release>]\n"
 	    "the release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
 	    "(on the stick /opt/scrotwmos/release/" APPLIANCE_IMAGE ")\n");
@@ -877,7 +914,7 @@ cmd_upgrade(int argc, char **argv)
 	memset(&in, 0, sizeof(in));
 	in.said = 1;
 	for (i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "--downgrade") == 0)
+		if (strcmp(argv[i], "--force") == 0)
 			in.downgrade = 1;
 		else if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
 			passfile = argv[++i];
@@ -917,6 +954,7 @@ cmd_upgrade(int argc, char **argv)
 		warnx("upgrade: the release: %s", why);
 		goto out;
 	}
+	hdr_said(in.said, "the new release", &h);
 	in.image = img;
 	in.imagelen = len;
 	if (geteuid() != 0) {

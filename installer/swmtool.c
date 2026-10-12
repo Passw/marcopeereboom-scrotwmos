@@ -705,7 +705,7 @@ usage(void)
 	    "                       [--log <file>]\n"
 	    "                       <answer-file>\n"
 	    "       swmtool fill root | byol | home | share ...\n"
-	    "       swmtool upgrade [--downgrade] [--passwords <file>]\n"
+	    "       swmtool upgrade [--force] [--passwords <file>]\n"
 	    "                       [--esp <dev>] [<release>]\n"
 	    "       swmtool add [--passwords <file>] [--esp <dev>]\n"
 	    "                   [--repo <url>] <user> <pkg> ...\n"
