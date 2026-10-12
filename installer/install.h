@@ -355,6 +355,12 @@ int	run_cmd(const struct step *s, char *const envp[]);
  */
 void	exec_log(int fd);
 /*
+ * A line for the log alone: to exec_log's fd when it set one, else to
+ * stdout.  The screen keeps the steps; what a step found goes to the log
+ * (the second console).  stdout is flushed first, so the log keeps order.
+ */
+void	log_only(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/*
  * Run one tool now, outside a plan: argv (no shell), fed input on stdin
  * when non-NULL, with the fixed PATH and nothing else in its environment.
  * 0 on a clean exit(0), or -1 said ("<desc> failed").

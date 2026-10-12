@@ -488,7 +488,7 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		upkg = NULL;
 	free(cpu);
 	if (n == 0 && upkg == NULL) {
-		printf("firmware: none asked for\n");
+		log_only("firmware: none asked for\n");
 		return (0);
 	}
 
@@ -562,7 +562,8 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 			gone++;
 	}
 	if (gone > 0)
-		printf("firmware: %zu of %d names no package ships\n", gone, n);
+		log_only("firmware: %zu of %d names no package ships\n", gone,
+		    n);
 	if (upkg != NULL) {
 		if (fw_find(rootfd, ufile, urec, &files[nf]) == 0 &&
 		    strcmp(files[nf].rec, urec) == 0)
@@ -595,7 +596,7 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		laid++;
 	}
 	if (laid > 0)
-		printf("firmware: %zu files laid down, %zu bytes\n", laid, k);
+		log_only("firmware: %zu files laid down, %zu bytes\n", laid, k);
 	if (k > 0) {
 		*out = buf;
 		*len = k;
@@ -610,6 +611,6 @@ done:
 	for (j = 0; j < n; j++)
 		free(names[j]);
 	if (rc == 0 && *out == NULL)
-		printf("firmware: none laid down\n");
+		log_only("firmware: none laid down\n");
 	return (rc);
 }

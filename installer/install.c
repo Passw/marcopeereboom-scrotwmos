@@ -298,7 +298,7 @@ machine_firmware(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a,
     const struct appliance_calls *c, struct plan *p)
 {
-	printf("Fetching the firmware for this machine\n");
+	printf("Fetching firmware for this machine\n");
 	fflush(stdout);
 	if (firmware_collect(ans->repo, &a->fw, &a->in.fw_len) != 0) {
 		warnx("firmware: not collected: the install stops");

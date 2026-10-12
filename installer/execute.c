@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,6 +107,20 @@ void
 exec_log(int fd)
 {
 	tool_log = fd;
+}
+
+void
+log_only(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	if (tool_log >= 0) {
+		(void)fflush(stdout);
+		(void)vdprintf(tool_log, fmt, ap);
+	} else
+		(void)vprintf(fmt, ap);
+	va_end(ap);
 }
 
 int

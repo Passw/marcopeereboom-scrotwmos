@@ -37,8 +37,9 @@
 # a network: dhcp.  Each plan must be written only once it parses; an
 # abort leaves the file that was there; the stdout form prints the plan
 # whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX; each
-# A/B world's sessions are each asked into its share, its own first, no
-# by default, and no share between worlds is.  A dom0's advanced
+# A/B world is asked whether to enable its share, then each of its
+# sessions asked to join it, its own first, no by default (none asked when
+# it is not enabled), and no share between worlds is.  A dom0's advanced
 # questions ask the swap size (auto by default; a bad one asked again)
 # and the fill (yes by
 # default; not asked when the swap is none); a byol, or a run without
@@ -129,7 +130,7 @@ printf '%s\n' \
     "" "" \
     "" \
     "" root marco marco marcob "" host none "" 16384 "shell,emacs" \
-    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" yes \
+    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" yes yes \
     ab host vm1 11 3-5 "" "" "" "" "" \
     vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes "" \
     "" "" rescue "" "" \
@@ -555,10 +556,10 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" yes ""
+	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" yes yes ""
 	# The first extra world is first given the name already taken, "ab",
 	# and four VM sessions, the most: a fifth is not asked.
-	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" no s1 1 "" "" "" "" \
+	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" yes no s1 1 "" "" "" "" \
 	    yes s2 2 "" "" "" "" "" s3 3 "" "" "" "" "" s4 4 "" "" "" "" ""
 	for _i in 2 3 4 5 6 7; do
 		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" "" ""
@@ -575,13 +576,15 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
     grep -qx "world_session_ws\[s4\]	= 4" "$W/cap.plan" &&
     pass "a world's VM sessions stop at four" ||
     { show "$W/cap.plan"; fail "the VM session cap does not hold"; }
-# Each A/B world's share its own; each session asked, its own first, no
-# by default; no share between worlds asked.
-[ "$(grep -o "Give the world's own session the share (no/yes) \\[no\\]" \
+# Each A/B world's share its own: enabled or not, then each session asked
+# to join, its own first, no by default; not enabled, none asked to join;
+# no share between worlds asked.
+[ "$(grep -o 'Enable sharing between sessions (no/yes) \[no\]' \
     "$W/cap.out" | wc -l)" = 8 ] &&
-    [ "$(grep -o 'Give this session the share (no/yes) \[no\]' \
-    "$W/cap.out" |
-    wc -l)" = 4 ] &&
+    [ "$(grep -o 'Join \(ab\|w1\) to the share (no/yes) \[no\]' \
+    "$W/cap.out" | wc -l)" = 2 ] &&
+    [ "$(grep -o 'Join s[1-4] to the share (no/yes) \[no\]' \
+    "$W/cap.out" | wc -l)" = 4 ] &&
     grep -qx "world_share\[ab\]	= yes" "$W/cap.plan" &&
     grep -qx "world_share\[w1\]	= no" "$W/cap.plan" &&
     grep -qx "world_share\[w2\]	= no" "$W/cap.plan" &&

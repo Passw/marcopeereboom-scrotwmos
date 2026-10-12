@@ -1888,7 +1888,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
 	    sizeof(probe)) != NULL;
 	if (share) {
-		if ((sh = ask_choice("Give this session the share", yesno,
+		if ((sh = ask_choice("Join this session to the share", yesno,
 		    "no")) == NULL)
 			goto out;
 		share = strcmp(sh, "yes") == 0;

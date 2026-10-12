@@ -591,13 +591,14 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
-	char			*spk, *sap, *sh, *v, q[80];
+	char			*spk, *sap, *sh, *v, q[80], sq[80];
 	const char		*vs;
 	unsigned int		 used;
 	size_t			 i;
 	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
+	int			 share = 0;
 
 	printf("\n-- %s world --\n", ab ? "A/B" : kind);
 	if (decoy)
@@ -639,15 +640,18 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
 	/*
-	 * An A/B world's share (/share), its own: each session asked, its
-	 * own first, none in it by default; no other world's ever sees it.
+	 * An A/B world's share (/share), its own: enabled or not, then each
+	 * session asked to join by its name, the default one (the world's
+	 * name) first, none in it by default; no other world's ever sees it.
 	 */
 	if (ab) {
-		printf("The share: /share, a folder to pass files between "
-		    "this world's sessions.\nA session sees it only if you "
-		    "say yes for it.  No other world sees it.\n");
-		v = ask_choice("Give the world's own session the share", yesno,
-		    "no");
+		v = ask_choice("Enable sharing between sessions", yesno, "no");
+		share = strcmp(v, "yes") == 0;
+		free(v);
+		(void)snprintf(sq, sizeof(sq), "Join %s to the share", name);
+		v = share ? ask_choice(sq, yesno, "no") : strdup("no");
+		if (v == NULL)
+			err(1, NULL);
 		fprintf(f, "world_share[%s]\t= %s\n", name, v);
 		free(v);
 	}
@@ -671,7 +675,10 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
 		cp = ask_choice(m->ask, m->sw, m->def);
 		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
-		sh = ask_choice("Give this session the share", yesno, "no");
+		(void)snprintf(sq, sizeof(sq), "Join %s to the share", vs);
+		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");
+		if (sh == NULL)
+			err(1, NULL);
 		fprintf(f, "world_session[%s]\t= %s\n"
 		    "world_session_ws[%s]\t= %s\n"
 		    "world_session_kind[%s]\t= %s\n"
