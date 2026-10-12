@@ -263,6 +263,7 @@ struct upgrade_in {
 	const char	*user[UPGRADE_SLOTS];
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 downgrade;
+	int		 said;		/* each phase said as it starts */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);

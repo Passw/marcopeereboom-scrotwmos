@@ -8223,13 +8223,56 @@ main(int argc, char **argv)
 			at("nopw", nopw, sizeof(nopw));
 			uv[0] = mine;
 			uv[1] = w_upgrade;
-			uv[2] = NULL;
-			TEST("swmtool upgrade: a release, or a usage");
+			uv[2] = nopw;
+			uv[3] = nopw;
+			uv[4] = NULL;
+			TEST("swmtool upgrade: one release at most, or a "
+			    "usage");
 			if (run_log("ulu", NULL, NULL, uv) == 2 &&
-			    logged("ulu", "usage: swmtool upgrade"))
+			    logged("ulu", "usage: swmtool upgrade") &&
+			    logged("ulu", "/opt/scrotwmos/release/dom0.signed"))
 				PASS();
 			else
 				FAILM("taken");
+
+			/*
+			 * No release named: the one beside swmtool, as on the
+			 * stick (bin/swmtool, release/dom0.signed), said by
+			 * its path; a TEST key is not said again.
+			 */
+			TEST("swmtool upgrade: no release, the one beside "
+			    "swmtool");
+			{
+				char	ob[600], orl[600], *ov[3];
+				uint8_t	*sw;
+				size_t	bl;
+
+				at("own", ob, sizeof(ob));
+				(void)mkdir(ob, 0755);
+				at("own/bin", ob, sizeof(ob));
+				(void)mkdir(ob, 0755);
+				at("own/release", orl, sizeof(orl));
+				at("r6bad", rel, sizeof(rel));
+				(void)symlink(rel, orl);
+				at("own/bin/swmtool", ob, sizeof(ob));
+				if ((sw = slurp(mine, &bl)) == NULL)
+					err(1, "%s", mine);
+				put(ob, sw, bl, 0755);
+				free(sw);
+				ov[0] = ob;
+				ov[1] = w_upgrade;
+				ov[2] = NULL;
+				if (run_log("ulo", NULL, NULL, ov) == 1 &&
+				    logged("ulo", "upgrade: the release: ") &&
+				    logged("ulo", "own/bin/../release/"
+				    APPLIANCE_IMAGE) &&
+				    logged("ulo", "not signed by the release "
+				    "key") &&
+				    !logged_quiet("ulo", "TEST release key"))
+					PASS();
+				else
+					FAILM("not the one beside swmtool");
+			}
 
 			TEST("swmtool upgrade: with no release key, nothing");
 			(void)snprintf(rel, sizeof(rel), "%s/swmtool-nokey",

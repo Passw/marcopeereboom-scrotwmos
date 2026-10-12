@@ -145,6 +145,9 @@ stopped() {
 	say "a shell; exit it to start the wizard again"
 	say "rescue an install: swmtool unlock <user>, then swmtool" \
 	    "session, world, add, update, open, passwd or upgrade"
+	say "a new build: swmtool upgrade changes what boots" \
+	    "(this stick's release); swmtool update <user> updates" \
+	    "the packages in the roots"
 	setsid -c sh -i < "$TTY" > "$TTY" 2>&1
 }
 

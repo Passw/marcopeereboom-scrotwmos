@@ -19,15 +19,16 @@
  * #open-update: "The boot update: boot alone, no
  * root").
  *
- *   swmtool upgrade [--downgrade] [--passwords FILE] [--esp DEV] RELEASE
+ *   swmtool upgrade [--downgrade] [--passwords FILE] [--esp DEV] [RELEASE]
  *
  * RELEASE is a signed dom0 image, [sig || header || image], by path or
- * fetched over http(s) to a private temp file.  It is checked the way the
- * stub runs it before anything is asked.  Then slot A's username and
- * password, then slot B's: both must open keys.wrap to one master.  A
- * release older than A's boot image, by version and then date, is refused
- * unless --downgrade; so is A's boot image older than B's, which B would
- * get (A and B named the other way round).
+ * fetched over http(s) to a private temp file; none named, the one beside
+ * swmtool (on the stick /opt/scrotwmos/release/dom0.signed).  It is
+ * checked the way the stub runs it before anything is asked.  Then slot
+ * A's username and password, then slot B's: both must open keys.wrap to
+ * one master.  A release older than A's boot image, by version and then
+ * date, is refused unless --downgrade; so is A's boot image older than
+ * B's, which B would get (A and B named the other way round).
  *
  * Boot is not root: only the ESP's sealed boot blobs and each slot's
  * sealed config change, never a root, a home or swmdata.  B is sealed
@@ -90,8 +91,20 @@
 #define UPGRADE_DEV_MAX		300
 /* A loop device's name, before its number. */
 #define UPGRADE_LOOP		"/dev/loop"
+/* No RELEASE named: the one beside swmtool, the stick's or a build box's. */
+#define UPGRADE_OWN_RELEASE	"../release/" APPLIANCE_IMAGE
 
 static const char *const	slot_name[UPGRADE_SLOTS] = { "A", "B" };
+
+/* A phase of a long command, said as it starts: it is not hung. */
+static void
+phase(int said, const char *what)
+{
+	if (!said)
+		return;
+	printf("%s\n", what);
+	(void)fflush(stdout);
+}
 
 /*
  * The secrets the update holds, in pages of their own, pinned and kept
@@ -444,10 +457,13 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
+	phase(in->said, "upgrade: opening the world (slot A's and B's "
+	    "passwords)");
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
 	    world_open(espfd, in->user, in->pass, UPGRADE_SLOTS, k) != 0)
 		goto out;
 
+	phase(in->said, "upgrade: reading slot A's and B's boot images");
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
@@ -513,6 +529,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
+	phase(in->said, "upgrade: writing slot B");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
@@ -521,6 +538,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		    "was");
 		goto out;
 	}
+	phase(in->said, "upgrade: writing slot A");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
@@ -557,7 +575,9 @@ static void
 upgrade_usage(void)
 {
 	fprintf(stderr, "usage: swmtool upgrade [--downgrade] "
-	    "[--passwords <file>] [--esp <dev>] <release>\n");
+	    "[--passwords <file>] [--esp <dev>] [<release>]\n"
+	    "the release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
+	    "(on the stick /opt/scrotwmos/release/" APPLIANCE_IMAGE ")\n");
 }
 
 /*
@@ -830,7 +850,12 @@ upgrade_mounted(const char *esp, const char *efi, int (*fn)(int, void *),
 static int
 boot_on(int espfd, void *arg)
 {
-	return (upgrade_boot(espfd, arg));
+	const struct upgrade_in	*in = arg;
+
+	if (upgrade_boot(espfd, in) != 0)
+		return (-1);
+	phase(in->said, "upgrade: flushing the ESP to the disk");
+	return (0);
 }
 
 int
@@ -842,6 +867,7 @@ cmd_upgrade(int argc, char **argv)
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
+	char			*own = NULL;
 	uint8_t			*img = NULL;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
@@ -849,17 +875,18 @@ cmd_upgrade(int argc, char **argv)
 	int			 i, s, rc = 1, test;
 
 	memset(&in, 0, sizeof(in));
-	for (i = 1; i < argc - 1; i++) {
+	in.said = 1;
+	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--downgrade") == 0)
 			in.downgrade = 1;
-		else if (strcmp(argv[i], "--passwords") == 0 && i + 2 < argc)
+		else if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
 			passfile = argv[++i];
-		else if (strcmp(argv[i], "--esp") == 0 && i + 2 < argc)
+		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
 			esp = argv[++i];
 		else
 			break;
 	}
-	if (i != argc - 1 || argv[i][0] == '-') {
+	if (argc - i > 1 || (i < argc && argv[i][0] == '-')) {
 		upgrade_usage();
 		return (2);
 	}
@@ -874,10 +901,17 @@ cmd_upgrade(int argc, char **argv)
 	/* The release, whole and checked, before anything is asked. */
 	if ((in.release_pk = appliance_release_key(&test)) == NULL)
 		return (1);
-	if (test)
-		warnx("the TEST release key (RFC 8032, its secret public): "
-		    "dev/regress only");
-	if ((img = release_read(argv[argc - 1], &len)) == NULL)
+	if (i == argc) {
+		if ((own = exe_near(UPGRADE_OWN_RELEASE)) == NULL) {
+			warn("exe_near");
+			return (1);
+		}
+		printf("upgrade: the release: %s\n", own);
+	}
+	phase(1, "upgrade: reading and checking the release");
+	img = release_read(own != NULL ? own : argv[i], &len);
+	free(own);
+	if (img == NULL)
 		return (1);
 	if ((why = provision_image_bad(in.release_pk, img, len, &h)) != NULL) {
 		warnx("upgrade: the release: %s", why);
