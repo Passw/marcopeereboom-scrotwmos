@@ -93,18 +93,18 @@ $(B):
 
 # --- the guest agent: the same sources, linked static -----------------------
 #
-# mk/agent.mk builds the wlroots stack as static archives into
-# AGENT_PREFIX and then asks for this target.  The prefix's pkgconfig
-# comes first so its archives shadow the host's shared libraries; the
-# host contributes only libffi, expat and libc, found where its own
-# pkg-config looks.  The archives are prerequisites, so a rebuilt
-# prefix relinks the agent; so is this file, since its flags are the
-# agent's.  The link keeps its symbols in build/agent/scrotwmd, which
-# mk/agent.mk splits into a stripped agent and its .debug beside it.
-# The one link warning glibc issues (getpwuid, the container path's
-# HOME fallback) is cosmetic: the guest never reaches that call.
+# Built in the musl root (the top Makefile's agent), against the dom0
+# prefix mk/agent.mk builds: the same wlroots, the same Mesa, the same
+# pins as the dom0's swm-wl (bin/swm-wl/upstream).  The prefix's
+# pkgconfig alone, then the root's for expat and libffi.  The archives
+# are prerequisites, so a rebuilt prefix relinks the agent; so is this
+# file.  The link takes the dom0's rules (bin/swm-wl/Makefile): C++ for
+# Intel's compiler, the thread stack Mesa's threads need, -static-pie,
+# and a link that warns fails.  It keeps its symbols in
+# build/agent/scrotwmd.full, which the top Makefile splits into the
+# stripped agent and its .debug.
 
-AGENT_PREFIX ?= $(BUILDDIR)/agent/prefix
+AGENT_PREFIX ?= $(BUILDDIR)/dom0/prefix
 A = $(BUILDDIR)/agent
 
 # The net VM's DHCP engine and PID 1's side of it: built in (net_dhcp.h).
@@ -114,8 +114,12 @@ AGENT_PKG = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(AGENT_PREFIX)/lib/pkgconfig:$(A
 AGENT_LIBS = wlroots-0.20 xkbcommon wayland-server
 AGENT_CFLAGS = $(filter-out -I$(B) $(shell pkg-config --cflags $(AGENT_LIBS) 2>/dev/null),$(CFLAGS)) \
 	-I$(A)/obj $(shell $(AGENT_PKG) --static --cflags $(AGENT_LIBS))
-AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) -lm -lrt -pthread
-AGENT_ARCHIVES = $(addprefix $(AGENT_PREFIX)/lib/, libwlroots-0.20.a libwayland-server.a libwayland-client.a libpixman-1.a libxkbcommon.a libdrm.a)
+# Mesa's threads take the default stack, musl's small one unless the
+# binary names its own (bin/swm-wl/Makefile, DOM0_THREAD_STACK).
+AGENT_THREAD_STACK = 2097152
+AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
+	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
+AGENT_ARCHIVES = $(wildcard $(AGENT_PREFIX)/lib/*.a)
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
@@ -125,7 +129,11 @@ AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 static: $(A)/scrotwmd.full
 
 $(A)/scrotwmd.full: $(AGENT_OBJS) $(AGENT_ARCHIVES) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
-	$(CC) -static -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -o $@ $(AGENT_OBJS) $(AGENT_LDLIBS)
+	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
+	    -Wl,--gc-sections -o $@ $(AGENT_OBJS) $(AGENT_LDLIBS) 2> $@.link || \
+	    { cat $@.link >&2; exit 1; }
+	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	    echo "scrotwmd: the static link warns" >&2; exit 1; }
 
 $(AGENT_OBJS): Makefile
 
@@ -149,9 +157,9 @@ $(A)/obj/%.o: ../../lib/libsession/%.c | $(A)/obj
 $(A)/obj:
 	mkdir -p $@
 
-# The agent's own objects and binaries go; the prefix, the sources
-# and the pinned tarballs under build/agent are mk/agent.mk's, rebuilt
-# only when a pin changes, and stay.
+# The agent's own objects and binaries go; the dom0 prefix it links,
+# in the musl root, is mk/agent.mk's, rebuilt only when a pin changes,
+# and stays.
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
 	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug

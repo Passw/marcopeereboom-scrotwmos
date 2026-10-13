@@ -1806,7 +1806,8 @@ ntp_start(struct ntp_run *r, const uint32_t *srv, int n)
 		    dup2(w, STDOUT_FILENO) != STDOUT_FILENO ||
 		    dup2(w, STDERR_FILENO) != STDERR_FILENO ||
 		    dup2(t, SWM_NTP_TIME_FD) != SWM_NTP_TIME_FD ||
-		    close_range(SWM_NTP_TIME_FD + 1, ~0U, 0) != 0 ||
+		    syscall(SYS_close_range, (unsigned int)SWM_NTP_TIME_FD + 1,
+		    ~0U, 0U) != 0 ||
 		    (close(3) != 0 && errno != EBADF) ||
 		    session_caps_drop_phase1(SWM_NTP_CAPS) != 0 ||
 		    session_caps_drop_phase2(SWM_NTP_CAPS) != 0)

@@ -15,22 +15,16 @@
 #
 
 #
-# mk/agent.mk -- the static wlroots stacks, and the guest agent on one.
+# mk/agent.mk -- the static wlroots stack the dom0 and the guest agent link.
 #
-#     make -f mk/agent.mk [FLAVOR=agent|dom0] [BUILDDIR=...]
+#     make -f mk/agent.mk [BUILDDIR=...]
 #
 # Nothing packages a static wlroots stack, so this builds one from
 # sources pinned by version and digest, each trimmed to what its
-# compositor needs, into $(OUT)/prefix:
-#
-#   agent   bin/scrotwmd/upstream: wayland, pixman, libdrm, xkbcommon and
-#           wlroots for a headless, pixman-only compositor; then scrotwmd
-#           linked against those archives alone (bin/scrotwmd, target
-#           static), split into build/agent/scrotwmd, stripped, the /init
-#           make kernel and mkguestrd.sh install, and scrotwmd.debug, its
-#           symbols, tied to it by build id.
-#   dom0    bin/swm-wl/upstream: the drm+libinput stack the static dom0
-#           swm-wl links (make musl-dom0 runs this in the musl root).
+# compositor needs, into $(OUT)/prefix: bin/swm-wl/upstream, the
+# drm+libinput stack with GLES2, GBM and a static Mesa that the static
+# dom0 swm-wl and the guest agent, scrotwmd, both link (the top
+# Makefile runs this in the musl root, then links each there).
 #
 # Each library is a chain of targets: its tarball, fetched once over
 # https (redirects included) and held to its pin's digest; a stamp of
@@ -53,15 +47,9 @@ AGENT_MK := $(lastword $(MAKEFILE_LIST))
 TOP := $(abspath $(dir $(AGENT_MK))..)
 BUILDDIR ?= $(TOP)/build
 override BUILDDIR := $(abspath $(BUILDDIR))
-FLAVOR ?= agent
-ifeq ($(FLAVOR),agent)
-PINS = $(TOP)/bin/scrotwmd/upstream
-else ifeq ($(FLAVOR),dom0)
 PINS = $(TOP)/bin/swm-wl/upstream
-else
-$(error mk/agent.mk: unknown flavor $(FLAVOR) (agent|dom0))
-endif
-OUT = $(BUILDDIR)/$(FLAVOR)
+OUT = $(BUILDDIR)/dom0
+# The tarballs under the agent's old name: CI caches this path.
 DL = $(BUILDDIR)/agent/dl
 SRC = $(OUT)/src
 PREFIX = $(OUT)/prefix
@@ -102,15 +90,9 @@ OPT_libxkbcommon = -Denable-tools=false -Denable-x11=false \
 	-Dxkb-config-root=/usr/share/X11/xkb \
 	-Dxkb-config-extra-path=/etc/xkb \
 	-Dx-locale-root=/usr/share/X11/locale
-ifeq ($(FLAVOR),dom0)
 OPT_wlroots = -Dbackends=drm,libinput -Drenderers=gles2 -Dallocators=gbm \
 	-Dsession=enabled -Dxwayland=disabled -Dxcb-errors=disabled \
 	-Dcolor-management=disabled -Dlibliftoff=disabled -Dexamples=false
-else
-OPT_wlroots = -Dbackends=[] -Drenderers=[] -Dallocators=[] \
-	-Dsession=disabled -Dxwayland=disabled -Dxcb-errors=disabled \
-	-Dcolor-management=disabled -Dlibliftoff=disabled -Dexamples=false
-endif
 OPT_freetype = -Dharfbuzz=disabled -Dpng=disabled -Dbrotli=disabled \
 	-Dzlib=disabled -Dbzip2=disabled -Dtests=disabled
 OPT_libevdev = -Dtests=disabled -Ddocumentation=disabled
@@ -394,55 +376,12 @@ $(foreach i,$(shell seq 1 $(words $(NAMES))),$(eval $(call lib_stamp,$(word \
 
 STACK = $(OUT)/$(lastword $(NAMES)).stamp
 
-# --- the stack, and the agent linked on it ------------------------------------
+# --- the stack ----------------------------------------------------------------
 
-ifeq ($(FLAVOR),dom0)
 all: $(STACK)
 	@[ -x $(PREFIX)/bin/wayland-scanner ] || \
 	    { echo "agent: no wayland-scanner in the prefix" >&2; exit 1; }
 	@echo "agent: dom0 static stack built at $(PREFIX)"
-else
-FULL = $(OUT)/scrotwmd.full
-AGENT = $(OUT)/scrotwmd
 
-all: $(AGENT)
-
-# The link is scrotwmd's own make (bin/scrotwmd, target static), which
-# relinks only when its objects or the prefix's archives change.  A link
-# that warns about something new (getpwuid's static-link note is known)
-# fails, and its binary goes.
-$(FULL): $(STACK) agent-link
-	@[ -x $(PREFIX)/bin/wayland-scanner ] || \
-	    { echo "agent: no wayland-scanner in the prefix" >&2; exit 1; }
-	@make -C $(TOP)/bin/scrotwmd static BUILDDIR=$(BUILDDIR) \
-	    AGENT_PREFIX=$(PREFIX) > $(OUT)/link.log 2>&1 || \
-	    { cat $(OUT)/link.log >&2; echo "agent: static link failed" >&2; \
-	    exit 1; }
-	@if grep -i 'warning' $(OUT)/link.log | grep -v getpwuid | grep -q .; then \
-		grep -i 'warning' $(OUT)/link.log | grep -v getpwuid >&2; \
-		rm -f $@; echo "agent: the static link warns about something" \
-		    "new" >&2; exit 1; \
-	fi
-	@[ -x $@ ] || { echo "agent: no $@ after the link" >&2; exit 1; }
-	@! readelf -l $@ | grep -q INTERP || \
-	    { echo "agent: $@ wants an interpreter: it is not static" >&2; \
-	    exit 1; }
-
-# The stripped agent and its symbols, each replaced only when its bytes
-# change: an unchanged agent is an unchanged initramfs.
-$(AGENT): $(FULL)
-	objcopy --only-keep-debug $< $@.debug.tmp
-	objcopy --strip-all $< $@.tmp
-	for f in $@.debug $@; do \
-		if cmp -s $$f.tmp $$f; then rm -f $$f.tmp; \
-		else mv $$f.tmp $$f; fi; \
-	done
-	@[ -s $@ ] && [ -s $@.debug ] || \
-	    { echo "agent: the agent or its symbols did not survive the split" \
-	    >&2; exit 1; }
-	@touch $@
-	@echo "agent: $@, $$(wc -c < $@) bytes, static; symbols in $@.debug"
-endif
-
-.PHONY: all agent-tools agent-want agent-link
+.PHONY: all agent-tools agent-want
 .DELETE_ON_ERROR:

@@ -107,11 +107,10 @@ check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scro
 	$(MAKE) musl-dom0
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-root
 
-# The guest agent: scrotwmd, static, on a wlroots stack built from
-# pinned sources (bin/scrotwmd/upstream).  The blob and mkguestrd's
-# initramfs carry it as /init.
-agent: libbus libcompat
-	$(MAKE) -f mk/agent.mk BUILDDIR=$(BUILDDIR) FLAVOR=agent
+# The guest agent: scrotwmd, static, linked in the musl root against
+# the dom0 prefix (the musl root section, below).  The blob and
+# mkguestrd's initramfs carry it as /init.
+agent: $(BUILDDIR)/agent/scrotwmd
 
 # --- the kernels (doc/building.md) -----------------------------------------
 #
@@ -365,7 +364,7 @@ kernel: agent swm-ntp
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
 check-build: kernel
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-build
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-build
 
 # The appliance kernel: the host flavor -- EFISTUB PE, CONFIG_MODULES=n,
 # initramfs compiled in -- that swmstub decrypts, verifies and chainloads.
@@ -462,7 +461,7 @@ check-hostboot: libkeys
 # The dom0 is musl.  Its build root is a Void musl chroot in MUSLROOT (give
 # each worker its own: two builds in one root swap binaries under each
 # other), with the toolchain, and in it the static wlroots/libinput prefix
-# mk/agent.mk builds (FLAVOR=dom0, bin/swm-wl/upstream's pins).  In the
+# mk/agent.mk builds (bin/swm-wl/upstream's pins).  In the
 # root, against that prefix, the static swm-wl and swm-vmm; then the
 # scrotwmos package, which carries them, their data and the signed guest
 # kernels.  The root is root's: xbps-install -r, chroot and the bind mounts
@@ -551,7 +550,7 @@ $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
 # mk/agent.mk fetches its sources from inside the root: the host's
 # resolver, or no name resolves there.  It keeps a stamp per library and
 # rebuilds only what changed; this one says it ran to its end.
-MUSL_AGENT = make -f mk/agent.mk FLAVOR=dom0 BUILDDIR=$(MUSL_BD)
+MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_BD)
 # What LLVM made for iris, checked again here, out of the root, with the
 # host's sha256sum: the root built it as root, and its own tools are its
 # word.  That no output is missing from the list, mk/agent.mk checks.
@@ -573,6 +572,77 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
 	sudo -n touch $@
 
 musl-root: $(MUSL_PREFIX_DONE)
+
+# The guest agent, in the root against the dom0 prefix: the same wlroots,
+# Mesa and pins as swm-wl, one static Mesa build for both.  Its checks
+# are the dom0's that apply to a guest's PID 1: fully static and W^X,
+# no LLVM, nothing it could load, a bound on what runs before main, and
+# none of dom0's own symbols (swm_iris_read_async: implicit sync off in
+# dom0 alone).  Its size printed.  Then split, out of the root, into the
+# stripped agent and its symbols, each replaced only when its bytes
+# change: an unchanged agent is an unchanged initramfs.
+MUSL_AGENT_FULL = $(MUSLBUILD)/agent/scrotwmd.full
+AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml \
+	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] kernel \
+	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
+	\( -name '*.[ch]' -o -name Makefile \))
+AGENT_BUILD = for l in libcompat libbus; do \
+		make -C lib/$$l BUILDDIR=$(MUSL_BD); \
+	done; \
+	make -C bin/scrotwmd static BUILDDIR=$(MUSL_BD)
+# What runs before main in the guest's PID 1, as dom0's: Mesa's and
+# libstdc++'s constructors, 158 with Mesa 26.2.3.  Its own bound: a new
+# constructor in the agent is read before this number moves.
+AGENT_INIT_MAX = 158
+AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
+	{ nm $(MUSL_AGENT_FULL) | grep -q ' T main$$' || \
+	    { echo "nm cannot read scrotwmd's symbols" >&2; exit 1; }; } && \
+	{ nm $(MUSL_AGENT_FULL) | grep -qE ' [Tt] iris_screen_create$$' && \
+	    nm $(MUSL_AGENT_FULL) | grep -qE ' [Tt] gbmint_get_backend$$' || \
+	    { echo "scrotwmd has not Mesa's iris or GBM built in" >&2; \
+	    exit 1; }; } && \
+	for f in init settype destroy; do nm $(MUSL_AGENT_FULL) | \
+	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
+	    { echo "scrotwmd: Mesa's weak pthread_mutexattr_$$f is null" \
+	    >&2; exit 1; }; done && \
+	{ ! nm $(MUSL_AGENT_FULL) | grep -qiE 'llvm|clang' || \
+	    { echo "scrotwmd has LLVM or clang in it" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_AGENT_FULL) | grep -qE ' [TtWw] _*dlopen$$' && \
+	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' \
+	    $(MUSL_AGENT_FULL) || \
+	    { echo "scrotwmd can load a library" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_AGENT_FULL) | \
+	    grep -qE ' [TtDd] swm_iris_read_async$$' || \
+	    { echo "scrotwmd defines swm_iris_read_async: dom0's alone" >&2; \
+	    exit 1; }; } && \
+	{ readelf -h $(MUSL_AGENT_FULL) | grep -q 'Type: *DYN' || \
+	    { echo "scrotwmd is not position independent" >&2; exit 1; }; } && \
+	n=$$(readelf -SW $(MUSL_AGENT_FULL) | awk '$$2 == ".init_array" \
+	    { print int(strtonum("0x" $$6) / 8) }') && \
+	echo "scrotwmd: $$n constructors before main" && \
+	{ [ -n "$$n" ] && [ "$$n" -le $(AGENT_INIT_MAX) ] || \
+	    { echo "scrotwmd runs $$n constructors before main, more than" \
+	    "$(AGENT_INIT_MAX) (AGENT_INIT_MAX): read what is new" >&2; \
+	    exit 1; }; }
+$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) $(MUSL_TREE)
+	$(call musl_chroot,$(AGENT_BUILD))
+	@( $(AGENT_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
+	sudo -n chmod 0755 $@
+	@size $@ | sed 1d | { read t d b rest; echo "scrotwmd: $$(wc -c \
+	    < $@) bytes, text $$t data $$d bss $$b"; }
+$(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
+	mkdir -p $(@D)
+	objcopy --only-keep-debug $< $@.debug.tmp
+	objcopy --strip-all $< $@.tmp
+	for f in $@.debug $@; do \
+		if cmp -s $$f.tmp $$f; then rm -f $$f.tmp; \
+		else mv $$f.tmp $$f; fi; \
+	done
+	@[ -s $@ ] && [ -s $@.debug ] || \
+	    { echo "agent: the agent or its symbols did not survive the split" \
+	    >&2; exit 1; }
+	@touch $@
+	@echo "agent: $@, $$(wc -c < $@) bytes, static; symbols in $@.debug"
 
 # The static swm-wl and swm-vmm, from the sources the host kernel holds the
 # package to: the C, the Makefiles, the protocol XML the headers are made
@@ -710,7 +780,9 @@ musl-dom0: $(MUSL_WL) $(MUSL_VMM)
 # built again from this one.  The prefix is the pins', not a tree's.
 $(MUSL_TREE): musl-tree | $(MUSL_PREFIX_DONE)
 	@printf '%s\n' '$(CURDIR)' | cmp -s - $@ 2>/dev/null || { \
-	    sudo -n rm -rf $(MUSLBUILD)/lib $(MUSLBUILD)/bin $(MUSLBUILD)/vmm && \
+	    sudo -n rm -rf $(MUSLBUILD)/lib $(MUSLBUILD)/bin $(MUSLBUILD)/vmm \
+	    $(MUSLBUILD)/agent/obj $(MUSLBUILD)/agent/scrotwmd.full \
+	    $(MUSLBUILD)/agent/scrotwmd.full.link && \
 	    printf '%s\n' '$(CURDIR)' | sudo -n tee $@ >/dev/null; }
 musl-tree:
 

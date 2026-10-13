@@ -345,6 +345,15 @@ static const int seccomp_app[] = {
 	 */
 	SYS_vfork,
 #endif
+#ifdef SYS_fork
+	/*
+	 * musl's fork is the raw fork call where the arch has one (x86_64),
+	 * glibc's a clone: the guest agent, static on musl, spawns with it
+	 * ("spawn: fork: Operation not permitted").  A fork child shares
+	 * nothing an allowed clone does not.
+	 */
+	SYS_fork,
+#endif
 };
 
 #define NSECCOMP_APP	(int)(sizeof(seccomp_app) / sizeof(seccomp_app[0]))

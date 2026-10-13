@@ -226,13 +226,16 @@ else
 	fail "make agent failed"
 fi
 
-# The stripped agent must be newer than the link it came from, or the
-# stale guard in check-kernel reads it as older than its sources and
-# skips for good after the rebuild it asked for.
-if [ ! "$AOUT/scrotwmd.full" -nt "$AOUT/scrotwmd" ]; then
+# The stripped agent must be newer than the link it came from (in the
+# musl root), or the stale guard in check-kernel reads it as older than
+# its sources and skips for good after the rebuild it asked for.
+AFULL=${MUSLROOT:-$HOME/musl-dev}/muslbuild/agent/scrotwmd.full
+if [ ! -s "$AFULL" ]; then
+	fail "no agent link in the musl root: $AFULL"
+elif [ ! "$AFULL" -nt "$AOUT/scrotwmd" ]; then
 	pass "the stripped agent is no older than the link it came from"
 else
-	ls -l --time-style=+%T "$AOUT/scrotwmd.full" "$AOUT/scrotwmd" | sed 's/^/    /'
+	ls -l --time-style=+%T "$AFULL" "$AOUT/scrotwmd" | sed 's/^/    /'
 	fail "the agent is older than its own link"
 fi
 

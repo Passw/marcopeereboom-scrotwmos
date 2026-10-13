@@ -1312,7 +1312,7 @@ check-clean:
 # the kernels are built (check-all, the nightly).
 check-build:
 	@echo "=== Running build tool tests (make kernel) ==="
-	@sh test_build.sh
+	@MUSLROOT="$(MUSLROOT)" sh test_build.sh
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
