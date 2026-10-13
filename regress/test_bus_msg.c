@@ -1084,6 +1084,244 @@ test_validate_shm_create(void)
 	    "validate zero len SHM_CREATE");
 }
 
+/* --- The GPU buffer messages (minor 5) ---------------------------------- */
+
+static void
+test_buf_records(void)
+{
+	struct bus_buf_formats	bf;
+	struct bus_buf_add	ba;
+	struct bus_buf_frame	fr;
+	struct bus_buf_remove	br;
+	struct bus_buf_release	rl;
+
+	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_GPU_BUF && BUS_MINOR_GPU_BUF == 5,
+	    "buf: minor 5");
+	CHECK(bus_msg_payload_len(BUS_MSG_BUF_FORMATS, NULL) == sizeof(bf) &&
+	    bus_msg_payload_len(BUS_MSG_BUF_ADD, NULL) == sizeof(ba) &&
+	    bus_msg_payload_len(BUS_MSG_BUF_FRAME, NULL) == sizeof(fr) &&
+	    bus_msg_payload_len(BUS_MSG_BUF_REMOVE, NULL) == sizeof(br) &&
+	    bus_msg_payload_len(BUS_MSG_BUF_RELEASE, NULL) == sizeof(rl),
+	    "buf: each payload's length");
+	CHECK(bus_msg_direction(BUS_MSG_BUF_FORMATS) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_BUF_RELEASE) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_BUF_ADD) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_BUF_FRAME) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_BUF_REMOVE) == BUS_DIR_TO_COMPOSITOR,
+	    "buf: each direction");
+	CHECK(bus_msg_carries_fd(BUS_MSG_BUF_ADD) &&
+	    bus_msg_carries_fd(BUS_MSG_SHM_CREATE) &&
+	    !bus_msg_carries_fd(BUS_MSG_BUF_FRAME) &&
+	    !bus_msg_carries_fd(BUS_MSG_PING), "buf: only BUF_ADD and "
+	    "SHM_CREATE carry an fd");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_BUF_ADD), "BUF_ADD") == 0,
+	    "buf: names");
+
+	memset(&bf, 0, sizeof(bf));
+	bf.epoch = 1;
+	bf.width = 3840;
+	bf.height = 2160;
+	bf.format = BUS_BUF_XRGB8888;
+	bf.n = 2;
+	bf.modifier[0] = 0x0100000000000006ULL;
+	CHECK(bus_msg_validate_buf_formats(&bf) == 0, "formats: good");
+	bf.n = 0;
+	CHECK(bus_msg_validate_buf_formats(&bf) == -1,
+	    "formats: a modifier past n refused");
+	bf.modifier[0] = 0;
+	CHECK(bus_msg_validate_buf_formats(&bf) == 0, "formats: n 0, copy");
+	bf.n = BUS_BUF_MODIFIERS + 1;
+	CHECK(bus_msg_validate_buf_formats(&bf) == -1, "formats: n 17");
+	bf.n = 0;
+	bf.width = BUS_SURFACE_MAX_DIM + 1;
+	CHECK(bus_msg_validate_buf_formats(&bf) == -1,
+	    "formats: width past 16384");
+	bf.width = 3840;
+	bf.epoch = 0;
+	CHECK(bus_msg_validate_buf_formats(&bf) == -1, "formats: epoch 0");
+	bf.epoch = 1;
+	bf.format = 0x34325241;
+	CHECK(bus_msg_validate_buf_formats(&bf) == -1,
+	    "formats: not XRGB8888");
+
+	memset(&ba, 0, sizeof(ba));
+	ba.epoch = 1;
+	ba.serial = 7;
+	ba.width = 3840;
+	ba.height = 2160;
+	ba.format = BUS_BUF_XRGB8888;
+	ba.planes = 3;
+	ba.stride[0] = 15360;
+	ba.stride[1] = 1920;
+	ba.stride[2] = 64;
+	ba.offset[1] = 33177600;
+	CHECK(bus_msg_validate_buf_add(&ba) == 0, "add: three planes");
+	ba.planes = 0;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: planes 0");
+	ba.planes = 5;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: planes 5");
+	ba.planes = 1;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1,
+	    "add: a stride past planes refused");
+	ba.planes = 4;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1,
+	    "add: a plane with no stride refused");
+	ba.planes = 3;
+	ba.res = 1;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: res not 0");
+	ba.res = 0;
+	ba.serial = 0;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: serial 0");
+
+	memset(&fr, 0, sizeof(fr));
+	fr.serial = 7;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == 0,
+	    "frame: n 0, the whole frame");
+	fr.n = 1;
+	fr.damage[0].x = 3839;
+	fr.damage[0].y = 2159;
+	fr.damage[0].w = 1;
+	fr.damage[0].h = 1;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == 0,
+	    "frame: the last pixel");
+	fr.damage[0].w = 2;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	    "frame: a rect past the right edge");
+	fr.damage[0].x = UINT64_MAX;
+	fr.damage[0].w = 2;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	    "frame: x + w wrapping");
+	fr.damage[0].x = 1;
+	fr.damage[0].w = UINT64_MAX;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	    "frame: w wrapping past x");
+	fr.damage[0].x = 0;
+	fr.damage[0].w = 0;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	    "frame: an empty rect");
+	fr.damage[0].w = 1;
+	fr.damage[1].w = 1;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	    "frame: a rect past n refused");
+	fr.damage[1].w = 0;
+	fr.n = BUS_BUF_DAMAGE + 1;
+	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	    "frame: n 17");
+
+	br.serial = 0;
+	CHECK(bus_msg_validate_buf_remove(&br) == -1, "remove: serial 0");
+	br.serial = 1;
+	CHECK(bus_msg_validate_buf_remove(&br) == 0, "remove: good");
+
+	memset(&rl, 0, sizeof(rl));
+	CHECK(bus_msg_validate_buf_release(&rl) == -1, "release: n 0");
+	rl.n = 2;
+	rl.serial[0] = 5;
+	rl.serial[1] = 6;
+	CHECK(bus_msg_validate_buf_release(&rl) == 0, "release: two");
+	rl.serial[1] = 0;
+	CHECK(bus_msg_validate_buf_release(&rl) == -1,
+	    "release: a serial 0 inside n");
+	rl.serial[1] = 6;
+	rl.serial[2] = 9;
+	CHECK(bus_msg_validate_buf_release(&rl) == -1,
+	    "release: a serial past n");
+	rl.n = BUS_BUF_LIVE + 1;
+	CHECK(bus_msg_validate_buf_release(&rl) == -1, "release: n 5");
+}
+
+/* Each bound of the GPU buffer messages alone, NULL included. */
+static void
+test_buf_bounds(void)
+{
+	struct bus_buf_formats	bf;
+	struct bus_buf_add	ba;
+	struct bus_buf_frame	fr;
+	struct bus_buf_remove	br = { 1 };
+	struct bus_buf_release	rl;
+	int			ok = 1;
+
+	CHECK(bus_msg_validate_buf_formats(NULL) == -1 &&
+	    bus_msg_validate_buf_add(NULL) == -1 &&
+	    bus_msg_validate_buf_frame(NULL, 1, 1) == -1 &&
+	    bus_msg_validate_buf_remove(NULL) == -1 &&
+	    bus_msg_validate_buf_release(NULL) == -1, "buf: NULL refused");
+
+	memset(&bf, 0, sizeof(bf));
+	bf.epoch = 1;
+	bf.format = BUS_BUF_XRGB8888;
+	bf.width = 0;
+	bf.height = 1;
+	ok &= bus_msg_validate_buf_formats(&bf) == -1;
+	bf.width = 1;
+	bf.height = 0;
+	ok &= bus_msg_validate_buf_formats(&bf) == -1;
+	bf.height = BUS_SURFACE_MAX_DIM + 1;
+	ok &= bus_msg_validate_buf_formats(&bf) == -1;
+	bf.height = BUS_SURFACE_MAX_DIM;
+	ok &= bus_msg_validate_buf_formats(&bf) == 0;
+	CHECK(ok, "formats: each size bound");
+
+	memset(&ba, 0, sizeof(ba));
+	ba.serial = 1;
+	ba.width = ba.height = 1;
+	ba.format = BUS_BUF_XRGB8888;
+	ba.planes = 1;
+	ba.stride[0] = 4;
+	ok = bus_msg_validate_buf_add(&ba) == -1;	/* epoch 0 */
+	ba.epoch = 1;
+	ba.width = 0;
+	ok &= bus_msg_validate_buf_add(&ba) == -1;
+	ba.width = 1;
+	ba.format = 0;
+	ok &= bus_msg_validate_buf_add(&ba) == -1;
+	ba.format = BUS_BUF_XRGB8888;
+	ba.offset[2] = 8;
+	ok &= bus_msg_validate_buf_add(&ba) == -1;
+	ba.offset[2] = 0;
+	ba.stride[3] = 4;
+	ok &= bus_msg_validate_buf_add(&ba) == -1;
+	ba.stride[3] = 0;
+	ok &= bus_msg_validate_buf_add(&ba) == 0;
+	CHECK(ok, "add: epoch 0, a size 0, a format, an offset or a "
+	    "stride past planes");
+
+	memset(&fr, 0, sizeof(fr));
+	ok = bus_msg_validate_buf_frame(&fr, 1, 1) == -1;	/* serial 0 */
+	fr.serial = 1;
+	ok &= bus_msg_validate_buf_frame(&fr, 0, 1) == -1;
+	fr.damage[3].x = 1;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;
+	fr.damage[3].x = 0;
+	fr.damage[3].y = 1;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;
+	fr.damage[3].y = 0;
+	fr.damage[3].h = 1;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;
+	fr.damage[3].h = 0;
+	fr.n = 1;
+	fr.damage[0].w = 1;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;	/* h 0 */
+	fr.damage[0].h = 1;
+	fr.damage[0].y = 8;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;	/* y past */
+	fr.damage[0].y = 0;
+	fr.damage[0].x = 8;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;	/* x past */
+	fr.damage[0].x = 0;
+	fr.damage[0].h = 9;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;	/* h past */
+	fr.damage[0].h = 8;
+	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == 0;
+	CHECK(ok, "frame: serial 0, no size, each field past n, each edge");
+
+	CHECK(bus_msg_validate_buf_remove(&br) == 0, "remove: serial 1");
+	memset(&rl, 0, sizeof(rl));
+	rl.n = 1;
+	CHECK(bus_msg_validate_buf_release(&rl) == -1,
+	    "release: n 1, its serial 0");
+}
+
 int
 main(void)
 {
@@ -1108,6 +1346,8 @@ main(void)
 	test_validate_buf_range();
 	test_net_port_records();
 	test_net_time_record();
+	test_buf_records();
+	test_buf_bounds();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 

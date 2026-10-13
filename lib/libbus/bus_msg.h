@@ -34,16 +34,18 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	4	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	5	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
-					 * CLIP_SYNC */
+					 * CLIP_SYNC; 5: BUF_* */
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /* The minor NET_TIME needs from the net VM (see below). */
 #define BUS_MINOR_NET_TIME	3
 /* The minor CLIP_SYNC needs from a session (see below). */
 #define BUS_MINOR_CLIP_SYNC	4
+/* The minor the GPU buffer messages need, both ways (see below). */
+#define BUS_MINOR_GPU_BUF	5
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -117,6 +119,23 @@
 /* Shared memory — session → compositor */
 #define BUS_MSG_SHM_CREATE	0x0400	/* create region, fd via SCM_RIGHTS */
 #define BUS_MSG_SHM_DESTROY	0x0401	/* unmap region */
+
+/*
+ * GPU buffers, between dom0 and a container session at minor 5 or more
+ * (doc/design-containers-gpu.md): the session's composited frames as
+ * dma-bufs dom0 shows in place.  BUF_FORMATS (to the session) opens an
+ * epoch: its size and the modifiers dom0 can import, n 0 for none (the
+ * session copies).  BUF_ADD (to dom0, the dma-buf's fd beside it) gives
+ * a buffer of that epoch a serial; BUF_FRAME names the serial of a
+ * finished frame and its damage; BUF_REMOVE takes a serial back; and
+ * BUF_RELEASE (to the session) hands back the serials dom0 no longer
+ * shows.  Fixed sizes, every field bounded: the validators below.
+ */
+#define BUS_MSG_BUF_FORMATS	0x0410	/* dom0 -> session */
+#define BUS_MSG_BUF_ADD		0x0411	/* session -> dom0, a dma-buf fd */
+#define BUS_MSG_BUF_FRAME	0x0412	/* session -> dom0 */
+#define BUS_MSG_BUF_REMOVE	0x0413	/* session -> dom0 */
+#define BUS_MSG_BUF_RELEASE	0x0414	/* dom0 -> session */
 
 /* Process control — compositor → session */
 #define BUS_MSG_SPAWN		0x0500	/* launch a program in the session */
@@ -419,6 +438,60 @@ struct bus_shm_destroy {
 	uint64_t	shm_id;
 };
 
+#define BUS_BUF_MODIFIERS	16	/* modifiers in a BUF_FORMATS */
+#define BUS_BUF_PLANES		4	/* planes in one buffer, one fd */
+#define BUS_BUF_DAMAGE		16	/* rects in a BUF_FRAME */
+#define BUS_BUF_LIVE		4	/* buffers a session holds at once */
+#define BUS_BUF_XRGB8888	0x34325258	/* DRM_FORMAT_XRGB8888 */
+
+/* BUS_MSG_BUF_FORMATS: an epoch, its size, dom0's render node, modifiers */
+struct bus_buf_formats {
+	uint64_t	epoch;		/* one more each send, never 0 */
+	uint64_t	width;		/* every buffer of the epoch's */
+	uint64_t	height;
+	uint64_t	rdev;		/* dom0's render node, st_rdev */
+	uint64_t	format;		/* BUS_BUF_XRGB8888 */
+	uint64_t	n;		/* 0 to 16; 0: no dma-buf, copy */
+	uint64_t	modifier[BUS_BUF_MODIFIERS];	/* past n: 0 */
+};
+
+/* BUS_MSG_BUF_ADD: a buffer of the epoch, its dma-buf fd beside it */
+struct bus_buf_add {
+	uint64_t	epoch;
+	uint64_t	serial;		/* above every one sent before */
+	uint64_t	width;		/* the epoch's */
+	uint64_t	height;
+	uint64_t	format;		/* BUS_BUF_XRGB8888 */
+	uint64_t	modifier;
+	uint64_t	planes;		/* 1 to 4, all in the one fd */
+	uint64_t	offset[BUS_BUF_PLANES];	/* past planes: 0 */
+	uint64_t	stride[BUS_BUF_PLANES];	/* past planes: 0 */
+	uint64_t	res;		/* a VM's resource: 0 */
+};
+
+/* A damaged rect, in frame coordinates. */
+struct bus_buf_rect {
+	uint64_t	x, y, w, h;
+};
+
+/* BUS_MSG_BUF_FRAME: a finished frame, by its buffer's serial */
+struct bus_buf_frame {
+	uint64_t		serial;
+	uint64_t		n;	/* 0 to 16; 0: the whole frame */
+	struct bus_buf_rect	damage[BUS_BUF_DAMAGE];	/* past n: 0 */
+};
+
+/* BUS_MSG_BUF_REMOVE: a serial the session takes back */
+struct bus_buf_remove {
+	uint64_t	serial;
+};
+
+/* BUS_MSG_BUF_RELEASE: serials dom0 no longer shows */
+struct bus_buf_release {
+	uint64_t	n;		/* 1 to 4 */
+	uint64_t	serial[BUS_BUF_LIVE];	/* past n: 0 */
+};
+
 /*
  * BUS_MSG_SPAWN — compositor tells session to launch a program.
  * Command is a NUL-terminated string packed into uint64_t slots.
@@ -495,6 +568,11 @@ struct bus_msg {
 		struct bus_clip_sync		clip_sync;
 		struct bus_shm_create		shm_create;
 		struct bus_shm_destroy		shm_destroy;
+		struct bus_buf_formats		buf_formats;
+		struct bus_buf_add		buf_add;
+		struct bus_buf_frame		buf_frame;
+		struct bus_buf_remove		buf_remove;
+		struct bus_buf_release		buf_release;
 		struct bus_spawn		spawn;
 		struct bus_net_port_add		net_port_add;
 		struct bus_net_port_del		net_port_del;
@@ -510,6 +588,15 @@ _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
 _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
     sizeof(struct bus_surface_meta),
     "bus_msg union too small for surface_meta");
+_Static_assert(sizeof(((struct bus_msg *)0)->u) >=
+    sizeof(struct bus_buf_frame),
+    "bus_msg union too small for buf_frame");
+_Static_assert(sizeof(struct bus_buf_frame) == (2 + 4 * BUS_BUF_DAMAGE) * 8 &&
+    sizeof(struct bus_buf_add) == (8 + 2 * BUS_BUF_PLANES) * 8 &&
+    sizeof(struct bus_buf_release) == (1 + BUS_BUF_LIVE) * 8 &&
+    sizeof(struct bus_buf_remove) == 8 &&
+    sizeof(struct bus_buf_formats) == (6 + BUS_BUF_MODIFIERS) * 8,
+    "the GPU buffer messages are packed");
 
 /* --- Message direction --------------------------------------------------- */
 
@@ -644,6 +731,30 @@ int		bus_msg_validate_net_port_dropped(
  * (its bounds are the monitor's).  Returns 0 if valid, -1 otherwise.
  */
 int		bus_msg_validate_net_time(const struct bus_net_time *nt);
+
+/*
+ * Validate the GPU buffer messages, each field's bounds alone (what the
+ * receiver holds -- the epoch, the live serials -- is its own check):
+ * BUF_FORMATS: epoch not 0; width and height 1..BUS_SURFACE_MAX_DIM;
+ * format XRGB8888; n 0..16, the modifiers past n 0.  BUF_ADD: epoch and
+ * serial not 0; the size as above; format XRGB8888; planes 1..4, each
+ * plane's stride not 0, offset and stride past planes 0; res 0.
+ * BUF_FRAME, against the epoch's width and height: serial not 0; n
+ * 0..16; each rect of n not empty and inside, the rects past n 0.
+ * BUF_REMOVE: serial not 0.  BUF_RELEASE: n 1..4, each serial of n not
+ * 0, past n 0.  Each 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_buf_formats(
+		    const struct bus_buf_formats *bf);
+int		bus_msg_validate_buf_add(const struct bus_buf_add *ba);
+int		bus_msg_validate_buf_frame(const struct bus_buf_frame *fr,
+		    uint64_t width, uint64_t height);
+int		bus_msg_validate_buf_remove(const struct bus_buf_remove *br);
+int		bus_msg_validate_buf_release(
+		    const struct bus_buf_release *rl);
+
+/* Whether a message of type carries a descriptor: SHM_CREATE, BUF_ADD. */
+int		bus_msg_carries_fd(uint64_t type);
 
 /*
  * Whether type is one only the net VM's agent sends: NET_PORT_DROPPED,

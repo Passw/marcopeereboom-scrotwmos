@@ -51,6 +51,84 @@ net_port_add_again(const struct bus_net_port_add *pa)
 		abort();
 }
 
+/* A size one way, then the other: 1..BUS_SURFACE_MAX_DIM, or abort. */
+static void
+size_again(uint64_t w, uint64_t h)
+{
+	if (!(w - 1 < BUS_SURFACE_MAX_DIM) || !(h - 1 < BUS_SURFACE_MAX_DIM))
+		abort();
+}
+
+/* A BUF_FORMATS the validator took, every bound checked again. */
+static void
+buf_formats_again(const struct bus_buf_formats *bf)
+{
+	uint64_t	i;
+
+	size_again(bf->width, bf->height);
+	if (bf->epoch == 0 || bf->format != BUS_BUF_XRGB8888 ||
+	    bf->n > BUS_BUF_MODIFIERS)
+		abort();
+	for (i = BUS_BUF_MODIFIERS; i > bf->n; i--)
+		if (bf->modifier[i - 1] != 0)
+			abort();
+}
+
+/* A BUF_ADD the validator took, every bound checked again. */
+static void
+buf_add_again(const struct bus_buf_add *ba)
+{
+	uint64_t	i;
+
+	size_again(ba->width, ba->height);
+	if (ba->epoch == 0 || ba->serial == 0 ||
+	    ba->format != BUS_BUF_XRGB8888 || ba->res != 0 ||
+	    ba->planes == 0 || ba->planes > BUS_BUF_PLANES)
+		abort();
+	for (i = 0; i < BUS_BUF_PLANES; i++) {
+		if (i < ba->planes && ba->stride[i] == 0)
+			abort();
+		if (i >= ba->planes && (ba->offset[i] | ba->stride[i]) != 0)
+			abort();
+	}
+}
+
+/* A BUF_FRAME the validator took against w by h, checked again. */
+static void
+buf_frame_again(const struct bus_buf_frame *fr, uint64_t w, uint64_t h)
+{
+	const struct bus_buf_rect	*r;
+	uint64_t			 i;
+
+	if (fr->serial == 0 || fr->n > BUS_BUF_DAMAGE)
+		abort();
+	for (i = 0; i < BUS_BUF_DAMAGE; i++) {
+		r = &fr->damage[i];
+		if (i >= fr->n) {
+			if ((r->x | r->y | r->w | r->h) != 0)
+				abort();
+			continue;
+		}
+		if (r->w == 0 || r->h == 0 ||
+		    (__uint128_t)r->x + r->w > w ||
+		    (__uint128_t)r->y + r->h > h)
+			abort();
+	}
+}
+
+/* A BUF_RELEASE the validator took, checked again. */
+static void
+buf_release_again(const struct bus_buf_release *rl)
+{
+	uint64_t	i;
+
+	if (rl->n == 0 || rl->n > BUS_BUF_LIVE)
+		abort();
+	for (i = 0; i < BUS_BUF_LIVE; i++)
+		if ((rl->serial[i] == 0) == (i < rl->n))
+			abort();
+}
+
 /*
  * Exercise union field access for alignment and layout coverage.
  */
@@ -58,6 +136,7 @@ static void
 fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 {
 	struct bus_msg	msg;
+	uint64_t	w, h;
 
 	if (bus_msg_validate(hdr, 64 * 1024) != 0 ||
 	    size < sizeof(*hdr) + hdr->len)
@@ -115,6 +194,30 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		    (msg.u.net_port_dropped.tag == 0 ||
 		    msg.u.net_port_dropped.tag > 32))
 			abort();
+		break;
+	case BUS_MSG_BUF_FORMATS:
+		if (bus_msg_validate_buf_formats(&msg.u.buf_formats) == 0)
+			buf_formats_again(&msg.u.buf_formats);
+		break;
+	case BUS_MSG_BUF_ADD:
+		if (bus_msg_validate_buf_add(&msg.u.buf_add) == 0)
+			buf_add_again(&msg.u.buf_add);
+		break;
+	case BUS_MSG_BUF_FRAME:
+		/* The epoch's size from the input too: its seq. */
+		w = (msg.hdr.seq & 0x7fff) + 1;
+		h = ((msg.hdr.seq >> 15) & 0x7fff) + 1;
+		if (bus_msg_validate_buf_frame(&msg.u.buf_frame, w, h) == 0)
+			buf_frame_again(&msg.u.buf_frame, w, h);
+		break;
+	case BUS_MSG_BUF_REMOVE:
+		if (bus_msg_validate_buf_remove(&msg.u.buf_remove) == 0 &&
+		    msg.u.buf_remove.serial == 0)
+			abort();
+		break;
+	case BUS_MSG_BUF_RELEASE:
+		if (bus_msg_validate_buf_release(&msg.u.buf_release) == 0)
+			buf_release_again(&msg.u.buf_release);
 		break;
 	case BUS_MSG_NET_TIME:
 		if (bus_msg_validate_net_time(&msg.u.net_time) == 0 &&

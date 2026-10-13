@@ -153,6 +153,11 @@ conn_send_gather(struct bus_conn *conn, struct bus_hdr *hdr,
 	ssize_t		total, n;
 	int		iovcnt;
 
+	/* Behind a queue, a direct send would pass what waits in it. */
+	if (conn->out_len > conn->out_off) {
+		errno = EBUSY;
+		return (-1);
+	}
 	/* Stamp sequence number on the caller's header copy. */
 	hdr->seq = conn->send_seq++;
 
@@ -471,6 +476,10 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 	/* No descriptor to pass: this is a plain send. */
 	if (fd < 0)
 		return (bus_conn_send(conn, msg));
+	if (conn->out_len > conn->out_off) {
+		errno = EBUSY;
+		return (-1);
+	}
 
 	/* A byte stream carries bytes; the descriptor cannot cross. */
 	if (conn->stream) {
@@ -758,6 +767,14 @@ recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 			uint8_t		buf[CMSG_SPACE(sizeof(int))];
 		} cmsg;
 
+		/*
+		 * A new message: an fd the caller never took from the one
+		 * before is forfeit, so the fd held at its end is its own.
+		 */
+		if (conn->recv_off == 0 && conn->recv_fd >= 0) {
+			(void)close(conn->recv_fd);
+			conn->recv_fd = -1;
+		}
 		need = sizeof(struct bus_hdr) - conn->recv_off;
 		memset(&mh, 0, sizeof(mh));
 		memset(&cmsg, 0, sizeof(cmsg));
@@ -929,6 +946,11 @@ complete:
 	if (conn->recv_started && msg->hdr.seq != conn->recv_seq + 1)
 		goto reject;
 
+	/* An fd beside a message that carries none is closed, never kept. */
+	if (conn->recv_fd >= 0 && !bus_msg_carries_fd(msg->hdr.type)) {
+		(void)close(conn->recv_fd);
+		conn->recv_fd = -1;
+	}
 	conn->recv_seq = msg->hdr.seq;
 	conn->recv_started = 1;
 	return (0);
@@ -958,6 +980,9 @@ bus_conn_close(struct bus_conn *conn)
 	if (conn->recv_fd >= 0)
 		(void)close(conn->recv_fd);
 	conn->recv_fd = -1;
+	free(conn->out);
+	conn->out = NULL;
+	conn->out_len = conn->out_off = 0;
 	keymap_reset(conn);
 }
 
@@ -982,4 +1007,69 @@ bus_conn_take_keymap(struct bus_conn *conn, size_t *len)
 	conn->recv_keymap = NULL;
 	conn->recv_keymap_len = 0;
 	return (keymap);
+}
+
+int
+bus_conn_flush(struct bus_conn *conn)
+{
+	ssize_t	n;
+	size_t	left;
+
+	while ((left = conn->out_len - conn->out_off) > 0) {
+		if (conn->stream)
+			n = write(conn->fd, conn->out + conn->out_off, left);
+		else
+			n = send(conn->fd, conn->out + conn->out_off, left,
+			    MSG_NOSIGNAL | MSG_DONTWAIT);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return (1);
+		if (n <= 0)
+			return (-1);
+		conn->out_off += (size_t)n;
+	}
+	conn->out_len = conn->out_off = 0;
+	return (0);
+}
+
+int
+bus_conn_queue(struct bus_conn *conn, const struct bus_msg *msg)
+{
+	struct bus_hdr	hdr;
+	size_t		total;
+
+	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0 ||
+	    bus_msg_carries_fd(msg->hdr.type) ||
+	    msg->hdr.type == BUS_MSG_KEYMAP ||
+	    !(fcntl(conn->fd, F_GETFL) & O_NONBLOCK))
+		return (-1);
+	total = sizeof(hdr) + (size_t)msg->hdr.len;
+	if (conn->out == NULL &&
+	    (conn->out = malloc(BUS_OUT_MAX)) == NULL)
+		return (-1);
+	if (conn->out_off > 0 && conn->out_len + total > BUS_OUT_MAX) {
+		/* Room at the front: what was sent goes. */
+		memmove(conn->out, conn->out + conn->out_off,
+		    conn->out_len - conn->out_off);
+		conn->out_len -= conn->out_off;
+		conn->out_off = 0;
+	}
+	if (conn->out_len + total > BUS_OUT_MAX) {
+		conn->out_dropped++;
+		return (1);
+	}
+	hdr = msg->hdr;
+	hdr.seq = conn->send_seq++;
+	memcpy(conn->out + conn->out_len, &hdr, sizeof(hdr));
+	memcpy(conn->out + conn->out_len + sizeof(hdr), &msg->u,
+	    (size_t)msg->hdr.len);
+	conn->out_len += total;
+	return (bus_conn_flush(conn) == -1 ? -1 : 0);
+}
+
+size_t
+bus_conn_queued(const struct bus_conn *conn)
+{
+	return (conn->out_len - conn->out_off);
 }

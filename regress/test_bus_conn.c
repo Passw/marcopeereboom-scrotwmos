@@ -21,6 +21,8 @@
  * No unix socket path needed — uses socketpair(2).
  */
 
+#define _GNU_SOURCE	/* F_SETPIPE_SZ */
+
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -1894,6 +1896,177 @@ test_stream_nb(void)
 	close(mfd);
 }
 
+/*
+ * The GPU buffer messages' descriptors: BUF_ADD's is the receiver's to
+ * take; one beside a BUF_FRAME, which carries none, is closed as the
+ * message completes; one never taken is closed when the next message
+ * starts.
+ */
+static void
+test_buf_fds(void)
+{
+	struct bus_conn	c, s;
+	struct bus_msg	m, out;
+	int		sv[2], pv[2], fd = -1;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    nb_pipe(pv) != 0) {
+		CHECK(0, "buf fds: setup");
+		return;
+	}
+	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&s, sv[1], BUS_ROLE_SESSION);
+	c.handshake_done = s.handshake_done = 1;
+	(void)bus_conn_set_nonblock(&c);
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_BUF_ADD;
+	m.hdr.len = sizeof(m.u.buf_add);
+	CHECK(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
+	    bus_conn_recv_nb(&c, &out) == 0 &&
+	    out.hdr.type == BUS_MSG_BUF_ADD &&
+	    (fd = bus_conn_take_fd(&c)) >= 0, "buf fds: BUF_ADD's fd taken");
+	if (fd >= 0)
+		(void)close(fd);
+
+	m.hdr.type = BUS_MSG_BUF_FRAME;
+	m.hdr.len = sizeof(m.u.buf_frame);
+	CHECK(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
+	    bus_conn_recv_nb(&c, &out) == 0 &&
+	    out.hdr.type == BUS_MSG_BUF_FRAME &&
+	    bus_conn_take_fd(&c) == -1, "buf fds: an fd beside BUF_FRAME "
+	    "closed, none to take");
+
+	m.hdr.type = BUS_MSG_BUF_ADD;
+	m.hdr.len = sizeof(m.u.buf_add);
+	CHECK(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
+	    bus_conn_recv_nb(&c, &out) == 0, "buf fds: a BUF_ADD, its fd "
+	    "not taken");
+	m.hdr.type = BUS_MSG_BUF_REMOVE;
+	m.hdr.len = sizeof(m.u.buf_remove);
+	CHECK(bus_conn_send(&s, &m) == 0 && bus_conn_recv_nb(&c, &out) == 0 &&
+	    bus_conn_take_fd(&c) == -1, "buf fds: the next message closed it");
+	(void)close(pv[1]);
+	CHECK(pipe_eof(pv[0]), "buf fds: no copy of the write end is left");
+	(void)close(pv[0]);
+	bus_conn_close(&c);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * The outbound queue from wfd to rfd, which never reads until the end:
+ * a configure, a BUF_FORMATS and 1000 releases, more until one does not
+ * fit; dom0 never waits, drops whole what does not fit in BUS_OUT_MAX,
+ * and refuses a direct send while bytes wait.  When the peer drains, the
+ * stream parses whole, every message received in order.
+ */
+static void
+buf_queue_run(int wfd, int rfd, const char *what)
+{
+	struct bus_conn	c, s;
+	struct bus_msg	m, out;
+	char		name[128];
+	int		i, rc, got, queued, dropped, pv[2];
+
+	bus_conn_init(&c, wfd, BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&s, rfd, BUS_ROLE_SESSION);
+	c.handshake_done = s.handshake_done = 1;
+	(void)bus_conn_set_nonblock(&s);
+	got = queued = dropped = 0;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_PING;
+	(void)snprintf(name, sizeof(name), "buf queue, %s: a blocking fd "
+	    "never queues", what);
+	CHECK(bus_conn_queue(&c, &m) == -1, name);
+	(void)bus_conn_set_nonblock(&c);
+
+	m.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	m.hdr.len = sizeof(m.u.surface_configure);
+	m.u.surface_configure.surface_id = 1;
+	if (bus_conn_queue(&c, &m) == 0)
+		queued++;
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_BUF_FORMATS;
+	m.hdr.len = sizeof(m.u.buf_formats);
+	if (bus_conn_queue(&c, &m) == 0)
+		queued++;
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_BUF_RELEASE;
+	m.hdr.len = sizeof(m.u.buf_release);
+	for (i = 0; i < 1000 || (dropped == 0 && i < 10000); i++) {
+		m.u.buf_release.n = 1;
+		m.u.buf_release.serial[0] = (uint64_t)i + 1;
+		if ((rc = bus_conn_queue(&c, &m)) == 0)
+			queued++;
+		else if (rc == 1)
+			dropped++;
+		else
+			break;
+	}
+	(void)snprintf(name, sizeof(name), "buf queue, %s: never waits; what "
+	    "does not fit dropped whole", what);
+	CHECK(queued >= 2 && i >= 1000 && i < 10000 && dropped > 0 &&
+	    c.out_dropped == (uint64_t)dropped && bus_conn_queued(&c) > 0 &&
+	    bus_conn_queued(&c) <= BUS_OUT_MAX, name);
+	(void)snprintf(name, sizeof(name), "buf queue, %s: a direct send "
+	    "refused while bytes wait", what);
+	CHECK(bus_conn_send(&c, &m) == -1 && errno == EBUSY, name);
+	if (!c.stream && pipe(pv) == 0) {
+		CHECK(bus_conn_send_fd(&c, &m, pv[1]) == -1 && errno == EBUSY,
+		    "buf queue: a send with an fd refused while bytes wait");
+		(void)close(pv[0]);
+		(void)close(pv[1]);
+	}
+	m.hdr.type = BUS_MSG_SHM_CREATE;
+	m.hdr.len = sizeof(m.u.shm_create);
+	(void)snprintf(name, sizeof(name), "buf queue, %s: an fd's message "
+	    "never queues", what);
+	CHECK(bus_conn_queue(&c, &m) == -1, name);
+
+	/* The peer drains; dom0 flushes as it can. */
+	for (i = 0; i < 100000 && got < queued; i++) {
+		(void)bus_conn_flush(&c);
+		while ((rc = bus_conn_recv_nb(&s, &out)) == 0)
+			got++;
+		if (rc == -1)
+			break;
+	}
+	(void)snprintf(name, sizeof(name), "buf queue, %s: drained, the "
+	    "stream parses whole, in order", what);
+	CHECK(got == queued && bus_conn_flush(&c) == 0 &&
+	    bus_conn_queued(&c) == 0, name);
+	bus_conn_close(&c);
+	bus_conn_close(&s);
+}
+
+/* The queue over a socket, and over a pipe: a byte stream, as a VM's. */
+static void
+test_buf_queue(void)
+{
+	int	sv[2], pv[2], small;
+
+	small = 4096;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small,
+	    sizeof(small)) != 0 || setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF,
+	    &small, sizeof(small)) != 0) {
+		CHECK(0, "buf queue: setup");
+		return;
+	}
+	buf_queue_run(sv[0], sv[1], "socket");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	if (pipe(pv) != 0 || fcntl(pv[1], F_SETPIPE_SZ, small) < 0) {
+		CHECK(0, "buf queue: pipe setup");
+		return;
+	}
+	buf_queue_run(pv[1], pv[0], "byte stream");
+	(void)close(pv[0]);
+	(void)close(pv[1]);
+}
+
 int
 main(void)
 {
@@ -2005,6 +2178,8 @@ main(void)
 	test_recv_fd_direction_closes_fd();
 	test_shm_direction();
 	test_fd_extra();
+	test_buf_fds();
+	test_buf_queue();
 	test_fd_pending_on_error();
 	test_conn_close();
 	test_recv_fd_fail_closes();

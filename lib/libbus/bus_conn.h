@@ -37,6 +37,8 @@
 
 /* Maximum payload accepted on recv. */
 #define BUS_MAX_PAYLOAD		(64 * 1024)
+/* The most bytes a connection's outbound queue holds (bus_conn_queue). */
+#define BUS_OUT_MAX		(64 * 1024)
 
 /*
  * Connection role — set at init, immutable.  Determines which
@@ -99,6 +101,15 @@ struct bus_conn {
 	 */
 	char		*recv_keymap;
 	size_t		 recv_keymap_len;
+
+	/*
+	 * The outbound queue (bus_conn_queue): bytes not yet sent, out_off
+	 * of them sent, at most BUS_OUT_MAX; NULL until the first queued
+	 * message.  out_dropped counts the messages dropped whole.
+	 */
+	uint8_t		*out;
+	size_t		 out_len, out_off;
+	uint64_t	 out_dropped;
 };
 
 /*
@@ -196,8 +207,10 @@ int		bus_conn_recv_fd(struct bus_conn *conn,
 /*
  * Take ownership of the SCM_RIGHTS fd captured with the message just
  * returned by bus_conn_recv_nb().  Returns the fd (caller closes) or
- * -1 if the message carried none.  An untaken fd is closed when the
- * next fd-bearing message arrives, when a receive fails, or by
+ * -1 if the message carried none.  Here an fd beside a message that
+ * carries none (bus_msg_carries_fd) is closed as it completes (the
+ * blocking bus_conn_recv_fd hands it to its caller); an untaken fd is
+ * closed when the next message starts, when a receive fails, or by
  * bus_conn_close.  A message with more than one fd keeps the first and
  * closes the rest; one whose ancillary data was truncated fails.
  */
@@ -227,6 +240,25 @@ int		bus_conn_send_keymap(struct bus_conn *conn,
  * next keymap arrives.
  */
 char		*bus_conn_take_keymap(struct bus_conn *conn, size_t *len);
+
+/*
+ * The outbound queue, for a sender that must never wait on its peer
+ * (dom0 to a session): bus_conn_queue stamps msg and appends it whole,
+ * then sends what it can without waiting; a message that does not fit
+ * in BUS_OUT_MAX is dropped whole and counted (out_dropped), its
+ * sequence number never used, so the stream stays whole.  The fd must
+ * be nonblocking (bus_conn_set_nonblock).  No message that carries an
+ * fd queues, nor a KEYMAP (its text is out of line).  0 queued, 1
+ * dropped, -1 error (a validate failure, a blocking fd, or the peer
+ * gone).  bus_conn_flush sends more when the fd is
+ * writable: 0 all sent, 1 bytes remain (poll for POLLOUT), -1 error.
+ * bus_conn_queued is the bytes waiting.  While any wait, bus_conn_send
+ * fails with EBUSY: it would pass them.
+ */
+int		bus_conn_queue(struct bus_conn *conn,
+		    const struct bus_msg *msg);
+int		bus_conn_flush(struct bus_conn *conn);
+size_t		bus_conn_queued(const struct bus_conn *conn);
 
 /*
  * Nonblocking receive.  Call when poll/epoll says the fd is readable.

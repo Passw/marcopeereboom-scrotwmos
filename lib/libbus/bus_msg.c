@@ -75,6 +75,16 @@ static const struct msg_info msg_table[] = {
 	    "SHM_CREATE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SHM_DESTROY,		sizeof(struct bus_shm_destroy),
 	    "SHM_DESTROY",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_BUF_FORMATS,		sizeof(struct bus_buf_formats),
+	    "BUF_FORMATS",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_BUF_ADD,		sizeof(struct bus_buf_add),
+	    "BUF_ADD",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_BUF_FRAME,		sizeof(struct bus_buf_frame),
+	    "BUF_FRAME",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_BUF_REMOVE,		sizeof(struct bus_buf_remove),
+	    "BUF_REMOVE",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_BUF_RELEASE,		sizeof(struct bus_buf_release),
+	    "BUF_RELEASE",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
 	    "SPAWN",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
@@ -325,4 +335,96 @@ bus_msg_validate_buf_range(uint64_t buf_offset, uint64_t buf_len,
 	if (buf_offset + buf_len > region_size)
 		return (-1);
 	return (0);
+}
+
+/* A size of a frame: 1..BUS_SURFACE_MAX_DIM each way. */
+static int
+buf_size_ok(uint64_t w, uint64_t h)
+{
+	return (w >= 1 && w <= BUS_SURFACE_MAX_DIM && h >= 1 &&
+	    h <= BUS_SURFACE_MAX_DIM);
+}
+
+int
+bus_msg_validate_buf_formats(const struct bus_buf_formats *bf)
+{
+	uint64_t	i;
+
+	if (bf == NULL || bf->epoch == 0 || !buf_size_ok(bf->width,
+	    bf->height) || bf->format != BUS_BUF_XRGB8888 ||
+	    bf->n > BUS_BUF_MODIFIERS)
+		return (-1);
+	for (i = bf->n; i < BUS_BUF_MODIFIERS; i++)
+		if (bf->modifier[i] != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_buf_add(const struct bus_buf_add *ba)
+{
+	uint64_t	i;
+
+	if (ba == NULL || ba->epoch == 0 || ba->serial == 0 ||
+	    !buf_size_ok(ba->width, ba->height) ||
+	    ba->format != BUS_BUF_XRGB8888 || ba->planes < 1 ||
+	    ba->planes > BUS_BUF_PLANES || ba->res != 0)
+		return (-1);
+	for (i = 0; i < ba->planes; i++)
+		if (ba->stride[i] == 0)
+			return (-1);
+	for (; i < BUS_BUF_PLANES; i++)
+		if (ba->offset[i] != 0 || ba->stride[i] != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_buf_frame(const struct bus_buf_frame *fr, uint64_t width,
+    uint64_t height)
+{
+	const struct bus_buf_rect	*r;
+	uint64_t			 i;
+
+	if (fr == NULL || fr->serial == 0 || fr->n > BUS_BUF_DAMAGE ||
+	    !buf_size_ok(width, height))
+		return (-1);
+	for (i = 0; i < BUS_BUF_DAMAGE; i++) {
+		r = &fr->damage[i];
+		if (i >= fr->n) {
+			if (r->x != 0 || r->y != 0 || r->w != 0 || r->h != 0)
+				return (-1);
+		} else if (r->w == 0 || r->h == 0 || r->x >= width ||
+		    r->y >= height || r->w > width - r->x ||
+		    r->h > height - r->y)
+			return (-1);
+	}
+	return (0);
+}
+
+int
+bus_msg_validate_buf_remove(const struct bus_buf_remove *br)
+{
+	if (br == NULL || br->serial == 0)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_buf_release(const struct bus_buf_release *rl)
+{
+	uint64_t	i;
+
+	if (rl == NULL || rl->n < 1 || rl->n > BUS_BUF_LIVE)
+		return (-1);
+	for (i = 0; i < BUS_BUF_LIVE; i++)
+		if ((i < rl->n) != (rl->serial[i] != 0))
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_carries_fd(uint64_t type)
+{
+	return (type == BUS_MSG_SHM_CREATE || type == BUS_MSG_BUF_ADD);
 }
