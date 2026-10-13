@@ -138,7 +138,8 @@ enter() {
 }
 
 # Stopped before anything was written: said, and a shell; the wizard
-# starts again when it exits.
+# starts again when it exits.  Each shell has its tty read and write on
+# all three: more (man's pager) reads its keys from stderr.
 stopped() {
 	stty sane < "$TTY" 2>/dev/null
 	say "stopped: nothing was written (exit $1)"
@@ -147,7 +148,7 @@ stopped() {
 	say "  swmtool unlock <user>      first, once"
 	say "  swmtool update             a new build, from this stick"
 	say "  swmtool add <user> <pkg>   install a package"
-	setsid -c sh -i < "$TTY" > "$TTY" 2>&1
+	setsid -c sh -i <> "$TTY" >&0 2>&0
 }
 
 # A failure after the disk was touched: said, and a shell -- never a
@@ -160,7 +161,7 @@ failed() {
 	    "/run/plan"
 	say "or: poweroff, halt, reboot -- or the power button"
 	while :; do
-		setsid -c sh -i < "$TTY" > "$TTY" 2>&1
+		setsid -c sh -i <> "$TTY" >&0 2>&0
 	done
 }
 
@@ -177,6 +178,13 @@ glossary() {
     byol       your own Void Linux under the same worlds; you harden it.
 
 EOF
+}
+
+# What Ctrl-C is for, under the glossary: the installed disk's work.
+ctrlc() {
+	printf '\033[1;32m    %s\n    %s\n\n\033[0;32m' \
+	    "Ctrl-C at a question: a shell, for an installed disk --" \
+	    "swmtool update, swmtool help, man swmtool" > "$TTY"
 }
 
 # The banner, in the greens the kernel booted in (vt.default_*): the page,
@@ -197,6 +205,7 @@ EOF
 	    "welcome to the machine. trust no one." > "$TTY"
 	if [ "${1:-}" = short ]; then
 		glossary
+		ctrlc
 		return
 	fi
 	cat > "$TTY" <<'EOF'
@@ -208,6 +217,7 @@ EOF
 
 EOF
 	glossary
+	ctrlc
 	cat > "$TTY" <<'EOF'
     Just because you're paranoid doesn't mean they aren't watching you.
 
@@ -226,7 +236,7 @@ EOF
 consoles() {
 	setsid -c sh -c "tail -n +1 -F $LOG" < /dev/tty2 > /dev/tty2 2>&1 &
 	setsid -c dmesg -w < /dev/tty3 > /dev/tty3 2>&1 &
-	( while :; do setsid -c sh -i < /dev/tty4 > /dev/tty4 2>&1; done ) &
+	( while :; do setsid -c sh -i <> /dev/tty4 >&0 2>&0; done ) &
 }
 
 mount -t proc proc /proc

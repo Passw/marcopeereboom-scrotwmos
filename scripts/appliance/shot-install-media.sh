@@ -21,6 +21,7 @@
 # media-init draws on the first console (the boot is quiet), and the
 # wizard under the page and the glossary once the network is up (nothing
 # cleared), still running then: its start is the last word on the serial.
+# Then Ctrl-C, a shell, and man swmtool paged by Space and ended by q.
 # Then the power button (ACPI, by QMP), which must power it off.  Each
 # shot must be green on black: green pixels, and no white one (the
 # palette took).  The splash must come before media-init said a word, the
@@ -177,6 +178,33 @@ grep -aq 'swm-install: the scrotwmos installer' "$SER" ||
     _why="${_why:+$_why; }media-init never started"
 wizard_up
 verdict wizard "the banner and the wizard, green, the wizard up"
+
+# Ctrl-C at the wizard's first question: a shell, nothing written.  man
+# swmtool's pager (more) takes its keys: Space turns the page (the screen
+# changes), q ends it, and the shell's exit starts the wizard again.
+"$W/qmp" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
+until_serial 'swm-install: stopped: nothing was written' 30
+sleep 1
+"$W/qmp" "$W/qmp.sock" type "man swmtool" >/dev/null || die "qmp type failed"
+sleep 3
+shot man1
+"$W/qmp" "$W/qmp.sock" key spc >/dev/null || die "qmp key spc failed"
+sleep 2
+shot man2
+cmp -s "$W/man1.ppm" "$W/man2.ppm" &&
+    _why="${_why:+$_why; }Space did not turn the man page"
+"$W/qmp" "$W/qmp.sock" key q >/dev/null || die "qmp key q failed"
+sleep 1
+"$W/qmp" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
+_t=0
+until [ "$(grep -ac 'swm-install: wizard: started' "$SER")" = 2 ] ||
+    [ "$_t" -ge 300 ]; do
+	sleep 0.1
+	_t=$(( _t + 1 ))
+done
+[ "$(grep -ac 'swm-install: wizard: started' "$SER")" = 2 ] ||
+    _why="${_why:+$_why; }q or exit did not reach the pager and the shell"
+verdict man "Ctrl-C, a shell; man swmtool pages on Space, ends on q"
 
 # The power button (ACPI, as the machine's) powers the installer off.
 "$W/qmp" "$W/qmp.sock" powerdown >/dev/null || die "qmp powerdown failed"
