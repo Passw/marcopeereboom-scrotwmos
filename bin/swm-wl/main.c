@@ -35,7 +35,7 @@
 
 #include <drm_fourcc.h>
 #ifndef SWM_NO_GBM
-#include <gbm.h>		/* dom0 (pixman, no GL) builds with SWM_NO_GBM */
+#include <gbm.h>		/* dom0 stubs probe_dmabuf: SWM_NO_GBM */
 #endif
 #include <xf86drm.h>
 

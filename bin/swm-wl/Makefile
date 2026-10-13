@@ -80,14 +80,16 @@ clean:
 
 # --- the dom0 compositor: static, minimal wlroots --------------------------
 # mk/agent.mk FLAVOR=dom0 builds the static stack (drm+
-# libinput backends, pixman renderer, no gbm/mesa/EGL/vulkan/xwayland,
-# libseat client-only) into DOM0_PREFIX.  This target links swm-wl against
+# libinput backends, the pixman and GLES2 renderers, GBM on a static Mesa
+# with iris alone and no LLVM, no vulkan/xwayland, libseat client-only)
+# into DOM0_PREFIX.  This target links swm-wl against
 # those archives with the XWayland stub (wl_xwayland_stub.c) and no
-# fontconfig/gbm/xcb -- SWM_NO_GBM guards the one gbm probe, wl_bar.c is
+# fontconfig/xcb -- SWM_NO_GBM still stubs swm-wl's own gbm probe, wl_bar.c is
 # freetype-only, and main.c/wl.h are X11-free.  Fully static: libudev is
 # libudev-zero (static, daemonless, built into the prefix by mk/agent.mk), so
-# libinput/wlroots link libudev.a and the -static link below leaves NO
-# interpreter and NO DT_NEEDED -- one binary, the initramfs-as-OS TCB.
+# libinput/wlroots link libudev.a and the -static-pie link below leaves NO
+# interpreter and NO DT_NEEDED -- one binary, the initramfs-as-OS TCB --
+# and is loaded at a random address, as Mesa makes it nine times larger.
 DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
 D =		$(BUILDDIR)/bin/swm-wl/dom0
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
@@ -112,8 +114,14 @@ endif
 DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c wl_bar.c wl_clip.c wl_guru.c \
 		wl_layer.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
+# Mesa is static too (mk/agent.mk, mesa.patch), pulled in by wlroots'
+# private requires in link order; Intel's compiler is C++.  Mesa's threads
+# take the default stack, musl's small one unless the binary names its
+# own (PT_GNU_STACK's size).
+DOM0_THREAD_STACK = 2097152
 DOM0_LDLIBS =	-lswm -lbus -lsession -lkeys -lcompat \
-		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) -lm
+		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) \
+		-lstdc++ -lm -Wl,-z,stack-size=$(DOM0_THREAD_STACK)
 
 static: $(D)/swm-wl
 
@@ -135,7 +143,10 @@ $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a \
     $(wildcard $(DOM0_PREFIX)/lib/*.a) | $(D)
-	$(CC) $(LDFLAGS) -static -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS)
+	$(CC) $(LDFLAGS) -static-pie -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS) \
+	    2> $@.link || { cat $@.link >&2; exit 1; }
+	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	    echo "swm-wl: the static link warns (Mesa is in it)" >&2; exit 1; }
 
 .PHONY: all clean buildstr-stamp static
 

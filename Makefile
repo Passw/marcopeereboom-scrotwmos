@@ -504,12 +504,21 @@ musl_chroot = sudo -n sh -euc ' \
 # wlroots fail loud when it is missing instead of linking the dynamic one.
 # Made again when the list changes (its stamp holds it); remove MUSLROOT,
 # as root, to start from nothing.
-MUSL_PKGS = base-files base-devel bash bison coreutils curl dash \
-	expat-devel findutils grep gzip hwids libffi-devel meson ninja pkgconf \
-	python3 sed tar wayland-protocols which xz
+MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
+	expat-devel findutils grep gzip hwids libffi-devel meson ninja patch \
+	pkgconf python3 python3-Mako python3-packaging python3-yaml sed tar \
+	wayland-protocols which xz
+# Mesa's build tools, mesa_clc and vtn_bindgen2 (mk/agent.mk): LLVM and
+# what turns OpenCL C into SPIR-V.  None of it is linked into dom0, but
+# what it makes is (iris's shaders, pinned and checked), and it runs as
+# root in this root, as every build here does.  The translator's major
+# must be LLVM's.
+MUSL_CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
+	SPIRV-Tools-devel mesa-libclc
 $(MUSL_PKGS_STAMP): musl-pkgs-stamp
-	@printf '%s\n' '$(MUSL_PKGS)' | cmp -s - $@ 2>/dev/null || \
-	    { sudo -n install -d $(MUSLROOT) && printf '%s\n' '$(MUSL_PKGS)' | \
+	@printf '%s\n' '$(MUSL_PKGS) $(MUSL_CLC_PKGS)' | cmp -s - $@ 2>/dev/null || \
+	    { sudo -n install -d $(MUSLROOT) && \
+	    printf '%s\n' '$(MUSL_PKGS) $(MUSL_CLC_PKGS)' | \
 	    sudo -n tee $@ >/dev/null; }
 musl-pkgs-stamp:
 
@@ -518,7 +527,8 @@ $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
 	sudo -n install -d $(MUSLROOT)/var/db/xbps/keys
 	sudo -n cp /var/db/xbps/keys/*.plist $(MUSLROOT)/var/db/xbps/keys/
 	sudo -n env XBPS_ARCH=$(MUSL_ARCH) xbps-install -y -S -r $(MUSLROOT) \
-	    -R $(MIRROR)/musl -R $(MIRROR)/musl/nonfree $(MUSL_PKGS)
+	    -R $(MIRROR)/musl -R $(MIRROR)/musl/nonfree $(MUSL_PKGS) \
+	    $(MUSL_CLC_PKGS)
 # The foreign root's triggers, which -r skips, that the toolchain needs.
 	sudo -n env XBPS_ARCH=$(MUSL_ARCH) xbps-reconfigure -r $(MUSLROOT) \
 	    -f base-files 2>/dev/null || :
@@ -530,11 +540,24 @@ $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
 # resolver, or no name resolves there.  It keeps a stamp per library and
 # rebuilds only what changed; this one says it ran to its end.
 MUSL_AGENT = make -f mk/agent.mk FLAVOR=dom0 BUILDDIR=$(MUSL_BD)
-$(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream
+# What LLVM made for iris, checked again here, out of the root, with the
+# host's sha256sum: the root built it as root, and its own tools are its
+# word.  That no output is missing from the list, mk/agent.mk checks.
+MESA_BUILD = $(MUSLBUILD)/dom0/src/mesa-$(shell awk '$$1 == "mesa" \
+	{ print $$2 }' bin/swm-wl/upstream)/build-static
+MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
+	sudo -n sh -c 'cd $(MESA_BUILD) && sha256sum -c --quiet --strict' \
+	< bin/swm-wl/mesa-shaders.sha256 || \
+	{ echo "musl-root: iris's generated shaders do not match" \
+	"bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; exit 1; }
+$(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
+    $(wildcard bin/swm-wl/*.patch) bin/swm-wl/mesa-shaders.sha256 \
+    $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist)
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
 	$(call musl_chroot,$(MUSL_AGENT))
 	test -x $(MUSLBUILD)/dom0/prefix/bin/wayland-scanner
+	@$(MESA_SHADERS_HOST)
 	sudo -n touch $@
 
 musl-root: $(MUSL_PREFIX_DONE)
@@ -604,6 +627,10 @@ $(DOM0_VER_STAMP): dom0-stamp
 # The checks of what was built; a binary that fails one is removed (it is
 # root's: make's own delete on error cannot), or the next make would
 # trust it.
+# What runs before main in PID 1: libstdc++'s and Mesa's constructors
+# (the generated shaders' printf tables, libstdc++'s exception pool), 158
+# with Mesa 26.2.3.  A new one is read before this number moves.
+DOM0_INIT_MAX = 158
 DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	$(call dom0_static,$(MUSL_VMM),swm-vmm) && \
 	{ nm $(MUSL_WL) | grep -q ' T main$$' || \
@@ -617,6 +644,26 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    t=1; } && \
 	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the crash key:" \
 	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
+	{ nm $(MUSL_WL) | grep -qE ' [Tt] iris_screen_create$$' && \
+	    nm $(MUSL_WL) | grep -qE ' [Tt] gbmint_get_backend$$' || \
+	    { echo "swm-wl has not Mesa's iris or GBM built in" >&2; exit 1; }; } && \
+	for f in init settype destroy; do nm $(MUSL_WL) | \
+	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
+	    { echo "swm-wl: Mesa's weak pthread_mutexattr_$$f is null" >&2; \
+	    exit 1; }; done && \
+	{ ! nm $(MUSL_WL) | grep -qiE 'llvm|clang' || \
+	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_WL) | grep -qE ' [TtWw] _*dlopen$$' && \
+	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' $(MUSL_WL) || \
+	    { echo "swm-wl can load a library" >&2; exit 1; }; } && \
+	{ readelf -h $(MUSL_WL) | grep -q 'Type: *DYN' || \
+	    { echo "swm-wl is not position independent" >&2; exit 1; }; } && \
+	n=$$(readelf -SW $(MUSL_WL) | awk '$$2 == ".init_array" \
+	    { print int(strtonum("0x" $$6) / 8) }') && \
+	{ [ -n "$$n" ] && [ "$$n" -le $(DOM0_INIT_MAX) ] || \
+	    { echo "swm-wl runs $$n constructors before main, more than" \
+	    "$(DOM0_INIT_MAX) (DOM0_INIT_MAX): read what is new" >&2; \
+	    exit 1; }; } && \
 	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
 	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
 	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
@@ -626,7 +673,11 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # is extern only in a DHCP build); nm must read its symbols, or an absence
 # would prove nothing.  The host-root flag is a dev build's
 # (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The crash
-# key's words are in swm-wl exactly when DOM0_TEST says.  The VMM's
+# key's words are in swm-wl exactly when DOM0_TEST says.  Mesa is in
+# swm-wl static (bin/swm-wl/mesa.patch): iris and the GBM backend linked
+# in, no LLVM, no library named to load (there is no loader); and the
+# pthread calls Mesa declares weak are there, as a weak reference pulls
+# nothing from libc.a and a missing one is a call to address 0.  The VMM's
 # filter kills it on mmap: its heap is the
 # brk heap, and musl's allocator, which maps, is not in it at all.  Built
 # as root in the chroot; check-vm-switch runs swm-vmm as the user.
@@ -635,6 +686,8 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
+	@size $(MUSL_WL) | sed 1d | { read t d b rest; echo "swm-wl: $$(wc -c \
+	    < $(MUSL_WL)) bytes, text $$t data $$d bss $$b"; }
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM)
 

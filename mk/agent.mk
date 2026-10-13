@@ -103,7 +103,7 @@ OPT_libxkbcommon = -Denable-tools=false -Denable-x11=false \
 	-Dxkb-config-extra-path=/etc/xkb \
 	-Dx-locale-root=/usr/share/X11/locale
 ifeq ($(FLAVOR),dom0)
-OPT_wlroots = -Dbackends=drm,libinput -Drenderers=[] -Dallocators=[] \
+OPT_wlroots = -Dbackends=drm,libinput -Drenderers=gles2 -Dallocators=gbm \
 	-Dsession=enabled -Dxwayland=disabled -Dxcb-errors=disabled \
 	-Dcolor-management=disabled -Dlibliftoff=disabled -Dexamples=false
 else
@@ -121,6 +121,16 @@ OPT_libseat = -Dserver=disabled -Dlibseat-builtin=disabled \
 	-Dlibseat-seatd=enabled -Dlibseat-logind=disabled \
 	-Dexamples=disabled -Dman-pages=disabled
 OPT_libdisplay-info =
+OPT_mesa = -Dgallium-drivers=iris -Dvulkan-drivers=[] -Dllvm=disabled \
+	-Dplatforms=[] -Degl=enabled -Dgbm=enabled -Dgles2=enabled \
+	-Dopengl=true -Dgles1=disabled -Dglx=disabled -Dglvnd=disabled \
+	-Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dzlib=disabled \
+	-Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
+	-Dlmsensors=disabled -Dgallium-va=disabled -Dvideo-codecs=[] \
+	-Dintel-rt=disabled -Dspirv-tools=disabled -Dtools=[] \
+	-Dintel-virtio-experimental=false -Ddisplay-info=disabled \
+	-Dmesa-clc=system \
+	--native-file $(CLC_NATIVE)
 OPT_mtdev =
 $(foreach n,$(NAMES),$(if $(filter undefined,$(origin OPT_$(n))),$(error \
 	mk/agent.mk: no options for $(n))))
@@ -143,7 +153,7 @@ unexport PKG_CONFIG_PATH
 TOOLS_OK = $(OUT)/.tools
 $(TOOLS_OK): agent-tools
 	@for t in meson ninja bison pkg-config python3 curl tar xz gzip \
-	    sha256sum readelf objcopy; do \
+	    sha256sum readelf objcopy patch cmp; do \
 		command -v $$t >/dev/null 2>&1 || \
 		    { echo "agent: $$t not found: a build dependency" >&2; exit 1; }; \
 	done
@@ -157,6 +167,92 @@ $(TOOLS_OK): agent-tools
 	    "package)" >&2; exit 1; }
 	@mkdir -p $(@D) && touch $@
 agent-tools:
+
+# --- patches -----------------------------------------------------------------
+
+# A library with <name>.patch beside the pin file is patched once unpacked
+# (bin/swm-wl/mesa.patch).  The patch's digest is in the library's want
+# line, so an edit to it rebuilds the library and every one after.
+$(foreach n,$(NAMES),$(eval PATCH_$(n) := $(wildcard $(dir $(PINS))$(n).patch)))
+$(foreach n,$(NAMES),$(if $(PATCH_$(n)),$(eval PSUM_$(n) := patch \
+	$(shell sha256sum $(PATCH_$(n)) | cut -c1-64))))
+
+# --- mesa_clc and vtn_bindgen2, Mesa's build tools ----------------------------
+
+# iris's internal shaders are OpenCL C, compiled at build time by mesa_clc
+# (LLVM) and turned into C++ by vtn_bindgen2.  The target Mesa has no LLVM
+# (-Dmesa-clc=system), so both are built first, natively in this root (a
+# glibc tool cannot run in it), from the same pinned tarball, unpatched,
+# and handed to Mesa's build through a meson native file.  LLVM, clang,
+# the SPIR-V translator and libclc are the root's packages (the Makefile's
+# MUSL_CLC_PKGS); their versions are in the want line, so a package update
+# rebuilds the tools and Mesa.  What they make becomes GPU code in dom0:
+# its digest is pinned (mesa-shaders.sha256 beside the pin file) and
+# checked after every Mesa build.
+ifneq ($(filter mesa,$(NAMES)),)
+CLC = $(OUT)/clc
+CLC_NATIVE = $(CLC)/native.ini
+CLC_STAMP = $(CLC)/.stamp
+CLC_WANT = $(CLC)/.want
+CLC_OPTS = -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dllvm=enabled \
+	-Dshared-llvm=enabled -Dspirv-tools=enabled -Dgallium-drivers=[] \
+	-Dvulkan-drivers=[] -Dplatforms=[] -Dglx=disabled -Degl=disabled \
+	-Dgbm=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false \
+	-Dvideo-codecs=[] -Dtools=[] -Dxmlconfig=disabled -Dzstd=disabled \
+	-Dzlib=disabled -Dshader-cache=disabled \
+	-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
+# Each tool's version, one field each; an absent one is empty, and the
+# build stops on it.
+clc_ver = $(strip $(shell $(1) 2>/dev/null))
+CLC_HOST := llvm=$(call clc_ver,llvm-config --version) \
+	clang=$(call clc_ver,clang -dumpversion) \
+	llvmspirv=$(call clc_ver,pkg-config --modversion LLVMSPIRVLib) \
+	spirvtools=$(call clc_ver,pkg-config --modversion SPIRV-Tools) \
+	libclc=$(call clc_ver,pkg-config --modversion mesa-libclc)
+SHADER_SUMS = $(dir $(PINS))mesa-shaders.sha256
+DEPS_mesa = $(CLC_STAMP) $(SHADER_SUMS)
+WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
+
+# The tools are the host's, not the prefix's: they see no library of it,
+# so a fresh build and a rebuild configure alike.
+define CLC_BUILD
+	@for v in $(CLC_HOST); do case "$$v" in *=) echo "agent: mesa_clc:" \
+	    "$${v%=} missing from the root (MUSL_CLC_PKGS)" >&2; exit 1 ;; \
+	    esac; done
+	@got=$$(sha256sum $(TAR_mesa) | cut -d' ' -f1); [ "$$got" = "$(SHA_mesa)" ] || \
+	    { echo "agent: $(notdir $(TAR_mesa)) hash mismatch: $$got" >&2; exit 1; }
+	rm -rf $(CLC)/src $(CLC)/build $(CLC)/bin $@
+	mkdir -p $(CLC)/src $(CLC)/bin
+	tar -C $(CLC)/src --strip-components=1 -xf $(TAR_mesa)
+	@echo "agent: building mesa_clc and vtn_bindgen2 ($(CLC_HOST))"
+	@env -u CFLAGS -u CXXFLAGS PKG_CONFIG_LIBDIR=$(HOST_PC_PATH) \
+	    meson setup $(CLC)/build $(CLC)/src \
+	    --buildtype=release --wrap-mode=nofallback -Dwerror=false \
+	    $(CLC_OPTS) > $(OUT)/clc.setup.log 2>&1 || \
+	    { echo "agent: meson setup mesa_clc failed: see" \
+	    "$(OUT)/clc.setup.log" >&2; exit 1; }
+	@ninja -C $(CLC)/build src/compiler/clc/mesa_clc \
+	    src/compiler/spirv/vtn_bindgen2 > $(OUT)/clc.build.log 2>&1 || \
+	    { echo "agent: build of mesa_clc failed: see" \
+	    "$(OUT)/clc.build.log" >&2; exit 1; }
+	cp $(CLC)/build/src/compiler/clc/mesa_clc \
+	    $(CLC)/build/src/compiler/spirv/vtn_bindgen2 $(CLC)/bin/
+	printf "[binaries]\nmesa_clc = '%s'\nvtn_bindgen2 = '%s'\n" \
+	    $(CLC)/bin/mesa_clc $(CLC)/bin/vtn_bindgen2 > $(CLC_NATIVE)
+	touch $@
+endef
+CLC_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value CLC_BUILD))' | \
+	sha256sum | cut -c1-16)
+
+$(CLC_WANT): agent-want
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' | \
+	    cmp -s - $@ 2>/dev/null || printf '%s\n' \
+	    '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' > $@
+
+$(CLC_STAMP): $(TAR_mesa) $(CLC_WANT) | $(TOOLS_OK)
+	$(CLC_BUILD)
+endif
 
 # --- each library: its tarball, its stamp, its build -------------------------
 
@@ -206,6 +302,12 @@ define LIB_BUILD
 		sed -i "s/shared_library('input',/library('input',/" \
 		    $(SRC)/$(NAME)-$(VER)/meson.build; \
 	fi
+	if [ -n "$(PATCH)" ]; then \
+		patch -p1 -N -s -F0 --no-backup-if-mismatch \
+		    -d $(SRC)/$(NAME)-$(VER) < "$(PATCH)" || \
+		    { echo "agent: $(notdir $(PATCH)) does not apply to" \
+		    "$(NAME)-$(VER)" >&2; exit 1; }; \
+	fi
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
 	if [ -f $$d/meson.build ]; then \
@@ -213,8 +315,25 @@ define LIB_BUILD
 		    > $(OUT)/$(NAME).setup.log 2>&1 || \
 		    { echo "agent: meson setup $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }; \
-		ninja -C $$d/build-static install > $(OUT)/$(NAME).build.log 2>&1 || \
+		ninja -C $$d/build-static > $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: build of $(NAME) failed: see" \
+		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
+		if [ $(NAME) = mesa ]; then \
+			got=$$(cd $$d/build-static && awk '/^build /{ b = $$0 } \
+			    /COMMAND = .*(mesa_clc|vtn_bindgen2)/{ \
+			    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
+			    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
+			    xargs sha256sum); \
+			[ -n "$$got" ] && printf '%s\n' "$$got" | \
+			    cmp -s - $(dir $(PINS))mesa-shaders.sha256 || \
+			    { printf '%s\n' "$$got" > $(OUT)/mesa-shaders.got; \
+			    echo "agent: what mesa_clc and vtn_bindgen2 made" \
+			    "differs from mesa-shaders.sha256 (see" \
+			    "$(OUT)/mesa-shaders.got): not the LLVM pinned, or" \
+			    "a new shader" >&2; exit 1; }; \
+		fi; \
+		ninja -C $$d/build-static install >> $(OUT)/$(NAME).build.log 2>&1 || \
+		    { echo "agent: install of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
 	elif [ -x $$d/configure ] || [ -f $$d/autogen.sh ]; then \
 		( cd $$d && { [ -x ./configure ] || ./autogen.sh; } && \
@@ -247,9 +366,9 @@ RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_BUILD))' | \
 define lib_want
 $(OUT)/$(1).want: agent-want
 	@mkdir -p $$(@D)
-	@printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(RECIPE_SUM)' | \
+	@printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' | \
 	    cmp -s - $$@ 2>/dev/null || printf '%s\n' \
-	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(RECIPE_SUM)' > $$@
+	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' > $$@
 endef
 
 # The build: its stamp needs its tarball, its want and the library before
@@ -261,7 +380,9 @@ $(OUT)/$(1).stamp: SHA = $(SHA_$(1))
 $(OUT)/$(1).stamp: TAR = $(TAR_$(1))
 $(OUT)/$(1).stamp: OPTS = $(OPT_$(1))
 $(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
-$(OUT)/$(1).stamp: $(TAR_$(1)) $(OUT)/$(1).want $(2) | $(TOOLS_OK)
+$(OUT)/$(1).stamp: PATCH = $(PATCH_$(1))
+$(OUT)/$(1).stamp: $(TAR_$(1)) $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
+    $(2) | $(TOOLS_OK)
 	$$(LIB_BUILD)
 endef
 

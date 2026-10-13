@@ -1,0 +1,294 @@
+diff -ru a/mesa-26.2.3/meson.build b/mesa-26.2.3/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -31,6 +31,13 @@
+   libname_suffix = 'so'
+ endif
+ 
++# The static build (libEGL, libGLESv2, libgbm, its dri backend and
++# libgallium as archives) is for one static binary; 'both' would mix the
++# loader's and the built-in paths.
++if get_option('default_library') == 'both'
++  error('default_library=both is not supported: shared or static')
++endif
++
+ cc = meson.get_compiler('c')
+ cpp = meson.get_compiler('cpp')
+ fs = import('fs')
+@@ -1816,6 +1823,12 @@
+   error('Shader Cache requires compression')
+ endif
+ 
++# A static binary has no dladdr (musl's is a stub), so the build id the
++# shader cache keys on is never found, and iris dereferences that NULL.
++if with_shader_cache and get_option('default_library') == 'static'
++  error('Shader Cache needs the build id: not in a static build')
++endif
++
+ if host_machine.system() == 'windows'
+   # For MSVC and MinGW we aren't using pthreads, and dependency('threads') will add linkage
+   # to pthread for MinGW, so leave the dependency null_dep for Windows. For Windows linking to
+diff -ru a/mesa-26.2.3/src/c11/impl/meson.build b/mesa-26.2.3/src/c11/impl/meson.build
+--- a/src/c11/impl/meson.build
++++ b/src/c11/impl/meson.build
+@@ -20,7 +20,8 @@
+   'mesa_util_c11',
+   [files_mesa_util_c11],
+   include_directories : inc_util_c11,
+-  c_args : [c_msvc_compat_args],
++  c_args : [c_msvc_compat_args,
++    get_option('default_library') == 'static' ? ['-DMESA_STATIC_LINK'] : []],
+   gnu_symbol_visibility : 'hidden',
+   build_by_default : false
+ )
+diff -ru a/mesa-26.2.3/src/c11/impl/threads_posix.c b/mesa-26.2.3/src/c11/impl/threads_posix.c
+--- a/src/c11/impl/threads_posix.c
++++ b/src/c11/impl/threads_posix.c
+@@ -137,7 +137,11 @@
+  * Thus the linker will be happy and things don't clash when building
+  * with -O1 or greater.
+  */
+-#if defined(HAVE_FUNC_ATTRIBUTE_WEAK) && !defined(__CYGWIN__)
++/*
++ * Not in a static link: a weak reference pulls nothing from libc.a, so
++ * these would be null there.
++ */
++#if defined(HAVE_FUNC_ATTRIBUTE_WEAK) && !defined(__CYGWIN__) && !defined(MESA_STATIC_LINK)
+ __attribute__((weak))
+ int pthread_mutexattr_init(pthread_mutexattr_t *attr);
+ 
+diff -ru a/mesa-26.2.3/src/egl/meson.build b/mesa-26.2.3/src/egl/meson.build
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -204,7 +204,7 @@
+   c_args_for_egl += '-D_EGL_NATIVE_PLATFORM=_EGL_PLATFORM_@0@'.format(egl_native_platform.to_upper())
+ endif
+ 
+-libegl = shared_library(
++libegl = library(
+   egl_lib_name,
+   files_egl,
+   c_args : [
+diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/iris_batch.c b/mesa-26.2.3/src/gallium/drivers/iris/iris_batch.c
+--- a/src/gallium/drivers/iris/iris_batch.c
++++ b/src/gallium/drivers/iris/iris_batch.c
+@@ -992,7 +992,18 @@
+       fprintf(stderr, "%siris: Failed to submit batchbuffer: %-80s%s\n",
+               color ? "\e[1;41m" : "", strerror(-ret), color ? "\e[0m" : "");
+ #endif
++#ifdef IRIS_SUBMIT_LOSES_CONTEXT
++      /* A static compositor that is init's child: a failed submit (out of
++       * memory under another process's pressure, a device gone) loses
++       * this context as a ban does, and is reported as a reset its robust
++       * user rebuilds from, instead of taking the process down.
++       */
++      replace_kernel_ctx(batch);
++      if (batch->reset->reset)
++         batch->reset->reset(batch->reset->data, PIPE_UNKNOWN_CONTEXT_RESET);
++#else
+       abort();
++#endif
+    }
+ }
+ 
+diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/meson.build b/mesa-26.2.3/src/gallium/drivers/iris/meson.build
+--- a/src/gallium/drivers/iris/meson.build
++++ b/src/gallium/drivers/iris/meson.build
+@@ -85,7 +85,10 @@
+     # these should not be necessary, but main/macros.h...
+     inc_mesa
+   ],
+-  c_args : [intel_common_args, sse2_args],
++  c_args : [intel_common_args, sse2_args,
++    # Static: a failed submit is a lost context, not an abort.
++    get_option('default_library') == 'static' ?
++      ['-DIRIS_SUBMIT_LOSES_CONTEXT'] : []],
+   cpp_args : [intel_common_args, sse2_args],
+   gnu_symbol_visibility : 'hidden',
+   dependencies : [dep_libdrm, dep_valgrind, idep_genxml, idep_nir_headers,
+diff -ru a/mesa-26.2.3/src/gallium/targets/dri/meson.build b/mesa-26.2.3/src/gallium/targets/dri/meson.build
+--- a/src/gallium/targets/dri/meson.build
++++ b/src/gallium/targets/dri/meson.build
+@@ -39,7 +39,7 @@
+   libgallium_name = 'gallium-@0@'.format(meson.project_version())
+ endif
+ 
+-libgallium_dri = shared_library(
++libgallium_dri = library(
+   libgallium_name,
+   files('dri_target.c'),
+   include_directories : [
+@@ -64,7 +64,7 @@
+     driver_asahi, driver_crocus, driver_rocket, driver_ethosu
+   ],
+   install : true,
+-  name_suffix : libname_suffix,
++  name_suffix : get_option('default_library') == 'static' ? [] : libname_suffix,
+ )
+ 
+ shared_glapi_lib = libgallium_dri
+diff -ru a/mesa-26.2.3/src/gbm/backends/dri/gbm_dri.c b/mesa-26.2.3/src/gbm/backends/dri/gbm_dri.c
+--- a/src/gbm/backends/dri/gbm_dri.c
++++ b/src/gbm/backends/dri/gbm_dri.c
+@@ -1263,8 +1263,6 @@
+    .v0.create_device = dri_device_create,
+ };
+ 
+-struct gbm_backend * gbmint_get_backend(const struct gbm_core *gbm_core);
+-
+ PUBLIC struct gbm_backend *
+ gbmint_get_backend(const struct gbm_core *gbm_core) {
+    core = gbm_core;
+diff -ru a/mesa-26.2.3/src/gbm/backends/dri/meson.build b/mesa-26.2.3/src/gbm/backends/dri/meson.build
+--- a/src/gbm/backends/dri/meson.build
++++ b/src/gbm/backends/dri/meson.build
+@@ -12,7 +12,8 @@
+   endif
+ endif
+ 
+-shared_library(
++gbm_dri_static = get_option('default_library') == 'static'
++libgbm_dri = library(
+   'dri_gbm',
+   files('gbm_dri.c', 'gbm_driint.h'),
+   include_directories : [inc_gallium, incs_gbm_dri, inc_loader, inc_st_dri, inc_gallium_aux],
+@@ -22,8 +23,8 @@
+   dependencies : [deps_gbm_dri, dep_dl, dep_gbm, dep_libdrm, idep_mesautil, idep_xmlconfig],
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+-  install_dir: join_paths(get_option('libdir'), 'gbm'),
+-  name_prefix : '',
++  install_dir: gbm_dri_static ? get_option('libdir') : join_paths(get_option('libdir'), 'gbm'),
++  name_prefix : gbm_dri_static ? [] : '',
+ )
+ 
+ devenv.set('GBM_BACKENDS_PATH', meson.current_build_dir())
+diff -ru a/mesa-26.2.3/src/gbm/main/backend.c b/mesa-26.2.3/src/gbm/main/backend.c
+--- a/src/gbm/main/backend.c
++++ b/src/gbm/main/backend.c
+@@ -37,6 +37,7 @@
+ #include <xf86drm.h>
+ #include "util/os_misc.h"
+ #include "util/macros.h"
++#include "c11/threads.h"
+ 
+ #include "loader.h"
+ #include "backend.h"
+@@ -47,6 +48,22 @@
+    void *lib;
+ };
+ 
++#ifdef GBM_BUILTIN_DRI
++/*
++ * A static libgbm: the dri backend is linked in, and it is the only one;
++ * there is no dlopen to load another with.  Its descriptor has no library,
++ * so nothing is freed or closed.  Set up once: the backend keeps the core
++ * it is given.
++ */
++static struct gbm_backend_desc builtin_desc = { .name = "dri" };
++static once_flag builtin_once = ONCE_FLAG_INIT;
++
++static void
++builtin_init(void)
++{
++   builtin_desc.backend = GBM_GET_BACKEND_PROC(&gbm_core);
++}
++#else
+ #define BACKEND_LIB_SUFFIX "_gbm"
+ static const char *backend_search_path_vars[] = {
+    "GBM_BACKENDS_PATH",
+@@ -85,6 +102,7 @@
+ 
+    return new_desc;
+ }
++#endif
+ 
+ static struct gbm_device *
+ backend_create_device(const struct gbm_backend_desc *bd, int fd)
+@@ -104,6 +122,14 @@
+    return dev;
+ }
+ 
++#ifdef GBM_BUILTIN_DRI
++struct gbm_device *
++_gbm_create_device(int fd)
++{
++   call_once(&builtin_once, builtin_init);
++   return backend_create_device(&builtin_desc, fd);
++}
++#else
+ static struct gbm_device *
+ load_backend_by_name(const char *name, int fd, bool warn_on_fail)
+ {
+@@ -163,6 +189,7 @@
+ 
+    return load_backend_by_name("dri", fd, true);
+ }
++#endif
+ 
+ void
+ _gbm_device_destroy(struct gbm_device *gbm)
+@@ -170,6 +197,10 @@
+    const struct gbm_backend_desc *backend_desc = gbm->v0.backend_desc;
+    gbm->v0.destroy(gbm);
+ 
++#ifndef GBM_BUILTIN_DRI
+    if (backend_desc && backend_desc->lib)
+       free_backend_desc(backend_desc);
++#else
++   (void)backend_desc;
++#endif
+ }
+diff -ru a/mesa-26.2.3/src/gbm/main/gbm_backend_abi.h b/mesa-26.2.3/src/gbm/main/gbm_backend_abi.h
+--- a/src/gbm/main/gbm_backend_abi.h
++++ b/src/gbm/main/gbm_backend_abi.h
+@@ -302,4 +302,8 @@
+ #define GBM_GET_BACKEND_PROC_NAME _GBM_MKSTRX(GBM_GET_BACKEND_PROC)
+ typedef const struct gbm_backend *(*GBM_GET_BACKEND_PROC_PTR)(const struct gbm_core *gbm_core);
+ 
++/* The backend's entry point, declared once for the backend and a static
++ * libgbm that calls it directly. */
++struct gbm_backend *GBM_GET_BACKEND_PROC(const struct gbm_core *gbm_core);
++
+ #endif
+diff -ru a/mesa-26.2.3/src/gbm/meson.build b/mesa-26.2.3/src/gbm/meson.build
+--- a/src/gbm/meson.build
++++ b/src/gbm/meson.build
+@@ -13,6 +13,16 @@
+ args_gbm = [
+   '-DDEFAULT_BACKENDS_PATH="@0@"'.format(gbm_backends_path),
+ ]
++
++# A static libgbm has its dri backend built in: there is no dlopen to load
++# dri_gbm with.  The archives it needs follow it on the link line.
++if get_option('default_library') == 'static'
++  if not with_dri2
++    error('A static libgbm needs its dri backend: no gallium driver built')
++  endif
++  args_gbm += '-DGBM_BUILTIN_DRI'
++  gbm_priv_libs += ['-ldri_gbm', '-l' + libgallium_name]
++endif
+ incs_gbm = [include_directories('main'), inc_loader, inc_gallium, inc_util]
+ 
+ libgbm_name = 'gbm'
+@@ -21,7 +31,7 @@
+   libgbm_name = 'gbm_mesa'
+ endif
+ 
+-libgbm = shared_library(
++libgbm = library(
+   libgbm_name,
+   files_gbm,
+   include_directories : incs_gbm,
+diff -ru a/mesa-26.2.3/src/mesa/glapi/es2api/meson.build b/mesa-26.2.3/src/mesa/glapi/es2api/meson.build
+--- a/src/mesa/glapi/es2api/meson.build
++++ b/src/mesa/glapi/es2api/meson.build
+@@ -22,7 +22,7 @@
+   command : gen_vs_module_defs_normal_command,
+ )
+ 
+-libgles2 = shared_library(
++libgles2 = library(
+   'GLESv2' + get_option('gles-lib-suffix'),
+   ['libgles2_public.c', es2_glapi_mapi_tmp_h],
+   vs_module_defs : gles2_def,
