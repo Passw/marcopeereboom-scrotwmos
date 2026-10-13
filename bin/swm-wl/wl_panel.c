@@ -32,6 +32,7 @@
 #include "wl.h"
 #include "bin/swm-wl/guru_set.h"
 #include "lib/libsession/alert.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"
@@ -50,6 +51,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2665,6 +2667,15 @@ static int		f9_ngroups;
 static int		f9_types[5];	/* DMA, DMA-FQ, identity, blocked, ? */
 static struct f9_dev	f9d[F9_DEVS];
 static int		f9d_n, f9d_more, f9_top;
+/*
+ * The GPU part, the first lines F9 scrolls: the monitor's box (GPU_STATUS,
+ * the gate's results), each GPU and what a VM gets on it, in words from
+ * gpu.c's table; at most F9_GPU_LINES, "and N more" the last.
+ */
+#define F9_GPU_LINES	12
+#define F9_GPU_COLS	200
+static char		f9g[F9_GPU_LINES][F9_GPU_COLS];
+static int		f9g_n;
 
 /* The devices' rows: the body's from F9_DEV0 down, 0 when it ends above. */
 static int
@@ -2673,11 +2684,198 @@ f9_rows(void)
 	return (panel_body >= F9_DEV0 ? panel_body - F9_DEV0 + 1 : 0);
 }
 
-/* The devices' lines F9 scrolls: each device, and "and N more". */
+/* The lines F9 scrolls: the GPU part, each device, "and N more". */
 static int
 f9_len(void)
 {
-	return (f9d_n + (f9d_more > 0));
+	return (f9g_n + f9d_n + (f9d_more > 0));
+}
+
+/* A path set in words: "native context, Venus", "no path". */
+static void
+f9_paths(char *buf, size_t len, uint8_t paths)
+{
+	static const uint8_t	bit[] = { GPU_NCTX, GPU_VENUS, GPU_VFIO };
+	size_t			i;
+
+	buf[0] = '\0';
+	for (i = 0; i < sizeof(bit) / sizeof(bit[0]); i++)
+		if (paths & bit[i])
+			(void)snprintf(buf + strlen(buf), len - strlen(buf),
+			    "%s%s", buf[0] != '\0' ? ", " : "",
+			    gpu_path_words((size_t)gpu_path_slot(bit[i])));
+	if (buf[0] == '\0')
+		(void)strlcpy(buf, "no path", len);
+}
+
+static void	f9_gpu_add(const char *, ...)
+		    __attribute__((__format__(__printf__, 1, 2)));
+static void	f9_cat(char *, size_t, const char *, ...)
+		    __attribute__((__format__(__printf__, 3, 4)));
+
+/* The next GPU part line, printf-style; none past F9_GPU_LINES - 1. */
+static void
+f9_gpu_add(const char *fmt, ...)
+{
+	va_list	ap;
+
+	if (f9g_n >= F9_GPU_LINES - 1)
+		return;
+	va_start(ap, fmt);
+	(void)vsnprintf(f9g[f9g_n++], F9_GPU_COLS, fmt, ap);
+	va_end(ap);
+}
+
+/* buf, len bytes, a string: fmt appended, cut at its end. */
+static void
+f9_cat(char *buf, size_t len, const char *fmt, ...)
+{
+	va_list	ap;
+	size_t	n = strlen(buf);
+
+	va_start(ap, fmt);
+	(void)vsnprintf(buf + n, len - n, fmt, ap);
+	va_end(ap);
+}
+
+static int
+f9_namecmp(const struct dirent **a, const struct dirent **b)
+{
+	return (strcmp((*a)->d_name, (*b)->d_name));
+}
+
+/*
+ * The display GPU's preempt timeouts, each engine's, by name,
+ * one line: how long a job has to give way to another before the kernel
+ * resets the engine.  The display GPU is addr's DRM card; none on a
+ * driver without them.
+ */
+static void
+f9_gpu_preempt(const char *addr)
+{
+	struct dirent	**e = NULL, *de;
+	DIR		 *d;
+	char		  path[PATH_MAX], card[64], v[16];
+	char		  line[F9_GPU_COLS];
+	int		  i, n;
+
+	card[0] = line[0] = '\0';
+	(void)snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/drm", addr);
+	if ((d = opendir(path)) == NULL)
+		return;
+	while (card[0] == '\0' && (de = readdir(d)) != NULL)
+		if (strncmp(de->d_name, "card", 4) == 0)
+			(void)strlcpy(card, de->d_name, sizeof(card));
+	(void)closedir(d);
+	(void)snprintf(path, sizeof(path), "/sys/class/drm/%s/engine", card);
+	if (card[0] == '\0' ||
+	    (n = scandir(path, &e, NULL, f9_namecmp)) < 0)
+		return;
+	for (i = 0; i < n; i++) {
+		if (e[i]->d_name[0] != '.') {
+			(void)snprintf(path, sizeof(path), "/sys/class/drm/%s/"
+			    "engine/%s/preempt_timeout_ms", card,
+			    e[i]->d_name);
+			f7_read(path, v, sizeof(v));
+			if (v[0] != '\0')
+				f9_cat(line, sizeof(line), "  %.12s %s",
+				    e[i]->d_name, v);
+		}
+		free(e[i]);
+	}
+	free(e);
+	if (line[0] != '\0')
+		f9_gpu_add("  %-8s ms:%s", "preempt", line);
+}
+
+/* One GPU's two lines: what it is, and what a VM gets on it and why. */
+static void
+f9_gpu_one(const struct helper_gpu *h)
+{
+	const struct gpu_row	*r = NULL;
+	char			 w[96], why[F9_GPU_COLS];
+	size_t			 p, k;
+
+	for (p = HELPER_GPU_PATHS; r == NULL && p-- > 0;)
+		if (h->row[p] != GPU_ROW_NONE)
+			r = &gpu_rows[h->row[p]];
+	f9_gpu_add("  gpu %s %04x:%04x %s, %s, %s%s%s", h->addr, h->vendor,
+	    h->device, h->where == GPU_DISPLAY ? "display" : h->held ?
+	    "held" : "released", h->drv[0] != '\0' ? h->drv : "no driver",
+	    r != NULL ? "row '" : "not in the table",
+	    r != NULL ? r->gpu : "", r != NULL ? "'" : "");
+	if (r == NULL && !h->held)
+		return;
+	f9_paths(w, sizeof(w), h->paths);
+	why[0] = '\0';
+	for (p = 0; p < HELPER_GPU_PATHS; p++)
+		if (h->row[p] != GPU_ROW_NONE &&
+		    gpu_rows[h->row[p]].state != GPU_ALLOWED)
+			f9_cat(why, sizeof(why), "; %s %s (%s)",
+			    gpu_path_words(p),
+			    gpu_state_words(gpu_rows[h->row[p]].state),
+			    gpu_rows[h->row[p]].why);
+	if (h->held && h->first == GPU_GATE_NOT_RUN)
+		f9_cat(why, sizeof(why), "; gate not run");
+	else if (h->held && h->fails == 0 && h->unproven == 0)
+		f9_cat(why, sizeof(why), "; gate passed");
+	for (k = 0; h->held && k < gpu_nchecks; k++)
+		if (h->fails & (1U << gpu_checks[k].code))
+			f9_cat(why, sizeof(why), "; %u: %s",
+			    gpu_checks[k].code, gpu_checks[k].words);
+		else if ((h->unproven & (1U << gpu_checks[k].code)) &&
+		    gpu_checks[k].unproven != NULL)
+			f9_cat(why, sizeof(why), "; %s",
+			    gpu_checks[k].unproven);
+	f9_gpu_add("      gets %s%s", w, why);
+}
+
+/*
+ * The GPU part: GPU_STATUS from the monitor, in words, its first line
+ * its header.  Its length printed when it changes, for the tests.
+ */
+static void
+f9_gpu_sample(void)
+{
+	static struct helper_gpu_status	 s;
+	static int			 said = -1;
+	char				 w[96];
+	uint32_t			 i, gave = 0;
+	int				 ok;
+
+	f9g_n = 0;
+	ok = privsep_gpu_status(&s) == 0;
+	for (i = 0; ok && i < s.n; i++)
+		gave |= s.g[i].paths;
+	f9_paths(w, sizeof(w), (uint8_t)gave);
+	if (!ok)
+		f9_gpu_add("  %-8s not read: no monitor, or a bad reply",
+		    "gpus");
+	else if (s.box == GPU_BOX_NOT_PID1)
+		f9_gpu_add("  %-8s not PID 1: GPUs not held", "gpus");
+	else if (s.box == GPU_BOX_NO_STUB)
+		f9_gpu_add("  %-8s no pci-stub: GPUs not held", "gpus");
+	else if (s.box == GPU_BOX_SCAN_FAILED)
+		f9_gpu_add("  %-8s the PCI devices could not be read: no VM "
+		    "gets a GPU", "gpus");
+	else if (s.box == GPU_BOX_NO_DISPLAY)
+		f9_gpu_add("  %-8s no display GPU found: no VM gets a GPU",
+		    "gpus");
+	else
+		f9_gpu_add("  %-8s %u; a VM can get: %s", "gpus", s.n + s.more,
+		    w);
+	for (i = 0; ok && i < s.n; i++)
+		if (s.g[i].where == GPU_DISPLAY)
+			f9_gpu_preempt(s.g[i].addr);
+	for (i = 0; ok && i < s.n && f9g_n + 2 < F9_GPU_LINES; i++)
+		f9_gpu_one(&s.g[i]);
+	if (ok && s.n - i + s.more > 0)
+		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  and %u more GPUs",
+		    s.n - i + s.more);
+	if (said != f9g_n) {
+		warnx("panel 9: gpu part %d lines", f9g_n);
+		said = f9g_n;
+	}
 }
 
 static void
@@ -2686,13 +2884,14 @@ f9_sample(void)
 	static const char	*dtype[] = { "DMA", "DMA-FQ", "identity",
 				    "blocked" };
 	struct f9_dev		 t;
+	struct gpu_fn		*fn;
+	size_t			 fnn, fi;
 	struct dirent		*de;
 	DIR			*d;
 	FILE			*f;
 	static char		 cpu[8192];	/* /proc/cpuinfo's start */
-	char			 path[PATH_MAX], v[64], line[256], *p, *e;
+	char			 path[PATH_MAX], v[64], *p, *e;
 	size_t			 cn;
-	ssize_t			 n;
 	int			 i, j, k;
 
 	/* The cpu's flags: vmx or svm, the first cpu's, its line whole. */
@@ -2781,44 +2980,25 @@ f9_sample(void)
 		(void)closedir(d);
 	}
 
-	/* The devices, each its group, slot, class and driver. */
+	/* The devices, each its group, slot, class and driver (gpu_scan). */
 	f9d_n = f9d_more = 0;
-	if ((d = opendir("/sys/bus/pci/devices")) != NULL) {
-		while ((de = readdir(d)) != NULL) {
-			if (de->d_name[0] == '.')
-				continue;
+	if ((fn = gpu_scan("/sys", &fnn)) != NULL) {
+		for (fi = 0; fi < fnn; fi++) {
 			if (f9d_n == F9_DEVS) {
 				f9d_more++;
 				continue;
 			}
 			memset(&t, 0, sizeof(t));
-			(void)strlcpy(t.addr, de->d_name, sizeof(t.addr));
-			(void)snprintf(path, sizeof(path),
-			    "/sys/bus/pci/devices/%s/class", de->d_name);
-			f7_read(path, v, sizeof(v));
-			t.cls = (unsigned int)strtoul(v, NULL, 16);
-			t.group = -1;
-			(void)snprintf(path, sizeof(path),
-			    "/sys/bus/pci/devices/%s/iommu_group", de->d_name);
-			if ((n = readlink(path, line, sizeof(line) - 1)) > 0) {
-				line[n] = '\0';
-				p = strrchr(line, '/');
-				t.group = (int)strtol(p != NULL ? p + 1 : line,
-				    NULL, 10);
-			}
-			(void)strlcpy(t.drv, "none", sizeof(t.drv));
-			(void)snprintf(path, sizeof(path),
-			    "/sys/bus/pci/devices/%s/driver", de->d_name);
-			if ((n = readlink(path, line, sizeof(line) - 1)) > 0) {
-				line[n] = '\0';
-				p = strrchr(line, '/');
-				(void)strlcpy(t.drv, p != NULL ? p + 1 : line,
-				    sizeof(t.drv));
-			}
+			(void)strlcpy(t.addr, fn[fi].addr, sizeof(t.addr));
+			t.cls = fn[fi].cls;
+			t.group = fn[fi].group;
+			(void)strlcpy(t.drv, fn[fi].drv[0] != '\0' ?
+			    fn[fi].drv : "none", sizeof(t.drv));
 			f9d[f9d_n++] = t;
 		}
-		(void)closedir(d);
+		free(fn);
 	}
+	f9_gpu_sample();
 	/* A slot names its bus and device: domain:bus:dev, no function. */
 	if ((d = opendir("/sys/bus/pci/slots")) != NULL) {
 		while ((de = readdir(d)) != NULL) {
@@ -2954,9 +3134,14 @@ f9_line(char *raw, size_t len, int idx)
 		    "group", "address", "slot", "class", "driver");
 		if (f9_len() > f9_rows())
 			(void)snprintf(raw + strlen(raw), len - strlen(raw),
-			    "  (%d of %d)", f9_top + 1, f9d_n);
+			    "  (%d of %d)", f9_top + 1, f9_len());
 	} else if (idx >= F9_DEV0 && idx - F9_DEV0 < f9_rows()) {
 		i = f9_top + idx - F9_DEV0;
+		if (i < f9g_n) {
+			(void)snprintf(raw, len, "%s", f9g[i]);
+			return;
+		}
+		i -= f9g_n;
 		if (i == f9d_n && f9d_more > 0) {
 			(void)snprintf(raw, len, "  and %d more", f9d_more);
 			return;

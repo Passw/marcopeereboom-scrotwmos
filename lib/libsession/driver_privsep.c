@@ -27,6 +27,7 @@
 
 #include "lib/libsession/driver.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/privsep.h"
 
 #include <err.h>
@@ -672,6 +673,46 @@ bad:
 	warnx("driver-privsep: bad fan-status response");
 	memset(s, 0, sizeof(*s));
 	return (-1);
+}
+
+/*
+ * The GPUs for F9: GPU_STATUS, into *s.  0, or -1 with *s zeroed (no
+ * monitor, a broken reply, a code out of range: gpu_status_check).
+ */
+int
+privsep_gpu_status(struct helper_gpu_status *s)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	int			fd;
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_GPU_STATUS;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+		warnx("driver-privsep: failed to send gpu-status request");
+		return (-1);
+	}
+	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+		warnx("driver-privsep: failed to receive gpu-status "
+		    "response");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
+	    gpu_status_check(s) != 0) {
+		warnx("driver-privsep: a gpu-status reply refused");
+		memset(s, 0, sizeof(*s));
+		return (-1);
+	}
+	return (0);
 }
 
 /*

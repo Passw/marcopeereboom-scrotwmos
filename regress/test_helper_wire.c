@@ -4072,6 +4072,168 @@ swmtool_cases(void)
 	PASS("gpu: swmtool's rows by id are the shared code's; no verdict");
 }
 
+/* A 16-GPU box in memory, packed as GPU_STATUS (gpu_status_pack). */
+static void
+gpu_status_box(struct helper_gpu_status *s)
+{
+	static struct gpu_fn	fn[HELPER_GPUS];
+	struct gpu_box		b;
+	char			a[16];
+	int			i;
+
+	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x7d55, "i915",
+	    GPU_PARENT_ROOT, 0);
+	for (i = 1; i < HELPER_GPUS; i++) {
+		(void)snprintf(a, sizeof(a), "0000:%02x:00.0", i);
+		mem_fn(&fn[i], a, 0x10de, 0x28b8, "", 0, 1);
+	}
+	mem_box(&b, fn, HELPER_GPUS, 0);
+	b.g[1].first = 0;
+	b.g[2].first = 3;
+	b.g[2].fails = 1U << 3 | 1U << 6;
+	b.g[3].first = 0;
+	b.g[3].unproven = 1U << 8;
+	gpu_status_pack(&b, s);
+}
+
+/*
+ * GPU_STATUS against a fake monitor: the bare command; 16 GPUs whole;
+ * an unterminated drv cut; each code out of range refused, zeroed.
+ */
+static void
+test_gpu_status(void)
+{
+	static struct helper_gpu_status	s, sent;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	int				sv[2], i, status, rv;
+	const int			cases = 21;
+
+	for (i = 0; i < cases; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_GPU_STATUS)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			gpu_status_box(&sent);
+			switch (i) {
+			case 1:
+				memset(sent.g[1].drv, 'n', HELPER_GPU_DRV);
+				break;
+			case 2:
+				sent.n = HELPER_GPUS + 1;
+				break;
+			case 3:
+				sent.g[0].row[0] = (uint16_t)gpu_nrows;
+				break;
+			case 4:
+				sent.g[0].row[0] = sent.g[1].row[2];
+				break;
+			case 5:
+				sent.g[1].first = 9;
+				break;
+			case 6:
+				sent.g[1].paths |= GPU_SRIOV;
+				break;
+			case 7:
+				sent.g[1].where = 9;
+				break;
+			case 8:
+				sent.g[1].held = 2;
+				break;
+			case 9:
+				sent.g[1].fails = 1U << 9;
+				break;
+			case 10:
+				sent.g[1].unproven = 1U << 9;
+				break;
+			case 11:
+				sent.g[1].fails = 1;
+				break;
+			case 12:
+				sent.g[1].unproven = 1;
+				break;
+			case 13:
+				sent.g[2].unproven = 1U << 3;
+				break;
+			case 14:
+				sent.g[1].pad = 1;
+				break;
+			case 15:
+				sent.pad = 1;
+				break;
+			case 16:
+				memset(sent.g[1].addr, '0', HELPER_GPU_ADDR);
+				break;
+			case 17:
+				sent.box = GPU_BOX_READ + 1;
+				break;
+			case 18:
+				sent.more = HELPER_GPU_MORE + 1;
+				break;
+			case 19:
+				(void)strlcpy(sent.g[1].addr, "0000:01:00.0x",
+				    HELPER_GPU_ADDR);
+				break;
+			case 20:
+				sent.g[1].where = 0;
+				break;
+			default:
+				break;
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_gpu_status(&s);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the request on the wire was malformed");
+		if (i == 0) {
+			gpu_status_box(&sent);
+			ASSERT(rv == 0 && s.n == HELPER_GPUS &&
+			    memcmp(&s, &sent, sizeof(s)) == 0,
+			    "16 GPUs arrive whole");
+			ASSERT(s.g[0].where == GPU_DISPLAY &&
+			    (s.g[0].paths & GPU_VENUS) &&
+			    !(s.g[0].paths & GPU_NCTX) &&
+			    s.g[0].row[0] != GPU_ROW_NONE &&
+			    gpu_rows[s.g[0].row[0]].state == GPU_EXCLUDED,
+			    "Meteor Lake: Venus given, its native context row "
+			    "excluded, both carried");
+			ASSERT(s.g[1].paths == GPU_VFIO &&
+			    s.g[2].paths == 0 && s.g[2].first == 3 &&
+			    s.g[3].paths == 0 && s.g[3].unproven == 1U << 8 &&
+			    s.g[4].first == GPU_GATE_NOT_RUN,
+			    "the Ada passed: VFIO; failed, unproven, not run: "
+			    "none");
+		} else if (i == 1) {
+			ASSERT(rv == 0 && strlen(s.g[1].drv) ==
+			    HELPER_GPU_DRV - 1, "an unterminated drv is cut");
+		} else {
+			ASSERT(rv == -1 && s.n == 0 && s.box == 0,
+			    "a code out of range: the reply refused, zeroed");
+		}
+	}
+	PASS("gpu: GPU_STATUS, 16 GPUs whole; each bad code refused");
+}
+
 static void
 test_gpu_hold(void)
 {
@@ -4083,6 +4245,7 @@ test_gpu_hold(void)
 	table_doc_cases("../doc/gpu.md");
 	gate_cases();
 	swmtool_cases();
+	test_gpu_status();
 	gpu_root_rm();
 }
 

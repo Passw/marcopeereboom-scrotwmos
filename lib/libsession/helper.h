@@ -42,13 +42,15 @@
 #include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Magic values for wire format validation. */
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		26	/* v26: vm_vcpus, a VM's processors;
+#define HELPER_VERSION		27	/* v27: GPU_STATUS, the gate's, F9's;
+					 * v26: vm_vcpus, a VM's processors;
 					 * v25: LOG_TAIL's boot, a saved one;
 					 * v24: FW_STATUS, F8's and F1's;
 					 * v23: LOG_TAIL's request, an end,
@@ -83,6 +85,7 @@
 #define HELPER_OP_DEVICE	8	/* the devices: stamps, the scan */
 #define HELPER_OP_FAN_STATUS	9	/* the fans, as the monitor read them */
 #define HELPER_OP_FW_STATUS	10	/* the firmware's versions */
+#define HELPER_OP_GPU_STATUS	11	/* the GPUs, their rows and gate */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -411,6 +414,53 @@ _Static_assert(sizeof(struct helper_fw) ==
 _Static_assert(sizeof(struct helper_fw_status) ==
     8 + HELPER_FWS * sizeof(struct helper_fw),
     "helper_fw_status is packed");
+
+/*
+ * GPU_STATUS (F9): no request body; the reply is a helper_resp (status 0,
+ * no fd, no error) then this, the monitor's box (lib/libsession/gpu.h),
+ * the one way the gate's results leave the monitor.  Codes, not words:
+ * the compositor turns them into words from gpu.c's table, and refuses
+ * the whole reply when a code is out of range (gpu_status_check).  row[]
+ * is each path's row, an index into gpu_rows, for native context, Venus
+ * and VFIO; paths is the set of paths some VM could get on the GPU.
+ */
+#define HELPER_GPUS		16	/* gpu.h GPU_MAX: every GPU kept */
+#define HELPER_GPU_PATHS	3	/* row[]: NCTX, VENUS, VFIO */
+#define HELPER_GPU_ADDR		16
+#define HELPER_GPU_DRV		16
+#define GPU_ROW_NONE		0xffff
+#define HELPER_GPU_MORE		0xffff	/* more's bound: a count, not a size */
+
+struct helper_gpu {
+	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f */
+	uint16_t	vendor, device;
+	uint8_t		where;		/* GPU_EXTERNAL ... GPU_SECOND */
+	uint8_t		held;		/* read back: 0 or 1 */
+	uint8_t		first;		/* 0, 1-8, GPU_GATE_NOT_RUN */
+	uint8_t		paths;		/* GPU_NCTX | GPU_VENUS | GPU_VFIO */
+	uint16_t	row[HELPER_GPU_PATHS];	/* or GPU_ROW_NONE */
+	uint16_t	fails;		/* bit N: check N failed */
+	uint16_t	unproven;	/* bit N: check N not proven */
+	uint16_t	pad;		/* 0 */
+	char		drv[HELPER_GPU_DRV];	/* "" for none */
+};
+struct helper_gpu_status {
+	uint32_t		n;	/* <= HELPER_GPUS */
+	uint32_t		box;	/* GPU_BOX_* */
+	uint32_t		more;	/* GPUs past n, <= HELPER_GPU_MORE */
+	uint32_t		pad;	/* 0 */
+	struct helper_gpu	g[HELPER_GPUS];
+};
+_Static_assert(sizeof(struct helper_gpu) == 52, "helper_gpu is packed");
+_Static_assert(offsetof(struct helper_gpu, vendor) == 16 &&
+    offsetof(struct helper_gpu, where) == 20 &&
+    offsetof(struct helper_gpu, row) == 24 &&
+    offsetof(struct helper_gpu, fails) == 30 &&
+    offsetof(struct helper_gpu, unproven) == 32 &&
+    offsetof(struct helper_gpu, drv) == 36, "helper_gpu's fields");
+_Static_assert(sizeof(struct helper_gpu_status) ==
+    16 + HELPER_GPUS * sizeof(struct helper_gpu),
+    "helper_gpu_status is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

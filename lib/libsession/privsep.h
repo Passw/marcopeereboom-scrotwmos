@@ -254,6 +254,9 @@ int	privsep_fan_status(struct helper_fan_status *);
 /* The firmware's versions for F8 and F1, FW_STATUS (helper.h); 0 or -1. */
 struct helper_fw_status;
 int	privsep_fw_status(struct helper_fw_status *);
+/* The GPUs for F9, GPU_STATUS (helper.h), checked; 0 or -1. */
+struct helper_gpu_status;
+int	privsep_gpu_status(struct helper_gpu_status *);
 /*
  * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
  * monitor's reason (or why it could not be asked) in err.

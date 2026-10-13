@@ -234,6 +234,17 @@ void	gpu_gate(const char *sysroot, struct gpu_box *box, size_t g);
  */
 uint32_t	gpu_gate_alert(const struct gpu_box *box, size_t g);
 
+struct helper_gpu_status;
+/* The box as GPU_STATUS carries it (helper.h): codes, no words. */
+void	gpu_status_pack(const struct gpu_box *box,
+	    struct helper_gpu_status *s);
+/*
+ * Whether s, as read off the wire, is a reply the compositor takes:
+ * every code in range, every row in the table and in its path's slot,
+ * no pad set, each address one; drv cut to its last byte.  0, or -1.
+ */
+int	gpu_status_check(struct helper_gpu_status *s);
+
 /* One GPU of the box. */
 struct gpu_one {
 	size_t			 fi;		/* its index in box->fn[] */

@@ -2751,6 +2751,27 @@ handle_fw_status(int ctl_fd)
 }
 
 /*
+ * GPU_STATUS: the box device_gpu_hold kept and the gate filled, as codes
+ * (gpu_status_pack); a dev run's box is GPU_BOX_NOT_PID1.  No body; the
+ * reply is a status and the record.
+ */
+static int
+handle_gpu_status(int ctl_fd)
+{
+	struct helper_gpu_status	s;
+	struct helper_resp		resp;
+
+	gpu_status_pack(&gpu_box, &s);
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	    writen(ctl_fd, &s, sizeof(s)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
+}
+
+/*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
  * for the F6 panel.  No body; the reply is a status and the record.
@@ -5636,6 +5657,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_FW_STATUS:
 				if (handle_fw_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_GPU_STATUS:
+				if (handle_gpu_status(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_DISK_STATUS:

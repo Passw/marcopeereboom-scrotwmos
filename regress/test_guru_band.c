@@ -1336,6 +1336,30 @@ rows(const char *name, int y0, int y1)
  * last at 40 rows); 19 before the body set the page.
  */
 #define F9_DEV_ROWS	20
+/* F9's GPU part's header words: no monitor; a monitor, not PID 1. */
+#define G9_NOMON	((int)sizeof("not read: no monitor, or a bad reply") - 1)
+#define G9_NOPID1	((int)sizeof("not PID 1: GPUs not held") - 1)
+
+/*
+ * F9's GPU part's length in lines, as the compositor printed it ("panel
+ * 9: gpu part N lines"), the last; -1 when it never did.  The devices
+ * come below it.
+ */
+static int
+gpu_part(const char *log)
+{
+	FILE	*f;
+	char	 line[1024], *p;
+	int	 n = -1;
+
+	if ((f = fopen(log, "r")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if ((p = strstr(line, "panel 9: gpu part ")) != NULL)
+			(void)sscanf(p, "panel 9: gpu part %d lines", &n);
+	(void)fclose(f);
+	return (n);
+}
 
 /*
  * The length, in cells, of F9's iommu line on this host: "  iommu    ",
@@ -1565,7 +1589,7 @@ panel_legs(void)
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
-	int	fi, fo, g = 0, i, nk, nl, ok, r, s, sh, y;
+	int	fi, fo, g = 0, g9, gm, gp, i, nk, nl, ok, r, s, sh, y;
 	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
@@ -1637,7 +1661,8 @@ panel_legs(void)
 	/*
 	 * F9 is the IOMMU (About is F1's): its iommu line and
 	 * its device rows end where this host's do, to the cell -- each
-	 * device's driver, or a shared group's mark past it.
+	 * device's driver, or a shared group's mark past it -- below its GPU
+	 * part, moved down by the length the compositor printed.
 	 */
 	check(alt("F9") == 0 && seen(log, "panel 9: open", 0) &&
 	    green("p9") == 1, "MOD+F9 draws iommu");
@@ -1646,12 +1671,30 @@ panel_legs(void)
 	    (F8_TEXT_COL + i) * 10, F9_IOMMU_Y + 16) == 1 &&
 	    cells("p9iommupast", (F8_TEXT_COL + i) * 10, F9_IOMMU_Y, 1270,
 	    F9_IOMMU_Y + 16) == 0, "F9 names this host's IOMMU and its units");
-	for (ok = 1, sh = -1, r = 0; r < F9_DEV_ROWS && ok; r++) {
+	/*
+	 * Its GPU part first: as a user no monitor answers, as root under
+	 * one it is no PID 1; its header line ends where those words do.
+	 */
+	g9 = gpu_part(log);
+	gm = cells("p9gpu", (F8_TEXT_COL + 11 + G9_NOMON - 3) * 10, F9_DEV_Y,
+	    (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_DEV_Y + 16) == 1 &&
+	    cells("p9gpupast", (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_DEV_Y,
+	    1270, F9_DEV_Y + 16) == 0;
+	gp = cells("p9gpu1", (F8_TEXT_COL + 11 + G9_NOPID1 - 3) * 10, F9_DEV_Y,
+	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, F9_DEV_Y + 16) == 1 &&
+	    cells("p9gpu1past", (F8_TEXT_COL + 11 + G9_NOPID1) * 10,
+	    F9_DEV_Y, 1270, F9_DEV_Y + 16) == 0;
+	check(g9 >= 1 && g9 < F9_DEV_ROWS && (gm || gp),
+	    "F9's GPU part heads its list: no monitor, or not PID 1");
+	printf("  (F9: the GPU part, %d lines)\n", g9);
+	if (g9 < 1 || g9 >= F9_DEV_ROWS)
+		g9 = 0;
+	for (ok = 1, sh = -1, r = 0; r < F9_DEV_ROWS - g9 && ok; r++) {
 		if ((i = iommu_dev_len(r, &s)) == 0)
 			break;
 		if (s && sh < 0)
 			sh = r;
-		y = F9_DEV_Y + 20 * r;
+		y = F9_DEV_Y + 20 * (g9 + r);
 		(void)snprintf(nm, sizeof(nm), "p9dev%dend", r);
 		ok = cells(nm, (F8_TEXT_COL + i - 3) * 10, y,
 		    (F8_TEXT_COL + i) * 10, y + 16) == 1;
@@ -1667,12 +1710,13 @@ panel_legs(void)
 	 * More devices than rows: Down scrolls a row, Up back, seen on the
 	 * first row whose length the scroll changes.
 	 */
-	for (r = 0; r < F9_DEV_ROWS - 1 &&
-	    iommu_dev_len(F9_DEV_ROWS, &s) > 0 &&
+	for (r = 0; r < F9_DEV_ROWS - g9 - 1 &&
+	    iommu_dev_len(F9_DEV_ROWS - g9, &s) > 0 &&
 	    iommu_dev_len(r, &s) == iommu_dev_len(r + 1, &s); r++)
 		;
-	if (r < F9_DEV_ROWS - 1 && iommu_dev_len(F9_DEV_ROWS, &s) > 0) {
-		y = F9_DEV_Y + 20 * r;
+	if (r < F9_DEV_ROWS - g9 - 1 &&
+	    iommu_dev_len(F9_DEV_ROWS - g9, &s) > 0) {
+		y = F9_DEV_Y + 20 * (g9 + r);
 		i = iommu_dev_len(r + 1, &s);
 		check(run((const char *[]){ "wtype", "-k", "Down", NULL }) ==
 		    0 && cells("p9down", (F8_TEXT_COL + i - 3) * 10, y,

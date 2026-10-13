@@ -22,8 +22,10 @@
 
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/alert.h"
+#include "lib/libsession/helper.h"
 
 _Static_assert(GPU_MAX <= ALERT_GPU_INDEX_MAX, "an alert names every GPU kept");
+_Static_assert(GPU_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 #include "lib/libsession/sysfs.h"
 
 #include <ctype.h>
@@ -1162,4 +1164,119 @@ gpu_box_rows_by_id(struct gpu_box *box)
 		if ((int)box->g[i].fi != box->disp)
 			box->fn[box->g[i].fi].drv[0] = '\0';
 	gpu_box_rows(box);
+}
+
+/* The path bits of row slot s of a helper_gpu (NCTX, VENUS, VFIO). */
+static const uint8_t	status_path[HELPER_GPU_PATHS] = {
+	GPU_NCTX, GPU_VENUS, GPU_VFIO
+};
+
+/* The paths some VM could get on GPU g: the tree, asked for all. */
+static uint8_t
+gpu_status_paths(const struct gpu_box *box, size_t g)
+{
+	struct gpu_vm	vm;
+	struct gpu_pick	pk;
+	uint8_t		paths = 0;
+
+	if ((int)box->g[g].fi == box->disp) {
+		vm.gpu = NULL;
+		vm.nctx = 1;
+		gpu_tree(box, &vm, NULL, &pk);
+		paths |= pk.path;
+		vm.nctx = 0;
+		gpu_tree(box, &vm, NULL, &pk);
+		paths |= pk.path;
+	} else {
+		vm.gpu = box->fn[box->g[g].fi].addr;
+		vm.nctx = 0;
+		gpu_tree(box, &vm, NULL, &pk);
+		if (pk.path == GPU_VFIO)
+			paths |= GPU_VFIO;
+	}
+	return (paths);
+}
+
+void
+gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
+{
+	struct helper_gpu	*h;
+	const struct gpu_one	*o;
+	const struct gpu_fn	*f;
+	size_t			 i, p;
+	int			 slot;
+
+	memset(s, 0, sizeof(*s));
+	s->box = (uint32_t)box->box;
+	s->more = (uint32_t)(box->more < HELPER_GPU_MORE ? box->more :
+	    HELPER_GPU_MORE);
+	for (i = 0; i < box->ng && i < HELPER_GPUS; i++) {
+		o = &box->g[i];
+		f = &box->fn[o->fi];
+		h = &s->g[s->n++];
+		(void)strlcpy(h->addr, f->addr, sizeof(h->addr));
+		h->vendor = (uint16_t)f->vendor;
+		h->device = (uint16_t)f->device;
+		h->where = o->where;
+		h->held = f->held ? 1 : 0;
+		h->first = o->first;
+		h->paths = gpu_status_paths(box, i);
+		for (p = 0; p < HELPER_GPU_PATHS; p++) {
+			slot = gpu_path_slot(status_path[p]);
+			h->row[p] = o->row[slot] != NULL ?
+			    (uint16_t)(o->row[slot] - gpu_rows) : GPU_ROW_NONE;
+		}
+		h->fails = o->fails & GPU_CHECKS;
+		h->unproven = o->unproven & GPU_CHECKS;
+		(void)strlcpy(h->drv, f->drv, sizeof(h->drv));
+	}
+}
+
+/*
+ * Whether a is a PCI address as sysfs names one: a 4 or 5 hex digit
+ * domain, then ":bb:dd.f" in hex.  sscanf alone takes "0x" as a prefix.
+ */
+static int
+gpu_addr_ok(const char *a)
+{
+	size_t	len = strlen(a), i;
+
+	if (len < 12 || len > 13 || a[len - 8] != ':' ||
+	    a[len - 5] != ':' || a[len - 2] != '.')
+		return (0);
+	for (i = 0; i < len; i++)
+		if (i != len - 8 && i != len - 5 && i != len - 2 &&
+		    !isxdigit((unsigned char)a[i]))
+			return (0);
+	return (a[len - 1] <= '7');
+}
+
+int
+gpu_status_check(struct helper_gpu_status *s)
+{
+	struct helper_gpu	*h;
+	uint32_t		 i, p;
+
+	if (s->n > HELPER_GPUS || s->box > GPU_BOX_READ || s->pad != 0 ||
+	    s->more > HELPER_GPU_MORE)
+		return (-1);
+	for (i = 0; i < s->n; i++) {
+		h = &s->g[i];
+		h->drv[sizeof(h->drv) - 1] = '\0';
+		if (memchr(h->addr, '\0', sizeof(h->addr)) == NULL ||
+		    !gpu_addr_ok(h->addr) || h->where < GPU_EXTERNAL ||
+		    h->where > GPU_SECOND || h->held > 1 ||
+		    (h->first > GPU_GATE_ATS && h->first != GPU_GATE_NOT_RUN) ||
+		    (h->paths & ~(GPU_NCTX | GPU_VENUS | GPU_VFIO)) != 0 ||
+		    (h->fails & ~GPU_CHECKS) != 0 ||
+		    (h->unproven & ~GPU_CHECKS) != 0 ||
+		    (h->fails & h->unproven) != 0 || h->pad != 0)
+			return (-1);
+		for (p = 0; p < HELPER_GPU_PATHS; p++)
+			if (h->row[p] != GPU_ROW_NONE &&
+			    (h->row[p] >= gpu_nrows ||
+			    !(gpu_rows[h->row[p]].paths & status_path[p])))
+				return (-1);
+	}
+	return (0);
 }
