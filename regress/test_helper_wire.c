@@ -2328,9 +2328,10 @@ fw_find(const struct helper_fw_status *s, const char *what)
 
 /*
  * The pass under a fake sysroot and procroot: DMI's BIOS and EC, the
- * first cpu's microcode, the ME's running version, amdgpu's blobs, the
- * log's (the kernel's alone, by driver and kind, the last said, kept when
- * the log no longer has it), ESRT, Thunderbolt, NVMe, disks; nothing
+ * first cpu's microcode, the ME's running version, the PSP's and its
+ * TEE's (a CCP alone not), amdgpu's blobs, the log's (the kernel's alone,
+ * by driver and kind, the last said, kept when the log no longer has it),
+ * ESRT, Thunderbolt, NVMe, disks; nothing
  * again before MONITOR_FW_MS; HELPER_FWS at most.
  */
 static void
@@ -2350,6 +2351,12 @@ firmware_cases(const char *r, const char *pr)
 	    "microcode\t: 0x12f\nprocessor\t: 1\nmicrocode\t: 0x99") == 0 &&
 	    fake_sys(r, "class/mei/mei0/fw_ver", "0:16.1.30.2307\n"
 	    "0:16.1.30.2307\n0:16.0.15.1810") == 0 &&
+	    fake_sys(r, "bus/pci/drivers/ccp/0000:c4:00.2/bootloader_version",
+	    "00.2b.00.6e\n") == 0 &&
+	    fake_sys(r, "bus/pci/drivers/ccp/0000:c4:00.2/tee_version",
+	    "00.3a.00.1c") == 0 &&
+	    fake_sys(r, "bus/pci/drivers/ccp/0000:c4:00.1/vendor", "0x1022") ==
+	    0 && fake_sys(r, "bus/pci/drivers/ccp/bind", "") == 0 &&
 	    fake_sys(r, "class/drm/card1/device/fw_version/smc_fw_version",
 	    "0x00552b00") == 0 &&
 	    fake_sys(r, "class/drm/card1/device/fw_version/vcn_fw_version",
@@ -2386,6 +2393,13 @@ firmware_cases(const char *r, const char *pr)
 	ASSERT_STR(f->ver, "0x12f", "the first cpu's");
 	ASSERT((f = fw_find(&s, "intel me")) != NULL, "the ME");
 	ASSERT_STR(f->ver, "16.1.30.2307", "the running one, its index cut");
+	ASSERT_STR(f->about, "on, reads all memory: see F9", "what it is");
+	ASSERT((f = fw_find(&s, "amd psp")) != NULL, "the PSP");
+	ASSERT_STR(f->ver, "00.2b.00.6e", "its boot loader's");
+	ASSERT_STR(f->about, "on, reads all memory: see F9", "what it is");
+	ASSERT((f = fw_find(&s, "amd psp tee")) != NULL, "the PSP's TEE");
+	ASSERT_STR(f->ver, "00.3a.00.1c", "its version");
+	ASSERT_STR(f->about, "0000:c4:00.2", "its function");
 	ASSERT((f = fw_find(&s, "amdgpu smc")) != NULL, "amdgpu's smc");
 	ASSERT_STR(f->ver, "0x00552b00", "its version");
 	ASSERT_STR(f->about, "card1", "its card, not a connector's");
@@ -2420,7 +2434,7 @@ firmware_cases(const char *r, const char *pr)
 	ASSERT((f = fw_find(&s, "sda")) != NULL, "the disk");
 	ASSERT_STR(f->ver, "1.00", "its revision");
 	ASSERT(fw_find(&s, "sda1") == NULL, "a partition: none");
-	ASSERT(s.n == 14, "fourteen in all");
+	ASSERT(s.n == 16, "sixteen in all");
 
 	fw_log_more = 1;
 	ASSERT(monitor_firmware(r, pr, fw_log_each, 1009999, &k, &s) == 0 &&

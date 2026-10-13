@@ -1324,16 +1324,18 @@ rows(const char *name, int y0, int y1)
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
  * F9, one row apart: its iommu line, line 2, row 6: y
- * 122..138; its first device, line 11, row 15: y 302..318, each next
+ * 122..138; the ME's, line 10, row 14: y 282..298, its second line 20
+ * pixels below; its first device, line 14, row 18: y 362..378, each next
  * device 20 pixels below.
  */
 #define F9_IOMMU_Y	122
-#define F9_DEV_Y	302
+#define F9_ME_Y		282
+#define F9_DEV_Y	362
 /*
- * Its device rows: the body's, lines 11 to 33 (rows 15 to 37, the body's
+ * Its device rows: the body's, lines 14 to 33 (rows 18 to 37, the body's
  * last at 40 rows); 19 before the body set the page.
  */
-#define F9_DEV_ROWS	23
+#define F9_DEV_ROWS	20
 
 /*
  * The length, in cells, of F9's iommu line on this host: "  iommu    ",
@@ -1885,9 +1887,10 @@ panel_legs(void)
 static void
 root_panel_legs(void)
 {
-	char	log[PATH_MAX + 16], text[4 * PATH_MAX];
-	char	src[PATH_MAX], cmd[2 * PATH_MAX + 64];
-	int	fd, i, ok = 1, g = 0, srv;
+	char		 log[PATH_MAX + 16], text[4 * PATH_MAX];
+	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64];
+	const char	*p;
+	int		 fd, i, ok = 1, g = 0, srv;
 
 	srv = root_setup();
 	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
@@ -2004,6 +2007,30 @@ root_panel_legs(void)
 	    F8_FAN_Y1) == 0 &&
 	    lines(log, "bad fan-status response") == 0,
 	    "F8 draws this host's fans from the monitor, each hwmon's");
+	/*
+	 * F9 says the ME from the monitor's FW_STATUS: on this host's
+	 * version, read here as the monitor reads it, its two lines end to
+	 * the cell; with no ME, "none answered" and no second line; the line
+	 * above it blank, past the groups.
+	 */
+	sys_line("/sys/class/mei/mei0/fw_ver", text, sizeof(text));
+	p = strchr(text, ':') != NULL ? strchr(text, ':') + 1 : text;
+	i = text[0] != '\0' ? 12 + 4 + (int)strnlen(p, 20) + 66 : 12 + 13;
+	g = text[0] != '\0' ? 12 + 72 : 0;
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
+	    seen(log, "panel 9: open", 0) &&
+	    cells("PF9gap", F8_TEXT_COL * 10, F9_ME_Y - 20, 1270,
+	    F9_ME_Y - 4) == 0 &&
+	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, F9_ME_Y,
+	    (F8_TEXT_COL + i) * 10, F9_ME_Y + 16) == 1 &&
+	    cells("PF9mepast", (F8_TEXT_COL + i) * 10, F9_ME_Y, 1270,
+	    F9_ME_Y + 16) == 0 &&
+	    (g == 0 || cells("PF9me2", (F8_TEXT_COL + g - 3) * 10,
+	    F9_ME_Y + 20, (F8_TEXT_COL + g) * 10, F9_ME_Y + 36) == 1) &&
+	    cells("PF9me2past", (F8_TEXT_COL + (g > 0 ? g : 0)) * 10,
+	    F9_ME_Y + 20, 1270, F9_ME_Y + 36) == 0,
+	    "F9 says this host's Intel ME from the monitor, and what it is");
 	stop();
 }
 

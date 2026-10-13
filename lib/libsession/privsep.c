@@ -2323,7 +2323,10 @@ monitor_firmware(const char *sysroot, const char *procroot,
 		(void)fclose(fp);
 	}
 
-	/* The ME: its first line, "0:16.1.30.2307", the running one. */
+	/*
+	 * The ME: its first line, "0:16.1.30.2307", the running one; what it
+	 * is, for F8, in place of its device's name.
+	 */
 	if (snprintf(dir, sizeof(dir), "%s/class/mei", sysroot) <
 	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "mei", &v)) > 0) {
 		if (snprintf(sub, sizeof(sub), "%s/%s", dir, v[0]->d_name) <
@@ -2331,7 +2334,31 @@ monitor_firmware(const char *sysroot, const char *procroot,
 		    monitor_fan_line(sub, "fw_ver", a, sizeof(a)) == 0) {
 			p = (e = strchr(a, ':')) != NULL ? e + 1 : a;
 			monitor_fw_add(out, "intel me", monitor_fw_trim(p),
-			    v[0]->d_name);
+			    "on, reads all memory: see F9");
+		}
+		monitor_fw_free(v, nv);
+	}
+
+	/*
+	 * The AMD PSP, as ccp holds it, each PCI function a "0000:" name: its
+	 * boot loader's version, what it is, as the ME's; its TEE's.  A
+	 * function that says neither (a CCP alone) is not listed.
+	 */
+	if (snprintf(dir, sizeof(dir), "%s/bus/pci/drivers/ccp", sysroot) <
+	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "0", &v)) > 0) {
+		for (k = 0; k < nv; k++) {
+			if (snprintf(sub, sizeof(sub), "%s/%s", dir,
+			    v[k]->d_name) >= (int)sizeof(sub))
+				continue;
+			if (monitor_fan_line(sub, "bootloader_version", a,
+			    sizeof(a)) == 0)
+				monitor_fw_add(out, "amd psp",
+				    monitor_fw_trim(a),
+				    "on, reads all memory: see F9");
+			if (monitor_fan_line(sub, "tee_version", a,
+			    sizeof(a)) == 0)
+				monitor_fw_add(out, "amd psp tee",
+				    monitor_fw_trim(a), v[k]->d_name);
 		}
 		monitor_fw_free(v, nv);
 	}

@@ -378,16 +378,16 @@ _Static_assert(sizeof(struct helper_fan_status) ==
     "helper_fan_status is packed");
 
 /*
- * FW_STATUS (the dom0's F8 panel and F1's About): no request body; the
+ * FW_STATUS (the dom0's F8 panel, F9 and F1's About): no request body; the
  * reply is a helper_resp (status 0, no fd, no error) then this, zeroed
  * and filled: each firmware the machine runs that says its version, as
  * the monitor read it at most MONITOR_FW_MS ago -- the BIOS, the EC, the
- * CPU's microcode, the ME, each UEFI capsule (ESRT), each NVMe and disk,
- * each Thunderbolt router, a GPU's blobs (amdgpu's sysfs; i915's and
- * xe's from the kernel's own log lines).  what names it ("bios",
- * "nvme0", "i915 GuC"), ver is its version, about is the rest (a model,
- * a file, a GUID).  The compositor refuses an n past HELPER_FWS or an
- * empty what, and makes each string NUL-terminated.
+ * CPU's microcode, the ME, the AMD PSP and its TEE, each UEFI capsule
+ * (ESRT), each NVMe and disk, each Thunderbolt router, a GPU's blobs
+ * (amdgpu's sysfs; i915's and xe's from the kernel's own log lines).
+ * what names it ("bios", "nvme0", "i915 GuC"), ver is its version, about
+ * is the rest (a model, a file, a GUID).  The compositor refuses an n
+ * past HELPER_FWS or an empty what, and makes each string NUL-terminated.
  */
 #define HELPER_FWS		24
 #define HELPER_FW_WHAT		16

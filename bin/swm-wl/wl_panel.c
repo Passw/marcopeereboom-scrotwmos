@@ -2630,17 +2630,20 @@ f5_line(char *raw, size_t len, int idx)
  * interrupt remapping, queued invalidation, pass-through, scalable mode
  * and posted interrupts from its cap and ecap (the VT-d spec's bits), an
  * AMD-Vi unit's features as hex; the groups' domain types counted, DMA-FQ
- * said lazy; then each PCI device by its group, its address, its slot's
- * name, its class and its driver.  A group of more than one function,
- * its bridges not counted, is marked shared: none of them is kept from
- * the others' memory.  Sampled on open from sysfs, plain attributes, no
+ * said lazy; the Intel ME or the AMD PSP, from the monitor's FW_STATUS:
+ * each reads every page and no IOMMU stops it, so F9 says so whenever
+ * one answered; then each PCI device by its group, its address, its
+ * slot's name, its class and its driver.  A group of more than one
+ * function, its bridges not counted, is marked shared: none of them is
+ * kept from the others' memory.  Sampled on open from sysfs, plain
+ * attributes, no
  * device lock (a group's type takes the group's mutex, held while a
  * device joins or leaves it, not through a probe); Up and Down scroll the devices a row, Page Up and Page
  * Down a page, a real keyboard's alone on an F9 one opened, as F1.
  */
 #define F9_UNITS	3
 #define F9_DEVS		96
-#define F9_DEV0		11	/* the first device's line */
+#define F9_DEV0		14	/* the first device's line */
 
 struct f9_unit {
 	char		name[16];
@@ -2885,9 +2888,15 @@ f9_line(char *raw, size_t len, int idx)
 				    "unknown" };
 	const struct f9_unit	*u;
 	const struct f9_dev	*p;
+	const struct helper_fw	*me = NULL;	/* the ME or the PSP */
 	char			 g[16];
 	int			 i, k;
+	bool			 psp = false;
 
+	for (k = 0; panel_fw_ok && k < (int)panel_fw.n && me == NULL; k++)
+		if (strcmp(panel_fw.f[k].what, "intel me") == 0 ||
+		    (psp = strcmp(panel_fw.f[k].what, "amd psp") == 0))
+			me = &panel_fw.f[k];
 	if (idx == 0)
 		(void)snprintf(raw, len, "sampled on open    Up Down PgUp PgDn "
 		    "scroll    Esc closes");
@@ -2931,7 +2940,20 @@ f9_line(char *raw, size_t len, int idx)
 				(void)snprintf(raw + strlen(raw), len -
 				    strlen(raw), "  %d %s", f9_types[k],
 				    type[k]);
-	} else if (idx == 10) {
+	} else if (idx == 10 && !panel_fw_ok)
+		(void)snprintf(raw, len, "  %-9s not read: no monitor to ask",
+		    "me, psp");
+	else if (idx == 10 && me == NULL)
+		(void)snprintf(raw, len, "  %-9s none answered", "me, psp");
+	else if (idx == 10)
+		(void)snprintf(raw, len, "  %-9s on, %.20s: %s own computer in "
+		    "the %s, under the OS and the IOMMU.", me->what, me->ver,
+		    psp ? "AMD's" : "Intel's", psp ? "CPU" : "chipset");
+	else if (idx == 11 && me != NULL)
+		(void)snprintf(raw, len, "  %-9s It reads all memory, and you "
+		    "cannot turn it off.%s", "", psp ? "" :
+		    "  The US government can.");
+	else if (idx == 13) {
 		(void)snprintf(raw, len, "  %5s  %-13s  %-8s  %-17s  %-20s",
 		    "group", "address", "slot", "class", "driver");
 		if (f9_len() > f9_rows())
@@ -4397,6 +4419,7 @@ panel_toggle(int n, bool real)
 	case 9:
 		f9_top = 0;
 		f9_sample();
+		panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 		break;
 	case 1:
 		f1_sel = 0;

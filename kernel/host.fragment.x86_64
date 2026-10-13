@@ -23,6 +23,17 @@ CONFIG_INTEL_IOMMU_DEFAULT_ON=y
 CONFIG_AMD_IOMMU=y
 CONFIG_IRQ_REMAP=y
 
+# The AMD PSP's driver (ccp), for its versions alone: the monitor reads its
+# boot loader's and its TEE's (bootloader_version, tee_version, sp-pci.c)
+# so F8 and F9 can say it is on, as MEI does for the ME.  Not the CCP's
+# crypto offload, and not SEV: KVM_AMD_SEV defaults y with SP_PSP, and its
+# setup would ask the PSP to init SEV when kvm_amd loads.
+CONFIG_CRYPTO_DEV_CCP=y
+CONFIG_CRYPTO_DEV_CCP_DD=y
+CONFIG_CRYPTO_DEV_SP_PSP=y
+# CONFIG_CRYPTO_DEV_SP_CCP is not set
+# CONFIG_KVM_AMD_SEV is not set
+
 # Accelerated AES for the session-image FDE (dm-crypt aes-xts-plain64).
 # Without it dm-crypt gets the generic xts template over the "aes" cipher:
 # the AES library runs AES-NI one 16-byte block at a time
