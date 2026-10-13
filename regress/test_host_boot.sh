@@ -304,7 +304,8 @@ WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
 # IOMMU line as "VT-d, 1 unit" -- its last three cells lit (to x 208 at
 # 1280x800, 8-pixel cells from x 8) and dark past them -- and the two non-bridge
 # functions of the ICH9 device (00:1f.2, 00:1f.3), one group, marked
-# shared (x 624..672, rows y 320..352).
+# shared (x 624..672, rows y 352..384: the ME and PSP block above them
+# moved them two rows down).
 # dark: ppm_region's share under its band (exit 1), not an error (2).
 dark() {
 	"$PPM" "$@" 0.01 100 >/dev/null 2>&1
@@ -315,7 +316,7 @@ f9_ok() {
 	    dark "$1" "$3" 96 1270 112
 }
 f9_ok "$WORK/f9.ppm" 208 212 &&
-    "$PPM" "$WORK/f9.ppm" 624 320 672 352 1 100 >/dev/null 2>&1 \
+    "$PPM" "$WORK/f9.ppm" 624 352 672 384 1 100 >/dev/null 2>&1 \
 	&& pass "F9 under VT-d: the IOMMU and its unit, a shared group marked" \
 	|| fail "F9 under VT-d: not the IOMMU line or no shared mark (f9.ppm)"
 
