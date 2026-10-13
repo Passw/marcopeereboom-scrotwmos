@@ -149,6 +149,91 @@ extern const size_t		gpu_nidlists;
 /* The gate's checks, bits 1 to 8 of fails and unproven; bit 0 is none. */
 #define GPU_CHECKS		0x01fe
 
+struct gpu_box;
+
+/* A check's result. */
+#define GPU_PASS		0
+#define GPU_FAIL		1
+#define GPU_UNPROVEN		2
+
+/* The checks (doc/gpu.md, the gate): bit N of fails and unproven. */
+#define GPU_GATE_HELD		1
+#define GPU_GATE_TRANSLATE	2
+#define GPU_GATE_IRQ		3
+#define GPU_GATE_DIRECT		4
+#define GPU_GATE_RESET		5
+#define GPU_GATE_FIXED		6
+#define GPU_GATE_GROUP		7
+#define GPU_GATE_ATS		8
+
+/* Check 8 passes on a pci= option that begins with this. */
+#define GPU_CMDLINE_NOATS	"noats"
+
+/* What a bridge's config space says, for check 6 (gpu_cfg_bridge). */
+#define GPU_CFG_HOTPLUG		0x01	/* a slot, hot-plug capable */
+#define GPU_CFG_SHPC		0x02	/* the SHPC capability */
+#define GPU_CFG_TBT		0x04	/* the Thunderbolt VSEC (id 0x1234) */
+#define GPU_CFG_BAD		0x08	/* unreadable, short, a bad pointer */
+
+/* The bridges on one GPU's path kept, the root port last. */
+#define GPU_BRIDGES		8
+
+struct gpu_bridge {
+	char		addr[16];
+	unsigned int	vendor, device;
+	uint8_t		cfg;		/* GPU_CFG_* */
+};
+
+/* One GPU's fixed facts, read once before the hold (gpu_box_facts). */
+struct gpu_facts {
+	struct gpu_bridge	br[GPU_BRIDGES];
+	size_t			nbr;
+	uint8_t			cfg;	/* every bridge's GPU_CFG_*, or'd */
+	uint8_t			direct;	/* a direct region, or unreadable */
+};
+
+/*
+ * A bridge's config space, the file at path: the bits check 6 needs, or
+ * GPU_CFG_BAD.  Each dword is read once, through one bounded accessor;
+ * *reads, when not NULL, counts the dwords read.
+ */
+uint8_t	gpu_cfg_bridge(const char *path, size_t *reads);
+/*
+ * Whether the command line in file cmdline holds a pci= option that
+ * begins with GPU_CMDLINE_NOATS.  1 or 0; 0 for a NULL cmdline.
+ */
+int	gpu_cmdline_noats(const char *cmdline);
+/*
+ * The gate's fixed facts for every GPU of the box but the display: each
+ * bridge on its path, its group's reserved regions; for the box, whether
+ * interrupt remapping is live, the IOMMU is AMD-Vi, and check 8's word.
+ * GPU_EXTERNAL for a GPU behind an Intel bridge with the Thunderbolt
+ * VSEC.  Root's work: the monitor's (PID 1 on dom0), before the hold.
+ */
+void	gpu_box_facts(const char *sysroot, const char *cmdline,
+	    struct gpu_box *box);
+
+struct gpu_check {
+	uint8_t		 code;		/* GPU_GATE_* */
+	const char	*words;		/* F9's and the alert's */
+	const char	*unproven;	/* F9's words when unproven, or NULL */
+	int		(*fn)(const char *sysroot, const struct gpu_box *box,
+			    size_t g);	/* GPU_PASS, GPU_FAIL, GPU_UNPROVEN */
+};
+extern const struct gpu_check	gpu_checks[];
+extern const size_t		gpu_nchecks;
+/*
+ * Every check on GPU g of the box: its fails, unproven and first (the
+ * lowest failed, 0 for none).  The mutable facts re-read.  The monitor's.
+ */
+void	gpu_gate(const char *sysroot, struct gpu_box *box, size_t g);
+/*
+ * The alert GPU g's gate raises at boot: ALERT_GPU_CHECK(first) when a
+ * check failed and an allowed row would give it whole; else 0, none (no
+ * path was lost, or only unproven checks).
+ */
+uint32_t	gpu_gate_alert(const struct gpu_box *box, size_t g);
+
 /* One GPU of the box. */
 struct gpu_one {
 	size_t			 fi;		/* its index in box->fn[] */
@@ -157,6 +242,7 @@ struct gpu_one {
 	uint16_t		 fails;		/* bit N: check N failed */
 	uint16_t		 unproven;	/* bit N: check N not proven */
 	uint8_t			 first;		/* lowest failed, 0, NOT_RUN */
+	struct gpu_facts	 facts;		/* read before the hold */
 };
 
 /* The box's GPUs. */
@@ -167,6 +253,9 @@ struct gpu_box {
 	int		 box;		/* GPU_BOX_* */
 	struct gpu_one	 g[GPU_MAX];
 	size_t		 ng, more;	/* GPUs kept; GPUs past GPU_MAX */
+	int		 irq_remap;	/* some interrupt chip is IR- */
+	int		 amd_vi;	/* the IOMMU is AMD-Vi */
+	int		 noats;		/* check 8's word on the line */
 };
 
 /*

@@ -54,7 +54,9 @@ mon_async_check(const struct mon_async_rec *r, char *why, size_t whylen)
 	else if (r->code == ALERT_LOST && (alert_words(r->object) == NULL ||
 	    alert_dead(r->object)))
 		bad = "object";
-	else if (r->code != ALERT_LOST && r->object != ALERT_OBJ_NONE &&
+	else if (ALERT_SUB(r->code) == ALERT_S_GPU ?
+	    !alert_gpu_obj_ok(r->object) : r->code != ALERT_LOST &&
+	    r->object != ALERT_OBJ_NONE &&
 	    (r->object == 0 || r->object > MONITOR_MAX_SESSIONS))
 		bad = "object";
 	else if (r->count == 0 || (r->count != 1 && r->code != ALERT_LOST))

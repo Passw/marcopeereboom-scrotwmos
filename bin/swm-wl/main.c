@@ -9525,7 +9525,7 @@ dom0_pid1_bringup(void)
 	 * Here, with /sys and /dev up and before anything looks for the
 	 * display GPU: its card and render node exist from here on.
 	 */
-	(void)device_gpu_hold("/sys", "/proc/iomem");
+	(void)device_gpu_hold("/sys", "/proc/iomem", "/proc/cmdline");
 	/*
 	 * /dev/kvm stays as devtmpfs makes it, root 0600: the monitor opens
 	 * it for each VMM and hands it over (-M), and no VMM is in a kvm

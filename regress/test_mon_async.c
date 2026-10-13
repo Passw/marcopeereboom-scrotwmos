@@ -261,6 +261,26 @@ test_record(void)
 	r = g; r.code = ALERT_LOST; r.object = ALERT_SWMDATA_KEY;
 	CHECK(fails_check(&r, "object"),
 	    "refused: ALERT_LOST whose worst is a dead end");
+	r = g; r.code = ALERT_GPU_RESET; r.object = 0;
+	CHECK(fails_check(&r, "object"), "refused: a GPU alert about object 0");
+	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_OBJ_NONE;
+	CHECK(fails_check(&r, "object"), "refused: a GPU alert about none");
+	r = g; r.code = ALERT_GPU_RESET;
+	r.object = alert_gpu_obj("0000:01:00.0", 1);
+	CHECK(mon_async_check(&r, why, sizeof(why)) == 0 &&
+	    r.object == 0x00000100U, "record: a GPU alert about an address");
+	r.object = alert_gpu_obj("10000:e1:00.0", 2);
+	CHECK(mon_async_check(&r, why, sizeof(why)) == 0 &&
+	    r.object == (ALERT_GPU_OBJ_INDEX | 3),
+	    "record: a GPU in a VMD domain, by its index");
+	r.count = 0;
+	CHECK(fails_check(&r, "count"), "refused: a GPU alert counted 0");
+	r.count = 1; memset(r.name, 'a', sizeof(r.name));
+	CHECK(fails_check(&r, "name unterminated"),
+	    "refused: a GPU alert whose name has no NUL");
+	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_GPU_OBJ_INDEX | 17;
+	CHECK(fails_check(&r, "object"),
+	    "refused: a GPU index past the box's GPU_MAX");
 	r = g; r.count = 0;
 	CHECK(fails_check(&r, "count"), "refused: count 0");
 	r = g; r.count = 2;
@@ -310,6 +330,13 @@ test_raise(void)
 	    out[0].object == 3 && out[0].count == 1 &&
 	    strcmp(out[0].name, "work") == 0 && m.lost == 0,
 	    "raise: one alert, read as sent");
+	mon_async_raise(&m, ALERT_GPU_RESET, alert_gpu_obj("0000:01:00.0", 1),
+	    NULL, T0);
+	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(n == 1 && refused == 0 && out[0].code == ALERT_GPU_RESET &&
+	    out[0].object == 0x00000100U &&
+	    strcmp(out[0].name, MON_ASYNC_NAME_NONE) == 0,
+	    "raise: a GPU's alert, its address the object, read as sent");
 	CHECK(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0 &&
 	    ended == 0 && refused == 0,
 	    "read: none waiting ends the burst, the channel open");

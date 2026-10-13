@@ -19,11 +19,16 @@
 #define _GNU_SOURCE
 
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/alert.h"
+
+_Static_assert(GPU_MAX <= ALERT_GPU_INDEX_MAX, "an alert names every GPU kept");
 #include "lib/libsession/sysfs.h"
 
 #include <ctype.h>
+#include <endian.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +36,11 @@
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
+#include <sys/stat.h>
+
 #define PCI_CLASS_DISPLAY	0x03		/* base classes */
 #define PCI_CLASS_ACCEL		0x12
+#define PCI_CLASS_BRIDGE_PCI	0x0604		/* base and subclass */
 #define PCI_SUBCLASS_HDA	0x0403		/* base and subclass */
 #define PCI_CLASS_XHCI		0x0c0330	/* the whole class */
 #define PCI_CLASS_UCSI		0x0c8000
@@ -610,4 +618,535 @@ gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 		pick->path = GPU_NCTX;
 	else if ((pick->row = gpu_allowed(disp, GPU_VENUS)) != NULL)
 		pick->path = GPU_VENUS;
+}
+
+/*
+ * The config reader: one bridge's config space, size bytes (256 or
+ * 4096), each dword pread once into buf the first time it is needed, so
+ * the device cannot change a value under the walk.  Nothing indexes buf
+ * but cfg_u32.
+ */
+#define CFG_MAX		4096
+#define CFG_STD_TTL	48		/* the kernel's PCI_FIND_CAP_TTL */
+#define CFG_EXT_TTL	((CFG_MAX - 256) / 8)
+#define CFG_STATUS	0x06
+#define CFG_STATUS_CAP	0x0010			/* a capability list */
+#define CFG_CAP_PTR	0x34
+#define CFG_CAP_PCIE	0x10
+#define CFG_CAP_SHPC	0x0c
+#define CFG_PCIE_FLAGS	0x02
+#define CFG_PCIE_SLOT	0x0100			/* Slot Implemented */
+#define CFG_PCIE_SLTCAP	0x14
+#define CFG_SLTCAP_HPC	0x00000040		/* Hot-Plug Capable */
+#define CFG_EXT_VSEC	0x000b
+#define CFG_VSEC_HDR	0x04
+#define CFG_VSEC_TBT	0x1234
+
+struct gpu_cfg {
+	int		fd;
+	size_t		size;
+	size_t		reads;
+	uint32_t	got[CFG_MAX / 4 / 32];	/* bit: that dword read */
+	uint32_t	dw[CFG_MAX / 4];
+};
+
+/* The dword holding off, read once; -1 past the config or short. */
+static int
+cfg_dword(struct gpu_cfg *c, size_t off, uint32_t *v)
+{
+	size_t	i = off / 4;
+
+	if (off >= c->size || off > c->size - 4)
+		return (-1);
+	if (!(c->got[i / 32] & (1U << (i % 32)))) {
+		if (pread(c->fd, &c->dw[i], 4, (off_t)(i * 4)) != 4)
+			return (-1);
+		/* Config space is little-endian. */
+		c->dw[i] = le32toh(c->dw[i]);
+		c->got[i / 32] |= 1U << (i % 32);
+		c->reads++;
+	}
+	*v = c->dw[i];
+	return (0);
+}
+
+/* width bytes (1, 2 or 4) at off, inside one dword; -1 past the end. */
+static int
+cfg_read(struct gpu_cfg *c, size_t off, size_t width, uint32_t *v)
+{
+	uint32_t	d;
+
+	if ((off % 4) + width > 4 || cfg_dword(c, off & ~(size_t)3, &d) != 0)
+		return (-1);
+	d >>= 8 * (off % 4);
+	*v = width == 4 ? d : d & ((1U << (8 * width)) - 1);
+	return (0);
+}
+
+/* The standard capabilities: hot-plug slot, SHPC.  -1 on a bad list. */
+static int
+cfg_std(struct gpu_cfg *c, uint8_t *out)
+{
+	uint32_t	v, id, ptr, fl, slt;
+	uint8_t		seen[256 / 8];
+	int		ttl;
+
+	memset(seen, 0, sizeof(seen));
+	if (cfg_read(c, CFG_STATUS, 2, &v) != 0)
+		return (-1);
+	if (!(v & CFG_STATUS_CAP))
+		return (0);
+	if (cfg_read(c, CFG_CAP_PTR, 1, &ptr) != 0)
+		return (-1);
+	for (ttl = 0; ptr != 0; ttl++) {
+		if (ttl == CFG_STD_TTL || ptr < 0x40 || ptr % 4 != 0 ||
+		    ptr >= 256 || (seen[ptr / 8] & (1U << (ptr % 8))))
+			return (-1);
+		seen[ptr / 8] |= 1U << (ptr % 8);
+		if (cfg_read(c, ptr, 1, &id) != 0)
+			return (-1);
+		if (id == CFG_CAP_SHPC)
+			*out |= GPU_CFG_SHPC;
+		if (id == CFG_CAP_PCIE) {
+			if (cfg_read(c, ptr + CFG_PCIE_FLAGS, 2, &fl) != 0 ||
+			    cfg_read(c, ptr + CFG_PCIE_SLTCAP, 4, &slt) != 0)
+				return (-1);
+			if ((fl & CFG_PCIE_SLOT) && (slt & CFG_SLTCAP_HPC))
+				*out |= GPU_CFG_HOTPLUG;
+		}
+		if (cfg_read(c, ptr + 1, 1, &ptr) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+/* The extended capabilities: the Thunderbolt VSEC.  -1 on a bad list. */
+static int
+cfg_ext(struct gpu_cfg *c, uint8_t *out)
+{
+	uint32_t	h, vh, off = 0x100;
+	uint8_t		seen[CFG_MAX / 4 / 8];
+	int		ttl;
+
+	memset(seen, 0, sizeof(seen));
+	if (c->size < CFG_MAX)
+		return (0);
+	for (ttl = 0; ; ttl++) {
+		if (ttl == CFG_EXT_TTL || off < 0x100 || off % 4 != 0 ||
+		    off >= c->size || (seen[off / 32] & (1U << (off / 4 % 8))))
+			return (-1);
+		seen[off / 32] |= 1U << (off / 4 % 8);
+		if (cfg_read(c, off, 4, &h) != 0)
+			return (-1);
+		if (h == 0 || h == 0xffffffff)
+			return (0);	/* no extended capabilities */
+		if ((h & 0xffff) == CFG_EXT_VSEC) {
+			if (cfg_read(c, off + CFG_VSEC_HDR, 4, &vh) != 0)
+				return (-1);
+			if ((vh & 0xffff) == CFG_VSEC_TBT)
+				*out |= GPU_CFG_TBT;
+		}
+		if ((off = h >> 20) == 0)
+			return (0);
+	}
+}
+
+uint8_t
+gpu_cfg_bridge(const char *path, size_t *reads)
+{
+	struct gpu_cfg	*c;
+	struct stat	 st;
+	uint8_t		 out = 0;
+
+	if ((c = calloc(1, sizeof(*c))) == NULL)
+		return (GPU_CFG_BAD);
+	if ((c->fd = open(path, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    fstat(c->fd, &st) != 0 ||
+	    (st.st_size != 256 && st.st_size != CFG_MAX))
+		out = GPU_CFG_BAD;
+	else {
+		c->size = (size_t)st.st_size;
+		if (cfg_std(c, &out) != 0 || cfg_ext(c, &out) != 0)
+			out |= GPU_CFG_BAD;
+	}
+	if (c->fd >= 0)
+		(void)close(c->fd);
+	if (reads != NULL)
+		*reads = c->reads;
+	free(c);
+	return (out);
+}
+
+int
+gpu_cmdline_noats(const char *cmdline)
+{
+	char	 line[4096], *w, *o, *sw, *so;
+	FILE	*f;
+	int	 hit = 0;
+
+	if (cmdline == NULL || (f = fopen(cmdline, "re")) == NULL)
+		return (0);
+	if (fgets(line, sizeof(line), f) == NULL)
+		line[0] = '\0';
+	(void)fclose(f);
+	for (w = strtok_r(line, " \t\n\v\f\r", &sw); w != NULL && !hit;
+	    w = strtok_r(NULL, " \t\n\v\f\r", &sw)) {
+		/* A quoted word is not split here as the kernel would: none. */
+		if (strncmp(w, "pci=", 4) != 0 || strchr(w, '"') != NULL)
+			continue;
+		for (o = strtok_r(w + 4, ",", &so); o != NULL && !hit;
+		    o = strtok_r(NULL, ",", &so))
+			hit = strncmp(o, GPU_CMDLINE_NOATS,
+			    strlen(GPU_CMDLINE_NOATS)) == 0;
+	}
+	return (hit);
+}
+
+/* Whether some interrupt chip under sysroot remaps: its name is IR-*. */
+static int
+gpu_irq_remap(const char *sysroot)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 dir[PATH_MAX], v[64];
+	int		 hit = 0;
+
+	if (snprintf(dir, sizeof(dir), "%s/kernel/irq", sysroot) >=
+	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
+		return (0);
+	while (!hit && (de = readdir(d)) != NULL) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9' ||
+		    snprintf(dir, sizeof(dir), "%s/kernel/irq/%s", sysroot,
+		    de->d_name) >= (int)sizeof(dir))
+			continue;
+		hit = sys_line(dir, "chip_name", v, sizeof(v)) == 0 &&
+		    strncmp(v, "IR-", 3) == 0;
+	}
+	(void)closedir(d);
+	return (hit);
+}
+
+/*
+ * Whether the IOMMU under sysroot is AMD-Vi, an ivhd unit, or cannot be
+ * told: then remapping is proven at attach, never passed here.
+ */
+static int
+gpu_amd_vi(const char *sysroot)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 dir[PATH_MAX];
+	int		 hit = 0;
+
+	if (snprintf(dir, sizeof(dir), "%s/class/iommu", sysroot) >=
+	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
+		return (1);
+	while (!hit && (de = readdir(d)) != NULL)
+		hit = strncmp(de->d_name, "ivhd", 4) == 0;
+	(void)closedir(d);
+	return (hit);
+}
+
+/* Whether group g has a direct region, or cannot be read: 1 or 0. */
+static int
+gpu_group_direct(const char *sysroot, int g)
+{
+	char	 p[PATH_MAX], line[128], type[32];
+	FILE	*f;
+	int	 hit = 0;
+
+	if (g < 0 || snprintf(p, sizeof(p),
+	    "%s/kernel/iommu_groups/%d/reserved_regions", sysroot, g) >=
+	    (int)sizeof(p) || (f = fopen(p, "re")) == NULL)
+		return (1);
+	while (!hit && fgets(line, sizeof(line), f) != NULL)
+		hit = sscanf(line, "%*s %*s %31s", type) == 1 &&
+		    strncmp(type, "direct", 6) == 0;
+	if (ferror(f))
+		hit = 1;
+	(void)fclose(f);
+	return (hit);
+}
+
+void
+gpu_box_facts(const char *sysroot, const char *cmdline, struct gpu_box *box)
+{
+	struct gpu_facts	*fa;
+	struct gpu_bridge	*br;
+	const struct gpu_fn	*f;
+	char			 p[PATH_MAX];
+	size_t			 i;
+	int			 j;
+
+	box->irq_remap = gpu_irq_remap(sysroot);
+	box->amd_vi = gpu_amd_vi(sysroot);
+	box->noats = gpu_cmdline_noats(cmdline);
+	for (i = 0; i < box->ng; i++) {
+		if ((int)box->g[i].fi == box->disp)
+			continue;
+		fa = &box->g[i].facts;
+		memset(fa, 0, sizeof(*fa));
+		f = &box->fn[box->g[i].fi];
+		fa->direct = gpu_group_direct(sysroot, f->group);
+		if (f->parent == GPU_PARENT_UNKNOWN)
+			fa->cfg |= GPU_CFG_BAD;	/* a path not walked */
+		for (j = f->parent; j >= 0; j = box->fn[j].parent) {
+			if (fa->nbr == GPU_BRIDGES) {
+				fa->cfg |= GPU_CFG_BAD;
+				break;
+			}
+			br = &fa->br[fa->nbr++];
+			(void)strlcpy(br->addr, box->fn[j].addr,
+			    sizeof(br->addr));
+			br->vendor = box->fn[j].vendor;
+			br->device = box->fn[j].device;
+			br->cfg = snprintf(p, sizeof(p),
+			    "%s/bus/pci/devices/%s/config", sysroot,
+			    br->addr) >= (int)sizeof(p) ? GPU_CFG_BAD :
+			    gpu_cfg_bridge(p, NULL);
+			fa->cfg |= br->cfg;
+			if ((br->cfg & GPU_CFG_TBT) &&
+			    br->vendor == PCI_VENDOR_INTEL)
+				box->g[i].where = GPU_EXTERNAL;
+			if (box->fn[j].parent == GPU_PARENT_UNKNOWN)
+				fa->cfg |= GPU_CFG_BAD;
+		}
+	}
+}
+
+/*
+ * Whether fn[j] is one of GPU g's card: g itself, or in its slot one of
+ * its vendor's card functions (the hold's rule, gpu_hold_slots).
+ */
+static int
+gpu_of_card(const struct gpu_box *box, size_t g, size_t j)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
+	const struct gpu_fn	*f = &box->fn[j];
+
+	return (j == box->g[g].fi || (gpu_same_slot(gf->addr, f->addr) &&
+	    !gpu_is_gpu(f) && gpu_is_card_fn(gf, f)));
+}
+
+/* fn[j] held now: its override pci-stub, its driver re-read. */
+static int
+gpu_held_now(const char *sysroot, const struct gpu_fn *fj)
+{
+	struct gpu_fn	f = *fj;
+
+	gpu_driver(sysroot, f.addr, f.drv, sizeof(f.drv));
+	return (gpu_is_held(sysroot, &f));
+}
+
+/* 1: the GPU and each function of its card held. */
+static int
+gpu_check_held(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	size_t	j;
+
+	for (j = 0; j < box->n; j++)
+		if (gpu_of_card(box, g, j) &&
+		    !gpu_held_now(sysroot, &box->fn[j]))
+			return (GPU_FAIL);
+	return (GPU_PASS);
+}
+
+/* 2: its group translates addresses, strictly: DMA, not DMA-FQ. */
+static int
+gpu_check_translate(const char *sysroot, const struct gpu_box *box,
+    size_t g)
+{
+	char	dir[PATH_MAX], v[32];
+	int	grp = box->fn[box->g[g].fi].group;
+
+	if (grp < 0 || snprintf(dir, sizeof(dir), "%s/kernel/iommu_groups/%d",
+	    sysroot, grp) >= (int)sizeof(dir) ||
+	    sys_line(dir, "type", v, sizeof(v)) != 0)
+		return (GPU_FAIL);
+	return (strcmp(v, "DMA") == 0 ? GPU_PASS : GPU_FAIL);
+}
+
+/* 3: interrupts fenced: remapping live, unsafe interrupts not allowed. */
+static int
+gpu_check_irq(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	char	dir[PATH_MAX], v[8];
+
+	if (!box->irq_remap || snprintf(dir, sizeof(dir),
+	    "%s/module/vfio_iommu_type1/parameters", sysroot) >=
+	    (int)sizeof(dir) ||
+	    sys_line(dir, "allow_unsafe_interrupts", v, sizeof(v)) != 0 ||
+	    strcmp(v, "N") != 0)
+		return (GPU_FAIL);
+	/* On AMD-Vi one unit may not remap: the attach proves it. */
+	return (box->amd_vi ? GPU_UNPROVEN : GPU_PASS);
+}
+
+/* 4: no direct region in its group, relaxable or not. */
+static int
+gpu_check_direct(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	return (box->g[g].facts.direct ? GPU_FAIL : GPU_PASS);
+}
+
+/* Whether reset_method under dir has the word flr or af_flr. */
+static int
+gpu_flr(const char *sysroot, const char *addr)
+{
+	char	dir[PATH_MAX], v[128], *w, *sv;
+
+	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
+	    addr) >= (int)sizeof(dir) ||
+	    sys_line(dir, "reset_method", v, sizeof(v)) != 0)
+		return (0);
+	for (w = strtok_r(v, " ", &sv); w != NULL;
+	    w = strtok_r(NULL, " ", &sv))
+		if (strcmp(w, "flr") == 0 || strcmp(w, "af_flr") == 0)
+			return (1);
+	return (0);
+}
+
+/*
+ * 5: reset on its own.  Every card function with FLR: passed.  Else the
+ * bus: none on a root bus, none on a bus shared with another function;
+ * otherwise unproven until the kernel's hot-reset probe answers.
+ */
+static int
+gpu_check_reset(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
+	size_t			 j;
+	int			 flr = 1;
+
+	for (j = 0; j < box->n; j++)
+		if (gpu_of_card(box, g, j) && !gpu_flr(sysroot,
+		    box->fn[j].addr))
+			flr = 0;
+	if (flr)
+		return (GPU_PASS);
+	if (gf->parent < 0)	/* a root bus, or a bus not found */
+		return (GPU_FAIL);
+	for (j = 0; j < box->n; j++)
+		if ((box->fn[j].parent == gf->parent ||
+		    box->fn[j].parent == GPU_PARENT_UNKNOWN) &&
+		    !gpu_of_card(box, g, j))
+			return (GPU_FAIL);
+	return (GPU_UNPROVEN);
+}
+
+/* 6: fixed in place: not removable, no hot-plug or Thunderbolt bridge. */
+static int
+gpu_check_fixed(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	return (box->g[g].where == GPU_EXTERNAL || box->g[g].facts.cfg != 0 ?
+	    GPU_FAIL : GPU_PASS);
+}
+
+/* Whether fn[j] may share GPU g's group: its card held, or a port. */
+static int
+gpu_group_ok(const char *sysroot, const struct gpu_box *box, size_t g,
+    size_t j)
+{
+	const struct gpu_fn	*f = &box->fn[j];
+	char			 drv[NAME_MAX + 1];
+
+	if (gpu_of_card(box, g, j))
+		return (gpu_held_now(sysroot, f));
+	if (!f->cls_ok || (f->cls >> 8) != PCI_CLASS_BRIDGE_PCI)
+		return (0);
+	gpu_driver(sysroot, f->addr, drv, sizeof(drv));
+	return (drv[0] == '\0' || strcmp(drv, "pcieport") == 0);
+}
+
+/*
+ * 7: a clean group and slot: each member of its group its card's, held,
+ * or a port; each function in its slot its card's, held.
+ */
+static int
+gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
+	struct dirent		*de;
+	DIR			*d;
+	char			 dir[PATH_MAX];
+	size_t			 j;
+	int			 ok = 1, any = 0;
+
+	for (j = 0; j < box->n && ok; j++)
+		if (gpu_same_slot(gf->addr, box->fn[j].addr))
+			ok = gpu_of_card(box, g, j) &&
+			    gpu_held_now(sysroot, &box->fn[j]);
+	if (!ok || gf->group < 0 || snprintf(dir, sizeof(dir),
+	    "%s/kernel/iommu_groups/%d/devices", sysroot, gf->group) >=
+	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
+		return (GPU_FAIL);
+	while (ok && (de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		any = 1;
+		for (j = 0; j < box->n &&
+		    strcmp(box->fn[j].addr, de->d_name) != 0; j++)
+			;
+		ok = j < box->n && gpu_group_ok(sysroot, box, g, j);
+	}
+	(void)closedir(d);
+	return (ok && any ? GPU_PASS : GPU_FAIL);
+}
+
+/* 8: no ATS: the line says noats, else the attach reads it off. */
+static int
+gpu_check_ats(const char *sysroot, const struct gpu_box *box, size_t g)
+{
+	return (box->noats ? GPU_PASS : GPU_UNPROVEN);
+}
+
+const struct gpu_check	gpu_checks[] = {
+	{ GPU_GATE_HELD, "not held by pci-stub", NULL, gpu_check_held },
+	{ GPU_GATE_TRANSLATE, "its IOMMU group is not DMA (strict)", NULL,
+	    gpu_check_translate },
+	{ GPU_GATE_IRQ, "interrupts not fenced", "remapping: checked at "
+	    "attach", gpu_check_irq },
+	{ GPU_GATE_DIRECT, "a direct region in its IOMMU group", NULL,
+	    gpu_check_direct },
+	{ GPU_GATE_RESET, "no reset of its own", "reset not proven: bus only",
+	    gpu_check_reset },
+	{ GPU_GATE_FIXED, "removable, hot-plug or Thunderbolt on its path",
+	    NULL, gpu_check_fixed },
+	{ GPU_GATE_GROUP, "its IOMMU group or slot is shared", NULL,
+	    gpu_check_group },
+	{ GPU_GATE_ATS, "ATS on", "ATS: checked at attach", gpu_check_ats },
+};
+const size_t	gpu_nchecks = NITEMS(gpu_checks);
+
+void
+gpu_gate(const char *sysroot, struct gpu_box *box, size_t g)
+{
+	struct gpu_one	*o = &box->g[g];
+	size_t		 i;
+	int		 r;
+
+	o->fails = o->unproven = 0;
+	o->first = 0;
+	for (i = 0; i < gpu_nchecks; i++) {
+		r = gpu_checks[i].fn(sysroot, box, g);
+		if (r == GPU_UNPROVEN)
+			o->unproven |= 1U << gpu_checks[i].code;
+		else if (r != GPU_PASS)
+			o->fails |= 1U << gpu_checks[i].code;
+	}
+	for (i = 1; i <= GPU_GATE_ATS && o->first == 0; i++)
+		if (o->fails & (1U << i))
+			o->first = (uint8_t)i;
+}
+
+uint32_t
+gpu_gate_alert(const struct gpu_box *box, size_t g)
+{
+	const struct gpu_one	*o = &box->g[g];
+	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
+
+	if (o->first == 0 || o->first == GPU_GATE_NOT_RUN || r == NULL ||
+	    r->state != GPU_ALLOWED)
+		return (0);
+	return (ALERT_GPU_CHECK(o->first));
 }

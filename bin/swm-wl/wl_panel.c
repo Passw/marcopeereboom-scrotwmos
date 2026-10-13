@@ -2049,11 +2049,7 @@ f4_detail(char *raw, size_t len, int d, const struct guru_alert *a)
 	sub = (a->code >> 24) & 0x0f;	/* one hex digit, below D's */
 	cls = (a->code >> 16) & 0xff;
 	err = a->code & 0xffff;
-	if (a->object == ALERT_OBJ_NONE)
-		(void)snprintf(obj, sizeof(obj), "no object");
-	else
-		(void)snprintf(obj, sizeof(obj), "object %08" PRIX32,
-		    a->object);
+	alert_object(obj, sizeof(obj), a->code, a->object);
 	switch (d) {
 	case 0:
 		alert_id(id, a->code, a->object);

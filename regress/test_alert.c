@@ -143,6 +143,9 @@ defined_legs(void)
 		ALERT_NET_UPLINK_ABSENT, ALERT_NET_UPLINK_NOTTAKEN,
 		ALERT_SLEEP_REFUSED, ALERT_BATTERY_LOW, ALERT_BATTERY_OFF,
 		ALERT_DOM0_CRASH,
+		ALERT_GPU_HELD, ALERT_GPU_TRANSLATE, ALERT_GPU_IRQ,
+		ALERT_GPU_DIRECT, ALERT_GPU_RESET, ALERT_GPU_FIXED,
+		ALERT_GPU_GROUP, ALERT_GPU_ATS,
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};
@@ -175,6 +178,39 @@ id_legs(void)
 	alert_id(id, ALERT_END_CRASH, 0xabcdef12U);
 	check(strcmp(id, "#02010003.ABCDEF12") == 0,
 	    "the id: a recoverable code and its object");
+	check(alert_gpu_obj("0000:01:00.0", 0) == 0x00000100U &&
+	    alert_gpu_obj("0001:ff:1f.7", 0) == 0x0001ffffU,
+	    "a GPU's object: its address packed");
+	check(alert_gpu_obj("10000:e1:00.0", 4) == (ALERT_GPU_OBJ_INDEX | 5) &&
+	    alert_gpu_obj("ffff:ff:1f.7", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
+	    alert_gpu_obj("0000:00:00.0", 2) == (ALERT_GPU_OBJ_INDEX | 3) &&
+	    alert_gpu_obj("bogus", 0) == (ALERT_GPU_OBJ_INDEX | 1),
+	    "a GPU's object: past domain fffe, at 0, or no address, its "
+	    "index + 1, never none");
+	check(alert_gpu_obj("0000:100:00.0", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
+	    alert_gpu_obj("0000:01:20.0", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
+	    alert_gpu_obj("0000:01:00.8", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
+	    alert_gpu_obj("0000:01:00.0/", 0) == (ALERT_GPU_OBJ_INDEX | 1),
+	    "a GPU's object: a bus, device or function out of range, or more "
+	    "after it: not an address");
+	check(alert_gpu_obj("0000:01:00.0", 0xffff) == 0x00000100U &&
+	    alert_gpu_obj("10000:e1:00.0", 15) == (ALERT_GPU_OBJ_INDEX | 16) &&
+	    alert_gpu_obj("10000:e1:00.0", 16) == 0,
+	    "a GPU's object: an index past the form is no object");
+	check(alert_gpu_obj_ok(0x00000100U) && alert_gpu_obj_ok(
+	    ALERT_GPU_OBJ_INDEX | 1) && !alert_gpu_obj_ok(0) &&
+	    !alert_gpu_obj_ok(ALERT_OBJ_NONE) &&
+	    !alert_gpu_obj_ok(ALERT_GPU_OBJ_INDEX | 17) &&
+	    !alert_gpu_obj_ok(ALERT_GPU_OBJ_INDEX),
+	    "a GPU's object: either form, never 0 or none");
+	alert_object(id, sizeof(id), ALERT_GPU_RESET, 0x00000100U);
+	check(strcmp(id, "gpu 0000:01:00.0") == 0, "its words: the address");
+	alert_object(id, sizeof(id), ALERT_GPU_RESET, ALERT_GPU_OBJ_INDEX | 5);
+	check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
+	alert_object(id, sizeof(id), ALERT_END_CRASH, 3);
+	check(strcmp(id, "object 00000003") == 0, "another's object: hex");
+	alert_object(id, sizeof(id), ALERT_END_CRASH, ALERT_OBJ_NONE);
+	check(strcmp(id, "no object") == 0, "none: no object");
 }
 
 static void

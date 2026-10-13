@@ -50,14 +50,15 @@
  * One alert.  No field's "none" is zero: code
  * is never 0, object is ALERT_OBJ_NONE for none, count is at least 1,
  * and name is MON_ASYNC_NAME_NONE for none.  name is NUL-terminated and
- * NUL-padded to its end.  object has two meanings: a session's slot + 1
- * (1..MONITOR_MAX_SESSIONS) or ALERT_OBJ_NONE, but for ALERT_LOST, the
- * most severe code lost (alert_rank), never none.  ALERT_LOST's count
+ * NUL-padded to its end.  object has three meanings: a session's slot +
+ * 1 (1..MONITOR_MAX_SESSIONS) or ALERT_OBJ_NONE; for ALERT_LOST, the
+ * most severe code lost (alert_rank), never none; for ALERT_S_GPU, the
+ * GPU (alert_gpu_obj), never none.  ALERT_LOST's count
  * saturates: UINT32_MAX is that many or more.
  */
 struct mon_async_rec {
 	uint32_t	code;	/* alert.h; never a dead end */
-	uint32_t	object;	/* slot + 1; ALERT_LOST: the worst code lost */
+	uint32_t	object;	/* slot + 1; the worst lost; a GPU */
 	uint32_t	count;	/* 1; ALERT_LOST: the losses, or UINT32_MAX+ */
 	char		name[SESSION_NAME_MAX];	/* or MON_ASYNC_NAME_NONE */
 };
@@ -104,7 +105,8 @@ int	mon_async_pack(struct mon_async_rec *r, uint32_t code,
  * Whether r, as read off the wire, is a record the compositor takes:
  * a code the table has, not a dead end; object a slot + 1
  * (1..MONITOR_MAX_SESSIONS) or ALERT_OBJ_NONE, but for ALERT_LOST a
- * code the table has, not a dead end; count 1, or at least 1 for
+ * code the table has, not a dead end, and for ALERT_S_GPU a GPU's
+ * (alert_gpu_obj_ok); count 1, or at least 1 for
  * ALERT_LOST; name MON_ASYNC_NAME_NONE or a session's name,
  * NUL-terminated and NUL-padded.  0, or -1 with the failed check named
  * in why -- never the name's bytes.

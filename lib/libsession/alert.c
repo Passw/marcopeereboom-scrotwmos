@@ -35,6 +35,9 @@
 #define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 #define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
+#define LOG_GPU		"Log: MOD+F3, 'gpu:' lines."
+#define GPU_FIX							\
+	"F9 says why; until fixed, VMs get a shared path or none."
 
 /* In code order; doc/installing.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -154,6 +157,30 @@ static const struct alert_words	table[] = {
 	    "The window manager crashed; the machine restarted.",
 	    "Every world was stopped: work not saved in them is lost.",
 	    LOG_CRASH },
+	{ ALERT_GPU_HELD,
+	    "A held GPU is no longer held: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_TRANSLATE,
+	    "A held GPU's IOMMU group is not strict DMA: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_IRQ,
+	    "A held GPU's interrupts are not fenced: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_DIRECT,
+	    "A held GPU's IOMMU group has a direct region: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_RESET,
+	    "A held GPU cannot be reset on its own: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_FIXED,
+	    "A held GPU's path can hot-plug or is unreadable: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_GROUP,
+	    "A held GPU shares its IOMMU group or slot: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_ATS,
+	    "A held GPU has ATS on: no VM gets it.",
+	    GPU_FIX, LOG_GPU },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",
@@ -207,6 +234,46 @@ alert_rank(uint32_t code)
 	    code == ALERT_NET_HOSTILE || code == ALERT_NET_FILTER)
 		return (2);
 	return (1);
+}
+
+uint32_t
+alert_gpu_obj(const char *addr, size_t index)
+{
+	unsigned int	dom, bus, dev, fn;
+	uint32_t	o = 0;
+	char		end;
+
+	if (sscanf(addr, "%x:%x:%x.%x%c", &dom, &bus, &dev, &fn, &end) == 4 &&
+	    dom <= 0xfffe && bus <= 0xff && dev <= 0x1f && fn <= 7)
+		o = (uint32_t)dom << 16 | (uint32_t)bus << 8 | dev << 3 | fn;
+	if (o == 0 && index < ALERT_GPU_INDEX_MAX)
+		o = ALERT_GPU_OBJ_INDEX | (uint32_t)(index + 1);
+	return (o);
+}
+
+int
+alert_gpu_obj_ok(uint32_t object)
+{
+	if ((object & ALERT_GPU_OBJ_INDEX) == ALERT_GPU_OBJ_INDEX)
+		return ((object & 0xffff) >= 1 &&
+		    (object & 0xffff) <= ALERT_GPU_INDEX_MAX);
+	return (object != 0);
+}
+
+void
+alert_object(char *buf, size_t len, uint32_t code, uint32_t object)
+{
+	if (object == ALERT_OBJ_NONE)
+		(void)snprintf(buf, len, "no object");
+	else if (ALERT_SUB(code) != ALERT_S_GPU)
+		(void)snprintf(buf, len, "object %08X", (unsigned)object);
+	else if ((object & ALERT_GPU_OBJ_INDEX) == ALERT_GPU_OBJ_INDEX)
+		(void)snprintf(buf, len, "gpu %u, see F9",
+		    (unsigned)(object & 0xffff));
+	else
+		(void)snprintf(buf, len, "gpu %04x:%02x:%02x.%x",
+		    (unsigned)(object >> 16), (unsigned)(object >> 8) & 0xff,
+		    (unsigned)(object >> 3) & 0x1f, (unsigned)object & 7);
 }
 
 void

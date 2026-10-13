@@ -2110,6 +2110,78 @@ device_gpu_box(void)
 	return (&gpu_box);
 }
 
+/* Each check GPU g failed or left unproven, in words, one line. */
+static void
+gpu_report_gate(const struct gpu_box *box, size_t g)
+{
+	const struct gpu_one	*o = &box->g[g];
+	char			 line[512];
+	size_t			 i;
+
+	if (o->fails == 0 && o->unproven == 0) {
+		warnx("gpu: %s gate passed", box->fn[o->fi].addr);
+		return;
+	}
+	line[0] = '\0';
+	for (i = 0; i < gpu_nchecks; i++) {
+		if (o->fails & (1U << gpu_checks[i].code))
+			(void)snprintf(line + strlen(line),
+			    sizeof(line) - strlen(line), "; %u: %s",
+			    gpu_checks[i].code, gpu_checks[i].words);
+		else if ((o->unproven & (1U << gpu_checks[i].code)) &&
+		    gpu_checks[i].unproven != NULL)
+			(void)snprintf(line + strlen(line),
+			    sizeof(line) - strlen(line), "; %s",
+			    gpu_checks[i].unproven);
+	}
+	warnx("gpu: %s gate %s%s", box->fn[o->fi].addr,
+	    o->fails != 0 ? "failed" : "not proven", line);
+}
+
+/*
+ * The gate on each held GPU of the box device_gpu_hold kept (doc/gpu.md),
+ * each said in a line: plain attributes, no config space, so nothing
+ * held is woken.  A dev run's box holds none.
+ */
+void
+device_gpu_gate(const char *sysroot)
+{
+	struct gpu_box	*box = &gpu_box;
+	long long	 t0 = monitor_now_ms();
+	size_t		 i;
+
+	if (box->box != GPU_BOX_READ)
+		return;
+	for (i = 0; i < box->ng; i++)
+		if ((int)box->g[i].fi != box->disp &&
+		    box->fn[box->g[i].fi].held) {
+			gpu_gate(sysroot, box, i);
+			gpu_report_gate(box, i);
+		}
+	warnx("gpu: the gate in %lld ms", monitor_now_ms() - t0);
+}
+
+/*
+ * The gate at the monitor loop's start, the alert channel up: an alert
+ * for each held GPU an allowed row would give a VM and that fails a
+ * check, once (gpu_gate_alert); an unproven check raises none.
+ */
+static void
+monitor_gpu_gate(void)
+{
+	uint32_t	code;
+	size_t		i;
+
+	device_gpu_gate("/sys");
+	for (i = 0; gpu_box.box == GPU_BOX_READ && i < gpu_box.ng; i++)
+		if ((int)gpu_box.g[i].fi != gpu_box.disp &&
+		    gpu_box.fn[gpu_box.g[i].fi].held &&
+		    (code = gpu_gate_alert(&gpu_box, i)) != 0)
+			mon_async_raise(&monitor_alerts, code,
+			    alert_gpu_obj(gpu_box.fn[gpu_box.g[i].fi].addr, i),
+			    NULL, (uint64_t)monitor_now_ms());
+}
+
 /* Each GPU's rows said, one line a path: what it can give a VM. */
 static void
 gpu_report_rows(const struct gpu_box *box)
@@ -2190,12 +2262,14 @@ gpu_report(const char *sysroot, struct gpu_box *box, int released)
  * vendor's, which keep their drivers).  No display GPU found: every GPU
  * released, nothing held.  No pci-stub (a kernel that holds none):
  * nothing written.  The ids not removed: nothing released (it would go
- * back to pci-stub).  Each GPU's table rows are matched after the
+ * back to pci-stub).  The gate's fixed facts are read before the hold,
+ * while every port is awake under pci-stub (cmdline: /proc/cmdline, NULL
+ * for none).  Each GPU's table rows are matched after the
  * release, on the drivers then bound, and the box kept.  Returns the
  * functions held, read back, or -1 when the PCI devices cannot be read.
  */
 int
-device_gpu_hold(const char *sysroot, const char *iomem)
+device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 {
 	struct gpu_box	*box = &gpu_box;
 	struct gpu_fn	*fn;
@@ -2203,6 +2277,7 @@ device_gpu_hold(const char *sysroot, const char *iomem)
 	char		 p[PATH_MAX];
 	size_t		 i;
 	int		 found, released;
+	long long	 t0;
 
 	gpu_box_free(box);
 	box->box = GPU_BOX_NO_STUB;
@@ -2213,6 +2288,9 @@ device_gpu_hold(const char *sysroot, const char *iomem)
 		warn("gpu: the PCI devices");
 		return (-1);
 	}
+	t0 = monitor_now_ms();
+	gpu_box_facts(sysroot, cmdline, box);
+	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
 	fn = box->fn;
 	found = box->disp >= 0;
 	released = device_write(sysroot, "bus/pci/drivers/pci-stub/remove_id",
@@ -5204,6 +5282,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			    ALERT_OBJ_NONE, NULL, (uint64_t)monitor_now_ms());
 		}
 	}
+	monitor_gpu_gate();
 	seat_client = -1;
 
 	/*

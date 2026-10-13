@@ -2755,7 +2755,7 @@ gpu_cases(void)
 	    fake_pci(r, "0000:01:00.2", "0x0c0330", "0x10de", "", "", NOBAR) ==
 	    0 && fake_pci(r, "0000:03:00.0", "0x020000", "0x8086", "", "igc",
 	    NOBAR) == 0, "a dGPU box");
-	ASSERT(device_gpu_hold(r, io) == 2,
+	ASSERT(device_gpu_hold(r, io, NULL) == 2,
 	    "the dGPU and its USB-C held (read back; the audio's fake driver"
 	    " stays)");
 	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "pci-stub",
@@ -2794,7 +2794,7 @@ gpu_cases(void)
 	    NOBAR) == 0 &&
 	    fake_pci(r, "0000:c4:00.3", "0x0c0330", "0x1022", "", "xhci_hcd",
 	    NOBAR) == 0, "an APU box");
-	(void)device_gpu_hold(r, io);
+	(void)device_gpu_hold(r, io, NULL);
 	ASSERT_STR(pci_got(r, "0000:c4:00.0", "driver_override"), "pci-stub",
 	    "the APU's GPU held");
 	ASSERT_STR(pci_got(r, "0000:c4:00.1", "driver_override"), "pci-stub",
@@ -2814,7 +2814,7 @@ gpu_cases(void)
 	    "0x00000000a0000000 0x00000000a0ffffff 0x40200\n"
 	    "0x0000004000000000 0x00000043ffffffff 0x14220c") == 0,
 	    "an fb box");
-	ASSERT(device_gpu_hold(r, io) == 1, "the boot VGA device held");
+	ASSERT(device_gpu_hold(r, io, NULL) == 1, "the boot VGA device held");
 	ASSERT_STR(pci_got(r, "0000:00:02.0", "driver_override"), "pci-stub",
 	    "the boot VGA device: pci-stub's");
 	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
@@ -2830,7 +2830,7 @@ gpu_cases(void)
 	    NOBAR) == 0 &&
 	    fake_pci(r, "0000:01:00.2", "0x040300", "0x1002", "",
 	    "snd_hda_intel", NOBAR) == 0, "a dual-head box");
-	ASSERT(device_gpu_hold(r, io) == 0, "nothing held");
+	ASSERT(device_gpu_hold(r, io, NULL) == 0, "nothing held");
 	ASSERT_STR(pci_got(r, "0000:01:00.1", "driver_override"), "",
 	    "the second head: not held");
 	ASSERT_STR(pci_got(r, "0000:01:00.2", "driver_override"), "",
@@ -2843,7 +2843,8 @@ gpu_cases(void)
 	    NOBAR) == 0 &&
 	    fake_pci(r, "0000:01:00.0", "0x030200", "0x10de", "", "pci-stub",
 	    NOBAR) == 0, "a box with no boot VGA");
-	ASSERT(device_gpu_hold(r, io) == 0, "no display GPU: nothing held");
+	ASSERT(device_gpu_hold(r, io, NULL) == 0,
+	    "no display GPU: nothing held");
 	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "",
 	    "no display GPU: none held");
 	ASSERT(device_gpu_box()->box == GPU_BOX_NO_DISPLAY,
@@ -2866,7 +2867,7 @@ gpu_cases(void)
 	    NOBAR) == 0 &&
 	    fake_pci(r, "0000:01:00.0", "0x030000", "0x10de", "0", "pci-stub",
 	    NOBAR) == 0, "a box with no remove_id");
-	(void)device_gpu_hold(r, io);
+	(void)device_gpu_hold(r, io, NULL);
 	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
 	    sizeof(rel)) == 0 && strcmp(rel, "0000:00:02.0") != 0,
 	    "remove_id failed: the display GPU not released from pci-stub");
@@ -2882,7 +2883,7 @@ gpu_cases(void)
 	    NOBAR) == 0, "a box with no pci-stub");
 	(void)snprintf(rel, sizeof(rel), "%s/bus/pci/drivers/pci-stub", r);
 	(void)nftw(rel, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
-	ASSERT(device_gpu_hold(r, io) == 0, "no pci-stub: 0");
+	ASSERT(device_gpu_hold(r, io, NULL) == 0, "no pci-stub: 0");
 	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "",
 	    "no pci-stub: nothing written");
 	PASS("gpu: no pci-stub, nothing written");
@@ -2905,7 +2906,7 @@ gpu_cases(void)
 	    fn[j].parent == GPU_PARENT_UNKNOWN,
 	    "the classless one: kept, cls_ok 0, no group, no parent found");
 	free(fn);
-	ASSERT(device_gpu_hold(r, io) == 1, "only the dGPU held");
+	ASSERT(device_gpu_hold(r, io, NULL) == 1, "only the dGPU held");
 	ASSERT_STR(pci_got(r, "0000:01:00.1", "driver_override"), "",
 	    "the classless one: not held");
 	PASS("gpu: a function with no class read, kept and not held");
@@ -2956,7 +2957,7 @@ gpu_cases(void)
 	    "pci-stub", NOBAR) == 0 &&
 	    fake_pci(r, "0000:fe:00.0", "0x030000", "0x10de", "0", "pci-stub",
 	    NOBAR) == 0, "a big box's GPUs");
-	ASSERT(device_gpu_hold(r, io) == 1, "a big box: the dGPU held");
+	ASSERT(device_gpu_hold(r, io, NULL) == 1, "a big box: the dGPU held");
 	ASSERT(fake_get(r, "bus/pci/drivers/pci-stub/unbind", rel,
 	    sizeof(rel)) == 0 && strcmp(rel, "0000:ff:00.0") == 0,
 	    "a big box: the display GPU released");
@@ -3527,7 +3528,7 @@ box_cases(void)
 	    "the probe's stand-in");
 	/* A release that never comes: killed, not hung. */
 	(void)alarm(20);
-	ok = device_gpu_hold(r, io) == 1;
+	ok = device_gpu_hold(r, io, NULL) == 1;
 	st = waitpid(pid, &i, 0) == pid;
 	(void)alarm(0);
 	ASSERT(st && WIFEXITED(i) && WEXITSTATUS(i) == 0,
@@ -3581,7 +3582,7 @@ box_cases(void)
 		ok = fake_pci(r, rel, "0x030000", "0x10de", "0", "pci-stub",
 		    NOBAR) == 0;
 	}
-	ASSERT(ok && device_gpu_hold(r, io) == GPU_MAX + 2,
+	ASSERT(ok && device_gpu_hold(r, io, NULL) == GPU_MAX + 2,
 	    "every GPU held");
 	kb = device_gpu_box();
 	ASSERT(kb->ng == GPU_MAX && kb->more == 3 &&
@@ -3593,14 +3594,346 @@ box_cases(void)
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0, "a box with no pci-stub");
 	(void)snprintf(rel, sizeof(rel), "%s/bus/pci/drivers/pci-stub", r);
 	(void)nftw(rel, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
-	ASSERT(device_gpu_hold(r, io) == 0 &&
+	ASSERT(device_gpu_hold(r, io, NULL) == 0 &&
 	    device_gpu_box()->box == GPU_BOX_NO_STUB &&
 	    device_gpu_box()->ng == 0, "no pci-stub: GPU_BOX_NO_STUB");
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0, "a box with no devices");
-	ASSERT(device_gpu_hold(r, io) == -1 &&
+	ASSERT(device_gpu_hold(r, io, NULL) == -1 &&
 	    device_gpu_box()->box == GPU_BOX_SCAN_FAILED &&
 	    device_gpu_box()->ng == 0, "unreadable: GPU_BOX_SCAN_FAILED");
 	PASS("gpu: the box's early codes");
+}
+
+/* A bridge's 4096-byte config: PCIe, its slot bits, SHPC, a VSEC id. */
+static int
+fake_cfg(const char *r, const char *path, int slot, int hpc, int shpc,
+    unsigned int vsec)
+{
+	uint8_t	c[4096];
+	char	p[PATH_MAX];
+	FILE	*f;
+	size_t	n;
+
+	memset(c, 0, sizeof(c));
+	c[0x06] = 0x10;			/* a capability list */
+	c[0x34] = 0x40;
+	c[0x40] = 0x10;			/* PCIe */
+	c[0x41] = shpc ? 0x48 : 0;
+	c[0x43] = slot ? 0x01 : 0;	/* Slot Implemented, bit 8 */
+	c[0x54] = hpc ? 0x40 : 0;	/* Hot-Plug Capable */
+	c[0x48] = 0x0c;
+	if (vsec != 0) {
+		c[0x100] = 0x0b;	/* a VSEC, the last */
+		c[0x104] = vsec & 0xff;
+		c[0x105] = vsec >> 8;
+	}
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/config", r, path);
+	if ((f = fopen(p, "w")) == NULL)
+		return (-1);
+	n = fwrite(c, 1, sizeof(c), f);
+	return (fclose(f) != 0 || n != sizeof(c) ? -1 : 0);
+}
+
+/* addr (at devices/path) a member of IOMMU group g. */
+static int
+fake_member(const char *r, int g, const char *addr, const char *path)
+{
+	char	rel[64], lnk[PATH_MAX], tgt[PATH_MAX];
+
+	(void)snprintf(rel, sizeof(rel), "kernel/iommu_groups/%d/devices", g);
+	if (snprintf(lnk, sizeof(lnk), "%s/%s/%s", r, rel, addr) >=
+	    (int)sizeof(lnk))
+		return (-1);
+	(void)snprintf(tgt, sizeof(tgt), "%s/devices/%s", r, path);
+	return (fake_sys(r, rel, NULL) != 0 ? -1 : symlink(tgt, lnk));
+}
+
+#define G_PORT	"pci0000:00/0000:00:01.0"
+#define G_GPU	G_PORT "/0000:01:00.0"
+#define G_HDA	G_PORT "/0000:01:00.1"
+
+/*
+ * A box whose held Ada passes every check: a Tiger Lake display, the
+ * Ada and its audio behind a root port with no slot, held, both FLR, in
+ * group 1 with the port, DMA, no direct region; remapping live, unsafe
+ * interrupts off; cmdline with noats when noats.
+ */
+static int
+gate_tree(char *r, char *io, size_t len, int noats)
+{
+	return (gpu_root(r, io, len) != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", 0, "i915") != 0 ||
+	    fake_topo(r, G_PORT, "0x060400", "0x8086", "0x9a0f", "", 1,
+	    "pcieport") != 0 || fake_cfg(r, G_PORT, 0, 1, 0, 0) != 0 ||
+	    fake_topo(r, G_GPU, "0x030000", "0x10de", "0x28b8", "0", 1, "") !=
+	    0 || fake_topo(r, G_HDA, "0x040300", "0x10de", "0x22be", "", 1,
+	    "") != 0 ||
+	    fake_sys(r, "devices/" G_GPU "/driver_override", "pci-stub") != 0 ||
+	    fake_sys(r, "devices/" G_HDA "/driver_override", "pci-stub") != 0 ||
+	    fake_sys(r, "devices/" G_GPU "/reset_method", "flr bus") != 0 ||
+	    fake_sys(r, "devices/" G_HDA "/reset_method", "flr") != 0 ||
+	    fake_member(r, 1, "0000:00:01.0", G_PORT) != 0 ||
+	    fake_member(r, 1, "0000:01:00.0", G_GPU) != 0 ||
+	    fake_member(r, 1, "0000:01:00.1", G_HDA) != 0 ||
+	    fake_sys(r, "kernel/iommu_groups/1/reserved_regions",
+	    "0x00000000fee00000 0x00000000feefffff msi") != 0 ||
+	    fake_sys(r, "kernel/irq/24/chip_name", "IR-PCI-MSI") != 0 ||
+	    fake_sys(r, "class/iommu/dmar0/x", "") != 0 ||
+	    fake_sys(r, "module/vfio_iommu_type1/parameters/"
+	    "allow_unsafe_interrupts", "N") != 0 ||
+	    fake_sys(r, "cmdline", noats ? "ro pci=realloc,noats" : "ro") != 0 ?
+	    -1 : 0);
+}
+
+/* The gate on r's box: its Ada's fails, unproven, first in *o. */
+static int
+gate_run(const char *r, struct gpu_box *b, struct gpu_one *o)
+{
+	char	cl[PATH_MAX];
+	size_t	i;
+
+	(void)snprintf(cl, sizeof(cl), "%s/cmdline", r);
+	if (gpu_box_read(r, NULL, b) != 0)
+		return (-1);
+	gpu_box_facts(r, cl, b);
+	gpu_box_rows(b);
+	for (i = 0; i < b->ng; i++)
+		if (strcmp(b->fn[b->g[i].fi].addr, "0000:01:00.0") == 0) {
+			b->fn[b->g[i].fi].held = 1;
+			gpu_gate(r, b, i);
+			*o = b->g[i];
+			return ((int)i);
+		}
+	return (-1);
+}
+
+/* The gate on r's box: the Ada's fails, and its first and unproven. */
+static int
+gate_fails(const char *r, uint8_t *first, uint16_t *unproven)
+{
+	struct gpu_box	b;
+	struct gpu_one	o;
+	int		f = -1;
+
+	if (gate_run(r, &b, &o) >= 0) {
+		f = o.fails;
+		*first = o.first;
+		*unproven = o.unproven;
+	}
+	gpu_box_free(&b);
+	return (f);
+}
+
+#define BIT(n)	(1U << (n))
+
+/* One tree per check, each failing that check alone. */
+static void
+gate_cases(void)
+{
+	struct gpu_box	 b;
+	struct gpu_one	 o;
+	struct gpu_pick	 pk;
+	struct gpu_vm	 vm = { "0000:01:00.0", 1 };
+	char		 r[96], io[96], p[PATH_MAX];
+	uint16_t	 un;
+	uint8_t		 first;
+	int		 g;
+
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0, "a passing tree");
+	ASSERT((g = gate_run(r, &b, &o)) >= 0 && o.fails == 0 &&
+	    o.unproven == 0 && o.first == 0, "every check passed");
+	b.g[g] = o;
+	gpu_tree(&b, &vm, NULL, &pk);
+	ASSERT(pk.path == GPU_VFIO && gpu_gate_alert(&b, (size_t)g) == 0,
+	    "passed: the whole GPU, no alert");
+	gpu_box_free(&b);
+	ASSERT(gate_tree(r, io, sizeof(r), 0) == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(8),
+	    "no noats on the line: ATS checked at attach, unproven 8");
+	PASS("gpu: the gate passes a clean Ada; ATS unproven without noats");
+
+	/* 1: its audio on a driver, not held. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0, "tree 1");
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/driver", r, G_HDA);
+	ASSERT(fake_sys(r, "bus/pci/drivers/snd_hda_intel/unbind", "") == 0 &&
+	    symlink("../../bus/pci/drivers/snd_hda_intel", p) == 0,
+	    "its audio bound");
+	ASSERT((gate_fails(r, &first, &un) & BIT(1)) && first == 1,
+	    "1: not held");
+
+	/* 2: identity, DMA-FQ, no type. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/1/type", "identity") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(2), "2: identity domain");
+	ASSERT(fake_sys(r, "kernel/iommu_groups/1/type", "DMA-FQ") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(2) && first == 2,
+	    "2: DMA-FQ, the lazy domain");
+	(void)snprintf(p, sizeof(p), "%s/kernel/iommu_groups/1/type", r);
+	ASSERT(unlink(p) == 0 && gate_fails(r, &first, &un) == (int)BIT(2),
+	    "2: no type file");
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0, "tree 2");
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/iommu_group", r, G_GPU);
+	ASSERT(unlink(p) == 0 && (gate_fails(r, &first, &un) & BIT(2)) &&
+	    first == 2, "2: no group");
+
+	/* 3: unsafe interrupts allowed; no remapping; no parameter. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_sys(r, "module/vfio_iommu_type1/parameters/"
+	    "allow_unsafe_interrupts", "Y") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(3), "3: unsafe allowed");
+	ASSERT(fake_sys(r, "module/vfio_iommu_type1/parameters/"
+	    "allow_unsafe_interrupts", "N") == 0 &&
+	    fake_sys(r, "kernel/irq/24/chip_name", "PCI-MSI") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(3), "3: no IR- chip");
+	ASSERT(fake_sys(r, "kernel/irq/24/chip_name", "IR-PCI-MSI") == 0 &&
+	    fake_sys(r, "class/iommu/ivhd0/x", "") == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(3),
+	    "3: AMD-Vi: remapping checked at attach, unproven 3");
+	(void)snprintf(p, sizeof(p), "%s/class/iommu", r);
+	ASSERT(nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS) == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(3),
+	    "3: no IOMMU units to read: unproven 3, never a pass");
+	ASSERT(fake_sys(r, "class/iommu/dmar0/x", "") == 0, "dmar0 back");
+	(void)snprintf(p, sizeof(p),
+	    "%s/module/vfio_iommu_type1/parameters/allow_unsafe_interrupts",
+	    r);
+	ASSERT(unlink(p) == 0 && (gate_fails(r, &first, &un) & BIT(3)),
+	    "3: no parameter file");
+
+	/* 4: a direct region, relaxable or not; no regions file. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/1/reserved_regions",
+	    "0x0000000000000000 0x0000000000ffffff direct-relaxable") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(4),
+	    "4: a direct-relaxable region");
+	ASSERT(fake_sys(r, "kernel/iommu_groups/1/reserved_regions",
+	    "0x0000000000000000 0x0000000000ffffff direct") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(4), "4: a direct region");
+	(void)snprintf(p, sizeof(p), "%s/kernel/iommu_groups/1/"
+	    "reserved_regions", r);
+	ASSERT(unlink(p) == 0 && gate_fails(r, &first, &un) == (int)BIT(4),
+	    "4: no regions file");
+
+	/* 5: no FLR, a NIC on its bus; the bus alone, unproven. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_sys(r, "devices/" G_GPU "/reset_method", "pm bus") == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(5),
+	    "5: pm bus, the card alone on its bus: bus only, unproven");
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/reset_method", r, G_GPU);
+	ASSERT(unlink(p) == 0 && gate_fails(r, &first, &un) == 0 &&
+	    un == BIT(5), "5: no reset_method: bus only, not a fail");
+	ASSERT(fake_sys(r, "devices/" G_GPU "/reset_method", "") == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(5),
+	    "5: an empty reset_method: bus only");
+	ASSERT(fake_sys(r, "devices/" G_GPU "/reset_method", "flrx") == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(5) &&
+	    fake_sys(r, "devices/" G_GPU "/reset_method", "xflr") == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == BIT(5),
+	    "5: flrx, xflr: not the word flr");
+	ASSERT(fake_sys(r, "devices/" G_GPU "/reset_method", "af_flr") == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == 0, "5: af_flr passes");
+	ASSERT(fake_sys(r, "devices/" G_GPU "/reset_method", "bus") == 0 &&
+	    fake_topo(r, G_PORT "/0000:01:01.0", "0x020000", "0x8086",
+	    "0x15f3", "", 9, "igc") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(5),
+	    "5: no FLR, a NIC on its bus");
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", 0, "i915") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:04.0", "0x030000", "0x8086",
+	    "0x9a49", "0", 1, "") == 0 &&
+	    fake_sys(r, "devices/pci0000:00/0000:00:04.0/reset_method",
+	    "bus") == 0, "an onboard GPU, no FLR");
+	ASSERT(gate_run(r, &b, &o) == -1, "it is not the Ada");
+	gpu_box_free(&b);
+	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 2, "its box");
+	gpu_gate(r, &b, 1);
+	ASSERT(b.g[1].fails & BIT(5), "5: no FLR on a root bus: fails");
+	gpu_box_free(&b);
+
+	/* 6: removable, a hot-plug slot, SHPC, the Thunderbolt VSEC. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_sys(r, "devices/" G_GPU "/removable", "removable") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(6), "6: removable");
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_cfg(r, G_PORT, 1, 1, 0, 0) == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(6),
+	    "6: a root port slot, hot-plug capable");
+	ASSERT(fake_cfg(r, G_PORT, 0, 1, 0, 0) == 0 &&
+	    gate_fails(r, &first, &un) == 0,
+	    "6: hot-plug capable, no slot implemented: passes");
+	ASSERT(fake_cfg(r, G_PORT, 0, 0, 1, 0) == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(6), "6: SHPC");
+	ASSERT(fake_cfg(r, G_PORT, 0, 0, 0, 0x1234) == 0 &&
+	    gate_run(r, &b, &o) >= 0 && o.fails == BIT(6) &&
+	    o.where == GPU_EXTERNAL, "6: the Thunderbolt VSEC on an Intel "
+	    "bridge: external too");
+	gpu_box_free(&b);
+	ASSERT(fake_sys(r, "devices/" G_PORT "/vendor", "0x1022") == 0 &&
+	    gate_run(r, &b, &o) >= 0 && o.fails == BIT(6) &&
+	    o.where == GPU_SECOND,
+	    "6: VSEC 0x1234 on another vendor's bridge: refused, not external");
+	gpu_box_free(&b);
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/config", r, G_PORT);
+	ASSERT(unlink(p) == 0 && gate_fails(r, &first, &un) == (int)BIT(6),
+	    "6: no config file");
+
+	/* 7: a slot sibling of another class; a NIC in its group. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_topo(r, G_PORT "/0000:01:00.2", "0x020000", "0x10de",
+	    "0x1234", "", 9, "igc") == 0 &&
+	    fake_sys(r, "devices/" G_PORT "/0000:01:00.2/reset_method",
+	    "flr") == 0 && gate_fails(r, &first, &un) == (int)BIT(7),
+	    "7: a NIC in its slot, in its own group");
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:1f.6", "0x020000", "0x8086",
+	    "0x15fc", "", 1, "e1000e") == 0 &&
+	    fake_member(r, 1, "0000:00:1f.6", "pci0000:00/0000:00:1f.6") == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(7), "7: a NIC in its group");
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_topo(r, G_PORT "/0000:01:01.0", "0x030000", "0x10de",
+	    "0x28b8", "0", 1, "") == 0 &&
+	    fake_sys(r, "devices/" G_PORT "/0000:01:01.0/driver_override",
+	    "pci-stub") == 0 &&
+	    fake_member(r, 1, "0000:01:01.0", G_PORT "/0000:01:01.0") == 0 &&
+	    (gate_fails(r, &first, &un) & BIT(7)),
+	    "7: two held GPUs in one group");
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0, "tree 7");
+	(void)snprintf(p, sizeof(p), "%s/kernel/iommu_groups/1/devices", r);
+	ASSERT(nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS) == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(7), "7: no devices list");
+
+	/* Two checks: both bits, the lower first; the tree and the alert. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_sys(r, "devices/" G_GPU "/removable", "removable") == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/1/type", "DMA-FQ") == 0,
+	    "a tree failing 2 and 6");
+	ASSERT((g = gate_run(r, &b, &o)) >= 0 &&
+	    o.fails == (BIT(2) | BIT(6)) && o.first == 2,
+	    "two failed: both bits, first 2");
+	ASSERT(gpu_gate_alert(&b, (size_t)g) == 0,
+	    "removable: the Thunderbolt row, deferred: no alert");
+	gpu_box_free(&b);
+	ASSERT(fake_sys(r, "devices/" G_GPU "/removable", "fixed") == 0 &&
+	    (g = gate_run(r, &b, &o)) >= 0 && o.first == 2 &&
+	    gpu_gate_alert(&b, (size_t)g) == ALERT_GPU_TRANSLATE,
+	    "the Ada, allowed, failing 2: ALERT_GPU_TRANSLATE");
+	b.g[g] = o;
+	gpu_tree(&b, &vm, NULL, &pk);
+	ASSERT(pk.path == GPU_NCTX && pk.fell == 2,
+	    "it falls through to native context, fell 2");
+	vm.nctx = 0;
+	gpu_tree(&b, &vm, NULL, &pk);
+	ASSERT(pk.path == GPU_VENUS && pk.fell == 2, "then Venus, fell 2");
+	gpu_box_free(&b);
+	ASSERT(fake_sys(r, "kernel/iommu_groups/1/type", "DMA") == 0 &&
+	    fake_sys(r, "devices/" G_GPU "/reset_method", "bus") == 0 &&
+	    (g = gate_run(r, &b, &o)) >= 0 && o.fails == 0 &&
+	    o.unproven == BIT(5) && gpu_gate_alert(&b, (size_t)g) == 0,
+	    "only unproven: no alert");
+	gpu_box_free(&b);
+	PASS("gpu: the gate, each check failing alone, and its alert");
 }
 
 static void
@@ -3612,6 +3945,7 @@ test_gpu_hold(void)
 	held_cases();
 	code_cases();
 	table_doc_cases("../doc/gpu.md");
+	gate_cases();
 	gpu_root_rm();
 }
 

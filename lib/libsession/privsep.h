@@ -279,15 +279,19 @@ int	privsep_device(const char *name, uint32_t mode, uint32_t id);
  * it to libudev-zero, 0 not, a stamped USB device's add authorized.
  * device_gpu_hold: the GPUs at boot under sysroot and iomem
  * (/proc/iomem), the display GPU released to its driver, the rest held
- * by pci-stub for VMs; the functions held, or -1.
+ * by pci-stub for VMs, the gate's fixed facts read first (cmdline,
+ * /proc/cmdline); the functions held, or -1.
  */
 int	device_stamp_keep(const char *sysroot, const char *name,
 	    uint32_t mode);
 int	device_shut(const char *sysroot);
-int	device_gpu_hold(const char *sysroot, const char *iomem);
+int	device_gpu_hold(const char *sysroot, const char *iomem,
+	    const char *cmdline);
 /* The box device_gpu_hold kept: GPU_BOX_NOT_PID1 until it runs. */
 struct gpu_box;
 const struct gpu_box	*device_gpu_box(void);
+/* The gate on each held GPU of that box, each said (privsep.c). */
+void	device_gpu_gate(const char *sysroot);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,
 	    uint32_t mode);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);

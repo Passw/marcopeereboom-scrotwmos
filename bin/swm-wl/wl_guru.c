@@ -145,6 +145,7 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 	const struct alert_words	*w = alert_words(a->code);
 	char				 raw[GURU_RAW], esc[GURU_ESC];
 	char				 id[ALERT_ID_LEN];
+	char				 obj[32];
 
 	alert_id(id, a->code, a->object);
 	switch (idx) {
@@ -164,8 +165,13 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 			    id);
 		break;
 	case 2:
-		(void)snprintf(raw, sizeof(raw), "%s%s%s%s", w->what,
+		/* A GPU's alert names the GPU, as F9 lists it. */
+		obj[0] = '\0';
+		if (ALERT_SUB(a->code) == ALERT_S_GPU)
+			alert_object(obj, sizeof(obj), a->code, a->object);
+		(void)snprintf(raw, sizeof(raw), "%s%s%s%s%s%s", w->what,
 		    a->name[0] != '\0' ? "  Session: " : "", a->name,
+		    obj[0] != '\0' ? "  " : "", obj,
 		    a->count > 1 ? "  (more than once)" : "");
 		break;
 	case 3:

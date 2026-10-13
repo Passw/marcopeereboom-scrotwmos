@@ -19,7 +19,9 @@
  * test_gpu_hold_boot.sh): the host kernel's config with this as its only
  * program.  It prints each PCI function's class, boot_vga, driver and
  * driver_override, runs device_gpu_hold (lib/libsession/privsep.c) as the
- * monitor does, prints them again, and powers off.
+ * monitor does, prints them again, runs the gate (device_gpu_gate) and
+ * prints each held GPU's result, its bridges, its group's members and
+ * its power state before and after the gate; then powers off.
  */
 
 #include <sys/mount.h>
@@ -31,6 +33,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/privsep.h"
 
 static void
@@ -86,15 +89,80 @@ show(const char *when)
 	(void)fflush(stdout);
 }
 
+/* GPU g's runtime power state into buf. */
+static void
+runtime(const struct gpu_box *b, size_t g, char *buf, size_t len)
+{
+	char	p[512];
+
+	(void)snprintf(p, sizeof(p), "/sys/bus/pci/devices/%s/power/"
+	    "runtime_status", b->fn[b->g[g].fi].addr);
+	cat1(p, buf, len);
+}
+
+/* Each held GPU: its gate, its row and path, bridges and group. */
+static void
+gates(const struct gpu_box *b, char rt[][32])
+{
+	const struct gpu_one	*o;
+	const struct gpu_row	*r;
+	struct gpu_pick		 pk;
+	struct gpu_vm		 vm;
+	struct dirent		*d;
+	DIR			*dir;
+	char			 p[512], now[32];
+	size_t			 g, i;
+
+	for (g = 0; g < b->ng; g++) {
+		o = &b->g[g];
+		if ((int)o->fi == b->disp || !b->fn[o->fi].held)
+			continue;
+		r = o->row[gpu_path_slot(GPU_VFIO)];
+		vm.gpu = b->fn[o->fi].addr;
+		vm.nctx = 0;
+		gpu_tree(b, &vm, NULL, &pk);
+		runtime(b, g, now, sizeof(now));
+		printf("gpuhold: gpu %s row %s path %s first %u fails 0x%03x "
+		    "unproven 0x%03x runtime %s %s\n", vm.gpu,
+		    r != NULL ? gpu_state_words(r->state) : "-",
+		    pk.path == GPU_VFIO ? "vfio" : pk.path == GPU_NONE ?
+		    "none" : "shared", o->first, o->fails, o->unproven,
+		    rt[g], now);
+		for (i = 0; i < o->facts.nbr; i++)
+			printf("gpuhold: gpu %s bridge %s cfg 0x%02x\n", vm.gpu,
+			    o->facts.br[i].addr, o->facts.br[i].cfg);
+		(void)snprintf(p, sizeof(p),
+		    "/sys/kernel/iommu_groups/%d/devices", b->fn[o->fi].group);
+		if ((dir = opendir(p)) == NULL)
+			continue;
+		while ((d = readdir(dir)) != NULL)
+			if (d->d_name[0] != '.')
+				printf("gpuhold: gpu %s group %d %s\n", vm.gpu,
+				    b->fn[o->fi].group, d->d_name);
+		(void)closedir(dir);
+	}
+	(void)fflush(stdout);
+}
+
 int
 main(void)
 {
+	const struct gpu_box	*b;
+	char			 rt[GPU_MAX][32];
+	size_t			 g;
+
 	(void)mount("proc", "/proc", "proc", 0, NULL);
 	(void)mount("sysfs", "/sys", "sysfs", 0, NULL);
 	show("before");
-	printf("gpuhold: held %d\n", device_gpu_hold("/sys", "/proc/iomem"));
+	printf("gpuhold: held %d\n", device_gpu_hold("/sys", "/proc/iomem",
+	    "/proc/cmdline"));
 	(void)fflush(stdout);
 	show("after");
+	b = device_gpu_box();
+	for (g = 0; g < b->ng && g < GPU_MAX; g++)
+		runtime(b, g, rt[g], sizeof(rt[g]));
+	device_gpu_gate("/sys");
+	gates(b, rt);
 	sync();
 	(void)reboot(RB_POWER_OFF);
 	return (0);

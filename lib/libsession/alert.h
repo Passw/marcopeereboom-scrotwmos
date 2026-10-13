@@ -38,6 +38,8 @@
 #define ALERT_CODE(dead, sub, cls, err)					\
 	(((dead) ? ALERT_DEAD : 0U) | ((uint32_t)(sub) << 24) |		\
 	((uint32_t)(cls) << 16) | (uint32_t)(err))
+/* A code's subsystem, its S. */
+#define ALERT_SUB(code)		(((code) >> 24) & 0x7f)
 
 /* Subsystems. */
 #define ALERT_S_DISK		1	/* the monitor: the world's disks */
@@ -47,6 +49,7 @@
 #define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
 #define ALERT_S_POWER		6	/* sleep; the monitor: the battery */
 #define ALERT_S_DOM0		7	/* the monitor: the compositor */
+#define ALERT_S_GPU		8	/* the monitor: a held GPU's gate */
 
 /* swmdata, the one dead end: nothing of the world can start. */
 #define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
@@ -116,6 +119,31 @@
  */
 #define ALERT_DOM0_CRASH	ALERT_CODE(0, ALERT_S_DOM0, 1, 1)
 
+/*
+ * A held GPU that an allowed row would give a VM failed the gate's check
+ * N (doc/gpu.md, the gate), its first: it is given to no VM.  Raised at
+ * boot, once each.  Its object is the GPU (alert_gpu_obj), its name ".".
+ */
+#define ALERT_GPU_CHECK(n)	ALERT_CODE(0, ALERT_S_GPU, 1, (n))
+#define ALERT_GPU_HELD		ALERT_GPU_CHECK(1)
+#define ALERT_GPU_TRANSLATE	ALERT_GPU_CHECK(2)
+#define ALERT_GPU_IRQ		ALERT_GPU_CHECK(3)
+#define ALERT_GPU_DIRECT	ALERT_GPU_CHECK(4)
+#define ALERT_GPU_RESET		ALERT_GPU_CHECK(5)
+#define ALERT_GPU_FIXED		ALERT_GPU_CHECK(6)
+#define ALERT_GPU_GROUP		ALERT_GPU_CHECK(7)
+#define ALERT_GPU_ATS		ALERT_GPU_CHECK(8)
+/*
+ * A GPU as an alert's object: its address packed, domain << 16 | bus << 8
+ * | devfn, for a domain up to 0xfffe; else this | its index in the
+ * monitor's box + 1, the order F9 lists them in.  Never 0 (0000:00:00.0
+ * is a host bridge), never ALERT_OBJ_NONE (domain 0xffff is the index
+ * form's).
+ */
+#define ALERT_GPU_OBJ_INDEX	0xffff0000U
+/* The most GPUs a box keeps (gpu.h GPU_MAX): the index form's bound. */
+#define ALERT_GPU_INDEX_MAX	16
+
 struct alert_words {
 	uint32_t	 code;
 	const char	*what;		/* what happened */
@@ -141,6 +169,19 @@ int				 alert_dead(uint32_t code);
  * net VM's; 1 any other code the table has; 0 for one it does not.
  */
 int				 alert_rank(uint32_t code);
+/*
+ * The object of a GPU at addr (dddd:bb:dd.f), index in the box: the
+ * packed address, or the index form.
+ */
+uint32_t			 alert_gpu_obj(const char *addr, size_t index);
+/* Whether object is a GPU's, either form. */
+int				 alert_gpu_obj_ok(uint32_t object);
+/*
+ * An alert's object in words into buf: "no object", "object 0000000N",
+ * and for ALERT_S_GPU "gpu dddd:bb:dd.f" or "gpu N, see F9".
+ */
+void				 alert_object(char *buf, size_t len,
+				    uint32_t code, uint32_t object);
 /* The code and its object as "#DSCCEEEE.OOOOOOOO" into id. */
 void				 alert_id(char id[ALERT_ID_LEN], uint32_t code,
 				    uint32_t object);

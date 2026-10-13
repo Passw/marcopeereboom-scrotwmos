@@ -34,6 +34,20 @@
 #   5. a USB controller of another vendor in a held GPU's slot (an AMD
 #      APU's CPU USB beside its GPU): kept on its driver.
 #
+# and the gate on each held GPU (device_gpu_gate), the built-in command
+# line (no noats, so ATS is unproven, bit 8, on every GPU):
+#
+#   2's GPU, on the root bus with no FLR: check 5;
+#   6. a GPU behind a root port with hot-plug off, with FLR: passed,
+#      no row allows it, so no VM gets it;
+#   7. the same with the port's hot-plug on: check 6;
+#   8. the group leg (2): no FLR on a bus shared with the NIC, the NIC in
+#      its group: checks 5 and 7, first 5; check 6 too exactly when a
+#      bridge on its path shows SHPC;
+#   9. a NIC beside the GPU in its slot, on a root port: check 7 alone;
+#  10. interrupt remapping off: check 3;
+#  and the GPU's runtime power state the same before and after the gate.
+#
 # Not here: a function of the GPU's own vendor on a dom0 driver in its
 # slot, moved off it (qemu has no GPU with an audio or USB-C function of
 # its vendor); test_helper_wire writes it, an RTX 2000 Ada shows it.
@@ -82,13 +96,15 @@ make -C "$KSRC" O="$OUT/obj" ARCH=x86_64 -j"$(nproc)" bzImage \
     > "$OUT/build.log" 2>&1 || { tail -20 "$OUT/build.log"; exit 1; }
 KERNEL=$OUT/obj/arch/x86/boot/bzImage
 
+# The IOMMU each run gets; a leg sets another.
+IOMMU=intel-iommu,intremap=on
 # run name qemu-args...: boot, keep the console in $OUT/name.log.
 run() {
 	name=$1
 	shift
 	timeout 180 qemu-system-x86_64 -machine q35,kernel-irqchip=split \
 	    -accel kvm -cpu host -m 1G -smp 2 \
-	    -device intel-iommu,intremap=on -kernel "$KERNEL" \
+	    -device "$IOMMU" -kernel "$KERNEL" \
 	    -display none -serial stdio -no-reboot -nic none "$@" \
 	    2>&1 | tr -d '\r' > "$OUT/$name.log" || true
 }
@@ -143,5 +159,60 @@ run slot -device virtio-vga,addr=0x2 \
 expect slot "$(after 0000:00:03.0 none pci-stub)" "GPU held"
 expect slot "$(after 0000:00:03.1 xhci_hcd -)" \
     "another vendor's USB in its slot kept on its driver"
+
+
+# gate name addr first fails unproven why: the gate's line for addr.
+gate() {
+	p="gpuhold: gpu $2 row [a-z-]+ path [a-z]+ first $3"
+	expect "$1" "$p fails $4 unproven $5 " "$6"
+}
+# same name addr: the gate left addr's runtime power state as it was.
+same() {
+	expect "$1" "gpuhold: gpu $2 .* runtime ([a-z]+) \\1\$" \
+	    "the gate did not change its runtime power state"
+}
+
+gate two 0000:00:03.0 5 0x020 0x100 \
+    "a GPU on the root bus with no FLR: no bus reset either, check 5"
+same two 0000:00:03.0
+
+run rp -device virtio-vga,addr=0x2 \
+    -device pcie-root-port,id=rp,chassis=1,slot=1,hotplug=off,addr=0x4 \
+    -device virtio-gpu-pci,bus=rp,addr=0x0
+gate rp 0000:01:00.0 0 0x000 0x100 \
+    "behind a root port, hot-plug off: passed, ATS checked at attach"
+expect rp "gpuhold: gpu 0000:01:00.0 row none path none " \
+    "no row allows it: no VM gets it"
+same rp 0000:01:00.0
+
+run hp -device virtio-vga,addr=0x2 \
+    -device pcie-root-port,id=rp,chassis=1,slot=1,addr=0x4 \
+    -device virtio-gpu-pci,bus=rp,addr=0x0
+gate hp 0000:01:00.0 6 0x040 0x100 "the root port hot-plug capable: check 6"
+
+if grep -Eq "gpuhold: gpu 0000:01:01.0 bridge .* cfg 0x0[2367abef]" \
+    "$OUT/group.log"; then
+	gate group 0000:01:01.0 5 0x0e0 "0x[0-9a-f]+" \
+	    "no FLR, the NIC on its bus and group, SHPC: checks 5, 6, 7"
+else
+	gate group 0000:01:01.0 5 0x0a0 "0x[0-9a-f]+" \
+	    "no FLR, the NIC on its bus and group: checks 5 and 7"
+fi
+expect group "gpuhold: gpu 0000:01:01.0 group [0-9]+ 0000:01:02.0" \
+    "the NIC shares its group"
+
+run mf -device virtio-vga,addr=0x2 \
+    -device pcie-root-port,id=rp,chassis=1,slot=1,hotplug=off,addr=0x4 \
+    -device virtio-gpu-pci,bus=rp,multifunction=on,addr=0x0.0 \
+    -device virtio-net-pci,bus=rp,addr=0x0.1
+gate mf 0000:01:00.0 7 0x080 0x100 "a NIC in its slot: check 7 alone"
+expect mf "gpuhold: gpu 0000:01:00.0 group [0-9]+ 0000:01:00.1" \
+    "the NIC shares its group"
+
+IOMMU=intel-iommu,intremap=off
+run ir -device virtio-vga,addr=0x2 \
+    -device pcie-root-port,id=rp,chassis=1,slot=1,hotplug=off,addr=0x4 \
+    -device virtio-gpu-pci,bus=rp,addr=0x0
+gate ir 0000:01:00.0 3 0x008 0x100 "interrupt remapping off: check 3"
 
 exit $fail
