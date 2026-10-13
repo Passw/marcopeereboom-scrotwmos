@@ -833,7 +833,7 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 	    $$r/etc/scrotwmos/keymap.xkb && \
 	install -m 0644 /dev/null $$r/etc/resolv.conf && \
 	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > $$r/etc/passwd && \
-	printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n' > $$r/etc/group && \
+	printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n_gpu:x:988:_swm\n' > $$r/etc/group && \
 	install -d -m 0700 $$r/home/_swm && \
 	for d in proc sys dev run tmp dev/pts dev/shm run/scrotwmos; do \
 		install -d $$r/$$d || exit 1; \

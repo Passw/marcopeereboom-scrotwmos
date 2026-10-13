@@ -376,6 +376,27 @@ setup_loopback(void)
 }
 
 /*
+ * The group a gpu session keeps for its render node: the bound node's
+ * own (PID 1 makes the display GPU's root:_gpu 0660), read in the
+ * session's /dev, so no group database of either root is asked.  0 for
+ * none: no node, or one no group may open.
+ */
+static gid_t
+gpu_node_gid(void)
+{
+	struct stat	st;
+	char		dev[SESSION_PATH_MAX];
+	int		i;
+
+	for (i = RENDER_MINOR_MIN; i < RENDER_MINOR_MAX; i++)
+		if (snprintf_safe(dev, sizeof(dev), "/dev/dri/renderD%d",
+		    i) == 0 && stat(dev, &st) == 0 && S_ISCHR(st.st_mode) &&
+		    st.st_gid != 0 && (st.st_mode & 0060) == 0060)
+			return (st.st_gid);
+	return (0);
+}
+
+/*
  * Bind-mount GPU render nodes into /dev/dri/ from the old root.
  * Only renderD* nodes (card* nodes are for modesetting and belong
  * to the compositor).  Called after pivot_root but BEFORE umount
@@ -4643,21 +4664,23 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	if (cfg->run_uid != 0) {
 		if (session_caps_drop_phase1(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
-		if (cfg->share && cfg->share_gid != 0) {
-			/*
-			 * A sharing session keeps exactly the sharers'
-			 * group, so the setgid share dir and umask 002
-			 * (below) make its files group-writable to the
-			 * other sessions.  Nothing else: a VM is handed
-			 * /dev/kvm open (-M), so it needs no kvm group.
-			 */
-			gid_t	sg = cfg->share_gid;
+		/*
+		 * A sharing session keeps the sharers' group, so the setgid
+		 * share dir and umask 002 (below) make its files
+		 * group-writable to the other sessions; a gpu container
+		 * keeps its render node's group (_gpu), so it can open the
+		 * node.  Nothing else: a VM is handed /dev/kvm open (-M), so
+		 * it needs no kvm group.
+		 */
+		gid_t	sg[2];
+		int	ng = 0;
 
-			if (setgroups(1, &sg) != 0)
-				_exit(SESSION_EXIT_SETID);
-		} else if (setgroups(0, NULL) != 0) {
+		if (cfg->share && cfg->share_gid != 0)
+			sg[ng++] = cfg->share_gid;
+		if (cfg->gpu && !cfg->rescue && (sg[ng] = gpu_node_gid()) != 0)
+			ng++;
+		if (setgroups((size_t)ng, ng > 0 ? sg : NULL) != 0)
 			_exit(SESSION_EXIT_SETID);
-		}
 		if (setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);

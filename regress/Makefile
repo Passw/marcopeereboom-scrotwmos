@@ -1713,6 +1713,9 @@ check-ns: $(NS_TESTS)
 	fi
 	@sudo $(B)/test_ns_security $(ROOTFS)
 	@echo ""
+	@echo "=== Running the gpu container's render node group (requires sudo) ==="
+	@sh test_gpu_group.sh $(B)/test_launch_app $(ROOTFS)
+	@echo ""
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \

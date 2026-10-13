@@ -9401,23 +9401,34 @@ dom0_sysfs_one(const char *path)
  * dom0 drives the display GPU alone.  It is the card whose boot_display
  * is 1, or whose PCI parent's boot_vga is 1 -- wlroots' own test for its
  * primary (backend/session/session.c) -- named in WLR_DRM_DEVICES.  Its
- * render node, and no other, goes to the compositor (_swm) that renders
- * on it: devtmpfs makes the node root 0600 and no udev runs here, so
- * root:_swm 0660, as /dev/kvm is the kvm group's.  card* stays root's,
- * behind the
- * seat.  No GPU hotplugs here (PCI hotplug and Thunderbolt are off in the
+ * render node, and no other, goes to the group _gpu: devtmpfs makes the
+ * node root 0600 and no udev runs here, so root:_gpu 0660, as /dev/kvm
+ * is the kvm group's.  The compositor (_swm) is a member, and a
+ * container session with gpu set keeps the group (session.c), so it
+ * opens the node under its own uid; nothing else in the dom0 has it.
+ * With no _gpu group the node is _swm's and no container opens it.
+ * card* stays root's, behind the seat.  No GPU hotplugs here (PCI hotplug and Thunderbolt are off in the
  * kernel), so boot is the only time to do it.  No display GPU named: no
  * render node is given, and the renderer pair takes pixman.
  */
 static void
 dom0_display_gpu(gid_t gid)
 {
+	struct group	*gr;
+	const char	*gname = "_gpu";
 	char	 path[PATH_MAX], dev[sizeof("/dev/dri/") + NAME_MAX];
 	glob_t	 g;
 	size_t	 i;
 	int	 rv;
 	char	*name, *node;
 
+	if ((gr = getgrnam("_gpu")) != NULL)
+		gid = gr->gr_gid;
+	else {
+		gname = "_swm";
+		warnx("dom0 init: no _gpu group: the render node is _swm's, "
+		    "no container opens it");
+	}
 	rv = glob("/sys/class/drm/card[0-9]*", 0, NULL, &g);
 	if (rv != 0) {
 		if (rv != GLOB_NOMATCH)
@@ -9463,7 +9474,7 @@ dom0_display_gpu(gid_t gid)
 		if (chown(dev, 0, gid) != 0 || chmod(dev, 0660) != 0)
 			warn("dom0 init: %s", dev);
 		else
-			warnx("dom0 init: %s is root:_swm 0660", dev);
+			warnx("dom0 init: %s is root:%s 0660", dev, gname);
 	}
 	globfree(&g);
 }

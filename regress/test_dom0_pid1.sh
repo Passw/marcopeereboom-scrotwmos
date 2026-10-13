@@ -73,7 +73,7 @@ trap 'exit 1' INT TERM HUP
 cp "$MUSL_DOM0_WL" "$WORK/swm-wl"
 printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989::/home/_swm:/bin/false\n' \
     > "$WORK/passwd"
-printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n' > "$WORK/group"
+printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n_gpu:x:988:_swm\n' > "$WORK/group"
 cat > "$WORK/c.conf" <<EOF
 modkey			= Mod1
 session_default		= host
