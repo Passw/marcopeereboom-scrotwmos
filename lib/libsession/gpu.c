@@ -223,7 +223,7 @@ gpu_bootfb(const char *iomem)
 	unsigned long long	 start = 0;
 	FILE			*f;
 
-	if ((f = fopen(iomem, "re")) == NULL)
+	if (iomem == NULL || (f = fopen(iomem, "re")) == NULL)
 		return (0);
 	while (fgets(line, sizeof(line), f) != NULL)
 		if (strstr(line, " : BOOTFB") != NULL &&
@@ -250,7 +250,7 @@ gpu_display(const char *sysroot, const char *iomem, struct gpu_fn *fn,
 	for (i = 0; i < n; i++)
 		fn[i].boot = disp != n &&
 		    gpu_same_slot(fn[disp].addr, fn[i].addr);
-	return (disp != n ? 0 : -1);
+	return (disp != n ? (int)disp : -1);
 }
 
 int
@@ -264,4 +264,350 @@ gpu_is_held(const char *sysroot, const struct gpu_fn *f)
 	return (sys_line(dir, "driver_override", ov, sizeof(ov)) == 0 &&
 	    strcmp(ov, "pci-stub") == 0 && (f->drv[0] == '\0' ||
 	    strcmp(f->drv, "pci-stub") == 0));
+}
+
+/*
+ * The kernel's lists (include/drm/intel/pciids.h), held to it by
+ * check-gpu-ids.
+ */
+static const uint16_t	ids_tgl[] = {	/* INTEL_TGL_IDS */
+	0x9a60, 0x9a68, 0x9a70, 0x9a40, 0x9a49, 0x9a59, 0x9a78, 0x9ac0,
+	0x9ac9, 0x9ad9, 0x9af8
+};
+static const uint16_t	ids_rkl[] = {	/* INTEL_RKL_IDS */
+	0x4c80, 0x4c8a, 0x4c8b, 0x4c8c, 0x4c90, 0x4c9a
+};
+static const uint16_t	ids_mtl[] = {	/* INTEL_MTL_IDS */
+	0x7d40, 0x7d45, 0x7d55, 0x7d60, 0x7dd5
+};
+/* INTEL_LNL_IDS (the first IDS_LNL), then INTEL_BMG_IDS. */
+#define IDS_LNL		3
+static const uint16_t	ids_xe2[] = {
+	0x6420, 0x64a0, 0x64b0,
+	0xe202, 0xe209, 0xe20b, 0xe20c, 0xe20d, 0xe210, 0xe211, 0xe212,
+	0xe216, 0xe220, 0xe221, 0xe222, 0xe223
+};
+/* The measured card, read back from its sysfs: the RTX 2000 Ada. */
+static const uint16_t	ids_ada[] = { 0x28b8 };
+
+#define NITEMS(a)	(sizeof(a) / sizeof((a)[0]))
+#define IDS(a)		(a), NITEMS(a), 0, 0
+#define RANGE(lo, hi)	NULL, 0, (lo), (hi)
+#define ANYID		RANGE(0, 0xffff)
+
+const struct gpu_idlist	gpu_idlists[] = {
+	{ "INTEL_TGL_IDS", ids_tgl, NITEMS(ids_tgl) },
+	{ "INTEL_RKL_IDS", ids_rkl, NITEMS(ids_rkl) },
+	{ "INTEL_MTL_IDS", ids_mtl, NITEMS(ids_mtl) },
+	{ "INTEL_LNL_IDS", ids_xe2, IDS_LNL },
+	{ "INTEL_BMG_IDS", ids_xe2 + IDS_LNL, NITEMS(ids_xe2) - IDS_LNL },
+};
+const size_t	gpu_nidlists = sizeof(gpu_idlists) / sizeof(gpu_idlists[0]);
+
+const char *const	gpu_drv_held[] = { "", NULL };
+static const char *const	drv_i915[] = { "i915", NULL };
+static const char *const	drv_xe[] = { "xe", NULL };
+static const char *const	drv_intel[] = { "i915", "xe", NULL };
+static const char *const	drv_nvidia[] = { "nvidia", "nouveau", NULL };
+static const char *const	drv_amd[] = { "amdgpu", "radeon", NULL };
+
+/*
+ * doc/gpu.md's table, row for row (test_helper_wire's table_doc_cases
+ * holds the two together).  An allowlist: only a GPU_ALLOWED row gives a path.
+ */
+const struct gpu_row	gpu_rows[] = {
+	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
+	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
+	    "one VM with dom0, 1080p and 4K; hang test" },
+	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_VENUS,
+	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
+	    "one VM with dom0" },
+	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_NCTX,
+	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
+	    "one VM with dom0; three VMs; two screens; hang test" },
+	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_VENUS,
+	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
+	    "one VM with dom0" },
+	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
+	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
+	    "one VM with dom0; three VMs; hang test" },
+	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_NCTX,
+	    GPU_EXCLUDED, "Intel Meteor Lake, display GPU",
+	    "GPU hangs (below)" },
+	{ PCI_VENDOR_INTEL, ANYID, GPU_DISPLAY, drv_intel, GPU_SRIOV,
+	    GPU_IMPOSSIBLE, "Any Intel, SR-IOV",
+	    "`PCI_IOV` is off in the kernel; on Tiger Lake it also failed "
+	    "(below)" },
+	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_NCTX,
+	    GPU_EXCLUDED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
+	    "display GPU", "not in Mesa or virglrenderer" },
+	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_VENUS,
+	    GPU_UNMEASURED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
+	    "display GPU", "not measured" },
+	{ PCI_VENDOR_NVIDIA, ANYID, GPU_DISPLAY, drv_nvidia,
+	    GPU_NCTX | GPU_VENUS, GPU_EXCLUDED, "Nvidia, display GPU",
+	    "no native context; Venus refused (below)" },
+	{ PCI_VENDOR_AMD, ANYID, GPU_DISPLAY, drv_amd,
+	    GPU_NCTX | GPU_VENUS | GPU_VFIO, GPU_DEFERRED,
+	    "AMD, display GPU", "" },
+	{ PCI_VENDOR_NVIDIA, IDS(ids_ada), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_ALLOWED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
+	    "the display GPU", "rendering only and with dom0, 1080p and 4K; "
+	    "hang test on the 5060 Ti only" },
+	{ PCI_VENDOR_NVIDIA, RANGE(GPU_NV_TURING_FIRST, 0xffff), GPU_SECOND,
+	    GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
+	    "Other Nvidia Turing and later, discrete, PCIe",
+	    "not measured on PCIe; a row per measured card" },
+	{ GPU_VENDOR_ANY, ANYID, GPU_EXTERNAL, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_DEFERRED, "Any GPU on Thunderbolt",
+	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only" },
+	{ GPU_VENDOR_ANY, ANYID, GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_UNMEASURED, "Any onboard GPU, not the display GPU",
+	    "not measured; an Intel onboard GPU always fails the gate "
+	    "(relaxable reserved region)" },
+	{ PCI_VENDOR_NVIDIA, RANGE(0, GPU_NV_TURING_FIRST - 1), GPU_SECOND,
+	    GPU_DRV_HELD, GPU_VFIO, GPU_EXCLUDED,
+	    "Nvidia before Turing, discrete",
+	    "its firmware updates are not signed (below)" },
+	{ GPU_VENDOR_ANY, ANYID, GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_UNMEASURED, "Any other discrete GPU (AMD, Intel Arc)",
+	    "not measured; firmware signing not checked" },
+};
+const size_t	gpu_nrows = sizeof(gpu_rows) / sizeof(gpu_rows[0]);
+
+int
+gpu_path_slot(uint8_t path)
+{
+	switch (path) {
+	case GPU_NCTX:
+		return (0);
+	case GPU_VENUS:
+		return (1);
+	case GPU_VFIO:
+		return (2);
+	case GPU_SRIOV:
+		return (3);
+	}
+	return (-1);
+}
+
+const char *
+gpu_path_words(size_t slot)
+{
+	static const char *const	w[GPU_PATHS] = {
+		"native context", "Venus", "VFIO", "SR-IOV"
+	};
+
+	return (slot < GPU_PATHS ? w[slot] : "?");
+}
+
+const char *
+gpu_state_words(uint8_t state)
+{
+	switch (state) {
+	case GPU_ALLOWED:
+		return ("allowed");
+	case GPU_EXCLUDED:
+		return ("excluded");
+	case GPU_IMPOSSIBLE:
+		return ("impossible");
+	case GPU_UNMEASURED:
+		return ("none");
+	case GPU_DEFERRED:
+		return ("deferred");
+	}
+	return ("?");
+}
+
+/* Does row r match f, sitting where? */
+static int
+gpu_row_match(const struct gpu_row *r, const struct gpu_fn *f, int where)
+{
+	size_t	i;
+	int	id = 0;
+
+	if (r->where != where || (r->vendor != GPU_VENDOR_ANY &&
+	    r->vendor != f->vendor))
+		return (0);
+	if (r->ids != NULL) {
+		for (i = 0; i < r->nids && !id; i++)
+			id = r->ids[i] == f->device;
+	} else
+		id = f->device >= r->lo && f->device <= r->hi;
+	if (!id)
+		return (0);
+	for (i = 0; r->drv != NULL && r->drv[i] != NULL; i++)
+		if (strcmp(r->drv[i], f->drv) == 0)
+			return (1);
+	return (0);
+}
+
+/* Keep fn[i] as the box's next GPU, or count it past GPU_MAX. */
+static void
+gpu_box_keep(const char *sysroot, struct gpu_box *box, size_t i)
+{
+	struct gpu_one	*g;
+	char		 dir[PATH_MAX], v[32];
+
+	if (box->ng == GPU_MAX) {
+		box->more++;
+		return;
+	}
+	g = &box->g[box->ng++];
+	g->fi = i;
+	g->first = GPU_GATE_NOT_RUN;
+	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
+	    box->fn[i].addr) < (int)sizeof(dir) &&
+	    sys_line(dir, "removable", v, sizeof(v)) == 0 &&
+	    strcmp(v, "removable") == 0)
+		g->where = GPU_EXTERNAL;
+}
+
+int
+gpu_box_read(const char *sysroot, const char *iomem, struct gpu_box *box)
+{
+	size_t	i;
+
+	memset(box, 0, sizeof(*box));
+	box->disp = -1;
+	if ((box->fn = gpu_scan(sysroot, &box->n)) == NULL) {
+		box->box = GPU_BOX_SCAN_FAILED;
+		return (-1);
+	}
+	box->disp = gpu_display(sysroot, iomem, box->fn, box->n);
+	box->box = box->disp >= 0 ? GPU_BOX_READ : GPU_BOX_NO_DISPLAY;
+	if (box->disp >= 0)
+		gpu_box_keep(sysroot, box, (size_t)box->disp);
+	for (i = 0; i < box->n; i++)
+		if (gpu_is_gpu(&box->fn[i]) && (int)i != box->disp)
+			gpu_box_keep(sysroot, box, i);
+	return (0);
+}
+
+void
+gpu_box_rows(struct gpu_box *box)
+{
+	static const uint8_t	 path[GPU_PATHS] = {
+		GPU_NCTX, GPU_VENUS, GPU_VFIO, GPU_SRIOV
+	};
+	struct gpu_one		*g;
+	const struct gpu_fn	*f;
+	size_t			 i, p, r;
+
+	for (i = 0; i < box->ng; i++) {
+		g = &box->g[i];
+		f = &box->fn[g->fi];
+		if (g->where != GPU_EXTERNAL)
+			g->where = (int)g->fi == box->disp ? GPU_DISPLAY :
+			    f->parent == GPU_PARENT_ROOT ? GPU_ONBOARD :
+			    GPU_SECOND;
+		for (p = 0; p < GPU_PATHS; p++) {
+			g->row[p] = NULL;
+			for (r = 0; r < gpu_nrows && g->row[p] == NULL; r++)
+				if ((gpu_rows[r].paths & path[p]) &&
+				    gpu_row_match(&gpu_rows[r], f, g->where))
+					g->row[p] = &gpu_rows[r];
+		}
+	}
+}
+
+void
+gpu_box_free(struct gpu_box *box)
+{
+	free(box->fn);
+	memset(box, 0, sizeof(*box));
+	box->disp = -1;
+}
+
+/* The lowest bit set in m, 1 to 15; 0 for none. */
+static uint8_t
+gpu_low_bit(uint16_t m)
+{
+	uint8_t	b;
+
+	for (b = 1; b < 16; b++)
+		if (m & (1U << b))
+			return (b);
+	return (0);
+}
+
+/* Whether path p of g has an allowed row. */
+static const struct gpu_row *
+gpu_allowed(const struct gpu_one *g, uint8_t p)
+{
+	int			 s = gpu_path_slot(p);
+	const struct gpu_row	*r = s >= 0 ? g->row[s] : NULL;
+
+	return (r != NULL && r->state == GPU_ALLOWED ? r : NULL);
+}
+
+/* The named GPU: given whole, or why not (pick->fell). */
+static void
+gpu_tree_named(const struct gpu_box *box, const char *name,
+    const struct gpu_attach *at, struct gpu_pick *pick)
+{
+	const struct gpu_one	*g = NULL;
+	const struct gpu_row	*r;
+	uint16_t		 bad, open;
+	size_t			 i;
+
+	for (i = 0; i < box->ng && g == NULL; i++)
+		if (strcmp(box->fn[box->g[i].fi].addr, name) == 0)
+			g = &box->g[i];
+	if (g == NULL) {
+		pick->fell = GPU_FELL_ABSENT;
+		return;
+	}
+	if (!box->fn[g->fi].held) {
+		pick->fell = GPU_FELL_NOT_HELD;
+		return;
+	}
+	if ((r = gpu_allowed(g, GPU_VFIO)) == NULL) {
+		pick->fell = GPU_FELL_NO_ROW;
+		return;
+	}
+	if (g->first == GPU_GATE_NOT_RUN) {
+		pick->fell = GPU_FELL_NOT_RUN;
+		return;
+	}
+	bad = (g->fails | (at != NULL ? at->refused : 0)) & GPU_CHECKS;
+	open = g->unproven & ~(at != NULL ? at->proven : 0) & GPU_CHECKS;
+	if (bad != 0)
+		pick->fell = gpu_low_bit(bad);
+	else if (open != 0)
+		pick->fell = GPU_FELL_UNPROVEN | gpu_low_bit(open);
+	else {
+		pick->path = GPU_VFIO;
+		pick->row = r;
+	}
+}
+
+void
+gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
+    const struct gpu_attach *at, struct gpu_pick *pick)
+{
+	const struct gpu_one	*disp = NULL;
+	size_t			 i;
+
+	memset(pick, 0, sizeof(*pick));
+	pick->path = GPU_NONE;
+	if (box->box != GPU_BOX_READ) {
+		if (vm->gpu != NULL)
+			pick->fell = GPU_FELL_NO_BOX;
+		return;
+	}
+	if (vm->gpu != NULL) {
+		gpu_tree_named(box, vm->gpu, at, pick);
+		if (pick->path == GPU_VFIO)
+			return;
+	}
+	for (i = 0; i < box->ng && disp == NULL; i++)
+		if ((int)box->g[i].fi == box->disp)
+			disp = &box->g[i];
+	if (disp == NULL)
+		return;
+	if (vm->nctx && (pick->row = gpu_allowed(disp, GPU_NCTX)) != NULL)
+		pick->path = GPU_NCTX;
+	else if ((pick->row = gpu_allowed(disp, GPU_VENUS)) != NULL)
+		pick->path = GPU_VENUS;
 }

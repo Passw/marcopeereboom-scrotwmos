@@ -285,6 +285,9 @@ int	device_stamp_keep(const char *sysroot, const char *name,
 	    uint32_t mode);
 int	device_shut(const char *sysroot);
 int	device_gpu_hold(const char *sysroot, const char *iomem);
+/* The box device_gpu_hold kept: GPU_BOX_NOT_PID1 until it runs. */
+struct gpu_box;
+const struct gpu_box	*device_gpu_box(void);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,
 	    uint32_t mode);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);

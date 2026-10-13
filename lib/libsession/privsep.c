@@ -2097,15 +2097,60 @@ gpu_hold_slots(const char *sysroot, struct gpu_fn *fn, size_t n)
 	}
 }
 
+/*
+ * The box device_gpu_hold read, kept for the monitor: PID 1 is the
+ * monitor after the fork on dom0, so it needs no second scan.  A dev run
+ * never holds: GPU_BOX_NOT_PID1.
+ */
+static struct gpu_box	gpu_box = { .disp = -1 };
+
+const struct gpu_box *
+device_gpu_box(void)
+{
+	return (&gpu_box);
+}
+
+/* Each GPU's rows said, one line a path: what it can give a VM. */
+static void
+gpu_report_rows(const struct gpu_box *box)
+{
+	const struct gpu_one	*g;
+	const struct gpu_row	*r;
+	size_t			 i, p;
+	int			 any, notrun;
+
+	for (i = 0; i < box->ng; i++) {
+		g = &box->g[i];
+		for (any = 0, p = 0; p < GPU_PATHS; p++) {
+			if ((r = g->row[p]) == NULL)
+				continue;
+			any = 1;
+			notrun = r->state == GPU_ALLOWED &&
+			    (int)p == gpu_path_slot(GPU_VFIO) &&
+			    g->first == GPU_GATE_NOT_RUN;
+			warnx("gpu: %s row '%s': %s %s%s",
+			    box->fn[g->fi].addr, r->gpu, gpu_path_words(p),
+			    gpu_state_words(r->state),
+			    notrun ? ", gate not run" : "");
+		}
+		if (!any)
+			warnx("gpu: %s no row: not in the table, no VM gets it",
+			    box->fn[g->fi].addr);
+	}
+	if (box->more != 0)
+		warnx("gpu: %zu more GPUs: no row, no VM gets them",
+		    box->more);
+}
+
 /* Each hold and release read back and said; the functions held. */
 static int
-gpu_report(const char *sysroot, struct gpu_fn *fn, size_t n, int disp,
-    int released)
+gpu_report(const char *sysroot, struct gpu_box *box, int released)
 {
-	size_t	i;
-	int	held = 0;
+	struct gpu_fn	*fn = box->fn;
+	size_t		 i;
+	int		 held = 0, found = box->disp >= 0;
 
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < box->n; i++) {
 		if (fn[i].held) {
 			if (gpu_is_held(sysroot, &fn[i])) {
 				warnx("gpu: %s held", fn[i].addr);
@@ -2116,18 +2161,20 @@ gpu_report(const char *sysroot, struct gpu_fn *fn, size_t n, int disp,
 			}
 			continue;
 		}
-		if (!gpu_is_gpu(&fn[i]) || (disp == 0 && !fn[i].boot))
+		if (!gpu_is_gpu(&fn[i]) || (found && !fn[i].boot))
 			continue;
 		if (!released || fn[i].drv[0] == '\0' ||
 		    strcmp(fn[i].drv, "pci-stub") == 0)
 			warnx("gpu: %s %s has no driver of its own", fn[i].addr,
-			    disp == 0 ? "the display GPU" : "a GPU");
+			    found ? "the display GPU" : "a GPU");
 		else
 			warnx("gpu: %s on %s", fn[i].addr, fn[i].drv);
 	}
-	if (disp != 0)
+	if (!found)
 		warnx("gpu: no display GPU found: nothing held, no VM gets "
 		    "a GPU");
+	else
+		gpu_report_rows(box);
 	return (held);
 }
 
@@ -2143,38 +2190,42 @@ gpu_report(const char *sysroot, struct gpu_fn *fn, size_t n, int disp,
  * vendor's, which keep their drivers).  No display GPU found: every GPU
  * released, nothing held.  No pci-stub (a kernel that holds none):
  * nothing written.  The ids not removed: nothing released (it would go
- * back to pci-stub).  Returns the functions held, read back, or -1 when
- * the PCI devices cannot be read.
+ * back to pci-stub).  Each GPU's table rows are matched after the
+ * release, on the drivers then bound, and the box kept.  Returns the
+ * functions held, read back, or -1 when the PCI devices cannot be read.
  */
 int
 device_gpu_hold(const char *sysroot, const char *iomem)
 {
+	struct gpu_box	*box = &gpu_box;
 	struct gpu_fn	*fn;
 	struct stat	 st;
 	char		 p[PATH_MAX];
-	size_t		 n, i;
-	int		 disp, released, held;
+	size_t		 i;
+	int		 found, released;
 
+	gpu_box_free(box);
+	box->box = GPU_BOX_NO_STUB;
 	if (snprintf(p, sizeof(p), "%s/bus/pci/drivers/pci-stub", sysroot) >=
 	    (int)sizeof(p) || stat(p, &st) != 0)
 		return (0);
-	if ((fn = gpu_scan(sysroot, &n)) == NULL) {
+	if (gpu_box_read(sysroot, iomem, box) != 0) {
 		warn("gpu: the PCI devices");
 		return (-1);
 	}
-	disp = gpu_display(sysroot, iomem, fn, n);
+	fn = box->fn;
+	found = box->disp >= 0;
 	released = device_write(sysroot, "bus/pci/drivers/pci-stub/remove_id",
 	    GPU_STUB_DISPLAY) == 0 && device_write(sysroot,
 	    "bus/pci/drivers/pci-stub/remove_id", GPU_STUB_ACCEL) == 0;
-	if (disp == 0)
-		gpu_hold_slots(sysroot, fn, n);
-	for (i = 0; released && i < n; i++)
-		if (gpu_is_gpu(&fn[i]) && (disp != 0 || fn[i].boot) &&
+	if (found)
+		gpu_hold_slots(sysroot, fn, box->n);
+	for (i = 0; released && i < box->n; i++)
+		if (gpu_is_gpu(&fn[i]) && (!found || fn[i].boot) &&
 		    strcmp(fn[i].drv, "pci-stub") == 0)
 			gpu_release_fn(sysroot, &fn[i]);
-	held = gpu_report(sysroot, fn, n, disp, released);
-	free(fn);
-	return (held);
+	gpu_box_rows(box);
+	return (gpu_report(sysroot, box, released));
 }
 
 /*

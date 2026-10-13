@@ -1035,7 +1035,7 @@ $(OK)/test_driver: $(B)/test_driver $(BUILD_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) | $(OK)
+$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) ../doc/gpu.md | $(OK)
 	@echo "=== Running helper wire tests ==="
 	@$(B)/test_helper_wire
 	@echo ""

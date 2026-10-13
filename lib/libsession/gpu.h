@@ -27,6 +27,7 @@
 
 #include <limits.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* gpu_fn's parent when it is not an index. */
 #define GPU_PARENT_ROOT		-1	/* on a host bridge's root bus */
@@ -64,7 +65,7 @@ struct gpu_fn	*gpu_scan(const char *sysroot, size_t *n);
 /*
  * The display GPU: the function whose BAR holds the firmware framebuffer
  * (iomem's BOOTFB, iomem being /proc/iomem), else the boot VGA device;
- * every function in its slot marked boot.  0 when found, -1 when none.
+ * every function in its slot marked boot.  Its index, or -1 for none.
  */
 int	gpu_display(const char *sysroot, const char *iomem, struct gpu_fn *fn,
 	    size_t n);
@@ -73,5 +74,147 @@ int	gpu_display(const char *sysroot, const char *iomem, struct gpu_fn *fn,
  * pci-stub has it.  1 or 0.
  */
 int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
+
+/* The vendors the table names. */
+#define PCI_VENDOR_INTEL	0x8086
+#define PCI_VENDOR_NVIDIA	0x10de
+#define PCI_VENDOR_AMD		0x1002
+#define GPU_VENDOR_ANY		0xffff	/* a row's: never a real vendor */
+/* Nvidia's first Turing device id (TU102 is 0x1e02, pci.ids). */
+#define GPU_NV_TURING_FIRST	0x1e00
+
+/* Where a GPU sits: a row's key, matched first. */
+#define GPU_EXTERNAL		1	/* on Thunderbolt */
+#define GPU_DISPLAY		2	/* the display GPU */
+#define GPU_ONBOARD		3	/* held, on a root bus */
+#define GPU_SECOND		4	/* held, behind a bridge */
+
+/* The paths, a set in a row; one in a pick. */
+#define GPU_NONE		0x00	/* the guest draws with its CPU */
+#define GPU_NCTX		0x01	/* native context */
+#define GPU_VENUS		0x02
+#define GPU_VFIO		0x04	/* the whole GPU */
+#define GPU_SRIOV		0x08	/* the tree never gives it */
+#define GPU_PATHS		4	/* a GPU's rows, one per path */
+
+/* A row's state (doc/gpu.md, "The GPU table"). */
+#define GPU_ALLOWED		1	/* measured, and on */
+#define GPU_EXCLUDED		2	/* measured or ruled, and refused */
+#define GPU_IMPOSSIBLE		3	/* the kernel cannot do it */
+#define GPU_UNMEASURED		4	/* "none": not measured, so off */
+#define GPU_DEFERRED		5	/* out of scope for now */
+
+/* A held row's driver list: the empty driver a held GPU reads. */
+extern const char *const	gpu_drv_held[];
+#define GPU_DRV_HELD		gpu_drv_held
+
+/*
+ * One row of doc/gpu.md's table.  It matches a GPU by where it sits,
+ * its vendor, its device id (ids, nids of them, no sentinel; else lo to
+ * hi) and the driver bound (drv, NULL-terminated; every row has one).
+ */
+struct gpu_row {
+	uint16_t		 vendor;	/* PCI_VENDOR_*, or ANY */
+	const uint16_t		*ids;		/* exact device ids, or NULL */
+	size_t			 nids;
+	uint16_t		 lo, hi;	/* else a device id range */
+	uint8_t			 where;		/* GPU_DISPLAY, ... */
+	const char *const	*drv;
+	uint8_t			 paths;		/* GPU_NCTX | GPU_VENUS ... */
+	uint8_t			 state;		/* GPU_ALLOWED, ... */
+	const char		*gpu;		/* the doc's GPU column */
+	const char		*why;		/* the doc's measured column */
+};
+extern const struct gpu_row	gpu_rows[];
+extern const size_t		gpu_nrows;
+
+/* An id list copied from the kernel's macro, for check-gpu-ids. */
+struct gpu_idlist {
+	const char	*macro;		/* "INTEL_TGL_IDS" */
+	const uint16_t	*ids;
+	size_t		 nids;
+};
+extern const struct gpu_idlist	gpu_idlists[];
+extern const size_t		gpu_nidlists;
+
+/* The box's verdict: every code but GPU_BOX_READ gives no VM a GPU. */
+#define GPU_BOX_NOT_PID1	0	/* the hold never ran: a dev run */
+#define GPU_BOX_NO_STUB		1	/* no pci-stub: GPUs not held */
+#define GPU_BOX_SCAN_FAILED	2	/* the PCI devices unreadable */
+#define GPU_BOX_NO_DISPLAY	3	/* no display GPU found */
+#define GPU_BOX_READ		4	/* GPUs read */
+
+#define GPU_MAX			16
+#define GPU_GATE_NOT_RUN	255	/* first: the gate has not run */
+/* The gate's checks, bits 1 to 8 of fails and unproven; bit 0 is none. */
+#define GPU_CHECKS		0x01fe
+
+/* One GPU of the box. */
+struct gpu_one {
+	size_t			 fi;		/* its index in box->fn[] */
+	uint8_t			 where;		/* GPU_EXTERNAL, ... */
+	const struct gpu_row	*row[GPU_PATHS];	/* per path, or NULL */
+	uint16_t		 fails;		/* bit N: check N failed */
+	uint16_t		 unproven;	/* bit N: check N not proven */
+	uint8_t			 first;		/* lowest failed, 0, NOT_RUN */
+};
+
+/* The box's GPUs. */
+struct gpu_box {
+	struct gpu_fn	*fn;
+	size_t		 n;
+	int		 disp;		/* the display GPU's fn index, -1 */
+	int		 box;		/* GPU_BOX_* */
+	struct gpu_one	 g[GPU_MAX];
+	size_t		 ng, more;	/* GPUs kept; GPUs past GPU_MAX */
+};
+
+/*
+ * The box under sysroot: the scan, the display GPU (iomem's framebuffer,
+ * or boot_vga's when iomem is NULL), and each GPU, the display first,
+ * GPU_EXTERNAL when its removable reads "removable".  0, or -1 with
+ * box->box GPU_BOX_SCAN_FAILED.  Plain attributes only.
+ */
+int	gpu_box_read(const char *sysroot, const char *iomem,
+	    struct gpu_box *box);
+/* Each GPU's where and its row per path, on drv as now read.  Pure. */
+void	gpu_box_rows(struct gpu_box *box);
+void	gpu_box_free(struct gpu_box *box);
+/* A path's row slot, 0 to GPU_PATHS - 1, for one GPU_* path bit. */
+int	gpu_path_slot(uint8_t path);
+/* A row slot's path in doc/gpu.md's words: "native context", ... */
+const char	*gpu_path_words(size_t slot);
+/* A state in doc/gpu.md's words: "allowed", ..., "none". */
+const char	*gpu_state_words(uint8_t state);
+
+/* Why a named GPU was not given (gpu_pick's fell). */
+#define GPU_FELL_UNPROVEN	0x10	/* | N: check N unproven */
+#define GPU_FELL_NOT_RUN	0x20	/* the gate has not run */
+#define GPU_FELL_ABSENT		0x21	/* no such GPU */
+#define GPU_FELL_NOT_HELD	0x22
+#define GPU_FELL_NO_ROW		0x23	/* no allowed VFIO row */
+#define GPU_FELL_NO_BOX		0x24	/* the box is not GPU_BOX_READ */
+
+/* A VM, from dom0's VM config, never from the guest. */
+struct gpu_vm {
+	const char	*gpu;		/* the held GPU named for it, or NULL */
+	int		 nctx;		/* its image has native-context Mesa */
+};
+/* The monitor's results at attach; NULL before. */
+struct gpu_attach {
+	uint16_t	proven;		/* bit N: check N proven at attach */
+	uint16_t	refused;	/* bit N: check N refused at attach */
+};
+struct gpu_pick {
+	uint8_t			 path;	/* GPU_VFIO, NCTX, VENUS, NONE */
+	uint8_t			 fell;	/* why a named GPU was not given */
+	const struct gpu_row	*row;
+};
+/*
+ * doc/gpu.md's tree for one VM: the whole GPU, native context, Venus,
+ * none.  No I/O.
+ */
+void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
+	    const struct gpu_attach *at, struct gpu_pick *pick);
 
 #endif /* _GPU_H_ */

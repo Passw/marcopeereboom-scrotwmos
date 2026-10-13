@@ -407,6 +407,18 @@ check-power-off: libcompat libsession
 check-gpu-hold: $(KSRC)/Makefile libsession libkeys libcompat
 	sh regress/test_gpu_hold_boot.sh $(KSRC) $(KOUT)/gpuhold $(BUILDDIR)
 
+# gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
+# kernel's source only, no kernel build.
+check-gpu-ids: $(KSRC)/Makefile libsession libcompat
+	mkdir -p $(BUILDDIR)/regress
+	$(CC) -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
+	    -Wmissing-prototypes -I. \
+	    -DPCIIDS='"$(KSRC)/include/drm/intel/pciids.h"' \
+	    -o $(BUILDDIR)/regress/check_gpu_ids \
+	    regress/check_gpu_ids.c $(BUILDDIR)/lib/libsession/libsession.a \
+	    $(BUILDDIR)/lib/libcompat/libcompat.a
+	$(BUILDDIR)/regress/check_gpu_ids
+
 # The device models under ThreadSanitizer: needs clang (regress/Makefile).
 check-tsan:
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-tsan
@@ -1146,7 +1158,7 @@ check-appliance: media
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-tsan check-build check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-switch check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+check-all: all vmm test check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-switch check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
@@ -1163,4 +1175,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-gpu-ids libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
