@@ -52,7 +52,7 @@ endif
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libsession
 
-SRCS = alert.c session.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_trunk.c net_agent.c mon_async.c mon_sync.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c swap_part.c net_dhcp.c net_dns.c net_ntp.c net_time.c
+SRCS = alert.c session.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_trunk.c net_agent.c mon_async.c mon_sync.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c swap_part.c sysfs.c net_dhcp.c net_dns.c net_ntp.c net_time.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
 OBJS += $(B)/sha256.o

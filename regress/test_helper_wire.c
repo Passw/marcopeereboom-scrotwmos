@@ -24,6 +24,7 @@
 #define _DEFAULT_SOURCE	/* mkdtemp, symlink */
 
 #include "lib/libsession/alert.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/privsep.h"
 
@@ -2711,11 +2712,32 @@ gpu_root(char *r, char *iomem, size_t len)
 	    fake_sys(r, "iomem", "") ? -1 : 0);
 }
 
+/* The index of addr in fn, n for none. */
+static size_t
+gpu_find(const struct gpu_fn *fn, size_t n, const char *addr)
+{
+	size_t	j;
+
+	for (j = 0; j < n && strcmp(fn[j].addr, addr) != 0; j++)
+		;
+	return (j);
+}
+
 static void
 gpu_cases(void)
 {
-	char	r[96], io[96], rel[PATH_MAX];
-	int	i, ok;
+	const char	*topo[][3] = {
+		{ "pci0000:00/0000:00:01.0", "0000:00:01.0", "0x060400" },
+		{ "pci0000:00/0000:00:01.0/0000:01:00.0", "0000:01:00.0",
+		    "0x030000" },
+		{ "pci10000:e1/10000:e1:00.0", "10000:e1:00.0", "0x010802" },
+		{ NULL, NULL, NULL }
+	};
+	struct gpu_fn	*fn;
+	char		 r[96], io[96], rel[PATH_MAX];
+	char		 tgt[PATH_MAX], lnk[PATH_MAX];
+	size_t		 n, j;
+	int		 i, ok;
 
 	/* The boot VGA device, a dGPU with its audio and USB-C, a NIC. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
@@ -2849,6 +2871,64 @@ gpu_cases(void)
 	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "",
 	    "no pci-stub: nothing written");
 	PASS("gpu: no pci-stub, nothing written");
+
+	/* A function whose class cannot be read: kept, never held. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_pci(r, "0000:00:02.0", "0x030000", "0x8086", "1", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.0", "0x030000", "0x10de", "0", "pci-stub",
+	    NOBAR) == 0 &&
+	    fake_pci(r, "0000:01:00.1", "0x040300", "0x10de", "",
+	    "snd_hda_intel", NOBAR) == 0, "a box with a classless function");
+	(void)snprintf(rel, sizeof(rel),
+	    "%s/bus/pci/devices/0000:01:00.1/class", r);
+	ASSERT(unlink(rel) == 0, "its audio's class removed");
+	ASSERT((fn = gpu_scan(r, &n)) != NULL && n == 3, "all three scanned");
+	j = gpu_find(fn, n, "0000:01:00.1");
+	ASSERT(j < n && !fn[j].cls_ok && !gpu_is_gpu(&fn[j]) &&
+	    fn[j].vendor == 0x10de && fn[j].group == -1 &&
+	    fn[j].parent == GPU_PARENT_UNKNOWN,
+	    "the classless one: kept, cls_ok 0, no group, no parent found");
+	free(fn);
+	ASSERT(device_gpu_hold(r, io) == 1, "only the dGPU held");
+	ASSERT_STR(pci_got(r, "0000:01:00.1", "driver_override"), "",
+	    "the classless one: not held");
+	PASS("gpu: a function with no class read, kept and not held");
+
+	/*
+	 * The topology: a port and its GPU on a root bus, a disk on a VMD
+	 * root bus numbered e1, the GPU in IOMMU group 7.
+	 */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/7/type", "DMA") == 0 &&
+	    fake_sys(r, "bus/pci/devices", NULL) == 0, "a tree box");
+	for (ok = 1, i = 0; ok && topo[i][0] != NULL; i++) {
+		(void)snprintf(rel, sizeof(rel), "devices/%s/class",
+		    topo[i][0]);
+		(void)snprintf(tgt, sizeof(tgt), "%s/bus/pci/devices/%s", r,
+		    topo[i][1]);
+		(void)snprintf(lnk, sizeof(lnk), "../../../devices/%s",
+		    topo[i][0]);
+		ok = fake_sys(r, rel, topo[i][2]) == 0 &&
+		    symlink(lnk, tgt) == 0;
+	}
+	(void)snprintf(tgt, sizeof(tgt), "%s/devices/%s/iommu_group", r,
+	    topo[1][0]);
+	ASSERT(ok && symlink("../../../../kernel/iommu_groups/7", tgt) == 0,
+	    "a tree box's functions");
+	ASSERT((fn = gpu_scan(r, &n)) != NULL && n == 3, "all three scanned");
+	j = gpu_find(fn, n, "0000:01:00.0");
+	ASSERT(j < n && fn[j].parent >= 0 && (size_t)fn[j].parent < n &&
+	    strcmp(fn[fn[j].parent].addr, "0000:00:01.0") == 0 &&
+	    fn[j].group == 7, "the GPU: its port's index, group 7");
+	j = gpu_find(fn, n, "0000:00:01.0");
+	ASSERT(j < n && fn[j].parent == GPU_PARENT_ROOT && fn[j].group == -1,
+	    "the port: on the root bus, no group");
+	j = gpu_find(fn, n, "10000:e1:00.0");
+	ASSERT(j < n && fn[j].parent == GPU_PARENT_ROOT,
+	    "the VMD disk: on a root bus, though it is not 00");
+	free(fn);
+	PASS("gpu: the scan's parents and groups, from the tree");
 
 	/* More functions than one read: none dropped. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0, "a big box");

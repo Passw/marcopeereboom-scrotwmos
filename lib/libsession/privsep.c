@@ -36,6 +36,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -48,6 +49,7 @@
 #include "lib/libsession/net_uplink.h"
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/swap_part.h"
+#include "lib/libsession/sysfs.h"
 #include "lib/libkeys/keys.h"
 #include "lib/libdigest/sha256.h"
 
@@ -2023,213 +2025,11 @@ monitor_fan_list(const char *dir, const char *pre, const char *suf,
 	return (k);
 }
 
-/*
- * A sysfs file's first line under dir, its newline cut, into buf (empty
- * when there is none): 0, or -1.
- */
-static int
-monitor_fan_line(const char *dir, const char *file, char *buf, size_t len)
-{
-	char	path[PATH_MAX];
-	FILE	*fp;
-
-	buf[0] = '\0';
-	if (snprintf(path, sizeof(path), "%s/%s", dir, file) >=
-	    (int)sizeof(path) || (fp = fopen(path, "re")) == NULL)
-		return (-1);
-	if (fgets(buf, (int)len, fp) == NULL)
-		buf[0] = '\0';
-	buf[strcspn(buf, "\n")] = '\0';
-	(void)fclose(fp);
-	return (0);
-}
-
-/* A PCI function, as device_gpu_hold sees it. */
-struct gpu_fn {
-	char		addr[16];	/* dddd:bb:dd.f */
-	unsigned int	vendor;
-	unsigned int	cls;		/* 24 bits */
-	int		boot;		/* in the display GPU's slot */
-	int		held;
-	char		drv[NAME_MAX + 1];	/* "" for none */
-};
-
-#define PCI_CLASS_DISPLAY	0x03		/* base classes */
-#define PCI_CLASS_ACCEL		0x12
-#define PCI_SUBCLASS_HDA	0x0403		/* base and subclass */
-#define PCI_CLASS_XHCI		0x0c0330	/* the whole class */
-#define PCI_CLASS_UCSI		0x0c8000
-#define PCI_CLASS_MASK		0xffffff	/* class, subclass, prog-if */
-#define GPU_SCAN_CAP0		64
 /* The ids the command line gave pci-stub, as remove_id takes them. */
 #define GPU_STUB_DISPLAY \
 	"ffffffff ffffffff ffffffff ffffffff 30000 ff0000"
 #define GPU_STUB_ACCEL \
 	"ffffffff ffffffff ffffffff ffffffff 120000 ff0000"
-
-static int
-gpu_is_gpu(const struct gpu_fn *f)
-{
-	return ((f->cls >> 16) == PCI_CLASS_DISPLAY ||
-	    (f->cls >> 16) == PCI_CLASS_ACCEL);
-}
-
-/* A function of gpu's card: its vendor's audio, USB-C or UCSI. */
-static int
-gpu_is_card_fn(const struct gpu_fn *gpu, const struct gpu_fn *f)
-{
-	return (f->vendor == gpu->vendor &&
-	    ((f->cls >> 8) == PCI_SUBCLASS_HDA || f->cls == PCI_CLASS_XHCI ||
-	    f->cls == PCI_CLASS_UCSI));
-}
-
-/* Same domain, bus and device: "dddd:bb:dd." */
-static int
-gpu_same_slot(const char *a, const char *b)
-{
-	const char	*dot = strrchr(a, '.');
-
-	return (dot != NULL && strncmp(a, b, dot - a + 1) == 0);
-}
-
-/* The driver bound to addr into drv, "" for none. */
-static void
-gpu_driver(const char *sysroot, const char *addr, char *drv, size_t len)
-{
-	char		 p[PATH_MAX], link[PATH_MAX];
-	const char	*slash;
-	ssize_t		 r;
-
-	drv[0] = '\0';
-	if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver", sysroot,
-	    addr) >= (int)sizeof(p) ||
-	    (r = readlink(p, link, sizeof(link) - 1)) <= 0)
-		return;
-	link[r] = '\0';
-	if ((slash = strrchr(link, '/')) != NULL)
-		(void)strlcpy(drv, slash + 1, len);
-}
-
-/* One function's class, vendor, boot_vga and driver into f. */
-static int
-gpu_read_fn(const char *sysroot, const char *addr, struct gpu_fn *f)
-{
-	char	dir[PATH_MAX], v[32];
-
-	memset(f, 0, sizeof(*f));
-	(void)strlcpy(f->addr, addr, sizeof(f->addr));
-	(void)snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
-	    addr);
-	if (monitor_fan_line(dir, "class", v, sizeof(v)) != 0)
-		return (-1);
-	f->cls = strtoul(v, NULL, 16) & PCI_CLASS_MASK;
-	if (monitor_fan_line(dir, "vendor", v, sizeof(v)) == 0)
-		f->vendor = strtoul(v, NULL, 16);
-	f->boot = monitor_fan_line(dir, "boot_vga", v, sizeof(v)) == 0 &&
-	    v[0] == '1';
-	gpu_driver(sysroot, addr, f->drv, sizeof(f->drv));
-	return (0);
-}
-
-/* Every PCI function under sysroot, *n of them; NULL when unreadable. */
-static struct gpu_fn *
-gpu_scan(const char *sysroot, size_t *n)
-{
-	struct gpu_fn	*fn = NULL, *more;
-	struct dirent	*de;
-	DIR		*d;
-	char		 dir[PATH_MAX];
-	size_t		 cap = 0;
-
-	*n = 0;
-	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices", sysroot) >=
-	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
-		return (NULL);
-	while ((de = readdir(d)) != NULL) {
-		if (de->d_name[0] == '.' ||
-		    strlen(de->d_name) >= sizeof(fn->addr))
-			continue;
-		if (*n == cap) {
-			cap = cap != 0 ? cap * 2 : GPU_SCAN_CAP0;
-			if ((more = reallocarray(fn, cap, sizeof(*fn))) ==
-			    NULL) {
-				free(fn);
-				(void)closedir(d);
-				return (NULL);
-			}
-			fn = more;
-		}
-		if (gpu_read_fn(sysroot, de->d_name, &fn[*n]) == 0)
-			(*n)++;
-	}
-	(void)closedir(d);
-	if (fn == NULL)
-		fn = calloc(1, sizeof(*fn));
-	return (fn);
-}
-
-/* Whether one of addr's BARs holds address a. */
-static int
-gpu_bar_holds(const char *sysroot, const char *addr, unsigned long long a)
-{
-	char			 p[PATH_MAX], line[128];
-	unsigned long long	 lo, hi, fl;
-	FILE			*f;
-	int			 hit = 0;
-
-	if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/resource",
-	    sysroot, addr) >= (int)sizeof(p) || (f = fopen(p, "re")) == NULL)
-		return (0);
-	while (!hit && fgets(line, sizeof(line), f) != NULL)
-		if (sscanf(line, "%llx %llx %llx", &lo, &hi, &fl) == 3 &&
-		    hi > lo && a >= lo && a <= hi)
-			hit = 1;
-	(void)fclose(f);
-	return (hit);
-}
-
-/* The firmware framebuffer's start (iomem's BOOTFB), 0 for none. */
-static unsigned long long
-gpu_bootfb(const char *iomem)
-{
-	char			 line[256];
-	unsigned long long	 start = 0;
-	FILE			*f;
-
-	if ((f = fopen(iomem, "re")) == NULL)
-		return (0);
-	while (fgets(line, sizeof(line), f) != NULL)
-		if (strstr(line, " : BOOTFB") != NULL &&
-		    sscanf(line, " %llx-", &start) == 1)
-			break;
-	(void)fclose(f);
-	return (start);
-}
-
-/*
- * The display GPU: the function whose BAR holds the firmware framebuffer,
- * else the boot VGA device; every function in its slot marked boot.  0
- * when found, -1 when none.
- */
-static int
-gpu_display(const char *sysroot, const char *iomem, struct gpu_fn *fn,
-    size_t n)
-{
-	unsigned long long	fb = gpu_bootfb(iomem);
-	size_t			i, disp = n;
-
-	for (i = 0; fb != 0 && i < n && disp == n; i++)
-		if (gpu_is_gpu(&fn[i]) && gpu_bar_holds(sysroot, fn[i].addr,
-		    fb))
-			disp = i;
-	for (i = 0; i < n && disp == n; i++)
-		if (gpu_is_gpu(&fn[i]) && fn[i].boot)
-			disp = i;
-	for (i = 0; i < n; i++)
-		fn[i].boot = disp != n &&
-		    gpu_same_slot(fn[disp].addr, fn[i].addr);
-	return (disp != n ? 0 : -1);
-}
 
 /*
  * Hold f: driver_override pci-stub, so no driver of dom0's can bind it,
@@ -2302,18 +2102,12 @@ static int
 gpu_report(const char *sysroot, struct gpu_fn *fn, size_t n, int disp,
     int released)
 {
-	char	dir[PATH_MAX], ov[32];
 	size_t	i;
 	int	held = 0;
 
 	for (i = 0; i < n; i++) {
 		if (fn[i].held) {
-			(void)snprintf(dir, sizeof(dir),
-			    "%s/bus/pci/devices/%s", sysroot, fn[i].addr);
-			if (monitor_fan_line(dir, "driver_override", ov,
-			    sizeof(ov)) == 0 && strcmp(ov, "pci-stub") == 0 &&
-			    (fn[i].drv[0] == '\0' ||
-			    strcmp(fn[i].drv, "pci-stub") == 0)) {
+			if (gpu_is_held(sysroot, &fn[i])) {
 				warnx("gpu: %s held", fn[i].addr);
 				held++;
 			} else {
@@ -2422,10 +2216,10 @@ monitor_fans(const char *sysroot, long long now, struct helper_fan_status *out)
 		if (nch == 0 && (nch = monitor_fan_list(fdir, "fan", "_input",
 		    ch, MONITOR_FAN_CHANS)) == 0)
 			continue;
-		if (monitor_fan_line(dir, "name", name, sizeof(name)) != 0)
-			(void)monitor_fan_line(fdir, "name", name,
+		if (sys_line(dir, "name", name, sizeof(name)) != 0)
+			(void)sys_line(fdir, "name", name,
 			    sizeof(name));
-		asleep = monitor_fan_line(fdir, "power/runtime_status", pm,
+		asleep = sys_line(fdir, "power/runtime_status", pm,
 		    sizeof(pm)) == 0 && strcmp(pm, "suspended") == 0;
 		for (j = 0; j < nch && out->n < HELPER_FANS; j++) {
 			if (ch[j] == 0)
@@ -2636,14 +2430,14 @@ monitor_firmware(const char *sysroot, const char *procroot,
 	/* The BIOS and the EC, as DMI has them. */
 	if (snprintf(dir, sizeof(dir), "%s/class/dmi/id", sysroot) <
 	    (int)sizeof(dir)) {
-		(void)monitor_fan_line(dir, "bios_version", a, sizeof(a));
-		(void)monitor_fan_line(dir, "bios_vendor", b, sizeof(b));
-		(void)monitor_fan_line(dir, "bios_date", c, sizeof(c));
+		(void)sys_line(dir, "bios_version", a, sizeof(a));
+		(void)sys_line(dir, "bios_vendor", b, sizeof(b));
+		(void)sys_line(dir, "bios_date", c, sizeof(c));
 		(void)snprintf(line, sizeof(line), "%s%s%s",
 		    monitor_fw_trim(b), b[0] != '\0' && c[0] != '\0' ? ", " :
 		    "", monitor_fw_trim(c));
 		monitor_fw_add(out, "bios", monitor_fw_trim(a), line);
-		(void)monitor_fan_line(dir, "ec_firmware_release", a,
+		(void)sys_line(dir, "ec_firmware_release", a,
 		    sizeof(a));
 		monitor_fw_add(out, "ec", monitor_fw_trim(a), "");
 	}
@@ -2670,7 +2464,7 @@ monitor_firmware(const char *sysroot, const char *procroot,
 	    (int)sizeof(dir) && (nv = monitor_fw_names(dir, "mei", &v)) > 0) {
 		if (snprintf(sub, sizeof(sub), "%s/%s", dir, v[0]->d_name) <
 		    (int)sizeof(sub) &&
-		    monitor_fan_line(sub, "fw_ver", a, sizeof(a)) == 0) {
+		    sys_line(sub, "fw_ver", a, sizeof(a)) == 0) {
 			p = (e = strchr(a, ':')) != NULL ? e + 1 : a;
 			monitor_fw_add(out, "intel me", monitor_fw_trim(p),
 			    "on, reads all memory: see F9");
@@ -2689,12 +2483,12 @@ monitor_firmware(const char *sysroot, const char *procroot,
 			if (snprintf(sub, sizeof(sub), "%s/%s", dir,
 			    v[k]->d_name) >= (int)sizeof(sub))
 				continue;
-			if (monitor_fan_line(sub, "bootloader_version", a,
+			if (sys_line(sub, "bootloader_version", a,
 			    sizeof(a)) == 0)
 				monitor_fw_add(out, "amd psp",
 				    monitor_fw_trim(a),
 				    "on, reads all memory: see F9");
-			if (monitor_fan_line(sub, "tee_version", a,
+			if (sys_line(sub, "tee_version", a,
 			    sizeof(a)) == 0)
 				monitor_fw_add(out, "amd psp tee",
 				    monitor_fw_trim(a), v[k]->d_name);
@@ -2714,7 +2508,7 @@ monitor_firmware(const char *sysroot, const char *procroot,
 				    v[k]->d_name) >= (int)sizeof(sub) ||
 				    snprintf(b, sizeof(b), "%s_fw_version",
 				    amd[j]) >= (int)sizeof(b) ||
-				    monitor_fan_line(sub, b, a, sizeof(a)) != 0)
+				    sys_line(sub, b, a, sizeof(a)) != 0)
 					continue;
 				(void)snprintf(c, sizeof(c), "amdgpu %s",
 				    amd[j]);
@@ -2737,7 +2531,7 @@ monitor_firmware(const char *sysroot, const char *procroot,
 		for (k = 0; k < nv; k++) {
 			if (snprintf(sub, sizeof(sub), "%s/%s", dir,
 			    v[k]->d_name) >= (int)sizeof(sub) ||
-			    monitor_fan_line(sub, "fw_version", a,
+			    sys_line(sub, "fw_version", a,
 			    sizeof(a)) != 0)
 				continue;
 			errno = 0;
@@ -2745,11 +2539,11 @@ monitor_firmware(const char *sysroot, const char *procroot,
 			if (errno != 0 || e == a || n > UINT32_MAX)
 				continue;
 			(void)snprintf(a, sizeof(a), "0x%08llx", n);
-			(void)monitor_fan_line(sub, "fw_type", b, sizeof(b));
+			(void)sys_line(sub, "fw_type", b, sizeof(b));
 			j = strtoul(b, &e, 10);
 			if (e == b || j >= sizeof(esrt) / sizeof(esrt[0]))
 				j = 0;
-			(void)monitor_fan_line(sub, "fw_class", c, sizeof(c));
+			(void)sys_line(sub, "fw_class", c, sizeof(c));
 			monitor_fw_add(out, esrt[j], a, monitor_fw_trim(c));
 		}
 		monitor_fw_free(v, nv);
@@ -2763,10 +2557,10 @@ monitor_firmware(const char *sysroot, const char *procroot,
 			if (v[k]->d_name[0] == '.' ||
 			    snprintf(sub, sizeof(sub), "%s/%s", dir,
 			    v[k]->d_name) >= (int)sizeof(sub) ||
-			    monitor_fan_line(sub, "nvm_version", a,
+			    sys_line(sub, "nvm_version", a,
 			    sizeof(a)) != 0)
 				continue;
-			(void)monitor_fan_line(sub, "device_name", b,
+			(void)sys_line(sub, "device_name", b,
 			    sizeof(b));
 			(void)snprintf(c, sizeof(c), "tb %.12s", v[k]->d_name);
 			monitor_fw_add(out, c, monitor_fw_trim(a),
@@ -2781,10 +2575,10 @@ monitor_firmware(const char *sysroot, const char *procroot,
 		for (k = 0; k < nv; k++) {
 			if (snprintf(sub, sizeof(sub), "%s/%s", dir,
 			    v[k]->d_name) >= (int)sizeof(sub) ||
-			    monitor_fan_line(sub, "firmware_rev", a,
+			    sys_line(sub, "firmware_rev", a,
 			    sizeof(a)) != 0)
 				continue;
-			(void)monitor_fan_line(sub, "model", b, sizeof(b));
+			(void)sys_line(sub, "model", b, sizeof(b));
 			monitor_fw_add(out, v[k]->d_name, monitor_fw_trim(a),
 			    monitor_fw_trim(b));
 		}
@@ -2795,9 +2589,9 @@ monitor_firmware(const char *sysroot, const char *procroot,
 		for (k = 0; k < nv; k++) {
 			if (snprintf(sub, sizeof(sub), "%s/%s/device", dir,
 			    v[k]->d_name) >= (int)sizeof(sub) ||
-			    monitor_fan_line(sub, "rev", a, sizeof(a)) != 0)
+			    sys_line(sub, "rev", a, sizeof(a)) != 0)
 				continue;
-			(void)monitor_fan_line(sub, "model", b, sizeof(b));
+			(void)sys_line(sub, "model", b, sizeof(b));
 			monitor_fw_add(out, v[k]->d_name, monitor_fw_trim(a),
 			    monitor_fw_trim(b));
 		}
