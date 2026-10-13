@@ -34,8 +34,8 @@
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 
 #include <drm_fourcc.h>
-#ifndef SWM_NO_GBM
-#include <gbm.h>		/* dom0 stubs probe_dmabuf: SWM_NO_GBM */
+#ifndef SWM_DOM0
+#include <gbm.h>		/* probe_dmabuf; the dom0 refuses linux-dmabuf */
 #endif
 #include <xf86drm.h>
 
@@ -54,9 +54,14 @@
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
 #include <sys/mount.h>			/* Linux mount(2) for the PID 1 bringup */
 #include <sys/statvfs.h>		/* the flags /dev got */
-#include <sys/syscall.h>		/* the compositor's exec filter */
+#include <sys/syscall.h>		/* the compositor's filter */
 #include <linux/seccomp.h>
 #include "lib/libsession/seccomp.h"
+#include "lib/libsession/seccomp_dom0.h"
+#include <wlr/render/gles2.h>		/* the renderer pair */
+#include <wlr/render/pixman.h>
+#include <wlr/types/wlr_shm.h>
+#include <glob.h>			/* the render nodes' modes */
 #endif
 
 #include <ctype.h>
@@ -179,6 +184,12 @@ static struct wl_list	text_input_list;
 
 uint64_t		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
+/* The dom0 replaces its renderer, and hands the compositor the new one. */
+static struct wlr_compositor	*compositor;
+#ifdef SWM_DOM0
+static int	dom0_renderer_fallback(const char *);
+static void	dom0_first_frame(void);
+#endif
 static int		 next_ws_idx;		/* next workspace for new output */
 
 /* --- Interactive move/resize state --------------------------------------- */
@@ -377,15 +388,7 @@ sighup_handler(int signal, void *data)
  * which causes a fatal Wayland protocol error when a client submits
  * a dmabuf.
  */
-#ifdef SWM_NO_GBM
-/* dom0: pixman/software, no gbm -- no GPU dmabuf to probe. */
-static bool
-probe_dmabuf(int drm_fd)
-{
-	(void)drm_fd;
-	return (false);
-}
-#else
+#ifndef SWM_DOM0
 static bool
 probe_dmabuf(int drm_fd)
 {
@@ -426,7 +429,7 @@ out:
 	close(probe_fd);
 	return (ok);
 }
-#endif	/* SWM_NO_GBM */
+#endif	/* !SWM_DOM0 */
 
 /* --- Bar external script (bar_action) ------------------------------------ */
 
@@ -6918,7 +6921,14 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		}
 		wlr_output_state_finish(&state);
 	} else {
+#ifdef SWM_DOM0
+		bool	need = wlr_scene_output_needs_frame(scene_output);
+
+		if (wlr_scene_output_commit(scene_output, NULL) && need)
+			dom0_first_frame();
+#else
 		wlr_scene_output_commit(scene_output, NULL);
+#endif
 	}
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -7176,11 +7186,27 @@ new_output_handler(struct wl_listener *listener, void *data)
 		err(1, "calloc output");
 	wlo->wlr_output = output;
 
+	/*
+	 * Force software cursor rendering.  Hardware cursor planes
+	 * are unreliable on virtual GPUs (VMware, VirtualBox, QEMU)
+	 * and some physical drivers.  Software cursors are composited
+	 * into the scene output and always work.
+	 */
+	wlr_output_lock_software_cursors(output, true);
+
 	/* Initialize rendering for this output.  Returns false when the
 	 * allocator's buffer caps do not match the backend (e.g. a gbm/DMABUF
 	 * allocator handed to the pixman path) -- report that, not a bogus
-	 * "mode commit failed" later. */
+	 * "mode commit failed" later.  In the dom0 either failure on the
+	 * first output under GLES2 is tried again on pixman. */
+#ifdef SWM_DOM0
+again:
+#endif
 	if (!wlr_output_init_render(output, allocator, renderer)) {
+#ifdef SWM_DOM0
+		if (dom0_renderer_fallback(output->name))
+			goto again;
+#endif
 		warnx("output: renderer/allocator caps do not match backend "
 		    "for %s", output->name);
 		free(wlo);
@@ -7262,14 +7288,6 @@ new_output_handler(struct wl_listener *listener, void *data)
 	/* Load cursor theme at this output's scale before commit. */
 	wlr_xcursor_manager_load(cursor_mgr, oscale);
 
-	/*
-	 * Force software cursor rendering.  Hardware cursor planes
-	 * are unreliable on virtual GPUs (VMware, VirtualBox, QEMU)
-	 * and some physical drivers.  Software cursors are composited
-	 * into the scene output and always work.
-	 */
-	wlr_output_lock_software_cursors(output, true);
-
 	if (!wlr_output_commit_state(output, &state)) {
 		/*
 		 * A custom mode (from wayland_output_width/height) can be
@@ -7285,6 +7303,10 @@ new_output_handler(struct wl_listener *listener, void *data)
 		}
 		if (mode == NULL || !wlr_output_commit_state(output, &state)) {
 			wlr_output_state_finish(&state);
+#ifdef SWM_DOM0
+			if (dom0_renderer_fallback(output->name))
+				goto again;
+#endif
 			warnx("output: mode commit failed for %s",
 			    output->name);
 			free(wlo);
@@ -9191,6 +9213,7 @@ restore_console_atexit(void)
 {
 	if (!startup_incomplete)
 		return;
+	startup_incomplete = 0;		/* registered twice in the dom0 */
 	restore_console();
 	report_startup_failure_to_tty();
 }
@@ -9358,12 +9381,102 @@ dom0_set_hostname(void)
 	(void)fclose(hf);
 }
 
+/* A sysfs attribute that reads "1". */
+static int
+dom0_sysfs_one(const char *path)
+{
+	char	 c = 0;
+	int	 fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	if (read(fd, &c, 1) != 1)
+		c = 0;
+	(void)close(fd);
+	return (c == '1');
+}
+
+/*
+ * One GPU: wlroots opens every card it finds and blits between them; the
+ * dom0 drives the display GPU alone.  It is the card whose boot_display
+ * is 1, or whose PCI parent's boot_vga is 1 -- wlroots' own test for its
+ * primary (backend/session/session.c) -- named in WLR_DRM_DEVICES.  Its
+ * render node, and no other, goes to the compositor (_swm) that renders
+ * on it: devtmpfs makes it root 0600 and no udev runs here, so root:_swm
+ * 0660, as /dev/kvm is the kvm group's.  card* stays root's, behind the
+ * seat.  No GPU hotplugs here (PCI hotplug and Thunderbolt are off in the
+ * kernel), so boot is the only time to do it.  No display GPU named: no
+ * render node is given, and the renderer pair takes pixman.
+ */
+static void
+dom0_display_gpu(gid_t gid)
+{
+	char	 path[PATH_MAX], dev[sizeof("/dev/dri/") + NAME_MAX];
+	glob_t	 g;
+	size_t	 i;
+	int	 rv;
+	char	*name, *node;
+
+	rv = glob("/sys/class/drm/card[0-9]*", 0, NULL, &g);
+	if (rv != 0) {
+		if (rv != GLOB_NOMATCH)
+			warnx("dom0 init: cannot list the DRM cards");
+		globfree(&g);
+		return;
+	}
+	name = NULL;
+	for (i = 0; i < g.gl_pathc && name == NULL; i++) {
+		if (strchr(strrchr(g.gl_pathv[i], '/') + 1, '-') != NULL)
+			continue;			/* a connector */
+		(void)snprintf(path, sizeof(path), "%s/boot_display",
+		    g.gl_pathv[i]);
+		if (!dom0_sysfs_one(path)) {
+			(void)snprintf(path, sizeof(path), "%s/device/boot_vga",
+			    g.gl_pathv[i]);
+			if (!dom0_sysfs_one(path))
+				continue;
+		}
+		name = strrchr(g.gl_pathv[i], '/') + 1;
+		(void)snprintf(dev, sizeof(dev), "/dev/dri/%s", name);
+		(void)setenv("WLR_DRM_DEVICES", dev, 1);
+		warnx("dom0 init: the display GPU is %s", dev);
+		(void)snprintf(path, sizeof(path), "%s/device/drm/renderD*",
+		    g.gl_pathv[i]);
+	}
+	globfree(&g);
+	if (name == NULL) {
+		warnx("dom0 init: no display GPU named");
+		return;
+	}
+
+	rv = glob(path, 0, NULL, &g);
+	if (rv != 0) {
+		if (rv != GLOB_NOMATCH)
+			warnx("dom0 init: cannot list the render nodes");
+		globfree(&g);
+		return;
+	}
+	for (i = 0; i < g.gl_pathc; i++) {
+		node = strrchr(g.gl_pathv[i], '/') + 1;
+		(void)snprintf(dev, sizeof(dev), "/dev/dri/%s", node);
+		if (chown(dev, 0, gid) != 0 || chmod(dev, 0660) != 0)
+			warn("dom0 init: %s", dev);
+		else
+			warnx("dom0 init: %s is root:_swm 0660", dev);
+	}
+	globfree(&g);
+}
+
 static void
 dom0_pid1_bringup(void)
 {
 	struct passwd	*pw;
 	struct statvfs	 sv;
 	char		 buf[32];
+
+	/* Nothing the kernel handed init survives, on any path out of here. */
+	if (clearenv() != 0)
+		err(1, "dom0 init: clearenv");
 
 	/* Pseudo-filesystems.  The kernel mounts no devtmpfs before an
 	 * initramfs /init (CONFIG_DEVTMPFS_MOUNT is for a root disk), so /dev
@@ -9449,8 +9562,15 @@ dom0_pid1_bringup(void)
 	if (chown("/run/swm", pw->pw_uid, pw->pw_gid) != 0)
 		warn("dom0 init: chown /run/swm");
 
-	/* Runtime environment: privsep_init reads SUDO_UID/SUDO_GID; wlroots
-	 * reads WLR_*; libseat reads SEATD_SOCK/LIBSEAT_BACKEND. */
+	/*
+	 * Runtime environment, and nothing else: Mesa reads many variables
+	 * (MESA_*, INTEL_DEBUG, GALLIUM_*, the shader read paths, every
+	 * driconf name), so what the kernel handed init went first
+	 * (dom0_pid1_bringup's first act).
+	 * privsep_init reads SUDO_UID/SUDO_GID; wlroots reads WLR_*; libseat
+	 * reads SEATD_SOCK/LIBSEAT_BACKEND.  The renderer is not chosen
+	 * here: dom0_renderer_pair builds it.
+	 */
 	(void)snprintf(buf, sizeof(buf), "%u", (unsigned)pw->pw_uid);
 	(void)setenv("SUDO_UID", buf, 1);
 	(void)snprintf(buf, sizeof(buf), "%u", (unsigned)pw->pw_gid);
@@ -9461,8 +9581,8 @@ dom0_pid1_bringup(void)
 	(void)setenv("XDG_RUNTIME_DIR", "/run/swm", 1);
 	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
-	(void)setenv("WLR_RENDERER", "pixman", 1);
 	(void)setenv("WLR_DRM_NO_MODIFIERS", "1", 1);
+	dom0_display_gpu(pw->pw_gid);
 	/* libinput's device-quirks data: the static build's compiled default
 	 * points at the build tree, absent on the appliance ("failed to find
 	 * data files").  The scrotwmos package ships the quirks here; point
@@ -9476,6 +9596,230 @@ dom0_pid1_bringup(void)
 		conf_file = "/etc/scrotwmos/dom0.conf";
 }
 
+/*
+ * The renderer and its allocator, built together: GLES2 through Mesa on
+ * the display GPU's render node, else pixman.  wlroots' auto mode does
+ * not fall back by itself (render/wlr_renderer.c), so the pair does:
+ * either half of GLES2 failing destroys both and takes pixman.  Each
+ * choice is one serial line, its reason fixed text.  A GPU lost
+ * (renderer->events.lost) rebuilds the pair, from an idle callback: the
+ * signal is sent from inside a render pass, and the renderer cannot be
+ * destroyed there.  After DOM0_RENDERER_LOSSES losses, pixman for good.
+ * The first output's first modeset failing under GLES2 is tried again on
+ * pixman; a later output's failure is that output's.
+ */
+#define DOM0_RENDERER_LOSSES	3
+
+static struct wl_listener	 renderer_lost;
+static struct wl_event_source	*renderer_rebuild;
+static int			 renderer_is_gles2;
+static int			 renderer_losses;
+
+static void	dom0_renderer_lost(struct wl_listener *, void *);
+
+/* GLES2 and its allocator, or the reason there are none. */
+static const char *
+dom0_renderer_gles2(void)
+{
+	struct wlr_renderer	*r;
+	struct wlr_allocator	*a;
+	int			 fd;
+
+	if (renderer_losses >= DOM0_RENDERER_LOSSES)
+		return ("the GPU was lost too often");
+	fd = wlr_backend_get_drm_fd(backend);
+	if (fd < 0)
+		return ("no DRM device");
+	r = wlr_gles2_renderer_create_with_drm_fd(fd);
+	if (r == NULL)
+		return ("no GLES2 on the display GPU");
+	a = wlr_allocator_autocreate(backend, r);
+	if (a == NULL) {
+		wlr_renderer_destroy(r);
+		return ("no buffers for GLES2");
+	}
+	renderer = r;
+	allocator = a;
+	return (NULL);
+}
+
+/*
+ * Build the pair into renderer and allocator; force, if not NULL, is why
+ * GLES2 is not tried.  The old pair, if any, is the caller's to destroy.
+ */
+static void
+dom0_renderer_pair(const char *force)
+{
+	drmVersionPtr	 v;
+	const char	*why;
+
+	why = force != NULL ? force : dom0_renderer_gles2();
+	if (why == NULL) {
+		/* No GL context is current here: ask the kernel, not GL. */
+		v = drmGetVersion(wlr_renderer_get_drm_fd(renderer));
+		warnx("dom0: renderer gles2 (%s)",
+		    v != NULL && v->name != NULL ? v->name : "unknown driver");
+		if (v != NULL)
+			drmFreeVersion(v);
+		renderer_is_gles2 = 1;
+		renderer_lost.notify = dom0_renderer_lost;
+		wl_signal_add(&renderer->events.lost, &renderer_lost);
+		return;
+	}
+	renderer_is_gles2 = 0;
+	renderer = wlr_pixman_renderer_create();
+	if (renderer == NULL)
+		errx(1, "wlr_pixman_renderer_create failed");
+	allocator = wlr_allocator_autocreate(backend, renderer);
+	if (allocator == NULL)
+		errx(1, "wlr_allocator_autocreate failed for pixman");
+	warnx("dom0: renderer pixman (%s)", why);
+}
+
+/* Before the renderer is destroyed: wlroots asserts no listener is left. */
+static void
+dom0_renderer_unhook(void)
+{
+	if (renderer_rebuild != NULL) {
+		wl_event_source_remove(renderer_rebuild);
+		renderer_rebuild = NULL;
+	}
+	if (renderer_is_gles2) {
+		wl_list_remove(&renderer_lost.link);
+		renderer_is_gles2 = 0;
+	}
+}
+
+/*
+ * Give every output the new pair, as sway does on a lost renderer, and
+ * a new scene output: a scene output takes the renderer's sync timelines
+ * when it is made, and pixman would never signal GLES2's.  Returns 0
+ * when an output would not take the pair.
+ */
+static int
+dom0_renderer_outputs(void)
+{
+	struct wl_output		*wlo;
+	struct wlr_output_layout_output	*lo;
+	struct wlr_scene_output		*sout;
+
+	wl_list_for_each(wlo, &outputs, link) {
+		if (!wlr_output_init_render(wlo->wlr_output, allocator,
+		    renderer))
+			return (0);
+		if ((sout = wlr_scene_get_scene_output(scene,
+		    wlo->wlr_output)) != NULL)
+			wlr_scene_output_destroy(sout);
+		lo = wlr_output_layout_get(output_layout, wlo->wlr_output);
+		sout = wlr_scene_output_create(scene, wlo->wlr_output);
+		if (lo == NULL || sout == NULL) {
+			/* As new_output drops it: the frame handler skips it. */
+			warnx("dom0: output %s: no scene output for the new "
+			    "renderer, dropped", wlo->wlr_output->name);
+			if (sout != NULL)
+				wlr_scene_output_destroy(sout);
+			continue;
+		}
+		wlr_scene_output_layout_add_output(scene_layout, lo, sout);
+		wlr_output_schedule_frame(wlo->wlr_output);
+	}
+	return (1);
+}
+
+/*
+ * Replace the pair: the new one to the compositor and every output, then
+ * the old one destroyed.  An output that will not take GLES2's buffers
+ * puts every output on pixman, which a DRM output always takes.  What
+ * was drawn into a texture of the old renderer is drawn again.
+ */
+static void
+dom0_renderer_replace(const char *force)
+{
+	struct wlr_renderer	*old_r;
+	struct wlr_allocator	*old_a;
+
+	old_r = renderer;
+	old_a = allocator;
+	dom0_renderer_unhook();
+	dom0_renderer_pair(force);
+	wlr_compositor_set_renderer(compositor, renderer);
+	if (!dom0_renderer_outputs()) {
+		if (!renderer_is_gles2)
+			errx(1, "dom0: an output takes no pixman buffers");
+		warnx("dom0: an output takes no GLES2 buffers");
+		dom0_renderer_unhook();
+		wlr_allocator_destroy(allocator);
+		wlr_renderer_destroy(renderer);
+		dom0_renderer_pair("an output took no GLES2 buffers");
+		wlr_compositor_set_renderer(compositor, renderer);
+		if (!dom0_renderer_outputs())
+			errx(1, "dom0: an output takes no pixman buffers");
+	}
+	wlr_allocator_destroy(old_a);
+	wlr_renderer_destroy(old_r);
+
+	/* The cursor's texture went with the old renderer. */
+	wlr_cursor_unset_image(cursor);
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	bar_update();
+	panel_refresh();
+	guru_refresh();
+	dom0_lock_redraw();
+}
+
+static void
+dom0_renderer_rebuild(void *data)
+{
+	(void)data;
+	renderer_rebuild = NULL;
+	dom0_renderer_replace(NULL);
+}
+
+static void
+dom0_renderer_lost(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+	if (renderer_rebuild != NULL)
+		return;			/* one rebuild for each loss */
+	renderer_losses++;
+	warnx("dom0: the GPU was lost (%d of %d), building the renderer again",
+	    renderer_losses, DOM0_RENDERER_LOSSES);
+	renderer_rebuild = wl_event_loop_add_idle(
+	    wl_display_get_event_loop(wl_dpy), dom0_renderer_rebuild, NULL);
+	if (renderer_rebuild == NULL)
+		errx(1, "dom0: cannot schedule the renderer's rebuild");
+}
+
+/*
+ * The first output's first modeset failing under GLES2: pixman instead,
+ * once.  Returns whether the output should be tried again.
+ */
+static int
+dom0_renderer_fallback(const char *output_name)
+{
+	static int	tried;
+
+	if (!renderer_is_gles2 || !wl_list_empty(&outputs) || tried)
+		return (0);
+	tried = 1;
+	warnx("dom0: output %s: GLES2's first commit failed", output_name);
+	dom0_renderer_replace("the first modeset failed with GLES2");
+	return (1);
+}
+
+/* The first frame on any output, said once. */
+static void
+dom0_first_frame(void)
+{
+	static int	said;
+
+	if (said)
+		return;
+	said = 1;
+	warnx("dom0: first frame");
+}
+
 #endif /* SWM_DOM0 */
 
 /* --- Main ---------------------------------------------------------------- */
@@ -9483,10 +9827,12 @@ dom0_pid1_bringup(void)
 int
 main(int argc, char **argv)
 {
-	struct wlr_compositor	*compositor;
 	struct stat		 upst;
 	const char		*socket;
-	int			 ch, drm_fd;
+	int			 ch;
+#ifndef SWM_DOM0
+	int			 drm_fd;
+#endif
 
 #ifdef SWM_DOM0
 	/*
@@ -9666,14 +10012,12 @@ main(int argc, char **argv)
 	 * filtered here.  Fail closed.
 	 */
 	if (swm_is_pid1) {
-		static const int	no_exec[] = { SYS_execve, SYS_execveat };
-
+		/* Installed before Mesa starts a thread: every thread has it. */
 		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
-		    seccomp_install_deny(no_exec, 2,
-		    SECCOMP_RET_ERRNO | EPERM) != 0)
-			err(1, "dom0: the compositor's exec filter");
-		warnx("dom0: the compositor runs under its exec filter "
-		    "(execve, execveat refused)");
+		    seccomp_dom0_compositor(SECCOMP_RET_ERRNO | EPERM) != 0)
+			err(1, "dom0: the compositor's filter");
+		warnx("dom0: the compositor runs under its filter (exec, "
+		    "ptrace, bpf, mounts, namespaces, io_uring refused)");
 	}
 #endif
 
@@ -9797,6 +10141,34 @@ main(int argc, char **argv)
 		warn("atexit");
 
 	/* Renderer and allocator. */
+#ifdef SWM_DOM0
+	/*
+	 * Renderer and allocator, as a pair: GLES2 on the display GPU, else
+	 * pixman (dom0_renderer_pair).  Mesa registers its own exit handler
+	 * as it starts (u_queue.c), and one registered later runs first:
+	 * register the console's again, so a fatal exit from here puts the
+	 * console back before Mesa's handler can block on a hung GPU.
+	 */
+	dom0_renderer_pair(NULL);
+	if (atexit(restore_console_atexit) != 0)
+		warn("atexit");
+
+	/*
+	 * wl_shm with a fixed format list, not the renderer's: it outlives
+	 * a renderer the pair replaces.  linux-dmabuf is refused: the dom0
+	 * runs no native clients, and the buffers it will import are its
+	 * own (doc/design-dom0-gpu.md, window buffers).
+	 */
+	{
+		static const uint32_t	shm_formats[] = {
+			DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888,
+		};
+
+		if (wlr_shm_create(wl_dpy, 1, shm_formats,
+		    sizeof(shm_formats) / sizeof(shm_formats[0])) == NULL)
+			errx(1, "wlr_shm_create failed");
+	}
+#else
 	renderer = wlr_renderer_autocreate(backend);
 	if (renderer == NULL)
 		errx(1, "wlr_renderer_autocreate failed");
@@ -9828,6 +10200,7 @@ main(int argc, char **argv)
 	allocator = wlr_allocator_autocreate(backend, renderer);
 	if (allocator == NULL)
 		errx(1, "wlr_allocator_autocreate failed");
+#endif
 
 	/* Wayland globals. */
 	compositor = wlr_compositor_create(wl_dpy, 6, renderer);
@@ -9999,8 +10372,16 @@ main(int argc, char **argv)
 		warnx("wlr_single_pixel_buffer_manager_v1_create failed");
 	if (wlr_screencopy_manager_v1_create(wl_dpy) == NULL)
 		warnx("wlr_screencopy_manager_v1_create failed");
+#ifndef SWM_DOM0
+	/*
+	 * Not in the dom0: its output buffers hold every session's pixels,
+	 * and with GBM export-dmabuf hands a client those GPU buffers
+	 * whole.  Its screencopy can only copy into the client's own shared
+	 * memory: the dom0 takes no client dma-buf (linux-dmabuf refused).
+	 */
 	if (wlr_export_dmabuf_manager_v1_create(wl_dpy) == NULL)
 		warnx("wlr_export_dmabuf_manager_v1_create failed");
+#endif
 	if (wlr_relative_pointer_manager_v1_create(wl_dpy) == NULL)
 		warnx("wlr_relative_pointer_manager_v1_create failed");
 	if (wlr_presentation_create(wl_dpy, backend, 2) == NULL)
@@ -10426,6 +10807,9 @@ main(int argc, char **argv)
 	wlr_xcursor_manager_destroy(cursor_mgr);
 	wlr_cursor_destroy(cursor);
 	wlr_allocator_destroy(allocator);
+#ifdef SWM_DOM0
+	dom0_renderer_unhook();
+#endif
 	wlr_renderer_destroy(renderer);
 	wlr_backend_destroy(backend);
 	wl_display_destroy(wl_dpy);

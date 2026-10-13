@@ -49,7 +49,7 @@
 # an autorun, a bar_action and a session with no isolation, and once the
 # compositor is up the driver presses the keys for a terminal on the host
 # session and for the search menu.  Each is refused on the console, the
-# compositor says it runs under its exec filter, PID 1 says the flags
+# compositor says it runs under its filter, PID 1 says the flags
 # /dev got, and no fork reaches an exec.
 #
 # Then a second boot on qemu's std VGA alone, a GPU the dom0 has no driver
@@ -80,7 +80,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=21
+PLAN=25
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -258,9 +258,15 @@ for _r in "autorun: $NOTHING" "bar_action: $NOTHING" \
 done
 # And the kernel holds it: the compositor cannot exec at all, an ELF it
 # wrote to a memfd included; and /dev, which no user-namespace test can
-# mount, is nosuid,noexec.
-for _r in "dom0: the compositor runs under its exec filter" \
-    "dom0 init: mounted /dev (devtmpfs,nosuid,noexec)"; do
+# mount, is nosuid,noexec.  virtio-gpu-pci is no VGA device and OVMF's
+# framebuffer is not its BAR, so it has neither boot_vga nor boot_display:
+# the dom0 names no display GPU and gives no render node out (a glass
+# iGPU has boot_vga; its render node's mode is the glass checklist's).
+for _r in "dom0: the compositor runs under its filter (exec, ptrace, bpf, mounts, namespaces, io_uring refused)" \
+    "dom0 init: mounted /dev (devtmpfs,nosuid,noexec)" \
+    "dom0 init: no display GPU named" \
+    "dom0: renderer pixman (no GLES2 on the display GPU)" \
+    "dom0: first frame"; do
 	if grep -aqF "$_r" "$LOG" 2>/dev/null; then
 		pass "$_r"
 	else
@@ -342,6 +348,13 @@ RC=$?
 	|| { grep -aE 'drm|simple|Wayland|backend' "$VLOG" | tail -15 |
 	     sed 's/^/    /'; \
 	     fail "a GPU with no driver: no display on simpledrm (rc=$RC)"; }
+
+# No GLES2 on simpledrm either (Mesa here is iris alone): pixman, said.
+grep -aqF "dom0: renderer pixman (no GLES2 on the display GPU)" "$VLOG" &&
+    grep -aqF "dom0: first frame" "$VLOG" \
+	&& pass "simpledrm: the renderer pair took pixman and drew a frame" \
+	|| { grep -a 'dom0:' "$VLOG" | tail -8 | sed 's/^/    /'; \
+	     fail "simpledrm: no pixman pair or no first frame"; }
 
 # F9 with no IOMMU: "none: every device can reach all memory", lit to x
 # 424 and dark past it, and nothing marked shared.

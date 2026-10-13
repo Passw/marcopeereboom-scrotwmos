@@ -36,6 +36,7 @@
 
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
+#include "lib/libsession/seccomp_dom0.h"
 
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
@@ -46,6 +47,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -179,6 +181,64 @@ probe_app(int out)
 	_exit(0);
 }
 
+/*
+ * The dom0 compositor's filter, its action an errno nothing else returns,
+ * so a refusal is the filter's and not the kernel's: each call it lists,
+ * clone with each namespace flag and not without one, and a call it
+ * does not list.
+ */
+#define DOM0_ERRNO	ENOTRECOVERABLE
+
+static char
+dom0_refused(long rv)
+{
+	return ((rv == -1 && errno == DOM0_ERRNO) ? '1' : '0');
+}
+
+static void
+probe_dom0(int out)
+{
+	static const unsigned long	newflags[] = {
+		CLONE_NEWNS, CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWUSER,
+		CLONE_NEWPID, CLONE_NEWNET, CLONE_NEWCGROUP,
+	};
+	char		r[32];
+	size_t		i;
+	long		rv;
+	int		n = 0, st;
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_dom0_compositor(SECCOMP_RET_ERRNO | DOM0_ERRNO) != 0)
+		_exit(2);
+	r[n++] = dom0_refused(syscall(SYS_execve, "/bin/true", NULL, NULL));
+	r[n++] = dom0_refused(syscall(SYS_ptrace, 0L, 0L, 0L, 0L));
+	r[n++] = dom0_refused(syscall(SYS_process_vm_readv, 1L, NULL, 0L,
+	    NULL, 0L, 0L));
+	r[n++] = dom0_refused(syscall(SYS_bpf, 0L, NULL, 0L));
+	r[n++] = dom0_refused(syscall(SYS_keyctl, 0L, 0L));
+	r[n++] = dom0_refused(syscall(SYS_mount, "none", "/", "tmpfs", 0UL,
+	    NULL));
+	r[n++] = dom0_refused(syscall(SYS_fsopen, "tmpfs", 0UL));
+	r[n++] = dom0_refused(syscall(SYS_open_tree, AT_FDCWD, "/", 0UL));
+	r[n++] = dom0_refused(syscall(SYS_chroot, "/"));
+	r[n++] = dom0_refused(syscall(SYS_unshare, (long)CLONE_NEWUSER));
+	r[n++] = dom0_refused(syscall(SYS_setns, 0L, 0L));
+	r[n++] = dom0_refused(syscall(SYS_clone3, NULL, 0UL));
+	r[n++] = dom0_refused(syscall(SYS_io_uring_setup, 1L, NULL));
+	/* clone with each namespace flag: refused; plain clone: a child. */
+	for (i = 0; i < sizeof(newflags) / sizeof(newflags[0]); i++)
+		r[n++] = dom0_refused(syscall(SYS_clone,
+		    newflags[i] | SIGCHLD, NULL, NULL, NULL, 0L));
+	rv = syscall(SYS_clone, (unsigned long)SIGCHLD, NULL, NULL, NULL, 0L);
+	if (rv == 0)
+		_exit(0);
+	r[n++] = (rv > 0 && waitpid((pid_t)rv, &st, 0) == (pid_t)rv) ?
+	    '1' : '0';
+	r[n++] = (syscall(SYS_getpid) > 0) ? '1' : '0';
+	(void)write(out, r, (size_t)n);
+	_exit(0);
+}
+
 /* Run a child, collect its bytes; "" when it did not report. */
 static const char *
 run(void (*fn)(int), char *buf, size_t len)
@@ -238,6 +298,24 @@ main(void)
 	r = run(probe_list, buf, sizeof(buf));
 	CHECK(strlen(r) == 2 && r[0] == '1' && r[1] == '1',
 	    "the plain-list wrapper builds the same filter");
+
+	{
+		char	dbuf[32];
+
+		r = run(probe_dom0, dbuf, sizeof(dbuf));
+		CHECK(strlen(r) == 22, "the dom0 filter's child reported");
+		CHECK(strspn(r, "1") >= 13, "the dom0 filter refuses exec, "
+		    "ptrace, process_vm_readv, bpf, keyctl, mount, fsopen, "
+		    "open_tree, chroot, unshare, setns, clone3, io_uring");
+		CHECK(strlen(r) == 22 && strspn(r + 13, "1") >= 7,
+		    "the dom0 filter refuses clone with each namespace flag");
+		CHECK(strlen(r) == 22 && r[20] == '1',
+		    "the dom0 filter lets a plain clone through");
+		CHECK(strlen(r) == 22 && r[21] == '1',
+		    "the dom0 filter lets an unlisted call through");
+		if (strlen(r) == 22 && strspn(r, "1") != 22)
+			fprintf(stderr, "    dom0 probes: %s\n", r);
+	}
 
 	r = run(probe_app, buf, sizeof(buf));
 	CHECK(strlen(r) == 2 && r[0] == '1',

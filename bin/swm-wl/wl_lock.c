@@ -1067,6 +1067,18 @@ dom0_lock_alerts_changed(void)
 	dom0_lock_update_line(DOM0_LINE_ALERTS);
 }
 
+/* Every line again: their textures went with a renderer the dom0 replaced. */
+void
+dom0_lock_redraw(void)
+{
+	int	i;
+
+	if (!dom0_active)
+		return;
+	for (i = 0; i < DOM0_LINE_N; i++)
+		dom0_lock_update_line(i);
+}
+
 /* The status line changed: type it again. */
 static void
 dom0_status(bool fail)

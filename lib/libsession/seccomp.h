@@ -68,4 +68,16 @@ int	seccomp_install_deny(const int *denylist, int nrules, uint32_t deny);
 int	seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
 	    uint32_t deny);
 
+/*
+ * A deny list, plus syscalls denied when one argument has any bit of a
+ * mask set (clone's namespace flags); everything else is allowed.
+ */
+struct seccomp_mask {
+	int		nr;
+	int		arg;		/* 0..5 */
+	uint64_t	mask;
+};
+int	seccomp_install_deny_masked(const int *denylist, int ndeny,
+	    const struct seccomp_mask *masks, int nmasks, uint32_t deny);
+
 #endif

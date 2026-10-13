@@ -84,7 +84,7 @@ clean:
 # with iris alone and no LLVM, no vulkan/xwayland, libseat client-only)
 # into DOM0_PREFIX.  This target links swm-wl against
 # those archives with the XWayland stub (wl_xwayland_stub.c) and no
-# fontconfig/xcb -- SWM_NO_GBM still stubs swm-wl's own gbm probe, wl_bar.c is
+# fontconfig/xcb -- the dom0 has no gbm probe (it refuses linux-dmabuf), wl_bar.c is
 # freetype-only, and main.c/wl.h are X11-free.  Fully static: libudev is
 # libudev-zero (static, daemonless, built into the prefix by mk/agent.mk), so
 # libinput/wlroots link libudev.a and the -static-pie link below leaves NO
@@ -99,7 +99,7 @@ DOM0_CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
 		-Wwrite-strings -Wno-unused-parameter -ffunction-sections \
 		-fdata-sections -g -fno-omit-frame-pointer -D_GNU_SOURCE \
-		-DWLR_USE_UNSTABLE -DSWM_NO_GBM -DSWM_DOM0 -I$(B) \
+		-DWLR_USE_UNSTABLE -DSWM_DOM0 -I$(B) \
 		$(shell $(DOM0_PKG) --cflags $(DOM0_LIBS))
 DOM0_CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")

@@ -469,8 +469,8 @@ $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
 
-$(B)/test_seccomp: test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h ../lib/libsession/seccomp_app.c ../lib/libsession/seccomp_app.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp_app.c
+$(B)/test_seccomp: test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h ../lib/libsession/seccomp_app.c ../lib/libsession/seccomp_app.h ../lib/libsession/seccomp_dom0.c ../lib/libsession/seccomp_dom0.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp_app.c ../lib/libsession/seccomp_dom0.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -724,6 +724,9 @@ $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-p
 		$(B)/xdg-shell-protocol.c $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-protocol.c $(WL_LIBS)
+
+$(B)/wl_globals: wl_globals.c | $(B)
+	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -o $@ wl_globals.c $(WL_LIBS)
 
 # X11 twin of wl_test_client, for swm-x11 e2e tests.
 $(B)/x11_test_client: x11_test_client.c | $(B)
@@ -1310,7 +1313,7 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
+check-wl: $(B)/wl_globals $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
@@ -1323,6 +1326,9 @@ check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_regi
 	@echo ""
 	@echo "=== Running dom0 autorun test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_autorun.sh
+	@echo ""
+	@echo "=== Running dom0 globals test (the musl dom0 swm-wl) ==="
+	@sh test_dom0_globals.sh $(B)/wl_globals
 	@echo ""
 	@echo "=== Running dom0 lock test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_lock.sh $(B)/wl_testapp

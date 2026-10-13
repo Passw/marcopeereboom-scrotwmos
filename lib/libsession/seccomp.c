@@ -170,6 +170,71 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 	return (0);
 }
 
+/*
+ * The deny list, then each mask rule: its syscall's argument tested a word
+ * at a time with JSET, any bit set denied, none allowed.  The accumulator
+ * holds the number until a clause matches it, and a matched clause always
+ * returns, so the next clause's compare still sees the number.
+ */
+#define JSET(k, jt, jf)	JUMP(BPF_JMP | BPF_JSET | BPF_K, (k), (jt), (jf))
+#define MASK_CLAUSE	8
+
+int
+seccomp_install_deny_masked(const int *denylist, int ndeny,
+    const struct seccomp_mask *masks, int nmasks, uint32_t deny)
+{
+	struct sock_filter	filter[PREAMBLE_MAX + SECCOMP_MAX_RULES * 2 +
+				    SECCOMP_MAX_RULES * MASK_CLAUSE + 1];
+	struct sock_fprog	prog;
+	long			rv;
+	int			i, off;
+
+	if (ndeny < 0 || nmasks < 0 || ndeny + nmasks == 0 ||
+	    ndeny > SECCOMP_MAX_RULES || nmasks > SECCOMP_MAX_RULES)
+		return (-1);
+	for (i = 0; i < nmasks; i++)
+		if (masks[i].arg < 0 || masks[i].arg > 5 || masks[i].mask == 0)
+			return (-1);
+
+	off = 0;
+	filter[off++] = LD_W(DATA_ARCH);
+	filter[off++] = JEQ(SECCOMP_AUDIT_ARCH, 1, 0);
+	filter[off++] = RET(SECCOMP_RET_KILL_PROCESS);
+	filter[off++] = LD_W(DATA_NR);
+#if SECCOMP_X32_CHECK
+	filter[off++] = JUMP(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1);
+	filter[off++] = RET(SECCOMP_RET_KILL_PROCESS);
+#endif
+	for (i = 0; i < ndeny; i++) {
+		filter[off++] = JEQ((uint32_t)denylist[i], 0, 1);
+		filter[off++] = RET(deny);
+	}
+	for (i = 0; i < nmasks; i++) {
+		const struct seccomp_mask	*m = &masks[i];
+
+		filter[off++] = JEQ((uint32_t)m->nr, 0, MASK_CLAUSE - 1);
+		filter[off++] = LD_W(ARG_LO(m->arg));
+		filter[off++] = JSET((uint32_t)m->mask, 0, 1);
+		filter[off++] = RET(deny);
+		filter[off++] = LD_W(ARG_HI(m->arg));
+		filter[off++] = JSET((uint32_t)(m->mask >> 32), 0, 1);
+		filter[off++] = RET(deny);
+		filter[off++] = RET(SECCOMP_RET_ALLOW);
+	}
+	filter[off++] = RET(SECCOMP_RET_ALLOW);
+
+	prog.len = (unsigned short)off;
+	prog.filter = filter;
+	rv = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
+	    SECCOMP_FILTER_FLAG_TSYNC, &prog);
+	if (rv != 0) {
+		if (rv > 0)
+			errno = EAGAIN;
+		return (-1);
+	}
+	return (0);
+}
+
 int
 seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
     uint32_t deny)

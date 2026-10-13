@@ -341,6 +341,7 @@ void	dom0_lock_cleanup(void);
 
 /* The dom0 lock's line of alerts waiting: redrawn when the count changes. */
 void	dom0_lock_alerts_changed(void);
+void	dom0_lock_redraw(void);
 
 /* --- wl_guru.c ----------------------------------------------------------- */
 

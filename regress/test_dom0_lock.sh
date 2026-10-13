@@ -83,7 +83,7 @@ wayland_output_width	= 1280
 wayland_output_height	= 800
 EOF
 env -i PATH=/usr/bin:/bin HOME="$WORK" WLR_BACKENDS=headless \
-    WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
+    XDG_RUNTIME_DIR="$WORK" \
     "$MUSL_DOM0_WL" -f "$WORK/c.conf" > "$WORK/wm.log" 2>&1 &
 WM_PID=$!
 

@@ -928,12 +928,23 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		    DRM_FORMAT_XRGB8888, (size_t)stride);
 		if (wpb == NULL) {
 			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
+			if (ww->bus_buffer != NULL) {
+				wlr_buffer_drop(ww->bus_buffer);
+				ww->bus_buffer = NULL;
+			}
 			continue;
 		}
 
 		wlr_scene_buffer_set_buffer(ww->bus_scene_buf, &wpb->base);
-		/* Scene buffer holds a ref; drop ours. */
-		wlr_buffer_drop(&wpb->base);
+		/*
+		 * Keep ours until the next frame replaces it, as the damage
+		 * path does: the scene lets go of a buffer once it is a
+		 * texture, and a texture dies with its renderer (the dom0
+		 * replaces a lost one); the buffer is what draws it again.
+		 */
+		if (ww->bus_buffer != NULL)
+			wlr_buffer_drop(ww->bus_buffer);
+		ww->bus_buffer = &wpb->base;
 	}
 }
 
