@@ -5112,7 +5112,7 @@ static void
 world_legs(char *espdev, const char *efi, const char *store)
 {
 	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
-	    "\n\n\n\n\nyes\n\n";
+	    "\n\n\n\n\nyes\nyes\n\n";
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
 	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
 	char			 sname[KEYS_BLOB_NAME_LEN + 1];
@@ -5192,8 +5192,9 @@ world_legs(char *espdev, const char *efi, const char *store)
 	ne = entries(efi, espdev);
 	ns = entries(store, NULL);
 	ok = ok && script_run("lwf", "add\nab\nw4\nw4a\nw4b\ncontainer\n"
-	    "\n\n\n\n\nyes\n\n", "fill-bad", wv) != 0 && ne > 0 && ns > 0 &&
-	    entries(efi, espdev) == ne && entries(store, NULL) == ns &&
+	    "\n\n\n\n\nyes\nyes\n\n", "fill-bad", wv) != 0 && ne > 0 &&
+	    ns > 0 && entries(efi, espdev) == ne &&
+	    entries(store, NULL) == ns &&
 	    conf_as(espdev, efi, "w4a", "grape123", c[1], sizeof(c[1]), b) !=
 	    0 && conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
 	if (ok && !mounted_under(efi) && no_mappers())
@@ -5225,7 +5226,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		(void)snprintf(j, sizeof(j), "%s/%s", store, PROVISION_ADDING);
 		(void)setenv("SWM_CRASH", "1", 1);
 		cut = script_run("lwc", "add\nab\nw5\nw5a\nw5b\ncontainer\n"
-		    "\n\n\n\n\nyes\n\n", "fill", wv);
+		    "\n\n\n\n\nyes\nyes\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    entries(efi, espdev) > ne && entries(store, NULL) > ns &&
@@ -5253,7 +5254,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		puts_to(nf, "w6a grape123\nw6b lemon123\n", 0600);
 		(void)setenv("SWM_CRASH", "after", 1);
 		cut = script_run("lwk", "add\nab\nw6\nw6a\nw6b\ncontainer\n"
-		    "\n\n\n\n\nyes\n\n", "fill", wv);
+		    "\n\n\n\n\nyes\nyes\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    slots_of(espdev, efi) == n1 + 2;
@@ -5340,7 +5341,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	TEST("swmtool world: a credential that opens a world is refused");
 	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
 	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"
-	    "\n\n\n\n\nyes\n\n", wv) != 0 &&
+	    "\n\n\n\n\nyes\nyes\n\n", wv) != 0 &&
 	    logged("lwr", "open a world already");
 	if (ok && !mounted_under(efi))
 		PASS();
@@ -9459,14 +9460,13 @@ main(int argc, char **argv)
 			uv[6] = rel8;
 			uv[7] = NULL;
 			/*
-			 * The credentials first: a file of one line or of
-			 * three, or none and no terminal, refused before the
-			 * ESP is mounted.
+			 * The credentials first: a second line with no
+			 * password, or a file of three, or none and no
+			 * terminal, refused before the ESP is mounted.
 			 */
 			TEST("swmtool update-boot: "
 			    "A's and B's lines, or a tty");
-			put(pwu, pwl, (size_t)(strchr(pwl, '\n') - pwl + 1),
-			    0600);
+			puts_to(pwu, "marco banana12\nmarcob\n", 0600);
 			ok = run_log("lu0", NULL, NULL, uv) == 1 &&
 			    logged("lu0", "--passwords: line 2");
 			puts_to(pwu, "marco banana12\nmarcob cherry12\n"
