@@ -34,6 +34,7 @@
  * exits 3; wait-now
  * writes /xready and waits for /xgo (the test's, by /proc/<pid>/root),
  * then is done; any other appends its words after -Syu to /added.
+ * A root with /broke (the test's): that run removes it and exits 3.
  * "xbps: done" or "xbps: broke" to stdout.
  */
 
@@ -185,6 +186,10 @@ main(int argc, char **argv)
 		if (open("/.swmrepo/w", O_WRONLY | O_CREAT, 0644) >= 0 ||
 		    errno != EROFS)
 			no("the worlds' repo takes a write");
+	}
+	if (unlink("/broke") == 0) {
+		printf("xbps: broke\n");
+		return (3);
 	}
 	if (i < argc && strcmp(argv[i], "fail-now") == 0) {
 		printf("xbps: broke\n");

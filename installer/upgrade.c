@@ -512,6 +512,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		warnx("update-boot: slot A: %s", why);
 		goto out;
 	}
+	if (in->was != NULL)
+		*in->was = hold;
 	/*
 	 * B's image now, said with A's before either refusal.  One B cannot
 	 * open or run is overwritten as it is.
@@ -521,11 +523,11 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
 	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
 	    &hb) == NULL;
-	hdr_said(in->said, "slot A now", &hold);
+	hdr_said(in->said, "slot A before", &hold);
 	if (bruns)
-		hdr_said(in->said, "slot B now", &hb);
+		hdr_said(in->said, "slot B before", &hb);
 	else if (in->nslot == UPGRADE_SLOTS)
-		phase(in->said, "update-boot: slot B now: none that runs");
+		phase(in->said, "update-boot: slot B before: none that runs");
 	if (older(&hnew, &hold) && !in->downgrade) {
 		older_said("the release", &hnew, "A", &hold);
 		goto out;
@@ -949,8 +951,8 @@ int
 cmd_upgrade(int argc, char **argv)
 {
 	struct upgrade_in	 in;
-	struct keys_image_hdr	 h;
-	char			 dev[UPGRADE_DEV_MAX];
+	struct keys_image_hdr	 h, was;
+	char			 dev[UPGRADE_DEV_MAX], d[40];
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
@@ -967,6 +969,7 @@ cmd_upgrade(int argc, char **argv)
 	int			 roots = strcmp(argv[0], "update") == 0;
 
 	memset(&in, 0, sizeof(in));
+	in.was = &was;
 	in.said = 1;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--force") == 0)
@@ -1058,10 +1061,14 @@ cmd_upgrade(int argc, char **argv)
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
-	printf("updated: slot A boots the release (version "
-	    KEYS_IMAGE_VERSION_FMT "), %s\n",
-	    KEYS_IMAGE_VERSION_ARGS(h.version), in.nslot == UPGRADE_SLOTS ?
-	    "slot B A's old boot image" : "slot B left as it is");
+	printf("updated: slot A boots " KEYS_IMAGE_VERSION_FMT " of %s, ",
+	    KEYS_IMAGE_VERSION_ARGS(h.version), hdr_date(&h, d, sizeof(d)));
+	if (in.nslot == UPGRADE_SLOTS)
+		printf("slot B boots A's old image, " KEYS_IMAGE_VERSION_FMT
+		    " of %s\n", KEYS_IMAGE_VERSION_ARGS(was.version),
+		    hdr_date(&was, d, sizeof(d)));
+	else
+		printf("slot B left as it is\n");
 	/* Then the world's roots, opened by slot A's credentials. */
 	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1]) != 0)
 		goto out;
@@ -3230,18 +3237,36 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
 
 /*
  * add's packages; update's every package, xbps first: xbps-install
- * refuses a system update while xbps itself has one.
+ * refuses a system update while xbps itself has one.  update's xbps
+ * said only when it fails: its words kept aside, then to stderr.
  */
 static int
 add_xbps(struct add_in *in, const char *mnt)
 {
 	static char	 xbps[] = "xbps";
 	char		*first[] = { xbps, NULL };
+	char		 buf[4096];
+	ssize_t		 r;
+	int		 fd, rc;
 
 	if (!in->update)
 		return (add_xbps_run(in, mnt, in->pkg, in->npkg));
-	return (add_xbps_run(in, mnt, first, 1) != 0 ||
-	    add_xbps_run(in, mnt, in->pkg, 0) != 0 ? -1 : 0);
+	if ((fd = memfd_create("xbps", MFD_CLOEXEC)) < 0) {
+		warn("update: xbps's words");
+		return (-1);
+	}
+	exec_log(fd);
+	rc = add_xbps_run(in, mnt, first, 1) != 0 ||
+	    add_xbps_run(in, mnt, in->pkg, 0) != 0 ? -1 : 0;
+	exec_log(-1);
+	if (rc != 0 && lseek(fd, 0, SEEK_SET) == 0) {
+		(void)fflush(stdout);
+		while ((r = read(fd, buf, sizeof(buf))) > 0)
+			if (write(STDERR_FILENO, buf, (size_t)r) != r)
+				break;
+	}
+	(void)close(fd);
+	return (rc);
 }
 
 int

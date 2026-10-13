@@ -269,6 +269,7 @@ struct upgrade_in {
 	int		 downgrade;
 	int		 said;		/* each phase said as it starts */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
+	struct keys_image_hdr *was;	/* A's image before, or NULL */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
 /* swmtool update-boot and update: the boot image, run in rescue. */

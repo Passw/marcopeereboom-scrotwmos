@@ -3477,6 +3477,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "marco banana12\n", 0600);
 	rc = run_log("lu0", NULL, NULL, av);
 	ok = rc == 0 && logged("lu0", "the root: every package updated\n") &&
+	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
 	    strcmp(got, "-R /.swmrepo htop\n"
@@ -3522,6 +3523,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
 	    logged("lu2", "the root: every package updated\n") &&
+	    !logged_quiet("lu2", "xbps: done") &&
 	    logged("lu2", "the root: its worlds' repo replaced\n") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
 	    APPLIANCE_REPO_NAME "/x86_64-repodata", got, sizeof(got)) &&
@@ -3536,6 +3538,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	/* The store's times before this test's own reads move them. */
 	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
 	    logged("lu3", "the root: every package updated\n") &&
+	    !logged_quiet("lu3", "xbps: done") &&
 	    !logged_quiet("lu3", "worlds' repo replaced") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, wm[2], roots[3], "added", got, sizeof(got)) &&
@@ -3552,6 +3555,35 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		show_log("lu2");
 		show_log("lu3");
 		FAILM("a root not updated, or a time or the ESP moved");
+	}
+
+	/* xbps's words, kept aside, said when it fails. */
+	TEST("swmtool update-root: xbps fails, its words said, exit 1");
+	av[1] = w_update;
+	av[4] = w_repo;
+	av[5] = (char *)"https://mirror.lan/current";
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = (char *)users[3];
+	av[9] = NULL;
+	ok = root_plant(smnt, wm[2], roots[3], "broke", "\n") == 0 &&
+	    run_log("lux", NULL, NULL, av) == 1 &&
+	    logged("lux", "xbps: broke\n") &&
+	    logged("lux", "the root: xbps-install failed") &&
+	    !logged_quiet("lux", "every package updated") &&
+	    !root_has(smnt, wm[2], roots[3], "broke") && no_mappers() &&
+	    dev_hash(espdev) == h0;
+	av[1] = w_add;
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)users[0];
+	av[7] = (char *)"htop";
+	av[8] = NULL;
+	if (ok)
+		PASS();
+	else {
+		show_log("lux");
+		FAILM("not said, or a time or the ESP moved");
 	}
 
 	/* A store naming rescue's image by A's root's name: no key opens it. */
@@ -4981,6 +5013,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
 		    logged("lu4", "the world's root 3 of 3\n") &&
 		    logged("lu4", "the root: every package updated\n") &&
+		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
@@ -5080,9 +5113,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu9", NULL, NULL, uv) == 0 &&
 		    !logged_quiet("lu9", "Package repository") &&
-		    logged("lu9", "updated: slot A boots the release") &&
+		    logged("lu9", "updated: slot A boots ") &&
+		    logged("lu9", ", slot B boots A's old image, ") &&
 		    logged("lu9", "the world's root 3 of 3\n") &&
 		    logged("lu9", "the root: every package updated\n") &&
+		    !logged_quiet("lu9", "xbps: done") &&
 		    no_mappers();
 		(void)unsetenv("SWM_XBPS");
 		/* The boot first, then the roots. */
