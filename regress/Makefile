@@ -153,7 +153,7 @@ $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCO
 # Links libkeys too: privsep_screen_verify pulls in the monitor (privsep.o),
 # which holds the world master through libkeys.
 $(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+	$(CC) $(CFLAGS) -DSWMTOOL_TEST='"$(abspath $(B))/swmtool-test"' -DSWMTOOL_NOKEY='"$(abspath $(B))/swmtool-nokey"' $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_tap.c \
@@ -1047,7 +1047,7 @@ $(OK)/test_driver: $(B)/test_driver $(BUILD_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) ../doc/gpu.md | $(OK)
+$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) ../doc/gpu.md ../installer/swmtool.c ../installer/appliance.c | swmtool-test swmtool-nokey $(OK)
 	@echo "=== Running helper wire tests ==="
 	@$(B)/test_helper_wire
 	@echo ""

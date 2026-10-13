@@ -16,7 +16,9 @@
 
 /* The PCI functions and the GPUs among them: see gpu.h. */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/alert.h"
@@ -1149,4 +1151,15 @@ gpu_gate_alert(const struct gpu_box *box, size_t g)
 	    r->state != GPU_ALLOWED)
 		return (0);
 	return (ALERT_GPU_CHECK(o->first));
+}
+
+void
+gpu_box_rows_by_id(struct gpu_box *box)
+{
+	size_t	i;
+
+	for (i = 0; i < box->ng; i++)
+		if ((int)box->g[i].fi != box->disp)
+			box->fn[box->g[i].fi].drv[0] = '\0';
+	gpu_box_rows(box);
 }

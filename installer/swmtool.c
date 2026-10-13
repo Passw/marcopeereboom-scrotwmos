@@ -23,13 +23,12 @@
  * only -- it binds nothing, unbinds nothing, mutates nothing -- and
  * degrades where a field needs privilege it does not have.
  *
- * The isolation unit is the IOMMU group: a PCI device can be handed to a
- * guest cleanly only if its group holds nothing else.  survey prints the
- * physical PCI tree annotated with each device's group, then the
- * "assignable" view -- the groups that are one useful device and so can
- * become a guest's own -- and a posture summary (virtualization, IOMMU,
- * confidential computing, TPM, tokens).  --json emits the same model for
- * a later step to consume.
+ * The isolation unit is the IOMMU group.  survey prints the physical PCI
+ * tree annotated with each device's group, then the devices alone in
+ * theirs, and a posture summary (virtualization, IOMMU, confidential
+ * computing, TPM, tokens, and each GPU's rows in the GPU table by its id;
+ * whether a VM gets a GPU is the dom0's gate, never said here).  --json
+ * emits the same model for a later step to consume.
  */
 
 #include <sys/types.h>
@@ -46,6 +45,7 @@
 #include <unistd.h>
 
 #include "installer/appliance.h"
+#include "lib/libsession/gpu.h"
 #include "installer/install.h"
 
 #define MAXDEV		256
@@ -56,7 +56,7 @@
 /* A PCI function, as /sys/bus/pci/devices sees it. */
 struct pcidev {
 	char		addr[16];	/* 0000:00:02.0 */
-	char		syspath[PATH];	/* resolved /sys/devices/... path */
+	char		paddr[16];	/* its bridge, "" for none */
 	unsigned int	vendor;
 	unsigned int	device;
 	unsigned int	class;		/* 24-bit class code */
@@ -79,6 +79,10 @@ static int		grpcount[MAXGRP];
 static int		grpmax = -1;
 
 static int		want_json;
+/* The sysfs read: /sys, or a fake tree (--sys, a TEST-key build only). */
+static const char	*sysroot = "/sys";
+/* The GPUs, rows by id (gpu_box_rows_by_id). */
+static struct gpu_box	box;
 
 /* ---- small sysfs helpers ------------------------------------------- */
 
@@ -151,70 +155,47 @@ classify(struct pcidev *p)
 	unsigned int	base = (p->class >> 16) & 0xff;
 	unsigned int	sub = (p->class >> 8) & 0xff;
 
-	p->is_gpu = (base == 0x03);
 	p->is_net = (base == 0x02);
 	p->is_stor = (base == 0x01);
 	p->is_bridge = (base == 0x06);
 	p->is_usbctl = (base == 0x0c && sub == 0x03);
 }
 
+/* dev[] from the box's scan (gpu_box_read), sysroot's: one read. */
 static void
-read_pcidev(const char *addr)
+read_pcidevs(void)
 {
-	struct pcidev	*p;
-	char		 path[PATH], link[PATH];
-	ssize_t		 n;
+	const struct gpu_fn	*fn = box.fn;
+	struct pcidev		*p;
+	char			 path[PATH];
+	size_t			 n = box.n, i;
 
-	if (ndev >= MAXDEV)
-		return;
-	p = &dev[ndev];
-	memset(p, 0, sizeof(*p));
-	(void)snprintf(p->addr, sizeof(p->addr), "%s", addr);
-
-	(void)snprintf(path, sizeof(path),
-	    "/sys/bus/pci/devices/%s/vendor", addr);
-	p->vendor = slurp_uint(path, 0);
-	(void)snprintf(path, sizeof(path),
-	    "/sys/bus/pci/devices/%s/device", addr);
-	p->device = slurp_uint(path, 0);
-	(void)snprintf(path, sizeof(path),
-	    "/sys/bus/pci/devices/%s/class", addr);
-	p->class = slurp_uint(path, 0);
-	classify(p);
-
-	/* IOMMU group: the basename of the iommu_group symlink target. */
-	p->group = -1;
-	(void)snprintf(path, sizeof(path),
-	    "/sys/bus/pci/devices/%s/iommu_group", addr);
-	if ((n = readlink(path, link, sizeof(link) - 1)) > 0) {
-		char	*base;
-
-		link[n] = '\0';
-		if ((base = strrchr(link, '/')) != NULL)
-			p->group = atoi(base + 1);
+	for (i = 0; i < n && ndev < MAXDEV; i++) {
+		p = &dev[ndev++];
+		memset(p, 0, sizeof(*p));
+		(void)snprintf(p->addr, sizeof(p->addr), "%s", fn[i].addr);
+		p->vendor = fn[i].vendor;
+		p->device = fn[i].device;
+		p->class = fn[i].cls;
+		p->group = fn[i].group;
+		classify(p);
+		p->is_gpu = gpu_is_gpu(&fn[i]);
+		if (fn[i].parent >= 0)
+			(void)snprintf(p->paddr, sizeof(p->paddr), "%s",
+			    fn[fn[i].parent].addr);
+		(void)snprintf(path, sizeof(path),
+		    "%s/bus/pci/devices/%s/sriov_totalvfs", sysroot, p->addr);
+		p->sriov = (int)slurp_uint(path, 0);
+		(void)snprintf(path, sizeof(path),
+		    "%s/bus/pci/devices/%s/mdev_supported_types", sysroot,
+		    p->addr);
+		p->mdev = dir_nonempty(path);
+		if (p->group >= 0 && p->group < MAXGRP) {
+			grpcount[p->group]++;
+			if (p->group > grpmax)
+				grpmax = p->group;
+		}
 	}
-
-	(void)snprintf(path, sizeof(path),
-	    "/sys/bus/pci/devices/%s/sriov_totalvfs", addr);
-	p->sriov = (int)slurp_uint(path, 0);
-
-	(void)snprintf(path, sizeof(path),
-	    "/sys/bus/pci/devices/%s/mdev_supported_types", addr);
-	p->mdev = dir_nonempty(path);
-
-	/* The resolved device path gives the bridge hierarchy. */
-	(void)snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s", addr);
-	if ((n = readlink(path, link, sizeof(link) - 1)) > 0) {
-		link[n] = '\0';
-		(void)snprintf(p->syspath, sizeof(p->syspath), "%s", link);
-	}
-
-	if (p->group >= 0 && p->group < MAXGRP) {
-		grpcount[p->group]++;
-		if (p->group > grpmax)
-			grpmax = p->group;
-	}
-	ndev++;
 }
 
 static int
@@ -227,17 +208,7 @@ addrcmp(const void *a, const void *b)
 static void
 enumerate_pci(void)
 {
-	DIR		*d;
-	struct dirent	*e;
-
-	if ((d = opendir("/sys/bus/pci/devices")) == NULL)
-		return;
-	while ((e = readdir(d)) != NULL) {
-		if (e->d_name[0] == '.')
-			continue;
-		read_pcidev(e->d_name);
-	}
-	(void)closedir(d);
+	read_pcidevs();
 	qsort(dev, (size_t)ndev, sizeof(dev[0]), addrcmp);
 }
 
@@ -253,28 +224,15 @@ find_addr(const char *s)
 	return (-1);
 }
 
-/* Parent of each device from its resolved sysfs path: the PCI address
- * component just above it in the bridge hierarchy.  A device whose parent
- * is the domain root (pci0000:00) has no PCI parent and is a tree root. */
+/* Each device's parent by its bridge's address, now dev[] is sorted. */
 static void
 compute_parents(void)
 {
 	int	i;
 
-	for (i = 0; i < ndev; i++) {
-		char	*last, *prev, tmp[PATH];
-
-		dev[i].parent = -1;
-		if (dev[i].syspath[0] == '\0')
-			continue;
-		(void)snprintf(tmp, sizeof(tmp), "%s", dev[i].syspath);
-		if ((last = strrchr(tmp, '/')) == NULL)
-			continue;
-		*last = '\0';			/* strip this device */
-		if ((prev = strrchr(tmp, '/')) == NULL)
-			continue;
-		dev[i].parent = find_addr(prev + 1);
-	}
+	for (i = 0; i < ndev; i++)
+		dev[i].parent = dev[i].paddr[0] != '\0' ?
+		    find_addr(dev[i].paddr) : -1;
 }
 
 /* ---- CPU / platform facts ------------------------------------------ */
@@ -452,20 +410,39 @@ classname(const struct pcidev *p)
 	return ("device");
 }
 
-/* A device is cleanly assignable when its IOMMU group holds only it.
- * Bridges alone in a group are plumbing, not an assignment target. */
+/*
+ * A device alone in its IOMMU group: a fact, not a verdict.  Not said of
+ * a bridge (plumbing) or a GPU: whether a GPU can go to a VM is the
+ * gate's, on the dom0's F9, and a card shares its group with its own
+ * audio.
+ */
 static int
-assignable(const struct pcidev *p)
+alone_in_group(const struct pcidev *p)
 {
-	return (p->group >= 0 && grpcount[p->group] == 1 && !p->is_bridge);
+	return (p->group >= 0 && grpcount[p->group] == 1 && !p->is_bridge &&
+	    !p->is_gpu);
 }
 
-/* Isolation annotation for a device: group, cleanliness, sr-iov, mdev.
+/* The box's GPU at addr, or NULL. */
+static const struct gpu_one *
+box_gpu(const char *addr)
+{
+	size_t	i;
+
+	for (i = 0; i < box.ng; i++)
+		if (strcmp(box.fn[box.g[i].fi].addr, addr) == 0)
+			return (&box.g[i]);
+	return (NULL);
+}
+
+/* A device's tags: its group, alone or shared (not a GPU's), sr-iov, mdev.
  * Offset-tracked snprintf; each step bails if the buffer is full. */
 static void
 fmt_tags(const struct pcidev *p, char *buf, size_t len)
 {
-	int	n;
+	const struct gpu_one	*g;
+	const struct gpu_row	*r;
+	int			 n;
 
 	if (p->group >= 0)
 		n = snprintf(buf, len, "grp %d", p->group);
@@ -473,13 +450,18 @@ fmt_tags(const struct pcidev *p, char *buf, size_t len)
 		n = snprintf(buf, len, "grp -");
 	if (n < 0 || (size_t)n >= len)
 		return;
-	if (p->group >= 0 && grpcount[p->group] == 1 && !p->is_bridge)
-		n += snprintf(buf + n, len - (size_t)n, " clean");
-	else if (p->group >= 0 && grpcount[p->group] > 1)
+	if (alone_in_group(p))
+		n += snprintf(buf + n, len - (size_t)n, " alone in group");
+	else if (!p->is_gpu && p->group >= 0 && grpcount[p->group] > 1)
 		n += snprintf(buf + n, len - (size_t)n, " shared");
 	if (n < 0 || (size_t)n >= len)
 		return;
-	if (p->sriov > 0)
+	if (p->sriov > 0 && (g = box_gpu(p->addr)) != NULL &&
+	    (r = g->row[gpu_path_slot(GPU_SRIOV)]) != NULL)
+		n += snprintf(buf + n, len - (size_t)n,
+		    " sr-iov:%d (SR-IOV %s: doc/gpu.md)", p->sriov,
+		    gpu_state_words(r->state));
+	else if (p->sriov > 0)
 		n += snprintf(buf + n, len - (size_t)n, " sr-iov:%d", p->sriov);
 	if (n < 0 || (size_t)n >= len)
 		return;
@@ -491,7 +473,7 @@ static void
 print_node(int i, int depth)
 {
 	struct pcidev	*p = &dev[i];
-	char		 tags[128];
+	char		 tags[256];
 	int		 j;
 
 	fmt_tags(p, tags, sizeof(tags));
@@ -516,31 +498,72 @@ render_physical(void)
 }
 
 static void
-render_assignable(void)
+render_alone(void)
 {
 	int	i, n = 0;
 
-	printf("Assignable units (one device alone in its IOMMU group)\n");
-	printf("------------------------------------------------------\n");
+	printf("Alone in their IOMMU group (not bridges, not GPUs)\n");
+	printf("--------------------------------------------------\n");
 	for (i = 0; i < ndev; i++) {
-		if (!assignable(&dev[i]))
+		if (!alone_in_group(&dev[i]))
 			continue;
 		n++;
-		printf("  [tree %d] %s  %04x:%04x  %s", n, dev[i].addr,
-		    dev[i].vendor, dev[i].device, classname(&dev[i]));
-		if (dev[i].sriov > 0)
-			printf("  (sr-iov: up to %d guests share it)",
-			    dev[i].sriov);
-		else if (dev[i].mdev)
-			printf("  (mdev/vGPU: shareable)");
-		printf("\n");
+		printf("  %s  %04x:%04x  %s\n", dev[i].addr, dev[i].vendor,
+		    dev[i].device, classname(&dev[i]));
 	}
 	if (n == 0)
-		printf("  (none: no single-device IOMMU group to hand to a "
-		    "guest)\n");
-	printf("\n  %d device(s) can be a guest's own; everything else is "
-	    "shared\n  host infrastructure or must be paravirtualized "
-	    "(virtio).\n\n", n);
+		printf("  (none)\n");
+	printf("\n  A GPU is given to a VM only by the gate, on the dom0's "
+	    "F9.\n\n");
+}
+
+/* Where a GPU sits, in words. */
+static const char *
+where_words(int where)
+{
+	switch (where) {
+	case GPU_EXTERNAL:
+		return ("removable");
+	case GPU_DISPLAY:
+		return ("display");
+	case GPU_ONBOARD:
+		return ("onboard");
+	case GPU_SECOND:
+		return ("second");
+	}
+	return ("?");
+}
+
+/* Each GPU's rows by id: what the table says of it, not a verdict. */
+static void
+render_gpus(void)
+{
+	static const uint8_t	 path[] = { GPU_NCTX, GPU_VENUS, GPU_VFIO };
+	const struct gpu_one	*g;
+	const struct gpu_fn	*f;
+	const struct gpu_row	*r;
+	size_t			 i, p;
+	int			 s;
+
+	printf("  GPU            : %zu present; rows by id, display by "
+	    "boot_vga;\n                   Thunderbolt and gate: on the "
+	    "dom0's F9\n", box.ng + box.more);
+	for (i = 0; i < box.ng; i++) {
+		g = &box.g[i];
+		f = &box.fn[g->fi];
+		printf("    %s  %04x:%04x  %s:", f->addr, f->vendor, f->device,
+		    where_words(g->where));
+		for (p = 0; p < sizeof(path) / sizeof(path[0]); p++) {
+			s = gpu_path_slot(path[p]);
+			r = g->row[s];
+			printf("%s %s %s", p ? "," : "",
+			    gpu_path_words((size_t)s),
+			    r != NULL ? gpu_state_words(r->state) : "none");
+		}
+		printf("\n");
+	}
+	if (box.more != 0)
+		printf("    and %zu more: no row\n", box.more);
 }
 
 static void
@@ -588,36 +611,33 @@ render_posture(const struct facts *fa)
 			printf("  Hardware token : %s (%04x:%04x) on usb %s\n",
 			    tok[i].label, tok[i].vid, tok[i].pid, tok[i].bus);
 
-	/* GPU options for this box. */
-	{
-		int	gpus = 0, clean_gpu = 0, sriov_gpu = 0, mdev_gpu = 0;
-
-		for (i = 0; i < ndev; i++) {
-			if (!dev[i].is_gpu)
-				continue;
-			gpus++;
-			if (assignable(&dev[i]))
-				clean_gpu++;
-			if (dev[i].sriov > 0)
-				sriov_gpu++;
-			if (dev[i].mdev)
-				mdev_gpu++;
-		}
-		printf("  GPU            : %d present; ", gpus);
-		if (sriov_gpu)
-			printf("SR-IOV vGPU (direct slice per guest)\n");
-		else if (mdev_gpu)
-			printf("mdev/vGPU (mediated slice per guest)\n");
-		else if (gpus == 1 && clean_gpu)
-			printf("one GPU, IOMMU-clean -- VFIO would blind the "
-			    "host; virtio-gpu+venus for shared sessions\n");
-		else if (clean_gpu)
-			printf("a spare GPU is VFIO-cleanly assignable; "
-			    "virtio-gpu+venus for the rest\n");
-		else
-			printf("virtio-gpu+venus (no clean passthrough here)\n");
-	}
+	render_gpus();
 	printf("\n");
+}
+
+/*
+ * The GPUs' rows by id: each row's index in gpu_rows per path (native
+ * context, Venus, VFIO, SR-IOV), -1 for none; no gate, no verdict.
+ */
+static void
+render_json_gpus(void)
+{
+	const struct gpu_one	*g;
+	size_t			 i, p;
+
+	printf("  \"gpu\": {\"more\": %zu, \"by\": \"id\", \"gpus\": [",
+	    box.more);
+	for (i = 0; i < box.ng; i++) {
+		g = &box.g[i];
+		printf("%s\n    {\"addr\": \"%s\", \"where\": \"%s\", "
+		    "\"rows\": [", i ? "," : "", box.fn[g->fi].addr,
+		    where_words(g->where));
+		for (p = 0; p < GPU_PATHS; p++)
+			printf("%s%d", p ? ", " : "", g->row[p] != NULL ?
+			    (int)(g->row[p] - gpu_rows) : -1);
+		printf("]}");
+	}
+	printf("]}\n");
 }
 
 static void
@@ -655,23 +675,41 @@ render_json(const struct facts *fa)
 		printf("    {\"addr\": \"%s\", \"vendor\": \"%04x\", "
 		    "\"device\": \"%04x\", \"class\": \"%06x\", "
 		    "\"kind\": \"%s\", \"group\": %d, \"group_size\": %d, "
-		    "\"assignable\": %s, \"sriov\": %d, \"mdev\": %s}%s\n",
+		    "%s%s%s\"sriov\": %d, \"mdev\": %s}%s\n",
 		    p->addr, p->vendor, p->device, p->class, classname(p),
 		    p->group, p->group >= 0 ? grpcount[p->group] : 0,
-		    assignable(p) ? "true" : "false", p->sriov,
+		    p->is_gpu ? "" : "\"alone_in_group\": ",
+		    p->is_gpu ? "" : alone_in_group(p) ? "true" : "false",
+		    p->is_gpu ? "" : ", ", p->sriov,
 		    p->mdev ? "true" : "false", i + 1 < ndev ? "," : "");
 	}
-	printf("  ]\n");
+	printf("  ],\n");
+	render_json_gpus();
 	printf("}\n");
 }
 
 /* ---- survey subcommand --------------------------------------------- */
+
+/*
+ * --sys DIR, a fake sysfs for the tests: only in a build with the TEST
+ * release key (swmtool-test), never in a release's.
+ */
+static int
+survey_sys_ok(void)
+{
+	int	test = 0;
+
+	(void)appliance_release_key(&test);
+	return (test);
+}
 
 static int
 cmd_survey(void)
 {
 	struct facts	fa;
 
+	if (gpu_box_read(sysroot, NULL, &box) == 0)
+		gpu_box_rows_by_id(&box);
 	enumerate_pci();
 	compute_parents();
 	read_facts(&fa);
@@ -688,7 +726,7 @@ cmd_survey(void)
 		printf("(note: not root -- some fields, e.g. ACPI tables and "
 		    "TPM detail, may read empty)\n\n");
 	render_physical();
-	render_assignable();
+	render_alone();
 	render_posture(&fa);
 	return (0);
 }
@@ -800,6 +838,9 @@ main(int argc, char **argv)
 		for (i = 2; i < argc; i++) {
 			if (strcmp(argv[i], "--json") == 0)
 				want_json = 1;
+			else if (strcmp(argv[i], "--sys") == 0 &&
+			    i + 1 < argc && survey_sys_ok())
+				sysroot = argv[++i];
 			else {
 				usage();
 				return (2);

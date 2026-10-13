@@ -268,6 +268,12 @@ int	gpu_box_read(const char *sysroot, const char *iomem,
 	    struct gpu_box *box);
 /* Each GPU's where and its row per path, on drv as now read.  Pure. */
 void	gpu_box_rows(struct gpu_box *box);
+/*
+ * The rows a box read by another program would get: each GPU but the
+ * display as the dom0 holds it (no driver), then gpu_box_rows.  For a
+ * survey run outside the dom0 (swmtool), where no GPU is held.
+ */
+void	gpu_box_rows_by_id(struct gpu_box *box);
 void	gpu_box_free(struct gpu_box *box);
 /* A path's row slot, 0 to GPU_PATHS - 1, for one GPU_* path bit. */
 int	gpu_path_slot(uint8_t path);

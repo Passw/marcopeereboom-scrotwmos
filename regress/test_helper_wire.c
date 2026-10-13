@@ -3936,6 +3936,142 @@ gate_cases(void)
 	PASS("gpu: the gate, each check failing alone, and its alert");
 }
 
+/* tool's survey of tree r, args after "survey", into buf; its status. */
+static int
+survey_with(const char *tool, const char *r, const char *args, char *buf,
+    size_t len)
+{
+	char	 cmd[PATH_MAX];
+	FILE	*p;
+	size_t	 n;
+
+	if (snprintf(cmd, sizeof(cmd), "%s survey --sys %s %s 2>&1", tool, r,
+	    args) >= (int)sizeof(cmd) || (p = popen(cmd, "r")) == NULL)
+		return (-1);
+	n = fread(buf, 1, len - 1, p);
+	buf[n] = '\0';
+	if (n == len - 1) {	/* more than buf holds: not compared */
+		(void)pclose(p);
+		return (-1);
+	}
+	return (pclose(p));
+}
+
+/* swmtool-test's survey. */
+static int
+survey_of(const char *r, const char *args, char *buf, size_t len)
+{
+	return (survey_with(SWMTOOL_TEST, r, args, buf, len));
+}
+
+/*
+ * A tree with a Tiger Lake display that has SR-IOV, the Ada, an NPU and
+ * a NIC alone in its group; a config file for each GPU and the port.
+ */
+static int
+survey_tree(char *r, char *io, size_t len)
+{
+	return (gpu_root(r, io, len) != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", 0, "i915") != 0 ||
+	    fake_topo(r, G_PORT, "0x060400", "0x8086", "0x9a0f", "", 1,
+	    "pcieport") != 0 ||
+	    fake_topo(r, G_GPU, "0x030000", "0x10de", "0x28b8", "0", 1,
+	    "nvidia") != 0 ||
+	    fake_topo(r, G_HDA, "0x040300", "0x10de", "0x22be", "", 1,
+	    "snd_hda_intel") != 0 ||
+	    fake_sys(r, "devices/pci0000:00/0000:00:02.0/sriov_totalvfs",
+	    "7") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:0b.0", "0x120000", "0x8086",
+	    "0x7d1d", "", 3, "intel_vpu") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:1f.6", "0x020000", "0x8086",
+	    "0x15fc", "", 4, "e1000e") != 0 ||
+	    fake_cfg(r, G_PORT, 1, 1, 0, 0x1234) != 0 ||
+	    fake_cfg(r, G_GPU, 0, 0, 0, 0) != 0 ||
+	    fake_cfg(r, "pci0000:00/0000:00:02.0", 0, 0, 0, 0) != 0 ? -1 : 0);
+}
+
+/*
+ * swmtool on the shared scan: its rows by id are gpu_box_rows_by_id's
+ * on the same tree; no gate, no verdict, no SR-IOV or mdev offer, no
+ * "clean" or "assignable" of a GPU; never a config file or /proc/iomem.
+ */
+static void
+swmtool_cases(void)
+{
+	struct gpu_box	 b;
+	char		 r[96], io[96], p[PATH_MAX], want[128];
+	static char	 out[16384], out0[16384];
+	const char	*s;
+	const char	*e;
+	size_t		 i, k;
+	int		 rw;
+
+	ASSERT(survey_tree(r, io, sizeof(r)) == 0, "a survey tree");
+	ASSERT(survey_of(r, "--json", out, sizeof(out)) == 0, "survey --json");
+	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 3, "its box");
+	gpu_box_rows_by_id(&b);
+	for (i = 0; i < b.ng; i++) {
+		k = (size_t)snprintf(want, sizeof(want), "{\"addr\": \"%s\", "
+		    "\"where\": \"", b.fn[b.g[i].fi].addr);
+		ASSERT((s = strstr(out, want)) != NULL, "each GPU in the json");
+		ASSERT((s = strstr(s + k, "\"rows\": [")) != NULL, "its rows");
+		s += strlen("\"rows\": [");
+		for (k = 0; k < GPU_PATHS; k++) {
+			rw = b.g[i].row[k] != NULL ?
+			    (int)(b.g[i].row[k] - gpu_rows) : -1;
+			ASSERT(atoi(s) == rw, "a row the shared code's");
+			ASSERT((s = strchr(s, k + 1 < GPU_PATHS ? ',' : ']')) !=
+			    NULL, "the rows' list well formed");
+			s++;
+			while (*s == ' ')
+				s++;
+		}
+	}
+	for (i = 0; i < b.ng && strcmp(b.fn[b.g[i].fi].addr, "0000:01:00.0");
+	    i++)
+		;
+	ASSERT(i < b.ng && b.g[i].row[gpu_path_slot(GPU_VFIO)] != NULL &&
+	    b.g[i].row[gpu_path_slot(GPU_VFIO)]->state == GPU_ALLOWED,
+	    "the Ada on nvidia: its VFIO row by id, as the dom0 would hold it");
+	gpu_box_free(&b);
+	ASSERT(strstr(out, "assignable") == NULL &&
+	    strstr(out, "\"addr\": \"0000:00:1f.6\"") != NULL &&
+	    strstr(out, "\"alone_in_group\": true") != NULL &&
+	    strstr(out, "gate") == NULL && strstr(out, "pass") == NULL,
+	    "json: alone_in_group, never assignable, no gate, no verdict");
+	ASSERT((s = strstr(out, "{\"addr\": \"0000:01:00.0\", \"vendor\"")) !=
+	    NULL && (e = strchr(s, '}')) != NULL, "the Ada's pci entry");
+	ASSERT(memmem(s, (size_t)(e - s), "alone_in_group", 14) == NULL,
+	    "a GPU's entry: no alone_in_group");
+	ASSERT(survey_of(r, "", out, sizeof(out)) == 0, "survey");
+	ASSERT(strstr(out, "SR-IOV vGPU") == NULL && strstr(out, "mdev/vGPU") ==
+	    NULL && strstr(out, " clean") == NULL &&
+	    strstr(out, "sr-iov:7 (SR-IOV impossible: doc/gpu.md)") != NULL &&
+	    strstr(out, "Thunderbolt and gate: on the dom0's F9") != NULL,
+	    "text: no offer, no clean; sr-iov a fact with its row's reason");
+
+	/* Every config unreadable: the same output (root reads any). */
+	ASSERT(survey_of(r, "--json", out0, sizeof(out0)) == 0, "readable");
+	if (geteuid() != 0) {
+		(void)snprintf(p, sizeof(p), "%s/devices/%s/config", r, G_PORT);
+		ASSERT(chmod(p, 0) == 0, "the port's config mode 0");
+		(void)snprintf(p, sizeof(p), "%s/devices/%s/config", r, G_GPU);
+		ASSERT(chmod(p, 0) == 0, "the Ada's config mode 0");
+		(void)snprintf(p, sizeof(p),
+		    "%s/devices/pci0000:00/0000:00:02.0/config", r);
+		ASSERT(chmod(p, 0) == 0, "the display's config mode 0");
+		ASSERT(survey_of(r, "--json", out, sizeof(out)) == 0 &&
+		    strcmp(out, out0) == 0,
+		    "every config mode 0: the same output, no config read");
+	}
+	ASSERT(survey_of(r, "--sys", out, sizeof(out)) != 0,
+	    "--sys with no tree: refused");
+	ASSERT(survey_with(SWMTOOL_NOKEY, r, "", out, sizeof(out)) != 0,
+	    "a build without the TEST key: --sys refused");
+	PASS("gpu: swmtool's rows by id are the shared code's; no verdict");
+}
+
 static void
 test_gpu_hold(void)
 {
@@ -3946,6 +4082,7 @@ test_gpu_hold(void)
 	code_cases();
 	table_doc_cases("../doc/gpu.md");
 	gate_cases();
+	swmtool_cases();
 	gpu_root_rm();
 }
 
