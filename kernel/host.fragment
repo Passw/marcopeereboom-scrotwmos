@@ -95,11 +95,15 @@ CONFIG_VIRTIO_NET=y
 CONFIG_HW_RANDOM_VIRTIO=y
 CONFIG_VIRTIO_INPUT=y
 
-# The display: swm-wl renders through DRM (pixman dumb buffers, no GL needed).
-# virtio-gpu is the qemu display; DRM_FBDEV_EMULATION off (no fbcon path).
+# The display: swm-wl renders through DRM, with GLES2 on the display GPU
+# (Mesa's iris, static in swm-wl) or pixman on dumb buffers.  virtio-gpu
+# is the qemu display; DRM_FBDEV_EMULATION off (no fbcon path).
 CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
 # CONFIG_DRM_FBDEV_EMULATION is not set
+# A container session's window memory as a dma-buf the GPU samples in
+# place (bin/swm-wl/wl_session.c, bus_udmabuf).  DRM selects SYNC_FILE.
+CONFIG_UDMABUF=y
 
 # Input: libinput reads evdev; the compositor needs keyboard + pointer.
 CONFIG_INPUT=y

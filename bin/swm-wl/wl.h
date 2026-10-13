@@ -546,6 +546,7 @@ int	session_bus_end(const char *name);
 bool	ws_accepts_session(struct swm_workspace *, struct bus_session *);
 /* What a session is, for the spawn path that must not enter a VM. */
 int	bus_session_is_vm(const struct bus_session *);
+void	session_bus_renderer_changed(void);
 const char *bus_session_name(const struct bus_session *);
 int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
 

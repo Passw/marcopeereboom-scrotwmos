@@ -9402,8 +9402,9 @@ dom0_sysfs_one(const char *path)
  * is 1, or whose PCI parent's boot_vga is 1 -- wlroots' own test for its
  * primary (backend/session/session.c) -- named in WLR_DRM_DEVICES.  Its
  * render node, and no other, goes to the compositor (_swm) that renders
- * on it: devtmpfs makes it root 0600 and no udev runs here, so root:_swm
- * 0660, as /dev/kvm is the kvm group's.  card* stays root's, behind the
+ * on it: devtmpfs makes the node root 0600 and no udev runs here, so
+ * root:_swm 0660, as /dev/kvm is the kvm group's.  card* stays root's,
+ * behind the
  * seat.  No GPU hotplugs here (PCI hotplug and Thunderbolt are off in the
  * kernel), so boot is the only time to do it.  No display GPU named: no
  * render node is given, and the renderer pair takes pixman.
@@ -9465,6 +9466,22 @@ dom0_display_gpu(gid_t gid)
 			warnx("dom0 init: %s is root:_swm 0660", dev);
 	}
 	globfree(&g);
+}
+
+/*
+ * /dev/udmabuf, which makes a container session's window memory a
+ * dma-buf the GPU samples in place (bin/swm-wl/wl_session.c,
+ * bus_udmabuf): the compositor's, as the render node is.  The kernel
+ * has it (host.fragment); no node is a broken kernel, said.
+ */
+static void
+dom0_udmabuf(gid_t gid)
+{
+	if (chown("/dev/udmabuf", 0, gid) != 0 ||
+	    chmod("/dev/udmabuf", 0660) != 0)
+		warn("dom0 init: /dev/udmabuf");
+	else
+		warnx("dom0 init: /dev/udmabuf is root:_swm 0660");
 }
 
 static void
@@ -9582,7 +9599,14 @@ dom0_pid1_bringup(void)
 	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
 	(void)setenv("WLR_DRM_NO_MODIFIERS", "1", 1);
+	/*
+	 * No direct scanout: a fullscreen container window offers its
+	 * session's memory as a dma-buf, and KMS would show what the
+	 * session is writing, unflushed.  Composited, it is drawn as sampled.
+	 */
+	(void)setenv("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1", 1);
 	dom0_display_gpu(pw->pw_gid);
+	dom0_udmabuf(pw->pw_gid);
 	/* libinput's device-quirks data: the static build's compiled default
 	 * points at the build tree, absent on the appliance ("failed to find
 	 * data files").  The scrotwmos package ships the quirks here; point
@@ -9758,6 +9782,8 @@ dom0_renderer_replace(const char *force)
 	wlr_allocator_destroy(old_a);
 	wlr_renderer_destroy(old_r);
 
+	/* A window's import was the old renderer's. */
+	session_bus_renderer_changed();
 	/* The cursor's texture went with the old renderer. */
 	wlr_cursor_unset_image(cursor);
 	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
@@ -10232,6 +10258,7 @@ main(int argc, char **argv)
 	scene = wlr_scene_create();
 	if (scene == NULL)
 		errx(1, "wlr_scene_create failed");
+
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] =
 	    wlr_scene_tree_create(&scene->tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] == NULL)

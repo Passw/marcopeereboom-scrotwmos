@@ -22,12 +22,12 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # 5 before either leg — the session_uid collision, the missing
 # session_uid, the below-floor session_uid, session_env, and the
 # control that says the uid check does not refuse distinct uids
-# — then leg 1 (driver none) 54 and leg 2 (privsep) 59, its VMM's
+# — then leg 1 (driver none) 55 and leg 2 (privsep) 60, its VMM's
 # jail three of them (vmm_jail).  Each leg is
-# its own body plus the five per-leg cases: vm_pixels 13, vm_app 9
+# its own body plus the five per-leg cases: vm_pixels 14, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.
-PLAN=120
+PLAN=122
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -358,7 +358,7 @@ vmm_jail() {
 
 vm_pixels() {
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ]; then
-		skip_note "grim/wtype/ppm_region missing; the spawns, identity, tile, pixels, border, keys and hiding not asserted ($1)" 13
+		skip_note "grim/wtype/ppm_region missing; the spawns, identity, tile, pixels, border, keys and hiding not asserted ($1)" 14
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -442,6 +442,14 @@ vm_pixels() {
 	else
 		grep 'first frame' "$LOG" | sed 's/^/    /'
 		fail "no frame of the output's size from the guest ($1)"
+	fi
+	# foot's frames after the first land where the first did: the host
+	# sets the window's buffer again, not a new one a frame.
+	if wait_log "session vm1: a window's buffer reused" "$LOG" 100; then
+		pass "the host keeps one buffer for the window, frame to frame ($1)"
+	else
+		grep 'session vm1:' "$LOG" | tail -3 | sed 's/^/    /'
+		fail "the host made a new buffer each frame ($1)"
 	fi
 	# foot rounds its window down to whole character cells, so its
 	# committed size is a little under the tile; what proves the host's
