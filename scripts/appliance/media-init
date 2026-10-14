@@ -180,7 +180,8 @@ glossary() {
 EOF
 }
 
-# What Ctrl-C is for, under the glossary: the installed disk's work.
+# What Ctrl-C is for, said just before the wizard's first question (dom0
+# or byol): the installed disk's work.
 ctrlc() {
 	printf '\033[1;32m    %s\n    %s\n\n\033[0;32m' \
 	    "Ctrl-C at a question: a shell, for an installed disk --" \
@@ -189,8 +190,8 @@ ctrlc() {
 
 # The banner, in the greens the kernel booted in (vt.default_*): the page,
 # in full, while the network comes up -- the introduction, the glossary,
-# the paranoid line, the TEST line.  "short": the banner, the tagline and
-# the glossary, when the wizard starts again.
+# the paranoid line, the version, the TEST line.  "short": the banner, the
+# tagline and the glossary, when the wizard starts again.
 banner() {
 	printf '\033[2J\033[H\033[1;32m' > "$TTY"
 	cat > "$TTY" <<'EOF'
@@ -205,7 +206,6 @@ EOF
 	    "welcome to the machine. trust no one." > "$TTY"
 	if [ "${1:-}" = short ]; then
 		glossary
-		ctrlc
 		return
 	fi
 	cat > "$TTY" <<'EOF'
@@ -217,7 +217,6 @@ EOF
 
 EOF
 	glossary
-	ctrlc
 	cat > "$TTY" <<'EOF'
     Just because you're paranoid doesn't mean they aren't watching you.
 
@@ -396,6 +395,7 @@ fi
 chvt 1 2>/dev/null
 while :; do
 	rm -f /run/rc
+	ctrlc
 	tell "wizard: started"
 	LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD setsid -c sh -c '
 		swmtool plan -o /run/plan || exit "$WIZARD"
