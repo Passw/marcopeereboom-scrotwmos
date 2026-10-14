@@ -3155,7 +3155,7 @@ f9_line(char *raw, size_t len, int idx)
 	else if (idx == 10 && me == NULL)
 		(void)snprintf(raw, len, "  NOTE: no Intel ME or AMD PSP "
 		    "answered");
-	else if (idx >= 10 && idx < F9_DEV0) {
+	else if (idx >= 10 && idx < F9_DEV0 && me != NULL) {
 		(void)snprintf(note, sizeof(note), "NOTE: %s is ON, firmware "
 		    "%.20s: %s own computer in the %s, under the OS and the "
 		    "IOMMU. It reads all memory, and you cannot turn it off.%s",

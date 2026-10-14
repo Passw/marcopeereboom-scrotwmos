@@ -1162,11 +1162,12 @@ fan_line_len(void)
  * The length, in cells, of F7's USB row row (0 the first) on this host,
  * 0 for none: its device in the directory's order, not an interface,
  * not a hub (the test boxes' are authorized: none waiting; six at
- * most).  47 cells to the class's two digits and a space, then the
- * class in f7_class's words ("unknown" for a class it has none for), or
- * for class 00 or ef its interfaces' classes, every configuration's,
- * each once, four at most, joined by ", ", then ", more" past four;
- * "unknown" when none is read.
+ * most).  53 cells to the class's two digits and a space, its
+ * firmware's version among them; then the class in f7_class's words
+ * ("unknown" for a class it has none for), or for class 00 or ef its
+ * interfaces' classes, every configuration's, each once, four at most,
+ * joined by ", ", then ", more" past four; "unknown" when none is
+ * read.
  */
 static int
 usb_line_len(int row)
@@ -1188,7 +1189,7 @@ usb_line_len(int row)
 	FILE			*f;
 	size_t			 dn, o, w;
 	unsigned int		 cls[4];
-	int			 i, k, n = 0, len = 47, more = 0;
+	int			 i, k, n = 0, len = 53, more = 0;
 
 	if ((d = opendir("/sys/bus/usb/devices")) == NULL)
 		return (0);
@@ -1324,21 +1325,28 @@ rows(const char *name, int y0, int y1)
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
  * F9, one row apart: its iommu line, line 2, row 6: y
- * 122..138; the ME's, line 10, row 14: y 282..298, its second line 20
- * pixels below; its first device, line 14, row 18: y 362..378, each next
- * device 20 pixels below.
+ * 122..138; the ME's note, line 10, row 14: y 282..298, its second line
+ * 20 pixels below; its GPU part, line 13, row 17: y 342..358; the
+ * devices' header after the GPU part, then the first device: at line 14
+ * past the GPU part's lines, y 362..378 with none, each next device 20
+ * pixels below.
  */
 #define F9_IOMMU_Y	122
 #define F9_ME_Y		282
+#define F9_GPU_Y	342
 #define F9_DEV_Y	362
 /*
  * Its device rows: the body's, lines 14 to 33 (rows 18 to 37, the body's
- * last at 40 rows); 19 before the body set the page.
+ * last at 40 rows), past the header on line 13; 19 before the body set
+ * the page.
  */
 #define F9_DEV_ROWS	20
 /* F9's GPU part's header words: no monitor; a monitor, not PID 1. */
-#define G9_NOMON	((int)sizeof("not read: no monitor, or a bad reply") - 1)
-#define G9_NOPID1	((int)sizeof("not PID 1: GPUs not held") - 1)
+#define G9_NOMON	\
+	((int)sizeof("not read (no monitor, or a bad reply)") - 1)
+#define G9_NOPID1	((int)sizeof("not held (not PID 1)") - 1)
+/* The ME's note wraps at the body's columns, 128 less 6, less its indent. */
+#define F9_NOTE_COLS	120
 
 /*
  * F9's GPU part's length in lines, as the compositor printed it ("panel
@@ -1359,6 +1367,31 @@ gpu_part(const char *log)
 			(void)sscanf(p, "panel 9: gpu part %d lines", &n);
 	(void)fclose(f);
 	return (n);
+}
+
+/*
+ * The length, in cells, of line k of s wrapped at w columns at spaces, a
+ * word longer than w cut, indented two, as F9 wraps its note; 0 past its
+ * last line.
+ */
+static int
+wrap_len(const char *s, int w, int k)
+{
+	const char	*p = s, *e, *brk;
+	int		 n;
+
+	for (n = 0; *p != '\0'; n++) {
+		for (e = p, brk = NULL; *e != '\0' && e - p < w; e++)
+			if (*e == ' ')
+				brk = e;
+		if (*e == '\0' || *e == ' ' || brk == NULL)
+			brk = e;
+		if (n == k)
+			return (2 + (int)(brk - p));
+		for (p = brk; *p == ' '; p++)
+			;
+	}
+	return (0);
 }
 
 /*
@@ -1676,14 +1709,14 @@ panel_legs(void)
 	 * one it is no PID 1; its header line ends where those words do.
 	 */
 	g9 = gpu_part(log);
-	gm = cells("p9gpu", (F8_TEXT_COL + 11 + G9_NOMON - 3) * 10, F9_DEV_Y,
-	    (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_DEV_Y + 16) == 1 &&
-	    cells("p9gpupast", (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_DEV_Y,
-	    1270, F9_DEV_Y + 16) == 0;
-	gp = cells("p9gpu1", (F8_TEXT_COL + 11 + G9_NOPID1 - 3) * 10, F9_DEV_Y,
-	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, F9_DEV_Y + 16) == 1 &&
+	gm = cells("p9gpu", (F8_TEXT_COL + 11 + G9_NOMON - 3) * 10, F9_GPU_Y,
+	    (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_GPU_Y + 16) == 1 &&
+	    cells("p9gpupast", (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_GPU_Y,
+	    1270, F9_GPU_Y + 16) == 0;
+	gp = cells("p9gpu1", (F8_TEXT_COL + 11 + G9_NOPID1 - 3) * 10, F9_GPU_Y,
+	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, F9_GPU_Y + 16) == 1 &&
 	    cells("p9gpu1past", (F8_TEXT_COL + 11 + G9_NOPID1) * 10,
-	    F9_DEV_Y, 1270, F9_DEV_Y + 16) == 0;
+	    F9_GPU_Y, 1270, F9_GPU_Y + 16) == 0;
 	check(g9 >= 1 && g9 < F9_DEV_ROWS && (gm || gp),
 	    "F9's GPU part heads its list: no monitor, or not PID 1");
 	printf("  (F9: the GPU part, %d lines)\n", g9);
@@ -1932,7 +1965,7 @@ static void
 root_panel_legs(void)
 {
 	char		 log[PATH_MAX + 16], text[4 * PATH_MAX];
-	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64];
+	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64], note[256];
 	const char	*p;
 	int		 fd, i, ok = 1, g = 0, srv;
 
@@ -2052,15 +2085,25 @@ root_panel_legs(void)
 	    lines(log, "bad fan-status response") == 0,
 	    "F8 draws this host's fans from the monitor, each hwmon's");
 	/*
-	 * F9 says the ME from the monitor's FW_STATUS: on this host's
-	 * version, read here as the monitor reads it, its two lines end to
-	 * the cell; with no ME, "none answered" and no second line; the line
-	 * above it blank, past the groups.
+	 * F9 says the ME from the monitor's FW_STATUS: its note, on this
+	 * host's version, read here as the monitor reads it, wrapped as F9
+	 * wraps it, its first two lines end to the cell; with no ME, "no
+	 * Intel ME or AMD PSP answered" and no second line; the line above
+	 * it blank, past the groups.
 	 */
 	sys_line("/sys/class/mei/mei0/fw_ver", text, sizeof(text));
 	p = strchr(text, ':') != NULL ? strchr(text, ':') + 1 : text;
-	i = text[0] != '\0' ? 12 + 4 + (int)strnlen(p, 20) + 66 : 12 + 13;
-	g = text[0] != '\0' ? 12 + 72 : 0;
+	if (text[0] != '\0') {
+		(void)snprintf(note, sizeof(note), "NOTE: Intel ME is ON, "
+		    "firmware %.20s: Intel's own computer in the chipset, "
+		    "under the OS and the IOMMU. It reads all memory, and you "
+		    "cannot turn it off. The US government can.", p);
+		i = wrap_len(note, F9_NOTE_COLS, 0);
+		g = wrap_len(note, F9_NOTE_COLS, 1);
+	} else {
+		i = (int)sizeof("  NOTE: no Intel ME or AMD PSP answered") - 1;
+		g = 0;
+	}
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
 	    seen(log, "panel 9: open", 0) &&
