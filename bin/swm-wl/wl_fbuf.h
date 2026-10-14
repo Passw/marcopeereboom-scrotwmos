@@ -1,0 +1,181 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * wl_fbuf -- a session's frame buffers as dom0 holds them
+ * (doc/design-containers-gpu.md): the checks a BUF_ADD passes before
+ * dom0 imports its dma-buf, the rate a session may add buffers at, and
+ * the state of each serial dom0 holds, with the damage of the frames
+ * since the last one shown.  No wlroots here: what is locked, freed,
+ * watched or shown is the caller's, through fbuf_ops, so a test can
+ * count it.
+ */
+
+#ifndef WL_FBUF_H
+#define WL_FBUF_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#include "lib/libbus/bus_msg.h"
+
+/* One layout of dom0's own allocator, for a modifier: check 5's. */
+struct fbuf_layout {
+	uint64_t	modifier;
+	uint64_t	planes;
+	uint64_t	offset[BUS_BUF_PLANES];
+	uint64_t	stride[BUS_BUF_PLANES];
+	uint64_t	size;		/* the whole object, lseek's end */
+};
+
+/* What dom0's last BUF_FORMATS said to a session, and its layouts. */
+struct fbuf_epoch {
+	uint64_t		epoch;
+	uint64_t		width, height;
+	uint64_t		n;		/* modifiers offered; 0: copy */
+	struct fbuf_layout	l[BUS_BUF_MODIFIERS];	/* by offer */
+};
+
+/* Check 0's bucket: FBUF_RATE BUF_ADDs a second, a burst of as many. */
+#define FBUF_RATE	8
+struct fbuf_bucket {
+	uint64_t	ms;		/* when tokens was last filled */
+	uint64_t	tokens;		/* in thousandths of a BUF_ADD */
+	int		primed;		/* 0: full at the first call */
+};
+
+/*
+ * Checks 1 to 5 on a BUF_ADD that passed bus_msg_validate_buf_add, and
+ * whose epoch is ep's.  fd is the descriptor that came with it, -1 for
+ * none; driver is the exporter dom0's renderer runs on ("i915");
+ * fdinfo is the directory of fd's info ("/proc/self/fdinfo").  0 for a
+ * buffer dom0 may import, else -1 and *why the failed check, in words.
+ * A layout with no size (its probe failed) refuses every buffer.
+ */
+int	fbuf_check(int fd, const struct bus_buf_add *ba,
+	    const struct fbuf_epoch *ep, const char *driver,
+	    const char *fdinfo, const char **why);
+
+/*
+ * Check 0's rate: 1 when one more BUF_ADD may be taken at now_ms (and
+ * the token is spent), 0 when it is past the rate.  A zeroed bucket is
+ * full at its first call; a clock that goes back credits nothing.
+ */
+int	fbuf_rate(struct fbuf_bucket *b, uint64_t now_ms);
+
+/* A serial's state in dom0. */
+#define FBUF_ADDED	1
+#define FBUF_PENDING	2
+#define FBUF_SHOWN	3
+
+/* Serials dom0 holds of a session: 4 live, an old shown one, a spare. */
+#define FBUF_SLOTS	(BUS_BUF_LIVE + 2)
+
+struct fbuf_slot {
+	uint64_t	serial;		/* 0: free */
+	uint64_t	epoch;
+	uint64_t	width, height;
+	int		state;
+	int		removed;	/* the session took it back */
+	void		*h;		/* the caller's buffer */
+};
+
+/*
+ * What a transition does to the caller's buffers.  lock and unlock: one
+ * lock a state, taken on entering pending or shown, dropped on leaving
+ * them.  watch and unwatch: the poll on a pending buffer.  show: set the
+ * buffer on the session's windows with the damage (n 0: whole).  freed:
+ * the buffer goes, its fd closed; it holds no lock then.
+ */
+struct fbuf_ops {
+	void	(*lock)(void *h);
+	void	(*unlock)(void *h);
+	void	(*watch)(void *h);
+	void	(*unwatch)(void *h);
+	void	(*show)(void *h, const struct bus_buf_rect *r, size_t n);
+	void	(*freed)(void *h);
+};
+
+/* One session's serials, the releases it is owed, the damage since. */
+struct fbuf_sess {
+	const struct fbuf_ops	*ops;
+	struct fbuf_slot	 s[FBUF_SLOTS];
+	uint64_t		 last;		/* the highest serial sent */
+	uint64_t		 admitted;	/* fbuf_admit took it */
+	uint64_t		 epoch;		/* the current epoch */
+	uint64_t		 owed[BUS_BUF_LIVE];
+	size_t			 nowed;
+	struct bus_buf_rect	 dmg[BUS_BUF_DAMAGE];
+	size_t			 ndmg;		/* 0 with whole: the frame */
+	int			 whole;
+};
+
+/* An empty session at epoch, its ops ops. */
+void	fbuf_init(struct fbuf_sess *fs, const struct fbuf_ops *ops,
+	    uint64_t epoch);
+
+/*
+ * Check 0's bounds on a BUF_ADD, before any other check: its serial
+ * above every one the session sent before, and fewer than BUS_BUF_LIVE
+ * live.  The serial is spent either way: it is never taken again.  0,
+ * or -1 for a BUF_ADD that is closed and does not count as a refusal.
+ */
+int	fbuf_admit(struct fbuf_sess *fs, uint64_t serial);
+
+/*
+ * A BUF_ADD that fbuf_admit took and that passed every check: h held as
+ * serial of the current epoch, added.  -1, h not taken, if fbuf_admit
+ * was not asked first: the caller frees h.
+ */
+int	fbuf_add(struct fbuf_sess *fs, uint64_t serial, uint64_t width,
+	    uint64_t height, void *h);
+
+/*
+ * BUF_FRAME of serial, its damage r[n] (n 0: whole), validated by
+ * bus_msg_validate_buf_frame against the epoch's size, so n is at most
+ * BUS_BUF_DAMAGE and every rect inside it; ready: its dma-buf polled
+ * readable at once.  0, or -1 for a serial dom0 does not hold
+ * (dropped, not refused).
+ */
+int	fbuf_frame(struct fbuf_sess *fs, uint64_t serial,
+	    const struct bus_buf_rect *r, size_t n, int ready);
+
+/* The pending buffer's dma-buf became readable: shown. */
+void	fbuf_ready(struct fbuf_sess *fs, void *h);
+
+/* BUF_REMOVE of serial.  0, or -1 for a serial dom0 does not hold. */
+int	fbuf_remove(struct fbuf_sess *fs, uint64_t serial);
+
+/*
+ * A new BUF_FORMATS: epoch, n modifiers (n 0: copy, every buffer
+ * freed).  For n > 0 the shown buffer stays until the new epoch's first
+ * frame is shown.
+ */
+void	fbuf_epoch(struct fbuf_sess *fs, uint64_t epoch, uint64_t n);
+
+/* dom0's renderer changed: the shown buffer set again, whole. */
+void	fbuf_renderer(struct fbuf_sess *fs);
+
+/* The session is gone: every buffer freed, nothing owed. */
+void	fbuf_gone(struct fbuf_sess *fs);
+
+/*
+ * The owed releases into rl, then forgotten: 0 when none is owed (no
+ * BUF_RELEASE to send), else 1.
+ */
+int	fbuf_take_owed(struct fbuf_sess *fs, struct bus_buf_release *rl);
+
+#endif /* WL_FBUF_H */
