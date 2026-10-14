@@ -185,10 +185,12 @@ seen 'Running on Wayland display' &&
     pass "the compositor starts, as root, in its own /run" ||
     fail "the compositor starts, as root, in its own /run"
 
-# The destroy: a daemon alive when the monitor kills it.  Whether that
-# raised anything is read at the end, after the last alert: the channel
-# is in order, and this one was destroyed first.
+# The destroy: a daemon alive when the monitor kills it.  Its failed
+# launch raises the start alert (#02030001); whether the destroy raised
+# an end is read at the end, after the last alert: the channel is in
+# order, and this one was destroyed first.
 seen "session $SLEEP: launch failed" &&
+    seen "alert #02030001\.FFFFFFFF $SLEEP: A session did not start" &&
     pass "the sleeping daemon's launch fails, and the monitor destroys it" ||
     fail "the sleeping daemon's launch fails, and the monitor destroys it"
 
@@ -233,9 +235,11 @@ grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&
     ! grep -q "alerts: .*refused" "$LOG" &&
     pass "the alerts came, and no record was refused on the way" ||
     fail "the alerts came, and no record was refused on the way"
-# The monitor takes each end by statusp and names it: no pid line.
+# The monitor takes each end by statusp and names it: no pid line, and
+# no end alert (#0201, #0202) for the destroyed daemon.
 grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&
-    ! grep -Eq "session $SLEEP: (exited|killed)|alert #[0-9A-F.]* $SLEEP:" \
+    ! grep -Eq \
+    "session $SLEEP: (exited|killed)|alert #020[12][0-9A-F.]* $SLEEP:" \
     "$LOG" &&
     ! grep -Eq "session child [0-9]+ (exited|killed)" "$LOG" &&
     pass "the destroy's own SIGTERM: nothing said, nothing raised" ||
