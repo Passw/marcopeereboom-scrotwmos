@@ -832,6 +832,7 @@ SUITES = test_tally \
 	test_firmware \
 	test_home_keys \
 	test_ping_range \
+	test_kernel_patches \
 	test_bus_msg \
 	test_bus_conn \
 	test_session \
@@ -1020,6 +1021,12 @@ $(OK)/test_home_keys: test_home_keys.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running ping range test (command line vs the uid floor) ==="
 	@sh test_ping_range.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_kernel_patches: test_kernel_patches.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running kernel patch test (each patch, its checked line) ==="
+	@sh test_kernel_patches.sh $(BUILDDIR)
 	@echo ""
 	@touch $@
 

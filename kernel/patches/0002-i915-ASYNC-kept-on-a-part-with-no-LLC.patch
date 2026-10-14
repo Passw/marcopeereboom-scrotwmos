@@ -1,0 +1,55 @@
+i915: ASYNC kept on a part with no LLC, the flush done on the CPU
+
+execbuf clears EXEC_OBJECT_ASYNC when the object needs a clflush, and
+the batch then waits on every fence of the object.  On a part with no
+LLC (MTL) another process can make that happen at will on a buffer it
+shares: the uncached PAT, SET_DOMAIN(CPU, CPU) to dirty the cache, and
+IMPORT_SYNC_FILE of a fence that never signals, such as a preemptible
+job's, which is never reset.  A compositor that asked for no wait then
+waits with no bound.
+
+The other process can also submit without ASYNC itself: the async flush
+it queues waits on those fences, up to the fence timeout, and its own
+fence goes on the object as a KERNEL fence, which the compositor's next
+bind of the object waits on whatever flags it passed.
+
+So when the caller set ASYNC, or the object is shared through a dma-buf
+(imported, or exported: I915_BO_SHARED_BIT, from the patch before this
+one), the flush is done on the CPU at once (I915_CLFLUSH_SYNC, no wait
+on the reservation object) and ASYNC, when set, is kept.  A flush that
+races the other process's write can only show that process's own
+pixels.  A display flush (__i915_gem_object_flush_for_display) still
+queues the async flush; it is reached only for a buffer scanned out.
+
+Check: drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c 			    test_bit(I915_BO_SHARED_BIT, &obj->flags))
+
+--- a/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+@@ -2113,10 +2113,25 @@
+ 		 *   2. Or make the sync flushing use the async clflush path
+ 		 *   using mandatory fences underneath. Currently the below
+ 		 *   async flush happens after we bind the object.
++		 *
++		 * A caller that asked for no wait (ASYNC), and any caller of
++		 * a shared object, gets the flush on the CPU now, and ASYNC,
++		 * when set, is kept.  On a part with no LLC another process
++		 * can dirty a shared object's CPU cache at will, and its
++		 * fence can be a job that is never reset.  The async flush
++		 * waits on every fence of the object, and its own fence, a
++		 * KERNEL one, is what a later bind of the object by any
++		 * process waits on: a shared object never gets one.  A flush
++		 * that races the other process's write shows only its own
++		 * pixels.
+ 		 */
+ 		if (unlikely(obj->cache_dirty & ~obj->cache_coherent)) {
+-			if (i915_gem_clflush_object(obj, 0))
+-				flags &= ~EXEC_OBJECT_ASYNC;
++			if (flags & EXEC_OBJECT_ASYNC ||
++			    drm_gem_is_imported(&obj->base) ||
++			    test_bit(I915_BO_SHARED_BIT, &obj->flags))
++				i915_gem_clflush_object(obj, I915_CLFLUSH_SYNC);
++			else
++				i915_gem_clflush_object(obj, 0);
+ 		}
+ 
+ 		/* We only need to await on the first request */

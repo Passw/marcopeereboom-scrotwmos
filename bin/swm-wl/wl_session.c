@@ -984,6 +984,17 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
  */
 static int	gpu_coherent = -1;
 
+/*
+ * The kernel this tree builds keeps EXEC_OBJECT_ASYNC on a part with no
+ * LLC, the flush done on the CPU (kernel/patches/0002): there a
+ * session's dma-buf cannot turn dom0's read into a wait on the
+ * session's GPU work.  dom0 runs only on that kernel, so this is known
+ * at build time.  Where BUF_FORMATS is built, a part with no LLC is
+ * offered modifiers only when this is 1 (regress/test_kernel_patches.sh
+ * holds it to the patch).
+ */
+#define BUS_ASYNC_NO_LLC	1
+
 static int
 bus_gpu_coherent(void)
 {
