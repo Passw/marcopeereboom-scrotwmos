@@ -182,23 +182,54 @@ $(KTAR):
 	    { rm -f $@.tmp; echo "kernel: fetching linux-$(KVER) failed" >&2; exit 1; }
 	mv $@.tmp $@
 
-# The pin by content: a checkout's new mtime on kernel/upstream is not a
-# new kernel, and a cached source tree stays.
+# The patches to the pinned source, kernel/patches/*.patch, applied in
+# name order.  Each names exactly one line it adds, "Check: <file>
+# <text>" in its header.  regress/test_kernel_patches.sh holds each patch
+# to its line, so a patch made again for a new kernel cannot drop its
+# change and keep its name; the build checks the line in the patched
+# source.  A patch that no longer applies, or that a new kernel already
+# carries, fails at patch.
+KPATCHES := $(sort $(wildcard kernel/patches/*.patch))
+KPIN_LINE := $(strip $(KUPSTREAM) $(foreach p,$(KPATCHES),$(notdir $(p)) \
+	$(shell sha256sum < $(p) | cut -c1-64)))
+
+# The pin by content, the patches' digests in it: a checkout's new mtime
+# on kernel/upstream is not a new kernel, and a cached source tree stays.
 KPIN = $(KOUT)/src/.pin
 $(KPIN): kernel-pin
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(KUPSTREAM)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(KUPSTREAM)' > $@
+	@printf '%s\n' '$(KPIN_LINE)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(KPIN_LINE)' > $@
 kernel-pin:
 
 # Extracted once its digest is the pin's (a cached tarball is checked as
-# a fetched one is).
+# a fetched one is), then patched and each patch's line checked, in a
+# directory of its own that takes the source's name only when whole: a
+# build cut short leaves no tree for the next make to trust.  The files
+# take the time of extraction (tar -m), not the tarball's: kbuild goes by
+# mtime, and a file a removed patch had changed would otherwise go back
+# to an old time and keep its patched object.
+KTMP = $(KOUT)/src/.extract
 $(KSRC)/Makefile: $(KTAR) $(KPIN)
 	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
 	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
 	    "mismatch: $$got" >&2; exit 1; }
-	rm -rf $(KSRC) && mkdir -p $(KOUT)/src
-	tar -C $(KOUT)/src -xf $(KTAR)
+	rm -rf $(KSRC) $(KTMP) && mkdir -p $(KTMP)
+	tar -C $(KTMP) -xmf $(KTAR)
+	@d=$(KTMP)/linux-$(KVER); for p in $(KPATCHES); do \
+		patch -p1 -N -s -F0 --no-backup-if-mismatch -d $$d < $$p || \
+		    { echo "kernel: $$p does not apply to linux-$(KVER)" >&2; \
+		    exit 1; }; \
+		[ "$$(grep -c '^Check: ' $$p)" = 1 ] || \
+		    { echo "kernel: $$p has not one Check line" >&2; exit 1; }; \
+		f=$$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' $$p); \
+		t=$$(sed -n 's/^Check: [^ ]* //p' $$p); \
+		[ -n "$$t" ] && grep -qF -- "$$t" "$$d/$$f" || \
+		    { echo "kernel: $$p: its Check line is not in $$f" >&2; \
+		    exit 1; }; \
+		echo "kernel: patched with $$(basename $$p)"; \
+	done
+	mv $(KTMP)/linux-$(KVER) $(KSRC) && rmdir $(KTMP)
 	touch $@
 
 # The base: on an arch with none, the kernel's defconfig, kept in the tree

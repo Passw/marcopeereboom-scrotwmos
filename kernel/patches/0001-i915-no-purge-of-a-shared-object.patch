@@ -1,0 +1,81 @@
+i915: an object shared through a dma-buf is never made purgeable
+
+I915_GEM_MADVISE(DONTNEED) on an object that another process reads
+through a dma-buf lets the shrinker purge its pages under memory
+pressure.  The reader's next batch then fails with EFAULT, and a
+compositor that reads a client's buffer loses its GPU context.  So
+madvise refuses DONTNEED with EBUSY on an object imported from a
+dma-buf, or exported as one; and an export refuses an object that is
+already purgeable.  The exported bit is set under the object lock, so
+a madvise that races the export sees it.  Mesa never marks a shared
+buffer purgeable: its buffer cache holds only buffers it never shared.
+
+Check: drivers/gpu/drm/i915/i915_gem.c 	     test_bit(I915_BO_SHARED_BIT, &obj->flags))) {
+
+--- a/drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c
+@@ -217,6 +217,23 @@
+ {
+ 	struct drm_i915_gem_object *obj = to_intel_bo(gem_obj);
+ 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
++	int err;
++
++	/*
++	 * An object already purgeable is not shared, and one shared is
++	 * never made purgeable (i915_gem_madvise_ioctl): the bit is set
++	 * under the object lock, so a racing madvise sees it.  It stays
++	 * set if the export fails.
++	 */
++	err = i915_gem_object_lock_interruptible(obj, NULL);
++	if (err)
++		return ERR_PTR(err);
++	if (obj->mm.madv != I915_MADV_WILLNEED) {
++		i915_gem_object_unlock(obj);
++		return ERR_PTR(-EBUSY);
++	}
++	set_bit(I915_BO_SHARED_BIT, &obj->flags);
++	i915_gem_object_unlock(obj);
+ 
+ 	exp_info.ops = &i915_dmabuf_ops;
+ 	exp_info.size = gem_obj->size;
+--- a/drivers/gpu/drm/i915/gem/i915_gem_object_types.h
++++ b/drivers/gpu/drm/i915/gem/i915_gem_object_types.h
+@@ -368,6 +368,8 @@
+ #define I915_BO_READONLY          BIT(10)
+ #define I915_TILING_QUIRK_BIT     11 /* unknown swizzling; do not release! */
+ #define I915_BO_PROTECTED         BIT(12)
++/* Exported as a dma-buf: never made purgeable (i915_gem_madvise_ioctl). */
++#define I915_BO_SHARED_BIT        13
+ 	/**
+ 	 * @mem_flags - Mutable placement-related flags
+ 	 *
+--- a/drivers/gpu/drm/i915/i915_gem.c
++++ b/drivers/gpu/drm/i915/i915_gem.c
+@@ -1050,6 +1050,19 @@
+ 	if (err)
+ 		goto out;
+ 
++	/*
++	 * An object shared through a dma-buf is read by another process,
++	 * which a purge would fail at its next use of the object: it is
++	 * never made purgeable.  Exported is a bit set under this lock
++	 * (i915_gem_prime_export); imported is set at creation.
++	 */
++	if (args->madv == I915_MADV_DONTNEED &&
++	    (drm_gem_is_imported(&obj->base) ||
++	     test_bit(I915_BO_SHARED_BIT, &obj->flags))) {
++		err = -EBUSY;
++		goto out_unlock;
++	}
++
+ 	if (i915_gem_object_has_pages(obj) &&
+ 	    i915_gem_object_is_tiled(obj) &&
+ 	    i915->gem_quirks & GEM_QUIRK_PIN_SWIZZLED_PAGES) {
+@@ -1096,6 +1109,7 @@
+ 
+ 	args->retained = obj->mm.madv != __I915_MADV_PURGED;
+ 
++out_unlock:
+ 	i915_gem_object_unlock(obj);
+ out:
+ 	i915_gem_object_put(obj);
