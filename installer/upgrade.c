@@ -3439,7 +3439,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	struct dmcrypt		 dc;
 	struct statx		 sx;
 	struct stat		 sb;
-	const char		*mnt;
+	const char		*mnt, *dev;
 	char			 src[300];
 	FILE			*ff = NULL;
 	int			 ns, fd, r, got = 0, rc;
@@ -3483,7 +3483,14 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		warnx("unlock: swmdata is open already");
 		rc = 1;
 	}
-	if (rc == 0 && (dom0_fstab_resolve(&e, src, sizeof(src)) != 0 ||
+	/* Its device by its label; a test's own by the hook. */
+	src[0] = '\0';
+	if (rc == 0 && (dev = hook(esp, "SWM_SWMDATA_DEV", NULL,
+	    "swmdata is")) != NULL)
+		(void)snprintf(src, sizeof(src), "%s", dev);
+	else if (rc == 0 && dom0_fstab_resolve(&e, src, sizeof(src)) != 0)
+		src[0] = '\0';
+	if (rc == 0 && (src[0] == '\0' ||
 	    (fd = open(src, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
 	    dmcrypt_open(fd, in->keys, KEYS_DISK_KEY_LEN,
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, UNLOCK_NODE,

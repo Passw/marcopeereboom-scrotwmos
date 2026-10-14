@@ -5714,11 +5714,12 @@ unlock_close(const char *node)
 
 /*
  * swmtool unlock, as on the install stick: marco's credential opens
- * swmdata, by its label, at the hook's mount point, the store in it; a
- * wrong password and a second unlock refused; its mapping closed after.
+ * swmdata, partition 2 of dev (the hook: the box's own disk may carry the
+ * label too), at the hook's mount point, the store in it; a wrong
+ * password and a second unlock refused; its mapping closed after.
  */
 static void
-unlock_leg(char *espdev, const char *efi)
+unlock_leg(char *espdev, const char *efi, const char *dev)
 {
 	char		 pf[600], top[600], p[700], user[] = "marco", *uv[8];
 	char		 rel[600], *upv[10];
@@ -5737,11 +5738,13 @@ unlock_leg(char *espdev, const char *efi)
 	at("pwun", pf, sizeof(pf));
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	at("swmun", top, sizeof(top));
-	(void)snprintf(p, sizeof(p), "%s/images", top);
 	release_of("relun", 0, REL_VERSION + 6, REL_DATE, "");
 	at("relun/" APPLIANCE_IMAGE, rel, sizeof(rel));
 	(void)setenv("SWM_EFI", efi, 1);
 	(void)setenv("SWM_SWMDATA", top, 1);
+	(void)snprintf(p, sizeof(p), "%sp2", dev);
+	(void)setenv("SWM_SWMDATA_DEV", p, 1);
+	(void)snprintf(p, sizeof(p), "%s/images", top);
 	(void)setenv("SWM_STORE", p, 1);
 	(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 	upv[0] = swmtool;
@@ -5798,6 +5801,7 @@ unlock_leg(char *espdev, const char *efi)
 	ok = ok && run_log("lun3", NULL, "fill", uv) != 0 &&
 	    logged("lun3", "is open already") && !mounted_under(top);
 	unlock_close("/dev/.swo-swmdata");
+	(void)unsetenv("SWM_SWMDATA_DEV");
 	(void)unsetenv("SWM_SWMDATA");
 	(void)unsetenv("SWM_EFI");
 	if (ok && !mounted_under(top))
@@ -5899,7 +5903,7 @@ session_legs(void)
 		}
 		dom0_umount(smnt, &dcs);
 		(void)snprintf(mnt2, sizeof(mnt2), "%sp1", dev);
-		unlock_leg(mnt2, esp);
+		unlock_leg(mnt2, esp, dev);
 	}
 	loop_free(dev);
 	explicit_bzero(m, sizeof(m));
