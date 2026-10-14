@@ -304,6 +304,7 @@ while :; do
 		say_end "network: $_w" "$_w"
 	else
 		say_end "network: $_addr" "$_addr"
+		printf '\n' > "$TTY" 2>/dev/null
 		dhcpcd -4 -p -b >> "$LOG" 2>&1
 		break
 	fi
@@ -341,7 +342,8 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		    { rm -f /run/upw; cat /run/upb >> "$LOG"
 		    tail -20 "$LOG" > /dev/console; failed "update-boot $_u"; }
 		cat /run/upb >> "$LOG"
-		say "update-boot: $_u: $(sed -n 's/^updated: //p' /run/upb)"
+		_s=$(sed -n 's/^swmtool: \(slot A \)/\1/p' /run/upb)
+		say "update-boot: $_u: $_s"
 		rm -f /run/upb
 		"$SWMTOOL" open --passwords /run/upw "$_u" >> "$LOG" 2>&1 ||
 		    { rm -f /run/upw; failed "open $_u"; }

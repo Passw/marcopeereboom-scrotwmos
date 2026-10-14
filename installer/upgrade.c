@@ -262,9 +262,27 @@ hdr_said(int said, const char *who, const struct keys_image_hdr *h)
 
 	if (!said)
 		return;
-	printf("update-boot: %s: version " KEYS_IMAGE_VERSION_FMT ", %s\n", who,
+	printf("swmtool: %s: version " KEYS_IMAGE_VERSION_FMT ", %s\n", who,
 	    KEYS_IMAGE_VERSION_ARGS(h->version), hdr_date(h, d, sizeof(d)));
 	(void)fflush(stdout);
+}
+
+/*
+ * The end, said: the release's SHA-512, its signature and its key's
+ * number, the first 8 bytes of each in hex, checked: OK.
+ */
+static void
+ok_said(const uint8_t *img, const struct keys_image_hdr *h)
+{
+	char	sha[17], sig[17], key[17];
+	size_t	i;
+
+	for (i = 0; i < 8; i++) {
+		(void)snprintf(sha + 2 * i, 3, "%02x", h->image_sha512[i]);
+		(void)snprintf(sig + 2 * i, 3, "%02x", img[i]);
+		(void)snprintf(key + 2 * i, 3, "%02x", h->keynum[i]);
+	}
+	printf("swmtool: sha512 %s sig %s key %s OK\n", sha, sig, key);
 }
 
 /* Refuse a, older than b, whose it would be: both by version and date. */
@@ -489,15 +507,15 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
-	phase(in->said, in->nslot == UPGRADE_SLOTS ? "update-boot: opening the "
-	    "world (slot A's and B's passwords)" : "update-boot: opening the "
-	    "world (slot A's password; slot B left as it is)");
+	phase(in->said, in->nslot == UPGRADE_SLOTS ? "swmtool: opening "
+	    "world (slot A's and B's passwords)" : "swmtool: opening world "
+	    "(slot A's password; slot B unchanged)");
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
 	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0)
 		goto out;
 
-	phase(in->said, in->nslot == UPGRADE_SLOTS ? "update-boot: reading slot "
-	    "A's and B's boot images" : "update-boot: reading slot A's boot "
+	phase(in->said, in->nslot == UPGRADE_SLOTS ? "swmtool: reading slot "
+	    "A's and B's boot images" : "swmtool: reading slot A's boot "
 	    "image");
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
@@ -527,7 +545,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (bruns)
 		hdr_said(in->said, "slot B before", &hb);
 	else if (in->nslot == UPGRADE_SLOTS)
-		phase(in->said, "update-boot: slot B before: none that runs");
+		phase(in->said, "swmtool: slot B before: none that runs");
 	if (older(&hnew, &hold) && !in->downgrade) {
 		older_said("the release", &hnew, "A", &hold);
 		goto out;
@@ -582,7 +600,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
 	if (in->nslot == UPGRADE_SLOTS) {
-		phase(in->said, "update-boot: writing slot B");
+		phase(in->said, "swmtool: writing slot B");
 		if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 		    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
 		    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
@@ -594,7 +612,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 			goto out;
 		}
 	}
-	phase(in->said, "update-boot: writing slot A");
+	phase(in->said, "swmtool: writing slot A");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
@@ -943,7 +961,7 @@ boot_on(int espfd, void *arg)
 
 	if (upgrade_boot(espfd, in) != 0)
 		return (-1);
-	phase(in->said, "update-boot: flushing the ESP to the disk");
+	phase(in->said, "swmtool: flushing ESP to disk");
 	return (0);
 }
 
@@ -1004,9 +1022,9 @@ cmd_upgrade(int argc, char **argv)
 			warn("exe_near");
 			return (1);
 		}
-		printf("update-boot: the release: %s\n", own);
+		printf("swmtool: release: %s\n", own);
 	}
-	phase(1, "update-boot: reading and checking the release");
+	phase(1, "swmtool: reading and checking release");
 	img = release_read(own != NULL ? own : argv[i], &len);
 	free(own);
 	if (img == NULL)
@@ -1015,7 +1033,7 @@ cmd_upgrade(int argc, char **argv)
 		warnx("update-boot: the release: %s", why);
 		goto out;
 	}
-	hdr_said(in.said, "the new release", &h);
+	hdr_said(in.said, "new release", &h);
 	in.image = img;
 	in.imagelen = len;
 	if (geteuid() != 0) {
@@ -1065,17 +1083,18 @@ cmd_upgrade(int argc, char **argv)
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
-	printf("updated: slot A boots " KEYS_IMAGE_VERSION_FMT " of %s, ",
+	printf("swmtool: slot A " KEYS_IMAGE_VERSION_FMT " %s, ",
 	    KEYS_IMAGE_VERSION_ARGS(h.version), hdr_date(&h, d, sizeof(d)));
 	if (in.nslot == UPGRADE_SLOTS)
-		printf("slot B boots A's old image, " KEYS_IMAGE_VERSION_FMT
-		    " of %s\n", KEYS_IMAGE_VERSION_ARGS(was.version),
+		printf("slot B " KEYS_IMAGE_VERSION_FMT " %s\n",
+		    KEYS_IMAGE_VERSION_ARGS(was.version),
 		    hdr_date(&was, d, sizeof(d)));
 	else
-		printf("slot B left as it is\n");
+		printf("slot B unchanged\n");
 	/* Then the world's roots, opened by slot A's credentials. */
 	if (roots && update_roots(esp, efi, ownr, repo, rk[2], rk[3], 0) != 0)
 		goto out;
+	ok_said(img, &h);
 	rc = 0;
 out:
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
@@ -3479,8 +3498,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		rc = 1;
 	}
 	if (rc == 0)
-		printf("swmdata is open at %s: session, add, update, "
-		    "update-root, open and world work now\n", mnt);
+		printf("swmtool: swmdata open at %s\n", mnt);
 	return (rc);
 }
 
@@ -3760,7 +3778,7 @@ add_repo_refresh(struct add_in *in, const char *mnt)
 	rc = fill_repo_copy(fd, mnt, in->own);
 	(void)close(fd);
 	if (rc == 0)
-		printf("the root: its worlds' repo replaced\n");
+		printf("swmtool: rescue repo: current\n");
 	return (rc);
 }
 
@@ -3817,7 +3835,7 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 	rc = upgrade_mounted(esp, efi, add_on, in) != 0;
 	for (n = 0; rc == 0 && n < in->nr; n++) {
 		if (in->nr > 1) {
-			printf("the world's root %zu of %zu\n", n + 1, in->nr);
+			printf("swmtool: root %zu of %zu\n", n + 1, in->nr);
 			(void)fflush(stdout);	/* before xbps's */
 		}
 		rc = add_xbps(in, in->r[n].mnt) != 0 ||
@@ -3868,7 +3886,7 @@ update_roots(const char *esp, const char *efi, const char *own,
 	} else if (in.pass != NULL && !unlock)
 		rc = add_roots(&in, esp, efi);
 	if (rc == 0 && !unlock)
-		printf("the root: every package updated\n");
+		printf("swmtool: package update complete\n");
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	return (rc);
@@ -3995,13 +4013,10 @@ cmd_add(int argc, char **argv)
 	} else if (in.pass != NULL)
 		rc = add_roots(&in, esp, efi);
 	if (rc == 0 && in.update)
-		printf("the root: every package updated\n");
-	else if (rc == 0 && !in.open && !in.unlock) {
-		printf("the root: installed");
+		printf("swmtool: package update complete\n");
+	else if (rc == 0 && !in.open && !in.unlock)
 		for (i = 0; in.pkg[i] != NULL; i++)
-			printf(" %s", in.pkg[i]);
-		printf("\n");
-	}
+			printf("%s: ok\n", in.pkg[i]);
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	free(ownp);

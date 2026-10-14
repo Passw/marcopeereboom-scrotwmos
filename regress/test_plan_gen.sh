@@ -145,10 +145,10 @@ wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
     ! grep -q "^network\|^address\|^gateway\|^dns" "$W/dom0.plan" &&
     pass "dom0: no network asked or said: the install type gives it" ||
     { show "$W/dom0.out"; fail "dom0: a network was asked or written"; }
-[ "$(sed -n 1p "$W/dom0.out")" = "The install questions" ] &&
+sed -n 1p "$W/dom0.out" | grep -q "^Install (dom0/byol) \[dom0\]: " &&
     ! grep -q "swmtool plan\|swmtool install\|Install it\|Wrote and" \
     "$W/dom0.out" &&
-    pass "the install media: a plain heading, and the tool never named" ||
+    pass "the install media: no heading, and the tool never named" ||
     { show "$W/dom0.out"; fail "the media's screen speaks of the tool"; }
 grep -q "'root' will not do" "$W/dom0.out" &&
     grep -q "'marco' will not do: it is taken" "$W/dom0.out" &&

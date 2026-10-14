@@ -1054,9 +1054,7 @@ cmd_plan(int argc, char **argv)
 	} else
 		rel = exe_near("../release");
 	media = access(mark, F_OK) == 0;
-	if (media)
-		printf("The install questions\n");
-	else
+	if (!media)
 		printf("swmtool plan -- answer the install questions; writes "
 		    "%s\n", out != NULL ? out : "the plan to stdout");
 	base = ask_choice("Install", bases, "dom0");

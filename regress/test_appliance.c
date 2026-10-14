@@ -3420,7 +3420,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	rc = run_log("la0", NULL, NULL, av);
 	ok = ok && rc == 0 && logged("la0", "SWM_XBPS: a test hook") &&
 	    logged("la0", "xbps: done") &&
-	    logged("la0", "the root: installed htop\n") &&
+	    logged("la0", "htop: ok\n") &&
 	    !logged_quiet("la0", "standin:") &&
 	    !logged_quiet("la0", "slot") && !logged_quiet("la0", users[0]);
 	/* --repo: the stand-in sees -R and the mirror. */
@@ -3433,7 +3433,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[10] = (char *)"mpv";
 	av[11] = NULL;
 	rc = run_log("la1", NULL, NULL, av);
-	ok = ok && rc == 0 && logged("la1", "installed htop mpv\n") &&
+	ok = ok && rc == 0 && logged("la1", "htop: ok\nmpv: ok\n") &&
 	    no_mappers() && store_one_time(store) &&
 	    dev_hash(espdev) == h0 && h0 != 0;
 	ok = ok && root_holds(smnt, master, roots[0], "added", got,
@@ -3476,7 +3476,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[9] = NULL;
 	puts_to(pf, "marco banana12\n", 0600);
 	rc = run_log("lu0", NULL, NULL, av);
-	ok = rc == 0 && logged("lu0", "the root: every package updated\n") &&
+	ok = rc == 0 &&
+	    logged("lu0", "swmtool: package update complete\n") &&
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
@@ -3522,9 +3523,9 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "rescue rescue12\n", 0600);
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
-	    logged("lu2", "the root: every package updated\n") &&
+	    logged("lu2", "swmtool: package update complete\n") &&
 	    !logged_quiet("lu2", "xbps: done") &&
-	    logged("lu2", "the root: its worlds' repo replaced\n") &&
+	    logged("lu2", "swmtool: rescue repo: current\n") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
 	    APPLIANCE_REPO_NAME "/x86_64-repodata", got, sizeof(got)) &&
 	    strcmp(got, "the test repo\n") == 0 &&
@@ -3537,9 +3538,9 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[8] = (char *)users[3];
 	/* The store's times before this test's own reads move them. */
 	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
-	    logged("lu3", "the root: every package updated\n") &&
+	    logged("lu3", "swmtool: package update complete\n") &&
 	    !logged_quiet("lu3", "xbps: done") &&
-	    !logged_quiet("lu3", "worlds' repo replaced") &&
+	    !logged_quiet("lu3", "rescue repo") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, wm[2], roots[3], "added", got, sizeof(got)) &&
 	    strcmp(got, UPDATED_R) == 0;
@@ -3570,7 +3571,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    run_log("lux", NULL, NULL, av) == 1 &&
 	    logged("lux", "xbps: broke\n") &&
 	    logged("lux", "the root: xbps-install failed") &&
-	    !logged_quiet("lux", "every package updated") &&
+	    !logged_quiet("lux", "package update complete") &&
 	    !root_has(smnt, wm[2], roots[3], "broke") && no_mappers() &&
 	    dev_hash(espdev) == h0;
 	av[1] = w_add;
@@ -3629,7 +3630,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = rc == 1 && logged("la9", "xbps: broke") &&
 	    logged("la9", "the root: xbps-install failed") &&
 	    !logged_quiet("la9", "still mapped") &&
-	    !logged_quiet("la9", "installed") && no_mappers() &&
+	    !logged_quiet("la9", ": ok\n") && no_mappers() &&
 	    store_one_time(store) && dev_hash(espdev) == h0;
 	if (ok)
 		PASS();
@@ -3647,7 +3648,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = rc == 1 && logged("la6", "xbps: broke") &&
 	    logged("la6", "the root: xbps-install failed") &&
 	    !logged_quiet("la6", "still mapped") &&
-	    !logged_quiet("la6", "installed") && no_mappers() &&
+	    !logged_quiet("la6", ": ok\n") && no_mappers() &&
 	    store_one_time(store) && fd >= 0 &&
 	    flock(fd, LOCK_EX | LOCK_NB) == 0 && dev_hash(espdev) == h0;
 	if (fd >= 0)
@@ -3691,7 +3692,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		ok = waitpid(pid, &rc, 0) == pid && WIFEXITED(rc) &&
 		    WEXITSTATUS(rc) == 1 && ok && fd >= 0 &&
 		    logged("la10", "the root is still mapped: reboot rescue") &&
-		    !logged_quiet("la10", "installed");
+		    !logged_quiet("la10", ": ok\n");
 	if (fd >= 0)
 		(void)close(fd);
 	for (k = 0; k < 50 && !no_mappers(); k++)
@@ -5011,8 +5012,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[7] = NULL;
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
-		    logged("lu4", "the world's root 3 of 3\n") &&
-		    logged("lu4", "the root: every package updated\n") &&
+		    logged("lu4", "swmtool: root 3 of 3\n") &&
+		    logged("lu4", "swmtool: package update complete\n") &&
 		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
@@ -5103,7 +5104,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    logged("lu8", "Package repository [" INSTALL_REPO_DEFAULT
 		    "]: ") && logged("lu8", "the repo: " INSTALL_REPO_DEFAULT
 		    "\n") && logged("lu8", "no terminal to ask on") &&
-		    !logged_quiet("lu8", "updated:");
+		    !logged_quiet("lu8", "swmtool: slot A ");
 		uv[4] = w_repo;
 		uv[5] = (char *)"https://mirror.lan/current";
 		uv[6] = w_passwords;
@@ -5113,10 +5114,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu9", NULL, NULL, uv) == 0 &&
 		    !logged_quiet("lu9", "Package repository") &&
-		    logged("lu9", "updated: slot A boots ") &&
-		    logged("lu9", ", slot B boots A's old image, ") &&
-		    logged("lu9", "the world's root 3 of 3\n") &&
-		    logged("lu9", "the root: every package updated\n") &&
+		    logged("lu9", "swmtool: slot A ") &&
+		    logged("lu9", ", slot B ") &&
+		    !logged_quiet("lu9", "slot B unchanged") &&
+		    logged("lu9", "swmtool: root 3 of 3\n") &&
+		    logged("lu9", "swmtool: package update complete\n") &&
 		    !logged_quiet("lu9", "xbps: done") &&
 		    no_mappers();
 		(void)unsetenv("SWM_XBPS");
@@ -5124,8 +5126,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		at("lu9", p, sizeof(p));
 		lg = slurp(p, &len);
 		ok = ok && lg != NULL && (o = strstr((char *)lg,
-		    "updated:")) != NULL && strstr(o,
-		    "the world's root 1 of 3\n") != NULL;
+		    "swmtool: slot A ")) != NULL && strstr(o,
+		    "swmtool: root 1 of 3\n") != NULL;
 		free(lg);
 	}
 	if (ok && !mounted_under(efi))
@@ -5753,11 +5755,12 @@ unlock_leg(char *espdev, const char *efi)
 	upv[8] = rel;
 	upv[9] = NULL;
 	ok = run_log("lunu", NULL, "fill", upv) == 0 &&
-	    logged("lunu", "the root: every package updated\n");
+	    logged("lunu", "swmtool: package update complete\n");
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
 	ok = ok && lg != NULL && (o = strstr((char *)lg,
-	    "swmdata is open at")) != NULL && strstr(o, "updated:") != NULL;
+	    "swmtool: swmdata open at")) != NULL &&
+	    strstr(o, "swmtool: slot A ") != NULL;
 	free(lg);
 	(void)unsetenv("SWM_XBPS");
 	(void)unsetenv("SWM_STORE");
@@ -5785,7 +5788,7 @@ unlock_leg(char *espdev, const char *efi)
 	    logged("lunw", "no world opens") && !mounted_under(top);
 	puts_to(pf, "marco banana12\n", 0600);
 	ok = ok && run_log("lun", NULL, "fill", uv) == 0 &&
-	    logged("lun", "swmdata is open at");
+	    logged("lun", "swmtool: swmdata open at");
 	(void)snprintf(p, sizeof(p), "%s/images", top);
 	ok = ok && stat(p, &sb) == 0 && S_ISDIR(sb.st_mode) &&
 	    run_log("lun2", NULL, "fill", uv) != 0 &&
@@ -8645,7 +8648,7 @@ main(int argc, char **argv)
 				ov[2] = NULL;
 				if (run_log("ulo", NULL, NULL, ov) == 1 &&
 				    logged("ulo",
-				    "update-boot: the release: ") &&
+				    "swmtool: release: ") &&
 				    logged("ulo", "own/bin/../release/"
 				    APPLIANCE_IMAGE) &&
 				    logged("ulo", "not signed by the release "
@@ -9599,7 +9602,7 @@ main(int argc, char **argv)
 			rc = run_log("lu", NULL, NULL, uv);
 			(void)unsetenv("SWM_EFI");
 			ok = ok && rc == 0 && logged("lu", "SWM_EFI: a test "
-			    "hook") && logged("lu", "updated:") &&
+			    "hook") && logged("lu", "swmtool: slot A ") &&
 			    !mounted_under(dir);
 			/* Unmounted: the device is no one's. */
 			fd = open(espdev, O_RDONLY | O_EXCL | O_CLOEXEC);
@@ -9660,7 +9663,7 @@ main(int argc, char **argv)
 			    memcmp(&uw, &ui, sizeof(uw)) == 0;
 			(void)umount(mnt);
 			ok = ok && run_log("lud2", NULL, NULL, dv) == 0 &&
-			    logged("lud2", "updated:") &&
+			    logged("lud2", "swmtool: slot A ") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			(void)unsetenv("SWM_EFI");
 			ok = ok && up_state_of("esp", &uw) == 0 &&
