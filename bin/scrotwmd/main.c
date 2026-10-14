@@ -63,12 +63,14 @@
 #include <sys/wait.h>
 
 #include <drm_fourcc.h>
+#include <xf86drm.h>
 
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/render/allocator.h>
+#include <wlr/render/gles2.h>
 #include <wlr/render/pixman.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_buffer.h>
@@ -77,11 +79,13 @@
 #include <wlr/types/wlr_ext_data_control_v1.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_shm.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
@@ -166,6 +170,7 @@ static struct wl_display		*wl_dpy;
 static struct wlr_backend		*wl_backend;
 static struct wlr_renderer		*wl_renderer;
 static struct wlr_allocator		*wl_allocator;
+static struct wlr_compositor		*wl_compositor;
 static struct wlr_scene			*scene;
 static struct wlr_scene_tree		*surface_tree;
 /*
@@ -1443,19 +1448,8 @@ bus_handle_output_size(struct bus_msg *msg)
 	w = (int)msg->u.output_size.width;
 	h = (int)msg->u.output_size.height;
 
-	if (headless_output_set(w, h) != 0)
-		return;
-
-	/*
-	 * A resize alone does not repaint: the frame cycle only
-	 * self-sustains while already rendering, so an idle guest would
-	 * keep sending frames at the old size (or none), and the
-	 * compositor slicing them at the new geometry would show black.
-	 * Force a full repaint so a fresh frame at the new size goes
-	 * out.
-	 */
-	if (headless_output != NULL && has_mapped_surfaces())
-		wlr_output_schedule_frame(headless_output);
+	/* The mode commit damages the whole output, which schedules a frame. */
+	(void)headless_output_set(w, h);
 }
 
 static void
@@ -2260,6 +2254,306 @@ bus_readable(int fd, uint32_t mask, void *data)
 	return (0);
 }
 
+/* --- the renderer -------------------------------------------------------- */
+
+/*
+ * The renderer and its allocator, built together, as dom0's pair
+ * (bin/swm-wl/main.c, dom0_renderer_pair): GLES2 through Mesa on the
+ * session's render node, else pixman.  There is one node: dom0 gives
+ * every other GPU no driver (doc/gpu.md, rule 2).  Each choice is one
+ * line, its reason fixed text and the open's errno by name.  A GPU lost
+ * (renderer->events.lost) rebuilds the pair from an idle callback, in
+ * dom0's order.  After SWD_RENDERER_LOSSES losses no frame is built
+ * again: pixman cannot draw the dma-bufs the clients still commit, and
+ * linux-dmabuf cannot be withdrawn (doc/design-containers-gpu.md,
+ * decision 8).
+ */
+#define SWD_RENDERER_LOSSES	3
+#define SWD_LINUX_DMABUF_VERSION 4	/* as dom0's (bin/swm-wl/main.c) */
+#define SWD_RENDER_MINOR_MIN	128	/* lib/libsession/session.c */
+#define SWD_RENDER_MINOR_MAX	192
+
+static int			 renderer_is_gles2;
+static int			 renderer_losses;
+static int			 renderer_stopped;
+static struct wl_listener	 renderer_lost;
+static struct wl_event_source	*renderer_rebuild;
+static char			 renderer_why[64];
+
+/*
+ * Copy mode (GLES2): the frame built at a frame event, locked so the
+ * swapchain cannot render into it, read into the region at the next.
+ */
+static struct wlr_buffer	*copy_pending;
+
+static void	swd_renderer_lost(struct wl_listener *, void *);
+
+static const char *
+swd_errno_name(int e)
+{
+	static char	buf[16];
+
+	switch (e) {
+	case EACCES:	return ("EACCES");
+	case EPERM:	return ("EPERM");
+	case ENOENT:	return ("ENOENT");
+	case ENXIO:	return ("ENXIO");
+	case ENODEV:	return ("ENODEV");
+	case EBUSY:	return ("EBUSY");
+	case EMFILE:	return ("EMFILE");
+	case ENOMEM:	return ("ENOMEM");
+	default:
+		(void)snprintf(buf, sizeof(buf), "errno %d", e);
+		return (buf);
+	}
+}
+
+/* GLES2 and its allocator, or the reason there are none. */
+static const char *
+swd_renderer_gles2(void)
+{
+	struct wlr_renderer	*r;
+	struct wlr_allocator	*a;
+	struct stat		 st;
+	char			 node[32];
+	int			 fd, i, e;
+
+	e = ENOENT;
+	for (i = SWD_RENDER_MINOR_MIN; i < SWD_RENDER_MINOR_MAX; i++) {
+		(void)snprintf(node, sizeof(node), "/dev/dri/renderD%d", i);
+		if (stat(node, &st) == 0 && S_ISCHR(st.st_mode))
+			break;
+		if (errno != ENOENT)
+			e = errno;
+	}
+	if (i == SWD_RENDER_MINOR_MAX) {
+		if (e == ENOENT)
+			return ("no render node");
+		(void)snprintf(renderer_why, sizeof(renderer_why),
+		    "render node: %s", swd_errno_name(e));
+		return (renderer_why);
+	}
+	if ((fd = open(node, O_RDWR | O_CLOEXEC)) == -1) {
+		(void)snprintf(renderer_why, sizeof(renderer_why),
+		    "render node: %s", swd_errno_name(errno));
+		return (renderer_why);
+	}
+	/* EGL finds the device by the fd and opens its own. */
+	r = wlr_gles2_renderer_create_with_drm_fd(fd);
+	(void)close(fd);
+	if (r == NULL)
+		return ("no GLES2 on the render node");
+	a = wlr_allocator_autocreate(wl_backend, r);
+	if (a == NULL) {
+		wlr_renderer_destroy(r);
+		return ("no buffers for GLES2");
+	}
+	wl_renderer = r;
+	wl_allocator = a;
+	return (NULL);
+}
+
+/* GLES2 came up: say so, and watch for its loss. */
+static void
+swd_renderer_hook(void)
+{
+	drmVersionPtr	 v;
+
+	/* No GL context is current here: ask the kernel, not GL. */
+	v = drmGetVersion(wlr_renderer_get_drm_fd(wl_renderer));
+	wlr_log(WLR_INFO, "renderer gles2 (%s)",
+	    v != NULL && v->name != NULL ? v->name : "unknown driver");
+	if (v != NULL)
+		drmFreeVersion(v);
+	renderer_is_gles2 = 1;
+	renderer_lost.notify = swd_renderer_lost;
+	wl_signal_add(&wl_renderer->events.lost, &renderer_lost);
+}
+
+/* Build the pair into wl_renderer and wl_allocator, at start. */
+static void
+swd_renderer_pair(void)
+{
+	const char	*why;
+
+	if ((why = swd_renderer_gles2()) == NULL) {
+		swd_renderer_hook();
+		return;
+	}
+	renderer_is_gles2 = 0;
+	wl_renderer = wlr_pixman_renderer_create();
+	if (wl_renderer == NULL)
+		errx(1, "wlr_pixman_renderer_create failed");
+	wl_allocator = wlr_allocator_autocreate(wl_backend, wl_renderer);
+	if (wl_allocator == NULL)
+		errx(1, "wlr_allocator_autocreate failed for pixman");
+	wlr_log(WLR_INFO, "renderer pixman (%s)", why);
+}
+
+/* A frame built on the old renderer is not read on the new one. */
+static void
+copy_drop(void)
+{
+	if (copy_pending != NULL) {
+		wlr_buffer_unlock(copy_pending);
+		copy_pending = NULL;
+	}
+}
+
+/* Before the renderer is destroyed: wlroots asserts no listener is left. */
+static void
+swd_renderer_unhook(void)
+{
+	if (renderer_rebuild != NULL) {
+		wl_event_source_remove(renderer_rebuild);
+		renderer_rebuild = NULL;
+	}
+	if (renderer_is_gles2) {
+		wl_list_remove(&renderer_lost.link);
+		renderer_is_gles2 = 0;
+	}
+	copy_drop();
+}
+
+/*
+ * No more frames: the session shows its last one.  The old pair stays,
+ * unhooked: it is not used again.
+ */
+static void
+swd_renderer_stop(const char *why)
+{
+	swd_renderer_unhook();
+	renderer_stopped = 1;
+	wlr_log(WLR_ERROR, "renderer: %s, no more frames", why);
+}
+
+/*
+ * After a loss, GLES2 again, never pixman: pixman cannot draw the
+ * dma-bufs the clients commit, and linux-dmabuf cannot be withdrawn.
+ * The new pair to the compositor and the output, and a new scene
+ * output: one takes the renderer's sync timelines when it is made.
+ * Then the old pair goes.  The clients' buffers were imported on the
+ * old renderer, and the scene draws nothing for them until their next
+ * buffer (types/buffer/client.c): every mapped toplevel and layer
+ * surface is sent a configure, and a client that draws again shows.
+ */
+static void
+swd_renderer_rebuild(void *data)
+{
+	struct wlr_renderer		*old_r;
+	struct wlr_allocator		*old_a;
+	struct wlr_output_layout_output	*lo;
+	struct wlr_layer_surface_v1	*ls;
+	struct swd_surface		*ss;
+	const char			*why;
+
+	(void)data;
+	renderer_rebuild = NULL;
+	if (renderer_losses >= SWD_RENDERER_LOSSES) {
+		swd_renderer_stop("the GPU was lost too often");
+		return;
+	}
+	old_r = wl_renderer;
+	old_a = wl_allocator;
+	swd_renderer_unhook();
+	if ((why = swd_renderer_gles2()) != NULL) {
+		swd_renderer_stop(why);
+		return;
+	}
+	swd_renderer_hook();
+	wlr_compositor_set_renderer(wl_compositor, wl_renderer);
+	if (headless_output != NULL) {
+		if (!wlr_output_init_render(headless_output, wl_allocator,
+		    wl_renderer))
+			errx(1, "renderer: the output takes no buffers");
+		if (scene_output != NULL)
+			wlr_scene_output_destroy(scene_output);
+		lo = wlr_output_layout_get(output_layout, headless_output);
+		scene_output = wlr_scene_output_create(scene, headless_output);
+		if (lo == NULL || scene_output == NULL)
+			errx(1, "renderer: no scene output for the new one");
+		wlr_scene_output_layout_add_output(scene_layout, lo,
+		    scene_output);
+		wlr_output_schedule_frame(headless_output);
+	}
+	wlr_allocator_destroy(old_a);
+	wlr_renderer_destroy(old_r);
+
+	wl_list_for_each(ss, &surfaces, link) {
+		if (!ss->mapped)
+			continue;
+		if (ss->type == SWD_SURFACE_XDG && ss->toplevel != NULL &&
+		    ss->toplevel->base->initialized)
+			wlr_xdg_surface_schedule_configure(ss->toplevel->base);
+		else if (ss->type == SWD_SURFACE_LAYER &&
+		    (ls = ss->layer_surface) != NULL && ls->initialized)
+			wlr_layer_surface_v1_configure(ls,
+			    ls->current.actual_width,
+			    ls->current.actual_height);
+	}
+}
+
+static void
+swd_renderer_lost(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+	if (renderer_rebuild != NULL)
+		return;			/* one rebuild for each loss */
+	renderer_losses++;
+	wlr_log(WLR_ERROR, "renderer: the GPU was lost (%d of %d)",
+	    renderer_losses, SWD_RENDERER_LOSSES);
+	renderer_rebuild = wl_event_loop_add_idle(event_loop,
+	    swd_renderer_rebuild, NULL);
+	if (renderer_rebuild == NULL)
+		errx(1, "renderer: cannot schedule the rebuild");
+}
+
+/*
+ * Copy mode: read the frame built at the last frame event into the
+ * region and send FRAME_DAMAGE.  wlr_texture_read_pixels on GLES2 calls
+ * glFinish first (render/gles2/texture.c): it waits for all GPU work sent
+ * so far, the frame this event built too, so its time is in the read.
+ * This adds one frame of latency.
+ */
+static void
+frame_copy(void)
+{
+	struct wlr_texture	*t;
+	uint32_t		 w, h, stride;
+
+	if (copy_pending == NULL)
+		return;
+	w = (uint32_t)copy_pending->width;
+	h = (uint32_t)copy_pending->height;
+	stride = w * 4;
+	if ((uint64_t)stride * h > shm_size) {
+		static int	said;
+
+		if (!said)
+			wlr_log(WLR_ERROR, "frame %ux%u exceeds the shm region "
+			    "(%llu bytes): frames go nowhere", w, h,
+			    (unsigned long long)shm_size);
+		said = 1;
+	} else if ((t = wlr_texture_from_buffer(wl_renderer,
+	    copy_pending)) == NULL) {
+		wlr_log(WLR_ERROR, "copy: the frame is no texture: not sent");
+	} else {
+		struct wlr_texture_read_pixels_options	opts = {
+			.data = shm_base,
+			.format = DRM_FORMAT_XRGB8888,
+			.stride = stride,
+		};
+
+		if (wlr_texture_read_pixels(t, &opts))
+			send_frame_damage(w, h, stride);
+		else
+			wlr_log(WLR_ERROR, "copy: the read failed: not sent");
+		wlr_texture_destroy(t);
+	}
+	copy_drop();
+}
+
 /* --- output handling ----------------------------------------------------- */
 
 /*
@@ -2347,49 +2641,91 @@ static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_state	 state;
+	struct wlr_buffer	*built = NULL;
 	struct timespec		 now;
 
 	(void)listener;
 	(void)data;
 
 	/*
-	 * Build the scene output state without committing.  This renders
-	 * all surfaces into state.buffer via the scene graph — the same
-	 * compositing that wlr_scene_output_commit() does internally.
-	 * Returns false when there is no damage (nothing changed).
+	 * Stopped: no frame callback either.  Nothing commits, so no timer
+	 * paces the output, and a client drawing at every callback would
+	 * spin with this process.
 	 */
-	wlr_output_state_init(&state);
-	if (!wlr_scene_output_build_state(scene_output, &state, NULL)) {
+	if (renderer_stopped)
+		return;
+
+	/*
+	 * A frame only when the scene has damage or the output asks for
+	 * one, as wlr_scene_output_commit() decides: build_state() renders
+	 * at every call (types/scene/wlr_scene.c), and an idle session
+	 * would read and send its whole frame at every tick.
+	 */
+	if (wlr_scene_output_needs_frame(scene_output)) {
+		/*
+		 * Build the scene output state without committing.  This
+		 * renders all surfaces into state.buffer via the scene
+		 * graph — the same compositing that
+		 * wlr_scene_output_commit() does internally.  A build that
+		 * fails leaves needs_frame set: no frame callback then, or
+		 * a client drawing at every callback would spin with it.
+		 */
+		wlr_output_state_init(&state);
+		if (!wlr_scene_output_build_state(scene_output, &state,
+		    NULL)) {
+			wlr_output_state_finish(&state);
+			return;
+		}
+
+		/*
+		 * Ship the composited frame.  Only when there are mapped
+		 * surfaces: blank frames waste bus bandwidth.  pixman's
+		 * buffer has a data pointer and is copied now; GLES2's has
+		 * none, and is held until the next event reads it.
+		 */
+		if (has_mapped_surfaces() && state.buffer != NULL) {
+			if (renderer_is_gles2)
+				built = wlr_buffer_lock(state.buffer);
+			else
+				frame_readback(&state);
+		}
+
+		/*
+		 * Commit the rendered state to the headless output: it arms
+		 * the next event a frame period from now
+		 * (backend/headless/output.c).
+		 */
+		if (!wlr_output_commit_state(headless_output, &state) &&
+		    built != NULL) {
+			/* Not shown: not read, not sent. */
+			wlr_buffer_unlock(built);
+			built = NULL;
+		}
 		wlr_output_state_finish(&state);
-		goto done;
 	}
 
 	/*
-	 * Ship the composited frame.  Only when there are mapped
-	 * surfaces: build_state() succeeds every frame even with no
-	 * visible content, and blank frames waste bus bandwidth.
+	 * Copy mode: the frame built at the event before is read now,
+	 * after the commit so its time does not lengthen the frame
+	 * period, and whether or not a frame was built: the last frame of
+	 * a burst is read at the event its commit armed.
 	 */
-	if (has_mapped_surfaces() && state.buffer != NULL)
-		frame_readback(&state);
+	frame_copy();
+	if (built != NULL)
+		copy_pending = built;
 
-	/* Commit the rendered state to the headless output. */
-	wlr_output_commit_state(headless_output, &state);
-	wlr_output_state_finish(&state);
-
-done:
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);
 
 	/*
-	 * Schedule the next frame when there are mapped surfaces.
-	 * The headless backend needs explicit scheduling (no vsync).
-	 * Without this, clients waiting for frame_done (Firefox)
-	 * deadlock.  But when idle (no surfaces), let the cycle stop
-	 * to avoid burning CPU at 60fps.  toplevel_handle_map()
-	 * kick-starts the cycle when the first surface maps.
+	 * No frame is scheduled here: wlroots schedules one on scene
+	 * damage (types/scene/wlr_scene.c), on a mode commit, and on a
+	 * commit that asks for a frame callback from an enabled node on
+	 * the output (types/scene/surface.c).  A session whose windows
+	 * are all hidden has no frame at all.  Scheduling here at every
+	 * event set needs_frame each time and built and sent a whole
+	 * frame 60 times a second.
 	 */
-	if (has_mapped_surfaces())
-		wlr_output_schedule_frame(headless_output);
 }
 
 static void
@@ -2422,6 +2758,14 @@ new_output_handler(struct wl_listener *listener, void *data)
 	wlr_output_state_set_enabled(&state, true);
 	wlr_output_state_set_custom_mode(&state,
 	    DEFAULT_WIDTH, DEFAULT_HEIGHT, 60000);
+	/*
+	 * GLES2: with alpha.  For XRGB8888 Mesa reads back as GL_RGB, which
+	 * screencopy offers a client as BGR888, and grim refuses it
+	 * ("Unsupported format").  The frame path reads XRGB8888 either way.
+	 */
+	if (renderer_is_gles2)
+		wlr_output_state_set_render_format(&state,
+		    DRM_FORMAT_ARGB8888);
 	if (!wlr_output_commit_state(output, &state)) {
 		wlr_log(WLR_ERROR, "wlr_output_commit_state failed");
 		wlr_output_state_finish(&state);
@@ -2946,25 +3290,33 @@ main(int argc, char *argv[])
 		errx(1, "wlr_headless_backend_create failed");
 
 	/*
-	 * Renderer: always pixman, never autocreate.  The frame path
-	 * reads the composited output buffer with
-	 * wlr_buffer_begin_data_ptr_access() and copies it into SHM.
-	 * GPU renderers (GLES2/Vulkan) back output buffers with GPU
-	 * memory that has no data pointer — the readback silently
-	 * fails and no frame ever reaches the compositor.  With a GPU
-	 * render node in the container, autocreate picks exactly that.
+	 * The renderer pair (swd_renderer_pair): GLES2 on the render node,
+	 * else pixman.  wl_shm with a fixed format list, not the
+	 * renderer's: it outlives a renderer a lost GPU replaces.
+	 * linux-dmabuf only when GLES2 came up: its feedback is made once,
+	 * from this renderer, and it holds its own fd
+	 * (types/wlr_linux_dmabuf_v1.c); wlroots has no call to take it
+	 * back.  Direct scanout is locked off (new_output_handler), so a
+	 * client's buffer is only ever read here.
 	 */
-	wl_renderer = wlr_pixman_renderer_create();
-	if (wl_renderer == NULL)
-		errx(1, "wlr_pixman_renderer_create failed");
-	wlr_renderer_init_wl_shm(wl_renderer, wl_dpy);
+	swd_renderer_pair();
+	{
+		static const uint32_t	shm_formats[] = {
+			DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888,
+		};
 
-	wl_allocator = wlr_allocator_autocreate(wl_backend, wl_renderer);
-	if (wl_allocator == NULL)
-		errx(1, "wlr_allocator_autocreate failed");
+		if (wlr_shm_create(wl_dpy, 1, shm_formats,
+		    sizeof(shm_formats) / sizeof(shm_formats[0])) == NULL)
+			errx(1, "wlr_shm_create failed");
+	}
+	if (renderer_is_gles2 && wlr_linux_dmabuf_v1_create_with_renderer(
+	    wl_dpy, SWD_LINUX_DMABUF_VERSION, wl_renderer) == NULL)
+		wlr_log(WLR_ERROR, "linux-dmabuf: not offered");
 
 	/* Wayland globals. */
-	wlr_compositor_create(wl_dpy, 6, wl_renderer);
+	wl_compositor = wlr_compositor_create(wl_dpy, 6, wl_renderer);
+	if (wl_compositor == NULL)
+		errx(1, "wlr_compositor_create failed");
 	wlr_subcompositor_create(wl_dpy);
 	wlr_data_device_manager_create(wl_dpy);
 	/*

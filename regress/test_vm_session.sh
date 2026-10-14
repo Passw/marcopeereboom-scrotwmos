@@ -152,7 +152,7 @@ ROOTFS="${ROOTFS:-$HOME/scrotwmos-root}"
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS (xkeyboard-config)"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
-AGENT_SRCS="$ROOT/mk/agent.mk $ROOT/bin/scrotwmd/* \
+AGENT_SRCS="$ROOT/mk/agent.mk $ROOT/bin/scrotwmd/*.[ch] $ROOT/bin/scrotwmd/Makefile \
     $ROOT/bin/swm-wl/wlr-layer-shell-unstable-v1.xml \
     $ROOT/lib/libbus/* $ROOT/lib/libcompat/* \
     $ROOT/lib/libsession/session_uid.c $ROOT/lib/libsession/session_uid.h \

@@ -52,6 +52,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* --- timeouts (ms) ------------------------------------------------------- */
@@ -3107,6 +3108,133 @@ test_transient_dialog(void)
 	pass_count++;
 }
 
+static long long
+mono_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* FRAME_DAMAGE messages in the next ms milliseconds. */
+static int
+count_frames(int ms)
+{
+	struct bus_msg	msg;
+	long long	end;
+	int		n;
+
+	n = 0;
+	end = mono_ms() + ms;
+	while (mono_ms() < end) {
+		if (recv_timeout(&bus, &msg, POLL_STEP_MS) != 0)
+			continue;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			n++;
+	}
+	return (n);
+}
+
+/*
+ * A window that draws nothing new: no frame goes out.  scrotwmd builds
+ * a frame only when the scene has damage (wlr_scene_output_needs_frame),
+ * where it used to read and send its whole frame at every tick.  Then
+ * one change, a resize the client answers: its frame reaches dom0
+ * within a few frame periods, in either renderer (copy mode reads it
+ * one frame period after it was built).
+ */
+static void
+test_idle_sends_nothing(void)
+{
+	struct bus_msg	msg;
+	uint64_t	id;
+	long long	t0;
+	int		rv, i, flags, n;
+
+	id = 0;
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client");
+	for (i = 0; i < 30 && id == 0; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			id = msg.u.surface_create.surface_id;
+	}
+	ASSERT(id > 0, "SURFACE_CREATE");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 960;
+	msg.u.surface_configure.height = 1051;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure");
+
+	/* Let the client draw, then nothing changes. */
+	n = count_frames(500);
+	ASSERT(n > 0, "the window's first frames");
+	n = count_frames(1000);
+	printf("    frames in 1 s with nothing new: %d\n", n);
+	ASSERT(n == 0, "an idle session sends no frame");
+
+	msg.u.surface_configure.width = 800;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "resize");
+	t0 = mono_ms();
+	n = 0;
+	while (n == 0 && mono_ms() - t0 < 1000)
+		if (recv_timeout(&bus, &msg, POLL_STEP_MS) == 0 &&
+		    msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			n = 1;
+	printf("    a change reached FRAME_DAMAGE in %lld ms\n",
+	    mono_ms() - t0);
+	ASSERT(n == 1 && mono_ms() - t0 < 250,
+	    "one change reaches dom0 within 250 ms");
+
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  idle_sends_nothing\n");
+	pass_count++;
+}
+
 /*
  * Two tiled clients; the second one exits.  Its region of the frame
  * must go black — not keep the dead window's last pixels.
@@ -3239,38 +3367,42 @@ test_close_clears_frame(void)
 	}
 	ASSERT(got, "SURFACE_DESTROY for client 2");
 
-	/* At least one frame after the destroy. */
-	got = 0;
-	for (i = 0; i < 30 && !got; i++) {
-		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
-			break;
-		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE) {
-			fw = msg.u.frame_damage.width;
-			fh = msg.u.frame_damage.height;
-			fstride = msg.u.frame_damage.stride;
-			got = 1;
-		}
-	}
-	ASSERT(got, "frame after destroy");
-
 	/*
-	 * Client 2's whole former tile must be black now; client 1's
-	 * tile keeps its pixels.
+	 * Client 2's whole former tile must be black within two frames
+	 * after the destroy; client 1's tile keeps its pixels.  pixman
+	 * sends the frame built at the event, GLES2's copy mode the one
+	 * built at the event before (one frame of latency), so the first
+	 * may still show the old picture.
 	 */
 	{
 		const uint32_t	*px = (const uint32_t *)shm_base;
-		size_t		 rw = fstride / 4;
-		int		 stale, x, y;
+		size_t		 rw;
+		int		 frames, stale, x, y;
 
-		stale = 0;
-		for (y = 40; y < 1070 && y < (int)fh; y += 100) {
-			for (x = 970; x < 1910 && x < (int)fw; x += 100) {
-				if ((px[(size_t)y * rw + x] &
-				    0x00FFFFFF) != 0)
-					stale++;
-			}
+		frames = 0;
+		stale = -1;
+		for (i = 0; i < 30 && frames < 2 && stale != 0; i++) {
+			if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+				break;
+			if (msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
+				continue;
+			frames++;
+			fw = msg.u.frame_damage.width;
+			fh = msg.u.frame_damage.height;
+			fstride = msg.u.frame_damage.stride;
+			rw = fstride / 4;
+			stale = 0;
+			for (y = 40; y < 1070 && y < (int)fh; y += 100)
+				for (x = 970; x < 1910 && x < (int)fw;
+				    x += 100)
+					if ((px[(size_t)y * rw + x] &
+					    0x00FFFFFF) != 0)
+						stale++;
 		}
-		printf("    stale pixels in vacated tile: %d\n", stale);
+		ASSERT(frames > 0, "frame after destroy");
+		rw = fstride / 4;
+		printf("    stale pixels in vacated tile: %d (%d frames)\n",
+		    stale, frames);
 		ASSERT(stale == 0, "vacated tile is black");
 		ASSERT(px[500 * rw + 400] == 0xff003366,
 		    "surviving tile keeps pixels");
@@ -3585,30 +3717,34 @@ test_hidden_surface(void)
 	rv = bus_conn_send(&bus, &msg);
 	ASSERT(rv == 0, "send CONFIGURE to unhide");
 
-	/* Wait for FRAME_DAMAGE with the surface re-composited. */
-	got_damage = 0;
-	for (i = 0; i < 15 && !got_damage; i++) {
-		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
-		if (rv != 0)
-			break;
-		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
-			got_damage = 1;
-	}
-	ASSERT(got_damage, "FRAME_DAMAGE after unhide");
-
-	/* Verify the surface is visible again. */
+	/*
+	 * Wait for FRAME_DAMAGE with the surface re-composited, within two
+	 * frames: GLES2's copy mode sends the frame built at the event
+	 * before (one frame of latency), so the first after the unhide may
+	 * be the hidden one.
+	 */
 	{
 		const uint32_t	*px;
 		size_t		 j;
-		int		 nonblack;
+		int		 frames, nonblack;
 
 		px = (const uint32_t *)shm_base;
-		nonblack = 0;
-		for (j = 0; j < 4096; j++) {
-			if ((px[j] & 0x00FFFFFF) != 0)
-				nonblack++;
+		frames = nonblack = 0;
+		for (i = 0; i < 15 && frames < 2 && nonblack == 0; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
+				continue;
+			frames++;
+			for (j = 0; j < 4096; j++) {
+				if ((px[j] & 0x00FFFFFF) != 0)
+					nonblack++;
+			}
 		}
-		printf("    unhidden frame: %d non-black pixels\n", nonblack);
+		ASSERT(frames > 0, "FRAME_DAMAGE after unhide");
+		printf("    unhidden frame: %d non-black pixels (%d frames)\n",
+		    nonblack, frames);
 		ASSERT(nonblack > 0, "unhidden frame has content");
 	}
 
@@ -3715,6 +3851,166 @@ skip_all(const char *why)
 	return (fail_on_skip());
 }
 
+/*
+ * FRAME_DAMAGE messages in the next ms milliseconds, and how many
+ * different colors the pixel at (x, y) took in them.
+ */
+static int
+count_frames_at(int ms, uint32_t x, uint32_t y, int *colors)
+{
+	struct bus_msg	msg;
+	const uint32_t	*px = (const uint32_t *)shm_base;
+	uint32_t	 last = 0, c;
+	long long	 end;
+	int		 n;
+
+	n = *colors = 0;
+	end = mono_ms() + ms;
+	while (mono_ms() < end) {
+		if (recv_timeout(&bus, &msg, POLL_STEP_MS) != 0 ||
+		    msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
+			continue;
+		n++;
+		if (y < msg.u.frame_damage.height &&
+		    x < msg.u.frame_damage.width) {
+			c = px[(size_t)y * (msg.u.frame_damage.stride / 4) + x];
+			if (n == 1 || c != last)
+				(*colors)++;
+			last = c;
+		}
+	}
+	return (n);
+}
+
+static int
+configure_states(uint64_t id, uint32_t states)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 1280;
+	msg.u.surface_configure.height = 960;
+	msg.u.surface_configure.states = states;
+	return (bus_conn_send(&bus, &msg));
+}
+
+/*
+ * Firefox, the case scrotwmd's frame loop was added for (a frame
+ * scheduled at every frame event, "or clients waiting for frame_done
+ * deadlock"): with no loop, a page that animates with
+ * requestAnimationFrame keeps sending frames; hidden, it sends none
+ * (its node is disabled, so wlroots sends it no frame callback); shown
+ * again, it animates again.  Run when E2E_FIREFOX is set: Firefox takes
+ * half a minute to start, too slow for every change.
+ */
+static void
+test_firefox_frames(void)
+{
+	struct bus_msg	msg;
+	char		page[sizeof(tmpdir) + 16];
+	char		cmd[sizeof(msg.u.spawn.cmd)];
+	FILE		*f;
+	uint64_t	id;
+	int		rv, i, flags, n, colors;
+
+	if (getenv("E2E_FIREFOX") == NULL ||
+	    access("/usr/bin/firefox", X_OK) != 0) {
+		printf("  SKIP  firefox_frames (E2E_FIREFOX unset, or no "
+		    "firefox)\n");
+		skip_count++;
+		return;
+	}
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	(void)snprintf(page, sizeof(page), "%s/anim.html", tmpdir);
+	f = fopen(page, "w");
+	ASSERT(f != NULL, "write the page");
+	fputs("<html><body style=\"margin:0\"><div id=d style=\"width:100vw;"
+	    "height:100vh\"></div><script>let n=0;function f(){n++;"
+	    "d.style.background='rgb('+(n%256)+',80,160)';"
+	    "requestAnimationFrame(f)}f()</script></body></html>\n", f);
+	(void)fclose(f);
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	if (snprintf(cmd, sizeof(cmd), "p=$(mktemp -d); firefox --no-remote "
+	    "--profile \"$p\" file://%s; rm -rf \"$p\"", page) >=
+	    (int)sizeof(cmd))
+		ASSERT(0, "the command fits");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	id = 0;
+	for (i = 0; i < 120 && id == 0; i++) {
+		if (recv_timeout(&bus, &msg, BROWSER_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			id = msg.u.surface_create.surface_id;
+	}
+	ASSERT(id > 0, "SURFACE_CREATE");
+	rv = configure_states(id, BUS_STATE_ACTIVATED);
+	ASSERT(rv == 0, "configure");
+
+	/* The page loads; then it animates. */
+	n = count_frames_at(10000, 640, 600, &colors);
+	printf("    loading: %d frames\n", n);
+	n = count_frames_at(3000, 640, 600, &colors);
+	printf("    shown: %d frames in 3 s, %d colors\n", n, colors);
+	ASSERT(n >= 30 && colors >= 10, "the page animates, shown");
+
+	rv = configure_states(id, BUS_STATE_HIDDEN);
+	ASSERT(rv == 0, "hide");
+	(void)count_frames_at(500, 640, 600, &colors);
+	n = count_frames_at(2000, 640, 600, &colors);
+	printf("    hidden: %d frames in 2 s\n", n);
+	ASSERT(n == 0, "hidden, no frame");
+
+	rv = configure_states(id, BUS_STATE_ACTIVATED);
+	ASSERT(rv == 0, "show");
+	n = count_frames_at(3000, 640, 600, &colors);
+	printf("    shown again: %d frames in 3 s, %d colors\n", n, colors);
+	ASSERT(n >= 30 && colors >= 10, "the page animates again");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+	munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  firefox_frames\n");
+	pass_count++;
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 int
@@ -3770,10 +4066,12 @@ main(void)
 	test_hidden_surface();
 	test_client_fullscreen_request();
 	test_transient_dialog();
+	test_idle_sends_nothing();
 	test_close_clears_frame();
 	test_spawn_gvim();
 	test_spawn_foot();
 	test_spawn_chromium();
+	test_firefox_frames();
 
 	printf("\n%d passed, %d failed, %d skipped\n", pass_count,
 	    fail_count, skip_count);
