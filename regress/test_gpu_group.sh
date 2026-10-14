@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 #
-# test_gpu_group.sh -- a container session with its own uid and gpu on
+# test_gpu_group.sh -- a container session with its own uid
 # keeps its render node's group (lib/libsession/session.c, gpu_node_gid),
 # so it can open the node: on the dom0 that is _gpu, which PID 1 gives
 # the display GPU's node (root:_gpu 0660); here it is the host's own.

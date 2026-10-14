@@ -225,7 +225,6 @@ session_uid[test]	= 500001
 session_rootfs[test]	= $E2E_ROOT
 session_daemon[test]	= $SCROTWMD_IN
 session_net[test]	= host
-session_gpu[test]	= 1
 # The session daemon lives under the user's home (0700); reach it through
 # a mount at /opt/scrotwmd, the tree's own mount point (made above),
 # not through the user's home, which the session uid cannot traverse.

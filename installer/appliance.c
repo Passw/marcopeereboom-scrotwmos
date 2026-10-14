@@ -274,13 +274,12 @@ appliance_container_lines(FILE *f, const char *s, const char *lang,
 	 */
 	fprintf(f,
 	    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
-	    "session_gpu[%s]\t= 0\n"
 	    "session_env[%s]\t= TERM=foot\n"
 	    "session_env[%s]\t= LANG=%s\n"
 	    "session_pids_max[%s]\t= %s\n"
 	    "session_mem_max[%s]\t= 4G\n"
 	    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
-	    s, s, s, s, lang, s, pids, s, s, home);
+	    s, s, s, lang, s, pids, s, s, home);
 	if (strcmp(net, "host") == 0)
 		fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
 		    SESSION_RESOLV_PATH " ro\n", s);

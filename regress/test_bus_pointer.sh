@@ -135,7 +135,6 @@ session_mount[work]	= $ROOT/build/regress /opt/regress ro
 session_mount[work]	= $HOMEDIR /home/work rw
 session_daemon[work]	= /opt/scrotwmd/scrotwmd
 session_net[work]	= host
-session_gpu[work]	= 0
 session_uid[work]	= 500001
 session_env[work]	= HOME=/home/work
 session_env[work]	= LANG=en_US.UTF-8

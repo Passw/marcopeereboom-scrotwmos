@@ -5963,6 +5963,22 @@ main(int argc, char **argv)
 	b.disk_bytes = 64 * GIB;
 	b.ram_bytes = 4 * GIB;
 
+	/* A key no release reads goes with its lines, and nothing else. */
+	TEST("a retired key's lines are dropped from a slot's config");
+	{
+		char	*c;
+
+		c = upgrade_conf_retire(strdup("modkey\t\t= Mod4\n"
+		    "session_gpu[ab]\t= 0\nsession_gpus[ab]\t= 1\n"
+		    "session_gpu\t= 1\nsession_net[ab]\t= nat"));
+		if (c != NULL && strcmp(c, "modkey\t\t= Mod4\n"
+		    "session_gpus[ab]\t= 1\nsession_net[ab]\t= nat") == 0)
+			PASS();
+		else
+			FAILM(c != NULL ? c : "no memory");
+		free(c);
+	}
+
 	/* ---- the release directory ---- */
 	TEST("the release directory is read");
 	b.answer = "a.conf";

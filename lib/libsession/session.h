@@ -841,6 +841,13 @@ int	session_bus_fds(const struct session_config *cfg, int *keep);
 int	session_vm_vcpus(const struct session_config *cfg, long online);
 
 /*
+ * Whether a session of kind has the display GPU's render node and its
+ * group: a container, always; nothing else.  The one rule, the
+ * monitor's and the compositor's alike.  1 or 0.
+ */
+int	session_kind_gpu(int kind);
+
+/*
  * The bus-mode argv: daemon_path -f <bus>, then for a VM each open
  * file on its descriptor, the kernel and initramfs each with the
  * digest the launcher expects.  argv takes SESSION_ARGV_MAX pointers,

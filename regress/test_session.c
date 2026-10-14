@@ -2306,6 +2306,19 @@ test_net_open_switch(void)
 	PASS();
 }
 
+/* The display GPU: a container, always; a VM, a daemon, nothing. */
+static void
+test_kind_gpu(void)
+{
+	tests_run++;
+	ASSERT(session_kind_gpu(SESSION_KIND_CONTAINER) == 1 &&
+	    session_kind_gpu(SESSION_KIND_VM) == 0 &&
+	    session_kind_gpu(SESSION_KIND_DAEMON) == 0 &&
+	    session_kind_gpu(0) == 0 && session_kind_gpu(-1) == 0,
+	    "kind gpu: a container has the display GPU, nothing else");
+	PASS();
+}
+
 static void
 test_bus_argv(void)
 {
@@ -7597,6 +7610,7 @@ main(int argc, char *argv[])
 	test_validate_max_mounts();
 	test_validate_all_net_policies();
 	test_validate_errbuf_null_safe();
+	test_kind_gpu();
 	test_validate_errbuf_zero_len();
 	test_validate_zero_net();
 	test_validate_mount_null_src();

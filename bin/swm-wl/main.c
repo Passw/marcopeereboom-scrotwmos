@@ -9405,7 +9405,7 @@ dom0_sysfs_one(const char *path)
  * render node, and no other, goes to the group _gpu: devtmpfs makes the
  * node root 0600 and no udev runs here, so root:_gpu 0660, as /dev/kvm
  * is the kvm group's.  The compositor (_swm) is a member, and a
- * container session with gpu set keeps the group (session.c), so it
+ * container session keeps the group (session.c), so it
  * opens the node under its own uid; nothing else in the dom0 has it.
  * With no _gpu group the node is _swm's and no container opens it.
  * card* stays root's, behind the seat.  No GPU hotplugs here (PCI hotplug and Thunderbolt are off in the

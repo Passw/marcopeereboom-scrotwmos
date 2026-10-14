@@ -398,7 +398,6 @@ struct swm_session {
 	uint32_t		 boot_uid;
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
 	int			 net;		/* SWM_SESSION_NET_* */
-	int			 gpu;		/* bind-mount render nodes */
 	int			 share;		/* bind the shared dir at /share */
 	int			 sclass;	/* SWM_SESSION_CLASS_* */
 	int			 resume;	/* clear a crash-dirty template */
@@ -442,7 +441,6 @@ enum {
 	SWM_S_SESSION_HOME,
 	SWM_S_SESSION_DAEMON,
 	SWM_S_SESSION_ENV,
-	SWM_S_SESSION_GPU,
 	SWM_S_SESSION_MOUNT,
 	SWM_S_SESSION_MEM_MAX,
 	SWM_S_SESSION_MEM_HIGH,

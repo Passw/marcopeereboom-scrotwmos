@@ -66,7 +66,6 @@ session_isolation[work]	= container
 session_rootfs[work]	= /srv/session-root
 session_daemon[work]	= /opt/scrotwmd/scrotwmd
 session_net[work]	= host
-session_gpu[work]	= 0
 session_mount[work]	= /srv/work /home/work rw
 session_env[work]	= HOME=/home/work
 session_env[work]	= USER=work

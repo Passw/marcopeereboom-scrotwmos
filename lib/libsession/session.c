@@ -3317,6 +3317,12 @@ session_vm_vcpus(const struct session_config *cfg, long online)
 }
 
 int
+session_kind_gpu(int kind)
+{
+	return (kind == SESSION_KIND_CONTAINER);
+}
+
+int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
     size_t len)
 {

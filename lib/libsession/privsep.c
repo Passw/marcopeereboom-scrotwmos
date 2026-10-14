@@ -3831,6 +3831,11 @@ handle_create(int ctl_fd)
 	 * and torn down unconditionally on session exit.
 	 */
 	/*
+	 * The display GPU's render node: every container has it, no other
+	 * session does.  The monitor decides, whatever the wire says.
+	 */
+	cfg.gpu = session_kind_gpu(cfg.kind);
+	/*
 	 * A VM is never in the host's netns: there its VMM would see the
 	 * host's sockets in /proc/self/net and reach its abstract unix
 	 * sockets, which no mount namespace hides.  Said here, before

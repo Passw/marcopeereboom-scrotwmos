@@ -740,9 +740,6 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			free(ss->disk);
 			ss->disk = expand_tilde(value);
 			break;
-		case SWM_S_SESSION_GPU:
-			ss->gpu = (atoi(value) != 0);
-			break;
 		case SWM_S_SESSION_SHARE:
 			ss->share = (atoi(value) != 0);
 			break;

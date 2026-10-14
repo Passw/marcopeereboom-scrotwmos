@@ -3215,7 +3215,6 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.net = SESSION_NET_NONE;
 		break;
 	}
-	bs->cfg.gpu = ss->gpu;
 	/*
 	 * The kind carries the isolation across the wire so the monitor,
 	 * not just the compositor, can tell a container from a bare
@@ -3228,6 +3227,7 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.kind = SESSION_KIND_CONTAINER;
 	else
 		bs->cfg.kind = SESSION_KIND_DAEMON;
+	bs->cfg.gpu = session_kind_gpu(bs->cfg.kind);
 	bs->cfg.vm_ram = ss->vm_ram;
 	bs->cfg.vm_vcpus = ss->vm_vcpus;
 	bs->cfg.cg_mem_max = ss->cg_mem_max;
