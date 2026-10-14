@@ -69,9 +69,11 @@
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
 #include <wlr/interfaces/wlr_keyboard.h>
+#include <wlr/interfaces/wlr_output.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/gles2.h>
 #include <wlr/render/pixman.h>
+#include <wlr/render/swapchain.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
@@ -188,6 +190,24 @@ static struct wlr_seat			*seat;
 static int				 clip_sync = 1;
 static struct wlr_output		*headless_output;
 static struct wlr_scene_output		*scene_output;
+
+/* Frames as dma-bufs (dbuf_frame): the epoch, its swapchain, serials. */
+#define SWD_BUF_SLOTS	WLR_SWAPCHAIN_CAP
+static struct {
+	struct bus_buf_formats	 bf;	/* the last BUF_FORMATS; epoch 0: none */
+	struct wlr_swapchain	*sc;	/* NULL: frames copied */
+	struct {
+		struct wlr_buffer	*b;
+		uint64_t		 serial;
+		int			 held;	/* framed, locked till its release */
+	} s[SWD_BUF_SLOTS];
+	uint64_t		 serial;	/* the last one used */
+	int			 whole;	/* the next frame is whole */
+	int			 owed;	/* a frame found no free buffer */
+	int			 said;
+} dbs;
+static void	bus_handle_buf_formats(struct bus_msg *);
+static void	bus_handle_buf_release(struct bus_msg *);
 
 /*
  * Bus keyboard — created via wlr_keyboard_init() (no headless
@@ -1415,6 +1435,9 @@ headless_output_grow(int need_w, int need_h)
 {
 	int	ow, oh;
 
+	/* In dma-buf mode the output is the epoch's size: dom0 clips. */
+	if (dbs.sc != NULL)
+		return (0);
 	if (headless_output == NULL ||
 	    (headless_output->width >= need_w &&
 	     headless_output->height >= need_h))
@@ -1445,6 +1468,12 @@ bus_handle_output_size(struct bus_msg *msg)
 		return;
 	}
 
+	/*
+	 * In dma-buf mode only BUF_FORMATS resizes, and carries the size:
+	 * a frame on the old swapchain would trip wlroots' size assert.
+	 */
+	if (dbs.sc != NULL)
+		return;
 	w = (int)msg->u.output_size.width;
 	h = (int)msg->u.output_size.height;
 
@@ -2182,6 +2211,12 @@ bus_handle_msg(struct bus_msg *msg)
 	case BUS_MSG_OUTPUT_SIZE:
 		bus_handle_output_size(msg);
 		break;
+	case BUS_MSG_BUF_FORMATS:
+		bus_handle_buf_formats(msg);
+		break;
+	case BUS_MSG_BUF_RELEASE:
+		bus_handle_buf_release(msg);
+		break;
 	case BUS_MSG_KEYMAP:
 		bus_handle_keymap();
 		break;
@@ -2274,6 +2309,7 @@ bus_readable(int fd, uint32_t mask, void *data)
 #define SWD_RENDER_MINOR_MAX	192
 
 static int			 renderer_is_gles2;
+static uint64_t		 renderer_rdev;	/* its render node, st_rdev */
 static int			 renderer_losses;
 static int			 renderer_stopped;
 static struct wl_listener	 renderer_lost;
@@ -2287,6 +2323,9 @@ static char			 renderer_why[64];
 static struct wlr_buffer	*copy_pending;
 
 static void	swd_renderer_lost(struct wl_listener *, void *);
+static void	dbuf_drop(void);
+static int	dbuf_start(void);
+static const char *dbuf_why(void);
 
 static const char *
 swd_errno_name(int e)
@@ -2333,6 +2372,7 @@ swd_renderer_gles2(void)
 		    "render node: %s", swd_errno_name(e));
 		return (renderer_why);
 	}
+	renderer_rdev = (uint64_t)st.st_rdev;
 	if ((fd = open(node, O_RDWR | O_CLOEXEC)) == -1) {
 		(void)snprintf(renderer_why, sizeof(renderer_why),
 		    "render node: %s", swd_errno_name(errno));
@@ -2413,6 +2453,7 @@ swd_renderer_unhook(void)
 		renderer_is_gles2 = 0;
 	}
 	copy_drop();
+	dbuf_drop();
 }
 
 /*
@@ -2491,6 +2532,9 @@ swd_renderer_rebuild(void *data)
 			    ls->current.actual_width,
 			    ls->current.actual_height);
 	}
+	/* The new allocator's swapchain, the same epoch, new serials. */
+	if (dbs.bf.epoch != 0 && dbuf_why() == NULL)
+		(void)dbuf_start();
 }
 
 static void
@@ -2507,6 +2551,301 @@ swd_renderer_lost(struct wl_listener *listener, void *data)
 	    swd_renderer_rebuild, NULL);
 	if (renderer_rebuild == NULL)
 		errx(1, "renderer: cannot schedule the rebuild");
+}
+
+/* --- frames as dma-bufs (doc/design-containers-gpu.md) ------------------- */
+
+/*
+ * dma-buf mode: dom0 offered modifiers in BUF_FORMATS for its own render
+ * node, and this session draws with GLES2 on that node.  Frames are
+ * built into a swapchain of its own, of the epoch's size, on dom0's
+ * modifiers; each buffer goes to dom0 once (BUF_ADD, its fd beside it)
+ * under a serial never used again, then by serial each frame (BUF_FRAME,
+ * with the frame's damage).  A buffer in a BUF_FRAME is locked until
+ * dom0's BUF_RELEASE of its serial, so the swapchain never renders into
+ * one dom0 may still show.  Anything else -- pixman, a VM, n 0, another
+ * render node, a GPU stopped -- copies (frame_copy, frame_readback).
+ */
+/* 0 sent, -1 not: said. */
+static int
+dbuf_send(struct bus_msg *msg, int fd)
+{
+	if ((fd >= 0 ? bus_conn_send_fd(&bus, msg, fd) :
+	    bus_conn_send(&bus, msg)) == 0)
+		return (0);
+	wlr_log(WLR_ERROR, "bus: %s send failed",
+	    bus_msg_type_name(msg->hdr.type));
+	return (-1);
+}
+
+/* The buffers dom0 holds. */
+static int
+dbuf_held(void)
+{
+	size_t	i;
+	int	n = 0;
+
+	for (i = 0; i < SWD_BUF_SLOTS; i++)
+		n += dbs.s[i].held;
+	return (n);
+}
+
+/* Why this BUF_FORMATS leaves the session copying; NULL: it need not. */
+static const char *
+dbuf_why(void)
+{
+	if (guest)
+		return ("a VM's bus carries no fd");
+	if (renderer_stopped)
+		return ("its GPU was stopped");
+	if (!renderer_is_gles2)
+		return ("pixman");
+	if (dbs.bf.n == 0)
+		return ("dom0 offers no modifier");
+	if (dbs.bf.rdev != renderer_rdev)
+		return ("dom0's render node is not this one");
+	return (NULL);
+}
+
+/*
+ * The swapchain goes: each buffer dom0 has is removed (BUF_REMOVE; a
+ * release that comes after names a serial no longer held, and is
+ * dropped), and the locks held for dom0 are let go.  The serials are
+ * never used again.
+ */
+static void
+dbuf_drop(void)
+{
+	struct bus_msg	msg;
+	size_t		i;
+
+	for (i = 0; i < SWD_BUF_SLOTS; i++) {
+		if (dbs.s[i].b == NULL)
+			continue;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_BUF_REMOVE;
+		msg.hdr.len = sizeof(msg.u.buf_remove);
+		msg.u.buf_remove.serial = dbs.s[i].serial;
+		(void)dbuf_send(&msg, -1);
+		if (dbs.s[i].held)
+			wlr_buffer_unlock(dbs.s[i].b);
+		memset(&dbs.s[i], 0, sizeof(dbs.s[i]));
+	}
+	if (dbs.sc != NULL) {
+		wlr_swapchain_destroy(dbs.sc);
+		dbs.sc = NULL;
+	}
+	dbs.owed = 0;
+}
+
+/*
+ * A swapchain for the last BUF_FORMATS, in one call with no frame
+ * between: the output takes the epoch's size exactly (no clamp to the
+ * region: no frame goes through it), the swapchain is made on dom0's
+ * modifiers, and a whole frame is owed.  0, or -1: it copies.
+ */
+static int
+dbuf_start(void)
+{
+	struct wlr_output_state	 ostate;
+	struct wlr_drm_format	 fmt;
+	uint64_t		 mods[BUS_BUF_MODIFIERS];
+	int			 w = (int)dbs.bf.width, h = (int)dbs.bf.height;
+
+	wlr_output_state_init(&ostate);
+	wlr_output_state_set_custom_mode(&ostate, w, h, 60000);
+	if (!wlr_output_commit_state(headless_output, &ostate)) {
+		wlr_output_state_finish(&ostate);
+		wlr_log(WLR_ERROR, "frames copied (the output takes no %dx%d)",
+		    w, h);
+		return (-1);
+	}
+	wlr_output_state_finish(&ostate);
+	/*
+	 * The output's own buffers draw nothing in this mode (the mode
+	 * commit made one): freed, as wlroots frees them for a disabled
+	 * output; the copy path makes them again.  Nothing locks them:
+	 * the copy pending was dropped first.
+	 */
+	wlr_swapchain_destroy(headless_output->swapchain);
+	headless_output->swapchain = NULL;
+	memcpy(mods, dbs.bf.modifier, sizeof(mods));
+	memset(&fmt, 0, sizeof(fmt));
+	fmt.format = DRM_FORMAT_XRGB8888;
+	fmt.len = fmt.capacity = (size_t)dbs.bf.n;
+	fmt.modifiers = mods;
+	if ((dbs.sc = wlr_swapchain_create(wl_allocator, w, h, &fmt)) ==
+	    NULL) {
+		wlr_log(WLR_ERROR, "frames copied (no swapchain on dom0's "
+		    "modifiers)");
+		return (-1);
+	}
+	dbs.whole = 1;
+	wlr_output_update_needs_frame(headless_output);
+	return (0);
+}
+
+/*
+ * BUF_FORMATS: a new epoch.  Whatever the mode, the old swapchain goes;
+ * then dma-buf mode on a new one, or copy at the epoch's size, as
+ * OUTPUT_SIZE sets it.  The mode said when it changes.
+ */
+static void
+bus_handle_buf_formats(struct bus_msg *msg)
+{
+	const char	*why;
+	int		 was = dbs.sc != NULL;
+
+	if (bus_msg_validate_buf_formats(&msg->u.buf_formats) != 0) {
+		wlr_log(WLR_ERROR, "BUF_FORMATS: invalid payload");
+		return;
+	}
+	if (headless_output == NULL)
+		return;
+	/* A copy built before is of the old epoch: never sent after. */
+	copy_drop();
+	dbuf_drop();
+	dbs.bf = msg->u.buf_formats;
+	if ((why = dbuf_why()) == NULL && dbuf_start() == 0) {
+		if (!was)
+			wlr_log(WLR_INFO, "frames as dma-bufs, %llu modifiers "
+			    "at %llux%llu", (unsigned long long)dbs.bf.n,
+			    (unsigned long long)dbs.bf.width,
+			    (unsigned long long)dbs.bf.height);
+		return;
+	}
+	if (why != NULL && (was || !dbs.said)) {
+		dbs.said = 1;
+		wlr_log(WLR_INFO, "frames copied (%s)", why);
+	}
+	(void)headless_output_set((int)dbs.bf.width, (int)dbs.bf.height);
+	/* The copy path's buffers are the output's: a whole frame. */
+	wlr_output_update_needs_frame(headless_output);
+}
+
+/* BUF_RELEASE: dom0 no longer shows these; a frame owed is built. */
+static void
+bus_handle_buf_release(struct bus_msg *msg)
+{
+	uint64_t	i;
+	size_t		j;
+
+	if (bus_msg_validate_buf_release(&msg->u.buf_release) != 0) {
+		wlr_log(WLR_ERROR, "BUF_RELEASE: invalid payload");
+		return;
+	}
+	for (i = 0; i < msg->u.buf_release.n; i++)
+		for (j = 0; j < SWD_BUF_SLOTS; j++)
+			if (dbs.s[j].held && dbs.s[j].serial ==
+			    msg->u.buf_release.serial[i]) {
+				dbs.s[j].held = 0;
+				wlr_buffer_unlock(dbs.s[j].b);
+			}
+	if (dbs.owed) {
+		dbs.owed = 0;
+		wlr_output_schedule_frame(headless_output);
+	}
+}
+
+/* The buffer's serial, BUF_ADD sent the first time it is drawn; 0. */
+static uint64_t
+dbuf_serial(struct wlr_buffer *b)
+{
+	struct wlr_dmabuf_attributes	 a;
+	struct bus_msg			 msg;
+	size_t				 i, slot = SWD_BUF_SLOTS;
+	int				 p;
+
+	for (i = 0; i < SWD_BUF_SLOTS; i++) {
+		if (dbs.s[i].b == b)
+			return (dbs.s[i].serial);
+		if (dbs.s[i].b == NULL && slot == SWD_BUF_SLOTS)
+			slot = i;
+	}
+	if (slot == SWD_BUF_SLOTS || !wlr_buffer_get_dmabuf(b, &a) ||
+	    a.n_planes < 1 || a.n_planes > BUS_BUF_PLANES) {
+		wlr_log(WLR_ERROR, "a frame buffer has no dma-buf to send");
+		return (0);
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_ADD;
+	msg.hdr.len = sizeof(msg.u.buf_add);
+	msg.u.buf_add.epoch = dbs.bf.epoch;
+	msg.u.buf_add.serial = ++dbs.serial;
+	msg.u.buf_add.width = (uint64_t)b->width;
+	msg.u.buf_add.height = (uint64_t)b->height;
+	msg.u.buf_add.format = BUS_BUF_XRGB8888;
+	msg.u.buf_add.modifier = a.modifier;
+	msg.u.buf_add.planes = (uint64_t)a.n_planes;
+	/* Every plane is in the first plane's object (Intel's GBM). */
+	for (p = 0; p < a.n_planes; p++) {
+		msg.u.buf_add.offset[p] = a.offset[p];
+		msg.u.buf_add.stride[p] = a.stride[p];
+	}
+	/* Not sent: dom0 never has it, so it is never framed or held. */
+	if (dbuf_send(&msg, a.fd[0]) != 0)
+		return (0);
+	dbs.s[slot].b = b;
+	dbs.s[slot].serial = dbs.serial;
+	return (dbs.serial);
+}
+
+/*
+ * A frame built into the swapchain: BUF_FRAME of its buffer with the
+ * frame's damage, the change since the frame before
+ * (wlr_scene_output_build_state); n 0, the whole frame, when owed; more
+ * than 16 rects, their extents; none, no BUF_FRAME.  The buffer is
+ * locked until its release.
+ */
+static void
+dbuf_frame(struct wlr_output_state *state)
+{
+	struct bus_msg		 msg;
+	pixman_region32_t	 dmg;
+	pixman_box32_t		*r, *e;
+	uint64_t		 serial;
+	size_t			 i;
+	int			 n;
+
+	pixman_region32_init(&dmg);
+	if (!dbs.whole && (state->committed & WLR_OUTPUT_STATE_DAMAGE))
+		pixman_region32_intersect_rect(&dmg, &state->damage, 0, 0,
+		    state->buffer->width, state->buffer->height);
+	if (!dbs.whole && !pixman_region32_not_empty(&dmg)) {
+		pixman_region32_fini(&dmg);
+		return;
+	}
+	if ((serial = dbuf_serial(state->buffer)) == 0) {
+		pixman_region32_fini(&dmg);
+		return;
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_FRAME;
+	msg.hdr.len = sizeof(msg.u.buf_frame);
+	msg.u.buf_frame.serial = serial;
+	r = pixman_region32_rectangles(&dmg, &n);
+	if (!dbs.whole && n > BUS_BUF_DAMAGE) {
+		e = pixman_region32_extents(&dmg);
+		r = e;
+		n = 1;
+	}
+	for (i = 0; !dbs.whole && i < (size_t)n; i++) {
+		msg.u.buf_frame.damage[i].x = (uint64_t)r[i].x1;
+		msg.u.buf_frame.damage[i].y = (uint64_t)r[i].y1;
+		msg.u.buf_frame.damage[i].w = (uint64_t)(r[i].x2 - r[i].x1);
+		msg.u.buf_frame.damage[i].h = (uint64_t)(r[i].y2 - r[i].y1);
+	}
+	msg.u.buf_frame.n = dbs.whole ? 0 : (uint64_t)n;
+	pixman_region32_fini(&dmg);
+	/* Not sent: no release comes, so it is not held. */
+	if (dbuf_send(&msg, -1) != 0)
+		return;
+	for (i = 0; i < SWD_BUF_SLOTS; i++)
+		if (dbs.s[i].b == state->buffer && !dbs.s[i].held) {
+			dbs.s[i].held = 1;
+			wlr_buffer_lock(state->buffer);
+		}
+	dbs.whole = 0;
 }
 
 /*
@@ -2642,6 +2981,7 @@ output_frame_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_state	 state;
 	struct wlr_buffer	*built = NULL;
+	struct wlr_scene_output_state_options	opts;
 	struct timespec		 now;
 
 	(void)listener;
@@ -2671,20 +3011,40 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		 * a client drawing at every callback would spin with it.
 		 */
 		wlr_output_state_init(&state);
+		memset(&opts, 0, sizeof(opts));
+		opts.swapchain = dbs.sc;	/* NULL: the output's own */
 		if (!wlr_scene_output_build_state(scene_output, &state,
-		    NULL)) {
+		    &opts)) {
 			wlr_output_state_finish(&state);
+			/*
+			 * In dma-buf mode: every buffer dom0's, built at a
+			 * release; none held, the swapchain cannot draw on
+			 * dom0's modifiers (no memory, a modifier this GPU
+			 * cannot render): copy from now on.
+			 */
+			if (dbs.sc != NULL && dbuf_held() > 0)
+				dbs.owed = 1;
+			else if (dbs.sc != NULL) {
+				wlr_log(WLR_ERROR, "frames copied (no frame "
+				    "builds on dom0's modifiers)");
+				dbuf_drop();
+				wlr_output_update_needs_frame(
+				    headless_output);
+			}
 			return;
 		}
 
 		/*
 		 * Ship the composited frame.  Only when there are mapped
-		 * surfaces: blank frames waste bus bandwidth.  pixman's
-		 * buffer has a data pointer and is copied now; GLES2's has
-		 * none, and is held until the next event reads it.
+		 * surfaces: blank frames waste bus bandwidth.  In dma-buf mode
+		 * dom0 is told which buffer and what changed; else pixman's
+		 * buffer has a data pointer and is copied now, and GLES2's
+		 * has none, and is held until the next event reads it.
 		 */
 		if (has_mapped_surfaces() && state.buffer != NULL) {
-			if (renderer_is_gles2)
+			if (dbs.sc != NULL)
+				dbuf_frame(&state);
+			else if (renderer_is_gles2)
 				built = wlr_buffer_lock(state.buffer);
 			else
 				frame_readback(&state);

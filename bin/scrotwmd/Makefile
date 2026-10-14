@@ -24,13 +24,13 @@ CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I../.. -I$(B)
-CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm)
+CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm pixman-1)
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/bin/scrotwmd
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat
-LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server libdrm)
+LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server libdrm pixman-1)
 
 SCANNER = wayland-scanner
 

@@ -35,10 +35,11 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	5	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	6	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
-					 * CLIP_SYNC; 5: BUF_* */
+					 * CLIP_SYNC; 5: BUF_*; 6: frames
+					 * as BUF_* */
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /* The minor NET_TIME needs from the net VM (see below). */

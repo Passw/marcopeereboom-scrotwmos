@@ -1,0 +1,143 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+#
+# test_dom0_dmabuf.sh -- a container session's frames as dma-bufs, end to
+# end (doc/design-containers-gpu.md): the dev swm-wl, headless, draws
+# with GLES2 on the first render node, an i915; a scrotwmd session (no
+# isolation) draws with GLES2 on the same node.  dom0 offers modifiers,
+# scrotwmd takes them, and a window's pixels reach dom0's output through
+# the session's dma-bufs: no frame copied, no buffer refused.
+#
+# usage: test_dom0_dmabuf.sh <swm-wl> <scrotwmd> <wl_test_client> <ppm_region>
+
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/regress/tally.sh"
+PLAN=5
+U="usage: test_dom0_dmabuf.sh <swm-wl> <scrotwmd> <wl_test_client> <ppm_region>"
+SWM_WL="${1:?$U}"
+SCROTWMD="${2:?$U}"
+CLIENT="${3:?$U}"
+PPM="${4:?$U}"
+for b in "$SWM_WL" "$SCROTWMD" "$CLIENT" "$PPM"; do
+	[ -x "$b" ] || skip "no $b (make, make -C regress)"
+done
+command -v grim > /dev/null 2>&1 || skip "no grim"
+command -v wtype > /dev/null 2>&1 || skip "no wtype"
+NODE=""
+for n in /dev/dri/renderD*; do
+	[ -c "$n" ] && { NODE=$n; break; }
+done
+[ -n "$NODE" ] || skip "no render node"
+[ "$(basename "$(readlink -f "/sys/class/drm/${NODE##*/}/device/driver")")" = \
+    i915 ] || skip "the first render node is not i915"
+
+abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
+SWM_WL=$(abs "$SWM_WL"); SCROTWMD=$(abs "$SCROTWMD")
+CLIENT=$(abs "$CLIENT"); PPM=$(abs "$PPM")
+
+WORK=$(mktemp -d /tmp/d0dmabuf.XXXXXX)
+[ -n "$WORK" ] && [ -d "$WORK" ] || exit 1
+chmod 700 "$WORK"
+WM_PID=""
+cleanup() {
+	trap : INT TERM HUP
+	if [ -n "$WM_PID" ]; then
+		kill "$WM_PID" 2> /dev/null
+		sleep 0.5
+		kill -9 "$WM_PID" 2> /dev/null
+		wait "$WM_PID" 2> /dev/null
+	fi
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+cat > "$WORK/swm.conf" <<EOF2
+bar_enabled = 0
+session_isolation[test] = none
+session_daemon[test] = $SCROTWMD
+session_default = test
+wayland_output_width = 1920
+wayland_output_height = 1080
+program[term] = $CLIENT -t dmabuf -d 60000
+EOF2
+unset LD_PRELOAD
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" HOME="$WORK" WLR_BACKENDS=headless \
+    WLR_RENDERER=gles2 WLR_RENDER_DRM_DEVICE="$NODE" \
+    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/wm.out" 2> "$WORK/wm.log" &
+WM_PID=$!
+SOCK=""
+_i=0
+while [ $_i -lt 100 ] && [ -z "$SOCK" ]; do
+	kill -0 "$WM_PID" 2> /dev/null || break
+	[ -S "$WORK/wayland-0" ] && SOCK=wayland-0
+	[ -n "$SOCK" ] || sleep 0.1
+	_i=$((_i + 1))
+done
+[ -n "$SOCK" ] || { tail -5 "$WORK/wm.log" | sed 's/^/    /';
+    fail "dom0 served no socket"; tally_done; }
+
+wait_log() {
+	_i=0
+	while [ $_i -lt "$2" ]; do
+		grep -q "$1" "$WORK/wm.log" && return 0
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	return 1
+}
+
+if wait_log 'dom0: sessions may send frames as dma-bufs' 50 &&
+    wait_log 'scrotwmd: .*frames as dma-bufs' 50; then
+	pass "dom0 offers modifiers, scrotwmd takes them"
+else
+	grep 'dma-buf\|copied\|renderer' "$WORK/wm.log" | sed 's/^/    /'
+	fail "no dma-buf mode on both sides"
+fi
+
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
+    wtype -M alt -M shift -P Return -p Return -m shift -m alt \
+    2> "$WORK/wtype.err"
+wait_log 'session test: surface 1 created' 50 &&
+    pass "a window in the session" ||
+    fail "no window in the session"
+
+sleep 2
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
+    grim -t ppm "$WORK/shot.ppm" 2> "$WORK/grim.err"
+# wl_test_client fills its window with 0x003366.
+if "$PPM" -c 003366 "$WORK/shot.ppm" 100 100 1800 1000 90 > \
+    "$WORK/ppm.out" 2>&1; then
+	pass "dom0 shows the window's pixels from the session's dma-buf"
+else
+	sed 's/^/    /' "$WORK/ppm.out" | tail -3
+	fail "dom0 does not show the window's pixels"
+fi
+if grep -q 'session test: first frame' "$WORK/wm.log"; then
+	fail "a frame was copied"
+else
+	pass "no frame copied"
+fi
+if grep -q 'buffer refused\|buffer closed\|frame not ready' "$WORK/wm.log"; then
+	grep 'buffer refused\|buffer closed\|frame not ready' "$WORK/wm.log" |
+	    sed 's/^/    /'
+	fail "a buffer was refused or a frame stalled"
+else
+	pass "no buffer refused, no frame stalled"
+fi
+tally_done

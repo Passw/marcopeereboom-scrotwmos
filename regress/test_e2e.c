@@ -37,6 +37,8 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
+#include <linux/dma-buf.h>
+#include <linux/magic.h>
 #include <dirent.h>
 #include <ftw.h>
 #include <errno.h>
@@ -48,9 +50,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -3898,6 +3902,285 @@ configure_states(uint64_t id, uint32_t states)
 	return (bus_conn_send(&bus, &msg));
 }
 
+/* recv_timeout, the fd that came with the message into *fd (-1: none). */
+static int
+recv_timeout_fd(struct bus_conn *conn, struct bus_msg *msg, int timeout_ms,
+    int *fd)
+{
+	struct pollfd	pfd;
+	int		elapsed, rv;
+
+	*fd = -1;
+	pfd.fd = conn->fd;
+	pfd.events = POLLIN;
+	for (elapsed = 0; elapsed < timeout_ms; elapsed += POLL_STEP_MS) {
+		rv = poll(&pfd, 1, POLL_STEP_MS);
+		if (rv < 0 && errno == EINTR)
+			continue;
+		if (rv < 0 || (rv > 0 && !(pfd.revents & POLLIN)))
+			return (-1);
+		if (rv > 0)
+			return (bus_conn_recv_fd(conn, msg, fd));
+	}
+	errno = ETIMEDOUT;
+	return (-1);
+}
+
+/*
+ * The first render node, as scrotwmd picks it (swd_renderer_gles2):
+ * its st_rdev, 0 for none.
+ */
+static uint64_t
+render_rdev(void)
+{
+	struct stat	st;
+	char		node[32];
+	int		i;
+
+	for (i = 128; i < 192; i++) {
+		(void)snprintf(node, sizeof(node), "/dev/dri/renderD%d", i);
+		if (stat(node, &st) == 0 && S_ISCHR(st.st_mode))
+			return ((uint64_t)st.st_rdev);
+	}
+	return (0);
+}
+
+static void
+send_buf_formats(uint64_t epoch, uint64_t rdev, uint64_t n)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_FORMATS;
+	msg.hdr.len = sizeof(msg.u.buf_formats);
+	msg.u.buf_formats.epoch = epoch;
+	msg.u.buf_formats.width = 1280;
+	msg.u.buf_formats.height = 720;
+	msg.u.buf_formats.rdev = rdev;
+	msg.u.buf_formats.format = BUS_BUF_XRGB8888;
+	msg.u.buf_formats.n = n;
+	msg.u.buf_formats.modifier[0] = 0;	/* LINEAR: mapped here */
+	(void)bus_conn_send(&bus, &msg);
+}
+
+static void
+send_buf_release(const uint64_t *serial, uint64_t n)
+{
+	struct bus_msg	msg;
+	uint64_t	i;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_RELEASE;
+	msg.hdr.len = sizeof(msg.u.buf_release);
+	msg.u.buf_release.n = n;
+	for (i = 0; i < n; i++)
+		msg.u.buf_release.serial[i] = serial[i];
+	(void)bus_conn_send(&bus, &msg);
+}
+
+/* The pixel at x, y of a LINEAR dma-buf, read between its syncs. */
+static uint32_t
+dmabuf_pixel(int fd, uint64_t stride, uint64_t x, uint64_t y)
+{
+	struct dma_buf_sync	 s;
+	uint32_t		 px = 0;
+	size_t			 len;
+	void			*p;
+
+	len = (size_t)(stride * (y + 1));
+	if ((p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0)) == MAP_FAILED)
+		return (0);
+	s.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
+	(void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
+	px = ((const uint32_t *)((const uint8_t *)p + y * stride))[x];
+	s.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+	(void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
+	(void)munmap(p, len);
+	return (px);
+}
+
+/*
+ * Frames as dma-bufs (scrotwmd's dma-buf mode): the test plays dom0.  It
+ * offers LINEAR on scrotwmd's own render node; each buffer comes once
+ * (BUF_ADD, a dma-buf beside it), then by serial (BUF_FRAME), the first
+ * frame whole, the window's pixels in it.  Released at once, frames go
+ * on; held, at most four buffers are framed and then frames wait; a
+ * release lets the owed one out.  A BUF_FORMATS with n 0 takes every
+ * buffer back (BUF_REMOVE) and the session copies again.
+ */
+static void
+test_dmabuf_frames(void)
+{
+	struct bus_msg	msg;
+	struct statfs	sfs;
+	uint64_t	id = 0, rdev, serial[8], stride[8], held[8], last = 0;
+	uint32_t	px = 0;
+	long long	t0;
+	int		fds[8], rv, i, fd, flags, nadd = 0, nframe = 0, whole = 0;
+	int		copied = 0, nheld = 0, removed = 0, framed = 0, adds;
+
+	if ((rdev = render_rdev()) == 0) {
+		printf("  SKIP  dmabuf_frames (no render node)\n");
+		skip_count++;
+		return;
+	}
+	for (i = 0; i < 8; i++)
+		fds[i] = -1;
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0 && bus.peer_minor >= BUS_MINOR_GPU_FRAME,
+	    "handshake, scrotwmd of minor 6");
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	send_buf_formats(1, rdev, 1);
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client");
+	for (i = 0; i < 30 && id == 0; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			id = msg.u.surface_create.surface_id;
+	}
+	ASSERT(id > 0, "SURFACE_CREATE");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id;
+	msg.u.surface_configure.width = 640;
+	msg.u.surface_configure.height = 480;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure");
+
+	/* Released at once, as dom0 does once a newer frame shows. */
+	t0 = mono_ms();
+	while (mono_ms() - t0 < 2000 && (nframe < 3 || px == 0)) {
+		fd = -1;
+		if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+			continue;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			copied++;
+		if (msg.hdr.type == BUS_MSG_BUF_ADD && nadd < 8 && fd >= 0 &&
+		    fstatfs(fd, &sfs) == 0 && sfs.f_type == DMA_BUF_MAGIC &&
+		    msg.u.buf_add.epoch == 1 && msg.u.buf_add.width == 1280 &&
+		    msg.u.buf_add.height == 720 &&
+		    msg.u.buf_add.modifier == 0 && msg.u.buf_add.planes == 1 &&
+		    msg.u.buf_add.serial > last) {
+			last = msg.u.buf_add.serial;
+			serial[nadd] = last;
+			stride[nadd] = msg.u.buf_add.stride[0];
+			fds[nadd++] = fd;
+			continue;
+		}
+		if (fd >= 0)
+			(void)close(fd);
+		if (msg.hdr.type != BUS_MSG_BUF_FRAME)
+			continue;
+		if (nframe++ == 0)
+			whole = msg.u.buf_frame.n == 0;
+		for (i = 0; i < nadd; i++)
+			if (serial[i] == msg.u.buf_frame.serial)
+				px = dmabuf_pixel(fds[i], stride[i], 10, 10) &
+				    0xffffff;
+		send_buf_release(&msg.u.buf_frame.serial, 1);
+	}
+	printf("    %d buffers added, %d frames, the first %s, pixel "
+	    "0x%06x, %d copied\n", nadd, nframe, whole ? "whole" : "partial",
+	    px, copied);
+	ASSERT(nadd >= 1, "BUF_ADD: a dma-buf of the epoch, LINEAR, 1280x720");
+	ASSERT(nframe >= 1 && whole, "BUF_FRAME: the first one whole");
+	ASSERT(px == 0x003366, "the window's pixels in the dma-buf");
+	ASSERT(copied == 0, "no frame copied in dma-buf mode");
+	adds = nadd;
+
+	/* Held: at most four framed, then a release lets one out. */
+	for (i = 0; i < 12; i++) {
+		msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+		msg.hdr.len = sizeof(msg.u.surface_configure);
+		msg.u.surface_configure.surface_id = id;
+		msg.u.surface_configure.width = (uint64_t)(600 - 20 * i);
+		msg.u.surface_configure.height = 480;
+		(void)bus_conn_send(&bus, &msg);
+		t0 = mono_ms();
+		while (mono_ms() - t0 < 100) {
+			fd = -1;
+			if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+				continue;
+			if (msg.hdr.type == BUS_MSG_BUF_ADD)
+				adds++;
+			if (fd >= 0)
+				(void)close(fd);
+			if (msg.hdr.type == BUS_MSG_BUF_FRAME && nheld < 8)
+				held[nheld++] = msg.u.buf_frame.serial;
+		}
+	}
+	printf("    held: %d frames while no release came\n", nheld);
+	/* Twelve changes, four buffers, none released: four frames. */
+	ASSERT(nheld == 4, "four buffers framed and held, then frames wait");
+	send_buf_release(held, (uint64_t)(nheld > 4 ? 4 : nheld));
+	t0 = mono_ms();
+	while (mono_ms() - t0 < 500 && !framed) {
+		fd = -1;
+		if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+			continue;
+		if (fd >= 0)
+			(void)close(fd);
+		if (msg.hdr.type == BUS_MSG_BUF_ADD)
+			adds++;
+		framed = msg.hdr.type == BUS_MSG_BUF_FRAME;
+	}
+	ASSERT(framed, "a release lets the owed frame out");
+
+	/* n 0: every buffer taken back, then copied frames. */
+	send_buf_formats(2, rdev, 0);
+	copied = 0;
+	t0 = mono_ms();
+	while (mono_ms() - t0 < 1500 && (removed < adds || copied == 0)) {
+		fd = -1;
+		if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+			continue;
+		if (fd >= 0)
+			(void)close(fd);
+		if (msg.hdr.type == BUS_MSG_BUF_REMOVE)
+			removed++;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			copied++;
+	}
+	printf("    n 0: %d removed of %d added, %d copied\n", removed, adds,
+	    copied);
+	ASSERT(removed == adds, "n 0: every buffer added is removed");
+	ASSERT(copied > 0, "n 0: frames copied again");
+
+	for (i = 0; i < nadd; i++)
+		(void)close(fds[i]);
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+	printf("  PASS  dmabuf_frames\n");
+	pass_count++;
+}
+
+
 /*
  * Firefox, the case scrotwmd's frame loop was added for (a frame
  * scheduled at every frame event, "or clients waiting for frame_done
@@ -4071,6 +4354,7 @@ main(void)
 	test_spawn_gvim();
 	test_spawn_foot();
 	test_spawn_chromium();
+	test_dmabuf_frames();
 	test_firefox_frames();
 
 	printf("\n%d passed, %d failed, %d skipped\n", pass_count,

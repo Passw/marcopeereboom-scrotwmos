@@ -1465,6 +1465,10 @@ check-wl: $(B)/wl_globals $(B)/buf_session $(B)/wl_test_client $(B)/wl_testapp $
 	@echo "=== Running dom0 globals test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_globals.sh $(B)/wl_globals $(B)/buf_session
 	@echo ""
+	@echo "=== Running dom0 dma-buf test (dev swm-wl on GLES2, a scrotwmd session) ==="
+	@sh test_dom0_dmabuf.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	    $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client $(B)/ppm_region
+	@echo ""
 	@echo "=== Running dom0 lock test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_lock.sh $(B)/wl_testapp
 	@echo ""
