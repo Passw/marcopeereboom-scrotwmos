@@ -63,8 +63,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_ntp.c \
 	../../lib/libsession/net_nat.c \
 	../../lib/libsession/net_nl.c
-# The seat's clipboard, swm-wl's own (wl_clip.h).
-CLIP_SRCS = ../swm-wl/wl_clip.c
+# swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
+CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
 OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 

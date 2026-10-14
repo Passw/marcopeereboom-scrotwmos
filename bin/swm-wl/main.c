@@ -24,6 +24,7 @@
 
 #include "wl.h"
 #include "wl_clip.h"
+#include "wl_log.h"
 #include "lib/libbus/bus_msg.h"
 
 #include <wlr/backend/libinput.h>
@@ -10070,7 +10071,7 @@ main(int argc, char **argv)
 	}
 #endif
 
-	wlr_log_init(WLR_ERROR, NULL);
+	wlr_log_init(WLR_ERROR, swm_wlr_log);
 
 	/* Initialize libswm. */
 	ctx = swm_init(NULL, NULL, NULL);

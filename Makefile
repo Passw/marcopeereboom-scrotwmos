@@ -615,7 +615,7 @@ musl-root: $(MUSL_PREFIX_DONE)
 # change: an unchanged agent is an unchanged initramfs.
 MUSL_AGENT_FULL = $(MUSLBUILD)/agent/scrotwmd.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml \
-	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] kernel \
+	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
 	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
 	\( -name '*.[ch]' -o -name Makefile \))
 AGENT_BUILD = for l in libcompat libbus; do \

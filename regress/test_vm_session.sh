@@ -525,7 +525,7 @@ vm_pixels() {
 		grep -i 'key' "$SERIAL" | tail -3 | sed 's/^/    /'
 		fail "no keycode reached the guest ($1)"
 	fi
-	if ! grep -q '^vmm [0-9][0-9]*| \[compositor [a-z0-9_.-]*\] \[ERROR\] \[[^]]*\] KEYMAP' "$SERIAL"; then
+	if ! grep -q '^vmm [0-9][0-9]*| \[compositor [a-z0-9_.-]*\] scrotwmd: \[ERROR\] \[[^]]*\] KEYMAP' "$SERIAL"; then
 		pass "no keymap is sent down a wire that cannot carry it ($1)"
 	else
 		grep 'KEYMAP' "$SERIAL" | tail -2 | sed 's/^/    /'

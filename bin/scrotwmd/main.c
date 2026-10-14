@@ -36,6 +36,7 @@
 
 #include "bin/scrotwmd/guest.h"
 #include "bin/swm-wl/wl_clip.h"
+#include "bin/swm-wl/wl_log.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/net_dhcp.h"
@@ -284,29 +285,6 @@ now_msec(void)
  * speaks as it does a socket.
  */
 static int	guest;
-
-/*
- * wlroots colors its lines for a tty.  The guest's stderr is a pipe
- * to its PID 1, which relays each line to the serial console under
- * its own prefix, and the VMM drops escapes off that console anyway:
- * plain lines instead.
- */
-static void
-guest_log(enum wlr_log_importance importance, const char *fmt, va_list args)
-{
-	static const char *const names[] = {
-		"SILENT", "ERROR", "INFO", "DEBUG"
-	};
-
-	/* The default sink applies the verbosity; ours must too. */
-	if (importance > wlr_log_get_verbosity())
-		return;
-	if (importance < 0 || importance >= WLR_LOG_IMPORTANCE_LAST)
-		importance = WLR_ERROR;
-	fprintf(stderr, "[%s] ", names[importance]);
-	vfprintf(stderr, fmt, args);
-	fputc('\n', stderr);
-}
 
 static int
 shm_setup(void)
@@ -2806,8 +2784,16 @@ main(int argc, char *argv[])
 	int			 ch, listen_fd, client_fd;
 	int			 preconn_fd = -1;
 
-	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
-	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+	/*
+	 * One write(2) per log line; see bin/swm-wl/main.c for why.  A
+	 * buffer of its own: musl gives none for NULL and leaves stderr
+	 * unbuffered, so a warnx line was three writes, three log lines.
+	 */
+	{
+		static char	errbuf[BUFSIZ];
+
+		(void)setvbuf(stderr, errbuf, _IOLBF, sizeof(errbuf));
+	}
 
 	/*
 	 * The kernel runs the initramfs's /init as PID 1 with no
@@ -2852,7 +2838,7 @@ main(int argc, char *argv[])
 		}
 	}
 
-	wlr_log_init(WLR_INFO, guest ? guest_log : NULL);
+	wlr_log_init(WLR_INFO, swm_wlr_log);
 	wl_list_init(&surfaces);
 
 	/*

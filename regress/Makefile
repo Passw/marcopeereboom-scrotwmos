@@ -146,6 +146,14 @@ $(B)/test_keys: test_keys.c $(LIBKEYS) | $(B)
 $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
+# The compositors' wlroots log sink, against the host's wlroots.
+WLR_CFLAGS = $(shell pkg-config --cflags wlroots-0.20 2>/dev/null) -D_GNU_SOURCE \
+	-DWLR_USE_UNSTABLE
+WLR_LIBS = $(shell pkg-config --libs wlroots-0.20 2>/dev/null)
+$(B)/test_wl_log: test_wl_log.c ../bin/swm-wl/wl_log.c ../bin/swm-wl/wl_log.h | $(B)
+	$(CC) $(CFLAGS) $(WLR_CFLAGS) $(LDFLAGS) -o $@ test_wl_log.c \
+		../bin/swm-wl/wl_log.c $(WLR_LIBS)
+
 $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
@@ -841,6 +849,7 @@ SUITES = test_tally \
 	test_kernel_patches \
 	test_bus_msg \
 	test_bus_conn \
+	test_wl_log \
 	test_session \
 	test_driver \
 	test_helper_wire \
@@ -1045,6 +1054,12 @@ $(OK)/test_kernel_patches: test_kernel_patches.sh $(BUILD_TREE) $(SRC_TREE) | $(
 $(OK)/test_bus_msg: $(B)/test_bus_msg | $(OK)
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg
+	@echo ""
+	@touch $@
+
+$(OK)/test_wl_log: $(B)/test_wl_log | $(OK)
+	@echo "=== Running the wlroots log sink test ==="
+	@$(B)/test_wl_log
 	@echo ""
 	@touch $@
 
