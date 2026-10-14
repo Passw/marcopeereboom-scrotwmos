@@ -9645,6 +9645,18 @@ dom0_pid1_bringup(void)
  */
 #define DOM0_RENDERER_LOSSES	3
 
+/*
+ * Implicit sync off for what dom0 only reads.  Defined here, it makes
+ * the static Mesa's iris (bin/swm-wl/mesa.patch) give a buffer dom0
+ * imported and a batch only reads EXEC_OBJECT_ASYNC: dom0's frame does
+ * not wait on a session's GPU work, which can be preempted and then is
+ * never reset (on a part with an LLC; doc/design-containers-gpu.md,
+ * has the rest).  dom0 waits for the writer itself, a poll
+ * on the dma-buf, before it reads.  The guest agent links the same Mesa
+ * and does not define it: its clients' buffers keep implicit sync.
+ */
+const char	 swm_iris_read_async = 1;
+
 static struct wl_listener	 renderer_lost;
 static struct wl_event_source	*renderer_rebuild;
 static int			 renderer_is_gles2;

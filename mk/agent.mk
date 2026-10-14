@@ -159,6 +159,12 @@ $(foreach n,$(NAMES),$(eval PATCH_$(n) := $(wildcard $(dir $(PINS))$(n).patch)))
 $(foreach n,$(NAMES),$(if $(PATCH_$(n)),$(eval PSUM_$(n) := patch \
 	$(shell sha256sum $(PATCH_$(n)) | cut -c1-64))))
 
+# The patch's line that dom0's frame depends on, checked in the patched
+# source: an imported buffer that a batch only reads does not wait on its
+# writers, in a binary that defines swm_iris_read_async (swm-wl).  A
+# patch made again for a new Mesa that drops it fails here, not on glass.
+IRIS_SUBMIT = src/gallium/drivers/iris/i915/iris_kmd_backend.c
+
 # --- mesa_clc and vtn_bindgen2, Mesa's build tools ----------------------------
 
 # iris's internal shaders are OpenCL C, compiled at build time by mesa_clc
@@ -289,6 +295,12 @@ define LIB_BUILD
 		    -d $(SRC)/$(NAME)-$(VER) < "$(PATCH)" || \
 		    { echo "agent: $(notdir $(PATCH)) does not apply to" \
 		    "$(NAME)-$(VER)" >&2; exit 1; }; \
+	fi
+	if [ $(NAME) = mesa ]; then \
+		grep -q 'read_async && iris_bo_is_imported(bo) && !written' \
+		    $(SRC)/$(NAME)-$(VER)/$(IRIS_SUBMIT) || \
+		    { echo "agent: mesa: $(IRIS_SUBMIT) lacks the read-async" \
+		    "line (bin/swm-wl/mesa.patch lost it?)" >&2; exit 1; }; \
 	fi
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \

@@ -577,8 +577,9 @@ musl-root: $(MUSL_PREFIX_DONE)
 # Mesa and pins as swm-wl, one static Mesa build for both.  Its checks
 # are the dom0's that apply to a guest's PID 1: fully static and W^X,
 # no LLVM, nothing it could load, a bound on what runs before main, and
-# none of dom0's own symbols (swm_iris_read_async: implicit sync off in
-# dom0 alone).  Its size printed.  Then split, out of the root, into the
+# none of dom0's own symbols: swm_iris_read_async turns implicit sync
+# off in dom0 alone, and the agent's clients' buffers keep implicit
+# sync.  Its size printed.  Then split, out of the root, into the
 # stripped agent and its symbols, each replaced only when its bytes
 # change: an unchanged agent is an unchanged initramfs.
 MUSL_AGENT_FULL = $(MUSLBUILD)/agent/scrotwmd.full
@@ -611,8 +612,7 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' \
 	    $(MUSL_AGENT_FULL) || \
 	    { echo "scrotwmd can load a library" >&2; exit 1; }; } && \
-	{ ! nm $(MUSL_AGENT_FULL) | \
-	    grep -qE ' [TtDd] swm_iris_read_async$$' || \
+	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' swm_iris_read_async$$' || \
 	    { echo "scrotwmd defines swm_iris_read_async: dom0's alone" >&2; \
 	    exit 1; }; } && \
 	{ readelf -h $(MUSL_AGENT_FULL) | grep -q 'Type: *DYN' || \
@@ -733,6 +733,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
 	    { echo "swm-wl: Mesa's weak pthread_mutexattr_$$f is null" >&2; \
 	    exit 1; }; done && \
+	{ nm $(MUSL_WL) | grep -qE ' [RrDd] swm_iris_read_async$$' || \
+	    { echo "swm-wl does not define swm_iris_read_async: dom0 would" \
+	    "wait on a session's GPU work" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qiE 'llvm|clang' || \
 	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qE ' [TtWw] _*dlopen$$' && \
@@ -759,10 +762,12 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # swm-wl static (bin/swm-wl/mesa.patch): iris and the GBM backend linked
 # in, no LLVM, no library named to load (there is no loader); and the
 # pthread calls Mesa declares weak are there, as a weak reference pulls
-# nothing from libc.a and a missing one is a call to address 0.  The VMM's
-# filter kills it on mmap: its heap is the
-# brk heap, and musl's allocator, which maps, is not in it at all.  Built
-# as root in the chroot; check-vm-switch runs swm-vmm as the user.
+# nothing from libc.a and a missing one is a call to address 0.  swm-wl
+# defines swm_iris_read_async, which turns implicit sync off for what it
+# only reads (bin/swm-wl/mesa.patch).  The VMM's filter kills it on
+# mmap: its heap is the brk heap, and musl's allocator, which maps, is
+# not in it at all.  Built as root in the chroot; check-vm-switch runs
+# swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
     $(DOM0_VER_STAMP) $(MUSL_TREE)
 	$(call musl_chroot,$(DOM0_BUILD))

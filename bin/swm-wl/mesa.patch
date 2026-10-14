@@ -69,6 +69,52 @@ diff -ru a/mesa-26.2.3/src/egl/meson.build b/mesa-26.2.3/src/egl/meson.build
    egl_lib_name,
    files_egl,
    c_args : [
+diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_kmd_backend.c b/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_kmd_backend.c
+--- a/src/gallium/drivers/iris/i915/iris_kmd_backend.c
++++ b/src/gallium/drivers/iris/i915/iris_kmd_backend.c
+@@ -297,6 +297,17 @@
+    return status;
+ }
+ 
++/*
++ * A binary that defines this (a compositor of other processes' buffers)
++ * asks that its batches not wait on the writers of a buffer it imported
++ * and only reads: its frame does not wait on a client's GPU work (on a
++ * part with no LLC the kernel can still clear ASYNC), so it waits for
++ * the writer itself (a poll on the dma-buf) before it reads.
++ * In any other binary the address is null, and an imported buffer keeps
++ * implicit sync.
++ */
++extern const char swm_iris_read_async __attribute__((weak));
++
+ /**
+  * Submit the batch to the GPU via execbuffer2.
+  */
+@@ -316,6 +327,7 @@
+    int *index_for_handle = malloc(sz);
+    memset(index_for_handle, -1, sz);
+ 
++   const bool read_async = &swm_iris_read_async != NULL;
+    unsigned validation_count = 0;
+    for (int i = 0; i < batch->exec_count; i++) {
+       struct iris_bo *bo = iris_get_backing_bo(batch->exec_bos[i]);
+@@ -326,11 +338,16 @@
+       if (prev_index != -1) {
+          if (written)
+             validation_list[prev_index].flags |= EXEC_OBJECT_WRITE;
++         /* A later entry writes it: an imported buffer waits again. */
++         if (written && iris_bo_is_imported(bo))
++            validation_list[prev_index].flags &= ~EXEC_OBJECT_ASYNC;
+       } else {
+          uint32_t flags = EXEC_OBJECT_SUPPORTS_48B_ADDRESS | EXEC_OBJECT_PINNED;
+          flags |= bo->real.capture ? EXEC_OBJECT_CAPTURE : 0;
+          flags |= bo == screen->workaround_bo ? EXEC_OBJECT_ASYNC : 0;
+          flags |= iris_bo_is_external(bo) ? 0 : EXEC_OBJECT_ASYNC;
++         flags |= read_async && iris_bo_is_imported(bo) && !written ?
++                  EXEC_OBJECT_ASYNC : 0;
+          flags |= written ? EXEC_OBJECT_WRITE : 0;
+ 
+          index_for_handle[bo->gem_handle] = validation_count;
 diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/iris_batch.c b/mesa-26.2.3/src/gallium/drivers/iris/iris_batch.c
 --- a/src/gallium/drivers/iris/iris_batch.c
 +++ b/src/gallium/drivers/iris/iris_batch.c
