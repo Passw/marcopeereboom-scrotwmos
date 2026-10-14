@@ -528,6 +528,12 @@ $(B)/garbage_session: garbage_session.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ garbage_session.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
+# A session of a bus minor of its own that sends frame buffers dom0
+# must refuse (test_dom0_globals.sh).
+$(B)/buf_session: buf_session.c $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ buf_session.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+
 # A session whose pid dies while a child keeps the bus open: SIGCHLD
 # with no hangup — the only deterministic driver of the sweep's
 # reaped-pid stamp.
@@ -1359,7 +1365,7 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_globals $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
+check-wl: $(B)/wl_globals $(B)/buf_session $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
@@ -1374,7 +1380,7 @@ check-wl: $(B)/wl_globals $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_clie
 	@sh test_dom0_autorun.sh
 	@echo ""
 	@echo "=== Running dom0 globals test (the musl dom0 swm-wl) ==="
-	@sh test_dom0_globals.sh $(B)/wl_globals
+	@sh test_dom0_globals.sh $(B)/wl_globals $(B)/buf_session
 	@echo ""
 	@echo "=== Running dom0 lock test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_lock.sh $(B)/wl_testapp

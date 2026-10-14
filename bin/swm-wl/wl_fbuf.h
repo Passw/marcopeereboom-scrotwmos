@@ -169,6 +169,16 @@ void	fbuf_epoch(struct fbuf_sess *fs, uint64_t epoch, uint64_t n);
 /* dom0's renderer changed: the shown buffer set again, whole. */
 void	fbuf_renderer(struct fbuf_sess *fs);
 
+/*
+ * A copied frame (FRAME_DAMAGE) was shown in its place: the pending and
+ * the shown buffer leave as if replaced, their releases owed, and the
+ * next frame from a buffer is shown whole.
+ */
+void	fbuf_copied(struct fbuf_sess *fs);
+
+/* The buffer of serial, held in the current epoch and not removed; NULL. */
+void	*fbuf_get(struct fbuf_sess *fs, uint64_t serial);
+
 /* The session is gone: every buffer freed, nothing owed. */
 void	fbuf_gone(struct fbuf_sess *fs);
 

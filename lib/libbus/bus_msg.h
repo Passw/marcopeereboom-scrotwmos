@@ -27,7 +27,8 @@
  * The first field of every message is the type.  A type the receiver
  * does not know fails the receive, and the connection ends.  So a new
  * type is a new BUS_VERSION_MINOR, and a sender sends it only to a peer
- * whose minor is at least the one that brought it.
+ * whose minor is at least the one that brought it.  A minor can also
+ * bring no type, only a promise of what the peer does with one.
  */
 
 #include <stdint.h>
@@ -46,6 +47,12 @@
 #define BUS_MINOR_CLIP_SYNC	4
 /* The minor the GPU buffer messages need, both ways (see below). */
 #define BUS_MINOR_GPU_BUF	5
+/*
+ * The minor of a session that takes BUF_FORMATS and sends its frames as
+ * BUF_*: it brings no type.  dom0 offers modifiers (n > 0) only to it;
+ * to a session of minor 5 BUF_FORMATS has n 0, and it copies.
+ */
+#define BUS_MINOR_GPU_FRAME	6
 
 /* --- Message types ------------------------------------------------------- */
 

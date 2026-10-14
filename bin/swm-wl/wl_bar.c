@@ -96,6 +96,7 @@ bar_pixbuf_destroy(struct wlr_buffer *buf)
 	struct bar_pixbuf	*pb;
 
 	pb = wl_container_of(buf, pb, base);
+	wlr_buffer_finish(buf);
 	free(pb->data);
 	free(pb);
 }

@@ -24,6 +24,7 @@
  */
 
 #include "wl.h"
+#include "wl_fbuf.h"
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -40,6 +41,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -99,6 +101,7 @@ bus_pbuf_destroy(struct wlr_buffer *buffer)
 	struct bus_pixel_buffer	*pb;
 
 	pb = wl_container_of(buffer, pb, base);
+	wlr_buffer_finish(buffer);
 	free(pb);
 }
 
@@ -207,6 +210,20 @@ struct bus_session {
 	bool			 said_upload;
 	uint32_t		 surface_count;
 
+	/* Frames as dma-bufs: the last BUF_FORMATS, the buffers dom0 holds. */
+	struct fbuf_epoch	 buf_ep;	/* epoch 0: none sent */
+	uint64_t		 buf_rdev;	/* the render node it named */
+	struct fbuf_sess	 fbuf;
+	struct fbuf_bucket	 buf_rate;
+	int			 buf_refused;	/* never reset */
+	struct wl_event_source	*buf_late;	/* a frame not ready */
+
+	/* The outbound queue (bus_session_out). */
+	bool			 out_watched;	/* WRITABLE on bus_source */
+	bool			 keymap_owed;
+	bool			 formats_owed;	/* BUF_FORMATS had no room */
+	bool			 said_dropped;
+
 	struct wl_list		 link;		/* in bus_sessions */
 };
 
@@ -215,6 +232,73 @@ static struct wl_display	*session_dpy;
 static uint32_t			 session_count;
 /* What a destroy gives a session to end itself (session_bus_hurry). */
 static int			 destroy_ms = BUS_DESTROY_TIMEOUT_MS;
+
+static void	bus_session_send_buf_formats(struct bus_session *);
+static void	bus_session_releases(struct bus_session *);
+
+/* --- what dom0 sends a session -------------------------------------------- */
+
+/*
+ * Every message to a session goes through its connection's outbound
+ * queue (bus_conn_queue): dom0's loop never waits on a session.  While
+ * bytes wait, the session's source also watches WRITABLE, and its
+ * writable event sends them; a message past the queue's 64 KiB is
+ * dropped whole, said once; BUF_FORMATS and BUF_RELEASE are never dropped,
+ * they wait for room.  A keymap cannot queue (its text is out of line):
+ * one that comes while bytes wait is sent when they are gone, with the
+ * old blocking send, which waits up to 1 s for the socket; a key queued
+ * meanwhile reaches the session before it.
+ */
+static void
+bus_session_watch_out(struct bus_session *bs)
+{
+	uint32_t	mask = WL_EVENT_READABLE | WL_EVENT_HANGUP |
+			    WL_EVENT_ERROR;
+	bool		want;
+
+	want = bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
+	    bs->formats_owed ||
+	    bs->fbuf.nowed > 0;
+	if (bs->bus_source == NULL || want == bs->out_watched)
+		return;
+	if (want)
+		mask |= WL_EVENT_WRITABLE;
+	wl_event_source_fd_update(bs->bus_source, mask);
+	bs->out_watched = want;
+}
+
+static int
+bus_session_out(struct bus_session *bs, const struct bus_msg *msg)
+{
+	int	rv;
+
+	rv = bus_conn_queue(&bs->conn, msg);
+	if (rv == 1 && !bs->said_dropped) {
+		bs->said_dropped = true;
+		warnx("session %s: it does not read its bus; a %s dropped",
+		    bs->name, bus_msg_type_name(msg->hdr.type));
+	}
+	bus_session_watch_out(bs);
+	return (rv == 0 ? 0 : -1);
+}
+
+/* The session's bus is writable: what waits, then a keymap, releases. */
+static int
+bus_session_drain(struct bus_session *bs)
+{
+	if (bus_conn_flush(&bs->conn) == -1)
+		return (-1);
+	if (bus_conn_queued(&bs->conn) == 0 && bs->keymap_owed) {
+		bs->keymap_owed = false;
+		bus_session_send_keymap(bs, wlr_seat_get_keyboard(seat));
+	}
+	if (bs->formats_owed)
+		bus_session_send_buf_formats(bs);
+	bus_session_releases(bs);
+	bus_session_watch_out(bs);
+	return (0);
+}
+
 
 /* --- surface lookup ------------------------------------------------------ */
 
@@ -564,7 +648,7 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 	if (ww->scene_tree != NULL && !ww->scene_tree->node.enabled)
 		msg.u.surface_configure.states |= BUS_STATE_HIDDEN;
 
-	if (bus_conn_send(&bs->conn, &msg) != 0)
+	if (bus_session_out(bs, &msg) != 0)
 		warnx("session %s: send configure failed for surface %llu",
 		    bs->name,
 		    (unsigned long long)ww->bus_surface_id);
@@ -1052,6 +1136,497 @@ bus_pbuf_offer_dmabuf(struct bus_session *bs, struct bus_pixel_buffer *pb,
 	wlr_texture_destroy(t);
 }
 
+/* --- a session's frames as dma-bufs (doc/design-containers-gpu.md) -------- */
+
+/*
+ * A session's frame buffer, taken at BUF_ADD: the session's own GPU
+ * memory, every plane in the one fd, which dom0 owns and the destroy
+ * closes.  It is not a bus_pixel_buffer, whose fd is borrowed (its
+ * unoffer forgets it with no close): nothing of that buffer's touches
+ * this one.  It has no data pointer, so pixman never draws it; dom0
+ * offers modifiers only on GLES2.  The scene may hold it past its
+ * session: its destroy touches nothing of the session's.
+ */
+struct bus_frame_buffer {
+	struct wlr_buffer		 base;
+	struct bus_session		*bs;
+	struct wlr_dmabuf_attributes	 attr;
+	int				 fd;
+	struct wl_event_source		*watch;	/* while pending */
+};
+
+/* Refusals in a session's life, then BUF_FORMATS n 0 and an alert. */
+#define BUS_BUF_REFUSALS	3
+/* A pending frame not ready by then is said, once. */
+#define BUS_BUF_LATE_MS		1000
+
+static void	bus_session_send_buf_formats(struct bus_session *);
+static void	bus_session_releases(struct bus_session *);
+
+static void
+bus_fb_destroy(struct wlr_buffer *buffer)
+{
+	struct bus_frame_buffer	*fb;
+
+	fb = wl_container_of(buffer, fb, base);
+	if (fb->watch != NULL)
+		wl_event_source_remove(fb->watch);
+	wlr_buffer_finish(buffer);
+	close(fb->fd);
+	free(fb);
+}
+
+static bool
+bus_fb_get_dmabuf(struct wlr_buffer *buffer,
+    struct wlr_dmabuf_attributes *attribs)
+{
+	struct bus_frame_buffer	*fb;
+
+	fb = wl_container_of(buffer, fb, base);
+	*attribs = fb->attr;
+	return (true);
+}
+
+static const struct wlr_buffer_impl bus_fb_impl = {
+	.destroy = bus_fb_destroy,
+	.get_dmabuf = bus_fb_get_dmabuf,
+};
+
+/* fd is taken: the buffer's, or closed. */
+static struct bus_frame_buffer *
+bus_fb_create(struct bus_session *bs, int fd, const struct bus_buf_add *ba)
+{
+	struct bus_frame_buffer	*fb;
+	uint64_t		 i;
+
+	if ((fb = calloc(1, sizeof(*fb))) == NULL) {
+		close(fd);
+		return (NULL);
+	}
+	fb->bs = bs;
+	fb->fd = fd;
+	fb->attr.width = (int)ba->width;
+	fb->attr.height = (int)ba->height;
+	fb->attr.format = (uint32_t)ba->format;
+	fb->attr.modifier = ba->modifier;
+	fb->attr.n_planes = (int)ba->planes;
+	for (i = 0; i < ba->planes; i++) {
+		fb->attr.offset[i] = (uint32_t)ba->offset[i];
+		fb->attr.stride[i] = (uint32_t)ba->stride[i];
+		fb->attr.fd[i] = fd;
+	}
+	wlr_buffer_init(&fb->base, &bus_fb_impl, (int)ba->width,
+	    (int)ba->height);
+	return (fb);
+}
+
+static uint64_t
+bus_now_ms(void)
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+/* The pending buffer's dma-buf is readable: its writer is done. */
+static int
+bus_fb_readable(int fd, uint32_t mask, void *data)
+{
+	struct bus_frame_buffer	*fb = data;
+	struct bus_session	*bs = fb->bs;
+
+	(void)fd;
+	(void)mask;
+	fbuf_ready(&bs->fbuf, fb);
+	bus_session_releases(bs);
+	return (0);
+}
+
+static int
+bus_fb_late(void *data)
+{
+	struct bus_session	*bs = data;
+
+	warnx("session %s: a frame not ready after %d ms; the last one stays",
+	    bs->name, BUS_BUF_LATE_MS);
+	return (0);
+}
+
+static void
+bus_fb_lock(void *h)
+{
+	struct bus_frame_buffer	*fb = h;
+
+	wlr_buffer_lock(&fb->base);
+}
+
+static void
+bus_fb_unlock(void *h)
+{
+	struct bus_frame_buffer	*fb = h;
+
+	wlr_buffer_unlock(&fb->base);
+}
+
+static void
+bus_fb_watch(void *h)
+{
+	struct bus_frame_buffer	*fb = h;
+	struct bus_session	*bs = fb->bs;
+	struct wl_event_loop	*loop;
+
+	loop = wl_display_get_event_loop(session_dpy);
+	fb->watch = wl_event_loop_add_fd(loop, fb->fd, WL_EVENT_READABLE,
+	    bus_fb_readable, fb);
+	if (fb->watch == NULL)
+		warnx("session %s: a frame cannot be waited on; not shown",
+		    bs->name);
+	if (bs->buf_late == NULL)
+		bs->buf_late = wl_event_loop_add_timer(loop, bus_fb_late, bs);
+	if (bs->buf_late != NULL)
+		wl_event_source_timer_update(bs->buf_late, BUS_BUF_LATE_MS);
+}
+
+static void
+bus_fb_unwatch(void *h)
+{
+	struct bus_frame_buffer	*fb = h;
+
+	if (fb->watch != NULL) {
+		wl_event_source_remove(fb->watch);
+		fb->watch = NULL;
+	}
+	if (fb->bs->buf_late != NULL)
+		wl_event_source_timer_update(fb->bs->buf_late, 0);
+}
+
+/*
+ * The frame on the session's windows: each window's part of it, cut by
+ * a source box (never scaled) as the copy path cuts it, with the damage
+ * in frame coordinates (n 0: whole), its node at the clipped origin.  A
+ * window wholly outside the frame shows nothing: the serial it showed may
+ * be released and drawn into.
+ */
+static void
+bus_fb_show(void *h, const struct bus_buf_rect *r, size_t n)
+{
+	struct bus_frame_buffer	*fb = h;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+	struct wlr_fbox		 box;
+	pixman_region32_t	 dmg;
+	size_t			 i;
+	int			 gx, gy, gw, gh;
+
+	pixman_region32_init(&dmg);
+	for (i = 0; i < n; i++)
+		pixman_region32_union_rect(&dmg, &dmg, (int)r[i].x,
+		    (int)r[i].y, (unsigned)r[i].w, (unsigned)r[i].h);
+	TAILQ_FOREACH(w, &wscr.base.managed, manage_entry) {
+		ww = WL_WIN(w);
+		if (ww->bus_session != fb->bs || ww->bus_scene_buf == NULL)
+			continue;
+		gx = ww->w.g.x;
+		gy = ww->w.g.y;
+		gw = ww->w.g.w;
+		gh = ww->w.g.h;
+		if (!swm_frame_clip(&gx, &gy, &gw, &gh, fb->base.width,
+		    fb->base.height)) {
+			/* Its last buffer's serial may be released: none. */
+			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
+			continue;
+		}
+		wlr_scene_node_set_position(&ww->bus_scene_buf->node,
+		    gx - ww->w.g.x, gy - ww->w.g.y);
+		if (ww->bus_buffer != NULL) {
+			bus_pbuf_drop(ww->bus_buffer);
+			ww->bus_buffer = NULL;
+		}
+		box.x = gx;
+		box.y = gy;
+		box.width = gw;
+		box.height = gh;
+		wlr_scene_buffer_set_source_box(ww->bus_scene_buf, &box);
+		wlr_scene_buffer_set_dest_size(ww->bus_scene_buf, gw, gh);
+		wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
+		    &fb->base, n > 0 ? &dmg : NULL);
+	}
+	pixman_region32_fini(&dmg);
+}
+
+static void
+bus_fb_freed(void *h)
+{
+	struct bus_frame_buffer	*fb = h;
+
+	wlr_buffer_drop(&fb->base);
+}
+
+static const struct fbuf_ops bus_fb_ops = {
+	.lock = bus_fb_lock,
+	.unlock = bus_fb_unlock,
+	.watch = bus_fb_watch,
+	.unwatch = bus_fb_unwatch,
+	.show = bus_fb_show,
+	.freed = bus_fb_freed,
+};
+
+/*
+ * What dom0 offers a session of minor 6 at a size: the modifiers its
+ * renderer imports XRGB8888 with and its allocator makes, each with the
+ * layout of one buffer it made (check 5), or none and why.  Made once a
+ * size and renderer, for every session; each probe buffer is freed
+ * before the next.  Only i915: xe and amdgpu name every dma-buf "drm"
+ * (check 2).  Only the uncompressed modifiers.
+ */
+static struct {
+	int			 valid;
+	uint64_t		 width, height;
+	uint64_t		 rdev;		/* the render node; 0: none */
+	struct fbuf_epoch	 ep;		/* its n and layouts */
+} buf_offer;
+
+static int
+bus_buf_modifier_ok(uint64_t m)
+{
+	return (m == DRM_FORMAT_MOD_LINEAR || m == I915_FORMAT_MOD_X_TILED ||
+	    m == I915_FORMAT_MOD_Y_TILED || m == I915_FORMAT_MOD_Yf_TILED ||
+	    m == I915_FORMAT_MOD_4_TILED);
+}
+
+/* One buffer of dom0's own for m: its layout into l, 0; else -1. */
+static int
+bus_buf_probe(uint64_t w, uint64_t h, uint64_t m, struct fbuf_layout *l)
+{
+	struct wlr_drm_format		 one;
+	struct wlr_dmabuf_attributes	 a;
+	struct wlr_buffer		*b;
+	off_t				 end;
+	int				 i, rv = -1;
+
+	memset(&one, 0, sizeof(one));
+	one.format = DRM_FORMAT_XRGB8888;
+	one.len = one.capacity = 1;
+	one.modifiers = &m;
+	b = wlr_allocator_create_buffer(allocator, (int)w, (int)h, &one);
+	if (b == NULL)
+		return (-1);
+	if (wlr_buffer_get_dmabuf(b, &a) && a.modifier == m &&
+	    a.n_planes >= 1 && a.n_planes <= BUS_BUF_PLANES &&
+	    (end = lseek(a.fd[0], 0, SEEK_END)) > 0) {
+		memset(l, 0, sizeof(*l));
+		l->modifier = m;
+		l->planes = (uint64_t)a.n_planes;
+		for (i = 0; i < a.n_planes; i++) {
+			l->offset[i] = a.offset[i];
+			l->stride[i] = a.stride[i];
+		}
+		l->size = (uint64_t)end;
+		(void)lseek(a.fd[0], 0, SEEK_SET);
+		rv = 0;
+	}
+	wlr_buffer_drop(b);
+	return (rv);
+}
+
+static const char *
+bus_buf_offer_make(void)
+{
+	const struct wlr_drm_format_set	*set;
+	const struct wlr_drm_format	*f;
+	drmVersionPtr			 v;
+	struct stat			 st;
+	char				*node;
+	size_t				 i;
+	int				 fd, i915;
+
+	if (!wlr_renderer_is_gles2(renderer))
+		return ("pixman");
+	fd = wlr_renderer_get_drm_fd(renderer);
+	if ((node = drmGetRenderDeviceNameFromFd(fd)) != NULL) {
+		if (stat(node, &st) == 0)
+			buf_offer.rdev = (uint64_t)st.st_rdev;
+		free(node);
+	}
+	if (buf_offer.rdev == 0)
+		return ("no render node");
+	if ((v = drmGetVersion(fd)) == NULL)
+		return ("no driver");
+	i915 = v->name != NULL && strcmp(v->name, "i915") == 0;
+	drmFreeVersion(v);
+	if (!i915)
+		return ("not i915: its dma-bufs do not name their exporter");
+	if (!bus_gpu_coherent() && !BUS_ASYNC_NO_LLC)
+		return ("no LLC, and no kernel to keep its reads async");
+	set = wlr_renderer_get_texture_formats(renderer, WLR_BUFFER_CAP_DMABUF);
+	if (set == NULL ||
+	    (f = wlr_drm_format_set_get(set, DRM_FORMAT_XRGB8888)) == NULL)
+		return ("no XRGB8888 import");
+	for (i = 0; i < f->len && buf_offer.ep.n < BUS_BUF_MODIFIERS; i++)
+		if (bus_buf_modifier_ok(f->modifiers[i]) &&
+		    bus_buf_probe(buf_offer.width, buf_offer.height,
+		    f->modifiers[i], &buf_offer.ep.l[buf_offer.ep.n]) == 0)
+			buf_offer.ep.n++;
+	if (buf_offer.ep.n == 0)
+		return ("no modifier dom0 both makes and imports");
+	return (NULL);
+}
+
+static void
+bus_buf_offer(uint64_t w, uint64_t h)
+{
+	const char	*why;
+
+	if (buf_offer.valid && buf_offer.width == w && buf_offer.height == h)
+		return;
+	memset(&buf_offer, 0, sizeof(buf_offer));
+	buf_offer.valid = 1;
+	buf_offer.width = w;
+	buf_offer.height = h;
+	if ((why = bus_buf_offer_make()) != NULL) {
+		buf_offer.ep.n = 0;
+		warnx("dom0: sessions copy their frames (%s)", why);
+	} else
+		warnx("dom0: sessions may send frames as dma-bufs, "
+		    "%llu modifiers at %llux%llu",
+		    (unsigned long long)buf_offer.ep.n,
+		    (unsigned long long)w, (unsigned long long)h);
+}
+
+/* The extent covering every region, the size a session's frame is. */
+static int
+bus_screen_extent(uint64_t *wp, uint64_t *hp)
+{
+	struct swm_region	*r;
+	int			 w = 0, h = 0;
+
+	TAILQ_FOREACH(r, &wscr.base.rl, entry) {
+		if (X(r) + (int)WIDTH(r) > w)
+			w = X(r) + (int)WIDTH(r);
+		if (Y(r) + (int)HEIGHT(r) > h)
+			h = Y(r) + (int)HEIGHT(r);
+	}
+	if (w <= 0 || h <= 0)
+		return (-1);
+	*wp = (uint64_t)w;
+	*hp = (uint64_t)h;
+	return (0);
+}
+
+/*
+ * One more refusal: a serial line naming the check, and at the third
+ * the session copies for good (BUF_FORMATS n 0) and an alert is raised
+ * for it.  Only a BUF_ADD of the current epoch is ever refused.
+ */
+static void
+bus_buf_refuse(struct bus_session *bs, const char *why)
+{
+	warnx("session %s: a buffer refused: %s", bs->name, why);
+	if (++bs->buf_refused != BUS_BUF_REFUSALS)
+		return;
+	warnx("session %s: %d buffers refused; its frames are copied from "
+	    "now on", bs->name, BUS_BUF_REFUSALS);
+	guru_raise(ALERT_BUF_REFUSED, ALERT_OBJ_NONE, bs->name, 1);
+	guru_refresh();
+	bus_session_send_buf_formats(bs);
+}
+
+/*
+ * BUF_ADD, its fd taken here.  An old epoch's was in flight: closed, no
+ * refusal.  Then check 0, which closes and does not count, and checks 1
+ * to 6, each a refusal.
+ */
+static void
+handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
+{
+	const struct bus_buf_add	*ba = &msg->u.buf_add;
+	struct bus_frame_buffer		*fb;
+	struct wlr_texture		*t;
+	const char			*why;
+
+	if (bus_msg_validate_buf_add(ba) != 0) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, "a malformed BUF_ADD");
+		return;
+	}
+	if (ba->epoch < bs->buf_ep.epoch) {
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	if (ba->epoch > bs->buf_ep.epoch || bs->buf_ep.n == 0) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, ba->epoch > bs->buf_ep.epoch ?
+		    "an epoch dom0 did not send" : "its frames are copied");
+		return;
+	}
+	if (fbuf_admit(&bs->fbuf, ba->serial) != 0 ||
+	    !fbuf_rate(&bs->buf_rate, bus_now_ms())) {
+		if (fd >= 0)
+			close(fd);
+		warnx("session %s: a buffer closed: an old serial, past %d "
+		    "live, or past %d a second", bs->name, BUS_BUF_LIVE,
+		    FBUF_RATE);
+		return;
+	}
+	if (fbuf_check(fd, ba, &bs->buf_ep, "i915", "/proc/self/fdinfo",
+	    &why) != 0) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, why);
+		return;
+	}
+	if ((fb = bus_fb_create(bs, fd, ba)) == NULL) {
+		warnx("session %s: a buffer closed: no memory", bs->name);
+		return;
+	}
+	/* 6: it imports.  The import stays on the buffer for its frames. */
+	if ((t = wlr_texture_from_buffer(renderer, &fb->base)) == NULL) {
+		wlr_buffer_drop(&fb->base);
+		bus_buf_refuse(bs, "not imported");
+		return;
+	}
+	wlr_texture_destroy(t);
+	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0)
+		wlr_buffer_drop(&fb->base);
+}
+
+/*
+ * BUF_FRAME: a serial dom0 does not hold, of an old epoch, or with
+ * damage outside this epoch's frame (it was in flight) is dropped.
+ * Shown at once when its writer is done, else when its dma-buf polls
+ * readable.
+ */
+static void
+handle_buf_frame(struct bus_session *bs, struct bus_msg *msg)
+{
+	const struct bus_buf_frame	*fr = &msg->u.buf_frame;
+	struct bus_frame_buffer		*fb;
+	struct pollfd			 pfd;
+
+	if (bus_msg_validate_buf_frame(fr, bs->buf_ep.width,
+	    bs->buf_ep.height) != 0 ||
+	    (fb = fbuf_get(&bs->fbuf, fr->serial)) == NULL)
+		return;
+	pfd.fd = fb->fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	(void)fbuf_frame(&bs->fbuf, fr->serial, fr->damage, (size_t)fr->n,
+	    poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN));
+	bus_session_releases(bs);
+}
+
+static void
+handle_buf_remove(struct bus_session *bs, struct bus_msg *msg)
+{
+	if (bus_msg_validate_buf_remove(&msg->u.buf_remove) == 0)
+		(void)fbuf_remove(&bs->fbuf, msg->u.buf_remove.serial);
+}
+
+
 static void
 handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 {
@@ -1087,6 +1662,15 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 	needed = stride * fh;
 	if (needed > (uint64_t)bs->shm_size)
 		return;
+
+	/*
+	 * In dma-buf mode a session may still copy (its own GPU lost, or
+	 * none): its copied frame replaces the buffers dom0 showed.
+	 */
+	if (bs->buf_ep.n > 0) {
+		fbuf_copied(&bs->fbuf);
+		bus_session_releases(bs);
+	}
 
 	/* One INFO line per session: proof the frame path is alive. */
 	if (!bs->saw_frame) {
@@ -1132,14 +1716,24 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		 * stale/NULL buffer, and an idle guest sends no further
 		 * frame, so the window stays black.  A clip shows the
 		 * part that fits now; the next full frame replaces it.
-		 * No overlap at all -> keep the last buffer.
+		 * No overlap at all -> keep the last buffer, if it is a copy.
 		 */
 		if (!swm_frame_clip(&gx, &gy, &gw, &gh, (int)fw, (int)fh)) {
 			wlr_log(WLR_DEBUG, "session %s: surface fully outside "
 			    "frame %ux%u; keeping last buffer",
 			    bs->name, fw, fh);
+			/* Not a released dma-buf: the session draws in it. */
+			if (ww->bus_buffer == NULL)
+				wlr_scene_buffer_set_buffer(ww->bus_scene_buf,
+				    NULL);
 			continue;
 		}
+
+		/* A dma-buf frame cut its buffer with these; a copy does not. */
+		wlr_scene_buffer_set_source_box(ww->bus_scene_buf, NULL);
+		wlr_scene_buffer_set_dest_size(ww->bus_scene_buf, 0, 0);
+		wlr_scene_node_set_position(&ww->bus_scene_buf->node,
+		    gx - ww->w.g.x, gy - ww->w.g.y);
 
 		off = (size_t)gy * (size_t)stride + (size_t)gx * 4;
 		win_data = (uint8_t *)bs->shm_base + off;
@@ -1429,6 +2023,12 @@ bus_session_handle_msg(struct bus_session *bs, struct bus_msg *msg)
 	case BUS_MSG_FRAME_DAMAGE:
 		handle_frame_damage(bs, msg);
 		break;
+	case BUS_MSG_BUF_FRAME:
+		handle_buf_frame(bs, msg);
+		break;
+	case BUS_MSG_BUF_REMOVE:
+		handle_buf_remove(bs, msg);
+		break;
 	case BUS_MSG_SURFACE_META:
 		handle_surface_meta(bs, msg);
 		break;
@@ -1557,8 +2157,8 @@ bus_burst(struct bus_conn *c, int (*handle)(void *, struct bus_msg *),
 
 /*
  * One message from a session.  recv_nb captures an SCM_RIGHTS fd, so
- * SHM_CREATE needs nothing special: take it, and close it on any other
- * message.  NET_PORT_DROPPED and NET_TIME are the net VM's alone
+ * SHM_CREATE and BUF_ADD need nothing special: take it, and close it on
+ * any other message.  NET_PORT_DROPPED and NET_TIME are the net VM's alone
  * (bus_msg_net_vm_only): a session that sends one loses its bus.
  */
 static int
@@ -1568,6 +2168,10 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	int			 shm_fd;
 
 	shm_fd = bus_conn_take_fd(&bs->conn);
+	if (msg->hdr.type == BUS_MSG_BUF_ADD) {
+		handle_buf_add(bs, msg, shm_fd);
+		return (0);
+	}
 	if (msg->hdr.type == BUS_MSG_SHM_CREATE) {
 		/*
 		 * One region a session (scrotwmd sends one, a VM's comes
@@ -1604,6 +2208,8 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	int			 rv;
 
 	(void)fd;
+	if ((mask & WL_EVENT_WRITABLE) && bus_session_drain(bs) != 0)
+		return (bus_session_gone(bs, "its bus broke"));
 	rv = bus_burst(&bs->conn, bus_session_msg, bs);
 	/*
 	 * The reader gives EOF and a broken stream the same answer, but
@@ -1875,6 +2481,12 @@ bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 	    kb->keymap_size > BUS_KEYMAP_MAX)
 		return;
 
+	/* Not past what waits in the queue: sent when it drains. */
+	if (bus_conn_queued(&bs->conn) > 0) {
+		bs->keymap_owed = true;
+		bus_session_watch_out(bs);
+		return;
+	}
 	if (bus_conn_send_keymap(&bs->conn, kb->keymap_string,
 	    kb->keymap_size) != 0) {
 		warnx("session %s: send_keymap failed", bs->name);
@@ -1912,7 +2524,7 @@ bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
 	    (state == WL_KEYBOARD_KEY_STATE_PRESSED) ? "press" : "release",
 	    mods);
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_key failed", bs->name);
 	return (rv);
@@ -1940,7 +2552,7 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	    bs->name, (unsigned long long)surface_id, x, y, button,
 	    (state == WL_POINTER_BUTTON_STATE_PRESSED) ? "press" : "release");
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_pointer failed", bs->name);
 	return (rv);
@@ -1966,7 +2578,7 @@ bus_session_send_enter(struct bus_session *bs, uint64_t surface_id)
 	warnx("session %s: surface %llu has the seat", bs->name,
 	    (unsigned long long)surface_id);
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_enter failed", bs->name);
 	return (rv);
@@ -1991,7 +2603,7 @@ bus_session_send_leave(struct bus_session *bs, uint64_t surface_id)
 	warnx("session %s: surface %llu gave up the seat", bs->name,
 	    (unsigned long long)surface_id);
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_leave failed", bs->name);
 	return (rv);
@@ -2021,7 +2633,7 @@ bus_session_send_scroll(struct bus_session *bs, uint64_t surface_id,
 	    (unsigned long long)delta,
 	    (unsigned long long)delta_discrete);
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_scroll failed", bs->name);
 	return (rv);
@@ -2044,7 +2656,7 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 	wlr_log(WLR_INFO, "bus tx SURFACE_CLOSE session=%s surface=%llu",
 	    bs->name, (unsigned long long)surface_id);
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_close failed", bs->name);
 	return (rv);
@@ -2171,10 +2783,15 @@ session_bus_renderer_changed(void)
 		bus_pbuf_unoffer(ww->bus_buffer);
 	}
 	gpu_coherent = -1;
+	buf_offer.valid = 0;
 	wl_list_for_each(bs, &bus_sessions, link) {
 		bus_udmabuf_close(bs);
 		bs->dmabuf_refused = 0;
 		bs->shm_gen++;
+		/* n 0 on pixman frees them first: none set again. */
+		bus_session_send_buf_formats(bs);
+		if (!bs->formats_owed)
+			fbuf_renderer(&bs->fbuf);
 	}
 }
 
@@ -2217,10 +2834,97 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 	wlr_log(WLR_INFO, "bus tx SPAWN session=%s cmd='%s'",
 	    bs->name, cmd);
 
-	rv = bus_conn_send(&bs->conn, &msg);
+	rv = bus_session_out(bs, &msg);
 	if (rv != 0)
 		warnx("session %s: send_spawn failed", bs->name);
 	return (rv);
+}
+
+/*
+ * BUF_FORMATS, a new epoch, when its answer changed: the screen's
+ * extent, the render node, and the modifiers dom0 offers this session
+ * (n 0: it copies).  To a session of minor 5 or more; modifiers only to
+ * minor 6 (BUS_MINOR_GPU_FRAME), never to a VM (its bus carries no fd),
+ * and never after three refusals.  The epoch's buffers go as the state
+ * table says (wl_fbuf.h): with n 0 all of them, else all but the shown.
+ */
+static void
+bus_session_send_buf_formats(struct bus_session *bs)
+{
+	struct bus_msg		 msg;
+	struct fbuf_epoch	 ep;
+	uint64_t		 w, h, i, rdev = 0;
+
+	/* Owed again below if it still has no room. */
+	bs->formats_owed = false;
+	if (bs->conn.peer_minor < BUS_MINOR_GPU_BUF ||
+	    bus_screen_extent(&w, &h) != 0)
+		return;
+	memset(&ep, 0, sizeof(ep));
+	ep.width = w;
+	ep.height = h;
+	if (bs->conn.peer_minor >= BUS_MINOR_GPU_FRAME &&
+	    !bus_session_is_vm(bs) && bs->buf_refused < BUS_BUF_REFUSALS) {
+		bus_buf_offer(w, h);
+		rdev = buf_offer.rdev;
+		ep.n = buf_offer.ep.n;
+		memcpy(ep.l, buf_offer.ep.l, sizeof(ep.l));
+	}
+	if (bs->buf_ep.epoch != 0 && bs->buf_ep.width == w &&
+	    bs->buf_ep.height == h && bs->buf_rdev == rdev &&
+	    bs->buf_ep.n == ep.n &&
+	    memcmp(bs->buf_ep.l, ep.l, sizeof(ep.l)) == 0)
+		return;
+	/* Not dropped as the queue drops: sent when it has room. */
+	if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
+	    sizeof(struct bus_buf_formats) > BUS_OUT_MAX) {
+		bs->formats_owed = true;
+		bus_session_watch_out(bs);
+		return;
+	}
+	if ((bs->buf_ep.n > 0) != (ep.n > 0))
+		warnx("session %s: its frames %s", bs->name, ep.n > 0 ?
+		    "may come as dma-bufs" : "are copied");
+	ep.epoch = bs->buf_ep.epoch + 1;
+	bs->buf_ep = ep;
+	bs->buf_rdev = rdev;
+	fbuf_epoch(&bs->fbuf, ep.epoch, ep.n);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_FORMATS;
+	msg.hdr.len = sizeof(msg.u.buf_formats);
+	msg.u.buf_formats.epoch = ep.epoch;
+	msg.u.buf_formats.width = w;
+	msg.u.buf_formats.height = h;
+	msg.u.buf_formats.rdev = rdev;
+	msg.u.buf_formats.format = BUS_BUF_XRGB8888;
+	msg.u.buf_formats.n = ep.n;
+	for (i = 0; i < ep.n; i++)
+		msg.u.buf_formats.modifier[i] = ep.l[i].modifier;
+	(void)bus_session_out(bs, &msg);
+}
+
+/*
+ * The releases owed, one BUF_RELEASE, when the queue has room for it:
+ * else they wait in the owed set (at most four) for the queue to drain.
+ */
+static void
+bus_session_releases(struct bus_session *bs)
+{
+	struct bus_msg	msg;
+
+	if (bs->fbuf.nowed == 0)
+		return;
+	if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
+	    sizeof(struct bus_buf_release) > BUS_OUT_MAX) {
+		bus_session_watch_out(bs);
+		return;
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_RELEASE;
+	msg.hdr.len = sizeof(msg.u.buf_release);
+	(void)fbuf_take_owed(&bs->fbuf, &msg.u.buf_release);
+	(void)bus_session_out(bs, &msg);
 }
 
 /*
@@ -2234,26 +2938,18 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 static void
 bus_session_send_output_size(struct bus_session *bs)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r;
 	struct bus_msg		 msg;
-	int			 w = 0, h = 0;
+	uint64_t		 w, h;
 
-	TAILQ_FOREACH(r, &s->rl, entry) {
-		if (X(r) + (int)WIDTH(r) > w)
-			w = X(r) + (int)WIDTH(r);
-		if (Y(r) + (int)HEIGHT(r) > h)
-			h = Y(r) + (int)HEIGHT(r);
-	}
-	if (w <= 0 || h <= 0)
+	if (bus_screen_extent(&w, &h) != 0)
 		return;
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
 	msg.hdr.len = sizeof(msg.u.output_size);
-	msg.u.output_size.width = (uint64_t)w;
-	msg.u.output_size.height = (uint64_t)h;
-	if (bus_conn_send(&bs->conn, &msg) != 0)
+	msg.u.output_size.width = w;
+	msg.u.output_size.height = h;
+	if (bus_session_out(bs, &msg) != 0)
 		warnx("session %s: send_output_size failed", bs->name);
 }
 
@@ -2266,8 +2962,10 @@ session_bus_output_size_changed(void)
 {
 	struct bus_session	*bs;
 
-	wl_list_for_each(bs, &bus_sessions, link)
+	wl_list_for_each(bs, &bus_sessions, link) {
 		bus_session_send_output_size(bs);
+		bus_session_send_buf_formats(bs);
+	}
 }
 
 /*
@@ -2286,7 +2984,7 @@ bus_session_send_clip_sync(struct bus_session *bs)
 	msg.hdr.type = BUS_MSG_CLIP_SYNC;
 	msg.hdr.len = sizeof(msg.u.clip_sync);
 	msg.u.clip_sync.on = wayland_clipboard_sync != 0;
-	if (bus_conn_send(&bs->conn, &msg) != 0)
+	if (bus_session_out(bs, &msg) != 0)
 		warnx("session %s: send_clip_sync failed", bs->name);
 }
 
@@ -2309,7 +3007,7 @@ bus_session_send_shutdown(struct bus_session *bs)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SHUTDOWN;
 	msg.hdr.len = 0;
-	(void)bus_conn_send(&bs->conn, &msg);
+	(void)bus_session_out(bs, &msg);
 }
 
 static void
@@ -2327,6 +3025,7 @@ bus_session_destroy(struct bus_session *bs)
 	}
 
 	bus_session_send_shutdown(bs);
+	(void)bus_conn_flush(&bs->conn);	/* once, never waiting */
 
 	/*
 	 * Kill the session process.  pid -1 means the SIGCHLD sweep
@@ -2344,6 +3043,12 @@ bus_session_destroy(struct bus_session *bs)
 	 * go of and offer no udmabuf.  One a scanout or a texture still
 	 * locks reads the pinned pages, not this mapping.
 	 */
+	/* Its frame buffers: their sources go; the scene may keep one. */
+	fbuf_gone(&bs->fbuf);
+	if (bs->buf_late != NULL) {
+		wl_event_source_remove(bs->buf_late);
+		bs->buf_late = NULL;
+	}
 	if (bs->shm_base != NULL && bs->shm_base != MAP_FAILED)
 		munmap(bs->shm_base, bs->shm_size);
 	bus_udmabuf_close(bs);
@@ -2440,6 +3145,7 @@ session_bus_launch(struct swm_session *ss)
 	bs->shm_fd = -1;
 	bs->udmabuf_fd = -1;
 	bs->bus_fd = -1;
+	fbuf_init(&bs->fbuf, &bus_fb_ops, 0);
 
 	/*
 	 * Populate session_config from swm_session.  The string
@@ -2695,6 +3401,7 @@ session_bus_launch(struct swm_session *ss)
 	 * put a client on the session's display.
 	 */
 	bus_session_send_output_size(bs);
+	bus_session_send_buf_formats(bs);
 	bus_session_send_keymap(bs, wlr_seat_get_keyboard(seat));
 	bus_session_send_clip_sync(bs);
 

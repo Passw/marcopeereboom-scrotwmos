@@ -418,6 +418,29 @@ fbuf_renderer(struct fbuf_sess *fs)
 }
 
 void
+fbuf_copied(struct fbuf_sess *fs)
+{
+	size_t	i;
+
+	for (i = 0; i < FBUF_SLOTS; i++)
+		if (fs->s[i].serial != 0 && (fs->s[i].state == FBUF_PENDING ||
+		    fs->s[i].state == FBUF_SHOWN))
+			fbuf_leave(fs, &fs->s[i]);
+	fs->ndmg = 0;
+	fs->whole = 1;
+}
+
+void *
+fbuf_get(struct fbuf_sess *fs, uint64_t serial)
+{
+	struct fbuf_slot	*s = fbuf_find(fs, serial);
+
+	if (s == NULL || s->removed || s->epoch != fs->epoch)
+		return (NULL);
+	return (s->h);
+}
+
+void
 fbuf_gone(struct fbuf_sess *fs)
 {
 	size_t	i;

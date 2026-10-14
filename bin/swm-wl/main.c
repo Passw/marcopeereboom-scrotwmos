@@ -10206,8 +10206,12 @@ main(int argc, char **argv)
 	/*
 	 * wl_shm with a fixed format list, not the renderer's: it outlives
 	 * a renderer the pair replaces.  linux-dmabuf is refused: the dom0
-	 * runs no native clients, and the buffers it will import are its
-	 * own (doc/design-dom0-gpu.md, window buffers).
+	 * runs no native clients.  It imports two kinds of buffer, each
+	 * through the bus and never from a client: a container session's
+	 * region (doc/design-dom0-gpu.md, window buffers), and a container
+	 * session's frames as dma-bufs, each checked at BUF_ADD
+	 * (doc/design-containers-gpu.md, dom0's checks).  A VM's frames are
+	 * not taken here.
 	 */
 	{
 		static const uint32_t	shm_formats[] = {

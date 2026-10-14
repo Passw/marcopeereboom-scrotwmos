@@ -525,6 +525,40 @@ more(void)
 	    "a clock that goes back credits nothing");
 }
 
+/* A copied frame in dma-buf mode; a serial looked up. */
+static void
+copied(void)
+{
+	struct fbuf_sess	fs;
+	struct buf		b[4];
+	struct bus_buf_rect	r1 = rect(0, 0, 4, 4);
+
+	memset(b, 0, sizeof(b));
+	bad = 0;
+	fbuf_init(&fs, &ops, 1);
+	(void)addb(&fs, 1, W, H, &b[1]);
+	(void)addb(&fs, 2, W, H, &b[2]);
+	(void)addb(&fs, 3, W, H, &b[3]);
+	check(fbuf_get(&fs, 2) == &b[2] && fbuf_get(&fs, 9) == NULL,
+	    "fbuf_get: a held serial's buffer, NULL for one not held");
+	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
+	(void)fbuf_frame(&fs, 2, &r1, 1, 0);
+	fbuf_copied(&fs);
+	check(b[1].locks == 0 && b[2].locks == 0 && b[2].watched == 0 &&
+	    !b[1].freed && !b[2].freed && owed(&fs, 1, 2),
+	    "a copied frame: the shown and the pending leave, both owed, "
+	    "kept");
+	check(fbuf_frame(&fs, 3, &r1, 1, 1) == 0 && b[3].whole,
+	    "the next frame from a buffer after a copied one is whole");
+	(void)fbuf_remove(&fs, 2);
+	check(fbuf_get(&fs, 2) == NULL, "fbuf_get: a removed serial, NULL");
+	fbuf_epoch(&fs, 2, 1);
+	check(fbuf_get(&fs, 3) == NULL, "fbuf_get: an old epoch's, NULL");
+	fbuf_gone(&fs);
+	check(bad == 0, "copied: no lock below 0 or above 1, no use after "
+	    "free");
+}
+
 int
 main(void)
 {
@@ -533,6 +567,7 @@ main(void)
 	rate();
 	states();
 	more();
+	copied();
 	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
 	    tests - failures, tests, failures, skipped);
 	return (failures > 0);
