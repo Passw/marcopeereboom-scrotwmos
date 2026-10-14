@@ -4165,7 +4165,7 @@ test_gpu_status(void)
 				sent.g[2].unproven = 1U << 3;
 				break;
 			case 14:
-				sent.g[1].pad = 1;
+				sent.g[1].ats = HELPER_ATS_ON;
 				break;
 			case 15:
 				sent.pad = 1;

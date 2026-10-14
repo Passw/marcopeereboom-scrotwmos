@@ -49,7 +49,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		27	/* v27: GPU_STATUS, the gate's, F9's;
+#define HELPER_VERSION		28	/* v28: GPU_STATUS's ats, each GPU's;
+					 * v27: GPU_STATUS, the gate's, F9's;
 					 * v26: vm_vcpus, a VM's processors;
 					 * v25: LOG_TAIL's boot, a saved one;
 					 * v24: FW_STATUS, F8's and F1's;
@@ -430,6 +431,10 @@ _Static_assert(sizeof(struct helper_fw_status) ==
 #define HELPER_GPU_DRV		16
 #define GPU_ROW_NONE		0xffff
 #define HELPER_GPU_MORE		0xffff	/* more's bound: a count, not a size */
+/* ats: the ATS capability; enabled (ATS Control); config not read. */
+#define HELPER_ATS_CAP		0x0001
+#define HELPER_ATS_ON		0x0002
+#define HELPER_ATS_UNREAD	0x0004
 
 struct helper_gpu {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f */
@@ -441,7 +446,7 @@ struct helper_gpu {
 	uint16_t	row[HELPER_GPU_PATHS];	/* or GPU_ROW_NONE */
 	uint16_t	fails;		/* bit N: check N failed */
 	uint16_t	unproven;	/* bit N: check N not proven */
-	uint16_t	pad;		/* 0 */
+	uint16_t	ats;		/* HELPER_ATS_*, the GPU's own */
 	char		drv[HELPER_GPU_DRV];	/* "" for none */
 };
 struct helper_gpu_status {

@@ -91,6 +91,7 @@ static bool			 panel_drawn;	/* its words are on the glass */
  */
 #define PANEL_EDGE	7
 static int			 panel_body;
+static int			 panel_width = 80;	/* the body's columns */
 
 static void	panel_close(void);
 static void	panel_draw(void);
@@ -2641,7 +2642,7 @@ f5_line(char *raw, size_t len, int idx)
  */
 #define F9_UNITS	3
 #define F9_DEVS		96
-#define F9_DEV0		14	/* the first device's line */
+#define F9_DEV0		13	/* the first scrolled line */
 
 struct f9_unit {
 	char		name[16];
@@ -2684,11 +2685,14 @@ f9_rows(void)
 	return (panel_body >= F9_DEV0 ? panel_body - F9_DEV0 + 1 : 0);
 }
 
-/* The lines F9 scrolls: the GPU part, each device, "and N more". */
+/*
+ * The lines F9 scrolls: the GPU part, the devices' header, each device,
+ * "and N more".
+ */
 static int
 f9_len(void)
 {
-	return (f9g_n + f9d_n + (f9d_more > 0));
+	return (f9g_n + 1 + f9d_n + (f9d_more > 0));
 }
 
 /* A path set in words: "native context, Venus", "no path". */
@@ -2778,14 +2782,14 @@ f9_gpu_preempt(const char *addr)
 			    e[i]->d_name);
 			f7_read(path, v, sizeof(v));
 			if (v[0] != '\0')
-				f9_cat(line, sizeof(line), "  %.12s %s",
-				    e[i]->d_name, v);
+				f9_cat(line, sizeof(line), "%s%.12s %sms",
+				    line[0] != '\0' ? ", " : "", e[i]->d_name, v);
 		}
 		free(e[i]);
 	}
 	free(e);
 	if (line[0] != '\0')
-		f9_gpu_add("  %-8s ms:%s", "preempt", line);
+		f9_gpu_add("  %-8s %s", "preempt", line);
 }
 
 /* One GPU's two lines: what it is, and what a VM gets on it and why. */
@@ -2799,9 +2803,12 @@ f9_gpu_one(const struct helper_gpu *h)
 	for (p = HELPER_GPU_PATHS; r == NULL && p-- > 0;)
 		if (h->row[p] != GPU_ROW_NONE)
 			r = &gpu_rows[h->row[p]];
-	f9_gpu_add("  gpu %s %04x:%04x %s, %s, %s%s%s", h->addr, h->vendor,
-	    h->device, h->where == GPU_DISPLAY ? "display" : h->held ?
-	    "held" : "released", h->drv[0] != '\0' ? h->drv : "no driver",
+	f9_gpu_add("  %-8s %s %04x:%04x %s, %s, %s, %s%s%s", "gpu",
+	    h->addr, h->vendor, h->device, h->where == GPU_DISPLAY ? "display" :
+	    h->held ? "held" : "released", h->drv[0] != '\0' ? h->drv :
+	    "no driver", h->ats & HELPER_ATS_UNREAD ? "ATS not read" :
+	    h->ats & HELPER_ATS_ON ? "ATS on" : h->ats & HELPER_ATS_CAP ?
+	    "ATS off" : "no ATS",
 	    r != NULL ? "row '" : "not in the table",
 	    r != NULL ? r->gpu : "", r != NULL ? "'" : "");
 	if (r == NULL && !h->held)
@@ -2827,7 +2834,7 @@ f9_gpu_one(const struct helper_gpu *h)
 		    gpu_checks[k].unproven != NULL)
 			f9_cat(why, sizeof(why), "; %s",
 			    gpu_checks[k].unproven);
-	f9_gpu_add("      gets %s%s", w, why);
+	f9_gpu_add("  %-8s %s%s", "", w, why);
 }
 
 /*
@@ -2849,28 +2856,25 @@ f9_gpu_sample(void)
 		gave |= s.g[i].paths;
 	f9_paths(w, sizeof(w), (uint8_t)gave);
 	if (!ok)
-		f9_gpu_add("  %-8s not read: no monitor, or a bad reply",
+		f9_gpu_add("  %-8s not read (no monitor, or a bad reply)",
 		    "gpus");
 	else if (s.box == GPU_BOX_NOT_PID1)
-		f9_gpu_add("  %-8s not PID 1: GPUs not held", "gpus");
+		f9_gpu_add("  %-8s not held (not PID 1)", "gpus");
 	else if (s.box == GPU_BOX_NO_STUB)
-		f9_gpu_add("  %-8s no pci-stub: GPUs not held", "gpus");
+		f9_gpu_add("  %-8s not held (no pci-stub)", "gpus");
 	else if (s.box == GPU_BOX_SCAN_FAILED)
-		f9_gpu_add("  %-8s the PCI devices could not be read: no VM "
-		    "gets a GPU", "gpus");
+		f9_gpu_add("  %-8s none (PCI not read)", "gpus");
 	else if (s.box == GPU_BOX_NO_DISPLAY)
-		f9_gpu_add("  %-8s no display GPU found: no VM gets a GPU",
-		    "gpus");
+		f9_gpu_add("  %-8s none (no display GPU)", "gpus");
 	else
-		f9_gpu_add("  %-8s %u; a VM can get: %s", "gpus", s.n + s.more,
-		    w);
+		f9_gpu_add("  %-8s %s", "gpus", w);
 	for (i = 0; ok && i < s.n; i++)
 		if (s.g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(s.g[i].addr);
 	for (i = 0; ok && i < s.n && f9g_n + 2 < F9_GPU_LINES; i++)
 		f9_gpu_one(&s.g[i]);
 	if (ok && s.n - i + s.more > 0)
-		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  and %u more GPUs",
+		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %u more", "",
 		    s.n - i + s.more);
 	if (said != f9g_n) {
 		warnx("panel 9: gpu part %d lines", f9g_n);
@@ -3056,6 +3060,34 @@ f9_class(unsigned int cls)
 	return (cls == 0xff ? "vendor's own" : "unknown");
 }
 
+/*
+ * Line k of s wrapped at w columns, at spaces (a word longer than w is
+ * cut), indented two; "" past its last line.
+ */
+static void
+f9_wrap(const char *s, int w, int k, char *raw, size_t len)
+{
+	const char	*p = s, *e, *brk;
+	int		 n;
+
+	raw[0] = '\0';
+	if (w < 8)
+		w = 8;
+	for (n = 0; *p != '\0'; n++) {
+		for (e = p, brk = NULL; *e != '\0' && e - p < w; e++)
+			if (*e == ' ')
+				brk = e;
+		if (*e == '\0' || *e == ' ' || brk == NULL)
+			brk = e;
+		if (n == k) {
+			(void)snprintf(raw, len, "  %.*s", (int)(brk - p), p);
+			return;
+		}
+		for (p = brk; *p == ' '; p++)
+			;
+	}
+}
+
 static void
 f9_line(char *raw, size_t len, int idx)
 {
@@ -3065,6 +3097,7 @@ f9_line(char *raw, size_t len, int idx)
 	const struct f9_unit	*u;
 	const struct f9_dev	*p;
 	const struct helper_fw	*me = NULL;	/* the ME or the PSP */
+	char			 note[256];
 	char			 g[16];
 	int			 i, k;
 	bool			 psp = false;
@@ -3111,30 +3144,25 @@ f9_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  and %d more", f9u_more);
 	else if (idx == 8 && f9_ngroups > 0) {
 		(void)snprintf(raw, len, "  %-8s %d:", "groups", f9_ngroups);
-		for (k = 0; k < 5; k++)
+		for (k = 0, i = 0; k < 5; k++)
 			if (f9_types[k] > 0)
 				(void)snprintf(raw + strlen(raw), len -
-				    strlen(raw), "  %d %s", f9_types[k],
-				    type[k]);
+				    strlen(raw), "%s %d %s", i++ > 0 ? "," :
+				    "", f9_types[k], type[k]);
 	} else if (idx == 10 && !panel_fw_ok)
-		(void)snprintf(raw, len, "  %-9s not read: no monitor to ask",
-		    "me, psp");
+		(void)snprintf(raw, len, "  NOTE: Intel ME, AMD PSP: not read, "
+		    "no monitor to ask");
 	else if (idx == 10 && me == NULL)
-		(void)snprintf(raw, len, "  %-9s none answered", "me, psp");
-	else if (idx == 10)
-		(void)snprintf(raw, len, "  %-9s on, %.20s: %s own computer in "
-		    "the %s, under the OS and the IOMMU.", me->what, me->ver,
-		    psp ? "AMD's" : "Intel's", psp ? "CPU" : "chipset");
-	else if (idx == 11 && me != NULL)
-		(void)snprintf(raw, len, "  %-9s It reads all memory, and you "
-		    "cannot turn it off.%s", "", psp ? "" :
-		    "  The US government can.");
-	else if (idx == 13) {
-		(void)snprintf(raw, len, "  %5s  %-13s  %-8s  %-17s  %-20s",
-		    "group", "address", "slot", "class", "driver");
-		if (f9_len() > f9_rows())
-			(void)snprintf(raw + strlen(raw), len - strlen(raw),
-			    "  (%d of %d)", f9_top + 1, f9_len());
+		(void)snprintf(raw, len, "  NOTE: no Intel ME or AMD PSP "
+		    "answered");
+	else if (idx >= 10 && idx < F9_DEV0) {
+		(void)snprintf(note, sizeof(note), "NOTE: %s is ON, firmware "
+		    "%.20s: %s own computer in the %s, under the OS and the "
+		    "IOMMU. It reads all memory, and you cannot turn it off.%s",
+		    psp ? "AMD PSP" : "Intel ME", me->ver,
+		    psp ? "AMD's" : "Intel's", psp ? "CPU" : "chipset",
+		    psp ? "" : " The US government can.");
+		f9_wrap(note, panel_width - 2, idx - 10, raw, len);
 	} else if (idx >= F9_DEV0 && idx - F9_DEV0 < f9_rows()) {
 		i = f9_top + idx - F9_DEV0;
 		if (i < f9g_n) {
@@ -3142,6 +3170,17 @@ f9_line(char *raw, size_t len, int idx)
 			return;
 		}
 		i -= f9g_n;
+		if (i == 0) {
+			(void)snprintf(raw, len, "  %5s  %-13s  %-8s  %-17s  "
+			    "%-20s", "group", "address", "slot", "class",
+			    "driver");
+			if (f9_len() > f9_rows())
+				(void)snprintf(raw + strlen(raw), len -
+				    strlen(raw), "  (%d of %d)", f9_top + 1,
+				    f9_len());
+			return;
+		}
+		i--;
 		if (i == f9d_n && f9d_more > 0) {
 			(void)snprintf(raw, len, "  and %d more", f9d_more);
 			return;
@@ -4055,6 +4094,7 @@ panel_draw(void)
 	 * scrolls to is marked at the body's foot.
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
+	panel_width = g.cols - 6;
 	nl = panel_open == 1 || panel_open == 9 ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :

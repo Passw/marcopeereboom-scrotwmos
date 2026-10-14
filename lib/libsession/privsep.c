@@ -2752,7 +2752,8 @@ handle_fw_status(int ctl_fd)
 
 /*
  * GPU_STATUS: the box device_gpu_hold kept and the gate filled, as codes
- * (gpu_status_pack); a dev run's box is GPU_BOX_NOT_PID1.  No body; the
+ * (gpu_status_pack), and each GPU's ATS read now (gpu_status_ats); a dev
+ * run's box is GPU_BOX_NOT_PID1.  No body; the
  * reply is a status and the record.
  */
 static int
@@ -2762,6 +2763,7 @@ handle_gpu_status(int ctl_fd)
 	struct helper_resp		resp;
 
 	gpu_status_pack(&gpu_box, &s);
+	gpu_status_ats("/sys", &s);
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;

@@ -645,6 +645,9 @@ gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 #define CFG_EXT_VSEC	0x000b
 #define CFG_VSEC_HDR	0x04
 #define CFG_VSEC_TBT	0x1234
+#define CFG_EXT_ATS	0x000f
+#define CFG_ATS_CTL	0x06
+#define CFG_ATS_ENABLE	0x8000
 
 struct gpu_cfg {
 	int		fd;
@@ -724,7 +727,7 @@ cfg_std(struct gpu_cfg *c, uint8_t *out)
 	return (0);
 }
 
-/* The extended capabilities: the Thunderbolt VSEC.  -1 on a bad list. */
+/* The extended capabilities: the Thunderbolt VSEC, ATS.  -1 on a bad list. */
 static int
 cfg_ext(struct gpu_cfg *c, uint8_t *out)
 {
@@ -749,6 +752,13 @@ cfg_ext(struct gpu_cfg *c, uint8_t *out)
 				return (-1);
 			if ((vh & 0xffff) == CFG_VSEC_TBT)
 				*out |= GPU_CFG_TBT;
+		}
+		if ((h & 0xffff) == CFG_EXT_ATS) {
+			if (cfg_read(c, off + CFG_ATS_CTL, 2, &vh) != 0)
+				return (-1);
+			*out |= GPU_CFG_ATS;
+			if (vh & CFG_ATS_ENABLE)
+				*out |= GPU_CFG_ATS_ON;
 		}
 		if ((off = h >> 20) == 0)
 			return (0);
@@ -1232,6 +1242,25 @@ gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
 	}
 }
 
+void
+gpu_status_ats(const char *sysroot, struct helper_gpu_status *s)
+{
+	char		path[PATH_MAX];
+	uint32_t	i;
+	uint8_t		c;
+
+	for (i = 0; i < s->n && i < HELPER_GPUS; i++) {
+		if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
+		    sysroot, s->g[i].addr) >= (int)sizeof(path) ||
+		    ((c = gpu_cfg_bridge(path, NULL)) & GPU_CFG_BAD)) {
+			s->g[i].ats = HELPER_ATS_UNREAD;
+			continue;
+		}
+		s->g[i].ats = (c & GPU_CFG_ATS ? HELPER_ATS_CAP : 0) |
+		    (c & GPU_CFG_ATS_ON ? HELPER_ATS_ON : 0);
+	}
+}
+
 /*
  * Whether a is a PCI address as sysfs names one: a 4 or 5 hex digit
  * domain, then ":bb:dd.f" in hex.  sscanf alone takes "0x" as a prefix.
@@ -1270,7 +1299,10 @@ gpu_status_check(struct helper_gpu_status *s)
 		    (h->paths & ~(GPU_NCTX | GPU_VENUS | GPU_VFIO)) != 0 ||
 		    (h->fails & ~GPU_CHECKS) != 0 ||
 		    (h->unproven & ~GPU_CHECKS) != 0 ||
-		    (h->fails & h->unproven) != 0 || h->pad != 0)
+		    (h->fails & h->unproven) != 0 ||
+		    (h->ats & ~(HELPER_ATS_CAP | HELPER_ATS_ON |
+		    HELPER_ATS_UNREAD)) != 0 ||
+		    ((h->ats & HELPER_ATS_ON) && !(h->ats & HELPER_ATS_CAP)))
 			return (-1);
 		for (p = 0; p < HELPER_GPU_PATHS; p++)
 			if (h->row[p] != GPU_ROW_NONE &&

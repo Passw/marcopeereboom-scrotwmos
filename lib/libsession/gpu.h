@@ -169,11 +169,16 @@ struct gpu_box;
 /* Check 8 passes on a pci= option that begins with this. */
 #define GPU_CMDLINE_NOATS	"noats"
 
-/* What a bridge's config space says, for check 6 (gpu_cfg_bridge). */
+/*
+ * What a function's config space says (gpu_cfg_bridge): a bridge's for
+ * check 6, a GPU's ATS for F9.
+ */
 #define GPU_CFG_HOTPLUG		0x01	/* a slot, hot-plug capable */
 #define GPU_CFG_SHPC		0x02	/* the SHPC capability */
 #define GPU_CFG_TBT		0x04	/* the Thunderbolt VSEC (id 0x1234) */
 #define GPU_CFG_BAD		0x08	/* unreadable, short, a bad pointer */
+#define GPU_CFG_ATS		0x10	/* the ATS capability */
+#define GPU_CFG_ATS_ON		0x20	/* ATS enabled (ATS Control) */
 
 /* The bridges on one GPU's path kept, the root port last. */
 #define GPU_BRIDGES		8
@@ -193,9 +198,10 @@ struct gpu_facts {
 };
 
 /*
- * A bridge's config space, the file at path: the bits check 6 needs, or
- * GPU_CFG_BAD.  Each dword is read once, through one bounded accessor;
- * *reads, when not NULL, counts the dwords read.
+ * A function's config space, the file at path: the bits check 6 needs
+ * of a bridge, ATS's of a GPU, or GPU_CFG_BAD.  Each dword is read
+ * once, through one bounded accessor; *reads, when not NULL, counts the
+ * dwords read.
  */
 uint8_t	gpu_cfg_bridge(const char *path, size_t *reads);
 /*
@@ -239,9 +245,16 @@ struct helper_gpu_status;
 void	gpu_status_pack(const struct gpu_box *box,
 	    struct helper_gpu_status *s);
 /*
+ * Each GPU's own ATS in s, read from its config space under sysroot
+ * (/sys) at the request: the capability, and whether the kernel
+ * enabled it.  The monitor's, as root: past 64 bytes, config space is
+ * root's.
+ */
+void	gpu_status_ats(const char *sysroot, struct helper_gpu_status *s);
+/*
  * Whether s, as read off the wire, is a reply the compositor takes:
  * every code in range, every row in the table and in its path's slot,
- * no pad set, each address one; drv cut to its last byte.  0, or -1.
+ * no pad set, ats's bits known, each address one; drv cut to its last byte.  0, or -1.
  */
 int	gpu_status_check(struct helper_gpu_status *s);
 

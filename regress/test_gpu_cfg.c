@@ -158,6 +158,25 @@ reader_legs(void)
 	check(cfg_run(4096, NULL) == 0, "no VSEC 0x1234: nothing");
 	check(cfg_run(256, NULL) == 0, "256 bytes: no extended list read");
 
+	/* ATS: the capability, enabled or not, first or behind a VSEC. */
+	cfg_new(0);
+	put32(0x100, 0x000f | 1U << 16);
+	check(cfg_run(4096, NULL) == GPU_CFG_ATS, "ATS, not enabled");
+	put16(0x106, 0x8000);
+	check(cfg_run(4096, NULL) == (GPU_CFG_ATS | GPU_CFG_ATS_ON),
+	    "ATS, enabled (ATS Control bit 15)");
+	put16(0x106, 0x7fff);
+	check(cfg_run(4096, NULL) == GPU_CFG_ATS,
+	    "ATS Control without bit 15: not enabled");
+	cfg_new(0);
+	put32(0x100, 0x000b | 1U << 16 | 0x140U << 20);
+	put32(0x104, 0x0010U << 20 | 1U << 16 | 0x1234);
+	put32(0x140, 0x000f | 1U << 16);
+	put16(0x146, 0x8000);
+	check(cfg_run(4096, NULL) == (GPU_CFG_TBT | GPU_CFG_ATS |
+	    GPU_CFG_ATS_ON), "ATS enabled behind the Thunderbolt VSEC");
+	check(cfg_run(256, NULL) == 0, "256 bytes: no ATS read");
+
 	/* Each bad list fails, and fails closed. */
 	cfg_new(0x40);
 	cfg_pcie(0x40, 0x40, 0, 0);
