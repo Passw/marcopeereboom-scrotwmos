@@ -65,7 +65,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -353,6 +353,9 @@ $(B)/test_vm_switch: test_vm_switch.c $(RO)/e2e.o $(RO)/tally.o vmsw_re.h $(LIBS
 
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
+
+$(B)/test_virtqueue: test_virtqueue.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtqueue.c $(RO)/virtqueue.o
 
 $(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o
@@ -880,6 +883,7 @@ SUITES = test_tally \
 	test_appliance_release \
 	test_shm_alloc \
 	test_isolation \
+	test_virtqueue \
 	test_vcon \
 	test_vblk \
 	test_vballoon \
@@ -1228,6 +1232,12 @@ $(OK)/test_vcon: $(B)/test_vcon | $(OK)
 $(OK)/test_vblk: $(B)/test_vblk | $(OK)
 	@echo "=== Running virtio block device tests ==="
 	@$(B)/test_vblk
+	@echo ""
+	@touch $@
+
+$(OK)/test_virtqueue: $(B)/test_virtqueue | $(OK)
+	@echo "=== Running test_virtqueue ==="
+	@$(B)/test_virtqueue
 	@echo ""
 	@touch $@
 

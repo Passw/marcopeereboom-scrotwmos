@@ -38,6 +38,13 @@
 
 #include <sys/uio.h>
 
+/*
+ * The heads a device took with vq_take and has not put yet, one bit a
+ * head: a queue answered out of order holds at most VQ_TAKE_MAX
+ * entries, so its size is at most that.
+ */
+#define VQ_TAKE_MAX	256
+
 struct vq {
 	uint32_t	num;
 	uint32_t	ready;
@@ -46,6 +53,7 @@ struct vq {
 	uint64_t	used;
 	uint16_t	last_avail;
 	uint16_t	used_idx;
+	uint64_t	taken[VQ_TAKE_MAX / 64];
 };
 
 /* One descriptor of a chain, translated and inside guest RAM. */
@@ -62,6 +70,8 @@ int	vq_desc(struct vm *vm, const struct vq *q, uint16_t i,
 	    struct vring_desc *d);
 int	vq_peek(struct vm *vm, const struct vq *q, uint16_t *head);
 int	vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len);
+int	vq_take(struct vm *vm, struct vq *q, uint16_t *head);
+int	vq_put(struct vm *vm, struct vq *q, uint16_t head, uint32_t len);
 int	vq_valid(struct vm *vm, const struct vq *q, uint32_t queue_max);
 int	vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
 	    struct vq_seg *segs, uint32_t max, uint32_t *n);

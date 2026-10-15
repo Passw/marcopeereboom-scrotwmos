@@ -111,13 +111,13 @@ vq_peek(struct vm *vm, const struct vq *q, uint16_t *head)
 }
 
 /*
- * Hand the chain at the head of the avail ring back to the driver:
- * used element, then the index that publishes it.  1 = an interrupt
- * is owed (the device notes it in its isr and batches the pulse), 0 =
- * the driver opted out in the avail flags, -1 = the used ring lies.
+ * One used element, head and len, then the index that publishes it.  1
+ * = an interrupt is owed (the device notes it in its isr and batches the
+ * pulse), 0 = the driver opted out in the avail flags, -1 = the used
+ * ring lies.
  */
-int
-vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
+static int
+vq_publish(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
 {
 	uint8_t		*u, *a, *e;
 	uint16_t	 flags;
@@ -132,7 +132,6 @@ vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
 	__atomic_store_n((uint32_t *)(e + offsetof(struct vring_used_elem, len)),
 	    len, __ATOMIC_RELAXED);
 	q->used_idx++;
-	q->last_avail++;
 	__atomic_store_n((uint16_t *)(u + VRING_USED_IDX), q->used_idx,
 	    __ATOMIC_RELEASE);
 
@@ -147,6 +146,64 @@ vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
 	if (flags & AVAIL_F_NO_INTERRUPT)
 		return (0);
 	return (1);
+}
+
+/*
+ * Hand the chain at the head of the avail ring back to the driver, in
+ * order: its used element, and the avail entry consumed.  As
+ * vq_publish answers.
+ */
+int
+vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
+{
+	int	rv;
+
+	if ((rv = vq_publish(vm, q, head, len)) != -1)
+		q->last_avail++;
+	return (rv);
+}
+
+/*
+ * Out of order: consume the chain at the head of the avail ring now and
+ * answer it later with vq_put, after chains taken after it.  1 with
+ * *head set, 0 when the driver has nothing queued, -1 when the avail
+ * ring lies -- a head this queue holds already, in a ring that names it
+ * twice, is a lie too, as is a queue larger than VQ_TAKE_MAX.
+ */
+int
+vq_take(struct vm *vm, struct vq *q, uint16_t *head)
+{
+	uint16_t	h;
+	int		rv;
+
+	if (q->num > VQ_TAKE_MAX)
+		return (-1);
+	if ((rv = vq_peek(vm, q, &h)) != 1)
+		return (rv);
+	if (q->taken[h / 64] & (1ULL << (h % 64)))
+		return (-1);
+	q->taken[h / 64] |= 1ULL << (h % 64);
+	q->last_avail++;
+	*head = h;
+	return (1);
+}
+
+/*
+ * The answer to a head taken with vq_take, in any order.  As
+ * vq_publish answers; a head not taken, or put already, is -1 and
+ * nothing is published: the device's own bug, never the guest's.
+ */
+int
+vq_put(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
+{
+	int	rv;
+
+	if (head >= q->num || head >= VQ_TAKE_MAX ||
+	    !(q->taken[head / 64] & (1ULL << (head % 64))))
+		return (-1);
+	if ((rv = vq_publish(vm, q, head, len)) != -1)
+		q->taken[head / 64] &= ~(1ULL << (head % 64));
+	return (rv);
 }
 
 /*
