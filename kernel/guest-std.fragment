@@ -43,6 +43,16 @@ CONFIG_XFS_FS=y
 CONFIG_VIRTIO_NET=y
 CONFIG_HW_RANDOM_VIRTIO=y
 
+# The GPU device the VMM offers with -G (vmm/virtio_gpu.c,
+# doc/design-vm-gpu.md): the guest's virtio-gpu driver and its KMS, so
+# a guest compositor draws into dumb buffers the VMM flushes into the
+# pixel window.  No fbdev emulation: nothing in the guest draws a
+# console on it.  DRM_KMS_HELPER and the rest come with the driver.
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_DRM_VIRTIO_GPU_KMS=y
+# CONFIG_DRM_FBDEV_EMULATION is not set
+
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
@@ -102,7 +112,6 @@ CONFIG_USER_NS=y
 # CONFIG_BINFMT_MISC is not set
 # CONFIG_BPF_SYSCALL is not set
 # No device behind any of these on this machine.
-# CONFIG_DRM is not set
 # CONFIG_AGP is not set
 # CONFIG_SOUND is not set
 # CONFIG_ETHERNET is not set

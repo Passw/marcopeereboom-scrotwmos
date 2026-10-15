@@ -53,6 +53,12 @@
  *                           through, or for its bus; and a monitor
  *                           under it must start its trunk with no
  *                           socket there.
+ *   vm_wire_test -P vmm-args ...
+ *                           swm-vmm with vmm-args and -f <our bus>: the
+ *                           pixel window taken, nothing said to a guest
+ *                           that runs no agent, and when the VMM has
+ *                           exited its status and the window's first
+ *                           640x480 pixels (test_vm_gpu.sh).
  *
  * Exit 0 is the verdict.  The VMM inherits our stdout, so its serial
  * console lands in whatever log the harness gave us.
@@ -65,7 +71,9 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session_uid.h"
 
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -85,6 +93,11 @@
 #define EOF_WAIT_MS	10000	/* a dead VMM's socket closes at once */
 #define DESTROY_MS	10000	/* TERM, then this, then KILL */
 #define SHUTDOWN_GRACE_MS 2000	/* the contract: SHUTDOWN, a deadline, TERM */
+#define VGPU_PX_W	640	/* vgpu_client's frame (-P) */
+#define VGPU_PX_H	480
+#define PROLOGUE_MS	10000	/* -P: the VMM's pixel window, sent at once */
+#define PIXELS_WAIT_MS	120000	/* -P: the VMM's run, then TERM */
+#define WIRE_ARGV_MAX	40	/* -P: swm-vmm's argv */
 
 /*
  * The grace is a contract constant, not a truth: a loaded box can
@@ -369,6 +382,107 @@ run_sock_stdio(const char *fds, char **cmd)
 	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 }
 
+/*
+ * pid's end within ms: its status in *ws, or TERM, DESTROY_MS, KILL and
+ * the reap.  0 when it ended by itself, -1 when it had to be ended.
+ */
+static int
+reap_bounded(pid_t pid, int ms, int *ws)
+{
+	int	i;
+
+	for (i = 0; i < ms / 100; i++) {
+		if (waitpid(pid, ws, WNOHANG) == pid)
+			return (0);
+		(void)poll(NULL, 0, 100);
+	}
+	(void)kill(pid, SIGTERM);
+	for (i = 0; i < DESTROY_MS / 100; i++) {
+		if (waitpid(pid, ws, WNOHANG) == pid)
+			return (-1);
+		(void)poll(NULL, 0, 100);
+	}
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, ws, 0);
+	return (-1);
+}
+
+/*
+ * swm-vmm with args and a bus of ours, a guest's GPU seen from dom0: the
+ * pixel window taken from the prologue, nothing said back -- the guest
+ * runs no agent -- and, when the VMM has exited, what the window holds
+ * of a w x h frame at stride w * 4: its first pixel, how many of its
+ * pixels are that one, and the word just after it.  The VMM's exit
+ * status, then the pixels; 0, or 1 when there is no window or the VMM
+ * had to be ended.  Every wait is bounded and the VMM is reaped on every
+ * way out.
+ */
+static int
+run_pixels(char **args)
+{
+	static char	 fopt[] = "-f";
+	char		 vmm[PATH_MAX], busarg[16], *argv[WIRE_ARGV_MAX];
+	const uint32_t	*px;
+	struct pollfd	 pfd;
+	struct stat	 st;
+	uint64_t	 same, i, n;
+	size_t		 ac;
+	pid_t		 pid;
+	int		 sv[2], fbfd, ws;
+
+	find_vmm(vmm, sizeof(vmm));
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	(void)snprintf(busarg, sizeof(busarg), "%d", sv[1]);
+	ac = 0;
+	argv[ac++] = vmm;
+	for (; *args != NULL; args++) {
+		if (ac >= WIRE_ARGV_MAX - 3)
+			errx(1, "-P: too many arguments");
+		argv[ac++] = *args;
+	}
+	argv[ac++] = fopt;
+	argv[ac++] = busarg;
+	argv[ac] = NULL;
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		if (fcntl(sv[1], F_SETFD, 0) != 0)
+			_exit(127);
+		execv(vmm, argv);
+		_exit(127);
+	}
+	(void)close(sv[1]);
+	/* The prologue goes before the guest exists: at once, or never. */
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	fbfd = -1;
+	if (poll(&pfd, 1, PROLOGUE_MS) == 1)
+		fbfd = take_fb_prologue(sv[0]);
+	if (fbfd < 0 || fstat(fbfd, &st) != 0 ||
+	    (uint64_t)st.st_size < (uint64_t)VGPU_PX_W * VGPU_PX_H * 4 + 4 ||
+	    (px = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fbfd,
+	    0)) == MAP_FAILED) {
+		(void)reap_bounded(pid, 0, &ws);
+		errx(1, "no pixel window");
+	}
+	printf("WIRE FB-WINDOW-OK\n");
+	(void)fflush(stdout);
+	if (reap_bounded(pid, PIXELS_WAIT_MS, &ws) != 0)
+		errx(1, "the VMM did not exit within %d ms", PIXELS_WAIT_MS);
+	printf("WIRE VMM EXIT %d\n", WIFEXITED(ws) ? WEXITSTATUS(ws) :
+	    128 + WTERMSIG(ws));
+	n = (uint64_t)VGPU_PX_W * VGPU_PX_H;
+	for (same = 0, i = 0; i < n; i++)
+		same += px[i] == px[0];
+	printf("WIRE PIXELS first 0x%08x same %llu of %llu after 0x%08x\n",
+	    px[0], (unsigned long long)same, (unsigned long long)n, px[n]);
+	(void)close(fbfd);
+	(void)close(sv[0]);
+	return (0);
+}
+
 static int
 cmp_u64(const void *a, const void *b)
 {
@@ -527,6 +641,8 @@ main(int argc, char **argv)
 		return (run_sock_stdio(argv[2], argv + 3));
 	if (argc == 3 && strcmp(argv[1], "-B") == 0)
 		return (run_bench(argv[2]));
+	if (argc > 2 && strcmp(argv[1], "-P") == 0)
+		return (run_pixels(argv + 2));
 	while ((ch = getopt(argc, argv, "HI:K:ks")) != -1) {
 		switch (ch) {
 		case 'H':
@@ -546,7 +662,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | -0 fds cmd ...");
+			    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | "
+			    "-0 fds cmd ... | -P vmm-args ...");
 		}
 	}
 	argc -= optind;
@@ -558,5 +675,6 @@ main(int argc, char **argv)
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "
-	    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | -0 fds cmd ...");
+	    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | "
+	    "-0 fds cmd ... | -P vmm-args ...");
 }

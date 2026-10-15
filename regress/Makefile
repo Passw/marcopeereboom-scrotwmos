@@ -685,6 +685,11 @@ cover: | $(B)
 	@$(call COVER_GATE,compat.c,$(COVER)/ntp.txt)
 	@$(call COVER_GATE,pledge.c,$(COVER)/ntp.txt)
 
+# The guest's half of test_vm_gpu.sh, its /init: static, alone in its
+# initramfs.
+$(B)/vgpu_client: vgpu_client.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
+
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
 $(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -1503,7 +1508,7 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
-    $(B)/test_template_end
+    $(B)/test_template_end $(B)/vgpu_client
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -1521,6 +1526,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running VM limits tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+	@echo "=== Running VM GPU tests ==="
+	@sh test_vm_gpu.sh
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \

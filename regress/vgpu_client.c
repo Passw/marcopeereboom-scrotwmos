@@ -1,0 +1,301 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * vgpu_client -- the guest's half of test_vm_gpu.sh, run as /init in the
+ * guest (doc/design-vm-gpu.md).  The guest's kernel drives swm-vmm's
+ * GPU device with its own virtio-gpu driver; this program is a user of
+ * that driver, as a compositor on a VM with no GPU will be.  It opens
+ * /dev/dri/card0, makes a 640x480 dumb buffer, and sets the 640x480 mode
+ * on the first connected connector with the buffer in a first color (the
+ * modeset's plane update transfers and flushes the whole plane).  Then it
+ * fills the buffer with a second color and flushes the whole of it as
+ * damage (DIRTYFB): the second color in the window is that flush's alone.
+ * It says what it did on the console as
+ *
+ *	vgpu_client: 640x480 0x00336699 crtc C connector N flushed
+ *
+ * and powers the guest off; as PID 1 it may not exit.  Any step that
+ * fails says "vgpu_client: FAIL <step>" and powers off the same way: the
+ * host's verdict is the pixels, the line only says why there are none.
+ *
+ * Bare ioctls, no libdrm: it is static and alone in its initramfs.
+ */
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define VC_W		640
+#define VC_H		480
+#define VC_MODESET	0x00112233u	/* XRGB8888, at the modeset */
+#define VC_COLOR	0x00336699u	/* XRGB8888, at the flush */
+#define VC_MAX		16		/* crtcs, connectors, encoders */
+#define VC_MODES	64
+#define VC_CONNECTED	1		/* connector_status_connected */
+#define VC_WAIT_MS	10000		/* the driver's probe, at most */
+#define VC_POLL_MS	10
+
+struct vc_buf {
+	uint32_t	 fb_id;
+	uint32_t	 pitch;		/* in pixels */
+	uint32_t	*px;
+};
+
+static void
+fail(const char *step)
+{
+	printf("vgpu_client: FAIL %s: %s\n", step, strerror(errno));
+	fflush(stdout);
+	sync();
+	(void)reboot(RB_POWER_OFF);
+	for (;;)
+		pause();
+}
+
+static int
+xioctl(int fd, unsigned long req, void *arg)
+{
+	int	rv;
+
+	do {
+		rv = ioctl(fd, req, arg);
+	} while (rv == -1 && (errno == EINTR || errno == EAGAIN));
+	return (rv);
+}
+
+/* devtmpfs, and the console as stdout: an initramfs may give us none. */
+static void
+setup_dev(void)
+{
+	int	fd;
+
+	(void)mkdir("/dev", 0755);
+	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 &&
+	    errno != EBUSY)
+		fail("mount devtmpfs");
+	if ((fd = open("/dev/console", O_WRONLY)) >= 0) {
+		(void)dup2(fd, STDOUT_FILENO);
+		if (fd != STDOUT_FILENO)
+			(void)close(fd);
+	}
+}
+
+/* The card, once the driver has probed; it probes after /init starts. */
+static int
+open_card(void)
+{
+	struct timespec	ts = { 0, VC_POLL_MS * 1000 * 1000 };
+	int		fd, i;
+
+	for (i = 0; i < VC_WAIT_MS / VC_POLL_MS; i++) {
+		if ((fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) >= 0)
+			return (fd);
+		(void)nanosleep(&ts, NULL);
+	}
+	fail("open /dev/dri/card0");
+	return (-1);
+}
+
+/* The card's first crtc, and its connectors in conns; their count. */
+static uint32_t
+get_resources(int fd, uint32_t *crtc, uint32_t *conns)
+{
+	struct drm_mode_card_res	res;
+	uint32_t			crtcs[VC_MAX], encs[VC_MAX], fbs[VC_MAX];
+
+	memset(&res, 0, sizeof(res));
+	if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0)
+		fail("GETRESOURCES");
+	if (res.count_crtcs == 0 || res.count_connectors == 0 ||
+	    res.count_crtcs > VC_MAX || res.count_connectors > VC_MAX ||
+	    res.count_encoders > VC_MAX || res.count_fbs > VC_MAX) {
+		errno = ERANGE;
+		fail("GETRESOURCES counts");
+	}
+	res.crtc_id_ptr = (uintptr_t)crtcs;
+	res.connector_id_ptr = (uintptr_t)conns;
+	res.encoder_id_ptr = (uintptr_t)encs;
+	res.fb_id_ptr = (uintptr_t)fbs;
+	if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0)
+		fail("GETRESOURCES ids");
+	*crtc = crtcs[0];
+	return (res.count_connectors);
+}
+
+/*
+ * The first connected connector with a 640x480 mode; its mode in *m.
+ * The kernel copies the modes only into room for all of them, so more
+ * than VC_MODES is a failure, not a short list.
+ */
+static uint32_t
+find_connector(int fd, const uint32_t *conn, uint32_t n,
+    struct drm_mode_modeinfo *m)
+{
+	struct drm_mode_get_connector	gc;
+	struct drm_mode_modeinfo	modes[VC_MODES];
+	uint32_t			i, j, want;
+
+	for (i = 0; i < n; i++) {
+		memset(&gc, 0, sizeof(gc));
+		gc.connector_id = conn[i];
+		if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &gc) != 0)
+			fail("GETCONNECTOR");
+		if (gc.connection != VC_CONNECTED || gc.count_modes == 0)
+			continue;
+		if ((want = gc.count_modes) > VC_MODES) {
+			errno = ERANGE;
+			fail("GETCONNECTOR: more modes than room");
+		}
+		gc.modes_ptr = (uintptr_t)modes;
+		gc.count_props = gc.count_encoders = 0;
+		if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &gc) != 0)
+			fail("GETCONNECTOR modes");
+		if (gc.count_modes > want) {
+			errno = ERANGE;
+			fail("GETCONNECTOR: the modes grew");
+		}
+		for (j = 0; j < gc.count_modes; j++)
+			if (modes[j].hdisplay == VC_W &&
+			    modes[j].vdisplay == VC_H) {
+				*m = modes[j];
+				return (conn[i]);
+			}
+	}
+	errno = ENOENT;
+	fail("no connected connector with a 640x480 mode");
+	return (0);
+}
+
+/* A 640x480 dumb buffer, a framebuffer on it, and its pixels mapped. */
+static void
+make_buffer(int fd, struct vc_buf *b)
+{
+	struct drm_mode_create_dumb	cd;
+	struct drm_mode_map_dumb	md;
+	struct drm_mode_fb_cmd		fb;
+
+	memset(&cd, 0, sizeof(cd));
+	cd.width = VC_W;
+	cd.height = VC_H;
+	cd.bpp = 32;
+	if (xioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) != 0)
+		fail("CREATE_DUMB");
+	memset(&fb, 0, sizeof(fb));
+	fb.width = VC_W;
+	fb.height = VC_H;
+	fb.pitch = cd.pitch;
+	fb.bpp = 32;
+	fb.depth = 24;
+	fb.handle = cd.handle;
+	if (xioctl(fd, DRM_IOCTL_MODE_ADDFB, &fb) != 0)
+		fail("ADDFB");
+	memset(&md, 0, sizeof(md));
+	md.handle = cd.handle;
+	if (xioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &md) != 0)
+		fail("MAP_DUMB");
+	b->px = mmap(NULL, (size_t)cd.size, PROT_READ | PROT_WRITE,
+	    MAP_SHARED, fd, (off_t)md.offset);
+	if (b->px == MAP_FAILED)
+		fail("mmap");
+	b->fb_id = fb.fb_id;
+	b->pitch = cd.pitch / 4;
+}
+
+static void
+fill(const struct vc_buf *b, uint32_t color)
+{
+	uint32_t	x, y;
+
+	for (y = 0; y < VC_H; y++)
+		for (x = 0; x < VC_W; x++)
+			b->px[y * b->pitch + x] = color;
+}
+
+static void
+set_mode(int fd, uint32_t crtc, uint32_t *conn,
+    const struct drm_mode_modeinfo *mode, const struct vc_buf *b)
+{
+	struct drm_mode_crtc	sc;
+
+	memset(&sc, 0, sizeof(sc));
+	sc.crtc_id = crtc;
+	sc.fb_id = b->fb_id;
+	sc.set_connectors_ptr = (uintptr_t)conn;
+	sc.count_connectors = 1;
+	sc.mode = *mode;
+	sc.mode_valid = 1;
+	if (xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) != 0)
+		fail("SETCRTC");
+}
+
+/* The whole buffer as damage: the driver's transfer and flush of it. */
+static void
+flush(int fd, const struct vc_buf *b)
+{
+	struct drm_mode_fb_dirty_cmd	dirty;
+	struct drm_clip_rect		clip;
+
+	clip.x1 = clip.y1 = 0;
+	clip.x2 = VC_W;
+	clip.y2 = VC_H;
+	memset(&dirty, 0, sizeof(dirty));
+	dirty.fb_id = b->fb_id;
+	dirty.num_clips = 1;
+	dirty.clips_ptr = (uintptr_t)&clip;
+	if (xioctl(fd, DRM_IOCTL_MODE_DIRTYFB, &dirty) != 0)
+		fail("DIRTYFB");
+}
+
+int
+main(void)
+{
+	struct drm_mode_modeinfo	mode;
+	struct vc_buf			b;
+	uint32_t			conns[VC_MAX], crtc, conn, n;
+	int				fd;
+
+	setup_dev();
+	fd = open_card();
+	n = get_resources(fd, &crtc, conns);
+	conn = find_connector(fd, conns, n, &mode);
+	make_buffer(fd, &b);
+	fill(&b, VC_MODESET);
+	set_mode(fd, crtc, &conn, &mode, &b);
+	fill(&b, VC_COLOR);
+	flush(fd, &b);
+
+	printf("vgpu_client: %dx%d 0x%08x crtc %u connector %u flushed\n",
+	    VC_W, VC_H, VC_COLOR, crtc, conn);
+	fflush(stdout);
+	sync();
+	(void)reboot(RB_POWER_OFF);
+	for (;;)
+		pause();
+}

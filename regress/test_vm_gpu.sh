@@ -1,0 +1,145 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# test_vm_gpu.sh -- the VM's GPU device, the no-GPU path, under a real
+# guest kernel (doc/design-vm-gpu.md).  The guest-std blob boots
+# with an initramfs of one program, regress/vgpu_client.c as /init: the
+# kernel unpacks it over the blob's own, so the guest runs the client
+# and no agent.  Through the guest's virtio-gpu driver the client sets
+# a 640x480 mode on a dumb buffer of one color, fills it with a second,
+# flushes it as damage, and powers the guest off.
+#
+#   1. swm-vmm -G none: the driver probes the device as swm-vmm offers
+#      it (no 3D, no EDID, no blobs, one scanout, no capsets); the
+#      client's line; the VMM's clean exit; and the pixel window holds
+#      the second color, which only the damage flush carries, in all
+#      640x480 pixels at stride 640 * 4, and the word after them is 0.
+#   2. swm-vmm with no -G: no device, so no card for the client; the
+#      window holds nothing; the guest still powers off clean.  The
+#      pixels of 1 come from the device.
+#   3. QEMU -M microvm with virtio-gpu-device, EDID off, on the modern
+#      virtio-mmio transport (the driver needs VERSION_1, which the
+#      legacy one, microvm's default, cannot offer): the same kernel's
+#      probe says the same of QEMU's device, so the lines of 1 are the
+#      driver's, not this test's reading of them; and the client draws.
+#
+# Needs /dev/kvm, cpio and the guest-std blob (make kernel); 3 needs
+# qemu-system-x86_64 and skips its 4 asserts without it.
+#
+# usage: test_vm_gpu.sh
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/regress/tally.sh"
+PLAN=13
+
+VMM="$ROOT/build/vmm/swm-vmm"
+WIRE="$ROOT/build/regress/vm_wire_test"
+CLIENT="$ROOT/build/regress/vgpu_client"
+COLOR=0x00336699
+NPX=$((640 * 480))
+
+echo "=== VM GPU tests ==="
+
+[ -e /dev/kvm ] || skip "no /dev/kvm"
+[ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
+[ -x "$WIRE" ] && [ -x "$CLIENT" ] || skip "no vm_wire_test or vgpu_client"
+command -v cpio > /dev/null 2>&1 || skip "no cpio (the client's initramfs)"
+[ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
+BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
+BLOBFILE="$ROOT/build/kernel/$BLOB"
+[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] ||
+    skip "no guest-std blob in the index (make kernel)"
+# A blob from before DRM was in the guest's config has no driver.
+[ "$ROOT/kernel/guest-std.fragment" -nt \
+    "$ROOT/build/kernel/.indexed-guest-std" ] &&
+    skip "the blob is older than kernel/guest-std.fragment (make kernel)"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmgpu.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+mkdir "$WORK/rd"
+cp "$CLIENT" "$WORK/rd/init"
+(cd "$WORK/rd" && echo init | cpio --quiet -o -H newc -R 0:0) \
+    > "$WORK/client.cpio" || skip "cpio could not write the initramfs"
+KSUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
+ISUM=$(sha256sum "$WORK/client.cpio" | cut -d' ' -f1)
+
+# boot <log> [vmm-args ...]: the blob and the client under swm-vmm.
+boot() {
+	_log=$1
+	shift
+	timeout 120 "$WIRE" -P "$@" -k 8 -K "$KSUM" -i 7 -I "$ISUM" -t 60 \
+	    8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
+	    > "$_log" 2>&1
+	tr -d '\r' < "$_log" > "$_log.t" && mv "$_log.t" "$_log"
+}
+
+# has <log> <fixed string> <what>
+has() {
+	if grep -qF -- "$2" "$1"; then
+		pass "$3"
+	else
+		fail "$3" "no \"$2\" in $(basename "$1")"
+		tail -15 "$1" | sed 's/^/    /'
+	fi
+}
+
+PROBE_F="[drm] features: -virgl -edid -resource_blob -host_visible"
+PROBE_S="[drm] number of scanouts: 1"
+PROBE_C="[drm] number of cap sets: 0"
+
+# 1. The device.
+boot "$WORK/none.log" -G none
+has "$WORK/none.log" "$PROBE_F" "-G none: the driver sees no 3D, EDID or blobs"
+has "$WORK/none.log" "$PROBE_S" "-G none: one scanout"
+has "$WORK/none.log" "$PROBE_C" "-G none: no capsets"
+has "$WORK/none.log" "vgpu_client: 640x480 $COLOR crtc" \
+    "-G none: the client set the mode and flushed its damage"
+has "$WORK/none.log" "WIRE VMM EXIT 0" "-G none: the guest powered off clean"
+has "$WORK/none.log" \
+    "WIRE PIXELS first $COLOR same $NPX of $NPX after 0x00000000" \
+    "-G none: the window holds the flushed frame, a 0 after it"
+
+# 2. No device.
+boot "$WORK/nogpu.log"
+has "$WORK/nogpu.log" "vgpu_client: FAIL open /dev/dri/card0" \
+    "no -G: the guest has no card"
+has "$WORK/nogpu.log" "WIRE VMM EXIT 0" "no -G: the guest powered off clean"
+has "$WORK/nogpu.log" \
+    "WIRE PIXELS first 0x00000000 same $NPX of $NPX after 0x00000000" \
+    "no -G: the window holds nothing"
+
+# 3. The same kernel on QEMU's device.
+if command -v qemu-system-x86_64 > /dev/null 2>&1; then
+	timeout 120 qemu-system-x86_64 -M microvm,acpi=on -accel kvm -cpu host \
+	    -global virtio-mmio.force-legacy=false -m 512M -smp 1 \
+	    -kernel "$BLOBFILE" \
+	    -initrd "$WORK/client.cpio" -append "console=ttyS0 panic=-1" \
+	    -device virtio-gpu-device,edid=off -display none -serial stdio \
+	    -monitor none -no-reboot -nic none < /dev/null \
+	    2>&1 | tr -d '\r' > "$WORK/qemu.log"
+	has "$WORK/qemu.log" "$PROBE_F" "QEMU's device: the same features"
+	has "$WORK/qemu.log" "$PROBE_S" "QEMU's device: one scanout"
+	has "$WORK/qemu.log" "$PROBE_C" "QEMU's device: no capsets"
+	has "$WORK/qemu.log" "vgpu_client: 640x480 $COLOR crtc" \
+	    "QEMU's device: the client set the mode and flushed its damage"
+else
+	skip_note "no qemu-system-x86_64" 4
+fi
+
+tally_done
