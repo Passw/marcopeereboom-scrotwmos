@@ -573,15 +573,31 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
 		-fno-sanitize-recover=undefined -I.. -o $@ fuzz_bus_msg.c \
 		../lib/libbus/bus_msg.c
 
-fuzz: $(B)/fuzz_bus_msg
-	mkdir -p $(B)/fuzz_bus_msg.corpus
+# The GPU device the same way (doc/design-vm-gpu.md): virtio_gpu.c
+# and virtqueue.c built in from source, on guest RAM and a pixel window
+# between guard pages; its corpus one good chain of each command.  An
+# input may hold the largest command the device takes (-max_len).
+$(B)/fuzz_vgpu: fuzz_vgpu.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
+    ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
+		fuzz_vgpu.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c
+
+fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu
+	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
+	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vgpu.corpus fuzz_vgpu.corpus
 
-fuzz-check: $(B)/fuzz_bus_msg
-	rm -rf $(B)/fuzz_check && mkdir $(B)/fuzz_check
+fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu
+	rm -rf $(B)/fuzz_check
+	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
-		$(B)/fuzz_check fuzz_bus_msg.corpus
+		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
+	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vgpu \
+		fuzz_vgpu.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
@@ -1358,13 +1374,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/fuzz-check: $(B)/fuzz_bus_msg | $(OK)
-	@echo "=== Fuzzing the bus validators: a fixed seed, 2000000 runs ==="
+$(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu | $(OK)
+	@echo "=== Fuzzing the bus validators and the GPU device: a fixed seed ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
