@@ -39,6 +39,7 @@
 #define ACPI_DEV_BALLOON	8
 #define ACPI_DEV_NET		16
 #define ACPI_DEV_UPLINK		32	/* the net VM's second net device */
+#define ACPI_DEV_GPU		64	/* the GPU device (-G) */
 
 /*
  * The sleep control and status registers the FADT names: one byte

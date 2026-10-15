@@ -49,6 +49,12 @@
 #define R_QUEUE_DRV_HI	0x094
 #define R_QUEUE_DEV_LO	0x0a0
 #define R_QUEUE_DEV_HI	0x0a4
+/* Shared memory regions (spec 4.2.2): a length of ~0 means none. */
+#define R_SHM_SEL	0x0ac
+#define R_SHM_LEN_LO	0x0b0
+#define R_SHM_LEN_HI	0x0b4
+#define R_SHM_BASE_LO	0x0b8
+#define R_SHM_BASE_HI	0x0bc
 #define R_CONFIG_GEN	0x0fc
 #define R_CONFIG	0x100	/* device config space starts here */
 
@@ -58,6 +64,7 @@
 #define VMMIO_ID_BLOCK	2
 #define VMMIO_ID_CONSOLE	3
 #define VMMIO_ID_BALLOON	5	/* virtio-balloon (memory balloon) */
+#define VMMIO_ID_GPU	16	/* virtio-gpu (a GPU: 2D, or 3D through vmm-gfx) */
 #define VMMIO_ID_FS	26	/* virtio-fs (shared filesystem) */
 
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
@@ -146,6 +153,160 @@ struct virtio_blk_req {
 #define VBAL_F_PAGE_REPORTING	(1U << 5)	/* feature bit 5, low word */
 #define VBAL_CFG_NUM_PAGES	0	/* u32 target, from R_CONFIG */
 #define VBAL_CFG_ACTUAL		4	/* u32 the driver writes back */
+
+/*
+ * virtio-gpu device class (spec 5.7).  Two queues, control 0 and
+ * cursor 1.  The config space is events_read, events_clear,
+ * num_scanouts, num_capsets, each a u32.  Every request starts with
+ * vgpu_ctrl_hdr; every response is a header, and a few carry more.
+ * Little-endian, packed as the spec lays them (no padding the compiler
+ * could add: every field is naturally aligned).
+ */
+#define VGPU_CFG_EVENTS_READ	0
+#define VGPU_CFG_EVENTS_CLEAR	4
+#define VGPU_CFG_NUM_SCANOUTS	8
+#define VGPU_CFG_NUM_CAPSETS	12
+#define VGPU_CONTROL_VQ		0
+#define VGPU_CURSOR_VQ		1
+
+#define VGPU_F_VIRGL		(1U << 0)
+#define VGPU_F_EDID		(1U << 1)
+#define VGPU_F_RESOURCE_UUID	(1U << 2)
+#define VGPU_F_RESOURCE_BLOB	(1U << 3)
+#define VGPU_F_CONTEXT_INIT	(1U << 4)
+
+#define VGPU_CMD_GET_DISPLAY_INFO		0x0100
+#define VGPU_CMD_RESOURCE_CREATE_2D		0x0101
+#define VGPU_CMD_RESOURCE_UNREF			0x0102
+#define VGPU_CMD_SET_SCANOUT			0x0103
+#define VGPU_CMD_RESOURCE_FLUSH			0x0104
+#define VGPU_CMD_TRANSFER_TO_HOST_2D		0x0105
+#define VGPU_CMD_RESOURCE_ATTACH_BACKING	0x0106
+#define VGPU_CMD_RESOURCE_DETACH_BACKING	0x0107
+#define VGPU_CMD_GET_CAPSET_INFO		0x0108
+#define VGPU_CMD_GET_CAPSET			0x0109
+#define VGPU_CMD_GET_EDID			0x010a
+#define VGPU_CMD_RESOURCE_ASSIGN_UUID		0x010b
+#define VGPU_CMD_RESOURCE_CREATE_BLOB		0x010c
+#define VGPU_CMD_SET_SCANOUT_BLOB		0x010d
+#define VGPU_CMD_CTX_CREATE			0x0200
+#define VGPU_CMD_CTX_DESTROY			0x0201
+#define VGPU_CMD_CTX_ATTACH_RESOURCE		0x0202
+#define VGPU_CMD_CTX_DETACH_RESOURCE		0x0203
+#define VGPU_CMD_RESOURCE_CREATE_3D		0x0204
+#define VGPU_CMD_TRANSFER_TO_HOST_3D		0x0205
+#define VGPU_CMD_TRANSFER_FROM_HOST_3D		0x0206
+#define VGPU_CMD_SUBMIT_3D			0x0207
+#define VGPU_CMD_RESOURCE_MAP_BLOB		0x0208
+#define VGPU_CMD_RESOURCE_UNMAP_BLOB		0x0209
+#define VGPU_CMD_UPDATE_CURSOR			0x0300
+#define VGPU_CMD_MOVE_CURSOR			0x0301
+
+#define VGPU_RESP_OK_NODATA			0x1100
+#define VGPU_RESP_OK_DISPLAY_INFO		0x1101
+#define VGPU_RESP_ERR_UNSPEC			0x1200
+#define VGPU_RESP_ERR_OUT_OF_MEMORY		0x1201
+#define VGPU_RESP_ERR_INVALID_SCANOUT_ID	0x1202
+#define VGPU_RESP_ERR_INVALID_RESOURCE_ID	0x1203
+#define VGPU_RESP_ERR_INVALID_CONTEXT_ID	0x1204
+#define VGPU_RESP_ERR_INVALID_PARAMETER		0x1205
+
+#define VGPU_FLAG_FENCE		(1U << 0)
+#define VGPU_FLAG_INFO_RING_IDX	(1U << 1)
+
+/* virtio-gpu's names for XRGB8888 and ARGB8888, as a little-endian guest's. */
+#define VGPU_FORMAT_B8G8R8A8	1
+#define VGPU_FORMAT_B8G8R8X8	2
+
+#define VGPU_MAX_SCANOUTS	16
+
+struct vgpu_ctrl_hdr {
+	uint32_t	type;
+	uint32_t	flags;
+	uint64_t	fence_id;
+	uint32_t	ctx_id;
+	uint8_t		ring_idx;
+	uint8_t		padding[3];
+};
+
+struct vgpu_rect {
+	uint32_t	x, y, width, height;
+};
+
+struct vgpu_resp_display_info {
+	struct vgpu_ctrl_hdr	hdr;
+	struct {
+		struct vgpu_rect	r;
+		uint32_t		enabled;
+		uint32_t		flags;
+	} pmodes[VGPU_MAX_SCANOUTS];
+};
+
+struct vgpu_resource_create_2d {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		format;
+	uint32_t		width;
+	uint32_t		height;
+};
+
+struct vgpu_resource_unref {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		padding;
+};
+
+struct vgpu_set_scanout {
+	struct vgpu_ctrl_hdr	hdr;
+	struct vgpu_rect	r;
+	uint32_t		scanout_id;
+	uint32_t		resource_id;
+};
+
+struct vgpu_resource_flush {
+	struct vgpu_ctrl_hdr	hdr;
+	struct vgpu_rect	r;
+	uint32_t		resource_id;
+	uint32_t		padding;
+};
+
+struct vgpu_transfer_to_host_2d {
+	struct vgpu_ctrl_hdr	hdr;
+	struct vgpu_rect	r;
+	uint64_t		offset;
+	uint32_t		resource_id;
+	uint32_t		padding;
+};
+
+struct vgpu_resource_attach_backing {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		nr_entries;
+};
+
+struct vgpu_mem_entry {
+	uint64_t	addr;
+	uint32_t	length;
+	uint32_t	padding;
+};
+
+struct vgpu_resource_detach_backing {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		padding;
+};
+
+_Static_assert(sizeof(struct vgpu_ctrl_hdr) == 24 &&
+    sizeof(struct vgpu_resource_create_2d) == 40 &&
+    sizeof(struct vgpu_resource_unref) == 32 &&
+    sizeof(struct vgpu_set_scanout) == 48 &&
+    sizeof(struct vgpu_resource_flush) == 48 &&
+    sizeof(struct vgpu_transfer_to_host_2d) == 56 &&
+    sizeof(struct vgpu_resource_attach_backing) == 32 &&
+    sizeof(struct vgpu_mem_entry) == 16 &&
+    sizeof(struct vgpu_resource_detach_backing) == 32 &&
+    sizeof(struct vgpu_resp_display_info) == 24 + 24 * VGPU_MAX_SCANOUTS,
+    "a virtio-gpu struct is not the spec's size");
 
 /*
  * virtio-fs device class (spec 5.11): the config space is the mount

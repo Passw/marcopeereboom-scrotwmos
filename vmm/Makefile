@@ -38,7 +38,7 @@ B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
 
-SRCS = main.c kvm.c acpi.c serial.c seccomp_vmm.c virtqueue.c virtio_console.c virtio_blk.c virtio_fs.c virtio_balloon.c virtio_net.c fuse_srv.c
+SRCS = main.c kvm.c acpi.c serial.c seccomp_vmm.c virtqueue.c virtio_console.c virtio_blk.c virtio_fs.c virtio_balloon.c virtio_gpu.c virtio_net.c fuse_srv.c
 ifeq ($(ARCH),x86_64)
 SRCS += arch_x86_64.c
 endif
@@ -87,13 +87,13 @@ READELF ?= readelf
 # A musl build is the dom0's VMM, on the brk heap.
 # musl's malloc maps memory, which the filter refuses, and has no
 # mallopt to stop it; the vendored dlmalloc (VENDOR/, brk_malloc.h)
-# replaces it by name.  virtio_fs.c's glibc mallopt pin compiles
-# against brk_malloc.h there and is a no-op.  A glibc build takes
-# none of this and is the same binary as before.
+# replaces it by name.  virtio_fs.c's and virtio_gpu.c's glibc
+# mallopt pins compile against brk_malloc.h there and are no-ops.
+# A glibc build takes none of this and is the same binary as before.
 MUSL := $(findstring musl,$(shell $(CC) -dumpmachine))
 ifneq ($(MUSL),)
 OBJS += $(B)/brk_malloc.o $(B)/brk_dlmalloc.o
-$(B)/virtio_fs.o: CFLAGS += -include brk_malloc.h
+$(B)/virtio_fs.o $(B)/virtio_gpu.o: CFLAGS += -include brk_malloc.h
 endif
 # -fno-builtin: this file IS malloc; gcc -O2 would turn its calloc into
 # a call to calloc, that is, to itself.

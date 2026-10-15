@@ -577,6 +577,7 @@ main(int argc, char **argv)
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
+	const char		*gpath = NULL;	/* -G: the GPU device's path */
 	struct in_addr		 dns = { 0 };
 	uint32_t		 ntp[NET_NTP_MAX];
 	int			 nntp = 0;
@@ -624,7 +625,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:c:D:d:F:f:g:I:i:K:k:L:M:m:N:n:P:S:s:T:t:u:")) != -1) {
+	    "b:c:D:d:F:f:G:g:I:i:K:k:L:M:m:N:n:P:S:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -669,6 +670,9 @@ main(int argc, char **argv)
 			break;
 		case 's':
 			share = parse_num(optarg, 0, "s");
+			break;
+		case 'G':
+			gpath = optarg;
 			break;
 		case 'g':
 			share_gid = (uint32_t)parse_num(optarg, 0, "g");
@@ -718,7 +722,7 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
-			    " [-c vcpus]"
+			    " [-c vcpus] [-G none]"
 			    " [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]]]");
@@ -884,6 +888,12 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
+	/*
+	 * The GPU device, on the path the monitor named: its flushes go to
+	 * the window, so a guest with none (the net VM) gets no GPU.
+	 */
+	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath) != 0))
+		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
 	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
 	/* Part of the record: what the guest was told, on our stream. */
@@ -900,6 +910,8 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_NET;
 	if (upl >= 0)
 		devs |= ACPI_DEV_UPLINK;
+	if (gpath != NULL)
+		devs |= ACPI_DEV_GPU;
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");
@@ -952,6 +964,7 @@ main(int argc, char **argv)
 	vblk_stop();
 	viofs_stop();
 	vbal_stop();
+	vgpu_stop();
 	vnet_stop();
 	/*
 	 * The device threads are joined: the verdict is complete.  A

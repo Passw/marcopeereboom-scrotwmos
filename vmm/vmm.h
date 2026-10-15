@@ -242,6 +242,17 @@ int	vm_stopping(void);
 #define VUPL_MMIO_SIZE	VNET_MMIO_SIZE
 #define VUPL_IRQ	10
 /*
+ * virtio-mmio GPU (doc/design-vm-gpu.md): the page after the uplink's,
+ * the next line.  Present only when the monitor names a path (-G); the
+ * no-GPU path serves 2D here and copies each flush into the pixel
+ * window.  Two queues, control then cursor.
+ */
+#define VGPU_MMIO_BASE	0xd0006000ULL
+#define VGPU_MMIO_SIZE	0x1000ULL
+#define VGPU_IRQ	11
+#define VGPU_QUEUE_MAX	256
+
+/*
  * The largest frame, both ways: 1500 MTU + 14 ethernet + 4 VLAN, which is
  * GOOD_PACKET_LEN, the room a Linux guest posts behind the header.  The
  * smallest rx buffer the device reads into is the one the virtio spec
@@ -269,8 +280,10 @@ _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= VNET_MMIO_BASE,
     "the balloon window overlaps the net device");
 _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VUPL_MMIO_BASE,
     "the net window overlaps the uplink's");
-_Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= VMM_FB_BASE,
-    "the uplink window overlaps the framebuffer");
+_Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= VGPU_MMIO_BASE,
+    "the uplink window overlaps the GPU's");
+_Static_assert(VGPU_MMIO_BASE + VGPU_MMIO_SIZE <= VMM_FB_BASE,
+    "the GPU window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
@@ -376,6 +389,15 @@ int	viofs_check_fd(int fd);
 int	viofs_start(struct vm *vm, int root_fd, uint32_t share_gid);
 void	viofs_stop(void);
 int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
+	    int is_write);
+
+/*
+ * virtio_gpu.c — the GPU device, present with -G only; path the
+ * monitor named ("none": 2D, flushed into the pixel window).
+ */
+int	vgpu_start(struct vm *vm, const char *path);
+void	vgpu_stop(void);
+int	vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 /*
