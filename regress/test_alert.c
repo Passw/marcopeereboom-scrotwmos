@@ -146,6 +146,7 @@ defined_legs(void)
 		ALERT_GPU_HELD, ALERT_GPU_TRANSLATE, ALERT_GPU_IRQ,
 		ALERT_GPU_DIRECT, ALERT_GPU_RESET, ALERT_GPU_FIXED,
 		ALERT_GPU_GROUP, ALERT_GPU_ATS,
+		ALERT_GPU_NOT_GIVEN, ALERT_GPU_LOST,
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};
@@ -207,6 +208,12 @@ id_legs(void)
 	check(strcmp(id, "gpu 0000:01:00.0") == 0, "its words: the address");
 	alert_object(id, sizeof(id), ALERT_GPU_RESET, ALERT_GPU_OBJ_INDEX | 5);
 	check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
+	alert_object(id, sizeof(id), ALERT_GPU_NOT_GIVEN, 3);
+	check(strcmp(id, "object 00000003") == 0,
+	    "a VM's GPU not given: the session's object, not a GPU");
+	alert_object(id, sizeof(id), ALERT_GPU_LOST, 0x00000100U);
+	check(strcmp(id, "object 00000100") == 0,
+	    "a VM's GPU lost: the session's object, not a GPU");
 	alert_object(id, sizeof(id), ALERT_END_CRASH, 3);
 	check(strcmp(id, "object 00000003") == 0, "another's object: hex");
 	alert_object(id, sizeof(id), ALERT_END_CRASH, ALERT_OBJ_NONE);

@@ -281,6 +281,16 @@ test_record(void)
 	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_GPU_OBJ_INDEX | 17;
 	CHECK(fails_check(&r, "object"),
 	    "refused: a GPU index past the box's GPU_MAX");
+	r = g; r.code = ALERT_GPU_NOT_GIVEN; r.object = 1;
+	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	    "record: a VM's GPU not given, about its slot");
+	r = g; r.code = ALERT_GPU_NOT_GIVEN;
+	r.object = MONITOR_MAX_SESSIONS + 1;
+	CHECK(fails_check(&r, "object"),
+	    "refused: a VM's GPU alert about a slot past the last");
+	r = g; r.code = ALERT_GPU_LOST; r.object = ALERT_GPU_OBJ_INDEX | 1;
+	CHECK(fails_check(&r, "object"),
+	    "refused: a VM's GPU alert about a GPU, not a slot");
 	r = g; r.count = 0;
 	CHECK(fails_check(&r, "count"), "refused: count 0");
 	r = g; r.count = 2;

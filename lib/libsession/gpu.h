@@ -335,5 +335,16 @@ struct gpu_pick {
  */
 void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 	    const struct gpu_attach *at, struct gpu_pick *pick);
+/*
+ * The GPU device's path a VM's VMM is given for pick (-G), into *path:
+ * "none" for every pick, until vmm-gfx serves the shared paths
+ * and a VM is given its whole GPU.  For a pick it is not given,
+ * the line the monitor says into line, and ALERT_GPU_NOT_GIVEN; else line
+ * is "" and 0.
+ */
+/* The line: "gpu: ", a session name, the reason. */
+#define GPU_VMM_LINE_MAX	160
+uint32_t	gpu_vmm_path(const struct gpu_pick *pick, const char *vm,
+	    const char **path, char *line, size_t len);
 
 #endif /* _GPU_H_ */

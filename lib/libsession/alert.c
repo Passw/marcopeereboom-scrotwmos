@@ -36,6 +36,7 @@
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 #define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
 #define LOG_GPU		"Log: MOD+F3, 'gpu:' lines."
+#define LOG_VGPU	"Log: MOD+F3, 'session <name>:' and 'vgpu:' lines."
 #define GPU_FIX							\
 	"F9 says why; until fixed, VMs get a shared path or none."
 
@@ -185,6 +186,14 @@ static const struct alert_words	table[] = {
 	{ ALERT_GPU_ATS,
 	    "A held GPU has ATS on: no VM gets it.",
 	    GPU_FIX, LOG_GPU },
+	{ ALERT_GPU_NOT_GIVEN,
+	    "A VM started with no GPU: this build cannot give its path.",
+	    "It runs, drawn by its CPU; F9 shows the path it would get.",
+	    LOG_GPU },
+	{ ALERT_GPU_LOST,
+	    "A VM's GPU process ended; the VM runs on with no GPU.",
+	    "Save its work and start it again to get its GPU back.",
+	    LOG_VGPU },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",
@@ -269,7 +278,7 @@ alert_object(char *buf, size_t len, uint32_t code, uint32_t object)
 {
 	if (object == ALERT_OBJ_NONE)
 		(void)snprintf(buf, len, "no object");
-	else if (ALERT_SUB(code) != ALERT_S_GPU)
+	else if (!alert_obj_is_gpu(code))
 		(void)snprintf(buf, len, "object %08X", (unsigned)object);
 	else if ((object & ALERT_GPU_OBJ_INDEX) == ALERT_GPU_OBJ_INDEX)
 		(void)snprintf(buf, len, "gpu %u, see F9",

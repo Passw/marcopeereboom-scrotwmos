@@ -1181,6 +1181,28 @@ static const uint8_t	status_path[HELPER_GPU_PATHS] = {
 	GPU_NCTX, GPU_VENUS, GPU_VFIO
 };
 
+uint32_t
+gpu_vmm_path(const struct gpu_pick *pick, const char *vm, const char **path,
+    char *line, size_t len)
+{
+	int	slot;
+
+	*path = "none";
+	line[0] = '\0';
+	if (pick->path == GPU_NONE)
+		return (0);
+	if (pick->path == GPU_VFIO)
+		(void)snprintf(line, len, "gpu: %s: the whole GPU is not given "
+		    "to a VM; no GPU given", vm);
+	else if ((slot = gpu_path_slot(pick->path)) < 0)
+		(void)snprintf(line, len, "gpu: %s: path %#x unknown; no GPU "
+		    "given", vm, (unsigned)pick->path);
+	else
+		(void)snprintf(line, len, "gpu: %s: %s needs vmm-gfx; no GPU "
+		    "given", vm, gpu_path_words((size_t)slot));
+	return (ALERT_GPU_NOT_GIVEN);
+}
+
 /* The paths some VM could get on GPU g: the tree, asked for all. */
 static uint8_t
 gpu_status_paths(const struct gpu_box *box, size_t g)

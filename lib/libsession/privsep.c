@@ -3615,6 +3615,25 @@ monitor_launch(struct session_config *cfg)
 }
 
 /*
+ * A VM's GPU device: the tree asked for its path and the path its VMM is
+ * given (-G), into cfg.  No VM config carries a held GPU's name or says
+ * its image has native-context Mesa, so the tree is asked with neither:
+ * it picks Venus or none.  A path not given: its line into line, and
+ * ALERT_GPU_NOT_GIVEN, said and raised once the VM has started; else 0.
+ */
+static uint32_t
+monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
+{
+	struct gpu_vm	vm;
+	struct gpu_pick	pick;
+
+	vm.gpu = NULL;
+	vm.nctx = 0;
+	gpu_tree(device_gpu_box(), &vm, NULL, &pick);
+	return (gpu_vmm_path(&pick, cfg->name, &cfg->vm_gpu, line, len));
+}
+
+/*
  * Handle CREATE request.
  * Returns 0 on success or recoverable error (stream is synced).
  * Returns -1 on protocol error (stream is desynced, monitor must exit).
@@ -3634,8 +3653,10 @@ handle_create(int ctl_fd)
 	uint8_t			*strtab;
 	char			 errbuf[256];
 	char			 name_copy[SESSION_NAME_MAX];
+	char			 gpuline[GPU_VMM_LINE_MAX];
 	pid_t			 child_pid;
 	int			 bus_fd, i, lock_fd = -1, ct;
+	uint32_t		 gpucode = 0;
 
 	/* Read request header. */
 	strtab = NULL;
@@ -3840,6 +3861,9 @@ handle_create(int ctl_fd)
 		send_error(ctl_fd, errbuf);
 		goto out_free;
 	}
+	/* Never the net VM: no CREATE asks for the trunk (helper_validate). */
+	if (cfg.kind == SESSION_KIND_VM)
+		gpucode = monitor_vm_gpu(&cfg, gpuline, sizeof(gpuline));
 
 	/*
 	 * The share is opened and validated here, by the monitor, not the
@@ -3974,6 +3998,10 @@ handle_create(int ctl_fd)
 		monitor_session_release(ms);
 		(void)session_cleanup(name_copy);
 		ms->active = 0;
+	} else if (gpucode != 0) {
+		warnx("%s", gpuline);
+		mon_async_raise(&monitor_alerts, gpucode, monitor_slot_tag(ms),
+		    name_copy, (uint64_t)monitor_now_ms());
 	}
 
 	/* Monitor doesn't need the bus fd — compositor owns it now. */

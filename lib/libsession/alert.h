@@ -40,6 +40,8 @@
 	((uint32_t)(cls) << 16) | (uint32_t)(err))
 /* A code's subsystem, its S. */
 #define ALERT_SUB(code)		(((code) >> 24) & 0x7f)
+/* A code's class, its CC. */
+#define ALERT_CLASS(code)	(((code) >> 16) & 0xff)
 
 /* Subsystems. */
 #define ALERT_S_DISK		1	/* the monitor: the world's disks */
@@ -49,7 +51,7 @@
 #define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
 #define ALERT_S_POWER		6	/* sleep; the monitor: the battery */
 #define ALERT_S_DOM0		7	/* the monitor: the compositor */
-#define ALERT_S_GPU		8	/* the monitor: a held GPU's gate */
+#define ALERT_S_GPU		8	/* the monitor: GPUs, and VMs' GPUs */
 
 /* swmdata, the one dead end: nothing of the world can start. */
 #define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
@@ -130,7 +132,10 @@
  * N (doc/gpu.md, the gate), its first: it is given to no VM.  Raised at
  * boot, once each.  Its object is the GPU (alert_gpu_obj), its name ".".
  */
-#define ALERT_GPU_CHECK(n)	ALERT_CODE(0, ALERT_S_GPU, 1, (n))
+/* ALERT_S_GPU's class whose object is a GPU: the gate's. */
+#define ALERT_GPU_C_GATE	1
+#define ALERT_GPU_CHECK(n)						\
+	ALERT_CODE(0, ALERT_S_GPU, ALERT_GPU_C_GATE, (n))
 #define ALERT_GPU_HELD		ALERT_GPU_CHECK(1)
 #define ALERT_GPU_TRANSLATE	ALERT_GPU_CHECK(2)
 #define ALERT_GPU_IRQ		ALERT_GPU_CHECK(3)
@@ -139,6 +144,14 @@
 #define ALERT_GPU_FIXED		ALERT_GPU_CHECK(6)
 #define ALERT_GPU_GROUP		ALERT_GPU_CHECK(7)
 #define ALERT_GPU_ATS		ALERT_GPU_CHECK(8)
+/*
+ * A VM started with no GPU: the tree picked a path this build cannot give
+ * (doc/design-vm-gpu.md, "The monitor"), and it got -G none.  Its object
+ * is the session's slot, as a session's end's is.
+ */
+#define ALERT_GPU_NOT_GIVEN	ALERT_CODE(0, ALERT_S_GPU, 2, 1)
+/* A VM's GPU process ended; the VM runs on with no GPU.  The session. */
+#define ALERT_GPU_LOST		ALERT_CODE(0, ALERT_S_GPU, 3, 1)
 /*
  * A GPU as an alert's object: its address packed, domain << 16 | bus << 8
  * | devfn, for a domain up to 0xfffe; else this | its index in the
@@ -180,11 +193,16 @@ int				 alert_rank(uint32_t code);
  * packed address, or the index form.
  */
 uint32_t			 alert_gpu_obj(const char *addr, size_t index);
+/* Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate class. */
+#define alert_obj_is_gpu(code)						\
+	(ALERT_SUB(code) == ALERT_S_GPU &&				\
+	ALERT_CLASS(code) == ALERT_GPU_C_GATE)
 /* Whether object is a GPU's, either form. */
 int				 alert_gpu_obj_ok(uint32_t object);
 /*
  * An alert's object in words into buf: "no object", "object 0000000N",
- * and for ALERT_S_GPU "gpu dddd:bb:dd.f" or "gpu N, see F9".
+ * and for a GPU's (alert_obj_is_gpu) "gpu dddd:bb:dd.f" or "gpu N, see
+ * F9".
  */
 void				 alert_object(char *buf, size_t len,
 				    uint32_t code, uint32_t object);

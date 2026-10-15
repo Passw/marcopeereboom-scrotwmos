@@ -24,6 +24,8 @@
 #define _GNU_SOURCE	/* unshare(2) */
 
 #include "lib/libsession/session.h"
+#include "lib/libsession/gpu.h"
+#include "lib/libsession/alert.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/privsep.h"
@@ -2485,6 +2487,38 @@ test_bus_argv(void)
 	    strcmp(argv[19], "-c") == 0 && argv[21] == NULL &&
 	    session_bus_fds(&cfg, keep) == 5,
 	    "bus argv: an uplink on a switch vm's config: no -L, not kept");
+
+	/*
+	 * The GPU device's path, the monitor's (gpu_vmm_path): -G after -M.
+	 * Every argument a VM can have at once fills the argv to its NULL.
+	 */
+	cfg.kvm_fd = 12;
+	cfg.vm_gpu = "none";
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-M") == 0 && strcmp(argv[14], "12") == 0 &&
+	    strcmp(argv[15], "-G") == 0 && argv[16] == cfg.vm_gpu &&
+	    strcmp(argv[17], "-n") == 0 && argv[25] == NULL,
+	    "bus argv: the GPU device's path: -G none after -M");
+	cfg.share = 1;
+	cfg.share_fd = 11;
+	(void)strlcpy(cfg.share_peers, "ab:500001", sizeof(cfg.share_peers));
+	cfg.vm_ram = 1ULL << 30;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[31], "-c") == 0 && argv[33] == NULL &&
+	    SESSION_ARGV_MAX == 34,
+	    "bus argv: every argument of a VM at once fills the argv");
+	cfg.share = 0;
+	cfg.net = SESSION_NET_TRUNK;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[15], "-T") == 0,
+	    "bus argv: the trunk is given no GPU device, -G or not");
+	cfg.net = SESSION_NET_SWITCH;
+	cfg.vm_gpu = NULL;
+	cfg.share = 0;
+	cfg.share_fd = 0;
+	cfg.share_peers[0] = '\0';
+	cfg.vm_ram = 0;
+	cfg.kvm_fd = 0;
 	cfg.net_uplink = 0;
 	cfg.net = SESSION_NET_NONE;
 	cfg.net_fd = cfg.net_port = 0;
@@ -2505,6 +2539,55 @@ test_bus_argv(void)
 	    "bus argv: a user that does not fit is refused, not cut");
 	tests_passed++;
 	printf("PASS: bus argv and the kept descriptors\n");
+}
+
+/*
+ * A VM's GPU device path, for each pick of the tree: "none", until
+ * vmm-gfx serves the shared paths and a VM is given its whole GPU; for
+ * each pick not given, the monitor's line and ALERT_GPU_NOT_GIVEN; for
+ * none, neither.
+ */
+static void
+test_vm_gpu_path(void)
+{
+	static const struct {
+		uint8_t		 path;
+		const char	*line;
+	} c[] = {
+		{ GPU_NONE, "" },
+		{ GPU_NCTX, "gpu: vm1: native context needs vmm-gfx; no GPU "
+		    "given" },
+		{ GPU_VENUS, "gpu: vm1: Venus needs vmm-gfx; no GPU given" },
+		{ GPU_VFIO, "gpu: vm1: the whole GPU is not given to a VM; no "
+		    "GPU given" },
+		{ 0x40, "gpu: vm1: path 0x40 unknown; no GPU given" },
+	};
+	struct gpu_pick	 pick;
+	const char	*path;
+	char		 line[GPU_VMM_LINE_MAX];
+	uint32_t	 code;
+	size_t		 i;
+	int		 ok = 1;
+
+	tests_run++;
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		memset(&pick, 0, sizeof(pick));
+		pick.path = c[i].path;
+		path = NULL;
+		code = gpu_vmm_path(&pick, "vm1", &path, line, sizeof(line));
+		if (path == NULL || strcmp(path, "none") != 0 ||
+		    strcmp(line, c[i].line) != 0 ||
+		    code != (c[i].path == GPU_NONE ? 0 : ALERT_GPU_NOT_GIVEN)) {
+			printf("  pick %#x: path %s code %#x line \"%s\"\n",
+			    (unsigned)c[i].path, path != NULL ? path : "NULL",
+			    (unsigned)code, line);
+			ok = 0;
+		}
+	}
+	ASSERT(ok, "vm gpu: each pick: -G none; a pick not given its line "
+	    "and ALERT_GPU_NOT_GIVEN, none neither");
+	tests_passed++;
+	printf("PASS: a VM's GPU device path for each pick\n");
 }
 
 /*
@@ -7602,6 +7685,7 @@ main(int argc, char *argv[])
 	test_vm_files_open();
 	test_vm_files_kvm();
 	test_bus_argv();
+	test_vm_gpu_path();
 	test_flip_helpers();
 	test_session_uid();
 	test_share();

@@ -34,6 +34,9 @@
  *                           and hashes as the launcher of a VM
  *                           session does; its record lands on stderr
  *                           and the VMM holds the bytes to it.
+ *   vm_wire_test -s -g      the same, its VMM given the GPU device on
+ *                           the no-GPU path (-G none), as the monitor
+ *                           gives every VM.
  *   vm_wire_test -s -H      the same, holding after the handshake —
  *                           "WIRE HOLDING", the VMM alive and served
  *                           — until a newline on stdin lets it go:
@@ -236,7 +239,8 @@ run_socket(const char *path)
  * SHUTDOWN over the bus, destroy (TERM, deadline, KILL), EOF.
  */
 static int
-run_session(int kill9, int hold, const char *kpath, const char *ipath)
+run_session(int kill9, int hold, int gpu, const char *kpath,
+    const char *ipath)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
@@ -257,6 +261,7 @@ run_session(int kill9, int hold, const char *kpath, const char *ipath)
 	cfg.session_uid = SESSION_UID_FLOOR;	/* said, not folded */
 	cfg.kernel_path = kpath;
 	cfg.initrd_path = ipath;
+	cfg.vm_gpu = gpu ? "none" : NULL;	/* as the monitor names it */
 	if (d->init() != 0)
 		errx(1, "driver init failed");
 	pid = d->create(&cfg);
@@ -626,7 +631,7 @@ int
 main(int argc, char **argv)
 {
 	const char	*kpath = NULL, *ipath = NULL;
-	int		 ch, spawn = 0, kill9 = 0, hold = 0;
+	int		 ch, spawn = 0, kill9 = 0, hold = 0, gpu = 0;
 
 	/*
 	 * The VMM can die between our handshake and our next send;
@@ -643,7 +648,7 @@ main(int argc, char **argv)
 		return (run_bench(argv[2]));
 	if (argc > 2 && strcmp(argv[1], "-P") == 0)
 		return (run_pixels(argv + 2));
-	while ((ch = getopt(argc, argv, "HI:K:ks")) != -1) {
+	while ((ch = getopt(argc, argv, "HI:K:gks")) != -1) {
 		switch (ch) {
 		case 'H':
 			hold = 1;
@@ -654,6 +659,9 @@ main(int argc, char **argv)
 		case 'K':
 			kpath = optarg;
 			break;
+		case 'g':
+			gpu = 1;
+			break;
 		case 'k':
 			kill9 = 1;
 			break;
@@ -662,8 +670,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | "
-			    "-0 fds cmd ... | -P vmm-args ...");
+			    "-s [-g] [-k | -H] [-K kernel [-I initrd]] | "
+			    "-B n | -0 fds cmd ... | -P vmm-args ...");
 		}
 	}
 	argc -= optind;
@@ -671,10 +679,10 @@ main(int argc, char **argv)
 	if (ipath != NULL && kpath == NULL)
 		errx(1, "-I needs -K: an initramfs rides on a kernel");
 	if (spawn && argc == 0)
-		return (run_session(kill9, hold, kpath, ipath));
+		return (run_session(kill9, hold, gpu, kpath, ipath));
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "
-	    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | "
-	    "-0 fds cmd ... | -P vmm-args ...");
+	    "-s [-g] [-k | -H] [-K kernel [-I initrd]] | "
+	    "-B n | -0 fds cmd ... | -P vmm-args ...");
 }

@@ -3282,20 +3282,20 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most thirty-two: the program, the bus, a kernel and an initramfs
- * each with its digest (-k -K -i -I), a disk (-b), /dev/kvm (-M), a
- * share dirfd, its group and its sessions (-s -g -S), a NIC and its
- * ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a VM's user (-u), and
- * the NULL end.
+ * At most thirty-four: the program, the bus, a kernel and an initramfs
+ * each with its digest (-k -K -i -I), a disk (-b), /dev/kvm (-M), the
+ * GPU device's path (-G), a share dirfd, its group and its sessions (-s
+ * -g -S), a NIC and its ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a
+ * VM's user (-u), and the NULL end.
  * The trunk's uplink (-L), its clients' resolver (-D) and its time
- * servers (-P), six, come only where -s, -g, -S, -N and -u, ten, never
- * do.  -S is the config's own text, not buf's.  The trunk's text, each
- * number at its longest: seven descriptors (-f -k -i -b -M -T -L), 12
- * bytes each with the NUL; the resolver, 16; four time servers, 64; its
- * RAM (-m), 21 -- 185 bytes.  Past the buffer, the argv fails, never
- * truncates.
+ * servers (-P), six, come only where -G, -s, -g, -S, -N and -u, twelve,
+ * never do.  -S and -G are the config's own text, not buf's.  The
+ * trunk's text, each number at its longest: seven descriptors (-f -k -i
+ * -b -M -T -L), 12 bytes each with the NUL; the resolver, 16; four time
+ * servers, 64; its RAM (-m), 21 -- 185 bytes.  Past the buffer, the
+ * argv fails, never truncates.
  */
-_Static_assert(SESSION_ARGV_MAX >= 32, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 34, "the bus argv fits");
 _Static_assert(SESSION_ARGBUF_MAX >= 7 * 12 + INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
 _Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
@@ -3355,6 +3355,15 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		argv[ac++] = (char *)"-M";
 		if ((argv[ac++] = argnum(cfg->kvm_fd, buf, len, &off)) == NULL)
 			return (-1);
+	}
+	/*
+	 * The GPU device, on the path the monitor named (gpu_vmm_path); the
+	 * net VM has no screen and gets none.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    cfg->vm_gpu != NULL) {
+		argv[ac++] = (char *)"-G";
+		argv[ac++] = (char *)cfg->vm_gpu;
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the

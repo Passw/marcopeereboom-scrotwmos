@@ -300,7 +300,7 @@ int	session_store_stamp(int dirfd);
 #define SESSION_VCPUS_MAX		64
 #define SESSION_VCPUS_DEFAULT_MAX	8
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	32
+#define SESSION_ARGV_MAX	34
 #define SESSION_ARGBUF_MAX	192
 /* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
  * the trunk's uplink, /dev/kvm, and a VMM's own binary (child_exec). */
@@ -428,6 +428,8 @@ struct session_config {
 	int			 initrd_fd;
 	int			 disk_fd;
 	int			 kvm_fd;	/* /dev/kvm, handed over (-M) */
+	/* The GPU device's path (-G), the monitor's; NULL: no device. */
+	const char		*vm_gpu;
 	char			 kernel_hash[SESSION_HASH_MAX];
 	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */

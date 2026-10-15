@@ -167,7 +167,7 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 	case 2:
 		/* A GPU's alert names the GPU, as F9 lists it. */
 		obj[0] = '\0';
-		if (ALERT_SUB(a->code) == ALERT_S_GPU)
+		if (alert_obj_is_gpu(a->code))
 			alert_object(obj, sizeof(obj), a->code, a->object);
 		(void)snprintf(raw, sizeof(raw), "%s%s%s%s%s%s", w->what,
 		    a->name[0] != '\0' ? "  Session: " : "", a->name,

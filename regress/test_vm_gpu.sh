@@ -37,6 +37,10 @@
 #      legacy one, microvm's default, cannot offer): the same kernel's
 #      probe says the same of QEMU's device, so the lines of 1 are the
 #      driver's, not this test's reading of them; and the client draws.
+#   4. The agent's own guest, launched as a VM session: its VMM gets
+#      -G none, as the monitor gives every VM (vm_wire_test -s -g).  The
+#      driver probes the device, the agent answers the bus, its
+#      compositor draws with pixman, and the session ends clean.
 #
 # Needs /dev/kvm, cpio and the guest-std blob (make kernel); 3 needs
 # qemu-system-x86_64 and skips its 4 asserts without it.
@@ -45,7 +49,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=13
+PLAN=17
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -141,5 +145,17 @@ if command -v qemu-system-x86_64 > /dev/null 2>&1; then
 else
 	skip_note "no qemu-system-x86_64" 4
 fi
+
+# 4. A VM session with the device, the agent its guest.
+timeout 180 "$WIRE" -s -g -K "$BLOBFILE" < /dev/null > "$WORK/agent.log" 2>&1
+tr -d '\r' < "$WORK/agent.log" > "$WORK/agent.log.t" &&
+    mv "$WORK/agent.log.t" "$WORK/agent.log"
+has "$WORK/agent.log" "$PROBE_S" \
+    "a VM session, -G none: the driver probes the device"
+has "$WORK/agent.log" "WIRE HANDSHAKE-OK" \
+    "a VM session, -G none: the agent answers the bus"
+has "$WORK/agent.log" "renderer pixman" \
+    "a VM session, -G none: its compositor draws with pixman"
+has "$WORK/agent.log" "WIRE EOF-OK" "a VM session, -G none: it ends clean"
 
 tally_done
