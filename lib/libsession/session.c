@@ -23,12 +23,15 @@
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
 #include "lib/libsession/kernel_blob.h"
+#include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_ntp.h"
+#include "lib/libsession/sysfs.h"
 #include "lib/libdigest/sha256.h"
+#include "vmm/vgpu_wire.h"			/* GFX_NOFILE */
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -77,10 +80,6 @@ _Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 /* Prefix for host-side paths accessed before umount of old root. */
 #define OLD_ROOT		"/.old_root"
 #define SESSION_XDG_DIR		"/tmp/xdg"	/* owned runtime dir */
-
-/* DRI render node minor number range (Linux). */
-#define RENDER_MINOR_MIN	128
-#define RENDER_MINOR_MAX	192
 
 /* Polling interval for session_kill(), milliseconds. */
 #define KILL_POLL_STEP_MS	50
@@ -388,7 +387,7 @@ gpu_node_gid(void)
 	char		dev[SESSION_PATH_MAX];
 	int		i;
 
-	for (i = RENDER_MINOR_MIN; i < RENDER_MINOR_MAX; i++)
+	for (i = SYS_RENDER_MIN; i < SYS_RENDER_MAX; i++)
 		if (snprintf_safe(dev, sizeof(dev), "/dev/dri/renderD%d",
 		    i) == 0 && stat(dev, &st) == 0 && S_ISCHR(st.st_mode) &&
 		    st.st_gid != 0 && (st.st_mode & 0060) == 0060)
@@ -413,7 +412,7 @@ setup_gpu(void)
 		return (-1);
 
 	found = 0;
-	for (i = RENDER_MINOR_MIN; i < RENDER_MINOR_MAX; i++) {
+	for (i = SYS_RENDER_MIN; i < SYS_RENDER_MAX; i++) {
 		if (snprintf_safe(src, sizeof(src),
 		    OLD_ROOT "/dev/dri/renderD%d", i) != 0)
 			return (-1);
@@ -1384,11 +1383,12 @@ session_config_validate(const struct session_config *cfg,
 		 * "/" is a daemon's -- no isolation: it runs on the host's
 		 * root (driver_none), which the privsep monitor refuses
 		 * anyway -- and a container's only in a dev build that allows
-		 * it (the tests).  A
-		 * VM never pivots: its rootfs is a placeholder.  The tree is
-		 * checked from the pin at launch (session_rootfs_ok).
+		 * it (the tests).  A VM never pivots, nor a vmm-gfx: its
+		 * rootfs is a placeholder.  The tree is checked from the pin
+		 * at launch (session_rootfs_ok).
 		 */
 		if (cfg->kind != SESSION_KIND_VM &&
+		    cfg->kind != SESSION_KIND_GFX &&
 		    !(strcmp(cfg->rootfs, "/") == 0 ?
 		    cfg->kind == SESSION_KIND_DAEMON || host_rootfs_ok() :
 		    session_store_path_valid(SESSION_ROOTS_ROOT, cfg->rootfs))) {
@@ -1521,7 +1521,8 @@ session_config_validate(const struct session_config *cfg,
 	 * session_uid, said not folded.  An isolated session -- a
 	 * container or a vm -- needs one, and any value given must clear
 	 * the floor and stay below (uid_t)-1.  The monitor re-checks it
-	 * authoritatively (unique, not in passwd) in session_uid_ok.
+	 * authoritatively (unique, not in passwd) in session_uid_ok.  The
+	 * trunk's and a vmm-gfx's are below it, each checked as its own.
 	 */
 	if ((cfg->kind == SESSION_KIND_VM ||
 	    cfg->kind == SESSION_KIND_CONTAINER) &&
@@ -1534,7 +1535,7 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->net != SESSION_NET_TRUNK) {
+	    cfg->net != SESSION_NET_TRUNK && cfg->kind != SESSION_KIND_GFX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %u is below the floor %u",
@@ -1654,10 +1655,47 @@ session_config_validate(const struct session_config *cfg,
 
 	if (cfg->kind != SESSION_KIND_DAEMON &&
 	    cfg->kind != SESSION_KIND_VM &&
-	    cfg->kind != SESSION_KIND_CONTAINER) {
+	    cfg->kind != SESSION_KIND_CONTAINER &&
+	    cfg->kind != SESSION_KIND_GFX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "invalid session kind: %d", cfg->kind);
+		return (-1);
+	}
+
+	/*
+	 * A 3D path's descriptors are a VM's or its vmm-gfx's alone, the end
+	 * pipe the VM's.  A vmm-gfx is the monitor's (mon_gfx_config), all of
+	 * it checked here as one: a 3D path, its socket, its render node and
+	 * sysfs, a uid of the range kept for it, run as itself -- and
+	 * nothing a session's config brings: no argv, environment, share,
+	 * image, mount or network.
+	 */
+	if ((cfg->gfx_fd != 0 && cfg->kind != SESSION_KIND_VM &&
+	    cfg->kind != SESSION_KIND_GFX) || (cfg->gfx_end != 0 &&
+	    (cfg->kind != SESSION_KIND_VM || cfg->gfx_fd == 0))) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "a socket to vmm-gfx is a "
+			    "VM's or its vmm-gfx's, the end pipe a VM's");
+		return (-1);
+	}
+	if (cfg->kind == SESSION_KIND_GFX && (!mon_gfx_path(cfg->vm_gpu) ||
+	    cfg->gfx_fd <= STDERR_FILENO || cfg->gfx_node == NULL ||
+	    cfg->gfx_node[0] != '/' || cfg->gfx_sys == NULL ||
+	    cfg->gfx_sys[0] != '/' || cfg->gfx_minor < SYS_RENDER_MIN ||
+	    cfg->gfx_minor >= SYS_RENDER_MAX ||
+	    cfg->session_uid < SESSION_GFX_UID_BASE ||
+	    cfg->session_uid >= SESSION_GFX_UID_BASE + SESSION_GFX_UIDS ||
+	    cfg->run_uid != cfg->session_uid ||
+	    cfg->run_gid != cfg->session_uid || cfg->argv != NULL ||
+	    cfg->nenvp != 0 || cfg->share || cfg->image != NULL ||
+	    cfg->nmounts != 0 || cfg->net != SESSION_NET_NONE ||
+	    cfg->kernel_fd != 0 || cfg->disk_fd != 0 || cfg->kvm_fd != 0 ||
+	    cfg->net_fd != 0 || cfg->rescue)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "vmm-gfx is the monitor's: "
+			    "a 3D path, its socket, its node and sysfs, its "
+			    "own uid, and nothing else");
 		return (-1);
 	}
 
@@ -3241,6 +3279,10 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->disk_fd;
 	if (cfg->kvm_fd > 0)
 		keep[n++] = cfg->kvm_fd;
+	if (cfg->gfx_fd > 0)
+		keep[n++] = cfg->gfx_fd;	/* -R, the 3D path's socket */
+	if (cfg->gfx_end > 0)
+		keep[n++] = cfg->gfx_end;	/* -E: the end pipe */
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
@@ -3282,9 +3324,10 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most thirty-four: the program, the bus, a kernel and an initramfs
+ * At most thirty-eight: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), /dev/kvm (-M), the
- * GPU device's path (-G), a share dirfd, its group and its sessions (-s
+ * GPU device's path (-G) and on a 3D path its socket to vmm-gfx and the
+ * end pipe (-R -E), a share dirfd, its group and its sessions (-s
  * -g -S), a NIC and its ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a
  * VM's user (-u), and the NULL end.
  * The trunk's uplink (-L), its clients' resolver (-D) and its time
@@ -3292,10 +3335,15 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * never do.  -S and -G are the config's own text, not buf's.  The
  * trunk's text, each number at its longest: seven descriptors (-f -k -i
  * -b -M -T -L), 12 bytes each with the NUL; the resolver, 16; four time
- * servers, 64; its RAM (-m), 21 -- 185 bytes.  Past the buffer, the
- * argv fails, never truncates.
+ * servers, 64; its RAM (-m), 21 -- 185 bytes.  A client's: nine
+ * descriptors (-f -k -i -b -M -s -n -R -E), 108; its group (-g), 11;
+ * its RAM, 21; its user (-u), a name of SESSION_USER_MAX and two uids,
+ * 55; its vcpus (-c), 3 -- 198 bytes.  vmm-gfx's (-R) is less.  Past
+ * the buffer, the argv fails, never truncates.
  */
-_Static_assert(SESSION_ARGV_MAX >= 34, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 38, "the bus argv fits");
+_Static_assert(SESSION_ARGBUF_MAX >= 9 * 12 + 11 + 21 +
+    SESSION_USER_MAX + 23 + 3, "a client's argv text fits");
 _Static_assert(SESSION_ARGBUF_MAX >= 7 * 12 + INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
 _Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
@@ -3330,6 +3378,21 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	int	ac = 0;
 
 	argv[ac++] = (char *)cfg->daemon_path;
+	/*
+	 * A VM's vmm-gfx: its path, its socket and its name, nothing else
+	 * (bin/vmm-gfx/vmm-gfx.c).
+	 */
+	if (cfg->kind == SESSION_KIND_GFX) {
+		argv[ac++] = (char *)"-G";
+		argv[ac++] = (char *)cfg->vm_gpu;
+		argv[ac++] = (char *)"-R";
+		if ((argv[ac++] = argnum(cfg->gfx_fd, buf, len, &off)) == NULL)
+			return (-1);
+		argv[ac++] = (char *)"-n";
+		argv[ac++] = (char *)cfg->name;
+		argv[ac] = NULL;
+		return (0);
+	}
 	if (cfg->bus_fd >= 0) {
 		argv[ac++] = (char *)"-f";
 		if ((argv[ac++] = argnum(cfg->bus_fd, buf, len, &off)) ==
@@ -3370,6 +3433,19 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	    cfg->vm_gpu != NULL && cfg->vm_gpu[0] != '\0') {
 		argv[ac++] = (char *)"-G";
 		argv[ac++] = (char *)cfg->vm_gpu;
+		/* On a 3D path, its socket to vmm-gfx and the end pipe. */
+		if (cfg->gfx_fd > 0) {
+			argv[ac++] = (char *)"-R";
+			if ((argv[ac++] = argnum(cfg->gfx_fd, buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
+		if (cfg->gfx_end > 0) {
+			argv[ac++] = (char *)"-E";
+			if ((argv[ac++] = argnum(cfg->gfx_end, buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the
@@ -4273,6 +4349,63 @@ mount_home(const struct session_config *cfg, const char *staging)
 }
 
 /*
+ * A vmm-gfx's root, the steps setup_vmm_root takes for it before the old
+ * root is detached (doc/design-vmm-gfx.md, "Its root"), in the new tmpfs,
+ * the cwd: /dev/dri/renderD<minor>, the display GPU's render node bound
+ * from the old root -- a bind keeps devtmpfs's own mount, so the node
+ * opens under the root's nodev; no other node -- and at /sys a tmpfs of
+ * its own holding the subset of sysfs libdrm's device scan reads for that
+ * node (sys_gfx_subset), made detached, filled, then moved in.  No /proc.
+ */
+static int
+setup_gfx_root(const struct session_config *cfg)
+{
+	char	dst[SESSION_PATH_MAX], errbuf[256];
+	int	fd, fsfd, mfd;
+
+	if (snprintf_safe(dst, sizeof(dst), "dev/dri/renderD%d",
+	    cfg->gfx_minor) != 0 || mkdir("dev", 0755) != 0 ||
+	    mkdir("dev/dri", 0755) != 0 || mkdir("sys", 0555) != 0 ||
+	    (fd = open(dst, O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	(void)close(fd);
+	/*
+	 * The node's bind read-only, nosuid and noexec, not nodev: a device
+	 * node opens for read and write on a read-only mount, which keeps
+	 * its inode from any change through it.
+	 */
+	if (mount(cfg->gfx_node, dst, NULL, MS_BIND, NULL) != 0 ||
+	    mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY |
+	    MS_NOSUID | MS_NOEXEC, NULL) != 0)
+		return (-1);
+	if ((fsfd = fsopen("tmpfs", FSOPEN_CLOEXEC)) == -1)
+		return (-1);
+	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "mode", "0555", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "size", "64k", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "64", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) != 0 ||
+	    (mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_NOSUID |
+	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)) == -1) {
+		(void)close(fsfd);
+		return (-1);
+	}
+	(void)close(fsfd);
+	if (sys_gfx_subset(cfg->gfx_sys, cfg->gfx_minor, mfd, errbuf,
+	    sizeof(errbuf)) != 0) {
+		warnx("vmm-gfx %s: %s", cfg->name, errbuf);
+		(void)close(mfd);
+		return (-1);
+	}
+	if (move_mount(mfd, "", AT_FDCWD, "sys", MOVE_MOUNT_F_EMPTY_PATH) !=
+	    0) {
+		(void)close(mfd);
+		return (-1);
+	}
+	(void)close(mfd);
+	return (0);
+}
+
+/*
  * A VMM's root (doc/arch.html): an empty
  * tmpfs, read-only, holding /proc and nothing else.  Everything the VMM
  * uses is a descriptor the launcher opened -- the binary it execs, the
@@ -4280,7 +4413,9 @@ mount_home(const struct session_config *cfg, const char *staging)
  * escapes into the VMM finds no host file by name.  /proc is the VMM's
  * own only (subset=pid: no /proc/sys, no kcore; hidepid=invisible: no
  * process but its uid's, and that uid owns nothing else), kept because the
- * share reopens its files through /proc/self/fd.
+ * share reopens its files through /proc/self/fd.  A vmm-gfx's is the same
+ * root with no /proc, its render node and its sysfs subset in it
+ * (setup_gfx_root), each read-only too.
  *
  * Called in the new mount namespace, still root.  The tmpfs is made
  * detached (fsmount) and moved onto /proc of this namespace's copy -- a
@@ -4289,9 +4424,9 @@ mount_home(const struct session_config *cfg, const char *staging)
  * over ".", and the old root, stacked under it, detached.
  */
 static int
-setup_vmm_root(void)
+setup_vmm_root(const struct session_config *cfg)
 {
-	int	fsfd, mfd;
+	int	fsfd, mfd, gfx = cfg->kind == SESSION_KIND_GFX;
 
 	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
 		return (-1);
@@ -4314,14 +4449,17 @@ setup_vmm_root(void)
 		return (-1);
 	}
 	(void)close(mfd);
-	if (mount_proc("proc", "hidepid=invisible,subset=pid") != 0)
+	if (gfx ? setup_gfx_root(cfg) != 0 :
+	    mount_proc("proc", "hidepid=invisible,subset=pid") != 0)
 		return (-1);
 	if (do_pivot_root(".", ".") != 0 ||
 	    umount2(".", MNT_DETACH) != 0 || chdir("/") != 0)
 		return (-1);
 	/* The superblock read-only, not the mount alone; all four at once. */
 	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NOSUID |
-	    MS_NODEV | MS_NOEXEC, NULL) != 0)
+	    MS_NODEV | MS_NOEXEC, NULL) != 0 || (gfx && mount(NULL, "/sys",
+	    NULL, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+	    NULL) != 0))
 		return (-1);
 	return (0);
 }
@@ -4665,6 +4803,23 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	}
 
 	/*
+	 * A vmm-gfx's descriptors: two for each blob, and the rest
+	 * (GFX_NOFILE), the hard limit, set while still root, who alone
+	 * may raise it; its soft one no higher, which vmm-gfx raises to it.
+	 */
+	if (cfg->kind == SESSION_KIND_GFX) {
+		struct rlimit	nofile;
+
+		if (getrlimit(RLIMIT_NOFILE, &nofile) != 0)
+			_exit(SESSION_EXIT_RLIMIT);
+		nofile.rlim_max = GFX_NOFILE;
+		if (nofile.rlim_cur > nofile.rlim_max)
+			nofile.rlim_cur = nofile.rlim_max;
+		if (setrlimit(RLIMIT_NOFILE, &nofile) != 0)
+			_exit(SESSION_EXIT_RLIMIT);
+	}
+
+	/*
 	 * Drop capabilities and optionally change identity.
 	 *
 	 * Two-phase when run_uid is set: drop bounding set first
@@ -4684,8 +4839,9 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		 * share dir and umask 002 (below) make its files
 		 * group-writable to the other sessions; a gpu container
 		 * keeps its render node's group (_gpu), so it can open the
-		 * node.  Nothing else: a VM is handed /dev/kvm open (-M), so
-		 * it needs no kvm group.
+		 * node, and so does a vmm-gfx, its root's one node.  Nothing
+		 * else: a VM is handed /dev/kvm open (-M), so it needs no
+		 * kvm group.
 		 */
 		gid_t	sg[2];
 		int	ng = 0;
@@ -4717,14 +4873,14 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		(void)umask(0002);
 
 	/*
-	 * A VM session has no PID-1 reaper above it, so the VMM
-	 * carries its own parent-death signal: armed after the
+	 * A VM session has no PID-1 reaper above it, so the VMM -- or a
+	 * vmm-gfx -- carries its own parent-death signal: armed after the
 	 * identity change that would clear it, before seccomp, and
 	 * it survives the execve below.  A parent that died before
 	 * the arm never delivers — the getppid() recheck closes
 	 * that window.
 	 */
-	if (cfg->kind == SESSION_KIND_VM) {
+	if (cfg->kind == SESSION_KIND_VM || cfg->kind == SESSION_KIND_GFX) {
 		struct rlimit	nocore = { 0, 0 };
 
 		if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
@@ -4769,9 +4925,14 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	/*
 	 * The session daemon needs XDG_RUNTIME_DIR to create its Wayland
 	 * socket — the owned /tmp/xdg for a session that runs as its own
-	 * uid, or the caller's if it named one.
+	 * uid, or the caller's if it named one.  A vmm-gfx gets no
+	 * environment at all: no INTEL_DEBUG, MESA_* or VIRGL_* reaches
+	 * Mesa or virglrenderer.
 	 */
-	child_build_envp(cfg, full_envp, pathenv, xdgenv);
+	if (cfg->kind == SESSION_KIND_GFX)
+		full_envp[0] = NULL;
+	else
+		child_build_envp(cfg, full_envp, pathenv, xdgenv);
 
 	/*
 	 * A VM's root is empty: the binary it execs is the descriptor the
@@ -4858,9 +5019,10 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	 * a container.  The gate opens the binary as root, before the
 	 * identity drop: the directories on its way are searched as root, and
 	 * the exec still checks the file's own execute permission as the
-	 * session's uid.
+	 * session's uid.  A VM's vmm-gfx takes the same path, into its own
+	 * root.
 	 */
-	if (cfg->kind == SESSION_KIND_VM) {
+	if (cfg->kind == SESSION_KIND_VM || cfg->kind == SESSION_KIND_GFX) {
 		int	exefd;
 
 		if (cfg->net == SESSION_NET_HOST)
@@ -4873,7 +5035,7 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 		if (unshare(CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS |
 		    CLONE_NEWCGROUP | CLONE_NEWNET) != 0)
 			_exit(SESSION_EXIT_UNSHARE);
-		if (setup_vmm_root() != 0)
+		if (setup_vmm_root(cfg) != 0)
 			_exit(SESSION_EXIT_ROOTFS);
 		if (cfg->net == SESSION_NET_LOOPBACK && setup_loopback() != 0)
 			_exit(SESSION_EXIT_NET);
@@ -5055,12 +5217,93 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	/* NOTREACHED */
 }
 
+/* cgroup.kill is asynchronous: how long rmdir may wait for it. */
+#define CGROUP_RMDIR_TRIES	50
+#define CGROUP_RMDIR_STEP_MS	10
+
+const char *
+session_cgroup_root(int kind)
+{
+	return (kind == SESSION_KIND_GFX ? SESSION_CGROUP_GFX_ROOT :
+	    SESSION_CGROUP_ROOT);
+}
+
+/* The cgroup name under root: its pids.peak said, its tasks killed, gone. */
+static int
+cgroup_remove(const char *root, const char *name)
+{
+	char	path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
+	int	i;
+
+	if (name == NULL || name[0] == '\0')
+		return (-1);
+
+	if (strlen(name) >= SESSION_NAME_MAX)
+		return (-1);
+
+	if (validate_session_name(name) != 0)
+		return (-1);
+
+	if (snprintf_safe(path, sizeof(path), "%s/%s", root, name) != 0)
+		return (-1);
+
+	/*
+	 * The most tasks -- threads, each -- it held at once, said before
+	 * the group goes: what its pids.max must allow.  A kernel with no
+	 * pids.peak, or no group, says nothing.
+	 */
+	if (snprintf_safe(kpath, sizeof(kpath),
+	    "%s/%s/pids.peak", root, name) != 0)
+		return (-1);
+	if ((i = open(kpath, O_RDONLY | O_CLOEXEC)) >= 0) {
+		char	peak[32];
+		ssize_t	n = read(i, peak, sizeof(peak) - 1);
+
+		(void)close(i);
+		if (n > 0) {
+			peak[n] = '\0';
+			peak[strcspn(peak, "\n")] = '\0';
+			warnx("%s %s: pids.peak %s", strcmp(root,
+			    SESSION_CGROUP_GFX_ROOT) == 0 ? "vmm-gfx" :
+			    "session", name, peak);
+		}
+	}
+
+	/*
+	 * Whatever the session left running goes first: cgroup.kill
+	 * takes every process in the group, so a namespace that
+	 * outlived its host pid dies here.  The write can fail two
+	 * ways that look alike — no cgroup directory at all, or a
+	 * kernel too old for cgroup.kill — so no early return on
+	 * ENOENT: the rmdir below is the arbiter, and rmdir of a
+	 * missing directory already reports clean.
+	 */
+	if (snprintf_safe(kpath, sizeof(kpath),
+	    "%s/%s/cgroup.kill", root, name) != 0)
+		return (-1);
+	(void)cgroup_write(kpath, "1");
+
+	/*
+	 * Remove the per-session cgroup directory.  The kill above is
+	 * asynchronous; EBUSY means the group is still emptying, so
+	 * give it a bounded moment.
+	 */
+	for (i = 0; i < CGROUP_RMDIR_TRIES; i++) {
+		if (rmdir(path) == 0 || errno == ENOENT)
+			return (0);
+		if (errno != EBUSY)
+			return (-1);
+		(void)poll(NULL, 0, CGROUP_RMDIR_STEP_MS);
+	}
+	return (-1);
+}
+
 /*
  * Set up cgroup v2 resource limits for a session.
  *
- * Creates the per-session cgroup directory under SESSION_CGROUP_ROOT,
- * enables memory/pids/cpu controllers, writes the requested limits,
- * and moves the child process into the cgroup.
+ * Creates the per-session cgroup directory under its root
+ * (session_cgroup_root), enables memory/pids/cpu controllers, writes
+ * the requested limits, and moves the child process into the cgroup.
  *
  * Called from the parent after fork, before signaling the child
  * to proceed with namespace setup.  The child inherits the cgroup
@@ -5070,19 +5313,20 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 static int
 cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 {
-	char	path[SESSION_PATH_MAX];
-	char	value[CGROUP_VALUE_MAX];
+	const char	*root = session_cgroup_root(cfg->kind);
+	char		 path[SESSION_PATH_MAX];
+	char		 value[CGROUP_VALUE_MAX];
 
 	/*
-	 * Create the scrotwm parent cgroup.  0755 per cgroup2
-	 * convention: control files stay root-writable, and an
-	 * unprivileged lookup under the root gets an honest ENOENT
-	 * instead of EACCES.
+	 * Create the parent cgroup, the sessions' or the vmm-gfx's.  0755
+	 * per cgroup2 convention: control files stay root-writable, and an
+	 * unprivileged lookup under the root gets an honest ENOENT instead
+	 * of EACCES.
 	 */
-	if (mkdirp(SESSION_CGROUP_ROOT, 0755) != 0)
+	if (mkdirp(root, 0755) != 0)
 		return (-1);
 	/* mkdir mode is umask-filtered; pin it. */
-	if (chmod(SESSION_CGROUP_ROOT, 0755) != 0)
+	if (chmod(root, 0755) != 0)
 		return (-1);
 
 	/*
@@ -5094,8 +5338,10 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 */
 	(void)cgroup_write(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 	    "+memory");
-	(void)cgroup_write(SESSION_CGROUP_ROOT "/cgroup.subtree_control",
-	    "+memory");
+	if (snprintf_safe(path, sizeof(path), "%s/cgroup.subtree_control",
+	    root) != 0)
+		return (-1);
+	(void)cgroup_write(path, "+memory");
 
 	/*
 	 * Enable controllers at each level of the hierarchy.
@@ -5104,9 +5350,6 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 * unavailable controller would block all others.
 	 * These writes are idempotent.
 	 */
-	if (snprintf_safe(path, sizeof(path),
-	    SESSION_CGROUP_ROOT "/cgroup.subtree_control") != 0)
-		return (-1);
 	if (cfg->cg_mem_max != 0 || cfg->cg_mem_high != 0 ||
 	    cfg->cg_swap_max != 0) {
 		(void)cgroup_write(
@@ -5131,8 +5374,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	}
 
 	/* Create per-session cgroup. */
-	if (snprintf_safe(path, sizeof(path), SESSION_CGROUP_ROOT "/%s",
-	    cfg->name) != 0)
+	if (snprintf_safe(path, sizeof(path), "%s/%s", root, cfg->name) != 0)
 		return (-1);
 	/*
 	 * 0755, pinned past the umask: the dom0's F2 panel, the compositor
@@ -5148,8 +5390,8 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	/* Write resource limits. */
 	if (cfg->cg_mem_max != 0) {
 		if (snprintf_safe(path, sizeof(path),
-		    SESSION_CGROUP_ROOT "/%s/memory.max",
-		    cfg->name) != 0)
+		    "%s/%s/memory.max",
+		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%llu",
 		    (unsigned long long)cfg->cg_mem_max) != 0)
@@ -5160,8 +5402,8 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 
 	if (cfg->cg_mem_high != 0) {
 		if (snprintf_safe(path, sizeof(path),
-		    SESSION_CGROUP_ROOT "/%s/memory.high",
-		    cfg->name) != 0)
+		    "%s/%s/memory.high",
+		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%llu",
 		    (unsigned long long)cfg->cg_mem_high) != 0)
@@ -5172,8 +5414,8 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 
 	if (cfg->cg_swap_max != 0) {
 		if (snprintf_safe(path, sizeof(path),
-		    SESSION_CGROUP_ROOT "/%s/memory.swap.max",
-		    cfg->name) != 0)
+		    "%s/%s/memory.swap.max",
+		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%llu",
 		    (unsigned long long)cfg->cg_swap_max) != 0)
@@ -5184,8 +5426,8 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 
 	if (cfg->cg_pids_max != 0) {
 		if (snprintf_safe(path, sizeof(path),
-		    SESSION_CGROUP_ROOT "/%s/pids.max",
-		    cfg->name) != 0)
+		    "%s/%s/pids.max",
+		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%u",
 		    cfg->cg_pids_max) != 0)
@@ -5196,8 +5438,8 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 
 	if (cfg->cg_cpu_weight != 0) {
 		if (snprintf_safe(path, sizeof(path),
-		    SESSION_CGROUP_ROOT "/%s/cpu.weight",
-		    cfg->name) != 0)
+		    "%s/%s/cpu.weight",
+		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%u",
 		    cfg->cg_cpu_weight) != 0)
@@ -5213,8 +5455,8 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 */
 	if (cfg->cg_cpu_max != 0) {
 		if (snprintf_safe(path, sizeof(path),
-		    SESSION_CGROUP_ROOT "/%s/cpu.max",
-		    cfg->name) != 0)
+		    "%s/%s/cpu.max",
+		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%llu 100000",
 		    (unsigned long long)cfg->cg_cpu_max * 1000) != 0)
@@ -5225,7 +5467,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 
 	/* Move child into the cgroup. */
 	if (snprintf_safe(path, sizeof(path),
-	    SESSION_CGROUP_ROOT "/%s/cgroup.procs", cfg->name) != 0)
+	    "%s/%s/cgroup.procs", root, cfg->name) != 0)
 		return (-1);
 	if (snprintf_safe(value, sizeof(value), "%d",
 	    (int)child_pid) != 0)
@@ -5283,12 +5525,12 @@ session_launch(struct session_config *cfg)
 	 * A container's or a daemon's root, pinned and checked here, root,
 	 * before the fork (#open-rootfs-store): only root can change what was
 	 * checked, and the child uses this fd, never the path.  A VM never
-	 * pivots; an image session roots on its image.
+	 * pivots, nor a vmm-gfx; an image session roots on its image.
 	 */
-	if (cfg->kind != SESSION_KIND_VM && cfg->image == NULL &&
-	    (session_rootfs_pin(cfg->rootfs, SESSION_ROOTS_ROOT, &root, errbuf,
-	    sizeof(errbuf)) != 0 || session_rootfs_ok(root, cfg, errbuf,
-	    sizeof(errbuf)) != 0)) {
+	if (cfg->kind != SESSION_KIND_VM && cfg->kind != SESSION_KIND_GFX &&
+	    cfg->image == NULL && (session_rootfs_pin(cfg->rootfs,
+	    SESSION_ROOTS_ROOT, &root, errbuf, sizeof(errbuf)) != 0 ||
+	    session_rootfs_ok(root, cfg, errbuf, sizeof(errbuf)) != 0)) {
 		warnx("session %s: %s", cfg->name, errbuf);
 		if (root >= 0)
 			(void)close(root);
@@ -5310,9 +5552,11 @@ session_launch(struct session_config *cfg)
 	 *
 	 * SOCK_CLOEXEC ensures the compositor's end does not leak
 	 * into subsequent sessions.  The child clears CLOEXEC on
-	 * its end before execve.
+	 * its end before execve.  A vmm-gfx has no bus: it speaks only
+	 * to its VM, on -R.
 	 */
-	if (session_bus_pair(cfg, sv) != 0) {
+	sv[0] = sv[1] = -1;
+	if (cfg->kind != SESSION_KIND_GFX && session_bus_pair(cfg, sv) != 0) {
 		if (root >= 0)
 			(void)close(root);
 		return (-1);
@@ -5375,7 +5619,8 @@ session_launch(struct session_config *cfg)
 		if (cgroup_setup(cfg, pid) != 0) {
 			(void)close(sync_fd[1]);
 			(void)waitpid(pid, NULL, 0);
-			(void)session_cleanup(cfg->name);
+			(void)cgroup_remove(session_cgroup_root(cfg->kind),
+			    cfg->name);
 			close_bus_pair(sv);
 			return (-1);
 		}
@@ -5414,7 +5659,8 @@ session_launch(struct session_config *cfg)
 			if (nw != 1) {
 				(void)close(sync_fd[1]);
 				(void)waitpid(pid, NULL, 0);
-				(void)session_cleanup(cfg->name);
+				(void)cgroup_remove(
+				    session_cgroup_root(cfg->kind), cfg->name);
 				close_bus_pair(sv);
 				return (-1);
 			}
@@ -5556,74 +5802,14 @@ session_kill(pid_t pid, int grace_ms, int timeout_ms, int *statusp)
 	return (0);
 }
 
-/* cgroup.kill is asynchronous: how long rmdir may wait for it. */
-#define CGROUP_RMDIR_TRIES	50
-#define CGROUP_RMDIR_STEP_MS	10
-
 int
 session_cleanup(const char *name)
 {
-	char	path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
-	int	i;
+	return (cgroup_remove(SESSION_CGROUP_ROOT, name));
+}
 
-	if (name == NULL || name[0] == '\0')
-		return (-1);
-
-	if (strlen(name) >= SESSION_NAME_MAX)
-		return (-1);
-
-	if (validate_session_name(name) != 0)
-		return (-1);
-
-	if (snprintf_safe(path, sizeof(path), SESSION_CGROUP_ROOT "/%s",
-	    name) != 0)
-		return (-1);
-
-	/*
-	 * The most tasks -- threads, each -- it held at once, said before
-	 * the group goes: what its pids.max must allow.  A kernel with no
-	 * pids.peak, or no group, says nothing.
-	 */
-	if (snprintf_safe(kpath, sizeof(kpath),
-	    SESSION_CGROUP_ROOT "/%s/pids.peak", name) != 0)
-		return (-1);
-	if ((i = open(kpath, O_RDONLY | O_CLOEXEC)) >= 0) {
-		char	peak[32];
-		ssize_t	n = read(i, peak, sizeof(peak) - 1);
-
-		(void)close(i);
-		if (n > 0) {
-			peak[n] = '\0';
-			peak[strcspn(peak, "\n")] = '\0';
-			warnx("session %s: pids.peak %s", name, peak);
-		}
-	}
-
-	/*
-	 * Whatever the session left running goes first: cgroup.kill
-	 * takes every process in the group, so a namespace that
-	 * outlived its host pid dies here.  The write can fail two
-	 * ways that look alike — no cgroup directory at all, or a
-	 * kernel too old for cgroup.kill — so no early return on
-	 * ENOENT: the rmdir below is the arbiter, and rmdir of a
-	 * missing directory already reports clean.
-	 */
-	if (snprintf_safe(kpath, sizeof(kpath),
-	    SESSION_CGROUP_ROOT "/%s/cgroup.kill", name) != 0)
-		return (-1);
-	(void)cgroup_write(kpath, "1");
-
-	/*
-	 * Remove the per-session cgroup directory.  The kill above is
-	 * asynchronous; EBUSY means the group is still emptying, so
-	 * give it a bounded moment.
-	 */
-	for (i = 0; i < CGROUP_RMDIR_TRIES; i++) {
-		if (rmdir(path) == 0 || errno == ENOENT)
-			return (0);
-		if (errno != EBUSY)
-			return (-1);
-		(void)poll(NULL, 0, CGROUP_RMDIR_STEP_MS);
-	}
-	return (-1);
+int
+session_gfx_cleanup(const char *name)
+{
+	return (cgroup_remove(SESSION_CGROUP_GFX_ROOT, name));
 }

@@ -49,6 +49,18 @@
 #define NET_TRUNK_UID		(SESSION_UID_FLOOR - 2U)
 
 /*
+ * The uids of the VMs' vmm-gfx processes (doc/design-vmm-gfx.md, decision
+ * 16): one for each of the monitor's slots, below the floor and the
+ * trunk's and the DHCP engine's, so no session's config can name one and
+ * no VM's vmm-gfx shares one with its VMM or with another VM's.
+ */
+#define SESSION_GFX_UID_BASE	(SESSION_UID_FLOOR - 64U)
+#define SESSION_GFX_UIDS	32U
+#define SESSION_GFX_UID(slot)	(SESSION_GFX_UID_BASE + (unsigned)(slot))
+_Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS < NET_TRUNK_UID - 1U,
+    "vmm-gfx's uids are below the trunk's and the DHCP engine's");
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

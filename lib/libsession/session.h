@@ -99,6 +99,14 @@ session_net_vm_nic(int net)
 #define SESSION_KIND_DAEMON	0
 #define SESSION_KIND_VM		1
 #define SESSION_KIND_CONTAINER	2
+/*
+ * A VM's vmm-gfx (doc/design-vmm-gfx.md): the monitor's alone, never a
+ * config's or the wire's.  A VM's jail -- its namespaces, no PID 1 --
+ * with the display GPU's render node and a sysfs subset in its empty
+ * root (setup_gfx_root), its own uid below the floor, an empty
+ * environment, and its cgroup under SESSION_CGROUP_GFX_ROOT.
+ */
+#define SESSION_KIND_GFX	3
 
 /*
  * Session class (the tier).  Default is an ordinary session; a template
@@ -300,15 +308,20 @@ int	session_store_stamp(int dirfd);
 #define SESSION_VCPUS_MAX		64
 #define SESSION_VCPUS_DEFAULT_MAX	8
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	34
-#define SESSION_ARGBUF_MAX	192
-/* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
- * the trunk's uplink, /dev/kvm, and a VMM's own binary (child_exec). */
-#define SESSION_KEEP_MAX	9
+#define SESSION_ARGV_MAX	38
+#define SESSION_ARGBUF_MAX	224
+/*
+ * Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
+ * the trunk's uplink, /dev/kvm, a 3D path's socket to vmm-gfx and its
+ * end pipe, and a VMM's own binary (child_exec).
+ */
+#define SESSION_KEEP_MAX	11
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
 #define SESSION_CGROUP_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm"
+/* A VM's vmm-gfx's, beside the sessions', so its limits are its own. */
+#define SESSION_CGROUP_GFX_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm-gfx"
 #define SESSION_CPU_WEIGHT_MAX	10000
 #define SESSION_CPU_MAX_PCT	10000	/* cpu.max ceiling: 100 CPUs */
 
@@ -433,6 +446,22 @@ struct session_config {
 	 * choice (the none driver gives "none"); "": no device.
 	 */
 	const char		*vm_gpu;
+	/*
+	 * A 3D path's (doc/design-vmm-gfx.md), the monitor's: the socket
+	 * between a VM and its vmm-gfx, a VM's end or vmm-gfx's own (-R);
+	 * a VM's end pipe, its write end (-E).  0 none.
+	 */
+	int			 gfx_fd;
+	int			 gfx_end;
+	/*
+	 * A vmm-gfx's root: the display GPU's render node, its path and its
+	 * minor, bound at /dev/dri/renderD<minor>; the sysfs its subset is
+	 * copied from (sys_gfx_subset).  /dev/dri/renderD<minor> and /sys,
+	 * or a test's fakes.
+	 */
+	const char		*gfx_node;
+	int			 gfx_minor;
+	const char		*gfx_sys;
 	char			 kernel_hash[SESSION_HASH_MAX];
 	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */
@@ -831,8 +860,8 @@ extern int	session_allow_host_rootfs;
 
 /*
  * The descriptors the exec'd program inherits, into keep of
- * SESSION_KEEP_MAX: the bus, then a VM's open files.  Returns the
- * count.
+ * SESSION_KEEP_MAX: the bus, then a VM's open files, and a 3D path's
+ * socket and end pipe.  Returns the count.
  */
 int	session_bus_fds(const struct session_config *cfg, int *keep);
 /*
@@ -853,9 +882,10 @@ int	session_kind_gpu(int kind);
 /*
  * The bus-mode argv: daemon_path -f <bus>, then for a VM each open
  * file on its descriptor, the kernel and initramfs each with the
- * digest the launcher expects.  argv takes SESSION_ARGV_MAX pointers,
- * the numbers among them into buf of SESSION_ARGBUF_MAX bytes; both
- * are the caller's.  Returns 0, or -1 when they do not fit.
+ * digest the launcher expects; for a vmm-gfx, -G, -R and -n alone.
+ * argv takes SESSION_ARGV_MAX pointers, the numbers among them into buf
+ * of SESSION_ARGBUF_MAX bytes; both are the caller's.  Returns 0, or -1
+ * when they do not fit.
  */
 int	session_bus_argv(const struct session_config *cfg, char **argv,
 	    char *buf, size_t len);
@@ -906,5 +936,9 @@ int	session_kill(pid_t pid, int grace_ms, int timeout_ms, int *statusp);
  * Harmless if no cgroup was created (returns 0).
  */
 int	session_cleanup(const char *name);
+/* The same for the vmm-gfx of the VM name, under SESSION_CGROUP_GFX_ROOT. */
+int	session_gfx_cleanup(const char *name);
+/* The cgroup root a session of kind is under: the sessions', or vmm-gfx's. */
+const char	*session_cgroup_root(int kind);
 
 #endif /* _SESSION_H_ */

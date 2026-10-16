@@ -112,8 +112,6 @@ _Static_assert((GFX_BLOB_HASH & (GFX_BLOB_HASH - 1)) == 0,
     "the blob table is not a power of two");
 _Static_assert(GFX_TOMB_MAX > VGW_HOLD_MAX,
     "a full tombstone table must hold some old enough to go");
-_Static_assert(GFX_FD_SLACK == 64 + 4 * VGW_CTX_MAX,
-    "GFX_FD_SLACK is four descriptors a context");
 _Static_assert(VGW_CTX_MAX % 64 == 0, "a blob's imports are 64-bit words");
 
 /* What the server counted; said in its last line. */

@@ -33,8 +33,11 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/kernel_blob.h"
+#include "lib/libsession/mon_gfx.h"
+#include "lib/libsession/sysfs.h"
 #include "lib/libdigest/sha256.h"
 #include "vmm/vmm_exit.h"
+#include "vmm/vgpu_wire.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -2484,12 +2487,17 @@ test_bus_argv(void)
 	cfg.share = 1;
 	cfg.share_fd = 11;
 	cfg.kvm_fd = 12;
+	cfg.gfx_fd = 13;
+	cfg.gfx_end = 14;
 	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 1,
-	    "bus fds: the bus, three files, /dev/kvm, a share, a NIC and an "
-	    "uplink fill the set but the binary's place");
+	    "bus fds: the bus, three files, /dev/kvm, a socket to vmm-gfx "
+	    "and an end pipe, a share, a NIC and an uplink fill the set but "
+	    "the binary's place");
 	cfg.share = 0;
 	cfg.share_fd = 0;
 	cfg.kvm_fd = 0;
+	cfg.gfx_fd = 0;
+	cfg.gfx_end = 0;
 
 	/* An uplink is the trunk's alone: a switch vm is given none. */
 	cfg.net = SESSION_NET_SWITCH;
@@ -2516,14 +2524,17 @@ test_bus_argv(void)
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[13], "-M") == 0 && strcmp(argv[15], "-n") == 0,
 	    "bus argv: no GPU device asked for (\"\"): no -G");
-	cfg.vm_gpu = "none";
+	cfg.vm_gpu = "venus";
+	cfg.gfx_fd = 13;
+	cfg.gfx_end = 14;
 	cfg.share = 1;
 	cfg.share_fd = 11;
 	(void)strlcpy(cfg.share_peers, "ab:500001", sizeof(cfg.share_peers));
 	cfg.vm_ram = 1ULL << 30;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    strcmp(argv[31], "-c") == 0 && argv[33] == NULL &&
-	    SESSION_ARGV_MAX == 34,
+	    strcmp(argv[17], "-R") == 0 && strcmp(argv[19], "-E") == 0 &&
+	    strcmp(argv[35], "-c") == 0 && argv[37] == NULL &&
+	    SESSION_ARGV_MAX == 38,
 	    "bus argv: every argument of a VM at once fills the argv");
 	cfg.share = 0;
 	cfg.net = SESSION_NET_TRUNK;
@@ -2532,6 +2543,7 @@ test_bus_argv(void)
 	    "bus argv: the trunk is given no GPU device, -G or not");
 	cfg.net = SESSION_NET_SWITCH;
 	cfg.vm_gpu = NULL;
+	cfg.gfx_fd = cfg.gfx_end = 0;
 	cfg.share = 0;
 	cfg.share_fd = 0;
 	cfg.share_peers[0] = '\0';
@@ -2560,25 +2572,38 @@ test_bus_argv(void)
 }
 
 /*
- * A VM's GPU device path, for each pick of the tree: "none", until
- * vmm-gfx serves the shared paths and a VM is given its whole GPU; for
- * each pick not given, the monitor's line and ALERT_GPU_NOT_GIVEN; for
- * none, neither.
+ * A VM's GPU device path, for each pick of the tree and either word of
+ * GPU_SHARED_ON: native context and Venus their path and no alert when
+ * the shared paths are on, else -G none, the monitor's line and
+ * ALERT_GPU_SHARED_OFF; the whole GPU and anything else -G none and
+ * ALERT_GPU_NOT_GIVEN; none neither.
  */
 static void
 test_vm_gpu_path(void)
 {
 	static const struct {
 		uint8_t		 path;
+		int		 shared;
+		const char	*want;
+		uint32_t	 code;
 		const char	*line;
 	} c[] = {
-		{ GPU_NONE, "" },
-		{ GPU_NCTX, "gpu: vm1: native context needs vmm-gfx; no GPU "
-		    "given" },
-		{ GPU_VENUS, "gpu: vm1: Venus needs vmm-gfx; no GPU given" },
-		{ GPU_VFIO, "gpu: vm1: the whole GPU is not given to a VM; no "
-		    "GPU given" },
-		{ 0x40, "gpu: vm1: path 0x40 unknown; no GPU given" },
+		{ GPU_NONE, 0, "none", 0, "" },
+		{ GPU_NONE, 1, "none", 0, "" },
+		{ GPU_NCTX, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: native "
+		    "context stays off until hang blame; no GPU given" },
+		{ GPU_VENUS, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: Venus "
+		    "stays off until hang blame; no GPU given" },
+		{ GPU_NCTX, 1, "nctx", 0, "" },
+		{ GPU_VENUS, 1, "venus", 0, "" },
+		{ GPU_VFIO, 0, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
+		    "whole GPU is not given to a VM; no GPU given" },
+		{ GPU_VFIO, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
+		    "whole GPU is not given to a VM; no GPU given" },
+		{ GPU_SRIOV, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: "
+		    "SR-IOV is not given to a VM; no GPU given" },
+		{ 0x40, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: path 0x40 "
+		    "unknown; no GPU given" },
 	};
 	struct gpu_pick	 pick;
 	const char	*path;
@@ -2592,18 +2617,21 @@ test_vm_gpu_path(void)
 		memset(&pick, 0, sizeof(pick));
 		pick.path = c[i].path;
 		path = NULL;
-		code = gpu_vmm_path(&pick, "vm1", &path, line, sizeof(line));
-		if (path == NULL || strcmp(path, "none") != 0 ||
-		    strcmp(line, c[i].line) != 0 ||
-		    code != (c[i].path == GPU_NONE ? 0 : ALERT_GPU_NOT_GIVEN)) {
-			printf("  pick %#x: path %s code %#x line \"%s\"\n",
-			    (unsigned)c[i].path, path != NULL ? path : "NULL",
-			    (unsigned)code, line);
+		code = gpu_vmm_path(&pick, "vm1", c[i].shared, &path, line,
+		    sizeof(line));
+		if (path == NULL || strcmp(path, c[i].want) != 0 ||
+		    strcmp(line, c[i].line) != 0 || code != c[i].code) {
+			printf("  pick %#x shared %d: path %s code %#x line "
+			    "\"%s\"\n", (unsigned)c[i].path, c[i].shared,
+			    path != NULL ? path : "NULL", (unsigned)code, line);
 			ok = 0;
 		}
 	}
-	ASSERT(ok, "vm gpu: each pick: -G none; a pick not given its line "
-	    "and ALERT_GPU_NOT_GIVEN, none neither");
+	ASSERT(ok, "vm gpu: a shared pick its path when on, else -G none and "
+	    "ALERT_GPU_SHARED_OFF; the whole GPU -G none and "
+	    "ALERT_GPU_NOT_GIVEN; none neither");
+	ASSERT(GPU_SHARED_ON == 0, "vm gpu: the shared paths are off until "
+	    "hang blame");
 	tests_passed++;
 	printf("PASS: a VM's GPU device path for each pick\n");
 }
@@ -6632,6 +6660,577 @@ test_vm_files_kvm(void)
 }
 
 /*
+ * A fake sysfs under root for render node 128 of a GPU at 0000:00:02.0,
+ * as the kernel lays it out, with what the subset must leave behind: the
+ * device's config and its card0 with a metrics directory, another node,
+ * /sys/kernel, /sys/firmware and /sys/module.  0, or -1.
+ */
+#define GFX_PCI		"devices/pci0000:00/0000:00:02.0"
+static int
+fake_gfx_sys(const char *root)
+{
+	static const char *const	dirs[] = {
+		"dev", "dev/char", "devices", "devices/pci0000:00", GFX_PCI,
+		GFX_PCI "/drm", GFX_PCI "/drm/renderD128", GFX_PCI "/drm/card0",
+		GFX_PCI "/drm/card0/metrics", "kernel", "firmware", "module",
+		"bus", "bus/pci"
+	};
+	static const char *const	files[] = {
+		GFX_PCI "/uevent", "DRIVER=i915\nPCI_SLOT_NAME=0000:00:02.0\n",
+		GFX_PCI "/vendor", "0x8086\n",
+		GFX_PCI "/device", "0x7d55\n",
+		GFX_PCI "/subsystem_vendor", "0x1028\n",
+		GFX_PCI "/subsystem_device", "0x0cc1\n",
+		GFX_PCI "/revision", "0x08\n",
+		GFX_PCI "/config", "config space\n",
+		GFX_PCI "/drm/renderD128/uevent",
+		"MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\n",
+		GFX_PCI "/drm/card0/metrics/id", "1\n",
+		"kernel/x", "x\n",
+	};
+	static const char *const	links[] = {
+		"dev/char/226:128", "../../" GFX_PCI "/drm/renderD128",
+		"dev/char/226:0", "../../" GFX_PCI "/drm/card0",
+		GFX_PCI "/subsystem", "../../../bus/pci",
+		GFX_PCI "/drm/renderD128/device", "../../../0000:00:02.0",
+	};
+	char	p[PATH_MAX];
+	size_t	i;
+	int	fd, ok;
+
+	if (mkdir(root, 0755) != 0)
+		return (-1);
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+		if (snprintf(p, sizeof(p), "%s/%s", root, dirs[i]) >=
+		    (int)sizeof(p) || mkdir(p, 0755) != 0)
+			return (-1);
+	for (i = 0; i < sizeof(files) / sizeof(files[0]); i += 2) {
+		if (snprintf(p, sizeof(p), "%s/%s", root, files[i]) >=
+		    (int)sizeof(p) || (fd = open(p, O_WRONLY | O_CREAT |
+		    O_EXCL | O_CLOEXEC, 0444)) < 0)
+			return (-1);
+		ok = write(fd, files[i + 1], strlen(files[i + 1])) ==
+		    (ssize_t)strlen(files[i + 1]);
+		(void)close(fd);
+		if (!ok)
+			return (-1);
+	}
+	for (i = 0; i < sizeof(links) / sizeof(links[0]); i += 2)
+		if (snprintf(p, sizeof(p), "%s/%s", root, links[i]) >=
+		    (int)sizeof(p) || symlink(links[i + 1], p) != 0)
+			return (-1);
+	return (0);
+}
+
+/* What the subset of the fake holds, as gfxjail_probe lists it at /sys. */
+static const char *const	gfx_subset_names[] = {
+	"d /sys/dev",
+	"d /sys/dev/char",
+	"l /sys/dev/char/226:128 -> ../../" GFX_PCI "/drm/renderD128",
+	"d /sys/devices",
+	"d /sys/devices/pci0000:00",
+	"d /sys/" GFX_PCI,
+	"f /sys/" GFX_PCI "/uevent",
+	"f /sys/" GFX_PCI "/vendor",
+	"f /sys/" GFX_PCI "/device",
+	"f /sys/" GFX_PCI "/subsystem_vendor",
+	"f /sys/" GFX_PCI "/subsystem_device",
+	"f /sys/" GFX_PCI "/revision",
+	"l /sys/" GFX_PCI "/subsystem -> ../../../bus/pci",
+	"d /sys/" GFX_PCI "/drm",
+	"d /sys/" GFX_PCI "/drm/renderD128",
+	"f /sys/" GFX_PCI "/drm/renderD128/uevent",
+	"l /sys/" GFX_PCI "/drm/renderD128/device -> ../../../0000:00:02.0",
+};
+
+/* rm -r of a test's own scratch tree, no link followed. */
+static void
+gfx_rmtree(const char *path)
+{
+	struct dirent	*de;
+	struct stat	 st;
+	DIR		*d;
+	char		 p[PATH_MAX];
+
+	if (lstat(path, &st) != 0)
+		return;
+	if (S_ISDIR(st.st_mode) && (d = opendir(path)) != NULL) {
+		while ((de = readdir(d)) != NULL)
+			if (strcmp(de->d_name, ".") != 0 &&
+			    strcmp(de->d_name, "..") != 0 &&
+			    snprintf(p, sizeof(p), "%s/%s", path,
+			    de->d_name) < (int)sizeof(p))
+				gfx_rmtree(p);
+		(void)closedir(d);
+		(void)rmdir(path);
+	} else
+		(void)unlink(path);
+}
+
+/*
+ * The sysfs subset (sys_gfx_subset) of a fake sysfs: each name the list
+ * holds, the files' bytes the same, and nothing else -- no config, no
+ * card0 or its metrics, no other node, no kernel, firmware or module.  A
+ * node link that climbs out, a device link that names another device,
+ * and a node that is not there: refused.
+ */
+static void
+test_gfx_subset(void)
+{
+	char		 tmp[] = "/tmp/gfxsub.XXXXXX", sys[64], out[64];
+	char		 p[PATH_MAX], err[256], b[64];
+	char		 nm[256];
+	const char	*n;
+	struct stat	 st;
+	size_t		 i, count = 0;
+	int		 dir, ok = 1, fd;
+	ssize_t		 r;
+	FILE		*f;
+
+	TEST(gfx_subset);
+	if (mkdtemp(tmp) == NULL)
+		FAIL("mkdtemp");
+	(void)snprintf(sys, sizeof(sys), "%s/sys", tmp);
+	(void)snprintf(out, sizeof(out), "%s/out", tmp);
+	if (fake_gfx_sys(sys) != 0 || mkdir(out, 0755) != 0 ||
+	    (dir = open(out, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		gfx_rmtree(tmp);
+		FAIL("the fake sysfs");
+	}
+	if (sys_gfx_subset(sys, 128, dir, err, sizeof(err)) != 0) {
+		printf("(%s) ", err);
+		ok = 0;
+	}
+	for (i = 0; ok && i < sizeof(gfx_subset_names) /
+	    sizeof(gfx_subset_names[0]); i++) {
+		/* The name alone: no "x /sys/" before it, no " -> " after. */
+		(void)strlcpy(nm, gfx_subset_names[i] + 7, sizeof(nm));
+		nm[strcspn(nm, " ")] = '\0';
+		n = nm;
+		if (fstatat(dir, n, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    (gfx_subset_names[i][0] == 'd') != S_ISDIR(st.st_mode) ||
+		    (gfx_subset_names[i][0] == 'l') != S_ISLNK(st.st_mode)) {
+			printf("(%s) ", gfx_subset_names[i]);
+			ok = 0;
+		}
+		if (ok && gfx_subset_names[i][0] == 'f') {
+			(void)snprintf(p, sizeof(p), "%s/%s", sys, n);
+			fd = openat(dir, n, O_RDONLY | O_CLOEXEC);
+			r = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
+			if (fd >= 0)
+				(void)close(fd);
+			b[r > 0 ? r : 0] = '\0';
+			ok = (f = fopen(p, "r")) != NULL &&
+			    fgets(p, sizeof(p), f) != NULL &&
+			    strncmp(b, p, strlen(p)) == 0 &&
+			    (st.st_mode & 07777) == 0444;
+			if (f != NULL)
+				(void)fclose(f);
+		}
+	}
+	/* Nothing else: every name under out is one of the list's. */
+	(void)snprintf(p, sizeof(p), "find %s | wc -l", out);
+	if (ok && (f = popen(p, "r")) != NULL) {
+		if (fscanf(f, "%zu", &count) != 1)
+			count = 0;
+		(void)pclose(f);
+	}
+	ok = ok && count == sizeof(gfx_subset_names) /
+	    sizeof(gfx_subset_names[0]) + 1;
+	(void)close(dir);
+	gfx_rmtree(out);
+
+	/* A node link that climbs out of devices/: refused, nothing made. */
+	(void)snprintf(p, sizeof(p), "%s/dev/char/226:129", sys);
+	(void)symlink("../../devices/../kernel/drm/renderD129", p);
+	(void)mkdir(out, 0755);
+	dir = open(out, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ok = ok && dir >= 0 && sys_gfx_subset(sys, 129, dir, err,
+	    sizeof(err)) == -1 && strstr(err, "not a render node") != NULL &&
+	    sys_gfx_subset(sys, 130, dir, err, sizeof(err)) == -1 &&
+	    strstr(err, "no render node 130") != NULL;
+	/* A device link naming another device. */
+	(void)snprintf(p, sizeof(p), "%s/" GFX_PCI "/drm/renderD128/device",
+	    sys);
+	(void)unlink(p);
+	(void)symlink("../../../0000:00:03.0", p);
+	ok = ok && sys_gfx_subset(sys, 128, dir, err, sizeof(err)) == -1;
+	if (dir >= 0)
+		(void)close(dir);
+	gfx_rmtree(tmp);
+	ASSERT(ok, "the subset: libdrm's names, their bytes, nothing else; "
+	    "a link out, another device, no node refused");
+	PASS();
+}
+
+/*
+ * A VM's vmm-gfx's config (mon_gfx_config): its argv -G, -R and -n
+ * alone, no bus; its uid for each slot 0 to 31, kept below the floor and
+ * the trunk's, gid the same, and none for a slot past them; its cgroup
+ * under scrotwm-gfx by the VM's name; memory.max the VM's guest RAM, its
+ * own or the default; cpu.max and cpu.weight the VM's.  And the VM's
+ * own argv with its socket and end pipe after -G, kept across the exec.
+ */
+static void
+test_gfx_config(void)
+{
+	struct session_config	 vm, g;
+	struct mon_gfx_gpu	 gpu = { "/x/vmm-gfx", "/dev/dri/renderD128",
+				    128, "/sys" };
+	char			*argv[SESSION_ARGV_MAX];
+	char			 buf[SESSION_ARGBUF_MAX], err[256];
+	int			 keep[SESSION_KEEP_MAX], slot, i, ok = 1, n;
+
+	TEST(gfx_config);
+	default_config(&vm);
+	vm.name = "vm1";
+	vm.rootfs = "/";
+	vm.kind = SESSION_KIND_VM;
+	vm.vm_gpu = "venus";
+	vm.cg_cpu_max = 250;
+	vm.cg_cpu_weight = 300;
+	for (slot = 0; slot < 32 && ok; slot++) {
+		if (mon_gfx_config(&g, &vm, slot, &gpu, 7, err,
+		    sizeof(err)) != 0) {
+			printf("(slot %d: %s) ", slot, err);
+			ok = 0;
+			break;
+		}
+		ok = g.kind == SESSION_KIND_GFX &&
+		    g.session_uid == SESSION_UID_FLOOR - 64 + (uid_t)slot &&
+		    g.run_uid == g.session_uid && g.run_gid == g.session_uid &&
+		    g.session_uid < NET_TRUNK_UID - 1 && g.gpu &&
+		    g.argv == NULL && g.nenvp == 0 && g.bus_fd == -1;
+	}
+	ASSERT(ok, "gfx config: a uid for each slot, below the floor and the "
+	    "trunk's, gid the same, the node's group, no bus");
+	ASSERT(mon_gfx_config(&g, &vm, 32, &gpu, 7, err, sizeof(err)) == -1 &&
+	    mon_gfx_config(&g, &vm, -1, &gpu, 7, err, sizeof(err)) == -1,
+	    "gfx config: no uid past the slots");
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, err, sizeof(err)) == 0 &&
+	    session_bus_argv(&g, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[0], "/x/vmm-gfx") == 0 &&
+	    strcmp(argv[1], "-G") == 0 && strcmp(argv[2], "venus") == 0 &&
+	    strcmp(argv[3], "-R") == 0 && strcmp(argv[4], "7") == 0 &&
+	    strcmp(argv[5], "-n") == 0 && strcmp(argv[6], "vm1") == 0 &&
+	    argv[7] == NULL, "gfx config: argv -G venus -R 7 -n vm1, no more");
+	n = session_bus_fds(&g, keep);
+	ASSERT(n == 1 && keep[0] == 7, "gfx config: it keeps its socket end "
+	    "alone");
+	ASSERT(strcmp(session_cgroup_root(g.kind),
+	    "/sys/fs/cgroup/scrotwm-gfx") == 0 && strcmp(g.name, "vm1") == 0 &&
+	    strcmp(session_cgroup_root(SESSION_KIND_VM),
+	    "/sys/fs/cgroup/scrotwm") == 0,
+	    "gfx config: its cgroup scrotwm-gfx/vm1, beside the sessions'");
+	ASSERT(g.cg_mem_max == SESSION_VM_RAM_DEFAULT &&
+	    g.cg_cpu_max == 250 && g.cg_cpu_weight == 300 &&
+	    g.cg_pids_max == 0, "gfx config: memory.max the default RAM, the "
+	    "VM's cpu.max and cpu.weight");
+	vm.vm_ram = 2ULL << 30;
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, err, sizeof(err)) == 0 &&
+	    g.cg_mem_max == 2ULL << 30, "gfx config: memory.max the VM's RAM");
+
+	/* What the validator refuses of a vmm-gfx, and of others. */
+	{
+		struct session_config	b;
+
+		b = g;
+		b.vm_gpu = "none";
+		ok = session_config_validate(&b, err, sizeof(err)) == -1;
+		b = g;
+		b.nenvp = 1;
+		b.envp[0] = "X=1";
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		b = g;
+		b.session_uid = b.run_uid = b.run_gid = SESSION_UID_FLOOR;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		b = g;
+		b.gfx_minor = 64;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		b = g;
+		b.gfx_fd = 0;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		b = g;
+		b.net = SESSION_NET_LOOPBACK;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		b = vm;
+		b.gfx_end = 9;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		default_config(&b);
+		b.kind = SESSION_KIND_CONTAINER;
+		b.gfx_fd = 9;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+	}
+	ASSERT(ok, "gfx config: no other path, environment, uid, node, "
+	    "network; no socket on a container, no end pipe alone");
+
+	/* The VM: -R and -E after -G, both kept. */
+	vm.vm_gpu = "nctx";
+	vm.gfx_fd = 9;
+	vm.gfx_end = 10;
+	vm.bus_fd = -1;
+	ASSERT(session_bus_argv(&vm, argv, buf, sizeof(buf)) == 0,
+	    "gfx config: the VM's argv");
+	for (i = 0, ok = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-G") == 0 && argv[i + 1] != NULL &&
+		    strcmp(argv[i + 1], "nctx") == 0 && argv[i + 2] != NULL &&
+		    strcmp(argv[i + 2], "-R") == 0 &&
+		    strcmp(argv[i + 3], "9") == 0 &&
+		    strcmp(argv[i + 4], "-E") == 0 &&
+		    strcmp(argv[i + 5], "10") == 0)
+			ok = 1;
+	n = session_bus_fds(&vm, keep);
+	ASSERT(ok && n == 2 && keep[0] == 9 && keep[1] == 10,
+	    "gfx config: the VM's -G nctx -R 9 -E 10, both kept");
+	PASS();
+}
+
+/*
+ * A vmm-gfx whose cgroup setup fails: its unwind removes the group it
+ * made, under scrotwm-gfx, and never the sessions' group of the same
+ * name.  The group is made first with a controller on for its children,
+ * so the kernel refuses the move of a process into it (EBUSY) after the
+ * limits are written.
+ */
+static void
+test_gfx_cgroup_unwind(void)
+{
+	struct session_config	 vm, cfg;
+	struct mon_gfx_gpu	 gpu = { "/x/vmm-gfx", "/dev/dri/renderD128",
+				    128, "/sys" };
+	char			 err[256], p[PATH_MAX];
+	const char		*why = NULL;
+	pid_t			 pid;
+	int			 sv[2] = { -1, -1 };
+
+	TEST(gfx_cgroup_unwind);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	(void)session_cleanup("gfxunwind");
+	(void)session_gfx_cleanup("gfxunwind");
+	default_config(&vm);
+	vm.name = "gfxunwind";
+	vm.kind = SESSION_KIND_VM;
+	vm.vm_gpu = "venus";
+	vm.vm_ram = 1ULL << 30;
+	(void)snprintf(p, sizeof(p), "%s/gfxunwind/cgroup.subtree_control",
+	    SESSION_CGROUP_GFX_ROOT);
+	if ((mkdir(SESSION_CGROUP_ROOT, 0755) != 0 && errno != EEXIST) ||
+	    mkdir(SESSION_CGROUP_ROOT "/gfxunwind", 0755) != 0 ||
+	    (mkdir(SESSION_CGROUP_GFX_ROOT, 0755) != 0 && errno != EEXIST) ||
+	    (write_file(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+	    "+memory", 0644), write_file(SESSION_CGROUP_GFX_ROOT
+	    "/cgroup.subtree_control", "+memory", 0644)) != 0 ||
+	    mkdir(SESSION_CGROUP_GFX_ROOT "/gfxunwind", 0755) != 0 ||
+	    write_file(p, "+memory", 0644) != 0)
+		why = "the two groups";
+	else if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
+	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], err, sizeof(err)) != 0)
+		why = "the config";
+	else if ((pid = session_launch(&cfg)) != -1) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, NULL, 0);
+		why = "the launch fails";
+	} else if (access(SESSION_CGROUP_GFX_ROOT "/gfxunwind", F_OK) == 0)
+		why = "its group under scrotwm-gfx removed";
+	else if (access(SESSION_CGROUP_ROOT "/gfxunwind", F_OK) != 0)
+		why = "the sessions' group of its name left alone";
+	if (sv[0] != -1)
+		(void)close(sv[0]);
+	if (sv[1] != -1)
+		(void)close(sv[1]);
+	(void)session_cleanup("gfxunwind");
+	(void)session_gfx_cleanup("gfxunwind");
+	if (why != NULL)
+		FAIL(why);
+	PASS();
+}
+
+/*
+ * A vmm-gfx's jail from inside: SESSION_KIND_GFX launched on a fake
+ * render node and a fake sysfs, its daemon gfxjail_probe, which reports
+ * on -R.  Its root holds exactly /dev/dri/renderD<N> -- no card*, no
+ * udmabuf, no dma_heap -- and the sysfs subset at /sys, no kernel,
+ * firmware, module or metrics directory, and no /proc; each read-only,
+ * the node's own mount nosuid and noexec too.
+ * Its environment empty, its uid and gid the slot's, its descriptor
+ * limit GFX_NOFILE, nothing open but stdio and -R.
+ */
+static void
+test_gfx_jail(void)
+{
+	struct session_config	 vm, cfg;
+	struct mon_gfx_gpu	 gpu;
+	char			 tmp[] = "/tmp/gfxjail.XXXXXX";
+	char			 helper[PATH_MAX];
+	char			 dev[64], sys[64], node[96], pub[96];
+	char			 p[PATH_MAX], err[256];
+	char			 buf[8192], want[256];
+	const char		*why = NULL, *dfiles[] = { "dri/card0",
+				    "udmabuf", "dma_heap/system" };
+	struct pollfd		 pfd;
+	size_t			 off = 0, i, lines = 0;
+	ssize_t			 n;
+	pid_t			 pid = -1;
+	int			 sv[2] = { -1, -1 }, fd, in, o, status;
+	char			*l, *nl;
+
+	TEST(gfx_jail);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	n = readlink("/proc/self/exe", helper, sizeof(helper) - 1);
+	ASSERT(n > 0, "readlink self");
+	helper[n] = '\0';
+	*strrchr(helper, '/') = '\0';
+	ASSERT(strlcat(helper, "/gfxjail_probe", sizeof(helper)) <
+	    sizeof(helper), "probe path");
+	if (access(helper, X_OK) != 0)
+		SKIP("gfxjail_probe not built");
+	if (mkdtemp(tmp) == NULL || chmod(tmp, 0755) != 0)
+		FAIL("mkdtemp");
+	(void)snprintf(dev, sizeof(dev), "%s/dev", tmp);
+	(void)snprintf(sys, sizeof(sys), "%s/sys", tmp);
+	(void)snprintf(node, sizeof(node), "%s/dri/renderD128", dev);
+	(void)snprintf(pub, sizeof(pub), "%s/gfxjail_probe", tmp);
+	(void)session_gfx_cleanup("gfxjail");
+
+	/* The fake /dev: the node, and what must stay out of the root. */
+	(void)snprintf(p, sizeof(p), "%s/dri", dev);
+	if (mkdir(dev, 0755) != 0 || mkdir(p, 0755) != 0 ||
+	    (snprintf(p, sizeof(p), "%s/dma_heap", dev), mkdir(p, 0755)) != 0 ||
+	    fake_gfx_sys(sys) != 0) {
+		why = "the fake trees";
+		goto out;
+	}
+	for (i = 0; i <= sizeof(dfiles) / sizeof(dfiles[0]); i++) {
+		if (i < sizeof(dfiles) / sizeof(dfiles[0]))
+			(void)snprintf(p, sizeof(p), "%s/%s", dev, dfiles[i]);
+		else
+			(void)strlcpy(p, node, sizeof(p));
+		if ((fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0666)) < 0) {
+			why = "the fake /dev";
+			goto out;
+		}
+		(void)close(fd);
+	}
+	/* The probe, a copy the slot's uid can run. */
+	if ((in = open(helper, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    (o = open(pub, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0755)) < 0) {
+		why = "copy the probe";
+		goto out;
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		if (write(o, buf, (size_t)n) != n)
+			break;
+	(void)close(in);
+	(void)close(o);
+
+	default_config(&vm);
+	vm.name = "gfxjail";
+	vm.kind = SESSION_KIND_VM;
+	vm.vm_gpu = "venus";
+	vm.vm_ram = 1ULL << 30;
+	gpu.daemon = pub;
+	gpu.node = node;
+	gpu.minor = 128;
+	gpu.sys = sys;
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
+	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], err,
+	    sizeof(err)) != 0) {
+		why = "the config";
+		goto out;
+	}
+	pid = session_launch(&cfg);
+	(void)close(sv[1]);
+	sv[1] = -1;
+	if (pid <= 0) {
+		why = "launch the probe as a vmm-gfx";
+		goto out;
+	}
+	/* A newline first: every line, the first too, follows one. */
+	buf[0] = '\n';
+	off = 1;
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	while (off < sizeof(buf) - 1 && poll(&pfd, 1, 10000) == 1 &&
+	    (n = read(sv[0], buf + off, sizeof(buf) - 1 - off)) > 0) {
+		off += (size_t)n;
+		buf[off] = '\0';
+		if (strstr(buf, "\nend\n") != NULL)
+			break;
+	}
+	buf[off] = '\0';
+	if (strstr(buf, "\nend\n") == NULL) {
+		why = "the probe ran in its jail and reported";
+		goto out;
+	}
+	/* Each name of the root: the node and the subset, no more. */
+	for (l = buf + 1; *l != '\0'; l = nl + 1) {
+		if (strchr("dflco", l[0]) != NULL && l[1] == ' ')
+			lines++;
+		if ((nl = strchr(l, '\n')) == NULL)
+			break;
+	}
+	for (i = 0; i < sizeof(gfx_subset_names) /
+	    sizeof(gfx_subset_names[0]); i++) {
+		(void)snprintf(want, sizeof(want), "\n%s\n",
+		    gfx_subset_names[i]);
+		if (strstr(buf, want) == NULL) {
+			printf("\n    no %s", gfx_subset_names[i]);
+			why = "the sysfs subset at /sys";
+		}
+	}
+	if (strstr(buf, "\nd /dev\n") == NULL ||
+	    strstr(buf, "\nd /dev/dri\n") == NULL ||
+	    strstr(buf, "\nf /dev/dri/renderD128\n") == NULL ||
+	    strstr(buf, "\nd /sys\n") == NULL)
+		why = "the root: /dev/dri/renderD128 and /sys";
+	if (lines != 4 + sizeof(gfx_subset_names) /
+	    sizeof(gfx_subset_names[0])) {
+		printf("\n    %zu names:\n%s", lines, buf);
+		why = "nothing else in the root: no card, udmabuf, dma_heap, "
+		    "proc, kernel, firmware, module or metrics";
+	}
+	(void)snprintf(want, sizeof(want), "uid %u %u gid %u %u\n",
+	    (unsigned)SESSION_GFX_UID(3), (unsigned)SESSION_GFX_UID(3),
+	    (unsigned)SESSION_GFX_UID(3), (unsigned)SESSION_GFX_UID(3));
+	if (strstr(buf, "\nenv 0\n") == NULL)
+		why = "an empty environment";
+	else if (strstr(buf, want) == NULL)
+		why = "the slot's uid and gid";
+	else if ((snprintf(want, sizeof(want), " %u\n", GFX_NOFILE),
+	    strstr(buf, "\nnofile ") == NULL ||
+	    strstr(strstr(buf, "\nnofile "), want) == NULL))
+		why = "its hard descriptor limit GFX_NOFILE";
+	else if (strstr(buf, "\nrofs / 1\n") == NULL ||
+	    strstr(buf, "\nrofs /sys 1\n") == NULL)
+		why = "/ and /sys read-only";
+	else if (strstr(buf, "\nrofs node 1\n") == NULL)
+		why = "the render node's mount read-only, nosuid, noexec";
+	else if (strstr(buf, "\nfds 0\n") == NULL)
+		why = "nothing open but stdio and -R";
+out:
+	if (sv[0] != -1)
+		(void)close(sv[0]);
+	if (sv[1] != -1)
+		(void)close(sv[1]);
+	if (pid > 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &status, 0);
+	}
+	(void)session_gfx_cleanup("gfxjail");
+	gfx_rmtree(tmp);
+	if (why != NULL)
+		FAIL(why);
+	PASS();
+}
+
+/*
  * A VMM's jail from inside: a VM-kind
  * session whose daemon is vmjail_probe, with a share, /dev/kvm and a
  * session uid, reports what an escaped guest would find -- the root holds
@@ -7705,6 +8304,9 @@ main(int argc, char *argv[])
 	test_vm_files_kvm();
 	test_bus_argv();
 	test_vm_gpu_path();
+	test_gfx_config();
+	test_gfx_cgroup_unwind();
+	test_gfx_subset();
 	test_flip_helpers();
 	test_session_uid();
 	test_share();
@@ -7741,6 +8343,7 @@ main(int argc, char *argv[])
 	test_pdeathsig_cascade();
 	test_vm_pdeathsig();
 	test_vm_jail();
+	test_gfx_jail();
 
 	/* Environment passthrough — needs root. */
 	printf("\n--- envp e2e (may skip) ---\n");

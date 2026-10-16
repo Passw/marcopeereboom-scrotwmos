@@ -38,6 +38,7 @@
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_async.h"
+#include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
@@ -79,6 +80,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/swap.h>
+#include <sys/sysmacros.h>	/* makedev: a render node */
 #include <sys/syscall.h>
 #include <sys/timex.h>
 #include <sys/wait.h>
@@ -135,6 +137,12 @@ struct monitor_session {
 	/* The world's home image, mapped the same way (session_home). */
 	int		have_dc_home;
 	struct dmcrypt	dc_home;
+	/*
+	 * A VM's vmm-gfx on a 3D path (mon_gfx.h): its pid, its end pipe's
+	 * read end, whether the monitor killed it, and whether for the pipe's
+	 * event.  The slot is free only once it is reaped too.
+	 */
+	struct mon_gfx	gfx;
 };
 
 int				privsep_monitor_fd = -1;
@@ -223,6 +231,8 @@ static struct net_trunk		monitor_trunk = { .pid = -1, .ctl = -1 };
 static char			monitor_trunk_vmm[SESSION_PATH_MAX];
 static int			monitor_trunk_off;
 static uid_t			monitor_trunk_owner;	/* the operator */
+/* A VM's vmm-gfx, in the monitor's own tree ("" when none). */
+static char			monitor_gfx_bin[SESSION_PATH_MAX];
 static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
 static int			monitor_uplink = -1;	/* net_uplink.h */
@@ -266,23 +276,25 @@ static struct mon_async		monitor_alerts = { .fd = -1 };
 
 static void	monitor_trunk_kill(const char *why);
 static int	monitor_trunk_can_run(void);
+static void	monitor_gfx_find(void);
 static void	monitor_upl_alert(uint32_t code);
 
 /*
- * The trunk's VMM is a file the operator's tree may be trusted with --
- * the rule its verifier marker is held to (session_tree_file_ok) -- and
- * one the trunk's own uid can run (S_IXOTH: it runs as NET_TRUNK_UID,
- * where the monitor's root passes any x bit), checked when it is found
- * and again before each start: the process that holds every port never
- * runs a binary another uid could have put there, and a candidate that
- * cannot run does not hide one that can.  The path that failed goes in
- * bad.
+ * The trunk's VMM, or a VM's vmm-gfx, is a file the operator's tree may
+ * be trusted with -- the rule its verifier marker is held to
+ * (session_tree_file_ok) -- and one its own uid can run (S_IXOTH: the
+ * trunk runs as NET_TRUNK_UID, vmm-gfx as a uid of its slot, where the
+ * monitor's root passes any x bit), checked when it is found and again
+ * before each start: the process that holds every port, or a VM's GPU,
+ * never runs a binary another uid could have put there, and a candidate
+ * that cannot run does not hide one that can.  The path that failed goes
+ * in bad.
  */
 static int
-monitor_trunk_vmm_ok(char *bad, size_t badlen)
+monitor_tree_bin_ok(const char *path, char *bad, size_t badlen)
 {
-	return (session_tree_file_ok(monitor_trunk_vmm, monitor_trunk_owner,
-	    S_IXOTH, bad, badlen));
+	return (session_tree_file_ok(path, monitor_trunk_owner, S_IXOTH, bad,
+	    badlen));
 }
 
 /* A slot's port tag: the slot + 1, as the net VM plans it (net_tap.h). */
@@ -495,6 +507,11 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 	/* The trunk is the monitor's own, never a compositor's CREATE. */
 	if (cfg->net == SESSION_NET_TRUNK) {
 		(void)snprintf(errbuf, errlen, "net trunk is the monitor's own");
+		return (-1);
+	}
+	/* So is a VM's vmm-gfx: the monitor starts it with its VM. */
+	if (cfg->kind == SESSION_KIND_GFX) {
+		(void)snprintf(errbuf, errlen, "vmm-gfx is the monitor's own");
 		return (-1);
 	}
 
@@ -719,7 +736,8 @@ monitor_alloc_session(void)
 	int	i;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!msessions[i].active && !msessions[i].held) {
+		if (!msessions[i].held && !mon_gfx_holds(&msessions[i].gfx,
+		    msessions[i].active)) {
 			/*
 			 * Belt and suspenders: every exit path already clears
 			 * have_dc/lock_fd/port, but zero the reused slot so a
@@ -730,6 +748,7 @@ monitor_alloc_session(void)
 			memset(&msessions[i], 0, sizeof(msessions[i]));
 			msessions[i].lock_fd = -1;
 			msessions[i].port = -1;
+			mon_gfx_init(&msessions[i].gfx);
 			return (&msessions[i]);
 		}
 	}
@@ -2937,6 +2956,21 @@ reap_sessions(void)
 			monitor_held_free_all();
 			continue;	/* the tick starts the next */
 		}
+		/* A VM's vmm-gfx: its cgroup goes; judged after the pass. */
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+			if (mon_gfx_reaped(&msessions[i].gfx, pid,
+			    (uint64_t)monitor_now_ms()))
+				break;
+		if (i < MONITOR_MAX_SESSIONS) {
+			if (WIFSIGNALED(status))
+				warnx("vmm-gfx %s: killed by signal %d",
+				    msessions[i].name, WTERMSIG(status));
+			else
+				warnx("vmm-gfx %s: exited %d",
+				    msessions[i].name, WEXITSTATUS(status));
+			(void)session_gfx_cleanup(msessions[i].name);
+			continue;
+		}
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
@@ -2956,16 +2990,33 @@ reap_sessions(void)
 				monitor_session_release(&msessions[i]);
 				(void)session_cleanup(msessions[i].name);
 				msessions[i].active = 0;
+				/* Its vmm-gfx goes with it, unjudged. */
+				mon_gfx_kill(&msessions[i].gfx);
 				break;
 			}
 		}
 	}
+	/*
+	 * vmm-gfx's ends, at every pass: ALERT_GPU_LOST when one ended while
+	 * its VM runs, and the VMM is still active MON_GFX_JUDGE_MS on.  A
+	 * VMM reaped before that was ending: no alert.
+	 */
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if ((code = mon_gfx_judge(&msessions[i].gfx,
+		    msessions[i].active, (uint64_t)monitor_now_ms())) != 0) {
+			warnx("gpu: %s: vmm-gfx ended; the VM runs on with no "
+			    "GPU", msessions[i].name);
+			mon_async_raise(&monitor_alerts, code,
+			    monitor_slot_tag(&msessions[i]), msessions[i].name,
+			    (uint64_t)monitor_now_ms());
+		}
 }
 
 /* Kill all active sessions (compositor died), and the trunk for good. */
 static void
 kill_all_sessions(void)
 {
+	pid_t	pid;
 	int	i;
 
 	monitor_trunk_off = 1;
@@ -2978,6 +3029,15 @@ kill_all_sessions(void)
 	monitor_held_free_all();
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		/* Each vmm-gfx with its VMM, reaped here: none is judged. */
+		if (mon_gfx_busy(&msessions[i].gfx)) {
+			pid = msessions[i].gfx.pid;
+			mon_gfx_kill(&msessions[i].gfx);
+			(void)session_kill(pid, 0, 5000, NULL);
+			(void)mon_gfx_reaped(&msessions[i].gfx, pid, 0);
+			(void)mon_gfx_judge(&msessions[i].gfx, 0, 0);
+			(void)session_gfx_cleanup(msessions[i].name);
+		}
 		if (msessions[i].active) {
 			(void)session_kill(msessions[i].child_pid, 0, 5000,
 			    NULL);
@@ -3627,7 +3687,8 @@ monitor_launch(struct session_config *cfg)
  * given (-G), into cfg.  No VM config carries a held GPU's name or says
  * its image has native-context Mesa, so the tree is asked with neither:
  * it picks Venus or none.  A path not given: its line into line, and
- * ALERT_GPU_NOT_GIVEN, said and raised once the VM has started; else 0.
+ * its alert (gpu_vmm_path), said and raised once the VM has started;
+ * else 0.
  */
 static uint32_t
 monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
@@ -3638,7 +3699,40 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
 	vm.gpu = NULL;
 	vm.nctx = 0;
 	gpu_tree(device_gpu_box(), &vm, NULL, &pick);
-	return (gpu_vmm_path(&pick, cfg->name, &cfg->vm_gpu, line, len));
+	return (gpu_vmm_path(&pick, cfg->name, GPU_SHARED_ON, &cfg->vm_gpu,
+	    line, len));
+}
+
+/*
+ * Where a VM's vmm-gfx runs from (mon_gfx_launch), found at each start
+ * on a 3D path: the binary of the monitor's own tree, and the display
+ * GPU's render node, read from sysfs and held to be DRM's character
+ * device of that minor.  For another path, nothing is looked for.
+ */
+static void
+monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
+    char *node, size_t len)
+{
+	const struct gpu_box	*box = device_gpu_box();
+	struct stat		 st;
+
+	gpu->daemon = NULL;
+	gpu->node = node;
+	gpu->minor = -1;
+	gpu->sys = "/sys";
+	node[0] = '\0';
+	if (cfg->kind != SESSION_KIND_VM || !mon_gfx_path(cfg->vm_gpu))
+		return;
+	monitor_gfx_find();
+	if (monitor_gfx_bin[0] != '\0')
+		gpu->daemon = monitor_gfx_bin;
+	if (box->disp < 0 || (gpu->minor = sys_render_minor("/sys",
+	    box->fn[box->disp].addr)) < 0)
+		return;
+	if (snprintf(node, len, "/dev/dri/renderD%d", gpu->minor) >=
+	    (int)len || stat(node, &st) != 0 || !S_ISCHR(st.st_mode) ||
+	    st.st_rdev != makedev(SYS_DRM_MAJOR, (unsigned)gpu->minor))
+		gpu->minor = -1;
 }
 
 /*
@@ -3662,9 +3756,11 @@ handle_create(int ctl_fd)
 	char			 errbuf[256];
 	char			 name_copy[SESSION_NAME_MAX];
 	char			 gpuline[GPU_VMM_LINE_MAX];
+	char			 gfxnode[SESSION_PATH_MAX];
+	struct mon_gfx_gpu	 gfxgpu;
 	pid_t			 child_pid;
 	int			 bus_fd, i, lock_fd = -1, ct;
-	uint32_t		 gpucode = 0;
+	uint32_t		 gpucode = 0, gfxcode = 0;
 
 	/* Read request header. */
 	strtab = NULL;
@@ -3780,11 +3876,17 @@ handle_create(int ctl_fd)
 		goto out_free;
 	}
 
-	/* Reject duplicate session names. */
+	/*
+	 * Reject duplicate session names: a slot holds its name until its
+	 * vmm-gfx, whose cgroup is under it, is reaped too.
+	 */
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (msessions[i].active && cfg.name != NULL &&
+		if (mon_gfx_holds(&msessions[i].gfx, msessions[i].active) &&
+		    cfg.name != NULL &&
 		    strcmp(msessions[i].name, cfg.name) == 0) {
-			send_error(ctl_fd, "duplicate session name");
+			send_error(ctl_fd, msessions[i].active ?
+			    "duplicate session name" :
+			    "session name still held by its ending vmm-gfx");
 			goto out_free;
 		}
 	}
@@ -3951,8 +4053,15 @@ handle_create(int ctl_fd)
 		warnx("monitor: session %s: rescue, root with every "
 		    "capability", cfg.name);
 
-	/* The privileged part: create the namespace jail. */
-	child_pid = monitor_launch(&cfg);
+	/*
+	 * The privileged part: create the namespace jail.  A VM on a 3D path
+	 * gets its vmm-gfx first, then its VMM (mon_gfx_launch); the slot
+	 * has its name from here, which vmm-gfx's cgroup is under.
+	 */
+	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
+	monitor_gfx_gpu(&cfg, &gfxgpu, gfxnode, sizeof(gfxnode));
+	child_pid = mon_gfx_launch(&ms->gfx, &cfg, (int)(ms - msessions),
+	    &gfxgpu, monitor_launch, &gfxcode);
 	/*
 	 * The port's switch end is the monitor's: into the slot whether the
 	 * launch worked or not, so the release on every path closes it.
@@ -3987,8 +4096,7 @@ handle_create(int ctl_fd)
 
 	bus_fd = cfg.bus_fd;
 
-	/* Record session in monitor table. */
-	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
+	/* Record session in monitor table; its name is in from the launch. */
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
 	ms->kind = cfg.kind;
@@ -4005,6 +4113,7 @@ handle_create(int ctl_fd)
 
 	if (send_resp(ctl_fd, &resp, bus_fd) != 0) {
 		(void)session_kill(child_pid, 0, 5000, NULL);
+		mon_gfx_kill(&ms->gfx);
 		/* Killed mid-update: leave the template dirty. */
 		session_template_unlock(ms->lock_fd, 0);
 		ms->lock_fd = -1;
@@ -4014,6 +4123,10 @@ handle_create(int ctl_fd)
 	} else if (gpucode != 0) {
 		warnx("%s", gpuline);
 		mon_async_raise(&monitor_alerts, gpucode, monitor_slot_tag(ms),
+		    name_copy, (uint64_t)monitor_now_ms());
+	} else if (gfxcode != 0) {
+		/* Its vmm-gfx did not start: the next path down, said. */
+		mon_async_raise(&monitor_alerts, gfxcode, monitor_slot_tag(ms),
 		    name_copy, (uint64_t)monitor_now_ms());
 	}
 
@@ -4147,6 +4260,8 @@ handle_destroy(int ctl_fd)
 	monitor_session_release(ms);
 	(void)session_cleanup(ms->name);
 	ms->active = 0;
+	/* Its vmm-gfx goes with it; the reap frees the slot. */
+	mon_gfx_kill(&ms->gfx);
 
 	/* Send success. */
 	memset(&resp, 0, sizeof(resp));
@@ -4553,36 +4668,66 @@ monitor_dhcp_ended(void)
 }
 
 /*
- * The trunk's VMM: swm-vmm in the monitor's own tree -- the tree the
- * signed blobs are verified in (session_launcher_tree_root), never a
- * compositor's session_daemon: the process that holds every port runs
- * what the monitor found, beside it in a package (bin/swm-vmm under
- * /usr/local) or built in a checkout (build/vmm/swm-vmm).  "" when none:
- * then there is no trunk, said once.
+ * A binary of the monitor's own tree, out, from cand (n of them): the
+ * tree the signed blobs are verified in (session_launcher_tree_root),
+ * never a compositor's session_daemon -- beside it in a package (bin/
+ * under /usr/local) or built in a checkout (build/).  "" when none: then
+ * what needs it is off, said once with what.
+ */
+static void
+monitor_tree_find(const char *what, const char *const *cand, size_t n,
+    char *out, size_t len)
+{
+	char	root[SESSION_PATH_MAX], errbuf[256];
+	char	bad[SESSION_PATH_MAX] = "";
+	size_t	i;
+
+	out[0] = '\0';
+	if (session_launcher_tree(root, sizeof(root), &monitor_trunk_owner,
+	    errbuf, sizeof(errbuf)) != 0) {
+		warnx("monitor: no %s: %s", what, errbuf);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		if (snprintf(out, len, "%s/%s", root, cand[i]) < (int)len &&
+		    monitor_tree_bin_ok(out, bad, sizeof(bad)))
+			return;
+	}
+	out[0] = '\0';
+	warnx("monitor: no %s: no %s in %s that others can run and only root "
+	    "or the operator can change (last: %s)", what,
+	    strrchr(cand[0], '/') + 1, root, bad);
+}
+
+/*
+ * The trunk's VMM, swm-vmm: the process that holds every port runs what
+ * the monitor found.  "" when none: then there is no trunk.
  */
 static void
 monitor_trunk_find(void)
 {
-	static const char	*cand[] = { "bin/swm-vmm", "build/vmm/swm-vmm" };
-	char			 root[SESSION_PATH_MAX], errbuf[256];
-	char			 bad[SESSION_PATH_MAX] = "";
-	size_t			 i;
+	static const char *const	cand[] = {
+		"bin/swm-vmm", "build/vmm/swm-vmm"
+	};
 
-	monitor_trunk_vmm[0] = '\0';
-	if (session_launcher_tree(root, sizeof(root), &monitor_trunk_owner,
-	    errbuf, sizeof(errbuf)) != 0) {
-		warnx("monitor: no net trunk: %s", errbuf);
-		return;
-	}
-	for (i = 0; i < sizeof(cand) / sizeof(cand[0]); i++) {
-		if (snprintf(monitor_trunk_vmm, sizeof(monitor_trunk_vmm),
-		    "%s/%s", root, cand[i]) < (int)sizeof(monitor_trunk_vmm) &&
-		    monitor_trunk_vmm_ok(bad, sizeof(bad)))
-			return;
-	}
-	monitor_trunk_vmm[0] = '\0';
-	warnx("monitor: no net trunk: no swm-vmm in %s that others can run "
-	    "and only root or the operator can change (last: %s)", root, bad);
+	monitor_tree_find("net trunk", cand, sizeof(cand) / sizeof(cand[0]),
+	    monitor_trunk_vmm, sizeof(monitor_trunk_vmm));
+}
+
+/*
+ * A VM's vmm-gfx (doc/design-vmm-gfx.md), found as the trunk's VMM is,
+ * at each start of one.  "" when none: a VM on a 3D path then gets no
+ * GPU, and an alert.
+ */
+static void
+monitor_gfx_find(void)
+{
+	static const char *const	cand[] = {
+		"bin/vmm-gfx", "build/vmm-gfx/vmm-gfx"
+	};
+
+	monitor_tree_find("vmm-gfx", cand, sizeof(cand) / sizeof(cand[0]),
+	    monitor_gfx_bin, sizeof(monitor_gfx_bin));
 }
 
 /*
@@ -5256,7 +5401,7 @@ monitor_trunk_tick(void)
 	startable = monitor_trunk_can_run();
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
-		if (!monitor_trunk_vmm_ok(bad, sizeof(bad))) {
+		if (!monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
 			warnx("trunk: %s: %s is no longer trusted, or the "
 			    "trunk cannot run it", monitor_trunk_vmm, bad);
 		} else if (net_trunk_config(&cfg, monitor_trunk_vmm, errbuf,
@@ -5312,16 +5457,21 @@ monitor_trunk_tick(void)
 	return (due < 1000 ? (int)due : 1000);
 }
 
+/* The monitor's own descriptors in its poll set, pfd[0] to pfd[8]. */
+#define MONITOR_PFD_OWN	9
+
 static void
 monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
     int async_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[9];
+	/* The monitor's own, then each slot's end pipe (mon_gfx.h). */
+	struct pollfd		pfd[MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS];
 	struct helper_cmd	cmd;
 	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
+	int			i;
 	int			child_gone;	/* broke on compositor EOF/HUP */
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
 
@@ -5412,6 +5562,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk.chan = chan_fd;
 	monitor_trunk_find();
+	/* No slot has a vmm-gfx, nor an end pipe to poll. */
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		mon_gfx_init(&msessions[i].gfx);
 	monitor_uplink_open();
 	net_carrier_line_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -5554,9 +5707,19 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[8].fd = monitor_kmsg_fd;	/* -1 => poll ignores it */
 		pfd[8].events = POLLIN;
 		pfd[8].revents = 0;
+		/*
+		 * Each VM's end pipe, any event its end (mon_gfx.h); never
+		 * read.  At most one wake a VM: its first event closes it.
+		 */
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+			pfd[MONITOR_PFD_OWN + i].fd = msessions[i].gfx.end;
+			pfd[MONITOR_PFD_OWN + i].events = POLLIN;
+			pfd[MONITOR_PFD_OWN + i].revents = 0;
+		}
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
-		nfds = poll(pfd, 9, trunk_wait);
+		nfds = poll(pfd, MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS,
+		    trunk_wait);
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -5564,6 +5727,18 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		}
 		if (nfds == 0)
 			continue;
+
+		/*
+		 * A VM's GPU device ended, or its VMM did: vmm-gfx killed,
+		 * the pipe closed unread.  The reap judges the alert.
+		 */
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+			if (pfd[MONITOR_PFD_OWN + i].fd >= 0 &&
+			    pfd[MONITOR_PFD_OWN + i].revents != 0) {
+				warnx("gpu: %s: the GPU device ended; vmm-gfx "
+				    "killed", msessions[i].name);
+				mon_gfx_end_event(&msessions[i].gfx);
+			}
 
 		/*
 		 * The kernel asked for the console and is holding the

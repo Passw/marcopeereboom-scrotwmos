@@ -83,19 +83,6 @@ bool	vkr_renderer_import_resource(uint32_t ctx_id, uint32_t res_id,
 void	vkr_renderer_destroy_resource(uint32_t ctx_id, uint32_t res_id);
 
 /*
- * Venus's blobs hold descriptors: vmm-gfx keeps vkr's for each, vkr may
- * keep a copy of a dma-buf's, and keeps the one of each import into
- * another context.  Those may fill the descriptor table up to this many
- * short of its soft limit, which vmm-gfx raises to the hard one; the
- * rest stays for what vkr and anv open besides (GFX_FD_SLACK): 64 for
- * the process, and four a context (anv's DRM files of its physical
- * device and its device, a sync file of a submit, one of a fence).
- * Past it a BLOB_CREATE is answered ERR_OUT_OF_MEMORY and an import is
- * refused, so no other call meets EMFILE.
- */
-#define GFX_FD_SLACK	(64 + 4 * 256)
-
-/*
  * The server, on the socket fd for the path of capset (VGPU_CAPSET_DRM
  * or VGPU_CAPSET_VENUS),
  * name in each log line: the probe, virglrenderer and the seccomp list at

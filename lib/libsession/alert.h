@@ -150,6 +150,12 @@
  * is the session's slot, as a session's end's is.
  */
 #define ALERT_GPU_NOT_GIVEN	ALERT_CODE(0, ALERT_S_GPU, 2, 1)
+/*
+ * A VM started with no GPU: the tree picked native context or Venus, and
+ * the shared paths stay off until hangs are blamed (gpu.h GPU_SHARED_ON).
+ * The session's slot, as ALERT_GPU_NOT_GIVEN's.
+ */
+#define ALERT_GPU_SHARED_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 2)
 /* A VM's GPU process ended; the VM runs on with no GPU.  The session. */
 #define ALERT_GPU_LOST		ALERT_CODE(0, ALERT_S_GPU, 3, 1)
 /*

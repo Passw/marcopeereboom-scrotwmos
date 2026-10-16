@@ -36,7 +36,8 @@
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 #define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
 #define LOG_GPU		"Log: MOD+F3, 'gpu:' lines."
-#define LOG_VGPU	"Log: MOD+F3, 'session <name>:' and 'vgpu:' lines."
+#define LOG_VGPU							\
+	"Log: MOD+F3, 'vmm-gfx <name>:', 'gpu:' and 'vgpu:' lines."
 #define GPU_FIX							\
 	"F9 says why; until fixed, VMs get a shared path or none."
 
@@ -188,6 +189,10 @@ static const struct alert_words	table[] = {
 	    GPU_FIX, LOG_GPU },
 	{ ALERT_GPU_NOT_GIVEN,
 	    "A VM started with no GPU: this build cannot give its path.",
+	    "It runs, drawn by its CPU; F9 shows the path it would get.",
+	    LOG_GPU },
+	{ ALERT_GPU_SHARED_OFF,
+	    "A VM has no GPU: shared paths stay off until hangs are blamed.",
 	    "It runs, drawn by its CPU; F9 shows the path it would get.",
 	    LOG_GPU },
 	{ ALERT_GPU_LOST,

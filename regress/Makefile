@@ -50,7 +50,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_alert $(B)/test_gpu_cfg $(B)/test_fbuf $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -157,7 +157,7 @@ $(B)/test_wl_log: test_wl_log.c ../bin/swm-wl/wl_log.c ../bin/swm-wl/wl_log.h | 
 $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
@@ -222,6 +222,12 @@ $(B)/test_mon_sync: test_mon_sync.c ../lib/libsession/mon_sync.c ../lib/libsessi
 
 # The async channel: its pair, its record, the monitor's drop and count,
 # the compositor's read.
+# A VM's vmm-gfx: its start, its end pipe, its reap and its alert, on a
+# fake launch.
+$(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfx.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
 $(B)/test_mon_async: test_mon_async.c fail_on.h ../lib/libsession/mon_async.c ../lib/libsession/mon_async.h ../lib/libsession/alert.c ../lib/libsession/alert.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_async.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -571,6 +577,10 @@ $(B)/ignore_term: ignore_term.c Makefile | $(B)
 $(B)/vmjail_probe: vmjail_probe.c Makefile | $(B)
 	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ vmjail_probe.c
 
+# A vmm-gfx's jail seen from inside (test_session's gfx_jail), the same.
+$(B)/gfxjail_probe: gfxjail_probe.c Makefile | $(B)
+	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ gfxjail_probe.c
+
 # A daemon that handshakes then writes junk: drives the compositor's
 # recv-error funnel, the path a clean crash (HANGUP) never takes.
 $(B)/garbage_session: garbage_session.c $(LIBBUS) $(LIBCOMPAT) | $(B)
@@ -751,6 +761,12 @@ cover: | $(B)
 	$(COVER)/async
 	gcov -n -b -c $(COVER)/async-mon_async.gcda > $(COVER)/async.txt 2>&1
 	@$(call COVER_GATE,mon_async.c,$(COVER)/async.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/gfx test_mon_gfx.c \
+		../lib/libsession/mon_gfx.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+	$(COVER)/gfx
+	gcov -n -b -c $(COVER)/gfx-mon_gfx.gcda > $(COVER)/gfx.txt 2>&1
+	@$(call COVER_GATE,mon_gfx.c,$(COVER)/gfx.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/trunk test_net_trunk.c \
 		../lib/libsession/net_trunk.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
@@ -985,6 +1001,7 @@ SUITES = test_tally \
 	test_net_trunk \
 	test_mon_sync \
 	test_mon_async \
+	test_mon_gfx \
 	test_net_dhcp \
 	test_dhcp_flags \
 	test_dmcrypt \
@@ -1269,6 +1286,12 @@ $(OK)/test_net_trunk: $(B)/test_net_trunk | $(OK)
 $(OK)/test_mon_sync: $(B)/test_mon_sync | $(OK)
 	@echo "=== Running sync channel tests (the records, the relay) ==="
 	@$(B)/test_mon_sync
+	@echo ""
+	@touch $@
+
+$(OK)/test_mon_gfx: $(B)/test_mon_gfx | $(OK)
+	@echo "=== Running vmm-gfx book tests (start, end pipe, reap) ==="
+	@$(B)/test_mon_gfx
 	@echo ""
 	@touch $@
 

@@ -45,4 +45,28 @@ int	sys_uevent(const char *dir, const char *key, char *buf, size_t len);
  */
 int	sys_disk_of(const char *sysroot, const char *name, char *out);
 
+/* DRM's character major, and its render nodes' minors (Linux). */
+#define SYS_DRM_MAJOR		226
+#define SYS_RENDER_MIN		128
+#define SYS_RENDER_MAX		192
+
+/*
+ * The minor of the render node of the PCI device addr (dddd:bb:dd.f)
+ * under sysroot, from its drm directory; -1 for none.
+ */
+int	sys_render_minor(const char *sysroot, const char *addr);
+
+/*
+ * Into the directory dir, the part of sysroot that libdrm's device scan
+ * reads for render node minor (xf86drm.c, its Linux paths): the link
+ * dev/char/226:minor, the node's directory under devices/ with its
+ * uevent and its device link, and its PCI device's directory with copies
+ * of uevent, vendor, device, subsystem_vendor, subsystem_device and
+ * revision and its subsystem link.  Each link's text as sysroot has it;
+ * nothing else of the device, so no metrics directory, no other node and
+ * no card*.  Directories 0755, files 0444.  0, or -1 with why in errbuf.
+ */
+int	sys_gfx_subset(const char *sysroot, int minor, int dir, char *errbuf,
+	    size_t errlen);
+
 #endif /* _SYSFS_H_ */

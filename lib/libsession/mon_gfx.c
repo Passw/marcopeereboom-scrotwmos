@@ -1,0 +1,242 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The monitor's book for a VM's vmm-gfx (mon_gfx.h).  The order of a
+ * start (doc/design-vmm-gfx.md, decision 2): the socket pair and the end
+ * pipe first, then vmm-gfx, then the VMM; the monitor keeps no socket end
+ * and the pipe's read end alone.  Each launch's child keeps only what its
+ * config names (session_bus_fds): vmm-gfx its socket end, the VMM its own
+ * end and the pipe's write end; every other descriptor here is
+ * close-on-exec.  The end: any event on the pipe kills
+ * vmm-gfx; a vmm-gfx that ends while its VM runs takes the VM's GPU, and
+ * the user is told once.  It is never started again for that VM.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* pipe2 */
+#endif
+
+#include "lib/libsession/mon_gfx.h"
+#include "lib/libsession/alert.h"
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
+#include "lib/libsession/session.h"
+#include "lib/libsession/session_uid.h"
+
+#include <sys/socket.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+_Static_assert(SESSION_GFX_UIDS >= MONITOR_MAX_SESSIONS,
+    "a vmm-gfx uid for each of the monitor's slots");
+
+void
+mon_gfx_init(struct mon_gfx *g)
+{
+	memset(g, 0, sizeof(*g));
+	g->pid = -1;
+	g->end = -1;
+}
+
+int
+mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
+    int slot, const struct mon_gfx_gpu *gpu, int fd, char *errbuf,
+    size_t errlen)
+{
+	const char	*real;
+	uid_t		 uid;
+
+	if (slot < 0 || (unsigned)slot >= SESSION_GFX_UIDS) {
+		(void)snprintf(errbuf, errlen, "slot %d has no vmm-gfx uid",
+		    slot);
+		return (-1);
+	}
+	uid = SESSION_GFX_UID(slot);
+	/*
+	 * The uid is the monitor's own for this slot's vmm-gfx: a passwd or
+	 * group entry on it would give some other process its identity.
+	 */
+	if ((real = session_id_real(uid)) != NULL) {
+		(void)snprintf(errbuf, errlen, "vmm-gfx's uid %u is a real %s",
+		    (unsigned)uid, real);
+		return (-1);
+	}
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = vm->name;		/* its cgroup: scrotwm-gfx/<name> */
+	cfg->rootfs = "/";		/* never pivots to it */
+	cfg->daemon_path = gpu->daemon;
+	cfg->kind = SESSION_KIND_GFX;
+	cfg->net = SESSION_NET_NONE;
+	cfg->seccomp = SESSION_SECCOMP_BASIC;
+	cfg->session_uid = uid;
+	cfg->run_uid = uid;
+	cfg->run_gid = uid;
+	cfg->gpu = 1;			/* the render node's group */
+	cfg->vm_gpu = vm->vm_gpu;
+	cfg->gfx_fd = fd;
+	cfg->gfx_node = gpu->node;
+	cfg->gfx_minor = gpu->minor;
+	cfg->gfx_sys = gpu->sys;
+	/*
+	 * Its memory the VM's guest RAM; its CPU the session's own
+	 * as well.  Its tasks get no pids.max until the measure
+	 * gives one.
+	 */
+	cfg->cg_mem_max = vm->vm_ram != 0 ? vm->vm_ram :
+	    SESSION_VM_RAM_DEFAULT;
+	cfg->cg_cpu_max = vm->cg_cpu_max;
+	cfg->cg_cpu_weight = vm->cg_cpu_weight;
+	cfg->bus_fd = -1;
+	return (session_config_validate(cfg, errbuf, errlen));
+}
+
+int
+mon_gfx_path(const char *path)
+{
+	return (path != NULL && (strcmp(path, "nctx") == 0 ||
+	    strcmp(path, "venus") == 0));
+}
+
+static void
+close_if(int *fd)
+{
+	if (*fd >= 0)
+		(void)close(*fd);
+	*fd = -1;
+}
+
+pid_t
+mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
+    const struct mon_gfx_gpu *gpu, pid_t (*launch)(struct session_config *),
+    uint32_t *alert)
+{
+	struct session_config	gcfg;
+	char			errbuf[256];
+	pid_t			pid, gpid;
+	int			sv[2] = { -1, -1 }, ep[2] = { -1, -1 };
+
+	*alert = 0;
+	if (!mon_gfx_path(vm->vm_gpu))
+		return (launch(vm));
+	if (gpu->daemon == NULL || gpu->minor < 0)
+		(void)snprintf(errbuf, sizeof(errbuf), "%s",
+		    gpu->daemon == NULL ? "no vmm-gfx the monitor may run" :
+		    "no render node on the display GPU");
+	else if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
+	    pipe2(ep, O_CLOEXEC) != 0)
+		(void)snprintf(errbuf, sizeof(errbuf), "its socket or end "
+		    "pipe: %s", strerror(errno));
+	else if (mon_gfx_config(&gcfg, vm, slot, gpu, sv[1], errbuf,
+	    sizeof(errbuf)) == 0) {
+		if ((gpid = launch(&gcfg)) < 0)
+			(void)snprintf(errbuf, sizeof(errbuf), "the launch "
+			    "failed");
+		else {
+			g->pid = gpid;
+			g->killed = g->woke = g->gone = 0;
+			g->end = ep[0];
+		}
+	}
+	/* vmm-gfx has its end, or nobody does. */
+	close_if(&sv[1]);
+	if (g->pid == -1) {
+		/* The next path down, with an alert (decision 11). */
+		warnx("gpu: %s: vmm-gfx: %s; no GPU given", vm->name, errbuf);
+		close_if(&sv[0]);
+		close_if(&ep[0]);
+		close_if(&ep[1]);
+		vm->vm_gpu = "none";
+		*alert = ALERT_GPU_LOST;
+		return (launch(vm));
+	}
+	vm->gfx_fd = sv[0];
+	vm->gfx_end = ep[1];
+	pid = launch(vm);
+	/* The VMM has its end and the pipe's write end, or nobody does. */
+	close_if(&vm->gfx_fd);
+	close_if(&vm->gfx_end);
+	vm->gfx_fd = vm->gfx_end = 0;
+	if (pid < 0)
+		mon_gfx_kill(g);
+	return (pid);
+}
+
+void
+mon_gfx_kill(struct mon_gfx *g)
+{
+	if (g->pid > 0 && !g->killed) {
+		(void)kill(g->pid, SIGKILL);
+		g->killed = 1;
+	}
+	close_if(&g->end);
+}
+
+void
+mon_gfx_end_event(struct mon_gfx *g)
+{
+	g->woke = 1;
+	mon_gfx_kill(g);
+}
+
+int
+mon_gfx_reaped(struct mon_gfx *g, pid_t pid, uint64_t now_ms)
+{
+	if (pid <= 0 || pid != g->pid)
+		return (0);
+	g->pid = -1;
+	g->gone = 1;
+	g->gone_ms = now_ms;
+	return (1);
+}
+
+uint32_t
+mon_gfx_judge(struct mon_gfx *g, int vm_active, uint64_t now_ms)
+{
+	if (!g->gone)
+		return (0);
+	/*
+	 * The VM's end, or a VMM that never started; or the monitor's own
+	 * kill.  A VMM may be on its way out: it closes -R and -E before its
+	 * exit tears down its guest, so vmm-gfx can be reaped first.
+	 */
+	if (!vm_active || (g->killed && !g->woke)) {
+		g->gone = 0;
+		return (0);
+	}
+	if (now_ms - g->gone_ms < MON_GFX_JUDGE_MS)
+		return (0);
+	g->gone = 0;
+	return (ALERT_GPU_LOST);
+}
+
+int
+mon_gfx_busy(const struct mon_gfx *g)
+{
+	return (g->pid > 0);
+}
+
+int
+mon_gfx_holds(const struct mon_gfx *g, int vm_active)
+{
+	return (vm_active || mon_gfx_busy(g));
+}

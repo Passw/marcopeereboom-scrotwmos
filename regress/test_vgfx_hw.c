@@ -23,12 +23,13 @@
  *	test_vgfx_hw path/to/vmm-gfx
  *
  * The real vmm-gfx, as the VMM and the guest would drive it: run with the
- * GPU's render node alone in its /dev/dri (a user and mount namespace of
- * its own, as the monitor's jail will give it one), its end of the socket
- * taking no descriptor.  HELLO gets CAPSET within the VMM's 5 seconds,
- * native context's capset of this GPU, and by then its seccomp list is
- * in.  Then a context, its shared page made and mapped (MAP: a sealed
- * memfd, its pages already faulted in), and the guest's requests on it,
+ * GPU's render node alone in its /dev/dri and the monitor's sysfs subset
+ * at its /sys (a user and mount namespace of its own, as the monitor's
+ * jail gives it one), its end of the socket taking no descriptor.  HELLO
+ * gets CAPSET within the VMM's 5 seconds, native context's capset of this
+ * GPU, and by then its seccomp list is in.  Then a context, its shared
+ * page made and mapped (MAP: a sealed memfd, its pages already faulted
+ * in), and the guest's requests on it,
  * where virglrenderer.patch refuses: the 64th i915 context and VM on one
  * file (ENOSPC), PERSISTENCE 1, PROTECTED_CONTENT, an ENGINES param with
  * extensions, each execbuffer flag outside the mask, the BSD select
@@ -50,6 +51,7 @@
  */
 
 #include "bin/vmm-gfx/gfx.h"
+#include "lib/libsession/sysfs.h"
 #include "regress/vn_cs.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"
@@ -255,16 +257,18 @@ write_file(const char *path, const char *s)
  * A user and mount namespace whose /dev/dri holds the i915 node alone,
  * or, with both, every render node of the host's.  As the monitor's
  * root for vmm-gfx is: its uid not 0 (this user's own, mapped to
- * itself), and no /proc (an empty tmpfs over it), so anv takes the
- * paths it takes there.  Nothing of it reaches the host's mounts.
+ * itself), no /proc (an empty tmpfs over it), and, with the node alone,
+ * at /sys the subset of sysfs the monitor gives it (sys_gfx_subset),
+ * read-only, so anv and virglrenderer find the GPU through that alone.
+ * Nothing of it reaches the host's mounts.
  */
 static int
 ns_root(int all)
 {
-	char	map[64];
+	char	map[64], err[256];
 	uid_t	uid = getuid();
 	gid_t	gid = getgid();
-	int	fd;
+	int	fd, minor;
 
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
 		return (-1);
@@ -291,6 +295,23 @@ ns_root(int all)
 			return (-1);
 		(void)close(fd);
 		if (mount("/tmp/node", node, NULL, MS_BIND, NULL) != 0)
+			return (-1);
+		/* The subset, made under /tmp from the host's /sys, moved. */
+		minor = atoi(node + strlen("/dev/dri/renderD"));
+		if (mkdir("/tmp/sys", 0755) != 0 ||
+		    mount("none", "/tmp/sys", "tmpfs", 0, NULL) != 0 ||
+		    (fd = open("/tmp/sys", O_RDONLY | O_DIRECTORY |
+		    O_CLOEXEC)) == -1)
+			return (-1);
+		if (sys_gfx_subset("/sys", minor, fd, err, sizeof(err)) != 0) {
+			fprintf(stderr, "test_vgfx_hw: %s\n", err);
+			(void)close(fd);
+			return (-1);
+		}
+		(void)close(fd);
+		if (mount("/tmp/sys", "/sys", NULL, MS_MOVE, NULL) != 0 ||
+		    mount(NULL, "/sys", NULL, MS_REMOUNT | MS_RDONLY, NULL) !=
+		    0)
 			return (-1);
 	}
 	return (mount("none", "/proc", "tmpfs", MS_RDONLY, NULL));
@@ -744,7 +765,8 @@ test_wire(const char *bin)
 	int			 log, fd, ws, seals, secc = -1;
 	void			*p;
 
-	printf("--- the real vmm-gfx, %s alone in its /dev/dri ---\n", node);
+	printf("--- the real vmm-gfx, %s alone in its /dev/dri, the sysfs "
+	    "subset at /sys ---\n", node);
 	if ((pid = spawn(bin, 0, &log)) == -1) {
 		printf("SKIP: no user namespace for vmm-gfx's root\n");
 		return;
@@ -1093,8 +1115,8 @@ test_venus(const char *bin)
 	pid_t			 pid;
 	int			 log, fd, ws, seals, secc = -1;
 
-	printf("--- the real vmm-gfx on Venus, %s alone in its /dev/dri ---\n",
-	    node);
+	printf("--- the real vmm-gfx on Venus, %s alone in its /dev/dri, "
+	    "the sysfs subset at /sys ---\n", node);
 	gpath = "venus";
 	pid = spawn(bin, 0, &log);
 	gpath = "nctx";

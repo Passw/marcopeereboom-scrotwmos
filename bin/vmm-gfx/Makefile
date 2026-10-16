@@ -112,7 +112,7 @@ $(B)/test_vgfx_hw.o: ../../regress/test_vgfx_hw.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_node.o $(B)/seccomp_gfx.o \
-		$(B)/seccomp.o
+		$(B)/seccomp.o $(B)/sysfs.o
 $(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
 	    $(PARTS) $(GFX_ARCHIVES) -lstdc++ \

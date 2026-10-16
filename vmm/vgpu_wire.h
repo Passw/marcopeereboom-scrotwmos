@@ -102,6 +102,21 @@
 #define VGW_RINGS		64
 #define VGW_BLOBS_MAX		65536
 
+/*
+ * Venus's blobs hold descriptors: vmm-gfx keeps vkr's for each, vkr may
+ * keep a copy of a dma-buf's, and keeps the one of each import into
+ * another context.  Those may fill the descriptor table up to this many
+ * short of its soft limit, which vmm-gfx raises to the hard one; the
+ * rest stays for what vkr and anv open besides (GFX_FD_SLACK): 64 for
+ * the process, and four a context (anv's DRM files of its physical
+ * device and its device, a sync file of a submit, one of a fence).
+ * Past it a BLOB_CREATE is answered ERR_OUT_OF_MEMORY and an import is
+ * refused, so no other call meets EMFILE.  The monitor sets the hard
+ * limit, GFX_NOFILE: two for each blob, and the rest.
+ */
+#define GFX_FD_SLACK		(64 + 4 * VGW_CTX_MAX)
+#define GFX_NOFILE		(2 * VGW_BLOBS_MAX + GFX_FD_SLACK)
+
 /* MAP_REPLY's cache types: virtio-gpu's VIRTIO_GPU_MAP_CACHE_*. */
 #define VGW_CACHE_CACHED	1
 #define VGW_CACHE_UNCACHED	2

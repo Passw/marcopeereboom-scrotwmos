@@ -336,15 +336,23 @@ struct gpu_pick {
 void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 	    const struct gpu_attach *at, struct gpu_pick *pick);
 /*
+ * Whether the shared paths, native context and Venus, are given: 0 until
+ * a GPU hang can be blamed on the VM that caused it (doc/gpu.md, hang
+ * blame), which sets it to 1.  A constant in the code, not a setting.
+ */
+#define GPU_SHARED_ON		0
+/*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
- * "none" for every pick, until vmm-gfx serves the shared paths
- * and a VM is given its whole GPU.  For a pick it is not given,
- * the line the monitor says into line, and ALERT_GPU_NOT_GIVEN; else line
- * is "" and 0.
+ * "nctx" or "venus" for those picks when shared is 1 (the monitor passes
+ * GPU_SHARED_ON), served by the VM's vmm-gfx; else "none", as for every
+ * other pick until a VM is given its whole GPU.  For a pick it
+ * is not given, the line the monitor says into line, and the alert:
+ * ALERT_GPU_SHARED_OFF for a shared path, ALERT_GPU_NOT_GIVEN for the
+ * rest; else line is "" and 0.
  */
 /* The line: "gpu: ", a session name, the reason. */
 #define GPU_VMM_LINE_MAX	160
 uint32_t	gpu_vmm_path(const struct gpu_pick *pick, const char *vm,
-	    const char **path, char *line, size_t len);
+	    int shared, const char **path, char *line, size_t len);
 
 #endif /* _GPU_H_ */

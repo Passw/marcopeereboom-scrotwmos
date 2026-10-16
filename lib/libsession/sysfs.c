@@ -17,7 +17,12 @@
 /* Reading sysfs: see sysfs.h. */
 
 #include "lib/libsession/sysfs.h"
+#include "lib/libcompat/strl.h"
 
+#include <sys/stat.h>
+
+#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -77,4 +82,170 @@ sys_disk_of(const char *sysroot, const char *name, char *out)
 
 	return (snprintf(p, sizeof(p), "%s/%s/..", sysroot, name) <
 	    (int)sizeof(p) && realpath(p, out) != NULL ? 0 : -1);
+}
+
+int
+sys_render_minor(const char *sysroot, const char *addr)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[PATH_MAX], *e;
+	long		 v;
+	int		 minor = -1;
+
+	if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/drm", sysroot,
+	    addr) >= (int)sizeof(p) || (d = opendir(p)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "renderD", 7) != 0)
+			continue;
+		errno = 0;
+		v = strtol(de->d_name + 7, &e, 10);
+		if (errno == 0 && e != de->d_name + 7 && *e == '\0' &&
+		    v >= SYS_RENDER_MIN && v < SYS_RENDER_MAX) {
+			minor = (int)v;
+			break;
+		}
+	}
+	(void)closedir(d);
+	return (minor);
+}
+
+/*
+ * The directories of rel under dir, each made (0755) where it is not.
+ * 0, or -1.
+ */
+static int
+subset_dirs(int dir, const char *rel)
+{
+	char	p[PATH_MAX], *s;
+
+	if (strlcpy(p, rel, sizeof(p)) >= sizeof(p))
+		return (-1);
+	for (s = p; (s = strchr(s + 1, '/')) != NULL; ) {
+		*s = '\0';
+		if (mkdirat(dir, p, 0755) != 0 && errno != EEXIST)
+			return (-1);
+		*s = '/';
+	}
+	return (mkdirat(dir, p, 0755) != 0 && errno != EEXIST ? -1 : 0);
+}
+
+/*
+ * The file sysroot/d/name copied to d/name under dir, 0444: one sysfs
+ * attribute, a page at most.  0, or -1 with errno.
+ */
+static int
+subset_copy(const char *sysroot, int dir, const char *d, const char *name)
+{
+	char	p[PATH_MAX], rel[PATH_MAX], buf[4096];
+	ssize_t	n;
+	int	in, out, ok;
+
+	if (snprintf(rel, sizeof(rel), "%s/%s", d, name) >= (int)sizeof(rel) ||
+	    snprintf(p, sizeof(p), "%s/%s", sysroot, rel) >= (int)sizeof(p)) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	if ((in = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	n = read(in, buf, sizeof(buf));
+	(void)close(in);
+	if (n < 0 || (out = openat(dir, rel, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0444)) < 0)
+		return (-1);
+	ok = write(out, buf, (size_t)n) == n;
+	(void)close(out);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * The link sysroot/d/name made again at d/name under dir, its text the
+ * same; when want is not NULL, the text must be it (else EINVAL).  0, or
+ * -1 with errno.
+ */
+static int
+subset_link(const char *sysroot, int dir, const char *d, const char *name,
+    const char *want)
+{
+	char	p[PATH_MAX], rel[PATH_MAX], l[PATH_MAX];
+	ssize_t	n;
+
+	if (snprintf(rel, sizeof(rel), "%s/%s", d, name) >= (int)sizeof(rel) ||
+	    snprintf(p, sizeof(p), "%s/%s", sysroot, rel) >= (int)sizeof(p)) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	if ((n = readlink(p, l, sizeof(l) - 1)) <= 0)
+		return (-1);
+	l[n] = '\0';
+	if (want != NULL && strcmp(l, want) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	return (symlinkat(l, dir, rel));
+}
+
+/* PCI attributes libdrm's device scan reads (parse_separate_sysfs_files). */
+static const char *const	subset_attrs[] = {
+	"uevent", "vendor", "device", "subsystem_vendor", "subsystem_device",
+	"revision"
+};
+
+int
+sys_gfx_subset(const char *sysroot, int minor, int dir, char *errbuf,
+    size_t errlen)
+{
+	char		 ch[32], l[PATH_MAX], node[PATH_MAX], pci[PATH_MAX];
+	char		 p[PATH_MAX], tail[32], dev[PATH_MAX];
+	const char	*rel, *s;
+	ssize_t		 n;
+	size_t		 i;
+
+	/*
+	 * dev/char/226:N names the node's directory under devices/, its PCI
+	 * device's directory above drm/: "../../devices/<pci>/drm/renderDN".
+	 * Nothing but plain names on the way, so every copy below lands
+	 * inside dir.
+	 */
+	(void)snprintf(ch, sizeof(ch), "dev/char/%d:%d", SYS_DRM_MAJOR,
+	    minor);
+	(void)snprintf(tail, sizeof(tail), "/drm/renderD%d", minor);
+	if (snprintf(p, sizeof(p), "%s/%s", sysroot, ch) >= (int)sizeof(p) ||
+	    (n = readlink(p, l, sizeof(l) - 1)) <= 0) {
+		(void)snprintf(errbuf, errlen, "%s: no render node %d",
+		    sysroot, minor);
+		return (-1);
+	}
+	l[n] = '\0';
+	rel = l + strlen("../../");
+	if (strncmp(l, "../../devices/", 14) != 0 || strstr(rel, "/.") !=
+	    NULL || strstr(rel, "//") != NULL || strlen(rel) <= strlen(tail) ||
+	    strcmp(rel + strlen(rel) - strlen(tail), tail) != 0) {
+		(void)snprintf(errbuf, errlen, "%s/%s: not a render node's "
+		    "link: %s", sysroot, ch, l);
+		return (-1);
+	}
+	(void)strlcpy(node, rel, sizeof(node));
+	(void)strlcpy(pci, rel, sizeof(pci));
+	pci[strlen(pci) - strlen(tail)] = '\0';
+	s = strrchr(pci, '/') + 1;
+	(void)snprintf(dev, sizeof(dev), "../../../%s", s);
+
+	if (subset_dirs(dir, node) != 0 || subset_dirs(dir, "dev/char") != 0 ||
+	    symlinkat(l, dir, ch) != 0)
+		goto fail;
+	for (i = 0; i < sizeof(subset_attrs) / sizeof(subset_attrs[0]); i++)
+		if (subset_copy(sysroot, dir, pci, subset_attrs[i]) != 0)
+			goto fail;
+	/* The node's device link names the PCI directory above it. */
+	if (subset_link(sysroot, dir, pci, "subsystem", NULL) != 0 ||
+	    subset_copy(sysroot, dir, node, "uevent") != 0 ||
+	    subset_link(sysroot, dir, node, "device", dev) != 0)
+		goto fail;
+	return (0);
+fail:
+	(void)snprintf(errbuf, errlen, "%s: render node %d's subset: %s",
+	    sysroot, minor, strerror(errno));
+	return (-1);
 }

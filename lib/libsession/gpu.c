@@ -1182,8 +1182,8 @@ static const uint8_t	status_path[HELPER_GPU_PATHS] = {
 };
 
 uint32_t
-gpu_vmm_path(const struct gpu_pick *pick, const char *vm, const char **path,
-    char *line, size_t len)
+gpu_vmm_path(const struct gpu_pick *pick, const char *vm, int shared,
+    const char **path, char *line, size_t len)
 {
 	int	slot;
 
@@ -1191,6 +1191,16 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, const char **path,
 	line[0] = '\0';
 	if (pick->path == GPU_NONE)
 		return (0);
+	if (pick->path == GPU_NCTX || pick->path == GPU_VENUS) {
+		if (shared) {
+			*path = pick->path == GPU_NCTX ? "nctx" : "venus";
+			return (0);
+		}
+		(void)snprintf(line, len, "gpu: %s: %s stays off until hang "
+		    "blame; no GPU given", vm,
+		    gpu_path_words((size_t)gpu_path_slot(pick->path)));
+		return (ALERT_GPU_SHARED_OFF);
+	}
 	if (pick->path == GPU_VFIO)
 		(void)snprintf(line, len, "gpu: %s: the whole GPU is not given "
 		    "to a VM; no GPU given", vm);
@@ -1198,8 +1208,8 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, const char **path,
 		(void)snprintf(line, len, "gpu: %s: path %#x unknown; no GPU "
 		    "given", vm, (unsigned)pick->path);
 	else
-		(void)snprintf(line, len, "gpu: %s: %s needs vmm-gfx; no GPU "
-		    "given", vm, gpu_path_words((size_t)slot));
+		(void)snprintf(line, len, "gpu: %s: %s is not given to a VM; "
+		    "no GPU given", vm, gpu_path_words((size_t)slot));
 	return (ALERT_GPU_NOT_GIVEN);
 }
 
