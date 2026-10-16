@@ -510,6 +510,7 @@ MUSL_PKGS_STAMP = $(MUSLROOT)/.root-pkgs
 MUSL_PREFIX_DONE = $(MUSLBUILD)/dom0/.prefix-done
 MUSL_WL = $(MUSLBUILD)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLBUILD)/vmm/swm-vmm
+MUSL_GFX = $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx
 MUSL_TREE = $(MUSLBUILD)/.tree
 
 # $(1), run as root in the musl root, this tree at /scrotwmos and the
@@ -551,12 +552,13 @@ MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 	pkgconf python3 python3-Mako python3-packaging python3-yaml sed tar \
 	wayland-protocols which xz
 # Mesa's build tools, mesa_clc and vtn_bindgen2 (mk/agent.mk): LLVM and
-# what turns OpenCL C into SPIR-V.  None of it is linked into dom0, but
-# what it makes is (iris's shaders, pinned and checked), and it runs as
-# root in this root, as every build here does.  The translator's major
-# must be LLVM's.
+# what turns OpenCL C into SPIR-V; and glslang, which turns the GLSL of
+# the Vulkan runtime anv links into SPIR-V.  None of it is linked into
+# dom0, but what it makes is (iris's and anv's shaders, pinned and
+# checked), and it runs as root in this root, as every build here does.
+# The translator's major must be LLVM's.
 MUSL_CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
-	SPIRV-Tools-devel mesa-libclc
+	SPIRV-Tools-devel mesa-libclc glslang
 $(MUSL_PKGS_STAMP): musl-pkgs-stamp
 	@printf '%s\n' '$(MUSL_PKGS) $(MUSL_CLC_PKGS)' | cmp -s - $@ 2>/dev/null || \
 	    { sudo -n install -d $(MUSLROOT) && \
@@ -582,16 +584,18 @@ $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
 # resolver, or no name resolves there.  It keeps a stamp per library and
 # rebuilds only what changed; this one says it ran to its end.
 MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_BD)
-# What LLVM made for iris, checked again here, out of the root, with the
-# host's sha256sum: the root built it as root, and its own tools are its
-# word.  That no output is missing from the list, mk/agent.mk checks.
+# What mesa_clc, vtn_bindgen2 and glslangValidator made for iris and anv,
+# checked again here, out of the root, with the host's sha256sum: the
+# root built it as root, and its own tools are its word.  That no output
+# is missing from the list, mk/agent.mk checks.
 MESA_BUILD = $(MUSLBUILD)/dom0/src/mesa-$(shell awk '$$1 == "mesa" \
 	{ print $$2 }' bin/swm-wl/upstream)/build-static
 MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	sudo -n sh -c 'cd $(MESA_BUILD) && sha256sum -c --quiet --strict' \
 	< bin/swm-wl/mesa-shaders.sha256 || \
-	{ echo "musl-root: iris's generated shaders do not match" \
-	"bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; exit 1; }
+	{ echo "musl-root: iris's and anv's generated shaders do not" \
+	"match bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; \
+	exit 1; }
 $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/mesa-shaders.sha256 \
     $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist)
@@ -767,6 +771,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	{ nm $(MUSL_WL) | grep -qE ' [RrDd] swm_iris_read_async$$' || \
 	    { echo "swm-wl does not define swm_iris_read_async: dom0 would" \
 	    "wait on a session's GPU work" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_WL) | grep -qE ' [Tt] vk_icdGetInstanceProcAddr$$' || \
+	    { echo "swm-wl has anv in it: vmm-gfx's alone" >&2; \
+	    exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qiE 'llvm|clang' || \
 	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qE ' [TtWw] _*dlopen$$' && \
@@ -795,10 +802,11 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # pthread calls Mesa declares weak are there, as a weak reference pulls
 # nothing from libc.a and a missing one is a call to address 0.  swm-wl
 # defines swm_iris_read_async, which turns implicit sync off for what it
-# only reads (bin/swm-wl/mesa.patch).  The VMM's filter kills it on
-# mmap: its heap is the brk heap, and musl's allocator, which maps, is
-# not in it at all.  Built as root in the chroot; check-vm-switch runs
-# swm-vmm as the user.
+# only reads (bin/swm-wl/mesa.patch).  anv shares the Mesa build and is
+# vmm-gfx's: swm-wl calls none of it, so its link takes none.  The VMM's
+# filter kills it on mmap: its heap is the brk heap, and musl's
+# allocator, which maps, is not in it at all.  Built as root in the
+# chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
     $(DOM0_VER_STAMP) $(MUSL_TREE)
 	$(call musl_chroot,$(DOM0_BUILD))
@@ -807,7 +815,40 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 	@size $(MUSL_WL) | sed 1d | { read t d b rest; echo "swm-wl: $$(wc -c \
 	    < $(MUSL_WL)) bytes, text $$t data $$d bss $$b"; }
 
-musl-dom0: $(MUSL_WL) $(MUSL_VMM)
+# vmm-gfx (doc/design-vmm-gfx.md), static in the same root against the
+# same prefix: virglrenderer and anv, no iris.  Its own link proves what
+# is in it: each call it makes, anv's ICD entry point, and the two
+# libraries kept apart (bin/vmm-gfx/Makefile).  Its checks: a dom0
+# binary's (static, W^X, position independent); no iris (native context
+# runs no Mesa driver on the host, and nothing in vmm-gfx calls iris);
+# Mesa's weak pthread calls there, as in swm-wl; no LLVM.  Its size
+# printed: it may be big.  The binary's time is when its checks last
+# passed: the make inside relinks only for its own inputs.
+GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
+	-name Makefile \))
+GFX_BUILD = make -C bin/vmm-gfx static BUILDDIR=$(MUSL_BD)
+GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
+	{ nm $(MUSL_GFX) | grep -q ' T main$$' || \
+	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_GFX) | grep -qE ' [Tt] iris_screen_create$$' || \
+	    { echo "vmm-gfx has iris in it" >&2; exit 1; }; } && \
+	for f in init settype destroy; do nm $(MUSL_GFX) | \
+	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
+	    { echo "vmm-gfx: Mesa's weak pthread_mutexattr_$$f is null" >&2; \
+	    exit 1; }; done && \
+	{ ! nm $(MUSL_GFX) | grep -qiE 'llvm|clang' || \
+	    { echo "vmm-gfx has LLVM or clang in it" >&2; exit 1; }; } && \
+	{ readelf -h $(MUSL_GFX) | grep -q 'Type: *DYN' || \
+	    { echo "vmm-gfx is not position independent" >&2; exit 1; }; }
+$(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile $(MUSL_TREE)
+	$(call musl_chroot,$(GFX_BUILD))
+	@( $(GFX_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
+	sudo -n chmod 0755 $@
+	sudo -n touch $@
+	@size $@ | sed 1d | { read t d b rest; echo "vmm-gfx: $$(wc -c \
+	    < $@) bytes, text $$t data $$d bss $$b"; }
+
+musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
 
 # One MUSLBUILD per box, and every checkout builds into it: another tree's
 # objects and binaries are newer than this tree's sources, and make took

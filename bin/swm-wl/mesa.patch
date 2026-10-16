@@ -326,6 +326,57 @@ diff -ru a/mesa-26.2.3/src/gbm/meson.build b/mesa-26.2.3/src/gbm/meson.build
    libgbm_name,
    files_gbm,
    include_directories : incs_gbm,
+diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c
+--- a/src/intel/vulkan/i915/anv_device.c
++++ b/src/intel/vulkan/i915/anv_device.c
+@@ -243,6 +243,15 @@
+    anv_gem_set_context_param(device->fd, context_id,
+                              I915_CONTEXT_PARAM_RECOVERABLE, false);
+ 
++   /* No work of this context runs on once its DRM file is closed: the
++    * process that owns it may be killed, and its work must go with it.
++    * i915 makes a context persistent by default when hangcheck is on.
++    */
++   if (anv_gem_set_context_param(device->fd, context_id,
++                                 I915_CONTEXT_PARAM_PERSISTENCE, false))
++      return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
++                       "context persistence not cleared");
++
+    VkQueueGlobalPriority priority =
+       queue_priority ? queue_priority->globalPriority :
+       VK_QUEUE_GLOBAL_PRIORITY_MEDIUM;
+diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_queue.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_queue.c
+--- a/src/intel/vulkan/i915/anv_queue.c
++++ b/src/intel/vulkan/i915/anv_queue.c
+@@ -91,6 +91,14 @@
+                                                context_id))
+             return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
+                              "companion RCS engine creation failed");
++         if (anv_gem_set_context_param(device->fd, *context_id,
++                                       I915_CONTEXT_PARAM_PERSISTENCE,
++                                       false)) {
++            intel_gem_destroy_context(device->fd, queue->context_id);
++            intel_gem_destroy_context(device->fd, *context_id);
++            return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
++                             "context persistence not cleared");
++         }
+       }
+ 
+       /* Check if client specified queue priority. */
+diff -ru a/mesa-26.2.3/src/intel/vulkan/meson.build b/mesa-26.2.3/src/intel/vulkan/meson.build
+--- a/src/intel/vulkan/meson.build
++++ b/src/intel/vulkan/meson.build
+@@ -302,7 +302,9 @@
+   dependencies : anv_deps
+ )
+ 
+-libvulkan_intel = shared_library(
++# A static build makes it an archive, linked into one static program with
++# no Vulkan loader (vmm-gfx): it is found by vk_icdGetInstanceProcAddr.
++libvulkan_intel = library(
+   'vulkan_intel',
+   [files('anv_gem.c'), anv_entrypoints[0], bvh_spv],
+   include_directories : [
 diff -ru a/mesa-26.2.3/src/mesa/glapi/es2api/meson.build b/mesa-26.2.3/src/mesa/glapi/es2api/meson.build
 --- a/src/mesa/glapi/es2api/meson.build
 +++ b/src/mesa/glapi/es2api/meson.build

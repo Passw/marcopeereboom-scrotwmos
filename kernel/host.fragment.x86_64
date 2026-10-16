@@ -250,3 +250,9 @@ CONFIG_DRM_I915_CAPTURE_ERROR=y
 CONFIG_DRM_I915_PREEMPT_TIMEOUT=100
 CONFIG_DRM_I915_PREEMPT_TIMEOUT_COMPUTE=100
 CONFIG_DRM_XE_PREEMPT_TIMEOUT=100000
+
+# No protected content (PXP, through the ME): vmm-gfx refuses it to a
+# guest (bin/swm-wl/virglrenderer.patch), and the kernel has none to give,
+# stated here so kconfig-check fails the build if either is ever on.
+# CONFIG_INTEL_MEI_PXP is not set
+# CONFIG_DRM_I915_PXP is not set

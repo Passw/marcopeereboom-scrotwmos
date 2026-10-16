@@ -1,0 +1,1056 @@
+virglrenderer 1.3.0 for vmm-gfx, the dom0 process that runs one VM's GPU
+commands (doc/design-vmm-gfx.md, "virglrenderer.patch").
+
+Backported whole from virglrenderer's main branch, in its order:
+  d4ffc44e  a NULL resource is checked before it is used
+  8cb58e47  drm: blob_size checked against the shared memory struct
+  9368c896  drm: the shared page's unmap size kept in the host's memory
+  1b4259cc  drm: the response buffer freed on every return
+  f849f8e1  drm: a bounds check before each copy to the shared page
+  8746136f  vkr: the stream fatal on a blob storage failure
+  b4056332  vkr: vkr_cs_encoder_get_blob_storage validated
+  795d2475  vkr: object ids checked once
+  b1fd28f2  vkr: vkr_find_(prev_)struct without aliasing
+  8ea55ed2  vkr: no pNext injection around vkr_find_prev_struct
+  ce936216  i915: GEM_VM_CREATE and GEM_VM_DESTROY extensions must be 0
+  32a0a469  i915: every extension pointer inside the copy
+  5b983a6c  i915: param sizes checked before param numbers
+  0ff9f4c0  i915: no misaligned structs
+  81677448  i915: the ENGINES param's extensions must be 0
+  36cee06c  vkr: the stream's temporary storage zeroed
+
+This tree's own:
+  - i915 contexts non-persistent: PERSISTENCE 0 added to every create,
+    a plain GEM_CONTEXT_CREATE made as a CONTEXT_CREATE_EXT, the guest's
+    PERSISTENCE 1 refused, and each file's default context set so at
+    its open;
+  - at most 63 i915 contexts and 63 VMs a file; a create past either
+    refused with ENOSPC;
+  - no protected content, as a context param or a GEM create extension;
+  - the execbuffer flags masked to those Mesa's native-context driver
+    sends;
+  - a Venus command stream copied before it is decoded (VKR_CS_COPY_MAX);
+  - vkr_renderer_import_resource takes a memfd; its arguments, and an
+    id the context already holds, checked, not asserted;
+  - vkr's API (vkr_renderer.h) as visible as virglrenderer's own, so a
+    program that links the library with every other symbol hidden can
+    call it;
+  - the format table compiled once, in libgallium, not again in each
+    target that uses gallium;
+  - no Vulkan loader: the program defines vkGetInstanceProcAddr, so
+    vtest and the render server, programs that do not, are not built.
+
+diff -ru a/virglrenderer-1.3.0/meson.build b/virglrenderer-1.3.0/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -353,9 +353,9 @@
+    venus_dep = []
+    if get_option('vulkan-dload')
+       conf_data.set('ENABLE_VULKAN_DLOAD', 1)
+-   else
+-      venus_dep = dependency('vulkan')
+    endif
++   # No Vulkan loader: vkr compiles against its own headers, and the
++   # program that links it defines vkGetInstanceProcAddr (a static driver).
+ 
+    if host_machine.system() in ['freebsd', 'openbsd']
+       # When building for FreeBSD, epoll(7) is provided by a userspace
+@@ -430,11 +430,17 @@
+ endif
+ 
+ subdir('src')
+-if not with_host_windows
++
++# vtest and the render server are programs: with Venus and no
++# vulkan-dload, the program that links vkr defines vkGetInstanceProcAddr,
++# and neither of these does, so neither is built.
++with_programs = not with_venus or get_option('vulkan-dload')
++
++if not with_host_windows and with_programs
+    subdir('vtest')
+ endif
+ 
+-if with_render_server
++if with_render_server and with_programs
+ subdir('server')
+ endif
+ 
+diff -ru a/virglrenderer-1.3.0/src/drm/drm_context.c b/virglrenderer-1.3.0/src/drm/drm_context.c
+--- a/src/drm/drm_context.c
++++ b/src/drm/drm_context.c
+@@ -52,13 +52,28 @@
+    if (!dctx->shmem)
+       return;
+ 
+-   uint32_t blob_size = dctx->rsp_mem_sz + dctx->shmem->rsp_mem_offset;
+-
+-   munmap(dctx->shmem, blob_size);
++   munmap(dctx->shmem, dctx->blob_size);
+ 
+    dctx->shmem = NULL;
+    dctx->rsp_mem = NULL;
+    dctx->rsp_mem_sz = 0;
++   dctx->blob_size = 0;
++}
++
++static bool
++drm_check_shm_bounds(struct drm_context *dctx, const struct vdrm_ccmd_req *hdr,
++                     size_t len)
++{
++   size_t rsp_mem_sz = dctx->rsp_mem_sz;
++   size_t off = hdr->rsp_off;
++
++   if ((off > rsp_mem_sz) || (len > rsp_mem_sz - off)) {
++      drm_err("invalid shm offset: off=%zu, len=%zu (shmem_size=%zu)",
++              off, len, rsp_mem_sz);
++      return false;
++   }
++
++   return true;
+ }
+ 
+ static int
+@@ -108,24 +123,36 @@
+ 
+    if (ret) {
+       drm_err("%s: dispatch failed: %d (%s)", ccmd->name, ret, strerror(errno));
+-      return ret;
++      goto free_response_buffer;
+    }
+ 
+    /* Commands with no response, like SET_DEBUGINFO, could be sent before
+     * the shmem buffer is allocated.
+     */
+    if (!dctx->shmem)
+-      return 0;
++      goto free_response_buffer;
+ 
+-   /* If the response length from the guest is smaller than the
+-    * expected size, ie. newer host and older guest, then a shadow
+-    * copy is used, and we need to copy back to the actual rsp
+-    * buffer.
+-    */
+-   struct vdrm_ccmd_rsp *rsp = (struct vdrm_ccmd_rsp *)&dctx->rsp_mem[hdr->rsp_off];
+    if (dctx->current_rsp) {
+-      uint32_t len = *(volatile uint32_t *)&rsp->len;
+-      len = MIN2(len, dctx->current_rsp->len);
++      uint32_t len = dctx->current_rsp->len;
++
++     /* To prevent TOCTOU attacks, a shadow buffer is always used.
++      * We need to copy back to the actual rsp buffer. Add a bounds
++      * check for defense in depth.
++      */
++      if (!drm_check_shm_bounds(dctx, hdr, len)) {
++         assert(!"Failed bounds check when copying to response buffer");
++         ret = -EFAULT;
++         goto free_response_buffer;
++      }
++
++      struct vdrm_ccmd_rsp *rsp = (struct vdrm_ccmd_rsp *)&dctx->rsp_mem[hdr->rsp_off];
++      uint32_t untrusted_len = *(volatile uint32_t *)&rsp->len;
++
++      /* WARNING: MIN2() evaluates its arguments more than once!
++       * DO NOT inline the above volatile load into it! That would
++       * introduce a double fetch vulnerability.
++       */
++      len = MIN2(len, untrusted_len);
+       memcpy(rsp, dctx->current_rsp, len);
+       rsp->len = len;
+       free(dctx->current_rsp);
+@@ -135,6 +162,16 @@
+    p_atomic_xchg(&dctx->shmem->seqno, hdr->seqno);
+ 
+    return 0;
++
++free_response_buffer:
++   /* Free the response buffer. This both prevents leaks
++    * and (more importantly) ensures that if a response
++    * is about to be copied to shared memory, its offset
++    * was validated by the *current* command's handler.
++    */
++   free(dctx->current_rsp);
++   dctx->current_rsp = NULL;
++   return ret;
+ }
+ 
+ static int
+@@ -314,14 +351,8 @@
+ drm_context_rsp(struct drm_context *dctx, const struct vdrm_ccmd_req *hdr,
+                 size_t len)
+ {
+-   size_t rsp_mem_sz = dctx->rsp_mem_sz;
+-   size_t off = hdr->rsp_off;
+-
+-   if ((off > rsp_mem_sz) || (len > rsp_mem_sz - off)) {
+-      drm_err("invalid shm offset: off=%zu, len=%zu (shmem_size=%zu)",
+-              off, len, rsp_mem_sz);
++   if (!drm_check_shm_bounds(dctx, hdr, len))
+       return NULL;
+-   }
+ 
+    /* The shared buffer might be writable by the guest.  To avoid TOCTOU,
+     * data races, and other security problems, always allocate a shadow buffer.
+@@ -357,12 +388,12 @@
+       return -EINVAL;
+    }
+ 
+-   if (dctx->shmem) {
++   if (dctx->shmem || dctx->blob_size) {
+       drm_err("there can be only one!");
+       return -EINVAL;
+    }
+ 
+-   if ((blob_size < sizeof(*dctx->shmem)) || (blob_size > UINT32_MAX)) {
++   if ((blob_size < shmem_size) || (blob_size > UINT32_MAX)) {
+       drm_err("invalid blob size 0x%" PRIx64, blob_size);
+       return -EINVAL;
+    }
+@@ -393,8 +424,9 @@
+    dctx->shmem->rsp_mem_offset = shmem_size;
+ 
+    uint8_t *ptr = (uint8_t *)dctx->shmem;
+-   dctx->rsp_mem = &ptr[dctx->shmem->rsp_mem_offset];
+-   dctx->rsp_mem_sz = blob_size - dctx->shmem->rsp_mem_offset;
++   dctx->rsp_mem = ptr + shmem_size;
++   dctx->rsp_mem_sz = blob_size - shmem_size;
++   dctx->blob_size = blob_size;
+ 
+    blob->u.fd = fd;
+    blob->type = VIRGL_RESOURCE_FD_SHM;
+diff -ru a/virglrenderer-1.3.0/src/drm/drm_context.h b/virglrenderer-1.3.0/src/drm/drm_context.h
+--- a/src/drm/drm_context.h
++++ b/src/drm/drm_context.h
+@@ -43,6 +43,7 @@
+    struct vdrm_shmem *shmem;
+    uint8_t *rsp_mem;
+    uint32_t rsp_mem_sz;
++   uint32_t blob_size;
+ 
+    struct vdrm_ccmd_rsp *current_rsp;
+ 
+diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c
+--- a/src/drm/i915/i915_ccmd.c
++++ b/src/drm/i915/i915_ccmd.c
+@@ -25,9 +25,96 @@
+    return err;
+ }
+ 
++/*
++ * The guest's i915 contexts and VMs, bounded.  i915 numbers a file's
++ * contexts from 1, the lowest free first: with at most 63 live, every id
++ * fits the shared page's 64-bit ban mask.  Counted on the thread that
++ * submits and destroys contexts, the caller's.
++ */
++#define I915_CCMD_FILE_CTX_MAX 63
++#define I915_CCMD_FILE_VM_MAX 63
++
++/*
++ * The execbuffer flags Mesa's native-context driver sends.  Every other
++ * one is refused, among them USE_EXTENSIONS and FENCE_ARRAY, which make
++ * i915 read a pointer.  FENCE_IN and FENCE_OUT are the backend's own,
++ * set after the guest's flags are taken.
++ */
++#define I915_CCMD_EXEC_FLAGS                                                \
++   (I915_EXEC_RING_MASK | I915_EXEC_CONSTANTS_MASK |                        \
++    I915_EXEC_GEN7_SOL_RESET | I915_EXEC_NO_RELOC | I915_EXEC_HANDLE_LUT |  \
++    I915_EXEC_BATCH_FIRST)
++
++static int
++i915_ccmd_vm_room(struct i915_context *ictx)
++{
++   if (ictx->nr_vm >= I915_CCMD_FILE_VM_MAX) {
++      drm_err("i915 VM refused: %u on this file", ictx->nr_vm);
++      return ENOSPC;
++   }
++   return 0;
++}
++
++/*
++ * Every i915 context the guest makes is made here, with PERSISTENCE 0
++ * added to its params: when this process's files close, i915 revokes its
++ * queued work.  The guest's own params follow at extensions.
++ */
++static int
++i915_ccmd_context_create(struct i915_context *ictx, uint32_t flags,
++                         uint64_t extensions, uint32_t *ctx_id)
++{
++   struct drm_i915_gem_context_create_ext_setparam persist = {
++      .base = {
++         .name = I915_CONTEXT_CREATE_EXT_SETPARAM,
++         .next_extension = extensions,
++      },
++      .param = {
++         .param = I915_CONTEXT_PARAM_PERSISTENCE,
++         .value = 0,
++      },
++   };
++   struct drm_i915_gem_context_create_ext create = {
++      .flags = flags | I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS,
++      .extensions = (uintptr_t)&persist,
++   };
++
++   if (ictx->nr_ctx >= I915_CCMD_FILE_CTX_MAX) {
++      drm_err("i915 context refused: %u on this file", ictx->nr_ctx);
++      return ENOSPC;
++   }
++
++   int err = intel_ioctl(ictx->base.fd, DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT,
++                         &create);
++   if (err)
++      return err;
++
++   *ctx_id = create.ctx_id;
++   ictx->nr_ctx++;
++   return 0;
++}
++
++/*
++ * The file's default context, id 0, is i915's, made at the open; the
++ * guest may submit on it too.  It is made non-persistent as the guest's
++ * own are.
++ */
++int
++i915_ccmd_default_context(int fd)
++{
++   struct drm_i915_gem_context_param p = {
++      .ctx_id = 0,
++      .param = I915_CONTEXT_PARAM_PERSISTENCE,
++      .value = 0,
++   };
++
++   return intel_ioctl(fd, DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM, &p);
++}
++
+ static int
+ i915_ccmd_ioctl_simple(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ {
++   struct i915_context *ictx = to_i915_context(dctx);
+    struct i915_ccmd_ioctl_simple_req *req = to_i915_ccmd_ioctl_simple_req(hdr);
+    struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
+    uint32_t payload_len = _IOC_SIZE(req->cmd);
+@@ -77,8 +164,16 @@
+       break;
+    }
+    case DRM_IOCTL_I915_GET_RESET_STATS:
+-   case DRM_IOCTL_I915_GEM_CONTEXT_CREATE:
+       break;
++   case DRM_IOCTL_I915_GEM_CONTEXT_CREATE: {
++      /* Made as a CONTEXT_CREATE_EXT, its ctx_id the payload's first word. */
++      uint32_t ctx_id = 0;
++
++      rsp->ret = i915_ccmd_context_create(ictx, 0, 0, &ctx_id);
++      memcpy(req->payload, &ctx_id, sizeof(ctx_id));
++      memcpy(rsp->payload, req->payload, payload_len);
++      return 0;
++   }
+    case DRM_IOCTL_I915_GEM_CONTEXT_DESTROY: {
+       uint32_t ctx_id = *(uint32_t *)req->payload;
+ 
+@@ -101,7 +196,14 @@
+          break;
+       case I915_CONTEXT_PARAM_RECOVERABLE:
+       case I915_CONTEXT_PARAM_GTT_SIZE:
++         break;
+       case I915_CONTEXT_PARAM_VM:
++         /* A GETPARAM of the VM gives the file a new VM id. */
++         if (req->cmd == DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM) {
++            rsp->ret = i915_ccmd_vm_room(ictx);
++            if (rsp->ret)
++               return 0;
++         }
+          break;
+ 
+       default:
+@@ -111,8 +213,25 @@
+       break;
+    }
+    case DRM_IOCTL_I915_GEM_VM_CREATE:
+-   case DRM_IOCTL_I915_GEM_VM_DESTROY:
++   case DRM_IOCTL_I915_GEM_VM_DESTROY: {
++      const struct drm_i915_gem_vm_control *vm_control =
++         (const void *)req->payload;
++      if (vm_control->extensions != 0) {
++         drm_err("ioctl %08x (0x%x): extensions present", req->cmd, iocnr);
++         return -EINVAL;
++      }
++      if (vm_control->flags != 0) {
++         drm_err("ioctl %08x (0x%x): flags present", req->cmd, iocnr);
++         return -EINVAL;
++      }
++      /* XXX check that the VM ID is valid */
++      if (req->cmd == DRM_IOCTL_I915_GEM_VM_CREATE) {
++         rsp->ret = i915_ccmd_vm_room(ictx);
++         if (rsp->ret)
++            return 0;
++      }
+       break;
++   }
+    default:
+       drm_err("invalid ioctl: %08x (0x%x)", req->cmd, iocnr);
+       return -EINVAL;
+@@ -120,6 +239,29 @@
+ 
+    rsp->ret = intel_ioctl(dctx->fd, req->cmd, req->payload);
+ 
++   /* Every context and VM the file has, it got through these. */
++   if (!rsp->ret) {
++      const struct drm_i915_gem_context_param *param = (void *)req->payload;
++
++      switch (req->cmd) {
++      case DRM_IOCTL_I915_GEM_CONTEXT_DESTROY:
++         if (ictx->nr_ctx)
++            ictx->nr_ctx--;
++         break;
++      case DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM:
++         if (param->param != I915_CONTEXT_PARAM_VM)
++            break;
++         /* FALLTHROUGH */
++      case DRM_IOCTL_I915_GEM_VM_CREATE:
++         ictx->nr_vm++;
++         break;
++      case DRM_IOCTL_I915_GEM_VM_DESTROY:
++         if (ictx->nr_vm)
++            ictx->nr_vm--;
++         break;
++      }
++   }
++
+    if (req->cmd & IOC_OUT)
+       memcpy(rsp->payload, req->payload, payload_len);
+ 
+@@ -278,9 +420,9 @@
+       }
+ 
+       case I915_GEM_CREATE_EXT_PROTECTED_CONTENT:
+-         ext_size -= sizeof(struct drm_i915_gem_create_ext_protected_content);
+-         ptr += sizeof(struct drm_i915_gem_create_ext_protected_content);
+-         break;
++         /* No protected content, as for contexts. */
++         drm_err("protected object refused");
++         return -EINVAL;
+ 
+       case I915_GEM_CREATE_EXT_SET_PAT: {
+          struct drm_i915_gem_create_ext_set_pat *pat = (void*)ptr;
+@@ -354,7 +496,6 @@
+ i915_ccmd_gem_context_create(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ {
+    struct i915_ccmd_gem_context_create_req *req = to_i915_ccmd_gem_context_create_req(hdr);
+-   struct drm_i915_gem_context_create_ext_setparam *setparam = (void *)req->payload;
+    uintptr_t ptr = (uintptr_t)req->payload;
+    int64_t params_size = req->params_size;
+    size_t req_len;
+@@ -374,18 +515,42 @@
+ 
+    struct drm_i915_gem_context_create_ext create = {
+       .flags = req->flags,
+-      .extensions = (uintptr_t)setparam,
+    };
+ 
+-   while (params_size > 0) {
+-      if (params_size < (int)sizeof(*setparam)) {
+-         drm_err("invalid params_size");
++   /* known flags are 1 and 2 */
++   if (req->flags > 3) {
++      drm_err("unknown flag");
++      return -EINVAL;
++   }
++
++   if ((req->flags & I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS) == 0)
++      goto no_extensions;
++
++   create.extensions = ptr;
++   for (;;) {
++      struct {
++         struct drm_i915_gem_context_create_ext_setparam p;
++      } DRM_ALIGN_4 *setparam;
++
++      if (params_size < (int64_t)sizeof(*setparam)) {
++         drm_err("invalid params_size %" PRIu64, params_size);
++         return -EINVAL;
++      }
++
++      setparam = (void *)ptr;
++      ptr += sizeof(*setparam);
++      params_size -= (int64_t)sizeof(*setparam);
++
++      if (setparam->p.param.size > params_size ||
++          (setparam->p.param.size % 4) || setparam->p.param.size > 128)
++      {
++         drm_err("invalid setparam->p.param.size");
+          return -EINVAL;
+       }
+ 
+-      switch (setparam->param.param) {
++      switch (setparam->p.param.param) {
+       case I915_CONTEXT_PARAM_PRIORITY:
+-         if (setparam->param.value > I915_CONTEXT_DEFAULT_PRIORITY) {
++         if (setparam->p.param.value > I915_CONTEXT_DEFAULT_PRIORITY) {
+             rsp->ret = EPERM;
+             return 0;
+          }
+@@ -395,45 +560,75 @@
+       case I915_CONTEXT_PARAM_SSEU:
+       case I915_CONTEXT_PARAM_RECOVERABLE:
+       case I915_CONTEXT_PARAM_VM:
+-      case I915_CONTEXT_PARAM_ENGINES:
++         break;
+       case I915_CONTEXT_PARAM_PERSISTENCE:
+-      case I915_CONTEXT_PARAM_PROTECTED_CONTENT:
++         /* Every context is made non-persistent: the guest may not undo it. */
++         if (setparam->p.param.value != 0) {
++            rsp->ret = EPERM;
++            return 0;
++         }
+          break;
++      case I915_CONTEXT_PARAM_PROTECTED_CONTENT:
++         /* No protected content: a refusal that does not rest on the host
++          * kernel lacking PXP.
++          */
++         drm_err("protected context refused");
++         rsp->ret = EPERM;
++         return 0;
+ 
+-      default:
+-         drm_err("invalid param %llu", setparam->param.param);
+-         return -EINVAL;
++      case I915_CONTEXT_PARAM_ENGINES: {
++         /*
++          * This struct starts with a __u64 extensions, which must be 0
++          * (null pointer).  Don't cast to 'struct i915_context_param_engines *'
++          * as that requires 8-byte alignment.
++          */
++         struct {
++            __u64 extensions;
++         } DRM_ALIGN_4 *param;
++         if (setparam->p.param.size < sizeof(*param)) {
++            drm_err("wrong size paramter for I915_CONTEXT_PARAM_ENGINES: %" PRIu32 "<  %zu",
++                    setparam->p.param.size, sizeof(*param));
++            return -EINVAL;
++         }
++         param = (void *)ptr;
++         if (param->extensions != 0) {
++            drm_err("extensions set for I915_CONTEXT_PARAM_ENGINES");
++            return -EINVAL;
++         }
++         break;
+       }
+ 
+-      ptr += sizeof(*setparam);
+-
+-      if ((setparam->param.size % 4) || setparam->param.size > 128) {
+-         drm_err("invalid setparam->param.size");
++      default:
++         drm_err("invalid param %llu", setparam->p.param.param);
+          return -EINVAL;
+       }
+ 
+-      if (setparam->param.size) {
+-         setparam->param.value = ptr;
+-         ptr += setparam->param.size;
++      if (setparam->p.param.size) {
++         setparam->p.param.value = ptr;
++         ptr += setparam->p.param.size;
+       }
+ 
+-      params_size -= sizeof(*setparam) + setparam->param.size;
++      params_size -= setparam->p.param.size;
+ 
+       if (params_size > 0) {
+-         setparam->base.next_extension = ptr;
+-         setparam = (void*)ptr;
++         setparam->p.base.next_extension = ptr;
+       } else {
+-         setparam->base.next_extension = 0;
++         setparam->p.base.next_extension = 0;
++         break;
+       }
+    }
+ 
++no_extensions:
+    if (params_size) {
+       drm_err("invalid params_size");
+       return -EINVAL;
+    }
+ 
+-   rsp->ret = intel_ioctl(dctx->fd, DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT, &create);
+-   rsp->ctx_id = create.ctx_id;
++   uint32_t ctx_id = 0;
++
++   rsp->ret = i915_ccmd_context_create(to_i915_context(dctx), create.flags,
++                                       create.extensions, &ctx_id);
++   rsp->ctx_id = ctx_id;
+ 
+    return 0;
+ }
+@@ -483,6 +678,14 @@
+       return -ENOMEM;
+    }
+ 
++   if (req->flags & ~(uint64_t)I915_CCMD_EXEC_FLAGS) {
++      drm_err("execbuffer flags refused: 0x%" PRIx64,
++              req->flags & ~(uint64_t)I915_CCMD_EXEC_FLAGS);
++      rsp->ret = EINVAL;
++      free(payload);
++      return 0;
++   }
++
+    unsigned relocs_count = 0;
+ 
+    for (unsigned i = 0; i < req->buffer_count; i++) {
+diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.h b/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.h
+--- a/src/drm/i915/i915_ccmd.h
++++ b/src/drm/i915/i915_ccmd.h
+@@ -12,5 +12,6 @@
+ extern const unsigned int i915_ccmd_dispatch_size;
+ 
+ int intel_ioctl(int fd, unsigned long cmd, void *req);
++int i915_ccmd_default_context(int fd);
+ 
+ #endif /* I915_RENDERER_CCMD_H_ */
+diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_renderer.c b/virglrenderer-1.3.0/src/drm/i915/i915_renderer.c
+--- a/src/drm/i915/i915_renderer.c
++++ b/src/drm/i915/i915_renderer.c
+@@ -91,6 +91,12 @@
+ {
+    struct i915_context *ictx;
+ 
++   if (i915_ccmd_default_context(fd)) {
++      drm_err("default context left persistent");
++      close(fd);
++      return NULL;
++   }
++
+    ictx = calloc(1, sizeof(*ictx));
+    if (!ictx)
+       return NULL;
+diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_renderer.h b/virglrenderer-1.3.0/src/drm/i915/i915_renderer.h
+--- a/src/drm/i915/i915_renderer.h
++++ b/src/drm/i915/i915_renderer.h
+@@ -45,6 +45,9 @@
+ struct i915_context {
+    struct drm_context base;
+    struct drm_timeline *timelines[65];
++   /* The live i915 contexts and VMs the guest made on this file. */
++   uint32_t nr_ctx;
++   uint32_t nr_vm;
+ };
+ DEFINE_CAST(drm_context, i915_context)
+ 
+diff -ru a/virglrenderer-1.3.0/src/gallium/meson.build b/virglrenderer-1.3.0/src/gallium/meson.build
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -101,6 +101,9 @@
+ gallium_dep = declare_dependency(
+    link_with: libgallium,
+    include_directories: [inc_gallium, inc_configuration],
+-   sources: [u_format_table_c, u_format_gen_h],
++   # The table is libgallium's alone: as a source here, every target
++   # that uses gallium compiled it again, and libvirglrenderer.a held it
++   # three times, two under one name.
++   sources: [u_format_gen_h],
+    dependencies: mesa_dep,
+ )
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_common.h b/virglrenderer-1.3.0/src/venus/vkr_common.h
+--- a/src/venus/vkr_common.h
++++ b/src/venus/vkr_common.h
+@@ -214,14 +214,33 @@
+ void
+ object_array_fini(struct object_array *arr);
+ 
++static inline VkStructureType
++vkr_pnext_get_stype(const void *s)
++{
++   return *(const VkStructureType *)s;
++}
++
++static inline const void *
++vkr_pnext_get_next(const void *s)
++{
++   void *next;
++   memcpy(&next, (const char *)s + offsetof(VkBaseInStructure, pNext), sizeof(next));
++   return next;
++}
++
++static inline void
++vkr_pnext_set_next(void *s, const void *next)
++{
++   memcpy((char *)s + offsetof(VkBaseInStructure, pNext), &next, sizeof(next));
++}
++
+ static inline void *
+-vkr_find_struct(const void *chain, VkStructureType type)
++vkr_find_struct(const void *s, VkStructureType type)
+ {
+-   VkBaseOutStructure *s = (VkBaseOutStructure *)chain;
+    while (s) {
+-      if (s->sType == type)
+-         return s;
+-      s = s->pNext;
++      if (vkr_pnext_get_stype(s) == type)
++         return (void *)s;
++      s = vkr_pnext_get_next(s);
+    }
+    return NULL;
+ }
+@@ -230,13 +249,12 @@
+  * Find struct in the pNext of chain and return its previous struct.
+  */
+ static inline void *
+-vkr_find_prev_struct(const void *chain, VkStructureType type)
++vkr_find_prev_struct(const void *s, VkStructureType type)
+ {
+-   VkBaseOutStructure *prev = (VkBaseOutStructure *)chain;
+-   while (prev->pNext) {
+-      if (prev->pNext->sType == type)
+-         return prev;
+-      prev = prev->pNext;
++   while (vkr_pnext_get_next(s)) {
++      if (vkr_pnext_get_stype(vkr_pnext_get_next(s)) == type)
++         return (void *)s;
++      s = vkr_pnext_get_next(s);
+    }
+    return NULL;
+ }
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src/venus/vkr_context.h
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -167,17 +167,13 @@
+ }
+ 
+ static inline bool
+-vkr_context_validate_object_id(struct vkr_context *ctx, vkr_object_id id)
++vkr_context_validate_object_id_locked(struct vkr_context *ctx, vkr_object_id id)
+ {
+-   mtx_lock(&ctx->object_mutex);
+    if (unlikely(!id || _mesa_hash_table_search(ctx->object_table, &id))) {
+-      mtx_unlock(&ctx->object_mutex);
+       vkr_log("invalid object id %" PRIu64, id);
+       vkr_context_set_fatal(ctx);
+       return false;
+    }
+-   mtx_unlock(&ctx->object_mutex);
+-
+    return true;
+ }
+ 
+@@ -188,9 +184,6 @@
+                          const void *id_handle)
+ {
+    const vkr_object_id id = vkr_cs_handle_load_id((const void **)id_handle, type);
+-   if (!vkr_context_validate_object_id(ctx, id))
+-      return NULL;
+-
+    return vkr_object_alloc(size, type, id);
+ }
+ 
+@@ -201,11 +194,9 @@
+ vkr_context_add_object(struct vkr_context *ctx, struct vkr_object *obj)
+ {
+    assert(vkr_is_recognized_object_type(obj->type));
+-   assert(obj->id);
+-
+    mtx_lock(&ctx->object_mutex);
+-   assert(!_mesa_hash_table_search(ctx->object_table, &obj->id));
+-   _mesa_hash_table_insert(ctx->object_table, &obj->id, obj);
++   if (vkr_context_validate_object_id_locked(ctx, obj->id))
++      _mesa_hash_table_insert(ctx->object_table, &obj->id, obj);
+    mtx_unlock(&ctx->object_mutex);
+ }
+ 
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venus/vkr_cs.c
+--- a/src/venus/vkr_cs.c
++++ b/src/venus/vkr_cs.c
+@@ -7,6 +7,11 @@
+ 
+ #include "vkr_context.h"
+ 
++/* The largest command stream copied for decode; a larger one ends the
++ * context.  A first bound, until a measure of real use sets it.
++ */
++#define VKR_CS_COPY_MAX (16u * 1024 * 1024)
++
+ void
+ vkr_cs_encoder_set_stream_locked(struct vkr_cs_encoder *enc,
+                                  const struct vkr_resource *res,
+@@ -68,6 +73,8 @@
+    if (pool->buffers)
+       free(pool->buffers);
+ 
++   free(dec->stream_copy);
++
+    mtx_destroy(&dec->resource_mutex);
+ }
+ 
+@@ -86,8 +93,24 @@
+       return false;
+    }
+ 
++   if (unlikely(size > VKR_CS_COPY_MAX)) {
++      vkr_log("command stream of %zu bytes is over the copy's %u", size,
++              VKR_CS_COPY_MAX);
++      mtx_unlock(&dec->resource_mutex);
++      return false;
++   }
++   if (!dec->stream_copy) {
++      dec->stream_copy = malloc(VKR_CS_COPY_MAX);
++      if (!dec->stream_copy) {
++         mtx_unlock(&dec->resource_mutex);
++         return false;
++      }
++   }
++
++   /* decoded from the copy: each field is read once, from our memory */
++   memcpy(dec->stream_copy, res->u.data + offset, size);
+    dec->resource = res;
+-   dec->cur = res->u.data + offset;
++   dec->cur = dec->stream_copy;
+    dec->end = dec->cur + size;
+    mtx_unlock(&dec->resource_mutex);
+    return true;
+@@ -245,7 +268,7 @@
+    if (buf_size > VKR_CS_DECODER_TEMP_POOL_MAX_SIZE - pool->total_size)
+       return false;
+ 
+-   uint8_t *buf = malloc(buf_size);
++   uint8_t *buf = calloc(1, buf_size);
+    if (!buf)
+       return false;
+ 
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.h b/virglrenderer-1.3.0/src/venus/vkr_cs.h
+--- a/src/venus/vkr_cs.h
++++ b/src/venus/vkr_cs.h
+@@ -78,6 +78,12 @@
+    mtx_t resource_mutex;
+    const struct vkr_resource *resource;
+ 
++   /* A stream from vkExecuteCommandStreamsMESA, copied out of the guest's
++    * shared memory before it is decoded: the guest can write that memory
++    * during the decode.  VKR_CS_COPY_MAX bytes, made at first use.
++    */
++   uint8_t *stream_copy;
++
+    const uint8_t *cur;
+    const uint8_t *end;
+ };
+@@ -374,15 +380,34 @@
+ static inline void *
+ vkr_cs_decoder_get_blob_storage(struct vkr_cs_decoder *dec, size_t size)
+ {
+-   return unlikely(size > (size_t)(dec->end - dec->cur)) ? NULL : (void *)dec->cur;
++   if (unlikely(size > (size_t)(dec->end - dec->cur))) {
++      vkr_log("decoder requested blob storage %zu exceeds %zu", size,
++              (size_t)(dec->end - dec->cur));
++      vkr_cs_decoder_set_fatal(dec);
++      return NULL;
++   }
++
++   return (void *)dec->cur;
+ }
+ 
+ static inline void *
+ vkr_cs_encoder_get_blob_storage(struct vkr_cs_encoder *enc, size_t offset, size_t size)
+ {
+-   return unlikely(offset + size > (size_t)(enc->end - enc->cur))
+-             ? NULL
+-             : (void *)(enc->cur + offset);
++   size_t end_offset;
++   if (unlikely(__builtin_add_overflow(offset, size, &end_offset))) {
++      vkr_log("encoder overflow with %zu requested at offset %zu", size, offset);
++      vkr_cs_encoder_set_fatal(enc);
++      return NULL;
++   }
++
++   if (unlikely(end_offset > (size_t)(enc->end - enc->cur))) {
++      vkr_log("encoder requested blob storage %zu + %zu exceeds %zu", offset, size,
++              (size_t)(enc->end - enc->cur));
++      vkr_cs_encoder_set_fatal(enc);
++      return NULL;
++   }
++
++   return (void *)(enc->cur + offset);
+ }
+ 
+ static inline bool
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_device_memory.c b/virglrenderer-1.3.0/src/venus/vkr_device_memory.c
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -246,16 +246,16 @@
+    /* translate VkImportMemoryResourceInfoMESA into VkImportMemoryFdInfoKHR in place */
+    VkImportMemoryFdInfoKHR local_import_info = { .fd = -1 };
+    VkImportMemoryResourceInfoMESA *res_info = NULL;
+-   VkBaseInStructure *prev_of_res_info = vkr_find_prev_struct(
++   void *prev_of_res_info = vkr_find_prev_struct(
+       alloc_info, VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA);
+    if (prev_of_res_info) {
+-      res_info = (VkImportMemoryResourceInfoMESA *)prev_of_res_info->pNext;
++      res_info = (VkImportMemoryResourceInfoMESA *)vkr_pnext_get_next(prev_of_res_info);
+       if (!vkr_get_fd_info_from_resource_info(ctx, res_info, &local_import_info)) {
+          args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+          return;
+       }
+ 
+-      prev_of_res_info->pNext = (const struct VkBaseInStructure *)&local_import_info;
++      vkr_pnext_set_next(prev_of_res_info, &local_import_info);
+    }
+ 
+    VkExportMemoryAllocateInfo *export_info =
+@@ -332,10 +332,10 @@
+          /* Allocate dma_buf externally and force to import. */
+          if (export_info) {
+             /* Strip export info since valid_fd_types can only be dma_buf here. */
+-            VkBaseInStructure *prev_of_export_info = vkr_find_prev_struct(
++            void *prev_of_export_info = vkr_find_prev_struct(
+                alloc_info, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
+ 
+-            prev_of_export_info->pNext = export_info->pNext;
++            vkr_pnext_set_next(prev_of_export_info, export_info->pNext);
+             export_info = NULL;
+          }
+ 
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_physical_device.c b/virglrenderer-1.3.0/src/venus/vkr_physical_device.c
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -388,9 +388,6 @@
+          continue;
+       }
+ 
+-      if (!vkr_context_validate_object_id(ctx, id))
+-         break;
+-
+       physical_dev =
+          vkr_object_alloc(sizeof(*physical_dev), VK_OBJECT_TYPE_PHYSICAL_DEVICE, id);
+       if (!physical_dev) {
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_queue.c b/virglrenderer-1.3.0/src/venus/vkr_queue.c
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -296,8 +296,6 @@
+          vkr_context_set_fatal(ctx);
+       return;
+    }
+-   if (!vkr_context_validate_object_id(ctx, id))
+-      return;
+ 
+    queue->base.id = id;
+ 
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_renderer.c b/virglrenderer-1.3.0/src/venus/vkr_renderer.c
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -217,13 +217,18 @@
+ {
+    TRACE_FUNC();
+ 
+-   assert(res_id);
+-   assert(fd_type == VIRGL_RESOURCE_FD_DMABUF || fd_type == VIRGL_RESOURCE_FD_OPAQUE);
+-   assert(fd >= 0);
+-   assert(size);
++   /* A memfd too, which vkr_context_import_resource maps itself.  Checks,
++    * not asserts, as the build has NDEBUG: an id the context already holds
++    * would replace its resource, which then leaks with its mapping.
++    */
++   if (!res_id || fd < 0 || !size)
++      return false;
++   if (fd_type != VIRGL_RESOURCE_FD_DMABUF && fd_type != VIRGL_RESOURCE_FD_OPAQUE &&
++       fd_type != VIRGL_RESOURCE_FD_SHM)
++      return false;
+ 
+    struct vkr_context *ctx = vkr_renderer_lookup_context(ctx_id);
+-   if (!ctx)
++   if (!ctx || vkr_context_get_resource(ctx, res_id))
+       return false;
+ 
+    return vkr_context_import_resource(ctx, res_id, fd_type, fd, size);
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_renderer.h b/virglrenderer-1.3.0/src/venus/vkr_renderer.h
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -17,6 +17,10 @@
+ #define VKR_RENDERER_THREAD_SYNC (1u << 0)
+ #define VKR_RENDERER_ASYNC_FENCE_CB (1u << 1)
+ 
++/* The API a program that links vkr calls, as the render server does: as
++ * visible as virglrenderer's own (VIRGL_EXPORT), so a static link that
++ * hides every other symbol of the library keeps these.
++ */
+ typedef void (*vkr_renderer_retire_fence_callback_type)(uint32_t ctx_id,
+                                                         uint32_t ring_idx,
+                                                         uint64_t fence_id);
+@@ -26,34 +30,34 @@
+    vkr_renderer_retire_fence_callback_type retire_fence;
+ };
+ 
+-size_t
++VIRGL_EXPORT size_t
+ vkr_get_capset(void *capset, uint32_t flags);
+ 
+-bool
++VIRGL_EXPORT bool
+ vkr_renderer_init(uint32_t flags, const struct vkr_renderer_callbacks *cbs);
+ 
+-void
++VIRGL_EXPORT void
+ vkr_renderer_fini(void);
+ 
+-bool
++VIRGL_EXPORT bool
+ vkr_renderer_create_context(uint32_t ctx_id,
+                             uint32_t ctx_flags,
+                             uint32_t nlen,
+                             const char *name);
+ 
+-void
++VIRGL_EXPORT void
+ vkr_renderer_destroy_context(uint32_t ctx_id);
+ 
+-bool
++VIRGL_EXPORT bool
+ vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
+ 
+-bool
++VIRGL_EXPORT bool
+ vkr_renderer_submit_fence(uint32_t ctx_id,
+                           uint32_t flags,
+                           uint64_t ring_idx,
+                           uint64_t fence_id);
+ 
+-bool
++VIRGL_EXPORT bool
+ vkr_renderer_create_resource(uint32_t ctx_id,
+                              uint32_t res_id,
+                              uint64_t blob_id,
+@@ -64,14 +68,14 @@
+                              uint32_t *out_map_info,
+                              struct virgl_resource_vulkan_info *out_vulkan_info);
+ 
+-bool
++VIRGL_EXPORT bool
+ vkr_renderer_import_resource(uint32_t ctx_id,
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
+                              uint64_t size);
+ 
+-void
++VIRGL_EXPORT void
+ vkr_renderer_destroy_resource(uint32_t ctx_id, uint32_t res_id);
+ 
+ #endif /* VKR_RENDERER_H */
+diff -ru a/virglrenderer-1.3.0/src/virglrenderer.c b/virglrenderer-1.3.0/src/virglrenderer.c
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1298,13 +1298,14 @@
+    void *map = NULL;
+    struct virgl_context *ctx = NULL;
+    struct virgl_resource *res = virgl_resource_lookup(res_handle);
+-   enum virgl_resource_fd_type fd_type = res->fd_type;
+-   enum virgl_resource_fd_type export_fd_type = res->fd_type;
+-   int fd = res->fd;
+ 
+    if (!res)
+       return -EINVAL;
+ 
++   enum virgl_resource_fd_type fd_type = res->fd_type;
++   enum virgl_resource_fd_type export_fd_type = res->fd_type;
++   int fd = res->fd;
++
+    if (fd_type == VIRGL_RESOURCE_OPAQUE_HANDLE) {
+       ctx = virgl_context_lookup(res->opaque_handle_context_id);
+       if (!ctx)

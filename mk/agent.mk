@@ -103,7 +103,7 @@ OPT_libseat = -Dserver=disabled -Dlibseat-builtin=disabled \
 	-Dlibseat-seatd=enabled -Dlibseat-logind=disabled \
 	-Dexamples=disabled -Dman-pages=disabled
 OPT_libdisplay-info =
-OPT_mesa = -Dgallium-drivers=iris -Dvulkan-drivers=[] -Dllvm=disabled \
+OPT_mesa = -Dgallium-drivers=iris -Dvulkan-drivers=intel -Dllvm=disabled \
 	-Dplatforms=[] -Degl=enabled -Dgbm=enabled -Dgles2=enabled \
 	-Dopengl=true -Dgles1=disabled -Dglx=disabled -Dglvnd=disabled \
 	-Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dzlib=disabled \
@@ -114,6 +114,9 @@ OPT_mesa = -Dgallium-drivers=iris -Dvulkan-drivers=[] -Dllvm=disabled \
 	-Dmesa-clc=system \
 	--native-file $(CLC_NATIVE)
 OPT_mtdev =
+OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
+OPT_virglrenderer = -Dvenus=true -Dvulkan-dload=false \
+	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false
 $(foreach n,$(NAMES),$(if $(filter undefined,$(origin OPT_$(n))),$(error \
 	mk/agent.mk: no options for $(n))))
 
@@ -165,6 +168,54 @@ $(foreach n,$(NAMES),$(if $(PATCH_$(n)),$(eval PSUM_$(n) := patch \
 # patch made again for a new Mesa that drops it fails here, not on glass.
 IRIS_SUBMIT = src/gallium/drivers/iris/i915/iris_kmd_backend.c
 
+# The same for anv's contexts, made non-persistent (mesa.patch): the work
+# of a killed vmm-gfx goes with it.
+ANV_PERSIST = src/intel/vulkan/i915/anv_device.c \
+	src/intel/vulkan/i915/anv_queue.c
+
+# And for virglrenderer.patch, one line each: every commit it backports
+# from virglrenderer's main branch, then each change of its own
+# (doc/design-vmm-gfx.md, "virglrenderer.patch").  what:file:text, the
+# text a piece of the patched source not in 1.3.0's, an @ for each
+# space and a ^ for each line break: d4ffc44e moves lines, and only their
+# new neighbors show it.
+VIRGL_LINES = \
+	d4ffc44e:src/virglrenderer.c:EINVAL;^^@@@enum@virgl_resource_fd_type@f \
+	8cb58e47:src/drm/drm_context.c:if@((blob_size@<@shmem_size)@|| \
+	9368c896:src/drm/drm_context.c:munmap(dctx->shmem,@dctx->blob_size); \
+	1b4259cc:src/drm/drm_context.c:free_response_buffer: \
+	f849f8e1:src/drm/drm_context.c:if@(!drm_check_shm_bounds(dctx, \
+	8746136f:src/venus/vkr_cs.h:decoder@requested@blob@storage \
+	b4056332:src/venus/vkr_cs.h:size,@&end_offset)))@{ \
+	795d2475:src/venus/vkr_context.h:vkr_context_validate_object_id_lock \
+	b1fd28f2:src/venus/vkr_common.h:vkr_pnext_get_stype(const@void@*s) \
+	8ea55ed2:src/venus/vkr_common.h:vkr_pnext_set_next(void@*s, \
+	ce936216:src/drm/i915/i915_ccmd.c:if@(vm_control->extensions@!=@0)@{ \
+	32a0a469:src/drm/i915/i915_ccmd.c:goto@no_extensions; \
+	5b983a6c:src/drm/i915/i915_ccmd.c:-=@(int64_t)sizeof(*setparam); \
+	0ff9f4c0:src/drm/i915/i915_ccmd.c:}@DRM_ALIGN_4@*setparam; \
+	81677448:src/drm/i915/i915_ccmd.c:set@for@I915_CONTEXT_PARAM_ENGINES \
+	36cee06c:src/venus/vkr_cs.c:*buf@=@calloc(1,@buf_size); \
+	persist:src/drm/i915/i915_ccmd.c:=@I915_CONTEXT_PARAM_PERSISTENCE, \
+	persist:src/drm/i915/i915_ccmd.c:i915_ccmd_context_create(ictx,@0,@0, \
+	persist:src/drm/i915/i915_ccmd.c:_context_create(to_i915_context \
+	persist:src/drm/i915/i915_ccmd.c:(setparam->p.param.value@!=@0) \
+	persist:src/drm/i915/i915_renderer.c:(i915_ccmd_default_context(fd)) \
+	count:src/drm/i915/i915_ccmd.c:nr_ctx@>=@I915_CCMD_FILE_CTX_MAX \
+	count:src/drm/i915/i915_ccmd.c:nr_vm@>=@I915_CCMD_FILE_VM_MAX \
+	count:src/drm/i915/i915_ccmd.c:rsp->ret@=@i915_ccmd_vm_room(ictx); \
+	protected:src/drm/i915/i915_ccmd.c:protected@context@refused \
+	protected:src/drm/i915/i915_ccmd.c:protected@object@refused \
+	flags:src/drm/i915/i915_ccmd.c:~(uint64_t)I915_CCMD_EXEC_FLAGS)@{ \
+	stream:src/venus/vkr_cs.c:if@(unlikely(size@>@VKR_CS_COPY_MAX))@{ \
+	stream:src/venus/vkr_cs.c:dec->cur@=@dec->stream_copy; \
+	memfd:src/venus/vkr_renderer.c:fd_type@!=@VIRGL_RESOURCE_FD_SHM) \
+	memfd:src/venus/vkr_renderer.c:(!ctx@||@vkr_context_get_resource(ctx, \
+	visible:src/venus/vkr_renderer.h:VIRGL_EXPORT@bool^vkr_renderer_init( \
+	table:src/gallium/meson.build:sources:@[u_format_gen_h], \
+	loader:meson.build:No@Vulkan@loader:@vkr@compiles@against@its@own \
+	loader:meson.build:with_programs@=@not@with_venus@or@get_option(
+
 # --- mesa_clc and vtn_bindgen2, Mesa's build tools ----------------------------
 
 # iris's internal shaders are OpenCL C, compiled at build time by mesa_clc
@@ -174,9 +225,11 @@ IRIS_SUBMIT = src/gallium/drivers/iris/i915/iris_kmd_backend.c
 # and handed to Mesa's build through a meson native file.  LLVM, clang,
 # the SPIR-V translator and libclc are the root's packages (the Makefile's
 # MUSL_CLC_PKGS); their versions are in the want line, so a package update
-# rebuilds the tools and Mesa.  What they make becomes GPU code in dom0:
-# its digest is pinned (mesa-shaders.sha256 beside the pin file) and
-# checked after every Mesa build.
+# rebuilds the tools and Mesa.  anv's Vulkan runtime has GLSL shaders
+# too, compiled by the root's glslangValidator (glslang, also in
+# MUSL_CLC_PKGS), its version in the same list.  What they all make
+# becomes GPU code in dom0: its digest is pinned (mesa-shaders.sha256
+# beside the pin file) and checked after every Mesa build.
 ifneq ($(filter mesa,$(NAMES)),)
 CLC = $(OUT)/clc
 CLC_NATIVE = $(CLC)/native.ini
@@ -196,7 +249,8 @@ CLC_HOST := llvm=$(call clc_ver,llvm-config --version) \
 	clang=$(call clc_ver,clang -dumpversion) \
 	llvmspirv=$(call clc_ver,pkg-config --modversion LLVMSPIRVLib) \
 	spirvtools=$(call clc_ver,pkg-config --modversion SPIRV-Tools) \
-	libclc=$(call clc_ver,pkg-config --modversion mesa-libclc)
+	libclc=$(call clc_ver,pkg-config --modversion mesa-libclc) \
+	glslang=$(call clc_ver,glslangValidator --version | sed -n '1s/.*: //p')
 SHADER_SUMS = $(dir $(PINS))mesa-shaders.sha256
 DEPS_mesa = $(CLC_STAMP) $(SHADER_SUMS)
 WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
@@ -301,6 +355,24 @@ define LIB_BUILD
 		    $(SRC)/$(NAME)-$(VER)/$(IRIS_SUBMIT) || \
 		    { echo "agent: mesa: $(IRIS_SUBMIT) lacks the read-async" \
 		    "line (bin/swm-wl/mesa.patch lost it?)" >&2; exit 1; }; \
+		for f in $(ANV_PERSIST); do \
+			grep -q 'I915_CONTEXT_PARAM_PERSISTENCE' \
+			    $(SRC)/$(NAME)-$(VER)/$$f || \
+			    { echo "agent: mesa: $$f lacks anv's" \
+			    "non-persistent context (mesa.patch lost" \
+			    "it?)" >&2; exit 1; }; \
+		done; \
+	fi
+	if [ $(NAME) = virglrenderer ]; then \
+		printf '%s\n' '$(VIRGL_LINES)' | tr ' ' '\n' | grep . | \
+		    while IFS=: read -r what f line; do \
+			line=$$(printf '%s' "$$line" | tr @ ' '); \
+			tr '\n' '^' < $(SRC)/$(NAME)-$(VER)/$$f | \
+			    grep -qF -- "$$line" || \
+			    { echo "agent: virglrenderer: $$f lacks" \
+			    "$$what's line (virglrenderer.patch" \
+			    "lost it?): $$line" >&2; exit 1; }; \
+		done || exit 1; \
 	fi
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
@@ -314,17 +386,19 @@ define LIB_BUILD
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
 		if [ $(NAME) = mesa ]; then \
 			got=$$(cd $$d/build-static && awk '/^build /{ b = $$0 } \
-			    /COMMAND = .*(mesa_clc|vtn_bindgen2)/{ \
+			    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{ \
 			    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
 			    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
 			    xargs sha256sum); \
 			[ -n "$$got" ] && printf '%s\n' "$$got" | \
 			    cmp -s - $(dir $(PINS))mesa-shaders.sha256 || \
 			    { printf '%s\n' "$$got" > $(OUT)/mesa-shaders.got; \
-			    echo "agent: what mesa_clc and vtn_bindgen2 made" \
-			    "differs from mesa-shaders.sha256 (see" \
-			    "$(OUT)/mesa-shaders.got): not the LLVM pinned, or" \
-			    "a new shader" >&2; exit 1; }; \
+			    echo "agent: what mesa_clc, vtn_bindgen2 and" \
+			    "glslangValidator made differs from" \
+			    "mesa-shaders.sha256 (see" \
+			    "$(OUT)/mesa-shaders.got): not the LLVM or" \
+			    "glslang pinned, or a new shader" \
+			    >&2; exit 1; }; \
 		fi; \
 		ninja -C $$d/build-static install >> $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: install of $(NAME) failed: see" \

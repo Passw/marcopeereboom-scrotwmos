@@ -1,0 +1,148 @@
+# vmm-gfx -- one VM's GPU commands on the display GPU (doc/design-vmm-gfx.md)
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+#
+# Static only: linked in the musl root against the dom0 prefix that
+# mk/agent.mk builds (virglrenderer, anv, libepoxy, libdrm); the top
+# Makefile's musl-dom0 makes it, beside swm-wl and swm-vmm.
+
+CC ?=		cc
+LD ?=		ld
+OBJCOPY ?=	objcopy
+NM ?=		nm
+
+# Absolute: a part's members are taken out after a cd.
+BUILDDIR ?=	../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
+B =		$(BUILDDIR)/bin/vmm-gfx
+DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
+L =		$(DOM0_PREFIX)/lib
+HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
+DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
+
+CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
+		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
+		-Wwrite-strings -ffunction-sections -fdata-sections -fPIE \
+		-g -fno-omit-frame-pointer -D_GNU_SOURCE \
+		$(shell $(DOM0_PKG) --cflags virglrenderer)
+
+SRCS =		vmm-gfx.c
+OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
+BIN =		$(B)/vmm-gfx
+
+# The two libraries, each linked whole into one object that keeps global
+# only what its own build marks visible: virglrenderer's API and vkr's
+# (virglrenderer.patch), anv's vk_icd* entry points.  Their shared builds
+# hide the rest the same way.  Static, unhidden, they would meet: each
+# carries its own copy of Mesa's util code under the same names
+# (_mesa_hash_table_create and a hundred more), and one library's calls
+# would bind to the other's copy, of another version.  The final link's
+# section gc then drops what nothing calls.
+PARTS =		$(B)/virglrenderer.o $(B)/anv.o
+
+# The link, stated, in order: the two parts, then the archives they call
+# (vrend's libepoxy, both's libdrm, and libudev-zero for the display
+# code, VK_KHR_display, which Mesa builds with every Vulkan driver), then
+# the C++ runtime Intel's compiler needs, and libc.  Mesa's threads take
+# the default stack, musl's small one unless the binary names its own,
+# as swm-wl does.
+GFX_THREAD_STACK = 2097152
+GFX_ARCHIVES =	$(L)/libepoxy.a $(L)/libdrm.a $(L)/libudev.a
+GFX_LDLIBS =	$(PARTS) $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
+		-Wl,-z,stack-size=$(GFX_THREAD_STACK)
+
+# The calls vmm-gfx makes: the link fails if one is missing, and section
+# gc keeps each one and what it reaches.
+GFX_API =	virgl_renderer_init virgl_renderer_context_create_with_flags \
+		virgl_renderer_submit_cmd virgl_renderer_resource_create_blob \
+		virgl_renderer_resource_export_blob \
+		virgl_renderer_context_destroy vkr_get_capset \
+		vkr_renderer_init vkr_renderer_create_context \
+		vkr_renderer_submit_cmd vkr_renderer_destroy_context \
+		vkr_renderer_fini
+GFX_LDFLAGS =	-static-pie -Wl,--gc-sections \
+		$(foreach s,$(GFX_API),-Wl,--require-defined=$(s))
+
+all: static
+static: $(BIN)
+
+$(B):
+	mkdir -p $@
+
+$(B)/%.o: %.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(wildcard $(B)/*.d)
+
+# A part: every member of the archive, each distinct one once, linked
+# into one object.  Whole, as Mesa links anv's shared library whole: its
+# entry point tables name the functions by weak reference, which pulls no
+# archive member.  Each once, as meson bundles an internal library that
+# two of the library's own reach twice into the installed archive (isl's
+# per-generation objects, in anv's), byte for byte; a member of the same
+# name and other bytes (anv's genX objects, one a generation) is kept.
+# Hidden, every C++ object's pointer to the C++ personality routine
+# (DW.ref.__gxx_personality_v0, weak, one kept by rule) would leave
+# libstdc++'s own reference to it with nothing to bind to: it stays.
+# The members are taken out under $@.x, a name the *.d include above
+# never reads.
+define PART
+	rm -rf $@.x $@.tmp && mkdir -p $@.x
+	$(AR) t $< | awk '{ n[$$0]++; print n[$$0], $$0 }' | \
+	    while read -r k m; do mkdir -p $@.x/$$k && \
+	    ( cd $@.x/$$k && $(AR) xN $$k $< "$$m" ) || exit 1; done
+	$(LD) -r -o $@.tmp $$(find $@.x -type f | LC_ALL=C sort | \
+	    xargs sha256sum | awk '!s[$$1]++ { print $$2 }')
+	$(OBJCOPY) --localize-hidden $@.tmp
+	$(OBJCOPY) --globalize-symbol=DW.ref.__gxx_personality_v0 $@.tmp
+	$(OBJCOPY) --weaken-symbol=DW.ref.__gxx_personality_v0 $@.tmp $@
+	rm -rf $@.x $@.tmp
+endef
+
+$(B)/virglrenderer.o: $(L)/libvirglrenderer.a Makefile | $(B)
+	$(PART)
+
+$(B)/anv.o: $(L)/libvulkan_intel.a Makefile | $(B)
+	$(PART)
+
+# The parts kept apart.  A strong name defined twice in what the link
+# takes, ld refuses itself ("multiple definition": nothing here passes
+# -z muldefs).  What it does without a word is bind a name one part
+# needs to the other part's definition: the meeting the parts are there
+# to stop.  So no name either part needs is one the other defines.  A
+# name is never both needed and defined in one object.
+PARTS_APART =	$(NM) -A -g $(PARTS) | awk '$$(NF - 1) ~ /^[Uwv]$$/ { \
+		    u[$$NF] = 1; next } { d[$$NF] = 1 } \
+		    END { if (NR == 0) print "(nm read nothing)"; \
+		    for (n in u) if (n in d) print n }'
+
+# Relinked when the prefix's archives change (a new pin), not only ours.
+$(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
+	@x=$$($(PARTS_APART)); [ -z "$$x" ] || { echo "vmm-gfx: a part" \
+	    "needs what the other defines:" >&2; printf '%s\n' "$$x" | \
+	    head >&2; exit 1; }
+	$(CC) $(GFX_LDFLAGS) -o $@ $(OBJS) $(GFX_LDLIBS) 2> $@.link || \
+	    { cat $@.link >&2; exit 1; }
+	@! grep -qi warning $@.link || { cat $@.link >&2; \
+	    echo "vmm-gfx: the static link warns" >&2; exit 1; }
+
+clean:
+	rm -rf $(B)
+
+.PHONY: all clean static
+
+# A recipe that fails leaves no target behind for the next make to trust.
+.DELETE_ON_ERROR:
