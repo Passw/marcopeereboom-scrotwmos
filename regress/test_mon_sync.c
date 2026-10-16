@@ -20,8 +20,9 @@
  * VM and no compositor: the channel's pair as the monitor makes it, its
  * records as each end checks them, the transport's refusals, and the
  * relay's table -- what goes to the trunk, what comes back, what closes
- * it.  And the trunk's bus pair as the launcher makes it
- * (session_bus_pair): no descriptor either way.
+ * it.  And the bus pair as the launcher makes it (session_bus_pair):
+ * the trunk's takes no descriptor either way, a client's only at the
+ * compositor's end.
  */
 
 #include "lib/libbus/bus_conn.h"
@@ -615,7 +616,8 @@ test_relay_time(void)
 
 /*
  * The trunk's bus pair, as the launcher makes it: no descriptor either
- * way; a client's takes one, as its framebuffer comes on it.
+ * way; a client's takes one at the compositor's end, as its framebuffer
+ * comes on it, and none at its own.
  */
 static void
 test_bus_pair(void)
@@ -644,7 +646,10 @@ test_bus_pair(void)
 	cfg.net = SESSION_NET_SWITCH;
 	CHECK(session_bus_pair(&cfg, sv) == 0 &&
 	    send_fds(sv[1], &c, 1, &pv[1], 1) == 0,
-	    "bus pair: a client's takes a descriptor");
+	    "bus pair: a client's: the compositor's end takes a descriptor");
+	errno = 0;
+	CHECK(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
+	    "bus pair: a client's: the client's end takes none");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	(void)close(pv[1]);

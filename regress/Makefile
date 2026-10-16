@@ -362,13 +362,16 @@ $(B)/test_gkms: test_gkms.c ../bin/scrotwmd/guest_kms.c ../bin/scrotwmd/guest_km
 	    ../bin/scrotwmd/guest_kms.c
 
 # The held chain's timer is 1 second here, not 10: the test waits it out.
+# The VMM's filter too: a child installs it as the device leaves it.
 $(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
     $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
     ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
-    ../lib/libsession/net_switch.h | $(B)
+    ../lib/libsession/net_switch.h \
+    ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -DVGPU_HOLD_MS=1000 -o $@ \
 		test_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c $(RO)/virtqueue.o \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+		../lib/libsession/seccomp.c
 
 # vmm-gfx's server on a fake virglrenderer (vgfx_virgl.c, and the header
 # of its calls in virgl/), with its own seccomp list and the builder.

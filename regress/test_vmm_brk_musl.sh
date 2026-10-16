@@ -133,10 +133,10 @@ if [ "$_rc" -eq 0 ]; then
 else
 	fail "test_vmm_brk (musl) exits $_rc"
 fi
-if printf '%s\n' "$OUT" | grep -q '^test_vmm_brk: 27 legs, 0 failed$'; then
-	pass "all twenty-seven legs ran to their end under the filter"
+if printf '%s\n' "$OUT" | grep -q '^test_vmm_brk: 28 legs, 0 failed$'; then
+	pass "all twenty-eight legs ran to their end under the filter"
 else
-	fail "not all twenty-seven legs ran to their end under the filter"
+	fail "not all twenty-eight legs ran to their end under the filter"
 fi
 
 tally_done

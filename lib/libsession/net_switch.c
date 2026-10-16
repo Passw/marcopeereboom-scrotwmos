@@ -232,6 +232,16 @@ net_sock_ok(int fd, int rights)
 	    getpeername(fd, (struct sockaddr *)&peer, &len) == 0);
 }
 
+int
+net_sock_take_none(int fd)
+{
+	int	off = 0;
+
+	if (net_sock_rights(fd) == -1)
+		return (0);
+	return (setsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &off, sizeof(off)));
+}
+
 /* A port's tag, rate and burst in range (net_switch_port_add). */
 static int
 port_args_ok(uint16_t tag, uint64_t rate, uint64_t burst)

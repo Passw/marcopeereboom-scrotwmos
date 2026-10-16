@@ -42,17 +42,19 @@
  *
  * the host's verdict being the fake vmm-gfx's line for that CTX_CREATE.
  * Then native context's shared page, a blob, and requests on it fenced,
- * and the page mapped, which the device refuses while its VMM maps no
- * blob:
+ * the page mapped and its responses read, its last word written, the
+ * page closed, and a second blob mapped in its place (requests):
  *
- *	vgpu_client: nctx shared page made, 70 requests fenced, map refused
+ *	vgpu_client: nctx shared page made, 140 requests fenced, map made
+ *	vgpu_client: nctx responses seqno S: contexts C made R refused, ...
+ *	vgpu_client: second map made
  *
  * On Venus's path (the device lists capset 4 alone) it is the other way
  * round: DRM refused, a Venus context made, and its ring blob, Venus's
- * first commands on it fenced, and its map refused:
+ * first commands on it fenced, and the blob mapped:
  *
  *	vgpu_client: 3d capset 6 EINVAL, capset 4 context made
- *	vgpu_client: venus ring blob made, its commands fenced, map refused
+ *	vgpu_client: venus ring blob made, its commands fenced, map made
  *
  * Bare ioctls, no libdrm: it is static and alone in its initramfs.
  */
@@ -94,11 +96,15 @@
 /*
  * Native context's requests, as virglrenderer 1.3.0's src/drm_hw.h and
  * src/drm/i915/i915_proto.h have them: a header, and IOCTL_SIMPLE of an
- * i915 request with its argument after.
+ * i915 request with its argument after; and its response, its length
+ * and the ioctl's result, at the request's offset in the page's
+ * response region.
  */
 #define VC_CCMD_SIMPLE	1
 #define VC_SHMEM	(64 * 1024)	/* the shared page's blob */
-#define VC_REQS		70		/* contexts asked: past 63 a file */
+#define VC_REQS		70		/* contexts, VMs: past 63 a file */
+#define VC_RSP		32		/* a response's room */
+#define VC_PATTERN	0x00c0ffeeu	/* the page's last word */
 
 struct vc_simple {
 	uint32_t	cmd;	/* the header: ccmd, len, seqno, rsp_off */
@@ -108,6 +114,21 @@ struct vc_simple {
 	uint32_t	ioctl;
 	uint32_t	pad;
 	struct drm_i915_gem_context_create arg;
+};
+
+struct vc_vm {
+	uint32_t	cmd;
+	uint32_t	len;
+	uint32_t	seqno;
+	uint32_t	rsp_off;
+	uint32_t	ioctl;
+	uint32_t	pad;
+	struct drm_i915_gem_vm_control arg;
+};
+
+struct vc_rsp {
+	uint32_t	len;
+	int32_t		ret;
 };
 
 struct vc_buf {
@@ -351,43 +372,104 @@ ctx_init(int fd, uint64_t id)
 	return (xioctl(fd, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &ci));
 }
 
+/* A host blob of the shared page's size, only MAPPABLE: 0 or -1. */
+static int
+vc_blob(int fd, struct drm_virtgpu_resource_create_blob *cb)
+{
+	memset(cb, 0, sizeof(*cb));
+	cb->blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	cb->blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
+	cb->size = VC_SHMEM;
+	return (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, cb));
+}
+
+/*
+ * A blob mapped: DRM_IOCTL_VIRTGPU_MAP, then the mmap, whose first use
+ * sends RESOURCE_MAP_BLOB and waits for the device's answer.  NULL when
+ * the device refused the map.
+ */
+static uint32_t *
+vc_map(int fd, const struct drm_virtgpu_resource_create_blob *cb,
+    size_t size)
+{
+	struct drm_virtgpu_map	m;
+	void			*p;
+
+	memset(&m, 0, sizeof(m));
+	m.handle = cb->bo_handle;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_MAP, &m) != 0)
+		fail("MAP of a blob");
+	p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+	    (off_t)m.offset);
+	return (p == MAP_FAILED ? NULL : p);
+}
+
 /*
  * Native context's shared page, a blob of the host's, and on it the
- * guest's requests: VC_REQS i915 contexts on one DRM file, in one
- * SUBMIT_3D fenced on the device's timeline.  vmm-gfx refuses those past
- * 63, in the shared page; the host reads that in vmm-gfx's log.  Then the
- * page mapped: RESOURCE_MAP_BLOB, which the device refuses until its VMM
- * maps blobs, so the mmap fails.
+ * guest's requests: VC_REQS i915 contexts, then VC_REQS i915 VMs, on one
+ * DRM file, in one SUBMIT_3D fenced on the device's timeline, the page
+ * mapped before them (RESOURCE_MAP_BLOB).  vmm-gfx refuses those past 63
+ * of each (virglrenderer.patch), and each request's response is read
+ * where the host wrote it: a page the fake vmm-gfx made holds none.  The
+ * page's last word is written, the page unmapped and closed, which
+ * unmaps and unrefs the blob: the fake says the word it finds.  Last, a
+ * second blob the same size mapped: the first's range free again, as
+ * the guest's kernel takes the lowest, it lands at the same offset.
+ * vmm-gfx, whose native context has one shared page, refuses that blob.
  */
 static void
 requests(int fd)
 {
 	static struct vc_simple			r[VC_REQS];
+	static struct vc_vm			v[VC_REQS];
+	static uint8_t				cmd[sizeof(r) + sizeof(v)];
 	struct drm_virtgpu_resource_create_blob	cb;
 	struct drm_virtgpu_execbuffer		eb;
-	struct drm_virtgpu_map			m;
+	struct drm_gem_close			gc;
 	struct pollfd				pfd;
-	void					*p;
-	int					i;
+	struct vc_rsp				rsp;
+	uint32_t				*p, seqno, off;
+	int					i, made[2], refused[2];
 
-	memset(&cb, 0, sizeof(cb));
-	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
-	cb.blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
-	cb.size = VC_SHMEM;
-	if (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &cb) != 0)
+	if (vc_blob(fd, &cb) != 0)
 		fail("RESOURCE_CREATE_BLOB of the shared page");
+	/*
+	 * Mapped first, as Mesa maps it: the host copies a response out no
+	 * longer than the length the guest left in its place, so each
+	 * place says VC_RSP, and the host's answer says less.
+	 */
+	p = vc_map(fd, &cb, VC_SHMEM);
+	off = 0;
+	if (p != NULL) {
+		memcpy(&off, (uint8_t *)p + sizeof(seqno), sizeof(off));
+		for (i = 0; i < 2 * VC_REQS && off <= VC_SHMEM -
+		    2 * VC_REQS * VC_RSP; i++) {
+			memset(&rsp, 0, sizeof(rsp));
+			rsp.len = VC_RSP;
+			memcpy((uint8_t *)p + off + (size_t)i * VC_RSP, &rsp,
+			    sizeof(rsp));
+		}
+	}
 	memset(r, 0, sizeof(r));
+	memset(v, 0, sizeof(v));
 	for (i = 0; i < VC_REQS; i++) {
 		r[i].cmd = VC_CCMD_SIMPLE;
 		r[i].len = sizeof(r[i]);
 		r[i].seqno = (uint32_t)i + 1;
-		r[i].rsp_off = (uint32_t)i * 32;
+		r[i].rsp_off = (uint32_t)i * VC_RSP;
 		r[i].ioctl = DRM_IOCTL_I915_GEM_CONTEXT_CREATE;
+		v[i].cmd = VC_CCMD_SIMPLE;
+		v[i].len = sizeof(v[i]);
+		v[i].seqno = (uint32_t)(VC_REQS + i) + 1;
+		v[i].rsp_off = (uint32_t)(VC_REQS + i) * VC_RSP;
+		v[i].ioctl = DRM_IOCTL_I915_GEM_VM_CREATE;
 	}
+	memcpy(cmd, r, sizeof(r));
+	memcpy(cmd + sizeof(r), v, sizeof(v));
 	memset(&eb, 0, sizeof(eb));
 	eb.flags = VIRTGPU_EXECBUF_FENCE_FD_OUT;
-	eb.size = sizeof(r);
-	eb.command = (uintptr_t)r;
+	eb.size = sizeof(cmd);
+	eb.command = (uintptr_t)cmd;
 	eb.fence_fd = -1;
 	if (xioctl(fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb) != 0)
 		fail("EXECBUFFER of the requests");
@@ -395,14 +477,39 @@ requests(int fd)
 	pfd.events = POLLIN;
 	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
 		fail("the requests' fence");
-	memset(&m, 0, sizeof(m));
-	m.handle = cb.bo_handle;
-	if (xioctl(fd, DRM_IOCTL_VIRTGPU_MAP, &m) != 0)
-		fail("MAP of the shared page");
-	p = mmap(NULL, VC_SHMEM, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-	    (off_t)m.offset);
 	printf("vgpu_client: nctx shared page made, %d requests fenced, "
-	    "map %s\n", VC_REQS, p == MAP_FAILED ? "refused" : "made");
+	    "map %s\n", 2 * VC_REQS, p == NULL ? "refused" : "made");
+	fflush(stdout);
+	if (p == NULL)
+		return;
+	/* The page: its seqno; each response the host wrote. */
+	memcpy(&seqno, p, sizeof(seqno));
+	made[0] = made[1] = refused[0] = refused[1] = 0;
+	for (i = 0; i < 2 * VC_REQS && off <= VC_SHMEM -
+	    2 * VC_REQS * VC_RSP; i++) {
+		memcpy(&rsp, (uint8_t *)p + off + (size_t)i * VC_RSP,
+		    sizeof(rsp));
+		if (rsp.len == 0 || rsp.len >= VC_RSP)
+			continue;
+		made[i >= VC_REQS] += rsp.ret == 0;
+		refused[i >= VC_REQS] += rsp.ret == ENOSPC;
+	}
+	printf("vgpu_client: nctx responses seqno %u: contexts %d made %d "
+	    "refused, VMs %d made %d refused\n", seqno, made[0], refused[0],
+	    made[1], refused[1]);
+	p[VC_SHMEM / sizeof(*p) - 1] = VC_PATTERN;
+	(void)munmap(p, VC_SHMEM);
+	memset(&gc, 0, sizeof(gc));
+	gc.handle = cb.bo_handle;
+	if (xioctl(fd, DRM_IOCTL_GEM_CLOSE, &gc) != 0)
+		fail("GEM_CLOSE of the shared page");
+	/* The first's range is free once the host has unref'd it. */
+	(void)poll(NULL, 0, 200);
+	if (vc_blob(fd, &cb) != 0)
+		printf("vgpu_client: second map: blob refused\n");
+	else
+		printf("vgpu_client: second map %s\n",
+		    vc_map(fd, &cb, VC_SHMEM) == NULL ? "refused" : "made");
 }
 
 /*
@@ -435,16 +542,15 @@ vn_exec(int fd, int fenced)
 /*
  * Venus: its ring blob (a blob of id 0, only MAPPABLE, which vkr makes a
  * memfd), a reply stream and a ring on it, the ring ended, a command vkr
- * refuses, fenced.  Then the blob mapped: RESOURCE_MAP_BLOB, which the
- * device refuses until its VMM maps blobs.
+ * refuses, fenced.  Then the blob mapped: RESOURCE_MAP_BLOB, the ring
+ * vkr reads now in the guest's address space too.
  */
 static void
 venus(int fd)
 {
 	struct drm_virtgpu_resource_create_blob	cb;
-	struct drm_virtgpu_map			m;
 	struct pollfd				pfd;
-	void					*p;
+	uint32_t				*p;
 
 	memset(&cb, 0, sizeof(cb));
 	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
@@ -461,14 +567,9 @@ venus(int fd)
 	pfd.events = POLLIN;
 	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
 		fail("the commands' fence");
-	memset(&m, 0, sizeof(m));
-	m.handle = cb.bo_handle;
-	if (xioctl(fd, DRM_IOCTL_VIRTGPU_MAP, &m) != 0)
-		fail("MAP of the ring blob");
-	p = mmap(NULL, VC_RING, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-	    (off_t)m.offset);
+	p = vc_map(fd, &cb, VC_RING);
 	printf("vgpu_client: venus ring blob made, its commands fenced, map "
-	    "%s\n", p == MAP_FAILED ? "refused" : "made");
+	    "%s\n", p == NULL ? "refused" : "made");
 }
 
 /*

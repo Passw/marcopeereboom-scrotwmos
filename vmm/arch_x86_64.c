@@ -88,6 +88,58 @@ rd64(const uint8_t *p, uint64_t off)
 	return (v);
 }
 
+/*
+ * A 3D GPU path maps host blobs into the guest (virtio_gpu.c), and two
+ * of KVM's default behaviours go against it, so they are turned off
+ * before any vcpu (doc/design-vmm-gfx.md, "KVM's quirks").
+ * IGNORE_GUEST_PAT: EPT maps guest memory write-back whatever the guest's
+ * PAT asks, and a blob the guest maps write-combined for a GPU that does
+ * not snoop the CPU's caches would leave data there; KVM offers to turn
+ * it off only on a CPU with self-snoop and a kernel that knows it, and
+ * when it does not offer it, it stays, said as found: the VMM does not
+ * tell the two causes apart.
+ * SLOT_ZAP_ALL: deleting one memslot, an UNMAP_BLOB's, would drop every
+ * mapping of the VM, guest RAM's too.  The mask KVM took is said: the
+ * record of what this VM runs with.  A kernel that offers neither has
+ * nothing to turn off.
+ */
+/* Older headers: arch/x86/include/uapi/asm/kvm.h, 6.12 and 6.14. */
+#ifndef KVM_X86_QUIRK_SLOT_ZAP_ALL
+#define KVM_X86_QUIRK_SLOT_ZAP_ALL	(1 << 7)
+#endif
+#ifndef KVM_X86_QUIRK_IGNORE_GUEST_PAT
+#define KVM_X86_QUIRK_IGNORE_GUEST_PAT	(1 << 9)
+#endif
+
+static int
+quirks_off(struct vm *vm)
+{
+	struct kvm_enable_cap	cap;
+	int			can;
+	uint64_t		off;
+
+	can = ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_DISABLE_QUIRKS2);
+	if (can < 0)
+		can = 0;
+	off = (uint64_t)can & (KVM_X86_QUIRK_IGNORE_GUEST_PAT |
+	    KVM_X86_QUIRK_SLOT_ZAP_ALL);
+	if (!(off & KVM_X86_QUIRK_IGNORE_GUEST_PAT))
+		warnx("vm: KVM offers no IGNORE_GUEST_PAT off (no self-snoop, "
+		    "or a kernel without the quirk); guest memory stays "
+		    "write-back whatever the guest's PAT says");
+	if (off != 0) {
+		memset(&cap, 0, sizeof(cap));
+		cap.cap = KVM_CAP_DISABLE_QUIRKS2;
+		cap.args[0] = off;
+		if (ioctl(vm->vm_fd, KVM_ENABLE_CAP, &cap) != 0) {
+			warn("KVM_CAP_DISABLE_QUIRKS2");
+			return (-1);
+		}
+	}
+	warnx("vm: KVM quirks off 0x%llx", (unsigned long long)off);
+	return (0);
+}
+
 int
 arch_vm_init(struct vm *vm)
 {
@@ -105,7 +157,7 @@ arch_vm_init(struct vm *vm)
 		warn("KVM_CREATE_IRQCHIP");
 		return (-1);
 	}
-	return (0);
+	return (vm->gfx ? quirks_off(vm) : 0);
 }
 
 /*

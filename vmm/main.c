@@ -64,13 +64,16 @@
  *
  * -G gives the guest a GPU device on the path the monitor named: none
  * (2D, flushed into the pixel window), nctx or venus (3D, sent to
- * vmm-gfx).  -R is the 3D paths' socket to vmm-gfx, a SOCK_SEQPACKET
- * that takes no descriptor; none takes no -R (virtio_gpu.c).
+ * vmm-gfx).  -R is the 3D paths' socket to vmm-gfx, a SOCK_SEQPACKET,
+ * the one socket of the VMM's that takes a descriptor: on a 3D path
+ * every other socket it holds is made to take none.  -E, a 3D path's
+ * too, is the end pipe's write end, closed when the device ends, so the
+ * monitor learns it; none takes neither (virtio_gpu.c).
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
- *                [-G path [-R fd]] [-u name:uid:gid]
+ *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
@@ -286,6 +289,33 @@ bus_takes_no_rights(int fd)
 		errx(VMM_EXIT_FAILURE,
 		    "-T: the bus -f %d takes descriptors; the trunk's is not",
 		    fd);
+}
+
+/*
+ * On a 3D GPU path -R is the one socket of the VMM's that takes a
+ * descriptor (doc/design-vmm-gfx.md, decision 1).  The monitor made the
+ * bus's end here and a switch port's take none (session_bus_pair,
+ * net_switch_pair): checked, as the trunk's bus is.  The stdio is the
+ * launcher's and may be a journald stream, which takes them: made to
+ * take none on its own end, the end the kernel asks.  A descriptor that
+ * is no AF_UNIX socket has nothing to take; a kernel before 6.16, which
+ * cannot say, refused -R's own check already.
+ */
+static void
+sockets_take_none(int bus, int net)
+{
+	int	fd;
+
+	for (fd = 0; fd <= 2; fd++)
+		if (net_sock_take_none(fd) != 0)
+			errx(VMM_EXIT_FAILURE, "fd %d takes descriptors; on a "
+			    "3D path only -R does", fd);
+	if (bus >= 0 && net_sock_rights(bus) != 0)
+		errx(VMM_EXIT_FAILURE, "the bus -f %d takes descriptors; on a "
+		    "3D path only -R does", bus);
+	if (net >= 0 && net_sock_rights(net) == 1)
+		errx(VMM_EXIT_FAILURE, "-n %d takes descriptors; on a 3D path "
+		    "only -R does", net);
 }
 
 /*
@@ -565,7 +595,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[8];	/* fbkiMR, then sn or TL */
+	struct fdopt		 fds[9];	/* fbkiMRE, then sn or TL */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -581,6 +611,9 @@ main(int argc, char **argv)
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
 	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
+	int			 efd = -1;	/* -E: the end pipe */
+	int			 g3d;		/* -G names a 3D path */
+	int			 g;		/* -R, a 3D path served */
 	struct in_addr		 dns = { 0 };
 	uint32_t		 ntp[NET_NTP_MAX];
 	int			 nntp = 0;
@@ -628,7 +661,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:c:D:d:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:")) != -1) {
+	    "b:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -680,6 +713,9 @@ main(int argc, char **argv)
 		case 'R':
 			gfx = parse_num(optarg, 0, "R");
 			break;
+		case 'E':
+			efd = parse_num(optarg, 0, "E");
+			break;
 		case 'g':
 			share_gid = (uint32_t)parse_num(optarg, 0, "g");
 			break;
@@ -729,7 +765,7 @@ main(int argc, char **argv)
 			    " [-F flavor] [-k fd [-K sha256]"
 			    " [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
-			    " [-c vcpus] [-G path [-R fd]]"
+			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]]]");
@@ -760,6 +796,10 @@ main(int argc, char **argv)
 	if (gfx >= 0 && gpath == NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-R needs -G: the socket is the GPU device's");
+	if (efd >= 0 && gfx < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-E needs -R: the end pipe is a 3D path's");
+	g3d = gpath != NULL && strcmp(gpath, "none") != 0;
 	/*
 	 * The trunk is the net device and has no share; its bus takes no
 	 * descriptor, and its stdio is no socket, as its filter lets
@@ -805,6 +845,13 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], upl, "L", -1);
 	if (gfx >= 0)
 		fd_option(&fds[nfd++], gfx, "R", O_RDWR);
+	/* The end pipe's write end: nothing but a pipe, the VMM's to close. */
+	if (efd >= 0) {
+		fd_option(&fds[nfd], efd, "E", O_WRONLY);
+		if (!S_ISFIFO(fds[nfd].st.st_mode))
+			errx(VMM_EXIT_FAILURE, "-E %d: not a pipe", efd);
+		nfd++;
+	}
 	/*
 	 * /dev/kvm, opened by the launcher: under the monitor the VMM's root
 	 * has no /dev.  The kvm device and nothing else, read-write.
@@ -841,7 +888,7 @@ main(int argc, char **argv)
 			err(VMM_EXIT_FAILURE, "open %s", blob);
 		expect = hash;
 	}
-	if (vm_create(&vm, ram, kvm, ncpu) != 0)
+	if (vm_create(&vm, ram, kvm, ncpu, g3d) != 0)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */
@@ -906,7 +953,7 @@ main(int argc, char **argv)
 	 * the window, so a guest with none (the net VM) gets no GPU.  A 3D
 	 * path's exchange with vmm-gfx is here too, before the guest exists.
 	 */
-	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath, gfx) != 0))
+	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath, gfx, efd) != 0))
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
 	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
@@ -971,7 +1018,16 @@ main(int argc, char **argv)
 	 */
 	if (vm_vcpus_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "vcpu threads failed");
-	if (vmm_seccomp_install(ctl >= 0) != 0)
+	/*
+	 * A 3D path the device serves: the region's address space, last
+	 * before the filter, and no socket but -R that takes a descriptor.
+	 * Then the filter, with the map's tail on that path alone.
+	 */
+	if ((g = vgpu_region()) == -2)
+		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
+	if (g >= 0)
+		sockets_take_none(bus, net);
+	if (vmm_seccomp_install(ctl >= 0, g) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();

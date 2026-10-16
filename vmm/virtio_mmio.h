@@ -206,6 +206,7 @@ struct virtio_blk_req {
 #define VGPU_RESP_OK_DISPLAY_INFO		0x1101
 #define VGPU_RESP_OK_CAPSET_INFO		0x1102
 #define VGPU_RESP_OK_CAPSET			0x1103
+#define VGPU_RESP_OK_MAP_INFO			0x1106
 #define VGPU_RESP_ERR_UNSPEC			0x1200
 #define VGPU_RESP_ERR_OUT_OF_MEMORY		0x1201
 #define VGPU_RESP_ERR_INVALID_SCANOUT_ID	0x1202
@@ -380,6 +381,13 @@ struct vgpu_resource_unmap_blob {
 	uint32_t		padding;
 };
 
+/* RESOURCE_MAP_BLOB's answer: the cache type the guest maps with. */
+struct vgpu_resp_map_info {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		map_info;
+	uint32_t		padding;
+};
+
 _Static_assert(sizeof(struct vgpu_get_capset_info) == 32 &&
     sizeof(struct vgpu_resp_capset_info) == 40 &&
     sizeof(struct vgpu_get_capset) == 32 &&
@@ -388,7 +396,8 @@ _Static_assert(sizeof(struct vgpu_get_capset_info) == 32 &&
     sizeof(struct vgpu_cmd_submit) == 32 &&
     sizeof(struct vgpu_resource_create_blob) == 56 &&
     sizeof(struct vgpu_resource_map_blob) == 40 &&
-    sizeof(struct vgpu_resource_unmap_blob) == 32,
+    sizeof(struct vgpu_resource_unmap_blob) == 32 &&
+    sizeof(struct vgpu_resp_map_info) == 32,
     "a virtio-gpu 3D struct is not the spec's size");
 
 _Static_assert(sizeof(struct vgpu_ctrl_hdr) == 24 &&

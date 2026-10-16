@@ -27,6 +27,11 @@
  * not exist, before any filter is installed.  No root: NO_NEW_PRIVS
  * is all a filter needs.
  *
+ * A two-argument rule (the VMM's 3D tail) matches only both: recvmsg
+ * on its descriptor with its flags reaches the kernel, on another
+ * descriptor or with other flags it is denied; mmap held to its prot
+ * and flags refuses PROT_EXEC, MAP_FIXED and anonymous memory.
+ *
  * The denylist, the appliance compositor's: exec is refused, a path
  * and an ELF in a memfd alike, and everything else goes through.  An
  * exec the filter missed would replace the child before it reports.
@@ -41,7 +46,9 @@
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
@@ -102,6 +109,64 @@ probe_rules(int out)
 	r[n++] = (syscall(SYS_getpid) > 0) ? '1' : '0';
 	/* Unlisted. */
 	r[n++] = (syscall(SYS_getppid) == -1 && errno == EPERM) ? '1' : '0';
+	(void)write(out, r, (size_t)n);
+	_exit(0);
+}
+
+/*
+ * Two-argument rules, the VMM's 3D tail's shape: recvmsg held to one
+ * descriptor and one flags word, both; mmap held to its prot and flags.
+ * An allowed call reaches the kernel and fails there (EBADF, on a
+ * number nothing holds); one that differs in either argument, the high
+ * word of the second among them, is denied.
+ */
+#define TWO_FD		900
+#define TWO_FLAGS	(MSG_DONTWAIT | MSG_CMSG_CLOEXEC)
+
+static void
+probe_two(int out)
+{
+	static const struct seccomp_rule	rules[] = {
+		SECCOMP_ALLOW(SYS_write),
+		SECCOMP_ALLOW(SYS_exit_group),
+		SECCOMP_ALLOW(SYS_rt_sigreturn),
+		SECCOMP_ALLOW_ARG2(SYS_recvmsg, 0, TWO_FD, 2, TWO_FLAGS),
+		SECCOMP_ALLOW_ARG2(SYS_mmap, 2, PROT_READ | PROT_WRITE, 3,
+		    MAP_SHARED | MAP_FIXED_NOREPLACE),
+	};
+	char	r[8];
+	int	n = 0;
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_install_rules(rules, 5, SECCOMP_RET_ERRNO | EPERM) != 0)
+		_exit(2);
+	/* Both arguments its own: the kernel answers. */
+	r[n++] = (syscall(SYS_recvmsg, TWO_FD, NULL, TWO_FLAGS) == -1 &&
+	    errno == EBADF) ? '1' : '0';
+	/* Another descriptor, the same flags: denied. */
+	r[n++] = (syscall(SYS_recvmsg, TWO_FD + 1, NULL, TWO_FLAGS) == -1 &&
+	    errno == EPERM) ? '1' : '0';
+	/* The descriptor, other flags: denied. */
+	r[n++] = (syscall(SYS_recvmsg, TWO_FD, NULL, MSG_DONTWAIT) == -1 &&
+	    errno == EPERM) ? '1' : '0';
+	/* The second argument's high word counts. */
+	r[n++] = (syscall(SYS_recvmsg, TWO_FD, NULL,
+	    ((uint64_t)1 << 32) | TWO_FLAGS) == -1 && errno == EPERM) ?
+	    '1' : '0';
+	/* mmap: its prot and flags, on a number nothing holds. */
+	r[n++] = (syscall(SYS_mmap, NULL, 4096, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_FIXED_NOREPLACE, TWO_FD, 0) == -1 &&
+	    errno == EBADF) ? '1' : '0';
+	/* PROT_EXEC, or MAP_FIXED, or anonymous memory: denied. */
+	r[n++] = (syscall(SYS_mmap, NULL, 4096, PROT_READ | PROT_WRITE |
+	    PROT_EXEC, MAP_SHARED | MAP_FIXED_NOREPLACE, TWO_FD, 0) == -1 &&
+	    errno == EPERM) ? '1' : '0';
+	r[n++] = (syscall(SYS_mmap, NULL, 4096, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_FIXED, TWO_FD, 0) == -1 && errno == EPERM) ?
+	    '1' : '0';
+	r[n++] = (syscall(SYS_mmap, NULL, 4096, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == -1 && errno == EPERM) ?
+	    '1' : '0';
 	(void)write(out, r, (size_t)n);
 	_exit(0);
 }
@@ -287,6 +352,19 @@ main(void)
 	CHECK(r[3] == '1', "a plain rule lets its syscall through");
 	CHECK(r[4] == '1', "an unlisted syscall gets the deny action");
 
+	r = run(probe_two, buf, sizeof(buf));
+	CHECK(strlen(r) == 8, "the two-argument child ran every probe");
+	CHECK(strlen(r) == 8 && r[0] == '1',
+	    "a two-argument rule lets recvmsg through on its fd and flags");
+	CHECK(strlen(r) == 8 && r[1] == '1' && r[2] == '1',
+	    "a two-argument rule matches only both: recvmsg on another fd, "
+	    "or with other flags, denied");
+	CHECK(strlen(r) == 8 && r[3] == '1',
+	    "the second argument is matched whole, high word included");
+	CHECK(strlen(r) == 8 && r[4] == '1' && r[5] == '1' &&
+	    r[6] == '1' && r[7] == '1', "mmap held to its prot and "
+	    "flags: PROT_EXEC, MAP_FIXED and anonymous memory denied");
+
 	r = run(probe_deny, buf, sizeof(buf));
 	CHECK(strlen(r) == 3 && r[0] == '1',
 	    "seccomp_install_deny refuses an exec by path with EPERM");
@@ -328,6 +406,8 @@ main(void)
 		rules[i].nr = SYS_getpid;
 		rules[i].arg = SECCOMP_ARG_ANY;
 		rules[i].value = 0;
+		rules[i].arg2 = 0;
+		rules[i].value2 = 0;
 	}
 	CHECK(seccomp_install_rules(rules, SECCOMP_MAX_RULES + 1,
 	    SECCOMP_RET_ERRNO | EPERM) == -1,
@@ -337,6 +417,18 @@ main(void)
 	rules[0].arg = 6;
 	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "an argument index past the sixth is refused");
+	rules[0].arg = 2;
+	rules[0].arg2 = 2;
+	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	    "a second argument not after the first is refused");
+	rules[0].arg = SECCOMP_ARG_ANY;
+	rules[0].arg2 = 3;
+	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	    "a second argument with no first is refused");
+	rules[0].arg = 2;
+	rules[0].arg2 = 6;
+	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	    "a second argument past the sixth is refused");
 	CHECK(syscall(SYS_getppid) > 0,
 	    "and none of those refusals installed a filter here");
 

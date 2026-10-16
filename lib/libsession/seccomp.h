@@ -20,7 +20,9 @@
  * which compiles this file into itself since it links nothing.  A
  * rule allows one syscall, either whatever its arguments, or only
  * when one argument equals a value — the shape ioctl needs, where
- * the request is the whole story.  Everything not allowed gets the
+ * the request is the whole story — or only when two arguments each
+ * equal theirs, as the VMM's mmap and recvmsg on a 3D path are held
+ * (doc/design-vmm-gfx.md, decision 10).  Everything not allowed gets the
  * deny action.  One denylist, the other way round: the appliance's
  * compositor, which may do anything but exec.  Requires NO_NEW_PRIVS,
  * set by the caller.
@@ -50,15 +52,23 @@
  */
 #define SECCOMP_MAX_RULES	256
 
-/* A rule: the syscall, and which argument must equal which value. */
+/*
+ * A rule: the syscall, and which argument must equal which value; and a
+ * second argument after the first, arg2, which must equal value2 too.
+ * The second always comes after the first, so it is never 0, and 0 says
+ * there is none: a rule written with two fields or three has none.
+ */
 #define SECCOMP_ARG_ANY		(-1)
 struct seccomp_rule {
 	int		nr;
 	int		arg;		/* 0..5, or SECCOMP_ARG_ANY */
 	uint64_t	value;
+	int		arg2;		/* arg + 1..5, or 0: none */
+	uint64_t	value2;
 };
-#define SECCOMP_ALLOW(n)		{ (n), SECCOMP_ARG_ANY, 0 }
-#define SECCOMP_ALLOW_ARG(n, a, v)	{ (n), (a), (v) }
+#define SECCOMP_ALLOW(n)		{ (n), SECCOMP_ARG_ANY, 0, 0, 0 }
+#define SECCOMP_ALLOW_ARG(n, a, v)	{ (n), (a), (v), 0, 0 }
+#define SECCOMP_ALLOW_ARG2(n, a, v, b, w) { (n), (a), (v), (b), (w) }
 
 /* A plain allowlist of syscall numbers. */
 int	seccomp_install(const int *allowlist, int nrules, uint32_t deny);

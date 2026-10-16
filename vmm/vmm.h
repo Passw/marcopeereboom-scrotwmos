@@ -82,6 +82,7 @@ struct vm {
 	uint8_t		*fb;		/* guest physical VMM_FB_BASE.. */
 	size_t		 fb_size;
 	int		 fb_fd;		/* memfd; goes to the compositor */
+	int		 gfx;		/* a 3D GPU path: two KVM quirks off */
 };
 
 extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
@@ -262,6 +263,12 @@ int	vm_stopping(void);
  */
 #define VGPU_HV_BASE	(32ULL << 30)
 #define VGPU_HV_SIZE	(8ULL << 30)
+/*
+ * The region's host address matches VGPU_HV_BASE modulo a 2 MiB page:
+ * KVM maps a memslot with large pages only where the two agree
+ * (arch/x86/kvm/x86.c, kvm_alloc_memslot_metadata).
+ */
+#define VGPU_HV_ALIGN	(2ULL << 20)
 
 /*
  * The largest frame, both ways: 1500 MTU + 14 ethernet + 4 VLAN, which is
@@ -302,8 +309,12 @@ _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE <= VGPU_HV_BASE,
     "the framebuffer overlaps the GPU's host-visible region");
 
-/* kvm.c — arch-independent KVM plumbing. */
-int	vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu);
+/*
+ * kvm.c — arch-independent KVM plumbing.  gfx: the VM's GPU is on a 3D
+ * path, and arch_vm_init turns two KVM quirks off for it.
+ */
+int	vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu,
+	    int gfx);
 /*
  * The vcpus after vcpu 0, each on a thread of its own, made before the
  * seccomp filter; they wait in KVM_RUN for the guest's INIT/SIPI.
@@ -351,10 +362,11 @@ int	arch_handle_exit(struct vcpu *v);
 
 /*
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done
- * and before the guest runs; trunk adds the switch's calls (-T).  -1
- * with the reason said.
+ * and before the guest runs; trunk adds the switch's calls (-T), and gfx,
+ * -R's number on a 3D path the device serves (vgpu_region), the map's,
+ * else -1.  -1 with the reason said.
  */
-int	vmm_seccomp_install(int trunk);
+int	vmm_seccomp_install(int trunk, int gfx);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
@@ -407,11 +419,16 @@ int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 /*
  * virtio_gpu.c — the GPU device, present with -G only; path the
  * monitor named ("none": 2D, flushed into the pixel window; "nctx" and
- * "venus": 3D, sent to vmm-gfx on fd, -R, which "none" takes none of).
- * The 3D paths' setup exchange and io thread come here, before the
- * filter.
+ * "venus": 3D, sent to vmm-gfx on fd, -R, which "none" takes none of;
+ * efd, -E, the end pipe, closed as the device ends).  The 3D paths'
+ * setup exchange and io thread come here, before the filter; a vmm-gfx
+ * that fails there leaves the no-GPU path, -R and -E closed.
+ * vgpu_region, last before the filter: the host-visible region's
+ * address space, and -R's number for the filter's tail when a 3D path
+ * is served, -1 on the no-GPU path, -2 when it cannot be had.
  */
-int	vgpu_start(struct vm *vm, const char *path, int fd);
+int	vgpu_start(struct vm *vm, const char *path, int fd, int efd);
+int	vgpu_region(void);
 void	vgpu_stop(void);
 int	vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

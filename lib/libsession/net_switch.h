@@ -233,13 +233,13 @@ int	net_switch_pair(int sv[2]);
  * close-on-exec both ends, with SO_PASSRIGHTS off (Linux 6.16) on each
  * end flags names -- the kernel checks the receiver's flag, so an end
  * that is off takes none.  NET_RIGHTS_ON, 0, turns none off: both ends
- * take descriptors, as a client's bus does (session_bus_pair).  And
- * NET_RIGHTS_SHUT_0 shuts sv[0] for reading: it only sends, and Linux
- * mirrors that to sv[1], whose every send is EPIPE; an end so shut polls
- * readable for ever.  The switch's ports (both), the monitor's sync
- * channel (its end), its async channel (both, its end shut), the trunk's
- * bus (both) and its control socket (the monitor's end, shut).  0, or -1
- * with errno, both ends -1 and nothing open.
+ * take descriptors.  And NET_RIGHTS_SHUT_0 shuts sv[0] for reading: it
+ * only sends, and Linux mirrors that to sv[1], whose every send is EPIPE;
+ * an end so shut polls readable for ever.  The switch's ports (both),
+ * the monitor's sync channel (its end), its async channel (both, its end
+ * shut), the trunk's bus (both), a client's bus (the client's end) and
+ * the trunk's control socket (the monitor's end, shut).  0, or -1 with
+ * errno, both ends -1 and nothing open.
  */
 #define NET_RIGHTS_ON		0	/* both ends take descriptors */
 #define NET_RIGHTS_OFF_0	1	/* sv[0] takes none */
@@ -253,10 +253,21 @@ int	net_rights_pair(int type, int flags, int sv[2]);
  * from.  net_sock_rights: fd's SO_PASSRIGHTS, 0 or 1, or -1 when it
  * cannot say (not AF_UNIX, or a kernel before 6.16).  net_sock_ok: fd a
  * connected SOCK_SEQPACKET whose SO_PASSRIGHTS is rights.  The switch's
- * ports, its control socket, the trunk's bus and the GPU device's -R.
+ * ports, its control socket, the trunk's bus, a 3D VMM's bus and switch
+ * port, and the GPU device's -R.
  */
 int	net_sock_rights(int fd);
 int	net_sock_ok(int fd, int rights);
+/*
+ * fd's own end made to take no descriptor -- SO_PASSRIGHTS off, the flag
+ * the kernel asks of the receiver -- when it is an AF_UNIX socket: 0 when
+ * it takes none after, or is none; -1 with errno when the kernel refused
+ * the flag, and it still would.  A socket whose flag can be read can be
+ * set (net/core/sock.c): only a security module or a filter refuses.
+ * The VMM's stdio on a 3D GPU path, the launcher's, which may be a
+ * journald stream (doc/design-vmm-gfx.md, decision 1).
+ */
+int	net_sock_take_none(int fd);
 
 /*
  * Whether the ethertype at off in v -- wherever the segments cut it -- is

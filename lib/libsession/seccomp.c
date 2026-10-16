@@ -70,10 +70,11 @@
  * guard on x86_64), then one clause per rule — a reload of nr when
  * the clause before read an argument, the compare, and an allow; an
  * argument clause compares the number, the argument's high word and
- * its low word — then the deny.  Well under BPF_MAXINSNS.
+ * its low word, and a second argument's two words after them — then
+ * the deny.  Well under BPF_MAXINSNS.
  */
 #define PREAMBLE_MAX	6
-#define CLAUSE_MAX	8
+#define CLAUSE_MAX	11
 #define PROG_MAX	(PREAMBLE_MAX + SECCOMP_MAX_RULES * CLAUSE_MAX + 1)
 
 #define STMT(code, k)		((struct sock_filter)BPF_STMT((code), (k)))
@@ -99,12 +100,14 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 	long			rv;
 	struct sock_filter	filter[PROG_MAX];
 	struct sock_fprog	prog;
-	int			i, off, acc_nr;
+	int			i, k, off, acc_nr;
 
 	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
 		return (-1);
 	for (i = 0; i < nrules; i++)
-		if (rules[i].arg < SECCOMP_ARG_ANY || rules[i].arg > 5)
+		if (rules[i].arg < SECCOMP_ARG_ANY || rules[i].arg > 5 ||
+		    (rules[i].arg2 != 0 && (rules[i].arg == SECCOMP_ARG_ANY ||
+		    rules[i].arg2 <= rules[i].arg || rules[i].arg2 > 5)))
 			return (-1);
 
 	off = 0;
@@ -131,15 +134,23 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 			continue;
 		}
 		/*
-		 * The number, then the argument in two words; a mismatch
-		 * at any step skips the rest of the clause.  An argument
-		 * read leaves the accumulator without the number.
+		 * The number, then the argument in two words, then the
+		 * second's; a mismatch at any step skips the rest of the
+		 * clause.  An argument read leaves the accumulator without
+		 * the number.
 		 */
-		filter[off++] = JEQ((uint32_t)r->nr, 0, 5);
+		k = r->arg2 != 0 ? 4 : 0;
+		filter[off++] = JEQ((uint32_t)r->nr, 0, 5 + k);
 		filter[off++] = LD_W(ARG_HI(r->arg));
-		filter[off++] = JEQ((uint32_t)(r->value >> 32), 0, 3);
+		filter[off++] = JEQ((uint32_t)(r->value >> 32), 0, 3 + k);
 		filter[off++] = LD_W(ARG_LO(r->arg));
-		filter[off++] = JEQ((uint32_t)r->value, 0, 1);
+		filter[off++] = JEQ((uint32_t)r->value, 0, 1 + k);
+		if (r->arg2 != 0) {
+			filter[off++] = LD_W(ARG_HI(r->arg2));
+			filter[off++] = JEQ((uint32_t)(r->value2 >> 32), 0, 3);
+			filter[off++] = LD_W(ARG_LO(r->arg2));
+			filter[off++] = JEQ((uint32_t)r->value2, 0, 1);
+		}
 		filter[off++] = RET(match);
 		acc_nr = 0;
 	}
@@ -255,6 +266,8 @@ install_list(const int *list, int nrules, uint32_t match, uint32_t other)
 		rules[i].nr = list[i];
 		rules[i].arg = SECCOMP_ARG_ANY;
 		rules[i].value = 0;
+		rules[i].arg2 = 0;
+		rules[i].value2 = 0;
 	}
 	return (install(rules, nrules, match, other));
 }

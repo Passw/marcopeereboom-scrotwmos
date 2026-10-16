@@ -413,14 +413,15 @@ reap_bounded(pid_t pid, int ms, int *ws)
 }
 
 /*
- * swm-vmm with args and a bus of ours, a guest's GPU seen from dom0: the
- * pixel window taken from the prologue, nothing said back -- the guest
- * runs no agent -- and, when the VMM has exited, what the window holds
- * of a w x h frame at stride w * 4: its first pixel, how many of its
- * pixels are that one, and the word just after it.  The VMM's exit
- * status, then the pixels; 0, or 1 when there is no window or the VMM
- * had to be ended.  Every wait is bounded and the VMM is reaped on every
- * way out.
+ * swm-vmm with args and a bus of ours, made as the monitor makes a
+ * client's, the VMM's end taking no descriptor: a guest's GPU seen from
+ * dom0, the pixel window taken from the prologue, nothing said back --
+ * the guest runs no agent -- and, when the VMM has exited, what the
+ * window holds of a w x h frame at stride w * 4: its first pixel, how
+ * many of its pixels are that one, and the word just after it.  The
+ * VMM's exit status, then the pixels; 0, or 1 when there is no window or
+ * the VMM had to be ended.  Every wait is bounded and the VMM is reaped
+ * on every way out.
  */
 static int
 run_pixels(char **args)
@@ -436,8 +437,8 @@ run_pixels(char **args)
 	int		 sv[2], fbfd, ws;
 
 	find_vmm(vmm, sizeof(vmm));
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
-		err(1, "socketpair");
+	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_1, sv) != 0)
+		err(1, "the bus (SO_PASSRIGHTS: Linux 6.16)");
 	(void)snprintf(busarg, sizeof(busarg), "%d", sv[1]);
 	ac = 0;
 	argv[ac++] = vmm;

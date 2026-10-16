@@ -296,7 +296,7 @@ driver_up(int p)
 		if (path3d == 0)
 			abort();
 	}
-	if (vgpu_start(&vm, paths[p], sv[0]) != 0)
+	if (vgpu_start(&vm, paths[p], sv[0], -1) != 0)
 		abort();
 	if (p != 0) {
 		if (vgfx_recv(gfx, buf, 1000) != sizeof(struct vgw_hello))

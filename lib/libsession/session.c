@@ -5255,10 +5255,12 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * checks the receiver's flag, so the compositor's end stops a port
 	 * leaving the process that holds them all, and the VMM's end, which
 	 * -T checks, stops a descriptor queueing in it.  Both, before the
-	 * fork.  A client's carries its framebuffer's descriptor.
+	 * fork.  A client's carries its framebuffer's descriptor to the
+	 * compositor, whose end takes it; the client's end takes none, which
+	 * a VMM on a 3D GPU path checks.
 	 */
 	return (net_rights_pair(SOCK_STREAM, cfg->net == SESSION_NET_TRUNK ?
-	    NET_RIGHTS_OFF_BOTH : NET_RIGHTS_ON, sv));
+	    NET_RIGHTS_OFF_BOTH : NET_RIGHTS_OFF_1, sv));
 }
 
 pid_t

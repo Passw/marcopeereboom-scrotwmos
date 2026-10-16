@@ -343,6 +343,42 @@ test_pair(void)
 }
 
 /*
+ * A socket of the VMM's other than -R on a 3D path (net_sock_take_none,
+ * vmm/main.c): its own end turned off, its peer's left; a descriptor
+ * that is no socket left alone.
+ */
+static void
+test_take_none(void)
+{
+	int	sv[2], p[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		CHECK(0, "take none: a pair made");
+		return;
+	}
+	if (pipe(p) != 0) {
+		CHECK(0, "take none: a pipe made");
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+	CHECK(net_sock_rights(sv[0]) == 1 && net_sock_take_none(sv[0]) == 0 &&
+	    net_sock_rights(sv[0]) == 0 && net_sock_rights(sv[1]) == 1,
+	    "take none: its own end off, its peer's still on");
+	errno = 0;
+	CHECK(send_fd(sv[1], p[0]) == -1 && errno == EPERM && empty(sv[0]),
+	    "take none: a descriptor sent to it refused (EPERM), nothing "
+	    "arrives");
+	CHECK(net_sock_take_none(sv[0]) == 0, "take none: an end already off");
+	CHECK(net_sock_take_none(p[0]) == 0 && net_sock_rights(p[0]) == -1,
+	    "take none: a pipe, nothing to take");
+	close(sv[0]);
+	close(sv[1]);
+	close(p[0]);
+	close(p[1]);
+}
+
+/*
  * In a child: make a pair failing as how says (0 the first end's
  * setsockopt, 1 the second's, 2 socketpair itself on no free fd, 3 the
  * first end's setsockopt and then the close of the second end), and exit
@@ -2403,6 +2439,7 @@ main(void)
 {
 	fprintf(stderr, "=== net_switch ===\n");
 	test_pair();
+	test_take_none();
 	test_pair_fails();
 	test_rights_shut();
 	test_add_refused();

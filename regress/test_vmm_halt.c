@@ -134,7 +134,7 @@ vm_at(struct vm *vm)
 {
 	struct kvm_regs	regs;
 
-	if (vm_create(vm, RAM_SIZE, -1, 1) != 0)
+	if (vm_create(vm, RAM_SIZE, -1, 1, 0) != 0)
 		errx(1, "vm_create");
 	if (arch_vcpu_init(vm) != 0)
 		errx(1, "arch_vcpu_init");
@@ -318,7 +318,7 @@ smp_vm(struct vm *vm, int n, int crash_ap)
 	struct kvm_regs	regs;
 	int		i;
 
-	if (vm_create(vm, RAM_SIZE, -1, n) != 0)
+	if (vm_create(vm, RAM_SIZE, -1, n, 0) != 0)
 		errx(1, "vm_create %d vcpus", n);
 	if (arch_vcpu_init(vm) != 0)
 		errx(1, "arch_vcpu_init");
@@ -457,7 +457,7 @@ smp_seccomp(void)
 		k.vm = &vm;
 		k.why = VMM_HALT_PEER;
 		(void)kick_later(&k);	/* before the filter, as io threads */
-		if (vmm_seccomp_install(0) != 0)
+		if (vmm_seccomp_install(0, -1) != 0)
 			_exit(11);
 		_exit(vm_run(&vm) == 0 ? 0 : 12);
 	}

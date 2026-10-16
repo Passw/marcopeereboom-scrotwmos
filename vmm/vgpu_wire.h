@@ -22,9 +22,10 @@
  * A SOCK_SEQPACKET socket pair: each message whole, in order.  A
  * descriptor crosses it one way only, from vmm-gfx, one, with a MAP_REPLY
  * that is OK (doc/design-vmm-gfx.md, decision 1): the VMM writes with
- * write(2) alone, and vmm-gfx's end takes none (SO_PASSRIGHTS off).
- * While the VMM's own end takes none, it answers RESOURCE_MAP_BLOB itself
- * (cmd_map): it sends no MAP, and a MAP_REPLY ends its device.
+ * write(2) alone, and vmm-gfx's end takes none (SO_PASSRIGHTS off); the
+ * VMM's end takes them, the one socket of the VMM's that does.  After
+ * setup the VMM's io thread reads it with recvmsg alone, room for one
+ * descriptor; the setup's CAPSET is read with read(2), which drops any.
  * Little-endian, uint32_t and uint64_t only, every field naturally
  * aligned: no padding a compiler could add, and the sizes are asserted
  * below.  Each message starts with vgw_hdr: its type, its whole length,

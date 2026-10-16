@@ -31,12 +31,17 @@
  *			is left of the input)
  *	len bytes	the message, as vmm-gfx wrote it
  *
+ * A len with bit 15 set, but 0xffff, is a message of len & 0x7fff bytes
+ * with descriptors beside it, of the kind its first byte names (fds_of):
+ * the MAP_REPLY's way, and every way it can be wrong.
+ *
  * A setup's CAPSET must be taken exactly when it is a CAPSET of its
  * length, of the path's id, and on Venus not asking for guest VRAM.
  * Then the harness, as the guest's driver, holds a chain each way it can
  * be held: a context made, then fenced SUBMIT_3D on the device's timeline
  * and on the context's ring 0, twice there, a CTX_CREATE waiting for
- * both its REPLY and its fence, and a BLOB_CREATE for its REPLY.  The
+ * both its REPLY and its fence, and a BLOB_CREATE for its REPLY; then a
+ * second blob made, and a MAP of it held for its MAP_REPLY.  The
  * messages the VMM sends for them are read, every one, and come in a
  * fixed order, so their sequence numbers are the same each input, and so
  * is the context's handle, 256: the first a device started afresh makes
@@ -45,7 +50,8 @@
  *
  * Whatever vmm-gfx sends: the guest never halts (vmm-gfx cannot take the
  * VM down, decision 7); every chain is answered at most once, with a
- * code a REPLY may give, its fence echoed; ring 0's fence 2 never before
+ * code a REPLY may give -- the MAP, OK_MAP_INFO too, its map info after
+ * it -- its fence echoed; ring 0's fence 2 never before
  * its fence 1; and when the device has ended, every held chain answered
  * ERR_UNSPEC.  A hang-up ends the device.  Anything else is a bug, and
  * abort() says so.
@@ -60,10 +66,14 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 
+#include <linux/kvm.h>
 #include <linux/sockios.h>
 
+#include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -88,14 +98,18 @@
 #define S_RING2		3	/* SUBMIT_3D, ring 0's fence 2 */
 #define S_CTX2		4	/* CTX_CREATE of 2, its REPLY and fence 2 */
 #define S_BLOB		5	/* BLOB_CREATE, its REPLY */
-#define NSLOT		6
+#define S_BLOB8		6	/* BLOB_CREATE of 8, answered before input */
+#define S_MAP		7	/* MAP of 8, its MAP_REPLY */
+#define NSLOT		8
 #define ARM_MSGS	9	/* what the held chains sent */
+#define MAP_SIZE	4096	/* blob 8's */
 #define SUB_LEN		16
 
 #define F_SETUP		0x01
 #define F_VENUS		0x02
 #define REC_HDR		2
 #define HANG_UP		0xffff
+#define WITH_FDS	0x8000
 #define WAIT_MS		2000
 
 #define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
@@ -128,6 +142,21 @@ int
 vm_stopping(void)
 {
 	return (0);
+}
+
+/* KVM: the memslots of the mappings taken; any other request the kernel's. */
+int
+ioctl(int fd, unsigned long req, ...)
+{
+	va_list	 ap;
+	void	*arg;
+
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	if (_IOC_TYPE(req) == KVMIO)
+		return (0);
+	return ((int)syscall(SYS_ioctl, fd, req, arg));
 }
 
 /* len bytes between a PROT_NONE page on each side; never unmapped. */
@@ -252,17 +281,28 @@ post_submit(uint32_t s, uint64_t fence, int ring)
 }
 
 static void
-post_blob(uint32_t s)
+post_blob(uint32_t s, uint32_t id)
 {
 	struct vgpu_resource_create_blob	b;
 
 	memset(&b, 0, sizeof(b));
 	hdr3(&b.hdr, VGPU_CMD_RESOURCE_CREATE_BLOB, 1, 0, -1);
-	b.resource_id = 7;
+	b.resource_id = id;
 	b.blob_mem = VGPU_BLOB_MEM_HOST3D;
 	b.blob_flags = VGPU_BLOB_FLAG_MAPPABLE;
-	b.size = 4096;
+	b.size = MAP_SIZE;
 	post(s, &b, sizeof(b));
+}
+
+static void
+post_map(uint32_t s)
+{
+	struct vgpu_resource_map_blob	m;
+
+	memset(&m, 0, sizeof(m));
+	hdr3(&m.hdr, VGPU_CMD_RESOURCE_MAP_BLOB, 1, 0, -1);
+	m.resource_id = 8;
+	post(s, &m, sizeof(m));
 }
 
 /* n messages from the VMM, each read whole, none with a descriptor. */
@@ -305,7 +345,7 @@ capset_good(const uint8_t *m, size_t n, uint32_t id)
 /*
  * The device on a fresh pair, setup given the first message (m, n bytes)
  * or a good capset of the path's; the driver up.  0, or -1 when the setup
- * refused the message, as it must.
+ * refused the message, as it must, and fell through to the no-GPU path.
  */
 static int
 device_up(int venus, const uint8_t *m, size_t n)
@@ -328,13 +368,13 @@ device_up(int venus, const uint8_t *m, size_t n)
 	}
 	if (rv != 0)
 		abort();
-	rv = vgpu_start(&vm, venus ? "venus" : "nctx", sv[0]);
-	if ((rv == 0) != good)
+	/* A CAPSET refused: the no-GPU path, -R closed (decision 11). */
+	if (vgpu_start(&vm, venus ? "venus" : "nctx", sv[0], -1) != 0)
 		abort();
-	if (rv != 0) {
-		(void)close(sv[0]);
+	if ((vgpu_region() >= 0) != good)
+		abort();
+	if (!good)
 		return (-1);
-	}
 	if (vgfx_recv(gfx, buf, WAIT_MS) != sizeof(struct vgw_hello))
 		abort();
 
@@ -388,11 +428,26 @@ arm(uint32_t capset)
 	post_submit(S_RING1, 1, 0);
 	post_submit(S_RING2, 2, 0);
 	post_ctx(S_CTX2, 2, capset, 2);
-	post_blob(S_BLOB);
+	post_blob(S_BLOB, 7);
 	reg_write(R_QUEUE_NOTIFY, VGPU_CONTROL_VQ);
 	drain(ARM_MSGS);
 	if (used_idx() != 1)
 		abort();
+	/* After them, so their sequence numbers are as they were. */
+	post_blob(S_BLOB8, 8);
+	reg_write(R_QUEUE_NOTIFY, VGPU_CONTROL_VQ);
+	if (vgfx_recv(gfx, buf, WAIT_MS) != sizeof(struct vgw_blob_create))
+		abort();
+	memcpy(&h, buf, sizeof(h));
+	if (vgfx_reply(gfx, h.seq, VGPU_RESP_OK_NODATA) != 0)
+		abort();
+	for (i = 0; i < WAIT_MS && used_idx() != 2; i++)
+		ms_sleep(1);
+	if (used_idx() != 2)
+		abort();
+	post_map(S_MAP);
+	reg_write(R_QUEUE_NOTIFY, VGPU_CONTROL_VQ);
+	drain(1);
 }
 
 /* Until the VMM has read every message written, or the device ended. */
@@ -412,12 +467,84 @@ consumed(void)
 	(void)reg_read(R_STATUS);
 }
 
+/*
+ * A message with descriptors beside it, of kind k: 0, a sealed memfd of
+ * blob 8's size, the one a MAP_REPLY carries; 1, the same not sealed; 2,
+ * sealed and a page short; 3, a pipe; 4, /dev/null; 5, two sealed memfds;
+ * 6, a socket; 7, a sealed memfd twice the size.  The harness's copies
+ * are closed once it is sent: what the VMM took is its own to close.
+ */
+static void
+send_fds(const uint8_t *m, size_t len, uint8_t k)
+{
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	int		 fd[2] = { -1, -1 }, n = 1;
+
+	switch (k % 8) {
+	case 0:
+		fd[0] = vgfx_memfd(MAP_SIZE, 1);
+		break;
+	case 1:
+		fd[0] = vgfx_memfd(MAP_SIZE, 0);
+		break;
+	case 2:
+		fd[0] = vgfx_memfd(0, 1);
+		break;
+	case 3:
+		if (pipe(fd) != 0)
+			abort();
+		(void)close(fd[1]);
+		fd[1] = -1;
+		break;
+	case 4:
+		fd[0] = open("/dev/null", O_RDWR | O_CLOEXEC);
+		break;
+	case 5:
+		fd[0] = vgfx_memfd(MAP_SIZE, 1);
+		fd[1] = vgfx_memfd(MAP_SIZE, 1);
+		n = 2;
+		break;
+	case 6:
+		fd[0] = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		break;
+	default:
+		fd[0] = vgfx_memfd(2 * MAP_SIZE, 1);
+		break;
+	}
+	if (fd[0] == -1 || (n == 2 && fd[1] == -1))
+		abort();
+	iov.iov_base = (void *)(uintptr_t)m;
+	iov.iov_len = len;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = CMSG_SPACE((size_t)n * sizeof(int));
+	cp = CMSG_FIRSTHDR(&mh);
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+	memcpy(CMSG_DATA(cp), fd, (size_t)n * sizeof(int));
+	(void)sendmsg(gfx, &mh, 0);
+	(void)close(fd[0]);
+	if (fd[1] != -1)
+		(void)close(fd[1]);
+}
+
 /* What the used ring says of the chains, checked; 1 if the device ended. */
 static int
 check(void)
 {
 	struct vring_used_elem	ue;
 	struct vgpu_ctrl_hdr	req, r;
+	struct vgpu_resp_map_info mi;
 	uint32_t		seen[NSLOT], s;
 	uint16_t		n, k, at1 = 0, at2 = 0;
 	int			dead;
@@ -431,8 +558,7 @@ check(void)
 		memcpy(&ue, vm.ram + Q_USED + VRING_USED_ELEM(k % QNUM),
 		    sizeof(ue));
 		s = ue.id / 2;
-		if (ue.id % 2 != 0 || s >= NSLOT || seen[s]++ != 0 ||
-		    ue.len != sizeof(r))
+		if (ue.id % 2 != 0 || s >= NSLOT || seen[s]++ != 0)
 			abort();
 		if (s == S_RING1)
 			at1 = k + 1;
@@ -440,7 +566,17 @@ check(void)
 			at2 = k + 1;
 		memcpy(&req, vm.ram + CMD_BUF(s), sizeof(req));
 		memcpy(&r, vm.ram + RESP_BUF(s), sizeof(r));
-		if (r.type != VGPU_RESP_OK_NODATA &&
+		/* The map info after MAP_BLOB's header, when it is OK. */
+		if (ue.len != (r.type == VGPU_RESP_OK_MAP_INFO ?
+		    sizeof(struct vgpu_resp_map_info) : sizeof(r)))
+			abort();
+		memcpy(&mi, vm.ram + RESP_BUF(s), sizeof(mi));
+		if (r.type == VGPU_RESP_OK_MAP_INFO && (s != S_MAP ||
+		    mi.map_info < VGW_CACHE_CACHED ||
+		    mi.map_info > VGW_CACHE_WC))
+			abort();
+		if (r.type != VGPU_RESP_OK_MAP_INFO &&
+		    r.type != VGPU_RESP_OK_NODATA &&
 		    r.type != VGPU_RESP_ERR_UNSPEC &&
 		    r.type != VGPU_RESP_ERR_OUT_OF_MEMORY &&
 		    r.type != VGPU_RESP_ERR_INVALID_PARAMETER)
@@ -461,7 +597,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	static int	started;
 	size_t		len;
-	int		venus, i;
+	int		venus, i, kind;
 
 	if (!started) {
 		vm.ram = guarded(RAM_SIZE);
@@ -506,10 +642,22 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				abort();
 			break;
 		}
+		kind = -1;
+		if (len & WITH_FDS) {
+			if (size < 1)
+				break;
+			kind = data[0];
+			data++;
+			size--;
+			len &= ~WITH_FDS;
+		}
 		if (len > size)
 			len = size;
 		/* The VMM's end may be closed already: the device ended. */
-		(void)write(gfx, data, len);
+		if (kind == -1)
+			(void)write(gfx, data, len);
+		else
+			send_fds(data, len, kind);
 		data += len;
 		size -= len;
 		consumed();

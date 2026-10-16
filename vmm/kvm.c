@@ -268,7 +268,7 @@ vm_fb(struct vm *vm)
 }
 
 int
-vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu)
+vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu, int gfx)
 {
 	struct sigaction	sa;
 	struct vcpu		*v;
@@ -277,6 +277,7 @@ vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu)
 	/* A handler of a vm made before must not read this one half-made. */
 	__atomic_store_n(&kick_vm, NULL, __ATOMIC_RELEASE);
 	memset(vm, 0, sizeof(*vm));
+	vm->gfx = gfx;
 	/*
 	 * Zero is a descriptor like any other — stdin, here, since the
 	 * guest's serial rides inherited stdio.  Say what "no window"

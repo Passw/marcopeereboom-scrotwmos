@@ -37,6 +37,20 @@
  * descriptor ever sent, and the reader that proves it shown to catch one.
  * Last, four vcpus and the io thread at once, which check-tsan builds
  * under ThreadSanitizer, and vmm-gfx draining the socket as a pass ends.
+ *
+ * Mapped host blobs (doc/design-vmm-gfx.md): MAP_REPLY with a
+ * descriptor of each kind the VMM must take or refuse -- a memfd sealed
+ * or not, short, a dma-buf (a udmabuf's, where /dev/udmabuf opens) of
+ * the size and short, a pipe, a socket, a device file, two at once, one
+ * beside another message, a size not the kept one: each wrong one ends
+ * the device and is closed; the cache types; an overlap refused; the
+ * heap's brk stopped by the region's guard, the region placed above it
+ * here (mmap, below); each way a mapping goes, its memslot deleted.  KVM
+ * is this file's ioctl, which records each memslot, each at a host
+ * address that matches its guest address modulo 2 MiB.  A vmm-gfx that
+ * fails at setup leaves the no-GPU device, -R and -E closed, and its
+ * filter no tail, as -G none's has none, and as one that ends the device
+ * before the filter leaves none, where a served 3D path's has it.
  */
 
 #define _GNU_SOURCE
@@ -48,13 +62,20 @@
 #include "regress/vgfx_fake.h"
 
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <dirent.h>
 
 #include <linux/kvm.h>
+#include <linux/udmabuf.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -112,13 +133,64 @@ vm_stopping(void)
 	return (0);
 }
 
+/*
+ * KVM, as far as the device reaches it: each memslot it makes or deletes
+ * recorded by its slot, and taken.  Any other request is the kernel's.
+ */
+#define NSLOTS		(2 + 4096)
+static struct kvm_userspace_memory_region	memslot[NSLOTS];
+
 int
 ioctl(int fd, unsigned long req, ...)
 {
-	(void)fd;
-	(void)req;
+	struct kvm_userspace_memory_region	r;
+	va_list					ap;
+	void					*arg;
+
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	if (_IOC_TYPE(req) != KVMIO)
+		return ((int)syscall(SYS_ioctl, fd, req, arg));
+	if (req != KVM_SET_USER_MEMORY_REGION)
+		return (0);
+	memcpy(&r, arg, sizeof(r));
+	if (r.slot < NSLOTS)
+		memslot[r.slot] = r;
 	return (0);
 }
+
+/*
+ * The host-visible region's address space, put 64 MiB above the heap's
+ * brk so a test can push brk up to it (test_map_brk): the region's carve,
+ * an mmap of its size and PROT_NONE, given that hint.  Every other mmap
+ * is the kernel's as asked.  Not under ThreadSanitizer, whose runtime
+ * keeps its own map of the address space; and there no filter is
+ * installed either (test_map_filter), as its runtime's own calls are on
+ * no list.
+ */
+#if defined(__SANITIZE_THREAD__)
+#define VGPU_TSAN	1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define VGPU_TSAN	1
+#endif
+#endif
+
+#ifndef VGPU_TSAN
+void *
+mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+	uintptr_t	pg = (uintptr_t)sysconf(_SC_PAGESIZE), b;
+
+	if (addr == NULL && prot == PROT_NONE &&
+	    len == VGPU_HV_SIZE + 2 * pg + VGPU_HV_ALIGN) {
+		b = ((uintptr_t)sbrk(0) + pg - 1) & ~(pg - 1);
+		addr = (void *)(b + (64UL << 20));
+	}
+	return ((void *)syscall(SYS_mmap, addr, len, prot, flags, fd, off));
+}
+#endif
 
 static uint32_t
 reg_read(uint64_t off)
@@ -336,6 +408,16 @@ ms_sleep(int ms)
 	(void)nanosleep(&ts, NULL);
 }
 
+/* Monotonic milliseconds. */
+static uint64_t
+now(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
 /* New used elements: each slot's answers counted, in the order they came. */
 static void
 reap(void)
@@ -481,13 +563,17 @@ log_has(const char *s)
 /*
  * A device on a fresh pair, path, the fake's CAPSET (id, cap, size)
  * queued ahead of the setup's read, or nothing (cap NULL) with the fake's
- * end closed; the VMM's end's send buffer sndbuf when not 0.  0 or -1.
+ * end closed; the VMM's end's send buffer sndbuf when not 0; start_efd
+ * its -E, once.  0, the path served and its region had; 1, fallen
+ * through to the no-GPU path; -1, refused.
  */
+static int	start_efd = -1;
+
 static int
 start3d(const char *path, uint32_t id, const void *cap, uint32_t size,
     int sndbuf)
 {
-	int	sv[2];
+	int	sv[2], rv;
 
 	vgpu_stop();
 	if (gfx != -1)
@@ -504,11 +590,14 @@ start3d(const char *path, uint32_t id, const void *cap, uint32_t size,
 		(void)close(gfx);
 		gfx = -1;
 	}
-	if (vgpu_start(&vm, path, sv[0]) != 0) {
+	rv = vgpu_start(&vm, path, sv[0], start_efd);
+	start_efd = -1;
+	if (rv != 0) {
 		(void)close(sv[0]);
 		return (-1);
 	}
-	return (0);
+	/* Fallen through: the device closed sv[0], and offers no GPU. */
+	return (vgpu_region() < 0 ? 1 : 0);
 }
 
 /* The 3D driver: exactly the 3D features, the control queue live. */
@@ -763,6 +852,91 @@ send_raw(const void *buf, size_t len)
 	return (write(gfx, buf, len) == (ssize_t)len);
 }
 
+/*
+ * A message from the fake's end with descriptors beside it: nfd of fds,
+ * in one control message, or each in its own when apart.  1 when sent.
+ */
+static int
+send_fds(const void *buf, size_t len, const int *fds, int nfd, int apart)
+{
+	struct msghdr	 mh;
+	struct cmsghdr	*cp;
+	struct iovec	 iov;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[4 * CMSG_SPACE(sizeof(int))];
+	} cm;
+	int		 i;
+
+	iov.iov_base = (void *)(uintptr_t)buf;
+	iov.iov_len = len;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = apart ? nfd * CMSG_SPACE(sizeof(int)) :
+	    CMSG_SPACE(nfd * sizeof(int));
+	cp = CMSG_FIRSTHDR(&mh);
+	for (i = 0; i < nfd; i++) {
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		if (!apart) {
+			cp->cmsg_len = CMSG_LEN(nfd * sizeof(int));
+			memcpy(CMSG_DATA(cp), fds, nfd * sizeof(int));
+			break;
+		}
+		cp->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cp), &fds[i], sizeof(int));
+		cp = CMSG_NXTHDR(&mh, cp);
+	}
+	return (sendmsg(gfx, &mh, 0) == (ssize_t)len);
+}
+
+/*
+ * How many descriptors of this process name what fd names: a memfd, a
+ * pipe, a socket, a device file.  A descriptor the VMM took and closed
+ * leaves the count as it was before it was sent.
+ */
+static int
+copies(int fd)
+{
+	DIR		*d;
+	struct dirent	*e;
+	char		 p[300], want[256], lnk[256];
+	ssize_t		 n;
+	int		 k = 0;
+
+	(void)snprintf(p, sizeof(p), "/proc/self/fd/%d", fd);
+	if ((n = readlink(p, want, sizeof(want) - 1)) <= 0)
+		return (-1);
+	want[n] = '\0';
+	if ((d = opendir("/proc/self/fd")) == NULL)
+		return (-1);
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || atoi(e->d_name) == dirfd(d))
+			continue;
+		(void)snprintf(p, sizeof(p), "/proc/self/fd/%s", e->d_name);
+		if ((n = readlink(p, lnk, sizeof(lnk) - 1)) <= 0)
+			continue;
+		lnk[n] = '\0';
+		k += strcmp(lnk, want) == 0;
+	}
+	(void)closedir(d);
+	return (k);
+}
+
+/* A memfd of size bytes, sealed against resizing when sealed. */
+static int
+mfd_of(uint64_t size, int sealed)
+{
+	int	fd;
+
+	if ((fd = vgfx_memfd(size, sealed)) == -1)
+		err(1, "memfd");
+	return (fd);
+}
+
 /* A fake vmm-gfx that breaks the protocol, each way, on armed devices. */
 static void
 test_broken(void)
@@ -770,17 +944,10 @@ test_broken(void)
 	static const uint32_t	all[] = { 1, 2, 3 }, two[] = { 1, 3 };
 	struct vgw_reply	r;
 	struct vgw_fence	f;
-	struct msghdr		mh;
-	struct cmsghdr		*cp;
-	struct iovec		iov;
-	union {
-		struct cmsghdr	align;
-		uint8_t		b[CMSG_SPACE(sizeof(int))];
-	} cm;
 	uint8_t			junk[64];
 	uint64_t		seq;
 	uint32_t		i;
-	int			one = 1, ok, t;
+	int			ok, t, mfd, k;
 
 	(void)arm();
 	CHECK(vgfx_reply(gfx, 9999, OK) == 0 && ended(all, 3),
@@ -844,8 +1011,8 @@ test_broken(void)
 	    "vmm-gfx: a message the VMM does not take: the device ends");
 
 	/*
-	 * A descriptor: the VMM's end takes none (SO_PASSRIGHTS off), so the
-	 * kernel refuses it at vmm-gfx's send, and nothing reaches the VMM.
+	 * A descriptor beside a message not an OK MAP_REPLY: the VMM's end
+	 * takes descriptors, so it comes, ends the device, and is closed.
 	 */
 	(void)arm();
 	memset(&f, 0, sizeof(f));
@@ -853,24 +1020,21 @@ test_broken(void)
 	f.hdr.len = sizeof(f);
 	f.ring = VGW_RING_DEVICE;
 	f.fence = 1;
-	iov.iov_base = &f;
-	iov.iov_len = sizeof(f);
-	memset(&mh, 0, sizeof(mh));
-	memset(&cm, 0, sizeof(cm));
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cm.b;
-	mh.msg_controllen = sizeof(cm.b);
-	cp = CMSG_FIRSTHDR(&mh);
-	cp->cmsg_level = SOL_SOCKET;
-	cp->cmsg_type = SCM_RIGHTS;
-	cp->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cp), &one, sizeof(int));
-	CHECK(sendmsg(gfx, &mh, 0) == -1 && errno == EPERM &&
-	    (ms_sleep(50), reap(), got[2] == 0) &&
-	    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET),
-	    "vmm-gfx: a descriptor: refused at its send (EPERM), nothing "
-	    "reaches the VMM, the device runs on");
+	mfd = mfd_of(4096, 1);
+	k = copies(mfd);
+	CHECK(send_fds(&f, sizeof(f), &mfd, 1, 0) && ended(all, 3) &&
+	    copies(mfd) == k, "vmm-gfx: a descriptor with a FENCE_SIGNALED: "
+	    "the device ends, the descriptor closed");
+	seq = arm();
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGW_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	CHECK(send_fds(&r, sizeof(r), &mfd, 1, 0) && ended(all, 3) &&
+	    copies(mfd) == k, "vmm-gfx: a descriptor with a REPLY: the "
+	    "device ends, the descriptor closed");
+	(void)close(mfd);
+	(void)arm();
 	(void)close(gfx);
 	gfx = -1;
 	CHECK(ended(all, 3), "vmm-gfx hangs up: the device ends, every held "
@@ -918,66 +1082,107 @@ test_broken(void)
 	(void)fclose(log_f);
 }
 
-/* The setup exchange, and what it refuses. */
-static void
-test_setup(void)
+/*
+ * The device fell through to the no-GPU path (decision 11): no region, no
+ * 3D offered, one scanout, and -R closed: the fake reads what was sent
+ * before it, HELLO, then the hang-up.
+ */
+static int
+fell(void)
 {
-	struct vgw_hello	 hl;
-	uint8_t			 big[VGW_CAPSET_MAX + 64], venus[160];
-	struct vgw_capset	 c;
-	int			 sv[2], on = 1;
+	ssize_t		n;
+	uint32_t	f;
 
-	/* 4097 bytes: vgfx_capset refuses to make it; written by hand. */
-	memset(big, 0, sizeof(big));
+	reg_write(R_DEV_FEAT_SEL, 0);
+	f = reg_read(R_DEV_FEAT);
+	if (vgpu_region() != -1 || f != 0 ||
+	    reg_read(R_CONFIG + VGPU_CFG_NUM_SCANOUTS) != 1)
+		return (0);
+	if (gfx == -1)
+		return (1);
+	while ((n = vgfx_recv(gfx, rbuf, 1000)) > 0)
+		;
+	return (n == 0);
+}
+
+/* A fresh pair, raw bytes queued on the fake's end, the device started. */
+static int
+start_raw(const void *buf, size_t len)
+{
+	int	sv[2];
+
 	vgpu_stop();
 	if (gfx != -1)
 		(void)close(gfx);
 	if (vgfx_pair(sv) != 0)
 		err(1, "socketpair");
 	gfx = sv[1];
+	if (!send_raw(buf, len) || vgpu_start(&vm, "nctx", sv[0], -1) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The setup exchange: what it refuses, a socket the monitor never makes,
+ * and a vmm-gfx that fails there, which costs the guest its GPU and not
+ * its boot: the device falls through to the no-GPU path.
+ */
+static void
+test_setup(void)
+{
+	struct vgw_hello	 hl;
+	uint8_t			 big[VGW_CAPSET_MAX + 64], venus[160];
+	struct vgw_capset	 c;
+	struct pollfd		 pfd;
+	uint64_t		 t0;
+	int			 sv[2], ep[2], off = 0;
+
+	/* 4097 bytes: vgfx_capset refuses to make it; written by hand. */
+	memset(big, 0, sizeof(big));
 	memset(&c, 0, sizeof(c));
 	c.hdr.type = VGW_CAPSET;
 	c.hdr.len = sizeof(c) + VGW_CAPSET_MAX + 1;
 	c.id = DRM_CAP;
 	c.size = VGW_CAPSET_MAX + 1;
 	memcpy(big, &c, sizeof(c));
-	CHECK(send_raw(big, sizeof(c) + VGW_CAPSET_MAX + 1) &&
-	    vgpu_start(&vm, "nctx", sv[0]) == -1,
-	    "setup: a CAPSET of 4097 bytes refused");
-	(void)close(sv[0]);
-	CHECK(start3d("nctx", VENUS_CAP, drm_cap, sizeof(drm_cap), 0) == -1,
-	    "setup: a CAPSET of another id refused");
-
-	vgpu_stop();
-	(void)close(gfx);
-	if (vgfx_pair(sv) != 0)
-		err(1, "socketpair");
-	gfx = sv[1];
-	memset(&c, 0, sizeof(c));
-	c.hdr.type = VGW_CAPSET;
+	CHECK(start_raw(big, sizeof(c) + VGW_CAPSET_MAX + 1) == 0 && fell(),
+	    "setup: a CAPSET of 4097 bytes: the no-GPU path, -R closed");
+	CHECK(start3d("nctx", VENUS_CAP, drm_cap, sizeof(drm_cap), 0) == 1 &&
+	    fell(), "setup: a CAPSET of another id: the no-GPU path");
 	c.hdr.len = sizeof(c) + sizeof(drm_cap) + 1;
-	c.id = DRM_CAP;
 	c.size = sizeof(drm_cap);
 	memcpy(big, &c, sizeof(c));
 	memcpy(big + sizeof(c), drm_cap, sizeof(drm_cap));
-	CHECK(send_raw(big, sizeof(c) + sizeof(drm_cap)) &&
-	    vgpu_start(&vm, "nctx", sv[0]) == -1,
-	    "setup: a CAPSET whose length field is one more than its bytes "
-	    "refused");
-	(void)close(sv[0]);
+	CHECK(start_raw(big, sizeof(c) + sizeof(drm_cap)) == 0 && fell(),
+	    "setup: a CAPSET whose length field is one more than its bytes: "
+	    "the no-GPU path");
+	c.hdr.len = sizeof(c) + sizeof(drm_cap) - 1;
+	memcpy(big, &c, sizeof(c));
+	CHECK(start_raw(big, sizeof(c) + sizeof(drm_cap)) == 0 && fell(),
+	    "setup: a CAPSET whose length field is one less: the no-GPU path");
+
+	/* A hang-up, -E given: both closed before the guest runs. */
+	if (pipe(ep) != 0)
+		err(1, "pipe");
+	start_efd = ep[1];
+	CHECK(start3d("nctx", DRM_CAP, NULL, 0, 0) == 1 && fell(),
+	    "setup: a vmm-gfx that hangs up before its CAPSET: the no-GPU "
+	    "path");
+	pfd.fd = ep[0];
+	pfd.events = POLLIN;
+	CHECK(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLHUP),
+	    "setup: the end pipe closed with -R");
+	(void)close(ep[0]);
+	/* No CAPSET in time: 5 seconds, then the same. */
 	vgpu_stop();
 	(void)close(gfx);
 	if (vgfx_pair(sv) != 0)
 		err(1, "socketpair");
 	gfx = sv[1];
-	c.hdr.len = sizeof(c) + sizeof(drm_cap) - 1;
-	memcpy(big, &c, sizeof(c));
-	CHECK(send_raw(big, sizeof(c) + sizeof(drm_cap)) &&
-	    vgpu_start(&vm, "nctx", sv[0]) == -1,
-	    "setup: a CAPSET whose length field is one less refused");
-	(void)close(sv[0]);
-	CHECK(start3d("nctx", DRM_CAP, NULL, 0, 0) == -1,
-	    "setup: a vmm-gfx that hangs up before its CAPSET refused");
+	t0 = now();
+	CHECK(vgpu_start(&vm, "nctx", sv[0], -1) == 0 && now() - t0 >= 4900 &&
+	    fell(), "setup: no CAPSET in 5 seconds: the no-GPU path, -R "
+	    "closed");
 
 	/*
 	 * Venus: a capset that asks for guest VRAM is refused (decision 5).
@@ -987,16 +1192,18 @@ test_setup(void)
 	 */
 	memset(venus, 0, sizeof(venus));
 	venus[156] = 1;
-	CHECK(start3d("venus", VENUS_CAP, venus, sizeof(venus), 0) == -1,
-	    "setup: a Venus capset with use_guest_vram set refused");
-	CHECK(start3d("venus", VENUS_CAP, venus, 157, 0) == -1 &&
-	    start3d("venus", VENUS_CAP, venus, 159, 0) == -1,
+	CHECK(start3d("venus", VENUS_CAP, venus, sizeof(venus), 0) == 1 &&
+	    fell(), "setup: a Venus capset with use_guest_vram set: the "
+	    "no-GPU path");
+	CHECK(start3d("venus", VENUS_CAP, venus, 157, 0) == 1 &&
+	    start3d("venus", VENUS_CAP, venus, 159, 0) == 1,
 	    "setup: a Venus capset of 157 or 159 bytes, use_guest_vram's "
-	    "first byte set: refused");
+	    "first byte set: the no-GPU path");
 	venus[156] = 0;
 	venus[158] = 1;
-	CHECK(start3d("venus", VENUS_CAP, venus, 159, 0) == -1,
-	    "setup: a Venus capset of 159 bytes, its third byte set: refused");
+	CHECK(start3d("venus", VENUS_CAP, venus, 159, 0) == 1,
+	    "setup: a Venus capset of 159 bytes, its third byte set: the "
+	    "no-GPU path");
 	CHECK(start3d("venus", VENUS_CAP, venus, 158, 0) == 0 &&
 	    next_msg(1000) == VGW_HELLO, "setup: a Venus capset of 158 bytes, "
 	    "the byte past it set: taken");
@@ -1009,35 +1216,43 @@ test_setup(void)
 	    next_msg(1000) == VGW_HELLO,
 	    "setup: a Venus capset with use_guest_vram 0 taken");
 
-	/* The socket: SEQPACKET, connected, one that takes no descriptor. */
+	/*
+	 * The socket: SEQPACKET, connected, one that takes descriptors --
+	 * the one end of the VMM's that does.  Anything else is a monitor's
+	 * bug, and the boot is refused.
+	 */
 	vgpu_stop();
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vgpu_start(&vm, "nctx", sv[0]) == -1,
+	CHECK(vgpu_start(&vm, "nctx", sv[0], -1) == -1,
 	    "setup: a stream socket refused");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &on,
-	    sizeof(on)) == 0 && vgpu_start(&vm, "nctx", sv[0]) == -1,
-	    "setup: a socket that takes descriptors refused");
+	CHECK(setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &off,
+	    sizeof(off)) == 0 && vgpu_start(&vm, "nctx", sv[0], -1) == -1,
+	    "setup: a socket that takes no descriptor refused");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if ((sv[0] = socket(AF_UNIX, SOCK_SEQPACKET, 0)) == -1)
 		err(1, "socket");
-	on = 0;
-	CHECK(setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &on,
-	    sizeof(on)) == 0 && vgpu_start(&vm, "nctx", sv[0]) == -1,
+	CHECK(vgpu_start(&vm, "nctx", sv[0], -1) == -1,
 	    "setup: a socket connected to nothing refused");
 	(void)close(sv[0]);
+	if (pipe(ep) != 0)
+		err(1, "pipe");
+	CHECK(vgpu_start(&vm, "none", -1, ep[1]) == -1,
+	    "-G none with -E refused");
+	(void)close(ep[0]);
+	(void)close(ep[1]);
 
 	CHECK(start3d("nctx", DRM_CAP, drm_cap, sizeof(drm_cap), 0) == 0 &&
 	    next_msg(1000) == VGW_HELLO, "setup: HELLO, CAPSET: the device "
 	    "starts");
 	memcpy(&hl, rbuf, sizeof(hl));
 	CHECK(hl.hdr.len == sizeof(hl) && hl.version == VGW_VERSION &&
-	    hl.capset == DRM_CAP, "HELLO: version 1, the path's capset");
+	    hl.capset == DRM_CAP, "HELLO: version 2, the path's capset");
 }
 
 /* Features, config space, the capset from the cache, the region. */
@@ -1187,6 +1402,7 @@ test_ctx_blob(void)
 {
 	struct vgpu_ctx_resource	 a;
 	struct vgpu_resource_map_blob	 mb;
+	struct vgw_map			 mm;
 	struct vgpu_ctrl_hdr		 h;
 	char				 line[256];
 	uint32_t			 i, ok;
@@ -1280,7 +1496,7 @@ test_ctx_blob(void)
 	    cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "CTX_DETACH_RESOURCE once, then refused");
 
-	/* MAP_BLOB: checked, and answered ERR_UNSPEC. */
+	/* MAP_BLOB's checks; the rest of mapping is test_map's. */
 	memset(&mb, 0, sizeof(mb));
 	hdr3(&mb.hdr, VGPU_CMD_RESOURCE_MAP_BLOB, 5);
 	mb.resource_id = 10;
@@ -1294,15 +1510,23 @@ test_ctx_blob(void)
 	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "MAP_BLOB past the host-visible region: refused");
 	mb.offset = (8ULL << 30) - (1ULL << 30);
-	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_UNSPEC && none_sent(),
-	    "MAP_BLOB that passes every check: ERR_UNSPEC, nothing sent");
+	CHECK(cmd3(&mb, sizeof(mb), 24) == VGPU_RESP_ERR_UNSPEC && none_sent(),
+	    "MAP_BLOB with no room for the map info: ERR_UNSPEC, nothing sent");
+	CHECK(cmd3(&mb, sizeof(mb), 32) == 0 && next_msg(1000) == VGW_MAP &&
+	    (memcpy(&mm, rbuf, sizeof(mm)), mm.res == 11) &&
+	    mm.size == 1ULL << 30 && vgfx_map_reply(gfx, mm.hdr.seq,
+	    VGPU_RESP_ERR_OUT_OF_MEMORY, 0, 0, -1) == 0 && wait_got(0, 1000) &&
+	    resp_of(0).type == VGPU_RESP_ERR_OUT_OF_MEMORY,
+	    "MAP_BLOB that passes every check: MAP of the blob's id and size "
+	    "sent, held, vmm-gfx's code to the guest");
 	mb.resource_id = 12;
 	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_INVALID_RESOURCE_ID,
 	    "MAP_BLOB of a resource not live: refused");
 	mb.hdr.type = VGPU_CMD_RESOURCE_UNMAP_BLOB;
 	mb.resource_id = 11;
-	CHECK(cmd3(&mb, 32, 24) == VGPU_RESP_ERR_UNSPEC && none_sent(),
-	    "UNMAP_BLOB: ERR_UNSPEC, nothing sent");
+	CHECK(cmd3(&mb, 32, 24) == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	    none_sent(), "UNMAP_BLOB of a blob not mapped: refused, nothing "
+	    "sent");
 
 	/* What no 3D path takes. */
 	hdr3(&h, VGPU_CMD_RESOURCE_CREATE_2D, 0);
@@ -1783,6 +2007,542 @@ test_recv_rights(void)
 	(void)close(sv[1]);
 }
 
+/*
+ * Mapped host blobs (doc/design-vmm-gfx.md, "MAP_BLOB").  A MAP_BLOB in
+ * slot s, of blob res at offset off, notified; the MAP it sends read, of
+ * that id and size: its sequence number, 0 when none came.
+ */
+static uint64_t
+map_post(uint32_t s, uint32_t res, uint64_t off, uint64_t size)
+{
+	struct vgpu_resource_map_blob	mb;
+	struct vgw_map			m;
+
+	memset(&mb, 0, sizeof(mb));
+	hdr3(&mb.hdr, VGPU_CMD_RESOURCE_MAP_BLOB, 1);
+	mb.resource_id = res;
+	mb.offset = off;
+	post(s, &mb, sizeof(mb), sizeof(struct vgpu_resp_map_info));
+	notify();
+	if (next_msg(1000) != VGW_MAP)
+		return (0);
+	memcpy(&m, rbuf, sizeof(m));
+	return (m.res == res && m.size == size ? m.hdr.seq : 0);
+}
+
+/* Slot s answered OK_MAP_INFO with cache, its memslot k of size at off. */
+static int
+mapped(uint32_t s, uint32_t cache, uint32_t k, uint64_t off, uint64_t size)
+{
+	struct vgpu_resp_map_info	r;
+
+	if (!wait_got(s, 1000))
+		return (0);
+	memcpy(&r, gpa(SLOT_RESP(s)), sizeof(r));
+	return (r.hdr.type == VGPU_RESP_OK_MAP_INFO && r.map_info == cache &&
+	    memslot[2 + k].slot == 2 + k &&
+	    memslot[2 + k].guest_phys_addr == VGPU_HV_BASE + off &&
+	    memslot[2 + k].memory_size == size &&
+	    memslot[2 + k].userspace_addr != 0);
+}
+
+/* Memslot k deleted, and the range it mapped no longer mapped. */
+static int
+unmapped(uint32_t k, uint64_t uaddr)
+{
+	unsigned char	v;
+
+	return (memslot[2 + k].memory_size == 0 &&
+	    mincore((void *)(uintptr_t)uaddr, 4096, &v) == -1 &&
+	    errno == ENOMEM);
+}
+
+static void
+blob_unref(uint32_t res)
+{
+	struct vgpu_resource_unref	u;
+
+	memset(&u, 0, sizeof(u));
+	hdr3(&u.hdr, VGPU_CMD_RESOURCE_UNREF, 0);
+	u.resource_id = res;
+	post(2, &u, sizeof(u), 24);
+	notify();
+	reap();
+}
+
+/*
+ * A dma-buf of size bytes: a udmabuf of a memfd, as no GPU is needed for
+ * one; -1 where /dev/udmabuf does not open (it is the kvm group's).
+ */
+static int
+udmabuf_of(uint64_t size)
+{
+	struct udmabuf_create	c;
+	int			dev, mfd, fd;
+
+	if ((dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC)) == -1)
+		return (-1);
+	mfd = mfd_of(size, 1);
+	memset(&c, 0, sizeof(c));
+	c.memfd = (uint32_t)mfd;
+	c.flags = UDMABUF_FLAGS_CLOEXEC;
+	c.size = size;
+	fd = ioctl(dev, UDMABUF_CREATE, &c);
+	(void)close(mfd);
+	(void)close(dev);
+	return (fd);
+}
+
+/*
+ * A device with blob 23, two pages, its MAP held in slot 1: the MAP's
+ * sequence number.
+ */
+static uint64_t
+map_armed(void)
+{
+	uint64_t	seq;
+
+	if (!nctx_up(0) || !ctx_make(0, 1) ||
+	    blob3(0, 1, 23, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE, 8192,
+	    0) != OK || (seq = map_post(1, 23, 0, 8192)) == 0)
+		errx(1, "map_armed");
+	return (seq);
+}
+
+/*
+ * One MAP_REPLY the VMM must refuse, with nfd of fds beside it: the
+ * device ends, the held MAP answered ERR_UNSPEC, nothing mapped, and
+ * each descriptor that came closed.
+ */
+static int
+map_refused(uint32_t code, uint32_t cache, uint64_t size, const int *fds,
+    int nfd, int apart)
+{
+	static const uint32_t	held[] = { 1 };
+	struct vgw_map_reply	r;
+	uint64_t		seq;
+	int			k[4], i, ok;
+
+	seq = map_armed();
+	for (i = 0; i < nfd; i++)
+		k[i] = copies(fds[i]);
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGW_MAP_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = code;
+	r.cache = cache;
+	r.size = size;
+	ok = (nfd == 0 ? send_raw(&r, sizeof(r)) :
+	    send_fds(&r, sizeof(r), fds, nfd, apart)) && ended(held, 1) &&
+	    memslot[2].memory_size == 0;
+	for (i = 0; i < nfd; i++)
+		ok = ok && copies(fds[i]) == k[i];
+	return (ok);
+}
+
+/* The mappings themselves, then each MAP_REPLY the VMM refuses. */
+static void
+test_map(void)
+{
+	static const uint32_t	held[] = { 1 };
+	struct pollfd		pfd;
+	uint64_t		seq, hv;
+	uint32_t		ok;
+	int			mfd, fd2, k, ep[2], two[2];
+
+	memset(memslot, 0, sizeof(memslot));
+	CHECK(nctx_up(0) && ctx_make(0, 1) &&
+	    blob3(0, 1, 20, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
+	    8192, 0) == OK && blob3(0, 1, 21, VGPU_BLOB_MEM_HOST3D,
+	    VGPU_BLOB_FLAG_MAPPABLE, 4096, 0) == OK &&
+	    blob3(0, 1, 22, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
+	    4096, 0) == OK, "three mappable blobs");
+	seq = map_post(1, 20, 0, 8192);
+	CHECK(seq != 0 && (reap(), !got[1]), "MAP_BLOB: MAP of its id and "
+	    "size sent, the chain held");
+	mfd = mfd_of(8192, 1);
+	k = copies(mfd);
+	CHECK(vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192, mfd) == 0 &&
+	    mapped(1, VGW_CACHE_WC, 0, 0, 8192) && copies(mfd) == k,
+	    "a sealed memfd of the blob's size: mapped, memslot 2 at the "
+	    "region's base, WC to the guest, the VMM's descriptor closed");
+	hv = memslot[2].userspace_addr;
+	CHECK(pwrite(mfd, "swm!", 4, 4096) == 4 &&
+	    memcmp((void *)(uintptr_t)(hv + 4096), "swm!", 4) == 0,
+	    "the mapping is the memfd's pages");
+	CHECK(((hv ^ memslot[2].guest_phys_addr) & (VGPU_HV_ALIGN - 1)) == 0,
+	    "the memslot's host and guest addresses agree modulo 2 MiB: KVM "
+	    "may map it with large pages");
+	(void)close(mfd);
+	reap();
+	got[1] = 0;
+	{
+		struct vgpu_resource_map_blob	mb;
+
+		memset(&mb, 0, sizeof(mb));
+		hdr3(&mb.hdr, VGPU_CMD_RESOURCE_MAP_BLOB, 1);
+		mb.resource_id = 21;
+		mb.offset = 4096;
+		CHECK(cmd3(&mb, sizeof(mb), 32) ==
+		    VGPU_RESP_ERR_INVALID_PARAMETER && none_sent(),
+		    "a MAP_BLOB overlapping the guest's own mapping: "
+		    "ERR_INVALID_PARAMETER, nothing sent");
+		mb.resource_id = 20;
+		mb.offset = 1ULL << 30;
+		CHECK(cmd3(&mb, sizeof(mb), 32) ==
+		    VGPU_RESP_ERR_INVALID_PARAMETER && none_sent(),
+		    "a MAP_BLOB of a blob mapped already: refused, nothing "
+		    "sent");
+	}
+	seq = map_post(1, 21, 8192, 4096);
+	mfd = mfd_of(4096, 1);
+	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_CACHED, 4096,
+	    mfd) == 0 && mapped(1, VGW_CACHE_CACHED, 1, 8192, 4096),
+	    "a second blob next to it: memslot 3, CACHED to the guest");
+	(void)close(mfd);
+	if ((fd2 = udmabuf_of(4096)) == -1) {
+		seq = map_post(1, 22, 12288, 4096);
+		mfd = mfd_of(4096, 1);
+		ok = seq != 0 && vgfx_map_reply(gfx, seq, OK,
+		    VGW_CACHE_UNCACHED, 4096, mfd) == 0 &&
+		    mapped(1, VGW_CACHE_UNCACHED, 2, 12288, 4096);
+		(void)close(mfd);
+		printf("  skip: a dma-buf: /dev/udmabuf does not open here "
+		    "(%s)\n", strerror(errno));
+	} else {
+		seq = map_post(1, 22, 12288, 4096);
+		ok = seq != 0 && vgfx_map_reply(gfx, seq, OK,
+		    VGW_CACHE_UNCACHED, 4096, fd2) == 0 &&
+		    mapped(1, VGW_CACHE_UNCACHED, 2, 12288, 4096);
+		(void)close(fd2);
+	}
+	CHECK(ok, "a third, a dma-buf where one can be made: memslot 4, "
+	    "UNCACHED to the guest");
+
+	{
+		struct vgpu_resource_unmap_blob	ub;
+
+		memset(&ub, 0, sizeof(ub));
+		hdr3(&ub.hdr, VGPU_CMD_RESOURCE_UNMAP_BLOB, 1);
+		ub.resource_id = 21;
+		CHECK(cmd3(&ub, sizeof(ub), 24) == OK && none_sent() &&
+		    unmapped(1, hv + 8192), "UNMAP_BLOB: memslot 3 deleted, "
+		    "its range unmapped, nothing sent");
+		CHECK(cmd3(&ub, sizeof(ub), 24) ==
+		    VGPU_RESP_ERR_INVALID_PARAMETER, "UNMAP_BLOB again: "
+		    "refused");
+	}
+	seq = map_post(1, 21, 8192, 4096);
+	mfd = mfd_of(4096, 1);
+	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_CACHED, 4096,
+	    mfd) == 0 && mapped(1, VGW_CACHE_CACHED, 1, 8192, 4096) &&
+	    memslot[3].userspace_addr == hv + 8192,
+	    "the same blob mapped again at the same offset: it lands");
+	(void)close(mfd);
+	blob_unref(22);
+	CHECK(got[2] && resp_of(2).type == OK &&
+	    next_msg(1000) == VGW_RES_UNREF && unmapped(2, hv + 12288),
+	    "RESOURCE_UNREF of a mapped blob: memslot 4 deleted, its range "
+	    "unmapped, then RES_UNREF sent");
+	reg_write(R_STATUS, 0);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
+	    unmapped(0, hv) && unmapped(1, hv + 8192),
+	    "a reset with mappings live: the device ends, every memslot "
+	    "deleted, every range unmapped");
+
+	/* Each MAP_REPLY the VMM refuses: the device ends, closed. */
+	mfd = mfd_of(8192, 0);
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &mfd, 1, 0),
+	    "a memfd not sealed: the device ends, the descriptor closed");
+	(void)close(mfd);
+	mfd = mfd_of(4096, 1);
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &mfd, 1, 0),
+	    "a sealed memfd a page short: the device ends, closed");
+	(void)close(mfd);
+	if ((fd2 = udmabuf_of(4096)) == -1)
+		printf("  skip: a dma-buf a page short: /dev/udmabuf does not "
+		    "open here\n");
+	else {
+		CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
+		    "a dma-buf a page short: the device ends, closed");
+		(void)close(fd2);
+	}
+	if (pipe(two) != 0)
+		err(1, "pipe");
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &two[0], 1, 0),
+	    "a pipe: the device ends, closed");
+	(void)close(two[0]);
+	(void)close(two[1]);
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, two) != 0)
+		err(1, "socketpair");
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &two[0], 1, 0),
+	    "a socket: the device ends, closed");
+	(void)close(two[0]);
+	(void)close(two[1]);
+	if ((fd2 = open("/dev/zero", O_RDWR | O_CLOEXEC)) == -1)
+		err(1, "/dev/zero");
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
+	    "a device file on devtmpfs, which reads as tmpfs: the device "
+	    "ends, closed");
+	(void)close(fd2);
+	two[0] = mfd_of(8192, 1);
+	two[1] = mfd_of(8192, 1);
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, two, 2, 0),
+	    "two descriptors in one control message, cut short: the device "
+	    "ends, each closed");
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, two, 2, 1),
+	    "two descriptors in two control messages: the device ends, each "
+	    "closed");
+	CHECK(map_refused(OK, VGW_CACHE_WC, 4096, two, 1, 0),
+	    "a MAP_REPLY whose size is not the kept one: the device ends, "
+	    "closed");
+	CHECK(map_refused(OK, 0, 8192, two, 1, 0) &&
+	    map_refused(OK, 4, 8192, two, 1, 0),
+	    "cache types 0 and 4: the device ends, closed");
+	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, NULL, 0, 0),
+	    "an OK MAP_REPLY with no descriptor: the device ends");
+	CHECK(map_refused(VGPU_RESP_ERR_UNSPEC, 0, 0, two, 1, 0),
+	    "a descriptor with a MAP_REPLY not OK: the device ends, closed");
+	(void)close(two[0]);
+	(void)close(two[1]);
+	seq = map_armed();
+	CHECK(vgfx_reply(gfx, seq, OK) == 0 && ended(held, 1),
+	    "a REPLY to a MAP: the device ends");
+	seq = map_armed();
+	CHECK(vgfx_map_reply(gfx, seq, VGPU_RESP_ERR_INVALID_PARAMETER, 0, 0,
+	    -1) == 0 && wait_got(1, 1000) &&
+	    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET),
+	    "a MAP_REPLY with an error: its code to the guest, the device "
+	    "runs on");
+	seq = map_post(1, 23, 0, 8192);
+	mfd = mfd_of(8192, 1);
+	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
+	    mfd) == 0 && mapped(1, VGW_CACHE_WC, 0, 0, 8192),
+	    "and the range free again: the next MAP of it lands");
+	(void)close(mfd);
+
+	/* The end pipe: closed as the device ends. */
+	if (pipe(ep) != 0)
+		err(1, "pipe");
+	start_efd = ep[1];
+	CHECK(nctx_up(0) && ctx_make(0, 1), "a device with -E");
+	pfd.fd = ep[0];
+	pfd.events = POLLIN;
+	CHECK(poll(&pfd, 1, 0) == 0, "the end pipe open while the device "
+	    "runs");
+	(void)close(gfx);
+	gfx = -1;
+	CHECK(poll(&pfd, 1, 2000) == 1 && (pfd.revents & POLLHUP) &&
+	    ended(NULL, 0), "vmm-gfx hangs up: the device ends, "
+	    "the end pipe closed");
+	(void)close(ep[0]);
+}
+
+/*
+ * The heap's brk pushed up to the region: it grows to one page below the
+ * low guard and no further, and the next MAP still lands at the region's
+ * base.  The region is put 64 MiB above brk here (mmap, above), as brk
+ * and a kernel-placed region are terabytes apart.
+ */
+static void
+test_map_brk(void)
+{
+#ifdef VGPU_TSAN
+	printf("  skip: brk pushed to the region: not under ThreadSanitizer\n");
+#else
+	struct vgpu_resource_unmap_blob	 ub;
+	uintptr_t			 pg, hv, cur, grow;
+	uint64_t			 seq;
+	int				 mfd, ok;
+
+	pg = (uintptr_t)sysconf(_SC_PAGESIZE);
+	seq = map_armed();
+	mfd = mfd_of(8192, 1);
+	ok = vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192, mfd) == 0 &&
+	    mapped(1, VGW_CACHE_WC, 0, 0, 8192);
+	hv = (uintptr_t)memslot[2].userspace_addr;
+	memset(&ub, 0, sizeof(ub));
+	hdr3(&ub.hdr, VGPU_CMD_RESOURCE_UNMAP_BLOB, 1);
+	ub.resource_id = 23;
+	ok = ok && cmd3(&ub, sizeof(ub), 24) == OK;
+	cur = (uintptr_t)sbrk(0);
+	CHECK(ok && hv > cur && hv - cur < (128UL << 20),
+	    "the region, mapped once, 64 MiB above brk");
+	grow = hv - pg - pg - cur;
+	CHECK(sbrk((intptr_t)grow) != (void *)-1 &&
+	    (uintptr_t)sbrk(0) == hv - 2 * pg,
+	    "brk grows to a page below the region's low guard");
+	CHECK(sbrk((intptr_t)pg) == (void *)-1 && errno == ENOMEM,
+	    "brk pushed into the guard: refused, the guard stops it");
+	seq = map_post(1, 23, 0, 8192);
+	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
+	    mfd) == 0 && mapped(1, VGW_CACHE_WC, 0, 0, 8192) &&
+	    memslot[2].userspace_addr == hv,
+	    "and the next MAP lands at the region's base");
+	(void)sbrk(-(intptr_t)grow);
+	(void)close(mfd);
+#endif
+}
+
+#ifndef VGPU_TSAN
+/*
+ * The VMM's filter in a child, the device made there first (its io
+ * thread with it), probed, then a call the filter must kill.  The child
+ * writes a '1' for each probe that went as it should.
+ */
+#define FLT_3D		0	/* a served 3D path: the tail */
+#define FLT_FELL	1	/* fallen through: no tail */
+#define FLT_NONE	2	/* -G none: no tail */
+#define FLT_DEAD	3	/* served, ended before the filter: no tail */
+
+static void
+filter_child(int how, int out)
+{
+	struct msghdr	mh;
+	struct iovec	iov;
+	struct pollfd	pfd;
+	uint8_t		b[64];
+	void		*p, *at;
+	int		g, mfd, other, rfd = -1, served;
+
+	mfd = mfd_of(4096, 1);
+	if ((other = dup(mfd)) == -1)
+		_exit(2);
+	/* A page of free address space for the map's mmap to land on. */
+	if ((at = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1,
+	    0)) == MAP_FAILED || munmap(at, 4096) != 0)
+		_exit(2);
+	if (how == FLT_NONE) {
+		if (vgpu_start(&vm, "none", -1, -1) != 0)
+			_exit(2);
+	} else {
+		served = how == FLT_3D || how == FLT_DEAD;
+		if (start3d("nctx", DRM_CAP, served ? drm_cap : NULL,
+		    sizeof(drm_cap), 0) != (served ? 0 : 1))
+			_exit(2);
+	}
+	/*
+	 * A REPLY never asked ends the device: the io thread closes -R, and
+	 * the fake reads the hang-up.
+	 */
+	if (how == FLT_DEAD) {
+		if ((rfd = vgpu_region()) < 0 ||
+		    vgfx_reply(gfx, 9999, VGPU_RESP_OK_NODATA) != 0)
+			_exit(2);
+		do {
+			pfd.fd = gfx;
+			pfd.events = POLLIN;
+			if (poll(&pfd, 1, 2000) != 1)
+				_exit(2);
+		} while (read(gfx, b, sizeof(b)) > 0);
+	}
+	g = vgpu_region();
+	if (vmm_seccomp_install(0, g) != 0)
+		_exit(2);
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = b;
+	iov.iov_len = sizeof(b);
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (how == FLT_3D) {
+		/* -R, the io thread's flags: the kernel answers. */
+		if (recvmsg(g, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) == -1 &&
+		    errno == EAGAIN)
+			(void)write(out, "1", 1);
+		/* The map's own mmap. */
+		p = mmap(at, 4096, PROT_READ | PROT_WRITE, MAP_SHARED |
+		    MAP_FIXED_NOREPLACE, mfd, 0);
+		if (p == at)
+			(void)write(out, "1", 1);
+		/* recvmsg on another descriptor: killed. */
+		(void)recvmsg(other, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	} else {
+		if (g == -1)
+			(void)write(out, "1", 1);
+		if (how == FLT_FELL)
+			(void)recvmsg(other, &mh, MSG_DONTWAIT |
+			    MSG_CMSG_CLOEXEC);
+		else if (how == FLT_DEAD)
+			(void)recvmsg(rfd, &mh, MSG_DONTWAIT |
+			    MSG_CMSG_CLOEXEC);
+		else
+			(void)mmap(at, 4096, PROT_READ | PROT_WRITE,
+			    MAP_SHARED | MAP_FIXED_NOREPLACE, mfd, 0);
+	}
+	(void)write(out, "x", 1);
+	_exit(0);
+}
+
+/* A child's probes, and whether the filter killed it (SIGSYS). */
+static int
+filter_run(int how, char *r, size_t len)
+{
+	ssize_t	n;
+	size_t	off;
+	pid_t	pid;
+	int	p[2], st;
+
+	vgpu_stop();
+	if (gfx != -1)
+		(void)close(gfx);
+	gfx = -1;
+	if (pipe(p) != 0)
+		err(1, "pipe");
+	(void)fflush(stdout);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		(void)close(p[0]);
+		filter_child(how, p[1]);
+	}
+	(void)close(p[1]);
+	/* Each probe is its own write: read them all, to the child's end. */
+	off = 0;
+	while (off < len - 1 && (n = read(p[0], r + off, len - 1 - off)) > 0)
+		off += n;
+	r[off] = '\0';
+	(void)close(p[0]);
+	if (waitpid(pid, &st, 0) != pid)
+		err(1, "waitpid");
+	return (WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
+}
+#endif
+
+/*
+ * The VMM's filter (seccomp_vmm.c) as the device leaves it: its tail on
+ * a served 3D path, recvmsg on -R and the map's mmap through, recvmsg on
+ * another descriptor killed; none when vmm-gfx failed at setup, when it
+ * ended the device after setup and before the filter, or on -G none,
+ * where recvmsg and that mmap kill, as the first list did.
+ */
+static void
+test_map_filter(void)
+{
+#ifdef VGPU_TSAN
+	printf("  skip: the VMM's filter: not under ThreadSanitizer\n");
+#else
+	char	r[8];
+	int	killed;
+
+	killed = filter_run(FLT_3D, r, sizeof(r));
+	CHECK(strcmp(r, "11") == 0 && killed, "a served 3D path's filter: "
+	    "recvmsg on -R and the map's mmap taken, recvmsg on another "
+	    "descriptor kills");
+	killed = filter_run(FLT_FELL, r, sizeof(r));
+	CHECK(strcmp(r, "1") == 0 && killed, "fallen through at setup: no "
+	    "tail, a recvmsg kills");
+	killed = filter_run(FLT_NONE, r, sizeof(r));
+	CHECK(strcmp(r, "1") == 0 && killed, "-G none: its list "
+	    "unchanged, the map's mmap kills");
+	killed = filter_run(FLT_DEAD, r, sizeof(r));
+	CHECK(strcmp(r, "1") == 0 && killed, "ended by vmm-gfx after setup, "
+	    "before the filter: no -R number, no tail, a recvmsg on -R's old "
+	    "number kills");
+#endif
+}
+
 /* A reset with GPU state live ends the device. */
 static void
 test_reset(void)
@@ -1952,6 +2712,9 @@ test_3d(void)
 	test_reset();
 	test_broken();
 	test_recv_rights();
+	test_map();
+	test_map_brk();
+	test_map_filter();
 	CHECK(nmsgs > 0 && nbad == 0, "every message the VMM sent read with "
 	    "recvmsg and room for a descriptor: none carried control data, "
 	    "none was cut short");
@@ -1978,13 +2741,14 @@ main(void)
 	vm.fb_size = FB_SIZE;
 	vm.vm_fd = -1;
 
-	CHECK(vgpu_start(&vm, "nctx", -1) == -1 &&
-	    vgpu_start(&vm, "venus", -1) == -1,
+	CHECK(vgpu_start(&vm, "nctx", -1, -1) == -1 &&
+	    vgpu_start(&vm, "venus", -1, -1) == -1,
 	    "-G nctx and venus with no -R: refused");
-	CHECK(vgpu_start(&vm, "none", 3) == -1 &&
-	    vgpu_start(&vm, "x", -1) == -1,
+	CHECK(vgpu_start(&vm, "none", 3, -1) == -1 &&
+	    vgpu_start(&vm, "x", -1, -1) == -1,
 	    "-G none with -R, and a path not known: refused");
-	CHECK(vgpu_start(&vm, "none", -1) == 0, "-G none: the device starts");
+	CHECK(vgpu_start(&vm, "none", -1, -1) == 0,
+	    "-G none: the device starts");
 
 	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_GPU &&
 	    reg_read(R_CONFIG + VGPU_CFG_NUM_SCANOUTS) == 1 &&

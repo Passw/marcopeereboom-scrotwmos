@@ -29,7 +29,10 @@
  * What this holds, said plainly, for a client VMM: a guest that
  * escapes into the VMM process cannot exec, fork, make a socket, map
  * memory or pass a descriptor, and ioctl answers only the four KVM
- * requests, on any descriptor.  It can open by name: the share's calls
+ * requests, on any descriptor -- but on a 3D GPU path its device serves
+ * (gfx_rules), where it takes a descriptor on -R alone, maps a
+ * descriptor it holds read-write where nothing is mapped, and makes a
+ * memslot of it.  It can open by name: the share's calls
  * (share_rules) take any path, and the filter cannot see one, so it
  * reaches every path the session's user reaches.  The trunk (-T, the
  * net VM's) runs without the share's calls, so it opens nothing by
@@ -67,6 +70,8 @@
  * with.
  */
 
+#define _GNU_SOURCE	/* MAP_FIXED_NOREPLACE */
+
 #include "vmm/vmm.h"
 #include "lib/libsession/net_switch.h"	/* SO_PASSRIGHTS */
 #include "lib/libsession/seccomp.h"
@@ -75,6 +80,7 @@
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -255,13 +261,38 @@ static const struct seccomp_rule trunk_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, FIONREAD),
 };
 
+/*
+ * The GPU's tail (doc/design-vmm-gfx.md, decision 10): a client VMM whose
+ * device serves a 3D path when the filter goes in, and no other, maps the
+ * host blobs vmm-gfx sends it.  recvmsg is held to -R's number and the
+ * io thread's flags, both: no other socket's descriptor is ever taken,
+ * and every other socket of the VMM takes none (main.c).  mmap is held
+ * to read-write, shared, MAP_FIXED_NOREPLACE, both: never executable,
+ * never anonymous, never over a mapping the VMM has.  The address, the
+ * descriptor and the offset are not held: an escaped VMM can map any
+ * descriptor it holds wherever nothing is mapped; the VMM itself maps
+ * only into the region.  ioctl answers the memslot's request too.
+ * munmap, the unmap, is in the base set.  -R's number goes into the
+ * copy at install.
+ */
+#define GFX_RECVMSG	0	/* gfx_rules' entry with -R's number */
+static const struct seccomp_rule gfx_rules[] = {
+	SECCOMP_ALLOW_ARG2(SYS_recvmsg, 0, 0, 2,
+	    MSG_DONTWAIT | MSG_CMSG_CLOEXEC),
+	SECCOMP_ALLOW_ARG2(SYS_mmap, 2, PROT_READ | PROT_WRITE, 3,
+	    MAP_SHARED | MAP_FIXED_NOREPLACE),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_USER_MEMORY_REGION),
+};
+
 #define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
 #define NSHARE_RULES	(int)(sizeof(share_rules) / sizeof(share_rules[0]))
 #define NTRUNK_RULES	(int)(sizeof(trunk_rules) / sizeof(trunk_rules[0]))
+#define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
 
 _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
     sizeof(share_rules) / sizeof(share_rules[0]) +
-    sizeof(trunk_rules) / sizeof(trunk_rules[0]) <= SECCOMP_MAX_RULES,
+    sizeof(trunk_rules) / sizeof(trunk_rules[0]) +
+    sizeof(gfx_rules) / sizeof(gfx_rules[0]) <= SECCOMP_MAX_RULES,
     "the VMM's rules exceed SECCOMP_MAX_RULES");
 
 /*
@@ -272,9 +303,10 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk)
+vmm_seccomp_install(int trunk, int gfx)
 {
-	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES];
+	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
+				    NGFX_RULES];
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES;
 
@@ -294,6 +326,11 @@ vmm_seccomp_install(int trunk)
 	} else {
 		memcpy(rules + n, share_rules, sizeof(share_rules));
 		n += NSHARE_RULES;
+	}
+	if (gfx >= 0) {
+		memcpy(rules + n, gfx_rules, sizeof(gfx_rules));
+		rules[n + GFX_RECVMSG].value = (uint64_t)gfx;
+		n += NGFX_RULES;
 	}
 	if (seccomp_install_rules(rules, n, deny) != 0) {
 		warn("seccomp filter");

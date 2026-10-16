@@ -29,7 +29,8 @@
 #      it (no 3D, no EDID, no blobs, one scanout, no capsets); the
 #      client's line; the VMM's clean exit; and the pixel window holds
 #      the second color, which only the damage flush carries, in all
-#      640x480 pixels at stride 640 * 4, and the word after them is 0.
+#      640x480 pixels at stride 640 * 4, and the word after them is 0;
+#      KVM's quirks left as they are (no line says any turned off).
 #   2. swm-vmm with no -G: no device, so no card for the client; the
 #      window holds nothing; the guest still powers off clean.  The
 #      pixels of 1 come from the device.
@@ -51,7 +52,12 @@
 #      refused by its own kernel (EINVAL), as the device did not list
 #      it, and its context of DRM made and seen by the fake; the fake
 #      read every message with room for a descriptor and found none, and
-#      nothing that broke the protocol.
+#      nothing that broke the protocol.  The mappings
+#      (doc/design-vmm-gfx.md): the VMM says the KVM quirks it
+#      turned off; the shared page mapped, a memfd of the fake's; the word
+#      the guest wrote at its end read by the fake from that memfd once
+#      the guest closed the page; and a second blob mapped where the
+#      first was, its range free again: the fake gave two descriptors.
 #   6. The same with no GPU device (vm_wire_test -s -W): the compositor
 #      maps the pixel window, as a VM with no device does.
 #   7. swm-vmm -G nctx -R with the real vmm-gfx as its peer (the argument,
@@ -60,17 +66,18 @@
 #      namespace of its own whose /dev/dri holds that render node alone,
 #      as the monitor's jail will hold it.  The driver sees the capset
 #      of i915's native context; the client's context made; its shared
-#      page made and 70 requests on it fenced, those past 63 contexts
-#      refused by virglrenderer.patch (vmm-gfx's log says so); the map
-#      refused by the VMM, which maps no blob yet; and vmm-gfx ends 0
+#      page made and 70 requests of contexts and 70 of VMs on it fenced,
+#      those past 63 of each refused by virglrenderer.patch (vmm-gfx's
+#      log says so); the page mapped, and in it vmm-gfx's responses, 63
+#      made and 7 refused of each, read by the guest; and vmm-gfx ends 0
 #      when the VMM hangs up, nothing refused and no call off its list.
 #      Else said and skipped.  5's client does the same on the fake.
 #   8. The same with -G venus (doc/design-vmm-gfx.md): the driver
 #      sees Venus's capset alone; the client's Venus context made, DRM
 #      refused; its ring blob made (a memfd vkr makes, sealed by
 #      vmm-gfx), a reply stream and a ring on it, the ring ended, and a
-#      command naming a blob the context lacks, fenced; the map refused
-#      by the VMM, which maps no blob yet; vmm-gfx's last line counts
+#      command naming a blob the context lacks, fenced; the ring blob
+#      mapped, the memfd vmm-gfx sealed; vmm-gfx's last line counts
 #      that one failed command alone, and it ends 0, no call off Venus's
 #      list.  Else said and skipped, as 7.
 #
@@ -82,16 +89,17 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=46
+PLAN=52
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 VGFX="$ROOT/build/regress/vgfx_fake"
 GFX=${1:-}
-NCTX="vgpu_client: nctx shared page made, 70 requests fenced, map refused"
-VENUS="vgpu_client: venus ring blob made, its commands fenced, map refused"
+NCTX="vgpu_client: nctx shared page made, 140 requests fenced, map made"
+VENUS="vgpu_client: venus ring blob made, its commands fenced, map made"
 COLOR=0x00336699
+QUIRKS="vm: KVM quirks off 0x"
 NPX=$((640 * 480))
 
 echo "=== VM GPU tests ==="
@@ -156,6 +164,12 @@ has "$WORK/none.log" "WIRE VMM EXIT 0" "-G none: the guest powered off clean"
 has "$WORK/none.log" \
     "WIRE PIXELS first $COLOR same $NPX of $NPX after 0x00000000" \
     "-G none: the window holds the flushed frame, a 0 after it"
+if grep -qF "$QUIRKS" "$WORK/none.log"; then
+	fail "-G none: KVM's quirks untouched" "$(grep -F "$QUIRKS" \
+	    "$WORK/none.log")"
+else
+	pass "-G none: KVM's quirks untouched"
+fi
 
 # 2. No device.
 boot "$WORK/nogpu.log"
@@ -223,7 +237,13 @@ has "$WORK/nctx.log" " ctx_create 1 " \
 has "$WORK/nctx.log" " bad 0" \
     "-G nctx: no descriptor, nothing that broke the protocol"
 has "$WORK/nctx.log" "$NCTX" \
-    "-G nctx: the shared page made, requests fenced, its map refused"
+    "-G nctx: the shared page made, requests fenced, mapped"
+has "$WORK/nctx.log" "$QUIRKS" "-G nctx: KVM's quirks turned off, the mask said"
+has "$WORK/nctx.log" " last 0x00c0ffee" \
+    "-G nctx: the guest wrote its mapping, the fake read the word there"
+has "$WORK/nctx.log" "vgpu_client: second map made" \
+    "-G nctx: unmapped, a second blob mapped where it was"
+has "$WORK/nctx.log" " map 2 " "-G nctx: the fake gave two descriptors"
 
 # 6. The same with no GPU device: the compositor maps the window.
 timeout 180 "$WIRE" -s -W -K "$BLOBFILE" < /dev/null > "$WORK/win.log" 2>&1
@@ -249,12 +269,12 @@ for d in /sys/class/drm/renderD*; do
 	break
 done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
-	skip_note "no vmm-gfx given (make musl-dom0)" 14
+	skip_note "no vmm-gfx given (make musl-dom0)" 15
 elif [ -z "$NODE" ]; then
-	skip_note "no Intel display GPU on i915 here" 14
+	skip_note "no Intel display GPU on i915 here" 15
 elif ! command -v unshare > /dev/null 2>&1 ||
     ! unshare -Urm true 2> /dev/null; then
-	skip_note "no user namespace for vmm-gfx's root" 14
+	skip_note "no user namespace for vmm-gfx's root" 15
 else
 	# Its root: the render node alone in /dev/dri, bound through a
 	# file of the work directory, in its own mount namespace only; and
@@ -283,7 +303,10 @@ else
 	    "vgpu_client: 3d capset 4 EINVAL, capset 6 context made" \
 	    "vmm-gfx: the client's DRM context made"
 	has "$WORK/gfx.log" "$NCTX" \
-	    "vmm-gfx: the shared page made, requests fenced, its map refused"
+	    "vmm-gfx: the shared page made, requests fenced, mapped"
+	has "$WORK/gfx.log" \
+	    "contexts 63 made 7 refused, VMs 63 made 7 refused" \
+	    "vmm-gfx: the guest reads vmm-gfx's responses in the mapped page"
 	has "$WORK/gfx.log" "i915 context refused: 63 on this file" \
 	    "vmm-gfx: the guest's 64th i915 context on a file refused"
 	has "$WORK/gfx.log" "vmm-gfx vmtest: ended: the VMM hung up" \
@@ -307,12 +330,12 @@ else
 	    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
 	    "vmm-gfx, Venus: DRM refused, the client's Venus context made"
 	has "$WORK/venus.log" "$VENUS" \
-	    "vmm-gfx, Venus: the ring blob, its commands fenced, map refused"
+	    "vmm-gfx, Venus: the ring blob, its commands fenced, mapped"
 	has "$WORK/venus.log" "vmm-gfx vmtest: ended: the VMM hung up" \
 	    "vmm-gfx, Venus: it ends when the VMM hangs up"
 	has "$WORK/venus.log" \
-	    "1 submits failed, 0 fences failed, 0 maps, 0 imports failed" \
-	    "vmm-gfx, Venus: vkr took all but the command naming no blob"
+	    "1 submits failed, 0 fences failed, 1 maps, 0 imports failed" \
+	    "vmm-gfx, Venus: vkr took all but the bad command; one map"
 	has "$WORK/venus.log" "VGFX GFX EXIT 0" \
 	    "vmm-gfx, Venus: it exits 0, no call off its list"
 	has "$WORK/venus.log" "WIRE VMM EXIT 0" \
