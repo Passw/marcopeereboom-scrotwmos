@@ -21,6 +21,8 @@
 #include "bin/vmm-gfx/gfx.h"
 #include "regress/vgfx_virgl.h"
 
+#include <sys/mman.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -29,6 +31,7 @@
 #include <unistd.h>
 
 #include <virglrenderer.h>
+#include <vulkan/vulkan_core.h>
 
 static struct vfake	own;
 struct vfake		*vfake = &own;
@@ -274,4 +277,245 @@ gfx_node_lmem(int fd)
 {
 	(void)fd;
 	return (vfake->lmem);
+}
+
+/* vkr, as vmm-gfx calls it on Venus. */
+static const struct vkr_renderer_callbacks	*vcbs;
+
+/* vkr's capset: 160 bytes, its wire format first, no guest VRAM. */
+size_t
+vkr_get_capset(void *capset, uint32_t flags)
+{
+	uint32_t	head[1] = { 1 };
+
+	(void)flags;
+	if (capset != NULL) {
+		memset(capset, 0, 160);
+		memcpy(capset, head, sizeof(head));
+	}
+	return (160);
+}
+
+bool
+vkr_renderer_init(uint32_t flags, const struct vkr_renderer_callbacks *cb)
+{
+	rec(VKR_INIT, flags, 0, 0, 0, 0);
+	vcbs = cb;
+	return (vfake->init == 0);
+}
+
+bool
+vkr_renderer_create_context(uint32_t ctx_id, uint32_t ctx_flags,
+    uint32_t nlen, const char *name)
+{
+	int	rv = vfake->ctx_err;
+
+	(void)name;
+	rec(VKR_CTX_CREATE, ctx_id, ctx_flags, nlen, 0, 0);
+	vfake->ctx_err = 0;
+	return (rv == 0);
+}
+
+/* vkr's (context, blob) pair at *at; -1 none. */
+static int
+imp_find(uint32_t ctx, uint32_t res)
+{
+	int	i;
+
+	for (i = 0; i < VFAKE_IMPORTS; i++)
+		if (vfake->imp_ctx[i] == ctx && vfake->imp_res[i] == res)
+			return (i);
+	return (-1);
+}
+
+/* The pair added, keeping fd (-1 none), as vkr keeps a dma-buf's. */
+static int
+imp_add(uint32_t ctx, uint32_t res, int fd)
+{
+	int	i;
+
+	if (imp_find(ctx, res) != -1 || (i = imp_find(0, 0)) == -1)
+		return (-1);
+	vfake->imp_ctx[i] = ctx;
+	vfake->imp_res[i] = res;
+	vfake->imp_fd[i] = fd + 1;
+	return (0);
+}
+
+static void
+imp_del(int i)
+{
+	if (vfake->imp_fd[i] > 0)
+		(void)close(vfake->imp_fd[i] - 1);
+	vfake->imp_ctx[i] = vfake->imp_res[i] = 0;
+	vfake->imp_fd[i] = 0;
+}
+
+void
+vkr_renderer_destroy_context(uint32_t ctx_id)
+{
+	int	i;
+
+	rec(VKR_CTX_DESTROY, ctx_id, 0, 0, 0, 0);
+	for (i = 0; i < VFAKE_IMPORTS; i++)
+		if (vfake->imp_ctx[i] == ctx_id)
+			imp_del(i);
+}
+
+bool
+vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size)
+{
+	struct vfake_call	*k;
+	const uint8_t		*p = cmd;
+	uint64_t		 h = 0xcbf29ce484222325ULL;
+	uint32_t		 i;
+
+	k = rec(VKR_SUBMIT, ctx_id, size, (uint32_t)((uintptr_t)cmd & 7), 0,
+	    0);
+	for (i = 0; i < size; i++)
+		h = (h ^ p[i]) * 0x100000001b3ULL;
+	k->sum = h;
+	return (vfake->submit_err == 0);
+}
+
+bool
+vkr_renderer_submit_fence(uint32_t ctx_id, uint32_t flags, uint64_t ring_idx,
+    uint64_t fence_id)
+{
+	rec(VKR_FENCE, ctx_id, flags, (uint32_t)ring_idx, fence_id, 0);
+	if (vfake->fence_err != 0)
+		return (false);
+	vcbs->retire_fence(ctx_id, (uint32_t)ring_idx, fence_id);
+	return (true);
+}
+
+/*
+ * As vkr makes a blob of id 0, only MAPPABLE: a memfd, sized.  With
+ * vk_dmabuf, one it calls a dma-buf, of which it keeps a copy.
+ */
+bool
+vkr_renderer_create_resource(uint32_t ctx_id, uint32_t res_id,
+    uint64_t blob_id, uint64_t blob_size, uint32_t blob_flags,
+    enum virgl_resource_fd_type *out_fd_type, int *out_res_fd,
+    uint32_t *out_map_info, struct virgl_resource_vulkan_info *out_vk)
+{
+	int	fd, keep = -1, rv = vfake->blob_err;
+
+	(void)out_vk;
+	rec(VKR_CREATE, res_id, ctx_id, blob_flags, blob_id, blob_size);
+	vfake->blob_err = 0;
+	if (rv != 0)
+		return (false);
+	fd = memfd_create("vkr-shmem", MFD_CLOEXEC | (vfake->vk_unsealable ?
+	    0 : MFD_ALLOW_SEALING));
+	vfake->vk_unsealable = 0;
+	if (fd == -1 || ftruncate(fd, (off_t)blob_size) != 0 ||
+	    (vfake->vk_dmabuf && (keep = fcntl(fd, F_DUPFD_CLOEXEC, 0)) ==
+	    -1) || imp_add(ctx_id, res_id, keep) != 0) {
+		if (fd != -1)
+			(void)close(fd);
+		if (keep != -1)
+			(void)close(keep);
+		return (false);
+	}
+	*out_fd_type = vfake->vk_dmabuf ? VIRGL_RESOURCE_FD_DMABUF :
+	    VIRGL_RESOURCE_FD_SHM;
+	*out_res_fd = fd;
+	*out_map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
+	return (true);
+}
+
+/*
+ * As virglrenderer.patch's import: an id the context holds refused.  A
+ * memfd is only mapped by vkr, so its descriptor is not kept; a
+ * dma-buf's is.
+ */
+bool
+vkr_renderer_import_resource(uint32_t ctx_id, uint32_t res_id,
+    enum virgl_resource_fd_type fd_type, int fd, uint64_t size)
+{
+	rec(VKR_IMPORT, ctx_id, res_id, (uint32_t)fd_type, (uint64_t)fd,
+	    size);
+	if (fd < 0 || fcntl(fd, F_GETFD) == -1 ||
+	    (fd_type != VIRGL_RESOURCE_FD_SHM &&
+	    fd_type != VIRGL_RESOURCE_FD_DMABUF))
+		return (false);
+	if (imp_add(ctx_id, res_id, fd_type == VIRGL_RESOURCE_FD_DMABUF ?
+	    fd : -1) != 0)
+		return (false);
+	return (true);
+}
+
+void
+vkr_renderer_destroy_resource(uint32_t ctx_id, uint32_t res_id)
+{
+	int	i;
+
+	rec(VKR_DESTROY, ctx_id, res_id, 0, 0, 0);
+	if ((i = imp_find(ctx_id, res_id)) != -1)
+		imp_del(i);
+}
+
+/* anv, for Venus's probe: an instance and its one device, or none. */
+static VkResult VKAPI_CALL
+fake_create_instance(const VkInstanceCreateInfo *ci,
+    const VkAllocationCallbacks *a, VkInstance *in)
+{
+	(void)a;
+	rec(VF_VK_INSTANCE, ci->pApplicationInfo != NULL ?
+	    ci->pApplicationInfo->apiVersion : 0, ci->enabledExtensionCount,
+	    0, 0, 0);
+	*in = (VkInstance)(uintptr_t)0x1000;
+	return (VK_SUCCESS);
+}
+
+static VkResult VKAPI_CALL
+fake_enumerate(VkInstance in, uint32_t *n, VkPhysicalDevice *pd)
+{
+	(void)in;
+	if (vfake->vk_nodev) {
+		*n = 0;
+		return (VK_SUCCESS);
+	}
+	if (pd != NULL && *n >= 1)
+		pd[0] = (VkPhysicalDevice)(uintptr_t)0x2000;
+	*n = 1;
+	return (VK_SUCCESS);
+}
+
+/* /dev/null is 1:3; another node, 1:5. */
+static void VKAPI_CALL
+fake_props2(VkPhysicalDevice pd, VkPhysicalDeviceProperties2 *p)
+{
+	VkPhysicalDeviceDrmPropertiesEXT	*drm = p->pNext;
+
+	(void)pd;
+	if (drm != NULL && drm->sType ==
+	    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT) {
+		drm->hasRender = VK_TRUE;
+		drm->renderMajor = 1;
+		drm->renderMinor = vfake->vk_other ? 5 : 3;
+	}
+}
+
+static void VKAPI_CALL
+fake_destroy_instance(VkInstance in, const VkAllocationCallbacks *a)
+{
+	(void)in;
+	(void)a;
+}
+
+PFN_vkVoidFunction VKAPI_CALL
+vkGetInstanceProcAddr(VkInstance in, const char *name)
+{
+	(void)in;
+	if (strcmp(name, "vkCreateInstance") == 0)
+		return ((PFN_vkVoidFunction)fake_create_instance);
+	if (strcmp(name, "vkEnumeratePhysicalDevices") == 0)
+		return ((PFN_vkVoidFunction)fake_enumerate);
+	if (strcmp(name, "vkGetPhysicalDeviceProperties2") == 0)
+		return ((PFN_vkVoidFunction)fake_props2);
+	if (strcmp(name, "vkDestroyInstance") == 0)
+		return ((PFN_vkVoidFunction)fake_destroy_instance);
+	return (NULL);
 }

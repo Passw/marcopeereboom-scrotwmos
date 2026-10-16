@@ -783,7 +783,7 @@ cover: | $(B)
 
 # The guest's half of test_vm_gpu.sh, its /init: static, alone in its
 # initramfs.
-$(B)/vgpu_client: vgpu_client.c | $(B)
+$(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
 
 # The fake vmm-gfx as a host process (test_vm_gpu.sh, -G nctx): the VMM's

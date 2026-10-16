@@ -15,14 +15,15 @@ diff -ru a/mesa-26.2.3/meson.build b/mesa-26.2.3/meson.build
  cc = meson.get_compiler('c')
  cpp = meson.get_compiler('cpp')
  fs = import('fs')
-@@ -1816,6 +1823,12 @@
+@@ -1816,6 +1823,13 @@
    error('Shader Cache requires compression')
  endif
  
-+# A static binary has no dladdr (musl's is a stub), so the build id the
-+# shader cache keys on is never found, and iris dereferences that NULL.
++# A static binary has no dladdr (musl's is a stub): util/build_id.c
++# finds the build id the shader cache keys on by address instead (below),
++# but no static build has run the cache, and none needs it.
 +if with_shader_cache and get_option('default_library') == 'static'
-+  error('Shader Cache needs the build id: not in a static build')
++  error('Shader Cache: not in a static build')
 +endif
 +
  if host_machine.system() == 'windows'
@@ -389,3 +390,60 @@ diff -ru a/mesa-26.2.3/src/mesa/glapi/es2api/meson.build b/mesa-26.2.3/src/mesa/
    'GLESv2' + get_option('gles-lib-suffix'),
    ['libgles2_public.c', es2_glapi_mapi_tmp_h],
    vs_module_defs : gles2_def,
+diff -ru a/mesa-26.2.3/src/util/build_id.c b/mesa-26.2.3/src/util/build_id.c
+--- a/src/util/build_id.c
++++ b/src/util/build_id.c
+@@ -58,6 +58,8 @@
+ struct callback_data {
+    /* Base address of shared object, taken from Dl_info::dli_fbase */
+    const void *dli_fbase;
++   /* Without dli_fbase, the address the object must hold. */
++   const void *addr;
+ 
+    struct build_id_note *note;
+ };
+@@ -103,14 +105,19 @@
+     * (Using the base address and the virtual address of the first LOAD segment)
+     */
+    void *map_start = NULL;
++   int holds = 0;
+    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+-      if (info->dlpi_phdr[i].p_type == PT_LOAD) {
+-         map_start = (void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+-         break;
+-      }
++      if (info->dlpi_phdr[i].p_type != PT_LOAD)
++         continue;
++      uintptr_t start = info->dlpi_addr + info->dlpi_phdr[i].p_vaddr;
++      if (map_start == NULL)
++         map_start = (void *)start;
++      if ((uintptr_t)data->addr >= start &&
++          (uintptr_t)data->addr - start < info->dlpi_phdr[i].p_memsz)
++         holds = 1;
+    }
+ 
+-   if (map_start != data->dli_fbase)
++   if (data->dli_fbase != NULL ? map_start != data->dli_fbase : !holds)
+       return 0;
+ 
+    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+@@ -147,14 +154,15 @@
+ {
+    Dl_info info;
+ 
++   /* A static binary: musl's dladdr is a stub that finds nothing, so
++    * the object is the one whose loaded segments hold addr.
++    */
+    if (!dladdr(addr, &info))
+-      return NULL;
+-
+-   if (!info.dli_fbase)
+-      return NULL;
++      info.dli_fbase = NULL;
+ 
+    struct callback_data data = {
+       .dli_fbase = info.dli_fbase,
++      .addr = addr,
+       .note = NULL,
+    };
+ 

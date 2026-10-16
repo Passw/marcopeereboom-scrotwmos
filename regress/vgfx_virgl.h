@@ -30,6 +30,16 @@
  * own are made before vmm-gfx's list, call the fence callback for every
  * (context, ring) the test named, fences 1 to storm_fences, as fast as
  * they can, and record how long the longest call took.
+ *
+ * vkr likewise: each vkr_renderer_* call recorded, a blob made as vkr
+ * makes it (a memfd that may take seals, sized; or, with vk_dmabuf, a
+ * blob vkr calls a dma-buf, of which it keeps a copy, as it does of
+ * memory that may be exported), an import of an id the context already
+ * holds refused, as virglrenderer.patch refuses it, a dma-buf's
+ * descriptor kept.  And
+ * anv's entry point, for Venus's probe: an instance whose one device sits
+ * on the node gfx_node_open opens (/dev/null here), or on another, or
+ * none, as the test says.
  */
 
 #ifndef _VGFX_VIRGL_H_
@@ -44,8 +54,13 @@
 enum {
 	VF_INIT = 1, VF_CAPSET, VF_FILL, VF_CTX_CREATE, VF_CTX_DESTROY,
 	VF_SUBMIT, VF_ATTACH, VF_DETACH, VF_UNREF, VF_BLOB, VF_MAP_INFO,
-	VF_EXPORT, VF_FENCE
+	VF_EXPORT, VF_FENCE,
+	/* vkr's, and anv's instance (Venus's probe) */
+	VF_VK_INSTANCE, VKR_INIT, VKR_CTX_CREATE, VKR_CTX_DESTROY, VKR_SUBMIT,
+	VKR_FENCE, VKR_CREATE, VKR_IMPORT, VKR_DESTROY
 };
+
+#define VFAKE_IMPORTS	64		/* (context, blob) pairs vkr holds */
 
 struct vfake_call {
 	uint32_t	what;		/* VF_* */
@@ -70,6 +85,15 @@ struct vfake {
 	uint32_t	fd_type;	/* export: VIRGL_..._FD_TYPE_* */
 	int		export_fd;	/* duplicated at each export */
 	uint32_t	map_info;
+
+	/* Venus: anv's devices and vkr's blobs. */
+	int		vk_nodev;	/* anv finds no device */
+	int		vk_other;	/* its one device on another node */
+	int		vk_unsealable;	/* the next memfd takes no seal */
+	int		vk_dmabuf;	/* blobs made dma-bufs, copies kept */
+	uint32_t	imp_ctx[VFAKE_IMPORTS];
+	uint32_t	imp_res[VFAKE_IMPORTS];
+	int		imp_fd[VFAKE_IMPORTS];	/* a copy kept, plus 1 */
 
 	/* The storm (test_vgfx's, under check-tsan too). */
 	int		storm;		/* fences not signaled at their call */

@@ -22,6 +22,9 @@
  * guest steers: a context's DRM file, its commands, its blobs and their
  * fences, and the VMM's messages.
  *
+ * There are two lists, one a path, each the calls both share (gfx_rules)
+ * and its own: -G picks it.
+ *
  * The list is a census's, as the VMM's is (vmm/seccomp_vmm.c): a build
  * with -DSWM_GFX_CENSUS (make VMM_GFX_CENSUS=1) installs it with
  * SECCOMP_RET_LOG, every test runs under it, and the kernel's audit log
@@ -37,32 +40,40 @@
  * GEM close, PRIME).  Never, whatever a census finds: i915's perf open
  * (the OA counters are a side channel on the whole GPU), GEM open and
  * flink (global buffer names), set master, and every mode-setting
- * request; regress/test_vgfx refuses each.
+ * request, on either path; regress/test_vgfx refuses each.
  *
  * The filter cannot see a path: open reaches what the root holds, the
- * render node alone (and, read before the list, the sysfs subset
- * virglrenderer's probe of the device reads).  It is held to the flags of
- * gfx_node_open.
+ * render node alone (and the sysfs subset, which virglrenderer's probe
+ * of the device reads before the list).  On native context it is held to
+ * the flags of gfx_node_open.
+ *
+ * Venus's list.  anv runs in vmm-gfx: each guest instance scans the
+ * devices again, so the subset is read under the list too, and its own
+ * i915 requests, DRM syncobjs and dma-buf sync files are answered.  Never
+ * the same five as native context's.
  */
 
 #include "bin/vmm-gfx/gfx.h"
 #include "lib/libsession/seccomp.h"
-#include "vmm/virtio_mmio.h"		/* VGPU_CAPSET_DRM */
+#include "vmm/virtio_mmio.h"		/* VGPU_CAPSET_* */
 
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 
 #include <drm/drm.h>
 #include <drm/i915_drm.h>
+#include <linux/dma-buf.h>
 #include <linux/seccomp.h>
+#include <linux/sync_file.h>
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sched.h>			/* CLONE_*, with _GNU_SOURCE */
+#include <sched.h>			/* CLONE_*, SCHED_BATCH */
 #include <string.h>
-#include <unistd.h>			/* SEEK_END */
+#include <unistd.h>			/* SEEK_* */
 
 #ifndef SECCOMP_RET_KILL_PROCESS
 #define SECCOMP_RET_KILL_PROCESS	0x80000000U
@@ -133,13 +144,6 @@ static const struct seccomp_rule gfx_rules[] = {
 	 * read at its end (i915_resource.c, i915_renderer_attach_resource).
 	 */
 	SECCOMP_ALLOW_ARG(SYS_lseek, 2, SEEK_END),
-	/* Each guest program's DRM file: the render node, opened again. */
-#ifdef SYS_open
-	SECCOMP_ALLOW_ARG(SYS_open, 1, GFX_OPEN),
-	SECCOMP_ALLOW_ARG(SYS_open, 1, GFX_OPEN | O_LARGEFILE),
-#endif
-	SECCOMP_ALLOW_ARG(SYS_openat, 2, GFX_OPEN),
-	SECCOMP_ALLOW_ARG(SYS_openat, 2, GFX_OPEN | O_LARGEFILE),
 	/*
 	 * Threads: a timeline's fence thread, made at its ring's first
 	 * execbuffer (i915_ccmd.c, drm_timeline_init), which names itself
@@ -156,7 +160,17 @@ static const struct seccomp_rule gfx_rules[] = {
 	SECCOMP_ALLOW(SYS_clock_gettime),	/* where the vDSO falls back */
 	SECCOMP_ALLOW(SYS_exit),
 	SECCOMP_ALLOW(SYS_exit_group),
+};
 
+/* Native context's: the backend's i915 requests, for the guest. */
+static const struct seccomp_rule nctx_rules[] = {
+	/* Each guest program's DRM file: the render node, opened again. */
+#ifdef SYS_open
+	SECCOMP_ALLOW_ARG(SYS_open, 1, GFX_OPEN),
+	SECCOMP_ALLOW_ARG(SYS_open, 1, GFX_OPEN | O_LARGEFILE),
+#endif
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, GFX_OPEN),
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, GFX_OPEN | O_LARGEFILE),
 	/* The DRM file: its name, its buffers closed, PRIME. */
 	GFX_IOCTL(DRM_IOCTL_SET_CLIENT_NAME),
 	GFX_IOCTL(DRM_IOCTL_GEM_CLOSE),
@@ -189,21 +203,150 @@ static const struct seccomp_rule gfx_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_I915_GEM_BUSY),
 };
 
+/*
+ * Venus's: anv's, as vkr drives it for the guest.  Its census: the real
+ * vmm-gfx on Venus under regress/test_vgfx_hw (vkr's contexts, a ring
+ * and its thread, the blob imported, an instance and a device made
+ * through vkr) and anv in a process of its own under this list there
+ * (an instance, a device and its queue, memory mapped and exported, a
+ * submit and its fence), each in a root as the monitor's (a uid not 0,
+ * no /proc), traced with strace on Intel Rocket Lake; then each line
+ * read at its caller in anv.  What a
+ * guest's own Vulkan work adds beyond that is anv's synchronization,
+ * listed from the source (Mesa's vk_drm_syncobj.c, anv's i915 backend).
+ */
+static const struct seccomp_rule venus_rules[] = {
+	/*
+	 * Each vkr instance's device scan (libdrm's drmGetDevices2,
+	 * vk_instance.c): /dev/dri and the sysfs subset read, their links
+	 * and its directories; then the render node, an open of its own for
+	 * each device.  The filter cannot see a path: the root holds the
+	 * node and the subset alone.  musl's stdio rewinds what it read
+	 * ahead with lseek(SEEK_CUR).  Mesa's process name and memory size
+	 * (os_misc.c), and i915's perf_stream_paranoid (intel_perf.c, whose
+	 * geteuid follows it), read /proc, which the root does not hold.
+	 */
+#ifdef SYS_open
+	SECCOMP_ALLOW_ARG(SYS_open, 1, O_RDONLY),
+	SECCOMP_ALLOW_ARG(SYS_open, 1, O_RDONLY | O_LARGEFILE),
+	SECCOMP_ALLOW_ARG(SYS_open, 1, O_RDONLY | O_CLOEXEC | O_DIRECTORY),
+	SECCOMP_ALLOW_ARG(SYS_open, 1, O_RDONLY | O_CLOEXEC | O_DIRECTORY |
+	    O_LARGEFILE),
+	SECCOMP_ALLOW_ARG(SYS_open, 1, O_RDWR | O_CLOEXEC),
+	SECCOMP_ALLOW_ARG(SYS_open, 1, O_RDWR | O_CLOEXEC | O_LARGEFILE),
+#endif
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, O_RDONLY),
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, O_RDONLY | O_LARGEFILE),
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, O_RDONLY | O_CLOEXEC | O_DIRECTORY),
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, O_RDONLY | O_CLOEXEC | O_DIRECTORY |
+	    O_LARGEFILE),
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, O_RDWR | O_CLOEXEC),
+	SECCOMP_ALLOW_ARG(SYS_openat, 2, O_RDWR | O_CLOEXEC | O_LARGEFILE),
+	SECCOMP_ALLOW(SYS_getdents64),
+#ifdef SYS_readlink
+	SECCOMP_ALLOW(SYS_readlink),
+#endif
+	SECCOMP_ALLOW(SYS_readlinkat),
+#ifdef SYS_stat
+	SECCOMP_ALLOW(SYS_stat),
+#endif
+	SECCOMP_ALLOW(SYS_fstat),
+	SECCOMP_ALLOW(SYS_newfstatat),
+	SECCOMP_ALLOW_ARG(SYS_lseek, 2, SEEK_CUR),
+	/*
+	 * Threads: vkr's ring threads spin with sched_yield, then sleep
+	 * (vkr_ring.c, vkr_ring_relax).  A ring's thread sets the nice
+	 * value the guest names for it (VkRingPriorityInfoMESA,
+	 * vkr_transport.c; vkr_ring.c, vkr_ring_thread): with no
+	 * CAP_SYS_NICE and RLIMIT_NICE 0, as the kernel starts every
+	 * process and the monitor leaves it, only a lower priority takes.
+	 * anv's own queue threads lower theirs (u_queue.c: setpriority of
+	 * their own tid, SCHED_BATCH by pthread_setschedparam).
+	 */
+	SECCOMP_ALLOW(SYS_sched_yield),
+	SECCOMP_ALLOW(SYS_clock_nanosleep),
+	SECCOMP_ALLOW(SYS_gettid),
+	SECCOMP_ALLOW_ARG(SYS_setpriority, 0, PRIO_PROCESS),
+	SECCOMP_ALLOW_ARG(SYS_sched_setscheduler, 1, SCHED_BATCH),
+
+	/* The DRM file: its version and caps, its buffers closed, PRIME. */
+	GFX_IOCTL(DRM_IOCTL_VERSION),
+	GFX_IOCTL(DRM_IOCTL_GET_CAP),
+	GFX_IOCTL(DRM_IOCTL_GEM_CLOSE),
+	GFX_IOCTL(DRM_IOCTL_PRIME_HANDLE_TO_FD),
+	GFX_IOCTL(DRM_IOCTL_PRIME_FD_TO_HANDLE),
+	/* anv's i915 requests (i915/anv_*.c, intel_gem.c, the device info). */
+	GFX_IOCTL(DRM_IOCTL_I915_GETPARAM),
+	GFX_IOCTL(DRM_IOCTL_I915_QUERY),
+	GFX_IOCTL(DRM_IOCTL_I915_REG_READ),
+	GFX_IOCTL(DRM_IOCTL_I915_GET_RESET_STATS),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_GET_APERTURE),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CREATE),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CREATE_EXT),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_MMAP),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_MMAP_OFFSET),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_SET_CACHING),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_SET_TILING),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_GET_TILING),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_WAIT),
+	/* The device info's probe of it, with a pointer of its own. */
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_USERPTR),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_CREATE),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_DESTROY),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_VM_CREATE),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_VM_DESTROY),
+	GFX_IOCTL(DRM_IOCTL_I915_GEM_EXECBUFFER2),
+	/* Fences: DRM syncobjs, and a dma-buf's implicit ones as files. */
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_CREATE),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_DESTROY),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_WAIT),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_RESET),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_SIGNAL),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_QUERY),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_TRANSFER),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD),
+	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE),
+	GFX_IOCTL(DMA_BUF_IOCTL_EXPORT_SYNC_FILE),
+	GFX_IOCTL(DMA_BUF_IOCTL_IMPORT_SYNC_FILE),
+	GFX_IOCTL(SYNC_IOC_MERGE),
+	GFX_IOCTL(SYNC_IOC_FILE_INFO),
+};
+
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
-_Static_assert(sizeof(gfx_rules) / sizeof(gfx_rules[0]) <=
-    SECCOMP_MAX_RULES, "vmm-gfx's rules exceed SECCOMP_MAX_RULES");
+#define NNCTX_RULES	(int)(sizeof(nctx_rules) / sizeof(nctx_rules[0]))
+#define NVENUS_RULES	(int)(sizeof(venus_rules) / sizeof(venus_rules[0]))
+_Static_assert(sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
+    sizeof(nctx_rules) / sizeof(nctx_rules[0]) <= SECCOMP_MAX_RULES &&
+    sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
+    sizeof(venus_rules) / sizeof(venus_rules[0]) <= SECCOMP_MAX_RULES,
+    "vmm-gfx's rules exceed SECCOMP_MAX_RULES");
 
 int
 gfx_seccomp_install(uint32_t capset)
 {
-	uint32_t	deny = SECCOMP_RET_KILL_PROCESS;
+	struct seccomp_rule	rules[NGFX_RULES + (NNCTX_RULES > NVENUS_RULES ?
+				    NNCTX_RULES : NVENUS_RULES)];
+	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
+	int			n = NGFX_RULES;
 
 #ifdef SWM_GFX_CENSUS
 	/* The census build: log instead of deny.  Never shipped. */
 	gfx_log("seccomp: census build, denials are logged, not refused");
 	deny = SECCOMP_RET_LOG;
 #endif
-	if (capset != VGPU_CAPSET_DRM) {
+	memcpy(rules, gfx_rules, sizeof(gfx_rules));
+	if (capset == VGPU_CAPSET_DRM) {
+		memcpy(rules + n, nctx_rules, sizeof(nctx_rules));
+		n += NNCTX_RULES;
+	} else if (capset == VGPU_CAPSET_VENUS) {
+		memcpy(rules + n, venus_rules, sizeof(venus_rules));
+		n += NVENUS_RULES;
+	} else {
 		gfx_log("seccomp: no list for capset %u", capset);
 		return (-1);
 	}
@@ -211,7 +354,7 @@ gfx_seccomp_install(uint32_t capset)
 		gfx_log("PR_SET_NO_NEW_PRIVS: %s", strerror(errno));
 		return (-1);
 	}
-	if (seccomp_install_rules(gfx_rules, NGFX_RULES, deny) != 0) {
+	if (seccomp_install_rules(rules, n, deny) != 0) {
 		gfx_log("seccomp filter: %s", strerror(errno));
 		return (-1);
 	}

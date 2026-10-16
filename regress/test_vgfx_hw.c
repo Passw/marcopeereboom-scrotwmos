@@ -50,6 +50,7 @@
  */
 
 #include "bin/vmm-gfx/gfx.h"
+#include "regress/vn_cs.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"
 
@@ -59,6 +60,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/sysmacros.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -83,6 +85,8 @@
 #include <unistd.h>
 
 #include <virglrenderer.h>
+#include <vulkan/vulkan_core.h>
+#include <vulkan/vk_icd.h>
 
 #ifndef SO_PASSRIGHTS
 #define SO_PASSRIGHTS	83
@@ -158,6 +162,7 @@ static char	node[sizeof("/dev/dri/") + 256];	/* i915's render node */
 static uint32_t	device_id;		/* its PCI device id */
 
 static int	vmm = -1;		/* the VMM's end */
+static const char *gpath = "nctx";	/* vmm-gfx's -G */
 static uint64_t	seq;
 static uint8_t	*shm;			/* the shared page, mapped */
 static uint32_t	ccmd_seqno;
@@ -174,16 +179,14 @@ gfx_log(const char *fmt, ...)
 	va_end(ap);
 }
 
-/* vkr's, which this test never starts: there is no anv here. */
-typedef void	(*vkfn)(void);
-vkfn	vkGetInstanceProcAddr(void *, const char *);
-
-vkfn
-vkGetInstanceProcAddr(void *instance, const char *name)
+/*
+ * anv's entry point, as vmm-gfx's shim gives it to vkr: this test links
+ * anv too, for Venus's list run in a process of its own (test_anv).
+ */
+PFN_vkVoidFunction
+vkGetInstanceProcAddr(VkInstance instance, const char *name)
 {
-	(void)instance;
-	(void)name;
-	return (NULL);
+	return (vk_icdGetInstanceProcAddr(instance, name));
 }
 
 static uint64_t
@@ -250,8 +253,10 @@ write_file(const char *path, const char *s)
 
 /*
  * A user and mount namespace whose /dev/dri holds the i915 node alone,
- * or, with both, every render node of the host's.  Nothing of it
- * reaches the host's mounts.
+ * or, with both, every render node of the host's.  As the monitor's
+ * root for vmm-gfx is: its uid not 0 (this user's own, mapped to
+ * itself), and no /proc (an empty tmpfs over it), so anv takes the
+ * paths it takes there.  Nothing of it reaches the host's mounts.
  */
 static int
 ns_root(int all)
@@ -263,27 +268,32 @@ ns_root(int all)
 
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
 		return (-1);
-	(void)snprintf(map, sizeof(map), "0 %u 1", (unsigned)uid);
+	(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)uid,
+	    (unsigned)uid);
 	if (write_file("/proc/self/setgroups", "deny") != 0 ||
 	    write_file("/proc/self/uid_map", map) != 0)
 		return (-1);
-	(void)snprintf(map, sizeof(map), "0 %u 1", (unsigned)gid);
+	(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)gid,
+	    (unsigned)gid);
 	if (write_file("/proc/self/gid_map", map) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
 		return (-1);
-	if (all)
-		return (0);
-	if (mount("none", "/tmp", "tmpfs", 0, NULL) != 0 ||
-	    (fd = open("/tmp/node", O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) ==
-	    -1)
-		return (-1);
-	(void)close(fd);
-	if (mount(node, "/tmp/node", NULL, MS_BIND, NULL) != 0 ||
-	    mount("none", "/dev/dri", "tmpfs", 0, NULL) != 0 ||
-	    (fd = open(node, O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) == -1)
-		return (-1);
-	(void)close(fd);
-	return (mount("/tmp/node", node, NULL, MS_BIND, NULL));
+	if (!all) {
+		if (mount("none", "/tmp", "tmpfs", 0, NULL) != 0 ||
+		    (fd = open("/tmp/node", O_CREAT | O_WRONLY | O_CLOEXEC,
+		    0600)) == -1)
+			return (-1);
+		(void)close(fd);
+		if (mount(node, "/tmp/node", NULL, MS_BIND, NULL) != 0 ||
+		    mount("none", "/dev/dri", "tmpfs", 0, NULL) != 0 ||
+		    (fd = open(node, O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) ==
+		    -1)
+			return (-1);
+		(void)close(fd);
+		if (mount("/tmp/node", node, NULL, MS_BIND, NULL) != 0)
+			return (-1);
+	}
+	return (mount("none", "/proc", "tmpfs", MS_RDONLY, NULL));
 }
 
 /*
@@ -296,7 +306,7 @@ ns_root(int all)
 static pid_t
 spawn(const char *bin, int flags, int *log)
 {
-	char	*argv[] = { (char *)bin, (char *)"-G", (char *)"nctx",
+	char	*argv[] = { (char *)bin, (char *)"-G", (char *)gpath,
 		    (char *)"-R", (char *)"3", (char *)"-n", (char *)"hwtest",
 		    NULL };
 	char	*envp[] = { NULL };
@@ -1005,6 +1015,421 @@ test_end_rights(const char *bin)
 	(void)close(log);
 }
 
+/* Venus's commands to vkr (vn_cs.h), put together here. */
+static struct vn_cs	vn;
+
+/* What was built, one SUBMIT on ctx; vn emptied. */
+static void
+vn_submit(uint32_t ctx)
+{
+	struct {
+		struct vgw_submit	s;
+		uint8_t			b[sizeof(vn.b)];
+	} m;
+
+	memset(&m.s, 0, sizeof(m.s));
+	m.s.ctx = ctx;
+	m.s.total = (uint32_t)vn.len;
+	m.s.size = (uint32_t)vn.len;
+	memcpy(m.b, vn.b, vn.len);
+	(void)send_msg(VGW_SUBMIT, &m, sizeof(m.s) + vn.len);
+	vn.len = 0;
+}
+
+/* The device's FENCE, and its signal: every message before it done. */
+static int
+device_fence(uint64_t id)
+{
+	struct vgw_fence	f;
+	int			fd;
+
+	memset(&f, 0, sizeof(f));
+	f.ring = VGW_RING_DEVICE;
+	f.fence = id;
+	(void)send_msg(VGW_FENCE, &f, sizeof(f));
+	return (expect(VGW_FENCE_SIGNALED, &f, sizeof(f), &fd) == sizeof(f) &&
+	    f.ctx == 0 && f.fence == id);
+}
+
+/*
+ * The real vmm-gfx on Venus: anv probed on the node before CAPSET, vkr's
+ * capset, its list in by then.  Then what the guest's Venus driver does
+ * first, under the list: a context, its ring blob (a memfd vkr makes,
+ * sealed by vmm-gfx), a reply stream and a ring on it -- the ring's own
+ * thread made, named, spinning, sleeping and idle -- the blob imported
+ * into a second context and used there, a fence on the CPU ring, and
+ * MAP of the blob.  Then anv as vkr drives it for the guest: an
+ * instance, its device enumerated, a device made with its queue, both
+ * destroyed, their replies in a second blob, read through its MAP.  A
+ * command naming a blob the context lacks fails in vkr and is counted,
+ * which proves vkr decoded the ones before it.
+ */
+static void
+test_venus(const char *bin)
+{
+	struct {
+		struct vgw_capset	c;
+		uint8_t			b[VGW_CAPSET_MAX];
+	} cap;
+	struct vgw_hello	 h;
+	struct vgw_ctx_create	 cc;
+	struct vgw_blob_create	 bc;
+	struct vgw_ctx_res	 cr;
+	struct vgw_res_unref	 ru;
+	struct vgw_ctx_destroy	 xd;
+	struct vgw_map		 m;
+	struct vgw_map_reply	 mr;
+	struct vgw_fence	 f;
+	struct timespec		 ts = { 0, 100 * 1000 * 1000 };
+	struct statfs		 sfs;
+	struct stat		 st;
+	char			 path[64], line[256];
+	FILE			*sf;
+	uint8_t			*rp;
+	uint32_t		 vram = 1, rv[4];
+	uint64_t		 rid[3];
+	uint64_t		 t0;
+	ssize_t			 n;
+	pid_t			 pid;
+	int			 log, fd, ws, seals, secc = -1;
+
+	printf("--- the real vmm-gfx on Venus, %s alone in its /dev/dri ---\n",
+	    node);
+	gpath = "venus";
+	pid = spawn(bin, 0, &log);
+	gpath = "nctx";
+	if (pid == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.version = VGW_VERSION;
+	h.capset = VGPU_CAPSET_VENUS;
+	t0 = now_ms();
+	(void)send_msg(VGW_HELLO, &h, sizeof(h));
+	n = recv_msg((uint8_t *)&cap, sizeof(cap), SETUP_MS, &fd);
+	t0 = now_ms() - t0;
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	if ((sf = fopen(path, "r")) != NULL) {
+		while (fgets(line, sizeof(line), sf) != NULL)
+			if (sscanf(line, "Seccomp: %d", &secc) == 1)
+				break;
+		(void)fclose(sf);
+	}
+	CHECK(n > 0 && vgw_check((uint8_t *)&cap, (size_t)n) == VGW_CAPSET &&
+	    cap.c.id == VGPU_CAPSET_VENUS && t0 < SETUP_MS,
+	    "HELLO: CAPSET of Venus, the probe in it, within the VMM's 5 "
+	    "seconds");
+	printf("  (CAPSET after %llu ms)\n", (unsigned long long)t0);
+	if (n > 0 && cap.c.size >= 160)
+		memcpy(&vram, cap.b + 156, sizeof(vram));
+	CHECK(n > 0 && cap.c.size >= 160 && ((uint32_t *)cap.b)[0] != 0 &&
+	    vram == 0, "vkr's capset: its wire format, no guest VRAM asked");
+	CHECK(secc == 2, "Venus's seccomp list is in when CAPSET comes");
+	CHECK(fd == -1, "CAPSET carries no descriptor");
+	if (n <= 0) {
+		printf("%s", log_read(log));
+		goto end;
+	}
+
+	memset(&cc, 0, sizeof(cc));
+	cc.ctx = HANDLE;
+	cc.capset = VGPU_CAPSET_VENUS;
+	cc.nlen = 2;
+	memcpy(cc.name, "vn", 2);
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA, "CTX_CREATE: OK");
+	cc.ctx = HANDLE + 1;
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA, "a second CTX_CREATE: OK");
+
+	memset(&bc, 0, sizeof(bc));
+	bc.ctx = HANDLE;
+	bc.res = 1;
+	bc.blob_id = 0;
+	bc.size = SHMEM_SIZE;
+	bc.flags = VGPU_BLOB_FLAG_MAPPABLE;
+	(void)send_msg(VGW_BLOB_CREATE, &bc, sizeof(bc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA,
+	    "BLOB_CREATE of a ring blob: OK");
+	bc.res = 2;
+	(void)send_msg(VGW_BLOB_CREATE, &bc, sizeof(bc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA,
+	    "BLOB_CREATE of a reply blob: OK");
+	memset(&cr, 0, sizeof(cr));
+	cr.ctx = HANDLE;
+	cr.res = 1;
+	cr.attach = 1;
+	(void)send_msg(VGW_CTX_RES, &cr, sizeof(cr));
+	cr.ctx = HANDLE + 1;
+	(void)send_msg(VGW_CTX_RES, &cr, sizeof(cr));
+
+	vn_set_reply(&vn, 1, SHMEM_SIZE);
+	vn_create_ring(&vn, 1, SHMEM_SIZE);
+	vn_submit(HANDLE);
+	vn_set_reply(&vn, 1, SHMEM_SIZE);
+	vn_submit(HANDLE + 1);
+	CHECK(device_fence(1), "a reply stream and a ring on the blob, and "
+	    "the blob a reply stream in the second context");
+	/* The ring's thread spins, sleeps and goes idle under the list. */
+	(void)nanosleep(&ts, NULL);
+	vn_destroy_ring(&vn);
+	vn_submit(HANDLE);
+	vn_set_reply(&vn, 2, SHMEM_SIZE);
+	vn_create_instance(&vn, 0x100);
+	vn_enum_devices(&vn, 0x100, 0x101);
+	vn_create_device(&vn, 0x101, 0x102);
+	vn_destroy_device(&vn, 0x102);
+	vn_destroy_instance(&vn, 0x100);
+	vn_submit(HANDLE);
+	vn_set_reply(&vn, 99, SHMEM_SIZE);
+	vn_submit(HANDLE);
+
+	memset(&f, 0, sizeof(f));
+	f.ctx = HANDLE;
+	f.ring = 0;
+	f.fence = 7;
+	(void)send_msg(VGW_FENCE, &f, sizeof(f));
+	CHECK(expect(VGW_FENCE_SIGNALED, &f, sizeof(f), &fd) == sizeof(f) &&
+	    f.ctx == HANDLE && f.ring == 0 && f.fence == 7,
+	    "a FENCE on the context's CPU ring: signaled by vkr");
+
+	memset(&m, 0, sizeof(m));
+	m.res = 1;
+	m.size = SHMEM_SIZE;
+	(void)send_msg(VGW_MAP, &m, sizeof(m));
+	n = expect(VGW_MAP_REPLY, &mr, sizeof(mr), &fd);
+	seals = fd != -1 ? fcntl(fd, F_GET_SEALS) : 0;
+	CHECK(n == sizeof(mr) && mr.code == VGPU_RESP_OK_NODATA &&
+	    mr.cache == VGW_CACHE_CACHED && mr.size == SHMEM_SIZE && fd != -1,
+	    "MAP of the ring blob: OK, cached, its size, one descriptor");
+	CHECK(fd != -1 && fstatfs(fd, &sfs) == 0 &&
+	    sfs.f_type == TMPFS_MAGIC && fstat(fd, &st) == 0 &&
+	    S_ISREG(st.st_mode) && st.st_size == SHMEM_SIZE &&
+	    (seals & (F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW)) ==
+	    (F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW) &&
+	    (uint64_t)st.st_blocks * 512 >= SHMEM_SIZE,
+	    "vkr's memfd, sealed by vmm-gfx, its pages faulted in");
+	if (fd != -1)
+		(void)close(fd);
+
+	/*
+	 * The replies: vkCreateInstance's (its type, result, the id behind a
+	 * pointer), vkEnumeratePhysicalDevices's (with the count and the
+	 * array of one) and vkCreateDevice's, one after another.
+	 */
+	m.res = 2;
+	(void)send_msg(VGW_MAP, &m, sizeof(m));
+	n = expect(VGW_MAP_REPLY, &mr, sizeof(mr), &fd);
+	rp = MAP_FAILED;
+	if (n == sizeof(mr) && mr.code == VGPU_RESP_OK_NODATA && fd != -1)
+		rp = mmap(NULL, SHMEM_SIZE, PROT_READ, MAP_SHARED, fd, 0);
+	memset(rv, 0xff, sizeof(rv));
+	memset(rid, 0, sizeof(rid));
+	if (rp != MAP_FAILED) {
+		memcpy(&rv[0], rp + 4, 4);
+		memcpy(&rid[0], rp + 16, 8);
+		memcpy(&rv[1], rp + 24 + 4, 4);
+		memcpy(&rv[3], rp + 24 + 16, 4);
+		memcpy(&rid[1], rp + 24 + 28, 8);
+		memcpy(&rv[2], rp + 60 + 4, 4);
+		memcpy(&rid[2], rp + 60 + 16, 8);
+		(void)munmap(rp, SHMEM_SIZE);
+	}
+	if (fd != -1)
+		(void)close(fd);
+	CHECK(rv[0] == 0 && rid[0] == 0x100,
+	    "vkCreateInstance through vkr, anv under the list: VK_SUCCESS");
+	CHECK(rv[1] == 0 && rv[3] == 1 && rid[1] == 0x101,
+	    "vkEnumeratePhysicalDevices: VK_SUCCESS, one device, the node's");
+	CHECK(rv[2] == 0 && rid[2] == 0x102,
+	    "vkCreateDevice with a queue: VK_SUCCESS; then both destroyed");
+
+	cr.ctx = HANDLE + 1;
+	cr.attach = 0;
+	(void)send_msg(VGW_CTX_RES, &cr, sizeof(cr));
+	memset(&ru, 0, sizeof(ru));
+	ru.res = 1;
+	(void)send_msg(VGW_RES_UNREF, &ru, sizeof(ru));
+	ru.res = 2;
+	(void)send_msg(VGW_RES_UNREF, &ru, sizeof(ru));
+	memset(&xd, 0, sizeof(xd));
+	xd.ctx = HANDLE + 1;
+	(void)send_msg(VGW_CTX_DESTROY, &xd, sizeof(xd));
+	xd.ctx = HANDLE;
+	(void)send_msg(VGW_CTX_DESTROY, &xd, sizeof(xd));
+	CHECK(device_fence(2), "detach, RES_UNREF and both contexts' end");
+end:
+	(void)close(vmm);
+	vmm = -1;
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0,
+	    "the VMM hangs up: vmm-gfx ends 0, no call refused by its list");
+	CHECK(strstr(log_read(log), "1 submits failed, 0 fences failed, "
+	    "2 maps, 0 imports failed") != NULL,
+	    "vkr took every command but the one naming a blob it lacks");
+	if (ws == -1 || !WIFEXITED(ws) || WEXITSTATUS(ws) != 0 ||
+	    strstr(log_read(log), "1 submits failed") == NULL)
+		printf("%s", log_read(log));
+	(void)close(log);
+}
+
+#define ANV_PFN(in, f)	((PFN_##f)vkGetInstanceProcAddr((in), #f))
+#define ANV_DEV(d, f)	((PFN_##f)dgpa((d), #f))
+
+/*
+ * anv under Venus's list, in a process of its own, as vkr drives it for
+ * a guest: an instance, the device on this node, a queue, memory a
+ * dma-buf can be made of, mapped and exported, an empty submit with a
+ * fence waited on, and all of it destroyed.  The guest's own work goes
+ * through the same calls of anv's (the guest runs a Venus driver).  0, or
+ * the step that failed.
+ */
+static int
+anv_run(void)
+{
+	static const char		*dexts[] = {
+		VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+		VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+	};
+	VkApplicationInfo		 app;
+	VkInstanceCreateInfo		 ici;
+	VkPhysicalDevice		 pd[8];
+	VkPhysicalDeviceDrmPropertiesEXT drm;
+	VkPhysicalDeviceProperties2	 p2;
+	VkPhysicalDeviceMemoryProperties mp;
+	VkDeviceQueueCreateInfo		 qci;
+	VkDeviceCreateInfo		 dci;
+	VkExportMemoryAllocateInfo	 emai;
+	VkMemoryAllocateInfo		 mai;
+	VkMemoryGetFdInfoKHR		 gfi;
+	VkFenceCreateInfo		 fci;
+	VkInstance			 in;
+	VkDevice			 dev;
+	VkQueue				 q;
+	VkDeviceMemory			 mem;
+	VkFence				 fence;
+	PFN_vkGetDeviceProcAddr		 dgpa;
+	struct stat			 st;
+	float				 prio = 1.0f;
+	uint32_t			 n = 8, i, t;
+	void				*p;
+	int				 fd, dfd2, pick = -1;
+
+	if ((dfd2 = open(node, O_RDWR | O_CLOEXEC)) == -1 ||
+	    fstat(dfd2, &st) != 0)
+		return (10);
+	(void)close(dfd2);
+	if (gfx_seccomp_install(VGPU_CAPSET_VENUS) != 0)
+		return (11);
+	memset(&app, 0, sizeof(app));
+	app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+	app.apiVersion = VK_API_VERSION_1_1;
+	memset(&ici, 0, sizeof(ici));
+	ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+	ici.pApplicationInfo = &app;
+	if (ANV_PFN(NULL, vkCreateInstance)(&ici, NULL, &in) != VK_SUCCESS)
+		return (12);
+	if (ANV_PFN(in, vkEnumeratePhysicalDevices)(in, &n, pd) < 0)
+		return (13);
+	for (i = 0; i < n && i < 8 && pick == -1; i++) {
+		memset(&drm, 0, sizeof(drm));
+		drm.sType =
+		    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
+		memset(&p2, 0, sizeof(p2));
+		p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+		p2.pNext = &drm;
+		ANV_PFN(in, vkGetPhysicalDeviceProperties2)(pd[i], &p2);
+		if (drm.hasRender && makedev((unsigned int)drm.renderMajor,
+		    (unsigned int)drm.renderMinor) == st.st_rdev)
+			pick = (int)i;
+	}
+	if (pick == -1)
+		return (14);
+	memset(&qci, 0, sizeof(qci));
+	qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+	qci.queueFamilyIndex = 0;
+	qci.queueCount = 1;
+	qci.pQueuePriorities = &prio;
+	memset(&dci, 0, sizeof(dci));
+	dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+	dci.queueCreateInfoCount = 1;
+	dci.pQueueCreateInfos = &qci;
+	dci.enabledExtensionCount = 2;
+	dci.ppEnabledExtensionNames = dexts;
+	if (ANV_PFN(in, vkCreateDevice)(pd[pick], &dci, NULL, &dev) !=
+	    VK_SUCCESS)
+		return (15);
+	dgpa = ANV_PFN(in, vkGetDeviceProcAddr);
+	ANV_DEV(dev, vkGetDeviceQueue)(dev, 0, 0, &q);
+	ANV_PFN(in, vkGetPhysicalDeviceMemoryProperties)(pd[pick], &mp);
+	for (t = 0; t < mp.memoryTypeCount; t++)
+		if (mp.memoryTypes[t].propertyFlags &
+		    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+			break;
+	if (t == mp.memoryTypeCount)
+		return (16);
+	memset(&emai, 0, sizeof(emai));
+	emai.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+	emai.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	memset(&mai, 0, sizeof(mai));
+	mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	mai.pNext = &emai;
+	mai.allocationSize = GEM_SIZE;
+	mai.memoryTypeIndex = t;
+	if (ANV_DEV(dev, vkAllocateMemory)(dev, &mai, NULL, &mem) !=
+	    VK_SUCCESS)
+		return (17);
+	if (ANV_DEV(dev, vkMapMemory)(dev, mem, 0, GEM_SIZE, 0, &p) !=
+	    VK_SUCCESS)
+		return (18);
+	memset(p, 0x5a, GEM_SIZE);
+	ANV_DEV(dev, vkUnmapMemory)(dev, mem);
+	memset(&gfi, 0, sizeof(gfi));
+	gfi.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+	gfi.memory = mem;
+	gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	if (ANV_DEV(dev, vkGetMemoryFdKHR)(dev, &gfi, &fd) != VK_SUCCESS)
+		return (19);
+	(void)close(fd);
+	memset(&fci, 0, sizeof(fci));
+	fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+	if (ANV_DEV(dev, vkCreateFence)(dev, &fci, NULL, &fence) !=
+	    VK_SUCCESS)
+		return (20);
+	if (ANV_DEV(dev, vkQueueSubmit)(q, 0, NULL, fence) != VK_SUCCESS ||
+	    ANV_DEV(dev, vkWaitForFences)(dev, 1, &fence, VK_TRUE,
+	    1000000000ULL) != VK_SUCCESS)
+		return (21);
+	ANV_DEV(dev, vkDestroyFence)(dev, fence, NULL);
+	ANV_DEV(dev, vkFreeMemory)(dev, mem, NULL);
+	ANV_DEV(dev, vkDestroyDevice)(dev, NULL);
+	ANV_PFN(in, vkDestroyInstance)(in, NULL);
+	return (0);
+}
+
+/* anv_run in vmm-gfx's root (ns_root), step 9 that root failing. */
+static void
+test_anv(void)
+{
+	pid_t	pid, w = -1;
+	int	ws = 0;
+
+	fflush(stdout);
+	if ((pid = fork()) == 0)
+		_exit(ns_root(0) != 0 ? 9 : anv_run());
+	if (pid > 0)
+		w = waitpid(pid, &ws, 0);
+	CHECK(w == pid && pid > 0 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0,
+	    "under Venus's list, in vmm-gfx's root, anv makes an instance "
+	    "and a device, maps and exports memory, submits and waits on a "
+	    "fence");
+	if (w == pid && pid > 0 && !(WIFEXITED(ws) && WEXITSTATUS(ws) == 0))
+		printf("  (%s %d)\n", WIFEXITED(ws) ? "it failed at step" :
+		    "it was killed by signal", WIFEXITED(ws) ?
+		    WEXITSTATUS(ws) : WTERMSIG(ws));
+}
+
 /* This process's DRM file, given to virglrenderer for each context. */
 static int	dfd = -1;
 
@@ -1187,6 +1612,8 @@ main(int argc, char **argv)
 	test_wire(argv[1]);
 	test_two_nodes(argv[1]);
 	test_end_rights(argv[1]);
+	test_venus(argv[1]);
+	test_anv();
 	test_thread();
 	test_persistence();
 

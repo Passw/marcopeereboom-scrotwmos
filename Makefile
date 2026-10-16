@@ -829,7 +829,7 @@ GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
 	-name Makefile \)) vmm/vgpu_wire.h vmm/virtio_mmio.h \
 	lib/libsession/seccomp.c lib/libsession/seccomp.h \
 	lib/libsession/net_switch.c lib/libsession/net_switch.h \
-	lib/libsession/session.h regress/test_vgfx_hw.c
+	lib/libsession/session.h regress/test_vgfx_hw.c regress/vn_cs.h
 # The census build (bin/vmm-gfx/seccomp_gfx.c): make musl-dom0
 # VMM_GFX_CENSUS=1.  A stamp named for the flag makes a flip relink.
 GFX_CENSUS = $(BUILDDIR)/.gfx-census.$(if $(VMM_GFX_CENSUS),on,off)

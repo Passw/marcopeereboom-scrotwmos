@@ -28,7 +28,10 @@
  *			bit 1: every third BLOB_CREATE refused (-ENOMEM),
  *			bit 2: no fence made (signaled at once),
  *			bit 3: a blob's descriptor an opaque handle, not a
- *			memfd, bit 4: no cache type, bit 5: SUBMIT refused
+ *			memfd, bit 4: no cache type, bit 5: SUBMIT refused,
+ *			bit 6: the Venus path, on the fake vkr, its blobs
+ *			memfds it makes (bit 1 refuses a third of them, bit
+ *			3 makes a third unsealable)
  *	u16	len	the message's length, little-endian, cut to the
  *			read buffer as a read would cut it
  *	len bytes	the message, as the VMM wrote it
@@ -69,6 +72,7 @@
 #define F_OPAQUE	0x08
 #define F_NO_CACHE	0x10
 #define F_SUBMIT_ERR	0x20
+#define F_VENUS		0x40
 #define REC_HDR		2
 #define MEMFD_SIZE	(1 << 20)
 
@@ -215,7 +219,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	struct vgw_map	 m;
 	struct tl	*t;
 	uint64_t	 mapsize = 0;
-	uint32_t	 type, nctx = 0, nblob = 0;
+	uint32_t	 type, capset, nctx = 0, nblob = 0;
 	size_t		 off = 1, len, n;
 	uint8_t		 flags;
 	int		 sv[2], replies, maps, rv;
@@ -223,6 +227,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (size < 1)
 		return (0);
 	flags = data[0];
+	capset = (flags & F_VENUS) ? VGPU_CAPSET_VENUS : VGPU_CAPSET_DRM;
 	if (memfd == -1 && ((memfd = memfd_create("fuzz", MFD_CLOEXEC |
 	    MFD_ALLOW_SEALING)) == -1 || ftruncate(memfd, MEMFD_SIZE) != 0 ||
 	    fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0))
@@ -238,13 +243,13 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	vfake->submit_err = (flags & F_SUBMIT_ERR) ? EINVAL : 0;
 	memset(tls, 0, sizeof(tls));
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
-	    gfx_start(sv[1], VGPU_CAPSET_DRM, "fz") != 0)
+	    gfx_start(sv[1], capset, "fz") != 0)
 		BUG("no pair, or no start");
 	memset(&h, 0, sizeof(h));
 	h.hdr.type = VGW_HELLO;
 	h.hdr.len = sizeof(h);
 	h.version = VGW_VERSION;
-	h.capset = VGPU_CAPSET_DRM;
+	h.capset = capset;
 	replies = maps = 0;
 	if (gfx_msg((const uint8_t *)&h, sizeof(h)) != 0)
 		BUG("HELLO refused");
@@ -263,9 +268,13 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		if (type == VGW_CTX_CREATE && (flags & F_CTX_ERR) &&
 		    ++nctx % 3 == 0)
 			vfake->ctx_err = EINVAL;
-		if (type == VGW_BLOB_CREATE && (flags & F_BLOB_ERR) &&
-		    ++nblob % 3 == 0)
-			vfake->blob_err = -ENOMEM;
+		if (type == VGW_BLOB_CREATE) {
+			nblob++;
+			if ((flags & F_BLOB_ERR) && nblob % 3 == 0)
+				vfake->blob_err = -ENOMEM;
+			if ((flags & F_OPAQUE) && nblob % 3 == 1)
+				vfake->vk_unsealable = 1;
+		}
 		if (type == VGW_MAP) {
 			memcpy(&m, buf, sizeof(m));
 			mapsize = m.size;

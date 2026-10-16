@@ -173,6 +173,10 @@ IRIS_SUBMIT = src/gallium/drivers/iris/i915/iris_kmd_backend.c
 ANV_PERSIST = src/intel/vulkan/i915/anv_device.c \
 	src/intel/vulkan/i915/anv_queue.c
 
+# And for anv's build id in a static binary (mesa.patch): without it anv
+# makes no physical device, and Venus's probe finds none.
+BUILD_ID = src/util/build_id.c
+
 # And for virglrenderer.patch, one line each: every commit it backports
 # from virglrenderer's main branch, then each change of its own
 # (doc/design-vmm-gfx.md, "virglrenderer.patch").  what:file:text, the
@@ -211,6 +215,7 @@ VIRGL_LINES = \
 	stream:src/venus/vkr_cs.c:dec->cur@=@dec->stream_copy; \
 	memfd:src/venus/vkr_renderer.c:fd_type@!=@VIRGL_RESOURCE_FD_SHM) \
 	memfd:src/venus/vkr_renderer.c:(!ctx@||@vkr_context_get_resource(ctx, \
+	dupid:src/venus/vkr_context.h:likely(entry@&&@entry->data@==@obj) \
 	visible:src/venus/vkr_renderer.h:VIRGL_EXPORT@bool^vkr_renderer_init( \
 	table:src/gallium/meson.build:sources:@[u_format_gen_h], \
 	loader:meson.build:No@Vulkan@loader:@vkr@compiles@against@its@own \
@@ -362,6 +367,9 @@ define LIB_BUILD
 			    "non-persistent context (mesa.patch lost" \
 			    "it?)" >&2; exit 1; }; \
 		done; \
+		grep -q '\.addr = addr,' $(SRC)/$(NAME)-$(VER)/$(BUILD_ID) || \
+		    { echo "agent: mesa: $(BUILD_ID) lacks the build id by" \
+		    "address (mesa.patch lost it?)" >&2; exit 1; }; \
 	fi
 	if [ $(NAME) = virglrenderer ]; then \
 		printf '%s\n' '$(VIRGL_LINES)' | tr ' ' '\n' | grep . | \

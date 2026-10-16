@@ -32,6 +32,9 @@ This tree's own:
   - a Venus command stream copied before it is decoded (VKR_CS_COPY_MAX);
   - vkr_renderer_import_resource takes a memfd; its arguments, and an
     id the context already holds, checked, not asserted;
+  - a vkr object whose id 795d2475 refused at its add, so not in the
+    table, freed alone at its removal, never the object the table holds
+    under that id;
   - vkr's API (vkr_renderer.h) as visible as virglrenderer's own, so a
     program that links the library with every other symbol hidden can
     call it;
@@ -743,7 +746,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
     return vkr_object_alloc(size, type, id);
  }
  
-@@ -201,11 +194,9 @@
+@@ -201,23 +194,24 @@
  vkr_context_add_object(struct vkr_context *ctx, struct vkr_object *obj)
  {
     assert(vkr_is_recognized_object_type(obj->type));
@@ -755,6 +758,24 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
 +   if (vkr_context_validate_object_id_locked(ctx, obj->id))
 +      _mesa_hash_table_insert(ctx->object_table, &obj->id, obj);
     mtx_unlock(&ctx->object_mutex);
+ }
+ 
+ static inline void
+ vkr_context_remove_object_locked(struct vkr_context *ctx, struct vkr_object *obj)
+ {
+-   assert(_mesa_hash_table_search(ctx->object_table, &obj->id));
+-
++   /* An object whose id the table refused at its add (a duplicate) is
++    * not in it: the entry of its id is another's, which stays.
++    */
+    struct hash_entry *entry = _mesa_hash_table_search(ctx->object_table, &obj->id);
+-   if (likely(entry)) {
++   if (likely(entry && entry->data == obj)) {
+       vkr_context_free_object(entry);
+       _mesa_hash_table_remove(ctx->object_table, entry);
++   } else {
++      free(obj);
+    }
  }
  
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venus/vkr_cs.c

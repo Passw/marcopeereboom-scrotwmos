@@ -42,6 +42,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -56,6 +57,7 @@
 #include <linux/seccomp.h>
 #include <linux/udmabuf.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -68,6 +70,7 @@
 #include <unistd.h>
 
 #include <virglrenderer.h>
+#include <vulkan/vulkan_core.h>
 
 #ifndef SO_PASSRIGHTS
 #define SO_PASSRIGHTS	83
@@ -113,6 +116,7 @@ static int		 vmm = -1;	/* the VMM's end */
 static int		 logfd = -1;	/* the server's stderr */
 static pid_t		 srv;
 static uint64_t		 seq;
+static uint32_t		 gpath = VGPU_CAPSET_DRM;	/* -G, as a capset */
 
 /* The fake as each case starts it. */
 static void
@@ -151,7 +155,7 @@ start(void (*pre)(void), int sndbuf)
 			_exit(126);
 		if (pre != NULL)
 			pre();
-		rv = gfx_serve(sv[1], VGPU_CAPSET_DRM, "t");
+		rv = gfx_serve(sv[1], gpath, "t");
 		_exit(rv);
 	}
 	(void)close(sv[1]);
@@ -323,8 +327,9 @@ hello(uint32_t capset, uint32_t *mode)
 	if (mode != NULL)
 		*mode = seccomp_mode();
 	return (n > 0 && fd == -1 && vgw_check((uint8_t *)&cap, (size_t)n) ==
-	    VGW_CAPSET && cap.c.id == VGPU_CAPSET_DRM && cap.c.size == 160 &&
-	    ((uint32_t *)cap.b)[4] == 3);
+	    VGW_CAPSET && cap.c.id == capset && cap.c.size == 160 &&
+	    (capset == VGPU_CAPSET_DRM ? ((uint32_t *)cap.b)[4] == 3 :
+	    ((uint32_t *)cap.b)[0] == 1));
 }
 
 static uint32_t
@@ -533,6 +538,9 @@ test_order(void)
 	CHECK(call_is(i, VF_DETACH, H0, 7) && call_is(i + 1, VF_UNREF, 7, 0) &&
 	    call_is(i + 2, VF_CTX_DESTROY, H0, 0) && vf->ncalls == i + 3,
 	    "CTX_RES detach, RES_UNREF, CTX_DESTROY; nothing else");
+	CHECK(calls_of(0, VF_VK_INSTANCE) == 0 && calls_of(0, VKR_INIT) == 0 &&
+	    calls_of(0, VKR_CTX_CREATE) == 0,
+	    "native context never starts vkr nor makes an anv instance");
 	CHECK(ended(stop(), 0) && strstr(log_text(),
 	    "ended: the VMM hung up") != NULL,
 	    "the VMM hangs up: it ends 0, and says so");
@@ -1023,6 +1031,268 @@ test_map(void)
 	(void)close(mfd);
 }
 
+/* The descriptors the server holds now: /proc's count of them. */
+static int
+srv_fds(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[64];
+	int		 n = 0;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/fd", (int)srv);
+	if ((d = opendir(p)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL)
+		n += de->d_name[0] != '.';
+	(void)closedir(d);
+	return (n);
+}
+
+/* The calls since from of what, with a and b. */
+static uint32_t
+calls_with(uint32_t from, uint32_t what, uint32_t a, uint32_t b)
+{
+	uint32_t	i, n = 0;
+
+	for (i = from; i < vf->ncalls; i++)
+		n += call_is(i, what, a, b);
+	return (n);
+}
+
+/*
+ * Venus on the fake vkr (the Tests table's row 3): every message to its
+ * vkr call; vkr's memfd sealed by vmm-gfx before the reply, one that will
+ * take no seal refused; the creating context's attach and detach make no
+ * call, another's do; a second import of an id there refused by vkr,
+ * its copy of the descriptor closed.
+ */
+static void
+test_venus(void)
+{
+	struct vgw_map_reply	mr;
+	uint8_t			cmd[16] = "venus-commands!";
+	uint32_t		mode = 0, i;
+	int			fd, seals, before;
+
+	printf("--- Venus: every message to its vkr call ---\n");
+	fake_reset();
+	gpath = VGPU_CAPSET_VENUS;
+	if (start(NULL, 0) != 0) {
+		gpath = VGPU_CAPSET_DRM;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	gpath = VGPU_CAPSET_DRM;
+	CHECK(hello(VGPU_CAPSET_VENUS, &mode) && mode == 2,
+	    "HELLO: vkr's capset, the list in when it comes");
+	CHECK(call_is(0, VF_VK_INSTANCE, VK_API_VERSION_1_1, 0) &&
+	    call_is(1, VKR_INIT, VKR_RENDERER_THREAD_SYNC |
+	    VKR_RENDERER_ASYNC_FENCE_CB, 0) && calls_of(0, VF_INIT) == 0,
+	    "HELLO: anv probed, then vkr started as the render server starts "
+	    "it; no virglrenderer");
+	CHECK(ctx_create(H0, VGPU_CAPSET_VENUS, "vn") == VGPU_RESP_OK_NODATA &&
+	    ctx_create(H1, VGPU_CAPSET_VENUS, "v2") == VGPU_RESP_OK_NODATA &&
+	    call_is(2, VKR_CTX_CREATE, H0, VGPU_CAPSET_VENUS) &&
+	    call_is(3, VKR_CTX_CREATE, H1, VGPU_CAPSET_VENUS),
+	    "CTX_CREATE: vkr's context, the handle its id");
+	CHECK(ctx_create(H2, VGPU_CAPSET_DRM, "x") ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && vf->ncalls == 4,
+	    "CTX_CREATE of native context's capset: refused, no call");
+
+	CHECK(blob_create(H0, 7, 0, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_OK_NODATA && call_is(4, VKR_CREATE, 7, H0) &&
+	    vf->call[4].d == 0 && vf->call[4].e == 8192,
+	    "BLOB_CREATE: vkr makes it in its context");
+	CHECK(map(7, 8192, &mr, &fd) && mr.code == VGPU_RESP_OK_NODATA &&
+	    mr.cache == VGW_CACHE_CACHED && mr.size == 8192 && fd >= 0,
+	    "MAP: a copy of vkr's descriptor, cached");
+	seals = fd >= 0 ? fcntl(fd, F_GET_SEALS) : 0;
+	CHECK(fd >= 0 && (seals & (F_SEAL_SEAL | F_SEAL_SHRINK |
+	    F_SEAL_GROW)) == (F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW),
+	    "vkr's memfd: sealed by vmm-gfx (F_GET_SEALS: seal, shrink, grow)");
+	if (fd >= 0)
+		(void)close(fd);
+	vf->vk_unsealable = 1;
+	i = vf->ncalls;
+	CHECK(blob_create(H0, 8, 0, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_ERR_UNSPEC && call_is(i, VKR_CREATE, 8, H0) &&
+	    call_is(i + 1, VKR_DESTROY, H0, 8),
+	    "a memfd that takes no seal: BLOB_CREATE refused, vkr's blob "
+	    "destroyed again");
+
+	i = vf->ncalls;
+	before = srv_fds();
+	ctx_res(H0, 7, 1);
+	ctx_res(H1, 7, 1);
+	CHECK(sync_point() && vf->ncalls == i + 1 && call_is(i, VKR_IMPORT,
+	    H1, 7) && vf->call[i].c == VIRGL_RESOURCE_FD_SHM &&
+	    vf->call[i].e == 8192 && srv_fds() == before,
+	    "attach: none in the creating context, an import of the memfd "
+	    "in another, which vkr only maps: its copy closed");
+	ctx_res(H1, 7, 1);
+	CHECK(sync_point() && call_is(i + 1, VKR_IMPORT, H1, 7) &&
+	    srv_fds() == before,
+	    "a second import of the id there: refused by vkr, its copy "
+	    "closed");
+	i = vf->ncalls;
+	ctx_res(H0, 7, 0);
+	ctx_res(H1, 7, 0);
+	CHECK(sync_point() && vf->ncalls == i + 1 &&
+	    call_is(i, VKR_DESTROY, H1, 7),
+	    "detach: none in the creating context, vkr's record gone in the "
+	    "other");
+
+	i = vf->ncalls;
+	piece(H0, sizeof(cmd), 0, cmd, sizeof(cmd));
+	fence(H0, 0, 5);
+	CHECK(signaled(H0, 0, 5), "FENCE on the CPU ring: retired by vkr");
+	CHECK(call_is(i, VKR_SUBMIT, H0, sizeof(cmd)) &&
+	    vf->call[i].c == 0 && vf->call[i].sum == fnv(cmd, sizeof(cmd)) &&
+	    call_is(i + 1, VKR_FENCE, H0,
+	    VIRGL_RENDERER_FENCE_FLAG_MERGEABLE) && vf->call[i + 1].c == 0 &&
+	    vf->call[i + 1].d == 5,
+	    "SUBMIT: its bytes whole to vkr; FENCE: MERGEABLE, its ring");
+
+	i = vf->ncalls;
+	before = srv_fds();
+	res_unref(7);
+	ctx_destroy(H1);
+	ctx_destroy(H0);
+	CHECK(sync_point() && calls_with(i, VKR_DESTROY, H0, 7) == 1 &&
+	    calls_with(i, VKR_DESTROY, H1, 7) == 1 &&
+	    calls_with(i, VKR_CTX_DESTROY, H1, 0) == 1 &&
+	    calls_with(i, VKR_CTX_DESTROY, H0, 0) == 1 &&
+	    srv_fds() == before - 1,
+	    "RES_UNREF: destroyed in each live context, the descriptor "
+	    "closed; CTX_DESTROY: vkr's");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "1 imports failed") !=
+	    NULL, "it ends 0; the refused import counted");
+	(void)close(logfd);
+}
+
+/* The descriptor limit the server's child starts with: low, raised. */
+static void
+low_nofile(void)
+{
+	struct rlimit	rl;
+
+	rl.rlim_cur = 64;
+	rl.rlim_max = GFX_FD_SLACK + 40;
+	if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+		_exit(125);
+}
+
+/*
+ * Venus's descriptors: a hard limit 40 past GFX_FD_SLACK, the soft one
+ * below it.  vmm-gfx raises the soft one; 20 dma-buf blobs fill the 40,
+ * one vmm-gfx keeps and the copy vkr keeps of each; the next
+ * BLOB_CREATE is ERR_OUT_OF_MEMORY with no call, and a MAP still gets
+ * its descriptor.  An import into another context is one more; past the
+ * 40 it is refused with no call, a detach or the context's end gives
+ * its room back.
+ */
+static void
+test_venus_fds(void)
+{
+	struct vgw_map_reply	mr;
+	uint32_t		id, bad = 0, i;
+	int			fd, base;
+
+	printf("--- Venus: the descriptors its blobs hold ---\n");
+	fake_reset();
+	vf->vk_dmabuf = 1;
+	gpath = VGPU_CAPSET_VENUS;
+	if (start(low_nofile, 0) != 0) {
+		gpath = VGPU_CAPSET_DRM;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	gpath = VGPU_CAPSET_DRM;
+	CHECK(hello(VGPU_CAPSET_VENUS, NULL) &&
+	    ctx_create(H0, VGPU_CAPSET_VENUS, "a") == VGPU_RESP_OK_NODATA &&
+	    ctx_create(H1, VGPU_CAPSET_VENUS, "b") == VGPU_RESP_OK_NODATA,
+	    "a soft limit at 64: raised to the hard one, HELLO answered");
+	base = srv_fds();
+	for (id = 1; id <= 20; id++)
+		if (blob_create(H0, id, 0, 8192, VGPU_BLOB_FLAG_MAPPABLE) !=
+		    VGPU_RESP_OK_NODATA)
+			bad++;
+	CHECK(bad == 0 && srv_fds() == base + 40,
+	    "20 dma-buf blobs: 40 descriptors, one kept and vkr's copy each");
+	i = vf->ncalls;
+	CHECK(blob_create(H0, id, 0, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_ERR_OUT_OF_MEMORY && vf->ncalls == i,
+	    "the next BLOB_CREATE: ERR_OUT_OF_MEMORY, no call to vkr");
+	CHECK(map(1, 8192, &mr, &fd) && mr.code == VGPU_RESP_OK_NODATA &&
+	    fd >= 0, "MAP at the bound: its descriptor sent");
+	if (fd >= 0)
+		(void)close(fd);
+	res_unref(1);
+	(void)sync_point();
+	i = vf->ncalls;
+	ctx_res(H1, 2, 1);
+	ctx_res(H1, 3, 1);
+	ctx_res(H1, 4, 1);
+	CHECK(sync_point() && calls_of(i, VKR_IMPORT) == 2 &&
+	    call_is(i, VKR_IMPORT, H1, 2) &&
+	    call_is(i + 1, VKR_IMPORT, H1, 3) &&
+	    srv_fds() == base + 40,
+	    "one blob gone: two imports kept by vkr, the third refused, no "
+	    "call");
+	ctx_res(H1, 2, 0);
+	ctx_res(H1, 4, 1);
+	CHECK(sync_point() && call_is(vf->ncalls - 1, VKR_IMPORT, H1, 4) &&
+	    srv_fds() == base + 40, "a detach: its room for the next import");
+	ctx_destroy(H1);
+	i = vf->ncalls;
+	CHECK(blob_create(H0, id, 0, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_OK_NODATA && blob_create(H0, id + 1, 0, 8192,
+	    VGPU_BLOB_FLAG_MAPPABLE) == VGPU_RESP_ERR_OUT_OF_MEMORY &&
+	    srv_fds() == base + 40,
+	    "the importing context ended: room for one blob, not two");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "1 imports failed") !=
+	    NULL, "it ends 0; the refused import counted");
+	(void)close(logfd);
+}
+
+/* Venus's probe: no anv device, or one on another node, ends it. */
+static void
+test_venus_probe(void)
+{
+	printf("--- Venus's probe ---\n");
+	gpath = VGPU_CAPSET_VENUS;
+	fake_reset();
+	vf->vk_nodev = 1;
+	if (start(NULL, 0) == 0) {
+		CHECK(!hello(VGPU_CAPSET_VENUS, NULL) && ended(stop(), 1) &&
+		    strstr(log_text(), "anv found 0 devices") != NULL &&
+		    calls_of(0, VKR_INIT) == 0,
+		    "anv finds no device: no CAPSET, vkr never started");
+		(void)close(logfd);
+	}
+	fake_reset();
+	vf->vk_other = 1;
+	if (start(NULL, 0) == 0) {
+		CHECK(!hello(VGPU_CAPSET_VENUS, NULL) && ended(stop(), 1) &&
+		    strstr(log_text(), "none on the render node 1:3") !=
+		    NULL && calls_of(0, VKR_INIT) == 0,
+		    "anv's one device on another node: no CAPSET");
+		(void)close(logfd);
+	}
+	fake_reset();
+	vf->lmem = 1;
+	if (start(NULL, 0) == 0) {
+		CHECK(!hello(VGPU_CAPSET_VENUS, NULL) && ended(stop(), 1) &&
+		    vf->ncalls == 0,
+		    "a GPU with LMEM: refused before anv is asked");
+		(void)close(logfd);
+	}
+	gpath = VGPU_CAPSET_DRM;
+}
+
 /* A descriptor sent to vmm-gfx's end fails at the sender. */
 static void
 test_rights(void)
@@ -1139,7 +1409,7 @@ off_list_thread(void *arg)
 
 /* A child under the list makes one call: how it ended. */
 static int
-under_list(uint64_t ioc, int thread)
+under_list(uint64_t ioc, int thread, uint32_t capset)
 {
 	pthread_t	t;
 	pid_t		pid;
@@ -1153,7 +1423,7 @@ under_list(uint64_t ioc, int thread)
 		if (thread && pthread_create(&t, NULL, off_list_thread,
 		    NULL) != 0)
 			_exit(124);
-		if (gfx_seccomp_install(VGPU_CAPSET_DRM) != 0)
+		if (gfx_seccomp_install(capset) != 0)
 			_exit(125);
 		if (thread) {
 			(void)write(waker[1], &b, 1);
@@ -1203,16 +1473,22 @@ test_list(void)
 	(void)name;
 	(void)i;
 #else
-	CHECK(killed(under_list(0, 0)),
+	CHECK(killed(under_list(0, 0, VGPU_CAPSET_DRM)),
 	    "a call off the list kills the process");
-	CHECK(killed(under_list(0, 1)),
+	CHECK(killed(under_list(0, 1, VGPU_CAPSET_DRM)),
 	    "a call off the list from another thread kills the process");
+	CHECK(killed(under_list(0, 0, VGPU_CAPSET_VENUS)),
+	    "Venus's list: a call off it kills the process");
 	for (i = 0; i < sizeof(never) / sizeof(never[0]); i++) {
-		(void)snprintf(name, sizeof(name), "%s: kills, never listed",
-		    never[i].name);
-		CHECK(killed(under_list(GFX_IOC(never[i].req), 0)), name);
+		(void)snprintf(name, sizeof(name), "%s: kills, never listed "
+		    "on either path", never[i].name);
+		CHECK(killed(under_list(GFX_IOC(never[i].req), 0,
+		    VGPU_CAPSET_DRM)) &&
+		    killed(under_list(GFX_IOC(never[i].req), 0,
+		    VGPU_CAPSET_VENUS)), name);
 	}
-	CHECK(ended(under_list(GFX_IOC(DRM_IOCTL_GEM_CLOSE), 0), 0),
+	CHECK(ended(under_list(GFX_IOC(DRM_IOCTL_GEM_CLOSE), 0,
+	    VGPU_CAPSET_DRM), 0),
 	    "a listed ioctl, as musl passes it: let through (EBADF)");
 #endif
 }
@@ -1239,6 +1515,9 @@ main(void)
 	test_bounds();
 	test_storm();
 	test_map();
+	test_venus();
+	test_venus_fds();
+	test_venus_probe();
 	test_rights();
 	test_probe();
 	test_list_first();

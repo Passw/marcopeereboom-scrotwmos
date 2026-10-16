@@ -30,6 +30,10 @@ override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/vmm-gfx
 DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
 L =		$(DOM0_PREFIX)/lib
+# The Vulkan headers of the Mesa that anv is built from: the probe (gfx.c)
+# calls anv through them.  Mesa installs none.
+MESA_VER :=	$(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
+MESA_INC =	$(BUILDDIR)/dom0/src/mesa-$(MESA_VER)/include
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 
@@ -37,7 +41,7 @@ CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
 		-Wwrite-strings -ffunction-sections -fdata-sections -fPIE \
 		-g -fno-omit-frame-pointer -D_GNU_SOURCE \
-		$(shell $(DOM0_PKG) --cflags virglrenderer)
+		$(shell $(DOM0_PKG) --cflags virglrenderer) -I$(MESA_INC)
 
 SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c
 OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
@@ -89,7 +93,9 @@ GFX_API =	virgl_renderer_init virgl_renderer_context_create_with_flags \
 		virgl_renderer_context_destroy vkr_get_capset \
 		vkr_renderer_init vkr_renderer_create_context \
 		vkr_renderer_submit_cmd vkr_renderer_destroy_context \
-		vkr_renderer_fini
+		vkr_renderer_submit_fence vkr_renderer_create_resource \
+		vkr_renderer_import_resource vkr_renderer_destroy_resource \
+		vk_icdGetInstanceProcAddr
 GFX_LDFLAGS =	-static-pie -Wl,--gc-sections \
 		$(foreach s,$(GFX_API),-Wl,--require-defined=$(s))
 
@@ -97,8 +103,8 @@ all: static
 static: $(BIN)
 
 # test_vgfx_hw (regress/), static beside vmm-gfx with the same
-# virglrenderer, for the GPU's own tests (the top Makefile's check-gfx).
-# vkr is linked but never started: no anv.
+# virglrenderer and anv, for the GPU's own tests (the top Makefile's
+# check-gfx): it runs anv itself under Venus's list.
 TEST =		$(B)/test_vgfx_hw
 test: $(TEST)
 
@@ -107,9 +113,9 @@ $(B)/test_vgfx_hw.o: ../../regress/test_vgfx_hw.c | $(B)
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_node.o $(B)/seccomp_gfx.o \
 		$(B)/seccomp.o
-$(TEST): $(TEST_OBJS) $(B)/virglrenderer.o $(GFX_ARCHIVES) | $(B)
+$(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
-	    $(B)/virglrenderer.o $(GFX_ARCHIVES) -lstdc++ \
+	    $(PARTS) $(GFX_ARCHIVES) -lstdc++ \
 	    -lm -lpthread -Wl,-z,stack-size=$(GFX_THREAD_STACK)
 
 $(B):

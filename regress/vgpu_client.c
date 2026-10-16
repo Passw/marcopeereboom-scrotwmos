@@ -47,8 +47,17 @@
  *
  *	vgpu_client: nctx shared page made, 70 requests fenced, map refused
  *
+ * On Venus's path (the device lists capset 4 alone) it is the other way
+ * round: DRM refused, a Venus context made, and its ring blob, Venus's
+ * first commands on it fenced, and its map refused:
+ *
+ *	vgpu_client: 3d capset 6 EINVAL, capset 4 context made
+ *	vgpu_client: venus ring blob made, its commands fenced, map refused
+ *
  * Bare ioctls, no libdrm: it is static and alone in its initramfs.
  */
+
+#include "regress/vn_cs.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -397,25 +406,105 @@ requests(int fd)
 }
 
 /*
- * A 3D path: Venus refused by the guest's own kernel, then a context of
- * DRM made, its CTX_CREATE sent to the device before the ioctl returns,
- * and its requests.
+ * Venus's first commands (vn_cs.h): a reply stream and a ring on the
+ * ring blob, as the driver's first; then the ring destroyed, and a reply
+ * stream on a blob the context lacks, which vkr refuses: vmm-gfx counts
+ * that one failed submit, which proves vkr took the ones before it.
+ */
+#define VC_RING		(64 * 1024)	/* the ring blob */
+
+static struct vn_cs	vn;
+
+/* What was encoded, one EXECBUFFER; its fence's descriptor, or -1. */
+static int
+vn_exec(int fd, int fenced)
+{
+	struct drm_virtgpu_execbuffer	eb;
+
+	memset(&eb, 0, sizeof(eb));
+	eb.flags = fenced ? VIRTGPU_EXECBUF_FENCE_FD_OUT : 0;
+	eb.size = (uint32_t)vn.len;
+	eb.command = (uintptr_t)vn.b;
+	eb.fence_fd = -1;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb) != 0)
+		fail("EXECBUFFER of Venus's commands");
+	vn.len = 0;
+	return (eb.fence_fd);
+}
+
+/*
+ * Venus: its ring blob (a blob of id 0, only MAPPABLE, which vkr makes a
+ * memfd), a reply stream and a ring on it, the ring ended, a command vkr
+ * refuses, fenced.  Then the blob mapped: RESOURCE_MAP_BLOB, which the
+ * device refuses until its VMM maps blobs.
+ */
+static void
+venus(int fd)
+{
+	struct drm_virtgpu_resource_create_blob	cb;
+	struct drm_virtgpu_map			m;
+	struct pollfd				pfd;
+	void					*p;
+
+	memset(&cb, 0, sizeof(cb));
+	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	cb.blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
+	cb.size = VC_RING;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &cb) != 0)
+		fail("RESOURCE_CREATE_BLOB of the ring");
+	vn_set_reply(&vn, cb.res_handle, VC_RING);
+	vn_create_ring(&vn, cb.res_handle, VC_RING);
+	(void)vn_exec(fd, 0);
+	vn_destroy_ring(&vn);
+	vn_set_reply(&vn, cb.res_handle + 1000, VC_RING);
+	pfd.fd = vn_exec(fd, 1);
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+		fail("the commands' fence");
+	memset(&m, 0, sizeof(m));
+	m.handle = cb.bo_handle;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_MAP, &m) != 0)
+		fail("MAP of the ring blob");
+	p = mmap(NULL, VC_RING, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+	    (off_t)m.offset);
+	printf("vgpu_client: venus ring blob made, its commands fenced, map "
+	    "%s\n", p == MAP_FAILED ? "refused" : "made");
+}
+
+/*
+ * A 3D path: the capset the device does not list refused by the guest's
+ * own kernel, the one it lists made a context, its CTX_CREATE sent to the
+ * device before the ioctl returns, and its requests: native context's or
+ * Venus's.
  */
 static void
 contexts(int fd)
 {
+	int	fd2;
+
 	if (ctx_init(fd, VC_VENUS) == 0) {
-		errno = 0;
-		fail("CONTEXT_INIT of Venus: made, not refused");
+		/* The device lists Venus: DRM, on a file of its own, not. */
+		fd2 = open_card();
+		if (ctx_init(fd2, VC_DRM) == 0) {
+			errno = 0;
+			fail("CONTEXT_INIT of DRM: made, not refused");
+		}
+		if (errno != EINVAL)
+			fail("CONTEXT_INIT of DRM: not EINVAL");
+		printf("vgpu_client: 3d capset %d EINVAL, capset %d context "
+		    "made\n", VC_DRM, VC_VENUS);
+		fflush(stdout);
+		venus(fd);
+	} else {
+		if (errno != EINVAL)
+			fail("CONTEXT_INIT of Venus: not EINVAL");
+		if (ctx_init(fd, VC_DRM) != 0)
+			fail("CONTEXT_INIT of DRM");
+		printf("vgpu_client: 3d capset %d EINVAL, capset %d context "
+		    "made\n", VC_VENUS, VC_DRM);
+		fflush(stdout);
+		requests(fd);
 	}
-	if (errno != EINVAL)
-		fail("CONTEXT_INIT of Venus: not EINVAL");
-	if (ctx_init(fd, VC_DRM) != 0)
-		fail("CONTEXT_INIT of DRM");
-	printf("vgpu_client: 3d capset %d EINVAL, capset %d context made\n",
-	    VC_VENUS, VC_DRM);
-	fflush(stdout);
-	requests(fd);
 	fflush(stdout);
 	sync();
 	(void)reboot(RB_POWER_OFF);

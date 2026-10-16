@@ -65,16 +65,24 @@
 #      refused by the VMM, which maps no blob yet; and vmm-gfx ends 0
 #      when the VMM hangs up, nothing refused and no call off its list.
 #      Else said and skipped.  5's client does the same on the fake.
+#   8. The same with -G venus (doc/design-vmm-gfx.md): the driver
+#      sees Venus's capset alone; the client's Venus context made, DRM
+#      refused; its ring blob made (a memfd vkr makes, sealed by
+#      vmm-gfx), a reply stream and a ring on it, the ring ended, and a
+#      command naming a blob the context lacks, fenced; the map refused
+#      by the VMM, which maps no blob yet; vmm-gfx's last line counts
+#      that one failed command alone, and it ends 0, no call off Venus's
+#      list.  Else said and skipped, as 7.
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
-# needs qemu-system-x86_64 and skips its 4 asserts without it; 7 needs
-# vmm-gfx (make musl-dom0), an Intel display GPU on i915, and unshare.
+# needs qemu-system-x86_64 and skips its 4 asserts without it; 7 and 8
+# need vmm-gfx (make musl-dom0), an Intel display GPU on i915, and unshare.
 #
 # usage: test_vm_gpu.sh [vmm-gfx]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=39
+PLAN=46
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -82,6 +90,7 @@ CLIENT="$ROOT/build/regress/vgpu_client"
 VGFX="$ROOT/build/regress/vgfx_fake"
 GFX=${1:-}
 NCTX="vgpu_client: nctx shared page made, 70 requests fenced, map refused"
+VENUS="vgpu_client: venus ring blob made, its commands fenced, map refused"
 COLOR=0x00336699
 NPX=$((640 * 480))
 
@@ -240,15 +249,17 @@ for d in /sys/class/drm/renderD*; do
 	break
 done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
-	skip_note "no vmm-gfx given (make musl-dom0)" 7
+	skip_note "no vmm-gfx given (make musl-dom0)" 14
 elif [ -z "$NODE" ]; then
-	skip_note "no Intel display GPU on i915 here" 7
+	skip_note "no Intel display GPU on i915 here" 14
 elif ! command -v unshare > /dev/null 2>&1 ||
     ! unshare -Urm true 2> /dev/null; then
-	skip_note "no user namespace for vmm-gfx's root" 7
+	skip_note "no user namespace for vmm-gfx's root" 14
 else
 	# Its root: the render node alone in /dev/dri, bound through a
-	# file of the work directory, in its own mount namespace only.
+	# file of the work directory, in its own mount namespace only; and
+	# no /proc, as the monitor's root for it has none (anv reads
+	# i915's perf_stream_paranoid there, and takes another path).
 	: > "$WORK/node"
 	cat > "$WORK/gfx.sh" <<-EOF
 		set -e
@@ -257,6 +268,7 @@ else
 		mount -t tmpfs none /dev/dri
 		: > "$NODE"
 		mount --bind "$WORK/node" "$NODE"
+		mount -t tmpfs -o ro none /proc
 		exec "$GFX" -G nctx -R 3 -n vmtest
 	EOF
 	timeout 120 "$VGFX" -g "unshare -Urm sh $WORK/gfx.sh" -R 9 "$WIRE" -P \
@@ -280,6 +292,31 @@ else
 	    "vmm-gfx: it exits 0, no call off its list"
 	has "$WORK/gfx.log" "WIRE VMM EXIT 0" \
 	    "vmm-gfx: the guest powered off clean"
+
+	# 8. The same on Venus.
+	sed 's/-G nctx/-G venus/' "$WORK/gfx.sh" > "$WORK/venus.sh"
+	timeout 120 "$VGFX" -g "unshare -Urm sh $WORK/venus.sh" -R 9 \
+	    "$WIRE" -P -G venus -R 9 -k 8 -K "$KSUM" -i 7 -I "$ISUM" -t 60 \
+	    8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
+	    > "$WORK/venus.log" 2>&1
+	tr -d '\r' < "$WORK/venus.log" > "$WORK/venus.log.t" &&
+	    mv "$WORK/venus.log.t" "$WORK/venus.log"
+	has "$WORK/venus.log" "[drm] cap set 0: id 4," \
+	    "vmm-gfx, Venus: the driver sees Venus's capset"
+	has "$WORK/venus.log" \
+	    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
+	    "vmm-gfx, Venus: DRM refused, the client's Venus context made"
+	has "$WORK/venus.log" "$VENUS" \
+	    "vmm-gfx, Venus: the ring blob, its commands fenced, map refused"
+	has "$WORK/venus.log" "vmm-gfx vmtest: ended: the VMM hung up" \
+	    "vmm-gfx, Venus: it ends when the VMM hangs up"
+	has "$WORK/venus.log" \
+	    "1 submits failed, 0 fences failed, 0 maps, 0 imports failed" \
+	    "vmm-gfx, Venus: vkr took all but the command naming no blob"
+	has "$WORK/venus.log" "VGFX GFX EXIT 0" \
+	    "vmm-gfx, Venus: it exits 0, no call off its list"
+	has "$WORK/venus.log" "WIRE VMM EXIT 0" \
+	    "vmm-gfx, Venus: the guest powered off clean"
 fi
 
 tally_done

@@ -19,7 +19,7 @@
  * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
  * path, one process a VM, in a jail of its own.
  *
- *	vmm-gfx -G nctx -R fd -n name
+ *	vmm-gfx -G nctx|venus -R fd -n name
  *
  * -G is the one path, the word the VMM gets; -R the socket to the VMM,
  * a connected SOCK_SEQPACKET end that takes no descriptor; -n the
@@ -29,13 +29,14 @@
  *
  * anv is found without a Vulkan loader: vkr asks for
  * vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
- * without vulkan-dload), and that is anv's own vk_icdGetInstanceProcAddr.
+ * without vulkan-dload), and that is anv's own vk_icdGetInstanceProcAddr;
+ * gfx.c's Venus probe calls it too.
  */
 
 #include "bin/vmm-gfx/gfx.h"
 #include "lib/libsession/net_switch.h"	/* net_sock_ok */
 #include "lib/libsession/session.h"	/* session_name_valid */
-#include "vmm/virtio_mmio.h"		/* VGPU_CAPSET_DRM */
+#include "vmm/virtio_mmio.h"		/* VGPU_CAPSET_* */
 
 #include <sys/prctl.h>
 
@@ -46,16 +47,13 @@
 #include <string.h>
 #include <unistd.h>
 
-#define USAGE	"usage: vmm-gfx -G nctx -R fd -n name"
+#include <vulkan/vulkan_core.h>
+#include <vulkan/vk_icd.h>
 
-/* PFN_vkVoidFunction, as vulkan_core.h has it; VkInstance is a pointer. */
-typedef void	(*vmm_gfx_vkfn)(void);
+#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd -n name"
 
-vmm_gfx_vkfn	vk_icdGetInstanceProcAddr(void *, const char *);
-vmm_gfx_vkfn	vkGetInstanceProcAddr(void *, const char *);
-
-vmm_gfx_vkfn
-vkGetInstanceProcAddr(void *instance, const char *name)
+PFN_vkVoidFunction
+vkGetInstanceProcAddr(VkInstance instance, const char *name)
 {
 	return (vk_icdGetInstanceProcAddr(instance, name));
 }
@@ -66,6 +64,7 @@ main(int argc, char **argv)
 	const char	*name = NULL, *path = NULL;
 	char		*end;
 	long		 v;
+	uint32_t	 capset;
 	int		 ch, fd = -1;
 
 	while ((ch = getopt(argc, argv, "G:R:n:")) != -1) {
@@ -93,14 +92,18 @@ main(int argc, char **argv)
 		errx(1, USAGE);
 	if (!session_name_valid(name))
 		errx(1, "-n: not a session's name; %s", USAGE);
-	/* Venus is the next path served; none other is a 3D path. */
-	if (strcmp(path, "nctx") != 0)
-		errx(1, "-G %s: this vmm-gfx serves nctx; %s", path, USAGE);
+	/* The two 3D paths, by the word the VMM gets for each. */
+	if (strcmp(path, "nctx") == 0)
+		capset = VGPU_CAPSET_DRM;
+	else if (strcmp(path, "venus") == 0)
+		capset = VGPU_CAPSET_VENUS;
+	else
+		errx(1, "-G %s: not a 3D path; %s", path, USAGE);
 	/* Its end takes no descriptor: none can come from the VMM. */
 	if (!net_sock_ok(fd, 0))
 		errx(1, "-R %d: not a connected SOCK_SEQPACKET end that takes "
 		    "no descriptor", fd);
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(1, "PR_SET_DUMPABLE");
-	return (gfx_serve(fd, VGPU_CAPSET_DRM, name));
+	return (gfx_serve(fd, capset, name));
 }
