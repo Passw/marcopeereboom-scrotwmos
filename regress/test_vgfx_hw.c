@@ -51,7 +51,7 @@
  */
 
 #include "bin/vmm-gfx/gfx.h"
-#include "lib/libsession/sysfs.h"
+#include "regress/gfx_hw.h"
 #include "regress/vn_cs.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"
@@ -200,123 +200,6 @@ now_ms(void)
 	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
 }
 
-/* The render node whose driver is i915, and its device id; -1 none. */
-static int
-find_i915(void)
-{
-	struct dirent	*de;
-	DIR		*d;
-	char		 p[512], l[512];
-	FILE		*f;
-	ssize_t		 n;
-	unsigned int	 id;
-
-	if ((d = opendir("/sys/class/drm")) == NULL)
-		return (-1);
-	while ((de = readdir(d)) != NULL) {
-		if (strncmp(de->d_name, "renderD", 7) != 0)
-			continue;
-		(void)snprintf(p, sizeof(p), "/sys/class/drm/%s/device/driver",
-		    de->d_name);
-		if ((n = readlink(p, l, sizeof(l) - 1)) <= 0)
-			continue;
-		l[n] = '\0';
-		if (strcmp(strrchr(l, '/') != NULL ? strrchr(l, '/') + 1 : l,
-		    "i915") != 0)
-			continue;
-		(void)snprintf(p, sizeof(p), "/sys/class/drm/%s/device/device",
-		    de->d_name);
-		if ((f = fopen(p, "r")) == NULL)
-			continue;
-		if (fscanf(f, "%x", &id) == 1) {
-			device_id = id;
-			(void)snprintf(node, sizeof(node), "/dev/dri/%s",
-			    de->d_name);
-		}
-		(void)fclose(f);
-		if (node[0] != '\0')
-			break;
-	}
-	(void)closedir(d);
-	return (node[0] != '\0' ? 0 : -1);
-}
-
-static int
-write_file(const char *path, const char *s)
-{
-	int	fd, ok;
-
-	if ((fd = open(path, O_WRONLY | O_CLOEXEC)) == -1)
-		return (-1);
-	ok = write(fd, s, strlen(s)) == (ssize_t)strlen(s);
-	(void)close(fd);
-	return (ok ? 0 : -1);
-}
-
-/*
- * A user and mount namespace whose /dev/dri holds the i915 node alone,
- * or, with both, every render node of the host's.  As the monitor's
- * root for vmm-gfx is: its uid not 0 (this user's own, mapped to
- * itself), no /proc (an empty tmpfs over it), and, with the node alone,
- * at /sys the subset of sysfs the monitor gives it (sys_gfx_subset),
- * read-only, so anv and virglrenderer find the GPU through that alone.
- * Nothing of it reaches the host's mounts.
- */
-static int
-ns_root(int all)
-{
-	char	map[64], err[256];
-	uid_t	uid = getuid();
-	gid_t	gid = getgid();
-	int	fd, minor;
-
-	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
-		return (-1);
-	(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)uid,
-	    (unsigned)uid);
-	if (write_file("/proc/self/setgroups", "deny") != 0 ||
-	    write_file("/proc/self/uid_map", map) != 0)
-		return (-1);
-	(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)gid,
-	    (unsigned)gid);
-	if (write_file("/proc/self/gid_map", map) != 0 ||
-	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
-		return (-1);
-	if (!all) {
-		if (mount("none", "/tmp", "tmpfs", 0, NULL) != 0 ||
-		    (fd = open("/tmp/node", O_CREAT | O_WRONLY | O_CLOEXEC,
-		    0600)) == -1)
-			return (-1);
-		(void)close(fd);
-		if (mount(node, "/tmp/node", NULL, MS_BIND, NULL) != 0 ||
-		    mount("none", "/dev/dri", "tmpfs", 0, NULL) != 0 ||
-		    (fd = open(node, O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) ==
-		    -1)
-			return (-1);
-		(void)close(fd);
-		if (mount("/tmp/node", node, NULL, MS_BIND, NULL) != 0)
-			return (-1);
-		/* The subset, made under /tmp from the host's /sys, moved. */
-		minor = atoi(node + strlen("/dev/dri/renderD"));
-		if (mkdir("/tmp/sys", 0755) != 0 ||
-		    mount("none", "/tmp/sys", "tmpfs", 0, NULL) != 0 ||
-		    (fd = open("/tmp/sys", O_RDONLY | O_DIRECTORY |
-		    O_CLOEXEC)) == -1)
-			return (-1);
-		if (sys_gfx_subset("/sys", minor, fd, err, sizeof(err)) != 0) {
-			fprintf(stderr, "test_vgfx_hw: %s\n", err);
-			(void)close(fd);
-			return (-1);
-		}
-		(void)close(fd);
-		if (mount("/tmp/sys", "/sys", NULL, MS_MOVE, NULL) != 0 ||
-		    mount(NULL, "/sys", NULL, MS_REMOUNT | MS_RDONLY, NULL) !=
-		    0)
-			return (-1);
-	}
-	return (mount("none", "/proc", "tmpfs", MS_RDONLY, NULL));
-}
-
 /*
  * vmm-gfx on a fresh pair, its log into the memfd *log; the VMM's end in
  * vmm.  Its pid, or -1 when this box gives no user namespace.
@@ -344,7 +227,7 @@ spawn(const char *bin, int flags, int *log)
 	if ((pid = fork()) == -1)
 		return (-1);
 	if (pid == 0) {
-		if (ns_root(flags & SP_ALL) != 0)
+		if (gfx_hw_root(node, flags & SP_ALL, 0) != 0)
 			_exit(125);
 		b = 1;
 		(void)write(ok[1], &b, 1);
@@ -1430,7 +1313,7 @@ anv_run(void)
 	return (0);
 }
 
-/* anv_run in vmm-gfx's root (ns_root), step 9 that root failing. */
+/* anv_run in vmm-gfx's root (gfx_hw_root), step 9 that root failing. */
 static void
 test_anv(void)
 {
@@ -1439,7 +1322,7 @@ test_anv(void)
 
 	fflush(stdout);
 	if ((pid = fork()) == 0)
-		_exit(ns_root(0) != 0 ? 9 : anv_run());
+		_exit(gfx_hw_root(node, 0, 0) != 0 ? 9 : anv_run());
 	if (pid > 0)
 		w = waitpid(pid, &ws, 0);
 	CHECK(w == pid && pid > 0 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0,
@@ -1616,7 +1499,7 @@ main(int argc, char **argv)
 	}
 	unsetenv("LD_PRELOAD");
 	printf("=== test_vgfx_hw ===\n");
-	if (find_i915() != 0) {
+	if (gfx_hw_find(node, sizeof(node), &device_id) != 0) {
 		printf("SKIP: test_vgfx_hw: no Intel display GPU on i915\n");
 		return (0);
 	}

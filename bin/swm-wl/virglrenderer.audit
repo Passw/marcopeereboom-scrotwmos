@@ -1,0 +1,86 @@
+# The audit's mechanical pass (doc/design-vmm-gfx.md, "The audit"): each
+# line of virglrenderer, patched (virglrenderer.patch beside this file),
+# that names memory a guest maps: the native-context shared page
+# (dctx->shmem, the i915 backend's shmem alias of it, rsp_mem), Venus's
+# ring (ring->control, ring->buffer, ring->extra) and its blobs (the
+# field u.data, through any pointer).  mk/agent.mk greps for them in
+# every source file the build compiles and fails when the lines it finds
+# are not exactly these: a new one is read and keyed here first, and a
+# line here that moved or went is cited again.  The drm backends this
+# build does not make (amdgpu, asahi, msm, panfrost) are left out.
+#
+#	key	file:line	the line, its leading and trailing blanks cut
+#
+# The key is the row of the design's audit table that answers the line,
+# and the build fails on a key that is no row's; own is a line that names
+# the memory but reads none of it (a pointer or a size of virglrenderer's
+# own, a declaration, a comment).
+
+unmap	src/drm/drm_context.c:55	munmap(dctx->shmem, dctx->blob_size);
+
+rsp-len	src/drm/drm_context.c:148	struct vdrm_ccmd_rsp *rsp = (struct vdrm_ccmd_rsp *)&dctx->rsp_mem[hdr->rsp_off];
+
+rsp-offset	src/drm/drm_context.c:424	dctx->shmem->rsp_mem_offset = shmem_size;
+
+seqno	src/drm/drm_context.c:162	p_atomic_xchg(&dctx->shmem->seqno, hdr->seqno);
+
+ban	src/drm/i915/i915_ccmd.c:119	struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
+ban	src/drm/i915/i915_ccmd.c:181	p_atomic_set(&shmem->banned_ctx_mask,
+ban	src/drm/i915/i915_ccmd.c:182	shmem->banned_ctx_mask & ~(1ULL << ctx_id));
+ban	src/drm/i915/i915_ccmd.c:640	struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
+ban	src/drm/i915/i915_ccmd.c:764	p_atomic_set(&shmem->banned_ctx_mask,
+ban	src/drm/i915/i915_ccmd.c:765	shmem->banned_ctx_mask | (1ULL << req->context_id));
+
+guest	src/drm_hw.h:104	(_shmem->rsp_mem_offset > offsetof(__typeof__(*(shmem)), field));   \
+
+ring-start	src/venus/vkr_ring.c:47	struct vkr_ring_control *ctrl = &ring->control;
+
+head	src/venus/vkr_ring.c:66	atomic_store_explicit(&ring->control.own_head, ring_head, memory_order_release);
+head	src/venus/vkr_ring.c:67	atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
+head	src/venus/vkr_ring.h:141	return atomic_load_explicit(&ring->control.own_head, memory_order_acquire);
+
+status	src/venus/vkr_ring.c:82	atomic_fetch_and_explicit(ring->control.status, ~mask, memory_order_seq_cst);
+status	src/venus/vkr_ring.h:147	atomic_fetch_or_explicit(ring->control.status, mask, memory_order_seq_cst);
+
+tail	src/venus/vkr_ring.c:76	return atomic_load_explicit(ring->control.tail, memory_order_acquire);
+tail	src/venus/vkr_ring.c:271	wait = ring->buffer.cur == vkr_ring_load_tail(ring);
+tail	src/venus/vkr_ring.c:292	const uint32_t cmd_size = vkr_ring_load_tail(ring) - ring->buffer.cur;
+
+ring-buffer	src/venus/vkr_ring.c:35	struct vkr_ring_buffer *buf = &ring->buffer;
+ring-buffer	src/venus/vkr_ring.c:88	struct vkr_ring_buffer *buf = &ring->buffer;
+
+extra	src/venus/vkr_ring.c:26	struct vkr_ring_extra *extra = &ring->extra;
+extra	src/venus/vkr_ring.c:386	struct vkr_ring_extra *extra = &ring->extra;
+
+stream	src/venus/vkr_cs.c:106	memcpy(dec->stream_copy, res->u.data + offset, size);
+
+reply	src/venus/vkr_cs.c:35	enc->end = res->u.data + res->size;
+reply	src/venus/vkr_cs.c:49	enc->cur = enc->stream.resource->u.data + enc->stream.offset + pos;
+
+own	src/drm/drm_context.c:52	if (!dctx->shmem)
+own	src/drm/drm_context.c:57	dctx->shmem = NULL;
+own	src/drm/drm_context.c:58	dctx->rsp_mem = NULL;
+own	src/drm/drm_context.c:59	dctx->rsp_mem_sz = 0;
+own	src/drm/drm_context.c:67	size_t rsp_mem_sz = dctx->rsp_mem_sz;
+own	src/drm/drm_context.c:70	if ((off > rsp_mem_sz) || (len > rsp_mem_sz - off)) {
+own	src/drm/drm_context.c:72	off, len, rsp_mem_sz);
+own	src/drm/drm_context.c:132	if (!dctx->shmem)
+own	src/drm/drm_context.c:391	if (dctx->shmem || dctx->blob_size) {
+own	src/drm/drm_context.c:416	dctx->shmem = mmap(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+own	src/drm/drm_context.c:417	if (dctx->shmem == MAP_FAILED) {
+own	src/drm/drm_context.c:419	dctx->shmem = NULL;
+own	src/drm/drm_context.c:426	uint8_t *ptr = (uint8_t *)dctx->shmem;
+own	src/drm/drm_context.c:427	dctx->rsp_mem = ptr + shmem_size;
+own	src/drm/drm_context.c:428	dctx->rsp_mem_sz = blob_size - shmem_size;
+own	src/drm/drm_context.h:44	uint8_t *rsp_mem;
+own	src/drm/drm_context.h:45	uint32_t rsp_mem_sz;
+own	src/drm_hw.h:91	* guest) minus rsp_mem_offset.
+own	src/drm_hw.h:100	uint32_t rsp_mem_offset;
+own	src/venus/vkr_context.c:191	munmap(res->u.data, res->size);
+own	src/venus/vkr_context.c:242	res->u.data = mmap_ptr;
+own	src/venus/vkr_ring.c:20	return res->u.data + offset;
+own	src/venus/vkr_ring.c:129	ring->cmd = malloc(ring->buffer.size);
+own	src/venus/vkr_ring.c:294	if (cmd_size > ring->buffer.size) {
+own	src/venus/vkr_ring.c:295	vkr_log("%s: cmd_size(%u) > ring->buffer.size(%u)", __func__, cmd_size,
+own	src/venus/vkr_ring.c:296	ring->buffer.size);
+own	src/venus/vkr_ring.c:301	const uint32_t ring_head = ring->buffer.cur;

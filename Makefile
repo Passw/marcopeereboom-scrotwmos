@@ -598,7 +598,8 @@ MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	"match bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; \
 	exit 1; }
 $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
-    $(wildcard bin/swm-wl/*.patch) bin/swm-wl/mesa-shaders.sha256 \
+    $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
+    bin/swm-wl/mesa-shaders.sha256 \
     $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist)
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
@@ -829,7 +830,8 @@ GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
 	-name Makefile \)) vmm/vgpu_wire.h vmm/virtio_mmio.h \
 	lib/libsession/seccomp.c lib/libsession/seccomp.h \
 	lib/libsession/net_switch.c lib/libsession/net_switch.h \
-	lib/libsession/session.h regress/test_vgfx_hw.c regress/vn_cs.h
+	lib/libsession/session.h lib/libsession/sysfs.c lib/libsession/sysfs.h \
+	regress/test_vgfx_hw.c regress/gfx_hw.c regress/gfx_hw.h regress/vn_cs.h
 # The census build (bin/vmm-gfx/seccomp_gfx.c): make musl-dom0
 # VMM_GFX_CENSUS=1.  A stamp named for the flag makes a flip relink.
 GFX_CENSUS = $(BUILDDIR)/.gfx-census.$(if $(VMM_GFX_CENSUS),on,off)
@@ -869,6 +871,25 @@ musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
 # with no Intel GPU on i915 says so and skips.  As the user.
 check-gfx: $(MUSL_GFX)
 	unset LD_PRELOAD; $(MUSLBUILD)/bin/vmm-gfx/test_vgfx_hw $(MUSL_GFX)
+
+# fuzz_vgfx_race (regress/fuzz_vgfx_race.c): vmm-gfx's server on this
+# box's GPU while the guest writes every blob it maps, under libFuzzer,
+# ASan and UBSan, built in the root beside vmm-gfx with virglrenderer
+# built again under them (mk/agent.mk's fuzz-virgl), and again with each
+# fix it proves undone (9368c896's unmap, the patch's object removal).
+# check-gfx-fuzz runs them at a fixed seed and count where the GPU
+# table's row allows (regress/gfx_fuzz.sh), and says so and stops
+# elsewhere.  It hangs the GPU at times (the design's Risk 1): a test
+# box's, never in check-all.
+MUSL_GFX_FUZZ = $(MUSLBUILD)/bin/vmm-gfx/fuzz_vgfx_race
+GFX_FUZZ_BUILD = make -f mk/agent.mk BUILDDIR=$(MUSL_BD) fuzz-virgl && \
+	make -C bin/vmm-gfx fuzz BUILDDIR=$(MUSL_BD)
+$(MUSL_GFX_FUZZ): $(MUSL_GFX) regress/fuzz_vgfx_race.c regress/gfx_hw.c \
+    regress/gfx_hw.h mk/agent.mk
+	$(call musl_chroot,$(GFX_FUZZ_BUILD))
+check-gfx-fuzz: $(MUSL_GFX_FUZZ)
+	unset LD_PRELOAD; sh regress/gfx_fuzz.sh $(MUSLROOT) \
+	    $(MUSLBUILD)/bin/vmm-gfx $(BUILDDIR)/gfx-fuzz
 
 # One MUSLBUILD per box, and every checkout builds into it: another tree's
 # objects and binaries are newer than this tree's sources, and make took
@@ -1344,4 +1365,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-gpu-ids libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

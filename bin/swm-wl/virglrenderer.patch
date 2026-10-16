@@ -30,6 +30,16 @@ This tree's own:
   - the execbuffer flags masked to those Mesa's native-context driver
     sends;
   - a Venus command stream copied before it is decoded (VKR_CS_COPY_MAX);
+  - the Venus extension mask built with an unsigned shift: 1 << 31 of
+    an int is undefined (found by fuzz_vgfx_race under UBSan);
+  - a guest buffer leaves the blob table only when its blob is made: it
+    was taken out first, and a blob refused (its size not the buffer's,
+    or its export failed) leaked it (found by fuzz_vgfx_race under
+    LSan); it stays, freed with its context;
+  - a Venus ring's head kept in vkr's own memory too, and a wait on the
+    ring's seqno reads that: it read the head back from the guest's
+    page, where the guest could write it below the seqno and hold the
+    wait for good;
   - vkr_renderer_import_resource takes a memfd; its arguments, and an
     id the context already holds, checked, not asserted;
   - a vkr object whose id 795d2475 refused at its add, so not in the
@@ -639,6 +649,30 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_renderer.h b/virglrenderer-1.3.
  };
  DEFINE_CAST(drm_context, i915_context)
  
+diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_resource.c b/virglrenderer-1.3.0/src/drm/i915/i915_resource.c
+--- a/src/drm/i915/i915_resource.c
++++ b/src/drm/i915/i915_resource.c
+@@ -121,7 +121,11 @@
+       return -EINVAL;
+    }
+ 
+-   struct drm_object *dobj = drm_context_retrieve_object_from_blob_id(dctx, blob_id);
++   /* Looked up, not taken: the table keeps it until the blob is made, so
++    * a refused blob leaves it there, freed with the context.
++    */
++   struct hash_entry *entry = hash_table_search(dctx->blob_table, (uint32_t)blob_id);
++   struct drm_object *dobj = entry ? entry->data : NULL;
+ 
+    /* If GEM_NEW fails, we can end up here without a backing obj: */
+    if (!dobj) {
+@@ -155,6 +159,7 @@
+    /* may be changed by i915_ccmd_gem_set_mmap_mode() */
+    blob->map_info = obj->map_info;
+ 
++   drm_context_retrieve_object_from_blob_id(dctx, blob_id);
+    drm_context_object_set_res_id(dctx, dobj, res_id);
+ 
+    return 0;
 diff -ru a/virglrenderer-1.3.0/src/gallium/meson.build b/virglrenderer-1.3.0/src/gallium/meson.build
 --- a/src/gallium/meson.build
 +++ b/src/gallium/meson.build
@@ -653,6 +687,18 @@ diff -ru a/virglrenderer-1.3.0/src/gallium/meson.build b/virglrenderer-1.3.0/src
 +   sources: [u_format_gen_h],
     dependencies: mesa_dep,
  )
+diff -ru a/virglrenderer-1.3.0/src/venus/venus-protocol/vn_protocol_renderer_info.h b/virglrenderer-1.3.0/src/venus/venus-protocol/vn_protocol_renderer_info.h
+--- a/src/venus/venus-protocol/vn_protocol_renderer_info.h
++++ b/src/venus/venus-protocol/vn_protocol_renderer_info.h
+@@ -439,7 +439,7 @@
+ vn_info_extension_mask_init(uint32_t *out_mask)
+ {
+    for (uint32_t i = 0; i < _vn_info_extension_count; i++) {
+-       out_mask[_vn_info_extensions[i].number / 32] |= 1 << (_vn_info_extensions[i].number % 32);
++       out_mask[_vn_info_extensions[i].number / 32] |= 1u << (_vn_info_extensions[i].number % 32);
+    }
+ }
+ 
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_common.h b/virglrenderer-1.3.0/src/venus/vkr_common.h
 --- a/src/venus/vkr_common.h
 +++ b/src/venus/vkr_common.h
@@ -781,19 +827,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venus/vkr_cs.c
 --- a/src/venus/vkr_cs.c
 +++ b/src/venus/vkr_cs.c
-@@ -7,6 +7,11 @@
- 
- #include "vkr_context.h"
- 
-+/* The largest command stream copied for decode; a larger one ends the
-+ * context.  A first bound, until a measure of real use sets it.
-+ */
-+#define VKR_CS_COPY_MAX (16u * 1024 * 1024)
-+
- void
- vkr_cs_encoder_set_stream_locked(struct vkr_cs_encoder *enc,
-                                  const struct vkr_resource *res,
-@@ -68,6 +73,8 @@
+@@ -68,6 +68,8 @@
     if (pool->buffers)
        free(pool->buffers);
  
@@ -802,7 +836,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venu
     mtx_destroy(&dec->resource_mutex);
  }
  
-@@ -86,8 +93,24 @@
+@@ -86,8 +88,24 @@
        return false;
     }
  
@@ -828,7 +862,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venu
     dec->end = dec->cur + size;
     mtx_unlock(&dec->resource_mutex);
     return true;
-@@ -245,7 +268,7 @@
+@@ -245,7 +263,7 @@
     if (buf_size > VKR_CS_DECODER_TEMP_POOL_MAX_SIZE - pool->total_size)
        return false;
  
@@ -840,7 +874,19 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venu
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.h b/virglrenderer-1.3.0/src/venus/vkr_cs.h
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h
-@@ -78,6 +78,12 @@
+@@ -15,6 +15,11 @@
+  */
+ #define VKR_CS_DECODER_TEMP_POOL_MAX_SIZE (1u * 1024 * 1024 * 1024)
+ 
++/* The largest command stream copied for decode; a larger one ends the
++ * context.  A first bound, until a measure of real use sets it.
++ */
++#define VKR_CS_COPY_MAX (16u * 1024 * 1024)
++
+ struct vkr_cs_encoder {
+    bool *fatal_error;
+ 
+@@ -78,6 +83,12 @@
     mtx_t resource_mutex;
     const struct vkr_resource *resource;
  
@@ -853,7 +899,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.h b/virglrenderer-1.3.0/src/venu
     const uint8_t *cur;
     const uint8_t *end;
  };
-@@ -374,15 +380,34 @@
+@@ -374,15 +385,34 @@
  static inline void *
  vkr_cs_decoder_get_blob_storage(struct vkr_cs_decoder *dec, size_t size)
  {
@@ -1054,6 +1100,41 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_renderer.h b/virglrenderer-1.3.0/sr
  vkr_renderer_destroy_resource(uint32_t ctx_id, uint32_t res_id);
  
  #endif /* VKR_RENDERER_H */
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_ring.c b/virglrenderer-1.3.0/src/venus/vkr_ring.c
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -63,6 +63,7 @@
+    /* the renderer is expected to load the head with memory_order_acquire,
+     * forming a release-acquire ordering
+     */
++   atomic_store_explicit(&ring->control.own_head, ring_head, memory_order_release);
+    atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
+ }
+ 
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_ring.h b/virglrenderer-1.3.0/src/venus/vkr_ring.h
+--- a/src/venus/vkr_ring.h
++++ b/src/venus/vkr_ring.h
+@@ -46,6 +46,11 @@
+    volatile atomic_uint *head;
+    const volatile atomic_uint *tail;
+    volatile atomic_uint *status;
++
++   /* The head as we last stored it, in our own memory: the guest can
++    * write *head, and a wait on the ring must not read the guest's word.
++    */
++   atomic_uint own_head;
+ };
+ 
+ /* the buffer region of a ring */
+@@ -133,7 +138,7 @@
+ static inline uint32_t
+ vkr_ring_load_head(const struct vkr_ring *ring)
+ {
+-   return atomic_load_explicit(ring->control.head, memory_order_acquire);
++   return atomic_load_explicit(&ring->control.own_head, memory_order_acquire);
+ }
+ 
+ static inline void
 diff -ru a/virglrenderer-1.3.0/src/virglrenderer.c b/virglrenderer-1.3.0/src/virglrenderer.c
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c

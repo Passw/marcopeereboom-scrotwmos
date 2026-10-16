@@ -115,8 +115,13 @@ OPT_mesa = -Dgallium-drivers=iris -Dvulkan-drivers=intel -Dllvm=disabled \
 	--native-file $(CLC_NATIVE)
 OPT_mtdev =
 OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
+# render-server-worker=thread: vkr frees each context's driver objects
+# (its instance, devices, memory) at the context's end, as it does when the
+# render server's contexts share a process; they share vmm-gfx's.  The
+# default, a process a context, leaves them to that process's exit.
 OPT_virglrenderer = -Dvenus=true -Dvulkan-dload=false \
-	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false
+	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false \
+	-Drender-server-worker=thread
 $(foreach n,$(NAMES),$(if $(filter undefined,$(origin OPT_$(n))),$(error \
 	mk/agent.mk: no options for $(n))))
 
@@ -227,6 +232,11 @@ VIRGL_LINES = \
 	flags:src/drm/i915/i915_ccmd.c:~(uint64_t)I915_CCMD_EXEC_FLAGS)@{ \
 	stream:src/venus/vkr_cs.c:if@(unlikely(size@>@VKR_CS_COPY_MAX))@{ \
 	stream:src/venus/vkr_cs.c:dec->cur@=@dec->stream_copy; \
+	stream:src/venus/vkr_cs.h:define@VKR_CS_COPY_MAX@ \
+	shift:src/venus/venus-protocol/vn_protocol_renderer_info.h:|=@1u@<< \
+	blobleak:src/drm/i915/i915_resource.c:Looked@up,@not@taken \
+	head:src/venus/vkr_ring.c:(&ring->control.own_head,@ring_head, \
+	head:src/venus/vkr_ring.h:load_explicit(&ring->control.own_head, \
 	memfd:src/venus/vkr_renderer.c:fd_type@!=@VIRGL_RESOURCE_FD_SHM) \
 	memfd:src/venus/vkr_renderer.c:(!ctx@||@vkr_context_get_resource(ctx, \
 	dupid:src/venus/vkr_context.h:likely(entry@&&@entry->data@==@obj) \
@@ -234,6 +244,27 @@ VIRGL_LINES = \
 	table:src/gallium/meson.build:sources:@[u_format_gen_h], \
 	loader:meson.build:No@Vulkan@loader:@vkr@compiles@against@its@own \
 	loader:meson.build:with_programs@=@not@with_venus@or@get_option(
+
+# And the audit's mechanical pass (doc/design-vmm-gfx.md, "The audit"):
+# every line of the patched source that names memory a guest maps, the
+# shared page of native context and Venus's rings and blobs, must be one
+# virglrenderer.audit beside the pin file keys, at its line; each there
+# must be in the source, as cited; and each key must be own or a row of
+# the design's audit table (its Key cells, VIRGL_AUDIT_KEYS).  The drm
+# backends that -Ddrm-renderers=i915-experimental leaves unbuilt are
+# left out.  The pin's digest, the lines' and the keys' are in
+# virglrenderer's want line, so an edit to any checks again.
+VIRGL_AUDIT = $(dir $(PINS))virglrenderer.audit
+VIRGL_AUDIT_RE = dctx->shmem|shmem->|rsp_mem|u\.data|$(VIRGL_AUDIT_RING)
+VIRGL_AUDIT_RING = ring->(control|buffer|extra)
+VIRGL_AUDIT_SKIP = ^src/drm/(amdgpu|asahi|msm|panfrost)/
+VIRGL_AUDIT_KEYS := own $(shell sed -n \
+	's/^| \([a-z-]*\) | src\/.*/\1/p' \
+	$(TOP)/doc/design-vmm-gfx.md | sort -u)
+DEPS_virglrenderer = $(VIRGL_AUDIT)
+WANT_virglrenderer = audit $(shell sha256sum $(VIRGL_AUDIT) | cut -c1-16) \
+	lines $(shell printf '%s' '$(VIRGL_LINES)' | sha256sum | cut -c1-16) \
+	keys $(shell printf '%s' '$(VIRGL_AUDIT_KEYS)' | sha256sum | cut -c1-16)
 
 # --- mesa_clc and vtn_bindgen2, Mesa's build tools ----------------------------
 
@@ -331,25 +362,16 @@ $(TAR_$(1)):
 	mv $$@.tmp $$@
 endef
 
-# How one library is built and installed: its old build uninstalled first,
-# the source unpacked to one directory, libinput's shared library made
-# static, then meson, autotools or a plain Makefile, whichever it has.
-# This text is part of every stamp: a change to it rebuilds the stack.
-define LIB_BUILD
+# A library's source, held to its pin, unpacked to one directory under
+# SRC, patched, and each line the build depends on in it checked
+# (libinput's shared library made static here too).  LIB_BUILD makes it
+# first; alone, it gives the host's tests a library's source, nothing
+# built ($(OUT)/<name>.src, below).
+define LIB_SRC
 	@got=$$(sha256sum $(TAR) | cut -d' ' -f1); [ "$$got" = "$(SHA)" ] || \
 	    { echo "agent: $(notdir $(TAR)) hash mismatch: $$got" >&2; exit 1; }
-	rm -f $@
-	for d in $(SRC)/$(NAME)-*; do \
-		[ -d "$$d" ] || continue; \
-		if [ -d "$$d/build-static" ]; then \
-			ninja -C "$$d/build-static" uninstall >/dev/null 2>&1 || :; \
-		elif [ -f "$$d/Makefile" ]; then \
-			make -C "$$d" uninstall PREFIX=$(PREFIX) \
-			    LIBDIR=$(PREFIX)/lib >/dev/null 2>&1 || :; \
-		fi; \
-	done
 	rm -rf $(SRC)/$(NAME)-* $(SRC)/.extract
-	mkdir -p $(SRC)/.extract $(PREFIX)
+	mkdir -p $(SRC)/.extract
 	tar -C $(SRC)/.extract -xf $(TAR)
 	top=$$(ls -1 $(SRC)/.extract); \
 	[ -n "$$top" ] && [ $$(echo "$$top" | wc -l) -eq 1 ] || \
@@ -402,7 +424,48 @@ define LIB_BUILD
 			    "$$what's line (virglrenderer.patch" \
 			    "lost it?): $$line" >&2; exit 1; }; \
 		done || exit 1; \
+		( cd $(SRC)/$(NAME)-$(VER) && \
+		    grep -rnE '$(VIRGL_AUDIT_RE)' --include='*.[ch]' src ) | \
+		    grep -vE '$(VIRGL_AUDIT_SKIP)' | \
+		    sed -e 's/^\([^:]*:[0-9]*\):[[:space:]]*/\1	/' \
+		    -e 's/[[:space:]]*$$//' | \
+		    LC_ALL=C sort > $(SRC)/audit.got; \
+		grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f2- | \
+		    LC_ALL=C sort > $(SRC)/audit.want; \
+		diff $(SRC)/audit.want $(SRC)/audit.got > $(SRC)/audit.diff || \
+		    { echo "agent: virglrenderer: the lines that name memory" \
+		    "a guest maps are not $(notdir $(VIRGL_AUDIT))'s (<" \
+		    "the pin's, > the source's): read each and key it" >&2; \
+		    cat $(SRC)/audit.diff >&2; exit 1; }; \
+		grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f1 | sort -u | \
+		    grep -vxF $(addprefix -e ,$(VIRGL_AUDIT_KEYS)) \
+		    > $(SRC)/audit.keys; \
+		[ ! -s $(SRC)/audit.keys ] || { echo "agent: virglrenderer:" \
+		    "$(notdir $(VIRGL_AUDIT)) keys lines to no row of the" \
+		    "design's audit table (doc/design-vmm-gfx.md):" >&2; \
+		    cat $(SRC)/audit.keys >&2; exit 1; }; \
+		rm -f $(SRC)/audit.got $(SRC)/audit.want $(SRC)/audit.diff \
+		    $(SRC)/audit.keys; \
 	fi
+endef
+
+# How one library is built and installed: its old build uninstalled first,
+# the source unpacked to one directory, libinput's shared library made
+# static, then meson, autotools or a plain Makefile, whichever it has.
+# This text is part of every stamp: a change to it rebuilds the stack.
+define LIB_BUILD
+	rm -f $@
+	for d in $(SRC)/$(NAME)-*; do \
+		[ -d "$$d" ] || continue; \
+		if [ -d "$$d/build-static" ]; then \
+			ninja -C "$$d/build-static" uninstall >/dev/null 2>&1 || :; \
+		elif [ -f "$$d/Makefile" ]; then \
+			make -C "$$d" uninstall PREFIX=$(PREFIX) \
+			    LIBDIR=$(PREFIX)/lib >/dev/null 2>&1 || :; \
+		fi; \
+	done
+	mkdir -p $(PREFIX)
+	$(LIB_SRC)
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
 	if [ -f $$d/meson.build ]; then \
@@ -484,8 +547,8 @@ define LIB_BUILD
 	fi
 	cp $(WANT) $@
 endef
-RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_BUILD))' | \
-	sha256sum | cut -c1-16)
+RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
+	$(value LIB_BUILD))' | sha256sum | cut -c1-16)
 
 # What a library is built from, by content: rewritten only when it changes.
 define lib_want
@@ -511,8 +574,26 @@ $(OUT)/$(1).stamp: $(TAR_$(1)) $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
 	$$(LIB_BUILD)
 endef
 
+# A library's source alone, for a test the host builds itself
+# (regress/fuzz_vkr_cs compiles vkr's decoder from virglrenderer's):
+# fetched, unpacked, patched and checked as its build has it, under
+# $(OUT)/host-src, nothing built and nothing installed.  Made again when
+# what it is built from changes.
+define lib_src
+$(OUT)/$(1).src: NAME = $(1)
+$(OUT)/$(1).src: VER = $(VER_$(1))
+$(OUT)/$(1).src: SHA = $(SHA_$(1))
+$(OUT)/$(1).src: TAR = $(TAR_$(1))
+$(OUT)/$(1).src: PATCH = $(PATCH_$(1))
+$(OUT)/$(1).src: SRC = $(OUT)/host-src
+$(OUT)/$(1).src: $(TAR_$(1)) $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1))
+	$$(LIB_SRC)
+	cp $(OUT)/$(1).want $$@
+endef
+
 $(foreach n,$(NAMES),$(eval $(call lib_fetch,$(n))))
 $(foreach n,$(NAMES),$(eval $(call lib_want,$(n))))
+$(foreach n,$(NAMES),$(eval $(call lib_src,$(n))))
 $(foreach i,$(shell seq 1 $(words $(NAMES))),$(eval $(call lib_stamp,$(word \
 	$(i),$(NAMES)),$(if $(filter 1,$(i)),,$(OUT)/$(word $(shell expr $(i) - \
 	1),$(NAMES)).stamp))))
@@ -526,5 +607,76 @@ all: $(STACK)
 	    { echo "agent: no wayland-scanner in the prefix" >&2; exit 1; }
 	@echo "agent: dom0 static stack built at $(PREFIX)"
 
-.PHONY: all agent-tools agent-want
+# --- virglrenderer again, for fuzz_vgfx_race ---------------------------------
+
+# The patched source as the stack built it, built again with clang under
+# ASan, UBSan and libFuzzer's coverage, the same options, not installed:
+# bin/vmm-gfx/Makefile links it into fuzz_vgfx_race (doc/design-vmm-gfx.md,
+# "The fuzzers").  And once more for each line of FUZZ_UNDO, that line
+# alone undone, for the leg that proves the fuzzer finds what it fixed:
+# unmap, the shared page's unmap sized as 1.3.0 sizes it, from a field of
+# the page (9368c896); dupid, vkr_context_remove_object_locked freeing
+# what the table holds under an object's id, the live object when the one
+# removed is a duplicate the table refused (the patch's own).  Each is a
+# file, its line, and what the line becomes.  The recipe, those lines and
+# CFLAGS are the fuzz builds' want: a change to any builds them again.
+FUZZ_V = $(OUT)/fuzz
+FUZZ_SRC = $(SRC)/virglrenderer-$(VER_virglrenderer)
+FUZZ_WANT = $(FUZZ_V)/.want
+FUZZ_UNDO = unmap dupid
+FUZZ_FILE_unmap = src/drm/drm_context.c
+FUZZ_FROM_unmap = munmap(dctx->shmem, dctx->blob_size);
+FUZZ_TO_unmap = munmap(dctx->shmem, dctx->rsp_mem_sz + \
+	dctx->shmem->rsp_mem_offset);
+FUZZ_FILE_dupid = src/venus/vkr_context.h
+FUZZ_FROM_dupid = if (likely(entry && entry->data == obj)) {
+FUZZ_TO_dupid = if (likely(entry)) {
+define FUZZ_BUILD
+	rm -rf $(FUZZ_V)/$(1) $@
+	mkdir -p $(FUZZ_V)
+	if [ $(1) != asan ]; then \
+		f=$(FUZZ_V)/src-$(1)/$(FUZZ_FILE_$(1)); \
+		rm -rf $(FUZZ_V)/src-$(1) && \
+		cp -a $(FUZZ_SRC) $(FUZZ_V)/src-$(1) && \
+		rm -rf $(FUZZ_V)/src-$(1)/build-static && \
+		grep -qF '$(FUZZ_FROM_$(1))' $$f && \
+		sed -i 's/$(FUZZ_FROM_$(1))/$(FUZZ_TO_$(1))/' $$f && \
+		! grep -qF '$(FUZZ_FROM_$(1))' $$f || \
+		    { echo "agent: fuzz: $(1): its line not found to undo" \
+		    >&2; exit 1; }; \
+	fi
+	@echo "agent: building virglrenderer for fuzz_vgfx_race ($(1))"
+	@CC=clang CFLAGS='$(CFLAGS) -g -fsanitize=fuzzer-no-link \
+	    -fno-sanitize-recover=undefined' \
+	    meson setup $(FUZZ_V)/$(1) $(if $(filter asan,$(1)),$(FUZZ_SRC), \
+	    $(FUZZ_V)/src-$(1)) --default-library=static \
+	    --buildtype=release --wrap-mode=nofallback -Dwerror=false \
+	    -Db_sanitize=address,undefined -Db_lundef=false \
+	    $(OPT_virglrenderer) > $(OUT)/fuzz-$(1).setup.log 2>&1 || \
+	    { echo "agent: meson setup of the fuzz build failed: see" \
+	    "$(OUT)/fuzz-$(1).setup.log" >&2; exit 1; }
+	@ninja -C $(FUZZ_V)/$(1) src/libvirglrenderer.a \
+	    > $(OUT)/fuzz-$(1).build.log 2>&1 || \
+	    { echo "agent: the fuzz build failed: see" \
+	    "$(OUT)/fuzz-$(1).build.log" >&2; exit 1; }
+	touch $@
+endef
+FUZZ_SUM := $(shell printf '%s' '$(subst ','\'',$(value FUZZ_BUILD) \
+	$(foreach u,$(FUZZ_UNDO),$(FUZZ_FILE_$(u)) $(FUZZ_FROM_$(u)) \
+	$(FUZZ_TO_$(u))) $(CFLAGS))' | sha256sum | cut -c1-16)
+
+$(FUZZ_WANT): agent-want
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(FUZZ_SUM)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(FUZZ_SUM)' > $@
+
+$(FUZZ_V)/asan.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
+	$(call FUZZ_BUILD,asan)
+$(FUZZ_V)/unmap.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
+	$(call FUZZ_BUILD,unmap)
+$(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
+	$(call FUZZ_BUILD,dupid)
+fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
+
+.PHONY: all agent-tools agent-want fuzz-virgl
 .DELETE_ON_ERROR:

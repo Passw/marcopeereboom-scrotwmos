@@ -104,19 +104,75 @@ static: $(BIN)
 
 # test_vgfx_hw (regress/), static beside vmm-gfx with the same
 # virglrenderer and anv, for the GPU's own tests (the top Makefile's
-# check-gfx): it runs anv itself under Venus's list.
+# check-gfx): it runs anv itself under Venus's list.  It finds the GPU
+# and makes vmm-gfx's root with gfx_hw.c, as fuzz_vgfx_race does.
 TEST =		$(B)/test_vgfx_hw
 test: $(TEST)
 
-$(B)/test_vgfx_hw.o: ../../regress/test_vgfx_hw.c | $(B)
+$(B)/%.o: ../../regress/%.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_node.o $(B)/seccomp_gfx.o \
-		$(B)/seccomp.o $(B)/sysfs.o
+TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_hw.o $(B)/gfx_node.o \
+		$(B)/seccomp_gfx.o $(B)/seccomp.o $(B)/sysfs.o
 $(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
 	    $(PARTS) $(GFX_ARCHIVES) -lstdc++ \
 	    -lm -lpthread -Wl,-z,stack-size=$(GFX_THREAD_STACK)
+
+# fuzz_vgfx_race (regress/), the whole server under libFuzzer, ASan and
+# UBSan on the real render node (doc/design-vmm-gfx.md, "The fuzzers"):
+# gfx.c and gfx_node.c built again with clang's sanitizers, virglrenderer
+# as mk/agent.mk's fuzz-virgl built it again under them, a part as
+# vmm-gfx's is, and anv's part as vmm-gfx links it.  Once with
+# virglrenderer as vmm-gfx has it, and once for each fix fuzz-virgl
+# undoes (FUZZ_UNDO: 9368c896's unmap, the patch's object removal),
+# fuzz_vgfx_race_<fix>, to prove the harness finds what it fixed.
+# mmap and munmap wrapped at the link: the harness sees each unmap of
+# shared memory.  Linked dynamic, as the sanitizers need, against the
+# root's own libc: the top Makefile's check-gfx-fuzz runs it with the
+# root's loader (regress/gfx_fuzz.sh).
+FUZZ_V =	$(BUILDDIR)/dom0/fuzz
+FB =		$(B)/fuzz
+FUZZ_CC =	clang
+FUZZ_SAN =	-fsanitize=address,undefined -fno-sanitize-recover=undefined
+FUZZ_CFLAGS =	$(CFLAGS) -O1 $(FUZZ_SAN) -fsanitize=fuzzer-no-link
+FUZZ_OBJS =	$(FB)/gfx.o $(FB)/gfx_node.o $(FB)/sysfs.o $(FB)/gfx_hw.o \
+		$(FB)/fuzz_vgfx_race.o
+FUZZ_LDLIBS =	$(B)/anv.o $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
+		-Wl,--wrap=mmap -Wl,--wrap=munmap
+FUZZ_UNDO =	unmap dupid
+FUZZ =		$(B)/fuzz_vgfx_race $(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%)
+fuzz: $(FUZZ)
+
+$(FB):
+	mkdir -p $@
+
+$(FB)/%.o: %.c | $(FB)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(FB)/sysfs.o: ../../lib/libsession/sysfs.c | $(FB)
+	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
+	    -o $@ $<
+
+$(FB)/%.o: ../../regress/%.c | $(FB)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a Makefile | $(B)
+	$(PART)
+
+$(B)/fuzz_vgfx_race: $(FUZZ_OBJS) $(B)/virgl-asan.o $(B)/anv.o \
+    $(GFX_ARCHIVES)
+	@$(call PARTS_CHECK,$(B)/virgl-asan.o $(B)/anv.o)
+	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(FUZZ_OBJS) \
+	    $(B)/virgl-asan.o $(FUZZ_LDLIBS)
+
+$(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%): $(B)/fuzz_vgfx_race_%: \
+    $(FUZZ_OBJS) $(B)/virgl-%.o $(B)/anv.o $(GFX_ARCHIVES)
+	@$(call PARTS_CHECK,$(B)/virgl-$*.o $(B)/anv.o)
+	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(FUZZ_OBJS) \
+	    $(B)/virgl-$*.o $(FUZZ_LDLIBS)
+
+-include $(wildcard $(FB)/*.d)
 
 $(B):
 	mkdir -p $@
@@ -172,17 +228,19 @@ $(B)/anv.o: $(L)/libvulkan_intel.a Makefile | $(B)
 # -z muldefs).  What it does without a word is bind a name one part
 # needs to the other part's definition: the meeting the parts are there
 # to stop.  So no name either part needs is one the other defines.  A
-# name is never both needed and defined in one object.
-PARTS_APART =	$(NM) -A -g $(PARTS) | awk '$$(NF - 1) ~ /^[Uwv]$$/ { \
+# name is never both needed and defined in one object.  $(1), the parts;
+# the check says what met, and fails the link.
+PARTS_APART =	$(NM) -A -g $(1) | awk '$$(NF - 1) ~ /^[Uwv]$$/ { \
 		    u[$$NF] = 1; next } { d[$$NF] = 1 } \
 		    END { if (NR == 0) print "(nm read nothing)"; \
 		    for (n in u) if (n in d) print n }'
+PARTS_CHECK =	x=$$($(call PARTS_APART,$(1))); [ -z "$$x" ] || \
+		    { echo "$(@F): a part needs what the other defines:" \
+		    >&2; printf '%s\n' "$$x" | head >&2; exit 1; }
 
 # Relinked when the prefix's archives change (a new pin), not only ours.
 $(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
-	@x=$$($(PARTS_APART)); [ -z "$$x" ] || { echo "vmm-gfx: a part" \
-	    "needs what the other defines:" >&2; printf '%s\n' "$$x" | \
-	    head >&2; exit 1; }
+	@$(call PARTS_CHECK,$(PARTS))
 	$(CC) $(GFX_LDFLAGS) -o $@ $(OBJS) $(GFX_LDLIBS) 2> $@.link || \
 	    { cat $@.link >&2; exit 1; }
 	@! grep -qi warning $@.link || { cat $@.link >&2; \
@@ -191,7 +249,7 @@ $(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: all clean static test
+.PHONY: all clean fuzz static test
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

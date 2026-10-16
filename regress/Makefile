@@ -662,9 +662,56 @@ $(B)/fuzz_vgfx_wire: fuzz_vgfx_wire.c vgfx_virgl.c vgfx_virgl.h \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
 		-Ivirgl -o $@ fuzz_vgfx_wire.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
 
-fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire
+# vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
+# vkr_cs.c and vkr_transport.c from the pinned source as
+# virglrenderer.patch leaves it, which mk/agent.mk fetches, unpacks,
+# patches and checks for the host (its .src target), built in beside the
+# harness under the same sanitizers, with the headers meson would write
+# (vkr/).  Every other command's dispatch is a stub, one for each the
+# protocol lists (fuzz_vkr_cs_stubs.h, made from its header).  Its corpus
+# one stream of each transport command, and one past the copy.
+AGENT_B = $(abspath $(BUILDDIR))
+VKR_VER := $(shell awk '$$1 == "virglrenderer" { print $$2 }' \
+	../bin/swm-wl/upstream)
+VKR_SRC = $(AGENT_B)/dom0/host-src/virglrenderer-$(VKR_VER)/src
+VKR_STAMP = $(AGENT_B)/dom0/virglrenderer.src
+VKR_INC = -Ivkr -isystem $(VKR_SRC) -isystem $(VKR_SRC)/venus \
+	-isystem $(VKR_SRC)/mesa -isystem $(VKR_SRC)/mesa/compat \
+	-isystem $(VKR_SRC)/mesa/pipe -isystem $(VKR_SRC)/mesa/util \
+	-isystem $(VKR_SRC)/gallium/include \
+	-isystem $(VKR_SRC)/gallium/auxiliary -isystem $(VKR_SRC)/drm
+FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined \
+	-fno-sanitize-recover=undefined -pthread
+$(VKR_STAMP): ../mk/agent.mk ../bin/swm-wl/upstream \
+    ../bin/swm-wl/virglrenderer.patch ../bin/swm-wl/virglrenderer.audit \
+    ../doc/design-vmm-gfx.md
+	$(MAKE) -f ../mk/agent.mk BUILDDIR=$(AGENT_B) $@
+$(B)/fuzz_vkr_cs_stubs.h: $(VKR_STAMP) | $(B)
+	awk 'BEGIN { print "/* Made by regress/Makefile from" \
+	    " vn_protocol_renderer_defines.h. */" } \
+	    match($$0, /\(\*dispatch_vk[A-Za-z0-9]+\)/) { \
+	    n = substr($$0, RSTART + 11, RLENGTH - 12); c[++k] = n; \
+	    print "static void\nstub_" n "(struct vn_dispatch_context *d," \
+	    " struct vn_command_" n " *a)\n{\n\t(void)a;\n\tstub(d);\n}\n" } \
+	    END { print "static void\nstubs_set(struct vn_dispatch_context" \
+	    " *d)\n{"; for (i = 1; i <= k; i++) print "\td->dispatch_" \
+	    c[i] " = stub_" c[i] ";"; print "}" }' \
+	    $(VKR_SRC)/venus/venus-protocol/vn_protocol_renderer_defines.h > $@
+$(B)/vkr_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
+	clang $(subst =fuzzer,=fuzzer-no-link,$(FUZZ_FLAGS)) -std=gnu11 -w \
+		-D_GNU_SOURCE -DNDEBUG $(VKR_INC) -c -o $@ \
+		$(VKR_SRC)/venus/vkr_$*.c
+$(B)/fuzz_vkr_cs: fuzz_vkr_cs.c $(B)/fuzz_vkr_cs_stubs.h $(B)/vkr_cs.o \
+    $(B)/vkr_transport.o | $(B)
+	clang $(FUZZ_FLAGS) -std=gnu11 -Wall -Wextra -Werror -D_GNU_SOURCE \
+		-DNDEBUG -I$(B) $(VKR_INC) -o $@ fuzz_vkr_cs.c \
+		$(B)/vkr_cs.o $(B)/vkr_transport.o
+
+fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
+    $(B)/fuzz_vkr_cs
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
-		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus
+		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
+		$(B)/fuzz_vkr_cs.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -674,12 +721,16 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire
 	$(B)/fuzz_vgfx_wire -max_total_time=60 -max_len=40000 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_wire.corpus \
 		fuzz_vgfx_wire.corpus
+	$(B)/fuzz_vkr_cs -max_total_time=60 -max_len=8192 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vkr_cs.corpus \
+		fuzz_vkr_cs.corpus
 
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vkr_cs
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
-		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire
+		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
+		$(B)/fuzz_check/vkr_cs
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -691,6 +742,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_vgfx_wire -seed=1 -runs=20000 -max_len=40000 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/vgfx_wire fuzz_vgfx_wire.corpus
+	$(B)/fuzz_vkr_cs -seed=1 -runs=20000 -max_len=8192 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vkr_cs \
+		fuzz_vkr_cs.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
@@ -1500,13 +1554,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@touch $@
 
 $(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire | $(OK)
-	@echo "=== Fuzzing the bus, the GPU device and vmm-gfx: a fixed seed ==="
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vkr_cs | $(OK)
+	@echo "=== Fuzzing at a fixed seed: bus, GPU device, vmm-gfx, vkr ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vkr_cs $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
