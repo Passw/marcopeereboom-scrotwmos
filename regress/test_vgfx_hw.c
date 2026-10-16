@@ -1,0 +1,1195 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_vgfx_hw -- vmm-gfx on the box's Intel display GPU, on i915
+ * (doc/design-vmm-gfx.md, the tests that need the GPU).  Static in the
+ * musl root, as vmm-gfx is, beside it (bin/vmm-gfx/Makefile), and linked
+ * with the same virglrenderer:
+ *
+ *	test_vgfx_hw path/to/vmm-gfx
+ *
+ * The real vmm-gfx, as the VMM and the guest would drive it: run with the
+ * GPU's render node alone in its /dev/dri (a user and mount namespace of
+ * its own, as the monitor's jail will give it one), its end of the socket
+ * taking no descriptor.  HELLO gets CAPSET within the VMM's 5 seconds,
+ * native context's capset of this GPU, and by then its seccomp list is
+ * in.  Then a context, its shared page made and mapped (MAP: a sealed
+ * memfd, its pages already faulted in), and the guest's requests on it,
+ * where virglrenderer.patch refuses: the 64th i915 context and VM on one
+ * file (ENOSPC), PERSISTENCE 1, PROTECTED_CONTENT, an ENGINES param with
+ * extensions, each execbuffer flag outside the mask, the BSD select
+ * among them.  A buffer of the GPU mapped too (a dma-buf), an empty batch
+ * in it run on the render ring, whose fence its ring's fence thread
+ * signals, and a shareable buffer of one context attached to another.
+ * Its fences signal, and it ends 0 when the VMM hangs up: no call of all
+ * that met the list.  A root with two render nodes it refuses, and an
+ * end of the socket that takes descriptors.
+ *
+ * In this process, with the same virglrenderer: every i915 context the
+ * guest makes is non-persistent, its DRM file's default one too.  The
+ * guest cannot read that (the backend refuses a GETPARAM of it), so this
+ * process gives virglrenderer a DRM file it holds itself, and asks i915.
+ *
+ * The one batch run on the GPU is that empty one: every other execbuffer
+ * sent is refused before i915 sees it.  A box with no Intel GPU on i915,
+ * or no user namespaces, says so and skips.
+ */
+
+#include "bin/vmm-gfx/gfx.h"
+#include "vmm/vgpu_wire.h"
+#include "vmm/virtio_mmio.h"
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+
+#include <drm/drm.h>
+#include <drm/i915_drm.h>
+#include <linux/dma-buf.h>
+#include <linux/magic.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <threads.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <virglrenderer.h>
+
+#ifndef SO_PASSRIGHTS
+#define SO_PASSRIGHTS	83
+#endif
+#ifndef DMA_BUF_MAGIC
+#define DMA_BUF_MAGIC	0x444d4142
+#endif
+
+/*
+ * Native context's protocol, as virglrenderer 1.3.0's src/drm_hw.h and
+ * src/drm/i915/i915_proto.h have it (neither is installed).
+ */
+#define CTX_I915		3	/* VIRTGPU_DRM_CONTEXT_I915 */
+#define CCMD_IOCTL_SIMPLE	1
+#define CCMD_GETPARAM		2
+#define CCMD_GEM_CREATE		4
+#define CCMD_GEM_CONTEXT_CREATE	6
+#define CCMD_GEM_EXECBUFFER2	7
+
+struct ccmd_req {
+	uint32_t	cmd;
+	uint32_t	len;
+	uint32_t	seqno;
+	uint32_t	rsp_off;
+};
+
+struct ccmd_shmem {
+	uint32_t	seqno;
+	uint32_t	rsp_mem_offset;
+	uint64_t	banned_ctx_mask;
+};
+
+struct capset_drm {
+	uint32_t	wire_format_version;
+	uint32_t	version_major;
+	uint32_t	version_minor;
+	uint32_t	version_patchlevel;
+	uint32_t	context_type;
+	uint32_t	pad;
+	uint32_t	pci_bus;
+	uint32_t	pci_dev;
+	uint32_t	pci_func;
+	uint32_t	pci_revision_id;
+	uint32_t	pci_domain;
+	uint32_t	pci_device_id;
+};
+
+/* The execbuffer flags Mesa's guest driver sends (virglrenderer.patch). */
+#define EXEC_ALLOWED	((uint64_t)(I915_EXEC_RING_MASK |		\
+			 I915_EXEC_CONSTANTS_MASK | I915_EXEC_GEN7_SOL_RESET | \
+			 I915_EXEC_NO_RELOC | I915_EXEC_HANDLE_LUT |	\
+			 I915_EXEC_BATCH_FIRST))
+
+#define SHMEM_SIZE	(64 * 1024)
+#define GEM_SIZE	(64 * 1024)
+#define HANDLE		256		/* the VMM's first context handle */
+#define SETUP_MS	5000		/* VGPU_SETUP_MS */
+#define BATCH_END	(0x0aU << 23)	/* MI_BATCH_BUFFER_END */
+
+static int	tests_run, tests_passed;
+
+#define CHECK(cond, name) do {						\
+	tests_run++;							\
+	if (cond) {							\
+		tests_passed++;						\
+		printf("  ok: %s\n", (name));				\
+	} else {							\
+		printf("  FAIL: %s\n", (name));				\
+	}								\
+} while (0)
+
+static char	node[sizeof("/dev/dri/") + 256];	/* i915's render node */
+static uint32_t	device_id;		/* its PCI device id */
+
+static int	vmm = -1;		/* the VMM's end */
+static uint64_t	seq;
+static uint8_t	*shm;			/* the shared page, mapped */
+static uint32_t	ccmd_seqno;
+
+void
+gfx_log(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	(void)fputs("test_vgfx_hw: ", stdout);
+	(void)vprintf(fmt, ap);
+	(void)putchar('\n');
+	va_end(ap);
+}
+
+/* vkr's, which this test never starts: there is no anv here. */
+typedef void	(*vkfn)(void);
+vkfn	vkGetInstanceProcAddr(void *, const char *);
+
+vkfn
+vkGetInstanceProcAddr(void *instance, const char *name)
+{
+	(void)instance;
+	(void)name;
+	return (NULL);
+}
+
+static uint64_t
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+/* The render node whose driver is i915, and its device id; -1 none. */
+static int
+find_i915(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[512], l[512];
+	FILE		*f;
+	ssize_t		 n;
+	unsigned int	 id;
+
+	if ((d = opendir("/sys/class/drm")) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "renderD", 7) != 0)
+			continue;
+		(void)snprintf(p, sizeof(p), "/sys/class/drm/%s/device/driver",
+		    de->d_name);
+		if ((n = readlink(p, l, sizeof(l) - 1)) <= 0)
+			continue;
+		l[n] = '\0';
+		if (strcmp(strrchr(l, '/') != NULL ? strrchr(l, '/') + 1 : l,
+		    "i915") != 0)
+			continue;
+		(void)snprintf(p, sizeof(p), "/sys/class/drm/%s/device/device",
+		    de->d_name);
+		if ((f = fopen(p, "r")) == NULL)
+			continue;
+		if (fscanf(f, "%x", &id) == 1) {
+			device_id = id;
+			(void)snprintf(node, sizeof(node), "/dev/dri/%s",
+			    de->d_name);
+		}
+		(void)fclose(f);
+		if (node[0] != '\0')
+			break;
+	}
+	(void)closedir(d);
+	return (node[0] != '\0' ? 0 : -1);
+}
+
+static int
+write_file(const char *path, const char *s)
+{
+	int	fd, ok;
+
+	if ((fd = open(path, O_WRONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	ok = write(fd, s, strlen(s)) == (ssize_t)strlen(s);
+	(void)close(fd);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * A user and mount namespace whose /dev/dri holds the i915 node alone,
+ * or, with both, every render node of the host's.  Nothing of it
+ * reaches the host's mounts.
+ */
+static int
+ns_root(int all)
+{
+	char	map[64];
+	uid_t	uid = getuid();
+	gid_t	gid = getgid();
+	int	fd;
+
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+		return (-1);
+	(void)snprintf(map, sizeof(map), "0 %u 1", (unsigned)uid);
+	if (write_file("/proc/self/setgroups", "deny") != 0 ||
+	    write_file("/proc/self/uid_map", map) != 0)
+		return (-1);
+	(void)snprintf(map, sizeof(map), "0 %u 1", (unsigned)gid);
+	if (write_file("/proc/self/gid_map", map) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+		return (-1);
+	if (all)
+		return (0);
+	if (mount("none", "/tmp", "tmpfs", 0, NULL) != 0 ||
+	    (fd = open("/tmp/node", O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) ==
+	    -1)
+		return (-1);
+	(void)close(fd);
+	if (mount(node, "/tmp/node", NULL, MS_BIND, NULL) != 0 ||
+	    mount("none", "/dev/dri", "tmpfs", 0, NULL) != 0 ||
+	    (fd = open(node, O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) == -1)
+		return (-1);
+	(void)close(fd);
+	return (mount("/tmp/node", node, NULL, MS_BIND, NULL));
+}
+
+/*
+ * vmm-gfx on a fresh pair, its log into the memfd *log; the VMM's end in
+ * vmm.  Its pid, or -1 when this box gives no user namespace.
+ */
+#define SP_ALL		1	/* every render node of the host's */
+#define SP_RIGHTS	2	/* its end taking descriptors */
+
+static pid_t
+spawn(const char *bin, int flags, int *log)
+{
+	char	*argv[] = { (char *)bin, (char *)"-G", (char *)"nctx",
+		    (char *)"-R", (char *)"3", (char *)"-n", (char *)"hwtest",
+		    NULL };
+	char	*envp[] = { NULL };
+	int	 sv[2], off = 0, ok[2];
+	pid_t	 pid;
+	char	 b;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    (!(flags & SP_RIGHTS) && setsockopt(sv[1], SOL_SOCKET,
+	    SO_PASSRIGHTS, &off, sizeof(off)) != 0) ||
+	    pipe2(ok, O_CLOEXEC) != 0 ||
+	    (*log = memfd_create("vmm-gfx.log", MFD_CLOEXEC)) == -1)
+		return (-1);
+	if ((pid = fork()) == -1)
+		return (-1);
+	if (pid == 0) {
+		if (ns_root(flags & SP_ALL) != 0)
+			_exit(125);
+		b = 1;
+		(void)write(ok[1], &b, 1);
+		if (dup2(sv[1], 3) != 3 || dup2(*log, 2) != 2)
+			_exit(126);
+		execve(bin, argv, envp);
+		_exit(127);
+	}
+	(void)close(ok[1]);
+	(void)close(sv[1]);
+	vmm = sv[0];
+	if (read(ok[0], &b, 1) != 1) {
+		(void)close(ok[0]);
+		(void)waitpid(pid, NULL, 0);
+		(void)close(vmm);
+		vmm = -1;
+		return (-1);
+	}
+	(void)close(ok[0]);
+	return (pid);
+}
+
+/* vmm-gfx's exit, within ms: its status, -1 still running (killed). */
+static int
+reap(pid_t pid, int ms)
+{
+	uint64_t	end = now_ms() + (uint64_t)ms;
+	int		ws;
+
+	while (now_ms() < end) {
+		if (waitpid(pid, &ws, WNOHANG) == pid)
+			return (ws);
+		(void)usleep(10000);
+	}
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, &ws, 0);
+	return (-1);
+}
+
+/* The log so far, as a string. */
+static char *
+log_read(int log)
+{
+	static char	b[65536];
+	ssize_t		n;
+
+	n = pread(log, b, sizeof(b) - 1, 0);
+	b[n > 0 ? n : 0] = '\0';
+	return (b);
+}
+
+static int
+send_msg(uint32_t type, void *m, size_t len)
+{
+	struct vgw_hdr	*h = m;
+
+	h->type = type;
+	h->len = (uint32_t)len;
+	h->seq = ++seq;
+	return (write(vmm, m, len) == (ssize_t)len ? 0 : -1);
+}
+
+/*
+ * One message from vmm-gfx within ms into buf: its length, 0 at a
+ * hang-up, -1 none; a descriptor beside it in *fd (else -1).
+ */
+static ssize_t
+recv_msg(uint8_t *buf, size_t size, int ms, int *fd)
+{
+	struct pollfd	 pfd;
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(4 * sizeof(int))];
+	} cm;
+	ssize_t		 n;
+
+	*fd = -1;
+	pfd.fd = vmm;
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, ms) <= 0)
+		return (-1);
+	iov.iov_base = buf;
+	iov.iov_len = size;
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = sizeof(cm.b);
+	if ((n = recvmsg(vmm, &mh, MSG_CMSG_CLOEXEC)) < 0)
+		return (0);
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp))
+		if (cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS &&
+		    cp->cmsg_len == CMSG_LEN(sizeof(int)))
+			memcpy(fd, CMSG_DATA(cp), sizeof(int));
+	return (n);
+}
+
+/* The next message, of type, within 2 s; its length or -1. */
+static ssize_t
+expect(uint32_t type, void *buf, size_t size, int *fd)
+{
+	struct vgw_hdr	h;
+	ssize_t		n;
+
+	if ((n = recv_msg(buf, size, 2000, fd)) < (ssize_t)sizeof(h))
+		return (-1);
+	memcpy(&h, buf, sizeof(h));
+	return (h.type == type && vgw_check(buf, (size_t)n) == type ? n : -1);
+}
+
+static uint32_t
+reply_code(void)
+{
+	struct vgw_reply	r;
+	int			fd;
+
+	if (expect(VGW_REPLY, &r, sizeof(r), &fd) != sizeof(r))
+		return (0);
+	return (r.hdr.seq == seq ? r.code : 0);
+}
+
+/*
+ * A run of requests, in one SUBMIT on the context; each request's
+ * response area set to its length first, as Mesa's driver does.  1 when
+ * the shared page's seqno reached the last request's.
+ */
+static uint8_t	cbuf[VGW_PIECE_MAX];
+static size_t	clen;
+
+static void *
+ccmd(uint32_t cmd, size_t len, uint32_t rsp_off, uint32_t rsp_len)
+{
+	struct ccmd_req	*r = (struct ccmd_req *)(cbuf + clen);
+	uint32_t	 off = ((struct ccmd_shmem *)shm)->rsp_mem_offset;
+
+	memset(r, 0, len);
+	r->cmd = cmd;
+	r->len = (uint32_t)len;
+	r->seqno = ++ccmd_seqno;
+	r->rsp_off = rsp_off;
+	clen += len;
+	if (rsp_len != 0) {
+		memset(shm + off + rsp_off, 0xa5, rsp_len);
+		memcpy(shm + off + rsp_off, &rsp_len, sizeof(rsp_len));
+	}
+	return (r);
+}
+
+static void *
+rsp(uint32_t rsp_off)
+{
+	return (shm + ((struct ccmd_shmem *)shm)->rsp_mem_offset + rsp_off);
+}
+
+static int
+ccmd_send(void)
+{
+	struct {
+		struct vgw_submit	s;
+		uint8_t			b[VGW_PIECE_MAX];
+	} m;
+	struct vgw_fence	f;
+	uint64_t		end;
+	int			fd;
+	static uint64_t		fence;
+
+	memset(&m.s, 0, sizeof(m.s));
+	m.s.ctx = HANDLE;
+	m.s.total = (uint32_t)clen;
+	m.s.size = (uint32_t)clen;
+	memcpy(m.b, cbuf, clen);
+	clen = 0;
+	if (send_msg(VGW_SUBMIT, &m, sizeof(m.s) + m.s.total) != 0)
+		return (0);
+	/* A fence behind it: the work is read when it signals. */
+	memset(&f, 0, sizeof(f));
+	f.ctx = HANDLE;
+	f.ring = 0;
+	f.fence = ++fence;
+	if (send_msg(VGW_FENCE, &f, sizeof(f)) != 0 ||
+	    expect(VGW_FENCE_SIGNALED, &f, sizeof(f), &fd) != sizeof(f) ||
+	    f.fence != fence)
+		return (0);
+	for (end = now_ms() + 2000; now_ms() < end; )
+		if (__atomic_load_n(&((struct ccmd_shmem *)shm)->seqno,
+		    __ATOMIC_ACQUIRE) == ccmd_seqno)
+			return (1);
+	return (0);
+}
+
+/* An ioctl through IOCTL_SIMPLE: the response's ret, payload after. */
+struct simple_rsp {
+	uint32_t	len;
+	int32_t		ret;
+	uint8_t		payload[64];
+};
+
+static struct simple_rsp *
+simple(unsigned long req, const void *arg, uint32_t rsp_off)
+{
+	struct {
+		struct ccmd_req	hdr;
+		uint32_t	cmd;
+		uint32_t	pad;
+		uint8_t		payload[64];
+	} *r;
+	size_t	 n = _IOC_SIZE(req);
+
+	r = ccmd(CCMD_IOCTL_SIMPLE, 24 + n, rsp_off, (uint32_t)(8 +
+	    ((req & IOC_OUT) ? n : 0)));
+	r->cmd = (uint32_t)req;
+	memcpy(r->payload, arg, n);
+	return (rsp(rsp_off));
+}
+
+/*
+ * GEM_CONTEXT_CREATE with one SETPARAM of param and value, data after
+ * it when size is not 0; ret in the response, the id in *id.
+ */
+struct ctx_rsp {
+	uint32_t	len;
+	uint32_t	pad;
+	int32_t		ret;
+	uint32_t	ctx_id;
+};
+
+static struct ctx_rsp *
+ctx_create(uint64_t param, uint64_t value, uint32_t size,
+    const void *data, uint32_t rsp_off)
+{
+	struct {
+		struct ccmd_req	hdr;
+		uint32_t	flags;
+		uint32_t	params_size;
+		struct drm_i915_gem_context_create_ext_setparam p;
+		uint8_t		data[16];
+	} *r;
+
+	r = ccmd(CCMD_GEM_CONTEXT_CREATE, 24 + sizeof(r->p) + size, rsp_off,
+	    sizeof(struct ctx_rsp));
+	r->flags = I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS;
+	r->params_size = (uint32_t)sizeof(r->p) + size;
+	r->p.base.name = I915_CONTEXT_CREATE_EXT_SETPARAM;
+	r->p.param.param = param;
+	r->p.param.value = value;
+	r->p.param.size = size;
+	if (size != 0)
+		memcpy(r->data, data, size);
+	return (rsp(rsp_off));
+}
+
+/* Each guest context's id, kept to destroy. */
+static void
+test_refusals(void)
+{
+	struct drm_i915_gem_context_create	cc;
+	struct drm_i915_gem_vm_control		vc;
+	struct drm_i915_gem_context_destroy	cd;
+	struct {
+		struct ccmd_req	hdr;
+		uint32_t	param;
+		uint32_t	value;
+	} *gp;
+	struct {
+		struct ccmd_req	hdr;
+		uint64_t	flags;
+		uint64_t	context_id;
+		uint32_t	buffer_count;
+		uint32_t	batch_start_offset;
+		uint32_t	batch_len;
+		uint32_t	relocs_count;
+	} *ex;
+	struct simple_rsp	*sr[70];
+	struct ctx_rsp		*cr;
+	uint64_t		 engines = 1;
+	uint32_t		 made = 0, last = 0, refused = 0, bit, n;
+	int			 i, ok;
+
+	/* The path: the guest's GETPARAM of the chipset. */
+	gp = ccmd(CCMD_GETPARAM, sizeof(*gp), 0, 16);
+	gp->param = I915_PARAM_CHIPSET_ID;
+	CHECK(ccmd_send() && ((int32_t *)rsp(0))[2] == 0 &&
+	    ((uint32_t *)rsp(0))[3] == device_id,
+	    "the guest's GETPARAM: the GPU's own chipset id");
+
+	/* 63 contexts on one file, then ENOSPC. */
+	memset(&cc, 0, sizeof(cc));
+	for (i = 0; i < 64; i++)
+		sr[i] = simple(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, &cc,
+		    (uint32_t)i * 32);
+	ok = ccmd_send();
+	for (i = 0; i < 64; i++) {
+		if (sr[i]->ret == 0) {
+			made++;
+			memcpy(&last, sr[i]->payload, sizeof(last));
+		} else if (sr[i]->ret == ENOSPC)
+			refused++;
+	}
+	CHECK(ok && made == 63 && refused == 1 && sr[63]->ret == ENOSPC,
+	    "63 i915 contexts on one file, the 64th refused (ENOSPC)");
+	CHECK(last != 0 && last < 64,
+	    "every context id below 64: the ban mask holds it");
+	memset(&cd, 0, sizeof(cd));
+	cd.ctx_id = last;
+	sr[0] = simple(DRM_IOCTL_I915_GEM_CONTEXT_DESTROY, &cd, 0);
+	sr[1] = simple(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, &cc, 32);
+	CHECK(ccmd_send() && sr[0]->ret == 0 && sr[1]->ret == 0,
+	    "one destroyed, one more made");
+
+	/* 63 VMs, then ENOSPC; extensions refused. */
+	memset(&vc, 0, sizeof(vc));
+	for (i = 0; i < 64; i++)
+		sr[i] = simple(DRM_IOCTL_I915_GEM_VM_CREATE, &vc,
+		    (uint32_t)i * 32);
+	ok = ccmd_send();
+	for (i = 0, made = refused = 0; i < 64; i++) {
+		if (sr[i]->ret == 0)
+			made++;
+		else if (sr[i]->ret == ENOSPC)
+			refused++;
+	}
+	CHECK(ok && made == 63 && refused == 1 && sr[63]->ret == ENOSPC,
+	    "63 i915 VMs on one file, the 64th refused (ENOSPC)");
+	vc.extensions = 0x1000;
+	sr[0] = simple(DRM_IOCTL_I915_GEM_VM_CREATE, &vc, 0);
+	n = ccmd_seqno;
+	CHECK(!ccmd_send() && ((struct ccmd_shmem *)shm)->seqno == n - 1,
+	    "GEM_VM_CREATE with extensions: refused, nothing done");
+	ccmd_seqno = ((struct ccmd_shmem *)shm)->seqno;
+
+	/* The context params (the patch's, with the backports'). */
+	sr[0] = simple(DRM_IOCTL_I915_GEM_CONTEXT_DESTROY, &cd, 0);
+	(void)ccmd_send();
+	cr = ctx_create(I915_CONTEXT_PARAM_PERSISTENCE, 1, 0, NULL, 0);
+	CHECK(ccmd_send() && cr->ret == EPERM,
+	    "a context asking PERSISTENCE 1: refused (EPERM)");
+	cr = ctx_create(I915_CONTEXT_PARAM_PROTECTED_CONTENT, 0, 0, NULL, 0);
+	CHECK(ccmd_send() && cr->ret == EPERM,
+	    "a context asking PROTECTED_CONTENT: refused (EPERM)");
+	cr = ctx_create(I915_CONTEXT_PARAM_PERSISTENCE, 0, 0, NULL, 0);
+	CHECK(ccmd_send() && cr->ret == 0 && cr->ctx_id != 0,
+	    "a context asking PERSISTENCE 0: made");
+	(void)ctx_create(I915_CONTEXT_PARAM_ENGINES, 0, sizeof(engines),
+	    &engines, 0);
+	n = ccmd_seqno;
+	CHECK(!ccmd_send() && ((struct ccmd_shmem *)shm)->seqno == n - 1,
+	    "an ENGINES param with extensions set: refused, nothing done");
+	ccmd_seqno = ((struct ccmd_shmem *)shm)->seqno;
+
+	/* Every execbuffer flag outside Mesa's: refused before i915. */
+	for (bit = 0, made = refused = 0; bit < 64; bit++) {
+		if (EXEC_ALLOWED & (1ULL << bit))
+			continue;
+		ex = ccmd(CCMD_GEM_EXECBUFFER2, sizeof(*ex), bit * 16, 8);
+		ex->flags = 1ULL << bit;
+		made++;
+	}
+	ok = ccmd_send();
+	for (bit = 0; bit < 64; bit++)
+		if (!(EXEC_ALLOWED & (1ULL << bit)) &&
+		    ((int32_t *)rsp(bit * 16))[1] == EINVAL)
+			refused++;
+	CHECK(ok && made == refused &&
+	    made == 64 - (uint32_t)__builtin_popcountll(EXEC_ALLOWED),
+	    "each execbuffer flag outside the mask: refused (EINVAL)");
+	ex = ccmd(CCMD_GEM_EXECBUFFER2, sizeof(*ex), 0, 8);
+	ex->flags = I915_EXEC_BSD | I915_EXEC_BSD_RING2;
+	CHECK(ccmd_send() && ((int32_t *)rsp(0))[1] == EINVAL,
+	    "the BSD ring select: refused (EINVAL)");
+}
+
+/* The real vmm-gfx, served as the VMM and the guest would. */
+static void
+test_wire(const char *bin)
+{
+	struct {
+		struct vgw_capset	c;
+		uint8_t			b[VGW_CAPSET_MAX];
+	} cap;
+	struct capset_drm	 cd;
+	struct vgw_hello	 h;
+	struct vgw_ctx_create	 cc;
+	struct vgw_blob_create	 bc;
+	struct vgw_map		 m;
+	struct vgw_map_reply	 mr;
+	struct vgw_fence	 f;
+	struct vgw_ctx_destroy	 xd;
+	struct {
+		struct ccmd_req	hdr;
+		uint64_t	size;
+		uint32_t	blob_id;
+		uint32_t	pad;
+	} *gc;
+	struct {
+		struct ccmd_req	hdr;
+		uint64_t	flags;
+		uint64_t	context_id;
+		uint32_t	buffer_count;
+		uint32_t	batch_start_offset;
+		uint32_t	batch_len;
+		uint32_t	relocs_count;
+		struct drm_i915_gem_exec_object2 obj;
+	} *eb;
+	struct dma_buf_sync	 ds;
+	struct vgw_ctx_res	 cr;
+	uint32_t		 batch[2] = { BATCH_END, 0 };
+	struct statfs		 sfs;
+	struct stat		 st;
+	char			 path[64], line[256];
+	FILE			*sf;
+	uint64_t		 t0;
+	ssize_t			 n;
+	pid_t			 pid;
+	int			 log, fd, ws, seals, secc = -1;
+	void			*p;
+
+	printf("--- the real vmm-gfx, %s alone in its /dev/dri ---\n", node);
+	if ((pid = spawn(bin, 0, &log)) == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.version = VGW_VERSION;
+	h.capset = VGPU_CAPSET_DRM;
+	t0 = now_ms();
+	(void)send_msg(VGW_HELLO, &h, sizeof(h));
+	n = recv_msg((uint8_t *)&cap, sizeof(cap), SETUP_MS, &fd);
+	t0 = now_ms() - t0;
+	/* The list, read the moment CAPSET is here. */
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	if ((sf = fopen(path, "r")) != NULL) {
+		while (fgets(line, sizeof(line), sf) != NULL)
+			if (sscanf(line, "Seccomp: %d", &secc) == 1)
+				break;
+		(void)fclose(sf);
+	}
+	memset(&cd, 0, sizeof(cd));
+	if (n > (ssize_t)sizeof(cap.c))
+		memcpy(&cd, cap.b, sizeof(cd) < (size_t)n - sizeof(cap.c) ?
+		    sizeof(cd) : (size_t)n - sizeof(cap.c));
+	CHECK(n > 0 && vgw_check((uint8_t *)&cap, (size_t)n) == VGW_CAPSET &&
+	    cap.c.id == VGPU_CAPSET_DRM && t0 < SETUP_MS,
+	    "HELLO: CAPSET of native context, within the VMM's 5 seconds");
+	printf("  (CAPSET after %llu ms)\n", (unsigned long long)t0);
+	CHECK(cd.context_type == CTX_I915 && cd.pci_device_id == device_id,
+	    "the capset: i915's context type, this GPU's device id");
+	CHECK(secc == 2, "its seccomp list is in when CAPSET comes");
+	CHECK(fd == -1, "CAPSET carries no descriptor");
+
+	memset(&cc, 0, sizeof(cc));
+	cc.ctx = HANDLE;
+	cc.capset = VGPU_CAPSET_DRM;
+	cc.nlen = 2;
+	memcpy(cc.name, "hw", 2);
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA, "CTX_CREATE: OK");
+
+	memset(&bc, 0, sizeof(bc));
+	bc.ctx = HANDLE;
+	bc.res = 1;
+	bc.blob_id = 0;
+	bc.size = SHMEM_SIZE;
+	bc.flags = VGPU_BLOB_FLAG_MAPPABLE;
+	(void)send_msg(VGW_BLOB_CREATE, &bc, sizeof(bc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA,
+	    "BLOB_CREATE of the shared page: OK");
+
+	memset(&m, 0, sizeof(m));
+	m.res = 1;
+	m.size = SHMEM_SIZE;
+	(void)send_msg(VGW_MAP, &m, sizeof(m));
+	n = expect(VGW_MAP_REPLY, &mr, sizeof(mr), &fd);
+	seals = fd != -1 ? fcntl(fd, F_GET_SEALS) : 0;
+	CHECK(n == sizeof(mr) && mr.code == VGPU_RESP_OK_NODATA &&
+	    mr.hdr.seq == seq && mr.cache == VGW_CACHE_CACHED &&
+	    mr.size == SHMEM_SIZE && fd != -1,
+	    "MAP of the shared page: OK, cached, its size, one descriptor");
+	CHECK(fd != -1 && fstatfs(fd, &sfs) == 0 &&
+	    sfs.f_type == TMPFS_MAGIC && fstat(fd, &st) == 0 &&
+	    S_ISREG(st.st_mode) && st.st_size == SHMEM_SIZE &&
+	    (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) ==
+	    (F_SEAL_SHRINK | F_SEAL_GROW),
+	    "the descriptor: a sealed memfd of the blob's size");
+	CHECK(fd != -1 && (uint64_t)st.st_blocks * 512 >= SHMEM_SIZE,
+	    "its pages faulted in by vmm-gfx before the reply");
+	shm = fd == -1 ? MAP_FAILED : mmap(NULL, SHMEM_SIZE, PROT_READ |
+	    PROT_WRITE, MAP_SHARED, fd, 0);
+	if (fd != -1)
+		(void)close(fd);
+	if (shm == MAP_FAILED) {
+		printf("  FAIL: the shared page could not be mapped\n");
+		tests_run++;
+		goto end;
+	}
+	CHECK(((struct ccmd_shmem *)shm)->rsp_mem_offset ==
+	    sizeof(struct ccmd_shmem),
+	    "the shared page: its responses after i915's header");
+
+	test_refusals();
+
+	/* A buffer of the GPU, made by the guest, mapped: a dma-buf. */
+	gc = ccmd(CCMD_GEM_CREATE, sizeof(*gc), 0, 0);
+	gc->size = GEM_SIZE;
+	gc->blob_id = 5;
+	CHECK(ccmd_send(), "the guest's GEM_CREATE of a buffer");
+	memset(&bc, 0, sizeof(bc));
+	bc.ctx = HANDLE;
+	bc.res = 2;
+	bc.blob_id = 5;
+	bc.size = GEM_SIZE;
+	bc.flags = VGPU_BLOB_FLAG_MAPPABLE;
+	(void)send_msg(VGW_BLOB_CREATE, &bc, sizeof(bc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA,
+	    "BLOB_CREATE of that buffer: OK");
+	m.res = 2;
+	m.size = GEM_SIZE;
+	(void)send_msg(VGW_MAP, &m, sizeof(m));
+	n = expect(VGW_MAP_REPLY, &mr, sizeof(mr), &fd);
+	CHECK(n == sizeof(mr) && mr.code == VGPU_RESP_OK_NODATA &&
+	    mr.size == GEM_SIZE && mr.cache >= VGW_CACHE_CACHED &&
+	    mr.cache <= VGW_CACHE_WC && fd != -1 && fstatfs(fd, &sfs) == 0 &&
+	    sfs.f_type == DMA_BUF_MAGIC && fstat(fd, &st) == 0 &&
+	    st.st_size >= GEM_SIZE,
+	    "MAP of the buffer: a dma-buf of at least its size");
+	printf("  (the buffer's cache type %u)\n", mr.cache);
+	p = fd == -1 ? MAP_FAILED : mmap(NULL, GEM_SIZE, PROT_READ |
+	    PROT_WRITE, MAP_SHARED, fd, 0);
+	CHECK(p != MAP_FAILED, "the dma-buf maps, as the VMM will map it");
+	if (p != MAP_FAILED) {
+		/* The batch: its end, written as a CPU writes a dma-buf. */
+		memset(&ds, 0, sizeof(ds));
+		ds.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE;
+		(void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &ds);
+		memset(p, 0, GEM_SIZE);
+		memcpy(p, batch, sizeof(batch));
+		ds.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
+		(void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &ds);
+		(void)munmap(p, GEM_SIZE);
+	}
+	if (fd != -1)
+		(void)close(fd);
+
+	/*
+	 * That batch run on the render ring, the guest's default context:
+	 * the ring's timeline and its fence thread made, under the list, and
+	 * a FENCE on the ring signaled from that thread.
+	 */
+	eb = ccmd(CCMD_GEM_EXECBUFFER2, sizeof(*eb), 0, 8);
+	eb->flags = I915_EXEC_RENDER;
+	eb->buffer_count = 1;
+	eb->batch_len = sizeof(batch);
+	eb->obj.handle = 2;		/* the guest names it by its resource */
+	CHECK(ccmd_send() && ((int32_t *)rsp(0))[1] == 0,
+	    "an empty batch on the render ring: run");
+	memset(&f, 0, sizeof(f));
+	f.ctx = HANDLE;
+	f.ring = 1 + I915_EXEC_RENDER;	/* virglrenderer's ring of it */
+	f.fence = 1;
+	(void)send_msg(VGW_FENCE, &f, sizeof(f));
+	CHECK(expect(VGW_FENCE_SIGNALED, &f, sizeof(f), &fd) == sizeof(f) &&
+	    f.ctx == HANDLE && f.ring == 1 + I915_EXEC_RENDER && f.fence == 1,
+	    "its FENCE: signaled by the ring's fence thread");
+
+	/*
+	 * A shareable buffer of this context attached to a second: its
+	 * dma-buf imported on the second's DRM file, its size read.
+	 */
+	gc = ccmd(CCMD_GEM_CREATE, sizeof(*gc), 0, 0);
+	gc->size = GEM_SIZE;
+	gc->blob_id = 6;
+	CHECK(ccmd_send(), "the guest's GEM_CREATE of a shareable buffer");
+	bc.res = 3;
+	bc.blob_id = 6;
+	bc.flags = VGPU_BLOB_FLAG_MAPPABLE | VGPU_BLOB_FLAG_SHAREABLE;
+	(void)send_msg(VGW_BLOB_CREATE, &bc, sizeof(bc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA,
+	    "BLOB_CREATE of it, shareable: OK");
+	cc.ctx = HANDLE + 1;
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA, "a second CTX_CREATE: OK");
+	memset(&cr, 0, sizeof(cr));
+	cr.ctx = HANDLE + 1;
+	cr.res = 3;
+	cr.attach = 1;
+	(void)send_msg(VGW_CTX_RES, &cr, sizeof(cr));
+	memset(&f, 0, sizeof(f));
+	f.ring = VGW_RING_DEVICE;
+	f.fence = 2;
+	(void)send_msg(VGW_FENCE, &f, sizeof(f));
+	CHECK(expect(VGW_FENCE_SIGNALED, &f, sizeof(f), &fd) == sizeof(f) &&
+	    f.fence == 2 && strstr(log_read(log), "Could not import") == NULL &&
+	    strstr(log_read(log), "lseek failed") == NULL,
+	    "it attached to the second context: imported, its size read");
+	memset(&xd, 0, sizeof(xd));
+	xd.ctx = HANDLE + 1;
+	(void)send_msg(VGW_CTX_DESTROY, &xd, sizeof(xd));
+
+	/* The device's fence; then the context's end. */
+	memset(&f, 0, sizeof(f));
+	f.ring = VGW_RING_DEVICE;
+	f.fence = 3;
+	(void)send_msg(VGW_FENCE, &f, sizeof(f));
+	CHECK(expect(VGW_FENCE_SIGNALED, &f, sizeof(f), &fd) == sizeof(f) &&
+	    f.ctx == 0 && f.fence == 3, "the device's FENCE: signaled");
+	memset(&xd, 0, sizeof(xd));
+	xd.ctx = HANDLE;
+	(void)send_msg(VGW_CTX_DESTROY, &xd, sizeof(xd));
+	(void)munmap(shm, SHMEM_SIZE);
+end:
+	(void)close(vmm);
+	vmm = -1;
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0,
+	    "the VMM hangs up: vmm-gfx ends 0, no call refused by its list");
+	if (ws == -1 || !WIFEXITED(ws) || WEXITSTATUS(ws) != 0)
+		printf("%s", log_read(log));
+	CHECK(strstr(log_read(log), "ended: the VMM hung up") != NULL,
+	    "its last line: the VMM hung up");
+	CHECK(strstr(log_read(log), "vmm-gfx hwtest: virglrenderer: ") !=
+	    NULL &&
+	    strstr(log_read(log), "i915 context refused: 63 on this file") !=
+	    NULL, "virglrenderer's lines under vmm-gfx's prefix, the "
+	    "refusal among them");
+	if (strstr(log_read(log), "i915 context refused: 63") == NULL)
+		printf("%s", log_read(log));
+	(void)close(log);
+}
+
+/* A root holding two render nodes is not vmm-gfx's. */
+static void
+test_two_nodes(const char *bin)
+{
+	struct dirent	*de;
+	struct vgw_hello h;
+	DIR		*d;
+	uint8_t		 b[64];
+	pid_t		 pid;
+	int		 log, nodes = 0, fd, ws;
+
+	if ((d = opendir("/dev/dri")) != NULL) {
+		while ((de = readdir(d)) != NULL)
+			nodes += strncmp(de->d_name, "renderD", 7) == 0;
+		(void)closedir(d);
+	}
+	if (nodes < 2) {
+		printf("SKIP: one render node on this box: no root of two\n");
+		return;
+	}
+	if ((pid = spawn(bin, SP_ALL, &log)) == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.version = VGW_VERSION;
+	h.capset = VGPU_CAPSET_DRM;
+	(void)send_msg(VGW_HELLO, &h, sizeof(h));
+	CHECK(recv_msg(b, sizeof(b), SETUP_MS, &fd) == 0,
+	    "a root of two render nodes: vmm-gfx hangs up, no CAPSET");
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 1 &&
+	    strstr(log_read(log), "render nodes, not the one") != NULL,
+	    "it ends 1, and says why");
+	(void)close(vmm);
+	vmm = -1;
+	(void)close(log);
+}
+
+/* An end that takes descriptors is not vmm-gfx's: it will not start. */
+static void
+test_end_rights(const char *bin)
+{
+	pid_t	pid;
+	int	log, ws;
+
+	if ((pid = spawn(bin, SP_RIGHTS, &log)) == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 1 &&
+	    strstr(log_read(log), "takes no descriptor") != NULL,
+	    "its end taking descriptors: vmm-gfx will not start");
+	(void)close(vmm);
+	vmm = -1;
+	(void)close(log);
+}
+
+/* This process's DRM file, given to virglrenderer for each context. */
+static int	dfd = -1;
+
+static int
+own_drm_fd(void *cookie)
+{
+	(void)cookie;
+	return (fcntl(dfd, F_DUPFD_CLOEXEC, 3));
+}
+
+static uint64_t
+persistence(int fd, uint32_t ctx)
+{
+	struct drm_i915_gem_context_param	p;
+
+	memset(&p, 0, sizeof(p));
+	p.ctx_id = ctx;
+	p.param = I915_CONTEXT_PARAM_PERSISTENCE;
+	if (ioctl(fd, DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM, &p) != 0)
+		return (UINT64_MAX);
+	return (p.value);
+}
+
+static void
+fence_none(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence)
+{
+	(void)cookie;
+	(void)ctx;
+	(void)ring;
+	(void)fence;
+}
+
+/* Every context the guest makes, and the file's default, non-persistent. */
+static void
+test_persistence(void)
+{
+	static struct virgl_renderer_callbacks	cbs = {
+		.version = 3,
+		.get_drm_fd = own_drm_fd,
+		.write_context_fence = fence_none,
+	};
+	struct virgl_renderer_resource_create_blob_args	a;
+	struct drm_i915_gem_context_create	cc;
+	struct simple_rsp			*sr;
+	struct ctx_rsp				*cr;
+	uint32_t				 type, id = 0;
+	uint64_t				 base;
+	int					 fd, other;
+
+	printf("--- every i915 context of the guest's non-persistent ---\n");
+	if ((dfd = open(node, O_RDWR | O_CLOEXEC)) == -1 ||
+	    (other = open(node, O_RDWR | O_CLOEXEC)) == -1) {
+		printf("  FAIL: %s: %s\n", node, strerror(errno));
+		tests_run++;
+		return;
+	}
+	base = persistence(other, 0);
+	(void)close(other);
+	printf("  (a file of i915's own: its default context's persistence "
+	    "%llu)\n", (unsigned long long)base);
+	CHECK(virgl_renderer_init(NULL, VIRGL_RENDERER_NO_VIRGL |
+	    VIRGL_RENDERER_DRM | VIRGL_RENDERER_ASYNC_FENCE_CB, &cbs) == 0 &&
+	    virgl_renderer_context_create_with_flags(1, VGPU_CAPSET_DRM, 4,
+	    "unit") == 0, "virglrenderer on this process's DRM file");
+	CHECK(persistence(dfd, 0) == 0,
+	    "the file's default context: non-persistent from the start");
+	memset(&a, 0, sizeof(a));
+	a.res_handle = 1;
+	a.ctx_id = 1;
+	a.blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D;
+	a.blob_flags = VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE;
+	a.size = SHMEM_SIZE;
+	fd = -1;
+	if (virgl_renderer_resource_create_blob(&a) != 0 ||
+	    virgl_renderer_resource_export_blob(1, &type, &fd) != 0 ||
+	    (shm = mmap(NULL, SHMEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    fd, 0)) == MAP_FAILED) {
+		printf("  FAIL: the shared page\n");
+		tests_run++;
+		return;
+	}
+	(void)close(fd);
+	ccmd_seqno = 0;
+	memset(&cc, 0, sizeof(cc));
+	sr = simple(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, &cc, 0);
+	cr = ctx_create(I915_CONTEXT_PARAM_PRIORITY, 0, 0, NULL, 64);
+	CHECK(virgl_renderer_submit_cmd(cbuf, 1, (int)(clen / 4)) == 0 &&
+	    ((struct ccmd_shmem *)shm)->seqno == ccmd_seqno && sr->ret == 0 &&
+	    cr->ret == 0, "two contexts made, a plain one and one with params");
+	clen = 0;
+	memcpy(&id, sr->payload, sizeof(id));
+	CHECK(id != 0 && persistence(dfd, id) == 0,
+	    "a plain GEM_CONTEXT_CREATE: non-persistent");
+	CHECK(cr->ctx_id != 0 && persistence(dfd, cr->ctx_id) == 0,
+	    "a CONTEXT_CREATE_EXT with the guest's own params: "
+	    "non-persistent");
+	(void)munmap(shm, SHMEM_SIZE);
+	virgl_renderer_context_destroy(1);
+	(void)close(dfd);
+}
+
+static int	thread_ran;
+
+static void *
+thread_fn(void *arg)
+{
+	(void)arg;
+	/* As a fence thread names itself (drm_fence.c, thread_sync). */
+	if (pthread_setname_np(pthread_self(), "intel-sync") != 0)
+		return (NULL);
+	thread_ran = 1;
+	return (NULL);
+}
+
+static int
+thrd_fn(void *arg)
+{
+	(void)arg;
+	return (7);
+}
+
+/*
+ * A thread made under the list, as a timeline's fence thread is made at
+ * its ring's first execbuffer, and named as that thread names itself:
+ * musl's clone flags are the list's, and its prctl(PR_SET_NAME).  The
+ * batch above made one in vmm-gfx; this makes one in a process of its
+ * own, with C11's thrd_create too.
+ */
+static void
+test_thread(void)
+{
+	pthread_t	t;
+	thrd_t		c;
+	pid_t		pid;
+	int		ws, r;
+
+	if ((pid = fork()) == 0) {
+		if (gfx_seccomp_install(VGPU_CAPSET_DRM) != 0)
+			_exit(2);
+		if (pthread_create(&t, NULL, thread_fn, NULL) != 0 ||
+		    pthread_join(t, NULL) != 0 || !thread_ran)
+			_exit(3);
+		if (thrd_create(&c, thrd_fn, NULL) != thrd_success ||
+		    thrd_join(c, &r) != thrd_success || r != 7)
+			_exit(4);
+		_exit(0);
+	}
+	CHECK(pid > 0 && waitpid(pid, &ws, 0) == pid && WIFEXITED(ws) &&
+	    WEXITSTATUS(ws) == 0,
+	    "under the list, a thread is made, named and joined "
+	    "(musl's clone)");
+}
+
+int
+main(int argc, char **argv)
+{
+	int	fd, lmem;
+
+	if (argc != 2) {
+		fprintf(stderr, "usage: test_vgfx_hw vmm-gfx\n");
+		return (2);
+	}
+	unsetenv("LD_PRELOAD");
+	printf("=== test_vgfx_hw ===\n");
+	if (find_i915() != 0) {
+		printf("SKIP: test_vgfx_hw: no Intel display GPU on i915\n");
+		return (0);
+	}
+	printf("  (%s, device 0x%04x)\n", node, device_id);
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	/* The probe's own query, on the real node. */
+	if ((fd = open(node, O_RDWR | O_CLOEXEC)) != -1) {
+		lmem = gfx_node_lmem(fd);
+		(void)close(fd);
+	} else
+		lmem = -2;
+	CHECK(lmem == 0, "the probe reads the GPU's memory regions: no LMEM");
+
+	test_wire(argv[1]);
+	test_two_nodes(argv[1]);
+	test_end_rights(argv[1]);
+	test_thread();
+	test_persistence();
+
+	printf("\n--- %d/%d passed ---\n", tests_passed, tests_run);
+	return (tests_passed != tests_run);
+}

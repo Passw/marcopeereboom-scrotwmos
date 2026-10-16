@@ -16,15 +16,37 @@
 
 /*
  * vmm-gfx -- one VM's GPU commands on the display GPU
- * (doc/design-vmm-gfx.md).  For now the link alone: bin/vmm-gfx/Makefile
- * names every call it will make (GFX_API), so the static link takes
- * each library's code and the build's checks (the top Makefile's
- * GFX_CHECKS) read what it holds.  It serves nothing and exits.
+ * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
+ * path, one process a VM, in a jail of its own.
+ *
+ *	vmm-gfx -G nctx -R fd -n name
+ *
+ * -G is the one path, the word the VMM gets; -R the socket to the VMM,
+ * a connected SOCK_SEQPACKET end that takes no descriptor; -n the
+ * session's name, for the log lines alone.  There is no other option:
+ * every bound is a constant or the VM's own (decision 6).  The server is
+ * gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
  *
  * anv is found without a Vulkan loader: vkr asks for
  * vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
  * without vulkan-dload), and that is anv's own vk_icdGetInstanceProcAddr.
  */
+
+#include "bin/vmm-gfx/gfx.h"
+#include "lib/libsession/net_switch.h"	/* net_sock_ok */
+#include "lib/libsession/session.h"	/* session_name_valid */
+#include "vmm/virtio_mmio.h"		/* VGPU_CAPSET_DRM */
+
+#include <sys/prctl.h>
+
+#include <err.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define USAGE	"usage: vmm-gfx -G nctx -R fd -n name"
 
 /* PFN_vkVoidFunction, as vulkan_core.h has it; VkInstance is a pointer. */
 typedef void	(*vmm_gfx_vkfn)(void);
@@ -39,7 +61,46 @@ vkGetInstanceProcAddr(void *instance, const char *name)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
-	return (0);
+	const char	*name = NULL, *path = NULL;
+	char		*end;
+	long		 v;
+	int		 ch, fd = -1;
+
+	while ((ch = getopt(argc, argv, "G:R:n:")) != -1) {
+		switch (ch) {
+		case 'G':
+			path = optarg;
+			break;
+		case 'R':
+			errno = 0;
+			v = strtol(optarg, &end, 10);
+			if (errno != 0 || end == optarg || *end != '\0' ||
+			    v < 3 || v > INT_MAX)
+				errx(1, "-R %s: not a descriptor; %s", optarg,
+				    USAGE);
+			fd = (int)v;
+			break;
+		case 'n':
+			name = optarg;
+			break;
+		default:
+			errx(1, USAGE);
+		}
+	}
+	if (path == NULL || fd == -1 || name == NULL || optind != argc)
+		errx(1, USAGE);
+	if (!session_name_valid(name))
+		errx(1, "-n: not a session's name; %s", USAGE);
+	/* Venus is the next path served; none other is a 3D path. */
+	if (strcmp(path, "nctx") != 0)
+		errx(1, "-G %s: this vmm-gfx serves nctx; %s", path, USAGE);
+	/* Its end takes no descriptor: none can come from the VMM. */
+	if (!net_sock_ok(fd, 0))
+		errx(1, "-R %d: not a connected SOCK_SEQPACKET end that takes "
+		    "no descriptor", fd);
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+		err(1, "PR_SET_DUMPABLE");
+	return (gfx_serve(fd, VGPU_CAPSET_DRM, name));
 }

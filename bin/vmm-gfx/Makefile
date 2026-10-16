@@ -39,8 +39,19 @@ CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 		-g -fno-omit-frame-pointer -D_GNU_SOURCE \
 		$(shell $(DOM0_PKG) --cflags virglrenderer)
 
-SRCS =		vmm-gfx.c
+SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c
 OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
+# The seccomp builder and the socket check, from lib/libsession, as the
+# VMM compiles them: vmm-gfx links no archive of the tree's.
+OBJS +=		$(B)/seccomp.o $(B)/net_switch.o
+
+# The seccomp census build (seccomp_gfx.c): make VMM_GFX_CENSUS=1.  A
+# stamp whose name holds the flag makes a flip rebuild the list's object,
+# so a census binary never ships as the enforcing one.
+ifdef VMM_GFX_CENSUS
+CFLAGS +=	-DSWM_GFX_CENSUS
+endif
+CENSUS_STAMP =	$(B)/.census.$(if $(VMM_GFX_CENSUS),on,off)
 BIN =		$(B)/vmm-gfx
 
 # The two libraries, each linked whole into one object that keeps global
@@ -64,11 +75,17 @@ GFX_ARCHIVES =	$(L)/libepoxy.a $(L)/libdrm.a $(L)/libudev.a
 GFX_LDLIBS =	$(PARTS) $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
 		-Wl,-z,stack-size=$(GFX_THREAD_STACK)
 
-# The calls vmm-gfx makes: the link fails if one is missing, and section
-# gc keeps each one and what it reaches.
+# The calls vmm-gfx makes, and vkr's for its Venus path: the link fails
+# if one is missing, and section gc keeps each one and what it reaches.
 GFX_API =	virgl_renderer_init virgl_renderer_context_create_with_flags \
 		virgl_renderer_submit_cmd virgl_renderer_resource_create_blob \
 		virgl_renderer_resource_export_blob \
+		virgl_renderer_resource_get_map_info \
+		virgl_renderer_resource_unref virgl_renderer_get_cap_set \
+		virgl_renderer_fill_caps virgl_renderer_context_create_fence \
+		virgl_renderer_ctx_attach_resource \
+		virgl_renderer_ctx_detach_resource \
+		virgl_set_log_callback \
 		virgl_renderer_context_destroy vkr_get_capset \
 		vkr_renderer_init vkr_renderer_create_context \
 		vkr_renderer_submit_cmd vkr_renderer_destroy_context \
@@ -79,11 +96,37 @@ GFX_LDFLAGS =	-static-pie -Wl,--gc-sections \
 all: static
 static: $(BIN)
 
+# test_vgfx_hw (regress/), static beside vmm-gfx with the same
+# virglrenderer, for the GPU's own tests (the top Makefile's check-gfx).
+# vkr is linked but never started: no anv.
+TEST =		$(B)/test_vgfx_hw
+test: $(TEST)
+
+$(B)/test_vgfx_hw.o: ../../regress/test_vgfx_hw.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_node.o $(B)/seccomp_gfx.o \
+		$(B)/seccomp.o
+$(TEST): $(TEST_OBJS) $(B)/virglrenderer.o $(GFX_ARCHIVES) | $(B)
+	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
+	    $(B)/virglrenderer.o $(GFX_ARCHIVES) -lstdc++ \
+	    -lm -lpthread -Wl,-z,stack-size=$(GFX_THREAD_STACK)
+
 $(B):
 	mkdir -p $@
 
 $(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+# Built as their own Makefile builds them, with no _GNU_SOURCE:
+# net_switch.c defines its own.
+$(B)/%.o: ../../lib/libsession/%.c | $(B)
+	$(CC) $(filter-out -D_GNU_SOURCE,$(CFLAGS)) -MMD -MP -c -o $@ $<
+
+$(CENSUS_STAMP): | $(B)
+	rm -f $(B)/.census.on $(B)/.census.off
+	touch $@
+$(B)/seccomp_gfx.o: $(CENSUS_STAMP)
 
 -include $(wildcard $(B)/*.d)
 
@@ -142,7 +185,7 @@ $(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: all clean static
+.PHONY: all clean static test
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

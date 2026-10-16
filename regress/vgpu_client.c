@@ -41,6 +41,11 @@
  *	vgpu_client: 3d capset 4 EINVAL, capset 6 context made
  *
  * the host's verdict being the fake vmm-gfx's line for that CTX_CREATE.
+ * Then native context's shared page, a blob, and requests on it fenced,
+ * and the page mapped, which the device refuses while its VMM maps no
+ * blob:
+ *
+ *	vgpu_client: nctx shared page made, 70 requests fenced, map refused
  *
  * Bare ioctls, no libdrm: it is static and alone in its initramfs.
  */
@@ -53,10 +58,12 @@
 
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
+#include <drm/i915_drm.h>
 #include <drm/virtgpu_drm.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -74,6 +81,25 @@
 #define VC_POLL_MS	10
 #define VC_VENUS	4		/* capset ids */
 #define VC_DRM		6
+
+/*
+ * Native context's requests, as virglrenderer 1.3.0's src/drm_hw.h and
+ * src/drm/i915/i915_proto.h have them: a header, and IOCTL_SIMPLE of an
+ * i915 request with its argument after.
+ */
+#define VC_CCMD_SIMPLE	1
+#define VC_SHMEM	(64 * 1024)	/* the shared page's blob */
+#define VC_REQS		70		/* contexts asked: past 63 a file */
+
+struct vc_simple {
+	uint32_t	cmd;	/* the header: ccmd, len, seqno, rsp_off */
+	uint32_t	len;
+	uint32_t	seqno;
+	uint32_t	rsp_off;
+	uint32_t	ioctl;
+	uint32_t	pad;
+	struct drm_i915_gem_context_create arg;
+};
 
 struct vc_buf {
 	uint32_t	 fb_id;
@@ -317,8 +343,63 @@ ctx_init(int fd, uint64_t id)
 }
 
 /*
+ * Native context's shared page, a blob of the host's, and on it the
+ * guest's requests: VC_REQS i915 contexts on one DRM file, in one
+ * SUBMIT_3D fenced on the device's timeline.  vmm-gfx refuses those past
+ * 63, in the shared page; the host reads that in vmm-gfx's log.  Then the
+ * page mapped: RESOURCE_MAP_BLOB, which the device refuses until its VMM
+ * maps blobs, so the mmap fails.
+ */
+static void
+requests(int fd)
+{
+	static struct vc_simple			r[VC_REQS];
+	struct drm_virtgpu_resource_create_blob	cb;
+	struct drm_virtgpu_execbuffer		eb;
+	struct drm_virtgpu_map			m;
+	struct pollfd				pfd;
+	void					*p;
+	int					i;
+
+	memset(&cb, 0, sizeof(cb));
+	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	cb.blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
+	cb.size = VC_SHMEM;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &cb) != 0)
+		fail("RESOURCE_CREATE_BLOB of the shared page");
+	memset(r, 0, sizeof(r));
+	for (i = 0; i < VC_REQS; i++) {
+		r[i].cmd = VC_CCMD_SIMPLE;
+		r[i].len = sizeof(r[i]);
+		r[i].seqno = (uint32_t)i + 1;
+		r[i].rsp_off = (uint32_t)i * 32;
+		r[i].ioctl = DRM_IOCTL_I915_GEM_CONTEXT_CREATE;
+	}
+	memset(&eb, 0, sizeof(eb));
+	eb.flags = VIRTGPU_EXECBUF_FENCE_FD_OUT;
+	eb.size = sizeof(r);
+	eb.command = (uintptr_t)r;
+	eb.fence_fd = -1;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb) != 0)
+		fail("EXECBUFFER of the requests");
+	pfd.fd = eb.fence_fd;
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+		fail("the requests' fence");
+	memset(&m, 0, sizeof(m));
+	m.handle = cb.bo_handle;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_MAP, &m) != 0)
+		fail("MAP of the shared page");
+	p = mmap(NULL, VC_SHMEM, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+	    (off_t)m.offset);
+	printf("vgpu_client: nctx shared page made, %d requests fenced, "
+	    "map %s\n", VC_REQS, p == MAP_FAILED ? "refused" : "made");
+}
+
+/*
  * A 3D path: Venus refused by the guest's own kernel, then a context of
- * DRM made, its CTX_CREATE sent to the device before the ioctl returns.
+ * DRM made, its CTX_CREATE sent to the device before the ioctl returns,
+ * and its requests.
  */
 static void
 contexts(int fd)
@@ -333,6 +414,8 @@ contexts(int fd)
 		fail("CONTEXT_INIT of DRM");
 	printf("vgpu_client: 3d capset %d EINVAL, capset %d context made\n",
 	    VC_VENUS, VC_DRM);
+	fflush(stdout);
+	requests(fd);
 	fflush(stdout);
 	sync();
 	(void)reboot(RB_POWER_OFF);

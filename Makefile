@@ -413,7 +413,8 @@ vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 check-vm: swm-wl scrotwmd libcompat vmm
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS)
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS) \
+	    MUSLROOT="$(MUSLROOT)"
 
 check-vm-switch: scrotwmd libcompat libsession musl-dom0
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
@@ -825,8 +826,19 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 # printed: it may be big.  The binary's time is when its checks last
 # passed: the make inside relinks only for its own inputs.
 GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
-	-name Makefile \))
-GFX_BUILD = make -C bin/vmm-gfx static BUILDDIR=$(MUSL_BD)
+	-name Makefile \)) vmm/vgpu_wire.h vmm/virtio_mmio.h \
+	lib/libsession/seccomp.c lib/libsession/seccomp.h \
+	lib/libsession/net_switch.c lib/libsession/net_switch.h \
+	lib/libsession/session.h regress/test_vgfx_hw.c
+# The census build (bin/vmm-gfx/seccomp_gfx.c): make musl-dom0
+# VMM_GFX_CENSUS=1.  A stamp named for the flag makes a flip relink.
+GFX_CENSUS = $(BUILDDIR)/.gfx-census.$(if $(VMM_GFX_CENSUS),on,off)
+GFX_BUILD = make -C bin/vmm-gfx static test BUILDDIR=$(MUSL_BD) \
+	$(if $(VMM_GFX_CENSUS),VMM_GFX_CENSUS=1)
+$(GFX_CENSUS):
+	@mkdir -p $(BUILDDIR)
+	@rm -f $(BUILDDIR)/.gfx-census.on $(BUILDDIR)/.gfx-census.off
+	@touch $@
 GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
 	{ nm $(MUSL_GFX) | grep -q ' T main$$' || \
 	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
@@ -840,7 +852,8 @@ GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
 	    { echo "vmm-gfx has LLVM or clang in it" >&2; exit 1; }; } && \
 	{ readelf -h $(MUSL_GFX) | grep -q 'Type: *DYN' || \
 	    { echo "vmm-gfx is not position independent" >&2; exit 1; }; }
-$(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile $(MUSL_TREE)
+$(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile $(MUSL_TREE) \
+    $(GFX_CENSUS)
 	$(call musl_chroot,$(GFX_BUILD))
 	@( $(GFX_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
@@ -849,6 +862,13 @@ $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile $(MUSL_TREE)
 	    < $@) bytes, text $$t data $$d bss $$b"; }
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
+
+# vmm-gfx on this box's Intel display GPU, on i915 (regress/test_vgfx_hw.c,
+# built beside it): the real binary in a root of the render node alone,
+# its capset, list and the patch's refusals, one empty batch run.  A box
+# with no Intel GPU on i915 says so and skips.  As the user.
+check-gfx: $(MUSL_GFX)
+	unset LD_PRELOAD; $(MUSLBUILD)/bin/vmm-gfx/test_vgfx_hw $(MUSL_GFX)
 
 # One MUSLBUILD per box, and every checkout builds into it: another tree's
 # objects and binaries are newer than this tree's sources, and make took
@@ -1307,7 +1327,7 @@ check-appliance: media
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-switch check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+check-all: all vmm test check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-switch check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh

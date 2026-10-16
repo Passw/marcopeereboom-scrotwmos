@@ -108,12 +108,11 @@
 #define VGPU_RES_BYTES_MAX	(64ULL << 20)
 #define VGPU_ENT_RES_MAX	16384		/* scatter entries a resource */
 #define VGPU_ENT_VM_MAX		65536		/* scatter entries a VM */
-#define VGPU_CTX_MAX		256		/* contexts a VM */
-#define VGPU_RINGS		64		/* rings a context */
-#define VGPU_BLOB_MAX		65536		/* 3D resources a VM */
+#define VGPU_CTX_MAX		VGW_CTX_MAX	/* contexts a VM */
+#define VGPU_RINGS		VGW_RINGS	/* rings a context */
+#define VGPU_BLOB_MAX		VGW_BLOBS_MAX	/* 3D resources a VM */
 #define VGPU_BLOB_HASH		(2 * VGPU_BLOB_MAX)
 #define VGPU_BLOB_PAGE		4096ULL
-#define VGPU_BLOB_BYTES_MAX	(1ULL << 30)
 #ifndef VGPU_HOLD_MS
 #define VGPU_HOLD_MS		10000		/* a held chain, at most */
 #endif
@@ -147,6 +146,8 @@ _Static_assert(VGPU_CMD_MAX >= sizeof(struct vgpu_resource_attach_backing) +
     "the command buffer cannot hold an attach of every entry");
 _Static_assert(VGPU_QUEUE_MAX <= VQ_TAKE_MAX,
     "the control queue is larger than vq_take holds");
+_Static_assert(VQ_TAKE_MAX == VGW_HOLD_MAX,
+    "vmm-gfx bounds its tombstones by the chains the VMM holds");
 _Static_assert((VGPU_BLOB_HASH & (VGPU_BLOB_HASH - 1)) == 0,
     "the blob hash is not a power of two");
 
@@ -441,7 +442,7 @@ ctx_reap(int slot)
 static uint32_t
 blob_hash(uint32_t id)
 {
-	return ((id * 2654435761U) & (VGPU_BLOB_HASH - 1));
+	return (vgw_bidx_home(id, VGPU_BLOB_HASH - 1));
 }
 
 /* id's blob, and its slot in the index in *at; NULL none. */
@@ -492,8 +493,7 @@ blob_del(uint32_t at)
 		if (vg.bidx[j] == 0)
 			break;
 		h = blob_hash(vg.blob[vg.bidx[j] - 1].id);
-		/* j's entry may fill i only if its home is not in (i, j]. */
-		if (i <= j ? (h <= i || h > j) : (h <= i && h > j)) {
+		if (vgw_bidx_fills(i, j, h)) {
 			vg.bidx[i] = vg.bidx[j];
 			i = j;
 		}
@@ -1222,7 +1222,7 @@ cmd_blob(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen,
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if ((a.blob_flags & ~(VGPU_BLOB_FLAG_MAPPABLE |
 	    VGPU_BLOB_FLAG_SHAREABLE)) != 0 || a.size < VGPU_BLOB_PAGE ||
-	    a.size > VGPU_BLOB_BYTES_MAX || a.size % VGPU_BLOB_PAGE != 0)
+	    a.size > VGW_BLOB_MAX || a.size % VGPU_BLOB_PAGE != 0)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	if (vg.nblob == VGPU_BLOB_MAX)
 		return (VGPU_RESP_ERR_OUT_OF_MEMORY);

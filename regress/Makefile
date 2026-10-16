@@ -65,7 +65,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -370,6 +370,17 @@ $(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 		test_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c
 
+# vmm-gfx's server on a fake virglrenderer (vgfx_virgl.c, and the header
+# of its calls in virgl/), with its own seccomp list and the builder.
+VGFX_SRCS = test_vgfx.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+	../bin/vmm-gfx/seccomp_gfx.c ../lib/libsession/seccomp.c
+VGFX_DEPS = $(VGFX_SRCS) vgfx_virgl.h virgl/virglrenderer.h \
+	../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h \
+	../lib/libsession/seccomp.h
+$(B)/test_vgfx: $(VGFX_DEPS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -Ivirgl $(LDFLAGS) -pthread -o $@ \
+		$(VGFX_SRCS)
+
 $(B)/test_virtqueue: test_virtqueue.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtqueue.c $(RO)/virtqueue.o
 
@@ -468,14 +479,22 @@ $(TS)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 		vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
 		../lib/libsession/net_switch.c
 
+# vmm-gfx's fence callbacks from eight threads while its main thread
+# writes the socket (test_storm); the list as its census build has it,
+# logging, as the sanitizer's own calls are not on it.
+$(TS)/test_vgfx: $(VGFX_DEPS) | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -D_GNU_SOURCE -DSWM_GFX_CENSUS -Ivirgl -o $@ \
+		$(VGFX_SRCS)
+
 check-tsan:
 	@if ! command -v $(TSAN_CC) > /dev/null; then \
 		echo "SKIP: check-tsan: no $(TSAN_CC)"; exit 0; fi; \
 	$(MAKE) BUILDDIR=$(BUILDDIR) tsan-run
 
-tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vgpu
+tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vgpu \
+    $(TS)/test_vgfx
 	@echo "=== Running the device models under ThreadSanitizer ==="
-	@for t in test_vblk test_vballoon test_virtio_fs test_vgpu; do \
+	@for t in test_vblk test_vballoon test_virtio_fs test_vgpu test_vgfx; do \
 		TSAN_OPTIONS=halt_on_error=1:exitcode=66 $(TS)/$$t > $(TS)/$$t.log 2>&1 || \
 		    { tail -40 $(TS)/$$t.log; echo "FAIL: $$t under tsan"; exit 1; }; \
 		grep -h 'passed ---' $(TS)/$$t.log; \
@@ -620,20 +639,34 @@ $(B)/fuzz_vgfx: fuzz_vgfx.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 		fuzz_vgfx.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
 		../lib/libsession/net_switch.c
 
-fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx
+# vmm-gfx's reader (doc/design-vmm-gfx.md): the VMM's bytes to
+# bin/vmm-gfx/gfx.c on the fake virglrenderer of test_vgfx.  Its corpus
+# one good run of each message and the refusals the fake gives.
+$(B)/fuzz_vgfx_wire: fuzz_vgfx_wire.c vgfx_virgl.c vgfx_virgl.h \
+    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
+    ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
+		-Ivirgl -o $@ fuzz_vgfx_wire.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
+
+fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
-		$(B)/fuzz_vgfx.corpus
+		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgpu.corpus fuzz_vgpu.corpus
 	$(B)/fuzz_vgfx -max_total_time=60 -max_len=8192 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx.corpus fuzz_vgfx.corpus
+	$(B)/fuzz_vgfx_wire -max_total_time=60 -max_len=40000 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_wire.corpus \
+		fuzz_vgfx_wire.corpus
 
-fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx
+fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
+    $(B)/fuzz_vgfx_wire
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
-		$(B)/fuzz_check/vgfx
+		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -642,6 +675,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx
 	$(B)/fuzz_vgfx -seed=1 -runs=5000 -max_len=8192 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vgfx \
 		fuzz_vgfx.corpus
+	$(B)/fuzz_vgfx_wire -seed=1 -runs=20000 -max_len=40000 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_check/vgfx_wire fuzz_vgfx_wire.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
@@ -959,6 +995,7 @@ SUITES = test_tally \
 	test_isolation \
 	test_virtqueue \
 	test_vgpu \
+	test_vgfx \
 	test_vcon \
 	test_vblk \
 	test_vballoon \
@@ -1322,6 +1359,12 @@ $(OK)/test_vgpu: $(B)/test_vgpu | $(OK)
 	@echo ""
 	@touch $@
 
+$(OK)/test_vgfx: $(B)/test_vgfx | $(OK)
+	@echo "=== Running test_vgfx ==="
+	@$(B)/test_vgfx
+	@echo ""
+	@touch $@
+
 $(OK)/test_virtqueue: $(B)/test_virtqueue | $(OK)
 	@echo "=== Running test_virtqueue ==="
 	@$(B)/test_virtqueue
@@ -1430,13 +1473,14 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx | $(OK)
-	@echo "=== Fuzzing the bus validators and the GPU device: a fixed seed ==="
+$(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
+    $(B)/fuzz_vgfx_wire | $(OK)
+	@echo "=== Fuzzing the bus, the GPU device and vmm-gfx: a fixed seed ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
@@ -1604,7 +1648,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM GPU tests ==="
-	@sh test_vm_gpu.sh
+	@sh test_vm_gpu.sh $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \

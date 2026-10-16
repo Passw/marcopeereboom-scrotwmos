@@ -54,20 +54,34 @@
 #      nothing that broke the protocol.
 #   6. The same with no GPU device (vm_wire_test -s -W): the compositor
 #      maps the pixel window, as a VM with no device does.
+#   7. swm-vmm -G nctx -R with the real vmm-gfx as its peer (the argument,
+#      the musl root's; doc/design-vmm-gfx.md), on a host whose
+#      display GPU is Intel's on i915: vmm-gfx in a user and mount
+#      namespace of its own whose /dev/dri holds that render node alone,
+#      as the monitor's jail will hold it.  The driver sees the capset
+#      of i915's native context; the client's context made; its shared
+#      page made and 70 requests on it fenced, those past 63 contexts
+#      refused by virglrenderer.patch (vmm-gfx's log says so); the map
+#      refused by the VMM, which maps no blob yet; and vmm-gfx ends 0
+#      when the VMM hangs up, nothing refused and no call off its list.
+#      Else said and skipped.  5's client does the same on the fake.
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
-# needs qemu-system-x86_64 and skips its 4 asserts without it.
+# needs qemu-system-x86_64 and skips its 4 asserts without it; 7 needs
+# vmm-gfx (make musl-dom0), an Intel display GPU on i915, and unshare.
 #
-# usage: test_vm_gpu.sh
+# usage: test_vm_gpu.sh [vmm-gfx]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=31
+PLAN=39
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 VGFX="$ROOT/build/regress/vgfx_fake"
+GFX=${1:-}
+NCTX="vgpu_client: nctx shared page made, 70 requests fenced, map refused"
 COLOR=0x00336699
 NPX=$((640 * 480))
 
@@ -199,6 +213,8 @@ has "$WORK/nctx.log" " ctx_create 1 " \
     "-G nctx: one context reached the fake, the Venus one none"
 has "$WORK/nctx.log" " bad 0" \
     "-G nctx: no descriptor, nothing that broke the protocol"
+has "$WORK/nctx.log" "$NCTX" \
+    "-G nctx: the shared page made, requests fenced, its map refused"
 
 # 6. The same with no GPU device: the compositor maps the window.
 timeout 180 "$WIRE" -s -W -K "$BLOBFILE" < /dev/null > "$WORK/win.log" 2>&1
@@ -214,5 +230,56 @@ fi
 has "$WORK/win.log" "WIRE HANDSHAKE-OK" \
     "a VM session, no device: the agent answers the bus"
 has "$WORK/win.log" "WIRE EOF-OK" "a VM session, no device: it ends clean"
+
+# 7. The real vmm-gfx, on this host's Intel display GPU.
+NODE=
+for d in /sys/class/drm/renderD*; do
+	[ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)" \
+	    2>/dev/null)" = i915 ] || continue
+	NODE=/dev/dri/$(basename "$d")
+	break
+done
+if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
+	skip_note "no vmm-gfx given (make musl-dom0)" 7
+elif [ -z "$NODE" ]; then
+	skip_note "no Intel display GPU on i915 here" 7
+elif ! command -v unshare > /dev/null 2>&1 ||
+    ! unshare -Urm true 2> /dev/null; then
+	skip_note "no user namespace for vmm-gfx's root" 7
+else
+	# Its root: the render node alone in /dev/dri, bound through a
+	# file of the work directory, in its own mount namespace only.
+	: > "$WORK/node"
+	cat > "$WORK/gfx.sh" <<-EOF
+		set -e
+		mount --make-rprivate /
+		mount --bind "$NODE" "$WORK/node"
+		mount -t tmpfs none /dev/dri
+		: > "$NODE"
+		mount --bind "$WORK/node" "$NODE"
+		exec "$GFX" -G nctx -R 3 -n vmtest
+	EOF
+	timeout 120 "$VGFX" -g "unshare -Urm sh $WORK/gfx.sh" -R 9 "$WIRE" -P \
+	    -G nctx -R 9 -k 8 -K "$KSUM" -i 7 -I "$ISUM" -t 60 \
+	    8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
+	    > "$WORK/gfx.log" 2>&1
+	tr -d '\r' < "$WORK/gfx.log" > "$WORK/gfx.log.t" &&
+	    mv "$WORK/gfx.log.t" "$WORK/gfx.log"
+	has "$WORK/gfx.log" "[drm] cap set 0: id 6," \
+	    "vmm-gfx: the driver sees native context's capset"
+	has "$WORK/gfx.log" \
+	    "vgpu_client: 3d capset 4 EINVAL, capset 6 context made" \
+	    "vmm-gfx: the client's DRM context made"
+	has "$WORK/gfx.log" "$NCTX" \
+	    "vmm-gfx: the shared page made, requests fenced, its map refused"
+	has "$WORK/gfx.log" "i915 context refused: 63 on this file" \
+	    "vmm-gfx: the guest's 64th i915 context on a file refused"
+	has "$WORK/gfx.log" "vmm-gfx vmtest: ended: the VMM hung up" \
+	    "vmm-gfx: it ends when the VMM hangs up"
+	has "$WORK/gfx.log" "VGFX GFX EXIT 0" \
+	    "vmm-gfx: it exits 0, no call off its list"
+	has "$WORK/gfx.log" "WIRE VMM EXIT 0" \
+	    "vmm-gfx: the guest powered off clean"
+fi
 
 tally_done

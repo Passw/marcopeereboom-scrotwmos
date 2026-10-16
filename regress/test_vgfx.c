@@ -1,0 +1,1248 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_vgfx -- vmm-gfx's server (bin/vmm-gfx/gfx.c) on a fake
+ * virglrenderer (regress/vgfx_virgl.c, every call recorded), and its
+ * seccomp list (bin/vmm-gfx/seccomp_gfx.c) on this kernel
+ * (doc/design-vmm-gfx.md, the Tests table's row 2).
+ *
+ * Each case runs the server in a child of its own, as vmm-gfx runs, its
+ * list installed at HELLO; this process is the VMM on the other end of
+ * the pair, which it makes as the monitor will: the server's end takes no
+ * descriptor, this one does.  The fake's record is shared memory, read
+ * here once a device FENCE has come back: every message before it is
+ * done (the server runs each to its end, in order).
+ *
+ * Built with -DSWM_GFX_CENSUS under check-tsan, as the list's census
+ * build is: there the list logs instead of killing (the sanitizer's own
+ * calls are not on it), and the cases that need the kill say so and
+ * skip.
+ */
+
+#include "bin/vmm-gfx/gfx.h"
+#include "lib/libsession/seccomp.h"
+#include "regress/vgfx_virgl.h"
+#include "vmm/vgpu_wire.h"
+#include "vmm/virtio_mmio.h"
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#include <drm/i915_drm.h>
+#include <linux/magic.h>
+#include <linux/seccomp.h>
+#include <linux/udmabuf.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <virglrenderer.h>
+
+#ifndef SO_PASSRIGHTS
+#define SO_PASSRIGHTS	83
+#endif
+#ifndef DMA_BUF_MAGIC
+#define DMA_BUF_MAGIC	0x444d4142
+#endif
+#ifndef SECCOMP_RET_ERRNO
+#define SECCOMP_RET_ERRNO	0x00050000U
+#endif
+
+/* An ioctl request as musl hands it to the kernel (seccomp_gfx.c). */
+#define GFX_IOC(r)	((uint64_t)(int64_t)(int32_t)(uint32_t)(r))
+
+#define H0		256	/* the VMM's first handles, slot 0 up */
+#define H1		257
+#define H2		258
+#define STORM_CTX	4
+#define STORM_FENCES	2000
+#define STORM_SENT	1000000
+
+/* The census build says so in a line of its own, before the list. */
+#ifdef SWM_GFX_CENSUS
+#define CENSUS_LINES	1
+#else
+#define CENSUS_LINES	0
+#endif
+
+static int	tests_run, tests_passed;
+
+#define CHECK(cond, name) do {						\
+	tests_run++;							\
+	if (cond) {							\
+		tests_passed++;						\
+		printf("  ok: %s\n", (name));				\
+	} else {							\
+		printf("  FAIL: %s\n", (name));				\
+	}								\
+} while (0)
+
+static struct vfake	*vf;		/* shared with the server's child */
+static int		 vmm = -1;	/* the VMM's end */
+static int		 logfd = -1;	/* the server's stderr */
+static pid_t		 srv;
+static uint64_t		 seq;
+
+/* The fake as each case starts it. */
+static void
+fake_reset(void)
+{
+	memset(vf, 0, sizeof(*vf));
+	vf->export_fd = -1;
+	vf->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
+}
+
+/*
+ * The server in a child, on a pair made as the monitor makes it; pre,
+ * if any, runs in the child first.  0 or -1.
+ */
+static int
+start(void (*pre)(void), int sndbuf)
+{
+	int	sv[2], off = 0, rv;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
+	    sizeof(off)) != 0)
+		return (-1);
+	if (sndbuf != 0)
+		(void)setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &sndbuf,
+		    sizeof(sndbuf));
+	if ((logfd = memfd_create("vgfx.log", MFD_CLOEXEC)) == -1)
+		return (-1);
+	fflush(stdout);
+	if ((srv = fork()) == -1)
+		return (-1);
+	if (srv == 0) {
+		(void)close(sv[0]);
+		vfake = vf;
+		if (dup2(logfd, STDERR_FILENO) == -1)
+			_exit(126);
+		if (pre != NULL)
+			pre();
+		rv = gfx_serve(sv[1], VGPU_CAPSET_DRM, "t");
+		_exit(rv);
+	}
+	(void)close(sv[1]);
+	vmm = sv[0];
+	seq = 0;
+	return (0);
+}
+
+/* The VMM hangs up; the server's exit status, -1 if it would not end. */
+static int
+stop(void)
+{
+	struct timespec	ts = { 0, 10 * 1000 * 1000 };
+	int		ws, i;
+
+	if (vmm != -1)
+		(void)close(vmm);
+	vmm = -1;
+	for (i = 0; i < 500; i++) {
+		if (waitpid(srv, &ws, WNOHANG) == srv)
+			return (ws);
+		(void)nanosleep(&ts, NULL);
+	}
+	(void)kill(srv, SIGKILL);
+	(void)waitpid(srv, &ws, 0);
+	return (-1);
+}
+
+static const char *
+log_text(void)
+{
+	static char	b[16384];
+	ssize_t		n;
+
+	n = pread(logfd, b, sizeof(b) - 1, 0);
+	b[n > 0 ? n : 0] = '\0';
+	return (b);
+}
+
+static int
+log_lines(void)
+{
+	const char	*p;
+	int		 n = 0;
+
+	for (p = log_text(); *p != '\0'; p++)
+		n += *p == '\n';
+	return (n);
+}
+
+static int
+send_msg(uint32_t type, void *m, size_t len)
+{
+	struct vgw_hdr	*h = m;
+
+	h->type = type;
+	h->len = (uint32_t)len;
+	h->seq = ++seq;
+	return (write(vmm, m, len) == (ssize_t)len ? 0 : -1);
+}
+
+/*
+ * One message within ms: its length, 0 at a hang-up, -1 none; the one
+ * descriptor beside it in *fd, -1 none, -2 more than one.
+ */
+static ssize_t
+recv_msg(void *buf, size_t size, int ms, int *fd)
+{
+	struct pollfd	 pfd;
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(4 * sizeof(int))];
+	} cm;
+	ssize_t		 n;
+
+	*fd = -1;
+	pfd.fd = vmm;
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, ms) <= 0)
+		return (-1);
+	iov.iov_base = buf;
+	iov.iov_len = size;
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = sizeof(cm.b);
+	if ((n = recvmsg(vmm, &mh, MSG_CMSG_CLOEXEC)) < 0)
+		return (0);
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp))
+		if (cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS) {
+			if (cp->cmsg_len != CMSG_LEN(sizeof(int)))
+				*fd = -2;
+			else
+				memcpy(fd, CMSG_DATA(cp), sizeof(int));
+		}
+	return (n);
+}
+
+/* The next message is of type, whole, with no descriptor: its length. */
+static ssize_t
+expect(uint32_t type, void *buf, size_t size)
+{
+	struct vgw_hdr	h;
+	ssize_t		n;
+	int		fd;
+
+	if ((n = recv_msg(buf, size, 2000, &fd)) < (ssize_t)sizeof(h))
+		return (-1);
+	if (fd != -1) {
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	memcpy(&h, buf, sizeof(h));
+	return (h.type == type && vgw_check(buf, (size_t)n) == type ? n : -1);
+}
+
+/* The REPLY to the last request: its code, 0 none. */
+static uint32_t
+reply(void)
+{
+	struct vgw_reply	r;
+
+	if (expect(VGW_REPLY, &r, sizeof(r)) != sizeof(r) || r.hdr.seq != seq)
+		return (0);
+	return (r.code);
+}
+
+static uint32_t
+seccomp_mode(void)
+{
+	char		 path[64], line[128];
+	FILE		*f;
+	unsigned int	 m = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)srv);
+	if ((f = fopen(path, "r")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "Seccomp: %u", &m) == 1)
+			break;
+	(void)fclose(f);
+	return (m);
+}
+
+/* HELLO and its CAPSET; the list's mode at the moment it came in *mode. */
+static int
+hello(uint32_t capset, uint32_t *mode)
+{
+	struct {
+		struct vgw_capset	c;
+		uint8_t			b[VGW_CAPSET_MAX];
+	} cap;
+	struct vgw_hello	h;
+	ssize_t			n;
+	int			fd;
+
+	memset(&h, 0, sizeof(h));
+	h.version = VGW_VERSION;
+	h.capset = capset;
+	if (send_msg(VGW_HELLO, &h, sizeof(h)) != 0)
+		return (0);
+	n = recv_msg(&cap, sizeof(cap), 5000, &fd);
+	if (mode != NULL)
+		*mode = seccomp_mode();
+	return (n > 0 && fd == -1 && vgw_check((uint8_t *)&cap, (size_t)n) ==
+	    VGW_CAPSET && cap.c.id == VGPU_CAPSET_DRM && cap.c.size == 160 &&
+	    ((uint32_t *)cap.b)[4] == 3);
+}
+
+static uint32_t
+ctx_create(uint32_t handle, uint32_t capset, const char *name)
+{
+	struct vgw_ctx_create	m;
+
+	memset(&m, 0, sizeof(m));
+	m.ctx = handle;
+	m.capset = capset;
+	m.nlen = (uint32_t)strlen(name);
+	memcpy(m.name, name, m.nlen);
+	(void)send_msg(VGW_CTX_CREATE, &m, sizeof(m));
+	return (reply());
+}
+
+static void
+ctx_destroy(uint32_t handle)
+{
+	struct vgw_ctx_destroy	m;
+
+	memset(&m, 0, sizeof(m));
+	m.ctx = handle;
+	(void)send_msg(VGW_CTX_DESTROY, &m, sizeof(m));
+}
+
+static uint32_t
+blob_create(uint32_t handle, uint32_t res, uint64_t id, uint64_t size,
+    uint32_t flags)
+{
+	struct vgw_blob_create	m;
+
+	memset(&m, 0, sizeof(m));
+	m.ctx = handle;
+	m.res = res;
+	m.blob_id = id;
+	m.size = size;
+	m.flags = flags;
+	(void)send_msg(VGW_BLOB_CREATE, &m, sizeof(m));
+	return (reply());
+}
+
+static void
+ctx_res(uint32_t handle, uint32_t res, uint32_t attach)
+{
+	struct vgw_ctx_res	m;
+
+	memset(&m, 0, sizeof(m));
+	m.ctx = handle;
+	m.res = res;
+	m.attach = attach;
+	(void)send_msg(VGW_CTX_RES, &m, sizeof(m));
+}
+
+static void
+res_unref(uint32_t res)
+{
+	struct vgw_res_unref	m;
+
+	memset(&m, 0, sizeof(m));
+	m.res = res;
+	(void)send_msg(VGW_RES_UNREF, &m, sizeof(m));
+}
+
+/* One piece of a SUBMIT. */
+static void
+piece(uint32_t handle, uint32_t total, uint32_t off, const void *b,
+    uint32_t size)
+{
+	struct {
+		struct vgw_submit	s;
+		uint8_t			b[VGW_PIECE_MAX];
+	} m;
+
+	memset(&m.s, 0, sizeof(m.s));
+	m.s.ctx = handle;
+	m.s.total = total;
+	m.s.off = off;
+	m.s.size = size;
+	memcpy(m.b, b, size);
+	(void)send_msg(VGW_SUBMIT, &m, sizeof(m.s) + size);
+}
+
+static void
+fence(uint32_t handle, uint32_t ring, uint64_t id)
+{
+	struct vgw_fence	m;
+
+	memset(&m, 0, sizeof(m));
+	m.ctx = handle;
+	m.ring = ring;
+	m.fence = id;
+	(void)send_msg(VGW_FENCE, &m, sizeof(m));
+}
+
+/* A FENCE_SIGNALED of (ctx, ring, id) is the next message. */
+static int
+signaled(uint32_t handle, uint32_t ring, uint64_t id)
+{
+	struct vgw_fence	f;
+
+	return (expect(VGW_FENCE_SIGNALED, &f, sizeof(f)) == sizeof(f) &&
+	    f.ctx == handle && f.ring == ring && f.fence == id);
+}
+
+/* The device's fence, sent and back: every message before it is done. */
+static int
+sync_point(void)
+{
+	static uint64_t	id;
+
+	fence(0, VGW_RING_DEVICE, ++id);
+	return (signaled(0, VGW_RING_DEVICE, id));
+}
+
+static uint64_t
+fnv(const uint8_t *p, size_t n)
+{
+	uint64_t	h = 0xcbf29ce484222325ULL;
+
+	while (n-- > 0)
+		h = (h ^ *p++) * 0x100000001b3ULL;
+	return (h);
+}
+
+/* The fake's record holds call what with a, b at index i. */
+static int
+call_is(uint32_t i, uint32_t what, uint32_t a, uint32_t b)
+{
+	return (i < vf->ncalls && vf->call[i].what == what &&
+	    vf->call[i].a == a && vf->call[i].b == b);
+}
+
+/* How many of the calls since from are what. */
+static uint32_t
+calls_of(uint32_t from, uint32_t what)
+{
+	uint32_t	i, n = 0;
+
+	for (i = from; i < vf->ncalls; i++)
+		n += vf->call[i].what == what;
+	return (n);
+}
+
+static int
+ended(int ws, int code)
+{
+	return (ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == code);
+}
+
+/* Every message to its call, in order. */
+static void
+test_order(void)
+{
+	uint8_t		cmd[16] = "0123456789abcde";
+	uint32_t	mode = 0, i;
+
+	printf("--- every message to its call, in order ---\n");
+	fake_reset();
+	if (start(NULL, 0) != 0) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	CHECK(hello(VGPU_CAPSET_DRM, &mode),
+	    "HELLO: CAPSET of native context, i915's");
+	CHECK(mode == 2,
+	    "the list is in when CAPSET comes (no CAPSET leaves without it)");
+	CHECK(call_is(0, VF_INIT, VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_DRM |
+	    VIRGL_RENDERER_ASYNC_FENCE_CB, 3) &&
+	    call_is(1, VF_CAPSET, VGPU_CAPSET_DRM, 0) &&
+	    call_is(2, VF_FILL, VGPU_CAPSET_DRM, 0),
+	    "HELLO: init with NO_VIRGL, DRM, ASYNC_FENCE_CB, then the capset");
+	CHECK(ctx_create(H0, VGPU_CAPSET_DRM, "abc") == VGPU_RESP_OK_NODATA,
+	    "CTX_CREATE: OK");
+	CHECK(blob_create(H0, 7, 9, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_OK_NODATA, "BLOB_CREATE: OK");
+	ctx_res(H0, 7, 1);
+	piece(H0, sizeof(cmd), 0, cmd, sizeof(cmd));
+	fence(H0, 3, 5);
+	CHECK(signaled(H0, 3, 5), "FENCE on ring 3: signaled");
+	ctx_res(H0, 7, 0);
+	res_unref(7);
+	ctx_destroy(H0);
+	CHECK(sync_point(), "the device's FENCE: signaled after them");
+	i = 3;
+	CHECK(call_is(i, VF_CTX_CREATE, H0, VGPU_CAPSET_DRM) &&
+	    vf->call[i].c == 3 && memcmp(&vf->call[i].d, "abc", 3) == 0,
+	    "CTX_CREATE: the handle as virglrenderer's id, the capset, name");
+	i++;
+	CHECK(call_is(i, VF_BLOB, 7, H0) && vf->call[i].c ==
+	    (VIRGL_RENDERER_BLOB_MEM_HOST3D | VGPU_BLOB_FLAG_MAPPABLE << 16) &&
+	    vf->call[i].d == 9 && vf->call[i].e == 8192,
+	    "BLOB_CREATE: HOST3D, its flags, id and size, no entries");
+	i++;
+	CHECK(call_is(i, VF_ATTACH, H0, 7), "CTX_RES attach");
+	i++;
+	CHECK(call_is(i, VF_SUBMIT, H0, sizeof(cmd) / 4) &&
+	    vf->call[i].c == 0 && vf->call[i].sum == fnv(cmd, sizeof(cmd)),
+	    "SUBMIT: its words, whole, 8-byte aligned");
+	i++;
+	CHECK(call_is(i, VF_FENCE, H0, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE) &&
+	    vf->call[i].c == 3 && vf->call[i].d == 5,
+	    "FENCE: MERGEABLE, its ring and id");
+	i++;
+	CHECK(call_is(i, VF_DETACH, H0, 7) && call_is(i + 1, VF_UNREF, 7, 0) &&
+	    call_is(i + 2, VF_CTX_DESTROY, H0, 0) && vf->ncalls == i + 3,
+	    "CTX_RES detach, RES_UNREF, CTX_DESTROY; nothing else");
+	CHECK(ended(stop(), 0) && strstr(log_text(),
+	    "ended: the VMM hung up") != NULL,
+	    "the VMM hangs up: it ends 0, and says so");
+	(void)close(logfd);
+}
+
+/* What ends the server: a message never named, out of turn or not whole. */
+static void
+test_never(void)
+{
+	struct vgw_fence	f;
+	uint8_t			junk[40];
+
+	printf("--- what ends the server ---\n");
+	fake_reset();
+	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
+		ctx_res(999, 1, 1);
+		CHECK(ended(stop(), 1) && log_lines() == 2 + CENSUS_LINES &&
+		    strstr(log_text(), "never named") != NULL,
+		    "an id never named: it ends 1, with one line");
+		(void)close(logfd);
+	}
+	fake_reset();
+	if (start(NULL, 0) == 0) {
+		memset(&f, 0, sizeof(f));
+		f.ring = VGW_RING_DEVICE;
+		(void)send_msg(VGW_FENCE, &f, sizeof(f));
+		CHECK(ended(stop(), 1) && strstr(log_text(), "before HELLO") !=
+		    NULL, "a message before HELLO: it ends 1");
+		(void)close(logfd);
+	}
+	fake_reset();
+	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
+		memset(junk, 0, sizeof(junk));
+		(void)send_msg(VGW_FENCE, junk, sizeof(junk));
+		CHECK(ended(stop(), 1) && strstr(log_text(), "not its type") !=
+		    NULL, "a message not its type's length: it ends 1");
+		(void)close(logfd);
+	}
+	fake_reset();
+	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
+		memset(&f, 0, sizeof(f));
+		(void)send_msg(VGW_FENCE_SIGNALED, &f, sizeof(f));
+		CHECK(ended(stop(), 1),
+		    "a message the VMM does not send: it ends 1");
+		(void)close(logfd);
+	}
+}
+
+/* Tombstones: a refused context, a refused blob. */
+static void
+test_tombstones(void)
+{
+	uint8_t		cmd[8] = "abcdefg";
+	uint32_t	n;
+
+	printf("--- a refused context or blob: a tombstone ---\n");
+	fake_reset();
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	CHECK(ctx_create(H2, VGPU_CAPSET_DRM, "live") == VGPU_RESP_OK_NODATA &&
+	    blob_create(H2, 5, 1, 4096, 0) == VGPU_RESP_OK_NODATA,
+	    "a live context and blob");
+	vf->ctx_err = EINVAL;
+	CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "no") == VGPU_RESP_ERR_UNSPEC,
+	    "CTX_CREATE refused by virglrenderer: ERR_UNSPEC");
+	n = vf->ncalls;
+	ctx_res(H1, 5, 1);
+	piece(H1, sizeof(cmd), 0, cmd, sizeof(cmd));
+	fence(H1, 0, 1);
+	CHECK(signaled(H1, 0, 1), "a FENCE on it: signaled at once");
+	CHECK(blob_create(H1, 6, 2, 4096, 0) == VGPU_RESP_ERR_UNSPEC,
+	    "a BLOB_CREATE in it: refused, ERR_UNSPEC");
+	ctx_destroy(H1);
+	CHECK(sync_point() && vf->ncalls == n,
+	    "a CTX_RES, SUBMIT, FENCE, BLOB_CREATE and CTX_DESTROY on it: "
+	    "dropped, no call");
+	vf->ctx_err = ENOMEM;
+	CHECK(ctx_create(H1 + 256, VGPU_CAPSET_DRM, "x") ==
+	    VGPU_RESP_ERR_OUT_OF_MEMORY,
+	    "its slot made again, refused ENOMEM: ERR_OUT_OF_MEMORY");
+	CHECK(ctx_create(H1 + 512, VGPU_CAPSET_DRM, "x") ==
+	    VGPU_RESP_OK_NODATA, "and again: OK, the tombstone gone");
+	CHECK(ctx_create(H0, VGPU_CAPSET_VENUS, "venus") ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER &&
+	    calls_of(n, VF_CTX_CREATE) == 2,
+	    "CTX_CREATE of another capset: refused, no call");
+
+	vf->blob_err = -EINVAL;
+	CHECK(blob_create(H2, 8, 3, 4096, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_ERR_UNSPEC, "BLOB_CREATE refused by virglrenderer");
+	n = vf->ncalls;
+	ctx_res(H2, 8, 1);
+	CHECK(sync_point() && vf->ncalls == n,
+	    "then an attach to it: dropped, no call");
+	CHECK(blob_create(H2, 9, 4, VGW_BLOB_MAX + 4096, 0) ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && blob_create(H2, 10, 5, 100, 0) ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER &&
+	    blob_create(H2, 11, 5, 4096, 4) ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && vf->ncalls == n,
+	    "a blob past VGW_BLOB_MAX, not whole pages, or of other flags: "
+	    "refused here");
+	res_unref(8);
+	CHECK(sync_point() && vf->ncalls == n,
+	    "RES_UNREF of a refused blob: no call");
+	CHECK(blob_create(H2, 8, 3, 4096, 0) == VGPU_RESP_OK_NODATA,
+	    "its id made again: OK");
+	CHECK(blob_create(H2, 8, 3, 4096, 0) == 0 && ended(stop(), 1),
+	    "a BLOB_CREATE of a live blob's id: a broken VMM, it ends");
+	(void)close(logfd);
+}
+
+/* SUBMIT's pieces. */
+static void
+test_submit(void)
+{
+	static uint8_t	big[VGW_SUBMIT_MAX];
+	uint32_t	i, n;
+
+	printf("--- SUBMIT's pieces ---\n");
+	fake_reset();
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_DRM, "s") != VGPU_RESP_OK_NODATA) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	for (i = 0; i < sizeof(big); i++)
+		big[i] = (uint8_t)(i * 7 + (i >> 9));
+	n = vf->ncalls;
+	for (i = 0; i < 32; i++)
+		piece(H0, sizeof(big), i * VGW_PIECE_MAX, big + i *
+		    VGW_PIECE_MAX, VGW_PIECE_MAX);
+	CHECK(sync_point() && call_is(n, VF_SUBMIT, H0, sizeof(big) / 4) &&
+	    vf->call[n].sum == fnv(big, sizeof(big)) && vf->call[n].c == 0,
+	    "1 MiB in 32 pieces: put together whole, one call");
+	n = vf->ncalls;
+	piece(H0, 3 * 64, 0, big, 64);
+	piece(H0, 3 * 64, 128, big, 64);
+	piece(H0, 3 * 64, 64, big, 64);
+	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 0,
+	    "pieces out of order: dropped");
+	piece(H0, 64, 0, big, 32);
+	piece(H0, 64, 32, big, 40);
+	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 0,
+	    "a piece past its total: dropped");
+	piece(H0, 6, 0, big, 6);
+	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 0,
+	    "a total not whole words: dropped");
+	piece(H0, 8, 0, big, 8);
+	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 1,
+	    "then a SUBMIT whole: served");
+	vf->submit_err = 22;
+	piece(H0, 8, 0, big, 8);
+	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 2,
+	    "one virglrenderer refuses: the server goes on");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "3 submits dropped, "
+	    "1 submits failed") != NULL, "each drop counted, said at the end");
+	(void)close(logfd);
+}
+
+/* The device's fence after every earlier message, and fence failures. */
+static void
+test_device_fence(void)
+{
+	uint8_t		cmd[4] = "abc";
+	uint32_t	n;
+
+	printf("--- the device's FENCE, and a fence not made ---\n");
+	fake_reset();
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	n = vf->ncalls;
+	{
+		struct vgw_ctx_create	c;
+		struct vgw_blob_create	b;
+		struct vgw_reply	r1, r2;
+
+		memset(&c, 0, sizeof(c));
+		c.ctx = H0;
+		c.capset = VGPU_CAPSET_DRM;
+		(void)send_msg(VGW_CTX_CREATE, &c, sizeof(c));
+		memset(&b, 0, sizeof(b));
+		b.ctx = H0;
+		b.res = 3;
+		b.size = 4096;
+		(void)send_msg(VGW_BLOB_CREATE, &b, sizeof(b));
+		piece(H0, sizeof(cmd), 0, cmd, sizeof(cmd));
+		fence(0, VGW_RING_DEVICE, 77);
+		CHECK(expect(VGW_REPLY, &r1, sizeof(r1)) == sizeof(r1) &&
+		    expect(VGW_REPLY, &r2, sizeof(r2)) == sizeof(r2) &&
+		    signaled(0, VGW_RING_DEVICE, 77) &&
+		    calls_of(n, VF_CTX_CREATE) == 1 &&
+		    calls_of(n, VF_BLOB) == 1 &&
+		    calls_of(n, VF_SUBMIT) == 1,
+		    "REPLY, REPLY, then the device's FENCE_SIGNALED: each "
+		    "earlier message done");
+	}
+	vf->fence_err = -EINVAL;
+	fence(H0, 63, 4);
+	CHECK(signaled(H0, 63, 4),
+	    "a fence virglrenderer would not make: signaled at once");
+	vf->fence_err = 0;
+	fence(H0, 63, 5);
+	CHECK(signaled(H0, 63, 5), "and the next made and signaled");
+	fence(H0, 64, 1);
+	CHECK(ended(stop(), 1), "a FENCE past the 64 rings: it ends");
+	(void)close(logfd);
+}
+
+/* A context's end: every FENCE still waiting on it signaled, once. */
+static void
+test_ctx_end(void)
+{
+	uint32_t	n;
+
+	printf("--- a context's end signals its fences ---\n");
+	fake_reset();
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_DRM, "e") != VGPU_RESP_OK_NODATA) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	/* Fences made, none signaled by virglrenderer (no storm thread). */
+	vf->storm = 1;
+	fence(H0, 2, 6);
+	fence(H0, 2, 7);
+	fence(H0, 5, 3);
+	CHECK(sync_point(), "three FENCEs on two rings: none signaled yet");
+	n = vf->ncalls;
+	ctx_destroy(H0);
+	CHECK(signaled(H0, 2, 7) && signaled(H0, 5, 3) && sync_point() &&
+	    calls_of(n, VF_CTX_DESTROY) == 1,
+	    "CTX_DESTROY: each ring's last FENCE signaled, then nothing more");
+	n = vf->ncalls;
+	ctx_destroy(H0);
+	CHECK(sync_point() && vf->ncalls == n,
+	    "a second CTX_DESTROY of it: nothing sent, no call");
+	fence(H0, 2, 8);
+	CHECK(signaled(H0, 2, 8), "a FENCE on it after: signaled at once");
+	CHECK(ended(stop(), 0), "the server ends clean");
+	(void)close(logfd);
+}
+
+/*
+ * The blob bounds: the tombstones of 65536 refusals, then one more,
+ * which purges each made more than VGW_HOLD_MAX creates before it; and
+ * 65536 live blobs, past which a BLOB_CREATE is refused for memory.
+ */
+static void
+test_bounds(void)
+{
+	uint32_t	id, bad = 0, n;
+
+	printf("--- the tombstones' bound, the live blobs' ---\n");
+	fake_reset();
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_DRM, "b") != VGPU_RESP_OK_NODATA) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	n = vf->ncalls;
+	/* Not whole pages: refused here, each a tombstone. */
+	for (id = 1; id <= VGW_BLOBS_MAX; id++)
+		if (blob_create(H0, id, id, 100, 0) !=
+		    VGPU_RESP_ERR_INVALID_PARAMETER)
+			bad++;
+	CHECK(bad == 0 && vf->ncalls == n,
+	    "65536 BLOB_CREATEs refused: the tombstones' table full");
+	CHECK(blob_create(H0, id, id, 100, 0) ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && sync_point(),
+	    "one more refused: the server goes on");
+	/*
+	 * Id k was made at create k + 1 (the context's the first), and the
+	 * last at 65538: the purge kept each of age VGW_HOLD_MAX or less.
+	 */
+	ctx_res(H0, VGW_BLOBS_MAX + 1 - VGW_HOLD_MAX, 1);
+	ctx_res(H0, VGW_BLOBS_MAX, 1);
+	ctx_res(H0, id, 1);
+	CHECK(sync_point() && vf->ncalls == n,
+	    "a CTX_RES of a tombstone VGW_HOLD_MAX creates old: dropped");
+	ctx_res(H0, VGW_BLOBS_MAX - VGW_HOLD_MAX, 1);
+	CHECK(ended(stop(), 1) && strstr(log_text(), "never named") != NULL,
+	    "a CTX_RES of one older, purged: never named, it ends 1");
+	(void)close(logfd);
+
+	fake_reset();
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_DRM, "b") != VGPU_RESP_OK_NODATA) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	for (id = 1, bad = 0; id <= VGW_BLOBS_MAX; id++)
+		if (blob_create(H0, id, id, 4096, 0) != VGPU_RESP_OK_NODATA)
+			bad++;
+	CHECK(bad == 0, "65536 live blobs");
+	n = vf->ncalls;
+	CHECK(blob_create(H0, id, id, 4096, 0) ==
+	    VGPU_RESP_ERR_OUT_OF_MEMORY && vf->ncalls == n,
+	    "the next BLOB_CREATE: ERR_OUT_OF_MEMORY, no call");
+	res_unref(1);
+	CHECK(blob_create(H0, id + 1, id + 1, 4096, 0) == VGPU_RESP_OK_NODATA,
+	    "one unreferenced: the next made");
+	CHECK(ended(stop(), 0), "the server ends clean");
+	(void)close(logfd);
+}
+
+/*
+ * Fences from many threads while the main thread is blocked on a full
+ * socket: no callback waits on the socket, and each timeline's latest
+ * fence comes, each fence once.
+ */
+static void
+test_storm(void)
+{
+	static uint64_t		last[STORM_CTX][64];
+	struct timespec		ts = { 0, 10 * 1000 * 1000 };
+	struct vgw_fence	f;
+	uint32_t		c, r, i, bad = 0, msgs = 0, left;
+	int			fd, ws;
+
+	printf("--- fences from many threads, the socket full ---\n");
+	fake_reset();
+	vf->storm = 1;
+	vf->storm_fences = STORM_FENCES;
+	for (c = 0; c < STORM_CTX; c++)
+		for (r = 0; r < 64; r++) {
+			vf->storm_ctx[vf->storm_n] = H0 + c;
+			vf->storm_ring[vf->storm_n++] = r;
+		}
+	/* The server's send buffer at its least: it blocks at once. */
+	if (start(NULL, 1) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	for (c = 0; c < STORM_CTX; c++)
+		if (ctx_create(H0 + c, VGPU_CAPSET_DRM, "st") !=
+		    VGPU_RESP_OK_NODATA)
+			bad++;
+	for (c = 0; c < STORM_CTX; c++)
+		for (r = 0; r < 64; r++)
+			fence(H0 + c, r, STORM_SENT);
+	CHECK(bad == 0 && sync_point(), "256 timelines, a fence on each");
+	piece(H0, 4, 0, "STRM", 4);
+	for (i = 0; i < 3000 && __atomic_load_n(&vf->storm_done,
+	    __ATOMIC_ACQUIRE) < VFAKE_STORM; i++)
+		(void)nanosleep(&ts, NULL);
+	CHECK(vf->storm_done == VFAKE_STORM && vf->storm_calls ==
+	    (uint64_t)STORM_FENCES * vf->storm_n,
+	    "8 threads made every callback, the socket unread");
+	printf("  (%llu callbacks, the longest %llu us)\n",
+	    (unsigned long long)vf->storm_calls,
+	    (unsigned long long)vf->storm_max_ns / 1000);
+	CHECK(vf->storm_max_ns < 100ULL * 1000 * 1000,
+	    "no callback waited on the socket (each under 100 ms)");
+	memset(last, 0, sizeof(last));
+	for (left = vf->storm_n; left > 0; ) {
+		if (recv_msg(&f, sizeof(f), 5000, &fd) != sizeof(f) ||
+		    f.hdr.type != VGW_FENCE_SIGNALED) {
+			bad++;
+			break;
+		}
+		msgs++;
+		c = f.ctx - H0;
+		if (c >= STORM_CTX || f.ring >= 64 ||
+		    f.fence <= last[c][f.ring] || f.fence > STORM_FENCES) {
+			bad++;
+			continue;
+		}
+		last[c][f.ring] = f.fence;
+		if (f.fence == STORM_FENCES)
+			left--;
+	}
+	printf("  (%u FENCE_SIGNALED for %u timelines)\n", msgs, vf->storm_n);
+	CHECK(bad == 0 && left == 0,
+	    "each timeline's fences rise to its latest, each once");
+	ws = stop();
+	CHECK(ended(ws, 0), "the server ends clean");
+	if (!ended(ws, 0))
+		printf("%s", log_text());
+	(void)close(logfd);
+}
+
+static int
+map(uint32_t res, uint64_t size, struct vgw_map_reply *mr, int *fd)
+{
+	struct vgw_map	m;
+
+	memset(&m, 0, sizeof(m));
+	m.res = res;
+	m.size = size;
+	(void)send_msg(VGW_MAP, &m, sizeof(m));
+	return (recv_msg(mr, sizeof(*mr), 2000, fd) == sizeof(*mr) &&
+	    mr->hdr.type == VGW_MAP_REPLY && mr->hdr.seq == seq);
+}
+
+/* MAP: a memfd's and a dma-buf's descriptor, their pages faulted in. */
+static void
+test_map(void)
+{
+	struct udmabuf_create	uc;
+	struct vgw_map_reply	mr;
+	struct statfs		sfs;
+	struct stat		st;
+	uint64_t		big = 32ULL << 20;
+	int			mfd, dfd, ufd, fd, ok;
+
+	printf("--- MAP: the blob's descriptor ---\n");
+	fake_reset();
+	if ((mfd = memfd_create("blob", MFD_ALLOW_SEALING)) == -1 ||
+	    ftruncate(mfd, (off_t)big) != 0 || fcntl(mfd, F_ADD_SEALS,
+	    F_SEAL_SHRINK | F_SEAL_GROW) != 0 || start(NULL, 0) != 0 ||
+	    !hello(VGPU_CAPSET_DRM, NULL) || ctx_create(H0, VGPU_CAPSET_DRM,
+	    "m") != VGPU_RESP_OK_NODATA || blob_create(H0, 1, 1, big,
+	    VGPU_BLOB_FLAG_MAPPABLE) != VGPU_RESP_OK_NODATA) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	vf->export_fd = mfd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
+	ok = map(1, big, &mr, &fd);
+	CHECK(ok && mr.code == VGPU_RESP_OK_NODATA && mr.cache ==
+	    VGW_CACHE_CACHED && mr.size == big && fd >= 0,
+	    "MAP of a memfd blob: OK, its cache type and size, one descriptor");
+	CHECK(fd >= 0 && fstatfs(fd, &sfs) == 0 && sfs.f_type == TMPFS_MAGIC &&
+	    fstat(fd, &st) == 0 && st.st_size == (off_t)big &&
+	    (uint64_t)st.st_blocks * 512 == big,
+	    "the memfd, every page of it faulted in before the reply");
+	if (fd >= 0)
+		(void)close(fd);
+
+	CHECK(map(1, big - 4096, &mr, &fd) && mr.code ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && fd == -1,
+	    "MAP of a size not the one kept: refused, no descriptor");
+	vf->map_info = 0;
+	CHECK(map(1, big, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
+	    fd == -1, "MAP of a blob with no cache type: refused");
+	vf->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_OPAQUE;
+	CHECK(map(1, big, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
+	    fd == -1, "MAP of an opaque blob: ERR_UNSPEC, no descriptor");
+
+	/*
+	 * A dma-buf: a udmabuf here.  Its mapping is of PFNs, which
+	 * MADV_POPULATE_WRITE refuses, so it is refused; i915's, of shmem
+	 * pages on these GPUs, is mapped in test_vgfx_hw.
+	 */
+	ufd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+	dfd = -1;
+	if (ufd != -1) {
+		memset(&uc, 0, sizeof(uc));
+		uc.memfd = (uint32_t)mfd;
+		uc.size = 1 << 20;
+		uc.flags = UDMABUF_FLAGS_CLOEXEC;
+		dfd = ioctl(ufd, UDMABUF_CREATE, &uc);
+		(void)close(ufd);
+	}
+	if (dfd >= 0) {
+		CHECK(blob_create(H0, 2, 2, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE |
+		    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA,
+		    "a second blob");
+		vf->export_fd = dfd;
+		vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+		vf->map_info = VIRGL_RENDERER_MAP_CACHE_WC;
+		CHECK(map(2, 1 << 20, &mr, &fd) && mr.code ==
+		    VGPU_RESP_ERR_UNSPEC && fd == -1,
+		    "MAP of a dma-buf whose pages cannot be faulted in (a "
+		    "udmabuf's, PFN-mapped): refused, no descriptor");
+		if (fd >= 0)
+			(void)close(fd);
+		(void)close(dfd);
+	} else
+		printf("SKIP: no /dev/udmabuf here: the dma-buf leg\n");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "maps") != NULL,
+	    "the server ends clean");
+	(void)close(logfd);
+	(void)close(mfd);
+}
+
+/* A descriptor sent to vmm-gfx's end fails at the sender. */
+static void
+test_rights(void)
+{
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	uint8_t		 b = 0;
+	int		 sv[2], off = 0, fd = 0;
+	ssize_t		 n;
+
+	printf("--- vmm-gfx's end takes no descriptor ---\n");
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
+	    sizeof(off)) != 0) {
+		printf("SKIP: no SO_PASSRIGHTS on this kernel (6.16)\n");
+		return;
+	}
+	iov.iov_base = &b;
+	iov.iov_len = 1;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = sizeof(cm.b);
+	cp = CMSG_FIRSTHDR(&mh);
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+	n = sendmsg(sv[0], &mh, MSG_DONTWAIT);
+	CHECK(n == -1, "a descriptor to its end: refused at the sender");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/* The probe: LMEM, or no one render node, ends it before CAPSET. */
+static void
+test_probe(void)
+{
+	uint8_t	b[64];
+	int	fd;
+
+	printf("--- the probe ---\n");
+	fake_reset();
+	vf->lmem = 1;
+	if (start(NULL, 0) == 0) {
+		CHECK(!hello(VGPU_CAPSET_DRM, NULL) && recv_msg(b, sizeof(b),
+		    1000, &fd) <= 0 && ended(stop(), 1) &&
+		    strstr(log_text(), "LMEM") != NULL && vf->ncalls == 0,
+		    "a GPU with LMEM: refused before virglrenderer, no CAPSET");
+		(void)close(logfd);
+	}
+	fake_reset();
+	vf->node = -1;
+	if (start(NULL, 0) == 0) {
+		CHECK(!hello(VGPU_CAPSET_DRM, NULL) && ended(stop(), 1),
+		    "a root without its one render node: no CAPSET");
+		(void)close(logfd);
+	}
+	fake_reset();
+	if (start(NULL, 0) == 0) {
+		CHECK(!hello(VGPU_CAPSET_VENUS, NULL) && ended(stop(), 1),
+		    "HELLO of another capset than -G's: no CAPSET");
+		(void)close(logfd);
+	}
+}
+
+/* seccomp(2) refused to the server: it cannot install its list. */
+static void
+no_seccomp(void)
+{
+	static const int	deny[] = { SYS_seccomp };
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_install_deny(deny, 1, SECCOMP_RET_ERRNO | EPERM) != 0)
+		_exit(125);
+}
+
+static void
+test_list_first(void)
+{
+	printf("--- no CAPSET without the list ---\n");
+	fake_reset();
+	if (start(no_seccomp, 0) != 0) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	CHECK(!hello(VGPU_CAPSET_DRM, NULL) && ended(stop(), 1) &&
+	    strstr(log_text(), "seccomp") != NULL,
+	    "a list that cannot go in: no CAPSET, it ends 1");
+	(void)close(logfd);
+}
+
+#ifndef SWM_GFX_CENSUS
+static int	waker[2];
+
+static void *
+off_list_thread(void *arg)
+{
+	uint8_t	b;
+
+	(void)arg;
+	if (read(waker[0], &b, 1) == 1)
+		(void)syscall(SYS_getppid);
+	return (NULL);
+}
+
+/* A child under the list makes one call: how it ended. */
+static int
+under_list(uint64_t ioc, int thread)
+{
+	pthread_t	t;
+	pid_t		pid;
+	int		ws;
+	uint8_t		b = 1;
+
+	fflush(stdout);
+	if (pipe(waker) != 0 || (pid = fork()) == -1)
+		return (-1);
+	if (pid == 0) {
+		if (thread && pthread_create(&t, NULL, off_list_thread,
+		    NULL) != 0)
+			_exit(124);
+		if (gfx_seccomp_install(VGPU_CAPSET_DRM) != 0)
+			_exit(125);
+		if (thread) {
+			(void)write(waker[1], &b, 1);
+			(void)pthread_join(t, NULL);
+		} else if (ioc != 0)
+			(void)syscall(SYS_ioctl, -1, ioc, 0);
+		else
+			(void)syscall(SYS_getppid);
+		_exit(0);
+	}
+	(void)close(waker[0]);
+	(void)close(waker[1]);
+	if (waitpid(pid, &ws, 0) != pid)
+		return (-1);
+	return (ws);
+}
+
+static int
+killed(int ws)
+{
+	return (ws != -1 && WIFSIGNALED(ws) && WTERMSIG(ws) == SIGSYS);
+}
+#endif
+
+/* The list: a call off it kills the process, from any thread. */
+static void
+test_list(void)
+{
+	static const struct {
+		uint64_t	 req;
+		const char	*name;
+	} never[] = {
+		{ DRM_IOCTL_I915_PERF_OPEN, "i915's perf open" },
+		{ DRM_IOCTL_GEM_OPEN, "GEM open" },
+		{ DRM_IOCTL_GEM_FLINK, "flink" },
+		{ DRM_IOCTL_SET_MASTER, "set master" },
+		{ DRM_IOCTL_MODE_GETRESOURCES, "a mode-setting request" },
+		{ DRM_IOCTL_MODE_SETCRTC, "a modeset" },
+	};
+	char	name[128];
+	size_t	i;
+
+	printf("--- the list ---\n");
+#ifdef SWM_GFX_CENSUS
+	printf("SKIP: the census build logs, it does not kill\n");
+	(void)never;
+	(void)name;
+	(void)i;
+#else
+	CHECK(killed(under_list(0, 0)),
+	    "a call off the list kills the process");
+	CHECK(killed(under_list(0, 1)),
+	    "a call off the list from another thread kills the process");
+	for (i = 0; i < sizeof(never) / sizeof(never[0]); i++) {
+		(void)snprintf(name, sizeof(name), "%s: kills, never listed",
+		    never[i].name);
+		CHECK(killed(under_list(GFX_IOC(never[i].req), 0)), name);
+	}
+	CHECK(ended(under_list(GFX_IOC(DRM_IOCTL_GEM_CLOSE), 0), 0),
+	    "a listed ioctl, as musl passes it: let through (EBADF)");
+#endif
+}
+
+int
+main(void)
+{
+	unsetenv("LD_PRELOAD");
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	(void)signal(SIGPIPE, SIG_IGN);
+	vf = mmap(NULL, sizeof(*vf), PROT_READ | PROT_WRITE, MAP_SHARED |
+	    MAP_ANONYMOUS, -1, 0);
+	if (vf == MAP_FAILED) {
+		perror("mmap");
+		return (1);
+	}
+	printf("=== test_vgfx ===\n");
+	test_order();
+	test_never();
+	test_tombstones();
+	test_submit();
+	test_device_fence();
+	test_ctx_end();
+	test_bounds();
+	test_storm();
+	test_map();
+	test_rights();
+	test_probe();
+	test_list_first();
+	test_list();
+	printf("\n--- %d/%d passed ---\n", tests_passed, tests_run);
+	return (tests_passed != tests_run);
+}

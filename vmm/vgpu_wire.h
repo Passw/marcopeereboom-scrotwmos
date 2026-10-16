@@ -19,13 +19,17 @@
  * (doc/design-vm-gpu.md, "The channel to vmm-gfx"), one header both
  * sides include, as lib/libbus/bus_msg.h is for the bus.
  *
- * A SOCK_SEQPACKET socket pair: each message whole, in order, and never
- * a descriptor (the VMM's end takes none, SO_PASSRIGHTS off, and the VMM
- * writes with write(2) alone).  Little-endian, uint32_t and uint64_t
- * only, every field naturally aligned: no padding a compiler could add,
- * and the sizes are asserted below.  Each message starts with vgw_hdr:
- * its type, its whole length, and a sequence number; a REPLY carries the
- * sequence number of the request it answers.
+ * A SOCK_SEQPACKET socket pair: each message whole, in order.  A
+ * descriptor crosses it one way only, from vmm-gfx, one, with a MAP_REPLY
+ * that is OK (doc/design-vmm-gfx.md, decision 1): the VMM writes with
+ * write(2) alone, and vmm-gfx's end takes none (SO_PASSRIGHTS off).
+ * While the VMM's own end takes none, it answers RESOURCE_MAP_BLOB itself
+ * (cmd_map): it sends no MAP, and a MAP_REPLY ends its device.
+ * Little-endian, uint32_t and uint64_t only, every field naturally
+ * aligned: no padding a compiler could add, and the sizes are asserted
+ * below.  Each message starts with vgw_hdr: its type, its whole length,
+ * and a sequence number; a REPLY or MAP_REPLY carries the sequence number
+ * of the request it answers.
  *
  * A ctx field is the VMM's handle for a context, never the guest's id:
  * the guest gives a destroyed context's id to the next one at once, while
@@ -43,7 +47,12 @@
  * too: the context or blob is no longer live there, and nothing more of
  * it is sent.  The guest's ring does not wait for the REPLY, so what was
  * sent of it before the REPLY came is already on the socket: vmm-gfx
- * takes a context it refused as one it destroyed.
+ * takes a context it refused as one it destroyed.  Such a message is
+ * bounded: the VMM holds at most VGW_HOLD_MAX chains, and each CTX_CREATE
+ * and BLOB_CREATE holds one until its REPLY.  The REPLYs come in order,
+ * so once VGW_HOLD_MAX more creates have come after a refusal, the VMM
+ * had read its REPLY before it sent the last, and nothing it sent before
+ * that is still on the socket.
  *
  * Every length is exact, but CAPSET's and SUBMIT's, which are 32 plus a
  * size bounded below.  A reader reads one message into a buffer one byte
@@ -58,7 +67,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define VGW_VERSION	1
+#define VGW_VERSION	2
 
 #define VGW_HELLO		1	/* VMM: the capset it names */
 #define VGW_CAPSET		2	/* vmm-gfx: that capset's block */
@@ -71,11 +80,31 @@
 #define VGW_FENCE		9
 #define VGW_REPLY		10	/* vmm-gfx: CTX_CREATE, BLOB_CREATE */
 #define VGW_FENCE_SIGNALED	11	/* vmm-gfx */
+#define VGW_MAP			12	/* VMM: RESOURCE_MAP_BLOB's blob */
+#define VGW_MAP_REPLY		13	/* vmm-gfx: its descriptor, if OK */
 
 /* The bounds of the two messages of a variable length. */
 #define VGW_CAPSET_MAX		4096
 #define VGW_PIECE_MAX		32768
 #define VGW_SUBMIT_MAX		(1U << 20)	/* SUBMIT_3D's size */
+
+/* A blob's size, at most: both sides check BLOB_CREATE's against it. */
+#define VGW_BLOB_MAX		(1ULL << 30)
+/* The chains the VMM holds at once, at most (VQ_TAKE_MAX). */
+#define VGW_HOLD_MAX		256
+/*
+ * The VMM's bounds, vmm-gfx's tables sized by them: contexts a VM, rings
+ * a context, blobs a VM.  A handle is a generation times VGW_CTX_MAX
+ * plus its slot, so handle % VGW_CTX_MAX is the same slot on both sides.
+ */
+#define VGW_CTX_MAX		256
+#define VGW_RINGS		64
+#define VGW_BLOBS_MAX		65536
+
+/* MAP_REPLY's cache types: virtio-gpu's VIRTIO_GPU_MAP_CACHE_*. */
+#define VGW_CACHE_CACHED	1
+#define VGW_CACHE_UNCACHED	2
+#define VGW_CACHE_WC		3
 
 /* FENCE's ring for the device's one timeline, ctx 0. */
 #define VGW_RING_DEVICE		0xffffffffU
@@ -162,6 +191,26 @@ struct vgw_reply {
 	uint32_t	pad;
 };
 
+/*
+ * MAP: the blob the guest maps, and the size the VMM kept at its
+ * BLOB_CREATE.  MAP_REPLY: a virtio-gpu response type; when it is OK, a
+ * cache type and the size vmm-gfx kept, which must be the VMM's, and one
+ * descriptor beside it, else none.
+ */
+struct vgw_map {
+	struct vgw_hdr	hdr;
+	uint32_t	res;
+	uint32_t	pad;
+	uint64_t	size;
+};
+
+struct vgw_map_reply {
+	struct vgw_hdr	hdr;
+	uint32_t	code;
+	uint32_t	cache;
+	uint64_t	size;
+};
+
 _Static_assert(sizeof(struct vgw_hdr) == 16 &&
     sizeof(struct vgw_hello) == 24 &&
     sizeof(struct vgw_capset) == 32 &&
@@ -172,7 +221,9 @@ _Static_assert(sizeof(struct vgw_hdr) == 16 &&
     sizeof(struct vgw_res_unref) == 24 &&
     sizeof(struct vgw_submit) == 32 &&
     sizeof(struct vgw_fence) == 32 &&
-    sizeof(struct vgw_reply) == 24,
+    sizeof(struct vgw_reply) == 24 &&
+    sizeof(struct vgw_map) == 32 &&
+    sizeof(struct vgw_map_reply) == 32,
     "a vgpu_wire message is not its documented length");
 
 /* The read buffers: one byte past the longest message taken there. */
@@ -202,6 +253,10 @@ vgw_len(uint32_t type)
 		return (sizeof(struct vgw_fence));
 	case VGW_REPLY:
 		return (sizeof(struct vgw_reply));
+	case VGW_MAP:
+		return (sizeof(struct vgw_map));
+	case VGW_MAP_REPLY:
+		return (sizeof(struct vgw_map_reply));
 	default:
 		return (0);
 	}
@@ -239,6 +294,30 @@ vgw_check(const uint8_t *buf, size_t n)
 	if (vgw_len(h.type) == 0 || vgw_len(h.type) != n)
 		return (0);
 	return (h.type);
+}
+
+/*
+ * The index of blob ids each side keeps (vmm/virtio_gpu.c,
+ * bin/vmm-gfx/gfx.c): open addressing, linear probing, a power of two of
+ * slots, mask one less.  A delete leaves no marker: each entry after the
+ * gap in its run moves back into it when its home allows, which
+ * vgw_bidx_fills says.
+ */
+static inline uint32_t
+vgw_bidx_home(uint32_t id, uint32_t mask)
+{
+	return ((id * 2654435761U) & mask);
+}
+
+/*
+ * The gap at slot i, an entry at slot j after it in the run, its home h:
+ * whether it may fill the gap, its home not in (i, j], the run wrapping
+ * past the last slot or not.
+ */
+static inline int
+vgw_bidx_fills(uint32_t i, uint32_t j, uint32_t h)
+{
+	return (i <= j ? (h <= i || h > j) : (h <= i && h > j));
 }
 
 #endif

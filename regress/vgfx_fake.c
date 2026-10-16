@@ -18,7 +18,7 @@
  * vgfx_fake -- the fake vmm-gfx; see vgfx_fake.h.  Built with
  * VGFX_FAKE_MAIN it is check-vm's host process (test_vm_gpu.sh):
  *
- *	vgfx_fake [-c capset] -R fd cmd [arg ...]
+ *	vgfx_fake [-c capset] [-g gfxcmd] -R fd cmd [arg ...]
  *
  * runs cmd with the VMM's end of a fresh pair on fd -- cmd is the
  * launcher of a swm-vmm given -G nctx (or venus, -c 4) -R fd -- the
@@ -30,6 +30,14 @@
  * C the VMM's handle for the context, not the guest's id (vgpu_wire.h),
  * and at the end what it got, VGFX DONE ..., then cmd's exit status as
  * its own.
+ *
+ * With -g the peer is not the fake but the real vmm-gfx: gfxcmd, run by
+ * sh with the other end on fd 3, which takes no descriptor either, and
+ * the VMM's end closed.  Then what it says is its own, and at the end
+ *
+ *	VGFX GFX EXIT n
+ *
+ * its exit status, then cmd's as this one's own.
  */
 
 #include "regress/vgfx_fake.h"
@@ -259,7 +267,8 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose)
 
 #ifdef VGFX_FAKE_MAIN
 #define SETUP_MS	10000	/* the VMM's HELLO, at most */
-#define USAGE		"usage: vgfx_fake [-c capset] -R fd cmd ..."
+#define USAGE		"usage: vgfx_fake [-c capset] [-g gfxcmd] -R fd cmd ..."
+#define GFX_FD		3	/* the real vmm-gfx's -R, under -g */
 
 /* A decimal option's value in [min, max], or the usage. */
 static int
@@ -288,15 +297,19 @@ main(int argc, char **argv)
 	 */
 	uint32_t		cap[8] = { 1, 1, 6, 0, VGFX_DRM_CONTEXT_I915,
 				    0, 0, 0 };
-	pid_t			pid;
+	pid_t			pid, gpid = -1;
 	ssize_t			n;
-	int			ch, sv[2], rfd = -1, ws;
+	int			ch, sv[2], rfd = -1, ws, gws, off = 0;
 	int			capset = VGPU_CAPSET_DRM;
+	const char		*gfx = NULL;
 
-	while ((ch = getopt(argc, argv, "+c:R:")) != -1) {
+	while ((ch = getopt(argc, argv, "+c:g:R:")) != -1) {
 		switch (ch) {
 		case 'c':
 			capset = num(optarg, 1, INT_MAX);
+			break;
+		case 'g':
+			gfx = optarg;
 			break;
 		case 'R':
 			rfd = num(optarg, 3, INT_MAX);
@@ -305,7 +318,7 @@ main(int argc, char **argv)
 			errx(2, USAGE);
 		}
 	}
-	if (rfd < 3 || optind >= argc)
+	if (rfd < 3 || rfd == GFX_FD || optind >= argc)
 		errx(2, USAGE);
 	if (vgfx_pair(sv) != 0)
 		err(1, "socketpair");
@@ -320,7 +333,25 @@ main(int argc, char **argv)
 		(void)close(sv[0]);
 	} else if (fcntl(rfd, F_SETFD, 0) != 0)
 		err(1, "fcntl");
-	if (vgfx_capset(sv[1], (uint32_t)capset, 0, cap, sizeof(cap)) != 0)
+	if (gfx != NULL) {
+		/*
+		 * The real vmm-gfx: its end, which takes no descriptor
+		 * either, on GFX_FD of a shell that runs gfxcmd.
+		 */
+		if (setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
+		    sizeof(off)) != 0)
+			err(1, "SO_PASSRIGHTS");
+		(void)fflush(stdout);
+		if ((gpid = fork()) == -1)
+			err(1, "fork");
+		if (gpid == 0) {
+			if (dup2(sv[1], GFX_FD) == -1 || close(rfd) != 0)
+				_exit(126);
+			execl("/bin/sh", "sh", "-c", gfx, (char *)NULL);
+			_exit(127);
+		}
+	} else if (vgfx_capset(sv[1], (uint32_t)capset, 0, cap,
+	    sizeof(cap)) != 0)
 		err(1, "capset");
 	(void)fflush(stdout);
 	if ((pid = fork()) == -1)
@@ -330,6 +361,16 @@ main(int argc, char **argv)
 		_exit(127);
 	}
 	(void)close(rfd);
+	if (gfx != NULL) {
+		(void)close(sv[1]);
+		if (waitpid(pid, &ws, 0) != pid ||
+		    waitpid(gpid, &gws, 0) != gpid)
+			err(1, "waitpid");
+		printf("VGFX GFX EXIT %d\n", WIFEXITED(gws) ?
+		    WEXITSTATUS(gws) : 128 + WTERMSIG(gws));
+		(void)fflush(stdout);
+		return (WIFEXITED(ws) ? WEXITSTATUS(ws) : 128 + WTERMSIG(ws));
+	}
 	memset(&st, 0, sizeof(st));
 	/* The setup: the VMM's HELLO, naming the capset queued for it. */
 	if ((n = vgfx_recv(sv[1], buf, SETUP_MS)) == sizeof(hello))
