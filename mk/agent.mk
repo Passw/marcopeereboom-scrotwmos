@@ -177,6 +177,20 @@ ANV_PERSIST = src/intel/vulkan/i915/anv_device.c \
 # makes no physical device, and Venus's probe finds none.
 BUILD_ID = src/util/build_id.c
 
+# And for isl's files that do not depend on the generation (mesa.patch):
+# isl_gfx12.c built for gfx12 alone, isl_gfx20.c for gfx20 alone, so
+# libvulkan_intel.a holds no two members of one name and the same bytes,
+# which vmm-gfx's partial link refuses (bin/vmm-gfx/Makefile).
+ISL_ONCE = src/intel/isl/meson.build
+# That they do not depend on the generation is checked after the build,
+# for each generation upstream built them for and mesa.patch does not:
+# built again for it (from ninja's own command, -DGFX_VERx10 changed),
+# the object must have the bytes of the one built.  A Mesa whose file,
+# or a header it takes, changes by GFX_VER fails here; mesa.patch would
+# still apply, and that generation would get another one's code.
+# built:other:file, the file's object built for gfx<built>.
+ISL_SAME = 120:125:isl_gfx12 200:300:isl_gfx20 200:350:isl_gfx20
+
 # And for virglrenderer.patch, one line each: every commit it backports
 # from virglrenderer's main branch, then each change of its own
 # (doc/design-vmm-gfx.md, "virglrenderer.patch").  what:file:text, the
@@ -370,6 +384,13 @@ define LIB_BUILD
 		grep -q '\.addr = addr,' $(SRC)/$(NAME)-$(VER)/$(BUILD_ID) || \
 		    { echo "agent: mesa: $(BUILD_ID) lacks the build id by" \
 		    "address (mesa.patch lost it?)" >&2; exit 1; }; \
+		grep -qF "['125', []], ['200', isl_gfx20_files]," \
+		    $(SRC)/$(NAME)-$(VER)/$(ISL_ONCE) && \
+		grep -qF "['300', []], ['350', []]]" \
+		    $(SRC)/$(NAME)-$(VER)/$(ISL_ONCE) || \
+		    { echo "agent: mesa: $(ISL_ONCE) builds isl_gfx12.c or" \
+		    "isl_gfx20.c for more than one generation (mesa.patch" \
+		    "lost it?)" >&2; exit 1; }; \
 	fi
 	if [ $(NAME) = virglrenderer ]; then \
 		printf '%s\n' '$(VIRGL_LINES)' | tr ' ' '\n' | grep . | \
@@ -407,6 +428,34 @@ define LIB_BUILD
 			    "$(OUT)/mesa-shaders.got): not the LLVM or" \
 			    "glslang pinned, or a new shader" \
 			    >&2; exit 1; }; \
+			for t in $(ISL_SAME); do \
+				set -- $$(echo $$t | tr : ' '); \
+				o=src/intel/isl/libisl_per_hw_ver$$1.a.p/$$3.c.o; \
+				x=$(OUT)/$$3.gfx$$2.o; \
+				c=$$(ninja -C $$d/build-static -t commands $$o | \
+				    tail -n 1 | sed \
+				    -e "s| -DGFX_VERx10=$$1 | -DGFX_VERx10=$$2 |" \
+				    -e "s| -MD -MQ $$o -MF $$o.d | |" \
+				    -e "s| -o $$o -c | -o $$x -c |"); \
+				case "$$c" in \
+				*" -MF "*) c= ;; \
+				*" -DGFX_VERx10=$$2 "*"-o $$x -c "*) ;; \
+				*) c= ;; \
+				esac; \
+				[ -n "$$c" ] || \
+				    { echo "agent: mesa: ninja's command for" \
+				    "$$o is not one to build again for" \
+				    "gfx$$2 (ISL_SAME)" >&2; exit 1; }; \
+				rm -f $$x; \
+				( cd $$d/build-static && eval "$$c" ) && \
+				    cmp -s $$d/build-static/$$o $$x || \
+				    { echo "agent: mesa: $$3.c built for" \
+				    "gfx$$2 differs from its gfx$$1 build:" \
+				    "it depends on the generation, and" \
+				    "mesa.patch builds it for gfx$$1 alone" \
+				    "(ISL_SAME)" >&2; exit 1; }; \
+				rm -f $$x; \
+			done; \
 		fi; \
 		ninja -C $$d/build-static install >> $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: install of $(NAME) failed: see" \

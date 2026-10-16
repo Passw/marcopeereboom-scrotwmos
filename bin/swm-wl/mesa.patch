@@ -327,6 +327,27 @@ diff -ru a/mesa-26.2.3/src/gbm/meson.build b/mesa-26.2.3/src/gbm/meson.build
    libgbm_name,
    files_gbm,
    include_directories : incs_gbm,
+diff -ru a/mesa-26.2.3/src/intel/isl/meson.build b/mesa-26.2.3/src/intel/isl/meson.build
+--- a/src/intel/isl/meson.build
++++ b/src/intel/isl/meson.build
+@@ -49,11 +49,15 @@
+ )
+ 
+ isl_per_hw_ver_libs = []
++# isl_gfx12.c and isl_gfx20.c do not use GFX_VERx10: their functions
++# have one name for every generation, and isl.c calls them by it.  Each
++# is built once, so the installed archive holds one copy, not two (12)
++# or three (20) of the same bytes under the same name.
+ foreach g : [['40', isl_gfx4_files], ['50', []], ['60', isl_gfx6_files],
+              ['70', isl_gfx7_files], ['75', []], ['80', isl_gfx8_files],
+              ['90', isl_gfx9_files], ['110', []], ['120', isl_gfx12_files],
+-             ['125', isl_gfx12_files], ['200', isl_gfx20_files],
+-             ['300', isl_gfx20_files], ['350', isl_gfx20_files]]
++             ['125', []], ['200', isl_gfx20_files],
++             ['300', []], ['350', []]]
+   _gfx_ver = g[0]
+   isl_per_hw_ver_libs += static_library(
+     'isl_per_hw_ver@0@'.format(_gfx_ver),
 diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c
 --- a/src/intel/vulkan/i915/anv_device.c
 +++ b/src/intel/vulkan/i915/anv_device.c
