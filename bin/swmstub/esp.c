@@ -124,3 +124,45 @@ esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const CHAR16 *name,
 	*len_out = total;
 	return (EFI_SUCCESS);
 }
+
+/*
+ * The partition the stub came from, for the dom0 to find its disk by
+ * (keys.h KEYS_CONFIG_PART_FILE).  The DeviceHandle esp_read opens the
+ * volume on carries the device path the firmware reached it by:
+ * controller, disk, then a hard-drive node for the partition.  The last
+ * such node is the ESP's.  The walk ends at the END node, or at a node
+ * whose length could not hold its header (a firmware's bad path ends it,
+ * and none is given).
+ */
+int
+esp_part(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, UINT8 guid[16])
+{
+	EFI_GUID			 dp_guid =
+					    EFI_DEVICE_PATH_PROTOCOL_GUID;
+	EFI_BOOT_SERVICES		*bs = st->BootServices;
+	EFI_LOADED_IMAGE_PROTOCOL	*li;
+	EFI_DEVICE_PATH_PROTOCOL	*dp;
+	const HARDDRIVE_DEVICE_PATH	*hd = NULL;
+	const UINT8			*p;
+	UINTN				 len;
+
+	if (bs->HandleProtocol(image, &li_guid, (void **)&li) != EFI_SUCCESS ||
+	    bs->HandleProtocol(li->DeviceHandle, &dp_guid, (void **)&dp) !=
+	    EFI_SUCCESS || dp == NULL)
+		return (-1);
+	for (p = (const UINT8 *)dp; ; p += len) {
+		dp = (EFI_DEVICE_PATH_PROTOCOL *)p;
+		len = (UINTN)dp->Length[0] | (UINTN)dp->Length[1] << 8;
+		if (dp->Type == END_DEVICE_PATH_TYPE ||
+		    len < sizeof(EFI_DEVICE_PATH_PROTOCOL))
+			break;
+		if (dp->Type == MEDIA_DEVICE_PATH &&
+		    dp->SubType == MEDIA_HARDDRIVE_DP &&
+		    len >= sizeof(HARDDRIVE_DEVICE_PATH))
+			hd = (const HARDDRIVE_DEVICE_PATH *)p;
+	}
+	if (hd == NULL || hd->SignatureType != HARDDRIVE_SIGNATURE_GUID)
+		return (-1);
+	memcpy(guid, hd->Signature, sizeof(hd->Signature));
+	return (0);
+}

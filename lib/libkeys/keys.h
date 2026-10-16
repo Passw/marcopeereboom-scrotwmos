@@ -444,9 +444,11 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  * rest on the image to have made them), then the first KEYS_CONFIG_NFILES
  * fields as regular files, root-owned, 0644, at fixed names (the boot
  * field is the stub's, never served) -- the stub never passes a stored
- * archive through -- then the trailer.  The kernel chowns and chmods a directory entry
- * even when it exists, so the archive, not the image, sets /etc and
- * /etc/scrotwmos to root 0755 at every boot: keep the image in step.  Both
+ * archive through -- then the boot partition when part is given
+ * (KEYS_CONFIG_PART_FILE, below), then the trailer.  The kernel chowns
+ * and chmods a directory entry even when it exists, so the archive, not
+ * the image, sets /etc and /etc/scrotwmos to root 0755 at every boot:
+ * keep the image in step.  Both
  * must be real directories in the image (a symlink would be replaced by an
  * empty directory).  The kernel
  * unpacks it after the image's own initramfs, so the world's files replace
@@ -466,6 +468,21 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 #define KEYS_CONFIG_HOST_FILE	"etc/hostname"
 #define KEYS_CONFIG_ETC_DIR	"etc"
 #define KEYS_CONFIG_CONF_DIR	"etc/scrotwmos"
+/*
+ * The boot partition: the one file of the archive that is not the
+ * world's.  The GPT partition GUID of the ESP the stub was loaded from
+ * (part: KEYS_GPT_GUID_LEN bytes, as its LoadedImage's device path holds
+ * it in the hard-drive node), as text the way the kernel's uevent spells
+ * PARTUUID=, and a newline.  The dom0 takes swmdata from that disk
+ * (dom0_fstab.c).  The stub alone knows which disk it booted from, and
+ * the initrd is served by the stub alone (initrd_foreign), so nothing
+ * the stub does not trust names it.  With no GPT GUID to give (the ESP
+ * on an MBR disk, a firmware that names no partition), part is NULL and
+ * the file is not laid: the dom0 then looks for swmdata on every disk.
+ */
+#define KEYS_CONFIG_PART_FILE	"etc/scrotwmos/boot-partuuid"
+#define KEYS_GPT_GUID_LEN	16
+#define KEYS_CONFIG_PART_LEN	37	/* 8-4-4-4-12 hex, "\n" */
 #define KEYS_CONFIG_CPIO_MAX \
 	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) + \
@@ -475,6 +492,8 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_FSTAB_MAX) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_HOST_FILE)) + \
 	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_HOST_MAX) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_PART_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_PART_LEN) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
 /*
  * The fields, in order: conf, fstab, hostname -- the files, the first
@@ -497,8 +516,8 @@ struct keys_config {
 size_t	keys_config_build(const struct keys_config *c, uint8_t *out,
 	    size_t outcap);
 int	keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c);
-size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
-	    size_t outcap);
+size_t	keys_config_cpio(const struct keys_config *c, const uint8_t *part,
+	    uint8_t *out, size_t outcap);
 
 /*
  * The machine's firmware (KEYS_BLOB_FIRMWARE), picked per machine at

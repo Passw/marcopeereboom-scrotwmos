@@ -30,6 +30,13 @@
  *     of these is counted: a disk of the other kind with the label (XFS
  *     for a crypt line, LUKS2 for a plain one), a label one byte longer,
  *     a LUKS1 header with the label where LUKS2 keeps it;
+ *   - dom0_fstab_resolve with the boot partition (root, loop devices with
+ *     GPT partitions, boot_legs): the /swmdata line takes the swmdata of
+ *     the boot disk and names another disk's as not taken, waits for a
+ *     boot disk not there yet, and refuses (after the wait) when the boot
+ *     disk has none, never taking another's; a /srv line takes any disk;
+ *     two partitions with the boot GUID: none.  dom0_boot_part (in a
+ *     chroot) takes the stub's text and refuses any other;
  *   - dom0_label_dev (root, loop devices), a FAT32 volume label (the
  *     installer's ESP, which swmtool update-boot finds by it): the one disk
  *     with it, its padding spaces not part of it; none counted of a label
@@ -82,11 +89,11 @@ check(int cond, const char *what)
  * can answer it.  A loop image carries only what dom0_label_dev reads: the
  * magic, LUKS's version, or FAT32's type and 0x55aa, and the label.
  */
-#define LOOPS	2
+#define LOOPS	3
 
 static char	loop_img[LOOPS][64], loop_dev[LOOPS][64];
 
-/* The headers loop_up writes: XFS, LUKS of that version, or FAT32. */
+/* The headers hdr_make lays: XFS, LUKS of that version, or FAT32. */
 #define HDR_XFS		0
 #define HDR_LUKS1	1
 #define HDR_LUKS2	2
@@ -95,22 +102,16 @@ static char	loop_img[LOOPS][64], loop_dev[LOOPS][64];
 #define HDR_VFAT_NOTYPE	5
 
 /*
- * A 1 MiB image with a header labelled lab, on a loop: HDR_XFS, or
- * HDR_LUKS1 or HDR_LUKS2, its version big-endian at 6 and lab at 24 (the
- * LUKS2 label; in LUKS1 that is inside its cipher name), or HDR_VFAT, a
- * FAT32 boot sector: its type at 82, lab at 71 padded with spaces to 11,
- * 0x55 0xaa at 510 (HDR_VFAT_NOSIG: no 0x55 0xaa, HDR_VFAT_NOTYPE: no
- * type).
+ * A header labelled lab into hdr: HDR_XFS, or HDR_LUKS1 or HDR_LUKS2, its
+ * version big-endian at 6 and lab at 24 (the LUKS2 label; in LUKS1 that
+ * is inside its cipher name), or HDR_VFAT, a FAT32 boot sector: its type
+ * at 82, lab at 71 padded with spaces to 11, 0x55 0xaa at 510
+ * (HDR_VFAT_NOSIG: no 0x55 0xaa, HDR_VFAT_NOTYPE: no type).  0, or -1.
  */
 static int
-loop_up(int i, int kind, const char *lab)
+hdr_make(unsigned char hdr[512], int kind, const char *lab)
 {
-	unsigned char	hdr[512];
-	char		cmd[256];
-	FILE		*p;
-	int		fd;
-
-	memset(hdr, 0, sizeof(hdr));
+	memset(hdr, 0, 512);
 	if (kind >= HDR_VFAT) {
 		if (strlen(lab) > 11)
 			return (-1);
@@ -130,14 +131,18 @@ loop_up(int i, int kind, const char *lab)
 		memcpy(hdr, "XFSB", 4);
 		memcpy(hdr + 108, lab, strlen(lab));	/* XFS label */
 	}
-	(void)snprintf(loop_img[i], sizeof(loop_img[i]), "/tmp/lbl%d.XXXXXX",
-	    i);
-	if ((fd = mkstemp(loop_img[i])) < 0 ||
-	    write(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
-	    ftruncate(fd, 1 << 20) != 0 || close(fd) != 0)
-		return (-1);
-	(void)snprintf(cmd, sizeof(cmd), "losetup -f --show '%s'",
-	    loop_img[i]);
+	return (0);
+}
+
+/* loop_img[i] on a loop, its partitions scanned when parts: loop_dev[i]. */
+static int
+loop_attach(int i, int parts)
+{
+	char	cmd[256];
+	FILE	*p;
+
+	(void)snprintf(cmd, sizeof(cmd), "losetup -f --show %s'%s'",
+	    parts ? "-P " : "", loop_img[i]);
 	if ((p = popen(cmd, "r")) == NULL)
 		return (-1);
 	if (fgets(loop_dev[i], sizeof(loop_dev[i]), p) == NULL) {
@@ -146,6 +151,65 @@ loop_up(int i, int kind, const char *lab)
 	}
 	loop_dev[i][strcspn(loop_dev[i], "\n")] = '\0';
 	return (pclose(p) == 0 ? 0 : -1);
+}
+
+/* A 1 MiB image with a header labelled lab (hdr_make), on a loop. */
+static int
+loop_up(int i, int kind, const char *lab)
+{
+	unsigned char	hdr[512];
+	int		fd;
+
+	(void)snprintf(loop_img[i], sizeof(loop_img[i]), "/tmp/lbl%d.XXXXXX",
+	    i);
+	if (hdr_make(hdr, kind, lab) != 0 ||
+	    (fd = mkstemp(loop_img[i])) < 0 ||
+	    write(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
+	    ftruncate(fd, 1 << 20) != 0 || close(fd) != 0)
+		return (-1);
+	return (loop_attach(i, 0));
+}
+
+/*
+ * An installed disk's shape, on a loop with its partitions: a 4 MiB GPT
+ * image, partition 1 an ESP whose unique GUID is esp, partition 2 at
+ * 2 MiB with a header labelled lab (hdr_make).  Its partitions are
+ * <loop_dev[i]>p1 and p2, once the kernel has made their nodes.
+ */
+#define GPT_P2_OFF	(2 << 20)
+
+static int
+gpt_up(int i, const char *esp, int kind, const char *lab)
+{
+	unsigned char	hdr[512];
+	char		cmd[256], node[80];
+	FILE		*p;
+	int		fd, n;
+
+	(void)snprintf(loop_img[i], sizeof(loop_img[i]), "/tmp/gpt%d.XXXXXX",
+	    i);
+	if (hdr_make(hdr, kind, lab) != 0 ||
+	    (fd = mkstemp(loop_img[i])) < 0 || ftruncate(fd, 4 << 20) != 0 ||
+	    close(fd) != 0)
+		return (-1);
+	(void)snprintf(cmd, sizeof(cmd), "sfdisk -q '%s' > /dev/null",
+	    loop_img[i]);
+	if ((p = popen(cmd, "w")) == NULL)
+		return (-1);
+	fprintf(p, "label: gpt\n"
+	    "start=2048, size=2048, "
+	    "type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=%s\n"
+	    "start=4096, size=2048, "
+	    "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n", esp);
+	if (pclose(p) != 0 || (fd = open(loop_img[i], O_WRONLY)) < 0)
+		return (-1);
+	n = pwrite(fd, hdr, sizeof(hdr), GPT_P2_OFF) == (ssize_t)sizeof(hdr);
+	if (close(fd) != 0 || !n || loop_attach(i, 1) != 0)
+		return (-1);
+	(void)snprintf(node, sizeof(node), "%sp2", loop_dev[i]);
+	for (n = 0; access(node, F_OK) != 0 && n < 50; n++)
+		(void)usleep(100000);
+	return (access(node, F_OK));
 }
 
 static void
@@ -176,10 +240,13 @@ loops_down(void)
 		loop_down(i);
 }
 
-/* Resolve LABEL=lab into out; what it said on stderr into said. */
+/*
+ * Resolve LABEL=lab, a line for mnt, with the boot partition boot (or
+ * NULL), into out; what it said on stderr into said.
+ */
 static int
-resolve_said(const char *lab, int crypt, char *out, size_t outlen,
-    char *said, size_t saidlen)
+resolve_said(const char *lab, int crypt, const char *boot, const char *mnt,
+    char *out, size_t outlen, char *said, size_t saidlen)
 {
 	struct dom0_fstab_ent	 e;
 	char			 path[] = "/tmp/said.XXXXXX";
@@ -188,7 +255,7 @@ resolve_said(const char *lab, int crypt, char *out, size_t outlen,
 
 	memset(&e, 0, sizeof(e));
 	(void)snprintf(e.dev, sizeof(e.dev), "LABEL=%s", lab);
-	(void)snprintf(e.mnt, sizeof(e.mnt), "/swmdata");
+	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
 	e.crypt = crypt;
 	if ((fd = mkstemp(path)) < 0 || (keep = dup(2)) < 0)
 		err(1, "resolve_said");
@@ -196,7 +263,7 @@ resolve_said(const char *lab, int crypt, char *out, size_t outlen,
 	fflush(stderr);
 	if (dup2(fd, 2) < 0)
 		err(1, "dup2");
-	rc = dom0_fstab_resolve(&e, out, outlen);
+	rc = dom0_fstab_resolve(&e, boot, out, outlen);
 	fflush(stderr);
 	if (dup2(keep, 2) < 0)
 		err(1, "dup2");
@@ -218,7 +285,8 @@ resolves_to(const char *lab, int crypt, const char *dev)
 	int	rc;
 
 	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
-	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
+	rc = resolve_said(lab, crypt, NULL, "/swmdata", out, sizeof(out), said,
+	    sizeof(said));
 	if (rc == 0 && strcmp(out, dev) == 0)
 		return (1);
 	printf("    want %s: rc %d, out %s, said: %s\n", dev, rc, out, said);
@@ -263,7 +331,8 @@ label_legs(int crypt)
 		errx(1, "loop_up");
 	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
 	t0 = time(NULL);
-	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
+	rc = resolve_said(lab, crypt, NULL, "/swmdata", out, sizeof(out), said,
+	    sizeof(said));
 	(void)snprintf(what, sizeof(what), "two disks with the %s label: "
 	    "none, at once, -2 (not -1, no disk), out not written", kind);
 	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 && time(NULL) - t0 < 5,
@@ -312,8 +381,8 @@ vfat_is(const char *lab, const char *dev, int want)
 	int	rc;
 
 	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
-	rc = dom0_label_dev("update-boot", lab, DOM0_LABEL_VFAT, out,
-	    sizeof(out));
+	rc = dom0_label_dev("update-boot", lab, DOM0_LABEL_VFAT, NULL, 0,
+	    out, sizeof(out));
 	if (rc == want && (want != 0 || strcmp(out, dev) == 0) &&
 	    (want == 0 || strcmp(out, UNWRITTEN) == 0))
 		return (1);
@@ -479,6 +548,275 @@ luks1_leg(void)
 	loop_down(0);
 }
 
+/*
+ * A partition GUID of this run, n its own, as the stub names the boot
+ * partition and the kernel spells it: no partition of the host has it.
+ */
+static void
+run_guid(char *g, size_t len, int n)
+{
+	(void)snprintf(g, len, "%08lx-5357-4d42-8%03x-%012lx",
+	    (unsigned long)getpid() & 0xffffffffUL, n & 0xfff,
+	    (unsigned long)time(NULL) & 0xffffffffffffUL);
+}
+
+/* Milliseconds since t0. */
+static long
+ms_since(const struct timespec *t0)
+{
+	struct timespec	t;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	return ((t.tv_sec - t0->tv_sec) * 1000 +
+	    (t.tv_nsec - t0->tv_nsec) / 1000000);
+}
+
+/*
+ * The /swmdata line, the boot disk not there yet: resolved in a child,
+ * while the boot disk (gpt_up 0, its ESP g, swmdata labelled lab) comes
+ * a second later and another disk's swmdata is there all along.  The
+ * child's answer: rc, the milliseconds it took, whether it said it
+ * waited, out.  0, or -1 when the child said nothing.
+ */
+static int
+late_boot(const char *lab, const char *g, int *rc, long *ms, int *said_wait,
+    char *out, size_t outlen)
+{
+	const struct timespec	 sec = { 1, 0 };
+	struct timespec		 t0;
+	char			 buf[512], said[2048];
+	ssize_t			 n;
+	pid_t			 pid;
+	int			 p[2], st;
+
+	if (pipe(p) != 0 || (pid = fork()) < 0)
+		err(1, "late_boot");
+	if (pid == 0) {
+		(void)close(p[0]);
+		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+		*rc = resolve_said(lab, 1, g, "/swmdata", out, outlen, said,
+		    sizeof(said));
+		(void)dprintf(p[1], "%d %ld %d %s\n", *rc, ms_since(&t0),
+		    strstr(said, "appeared after") != NULL, out);
+		_exit(0);	/* the loops are the parent's (atexit) */
+	}
+	(void)close(p[1]);
+	(void)nanosleep(&sec, NULL);
+	if (gpt_up(0, g, HDR_LUKS2, lab) != 0)
+		errx(1, "gpt_up");
+	n = read(p[0], buf, sizeof(buf) - 1);
+	(void)close(p[0]);
+	(void)waitpid(pid, &st, 0);
+	buf[n > 0 ? n : 0] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	return (sscanf(buf, "%d %ld %d %299s", rc, ms, said_wait, out) == 4 ?
+	    0 : -1);
+}
+
+/*
+ * The boot disk (dom0_fstab_resolve with boot, the stub's boot
+ * partition): installed disks, each a GPT with an ESP and a swmdata (a
+ * LUKS2 header with this run's label), on loops with their partitions.
+ *   - boot names one disk's ESP: its swmdata, either way round; the
+ *     other disk's is named on one line, not this machine's, not taken;
+ *   - no boot (an old stub, a dev run): two swmdata, none, -2, as before;
+ *   - a /srv line: the boot disk is not asked, the label is anywhere;
+ *   - the boot disk not there yet, another's swmdata there: waited for,
+ *     then the boot disk's taken (the stick on metal, a second late);
+ *   - the boot disk there with no swmdata, another's there: none, after
+ *     the wait, -1: never the other disk's, named once, at the last look;
+ *   - two partitions with the boot GUID (a byte copy of the boot disk):
+ *     none, -2, at once, each named.
+ */
+static void
+boot_legs(void)
+{
+	struct timespec	t0;
+	char		lab[32], g[2][40], sw[2][80], out[300], said[2048];
+	char		line[300], *p;
+	long		ms;
+	int		rc, waited, i;
+
+	run_label(lab, sizeof(lab));
+	for (i = 0; i < 2; i++)
+		run_guid(g[i], sizeof(g[i]), i);
+	if (gpt_up(0, g[0], HDR_LUKS2, lab) != 0 ||
+	    gpt_up(1, g[1], HDR_LUKS2, lab) != 0)
+		errx(1, "gpt_up");
+	for (i = 0; i < 2; i++)
+		(void)snprintf(sw[i], sizeof(sw[i]), "%sp2", loop_dev[i]);
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+		rc = resolve_said(lab, 1, g[i], "/swmdata", out, sizeof(out),
+		    said, sizeof(said));
+		(void)snprintf(line, sizeof(line), "dom0 init: labelled '%s', "
+		    "not on the boot disk: %s: not this machine's, not taken\n",
+		    lab, sw[!i]);
+		check(rc == 0 && strcmp(out, sw[i]) == 0 &&
+		    strstr(said, line) != NULL && strstr(said, "2 disks") ==
+		    NULL, i == 0 ? "boot disk known: its swmdata, the other "
+		    "disk's named on one line, not taken" : "and the other "
+		    "way round");
+		if (rc != 0 || strcmp(out, sw[i]) != 0)
+			printf("    want %s: rc %d, out %s, said: %s", sw[i],
+			    rc, out, said);
+	}
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+	rc = resolve_said(lab, 1, NULL, "/swmdata", out, sizeof(out), said,
+	    sizeof(said));
+	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
+	    strstr(said, "dom0 init: 2 disks") != NULL,
+	    "boot disk unknown: two swmdata, none taken, -2, as before");
+	rc = resolve_said(lab, 1, g[0], "/srv/data", out, sizeof(out), said,
+	    sizeof(said));
+	check(rc == -2 && strcmp(out, UNWRITTEN) == 0,
+	    "a /srv line: the boot disk not asked, both counted (-2)");
+
+	/* The boot disk a second late; the other's there all along. */
+	loop_down(0);
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+	if (late_boot(lab, g[0], &rc, &ms, &waited, out, sizeof(out)) != 0)
+		rc = -9;
+	(void)snprintf(sw[0], sizeof(sw[0]), "%sp2", loop_dev[0]);
+	check(rc == 0 && strcmp(out, sw[0]) == 0 && ms >= 900 && waited,
+	    "boot disk not there yet: waited for, then its swmdata taken, "
+	    "not the other disk's there all along");
+	if (rc != 0 || strcmp(out, sw[0]) != 0 || ms < 900 || !waited)
+		printf("    want %s: rc %d, out %s, %ldms, said the wait %d\n",
+		    sw[0], rc, out, ms, waited);
+
+	/* The boot disk with no swmdata: an XFS with the label instead. */
+	loop_down(0);
+	if (gpt_up(0, g[0], HDR_XFS, lab) != 0)
+		errx(1, "gpt_up");
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	rc = resolve_said(lab, 1, g[0], "/swmdata", out, sizeof(out), said,
+	    sizeof(said));
+	ms = ms_since(&t0);
+	(void)snprintf(line, sizeof(line), "dom0 init: no LUKS2 disk labelled "
+	    "'%s' for /swmdata on the disk of the boot partition %s after ",
+	    lab, g[0]);
+	check(rc == -1 && strcmp(out, UNWRITTEN) == 0 && ms >= 14000 &&
+	    strstr(said, line) != NULL,
+	    "boot disk with no swmdata, another's there: none after the "
+	    "wait (-1), never the other disk's");
+	if (rc != -1 || strstr(said, line) == NULL)
+		printf("    rc %d, out %s, %ldms, said: %s", rc, out, ms, said);
+	(void)snprintf(line, sizeof(line), "dom0 init: labelled '%s', not on "
+	    "the boot disk: %s: not this machine's, not taken\n", lab, sw[1]);
+	check((p = strstr(said, line)) != NULL && strstr(p + 1, line) == NULL,
+	    "and the other disk's named on one line, at the last look");
+	check(resolves_to(lab, 1, sw[1]) == 1 &&
+	    resolve_said(lab, 1, g[0], "/srv/data", out, sizeof(out), said,
+	    sizeof(said)) == 0 && strcmp(out, sw[1]) == 0,
+	    "and a /srv line takes that other disk's: any disk");
+
+	/* A byte copy of the boot disk: two partitions with its GUID. */
+	loop_down(0);
+	if (gpt_up(0, g[0], HDR_LUKS2, lab) != 0 ||
+	    gpt_up(2, g[0], HDR_LUKS2, lab) != 0)
+		errx(1, "gpt_up");
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	rc = resolve_said(lab, 1, g[0], "/swmdata", out, sizeof(out), said,
+	    sizeof(said));
+	(void)snprintf(line, sizeof(line), "dom0 init: the boot partition "
+	    "%s: %sp1\n", g[0], loop_dev[2]);
+	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
+	    ms_since(&t0) < 5000 && strstr(said, line) != NULL &&
+	    strstr(said, "dom0 init: 2 partitions are the boot partition") !=
+	    NULL, "two partitions with the boot GUID (a byte copy): none, "
+	    "-2, at once, each named");
+	if (rc != -2)
+		printf("    rc %d, out %s, said: %s", rc, out, said);
+	loop_down(2);
+	loop_down(1);
+	loop_down(0);
+}
+
+/*
+ * The child's half of boot_part_leg, chrooted into a scratch tmpfs: its
+ * answers as bytes on out, '1' each that went as it should.  Exit status
+ * 2: the scaffolding failed.
+ */
+static void
+boot_part_child(int out, const char *scratch)
+{
+	static const char *const	 bad[] = {
+		"5c848bca-f860-491a-879b-e2f59bd86e8\n",	/* short */
+		"5c848bca-f860-491a-879b-e2f59bd86e8f0\n",	/* long */
+		"5c848bcaf-860-491a-879b-e2f59bd86e8f\n",	/* dash moved */
+		"5c848bca-f860-491a-879b-e2f59bd86e8g\n",	/* not hex */
+		"\n"
+	};
+	char				 got[DOM0_BOOT_PART_LEN + 8], r[8];
+	size_t				 i;
+	int				 fd, ok;
+
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", scratch, "tmpfs", 0, NULL) != 0 ||
+	    chroot(scratch) != 0 || chdir("/") != 0 ||
+	    mkdir("/etc", 0755) != 0 || mkdir("/etc/scrotwmos", 0755) != 0)
+		_exit(2);
+	r[0] = dom0_boot_part(got, sizeof(got)) == -1 ? '1' : '0';
+	if ((fd = open(DOM0_BOOT_PART_PATH, O_WRONLY | O_CREAT | O_TRUNC,
+	    0644)) < 0 || write(fd, "5C848BCA-F860-491A-879B-E2F59BD86E8F\n",
+	    37) != 37 || close(fd) != 0)
+		_exit(2);
+	r[1] = dom0_boot_part(got, sizeof(got)) == 0 &&
+	    strcmp(got, "5C848BCA-F860-491A-879B-E2F59BD86E8F") == 0 ? '1' :
+	    '0';
+	r[2] = dom0_boot_part(got, DOM0_BOOT_PART_LEN - 1) == -1 ? '1' : '0';
+	for (i = 0, ok = 1; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		if ((fd = open(DOM0_BOOT_PART_PATH, O_WRONLY | O_TRUNC)) < 0 ||
+		    write(fd, bad[i], strlen(bad[i])) !=
+		    (ssize_t)strlen(bad[i]) || close(fd) != 0)
+			_exit(2);
+		if (dom0_boot_part(got, sizeof(got)) != -1)
+			ok = 0;
+	}
+	r[3] = ok ? '1' : '0';
+	(void)write(out, r, 4);
+	_exit(0);
+}
+
+/*
+ * dom0_boot_part reads the partition the stub named: none when there is
+ * no file; a GUID's text, either case, taken; a short out refused; one
+ * short, long, its dash moved, not hex, or empty: none, said.
+ */
+static void
+boot_part_leg(void)
+{
+	char	scratch[] = "/tmp/bootpart.XXXXXX", r[5] = "";
+	pid_t	pid;
+	int	p[2], st = 0, ok;
+	ssize_t	n = 0;
+
+	if (mkdtemp(scratch) == NULL || pipe(p) != 0)
+		err(1, "boot_part_leg");
+	if ((pid = fork()) < 0)
+		err(1, "fork");
+	if (pid == 0) {
+		(void)close(p[0]);
+		boot_part_child(p[1], scratch);
+	}
+	(void)close(p[1]);
+	n = read(p[0], r, 4);
+	(void)close(p[0]);
+	(void)waitpid(pid, &st, 0);
+	(void)rmdir(scratch);
+	r[n > 0 ? n : 0] = '\0';
+	ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+	check(ok && r[0] == '1', "boot partition: no file, none");
+	check(ok && r[1] == '1', "boot partition: the stub's GUID text, taken");
+	check(ok && r[2] == '1', "boot partition: a short out, refused");
+	check(ok && r[3] == '1', "boot partition: short, long, a dash moved, "
+	    "not hex, empty: none");
+}
+
 int
 main(void)
 {
@@ -596,6 +934,8 @@ main(void)
 		label_legs(0);
 		other_kind_legs();
 		luks1_leg();
+		boot_legs();
+		boot_part_leg();
 		vfat_legs();
 		mount_leg();
 	}

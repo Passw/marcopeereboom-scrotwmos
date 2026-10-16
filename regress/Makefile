@@ -183,8 +183,8 @@ $(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsessi
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) $(TIME_WRAP) -o $@ test_net_time.c ../lib/libsession/net_time.c
 
 # The appliance's swap: its header and its partition, no root.
-$(B)/test_swap_part: test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/swap_part.h | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_swap_part.c ../lib/libsession/swap_part.c
+$(B)/test_swap_part: test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/swap_part.h ../lib/libsession/sysfs.c ../lib/libsession/sysfs.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/sysfs.c
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)

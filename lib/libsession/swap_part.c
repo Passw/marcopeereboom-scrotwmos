@@ -17,12 +17,11 @@
 /* The appliance's swap partition and its header: see swap_part.h. */
 
 #include "lib/libsession/swap_part.h"
+#include "lib/libsession/sysfs.h"
 
 #include <dirent.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -40,30 +39,11 @@
 static int
 named_swap(const char *sysroot, const char *name)
 {
-	char	p[PATH_MAX], buf[4096];
-	ssize_t	n;
-	int	fd;
+	char	p[PATH_MAX], v[sizeof(SWAP_PART_NAME)];
 
-	if ((size_t)snprintf(p, sizeof(p), "%s/%s/uevent", sysroot, name) >=
-	    sizeof(p) || (fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
-		return (0);
-	n = read(fd, buf + 1, sizeof(buf) - 2);
-	(void)close(fd);
-	if (n <= 0)
-		return (0);
-	buf[0] = '\n';			/* the first line is a line too */
-	buf[n + 1] = '\0';
-	return (strstr(buf, "\nPARTNAME=" SWAP_PART_NAME "\n") != NULL);
-}
-
-/* sysroot/name's disk, resolved, into out.  0, or -1. */
-static int
-disk_of(const char *sysroot, const char *name, char *out)
-{
-	char	p[PATH_MAX];
-
-	return ((size_t)snprintf(p, sizeof(p), "%s/%s/..", sysroot, name) <
-	    sizeof(p) && realpath(p, out) != NULL ? 0 : -1);
+	return ((size_t)snprintf(p, sizeof(p), "%s/%s", sysroot, name) <
+	    sizeof(p) && sys_uevent(p, "PARTNAME", v, sizeof(v)) == 0 &&
+	    strcmp(v, SWAP_PART_NAME) == 0);
 }
 
 int
@@ -81,12 +61,12 @@ swap_part_find(const char *sysroot, const char *part, char *out,
 		base++;
 	else
 		base = part;
-	if (*base == '\0' || base[0] == '.' || disk_of(sysroot, base,
+	if (*base == '\0' || base[0] == '.' || sys_disk_of(sysroot, base,
 	    disk) != 0 || (d = opendir(sysroot)) == NULL)
 		return (-1);
 	while ((e = readdir(d)) != NULL) {
 		if (e->d_name[0] == '.' || strcmp(e->d_name, base) == 0 ||
-		    disk_of(sysroot, e->d_name, d2) != 0 ||
+		    sys_disk_of(sysroot, e->d_name, d2) != 0 ||
 		    strcmp(d2, disk) != 0 ||
 		    (size_t)snprintf(p, sizeof(p), "%s/%s/partition", sysroot,
 		    e->d_name) >= sizeof(p) || access(p, F_OK) != 0 ||

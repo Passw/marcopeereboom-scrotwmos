@@ -18,9 +18,12 @@
 
 #include "lib/libsession/sysfs.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 int
 sys_line(const char *dir, const char *file, char *buf, size_t len)
@@ -37,4 +40,41 @@ sys_line(const char *dir, const char *file, char *buf, size_t len)
 	buf[strcspn(buf, "\n")] = '\0';
 	(void)fclose(fp);
 	return (0);
+}
+
+int
+sys_uevent(const char *dir, const char *key, char *buf, size_t len)
+{
+	char	path[PATH_MAX], text[4096], want[64], *p;
+	size_t	n;
+	ssize_t	r;
+	int	fd;
+
+	if (snprintf(path, sizeof(path), "%s/uevent", dir) >=
+	    (int)sizeof(path) || snprintf(want, sizeof(want), "\n%s=", key) >=
+	    (int)sizeof(want) || (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	r = read(fd, text + 1, sizeof(text) - 2);
+	(void)close(fd);
+	if (r <= 0)
+		return (-1);
+	text[0] = '\n';			/* the first line is a line too */
+	text[r + 1] = '\0';
+	if ((p = strstr(text, want)) == NULL)
+		return (-1);
+	p += strlen(want);
+	if ((n = strcspn(p, "\n")) >= len)
+		return (-1);
+	memcpy(buf, p, n);
+	buf[n] = '\0';
+	return (0);
+}
+
+int
+sys_disk_of(const char *sysroot, const char *name, char *out)
+{
+	char	p[PATH_MAX];
+
+	return (snprintf(p, sizeof(p), "%s/%s/..", sysroot, name) <
+	    (int)sizeof(p) && realpath(p, out) != NULL ? 0 : -1);
 }

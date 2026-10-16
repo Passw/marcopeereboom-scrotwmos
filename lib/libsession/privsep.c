@@ -3179,7 +3179,8 @@ monitor_disks_open(int sync_fd)
 	FILE			*ff;
 	uint8_t			 key[KEYS_DISK_KEY_LEN];
 	char			 src[300], node[SESSION_PATH_MAX], err[128];
-	int			 have, n = 0, fd, rc, swm;
+	char			 boot[DOM0_BOOT_PART_LEN];
+	int			 have, n = 0, fd, rc, swm, booted;
 
 	/*
 	 * Take the key first: with no fstab, or no crypt line in it, it is
@@ -3191,6 +3192,12 @@ monitor_disks_open(int sync_fd)
 		explicit_bzero(key, sizeof(key));
 		return;
 	}
+	/* swmdata is on the boot disk, when the stub named it. */
+	if ((booted = dom0_boot_part(boot, sizeof(boot)) == 0))
+		warnx("monitor: the boot partition: %s", boot);
+	else
+		warnx("monitor: no boot partition named: swmdata may be on "
+		    "any disk");
 	while ((rc = dom0_fstab_next(ff, &e)) != 0) {
 		if (rc < 0) {
 			monitor_disk_alert(sync_fd, ALERT_DISK_LINE);
@@ -3218,7 +3225,8 @@ monitor_disks_open(int sync_fd)
 			    ALERT_DISK_LINE);
 			continue;	/* each line after is raised too */
 		}
-		if ((rc = dom0_fstab_resolve(&e, src, sizeof(src))) != 0) {
+		if ((rc = dom0_fstab_resolve(&e, booted ? boot : NULL, src,
+		    sizeof(src))) != 0) {
 			warnx("monitor: %s stays shut", e.mnt);
 			monitor_disk_alert(sync_fd, !swm ? ALERT_DISK_LINE :
 			    rc == -2 ? ALERT_SWMDATA_TWO : ALERT_SWMDATA_NONE);

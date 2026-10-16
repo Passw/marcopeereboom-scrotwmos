@@ -2115,7 +2115,7 @@ static int
 esp_by_label(void *arg)
 {
 	return (dom0_label_dev("update-boot", INSTALL_LABEL_ESP,
-	    DOM0_LABEL_VFAT, arg, LABEL_DEV_MAX));
+	    DOM0_LABEL_VFAT, NULL, 0, arg, LABEL_DEV_MAX));
 }
 
 /* Does dir/<esp> hold a name ending ".new"? */

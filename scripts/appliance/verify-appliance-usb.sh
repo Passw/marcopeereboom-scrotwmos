@@ -83,6 +83,11 @@
 #                       [a-z0-9] only (the lock leg types them), 1+ chars
 #        DISK_BUS       usb (default: the stick) or nvme (a disk the
 #                       installer laid down, booted as it is on metal)
+#        OTHER_DISK     another install's disk, attached from power-on
+#                       beside the stick (a virtio disk, there before
+#                       USB is): each boot must take the stick's
+#                       swmdata, on the disk the stub booted from, and
+#                       name that disk's as not taken
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -117,6 +122,14 @@ esac
 for f in "$IMG" "$DRIVER" "$SCAN" "$PPM" "$OPEN" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
+OTHER_DISK=${OTHER_DISK:-}
+[ -z "$OTHER_DISK" ] || [ -f "$OTHER_DISK" ] ||
+    { echo "verify-appliance-usb: no OTHER_DISK $OTHER_DISK" >&2; exit 1; }
+# The ESP's partition GUID: the stub names it to the dom0 as its boot
+# partition, as the kernel spells PARTUUID= (lower case).
+ESP_GUID=$(sfdisk --part-uuid "$IMG" 1 2>/dev/null | tr A-F a-f)
+[ -n "$ESP_GUID" ] ||
+    { echo "verify-appliance-usb: no GPT partition 1 on $IMG" >&2; exit 1; }
 _n=1
 for _s in $SLOTS; do
 	_u=${_s%%:*}
@@ -274,6 +287,17 @@ fw_why() {
 	    { echo "the dom0 has no firmware (regulatory.db)"; return; }
 	grep -aq 'cfg80211: loaded regulatory.db is malformed' "$W/fw.log" &&
 	    echo "the dom0's regulatory.db did not check"
+}
+
+# <boot log>: the stub named the image's ESP as the boot partition, and
+# with another install's disk beside it (OTHER_DISK) the dom0 named that
+# disk's swmdata as not this machine's, and did not take it.  Why not.
+boot_disk_why() {
+	tr -d '\r' < "$1" > "$W/boot.log"
+	grep -aq "monitor: the boot partition: $ESP_GUID\$" "$W/boot.log" ||
+	    { echo "the boot partition was not $ESP_GUID"; return; }
+	[ -z "$OTHER_DISK" ] || grep -aqE "dom0 init: labelled 'swmdata', not on the boot disk: /dev/[a-z0-9]+: not this machine's, not taken\$" "$W/boot.log" ||
+	    echo "the other install's swmdata was not named and left"
 }
 
 dhcp_why() {
@@ -521,6 +545,7 @@ boot_world() {
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
 	    timeout 600 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net \
 	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 6144 \
+	    ${OTHER_DISK:+--disk} ${OTHER_DISK:+"$OTHER_DISK"} \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
@@ -564,6 +589,7 @@ boot_world() {
 	[ -n "$_why" ] || _why=$(iommu_why "$_log")
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
 	    _why="swmdata not opened FDE"
+	[ -n "$_why" ] || _why=$(boot_disk_why "$_log")
 	[ -n "$_why" ] || _why=$(iso_why "$_log" "$_ss" "$_iso")
 	# The slot's own root, by the label the monitor keyed it with.
 	[ -n "$_why" ] || [ "$_iso" = vm ] ||
@@ -733,7 +759,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, the end drawn}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, the end drawn}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

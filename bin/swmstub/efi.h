@@ -144,9 +144,26 @@ typedef struct {
 } EFI_DEVICE_PATH_PROTOCOL;
 
 #define MEDIA_DEVICE_PATH		0x04
+#define MEDIA_HARDDRIVE_DP		0x01
 #define MEDIA_VENDOR_DP			0x03
 #define END_DEVICE_PATH_TYPE		0x7f
 #define END_ENTIRE_DEVICE_PATH_SUBTYPE	0xff
+
+/*
+ * A hard-drive media node (UEFI spec 10.3.5.1): the partition the path
+ * goes through.  For a GPT disk (SignatureType 2) Signature is the
+ * partition's unique GUID, its bytes as the GPT entry holds them.
+ */
+#define HARDDRIVE_SIGNATURE_GUID	0x02
+typedef struct {
+	EFI_DEVICE_PATH_PROTOCOL	Header;
+	UINT32				PartitionNumber;
+	UINT64				PartitionStart;
+	UINT64				PartitionSize;
+	UINT8				Signature[16];
+	UINT8				MBRType;
+	UINT8				SignatureType;
+} __attribute__((packed)) HARDDRIVE_DEVICE_PATH;
 
 /* A vendor media node: the header, then the vendor GUID (unaligned). */
 typedef struct {
@@ -420,6 +437,9 @@ _Static_assert(offsetof(EFI_LOAD_FILE2_PROTOCOL, LoadFile) == 0,
 _Static_assert(sizeof(EFI_DEVICE_PATH_PROTOCOL) == 4, "device path node");
 _Static_assert(offsetof(VENDOR_DEVICE_PATH, Guid) == 4, "vendor GUID offset");
 _Static_assert(sizeof(VENDOR_DEVICE_PATH) == 20, "vendor node size");
+_Static_assert(offsetof(HARDDRIVE_DEVICE_PATH, Signature) == 24,
+    "hard-drive Signature offset");
+_Static_assert(sizeof(HARDDRIVE_DEVICE_PATH) == 42, "hard-drive node size");
 _Static_assert(offsetof(EFI_INITRD_DEVICE_PATH, End) == 20, "END offset");
 _Static_assert(sizeof(EFI_INITRD_DEVICE_PATH) == 24, "initrd path size");
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, ParentHandle) == 8,
@@ -470,6 +490,12 @@ void   randombytes(unsigned char *, unsigned long long);
 EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const CHAR16 *name, UINTN max,
     void **buf_out, UINTN *len_out);
+/*
+ * The GPT partition GUID of the ESP the stub was loaded from: the last
+ * hard-drive node of its device's path, when it names a GPT partition.
+ * 0 and guid, or -1 (no path, no such node, an MBR partition).
+ */
+int	esp_part(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, UINT8 guid[16]);
 
 /*
  * The console (con.c), shared by swmstub and swminstall.  welcome() wipes

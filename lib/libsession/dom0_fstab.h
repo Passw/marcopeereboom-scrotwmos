@@ -53,12 +53,27 @@ struct dom0_fstab_ent {
 int	dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e);
 
 /*
+ * The partition the boot stub was loaded from, as it names it in the
+ * initrd it serves (lib/libkeys/keys.h KEYS_CONFIG_PART_FILE): the GPT
+ * unique GUID of the ESP, as the kernel's uevent spells PARTUUID=.  Into
+ * out (DOM0_BOOT_PART_LEN): 0; -1 none -- an old stub, an ESP on an MBR
+ * disk, a boot not through the stub (byol, a dev run) -- or a file that
+ * is not that text (said).
+ */
+#define DOM0_BOOT_PART_PATH	"/etc/scrotwmos/boot-partuuid"
+#define DOM0_BOOT_PART_LEN	37	/* 8-4-4-4-12 hex and a NUL */
+int	dom0_boot_part(char *out, size_t outlen);
+
+/*
  * Resolve e->dev (path or LABEL=) to a device path in out.  0; -1 no such
  * disk in time; -2 more than one with the label (each named, at once).
- * out is written only on 0.
+ * out is written only on 0.  boot (dom0_boot_part, or NULL) is the boot
+ * partition: the /swmdata line's disk is then the one on the boot disk,
+ * waited for as a missing label is; every other line's, or with boot
+ * NULL, the one disk with its label anywhere.
  */
-int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out,
-	    size_t outlen);
+int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, const char *boot,
+	    char *out, size_t outlen);
 
 /*
  * The one block device whose superblock carries label, of kind: an XFS
@@ -73,14 +88,23 @@ int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out,
  * a refused swmdata stays shut, and every image session is refused).
  * Taking the first met, in an order no one controls, would open a stale
  * clone of this box's own disk (a silent rollback) as readily as the disk
- * itself.  0 and out, the one; -1 none; -2 more.  out is written only on
- * 0.
+ * itself.
+ * With boot (a PARTUUID, dom0_boot_part) only a device on the disk of
+ * the partition boot names counts: another disk's with the label is not
+ * this machine's -- a second install's, whose key does not open it -- and
+ * is named on one line, not taken, when the answer is 0 or -2, or with
+ * last (the caller's last look: on -1 it asks again).  -1 too while no
+ * partition is boot (the disk not there yet); -2 when two are, seen in
+ * one scan (a byte copy of the boot disk), each named.  A copy there
+ * before the boot disk is, alone in its scan, is taken for it: the
+ * stick booted beside its twin in the box opens the twin's swmdata.
+ * 0 and out, the one; -1 none; -2 more.  out is written only on 0.
  */
 #define DOM0_LABEL_XFS		0
 #define DOM0_LABEL_LUKS2	1
 #define DOM0_LABEL_VFAT		2
-int	dom0_label_dev(const char *who, const char *label, int kind, char *out,
-	    size_t outlen);
+int	dom0_label_dev(const char *who, const char *label, int kind,
+	    const char *boot, int last, char *out, size_t outlen);
 
 /* Make e->mnt (two levels) and mount src there with e's flags.  0, or -1. */
 int	dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src);

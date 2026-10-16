@@ -25,8 +25,9 @@
  * It also takes the stub's initrd the way the kernel's EFI stub does
  * (efi_load_initrd_dev_path): LocateDevicePath on the Linux initrd device
  * path, LoadFile2 for the size, then to fill.  The initrd is two archives:
- * the world's config (two directories and three fixed files, root, then a
- * trailer), whose hostname it prints for the test to match, and the
+ * the world's config (two directories and three fixed files, root, the
+ * boot partition when the stub named one, then a trailer), whose hostname
+ * and partition it prints for the test to match, and the
  * handoff when the stub built one.  It checks both shapes and proves the
  * stub gave it once: a third call finds nothing.  It proves the stub kept
  * no copy: it follows its own LoadedImage ParentHandle to the stub's
@@ -148,6 +149,8 @@ field(const UINT8 *h, UINTN off)
 
 /* The world's hostname, from the config archive, for the verdict. */
 static CHAR16	cfg_host[KEYS_CONFIG_HOST_MAX + 1];
+/* The boot partition, when the archive carries it, less its newline. */
+static CHAR16	cfg_part[KEYS_CONFIG_PART_LEN];
 
 /* The bytes from a to b are all zero (the newc padding). */
 static int
@@ -162,33 +165,41 @@ zeros(const UINT8 *a, const UINT8 *b)
 /*
  * The config archive at the front of the len bytes at buf: etc and
  * etc/scrotwmos, root 0755 directories, then dom0.conf, dom0.fstab and
- * hostname, root 0644 regular files, then the trailer.  Every header field
- * is checked (ino 2..6 in order, the trailer's 0; uid, gid, mtime, the
- * devices and the check all 0; nlink 1), and every pad is zero.  The
- * hostname lands in cfg_host.  Returns the archive's length, 0 if it is
- * not that archive.
+ * hostname, root 0644 regular files, then the boot partition when the
+ * stub gave one (root 0644, KEYS_CONFIG_PART_LEN bytes, a newline last),
+ * then the trailer.  Every header field is checked (ino 2..7 in order,
+ * the trailer's 0; uid, gid, mtime, the devices and the check all 0;
+ * nlink 1), and every pad is zero.  The hostname lands in cfg_host, the
+ * partition in cfg_part.  Returns the archive's length, 0 if it is not
+ * that archive.
  */
 static UINTN
 config_len(const UINT8 *buf, UINTN len)
 {
-	static const char *const	 names[6] = { KEYS_CONFIG_ETC_DIR,
+	static const char *const	 names[7] = { KEYS_CONFIG_ETC_DIR,
 					    KEYS_CONFIG_CONF_DIR,
 					    KEYS_CONFIG_CONF_FILE,
 					    KEYS_CONFIG_FSTAB_FILE,
 					    KEYS_CONFIG_HOST_FILE,
+					    KEYS_CONFIG_PART_FILE,
 					    KEYS_CPIO_TRAILER };
-	static const long		 modes[6] = { 040755, 040755,
-					    0100644, 0100644, 0100644, 0 };
-	UINTN				 off = 0, i, k, nsz, fsz, hoff = 0, hlen = 0;
+	static const long		 modes[7] = { 040755, 040755,
+					    0100644, 0100644, 0100644, 0100644,
+					    0 };
+	UINTN				 off = 0, i, k, nsz, fsz, hoff = 0;
+	UINTN				 hlen = 0, poff = 0, plen = 0;
 	const UINT8			*h;
 
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < 7; i++) {
 		if (len - off < KEYS_CPIO_HDR_LEN)
 			return (0);
 		h = buf + off;
+		/* No boot partition: the trailer follows the hostname. */
+		if (i == 5 && field(h, 94) == (long)sizeof(KEYS_CPIO_TRAILER))
+			i++;
 		nsz = strlen(names[i]) + 1;
 		if (!same(h, "070701", 6) ||
-		    field(h, 6) != (i < 5 ? (long)(2 + i) : 0) ||
+		    field(h, 6) != (i < 6 ? (long)(2 + i) : 0) ||
 		    field(h, 14) != modes[i] || field(h, 22) != 0 ||
 		    field(h, 30) != 0 || field(h, 38) != 1 ||
 		    field(h, 46) != 0 || field(h, 62) != 0 ||
@@ -196,7 +207,8 @@ config_len(const UINT8 *buf, UINTN len)
 		    field(h, 86) != 0 || field(h, 94) != (long)nsz ||
 		    field(h, 102) != 0 ||
 		    (fsz = (UINTN)field(h, 54)) > len ||
-		    ((i < 2 || i == 5) && fsz != 0) ||
+		    ((i < 2 || i == 6) && fsz != 0) ||
+		    (i == 5 && fsz != KEYS_CONFIG_PART_LEN) ||
 		    len - off < KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz) ||
 		    !same(h + KEYS_CPIO_HDR_LEN, names[i], nsz) ||
 		    !zeros(h + KEYS_CPIO_HDR_LEN + nsz,
@@ -212,12 +224,21 @@ config_len(const UINT8 *buf, UINTN len)
 			hoff = off;
 			hlen = fsz;
 		}
+		if (i == 5) {
+			if (buf[off + fsz - 1] != '\n')
+				return (0);
+			poff = off;
+			plen = fsz - 1;
+		}
 		off += KEYS_CPIO_ALIGN(fsz);
 	}
-	/* The hostname counts only once the whole archive, trailer and all, is. */
+	/* The names count only once the whole archive, trailer and all, is. */
 	for (k = 0; k < hlen; k++)
 		cfg_host[k] = buf[hoff + k];
 	cfg_host[hlen] = 0;
+	for (k = 0; k < plen; k++)
+		cfg_part[k] = buf[poff + k];
+	cfg_part[plen] = 0;
 	return (off);
 }
 
@@ -373,6 +394,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (cfg_host[0] != 0) {
 		say(st, u"chainload_test: config hostname ");
 		say(st, cfg_host);
+		say(st, u"\r\n");
+		say(st, u"chainload_test: config boot partition ");
+		say(st, cfg_part[0] != 0 ? cfg_part : u"none");
 		say(st, u"\r\n");
 	}
 	if (home_flag == 1)

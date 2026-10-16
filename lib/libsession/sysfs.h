@@ -31,4 +31,18 @@
  */
 int	sys_line(const char *dir, const char *file, char *buf, size_t len);
 
+/*
+ * The value of key in dir/uevent, one KEY=value a line, into buf: 0, or
+ * -1 (no file, no such key, or a value longer than len - 1).
+ */
+int	sys_uevent(const char *dir, const char *key, char *buf, size_t len);
+
+/*
+ * The disk of the block device sysroot/name (a /sys/class/block entry):
+ * the directory its device sits in, resolved, into out (PATH_MAX).  A
+ * partition's is its disk's own directory, so the partitions of one
+ * disk have one, and those of two disks two.  0, or -1.
+ */
+int	sys_disk_of(const char *sysroot, const char *name, char *out);
+
 #endif /* _SYSFS_H_ */

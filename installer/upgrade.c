@@ -837,7 +837,7 @@ esp_of(const char *esp, char dev[UPGRADE_DEV_MAX])
 	if (esp != NULL)
 		return (esp);
 	if (dom0_label_dev("update-boot", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
-	    dev, UPGRADE_DEV_MAX) != 0) {
+	    NULL, 0, dev, UPGRADE_DEV_MAX) != 0) {
 		warnx("no one partition labelled %s: name it (--esp)",
 		    INSTALL_LABEL_ESP);
 		return (NULL);
@@ -3525,12 +3525,16 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		warnx("unlock: swmdata is open already");
 		rc = 1;
 	}
-	/* Its device by its label; a test's own by the hook. */
+	/*
+	 * Its device by its label, on any disk: the stick booted, so no boot
+	 * disk names it.  A test's own by the hook.
+	 */
 	src[0] = '\0';
 	if (rc == 0 && (dev = hook(esp, "SWM_SWMDATA_DEV", NULL,
 	    "swmdata is")) != NULL)
 		(void)snprintf(src, sizeof(src), "%s", dev);
-	else if (rc == 0 && dom0_fstab_resolve(&e, src, sizeof(src)) != 0)
+	else if (rc == 0 && dom0_fstab_resolve(&e, NULL, src,
+	    sizeof(src)) != 0)
 		src[0] = '\0';
 	if (rc == 0 && (src[0] == '\0' ||
 	    (fd = open(src, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0 ||

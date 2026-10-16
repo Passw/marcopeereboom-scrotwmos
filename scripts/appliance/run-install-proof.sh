@@ -32,6 +32,10 @@
 # Phase 2: the full verifier (verify-appliance-usb.sh) on the disk it laid
 #   down: every slot through the stub, its world, its session, the lock,
 #   the IOMMU, the probes, the RAM scan, a wrong password refused.
+#   Then again with that disk as a USB stick, another install's disk
+#   beside it from power-on (a LUKS2 swmdata of its own key): every
+#   world opens the stick's swmdata, the one on the disk the stub
+#   booted from, and names the other as not taken.
 #
 # BASE=byol: the media lays a byol instead (a login, the shell set, no
 #   passwords file), and phase 2 boots the disk through its own GRUB on a
@@ -89,6 +93,10 @@ for _f in "$MEDIA" "$OVMF" "$OVMF_VARS" "$BUILD/regress/qemu_console" \
 	[ -e "$_f" ] || die "missing $_f"
 done
 [ -e /dev/kvm ] || die "no /dev/kvm (the installs are too slow without)"
+for _t in cryptsetup sfdisk; do
+	command -v $_t > /dev/null 2>&1 ||
+	    die "no $_t (phase 2 makes another install's disk with it)"
+done
 sudo -n true 2>/dev/null ||
     die "sudo -n refused (phase 2 reads the ESP and swmdata with it)"
 mkdir -p "$OUTDIR"
@@ -324,6 +332,32 @@ echo "run-install-proof: phase 2 -- the full verifier on the installed disk"
 DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
     "$OUTDIR" ||
     die "phase 2: the verifier failed (see $OUTDIR)"
+
+# The same disk written to a stick and booted beside another install's
+# disk, as on a box whose own disk holds a scrotwmos: that disk is there
+# at power-on, the stick only after USB has found it.  Its swmdata (GPT
+# partition 2, LUKS2 labelled swmdata, its own key) must be named and
+# left, and every world of the stick open on the stick's own.
+echo "run-install-proof: phase 2 -- the disk as a USB stick, another install's disk beside it"
+OTHER=$W/other.img
+truncate -s 64M "$OTHER" "$W/other.luks"
+printf 'label: gpt\nstart=2048, size=32768, type=%s\nstart=34816, size=65536, type=%s, name=swmdata\n' \
+    C12A7328-F81F-11D2-BA4B-00A0C93EC93B \
+    0FC63DAF-8483-4772-8E79-3D69D8477DE4 | sfdisk -q "$OTHER" > /dev/null &&
+    head -c 64 /dev/urandom > "$W/other.key" &&
+    cryptsetup luksFormat --type luks2 --label swmdata -q \
+    --key-file "$W/other.key" --pbkdf pbkdf2 \
+    --pbkdf-force-iterations 1000 "$W/other.luks" &&
+    dd if="$W/other.luks" of="$OTHER" bs=512 seek=34816 count=65536 \
+    conv=notrunc status=none ||
+    die "phase 2: could not make the other install's disk"
+rm -f "$W/other.luks" "$W/other.key"
+mkdir -p "$OUTDIR/stick"
+DISK_BUS=usb OTHER_DISK=$OTHER sh \
+    "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
+    "$OUTDIR/stick" ||
+    die "phase 2: the stick beside another install failed (see $OUTDIR/stick)"
+rm -f "$OTHER"
 [ "${UPDATE:-0}" = 1 ] ||
     { echo "run-install-proof: PASS -- the media installs, and every world opens"
       exit 0; }

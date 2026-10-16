@@ -30,15 +30,19 @@
 
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/session.h"	/* SESSION_SWMDATA_ROOT */
+#include "lib/libsession/sysfs.h"
 
 #include <sys/mount.h>
 #include <sys/stat.h>
 
+#include <ctype.h>
 #include <dirent.h>
 #include <err.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,6 +68,7 @@
 #define FAT32_LABEL_LEN		11
 #define FAT_SIG_OFF		510
 #define DEV_PATH_MAX		300	/* "/dev/" and a 255-byte name */
+#define SYS_BLOCK		"/sys/class/block"
 
 /*
  * Where a world's disk may be mounted: /swmdata, or one name under /srv
@@ -133,22 +138,75 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 }
 
 /*
+ * The disk of the partition whose PARTUUID (its uevent's: the GPT entry's
+ * unique GUID) is boot -- the disk the stub booted from -- into out
+ * (PATH_MAX).  0; -1 not there (yet); -2 two partitions carry it: a byte
+ * copy of the boot disk is beside it, so the GUID names no one disk, and
+ * each is named, at once.  Only the disks of this scan are counted: a copy
+ * there before the boot disk is (a disk in the box, its twin booted from
+ * a stick a second late) is the one found, and taken.  The GUID tells the
+ * two apart no more than the key does.
+ */
+static int
+boot_disk(const char *who, const char *boot, char *out)
+{
+	DIR		*d;
+	struct dirent	*e;
+	char		 dir[PATH_MAX], v[DOM0_BOOT_PART_LEN];
+	char		 first[NAME_MAX + 1];
+	int		 found = 0;
+
+	if ((d = opendir(SYS_BLOCK)) == NULL)
+		return (-1);
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || snprintf(dir, sizeof(dir), "%s/%s",
+		    SYS_BLOCK, e->d_name) >= (int)sizeof(dir) ||
+		    sys_uevent(dir, "PARTUUID", v, sizeof(v)) != 0 ||
+		    strcasecmp(v, boot) != 0)
+			continue;
+		if (++found == 1) {
+			(void)snprintf(first, sizeof(first), "%s", e->d_name);
+			continue;
+		}
+		if (found == 2)
+			warnx("%s: the boot partition %s: /dev/%s", who, boot,
+			    first);
+		warnx("%s: the boot partition %s: /dev/%s", who, boot,
+		    e->d_name);
+	}
+	(void)closedir(d);
+	if (found > 1) {
+		warnx("%s: %d partitions are the boot partition: none taken "
+		    "-- remove all but one", who, found);
+		return (-2);
+	}
+	if (found == 0 || sys_disk_of(SYS_BLOCK, first, out) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
  * Resolve a label to a block device by reading the superblock label
  * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
  * hardware the disks are partitions with unpredictable names (never the qemu
  * /dev/vdN).  See dom0_fstab.h.
  */
 int
-dom0_label_dev(const char *who, const char *label, int kind, char *out,
-    size_t outlen)
+dom0_label_dev(const char *who, const char *label, int kind,
+    const char *boot, int last, char *out, size_t outlen)
 {
 	DIR		*d;
 	struct dirent	*e;
-	char		 first[DEV_PATH_MAX];
-	int		 found = 0;
+	char		 first[DEV_PATH_MAX], bdisk[PATH_MAX], disk[PATH_MAX];
+	char		 others[256];
+	size_t		 ol = 0;
+	int		 found = 0, rc;
 
-	if ((d = opendir("/sys/class/block")) == NULL)
+	if (boot != NULL && (rc = boot_disk(who, boot, bdisk)) != 0)
+		return (rc);
+	if ((d = opendir(SYS_BLOCK)) == NULL)
 		return (-1);
+	others[0] = '\0';
 	while ((e = readdir(d)) != NULL) {
 		char		dev[DEV_PATH_MAX];
 		uint8_t		sb[512];
@@ -187,6 +245,14 @@ dom0_label_dev(const char *who, const char *label, int kind, char *out,
 		}
 		if (fn[0] == '\0' || strcmp(fn, label) != 0)
 			continue;
+		/* The boot disk known, another disk's is not this machine's. */
+		if (boot != NULL && (sys_disk_of(SYS_BLOCK, e->d_name,
+		    disk) != 0 || strcmp(disk, bdisk) != 0)) {
+			if (ol < sizeof(others))
+				ol += (size_t)snprintf(others + ol,
+				    sizeof(others) - ol, " %s", dev);
+			continue;
+		}
 		/* The second names the first too: each on a line of its own. */
 		if (++found == 1) {
 			(void)snprintf(first, sizeof(first), "%s", dev);
@@ -198,6 +264,10 @@ dom0_label_dev(const char *who, const char *label, int kind, char *out,
 		}
 	}
 	(void)closedir(d);
+	/* Said once, with the answer: none found is asked again, but last. */
+	if (others[0] != '\0' && (found > 0 || last))
+		warnx("%s: labelled '%s', not on the boot disk:%s: not this "
+		    "machine's, not taken", who, label, others);
 	if (found > 1) {
 		warnx("%s: %d disks labelled '%s': none taken -- "
 		    "remove all but one", who, found, label);
@@ -223,7 +293,8 @@ dom0_label_dev(const char *who, const char *label, int kind, char *out,
 #define DOM0_DISK_WAIT_MS	15000
 
 int
-dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
+dom0_fstab_resolve(const struct dom0_fstab_ent *e, const char *boot,
+    char *out, size_t outlen)
 {
 	const struct timespec	 step = { 0, DOM0_DISK_STEP_MS * 1000000L };
 	int			 waited = 0, rc;
@@ -232,14 +303,28 @@ dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
 		(void)snprintf(out, outlen, "%s", e->dev);
 		return (0);
 	}
+	/*
+	 * swmdata is on the disk the stub booted from: the installer lays
+	 * them together.  Another install's disk in the box carries a
+	 * swmdata too, there before a USB stick is, and its own key, which
+	 * this world's does not open: taken, it is mapped all the same (the
+	 * mapping checks no key) and its garbage does not mount.  So with the
+	 * boot disk known, swmdata is looked for on it alone, and waited for
+	 * until it comes.  A /srv disk may be any disk.
+	 */
+	if (strcmp(e->mnt, SESSION_SWMDATA_ROOT) != 0)
+		boot = NULL;
 	while ((rc = dom0_label_dev("dom0 init", e->dev + 6, e->crypt ?
-	    DOM0_LABEL_LUKS2 : DOM0_LABEL_XFS, out, outlen)) != 0) {
+	    DOM0_LABEL_LUKS2 : DOM0_LABEL_XFS, boot,
+	    waited >= DOM0_DISK_WAIT_MS, out, outlen)) != 0) {
 		if (rc == -2)
 			return (-2);	/* two: named, and no wait mends it */
 		if (waited >= DOM0_DISK_WAIT_MS) {
-			warnx("dom0 init: no %s disk labelled '%s' for %s "
+			warnx("dom0 init: no %s disk labelled '%s' for %s%s%s "
 			    "after %dms", e->crypt ? "LUKS2" : "XFS",
-			    e->dev + 6, e->mnt, waited);
+			    e->dev + 6, e->mnt, boot != NULL ? " on the disk "
+			    "of the boot partition " : "", boot != NULL ? boot :
+			    "", waited);
 			return (-1);
 		}
 		(void)nanosleep(&step, NULL);
@@ -280,19 +365,50 @@ dom0_fstab_mount_plain(void)
 {
 	struct dom0_fstab_ent	 e;
 	FILE			*ff = fopen(DOM0_FSTAB_PATH, "r");
-	char			 src[300];
+	char			 src[300], boot[DOM0_BOOT_PART_LEN];
+	const char		*bp;
 	int			 rc;
 
 	if (ff == NULL)
 		return;
+	bp = dom0_boot_part(boot, sizeof(boot)) == 0 ? boot : NULL;
 	/* A refused line is the monitor's to raise, after the fork. */
 	while ((rc = dom0_fstab_next(ff, &e)) != 0) {
 		if (rc < 0 || e.crypt)
 			continue;	/* the monitor opens it with the key */
-		if (dom0_fstab_resolve(&e, src, sizeof(src)) == 0)
+		if (dom0_fstab_resolve(&e, bp, src, sizeof(src)) == 0)
 			(void)dom0_fstab_mount_one(&e, src);
 	}
 	(void)fclose(ff);
+}
+
+int
+dom0_boot_part(char *out, size_t outlen)
+{
+	FILE	*f;
+	char	 line[64];
+	size_t	 i, n;
+	int	 ok;
+
+	if ((f = fopen(DOM0_BOOT_PART_PATH, "re")) == NULL)
+		return (-1);
+	ok = fgets(line, sizeof(line), f) != NULL;
+	(void)fclose(f);
+	if (ok) {
+		line[strcspn(line, "\n")] = '\0';
+		/* 8-4-4-4-12 hex digits, as the kernel spells PARTUUID=. */
+		ok = (n = strlen(line)) == DOM0_BOOT_PART_LEN - 1;
+		for (i = 0; ok && i < n; i++)
+			ok = i == 8 || i == 13 || i == 18 || i == 23 ?
+			    line[i] == '-' : isxdigit((unsigned char)line[i]);
+	}
+	if (!ok || outlen < DOM0_BOOT_PART_LEN) {
+		warnx("dom0 init: %s is not a partition's GUID: swmdata is "
+		    "looked for on every disk", DOM0_BOOT_PART_PATH);
+		return (-1);
+	}
+	(void)snprintf(out, outlen, "%s", line);
+	return (0);
 }
 
 /*

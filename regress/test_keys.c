@@ -1077,7 +1077,7 @@ test_config(void)
 	 * the boot digest is the stub's, never served.
 	 */
 	memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
-	len = keys_config_cpio(&c, arc, KEYS_CONFIG_CPIO_MAX);
+	len = keys_config_cpio(&c, NULL, arc, KEYS_CONFIG_CPIO_MAX);
 	check(len == 116 + 124 + 136 + 8 + 136 + 4 + 124 + 4 + 124 &&
 	    len % 4 == 0, "world config cpio: 776 bytes, 4-aligned");
 	check(arc[len] == 0xee, "world config cpio: no byte past its length");
@@ -1127,12 +1127,61 @@ test_config(void)
 	back = c;
 	back.len[KEYS_CONFIG_HOST] = 0;
 	memset(arc, 0xee, 16);
-	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) == 0 &&
+	check(keys_config_cpio(&back, NULL, arc, KEYS_CONFIG_CPIO_MAX) == 0 &&
 	    arc[0] == 0xee, "world config cpio: a bad field refused, out untouched");
-	check(keys_config_cpio(&c, arc, len - 1) == 0,
+	check(keys_config_cpio(&c, NULL, arc, len - 1) == 0,
 	    "world config cpio: a short out is refused");
 
-	/* The largest config fits KEYS_CONFIG_CPIO_MAX exactly. */
+	/*
+	 * The boot partition, when the stub gives one: one more file after
+	 * the hostname, ino 7, root 0644, the GUID as the kernel's uevent
+	 * spells PARTUUID= (its first three fields little-endian, lower
+	 * case) and a newline; then the trailer.  What comes before it is
+	 * the archive without it, byte for byte.  The GUID is a real ESP's,
+	 * as sfdisk shows it and the GPT entry holds it.
+	 */
+	{
+		static const uint8_t	g[KEYS_GPT_GUID_LEN] = { 0xca, 0x8b,
+					    0x84, 0x5c, 0x60, 0xf8, 0x1a, 0x49,
+					    0x87, 0x9b, 0xe2, 0xf5, 0x9b, 0xd8,
+					    0x6e, 0x8f };
+		static const char	txt[] =
+			    "5c848bca-f860-491a-879b-e2f59bd86e8f\n";
+		uint8_t			was[1024];
+		size_t			plen;
+
+		_Static_assert(sizeof(txt) - 1 == KEYS_CONFIG_PART_LEN,
+		    "the text is KEYS_CONFIG_PART_LEN");
+		len = keys_config_cpio(&c, NULL, was, sizeof(was));
+		memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
+		plen = keys_config_cpio(&c, g, arc, KEYS_CONFIG_CPIO_MAX);
+		off = len - 124;
+		check(len == 776 && plen == len + 140 + 40 &&
+		    arc[plen] == 0xee && eq(arc, was, off),
+		    "world config cpio + partition: 956 bytes, the archive "
+		    "without it before it");
+		check(memcmp(arc + off, "070701", 6) == 0 &&
+		    cpio_field(arc + off, 6) == 7 &&
+		    cpio_field(arc + off, 14) == 0100644 &&
+		    cpio_field(arc + off, 22) == 0 &&
+		    cpio_field(arc + off, 30) == 0 &&
+		    cpio_field(arc + off, 54) == KEYS_CONFIG_PART_LEN &&
+		    strcmp((const char *)arc + off + 110,
+		    "etc/scrotwmos/boot-partuuid") == 0 &&
+		    eq(arc + off + 140, (const uint8_t *)txt,
+		    KEYS_CONFIG_PART_LEN) && arc[off + 177] == 0 &&
+		    arc[off + 178] == 0 && arc[off + 179] == 0,
+		    "world config cpio: the boot partition, root 0644, the "
+		    "kernel's PARTUUID text");
+		check(memcmp(arc + off + 180, "070701", 6) == 0 &&
+		    strcmp((const char *)arc + off + 180 + 110,
+		    "TRAILER!!!") == 0 && off + 180 + 124 == plen,
+		    "world config cpio + partition: the trailer ends it");
+		check(keys_config_cpio(&c, g, arc, plen - 1) == 0,
+		    "world config cpio + partition: a short out is refused");
+	}
+
+	/* The largest config, and a partition, is KEYS_CONFIG_CPIO_MAX. */
 	memset(big, 'c', KEYS_CONFIG_CONF_MAX);
 	back.f[KEYS_CONFIG_CONF] = big;
 	back.len[KEYS_CONFIG_CONF] = KEYS_CONFIG_CONF_MAX;
@@ -1142,8 +1191,9 @@ test_config(void)
 	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX;
 	back.f[KEYS_CONFIG_FW] = bdg;
 	back.len[KEYS_CONFIG_FW] = KEYS_CONFIG_FW_LEN;
-	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) ==
-	    KEYS_CONFIG_CPIO_MAX, "world config cpio: the largest is CPIO_MAX");
+	check(keys_config_cpio(&back, bdg, arc, KEYS_CONFIG_CPIO_MAX) ==
+	    KEYS_CONFIG_CPIO_MAX, "world config cpio: the largest, with the "
+	    "boot partition, is CPIO_MAX");
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
 	    KEYS_CONFIG_MAX, "world config: the largest is KEYS_CONFIG_MAX");
 

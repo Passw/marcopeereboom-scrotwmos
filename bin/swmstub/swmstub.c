@@ -187,10 +187,10 @@ drain(EFI_SYSTEM_TABLE *st)
  *
  * The buffer is two archives back to back: the world's config
  * (config_build: its dom0.conf, fstab and hostname, over the image's
- * defaults) and then the handoff.  The kernel unpacks them in turn.  The
- * machine's firmware, when the ESP holds it (firmware_build), goes first,
- * from a pool buffer of its own: the early microcode loader looks at the
- * start of the initrd.
+ * defaults, and the partition the stub came from) and then the handoff.
+ * The kernel unpacks them in turn.  The machine's firmware, when the ESP
+ * holds it (firmware_build), goes first, from a pool buffer of its own:
+ * the early microcode loader looks at the start of the initrd.
  */
 static struct {
 	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* the kernel calls it as This */
@@ -322,6 +322,11 @@ blob_free(EFI_SYSTEM_TABLE *st, void *blob, UINTN blob_len)
  * image to.  Every world has one; with none, or one that does not open or
  * parse, the ESP was tampered with or the install is broken, and the
  * image's defaults are no world's settings: -1, and the caller halts.
+ * The ESP's partition GUID rides with it (esp_part, keys.h
+ * KEYS_CONFIG_PART_FILE): the dom0 takes swmdata from the disk the stub
+ * came from, not from another install's disk beside it.  With none to
+ * give, none is laid, and nothing is said: the dom0 says where it
+ * looked.
  */
 static int
 config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
@@ -329,6 +334,7 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     uint8_t boot[KEYS_CONFIG_BOOT_LEN])
 {
 	struct keys_config	 c;
+	UINT8			 part[KEYS_GPT_GUID_LEN];
 	void			*blob;
 	UINTN			 blob_len;
 	uint8_t			*pt;
@@ -337,7 +343,8 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	if (blob_read(image, st, master, KEYS_BLOB_CONFIG, user,
 	    KEYS_CONFIG_MAX, &blob, &blob_len, &pt, &len) == 0 &&
 	    keys_config_parse(pt, len, &c) == 0) {
-		handoff.len = keys_config_cpio(&c, handoff.buf,
+		handoff.len = keys_config_cpio(&c, esp_part(image, st,
+		    part) == 0 ? part : NULL, handoff.buf,
 		    KEYS_CONFIG_CPIO_MAX);
 		memcpy(boot, c.f[KEYS_CONFIG_BOOT], KEYS_CONFIG_BOOT_LEN);
 		if ((handoff.fw_want = c.len[KEYS_CONFIG_FW] != 0))

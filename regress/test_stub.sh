@@ -65,7 +65,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=62
+PLAN=64
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -158,6 +158,46 @@ tr -d '\r' < "$POK" | grep -aqx "chainload_test: config hostname $TEST_HOST" \
 grep -aqF "chainload_test: handoff home key: no" "$POK" 2>/dev/null \
 	&& pass "swmstub: a world with no home hands off no home key" \
 	|| fail "swmstub: a world with no home handed off a home key"
+
+# The boot partition (keys.h KEYS_CONFIG_PART_FILE): qemu's FAT emulation
+# is an MBR disk, so its hard-drive node has no GPT GUID, and the stub
+# names none and says nothing.  The same ESP made a file and its table
+# made GPT, as the installer lays a disk, with a GUID of this run: the
+# stub names it, as the kernel's uevent spells PARTUUID= (lower case,
+# its first three fields little-endian).  The dom0 takes swmdata from
+# that disk.
+tr -d '\r' < "$POK" | grep -aqx "chainload_test: config boot partition none" \
+	&& pass "swmstub: an ESP on an MBR disk: no boot partition named" \
+	|| { grep -a 'chainload_test: config' "$POK" | sed 's/^/    /'; \
+	     fail "swmstub: an ESP on an MBR disk named a boot partition"; }
+PART_GUID=$(printf '%08x-5357-4d42-8000-%012x' $$ "$(date +%s)")
+if qemu-img convert -f vvfat -O raw "fat:$WORK/esp" "$WORK/gpt.img" \
+    > /dev/null 2>&1 && truncate -s +1M "$WORK/gpt.img" &&
+    _start=$(sfdisk -d "$WORK/gpt.img" 2>/dev/null |
+    sed -n 's/.*start= *\([0-9]*\), size= *\([0-9]*\).*/\1 \2/p') &&
+    [ -n "$_start" ] && set -- $_start &&
+    printf 'label: gpt\nfirst-lba: 34\nstart=%s, size=%s, type=%s, uuid=%s\n' \
+    "$1" "$2" C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$PART_GUID" |
+    sfdisk -q "$WORK/gpt.img" > /dev/null 2>&1; then
+	cp "$OVMF_VARS" "$WORK/vars-gpt.fd"
+	PGPT="$WORK/gpt.log"
+	SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+	    --img "$WORK/gpt.img" --mem 256 --ovmf "$OVMF" \
+	    --vars "$WORK/vars-gpt.fd" $KVM \
+	    --expect "username: " --send "$TEST_USER" \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
+	    > "$PGPT" 2>/dev/null
+	tr -d '\r' < "$PGPT" |
+	    grep -aqx "chainload_test: config boot partition $PART_GUID" &&
+	    grep -aqF "$HO_OK image" "$PGPT" \
+		&& pass "swmstub: an ESP on a GPT disk: its partition's GUID named, the kernel's way" \
+		|| { grep -a 'chainload_test' "$PGPT" | sed 's/^/    /'; \
+		     fail "swmstub: the GPT ESP's partition was not named ($PART_GUID)"; }
+else
+	fail "swmstub: could not make the GPT copy of the ESP (qemu-img, sfdisk)"
+fi
+rm -f "$WORK/gpt.img"
 
 # A world with a home (mkkeys -m, SWM_HOME_OUT1): the stub opens its home
 # blob and the handoff carries the key, still served once, still no copy

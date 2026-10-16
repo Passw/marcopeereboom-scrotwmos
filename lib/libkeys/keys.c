@@ -606,8 +606,31 @@ bad:
 	return (-1);
 }
 
+/*
+ * The GUID at g as text, the kernel's way (%pUl): its first three fields
+ * little-endian, the last two in byte order, lower-case hex, then "\n".
+ */
+static void
+guid_text(const uint8_t g[KEYS_GPT_GUID_LEN],
+    uint8_t out[KEYS_CONFIG_PART_LEN])
+{
+	static const char	 hex[] = "0123456789abcdef";
+	static const uint8_t	 order[KEYS_GPT_GUID_LEN] = { 3, 2, 1, 0,
+				    5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+	size_t			 i, n = 0;
+
+	for (i = 0; i < KEYS_GPT_GUID_LEN; i++) {
+		if (i == 4 || i == 6 || i == 8 || i == 10)
+			out[n++] = '-';
+		out[n++] = (uint8_t)hex[g[order[i]] >> 4];
+		out[n++] = (uint8_t)hex[g[order[i]] & 0xf];
+	}
+	out[n] = '\n';
+}
+
 size_t
-keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
+keys_config_cpio(const struct keys_config *c, const uint8_t *part,
+    uint8_t *out, size_t outcap)
 {
 	static const char *const	 dirs[2] = { KEYS_CONFIG_ETC_DIR,
 					    KEYS_CONFIG_CONF_DIR };
@@ -626,12 +649,17 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 	for (i = 0; i < KEYS_CONFIG_NFILES; i++)
 		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(names[i]) +
 		    1) + KEYS_CPIO_ALIGN(c->len[i]);
+	if (part != NULL)
+		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
+		    sizeof(KEYS_CONFIG_PART_FILE)) +
+		    KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_PART_LEN);
 	need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER));
 	if (outcap < need)
 		return (0);
 	/*
 	 * The two directories, root, 0755; then the three files, regular,
-	 * root-owned, 0644 -- not the boot digest.  Never a stored archive.
+	 * root-owned, 0644 -- not the boot digest.  Then the boot partition,
+	 * the stub's own, when it gave one.  Never a stored archive.
 	 */
 	for (i = 0; i < 2; i++)
 		p = cpio_entry(p, (uint32_t)(2 + i), 040755, 0, dirs[i],
@@ -642,6 +670,13 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 		if (c->len[i] > 0)
 			memcpy(p, c->f[i], c->len[i]);
 		p = cpio_pad(p, c->len[i]);
+	}
+	if (part != NULL) {
+		p = cpio_entry(p, 4 + KEYS_CONFIG_NFILES, 0100644,
+		    KEYS_CONFIG_PART_LEN, KEYS_CONFIG_PART_FILE,
+		    sizeof(KEYS_CONFIG_PART_FILE));
+		guid_text(part, p);
+		p = cpio_pad(p, KEYS_CONFIG_PART_LEN);
 	}
 	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));
