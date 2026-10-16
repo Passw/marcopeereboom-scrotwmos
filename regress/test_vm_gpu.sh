@@ -16,13 +16,14 @@
 #
 
 #
-# test_vm_gpu.sh -- the VM's GPU device, the no-GPU path, under a real
-# guest kernel (doc/design-vm-gpu.md).  The guest-std blob boots
+# test_vm_gpu.sh -- the VM's GPU device under a real guest kernel
+# (doc/design-vm-gpu.md): the no-GPU path, and a 3D path's front
+# with the fake vmm-gfx as its peer.  The guest-std blob boots
 # with an initramfs of one program, regress/vgpu_client.c as /init: the
 # kernel unpacks it over the blob's own, so the guest runs the client
-# and no agent.  Through the guest's virtio-gpu driver the client sets
-# a 640x480 mode on a dumb buffer of one color, fills it with a second,
-# flushes it as damage, and powers the guest off.
+# and no agent.  Through the guest's virtio-gpu driver, on the no-GPU
+# path, the client sets a 640x480 mode on a dumb buffer of one color,
+# fills it with a second, flushes it as damage, and powers the guest off.
 #
 #   1. swm-vmm -G none: the driver probes the device as swm-vmm offers
 #      it (no 3D, no EDID, no blobs, one scanout, no capsets); the
@@ -41,19 +42,29 @@
 #      -G none, as the monitor gives every VM (vm_wire_test -s -g).  The
 #      driver probes the device, the agent answers the bus, its
 #      compositor draws with pixman, and the session ends clean.
+#   5. swm-vmm -G nctx -R, its peer regress/vgfx_fake.c as a host process
+#      that runs vm_wire_test with the other end of the socket: the
+#      driver probes the device as the 3D path offers it (VIRGL, blobs,
+#      the host-visible region, context init; no scanout, so no KMS; one
+#      capset, DRM, from the fake's setup); the client's context of Venus
+#      refused by its own kernel (EINVAL), as the device did not list
+#      it, and its context of DRM made and seen by the fake; the fake
+#      read every message with room for a descriptor and found none, and
+#      nothing that broke the protocol.
 #
-# Needs /dev/kvm, cpio and the guest-std blob (make kernel); 3 needs
-# qemu-system-x86_64 and skips its 4 asserts without it.
+# Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
+# needs qemu-system-x86_64 and skips its 4 asserts without it.
 #
 # usage: test_vm_gpu.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=17
+PLAN=27
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
+VGFX="$ROOT/build/regress/vgfx_fake"
 COLOR=0x00336699
 NPX=$((640 * 480))
 
@@ -61,7 +72,8 @@ echo "=== VM GPU tests ==="
 
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
-[ -x "$WIRE" ] && [ -x "$CLIENT" ] || skip "no vm_wire_test or vgpu_client"
+[ -x "$WIRE" ] && [ -x "$CLIENT" ] && [ -x "$VGFX" ] ||
+    skip "no vm_wire_test, vgpu_client or vgfx_fake"
 command -v cpio > /dev/null 2>&1 || skip "no cpio (the client's initramfs)"
 [ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
 BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
@@ -157,5 +169,30 @@ has "$WORK/agent.log" "WIRE HANDSHAKE-OK" \
 has "$WORK/agent.log" "renderer pixman" \
     "a VM session, -G none: its compositor draws with pixman"
 has "$WORK/agent.log" "WIRE EOF-OK" "a VM session, -G none: it ends clean"
+
+# 5. A 3D path's front, the fake vmm-gfx its peer.
+timeout 120 "$VGFX" -R 9 "$WIRE" -P -G nctx -R 9 -k 8 -K "$KSUM" -i 7 \
+    -I "$ISUM" -t 60 8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
+    > "$WORK/nctx.log" 2>&1
+tr -d '\r' < "$WORK/nctx.log" > "$WORK/nctx.log.t" &&
+    mv "$WORK/nctx.log.t" "$WORK/nctx.log"
+has "$WORK/nctx.log" \
+    "[drm] features: +virgl -edid +resource_blob +host_visible" \
+    "-G nctx: the driver sees 3D, blobs and the host-visible region"
+has "$WORK/nctx.log" "[drm] features: +context_init -blob_alignment" \
+    "-G nctx: contexts name their capset"
+has "$WORK/nctx.log" "[drm] KMS disabled" "-G nctx: no scanout, no KMS"
+has "$WORK/nctx.log" "[drm] number of cap sets: 1" "-G nctx: one capset"
+has "$WORK/nctx.log" "[drm] cap set 0: id 6," "-G nctx: it is DRM"
+has "$WORK/nctx.log" \
+    "vgpu_client: 3d capset 4 EINVAL, capset 6 context made" \
+    "-G nctx: Venus refused by the guest's kernel, a DRM context made"
+has "$WORK/nctx.log" "capset 6 name init" \
+    "-G nctx: the fake vmm-gfx got the DRM context"
+has "$WORK/nctx.log" "WIRE VMM EXIT 0" "-G nctx: the guest powered off clean"
+has "$WORK/nctx.log" " ctx_create 1 " \
+    "-G nctx: one context reached the fake, the Venus one none"
+has "$WORK/nctx.log" " bad 0" \
+    "-G nctx: no descriptor, nothing that broke the protocol"
 
 tally_done

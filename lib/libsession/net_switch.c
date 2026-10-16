@@ -198,25 +198,37 @@ net_switch_init(struct net_switch *sw)
 }
 
 /*
+ * fd's SO_PASSRIGHTS: 0, it takes no descriptor; 1, it takes them.
+ * SO_PASSRIGHTS exists on AF_UNIX alone, so it is the family test too.
+ * A failed query leaves the -1 -- another family, a pipe, a bad fd and a
+ * kernel before 6.16 cannot say, and every caller refuses that.
+ */
+int
+net_sock_rights(int fd)
+{
+	socklen_t	len;
+	int		pass = -1;
+
+	len = sizeof(pass);
+	(void)getsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &pass, &len);
+	return (pass);
+}
+
+/*
  * A connected SEQPACKET socket whose SO_PASSRIGHTS is rights: a stream
  * loses the frame edges, and an unconnected socket has no one to hear.
- * SO_PASSRIGHTS exists on AF_UNIX alone, so it is the family test too.
- * A failed query leaves the -1, which fails the test -- another family,
- * a pipe, a bad fd and a kernel before 6.16 are refused the same way.
  */
-static int
-sock_ok(int fd, int rights)
+int
+net_sock_ok(int fd, int rights)
 {
 	struct sockaddr_un	peer;
 	socklen_t		len;
-	int			type = -1, pass = -1;
+	int			type = -1;
 
 	len = sizeof(type);
 	(void)getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len);
-	len = sizeof(pass);
-	(void)getsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &pass, &len);
 	len = sizeof(peer);
-	return (type == SOCK_SEQPACKET && pass == rights &&
+	return (type == SOCK_SEQPACKET && net_sock_rights(fd) == rights &&
 	    getpeername(fd, (struct sockaddr *)&peer, &len) == 0);
 }
 
@@ -282,7 +294,7 @@ net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 	 * it at send, so only an option set before the client could send
 	 * keeps every file out of the queue.
 	 */
-	if (!sock_ok(fd, 0)) {
+	if (!net_sock_ok(fd, 0)) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -378,7 +390,7 @@ net_switch_ctl_ok(int ctl)
 	size_t			i;
 	int			v;
 
-	if (!sock_ok(ctl, 1)) {
+	if (!net_sock_ok(ctl, 1)) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -457,9 +469,9 @@ net_rec_recv(int s, void *rec, size_t len, int *fd)
 	 * credential, a timestamp) leaves no room for a descriptor after it,
 	 * and the kernel drops that one.  The leak-freedom rests on this
 	 * exact size; a larger buffer would install descriptors behind a
-	 * message nobody reads.  AF_UNIX (sock_ok) sends SOL_SOCKET messages
-	 * alone, and cmsg_len is the kernel's, inside this buffer, so nfd is
-	 * at most 2.
+	 * message nobody reads.  AF_UNIX (net_sock_ok) sends SOL_SOCKET
+	 * messages alone, and cmsg_len is the kernel's, inside this buffer,
+	 * so nfd is at most 2.
 	 */
 	n = recvmsg(s, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 	if (n == -1)

@@ -249,6 +249,16 @@ int	net_switch_pair(int sv[2]);
 int	net_rights_pair(int type, int flags, int sv[2]);
 
 /*
+ * The one check of an end that must take no descriptor, wherever it came
+ * from.  net_sock_rights: fd's SO_PASSRIGHTS, 0 or 1, or -1 when it
+ * cannot say (not AF_UNIX, or a kernel before 6.16).  net_sock_ok: fd a
+ * connected SOCK_SEQPACKET whose SO_PASSRIGHTS is rights.  The switch's
+ * ports, its control socket, the trunk's bus and the GPU device's -R.
+ */
+int	net_sock_rights(int fd);
+int	net_sock_ok(int fd, int rights);
+
+/*
  * Whether the ethertype at off in v -- wherever the segments cut it -- is
  * a VLAN tag's: 802.1Q, 802.1ad or 0x9100.  The switch refuses a client
  * frame so tagged (a stacking attempt), and the net VM's uplink one it

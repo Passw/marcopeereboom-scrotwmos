@@ -44,7 +44,8 @@
  * checked at runtime in vm_ram (kvm.c) against whatever -m delivered.
  */
 #define VMM_RAM_MIN	(16ULL << 20)
-_Static_assert(VMM_RAM_MIN <= VMM_RAM_SIZE, "the default RAM is below the floor");
+_Static_assert(VMM_RAM_MIN <= VMM_RAM_SIZE,
+    "the default RAM is below the floor");
 #define VMM_MMIO_DATA_MAX	sizeof(((struct kvm_run *)0)->mmio.data)
 
 /*
@@ -77,7 +78,7 @@ struct vm {
 	pthread_mutex_t	 lock;		/* the vcpus' live flags */
 	uint8_t		*ram;		/* guest physical 0.. */
 	size_t		 ram_size;
-	int		 ram_fd;	/* memfd: what vmm-gfx will map */
+	int		 ram_fd;	/* memfd: the VMM's alone */
 	uint8_t		*fb;		/* guest physical VMM_FB_BASE.. */
 	size_t		 fb_size;
 	int		 fb_fd;		/* memfd; goes to the compositor */
@@ -140,7 +141,8 @@ int	vm_stopping(void);
  * to the process that composites it, which is the opposite of what a VM
  * session is for.  Only this window goes to it, it holds nothing but
  * pixels, and the guest can write nowhere else that the compositor will
- * read.  (Guest RAM is a memfd too, for vmm-gfx alone.)
+ * read.  (Guest RAM is a memfd too, and no other process gets
+ * it: vmm-gfx takes host blobs only, doc/design-vm-gpu.md decision 5.)
  *
  * Its size is the bus's one region size (BUS_SHM_REGION_SIZE): the
  * guest's compositor ships one composited frame into it exactly as
@@ -216,7 +218,8 @@ int	vm_stopping(void);
 #define VBAL_MMIO_BASE	0xd0003000ULL
 #define VBAL_MMIO_SIZE	0x1000ULL
 #define VBAL_IRQ	8
-#define VBAL_QUEUE_MAX	128	/* >= 32: the driver refuses a smaller reporting vq */
+/* >= 32: the driver refuses a smaller reporting vq. */
+#define VBAL_QUEUE_MAX	128
 
 /*
  * virtio-mmio network device: the page after the balloon's, the next
@@ -251,6 +254,14 @@ int	vm_stopping(void);
 #define VGPU_MMIO_SIZE	0x1000ULL
 #define VGPU_IRQ	11
 #define VGPU_QUEUE_MAX	256
+/*
+ * The 3D paths' host-visible region: guest physical addresses where host
+ * GPU memory is mapped, far above RAM and the window, declared
+ * only through the device's shared memory registers, never in the memory
+ * map.
+ */
+#define VGPU_HV_BASE	(32ULL << 30)
+#define VGPU_HV_SIZE	(8ULL << 30)
 
 /*
  * The largest frame, both ways: 1500 MTU + 14 ethernet + 4 VLAN, which is
@@ -288,6 +299,8 @@ _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
     "the framebuffer wraps the address space");
+_Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE <= VGPU_HV_BASE,
+    "the framebuffer overlaps the GPU's host-visible region");
 
 /* kvm.c — arch-independent KVM plumbing. */
 int	vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu);
@@ -393,9 +406,12 @@ int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 
 /*
  * virtio_gpu.c — the GPU device, present with -G only; path the
- * monitor named ("none": 2D, flushed into the pixel window).
+ * monitor named ("none": 2D, flushed into the pixel window; "nctx" and
+ * "venus": 3D, sent to vmm-gfx on fd, -R, which "none" takes none of).
+ * The 3D paths' setup exchange and io thread come here, before the
+ * filter.
  */
-int	vgpu_start(struct vm *vm, const char *path);
+int	vgpu_start(struct vm *vm, const char *path, int fd);
 void	vgpu_stop(void);
 int	vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

@@ -32,6 +32,16 @@
  * fails says "vgpu_client: FAIL <step>" and powers off the same way: the
  * host's verdict is the pixels, the line only says why there are none.
  *
+ * On a 3D path (the device offers VIRGL, no scanout, one capset,
+ * DRM) it draws nothing.  It asks its kernel for a context of the Venus
+ * capset, which the kernel refuses itself, as the device did not list it
+ * (EINVAL), then for one of DRM, which the kernel makes and sends to the
+ * device as CTX_CREATE, and says
+ *
+ *	vgpu_client: 3d capset 4 EINVAL, capset 6 context made
+ *
+ * the host's verdict being the fake vmm-gfx's line for that CTX_CREATE.
+ *
  * Bare ioctls, no libdrm: it is static and alone in its initramfs.
  */
 
@@ -43,6 +53,7 @@
 
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
+#include <drm/virtgpu_drm.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -61,6 +72,8 @@
 #define VC_CONNECTED	1		/* connector_status_connected */
 #define VC_WAIT_MS	10000		/* the driver's probe, at most */
 #define VC_POLL_MS	10
+#define VC_VENUS	4		/* capset ids */
+#define VC_DRM		6
 
 struct vc_buf {
 	uint32_t	 fb_id;
@@ -128,7 +141,8 @@ static uint32_t
 get_resources(int fd, uint32_t *crtc, uint32_t *conns)
 {
 	struct drm_mode_card_res	res;
-	uint32_t			crtcs[VC_MAX], encs[VC_MAX], fbs[VC_MAX];
+	uint32_t			crtcs[VC_MAX], encs[VC_MAX];
+	uint32_t			fbs[VC_MAX];
 
 	memset(&res, 0, sizeof(res));
 	if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0)
@@ -273,6 +287,59 @@ flush(int fd, const struct vc_buf *b)
 		fail("DIRTYFB");
 }
 
+/* Does the device offer 3D (VIRGL)?  Only a 3D path does. */
+static int
+has_3d(int fd)
+{
+	struct drm_virtgpu_getparam	gp;
+	uint64_t			v = 0;
+
+	memset(&gp, 0, sizeof(gp));
+	gp.param = VIRTGPU_PARAM_3D_FEATURES;
+	gp.value = (uintptr_t)&v;
+	return (xioctl(fd, DRM_IOCTL_VIRTGPU_GETPARAM, &gp) == 0 && v != 0);
+}
+
+/* This file's context, of capset id: 0, or -1 with errno. */
+static int
+ctx_init(int fd, uint64_t id)
+{
+	struct drm_virtgpu_context_set_param	p;
+	struct drm_virtgpu_context_init		ci;
+
+	memset(&p, 0, sizeof(p));
+	p.param = VIRTGPU_CONTEXT_PARAM_CAPSET_ID;
+	p.value = id;
+	memset(&ci, 0, sizeof(ci));
+	ci.num_params = 1;
+	ci.ctx_set_params = (uintptr_t)&p;
+	return (xioctl(fd, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &ci));
+}
+
+/*
+ * A 3D path: Venus refused by the guest's own kernel, then a context of
+ * DRM made, its CTX_CREATE sent to the device before the ioctl returns.
+ */
+static void
+contexts(int fd)
+{
+	if (ctx_init(fd, VC_VENUS) == 0) {
+		errno = 0;
+		fail("CONTEXT_INIT of Venus: made, not refused");
+	}
+	if (errno != EINVAL)
+		fail("CONTEXT_INIT of Venus: not EINVAL");
+	if (ctx_init(fd, VC_DRM) != 0)
+		fail("CONTEXT_INIT of DRM");
+	printf("vgpu_client: 3d capset %d EINVAL, capset %d context made\n",
+	    VC_VENUS, VC_DRM);
+	fflush(stdout);
+	sync();
+	(void)reboot(RB_POWER_OFF);
+	for (;;)
+		pause();
+}
+
 int
 main(void)
 {
@@ -283,6 +350,8 @@ main(void)
 
 	setup_dev();
 	fd = open_card();
+	if (has_3d(fd))
+		contexts(fd);
 	n = get_resources(fd, &crtc, conns);
 	conn = find_connector(fd, conns, n, &mode);
 	make_buffer(fd, &b);

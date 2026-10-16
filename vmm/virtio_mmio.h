@@ -64,7 +64,7 @@
 #define VMMIO_ID_BLOCK	2
 #define VMMIO_ID_CONSOLE	3
 #define VMMIO_ID_BALLOON	5	/* virtio-balloon (memory balloon) */
-#define VMMIO_ID_GPU	16	/* virtio-gpu (a GPU: 2D, or 3D through vmm-gfx) */
+#define VMMIO_ID_GPU	16	/* virtio-gpu: 2D, or 3D through vmm-gfx */
 #define VMMIO_ID_FS	26	/* virtio-fs (shared filesystem) */
 
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
@@ -204,6 +204,8 @@ struct virtio_blk_req {
 
 #define VGPU_RESP_OK_NODATA			0x1100
 #define VGPU_RESP_OK_DISPLAY_INFO		0x1101
+#define VGPU_RESP_OK_CAPSET_INFO		0x1102
+#define VGPU_RESP_OK_CAPSET			0x1103
 #define VGPU_RESP_ERR_UNSPEC			0x1200
 #define VGPU_RESP_ERR_OUT_OF_MEMORY		0x1201
 #define VGPU_RESP_ERR_INVALID_SCANOUT_ID	0x1202
@@ -219,6 +221,25 @@ struct virtio_blk_req {
 #define VGPU_FORMAT_B8G8R8X8	2
 
 #define VGPU_MAX_SCANOUTS	16
+
+/* The capsets a 3D path names; CTX_CREATE's context_init is the id. */
+#define VGPU_CAPSET_VENUS	4
+#define VGPU_CAPSET_DRM		6
+
+/*
+ * A blob's memory: HOST3D is the host's alone; GUEST and HOST3D_GUEST
+ * are guest pages, GUEST_VRAM (virglrenderer's, 4) a guest heap.
+ */
+#define VGPU_BLOB_MEM_GUEST		1
+#define VGPU_BLOB_MEM_HOST3D		2
+#define VGPU_BLOB_MEM_HOST3D_GUEST	3
+#define VGPU_BLOB_MEM_GUEST_VRAM	4
+#define VGPU_BLOB_FLAG_MAPPABLE		(1U << 0)
+#define VGPU_BLOB_FLAG_SHAREABLE	(1U << 1)
+#define VGPU_BLOB_FLAG_CROSS_DEVICE	(1U << 2)
+
+/* The shared memory region the 3D paths declare: host-visible, id 1. */
+#define VGPU_SHM_HOST_VISIBLE	1
 
 struct vgpu_ctrl_hdr {
 	uint32_t	type;
@@ -296,6 +317,80 @@ struct vgpu_resource_detach_backing {
 	uint32_t		padding;
 };
 
+struct vgpu_get_capset_info {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		capset_index;
+	uint32_t		padding;
+};
+
+struct vgpu_resp_capset_info {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		capset_id;
+	uint32_t		capset_max_version;
+	uint32_t		capset_max_size;
+	uint32_t		padding;
+};
+
+struct vgpu_get_capset {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		capset_id;
+	uint32_t		capset_version;
+};
+
+struct vgpu_ctx_create {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		nlen;
+	uint32_t		context_init;
+	char			debug_name[64];
+};
+
+/* CTX_ATTACH_RESOURCE and CTX_DETACH_RESOURCE. */
+struct vgpu_ctx_resource {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		padding;
+};
+
+struct vgpu_cmd_submit {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		size;
+	uint32_t		padding;
+};
+
+struct vgpu_resource_create_blob {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		blob_mem;
+	uint32_t		blob_flags;
+	uint32_t		nr_entries;
+	uint64_t		blob_id;
+	uint64_t		size;
+};
+
+struct vgpu_resource_map_blob {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		padding;
+	uint64_t		offset;
+};
+
+struct vgpu_resource_unmap_blob {
+	struct vgpu_ctrl_hdr	hdr;
+	uint32_t		resource_id;
+	uint32_t		padding;
+};
+
+_Static_assert(sizeof(struct vgpu_get_capset_info) == 32 &&
+    sizeof(struct vgpu_resp_capset_info) == 40 &&
+    sizeof(struct vgpu_get_capset) == 32 &&
+    sizeof(struct vgpu_ctx_create) == 96 &&
+    sizeof(struct vgpu_ctx_resource) == 32 &&
+    sizeof(struct vgpu_cmd_submit) == 32 &&
+    sizeof(struct vgpu_resource_create_blob) == 56 &&
+    sizeof(struct vgpu_resource_map_blob) == 40 &&
+    sizeof(struct vgpu_resource_unmap_blob) == 32,
+    "a virtio-gpu 3D struct is not the spec's size");
+
 _Static_assert(sizeof(struct vgpu_ctrl_hdr) == 24 &&
     sizeof(struct vgpu_resource_create_2d) == 40 &&
     sizeof(struct vgpu_resource_unref) == 32 &&
@@ -333,7 +428,7 @@ _Static_assert(sizeof(struct vgpu_ctrl_hdr) == 24 &&
 #define VNET_TXQ		1		/* transmitq, guest to host */
 #define VNET_NQUEUES		2
 #define VNET_HDR_LEN		12		/* virtio_net_hdr, VERSION_1 */
-#define VNET_HDR_NUM_BUFFERS	10		/* u16 num_buffers, in the hdr */
+#define VNET_HDR_NUM_BUFFERS	10		/* u16 num_buffers, the hdr's */
 #define VNET_CFG_MAC		0		/* u8 mac[6], from R_CONFIG */
 #define VNET_CFG_MAC_LEN	6
 /*

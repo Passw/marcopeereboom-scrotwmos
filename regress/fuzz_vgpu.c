@@ -15,14 +15,15 @@
  */
 
 /*
- * fuzz_vgpu -- libFuzzer harness for the GPU device's no-GPU path
- * (vmm/virtio_gpu.c, doc/design-vm-gpu.md): the command parser and
- * the 2D copy, driven through the device's registers as the guest's
+ * fuzz_vgpu -- libFuzzer harness for the GPU device (vmm/virtio_gpu.c,
+ * doc/design-vm-gpu.md): the command parser, the 2D copy
+ * and the 3D front, driven through the device's registers as the guest's
  * kernel drives it.  Guest RAM and the pixel window each sit between
  * PROT_NONE guard pages, so a read or a copy one byte outside either
  * faults, and AddressSanitizer catches the device's own buffers.
  *
- * An input is a run of records, each one command chain, on a device
+ * An input is a byte that names the path -- 0 none, 1 nctx, 2 venus,
+ * modulo 3 -- then a run of records, each one command chain, on a device
  * started afresh at the start of the input:
  *
  *	u8	flags	bit 0: the cursor queue, not the control queue
@@ -31,44 +32,62 @@
  *			bit 3: the response split over two descriptors
  *			bit 4: held: posted with no notify, so the next
  *			notify serves it with the chains after it
+ *			bit 5: long: the command is clen * 256 bytes
+ *			(capped to a slot), its first 64 the input's and
+ *			the rest zero, so a short input names a command
+ *			past the device's largest
  *	u8	rsel	the response's length, rsel * 8
  *	u24	clen	the command's length, little-endian (capped to
  *			what is left of the input, and to a slot)
- *	clen bytes	the command, as the guest wrote it
+ *	clen bytes	the command, as the guest wrote it (64 when long)
  *
  * Up to SLOTS chains are in flight, each in its own descriptors, command
  * and response; a chain that fills the last slot is notified, held or
  * not, and so is a held chain the input ends on.
+ *
+ * On a 3D path the device's peer is the fake vmm-gfx (vgfx_fake.c) on a
+ * thread of its own: it replies OK to every CTX_CREATE and BLOB_CREATE,
+ * signals every FENCE, and checks every message -- its length, SUBMIT's
+ * pieces in order, and no descriptor.  A held chain is answered by the
+ * device's io thread, so after each notify the harness waits for every
+ * chain in flight; one never answered is a bug.
  *
  * The rings and descriptors are this harness's, well formed: the
  * transport's own checks (a ring or descriptor outside RAM, a loop, a
  * bad index) are test_virtqueue's, not this.  What is fuzzed is what the
  * guest writes in the chain.
  *
- * After each notify every chain in flight must be used, exactly once,
- * and in order; on the control queue a response of 24 bytes or the
- * display info, inside the response descriptors and nothing written past
- * it, of a type virtio-gpu defines, with the fence echoed exactly when
- * asked of a command the device read (one too long is not read, not
- * even its header), and every other header field 0; on the cursor queue
- * nothing written.  The guest halted only for a cause: a control chain with no
- * room for a response, or a scatter entry outside RAM (ATTACH_BACKING).
- * Anything else is a bug, and abort() says so.
+ * After each notify every chain in flight must be used, exactly once --
+ * in order on the no-GPU path, in any order on a 3D path, where a held
+ * chain is answered after those that came behind it; on the control
+ * queue a response of a length virtio-gpu defines for its type, inside
+ * the response descriptors and nothing written past it, with the fence
+ * echoed only of a command that asked for one, and every other header
+ * field 0; on the cursor queue nothing written.  The guest halted only
+ * for a cause: a control chain with no room for a response, or, on the
+ * no-GPU path, a scatter entry outside RAM (ATTACH_BACKING).  vmm-gfx
+ * saw nothing that broke the protocol.  Anything else is a bug, and
+ * abort() says so.
  */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "vmm/vgpu_wire.h"
+#include "regress/vgfx_fake.h"
 
 #include <sys/mman.h>
 
+#include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
-#define RAM_SIZE	(4ULL << 20)
+#define RAM_SIZE	(8ULL << 20)
 #define FB_SIZE		(1ULL << 20)
 #define QNUM		16
 #define NQUEUES		2	/* control, cursor */
@@ -83,13 +102,12 @@
 #define SLOTS		4
 #define SLOT_DESC	4
 /*
- * The device's largest command, virtio_gpu.c's VGPU_CMD_MAX: an attach of
- * its VGPU_ENT_RES_MAX entries, 16384, both static to that file.  Past
- * it not even the header is read: no fence echoed, no command run.
+ * The device's largest command, virtio_gpu.c's VGPU_CMD_MAX: SUBMIT_3D
+ * of 1 MiB.  Past it not even the header is read: no fence echoed, no
+ * command run.
  */
-#define DEV_CMD_MAX	(sizeof(struct vgpu_resource_attach_backing) + \
-			 sizeof(struct vgpu_mem_entry) * 16384)
-#define CMD_MAX		0x60000ULL	/* above the device's largest */
+#define DEV_CMD_MAX	(sizeof(struct vgpu_cmd_submit) + VGW_SUBMIT_MAX)
+#define CMD_MAX		0x110000ULL	/* above the device's largest */
 #define CMD_BUF(s)	(0x20000ULL + (s) * CMD_MAX)
 #define RESP_MAX	(255 * 8)
 #define RESP_BUF(s)	(CMD_BUF(SLOTS) + (s) * 0x1000ULL)
@@ -100,9 +118,14 @@
 #define F_NORESP	0x04
 #define F_RSPLIT	0x08
 #define F_HOLD		0x10
+#define F_LONG		0x20
+#define LONG_HEAD	64
 
 #define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
 			 VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
+#define F3D		(VGPU_F_VIRGL | VGPU_F_RESOURCE_BLOB | \
+			 VGPU_F_CONTEXT_INIT)
+#define WAIT_MS		5000	/* a chain's answer, at most */
 
 _Static_assert(DEV_CMD_MAX < CMD_MAX, "a slot cannot hold a too-long command");
 _Static_assert(SLOTS * SLOT_DESC <= QNUM, "the slots outgrow the ring");
@@ -123,20 +146,36 @@ static struct vm	vm;
 static struct slot	slot[SLOTS];
 static uint32_t		nslot;
 static uint16_t		avail_idx[NQUEUES];
+static uint16_t		before[NQUEUES];	/* used, as the batch began */
 static int		halted;
+static int		path3d;		/* 0 none, else the capset's size */
+static int		gfx = -1;	/* the fake vmm-gfx's end */
+static pthread_t	gfx_thread;
+static struct vgfx_stats gfx_st;
+static int		gfx_stop;
+
+/* A drm capset's head; a Venus capset of zeroes, use_guest_vram 0. */
+static const uint32_t	drm_cap[8] = { 1, 1, 6, 0, 3, 0, 0, 0 };
+static const uint8_t	venus_cap[160];
 
 void
 vm_halt(struct vm *v, int why)
 {
 	(void)v;
 	(void)why;
-	halted = 1;
+	__atomic_store_n(&halted, 1, __ATOMIC_RELEASE);
 }
 
 int
 vm_stopping(void)
 {
 	return (0);
+}
+
+static int
+is_halted(void)
+{
+	return (__atomic_load_n(&halted, __ATOMIC_ACQUIRE));
 }
 
 /* len bytes between a PROT_NONE page on each side; never unmapped. */
@@ -204,16 +243,68 @@ queue_up(uint32_t q)
 	reg_write(R_QUEUE_READY, 1);
 }
 
+static void *
+gfx_main(void *arg)
+{
+	(void)arg;
+	vgfx_serve(gfx, &gfx_st, &gfx_stop, 0);
+	return (NULL);
+}
+
 /*
- * A device started afresh, both queues live: what every input starts
- * from.  vgpu_start forgets what was refused and said, so each input's
- * coverage is its own.
+ * The last input's device stopped -- its socket closed, so the fake's
+ * serve ends -- and the fake checked: nothing it got broke the protocol.
  */
 static void
-driver_up(void)
+device_down(void)
 {
-	if (vgpu_start(&vm, "none") != 0)
+	vgpu_stop();
+	if (gfx == -1)
+		return;
+	if (pthread_join(gfx_thread, NULL) != 0 || gfx_st.bad != 0)
 		abort();
+	(void)close(gfx);
+	gfx = -1;
+}
+
+/*
+ * A device started afresh on the input's path, both queues live: what
+ * every input starts from.  vgpu_start forgets what was refused and said,
+ * so each input's coverage is its own.  A 3D path gets a fresh pair and
+ * the fake vmm-gfx, its CAPSET queued ahead of the setup's read.
+ */
+static void
+driver_up(int p)
+{
+	static const char	*paths[] = { "none", "nctx", "venus" };
+	uint8_t			 buf[VGW_READ_GFX];
+	int			 sv[2] = { -1, -1 };
+
+	device_down();
+	path3d = 0;
+	if (p != 0) {
+		if (vgfx_pair(sv) != 0)
+			abort();
+		gfx = sv[1];
+		if (p == 1)
+			path3d = vgfx_capset(gfx, 6, 0, drm_cap,
+			    sizeof(drm_cap)) == 0 ? (int)sizeof(drm_cap) : 0;
+		else
+			path3d = vgfx_capset(gfx, 4, 0, venus_cap,
+			    sizeof(venus_cap)) == 0 ?
+			    (int)sizeof(venus_cap) : 0;
+		if (path3d == 0)
+			abort();
+	}
+	if (vgpu_start(&vm, paths[p], sv[0]) != 0)
+		abort();
+	if (p != 0) {
+		if (vgfx_recv(gfx, buf, 1000) != sizeof(struct vgw_hello))
+			abort();
+		memset(&gfx_st, 0, sizeof(gfx_st));
+		if (pthread_create(&gfx_thread, NULL, gfx_main, NULL) != 0)
+			abort();
+	}
 	reg_write(R_STATUS, 0);
 	memset(vm.ram + Q_DESC(0), 0, Q_DESC(NQUEUES) - Q_DESC(0));
 	memset(avail_idx, 0, sizeof(avail_idx));
@@ -223,7 +314,7 @@ driver_up(void)
 	reg_write(R_DRV_FEAT_SEL, 1);
 	reg_write(R_DRV_FEAT, VF_VERSION_1);
 	reg_write(R_DRV_FEAT_SEL, 0);
-	reg_write(R_DRV_FEAT, 0);
+	reg_write(R_DRV_FEAT, p != 0 ? F3D : 0);
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK);
 	queue_up(VGPU_CONTROL_VQ);
@@ -233,12 +324,27 @@ driver_up(void)
 		abort();
 }
 
+/* A response's length is one its type has on this path. */
 static int
-resp_type_ok(uint32_t t)
+resp_ok(uint32_t t, uint32_t len)
 {
-	return (t == VGPU_RESP_OK_NODATA || t == VGPU_RESP_OK_DISPLAY_INFO ||
-	    (t >= VGPU_RESP_ERR_UNSPEC &&
-	    t <= VGPU_RESP_ERR_INVALID_PARAMETER));
+	if (t >= VGPU_RESP_ERR_UNSPEC && t <= VGPU_RESP_ERR_INVALID_PARAMETER)
+		return (len == sizeof(struct vgpu_ctrl_hdr));
+	switch (t) {
+	case VGPU_RESP_OK_NODATA:
+		return (len == sizeof(struct vgpu_ctrl_hdr));
+	case VGPU_RESP_OK_DISPLAY_INFO:
+		return (!path3d &&
+		    len == sizeof(struct vgpu_resp_display_info));
+	case VGPU_RESP_OK_CAPSET_INFO:
+		return (path3d &&
+		    len == sizeof(struct vgpu_resp_capset_info));
+	case VGPU_RESP_OK_CAPSET:
+		return (path3d &&
+		    len == sizeof(struct vgpu_ctrl_hdr) + (uint32_t)path3d);
+	default:
+		return (0);
+	}
 }
 
 /* Did this chain give the device a cause to halt the guest? */
@@ -249,66 +355,88 @@ halt_cause(const struct slot *s)
 		return (0);
 	if ((s->flags & F_NORESP) || s->rlen < sizeof(struct vgpu_ctrl_hdr))
 		return (1);
-	return (s->clen >= sizeof(s->req) && s->clen <= DEV_CMD_MAX &&
+	return (!path3d && s->clen >= sizeof(s->req) &&
+	    s->clen <= DEV_CMD_MAX &&
 	    s->req.type == VGPU_CMD_RESOURCE_ATTACH_BACKING);
 }
 
-/* Slot i's chain: the used element at, and its response, checked. */
+/* Slot i's chain, answered with ue: its response checked. */
 static void
-check_used(uint32_t i, uint16_t at)
+check_used(uint32_t i, const struct vring_used_elem *ue)
 {
 	const struct slot	*s = &slot[i];
-	struct vring_used_elem	 ue;
 	struct vgpu_ctrl_hdr	 r;
 	const uint8_t		*resp = vm.ram + RESP_BUF(i);
 	uint32_t		 k, fence;
 
-	memcpy(&ue, vm.ram + Q_USED(s->q) + VRING_USED_ELEM(at % QNUM),
-	    sizeof(ue));
-	if (ue.id != i * SLOT_DESC)
-		abort();
 	if (s->q == VGPU_CURSOR_VQ) {
 		for (k = 0; k < RESP_MAX; k++)
 			if (resp[k] != 0)
 				abort();
-		if (ue.len != 0)
+		if (ue->len != 0)
 			abort();
 		return;
 	}
-	if ((ue.len != sizeof(r) &&
-	    ue.len != sizeof(struct vgpu_resp_display_info)) ||
-	    ue.len > s->rlen)
+	if (ue->len > s->rlen)
 		abort();
-	for (k = ue.len; k < RESP_MAX; k++)
+	for (k = ue->len; k < RESP_MAX; k++)
 		if (resp[k] != 0)
 			abort();
 	memcpy(&r, resp, sizeof(r));
-	if (!resp_type_ok(r.type) ||
-	    (r.type == VGPU_RESP_OK_DISPLAY_INFO) !=
-	    (ue.len == sizeof(struct vgpu_resp_display_info)))
+	if (!resp_ok(r.type, ue->len))
 		abort();
 	fence = s->clen >= sizeof(s->req) && s->clen <= DEV_CMD_MAX &&
 	    (s->req.flags & VGPU_FLAG_FENCE) != 0;
-	if (r.flags != (fence ? VGPU_FLAG_FENCE : 0) ||
-	    r.fence_id != (fence ? s->req.fence_id : 0) ||
+	/*
+	 * The no-GPU path echoes every fence asked for; a 3D path clears it
+	 * on a fence it refuses (on a ring past the last, or not above its
+	 * timeline's last).
+	 */
+	if (r.flags != (fence ? VGPU_FLAG_FENCE : 0) &&
+	    !(path3d && fence && r.flags == 0))
+		abort();
+	if (r.fence_id != (r.flags ? s->req.fence_id : 0) ||
 	    r.ctx_id != 0 || r.ring_idx != 0 ||
 	    r.padding[0] != 0 || r.padding[1] != 0 || r.padding[2] != 0)
 		abort();
 }
 
+/* Slot i's place among its queue's chains in flight. */
+static uint32_t
+ring_pos(uint32_t i)
+{
+	uint32_t	j, n = 0;
+
+	for (j = 0; j < i; j++)
+		n += slot[j].q == slot[i].q;
+	return (n);
+}
+
+/* The used index of q, as the device published it. */
+static uint16_t
+used_idx(uint32_t q)
+{
+	return (__atomic_load_n((uint16_t *)(vm.ram + Q_USED(q) +
+	    VRING_USED_IDX), __ATOMIC_ACQUIRE));
+}
+
 /*
- * The chains in flight, notified queue by queue: each used once and in
- * order, unless the guest was halted for a cause one of them gave.
+ * The chains in flight, notified queue by queue: each used once -- in
+ * order on the no-GPU path -- unless the guest was halted for a cause one
+ * of them gave.  On a 3D path the io thread answers held chains, so the
+ * used index is waited for; and it may take a chain before its notify,
+ * when the socket drains, as a device may, so the used index is the one
+ * read as the batch's first chain was posted.
  */
 static void
 notify(void)
 {
-	uint16_t	before[NQUEUES], after;
-	uint32_t	i, q, n;
+	struct vring_used_elem	ue;
+	struct timespec		ts = { 0, 100 * 1000 };
+	uint16_t		after;
+	uint32_t		i, q, n, k, seen[SLOTS];
+	int			w;
 
-	for (q = 0; q < NQUEUES; q++)
-		memcpy(&before[q], vm.ram + Q_USED(q) + VRING_USED_IDX,
-		    sizeof(before[q]));
 	for (q = 0; q < NQUEUES; q++) {
 		for (i = 0, n = 0; i < nslot; i++)
 			if (slot[i].q == q)
@@ -316,41 +444,68 @@ notify(void)
 		if (n != 0)
 			reg_write(R_QUEUE_NOTIFY, q);
 	}
-	if (halted) {
+	for (q = 0; q < NQUEUES; q++) {
+		for (i = 0, n = 0; i < nslot; i++)
+			if (slot[i].q == q)
+				n++;
+		for (w = 0; path3d && !is_halted() &&
+		    (uint16_t)(used_idx(q) - before[q]) < n &&
+		    w < WAIT_MS * 10; w++)
+			(void)nanosleep(&ts, NULL);
+	}
+	if (is_halted()) {
 		for (i = 0; i < nslot && !halt_cause(&slot[i]); i++)
 			;
 		if (i == nslot)
 			abort();
 		return;
 	}
+	memset(seen, 0, sizeof(seen));
 	for (q = 0; q < NQUEUES; q++) {
-		memcpy(&after, vm.ram + Q_USED(q) + VRING_USED_IDX,
-		    sizeof(after));
+		after = used_idx(q);
 		for (i = 0, n = 0; i < nslot; i++)
 			if (slot[i].q == q)
-				check_used(i, before[q] + n++);
+				n++;
 		if ((uint16_t)(after - before[q]) != n)
 			abort();
+		for (k = 0; k < n; k++) {
+			memcpy(&ue, vm.ram + Q_USED(q) +
+			    VRING_USED_ELEM((uint16_t)(before[q] + k) % QNUM),
+			    sizeof(ue));
+			i = ue.id / SLOT_DESC;
+			if (ue.id % SLOT_DESC != 0 || i >= nslot ||
+			    slot[i].q != q || seen[i]++ != 0)
+				abort();
+			/* The no-GPU path answers in ring order. */
+			if (!path3d && ring_pos(i) != k)
+				abort();
+			check_used(i, &ue);
+		}
 	}
 	nslot = 0;
 }
 
 /* One chain, in the next slot: posted, and notified unless held. */
 static void
-post(uint8_t flags, uint32_t rlen, const uint8_t *cmd, uint32_t clen)
+post(uint8_t flags, uint32_t rlen, const uint8_t *cmd, uint32_t clen,
+    uint32_t in)
 {
 	struct slot	*s = &slot[nslot];
 	uint16_t	 d, nf, head;
-	uint32_t	 i = nslot;
+	uint32_t	 i = nslot, q;
 
+	if (nslot == 0)
+		for (q = 0; q < NQUEUES; q++)
+			before[q] = used_idx(q);
 	s->q = flags & F_CURSOR ? VGPU_CURSOR_VQ : VGPU_CONTROL_VQ;
 	s->flags = flags;
 	s->rlen = flags & F_NORESP ? 0 : rlen;
 	s->clen = clen;
 	memset(&s->req, 0, sizeof(s->req));
+	memset(vm.ram + CMD_BUF(i), 0, clen);
+	memcpy(vm.ram + CMD_BUF(i), cmd, in);
 	if (clen >= sizeof(s->req))
-		memcpy(&s->req, cmd, sizeof(s->req));
-	memcpy(vm.ram + CMD_BUF(i), cmd, clen);
+		memcpy(&s->req, vm.ram + CMD_BUF(i), sizeof(s->req));
 	memset(vm.ram + RESP_BUF(i), 0, RESP_MAX);
 
 	head = d = i * SLOT_DESC;
@@ -376,8 +531,8 @@ post(uint8_t flags, uint32_t rlen, const uint8_t *cmd, uint32_t clen)
 	memcpy(vm.ram + Q_AVAIL(s->q) +
 	    VRING_AVAIL_RING(avail_idx[s->q] % QNUM), &head, sizeof(head));
 	avail_idx[s->q]++;
-	memcpy(vm.ram + Q_AVAIL(s->q) + VRING_AVAIL_IDX, &avail_idx[s->q],
-	    sizeof(avail_idx[s->q]));
+	__atomic_store_n((uint16_t *)(vm.ram + Q_AVAIL(s->q) +
+	    VRING_AVAIL_IDX), avail_idx[s->q], __ATOMIC_RELEASE);
 	nslot++;
 	if (!(flags & F_HOLD) || nslot == SLOTS)
 		notify();
@@ -387,7 +542,7 @@ int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	static int	started;
-	uint32_t	clen;
+	uint32_t	clen, in;
 
 	if (!started) {
 		vm.ram = guarded(RAM_SIZE);
@@ -395,21 +550,35 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		vm.ram_size = RAM_SIZE;
 		vm.fb_size = FB_SIZE;
 		vm.vm_fd = -1;
+		(void)signal(SIGPIPE, SIG_IGN);
 		started = 1;
 	}
-	driver_up();
-	while (size >= REC_HDR && !halted) {
+	if (size < 1)
+		return (0);
+	driver_up(data[0] % 3);
+	data++;
+	size--;
+	while (size >= REC_HDR && !is_halted()) {
 		clen = (uint32_t)data[2] | (uint32_t)data[3] << 8 |
 		    (uint32_t)data[4] << 16;
-		if (clen > size - REC_HDR)
-			clen = (uint32_t)(size - REC_HDR);
-		if (clen > CMD_MAX)
-			clen = CMD_MAX;
-		post(data[0], (uint32_t)data[1] * 8, data + REC_HDR, clen);
-		data += REC_HDR + clen;
-		size -= REC_HDR + clen;
+		if (data[0] & F_LONG) {
+			in = size - REC_HDR < LONG_HEAD ?
+			    (uint32_t)(size - REC_HDR) : LONG_HEAD;
+			clen = clen > CMD_MAX / 256 ? CMD_MAX : clen * 256;
+			if (in > clen)
+				in = clen;
+		} else {
+			if (clen > size - REC_HDR)
+				clen = (uint32_t)(size - REC_HDR);
+			if (clen > CMD_MAX)
+				clen = CMD_MAX;
+			in = clen;
+		}
+		post(data[0], (uint32_t)data[1] * 8, data + REC_HDR, clen, in);
+		data += REC_HDR + in;
+		size -= REC_HDR + in;
 	}
-	if (nslot != 0 && !halted)
+	if (nslot != 0 && !is_halted())
 		notify();
 	return (0);
 }

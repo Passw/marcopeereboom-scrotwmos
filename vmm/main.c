@@ -62,10 +62,15 @@
  * record of what booted.  Either way the guest finds its devices
  * through the ACPI tables we write.
  *
+ * -G gives the guest a GPU device on the path the monitor named: none
+ * (2D, flushed into the pixel window), nctx or venus (3D, sent to
+ * vmm-gfx).  -R is the 3D paths' socket to vmm-gfx, a SOCK_SEQPACKET
+ * that takes no descriptor; none takes no -R (virtio_gpu.c).
+ *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
- *                [-u name:uid:gid]
+ *                [-G path [-R fd]] [-u name:uid:gid]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
@@ -79,7 +84,7 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/session.h"
-#include "lib/libsession/net_switch.h"	/* SO_PASSRIGHTS */
+#include "lib/libsession/net_switch.h"	/* net_sock_rights */
 
 /*
  * The VMM's built-in default is the fallback when the launcher passes no
@@ -277,11 +282,7 @@ netip_addr(const char *ipcfg)
 static void
 bus_takes_no_rights(int fd)
 {
-	socklen_t	len;
-	int		on = 1;
-
-	len = sizeof(on);
-	if (getsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &on, &len) != 0 || on)
+	if (net_sock_rights(fd) != 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-T: the bus -f %d takes descriptors; the trunk's is not",
 		    fd);
@@ -510,7 +511,8 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 */
 	iparg[0] = '\0';
 	if (ipcfg != NULL && ipcfg[0] != '\0' &&
-	    snprintf(iparg, sizeof(iparg), " ip=%s", ipcfg) >= (int)sizeof(iparg))
+	    snprintf(iparg, sizeof(iparg), " ip=%s", ipcfg) >=
+	    (int)sizeof(iparg))
 		errx(VMM_EXIT_FAILURE, "ip cmdline too long");
 	/*
 	 * The clients' resolver the operator named (-D, 3c), printed from
@@ -563,7 +565,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[7];	/* fbkiM, then sn or TL */
+	struct fdopt		 fds[8];	/* fbkiMR, then sn or TL */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -578,6 +580,7 @@ main(int argc, char **argv)
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
+	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
 	struct in_addr		 dns = { 0 };
 	uint32_t		 ntp[NET_NTP_MAX];
 	int			 nntp = 0;
@@ -625,7 +628,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:c:D:d:F:f:G:g:I:i:K:k:L:M:m:N:n:P:S:s:T:t:u:")) != -1) {
+	    "b:c:D:d:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -674,6 +677,9 @@ main(int argc, char **argv)
 		case 'G':
 			gpath = optarg;
 			break;
+		case 'R':
+			gfx = parse_num(optarg, 0, "R");
+			break;
 		case 'g':
 			share_gid = (uint32_t)parse_num(optarg, 0, "g");
 			break;
@@ -720,9 +726,10 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
-			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
+			    " [-F flavor] [-k fd [-K sha256]"
+			    " [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
-			    " [-c vcpus] [-G none]"
+			    " [-c vcpus] [-G path [-R fd]]"
 			    " [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]]]");
@@ -749,6 +756,10 @@ main(int argc, char **argv)
 	if (peers != NULL && share < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-S needs -s: no share, no sessions in it");
+	/* Which path takes it is the device's to say (vgpu_start). */
+	if (gfx >= 0 && gpath == NULL)
+		errx(VMM_EXIT_FAILURE,
+		    "-R needs -G: the socket is the GPU device's");
 	/*
 	 * The trunk is the net device and has no share; its bus takes no
 	 * descriptor, and its stdio is no socket, as its filter lets
@@ -792,6 +803,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], ctl, "T", -1);
 	if (upl >= 0)
 		fd_option(&fds[nfd++], upl, "L", -1);
+	if (gfx >= 0)
+		fd_option(&fds[nfd++], gfx, "R", O_RDWR);
 	/*
 	 * /dev/kvm, opened by the launcher: under the monitor the VMM's root
 	 * has no /dev.  The kvm device and nothing else, read-write.
@@ -890,9 +903,10 @@ main(int argc, char **argv)
 	}
 	/*
 	 * The GPU device, on the path the monitor named: its flushes go to
-	 * the window, so a guest with none (the net VM) gets no GPU.
+	 * the window, so a guest with none (the net VM) gets no GPU.  A 3D
+	 * path's exchange with vmm-gfx is here too, before the guest exists.
 	 */
-	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath) != 0))
+	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath, gfx) != 0))
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
 	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);

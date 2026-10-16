@@ -354,8 +354,14 @@ $(B)/test_vm_switch: test_vm_switch.c $(RO)/e2e.o $(RO)/tally.o vmsw_re.h $(LIBS
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
 
-$(B)/test_vgpu: test_vgpu.c ../vmm/virtio_gpu.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vgpu.c ../vmm/virtio_gpu.c $(RO)/virtqueue.o
+# The held chain's timer is 1 second here, not 10: the test waits it out.
+$(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
+    $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
+    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -DVGPU_HOLD_MS=1000 -o $@ \
+		test_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c $(RO)/virtqueue.o \
+		../lib/libsession/net_switch.c
 
 $(B)/test_virtqueue: test_virtqueue.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtqueue.c $(RO)/virtqueue.o
@@ -446,15 +452,23 @@ $(TS)/test_vballoon: test_vballoon.c two_vcpus.h ../vmm/virtio_balloon.c ../vmm/
 	$(TSAN_CC) $(TSAN_FLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
 $(TS)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h | $(TS)
 	$(TSAN_CC) $(TSAN_FLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+# The GPU device's 3D path: four vcpu threads, its io thread and the fake
+# vmm-gfx on a thread of its own, at once (test_four).
+$(TS)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
+    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/vgpu_wire.h \
+    ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -DVGPU_HOLD_MS=1000 -o $@ test_vgpu.c \
+		vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
+		../lib/libsession/net_switch.c
 
 check-tsan:
 	@if ! command -v $(TSAN_CC) > /dev/null; then \
 		echo "SKIP: check-tsan: no $(TSAN_CC)"; exit 0; fi; \
 	$(MAKE) BUILDDIR=$(BUILDDIR) tsan-run
 
-tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs
+tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vgpu
 	@echo "=== Running the device models under ThreadSanitizer ==="
-	@for t in test_vblk test_vballoon test_virtio_fs; do \
+	@for t in test_vblk test_vballoon test_virtio_fs test_vgpu; do \
 		TSAN_OPTIONS=halt_on_error=1:exitcode=66 $(TS)/$$t > $(TS)/$$t.log 2>&1 || \
 		    { tail -40 $(TS)/$$t.log; echo "FAIL: $$t under tsan"; exit 1; }; \
 		grep -h 'passed ---' $(TS)/$$t.log; \
@@ -573,31 +587,54 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
 		-fno-sanitize-recover=undefined -I.. -o $@ fuzz_bus_msg.c \
 		../lib/libbus/bus_msg.c
 
-# The GPU device the same way (doc/design-vm-gpu.md): virtio_gpu.c
-# and virtqueue.c built in from source, on guest RAM and a pixel window
-# between guard pages; its corpus one good chain of each command.  An
-# input may hold the largest command the device takes (-max_len).
-$(B)/fuzz_vgpu: fuzz_vgpu.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
-    ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+# The GPU device the same way (doc/design-vm-gpu.md):
+# virtio_gpu.c and virtqueue.c built in from source, on guest RAM and a
+# pixel window between guard pages, the 3D paths' peer the fake vmm-gfx;
+# its corpus one good chain of each command.  An input may hold the
+# largest command the device takes (-max_len).
+$(B)/fuzz_vgpu: fuzz_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
+    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
+    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../lib/libsession/net_switch.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
-		fuzz_vgpu.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c
+		fuzz_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
+		../lib/libsession/net_switch.c
 
-fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu
-	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus
+# The same device from its other side: vmm-gfx's bytes on the -R socket,
+# at setup and with chains held, to the VMM's reader.  Its corpus
+# one good answer of each kind and one of each refusal.
+$(B)/fuzz_vgfx: fuzz_vgfx.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
+    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
+    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../lib/libsession/net_switch.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
+		fuzz_vgfx.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
+		../lib/libsession/net_switch.c
+
+fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx
+	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
+		$(B)/fuzz_vgfx.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgpu.corpus fuzz_vgpu.corpus
+	$(B)/fuzz_vgfx -max_total_time=60 -max_len=8192 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx.corpus fuzz_vgfx.corpus
 
-fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu
+fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx
 	rm -rf $(B)/fuzz_check
-	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu
+	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
+		$(B)/fuzz_check/vgfx
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vgpu \
 		fuzz_vgpu.corpus
+	$(B)/fuzz_vgfx -seed=1 -runs=5000 -max_len=8192 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vgfx \
+		fuzz_vgfx.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
@@ -705,6 +742,11 @@ cover: | $(B)
 # initramfs.
 $(B)/vgpu_client: vgpu_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
+
+# The fake vmm-gfx as a host process (test_vm_gpu.sh, -G nctx): the VMM's
+# -R peer, its capset queued, every message read and answered.
+$(B)/vgfx_fake: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -DVGFX_FAKE_MAIN -o $@ vgfx_fake.c
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -1374,13 +1416,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu | $(OK)
+$(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx | $(OK)
 	@echo "=== Fuzzing the bus validators and the GPU device: a fixed seed ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
@@ -1524,7 +1566,7 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
-    $(B)/test_template_end $(B)/vgpu_client
+    $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""

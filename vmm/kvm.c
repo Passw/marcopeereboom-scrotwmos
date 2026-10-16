@@ -150,13 +150,14 @@ vm_stopping(void)
  * A memfd of size bytes, sealed against resizing, mapped shared, and
  * made memslot slot at guest physical gpa.  A memfd rather than anonymous
  * memory because another process maps it: the compositor the pixel
- * window, vmm-gfx guest RAM.  Sealed against resizing before anyone else
- * holds it, so a mapping of it can never be made to fall off its end;
- * then seals, those that must wait for our own mapping (the window's
- * F_SEAL_FUTURE_WRITE), and last F_SEAL_SEAL, so no holder adds one --
- * a write seal would make every MADV_REMOVE fail.  Never executable
- * (MFD_NOEXEC_SEAL): what a guest writes is never run by descriptor.  0
- * with *fdp and *mapp set, or -1 with nothing left open or mapped.
+ * window.  Guest RAM is one too, though no other process gets it now
+ * (vm_ram).  Sealed against resizing before anyone else holds it, so a
+ * mapping of it can never be made to fall off its end; then seals, those
+ * that must wait for our own mapping (the window's F_SEAL_FUTURE_WRITE),
+ * and last F_SEAL_SEAL, so no holder adds one -- a write seal would make
+ * every MADV_REMOVE fail.  Never executable (MFD_NOEXEC_SEAL): what a
+ * guest writes is never run by descriptor.  0 with *fdp and *mapp set, or
+ * -1 with nothing left open or mapped.
  */
 static int
 vm_memfd_slot(struct vm *vm, const char *name, uint32_t slot, uint64_t gpa,
@@ -206,11 +207,14 @@ fail:
 }
 
 /*
- * Guest RAM: one memfd, memslot 0 at guest physical 0 -- one vmm-gfx will
- * map, to read and write a guest's GPU buffers in place.  Its pages are
- * made as the guest touches them
- * -- a read too, where anonymous memory mapped the zero page -- and the
- * balloon gives them back with MADV_REMOVE (virtio_balloon.c).
+ * Guest RAM: one memfd, memslot 0 at guest physical 0.  It stays in this
+ * process: vmm-gfx never gets it, as the 3D paths take host blobs only
+ * (doc/design-vm-gpu.md, decision 5).  It is a memfd, made as
+ * one for vmm-gfx to map, and decision 5 left it no other reader: back to
+ * anonymous memory is a change of its own.  Its pages are made as the
+ * guest touches them -- a read too, where anonymous memory mapped the
+ * zero page -- and the balloon gives them back with MADV_REMOVE
+ * (virtio_balloon.c).
  */
 static int
 vm_ram(struct vm *vm, size_t ram_size)
