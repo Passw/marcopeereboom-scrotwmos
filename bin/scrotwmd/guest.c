@@ -40,6 +40,7 @@
  */
 
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-ntp/swm_ntp.h"
 
 #include "kernel/count.h"
@@ -639,8 +640,28 @@ fb_open(const char *cmdline, struct guest_wire *gw)
 
 	gw->fb = NULL;
 	gw->fb_size = 0;
+	gw->card = -1;
 	if (fb_cmdline_parse(cmdline, &base, &size) != 0)
 		return;
+
+	/*
+	 * The GPU device, when the VMM gave one (-G): the frames go into its
+	 * dumb buffers, which the VMM flushes into the window, and the
+	 * window is not mapped here (guest_kms.h).  The driver is built in
+	 * and has probed before /init runs.  A device with no scanout to show
+	 * a frame on is closed, and the window used.
+	 */
+	if ((fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) >= 0) {
+		if (gkms_probe(fd) == 0) {
+			gw->card = fd;
+			gw->fb_size = size;
+			guest_say("pixel window: on the GPU device\n");
+			return;
+		}
+		say_err("GPU device has no scanout, the window used", errno);
+		(void)close(fd);
+	} else if (errno != ENOENT)
+		say_err("GPU device unopened, the window used", errno);
 
 	fd = open("/dev/mem", O_RDWR | O_CLOEXEC);
 	if (fd < 0) {

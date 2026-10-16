@@ -65,7 +65,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
-OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
+OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_kms.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
@@ -76,6 +76,9 @@ $(B)/main.o: main.c $(PROTO_HDR) | $(B)
 
 $(B)/guest.o: guest.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
+
+$(B)/guest_kms.o: guest_kms.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_kms.c
 
 $(B)/%.o: ../../kernel/%.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -120,7 +123,7 @@ AGENT_THREAD_STACK = 2097152
 AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
 AGENT_ARCHIVES = $(wildcard $(AGENT_PREFIX)/lib/*.a)
-AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o \
+AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_kms.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h

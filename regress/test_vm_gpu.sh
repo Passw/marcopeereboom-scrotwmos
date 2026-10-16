@@ -38,10 +38,11 @@
 #      legacy one, microvm's default, cannot offer): the same kernel's
 #      probe says the same of QEMU's device, so the lines of 1 are the
 #      driver's, not this test's reading of them; and the client draws.
-#   4. The agent's own guest, launched as a VM session: its VMM gets
-#      -G none, as the monitor gives every VM (vm_wire_test -s -g).  The
-#      driver probes the device, the agent answers the bus, its
-#      compositor draws with pixman, and the session ends clean.
+#   4. The agent's own guest, launched as a VM session (vm_wire_test
+#      -s): its VMM gets -G none, as every VM does.  The driver probes
+#      the device, the compositor opens it in place of the window and
+#      draws into its buffers with pixman, the agent answers the bus,
+#      and the session ends clean.
 #   5. swm-vmm -G nctx -R, its peer regress/vgfx_fake.c as a host process
 #      that runs vm_wire_test with the other end of the socket: the
 #      driver probes the device as the 3D path offers it (VIRGL, blobs,
@@ -51,6 +52,8 @@
 #      it, and its context of DRM made and seen by the fake; the fake
 #      read every message with room for a descriptor and found none, and
 #      nothing that broke the protocol.
+#   6. The same with no GPU device (vm_wire_test -s -W): the compositor
+#      maps the pixel window, as a VM with no device does.
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
 # needs qemu-system-x86_64 and skips its 4 asserts without it.
@@ -59,7 +62,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=27
+PLAN=31
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -159,11 +162,13 @@ else
 fi
 
 # 4. A VM session with the device, the agent its guest.
-timeout 180 "$WIRE" -s -g -K "$BLOBFILE" < /dev/null > "$WORK/agent.log" 2>&1
+timeout 180 "$WIRE" -s -K "$BLOBFILE" < /dev/null > "$WORK/agent.log" 2>&1
 tr -d '\r' < "$WORK/agent.log" > "$WORK/agent.log.t" &&
     mv "$WORK/agent.log.t" "$WORK/agent.log"
 has "$WORK/agent.log" "$PROBE_S" \
     "a VM session, -G none: the driver probes the device"
+has "$WORK/agent.log" "pixel window: on the GPU device" \
+    "a VM session, -G none: the compositor opens the device"
 has "$WORK/agent.log" "WIRE HANDSHAKE-OK" \
     "a VM session, -G none: the agent answers the bus"
 has "$WORK/agent.log" "renderer pixman" \
@@ -194,5 +199,20 @@ has "$WORK/nctx.log" " ctx_create 1 " \
     "-G nctx: one context reached the fake, the Venus one none"
 has "$WORK/nctx.log" " bad 0" \
     "-G nctx: no descriptor, nothing that broke the protocol"
+
+# 6. The same with no GPU device: the compositor maps the window.
+timeout 180 "$WIRE" -s -W -K "$BLOBFILE" < /dev/null > "$WORK/win.log" 2>&1
+tr -d '\r' < "$WORK/win.log" > "$WORK/win.log.t" &&
+    mv "$WORK/win.log.t" "$WORK/win.log"
+if grep -qF "pixel window ready" "$WORK/win.log" &&
+    ! grep -qF "pixel window: on the GPU device" "$WORK/win.log"; then
+	pass "a VM session, no device: the compositor maps the window"
+else
+	fail "a VM session, no device: the compositor maps the window" \
+	    "$(grep "pixel window" "$WORK/win.log")"
+fi
+has "$WORK/win.log" "WIRE HANDSHAKE-OK" \
+    "a VM session, no device: the agent answers the bus"
+has "$WORK/win.log" "WIRE EOF-OK" "a VM session, no device: it ends clean"
 
 tally_done

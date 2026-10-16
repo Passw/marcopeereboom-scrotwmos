@@ -52,7 +52,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_alert $(
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
-SCROTWMD_TESTS = $(B)/test_shm_alloc
+SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
 
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
@@ -353,6 +353,13 @@ $(B)/test_vm_switch: test_vm_switch.c $(RO)/e2e.o $(RO)/tally.o vmsw_re.h $(LIBS
 
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
+
+# A VM's frames on its GPU device: guest_kms.c on a fake libdrm, whose
+# headers it needs and whose library it does not link.
+DRM_CFLAGS != pkg-config --cflags libdrm 2>/dev/null || echo
+$(B)/test_gkms: test_gkms.c ../bin/scrotwmd/guest_kms.c ../bin/scrotwmd/guest_kms.h | $(B)
+	$(CC) $(CFLAGS) $(DRM_CFLAGS) $(LDFLAGS) -o $@ test_gkms.c \
+	    ../bin/scrotwmd/guest_kms.c
 
 # The held chain's timer is 1 second here, not 10: the test waits it out.
 $(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
@@ -948,6 +955,7 @@ SUITES = test_tally \
 	test_appliance \
 	test_appliance_release \
 	test_shm_alloc \
+	test_gkms \
 	test_isolation \
 	test_virtqueue \
 	test_vgpu \
@@ -1281,6 +1289,12 @@ $(OK)/test_appliance_release: $(B)/test_appliance_release $(BUILD_TREE) | $(OK)
 $(OK)/test_shm_alloc: $(B)/test_shm_alloc | $(OK)
 	@echo "=== Running scrotwmd allocator tests ==="
 	@$(B)/test_shm_alloc
+	@echo ""
+	@touch $@
+
+$(OK)/test_gkms: $(B)/test_gkms | $(OK)
+	@echo "=== Running a VM's frames on its GPU device ==="
+	@$(B)/test_gkms
 	@echo ""
 	@touch $@
 

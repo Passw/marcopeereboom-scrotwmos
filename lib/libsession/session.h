@@ -428,7 +428,10 @@ struct session_config {
 	int			 initrd_fd;
 	int			 disk_fd;
 	int			 kvm_fd;	/* /dev/kvm, handed over (-M) */
-	/* The GPU device's path (-G), the monitor's; NULL: no device. */
+	/*
+	 * The GPU device's path (-G), the monitor's; NULL: the launcher's
+	 * choice (the none driver gives "none"); "": no device.
+	 */
 	const char		*vm_gpu;
 	char			 kernel_hash[SESSION_HASH_MAX];
 	char			 initrd_hash[SESSION_HASH_MAX];

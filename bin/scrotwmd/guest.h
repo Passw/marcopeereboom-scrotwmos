@@ -31,14 +31,17 @@
  * reaps it, and powers the guest off or reboots it.
  *
  * guest_compositor is the child's side, still root when main() calls
- * it: it maps the pixel window, opens the wire, drops to the user PID
- * 1 named on the command line, and hands both back for the compositor
- * to take over.
+ * it: it opens the GPU device or, with none, maps the pixel window, opens
+ * the wire, drops to the user PID 1 named on the command line, and hands
+ * them back for the compositor to take over.
  */
 struct guest_wire {
 	int		 fd;		/* the vport: the bus, a byte stream */
-	void		*fb;		/* the pixel window, mapped */
+	/* The pixel window, mapped; NULL when the frames go to card. */
+	void		*fb;
 	uint64_t	 fb_size;	/* its length; 0 when there is none */
+	/* The GPU device, its frames' buffers (guest_kms.h); -1: none. */
+	int		 card;
 };
 
 void	guest_init(void) __attribute__((__noreturn__));

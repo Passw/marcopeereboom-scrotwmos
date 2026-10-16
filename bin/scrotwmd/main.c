@@ -35,6 +35,7 @@
  */
 
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-wl/wl_clip.h"
 #include "bin/swm-wl/wl_log.h"
 #include "lib/libbus/bus_conn.h"
@@ -227,6 +228,8 @@ static struct wl_event_source		*bus_source;
 
 /* Shared memory region. */
 static void				*shm_base;
+/* A guest's GPU device, its frames' buffers (guest_kms.h); -1: the window. */
+static int				 guest_card = -1;
 static int				 shm_memfd = -1;
 static uint64_t				 shm_size;
 
@@ -616,6 +619,16 @@ send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
 	struct bus_msg	msg;
 	int		rv;
 
+	/*
+	 * On the GPU device the frame reaches the window by its flush.  The
+	 * guest's driver queues the transfer and the flush with no fence and
+	 * waits for no answer; they are done when DIRTYFB returns only
+	 * because the VMM serves the queue on the vcpu that notified, under
+	 * its lock (vmm/virtio_gpu.c).  A VMM serving it on another thread
+	 * would let FRAME_DAMAGE outrun the copy.
+	 */
+	if (guest_card >= 0 && gkms_flush(guest_card) != 0)
+		return (-1);
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_FRAME_DAMAGE;
 	msg.hdr.len = sizeof(msg.u.frame_damage);
@@ -2849,6 +2862,19 @@ dbuf_frame(struct wlr_output_state *state)
 }
 
 /*
+ * Where a w x h frame at stride w * 4 is written: the shm region (a
+ * guest's window), or a guest's GPU device buffer of that size.  NULL:
+ * nowhere, said by gkms_buffer.
+ */
+static void *
+frame_target(uint32_t w, uint32_t h)
+{
+	if (guest_card < 0)
+		return (shm_base);
+	return (gkms_buffer(guest_card, w, h));
+}
+
+/*
  * Copy mode: read the frame built at the last frame event into the
  * region and send FRAME_DAMAGE.  wlr_texture_read_pixels on GLES2 calls
  * glFinish first (render/gles2/texture.c): it waits for all GPU work sent
@@ -2860,6 +2886,7 @@ frame_copy(void)
 {
 	struct wlr_texture	*t;
 	uint32_t		 w, h, stride;
+	void			*dst;
 
 	if (copy_pending == NULL)
 		return;
@@ -2874,12 +2901,14 @@ frame_copy(void)
 			    "(%llu bytes): frames go nowhere", w, h,
 			    (unsigned long long)shm_size);
 		said = 1;
+	} else if ((dst = frame_target(w, h)) == NULL) {
+		/* gkms_buffer said why. */
 	} else if ((t = wlr_texture_from_buffer(wl_renderer,
 	    copy_pending)) == NULL) {
 		wlr_log(WLR_ERROR, "copy: the frame is no texture: not sent");
 	} else {
 		struct wlr_texture_read_pixels_options	opts = {
-			.data = shm_base,
+			.data = dst,
 			.format = DRM_FORMAT_XRGB8888,
 			.stride = stride,
 		};
@@ -2907,7 +2936,7 @@ frame_copy(void)
 static void
 frame_readback(struct wlr_output_state *state)
 {
-	void		*buf_data;
+	void		*buf_data, *dst;
 	uint32_t	 fmt, w, h, row;
 	size_t		 stride, out_stride;
 
@@ -2959,13 +2988,13 @@ frame_readback(struct wlr_output_state *state)
 			    "shm region (%llu bytes): frames go nowhere",
 			    w, h, out_stride * h, (unsigned long long)shm_size);
 		said = 1;
-	} else {
+	} else if ((dst = frame_target(w, h)) != NULL) {
 		if (stride == out_stride) {
-			memcpy(shm_base, buf_data, out_stride * h);
+			memcpy(dst, buf_data, out_stride * h);
 		} else {
 			/* Padded renderer stride: copy row by row. */
 			for (row = 0; row < h; row++) {
-				memcpy((uint8_t *)shm_base + row * out_stride,
+				memcpy((uint8_t *)dst + row * out_stride,
 				    (const uint8_t *)buf_data + row * stride,
 				    out_stride);
 			}
@@ -3557,6 +3586,7 @@ main(int argc, char *argv[])
 		preconn_fd = gw.fd;
 		shm_base = gw.fb;
 		shm_size = (size_t)gw.fb_size;
+		guest_card = gw.card;
 	}
 
 	/* Ignore SIGPIPE before any write(). */
@@ -3613,6 +3643,10 @@ main(int argc, char *argv[])
 			errx(1, "send SHM_CREATE failed");
 		wlr_log(WLR_INFO, "shm region created (%llu bytes, memfd %d)",
 		    (unsigned long long)shm_size, shm_memfd);
+	} else if (guest_card >= 0) {
+		wlr_log(WLR_INFO, "drawing into the GPU device's buffers, "
+		    "flushed to the VMM's window (%llu bytes)",
+		    (unsigned long long)shm_size);
 	} else if (shm_base != NULL) {
 		wlr_log(WLR_INFO, "drawing into the VMM's window (%llu bytes)",
 		    (unsigned long long)shm_size);

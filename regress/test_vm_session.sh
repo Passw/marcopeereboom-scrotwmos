@@ -22,12 +22,12 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # 5 before either leg — the session_uid collision, the missing
 # session_uid, the below-floor session_uid, session_env, and the
 # control that says the uid check does not refuse distinct uids
-# — then leg 1 (driver none) 55 and leg 2 (privsep) 60, its VMM's
+# — then leg 1 (driver none) 56 and leg 2 (privsep) 61, its VMM's
 # jail three of them (vmm_jail).  Each leg is
-# its own body plus the five per-leg cases: vm_pixels 14, vm_app 9
+# its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.
-PLAN=122
+PLAN=124
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -358,7 +358,7 @@ vmm_jail() {
 
 vm_pixels() {
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ]; then
-		skip_note "grim/wtype/ppm_region missing; the spawns, identity, tile, pixels, border, keys and hiding not asserted ($1)" 14
+		skip_note "grim/wtype/ppm_region missing; the spawns, identity, tile, pixels, device, border, keys and hiding not asserted ($1)" 15
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -501,6 +501,17 @@ vm_pixels() {
 	else
 		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
 		fail "foot's pixels did not reach the screen ($1)"
+	fi
+	# Those pixels came through the guest's GPU device: its compositor
+	# opened the device, and sent a frame, which it does only after the
+	# device flushed it into the window.
+	if grep -q '\[compositor vm1\] pixel window: on the GPU device' \
+	    "$SERIAL" &&
+	    grep -q '\[compositor vm1\].*first frame sent' "$SERIAL"; then
+		pass "foot's frame went through the guest's GPU device ($1)"
+	else
+		grep 'pixel window\|first frame' "$SERIAL" | sed 's/^/    /'
+		fail "foot's frame did not go through the guest's GPU device ($1)"
 	fi
 	if [ "$_border" -eq 1 ]; then
 		pass "the focus border shows on all four sides ($1)"

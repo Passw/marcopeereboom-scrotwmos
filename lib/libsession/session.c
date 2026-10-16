@@ -3367,7 +3367,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	 * net VM has no screen and gets none.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    cfg->vm_gpu != NULL) {
+	    cfg->vm_gpu != NULL && cfg->vm_gpu[0] != '\0') {
 		argv[ac++] = (char *)"-G";
 		argv[ac++] = (char *)cfg->vm_gpu;
 	}

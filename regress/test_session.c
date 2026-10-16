@@ -2512,6 +2512,11 @@ test_bus_argv(void)
 	    strcmp(argv[15], "-G") == 0 && argv[16] == cfg.vm_gpu &&
 	    strcmp(argv[17], "-n") == 0 && argv[25] == NULL,
 	    "bus argv: the GPU device's path: -G none after -M");
+	cfg.vm_gpu = "";
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-M") == 0 && strcmp(argv[15], "-n") == 0,
+	    "bus argv: no GPU device asked for (\"\"): no -G");
+	cfg.vm_gpu = "none";
 	cfg.share = 1;
 	cfg.share_fd = 11;
 	(void)strlcpy(cfg.share_peers, "ab:500001", sizeof(cfg.share_peers));

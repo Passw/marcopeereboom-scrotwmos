@@ -168,6 +168,13 @@ none_create(struct session_config *cfg)
 			    fcntl(keep[i], F_SETFD, flags & ~FD_CLOEXEC) != 0)
 				_exit(SESSION_EXIT_EXEC);
 		}
+		/*
+		 * A VM's GPU device on the no-GPU path, -G none, as the
+		 * monitor gives every VM (monitor_vm_gpu); this driver reads
+		 * no GPUs.
+		 */
+		if (cfg->kind == SESSION_KIND_VM && cfg->vm_gpu == NULL)
+			cfg->vm_gpu = "none";
 		if (session_bus_argv(cfg, argv, argbuf, sizeof(argbuf)) != 0)
 			_exit(SESSION_EXIT_FDSETUP);
 
