@@ -5465,6 +5465,25 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 			return (-1);
 	}
 
+	/*
+	 * A vmm-gfx's memory (doc/design-vmm-gfx.md, decision 6): past its
+	 * memory.max the kernel kills the whole group, never a thread of
+	 * it alone, which would leave fences that never signal; its pages
+	 * never go to swap, where its bound would not hold them; and in a
+	 * global OOM it is the first taken, before dom0.
+	 */
+	if (cfg->kind == SESSION_KIND_GFX) {
+		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.oom.group",
+		    root, cfg->name) != 0 || cgroup_write(path, "1") != 0)
+			return (-1);
+		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.swap.max",
+		    root, cfg->name) != 0 || cgroup_write(path, "0") != 0)
+			return (-1);
+		if (snprintf_safe(path, sizeof(path), "/proc/%d/oom_score_adj",
+		    (int)child_pid) != 0 || cgroup_write(path, "1000") != 0)
+			return (-1);
+	}
+
 	/* Move child into the cgroup. */
 	if (snprintf_safe(path, sizeof(path),
 	    "%s/%s/cgroup.procs", root, cfg->name) != 0)

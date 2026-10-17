@@ -45,7 +45,7 @@
  * the page mapped and its responses read, its last word written, the
  * page closed, and a second blob mapped in its place (requests):
  *
- *	vgpu_client: nctx shared page made, 140 requests fenced, map made
+ *	vgpu_client: nctx shared page made, 40 requests fenced, map made
  *	vgpu_client: nctx responses seqno S: contexts C made R refused, ...
  *	vgpu_client: second map made
  *
@@ -102,7 +102,7 @@
  */
 #define VC_CCMD_SIMPLE	1
 #define VC_SHMEM	(64 * 1024)	/* the shared page's blob */
-#define VC_REQS		70		/* contexts, VMs: past 63 a file */
+#define VC_REQS		20		/* contexts, VMs: past 16 */
 #define VC_RSP		32		/* a response's room */
 #define VC_PATTERN	0x00c0ffeeu	/* the page's last word */
 
@@ -408,13 +408,15 @@ vc_map(int fd, const struct drm_virtgpu_resource_create_blob *cb,
  * Native context's shared page, a blob of the host's, and on it the
  * guest's requests: VC_REQS i915 contexts, then VC_REQS i915 VMs, on one
  * DRM file, in one SUBMIT_3D fenced on the device's timeline, the page
- * mapped before them (RESOURCE_MAP_BLOB).  vmm-gfx refuses those past 63
- * of each (virglrenderer.patch), and each request's response is read
- * where the host wrote it: a page the fake vmm-gfx made holds none.  The
- * page's last word is written, the page unmapped and closed, which
- * unmaps and unrefs the blob: the fake says the word it finds.  Last, a
- * second blob the same size mapped: the first's range free again, as
- * the guest's kernel takes the lowest, it lands at the same offset.
+ * mapped before them (RESOURCE_MAP_BLOB).  vmm-gfx refuses those past 16
+ * of each in all its files (virglrenderer.patch), the file's default
+ * context among the 16 contexts, so 15 contexts are made here; each
+ * request's response is read where the host wrote it: a page the fake
+ * vmm-gfx made holds none.  The page's last word is written, the page
+ * unmapped and closed, which unmaps and unrefs the blob: the fake says
+ * the word it finds.  Last, a second blob the same size mapped: the
+ * first's range free again, as the guest's kernel takes the lowest, it
+ * lands at the same offset.
  * vmm-gfx, whose native context has one shared page, refuses that blob.
  */
 static void

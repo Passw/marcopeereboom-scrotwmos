@@ -36,6 +36,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
 #include "regress/fail_on.h"
+#include "vmm/vmm.h"			/* VGPU_HV_SIZE */
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -598,9 +599,16 @@ test_config(void)
 	vm.cg_cpu_weight = 200;
 	CHECK(mon_gfx_config(&g, &vm, 31, &gpu, 7, err, sizeof(err)) == 0 &&
 	    g.session_uid == SESSION_GFX_UID(31) &&
-	    g.cg_mem_max == 2ULL << 30 &&
+	    g.cg_mem_max == (2ULL << 30) + VGPU_HV_SIZE &&
+	    g.cg_pids_max == GFX_PIDS_MAX &&
 	    g.cg_cpu_max == 150 && g.cg_cpu_weight == 200,
-	    "config: slot 31's uid, the VM's RAM and CPU");
+	    "config: slot 31's uid, the VM's RAM and the GPU's region, "
+	    "GFX_PIDS_MAX tasks, the VM's CPU");
+	vm.vm_ram = UINT64_MAX - VGPU_HV_SIZE + 1;
+	CHECK(mon_gfx_config(&g, &vm, 31, &gpu, 7, err, sizeof(err)) == -1 &&
+	    strstr(err, "overflow memory.max") != NULL,
+	    "config: guest RAM whose sum with the region overflows: refused");
+	vm.vm_ram = 2ULL << 30;
 	CHECK(mon_gfx_config(&g, &vm, 32, &gpu, 7, err, sizeof(err)) == -1 &&
 	    mon_gfx_config(&g, &vm, -1, &gpu, 7, err, sizeof(err)) == -1 &&
 	    strstr(err, "no vmm-gfx uid") != NULL, "config: no slot past 31");

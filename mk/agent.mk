@@ -223,16 +223,21 @@ VIRGL_LINES = \
 	persist:src/drm/i915/i915_ccmd.c:i915_ccmd_context_create(ictx,@0,@0, \
 	persist:src/drm/i915/i915_ccmd.c:_context_create(to_i915_context \
 	persist:src/drm/i915/i915_ccmd.c:(setparam->p.param.value@!=@0) \
-	persist:src/drm/i915/i915_renderer.c:(i915_ccmd_default_context(fd)) \
-	count:src/drm/i915/i915_ccmd.c:nr_ctx@>=@I915_CCMD_FILE_CTX_MAX \
-	count:src/drm/i915/i915_ccmd.c:nr_vm@>=@I915_CCMD_FILE_VM_MAX \
-	count:src/drm/i915/i915_ccmd.c:rsp->ret@=@i915_ccmd_vm_room(ictx); \
+	persist:src/drm/i915/i915_renderer.c:(i915_ccmd_default_context(ictx, \
+	count:src/drm/i915/i915_ccmd.c:define@I915_CCMD_CTX_MAX@16^ \
+	count:src/drm/i915/i915_ccmd.c:define@I915_CCMD_VM_MAX@16^ \
+	count:src/drm/i915/i915_ccmd.c:live_ctx@>=@I915_CCMD_CTX_MAX) \
+	count:src/drm/i915/i915_ccmd.c:live_ctx++;^@@@return@0;^}^^/*@A@file \
+	count:src/drm/i915/i915_ccmd.c:live_vm@>=@I915_CCMD_VM_MAX) \
+	count:src/drm/i915/i915_ccmd.c:rsp->ret@=@i915_ccmd_vm_room(); \
+	count:src/drm/i915/i915_renderer.c:i915_ccmd_context_fini(ictx); \
 	protected:src/drm/i915/i915_ccmd.c:protected@context@refused \
 	protected:src/drm/i915/i915_ccmd.c:protected@object@refused \
 	flags:src/drm/i915/i915_ccmd.c:~(uint64_t)I915_CCMD_EXEC_FLAGS)@{ \
-	stream:src/venus/vkr_cs.c:if@(unlikely(size@>@VKR_CS_COPY_MAX))@{ \
+	stream:src/venus/vkr_cs.c:if@(size@>@dec->stream_copy_size)@{ \
+	stream:src/venus/vkr_cs.c:(dec->stream_copy_size@>@VKR_CS_COPY_BASE)@{ \
 	stream:src/venus/vkr_cs.c:dec->cur@=@dec->stream_copy; \
-	stream:src/venus/vkr_cs.h:define@VKR_CS_COPY_MAX@ \
+	stream:src/venus/vkr_cs.h:define@VKR_CS_COPY_BASE@ \
 	shift:src/venus/venus-protocol/vn_protocol_renderer_info.h:|=@1u@<< \
 	blobleak:src/drm/i915/i915_resource.c:Looked@up,@not@taken \
 	head:src/venus/vkr_ring.c:(&ring->control.own_head,@ring_head, \

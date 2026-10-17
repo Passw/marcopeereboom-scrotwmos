@@ -668,8 +668,10 @@ $(B)/fuzz_vgfx_wire: fuzz_vgfx_wire.c vgfx_virgl.c vgfx_virgl.h \
 # patches and checks for the host (its .src target), built in beside the
 # harness under the same sanitizers, with the headers meson would write
 # (vkr/).  Every other command's dispatch is a stub, one for each the
-# protocol lists (fuzz_vkr_cs_stubs.h, made from its header).  Its corpus
-# one stream of each transport command, and one past the copy.
+# protocol lists (fuzz_vkr_cs_stubs.h, made from its header).  Its corpus:
+# one stream of each transport command, one past its blob, one of whole
+# commands the whole of its blob, and one of whole commands the whole of
+# a blob past the copy's base, raced and not, and past it.
 AGENT_B = $(abspath $(BUILDDIR))
 VKR_VER := $(shell awk '$$1 == "virglrenderer" { print $$2 }' \
 	../bin/swm-wl/upstream)
@@ -1103,7 +1105,7 @@ $(OK)/test_e2elib: $(B)/test_e2elib $(BUILD_TREE) | $(OK)
 	@touch $@
 
 $(OK)/test_dom0_payload: test_dom0_payload.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
-	@echo "=== Running dom0 payload (two programs) tests ==="
+	@echo "=== Running dom0 payload (three programs) tests ==="
 	@sh test_dom0_payload.sh $$(ls -t $(BUILDDIR)/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
 	@echo ""
 	@touch $@

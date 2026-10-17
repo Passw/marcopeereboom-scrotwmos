@@ -24,12 +24,17 @@ This tree's own:
     a plain GEM_CONTEXT_CREATE made as a CONTEXT_CREATE_EXT, the guest's
     PERSISTENCE 1 refused, and each file's default context set so at
     its open;
-  - at most 63 i915 contexts and 63 VMs a file; a create past either
-    refused with ENOSPC;
+  - at most 16 i915 contexts and 16 VMs in all of the process's files,
+    four times the most the measure saw a VM make; each file's default
+    context counted among the contexts, so a file opened past the bound
+    is refused; a create past either refused with ENOSPC, and a file's
+    own given back at its end;
   - no protected content, as a context param or a GEM create extension;
   - the execbuffer flags masked to those Mesa's native-context driver
     sends;
-  - a Venus command stream copied before it is decoded (VKR_CS_COPY_MAX);
+  - a Venus command stream copied before it is decoded, into a buffer of
+    VKR_CS_COPY_BASE kept for the decoder, or one of the stream's own size,
+    which its blob bounds, freed once its streams are decoded;
   - the Venus extension mask built with an unsigned shift: 1 << 31 of
     an int is undefined (found by fuzz_vgfx_race under UBSan);
   - a guest buffer leaves the blob table only when its blob is made: it
@@ -244,18 +249,27 @@ diff -ru a/virglrenderer-1.3.0/src/drm/drm_context.h b/virglrenderer-1.3.0/src/d
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c
 --- a/src/drm/i915/i915_ccmd.c
 +++ b/src/drm/i915/i915_ccmd.c
-@@ -25,9 +25,96 @@
+@@ -25,9 +25,136 @@
     return err;
  }
  
 +/*
-+ * The guest's i915 contexts and VMs, bounded.  i915 numbers a file's
-+ * contexts from 1, the lowest free first: with at most 63 live, every id
-+ * fits the shared page's 64-bit ban mask.  Counted on the thread that
-+ * submits and destroys contexts, the caller's.
++ * The guest's i915 contexts and VMs, bounded across every DRM file of
++ * this process, the one VM's: four times the most the measure saw, 4 of
++ * each (doc/design-vmm-gfx.md, "Bounds").  Each file's default context
++ * counts among the contexts, so a file is refused at the bound too.
++ * i915 numbers a file's contexts from 1, the lowest free first: with
++ * fewer than 64 live in all, every id fits the shared page's 64-bit ban
++ * mask.  Counted on the thread that submits and destroys contexts, the
++ * caller's; a file gives its own back at its end, as i915 frees them
++ * with it.
 + */
-+#define I915_CCMD_FILE_CTX_MAX 63
-+#define I915_CCMD_FILE_VM_MAX 63
++#define I915_CCMD_CTX_MAX 16
++#define I915_CCMD_VM_MAX 16
++_Static_assert(I915_CCMD_CTX_MAX < 64, "every context id in the ban mask");
++
++static uint32_t i915_ccmd_live_ctx;
++static uint32_t i915_ccmd_live_vm;
 +
 +/*
 + * The execbuffer flags Mesa's native-context driver sends.  Every other
@@ -269,10 +283,20 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +    I915_EXEC_BATCH_FIRST)
 +
 +static int
-+i915_ccmd_vm_room(struct i915_context *ictx)
++i915_ccmd_ctx_room(void)
 +{
-+   if (ictx->nr_vm >= I915_CCMD_FILE_VM_MAX) {
-+      drm_err("i915 VM refused: %u on this file", ictx->nr_vm);
++   if (i915_ccmd_live_ctx >= I915_CCMD_CTX_MAX) {
++      drm_err("i915 context refused: %u live", i915_ccmd_live_ctx);
++      return ENOSPC;
++   }
++   return 0;
++}
++
++static int
++i915_ccmd_vm_room(void)
++{
++   if (i915_ccmd_live_vm >= I915_CCMD_VM_MAX) {
++      drm_err("i915 VM refused: %u live", i915_ccmd_live_vm);
 +      return ENOSPC;
 +   }
 +   return 0;
@@ -302,28 +326,28 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +      .extensions = (uintptr_t)&persist,
 +   };
 +
-+   if (ictx->nr_ctx >= I915_CCMD_FILE_CTX_MAX) {
-+      drm_err("i915 context refused: %u on this file", ictx->nr_ctx);
-+      return ENOSPC;
-+   }
++   int err = i915_ccmd_ctx_room();
++   if (err)
++      return err;
 +
-+   int err = intel_ioctl(ictx->base.fd, DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT,
-+                         &create);
++   err = intel_ioctl(ictx->base.fd, DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT,
++                     &create);
 +   if (err)
 +      return err;
 +
 +   *ctx_id = create.ctx_id;
 +   ictx->nr_ctx++;
++   i915_ccmd_live_ctx++;
 +   return 0;
 +}
 +
 +/*
 + * The file's default context, id 0, is i915's, made at the open; the
-+ * guest may submit on it too.  It is made non-persistent as the guest's
-+ * own are.
++ * guest may submit on it too.  It is counted as one of the file's
++ * contexts, and made non-persistent as the guest's own are.
 + */
 +int
-+i915_ccmd_default_context(int fd)
++i915_ccmd_default_context(struct i915_context *ictx, int fd)
 +{
 +   struct drm_i915_gem_context_param p = {
 +      .ctx_id = 0,
@@ -331,7 +355,28 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +      .value = 0,
 +   };
 +
-+   return intel_ioctl(fd, DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM, &p);
++   int err = i915_ccmd_ctx_room();
++   if (err)
++      return err;
++
++   err = intel_ioctl(fd, DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM, &p);
++   if (err)
++      return err;
++
++   ictx->nr_ctx++;
++   i915_ccmd_live_ctx++;
++   return 0;
++}
++
++/* A file's end: i915 frees its contexts, the default one among them, and
++ * its VMs, and its count goes back.
++ */
++void
++i915_ccmd_context_fini(struct i915_context *ictx)
++{
++   i915_ccmd_live_ctx -= ictx->nr_ctx;
++   i915_ccmd_live_vm -= ictx->nr_vm;
++   ictx->nr_ctx = ictx->nr_vm = 0;
 +}
 +
  static int
@@ -341,7 +386,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     struct i915_ccmd_ioctl_simple_req *req = to_i915_ccmd_ioctl_simple_req(hdr);
     struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
     uint32_t payload_len = _IOC_SIZE(req->cmd);
-@@ -77,8 +164,16 @@
+@@ -77,8 +204,16 @@
        break;
     }
     case DRM_IOCTL_I915_GET_RESET_STATS:
@@ -359,7 +404,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     case DRM_IOCTL_I915_GEM_CONTEXT_DESTROY: {
        uint32_t ctx_id = *(uint32_t *)req->payload;
  
-@@ -101,7 +196,14 @@
+@@ -101,7 +236,14 @@
           break;
        case I915_CONTEXT_PARAM_RECOVERABLE:
        case I915_CONTEXT_PARAM_GTT_SIZE:
@@ -367,14 +412,14 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
        case I915_CONTEXT_PARAM_VM:
 +         /* A GETPARAM of the VM gives the file a new VM id. */
 +         if (req->cmd == DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM) {
-+            rsp->ret = i915_ccmd_vm_room(ictx);
++            rsp->ret = i915_ccmd_vm_room();
 +            if (rsp->ret)
 +               return 0;
 +         }
           break;
  
        default:
-@@ -111,8 +213,25 @@
+@@ -111,8 +253,25 @@
        break;
     }
     case DRM_IOCTL_I915_GEM_VM_CREATE:
@@ -392,7 +437,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +      }
 +      /* XXX check that the VM ID is valid */
 +      if (req->cmd == DRM_IOCTL_I915_GEM_VM_CREATE) {
-+         rsp->ret = i915_ccmd_vm_room(ictx);
++         rsp->ret = i915_ccmd_vm_room();
 +         if (rsp->ret)
 +            return 0;
 +      }
@@ -401,7 +446,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     default:
        drm_err("invalid ioctl: %08x (0x%x)", req->cmd, iocnr);
        return -EINVAL;
-@@ -120,6 +239,29 @@
+@@ -120,6 +279,34 @@
  
     rsp->ret = intel_ioctl(dctx->fd, req->cmd, req->payload);
  
@@ -411,8 +456,10 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +
 +      switch (req->cmd) {
 +      case DRM_IOCTL_I915_GEM_CONTEXT_DESTROY:
-+         if (ictx->nr_ctx)
++         if (ictx->nr_ctx) {
 +            ictx->nr_ctx--;
++            i915_ccmd_live_ctx--;
++         }
 +         break;
 +      case DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM:
 +         if (param->param != I915_CONTEXT_PARAM_VM)
@@ -420,10 +467,13 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +         /* FALLTHROUGH */
 +      case DRM_IOCTL_I915_GEM_VM_CREATE:
 +         ictx->nr_vm++;
++         i915_ccmd_live_vm++;
 +         break;
 +      case DRM_IOCTL_I915_GEM_VM_DESTROY:
-+         if (ictx->nr_vm)
++         if (ictx->nr_vm) {
 +            ictx->nr_vm--;
++            i915_ccmd_live_vm--;
++         }
 +         break;
 +      }
 +   }
@@ -431,7 +481,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     if (req->cmd & IOC_OUT)
        memcpy(rsp->payload, req->payload, payload_len);
  
-@@ -278,9 +420,9 @@
+@@ -278,9 +465,9 @@
        }
  
        case I915_GEM_CREATE_EXT_PROTECTED_CONTENT:
@@ -444,7 +494,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
  
        case I915_GEM_CREATE_EXT_SET_PAT: {
           struct drm_i915_gem_create_ext_set_pat *pat = (void*)ptr;
-@@ -354,7 +496,6 @@
+@@ -354,7 +541,6 @@
  i915_ccmd_gem_context_create(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
  {
     struct i915_ccmd_gem_context_create_req *req = to_i915_ccmd_gem_context_create_req(hdr);
@@ -452,7 +502,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     uintptr_t ptr = (uintptr_t)req->payload;
     int64_t params_size = req->params_size;
     size_t req_len;
-@@ -374,18 +515,42 @@
+@@ -374,18 +560,42 @@
  
     struct drm_i915_gem_context_create_ext create = {
        .flags = req->flags,
@@ -501,7 +551,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
              rsp->ret = EPERM;
              return 0;
           }
-@@ -395,45 +560,75 @@
+@@ -395,45 +605,75 @@
        case I915_CONTEXT_PARAM_SSEU:
        case I915_CONTEXT_PARAM_RECOVERABLE:
        case I915_CONTEXT_PARAM_VM:
@@ -595,7 +645,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
  
     return 0;
  }
-@@ -483,6 +678,14 @@
+@@ -483,6 +723,14 @@
        return -ENOMEM;
     }
  
@@ -613,37 +663,50 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.h b/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.h
 --- a/src/drm/i915/i915_ccmd.h
 +++ b/src/drm/i915/i915_ccmd.h
-@@ -12,5 +12,6 @@
+@@ -12,5 +12,7 @@
  extern const unsigned int i915_ccmd_dispatch_size;
  
  int intel_ioctl(int fd, unsigned long cmd, void *req);
-+int i915_ccmd_default_context(int fd);
++int i915_ccmd_default_context(struct i915_context *ictx, int fd);
++void i915_ccmd_context_fini(struct i915_context *ictx);
  
  #endif /* I915_RENDERER_CCMD_H_ */
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_renderer.c b/virglrenderer-1.3.0/src/drm/i915/i915_renderer.c
 --- a/src/drm/i915/i915_renderer.c
 +++ b/src/drm/i915/i915_renderer.c
-@@ -91,6 +91,12 @@
- {
-    struct i915_context *ictx;
+@@ -62,6 +62,7 @@
+    }
  
-+   if (i915_ccmd_default_context(fd)) {
-+      drm_err("default context left persistent");
+    drm_context_deinit(dctx);
++   i915_ccmd_context_fini(ictx);
+ 
+    free(ictx);
+ }
+@@ -95,6 +96,13 @@
+    if (!ictx)
+       return NULL;
+ 
++   if (i915_ccmd_default_context(ictx, fd)) {
++      drm_err("default context refused or left persistent");
++      free(ictx);
 +      close(fd);
 +      return NULL;
 +   }
 +
-    ictx = calloc(1, sizeof(*ictx));
-    if (!ictx)
-       return NULL;
+    drm_context_init(&ictx->base, fd, i915_ccmd_dispatch, i915_ccmd_dispatch_size);
+ 
+    ictx->base.base.destroy = i915_renderer_destroy;
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_renderer.h b/virglrenderer-1.3.0/src/drm/i915/i915_renderer.h
 --- a/src/drm/i915/i915_renderer.h
 +++ b/src/drm/i915/i915_renderer.h
-@@ -45,6 +45,9 @@
+@@ -45,6 +45,12 @@
  struct i915_context {
     struct drm_context base;
     struct drm_timeline *timelines[65];
-+   /* The live i915 contexts and VMs the guest made on this file. */
++   /* The file's live i915 contexts, its default one among them, and the
++    * VMs the guest made on it, given back from the process's count at its
++    * end.
++    */
 +   uint32_t nr_ctx;
 +   uint32_t nr_vm;
  };
@@ -840,18 +903,18 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venu
        return false;
     }
  
-+   if (unlikely(size > VKR_CS_COPY_MAX)) {
-+      vkr_log("command stream of %zu bytes is over the copy's %u", size,
-+              VKR_CS_COPY_MAX);
-+      mtx_unlock(&dec->resource_mutex);
-+      return false;
-+   }
-+   if (!dec->stream_copy) {
-+      dec->stream_copy = malloc(VKR_CS_COPY_MAX);
-+      if (!dec->stream_copy) {
++   /* the copy fits the stream, which fits its blob: grown before the copy */
++   if (size > dec->stream_copy_size) {
++      const size_t copy_size = size > VKR_CS_COPY_BASE ? size : VKR_CS_COPY_BASE;
++      uint8_t *copy = malloc(copy_size);
++      if (unlikely(!copy)) {
++         vkr_log("no copy of %zu bytes for a command stream", copy_size);
 +         mtx_unlock(&dec->resource_mutex);
 +         return false;
 +      }
++      free(dec->stream_copy);
++      dec->stream_copy = copy;
++      dec->stream_copy_size = copy_size;
 +   }
 +
 +   /* decoded from the copy: each field is read once, from our memory */
@@ -862,7 +925,23 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venu
     dec->end = dec->cur + size;
     mtx_unlock(&dec->resource_mutex);
     return true;
-@@ -245,7 +263,7 @@
+@@ -180,6 +198,15 @@
+    dec->cur = saved->cur;
+    dec->end = saved->end;
+ 
++   /* a copy grown past the base for its streams goes with them: a burst
++    * holds no memory for the decoder's life
++    */
++   if (dec->stream_copy_size > VKR_CS_COPY_BASE) {
++      free(dec->stream_copy);
++      dec->stream_copy = NULL;
++      dec->stream_copy_size = 0;
++   }
++
+    /* restore only if pool->reset_to points to the same buffer */
+    struct vkr_cs_decoder_temp_pool *pool = &dec->temp_pool;
+    if (pool->buffer_count == saved->pool_buffer_count)
+@@ -245,7 +272,7 @@
     if (buf_size > VKR_CS_DECODER_TEMP_POOL_MAX_SIZE - pool->total_size)
        return false;
  
@@ -874,32 +953,36 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.c b/virglrenderer-1.3.0/src/venu
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.h b/virglrenderer-1.3.0/src/venus/vkr_cs.h
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h
-@@ -15,6 +15,11 @@
+@@ -15,6 +15,13 @@
   */
  #define VKR_CS_DECODER_TEMP_POOL_MAX_SIZE (1u * 1024 * 1024 * 1024)
  
-+/* The largest command stream copied for decode; a larger one ends the
-+ * context.  A first bound, until a measure of real use sets it.
++/* The command stream copy kept for a decoder's life, about four times the
++ * largest stream the measure saw (263,700 bytes).  A larger stream is
++ * copied into a buffer of its own size, which its blob bounds, freed once
++ * its streams are decoded.
 + */
-+#define VKR_CS_COPY_MAX (16u * 1024 * 1024)
++#define VKR_CS_COPY_BASE (1u * 1024 * 1024)
 +
  struct vkr_cs_encoder {
     bool *fatal_error;
  
-@@ -78,6 +83,12 @@
+@@ -78,6 +85,14 @@
     mtx_t resource_mutex;
     const struct vkr_resource *resource;
  
 +   /* A stream from vkExecuteCommandStreamsMESA, copied out of the guest's
 +    * shared memory before it is decoded: the guest can write that memory
-+    * during the decode.  VKR_CS_COPY_MAX bytes, made at first use.
++    * during the decode.  VKR_CS_COPY_BASE bytes, made at first use, or the
++    * stream's own size when it is larger.
 +    */
 +   uint8_t *stream_copy;
++   size_t stream_copy_size;
 +
     const uint8_t *cur;
     const uint8_t *end;
  };
-@@ -374,15 +385,34 @@
+@@ -374,15 +389,34 @@
  static inline void *
  vkr_cs_decoder_get_blob_storage(struct vkr_cs_decoder *dec, size_t size)
  {

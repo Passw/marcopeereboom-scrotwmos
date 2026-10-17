@@ -30,23 +30,33 @@
  * VkObjectType (the table's search is this file's), and it holds two
  * blobs, 1 the stream's and 2 one a reply stream may name.  Each input:
  *
- *	u8	flags	bit 0: the stream VKR_CS_COPY_MAX + 4 bytes, past the
- *			copy, on a blob that large
+ *	u8	flags	bit 0: the stream 4 bytes past its blob's end;
+ *			bit 1: blob 1 a large one, VKR_CS_COPY_BASE and
+ *			BLOB_SIZE bytes, and the stream the whole of it,
+ *			past the copy's base; bit 2: the stream the whole
+ *			of its blob
  *	u8	nw	the writer's script, nw writes, each:
  *			u16 offset, u8 len, len bytes
  *	u16	slen	the stream's length, little-endian, then its bytes,
- *			at offset 0 of blob 1
+ *			at offset 0 of blob 1; with bit 1 or 2 and slen 0,
+ *			blob 1 is whole commands instead, FILL_LEN bytes
+ *			each, vkCmdUpdateBuffer of one buffer's bytes
  *	the rest	the context's own commands
  *
  * The context is given vkExecuteCommandStreamsMESA of blob 1's stream,
  * then the rest, as vkr_context_submit_cmd gives a SUBMIT; the writer
- * runs its script over blob 1 again and again until the submit is done.
- * Whatever comes: no ASan or UBSan report; no command dispatched while
- * the decoder's cursor is inside blob 1, a stream decoded in place, not
- * from its copy (stub, below); and a stream past the copy ends the
- * context (its fatal flag), with no command of it dispatched, while
- * this process, as vmm-gfx would, goes on.  Anything else is a bug, and
- * BUG says what before abort().
+ * runs its script over blob 1's first BLOB_SIZE bytes again and again
+ * until the submit is done.  Whatever comes: no ASan or UBSan report;
+ * no command dispatched while the decoder's cursor is inside blob 1, a
+ * stream decoded in place, not from its copy (stub, below); a stream
+ * past its blob ends the context (its fatal flag), with no command of
+ * it dispatched, while this process, as vmm-gfx would, goes on; a
+ * stream the whole of its blob, not past it, is not refused; one of
+ * whole commands, with no writer and no rest, has every command
+ * dispatched from the copy, to its last, and the context not ended, so
+ * the copy holds the whole stream when it is past the base; and once
+ * the submit is done, no copy larger than the base is kept.  Anything
+ * else is a bug, and BUG says what before abort().
  */
 
 #include "vkr_context.h"
@@ -61,13 +71,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define F_BIG		0x01
+#define F_PAST		0x01
+#define F_GROW		0x02
+#define F_WHOLE		0x04
 #define BLOB_SIZE	(64 * 1024)
+#define BIG_SIZE	(VKR_CS_COPY_BASE + BLOB_SIZE)
 #define REPLY_SIZE	4096
 #define RES_STREAM	1
 #define RES_REPLY	2
 #define OBJS		256
 #define EXEC_LEN	64		/* the stream's command, encoded */
+#define FILL_LEN	4096		/* a fill command, encoded */
+#define FILL_HDR	48		/* its fields before its data */
+#define FILL_CMDBUF	0x601		/* type 6, a command buffer */
+#define FILL_BUFFER	0x901		/* type 9, a buffer */
 #define SUBMIT_MAX	(EXEC_LEN + 65536)
 
 /* A bug: what broke, said, then abort. */
@@ -81,10 +98,12 @@ int	LLVMFuzzerInitialize(int *, char ***);
 
 static struct vkr_context	 ctx;
 static struct vkr_resource	 res_stream, res_big, res_reply;
+static struct vkr_resource	*stream_res;	/* blob 1: either */
 static struct vkr_object	 objs[OBJS];
 static struct hash_entry	 found;
 static char			 obj_tag, res_tag;
 static uint64_t			 stub_calls;
+static int			 refused;	/* vkr refused a stream */
 
 /* The writer's script and its state. */
 static const uint8_t	*script;
@@ -99,10 +118,11 @@ static atomic_int	 writing;
 static void
 stub(struct vn_dispatch_context *d)
 {
-	uintptr_t	cur;
+	struct vkr_cs_decoder	*dec = (struct vkr_cs_decoder *)d->decoder;
+	uintptr_t		 cur;
 
-	cur = (uintptr_t)((struct vkr_cs_decoder *)d->decoder)->cur;
-	if (cur - (uintptr_t)res_stream.u.data < BLOB_SIZE)
+	cur = (uintptr_t)dec->cur;
+	if (cur - (uintptr_t)stream_res->u.data < stream_res->size)
 		BUG("a command decoded in place, not from the copy");
 	stub_calls++;
 }
@@ -133,8 +153,7 @@ _mesa_hash_table_search(struct hash_table *ht, const void *key)
 	} else if (ht == (struct hash_table *)&res_tag) {
 		memcpy(&res, key, sizeof(res));
 		if (res == RES_STREAM)
-			found.data = res_big.u.data != NULL && res_big.size ?
-			    (void *)&res_big : (void *)&res_stream;
+			found.data = stream_res;
 		else if (res == RES_REPLY)
 			found.data = &res_reply;
 		else
@@ -145,11 +164,18 @@ _mesa_hash_table_search(struct hash_table *ht, const void *key)
 	return (&found);
 }
 
-/* vkr's own, in files this harness does not build. */
+/*
+ * vkr's own, in files this harness does not build.  Its log says when
+ * it refuses a stream (vkr_transport.c): the one place it does.
+ */
 void
 vkr_log(const char *fmt, ...)
 {
-	(void)fmt;
+	static const char	bad[] =
+	    "failed to execute command streams: invalid stream";
+
+	if (strncmp(fmt, bad, sizeof(bad) - 1) == 0)
+		refused = 1;
 }
 
 bool
@@ -251,7 +277,7 @@ writer(void *arg)
 				len = script_len - at - 3;
 			if (len > BLOB_SIZE - off)
 				len = BLOB_SIZE - off;
-			memcpy(res_stream.u.data + off, script + at + 3, len);
+			memcpy(stream_res->u.data + off, script + at + 3, len);
 		}
 	}
 	return (NULL);
@@ -288,6 +314,27 @@ exec_stream(uint8_t *p, uint64_t size)
 	(void)put32(p, 0);		/* flags */
 }
 
+/*
+ * Blob 1 whole commands: vkCmdUpdateBuffer, its data in the stream,
+ * so each is FILL_LEN bytes and its decode reads them in place.
+ */
+static void
+fill(uint8_t *p, size_t size)
+{
+	uint8_t	*q;
+	size_t	 at;
+
+	for (at = 0; at + FILL_LEN <= size; at += FILL_LEN) {
+		q = put32(p + at, VK_COMMAND_TYPE_vkCmdUpdateBuffer_EXT);
+		q = put32(q, 0);		/* flags */
+		q = put64(q, FILL_CMDBUF);
+		q = put64(q, FILL_BUFFER);
+		q = put64(q, 0);		/* dstOffset */
+		q = put64(q, FILL_LEN - FILL_HDR);	/* dataSize */
+		(void)put64(q, FILL_LEN - FILL_HDR);	/* its array */
+	}
+}
+
 int
 LLVMFuzzerInitialize(int *argc, char ***argv)
 {
@@ -318,9 +365,12 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	res_reply.size = REPLY_SIZE;
 	res_big.res_id = RES_STREAM;
 	res_big.fd_type = VIRGL_RESOURCE_FD_SHM;
+	res_big.size = BIG_SIZE;
 	if ((res_stream.u.data = calloc(1, BLOB_SIZE)) == NULL ||
+	    (res_big.u.data = calloc(1, BIG_SIZE)) == NULL ||
 	    (res_reply.u.data = calloc(1, REPLY_SIZE)) == NULL)
 		BUG("no blobs");
+	stream_res = &res_stream;
 	return (0);
 }
 
@@ -332,13 +382,12 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	uint64_t	 slen;
 	size_t		 off, at, rest, len;
 	uint8_t		 flags, nw;
-	int		 big, w = 0;
+	int		 filled, w = 0;
 
 	if (size < 4)
 		return (0);
 	flags = data[0];
 	nw = data[1];
-	big = (flags & F_BIG) != 0;
 	/* The script: whole writes only, nw of them at most. */
 	for (off = 2, at = 0; at < nw && off + 3 <= size; at++) {
 		len = 3 + (size_t)data[off + 2];
@@ -350,29 +399,31 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		return (0);
 	slen = (uint64_t)data[off] | (uint64_t)data[off + 1] << 8;
 	off += 2;
+	/*
+	 * Blob 1: the small one, or the large one past the copy's base; the
+	 * stream's bytes first, so a decode of it would dispatch; or, for
+	 * a stream the whole of it given no bytes, whole commands.
+	 */
+	stream_res = (flags & F_GROW) ? &res_big : &res_stream;
 	len = slen < size - off ? slen : size - off;
-	memset(res_stream.u.data, 0, BLOB_SIZE);
-	memcpy(res_stream.u.data, data + off, len);
+	memset(stream_res->u.data, 0, stream_res->size);
+	memcpy(stream_res->u.data, data + off, len);
+	filled = slen == 0 && (flags & (F_GROW | F_WHOLE)) != 0;
+	if (filled)
+		fill(stream_res->u.data, stream_res->size);
 	off += len;
 	rest = size - off < sizeof(submit) - EXEC_LEN ? size - off :
 	    sizeof(submit) - EXEC_LEN;
-	if (big) {
-		/*
-		 * Past the copy, on a blob that holds it, made once: the
-		 * stream's bytes first, so a decode of it would dispatch.
-		 */
-		slen = (uint64_t)VKR_CS_COPY_MAX + 4;
-		if (res_big.u.data == NULL &&
-		    (res_big.u.data = calloc(1, slen + BLOB_SIZE)) == NULL)
-			BUG("no large blob");
-		memcpy(res_big.u.data, res_stream.u.data, BLOB_SIZE);
-		res_big.size = slen + BLOB_SIZE;
-	}
+	if (flags & (F_GROW | F_WHOLE))
+		slen = stream_res->size;
+	if (flags & F_PAST)
+		slen = stream_res->size + 4;
 	exec_stream(submit, slen);
 	memcpy(submit + EXEC_LEN, data + off, rest);
 
 	ctx.cs_fatal_error = false;
 	stub_calls = 0;
+	refused = 0;
 	vkr_cs_encoder_set_stream(&ctx.encoder, NULL, 0, 0);
 	if (script_len > 0) {
 		atomic_store(&writing, 1);
@@ -392,11 +443,18 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		atomic_store(&writing, 0);
 		(void)pthread_join(t, NULL);
 	}
-	if (big) {
-		res_big.size = 0;
-		if (!vkr_context_get_fatal(&ctx) || stub_calls != 0)
-			BUG("a stream past VKR_CS_COPY_MAX did not end the "
-			    "context, or was decoded");
-	}
+	if ((flags & F_PAST) && (!refused || !vkr_context_get_fatal(&ctx) ||
+	    stub_calls != 0))
+		BUG("a stream past its blob did not end the context, or was "
+		    "decoded");
+	if (!(flags & F_PAST) && (flags & (F_GROW | F_WHOLE)) && refused)
+		BUG("a stream the whole of its blob was refused");
+	if (filled && !(flags & F_PAST) && script_len == 0 && rest == 0 &&
+	    (vkr_context_get_fatal(&ctx) ||
+	    stub_calls != stream_res->size / FILL_LEN))
+		BUG("a stream of whole commands, the whole of its blob, "
+		    "not decoded whole");
+	if (ctx.decoder.stream_copy_size > VKR_CS_COPY_BASE)
+		BUG("a copy grown past the base outlived its streams");
 	return (0);
 }

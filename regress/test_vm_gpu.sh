@@ -66,11 +66,13 @@
 #      namespace of its own whose /dev/dri holds that render node alone,
 #      as the monitor's jail will hold it.  The driver sees the capset
 #      of i915's native context; the client's context made; its shared
-#      page made and 70 requests of contexts and 70 of VMs on it fenced,
-#      those past 63 of each refused by virglrenderer.patch (vmm-gfx's
-#      log says so); the page mapped, and in it vmm-gfx's responses, 63
-#      made and 7 refused of each, read by the guest; and vmm-gfx ends 0
-#      when the VMM hangs up, nothing refused and no call off its list.
+#      page made and 20 requests of contexts and 20 of VMs on it fenced,
+#      those past 16 of each refused by virglrenderer.patch (vmm-gfx's
+#      log says so), the file's default context the first of the 16
+#      contexts; the page mapped, and in it vmm-gfx's responses, 15
+#      contexts made and 5 refused, 16 VMs made and 4 refused, read by
+#      the guest; and vmm-gfx ends 0 when the VMM hangs up, nothing
+#      refused and no call off its list.
 #      Else said and skipped.  5's client does the same on the fake.
 #   8. The same with -G venus (doc/design-vmm-gfx.md): the driver
 #      sees Venus's capset alone; the client's Venus context made, DRM
@@ -96,7 +98,7 @@ WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 VGFX="$ROOT/build/regress/vgfx_fake"
 GFX=${1:-}
-NCTX="vgpu_client: nctx shared page made, 140 requests fenced, map made"
+NCTX="vgpu_client: nctx shared page made, 40 requests fenced, map made"
 VENUS="vgpu_client: venus ring blob made, its commands fenced, map made"
 COLOR=0x00336699
 QUIRKS="vm: KVM quirks off 0x"
@@ -305,10 +307,10 @@ else
 	has "$WORK/gfx.log" "$NCTX" \
 	    "vmm-gfx: the shared page made, requests fenced, mapped"
 	has "$WORK/gfx.log" \
-	    "contexts 63 made 7 refused, VMs 63 made 7 refused" \
+	    "contexts 15 made 5 refused, VMs 16 made 4 refused" \
 	    "vmm-gfx: the guest reads vmm-gfx's responses in the mapped page"
-	has "$WORK/gfx.log" "i915 context refused: 63 on this file" \
-	    "vmm-gfx: the guest's 64th i915 context on a file refused"
+	has "$WORK/gfx.log" "i915 context refused: 16 live" \
+	    "vmm-gfx: the 17th i915 context, the file's default first, refused"
 	has "$WORK/gfx.log" "vmm-gfx vmtest: ended: the VMM hung up" \
 	    "vmm-gfx: it ends when the VMM hangs up"
 	has "$WORK/gfx.log" "VGFX GFX EXIT 0" \

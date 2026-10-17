@@ -36,6 +36,7 @@
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
+#include "vmm/vmm.h"			/* VGPU_HV_SIZE */
 
 #include <sys/socket.h>
 
@@ -64,6 +65,7 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
     size_t errlen)
 {
 	const char	*real;
+	uint64_t	 ram;
 	uid_t		 uid;
 
 	if (slot < 0 || (unsigned)slot >= SESSION_GFX_UIDS) {
@@ -79,6 +81,18 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	if ((real = session_id_real(uid)) != NULL) {
 		(void)snprintf(errbuf, errlen, "vmm-gfx's uid %u is a real %s",
 		    (unsigned)uid, real);
+		return (-1);
+	}
+	/*
+	 * Its memory: the VM's guest RAM and the virtual GPU's host-visible
+	 * region, the most host GPU memory the guest maps at once (decision
+	 * 6, reopened by the measure).  A sum past 64 bits is no bound.
+	 */
+	ram = vm->vm_ram != 0 ? vm->vm_ram : SESSION_VM_RAM_DEFAULT;
+	if (__builtin_add_overflow(ram, VGPU_HV_SIZE, &ram)) {
+		(void)snprintf(errbuf, errlen, "guest RAM %llu and the GPU's "
+		    "region overflow memory.max",
+		    (unsigned long long)vm->vm_ram);
 		return (-1);
 	}
 	memset(cfg, 0, sizeof(*cfg));
@@ -97,13 +111,9 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	cfg->gfx_node = gpu->node;
 	cfg->gfx_minor = gpu->minor;
 	cfg->gfx_sys = gpu->sys;
-	/*
-	 * Its memory the VM's guest RAM; its CPU the session's own
-	 * as well.  Its tasks get no pids.max until the measure
-	 * gives one.
-	 */
-	cfg->cg_mem_max = vm->vm_ram != 0 ? vm->vm_ram :
-	    SESSION_VM_RAM_DEFAULT;
+	/* Its tasks four times the measure's peak; its CPU the VM's own. */
+	cfg->cg_mem_max = ram;
+	cfg->cg_pids_max = GFX_PIDS_MAX;
 	cfg->cg_cpu_max = vm->cg_cpu_max;
 	cfg->cg_cpu_weight = vm->cg_cpu_weight;
 	cfg->bus_fd = -1;

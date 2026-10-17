@@ -29,16 +29,19 @@
  * gets CAPSET within the VMM's 5 seconds, native context's capset of this
  * GPU, and by then its seccomp list is in.  Then a context, its shared
  * page made and mapped (MAP: a sealed memfd, its pages already faulted
- * in), and the guest's requests on it,
- * where virglrenderer.patch refuses: the 64th i915 context and VM on one
- * file (ENOSPC), PERSISTENCE 1, PROTECTED_CONTENT, an ENGINES param with
- * extensions, each execbuffer flag outside the mask, the BSD select
- * among them.  A buffer of the GPU mapped too (a dma-buf), an empty batch
- * in it run on the render ring, whose fence its ring's fence thread
- * signals, and a shareable buffer of one context attached to another.
- * Its fences signal, and it ends 0 when the VMM hangs up: no call of all
- * that met the list.  A root with two render nodes it refuses, and an
- * end of the socket that takes descriptors.
+ * in), and the guest's requests on it, where virglrenderer.patch
+ * refuses: the 17th i915 context and VM in all of vmm-gfx's files
+ * (ENOSPC), each file's default context among the contexts and a file
+ * whose default would be the 17th refused, a second file's given back
+ * at its end, PERSISTENCE 1,
+ * PROTECTED_CONTENT, an ENGINES param with extensions, each execbuffer
+ * flag outside the mask, the BSD select among them.  A buffer of the GPU
+ * mapped too (a dma-buf), an empty batch in it run on the render ring,
+ * whose fence its ring's fence thread signals, and a shareable buffer
+ * of one context attached to another.  Its fences signal, and it ends 0
+ * when the VMM hangs up: no call of all that met the list.  A root with
+ * two render nodes it refuses, and an end of the socket that takes
+ * descriptors.
  *
  * In this process, with the same virglrenderer: every i915 context the
  * guest makes is non-persistent, its DRM file's default one too.  The
@@ -168,6 +171,7 @@ static const char *gpath = "nctx";	/* vmm-gfx's -G */
 static uint64_t	seq;
 static uint8_t	*shm;			/* the shared page, mapped */
 static uint32_t	ccmd_seqno;
+static uint32_t	ccmd_ctx = HANDLE;	/* the requests' context */
 
 void
 gfx_log(const char *fmt, ...)
@@ -399,7 +403,7 @@ ccmd_send(void)
 	static uint64_t		fence;
 
 	memset(&m.s, 0, sizeof(m.s));
-	m.s.ctx = HANDLE;
+	m.s.ctx = ccmd_ctx;
 	m.s.total = (uint32_t)clen;
 	m.s.size = (uint32_t)clen;
 	memcpy(m.b, cbuf, clen);
@@ -408,7 +412,7 @@ ccmd_send(void)
 		return (0);
 	/* A fence behind it: the work is read when it signals. */
 	memset(&f, 0, sizeof(f));
-	f.ctx = HANDLE;
+	f.ctx = ccmd_ctx;
 	f.ring = 0;
 	f.fence = ++fence;
 	if (send_msg(VGW_FENCE, &f, sizeof(f)) != 0 ||
@@ -483,11 +487,81 @@ ctx_create(uint64_t param, uint64_t value, uint32_t size,
 	return (rsp(rsp_off));
 }
 
-/* Each guest context's id, kept to destroy. */
+/*
+ * A second DRM file in vmm-gfx: guest context handle, its shared page
+ * blob res made and mapped.  The mapping, or MAP_FAILED.
+ */
+static uint8_t *
+file_open(uint32_t handle, uint32_t res)
+{
+	struct vgw_ctx_create	cc;
+	struct vgw_blob_create	bc;
+	struct vgw_map		m;
+	struct vgw_map_reply	mr;
+	void			*p;
+	int			fd;
+
+	memset(&cc, 0, sizeof(cc));
+	cc.ctx = handle;
+	cc.capset = VGPU_CAPSET_DRM;
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	if (reply_code() != VGPU_RESP_OK_NODATA)
+		return (MAP_FAILED);
+	memset(&bc, 0, sizeof(bc));
+	bc.ctx = handle;
+	bc.res = res;
+	bc.size = SHMEM_SIZE;
+	bc.flags = VGPU_BLOB_FLAG_MAPPABLE;
+	(void)send_msg(VGW_BLOB_CREATE, &bc, sizeof(bc));
+	if (reply_code() != VGPU_RESP_OK_NODATA)
+		return (MAP_FAILED);
+	memset(&m, 0, sizeof(m));
+	m.res = res;
+	m.size = SHMEM_SIZE;
+	(void)send_msg(VGW_MAP, &m, sizeof(m));
+	if (expect(VGW_MAP_REPLY, &mr, sizeof(mr), &fd) != sizeof(mr) ||
+	    fd == -1)
+		return (MAP_FAILED);
+	p = mmap(NULL, SHMEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	(void)close(fd);
+	return (p);
+}
+
+/*
+ * n GEM_CONTEXT_CREATEs in one SUBMIT on the current file: how many were
+ * made and refused (ENOSPC), the id of the last made in *last, and
+ * whether the one after the made ones was refused.  0 when the SUBMIT
+ * did not run.
+ */
+static int
+ctx_creates(int n, uint32_t *made, uint32_t *refused, uint32_t *last)
+{
+	struct drm_i915_gem_context_create	cc;
+	struct simple_rsp			*sr[32];
+	int					i, ok;
+
+	memset(&cc, 0, sizeof(cc));
+	for (i = 0; i < n; i++)
+		sr[i] = simple(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, &cc,
+		    (uint32_t)i * 32);
+	ok = ccmd_send();
+	*made = *refused = 0;
+	for (i = 0; i < n; i++) {
+		if (sr[i]->ret == 0) {
+			(*made)++;
+			memcpy(last, sr[i]->payload, sizeof(*last));
+		} else if (sr[i]->ret == ENOSPC)
+			(*refused)++;
+	}
+	return (ok);
+}
+
 static void
 test_refusals(void)
 {
 	struct drm_i915_gem_context_create	cc;
+	struct vgw_ctx_destroy			xd;
+	struct vgw_ctx_create			xc;
 	struct drm_i915_gem_vm_control		vc;
 	struct drm_i915_gem_context_destroy	cd;
 	struct {
@@ -508,6 +582,8 @@ test_refusals(void)
 	struct ctx_rsp		*cr;
 	uint64_t		 engines = 1;
 	uint32_t		 made = 0, last = 0, refused = 0, bit, n;
+	uint32_t		 a_seqno;
+	uint8_t			*a_shm, *p;
 	int			 i, ok;
 
 	/* The path: the guest's GETPARAM of the chipset. */
@@ -517,23 +593,50 @@ test_refusals(void)
 	    ((uint32_t *)rsp(0))[3] == device_id,
 	    "the guest's GETPARAM: the GPU's own chipset id");
 
-	/* 63 contexts on one file, then ENOSPC. */
-	memset(&cc, 0, sizeof(cc));
-	for (i = 0; i < 64; i++)
-		sr[i] = simple(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, &cc,
-		    (uint32_t)i * 32);
-	ok = ccmd_send();
-	for (i = 0; i < 64; i++) {
-		if (sr[i]->ret == 0) {
-			made++;
-			memcpy(&last, sr[i]->payload, sizeof(last));
-		} else if (sr[i]->ret == ENOSPC)
-			refused++;
+	/*
+	 * 16 contexts in all of vmm-gfx's files, each file's default one
+	 * among them, then ENOSPC: this file's default and 10 more, a
+	 * second file's default and 4, whose 17th is refused; its end gives
+	 * its 5 back, and this file takes 5 more, then its 17th refused
+	 * too.  A third file, whose default would be the 17th, is refused
+	 * whole.
+	 */
+	ok = ctx_creates(10, &made, &refused, &last);
+	CHECK(ok && made == 10 && refused == 0,
+	    "10 i915 contexts on one file, after its default");
+	if ((p = file_open(HANDLE + 2, 9)) == MAP_FAILED) {
+		CHECK(0, "a second file, its shared page mapped");
+		return;
 	}
-	CHECK(ok && made == 63 && refused == 1 && sr[63]->ret == ENOSPC,
-	    "63 i915 contexts on one file, the 64th refused (ENOSPC)");
+	a_shm = shm;
+	a_seqno = ccmd_seqno;
+	shm = p;
+	ccmd_seqno = 0;
+	ccmd_ctx = HANDLE + 2;
+	ok = ctx_creates(8, &made, &refused, &n);
+	CHECK(ok && made == 4 && refused == 4,
+	    "4 more on a second file, after its default: the 17th in all "
+	    "refused (ENOSPC)");
+	memset(&xd, 0, sizeof(xd));
+	xd.ctx = HANDLE + 2;
+	(void)send_msg(VGW_CTX_DESTROY, &xd, sizeof(xd));
+	(void)munmap(shm, SHMEM_SIZE);
+	shm = a_shm;
+	ccmd_seqno = a_seqno;
+	ccmd_ctx = HANDLE;
+	ok = ctx_creates(7, &made, &refused, &last);
+	CHECK(ok && made == 5 && refused == 2,
+	    "the second file's end gives its 5 back, its default among "
+	    "them: 5 more here, the 17th refused");
 	CHECK(last != 0 && last < 64,
 	    "every context id below 64: the ban mask holds it");
+	memset(&xc, 0, sizeof(xc));
+	xc.ctx = HANDLE + 3;
+	xc.capset = VGPU_CAPSET_DRM;
+	(void)send_msg(VGW_CTX_CREATE, &xc, sizeof(xc));
+	CHECK(reply_code() != VGPU_RESP_OK_NODATA,
+	    "a third file at 16 live: refused, its default the 17th");
+	memset(&cc, 0, sizeof(cc));
 	memset(&cd, 0, sizeof(cd));
 	cd.ctx_id = last;
 	sr[0] = simple(DRM_IOCTL_I915_GEM_CONTEXT_DESTROY, &cd, 0);
@@ -541,20 +644,20 @@ test_refusals(void)
 	CHECK(ccmd_send() && sr[0]->ret == 0 && sr[1]->ret == 0,
 	    "one destroyed, one more made");
 
-	/* 63 VMs, then ENOSPC; extensions refused. */
+	/* 16 VMs, then ENOSPC; extensions refused. */
 	memset(&vc, 0, sizeof(vc));
-	for (i = 0; i < 64; i++)
+	for (i = 0; i < 17; i++)
 		sr[i] = simple(DRM_IOCTL_I915_GEM_VM_CREATE, &vc,
 		    (uint32_t)i * 32);
 	ok = ccmd_send();
-	for (i = 0, made = refused = 0; i < 64; i++) {
+	for (i = 0, made = refused = 0; i < 17; i++) {
 		if (sr[i]->ret == 0)
 			made++;
 		else if (sr[i]->ret == ENOSPC)
 			refused++;
 	}
-	CHECK(ok && made == 63 && refused == 1 && sr[63]->ret == ENOSPC,
-	    "63 i915 VMs on one file, the 64th refused (ENOSPC)");
+	CHECK(ok && made == 16 && refused == 1 && sr[16]->ret == ENOSPC,
+	    "16 i915 VMs, the 17th refused (ENOSPC)");
 	vc.extensions = 0x1000;
 	sr[0] = simple(DRM_IOCTL_I915_GEM_VM_CREATE, &vc, 0);
 	n = ccmd_seqno;
@@ -574,12 +677,20 @@ test_refusals(void)
 	cr = ctx_create(I915_CONTEXT_PARAM_PERSISTENCE, 0, 0, NULL, 0);
 	CHECK(ccmd_send() && cr->ret == 0 && cr->ctx_id != 0,
 	    "a context asking PERSISTENCE 0: made");
+	cd.ctx_id = cr->ctx_id;
 	(void)ctx_create(I915_CONTEXT_PARAM_ENGINES, 0, sizeof(engines),
 	    &engines, 0);
 	n = ccmd_seqno;
 	CHECK(!ccmd_send() && ((struct ccmd_shmem *)shm)->seqno == n - 1,
 	    "an ENGINES param with extensions set: refused, nothing done");
 	ccmd_seqno = ((struct ccmd_shmem *)shm)->seqno;
+	/*
+	 * The PERSISTENCE 0 one destroyed: 15 live, so the second file
+	 * below, the shareable buffer's, is made.
+	 */
+	sr[0] = simple(DRM_IOCTL_I915_GEM_CONTEXT_DESTROY, &cd, 0);
+	CHECK(ccmd_send() && sr[0]->ret == 0,
+	    "the PERSISTENCE 0 context destroyed");
 
 	/* Every execbuffer flag outside Mesa's: refused before i915. */
 	for (bit = 0, made = refused = 0; bit < 64; bit++) {
@@ -853,11 +964,14 @@ end:
 	    "its last line: the VMM hung up");
 	CHECK(strstr(log_read(log), "vmm-gfx hwtest: virglrenderer: ") !=
 	    NULL &&
-	    strstr(log_read(log), "i915 context refused: 63 on this file") !=
+	    strstr(log_read(log), "i915 context refused: 16 live") !=
 	    NULL, "virglrenderer's lines under vmm-gfx's prefix, the "
 	    "refusal among them");
-	if (strstr(log_read(log), "i915 context refused: 63") == NULL)
+	if (strstr(log_read(log), "i915 context refused: 16 live") == NULL)
 		printf("%s", log_read(log));
+	CHECK(strstr(log_read(log), "default context refused or left "
+	    "persistent") != NULL,
+	    "the third file refused at its default context, in the log");
 	(void)close(log);
 }
 

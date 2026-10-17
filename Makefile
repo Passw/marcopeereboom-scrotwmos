@@ -273,7 +273,7 @@ kernel-lists:
 # xkb tree ships; mkkeymap links the host's libxkbcommon.  An empty
 # resolv.conf for the dom0's DHCP client to fill.  The compositor's
 # identity, PID 1's mount points, kvm the group /dev/kvm gets; /init the
-# static compositor.  Held to the dom0's two programs (dom0-payload.sh)
+# static compositor.  Held to the dom0's three programs (dom0-payload.sh)
 # as it will be packed.  Remade when the package or the layout changes.
 $(KOUT)/mkkeymap: regress/mkkeymap.c
 	mkdir -p $(@D)
@@ -906,22 +906,22 @@ musl-tree:
 
 # The scrotwmos package, in the local repo $(PKGREPO) (make kernel-host
 # extracts it as the dom0's root): no dependencies.  It carries the static
-# swm-wl and swm-vmm, stripped; the default dom0 config; the bar font,
-# straight from terminus-font's .xbps (all of Terminus' .otb, so bar_font
-# can pick any size), not the package and what it would drag; libinput's
-# device quirks from the prefix (the static build's compiled default is
-# the build tree, not there on the appliance); and the tree a VM's kernel
-# is found and verified in, as the launcher walks up to it from swm-wl
-# (kernel-verify.sh, the marker; kernel.pub; the signed index and the
-# guest-std and netvm blobs), verified here as the launcher will.  Its
-# version is the commit count, so a newer build wins xbps' compare (that is
-# what makes xbps-install -u an update).  The tree is held to the dom0's
-# two programs (dom0-payload.sh) before it is packed, and the repo keeps
-# one scrotwmos.  The blobs it packs are read from the kernel index when
-# the recipe runs, after the kernels it depends on.  It depends on
-# each flavor's index stamp, not the blob: a blob made again here (an
-# input changed since make kernel) is then signed and indexed too, not
-# copied unsigned to fail the verify below.
+# swm-wl, swm-vmm and vmm-gfx, stripped; the default dom0 config; the bar
+# font, straight from terminus-font's .xbps (all of Terminus' .otb, so
+# bar_font can pick any size), not the package and what it would drag;
+# libinput's device quirks from the prefix (the static build's compiled
+# default is the build tree, not there on the appliance); and the tree a
+# VM's kernel is found and verified in, as the launcher walks up to it
+# from swm-wl (kernel-verify.sh, the marker; kernel.pub; the signed index
+# and the guest-std and netvm blobs), verified here as the launcher will.
+# Its version is the commit count, so a newer build wins xbps' compare
+# (that is what makes xbps-install -u an update).  The tree is held to the
+# dom0's three programs (dom0-payload.sh) before it is packed, and the
+# repo keeps one scrotwmos.  The blobs it packs are read from the kernel
+# index when the recipe runs, after the kernels it depends on.  It
+# depends on each flavor's index stamp, not the blob: a blob made again
+# here (an input changed since make kernel) is then signed and indexed
+# too, not copied unsigned to fail the verify below.
 PKGREPO = $(BUILDDIR)/pkg
 PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
@@ -952,9 +952,10 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 	touch $@
 	rm -rf $(FONT_DIR)/root $(FONT_DIR)/pkgs
 
-PKG_DESC = scrotwmos dom0 (fully-static swm-wl and swm-vmm, self-contained)
+PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
+	self-contained)
 
-$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(call KDONE,guest-std) \
+$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
     $(call KDONE,netvm) $(FONT_XBPS) scripts/kernel-verify.sh \
     kernel/keys/kernel.pub scripts/appliance/dom0.conf \
     scripts/appliance/dom0-payload.sh
@@ -967,6 +968,8 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(call KDONE,guest-std) \
 	strip --strip-all $(PKG_KT)/bin/swm-wl
 	install -D -m 0755 $(MUSL_VMM) $(PKG_KT)/bin/swm-vmm
 	strip --strip-all $(PKG_KT)/bin/swm-vmm
+	install -D -m 0755 $(MUSL_GFX) $(PKG_KT)/bin/vmm-gfx
+	strip --strip-all $(PKG_KT)/bin/vmm-gfx
 	install -D -m 0644 scripts/kernel-verify.sh \
 	    $(PKG_KT)/scripts/kernel-verify.sh
 	install -D -m 0644 kernel/keys/kernel.pub \

@@ -38,6 +38,7 @@
 #include "lib/libdigest/sha256.h"
 #include "vmm/vmm_exit.h"
 #include "vmm/vgpu_wire.h"
+#include "vmm/vmm.h"			/* VGPU_HV_SIZE */
 
 #include <dirent.h>
 #include <errno.h>
@@ -6868,7 +6869,8 @@ test_gfx_subset(void)
  * alone, no bus; its uid for each slot 0 to 31, kept below the floor and
  * the trunk's, gid the same, and none for a slot past them; its cgroup
  * under scrotwm-gfx by the VM's name; memory.max the VM's guest RAM, its
- * own or the default; cpu.max and cpu.weight the VM's.  And the VM's
+ * own or the default, and the GPU's region; pids.max GFX_PIDS_MAX;
+ * cpu.max and cpu.weight the VM's.  And the VM's
  * own argv with its socket and end pipe after -G, kept across the exec.
  */
 static void
@@ -6922,13 +6924,15 @@ test_gfx_config(void)
 	    strcmp(session_cgroup_root(SESSION_KIND_VM),
 	    "/sys/fs/cgroup/scrotwm") == 0,
 	    "gfx config: its cgroup scrotwm-gfx/vm1, beside the sessions'");
-	ASSERT(g.cg_mem_max == SESSION_VM_RAM_DEFAULT &&
+	ASSERT(g.cg_mem_max == SESSION_VM_RAM_DEFAULT + VGPU_HV_SIZE &&
 	    g.cg_cpu_max == 250 && g.cg_cpu_weight == 300 &&
-	    g.cg_pids_max == 0, "gfx config: memory.max the default RAM, the "
-	    "VM's cpu.max and cpu.weight");
+	    g.cg_pids_max == GFX_PIDS_MAX, "gfx config: memory.max the default "
+	    "RAM and the GPU's region, pids.max GFX_PIDS_MAX, the VM's cpu.max "
+	    "and cpu.weight");
 	vm.vm_ram = 2ULL << 30;
 	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, err, sizeof(err)) == 0 &&
-	    g.cg_mem_max == 2ULL << 30, "gfx config: memory.max the VM's RAM");
+	    g.cg_mem_max == (2ULL << 30) + VGPU_HV_SIZE,
+	    "gfx config: memory.max the VM's RAM and the GPU's region");
 
 	/* What the validator refuses of a vmm-gfx, and of others. */
 	{
@@ -7057,6 +7061,9 @@ test_gfx_cgroup_unwind(void)
  * the node's own mount nosuid and noexec too.
  * Its environment empty, its uid and gid the slot's, its descriptor
  * limit GFX_NOFILE, nothing open but stdio and -R.
+ * Its cgroup, read from outside: memory.max its 1 GiB and the GPU's
+ * region, memory.oom.group 1, memory.swap.max 0, pids.max GFX_PIDS_MAX;
+ * and its oom_score_adj 1000.
  */
 static void
 test_gfx_jail(void)
@@ -7214,6 +7221,28 @@ test_gfx_jail(void)
 		why = "the render node's mount read-only, nosuid, noexec";
 	else if (strstr(buf, "\nfds 0\n") == NULL)
 		why = "nothing open but stdio and -R";
+	/* Its cgroup's memory and tasks, and its standing in an OOM. */
+	(void)snprintf(want, sizeof(want), "%llu",
+	    (unsigned long long)((1ULL << 30) + VGPU_HV_SIZE));
+	if (why == NULL && (read_cgroup_file(SESSION_CGROUP_GFX_ROOT
+	    "/gfxjail/memory.max", p, sizeof(p)) != 0 || strcmp(p, want) != 0))
+		why = "memory.max its RAM and the GPU's region";
+	else if (why == NULL && (read_cgroup_file(SESSION_CGROUP_GFX_ROOT
+	    "/gfxjail/memory.oom.group", p, sizeof(p)) != 0 ||
+	    strcmp(p, "1") != 0))
+		why = "memory.oom.group 1: the whole group killed";
+	else if (why == NULL && (read_cgroup_file(SESSION_CGROUP_GFX_ROOT
+	    "/gfxjail/memory.swap.max", p, sizeof(p)) != 0 ||
+	    strcmp(p, "0") != 0))
+		why = "memory.swap.max 0";
+	else if (why == NULL && ((snprintf(want, sizeof(want), "%u",
+	    GFX_PIDS_MAX), read_cgroup_file(SESSION_CGROUP_GFX_ROOT
+	    "/gfxjail/pids.max", p, sizeof(p))) != 0 || strcmp(p, want) != 0))
+		why = "pids.max GFX_PIDS_MAX";
+	else if (why == NULL && ((snprintf(want, sizeof(want),
+	    "/proc/%d/oom_score_adj", (int)pid), read_cgroup_file(want, p,
+	    sizeof(p))) != 0 || strcmp(p, "1000") != 0))
+		why = "oom_score_adj 1000: a global OOM takes it first";
 out:
 	if (sv[0] != -1)
 		(void)close(sv[0]);

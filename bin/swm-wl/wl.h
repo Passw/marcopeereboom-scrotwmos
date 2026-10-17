@@ -463,7 +463,7 @@ int		spawn_ws_token(int, char *, size_t);
  * Set when swm-wl is the appliance's PID 1 (main.c).  Its dom0 then
  * execs nothing in its own namespace but swm-vmm, through the monitor,
  * and itself: each fork of a program there is refused, and says so in
- * these words (doc/appliance-os.md, "Two programs, and nothing else").
+ * these words (doc/appliance-os.md, "Three programs, and nothing else").
  */
 extern int	swm_is_pid1;
 #define DOM0_RUNS_NOTHING	"the dom0 runs no program of its own; refused"

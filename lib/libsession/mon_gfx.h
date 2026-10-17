@@ -39,6 +39,13 @@ struct session_config;
  */
 #define MON_GFX_JUDGE_MS	5000
 
+/*
+ * vmm-gfx's tasks, its pids.max: four times the most the measure saw,
+ * 22 on Venus (5 on native context), a multiple of 64 above it
+ * (doc/design-vmm-gfx.md, "Bounds").
+ */
+#define GFX_PIDS_MAX	128
+
 /* One VM's vmm-gfx, in its session's slot. */
 struct mon_gfx {
 	pid_t		pid;		/* vmm-gfx; -1 none, or reaped */
@@ -70,8 +77,9 @@ int	mon_gfx_path(const char *path);
  * The config of the vmm-gfx of VM vm in slot, on socket end fd, into
  * cfg: SESSION_KIND_GFX, -G the VM's path, its uid SESSION_GFX_UID(slot)
  * -- refused when a user or group has it --, memory.max the VM's guest
- * RAM, cpu.max and cpu.weight the VM's own, the render node and sysfs of
- * gpu.  0, or -1 with why in errbuf.
+ * RAM and VGPU_HV_SIZE (refused when the sum overflows), pids.max
+ * GFX_PIDS_MAX, cpu.max and cpu.weight the VM's own, the render node
+ * and sysfs of gpu.  0, or -1 with why in errbuf.
  */
 int	mon_gfx_config(struct session_config *cfg,
 	    const struct session_config *vm, int slot,

@@ -146,7 +146,7 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # the world is not named on the console.)
 #
 # The config asks the dom0 to run a program of its own each way it could,
-# and the dom0 refuses each (doc/appliance-os.md, "Two programs"): at start,
+# and the dom0 refuses each (doc/appliance-os.md, "Three programs"): at start,
 # an autorun, a bar_action and a session with no isolation; once up, the
 # keys spawn a terminal on the host session and open the search menu.
 # The start's refusals and the probe's failed mount raise the guru's band,

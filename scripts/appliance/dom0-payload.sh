@@ -14,28 +14,29 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# dom0-payload.sh -- the dom0 runs two programs, and nothing else lands on
-# it (doc/appliance-os.md, "Two programs, and nothing else").  Sourced by
-# the builds that make what the dom0 runs from: make pkg on the
+# dom0-payload.sh -- the dom0 runs three programs, and nothing else lands
+# on it (doc/appliance-os.md, "Three programs, and nothing else").
+# Sourced by the builds that make what the dom0 runs from: make pkg on the
 # package's tree, make kernel-host on the image's.
 #
 # dom0_payload_why <root> <package|image>: 0 when the tree at root may be
 # the dom0's; otherwise the reason on stdout and 1.  The status is the
 # verdict: a caller runs it as a condition (set -e, which the builds use,
 # does not stop it there) and refuses on 1.  The tree passes when
-# usr/local/bin/swm-wl and usr/local/bin/swm-vmm are regular, executable
-# and fully static ELF; no other file is an ELF or has an execute bit;
-# nothing is setuid or setgid, nor writable by the group or others; a
-# kernel image (PE or bzImage) is only under usr/local/build/kernel/, the
-# guests'; nothing is a device node, FIFO or socket; nothing is a link
-# but, in an image, /init naming usr/local/bin/swm-wl; a package holds
-# only usr and etc at its top, as the image takes it (no INSTALL or
-# REMOVE for xbps to run); and no path holds a newline.  It fails
-# closed: a tool it needs missing, a file it cannot read, a directory it
-# cannot search, and the tree is refused.
+# usr/local/bin/swm-wl, usr/local/bin/swm-vmm and usr/local/bin/vmm-gfx
+# are regular, executable and fully static ELF; no other file is an ELF
+# or has an execute bit; nothing is setuid or setgid, nor writable by the
+# group or others; a kernel image (PE or bzImage) is only under
+# usr/local/build/kernel/, the guests'; nothing is a device node, FIFO
+# or socket; nothing is a link but, in an image, /init naming
+# usr/local/bin/swm-wl; a package holds only usr and etc at its top, as
+# the image takes it (no INSTALL or REMOVE for xbps to run); and no path
+# holds a newline.  It fails closed: a tool it needs missing, a file it
+# cannot read, a directory it cannot search, and the tree is refused.
 
-_dp_two='./usr/local/bin/swm-vmm
-./usr/local/bin/swm-wl'
+_dp_progs='./usr/local/bin/swm-vmm
+./usr/local/bin/swm-wl
+./usr/local/bin/vmm-gfx'
 
 # The first four bytes of file as hex, or nothing.
 _dp_magic() {
@@ -86,8 +87,8 @@ dom0_payload_why() {
 		fi
 	fi
 
-	# The two, there, executable and fully static.
-	for _dp_p in swm-wl swm-vmm; do
+	# The three, there, executable and fully static.
+	for _dp_p in swm-wl swm-vmm vmm-gfx; do
 		_dp_f=$_dp_root/usr/local/bin/$_dp_p
 		if [ -L "$_dp_f" ] || [ ! -f "$_dp_f" ] || [ ! -x "$_dp_f" ]
 		then
@@ -112,9 +113,9 @@ dom0_payload_why() {
 	# What can run: an execute bit anywhere on a file, or an ELF.
 	_dp_x=$(cd "$_dp_root" && find . -type f \( -perm -0100 -o \
 	    -perm -0010 -o -perm -0001 \) -print | LC_ALL=C sort)
-	if [ "$_dp_x" != "$_dp_two" ]; then
-		echo "files with an execute bit beyond the two:" \
-		    $(printf '%s\n' "$_dp_x" | grep -vxF "$_dp_two" || true)
+	if [ "$_dp_x" != "$_dp_progs" ]; then
+		echo "files with an execute bit beyond the three:" \
+		    $(printf '%s\n' "$_dp_x" | grep -vxF "$_dp_progs" || true)
 		return 1
 	fi
 	_dp_elf=$(cd "$_dp_root" && find . -type f -exec sh -c '
@@ -122,9 +123,9 @@ dom0_payload_why() {
 		[ "$(od -An -tx1 -N4 "$f" | tr -d " \n")" = 7f454c46 ] &&
 		    printf "%s\n" "$f"
 	    done; true' _ {} + | LC_ALL=C sort)
-	if [ "$_dp_elf" != "$_dp_two" ]; then
-		echo "ELF files beyond the two:" \
-		    $(printf '%s\n' "$_dp_elf" | grep -vxF "$_dp_two" || true)
+	if [ "$_dp_elf" != "$_dp_progs" ]; then
+		echo "ELF files beyond the three:" \
+		    $(printf '%s\n' "$_dp_elf" | grep -vxF "$_dp_progs" || true)
 		return 1
 	fi
 

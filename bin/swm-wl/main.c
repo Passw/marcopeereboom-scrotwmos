@@ -9510,7 +9510,7 @@ dom0_pid1_bringup(void)
 	/* Pseudo-filesystems.  The kernel mounts no devtmpfs before an
 	 * initramfs /init (CONFIG_DEVTMPFS_MOUNT is for a root disk), so /dev
 	 * is ours to mount.  What the compositor can write is noexec
-	 * (doc/appliance-os.md, "Two programs, and nothing else"). */
+	 * (doc/appliance-os.md, "Three programs, and nothing else"). */
 	if (mount("proc", "/proc", "proc", 0, NULL) != 0)
 		warn("dom0 init: mount /proc");
 	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)

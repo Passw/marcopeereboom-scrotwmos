@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# test_dom0_payload.sh -- the dom0 runs two programs: the check the
+# test_dom0_payload.sh -- the dom0 runs three programs: the check the
 # package and image builds run (scripts/appliance/dom0-payload.sh),
 # rule by rule.  A good package tree and a good image tree pass; each
 # tree that breaks one rule is refused, and the refusal names it.  The
@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/scripts/appliance/dom0-payload.sh"
 
-PLAN=32
+PLAN=33
 PKG=${1:-}
 [ -z "$PKG" ] || [ ! -f "$PKG" ] ||
     PKG="$(cd "$(dirname "$PKG")" && pwd)/$(basename "$PKG")"
@@ -55,6 +55,7 @@ good() {
 	rm -rf "$1"
 	install -D -m 0755 "$WORK/static" "$1/usr/local/bin/swm-wl"
 	install -D -m 0755 "$WORK/static" "$1/usr/local/bin/swm-vmm"
+	install -D -m 0755 "$WORK/static" "$1/usr/local/bin/vmm-gfx"
 	install -D -m 0644 /dev/null "$1/etc/scrotwmos/dom0.conf"
 	mkdir -p "$1/usr/local/scripts" "$1/usr/local/build/kernel"
 	# A script with no execute bit is data: nothing on the dom0 runs it.
@@ -93,7 +94,7 @@ passes() {
 
 T=$WORK/t
 good "$T" package
-passes "a package tree of the two, data and a guest kernel passes" package
+passes "a package tree of the three, data and a guest kernel passes" package
 good "$T" image
 passes "the same tree as an image, with /init, passes" image
 
@@ -103,6 +104,8 @@ good "$T" package; ln -sf ../../../etc/scrotwmos/dom0.conf \
     "$T/usr/local/bin/swm-vmm.l" && rm "$T/usr/local/bin/swm-vmm" &&
     mv "$T/usr/local/bin/swm-vmm.l" "$T/usr/local/bin/swm-vmm"
 refused "swm-vmm a link" package 'swm-vmm is not there'
+good "$T" package; rm "$T/usr/local/bin/vmm-gfx"
+refused "vmm-gfx missing" package 'vmm-gfx is not there'
 good "$T" package; install -m 0755 "$WORK/dynamic" "$T/usr/local/bin/swm-wl"
 refused "a dynamic swm-wl" package 'swm-wl is not fully static'
 good "$T" package; install -m 0755 /dev/null "$T/usr/local/bin/swm-wl"
@@ -150,9 +153,8 @@ refused "a bzImage header (HdrS at 0x202) alone" package \
     'kernel image outside.*bz'
 
 # A name with a newline: a directory "swm-vmm<newline>." holding a
-# program whose path spells both of the two's, so the execute-bit list
-# matches theirs line for line; with the real two there as well, only
-# the newline rule tells them apart.
+# program whose path spells two of the three's: the newline rule refuses
+# it before any list is read.
 good "$T" package
 install -D -m 0755 "$WORK/dynamic" "$T/usr/local/bin/swm-vmm
 ./usr/local/bin/swm-wl" || fail "the newline fixture could not be made"
@@ -207,9 +209,9 @@ fi
 # A package older than the sources it is built from proves old code.
 _stale=""
 [ -z "$PKG" ] || [ ! -f "$PKG" ] ||
-    _stale=$(cd "$ROOT" && find bin/swm-wl lib vmm scripts/appliance \
-	-type f \( -name '*.[ch]' -o -name Makefile -o -name '*.sh' \) \
-	-newer "$PKG" | head -1)
+    _stale=$(cd "$ROOT" && find bin/swm-wl bin/vmm-gfx lib vmm \
+	scripts/appliance -type f \( -name '*.[ch]' -o -name Makefile -o \
+	-name '*.sh' \) -newer "$PKG" | head -1)
 if [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
 	skip_note "no built package given (make pkg)" 1
 elif ! command -v zstd > /dev/null 2>&1; then
