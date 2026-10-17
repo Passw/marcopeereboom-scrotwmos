@@ -40,6 +40,12 @@
 #define VN_ENUM_DEVICES		2	/* vkEnumeratePhysicalDevices */
 #define VN_CREATE_DEVICE	11
 #define VN_DESTROY_DEVICE	12
+#define VN_CREATE_SHADER_MODULE	59
+#define VN_DESTROY_SHADER_MODULE 60
+#define VN_CREATE_COMPUTE_PIPELINES 66
+#define VN_DESTROY_PIPELINE	67
+#define VN_CREATE_PIPELINE_LAYOUT 68
+#define VN_DESTROY_PIPELINE_LAYOUT 69
 #define VN_SET_REPLY_STREAM	178	/* vkSetReplyCommandStreamMESA */
 #define VN_CREATE_RING		188	/* vkCreateRingMESA */
 #define VN_DESTROY_RING		189	/* vkDestroyRingMESA */
@@ -50,6 +56,10 @@
 #define VN_INSTANCE_INFO	1
 #define VN_QUEUE_INFO		2
 #define VN_DEVICE_INFO		3
+#define VN_SHADER_MODULE_INFO	16
+#define VN_SHADER_STAGE_INFO	18
+#define VN_COMPUTE_PIPELINE_INFO 29
+#define VN_PIPELINE_LAYOUT_INFO	30
 #define VN_RING_CREATE_INFO	1000384000
 
 #define VN_API_1_1		((1U << 22) | (1U << 12))
@@ -208,6 +218,90 @@ vn_destroy_device(struct vn_cs *cs, uint64_t dev)
 {
 	vn_cmd(cs, VN_DESTROY_DEVICE, 0);
 	vn_u64(cs, dev);
+	vn_u64(cs, 0);			/* no pAllocator */
+}
+
+/* vkCreateShaderModule on device dev of n words of SPIR-V, its id mod. */
+static inline void
+vn_create_shader_module(struct vn_cs *cs, uint64_t dev, uint64_t mod,
+    const uint32_t *code, size_t n)
+{
+	size_t	i;
+
+	vn_cmd(cs, VN_CREATE_SHADER_MODULE, 0);
+	vn_u64(cs, dev);
+	vn_u64(cs, 1);			/* pCreateInfo */
+	vn_u32(cs, VN_SHADER_MODULE_INFO);
+	vn_u64(cs, 0);			/* no pNext */
+	vn_u32(cs, 0);			/* flags */
+	vn_u64(cs, n * 4);		/* codeSize, in bytes */
+	vn_u64(cs, n);			/* pCode, in words */
+	for (i = 0; i < n; i++)
+		vn_u32(cs, code[i]);
+	vn_u64(cs, 0);			/* no pAllocator */
+	vn_u64(cs, 1);			/* pShaderModule */
+	vn_u64(cs, mod);
+}
+
+/* vkCreatePipelineLayout on device dev, of no set or range, its id pl. */
+static inline void
+vn_create_pipeline_layout(struct vn_cs *cs, uint64_t dev, uint64_t pl)
+{
+	vn_cmd(cs, VN_CREATE_PIPELINE_LAYOUT, 0);
+	vn_u64(cs, dev);
+	vn_u64(cs, 1);			/* pCreateInfo */
+	vn_u32(cs, VN_PIPELINE_LAYOUT_INFO);
+	vn_u64(cs, 0);			/* no pNext */
+	vn_u32(cs, 0);			/* flags */
+	vn_u32(cs, 0);			/* no set layout */
+	vn_u64(cs, 0);
+	vn_u32(cs, 0);			/* no push constant range */
+	vn_u64(cs, 0);
+	vn_u64(cs, 0);			/* no pAllocator */
+	vn_u64(cs, 1);			/* pPipelineLayout */
+	vn_u64(cs, pl);
+}
+
+/*
+ * vkCreateComputePipelines on device dev, no cache: one, module mod's
+ * "main" in layout pl, its id pipe; replied.
+ */
+static inline void
+vn_create_compute_pipeline(struct vn_cs *cs, uint64_t dev, uint64_t pl,
+    uint64_t mod, uint64_t pipe)
+{
+	vn_cmd(cs, VN_CREATE_COMPUTE_PIPELINES, VN_REPLY);
+	vn_u64(cs, dev);
+	vn_u64(cs, 0);			/* no pipelineCache */
+	vn_u32(cs, 1);			/* createInfoCount */
+	vn_u64(cs, 1);			/* pCreateInfos, one */
+	vn_u32(cs, VN_COMPUTE_PIPELINE_INFO);
+	vn_u64(cs, 0);			/* no pNext */
+	vn_u32(cs, 0);			/* flags */
+	vn_u32(cs, VN_SHADER_STAGE_INFO);
+	vn_u64(cs, 0);			/* no pNext */
+	vn_u32(cs, 0);			/* flags */
+	vn_u32(cs, 0x20);		/* VK_SHADER_STAGE_COMPUTE_BIT */
+	vn_u64(cs, mod);
+	vn_u64(cs, 5);			/* pName: "main", its NUL, padded */
+	vn_u32(cs, 'm' | 'a' << 8 | 'i' << 16 | (uint32_t)'n' << 24);
+	vn_u32(cs, 0);
+	vn_u64(cs, 0);			/* no pSpecializationInfo */
+	vn_u64(cs, pl);
+	vn_u64(cs, 0);			/* no basePipelineHandle */
+	vn_u32(cs, (uint32_t)-1);	/* basePipelineIndex */
+	vn_u64(cs, 0);			/* no pAllocator */
+	vn_u64(cs, 1);			/* pPipelines, one */
+	vn_u64(cs, pipe);
+}
+
+/* A device's object destroyed: a pipeline, its layout, a module. */
+static inline void
+vn_destroy_object(struct vn_cs *cs, uint32_t type, uint64_t dev, uint64_t obj)
+{
+	vn_cmd(cs, type, 0);
+	vn_u64(cs, dev);
+	vn_u64(cs, obj);
 	vn_u64(cs, 0);			/* no pAllocator */
 }
 

@@ -206,14 +206,14 @@ static const struct seccomp_rule nctx_rules[] = {
 /*
  * Venus's: anv's, as vkr drives it for the guest.  Its census: the real
  * vmm-gfx on Venus under regress/test_vgfx_hw (vkr's contexts, a ring
- * and its thread, the blob imported, an instance and a device made
- * through vkr) and anv in a process of its own under this list there
- * (an instance, a device and its queue, memory mapped and exported, a
- * submit and its fence), each in a root as the monitor's (a uid not 0,
- * no /proc), traced with strace on Intel Rocket Lake; then each line
- * read at its caller in anv.  What a
- * guest's own Vulkan work adds beyond that is anv's synchronization,
- * listed from the source (Mesa's vk_drm_syncobj.c, anv's i915 backend).
+ * and its thread, the blob imported, an instance, a device and a compute
+ * pipeline made through vkr) and anv in a process of its own under
+ * this list there (an instance, a device and its queue, memory mapped
+ * and exported, a submit and its fence), each in a root as the
+ * monitor's (a uid not 0, no /proc), traced with strace on Intel Rocket
+ * Lake; then each line read at its caller in anv.  What a guest's own
+ * Vulkan work adds beyond that is anv's synchronization, listed from
+ * the source (Mesa's vk_drm_syncobj.c, anv's i915 backend).
  */
 static const struct seccomp_rule venus_rules[] = {
 	/*
@@ -268,6 +268,19 @@ static const struct seccomp_rule venus_rules[] = {
 	SECCOMP_ALLOW(SYS_gettid),
 	SECCOMP_ALLOW_ARG(SYS_setpriority, 0, PRIO_PROCESS),
 	SECCOMP_ALLOW_ARG(SYS_sched_setscheduler, 1, SCHED_BATCH),
+	/*
+	 * Mesa's CPU caps, detected once in a process at the first
+	 * util_get_cpu_caps: a guest's first shader compile, on a ring's
+	 * thread (src/util/u_cpu_detect.c:795, _util_cpu_detect_once):
+	 * sched_getaffinity of getpid's pid, then musl's sysconf of the CPU
+	 * counts, sched_getaffinity of pid 0.  The filter compares with
+	 * constants alone; vmm-gfx's own pid is one, added at the install
+	 * (gfx_seccomp_install).  The Zen topology probe there, which sets
+	 * the affinity, runs on an AMD CPU alone: vmm-gfx takes an Intel GPU
+	 * without LMEM, in an Intel CPU.
+	 */
+	SECCOMP_ALLOW(SYS_getpid),
+	SECCOMP_ALLOW_ARG(SYS_sched_getaffinity, 0, 0),
 
 	/* The DRM file: its version and caps, its buffers closed, PRIME. */
 	GFX_IOCTL(DRM_IOCTL_VERSION),
@@ -323,14 +336,15 @@ static const struct seccomp_rule venus_rules[] = {
 _Static_assert(sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
     sizeof(nctx_rules) / sizeof(nctx_rules[0]) <= SECCOMP_MAX_RULES &&
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
-    sizeof(venus_rules) / sizeof(venus_rules[0]) <= SECCOMP_MAX_RULES,
+    sizeof(venus_rules) / sizeof(venus_rules[0]) + 1 <= SECCOMP_MAX_RULES,
     "vmm-gfx's rules exceed SECCOMP_MAX_RULES");
 
 int
 gfx_seccomp_install(uint32_t capset)
 {
-	struct seccomp_rule	rules[NGFX_RULES + (NNCTX_RULES > NVENUS_RULES ?
-				    NNCTX_RULES : NVENUS_RULES)];
+	struct seccomp_rule	rules[NGFX_RULES +
+				    (NNCTX_RULES > NVENUS_RULES + 1 ?
+				    NNCTX_RULES : NVENUS_RULES + 1)];
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NGFX_RULES;
 
@@ -346,6 +360,9 @@ gfx_seccomp_install(uint32_t capset)
 	} else if (capset == VGPU_CAPSET_VENUS) {
 		memcpy(rules + n, venus_rules, sizeof(venus_rules));
 		n += NVENUS_RULES;
+		/* sched_getaffinity of its own pid (venus_rules). */
+		rules[n++] = (struct seccomp_rule)SECCOMP_ALLOW_ARG(
+		    SYS_sched_getaffinity, 0, (uint64_t)getpid());
 	} else {
 		gfx_log("seccomp: no list for capset %u", capset);
 		return (-1);

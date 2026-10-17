@@ -923,6 +923,50 @@ test_end_rights(const char *bin)
 /* Venus's commands to vkr (vn_cs.h), put together here. */
 static struct vn_cs	vn;
 
+/*
+ * A compute shader whose compile asks Mesa's CPU caps, as a guest's first
+ * pipeline does: the caps are detected once a process, at the first
+ * util_get_cpu_caps (src/util/u_cpu_detect.c:795 in Mesa 26.2.3), with
+ * getpid and sched_getaffinity.  A zink guest's first comes from a
+ * fragment shader's compile in anv on Intel Rocket Lake (brw_compile_fs,
+ * brw_opt_combine_constants: a float immediate tried as a half float,
+ * _mesa_float_to_half, util/half_float.h:65), which Gfx 12.5 never
+ * tries; this one is a spec constant of QuantizeToF16 on 1.0, which
+ * spirv_to_nir folds with the same _mesa_float_to_half on every Intel
+ * GPU (src/compiler/spirv/spirv_to_nir.c:3090, nir_opcodes.py's
+ * fquantize2f16).  SPIR-V 1.0:
+ *
+ *	OpCapability Shader
+ *	OpMemoryModel Logical GLSL450
+ *	OpEntryPoint GLCompute %6 "main"
+ *	OpExecutionMode %6 LocalSize 1 1 1
+ *	%1 = OpTypeVoid
+ *	%2 = OpTypeFunction %1
+ *	%3 = OpTypeFloat 32
+ *	%4 = OpConstant %3 1.0
+ *	%5 = OpSpecConstantOp %3 QuantizeToF16 %4
+ *	%6 = OpFunction %1 None %2
+ *	%7 = OpLabel
+ *	OpReturn
+ *	OpFunctionEnd
+ */
+static const uint32_t	vn_cs_spirv[] = {
+	0x07230203, 0x00010000, 0, 8, 0,
+	0x00020011, 1,
+	0x0003000e, 0, 1,
+	0x0005000f, 5, 6, 0x6e69616d, 0,
+	0x00060010, 6, 17, 1, 1, 1,
+	0x00020013, 1,
+	0x00030021, 2, 1,
+	0x00030016, 3, 32,
+	0x0004002b, 3, 4, 0x3f800000,
+	0x00050034, 3, 5, 116, 4,
+	0x00050036, 1, 6, 0, 2,
+	0x000200f8, 7,
+	0x000100fd,
+	0x00010038,
+};
+
 /* What was built, one SUBMIT on ctx; vn emptied. */
 static void
 vn_submit(uint32_t ctx)
@@ -964,8 +1008,10 @@ device_fence(uint64_t id)
  * thread made, named, spinning, sleeping and idle -- the blob imported
  * into a second context and used there, a fence on the CPU ring, and
  * MAP of the blob.  Then anv as vkr drives it for the guest: an
- * instance, its device enumerated, a device made with its queue, both
- * destroyed, their replies in a second blob, read through its MAP.  A
+ * instance, its device enumerated, a device made with its queue, a
+ * compute pipeline of vn_cs_spirv (its compile asks Mesa's CPU caps,
+ * as a guest's first pipeline does), each destroyed, their replies in
+ * a second blob, read through its MAP.  A
  * command naming a blob the context lacks fails in vkr and is counted,
  * which proves vkr decoded the ones before it.
  */
@@ -991,8 +1037,8 @@ test_venus(const char *bin)
 	char			 path[64], line[256];
 	FILE			*sf;
 	uint8_t			*rp;
-	uint32_t		 vram = 1, rv[4];
-	uint64_t		 rid[3];
+	uint32_t		 vram = 1, rv[5];
+	uint64_t		 rid[4];
 	uint64_t		 t0;
 	ssize_t			 n;
 	pid_t			 pid;
@@ -1084,6 +1130,14 @@ test_venus(const char *bin)
 	vn_create_instance(&vn, 0x100);
 	vn_enum_devices(&vn, 0x100, 0x101);
 	vn_create_device(&vn, 0x101, 0x102);
+	vn_submit(HANDLE);
+	vn_create_shader_module(&vn, 0x102, 0x103, vn_cs_spirv,
+	    sizeof(vn_cs_spirv) / sizeof(vn_cs_spirv[0]));
+	vn_create_pipeline_layout(&vn, 0x102, 0x104);
+	vn_create_compute_pipeline(&vn, 0x102, 0x104, 0x103, 0x105);
+	vn_destroy_object(&vn, VN_DESTROY_PIPELINE, 0x102, 0x105);
+	vn_destroy_object(&vn, VN_DESTROY_PIPELINE_LAYOUT, 0x102, 0x104);
+	vn_destroy_object(&vn, VN_DESTROY_SHADER_MODULE, 0x102, 0x103);
 	vn_destroy_device(&vn, 0x102);
 	vn_destroy_instance(&vn, 0x100);
 	vn_submit(HANDLE);
@@ -1121,7 +1175,8 @@ test_venus(const char *bin)
 	/*
 	 * The replies: vkCreateInstance's (its type, result, the id behind a
 	 * pointer), vkEnumeratePhysicalDevices's (with the count and the
-	 * array of one) and vkCreateDevice's, one after another.
+	 * array of one), vkCreateDevice's and vkCreateComputePipelines's (an
+	 * array of one), one after another.
 	 */
 	m.res = 2;
 	(void)send_msg(VGW_MAP, &m, sizeof(m));
@@ -1139,6 +1194,8 @@ test_venus(const char *bin)
 		memcpy(&rid[1], rp + 24 + 28, 8);
 		memcpy(&rv[2], rp + 60 + 4, 4);
 		memcpy(&rid[2], rp + 60 + 16, 8);
+		memcpy(&rv[4], rp + 84 + 4, 4);
+		memcpy(&rid[3], rp + 84 + 16, 8);
 		(void)munmap(rp, SHMEM_SIZE);
 	}
 	if (fd != -1)
@@ -1148,7 +1205,10 @@ test_venus(const char *bin)
 	CHECK(rv[1] == 0 && rv[3] == 1 && rid[1] == 0x101,
 	    "vkEnumeratePhysicalDevices: VK_SUCCESS, one device, the node's");
 	CHECK(rv[2] == 0 && rid[2] == 0x102,
-	    "vkCreateDevice with a queue: VK_SUCCESS; then both destroyed");
+	    "vkCreateDevice with a queue: VK_SUCCESS");
+	CHECK(rv[4] == 0 && rid[3] == 0x105,
+	    "vkCreateComputePipelines: VK_SUCCESS, its shader compiled under "
+	    "the list, Mesa's CPU caps detected; then each object destroyed");
 
 	cr.ctx = HANDLE + 1;
 	cr.attach = 0;
