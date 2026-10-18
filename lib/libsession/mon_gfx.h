@@ -53,6 +53,7 @@ struct mon_gfx {
 	int		killed;		/* the monitor killed it */
 	int		woke;		/* the end pipe had its event */
 	int		gone;		/* reaped, not yet judged */
+	int		cg;		/* its cgroup, still to remove */
 	uint64_t	gone_ms;	/* when, the monitor's clock */
 };
 
@@ -134,6 +135,15 @@ uint32_t	mon_gfx_judge(struct mon_gfx *g, int vm_active,
 
 /* Whether vmm-gfx is still to reap.  1 or 0. */
 int	mon_gfx_busy(const struct mon_gfx *g);
+
+/*
+ * Whether vmm-gfx's cgroup goes now, said once: vmm-gfx was launched and
+ * is reaped, and its VMM is no longer active (vm_active 0).  The blobs
+ * the VMM still maps after vmm-gfx's end stay charged to that cgroup, in
+ * its memory.current and under its memory.max, until the VMM's reap
+ * (doc/design-vmm-gfx.md, "When vmm-gfx ends").  1 or 0.
+ */
+int	mon_gfx_cgroup_ends(struct mon_gfx *g, int vm_active);
 
 /*
  * Whether a slot holds its own -- its name, which vmm-gfx's cgroup is

@@ -1690,7 +1690,8 @@ bus_fchan_close(struct bus_session *bs)
 /*
  * vmm-gfx's end, the channel's hang-up (decision 11): the VM's frames come
  * by the pixel window, if at all (n 0), and its shown buffer stays, its
- * last good frame, which nothing writes now.  No refusal: the monitor's
+ * last good frame: the GPU writes it no more, but the guest's CPU still
+ * can, which changes only its own picture.  No refusal: the monitor's
  * ALERT_GPU_LOST says what happened.
  */
 static void

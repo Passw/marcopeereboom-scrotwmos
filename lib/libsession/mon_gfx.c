@@ -26,7 +26,8 @@
  * here is close-on-exec.  The end (decisions 7, 12): any event on the
  * pipe kills vmm-gfx; a vmm-gfx that ends while its VM runs takes the
  * VM's GPU, and the user is told once.  It is never started again for
- * that VM.
+ * that VM.  Its cgroup goes at the later of the two reaps, vmm-gfx's and
+ * the VMM's: the VMM's mappings keep its blobs, charged to it, until then.
  */
 
 #ifndef _GNU_SOURCE
@@ -179,6 +180,7 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 			else {
 				g->pid = gpid;
 				g->killed = g->woke = g->gone = 0;
+				g->cg = 1;
 				g->end = ep[0];
 			}
 		}
@@ -268,6 +270,15 @@ int
 mon_gfx_busy(const struct mon_gfx *g)
 {
 	return (g->pid > 0);
+}
+
+int
+mon_gfx_cgroup_ends(struct mon_gfx *g, int vm_active)
+{
+	if (!g->cg || vm_active || mon_gfx_busy(g))
+		return (0);
+	g->cg = 0;
+	return (1);
 }
 
 int

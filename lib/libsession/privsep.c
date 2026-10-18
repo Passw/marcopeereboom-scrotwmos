@@ -817,6 +817,19 @@ monitor_store_stamp(void)
 	(void)close(fd);
 }
 
+/*
+ * vmm-gfx's cgroup, once vmm-gfx and its VMM are both reaped: the blobs
+ * the VMM still maps stay charged to it until then.  Its removal is
+ * tried once, so one that fails is said.
+ */
+static void
+monitor_gfx_cgroup_ends(struct monitor_session *ms)
+{
+	if (mon_gfx_cgroup_ends(&ms->gfx, ms->active) &&
+	    session_gfx_cleanup(ms->name) != 0)
+		warnx("vmm-gfx %s: its cgroup stays", ms->name);
+}
+
 static void
 monitor_session_release(struct monitor_session *ms)
 {
@@ -2990,7 +3003,11 @@ reap_sessions(void)
 			monitor_held_free_all();
 			continue;	/* the tick starts the next */
 		}
-		/* A VM's vmm-gfx: its cgroup goes; judged after the pass. */
+		/*
+		 * A VM's vmm-gfx, judged after the pass.  Its cgroup goes only
+		 * once its VMM is reaped too: the blobs the VMM still maps stay
+		 * charged to it until then.
+		 */
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 			if (mon_gfx_reaped(&msessions[i].gfx, pid,
 			    (uint64_t)monitor_now_ms()))
@@ -3002,7 +3019,7 @@ reap_sessions(void)
 			else
 				warnx("vmm-gfx %s: exited %d",
 				    msessions[i].name, WEXITSTATUS(status));
-			(void)session_gfx_cleanup(msessions[i].name);
+			monitor_gfx_cgroup_ends(&msessions[i]);
 			continue;
 		}
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
@@ -3024,8 +3041,12 @@ reap_sessions(void)
 				monitor_session_release(&msessions[i]);
 				(void)session_cleanup(msessions[i].name);
 				msessions[i].active = 0;
-				/* Its vmm-gfx goes with it, unjudged. */
+				/*
+				 * Its vmm-gfx goes with it, unjudged; its
+				 * cgroup now, if vmm-gfx was reaped first.
+				 */
 				mon_gfx_kill(&msessions[i].gfx);
+				monitor_gfx_cgroup_ends(&msessions[i]);
 				break;
 			}
 		}
@@ -3070,7 +3091,6 @@ kill_all_sessions(void)
 			(void)session_kill(pid, 0, 5000, NULL);
 			(void)mon_gfx_reaped(&msessions[i].gfx, pid, 0);
 			(void)mon_gfx_judge(&msessions[i].gfx, 0, 0);
-			(void)session_gfx_cleanup(msessions[i].name);
 		}
 		if (msessions[i].active) {
 			(void)session_kill(msessions[i].child_pid, 0, 5000,
@@ -3083,6 +3103,8 @@ kill_all_sessions(void)
 			(void)session_cleanup(msessions[i].name);
 			msessions[i].active = 0;
 		}
+		/* vmm-gfx's cgroup once both are reaped. */
+		monitor_gfx_cgroup_ends(&msessions[i]);
 	}
 }
 
@@ -4283,8 +4305,12 @@ handle_destroy(int ctl_fd)
 	monitor_session_release(ms);
 	(void)session_cleanup(ms->name);
 	ms->active = 0;
-	/* Its vmm-gfx goes with it; the reap frees the slot. */
+	/*
+	 * Its vmm-gfx goes with it; the reap frees the slot.  Its cgroup now,
+	 * if vmm-gfx was reaped first; else at that reap.
+	 */
 	mon_gfx_kill(&ms->gfx);
+	monitor_gfx_cgroup_ends(ms);
 
 	/* Send success. */
 	memset(&resp, 0, sizeof(resp));

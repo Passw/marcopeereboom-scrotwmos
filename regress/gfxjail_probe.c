@@ -22,13 +22,18 @@
  * what it is: its environment's size, uid and gid, its groups, its
  * descriptor limits, whether / and /sys take a write, whether the render
  * node's mount is read-only, nosuid and noexec, whether -F is open, and
- * any descriptor but stdio, -R and -F; then "end".  Static: its root has
- * no loader.
+ * any descriptor but stdio, -R and -F; then "end".  Then it waits on -R
+ * until it hangs up.  Asked "m" there, it gives a blob as vmm-gfx's
+ * MAP_REPLY does: a memfd of PROBE_BLOB bytes, every page written, so
+ * charged to its cgroup, sent with SCM_RIGHTS and closed (test_session's
+ * gfx_cgroup_kept).  Static: its root has no loader.
  */
 
 #define _GNU_SOURCE	/* ST_NOEXEC */
 
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -42,6 +47,9 @@
 #include <unistd.h>
 
 extern char	**environ;
+
+/* A blob's size; gfx_cgroup_kept's fake VMM reads it off the memfd. */
+#define PROBE_BLOB	(16 << 20)
 
 static FILE	*out;
 
@@ -79,6 +87,46 @@ walk(const char *dir)
 	(void)closedir(d);
 }
 
+/* A blob, every page written, sent on r once; then closed. */
+static void
+blob(int r)
+{
+	struct msghdr	 msg;
+	struct iovec	 iov;
+	struct cmsghdr	*cm;
+	union {
+		struct cmsghdr	hdr;
+		char		buf[CMSG_SPACE(sizeof(int))];
+	}		 c;
+	char		*p, b = 'm';
+	int		 fd;
+
+	if ((fd = memfd_create("blob", MFD_CLOEXEC)) < 0)
+		return;
+	if (ftruncate(fd, PROBE_BLOB) != 0 || (p = mmap(NULL, PROBE_BLOB,
+	    PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) {
+		(void)close(fd);
+		return;
+	}
+	memset(p, 0xa5, PROBE_BLOB);
+	(void)munmap(p, PROBE_BLOB);
+	memset(&msg, 0, sizeof(msg));
+	memset(&c, 0, sizeof(c));
+	iov.iov_base = &b;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = c.buf;
+	msg.msg_controllen = sizeof(c.buf);
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cm), &fd, sizeof(int));
+	(void)sendmsg(r, &msg, MSG_NOSIGNAL);
+	(void)close(fd);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -88,6 +136,7 @@ main(int argc, char *argv[])
 	DIR		*d;
 	gid_t		gs[16];
 	char		p[PATH_MAX];
+	char		c;
 	int		ch, fd, r = -1, f = -1, n, i, open_fds = 0;
 
 	while ((ch = getopt(argc, argv, "F:G:R:n:")) != -1)
@@ -95,7 +144,7 @@ main(int argc, char *argv[])
 			r = atoi(optarg);
 		else if (ch == 'F')
 			f = atoi(optarg);
-	if (r < 3 || (out = fdopen(r, "w")) == NULL)
+	if (r < 3 || (out = fdopen(dup(r), "w")) == NULL)
 		return (1);
 	walk("/");
 	for (n = 0; environ[n] != NULL; n++)
@@ -132,9 +181,15 @@ main(int argc, char *argv[])
 	fprintf(out, "rofs node %d\n", n);
 	fprintf(out, "frame %d\n", f >= 3 && fcntl(f, F_GETFD) != -1);
 	for (fd = 3; fd < 1024; fd++)
-		if (fd != r && fd != f && fcntl(fd, F_GETFD) != -1)
+		if (fd != r && fd != f && fd != fileno(out) &&
+		    fcntl(fd, F_GETFD) != -1)
 			open_fds++;
 	fprintf(out, "fds %d\n", open_fds);
 	fprintf(out, "end\n");
-	return (fclose(out) == 0 ? 0 : 1);
+	if (fclose(out) != 0)
+		return (1);
+	while (read(r, &c, 1) == 1)
+		if (c == 'm')
+			blob(r);
+	return (0);
 }

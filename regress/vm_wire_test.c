@@ -50,6 +50,9 @@
  *                           "spawn cmd" as a SPAWN; the bus is read
  *                           as dom0 reads it, and the frames in the
  *                           pixel window said (hold_session).
+ *                           With -k, let go, the VMM is killed as
+ *                           -k says: its mappings live (test_vm_gpu.sh
+ *                           leg 13).
  *   vm_wire_test -B n       swm-vmm -T on the netvm blob, spoken to
  *                           as its compositor: n rounds of NET_PORT_ADD
  *                           and NET_PORT_DEL of tag 1, the DEL timed to
@@ -943,7 +946,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-W | -G path -R fd] [-k | -H] "
+			    "-s [-W | -G path -R fd] [-k] [-H] "
 			    "[-K kernel [-I initrd]] | "
 			    "-B n | -0 fds cmd ... | -P vmm-args ...");
 		}
@@ -960,6 +963,6 @@ main(int argc, char **argv)
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "
-	    "-s [-W | -G path -R fd] [-k | -H] [-K kernel [-I initrd]] | "
+	    "-s [-W | -G path -R fd] [-k] [-H] [-K kernel [-I initrd]] | "
 	    "-B n | -0 fds cmd ... | -P vmm-args ...");
 }

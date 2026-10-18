@@ -1,3 +1,10 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
 #
 # THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
 # WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
@@ -124,22 +131,36 @@
 #      told it so; the last frame kept, the window holding the client's
 #      color as dom0 lets go; and the compositor still answers SHUTDOWN,
 #      the guest powering off, never rebooting.  Else said and skipped,
-#      as 7.
+#      as 7.  vmm-gfx's memory, as the monitor's cgroup for it counts it
+#      (doc/design-vmm-gfx.md, "When vmm-gfx ends"): vmm-gfx in a cgroup
+#      of its own under scrotwm-gfx, made with sudo as the monitor makes
+#      one; its shmem (memory.stat), the GEM objects' pages, read just
+#      before the kill and again once vmm-gfx is gone: still counted, the
+#      blobs the VMM maps, and no more than before; and once the VMM has
+#      exited, under 1 MiB: its exit dropped the mappings, the GEM
+#      objects freed.  Without sudo, said and skipped.
 #  12. The same on -G venus: zink's GL_RENDERER, "zink Vulkan" and the
 #      Venus driver's device name of the host's GPU, "Virtio-GPU Venus
 #      (Intel(R) ..." (on one, "(Intel(R) Graphics (RKL GT1))"); the
 #      Venus driver's lost line.
+#  13. The VMM killed with its mappings live, vmm-gfx alive, on -G nctx
+#      and -G venus: the session of 11 and its client, vmm-gfx in its
+#      cgroup, its shmem counted while the client draws; then, let go,
+#      vm_wire_test kills the VMM (-k): vmm-gfx ends on the hang-up, and
+#      its cgroup's shmem falls under 1 MiB: the process's exit dropped
+#      every mapping, and the GEM objects are freed.  Without sudo, said
+#      and skipped.
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
-# needs qemu-system-x86_64 and skips its 4 asserts without it; 7, 8, 11
-# and 12 need vmm-gfx (make musl-dom0), an Intel display GPU on i915, and
-# unshare.
+# needs qemu-system-x86_64 and skips its 4 asserts without it; 7, 8, 11,
+# 12 and 13 need vmm-gfx (make musl-dom0), an Intel display GPU on i915,
+# and unshare; the cgroup's asserts of 11, 12 and 13 need sudo.
 #
 # usage: test_vm_gpu.sh [vmm-gfx]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=119
+PLAN=131
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -172,7 +193,79 @@ BLOBFILE="$ROOT/build/kernel/$BLOB"
     skip "the blob is older than kernel/guest-std.fragment (make kernel)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmgpu.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+
+# vmm-gfx's memory as the monitor's cgroup for it counts it (11, 12 and
+# 13): a group of its own under scrotwm-gfx, vmgpu-<this pid>-<name>,
+# made with sudo as the monitor makes one, and removed by this test.
+# Without sudo, or with no such parent counting memory, CG is empty.
+CGR=/sys/fs/cgroup/scrotwm-gfx
+CG=
+sudo -n true 2> /dev/null && [ -d "$CGR" ] &&
+    grep -qw memory "$CGR/cgroup.subtree_control" 2> /dev/null &&
+    CG=$CGR/vmgpu-$$
+cg_rm() {
+	[ -n "$CG" ] || return 0
+	for _d in "$CG"-*; do
+		[ -d "$_d" ] && sudo -n rmdir "$_d"
+	done
+	return 0
+}
+trap 'rm -rf "$WORK"; cg_rm' EXIT
+
+# cg_gfx <name> <script>: the command that runs vmm-gfx's script in group
+# CG-<name>, made new: the shell moved in first, then it execs the
+# script in its own user and mount namespace, as the jail does.  With no
+# CG, the script in that namespace alone.
+cg_gfx() {
+	if [ -z "$CG" ]; then
+		echo "unshare -Urm sh $2"
+		return
+	fi
+	sudo -n rmdir "$CG-$1" 2> /dev/null
+	sudo -n mkdir "$CG-$1"
+	{
+		echo "sudo -n sh -c \"echo \$\$ > $CG-$1/cgroup.procs\" ||"
+		echo "    exit 1"
+		echo "exec unshare -Urm sh $2"
+	} > "$WORK/cg-$1.sh"
+	echo "sh $WORK/cg-$1.sh"
+}
+
+# cg_shmem <name>: the group's shmem in bytes (memory.stat): the pages of
+# the GEM objects and memfds vmm-gfx made, not the page cache nor any
+# process's own memory.  -1 when it cannot be read.
+cg_shmem() {
+	if [ -r "$CG-$1/memory.stat" ]; then
+		awk '$1 == "shmem" { s = $2 } END { print s == "" ? -1 : s }' \
+		    "$CG-$1/memory.stat"
+	else
+		echo -1
+	fi
+}
+
+# cg_empty <name>: wait at most 10 s for no task left in the group.
+cg_empty() {
+	_i=0
+	while [ $_i -lt 10 ] &&
+	    ! grep -q '^populated 0' "$CG-$1/cgroup.events" 2> /dev/null; do
+		sleep 1
+		_i=$((_i + 1))
+	done
+}
+
+# cg_under <name> <bytes>: the group's shmem once under bytes, waited for
+# at most 10 s (the kernel folds its counters in lazily), else the last.
+cg_under() {
+	_i=0
+	_s=$(cg_shmem "$1")
+	while [ $_i -lt 10 ] && { [ "$_s" -lt 0 ] || [ "$_s" -ge "$2" ]; }; do
+		sleep 1
+		_i=$((_i + 1))
+		_s=$(cg_shmem "$1")
+	done
+	echo "$_s"
+}
+MIB=1048576
 
 mkdir "$WORK/rd"
 cp "$CLIENT" "$WORK/rd/init"
@@ -486,12 +579,12 @@ for d in /sys/class/drm/renderD*; do
 	break
 done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
-	skip_note "no vmm-gfx given (make musl-dom0)" 42
+	skip_note "no vmm-gfx given (make musl-dom0)" 54
 elif [ -z "$NODE" ]; then
-	skip_note "no Intel display GPU on i915 here" 42
+	skip_note "no Intel display GPU on i915 here" 54
 elif ! command -v unshare > /dev/null 2>&1 ||
     ! unshare -Urm true 2> /dev/null; then
-	skip_note "no user namespace for vmm-gfx's root" 42
+	skip_note "no user namespace for vmm-gfx's root" 54
 else
 	# Its root: the render node alone in /dev/dri, bound through a
 	# file of the work directory, in its own mount namespace only; and
@@ -571,6 +664,38 @@ else
 	    cpio --quiet -o -H newc -R 0:0) > "$WORK/color.cpio"
 	DEV=$(cat "/sys/class/drm/$(basename "$NODE")/device/device" \
 	    2> /dev/null)
+	# gles_up <path> <name> [vm_wire_test flag]: the agent's session on
+	# vmm-gfx's path, vmm-gfx in group CG-<name> (cg_gfx), its pid in
+	# <name>.pid; held, on stdin from fd 3, its log in L, its runner
+	# RUN; once its compositor has a renderer, the client spawned, and
+	# its frames waited for until one in the pixel window holds its
+	# color.
+	gles_up() {
+		{
+			echo "echo \$\$ > $WORK/$2.pid"
+			sed "s/-G nctx/-G $1/" "$WORK/gfx.sh"
+		} > "$WORK/$2.sh"
+		mkfifo "$WORK/hold-$2"
+		timeout 240 "$VGFX" -g "$(cg_gfx "$2" "$WORK/$2.sh")" -R 9 \
+		    "$WIRE" -s -H $3 -G $1 -R 9 -K "$BLOBFILE" \
+		    -I "$WORK/color.cpio" < "$WORK/hold-$2" > "$L" 2>&1 &
+		RUN=$!
+		exec 3> "$WORK/hold-$2"
+		i=0
+		while [ $i -lt 120 ] && ! { grep -q '^WIRE HOLDING' "$L" &&
+		    grep -q 'renderer \(gles2\|pixman\)' "$L"; }; do
+			sleep 1
+			i=$((i + 1))
+		done
+		(echo "spawn vm_color_client" >&3) 2> /dev/null
+		i=0
+		while [ $i -lt 30 ] && ! grep -q "^WIRE FRAME .* center $CC" \
+		    "$L"; do
+			sleep 1
+			i=$((i + 1))
+		done
+		rm -f "$WORK/hold-$2"
+	}
 	for p in nctx venus; do
 		case $p in
 		nctx)	CAP=6 SAY="gpu: native context"
@@ -585,36 +710,17 @@ else
 			LOST=$LOST_VENUS ;;
 		esac
 		L="$WORK/gles-$p.log"
-		{
-			echo "echo \$\$ > $WORK/gles-$p.pid"
-			sed "s/-G nctx/-G $p/" "$WORK/gfx.sh"
-		} > "$WORK/gles-$p.sh"
-		mkfifo "$WORK/hold-$p"
-		timeout 240 "$VGFX" -g "unshare -Urm sh $WORK/gles-$p.sh" -R 9 \
-		    "$WIRE" -s -H -G $p -R 9 -K "$BLOBFILE" \
-		    -I "$WORK/color.cpio" < "$WORK/hold-$p" > "$L" 2>&1 &
-		RUN=$!
-		exec 3> "$WORK/hold-$p"
-		i=0
-		while [ $i -lt 120 ] && ! { grep -q '^WIRE HOLDING' "$L" &&
-		    grep -q 'renderer \(gles2\|pixman\)' "$L"; }; do
-			sleep 1
-			i=$((i + 1))
-		done
-		# The client: its frames, drawn on the device, until one in
-		# the pixel window holds its color.
-		(echo "spawn vm_color_client" >&3) 2> /dev/null
-		i=0
-		while [ $i -lt 30 ] && ! grep -q "^WIRE FRAME .* center $CC" \
-		    "$L"; do
-			sleep 1
-			i=$((i + 1))
-		done
+		gles_up $p gles-$p
+		# vmm-gfx killed, the blobs it gave still mapped by the VMM:
+		# once it is gone its group still counts them, and no more.
+		S0=$(cg_shmem gles-$p)
 		GPID=$(cat "$WORK/gles-$p.pid" 2> /dev/null)
 		case $GPID in
 		''|*[!0-9]*)	;;
 		*)	kill -KILL "$GPID" 2> /dev/null ;;
 		esac
+		[ -z "$CG" ] || cg_empty gles-$p
+		S1=$(cg_shmem gles-$p)
 		# The dead host's device in use: the client draws on, and
 		# dom0 resizes the output, each a frame the compositor
 		# draws, a submit to the host, until its Mesa says the
@@ -640,6 +746,7 @@ else
 		(echo >&3) 2> /dev/null
 		exec 3>&-
 		wait $RUN
+		[ -z "$CG" ] || S2=$(cg_under gles-$p $MIB)
 		tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
 		has "$L" "[drm] cap set 0: id $CAP," \
 		    "the agent on vmm-gfx, -G $p: the device's one capset"
@@ -681,7 +788,64 @@ else
 			    "$(grep '^WIRE \(LAST \)*FRAME' "$L" | tail -3)"
 		fi
 		lived "$L" "the agent on vmm-gfx, -G $p, vmm-gfx killed"
-		rm -f "$WORK/hold-$p"
+		if [ -z "$CG" ]; then
+			skip_note "-G $p: no sudo for its cgroup" 2
+			continue
+		fi
+		T="the agent on vmm-gfx, -G $p: vmm-gfx killed, its cgroup"
+		T="$T still counts the blobs the VMM maps, and no more"
+		if [ "$S1" -gt 0 ] && [ "$S1" -le "$S0" ]; then
+			pass "$T"
+		else
+			fail "$T" "shmem $S0 before the kill, $S1 after"
+		fi
+		T="the agent on vmm-gfx, -G $p: the VMM's exit drops its"
+		T="$T mappings, the GEM objects freed"
+		if [ "$S2" -ge 0 ] && [ "$S2" -lt $MIB ]; then
+			pass "$T"
+		else
+			fail "$T" "shmem $S2 after the VMM's exit"
+		fi
+		sudo -n rmdir "$CG-gles-$p"
+	done
+
+	# 13. The VMM killed with its mappings live, vmm-gfx alive: let
+	# go, vm_wire_test kills it (-k).
+	for p in nctx venus; do
+		if [ -z "$CG" ]; then
+			skip_note "the VMM killed, -G $p: no sudo" 4
+			continue
+		fi
+		L="$WORK/vmmkill-$p.log"
+		gles_up $p vmmkill-$p -k
+		S0=$(cg_shmem vmmkill-$p)
+		(echo >&3) 2> /dev/null
+		exec 3>&-
+		wait $RUN
+		cg_empty vmmkill-$p
+		S2=$(cg_under vmmkill-$p $MIB)
+		tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+		has "$L" "WIRE EOF-OK after kill" \
+		    "the VMM killed, -G $p: its bus ends at once"
+		has "$L" "vmm-gfx vmtest: ended: the VMM hung up" \
+		    "the VMM killed, -G $p: vmm-gfx ends on the hang-up"
+		T="the VMM killed, -G $p: the client's frame drawn, its blobs"
+		T="$T counted in vmm-gfx's cgroup"
+		if grep -q "^WIRE FRAME .* center $CC\$" "$L" &&
+		    [ "$S0" -ge $MIB ]; then
+			pass "$T"
+		else
+			fail "$T" "shmem $S0; $(grep "^WIRE FRAME" "$L" |
+			    tail -1)"
+		fi
+		T="the VMM killed, -G $p: its exit drops every mapping, the"
+		T="$T GEM objects freed"
+		if [ "$S2" -ge 0 ] && [ "$S2" -lt $MIB ]; then
+			pass "$T"
+		else
+			fail "$T" "shmem $S2 after both ended"
+		fi
+		sudo -n rmdir "$CG-vmmkill-$p"
 	done
 fi
 

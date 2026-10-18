@@ -57,6 +57,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -7087,6 +7088,83 @@ test_gfx_cgroup_unwind(void)
 	PASS();
 }
 
+/* gfxjail_probe beside this test, in helper.  0, or -1: not built. */
+static int
+gfx_probe_path(char *helper, size_t len)
+{
+	ssize_t	n;
+	char	*s;
+
+	if ((n = readlink("/proc/self/exe", helper, len - 1)) <= 0)
+		return (-1);
+	helper[n] = '\0';
+	if ((s = strrchr(helper, '/')) == NULL)
+		return (-1);
+	*s = '\0';
+	if (strlcat(helper, "/gfxjail_probe", len) >= len ||
+	    access(helper, X_OK) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * A vmm-gfx's fake root under tmp, for gfxjail_probe (helper) in its
+ * place: a fake /dev with the render node, node, and what must stay out
+ * of the root; a fake sysfs, sys; the probe's copy the slot's uid can
+ * run, pub.  gpu names the three.  NULL, or what failed.
+ */
+static const char *
+gfx_probe_root(const char *helper, const char *tmp, struct mon_gfx_gpu *gpu,
+    char *node, size_t nodelen, char *sys, size_t syslen, char *pub,
+    size_t publen)
+{
+	const char	*dfiles[] = { "dri/card0", "udmabuf",
+			    "dma_heap/system" };
+	char		 dev[64], p[PATH_MAX], buf[8192];
+	ssize_t		 n;
+	size_t		 i;
+	int		 fd, in, o;
+
+	(void)snprintf(dev, sizeof(dev), "%s/dev", tmp);
+	(void)snprintf(sys, syslen, "%s/sys", tmp);
+	(void)snprintf(node, nodelen, "%s/dri/renderD128", dev);
+	(void)snprintf(pub, publen, "%s/gfxjail_probe", tmp);
+
+	/* The fake /dev: the node, and what must stay out of the root. */
+	(void)snprintf(p, sizeof(p), "%s/dri", dev);
+	if (mkdir(dev, 0755) != 0 || mkdir(p, 0755) != 0 ||
+	    (snprintf(p, sizeof(p), "%s/dma_heap", dev), mkdir(p, 0755)) != 0 ||
+	    fake_gfx_sys(sys) != 0)
+		return ("the fake trees");
+	for (i = 0; i <= sizeof(dfiles) / sizeof(dfiles[0]); i++) {
+		if (i < sizeof(dfiles) / sizeof(dfiles[0]))
+			(void)snprintf(p, sizeof(p), "%s/%s", dev, dfiles[i]);
+		else
+			(void)strlcpy(p, node, sizeof(p));
+		if ((fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0666)) < 0)
+			return ("the fake /dev");
+		(void)close(fd);
+	}
+	/* The probe, a copy the slot's uid can run. */
+	if ((in = open(helper, O_RDONLY | O_CLOEXEC)) < 0)
+		return ("copy the probe");
+	if ((o = open(pub, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0755)) < 0) {
+		(void)close(in);
+		return ("copy the probe");
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		if (write(o, buf, (size_t)n) != n)
+			break;
+	(void)close(in);
+	(void)close(o);
+	gpu->daemon = pub;
+	gpu->node = node;
+	gpu->minor = 128;
+	gpu->sys = sys;
+	return (NULL);
+}
+
 /*
  * A vmm-gfx's jail from inside: SESSION_KIND_GFX launched on a fake
  * render node and a fake sysfs, its daemon gfxjail_probe, which reports
@@ -7108,17 +7186,16 @@ test_gfx_jail(void)
 	struct mon_gfx_gpu	 gpu;
 	char			 tmp[] = "/tmp/gfxjail.XXXXXX";
 	char			 helper[PATH_MAX];
-	char			 dev[64], sys[64], node[96], pub[96];
+	char			 sys[64], node[96], pub[96];
 	char			 p[PATH_MAX], err[256];
 	char			 buf[8192], want[256];
-	const char		*why = NULL, *dfiles[] = { "dri/card0",
-				    "udmabuf", "dma_heap/system" };
+	const char		*why = NULL;
 	struct pollfd		 pfd;
 	size_t			 off = 0, i, lines = 0;
 	ssize_t			 n;
 	pid_t			 pid = -1;
 	int			 sv[2] = { -1, -1 }, fp[2] = { -1, -1 };
-	int			 fd, in, o, status;
+	int			 status;
 	char			*l, *nl;
 
 	TEST(gfx_jail);
@@ -7126,63 +7203,20 @@ test_gfx_jail(void)
 		SKIP("no CAP_SYS_ADMIN");
 	if (!have_cgroup_v2())
 		SKIP("no cgroup v2");
-	n = readlink("/proc/self/exe", helper, sizeof(helper) - 1);
-	ASSERT(n > 0, "readlink self");
-	helper[n] = '\0';
-	*strrchr(helper, '/') = '\0';
-	ASSERT(strlcat(helper, "/gfxjail_probe", sizeof(helper)) <
-	    sizeof(helper), "probe path");
-	if (access(helper, X_OK) != 0)
+	if (gfx_probe_path(helper, sizeof(helper)) != 0)
 		SKIP("gfxjail_probe not built");
 	if (mkdtemp(tmp) == NULL || chmod(tmp, 0755) != 0)
 		FAIL("mkdtemp");
-	(void)snprintf(dev, sizeof(dev), "%s/dev", tmp);
-	(void)snprintf(sys, sizeof(sys), "%s/sys", tmp);
-	(void)snprintf(node, sizeof(node), "%s/dri/renderD128", dev);
-	(void)snprintf(pub, sizeof(pub), "%s/gfxjail_probe", tmp);
 	(void)session_gfx_cleanup("gfxjail");
-
-	/* The fake /dev: the node, and what must stay out of the root. */
-	(void)snprintf(p, sizeof(p), "%s/dri", dev);
-	if (mkdir(dev, 0755) != 0 || mkdir(p, 0755) != 0 ||
-	    (snprintf(p, sizeof(p), "%s/dma_heap", dev), mkdir(p, 0755)) != 0 ||
-	    fake_gfx_sys(sys) != 0) {
-		why = "the fake trees";
+	if ((why = gfx_probe_root(helper, tmp, &gpu, node, sizeof(node), sys,
+	    sizeof(sys), pub, sizeof(pub))) != NULL)
 		goto out;
-	}
-	for (i = 0; i <= sizeof(dfiles) / sizeof(dfiles[0]); i++) {
-		if (i < sizeof(dfiles) / sizeof(dfiles[0]))
-			(void)snprintf(p, sizeof(p), "%s/%s", dev, dfiles[i]);
-		else
-			(void)strlcpy(p, node, sizeof(p));
-		if ((fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0666)) < 0) {
-			why = "the fake /dev";
-			goto out;
-		}
-		(void)close(fd);
-	}
-	/* The probe, a copy the slot's uid can run. */
-	if ((in = open(helper, O_RDONLY | O_CLOEXEC)) < 0 ||
-	    (o = open(pub, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
-	    0755)) < 0) {
-		why = "copy the probe";
-		goto out;
-	}
-	while ((n = read(in, buf, sizeof(buf))) > 0)
-		if (write(o, buf, (size_t)n) != n)
-			break;
-	(void)close(in);
-	(void)close(o);
 
 	default_config(&vm);
 	vm.name = "gfxjail";
 	vm.kind = SESSION_KIND_VM;
 	vm.vm_gpu = "venus";
 	vm.vm_ram = 1ULL << 30;
-	gpu.daemon = pub;
-	gpu.node = node;
-	gpu.minor = 128;
-	gpu.sys = sys;
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
 	    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0 ||
 	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], fp[1], err,
@@ -7299,6 +7333,226 @@ out:
 		(void)waitpid(pid, &status, 0);
 	}
 	(void)session_gfx_cleanup("gfxjail");
+	gfx_rmtree(tmp);
+	if (why != NULL)
+		FAIL(why);
+	PASS();
+}
+
+/* The fake VMM's word: the size of the blob it mapped. */
+static int	gfx_keep_ready = -1;
+
+/*
+ * The fake VMM of gfx_cgroup_kept, on its -R end r: it reads the probe's
+ * report to "end", asks for a blob, maps the memfd it gets whole and
+ * closes it, as MAP_BLOB maps the size it is given, says that size, and
+ * waits to be killed.
+ */
+static void
+gfx_keep_vmm(int r)
+{
+	struct msghdr	 msg;
+	struct iovec	 iov;
+	struct cmsghdr	*cm;
+	struct pollfd	 pfd;
+	union {
+		struct cmsghdr	hdr;
+		char		buf[CMSG_SPACE(sizeof(int))];
+	}		 c;
+	struct stat	 st;
+	char		 buf[8192], b;
+	uint64_t	 size;
+	size_t		 off = 1;
+	ssize_t		 n;
+	int		 fd = -1;
+
+	buf[0] = '\n';
+	pfd.fd = r;
+	pfd.events = POLLIN;
+	while (off < sizeof(buf) - 1 && poll(&pfd, 1, 10000) == 1 &&
+	    (n = read(r, buf + off, sizeof(buf) - 1 - off)) > 0) {
+		off += (size_t)n;
+		buf[off] = '\0';
+		if (strstr(buf, "\nend\n") != NULL)
+			break;
+	}
+	b = 'm';
+	if (write(r, &b, 1) != 1 || poll(&pfd, 1, 10000) != 1)
+		_exit(1);
+	memset(&msg, 0, sizeof(msg));
+	iov.iov_base = &b;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = c.buf;
+	msg.msg_controllen = sizeof(c.buf);
+	if (recvmsg(r, &msg, MSG_CMSG_CLOEXEC) != 1 ||
+	    (cm = CMSG_FIRSTHDR(&msg)) == NULL ||
+	    cm->cmsg_type != SCM_RIGHTS)
+		_exit(1);
+	memcpy(&fd, CMSG_DATA(cm), sizeof(fd));
+	if (fstat(fd, &st) != 0 || st.st_size <= 0)
+		_exit(1);
+	size = (uint64_t)st.st_size;
+	if (mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    fd, 0) == MAP_FAILED)
+		_exit(1);
+	(void)close(fd);
+	if (write(gfx_keep_ready, &size, sizeof(size)) != sizeof(size))
+		_exit(1);
+	for (;;)
+		(void)pause();
+}
+
+/* mon_gfx_launch's launch: vmm-gfx as the monitor's, the VMM the fake. */
+static pid_t
+gfx_keep_launch(struct session_config *cfg)
+{
+	pid_t	pid;
+
+	if (cfg->kind == SESSION_KIND_GFX)
+		return (session_launch(cfg));
+	if ((pid = fork()) == 0)
+		gfx_keep_vmm(cfg->gfx_fd);
+	return (pid);
+}
+
+/* A gfx cgroup's memory.current, or 0 when it cannot be read. */
+static unsigned long long
+gfx_memory_current(const char *name)
+{
+	char	p[PATH_MAX], v[64];
+
+	(void)snprintf(p, sizeof(p), "%s/%s/memory.current",
+	    SESSION_CGROUP_GFX_ROOT, name);
+	if (read_cgroup_file(p, v, sizeof(v)) != 0)
+		return (0);
+	return (strtoull(v, NULL, 10));
+}
+
+/*
+ * A dead vmm-gfx's cgroup while its VMM still maps a blob of it
+ * (doc/design-vmm-gfx.md, "When vmm-gfx ends"): the monitor's book
+ * launches gfxjail_probe in vmm-gfx's place, in its cgroup, then a fake
+ * VMM that maps a blob of it.  vmm-gfx killed and reaped while its VMM
+ * runs: its cgroup stays, and its memory.current still counts the blob.
+ * The VMM killed: its exit drops the mapping, the pages are freed, and at
+ * its reap the cgroup goes.
+ */
+static void
+test_gfx_cgroup_kept(void)
+{
+	struct session_config	 vm;
+	struct mon_gfx		 g;
+	struct mon_gfx_gpu	 gpu;
+	struct pollfd		 pfd;
+	char			 tmp[] = "/tmp/gfxkeep.XXXXXX";
+	char			 helper[PATH_MAX], sys[64], node[96], pub[96];
+	char			 dir[PATH_MAX];
+	const char		*why = NULL;
+	unsigned long long	 cur;
+	uint64_t		 blob = 0;
+	uint32_t		 alert;
+	pid_t			 vpid = -1, gpid = -1;
+	int			 ready[2] = { -1, -1 }, i;
+
+	TEST(gfx_cgroup_kept);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	if (gfx_probe_path(helper, sizeof(helper)) != 0)
+		SKIP("gfxjail_probe not built");
+	if (mkdtemp(tmp) == NULL || chmod(tmp, 0755) != 0)
+		FAIL("mkdtemp");
+	(void)session_gfx_cleanup("gfxkeep");
+	(void)snprintf(dir, sizeof(dir), "%s/gfxkeep", SESSION_CGROUP_GFX_ROOT);
+	mon_gfx_init(&g);
+	if ((why = gfx_probe_root(helper, tmp, &gpu, node, sizeof(node), sys,
+	    sizeof(sys), pub, sizeof(pub))) != NULL)
+		goto out;
+	if (pipe2(ready, O_CLOEXEC) != 0) {
+		why = "a pipe";
+		goto out;
+	}
+	gfx_keep_ready = ready[1];
+	default_config(&vm);
+	vm.name = "gfxkeep";
+	vm.kind = SESSION_KIND_VM;
+	vm.vm_gpu = "nctx";
+	vm.vm_ram = 1ULL << 30;
+	vpid = mon_gfx_launch(&g, &vm, 3, &gpu, gfx_keep_launch, &alert);
+	gpid = g.pid;
+	if (vm.gfx_frame > 0)
+		(void)close(vm.gfx_frame);
+	pfd.fd = ready[0];
+	pfd.events = POLLIN;
+	if (vpid <= 0 || gpid <= 0 || alert != 0) {
+		why = "the launch of vmm-gfx and its VMM";
+		goto out;
+	}
+	if (poll(&pfd, 1, 10000) != 1 || read(ready[0], &blob, sizeof(blob)) !=
+	    sizeof(blob)) {
+		why = "the VMM maps a blob of vmm-gfx's";
+		goto out;
+	}
+	if ((cur = gfx_memory_current("gfxkeep")) < blob) {
+		printf("\n    memory.current %llu", cur);
+		why = "the blob charged to vmm-gfx's cgroup";
+		goto out;
+	}
+
+	/* vmm-gfx dies; its VMM runs on, the blob still mapped. */
+	(void)kill(gpid, SIGKILL);
+	(void)waitpid(gpid, NULL, 0);
+	if (!mon_gfx_reaped(&g, gpid, 0)) {
+		why = "vmm-gfx reaped";
+		goto out;
+	}
+	gpid = -1;
+	if (mon_gfx_cgroup_ends(&g, 1))
+		(void)session_gfx_cleanup("gfxkeep");
+	if (access(dir, F_OK) != 0) {
+		why = "vmm-gfx's cgroup kept while its VMM runs";
+		goto out;
+	}
+	if ((cur = gfx_memory_current("gfxkeep")) < blob) {
+		printf("\n    memory.current %llu", cur);
+		why = "the dead vmm-gfx's cgroup still counts the mapped blob";
+		goto out;
+	}
+
+	/* The VMM dies: its exit drops the mapping; its reap, the cgroup. */
+	(void)kill(vpid, SIGKILL);
+	(void)waitpid(vpid, NULL, 0);
+	vpid = -1;
+	for (i = 0; i < 200 && (cur = gfx_memory_current("gfxkeep")) >=
+	    blob / 2; i++)
+		(void)usleep(10000);
+	if (cur >= blob / 2) {
+		printf("\n    memory.current %llu", cur);
+		why = "the VMM's exit frees the blob";
+		goto out;
+	}
+	if (!mon_gfx_cgroup_ends(&g, 0) ||
+	    session_gfx_cleanup("gfxkeep") != 0 || access(dir, F_OK) == 0)
+		why = "vmm-gfx's cgroup removed at its VMM's reap";
+out:
+	if (gpid > 0) {
+		(void)kill(gpid, SIGKILL);
+		(void)waitpid(gpid, NULL, 0);
+	}
+	if (vpid > 0) {
+		(void)kill(vpid, SIGKILL);
+		(void)waitpid(vpid, NULL, 0);
+	}
+	if (ready[0] != -1)
+		(void)close(ready[0]);
+	if (ready[1] != -1)
+		(void)close(ready[1]);
+	gfx_keep_ready = -1;
+	mon_gfx_kill(&g);
+	(void)session_gfx_cleanup("gfxkeep");
 	gfx_rmtree(tmp);
 	if (why != NULL)
 		FAIL(why);
@@ -8419,6 +8673,7 @@ main(int argc, char *argv[])
 	test_vm_pdeathsig();
 	test_vm_jail();
 	test_gfx_jail();
+	test_gfx_cgroup_kept();
 
 	/* Environment passthrough — needs root. */
 	printf("\n--- envp e2e (may skip) ---\n");

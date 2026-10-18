@@ -30,8 +30,9 @@
  * every event one kill, the pipe closed unread; ALERT_GPU_LOST once when
  * vmm-gfx ends while its VM runs, never for a VM's own end, whichever is
  * reaped first; a stopped vmm-gfx killed; the slot and its name held
- * until vmm-gfx is reaped; a launch that fails the next path down, with
- * the alert.
+ * until vmm-gfx is reaped; its cgroup removed once, at the later of its
+ * reap and its VMM's; a launch that fails the next path down, with the
+ * alert.
  */
 
 #define _GNU_SOURCE	/* unshare(2) */
@@ -447,6 +448,8 @@ test_gfx_ends(void)
 	CHECK(mon_gfx_reaped(&g, gpid, T0) && !mon_gfx_busy(&g) &&
 	    mon_gfx_holds(&g, 1) && !mon_gfx_holds(&g, 0),
 	    "gfx ends: reaped, the slot held by its VM alone");
+	CHECK(!mon_gfx_cgroup_ends(&g, 1), "gfx ends: its cgroup kept while "
+	    "its VMM runs: the blobs the VMM maps stay charged to it");
 	CHECK(mon_gfx_judge(&g, 1, T0) == 0 &&
 	    mon_gfx_judge(&g, 1, T0 + MON_GFX_JUDGE_MS - 1) == 0,
 	    "gfx ends: no alert while its VMM may still be ending");
@@ -463,6 +466,8 @@ test_gfx_ends(void)
 	    "gfx ends: the alert once for the VM, nothing to kill");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
+	CHECK(mon_gfx_cgroup_ends(&g, 0) && !mon_gfx_cgroup_ends(&g, 0),
+	    "gfx ends: its cgroup goes at the VMM's reap, said once");
 }
 
 static void
@@ -497,13 +502,17 @@ test_vmm_ends(void)
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
 	mon_gfx_kill(&g);
-	CHECK(mon_gfx_busy(&g) && mon_gfx_holds(&g, 0),
-	    "vmm ends: the slot and its name held until vmm-gfx is reaped");
+	CHECK(mon_gfx_busy(&g) && mon_gfx_holds(&g, 0) &&
+	    !mon_gfx_cgroup_ends(&g, 0),
+	    "vmm ends: the slot, its name and its cgroup held until vmm-gfx is "
+	    "reaped");
 	st = reap(gpid);
 	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
 	    mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 0, T0) == 0 &&
 	    g.end == -1 && !mon_gfx_holds(&g, 0), "vmm ends: killed with it, "
 	    "no alert, the pipe closed, the name free");
+	CHECK(mon_gfx_cgroup_ends(&g, 0), "vmm ends: its cgroup goes at "
+	    "vmm-gfx's reap, the later one");
 
 	/*
 	 * A VM's clean end: its VMM closes -R and -E, then lingers while its
@@ -636,7 +645,8 @@ test_fails(void)
 	    alert == ALERT_GPU_LOST && !mon_gfx_busy(&g) && g.end == -1 &&
 	    open_fds() == before, "fails: a vmm-gfx that cannot launch: the "
 	    "VM -G none, no -R or -E, ALERT_GPU_LOST, nothing open");
-	CHECK(mon_gfx_judge(&g, 1, LATER) == 0, "fails: and no second alert");
+	CHECK(mon_gfx_judge(&g, 1, LATER) == 0 && !mon_gfx_cgroup_ends(&g, 0),
+	    "fails: and no second alert, no cgroup to remove");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
 
