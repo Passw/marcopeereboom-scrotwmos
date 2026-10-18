@@ -70,8 +70,9 @@
 /* A session that did not start at boot: the compositor's, no object. */
 #define ALERT_START_FAILED	ALERT_CODE(0, ALERT_S_SESSION, 3, 1)
 /*
- * A container session sent three frame buffers dom0 refused (one of the
- * checks at BUF_ADD, doc/design-containers-gpu.md): it copies its
+ * A session sent three frame buffers dom0 refused (one of the checks at
+ * BUF_ADD, doc/design-containers-gpu.md), a container or a VM, whose
+ * vmm-gfx's replies count too (doc/design-vm-frames.md): it copies its
  * frames from then on.  An honest session never sends one.
  */
 #define ALERT_BUF_REFUSED	ALERT_CODE(0, ALERT_S_SESSION, 4, 1)

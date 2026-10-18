@@ -25,6 +25,7 @@
 
 #include "wl.h"
 #include "wl_fbuf.h"
+#include "wl_fchan.h"
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -218,10 +219,20 @@ struct bus_session {
 	int			 buf_refused;	/* never reset */
 	struct wl_event_source	*buf_late;	/* a frame not ready */
 
+	/*
+	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md):
+	 * while an EXPORT is out, none of its bus is read.
+	 */
+	struct fchan		 fchan;		/* fd -1: none */
+	struct wl_event_source	*fchan_source;
+	struct wl_event_source	*fchan_timer;	/* BUS_EXPORT_MS */
+	bool			 gfx_ended;	/* hung up: the shown kept */
+
 	/* The outbound queue (bus_session_out). */
-	bool			 out_watched;	/* WRITABLE on bus_source */
+	uint32_t		 bus_mask;	/* bus_source's events */
 	bool			 keymap_owed;
 	bool			 formats_owed;	/* BUF_FORMATS had no room */
+	bool			 epoch_owed;	/* a new one, the same offer */
 	bool			 said_dropped;
 
 	struct wl_list		 link;		/* in bus_sessions */
@@ -247,24 +258,24 @@ static void	bus_session_releases(struct bus_session *);
  * they wait for room.  A keymap cannot queue (its text is out of line):
  * one that comes while bytes wait is sent when they are gone, with the
  * old blocking send, which waits up to 1 s for the socket; a key queued
- * meanwhile reaches the session before it.
+ * meanwhile reaches the session before it.  While a VM's EXPORT is out
+ * its bus is not read: READABLE leaves the mask, a hang-up and an error
+ * stay (doc/design-vm-frames.md, "Order while an export is out").
  */
 static void
 bus_session_watch_out(struct bus_session *bs)
 {
-	uint32_t	mask = WL_EVENT_READABLE | WL_EVENT_HANGUP |
-			    WL_EVENT_ERROR;
-	bool		want;
+	uint32_t	mask = WL_EVENT_HANGUP | WL_EVENT_ERROR;
 
-	want = bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
-	    bs->formats_owed ||
-	    bs->fbuf.nowed > 0;
-	if (bs->bus_source == NULL || want == bs->out_watched)
-		return;
-	if (want)
+	if (!bs->fchan.out)
+		mask |= WL_EVENT_READABLE;
+	if (bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
+	    bs->formats_owed || bs->fbuf.nowed > 0)
 		mask |= WL_EVENT_WRITABLE;
+	if (bs->bus_source == NULL || mask == bs->bus_mask)
+		return;
 	wl_event_source_fd_update(bs->bus_source, mask);
-	bs->out_watched = want;
+	bs->bus_mask = mask;
 }
 
 static int
@@ -1159,9 +1170,16 @@ struct bus_frame_buffer {
 #define BUS_BUF_REFUSALS	3
 /* A pending frame not ready by then is said, once. */
 #define BUS_BUF_LATE_MS		1000
+/* A VM's EXPORT waits this for vmm-gfx's reply, its bus not read. */
+#define BUS_EXPORT_MS		1000
+/* A bus handler's answer: its burst ends there, the session goes on. */
+#define BUS_MSG_PAUSE		1
 
 static void	bus_session_send_buf_formats(struct bus_session *);
 static void	bus_session_releases(struct bus_session *);
+static void	bus_fchan_close(struct bus_session *);
+static void	bus_fchan_end(struct bus_session *);
+static void	bus_fchan_paused(struct bus_session *);
 
 static void
 bus_fb_destroy(struct wlr_buffer *buffer)
@@ -1515,63 +1533,38 @@ bus_screen_extent(uint64_t *wp, uint64_t *hp)
 }
 
 /*
- * One more refusal: a serial line naming the check, and at the third
- * the session copies for good (BUF_FORMATS n 0) and an alert is raised
- * for it.  Only a BUF_ADD of the current epoch is ever refused.
+ * One more refusal: a line naming the check (why NULL: said already), and
+ * at the third the session copies for good (BUF_FORMATS n 0), a VM's
+ * frame channel is closed, and an alert is raised (decision 5).  A
+ * malformed BUF_ADD and one from the wrong source are refused at any
+ * epoch; past those, only a BUF_ADD of the current epoch is.
  */
 static void
 bus_buf_refuse(struct bus_session *bs, const char *why)
 {
-	warnx("session %s: a buffer refused: %s", bs->name, why);
+	if (why != NULL)
+		warnx("session %s: a buffer refused: %s", bs->name, why);
 	if (++bs->buf_refused != BUS_BUF_REFUSALS)
 		return;
 	warnx("session %s: %d buffers refused; its frames are copied from "
 	    "now on", bs->name, BUS_BUF_REFUSALS);
+	bus_fchan_close(bs);
 	guru_raise(ALERT_BUF_REFUSED, ALERT_OBJ_NONE, bs->name, 1);
 	guru_refresh();
 	bus_session_send_buf_formats(bs);
 }
 
 /*
- * BUF_ADD, its fd taken here.  An old epoch's was in flight: closed, no
- * refusal.  Then check 0, which closes and does not count, and checks 1
- * to 6, each a refusal.
+ * Checks 1 to 6 on fd, ba's descriptor, its source the bus or a VM's
+ * frame channel, each a refusal; then held.  fd is taken.
  */
 static void
-handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
+bus_buf_take(struct bus_session *bs, const struct bus_buf_add *ba, int fd)
 {
-	const struct bus_buf_add	*ba = &msg->u.buf_add;
 	struct bus_frame_buffer		*fb;
 	struct wlr_texture		*t;
 	const char			*why;
 
-	if (bus_msg_validate_buf_add(ba) != 0) {
-		if (fd >= 0)
-			close(fd);
-		bus_buf_refuse(bs, "a malformed BUF_ADD");
-		return;
-	}
-	if (ba->epoch < bs->buf_ep.epoch) {
-		if (fd >= 0)
-			close(fd);
-		return;
-	}
-	if (ba->epoch > bs->buf_ep.epoch || bs->buf_ep.n == 0) {
-		if (fd >= 0)
-			close(fd);
-		bus_buf_refuse(bs, ba->epoch > bs->buf_ep.epoch ?
-		    "an epoch dom0 did not send" : "its frames are copied");
-		return;
-	}
-	if (fbuf_admit(&bs->fbuf, ba->serial) != 0 ||
-	    !fbuf_rate(&bs->buf_rate, bus_now_ms())) {
-		if (fd >= 0)
-			close(fd);
-		warnx("session %s: a buffer closed: an old serial, past %d "
-		    "live, or past %d a second", bs->name, BUS_BUF_LIVE,
-		    FBUF_RATE);
-		return;
-	}
 	if (fbuf_check(fd, ba, &bs->buf_ep, "i915", "/proc/self/fdinfo",
 	    &why) != 0) {
 		if (fd >= 0)
@@ -1592,6 +1585,193 @@ handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
 	wlr_texture_destroy(t);
 	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0)
 		wlr_buffer_drop(&fb->base);
+}
+
+/*
+ * BUF_ADD, its fd taken here.  Its source first: a container's comes with
+ * its descriptor and res 0; a VM's names a resource, with no descriptor
+ * (a VM's bus carries the VMM's alone), and dom0 asks its vmm-gfx for it.
+ * An old epoch's was in flight: closed, no refusal; so is any of a VM
+ * whose vmm-gfx ended, its n 0 maybe owed.  Then check 0, which
+ * closes and does not count, and checks 1 to 6, each a refusal.  A VM's
+ * EXPORT pauses its bus (BUS_MSG_PAUSE) until the reply or the timer.
+ */
+static int
+handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
+{
+	const struct bus_buf_add	*ba = &msg->u.buf_add;
+	int				 vm = bus_session_is_vm(bs);
+
+	if (bus_msg_validate_buf_add(ba) != 0) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, "a malformed BUF_ADD");
+		return (0);
+	}
+	if (vm ? ba->res == 0 || fd >= 0 : ba->res != 0) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, "a buffer's source not its session's");
+		return (0);
+	}
+	if (ba->epoch < bs->buf_ep.epoch || (vm && bs->gfx_ended)) {
+		if (fd >= 0)
+			close(fd);
+		return (0);
+	}
+	/* A VM whose channel the refusals closed is copied, n 0 maybe owed. */
+	if (ba->epoch > bs->buf_ep.epoch || bs->buf_ep.n == 0 ||
+	    (vm && bs->fchan.fd < 0)) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, ba->epoch > bs->buf_ep.epoch ?
+		    "an epoch dom0 did not send" : "its frames are copied");
+		return (0);
+	}
+	/* Check 0: closed, not counted. */
+	if (fbuf_admit(&bs->fbuf, ba->serial) != 0 ||
+	    !fbuf_rate(&bs->buf_rate, bus_now_ms())) {
+		if (fd >= 0)
+			close(fd);
+		warnx("session %s: a buffer closed: an old serial, past %d "
+		    "live, or past %d a second", bs->name, BUS_BUF_LIVE,
+		    FBUF_RATE);
+		return (0);
+	}
+	if (!vm) {
+		bus_buf_take(bs, ba, fd);
+		return (0);
+	}
+	if (fchan_export(&bs->fchan, ba) != 0) {
+		bus_fchan_end(bs);
+		return (0);
+	}
+	bus_fchan_paused(bs);
+	return (BUS_MSG_PAUSE);
+}
+
+/* --- a VM's frames, by resource, from its vmm-gfx (doc/design-vm-frames.md) */
+
+/*
+ * The pause follows bs->fchan.out: the bus's mask, and the export's
+ * timer, made with the channel's source at the launch.  Called at the
+ * send and when out may have cleared, never while it stays set: the
+ * timer is armed once, so nothing read meanwhile moves the second.
+ */
+static void
+bus_fchan_paused(struct bus_session *bs)
+{
+	if (bs->fchan_timer != NULL)
+		wl_event_source_timer_update(bs->fchan_timer,
+		    bs->fchan.out ? BUS_EXPORT_MS : 0);
+	bus_session_watch_out(bs);
+}
+
+/*
+ * The channel is done with: the export's timer, the channel's source,
+ * then the channel, closed with any reply in it, an EXPORT out dropped
+ * and the bus read again.  No callback of the channel's comes after.
+ */
+static void
+bus_fchan_close(struct bus_session *bs)
+{
+	if (bs->fchan_timer != NULL) {
+		wl_event_source_remove(bs->fchan_timer);
+		bs->fchan_timer = NULL;
+	}
+	if (bs->fchan_source != NULL) {
+		wl_event_source_remove(bs->fchan_source);
+		bs->fchan_source = NULL;
+	}
+	fchan_close(&bs->fchan);
+	bus_session_watch_out(bs);
+}
+
+/*
+ * vmm-gfx's end, the channel's hang-up (decision 11): the VM's frames come
+ * by the pixel window, if at all (n 0), and its shown buffer stays, its
+ * last good frame, which nothing writes now.  No refusal: the monitor's
+ * ALERT_GPU_LOST says what happened.
+ */
+static void
+bus_fchan_end(struct bus_session *bs)
+{
+	warnx("session %s: vmm-gfx ended; its frames are copied", bs->name);
+	bus_fchan_close(bs);
+	bs->gfx_ended = true;
+	bus_session_send_buf_formats(bs);
+}
+
+/*
+ * No reply in BUS_EXPORT_MS: the export and its BUF_ADD dropped, one
+ * refusal, and a new epoch with the same offer, so the guest adds its
+ * buffers again and sends no frame of a serial dom0 never held.
+ */
+static int
+bus_fchan_timeout(void *data)
+{
+	struct bus_session	*bs = data;
+
+	if (!bs->fchan.out)
+		return (0);
+	warnx("session %s: vmm-gfx did not answer", bs->name);
+	fchan_timeout(&bs->fchan);
+	bus_fchan_paused(bs);
+	bus_buf_refuse(bs, NULL);
+	if (bs->fchan.fd >= 0) {
+		bs->epoch_owed = true;
+		bus_session_send_buf_formats(bs);
+	}
+	return (0);
+}
+
+/* One reply a wakeup; a hang-up or an error is vmm-gfx's end. */
+static int
+bus_fchan_readable(int fd, uint32_t mask, void *data)
+{
+	struct bus_session	*bs = data;
+	struct bus_buf_add	 ba;
+	const char		*why;
+	int			 bfd;
+
+	(void)fd;
+	switch (fchan_reply(&bs->fchan, bs->buf_ep.epoch, &bfd, &ba, &why)) {
+	case FCHAN_BUF:
+		bus_fchan_paused(bs);
+		bus_buf_take(bs, &ba, bfd);
+		break;
+	case FCHAN_REFUSED:
+		bus_fchan_paused(bs);
+		bus_buf_refuse(bs, why);
+		break;
+	case FCHAN_FAILED:
+		/* The host's fault: no refusal; a new epoch, as a timeout. */
+		warnx("session %s: vmm-gfx could not export a buffer",
+		    bs->name);
+		bus_fchan_paused(bs);
+		bs->epoch_owed = true;
+		bus_session_send_buf_formats(bs);
+		break;
+	case FCHAN_BROKE:
+		/* Broken, or a guest's: the three refusals at once. */
+		warnx("session %s: its frame channel broke: %s", bs->name,
+		    why);
+		bs->buf_refused = BUS_BUF_REFUSALS - 1;
+		bus_buf_refuse(bs, NULL);
+		return (0);
+	case FCHAN_ENDED:
+		bus_fchan_end(bs);
+		return (0);
+	default:
+		/* An old epoch's reply clears out; a late one, nothing. */
+		if (!bs->fchan.out)
+			bus_fchan_paused(bs);
+		break;
+	}
+	/* Level-triggered: it would wake the loop on every turn. */
+	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) && bs->fchan.fd >= 0)
+		bus_fchan_end(bs);
+	return (0);
 }
 
 /*
@@ -1665,9 +1845,10 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 
 	/*
 	 * In dma-buf mode a session may still copy (its own GPU lost, or
-	 * none): its copied frame replaces the buffers dom0 showed.
+	 * none): its copied frame replaces the buffers dom0 showed.  So does
+	 * a VM's after its vmm-gfx ended, which left its shown buffer kept.
 	 */
-	if (bs->buf_ep.n > 0) {
+	if (bs->buf_ep.n > 0 || bs->gfx_ended) {
 		fbuf_copied(&bs->fbuf);
 		bus_session_releases(bs);
 	}
@@ -2105,6 +2286,8 @@ bus_session_gone(struct bus_session *bs, const char *why)
 		wl_event_source_remove(bs->bus_source);
 		bs->bus_source = NULL;
 	}
+	/* The export's timer, the channel's source, the channel: no reply. */
+	bus_fchan_close(bs);
 	bus_session_destroy_surfaces(bs);
 	if (wl_event_loop_add_idle(wl_display_get_event_loop(session_dpy),
 	    bus_session_destroy_idle, bs) == NULL) {
@@ -2136,8 +2319,13 @@ bus_session_gone(struct bus_session *bs, const char *why)
  * reader here read the EAGAIN between the pieces as an error and killed
  * the session -- deterministically, once the host was busy.
  *
- * 1 when the peer would block, 0 at the cap, -1 when it is gone, its
- * stream is broken, or handle refused a message: the caller ends it.
+ * handle answers 0 to go on, BUS_MSG_PAUSE to end the burst after its
+ * message (a VM's EXPORT is out: its bus is not read until the reply),
+ * and -1 to end the peer.
+ *
+ * 1 when the peer would block, 0 at the cap or a pause, -1 when it is
+ * gone, its stream is broken, or handle refused a message: the caller
+ * ends it.
  */
 static int
 bus_burst(struct bus_conn *c, int (*handle)(void *, struct bus_msg *),
@@ -2149,8 +2337,10 @@ bus_burst(struct bus_conn *c, int (*handle)(void *, struct bus_msg *),
 	for (i = 0; i < BUS_SESSION_BURST; i++) {
 		if ((rv = bus_conn_recv_nb(c, &msg)) == 1)
 			return (1);
-		if (rv != 0 || handle(arg, &msg) != 0)
+		if (rv != 0 || (rv = handle(arg, &msg)) < 0)
 			return (-1);
+		if (rv == BUS_MSG_PAUSE)
+			return (0);
 	}
 	return (0);
 }
@@ -2168,10 +2358,8 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	int			 shm_fd;
 
 	shm_fd = bus_conn_take_fd(&bs->conn);
-	if (msg->hdr.type == BUS_MSG_BUF_ADD) {
-		handle_buf_add(bs, msg, shm_fd);
-		return (0);
-	}
+	if (msg->hdr.type == BUS_MSG_BUF_ADD)
+		return (handle_buf_add(bs, msg, shm_fd));
 	if (msg->hdr.type == BUS_MSG_SHM_CREATE) {
 		/*
 		 * One region a session (scrotwmd sends one, a VM's comes
@@ -2210,6 +2398,16 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	(void)fd;
 	if ((mask & WL_EVENT_WRITABLE) && bus_session_drain(bs) != 0)
 		return (bus_session_gone(bs, "its bus broke"));
+	/*
+	 * A VM's EXPORT is out: what dom0 sends goes on, nothing is read.
+	 * A hang-up or an error now ends it at once: both are
+	 * level-triggered, and would wake the loop on every turn.
+	 */
+	if (bs->fchan.out) {
+		if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
+			return (bus_session_gone(bs, gone_why(mask)));
+		return (0);
+	}
 	rv = bus_burst(&bs->conn, bus_session_msg, bs);
 	/*
 	 * The reader gives EOF and a broken stream the same answer, but
@@ -2788,6 +2986,9 @@ session_bus_renderer_changed(void)
 		bus_udmabuf_close(bs);
 		bs->dmabuf_refused = 0;
 		bs->shm_gen++;
+		/* A dead vmm-gfx's kept buffer stays on GLES2 alone. */
+		if (bs->gfx_ended)
+			bs->epoch_owed = true;
 		/* n 0 on pixman frees them first: none set again. */
 		bus_session_send_buf_formats(bs);
 		if (!bs->formats_owed)
@@ -2843,10 +3044,15 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 /*
  * BUF_FORMATS, a new epoch, when its answer changed: the screen's
  * extent, the render node, and the modifiers dom0 offers this session
- * (n 0: it copies).  To a session of minor 5 or more; modifiers only to
- * minor 6 (BUS_MINOR_GPU_FRAME), never to a VM (its bus carries no fd),
- * and never after three refusals.  The epoch's buffers go as the state
- * table says (wl_fbuf.h): with n 0 all of them, else all but the shown.
+ * (n 0: it copies); a new epoch with the same answer when one is owed
+ * (a VM's EXPORT timed out).  To a session of minor 5 or more; modifiers
+ * only to minor 6 (BUS_MINOR_GPU_FRAME), to a VM only while it has a
+ * frame channel (its bus carries no fd: its vmm-gfx gives each buffer),
+ * and never after three refusals.  A VM is told render node 0: the guest
+ * has no node of dom0's, its device stands for dom0's GPU.  The
+ * epoch's buffers go as the state table says (wl_fbuf.h): with n 0 all
+ * of them, else all but the shown; a VM whose vmm-gfx ended keeps its
+ * shown one too, on GLES2, which can show it.
  */
 static void
 bus_session_send_buf_formats(struct bus_session *bs)
@@ -2864,15 +3070,16 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	ep.width = w;
 	ep.height = h;
 	if (bs->conn.peer_minor >= BUS_MINOR_GPU_FRAME &&
-	    !bus_session_is_vm(bs) && bs->buf_refused < BUS_BUF_REFUSALS) {
+	    (!bus_session_is_vm(bs) || bs->fchan.fd >= 0) &&
+	    bs->buf_refused < BUS_BUF_REFUSALS) {
 		bus_buf_offer(w, h);
-		rdev = buf_offer.rdev;
+		rdev = bus_session_is_vm(bs) ? 0 : buf_offer.rdev;
 		ep.n = buf_offer.ep.n;
 		memcpy(ep.l, buf_offer.ep.l, sizeof(ep.l));
 	}
-	if (bs->buf_ep.epoch != 0 && bs->buf_ep.width == w &&
-	    bs->buf_ep.height == h && bs->buf_rdev == rdev &&
-	    bs->buf_ep.n == ep.n &&
+	if (!bs->epoch_owed && bs->buf_ep.epoch != 0 &&
+	    bs->buf_ep.width == w && bs->buf_ep.height == h &&
+	    bs->buf_rdev == rdev && bs->buf_ep.n == ep.n &&
 	    memcmp(bs->buf_ep.l, ep.l, sizeof(ep.l)) == 0)
 		return;
 	/* Not dropped as the queue drops: sent when it has room. */
@@ -2888,7 +3095,9 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	ep.epoch = bs->buf_ep.epoch + 1;
 	bs->buf_ep = ep;
 	bs->buf_rdev = rdev;
-	fbuf_epoch(&bs->fbuf, ep.epoch, ep.n);
+	bs->epoch_owed = false;
+	fbuf_epoch(&bs->fbuf, ep.epoch, ep.n > 0 || (bs->gfx_ended &&
+	    wlr_renderer_is_gles2(renderer)) ? 1 : 0);
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_BUF_FORMATS;
@@ -3043,7 +3252,8 @@ bus_session_destroy(struct bus_session *bs)
 	 * go of and offer no udmabuf.  One a scanout or a texture still
 	 * locks reads the pinned pages, not this mapping.
 	 */
-	/* Its frame buffers: their sources go; the scene may keep one. */
+	/* Its frame channel, then its buffers; the scene may keep one. */
+	bus_fchan_close(bs);
 	fbuf_gone(&bs->fbuf);
 	if (bs->buf_late != NULL) {
 		wl_event_source_remove(bs->buf_late);
@@ -3146,6 +3356,7 @@ session_bus_launch(struct swm_session *ss)
 	bs->udmabuf_fd = -1;
 	bs->bus_fd = -1;
 	fbuf_init(&bs->fbuf, &bus_fb_ops, 0);
+	fchan_init(&bs->fchan, -1);
 
 	/*
 	 * Populate session_config from swm_session.  The string
@@ -3306,11 +3517,11 @@ session_bus_launch(struct swm_session *ss)
 		goto fail;
 	}
 	/*
-	 * A VM's frame channel (doc/design-vm-frames.md): its buffers are
-	 * not taken yet, so its end is closed, and vmm-gfx sees a hang-up.
+	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md), in
+	 * the CREATE answer of a VM on a 3D path alone (driver_privsep.c).
 	 */
 	if (bs->cfg.gfx_frame > 0) {
-		(void)close(bs->cfg.gfx_frame);
+		fchan_init(&bs->fchan, bs->cfg.gfx_frame);
 		bs->cfg.gfx_frame = 0;
 	}
 
@@ -3395,6 +3606,22 @@ session_bus_launch(struct swm_session *ss)
 		warnx("session %s: wl_event_loop_add_fd failed", ss->name);
 		goto fail;
 	}
+	bs->bus_mask = WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR;
+	/*
+	 * The frame channel's source and the export's timer, or no channel:
+	 * a pause with no timer to end it would stop the bus for good.
+	 */
+	if (bs->fchan.fd >= 0) {
+		bs->fchan_source = wl_event_loop_add_fd(event_loop,
+		    bs->fchan.fd, WL_EVENT_READABLE, bus_fchan_readable, bs);
+		bs->fchan_timer = wl_event_loop_add_timer(event_loop,
+		    bus_fchan_timeout, bs);
+		if (bs->fchan_source == NULL || bs->fchan_timer == NULL) {
+			warnx("session %s: its frame channel not watched; its "
+			    "frames are copied", ss->name);
+			bus_fchan_close(bs);
+		}
+	}
 
 	/*
 	 * Append: iteration order is launch (config) order, so the
@@ -3420,6 +3647,7 @@ session_bus_launch(struct swm_session *ss)
 fail:
 	if (bs->bus_fd >= 0)
 		close(bs->bus_fd);
+	fchan_close(&bs->fchan);
 	if (bs->pid > 0)
 		drv->destroy(bs->pid, ss->name, BUS_DESTROY_TIMEOUT_MS);
 	free(bs);

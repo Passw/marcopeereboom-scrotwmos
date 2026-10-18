@@ -100,6 +100,7 @@
 #define PROLOGUE_MS	10000	/* -P: the VMM's pixel window, sent at once */
 #define PIXELS_WAIT_MS	120000	/* -P: the VMM's run, then TERM */
 #define WIRE_ARGV_MAX	40	/* -P: swm-vmm's argv */
+#define BUS_PAUSE_MS	1000	/* -P: the bus unread from its first byte */
 
 /*
  * The grace is a contract constant, not a truth: a loaded box can
@@ -387,6 +388,19 @@ run_sock_stdio(const char *fds, char **cmd)
 	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 }
 
+/* The bytes of buf not vgpu_client's console pattern, at *got on. */
+static uint64_t
+in_order(const uint8_t *buf, size_t n, uint64_t *got)
+{
+	uint64_t	bad = 0;
+	size_t		i;
+
+	for (i = 0; i < n; i++)
+		bad += buf[i] != (uint8_t)((*got + i) * 7 + 1);
+	*got += n;
+	return (bad);
+}
+
 /*
  * pid's end within ms: its status in *ws, or TERM, DESTROY_MS, KILL and
  * the reap.  0 when it ended by itself, -1 when it had to be ended.
@@ -421,7 +435,10 @@ reap_bounded(pid_t pid, int ms, int *ws)
  * many of its pixels are that one, and the word just after it.  The
  * VMM's exit status, then the pixels; 0, or 1 when there is no window or
  * the VMM had to be ended.  Every wait is bounded and the VMM is reaped
- * on every way out.
+ * on every way out.  The bus is read as dom0 reads a VM's while an
+ * EXPORT is out (doc/design-vm-frames.md): not at all for BUS_PAUSE_MS
+ * from its first byte, then to the VMM's exit; what came is said, and
+ * how many of its bytes are not vgpu_client's console pattern.
  */
 static int
 run_pixels(char **args)
@@ -431,10 +448,13 @@ run_pixels(char **args)
 	const uint32_t	*px;
 	struct pollfd	 pfd;
 	struct stat	 st;
-	uint64_t	 same, i, n;
+	struct timespec	 t0, t1;
+	uint8_t		 buf[4096];
+	uint64_t	 same, i, n, got = 0, bad = 0;
+	ssize_t		 r;
 	size_t		 ac;
 	pid_t		 pid;
-	int		 sv[2], fbfd, ws;
+	int		 sv[2], fbfd, ws, eof = 0, paused = 0;
 
 	find_vmm(vmm, sizeof(vmm));
 	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_1, sv) != 0)
@@ -475,8 +495,32 @@ run_pixels(char **args)
 	}
 	printf("WIRE FB-WINDOW-OK\n");
 	(void)fflush(stdout);
-	if (reap_bounded(pid, PIXELS_WAIT_MS, &ws) != 0)
-		errx(1, "the VMM did not exit within %d ms", PIXELS_WAIT_MS);
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		if (waitpid(pid, &ws, WNOHANG) == pid)
+			break;
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		if ((t1.tv_sec - t0.tv_sec) * 1000 > PIXELS_WAIT_MS) {
+			(void)reap_bounded(pid, 0, &ws);
+			errx(1, "the VMM did not exit within %d ms",
+			    PIXELS_WAIT_MS);
+		}
+		pfd.fd = eof ? -1 : sv[0];
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 100) != 1)
+			continue;
+		if (got == 0 && !paused) {
+			paused = 1;
+			(void)poll(NULL, 0, BUS_PAUSE_MS);
+		}
+		if ((r = read(sv[0], buf, sizeof(buf))) <= 0)
+			eof = 1;
+		else
+			bad += in_order(buf, (size_t)r, &got);
+	}
+	while (!eof && (r = recv(sv[0], buf, sizeof(buf), MSG_DONTWAIT)) > 0)
+		bad += in_order(buf, (size_t)r, &got);
 	printf("WIRE VMM EXIT %d\n", WIFEXITED(ws) ? WEXITSTATUS(ws) :
 	    128 + WTERMSIG(ws));
 	n = (uint64_t)VGPU_PX_W * VGPU_PX_H;
@@ -484,6 +528,8 @@ run_pixels(char **args)
 		same += px[i] == px[0];
 	printf("WIRE PIXELS first 0x%08x same %llu of %llu after 0x%08x\n",
 	    px[0], (unsigned long long)same, (unsigned long long)n, px[n]);
+	printf("WIRE BUS %llu bytes, %llu not in order\n",
+	    (unsigned long long)got, (unsigned long long)bad);
 	(void)close(fbfd);
 	(void)close(sv[0]);
 	return (0);

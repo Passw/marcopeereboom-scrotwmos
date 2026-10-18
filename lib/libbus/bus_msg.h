@@ -474,7 +474,7 @@ struct bus_buf_add {
 	uint64_t	planes;		/* 1 to 4, all in the one fd */
 	uint64_t	offset[BUS_BUF_PLANES];	/* past planes: 0 */
 	uint64_t	stride[BUS_BUF_PLANES];	/* past planes: 0 */
-	uint64_t	res;		/* a VM's resource: 0 */
+	uint64_t	res;		/* a VM's resource; a container's 0 */
 };
 
 /* A damaged rect, in frame coordinates. */
@@ -746,7 +746,9 @@ int		bus_msg_validate_net_time(const struct bus_net_time *nt);
  * BUF_FORMATS: epoch not 0; width and height 1..BUS_SURFACE_MAX_DIM;
  * format XRGB8888; n 0..16, the modifiers past n 0.  BUF_ADD: epoch and
  * serial not 0; the size as above; format XRGB8888; planes 1..4, each
- * plane's stride not 0, offset and stride past planes 0; res 0.
+ * plane's stride not 0, offset and stride past planes 0; res
+ * 0..2^32-1, virtio-gpu's range (which of 0 and not 0 a session may
+ * send is the receiver's check, by its kind).
  * BUF_FRAME, against the epoch's width and height: serial not 0; n
  * 0..16; each rect of n not empty and inside, the rects past n 0.
  * BUF_REMOVE: serial not 0.  BUF_RELEASE: n 1..4, each serial of n not

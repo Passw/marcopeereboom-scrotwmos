@@ -31,6 +31,14 @@
 #      the second color, which only the damage flush carries, in all
 #      640x480 pixels at stride 640 * 4, and the word after them is 0;
 #      KVM's quirks left as they are (no line says any turned off).
+#      Then the client writes 1 MiB to its bus port while dom0 (here
+#      vm_wire_test) reads none of it for a second from its first byte,
+#      as dom0 reads none of a VM's bus while an EXPORT is out
+#      (doc/design-vm-frames.md): every byte comes in order once read,
+#      the writes waited the second out, and meanwhile the guest's timer
+#      ticked and its GPU device answered a fenced cursor update each
+#      tick within 50 ms: the VMM's loop runs on while its relay to
+#      dom0 waits.
 #   2. swm-vmm with no -G: no device, so no card for the client; the
 #      window holds nothing; the guest still powers off clean.  The
 #      pixels of 1 come from the device.
@@ -91,7 +99,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=52
+PLAN=55
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -171,6 +179,30 @@ if grep -qF "$QUIRKS" "$WORK/none.log"; then
 	    "$WORK/none.log")"
 else
 	pass "-G none: KVM's quirks untouched"
+fi
+# dom0 not reading the bus for a second, as it reads none of a VM's while
+# an EXPORT is out: every byte the guest wrote comes in order once read;
+# its writes waited out the second; its timer ran on, and its GPU device
+# answered a fenced cursor update each tick within 50 ms.
+has "$WORK/none.log" "WIRE BUS 1048576 bytes, 0 not in order" \
+    "-G none: the bus unread a second, then all the guest wrote, in order"
+N='\([0-9]*\)'
+L="vgpu_client: console 1048576 bytes in $N ms, $N ticks, the longest"
+L="$L gap $N ms, the longest answer $N ms"
+CON=$(sed -n "s/^.*$L\$/\\1 \\2 \\3 \\4/p" \
+    "$WORK/none.log")
+set -- $CON 0 0 0 0
+if [ "$1" -ge 900 ]; then
+	pass "-G none: the guest's console writes waited for dom0's read"
+else
+	fail "-G none: the guest's console writes waited for dom0's read" \
+	    "its writes took $1 ms"
+fi
+if [ "$2" -ge 5 ] && [ "$3" -le 500 ] && [ "$4" -le 50 ]; then
+	pass "-G none: meanwhile its timer and its GPU device ran on"
+else
+	fail "-G none: meanwhile its timer and its GPU device ran on" \
+	    "$2 ticks, the longest gap $3 ms, the longest answer $4 ms"
 fi
 
 # 2. No device.

@@ -1168,7 +1168,14 @@ test_buf_records(void)
 	    "add: a plane with no stride refused");
 	ba.planes = 3;
 	ba.res = 1;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: res not 0");
+	CHECK(bus_msg_validate_buf_add(&ba) == 0, "add: res 1, a VM's, taken");
+	ba.res = UINT32_MAX;
+	CHECK(bus_msg_validate_buf_add(&ba) == 0,
+	    "add: res 2^32-1, virtio-gpu's last, taken");
+	ba.res = (uint64_t)UINT32_MAX + 1;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: res 2^32 refused");
+	ba.res = UINT64_MAX;
+	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: res 2^64-1 refused");
 	ba.res = 0;
 	ba.serial = 0;
 	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: serial 0");

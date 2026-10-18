@@ -82,7 +82,7 @@ buf_add_again(const struct bus_buf_add *ba)
 
 	size_again(ba->width, ba->height);
 	if (ba->epoch == 0 || ba->serial == 0 ||
-	    ba->format != BUS_BUF_XRGB8888 || ba->res != 0 ||
+	    ba->format != BUS_BUF_XRGB8888 || ba->res > UINT32_MAX ||
 	    ba->planes == 0 || ba->planes > BUS_BUF_PLANES)
 		abort();
 	for (i = 0; i < BUS_BUF_PLANES; i++) {

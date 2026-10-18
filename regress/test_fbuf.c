@@ -137,7 +137,7 @@ checks(void)
 	struct bus_buf_add	ba;
 	char			dir[] = "/tmp/test_fbuf.XXXXXX", path[64];
 	FILE			*f;
-	int			mfd, p[2], fd, small;
+	int			mfd, p[2], fd, small, big;
 
 	epoch_new(&ep);
 	add_new(&ba);
@@ -155,8 +155,8 @@ checks(void)
 
 	if ((fd = udmabuf(2)) < 0) {
 		printf("  SKIP: /dev/udmabuf does not open (%s): the dma-buf "
-		    "cases (12 checks)\n", strerror(errno));
-		skipped += 12;
+		    "cases (14 checks)\n", strerror(errno));
+		skipped += 14;
 		(void)close(mfd);
 		return;
 	}
@@ -200,6 +200,22 @@ checks(void)
 	    "valid: refused");
 	if (small >= 0)
 		(void)close(small);
+	/*
+	 * The bound above: the layout and a third, rounded up to 2 MiB; for
+	 * the layout of 8 KiB, 2 MiB.  A container's and a VM's alike.
+	 */
+	big = udmabuf(512);
+	check(big >= 0 && try(big, &ba, &ep, "udmabuf", NULL),
+	    "a buffer at its bound, the layout and a third rounded up to "
+	    "2 MiB: taken");
+	if (big >= 0)
+		(void)close(big);
+	big = udmabuf(513);
+	check(big >= 0 && try(big, &ba, &ep, "udmabuf",
+	    "larger than its layout"), "a buffer a page past its bound: "
+	    "refused, larger than its layout");
+	if (big >= 0)
+		(void)close(big);
 
 	/*
 	 * A forged name: a holder may name its buffer with newlines and an

@@ -368,7 +368,7 @@ bus_msg_validate_buf_add(const struct bus_buf_add *ba)
 	if (ba == NULL || ba->epoch == 0 || ba->serial == 0 ||
 	    !buf_size_ok(ba->width, ba->height) ||
 	    ba->format != BUS_BUF_XRGB8888 || ba->planes < 1 ||
-	    ba->planes > BUS_BUF_PLANES || ba->res != 0)
+	    ba->planes > BUS_BUF_PLANES || ba->res > UINT32_MAX)
 		return (-1);
 	for (i = 0; i < ba->planes; i++)
 		if (ba->stride[i] == 0)

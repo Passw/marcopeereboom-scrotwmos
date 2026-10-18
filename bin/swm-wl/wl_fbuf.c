@@ -28,6 +28,7 @@
 #define FBUF_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
 #define FBUF_FDINFO_MAX		4096		/* the bytes of fdinfo read */
 #define FBUF_EXP_NAME		"exp_name:\t"
+#define FBUF_ROUND		(2ULL << 20)	/* anv's large page, 2 MiB */
 
 /*
  * Check 2: the first line of fd's info that begins "exp_name:\t", its
@@ -70,7 +71,7 @@ fbuf_check(int fd, const struct bus_buf_add *ba,
 	const struct fbuf_layout	*l = NULL;
 	struct statfs			 sf;
 	off_t				 end;
-	uint64_t			 i;
+	uint64_t			 i, max;
 
 	/* 1: a dma-buf. */
 	if (fd < 0 || fstatfs(fd, &sf) != 0 ||
@@ -99,7 +100,11 @@ fbuf_check(int fd, const struct bus_buf_add *ba,
 	/*
 	 * 5: dom0's own layout for the modifier, and the dma-buf as large
 	 * as dom0's own buffer, so every plane lies inside it: what dom0's
-	 * sampler reads is bounded here, not by iris.
+	 * sampler reads is bounded here, not by iris.  And no larger than
+	 * that buffer and a third, rounded up to 2 MiB, the most the
+	 * allocators round up (iris a quarter, anv to 2 MiB when that adds
+	 * at most a third): dom0 binds all of an import in its own address
+	 * space, and a VM could name a 1 GiB blob for a frame of 8 MiB.
 	 */
 	if (ba->planes != l->planes) {
 		*why = "not dom0's layout";
@@ -114,6 +119,12 @@ fbuf_check(int fd, const struct bus_buf_add *ba,
 	if (l->size == 0 || (end = lseek(fd, 0, SEEK_END)) < 0 ||
 	    (uint64_t)end < l->size) {
 		*why = "smaller than its layout";
+		return (-1);
+	}
+	max = l->size + (l->size + 2) / 3;
+	max = (max + FBUF_ROUND - 1) & ~(FBUF_ROUND - 1);
+	if ((uint64_t)end > max) {
+		*why = "larger than its layout";
 		return (-1);
 	}
 	return (0);

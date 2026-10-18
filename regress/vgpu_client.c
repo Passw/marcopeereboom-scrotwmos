@@ -28,7 +28,8 @@
  *
  *	vgpu_client: 640x480 0x00336699 crtc C connector N flushed
  *
- * and powers the guest off; as PID 1 it may not exit.  Any step that
+ * Then, on the bus port, the console leg (console(), below), and it
+ * powers the guest off; as PID 1 it may not exit.  Any step that
  * fails says "vgpu_client: FAIL <step>" and powers off the same way: the
  * host's verdict is the pixels, the line only says why there are none.
  *
@@ -66,15 +67,18 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 #include <drm/i915_drm.h>
 #include <drm/virtgpu_drm.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -90,6 +94,11 @@
 #define VC_CONNECTED	1		/* connector_status_connected */
 #define VC_WAIT_MS	10000		/* the driver's probe, at most */
 #define VC_POLL_MS	10
+#define VC_PORT_MS	1000		/* the bus port, once the card is up */
+#define VC_CON_BYTES	(1024 * 1024)	/* past what the relay holds */
+#define VC_CON_MS	30000		/* the console's writes, at most */
+#define VC_TICK_MS	100
+#define VC_CURSOR	64		/* the cursor plane's buffer, square */
 #define VC_VENUS	4		/* capset ids */
 #define VC_DRM		6
 
@@ -341,6 +350,131 @@ flush(int fd, const struct vc_buf *b)
 	dirty.clips_ptr = (uintptr_t)&clip;
 	if (xioctl(fd, DRM_IOCTL_MODE_DIRTYFB, &dirty) != 0)
 		fail("DIRTYFB");
+}
+
+/* The bus port the VMM relays to dom0: the first vport, or -1. */
+static int
+open_port(void)
+{
+	struct timespec	 ts = { 0, VC_POLL_MS * 1000 * 1000 };
+	char		 path[280];
+	DIR		*d;
+	struct dirent	*e;
+	int		 fd = -1, i;
+
+	for (i = 0; fd < 0 && i < VC_PORT_MS / VC_POLL_MS; i++) {
+		if (i > 0)
+			(void)nanosleep(&ts, NULL);
+		if ((d = opendir("/dev")) == NULL)
+			continue;
+		while (fd < 0 && (e = readdir(d)) != NULL)
+			if (strncmp(e->d_name, "vport", 5) == 0 &&
+			    snprintf(path, sizeof(path), "/dev/%s",
+			    e->d_name) < (int)sizeof(path))
+				fd = open(path, O_WRONLY | O_CLOEXEC);
+		(void)closedir(d);
+	}
+	return (fd);
+}
+
+static uint64_t
+now_ms(void)
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+/*
+ * dom0 not reading the bus (doc/design-vm-frames.md: its bus paused while
+ * a VM's EXPORT is out): a child writes VC_CON_BYTES of a pattern to the
+ * port, more than the VMM's relay and dom0's socket hold, so its writes
+ * wait while the host does not read; meanwhile this process wakes on its
+ * timer every VC_TICK_MS and sets the cursor plane's buffer.  The
+ * kernel sends that buffer to the device with a fence and waits for it
+ * (virtio_gpu_cursor_plane_update), so the ioctl returns only once the
+ * VMM's loop has answered; a DIRTYFB of the dumb primary is not fenced
+ * and proves nothing.  It says how long the writes took, how many ticks
+ * came and the longest gap between two, and the longest answer:
+ *
+ *	vgpu_client: console 1048576 bytes in W ms, T ticks, the longest
+ *	gap G ms, the longest answer A ms
+ *
+ * No port (QEMU's microvm has none): said, and nothing else.
+ */
+static void
+console(int card, uint32_t crtc)
+{
+	struct drm_mode_create_dumb	 cd;
+	struct drm_mode_cursor		 cur;
+	uint8_t				 buf[4096];
+	struct timespec			 ts = { 0, VC_TICK_MS * 1000 * 1000 };
+	uint64_t			 t0, t, last, gap = 0, ans = 0, ms;
+	ssize_t				 n;
+	size_t				 off, i;
+	pid_t				 pid;
+	int				 fd, p[2], ticks = 0, ws;
+
+	if ((fd = open_port()) < 0) {
+		printf("vgpu_client: no console port\n");
+		return;
+	}
+	memset(&cd, 0, sizeof(cd));
+	cd.width = cd.height = VC_CURSOR;
+	cd.bpp = 32;
+	if (xioctl(card, DRM_IOCTL_MODE_CREATE_DUMB, &cd) != 0)
+		fail("CREATE_DUMB of the cursor");
+	memset(&cur, 0, sizeof(cur));
+	cur.flags = DRM_MODE_CURSOR_BO;
+	cur.crtc_id = crtc;
+	cur.width = cur.height = VC_CURSOR;
+	cur.handle = cd.handle;
+	if (pipe(p) != 0)
+		fail("pipe");
+	t0 = now_ms();
+	if ((pid = fork()) == -1)
+		fail("fork");
+	if (pid == 0) {
+		for (off = 0; off < VC_CON_BYTES; off += (size_t)n) {
+			for (i = 0; i < sizeof(buf); i++)
+				buf[i] = (uint8_t)((off + i) * 7 + 1);
+			n = write(fd, buf, sizeof(buf) < VC_CON_BYTES - off ?
+			    sizeof(buf) : VC_CON_BYTES - off);
+			if (n <= 0)
+				_exit(1);
+		}
+		ms = now_ms() - t0;
+		_exit(write(p[1], &ms, sizeof(ms)) == sizeof(ms) ? 0 : 1);
+	}
+	(void)close(p[1]);
+	last = t0;
+	while (waitpid(pid, &ws, WNOHANG) == 0 &&
+	    now_ms() - t0 < VC_CON_MS) {
+		(void)nanosleep(&ts, NULL);
+		t = now_ms();
+		gap = t - last > gap ? t - last : gap;
+		last = t;
+		ticks++;
+		/* A new framebuffer each time: the plane's update waits. */
+		if (xioctl(card, DRM_IOCTL_MODE_CURSOR, &cur) != 0)
+			fail("CURSOR");
+		t = now_ms() - t;
+		ans = t > ans ? t : ans;
+	}
+	if (now_ms() - t0 >= VC_CON_MS) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &ws, 0);
+	}
+	if (read(p[0], &ms, sizeof(ms)) != sizeof(ms))
+		fail("the console's writes");
+	(void)close(p[0]);
+	(void)close(fd);
+	printf("vgpu_client: console %d bytes in %llu ms, %d ticks, the "
+	    "longest gap %llu ms, the longest answer %llu ms\n", VC_CON_BYTES,
+	    (unsigned long long)ms, ticks, (unsigned long long)gap,
+	    (unsigned long long)ans);
+	fflush(stdout);
 }
 
 /* Does the device offer 3D (VIRGL)?  Only a 3D path does. */
@@ -638,6 +772,7 @@ main(void)
 	printf("vgpu_client: %dx%d 0x%08x crtc %u connector %u flushed\n",
 	    VC_W, VC_H, VC_COLOR, crtc, conn);
 	fflush(stdout);
+	console(fd, crtc);
 	sync();
 	(void)reboot(RB_POWER_OFF);
 	for (;;)
