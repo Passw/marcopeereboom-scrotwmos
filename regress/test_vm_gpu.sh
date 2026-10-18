@@ -57,11 +57,15 @@
 #      no GLES2 (doc/design-vm-guest-gpu.md).
 #      Then the same session with -G nctx and -G venus, the fake
 #      vmm-gfx its peer as in 5: the device's one capset, the node the
-#      session uid's and found in the /sys PID 1 mounted, Mesa reaching
-#      the device, the compositor's "gpu: native context" or "gpu:
-#      venus", and, as this agent's static Mesa has neither native
-#      context nor zink, "renderer pixman (no GLES2 on the render
-#      node)".
+#      session uid's and found in the /sys PID 1 mounted, and the
+#      compositor's "gpu: native context" or "gpu: venus".  The fake
+#      answers each command but never takes a request: on native
+#      context iris asks the host and libvdrm's wait ends at its bound,
+#      the GPU device lost; on Venus zink's Vulkan, the Venus driver,
+#      makes its ring and its watchdog sees no host; either way, said,
+#      then "renderer pixman (no GLES2 on the render node)", and the
+#      guest's whole life within 30 seconds, never a hang
+#      (doc/design-vm-guest-gpu.md).
 #   5. swm-vmm -G nctx -R, its peer regress/vgfx_fake.c as a host process
 #      that runs vm_wire_test with the other end of the socket: the
 #      driver probes the device as the 3D path offers it (VIRGL, blobs,
@@ -100,16 +104,43 @@
 #      mapped, the memfd vmm-gfx sealed; vmm-gfx's last line counts
 #      that one failed command alone, and it ends 0, no call off Venus's
 #      list.  Else said and skipped, as 7.
+#   9. The agent's session of 4 on -G nctx, the fake hanging up at the
+#      guest's first SUBMIT, its first request, as a vmm-gfx that dies
+#      while the compositor's Mesa waits on it
+#      (doc/design-vm-guest-gpu.md): the VMM sees its vmm-gfx
+#      gone and ends the device; libvdrm's wait ends at its bound, the
+#      GPU device lost, said; the compositor lives on, on pixman, and
+#      answers the bus to its clean end; the guest boots once and powers
+#      off, never reboots.
+#  10. The same on -G venus, the fake hanging up at the second SUBMIT,
+#      once the Venus driver has its ring: its watchdog sees the ring
+#      not alive, the device lost, said; the rest as 9.
+#  11. The agent's own guest with the real vmm-gfx as in 7, -G nctx
+#      (doc/design-vm-guest-gpu.md): the compositor's "gpu: native
+#      context", "renderer gles2 (virtio_gpu)" and iris's GL_RENDERER,
+#      Intel's, the host's own name (on an Intel Rocket Lake GT1,
+#      8086:4c8b, exactly "Mesa Intel(R) Graphics (RKL GT1)").  Then,
+#      the session held, vmm-gfx killed: the VMM sees it gone and ends
+#      the device; dom0 resizes the output, a frame drawn on the dead
+#      host's device each time, until the guest's Mesa says the GPU
+#      device lost and the compositor that wlroots told it so; and the
+#      compositor still answers SHUTDOWN, the guest powering off, never
+#      rebooting.  Else said and skipped, as 7.
+#  12. The same on -G venus: zink's GL_RENDERER, "zink Vulkan" and the
+#      Venus driver's device name of the host's GPU, "Virtio-GPU Venus
+#      (Intel(R) ..." (on one, "(Intel(R) Graphics (RKL GT1))"); the
+#      Venus driver's lost line.
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
-# needs qemu-system-x86_64 and skips its 4 asserts without it; 7 and 8
-# need vmm-gfx (make musl-dom0), an Intel display GPU on i915, and unshare.
+# needs qemu-system-x86_64 and skips its 4 asserts without it; 7, 8, 11
+# and 12 need vmm-gfx (make musl-dom0), an Intel display GPU on i915, and
+# unshare.
 #
 # usage: test_vm_gpu.sh [vmm-gfx]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=76
+PLAN=113
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -242,29 +273,44 @@ else
 	skip_note "no qemu-system-x86_64" 4
 fi
 
+# The guest's programs and its kernel share the console, and a printk
+# can land inside a program's line, even piece by piece: a line of the
+# guest's (after the VMM's frame) that does not begin with a printk but
+# holds one is a piece, kept up to the printk, and the pieces join the
+# next line that holds none.  unsplit <log> writes <log>.j so joined.
+unsplit() {
+	awk '
+	{
+		if (match($0, /^vmm [0-9]+\| /) == 0) {
+			print
+			next
+		}
+		pre = substr($0, 1, RLENGTH)
+		body = substr($0, RLENGTH + 1)
+		if (body !~ /^\[ *[0-9]+\.[0-9]+\] / &&
+		    match(body, /\[ *[0-9]+\.[0-9]+\] /)) {
+			if (held == "")
+				hpre = pre
+			held = held substr(body, 1, RSTART - 1)
+			next
+		}
+		if (held != "") {
+			$0 = hpre held body
+			held = ""
+		}
+		print
+	}' "$1" > "$1.j"
+}
+
 # The render node PID 1 gave the session's user: the uid the launcher
-# named (vm_wire_test's WIRE UID).  PID 1 and the guest's kernel share
-# the console, and a printk can land inside PID 1's line: its rest is
-# then the next line, after the VMM's frame.  Cut the printk out and
-# join the two before the lines are looked for: the node given, then
-# found in sysfs, which only a mounted /sys can say.
+# named (vm_wire_test's WIRE UID), looked for in the joined lines: the
+# node given, then found in sysfs, which only a mounted /sys can say.
 node_given() {
 	_uid=$(sed -n 's/^WIRE UID \([0-9]*\)$/\1/p' "$1")
-	awk '
-	/^vmm [0-9]+\| guest-std / && /.\[ *[0-9]+\.[0-9]+\] / {
-		sub(/\[ *[0-9]+\.[0-9]+\] .*$/, "")
-		held = $0
-		next
-	}
-	held != "" {
-		sub(/^vmm [0-9]+\| /, "")
-		$0 = held $0
-		held = ""
-	}
-	{ print }' "$1" > "$1.pid1"
-	has "$1.pid1" "gpu: renderD128 given to uid ${_uid:-none}, 0600" \
+	unsplit "$1"
+	has "$1.j" "gpu: renderD128 given to uid ${_uid:-none}, 0600" \
 	    "$2: PID 1 gave the render node to the session uid"
-	has "$1.pid1" "gpu: renderD128 in /sys/class/drm" \
+	has "$1.j" "gpu: renderD128 in /sys/class/drm" \
 	    "$2: /sys mounted, the node in /sys/class/drm"
 }
 
@@ -285,15 +331,37 @@ has "$WORK/agent.log" "renderer pixman (no 3D on the device)" \
     "a VM session, -G none: pixman, no GLES2 tried"
 has "$WORK/agent.log" "WIRE EOF-OK" "a VM session, -G none: it ends clean"
 
+# The lines the guest's static Mesa says when its host stops answering
+# (bin/swm-wl/mesa.patch): libvdrm's bound, the Venus driver's watchdog.
+LOST_NCTX="vdrm: the host did not answer in 5000 ms: the GPU device is lost"
+LOST_VENUS="the GPU device is lost: the host's ring is not alive"
+
+# lived <log> <what>: the guest booted once, its compositor lived to the
+# session's end, and it powered off: never a reboot, whose PID 1 does it
+# when the compositor dies.
+lived() {
+	has "$1" "WIRE EOF-OK" "$2: the compositor lived on, to a clean end"
+	if [ "$(grep -c '\] Linux version ' "$1")" -eq 1 ] &&
+	    grep -qF "reboot: Power down" "$1" &&
+	    ! grep -qF "reboot: Restarting system" "$1"; then
+		pass "$2: the guest booted once and powered off"
+	else
+		fail "$2: the guest booted once and powered off" \
+		    "$(grep -E '\] Linux version |reboot:' "$1")"
+	fi
+}
+
 # 4 on the 3D paths, the fake vmm-gfx the VM's peer as in 5: the
-# compositor sees its path in the device's one capset, PID 1 found the
-# node in the /sys it mounted, and Mesa reaches the device and has no
-# driver for it: this agent's static Mesa has neither native context
-# nor zink, so pixman, said.
+# compositor sees its path in the device's one capset and PID 1 found
+# the node in the /sys it mounted.  The fake answers every command and
+# never takes a request, so the static Mesa's wait for the host ends at
+# its bound, the device lost, said, and the compositor draws with
+# pixman: the guest's whole life, from its kernel's start to its power
+# off, within 30 seconds (its own clock, the power off's line).
 for p in nctx venus; do
 	case $p in
-	nctx)	CAP=6 SAY="gpu: native context" ;;
-	venus)	CAP=4 SAY="gpu: venus" ;;
+	nctx)	CAP=6 SAY="gpu: native context" LOST=$LOST_NCTX ;;
+	venus)	CAP=4 SAY="gpu: venus" LOST=$LOST_VENUS ;;
 	esac
 	L="$WORK/agent-$p.log"
 	timeout 180 "$VGFX" -c $CAP -R 9 "$WIRE" -s -G $p -R 9 -K "$BLOBFILE" \
@@ -304,11 +372,19 @@ for p in nctx venus; do
 	has "$L" "WIRE HANDSHAKE-OK" \
 	    "a VM session, -G $p: the agent answers the bus"
 	node_given "$L" "a VM session, -G $p"
-	has "$L" "virtio_gpu: driver missing" \
-	    "a VM session, -G $p: Mesa reached the device, no driver"
 	has "$L" "$SAY" "a VM session, -G $p: the compositor says its path"
+	has "$L.j" "$LOST" \
+	    "a VM session, -G $p: no host answers: the device lost, said"
 	has "$L" "renderer pixman (no GLES2 on the render node)" \
-	    "a VM session, -G $p: no GLES2 on this Mesa: pixman, said"
+	    "a VM session, -G $p: no GLES2 from a lost device: pixman, said"
+	S=$(sed -n 's/^.*\[ *\([0-9]*\)\.[0-9]*\] reboot: Power down.*$/\1/p' \
+	    "$L")
+	if [ -n "$S" ] && [ "$S" -lt 30 ]; then
+		pass "a VM session, -G $p: powered off within 30 s, no hang"
+	else
+		fail "a VM session, -G $p: powered off within 30 s, no hang" \
+		    "power off at ${S:-none} s"
+	fi
 	has "$L" "WIRE EOF-OK" "a VM session, -G $p: it ends clean"
 	has "$L" " bad 0" \
 	    "a VM session, -G $p: nothing that broke the fake's protocol"
@@ -362,6 +438,29 @@ has "$WORK/win.log" "WIRE HANDSHAKE-OK" \
     "a VM session, no device: the agent answers the bus"
 has "$WORK/win.log" "WIRE EOF-OK" "a VM session, no device: it ends clean"
 
+# 9 and 10. The session of 4, the fake hanging up while the compositor's
+# Mesa waits on it: at the guest's first SUBMIT on native context, its
+# first request; at the second on Venus, once the ring is made.
+for p in nctx venus; do
+	case $p in
+	nctx)	CAP=6 END=1 LOST=$LOST_NCTX ;;
+	venus)	CAP=4 END=2 LOST=$LOST_VENUS ;;
+	esac
+	L="$WORK/end-$p.log"
+	timeout 180 "$VGFX" -x $END -c $CAP -R 9 "$WIRE" -s -G $p -R 9 \
+	    -K "$BLOBFILE" < /dev/null > "$L" 2>&1
+	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+	unsplit "$L"
+	has "$L" "vgpu: vmm-gfx broke protocol" \
+	    "vmm-gfx gone, -G $p: the VMM sees it and ends the device"
+	has "$L.j" "$LOST" "vmm-gfx gone, -G $p: the guest's GPU lost, said"
+	has "$L" "renderer pixman (no GLES2 on the render node)" \
+	    "vmm-gfx gone, -G $p: the compositor draws on, with pixman"
+	has "$L" "WIRE HANDSHAKE-OK" \
+	    "vmm-gfx gone, -G $p: the agent still answers the bus"
+	lived "$L" "vmm-gfx gone, -G $p"
+done
+
 # 7. The real vmm-gfx, on this host's Intel display GPU.
 NODE=
 for d in /sys/class/drm/renderD*; do
@@ -371,12 +470,12 @@ for d in /sys/class/drm/renderD*; do
 	break
 done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
-	skip_note "no vmm-gfx given (make musl-dom0)" 15
+	skip_note "no vmm-gfx given (make musl-dom0)" 38
 elif [ -z "$NODE" ]; then
-	skip_note "no Intel display GPU on i915 here" 15
+	skip_note "no Intel display GPU on i915 here" 38
 elif ! command -v unshare > /dev/null 2>&1 ||
     ! unshare -Urm true 2> /dev/null; then
-	skip_note "no user namespace for vmm-gfx's root" 15
+	skip_note "no user namespace for vmm-gfx's root" 38
 else
 	# Its root: the render node alone in /dev/dri, bound through a
 	# file of the work directory, in its own mount namespace only; and
@@ -442,6 +541,95 @@ else
 	    "vmm-gfx, Venus: it exits 0, no call off its list"
 	has "$WORK/venus.log" "WIRE VMM EXIT 0" \
 	    "vmm-gfx, Venus: the guest powered off clean"
+
+	# 11 and 12.  The agent's own guest on the real vmm-gfx: GLES2 on
+	# the device, the GL_RENDERER of each path; then, the session held,
+	# vmm-gfx killed.  Its pid, the shell's that execs it (no pid
+	# namespace), is this test's own child's to kill.
+	DEV=$(cat "/sys/class/drm/$(basename "$NODE")/device/device" \
+	    2> /dev/null)
+	for p in nctx venus; do
+		case $p in
+		nctx)	CAP=6 SAY="gpu: native context"
+			GL="GL renderer: Mesa Intel(R) "
+			[ "$DEV" = 0x4c8b ] && GL="GL renderer: Mesa Intel(R)\
+ Graphics (RKL GT1)"
+			NAME= LOST=$LOST_NCTX ;;
+		venus)	CAP=4 SAY="gpu: venus" GL="GL renderer: zink Vulkan"
+			NAME="Virtio-GPU Venus (Intel(R) "
+			[ "$DEV" = 0x4c8b ] && NAME="Virtio-GPU Venus (Intel(R)\
+ Graphics (RKL GT1))"
+			LOST=$LOST_VENUS ;;
+		esac
+		L="$WORK/gles-$p.log"
+		{
+			echo "echo \$\$ > $WORK/gles-$p.pid"
+			sed "s/-G nctx/-G $p/" "$WORK/gfx.sh"
+		} > "$WORK/gles-$p.sh"
+		mkfifo "$WORK/hold-$p"
+		timeout 240 "$VGFX" -g "unshare -Urm sh $WORK/gles-$p.sh" -R 9 \
+		    "$WIRE" -s -H -G $p -R 9 -K "$BLOBFILE" \
+		    < "$WORK/hold-$p" > "$L" 2>&1 &
+		RUN=$!
+		exec 3> "$WORK/hold-$p"
+		i=0
+		while [ $i -lt 120 ] && ! { grep -q '^WIRE HOLDING' "$L" &&
+		    grep -q 'renderer \(gles2\|pixman\)' "$L"; }; do
+			sleep 1
+			i=$((i + 1))
+		done
+		GPID=$(cat "$WORK/gles-$p.pid" 2> /dev/null)
+		case $GPID in
+		''|*[!0-9]*)	;;
+		*)	kill -KILL "$GPID" 2> /dev/null ;;
+		esac
+		# The dead host's device in use: dom0 resizes the output, and
+		# each size is a frame the compositor draws, a submit to the
+		# host, until its Mesa says the device lost and wlroots tells
+		# the compositor.  Two sizes in turn, so each one is new; one
+		# each 2 s, for at most 40 s: the host's bound is 5 s.  A
+		# harness that ended early closed its end: the subshell's write
+		# takes that SIGPIPE, not this shell, and the asserts say why.
+		i=0
+		while [ $i -lt 20 ] &&
+		    ! grep -q 'renderer: the GPU was lost' "$L"; do
+			case $((i % 2)) in
+			0)	S=320x240 ;;
+			*)	S=400x300 ;;
+			esac
+			(echo $S >&3) 2> /dev/null || break
+			sleep 2
+			i=$((i + 1))
+		done
+		(echo >&3) 2> /dev/null
+		exec 3>&-
+		wait $RUN
+		tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+		has "$L" "[drm] cap set 0: id $CAP," \
+		    "the agent on vmm-gfx, -G $p: the device's one capset"
+		has "$L" "$SAY" \
+		    "the agent on vmm-gfx, -G $p: the compositor says its path"
+		has "$L" "renderer gles2 (virtio_gpu)" \
+		    "the agent on vmm-gfx, -G $p: GLES2 on the device"
+		has "$L" "$GL" \
+		    "the agent on vmm-gfx, -G $p: the path's GL_RENDERER"
+		# Native context names no device but in its GL_RENDERER.
+		[ -z "$NAME" ] || has "$L" "$NAME" \
+		    "the agent on vmm-gfx, -G $p: the host's GPU named"
+		has "$L" "WIRE HOLDING" \
+		    "the agent on vmm-gfx, -G $p: the session held"
+		has "$L" "VGFX GFX EXIT 137" \
+		    "the agent on vmm-gfx, -G $p: vmm-gfx killed"
+		has "$L" "vgpu: vmm-gfx broke protocol" \
+		    "the agent on vmm-gfx, -G $p: the VMM ends the device"
+		unsplit "$L"
+		has "$L.j" "$LOST" \
+		    "the agent on vmm-gfx, -G $p: drawing on, the GPU lost, said"
+		has "$L.j" "renderer: the GPU was lost (1 of 3)" \
+		    "the agent on vmm-gfx, -G $p: wlroots told the compositor"
+		lived "$L" "the agent on vmm-gfx, -G $p, vmm-gfx killed"
+		rm -f "$WORK/hold-$p"
+	done
 fi
 
 tally_done

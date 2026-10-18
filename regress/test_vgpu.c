@@ -2611,7 +2611,7 @@ static void *
 four_gfx(void *arg)
 {
 	(void)arg;
-	vgfx_serve(gfx, &four_st, &four_stop, 0);
+	vgfx_serve(gfx, &four_st, &four_stop, 0, 0);
 	return (NULL);
 }
 

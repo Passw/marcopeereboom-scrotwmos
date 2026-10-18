@@ -15,7 +15,10 @@
 #
 # These cases hold the fixes.  The kernel ones reuse the tree that is
 # already built -- they measure `make kernel` on it, they do not
-# build one from scratch.
+# build one from scratch.  The last hold the Mesa for a guest (step
+# 15): the checks of what each static binary links, each refusing a
+# binary built to break it; libvdrm with no device file; and the
+# bounds on the agent's and the guest-std blob's sizes.
 #
 # usage: sh test_build.sh
 
@@ -27,7 +30,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=10
+PLAN=25
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -237,6 +240,165 @@ elif [ ! "$AFULL" -nt "$AOUT/scrotwmd" ]; then
 else
 	ls -l --time-style=+%T "$AFULL" "$AOUT/scrotwmd" | sed 's/^/    /'
 	fail "the agent is older than its own link"
+fi
+
+# ── The Mesa for a guest (doc/design-vm-guest-gpu.md) ────────────────
+
+# What each binary links, scripts/mesa-links.sh, the check the build
+# runs on swm-wl, vmm-gfx and the agent: each refusal on a binary built
+# to break it, beside one built to pass, so a refusal is not a check
+# that refuses everything.  zink's archive and the Venus driver's are
+# small ones of the same shape: zink's names, and the Vulkan dispatch
+# tables zink compiles in as every Vulkan driver does; the Venus
+# driver's vn_ names.
+LINKS="$ROOT/scripts/mesa-links.sh"
+mkdir -p "$WORK/mesa"
+cat > "$WORK/mesa/zink.c" <<-EOF
+	const int swm_zink = 1;
+	int zink_create_screen(void) { return 0; }
+	int vk_instance_dispatch_table_load(void) { return 0; }
+EOF
+cat > "$WORK/mesa/venus.c" <<-EOF
+	int vn_CreateInstance(void) { return 0; }
+EOF
+_ar=0
+for a in zink venus; do
+	cc -c -o "$WORK/mesa/$a.o" "$WORK/mesa/$a.c" &&
+	    ar rcs "$WORK/mesa/lib$a.a" "$WORK/mesa/$a.o" || _ar=1
+done
+ZA="-z $WORK/mesa/libzink.a -v $WORK/mesa/libvenus.a"
+
+# mesa_bin <name> <definitions ...>: a binary with main and each name
+# defined; "str:text" puts text in its data.
+mesa_bin() {
+	_n=$1
+	shift
+	{
+		echo 'int main(void) { return 0; }'
+		for d in "$@"; do
+			case $d in
+			str:*)	echo "const char s_$_n[] = \"${d#str:}\";" ;;
+			*)	echo "int $d(void) { return 0; }" ;;
+			esac
+		done
+	} > "$WORK/mesa/$_n.c"
+	cc -o "$WORK/mesa/$_n" "$WORK/mesa/$_n.c"
+}
+
+# links_ok <role> <binary> <what>; links_refused <role> <binary> <words>
+# <what>: the check passes, or refuses with words in its line.
+links_ok() {
+	if sh "$LINKS" $ZA "$1" "$WORK/mesa/$2" > "$WORK/mesa/$2.out" 2>&1; then
+		pass "$3"
+	else
+		sed 's/^/    /' "$WORK/mesa/$2.out"
+		fail "$3"
+	fi
+}
+links_refused() {
+	if sh "$LINKS" $ZA "$1" "$WORK/mesa/$2" > "$WORK/mesa/$2.out" 2>&1; then
+		fail "$4" "mesa-links.sh passed it"
+	elif grep -qF -- "$3" "$WORK/mesa/$2.out"; then
+		pass "$4"
+	else
+		sed 's/^/    /' "$WORK/mesa/$2.out"
+		fail "$4" "refused for another reason"
+	fi
+}
+
+AGENT_DEFS="iris_screen_create zink_create_screen swm_zink swm_vk_proc \
+    vk_icdGetInstanceProcAddr vn_CreateInstance"
+if [ "$_ar" -ne 0 ]; then
+	fail "the archives of the link checks could not be made"
+	skip_note "no archives for the link checks" 9
+elif ! mesa_bin wl iris_screen_create vk_instance_dispatch_table_load ||
+    ! mesa_bin gfx anv_x vk_icdGetInstanceProcAddr \
+    vk_instance_dispatch_table_load || ! mesa_bin agent $AGENT_DEFS ||
+    ! mesa_bin agent_nozink iris_screen_create swm_vk_proc \
+    vk_icdGetInstanceProcAddr vn_CreateInstance ||
+    ! mesa_bin agent_anv $AGENT_DEFS anv_x ||
+    ! mesa_bin wl_zink iris_screen_create swm_zink ||
+    ! mesa_bin gfx_venus anv_x vk_icdGetInstanceProcAddr vn_CreateInstance ||
+    ! mesa_bin wl_vpipe iris_screen_create vdrm_vpipe_connect ||
+    ! mesa_bin agent_vtest $AGENT_DEFS vn_renderer_create_vtest ||
+    ! mesa_bin wl_rdoc iris_screen_create str:librenderdoc.so; then
+	fail "the binaries of the link checks could not be built"
+	skip_note "no binaries for the link checks" 9
+else
+	links_ok swm-wl wl "mesa-links: a swm-wl of iris alone passes"
+	links_ok vmm-gfx gfx "mesa-links: a vmm-gfx of anv alone passes"
+	links_ok scrotwmd agent \
+	    "mesa-links: an agent of iris, zink and the Venus driver passes"
+	links_refused scrotwmd agent_nozink "has none of zink's archive" \
+	    "mesa-links: an agent without zink is refused"
+	links_refused scrotwmd agent_anv "has anv in it" \
+	    "mesa-links: an agent with anv is refused"
+	links_refused swm-wl wl_zink "has zink in it" \
+	    "mesa-links: a swm-wl with zink's table is refused"
+	links_refused vmm-gfx gfx_venus "has the Venus driver in it" \
+	    "mesa-links: a vmm-gfx with the Venus driver is refused"
+	links_refused swm-wl wl_vpipe "has vdrm_vpipe_connect" \
+	    "mesa-links: a binary with vdrm_vpipe.c is refused"
+	links_refused scrotwmd agent_vtest "has vn_renderer_create_vtest" \
+	    "mesa-links: a binary with vn_renderer_vtest.c is refused"
+	links_refused swm-wl wl_rdoc "names librenderdoc" \
+	    "mesa-links: a binary with RenderDoc on is refused"
+fi
+
+# libvdrm given no device file, in the static build: no device, and no
+# vtest socket touched (regress/test_vdrm.c, built beside the agent).
+# Its /tmp is its own, where vtest's socket is.
+TVDRM=${MUSLROOT:-$HOME/musl-dev}/muslbuild/agent/test_vdrm
+if [ ! -x "$TVDRM" ]; then
+	fail "no test_vdrm beside the agent: $TVDRM"
+elif ! command -v unshare > /dev/null 2>&1 ||
+    ! unshare -Urm true 2> /dev/null; then
+	skip_note "no user namespace for test_vdrm's own /tmp" 1
+elif timeout 10 unshare -Urm sh -c 'mount -t tmpfs none /tmp &&
+    exec "$0"' "$TVDRM" > "$WORK/vdrm.out" 2>&1 &&
+    grep -qx 'TEST_VDRM device none, socket untouched' "$WORK/vdrm.out"; then
+	pass "libvdrm with no device file: none made, no vtest socket touched"
+else
+	sed 's/^/    /' "$WORK/vdrm.out"
+	fail "libvdrm with no device file made one or reached a vtest socket"
+fi
+
+# The two size bounds fail the build past them, each as its own rule
+# runs it: the stripped agent's, and the guest-std blob's.  A bound of
+# 1000 bytes is past every real one.  The agent and the blob are made
+# again after, by the same rules, before any other suite reads them.
+rm -f "$AOUT/scrotwmd"
+if (cd "$ROOT" && make agent AGENT_SIZE_MAX=1000) > "$WORK/asize.log" 2>&1; then
+	fail "an agent past AGENT_SIZE_MAX was made"
+elif grep -q 'more than 1000 (AGENT_SIZE_MAX)' "$WORK/asize.log" &&
+    [ ! -e "$AOUT/scrotwmd" ]; then
+	pass "an agent past AGENT_SIZE_MAX fails its rule and is not left"
+else
+	tail -3 "$WORK/asize.log" | sed 's/^/    /'
+	fail "the agent's rule failed for another reason, or left the agent"
+fi
+if (cd "$ROOT" && make agent) > "$WORK/aback.log" 2>&1; then
+	pass "the agent is made again after the AGENT_SIZE_MAX case"
+else
+	tail -3 "$WORK/aback.log" | sed 's/^/    /'
+	fail "the agent was not made again after the AGENT_SIZE_MAX case"
+fi
+touch "$BLOB"
+if (cd "$ROOT" && make kernel GUEST_STD_MAX=1000) > "$WORK/ksize.log" 2>&1; then
+	fail "a guest-std blob past GUEST_STD_MAX was indexed"
+elif grep -q 'guest-std is [0-9]* bytes, more than 1000 (GUEST_STD_MAX)' \
+    "$WORK/ksize.log"; then
+	pass "a guest-std blob past GUEST_STD_MAX fails before its index line"
+else
+	tail -3 "$WORK/ksize.log" | sed 's/^/    /'
+	fail "make kernel failed for another reason"
+fi
+if (cd "$ROOT" && make kernel) > "$WORK/kback.log" 2>&1 &&
+    [ "$OUT/.indexed-guest-std" -nt "$BLOB" ]; then
+	pass "the guest-std blob is signed and indexed again after it"
+else
+	tail -3 "$WORK/kback.log" | sed 's/^/    /'
+	fail "the guest-std blob was not signed and indexed again"
 fi
 
 tally_done

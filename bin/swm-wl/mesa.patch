@@ -29,6 +29,21 @@ diff -ru a/mesa-26.2.3/meson.build b/mesa-26.2.3/meson.build
  if host_machine.system() == 'windows'
    # For MSVC and MinGW we aren't using pthreads, and dependency('threads') will add linkage
    # to pthread for MinGW, so leave the dependency null_dep for Windows. For Windows linking to
+@@ -2421,11 +2435,12 @@
+   pre_args += '-DANDROID_LIBPERFETTO'
+ endif
+ 
+-# Platforms where RenderDoc integration actually works
++# Platforms where RenderDoc integration actually works; never a static
++# build, which has no dlopen to reach RenderDoc with.
+ renderdoc_integration_supported = [
+   'linux',
+   'android',
+-].contains(host_machine.system())
++].contains(host_machine.system()) and get_option('default_library') != 'static'
+ pre_args += '-DHAVE_RENDERDOC_INTEGRATION=@0@'.format(renderdoc_integration_supported.to_int())
+ 
+ with_teflon = get_option('teflon')
 diff -ru a/mesa-26.2.3/src/c11/impl/meson.build b/mesa-26.2.3/src/c11/impl/meson.build
 --- a/src/c11/impl/meson.build
 +++ b/src/c11/impl/meson.build
@@ -70,6 +85,128 @@ diff -ru a/mesa-26.2.3/src/egl/meson.build b/mesa-26.2.3/src/egl/meson.build
    egl_lib_name,
    files_egl,
    c_args : [
+diff -ru a/mesa-26.2.3/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c b/mesa-26.2.3/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+@@ -41,6 +41,7 @@
+ #include "target-helpers/drm_helper_public.h"
+ #include "frontend/drm_driver.h"
+ #include "pipe_loader_priv.h"
++#include "zink/zink_swm.h"
+ 
+ #include "util/log.h"
+ #include "util/os_file.h"
+@@ -88,7 +89,8 @@
+    &ethosu_driver_descriptor,
+    &tegra_driver_descriptor,
+    &lima_driver_descriptor,
+-   &zink_driver_descriptor,
++   /* NULL in a binary that does not take zink (zink_swm.h). */
++   &swm_zink.drm,
+    &kmsro_driver_descriptor,
+ };
+ 
+@@ -96,6 +98,8 @@
+ get_driver_descriptor(const char *driver_name)
+ {
+    for (int i = 0; i < ARRAY_SIZE(driver_descriptors); i++) {
++      if (driver_descriptors[i] == NULL)
++         continue;
+       if (strcmp(driver_descriptors[i]->driver_name, driver_name) == 0)
+          return driver_descriptors[i];
+    }
+@@ -160,7 +164,8 @@
+       struct virgl_renderer_capset_drm caps;
+       if (get_nctx_caps(fd, &caps) == 0) {
+          for (int i = 0; i < ARRAY_SIZE(driver_descriptors); i++) {
+-            if (!driver_descriptors[i]->probe_nctx)
++            if (driver_descriptors[i] == NULL ||
++                !driver_descriptors[i]->probe_nctx)
+                continue;
+             if (!driver_descriptors[i]->probe_nctx(fd, &caps))
+                continue;
+diff -ru a/mesa-26.2.3/src/gallium/auxiliary/target-helpers/drm_helper.h b/mesa-26.2.3/src/gallium/auxiliary/target-helpers/drm_helper.h
+--- a/src/gallium/auxiliary/target-helpers/drm_helper.h
++++ b/src/gallium/auxiliary/target-helpers/drm_helper.h
+@@ -414,25 +414,7 @@
+ DRM_DRIVER_DESCRIPTOR_STUB(lima)
+ #endif
+ 
+-#ifdef GALLIUM_ZINK
+-#include "zink/zink_public.h"
+-
+-static struct pipe_screen *
+-pipe_zink_create_screen(int fd, const struct pipe_screen_config *config)
+-{
+-   struct pipe_screen *screen;
+-   screen = zink_drm_create_screen(fd, config, NULL);
+-   return screen ? debug_screen_wrap(screen) : NULL;
+-}
+-
+-const driOptionDescription zink_driconf[] = {
+-      #include "zink/driinfo_zink.h"
+-};
+-DRM_DRIVER_DESCRIPTOR(zink, zink_driconf, ARRAY_SIZE(zink_driconf))
+-
+-#else
+-DRM_DRIVER_DESCRIPTOR_STUB(zink)
+-#endif
++/* zink's descriptor is zink's own (swm_zink, zink_swm.h). */
+ 
+ #ifdef GALLIUM_ROCKET
+ #include "rocket/drm/rkt_drm_public.h"
+diff -ru a/mesa-26.2.3/src/gallium/auxiliary/target-helpers/drm_helper_public.h b/mesa-26.2.3/src/gallium/auxiliary/target-helpers/drm_helper_public.h
+--- a/src/gallium/auxiliary/target-helpers/drm_helper_public.h
++++ b/src/gallium/auxiliary/target-helpers/drm_helper_public.h
+@@ -26,7 +26,6 @@
+ extern const struct drm_driver_descriptor ethosu_driver_descriptor;
+ extern const struct drm_driver_descriptor tegra_driver_descriptor;
+ extern const struct drm_driver_descriptor lima_driver_descriptor;
+-extern const struct drm_driver_descriptor zink_driver_descriptor;
+ extern const struct drm_driver_descriptor kmsro_driver_descriptor;
+ 
+ #endif /* _DRM_HELPER_PUBLIC_H */
+diff -ru a/mesa-26.2.3/src/gallium/auxiliary/target-helpers/sw_helper.h b/mesa-26.2.3/src/gallium/auxiliary/target-helpers/sw_helper.h
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -12,9 +12,7 @@
+  * llvmpipe, softpipe.
+  */
+ 
+-#ifdef GALLIUM_ZINK
+-#include "zink/zink_public.h"
+-#endif
++#include "zink/zink_swm.h"
+ 
+ #ifdef GALLIUM_D3D12
+ #include "d3d12/d3d12_public.h"
+@@ -56,10 +54,9 @@
+       screen = softpipe_create_screen(winsys);
+ #endif
+ 
+-#if defined(GALLIUM_ZINK)
+-   if (screen == NULL && strcmp(driver, "zink") == 0)
+-      screen = zink_create_screen(winsys, config);
+-#endif
++   /* zink through its table: NULL where the binary does not take it. */
++   if (screen == NULL && strcmp(driver, "zink") == 0 && &swm_zink != NULL)
++      screen = swm_zink.create_screen(winsys, config);
+ 
+ #if defined(GALLIUM_D3D12)
+    if (screen == NULL && strcmp(driver, "d3d12") == 0)
+@@ -100,11 +97,7 @@
+ struct pipe_screen *
+ sw_screen_create_zink(struct sw_winsys *winsys, const struct pipe_screen_config *config, bool whatever)
+ {
+-#if defined(GALLIUM_ZINK)
+-   return zink_create_screen(winsys, config);
+-#else
+-   return NULL;
+-#endif
++   return &swm_zink != NULL ? swm_zink.create_screen(winsys, config) : NULL;
+ }
+ 
+ struct pipe_screen *
 diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_kmd_backend.c b/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_kmd_backend.c
 --- a/src/gallium/drivers/iris/i915/iris_kmd_backend.c
 +++ b/src/gallium/drivers/iris/i915/iris_kmd_backend.c
@@ -153,6 +290,277 @@ diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/meson.build b/mesa-26.2.3/src/ga
    cpp_args : [intel_common_args, sse2_args],
    gnu_symbol_visibility : 'hidden',
    dependencies : [dep_libdrm, dep_valgrind, idep_genxml, idep_nir_headers,
+diff -ru a/mesa-26.2.3/src/gallium/drivers/zink/meson.build b/mesa-26.2.3/src/gallium/drivers/zink/meson.build
+--- a/src/gallium/drivers/zink/meson.build
++++ b/src/gallium/drivers/zink/meson.build
+@@ -22,6 +22,7 @@
+   'zink_screen.c',
+   'zink_state.c',
+   'zink_surface.c',
++  'zink_swm.c',
+   'zink_synchronization.cpp',
+ )
+ 
+@@ -58,6 +59,11 @@
+ inc_zink_vk = []
+ zink_link_args = []
+ 
++# Static: no Vulkan loader to open; the binary's hook gives the driver.
++if get_option('default_library') == 'static'
++  zink_c_args += ['-DZINK_NO_LOADER']
++endif
++
+ if host_machine.system() == 'darwin'
+ 
+   # MoltenVK options
+diff -ru a/mesa-26.2.3/src/gallium/drivers/zink/zink_screen.c b/mesa-26.2.3/src/gallium/drivers/zink/zink_screen.c
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -70,7 +70,15 @@
+ #define VK_LIBNAME "vulkan-1.dll"
+ #else
+ #include <unistd.h>
+-#if DETECT_OS_APPLE
++#if defined(ZINK_NO_LOADER)
++/*
++ * A static binary has no Vulkan loader to open: the one that links zink
++ * defines this hook as its one Vulkan driver's vkGetInstanceProcAddr
++ * (scrotwmd: the Venus driver's).  In any other, zink has no Vulkan.
++ */
++extern VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++swm_vk_proc(VkInstance instance, const char *name) __attribute__((weak));
++#elif DETECT_OS_APPLE
+ /* See the vulkan-loader-rpath meson option for how to specify rpath at build time. */
+ #define VK_LIBNAME "@rpath/libvulkan.1.dylib"
+ #elif DETECT_OS_ANDROID
+@@ -1676,8 +1684,10 @@
+ 
+    util_idalloc_mt_fini(&screen->buffer_ids);
+ 
++#ifndef ZINK_NO_LOADER
+    if (screen->loader_lib)
+       util_dl_close(screen->loader_lib);
++#endif
+ 
+ #ifdef HAVE_LIBDRM
+    if (screen->ro)
+@@ -3422,6 +3432,15 @@
+ 
+    u_trace_state_init();
+ 
++#ifdef ZINK_NO_LOADER
++   /* vkGetDeviceProcAddr is the driver's, asked once there is an instance. */
++   screen->vk_GetInstanceProcAddr = swm_vk_proc;
++   if (!screen->vk_GetInstanceProcAddr) {
++      if (!screen->driver_name_is_inferred)
++         mesa_loge("ZINK: no Vulkan driver in this binary");
++      goto fail;
++   }
++#else
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
+    if (!screen->loader_lib) {
+       if (!screen->driver_name_is_inferred)
+@@ -3437,6 +3456,7 @@
+          mesa_loge("ZINK: failed to get proc address");
+       goto fail;
+    }
++#endif
+ 
+    if (config) {
+       driParseConfigFiles(config->options, config->options_info,
+@@ -3480,6 +3500,16 @@
+                                                       screen->vk_GetInstanceProcAddr,
+                                                       screen->instance);
+ 
++#ifdef ZINK_NO_LOADER
++   screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
++      screen->vk_GetInstanceProcAddr(screen->instance, "vkGetDeviceProcAddr");
++   if (!screen->vk_GetDeviceProcAddr) {
++      if (!screen->driver_name_is_inferred)
++         mesa_loge("ZINK: failed to get proc address");
++      goto fail;
++   }
++#endif
++
+    zink_verify_instance_extensions(screen);
+ 
+    if (screen->instance_info->have_EXT_debug_utils &&
+diff -ru a/mesa-26.2.3/src/gallium/drivers/zink/zink_swm.c b/mesa-26.2.3/src/gallium/drivers/zink/zink_swm.c
+--- a/src/gallium/drivers/zink/zink_swm.c
++++ b/src/gallium/drivers/zink/zink_swm.c
+@@ -0,0 +1,48 @@
++/*
++ * Copyright 2026 Marco Peereboom
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * The one table through which code outside zink reaches it (zink_swm.h):
++ * its descriptor for the pipe loader, once dri_target.c's, its software
++ * screen, its screen under kmsro, and kopper's calls.  Nothing outside
++ * zink names this but weakly, so this file, and zink with it, is in a
++ * static binary only when its link asks for swm_zink by name.
++ */
++
++#include "target-helpers/inline_debug_helper.h"
++#include "util/driconf.h"
++
++#include "zink_public.h"
++#include "zink_kopper.h"
++#include "zink_swm.h"
++#include "gallium/winsys/zink/drm/zink_drm_public.h"
++
++static struct pipe_screen *
++pipe_zink_create_screen(int fd, const struct pipe_screen_config *config)
++{
++   struct pipe_screen *screen;
++   screen = zink_drm_create_screen(fd, config, NULL);
++   return screen ? debug_screen_wrap(screen) : NULL;
++}
++
++static const driOptionDescription zink_driconf[] = {
++      #include "driinfo_zink.h"
++};
++
++const struct swm_zink swm_zink = {
++   .drm = {
++      .driver_name = "zink",
++      .driconf = zink_driconf,
++      .driconf_count = ARRAY_SIZE(zink_driconf),
++      .create_screen = pipe_zink_create_screen,
++   },
++   .create_screen = zink_create_screen,
++   .drm_create_screen_renderonly = zink_drm_create_screen_renderonly,
++   .kopper_check = zink_kopper_check,
++   .kopper_is_cpu = zink_kopper_is_cpu,
++   .kopper_query_buffer_age = zink_kopper_query_buffer_age,
++   .kopper_set_swap_interval = zink_kopper_set_swap_interval,
++   .kopper_update = zink_kopper_update,
++};
+diff -ru a/mesa-26.2.3/src/gallium/drivers/zink/zink_swm.h b/mesa-26.2.3/src/gallium/drivers/zink/zink_swm.h
+--- a/src/gallium/drivers/zink/zink_swm.h
++++ b/src/gallium/drivers/zink/zink_swm.h
+@@ -0,0 +1,52 @@
++/*
++ * Copyright 2026 Marco Peereboom
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef ZINK_SWM_H
++#define ZINK_SWM_H
++
++#include <assert.h>
++#include <stddef.h>
++
++#include "frontend/drm_driver.h"
++
++struct pipe_context;
++struct pipe_resource;
++struct pipe_screen;
++struct pipe_screen_config;
++struct renderonly;
++struct sw_winsys;
++
++/*
++ * zink as code outside it reaches it: its descriptor for the pipe loader,
++ * first, so that the table's address is the descriptor's; its software
++ * screen; its screen under kmsro; and kopper's calls.  zink_swm.c defines
++ * the one table, and a static binary takes it by name at its link
++ * (scrotwmd's).  Everywhere else it is a weak reference, which pulls
++ * nothing from an archive: in a binary that does not take it, its address
++ * is NULL, zink is as if not built, and none of zink is linked.
++ */
++struct swm_zink {
++   struct drm_driver_descriptor drm;
++   struct pipe_screen *(*create_screen)(
++      struct sw_winsys *winsys, const struct pipe_screen_config *config);
++   struct pipe_screen *(*drm_create_screen_renderonly)(
++      int fd, struct renderonly *ro, const struct pipe_screen_config *config);
++   bool (*kopper_check)(struct pipe_resource *pres);
++   bool (*kopper_is_cpu)(const struct pipe_screen *pscreen);
++   int (*kopper_query_buffer_age)(struct pipe_context *pctx,
++                                  struct pipe_resource *pres);
++   void (*kopper_set_swap_interval)(struct pipe_screen *pscreen,
++                                    struct pipe_resource *pres, int interval);
++   bool (*kopper_update)(struct pipe_screen *pscreen,
++                         struct pipe_resource *pres, int *w, int *h);
++};
++
++/* The pipe loader's NULL test of &swm_zink.drm holds only so. */
++static_assert(offsetof(struct swm_zink, drm) == 0,
++              "the table's address is the descriptor's");
++
++extern const struct swm_zink swm_zink __attribute__((weak));
++
++#endif
+diff -ru a/mesa-26.2.3/src/gallium/frontends/dri/kopper.c b/mesa-26.2.3/src/gallium/frontends/dri/kopper.c
+--- a/src/gallium/frontends/dri/kopper.c
++++ b/src/gallium/frontends/dri/kopper.c
+@@ -33,6 +33,7 @@
+ #include "state_tracker/st_context.h"
+ #include "zink/zink_public.h"
+ #include "zink/zink_kopper.h"
++#include "zink/zink_swm.h"
+ 
+ #include "dri_screen.h"
+ #include "dri_context.h"
+@@ -57,6 +58,10 @@
+ {
+    struct pipe_screen *pscreen = NULL;
+ 
++   /* Kopper is zink's: none where the binary does not take zink. */
++   if (&swm_zink == NULL)
++      return NULL;
++
+    if (!screen->kopper_loader) {
+       fprintf(stderr, "mesa: Kopper interface not found!\n"
+                       "      Ensure the versions of %s built with this version of Zink are\n"
+@@ -83,7 +88,7 @@
+       return NULL;
+ 
+    assert(pscreen->caps.device_reset_status_query);
+-   screen->is_sw = zink_kopper_is_cpu(kopper_get_zink_screen(pscreen));
++   screen->is_sw = swm_zink.kopper_is_cpu(kopper_get_zink_screen(pscreen));
+ 
+    return pscreen;
+ }
+@@ -366,7 +371,8 @@
+ 
+    bool do_kopper_update = is_window && ptex && screen->fd == -1;
+    if (drawable->info.bos.sType == VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR && do_kopper_update)
+-      zink_kopper_update(kopper_get_zink_screen(screen->base.screen), ptex, &drawable->w, &drawable->h);
++      swm_zink.kopper_update(kopper_get_zink_screen(screen->base.screen),
++                             ptex, &drawable->w, &drawable->h);
+    else
+       get_drawable_info(drawable, &drawable->w, &drawable->h);
+ }
+@@ -554,7 +560,7 @@
+    }
+ 
+    kopper_copy_to_front(ctx->st->pipe, drawable, ptex, nrects, stack_boxes);
+-   if (drawable->is_window && !zink_kopper_check(ptex))
++   if (drawable->is_window && !swm_zink.kopper_check(ptex))
+       return -1;
+    if (!drawable->textures[ST_ATTACHMENT_FRONT_LEFT]) {
+       return 0;
+@@ -604,7 +610,7 @@
+     */
+    if (ptex) {
+       struct pipe_screen *pscreen = kopper_get_zink_screen(screen->base.screen);
+-      zink_kopper_set_swap_interval(pscreen, ptex, interval);
++      swm_zink.kopper_set_swap_interval(pscreen, ptex, interval);
+    }
+ }
+ 
+@@ -625,7 +631,7 @@
+     */
+    _mesa_glthread_finish(ctx->st->ctx);
+ 
+-   return zink_kopper_query_buffer_age(ctx->st->pipe, ptex);
++   return swm_zink.kopper_query_buffer_age(ctx->st->pipe, ptex);
+ }
+ 
+ void
 diff -ru a/mesa-26.2.3/src/gallium/targets/dri/meson.build b/mesa-26.2.3/src/gallium/targets/dri/meson.build
 --- a/src/gallium/targets/dri/meson.build
 +++ b/src/gallium/targets/dri/meson.build
@@ -174,6 +582,34 @@ diff -ru a/mesa-26.2.3/src/gallium/targets/dri/meson.build b/mesa-26.2.3/src/gal
  )
  
  shared_glapi_lib = libgallium_dri
+diff -ru a/mesa-26.2.3/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c b/mesa-26.2.3/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c
+--- a/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c
++++ b/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c
+@@ -33,7 +33,7 @@
+ #include "panfrost/drm/panfrost_drm_public.h"
+ #include "lima/drm/lima_drm_public.h"
+ #include "asahi/drm/asahi_drm_public.h"
+-#include "zink/drm/zink_drm_public.h"
++#include "gallium/drivers/zink/zink_swm.h"
+ #include "xf86drm.h"
+ 
+ #include "pipe/p_screen.h"
+@@ -131,12 +131,11 @@
+ 
+       free(render_dev_name);
+ 
+-#if defined(GALLIUM_ZINK)
+-      if (!screen) {
++      /* zink through its table: none where the binary does not take it. */
++      if (!screen && &swm_zink != NULL) {
+          ro->create_for_resource = renderonly_create_kms_dumb_buffer_for_resource;
+-         screen = zink_drm_create_screen_renderonly(ro->gpu_fd, ro, config);
++         screen = swm_zink.drm_create_screen_renderonly(ro->gpu_fd, ro, config);
+       }
+-#endif
+ 
+       /* test if the screen is actually graphics render capable */
+       if (screen) {
 diff -ru a/mesa-26.2.3/src/gbm/backends/dri/gbm_dri.c b/mesa-26.2.3/src/gbm/backends/dri/gbm_dri.c
 --- a/src/gbm/backends/dri/gbm_dri.c
 +++ b/src/gbm/backends/dri/gbm_dri.c
@@ -327,6 +763,87 @@ diff -ru a/mesa-26.2.3/src/gbm/meson.build b/mesa-26.2.3/src/gbm/meson.build
    libgbm_name,
    files_gbm,
    include_directories : incs_gbm,
+diff -ru a/mesa-26.2.3/src/intel/dev/meson.build b/mesa-26.2.3/src/intel/dev/meson.build
+--- a/src/intel/dev/meson.build
++++ b/src/intel/dev/meson.build
+@@ -65,7 +65,10 @@
+   include_directories : [inc_include, inc_src, inc_intel, inc_intel_dev_virtio],
+   dependencies : [dep_libdrm, idep_mesautil, idep_intel_dev_wa,
+                   idep_intel_dev_info_gen],
+-  c_args : [no_override_init_args, soong_compat_c_args],
++  c_args : [no_override_init_args, soong_compat_c_args,
++    # Static: virtio is the device's alone, never a vtest socket (libvdrm).
++    get_option('default_library') == 'static' ?
++      ['-DINTEL_VIRTIO_DEVICE_ONLY'] : []],
+   gnu_symbol_visibility : 'hidden',
+   link_with : [link_intel_dev_virtio],
+ )
+diff -ru a/mesa-26.2.3/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c b/mesa-26.2.3/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c
+--- a/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c
++++ b/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c
+@@ -102,7 +102,15 @@
+       .num_handles = params->num_bo_handles,
+    };
+ 
+-   return vdrm_execbuf(dev->vdrm, &p);
++   /*
++    * A positive errno, as every other request here returns, and as iris
++    * reads it (-errno): vdrm_execbuf gives -1 or a negative errno, with
++    * errno set.
++    */
++   if (vdrm_execbuf(dev->vdrm, &p))
++      return errno;
++
++   return 0;
+ }
+ 
+ int
+diff -ru a/mesa-26.2.3/src/intel/dev/virtio/intel_virtio_device.c b/mesa-26.2.3/src/intel/dev/virtio/intel_virtio_device.c
+--- a/src/intel/dev/virtio/intel_virtio_device.c
++++ b/src/intel/dev/virtio/intel_virtio_device.c
+@@ -70,8 +70,10 @@
+    bool is_virtio = !strcmp(version->name, "virtio_gpu");
+    drmFreeVersion(version);
+ 
++#ifndef INTEL_VIRTIO_DEVICE_ONLY
+    if (debug_get_bool_option("INTEL_VIRTIO_FORCE_VTEST", false))
+       is_virtio = true;
++#endif
+ 
+    return is_virtio;
+ }
+@@ -99,22 +101,31 @@
+    if (!dev)
+       return -ENOMEM;
+ 
++#ifdef INTEL_VIRTIO_DEVICE_ONLY
++   /* The device alone: no vtest socket stands in for it in this build. */
++   dev->vdrm = vdrm_device_connect(fd, VIRTGPU_DRM_CONTEXT_I915);
++#else
+    if (debug_get_bool_option("INTEL_VIRTIO_FORCE_VTEST", false)) {
+       dev->vdrm = vdrm_device_connect(-1, VIRTGPU_DRM_CONTEXT_I915);
+       dev->vpipe = true;
+    } else {
+       dev->vdrm = vdrm_device_connect(fd, VIRTGPU_DRM_CONTEXT_I915);
+    }
++#endif
+ 
+    if (!dev->vdrm) {
+       free(dev);
+       return -EINVAL;
+    }
+ 
++#ifdef INTEL_VIRTIO_DEVICE_ONLY
++   dev->sync = util_sync_provider_drm(fd);
++#else
+    if (dev->vpipe)
+       dev->sync = vdrm_vpipe_get_sync(dev->vdrm);
+    else
+       dev->sync = util_sync_provider_drm(fd);
++#endif
+ 
+    if (!dev->sync) {
+       vdrm_device_close(dev->vdrm);
 diff -ru a/mesa-26.2.3/src/intel/isl/meson.build b/mesa-26.2.3/src/intel/isl/meson.build
 --- a/src/intel/isl/meson.build
 +++ b/src/intel/isl/meson.build
@@ -399,6 +916,33 @@ diff -ru a/mesa-26.2.3/src/intel/vulkan/meson.build b/mesa-26.2.3/src/intel/vulk
    'vulkan_intel',
    [files('anv_gem.c'), anv_entrypoints[0], bvh_spv],
    include_directories : [
+diff -ru a/mesa-26.2.3/src/loader/loader.c b/mesa-26.2.3/src/loader/loader.c
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -776,11 +776,23 @@
+    return driver;
+ }
+ 
++/*
++ * A binary that defines this (a static guest's compositor) names the
++ * driver for the devices it opens, before anything else names one: zink,
++ * on a virtio_gpu device whose one capset is Venus, which EGL's device
++ * platform would never try.  NULL, and in any other binary, the choice
++ * is the loader's own.
++ */
++extern const char *swm_loader_driver __attribute__((weak));
++
+ char *
+ loader_get_driver_for_fd(int fd)
+ {
+    char *driver;
+ 
++   if (&swm_loader_driver != NULL && swm_loader_driver != NULL)
++      return strdup(swm_loader_driver);
++
+    /* Allow an environment variable to force choosing a different driver
+     * binary.  If that driver binary can't survive on this FD, that's the
+     * user's problem, but this allows vc4 simulator to run on an i965 host,
 diff -ru a/mesa-26.2.3/src/mesa/glapi/es2api/meson.build b/mesa-26.2.3/src/mesa/glapi/es2api/meson.build
 --- a/src/mesa/glapi/es2api/meson.build
 +++ b/src/mesa/glapi/es2api/meson.build
@@ -468,3 +1012,618 @@ diff -ru a/mesa-26.2.3/src/util/build_id.c b/mesa-26.2.3/src/util/build_id.c
        .note = NULL,
     };
  
+diff -ru a/mesa-26.2.3/src/virtio/vdrm/meson.build b/mesa-26.2.3/src/virtio/vdrm/meson.build
+--- a/src/virtio/vdrm/meson.build
++++ b/src/virtio/vdrm/meson.build
+@@ -7,14 +7,18 @@
+ if with_amdgpu_virtio
+   libvdrm_c_args += ['-DENABLE_DRM_AMDGPU']
+ endif
++libvdrm_files = ['vdrm.c', 'vdrm.h', 'vdrm_virtgpu.c']
++# A static build serves one binary, with no vtest socket client in it:
++# a device file or nothing, and a host that stops answering is a lost
++# device, not a wait for ever.
++if get_option('default_library') == 'static'
++  libvdrm_c_args += ['-DVDRM_DEVICE_ONLY', '-DVDRM_HOST_LOST']
++else
++  libvdrm_files += ['vdrm_vpipe.c']
++endif
+ libvdrm = static_library(
+   'libvdrm',
+-  [
+-    'vdrm.c',
+-    'vdrm.h',
+-    'vdrm_virtgpu.c',
+-    'vdrm_vpipe.c',
+-  ],
++  libvdrm_files,
+   include_directories : [
+     inc_include,
+     inc_src,
+diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm.c
+--- a/src/virtio/vdrm/vdrm.c
++++ b/src/virtio/vdrm/vdrm.c
+@@ -3,11 +3,30 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <errno.h>
++
+ #include "util/u_math.h"
++#include "util/log.h"
++#include "util/os_time.h"
++#include "util/u_atomic.h"
+ #include "util/perf/cpu_trace.h"
+ 
+ #include "vdrm.h"
+ 
++#ifdef VDRM_HOST_LOST
++/*
++ * How long the host has to take a request: a synchronous one's wait, and
++ * an execbuf's, which the next execbuf looks for.  Taking one waits for
++ * no GPU work, so a live host does it well within this; past it the
++ * host is gone and the device is lost: that request and every later one
++ * fail with ENODEV at once.  Not EIO: to iris, i915's EIO is a banned
++ * context, whose reset status the dead host's shared page would give.
++ */
++#define SWM_GPU_SYNC_MS 5000
++
++static int vdrm_host_taken(struct vdrm_device *vdev);
++#endif
++
+ struct vdrm_device * vdrm_virtgpu_connect(int fd, uint32_t context_type);
+ struct vdrm_device * vdrm_vpipe_connect(uint32_t context_type);
+ 
+@@ -19,7 +38,12 @@
+    if (fd >= 0) {
+       vdev = vdrm_virtgpu_connect(fd, context_type);
+    } else {
++#ifdef VDRM_DEVICE_ONLY
++      /* No vtest socket client in this build: a device file or none. */
++      vdev = NULL;
++#else
+       vdev = vdrm_vpipe_connect(context_type);
++#endif
+    }
+ 
+    if (!vdev)
+@@ -116,6 +140,14 @@
+ 
+    simple_mtx_lock(&vdev->eb_lock);
+ 
++#ifdef VDRM_HOST_LOST
++   ret = vdrm_host_taken(vdev);
++   if (ret) {
++      errno = -ret;
++      goto out_unlock;
++   }
++#endif
++
+    p->req->seqno = ++vdev->next_seqno;
+ 
+    ret = vdev->funcs->flush_locked(vdev, NULL);
+@@ -124,6 +156,14 @@
+ 
+    ret = vdev->funcs->execbuf_locked(vdev, p, p->req, p->req->len);
+ 
++#ifdef VDRM_HOST_LOST
++   /* The oldest the host has not taken, its clock from now. */
++   if (!ret && !vdev->sent_ns) {
++      vdev->sent_seqno = p->req->seqno;
++      vdev->sent_ns = os_time_get_nano();
++   }
++#endif
++
+ out_unlock:
+    simple_mtx_unlock(&vdev->eb_lock);
+ 
+@@ -141,6 +181,13 @@
+    uintptr_t fence = 0;
+    int ret = 0;
+ 
++#ifdef VDRM_HOST_LOST
++   if (p_atomic_read(&vdev->lost)) {
++      errno = ENODEV;
++      return -ENODEV;
++   }
++#endif
++
+    simple_mtx_lock(&vdev->eb_lock);
+    ret = enqueue_req(vdev, req);
+ 
+@@ -158,10 +205,12 @@
+    if (sync) {
+       MESA_TRACE_SCOPE("vdrm_execbuf sync");
+       vdev->funcs->wait_fence(vdev, fence);
+-      vdrm_host_sync(vdev, req);
++      ret = vdrm_host_sync(vdev, req);
++      if (ret)
++         errno = -ret;
+    }
+ 
+-   return 0;
++   return ret;
+ }
+ 
+ int
+@@ -188,12 +237,59 @@
+    return (int32_t)(a - b) < 0;
+ }
+ 
++#ifdef VDRM_HOST_LOST
++/* The device lost, said once. */
++static int
++vdrm_host_lost(struct vdrm_device *vdev)
++{
++   if (!p_atomic_xchg(&vdev->lost, 1))
++      mesa_loge("vdrm: the host did not answer in %d ms: the GPU "
++                "device is lost", SWM_GPU_SYNC_MS);
++   return -ENODEV;
++}
++
++/*
++ * Under eb_lock: 0, or -ENODEV when the device is lost or the oldest
++ * execbuf the host had not taken is still not taken past the bound.
++ */
++static int
++vdrm_host_taken(struct vdrm_device *vdev)
++{
++   if (p_atomic_read(&vdev->lost))
++      return -ENODEV;
++   if (!vdev->sent_ns)
++      return 0;
++   if (!fence_before(vdev->shmem->seqno, vdev->sent_seqno)) {
++      vdev->sent_ns = 0;
++      return 0;
++   }
++   if (os_time_get_nano() - vdev->sent_ns <=
++       SWM_GPU_SYNC_MS * INT64_C(1000000))
++      return 0;
++   return vdrm_host_lost(vdev);
++}
++#endif
++
+ /**
+  * Wait until host has processed the specified request.
+  */
+-void
++int
+ vdrm_host_sync(struct vdrm_device *vdev, const struct vdrm_ccmd_req *req)
+ {
++#ifdef VDRM_HOST_LOST
++   const int64_t end = os_time_get_nano() +
++                       SWM_GPU_SYNC_MS * INT64_C(1000000);
++
++   while (fence_before(vdev->shmem->seqno, req->seqno)) {
++      if (p_atomic_read(&vdev->lost))
++         return -ENODEV;
++      if (os_time_get_nano() > end)
++         return vdrm_host_lost(vdev);
++      sched_yield();
++   }
++#else
+    while (fence_before(vdev->shmem->seqno, req->seqno))
+       sched_yield();
++#endif
++   return 0;
+ }
+diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.h b/mesa-26.2.3/src/virtio/vdrm/vdrm.h
+--- a/src/virtio/vdrm/vdrm.h
++++ b/src/virtio/vdrm/vdrm.h
+@@ -64,6 +64,16 @@
+ 
+    uint32_t next_seqno;
+ 
++   /* The host stopped answering (VDRM_HOST_LOST): every request fails. */
++   int lost;
++
++   /*
++    * The oldest execbuf the host had not taken when last looked at, and
++    * when it was sent, 0 for none (VDRM_HOST_LOST): eb_lock's.
++    */
++   uint32_t sent_seqno;
++   int64_t sent_ns;
++
+    /*
+     * Buffering for requests to host:
+     */
+@@ -112,7 +122,7 @@
+  */
+ int vdrm_execbuf(struct vdrm_device *vdev, struct vdrm_execbuf_params *p);
+ 
+-void vdrm_host_sync(struct vdrm_device *vdev, const struct vdrm_ccmd_req *req);
++int vdrm_host_sync(struct vdrm_device *vdev, const struct vdrm_ccmd_req *req);
+ 
+ /**
+  * Import dmabuf fd returning a GEM handle
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/meson.build b/mesa-26.2.3/src/virtio/vulkan/meson.build
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -122,7 +122,11 @@
+ 
+ vn_libs = []
+ 
+-if not with_platform_windows
++# A static build serves one binary: the device alone, no vtest socket
++# client, and a host that stops answering is a lost device, not an abort.
++if get_option('default_library') == 'static'
++  vn_c_args += ['-DVN_DEVICE_ONLY', '-DVN_HOST_LOST']
++elif not with_platform_windows
+   libvn_files += files('vn_renderer_vtest.c')
+ endif
+ 
+@@ -154,7 +158,9 @@
+   vn_deps += [dep_android, idep_u_gralloc]
+ endif
+ 
+-libvulkan_virtio = shared_library(
++# A static build makes it an archive, linked into one static program with
++# no Vulkan loader (scrotwmd): it is found by vk_icdGetInstanceProcAddr.
++libvulkan_virtio = library(
+   'vulkan_virtio',
+   [libvn_files, vn_entrypoints, vn_drirc, sha1_h],
+   include_directories : vn_incs,
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_common.c b/mesa-26.2.3/src/virtio/vulkan/vn_common.c
+--- a/src/virtio/vulkan/vn_common.c
++++ b/src/virtio/vulkan/vn_common.c
+@@ -14,6 +14,7 @@
+ 
+ #include "util/log.h"
+ #include "util/os_misc.h"
++#include "util/u_atomic.h"
+ #include "util/u_debug.h"
+ #include "venus-protocol/vn_protocol_driver_info.h"
+ #include "vk_enum_to_str.h"
+@@ -242,7 +243,24 @@
+    };
+ }
+ 
+-void
++#ifdef VN_HOST_LOST
++/*
++ * The host stopped answering: where upstream aborts (the ring's fatal
++ * bit, its alive bit not seen for the watchdog's period, a wait past its
++ * bound) the device is lost for this instance, said once, and every
++ * later ring wait and submit fails at once.  The process lives on.
++ */
++VkResult
++vn_host_lost(struct vn_instance *instance, const char *why)
++{
++   if (!p_atomic_xchg(&instance->ring.lost, 1))
++      mesa_log(MESA_LOG_ERROR, "MESA-VIRTIO", "the GPU device is lost: %s",
++               why);
++   return VK_ERROR_DEVICE_LOST;
++}
++#endif
++
++VkResult
+ vn_relax(struct vn_relax_state *state)
+ {
+    const uint32_t base_sleep_us = state->profile.base_sleep_us;
+@@ -250,11 +268,16 @@
+    const uint32_t warn_order = state->profile.warn_order;
+    const uint32_t abort_order = state->profile.abort_order;
+ 
++#ifdef VN_HOST_LOST
++   if (p_atomic_read(&state->instance->ring.lost))
++      return VK_ERROR_DEVICE_LOST;
++#endif
++
+    uint32_t *iter = &state->iter;
+    (*iter)++;
+    if (*iter < (1 << busy_wait_order)) {
+       thrd_yield();
+-      return;
++      return VK_SUCCESS;
+    }
+ 
+    state->warn = false;
+@@ -267,8 +290,12 @@
+       struct vn_ring *ring = instance->ring.ring;
+       const uint32_t status = vn_ring_load_status(ring);
+       if (status & VK_RING_STATUS_FATAL_BIT_MESA) {
++#ifdef VN_HOST_LOST
++         return vn_host_lost(instance, "the ring's fatal error");
++#else
+          vn_log(instance, "aborting on ring fatal error at iter %d", *iter);
+          abort();
++#endif
+       }
+ 
+       struct vn_watchdog *watchdog = &instance->ring.watchdog;
+@@ -277,19 +304,28 @@
+          vn_ring_unset_status_bits(ring, VK_RING_STATUS_ALIVE_BIT_MESA);
+ 
+       if (vn_watchdog_timeout(watchdog) && !VN_DEBUG(NO_ABORT)) {
++#ifdef VN_HOST_LOST
++         return vn_host_lost(instance, "the host's ring is not alive");
++#else
+          vn_log(instance, "aborting on expired ring alive status at iter %d",
+                 *iter);
+          abort();
++#endif
+       }
+ 
+       if (*iter >= (1 << abort_order) && !VN_DEBUG(NO_ABORT)) {
++#ifdef VN_HOST_LOST
++         return vn_host_lost(instance, "a wait past its bound");
++#else
+          vn_log(instance, "aborting");
+          abort();
++#endif
+       }
+    }
+ 
+    const uint32_t shift = util_last_bit(*iter) - busy_wait_order - 1;
+    os_time_sleep(base_sleep_us << shift);
++   return VK_SUCCESS;
+ }
+ 
+ struct vn_ring *
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_common.h b/mesa-26.2.3/src/virtio/vulkan/vn_common.h
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -436,9 +436,14 @@
+ struct vn_relax_state
+ vn_relax_init(struct vn_instance *instance, enum vn_relax_reason reason);
+ 
+-void
++VkResult
+ vn_relax(struct vn_relax_state *state);
+ 
++#ifdef VN_HOST_LOST
++VkResult
++vn_host_lost(struct vn_instance *instance, const char *why);
++#endif
++
+ void
+ vn_relax_fini(struct vn_relax_state *state);
+ 
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_instance.h b/mesa-26.2.3/src/virtio/vulkan/vn_instance.h
+--- a/src/virtio/vulkan/vn_instance.h
++++ b/src/virtio/vulkan/vn_instance.h
+@@ -49,6 +49,9 @@
+       struct list_head tls_rings;
+ 
+       struct vn_watchdog watchdog;
++
++      /* The host stopped answering (VN_HOST_LOST): the device is lost. */
++      int lost;
+    } ring;
+ 
+    /* Between the driver and the app, VN_MAX_API_VERSION is what we advertise
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_query_pool.c b/mesa-26.2.3/src/virtio/vulkan/vn_query_pool.c
+--- a/src/virtio/vulkan/vn_query_pool.c
++++ b/src/virtio/vulkan/vn_query_pool.c
+@@ -303,10 +303,10 @@
+       vn_relax_init(dev->instance, VN_RELAX_REASON_QUERY);
+    for (uint32_t i = 0, j = 0; i < query_count; i++, j += step) {
+       while (!avail[j]) {
+-         vn_relax(&relax_state);
++         const VkResult result = vn_relax(&relax_state);
+ 
+-         /* Wait until warn order is reached. */
+-         if (vn_relax_warn(&relax_state)) {
++         /* Wait until warn order is reached, or the device is lost. */
++         if (result != VK_SUCCESS || vn_relax_warn(&relax_state)) {
+             vn_relax_fini(&relax_state);
+             return false;
+          }
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_renderer.h b/mesa-26.2.3/src/virtio/vulkan/vn_renderer.h
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -230,7 +230,10 @@
+                    const VkAllocationCallbacks *alloc,
+                    struct vn_renderer **renderer)
+ {
+-#ifdef HAVE_LIBDRM
++#ifdef VN_DEVICE_ONLY
++   /* No vtest socket client in this build: the device alone. */
++   return vn_renderer_create_virtgpu(instance, alloc, renderer);
++#elif defined(HAVE_LIBDRM)
+    VkResult result;
+    if (VN_DEBUG(VTEST)) {
+       result = vn_renderer_create_vtest(instance, alloc, renderer);
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_ring.c b/mesa-26.2.3/src/virtio/vulkan/vn_ring.c
+--- a/src/virtio/vulkan/vn_ring.c
++++ b/src/virtio/vulkan/vn_ring.c
+@@ -186,7 +186,7 @@
+    return vn_ring_ge_seqno(ring, vn_ring_load_head(ring), seqno);
+ }
+ 
+-void
++VkResult
+ vn_ring_wait_seqno(struct vn_ring *ring, uint32_t seqno)
+ {
+    /* A renderer wait incurs several hops and the renderer might poll
+@@ -199,9 +199,13 @@
+    do {
+       if (vn_ring_get_seqno_status(ring, seqno)) {
+          vn_relax_fini(&relax_state);
+-         return;
++         return VK_SUCCESS;
++      }
++      const VkResult result = vn_relax(&relax_state);
++      if (result != VK_SUCCESS) {
++         vn_relax_fini(&relax_state);
++         return result;
+       }
+-      vn_relax(&relax_state);
+    } while (true);
+ }
+ 
+@@ -228,14 +232,13 @@
+    return false;
+ }
+ 
+-static uint32_t
+-vn_ring_wait_space(struct vn_ring *ring, uint32_t size)
++static VkResult
++vn_ring_wait_space(struct vn_ring *ring, uint32_t size, uint32_t *head)
+ {
+    assert(size <= ring->buffer_size);
+ 
+-   uint32_t head;
+-   if (likely(vn_ring_has_space(ring, size, &head)))
+-      return head;
++   if (likely(vn_ring_has_space(ring, size, head)))
++      return VK_SUCCESS;
+ 
+    {
+       VN_TRACE_FUNC();
+@@ -244,10 +247,14 @@
+       struct vn_relax_state relax_state =
+          vn_relax_init(ring->instance, VN_RELAX_REASON_RING_SPACE);
+       do {
+-         vn_relax(&relax_state);
+-         if (vn_ring_has_space(ring, size, &head)) {
++         const VkResult result = vn_relax(&relax_state);
++         if (result != VK_SUCCESS) {
++            vn_relax_fini(&relax_state);
++            return result;
++         }
++         if (vn_ring_has_space(ring, size, head)) {
+             vn_relax_fini(&relax_state);
+-            return head;
++            return VK_SUCCESS;
+          }
+       } while (true);
+    }
+@@ -443,29 +450,43 @@
+    return submit;
+ }
+ 
+-static bool
++static VkResult
+ vn_ring_submit_internal(struct vn_ring *ring,
+                         struct vn_ring_submit *submit,
+                         const struct vn_cs_encoder *cs,
+-                        uint32_t *seqno)
++                        uint32_t *seqno,
++                        bool *notify)
+ {
+    /* write cs to the ring */
+    assert(!vn_cs_encoder_is_empty(cs));
+ 
+    /* avoid -Wmaybe-unitialized */
+    uint32_t cur_seqno = 0;
++   VkResult result = VK_SUCCESS;
+ 
++   *notify = false;
+    for (uint32_t i = 0; i < cs->buffer_count; i++) {
+       const struct vn_cs_encoder_buffer *buf = &cs->buffers[i];
+-      cur_seqno = vn_ring_wait_space(ring, buf->committed_size);
++      result = vn_ring_wait_space(ring, buf->committed_size, &cur_seqno);
++      if (result != VK_SUCCESS) {
++         /* The tail is not stored: the host sees none of it.  Kept, so
++          * that its shmems are retired with the ring's. */
++         submit->seqno = ring->cur;
++         list_addtail(&submit->head, &ring->submits);
++         return result;
++      }
+       vn_ring_write_buffer(ring, buf->base, buf->committed_size);
+    }
+ 
+    vn_ring_store_tail(ring);
+    const VkRingStatusFlagsMESA status = vn_ring_load_status(ring);
+    if (status & VK_RING_STATUS_FATAL_BIT_MESA) {
++#ifdef VN_HOST_LOST
++      result = vn_host_lost(ring->instance, "the ring's fatal error");
++#else
+       vn_log(NULL, "vn_ring_submit abort on fatal");
+       abort();
++#endif
+    }
+ 
+    vn_ring_retire_submits(ring, cur_seqno);
+@@ -474,6 +495,8 @@
+    list_addtail(&submit->head, &ring->submits);
+ 
+    *seqno = submit->seqno;
++   if (result != VK_SUCCESS)
++      return result;
+ 
+    /* Notify renderer to wake up idle ring if at least VN_RING_IDLE_TIMEOUT_NS
+     * has passed since the last sent notification to avoid excessive wake up
+@@ -484,10 +507,10 @@
+       if (os_time_timeout(ring->last_notify, ring->next_notify, now)) {
+          ring->last_notify = now;
+          ring->next_notify = now + VN_RING_IDLE_TIMEOUT_NS;
+-         return true;
++         *notify = true;
+       }
+    }
+-   return false;
++   return VK_SUCCESS;
+ }
+ 
+ static const struct vn_cs_encoder *
+@@ -630,6 +653,12 @@
+                       struct vn_renderer_shmem *extra_shmem,
+                       uint32_t *ring_seqno)
+ {
++#ifdef VN_HOST_LOST
++   /* The host stopped answering: nothing more goes to its ring. */
++   if (p_atomic_read(&ring->instance->ring.lost))
++      return VK_ERROR_DEVICE_LOST;
++#endif
++
+    const bool direct = vn_ring_submission_can_direct(ring, cs);
+    if (!direct && cs->storage_type == VN_CS_ENCODER_STORAGE_POINTER) {
+       cs = vn_ring_cs_upload_locked(ring, cs);
+@@ -645,8 +674,13 @@
+       return result;
+ 
+    uint32_t seqno;
+-   const bool notify =
+-      vn_ring_submit_internal(ring, submit.submit, submit.cs, &seqno);
++   bool notify;
++   result = vn_ring_submit_internal(ring, submit.submit, submit.cs, &seqno,
++                                    &notify);
++   if (result != VK_SUCCESS) {
++      vn_ring_submission_cleanup(&submit);
++      return result;
++   }
+    if (notify) {
+       uint32_t notify_ring_data[8];
+       struct vn_cs_encoder local_enc = VN_CS_ENCODER_INITIALIZER_LOCAL(
+@@ -731,7 +765,12 @@
+          void *reply_ptr = submit->reply_shmem->mmap_ptr + reply_offset;
+          submit->reply =
+             VN_CS_DECODER_INITIALIZER(reply_ptr, submit->reply_size);
+-         vn_ring_wait_seqno(ring, submit->ring_seqno);
++         if (vn_ring_wait_seqno(ring, submit->ring_seqno) != VK_SUCCESS) {
++            /* No reply came: the caller gets none, as for a failed submit. */
++            vn_renderer_shmem_unref(ring->instance->renderer,
++                                    submit->reply_shmem);
++            submit->reply_shmem = NULL;
++         }
+       } else {
+          vn_renderer_shmem_unref(ring->instance->renderer,
+                                  submit->reply_shmem);
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_ring.h b/mesa-26.2.3/src/virtio/vulkan/vn_ring.h
+--- a/src/virtio/vulkan/vn_ring.h
++++ b/src/virtio/vulkan/vn_ring.h
+@@ -65,7 +65,7 @@
+ bool
+ vn_ring_get_seqno_status(struct vn_ring *ring, uint32_t seqno);
+ 
+-void
++VkResult
+ vn_ring_wait_seqno(struct vn_ring *ring, uint32_t seqno);
+ 
+ void
+diff -ru a/mesa-26.2.3/src/virtio/vulkan/vn_sync.c b/mesa-26.2.3/src/virtio/vulkan/vn_sync.c
+--- a/src/virtio/vulkan/vn_sync.c
++++ b/src/virtio/vulkan/vn_sync.c
+@@ -178,8 +178,8 @@
+       if (abs_timeout != OS_TIMEOUT_INFINITE &&
+           os_time_get_nano() >= abs_timeout)
+          result = VK_TIMEOUT;
+-      else
+-         vn_relax(relax_state);
++      else if (vn_relax(relax_state) != VK_SUCCESS)
++         result = VK_ERROR_DEVICE_LOST;
+       break;
+    default:
+       assert(result == VK_SUCCESS || result < 0);

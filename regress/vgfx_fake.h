@@ -98,9 +98,11 @@ int	vgfx_memfd(uint64_t size, int sealed);
  * memfd to every MAP of a blob it made (vgfx_memfd), each counted in st;
  * a message that breaks the protocol is counted bad and the fake hangs
  * up.  verbose says each CTX_CREATE, and each unref'd blob's last word,
- * on stdout.
+ * on stdout.  end_submit, when not 0: the fake hangs up at that SUBMIT,
+ * counted whole when its last piece is in, as a vmm-gfx that dies while
+ * the guest waits on it.
  */
 void	vgfx_serve(int fd, struct vgfx_stats *st, const int *stop,
-	    int verbose);
+	    int verbose, int end_submit);
 
 #endif

@@ -42,8 +42,11 @@
  *                           with the other end (test_vm_gpu.sh).
  *   vm_wire_test -s -H      the same, holding after the handshake —
  *                           "WIRE HOLDING", the VMM alive and served
- *                           — until a newline on stdin lets it go:
- *                           the harness inspects a running VMM.
+ *                           — until an empty line on stdin lets it go:
+ *                           the harness inspects a running VMM.  A
+ *                           line "WxH" meanwhile is sent as the
+ *                           session's OUTPUT_SIZE, a frame for the
+ *                           guest's compositor to draw.
  *   vm_wire_test -B n       swm-vmm -T on the netvm blob, spoken to
  *                           as its compositor: n rounds of NET_PORT_ADD
  *                           and NET_PORT_DEL of tag 1, the DEL timed to
@@ -289,13 +292,39 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	speak(&conn);
 
 	if (hold) {
-		char	b;
+		char		line[32];
+		unsigned	w, h;
+		size_t		n = 0;
+		char		b;
 
-		/* The harness looks at the running VMM; a newline lets go. */
+		/*
+		 * The harness looks at the running VMM; an empty line lets
+		 * go, and a line WxH is the output's size, sent.
+		 */
 		printf("WIRE HOLDING\n");
 		(void)fflush(stdout);
-		while (read(STDIN_FILENO, &b, 1) == 1 && b != '\n')
-			;
+		while (read(STDIN_FILENO, &b, 1) == 1) {
+			if (b != '\n') {
+				if (n < sizeof(line) - 1)
+					line[n++] = b;
+				continue;
+			}
+			if (n == 0)
+				break;
+			line[n] = '\0';
+			n = 0;
+			if (sscanf(line, "%ux%u", &w, &h) != 2)
+				errx(1, "hold: not WxH: %s", line);
+			memset(&msg, 0, sizeof(msg));
+			msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
+			msg.hdr.len = sizeof(msg.u.output_size);
+			msg.u.output_size.width = w;
+			msg.u.output_size.height = h;
+			if (bus_conn_send(&conn, &msg) != 0)
+				errx(1, "send OUTPUT_SIZE failed");
+			printf("WIRE OUTPUT_SIZE %ux%u\n", w, h);
+			(void)fflush(stdout);
+		}
 	}
 
 	if (kill9) {

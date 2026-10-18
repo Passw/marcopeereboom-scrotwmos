@@ -18,12 +18,19 @@
  * vgfx_fake -- the fake vmm-gfx; see vgfx_fake.h.  Built with
  * VGFX_FAKE_MAIN it is check-vm's host process (test_vm_gpu.sh):
  *
- *	vgfx_fake [-c capset] [-g gfxcmd] -R fd cmd [arg ...]
+ *	vgfx_fake [-x n] [-c capset] [-g gfxcmd] -R fd cmd [arg ...]
  *
  * runs cmd with the VMM's end of a fresh pair on fd -- cmd is the
  * launcher of a swm-vmm given -G nctx (or venus, -c 4) -R fd -- the
  * capset queued for its setup, and serves the other end until the VMM
- * hangs up: each CTX_CREATE said on stdout as
+ * hangs up, or with -x until the guest's nth SUBMIT: then the fake
+ * hangs up itself, as a vmm-gfx that dies while the guest waits on it.
+ * The capset is one a guest's Mesa takes: native context's names an
+ * Intel Rocket Lake GT1 (8086:4c8b), so iris takes the device
+ * and asks the host; Venus's is one of virglrenderer's shape, so the
+ * Venus driver makes its ring.  The fake answers neither: it never
+ * writes the shared page's sequence number nor the ring's head or its
+ * alive bit.  Each CTX_CREATE said on stdout as
  *
  *	VGFX CTX_CREATE ctx C capset S name N
  *
@@ -246,9 +253,12 @@ vgfx_memfd(uint64_t size, int sealed)
  * blobs made, each with the memfd its MAP got.
  */
 #define FAKE_BLOBS	64
+#define FAKE_RSP_OFF	64	/* a DRM shared page's header */
 
 struct fake {
 	uint32_t	soff;
+	uint64_t	submits;	/* whole, their last piece in */
+	int		shmem;		/* a DRM context's page to come */
 	struct {
 		uint32_t	res;
 		uint64_t	size;
@@ -297,6 +307,7 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 		memcpy(&c, buf, sizeof(c));
 		st->ctx_create++;
 		st->last_capset = c.capset;
+		fk->shmem = c.capset == VGPU_CAPSET_DRM;
 		if (verbose) {
 			printf("VGFX CTX_CREATE ctx %u capset %u name %.*s\n",
 			    c.ctx, c.capset, (int)(c.nlen > VGW_NAME_MAX ?
@@ -315,11 +326,27 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 		return (vgfx_reply(fd, h.seq, VGPU_RESP_OK_NODATA) != 0);
 	case VGW_MAP:
 		memcpy(&m, buf, sizeof(m));
-		if ((i = fake_blob(fk, m.res)) == -1 || m.res == 0 ||
-		    (fk->blob[i].mfd == -1 &&
-		    (fk->blob[i].mfd = vgfx_memfd(m.size, 1)) == -1))
+		if ((i = fake_blob(fk, m.res)) == -1 || m.res == 0)
 			return (vgfx_map_reply(fd, h.seq, VGPU_RESP_ERR_UNSPEC,
 			    0, 0, -1) != 0);
+		if (fk->blob[i].mfd == -1) {
+			if ((fk->blob[i].mfd = vgfx_memfd(m.size, 1)) == -1)
+				return (vgfx_map_reply(fd, h.seq,
+				    VGPU_RESP_ERR_UNSPEC, 0, 0, -1) != 0);
+			/*
+			 * A DRM context's shared page, its first blob, says
+			 * where its responses start, past its header, as
+			 * vkr's drm_context.c writes it when it makes the
+			 * page; the sequence number before it stays 0, as no
+			 * request is ever taken.
+			 */
+			if (fk->shmem && m.size >= 2 * sizeof(w)) {
+				w = FAKE_RSP_OFF;
+				(void)pwrite(fk->blob[i].mfd, &w, sizeof(w),
+				    sizeof(w));
+			}
+			fk->shmem = 0;
+		}
 		st->map++;
 		return (vgfx_map_reply(fd, h.seq, VGPU_RESP_OK_NODATA,
 		    VGW_CACHE_CACHED, m.size, fk->blob[i].mfd) != 0);
@@ -332,6 +359,8 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 		if (s.off != fk->soff || s.size > s.total - s.off)
 			return (-1);
 		fk->soff = s.off + s.size == s.total ? 0 : s.off + s.size;
+		if (fk->soff == 0)
+			fk->submits++;
 		st->submit++;
 		st->submit_bytes += s.size;
 		return (0);
@@ -365,7 +394,8 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 }
 
 void
-vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose)
+vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose,
+    int end_submit)
 {
 	struct fake		fk;
 	uint8_t			buf[VGW_READ_GFX];
@@ -383,7 +413,8 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose)
 			st->bad++;
 			break;
 		}
-		if (rv > 0)
+		if (rv > 0 || (end_submit != 0 &&
+		    fk.submits >= (uint64_t)end_submit))
 			break;
 	}
 	for (i = 0; i < FAKE_BLOBS; i++)
@@ -393,7 +424,8 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose)
 
 #ifdef VGFX_FAKE_MAIN
 #define SETUP_MS	10000	/* the VMM's HELLO, at most */
-#define USAGE		"usage: vgfx_fake [-c capset] [-g gfxcmd] -R fd cmd ..."
+#define USAGE		"usage: vgfx_fake [-x n] [-c capset] [-g gfxcmd] " \
+			    "-R fd cmd ..."
 #define GFX_FD		3	/* the real vmm-gfx's -R, under -g */
 
 /* A decimal option's value in [min, max], or the usage. */
@@ -418,18 +450,27 @@ main(int argc, char **argv)
 	static uint8_t		buf[VGW_READ_GFX];
 	static int		stop;
 	/*
-	 * A DRM capset's head (Mesa's struct virgl_renderer_capset_drm):
-	 * wire format 1, the DRM device's version 1.6.0, i915's context.
+	 * A DRM capset (Mesa's struct virgl_renderer_capset_drm): wire
+	 * format 1, the DRM device's version 1.6.0, i915's context, and
+	 * its intel part: bus, device, function, revision, domain, PCI id.
 	 */
-	uint32_t		cap[8] = { 1, 1, 6, 0, VGFX_DRM_CONTEXT_I915,
-				    0, 0, 0 };
+	uint32_t		cap[12] = { 1, 1, 6, 0, VGFX_DRM_CONTEXT_I915,
+				    0, 0, 2, 0, 4, 0, 0x4c8b };
+	/*
+	 * A Venus capset (Mesa's struct virgl_renderer_capset_venus, 160
+	 * bytes): wire format 1, Vulkan 1.4's XML, its two extensions'
+	 * spec version 1, blob id 0 taken; no extension mask (all of them),
+	 * waits allowed, timelines, no guest VRAM.
+	 */
+	uint32_t		vcap[40] = { 1, (1 << 22) | (4 << 12), 1, 1,
+				    1, [37] = 1, [38] = 1 };
 	pid_t			pid, gpid = -1;
 	ssize_t			n;
 	int			ch, sv[2], rfd = -1, ws, gws, off = 0;
-	int			capset = VGPU_CAPSET_DRM;
+	int			capset = VGPU_CAPSET_DRM, end_submit = 0;
 	const char		*gfx = NULL;
 
-	while ((ch = getopt(argc, argv, "+c:g:R:")) != -1) {
+	while ((ch = getopt(argc, argv, "+c:g:R:x:")) != -1) {
 		switch (ch) {
 		case 'c':
 			capset = num(optarg, 1, INT_MAX);
@@ -439,6 +480,9 @@ main(int argc, char **argv)
 			break;
 		case 'R':
 			rfd = num(optarg, 3, INT_MAX);
+			break;
+		case 'x':
+			end_submit = num(optarg, 1, INT_MAX);
 			break;
 		default:
 			errx(2, USAGE);
@@ -476,8 +520,9 @@ main(int argc, char **argv)
 			execl("/bin/sh", "sh", "-c", gfx, (char *)NULL);
 			_exit(127);
 		}
-	} else if (vgfx_capset(sv[1], (uint32_t)capset, 0, cap,
-	    sizeof(cap)) != 0)
+	} else if (vgfx_capset(sv[1], (uint32_t)capset, 0,
+	    capset == VGPU_CAPSET_VENUS ? vcap : cap,
+	    capset == VGPU_CAPSET_VENUS ? sizeof(vcap) : sizeof(cap)) != 0)
 		err(1, "capset");
 	(void)fflush(stdout);
 	if ((pid = fork()) == -1)
@@ -506,7 +551,7 @@ main(int argc, char **argv)
 		printf("VGFX HELLO missing or wrong\n");
 		st.bad = 1;
 	} else
-		vgfx_serve(sv[1], &st, &stop, 1);
+		vgfx_serve(sv[1], &st, &stop, 1, end_submit);
 	printf("VGFX DONE msgs %llu ctx_create %llu ctx_destroy %llu "
 	    "blob_create %llu map %llu submit %llu fence %llu bad %d\n",
 	    (unsigned long long)st.msgs, (unsigned long long)st.ctx_create,

@@ -365,10 +365,19 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 # signed again only when it changed; then the flavor checked from the
 # index as the launcher will.  The stamp is newer than every input the
 # flavor was made from (its config too), even when the blob's bytes did
-# not change: the suites hold their sources to it.
+# not change: the suites hold their sources to it.  A guest's blob is
+# held to GUEST_STD_MAX first: its kernel and the agent, every VM's.
+# 22930432 bytes for guest-std with its Mesa in the agent, and a
+# tenth more; the net VM's, the same agent, is under it too.  A growth
+# past it is read before the number moves.
+GUEST_STD_MAX = 25223475
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
+	@case $* in guest-std|netvm) n=$$(wc -c < $<); \
+	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
+	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
+	    "is new" >&2; exit 1; } ;; esac
 	sha=$$(sha256sum $< | cut -d' ' -f1); i=$(KOUT)/index; \
 	[ -f $$i ] || : > $$i; \
 	{ printf '%s %s %s %s\n' $* $(KVER) $$sha $(notdir $<); \
@@ -610,17 +619,30 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
 
 musl-root: $(MUSL_PREFIX_DONE)
 
+# What each static binary of the one Mesa build links: the agent iris,
+# zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
+# driver; none a vtest socket client, RenderDoc or a Vulkan loader
+# (scripts/mesa-links.sh, doc/design-vm-guest-gpu.md), held against
+# zink's archives, from the build tree, and the Venus driver's.
+MESA_LINKS = sh scripts/mesa-links.sh \
+	-z $(MESA_BUILD)/src/gallium/drivers/zink/libzink.a \
+	-z $(MESA_BUILD)/src/gallium/winsys/zink/drm/libzinkwinsys.a \
+	-v $(MUSLBUILD)/dom0/prefix/lib/libvulkan_virtio.a
+
 # The guest agent, in the root against the dom0 prefix: the same wlroots,
 # Mesa and pins as swm-wl, one static Mesa build for both.  Its checks
 # are the dom0's that apply to a guest's PID 1: fully static and W^X,
 # no LLVM, nothing it could load, a bound on what runs before main, and
 # none of dom0's own symbols: swm_iris_read_async turns implicit sync
 # off in dom0 alone, and the agent's clients' buffers keep implicit
-# sync.  Its size printed.  Then split, out of the root, into the
-# stripped agent and its symbols, each replaced only when its bytes
-# change: an unchanged agent is an unchanged initramfs.
+# sync; and the guest's own Mesa, zink and the Venus driver, with none
+# of anv (mesa-links.sh).  Its size printed.  Then split, out of the
+# root, into the stripped agent and its symbols, each replaced only when
+# its bytes change: an unchanged agent is an unchanged initramfs; the
+# stripped agent held to its bound.
 MUSL_AGENT_FULL = $(MUSLBUILD)/agent/scrotwmd.full
-AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml \
+AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
+	regress/test_vdrm.c \
 	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
 	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
 	\( -name '*.[ch]' -o -name Makefile \))
@@ -629,9 +651,14 @@ AGENT_BUILD = for l in libcompat libbus; do \
 	done; \
 	make -C bin/scrotwmd static BUILDDIR=$(MUSL_BD)
 # What runs before main in the guest's PID 1, as dom0's: Mesa's and
-# libstdc++'s constructors, 158 with Mesa 26.2.3.  Its own bound: a new
-# constructor in the agent is read before this number moves.
+# libstdc++'s constructors, 158 with Mesa 26.2.3, zink and the Venus
+# driver adding none.  Its own bound: a new constructor in the agent is
+# read before this number moves.
 AGENT_INIT_MAX = 158
+# The stripped agent's bytes: 40227224 with the full Mesa (iris, zink,
+# the Venus driver), and a tenth more.  It is every VM's initramfs, the
+# net VM's too: a growth past it is read before the number moves.
+AGENT_SIZE_MAX = 44249946
 AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ nm $(MUSL_AGENT_FULL) | grep -q ' T main$$' || \
 	    { echo "nm cannot read scrotwmd's symbols" >&2; exit 1; }; } && \
@@ -660,8 +687,10 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ [ -n "$$n" ] && [ "$$n" -le $(AGENT_INIT_MAX) ] || \
 	    { echo "scrotwmd runs $$n constructors before main, more than" \
 	    "$(AGENT_INIT_MAX) (AGENT_INIT_MAX): read what is new" >&2; \
-	    exit 1; }; }
-$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) $(MUSL_TREE)
+	    exit 1; }; } && \
+	$(MESA_LINKS) scrotwmd $(MUSL_AGENT_FULL)
+$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) $(MUSL_TREE) \
+    scripts/mesa-links.sh
 	$(call musl_chroot,$(AGENT_BUILD))
 	@( $(AGENT_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
@@ -678,6 +707,10 @@ $(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
 	@[ -s $@ ] && [ -s $@.debug ] || \
 	    { echo "agent: the agent or its symbols did not survive the split" \
 	    >&2; exit 1; }
+	@n=$$(wc -c < $@); [ "$$n" -le $(AGENT_SIZE_MAX) ] || \
+	    { rm -f $@; echo "agent: $$n bytes stripped, more than" \
+	    "$(AGENT_SIZE_MAX) (AGENT_SIZE_MAX): read what is new" >&2; \
+	    exit 1; }
 	@touch $@
 	@echo "agent: $@, $$(wc -c < $@) bytes, static; symbols in $@.debug"
 
@@ -792,7 +825,8 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
 	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
 	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
-	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }; }
+	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }; } && \
+	$(MESA_LINKS) swm-wl $(MUSL_WL)
 
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says (net_dhcp_parse
 # is extern only in a DHCP build); nm must read its symbols, or an absence
@@ -805,12 +839,15 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # nothing from libc.a and a missing one is a call to address 0.  swm-wl
 # defines swm_iris_read_async, which turns implicit sync off for what it
 # only reads (bin/swm-wl/mesa.patch).  anv shares the Mesa build and is
-# vmm-gfx's: swm-wl calls none of it, so its link takes none.  The VMM's
+# vmm-gfx's: swm-wl calls none of it, so its link takes none; zink and
+# the Venus driver are the guest's, and it takes none of them either
+# (mesa-links.sh); the native-context backend comes with iris, and runs
+# only on a virtio_gpu device, which dom0 never renders on.  The VMM's
 # filter kills it on mmap: its heap is the brk heap, and musl's
 # allocator, which maps, is not in it at all.  Built as root in the
 # chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
-    $(DOM0_VER_STAMP) $(MUSL_TREE)
+    $(DOM0_VER_STAMP) $(MUSL_TREE) scripts/mesa-links.sh
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
@@ -823,11 +860,17 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 # libraries kept apart (bin/vmm-gfx/Makefile).  Its checks: a dom0
 # binary's (static, W^X, position independent); no iris (native context
 # runs no Mesa driver on the host, and nothing in vmm-gfx calls iris);
-# Mesa's weak pthread calls there, as in swm-wl; no LLVM.  Its size
-# printed: it may be big.  The binary's time is when its checks last
-# passed: the make inside relinks only for its own inputs.
+# Mesa's weak pthread calls there, as in swm-wl; no LLVM; none of zink or
+# the Venus driver, no vtest socket client, no RenderDoc (mesa-links.sh);
+# a bound on what runs before main.  It keeps a dlopen: anv's part is
+# its archive whole, Mesa's util_dl_open with it, and vrend's libepoxy
+# loads GL by name; vmm-gfx calls neither, and its root has no library
+# to load.  Its size printed: it may be big.  The binary's time is when
+# its checks last passed: the make inside relinks only for its own
+# inputs.
 GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
-	-name Makefile \)) vmm/vgpu_wire.h vmm/vgpu_frame.h vmm/virtio_mmio.h \
+	-name Makefile \)) mk/part.mk vmm/vgpu_wire.h vmm/vgpu_frame.h \
+	vmm/virtio_mmio.h \
 	lib/libsession/seccomp.c lib/libsession/seccomp.h \
 	lib/libsession/net_switch.c lib/libsession/net_switch.h \
 	lib/libsession/session.h lib/libsession/sysfs.c lib/libsession/sysfs.h \
@@ -841,6 +884,10 @@ $(GFX_CENSUS):
 	@mkdir -p $(BUILDDIR)
 	@rm -f $(BUILDDIR)/.gfx-census.on $(BUILDDIR)/.gfx-census.off
 	@touch $@
+# What runs before main in vmm-gfx: anv's, virglrenderer's and
+# libstdc++'s constructors, 76 with Mesa 26.2.3 and virglrenderer 1.3.0.
+# A new one is read before this number moves.
+GFX_INIT_MAX = 76
 GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
 	{ nm $(MUSL_GFX) | grep -q ' T main$$' || \
 	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
@@ -853,9 +900,16 @@ GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
 	{ ! nm $(MUSL_GFX) | grep -qiE 'llvm|clang' || \
 	    { echo "vmm-gfx has LLVM or clang in it" >&2; exit 1; }; } && \
 	{ readelf -h $(MUSL_GFX) | grep -q 'Type: *DYN' || \
-	    { echo "vmm-gfx is not position independent" >&2; exit 1; }; }
+	    { echo "vmm-gfx is not position independent" >&2; exit 1; }; } && \
+	n=$$(readelf -SW $(MUSL_GFX) | awk '$$2 == ".init_array" \
+	    { print int(strtonum("0x" $$6) / 8) }') && \
+	{ [ -n "$$n" ] && [ "$$n" -le $(GFX_INIT_MAX) ] || \
+	    { echo "vmm-gfx runs $$n constructors before main, more than" \
+	    "$(GFX_INIT_MAX) (GFX_INIT_MAX): read what is new" >&2; \
+	    exit 1; }; } && \
+	$(MESA_LINKS) vmm-gfx $(MUSL_GFX)
 $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile $(MUSL_TREE) \
-    $(GFX_CENSUS)
+    $(GFX_CENSUS) scripts/mesa-links.sh
 	$(call musl_chroot,$(GFX_BUILD))
 	@( $(GFX_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@

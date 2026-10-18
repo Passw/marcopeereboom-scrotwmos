@@ -157,7 +157,8 @@ $(FB)/sysfs.o: ../../lib/libsession/sysfs.c | $(FB)
 $(FB)/%.o: ../../regress/%.c | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a Makefile | $(B)
+$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a Makefile \
+    ../../mk/part.mk | $(B)
 	$(PART)
 
 $(B)/fuzz_vgfx_race: $(FUZZ_OBJS) $(B)/virgl-asan.o $(B)/anv.o \
@@ -192,35 +193,14 @@ $(B)/seccomp_gfx.o: $(CENSUS_STAMP)
 
 -include $(wildcard $(B)/*.d)
 
-# A part: every member of the archive, linked into one object.  Whole, as
-# Mesa links anv's shared library whole: its entry point tables name the
-# functions by weak reference, which pulls no archive member.  Members of
-# one name are one a generation, each of other bytes (anv's genX
-# objects, isl's per-generation ones): each is taken out by its count
-# (ar xN).  A second copy of a member's bytes would define its names
-# twice, and ld -r refuses that ("multiple definition"); mesa.patch
-# builds isl's generation-independent files once for it.
-# Hidden, every C++ object's pointer to the C++ personality routine
-# (DW.ref.__gxx_personality_v0, weak, one kept by rule) would leave
-# libstdc++'s own reference to it with nothing to bind to: it stays.
-# The members are taken out under $@.x, a name the *.d include above
-# never reads.
-define PART
-	rm -rf $@.x $@.tmp && mkdir -p $@.x
-	$(AR) t $< | awk '{ n[$$0]++; print n[$$0], $$0 }' | \
-	    while read -r k m; do mkdir -p $@.x/$$k && \
-	    ( cd $@.x/$$k && $(AR) xN $$k $< "$$m" ) || exit 1; done
-	$(LD) -r -o $@.tmp $$(find $@.x -type f | LC_ALL=C sort)
-	$(OBJCOPY) --localize-hidden $@.tmp
-	$(OBJCOPY) --globalize-symbol=DW.ref.__gxx_personality_v0 $@.tmp
-	$(OBJCOPY) --weaken-symbol=DW.ref.__gxx_personality_v0 $@.tmp $@
-	rm -rf $@.x $@.tmp
-endef
+# A part: every member of the archive, linked into one object
+# (mk/part.mk).
+include ../../mk/part.mk
 
-$(B)/virglrenderer.o: $(L)/libvirglrenderer.a Makefile | $(B)
+$(B)/virglrenderer.o: $(L)/libvirglrenderer.a Makefile ../../mk/part.mk | $(B)
 	$(PART)
 
-$(B)/anv.o: $(L)/libvulkan_intel.a Makefile | $(B)
+$(B)/anv.o: $(L)/libvulkan_intel.a Makefile ../../mk/part.mk | $(B)
 	$(PART)
 
 # The parts kept apart.  A strong name defined twice in what the link

@@ -103,14 +103,15 @@ OPT_libseat = -Dserver=disabled -Dlibseat-builtin=disabled \
 	-Dlibseat-seatd=enabled -Dlibseat-logind=disabled \
 	-Dexamples=disabled -Dman-pages=disabled
 OPT_libdisplay-info =
-OPT_mesa = -Dgallium-drivers=iris -Dvulkan-drivers=intel -Dllvm=disabled \
+OPT_mesa = -Dgallium-drivers=iris,zink -Dvulkan-drivers=intel,virtio \
+	-Dintel-virtio-experimental=true -Dllvm=disabled \
 	-Dplatforms=[] -Degl=enabled -Dgbm=enabled -Dgles2=enabled \
 	-Dopengl=true -Dgles1=disabled -Dglx=disabled -Dglvnd=disabled \
 	-Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dzlib=disabled \
 	-Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
 	-Dlmsensors=disabled -Dgallium-va=disabled -Dvideo-codecs=[] \
 	-Dintel-rt=disabled -Dspirv-tools=disabled -Dtools=[] \
-	-Dintel-virtio-experimental=false -Ddisplay-info=disabled \
+	-Ddisplay-info=disabled \
 	-Dmesa-clc=system \
 	--native-file $(CLC_NATIVE)
 OPT_mtdev =

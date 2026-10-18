@@ -111,7 +111,8 @@ $(B):
 # Intel's compiler, the thread stack Mesa's threads need, -static-pie,
 # and a link that warns fails.  It keeps its symbols in
 # build/agent/scrotwmd.full, which the top Makefile splits into the
-# stripped agent and its .debug.
+# stripped agent and its .debug, and its link map beside it, .map: the
+# archive members it took, Mesa's among them.
 
 AGENT_PREFIX ?= $(BUILDDIR)/dom0/prefix
 A = $(BUILDDIR)/agent
@@ -126,24 +127,54 @@ AGENT_CFLAGS = $(filter-out -I$(B) $(shell pkg-config --cflags $(AGENT_LIBS) 2>/
 # Mesa's threads take the default stack, musl's small one unless the
 # binary names its own (bin/swm-wl/Makefile, DOM0_THREAD_STACK).
 AGENT_THREAD_STACK = 2097152
-AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
+# The guest's 3D paths (doc/design-vm-guest-gpu.md): zink, taken by name,
+# as no reference from outside zink pulls it into a link (mesa.patch's
+# swm_zink), and the Venus driver, which guest_vk.c calls, as a part
+# (mk/part.mk): its archive whole in one object, global only its vk_icd*
+# entry points, as vmm-gfx links anv.  Linked as an archive, it lost
+# every function its entry point tables alone name, by weak reference:
+# its vkCreateDevice was NULL.  No other binary links either.
+AGENT_LDLIBS = -lbus -lcompat -Wl,--require-defined=swm_zink \
+	$(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
+VENUS = $(A)/venus.o
 AGENT_ARCHIVES = $(wildcard $(AGENT_PREFIX)/lib/*.a)
+# The Vulkan headers of the Mesa the Venus driver is built from, for
+# guest_vk.c: Mesa installs none (as bin/vmm-gfx/Makefile's MESA_INC).
+MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
+MESA_INC = $(BUILDDIR)/dom0/src/mesa-$(MESA_VER)/include
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_frame.o \
-	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o \
+	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_vk.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
 AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 
-static: $(A)/scrotwmd.full
+static: $(A)/scrotwmd.full $(A)/test_vdrm
 
-$(A)/scrotwmd.full: $(AGENT_OBJS) $(AGENT_ARCHIVES) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
+# test_vdrm (regress/), static beside the agent and linked with the same
+# Mesa archive, libvdrm's: given no device file, no device and no vtest
+# socket (top Makefile's check-build, test_build.sh).
+$(A)/obj/test_vdrm.o: ../../regress/test_vdrm.c | $(A)/obj
+	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(AGENT_ARCHIVES)
+	$(CC) -static-pie -Wl,--gc-sections -o $@ $(A)/obj/test_vdrm.o \
+	    -L$(AGENT_PREFIX)/lib -lgallium-$(MESA_VER) -ldrm -lm -lpthread
+
+$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(AGENT_ARCHIVES) \
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
 	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
-	    -Wl,--gc-sections -o $@ $(AGENT_OBJS) $(AGENT_LDLIBS) 2> $@.link || \
-	    { cat $@.link >&2; exit 1; }
+	    -Wl,--gc-sections -Wl,-Map=$@.map -o $@ $(AGENT_OBJS) $(VENUS) \
+	    $(AGENT_LDLIBS) 2> $@.link || { cat $@.link >&2; exit 1; }
 	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
 	    echo "scrotwmd: the static link warns" >&2; exit 1; }
+
+include ../../mk/part.mk
+
+$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a Makefile ../../mk/part.mk | \
+    $(A)/obj
+	$(PART)
 
 $(AGENT_OBJS): Makefile
 
@@ -152,6 +183,8 @@ $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 
 $(A)/obj/%.o: %.c $(AGENT_PROTO_HDR) | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(A)/obj/guest_vk.o: AGENT_CFLAGS += -I$(MESA_INC)
 
 $(A)/obj/%.o: ../swm-wl/%.c | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
@@ -162,7 +195,7 @@ $(A)/obj/%.o: ../../kernel/%.c | $(A)/obj
 $(A)/obj/%.o: ../../lib/libsession/%.c | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
 
--include $(AGENT_OBJS:.o=.d)
+-include $(AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d
 
 $(A)/obj:
 	mkdir -p $@
@@ -172,7 +205,8 @@ $(A)/obj:
 # and stays.
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
-	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug
+	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \
+	    $(A)/scrotwmd.full.map $(A)/test_vdrm $(VENUS)
 
 .PHONY: all clean static
 

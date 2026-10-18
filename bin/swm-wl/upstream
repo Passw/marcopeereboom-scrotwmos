@@ -11,10 +11,12 @@ libudev-zero 1.0.3 0bd89b657d62d019598e6c7ed726ff8fed80e8ba092a83b484d66afb80b77
 libinput 1.28.1 a13f8c9a7d93df3c85c66afd135f0296701d8d32f911991b7aa4273fdd6a42a3 https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.28.1/libinput-1.28.1.tar.gz
 libseat 0.9.1 819979c922a0be258aed133d93920bce6a3d3565a60588d6d372ce9db2712cd3 https://git.sr.ht/~kennylevinsen/seatd/archive/0.9.1.tar.gz
 libdisplay-info 0.2.0 f7331fcaf5527251b84c8fb84238d06cd2f458422ce950c80e86c72927aa8c2b https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/0.2.0/libdisplay-info-0.2.0.tar.gz
-# Static, iris and anv, no LLVM (doc/design-dom0-gpu.md,
-# doc/design-vmm-gfx.md); mesa.patch makes it static.  Last before wlroots:
-# a rebuild of it sees the same prefix a fresh build does (it finds
-# libudev and libdisplay-info).  swm-wl links iris, vmm-gfx anv.
+# Static, iris, zink, anv and the Venus driver, with native context, no
+# LLVM (doc/design-dom0-gpu.md, doc/design-vmm-gfx.md,
+# doc/design-vm-guest-gpu.md); mesa.patch makes it static.  Last before
+# wlroots: a rebuild of it sees the same prefix a fresh build does (it
+# finds libudev and libdisplay-info).  swm-wl links iris, vmm-gfx anv,
+# the guest's agent iris, zink and the Venus driver (scripts/mesa-links.sh).
 # Signed by Eric Engestrom, 57551DE15B968F6341C248F68D8E31AFC32428A6,
 # checked when this line was written.
 mesa 26.2.3 1628058a8d2c0615975de5a15ab7bbb9638c50000b5bed9456ff423ea034a81f https://archive.mesa3d.org/mesa-26.2.3.tar.xz

@@ -247,7 +247,7 @@ static void *
 gfx_main(void *arg)
 {
 	(void)arg;
-	vgfx_serve(gfx, &gfx_st, &gfx_stop, 0);
+	vgfx_serve(gfx, &gfx_st, &gfx_stop, 0, 0);
 	return (NULL);
 }
 
