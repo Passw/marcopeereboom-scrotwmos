@@ -203,7 +203,7 @@ mem64_window(struct vm *vm)
 int
 arch_vm_init(struct vm *vm)
 {
-	if (ioctl(vm->vm_fd, KVM_SET_TSS_ADDR, 0xfffbd000) != 0) {
+	if (ioctl(vm->vm_fd, KVM_SET_TSS_ADDR, VMM_TSS_ADDR) != 0) {
 		warn("KVM_SET_TSS_ADDR");
 		return (-1);
 	}

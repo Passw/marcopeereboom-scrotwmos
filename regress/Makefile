@@ -695,6 +695,20 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
 		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
 
+# The PCI bus's config space and BARs (doc/design-vm-pci.md):
+# pci.c built in from source, on two fake functions, against the
+# harness's model of config space and the decode table it builds from
+# it.  Its corpus: the VMM's placement read and sized in Linux's order,
+# BARs moved over each other and back, across each window's end, between
+# the windows and past the 64-bit one, the last BAR register moved as a
+# 32-bit BAR and as a 64-bit BAR's high half, and accesses of every width
+# at a BAR's edges.
+$(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/pci.h ../vmm/vmm.h \
+    ../vmm/acpi.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -Wall -Wextra -Werror \
+		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c
+
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
 # virglrenderer.patch leaves it, which mk/agent.mk fetches, unpacks,
@@ -743,10 +757,11 @@ $(B)/fuzz_vkr_cs: fuzz_vkr_cs.c $(B)/fuzz_vkr_cs_stubs.h $(B)/vkr_cs.o \
 		$(B)/vkr_cs.o $(B)/vkr_transport.o
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
-		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus
+		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus \
+		$(B)/fuzz_pci.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -762,13 +777,17 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_vkr_cs -max_total_time=60 -max_len=8192 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vkr_cs.corpus \
 		fuzz_vkr_cs.corpus
+	$(B)/fuzz_pci -max_total_time=60 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_pci.corpus fuzz_pci.corpus
 
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
+    $(B)/fuzz_pci
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
-		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs
+		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs \
+		$(B)/fuzz_check/pci
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -786,6 +805,8 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_vkr_cs -seed=1 -runs=20000 -max_len=8192 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vkr_cs \
 		fuzz_vkr_cs.corpus
+	$(B)/fuzz_pci -seed=1 -runs=5000 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_check/pci fuzz_pci.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
@@ -1623,13 +1644,14 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@touch $@
 
 $(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs | $(OK)
-	@echo "=== Fuzzing at a fixed seed: bus, GPU device, vmm-gfx, vkr ==="
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
+    $(B)/fuzz_pci | $(OK)
+	@echo "=== Fuzzing at a fixed seed: bus, GPU, vmm-gfx, vkr, PCI ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 

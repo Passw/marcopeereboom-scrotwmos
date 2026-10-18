@@ -272,6 +272,15 @@ int	vm_stopping(void);
 #define VGPU_HV_ALIGN	(2ULL << 20)
 
 /*
+ * KVM's TSS pages: the three pages KVM_SET_TSS_ADDR keeps in the
+ * guest's address space for itself, which KVM asks to lie below 4 GiB
+ * and clear of every memslot and MMIO range
+ * (Documentation/virt/kvm/api.rst).
+ */
+#define VMM_TSS_ADDR	0xfffbd000ULL
+#define VMM_TSS_SIZE	0x3000ULL
+
+/*
  * The PCI bus (doc/design-vm-pci.md): bus 0 alone, declared in ACPI
  * (acpi.c: an MCFG entry and a PCI0 root bridge) and in nothing else.
  * The ECAM, every function's config space as a page of memory, sits
@@ -360,6 +369,10 @@ _Static_assert(PCI_ECAM_SIZE <= PCI_ECAM_ROOM,
     "the declared ECAM outgrows its room");
 _Static_assert(PCI_MEM32_BASE < IOAPIC_ADDR,
     "the ECAM room reaches the IOAPIC and leaves no 32-bit window");
+_Static_assert(PCI_MEM32_BASE + PCI_MEM32_SIZE <= VMM_TSS_ADDR,
+    "KVM's TSS pages lie in the 32-bit window");
+_Static_assert(VMM_TSS_ADDR + VMM_TSS_SIZE <= (1ULL << 32),
+    "KVM's TSS pages lie above 4 GiB");
 _Static_assert(VGPU_HV_BASE + VGPU_HV_SIZE <= PCI_MEM64_BASE,
     "the GPU's host-visible region overlaps the 64-bit window");
 _Static_assert(PCI_MEM64_BASE < PCI_MEM64_END,
