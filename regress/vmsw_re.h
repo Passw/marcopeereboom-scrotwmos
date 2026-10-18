@@ -162,12 +162,13 @@
 			"no network$"
 #define RE_PORT_F	RE_DOM0 "session %s: net port tag [0-9]+, guest "
 /*
- * A container's program says its line through its scrotwmd's log, not a
- * guest's relay: a VM's line begins "[compositor ", never with a time.
+ * A container's program says its line through its scrotwmd's log
+ * (swm_wlr_log, bin/swm-wl/wl_log.c), not a guest's relay: a VM's line
+ * begins "[compositor ", never with the program's name.
  */
-#define RE_PROBEC	"^[0-9:.]+ \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
+#define RE_PROBEC	"^scrotwmd: \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
 			"swmprobc nat=[RT]"
-#define RE_PROBEI	"^[0-9:.]+ \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
+#define RE_PROBEI	"^scrotwmd: \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
 			"swmprobi id=[0-9]+ "
 #define RE_PROBE4_F	RE_GUEST "\\[compositor %s\\] .*swmprob4 nat=[RT]"
 #define RE_F_CT		"nat=R gw=T124 x=T124 lan=T124$"
@@ -435,13 +436,13 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_PORT_F, "ctsw", "swm-wl: session ctsw: net port tag 2, guest "
 	    "100.64.0.10", "swm-wl: session ctswx: net port tag 2, guest "
 	    "100.64.0.10" },
-	{ RE_PROBEC, NULL, "00:01:02.345 [INFO] [main.c:1713] [bash -c 'r(){ "
-	    "m=$(timeout:77] swmprobc nat=R gw=T124 x=T124 lan=T124",
-	    "[compositor vmsw1] 00:01:02.345 [INFO] [main.c:1713] [bash:7] "
+	{ RE_PROBEC, NULL, "scrotwmd: [INFO] [main.c:1740] ['bash' '-c' "
+	    "'r(){ m=$(timeout:24] swmprobc nat=R gw=T124 x=T124 lan=T124",
+	    "[compositor vmsw1] scrotwmd: [INFO] [main.c:1740] ['bash':7] "
 	    "swmprobc nat=R gw=T124 x=T124 lan=T124" },
-	{ RE_PROBEI, NULL, "00:01:02.345 [INFO] [main.c:1713] [bash -c "
-	    "'set --:78] swmprobi id=500004 cap=0000000000000000",
-	    "00:01:02.345 [INFO] [main.c:1713] [bash -c 'set --:78] swmprobi "
+	{ RE_PROBEI, NULL, "scrotwmd: [INFO] [main.c:1740] ['bash' '-c' "
+	    "'set --:42] swmprobi id=500004 cap=0000000000000000",
+	    "scrotwmd: [INFO] [main.c:1740] ['bash' '-c' 'set --:42] swmprobi "
 	    "id= cap=0000000000000000" },
 	{ RE_PROBE4_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob4 nat=R "
 	    "ct=T124",

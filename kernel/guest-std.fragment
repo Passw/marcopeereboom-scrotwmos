@@ -114,6 +114,10 @@ CONFIG_USER_NS=y
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set
 # CONFIG_HIBERNATION is not set
+# Each exit that leaves a new least stack says so at KERN_INFO, at any
+# time; the console is the agent's log, and the kernel's line lands
+# inside whatever line a guest program is writing there.
+# CONFIG_DEBUG_STACK_USAGE is not set
 # CONFIG_DEBUG_FS is not set
 # ... which BLK_DEV_IO_TRACE selects, so it goes too.
 # CONFIG_BLK_DEV_IO_TRACE is not set
