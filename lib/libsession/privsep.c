@@ -404,23 +404,28 @@ writen(int fd, const void *buf, size_t n)
 }
 
 /*
- * Send a helper_resp with an ancillary fd via SCM_RIGHTS.
- * If bus_fd < 0, no ancillary data is sent (error response).
+ * Send a helper_resp with its ancillary fds via SCM_RIGHTS: bus_fd, and
+ * after it frame_fd, a VM's frame channel (doc/design-vm-frames.md,
+ * its design).  If bus_fd < 0, no ancillary data is sent (error
+ * response); if frame_fd < 0, bus_fd alone.
  *
  * The const cast on iov_base is intentional — sendmsg(2) never
  * writes through iov_base, but struct iovec declares it void *.
  */
 static int
-send_resp(int ctl_fd, const struct helper_resp *resp, int bus_fd)
+send_resp(int ctl_fd, const struct helper_resp *resp, int bus_fd,
+    int frame_fd)
 {
 	struct iovec	iov;
 	struct msghdr	mh;
 	union {
 		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+		uint8_t		buf[CMSG_SPACE(2 * sizeof(int))];
 	} cmsg_buf;
 	struct cmsghdr	*cp;
+	size_t		 nfds;
 	ssize_t		 n;
+	int		 fds[2] = { bus_fd, frame_fd };
 
 	iov.iov_base = (void *)resp;
 	iov.iov_len = sizeof(*resp);
@@ -430,14 +435,15 @@ send_resp(int ctl_fd, const struct helper_resp *resp, int bus_fd)
 	mh.msg_iovlen = 1;
 
 	if (bus_fd >= 0) {
+		nfds = frame_fd >= 0 ? 2 : 1;
 		memset(&cmsg_buf, 0, sizeof(cmsg_buf));
 		cp = &cmsg_buf.align;
 		cp->cmsg_level = SOL_SOCKET;
 		cp->cmsg_type = SCM_RIGHTS;
-		cp->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(cp), &bus_fd, sizeof(int));
+		cp->cmsg_len = CMSG_LEN(nfds * sizeof(int));
+		memcpy(CMSG_DATA(cp), fds, nfds * sizeof(int));
 		mh.msg_control = cmsg_buf.buf;
-		mh.msg_controllen = CMSG_SPACE(sizeof(int));
+		mh.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
 	}
 
 	for (;;) {
@@ -468,8 +474,36 @@ send_error(int ctl_fd, const char *msg)
 	resp.pid = -1;
 	resp.errlen = (uint32_t)len;
 
-	(void)send_resp(ctl_fd, &resp, -1);
+	(void)send_resp(ctl_fd, &resp, -1, -1);
 	(void)writen(ctl_fd, msg, len);
+}
+
+/*
+ * CREATE's answer for a session launched as pid: cfg's bus_fd, and after
+ * it a VM's frame channel, the compositor's end (mon_gfx_launch).  The
+ * monitor keeps neither, sent or not -- the compositor owns them now --
+ * so both are closed here and taken out of cfg.  0 sent, -1 not.
+ */
+int
+monitor_create_answer(int ctl_fd, pid_t pid, struct session_config *cfg)
+{
+	struct helper_resp	resp;
+	int			rv;
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = 0;
+	resp.pid = (int32_t)pid;
+	resp.errlen = 0;
+
+	rv = send_resp(ctl_fd, &resp, cfg->bus_fd, cfg->gfx_frame > 0 ?
+	    cfg->gfx_frame : -1);
+	(void)close(cfg->bus_fd);
+	cfg->bus_fd = -1;
+	if (cfg->gfx_frame > 0)
+		(void)close(cfg->gfx_frame);
+	cfg->gfx_frame = 0;
+	return (rv);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1400,7 +1434,7 @@ handle_log_tail(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
 	    writen(ctl_fd, &out, sizeof(out)) != 0)
 		return (-1);	/* the stream is dead */
 	return (0);
@@ -1480,7 +1514,7 @@ handle_net_status(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
 	    writen(ctl_fd, &out, sizeof(out)) != 0)
 		return (-1);	/* the stream is dead */
 	return (0);
@@ -1920,7 +1954,7 @@ handle_device(int ctl_fd)
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.status = no ? 1 : 0;
 	resp.pid = -1;
-	return (send_resp(ctl_fd, &resp, -1) != 0 ? -1 : 0);
+	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
 }
 
 /*
@@ -1970,7 +2004,7 @@ handle_sleep(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	return (send_resp(ctl_fd, &resp, -1) != 0 ? -1 : 0);
+	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
 }
 
 _Static_assert(HELPER_DISK_SESSIONS == MONITOR_MAX_SESSIONS,
@@ -2410,7 +2444,7 @@ handle_fan_status(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
 	    writen(ctl_fd, &monitor_fan_status,
 	    sizeof(monitor_fan_status)) != 0)
 		return (-1);	/* the stream is dead */
@@ -2762,7 +2796,7 @@ handle_fw_status(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
 	    writen(ctl_fd, &monitor_fw_status,
 	    sizeof(monitor_fw_status)) != 0)
 		return (-1);	/* the stream is dead */
@@ -2786,7 +2820,7 @@ handle_gpu_status(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
 	    writen(ctl_fd, &s, sizeof(s)) != 0)
 		return (-1);	/* the stream is dead */
 	return (0);
@@ -2828,7 +2862,7 @@ handle_disk_status(int ctl_fd)
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
 	    writen(ctl_fd, &out, sizeof(out)) != 0)
 		return (-1);	/* the stream is dead */
 	return (0);
@@ -3749,7 +3783,6 @@ static int
 handle_create(int ctl_fd)
 {
 	struct helper_req	 hdr;
-	struct helper_resp	 resp;
 	struct session_config	 cfg;
 	struct monitor_session	*ms = NULL;
 	uint8_t			*strtab;
@@ -3759,7 +3792,7 @@ handle_create(int ctl_fd)
 	char			 gfxnode[SESSION_PATH_MAX];
 	struct mon_gfx_gpu	 gfxgpu;
 	pid_t			 child_pid;
-	int			 bus_fd, i, lock_fd = -1, ct;
+	int			 i, lock_fd = -1, ct;
 	uint32_t		 gpucode = 0, gfxcode = 0;
 
 	/* Read request header. */
@@ -4094,8 +4127,6 @@ handle_create(int ctl_fd)
 		return (0);
 	}
 
-	bus_fd = cfg.bus_fd;
-
 	/* Record session in monitor table; its name is in from the launch. */
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
@@ -4104,14 +4135,8 @@ handle_create(int ctl_fd)
 	ms->lock_fd = lock_fd;		/* -1 unless a template */
 	ms->active = 1;
 
-	/* Send success response with bus_fd via SCM_RIGHTS. */
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.status = 0;
-	resp.pid = (int32_t)child_pid;
-	resp.errlen = 0;
-
-	if (send_resp(ctl_fd, &resp, bus_fd) != 0) {
+	/* The answer: the bus's end, a VM's frame channel's; neither kept. */
+	if (monitor_create_answer(ctl_fd, child_pid, &cfg) != 0) {
 		(void)session_kill(child_pid, 0, 5000, NULL);
 		mon_gfx_kill(&ms->gfx);
 		/* Killed mid-update: leave the template dirty. */
@@ -4130,8 +4155,6 @@ handle_create(int ctl_fd)
 		    name_copy, (uint64_t)monitor_now_ms());
 	}
 
-	/* Monitor doesn't need the bus fd — compositor owns it now. */
-	(void)close(bus_fd);
 	free((void *)cfg.argv);
 	free(strtab);
 	return (0);
@@ -4219,7 +4242,7 @@ handle_destroy(int ctl_fd)
 		resp.status = 0;
 		resp.pid = -1;
 		resp.errlen = 0;
-		(void)send_resp(ctl_fd, &resp, -1);
+		(void)send_resp(ctl_fd, &resp, -1, -1);
 		return (0);
 	}
 
@@ -4270,7 +4293,7 @@ handle_destroy(int ctl_fd)
 	resp.pid = -1;
 	resp.errlen = 0;
 
-	(void)send_resp(ctl_fd, &resp, -1);
+	(void)send_resp(ctl_fd, &resp, -1, -1);
 	return (0);
 }
 
@@ -4360,7 +4383,7 @@ handle_screen_verify(int ctl_fd)
 	resp.status = match ? 0 : 1;
 	resp.pid = -1;
 	resp.errlen = 0;
-	(void)send_resp(ctl_fd, &resp, -1);
+	(void)send_resp(ctl_fd, &resp, -1, -1);
 	return (0);
 }
 

@@ -16,14 +16,17 @@
 
 /*
  * The monitor's book for a VM's vmm-gfx (mon_gfx.h).  The order of a
- * start (doc/design-vmm-gfx.md, decision 2): the socket pair and the end
- * pipe first, then vmm-gfx, then the VMM; the monitor keeps no socket end
- * and the pipe's read end alone.  Each launch's child keeps only what its
- * config names (session_bus_fds): vmm-gfx its socket end, the VMM its own
- * end and the pipe's write end; every other descriptor here is
- * close-on-exec.  The end: any event on the pipe kills
- * vmm-gfx; a vmm-gfx that ends while its VM runs takes the VM's GPU, and
- * the user is told once.  It is never started again for that VM.
+ * start (doc/design-vmm-gfx.md, decision 2): the socket pair, the end pipe
+ * and the frame channel's pair (doc/design-vm-frames.md) first, then
+ * vmm-gfx, then the VMM; the monitor keeps the pipe's read end alone, and
+ * the compositor's end of the frame channel only until the CREATE answer
+ * carries it.  Each launch's child keeps only what its config names
+ * (session_bus_fds): vmm-gfx its socket end and its frame channel's end,
+ * the VMM its own end and the pipe's write end; every other descriptor
+ * here is close-on-exec.  The end (decisions 7, 12): any event on the
+ * pipe kills vmm-gfx; a vmm-gfx that ends while its VM runs takes the
+ * VM's GPU, and the user is told once.  It is never started again for
+ * that VM.
  */
 
 #ifndef _GNU_SOURCE
@@ -61,7 +64,7 @@ mon_gfx_init(struct mon_gfx *g)
 
 int
 mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
-    int slot, const struct mon_gfx_gpu *gpu, int fd, char *errbuf,
+    int slot, const struct mon_gfx_gpu *gpu, int fd, int ffd, char *errbuf,
     size_t errlen)
 {
 	const char	*real;
@@ -108,6 +111,7 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	cfg->gpu = 1;			/* the render node's group */
 	cfg->vm_gpu = vm->vm_gpu;
 	cfg->gfx_fd = fd;
+	cfg->gfx_frame = ffd;
 	cfg->gfx_node = gpu->node;
 	cfg->gfx_minor = gpu->minor;
 	cfg->gfx_sys = gpu->sys;
@@ -144,6 +148,7 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 	char			errbuf[256];
 	pid_t			pid, gpid;
 	int			sv[2] = { -1, -1 }, ep[2] = { -1, -1 };
+	int			fp[2] = { -1, -1 };
 
 	*alert = 0;
 	if (!mon_gfx_path(vm->vm_gpu))
@@ -156,23 +161,36 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 	    pipe2(ep, O_CLOEXEC) != 0)
 		(void)snprintf(errbuf, sizeof(errbuf), "its socket or end "
 		    "pipe: %s", strerror(errno));
-	else if (mon_gfx_config(&gcfg, vm, slot, gpu, sv[1], errbuf,
-	    sizeof(errbuf)) == 0) {
-		if ((gpid = launch(&gcfg)) < 0)
-			(void)snprintf(errbuf, sizeof(errbuf), "the launch "
-			    "failed");
-		else {
-			g->pid = gpid;
-			g->killed = g->woke = g->gone = 0;
-			g->end = ep[0];
+	else {
+		/*
+		 * The frame channel (doc/design-vm-frames.md, decision 3), of
+		 * the same kind: end 0 the compositor's, taking descriptors;
+		 * end 1 vmm-gfx's, taking none.  Without it the VM keeps its
+		 * path and its frames are copied: a line, no alert.
+		 */
+		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0)
+			warnx("gpu: %s: vmm-gfx: its frame channel: %s; its "
+			    "frames copied", vm->name, strerror(errno));
+		if (mon_gfx_config(&gcfg, vm, slot, gpu, sv[1],
+		    fp[1] >= 0 ? fp[1] : 0, errbuf, sizeof(errbuf)) == 0) {
+			if ((gpid = launch(&gcfg)) < 0)
+				(void)snprintf(errbuf, sizeof(errbuf), "the "
+				    "launch failed");
+			else {
+				g->pid = gpid;
+				g->killed = g->woke = g->gone = 0;
+				g->end = ep[0];
+			}
 		}
 	}
-	/* vmm-gfx has its end, or nobody does. */
+	/* vmm-gfx has its ends, or nobody does. */
 	close_if(&sv[1]);
+	close_if(&fp[1]);
 	if (g->pid == -1) {
 		/* The next path down, with an alert (decision 11). */
 		warnx("gpu: %s: vmm-gfx: %s; no GPU given", vm->name, errbuf);
 		close_if(&sv[0]);
+		close_if(&fp[0]);
 		close_if(&ep[0]);
 		close_if(&ep[1]);
 		vm->vm_gpu = "none";
@@ -186,8 +204,15 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 	close_if(&vm->gfx_fd);
 	close_if(&vm->gfx_end);
 	vm->gfx_fd = vm->gfx_end = 0;
-	if (pid < 0)
+	/*
+	 * The compositor's end, never the VMM's: into the VM's config after
+	 * its launch, for the CREATE answer, whose sender closes it.
+	 */
+	if (pid < 0) {
+		close_if(&fp[0]);
 		mon_gfx_kill(g);
+	}
+	vm->gfx_frame = fp[0] >= 0 ? fp[0] : 0;
 	return (pid);
 }
 

@@ -3305,6 +3305,14 @@ session_bus_launch(struct swm_session *ss)
 		warnx("session %s: create failed", ss->name);
 		goto fail;
 	}
+	/*
+	 * A VM's frame channel (doc/design-vm-frames.md): its buffers are
+	 * not taken yet, so its end is closed, and vmm-gfx sees a hang-up.
+	 */
+	if (bs->cfg.gfx_frame > 0) {
+		(void)close(bs->cfg.gfx_frame);
+		bs->cfg.gfx_frame = 0;
+	}
 
 	bs->bus_fd = drv->get_bus_fd(&bs->cfg);
 	if (bs->bus_fd < 0) {

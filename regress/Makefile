@@ -224,9 +224,9 @@ $(B)/test_mon_sync: test_mon_sync.c ../lib/libsession/mon_sync.c ../lib/libsessi
 # the compositor's read.
 # A VM's vmm-gfx: its start, its end pipe, its reap and its alert, on a
 # fake launch.
-$(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+$(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfx.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_mon_async: test_mon_async.c fail_on.h ../lib/libsession/mon_async.c ../lib/libsession/mon_async.h ../lib/libsession/alert.c ../lib/libsession/alert.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_async.c \
@@ -836,7 +836,7 @@ cover: | $(B)
 	@$(call COVER_GATE,mon_async.c,$(COVER)/async.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/gfx test_mon_gfx.c \
 		../lib/libsession/mon_gfx.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 	$(COVER)/gfx
 	gcov -n -b -c $(COVER)/gfx-mon_gfx.gcda > $(COVER)/gfx.txt 2>&1
 	@$(call COVER_GATE,mon_gfx.c,$(COVER)/gfx.txt)

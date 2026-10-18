@@ -313,7 +313,9 @@ int	session_store_stamp(int dirfd);
 /*
  * Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
  * the trunk's uplink, /dev/kvm, a 3D path's socket to vmm-gfx and its
- * end pipe, and a VMM's own binary (child_exec).
+ * end pipe, a vmm-gfx's frame channel end (-F), and a VMM's own binary
+ * (child_exec).  -F is kept for SESSION_KIND_GFX alone, which has no VM
+ * files, share or network; the bound is a VM's, ten and its binary.
  */
 #define SESSION_KEEP_MAX	11
 
@@ -453,6 +455,13 @@ struct session_config {
 	 */
 	int			 gfx_fd;
 	int			 gfx_end;
+	/*
+	 * A 3D path's frame channel (doc/design-vm-frames.md), the
+	 * monitor's pair: vmm-gfx's end (-F), taking no descriptor; or, in
+	 * a VM's config once its VMM is launched, the compositor's end,
+	 * which the CREATE answer carries after the bus.  0 none.
+	 */
+	int			 gfx_frame;
 	/*
 	 * A vmm-gfx's root: the display GPU's render node, its path and its
 	 * minor, bound at /dev/dri/renderD<minor>; the sysfs its subset is
@@ -860,8 +869,9 @@ extern int	session_allow_host_rootfs;
 
 /*
  * The descriptors the exec'd program inherits, into keep of
- * SESSION_KEEP_MAX: the bus, then a VM's open files, and a 3D path's
- * socket and end pipe.  Returns the count.
+ * SESSION_KEEP_MAX: the bus, then a VM's open files, a 3D path's socket
+ * and end pipe, and a vmm-gfx's frame channel end (-F), kept for
+ * SESSION_KIND_GFX alone.  Returns the count.
  */
 int	session_bus_fds(const struct session_config *cfg, int *keep);
 /*

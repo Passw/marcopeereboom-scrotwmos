@@ -300,6 +300,15 @@ int	device_accept(const char *sysroot, const char *port, uint32_t id,
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
 
 /*
+ * CREATE's answer (privsep.c), the monitor's, and its unit test's: on
+ * ctl_fd, pid and cfg's bus_fd, and a VM's frame channel end after it
+ * (doc/design-vm-frames.md, decision 3); both closed, sent or not, and
+ * out of cfg.  0 sent, -1 not.
+ */
+int	monitor_create_answer(int ctl_fd, pid_t pid,
+	    struct session_config *cfg);
+
+/*
  * The battery's poll (privsep.c), the monitor's, and its unit
  * test's: under sysroot (/sys) at now (ms), 0 for nothing done, the alert
  * code raised, or 1 for the power-off begun.

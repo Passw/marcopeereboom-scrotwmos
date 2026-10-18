@@ -28,6 +28,7 @@
 #include "lib/libsession/driver.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/net_switch.h"	/* net_sock_ok */
 #include "lib/libsession/privsep.h"
 
 #include <err.h>
@@ -125,22 +126,30 @@ readn(int fd, void *buf, size_t n)
 }
 
 /*
- * Receive a helper_resp, optionally with an SCM_RIGHTS fd.
- * Returns 0 on success, -1 on error.
+ * Receive a helper_resp, optionally with SCM_RIGHTS fds: the bus's
+ * into *bus_fd, and a second, a VM's frame channel
+ * (doc/design-vm-frames.md, decision 3), into *frame_fd, or closed when
+ * frame_fd is NULL; -1 for each that did not come.  The buffer holds
+ * two; an answer with more comes with MSG_CTRUNC, and is refused.
+ * Returns 0 on success, -1 on error, with nothing open.
  */
 static int
-recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd)
+recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd, int *frame_fd)
 {
 	struct iovec	iov;
 	struct msghdr	mh;
 	union {
 		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+		uint8_t		buf[CMSG_SPACE(2 * sizeof(int))];
 	} cmsg_buf;
 	struct cmsghdr	*cp;
+	size_t		 i, nfd = 0;
 	ssize_t		 n;
+	int		 fds[2] = { -1, -1 };
 
 	*bus_fd = -1;
+	if (frame_fd != NULL)
+		*frame_fd = -1;
 
 	iov.iov_base = resp;
 	iov.iov_len = sizeof(*resp);
@@ -162,29 +171,39 @@ recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd)
 	}
 
 	/*
-	 * Extract ancillary fd BEFORE checking message size.
-	 * The kernel may install the SCM_RIGHTS fd with the first
+	 * Extract ancillary fds BEFORE checking message size.
+	 * The kernel may install the SCM_RIGHTS fds with the first
 	 * byte of data.  If we checked size first and returned -1,
-	 * the fd would leak.
+	 * the fds would leak.  The buffer holds two: the kernel drops
+	 * any further ones itself and sets MSG_CTRUNC.
 	 */
 	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
 	    cp = CMSG_NXTHDR(&mh, cp)) {
 		if (cp->cmsg_level == SOL_SOCKET &&
 		    cp->cmsg_type == SCM_RIGHTS) {
-			memcpy(bus_fd, CMSG_DATA(cp), sizeof(int));
+			nfd = (cp->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+			if (nfd > 2)
+				nfd = 2;
+			memcpy(fds, CMSG_DATA(cp), nfd * sizeof(int));
 			break;
 		}
 	}
 
-	if (n != (ssize_t)sizeof(*resp)) {
-		/* Short read — close any received fd to prevent leak. */
-		if (*bus_fd >= 0) {
-			(void)close(*bus_fd);
-			*bus_fd = -1;
-		}
+	/*
+	 * A short read, or descriptors dropped for want of room (more
+	 * than two): close what came, to prevent a leak.
+	 */
+	if (n != (ssize_t)sizeof(*resp) || (mh.msg_flags & MSG_CTRUNC) != 0) {
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
 		return (-1);
 	}
 
+	*bus_fd = fds[0];
+	if (frame_fd != NULL)
+		*frame_fd = fds[1];
+	else if (fds[1] >= 0)
+		(void)close(fds[1]);
 	return (0);
 }
 
@@ -213,7 +232,7 @@ privsep_create(struct session_config *cfg)
 	uint8_t			*strtab;
 	size_t			 strtab_len;
 	char			 errbuf[HELPER_ERR_MAX + 1];
-	int			 bus_fd;
+	int			 bus_fd, frame_fd;
 
 	if (cfg->name == NULL || cfg->name[0] == '\0') {
 		warnx("driver-privsep: session name required");
@@ -254,22 +273,39 @@ privsep_create(struct session_config *cfg)
 	free(strtab);
 
 	/* Receive response with bus_fd via SCM_RIGHTS. */
-	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, &frame_fd) != 0) {
 		warnx("driver-privsep: failed to receive response");
 		return (-1);
+	}
+
+	/*
+	 * The second, a VM's frame channel (doc/design-vm-frames.md,
+	 * its design): kept only for a VM, and only when it is a connected
+	 * SOCK_SEQPACKET end that takes descriptors; otherwise closed.  The
+	 * monitor sends one only for a VM on a 3D path, the path its own
+	 * choice (gpu_vmm_path), which reaches this side no other way.
+	 */
+	if (frame_fd >= 0 && (cfg->kind != SESSION_KIND_VM ||
+	    !net_sock_ok(frame_fd, 1))) {
+		(void)close(frame_fd);
+		frame_fd = -1;
 	}
 
 	if (resp.magic != HELPER_MAGIC_RESP) {
 		warnx("driver-privsep: bad response magic");
 		if (bus_fd >= 0)
 			(void)close(bus_fd);
+		if (frame_fd >= 0)
+			(void)close(frame_fd);
 		return (-1);
 	}
 
 	if (resp.status != 0) {
-		/* Close any spurious fd. */
+		/* Close any spurious fds. */
 		if (bus_fd >= 0)
 			(void)close(bus_fd);
+		if (frame_fd >= 0)
+			(void)close(frame_fd);
 		/* errlen > HELPER_ERR_MAX would desync the stream. */
 		if (resp.errlen > HELPER_ERR_MAX) {
 			warnx("driver-privsep: error response too large: %u",
@@ -298,6 +334,8 @@ privsep_create(struct session_config *cfg)
 		warnx("driver-privsep: invalid pid in response: %d",
 		    (int)resp.pid);
 		(void)close(bus_fd);
+		if (frame_fd >= 0)
+			(void)close(frame_fd);
 		return (-1);
 	}
 
@@ -306,6 +344,7 @@ privsep_create(struct session_config *cfg)
 	entry->active = 1;
 
 	cfg->bus_fd = bus_fd;
+	cfg->gfx_frame = frame_fd >= 0 ? frame_fd : 0;
 
 	return ((pid_t)resp.pid);
 }
@@ -352,7 +391,7 @@ privsep_destroy(pid_t pid, const char *name, int timeout_ms)
 	}
 
 	/* Receive response. */
-	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive destroy response");
 		entry->active = 0;
 		return (-1);
@@ -443,7 +482,7 @@ privsep_screen_verify(const char *pass)
 	explicit_bzero(&body, sizeof(body));
 
 	/* Reply carries no fd and no error string, just the status. */
-	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive screen-verify response");
 		return (-1);
 	}
@@ -501,7 +540,7 @@ privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
 		warnx("driver-privsep: failed to send log-tail request");
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive log-tail response");
 		return (-1);
 	}
@@ -547,7 +586,7 @@ privsep_net_status(struct helper_net_status *s)
 		warnx("driver-privsep: failed to send net-status request");
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive net-status response");
 		return (-1);
 	}
@@ -598,7 +637,7 @@ privsep_disk_status(struct helper_disk_status *s)
 		warnx("driver-privsep: failed to send disk-status request");
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive disk-status "
 		    "response");
 		return (-1);
@@ -651,7 +690,7 @@ privsep_fan_status(struct helper_fan_status *s)
 		warnx("driver-privsep: failed to send fan-status request");
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive fan-status "
 		    "response");
 		return (-1);
@@ -697,7 +736,7 @@ privsep_gpu_status(struct helper_gpu_status *s)
 		warnx("driver-privsep: failed to send gpu-status request");
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive gpu-status "
 		    "response");
 		return (-1);
@@ -739,7 +778,7 @@ privsep_fw_status(struct helper_fw_status *s)
 		warnx("driver-privsep: failed to send fw-status request");
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive fw-status "
 		    "response");
 		return (-1);
@@ -787,7 +826,7 @@ privsep_sleep(char *err, size_t errlen)
 	cmd.op = HELPER_OP_SLEEP;
 	(void)snprintf(err, errlen, "the monitor did not answer");
 	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd) != 0)
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0)
 		return (-1);
 	if (fd >= 0)
 		(void)close(fd);
@@ -836,7 +875,7 @@ privsep_device(const char *name, uint32_t mode, uint32_t id)
 	cmd.op = HELPER_OP_DEVICE;
 	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
 	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		warnx("driver-privsep: DEVICE: no answer");
 		return (-1);
 	}

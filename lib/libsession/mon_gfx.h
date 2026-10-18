@@ -74,27 +74,33 @@ void	mon_gfx_init(struct mon_gfx *g);
 int	mon_gfx_path(const char *path);
 
 /*
- * The config of the vmm-gfx of VM vm in slot, on socket end fd, into
- * cfg: SESSION_KIND_GFX, -G the VM's path, its uid SESSION_GFX_UID(slot)
- * -- refused when a user or group has it --, memory.max the VM's guest
- * RAM and VGPU_HV_SIZE (refused when the sum overflows), pids.max
- * GFX_PIDS_MAX, cpu.max and cpu.weight the VM's own, the render node
- * and sysfs of gpu.  0, or -1 with why in errbuf.
+ * The config of the vmm-gfx of VM vm in slot, on socket end fd and frame
+ * channel end ffd (0: none, no -F), into cfg: SESSION_KIND_GFX, -G the
+ * VM's path, its uid SESSION_GFX_UID(slot) -- refused when a user or
+ * group has it --, memory.max the VM's guest RAM and VGPU_HV_SIZE
+ * (refused when the sum overflows), pids.max GFX_PIDS_MAX, cpu.max and
+ * cpu.weight the VM's own, the render node and sysfs of gpu.  0, or -1
+ * with why in errbuf.
  */
 int	mon_gfx_config(struct session_config *cfg,
 	    const struct session_config *vm, int slot,
-	    const struct mon_gfx_gpu *gpu, int fd, char *errbuf,
+	    const struct mon_gfx_gpu *gpu, int fd, int ffd, char *errbuf,
 	    size_t errlen);
 
 /*
  * Launch VM vm through launch, as session_launch does, and its vmm-gfx
  * first when vm->vm_gpu is a 3D path (nctx, venus): the socket pair
  * (end 0 the VMM's, taking descriptors; end 1 vmm-gfx's, taking none),
- * the end pipe, close-on-exec, vmm-gfx launched with end 1 alone, then
- * the VMM with end 0 as -R and the pipe's write end as -E.  The monitor
- * keeps the pipe's read end in g and no socket end.  A vmm-gfx that
- * cannot start leaves the VM -G none and *alert ALERT_GPU_LOST; a VMM
- * that cannot start, its vmm-gfx killed.  The VMM's pid, or -1.
+ * the end pipe, the frame channel's pair of the same kind (end 0 the
+ * compositor's, end 1 vmm-gfx's), close-on-exec, vmm-gfx launched with
+ * its two ends alone, as -R and -F, then the VMM with end 0 as -R and
+ * the pipe's write end as -E.  The monitor keeps the pipe's read end in
+ * g and no socket end but the frame channel's end 0, in vm->gfx_frame
+ * once the VMM is launched, for the CREATE answer; 0 when there is none.
+ * A frame channel that cannot be made leaves vmm-gfx without -F, the VM
+ * on its path, and one line.  A vmm-gfx that cannot start leaves the VM
+ * -G none and *alert ALERT_GPU_LOST; a VMM that cannot start, its
+ * vmm-gfx killed.  The VMM's pid, or -1.
  */
 pid_t	mon_gfx_launch(struct mon_gfx *g, struct session_config *vm,
 	    int slot, const struct mon_gfx_gpu *gpu,

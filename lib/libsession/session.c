@@ -1665,22 +1665,28 @@ session_config_validate(const struct session_config *cfg,
 
 	/*
 	 * A 3D path's descriptors are a VM's or its vmm-gfx's alone, the end
-	 * pipe the VM's.  A vmm-gfx is the monitor's (mon_gfx_config), all of
-	 * it checked here as one: a 3D path, its socket, its render node and
-	 * sysfs, a uid of the range kept for it, run as itself -- and
+	 * pipe the VM's, the frame channel's end vmm-gfx's: no VMM is
+	 * launched with it.  A vmm-gfx is the monitor's (mon_gfx_config),
+	 * all of it checked here as one: a 3D path, its socket, its frame
+	 * channel's end when it has one, another descriptor, its render node
+	 * and sysfs, a uid of the range kept for it, run as itself -- and
 	 * nothing a session's config brings: no argv, environment, share,
 	 * image, mount or network.
 	 */
 	if ((cfg->gfx_fd != 0 && cfg->kind != SESSION_KIND_VM &&
 	    cfg->kind != SESSION_KIND_GFX) || (cfg->gfx_end != 0 &&
-	    (cfg->kind != SESSION_KIND_VM || cfg->gfx_fd == 0))) {
+	    (cfg->kind != SESSION_KIND_VM || cfg->gfx_fd == 0)) ||
+	    (cfg->gfx_frame != 0 && cfg->kind != SESSION_KIND_GFX)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "a socket to vmm-gfx is a "
-			    "VM's or its vmm-gfx's, the end pipe a VM's");
+			    "VM's or its vmm-gfx's, the end pipe a VM's, the "
+			    "frame channel's end vmm-gfx's");
 		return (-1);
 	}
 	if (cfg->kind == SESSION_KIND_GFX && (!mon_gfx_path(cfg->vm_gpu) ||
-	    cfg->gfx_fd <= STDERR_FILENO || cfg->gfx_node == NULL ||
+	    cfg->gfx_fd <= STDERR_FILENO || (cfg->gfx_frame != 0 &&
+	    (cfg->gfx_frame <= STDERR_FILENO ||
+	    cfg->gfx_frame == cfg->gfx_fd)) || cfg->gfx_node == NULL ||
 	    cfg->gfx_node[0] != '/' || cfg->gfx_sys == NULL ||
 	    cfg->gfx_sys[0] != '/' || cfg->gfx_minor < SYS_RENDER_MIN ||
 	    cfg->gfx_minor >= SYS_RENDER_MAX ||
@@ -1694,8 +1700,8 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->net_fd != 0 || cfg->rescue)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "vmm-gfx is the monitor's: "
-			    "a 3D path, its socket, its node and sysfs, its "
-			    "own uid, and nothing else");
+			    "a 3D path, its socket and frame channel, its node "
+			    "and sysfs, its own uid, and nothing else");
 		return (-1);
 	}
 
@@ -3281,6 +3287,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->kvm_fd;
 	if (cfg->gfx_fd > 0)
 		keep[n++] = cfg->gfx_fd;	/* -R, the 3D path's socket */
+	if (cfg->gfx_frame > 0 && cfg->kind == SESSION_KIND_GFX)
+		keep[n++] = cfg->gfx_frame;	/* -F, the frame channel */
 	if (cfg->gfx_end > 0)
 		keep[n++] = cfg->gfx_end;	/* -E: the end pipe */
 	if (cfg->share && cfg->share_fd > 0)
@@ -3379,8 +3387,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 
 	argv[ac++] = (char *)cfg->daemon_path;
 	/*
-	 * A VM's vmm-gfx: its path, its socket and its name, nothing else
-	 * (bin/vmm-gfx/vmm-gfx.c).
+	 * A VM's vmm-gfx: its path, its socket, its frame channel when it
+	 * has one, and its name, nothing else (bin/vmm-gfx/vmm-gfx.c).
 	 */
 	if (cfg->kind == SESSION_KIND_GFX) {
 		argv[ac++] = (char *)"-G";
@@ -3388,6 +3396,12 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		argv[ac++] = (char *)"-R";
 		if ((argv[ac++] = argnum(cfg->gfx_fd, buf, len, &off)) == NULL)
 			return (-1);
+		if (cfg->gfx_frame > 0) {
+			argv[ac++] = (char *)"-F";
+			if ((argv[ac++] = argnum(cfg->gfx_frame, buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
 		argv[ac++] = (char *)"-n";
 		argv[ac++] = (char *)cfg->name;
 		argv[ac] = NULL;

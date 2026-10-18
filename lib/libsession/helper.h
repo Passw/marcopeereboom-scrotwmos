@@ -31,7 +31,8 @@
  *   helper_destroy  DESTROY: session name + pid
  *
  * Response flow (monitor → compositor):
- *   helper_resp     bus_fd via SCM_RIGHTS (CREATE) or status (DESTROY)
+ *   helper_resp     bus_fd via SCM_RIGHTS, and a VM's frame channel after
+ *                   it (CREATE), or status (DESTROY)
  *
  * Nothing asynchronous rides this wire: it is request and reply.  The
  * monitor's two unprompted paths to the compositor are the sync channel
@@ -49,7 +50,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		28	/* v28: GPU_STATUS's ats, each GPU's;
+#define HELPER_VERSION		29	/* v29: CREATE's answer, a VM's frame
+					 * channel after the bus;
+					 * v28: GPU_STATUS's ats, each GPU's;
 					 * v27: GPU_STATUS, the gate's, F9's;
 					 * v26: vm_vcpus, a VM's processors;
 					 * v25: LOG_TAIL's boot, a saved one;
@@ -142,7 +145,9 @@ struct helper_req {
 /*
  * Response: helper → compositor.
  *
- * On success (status == 0): bus_fd sent as SCM_RIGHTS ancillary.
+ * On success (status == 0): bus_fd sent as SCM_RIGHTS ancillary; for a VM
+ * on a 3D path, the compositor's end of its frame channel after it
+ * (doc/design-vm-frames.md, decision 3).
  * On failure (status != 0): errlen bytes of error text follow.
  */
 struct helper_resp {

@@ -16,13 +16,14 @@
 
 /*
  * gfxjail_probe -- a vmm-gfx's jail seen from inside (test_session's
- * gfx_jail): run as a VM's vmm-gfx, -G path -R fd -n name, in the root
- * the monitor makes it.  It writes on -R every name in its root, one line
- * each, "<type> <path>" (d, f, l with " -> <target>", c, o), then what it
- * is: its environment's size, uid and gid, its groups, its descriptor
- * limits, whether / and /sys take a write, whether the render node's
- * mount is read-only, nosuid and noexec, and any descriptor but stdio
- * and -R; then "end".  Static: its root has no loader.
+ * gfx_jail): run as a VM's vmm-gfx, -G path -R fd -F fd -n name, in the
+ * root the monitor makes it.  It writes on -R every name in its root, one
+ * line each, "<type> <path>" (d, f, l with " -> <target>", c, o), then
+ * what it is: its environment's size, uid and gid, its groups, its
+ * descriptor limits, whether / and /sys take a write, whether the render
+ * node's mount is read-only, nosuid and noexec, whether -F is open, and
+ * any descriptor but stdio, -R and -F; then "end".  Static: its root has
+ * no loader.
  */
 
 #define _GNU_SOURCE	/* ST_NOEXEC */
@@ -87,11 +88,13 @@ main(int argc, char *argv[])
 	DIR		*d;
 	gid_t		gs[16];
 	char		p[PATH_MAX];
-	int		ch, fd, r = -1, n, i, open_fds = 0;
+	int		ch, fd, r = -1, f = -1, n, i, open_fds = 0;
 
-	while ((ch = getopt(argc, argv, "G:R:n:")) != -1)
+	while ((ch = getopt(argc, argv, "F:G:R:n:")) != -1)
 		if (ch == 'R')
 			r = atoi(optarg);
+		else if (ch == 'F')
+			f = atoi(optarg);
 	if (r < 3 || (out = fdopen(r, "w")) == NULL)
 		return (1);
 	walk("/");
@@ -127,8 +130,9 @@ main(int argc, char *argv[])
 		(void)closedir(d);
 	}
 	fprintf(out, "rofs node %d\n", n);
+	fprintf(out, "frame %d\n", f >= 3 && fcntl(f, F_GETFD) != -1);
 	for (fd = 3; fd < 1024; fd++)
-		if (fd != r && fcntl(fd, F_GETFD) != -1)
+		if (fd != r && fd != f && fcntl(fd, F_GETFD) != -1)
 			open_fds++;
 	fprintf(out, "fds %d\n", open_fds);
 	fprintf(out, "end\n");

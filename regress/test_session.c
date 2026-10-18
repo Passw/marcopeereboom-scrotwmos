@@ -6865,13 +6865,14 @@ test_gfx_subset(void)
 }
 
 /*
- * A VM's vmm-gfx's config (mon_gfx_config): its argv -G, -R and -n
- * alone, no bus; its uid for each slot 0 to 31, kept below the floor and
- * the trunk's, gid the same, and none for a slot past them; its cgroup
- * under scrotwm-gfx by the VM's name; memory.max the VM's guest RAM, its
- * own or the default, and the GPU's region; pids.max GFX_PIDS_MAX;
- * cpu.max and cpu.weight the VM's.  And the VM's
- * own argv with its socket and end pipe after -G, kept across the exec.
+ * A VM's vmm-gfx's config (mon_gfx_config): its argv -G, -R, -F when it
+ * has a frame channel, and -n alone, no bus; its uid for each slot 0 to
+ * 31, kept below the floor and the trunk's, gid the same, and none for a
+ * slot past them; its cgroup under scrotwm-gfx by the VM's name;
+ * memory.max the VM's guest RAM, its own or the default, and the GPU's
+ * region; pids.max GFX_PIDS_MAX; cpu.max and cpu.weight the VM's.  And
+ * the VM's own argv with its socket and end pipe after -G, kept across
+ * the exec, and never the frame channel's end.
  */
 static void
 test_gfx_config(void)
@@ -6892,7 +6893,7 @@ test_gfx_config(void)
 	vm.cg_cpu_max = 250;
 	vm.cg_cpu_weight = 300;
 	for (slot = 0; slot < 32 && ok; slot++) {
-		if (mon_gfx_config(&g, &vm, slot, &gpu, 7, err,
+		if (mon_gfx_config(&g, &vm, slot, &gpu, 7, 0, err,
 		    sizeof(err)) != 0) {
 			printf("(slot %d: %s) ", slot, err);
 			ok = 0;
@@ -6906,10 +6907,11 @@ test_gfx_config(void)
 	}
 	ASSERT(ok, "gfx config: a uid for each slot, below the floor and the "
 	    "trunk's, gid the same, the node's group, no bus");
-	ASSERT(mon_gfx_config(&g, &vm, 32, &gpu, 7, err, sizeof(err)) == -1 &&
-	    mon_gfx_config(&g, &vm, -1, &gpu, 7, err, sizeof(err)) == -1,
+	ASSERT(mon_gfx_config(&g, &vm, 32, &gpu, 7, 0, err,
+	    sizeof(err)) == -1 &&
+	    mon_gfx_config(&g, &vm, -1, &gpu, 7, 0, err, sizeof(err)) == -1,
 	    "gfx config: no uid past the slots");
-	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, err, sizeof(err)) == 0 &&
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 0, err, sizeof(err)) == 0 &&
 	    session_bus_argv(&g, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[0], "/x/vmm-gfx") == 0 &&
 	    strcmp(argv[1], "-G") == 0 && strcmp(argv[2], "venus") == 0 &&
@@ -6919,6 +6921,20 @@ test_gfx_config(void)
 	n = session_bus_fds(&g, keep);
 	ASSERT(n == 1 && keep[0] == 7, "gfx config: it keeps its socket end "
 	    "alone");
+	/* With its frame channel's end: -F after -R, both kept. */
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 8, err, sizeof(err)) == 0 &&
+	    session_bus_argv(&g, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[3], "-R") == 0 && strcmp(argv[4], "7") == 0 &&
+	    strcmp(argv[5], "-F") == 0 && strcmp(argv[6], "8") == 0 &&
+	    strcmp(argv[7], "-n") == 0 && strcmp(argv[8], "vm1") == 0 &&
+	    argv[9] == NULL && session_bus_fds(&g, keep) == 2 &&
+	    keep[0] == 7 && keep[1] == 8, "gfx config: argv -G venus -R 7 "
+	    "-F 8 -n vm1, both ends kept");
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 7, err, sizeof(err)) == -1 &&
+	    mon_gfx_config(&g, &vm, 3, &gpu, 7, 2, err, sizeof(err)) == -1,
+	    "gfx config: -F not -R's descriptor, nor stdio");
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 0, err, sizeof(err)) == 0,
+	    "gfx config: again without -F");
 	ASSERT(strcmp(session_cgroup_root(g.kind),
 	    "/sys/fs/cgroup/scrotwm-gfx") == 0 && strcmp(g.name, "vm1") == 0 &&
 	    strcmp(session_cgroup_root(SESSION_KIND_VM),
@@ -6930,7 +6946,7 @@ test_gfx_config(void)
 	    "RAM and the GPU's region, pids.max GFX_PIDS_MAX, the VM's cpu.max "
 	    "and cpu.weight");
 	vm.vm_ram = 2ULL << 30;
-	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, err, sizeof(err)) == 0 &&
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 0, err, sizeof(err)) == 0 &&
 	    g.cg_mem_max == (2ULL << 30) + VGPU_HV_SIZE,
 	    "gfx config: memory.max the VM's RAM and the GPU's region");
 
@@ -6960,18 +6976,33 @@ test_gfx_config(void)
 		b = vm;
 		b.gfx_end = 9;
 		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		b = vm;
+		b.gfx_fd = 9;
+		b.gfx_end = 10;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == 0;
+		b.gfx_frame = 11;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
 		default_config(&b);
 		b.kind = SESSION_KIND_CONTAINER;
 		b.gfx_fd = 9;
 		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
+		default_config(&b);
+		b.kind = SESSION_KIND_CONTAINER;
+		b.gfx_frame = 9;
+		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
 	}
 	ASSERT(ok, "gfx config: no other path, environment, uid, node, "
-	    "network; no socket on a container, no end pipe alone");
+	    "network; no socket on a container, no end pipe alone, no frame "
+	    "channel's end on a VM or a container");
 
-	/* The VM: -R and -E after -G, both kept. */
+	/*
+	 * The VM: -R and -E after -G, both kept; the frame channel's end in
+	 * its config, the compositor's, neither passed nor kept.
+	 */
 	vm.vm_gpu = "nctx";
 	vm.gfx_fd = 9;
 	vm.gfx_end = 10;
+	vm.gfx_frame = 11;
 	vm.bus_fd = -1;
 	ASSERT(session_bus_argv(&vm, argv, buf, sizeof(buf)) == 0,
 	    "gfx config: the VM's argv");
@@ -6983,9 +7014,13 @@ test_gfx_config(void)
 		    strcmp(argv[i + 4], "-E") == 0 &&
 		    strcmp(argv[i + 5], "10") == 0)
 			ok = 1;
+	for (i = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-F") == 0 || strcmp(argv[i], "11") == 0)
+			ok = 0;
 	n = session_bus_fds(&vm, keep);
 	ASSERT(ok && n == 2 && keep[0] == 9 && keep[1] == 10,
-	    "gfx config: the VM's -G nctx -R 9 -E 10, both kept");
+	    "gfx config: the VM's -G nctx -R 9 -E 10, both kept; no -F, the "
+	    "frame channel's end not kept");
 	PASS();
 }
 
@@ -7031,7 +7066,7 @@ test_gfx_cgroup_unwind(void)
 	    write_file(p, "+memory", 0644) != 0)
 		why = "the two groups";
 	else if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
-	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], err, sizeof(err)) != 0)
+	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], 0, err, sizeof(err)) != 0)
 		why = "the config";
 	else if ((pid = session_launch(&cfg)) != -1) {
 		(void)kill(pid, SIGKILL);
@@ -7060,7 +7095,8 @@ test_gfx_cgroup_unwind(void)
  * firmware, module or metrics directory, and no /proc; each read-only,
  * the node's own mount nosuid and noexec too.
  * Its environment empty, its uid and gid the slot's, its descriptor
- * limit GFX_NOFILE, nothing open but stdio and -R.
+ * limit GFX_NOFILE, nothing open but stdio, -R and -F, its frame
+ * channel's end.
  * Its cgroup, read from outside: memory.max its 1 GiB and the GPU's
  * region, memory.oom.group 1, memory.swap.max 0, pids.max GFX_PIDS_MAX;
  * and its oom_score_adj 1000.
@@ -7081,7 +7117,8 @@ test_gfx_jail(void)
 	size_t			 off = 0, i, lines = 0;
 	ssize_t			 n;
 	pid_t			 pid = -1;
-	int			 sv[2] = { -1, -1 }, fd, in, o, status;
+	int			 sv[2] = { -1, -1 }, fp[2] = { -1, -1 };
+	int			 fd, in, o, status;
 	char			*l, *nl;
 
 	TEST(gfx_jail);
@@ -7147,7 +7184,8 @@ test_gfx_jail(void)
 	gpu.minor = 128;
 	gpu.sys = sys;
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
-	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], err,
+	    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0 ||
+	    mon_gfx_config(&cfg, &vm, 3, &gpu, sv[1], fp[1], err,
 	    sizeof(err)) != 0) {
 		why = "the config";
 		goto out;
@@ -7155,6 +7193,8 @@ test_gfx_jail(void)
 	pid = session_launch(&cfg);
 	(void)close(sv[1]);
 	sv[1] = -1;
+	(void)close(fp[1]);
+	fp[1] = -1;
 	if (pid <= 0) {
 		why = "launch the probe as a vmm-gfx";
 		goto out;
@@ -7219,8 +7259,10 @@ test_gfx_jail(void)
 		why = "/ and /sys read-only";
 	else if (strstr(buf, "\nrofs node 1\n") == NULL)
 		why = "the render node's mount read-only, nosuid, noexec";
+	else if (strstr(buf, "\nframe 1\n") == NULL)
+		why = "its frame channel's end, -F, kept";
 	else if (strstr(buf, "\nfds 0\n") == NULL)
-		why = "nothing open but stdio and -R";
+		why = "nothing open but stdio, -R and -F";
 	/* Its cgroup's memory and tasks, and its standing in an OOM. */
 	(void)snprintf(want, sizeof(want), "%llu",
 	    (unsigned long long)((1ULL << 30) + VGPU_HV_SIZE));
@@ -7248,6 +7290,10 @@ out:
 		(void)close(sv[0]);
 	if (sv[1] != -1)
 		(void)close(sv[1]);
+	if (fp[0] != -1)
+		(void)close(fp[0]);
+	if (fp[1] != -1)
+		(void)close(fp[1]);
 	if (pid > 0) {
 		(void)kill(pid, SIGKILL);
 		(void)waitpid(pid, &status, 0);
