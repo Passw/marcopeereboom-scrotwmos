@@ -433,9 +433,10 @@ int	arch_handle_exit(struct vcpu *v);
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done
  * and before the guest runs; trunk adds the switch's calls (-T), and gfx,
  * -R's number on a 3D path the device serves (vgpu_region), the map's,
- * else -1.  -1 with the reason said.
+ * else -1; msix, a PCI function has MSI-X (pci_msix), the route
+ * table's.  -1 with the reason said.
  */
-int	vmm_seccomp_install(int trunk, int gfx);
+int	vmm_seccomp_install(int trunk, int gfx, int msix);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins

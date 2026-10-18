@@ -2439,7 +2439,7 @@ filter_child(int how, int out)
 		} while (read(gfx, b, sizeof(b)) > 0);
 	}
 	g = vgpu_region();
-	if (vmm_seccomp_install(0, g) != 0)
+	if (vmm_seccomp_install(0, g, 0) != 0)
 		_exit(2);
 	memset(&mh, 0, sizeof(mh));
 	iov.iov_base = b;

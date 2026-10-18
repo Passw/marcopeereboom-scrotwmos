@@ -284,15 +284,28 @@ static const struct seccomp_rule gfx_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_USER_MEMORY_REGION),
 };
 
+/*
+ * The PCI bus's tail (doc/design-vm-pci.md): a VM with a function that has
+ * MSI-X, and no other, sends KVM its route table when a vector becomes
+ * deliverable with a changed entry (pci.c, commit).  The table reaches
+ * the VMM's own guest alone: any interrupt to its own vcpus, nothing
+ * outside its VM.  The eventfds and irqfds are made before the filter.
+ */
+static const struct seccomp_rule msix_rules[] = {
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_GSI_ROUTING),
+};
+
 #define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
 #define NSHARE_RULES	(int)(sizeof(share_rules) / sizeof(share_rules[0]))
 #define NTRUNK_RULES	(int)(sizeof(trunk_rules) / sizeof(trunk_rules[0]))
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
+#define NMSIX_RULES	(int)(sizeof(msix_rules) / sizeof(msix_rules[0]))
 
 _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
     sizeof(share_rules) / sizeof(share_rules[0]) +
     sizeof(trunk_rules) / sizeof(trunk_rules[0]) +
-    sizeof(gfx_rules) / sizeof(gfx_rules[0]) <= SECCOMP_MAX_RULES,
+    sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
+    sizeof(msix_rules) / sizeof(msix_rules[0]) <= SECCOMP_MAX_RULES,
     "the VMM's rules exceed SECCOMP_MAX_RULES");
 
 /*
@@ -303,10 +316,10 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk, int gfx)
+vmm_seccomp_install(int trunk, int gfx, int msix)
 {
 	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
-				    NGFX_RULES];
+				    NGFX_RULES + NMSIX_RULES];
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES;
 
@@ -331,6 +344,10 @@ vmm_seccomp_install(int trunk, int gfx)
 		memcpy(rules + n, gfx_rules, sizeof(gfx_rules));
 		rules[n + GFX_RECVMSG].value = (uint64_t)gfx;
 		n += NGFX_RULES;
+	}
+	if (msix) {
+		memcpy(rules + n, msix_rules, sizeof(msix_rules));
+		n += NMSIX_RULES;
 	}
 	if (seccomp_install_rules(rules, n, deny) != 0) {
 		warn("seccomp filter");

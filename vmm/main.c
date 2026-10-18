@@ -1023,13 +1023,14 @@ main(int argc, char **argv)
 	/*
 	 * A 3D path the device serves: the region's address space, last
 	 * before the filter, and no socket but -R that takes a descriptor.
-	 * Then the filter, with the map's tail on that path alone.
+	 * Then the filter, with the map's tail on that path alone, and the
+	 * route table's with a PCI function that has MSI-X.
 	 */
 	if ((g = vgpu_region()) == -2)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	if (g >= 0)
 		sockets_take_none(bus, net);
-	if (vmm_seccomp_install(ctl >= 0, g) != 0)
+	if (vmm_seccomp_install(ctl >= 0, g, pci_msix()) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();

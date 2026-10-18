@@ -19,6 +19,9 @@
 
 #include "vmm/vmm.h"
 
+#include <linux/pci_regs.h>
+
+#include <pthread.h>
 #include <stdint.h>
 
 /*
@@ -33,6 +36,26 @@
 #define PCI_CFG_SIZE	4096		/* a function's config space */
 #define PCI_BAR_MIN	0x1000ULL	/* a BAR's least size, a page */
 #define PCI_BAR_TOP	(256ULL << 30)	/* and its most */
+
+/*
+ * MSI-X: a function's table and PBA in a 4 KiB BAR of their own, the
+ * table from 0, 16 bytes a vector, the PBA from PCI_MSIX_PBA_OFF.  Each
+ * vector is an eventfd and an irqfd on a GSI of its own, made at
+ * pci_add; PCI_GSI_MAX of them a VM, the GSIs from PCI_GSI_BASE, above
+ * the IOAPIC's 24 lines.
+ */
+#define PCI_MSIX_MAX	128		/* vectors a function of the VMM's */
+#define PCI_MSIX_BAR	0x1000ULL	/* the table and PBA's BAR */
+#define PCI_MSIX_PBA_OFF 0x800ULL
+#define PCI_GSI_BASE	24
+#define PCI_GSI_MAX	256
+
+_Static_assert(PCI_MSIX_MAX * PCI_MSIX_ENTRY_SIZE <= PCI_MSIX_PBA_OFF,
+    "the MSI-X table runs into the PBA");
+_Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
+    "the PBA runs past its BAR");
+
+struct pci_fn;
 
 /*
  * One access to a BAR of a function: its number, the offset inside it,
@@ -58,38 +81,59 @@ struct pci_bar {
  * A function as it registers: where it sits, the ids of its type 0
  * header, its BARs and its handler.  class is the three class bytes,
  * base class highest; multi sets the multifunction bit of function 0,
- * without which the slot's functions above 0 are not seen.
+ * without which the slot's functions above 0 are not seen.  nvec, 1 to
+ * PCI_MSIX_MAX, gives it an MSI-X capability with that many vectors,
+ * their table and PBA in BAR msix_bar, of PCI_MSIX_BAR bytes, which the
+ * bus serves and io never sees; 0, none.  lock is the device's own
+ * mutex, or NULL: the bus takes it before the vectors' lock, around the
+ * guest's table accesses and its writes to the command register and the
+ * MSI-X control word, so the device sees each whole.
  */
 struct pci_func {
-	uint8_t		dev;		/* 0 to 31 */
-	uint8_t		fn;		/* 0 to 7 */
-	uint16_t	vendor;
-	uint16_t	device;
-	uint16_t	subvendor;
-	uint16_t	subdevice;
-	uint8_t		revision;
-	uint32_t	class;
-	int		multi;
-	struct pci_bar	bar[PCI_BAR_MAX];
-	pci_io		io;
+	uint8_t		 dev;		/* 0 to 31 */
+	uint8_t		 fn;		/* 0 to 7 */
+	uint16_t	 vendor;
+	uint16_t	 device;
+	uint16_t	 subvendor;
+	uint16_t	 subdevice;
+	uint8_t		 revision;
+	uint32_t	 class;
+	int		 multi;
+	struct pci_bar	 bar[PCI_BAR_MAX];
+	pci_io		 io;
 	void		*arg;
+	int		 nvec;
+	int		 msix_bar;
+	pthread_mutex_t	*lock;
 };
 
 /*
  * Register a function, before the guest runs, in slot order: each BAR
  * placed in the 32-bit window from its base, aligned to its size, or,
  * if 64-bit and it has no room there, in the 64-bit window; decode off.
- * A function with a BAR needs a handler.  Returns 0, or -1 with the
- * reason said.
+ * A function with a BAR needs a handler.  With MSI-X, each vector's
+ * eventfd and irqfd, and KVM's routing checked for once.  Returns the
+ * function, for pci_msix_fire and pci_master, or NULL with the reason
+ * said.
  */
-int	pci_add(struct vm *vm, const struct pci_func *f);
+struct pci_fn	*pci_add(struct vm *vm, const struct pci_func *f);
 /*
  * An MMIO exit no virtio-mmio device took: the declared ECAM's, or a
  * decoded BAR's.  Returns 1 = ours (data filled or consumed), 0 = not.
  */
 int	pci_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
-/* At exit: what was refused, said; the functions gone. */
+/*
+ * The device raises vector v, under its own lock: nothing without Bus
+ * Master Enable or with MSI-X off, counted; its PBA bit while it is
+ * masked; else its eventfd, if its entry is routed.
+ */
+void	pci_msix_fire(struct pci_fn *f, int v);
+/* 1 while Bus Master Enable is set: the device may touch guest memory. */
+int	pci_master(struct pci_fn *f);
+/* 1 when a function has MSI-X: the filter then lets the routes go to KVM. */
+int	pci_msix(void);
+/* At exit: what was refused, said; the functions and their eventfds gone. */
 void	pci_stop(void);
 
 #endif

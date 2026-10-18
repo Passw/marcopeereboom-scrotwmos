@@ -507,6 +507,15 @@ $(TS)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 		vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
 		../lib/libsession/net_switch.c
 
+# test_pci's, here for the ThreadSanitizer build too.
+PCI_SRCS = test_pci.c ../vmm/pci.c ../vmm/seccomp_vmm.c \
+    ../lib/libsession/seccomp.c
+# The PCI bus: four device threads fire vectors and check Bus Master
+# Enable while the guest's rewrites the MSI-X table and toggles the
+# command register and the control word (test_four).
+$(TS)/test_pci: $(PCI_SRCS) ../vmm/pci.h ../vmm/vmm.h | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -DPCI_TSAN -o $@ $(PCI_SRCS)
+
 # vmm-gfx's fence callbacks from eight threads while its main thread
 # writes the socket (test_storm); the list as its census build has it,
 # logging, as the sanitizer's own calls are not on it.
@@ -520,9 +529,10 @@ check-tsan:
 	$(MAKE) BUILDDIR=$(BUILDDIR) tsan-run
 
 tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vgpu \
-    $(TS)/test_vgfx
+    $(TS)/test_vgfx $(TS)/test_pci
 	@echo "=== Running the device models under ThreadSanitizer ==="
-	@for t in test_vblk test_vballoon test_virtio_fs test_vgpu test_vgfx; do \
+	@for t in test_vblk test_vballoon test_virtio_fs test_vgpu test_vgfx \
+	    test_pci; do \
 		TSAN_OPTIONS=halt_on_error=1:exitcode=66 $(TS)/$$t > $(TS)/$$t.log 2>&1 || \
 		    { tail -40 $(TS)/$$t.log; echo "FAIL: $$t under tsan"; exit 1; }; \
 		grep -h 'passed ---' $(TS)/$$t.log; \
@@ -553,8 +563,11 @@ $(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h $(RO)/tally
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_pci: test_pci.c ../vmm/pci.c ../vmm/pci.h ../vmm/vmm.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_pci.c ../vmm/pci.c
+# pci.c on fake functions and a fake KVM (test_pci.c's ioctl), with the
+# VMM's filter for its route rule.
+$(B)/test_pci: $(PCI_SRCS) ../vmm/pci.h ../vmm/vmm.h \
+    ../lib/libsession/seccomp.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(PCI_SRCS)
 
 $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
@@ -702,7 +715,9 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 # BARs moved over each other and back, across each window's end, between
 # the windows and past the 64-bit one, the last BAR register moved as a
 # 32-bit BAR and as a 64-bit BAR's high half, and accesses of every width
-# at a BAR's edges.
+# at a BAR's edges; and MSI-X: Linux's bring-up of both tables, entries
+# off the allowlist, table and PBA accesses of every width and place,
+# and a table moved over another BAR and fired at.
 $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/pci.h ../vmm/vmm.h \
     ../vmm/acpi.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \

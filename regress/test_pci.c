@@ -34,21 +34,49 @@
  * away or stops decoding; a BAR access of 3 or 5 bytes, or across its
  * end; the table full at 96.  And pci_add's bounds, a BAR with no
  * handler among them.
+ *
+ * MSI-X, on a fake KVM that records each ioctl and real eventfds: the
+ * capability and its control word's writable bits; the table's fields
+ * at 4 and 8 bytes, and its accesses of another width, misaligned, past
+ * its end or across two entries, all ones and dropped; the PBA's writes
+ * dropped; a fire with the vector or the function masked sets its PBA
+ * bit and writes no eventfd, and the unmask fires it once; a fire with
+ * Bus Master Enable clear or MSI-X off does nothing, counted; Linux's
+ * sequence sends no table until the first unmask, then one of 41
+ * entries, KVM's 40 first, and one commit a vector; a write to an
+ * entry's address or data, a mask, a Function Mask set, MSI-X disabled
+ * and an unmask of an unchanged entry send nothing; the allowlist, each
+ * entry off it not routed and its old route taken out; the vectors a VM
+ * bounded; the commit budget's line; a table KVM refuses halts the VM
+ * as the VMM's failure; KVM without irqfds refused; the filter's route
+ * rule only with MSI-X.  Under check-tsan, four threads fire vectors and
+ * check Bus Master Enable as a device's DMA does, two under the device's
+ * lock and two under the vector lock alone, while a fifth writes the
+ * table, masks and unmasks, and toggles Bus Master Enable and MSI-X
+ * Enable through config space.
  */
 
 #define _GNU_SOURCE	/* memfd_create */
 
 #include "vmm/pci.h"
 
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 
 #include <linux/pci_regs.h>
 
 #include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define WATCHDOG_S	60
@@ -67,6 +95,67 @@ static int	tests_run, tests_passed;
 } while (0)
 
 static struct vm	vm;
+
+/* --- the fake KVM: what the bus asks of it, recorded --- */
+
+#define ROUTES_MAX	(40 + PCI_GSI_MAX)
+
+static struct {
+	int				caps;	/* KVM_CHECK_EXTENSION's */
+	int				refuse;	/* KVM_SET_GSI_ROUTING fails */
+	int				nirqfd;
+	struct kvm_irqfd		irqfd[PCI_GSI_MAX];
+	int				commits;
+	uint32_t			nr;	/* the last table's entries */
+	struct kvm_irq_routing_entry	e[ROUTES_MAX];
+	int				other;	/* any other KVM request */
+	int				halted;
+} kvm = { .caps = 1 };
+
+int
+ioctl(int fd, unsigned long req, ...)
+{
+	struct kvm_irq_routing	*r;
+	va_list			 ap;
+	void			*arg;
+
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	if (_IOC_TYPE(req) != KVMIO)
+		return ((int)syscall(SYS_ioctl, fd, req, arg));
+	switch (req) {
+	case KVM_CHECK_EXTENSION:
+		return (kvm.caps);
+	case KVM_IRQFD:
+		if (kvm.nirqfd < PCI_GSI_MAX)
+			memcpy(&kvm.irqfd[kvm.nirqfd++], arg,
+			    sizeof(kvm.irqfd[0]));
+		return (0);
+	case KVM_SET_GSI_ROUTING:
+		r = arg;
+		kvm.commits++;
+		kvm.nr = r->nr;
+		if (r->nr <= ROUTES_MAX)
+			memcpy(kvm.e, r->entries, r->nr * sizeof(kvm.e[0]));
+		if (kvm.refuse) {
+			errno = EINVAL;
+			return (-1);
+		}
+		return (0);
+	}
+	kvm.other++;
+	errno = ENOTTY;
+	return (-1);
+}
+
+/* kvm.c's: a commit KVM refused ends the VM. */
+void
+vm_halt(struct vm *v, int why)
+{
+	(void)v;
+	kvm.halted = why;
+}
 
 /* The last BAR access a fake function served. */
 static struct {
@@ -289,16 +378,16 @@ add4(void)
 	struct pci_func	f;
 
 	f = fake_a();
-	if (pci_add(&vm, &f) != 0)
+	if (pci_add(&vm, &f) == NULL)
 		return (0);
 	f = fake(3, 1, 0x10f1, 0, &tag[1]);
-	if (pci_add(&vm, &f) != 0)
+	if (pci_add(&vm, &f) == NULL)
 		return (0);
 	f = fake(4, 0, 0x10f2, 0, &tag[2]);
-	if (pci_add(&vm, &f) != 0)
+	if (pci_add(&vm, &f) == NULL)
 		return (0);
 	f = fake(4, 1, 0x10f3, 0, &tag[3]);
-	return (pci_add(&vm, &f) == 0);
+	return (pci_add(&vm, &f) != NULL);
 }
 
 static void
@@ -311,40 +400,40 @@ test_add(void)
 	printf("pci_add's bounds\n");
 	said_begin();
 	f = fake(0, 0, 0x10f0, 0, &tag[0]);
-	ok = ok && pci_add(&vm, &f) == -1;		/* 00:00.0 */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* 00:00.0 */
 	f = fake(32, 0, 0x10f0, 0, &tag[0]);
-	ok = ok && pci_add(&vm, &f) == -1;
+	ok = ok && pci_add(&vm, &f) == NULL;
 	f = fake(3, 0, 0x10f0, 0, &tag[0]);
 	f.bar[0].size = 0x1800;
-	ok = ok && pci_add(&vm, &f) == -1;		/* not a power of 2 */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* not a power of 2 */
 	f.bar[0].size = 0x800;
-	ok = ok && pci_add(&vm, &f) == -1;		/* under a page */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* under a page */
 	f.bar[0].size = 4ULL << 30;
-	ok = ok && pci_add(&vm, &f) == -1;		/* 4 GiB, 32-bit */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* 4 GiB, 32-bit */
 	f.bar[0].size = 512ULL << 30;
 	f.bar[0].is64 = 1;
-	ok = ok && pci_add(&vm, &f) == -1;		/* past 256 GiB */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* past 256 GiB */
 	f.bar[0].size = 0x1000;
 	f.bar[1].size = 0x1000;
-	ok = ok && pci_add(&vm, &f) == -1;		/* high half taken */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* high half taken */
 	f.bar[0].size = 0;
 	f.bar[1].size = 0;
 	f.bar[5].size = 0x1000;
 	f.bar[5].is64 = 1;
-	ok = ok && pci_add(&vm, &f) == -1;		/* no high half */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* no high half */
 	f.bar[5].is64 = 0;
 	f.bar[0].size = 256ULL << 20;
 	f.bar[0].is64 = 0;
-	ok = ok && pci_add(&vm, &f) == -1;		/* no room, 32-bit */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* no room, 32-bit */
 	f = fake(4, 0, 0x10f2, 0, &tag[2]);
-	ok = ok && pci_add(&vm, &f) == 0;
+	ok = ok && pci_add(&vm, &f) != NULL;
 	f = fake(3, 0, 0x10f0, 0, &tag[0]);
-	ok = ok && pci_add(&vm, &f) == -1;		/* out of slot order */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* out of slot order */
 	f = fake(4, 0, 0x10f0, 0, &tag[0]);
-	ok = ok && pci_add(&vm, &f) == -1;		/* taken */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* taken */
 	f = fake(5, 0, 0x10f0, 0, &tag[0]);
 	f.io = NULL;
-	ok = ok && pci_add(&vm, &f) == -1;		/* a BAR, no handler */
+	ok = ok && pci_add(&vm, &f) == NULL;		/* a BAR, no handler */
 	pci_stop();
 	CHECK(ok && said_end(buf, sizeof(buf)) == 12,
 	    "add: 00:00.0, a bad BAR, no handler, no room, slot order: said");
@@ -353,14 +442,14 @@ test_add(void)
 	f = fake(1, 0, 0x10f0, 0, &tag[0]);
 	f.bar[0].size = 256ULL << 20;
 	f.bar[0].is64 = 1;
-	CHECK(pci_add(&vm, &f) == 0 &&
+	CHECK(pci_add(&vm, &f) != NULL &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_1, 4) == PCI_MEM64_BASE >> 32 &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_0, 4) == 0x4,
 	    "add: a 64-bit BAR with no room below 4 GiB goes above 64 GiB");
 	pci_stop();
 	vm.mem64_end = 0;
 	said_begin();
-	CHECK(pci_add(&vm, &f) == -1 && said_end(buf, sizeof(buf)) == 1,
+	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
 	    "add: and with no 64-bit window, no room, refused");
 	vm.mem64_end = PCI_MEM64_END;
 	pci_stop();
@@ -525,7 +614,7 @@ test_decode(void)
 
 	printf("decode\n");
 	f = fake_a();
-	CHECK(pci_add(&vm, &f) == 0, "decode: A added");
+	CHECK(pci_add(&vm, &f) != NULL, "decode: A added");
 	CHECK(bar_rd(A_BAR0, 4, &v) == 0 && bar_rd(A_BAR2, 4, &v) == 0,
 	    "decode: placed, decode off: not the bus's");
 	decode_on(3, 0, 1);
@@ -625,9 +714,9 @@ test_overlap(void)
 
 	printf("overlap\n");
 	f = fake(3, 0, 0x10f0, 0, &tag[0]);
-	CHECK(pci_add(&vm, &f) == 0, "overlap: A added");
+	CHECK(pci_add(&vm, &f) != NULL, "overlap: A added");
 	f = fake(4, 0, 0x10f2, 0, &tag[2]);
-	CHECK(pci_add(&vm, &f) == 0, "overlap: C added");
+	CHECK(pci_add(&vm, &f) != NULL, "overlap: C added");
 	decode_on(3, 0, 1);
 	decode_on(4, 0, 1);
 	CHECK(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
@@ -683,12 +772,12 @@ test_full(void)
 		f = fake(i + 1, 0, 0x10f0, 0, &tag[i]);
 		for (j = 0; j < PCI_BAR_MAX; j++)
 			f.bar[j].size = 0x1000;
-		ok = ok && pci_add(&vm, &f) == 0;
+		ok = ok && pci_add(&vm, &f) != NULL;
 	}
 	CHECK(ok, "full: 16 functions of 6 BARs added");
 	said_begin();
 	f = fake(PCI_FN_MAX + 1, 0, 0x10f0, 0, &tag[PCI_FN_MAX]);
-	CHECK(pci_add(&vm, &f) == -1 && said_end(buf, sizeof(buf)) == 1,
+	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
 	    "full: a 17th refused");
 	for (i = 0; i < PCI_FN_MAX; i++)
 		decode_on(i + 1, 0, 1);
@@ -699,6 +788,719 @@ test_full(void)
 			    &tag[i], j, 0x40);
 	CHECK(ok, "full: all 96 BARs decoded, each reaching its own");
 	pci_stop();
+}
+
+/* --- MSI-X --- */
+
+#define NV		4		/* X's vectors */
+#define X_CAP		0x40
+#define X_CTL		(X_CAP + PCI_MSIX_FLAGS)
+#define ENABLE		PCI_MSIX_FLAGS_ENABLE
+#define MASKALL		PCI_MSIX_FLAGS_MASKALL
+#define FOUR_N		2000
+
+static pthread_mutex_t	xlock = PTHREAD_MUTEX_INITIALIZER;
+static struct pci_fn	*xf;
+static uint64_t		 xtab;		/* X's table, where the VMM put it */
+
+/*
+ * X: 00:02.0, a 16 KiB BAR its own, and nvec vectors whose table and PBA
+ * are in BAR 2, which the bus serves.
+ */
+static struct pci_func
+fake_x(int dev, int nvec)
+{
+	struct pci_func	f;
+
+	f = fake(dev, 0, 0x10f8, 0, &tag[0]);
+	f.bar[0].size = 0x4000;
+	f.bar[2].size = PCI_MSIX_BAR;
+	f.nvec = nvec;
+	f.msix_bar = 2;
+	f.lock = &xlock;
+	return (f);
+}
+
+/* X added afresh, its decode and Bus Master Enable on; 0 if refused. */
+static int
+x_up(void)
+{
+	struct pci_func	f;
+
+	memset(&kvm, 0, sizeof(kvm));
+	kvm.caps = 1;
+	f = fake_x(2, NV);
+	if ((xf = pci_add(&vm, &f)) == NULL)
+		return (0);
+	xtab = cfg_rd(2, 0, PCI_BASE_ADDRESS_2, 4) & PCI_BASE_ADDRESS_MEM_MASK;
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+	return (1);
+}
+
+static void
+tab_wr(uint64_t off, uint32_t len, uint64_t v)
+{
+	uint8_t	data[8];
+
+	memcpy(data, &v, sizeof(data));
+	if (pci_mmio(&vm, xtab + off, len, data, 1) != 1)
+		errx(1, "a table write at 0x%llx not the bus's",
+		    (unsigned long long)off);
+}
+
+static uint64_t
+tab_rd(uint64_t off, uint32_t len)
+{
+	uint64_t	v;
+
+	if (bar_rd(xtab + off, len, &v) != 1)
+		errx(1, "a table read at 0x%llx not the bus's",
+		    (unsigned long long)off);
+	return (v);
+}
+
+static void
+ctl(uint32_t v)
+{
+	cfg_wr(2, 0, X_CTL, 2, v);
+}
+
+static void
+vmask(int v, int on)
+{
+	tab_wr((uint64_t)v * 16 + PCI_MSIX_ENTRY_VECTOR_CTRL, 4, on);
+}
+
+/* An entry as Linux writes it: three 4-byte stores. */
+static void
+entry(int v, uint32_t lo, uint32_t hi, uint32_t data)
+{
+	tab_wr((uint64_t)v * 16 + PCI_MSIX_ENTRY_LOWER_ADDR, 4, lo);
+	tab_wr((uint64_t)v * 16 + PCI_MSIX_ENTRY_UPPER_ADDR, 4, hi);
+	tab_wr((uint64_t)v * 16 + PCI_MSIX_ENTRY_DATA, 4, data);
+}
+
+/* Linux's entry for vector v: the LAPIC of id v, fixed, edge. */
+#define GOOD_LO(v)	(0xfee00000U | (uint32_t)(v) << 12)
+#define GOOD_DATA(v)	(0x30U + (uint32_t)(v))
+
+/* What vector v's eventfd has been written since it was last read. */
+static uint64_t
+fired(int v)
+{
+	uint64_t	n;
+
+	if (read(kvm.irqfd[v].fd, &n, sizeof(n)) != sizeof(n))
+		return (0);
+	return (n);
+}
+
+static int
+pending(int v)
+{
+	return ((tab_rd(PCI_MSIX_PBA_OFF, 8) >> v) & 1);
+}
+
+/*
+ * Linux's sequence (drivers/pci/msi/msi.c): Enable with the Function
+ * Mask set, every vector masked, the Function Mask cleared; then each
+ * entry written while masked and unmasked.
+ */
+static void
+linux_up(void)
+{
+	int	v;
+
+	ctl(ENABLE | MASKALL);
+	for (v = 0; v < NV; v++)
+		vmask(v, 1);
+	ctl(ENABLE);
+	for (v = 0; v < NV; v++) {
+		entry(v, GOOD_LO(v), 0, GOOD_DATA(v));
+		vmask(v, 0);
+	}
+}
+
+/* The last table's first 40 entries: KVM_CREATE_IRQCHIP's, as KVM's. */
+static int
+defaults_ok(void)
+{
+	struct kvm_irq_routing_entry	*e = kvm.e;
+	uint32_t			 g;
+	int				 n = 0;
+
+	if (kvm.nr < 40)
+		return (0);
+	for (g = 0; g < 24; g++) {
+		if (e[n].gsi != g || e[n].type != KVM_IRQ_ROUTING_IRQCHIP ||
+		    e[n].flags != 0 ||
+		    e[n].u.irqchip.irqchip != KVM_IRQCHIP_IOAPIC ||
+		    e[n].u.irqchip.pin != g)
+			return (0);
+		n++;
+		if (g >= 16)
+			continue;
+		if (e[n].gsi != g || e[n].type != KVM_IRQ_ROUTING_IRQCHIP ||
+		    e[n].u.irqchip.irqchip != (g < 8 ? KVM_IRQCHIP_PIC_MASTER :
+		    KVM_IRQCHIP_PIC_SLAVE) || e[n].u.irqchip.pin != g % 8)
+			return (0);
+		n++;
+	}
+	return (n == 40);
+}
+
+/* The last table routes gsi to lo, hi and data; or, with lo 0, not. */
+static int
+routes(uint32_t gsi, uint32_t lo, uint32_t hi, uint32_t data)
+{
+	uint32_t	i;
+
+	for (i = 40; i < kvm.nr; i++)
+		if (kvm.e[i].gsi == gsi)
+			return (lo != 0 &&
+			    kvm.e[i].type == KVM_IRQ_ROUTING_MSI &&
+			    kvm.e[i].u.msi.address_lo == lo &&
+			    kvm.e[i].u.msi.address_hi == hi &&
+			    kvm.e[i].u.msi.data == data);
+	return (lo == 0);
+}
+
+static void
+test_msix_cap(void)
+{
+	char	buf[4096];
+	int	v, ok;
+
+	printf("MSI-X: the capability\n");
+	CHECK(pci_msix() == 0, "cap: no function, no MSI-X: no route rule");
+	memset(&kvm, 0, sizeof(kvm));
+	kvm.caps = 1;
+	CHECK(x_up(), "cap: X added");
+	CHECK(pci_msix() == 1, "cap: a function with MSI-X: the route rule");
+	CHECK((cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
+	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == X_CAP &&
+	    cfg_rd(2, 0, X_CAP, 2) == PCI_CAP_ID_MSIX &&
+	    cfg_rd(2, 0, X_CTL, 2) == NV - 1 &&
+	    cfg_rd(2, 0, X_CAP + PCI_MSIX_TABLE, 4) == 2 &&
+	    cfg_rd(2, 0, X_CAP + PCI_MSIX_PBA, 4) == (PCI_MSIX_PBA_OFF | 2),
+	    "cap: the list at 0x40, MSI-X, its size, table and PBA in BAR 2");
+	ctl(0xffff);
+	CHECK(cfg_rd(2, 0, X_CTL, 2) == (ENABLE | MASKALL | (NV - 1)),
+	    "cap: Enable and the Function Mask writable, the size not");
+	ctl(0);
+	cfg_wr(2, 0, X_CAP, 2, 0xffff);
+	cfg_wr(2, 0, X_CAP + PCI_MSIX_TABLE, 4, ONES);
+	cfg_wr(2, 0, X_CAP + PCI_MSIX_PBA, 4, ONES);
+	cfg_wr(2, 0, PCI_STATUS, 2, 0);
+	cfg_wr(2, 0, PCI_CAPABILITY_LIST, 1, 0);
+	CHECK(cfg_rd(2, 0, X_CTL, 2) == NV - 1 &&
+	    cfg_rd(2, 0, X_CAP, 2) == PCI_CAP_ID_MSIX &&
+	    cfg_rd(2, 0, X_CAP + PCI_MSIX_TABLE, 4) == 2 &&
+	    cfg_rd(2, 0, X_CAP + PCI_MSIX_PBA, 4) == (PCI_MSIX_PBA_OFF | 2) &&
+	    (cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
+	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == X_CAP,
+	    "cap: the rest read-only");
+	ok = kvm.nirqfd == NV;
+	for (v = 0; ok && v < NV; v++)
+		ok = kvm.irqfd[v].gsi == (uint32_t)(PCI_GSI_BASE + v) &&
+		    kvm.irqfd[v].flags == 0 &&
+		    (fcntl((int)kvm.irqfd[v].fd, F_GETFL) & O_NONBLOCK) &&
+		    (fcntl((int)kvm.irqfd[v].fd, F_GETFD) & FD_CLOEXEC) &&
+		    (v == 0 || kvm.irqfd[v].fd != kvm.irqfd[v - 1].fd);
+	CHECK(ok, "cap: an eventfd and an irqfd a vector, GSIs from 24");
+	ok = 1;
+	for (v = 0; v < NV; v++)
+		ok = ok && tab_rd((uint64_t)v * 16 +
+		    PCI_MSIX_ENTRY_VECTOR_CTRL, 4) == 1;
+	CHECK(ok && kvm.commits == 0, "cap: each vector starts masked, "
+	    "nothing sent");
+	CHECK(reaches(PCI_MEM32_BASE + 0x10, &tag[0], 0, 0x10),
+	    "cap: X's own BAR reaches X");
+	said_begin();
+	pci_stop();
+	CHECK(said_end(buf, sizeof(buf)) == 0 &&
+	    fcntl((int)kvm.irqfd[0].fd, F_GETFD) == -1 && errno == EBADF,
+	    "cap: the eventfds closed at the end");
+}
+
+static void
+test_msix_table(void)
+{
+	static const uint32_t	bad[][2] = {
+		{ NV * 16, 4 }, { NV * 16, 8 }, { NV * 16 - 4, 8 },
+		{ 12, 8 }, { 0, 1 }, { 0, 2 }, { 0, 3 }, { 4, 2 }, { 2, 4 },
+		{ PCI_MSIX_PBA_OFF - 4, 4 }, { PCI_MSIX_PBA_OFF + 8, 4 },
+		{ PCI_MSIX_PBA_OFF + 4, 8 }, { 0xffc, 4 } };
+	char		buf[4096];
+	uint64_t	v;
+	size_t		k;
+	int		ok;
+
+	printf("MSI-X: the table and PBA\n");
+	CHECK(x_up(), "table: X added");
+	entry(1, 0x11223344, 0x55667788, 0x99aabbcc);
+	CHECK(tab_rd(16, 4) == 0x11223344 && tab_rd(20, 4) == 0x55667788 &&
+	    tab_rd(24, 4) == 0x99aabbcc && tab_rd(28, 4) == 1 &&
+	    tab_rd(16, 8) == 0x5566778811223344ULL,
+	    "table: the fields at 4 bytes, read at 4 and 8");
+	tab_wr(32, 8, 0x0123456789abcdefULL);
+	tab_wr(40, 8, 0xfffffffe00000042ULL);
+	CHECK(tab_rd(32, 4) == 0x89abcdef && tab_rd(36, 4) == 0x01234567 &&
+	    tab_rd(40, 8) == 0x42,
+	    "table: 8-byte writes, two fields each; the mask cleared");
+	tab_wr(44, 4, ONES);
+	CHECK(tab_rd(44, 4) == 1, "table: vector control's reserved bits "
+	    "read 0");
+
+	said_begin();
+	ok = 1;
+	for (k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+		tab_wr(bad[k][0], bad[k][1], ~0ULL);
+		v = tab_rd(bad[k][0], bad[k][1]);
+		ok = ok && v == (bad[k][1] == 8 ? ~0ULL :
+		    (1ULL << (8 * bad[k][1])) - 1);
+	}
+	CHECK(ok, "table: past its end, across two entries, 1, 2 and 3 "
+	    "bytes, misaligned, past the PBA: all ones");
+	CHECK(tab_rd(0, 8) == 0 && tab_rd(8, 8) == 1ULL << 32 &&
+	    tab_rd(16, 4) == 0x11223344 && tab_rd(PCI_MSIX_PBA_OFF, 8) == 0,
+	    "table: and their writes dropped");
+	/* 3 bytes the bus refuses before the table: its line, its count. */
+	CHECK(said_end(buf, sizeof(buf)) == 2 && strstr(buf, "pci: 00:02.0: "
+	    "MSI-X table or PBA accessed at 0x40, 4 bytes") != NULL,
+	    "table: one line said");
+	tab_wr(PCI_MSIX_PBA_OFF, 8, ~0ULL);
+	tab_wr(PCI_MSIX_PBA_OFF, 4, ONES);
+	CHECK(tab_rd(PCI_MSIX_PBA_OFF, 8) == 0 &&
+	    tab_rd(PCI_MSIX_PBA_OFF + 4, 4) == 0, "PBA: its writes dropped");
+	CHECK(kvm.commits == 0, "table: with MSI-X off, nothing sent");
+	said_begin();
+	pci_stop();
+	CHECK(said_end(buf, sizeof(buf)) == 2 && strstr(buf, "pci: 00:02.0: "
+	    "MSI-X: 24 refused, 0 fires lost, 0 commits past the budget") !=
+	    NULL && strstr(buf, "pci: 00:02.0: 2 refused in all") != NULL,
+	    "table: each counted, said at the end");
+}
+
+static void
+test_msix_fire(void)
+{
+	char	buf[4096];
+	int	v, n, ok;
+
+	printf("MSI-X: firing and committing\n");
+	CHECK(x_up(), "fire: X added");
+	ctl(ENABLE | MASKALL);
+	for (v = 0; v < NV; v++)
+		vmask(v, 1);
+	ctl(ENABLE);
+	entry(0, GOOD_LO(0), 0, GOOD_DATA(0));
+	CHECK(kvm.commits == 0, "linux: enable, masks, the Function Mask "
+	    "cleared, an entry written: nothing sent");
+	vmask(0, 0);
+	CHECK(kvm.commits == 1 && kvm.nr == 41 && defaults_ok() &&
+	    routes(PCI_GSI_BASE, GOOD_LO(0), 0, GOOD_DATA(0)),
+	    "linux: the first unmask: one table of 41, KVM's 40 first");
+	for (v = 1; v < NV; v++) {
+		entry(v, GOOD_LO(v), 0, GOOD_DATA(v));
+		vmask(v, 0);
+	}
+	ok = kvm.commits == NV && kvm.nr == 40 + NV && defaults_ok();
+	for (v = 0; v < NV; v++)
+		ok = ok && routes(PCI_GSI_BASE + (uint32_t)v, GOOD_LO(v), 0,
+		    GOOD_DATA(v));
+	CHECK(ok, "linux: one commit a vector, every route in");
+
+	pci_msix_fire(xf, 0);
+	CHECK(fired(0) == 1 && fired(1) == 0, "fire: deliverable: its "
+	    "eventfd, once");
+	vmask(0, 1);
+	pci_msix_fire(xf, 0);
+	pci_msix_fire(xf, 0);
+	CHECK(fired(0) == 0 && pending(0), "fire: masked: its PBA bit, no "
+	    "eventfd");
+	n = kvm.commits;
+	vmask(0, 0);
+	CHECK(fired(0) == 1 && !pending(0) && kvm.commits == n,
+	    "fire: the unmask fires it once, clears the bit, sends nothing");
+	ctl(ENABLE | MASKALL);
+	pci_msix_fire(xf, 1);
+	CHECK(fired(1) == 0 && pending(1) && kvm.commits == n,
+	    "fire: the Function Mask: the PBA bit; the mask sent nothing");
+	ctl(ENABLE);
+	CHECK(fired(1) == 1 && !pending(1) && kvm.commits == n,
+	    "fire: the Function Mask cleared: fired once, nothing sent");
+
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	CHECK(pci_master(xf) == 0, "fire: Bus Master Enable clear, mirrored");
+	pci_msix_fire(xf, 0);
+	CHECK(fired(0) == 0 && !pending(0), "fire: with Bus Master Enable "
+	    "clear, nothing");
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+	CHECK(pci_master(xf) == 1 && fired(0) == 0,
+	    "fire: set again, nothing pending");
+	ctl(0);
+	pci_msix_fire(xf, 2);
+	CHECK(fired(2) == 0 && !pending(2) && kvm.commits == n,
+	    "fire: MSI-X off: no PBA bit; disabling sent nothing");
+	ctl(ENABLE);
+	CHECK(fired(2) == 0 && kvm.commits == n,
+	    "fire: enabled again: nothing fires, an unchanged table nothing "
+	    "sent");
+
+	entry(0, GOOD_LO(3), 0, GOOD_DATA(9));
+	CHECK(kvm.commits == n, "commit: an unmasked entry rewritten: nothing "
+	    "sent");
+	pci_msix_fire(xf, 0);
+	CHECK(fired(0) == 1, "commit: it fires on the route it had");
+	vmask(0, 1);
+	vmask(0, 0);
+	CHECK(kvm.commits == n + 1 && routes(PCI_GSI_BASE, GOOD_LO(3), 0,
+	    GOOD_DATA(9)), "commit: masked and unmasked: the new entry sent");
+	vmask(1, 1);
+	for (v = 0; v < 1000; v++)
+		entry(1, GOOD_LO(v & 0xff), 0, GOOD_DATA(v & 0x7f));
+	entry(1, GOOD_LO(1), 0, GOOD_DATA(1));
+	CHECK(kvm.commits == n + 1, "commit: a loop of writes to a masked "
+	    "entry: nothing sent");
+	vmask(1, 0);
+	CHECK(kvm.commits == n + 1, "commit: unmasked with its entry as it "
+	    "was: nothing sent");
+	vmask(1, 1);
+	ctl(ENABLE | MASKALL);
+	ctl(0);
+	CHECK(kvm.commits == n + 1, "commit: a mask, the Function Mask and "
+	    "MSI-X off: nothing sent");
+	CHECK(kvm.other == 0 && kvm.halted == 0,
+	    "commit: no other KVM call, no halt");
+	pci_msix_fire(xf, 7);
+	pci_msix_fire(xf, -1);
+	said_begin();
+	pci_stop();
+	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	    "MSI-X: 0 refused, 2 fires lost, 0 commits past the budget") !=
+	    NULL, "fire: the two lost counted, said at the end");
+}
+
+static void
+test_msix_allow(void)
+{
+	static const uint32_t	bad[][3] = {
+		{ 0xfed00000, 0, 0x30 },	/* below the LAPIC's range */
+		{ 0xfef00000, 0, 0x30 },	/* above it */
+		{ 0xfee00000, 1, 0x30 },	/* a high word */
+		{ 0xfee00001, 0, 0x30 },	/* bit 0 */
+		{ 0xfee00002, 0, 0x30 },	/* bit 1 */
+		{ 0xfee00010, 0, 0x30 },	/* the remappable format */
+		{ 0xfee00020, 0, 0x30 },	/* an extended destination */
+		{ 0xfee00fe0, 0, 0x30 },
+		{ 0xfee00000, 0, 0x230 },	/* SMI */
+		{ 0xfee00000, 0, 0x430 },	/* NMI */
+		{ 0xfee00000, 0, 0x530 },	/* INIT */
+		{ 0xfee00000, 0, 0x630 },	/* start-up */
+		{ 0xfee00000, 0, 0x730 },	/* ExtINT */
+		{ 0xfee00000, 0, 0x8030 },	/* level */
+		{ 0xfee00000, 0, 0x0f },	/* an exception's vector */
+		{ 0xfee00000, 0, 0xff },
+	};
+	static const uint32_t	good[][3] = {
+		{ 0xfeeff00c, 0, 0x10 },	/* dest 0xff, logical, hint */
+		{ 0xfee00000, 0, 0x1fe },	/* lowest priority */
+		{ 0xfee01000, 0, 0x4030 },	/* level assert bit, edge */
+	};
+	char	buf[4096];
+	size_t	k;
+	int	n, ok = 1;
+
+	printf("MSI-X: the allowlist\n");
+	CHECK(x_up(), "allow: X added");
+	linux_up();
+	said_begin();
+	for (k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+		n = kvm.commits;
+		vmask(0, 1);
+		entry(0, bad[k][0], bad[k][1], bad[k][2]);
+		vmask(0, 0);
+		pci_msix_fire(xf, 0);
+		ok = ok && kvm.commits == n + 1 && kvm.nr == 40 + NV - 1 &&
+		    defaults_ok() && routes(PCI_GSI_BASE, 0, 0, 0) &&
+		    fired(0) == 0;
+		if (!ok) {
+			printf("    0x%08x 0x%08x 0x%08x\n", bad[k][0],
+			    bad[k][1], bad[k][2]);
+			break;
+		}
+		vmask(0, 1);
+		entry(0, GOOD_LO(0), 0, GOOD_DATA(0));
+		vmask(0, 0);
+		ok = ok && kvm.commits == n + 2 && kvm.nr == 40 + NV &&
+		    routes(PCI_GSI_BASE, GOOD_LO(0), 0, GOOD_DATA(0));
+	}
+	CHECK(ok, "allow: each entry off the list not routed, its old route "
+	    "taken out, its fire lost; routed again once right");
+	n = kvm.commits;
+	vmask(0, 1);
+	entry(0, bad[0][0], 0, 0x30);
+	vmask(0, 0);
+	vmask(0, 1);
+	entry(0, bad[1][0], 0, 0x30);
+	vmask(0, 0);
+	CHECK(kvm.commits == n + 1, "allow: refused with no route before: "
+	    "nothing sent");
+	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	    "vector 0 not routed: address 0x00000000fed00000, data "
+	    "0x00000030") != NULL, "allow: one line a function");
+	ok = 1;
+	for (k = 0; k < sizeof(good) / sizeof(good[0]); k++) {
+		n = kvm.commits;
+		vmask(1, 1);
+		entry(1, good[k][0], good[k][1], good[k][2]);
+		vmask(1, 0);
+		pci_msix_fire(xf, 1);
+		ok = ok && kvm.commits == n + 1 && routes(PCI_GSI_BASE + 1,
+		    good[k][0], good[k][1], good[k][2]) && fired(1) == 1;
+	}
+	CHECK(ok, "allow: a full destination, logical, lowest priority, "
+	    "vectors 0x10 and 0xfe: routed");
+	said_begin();
+	pci_stop();
+	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	    "MSI-X: 18 refused, 16 fires lost, 0 commits past the budget") !=
+	    NULL, "allow: each counted, said at the end");
+}
+
+/* Spin until the monotonic clock's second turns. */
+static void
+next_second(void)
+{
+	struct timespec	a, b;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &a);
+	do
+		(void)clock_gettime(CLOCK_MONOTONIC, &b);
+	while (b.tv_sec == a.tv_sec);
+}
+
+static void
+test_msix_bounds(void)
+{
+	struct pci_func	f;
+	char		buf[4096];
+	int		i, n, ok;
+
+	printf("MSI-X: bounds\n");
+	memset(&kvm, 0, sizeof(kvm));
+	kvm.caps = 1;
+	said_begin();
+	f = fake_x(2, PCI_MSIX_MAX + 1);
+	ok = pci_add(&vm, &f) == NULL;
+	f = fake_x(2, -1);
+	ok = ok && pci_add(&vm, &f) == NULL;
+	f = fake_x(2, NV);
+	f.bar[2].size = 0x2000;
+	ok = ok && pci_add(&vm, &f) == NULL;	/* the BAR not 4 KiB */
+	f = fake_x(2, NV);
+	f.msix_bar = 6;
+	ok = ok && pci_add(&vm, &f) == NULL;
+	f = fake_x(2, NV);
+	f.msix_bar = 1;				/* no BAR there */
+	ok = ok && pci_add(&vm, &f) == NULL;
+	CHECK(ok && kvm.nirqfd == 0 && said_end(buf, sizeof(buf)) == 5,
+	    "bounds: past 128 vectors, a table BAR not 4 KiB or none: refused");
+	f = fake_x(2, NV);
+	f.bar[0].size = 0;
+	f.io = NULL;
+	CHECK(pci_add(&vm, &f) != NULL, "bounds: a function whose only BAR is "
+	    "its table's needs no handler");
+	pci_stop();
+
+	said_begin();
+	kvm.caps = 0;
+	kvm.nirqfd = 0;
+	f = fake_x(2, NV);
+	CHECK(pci_add(&vm, &f) == NULL && kvm.nirqfd == 0 &&
+	    said_end(buf, sizeof(buf)) == 1 && strstr(buf, "no irqfd") != NULL,
+	    "bounds: KVM without irqfds or routing: refused");
+	kvm.caps = 1;
+	f = fake_x(2, PCI_MSIX_MAX);
+	ok = pci_add(&vm, &f) != NULL;
+	f = fake_x(3, PCI_MSIX_MAX);
+	ok = ok && pci_add(&vm, &f) != NULL;
+	said_begin();
+	f = fake_x(4, 1);
+	ok = ok && pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1;
+	CHECK(ok && kvm.nirqfd == PCI_GSI_MAX &&
+	    kvm.irqfd[PCI_GSI_MAX - 1].gsi == PCI_GSI_BASE + PCI_GSI_MAX - 1,
+	    "bounds: 256 vectors a VM, GSIs 24 to 279; the 257th refused");
+	pci_stop();
+
+	CHECK(x_up(), "budget: X added");
+	linux_up();
+	next_second();
+	said_begin();
+	n = kvm.commits;
+	for (i = 0; i < 100; i++) {
+		vmask(0, 1);
+		entry(0, GOOD_LO(0), 0, GOOD_DATA(1 + (i & 1)));
+		vmask(0, 0);
+	}
+	ok = kvm.commits == n + 100;
+	vmask(0, 1);
+	entry(0, GOOD_LO(0), 0, GOOD_DATA(3));
+	vmask(0, 0);
+	vmask(0, 1);
+	entry(0, GOOD_LO(0), 0, GOOD_DATA(4));
+	vmask(0, 0);
+	CHECK(ok && kvm.commits == n + 102 &&
+	    said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	    "past 100 route commits a second") != NULL,
+	    "budget: the 101st commit in a second said, once; still sent");
+	kvm.refuse = 1;
+	vmask(0, 1);
+	entry(0, GOOD_LO(0), 0, GOOD_DATA(5));
+	said_begin();
+	vmask(0, 0);
+	CHECK(kvm.halted == VMM_HALT_FAILURE && said_end(buf, sizeof(buf)) ==
+	    1, "commit: a table KVM refuses: the VMM's failure, said");
+	said_begin();
+	pci_stop();
+	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "MSI-X: 0 "
+	    "refused, 0 fires lost, 3 commits past the budget") != NULL,
+	    "budget: counted, said at the end");
+}
+
+#ifndef PCI_TSAN
+/*
+ * The VMM's filter: KVM_SET_GSI_ROUTING answered by the kernel with a
+ * function that has MSI-X, a kill without one.
+ */
+static int
+filter_routes(int msix)
+{
+	pid_t	pid;
+	int	p[2], st;
+	char	c = 0;
+
+	if (pipe(p) != 0)
+		err(1, "pipe");
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		(void)close(p[0]);
+		if (vmm_seccomp_install(0, -1, msix) != 0)
+			_exit(2);
+		if (syscall(SYS_ioctl, -1, KVM_SET_GSI_ROUTING, NULL) == -1 &&
+		    errno == EBADF)
+			(void)write(p[1], "1", 1);
+		_exit(0);
+	}
+	(void)close(p[1]);
+	(void)read(p[0], &c, 1);
+	(void)close(p[0]);
+	if (waitpid(pid, &st, 0) != pid)
+		err(1, "waitpid");
+	if (msix)
+		return (c == '1' && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	return (c == 0 && WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
+}
+#endif
+
+static void
+test_msix_filter(void)
+{
+	printf("MSI-X: the filter\n");
+#ifdef PCI_TSAN
+	printf("  skip: the VMM's filter: not under ThreadSanitizer\n");
+#else
+	CHECK(filter_routes(1), "filter: with MSI-X, KVM_SET_GSI_ROUTING "
+	    "answered by the kernel");
+	CHECK(filter_routes(0), "filter: without, it kills");
+#endif
+}
+
+/* --- four vcpus and a device at once --- */
+
+static uint64_t	dma[4];		/* what each device thread wrote */
+
+/*
+ * A device's thread: the DMA it makes only with Bus Master Enable set,
+ * and a vector fired.  Threads 0 and 2 do it under X's lock; 1 and 3
+ * under none, as a function registered with no lock of its own, so the
+ * vector lock alone keeps them from the guest and from each other.
+ */
+static void *
+four_dev(void *arg)
+{
+	int	i, k = (int)(intptr_t)arg;
+
+	for (i = 0; i < FOUR_N; i++) {
+		if ((k & 1) == 0)
+			(void)pthread_mutex_lock(&xlock);
+		if (pci_master(xf))
+			dma[k]++;
+		pci_msix_fire(xf, (i + k) % NV);
+		if ((k & 1) == 0)
+			(void)pthread_mutex_unlock(&xlock);
+	}
+	return (NULL);
+}
+
+/*
+ * The guest's: each entry rewritten, masked and unmasked, Bus Master
+ * Enable and MSI-X Enable toggled, the Function Mask set and cleared.
+ */
+static void *
+four_guest(void *arg)
+{
+	int	i, v;
+
+	(void)arg;
+	for (i = 0; i < FOUR_N; i++) {
+		v = i % NV;
+		vmask(v, 1);
+		entry(v, GOOD_LO(i & 7), 0, GOOD_DATA(i & 0x3f));
+		vmask(v, 0);
+		cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY |
+		    (i & 1 ? 0 : PCI_COMMAND_MASTER));
+		ctl(i & 2 ? ENABLE | MASKALL : i & 4 ? 0 : ENABLE);
+		(void)pending(v);
+	}
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+	ctl(ENABLE);
+	return (NULL);
+}
+
+static void
+test_four(void)
+{
+	pthread_t	t[5];
+	char		buf[4096];
+	int		i, n = 0, v, ok;
+
+	printf("MSI-X: four device threads and the guest at once\n");
+	CHECK(x_up(), "four: X added");
+	linux_up();
+	said_begin();
+	for (i = 0; i < 4; i++)
+		if (pthread_create(&t[n], NULL, four_dev,
+		    (void *)(intptr_t)i) == 0)
+			n++;
+	if (pthread_create(&t[n], NULL, four_guest, NULL) == 0)
+		n++;
+	for (i = 0; i < n; i++)
+		(void)pthread_join(t[i], NULL);
+	for (v = 0; v < NV; v++)
+		(void)fired(v);
+	ok = 1;
+	for (v = 0; v < NV; v++) {
+		pci_msix_fire(xf, v);
+		ok = ok && fired(v) == 1;
+	}
+	CHECK(n == 5 && ok && kvm.halted == 0 && kvm.nr == 40 + NV &&
+	    defaults_ok(), "four: all ran; every vector delivers after; KVM's "
+	    "40 kept");
+	pci_stop();
+	(void)said_end(buf, sizeof(buf));
 }
 
 static void
@@ -720,6 +1522,13 @@ main(void)
 	test_decode();
 	test_overlap();
 	test_full();
+	test_msix_cap();
+	test_msix_table();
+	test_msix_fire();
+	test_msix_allow();
+	test_msix_bounds();
+	test_msix_filter();
+	test_four();
 
 	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
 	return (tests_passed == tests_run ? 0 : 1);
