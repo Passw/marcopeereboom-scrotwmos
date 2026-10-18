@@ -1,0 +1,66 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _GUEST_GPU_H_
+#define _GUEST_GPU_H_
+
+/*
+ * A VM's GPU device as its compositor and its PID 1 see it
+ * (doc/design-vm-guest-gpu.md): the path the device offers, told by its
+ * one capset, and the render node given to the session's user.  No
+ * wlroots and no EGL here, so a test can play the guest's DRM.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* What the device of a render node offers. */
+#define GGPU_GPU	0	/* not virtio_gpu: a real GPU, as before */
+#define GGPU_NO3D	1	/* virtio_gpu with no one 3D capset */
+#define GGPU_NCTX	2	/* the DRM capset alone: native context */
+#define GGPU_VENUS	3	/* the VENUS capset alone */
+
+/* The longest line ggpu_path or ggpu_nodes says, with its NUL. */
+#define GGPU_LINE	128
+
+/*
+ * The driver Mesa's loader takes in place of the kernel's name: "zink"
+ * on Venus, else NULL, Mesa's own choice.  Mesa reads it through a weak
+ * reference; scrotwmd alone defines it.
+ */
+extern const char	*swm_loader_driver;
+
+/*
+ * The path of the device of drm, a render node file, and the driver
+ * Mesa's loader is to take on it (swm_loader_driver).  The capsets are
+ * asked only of virtio_gpu: the same ioctl number is another driver's
+ * on i915, xe or amdgpu.  The VMM offers one capset, so any answer but
+ * exactly DRM or exactly VENUS is no 3D.  line gets what to log, empty
+ * on a real GPU.
+ */
+int	ggpu_path(int drm, char *line, size_t len);
+
+/*
+ * PID 1's: each renderD* in dri, a directory file, that is a character
+ * device of DRM's major and a render minor, made uid's and gid's, mode
+ * 0600, through a descriptor of the node itself, never its path;
+ * anything else of that name left alone, and said.  A node given is
+ * then looked for in sys, the directory file of sysfs's class/drm or
+ * -1, as the GPU stack finds it there, and said.  The nodes given.
+ */
+int	ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid);
+
+#endif /* _GUEST_GPU_H_ */

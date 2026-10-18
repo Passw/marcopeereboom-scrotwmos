@@ -217,6 +217,11 @@ void_apps() {
 	# rootfs without them skips those checks instead of running them.
 	# iputils (ping), curl, vim and binutils make a shell in the session
 	# useful on its own: reach the network, fetch, edit, look at a binary.
+	# mesa and vulkan-loader by name, not left to what pulls them in:
+	# mesa holds the Venus driver and its ICD file, vulkan-loader the
+	# loader a distro guest's programs reach it through, and zink
+	# (mesa-libgallium, under mesa-dri) draws OpenGL on it in a VM on the
+	# Venus path (doc/design-vm-guest-gpu.md, "Distro guests on Venus").
 	# golang is deliberately not here.
 	#
 	# Chromium runs with NO flags -- `chromium` bare.  It defaults to X11
@@ -247,8 +252,8 @@ void_apps() {
 	# swm-vmm/scrotwmd with -DSECCOMP_APP_DEBUG_LOG so it names it.
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
-	    chromium firefox gvim tmux mesa-dri ca-certificates \
-	    galculator mousepad \
+	    chromium firefox gvim tmux mesa-dri mesa vulkan-loader \
+	    ca-certificates galculator mousepad \
 	    iputils curl vim binutils
 }
 

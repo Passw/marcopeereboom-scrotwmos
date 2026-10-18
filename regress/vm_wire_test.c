@@ -36,6 +36,10 @@
  *                           and the VMM holds the bytes to it.
  *   vm_wire_test -s -W      the same with no GPU device: the guest's
  *                           compositor maps the pixel window.
+ *   vm_wire_test -s -G path -R fd
+ *                           the same on a 3D path, its socket to
+ *                           vmm-gfx on fd: the fake vmm-gfx runs this
+ *                           with the other end (test_vm_gpu.sh).
  *   vm_wire_test -s -H      the same, holding after the handshake —
  *                           "WIRE HOLDING", the VMM alive and served
  *                           — until a newline on stdin lets it go:
@@ -240,7 +244,7 @@ run_socket(const char *path)
  */
 static int
 run_session(int kill9, int hold, int window, const char *kpath,
-    const char *ipath)
+    const char *ipath, const char *gpu, int gfx)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
@@ -263,11 +267,19 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	cfg.initrd_path = ipath;
 	if (window)
 		cfg.vm_gpu = "";	/* no GPU device: the window */
+	else if (gpu != NULL) {
+		/* A 3D path, its peer the fake vmm-gfx (test_vm_gpu.sh). */
+		cfg.vm_gpu = gpu;
+		cfg.gfx_fd = gfx;
+	}
 	if (d->init() != 0)
 		errx(1, "driver init failed");
 	pid = d->create(&cfg);
 	if (pid <= 0)
 		err(1, "create failed");
+	/* The VMM holds the socket now: its hang-up is the peer's end. */
+	if (cfg.gfx_fd > 0)
+		(void)close(cfg.gfx_fd);
 	printf("WIRE SESSION pid %d bus fd %d\n", (int)pid, cfg.bus_fd);
 	/* The uid the launcher handed the VMM: what the guest must be. */
 	printf("WIRE UID %u\n", (unsigned)cfg.session_uid);
@@ -677,8 +689,11 @@ run_bench(const char *arg)
 int
 main(int argc, char **argv)
 {
-	const char	*kpath = NULL, *ipath = NULL;
+	const char	*kpath = NULL, *ipath = NULL, *gpu = NULL;
+	char		*end;
+	long		 n;
 	int		 ch, spawn = 0, kill9 = 0, hold = 0, window = 0;
+	int		 gfx = 0;
 
 	/*
 	 * The VMM can die between our handshake and our next send;
@@ -695,8 +710,11 @@ main(int argc, char **argv)
 		return (run_bench(argv[2]));
 	if (argc > 2 && strcmp(argv[1], "-P") == 0)
 		return (run_pixels(argv + 2));
-	while ((ch = getopt(argc, argv, "HI:K:Wks")) != -1) {
+	while ((ch = getopt(argc, argv, "G:HI:K:R:Wks")) != -1) {
 		switch (ch) {
+		case 'G':
+			gpu = optarg;
+			break;
 		case 'H':
 			hold = 1;
 			break;
@@ -705,6 +723,15 @@ main(int argc, char **argv)
 			break;
 		case 'K':
 			kpath = optarg;
+			break;
+		case 'R':
+			errno = 0;
+			n = strtol(optarg, &end, 10);
+			if (errno != 0 || end == optarg || *end != '\0' ||
+			    n <= STDERR_FILENO || n > INT_MAX)
+				errx(1, "-R %s: a descriptor past stderr",
+				    optarg);
+			gfx = (int)n;
 			break;
 		case 'W':
 			window = 1;
@@ -717,7 +744,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-W] [-k | -H] [-K kernel [-I initrd]] | "
+			    "-s [-W | -G path -R fd] [-k | -H] "
+			    "[-K kernel [-I initrd]] | "
 			    "-B n | -0 fds cmd ... | -P vmm-args ...");
 		}
 	}
@@ -725,11 +753,14 @@ main(int argc, char **argv)
 	argv += optind;
 	if (ipath != NULL && kpath == NULL)
 		errx(1, "-I needs -K: an initramfs rides on a kernel");
+	if ((gpu == NULL) != (gfx == 0) || (gpu != NULL && window))
+		errx(1, "-G and -R go together, and not with -W");
 	if (spawn && argc == 0)
-		return (run_session(kill9, hold, window, kpath, ipath));
+		return (run_session(kill9, hold, window, kpath, ipath, gpu,
+		    gfx));
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "
-	    "-s [-W] [-k | -H] [-K kernel [-I initrd]] | "
+	    "-s [-W | -G path -R fd] [-k | -H] [-K kernel [-I initrd]] | "
 	    "-B n | -0 fds cmd ... | -P vmm-args ...");
 }

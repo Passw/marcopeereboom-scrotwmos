@@ -36,6 +36,7 @@
 
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_frame.h"
+#include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-wl/wl_clip.h"
 #include "bin/swm-wl/wl_log.h"
@@ -2329,6 +2330,7 @@ bus_readable(int fd, uint32_t mask, void *data)
 static int			 renderer_is_gles2;
 static uint64_t		 renderer_rdev;	/* its render node, st_rdev */
 static int			 renderer_node = -1;	/* a guest's, gfr_res */
+static int			 renderer_path;	/* its device's, ggpu_path */
 static struct gfr_dev		 renderer_fences;	/* a guest's */
 static PFNEGLCREATESYNCKHRPROC	 egl_create_sync;
 static PFNEGLDESTROYSYNCKHRPROC	 egl_destroy_sync;
@@ -2378,7 +2380,7 @@ swd_renderer_gles2(void)
 	struct wlr_renderer	*r;
 	struct wlr_allocator	*a;
 	struct stat		 st;
-	char			 node[32];
+	char			 node[32], line[GGPU_LINE];
 	int			 fd, i, e;
 
 	e = ENOENT;
@@ -2401,6 +2403,18 @@ swd_renderer_gles2(void)
 		(void)snprintf(renderer_why, sizeof(renderer_why),
 		    "render node: %s", swd_errno_name(errno));
 		return (renderer_why);
+	}
+	/*
+	 * A VM's device says its path (guest_gpu.h), and GLES2 is built
+	 * for that path only: with no 3D, none is tried.  A real GPU says
+	 * nothing.
+	 */
+	renderer_path = ggpu_path(fd, line, sizeof(line));
+	if (line[0] != '\0')
+		wlr_log(WLR_INFO, "%s", line);
+	if (renderer_path == GGPU_NO3D) {
+		(void)close(fd);
+		return ("no 3D on the device");
 	}
 	/* EGL finds the device by the fd and opens its own. */
 	r = wlr_gles2_renderer_create_with_drm_fd(fd);
@@ -2448,7 +2462,8 @@ egl_has(const char *exts, const char *name)
 /*
  * What a guest's frame can wait on (guest_frame.h): an EGL native fence
  * when the renderer makes them; else, on native context, its dma-buf.
- * Native context is told by the device, not by EGL (gfr_nctx).
+ * Native context is told by the device's capset, not by EGL, whose
+ * driver is virtio_gpu on either path (ggpu_path).
  */
 static void
 swd_renderer_fences(void)
@@ -2470,7 +2485,7 @@ swd_renderer_fences(void)
 		renderer_fences.native = egl_create_sync != NULL &&
 		    egl_destroy_sync != NULL && egl_dup_fence != NULL;
 	}
-	renderer_fences.nctx = gfr_nctx(renderer_node);
+	renderer_fences.nctx = renderer_path == GGPU_NCTX;
 	wlr_log(WLR_INFO, "a frame waits on %s (%s)",
 	    renderer_fences.native ? "its native fence" :
 	    renderer_fences.nctx ? "its dma-buf" : "nothing",

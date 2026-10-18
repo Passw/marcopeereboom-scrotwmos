@@ -45,41 +45,6 @@ gfr_why(const struct gfr_dev *dev, uint64_t rdev)
 	return (NULL);
 }
 
-/*
- * The head of the DRM capset, as virglrenderer 1.3.0's src/drm_hw.h has
- * it (not installed); a host's shorter capset leaves the rest 0.
- */
-#define CAPSET_DRM_I915	3	/* VIRTGPU_DRM_CONTEXT_I915 */
-
-struct capset_drm {
-	uint32_t	wire_format_version;
-	uint32_t	version_major;
-	uint32_t	version_minor;
-	uint32_t	version_patchlevel;
-	uint32_t	context_type;
-};
-
-/*
- * Mesa's own test, before it loads iris in place of virtio_gpu
- * (src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c:159-172 in Mesa
- * 26.2.3); a device with no DRM capset refuses it.
- */
-int
-gfr_nctx(int drm)
-{
-	struct drm_virtgpu_get_caps	gc;
-	struct capset_drm		cd;
-
-	memset(&cd, 0, sizeof(cd));
-	memset(&gc, 0, sizeof(gc));
-	gc.cap_set_id = VIRTGPU_DRM_CAPSET_DRM;
-	gc.addr = (uintptr_t)&cd;
-	gc.size = sizeof(cd);
-	if (drmIoctl(drm, DRM_IOCTL_VIRTGPU_GET_CAPS, &gc) != 0)
-		return (0);
-	return (cd.context_type == CAPSET_DRM_I915);
-}
-
 int
 gfr_res(int drm, int dmabuf, uint32_t *res)
 {

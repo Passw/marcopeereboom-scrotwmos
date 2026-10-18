@@ -134,7 +134,11 @@ none_create(struct session_config *cfg)
 		return (-1);
 	}
 
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+	/*
+	 * The launcher's pair: the session's end takes no descriptor, as a
+	 * VMM on a 3D GPU path checks (session_bus_pair).
+	 */
+	if (session_bus_pair(cfg, sv) != 0) {
 		session_vm_files_close(cfg);
 		free(envp);
 		return (-1);

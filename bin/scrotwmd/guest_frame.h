@@ -36,7 +36,7 @@
 /* What the guest's renderer can wait on a frame with. */
 struct gfr_dev {
 	int	native;		/* EGL native fences (sync files) */
-	int	nctx;		/* native context: its dma-bufs poll */
+	int	nctx;		/* native context (ggpu_path): dma-bufs poll */
 };
 
 /*
@@ -46,13 +46,6 @@ struct gfr_dev {
  * dma-buf is always ready.
  */
 const char	*gfr_why(const struct gfr_dev *dev, uint64_t rdev);
-
-/*
- * Native context on the device of drm, a render node file: its DRM
- * capset names the i915 context.  1, or 0.  EGL's driver name cannot
- * tell: it is virtio_gpu on either path.
- */
-int		 gfr_nctx(int drm);
 
 /*
  * The resource id of dmabuf, through drm, a render node file of the

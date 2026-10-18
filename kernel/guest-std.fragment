@@ -52,6 +52,18 @@ CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_DRM_VIRTIO_GPU_KMS=y
 # CONFIG_DRM_FBDEV_EMULATION is not set
+# What the guest's GPU stack rests on (doc/design-vm-guest-gpu.md): a
+# buffer as a descriptor, a fence as one, and kcmp, Mesa's second way to
+# tell two descriptors apart.  DRM selects all three today; stated so a
+# change of the base or of DRM's selects cannot drop them quietly.
+# DMA_SHARED_BUFFER has no prompt: the select is what writes it back.
+CONFIG_DMA_SHARED_BUFFER=y
+CONFIG_SYNC_FILE=y
+CONFIG_KCMP=y
+# sysfs, which PID 1 mounts at /sys: libdrm, wlroots and Mesa find the
+# GPU device's facts there, and the Venus driver finds its device only
+# there.  A prompt under EXPERT, which this fragment turns on.
+CONFIG_SYSFS=y
 
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_DEVTMPFS=y

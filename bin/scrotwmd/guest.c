@@ -23,8 +23,9 @@
  * any (modules_load); makes /dev/vda the root when the VMM attached a
  * disk, and bumps the boot count it holds (root_switch); deletes the
  * initramfs it came from (initramfs_delete); mounts what a userland
- * needs to run (runtime_mounts) and makes the session's user its
- * runtime directory and its home (user_places).  The child execs
+ * needs to run (runtime_mounts), makes the session's user its
+ * runtime directory and its home (user_places), and gives it the GPU
+ * device's render node, with sysfs (gpu_node).  The child execs
  * this same program as the guest's compositor, with the environment
  * the host's launcher would have given a daemon and its output on a
  * pipe: still root, it maps the pixel window named on the command
@@ -40,6 +41,7 @@
  */
 
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-ntp/swm_ntp.h"
 
@@ -955,6 +957,39 @@ user_places(struct guest_user *u)
 		say_err("home not given to its user", errno);
 	(void)close(fd);
 	(void)snprintf(u->home, sizeof(u->home), "/home/%s", u->name);
+}
+
+/*
+ * The GPU device's render node, the user's alone (guest_gpu.h): the
+ * compositor and the browsers run as the user, and nothing of the
+ * root's has run yet.  /dev/dri is on PID 1's own devtmpfs; with no
+ * device there is none, and nothing to say.  With one, sysfs too,
+ * where libdrm, wlroots and Mesa find the device's facts: the guest's
+ * kernel's own, it shows nothing of dom0.  The session's alone: the
+ * net VM never comes here, and has none.  A refusal is said, and the
+ * compositor, finding no GPU, draws with pixman.
+ */
+static void
+gpu_node(const struct guest_user *u)
+{
+	int	dri, sys;
+
+	dri = open("/dev/dri", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	if (dri < 0) {
+		if (errno != ENOENT)
+			say_err("gpu: /dev/dri", errno);
+		return;
+	}
+	sys = -1;
+	if (mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL, 0555) == 0)
+		sys = open("/sys/class/drm", O_RDONLY | O_DIRECTORY |
+		    O_CLOEXEC);
+	(void)ggpu_nodes(dri, sys, u->uid, u->gid);
+	if (sys >= 0)
+		(void)close(sys);
+	(void)close(dri);
 }
 
 /*
@@ -2292,6 +2327,7 @@ guest_init(void)
 	}
 	share_mount(cmdline);
 	user_places(&u);
+	gpu_node(&u);
 
 	/* Lift the fd/process ceilings before the compositor and its apps
 	 * are forked, so they inherit an init's headroom, not PID 1's floor. */

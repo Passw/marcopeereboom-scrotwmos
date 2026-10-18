@@ -51,7 +51,17 @@
 #      -s): its VMM gets -G none, as every VM does.  The driver probes
 #      the device, the compositor opens it in place of the window and
 #      draws into its buffers with pixman, the agent answers the bus,
-#      and the session ends clean.
+#      and the session ends clean.  PID 1 gave the render node to the
+#      session's uid and found it in the /sys it mounted; the
+#      compositor reads no 3D capset off the device, says so and tries
+#      no GLES2 (doc/design-vm-guest-gpu.md).
+#      Then the same session with -G nctx and -G venus, the fake
+#      vmm-gfx its peer as in 5: the device's one capset, the node the
+#      session uid's and found in the /sys PID 1 mounted, Mesa reaching
+#      the device, the compositor's "gpu: native context" or "gpu:
+#      venus", and, as this agent's static Mesa has neither native
+#      context nor zink, "renderer pixman (no GLES2 on the render
+#      node)".
 #   5. swm-vmm -G nctx -R, its peer regress/vgfx_fake.c as a host process
 #      that runs vm_wire_test with the other end of the socket: the
 #      driver probes the device as the 3D path offers it (VIRGL, blobs,
@@ -99,7 +109,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=55
+PLAN=76
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -232,6 +242,32 @@ else
 	skip_note "no qemu-system-x86_64" 4
 fi
 
+# The render node PID 1 gave the session's user: the uid the launcher
+# named (vm_wire_test's WIRE UID).  PID 1 and the guest's kernel share
+# the console, and a printk can land inside PID 1's line: its rest is
+# then the next line, after the VMM's frame.  Cut the printk out and
+# join the two before the lines are looked for: the node given, then
+# found in sysfs, which only a mounted /sys can say.
+node_given() {
+	_uid=$(sed -n 's/^WIRE UID \([0-9]*\)$/\1/p' "$1")
+	awk '
+	/^vmm [0-9]+\| guest-std / && /.\[ *[0-9]+\.[0-9]+\] / {
+		sub(/\[ *[0-9]+\.[0-9]+\] .*$/, "")
+		held = $0
+		next
+	}
+	held != "" {
+		sub(/^vmm [0-9]+\| /, "")
+		$0 = held $0
+		held = ""
+	}
+	{ print }' "$1" > "$1.pid1"
+	has "$1.pid1" "gpu: renderD128 given to uid ${_uid:-none}, 0600" \
+	    "$2: PID 1 gave the render node to the session uid"
+	has "$1.pid1" "gpu: renderD128 in /sys/class/drm" \
+	    "$2: /sys mounted, the node in /sys/class/drm"
+}
+
 # 4. A VM session with the device, the agent its guest.
 timeout 180 "$WIRE" -s -K "$BLOBFILE" < /dev/null > "$WORK/agent.log" 2>&1
 tr -d '\r' < "$WORK/agent.log" > "$WORK/agent.log.t" &&
@@ -242,9 +278,41 @@ has "$WORK/agent.log" "pixel window: on the GPU device" \
     "a VM session, -G none: the compositor opens the device"
 has "$WORK/agent.log" "WIRE HANDSHAKE-OK" \
     "a VM session, -G none: the agent answers the bus"
-has "$WORK/agent.log" "renderer pixman" \
-    "a VM session, -G none: its compositor draws with pixman"
+node_given "$WORK/agent.log" "a VM session, -G none"
+has "$WORK/agent.log" "gpu: no 3D (capsets 0x0)" \
+    "a VM session, -G none: the device offers no capset, said"
+has "$WORK/agent.log" "renderer pixman (no 3D on the device)" \
+    "a VM session, -G none: pixman, no GLES2 tried"
 has "$WORK/agent.log" "WIRE EOF-OK" "a VM session, -G none: it ends clean"
+
+# 4 on the 3D paths, the fake vmm-gfx the VM's peer as in 5: the
+# compositor sees its path in the device's one capset, PID 1 found the
+# node in the /sys it mounted, and Mesa reaches the device and has no
+# driver for it: this agent's static Mesa has neither native context
+# nor zink, so pixman, said.
+for p in nctx venus; do
+	case $p in
+	nctx)	CAP=6 SAY="gpu: native context" ;;
+	venus)	CAP=4 SAY="gpu: venus" ;;
+	esac
+	L="$WORK/agent-$p.log"
+	timeout 180 "$VGFX" -c $CAP -R 9 "$WIRE" -s -G $p -R 9 -K "$BLOBFILE" \
+	    < /dev/null > "$L" 2>&1
+	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+	has "$L" "[drm] cap set 0: id $CAP," \
+	    "a VM session, -G $p: the device offers its one capset"
+	has "$L" "WIRE HANDSHAKE-OK" \
+	    "a VM session, -G $p: the agent answers the bus"
+	node_given "$L" "a VM session, -G $p"
+	has "$L" "virtio_gpu: driver missing" \
+	    "a VM session, -G $p: Mesa reached the device, no driver"
+	has "$L" "$SAY" "a VM session, -G $p: the compositor says its path"
+	has "$L" "renderer pixman (no GLES2 on the render node)" \
+	    "a VM session, -G $p: no GLES2 on this Mesa: pixman, said"
+	has "$L" "WIRE EOF-OK" "a VM session, -G $p: it ends clean"
+	has "$L" " bad 0" \
+	    "a VM session, -G $p: nothing that broke the fake's protocol"
+done
 
 # 5. A 3D path's front, the fake vmm-gfx its peer.
 timeout 120 "$VGFX" -R 9 "$WIRE" -P -G nctx -R 9 -k 8 -K "$KSUM" -i 7 \

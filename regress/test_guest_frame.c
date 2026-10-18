@@ -17,15 +17,16 @@
 /*
  * test_guest_frame -- a VM's scrotwmd sending its frames as dma-bufs
  * (bin/scrotwmd/guest_frame.c, doc/design-vm-frames.md), on fakes of the
- * guest's DRM: libdrm's PRIME import, VIRTGPU_GET_CAPS,
- * VIRTGPU_RESOURCE_INFO and handle close are played here, and a fence is
- * a pipe, readable once it signals, as a sync file is.  dma-buf mode on
- * rdev 0; native context told by the DRM capset's context type; the
- * resource id of a buffer, every handle closed; a frame named only once
- * its fence is readable, never before, and in build order when two
- * signal at once; a fence that never signals holds every frame behind
- * it, and the queue takes none past GFR_FRAMES; native context with no
- * native fence waits on its dma-buf; Venus with none copies.
+ * guest's DRM: libdrm's PRIME import, VIRTGPU_RESOURCE_INFO and handle
+ * close are played here, and a fence is a pipe, readable once it
+ * signals, as a sync file is.  dma-buf mode on rdev 0, on native
+ * context (the device's one capset says it, test_guest_gpu) or with
+ * native fences; the resource id of a buffer, every handle closed; a
+ * frame named only once its fence is readable, never before, and in
+ * build order when two signal at once; a fence that never signals holds
+ * every frame behind it, and the queue takes none past GFR_FRAMES;
+ * native context with no native fence waits on its dma-buf; Venus with
+ * none copies.
  */
 
 #include "bin/scrotwmd/guest_frame.h"
@@ -88,9 +89,6 @@ static struct {
 	int		 open[FAKE_HANDLES];	/* by handle */
 	int		 infos;		/* RESOURCE_INFOs on an open one */
 	int		 bad;		/* a call on another file, handle */
-	int		 caps_fails;	/* no DRM capset */
-	uint32_t	 caps_size;	/* the host's capset size */
-	uint32_t	 ctx;		/* its context type */
 } drm;
 
 static int
@@ -118,35 +116,11 @@ drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
 	return (0);
 }
 
-/* The kernel copies the shorter of the two (virtgpu_ioctl.c:452). */
-static int
-fake_caps(struct drm_virtgpu_get_caps *gc)
-{
-	uint32_t	cap[8];
-	size_t		n = drm.caps_size;
-
-	if (gc->cap_set_id != VIRTGPU_DRM_CAPSET_DRM || gc->size == 0 ||
-	    drm.caps_fails) {
-		errno = EINVAL;
-		return (-1);
-	}
-	memset(cap, 0xa5, sizeof(cap));
-	cap[4] = drm.ctx;		/* context_type */
-	if (n > gc->size)
-		n = gc->size;
-	if (n > sizeof(cap))
-		n = sizeof(cap);
-	memcpy((void *)(uintptr_t)gc->addr, cap, n);
-	return (0);
-}
-
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
 	struct drm_virtgpu_resource_info	*ri = arg;
 
-	if (fd == FAKE_DRM && request == DRM_IOCTL_VIRTGPU_GET_CAPS)
-		return (fake_caps(arg));
 	if (fd != FAKE_DRM || request != DRM_IOCTL_VIRTGPU_RESOURCE_INFO ||
 	    ri->bo_handle >= FAKE_HANDLES || !drm.open[ri->bo_handle]) {
 		drm.bad++;
@@ -194,27 +168,6 @@ why(void)
 	check(gfr_why(&nctx_fenced, 0xe280) != NULL &&
 	    gfr_why(&venus_fenced, 1) != NULL,
 	    "a render node named (rdev not 0): copies");
-}
-
-static void
-nctx_caps(void)
-{
-	printf("\n-- native context, told by the device --\n");
-	memset(&drm, 0, sizeof(drm));
-	drm.caps_size = 32;
-	drm.ctx = 3;
-	check(gfr_nctx(FAKE_DRM) == 1 && drm.bad == 0,
-	    "the DRM capset's context type i915: native context");
-	drm.ctx = 1;
-	check(gfr_nctx(FAKE_DRM) == 0, "another context type (msm): not");
-	drm.ctx = 3;
-	drm.caps_fails = 1;
-	check(gfr_nctx(FAKE_DRM) == 0,
-	    "no DRM capset: not");
-	drm.caps_fails = 0;
-	drm.caps_size = 16;
-	check(gfr_nctx(FAKE_DRM) == 0,
-	    "a capset short of its context type: not");
 }
 
 static void
@@ -443,7 +396,6 @@ main(void)
 {
 	printf("=== test_guest_frame ===\n");
 	why();
-	nctx_caps();
 	res();
 	wait_fd();
 	order();
