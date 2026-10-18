@@ -29,7 +29,7 @@
  * this same program as the guest's compositor, with the environment
  * the host's launcher would have given a daemon and its output on a
  * pipe: still root, it maps the pixel window named on the command
- * line (fb_open), opens the wire on the first vport it finds
+ * line (fb_open), opens the wire on the lowest vport it finds
  * (open_wire), drops to the user the launcher named on the same
  * command line — never root, never the volume's word — and returns
  * into main() to be the compositor scrotwmd already is, holding the
@@ -87,6 +87,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -683,12 +684,16 @@ fb_open(const char *cmdline, struct guest_wire *gw)
 }
 
 /*
- * The wire port: the first vport the guest has.  Its name encodes the
- * virtio device index and the port number, and both vary by machine —
- * 0p0 under swm-vmm, 1p1 under qemu-aarch64's virt, port 0 being
- * reserved for consoles there — so scan, never guess.  The port shows up
- * a moment after the device probes, so the scan is tried VPORT_TRIES
- * times, TICK_MS apart, by both its callers.
+ * The wire port: the lowest-numbered vport the guest has.  Its name
+ * encodes the virtio device index and the port number, and both vary
+ * by machine — 0p0 under swm-vmm, 1p1 under qemu-aarch64's virt,
+ * port 0 being reserved for consoles there — so scan, never guess.
+ * Under swm-vmm the console, hvc0, is a port too, 0p1: it is added
+ * after the bus, and until the driver has made it the console it opens
+ * as a plain port, so the bus is the lowest port, not the first a
+ * directory lists.  The port shows up a moment after the device
+ * probes, so the scan is tried VPORT_TRIES times, TICK_MS apart, by
+ * both its callers.
  */
 static int
 open_wire(void)
@@ -696,7 +701,9 @@ open_wire(void)
 	char		 path[280];
 	DIR		*d;
 	struct dirent	*e;
-	int		 fd, n, i;
+	unsigned	 dev, port, bdev, bport;
+	char		 tail;
+	int		 fd, i;
 
 	fd = -1;
 	for (i = 0; fd < 0 && i < VPORT_TRIES; i++) {
@@ -704,16 +711,20 @@ open_wire(void)
 			(void)poll(NULL, 0, TICK_MS);
 		if ((d = opendir("/dev")) == NULL)
 			continue;
-		while (fd < 0 && (e = readdir(d)) != NULL) {
-			if (strncmp(e->d_name, "vport", 5) != 0)
-				continue;
-			n = snprintf(path, sizeof(path), "/dev/%s",
-			    e->d_name);
-			if (n < 0 || n >= (int)sizeof(path))
-				continue;
-			fd = open(path, O_RDWR | O_CLOEXEC);
-		}
+		path[0] = '\0';
+		bdev = bport = UINT_MAX;
+		while ((e = readdir(d)) != NULL)
+			if (sscanf(e->d_name, "vport%up%u%c", &dev, &port,
+			    &tail) == 2 && (dev < bdev ||
+			    (dev == bdev && port < bport)) &&
+			    snprintf(path, sizeof(path), "/dev/%s",
+			    e->d_name) < (int)sizeof(path)) {
+				bdev = dev;
+				bport = port;
+			}
 		(void)closedir(d);
+		if (path[0] != '\0')
+			fd = open(path, O_RDWR | O_CLOEXEC);
 	}
 	return (fd);
 }

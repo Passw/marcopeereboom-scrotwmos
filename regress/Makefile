@@ -970,6 +970,10 @@ $(B)/vm_color_client: vm_color_client.c | $(B)
 $(B)/pci_client: pci_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ pci_client.c
 
+# test_vm_panic.sh's /init: static, alone in its initramfs.
+$(B)/panic_client: panic_client.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ panic_client.c
+
 # The PCI bus's test build and its census (test_vm_pci.sh): the VMM made
 # again with VMM_PCI_TEST=1, and with VMM_CENSUS=1 as well, each in a
 # tree of its own, so $(BUILDDIR)/vmm/swm-vmm stays the shipped one.
@@ -1885,7 +1889,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
-    $(B)/vm_color_client $(B)/pci_client vmm-pcitest
+    $(B)/vm_color_client $(B)/pci_client $(B)/panic_client vmm-pcitest
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -1909,6 +1913,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running VM PCI bus tests ==="
 	@sh test_vm_pci.sh $(PCITEST)/vmm/swm-vmm $(PCICENSUS)/vmm/swm-vmm
+	@echo ""
+	@echo "=== Running VM panic tests ==="
+	@sh test_vm_panic.sh
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \

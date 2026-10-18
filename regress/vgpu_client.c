@@ -77,6 +77,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -352,7 +353,12 @@ flush(int fd, const struct vc_buf *b)
 		fail("DIRTYFB");
 }
 
-/* The bus port the VMM relays to dom0: the first vport, or -1. */
+/*
+ * The bus port the VMM relays to dom0: the lowest-numbered vport, or
+ * -1.  The console, hvc0, is a port too, added after the bus, and it
+ * opens as a plain port until it is made the console: the first a
+ * directory lists may be it (the agent's open_wire).
+ */
 static int
 open_port(void)
 {
@@ -360,6 +366,8 @@ open_port(void)
 	char		 path[280];
 	DIR		*d;
 	struct dirent	*e;
+	unsigned	 dev, port, bdev, bport;
+	char		 tail;
 	int		 fd = -1, i;
 
 	for (i = 0; fd < 0 && i < VC_PORT_MS / VC_POLL_MS; i++) {
@@ -367,12 +375,20 @@ open_port(void)
 			(void)nanosleep(&ts, NULL);
 		if ((d = opendir("/dev")) == NULL)
 			continue;
-		while (fd < 0 && (e = readdir(d)) != NULL)
-			if (strncmp(e->d_name, "vport", 5) == 0 &&
+		path[0] = '\0';
+		bdev = bport = UINT_MAX;
+		while ((e = readdir(d)) != NULL)
+			if (sscanf(e->d_name, "vport%up%u%c", &dev, &port,
+			    &tail) == 2 && (dev < bdev ||
+			    (dev == bdev && port < bport)) &&
 			    snprintf(path, sizeof(path), "/dev/%s",
-			    e->d_name) < (int)sizeof(path))
-				fd = open(path, O_WRONLY | O_CLOEXEC);
+			    e->d_name) < (int)sizeof(path)) {
+				bdev = dev;
+				bport = port;
+			}
 		(void)closedir(d);
+		if (path[0] != '\0')
+			fd = open(path, O_WRONLY | O_CLOEXEC);
 	}
 	return (fd);
 }

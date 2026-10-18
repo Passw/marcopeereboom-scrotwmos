@@ -205,6 +205,13 @@ int	vm_stopping(void);
 #define VCON_MMIO_SIZE	0x1000ULL
 #define VCON_IRQ	5
 #define VCON_QUEUE_MAX	64
+/*
+ * The console port's bytes one notify takes, a page: hvc hands its
+ * driver at most a page a call (its outbuf, PAGE_SIZE), the kernel's
+ * own lines 16 bytes (N_OUTBUF).  Bytes past it in one notify's chains
+ * are dropped and counted as taken: no notify frames more than a page.
+ */
+#define VCON_CONS_MAX	4096
 
 /*
  * virtio-mmio block device: the page after the console's, the next
@@ -486,7 +493,7 @@ int	vmm_seccomp_install(int trunk, int gfx, int msix, int vfio);
 size_t	serial_frame(const char *prefix, size_t *col, int c, char *out);
 /* Our prefix, and serial_end at exit: before any guest byte. */
 void	serial_start(void);
-void	serial_put(int c);
+void	serial_write(const uint8_t *p, size_t n);
 void	serial_end(void);
 
 /*

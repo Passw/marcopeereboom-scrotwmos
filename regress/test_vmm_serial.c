@@ -18,7 +18,7 @@
  * test_vmm_serial -- the guest's console lines (vmm/serial.c), no KVM: a
  * line begins with the VMM's prefix and nothing of the guest's, whatever
  * bytes the guest sends; a line past SERIAL_LINE_MAX is cut; an open line
- * is ended; and through serial_put each line leaves in one write(2),
+ * is ended; and through serial_write each line leaves in one write(2),
  * whole, never past the budget, and a line open at exit is ended too.
  */
 
@@ -152,10 +152,20 @@ test_frame(void)
 	}
 }
 
+/* One byte, as the UART hands it. */
+static void
+put(int c)
+{
+	uint8_t	b = (uint8_t)c;
+
+	serial_write(&b, 1);
+}
+
 /*
- * serial_put in a child whose stdout is a SOCK_SEQPACKET socket: each
- * write(2) one record.  It says "abc" and ends it, then a line past the
- * cut with a monitor's line as its tail, then floods past the budget.
+ * serial_write in a child whose stdout is a SOCK_SEQPACKET socket: each
+ * write(2) one record.  It says "abc", one run, and ends it, then a
+ * line past the cut with a monitor's line as its tail, then floods
+ * past the budget.
  */
 static void
 test_put(void)
@@ -180,16 +190,14 @@ test_put(void)
 		(void)dup2(sv[1], STDOUT_FILENO);
 		(void)dup2(ep[1], STDERR_FILENO);
 		serial_start();
-		serial_put('a');
-		serial_put('b');
-		serial_put('c');
+		serial_write((const uint8_t *)"abc", 3);
 		serial_end();
 		for (k = 0; k < SERIAL_LINE_MAX + 5; k++)
-			serial_put('A');
+			put('A');
 		for (k = 0; k < strlen(FORGE); k++)
-			serial_put(FORGE[k]);
+			put(FORGE[k]);
 		for (k = 0; k < 2 * SERIAL_BUDGET; k++)
-			serial_put(k % 97 == 0 ? '\n' : 'B');
+			put(k % 97 == 0 ? '\n' : 'B');
 		serial_end();
 		_exit(0);
 	}
@@ -219,8 +227,8 @@ test_put(void)
 	}
 	(void)close(ep[0]);
 	(void)waitpid(pid, &st, 0);
-	tally_check(whole && nrec > 3, "through serial_put each line is one "
-	    "write, whole, under the VMM's pid; the cut's tail too");
+	tally_check(whole && nrec > 3, "through serial_write each line is "
+	    "one write, whole, under the VMM's pid; the cut's tail too");
 	tally_check(total <= SERIAL_BUDGET && total > SERIAL_BUDGET - PIPE_BUF &&
 	    said == 1, "a flood stops at the budget, in whole lines, said "
 	    "once (%zu bytes)", total);
@@ -250,9 +258,9 @@ test_exit(void)
 	if (pid == 0) {
 		(void)dup2(sv[1], STDOUT_FILENO);
 		serial_start();
-		serial_put('x');
-		serial_put('y');
-		serial_put('z');
+		put('x');
+		put('y');
+		put('z');
 		exit(0);
 	}
 	(void)close(sv[1]);
@@ -298,12 +306,12 @@ budget_child(size_t past)
 		last = SERIAL_BUDGET + past - q * l;
 		for (; q > 0; q--) {
 			for (k = 0; k < 100; k++)
-				serial_put('B');
-			serial_put('\n');
+				put('B');
+			put('\n');
 		}
 		for (k = 0; k < last - plen - 1; k++)
-			serial_put('C');
-		serial_put('\n');
+			put('C');
+		put('\n');
 		_exit(0);
 	}
 	(void)close(sv[1]);

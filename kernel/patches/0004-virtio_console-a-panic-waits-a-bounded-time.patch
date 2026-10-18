@@ -1,0 +1,149 @@
+virtio_console: a panic's console waits a bounded time for a lock
+
+A panic stops the other CPUs (smp_send_stop()) and prints its lines
+through every console, hvc's too: hvc_console_print() calls
+put_chars(), which takes pdrvdata_lock to find the port, kmemdup()s
+the bytes, and takes the port's outvq_lock for the send, holding it,
+interrupts off, until the host has the bytes back.  Every CPU's
+console path and hvc's tty path (PID 1 writing to /dev/console) take
+that same outvq_lock.  A CPU stopped by NMI while it held either lock,
+as one whose send the host has not answered for a second is, or a CPU
+that panics in an NMI while it holds one, leaves the panicking CPU
+spinning for ever: the panic prints no more and never reaches its
+restart, and a guest booted with panic=-1 never ends.
+
+In a panic, put_chars() on another CPU now drops its bytes and lets
+go of both locks, as the kernel asks of a CPU that is not the
+panicking one (panic_on_other_cpu()).  On the panicking CPU it waits
+10 ms at most for either lock, and once one has stayed held only tries
+them after that; it allocates nothing and sends from a buffer of the
+port's own, a chunk at a time.  A chunk whose lock stays held is
+dropped, as the 8250 console guards its own lock under
+oops_in_progress.  No send of the port's is in flight once its
+outvq_lock is had, as put_chars() waits for each of its sends to come
+back.
+
+Check: drivers/char/virtio_console.c 		return put_chars_panic(vtermno, buf, count);
+
+--- a/drivers/char/virtio_console.c
++++ b/drivers/char/virtio_console.c
+@@ -6,6 +6,7 @@
+  */
+ #include <linux/cdev.h>
+ #include <linux/debugfs.h>
++#include <linux/delay.h>
+ #include <linux/completion.h>
+ #include <linux/device.h>
+ #include <linux/err.h>
+@@ -16,6 +17,7 @@
+ #include <linux/idr.h>
+ #include <linux/init.h>
+ #include <linux/list.h>
++#include <linux/panic.h>
+ #include <linux/poll.h>
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+@@ -79,6 +81,12 @@
+ 	 * this driver
+ 	 */
+ 	u32 vtermno;
++
++	/*
++	 * What put_chars() sends while a panic prints: it may allocate
++	 * nothing.  Guarded by the port's outvq_lock.
++	 */
++	u8 panic_buf[16];
+ };
+ 
+ static DEFINE_IDA(vtermno_ida);
+@@ -1097,6 +1105,73 @@
+ };
+ 
+ /*
++ * A lock for the panicking CPU, which stopped the others
++ * (smp_send_stop()): one may have been stopped holding it, or this CPU
++ * may hold it itself, panicking in an NMI.  So it is waited for 10 ms
++ * at most; once one has stayed held, its holder is taken as stopped and
++ * a lock is only tried after that.  A CPU that holds it and runs lets it
++ * go within one round trip to the host and does not take it again
++ * (put_chars(), panic_on_other_cpu()).
++ */
++static bool panic_lock(spinlock_t *lock, unsigned long *flags)
++{
++	static bool held;
++	unsigned int i;
++
++	for (i = 0; i < (held ? 1 : 10000); i++) {
++		if (spin_trylock_irqsave(lock, *flags))
++			return true;
++		udelay(1);
++	}
++	held = true;
++	return false;
++}
++
++/*
++ * put_chars() on the panicking CPU.  Neither lock is waited for longer
++ * than panic_lock() says, nothing is allocated, and what is sent goes
++ * from the port's own buffer, a chunk at a time; a chunk whose lock
++ * stays held is dropped, as the 8250 console guards its own lock under
++ * oops_in_progress.  No send of the port's is in flight once its
++ * outvq_lock is had: put_chars() waits for each to come back.
++ */
++static ssize_t put_chars_panic(u32 vtermno, const u8 *buf, size_t count)
++{
++	struct port *port = NULL;
++	struct console *cons;
++	struct scatterlist sg[1];
++	unsigned long flags;
++	unsigned int len;
++
++	if (!panic_lock(&pdrvdata_lock, &flags))
++		return count;
++	list_for_each_entry(cons, &pdrvdata.consoles, list) {
++		if (cons->vtermno == vtermno) {
++			port = container_of(cons, struct port, cons);
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&pdrvdata_lock, flags);
++	if (!port)
++		return -EPIPE;
++
++	if (!panic_lock(&port->outvq_lock, &flags))
++		return count;
++	count = min(count, sizeof(port->cons.panic_buf));
++	memcpy(port->cons.panic_buf, buf, count);
++	sg_init_one(sg, port->cons.panic_buf, count);
++	if (virtqueue_add_outbuf(port->out_vq, sg, 1, port->cons.panic_buf,
++				 GFP_ATOMIC) == 0) {
++		virtqueue_kick(port->out_vq);
++		while (!virtqueue_get_buf(port->out_vq, &len)
++		       && !virtqueue_is_broken(port->out_vq))
++			cpu_relax();
++	}
++	spin_unlock_irqrestore(&port->outvq_lock, flags);
++	return count;
++}
++
++/*
+  * The put_chars() callback is pretty straightforward.
+  *
+  * We turn the characters into a scatter-gather list, add it to the
+@@ -1111,6 +1186,16 @@
+ 	void *data;
+ 	int ret;
+ 
++	/*
++	 * In a panic the panicking CPU alone prints: another lets go of
++	 * what it would hold, its bytes dropped.
++	 */
++	if (unlikely(panic_in_progress())) {
++		if (panic_on_other_cpu())
++			return count;
++		return put_chars_panic(vtermno, buf, count);
++	}
++
+ 	port = find_port_by_vtermno(vtermno);
+ 	if (!port)
+ 		return -EPIPE;

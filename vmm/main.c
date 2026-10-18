@@ -589,8 +589,9 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * port (virtio_console.c): sixteen bytes a notify exit, where the
 	 * UART's console takes two port exits a byte.  Lines printed
 	 * before its driver probes are printed once it is up; a panic
-	 * before then prints nothing, and panic=-1 still ends the VM
-	 * at once.  The UART stays, with no
+	 * before then prints nothing, and panic=-1 still ends the VM, even
+	 * with another vcpu inside the driver's send (kernel/patches/0004;
+	 * the patch says why).  The UART stays, with no
 	 * console on it.
 	 *
 	 * The trunk's guest is told its role, and only -T tells it (the

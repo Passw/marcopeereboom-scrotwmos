@@ -143,17 +143,22 @@ serial_start(void)
 		err(VMM_EXIT_FAILURE, "atexit");
 }
 
+/*
+ * n guest bytes, from the UART's port exit or the console port's
+ * notify: framed into the line held, each line out as it ends.  One
+ * lock for the run, and none of the walk once the budget is spent.
+ */
 void
-serial_put(int c)
+serial_write(const uint8_t *p, size_t n)
 {
-	size_t	n;
+	size_t	i, k;
 
 	(void)pthread_mutex_lock(&serial_lock);
-	if (!serial_spent) {
-		n = serial_frame(serial_prefix, &serial_col, c,
+	for (i = 0; i < n && !serial_spent; i++) {
+		k = serial_frame(serial_prefix, &serial_col, p[i],
 		    serial_line + serial_len);
-		serial_len += n;
-		if (n > 0 && serial_line[serial_len - 1] == '\n')
+		serial_len += k;
+		if (k > 0 && serial_line[serial_len - 1] == '\n')
 			serial_flush();
 	}
 	(void)pthread_mutex_unlock(&serial_lock);

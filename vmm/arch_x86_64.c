@@ -845,7 +845,7 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 		 * (serial.c).  The kernel's console is hvc0 (main.c);
 		 * the UART is there for what a guest writes to ttyS0.
 		 */
-		serial_put(data[0]);
+		serial_write(data, 1);
 		if (com1_ier & 0x02)
 			com1_tx_irq(vm);
 		break;

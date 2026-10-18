@@ -25,10 +25,13 @@
  * delivered until the guest says PORT_OPEN.  Port 1 is marked the
  * console port, so the guest kernel makes it hvc0 (console=hvc0,
  * main.c): its log, and what PID 1 writes to /dev/console.  Its bytes
- * go to serial_put(), the UART's path, under the same prefix, line
- * framing and budget (serial.c); nothing flows the other way.  Queues
- * 0 and 1 are port 0's data rx (host to guest) and tx, 2 and 3 the
- * control ring the PORT_* dance rides on, 4 and 5 port 1's rx and tx.
+ * go to serial_write(), the UART's path, under the same prefix, line
+ * framing and budget (serial.c); nothing flows the other way.  The bus
+ * is added first, so its node is made first and has the lower port
+ * number: the agent takes the lowest, never the console port, which
+ * opens as a plain port until it is made the console.  Queues 0 and 1
+ * are port 0's data rx (host to guest) and tx, 2 and 3 the control
+ * ring the PORT_* dance rides on, 4 and 5 port 1's rx and tx.
  * The bus's host side is one socket the launcher handed us — its end
  * of a socketpair — so there is one peer by construction, no path
  * anyone else could reach, and nothing to listen on.  The peer is the
@@ -40,8 +43,10 @@
  * the driver probes wait in the kernel's log buffer, and hvc registers
  * its console with CON_PRINTBUFFER, so they are printed from the start
  * once port 1 is up (kernel/patches/0003: the driver lost them without
- * it); a panic before then prints nothing, and panic=-1 still ends the
- * VM.
+ * it); a panic before then prints nothing.  A panic prints on hvc0
+ * even when another vcpu was stopped inside the driver's send
+ * (kernel/patches/0004), and panic=-1 ends the VM
+ * (doc/design-vm-pci.md, decision 14).
  *
  * Threading: the vcpu thread owns the register block and drives tx
  * from the QueueNotify exit, because the console driver spins on the
@@ -51,8 +56,10 @@
  * a tx chain the peer cannot take yet parks in the ring and the io
  * thread finishes it on POLLOUT, and a wake pipe tells the io thread
  * when the vcpu thread changed what it should wait for.  Port 1's
- * chains never park: serial_put() takes every byte.  KVM_IRQ_LINE is
- * safe from either thread.
+ * chains never park: under the mutex their bytes are copied, a page a
+ * notify at most, and the chains returned; the bytes are written to
+ * our stdout, which can block, after it is released (cons_notify).
+ * KVM_IRQ_LINE is safe from either thread.
  *
  * The bus is spoken by the compositor first, seconds before the guest
  * has a driver up, so no byte the peer sends may ever be lost: the
@@ -134,6 +141,15 @@ static struct {
 	struct vq		q[VCON_NQUEUES];
 	struct txpend		txp[VCON_NPORTS];
 
+	/*
+	 * The console port's bytes of one notify, taken under mtx and
+	 * written to our stdout after it is released; cons_mtx, taken
+	 * before mtx, holds the buffer from one to the other.
+	 */
+	pthread_mutex_t		cons_mtx;
+	uint32_t		cons_len;
+	uint8_t			cons_buf[VCON_CONS_MAX];
+
 	/* The port dance: the gate, and answers awaiting ring room. */
 	int			guest_open;
 	uint32_t		ctl_npend;
@@ -145,6 +161,7 @@ static struct {
 	uint32_t		rx_len;
 } vc = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
+	.cons_mtx = PTHREAD_MUTEX_INITIALIZER,
 	.client_fd = -1,
 	.wake = { -1, -1 },
 };
@@ -265,21 +282,24 @@ static const uint32_t	tx_queue[VCON_NPORTS] = { VCON_TXQ, VCON_CONS_TXQ };
 /*
  * Push guest bytes out of a port without blocking.  Returns the count
  * taken; 0 means the peer is full and the chain parks until POLLOUT.
- * The console takes everything, a byte at a time, into the UART's
- * framing and budget.  No peer, or a peer that died, takes everything:
- * bytes to nowhere vanish, as on any unplugged serial line, and the io
- * thread reaps the corpse on POLLHUP.  MSG_NOSIGNAL keeps it from
- * SIGPIPE-ing the VMM.
+ * The console takes everything: into its buffer while there is room,
+ * past that dropped (VCON_CONS_MAX).  No peer, or a peer that died,
+ * takes everything: bytes to nowhere vanish, as on any unplugged
+ * serial line, and the io thread reaps the corpse on POLLHUP.
+ * MSG_NOSIGNAL keeps it from SIGPIPE-ing the VMM.
  */
 static size_t
 tx_send(uint32_t port, const uint8_t *p, size_t n)
 {
 	ssize_t	nw;
-	size_t	i;
+	size_t	k;
 
 	if (port == VCON_CONS) {
-		for (i = 0; i < n; i++)
-			serial_put(p[i]);
+		k = sizeof(vc.cons_buf) - vc.cons_len;
+		if (k > n)
+			k = n;
+		memcpy(vc.cons_buf + vc.cons_len, p, k);
+		vc.cons_len += (uint32_t)k;
 		return (n);
 	}
 	if (vc.client_fd == -1)
@@ -554,11 +574,14 @@ ctl_flush(struct vm *vm)
 
 /*
  * A control message from the guest.  DEVICE_READY starts the dance:
- * each port is added, the bus first when there is one.  PORT_READY
- * asks for the host's side: the bus is opened, the console port marked
- * the console, which makes it hvc0.  PORT_OPEN on the bus is the agent
- * opening or closing it: the gate on everything the peer sends.  On
- * the console port it is hvc saying it is up, and gates nothing.
+ * each port is added, the bus first when there is one.  The driver
+ * takes the answers in order, so the bus's node is made before the
+ * console port's, and the agent, which takes the lowest port, never
+ * sees the console port without it.  PORT_READY asks for the host's
+ * side: the bus is opened, the console port marked the console, which
+ * makes it hvc0.  PORT_OPEN on the bus is the agent opening or closing
+ * it: the gate on everything the peer sends.  On the console port it
+ * is hvc saying it is up, and gates nothing.
  */
 static void
 ctl_input(struct vm *vm, const struct vcon_ctl *c)
@@ -740,8 +763,6 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 			rx_flush(vm);
 		else if (v == VCON_TXQ)
 			tx_drain(vm, VCON_BUS);
-		else if (v == VCON_CONS_TXQ)
-			tx_drain(vm, VCON_CONS);
 		else if (v == VCON_CRXQ)
 			ctl_flush(vm);
 		else if (v == VCON_CTXQ)
@@ -775,6 +796,27 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 }
 
 /*
+ * The console port's notify.  Its chains are served under the mutex,
+ * their bytes copied, at most VCON_CONS_MAX; they go to our stdout
+ * once the mutex is released.  A stdout that stalls stalls this vcpu,
+ * as the UART's would, and never the bus or the stop.  cons_mtx,
+ * taken first, keeps the buffer ours until it is written and the runs
+ * in the order the guest gave them: its next chunk, on any vcpu, waits
+ * for this one to be written.
+ */
+static void
+cons_notify(struct vm *vm)
+{
+	pthread_mutex_lock(&vc.cons_mtx);
+	pthread_mutex_lock(&vc.mtx);
+	vc.cons_len = 0;
+	tx_drain(vm, VCON_CONS);
+	pthread_mutex_unlock(&vc.mtx);
+	serial_write(vc.cons_buf, vc.cons_len);
+	pthread_mutex_unlock(&vc.cons_mtx);
+}
+
+/*
  * An MMIO exit.  1 = inside our window and handled, 0 = not ours.
  * virtio-mmio registers are 32-bit; any other width reads as zero and
  * writes to nowhere.  The offset is bounded before it selects
@@ -792,6 +834,15 @@ vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	if (len > VMM_MMIO_DATA_MAX)
 		return (1);
 
+	/* The console port's notify writes to stdout: not under the mutex. */
+	if (is_write && len == sizeof(v) &&
+	    addr - VCON_MMIO_BASE == R_QUEUE_NOTIFY) {
+		memcpy(&v, data, sizeof(v));
+		if (v == VCON_CONS_TXQ) {
+			cons_notify(vm);
+			return (1);
+		}
+	}
 	pthread_mutex_lock(&vc.mtx);
 	if (is_write) {
 		if (len == sizeof(v)) {

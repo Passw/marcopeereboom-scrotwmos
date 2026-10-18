@@ -47,10 +47,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RAM_SIZE	(1ULL << 20)
@@ -114,16 +116,30 @@ vm_halt(struct vm *v, int why)
 /*
  * serial.c's side of the console port, without a stdout: every byte
  * the device hands it, in order, so a case sees exactly what would be
- * framed into the log.
+ * framed into the log; and how many, and in how many writes.  With
+ * cons_stall open it is a stdout that stalls: each write waits for a
+ * byte on the pipe first.
  */
 static char	cons_out[4096];
-static size_t	cons_len;
+static size_t	cons_len, cons_total;
+static int	cons_calls;
+static int	cons_stall[2] = { -1, -1 };
 
 void
-serial_put(int c)
+serial_write(const uint8_t *p, size_t n)
 {
-	if (cons_len < sizeof(cons_out))
-		cons_out[cons_len++] = (char)c;
+	uint8_t	b;
+	size_t	k;
+
+	if (cons_stall[0] != -1)
+		(void)read(cons_stall[0], &b, 1);
+	cons_calls++;
+	cons_total += n;
+	k = sizeof(cons_out) - cons_len;
+	if (k > n)
+		k = n;
+	memcpy(cons_out + cons_len, p, k);
+	cons_len += k;
 }
 
 /* --- harness -------------------------------------------------------------- */
@@ -1177,7 +1193,7 @@ test_console(void)
 	cons_one(0, "[    0.000000] L");
 	CHECK(used_idx(CONS_TXQ) == 1 && cons_len == 16 &&
 	    memcmp(cons_out, "[    0.000000] L", 16) == 0,
-	    "console: a 16-byte chain goes to serial_put whole, in the exit");
+	    "console: a 16-byte chain goes to serial_write whole, in the exit");
 	used_elem(CONS_TXQ, 0, &id, &len);
 	CHECK(id == 0 && len == 0 && (reg_read(R_INT_STATUS) & INT_VRING),
 	    "console: the chain comes back, nothing written, interrupt raised");
@@ -1255,12 +1271,117 @@ test_console(void)
 	tx_one(0, "bus");
 	CHECK(cons_len == 3 && memcmp(cons_out, "log", 3) == 0 &&
 	    peer_recv(peer, buf, 3) && memcmp(buf, "bus", 3) == 0,
-	    "console: the log goes to serial_put, the bus to the peer");
+	    "console: the log goes to serial_write, the bus to the peer");
 	peer_send(peer, "in", 2);
 	rx_post(1);
 	CHECK(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
 	    "console: port 1's PORT_OPEN 0 leaves the bus's gate open");
 	CHECK(!WEDGED, "console: the bus and the console share a device");
+	dev_stop();
+}
+
+/*
+ * What one console notify may cost is bounded by the device, not by
+ * the guest: a page of bytes framed, however long its descriptors and
+ * however many chains it posts, and bytes the log filters out (NULs)
+ * count the same.
+ */
+static void
+test_console_bounds(void)
+{
+	struct timespec	t0, t1;
+	uint16_t	i;
+	long		ms;
+
+	CHECK(vcon_start(&vm, -1) == 0, "console bounds: a VM with no bus");
+	cons_init();
+	vmm_halt = 0;
+	memset(gpa(RAM_SIZE / 2), 0, RAM_SIZE / 2);
+	desc_set(CONS_TXQ, 0, RAM_SIZE / 2, RAM_SIZE / 2, 0, 0);
+	cons_total = 0;
+	cons_calls = 0;
+	avail_push(CONS_TXQ, 0);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(used_idx(CONS_TXQ) == 1 && cons_calls == 1 &&
+	    cons_total == VCON_CONS_MAX && !WEDGED,
+	    "console bounds: half of RAM of NULs in one descriptor: taken "
+	    "whole, a page of it written");
+
+	/* Every slot of the ring the same chain of QNUM such descriptors. */
+	cons_init();
+	vmm_halt = 0;
+	for (i = 0; i < QNUM; i++)
+		desc_set(CONS_TXQ, i, RAM_SIZE / 2, RAM_SIZE / 2,
+		    i + 1 < QNUM ? DESC_F_NEXT : 0, (uint16_t)(i + 1));
+	cons_total = 0;
+	cons_calls = 0;
+	for (i = 0; i < QNUM; i++)
+		avail_push(CONS_TXQ, 0);
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 +
+	    (t1.tv_nsec - t0.tv_nsec) / 1000000;
+	CHECK(used_idx(CONS_TXQ) == QNUM && cons_calls == 1 &&
+	    cons_total == VCON_CONS_MAX && !WEDGED && ms < 1000,
+	    "console bounds: a full ring of the longest chains is one notify, "
+	    "a page written, under a second");
+	CHECK(vmm_halt == 0, "console bounds: nothing halted");
+	dev_stop();
+}
+
+/* The vcpu's console notify, on a thread of its own. */
+static void *
+cons_kick(void *arg)
+{
+	(void)arg;
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	return (NULL);
+}
+
+/*
+ * A stdout that stalls stalls the vcpu that wrote to the console, as
+ * the UART's would, and nothing else: the bus still moves both ways
+ * and the peer's hang-up still ends the guest.  The chain is back
+ * before its bytes are written; they are written once stdout moves.
+ */
+static void
+test_console_stall(void)
+{
+	pthread_t	t;
+	char		buf[8];
+	int		peer;
+
+	peer = session_open();
+	if (pipe(cons_stall) != 0)
+		err(1, "pipe");
+	cons_len = 0;
+	memcpy(gpa(CONS_BUF), "stall\n", 6);
+	desc_set(CONS_TXQ, 0, CONS_BUF, 6, 0, 0);
+	avail_push(CONS_TXQ, 0);
+	if (pthread_create(&t, NULL, cons_kick, NULL) != 0)
+		errx(1, "pthread_create");
+	CHECK(wait_used(CONS_TXQ, 1) && cons_len == 0,
+	    "console stalled: the chain is back, its bytes not yet written");
+	peer_send(peer, "in", 2);
+	rx_post(1);
+	CHECK(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
+	    "console stalled: the bus still delivers to the guest");
+	tx_one(0, "out");
+	CHECK(peer_recv(peer, buf, 3) && memcmp(buf, "out", 3) == 0,
+	    "console stalled: the bus still delivers to the peer");
+	(void)close(peer);
+	peer_fd = -1;
+	CHECK(wait_halt(VMM_HALT_PEER),
+	    "console stalled: the peer's hang-up still ends the guest");
+	if (write(cons_stall[1], "x", 1) != 1)
+		err(1, "write");
+	(void)pthread_join(t, NULL);
+	(void)close(cons_stall[0]);
+	(void)close(cons_stall[1]);
+	cons_stall[0] = cons_stall[1] = -1;
+	CHECK(cons_len == 6 && memcmp(cons_out, "stall\n", 6) == 0,
+	    "console stalled: its bytes are written once stdout moves");
 	dev_stop();
 }
 
@@ -1616,6 +1737,8 @@ main(void)
 	test_tx_parked();
 	test_unplugged();
 	test_console();
+	test_console_bounds();
+	test_console_stall();
 	test_window();
 	test_live_geometry();
 	test_hostile_geometry();
