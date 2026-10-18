@@ -967,6 +967,7 @@ main(int argc, char **argv)
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
 	devs |= ACPI_DEV_BALLOON;	/* always present */
+	devs |= ACPI_DEV_PCI;		/* bus 0, empty with no function */
 	if (net >= 0 || ctl >= 0)
 		devs |= ACPI_DEV_NET;
 	if (upl >= 0)

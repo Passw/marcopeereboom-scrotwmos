@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and seventy-one over swm-vmm; the qemu boot leg (hello plus
-# the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
-# in where swm-vmm cannot run.
-PLAN=$((78 + (1 - VMM_OK) * 3))
+# verifier) and seventy-four over swm-vmm; the qemu boot leg (hello plus
+# the W^X verdict, two) and the PCI reference boots (two) need qemu;
+# the qemu wire leg (three) only stands in where swm-vmm cannot run.
+PLAN=$((83 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -178,6 +178,48 @@ if [ -n "$QEMU" ]; then
 		grep -a 'W+X' "$WORK/serial.log" | sed 's/^/    /'
 		fail "guest kernel maps writable-executable pages, or DEBUG_WX did not run"
 	fi
+fi
+
+# ── reference: what the guest says of a PCIe bus found through ACPI ──
+# The lines swm-vmm's boot is held to below are the lines Linux prints
+# for a bus another VMM declares.  QEMU's q35, booted above, declares
+# its ECAM by MCFG, as swm-vmm does: the ECAM line for domain 0000 and
+# the PCI0 root bridge.  QEMU's microvm with its PCIe bus and ACPI on,
+# no PCI device, is the machine nearest swm-vmm's (ACPI alone, no
+# port 0xCF8): the root bridge, and a PNP0C02 resource reserving its
+# ECAM.  It names its ECAM by the root bridge's _CBA and gives no MCFG,
+# so its early boot says "No config space access function found",
+# which swm-vmm's MCFG keeps from its guest; no firmware bug either way.
+if [ "$ARCH" != x86_64 ]; then
+	skip_note "the PCI reference boots are x86 only" 2
+elif [ -n "$QEMU" ]; then
+	if grep -qE 'PCI: ECAM \[mem 0x[0-9a-f]+-0x[0-9a-f]+\] \(base 0x[0-9a-f]+\) for domain 0000 \[bus 00-' \
+	    "$WORK/serial.log" && grep -q \
+	    'ACPI: PCI Root Bridge \[PCI0\] (domain 0000' "$WORK/serial.log" &&
+	    ! grep -q '\[Firmware Bug\]' "$WORK/serial.log"; then
+		pass "reference: QEMU's q35 MCFG gives the ECAM and root bridge lines"
+	else
+		grep -a -i 'ecam\|root bridge' "$WORK/serial.log" | sed 's/^/    /'
+		fail "reference: the q35 boot lacks the ECAM or root bridge line"
+	fi
+	_accel="-cpu max"
+	[ -r /dev/kvm ] && [ -w /dev/kvm ] && _accel="-accel kvm -cpu host"
+	# shellcheck disable=SC2086
+	timeout 240 "$QEMU" -M microvm,pcie=on,acpi=on $_accel -m 512 \
+	    -nographic -no-reboot -kernel "$OUT/$BLOB" \
+	    -append "console=ttyS0" < /dev/null > "$WORK/microvm.log" 2>&1 || true
+	if grep -q 'ACPI: PCI Root Bridge \[PCI0\] (domain 0000' \
+	    "$WORK/microvm.log" && grep -qE \
+	    'acpi PNP0C02:[0-9a-f]+: Reserved \[mem 0x[0-9a-f]+-0x[0-9a-f]+\]' \
+	    "$WORK/microvm.log" &&
+	    ! grep -q '\[Firmware Bug\]' "$WORK/microvm.log"; then
+		pass "reference: QEMU's microvm PCIe bus gives the root bridge and PNP0C02 lines"
+	else
+		grep -a -i 'pci\|ecam\|PNP0C02' "$WORK/microvm.log" | sed 's/^/    /'
+		fail "reference: the microvm boot lacks the root bridge or PNP0C02 line"
+	fi
+else
+	skip_note "the PCI reference boots: no qemu" 2
 fi
 
 # ── negative: bit-flipped blob is refused ───────────────────────────
@@ -279,7 +321,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 66
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 69
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -317,6 +359,37 @@ else
 		fail "the guest kernel reports a firmware bug: our tables or CPUID lie"
 	else
 		pass "swm-vmm boot: the guest kernel reports no firmware bug"
+	fi
+	# The PCI bus (doc/design-vm-pci.md): the guest finds the root
+	# bridge and bus 0's ECAM from the ACPI tables alone, the PNP0C02
+	# resource reserves that ECAM, no PCI error is said, and with no
+	# function registered the bus is empty: Linux names each function
+	# it finds as "pci 0000:bb:dd.f: [vendor:device]", and none shows.
+	# The lines are those the QEMU reference boots above show for their
+	# own PCIe buses.
+	if grep -q 'ACPI: PCI Root Bridge \[PCI0\] (domain 0000 \[bus 00\])' \
+	    "$WORK/vmm.out" && grep -qF \
+	    'ECAM [mem 0xe0000000-0xe00fffff] (base 0xe0000000) for domain 0000 [bus 00-00]' \
+	    "$WORK/vmm.out"; then
+		pass "swm-vmm boot: the guest finds the PCI0 root bridge and bus 0's ECAM"
+	else
+		grep -a -i 'pci\|ecam\|mmconfig' "$WORK/vmm.out" | sed 's/^/    /'
+		fail "swm-vmm boot: no PCI0 root bridge, or no ECAM for bus 0"
+	fi
+	if grep -qE 'acpi PNP0C02:[0-9a-f]+: Reserved \[mem 0xe0000000-0xe00fffff\]' \
+	    "$WORK/vmm.out"; then
+		pass "swm-vmm boot: the PNP0C02 resource reserves the ECAM"
+	else
+		grep -a 'PNP0C02' "$WORK/vmm.out" | sed 's/^/    /'
+		fail "swm-vmm boot: the ECAM is not reserved by a motherboard resource"
+	fi
+	if grep -qE 'No config space access function found|does not support PCI|not using ECAM|\[Firmware Bug\]|pci 0000:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: \[' \
+	    "$WORK/vmm.out"; then
+		grep -aE 'No config space|support PCI|ECAM|Firmware Bug|pci 0000:' \
+		    "$WORK/vmm.out" | sed 's/^/    /'
+		fail "swm-vmm boot: a PCI error line, or a function on a bus that has none"
+	else
+		pass "swm-vmm boot: no PCI error line, and bus 0 holds no function"
 	fi
 	# The VMM's record of what it loaded: the blob's exact length and
 	# its sha256, on the VMM's own stream.  That digest must be the

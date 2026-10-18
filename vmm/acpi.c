@@ -29,6 +29,15 @@
  * serial port as PNP0501 — without that the 8250 driver has no line
  * for ttyS0, polls, and the guest's own console writes stall.
  *
+ * The PCI bus (doc/design-vm-pci.md) is declared here and nowhere
+ * else: an MCFG (PCI Firmware Specification 3.3, 4.1.2) naming bus
+ * 0's ECAM, a PCIe root bridge PCI0 whose _CRS names bus 0 and the
+ * windows BARs go in (the 64-bit one when the guest's address width
+ * leaves room for it), and a PNP0C02 motherboard resource reserving
+ * the ECAM, as that spec asks.  No _OSC, so the guest keeps PCIe
+ * hot-plug, AER, PME, LTR and DPC to the firmware, which is to say
+ * off; no _PRT, since no function has an INTx pin.
+ *
  * The one thing the guest may do to the host through these tables
  * is power itself off: _S5_ names the sleep type and the FADT names
  * a sleep-control port the VMM owns, and a write there with SLP_EN
@@ -46,6 +55,7 @@
 #define OFF_RSDP	0x000
 #define OFF_XSDT	0x040
 #define OFF_FADT	0x080
+#define OFF_MCFG	0x1a0	/* past the FADT's 276 bytes */
 #define OFF_MADT	0x200
 #define OFF_DSDT	0x480	/* past a MADT of VMM_NVCPU_MAX LAPICs */
 #define BLOCK_MAX	0x1000
@@ -64,6 +74,8 @@ _Static_assert(VGPU_MMIO_BASE + VGPU_MMIO_SIZE <= 0x100000000ULL,
     "the GPU window must fit a Memory32Fixed descriptor");
 _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the balloon window");
+_Static_assert(PCI_ECAM_BASE + PCI_ECAM_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the ECAM");
 
 /* Table header (5.2.6): signature, length, revision, checksum, ids. */
 #define HDR_LEN		36
@@ -120,6 +132,24 @@ _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
 #define LAPIC_ENABLED	1
 #define MADT_LEN(n)	(HDR_LEN + 8 + (n) * MADT_LAPIC_LEN + MADT_IOAPIC_LEN)
 
+/*
+ * MCFG (PCI Firmware 3.3, 4.1.2): the header, 8 reserved bytes, then
+ * one entry: the ECAM's base, the segment, the first and last bus.
+ */
+#define MCFG_REV	1
+#define MCFG_ENTRY	44
+#define MCFG_LEN	(MCFG_ENTRY + 16)
+
+/* The XSDT names the FADT, the MADT and, with the bus, the MCFG. */
+#define XSDT_MAX	3
+
+_Static_assert(OFF_XSDT + HDR_LEN + XSDT_MAX * 8 <= OFF_FADT,
+    "an XSDT of three entries runs into the FADT");
+_Static_assert(OFF_FADT + FADT_LEN <= OFF_MCFG,
+    "the FADT runs into the MCFG");
+_Static_assert(OFF_MCFG + MCFG_LEN <= OFF_MADT,
+    "the MCFG runs into the MADT");
+
 /* AML opcodes and prefixes (20.2.2 names, 20.2.3 data, 20.2.5 terms). */
 #define AML_SCOPE	0x10
 #define AML_NAME	0x08
@@ -136,17 +166,34 @@ _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
 /*
  * Resource descriptors: 6.4.2.1 IRQ and 6.4.2.5 I/O port, the small
  * ones, for the serial port; 6.4.3.4 Memory32Fixed and 6.4.3.6
- * Extended Interrupt, the large ones, for the virtio windows.
+ * Extended Interrupt, the large ones, for the virtio windows and the
+ * ECAM; 6.4.3.5 the Word, DWord and QWord address spaces, for the
+ * root bridge's bus range and windows.
  */
 #define RES_IRQ		0x22	/* two bytes of mask: edge, high */
 #define RES_IO		0x47	/* decode, min, max, align, length */
 #define RES_MEM32FIXED	0x86
+#define RES_DWORD	0x87
+#define RES_WORD	0x88
 #define RES_EXTIRQ	0x89
+#define RES_QWORD	0x8a
 #define RES_END		0x79
 #define EXTIRQ_CONSUMER	0x01	/* level, high, exclusive: the rest 0 */
+#define MEM32FIXED_LEN	12
+#define ADDR_MEM	0	/* resource types */
+#define ADDR_BUS	2
+#define ADDR_PRODUCER	0x0c	/* min and max fixed, positive, passed on */
+#define ADDR_MEM_RW	0x01	/* type flags: read-write, */
+#define ADDR_MEM_PREF	0x06	/* prefetchable */
+#define ADDR_LEN(w)	(6 + 5 * (w))	/* tag to flags 6, then 5 of w */
 
 /* COM1 as the kernel's 8250 driver expects to be told about it. */
 #define PNP0501		0x0105d041U	/* EISA id "PNP0501" */
+
+/* The root bridge, PCIe and PCI, and the motherboard resource. */
+#define PNP0A08		0x080ad041U	/* EISA id "PNP0A08" */
+#define PNP0A03		0x030ad041U	/* EISA id "PNP0A03" */
+#define PNP0C02		0x020cd041U	/* EISA id "PNP0C02" */
 #define COM1_PORT	0x3f8
 #define COM1_PORTS	8
 #define COM1_IRQ	4
@@ -338,6 +385,46 @@ name_crs(struct aml *a, const uint8_t *res, uint8_t len)
 	close_pkg(a, pkg);
 }
 
+/* Memory32Fixed: tag, length 9, read-write, base, size. */
+static void
+mem32fixed(uint8_t *res, uint32_t base, uint32_t size)
+{
+	res[0] = RES_MEM32FIXED;
+	res[1] = 9;
+	res[2] = 0;
+	res[3] = 1;
+	memcpy(res + 4, &base, 4);
+	memcpy(res + 8, &size, 4);
+}
+
+/*
+ * A Word, DWord or QWord address space, w bytes a field: tag, length,
+ * the type and its flags, then granularity, min, max, translation and
+ * length.  A range the bridge passes on, min and max fixed, granularity
+ * and translation 0.  Returns the bytes written, ADDR_LEN(w).
+ */
+static size_t
+addr_space(uint8_t *res, uint8_t tag, size_t w, uint8_t type,
+    uint8_t flags, uint64_t base, uint64_t size)
+{
+	uint64_t	f[5];
+	size_t		i;
+
+	res[0] = tag;
+	wr16(res, 1, (uint16_t)(ADDR_LEN(w) - 3));
+	res[3] = type;
+	res[4] = ADDR_PRODUCER;
+	res[5] = flags;
+	f[0] = 0;
+	f[1] = base;
+	f[2] = base + size - 1;
+	f[3] = 0;
+	f[4] = size;
+	for (i = 0; i < 5; i++)
+		memcpy(res + 6 + i * w, &f[i], w);	/* the low w bytes */
+	return (ADDR_LEN(w));
+}
+
 /*
  * One virtio-mmio device: Device(VRnn) { Name(_HID, "LNRO0005")
  * Name(_UID, n) Name(_CRS, ResourceTemplate() { Memory32Fixed(RW,
@@ -347,7 +434,7 @@ name_crs(struct aml *a, const uint8_t *res, uint8_t len)
 static void
 device(struct aml *a, uint8_t uid, uint32_t base, uint32_t size, uint32_t irq)
 {
-	uint8_t	res[12 + 9 + 2], seg[4];
+	uint8_t	res[MEM32FIXED_LEN + 9 + 2], seg[4];
 	size_t	pkg;
 
 	put(a, AML_EXT);
@@ -361,13 +448,7 @@ device(struct aml *a, uint8_t uid, uint32_t base, uint32_t size, uint32_t irq)
 	name_string(a, "_HID", "LNRO0005");
 	name_byte(a, "_UID", uid);
 
-	/* Memory32Fixed: tag, length 9, read-write, base, size. */
-	res[0] = RES_MEM32FIXED;
-	res[1] = 9;
-	res[2] = 0;
-	res[3] = 1;
-	memcpy(res + 4, &base, 4);
-	memcpy(res + 8, &size, 4);
+	mem32fixed(res, base, size);
 	/* Extended interrupt: tag, length 6, flags, one line, the line. */
 	res[12] = RES_EXTIRQ;
 	res[13] = 6;
@@ -438,9 +519,76 @@ s5(struct aml *a)
 	close_pkg(a, pkg);
 }
 
-/* The DSDT body: \_S5_, then Scope(\_SB) { COM1, the devices }. */
+/*
+ * The root bridge: Device(PCI0) { Name(_HID, EisaId("PNP0A08"))
+ * Name(_CID, EisaId("PNP0A03")) Name(_UID, 0) Name(_SEG, 0)
+ * Name(_BBN, 0) Name(_CRS, ResourceTemplate() { WordBusNumber(bus 0
+ * to 0) DWordMemory(the 32-bit window, non-cacheable)
+ * QWordMemory(the 64-bit window, prefetchable) }) }, each range one
+ * the bridge produces.  No 64-bit window when mem64_end is 0.  No
+ * I/O range: no function has a port BAR.
+ */
+static void
+pci0(struct aml *a, uint64_t mem64_end)
+{
+	uint8_t	res[ADDR_LEN(2) + ADDR_LEN(4) + ADDR_LEN(8) + 2];
+	size_t	pkg, n;
+
+	_Static_assert(sizeof(res) <= UINT8_MAX,
+	    "the bridge's _CRS outgrows its length byte");
+
+	put(a, AML_EXT);
+	put(a, AML_DEVICE);
+	pkg = open_pkg(a);
+	put_bytes(a, "PCI0", 4);
+	name_dword(a, "_HID", PNP0A08);
+	name_dword(a, "_CID", PNP0A03);
+	name_byte(a, "_UID", 0);
+	name_byte(a, "_SEG", 0);
+	name_byte(a, "_BBN", 0);
+
+	n = addr_space(res, RES_WORD, 2, ADDR_BUS, 0, 0, 1);
+	n += addr_space(res + n, RES_DWORD, 4, ADDR_MEM, ADDR_MEM_RW,
+	    PCI_MEM32_BASE, PCI_MEM32_SIZE);
+	if (mem64_end > PCI_MEM64_BASE)
+		n += addr_space(res + n, RES_QWORD, 8, ADDR_MEM,
+		    ADDR_MEM_RW | ADDR_MEM_PREF, PCI_MEM64_BASE,
+		    mem64_end - PCI_MEM64_BASE);
+	res[n++] = RES_END;
+	res[n++] = 0;
+	name_crs(a, res, (uint8_t)n);
+	close_pkg(a, pkg);
+}
+
+/*
+ * The ECAM as a motherboard resource: Device(MRES) { Name(_HID,
+ * EisaId("PNP0C02")) Name(_CRS, ResourceTemplate() {
+ * Memory32Fixed(RW, the ECAM's base, its size) }) }.
+ */
+static void
+mres(struct aml *a)
+{
+	uint8_t	res[MEM32FIXED_LEN + 2];
+	size_t	pkg;
+
+	put(a, AML_EXT);
+	put(a, AML_DEVICE);
+	pkg = open_pkg(a);
+	put_bytes(a, "MRES", 4);
+	name_dword(a, "_HID", PNP0C02);
+	mem32fixed(res, (uint32_t)PCI_ECAM_BASE, (uint32_t)PCI_ECAM_SIZE);
+	res[MEM32FIXED_LEN] = RES_END;
+	res[MEM32FIXED_LEN + 1] = 0;
+	name_crs(a, res, sizeof(res));
+	close_pkg(a, pkg);
+}
+
+/*
+ * The DSDT body: \_S5_, then Scope(\_SB) { COM1, the devices, and with
+ * the bus PCI0 and MRES }.
+ */
 static size_t
-dsdt_body(uint8_t *p, size_t cap, unsigned devs)
+dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end)
 {
 	struct aml	a;
 	size_t		pkg;
@@ -476,6 +624,10 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs)
 	if (devs & ACPI_DEV_GPU)
 		device(&a, 6, (uint32_t)VGPU_MMIO_BASE,
 		    (uint32_t)VGPU_MMIO_SIZE, VGPU_IRQ);
+	if (devs & ACPI_DEV_PCI) {
+		pci0(&a, mem64_end);
+		mres(&a);
+	}
 	close_pkg(&a, pkg);
 	/* Past the buffer means the device set outgrew the block. */
 	if (a.overflow)
@@ -487,11 +639,12 @@ _Static_assert(OFF_MADT + MADT_LEN(VMM_NVCPU_MAX) <= OFF_DSDT,
     "a MADT of every vcpu runs into the DSDT");
 
 size_t
-acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu)
+acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu,
+    uint64_t mem64_end)
 {
 	uint8_t	*t, *e;
 	size_t	 aml, dsdt_len;
-	int	 i;
+	int	 i, nx;
 
 	if (len < BLOCK_MAX || nvcpu < 1 || nvcpu > VMM_NVCPU_MAX)
 		return (0);
@@ -499,7 +652,8 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu)
 
 	/* DSDT first: its length feeds nothing, but its address does. */
 	t = buf + OFF_DSDT;
-	aml = dsdt_body(t + HDR_LEN, BLOCK_MAX - OFF_DSDT - HDR_LEN, devs);
+	aml = dsdt_body(t + HDR_LEN, BLOCK_MAX - OFF_DSDT - HDR_LEN, devs,
+	    mem64_end);
 	if (aml == 0)
 		return (0);
 	dsdt_len = HDR_LEN + aml;
@@ -549,12 +703,30 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu)
 	wr32(e, 8, 0);				/* GSI base */
 	checksum(t, MADT_LEN(nvcpu), HDR_CHECKSUM);
 
-	/* XSDT: the FADT and the MADT. */
+	/*
+	 * MCFG, with the bus: bus 0's ECAM, segment 0, buses 0 to 0.  The
+	 * rest of the room is declared to no one.
+	 */
+	nx = 2;
+	if (devs & ACPI_DEV_PCI) {
+		t = buf + OFF_MCFG;
+		header(t, "MCFG", MCFG_LEN, MCFG_REV);
+		wr64(t, MCFG_ENTRY, PCI_ECAM_BASE);
+		wr16(t, MCFG_ENTRY + 8, 0);		/* segment */
+		wr8(t, MCFG_ENTRY + 10, 0);		/* first bus */
+		wr8(t, MCFG_ENTRY + 11, 0);		/* last bus */
+		checksum(t, MCFG_LEN, HDR_CHECKSUM);
+		nx = 3;
+	}
+
+	/* XSDT: the FADT, the MADT and the MCFG. */
 	t = buf + OFF_XSDT;
-	header(t, "XSDT", HDR_LEN + 16, 1);
+	header(t, "XSDT", (uint32_t)(HDR_LEN + nx * 8), 1);
 	wr64(t, HDR_LEN, base + OFF_FADT);
 	wr64(t, HDR_LEN + 8, base + OFF_MADT);
-	checksum(t, HDR_LEN + 16, HDR_CHECKSUM);
+	if (nx == 3)
+		wr64(t, HDR_LEN + 16, base + OFF_MCFG);
+	checksum(t, HDR_LEN + nx * 8, HDR_CHECKSUM);
 
 	/* RSDP, revision 2: the XSDT, two checksums. */
 	t = buf + OFF_RSDP;

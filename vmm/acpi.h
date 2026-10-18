@@ -22,8 +22,9 @@
  * memory range and its level-triggered line, the serial port as
  * PNP0501 with IRQ 4 (without it the 8250 driver has no line for
  * ttyS0 and the guest's own console writes stall), and _S5_ with the
- * sleep registers that let the guest power itself off.  Host-authored,
- * read by the guest, no guest input.
+ * sleep registers that let the guest power itself off; with the PCI
+ * bus, an MCFG naming the ECAM and a PCIe root bridge with its windows.
+ * Host-authored, read by the guest, no guest input.
  */
 
 #ifndef _ACPI_H_
@@ -40,6 +41,7 @@
 #define ACPI_DEV_NET		16
 #define ACPI_DEV_UPLINK		32	/* the net VM's second net device */
 #define ACPI_DEV_GPU		64	/* the GPU device (-G) */
+#define ACPI_DEV_PCI		128	/* the PCI bus: MCFG, PCI0, MRES */
 
 /*
  * The sleep control and status registers the FADT names: one byte
@@ -60,11 +62,13 @@
 
 /*
  * Write the tables into buf, which the guest will see at physical
- * address base (the pointers inside are absolute).  Returns the bytes
- * used, 0 when len is under the 4K block the tables are laid out in.
+ * address base (the pointers inside are absolute).  mem64_end is the
+ * 64-bit PCI window's end (pci_mem64_end), 0 for no such window.
+ * Returns the bytes used, 0 when len is under the 4K block the tables
+ * are laid out in.
  */
 size_t	acpi_build(uint8_t *buf, size_t len, uint64_t base,
-	    unsigned devs, int nvcpu);
+	    unsigned devs, int nvcpu, uint64_t mem64_end);
 
 
 /*

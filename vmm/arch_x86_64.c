@@ -21,13 +21,14 @@
  * flat segments, paging off, and %esi pointing at boot_params — the
  * kvmtool/firecracker path.  No real-mode setup code ever runs, so
  * the guest never owns a boot chain.  Devices: in-kernel irqchip, an
- * 8250 transmit path on COM1 for the console, all-ones PCI config
- * reads so probing finds an empty bus, the virtio-mmio console window
- * (virtio_console.c) when a wire is attached and the disk
- * (virtio_blk.c) when one is, and the sleep-control port a guest
- * powers itself off through.  The guest learns of COM1, the windows
- * and the port from the ACPI tables (acpi.c) that arch_load_kernel
- * writes under 1M.
+ * 8250 transmit path on COM1 for the console, all-ones reads from
+ * port 0xCF8 so the guest never reaches PCI config space by ports and
+ * from the ECAM the ACPI tables declare so it finds bus 0 empty, the
+ * virtio-mmio console window (virtio_console.c) when a wire is
+ * attached and the disk (virtio_blk.c) when one is, and the
+ * sleep-control port a guest powers itself off through.  The guest
+ * learns of COM1, the windows and the port from the ACPI tables
+ * (acpi.c) that arch_load_kernel writes under 1M.
  */
 
 #include "vmm/vmm.h"
@@ -140,6 +141,64 @@ quirks_off(struct vm *vm)
 	return (0);
 }
 
+/* Room for the host's leaves and the six topology subleaves added. */
+#define CPUID_ROOM	134
+
+/*
+ * KVM's supported cpuid, with room for cpuid_vcpu's subleaves; NULL
+ * with the reason said.
+ */
+static struct kvm_cpuid2 *
+supported_cpuid(struct vm *vm)
+{
+	struct kvm_cpuid2	*c;
+
+	c = calloc(1, sizeof(*c) + CPUID_ROOM *
+	    sizeof(struct kvm_cpuid_entry2));
+	if (c == NULL) {
+		warn("calloc cpuid");
+		return (NULL);
+	}
+	c->nent = CPUID_ROOM - 6;
+	if (ioctl(vm->kvm_fd, KVM_GET_SUPPORTED_CPUID, c) != 0) {
+		warn("KVM_GET_SUPPORTED_CPUID");
+		free(c);
+		return (NULL);
+	}
+	return (c);
+}
+
+/*
+ * The 64-bit PCI window's end, cut at the address width KVM's leaf
+ * 0x80000008 gives the guest (pci_mem64_end); not /proc/cpuinfo's,
+ * which memory encryption may have cut on the host.  A width that cuts
+ * the window short is said once, and one that leaves nothing above
+ * PCI_MEM64_BASE, which gives the VM no 64-bit window, likewise.
+ */
+static int
+mem64_window(struct vm *vm)
+{
+	struct kvm_cpuid2	*c;
+	uint32_t		 eax = 0, i;
+
+	if ((c = supported_cpuid(vm)) == NULL)
+		return (-1);
+	for (i = 0; i < c->nent; i++)
+		if (c->entries[i].function == 0x80000008)
+			eax = c->entries[i].eax;
+	free(c);
+	vm->mem64_end = pci_mem64_end(eax);
+	if (vm->mem64_end == 0)
+		warnx("vm: the guest's address width (cpuid 0x80000008 eax "
+		    "0x%x) leaves no room above %llu GiB: no 64-bit PCI "
+		    "window", eax, (unsigned long long)(PCI_MEM64_BASE >> 30));
+	else if (vm->mem64_end < PCI_MEM64_END)
+		warnx("vm: the guest's address width (cpuid 0x80000008 eax "
+		    "0x%x) cuts the 64-bit PCI window to end at %llu GiB",
+		    eax, (unsigned long long)(vm->mem64_end >> 30));
+	return (0);
+}
+
 int
 arch_vm_init(struct vm *vm)
 {
@@ -157,6 +216,8 @@ arch_vm_init(struct vm *vm)
 		warn("KVM_CREATE_IRQCHIP");
 		return (-1);
 	}
+	if (mem64_window(vm) != 0)
+		return (-1);
 	return (vm->gfx ? quirks_off(vm) : 0);
 }
 
@@ -300,6 +361,15 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 	if (gpa + rd_len - 1 > rd32(img, SH_INITRD_MAX))
 		return (0);
 	return (gpa);
+}
+
+/* The zero page's e820 entry i: address, size, type, 20 bytes. */
+static void
+e820(uint8_t *bp, int i, uint64_t addr, uint64_t size, uint32_t type)
+{
+	wr64(bp, BP_E820_TABLE + i * 20, addr);
+	wr64(bp, BP_E820_TABLE + i * 20 + 8, size);
+	wr32(bp, BP_E820_TABLE + i * 20 + 16, type);
 }
 
 int
@@ -481,7 +551,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	 * BIOS area is needed, and e820 says the block is ACPI data.
 	 */
 	if (acpi_build(vm->ram + ACPI_GPA, ACPI_SIZE, ACPI_GPA, devs,
-	    vm->nvcpu) == 0) {
+	    vm->nvcpu, vm->mem64_end) == 0) {
 		warnx("acpi tables do not fit");
 		free(img);
 		return (-1);
@@ -489,8 +559,9 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	wr64(bp, BP_ACPI_RSDP, ACPI_GPA);
 
 	/*
-	 * e820: low RAM below EBDA, the ACPI block in the hole under
-	 * 1M, everything above 1M, then the pixel window declared
+	 * e820, in address order: low RAM below EBDA, the ACPI block in
+	 * the hole under 1M, everything above 1M, then, with the PCI bus,
+	 * the ECAM the MCFG declares, and the pixel window, both declared
 	 * reserved.
 	 *
 	 * The window would be a hole in the map otherwise, and a hole
@@ -498,24 +569,19 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	 * reserved says it: this is memory, it is not yours, do not
 	 * allocate it and do not assume nothing is there.  It also
 	 * gives the guest a name for the region it was handed on the
-	 * command line, so the two agree.
+	 * command line, so the two agree.  The ECAM's entry says the
+	 * same of config space; the BAR windows have none, since Linux
+	 * places no BAR over an e820 range of any type.
 	 */
-	wr64(bp, BP_E820_TABLE + 0, 0);
-	wr64(bp, BP_E820_TABLE + 8, 0x9fc00);
-	wr32(bp, BP_E820_TABLE + 16, E820_USABLE);
-	wr64(bp, BP_E820_TABLE + 20, ACPI_GPA);
-	wr64(bp, BP_E820_TABLE + 28, ACPI_SIZE);
-	wr32(bp, BP_E820_TABLE + 36, E820_ACPI);
-	wr64(bp, BP_E820_TABLE + 40, KERNEL_GPA);
-	wr64(bp, BP_E820_TABLE + 48, vm->ram_size - KERNEL_GPA);
-	wr32(bp, BP_E820_TABLE + 56, E820_USABLE);
-	if (vm->fb != MAP_FAILED) {
-		wr64(bp, BP_E820_TABLE + 60, VMM_FB_BASE);
-		wr64(bp, BP_E820_TABLE + 68, vm->fb_size);
-		wr32(bp, BP_E820_TABLE + 76, E820_RESERVED);
-		wr8(bp, BP_E820_ENTRIES, 4);
-	} else
-		wr8(bp, BP_E820_ENTRIES, 3);
+	n = 0;
+	e820(bp, n++, 0, 0x9fc00, E820_USABLE);
+	e820(bp, n++, ACPI_GPA, ACPI_SIZE, E820_ACPI);
+	e820(bp, n++, KERNEL_GPA, vm->ram_size - KERNEL_GPA, E820_USABLE);
+	if (devs & ACPI_DEV_PCI)
+		e820(bp, n++, PCI_ECAM_BASE, PCI_ECAM_SIZE, E820_RESERVED);
+	if (vm->fb != MAP_FAILED)
+		e820(bp, n++, VMM_FB_BASE, vm->fb_size, E820_RESERVED);
+	wr8(bp, BP_E820_ENTRIES, (uint8_t)n);
 
 	free(img);
 	return (0);
@@ -618,28 +684,14 @@ cpuid_vcpu(struct kvm_cpuid2 *c, uint32_t room, int id, int n)
 	}
 }
 
-/* Room for the host's leaves and the six topology subleaves added. */
-#define CPUID_ROOM	134
-
 static int
 setup_cpuid(struct vcpu *v)
 {
 	struct kvm_cpuid2	*c;
-	size_t			 sz;
 	int			 rv;
 
-	sz = sizeof(*c) + CPUID_ROOM * sizeof(struct kvm_cpuid_entry2);
-	c = calloc(1, sz);
-	if (c == NULL) {
-		warn("calloc cpuid");
+	if ((c = supported_cpuid(v->vm)) == NULL)
 		return (-1);
-	}
-	c->nent = CPUID_ROOM - 6;
-	if (ioctl(v->vm->kvm_fd, KVM_GET_SUPPORTED_CPUID, c) != 0) {
-		warn("KVM_GET_SUPPORTED_CPUID");
-		free(c);
-		return (-1);
-	}
 	cpuid_vcpu(c, CPUID_ROOM, v->id, v->vm->nvcpu);
 	rv = ioctl(v->fd, KVM_SET_CPUID2, c);
 	free(c);
@@ -887,7 +939,10 @@ arch_handle_exit(struct vcpu *v)
 		if (vgpu_mmio(vm, run->mmio.phys_addr, run->mmio.len,
 		    run->mmio.data, run->mmio.is_write))
 			return (0);
-		/* Reads see all-ones, writes vanish. */
+		/*
+		 * Reads see all-ones, writes vanish: the ECAM too, so
+		 * every slot of bus 0 reads as no function there.
+		 */
 		if (!run->mmio.is_write)
 			memset(run->mmio.data, 0xff, run->mmio.len);
 		return (0);

@@ -24,7 +24,10 @@
  * there, the sleep registers a guest powers itself off through, the
  * vcpus (one, eight, the most) and the IOAPIC, and the DSDT's AML
  * compared byte for byte against an encoding worked out by hand from
- * the grammar, for none, one and two devices.
+ * the grammar, for none, one and two devices; and the PCI bus: the
+ * MCFG the XSDT names third, the root bridge PCI0 with and without its
+ * 64-bit window, the PNP0C02 resource for the ECAM, no _PRT and no
+ * _OSC, every table in the block with every device and every vcpu.
  */
 
 #include "vmm/acpi.h"
@@ -213,6 +216,88 @@ static const uint8_t net_dev[] = {
 	0x79, 0x00,
 };
 
+/*
+ * Device(PCI0) { Name(_HID, EisaId("PNP0A08")) Name(_CID,
+ *   EisaId("PNP0A03")) Name(_UID, 0) Name(_SEG, 0) Name(_BBN, 0)
+ *   Name(_CRS, ResourceTemplate() {
+ *   WordBusNumber(ResourceProducer, MinFixed, MaxFixed, PosDecode,
+ *   0, 0, 0, 0, 1)
+ *   DWordMemory(ResourceProducer, PosDecode, MinFixed, MaxFixed,
+ *   NonCacheable, ReadWrite, 0, 0xe1000000, 0xfebfffff, 0, 0x1dc00000)
+ *   QWordMemory(ResourceProducer, PosDecode, MinFixed, MaxFixed,
+ *   Prefetchable, ReadWrite, 0, 64 GiB, 512 GiB - 1, 0, 448 GiB) }) }
+ * PkgLength 147 (2 + 4 + 141), encoded 0x43 0x09; the buffer's 94
+ * (2 + BufferSize 90 + 2), 0x4e 0x05.
+ */
+static const uint8_t pci0_dev[] = {
+	0x5b, 0x82, 0x43, 0x09, 'P', 'C', 'I', '0',
+	0x08, '_', 'H', 'I', 'D', 0x0c, 0x41, 0xd0, 0x0a, 0x08,
+	0x08, '_', 'C', 'I', 'D', 0x0c, 0x41, 0xd0, 0x0a, 0x03,
+	0x08, '_', 'U', 'I', 'D', 0x0a, 0x00,
+	0x08, '_', 'S', 'E', 'G', 0x0a, 0x00,
+	0x08, '_', 'B', 'B', 'N', 0x0a, 0x00,
+	0x08, '_', 'C', 'R', 'S', 0x11, 0x4e, 0x05, 0x0a, 0x5a,
+	0x88, 0x0d, 0x00, 0x02, 0x0c, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+	0x87, 0x17, 0x00, 0x00, 0x0c, 0x01,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe1,
+	0xff, 0xff, 0xbf, 0xfe, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xc0, 0x1d,
+	0x8a, 0x2b, 0x00, 0x00, 0x0c, 0x07,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xff, 0xff, 0x7f, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00,
+	0x79, 0x00,
+};
+
+/*
+ * The same with no 64-bit window, a guest width of 36 bits: PkgLength
+ * 100, 0x44 0x06; the buffer's 47 (1 + 2 + BufferSize 44), one byte.
+ */
+static const uint8_t pci0_dev32[] = {
+	0x5b, 0x82, 0x44, 0x06, 'P', 'C', 'I', '0',
+	0x08, '_', 'H', 'I', 'D', 0x0c, 0x41, 0xd0, 0x0a, 0x08,
+	0x08, '_', 'C', 'I', 'D', 0x0c, 0x41, 0xd0, 0x0a, 0x03,
+	0x08, '_', 'U', 'I', 'D', 0x0a, 0x00,
+	0x08, '_', 'S', 'E', 'G', 0x0a, 0x00,
+	0x08, '_', 'B', 'B', 'N', 0x0a, 0x00,
+	0x08, '_', 'C', 'R', 'S', 0x11, 0x2f, 0x0a, 0x2c,
+	0x88, 0x0d, 0x00, 0x02, 0x0c, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+	0x87, 0x17, 0x00, 0x00, 0x0c, 0x01,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe1,
+	0xff, 0xff, 0xbf, 0xfe, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xc0, 0x1d,
+	0x79, 0x00,
+};
+
+/*
+ * Device(MRES) { Name(_HID, EisaId("PNP0C02")) Name(_CRS,
+ *   ResourceTemplate() { Memory32Fixed(ReadWrite, 0xe0000000,
+ *   0x100000) }) }: PkgLength 38 (1 + 4 + 33).
+ */
+static const uint8_t mres_dev[] = {
+	0x5b, 0x82, 0x26, 'M', 'R', 'E', 'S',
+	0x08, '_', 'H', 'I', 'D', 0x0c, 0x41, 0xd0, 0x0c, 0x02,
+	0x08, '_', 'C', 'R', 'S', 0x11, 0x11, 0x0a, 0x0e,
+	0x86, 0x09, 0x00, 0x01, 0x00, 0x00, 0x00, 0xe0, 0x00, 0x00, 0x10, 0x00,
+	0x79, 0x00,
+};
+
+/* Where the bytes first are in the AML, or NULL. */
+static const uint8_t *
+find(const uint8_t *aml, size_t len, const void *b, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; i + n <= len; i++)
+		if (memcmp(aml + i, b, n) == 0)
+			return (aml + i);
+	return (NULL);
+}
+
 /* A generic address: byte-wide, in I/O port space, at the port. */
 static int
 gas_is_port(const uint8_t *fadt, size_t off, uint16_t port)
@@ -230,10 +315,11 @@ main(void)
 
 	fprintf(stderr, "--- test_acpi ---\n");
 
-	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1) == 0,
+	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1, 0) == 0,
 	    "a block under the 4K the tables are laid out in is refused");
 
-	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK, 1);
+	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK, 1,
+	    0);
 	CHECK(used > 0 && used <= LEN, "both devices fit in the block");
 
 	rsdp = buf;
@@ -317,7 +403,7 @@ main(void)
 
 	/* CONSOLE, DISK and the share: the third device joins the body. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS, 1);
+	    ACPI_DEV_FS, 1, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "three devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -341,7 +427,7 @@ main(void)
 
 	/* CONSOLE, DISK, the share and the balloon: the fourth device. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS | ACPI_DEV_BALLOON, 1);
+	    ACPI_DEV_FS | ACPI_DEV_BALLOON, 1, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "four devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -366,7 +452,7 @@ main(void)
 
 	/* CONSOLE, DISK, share, balloon and net: the fifth device joins. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET, 1);
+	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET, 1, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "five devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -389,7 +475,7 @@ main(void)
 	    sizeof(net_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: the net device, byte for byte, checksum");
 
-	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK, 1);
+	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK, 1, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "one device: built, the chain lands");
 	if (dsdt == NULL) {
@@ -406,7 +492,7 @@ main(void)
 	    sizeof(disk_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: one device, a two-byte PkgLength of 114, checksum");
 
-	used = acpi_build(buf, LEN, BASE, 0, 1);
+	used = acpi_build(buf, LEN, BASE, 0, 1, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "no device: built, the chain lands");
 	if (dsdt == NULL) {
@@ -435,7 +521,7 @@ main(void)
 		for (k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
 			n = ns[k];
 			used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
-			    ACPI_DEV_DISK, n);
+			    ACPI_DEV_DISK, n, 0);
 			dsdt = chain(buf, &fadt, &madt);
 			ok = used > 0 && dsdt != NULL && madt != NULL &&
 			    memcmp(madt, "APIC", 4) == 0 &&
@@ -456,9 +542,120 @@ main(void)
 			CHECK(ok, "MADT: a LAPIC for each vcpu, then the "
 			    "IOAPIC, the DSDT after it whole");
 		}
-		CHECK(acpi_build(buf, LEN, BASE, 0, 0) == 0 &&
-		    acpi_build(buf, LEN, BASE, 0, VMM_NVCPU_MAX + 1) == 0,
+		CHECK(acpi_build(buf, LEN, BASE, 0, 0, 0) == 0 &&
+		    acpi_build(buf, LEN, BASE, 0, VMM_NVCPU_MAX + 1, 0) == 0,
 		    "MADT: no vcpu, and one past the most, refused");
+	}
+
+	/*
+	 * The PCI bus: the XSDT names a third table, the MCFG, with bus
+	 * 0's ECAM; the DSDT ends its scope with PCI0 and MRES, byte for
+	 * byte; no _PRT, no _OSC.
+	 */
+	{
+		const uint8_t	*mcfg, *pci0;
+
+		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
+		    ACPI_DEV_DISK | ACPI_DEV_PCI, 1, PCI_MEM64_END);
+		xsdt = at(buf, rd64(buf, 24));
+		dsdt = chain(buf, &fadt, &madt);
+		CHECK(used > 0 && xsdt != NULL && dsdt != NULL &&
+		    madt != NULL && rd32(xsdt, 4) == 36 + 24 &&
+		    sums_to_zero(xsdt, rd32(xsdt, 4)),
+		    "PCI: the XSDT names three tables, checksum");
+		if (xsdt == NULL || dsdt == NULL || madt == NULL) {
+			fprintf(stderr, "--- %d/%d passed ---\n",
+			    tests - failures, tests);
+			return (1);
+		}
+		mcfg = at(buf, rd64(xsdt, 52));
+		CHECK(mcfg != NULL && memcmp(mcfg, "MCFG", 4) == 0 &&
+		    rd32(mcfg, 4) == 60 && mcfg[8] == 1 &&
+		    sums_to_zero(mcfg, 60) &&
+		    sums_to_zero(fadt, rd32(fadt, 4)) &&
+		    sums_to_zero(madt, rd32(madt, 4)) &&
+		    sums_to_zero(dsdt, rd32(dsdt, 4)),
+		    "PCI: MCFG in the block, 60 bytes, revision 1; every "
+		    "table's checksum zero");
+		CHECK(mcfg != NULL && rd64(mcfg, 36) == 0 &&
+		    rd64(mcfg, 44) == PCI_ECAM_BASE && rd16(mcfg, 52) == 0 &&
+		    mcfg[54] == 0 && mcfg[55] == 0 && rd32(mcfg, 56) == 0,
+		    "PCI: MCFG's one entry: the ECAM's base, segment 0, buses "
+		    "0 to 0");
+		CHECK(mcfg != NULL && mcfg + 60 <= madt &&
+		    fadt + rd32(fadt, 4) <= mcfg,
+		    "PCI: the MCFG sits between the FADT and the MADT");
+
+		aml = dsdt + 36;
+		aml_len = rd32(dsdt, 4) - 36;
+		/*
+		 * ScopeOp PkgLength 364 = 175 + PCI0 + MRES, 0x4c 0x16;
+		 * PCI0 and MRES after the two devices.
+		 */
+		CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+		    sizeof(console_dev) + sizeof(disk_dev) +
+		    sizeof(pci0_dev) + sizeof(mres_dev) &&
+		    aml[scope] == 0x10 && aml[scope + 1] == 0x4c &&
+		    aml[scope + 2] == 0x16,
+		    "PCI: Scope(\\_SB) with a two-byte PkgLength of 364");
+		pci0 = aml + scope + 8 + sizeof(com1_dev) +
+		    sizeof(console_dev) + sizeof(disk_dev);
+		CHECK(memcmp(pci0, pci0_dev, sizeof(pci0_dev)) == 0,
+		    "PCI: PCI0, PNP0A08 and PNP0A03, _UID _SEG _BBN 0, its "
+		    "_CRS bus 0 and both windows, byte for byte");
+		/*
+		 * The _CRS's descriptors from byte 59: the Word's 16 bytes,
+		 * the DWord's 26 (min at 10, length at 22), the QWord's
+		 * (min at 14, max at 22, length at 38).
+		 */
+		CHECK(rd32(pci0, 59 + 16 + 10) == PCI_MEM32_BASE &&
+		    rd32(pci0, 59 + 16 + 22) == PCI_MEM32_SIZE &&
+		    rd64(pci0, 59 + 42 + 14) == PCI_MEM64_BASE &&
+		    rd64(pci0, 59 + 42 + 22) == PCI_MEM64_END - 1 &&
+		    rd64(pci0, 59 + 42 + 38) == PCI_MEM64_END - PCI_MEM64_BASE,
+		    "PCI: the windows in _CRS are the constants");
+		CHECK(memcmp(pci0 + sizeof(pci0_dev), mres_dev,
+		    sizeof(mres_dev)) == 0,
+		    "PCI: MRES, PNP0C02 reserving the ECAM, byte for byte");
+		CHECK(find(aml, aml_len, "_PRT", 4) == NULL &&
+		    find(aml, aml_len, "_OSC", 4) == NULL,
+		    "PCI: no _PRT, no _OSC");
+
+		/* No 64-bit window: the QWord range is left out. */
+		used = acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1, 0);
+		dsdt = chain(buf, NULL, NULL);
+		CHECK(used > 0 && dsdt != NULL &&
+		    find(dsdt + 36, rd32(dsdt, 4) - 36, pci0_dev32,
+		    sizeof(pci0_dev32)) != NULL &&
+		    sums_to_zero(dsdt, rd32(dsdt, 4)),
+		    "PCI: with no 64-bit window, _CRS names bus 0 and the "
+		    "32-bit window alone");
+
+		/* Without the bus: two tables, no PCI0, no MRES. */
+		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE, 1,
+		    PCI_MEM64_END);
+		xsdt = at(buf, rd64(buf, 24));
+		dsdt = chain(buf, NULL, NULL);
+		CHECK(used > 0 && xsdt != NULL && dsdt != NULL &&
+		    rd32(xsdt, 4) == 36 + 16 &&
+		    find(dsdt, rd32(dsdt, 4), "PCI0", 4) == NULL &&
+		    find(dsdt, rd32(dsdt, 4), "MRES", 4) == NULL,
+		    "PCI: not asked for, no MCFG, no PCI0, no MRES");
+
+		/* Every device, the bus, the most vcpus: in the 4K. */
+		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
+		    ACPI_DEV_DISK | ACPI_DEV_FS | ACPI_DEV_BALLOON |
+		    ACPI_DEV_NET | ACPI_DEV_UPLINK | ACPI_DEV_GPU |
+		    ACPI_DEV_PCI, VMM_NVCPU_MAX, PCI_MEM64_END);
+		dsdt = chain(buf, NULL, &madt);
+		CHECK(used > 0 && used <= LEN && dsdt != NULL &&
+		    madt != NULL && madt + rd32(madt, 4) <= dsdt &&
+		    find(dsdt + 36, rd32(dsdt, 4) - 36, pci0_dev,
+		    sizeof(pci0_dev)) != NULL &&
+		    find(dsdt + 36, rd32(dsdt, 4) - 36, mres_dev,
+		    sizeof(mres_dev)) != NULL &&
+		    sums_to_zero(dsdt, rd32(dsdt, 4)),
+		    "PCI: every device, the bus and 64 vcpus fit the 4K block");
 	}
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);

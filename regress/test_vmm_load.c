@@ -41,7 +41,11 @@
  * the kernel unpacks into — measured from its run address, which for
  * a relocatable kernel is the load address aligned up — and the host
  * kernel's own header shape with a 40M initrd in the production RAM;
- * and a DSDT that declares the devices asked for.
+ * and a DSDT that declares the devices asked for.  The PCI bus: its
+ * ECAM reserved in e820, the map in address order with no overlap and
+ * nothing in a BAR window; the ECAM and the room past it read all ones
+ * through the unclaimed exit path; and the 64-bit window's end for each
+ * address width KVM may give.
  */
 
 #include "vmm/vmm.h"
@@ -691,6 +695,115 @@ main(void)
 	(void)close(fd);
 	(void)close(big);
 	(void)munmap(big_vm.ram, BIG_RAM);
+
+	/*
+	 * The PCI bus: its ECAM reserved in e820, between RAM and the
+	 * pixel window, the map in address order with no two entries
+	 * over each other, and the tables name the root bridge.
+	 */
+	{
+		uint64_t	a, s, end;
+		int		i, ok;
+
+		good(img);
+		vm.fb = vm.ram;		/* a pixel window, for its entry */
+		vm.fb_size = BUS_SHM_REGION_SIZE;
+		vm.mem64_end = PCI_MEM64_END;
+		CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
+		    ACPI_DEV_PCI) == 0 && bp[BP_E820_ENTRIES] == 5 &&
+		    rd64(bp, BP_E820_TABLE + 60) == PCI_ECAM_BASE &&
+		    rd64(bp, BP_E820_TABLE + 68) == PCI_ECAM_SIZE &&
+		    rd32(bp, BP_E820_TABLE + 76) == E820_RESERVED &&
+		    rd64(bp, BP_E820_TABLE + 80) == VMM_FB_BASE &&
+		    rd32(bp, BP_E820_TABLE + 96) == E820_RESERVED,
+		    "load: with the bus, the ECAM is reserved in e820, before "
+		    "the pixel window");
+		ok = bp[BP_E820_ENTRIES] == 5;
+		for (i = 0, end = 0; ok && i < 5; i++) {
+			a = rd64(bp, BP_E820_TABLE + i * 20);
+			s = rd64(bp, BP_E820_TABLE + i * 20 + 8);
+			ok = s != 0 && a >= end;
+			end = a + s;
+		}
+		CHECK(ok, "load: e820 is in address order, no two entries "
+		    "overlapping");
+		for (i = 0, ok = 1; i < 5; i++) {
+			a = rd64(bp, BP_E820_TABLE + i * 20);
+			s = rd64(bp, BP_E820_TABLE + i * 20 + 8);
+			if (a < PCI_MEM32_BASE + PCI_MEM32_SIZE &&
+			    PCI_MEM32_BASE < a + s)
+				ok = 0;
+			if (a < PCI_MEM64_END && PCI_MEM64_BASE < a + s)
+				ok = 0;
+		}
+		CHECK(ok, "load: no e820 entry lies in a BAR window");
+		CHECK(in_tables("PCI0") && in_tables("MRES") &&
+		    in_tables("MCFG"),
+		    "load: asked for the bus, the tables declare it");
+		vm.fb = MAP_FAILED;
+		vm.mem64_end = 0;
+		good(img);
+		CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
+		    ACPI_DEV_PCI) == 0 && bp[BP_E820_ENTRIES] == 4 &&
+		    rd64(bp, BP_E820_TABLE + 60) == PCI_ECAM_BASE,
+		    "load: with the bus and no pixel window, four entries");
+	}
+
+	/*
+	 * The ECAM is served by nothing yet: a read of bus 0's slots and of
+	 * bus 1, the room past the declared ECAM, sees all ones through the
+	 * unclaimed path, and a write there vanishes.
+	 */
+	{
+		static const uint64_t	off[] = { 0, 1ULL << 15,
+			    (31ULL << 15) | 0xffc, PCI_ECAM_SIZE,
+			    PCI_ECAM_ROOM - 4 };
+		static struct kvm_run	run;
+		struct vcpu		v;
+		size_t			k;
+		int			ok = 1;
+
+		memset(&v, 0, sizeof(v));
+		v.vm = &vm;
+		v.run = &run;
+		for (k = 0; k < sizeof(off) / sizeof(off[0]); k++) {
+			memset(&run, 0, sizeof(run));
+			run.exit_reason = KVM_EXIT_MMIO;
+			run.mmio.phys_addr = PCI_ECAM_BASE + off[k];
+			run.mmio.len = 4;
+			run.mmio.is_write = 1;
+			memset(run.mmio.data, 0, 4);
+			ok = ok && arch_handle_exit(&v) == 0;
+			run.mmio.is_write = 0;
+			ok = ok && arch_handle_exit(&v) == 0 &&
+			    rd32(run.mmio.data, 0) == 0xffffffffU;
+		}
+		CHECK(ok, "ECAM: bus 0 and bus 1 read all ones, writes "
+		    "vanish: an empty bus");
+	}
+
+	/*
+	 * The 64-bit window's end from KVM's leaf 0x80000008: the lesser
+	 * of bits 0 to 7 and 16 to 23, bits 0 to 7 alone when 16 to 23
+	 * are 0, cut at 512 GiB; nothing at 64 GiB or less.
+	 */
+	CHECK(pci_mem64_end(36 | 36 << 16) == 0,
+	    "64-bit window: a width of 36 bits leaves none");
+	CHECK(pci_mem64_end(38 | 38 << 16) == 256ULL << 30,
+	    "64-bit window: 38 bits end it at 256 GiB");
+	CHECK(pci_mem64_end(39 | 39 << 16) == PCI_MEM64_END,
+	    "64-bit window: 39 bits end it at 512 GiB");
+	CHECK(pci_mem64_end(46 | 46 << 16) == PCI_MEM64_END,
+	    "64-bit window: 46 bits keep it at 512 GiB");
+	CHECK(pci_mem64_end(38) == 256ULL << 30 &&
+	    pci_mem64_end(36) == 0 && pci_mem64_end(46) == PCI_MEM64_END,
+	    "64-bit window: bits 16 to 23 of 0, bits 0 to 7 alone");
+	CHECK(pci_mem64_end(38 | 48 << 16) == 256ULL << 30 &&
+	    pci_mem64_end(52 | 38 << 16) == 256ULL << 30 &&
+	    pci_mem64_end(52 | 48 << 16) == PCI_MEM64_END,
+	    "64-bit window: bits 16 to 23 of 48, the lesser of the two");
+	CHECK(pci_mem64_end(0) == 0 && pci_mem64_end(255) == PCI_MEM64_END,
+	    "64-bit window: no leaf, none; a width past 63, 512 GiB");
 
 	good(img);
 	CHECK(load(img, IMAGE_SIZE,

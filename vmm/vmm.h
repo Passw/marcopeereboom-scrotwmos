@@ -83,6 +83,7 @@ struct vm {
 	size_t		 fb_size;
 	int		 fb_fd;		/* memfd; goes to the compositor */
 	int		 gfx;		/* a 3D GPU path: two KVM quirks off */
+	uint64_t	 mem64_end;	/* the 64-bit PCI window's, 0 none */
 };
 
 extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
@@ -271,6 +272,51 @@ int	vm_stopping(void);
 #define VGPU_HV_ALIGN	(2ULL << 20)
 
 /*
+ * The PCI bus (doc/design-vm-pci.md): bus 0 alone, declared in ACPI
+ * (acpi.c: an MCFG entry and a PCI0 root bridge) and in nothing else.
+ * The ECAM, every function's config space as a page of memory, sits
+ * below 4 GiB, where Linux takes it with no DMI date; room for 16 buses
+ * is kept, bus 0's 1 MiB declared, reserved in e820 and by a PNP0C02
+ * resource.  The 32-bit BAR window runs from above that room to the
+ * IOAPIC.  The 64-bit window runs from 64 GiB, past the GPU's
+ * host-visible region, to 512 GiB, cut at the guest's address width
+ * (pci_mem64_end).  No range here is RAM or another device's, and no
+ * e820 range lies in a window.
+ */
+#define PCI_ECAM_BASE	0xe0000000ULL
+#define PCI_ECAM_SIZE	(1ULL << 20)		/* bus 0 */
+#define PCI_ECAM_ROOM	(16ULL << 20)		/* buses 0 to 15 */
+#define PCI_MEM32_BASE	(PCI_ECAM_BASE + PCI_ECAM_ROOM)
+#define PCI_MEM32_SIZE	(IOAPIC_ADDR - PCI_MEM32_BASE)
+#define PCI_MEM64_BASE	(64ULL << 30)
+#define PCI_MEM64_END	(512ULL << 30)
+
+/*
+ * The 64-bit window's end, from EAX of leaf 0x80000008 of KVM's
+ * supported cpuid, which the guest is handed as it is: bits 0 to 7 the
+ * CPU's address width, bits 16 to 23 the widest guest address KVM maps
+ * (arch/x86/kvm/cpuid.c; 0 when KVM runs without EPT, and bits 0 to 7
+ * then give the host's width).  The lesser of the two, and the window
+ * ends there or at PCI_MEM64_END; 0 when nothing is left above
+ * PCI_MEM64_BASE, and the VM has no 64-bit window.
+ */
+static inline uint64_t
+pci_mem64_end(uint32_t eax)
+{
+	uint32_t	w, g;
+
+	w = eax & 0xff;
+	g = (eax >> 16) & 0xff;
+	if (g != 0 && g < w)
+		w = g;
+	if (w >= 64 || (1ULL << w) >= PCI_MEM64_END)
+		return (PCI_MEM64_END);
+	if ((1ULL << w) <= PCI_MEM64_BASE)
+		return (0);
+	return (1ULL << w);
+}
+
+/*
  * The largest frame, both ways: 1500 MTU + 14 ethernet + 4 VLAN, which is
  * GOOD_PACKET_LEN, the room a Linux guest posts behind the header.  The
  * smallest rx buffer the device reads into is the one the virtio spec
@@ -308,6 +354,16 @@ _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
     "the framebuffer wraps the address space");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE <= VGPU_HV_BASE,
     "the framebuffer overlaps the GPU's host-visible region");
+_Static_assert(VGPU_MMIO_BASE + VGPU_MMIO_SIZE <= PCI_ECAM_BASE,
+    "the last virtio-mmio window overlaps the ECAM");
+_Static_assert(PCI_ECAM_SIZE <= PCI_ECAM_ROOM,
+    "the declared ECAM outgrows its room");
+_Static_assert(PCI_MEM32_BASE < IOAPIC_ADDR,
+    "the ECAM room reaches the IOAPIC and leaves no 32-bit window");
+_Static_assert(VGPU_HV_BASE + VGPU_HV_SIZE <= PCI_MEM64_BASE,
+    "the GPU's host-visible region overlaps the 64-bit window");
+_Static_assert(PCI_MEM64_BASE < PCI_MEM64_END,
+    "the 64-bit window is empty");
 
 /*
  * kvm.c — arch-independent KVM plumbing.  gfx: the VM's GPU is on a 3D
