@@ -15,8 +15,9 @@
  */
 
 /*
- * serial -- the guest's console log: what a guest writes to its UART, as
- * lines on our stdout, each begun by "vmm <pid>| " (SERIAL_PREFIX_FMT).
+ * serial -- the guest's console log: what a guest writes to its console,
+ * hvc0 on the virtio console's port 1, or to its UART, as lines on our
+ * stdout, each begun by "vmm <pid>| " (SERIAL_PREFIX_FMT).
  *
  * That stdout is a log dom0 writes too (the monitor's, with its own lines
  * and our stderr's), and a reader tells a line's writer by how it begins:
@@ -31,12 +32,17 @@
  * atomic.  A part written alone would let another writer's newline
  * land inside it, and its tail begin a line unmarked; so a short write
  * is not retried, and the rest of that line is dropped.
+ *
+ * Both of the guest's ways in feed the one line held, from any vcpu's
+ * exit: the UART's under the port lock, the console port's under the
+ * device's.  So the line and its counts have a lock of their own.
  */
 
 #include "vmm/vmm.h"
 
 #include <err.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,13 +96,14 @@ static char		serial_prefix[SERIAL_PREFIX_MAX];
 static char		serial_line[PIPE_BUF];
 static size_t		serial_len, serial_col, serial_written;
 static int		serial_spent, serial_short;
+static pthread_mutex_t	serial_lock = PTHREAD_MUTEX_INITIALIZER;
 
 _Static_assert(SERIAL_PREFIX_MAX - 1 + SERIAL_LINE_MAX + 1 <=
     sizeof(serial_line), "a framed line must fit the line held");
 _Static_assert(SERIAL_FRAME_MAX >= SERIAL_PREFIX_MAX + 1,
     "serial_frame's out holds a prefix, a byte and a cut's newline");
 
-/* The line held, out in one write(2) if the budget has room for it. */
+/* The line held, out in one write(2) if the budget has room: locked. */
 static void
 serial_flush(void)
 {
@@ -141,20 +148,24 @@ serial_put(int c)
 {
 	size_t	n;
 
-	if (serial_spent)
-		return;
-	n = serial_frame(serial_prefix, &serial_col, c,
-	    serial_line + serial_len);
-	serial_len += n;
-	if (n > 0 && serial_line[serial_len - 1] == '\n')
-		serial_flush();
+	(void)pthread_mutex_lock(&serial_lock);
+	if (!serial_spent) {
+		n = serial_frame(serial_prefix, &serial_col, c,
+		    serial_line + serial_len);
+		serial_len += n;
+		if (n > 0 && serial_line[serial_len - 1] == '\n')
+			serial_flush();
+	}
+	(void)pthread_mutex_unlock(&serial_lock);
 }
 
 /* A line left open ends here, or the next writer's line is its tail. */
 void
 serial_end(void)
 {
+	(void)pthread_mutex_lock(&serial_lock);
 	serial_len += serial_frame(serial_prefix, &serial_col, EOF,
 	    serial_line + serial_len);
 	serial_flush();
+	(void)pthread_mutex_unlock(&serial_lock);
 }

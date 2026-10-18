@@ -489,7 +489,10 @@ void	serial_start(void);
 void	serial_put(int c);
 void	serial_end(void);
 
-/* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */
+/*
+ * virtio_console.c — the guest's console, hvc0, and the bus wire; fd is
+ * the launcher's socketpair end, -1 for a VM with no bus.
+ */
 /* Refuses a bus fd that is not a socket; the only check on it. */
 int	vcon_check_fd(int fd);
 int	vcon_start(struct vm *vm, int fd);

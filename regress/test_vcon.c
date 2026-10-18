@@ -73,7 +73,9 @@
 
 #define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
 			    VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
-#define VCON_NQUEUES_TEST	4	/* data rx/tx + control rx/tx */
+#define VCON_NQUEUES_TEST	6	/* two ports' data, control */
+#define CONS_TXQ	5		/* port 1, the console: guest to host */
+#define CONS_BUF	0x17000ULL	/* the console's tx buffers */
 #define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
 
 static int	failures;
@@ -107,6 +109,21 @@ vm_halt(struct vm *v, int why)
 	(void)v;
 	vmm_halt = why;
 	halts++;
+}
+
+/*
+ * serial.c's side of the console port, without a stdout: every byte
+ * the device hands it, in order, so a case sees exactly what would be
+ * framed into the log.
+ */
+static char	cons_out[4096];
+static size_t	cons_len;
+
+void
+serial_put(int c)
+{
+	if (cons_len < sizeof(cons_out))
+		cons_out[cons_len++] = (char)c;
 }
 
 /* --- harness -------------------------------------------------------------- */
@@ -357,6 +374,9 @@ driver_init(void)
 	if (!ctl_expect(0, VCON_CTL_PORT_ADD, 1))
 		errx(1, "no PORT_ADD for DEVICE_READY");
 	ctl_rx_post();
+	if (!ctl_expect(1, VCON_CTL_PORT_ADD, 1))
+		errx(1, "no console port's PORT_ADD for DEVICE_READY");
+	ctl_rx_post();
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
 	if (!ctl_expect(0, VCON_CTL_PORT_OPEN, 1))
 		errx(1, "no PORT_OPEN for PORT_READY");
@@ -518,7 +538,7 @@ test_start(void)
 {
 	int	pfd[2], sv[2];
 
-	CHECK(vcon_start(&vm, -1) == -1, "start: refuses a negative fd");
+	CHECK(vcon_start(&vm, -2) == -1, "start: refuses a negative fd");
 	CHECK(vcon_start(&vm, 999) == -1, "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
@@ -562,10 +582,13 @@ test_probe(void)
 	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: rx queue size max");
 	reg_write(R_QUEUE_SEL, 3);
 	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: control queues exist");
-	reg_write(R_QUEUE_SEL, 4);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no fifth queue");
-	CHECK(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 1,
-	    "probe: config says one port");
+	reg_write(R_QUEUE_SEL, CONS_TXQ);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	    "probe: the console port's queues exist");
+	reg_write(R_QUEUE_SEL, 6);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no seventh queue");
+	CHECK(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 2,
+	    "probe: config says two ports, the bus and the console");
 	CHECK(reg_read(R_CONFIG_GEN) == 0 && reg_read(R_CONFIG) == 0 &&
 	    reg_read(R_CONFIG + 8) == 0,
 	    "probe: the rest of the config space reads zero");
@@ -861,6 +884,9 @@ test_ctl(void)
 	CHECK(ctl_expect(0, VCON_CTL_PORT_ADD, 1),
 	    "ctl: DEVICE_READY is answered with PORT_ADD");
 	ctl_rx_post();
+	CHECK(ctl_expect(1, VCON_CTL_PORT_ADD, 1),
+	    "ctl: ... and the console port's, after the bus's");
+	ctl_rx_post();
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
 	CHECK(ctl_expect(0, VCON_CTL_PORT_OPEN, 1),
 	    "ctl: PORT_READY is answered with the host's PORT_OPEN");
@@ -1082,6 +1108,159 @@ test_tx_parked(void)
 	    "tx: hang-up releases the parked chain into the void");
 	CHECK(wait_halt(VMM_HALT_PEER),
 	    "wire: the peer's hang-up halts the guest, clean");
+	dev_stop();
+}
+
+/* --- cases: the console port, hvc0 --------------------------------------- */
+
+/*
+ * One console chain, as hvc's put_chars() sends it: one descriptor of
+ * at most 16 bytes (N_OUTBUF), then the notify; the driver spins until
+ * it comes back.
+ */
+static void
+cons_one(uint16_t i, const char *s)
+{
+	memcpy(gpa(CONS_BUF + 64 * i), s, strlen(s));
+	desc_set(CONS_TXQ, i, CONS_BUF + 64 * i, (uint32_t)strlen(s), 0, 0);
+	avail_push(CONS_TXQ, i);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+}
+
+/* The probe and the console's half of the dance, on a VM with no bus. */
+static void
+cons_init(void)
+{
+	driver_up();
+	ctl_rx_post();
+	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
+	if (!ctl_expect(1, VCON_CTL_PORT_ADD, 1))
+		errx(1, "no console port's PORT_ADD for DEVICE_READY");
+	ctl_rx_post();
+	ctl_tx(1, VCON_CTL_PORT_READY, 1);
+	if (!ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1))
+		errx(1, "no CONSOLE_PORT for the console's PORT_READY");
+	ctl_tx(1, VCON_CTL_PORT_OPEN, 1);	/* hvc's, once it is up */
+	reg_write(R_INT_ACK, INT_VRING);
+	cons_len = 0;
+}
+
+static void
+test_console(void)
+{
+	char		buf[8];
+	uint32_t	id, len;
+	int		peer;
+
+	/* A VM with no bus: the console port alone. */
+	CHECK(vcon_start(&vm, -1) == 0, "console: -1 is a VM with no bus");
+	vmm_halt = 0;
+	driver_up();
+	ctl_rx_post();
+	ctl_rx_post();
+	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
+	CHECK(ctl_expect(1, VCON_CTL_PORT_ADD, 1) && used_idx(2) == 1,
+	    "console: with no bus, DEVICE_READY adds the console port alone");
+	ctl_tx(0, VCON_CTL_PORT_READY, 1);
+	CHECK(used_idx(2) == 1 && !WEDGED,
+	    "console: with no bus, port 0's PORT_READY gets no answer");
+	ctl_tx(1, VCON_CTL_PORT_READY, 1);
+	CHECK(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
+	    "console: its PORT_READY is answered with CONSOLE_PORT, hvc0");
+	ctl_rx_post();
+	ctl_tx(1, VCON_CTL_PORT_OPEN, 1);
+	CHECK(used_idx(2) == 2 && !WEDGED,
+	    "console: hvc's PORT_OPEN is taken and needs no answer");
+	reg_write(R_INT_ACK, INT_VRING);
+
+	cons_len = 0;
+	cons_one(0, "[    0.000000] L");
+	CHECK(used_idx(CONS_TXQ) == 1 && cons_len == 16 &&
+	    memcmp(cons_out, "[    0.000000] L", 16) == 0,
+	    "console: a 16-byte chain goes to serial_put whole, in the exit");
+	used_elem(CONS_TXQ, 0, &id, &len);
+	CHECK(id == 0 && len == 0 && (reg_read(R_INT_STATUS) & INT_VRING),
+	    "console: the chain comes back, nothing written, interrupt raised");
+	cons_one(1, "inux\r\n");
+	CHECK(used_idx(CONS_TXQ) == 2 && cons_len == 22 &&
+	    memcmp(cons_out + 16, "inux\r\n", 6) == 0,
+	    "console: the next chain follows, CR and all (serial.c drops it)");
+	memcpy(gpa(CONS_BUF + 128), "ab", 2);
+	memcpy(gpa(CONS_BUF + 192), "cd", 2);
+	desc_set(CONS_TXQ, 2, CONS_BUF + 128, 2, DESC_F_NEXT, 3);
+	desc_set(CONS_TXQ, 3, CONS_BUF + 192, 2, 0, 0);
+	avail_push(CONS_TXQ, 2);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(used_idx(CONS_TXQ) == 3 && cons_len == 26 &&
+	    memcmp(cons_out + 22, "abcd", 4) == 0,
+	    "console: a chain of two descriptors goes out in order");
+	reg_write(R_QUEUE_NOTIFY, 4);
+	CHECK(!WEDGED && used_idx(4) == 0,
+	    "console: its rx queue is never served, a kick there is ignored");
+	CHECK(vmm_halt == 0 && !WEDGED, "console: nothing halted");
+
+	/* The ring is hostile: a liar sends nothing and halts the guest. */
+	cons_init();
+	vmm_halt = 0;
+	memcpy(gpa(CONS_BUF), "no", 2);
+	desc_set(CONS_TXQ, 0, CONS_BUF, 2, DESC_F_WRITE, 0);
+	avail_push(CONS_TXQ, 0);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	    "console: a writable descriptor is hostile, nothing printed");
+	cons_init();
+	vmm_halt = 0;
+	desc_set(CONS_TXQ, 0, RAM_SIZE - 1, 2, 0, 0);
+	avail_push(CONS_TXQ, 0);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	    "console: a descriptor across RAM's end is hostile, no byte");
+	cons_init();
+	vmm_halt = 0;
+	memcpy(gpa(CONS_BUF), "xy", 2);
+	desc_set(CONS_TXQ, 0, CONS_BUF, 1, DESC_F_NEXT, 1);
+	desc_set(CONS_TXQ, 1, RAM_SIZE + 0x1000, 1, 0, 0);
+	avail_push(CONS_TXQ, 0);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	    "console: a chain whose second descriptor lies prints no byte");
+	cons_init();
+	vmm_halt = 0;
+	desc_set(CONS_TXQ, 0, CONS_BUF, 1, DESC_F_NEXT, 0);
+	avail_push(CONS_TXQ, 0);
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	    "console: a chain that loops is hostile");
+	cons_init();
+	vmm_halt = 0;
+	st16(Q_AVAIL(CONS_TXQ) + VRING_AVAIL_IDX, (uint16_t)(QNUM + 1));
+	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	    "console: an avail index jump is hostile");
+	dev_stop();
+
+	/*
+	 * With a bus, the two ports apart: the console's bytes never reach
+	 * the peer, the bus's never the log, and hvc's PORT_OPEN on port 1
+	 * moves no gate of port 0's.
+	 */
+	peer = session_open();
+	ctl_rx_post();
+	ctl_tx(1, VCON_CTL_PORT_READY, 1);
+	CHECK(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
+	    "console: with a bus, port 1 is still the console");
+	ctl_tx(1, VCON_CTL_PORT_OPEN, 0);
+	cons_len = 0;
+	cons_one(0, "log");
+	tx_one(0, "bus");
+	CHECK(cons_len == 3 && memcmp(cons_out, "log", 3) == 0 &&
+	    peer_recv(peer, buf, 3) && memcmp(buf, "bus", 3) == 0,
+	    "console: the log goes to serial_put, the bus to the peer");
+	peer_send(peer, "in", 2);
+	rx_post(1);
+	CHECK(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
+	    "console: port 1's PORT_OPEN 0 leaves the bus's gate open");
+	CHECK(!WEDGED, "console: the bus and the console share a device");
 	dev_stop();
 }
 
@@ -1436,6 +1615,7 @@ main(void)
 	test_tx();
 	test_tx_parked();
 	test_unplugged();
+	test_console();
 	test_window();
 	test_live_geometry();
 	test_hostile_geometry();

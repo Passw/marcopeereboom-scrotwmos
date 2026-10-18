@@ -19,13 +19,14 @@
  *
  * Verifies the signed index chain BEFORE any byte of the blob is
  * mapped; an unverified blob never boots.  -k, below, is the one
- * exception: a kernel file trusted as the host is.  Serial console goes to
- * stdout.  -t bounds the guest's wall time (the smoke image powers
+ * exception: a kernel file trusted as the host is.  The guest's console,
+ * hvc0 on the virtio console's second port, goes to stdout, as does its
+ * UART.  -t bounds the guest's wall time (the smoke image powers
  * off itself; a wedged guest must not wedge the harness); TERM and
  * INT end it the same clean way.  -f <fd> is the bus, the launcher's
  * end of a socketpair, the same convention every session daemon is
- * launched with: it is wired to the guest's virtio console, and the
- * peer's hang-up ends the guest.
+ * launched with: it is wired to the virtio console's first port, and
+ * the peer's hang-up ends the guest.
  *
  * Exit 0: the guest stopped clean — a signal, the peer gone, or the
  * guest powering itself off through ACPI.  1: the VMM failed, or a host
@@ -584,16 +585,24 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 			errx(VMM_EXIT_FAILURE, "ntp cmdline too long");
 	}
 	/*
+	 * Every guest's console is hvc0, the virtio console's second
+	 * port (virtio_console.c): sixteen bytes a notify exit, where the
+	 * UART's console takes two port exits a byte.  Lines printed
+	 * before its driver probes are printed once it is up; a panic
+	 * before then prints nothing, and panic=-1 still ends the VM
+	 * at once.  The UART stays, with no
+	 * console on it.
+	 *
 	 * The trunk's guest is told its role, and only -T tells it (the
 	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
-	 * userland to debug, so its boot does not print to the serial
-	 * port byte by byte (quiet; a panic still prints).  Its clock is
+	 * userland to debug, so its boot prints only warnings and worse
+	 * (quiet; its dmesg keeps the rest).  Its clock is
 	 * kvm-clock: ptp_kvm's cross-timestamp, dom0's clock beside
 	 * its own, is had on no other, and an invariant TSC makes the
 	 * guest pick tsc.
 	 */
 	n = snprintf(buf, len,
-	    "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s%s%s",
+	    "console=hvc0 panic=-1 reboot=acpi%s%s%s%s%s%s%s",
 	    fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock " NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
 	    "", dnsarg, ntparg);
@@ -1032,9 +1041,7 @@ main(int argc, char **argv)
 	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
-	devs = 0;
-	if (bus >= 0)
-		devs |= ACPI_DEV_CONSOLE;
+	devs = ACPI_DEV_CONSOLE;	/* hvc0; port 0 is the bus, if any */
 	if (disk >= 0)
 		devs |= ACPI_DEV_DISK;
 	if (share >= 0)
@@ -1069,7 +1076,7 @@ main(int argc, char **argv)
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    sigaction(SIGALRM, &sa, NULL) != 0)
 		err(VMM_EXIT_FAILURE, "sigaction");
-	if (bus >= 0 && vcon_start(&vm, bus) != 0)
+	if (vcon_start(&vm, bus) != 0)
 		errx(VMM_EXIT_FAILURE, "wire setup failed");
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);

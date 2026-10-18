@@ -807,9 +807,9 @@ arch_vcpu_init(struct vm *vm)
  */
 /*
  * COM1 interrupt-enable shadow; the transmitter is always ready.  Any
- * vcpu may take a port exit, so every port -- COM1's shadow, the console
- * line serial.c holds and the pulse, the sleep and reset ports -- is
- * served under one lock (arch_handle_exit).
+ * vcpu may take a port exit, so every port -- COM1's shadow and the
+ * pulse, the sleep and reset ports -- is served under one lock
+ * (arch_handle_exit).  The line serial.c holds has its own.
  */
 static uint8_t		com1_ier;
 static pthread_mutex_t	port_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -839,9 +839,11 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 	switch (port) {
 	case 0x3f8:
 		/*
-		 * The guest's console byte, to whatever our stdout is: a
-		 * log, or under the launcher script a terminal, framed in
-		 * lines under our prefix and filtered (serial.c).
+		 * A byte the guest wrote to its UART, to whatever our
+		 * stdout is: a log, or under the launcher script a
+		 * terminal, framed in lines under our prefix and filtered
+		 * (serial.c).  The kernel's console is hvc0 (main.c);
+		 * the UART is there for what a guest writes to ttyS0.
 		 */
 		serial_put(data[0]);
 		if (com1_ier & 0x02)

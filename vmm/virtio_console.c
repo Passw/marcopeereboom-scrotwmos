@@ -15,28 +15,44 @@
  */
 
 /*
- * virtio_console — virtio-mmio (v2) console, the bus wire without qemu.
+ * virtio_console — virtio-mmio (v2) console: the bus wire without qemu,
+ * and the guest kernel's console.
  *
- * One port, MULTIPORT, so the guest agent owns /dev/vport0p0 and its
- * open(2) tells us when the guest is listening: the driver discards
+ * Two ports, MULTIPORT.  Port 0 is the bus, there only when the
+ * launcher gave us one: the guest agent owns /dev/vport0p0 and its
+ * open(2) tells us when the guest is listening; the driver discards
  * data that arrives before a port is connected, so nothing may be
- * delivered until the guest says PORT_OPEN.  Queue 0 is port data rx
- * (host to guest), queue 1 is port data tx, queues 2 and 3 are the
- * control ring the PORT_* dance rides on.  The host side is one
- * socket the launcher handed us — its end of a socketpair, the bus —
- * so there is one peer by construction, no path anyone else could
- * reach, and nothing to listen on.  The peer is the session's owner;
- * its hang-up ends the guest.
+ * delivered until the guest says PORT_OPEN.  Port 1 is marked the
+ * console port, so the guest kernel makes it hvc0 (console=hvc0,
+ * main.c): its log, and what PID 1 writes to /dev/console.  Its bytes
+ * go to serial_put(), the UART's path, under the same prefix, line
+ * framing and budget (serial.c); nothing flows the other way.  Queues
+ * 0 and 1 are port 0's data rx (host to guest) and tx, 2 and 3 the
+ * control ring the PORT_* dance rides on, 4 and 5 port 1's rx and tx.
+ * The bus's host side is one socket the launcher handed us — its end
+ * of a socketpair — so there is one peer by construction, no path
+ * anyone else could reach, and nothing to listen on.  The peer is the
+ * session's owner; its hang-up ends the guest.
+ *
+ * Why hvc0 and not the UART: Linux's 8250 console reads the line status
+ * and writes the byte, two port exits a byte; hvc hands the driver 16
+ * bytes a call (N_OUTBUF), one notify exit each.  Lines printed before
+ * the driver probes wait in the kernel's log buffer, and hvc registers
+ * its console with CON_PRINTBUFFER, so they are printed from the start
+ * once port 1 is up (kernel/patches/0003: the driver lost them without
+ * it); a panic before then prints nothing, and panic=-1 still ends the
+ * VM.
  *
  * Threading: the vcpu thread owns the register block and drives tx
  * from the QueueNotify exit, because the console driver spins on the
- * used ring until its chain comes back.  An io thread owns the socket
- * and the rx queue.  One mutex guards the device state, and nothing
- * blocks under it: the peer socket is non-blocking, a tx chain the
- * peer cannot take yet parks in the ring and the io thread finishes it
- * on POLLOUT, and a wake pipe tells the io thread when the vcpu thread
- * changed what it should wait for.  KVM_IRQ_LINE is safe from either
- * thread.
+ * used ring until its chain comes back.  An io thread, with a bus,
+ * owns the socket and the rx queue.  One mutex guards the device
+ * state, and nothing blocks under it: the peer socket is non-blocking,
+ * a tx chain the peer cannot take yet parks in the ring and the io
+ * thread finishes it on POLLOUT, and a wake pipe tells the io thread
+ * when the vcpu thread changed what it should wait for.  Port 1's
+ * chains never park: serial_put() takes every byte.  KVM_IRQ_LINE is
+ * safe from either thread.
  *
  * The bus is spoken by the compositor first, seconds before the guest
  * has a driver up, so no byte the peer sends may ever be lost: the
@@ -78,16 +94,20 @@
 /* Device parameters; the register map is virtio_mmio.h. */
 #define VCON_VENDOR	0x006d7773	/* "swm" */
 #define VCON_RXBUF	4096		/* one driver rx buffer */
-#define VCON_NQUEUES	4
+#define VCON_NQUEUES	6
 #define VCON_RXQ	0		/* port 0 data, host to guest */
 #define VCON_TXQ	1		/* port 0 data, guest to host */
 #define VCON_CRXQ	2		/* control, host to guest */
 #define VCON_CTXQ	3		/* control, guest to host */
-#define VCON_NPORTS	1
+#define VCON_CONS_RXQ	4		/* port 1 data, host to guest: unused */
+#define VCON_CONS_TXQ	5		/* port 1 data, guest to host */
+#define VCON_BUS	0		/* port 0: the bus */
+#define VCON_CONS	1		/* port 1: the console, hvc0 */
+#define VCON_NPORTS	2
 #define VCON_CTL_PENDING	8	/* control answers not yet taken */
 #define VF_WORDS	2		/* 64 feature bits, two selectors */
 
-/* A tx chain the peer has not taken yet: where we are in it. */
+/* A tx chain not all sent yet, one for each port: where we are in it. */
 struct txpend {
 	uint32_t	off;		/* bytes of the descriptor sent */
 	uint32_t	n;		/* descriptors walked: the chain cap */
@@ -100,6 +120,7 @@ static struct {
 	pthread_mutex_t		mtx;
 	pthread_t		thread;
 	int			enabled;
+	int			bus;		/* a bus was given: port 0 is */
 	int			client_fd;	/* the bus; -1 once the peer left */
 	int			wake[2];	/* vcpu -> io thread: look again */
 	int			stop;
@@ -111,7 +132,7 @@ static struct {
 	uint32_t		queue_sel;
 	uint32_t		isr;
 	struct vq		q[VCON_NQUEUES];
-	struct txpend		txp;
+	struct txpend		txp[VCON_NPORTS];
 
 	/* The port dance: the gate, and answers awaiting ring room. */
 	int			guest_open;
@@ -238,18 +259,29 @@ rx_flush(struct vm *vm)
 		raise_irq(vm);
 }
 
+/* The tx queue of each port. */
+static const uint32_t	tx_queue[VCON_NPORTS] = { VCON_TXQ, VCON_CONS_TXQ };
+
 /*
- * Push guest bytes at the peer without blocking.  Returns the count
+ * Push guest bytes out of a port without blocking.  Returns the count
  * taken; 0 means the peer is full and the chain parks until POLLOUT.
- * No peer, or a peer that died, takes everything: bytes to nowhere
- * vanish, as on any unplugged serial line, and the io thread reaps the
- * corpse on POLLHUP.  MSG_NOSIGNAL keeps it from SIGPIPE-ing the VMM.
+ * The console takes everything, a byte at a time, into the UART's
+ * framing and budget.  No peer, or a peer that died, takes everything:
+ * bytes to nowhere vanish, as on any unplugged serial line, and the io
+ * thread reaps the corpse on POLLHUP.  MSG_NOSIGNAL keeps it from
+ * SIGPIPE-ing the VMM.
  */
 static size_t
-tx_send(const uint8_t *p, size_t n)
+tx_send(uint32_t port, const uint8_t *p, size_t n)
 {
 	ssize_t	nw;
+	size_t	i;
 
+	if (port == VCON_CONS) {
+		for (i = 0; i < n; i++)
+			serial_put(p[i]);
+		return (n);
+	}
 	if (vc.client_fd == -1)
 		return (n);
 	nw = send(vc.client_fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -284,16 +316,16 @@ tx_check(struct vm *vm, const struct vq *q, uint16_t head)
 }
 
 /*
- * Continue the parked tx chain.  1 when all of it has left, 0 when the
- * peer is full (the state stays parked), -1 when a descriptor lies.
- * The descriptor is re-read on every resume and re-checked before
- * use, so a guest that rewrites it mid-chain changes only its own
- * bytes.
+ * Continue a port's parked tx chain.  1 when all of it has left, 0
+ * when the peer is full (the state stays parked), -1 when a descriptor
+ * lies.  The descriptor is re-read on every resume and re-checked
+ * before use, so a guest that rewrites it mid-chain changes only its
+ * own bytes.
  */
 static int
-tx_chain(struct vm *vm, const struct vq *q)
+tx_chain(struct vm *vm, const struct vq *q, uint32_t port)
 {
-	struct txpend		*t = &vc.txp;
+	struct txpend		*t = &vc.txp[port];
 	struct vring_desc	 d;
 	uint8_t			*p;
 	size_t			 sent;
@@ -307,7 +339,8 @@ tx_chain(struct vm *vm, const struct vq *q)
 			if (p == NULL)
 				return (-1);
 			while (t->off < d.len) {
-				sent = tx_send(p + t->off, d.len - t->off);
+				sent = tx_send(port, p + t->off,
+				    d.len - t->off);
 				if (sent == 0)
 					return (0);
 				t->off += sent;
@@ -322,36 +355,37 @@ tx_chain(struct vm *vm, const struct vq *q)
 }
 
 /*
- * Guest to host.  Serve tx chains to the peer, at most one ring's
+ * Guest to host, on one port.  Serve its tx chains, at most one ring's
  * worth per pass.  The driver spins until its chain comes back, so the
- * vcpu thread runs this inside the notify exit; a chain the peer
+ * vcpu thread runs this inside the notify exit; a bus chain the peer
  * cannot take yet stays parked, and the io thread finishes it.  Mutex
  * held.
  */
 static void
-tx_drain(struct vm *vm)
+tx_drain(struct vm *vm, uint32_t port)
 {
-	struct vq	*q = &vc.q[VCON_TXQ];
+	struct vq	*q = &vc.q[tx_queue[port]];
+	struct txpend	*t = &vc.txp[port];
 	uint32_t	 k;
 	int		 rv, irq = 0;
 
 	for (k = 0; k < q->num && vq_live(q, vc.status); k++) {
-		if (!vc.txp.active) {
-			rv = vq_peek(vm, q, &vc.txp.head);
+		if (!t->active) {
+			rv = vq_peek(vm, q, &t->head);
 			if (rv < 0)
 				wedge(vm, "tx avail ring");
 			if (rv <= 0)
 				break;
-			if (tx_check(vm, q, vc.txp.head) != 0) {
+			if (tx_check(vm, q, t->head) != 0) {
 				wedge(vm, "tx descriptor");
 				break;
 			}
-			vc.txp.idx = vc.txp.head;
-			vc.txp.off = 0;
-			vc.txp.n = 0;
-			vc.txp.active = 1;
+			t->idx = t->head;
+			t->off = 0;
+			t->n = 0;
+			t->active = 1;
 		}
-		rv = tx_chain(vm, q);
+		rv = tx_chain(vm, q, port);
 		if (rv < 0) {
 			wedge(vm, "tx descriptor");
 			break;
@@ -360,8 +394,8 @@ tx_drain(struct vm *vm)
 			io_wake();	/* the io thread waits for POLLOUT */
 			break;
 		}
-		vc.txp.active = 0;
-		rv = vq_used(vm, q, vc.txp.head, 0);
+		t->active = 0;
+		rv = vq_used(vm, q, t->head, 0);
 		if (rv < 0) {
 			wedge(vm, "tx used ring");
 			break;
@@ -383,7 +417,7 @@ static void
 vcon_reset(void)
 {
 	memset(vc.q, 0, sizeof(vc.q));
-	memset(&vc.txp, 0, sizeof(vc.txp));
+	memset(vc.txp, 0, sizeof(vc.txp));
 	memset(vc.drv_feat, 0, sizeof(vc.drv_feat));
 	vc.status = 0;
 	vc.isr = 0;
@@ -519,24 +553,34 @@ ctl_flush(struct vm *vm)
 }
 
 /*
- * A control message from the guest.  DEVICE_READY starts the dance,
- * PORT_READY asks for the host's side, PORT_OPEN is the agent opening
- * or closing the port: the gate on everything the peer sends.
+ * A control message from the guest.  DEVICE_READY starts the dance:
+ * each port is added, the bus first when there is one.  PORT_READY
+ * asks for the host's side: the bus is opened, the console port marked
+ * the console, which makes it hvc0.  PORT_OPEN on the bus is the agent
+ * opening or closing it: the gate on everything the peer sends.  On
+ * the console port it is hvc saying it is up, and gates nothing.
  */
 static void
 ctl_input(struct vm *vm, const struct vcon_ctl *c)
 {
 	switch (c->event) {
 	case VCON_CTL_DEVICE_READY:
-		if (c->value == 1)
-			ctl_queue(0, VCON_CTL_PORT_ADD, 1);
+		if (c->value != 1)
+			break;
+		if (vc.bus)
+			ctl_queue(VCON_BUS, VCON_CTL_PORT_ADD, 1);
+		ctl_queue(VCON_CONS, VCON_CTL_PORT_ADD, 1);
 		break;
 	case VCON_CTL_PORT_READY:
-		if (c->id < VCON_NPORTS && c->value == 1)
+		if (c->value != 1)
+			break;
+		if (c->id == VCON_BUS && vc.bus)
 			ctl_queue(c->id, VCON_CTL_PORT_OPEN, 1);
+		else if (c->id == VCON_CONS)
+			ctl_queue(c->id, VCON_CTL_CONSOLE_PORT, 1);
 		break;
 	case VCON_CTL_PORT_OPEN:
-		if (c->id < VCON_NPORTS) {
+		if (c->id == VCON_BUS) {
 			vc.guest_open = c->value != 0;
 			/*
 			 * Bytes parked in pending waited for exactly
@@ -615,15 +659,18 @@ status_write(uint32_t v)
 
 /*
  * Queue geometry, checked once when the driver flips QueueReady; see
- * vq_queue_write().  A READY write to the tx queue drops a parked tx
- * chain: the ring it sat in is being torn down.  Another queue's
- * READY leaves it alone, or the chain would go out twice.
+ * vq_queue_write().  A READY write to a port's tx queue drops its
+ * parked tx chain: the ring it sat in is being torn down.  Another
+ * queue's READY leaves it alone, or the chain would go out twice.
  */
 static void
 queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
 {
-	if (off == R_QUEUE_READY && q == &vc.q[VCON_TXQ])
-		memset(&vc.txp, 0, sizeof(vc.txp));
+	uint32_t	port;
+
+	for (port = 0; port < VCON_NPORTS; port++)
+		if (off == R_QUEUE_READY && q == &vc.q[tx_queue[port]])
+			memset(&vc.txp[port], 0, sizeof(vc.txp[port]));
 	vq_queue_write(vm, q, off, v, VCON_QUEUE_MAX, &vc.status,
 	    "virtio-console");
 }
@@ -692,7 +739,9 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 		if (v == VCON_RXQ)
 			rx_flush(vm);
 		else if (v == VCON_TXQ)
-			tx_drain(vm);
+			tx_drain(vm, VCON_BUS);
+		else if (v == VCON_CONS_TXQ)
+			tx_drain(vm, VCON_CONS);
 		else if (v == VCON_CRXQ)
 			ctl_flush(vm);
 		else if (v == VCON_CTXQ)
@@ -779,7 +828,7 @@ static void
 io_peer_gone(struct vm *vm)
 {
 	close_fd(&vc.client_fd);
-	tx_drain(vm);
+	tx_drain(vm, VCON_BUS);
 	vm_halt(vm, VMM_HALT_PEER);
 }
 
@@ -814,7 +863,7 @@ io_client(struct vm *vm, const struct pollfd *pfd)
 		rx_flush(vm);
 	}
 	if (!gone && (pfd->revents & POLLOUT))
-		tx_drain(vm);
+		tx_drain(vm, VCON_BUS);
 	if (gone)
 		io_peer_gone(vm);
 	pthread_mutex_unlock(&vc.mtx);
@@ -846,7 +895,7 @@ io_thread(void *arg)
 		if (vc.rx_len == 0 && vc.guest_open &&
 		    vq_live(&vc.q[VCON_RXQ], vc.status))
 			pfd[1].events |= POLLIN;
-		if (vc.txp.active)
+		if (vc.txp[VCON_BUS].active)
 			pfd[1].events |= POLLOUT;
 		pthread_mutex_unlock(&vc.mtx);
 
@@ -861,15 +910,6 @@ io_thread(void *arg)
 	return (NULL);
 }
 
-/*
- * Bring the wire up on the bus fd the launcher handed us: it must be a
- * socket — a pipe has no hang-up we can trust and no way to send — and
- * it becomes ours, non-blocking, closed on exec.  Then the device at
- * reset and the io thread.  Runs before the vcpu does, so the enabled
- * flag needs no lock.  The stop and kick signals belong to the vcpu
- * thread; they are blocked around the create so the io thread can
- * never swallow the one that has to interrupt KVM_RUN.
- */
 /*
  * The bus must be a socket: the launcher's end of a socketpair.  Any
  * other descriptor is a launcher bug, and the message names the fd so
@@ -888,20 +928,34 @@ vcon_check_fd(int fd)
 	return (0);
 }
 
+/*
+ * Bring the device up: the console port always, and the wire when the
+ * launcher handed us a bus fd (-1 for none).  The bus must be a socket
+ * — a pipe has no hang-up we can trust and no way to send — and it
+ * becomes ours, non-blocking, closed on exec.  Then the device at
+ * reset and, with a bus, the io thread.  Runs before the vcpu does, so
+ * the enabled flag needs no lock.  The stop and kick signals belong to
+ * the vcpu thread; they are blocked around the create so the io thread
+ * can never swallow the one that has to interrupt KVM_RUN.
+ */
 int
 vcon_start(struct vm *vm, int fd)
 {
 	int		rv, flags;
 
-	if (vcon_check_fd(fd) != 0)
-		return (-1);
-	flags = fcntl(fd, F_GETFL);
-	if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
-	    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
-		warn("bus fd %d", fd);
-		return (-1);
+	if (fd != -1) {
+		if (vcon_check_fd(fd) != 0)
+			return (-1);
+		flags = fcntl(fd, F_GETFL);
+		if (flags == -1 ||
+		    fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
+		    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+			warn("bus fd %d", fd);
+			return (-1);
+		}
 	}
 	vc.stop = 0;
+	vc.bus = fd != -1;
 	vcon_reset();
 	/*
 	 * vcon_reset() preserves pending bytes across a driver reset
@@ -909,9 +963,14 @@ vcon_start(struct vm *vm, int fd)
 	 */
 	vc.rx_off = 0;
 	vc.rx_len = 0;
+	if (!vc.bus) {
+		vc.enabled = 1;
+		return (0);
+	}
 	if (pipe2(vc.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		warn("pipe");
 		vc.wake[0] = vc.wake[1] = -1;
+		vc.bus = 0;
 		return (-1);
 	}
 	vc.client_fd = fd;
@@ -919,6 +978,7 @@ vcon_start(struct vm *vm, int fd)
 	if ((rv = vm_io_thread(&vc.thread, io_thread, vm)) != 0) {
 		warnx("pthread_create: %s", strerror(rv));
 		vc.client_fd = -1;
+		vc.bus = 0;
 		close_fd(&vc.wake[0]);
 		close_fd(&vc.wake[1]);
 		return (-1);
@@ -928,21 +988,24 @@ vcon_start(struct vm *vm, int fd)
 }
 
 /*
- * Tear the wire down once the guest is gone: stop the io thread and
- * drop the peer.
+ * Tear the device down once the guest is gone: with a bus, stop the io
+ * thread and drop the peer.
  */
 void
 vcon_stop(void)
 {
 	if (!vc.enabled)
 		return;
-	pthread_mutex_lock(&vc.mtx);
-	vc.stop = 1;
-	pthread_mutex_unlock(&vc.mtx);
-	io_wake();
-	(void)pthread_join(vc.thread, NULL);
-	close_fd(&vc.client_fd);
-	close_fd(&vc.wake[0]);
-	close_fd(&vc.wake[1]);
+	if (vc.bus) {
+		pthread_mutex_lock(&vc.mtx);
+		vc.stop = 1;
+		pthread_mutex_unlock(&vc.mtx);
+		io_wake();
+		(void)pthread_join(vc.thread, NULL);
+		close_fd(&vc.client_fd);
+		close_fd(&vc.wake[0]);
+		close_fd(&vc.wake[1]);
+	}
+	vc.bus = 0;
 	vc.enabled = 0;
 }

@@ -1,0 +1,47 @@
+virtio_console: the console port is listed before hvc registers it
+
+hvc_alloc() registers the console, and register_console() prints the
+log's backlog (CON_PRINTBUFFER) at once, through put_chars(), which
+finds the port by its vtermno in pdrvdata.consoles.  The port was put
+in that list only after hvc_alloc() returned, so put_chars() said
+-EPIPE and hvc_console_print() threw every line away: a guest whose
+console is hvc0 (console=hvc0) lost every line printed before the
+console port came up.  The port is now listed first, and taken out
+again if hvc_alloc() fails.  Until hvc_alloc() returns, the listed
+port has no hvc; put_chars() and get_chars() need none.
+
+Check: drivers/char/virtio_console.c In the list before hvc_alloc(): it registers the console, and
+
+--- a/drivers/char/virtio_console.c
++++ b/drivers/char/virtio_console.c
+@@ -1217,18 +1217,27 @@
+ 		return ret;
+ 
+ 	port->cons.vtermno = ret;
++	/*
++	 * In the list before hvc_alloc(): it registers the console, and
++	 * the backlog is printed at once, through put_chars(), which finds
++	 * the port by its vtermno here.  A port not yet listed would make
++	 * every line printed before it was a console vanish.
++	 */
++	spin_lock_irq(&pdrvdata_lock);
++	list_add_tail(&port->cons.list, &pdrvdata.consoles);
++	spin_unlock_irq(&pdrvdata_lock);
+ 	port->cons.hvc = hvc_alloc(port->cons.vtermno, 0, &hv_ops, PAGE_SIZE);
+ 	if (IS_ERR(port->cons.hvc)) {
+ 		ret = PTR_ERR(port->cons.hvc);
+ 		dev_err(port->dev,
+ 			"error %d allocating hvc for port\n", ret);
+ 		port->cons.hvc = NULL;
++		spin_lock_irq(&pdrvdata_lock);
++		list_del(&port->cons.list);
++		spin_unlock_irq(&pdrvdata_lock);
+ 		ida_free(&vtermno_ida, port->cons.vtermno);
+ 		return ret;
+ 	}
+-	spin_lock_irq(&pdrvdata_lock);
+-	list_add_tail(&port->cons.list, &pdrvdata.consoles);
+-	spin_unlock_irq(&pdrvdata_lock);
+ 	port->guest_connected = true;
+ 
+ 	/* Notify host of port being opened */

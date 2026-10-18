@@ -110,7 +110,7 @@ struct vcon_ctl {
 #define VCON_CTL_DEVICE_READY	0	/* guest: driver is up */
 #define VCON_CTL_PORT_ADD	1	/* host: the port exists */
 #define VCON_CTL_PORT_READY	3	/* guest: port set up */
-#define VCON_CTL_CONSOLE_PORT	4	/* host: make it a console (unused) */
+#define VCON_CTL_CONSOLE_PORT	4	/* host: make it the console, hvc */
 #define VCON_CTL_PORT_OPEN	6	/* both: (dis)connected */
 #define VCON_CTL_BAD_ID		(~0U)
 
