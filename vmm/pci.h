@@ -65,6 +65,24 @@ struct pci_fn;
  */
 typedef void	(*pci_io)(struct vm *vm, void *arg, int bar, uint64_t off,
 		    uint32_t len, uint8_t *data, int is_write);
+/*
+ * Bus Master Enable has just changed to on (1) or off (0): called under
+ * the bus lock and the device's own, after the bus's copy of the bit,
+ * so a device that held work while it was off serves it now.
+ */
+typedef void	(*pci_master_fn)(struct vm *vm, void *arg, int on);
+
+/*
+ * A capability of the function's own, len bytes of it whole, its id
+ * first: placed in the list from 0x40, 4-byte aligned, in order, before
+ * MSI-X's; the bus writes its next pointer.  Read-only: a capability
+ * with bits the guest may write comes with its own masks.
+ */
+struct pci_cap {
+	const void	*data;
+	uint8_t		 len;
+};
+#define PCI_CAP_MAX	8		/* a function's own */
 
 /*
  * A BAR: size 0 for none, else a power of two from PCI_BAR_MIN to
@@ -87,7 +105,10 @@ struct pci_bar {
  * bus serves and io never sees; 0, none.  lock is the device's own
  * mutex, or NULL: the bus takes it before the vectors' lock, around the
  * guest's table accesses and its writes to the command register and the
- * MSI-X control word, so the device sees each whole.
+ * MSI-X control word, so the device sees each whole; master, or NULL,
+ * hears Bus Master Enable change, under that lock.  cap, ncap: its own
+ * capabilities, up to PCI_CAP_MAX, all in config space's first 256
+ * bytes with MSI-X's.
  */
 struct pci_func {
 	uint8_t		 dev;		/* 0 to 31 */
@@ -105,13 +126,17 @@ struct pci_func {
 	int		 nvec;
 	int		 msix_bar;
 	pthread_mutex_t	*lock;
+	pci_master_fn	 master;
+	const struct pci_cap *cap;
+	int		 ncap;
 };
 
 /*
  * Register a function, before the guest runs, in slot order: each BAR
  * placed in the 32-bit window from its base, aligned to its size, or,
  * if 64-bit and it has no room there, in the 64-bit window; decode off.
- * A function with a BAR needs a handler.  With MSI-X, each vector's
+ * A function with a BAR needs a handler.  Its capabilities linked from
+ * 0x40, MSI-X's last.  With MSI-X, each vector's
  * eventfd and irqfd, and KVM's routing checked for once.  Returns the
  * function, for pci_msix_fire and pci_master, or NULL with the reason
  * said.

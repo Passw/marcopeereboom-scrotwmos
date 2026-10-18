@@ -49,11 +49,14 @@
  * entry off it not routed and its old route taken out; the vectors a VM
  * bounded; the commit budget's line; a table KVM refuses halts the VM
  * as the VMM's failure; KVM without irqfds refused; the filter's route
- * rule only with MSI-X.  Under check-tsan, four threads fire vectors and
- * check Bus Master Enable as a device's DMA does, two under the device's
- * lock and two under the vector lock alone, while a fifth writes the
- * table, masks and unmasks, and toggles Bus Master Enable and MSI-X
- * Enable through config space.
+ * rule only with MSI-X.  A function's own capabilities linked before
+ * MSI-X's, read-only, the mirror following MSI-X's where it moved, and
+ * the lists pci_add refuses; Bus Master Enable's hook told each change
+ * once, under the device's lock.  Under check-tsan, four threads fire
+ * vectors and check Bus Master Enable as a device's DMA does, two under
+ * the device's lock and two under the vector lock alone, while a fifth
+ * writes the table, masks and unmasks, and toggles Bus Master Enable,
+ * whose hook reads the mirror, and MSI-X Enable through config space.
  */
 
 #define _GNU_SOURCE	/* memfd_create */
@@ -804,6 +807,35 @@ static struct pci_fn	*xf;
 static uint64_t		 xtab;		/* X's table, where the VMM put it */
 
 /*
+ * X's Bus Master Enable hook: each call's bit, and whether X's lock was
+ * held, as the bus says it is.  It reads the bus's mirror, as a device
+ * that serves held work does, so check-tsan runs the bus, device and
+ * vector locks in the hook's order.
+ */
+static struct {
+	int	n;
+	int	on[8];
+	int	unlocked;
+	int	mirror;		/* calls whose bit pci_master did not say */
+} hook;
+
+static void
+x_master(struct vm *v, void *arg, int on)
+{
+	(void)v;
+	(void)arg;
+	if (pthread_mutex_trylock(&xlock) == 0) {
+		hook.unlocked++;
+		(void)pthread_mutex_unlock(&xlock);
+	}
+	if (pci_master(xf) != on)
+		hook.mirror++;
+	if (hook.n < 8)
+		hook.on[hook.n] = on;
+	hook.n++;
+}
+
+/*
  * X: 00:02.0, a 16 KiB BAR its own, and nvec vectors whose table and PBA
  * are in BAR 2, which the bus serves.
  */
@@ -818,6 +850,7 @@ fake_x(int dev, int nvec)
 	f.nvec = nvec;
 	f.msix_bar = 2;
 	f.lock = &xlock;
+	f.master = x_master;
 	return (f);
 }
 
@@ -1369,6 +1402,116 @@ test_msix_bounds(void)
 	    "budget: counted, said at the end");
 }
 
+/*
+ * A function's own capabilities: linked from 0x40 in order, each 4-byte
+ * aligned, MSI-X's last, the next pointers the bus's, all read-only but
+ * MSI-X's Enable and Function Mask, which the mirror reads where MSI-X's
+ * capability moved to.  The lists pci_add refuses: past PCI_CAP_MAX, a
+ * capability shorter than its id and next pointer, and one that leaves
+ * no room for MSI-X's in the first 256 bytes, which without MSI-X fits.
+ * Bus Master Enable's hook: told once each way, under the device's lock,
+ * after the mirror; not on a command write that leaves the bit.
+ */
+static void
+test_caps(void)
+{
+	static const uint8_t	c0[] = { PCI_CAP_ID_VNDR, 0xee, 6, 1, 2, 3 };
+	static const uint8_t	c1[] = { PCI_CAP_ID_VNDR, 0xee, 3 };
+	static uint8_t		big[0xb8];
+	struct pci_cap		cap[PCI_CAP_MAX + 1];
+	struct pci_func		f;
+	char			buf[4096];
+	int			i, ok;
+
+	printf("capabilities and Bus Master Enable's hook\n");
+	memset(&kvm, 0, sizeof(kvm));
+	kvm.caps = 1;
+	for (i = 0; i <= PCI_CAP_MAX; i++) {
+		cap[i].data = c0;
+		cap[i].len = sizeof(c0);
+	}
+	said_begin();
+	f = fake_x(2, NV);
+	f.cap = cap;
+	f.ncap = PCI_CAP_MAX + 1;
+	ok = pci_add(&vm, &f) == NULL;
+	f.ncap = -1;
+	ok = ok && pci_add(&vm, &f) == NULL;
+	cap[1].len = 1;
+	f.ncap = 2;
+	ok = ok && pci_add(&vm, &f) == NULL;
+	big[0] = PCI_CAP_ID_VNDR;
+	cap[0].data = big;
+	cap[0].len = sizeof(big);	/* to 0xf8: MSI-X's 12 pass 0x100 */
+	f.ncap = 1;
+	ok = ok && pci_add(&vm, &f) == NULL;
+	CHECK(ok && kvm.nirqfd == 0 && said_end(buf, sizeof(buf)) == 4,
+	    "caps: past 8, a negative count, one of 1 byte, no room for "
+	    "MSI-X's: refused, said");
+	f = fake_x(2, 0);
+	f.bar[2].size = 0;
+	f.cap = cap;
+	f.ncap = 1;
+	CHECK(pci_add(&vm, &f) != NULL && cfg_rd(2, 0, 0xf8, 4) == 0 &&
+	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
+	    cfg_rd(2, 0, 0x40, 2) == PCI_CAP_ID_VNDR,
+	    "caps: the same one without MSI-X fits, the list's last");
+	pci_stop();
+
+	memset(&kvm, 0, sizeof(kvm));
+	kvm.caps = 1;
+	cap[0].data = c0;
+	cap[0].len = sizeof(c0);
+	cap[1].data = c1;
+	cap[1].len = sizeof(c1);
+	f = fake_x(2, NV);
+	f.cap = cap;
+	f.ncap = 2;
+	CHECK((xf = pci_add(&vm, &f)) != NULL, "caps: X with two of its own");
+	xtab = cfg_rd(2, 0, PCI_BASE_ADDRESS_2, 4) & PCI_BASE_ADDRESS_MEM_MASK;
+	CHECK((cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
+	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
+	    cfg_rd(2, 0, 0x40, 4) == 0x01064809U &&
+	    cfg_rd(2, 0, 0x44, 2) == 0x0302 &&
+	    cfg_rd(2, 0, 0x48, 4) == 0x00034c09U &&
+	    cfg_rd(2, 0, 0x4c, 1) == PCI_CAP_ID_MSIX &&
+	    cfg_rd(2, 0, 0x4d, 1) == 0 &&
+	    cfg_rd(2, 0, 0x4c + PCI_MSIX_FLAGS, 2) == NV - 1 &&
+	    cfg_rd(2, 0, 0x4c + PCI_MSIX_TABLE, 4) == 2,
+	    "caps: 0x40, 0x48 aligned, MSI-X's last at 0x4c, each next "
+	    "the bus's");
+	cfg_wr(2, 0, 0x40, 4, ONES);
+	cfg_wr(2, 0, 0x44, 4, ONES);
+	cfg_wr(2, 0, 0x48, 4, ONES);
+	cfg_wr(2, 0, 0x4c, 2, 0xffff);
+	CHECK(cfg_rd(2, 0, 0x40, 4) == 0x01064809U &&
+	    cfg_rd(2, 0, 0x44, 2) == 0x0302 &&
+	    cfg_rd(2, 0, 0x48, 4) == 0x00034c09U &&
+	    cfg_rd(2, 0, 0x4c, 2) == PCI_CAP_ID_MSIX,
+	    "caps: read-only, their next pointers too");
+
+	memset(&hook, 0, sizeof(hook));
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+	cfg_wr(2, 0, 0x4c + PCI_MSIX_FLAGS, 2, ENABLE);
+	pci_msix_fire(xf, 1);
+	CHECK(cfg_rd(2, 0, 0x4c + PCI_MSIX_FLAGS, 2) == (ENABLE | (NV - 1)) &&
+	    pending(1) && fired(1) == 0,
+	    "caps: Enable written where MSI-X's moved to, and the mirror "
+	    "reads it there: a masked fire pends");
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+	    PCI_COMMAND_INTX_DISABLE);
+	cfg_wr(2, 0, 0x4c + PCI_MSIX_FLAGS, 2, ENABLE | MASKALL);
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	cfg_wr(2, 0, PCI_COMMAND, 1, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+	CHECK(hook.n == 3 && hook.on[0] == 1 && hook.on[1] == 0 &&
+	    hook.on[2] == 1 && hook.unlocked == 0 && hook.mirror == 0,
+	    "hook: on, off, on, each once, under the device's lock, after "
+	    "the mirror; not for a write that leaves the bit");
+	pci_stop();
+}
+
 #ifndef PCI_TSAN
 /*
  * The VMM's filter: KVM_SET_GSI_ROUTING answered by the kernel with a
@@ -1527,6 +1670,7 @@ main(void)
 	test_msix_fire();
 	test_msix_allow();
 	test_msix_bounds();
+	test_caps();
 	test_msix_filter();
 	test_four();
 

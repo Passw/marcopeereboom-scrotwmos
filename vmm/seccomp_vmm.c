@@ -148,7 +148,8 @@ static const struct seccomp_rule vmm_rules[] = {
 	/*
 	 * The heap's footer check value (vmm/brk_malloc.c): dlmalloc
 	 * seeds it at its first allocation, which may come after this
-	 * filter.  getrandom names no path and no descriptor.
+	 * filter.  The entropy device on the PCI bus (virtio_rng.c) reads
+	 * it for the guest.  getrandom names no path and no descriptor.
 	 */
 	SECCOMP_ALLOW(SYS_getrandom),
 	/*
@@ -346,6 +347,11 @@ vmm_seccomp_install(int trunk, int gfx, int msix)
 		n += NGFX_RULES;
 	}
 	if (msix) {
+		/*
+		 * Said, so a run's log shows its filter has the route rule
+		 * (test_vm_pci.sh reads it).
+		 */
+		warnx("seccomp: KVM_SET_GSI_ROUTING allowed, for MSI-X");
 		memcpy(rules + n, msix_rules, sizeof(msix_rules));
 		n += NMSIX_RULES;
 	}

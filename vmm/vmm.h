@@ -515,6 +515,13 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 /*
+ * virtio_rng.c — the entropy device on virtio-pci at 00:01.0, the PCI
+ * bus's proof (doc/design-vm-pci.md); registered by the test build alone
+ * (make vmm VMM_PCI_TEST=1), on the bus until the VMM ends (pci_stop).
+ */
+int	vrng_start(struct vm *vm);
+
+/*
  * virtio_net.c — the network device; fd is the launcher's tap, opened,
  * addressed, and routed before privilege drop, or a switch port's client
  * end, or the net VM's control socket (trunk), the ports arriving on it.

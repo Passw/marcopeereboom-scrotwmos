@@ -907,6 +907,15 @@ main(int argc, char **argv)
 	 */
 	if (vbal_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "balloon setup failed");
+#ifdef SWM_VMM_PCI_TEST
+	/*
+	 * The test build's one function on the PCI bus, the entropy device
+	 * at 00:01.0 (make vmm VMM_PCI_TEST=1); the shipped VMM's bus 0 is
+	 * empty, and its filter has no route rule (pci_msix).
+	 */
+	if (vrng_start(&vm) != 0)
+		errx(VMM_EXIT_FAILURE, "entropy device setup failed");
+#endif
 
 	/*
 	 * A tap the launcher opened and routed before it dropped

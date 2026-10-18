@@ -65,7 +65,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -569,6 +569,13 @@ $(B)/test_pci: $(PCI_SRCS) ../vmm/pci.h ../vmm/vmm.h \
     ../lib/libsession/seccomp.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(PCI_SRCS)
 
+# The entropy device on virtio-pci, on the bus, a fake KVM and a fake
+# getrandom (test_vrng.c's), the test playing the guest's driver.
+VRNG_SRCS = test_vrng.c ../vmm/virtio_rng.c ../vmm/virtio_pci.c ../vmm/pci.c
+$(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
+    ../vmm/pci.h ../vmm/vmm.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VRNG_SRCS) $(RO)/virtqueue.o
+
 $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
 		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
@@ -709,20 +716,25 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
 
 # The PCI bus's config space and BARs (doc/design-vm-pci.md):
-# pci.c built in from source, on two fake functions, against the
-# harness's model of config space and the decode table it builds from
-# it.  Its corpus: the VMM's placement read and sized in Linux's order,
-# BARs moved over each other and back, across each window's end, between
-# the windows and past the 64-bit one, the last BAR register moved as a
-# 32-bit BAR and as a 64-bit BAR's high half, and accesses of every width
-# at a BAR's edges; and MSI-X: Linux's bring-up of both tables, entries
-# off the allowlist, table and PBA accesses of every width and place,
-# and a table moved over another BAR and fired at.
-$(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/pci.h ../vmm/vmm.h \
-    ../vmm/acpi.h | $(B)
+# pci.c built in from source, on two fake functions and the virtio-pci
+# transport (virtio_pci.c, with virtqueue.c, from source too), against
+# the harness's model of config space and the decode table it builds
+# from it.  Its corpus: the VMM's placement read and sized in Linux's
+# order, BARs moved over each other and back, across each window's end,
+# between the windows and past the 64-bit one, the last BAR register
+# moved as a 32-bit BAR and as a 64-bit BAR's high half, and accesses
+# of every width at a BAR's edges; MSI-X: Linux's bring-up of both
+# tables, entries off the allowlist, table and PBA accesses of every
+# width and place, and a table moved over another BAR and fired at; and
+# the virtio function: a driver's bring-up, a chain answered, and one
+# held while Bus Master Enable is clear and served when it is set.
+$(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
+    ../vmm/pci.h ../vmm/vmm.h ../vmm/acpi.h ../vmm/virtio_pci.h \
+    ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -Wall -Wextra -Werror \
-		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c
+		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c \
+		../vmm/virtio_pci.c ../vmm/virtqueue.c
 
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
@@ -935,6 +947,21 @@ cover: | $(B)
 # initramfs.
 $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
+
+# The guest's half of test_vm_pci.sh, its /init: static, alone in its
+# initramfs.
+$(B)/pci_client: pci_client.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ pci_client.c
+
+# The PCI bus's test build and its census (test_vm_pci.sh): the VMM made
+# again with VMM_PCI_TEST=1, and with VMM_CENSUS=1 as well, each in a
+# tree of its own, so $(BUILDDIR)/vmm/swm-vmm stays the shipped one.
+# The VMM's make is the judge of what is stale, so it always runs.
+PCITEST = $(abspath $(B))/pcitest
+PCICENSUS = $(abspath $(B))/pcicensus
+vmm-pcitest:
+	cd ../vmm && $(MAKE) BUILDDIR=$(PCITEST) VMM_PCI_TEST=1
+	cd ../vmm && $(MAKE) BUILDDIR=$(PCICENSUS) VMM_PCI_TEST=1 VMM_CENSUS=1
 
 # The fake vmm-gfx as a host process (test_vm_gpu.sh, -G nctx): the VMM's
 # -R peer, its capset queued, every message read and answered.
@@ -1158,6 +1185,7 @@ SUITES = test_tally \
 	test_virtio_fs \
 	test_acpi \
 	test_pci \
+	test_vrng \
 	test_vmm_serial \
 	test_sha256 \
 	test_seccomp \
@@ -1586,6 +1614,12 @@ $(OK)/test_pci: $(B)/test_pci | $(OK)
 	@echo ""
 	@touch $@
 
+$(OK)/test_vrng: $(B)/test_vrng | $(OK)
+	@echo "=== Running test_vrng ==="
+	@$(B)/test_vrng
+	@echo ""
+	@touch $@
+
 $(OK)/test_vmm_serial: $(B)/test_vmm_serial | $(OK)
 	@echo "=== Running test_vmm_serial ==="
 	@$(B)/test_vmm_serial
@@ -1814,7 +1848,8 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
-    $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake
+    $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
+    $(B)/pci_client vmm-pcitest
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -1835,6 +1870,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running VM GPU tests ==="
 	@sh test_vm_gpu.sh $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx
+	@echo ""
+	@echo "=== Running VM PCI bus tests ==="
+	@sh test_vm_pci.sh $(PCITEST)/vmm/swm-vmm $(PCICENSUS)/vmm/swm-vmm
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
@@ -2104,7 +2142,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-tsan vmm-brk check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-tsan vmm-brk vmm-pcitest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

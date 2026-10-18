@@ -45,7 +45,11 @@
  * indexes its own BAR's state by an offset the lookup bounded, and no
  * function goes while the VM runs.
  *
- * MSI-X.  A function with vectors has the capability at PCI_MSIX_CAP,
+ * Capabilities.  The list runs from PCI_CAP_START: the function's own,
+ * read-only, then MSI-X's, each 4-byte aligned, the bus writing each
+ * next pointer.
+ *
+ * MSI-X.  A function with vectors has the capability last in its list,
  * its table and PBA in a BAR the bus serves itself.  Each vector is an
  * eventfd and an irqfd on a GSI of its own, made at pci_add; a device
  * raises it by writing the eventfd, and KVM delivers it in the kernel.
@@ -99,11 +103,13 @@
 #define ECAM_REG(o)		((o) & (PCI_CFG_SIZE - 1))
 
 /*
- * The MSI-X capability, the first of the list; the commits a function
- * makes in a second before each is counted and said; the routes, KVM's
- * own 40 and one a vector.
+ * The capability list's start, past the type 0 header, and the offset
+ * past a capability of len bytes at at, 4-byte aligned; the commits a
+ * function makes in a second before each is counted and said; the
+ * routes, KVM's own 40 and one a vector.
  */
-#define PCI_MSIX_CAP		0x40
+#define PCI_CAP_START		0x40
+#define PCI_CAP_NEXT(at, len)	(((at) + (len) + 3) & ~3U)
 #define PCI_COMMIT_BUDGET	100
 #define PCI_ROUTE_IRQCHIP	40
 #define PCI_ROUTE_MAX		(PCI_ROUTE_IRQCHIP + PCI_GSI_MAX)
@@ -132,6 +138,7 @@ struct pci_msix {
 	pthread_mutex_t	*dev;		/* the device's, taken before mtx */
 	int		 nvec;		/* 0: no MSI-X */
 	int		 bar;
+	uint32_t	 cap;		/* the capability's offset */
 	int		 master;	/* the mirror of config space */
 	int		 enable;
 	int		 fmask;
@@ -153,6 +160,7 @@ struct pci_fn {
 	struct pci_bar	bar[PCI_BAR_MAX];
 	uint32_t	refusing[PCI_BAR_MAX];	/* PCI_SAID_*, now */
 	pci_io		io;
+	pci_master_fn	master;
 	void		*arg;
 	uint32_t	said;
 	uint64_t	refused;
@@ -547,28 +555,35 @@ arm(struct vm *vm, struct pci_fn *f, int v)
  * The mirror, after a config write to the command register or the
  * control word, under the bus lock: Bus Master Enable, MSI-X Enable and
  * the Function Mask copied under the device's lock and the vector lock,
- * and each vector that this write made deliverable armed, in order.
+ * and each vector that this write made deliverable armed, in order;
+ * then, the vector lock dropped, the device told of a change of Bus
+ * Master Enable, under its own.
  */
 static void
 mirror(struct vm *vm, struct pci_fn *f)
 {
 	struct pci_msix	*m = &f->m;
 	uint16_t	 ctl = 0;
-	int		 was, v;
+	int		 was, was_master, changed, on, v;
 
 	if (m->nvec != 0)
-		ctl = get16(f->cfg, PCI_MSIX_CAP + PCI_MSIX_FLAGS);
+		ctl = get16(f->cfg, m->cap + PCI_MSIX_FLAGS);
 	if (m->dev != NULL)
 		(void)pthread_mutex_lock(m->dev);
 	(void)pthread_mutex_lock(&m->mtx);
 	was = m->enable && !m->fmask;
+	was_master = m->master;
 	m->master = (f->cfg[PCI_COMMAND] & PCI_COMMAND_MASTER) != 0;
 	m->enable = (ctl & PCI_MSIX_FLAGS_ENABLE) != 0;
 	m->fmask = (ctl & PCI_MSIX_FLAGS_MASKALL) != 0;
 	for (v = 0; !was && v < m->nvec; v++)
 		if (deliverable(m, v))
 			arm(vm, f, v);
+	changed = was_master != m->master;
+	on = m->master;
 	(void)pthread_mutex_unlock(&m->mtx);
+	if (changed && f->master != NULL)
+		f->master(vm, f->arg, on);
 	if (m->dev != NULL)
 		(void)pthread_mutex_unlock(m->dev);
 }
@@ -666,11 +681,13 @@ pci_msix(void)
  * A function's vectors, at pci_add: KVM's routing and irqfds checked for
  * once a VM, the route table begun with KVM's own; then for each vector
  * an eventfd and its irqfd on the next GSI, the vector masked; then the
- * capability, its Enable and Function Mask the guest's to write.
- * Returns 0, or -1 with the reason said and every eventfd closed.
+ * capability at at, linked from the next pointer at link, its Enable and
+ * Function Mask the guest's to write.  Returns 0, or -1 with the reason
+ * said and every eventfd closed.
  */
 static int
-msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf)
+msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
+    uint32_t at, uint32_t link)
 {
 	struct pci_msix		*m = &f->m;
 	struct kvm_irqfd	 irqfd;
@@ -710,16 +727,17 @@ msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf)
 	}
 	m->nvec = pf->nvec;
 	m->bar = pf->msix_bar;
+	m->cap = at;
 	bus.ngsi += pf->nvec;
 
-	f->cfg[PCI_CAPABILITY_LIST] = PCI_MSIX_CAP;
+	f->cfg[link] = (uint8_t)at;
 	put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
-	f->cfg[PCI_MSIX_CAP] = PCI_CAP_ID_MSIX;
-	put16(f->cfg, PCI_MSIX_CAP + PCI_MSIX_FLAGS, (uint16_t)(pf->nvec - 1));
-	put16(f->wmask, PCI_MSIX_CAP + PCI_MSIX_FLAGS, PCI_MSIX_FLAGS_ENABLE |
+	f->cfg[at] = PCI_CAP_ID_MSIX;
+	put16(f->cfg, at + PCI_MSIX_FLAGS, (uint16_t)(pf->nvec - 1));
+	put16(f->wmask, at + PCI_MSIX_FLAGS, PCI_MSIX_FLAGS_ENABLE |
 	    PCI_MSIX_FLAGS_MASKALL);
-	put32(f->cfg, PCI_MSIX_CAP + PCI_MSIX_TABLE, (uint32_t)pf->msix_bar);
-	put32(f->cfg, PCI_MSIX_CAP + PCI_MSIX_PBA, (uint32_t)PCI_MSIX_PBA_OFF |
+	put32(f->cfg, at + PCI_MSIX_TABLE, (uint32_t)pf->msix_bar);
+	put32(f->cfg, at + PCI_MSIX_PBA, (uint32_t)PCI_MSIX_PBA_OFF |
 	    (uint32_t)pf->msix_bar);
 	return (0);
 }
@@ -769,8 +787,33 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 	if (reg < PCI_BAR_REG(PCI_BAR_MAX) && reg + len > PCI_COMMAND)
 		decode(vm);
 	if (touches(reg, len, PCI_COMMAND) || (f->m.nvec != 0 &&
-	    touches(reg, len, PCI_MSIX_CAP + PCI_MSIX_FLAGS)))
+	    touches(reg, len, f->m.cap + PCI_MSIX_FLAGS)))
 		mirror(vm, f);
+}
+
+/*
+ * Where a function's own capabilities end, MSI-X's going there; 0 for a
+ * list pci_add refuses: more than PCI_CAP_MAX, one shorter than its id
+ * and next pointer, or MSI-X's past config space's first 256 bytes.
+ * The placement in pci_add takes the same steps.
+ */
+static uint32_t
+cap_end(const struct pci_func *pf)
+{
+	uint32_t	at = PCI_CAP_START;
+	int		i;
+
+	if (pf->ncap < 0 || pf->ncap > PCI_CAP_MAX)
+		return (0);
+	for (i = 0; i < pf->ncap; i++) {
+		if (pf->cap[i].len < 2)
+			return (0);
+		at = PCI_CAP_NEXT(at, pf->cap[i].len);
+	}
+	if (at + (pf->nvec != 0 ? PCI_CAP_MSIX_SIZEOF : 0) >
+	    PCI_CFG_SPACE_SIZE)
+		return (0);
+	return (at);
 }
 
 struct pci_fn *
@@ -779,11 +822,16 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	struct pci_fn	*f, *rv = NULL;
 	uint8_t		 devfn = (uint8_t)(pf->dev << 3 | pf->fn);
 	uint64_t	 size, a, mask, next32, next64;
-	uint32_t	 lo;
+	uint32_t	 lo, at, link;
 	int		 i;
 
 	if (pf->dev > 31 || pf->fn > 7 || devfn == 0) {
 		warnx("pci: no function at 00:%02x.%x", pf->dev, pf->fn);
+		return (NULL);
+	}
+	if (cap_end(pf) == 0) {
+		warnx("pci: 00:%02x.%x: %d capabilities refused", pf->dev,
+		    pf->fn, pf->ncap);
 		return (NULL);
 	}
 	if (pf->nvec < 0 || pf->nvec > PCI_MSIX_MAX || (pf->nvec != 0 &&
@@ -829,6 +877,7 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	memset(f, 0, sizeof(*f));
 	f->devfn = devfn;
 	f->io = pf->io;
+	f->master = pf->master;
 	f->arg = pf->arg;
 	memcpy(f->bar, pf->bar, sizeof(f->bar));
 	put16(f->cfg, PCI_VENDOR_ID, pf->vendor);
@@ -886,7 +935,19 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 			    (uint32_t)(mask >> 32));
 		}
 	}
-	if (pf->nvec != 0 && msix_add(vm, f, pf) != 0)
+	/* The function's own capabilities, linked in order; MSI-X's last. */
+	at = PCI_CAP_START;
+	link = PCI_CAPABILITY_LIST;
+	for (i = 0; i < pf->ncap; i++) {
+		f->cfg[link] = (uint8_t)at;
+		memcpy(f->cfg + at, pf->cap[i].data, pf->cap[i].len);
+		f->cfg[at + PCI_CAP_LIST_NEXT] = 0;
+		link = at + PCI_CAP_LIST_NEXT;
+		at = PCI_CAP_NEXT(at, pf->cap[i].len);
+	}
+	if (pf->ncap != 0)
+		put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
+	if (pf->nvec != 0 && msix_add(vm, f, pf, at, link) != 0)
 		goto out;
 	bus.next32 = next32;
 	bus.next64 = next64;

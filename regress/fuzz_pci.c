@@ -17,12 +17,14 @@
 /*
  * fuzz_pci -- libFuzzer harness for the PCI bus's config space and BARs
  * (vmm/pci.c; doc/design-vm-pci.md): a run of config and BAR
- * accesses on a bus of two fake functions, made through pci_mmio as the
- * guest's MMIO exits make them.  A: 00:01.0, with more functions; a
- * 4 KiB, a 1 MiB, a 64 MiB 64-bit prefetchable and a 16 KiB 64-bit BAR.
- * B: 00:01.1; a 128 MiB 64-bit, a 4 KiB, a 2 MiB 64-bit and an 8 KiB
- * BAR.  Between them every BAR register is a BAR's, and the last, 0x24,
- * is both a 64-bit BAR's high half and a 32-bit BAR.
+ * accesses on a bus of two fake functions and a virtio one, made through
+ * pci_mmio as the guest's MMIO exits make them.  A: 00:01.0, with more
+ * functions; a 4 KiB, a 1 MiB, a 64 MiB 64-bit prefetchable and a 16 KiB
+ * 64-bit BAR.  B: 00:01.1; a 128 MiB 64-bit, a 4 KiB, a 2 MiB 64-bit and
+ * an 8 KiB BAR.  Between them every BAR register is a BAR's, and the
+ * last, 0x24, is both a 64-bit BAR's high half and a 32-bit BAR.  V:
+ * 00:02.0, the virtio-pci transport (vmm/virtio_pci.c) with a device of
+ * the harness's own on it, below.
  *
  * An input is a byte that names the guest's address width, as KVM's
  * leaf 0x80000008 gives it -- 0 39 bits, 1 46 bits, 2 38
@@ -33,13 +35,16 @@
  *			plus delta, else the ECAM's, at devfn and reg;
  *			bit 2: the value the anchor's, plus delta, else
  *			value; bit 3: that value's high word; bit 4:
- *			a vector fired, the rest ignored (MSI-X, below)
+ *			a vector fired, the rest ignored (MSI-X, below);
+ *			bit 5: value stored in guest RAM at delta, the
+ *			rest ignored (V, below)
  *	u8	len	1 + len % 8 bytes
  *	u8	anchor	anchor % NANCHOR: a BAR's address as config space
  *			holds it now (A's six registers, then B's), or a
  *			fixed one: a window's ends, the ECAM's, the
  *			console's MMIO base, where RAM must end, the pixel
- *			window, the host-visible region, the LAPIC, 0
+ *			window, the host-visible region, the LAPIC, 0;
+ *			then V's BAR 0 and BAR 2
  *	u8	devfn	the ECAM's function
  *	u16	reg	the ECAM's register, reg % 4096
  *	s32	delta
@@ -107,10 +112,26 @@
  * the harness's own allowlist.  After each record the bus's commits are
  * the model's in number, the last table routes what the model routes,
  * and each vector's eventfd holds the fires the model delivered.
+ *
+ * V: the transport's function as vpci_add registers it, its three
+ * vendor capabilities read-only before MSI-X's, which the model follows
+ * to where it moved; 2 vectors in BAR 2.  BAR 0 reaches the transport's
+ * parser: the common configuration at every offset and width, the
+ * notify, the ISR.  Its device walks the ring through virtqueue.c, as
+ * the entropy device does, in a guest RAM of RAM_SIZE bytes the records
+ * of bit 5 write, and fills each buffer; the transport fires the queue's
+ * vector, which the model then fires.  After each record: the device
+ * ran only with the bus's Bus Master Enable mirror set, which is the
+ * model's; each buffer it was handed lies inside guest RAM, and RAM is
+ * a heap block of its own, so a write past it is the address checker's;
+ * msix_config and the queue's vector are each 0, 1 or 0xffff.  A ring
+ * that lies halts the guest as hostile, which is no bug; any other halt
+ * is.
  */
 
 #include "vmm/pci.h"
 #include "vmm/acpi.h"
+#include "vmm/virtio_pci.h"
 
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -126,25 +147,50 @@
 #include <string.h>
 #include <unistd.h>
 
-#define NFN		2
+#define NFAKE		2	/* A and B */
+#define VFN		NFAKE	/* V, the model's last */
+#define NFN		(NFAKE + 1)
 #define REC		18
 #define OP_WRITE	0x01
 #define OP_ANCHOR	0x02
 #define OP_VANCHOR	0x04
 #define OP_HIGH		0x08
 #define OP_FIRE		0x10
-#define NANCHOR		(NFN * PCI_BAR_MAX + 12)
+#define OP_RAM		0x20
+#define NFIXED		12	/* the fixed anchors */
+#define NANCHOR		(NFAKE * PCI_BAR_MAX + NFIXED + 2)
 #define CFG_OWN		256	/* what a function of the VMM's own fills */
 #define BAR_REG(i)	(PCI_BASE_ADDRESS_0 + 4 * (i))
 
-/* MSI-X as the design gives it: the capability, the table, the PBA. */
+/*
+ * MSI-X as the design gives it: the capability, first in a list with
+ * none of the function's own, the table, the PBA.
+ */
 #define NVEC_MAX	65
 #define MSIX_CAP	0x40
-#define MSIX_CTL	(MSIX_CAP + 2)
+#define MSIX_CTL(m)	((m)->xcap + 2)
 #define MSIX_ENABLE	0x8000
 #define MSIX_MASKALL	0x4000
 #define PBA_OFF		0x800
 #define ROUTES		(40 + 256)
+
+/*
+ * V as the design gives it: 00:02.0, the entropy device's id, a queue of
+ * 64; the vendor capabilities' lengths and types (common, notify, ISR)
+ * and where each puts its structure in BAR 0; the guest's RAM.
+ */
+#define V_DEV		2
+#define V_QMAX		64
+#define V_NCAP		3
+#define V_NSEGS		V_QMAX
+#define V_FILL		0xc3
+#define NOVEC		0xffff
+#define RAM_SIZE	0x10000
+#define NOWED		4
+
+static const uint8_t	vcap_len[V_NCAP] = { 16, 20, 16 };
+static const uint8_t	vcap_type[V_NCAP] = { 1, 2, 3 };
+static const uint32_t	vcap_off[V_NCAP] = { 0x0000, 0x3000, 0x1000 };
 
 /* The windows as the design's map gives them. */
 #define MAP32_BASE	0xe1000000ULL
@@ -218,6 +264,7 @@ static struct mfn {
 	struct pci_fn	*fn;		/* the bus's handle */
 	int		 nvec;
 	int		 xbar;		/* the table's BAR */
+	uint32_t	 xcap;		/* the MSI-X capability */
 	uint64_t	 pba[2];
 	struct mvec	 v[NVEC_MAX];
 } mfn[NFN];
@@ -411,13 +458,82 @@ ioctl(int fd, unsigned long req, ...)
 	BUG("a KVM request the bus does not make");
 }
 
-/* kvm.c's: never, when KVM takes every table. */
+/*
+ * kvm.c's: a ring that lies halts the guest as hostile (vq_wedge); no
+ * other halt, when KVM takes every table.
+ */
 void
 vm_halt(struct vm *v, int why)
 {
 	(void)v;
-	(void)why;
-	BUG("the VM halted");
+	if (why != VMM_HALT_HOSTILE)
+		BUG("the VM halted");
+}
+
+/*
+ * V: the transport, its device the harness's, and the queue's vectors
+ * the transport fired in the record now, which the model fires once it
+ * has the record's config write.
+ */
+static struct vpci	vt;
+static struct vq_seg	vsegs[V_NSEGS];
+static uint16_t		owed[NOWED];
+static int		nowed;
+
+/*
+ * V's device, as the entropy device serves: one ring's worth a pass,
+ * each chain's buffers device-writable, filled, the length said in the
+ * used ring, then the queue's vector.  Only with Bus Master Enable set,
+ * and only inside guest RAM.
+ */
+static void
+vserve(struct vm *v, struct vpci *t)
+{
+	struct vq	*q = &t->q;
+	uint32_t	 k, n, i, len;
+	uint16_t	 head;
+	int		 rv, irq = 0;
+
+	if (!pci_master(t->fn))
+		BUG("V served without Bus Master Enable");
+	for (k = 0; k < q->num && vq_live(q, t->status); k++) {
+		rv = vq_peek(v, q, &head);
+		if (rv < 0)
+			vpci_wedge(v, t, "avail ring");
+		if (rv <= 0)
+			break;
+		if (vq_chain(v, q, head, vsegs, V_NSEGS, &n) != 0) {
+			vpci_wedge(v, t, "descriptor chain");
+			break;
+		}
+		for (i = 0; i < n && vsegs[i].write; i++)
+			;
+		if (i < n) {
+			vpci_wedge(v, t, "readable buffer");
+			break;
+		}
+		for (i = 0, len = 0; i < n; i++) {
+			if (vsegs[i].p < v->ram || vsegs[i].len >
+			    v->ram_size - (size_t)(vsegs[i].p - v->ram))
+				BUG("a buffer outside guest RAM");
+			memset(vsegs[i].p, V_FILL, vsegs[i].len);
+			len += vsegs[i].len;
+		}
+		rv = vq_used(v, q, head, len);
+		if (rv < 0) {
+			vpci_wedge(v, t, "used ring");
+			break;
+		}
+		irq |= rv;
+	}
+	if (!irq)
+		return;
+	vpci_fire(t);
+	if (t->queue_vec != NOVEC) {
+		if (nowed == NOWED)
+			BUG("V fired past what a record can");
+		owed[nowed++] = t->queue_vec;
+	}
 }
 
 static uint32_t
@@ -448,7 +564,7 @@ get16(const uint8_t *p, uint32_t off)
 static int
 mon(const struct mfn *m)
 {
-	return ((get16(m->cfg, MSIX_CTL) & (MSIX_ENABLE | MSIX_MASKALL)) ==
+	return ((get16(m->cfg, MSIX_CTL(m)) & (MSIX_ENABLE | MSIX_MASKALL)) ==
 	    MSIX_ENABLE);
 }
 
@@ -463,7 +579,7 @@ static void
 mfire(struct mfn *m, int v)
 {
 	if (!(m->cfg[PCI_COMMAND] & PCI_COMMAND_MASTER) ||
-	    !(get16(m->cfg, MSIX_CTL) & MSIX_ENABLE))
+	    !(get16(m->cfg, MSIX_CTL(m)) & MSIX_ENABLE))
 		return;
 	if (!mdeliverable(m, v)) {
 		m->pba[v / 64] |= 1ULL << (v % 64);
@@ -685,6 +801,59 @@ model_fn(uint8_t devfn)
 }
 
 /*
+ * V added afresh through vpci_add, as the entropy device adds itself
+ * but at 00:02.0, after the fakes, so their BARs keep their places; its
+ * BARs as the design gives them, into f.
+ */
+static struct pci_fn *
+vadd(struct pci_func *f)
+{
+	memset(&vt, 0, sizeof(vt));
+	vt.name = "fuzz-vpci";
+	vt.slot = V_DEV;
+	vt.id = 4;
+	vt.queue_max = V_QMAX;
+	vt.serve = vserve;
+	if (vpci_add(&vm, &vt) != 0)
+		return (NULL);
+	memset(f, 0, sizeof(*f));
+	f->dev = V_DEV;
+	f->bar[0].size = 0x4000;
+	f->bar[2].size = 0x1000;
+	f->nvec = 2;
+	f->msix_bar = 2;
+	return (vt.fn);
+}
+
+/*
+ * The capability list as the design gives it: a fake's MSI-X alone at
+ * 0x40; V's three vendor capabilities from 0x40, each 4-byte aligned,
+ * each its type's structure in BAR 0, then MSI-X's.  Where MSI-X's is,
+ * or 0 if the list is not that.
+ */
+static uint32_t
+caps(const struct mfn *m, int i)
+{
+	const uint8_t	*c;
+	uint32_t	 at = MSIX_CAP, k;
+
+	if (m->cfg[PCI_CAPABILITY_LIST] != MSIX_CAP ||
+	    !(get16(m->cfg, PCI_STATUS) & PCI_STATUS_CAP_LIST))
+		return (0);
+	for (k = 0; i == VFN && k < V_NCAP; k++) {
+		c = m->cfg + at;
+		if (c[0] != PCI_CAP_ID_VNDR || c[2] != vcap_len[k] ||
+		    c[3] != vcap_type[k] || c[4] != 0 ||
+		    get32(c, 8) != vcap_off[k])
+			return (0);
+		at = (at + vcap_len[k] + 3) & ~3U;
+		if (c[1] != at)
+			return (0);
+	}
+	return (at);
+}
+
+/*
  * The functions added, each header read back as the VMM wrote it -- a
  * function of the VMM's own fills only its first 256 bytes, the rest 0
  * -- and the mask of what the guest may write built from the design's
@@ -703,12 +872,17 @@ model_init(void)
 
 	memset(&kvm, 0, sizeof(kvm));
 	mcommits = 0;
+	nowed = 0;
 	for (i = 0; i < NFN; i++) {
 		m = &mfn[i];
 		memset(m, 0, sizeof(*m));
-		f = fake(i);
-		if ((m->fn = pci_add(&vm, &f)) == NULL)
-			BUG("pci_add refused a fake");
+		if (i < NFAKE) {
+			f = fake(i);
+			m->fn = pci_add(&vm, &f);
+		} else
+			m->fn = vadd(&f);
+		if (m->fn == NULL)
+			BUG("pci_add refused a function");
 		m->nvec = f.nvec;
 		m->xbar = f.msix_bar;
 		for (j = 0; j < m->nvec; j++) {
@@ -724,20 +898,20 @@ model_init(void)
 				BUG("the ECAM not the bus's");
 			memcpy(m->cfg + reg, data, 4);
 		}
+		if ((m->xcap = caps(m, i)) == 0)
+			BUG("the capability list not the design's");
 		m->wmask[PCI_COMMAND] = PCI_COMMAND_MEMORY |
 		    PCI_COMMAND_MASTER;
 		m->wmask[PCI_COMMAND + 1] = PCI_COMMAND_INTX_DISABLE >> 8;
 		m->wmask[PCI_CACHE_LINE_SIZE] = 0xff;
 		m->wmask[PCI_LATENCY_TIMER] = 0xff;
 		m->wmask[PCI_INTERRUPT_LINE] = 0xff;
-		m->wmask[MSIX_CTL + 1] = (MSIX_ENABLE | MSIX_MASKALL) >> 8;
-		if (m->cfg[PCI_CAPABILITY_LIST] != MSIX_CAP ||
-		    !(get16(m->cfg, PCI_STATUS) & PCI_STATUS_CAP_LIST) ||
-		    m->cfg[MSIX_CAP] != PCI_CAP_ID_MSIX ||
-		    m->cfg[MSIX_CAP + 1] != 0 ||
-		    get16(m->cfg, MSIX_CTL) != m->nvec - 1 ||
-		    get32(m->cfg, MSIX_CAP + 4) != (uint32_t)m->xbar ||
-		    get32(m->cfg, MSIX_CAP + 8) !=
+		m->wmask[MSIX_CTL(m) + 1] = (MSIX_ENABLE | MSIX_MASKALL) >> 8;
+		if (m->cfg[m->xcap] != PCI_CAP_ID_MSIX ||
+		    m->cfg[m->xcap + 1] != 0 ||
+		    get16(m->cfg, MSIX_CTL(m)) != m->nvec - 1 ||
+		    get32(m->cfg, m->xcap + 4) != (uint32_t)m->xbar ||
+		    get32(m->cfg, m->xcap + 8) !=
 		    (uint32_t)(PBA_OFF | m->xbar))
 			BUG("the MSI-X capability not the design's");
 		for (j = 0; j < PCI_BAR_MAX; j++) {
@@ -787,9 +961,11 @@ anchor(uint8_t a)
 	int		 i = a % NANCHOR;
 
 	_Static_assert(sizeof(fixed_anchor) / sizeof(fixed_anchor[0]) ==
-	    NANCHOR - NFN * PCI_BAR_MAX, "an anchor each");
-	if (i >= NFN * PCI_BAR_MAX)
-		return (fixed_anchor[i - NFN * PCI_BAR_MAX]);
+	    NFIXED, "an anchor each");
+	if (i >= NFAKE * PCI_BAR_MAX + NFIXED)
+		return (mbase(&mfn[VFN], i == NANCHOR - 1 ? 2 : 0));
+	if (i >= NFAKE * PCI_BAR_MAX)
+		return (fixed_anchor[i - NFAKE * PCI_BAR_MAX]);
 	m = &mfn[i / PCI_BAR_MAX];
 	i %= PCI_BAR_MAX;
 	if (m->bar[i].size == 0)
@@ -798,6 +974,34 @@ anchor(uint8_t a)
 }
 
 static void	edges(uint64_t, uint64_t);
+
+/* The queue's vectors V fired in this record, fired in the model now. */
+static void
+fire_owed(void)
+{
+	int	k;
+
+	for (k = 0; k < nowed; k++)
+		mfire(&mfn[VFN], owed[k]);
+	nowed = 0;
+}
+
+/*
+ * After each record: V's mirror of Bus Master Enable the model's, and
+ * the driver's vector numbers each one of the table's or the refusal.
+ */
+static void
+check_v(void)
+{
+	if (nowed != 0)
+		BUG("a fire of V's the model did not take");
+	if (pci_master(vt.fn) !=
+	    !!(mfn[VFN].cfg[PCI_COMMAND] & PCI_COMMAND_MASTER))
+		BUG("V's Bus Master Enable not the model's");
+	if ((vt.queue_vec >= VPCI_NVEC && vt.queue_vec != NOVEC) ||
+	    (vt.msix_config >= VPCI_NVEC && vt.msix_config != NOVEC))
+		BUG("a vector number past the table kept");
+}
 
 /*
  * A config access through the ECAM at off: the bus's answer against the
@@ -840,6 +1044,7 @@ config(uint64_t off, uint32_t len, uint8_t *data, int is_write)
 	for (v = 0; !was && mon(m) && v < m->nvec; v++)
 		if (mdeliverable(m, v))
 			marm(m, v);
+	fire_owed();
 	model_decode();
 	for (j = 0; j < PCI_BAR_MAX; j++)
 		if (m->bar[j].size != 0 && mbase(m, j) != old[j])
@@ -881,6 +1086,12 @@ bar_access(uint64_t addr, uint32_t len, uint8_t *data, int is_write)
 			BUG("the MSI-X table's BAR reached its function");
 		msix_access(&mfn[e->fn], addr - e->base, len, data, data,
 		    is_write);
+		return;
+	}
+	if (e->fn == VFN) {
+		if (last.n != n)
+			BUG("V's BAR 0 reached a fake");
+		fire_owed();
 		return;
 	}
 	if (last.n != n + 1 || last.arg != &tag[e->fn] ||
@@ -978,13 +1189,17 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 	vm.mem64_end = pci_mem64_end(widths[in[0] % 4].eax);
 	if (vm.mem64_end != widths[in[0] % 4].end)
 		BUG("the 64-bit window's end not the design's");
+	if ((vm.ram = calloc(1, RAM_SIZE)) == NULL)
+		err(1, "calloc");
+	vm.ram_size = RAM_SIZE;
 	model_init();
 	check_table();
 	check_msix();
+	check_v();
 	for (r = in + 1; r + REC <= in + size; r += REC) {
 		op = r[0];
 		if (op & OP_FIRE) {
-			m = &mfn[r[3] % NFN];
+			m = &mfn[r[3] % NFAKE];
 			pci_msix_fire(m->fn, r[2] % m->nvec);
 			mfire(m, r[2] % m->nvec);
 			check_msix();
@@ -994,6 +1209,11 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 		memcpy(&reg, r + 4, sizeof(reg));
 		memcpy(&delta, r + 6, sizeof(delta));
 		memcpy(&v, r + 10, sizeof(v));
+		if (op & OP_RAM) {
+			memcpy(vm.ram + delta % (RAM_SIZE - sizeof(v) + 1), &v,
+			    sizeof(v));
+			continue;
+		}
 		if (op & OP_VANCHOR) {
 			v = anchor(r[2]) + (uint64_t)(int64_t)(int32_t)delta;
 			if (op & OP_HIGH)
@@ -1013,7 +1233,11 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 			bar_access(addr, len, data, op & OP_WRITE);
 		check_table();
 		check_msix();
+		check_v();
 	}
 	pci_stop();
+	(void)pthread_mutex_destroy(&vt.mtx);
+	free(vm.ram);
+	vm.ram = NULL;
 	return (0);
 }

@@ -136,6 +136,16 @@ CONFIG_USER_NS=y
 # CONFIG_INPUT_JOYDEV is not set
 # CONFIG_VGA_CONSOLE is not set
 # CONFIG_FB is not set
+# The VM's PCI bus (doc/design-vm-pci.md) offers modern virtio functions
+# alone, device ids from 0x1040, and none of them is ever hot-plugged:
+# the legacy virtio-pci driver binds only ids 0x1000 to 0x103f, and PCI
+# hot-plug has no slot.  VIRTIO_PCI_LIB_LEGACY is the legacy driver's
+# library and goes with it.  VIRTIO_PCI_ADMIN_LEGACY stays: it is the
+# modern driver's own (default y, no prompt, it depends on VIRTIO_PCI
+# alone on x86), so it is not named.
+# CONFIG_VIRTIO_PCI_LEGACY is not set
+# CONFIG_VIRTIO_PCI_LIB_LEGACY is not set
+# CONFIG_HOTPLUG_PCI is not set
 # CONFIG_LEGACY_TIOCSTI is not set
 # fb_open maps the window through /dev/mem and rests on these three:
 # the node exists, RAM is refused, and a busy region is refused.  They

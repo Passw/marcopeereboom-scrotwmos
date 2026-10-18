@@ -32,13 +32,21 @@ LDFLAGS += -pthread
 ifdef VMM_CENSUS
 CFLAGS += -DSWM_VMM_CENSUS
 endif
+# The PCI bus's test build (doc/design-vm-pci.md): make vmm VMM_PCI_TEST=1
+# registers the entropy device at 00:01.0, the one function that proves
+# the bus; the shipped VMM's bus 0 is empty.  Stamped as the census is,
+# on the object that reads it, so a flip rebuilds main.o and a test
+# binary never ships as the shipped one.
+ifdef VMM_PCI_TEST
+CFLAGS += -DSWM_VMM_PCI_TEST
+endif
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
 
-SRCS = main.c kvm.c acpi.c serial.c seccomp_vmm.c virtqueue.c virtio_console.c virtio_blk.c virtio_fs.c virtio_balloon.c virtio_gpu.c virtio_net.c fuse_srv.c pci.c
+SRCS = main.c kvm.c acpi.c serial.c seccomp_vmm.c virtqueue.c virtio_console.c virtio_blk.c virtio_fs.c virtio_balloon.c virtio_gpu.c virtio_net.c fuse_srv.c pci.c virtio_pci.c virtio_rng.c
 ifeq ($(ARCH),x86_64)
 SRCS += arch_x86_64.c
 endif
@@ -166,6 +174,11 @@ $(CENSUS_STAMP): | $(B)
 	rm -f $(B)/.census.on $(B)/.census.off
 	touch $@
 $(B)/seccomp_vmm.o: $(CENSUS_STAMP)
+PCITEST_STAMP = $(B)/.pcitest.$(if $(VMM_PCI_TEST),on,off)
+$(PCITEST_STAMP): | $(B)
+	rm -f $(B)/.pcitest.on $(B)/.pcitest.off
+	touch $@
+$(B)/main.o: $(PCITEST_STAMP)
 
 $(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -177,6 +190,7 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROG)
+	rm -f $(B)/.pcitest.on $(B)/.pcitest.off
 	rm -f $(B)/.census.on $(B)/.census.off $(B)/brk_dlmalloc.o.tmp
 	rm -f $(B)/sha256.o $(B)/sha256.d	# orphan from before the rename
 
