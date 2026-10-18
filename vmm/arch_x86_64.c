@@ -22,8 +22,8 @@
  * kvmtool/firecracker path.  No real-mode setup code ever runs, so
  * the guest never owns a boot chain.  Devices: in-kernel irqchip, an
  * 8250 transmit path on COM1 for the console, all-ones reads from
- * port 0xCF8 so the guest never reaches PCI config space by ports and
- * from the ECAM the ACPI tables declare so it finds bus 0 empty, the
+ * port 0xCF8 so the guest never reaches PCI config space by ports, the
+ * PCI bus (pci.c) behind the ECAM the ACPI tables declare, the
  * virtio-mmio console window (virtio_console.c) when a wire is
  * attached and the disk (virtio_blk.c) when one is, and the
  * sleep-control port a guest powers itself off through.  The guest
@@ -32,6 +32,7 @@
  */
 
 #include "vmm/vmm.h"
+#include "vmm/pci.h"
 
 #include <sys/mman.h>
 
@@ -939,9 +940,12 @@ arch_handle_exit(struct vcpu *v)
 		if (vgpu_mmio(vm, run->mmio.phys_addr, run->mmio.len,
 		    run->mmio.data, run->mmio.is_write))
 			return (0);
+		if (pci_mmio(vm, run->mmio.phys_addr, run->mmio.len,
+		    run->mmio.data, run->mmio.is_write))
+			return (0);
 		/*
-		 * Reads see all-ones, writes vanish: the ECAM too, so
-		 * every slot of bus 0 reads as no function there.
+		 * Reads see all-ones, writes vanish: the ECAM room past
+		 * bus 0 too, and a BAR the bus does not decode.
 		 */
 		if (!run->mmio.is_write)
 			memset(run->mmio.data, 0xff, run->mmio.len);

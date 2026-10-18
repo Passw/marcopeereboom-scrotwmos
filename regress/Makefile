@@ -65,7 +65,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -430,10 +430,10 @@ $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 $(B)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=pthread_kill -o $@ \
 	    test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
+		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
 		../lib/libsession/seccomp.c
 
@@ -553,9 +553,12 @@ $(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h $(RO)/tally
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_pci: test_pci.c ../vmm/pci.c ../vmm/pci.h ../vmm/vmm.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_pci.c ../vmm/pci.c
+
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
+		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
@@ -1118,6 +1121,7 @@ SUITES = test_tally \
 	test_vfs_fuse \
 	test_virtio_fs \
 	test_acpi \
+	test_pci \
 	test_vmm_serial \
 	test_sha256 \
 	test_seccomp \
@@ -1537,6 +1541,12 @@ $(OK)/test_virtio_fs: $(B)/test_virtio_fs | $(OK)
 $(OK)/test_acpi: $(B)/test_acpi | $(OK)
 	@echo "=== Running ACPI table tests ==="
 	@$(B)/test_acpi
+	@echo ""
+	@touch $@
+
+$(OK)/test_pci: $(B)/test_pci | $(OK)
+	@echo "=== Running test_pci ==="
+	@$(B)/test_pci
 	@echo ""
 	@touch $@
 

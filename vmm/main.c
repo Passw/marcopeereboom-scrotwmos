@@ -81,6 +81,7 @@
 #include "vmm/vmm.h"
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
+#include "vmm/pci.h"
 #include "lib/libdigest/sha256.h"
 
 #include "lib/libbus/bus_msg.h"
@@ -1037,6 +1038,7 @@ main(int argc, char **argv)
 	vbal_stop();
 	vgpu_stop();
 	vnet_stop();
+	pci_stop();
 	/*
 	 * The device threads are joined: the verdict is complete.  A
 	 * hostile one outranks a failure of ours too.

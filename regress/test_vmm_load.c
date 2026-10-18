@@ -43,9 +43,10 @@
  * kernel's own header shape with a 40M initrd in the production RAM;
  * and a DSDT that declares the devices asked for.  The PCI bus: its
  * ECAM reserved in e820, the map in address order with no overlap and
- * nothing in a BAR window; the ECAM and the room past it read all ones
- * through the unclaimed exit path; and the 64-bit window's end for each
- * address width KVM may give.
+ * nothing in a BAR window; the ECAM read all ones through the exit path,
+ * bus 0 through the bus with no function on it and the room past it
+ * unclaimed; and the 64-bit window's end for each address width KVM may
+ * give.
  */
 
 #include "vmm/vmm.h"
@@ -750,9 +751,9 @@ main(void)
 	}
 
 	/*
-	 * The ECAM is served by nothing yet: a read of bus 0's slots and of
-	 * bus 1, the room past the declared ECAM, sees all ones through the
-	 * unclaimed path, and a write there vanishes.
+	 * No function on the bus: a read of bus 0's slots, through the bus,
+	 * and of bus 1, the room past the declared ECAM, through the
+	 * unclaimed path, sees all ones, and a write there vanishes.
 	 */
 	{
 		static const uint64_t	off[] = { 0, 1ULL << 15,
