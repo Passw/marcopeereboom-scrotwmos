@@ -46,7 +46,10 @@
  *                           the harness inspects a running VMM.  A
  *                           line "WxH" meanwhile is sent as the
  *                           session's OUTPUT_SIZE, a frame for the
- *                           guest's compositor to draw.
+ *                           guest's compositor to draw, and a line
+ *                           "spawn cmd" as a SPAWN; the bus is read
+ *                           as dom0 reads it, and the frames in the
+ *                           pixel window said (hold_session).
  *   vm_wire_test -B n       swm-vmm -T on the netvm blob, spoken to
  *                           as its compositor: n rounds of NET_PORT_ADD
  *                           and NET_PORT_DEL of tag 1, the DEL timed to
@@ -108,6 +111,9 @@
 #define PIXELS_WAIT_MS	120000	/* -P: the VMM's run, then TERM */
 #define WIRE_ARGV_MAX	40	/* -P: swm-vmm's argv */
 #define BUS_PAUSE_MS	1000	/* -P: the bus unread from its first byte */
+#define HOLD_SURFACES	8	/* -H: the windows a guest makes, configured */
+#define HOLD_OUT_W	1920	/* -H: the output until an OUTPUT_SIZE, */
+#define HOLD_OUT_H	1080	/* scrotwmd's DEFAULT_WIDTH x DEFAULT_HEIGHT */
 
 /*
  * The grace is a contract constant, not a truth: a loaded box can
@@ -178,17 +184,198 @@ take_fb_prologue(int fd)
 	return (fbfd);
 }
 
-/* The bus, client side: the fb prologue, then HELLO, then PING. */
+/* Window id configured to the whole output, ow x oh at 0,0. */
 static void
+hold_configure(struct bus_conn *conn, uint64_t id, uint32_t ow, uint32_t oh)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id;
+	msg.u.surface_configure.width = ow;
+	msg.u.surface_configure.height = oh;
+	if (bus_conn_send(conn, &msg) != 0)
+		errx(1, "send SURFACE_CONFIGURE failed");
+}
+
+/* A SPAWN of cmd, said. */
+static void
+hold_spawn(struct bus_conn *conn, const char *cmd)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	if (strlcpy((char *)msg.u.spawn.cmd, cmd, BUS_SPAWN_CMD_MAX) >=
+	    BUS_SPAWN_CMD_MAX)
+		errx(1, "hold: spawn: the command is too long");
+	if (bus_conn_send(conn, &msg) != 0)
+		errx(1, "send SPAWN failed");
+	printf("WIRE SPAWN %s\n", cmd);
+	(void)fflush(stdout);
+}
+
+/*
+ * The center pixel of a w x h frame at stride in the window, its color
+ * alone in *px: 0 when the frame does not fit the window.
+ */
+static int
+hold_center(const uint8_t *win, size_t winlen, uint64_t w, uint64_t h,
+    uint64_t stride, uint32_t *px)
+{
+	uint64_t	off;
+
+	if (w == 0 || h == 0 || w > UINT32_MAX / 4 || stride < w * 4 ||
+	    h > winlen / stride)
+		return (0);
+	off = h / 2 * stride + w / 2 * 4;
+	memcpy(px, win + off, sizeof(*px));
+	*px &= 0xffffff;
+	return (1);
+}
+
+/*
+ * -H: the harness looks at the running VMM.  From stdin, a line at a
+ * time: "WxH" is the session's OUTPUT_SIZE, sent, and each window the
+ * guest made configured to it; "spawn cmd" is a SPAWN of cmd in the
+ * session; an empty line, or stdin's end, lets go.  Meanwhile the bus is
+ * read as dom0 reads it: each window the guest makes is configured to
+ * the whole output at 0,0, as a tiling dom0 with one window does, and
+ * each FRAME_DAMAGE's frame is in the pixel window; its size and center
+ * pixel are said when either changes,
+ *
+ *	WIRE FRAME WxH center 0xRRGGBB
+ *
+ * and as we let go, what the window holds then: the last frame's size
+ * and center pixel, read again, and how many frames came,
+ *
+ *	WIRE LAST FRAME WxH center 0xRRGGBB, N frames
+ *
+ * A bus that ends is said once, WIRE BUS EOF, and not read again.
+ */
+static void
+hold_session(struct bus_conn *conn, int fbfd)
+{
+	struct bus_msg	 msg;
+	struct pollfd	 pfd[2];
+	struct stat	 st;
+	uint64_t	 sid[HOLD_SURFACES], frames = 0;
+	uint64_t	 w = 0, h = 0, stride = 0;
+	uint32_t	 ow = HOLD_OUT_W, oh = HOLD_OUT_H, px, last = ~0U;
+	uint8_t		*win = NULL;
+	size_t		 winlen = 0, n = 0;
+	char		 line[BUS_SPAWN_CMD_MAX + 8], b;
+	int		 i, nsid = 0, bus = 1, rc;
+
+	if (fbfd >= 0 && fstat(fbfd, &st) == 0 && st.st_size > 0) {
+		winlen = (size_t)st.st_size;
+		if ((win = mmap(NULL, winlen, PROT_READ, MAP_SHARED, fbfd,
+		    0)) == MAP_FAILED)
+			win = NULL;
+	}
+	if (bus_conn_set_nonblock(conn) != 0)
+		err(1, "hold: the bus nonblocking");
+	printf("WIRE HOLDING\n");
+	(void)fflush(stdout);
+	for (;;) {
+		pfd[0].fd = STDIN_FILENO;
+		pfd[0].events = POLLIN;
+		pfd[1].fd = bus ? conn->fd : -1;
+		pfd[1].events = POLLIN;
+		if (poll(pfd, 2, -1) == -1) {
+			if (errno == EINTR)
+				continue;
+			err(1, "hold: poll");
+		}
+		while (bus && (pfd[1].revents & (POLLIN | POLLHUP))) {
+			if ((rc = bus_conn_recv_nb(conn, &msg)) == 1)
+				break;
+			if (rc == -1) {
+				printf("WIRE BUS EOF\n");
+				(void)fflush(stdout);
+				bus = 0;
+				break;
+			}
+			if (msg.hdr.type == BUS_MSG_SURFACE_CREATE &&
+			    nsid < HOLD_SURFACES) {
+				sid[nsid++] = msg.u.surface_create.surface_id;
+				hold_configure(conn, sid[nsid - 1], ow, oh);
+			} else if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY) {
+				for (i = 0; i < nsid; i++)
+					if (sid[i] ==
+					    msg.u.surface_destroy.surface_id)
+						sid[i] = sid[--nsid];
+			} else if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE &&
+			    win != NULL) {
+				w = msg.u.frame_damage.width;
+				h = msg.u.frame_damage.height;
+				stride = msg.u.frame_damage.stride;
+				frames++;
+				if (!hold_center(win, winlen, w, h, stride,
+				    &px) || px == last)
+					continue;
+				last = px;
+				printf("WIRE FRAME %llux%llu center 0x%06x\n",
+				    (unsigned long long)w,
+				    (unsigned long long)h, px);
+				(void)fflush(stdout);
+			}
+		}
+		if (!(pfd[0].revents & (POLLIN | POLLHUP)))
+			continue;
+		if (read(STDIN_FILENO, &b, 1) != 1 || (b == '\n' && n == 0))
+			break;
+		if (b != '\n') {
+			if (n < sizeof(line) - 1)
+				line[n++] = b;
+			continue;
+		}
+		line[n] = '\0';
+		n = 0;
+		if (strncmp(line, "spawn ", 6) == 0) {
+			hold_spawn(conn, line + 6);
+			continue;
+		}
+		if (sscanf(line, "%ux%u", &ow, &oh) != 2)
+			errx(1, "hold: not WxH or spawn: %s", line);
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
+		msg.hdr.len = sizeof(msg.u.output_size);
+		msg.u.output_size.width = ow;
+		msg.u.output_size.height = oh;
+		if (bus_conn_send(conn, &msg) != 0)
+			errx(1, "send OUTPUT_SIZE failed");
+		printf("WIRE OUTPUT_SIZE %ux%u\n", ow, oh);
+		(void)fflush(stdout);
+		for (i = 0; i < nsid; i++)
+			hold_configure(conn, sid[i], ow, oh);
+	}
+	if (win != NULL && frames != 0 &&
+	    hold_center(win, winlen, w, h, stride, &px)) {
+		printf("WIRE LAST FRAME %llux%llu center 0x%06x, %llu frames\n",
+		    (unsigned long long)w, (unsigned long long)h, px,
+		    (unsigned long long)frames);
+		(void)fflush(stdout);
+	}
+	if (win != NULL)
+		(void)munmap(win, winlen);
+}
+
+/*
+ * The bus, client side: the fb prologue, then HELLO, then PING.  The
+ * pixel window the prologue gave, or -1: the caller's to close.
+ */
+static int
 speak(struct bus_conn *conn)
 {
 	int	fbfd;
 
 	fbfd = take_fb_prologue(conn->fd);
-	if (fbfd >= 0) {
+	if (fbfd >= 0)
 		printf("WIRE FB-WINDOW-OK\n");
-		(void)close(fbfd);
-	}
 	if (bus_conn_handshake_client(conn) != 0)
 		errx(1, "handshake failed");
 	printf("WIRE HANDSHAKE-OK (peer v%u.%u)\n",
@@ -197,23 +384,36 @@ speak(struct bus_conn *conn)
 		errx(1, "ping failed");
 	printf("WIRE PONG-OK\n");
 	(void)fflush(stdout);
+	return (fbfd);
 }
 
-/* The peer is gone when its socket reads EOF; bounded, never assumed. */
+/*
+ * The peer is gone when its socket reads EOF; bounded, never assumed.
+ * With drain, what it sent before it went is read and dropped first, as
+ * dom0 reads a session's bus to its end: a guest that drew on after a
+ * hold was let go has frames still in the socket.
+ */
 static int
-wait_eof(int fd)
+wait_eof(int fd, int drain)
 {
 	struct pollfd	pfd;
-	char		b;
+	char		b[4096];
 	ssize_t		n;
+	int		i;
 
-	pfd.fd = fd;
-	pfd.events = POLLIN;
-	pfd.revents = 0;
-	if (poll(&pfd, 1, EOF_WAIT_MS) <= 0)
-		return (0);
-	n = read(fd, &b, 1);
-	return (n == 0);
+	for (i = 0; i < EOF_WAIT_MS / 100; i++) {
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 100) == 0)
+			continue;
+		n = read(fd, b, drain ? sizeof(b) : 1);
+		if (n == 0)
+			return (1);
+		if (!drain || (n == -1 && errno != EAGAIN && errno != EINTR))
+			return (0);
+	}
+	return (0);
 }
 
 static int
@@ -221,7 +421,7 @@ run_socket(const char *path)
 {
 	struct sockaddr_un	 sun;
 	struct bus_conn		 conn;
-	int			 fd;
+	int			 fd, fbfd;
 
 	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd == -1)
@@ -234,7 +434,8 @@ run_socket(const char *path)
 	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
 		err(1, "connect %s", path);
 	bus_conn_init(&conn, fd, BUS_ROLE_COMPOSITOR);
-	speak(&conn);
+	if ((fbfd = speak(&conn)) >= 0)
+		(void)close(fbfd);
 	(void)close(fd);
 	return (0);
 }
@@ -257,6 +458,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	struct timespec			 t0, t1;
 	long long			 ms;
 	pid_t				 pid;
+	int				 fbfd;
 
 	find_vmm(vmm, sizeof(vmm));
 	memset(&cfg, 0, sizeof(cfg));
@@ -289,48 +491,16 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	(void)fflush(stdout);
 
 	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
-	speak(&conn);
-
-	if (hold) {
-		char		line[32];
-		unsigned	w, h;
-		size_t		n = 0;
-		char		b;
-
-		/*
-		 * The harness looks at the running VMM; an empty line lets
-		 * go, and a line WxH is the output's size, sent.
-		 */
-		printf("WIRE HOLDING\n");
-		(void)fflush(stdout);
-		while (read(STDIN_FILENO, &b, 1) == 1) {
-			if (b != '\n') {
-				if (n < sizeof(line) - 1)
-					line[n++] = b;
-				continue;
-			}
-			if (n == 0)
-				break;
-			line[n] = '\0';
-			n = 0;
-			if (sscanf(line, "%ux%u", &w, &h) != 2)
-				errx(1, "hold: not WxH: %s", line);
-			memset(&msg, 0, sizeof(msg));
-			msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
-			msg.hdr.len = sizeof(msg.u.output_size);
-			msg.u.output_size.width = w;
-			msg.u.output_size.height = h;
-			if (bus_conn_send(&conn, &msg) != 0)
-				errx(1, "send OUTPUT_SIZE failed");
-			printf("WIRE OUTPUT_SIZE %ux%u\n", w, h);
-			(void)fflush(stdout);
-		}
-	}
+	fbfd = speak(&conn);
+	if (hold)
+		hold_session(&conn, fbfd);
+	if (fbfd >= 0)
+		(void)close(fbfd);
 
 	if (kill9) {
 		if (kill(pid, SIGKILL) != 0)
 			err(1, "kill");
-		if (!wait_eof(cfg.bus_fd))
+		if (!wait_eof(cfg.bus_fd, 0))
 			errx(1, "no EOF after SIGKILL");
 		printf("WIRE EOF-OK after kill\n");
 		if (waitpid(pid, NULL, 0) != pid)
@@ -376,7 +546,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	if (d->destroy(pid, cfg.name, DESTROY_MS) != 0)
 		errx(1, "destroy failed");
 	printf("WIRE DESTROY-OK\n");
-	if (!wait_eof(cfg.bus_fd))
+	if (!wait_eof(cfg.bus_fd, 1))
 		errx(1, "no EOF after destroy");
 	printf("WIRE EOF-OK\n");
 	(void)close(cfg.bus_fd);

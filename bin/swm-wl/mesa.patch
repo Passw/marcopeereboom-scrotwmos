@@ -778,6 +778,24 @@ diff -ru a/mesa-26.2.3/src/intel/dev/meson.build b/mesa-26.2.3/src/intel/dev/mes
    gnu_symbol_visibility : 'hidden',
    link_with : [link_intel_dev_virtio],
  )
+diff -ru a/mesa-26.2.3/src/intel/dev/virtio/i915_virtio_ccmd.c b/mesa-26.2.3/src/intel/dev/virtio/i915_virtio_ccmd.c
+--- a/src/intel/dev/virtio/i915_virtio_ccmd.c
++++ b/src/intel/dev/virtio/i915_virtio_ccmd.c
+@@ -511,6 +511,14 @@
+    req.flags = mmap_offset->flags;
+ 
+    err = vdrm_send_req(dev->vdrm, &req.hdr, false);
++#ifdef INTEL_VIRTIO_DEVICE_ONLY
++   /*
++    * The mode is the host's mapping's: a lost device has no host, and
++    * its maps are the process's own memory (vdrm_host_lost_map).
++    */
++   if (err && p_atomic_read(&dev->vdrm->lost))
++      return 0;
++#endif
+    if (err)
+       return errno;
+ 
 diff -ru a/mesa-26.2.3/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c b/mesa-26.2.3/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c
 --- a/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c
 +++ b/src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c
@@ -1043,11 +1061,12 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/meson.build b/mesa-26.2.3/src/virtio/vdrm
 diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm.c
 --- a/src/virtio/vdrm/vdrm.c
 +++ b/src/virtio/vdrm/vdrm.c
-@@ -3,11 +3,30 @@
+@@ -3,11 +3,31 @@
   * SPDX-License-Identifier: MIT
   */
  
 +#include <errno.h>
++#include <sys/mman.h>
 +
  #include "util/u_math.h"
 +#include "util/log.h"
@@ -1074,7 +1093,7 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
  struct vdrm_device * vdrm_virtgpu_connect(int fd, uint32_t context_type);
  struct vdrm_device * vdrm_vpipe_connect(uint32_t context_type);
  
-@@ -19,7 +38,12 @@
+@@ -19,7 +39,12 @@
     if (fd >= 0) {
        vdev = vdrm_virtgpu_connect(fd, context_type);
     } else {
@@ -1087,7 +1106,7 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
     }
  
     if (!vdev)
-@@ -116,6 +140,14 @@
+@@ -116,6 +141,14 @@
  
     simple_mtx_lock(&vdev->eb_lock);
  
@@ -1102,7 +1121,7 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
     p->req->seqno = ++vdev->next_seqno;
  
     ret = vdev->funcs->flush_locked(vdev, NULL);
-@@ -124,6 +156,14 @@
+@@ -124,6 +157,14 @@
  
     ret = vdev->funcs->execbuf_locked(vdev, p, p->req, p->req->len);
  
@@ -1117,7 +1136,7 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
  out_unlock:
     simple_mtx_unlock(&vdev->eb_lock);
  
-@@ -141,6 +181,13 @@
+@@ -141,6 +182,13 @@
     uintptr_t fence = 0;
     int ret = 0;
  
@@ -1131,7 +1150,7 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
     simple_mtx_lock(&vdev->eb_lock);
     ret = enqueue_req(vdev, req);
  
-@@ -158,10 +205,12 @@
+@@ -158,10 +206,12 @@
     if (sync) {
        MESA_TRACE_SCOPE("vdrm_execbuf sync");
        vdev->funcs->wait_fence(vdev, fence);
@@ -1146,7 +1165,7 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
  }
  
  int
-@@ -188,12 +237,59 @@
+@@ -188,12 +238,91 @@
     return (int32_t)(a - b) < 0;
  }
  
@@ -1206,7 +1225,39 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.c b/mesa-26.2.3/src/virtio/vdrm/vdrm
        sched_yield();
 +#endif
 +   return 0;
++}
++
++#ifdef VDRM_HOST_LOST
++/*
++ * A map that failed: when the device is lost, or is found lost by a wait
++ * for the host to take every request sent so far (at most the bound),
++ * the process's own memory in its place.  A driver above that never
++ * expects a map to fail (iris) writes on into it, and learns of the loss
++ * from its next request or submit, which fails.  A live host's failure
++ * stays one: NULL.
++ */
++void *
++vdrm_host_lost_map(struct vdrm_device *vdev, size_t size, void *placed_addr)
++{
++   struct vdrm_ccmd_req req = { 0 };
++   void *map;
++   int ret;
++
++   if (!p_atomic_read(&vdev->lost)) {
++      simple_mtx_lock(&vdev->eb_lock);
++      ret = vdev->funcs->flush_locked(vdev, NULL);
++      req.seqno = vdev->next_seqno;
++      simple_mtx_unlock(&vdev->eb_lock);
++      if (ret || !vdrm_host_sync(vdev, &req))
++         return NULL;
++   }
++
++   map = mmap(placed_addr, size, PROT_READ | PROT_WRITE,
++              MAP_PRIVATE | MAP_ANONYMOUS |
++              (placed_addr != NULL ? MAP_FIXED : 0), -1, 0);
++   return map == MAP_FAILED ? NULL : map;
  }
++#endif
 diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.h b/mesa-26.2.3/src/virtio/vdrm/vdrm.h
 --- a/src/virtio/vdrm/vdrm.h
 +++ b/src/virtio/vdrm/vdrm.h
@@ -1227,15 +1278,36 @@ diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm.h b/mesa-26.2.3/src/virtio/vdrm/vdrm
     /*
      * Buffering for requests to host:
      */
-@@ -112,7 +122,7 @@
+@@ -112,7 +122,12 @@
   */
  int vdrm_execbuf(struct vdrm_device *vdev, struct vdrm_execbuf_params *p);
  
 -void vdrm_host_sync(struct vdrm_device *vdev, const struct vdrm_ccmd_req *req);
 +int vdrm_host_sync(struct vdrm_device *vdev, const struct vdrm_ccmd_req *req);
++
++#ifdef VDRM_HOST_LOST
++void *vdrm_host_lost_map(struct vdrm_device *vdev, size_t size,
++                         void *placed_addr);
++#endif
  
  /**
   * Import dmabuf fd returning a GEM handle
+diff -ru a/mesa-26.2.3/src/virtio/vdrm/vdrm_virtgpu.c b/mesa-26.2.3/src/virtio/vdrm/vdrm_virtgpu.c
+--- a/src/virtio/vdrm/vdrm_virtgpu.c
++++ b/src/virtio/vdrm/vdrm_virtgpu.c
+@@ -230,7 +230,12 @@
+ 
+    ret = map_handle(vgdev->fd, handle, size, &map, placed_addr);
+    if (ret)
++#ifdef VDRM_HOST_LOST
++      /* A dead host maps nothing: the process's own memory, then. */
++      return vdrm_host_lost_map(vdev, size, placed_addr);
++#else
+       return NULL;
++#endif
+ 
+    return map;
+ }
 diff -ru a/mesa-26.2.3/src/virtio/vulkan/meson.build b/mesa-26.2.3/src/virtio/vulkan/meson.build
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build

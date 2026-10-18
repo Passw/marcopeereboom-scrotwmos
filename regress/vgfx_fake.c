@@ -39,6 +39,13 @@
  *
  *	VGFX BLOB R last 0xWWWWWWWW
  *
+ * a context's first blob, at its unref or the end, with what the host
+ * alone writes there (fake_first_say), a shared page's sequence number
+ * or a ring's head and status,
+ *
+ *	VGFX SHMEM R seqno 0xWWWWWWWW
+ *	VGFX RING R head 0xWWWWWWWW status 0xWWWWWWWW
+ *
  * and at the end what it got, VGFX DONE ..., then cmd's exit status as
  * its own.
  *
@@ -250,21 +257,55 @@ vgfx_memfd(uint64_t size, int sealed)
 
 /*
  * What vgfx_serve keeps: where the SUBMIT being put together is, and the
- * blobs made, each with the memfd its MAP got.
+ * blobs made, each with the memfd its MAP got, and which is a context's
+ * first: a DRM context's shared page, or a Venus context's ring (Mesa's
+ * vn_ring_get_layout: the head at 0, the tail and the status each a
+ * cache line on).
  */
 #define FAKE_BLOBS	64
 #define FAKE_RSP_OFF	64	/* a DRM shared page's header */
+#define FAKE_RING_STATUS 128	/* a Venus ring's status */
 
 struct fake {
 	uint32_t	soff;
 	uint64_t	submits;	/* whole, their last piece in */
-	int		shmem;		/* a DRM context's page to come */
+	uint32_t	first;		/* the capset of a first blob to come */
 	struct {
 		uint32_t	res;
 		uint64_t	size;
 		int		mfd;
+		uint32_t	first;	/* a context's first: its capset */
 	} blob[FAKE_BLOBS];
 };
+
+/*
+ * A context's first blob, as it goes, said: what the host alone writes
+ * there, which the fake never does.  A shared page's sequence number,
+ *
+ *	VGFX SHMEM R seqno 0xWWWWWWWW
+ *
+ * and a ring's head and status, whose alive bit the guest only clears,
+ *
+ *	VGFX RING R head 0xWWWWWWWW status 0xWWWWWWWW
+ */
+static void
+fake_first_say(const struct fake *fk, int i)
+{
+	uint32_t	w = 0, s = 0;
+
+	if (fk->blob[i].mfd == -1 ||
+	    pread(fk->blob[i].mfd, &w, sizeof(w), 0) != (ssize_t)sizeof(w))
+		return;
+	if (fk->blob[i].first == VGPU_CAPSET_DRM)
+		printf("VGFX SHMEM %u seqno 0x%08x\n", fk->blob[i].res, w);
+	else if (fk->blob[i].first == VGPU_CAPSET_VENUS &&
+	    fk->blob[i].size >= FAKE_RING_STATUS + sizeof(s) &&
+	    pread(fk->blob[i].mfd, &s, sizeof(s), FAKE_RING_STATUS) ==
+	    (ssize_t)sizeof(s))
+		printf("VGFX RING %u head 0x%08x status 0x%08x\n",
+		    fk->blob[i].res, w, s);
+	(void)fflush(stdout);
+}
 
 static int
 fake_blob(struct fake *f, uint32_t res)
@@ -307,7 +348,8 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 		memcpy(&c, buf, sizeof(c));
 		st->ctx_create++;
 		st->last_capset = c.capset;
-		fk->shmem = c.capset == VGPU_CAPSET_DRM;
+		fk->first = c.capset == VGPU_CAPSET_DRM ||
+		    c.capset == VGPU_CAPSET_VENUS ? c.capset : 0;
 		if (verbose) {
 			printf("VGFX CTX_CREATE ctx %u capset %u name %.*s\n",
 			    c.ctx, c.capset, (int)(c.nlen > VGW_NAME_MAX ?
@@ -322,6 +364,7 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 			fk->blob[i].res = b.res;
 			fk->blob[i].size = b.size;
 			fk->blob[i].mfd = -1;
+			fk->blob[i].first = 0;
 		}
 		return (vgfx_reply(fd, h.seq, VGPU_RESP_OK_NODATA) != 0);
 	case VGW_MAP:
@@ -340,12 +383,14 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 			 * page; the sequence number before it stays 0, as no
 			 * request is ever taken.
 			 */
-			if (fk->shmem && m.size >= 2 * sizeof(w)) {
+			if (fk->first == VGPU_CAPSET_DRM &&
+			    m.size >= 2 * sizeof(w)) {
 				w = FAKE_RSP_OFF;
 				(void)pwrite(fk->blob[i].mfd, &w, sizeof(w),
 				    sizeof(w));
 			}
-			fk->shmem = 0;
+			fk->blob[i].first = fk->first;
+			fk->first = 0;
 		}
 		st->map++;
 		return (vgfx_map_reply(fd, h.seq, VGPU_RESP_OK_NODATA,
@@ -383,6 +428,7 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 				    w, rv == (int)sizeof(w) ? "" :
 				    " (not read)");
 				(void)fflush(stdout);
+				fake_first_say(fk, i);
 			}
 			(void)close(fk->blob[i].mfd);
 		}
@@ -418,8 +464,11 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose,
 			break;
 	}
 	for (i = 0; i < FAKE_BLOBS; i++)
-		if (fk.blob[i].res != 0 && fk.blob[i].mfd != -1)
+		if (fk.blob[i].res != 0 && fk.blob[i].mfd != -1) {
+			if (verbose)
+				fake_first_say(&fk, i);
 			(void)close(fk.blob[i].mfd);
+		}
 }
 
 #ifdef VGFX_FAKE_MAIN

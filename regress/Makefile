@@ -948,6 +948,11 @@ cover: | $(B)
 $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
 
+# The guest's client in test_vm_gpu.sh's legs 11 and 12, at /bin/sh in
+# their initramfs: static, as the guest has no library to load.
+$(B)/vm_color_client: vm_color_client.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vm_color_client.c
+
 # The guest's half of test_vm_pci.sh, its /init: static, alone in its
 # initramfs.
 $(B)/pci_client: pci_client.c | $(B)
@@ -1849,7 +1854,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
-    $(B)/pci_client vmm-pcitest
+    $(B)/vm_color_client $(B)/pci_client vmm-pcitest
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""

@@ -2145,7 +2145,7 @@ map_refused(uint32_t code, uint32_t cache, uint64_t size, const int *fds,
 static void
 test_map(void)
 {
-	static const uint32_t	held[] = { 1 };
+	static const uint32_t	held[] = { 1 }, held2[] = { 2 };
 	struct pollfd		pfd;
 	uint64_t		seq, hv;
 	uint32_t		ok;
@@ -2250,6 +2250,27 @@ test_map(void)
 	    unmapped(0, hv) && unmapped(1, hv + 8192),
 	    "a reset with mappings live: the device ends, every memslot "
 	    "deleted, every range unmapped");
+
+	/* vmm-gfx gone: the guest's programs still write what they mapped. */
+	seq = map_armed();
+	mfd = mfd_of(8192, 1);
+	CHECK(vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192, mfd) == 0 &&
+	    mapped(1, VGW_CACHE_WC, 0, 0, 8192) &&
+	    blob3(0, 1, 24, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
+	    4096, 0) == OK && map_post(2, 24, 8192, 4096) != 0,
+	    "a mapping live, a second's MAP held");
+	hv = memslot[2].userspace_addr;
+	(void)close(gfx);
+	gfx = -1;
+	CHECK(ended(held2, 1) && memslot[2].memory_size == 8192 &&
+	    pwrite(mfd, "swm!", 4, 4096) == 4 &&
+	    memcmp((void *)(uintptr_t)(hv + 4096), "swm!", 4) == 0,
+	    "vmm-gfx hangs up with a mapping live: the device ends, the "
+	    "memslot kept, the memfd's pages still mapped");
+	(void)close(mfd);
+	reg_write(R_STATUS, 0);
+	CHECK(unmapped(0, hv), "then a reset: the memslot deleted, the "
+	    "range unmapped");
 
 	/* Each MAP_REPLY the VMM refuses: the device ends, closed. */
 	mfd = mfd_of(8192, 0);

@@ -53,8 +53,8 @@
  * into the host-visible region's address space, which is kept free for
  * it between two PROT_NONE guard pages, made a memslot, and closed.  The
  * VMM never touches the mapped memory: the guest does, through KVM.
- * UNMAP_BLOB, the blob's RESOURCE_UNREF, a reset and the device's end
- * delete the memslot and unmap it.
+ * UNMAP_BLOB, the blob's RESOURCE_UNREF, a reset and the device's stop
+ * delete the memslot and unmap it; the device's end does not (gfx_end).
  *
  * A vmm-gfx that fails at setup -- hangs up, gives no CAPSET in time, or
  * one the VMM refuses -- costs the guest its GPU, not its boot (decision
@@ -613,7 +613,7 @@ blob_unmap(struct vgpu_blob *b)
 	b->map = 0;
 }
 
-/* Every mapping goes: a reset, the device's end, its stop. */
+/* Every mapping goes: a reset, the device's stop. */
 static void
 maps_drop(void)
 {
@@ -1147,10 +1147,15 @@ tl_answer(struct vm *vm, struct vgpu_tl *tl)
 
 /*
  * vmm-gfx failed the device (decision 7): it ends, not the VM.
- * NEEDS_RESET, every held chain answered ERR_UNSPEC, every mapping
- * dropped, nothing more sent, the io thread told to close the socket and
- * the end pipe, one line said; each chain after is answered ERR_UNSPEC
- * as it comes (chain_3d).  Mutex held.
+ * NEEDS_RESET, every held chain answered ERR_UNSPEC, nothing more sent,
+ * the io thread told to close the socket and the end pipe, one line
+ * said; each chain after is answered ERR_UNSPEC as it comes (chain_3d).
+ * The mappings stay until a reset or the stop: the guest's programs
+ * still write the blobs they mapped, and the VMM's mapping keeps each
+ * buffer after vmm-gfx is gone.  A memslot deleted here would make the
+ * next such write an MMIO exit, and KVM emulates no movq from an SSE
+ * register: the guest's program would take #UD, and a read see ~0.
+ * Mutex held.
  */
 static void
 gfx_end(struct vm *vm, const char *what)
@@ -1167,7 +1172,6 @@ gfx_end(struct vm *vm, const char *what)
 			vg.hold[i].rlen = sizeof(struct vgpu_ctrl_hdr);
 			irq |= hold_put(vm, (uint16_t)i);
 		}
-	maps_drop();
 	vg.shead = vg.stail = 0;
 	vg.isr |= INT_CONFIG;
 	if (irq)

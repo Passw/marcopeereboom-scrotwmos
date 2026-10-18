@@ -1,10 +1,3 @@
-#!/bin/sh
-#
-# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
-#
-# Permission to use, copy, modify, and distribute this software for any
-# purpose with or without fee is hereby granted, provided that the above
-# copyright notice and this permission notice appear in all copies.
 #
 # THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
 # WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
@@ -59,8 +52,10 @@
 #      vmm-gfx its peer as in 5: the device's one capset, the node the
 #      session uid's and found in the /sys PID 1 mounted, and the
 #      compositor's "gpu: native context" or "gpu: venus".  The fake
-#      answers each command but never takes a request: on native
-#      context iris asks the host and libvdrm's wait ends at its bound,
+#      answers each command but never takes a request, and at the end
+#      the shared page's sequence number and the ring's head and
+#      status are still 0, the alive bit unset: on native context iris
+#      asks the host and libvdrm's wait ends at its bound,
 #      the GPU device lost; on Venus zink's Vulkan, the Venus driver,
 #      makes its ring and its watchdog sees no host; either way, said,
 #      then "renderer pixman (no GLES2 on the render node)", and the
@@ -119,13 +114,17 @@
 #      (doc/design-vm-guest-gpu.md): the compositor's "gpu: native
 #      context", "renderer gles2 (virtio_gpu)" and iris's GL_RENDERER,
 #      Intel's, the host's own name (on an Intel Rocket Lake GT1,
-#      8086:4c8b, exactly "Mesa Intel(R) Graphics (RKL GT1)").  Then,
-#      the session held, vmm-gfx killed: the VMM sees it gone and ends
-#      the device; dom0 resizes the output, a frame drawn on the dead
-#      host's device each time, until the guest's Mesa says the GPU
-#      device lost and the compositor that wlroots told it so; and the
-#      compositor still answers SHUTDOWN, the guest powering off, never
-#      rebooting.  Else said and skipped, as 7.
+#      8086:4c8b, exactly "Mesa Intel(R) Graphics (RKL GT1)").  A
+#      client, regress/vm_color_client.c, spawned in the session, draws
+#      a known color at each frame callback, and a frame the guest sends
+#      holds it.  Then, the session held, vmm-gfx killed: the VMM sees it
+#      gone and ends the device; the client draws on and dom0 resizes the
+#      output, frames drawn on the dead host's device, until the guest's
+#      Mesa says the GPU device lost and the compositor that wlroots
+#      told it so; the last frame kept, the window holding the client's
+#      color as dom0 lets go; and the compositor still answers SHUTDOWN,
+#      the guest powering off, never rebooting.  Else said and skipped,
+#      as 7.
 #  12. The same on -G venus: zink's GL_RENDERER, "zink Vulkan" and the
 #      Venus driver's device name of the host's GPU, "Virtio-GPU Venus
 #      (Intel(R) ..." (on one, "(Intel(R) Graphics (RKL GT1))"); the
@@ -140,16 +139,18 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=113
+PLAN=119
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
+COLORC="$ROOT/build/regress/vm_color_client"
 VGFX="$ROOT/build/regress/vgfx_fake"
 GFX=${1:-}
 NCTX="vgpu_client: nctx shared page made, 40 requests fenced, map made"
 VENUS="vgpu_client: venus ring blob made, its commands fenced, map made"
 COLOR=0x00336699
+CC=0x336699		# COLOR as a pixel of the window holds it
 QUIRKS="vm: KVM quirks off 0x"
 NPX=$((640 * 480))
 
@@ -157,8 +158,8 @@ echo "=== VM GPU tests ==="
 
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
-[ -x "$WIRE" ] && [ -x "$CLIENT" ] && [ -x "$VGFX" ] ||
-    skip "no vm_wire_test, vgpu_client or vgfx_fake"
+[ -x "$WIRE" ] && [ -x "$CLIENT" ] && [ -x "$VGFX" ] && [ -x "$COLORC" ] ||
+    skip "no vm_wire_test, vgpu_client, vgfx_fake or vm_color_client"
 command -v cpio > /dev/null 2>&1 || skip "no cpio (the client's initramfs)"
 [ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
 BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
@@ -388,6 +389,21 @@ for p in nctx venus; do
 	has "$L" "WIRE EOF-OK" "a VM session, -G $p: it ends clean"
 	has "$L" " bad 0" \
 	    "a VM session, -G $p: nothing that broke the fake's protocol"
+	# What only a host writes, as the fake left it at the end: each
+	# shared page's sequence number 0, each ring's head and status 0,
+	# its alive bit among them.
+	case $p in
+	nctx)	W='^VGFX SHMEM [0-9]* seqno ' Z='0x00000000$'
+		T="the shared page's sequence number" ;;
+	venus)	W='^VGFX RING [0-9]* head ' Z='0x00000000 status 0x00000000$'
+		T="the ring's head and its alive bit" ;;
+	esac
+	T="a VM session, -G $p: the fake never wrote $T"
+	if grep -q "$W" "$L" && ! grep "$W" "$L" | grep -qv "$Z"; then
+		pass "$T"
+	else
+		fail "$T" "$(grep "$W" "$L" || echo none said)"
+	fi
 done
 
 # 5. A 3D path's front, the fake vmm-gfx its peer.
@@ -470,12 +486,12 @@ for d in /sys/class/drm/renderD*; do
 	break
 done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
-	skip_note "no vmm-gfx given (make musl-dom0)" 38
+	skip_note "no vmm-gfx given (make musl-dom0)" 42
 elif [ -z "$NODE" ]; then
-	skip_note "no Intel display GPU on i915 here" 38
+	skip_note "no Intel display GPU on i915 here" 42
 elif ! command -v unshare > /dev/null 2>&1 ||
     ! unshare -Urm true 2> /dev/null; then
-	skip_note "no user namespace for vmm-gfx's root" 38
+	skip_note "no user namespace for vmm-gfx's root" 42
 else
 	# Its root: the render node alone in /dev/dri, bound through a
 	# file of the work directory, in its own mount namespace only; and
@@ -543,9 +559,16 @@ else
 	    "vmm-gfx, Venus: the guest powered off clean"
 
 	# 11 and 12.  The agent's own guest on the real vmm-gfx: GLES2 on
-	# the device, the GL_RENDERER of each path; then, the session held,
-	# vmm-gfx killed.  Its pid, the shell's that execs it (no pid
-	# namespace), is this test's own child's to kill.
+	# the device, the GL_RENDERER of each path; a client that draws a
+	# known color, and the frame the guest sends holds it; then, the
+	# session held, vmm-gfx killed.  Its pid, the shell's that execs it
+	# (no pid namespace), is this test's own child's to kill.  The
+	# client is /bin/sh in an initramfs of its own, unpacked over the
+	# blob's: the agent's spawn runs /bin/sh, so a SPAWN starts it.
+	mkdir -p "$WORK/cc/bin"
+	cp "$COLORC" "$WORK/cc/bin/sh"
+	(cd "$WORK/cc" && printf 'bin\nbin/sh\n' |
+	    cpio --quiet -o -H newc -R 0:0) > "$WORK/color.cpio"
 	DEV=$(cat "/sys/class/drm/$(basename "$NODE")/device/device" \
 	    2> /dev/null)
 	for p in nctx venus; do
@@ -569,7 +592,7 @@ else
 		mkfifo "$WORK/hold-$p"
 		timeout 240 "$VGFX" -g "unshare -Urm sh $WORK/gles-$p.sh" -R 9 \
 		    "$WIRE" -s -H -G $p -R 9 -K "$BLOBFILE" \
-		    < "$WORK/hold-$p" > "$L" 2>&1 &
+		    -I "$WORK/color.cpio" < "$WORK/hold-$p" > "$L" 2>&1 &
 		RUN=$!
 		exec 3> "$WORK/hold-$p"
 		i=0
@@ -578,18 +601,30 @@ else
 			sleep 1
 			i=$((i + 1))
 		done
+		# The client: its frames, drawn on the device, until one in
+		# the pixel window holds its color.
+		(echo "spawn vm_color_client" >&3) 2> /dev/null
+		i=0
+		while [ $i -lt 30 ] && ! grep -q "^WIRE FRAME .* center $CC" \
+		    "$L"; do
+			sleep 1
+			i=$((i + 1))
+		done
 		GPID=$(cat "$WORK/gles-$p.pid" 2> /dev/null)
 		case $GPID in
 		''|*[!0-9]*)	;;
 		*)	kill -KILL "$GPID" 2> /dev/null ;;
 		esac
-		# The dead host's device in use: dom0 resizes the output, and
-		# each size is a frame the compositor draws, a submit to the
-		# host, until its Mesa says the device lost and wlroots tells
-		# the compositor.  Two sizes in turn, so each one is new; one
-		# each 2 s, for at most 40 s: the host's bound is 5 s.  A
-		# harness that ended early closed its end: the subshell's write
-		# takes that SIGPIPE, not this shell, and the asserts say why.
+		# The dead host's device in use: the client draws on, and
+		# dom0 resizes the output, each a frame the compositor
+		# draws, a submit to the host, until its Mesa says the
+		# device lost and wlroots tells the compositor.  Two sizes in
+		# turn, so each one is new; one each 2 s, for at most 40 s:
+		# the host's bound is 5 s.  Then 2 s more, for a frame that
+		# would come after the loss, before dom0 lets go and says
+		# what the window holds.  A harness that ended early closed
+		# its end: the subshell's write takes that SIGPIPE, not this
+		# shell, and the asserts say why.
 		i=0
 		while [ $i -lt 20 ] &&
 		    ! grep -q 'renderer: the GPU was lost' "$L"; do
@@ -601,6 +636,7 @@ else
 			sleep 2
 			i=$((i + 1))
 		done
+		sleep 2
 		(echo >&3) 2> /dev/null
 		exec 3>&-
 		wait $RUN
@@ -618,6 +654,14 @@ else
 		    "the agent on vmm-gfx, -G $p: the host's GPU named"
 		has "$L" "WIRE HOLDING" \
 		    "the agent on vmm-gfx, -G $p: the session held"
+		T="the agent on vmm-gfx, -G $p: a client draws a known color"
+		T="$T, the frame the guest sends holds it"
+		if grep -q "^WIRE FRAME .* center $CC\$" "$L"; then
+			pass "$T"
+		else
+			fail "$T" \
+			    "$(grep "^WIRE \(FRAME\|SPAWN\)" "$L" | tail -3)"
+		fi
 		has "$L" "VGFX GFX EXIT 137" \
 		    "the agent on vmm-gfx, -G $p: vmm-gfx killed"
 		has "$L" "vgpu: vmm-gfx broke protocol" \
@@ -627,6 +671,15 @@ else
 		    "the agent on vmm-gfx, -G $p: drawing on, the GPU lost, said"
 		has "$L.j" "renderer: the GPU was lost (1 of 3)" \
 		    "the agent on vmm-gfx, -G $p: wlroots told the compositor"
+		# The last frame kept: what the window holds as dom0 lets
+		# go, read again, is the client's color still.
+		T="the agent on vmm-gfx, -G $p: the last frame kept"
+		if grep -q "^WIRE LAST FRAME .* center $CC, " "$L"; then
+			pass "$T"
+		else
+			fail "$T" \
+			    "$(grep '^WIRE \(LAST \)*FRAME' "$L" | tail -3)"
+		fi
 		lived "$L" "the agent on vmm-gfx, -G $p, vmm-gfx killed"
 		rm -f "$WORK/hold-$p"
 	done
