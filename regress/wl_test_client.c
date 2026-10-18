@@ -21,7 +21,9 @@
  * and reports events to stdout in a machine-parseable format.
  * Binds the wl_seat so keyboard focus and key events are observable.
  *
- * Usage: wl_test_client [-t title] [-d duration_ms]
+ * Usage: wl_test_client [-A] [-t title] [-d duration_ms]
+ *
+ * -A animates: a new color at every frame callback.
  *
  * Output format (one event per line):
  *   CONFIGURED <width> <height>
@@ -86,6 +88,8 @@ static uint32_t			 layer_want = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
 static bool			 activation_mode;
 static bool			 activation_token_received;
 static bool			 fullscreen_mode;
+/* -A: a new color at every frame callback, as an animation draws. */
+static bool			 animate_mode;
 static bool			 dialog_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
@@ -151,6 +155,54 @@ create_buffer(int width, int height)
 	close(fd);
 
 	return (buffer);
+}
+
+/* --- -A: an animation ---------------------------------------------------- */
+
+/* Each frame's buffer goes once the compositor lets it go. */
+static void
+buffer_release(void *data, struct wl_buffer *buffer)
+{
+	(void)data;
+	wl_buffer_destroy(buffer);
+}
+
+static const struct wl_buffer_listener buffer_listener = {
+	.release = buffer_release,
+};
+
+static void	anim_frame(void *, struct wl_callback *, uint32_t);
+
+static const struct wl_callback_listener anim_listener = {
+	.done = anim_frame,
+};
+
+/*
+ * The next frame: a new color, drawn whole, and a frame callback asked
+ * for.  A surface the compositor does not show gets no callback, and
+ * then this draws nothing.
+ */
+static void
+anim_frame(void *data, struct wl_callback *cb, uint32_t time)
+{
+	struct wl_buffer	*buffer;
+	int			 w, h;
+
+	(void)data;
+	(void)time;
+	if (cb != NULL)
+		wl_callback_destroy(cb);
+	w = conf_width > 0 ? conf_width : 200;
+	h = conf_height > 0 ? conf_height : 200;
+	fill_color = 0xff000000 | ((fill_color + 0x010101) & 0xffffff);
+	if ((buffer = create_buffer(w, h)) == NULL)
+		return;
+	wl_buffer_add_listener(buffer, &buffer_listener, NULL);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage_buffer(surface, 0, 0, w, h);
+	wl_callback_add_listener(wl_surface_frame(surface), &anim_listener,
+	    NULL);
+	wl_surface_commit(surface);
 }
 
 /* --- Layer surface listeners ---------------------------------------------- */
@@ -320,6 +372,8 @@ xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
 			 */
 			if (dialog_mode)
 				create_dialog();
+			if (animate_mode)
+				anim_frame(NULL, NULL, 0);
 		}
 	}
 }
@@ -697,8 +751,11 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "aCFl:c:t:d:g:")) != -1) {
+	while ((ch = getopt(argc, argv, "AaCFl:c:t:d:g:")) != -1) {
 		switch (ch) {
+		case 'A':
+			animate_mode = true;
+			break;
 		case 'a':
 			activation_mode = true;
 			break;
@@ -732,8 +789,9 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-a] [-C] [-F] [-l layer]"
-			    " [-c RRGGBB] [-t title] [-d ms] [-g inset]\n");
+			    "usage: wl_test_client [-A] [-a] [-C] [-F]"
+			    " [-l layer] [-c RRGGBB] [-t title] [-d ms]"
+			    " [-g inset]\n");
 			return (1);
 		}
 	}

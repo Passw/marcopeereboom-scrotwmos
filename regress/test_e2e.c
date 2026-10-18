@@ -4180,6 +4180,125 @@ test_dmabuf_frames(void)
 	pass_count++;
 }
 
+/* The messages in the next ms, *frames BUF_FRAMEs, each released at once. */
+static int
+count_dmabuf_msgs(int ms, int *frames)
+{
+	struct bus_msg	msg;
+	long long	end;
+	int		fd, n = 0;
+
+	*frames = 0;
+	end = mono_ms() + ms;
+	while (mono_ms() < end) {
+		fd = -1;
+		if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+			continue;
+		if (fd >= 0)
+			(void)close(fd);
+		n++;
+		if (msg.hdr.type == BUS_MSG_BUF_FRAME) {
+			(*frames)++;
+			send_buf_release(&msg.u.buf_frame.serial, 1);
+		}
+	}
+	return (n);
+}
+
+/*
+ * A hidden workspace in dma-buf mode (doc/design-vm-frames.md, "Hidden
+ * workspaces"): the test plays dom0 and offers LINEAR, and a client
+ * animates at every frame callback.  A configure with HIDDEN on its one
+ * window: no frame is built and nothing is sent, as the client gets no
+ * frame callback; shown again, it animates again.  The same frame loop
+ * runs in a VM's scrotwmd.
+ */
+static void
+test_dmabuf_hidden(void)
+{
+	struct bus_msg	msg;
+	uint64_t	id = 0, rdev;
+	pid_t		pid;
+	int		rv, i, flags, n, frames;
+
+	if ((rdev = render_rdev()) == 0) {
+		printf("  SKIP  dmabuf_hidden (no render node)\n");
+		skip_count++;
+		return;
+	}
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	send_buf_formats(1, rdev, 1);
+	if ((pid = fork()) == 0) {
+		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+		setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+		unsetenv("LD_PRELOAD");
+		execl(client_path, client_path, "-A", "-t", "e2e_anim", "-d",
+		    "10000", (char *)NULL);
+		_exit(127);
+	}
+	client_pid = pid;
+	ASSERT(client_pid > 0, "launch the animating client");
+	for (i = 0; i < 30 && id == 0; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			id = msg.u.surface_create.surface_id;
+	}
+	ASSERT(id > 0, "SURFACE_CREATE");
+	rv = configure_states(id, BUS_STATE_ACTIVATED);
+	ASSERT(rv == 0, "configure");
+
+	(void)count_dmabuf_msgs(500, &frames);
+	(void)count_dmabuf_msgs(1000, &frames);
+	printf("    shown: %d frames in 1 s\n", frames);
+	ASSERT(frames >= 20, "shown, it animates as dma-buf frames");
+
+	rv = configure_states(id, BUS_STATE_HIDDEN);
+	ASSERT(rv == 0, "hide");
+	/* A frame built before the configure may still come. */
+	(void)count_dmabuf_msgs(300, &frames);
+	n = count_dmabuf_msgs(2000, &frames);
+	printf("    hidden: %d messages in 2 s, %d frames\n", n, frames);
+	ASSERT(n == 0, "hidden: no frame, no message");
+
+	rv = configure_states(id, BUS_STATE_ACTIVATED);
+	ASSERT(rv == 0, "show");
+	(void)count_dmabuf_msgs(1000, &frames);
+	printf("    shown again: %d frames in 1 s\n", frames);
+	ASSERT(frames >= 20, "shown again, it animates again");
+
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+	printf("  PASS  dmabuf_hidden\n");
+	pass_count++;
+}
+
 
 /*
  * Firefox, the case scrotwmd's frame loop was added for (a frame
@@ -4355,6 +4474,7 @@ main(void)
 	test_spawn_foot();
 	test_spawn_chromium();
 	test_dmabuf_frames();
+	test_dmabuf_hidden();
 	test_firefox_frames();
 
 	printf("\n%d passed, %d failed, %d skipped\n", pass_count,

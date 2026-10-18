@@ -35,6 +35,7 @@
  */
 
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/guest_frame.h"
 #include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-wl/wl_clip.h"
 #include "bin/swm-wl/wl_log.h"
@@ -72,6 +73,7 @@
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/interfaces/wlr_output.h>
 #include <wlr/render/allocator.h>
+#include <wlr/render/egl.h>
 #include <wlr/render/gles2.h>
 #include <wlr/render/pixman.h>
 #include <wlr/render/swapchain.h>
@@ -194,6 +196,7 @@ static struct wlr_scene_output		*scene_output;
 
 /* Frames as dma-bufs (dbuf_frame): the epoch, its swapchain, serials. */
 #define SWD_BUF_SLOTS	WLR_SWAPCHAIN_CAP
+_Static_assert(GFR_FRAMES >= SWD_BUF_SLOTS, "a waiting frame for every buffer");
 static struct {
 	struct bus_buf_formats	 bf;	/* the last BUF_FORMATS; epoch 0: none */
 	struct wlr_swapchain	*sc;	/* NULL: frames copied */
@@ -206,6 +209,8 @@ static struct {
 	int			 whole;	/* the next frame is whole */
 	int			 owed;	/* a frame found no free buffer */
 	int			 said;
+	struct gfr_queue	 wait;	/* a guest's, on their fences */
+	struct wl_event_source	*wait_src;	/* the oldest one's */
 } dbs;
 static void	bus_handle_buf_formats(struct bus_msg *);
 static void	bus_handle_buf_release(struct bus_msg *);
@@ -2323,6 +2328,11 @@ bus_readable(int fd, uint32_t mask, void *data)
 
 static int			 renderer_is_gles2;
 static uint64_t		 renderer_rdev;	/* its render node, st_rdev */
+static int			 renderer_node = -1;	/* a guest's, gfr_res */
+static struct gfr_dev		 renderer_fences;	/* a guest's */
+static PFNEGLCREATESYNCKHRPROC	 egl_create_sync;
+static PFNEGLDESTROYSYNCKHRPROC	 egl_destroy_sync;
+static PFNEGLDUPNATIVEFENCEFDANDROIDPROC egl_dup_fence;
 static int			 renderer_losses;
 static int			 renderer_stopped;
 static struct wl_listener	 renderer_lost;
@@ -2338,6 +2348,7 @@ static struct wlr_buffer	*copy_pending;
 static void	swd_renderer_lost(struct wl_listener *, void *);
 static void	dbuf_drop(void);
 static int	dbuf_start(void);
+static void	dbuf_watch(void);
 static const char *dbuf_why(void);
 
 static const char *
@@ -2393,17 +2404,77 @@ swd_renderer_gles2(void)
 	}
 	/* EGL finds the device by the fd and opens its own. */
 	r = wlr_gles2_renderer_create_with_drm_fd(fd);
-	(void)close(fd);
-	if (r == NULL)
+	if (r == NULL) {
+		(void)close(fd);
 		return ("no GLES2 on the render node");
+	}
 	a = wlr_allocator_autocreate(wl_backend, r);
 	if (a == NULL) {
+		(void)close(fd);
 		wlr_renderer_destroy(r);
 		return ("no buffers for GLES2");
 	}
+	/*
+	 * A guest keeps this file of the node for itself: a buffer's
+	 * resource id is read through a handle imported into it and
+	 * closed, which no other user of the node may share
+	 * (xf86drm.h, drmPrimeFDToHandle).
+	 */
+	if (guest)
+		renderer_node = fd;
+	else
+		(void)close(fd);
 	wl_renderer = r;
 	wl_allocator = a;
 	return (NULL);
+}
+
+/* name is one of the space-separated words of exts. */
+static int
+egl_has(const char *exts, const char *name)
+{
+	const char	*p = exts;
+	size_t		 n = strlen(name);
+
+	while ((p = strstr(p, name)) != NULL) {
+		if ((p == exts || p[-1] == ' ') &&
+		    (p[n] == ' ' || p[n] == '\0'))
+			return (1);
+		p += n;
+	}
+	return (0);
+}
+
+/*
+ * What a guest's frame can wait on (guest_frame.h): an EGL native fence
+ * when the renderer makes them; else, on native context, its dma-buf.
+ * Native context is told by the device, not by EGL (gfr_nctx).
+ */
+static void
+swd_renderer_fences(void)
+{
+	EGLDisplay	 dpy;
+	const char	*exts;
+
+	memset(&renderer_fences, 0, sizeof(renderer_fences));
+	dpy = wlr_egl_get_display(wlr_gles2_renderer_get_egl(wl_renderer));
+	if ((exts = eglQueryString(dpy, EGL_EXTENSIONS)) == NULL)
+		exts = "";
+	if (egl_has(exts, "EGL_ANDROID_native_fence_sync")) {
+		egl_create_sync = (PFNEGLCREATESYNCKHRPROC)
+		    eglGetProcAddress("eglCreateSyncKHR");
+		egl_destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)
+		    eglGetProcAddress("eglDestroySyncKHR");
+		egl_dup_fence = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)
+		    eglGetProcAddress("eglDupNativeFenceFDANDROID");
+		renderer_fences.native = egl_create_sync != NULL &&
+		    egl_destroy_sync != NULL && egl_dup_fence != NULL;
+	}
+	renderer_fences.nctx = gfr_nctx(renderer_node);
+	wlr_log(WLR_INFO, "a frame waits on %s (%s)",
+	    renderer_fences.native ? "its native fence" :
+	    renderer_fences.nctx ? "its dma-buf" : "nothing",
+	    renderer_fences.nctx ? "native context" : "not native context");
 }
 
 /* GLES2 came up: say so, and watch for its loss. */
@@ -2421,6 +2492,8 @@ swd_renderer_hook(void)
 	renderer_is_gles2 = 1;
 	renderer_lost.notify = swd_renderer_lost;
 	wl_signal_add(&wl_renderer->events.lost, &renderer_lost);
+	if (guest)
+		swd_renderer_fences();
 }
 
 /* Build the pair into wl_renderer and wl_allocator, at start. */
@@ -2467,6 +2540,10 @@ swd_renderer_unhook(void)
 	}
 	copy_drop();
 	dbuf_drop();
+	if (renderer_node >= 0) {
+		(void)close(renderer_node);
+		renderer_node = -1;
+	}
 }
 
 /*
@@ -2576,8 +2653,16 @@ swd_renderer_lost(struct wl_listener *listener, void *data)
  * under a serial never used again, then by serial each frame (BUF_FRAME,
  * with the frame's damage).  A buffer in a BUF_FRAME is locked until
  * dom0's BUF_RELEASE of its serial, so the swapchain never renders into
- * one dom0 may still show.  Anything else -- pixman, a VM, n 0, another
- * render node, a GPU stopped -- copies (frame_copy, frame_readback).
+ * one dom0 may still show.  Anything else -- pixman, n 0, another render
+ * node, a GPU stopped -- copies (frame_copy, frame_readback).
+ *
+ * A guest on a 3D path (doc/design-vm-frames.md): its bus carries no
+ * fd, so BUF_ADD names the buffer's resource id, and dom0 asks the VM's
+ * vmm-gfx for it; BUF_FORMATS's rdev 0 is dom0's GPU through the
+ * device.  The bus can outrun the GPU work, so each frame waits for its
+ * own fence before it is named (dbuf_wait), its buffer locked
+ * meanwhile, and a buffer's BUF_ADD goes with its first frame, after a
+ * fence past its create.
  */
 /* 0 sent, -1 not: said. */
 static int
@@ -2591,12 +2676,12 @@ dbuf_send(struct bus_msg *msg, int fd)
 	return (-1);
 }
 
-/* The buffers dom0 holds. */
+/* The buffers dom0 holds, and a guest's frames that wait to be sent. */
 static int
 dbuf_held(void)
 {
 	size_t	i;
-	int	n = 0;
+	int	n = (int)dbs.wait.n;
 
 	for (i = 0; i < SWD_BUF_SLOTS; i++)
 		n += dbs.s[i].held;
@@ -2607,24 +2692,30 @@ dbuf_held(void)
 static const char *
 dbuf_why(void)
 {
-	if (guest)
-		return ("a VM's bus carries no fd");
 	if (renderer_stopped)
 		return ("its GPU was stopped");
 	if (!renderer_is_gles2)
 		return ("pixman");
 	if (dbs.bf.n == 0)
 		return ("dom0 offers no modifier");
+	if (guest)
+		return (gfr_why(&renderer_fences, dbs.bf.rdev));
 	if (dbs.bf.rdev != renderer_rdev)
 		return ("dom0's render node is not this one");
 	return (NULL);
+}
+
+static void
+dbuf_unlock(void *b)
+{
+	wlr_buffer_unlock(b);
 }
 
 /*
  * The swapchain goes: each buffer dom0 has is removed (BUF_REMOVE; a
  * release that comes after names a serial no longer held, and is
  * dropped), and the locks held for dom0 are let go.  The serials are
- * never used again.
+ * never used again.  A guest's frames still waiting are never sent.
  */
 static void
 dbuf_drop(void)
@@ -2632,6 +2723,11 @@ dbuf_drop(void)
 	struct bus_msg	msg;
 	size_t		i;
 
+	if (dbs.wait_src != NULL) {
+		wl_event_source_remove(dbs.wait_src);
+		dbs.wait_src = NULL;
+	}
+	gfr_clear(&dbs.wait, dbuf_unlock);
 	for (i = 0; i < SWD_BUF_SLOTS; i++) {
 		if (dbs.s[i].b == NULL)
 			continue;
@@ -2760,13 +2856,17 @@ bus_handle_buf_release(struct bus_msg *msg)
 	}
 }
 
-/* The buffer's serial, BUF_ADD sent the first time it is drawn; 0. */
+/*
+ * The buffer's serial, BUF_ADD sent the first time it is framed; 0.  A
+ * guest's names its resource id, with no fd beside it.
+ */
 static uint64_t
 dbuf_serial(struct wlr_buffer *b)
 {
 	struct wlr_dmabuf_attributes	 a;
 	struct bus_msg			 msg;
 	size_t				 i, slot = SWD_BUF_SLOTS;
+	uint32_t			 res = 0;
 	int				 p;
 
 	for (i = 0; i < SWD_BUF_SLOTS; i++) {
@@ -2778,6 +2878,14 @@ dbuf_serial(struct wlr_buffer *b)
 	if (slot == SWD_BUF_SLOTS || !wlr_buffer_get_dmabuf(b, &a) ||
 	    a.n_planes < 1 || a.n_planes > BUS_BUF_PLANES) {
 		wlr_log(WLR_ERROR, "a frame buffer has no dma-buf to send");
+		return (0);
+	}
+	/* The device names no buffer of it: every frame would fail so. */
+	if (guest && gfr_res(renderer_node, a.fd[0], &res) != 0) {
+		wlr_log(WLR_ERROR, "frames copied (no resource id for a frame "
+		    "buffer)");
+		dbuf_drop();
+		wlr_output_update_needs_frame(headless_output);
 		return (0);
 	}
 	memset(&msg, 0, sizeof(msg));
@@ -2795,8 +2903,9 @@ dbuf_serial(struct wlr_buffer *b)
 		msg.u.buf_add.offset[p] = a.offset[p];
 		msg.u.buf_add.stride[p] = a.stride[p];
 	}
+	msg.u.buf_add.res = res;
 	/* Not sent: dom0 never has it, so it is never framed or held. */
-	if (dbuf_send(&msg, a.fd[0]) != 0)
+	if (dbuf_send(&msg, guest ? -1 : a.fd[0]) != 0)
 		return (0);
 	dbs.s[slot].b = b;
 	dbs.s[slot].serial = dbs.serial;
@@ -2804,19 +2913,169 @@ dbuf_serial(struct wlr_buffer *b)
 }
 
 /*
+ * BUF_FRAME of b with damage bf, its buffer added first; n 0 while a
+ * whole frame is owed.  The buffer is locked until its release.  A frame
+ * not sent leaves the next one owed whole: dom0 missed its damage.
+ */
+static void
+dbuf_send_frame(struct wlr_buffer *b, const struct bus_buf_frame *bf)
+{
+	struct bus_msg	msg;
+	uint64_t	serial;
+	size_t		i;
+
+	if ((serial = dbuf_serial(b)) == 0) {
+		dbs.whole = 1;
+		return;
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_FRAME;
+	msg.hdr.len = sizeof(msg.u.buf_frame);
+	if (!dbs.whole)
+		msg.u.buf_frame = *bf;
+	msg.u.buf_frame.serial = serial;
+	/* Not sent: no release comes, so it is not held. */
+	if (dbuf_send(&msg, -1) != 0) {
+		dbs.whole = 1;
+		return;
+	}
+	for (i = 0; i < SWD_BUF_SLOTS; i++)
+		if (dbs.s[i].b == b && !dbs.s[i].held) {
+			dbs.s[i].held = 1;
+			wlr_buffer_lock(b);
+		}
+	dbs.whole = 0;
+}
+
+/*
+ * The oldest frames' fences signaled: each sent, in the order built.  A
+ * frame not sent is not held: its buffer is free again, and a frame owed
+ * is built, as at a release, for none comes for it.
+ */
+static int
+dbuf_waited(int fd, uint32_t mask, void *data)
+{
+	struct gfr_frame	f;
+	int			n = dbuf_held();
+
+	(void)fd;
+	(void)mask;
+	(void)data;
+	wl_event_source_remove(dbs.wait_src);
+	dbs.wait_src = NULL;
+	while (gfr_ready(&dbs.wait, &f) == 1) {
+		dbuf_send_frame(f.b, &f.bf);
+		wlr_buffer_unlock(f.b);		/* the wait's lock */
+	}
+	if (dbs.owed && dbuf_held() < n) {
+		dbs.owed = 0;
+		wlr_output_schedule_frame(headless_output);
+	}
+	dbuf_watch();
+	return (0);
+}
+
+/* The oldest waiting frame's fence watched, never waited on. */
+static void
+dbuf_watch(void)
+{
+	int	fd;
+
+	if (dbs.wait_src != NULL || (fd = gfr_head(&dbs.wait)) < 0)
+		return;
+	/* The loop takes a copy of fd; the queue closes its own. */
+	dbs.wait_src = wl_event_loop_add_fd(event_loop, fd,
+	    WL_EVENT_READABLE, dbuf_waited, NULL);
+	if (dbs.wait_src == NULL)
+		errx(1, "frames: cannot watch a frame's fence");
+}
+
+/*
+ * The fence of the frame just built, a sync file: an EGL native fence
+ * of the GL work sent so far, the frame's among it.  -1: none.  The
+ * context is the renderer's, made current here and the one before put
+ * back, as wlroots does around its own GL work.
+ */
+static int
+dbuf_fence(void)
+{
+	static const EGLint	 attr[] = {
+		EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
+		EGL_NO_NATIVE_FENCE_FD_ANDROID,
+		EGL_NONE,
+	};
+	struct wlr_egl		*egl;
+	EGLDisplay		 dpy, old_dpy;
+	EGLContext		 old_ctx;
+	EGLSurface		 old_draw, old_read;
+	EGLSyncKHR		 s;
+	int			 fd = -1;
+
+	if (!renderer_fences.native)
+		return (-1);
+	egl = wlr_gles2_renderer_get_egl(wl_renderer);
+	dpy = wlr_egl_get_display(egl);
+	old_dpy = eglGetCurrentDisplay();
+	old_ctx = eglGetCurrentContext();
+	old_draw = eglGetCurrentSurface(EGL_DRAW);
+	old_read = eglGetCurrentSurface(EGL_READ);
+	if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
+	    wlr_egl_get_context(egl)))
+		return (-1);
+	s = egl_create_sync(dpy, EGL_SYNC_NATIVE_FENCE_ANDROID, attr);
+	if (s != EGL_NO_SYNC_KHR) {
+		fd = egl_dup_fence(dpy, s);
+		(void)egl_destroy_sync(dpy, s);
+	}
+	if (old_dpy == EGL_NO_DISPLAY)
+		(void)eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
+		    EGL_NO_CONTEXT);
+	else
+		(void)eglMakeCurrent(old_dpy, old_draw, old_read, old_ctx);
+	return (fd < 0 ? -1 : fd);
+}
+
+/*
+ * A guest's frame: it waits for its fence, its buffer locked, behind
+ * every frame built before it.  With no fence to wait on, the frames are
+ * copied from now on.
+ */
+static void
+dbuf_wait(struct wlr_buffer *b, const struct bus_buf_frame *bf)
+{
+	struct wlr_dmabuf_attributes	 a;
+	struct gfr_frame		 f;
+
+	f.fd = -1;
+	if (wlr_buffer_get_dmabuf(b, &a))
+		f.fd = gfr_wait_fd(&renderer_fences, dbuf_fence(), a.fd[0]);
+	if (f.fd < 0) {
+		wlr_log(WLR_ERROR, "frames copied (no fence for a frame)");
+		dbuf_drop();
+		wlr_output_update_needs_frame(headless_output);
+		return;
+	}
+	f.b = wlr_buffer_lock(b);
+	f.bf = *bf;
+	/* Each waiting buffer is locked: the swapchain has no more. */
+	if (gfr_push(&dbs.wait, &f) != 0)
+		errx(1, "frames: more waiting than the swapchain's buffers");
+	dbuf_watch();
+}
+
+/*
  * A frame built into the swapchain: BUF_FRAME of its buffer with the
  * frame's damage, the change since the frame before
  * (wlr_scene_output_build_state); n 0, the whole frame, when owed; more
- * than 16 rects, their extents; none, no BUF_FRAME.  The buffer is
- * locked until its release.
+ * than 16 rects, their extents; none, no BUF_FRAME.  A guest's waits for
+ * its fence first.
  */
 static void
 dbuf_frame(struct wlr_output_state *state)
 {
-	struct bus_msg		 msg;
+	struct bus_buf_frame	 bf;
 	pixman_region32_t	 dmg;
 	pixman_box32_t		*r, *e;
-	uint64_t		 serial;
 	size_t			 i;
 	int			 n;
 
@@ -2828,14 +3087,7 @@ dbuf_frame(struct wlr_output_state *state)
 		pixman_region32_fini(&dmg);
 		return;
 	}
-	if ((serial = dbuf_serial(state->buffer)) == 0) {
-		pixman_region32_fini(&dmg);
-		return;
-	}
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_BUF_FRAME;
-	msg.hdr.len = sizeof(msg.u.buf_frame);
-	msg.u.buf_frame.serial = serial;
+	memset(&bf, 0, sizeof(bf));
 	r = pixman_region32_rectangles(&dmg, &n);
 	if (!dbs.whole && n > BUS_BUF_DAMAGE) {
 		e = pixman_region32_extents(&dmg);
@@ -2843,22 +3095,17 @@ dbuf_frame(struct wlr_output_state *state)
 		n = 1;
 	}
 	for (i = 0; !dbs.whole && i < (size_t)n; i++) {
-		msg.u.buf_frame.damage[i].x = (uint64_t)r[i].x1;
-		msg.u.buf_frame.damage[i].y = (uint64_t)r[i].y1;
-		msg.u.buf_frame.damage[i].w = (uint64_t)(r[i].x2 - r[i].x1);
-		msg.u.buf_frame.damage[i].h = (uint64_t)(r[i].y2 - r[i].y1);
+		bf.damage[i].x = (uint64_t)r[i].x1;
+		bf.damage[i].y = (uint64_t)r[i].y1;
+		bf.damage[i].w = (uint64_t)(r[i].x2 - r[i].x1);
+		bf.damage[i].h = (uint64_t)(r[i].y2 - r[i].y1);
 	}
-	msg.u.buf_frame.n = dbs.whole ? 0 : (uint64_t)n;
+	bf.n = dbs.whole ? 0 : (uint64_t)n;
 	pixman_region32_fini(&dmg);
-	/* Not sent: no release comes, so it is not held. */
-	if (dbuf_send(&msg, -1) != 0)
-		return;
-	for (i = 0; i < SWD_BUF_SLOTS; i++)
-		if (dbs.s[i].b == state->buffer && !dbs.s[i].held) {
-			dbs.s[i].held = 1;
-			wlr_buffer_lock(state->buffer);
-		}
-	dbs.whole = 0;
+	if (guest)
+		dbuf_wait(state->buffer, &bf);
+	else
+		dbuf_send_frame(state->buffer, &bf);
 }
 
 /*

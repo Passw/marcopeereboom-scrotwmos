@@ -24,13 +24,13 @@ CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I../.. -I$(B)
-CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm pixman-1)
+CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl)
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/bin/scrotwmd
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat
-LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server libdrm pixman-1)
+LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl)
 
 SCANNER = wayland-scanner
 
@@ -65,7 +65,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
-OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_kms.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
+OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_frame.o $(B)/guest_kms.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
@@ -76,6 +76,9 @@ $(B)/main.o: main.c $(PROTO_HDR) | $(B)
 
 $(B)/guest.o: guest.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
+
+$(B)/guest_frame.o: guest_frame.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_frame.c
 
 $(B)/guest_kms.o: guest_kms.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_kms.c
@@ -114,7 +117,7 @@ A = $(BUILDDIR)/agent
 $(B)/net_dhcp.o $(A)/obj/net_dhcp.o: CFLAGS += -DSWM_NETVM_DHCP
 HOST_PC_PATH = $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 AGENT_PKG = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(AGENT_PREFIX)/lib/pkgconfig:$(AGENT_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
-AGENT_LIBS = wlroots-0.20 xkbcommon wayland-server libdrm
+AGENT_LIBS = wlroots-0.20 xkbcommon wayland-server libdrm egl
 AGENT_CFLAGS = $(filter-out -I$(B) $(shell pkg-config --cflags $(AGENT_LIBS) 2>/dev/null),$(CFLAGS)) \
 	-I$(A)/obj $(shell $(AGENT_PKG) --static --cflags $(AGENT_LIBS))
 # Mesa's threads take the default stack, musl's small one unless the
@@ -123,7 +126,8 @@ AGENT_THREAD_STACK = 2097152
 AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
 AGENT_ARCHIVES = $(wildcard $(AGENT_PREFIX)/lib/*.a)
-AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_kms.o \
+AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_frame.o \
+	$(A)/obj/guest_kms.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
