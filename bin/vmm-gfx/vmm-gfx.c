@@ -105,5 +105,17 @@ main(int argc, char **argv)
 		    "no descriptor", fd);
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(1, "PR_SET_DUMPABLE");
+	/*
+	 * A timer slack of 1 ns, here before the filter and before any
+	 * thread, so every thread virglrenderer starts inherits it.
+	 * Venus's ring threads poll the guest's ring with short sleeps
+	 * (vkr_ring_relax in src/venus/vkr_ring.c: 10 us, doubled as the
+	 * ring stays empty); Linux's default 50 us of slack makes each one
+	 * late, the package sleeps deeper between them and the GPU clocks
+	 * lower.  QEMU sets the same 1 ns for itself and its render server
+	 * (init_clocks in util/qemu-timer.c).
+	 */
+	if (prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
+		err(1, "PR_SET_TIMERSLACK");
 	return (gfx_serve(fd, capset, name));
 }

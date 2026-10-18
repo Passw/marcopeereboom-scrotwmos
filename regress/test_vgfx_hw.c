@@ -77,6 +77,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -99,6 +100,13 @@
 #ifndef DMA_BUF_MAGIC
 #define DMA_BUF_MAGIC	0x444d4142
 #endif
+
+/* vkr_ring_thread names its thread this and the context's id. */
+#define RING_PREFIX	"vkr-ring-"
+/* The longest path read: an int's 11 characters, a name's NAME_MAX. */
+#define TASK_PATH_MAX	(sizeof("/proc//task//comm") + 11 + NAME_MAX)
+/* A line read: a u64's 20 digits, its newline and NUL; a comm is less. */
+#define TASK_LINE_MAX	sizeof("18446744073709551615\n")
 
 /*
  * Native context's protocol, as virglrenderer 1.3.0's src/drm_hw.h and
@@ -1115,11 +1123,77 @@ device_fence(uint64_t id)
 }
 
 /*
+ * vmm-gfx's threads, read from here, outside its jail: how many there
+ * are, how many have a timer slack of 1 ns, and whether one is vkr's
+ * ring thread (vkr_ring_thread names it RING_PREFIX "<ctx>").  -1 when
+ * a thread's file cannot be read; a thread that ended between the
+ * directory's read and its file's open is not counted.  A thread's
+ * slack is at /proc/<tid>: /proc/<pid>/task/<tid> has no timerslack_ns.
+ */
+static int
+slack_threads(pid_t pid, int *one, int *ring)
+{
+	struct dirent	*de;
+	DIR		*d;
+	FILE		*f;
+	char		 path[TASK_PATH_MAX], v[TASK_LINE_MAX];
+	int		 n = 0, got;
+
+	*one = *ring = 0;
+	(void)snprintf(path, sizeof(path), "/proc/%d/task", (int)pid);
+	if ((d = opendir(path)) == NULL) {
+		printf("  (%s: %s)\n", path, strerror(errno));
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path), "/proc/%d/task/%s/comm",
+		    (int)pid, de->d_name);
+		if ((f = fopen(path, "r")) != NULL) {
+			if (fgets(v, sizeof(v), f) != NULL &&
+			    strncmp(v, RING_PREFIX,
+			    sizeof(RING_PREFIX) - 1) == 0)
+				*ring = 1;
+			(void)fclose(f);
+		}
+		(void)snprintf(path, sizeof(path),
+		    "/proc/%s/timerslack_ns", de->d_name);
+		if ((f = fopen(path, "r")) == NULL) {
+			if (errno == ENOENT)
+				continue;	/* the thread ended */
+			printf("  (%s: %s)\n", path, strerror(errno));
+			(void)closedir(d);
+			return (-1);
+		}
+		errno = 0;
+		got = fgets(v, sizeof(v), f) != NULL;
+		if (!got)
+			printf("  (%s: %s)\n", path,
+			    errno != 0 ? strerror(errno) : "empty");
+		(void)fclose(f);
+		if (!got) {
+			(void)closedir(d);
+			return (-1);
+		}
+		n++;
+		if (strcmp(v, "1\n") == 0)
+			(*one)++;
+		else
+			printf("  (thread %s: timer slack %.*s ns)\n",
+			    de->d_name, (int)strcspn(v, "\n"), v);
+	}
+	(void)closedir(d);
+	return (n);
+}
+
+/*
  * The real vmm-gfx on Venus: anv probed on the node before CAPSET, vkr's
  * capset, its list in by then.  Then what the guest's Venus driver does
  * first, under the list: a context, its ring blob (a memfd vkr makes,
  * sealed by vmm-gfx), a reply stream and a ring on it -- the ring's own
- * thread made, named, spinning, sleeping and idle -- the blob imported
+ * thread made, named, spinning, sleeping and idle, and every thread's
+ * timer slack 1 ns, read from outside the jail -- the blob imported
  * into a second context and used there, a fence on the CPU ring, and
  * MAP of the blob.  Then anv as vkr drives it for the guest: an
  * instance, its device enumerated, a device made with its queue, a
@@ -1157,6 +1231,7 @@ test_venus(const char *bin)
 	ssize_t			 n;
 	pid_t			 pid;
 	int			 log, fd, ws, seals, secc = -1;
+	int			 nthr, one, ring;
 
 	printf("--- the real vmm-gfx on Venus, %s alone in its /dev/dri, "
 	    "the sysfs subset at /sys ---\n", node);
@@ -1238,6 +1313,16 @@ test_venus(const char *bin)
 	    "the blob a reply stream in the second context");
 	/* The ring's thread spins, sleeps and goes idle under the list. */
 	(void)nanosleep(&ts, NULL);
+	/*
+	 * Every thread's timer slack 1 ns, the ring's among them: its
+	 * sleeps (vkr_ring_relax, 10 us and up) on time, as QEMU's are.
+	 */
+	nthr = slack_threads(pid, &one, &ring);
+	printf("  (%d threads, %d at 1 ns, vkr's ring thread %s)\n", nthr,
+	    one, ring ? "among them" : "not among them");
+	CHECK(nthr > 0 && ring && one == nthr,
+	    "every thread of vmm-gfx's, vkr's ring thread among them: a "
+	    "timer slack of 1 ns");
 	vn_destroy_ring(&vn);
 	vn_submit(HANDLE);
 	vn_set_reply(&vn, 2, SHMEM_SIZE);
