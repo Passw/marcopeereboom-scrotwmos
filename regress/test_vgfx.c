@@ -36,6 +36,7 @@
 #include "bin/vmm-gfx/gfx.h"
 #include "lib/libsession/seccomp.h"
 #include "regress/vgfx_virgl.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"
 
@@ -117,6 +118,9 @@ static int		 logfd = -1;	/* the server's stderr */
 static pid_t		 srv;
 static uint64_t		 seq;
 static uint32_t		 gpath = VGPU_CAPSET_DRM;	/* -G, as a capset */
+static int		 frames;	/* start gives the server -F too */
+static int		 chan = -1;	/* the compositor's end of it */
+static uint64_t		 fseq;
 
 /* The fake as each case starts it. */
 static void
@@ -128,17 +132,22 @@ fake_reset(void)
 }
 
 /*
- * The server in a child, on a pair made as the monitor makes it; pre,
- * if any, runs in the child first.  0 or -1.
+ * The server in a child, on a pair made as the monitor makes it, and
+ * with frames set a frame channel made the same way; pre, if any, runs
+ * in the child first.  0 or -1.
  */
 static int
 start(void (*pre)(void), int sndbuf)
 {
-	int	sv[2], off = 0, rv;
+	int	sv[2], fv[2] = { -1, -1 }, off = 0, rv;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
 	    sizeof(off)) != 0)
+		return (-1);
+	if (frames && (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+	    fv) != 0 || setsockopt(fv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
+	    sizeof(off)) != 0))
 		return (-1);
 	if (sndbuf != 0)
 		(void)setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &sndbuf,
@@ -150,17 +159,22 @@ start(void (*pre)(void), int sndbuf)
 		return (-1);
 	if (srv == 0) {
 		(void)close(sv[0]);
+		if (fv[0] != -1)
+			(void)close(fv[0]);
 		vfake = vf;
 		if (dup2(logfd, STDERR_FILENO) == -1)
 			_exit(126);
 		if (pre != NULL)
 			pre();
-		rv = gfx_serve(sv[1], gpath, "t");
+		rv = gfx_serve(sv[1], fv[1], gpath, "t");
 		_exit(rv);
 	}
 	(void)close(sv[1]);
+	if (fv[1] != -1)
+		(void)close(fv[1]);
 	vmm = sv[0];
-	seq = 0;
+	chan = fv[0];
+	seq = fseq = 0;
 	return (0);
 }
 
@@ -174,6 +188,9 @@ stop(void)
 	if (vmm != -1)
 		(void)close(vmm);
 	vmm = -1;
+	if (chan != -1)
+		(void)close(chan);
+	chan = -1;
 	for (i = 0; i < 500; i++) {
 		if (waitpid(srv, &ws, WNOHANG) == srv)
 			return (ws);
@@ -218,11 +235,11 @@ send_msg(uint32_t type, void *m, size_t len)
 }
 
 /*
- * One message within ms: its length, 0 at a hang-up, -1 none; the one
- * descriptor beside it in *fd, -1 none, -2 more than one.
+ * One message on sock within ms: its length, 0 at a hang-up, -1 none;
+ * the one descriptor beside it in *fd, -1 none, -2 more than one.
  */
 static ssize_t
-recv_msg(void *buf, size_t size, int ms, int *fd)
+recv_on(int sock, void *buf, size_t size, int ms, int *fd)
 {
 	struct pollfd	 pfd;
 	struct msghdr	 mh;
@@ -235,7 +252,7 @@ recv_msg(void *buf, size_t size, int ms, int *fd)
 	ssize_t		 n;
 
 	*fd = -1;
-	pfd.fd = vmm;
+	pfd.fd = sock;
 	pfd.events = POLLIN;
 	if (poll(&pfd, 1, ms) <= 0)
 		return (-1);
@@ -246,7 +263,7 @@ recv_msg(void *buf, size_t size, int ms, int *fd)
 	mh.msg_iovlen = 1;
 	mh.msg_control = cm.b;
 	mh.msg_controllen = sizeof(cm.b);
-	if ((n = recvmsg(vmm, &mh, MSG_CMSG_CLOEXEC)) < 0)
+	if ((n = recvmsg(sock, &mh, MSG_CMSG_CLOEXEC)) < 0)
 		return (0);
 	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp))
 		if (cp->cmsg_level == SOL_SOCKET &&
@@ -257,6 +274,13 @@ recv_msg(void *buf, size_t size, int ms, int *fd)
 				memcpy(fd, CMSG_DATA(cp), sizeof(int));
 		}
 	return (n);
+}
+
+/* The same on the VMM's end. */
+static ssize_t
+recv_msg(void *buf, size_t size, int ms, int *fd)
+{
+	return (recv_on(vmm, buf, size, ms, fd));
 }
 
 /* The next message is of type, whole, with no descriptor: its length. */
@@ -1293,6 +1317,402 @@ test_venus_probe(void)
 	gpath = VGPU_CAPSET_DRM;
 }
 
+/*
+ * The frame channel (doc/design-vm-frames.md, the Tests table's row 1):
+ * this process the compositor on the other end of -F too.
+ */
+
+/* An EXPORT of res sent, its reply's code; 0 not one of res, whole. */
+static uint32_t
+export(uint32_t res, int *fd)
+{
+	struct vgf_export	m;
+	uint8_t			b[VGF_READ];
+	struct vgf_export_reply	r;
+	ssize_t			n;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_EXPORT;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++fseq;
+	m.res = res;
+	*fd = -1;
+	if (write(chan, &m, sizeof(m)) != (ssize_t)sizeof(m))
+		return (0);
+	n = recv_on(chan, b, sizeof(b), 2000, fd);
+	if (n != (ssize_t)sizeof(r) || vgf_check(b, (size_t)n) !=
+	    VGF_EXPORT_REPLY) {
+		if (*fd >= 0)
+			(void)close(*fd);
+		*fd = -1;
+		return (0);
+	}
+	memcpy(&r, b, sizeof(r));
+	if (r.hdr.seq != fseq || r.res != res || (r.code == VGF_OK) !=
+	    (*fd >= 0)) {
+		if (*fd >= 0)
+			(void)close(*fd);
+		*fd = -1;
+		return (0);
+	}
+	return (r.code);
+}
+
+/* An EXPORT of res is answered code, and no descriptor. */
+static int
+export_is(uint32_t res, uint32_t code)
+{
+	int	fd;
+
+	return (export(res, &fd) == code && fd == -1);
+}
+
+/* The server closed the channel: its end reads a hang-up. */
+static int
+chan_closed(void)
+{
+	uint8_t	b[VGF_READ];
+	int	fd;
+
+	return (recv_on(chan, b, sizeof(b), 2000, &fd) == 0 && fd == -1);
+}
+
+/* The bytes of fd's pages that are in memory. */
+static uint64_t
+resident(int fd)
+{
+	struct stat	st;
+
+	if (fstat(fd, &st) != 0)
+		return (0);
+	return ((uint64_t)st.st_blocks * 512);
+}
+
+/* A memfd of size bytes, none of its pages made; seals as given. */
+static int
+memfd_of(uint64_t size, int seals)
+{
+	int	fd;
+
+	if ((fd = memfd_create("dmabuf", MFD_CLOEXEC | MFD_ALLOW_SEALING)) ==
+	    -1)
+		return (-1);
+	if (ftruncate(fd, (off_t)size) != 0 || (seals != 0 &&
+	    fcntl(fd, F_ADD_SEALS, seals) != 0)) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * Native context: the fake's export a memfd it calls a dma-buf, twice
+ * the blob's size, so the fault-in is seen to cover its lseek size; then
+ * a memfd as the shared page is, and one sealed against writes, whose
+ * fault-in fails.  Each made before the server's fork, which it shares.
+ */
+static void
+test_export(void)
+{
+	uint32_t	n;
+	int		fd = -1, efd, sfd, wfd;
+
+	printf("--- the frame channel: EXPORT on native context ---\n");
+	fake_reset();
+	efd = memfd_of(2 << 20, 0);
+	sfd = memfd_of(1 << 20, 0);
+	wfd = memfd_of(1 << 20, F_SEAL_WRITE);
+	frames = 1;
+	if (efd == -1 || sfd == -1 || wfd == -1 || start(NULL, 0) != 0 ||
+	    !hello(VGPU_CAPSET_DRM, NULL) || ctx_create(H0, VGPU_CAPSET_DRM,
+	    "f") != VGPU_RESP_OK_NODATA) {
+		frames = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	CHECK(export_is(7, VGF_UNKNOWN) && sync_point(),
+	    "an id whose BLOB_CREATE has not come: UNKNOWN, the wire served "
+	    "on");
+	CHECK(blob_create(H0, 7, 7, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE |
+	    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA &&
+	    blob_create(H0, 8, 8, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_OK_NODATA, "a SHAREABLE blob and one not");
+	vf->export_fd = efd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+	n = vf->ncalls;
+	CHECK(resident(efd) == 0 && export(7, &fd) == VGF_OK && fd >= 0,
+	    "EXPORT of a live SHAREABLE dma-buf blob: OK, its sequence "
+	    "number and res, one descriptor");
+	CHECK(fd >= 0 && resident(fd) == 2 << 20 && call_is(n, VF_EXPORT, 7,
+	    0), "its pages faulted in over the dma-buf's lseek size before "
+	    "the reply, virglrenderer's export of it");
+	if (fd >= 0)
+		(void)close(fd);
+	n = vf->ncalls;
+	CHECK(export_is(8, VGF_KIND) && vf->ncalls == n,
+	    "of a blob not SHAREABLE: KIND, no descriptor, no export");
+	vf->export_fd = sfd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
+	CHECK(export_is(7, VGF_KIND),
+	    "of native context's shared page, a memfd: KIND, no descriptor");
+	vf->export_fd = wfd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+	CHECK(export_is(7, VGF_FAILED),
+	    "a fault-in that fails (the pages cannot be written): FAILED, "
+	    "no descriptor");
+	vf->export_fd = -1;
+	CHECK(export_is(7, VGF_FAILED), "an export that fails: FAILED");
+	CHECK(export_is(99, VGF_UNKNOWN) && export_is(0, VGF_UNKNOWN),
+	    "of an id never named, and of 0: UNKNOWN");
+	vf->blob_err = -EINVAL;
+	CHECK(blob_create(H0, 9, 9, 4096, VGPU_BLOB_FLAG_SHAREABLE) ==
+	    VGPU_RESP_ERR_UNSPEC && export_is(9, VGF_UNKNOWN),
+	    "of a tombstone: UNKNOWN");
+	res_unref(7);
+	CHECK(sync_point() && export_is(7, VGF_UNKNOWN),
+	    "of a blob unreffed: UNKNOWN");
+	CHECK(sync_point(), "vmm-gfx runs on: the wire still answered");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "1 exports, 9 exports "
+	    "refused") != NULL, "it ends 0; the exports counted, said at the "
+	    "end");
+	(void)close(logfd);
+	(void)close(efd);
+	(void)close(sfd);
+	(void)close(wfd);
+}
+
+/*
+ * Venus: vkr's kept descriptor, a copy of it, only of its dma-buf kind;
+ * anv's driconf option in the environment before vkr starts.
+ */
+static void
+test_export_venus(void)
+{
+	int	fd = -1;
+
+	printf("--- the frame channel: EXPORT on Venus ---\n");
+	fake_reset();
+	frames = 1;
+	gpath = VGPU_CAPSET_VENUS;
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_VENUS, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_VENUS, "f") != VGPU_RESP_OK_NODATA) {
+		frames = 0;
+		gpath = VGPU_CAPSET_DRM;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	gpath = VGPU_CAPSET_DRM;
+	CHECK(strcmp(vf->vk_isync, "true") == 0,
+	    "anv_external_memory_implicit_sync is \"true\" in vmm-gfx's "
+	    "environment when vkr starts");
+	vf->vk_dmabuf = 1;
+	CHECK(blob_create(H0, 1, 0, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE |
+	    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA &&
+	    blob_create(H0, 2, 0, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_OK_NODATA, "two dma-buf blobs, one SHAREABLE");
+	CHECK(export(1, &fd) == VGF_OK && fd >= 0 && resident(fd) == 1 << 20,
+	    "EXPORT of the SHAREABLE one: OK, a copy of vkr's descriptor, "
+	    "every page faulted in");
+	if (fd >= 0)
+		(void)close(fd);
+	CHECK(export_is(2, VGF_KIND), "of the one not SHAREABLE: KIND");
+	vf->vk_dmabuf = 0;
+	CHECK(blob_create(H0, 3, 0, 8192, VGPU_BLOB_FLAG_MAPPABLE |
+	    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA &&
+	    export_is(3, VGF_KIND), "of a SHM blob, SHAREABLE: KIND");
+	vf->vk_opaque = 1;
+	CHECK(blob_create(H0, 4, 0, 8192, VGPU_BLOB_FLAG_SHAREABLE) ==
+	    VGPU_RESP_OK_NODATA && export_is(4, VGF_KIND),
+	    "of an OPAQUE blob, SHAREABLE: KIND");
+	vf->vk_opaque = 0;
+	CHECK(export_is(5, VGF_UNKNOWN), "of an id never named: UNKNOWN");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "1 exports, 4 exports "
+	    "refused") != NULL, "it ends 0; the exports counted");
+	(void)close(logfd);
+}
+
+/*
+ * A message the channel does not take: the channel closed, the wire
+ * served on, a later SUBMIT and FENCE still answered.  Each case a
+ * server of its own: the channel goes with the first.
+ */
+static void
+test_export_bad(void)
+{
+	static const struct {
+		uint32_t	 type;
+		uint32_t	 len;		/* the length field */
+		size_t		 n;		/* the bytes written */
+		const char	*what;
+	} bad[] = {
+		{ VGF_EXPORT, 23, 23, "one byte short" },
+		{ VGF_EXPORT, 25, 25, "one byte long" },
+		{ VGF_EXPORT, 4096, 4096, "of 4096 bytes" },
+		{ VGF_EXPORT, 24, 23, "short of its length field" },
+		{ 9, 24, 24, "of an unknown type" },
+		{ VGF_EXPORT_REPLY, 24, 24, "an EXPORT_REPLY, not the "
+		    "compositor's" },
+	};
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct vgf_export	 m;
+	static uint8_t		 big[4096];
+	uint8_t			 cmd[8] = "1234567";
+	char			 name[160];
+	struct vgw_hdr		 h;
+	size_t			 i;
+	uint32_t		 n;
+	int			 fd = 0;
+
+	printf("--- the frame channel: what closes it ---\n");
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		fake_reset();
+		frames = 1;
+		if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+		    ctx_create(H0, VGPU_CAPSET_DRM, "b") !=
+		    VGPU_RESP_OK_NODATA) {
+			frames = 0;
+			printf("  FAIL: the server would not start\n");
+			tests_run++;
+			return;
+		}
+		frames = 0;
+		memset(big, 0, sizeof(big));
+		h.type = bad[i].type;
+		h.len = bad[i].len;
+		h.seq = 1;
+		memcpy(big, &h, sizeof(h));
+		(void)write(chan, big, bad[i].n);
+		n = vf->ncalls;
+		piece(H0, sizeof(cmd), 0, cmd, sizeof(cmd));
+		fence(H0, 1, 3);
+		(void)snprintf(name, sizeof(name), "a message %s: the channel "
+		    "closed, a later SUBMIT and FENCE answered", bad[i].what);
+		CHECK(chan_closed() && signaled(H0, 1, 3) &&
+		    calls_of(n, VF_SUBMIT) == 1 && strstr(log_text(),
+		    "the frame channel closed: a message not an EXPORT") !=
+		    NULL, name);
+		CHECK(ended(stop(), 0), "and the server ends clean");
+		(void)close(logfd);
+	}
+
+	/* A descriptor: refused at the sender, the channel still open. */
+	fake_reset();
+	frames = 1;
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		frames = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_EXPORT;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++fseq;
+	m.res = 1;
+	iov.iov_base = &m;
+	iov.iov_len = sizeof(m);
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = sizeof(cm.b);
+	cp = CMSG_FIRSTHDR(&mh);
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+	CHECK(sendmsg(chan, &mh, MSG_DONTWAIT) == -1,
+	    "an EXPORT with a descriptor: refused at the sender, vmm-gfx's "
+	    "end takes none");
+	CHECK(export_is(1, VGF_UNKNOWN) && sync_point(),
+	    "the channel still served, and the wire");
+	CHECK(ended(stop(), 0), "the server ends clean");
+	(void)close(logfd);
+}
+
+/*
+ * The channel between the wire's messages: 100 EXPORTs between the
+ * pieces of one SUBMIT, each answered in order, the SUBMIT whole; 1000
+ * EXPORTs leave the server's descriptors as they were; a hang-up on the
+ * channel closes it alone.
+ */
+static void
+test_export_order(void)
+{
+	static uint8_t	cmd[2 * VGW_PIECE_MAX];
+	uint32_t	i, bad = 0, n;
+	int		fd, efd, before;
+
+	printf("--- the frame channel between the wire's messages ---\n");
+	fake_reset();
+	efd = memfd_of(65536, 0);
+	frames = 1;
+	if (efd == -1 || start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_DRM, "o") != VGPU_RESP_OK_NODATA ||
+	    blob_create(H0, 1, 1, 65536, VGPU_BLOB_FLAG_SHAREABLE) !=
+	    VGPU_RESP_OK_NODATA) {
+		frames = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	vf->export_fd = efd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+	for (i = 0; i < sizeof(cmd); i++)
+		cmd[i] = (uint8_t)(i * 13 + (i >> 8));
+	n = vf->ncalls;
+	piece(H0, sizeof(cmd), 0, cmd, VGW_PIECE_MAX);
+	for (i = 0; i < 100; i++) {
+		if (export(1, &fd) != VGF_OK)
+			bad++;
+		if (fd >= 0)
+			(void)close(fd);
+	}
+	piece(H0, sizeof(cmd), VGW_PIECE_MAX, cmd + VGW_PIECE_MAX,
+	    VGW_PIECE_MAX);
+	CHECK(bad == 0, "100 EXPORTs between two pieces of a SUBMIT: each "
+	    "answered, in order");
+	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 1 &&
+	    call_is(vf->ncalls - 1, VF_SUBMIT, H0, sizeof(cmd) / 4) &&
+	    vf->call[vf->ncalls - 1].sum == fnv(cmd, sizeof(cmd)),
+	    "the SUBMIT put together whole");
+	before = srv_fds();
+	for (i = 0, bad = 0; i < 1000; i++) {
+		if (export(1, &fd) != VGF_OK)
+			bad++;
+		if (fd >= 0)
+			(void)close(fd);
+	}
+	CHECK(bad == 0 && sync_point() && srv_fds() == before,
+	    "1000 EXPORTs: vmm-gfx's descriptor count as it was");
+	(void)close(chan);
+	chan = -1;
+	/*
+	 * The hang-up is there before the FENCE is sent, so one turn of the
+	 * loop takes both, the wire's first: the second FENCE comes after.
+	 */
+	CHECK(sync_point() && sync_point() && srv_fds() == before - 1 &&
+	    strstr(log_text(),
+	    "the frame channel closed: the compositor hung up") != NULL,
+	    "a hang-up on the channel: closed, the wire served on");
+	CHECK(ended(stop(), 0), "the server ends clean");
+	(void)close(logfd);
+	(void)close(efd);
+}
+
 /* A descriptor sent to vmm-gfx's end fails at the sender. */
 static void
 test_rights(void)
@@ -1518,6 +1938,10 @@ main(void)
 	test_venus();
 	test_venus_fds();
 	test_venus_probe();
+	test_export();
+	test_export_venus();
+	test_export_bad();
+	test_export_order();
 	test_rights();
 	test_probe();
 	test_list_first();

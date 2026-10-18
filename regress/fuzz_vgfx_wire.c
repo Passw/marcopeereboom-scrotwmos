@@ -243,7 +243,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	vfake->submit_err = (flags & F_SUBMIT_ERR) ? EINVAL : 0;
 	memset(tls, 0, sizeof(tls));
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
-	    gfx_start(sv[1], capset, "fz") != 0)
+	    gfx_start(sv[1], -1, capset, "fz") != 0)
 		BUG("no pair, or no start");
 	memset(&h, 0, sizeof(h));
 	h.hdr.type = VGW_HELLO;

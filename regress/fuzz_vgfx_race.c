@@ -433,7 +433,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	nmaps = 0;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
-	    gfx_start(sv[1], capset, "race") != 0)
+	    gfx_start(sv[1], -1, capset, "race") != 0)
 		BUG("no pair, or no start");
 	memset(&h, 0, sizeof(h));
 	h.hdr.type = VGW_HELLO;

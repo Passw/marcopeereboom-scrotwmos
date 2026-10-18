@@ -34,12 +34,13 @@
  * vkr likewise: each vkr_renderer_* call recorded, a blob made as vkr
  * makes it (a memfd that may take seals, sized; or, with vk_dmabuf, a
  * blob vkr calls a dma-buf, of which it keeps a copy, as it does of
- * memory that may be exported), an import of an id the context already
- * holds refused, as virglrenderer.patch refuses it, a dma-buf's
- * descriptor kept.  And
- * anv's entry point, for Venus's probe: an instance whose one device sits
- * on the node gfx_node_open opens (/dev/null here), or on another, or
- * none, as the test says.
+ * memory that may be exported; or, with vk_opaque, one of its opaque
+ * kind, kept the same), an import of an id the context already holds
+ * refused, as virglrenderer.patch refuses it, a dma-buf's descriptor
+ * kept; and the driconf option vmm-gfx sets, as vkr_renderer_init finds
+ * it in the environment.  And anv's entry point, for Venus's probe: an
+ * instance whose one device sits on the node gfx_node_open opens
+ * (/dev/null here), or on another, or none, as the test says.
  */
 
 #ifndef _VGFX_VIRGL_H_
@@ -91,6 +92,9 @@ struct vfake {
 	int		vk_other;	/* its one device on another node */
 	int		vk_unsealable;	/* the next memfd takes no seal */
 	int		vk_dmabuf;	/* blobs made dma-bufs, copies kept */
+	int		vk_opaque;	/* blobs made of vkr's opaque kind */
+	/* The driconf option vmm-gfx sets, as vkr_renderer_init saw it. */
+	char		vk_isync[8];
 	uint32_t	imp_ctx[VFAKE_IMPORTS];
 	uint32_t	imp_res[VFAKE_IMPORTS];
 	int		imp_fd[VFAKE_IMPORTS];	/* a copy kept, plus 1 */

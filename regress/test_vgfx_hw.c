@@ -38,10 +38,11 @@
  * flag outside the mask, the BSD select among them.  A buffer of the GPU
  * mapped too (a dma-buf), an empty batch in it run on the render ring,
  * whose fence its ring's fence thread signals, and a shareable buffer
- * of one context attached to another.  Its fences signal, and it ends 0
- * when the VMM hangs up: no call of all that met the list.  A root with
- * two render nodes it refuses, and an end of the socket that takes
- * descriptors.
+ * of one context attached to another, and exported on the frame channel,
+ * -F (doc/design-vm-frames.md), as i915's dma-buf.  Its fences
+ * signal, and it ends 0 when the VMM hangs up: no call of all that met
+ * the list.  A root with two render nodes it refuses, and an end of
+ * either socket that takes descriptors.
  *
  * In this process, with the same virglrenderer: every i915 context the
  * guest makes is non-persistent, its DRM file's default one too.  The
@@ -56,6 +57,7 @@
 #include "bin/vmm-gfx/gfx.h"
 #include "regress/gfx_hw.h"
 #include "regress/vn_cs.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"
 
@@ -175,6 +177,7 @@ static char	node[sizeof("/dev/dri/") + 256];	/* i915's render node */
 static uint32_t	device_id;		/* its PCI device id */
 
 static int	vmm = -1;		/* the VMM's end */
+static int	chan = -1;		/* the compositor's end of -F */
 static const char *gpath = "nctx";	/* vmm-gfx's -G */
 static uint64_t	seq;
 static uint8_t	*shm;			/* the shared page, mapped */
@@ -214,19 +217,23 @@ now_ms(void)
 
 /*
  * vmm-gfx on a fresh pair, its log into the memfd *log; the VMM's end in
- * vmm.  Its pid, or -1 when this box gives no user namespace.
+ * vmm, and with SP_FRAMES the compositor's end of the frame channel, -F
+ * 4, in chan.  Its pid, or -1 when this box gives no user namespace.
  */
 #define SP_ALL		1	/* every render node of the host's */
 #define SP_RIGHTS	2	/* its end taking descriptors */
+#define SP_FRAMES	4	/* a frame channel */
+#define SP_FRAMES_RIGHTS 8	/* its end of that taking descriptors */
+#define SP_FRAMES_WIRE	16	/* -F 4 a copy of the wire's end */
 
 static pid_t
 spawn(const char *bin, int flags, int *log)
 {
 	char	*argv[] = { (char *)bin, (char *)"-G", (char *)gpath,
 		    (char *)"-R", (char *)"3", (char *)"-n", (char *)"hwtest",
-		    NULL };
+		    NULL, NULL, NULL };
 	char	*envp[] = { NULL };
-	int	 sv[2], off = 0, ok[2];
+	int	 sv[2], fv[2] = { -1, -1 }, off = 0, ok[2], a, f;
 	pid_t	 pid;
 	char	 b;
 
@@ -236,6 +243,15 @@ spawn(const char *bin, int flags, int *log)
 	    pipe2(ok, O_CLOEXEC) != 0 ||
 	    (*log = memfd_create("vmm-gfx.log", MFD_CLOEXEC)) == -1)
 		return (-1);
+	if ((flags & (SP_FRAMES | SP_FRAMES_RIGHTS)) &&
+	    (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fv) != 0 ||
+	    (!(flags & SP_FRAMES_RIGHTS) && setsockopt(fv[1], SOL_SOCKET,
+	    SO_PASSRIGHTS, &off, sizeof(off)) != 0)))
+		return (-1);
+	if (fv[1] != -1 || (flags & SP_FRAMES_WIRE)) {
+		argv[7] = (char *)"-F";
+		argv[8] = (char *)"4";
+	}
 	if ((pid = fork()) == -1)
 		return (-1);
 	if (pid == 0) {
@@ -243,14 +259,25 @@ spawn(const char *bin, int flags, int *log)
 			_exit(125);
 		b = 1;
 		(void)write(ok[1], &b, 1);
-		if (dup2(sv[1], 3) != 3 || dup2(*log, 2) != 2)
+		/*
+		 * The log and both ends moved first: one may be 3 or 4.  The
+		 * copies close at the exec; only 3 and 4 cross it.
+		 */
+		if (dup2(*log, 2) != 2 ||
+		    (a = fcntl(sv[1], F_DUPFD_CLOEXEC, 10)) == -1 ||
+		    (fv[1] != -1 && ((f = fcntl(fv[1], F_DUPFD_CLOEXEC,
+		    10)) == -1 || dup2(f, 4) != 4)) || dup2(a, 3) != 3 ||
+		    ((flags & SP_FRAMES_WIRE) && dup2(a, 4) != 4))
 			_exit(126);
 		execve(bin, argv, envp);
 		_exit(127);
 	}
 	(void)close(ok[1]);
 	(void)close(sv[1]);
+	if (fv[1] != -1)
+		(void)close(fv[1]);
 	vmm = sv[0];
+	chan = fv[0];
 	if (read(ok[0], &b, 1) != 1) {
 		(void)close(ok[0]);
 		(void)waitpid(pid, NULL, 0);
@@ -303,11 +330,11 @@ send_msg(uint32_t type, void *m, size_t len)
 }
 
 /*
- * One message from vmm-gfx within ms into buf: its length, 0 at a
- * hang-up, -1 none; a descriptor beside it in *fd (else -1).
+ * One message from vmm-gfx on sock within ms into buf: its length, 0 at
+ * a hang-up, -1 none; a descriptor beside it in *fd (else -1).
  */
 static ssize_t
-recv_msg(uint8_t *buf, size_t size, int ms, int *fd)
+recv_on(int sock, uint8_t *buf, size_t size, int ms, int *fd)
 {
 	struct pollfd	 pfd;
 	struct msghdr	 mh;
@@ -320,7 +347,7 @@ recv_msg(uint8_t *buf, size_t size, int ms, int *fd)
 	ssize_t		 n;
 
 	*fd = -1;
-	pfd.fd = vmm;
+	pfd.fd = sock;
 	pfd.events = POLLIN;
 	if (poll(&pfd, 1, ms) <= 0)
 		return (-1);
@@ -331,7 +358,7 @@ recv_msg(uint8_t *buf, size_t size, int ms, int *fd)
 	mh.msg_iovlen = 1;
 	mh.msg_control = cm.b;
 	mh.msg_controllen = sizeof(cm.b);
-	if ((n = recvmsg(vmm, &mh, MSG_CMSG_CLOEXEC)) < 0)
+	if ((n = recvmsg(sock, &mh, MSG_CMSG_CLOEXEC)) < 0)
 		return (0);
 	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp))
 		if (cp->cmsg_level == SOL_SOCKET &&
@@ -339,6 +366,68 @@ recv_msg(uint8_t *buf, size_t size, int ms, int *fd)
 		    cp->cmsg_len == CMSG_LEN(sizeof(int)))
 			memcpy(fd, CMSG_DATA(cp), sizeof(int));
 	return (n);
+}
+
+/* The same on the VMM's end. */
+static ssize_t
+recv_msg(uint8_t *buf, size_t size, int ms, int *fd)
+{
+	return (recv_on(vmm, buf, size, ms, fd));
+}
+
+/*
+ * EXPORT of res on the frame channel: its reply's code, 0 not one whole
+ * of its sequence number and res; the dma-buf in *fd with OK, else -1.
+ */
+static uint32_t
+export(uint32_t res, int *fd)
+{
+	static uint64_t		fseq;
+	struct vgf_export	m;
+	struct vgf_export_reply	r;
+	uint8_t			b[VGF_READ];
+	ssize_t			n;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_EXPORT;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++fseq;
+	m.res = res;
+	*fd = -1;
+	if (write(chan, &m, sizeof(m)) != (ssize_t)sizeof(m))
+		return (0);
+	n = recv_on(chan, b, sizeof(b), 2000, fd);
+	memset(&r, 0, sizeof(r));
+	if (n == (ssize_t)sizeof(r))
+		memcpy(&r, b, sizeof(r));
+	if (n != (ssize_t)sizeof(r) || vgf_check(b, (size_t)n) !=
+	    VGF_EXPORT_REPLY || r.hdr.seq != fseq || r.res != res ||
+	    (r.code == VGF_OK) != (*fd != -1)) {
+		if (*fd != -1)
+			(void)close(*fd);
+		*fd = -1;
+		return (0);
+	}
+	return (r.code);
+}
+
+/* fd's dma-buf exporter, as /proc's fdinfo names it: "i915", or "". */
+static const char *
+exporter(int fd)
+{
+	static char	 name[64];
+	char		 path[64], line[128];
+	FILE		*f;
+
+	name[0] = '\0';
+	(void)snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+	if ((f = fopen(path, "r")) == NULL)
+		return (name);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "exp_name: %63s", name) == 1)
+			break;
+	(void)fclose(f);
+	return (name);
 }
 
 /* The next message, of type, within 2 s; its length or -1. */
@@ -769,7 +858,7 @@ test_wire(const char *bin)
 
 	printf("--- the real vmm-gfx, %s alone in its /dev/dri, the sysfs "
 	    "subset at /sys ---\n", node);
-	if ((pid = spawn(bin, 0, &log)) == -1) {
+	if ((pid = spawn(bin, SP_FRAMES, &log)) == -1) {
 		printf("SKIP: no user namespace for vmm-gfx's root\n");
 		return;
 	}
@@ -945,6 +1034,25 @@ test_wire(const char *bin)
 	    f.fence == 2 && strstr(log_read(log), "Could not import") == NULL &&
 	    strstr(log_read(log), "lseek failed") == NULL,
 	    "it attached to the second context: imported, its size read");
+
+	/*
+	 * The frame channel (doc/design-vm-frames.md), under the list
+	 * that kills: the shareable buffer exported as i915's dma-buf, the
+	 * others refused.  Both refusals are the flag's: virglrenderer
+	 * takes the shared page MAPPABLE alone (src/drm/drm_context.c:355),
+	 * so a descriptor not a dma-buf is the fake's to prove.
+	 */
+	CHECK(export(3, &fd) == VGF_OK && fd != -1 &&
+	    fstatfs(fd, &sfs) == 0 && sfs.f_type == DMA_BUF_MAGIC &&
+	    strcmp(exporter(fd), "i915") == 0 && lseek(fd, 0, SEEK_END) >=
+	    GEM_SIZE, "EXPORT of the shareable buffer: OK, i915's dma-buf of "
+	    "at least its size");
+	if (fd != -1)
+		(void)close(fd);
+	CHECK(export(2, &fd) == VGF_KIND && export(1, &fd) == VGF_KIND &&
+	    export(99, &fd) == VGF_UNKNOWN,
+	    "EXPORT of the buffer and of the shared page, neither "
+	    "SHAREABLE: KIND; of an id never named: UNKNOWN");
 	memset(&xd, 0, sizeof(xd));
 	xd.ctx = HANDLE + 1;
 	(void)send_msg(VGW_CTX_DESTROY, &xd, sizeof(xd));
@@ -963,6 +1071,8 @@ test_wire(const char *bin)
 end:
 	(void)close(vmm);
 	vmm = -1;
+	(void)close(chan);
+	chan = -1;
 	ws = reap(pid, 5000);
 	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0,
 	    "the VMM hangs up: vmm-gfx ends 0, no call refused by its list");
@@ -1022,7 +1132,10 @@ test_two_nodes(const char *bin)
 	(void)close(log);
 }
 
-/* An end that takes descriptors is not vmm-gfx's: it will not start. */
+/*
+ * An end that takes descriptors is not vmm-gfx's, nor a frame channel
+ * that is the wire: it will not start.
+ */
 static void
 test_end_rights(const char *bin)
 {
@@ -1037,6 +1150,32 @@ test_end_rights(const char *bin)
 	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 1 &&
 	    strstr(log_read(log), "takes no descriptor") != NULL,
 	    "its end taking descriptors: vmm-gfx will not start");
+	(void)close(vmm);
+	vmm = -1;
+	(void)close(log);
+	if ((pid = spawn(bin, SP_FRAMES_RIGHTS, &log)) == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 1 &&
+	    strstr(log_read(log), "-F 4: not a connected") != NULL,
+	    "its frame channel's end taking descriptors: vmm-gfx will not "
+	    "start");
+	(void)close(vmm);
+	vmm = -1;
+	(void)close(chan);
+	chan = -1;
+	(void)close(log);
+	if ((pid = spawn(bin, SP_FRAMES_WIRE, &log)) == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 1 &&
+	    strstr(log_read(log), "-F 4: the socket of -R 3") != NULL,
+	    "its frame channel a copy of the wire's end: vmm-gfx will not "
+	    "start");
 	(void)close(vmm);
 	vmm = -1;
 	(void)close(log);

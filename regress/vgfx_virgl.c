@@ -26,6 +26,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -299,7 +301,11 @@ vkr_get_capset(void *capset, uint32_t flags)
 bool
 vkr_renderer_init(uint32_t flags, const struct vkr_renderer_callbacks *cb)
 {
+	const char	*v = getenv("anv_external_memory_implicit_sync");
+
 	rec(VKR_INIT, flags, 0, 0, 0, 0);
+	(void)snprintf(vfake->vk_isync, sizeof(vfake->vk_isync), "%s",
+	    v != NULL ? v : "");
 	vcbs = cb;
 	return (vfake->init == 0);
 }
@@ -391,7 +397,8 @@ vkr_renderer_submit_fence(uint32_t ctx_id, uint32_t flags, uint64_t ring_idx,
 
 /*
  * As vkr makes a blob of id 0, only MAPPABLE: a memfd, sized.  With
- * vk_dmabuf, one it calls a dma-buf, of which it keeps a copy.
+ * vk_dmabuf, one it calls a dma-buf, of which it keeps a copy; with
+ * vk_opaque, one of its opaque kind, likewise kept.
  */
 bool
 vkr_renderer_create_resource(uint32_t ctx_id, uint32_t res_id,
@@ -410,16 +417,17 @@ vkr_renderer_create_resource(uint32_t ctx_id, uint32_t res_id,
 	    0 : MFD_ALLOW_SEALING));
 	vfake->vk_unsealable = 0;
 	if (fd == -1 || ftruncate(fd, (off_t)blob_size) != 0 ||
-	    (vfake->vk_dmabuf && (keep = fcntl(fd, F_DUPFD_CLOEXEC, 0)) ==
-	    -1) || imp_add(ctx_id, res_id, keep) != 0) {
+	    ((vfake->vk_dmabuf || vfake->vk_opaque) &&
+	    (keep = fcntl(fd, F_DUPFD_CLOEXEC, 0)) == -1) ||
+	    imp_add(ctx_id, res_id, keep) != 0) {
 		if (fd != -1)
 			(void)close(fd);
 		if (keep != -1)
 			(void)close(keep);
 		return (false);
 	}
-	*out_fd_type = vfake->vk_dmabuf ? VIRGL_RESOURCE_FD_DMABUF :
-	    VIRGL_RESOURCE_FD_SHM;
+	*out_fd_type = vfake->vk_opaque ? VIRGL_RESOURCE_FD_OPAQUE :
+	    vfake->vk_dmabuf ? VIRGL_RESOURCE_FD_DMABUF : VIRGL_RESOURCE_FD_SHM;
 	*out_res_fd = fd;
 	*out_map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
 	return (true);

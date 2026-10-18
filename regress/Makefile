@@ -384,8 +384,8 @@ $(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 VGFX_SRCS = test_vgfx.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
 	../bin/vmm-gfx/seccomp_gfx.c ../lib/libsession/seccomp.c
 VGFX_DEPS = $(VGFX_SRCS) vgfx_virgl.h virgl/virglrenderer.h \
-	../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h \
-	../lib/libsession/seccomp.h
+	../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h \
+	../vmm/virtio_mmio.h ../lib/libsession/seccomp.h
 $(B)/test_vgfx: $(VGFX_DEPS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -Ivirgl $(LDFLAGS) -pthread -o $@ \
 		$(VGFX_SRCS)
@@ -657,10 +657,21 @@ $(B)/fuzz_vgfx: fuzz_vgfx.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 # one good run of each message and the refusals the fake gives.
 $(B)/fuzz_vgfx_wire: fuzz_vgfx_wire.c vgfx_virgl.c vgfx_virgl.h \
     virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
-    ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h | $(B)
+    ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
 		-Ivirgl -o $@ fuzz_vgfx_wire.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
+
+# vmm-gfx's frame channel (doc/design-vm-frames.md): vgf_check and
+# the compositor's bytes to the export, between the VMM's creates and
+# unrefs, on the same fakes.  Its corpus one good EXPORT of each answer,
+# on both paths, and one message of each kind the channel closes on.
+$(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
+    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
+    ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
+		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
 
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
@@ -710,10 +721,10 @@ $(B)/fuzz_vkr_cs: fuzz_vkr_cs.c $(B)/fuzz_vkr_cs_stubs.h $(B)/vkr_cs.o \
 		$(B)/vkr_cs.o $(B)/vkr_transport.o
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vkr_cs
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
-		$(B)/fuzz_vkr_cs.corpus
+		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -723,16 +734,19 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_vgfx_wire -max_total_time=60 -max_len=40000 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_wire.corpus \
 		fuzz_vgfx_wire.corpus
+	$(B)/fuzz_vgfx_frame -max_total_time=60 -max_len=4096 -close_fd_mask=2 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_frame.corpus \
+		fuzz_vgfx_frame.corpus
 	$(B)/fuzz_vkr_cs -max_total_time=60 -max_len=8192 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vkr_cs.corpus \
 		fuzz_vkr_cs.corpus
 
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire $(B)/fuzz_vkr_cs
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
-		$(B)/fuzz_check/vkr_cs
+		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -744,6 +758,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_vgfx_wire -seed=1 -runs=20000 -max_len=40000 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/vgfx_wire fuzz_vgfx_wire.corpus
+	$(B)/fuzz_vgfx_frame -seed=1 -runs=20000 -max_len=4096 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_check/vgfx_frame fuzz_vgfx_frame.corpus
 	$(B)/fuzz_vkr_cs -seed=1 -runs=20000 -max_len=8192 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vkr_cs \
 		fuzz_vkr_cs.corpus
@@ -1556,13 +1573,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@touch $@
 
 $(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire $(B)/fuzz_vkr_cs | $(OK)
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs | $(OK)
 	@echo "=== Fuzzing at a fixed seed: bus, GPU device, vmm-gfx, vkr ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vkr_cs $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 

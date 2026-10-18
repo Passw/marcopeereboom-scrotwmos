@@ -84,19 +84,22 @@ void	vkr_renderer_destroy_resource(uint32_t ctx_id, uint32_t res_id);
 
 /*
  * The server, on the socket fd for the path of capset (VGPU_CAPSET_DRM
- * or VGPU_CAPSET_VENUS),
+ * or VGPU_CAPSET_VENUS), and the frame channel ffd (-1 none, which is
+ * the server's to close),
  * name in each log line: the probe, virglrenderer and the seccomp list at
  * HELLO, then every message in the order sent, until the VMM hangs up (0)
  * or breaks the protocol (1).
  */
-int	gfx_serve(int fd, uint32_t capset, const char *name);
+int	gfx_serve(int fd, int ffd, uint32_t capset, const char *name);
 /*
  * The same in steps, for a fuzzer: gfx_start, each message as read to
- * gfx_msg (-1 when it ends the server), gfx_wake after each to send the
- * fences signaled, gfx_stop to destroy what is left.
+ * gfx_msg (-1 when it ends the server), or as read from the frame channel
+ * to gfx_frame (-1 when the channel is closed, or none), gfx_wake after
+ * each to send the fences signaled, gfx_stop to destroy what is left.
  */
-int	gfx_start(int fd, uint32_t capset, const char *name);
+int	gfx_start(int fd, int ffd, uint32_t capset, const char *name);
 int	gfx_msg(const uint8_t *buf, size_t n);
+int	gfx_frame(const uint8_t *buf, size_t n);
 int	gfx_wake(void);
 void	gfx_stop(void);
 void	gfx_log(const char *, ...) __attribute__((format(printf, 1, 2)));

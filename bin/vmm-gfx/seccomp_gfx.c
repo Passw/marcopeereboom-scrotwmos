@@ -102,6 +102,7 @@
 static const struct seccomp_rule gfx_rules[] = {
 	/*
 	 * The wire: the socket read, each answer written, MAP_REPLY's
+	 * descriptor sent; the frame channel the same, EXPORT_REPLY's
 	 * descriptor sent; the wake pipe, read and written; the log
 	 * (musl's stdio writes with writev).
 	 */
@@ -141,7 +142,8 @@ static const struct seccomp_rule gfx_rules[] = {
 	SECCOMP_ALLOW(SYS_fcntl),
 	/*
 	 * A blob of another context attached: its dma-buf imported, its size
-	 * read at its end (i915_resource.c, i915_renderer_attach_resource).
+	 * read at its end (i915_resource.c, i915_renderer_attach_resource);
+	 * an EXPORT's dma-buf, its size read the same before its fault-in.
 	 */
 	SECCOMP_ALLOW_ARG(SYS_lseek, 2, SEEK_END),
 	/*

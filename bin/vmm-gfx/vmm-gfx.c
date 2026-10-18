@@ -19,13 +19,15 @@
  * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
  * path, one process a VM, in a jail of its own.
  *
- *	vmm-gfx -G nctx|venus -R fd -n name
+ *	vmm-gfx -G nctx|venus -R fd [-F fd] -n name
  *
  * -G is the one path, the word the VMM gets; -R the socket to the VMM,
- * a connected SOCK_SEQPACKET end that takes no descriptor; -n the
+ * a connected SOCK_SEQPACKET end that takes no descriptor; -F the frame
+ * channel to the compositor (vmm/vgpu_frame.h), an end of the same kind
+ * on another socket, without which the wire is served alone; -n the
  * session's name, for the log lines alone.  There is no other option:
- * every bound is a constant or the VM's own (decision 6).  The server is
- * gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
+ * every bound is a constant or the VM's own (decision 6).  The server
+ * is gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
  *
  * anv is found without a Vulkan loader: vkr asks for
  * vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
@@ -39,6 +41,7 @@
 #include "vmm/virtio_mmio.h"		/* VGPU_CAPSET_* */
 
 #include <sys/prctl.h>
+#include <sys/socket.h>
 
 #include <err.h>
 #include <errno.h>
@@ -50,7 +53,7 @@
 #include <vulkan/vulkan_core.h>
 #include <vulkan/vk_icd.h>
 
-#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd -n name"
+#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd] -n name"
 
 PFN_vkVoidFunction
 vkGetInstanceProcAddr(VkInstance instance, const char *name)
@@ -58,28 +61,39 @@ vkGetInstanceProcAddr(VkInstance instance, const char *name)
 	return (vk_icdGetInstanceProcAddr(instance, name));
 }
 
+/* -opt's descriptor, past the three standard ones; else it exits. */
+static int
+fd_arg(int opt, const char *arg)
+{
+	char	*end;
+	long	 v;
+
+	errno = 0;
+	v = strtol(arg, &end, 10);
+	if (errno != 0 || end == arg || *end != '\0' || v < 3 || v > INT_MAX)
+		errx(1, "-%c %s: not a descriptor; %s", opt, arg, USAGE);
+	return ((int)v);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char	*name = NULL, *path = NULL;
-	char		*end;
-	long		 v;
+	uint64_t	 cookie[2];
+	socklen_t	 len;
 	uint32_t	 capset;
-	int		 ch, fd = -1;
+	int		 ch, fd = -1, ffd = -1;
 
-	while ((ch = getopt(argc, argv, "G:R:n:")) != -1) {
+	while ((ch = getopt(argc, argv, "F:G:R:n:")) != -1) {
 		switch (ch) {
+		case 'F':
+			ffd = fd_arg(ch, optarg);
+			break;
 		case 'G':
 			path = optarg;
 			break;
 		case 'R':
-			errno = 0;
-			v = strtol(optarg, &end, 10);
-			if (errno != 0 || end == optarg || *end != '\0' ||
-			    v < 3 || v > INT_MAX)
-				errx(1, "-R %s: not a descriptor; %s", optarg,
-				    USAGE);
-			fd = (int)v;
+			fd = fd_arg(ch, optarg);
 			break;
 		case 'n':
 			name = optarg;
@@ -103,6 +117,21 @@ main(int argc, char **argv)
 	if (!net_sock_ok(fd, 0))
 		errx(1, "-R %d: not a connected SOCK_SEQPACKET end that takes "
 		    "no descriptor", fd);
+	/* Nor from the compositor: a descriptor goes one way, to it. */
+	if (ffd != -1 && !net_sock_ok(ffd, 0))
+		errx(1, "-F %d: not a connected SOCK_SEQPACKET end that takes "
+		    "no descriptor", ffd);
+	/*
+	 * Two sockets, not two numbers: on a copy of -R an EXPORT_REPLY
+	 * would hand the VMM the guest's buffer.  The cookie names the
+	 * socket, 64 bits the kernel never reuses (net_switch_port_add).  A
+	 * cookie not read refuses too.
+	 */
+	len = sizeof(cookie[0]);
+	if (ffd != -1 && (getsockopt(fd, SOL_SOCKET, SO_COOKIE, &cookie[0],
+	    &len) != 0 || getsockopt(ffd, SOL_SOCKET, SO_COOKIE, &cookie[1],
+	    &len) != 0 || cookie[0] == cookie[1]))
+		errx(1, "-F %d: the socket of -R %d", ffd, fd);
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(1, "PR_SET_DUMPABLE");
 	/*
@@ -117,5 +146,5 @@ main(int argc, char **argv)
 	 */
 	if (prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
 		err(1, "PR_SET_TIMERSLACK");
-	return (gfx_serve(fd, capset, name));
+	return (gfx_serve(fd, ffd, capset, name));
 }

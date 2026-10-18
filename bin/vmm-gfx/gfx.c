@@ -60,9 +60,21 @@
  * seals it, before the BLOB_CREATE is answered.  The descriptors the
  * blobs hold, here and in vkr, are counted, and kept GFX_FD_SLACK short
  * of the table's limit (gfx.h).
+ *
+ * The frame channel (vmm/vgpu_frame.h, doc/design-vm-frames.md), when
+ * -F gives one: the compositor's EXPORT of a guest's buffer by its
+ * resource id, answered with its dma-buf.  It is polled with the wire,
+ * one message read at a time between the wire's, each run to its end.
+ * The id is the guest's word, through the compositor: one that names no
+ * live blob is answered, never the server's end.  A message that fails
+ * vgf_check, or a hang-up, closes the channel alone; the wire is served
+ * on.  Only a live SHAREABLE blob whose descriptor is a dma-buf is
+ * exported, its pages faulted in first, as MAP's are, so they are
+ * charged to vmm-gfx; no record of an export is kept.
  */
 
 #include "bin/vmm-gfx/gfx.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"		/* VGPU_RESP_*, VGPU_BLOB_FLAG_* */
 
@@ -80,6 +92,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -105,6 +118,15 @@
 #define GFX_VK_DEVICES	8
 /* The seals vkr's memfd gets, as the render server's proxy adds them. */
 #define GFX_SEALS	(F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW)
+/*
+ * anv's driconf option, set in the environment before vkr starts: memory
+ * allocated for one image with COLOR_ATTACHMENT usage (a dedicated
+ * allocation), exported and not WSI's, gets a write fence from each draw
+ * (Mesa's src/intel/vulkan/anv_device.c:1795-1815;
+ * doc/design-vm-frames.md, "Venus's write fences").  Other memory gets
+ * none.  A constant, not a setting.
+ */
+#define GFX_IMPLICIT_SYNC	"anv_external_memory_implicit_sync"
 
 #define VENUS		(g.capset == VGPU_CAPSET_VENUS)
 
@@ -124,6 +146,8 @@ struct gfx_stats {
 	uint64_t	fence_failed;	/* no fence made: signaled at once */
 	uint64_t	maps;		/* MAP_REPLY with a descriptor */
 	uint64_t	imports_failed;	/* Venus: an attach vkr refused */
+	uint64_t	exports;	/* EXPORT_REPLY with a descriptor */
+	uint64_t	exports_refused;	/* EXPORT_REPLY not OK */
 };
 
 struct gfx_ctx {
@@ -147,6 +171,8 @@ struct gfx_blob {
 	uint32_t	ftype;
 	uint32_t	cache;
 	uint32_t	ctx;
+	/* Live: BLOB_CREATE's flags; an EXPORT needs SHAREABLE. */
+	uint32_t	flags;
 	/* Venus, not a memfd: the context slots it is imported into. */
 	uint64_t	imp[VGW_CTX_MAX / 64];
 };
@@ -161,6 +187,7 @@ struct gfx_fence {
 
 static struct {
 	int		 fd;
+	int		 ffd;		/* the frame channel; -1 none */
 	int		 wake[2];
 	int		 ready;		/* HELLO done */
 	uint32_t	 capset;
@@ -248,12 +275,14 @@ signal_fence(uint32_t ctx, uint32_t ring, uint64_t fence)
 	return (send_msg(&f, sizeof(f)));
 }
 
-/* A MAP_REPLY, with fd beside it when the code is OK. */
+/*
+ * One message whole on sock with fd beside it, none when fd is -1; or
+ * -1: the send failed, errno says why (a SEQPACKET send is whole or
+ * fails).
+ */
 static int
-map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
-    int fd)
+send_fd(int sock, void *buf, size_t len, int fd)
 {
-	struct vgw_map_reply	 r;
 	struct msghdr		 mh;
 	struct iovec		 iov;
 	struct cmsghdr		*cp;
@@ -262,6 +291,34 @@ map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
 		uint8_t		b[CMSG_SPACE(sizeof(int))];
 	} cm;
 	ssize_t			 n;
+
+	iov.iov_base = buf;
+	iov.iov_len = len;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (fd != -1) {
+		mh.msg_control = cm.b;
+		mh.msg_controllen = sizeof(cm.b);
+		cp = CMSG_FIRSTHDR(&mh);
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		cp->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+	}
+	do {
+		n = sendmsg(sock, &mh, 0);
+	} while (n == -1 && errno == EINTR);
+	return (n == (ssize_t)len ? 0 : -1);
+}
+
+/* A MAP_REPLY, with fd beside it when the code is OK. */
+static int
+map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
+    int fd)
+{
+	struct vgw_map_reply	 r;
 
 	memset(&r, 0, sizeof(r));
 	r.hdr.type = VGW_MAP_REPLY;
@@ -272,23 +329,28 @@ map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
 		return (send_msg(&r, sizeof(r)));
 	r.cache = cache;
 	r.size = size;
-	iov.iov_base = &r;
-	iov.iov_len = sizeof(r);
-	memset(&mh, 0, sizeof(mh));
-	memset(&cm, 0, sizeof(cm));
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cm.b;
-	mh.msg_controllen = sizeof(cm.b);
-	cp = CMSG_FIRSTHDR(&mh);
-	cp->cmsg_level = SOL_SOCKET;
-	cp->cmsg_type = SCM_RIGHTS;
-	cp->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
-	do {
-		n = sendmsg(g.fd, &mh, 0);
-	} while (n == -1 && errno == EINTR);
-	return (n == (ssize_t)sizeof(r) ? 0 : -1);
+	return (send_fd(g.fd, &r, sizeof(r), fd));
+}
+
+/* An EXPORT_REPLY on the frame channel, fd beside it when OK, else -1. */
+static int
+export_reply(uint64_t seq, uint32_t code, uint32_t res, int fd)
+{
+	struct vgf_export_reply	r;
+
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_EXPORT_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = code;
+	r.res = res;
+	if (send_fd(g.ffd, &r, sizeof(r), code == VGF_OK ? fd : -1) != 0)
+		return (-1);
+	if (code == VGF_OK)
+		g.st.exports++;
+	else
+		g.st.exports_refused++;
+	return (0);
 }
 
 /* The slot of a context named by handle, live or a tombstone; NULL none. */
@@ -687,6 +749,15 @@ hello(const uint8_t *buf)
 		if (venus_fds() != 0)
 			return (-1);
 		/*
+		 * Each instance vkr makes reads its driconf options from
+		 * the environment (Mesa's xmlconfig.c), so this is set
+		 * before vkr starts, and before any thread of its.
+		 */
+		if (setenv(GFX_IMPLICIT_SYNC, "true", 1) != 0) {
+			gfx_log("%s: %s", GFX_IMPLICIT_SYNC, strerror(errno));
+			return (-1);
+		}
+		/*
 		 * As the render server starts it.  Its capset never asks
 		 * for guest VRAM: no flag here sets use_guest_vram.
 		 */
@@ -982,6 +1053,7 @@ blob_create(const uint8_t *buf)
 		g.st.refused++;
 	else {
 		b->size = m.size;
+		b->flags = m.flags;
 		b->fd = fd;
 		b->ftype = ftype;
 		b->cache = info & VIRGL_RENDERER_MAP_CACHE_MASK;
@@ -1141,19 +1213,43 @@ fence(const uint8_t *buf)
 }
 
 /*
+ * The first size bytes of fd mapped and every page of them faulted in,
+ * so each is charged to vmm-gfx's cgroup, never the session's: the first
+ * task to touch a page is charged for it.  A mapping whose pages cannot
+ * be faulted in this way (one of PFNs, as a udmabuf's or a GPU's own
+ * memory is) fails.  0, or -1 errno.
+ */
+static int
+fault_in(int fd, uint64_t size)
+{
+	void	*p;
+	int	 e;
+
+	p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED)
+		return (-1);
+	if (madvise(p, size, MADV_POPULATE_WRITE) != 0) {
+		e = errno;
+		(void)munmap(p, size);
+		errno = e;
+		return (-1);
+	}
+	(void)munmap(p, size);
+	return (0);
+}
+
+/*
  * MAP: the blob's descriptor, a memfd or a dma-buf (on Venus, a copy of
- * the one vkr gave at BLOB_CREATE), and its cache type.
- * Its pages are faulted in here first, so each is charged to vmm-gfx's
- * cgroup, never the session's: the first task to touch a page is charged
- * for it.  A blob of another kind (an opaque handle), one refused, or a
- * size not the one kept is answered with an error and no descriptor.
+ * the one vkr gave at BLOB_CREATE), and its cache type, its pages
+ * faulted in first.  A blob of another kind (an opaque handle), one
+ * refused, one whose pages cannot be faulted in, or a size not the one
+ * kept is answered with an error and no descriptor.
  */
 static int
 map(const uint8_t *buf)
 {
 	struct vgw_map	 m;
 	struct gfx_blob	*b;
-	void		*p;
 	uint32_t	 type = 0, info = 0, code;
 	int		 fd = -1, rv;
 
@@ -1192,25 +1288,66 @@ map(const uint8_t *buf)
 			    -1));
 		}
 	}
-	/*
-	 * A mapping whose pages cannot be faulted in this way (one of PFNs,
-	 * as a udmabuf's or a GPU's own memory is) is refused with them.
-	 */
-	p = mmap(NULL, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (p == MAP_FAILED || madvise(p, b->size, MADV_POPULATE_WRITE) != 0) {
+	if (fault_in(fd, b->size) != 0) {
 		code = errno == ENOMEM ? VGPU_RESP_ERR_OUT_OF_MEMORY :
 		    VGPU_RESP_ERR_UNSPEC;
-		if (p != MAP_FAILED)
-			(void)munmap(p, b->size);
 		(void)close(fd);
 		return (map_reply(m.hdr.seq, code, 0, 0, -1));
 	}
-	(void)munmap(p, b->size);
 	rv = map_reply(m.hdr.seq, VGPU_RESP_OK_NODATA,
 	    info & VIRGL_RENDERER_MAP_CACHE_MASK, b->size, fd);
 	(void)close(fd);
 	if (rv == 0)
 		g.st.maps++;
+	return (rv);
+}
+
+/*
+ * EXPORT, the compositor's: the dma-buf of a live SHAREABLE blob, made as
+ * MAP makes its descriptor, every page of it faulted in over its lseek
+ * size, the size the compositor will see.  An id never named, a
+ * tombstone or a blob gone: UNKNOWN.  Not SHAREABLE, or a descriptor
+ * not a dma-buf (a memfd, as native context's shared page is; a Venus
+ * memfd or opaque descriptor): KIND.  An export or a fault-in that
+ * fails: FAILED.
+ * Only the reply's send can fail this: -1, errno says why.
+ */
+static int
+frame_export(const uint8_t *buf)
+{
+	struct vgf_export	 m;
+	struct gfx_blob		*b;
+	off_t			 size;
+	uint32_t		 type = 0;
+	int			 fd = -1, rv;
+
+	memcpy(&m, buf, sizeof(m));
+	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
+		return (export_reply(m.hdr.seq, VGF_UNKNOWN, m.res, -1));
+	if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE))
+		return (export_reply(m.hdr.seq, VGF_KIND, m.res, -1));
+	if (VENUS) {
+		if (b->ftype != VIRGL_RESOURCE_FD_DMABUF)
+			return (export_reply(m.hdr.seq, VGF_KIND, m.res, -1));
+		if ((fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
+			return (export_reply(m.hdr.seq, VGF_FAILED, m.res,
+			    -1));
+	} else {
+		if (virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
+			return (export_reply(m.hdr.seq, VGF_FAILED, m.res,
+			    -1));
+		if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
+			(void)close(fd);
+			return (export_reply(m.hdr.seq, VGF_KIND, m.res, -1));
+		}
+	}
+	if ((size = lseek(fd, 0, SEEK_END)) <= 0 ||
+	    fault_in(fd, (uint64_t)size) != 0) {
+		(void)close(fd);
+		return (export_reply(m.hdr.seq, VGF_FAILED, m.res, -1));
+	}
+	rv = export_reply(m.hdr.seq, VGF_OK, m.res, fd);
+	(void)close(fd);
 	return (rv);
 }
 
@@ -1253,13 +1390,42 @@ gfx_msg(const uint8_t *buf, size_t n)
 	}
 }
 
+/* The frame channel closed, why said: the wire is served on. */
+static void
+frame_close(const char *why)
+{
+	if (g.ffd == -1)
+		return;
+	gfx_log("the frame channel closed: %s", why);
+	(void)close(g.ffd);
+	g.ffd = -1;
+}
+
 int
-gfx_start(int fd, uint32_t capset, const char *name)
+gfx_frame(const uint8_t *buf, size_t n)
+{
+	if (g.ffd == -1)
+		return (-1);
+	if (vgf_check(buf, n) != VGF_EXPORT) {
+		frame_close("a message not an EXPORT of its length");
+		return (-1);
+	}
+	if (frame_export(buf) != 0) {
+		gfx_log("an EXPORT_REPLY not sent: %s", strerror(errno));
+		frame_close("its reply not sent");
+		return (-1);
+	}
+	return (0);
+}
+
+int
+gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 {
 	struct sigaction	sa;
 	uint32_t		i;
 
 	g.fd = fd;
+	g.ffd = ffd;
 	g.capset = capset;
 	g.wake[0] = g.wake[1] = -1;
 	g.name = name;
@@ -1275,6 +1441,7 @@ gfx_start(int fd, uint32_t capset, const char *name)
 	if (sigaction(SIGPIPE, &sa, NULL) != 0 ||
 	    pipe2(g.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		gfx_log("the wake pipe: %s", strerror(errno));
+		frame_close("the server did not start");
 		return (-1);
 	}
 	return (0);
@@ -1313,6 +1480,10 @@ gfx_stop(void)
 	g.nfds = g.fds_max = 0;
 	g.creates = 0;
 	g.ready = 0;
+	if (g.ffd != -1) {
+		(void)close(g.ffd);
+		g.ffd = -1;
+	}
 	if (g.wake[0] != -1) {
 		(void)close(g.wake[0]);
 		(void)close(g.wake[1]);
@@ -1321,23 +1492,27 @@ gfx_stop(void)
 }
 
 int
-gfx_serve(int fd, uint32_t capset, const char *name)
+gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 {
 	static uint8_t	 buf[VGW_READ_GFX];
-	struct pollfd	 pfd[2];
+	uint8_t		 fbuf[VGF_READ];
+	struct pollfd	 pfd[3];
 	const char	*why = NULL;
 	ssize_t		 n;
 	int		 rv = 1;
 
-	if (gfx_start(fd, capset, name) != 0)
+	if (gfx_start(fd, ffd, capset, name) != 0)
 		return (1);
 	for (;;) {
 		pfd[0].fd = g.fd;
 		pfd[0].events = POLLIN;
 		pfd[1].fd = g.wake[0];
 		pfd[1].events = POLLIN;
-		pfd[0].revents = pfd[1].revents = 0;
-		if (poll(pfd, 2, -1) == -1) {
+		/* None once closed: poll passes over a negative descriptor. */
+		pfd[2].fd = g.ffd;
+		pfd[2].events = POLLIN;
+		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
+		if (poll(pfd, 3, -1) == -1) {
 			if (errno == EINTR)
 				continue;
 			why = "poll";
@@ -1366,16 +1541,30 @@ gfx_serve(int fd, uint32_t capset, const char *name)
 			rv = 0;
 			break;
 		}
+		/* The frame channel: one EXPORT, between the wire's. */
+		if (pfd[2].revents & POLLIN) {
+			do {
+				n = read(g.ffd, fbuf, sizeof(fbuf));
+			} while (n == -1 && errno == EINTR);
+			if (n <= 0)
+				frame_close("the compositor hung up");
+			else
+				(void)gfx_frame(fbuf, (size_t)n);
+		} else if (pfd[2].revents & (POLLHUP | POLLERR))
+			frame_close("the compositor hung up");
 	}
 	gfx_log("ended: %s; %llu messages, %llu refused, %llu dropped, %llu "
 	    "submits dropped, %llu submits failed, %llu fences failed, %llu "
-	    "maps, %llu imports failed", why, (unsigned long long)g.st.msgs,
+	    "maps, %llu imports failed, %llu exports, %llu exports refused",
+	    why, (unsigned long long)g.st.msgs,
 	    (unsigned long long)g.st.refused, (unsigned long long)g.st.dropped,
 	    (unsigned long long)g.st.submit_dropped,
 	    (unsigned long long)g.st.submit_failed,
 	    (unsigned long long)g.st.fence_failed,
 	    (unsigned long long)g.st.maps,
-	    (unsigned long long)g.st.imports_failed);
+	    (unsigned long long)g.st.imports_failed,
+	    (unsigned long long)g.st.exports,
+	    (unsigned long long)g.st.exports_refused);
 	gfx_stop();
 	return (rv);
 }

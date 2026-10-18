@@ -827,7 +827,7 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 # printed: it may be big.  The binary's time is when its checks last
 # passed: the make inside relinks only for its own inputs.
 GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
-	-name Makefile \)) vmm/vgpu_wire.h vmm/virtio_mmio.h \
+	-name Makefile \)) vmm/vgpu_wire.h vmm/vgpu_frame.h vmm/virtio_mmio.h \
 	lib/libsession/seccomp.c lib/libsession/seccomp.h \
 	lib/libsession/net_switch.c lib/libsession/net_switch.h \
 	lib/libsession/session.h lib/libsession/sysfs.c lib/libsession/sysfs.h \
