@@ -1,0 +1,82 @@
+virtio_console: the console's device is kept at power-off and restart
+
+At power-off, halt or a restart the kernel shuts every device down and
+only then prints its last lines: kernel_power_off() says "Power down"
+after device_shutdown().  The virtio core's shutdown breaks and resets
+each virtio device (virtio_dev_shutdown()), the console's with them,
+and hvc throws away what it cannot send, so a guest whose console is
+hvc0 lost those lines, which a UART's console prints.
+
+The driver now has a shutdown of its own: a device that holds a
+console port is left as it is, so its lines print; nothing runs after
+them but the machine's end.  Under a kexec the next kernel must find
+the device reset, so it is shut down as the core would, as is a
+device that holds no console.
+
+The device kept holds the console's other ports too, the bus to the
+host among them, and they stay live through the shutdown with it.
+That is harmless: nothing in the guest runs after them to use them,
+and the host ends the VM at the power-off or the restart, so no
+device state is reused.  The guest kernels have no kexec (guest-std's
+fragment states CONFIG_KEXEC and CONFIG_KEXEC_FILE off, and the build
+holds each .config to it), so the kexec branch is kept only for a
+kernel that has one.  A host that kept the device across a reboot
+would need the reset; this one does not.
+
+Upstream: offered as an RFC only, as it changes what the virtio core
+does to a device at shutdown on purpose.  Not sent yet; nothing here
+depends on its landing.
+
+Check: drivers/char/virtio_console.c 	.shutdown =	virtcons_shutdown,
+
+--- a/drivers/char/virtio_console.c
++++ b/drivers/char/virtio_console.c
+@@ -16,6 +16,7 @@
+ #include <linux/pagemap.h>
+ #include <linux/idr.h>
+ #include <linux/init.h>
++#include <linux/kexec.h>
+ #include <linux/list.h>
+ #include <linux/panic.h>
+ #include <linux/poll.h>
+@@ -2276,6 +2277,32 @@
+ }
+ #endif
+ 
++/*
++ * At power-off, halt or a restart the kernel shuts every device down
++ * and only then prints its last lines ("reboot: Power down"), and the
++ * virtio core's shutdown breaks and resets this device: a console on
++ * hvc threw them away.  A device that holds the console stays as it
++ * is, so they print; no reset is owed it, as nothing runs after them
++ * but the machine's own end.  A kexec is the exception: the next
++ * kernel must find the device reset, so it is shut down as the core
++ * would, as is a device that holds no console.
++ */
++static void virtcons_shutdown(struct virtio_device *vdev)
++{
++	struct ports_device *portdev = vdev->priv;
++	struct port *port;
++	bool cons = false;
++
++	spin_lock_irq(&pdrvdata_lock);
++	list_for_each_entry(port, &pdrvdata.consoles, cons.list)
++		if (port->portdev == portdev)
++			cons = true;
++	spin_unlock_irq(&pdrvdata_lock);
++	if (cons && !kexec_in_progress)
++		return;
++	virtio_device_shutdown(vdev);
++}
++
+ static struct virtio_driver virtio_console = {
+ 	.feature_table = features,
+ 	.feature_table_size = ARRAY_SIZE(features),
+@@ -2283,6 +2310,7 @@
+ 	.id_table =	id_table,
+ 	.probe =	virtcons_probe,
+ 	.remove =	virtcons_remove,
++	.shutdown =	virtcons_shutdown,
+ 	.config_changed = config_intr,
+ #ifdef CONFIG_PM_SLEEP
+ 	.freeze =	virtcons_freeze,

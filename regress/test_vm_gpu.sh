@@ -274,11 +274,12 @@ cp "$CLIENT" "$WORK/rd/init"
 KSUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
 ISUM=$(sha256sum "$WORK/client.cpio" | cut -d' ' -f1)
 
-# boot <log> [vmm-args ...]: the blob and the client under swm-vmm.
+# boot <log> [vmm-args ...]: the blob and the client under swm-vmm, the
+# blob said to be the tree's (-B), so its console is hvc0.
 boot() {
 	_log=$1
 	shift
-	timeout 120 "$WIRE" -P "$@" -k 8 -K "$KSUM" -i 7 -I "$ISUM" -t 60 \
+	timeout 120 "$WIRE" -P "$@" -k 8 -B -K "$KSUM" -i 7 -I "$ISUM" -t 60 \
 	    8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
 	    > "$_log" 2>&1
 	tr -d '\r' < "$_log" > "$_log.t" && mv "$_log.t" "$_log"

@@ -42,7 +42,10 @@
 #   3. The shipped binary: the guest's bus 0 is empty, the kernel names
 #      no function and no PCI error, the VMM says no route rule (its
 #      filter has none: pci_msix, test_pci's filter leg), and the guest
-#      reads its disk and powers off clean.
+#      reads its disk and powers off clean.  Its console is hvc0, the
+#      kernel being the tree's blob (-B), and the kernel's last line
+#      on it is "reboot: Power down", the last the guest says
+#      (kernel/patches/0005: the device is kept at power-off).
 #   4. The same kernel and client under QEMU -M microvm,pcie=on,acpi=on
 #      with -device virtio-rng-pci, modern only, at 01.0: the same
 #      function line and class, two PCI-MSIX vectors, the 1 MiB read; a
@@ -54,7 +57,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=23
+PLAN=24
 
 [ $# -eq 2 ] || { echo "usage: test_vm_pci.sh test-vmm census-vmm" >&2;
     exit 1; }
@@ -106,7 +109,7 @@ dd if=/dev/zero of="$WORK/disk" bs=1M count=1 2> /dev/null
 # and the disk; the guest's console in <name>.out, the VMM's own words
 # in <name>.err, its exit code in <name>.rc.
 boot() {
-	timeout 120 "$2" -k 8 -K "$KSUM" -i 7 -I "$ISUM" -b 6 -c 2 -t 60 \
+	timeout 120 "$2" -k 8 -B -K "$KSUM" -i 7 -I "$ISUM" -b 6 -c 2 -t 60 \
 	    8< "$BLOBFILE" 7< "$WORK/client.cpio" 6<> "$WORK/disk" \
 	    < /dev/null > "$WORK/$1.out" 2> "$WORK/$1.err"
 	echo $? > "$WORK/$1.rc"
@@ -242,6 +245,17 @@ else
 	fail "shipped: no route rule; the disk read, the guest powered off" \
 	    "exit $(cat "$WORK/shipped.rc");
 	    $(grep seccomp "$WORK/shipped.err")"
+fi
+# The guest's last line, on hvc0, the kernel's own: a device reset at
+# shutdown would have lost it (kernel/patches/0005).
+OFF='^vmm [0-9]*| \[ *[0-9.]*\] reboot: Power down$'
+W="shipped: hvc0, and \"reboot: Power down\" is the guest's last line"
+if grep -q '^swm-vmm: cmdline: console=hvc0 ' "$WORK/shipped.err" &&
+    tail -n 1 "$L" | grep -q "$OFF"; then
+	pass "$W"
+else
+	fail "$W" \
+	    "$(grep cmdline "$WORK/shipped.err"); last: $(tail -n 1 "$L")"
 fi
 
 # 4. The same kernel and client on QEMU's device.

@@ -904,7 +904,8 @@ int	session_kind_gpu(int kind);
 /*
  * The bus-mode argv: daemon_path -f <bus>, then for a VM each open
  * file on its descriptor, the kernel and initramfs each with the
- * digest the launcher expects; for a vmm-gfx, -G, -R and -n alone.
+ * digest the launcher expects, the signed blob said to be one (-B);
+ * for a vmm-gfx, -G, -R and -n alone.
  * argv takes SESSION_ARGV_MAX pointers, the numbers among them into buf
  * of SESSION_ARGBUF_MAX bytes; both are the caller's.  Returns 0, or -1
  * when they do not fit.

@@ -3464,6 +3464,16 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argnum(cfg->kernel_fd, buf, len, &off)) ==
 		    NULL)
 			return (-1);
+		/*
+		 * A kernel opened with no kernel_path is the tree's signed
+		 * blob (session_blob_open), resolved and verified from the
+		 * signed index; the VMM gives it hvc0 for its console, and
+		 * a config's own kernel ttyS0.  The descriptor does not say
+		 * which, so we do.  The blob takes no initramfs, so -B never
+		 * shares an argv with -i and -I.
+		 */
+		if (cfg->kernel_path == NULL)
+			argv[ac++] = (char *)"-B";
 		argv[ac++] = (char *)"-K";
 		argv[ac++] = (char *)cfg->kernel_hash;
 	}

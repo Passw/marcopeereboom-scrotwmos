@@ -18,11 +18,12 @@
 #
 # test_vm_panic.sh -- a guest's panic ends the VM while its console is
 # busy (doc/design-vm-pci.md, decision 14; kernel/patches/0004).  The
-# guest-std blob boots with an initramfs of one program,
-# regress/panic_client.c as /init, on 8 vcpus: a child writes to hvc0
-# without pause and PID 1 ends, so the kernel panics with another CPU
-# in the console driver's send.  panic=-1 must end the VM, exit 4, the
-# guest asking to reboot, inside the -t bound, whose expiry is exit 0.
+# guest-std blob boots, said to be the tree's (-B), so its console is
+# hvc0, with an initramfs of one program, regress/panic_client.c as
+# /init, on 8 vcpus: a child writes to hvc0 without pause and PID 1
+# ends, so the kernel panics with another CPU in the console driver's
+# send.  panic=-1 must end the VM, exit 4, the guest asking to reboot,
+# inside the -t bound, whose expiry is exit 0.
 #
 #   1. Five boots, our stdout read as it comes: each exits 4, and each
 #      log has the panic's line.
@@ -75,8 +76,8 @@ ISUM=$(sha256sum "$WORK/client.cpio" | cut -d' ' -f1)
 # <name>.rc.
 boot() {
 	{
-		timeout 60 "$VMM" -k 8 -K "$KSUM" -i 7 -I "$ISUM" -c 8 -t 20 \
-		    8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
+		timeout 60 "$VMM" -k 8 -B -K "$KSUM" -i 7 -I "$ISUM" -c 8 \
+		    -t 20 8< "$BLOBFILE" 7< "$WORK/client.cpio" < /dev/null \
 		    2> "$WORK/$1.err"
 		echo $? > "$WORK/$1.rc"
 	} | { sleep "$2"; tr -d '\r' > "$WORK/$1.out"; }

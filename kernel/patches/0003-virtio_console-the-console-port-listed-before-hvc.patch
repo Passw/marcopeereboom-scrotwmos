@@ -10,6 +10,11 @@ console port came up.  The port is now listed first, and taken out
 again if hvc_alloc() fails.  Until hvc_alloc() returns, the listed
 port has no hvc; put_chars() and get_chars() need none.
 
+Upstream: a plain bug fix for any guest whose console is hvc0, to go to
+virtualization@lists.linux.dev and the virtio_console maintainers.  Not
+sent yet.  Once a pinned kernel carries it, this patch no longer
+applies, the build fails on it, and it is dropped from the series.
+
 Check: drivers/char/virtio_console.c In the list before hvc_alloc(): it registers the console, and
 
 --- a/drivers/char/virtio_console.c

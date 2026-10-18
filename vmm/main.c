@@ -20,10 +20,11 @@
  * Verifies the signed index chain BEFORE any byte of the blob is
  * mapped; an unverified blob never boots.  -k, below, is the one
  * exception: a kernel file trusted as the host is.  The guest's console,
- * hvc0 on the virtio console's second port, goes to stdout, as does its
- * UART.  -t bounds the guest's wall time (the smoke image powers
- * off itself; a wedged guest must not wedge the harness); TERM and
- * INT end it the same clean way.  -f <fd> is the bus, the launcher's
+ * hvc0 on the virtio console's second port for the tree's blob and the
+ * UART for any other kernel (-B, below), goes to stdout.  -t bounds
+ * the guest's wall time (the smoke image powers off itself; a wedged
+ * guest must not wedge the harness); TERM and INT end it the same
+ * clean way.  -f <fd> is the bus, the launcher's
  * end of a socketpair, the same convention every session daemon is
  * launched with: it is wired to the virtio console's first port, and
  * the peer's hang-up ends the guest.
@@ -63,6 +64,14 @@
  * record of what booted.  Either way the guest finds its devices
  * through the ACPI tables we write.
  *
+ * -B says the kernel on -k is the tree's signed blob, resolved and
+ * verified from the signed index by the launcher that opened it
+ * (session_blob_open), not a config's own kernel: a fact the launcher
+ * knows and the descriptor does not carry.  The console follows the
+ * kernel's provenance and nothing else: hvc0 for the tree's blob,
+ * whether we resolved it or the launcher did, ttyS0 for any other
+ * kernel (build_cmdline).
+ *
  * -G gives the guest a GPU device on the path the monitor named: none
  * (2D, flushed into the pixel window), nctx or venus (3D, sent to
  * vmm-gfx).  -R is the 3D paths' socket to vmm-gfx, a SOCK_SEQPACKET,
@@ -83,7 +92,7 @@
  * the device end a running guest with 9 and 10.
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
- *                [-k fd [-K sha256] [-i fd [-I sha256]]]
+ *                [-k fd [-B] [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [-C fd -V fd -A addr[,addr...]]
@@ -475,7 +484,7 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const char *peers, const struct guest_user *user, const char *ipcfg,
-    int trunk, uint32_t dns, const uint32_t *ntp, int nntp)
+    int trunk, uint32_t dns, const uint32_t *ntp, int nntp, int hvc)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
@@ -585,14 +594,19 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 			errx(VMM_EXIT_FAILURE, "ntp cmdline too long");
 	}
 	/*
-	 * Every guest's console is hvc0, the virtio console's second
-	 * port (virtio_console.c): sixteen bytes a notify exit, where the
-	 * UART's console takes two port exits a byte.  Lines printed
-	 * before its driver probes are printed once it is up; a panic
-	 * before then prints nothing, and panic=-1 still ends the VM, even
-	 * with another vcpu inside the driver's send (kernel/patches/0004;
-	 * the patch says why).  The UART stays, with no
-	 * console on it.
+	 * The tree's signed blob (hvc) has its console on hvc0, the
+	 * virtio console's second port (virtio_console.c): sixteen bytes
+	 * a notify exit, where the UART's console takes two port exits a
+	 * byte.  Lines printed before its driver probes are printed once
+	 * it is up; a panic before then prints nothing, and panic=-1
+	 * still ends the VM, even with another vcpu inside the driver's
+	 * send (kernel/patches/0004; doc/design-vm-pci.md, decision 14).
+	 * Any other kernel, a config's own, keeps ttyS0: its driver may
+	 * be a module, with no console until our agent inserts it, and
+	 * lack kernel/patches/0003, so the lines before would be lost; on
+	 * the UART it boots as it always has.  The choice is the kernel's
+	 * provenance alone, never a file's name or the options that
+	 * carried it.  The UART and the device stay either way.
 	 *
 	 * The trunk's guest is told its role, and only -T tells it (the
 	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
@@ -603,8 +617,8 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * guest pick tsc.
 	 */
 	n = snprintf(buf, len,
-	    "console=hvc0 panic=-1 reboot=acpi%s%s%s%s%s%s%s",
-	    fbarg, usrarg, sharearg, iparg, trunk ?
+	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s",
+	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock " NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
 	    "", dnsarg, ntparg);
 	if (n < 0 || n >= (int)len)
@@ -630,6 +644,7 @@ main(int argc, char **argv)
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kvm = -1, ncpu = 1;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
+	int			 signed_blob = 0; /* -B: -k is the tree's */
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
@@ -688,7 +703,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "A:b:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:")) !=
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:")) !=
 	    -1) {
 		switch (ch) {
 		case 'A':
@@ -721,6 +736,9 @@ main(int argc, char **argv)
 			    *np != '\0')
 				errx(VMM_EXIT_FAILURE, "-P %s: not 1 to %d "
 				    "time servers", optarg, NET_NTP_MAX);
+			break;
+		case 'B':
+			signed_blob = 1;
 			break;
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -802,7 +820,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
-			    " [-F flavor] [-k fd [-K sha256]"
+			    " [-F flavor] [-k fd [-B] [-K sha256]"
 			    " [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
@@ -815,6 +833,10 @@ main(int argc, char **argv)
 	if (kernel >= 0 && (dopt != NULL || flavor != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-k takes no -d or -F: the file is the kernel");
+	/* Without -k we resolve the blob ourselves: nothing to say. */
+	if (signed_blob && kernel < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-B needs -k: it says what the -k file is");
 	if (initrd >= 0 && kernel < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-i needs -k: the blob carries its own initramfs");
@@ -1039,7 +1061,8 @@ main(int argc, char **argv)
 	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath, gfx, efd) != 0))
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
-	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
+	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp,
+	    !as_is || signed_blob);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = ACPI_DEV_CONSOLE;	/* hvc0; port 0 is the bus, if any */

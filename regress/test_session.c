@@ -2339,6 +2339,8 @@ test_bus_argv(void)
 	cfg.bus_fd = 5;
 	cfg.kind = SESSION_KIND_VM;
 	cfg.session_uid = 500042;
+	/* A config's own kernel: the initramfs rides on it. */
+	cfg.kernel_path = "/boot/vmlinuz";
 	cfg.kernel_fd = 7;
 	cfg.initrd_fd = 8;
 	cfg.disk_fd = 9;
@@ -2361,6 +2363,29 @@ test_bus_argv(void)
 	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
 	    "bus fds: the bus and the three files, in that order");
+
+	/*
+	 * The tree's signed blob, opened with no kernel_path
+	 * (session_blob_open), takes no initramfs and is said to be the
+	 * blob: -B before its digest, so the VMM gives it hvc0.  A config's
+	 * kernel, above, is not.
+	 */
+	cfg.kernel_path = NULL;
+	cfg.initrd_fd = 0;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[3], "-k") == 0 && strcmp(argv[4], "7") == 0 &&
+	    strcmp(argv[5], "-B") == 0 && strcmp(argv[6], "-K") == 0 &&
+	    argv[7] == cfg.kernel_hash && strcmp(argv[8], "-b") == 0,
+	    "bus argv: the signed blob: -k K -B -K hex, no -i");
+	for (i = 0; argv[i] != NULL; i++)
+		if (i != 5 && strcmp(argv[i], "-B") == 0)
+			break;
+	ASSERT(argv[i] == NULL, "bus argv: -B once, the blob's");
+	cfg.kernel_path = "/boot/vmlinuz";
+	cfg.initrd_fd = 8;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[5], "-K") == 0,
+	    "bus argv: a config's own kernel is given no -B");
 
 	/* A sharing vm gets -s <dirfd> -g <gid> before -u, and keeps the fd. */
 	cfg.share = 1;

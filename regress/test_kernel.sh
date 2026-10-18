@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and seventy-four over swm-vmm; the qemu boot leg (hello plus
+# verifier) and eighty over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) and the PCI reference boots (two) need qemu;
 # the qemu wire leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((83 + (1 - VMM_OK) * 3))
+PLAN=$((89 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -266,7 +266,7 @@ fi
 if [ "$VMM_OK" -eq 1 ]; then
 	echo "  note: wire asserts run over swm-vmm on this box; qemu leg not applicable"
 elif [ ! -x "$WIRETEST" ]; then
-	skip_note "vm_wire_test not built (make check-kernel builds it)" 3
+	skip_note "vm_wire_test not built (make check-kernel builds it)" 4
 elif [ -z "$QEMU" ]; then
 	skip_note "wire over qemu: no qemu" 3
 else
@@ -321,7 +321,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 69
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 75
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -339,6 +339,20 @@ else
 	else
 		tail -n 4 "$WORK/vmm.out" "$WORK/vmm.err" | sed 's/^/    /'
 		fail "swm-vmm boot failed, or the guest could not power off"
+	fi
+
+	# The console follows the kernel's provenance: the blob we resolved
+	# from the signed index is the tree's, so hvc0.  Its first line is
+	# the kernel's first, "Linux version", replayed once the console
+	# port is up (kernel/patches/0003): no line before it was lost.
+	if grep -q '^swm-vmm: cmdline: console=hvc0 ' "$WORK/vmm.err" && \
+	    head -n 1 "$WORK/vmm.out" | tr -d '\r' | \
+	    grep -q '^vmm [0-9][0-9]*| \[ *0\.000000\] Linux version '; then
+		pass "swm-vmm boot: the signed blob's console is hvc0, its first line the kernel's \"Linux version\""
+	else
+		grep 'cmdline' "$WORK/vmm.err" | sed 's/^/    /'
+		head -n 2 "$WORK/vmm.out" | sed 's/^/    /'
+		fail "swm-vmm boot: the signed blob is not on hvc0, or its first lines were lost"
 	fi
 
 	# The guest's own memory types: KVM zeroes the MTRRs, which Linux
@@ -656,6 +670,16 @@ else
 		tail -2 "$WORK/vmm-kd.log" | sed 's/^/    /'
 		fail "swm-vmm refused -k with -d for the wrong reason"
 	fi
+	# -B says what the -k file is; with no -k there is nothing to say.
+	if timeout 30 "$VMM" -d "$OUT" -B -t 1 < /dev/null \
+	    > "$WORK/vmm-B.log" 2>&1; then
+		fail "swm-vmm accepted -B without -k"
+	elif grep -q -- '-B needs -k' "$WORK/vmm-B.log"; then
+		pass "swm-vmm refuses -B without -k"
+	else
+		tail -2 "$WORK/vmm-B.log" | sed 's/^/    /'
+		fail "swm-vmm refused -B without -k for the wrong reason"
+	fi
 	if timeout 30 "$VMM" -d "$OUT" -i 99 -t 1 < /dev/null \
 	    > "$WORK/vmm-i.log" 2>&1; then
 		fail "swm-vmm accepted -i without -k"
@@ -778,6 +802,18 @@ else
 	else
 		tail -n 4 "$WORK/vmm-kblob.out" "$WORK/vmm-kblob.err" | sed 's/^/    /'
 		fail "swm-vmm -k did not boot the tampered blob from its descriptor, or misrecorded it"
+	fi
+	# Nothing said it is the tree's blob, so it is not taken for one:
+	# the same bytes, on -k with no -B, get ttyS0 (vmm/main.c).  The
+	# console is chosen by provenance, never by -k or the file.
+	if grep -q '^swm-vmm: cmdline: console=ttyS0 ' "$WORK/vmm-kblob.err" && \
+	    tr -d '\r' < "$WORK/vmm-kblob.out" | \
+	    grep -q 'printk: legacy console \[ttyS0\] enabled'; then
+		pass "swm-vmm -k with no -B: a kernel not said to be the blob boots on ttyS0"
+	else
+		grep -h 'cmdline\|console \[' "$WORK/vmm-kblob.err" "$WORK/vmm-kblob.out" | \
+		    sed 's/^/    /'
+		fail "swm-vmm -k with no -B: the console is not ttyS0"
 	fi
 	# "The size of RAM": an initrd as large as the guest's RAM leaves no
 	# room above the kernel and is refused by its size before a byte is
@@ -1009,18 +1045,20 @@ else
 		_tools=0
 	fi
 	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || [ "$_tools" -ne 1 ]; then
-		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 8
+		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 10
 	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$HOSTK" "$ROOT/build/agent/scrotwmd" \
 	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
 		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
 		fail "mkguestrd could not build the host kernel's initramfs"
 		fail "host kernel: the record: not reached"
+		fail "host kernel: the console: not reached"
 		fail "host kernel: the agent boots: not reached"
 		fail "host kernel: the modules load: not reached"
 		fail "host kernel: the disk counts: not reached"
 		fail "host kernel: the wire: not reached"
 		fail "host kernel: the launcher's record of the kernel: not reached"
 		fail "host kernel: the launcher's record of the initramfs: not reached"
+		fail "host kernel: the launcher's console: not reached"
 	else
 		# What the builder resolved, from its own word; the agent's
 		# count must match it, and the kernel's own lines must show
@@ -1068,6 +1106,18 @@ else
 			grep -E 'guest-std|swm-vmm|panic|DSDT|command line' \
 			    "$WORK/vmm-host1.txt" | tail -8 | sed 's/^/    /'
 			fail "host kernel: the agent never said hello, or the tables were not read"
+		fi
+		# A config's own kernel: nothing says it is the tree's, so its
+		# console is ttyS0, as it always was, and /init has its console
+		# before it runs.
+		if grep -q '^swm-vmm: cmdline: console=ttyS0 ' "$WORK/vmm-host1.err" && \
+		    grep 'Kernel command line:' "$WORK/vmm-host1.txt" | \
+		    grep -q 'console=ttyS0 '; then
+			pass "host kernel: a config's own kernel boots on ttyS0"
+		else
+			grep -h 'cmdline\|command line' "$WORK/vmm-host1.err" \
+			    "$WORK/vmm-host1.txt" | sed 's/^/    /'
+			fail "host kernel: the console is not ttyS0"
 		fi
 		# mkguestrd was given only the kernel file; the archive it
 		# built must name the running kernel, and the agent under it
@@ -1140,6 +1190,16 @@ else
 				grep 'session wire' "$WORK/wire-host.err" | sed 's/^/    /'
 				fail "host kernel: the launcher's record of the initramfs is wrong or missing"
 			fi
+			# The launcher opened a config's kernel_path, not the
+			# blob, and says nothing more: ttyS0.
+			if grep -q 'swm-vmm: cmdline: console=ttyS0 ' \
+			    "$WORK/wire-host.txt" "$WORK/wire-host.err"; then
+				pass "host kernel: the launcher gives a config's kernel no -B: ttyS0"
+			else
+				grep -h 'cmdline' "$WORK/wire-host.txt" \
+				    "$WORK/wire-host.err" | sed 's/^/    /'
+				fail "host kernel: through the launcher, the console is not ttyS0"
+			fi
 		fi
 	fi
 
@@ -1175,7 +1235,7 @@ else
 	fi
 
 	if [ ! -x "$WIRETEST" ]; then
-		skip_note "vm_wire_test not built (make check-kernel builds it)" 8
+		skip_note "vm_wire_test not built (make check-kernel builds it)" 9
 	else
 		# The filter on every thread of a VMM that has a bus.  The
 		# console's io thread exists before the install, so a filter
@@ -1236,6 +1296,14 @@ else
 		else
 			grep -E 'DSDT|command line' "$WORK/vmm-wire.log" | sed 's/^/    /'
 			fail "the guest never saw our DSDT, or a device token is back"
+		fi
+		# The launcher opened the signed blob (session_blob_open) and
+		# said so (-B): hvc0.
+		if grep -q 'swm-vmm: cmdline: console=hvc0 ' "$WORK/vmm-wire.log"; then
+			pass "swm-vmm session: the launcher says the blob is the tree's: hvc0"
+		else
+			grep 'cmdline' "$WORK/vmm-wire.log" | sed 's/^/    /'
+			fail "swm-vmm session: the launcher's blob is not on hvc0"
 		fi
 		_wuid=$(tr -d '\r' < "$WORK/vmm-wire.log" | sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' | head -1)
 		tr -d '\r' < "$WORK/vmm-wire.log" > "$WORK/vmm-wire.txt"
