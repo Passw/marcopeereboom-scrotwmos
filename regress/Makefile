@@ -1153,6 +1153,14 @@ vmm-pcitest:
 	cd ../vmm && $(MAKE) BUILDDIR=$(PCITEST) VMM_PCI_TEST=1
 	cd ../vmm && $(MAKE) BUILDDIR=$(PCICENSUS) VMM_PCI_TEST=1 VMM_CENSUS=1
 
+# The measure's test build (doc/design-vm-frames.md): swm-wl with
+# GPU_SHARED_ON 1 (lib/libsession/gpu.h), in a tree of its own, so
+# $(BUILDDIR)/bin/swm-wl/swm-wl stays the dev one.  Its make is the judge
+# of what is stale, so it always runs.
+SHAREDTEST = $(abspath $(B))/sharedtest
+swm-wl-sharedtest:
+	cd .. && $(MAKE) BUILDDIR=$(SHAREDTEST) GPU_SHARED_TEST=1 swm-wl
+
 # The fake vmm-gfx as a host process (test_vm_gpu.sh, -G nctx): the VMM's
 # -R peer, its capset queued, every message read and answered.
 $(B)/vgfx_fake: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h | $(B)
@@ -2139,7 +2147,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
-    vmm-pcitest
+    vmm-pcitest swm-wl-sharedtest
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -2177,6 +2185,14 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo "=== Running a template's own end ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
+	@echo ""
+	@echo "=== Running a VM's frames as dma-bufs ==="
+	@# vmm-gfx where the monitor finds it in a checkout (privsep.c,
+	@# monitor_gfx_find): the musl one, when built.
+	@[ ! -x $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx ] || install -D -m 0755 \
+	    $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx $(BUILDDIR)/vmm-gfx/vmm-gfx
+	@ROOTFS=$(ROOTFS) sh test_vm_dmabuf.sh $(SHAREDTEST)/bin/swm-wl/swm-wl \
+	    $(B)/ppm_region
 	@echo ""
 
 # swmtool install, end to end against a loop-mounted image.  Needs root,
@@ -2435,7 +2451,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-tsan vmm-brk vmm-pcitest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-tsan vmm-brk vmm-pcitest swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

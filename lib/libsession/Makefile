@@ -40,6 +40,14 @@ ifeq ($(HOST_ROOTFS),1)
 CFLAGS += -DSWM_HOST_ROOTFS
 endif
 
+# The measure's test build (gpu.h GPU_SHARED_ON): GPU_SHARED_TEST=1 gives
+# VMs the shared paths, in a BUILDDIR of its own (regress's
+# swm-wl-sharedtest; the top Makefile refuses build/), so the shipped and
+# the dev build never have them.
+ifeq ($(GPU_SHARED_TEST),1)
+CFLAGS += -DSWM_GPU_SHARED_TEST
+endif
+
 # The clock's least floor (net_time.h): the build's own time, so a box
 # whose RTC died boots no further back than its build -- within a STEP's
 # year.  SOURCE_DATE_EPOCH first, as a reproducible build sets it, else
@@ -117,6 +125,14 @@ $(EPOCH_STAMP): epoch-stamp | $(B)
 	    printf '%s\n' '$(NET_TIME_EPOCH)' > $@
 epoch-stamp:
 $(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): $(EPOCH_STAMP)
+
+# GPU_SHARED_TEST too, as vmm/Makefile's VMM_PCI_TEST: a stamp whose name
+# says it, so a flip remakes what reads GPU_SHARED_ON.
+SHARED_STAMP = $(B)/.gpu-shared.$(if $(filter 1,$(GPU_SHARED_TEST)),on,off)
+$(SHARED_STAMP): | $(B)
+	rm -f $(B)/.gpu-shared.on $(B)/.gpu-shared.off
+	touch $@
+$(B)/privsep.o: $(SHARED_STAMP)
 
 $(B):
 	mkdir -p $@

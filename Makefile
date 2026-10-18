@@ -1,4 +1,14 @@
 BUILDDIR := $(CURDIR)/build
+# The measure's test build (lib/libsession/gpu.h GPU_SHARED_ON) never
+# lands in build/: the dev swm-wl keeps the shared paths off.  The
+# BUILDDIR compared is resolved, so build/, ./build or a link to it is
+# build/ too.
+BUILDDIR_REAL = $(or $(realpath $(1)),$(abspath $(1)))
+ifeq ($(GPU_SHARED_TEST)$(call BUILDDIR_REAL,$(BUILDDIR)),\
+    1$(call BUILDDIR_REAL,$(CURDIR)/build))
+$(error GPU_SHARED_TEST=1 builds into a BUILDDIR of its own only: \
+    make -C regress swm-wl-sharedtest)
+endif
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 

@@ -392,9 +392,15 @@ void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
  * blame), which sets it to 1.  A constant in the code, not a setting.
  * Even at 1 a box gives them only while the run-time gate holds and no
  * trip has turned them off (gpu_shared; doc/design-gpu-blame.md,
- * "Turning the shared paths on").
+ * "Turning the shared paths on").  The measure's test build (make
+ * GPU_SHARED_TEST=1, the frame measure's "between step 16 and step
+ * 17") sets it to 1, in a tree of its own; that build never ships.
  */
+#ifdef SWM_GPU_SHARED_TEST
+#define GPU_SHARED_ON		1
+#else
 #define GPU_SHARED_ON		0
+#endif
 
 /*
  * The kernel release hang blame's forms are read for: the tree's pin,
