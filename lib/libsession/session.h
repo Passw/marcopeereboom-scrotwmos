@@ -308,16 +308,18 @@ int	session_store_stamp(int dirfd);
 #define SESSION_VCPUS_MAX		64
 #define SESSION_VCPUS_DEFAULT_MAX	8
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	38
+#define SESSION_ARGV_MAX	44
 #define SESSION_ARGBUF_MAX	224
 /*
  * Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
  * the trunk's uplink, /dev/kvm, a 3D path's socket to vmm-gfx and its
- * end pipe, a vmm-gfx's frame channel end (-F), and a VMM's own binary
- * (child_exec).  -F is kept for SESSION_KIND_GFX alone, which has no VM
- * files, share or network; the bound is a VM's, ten and its binary.
+ * end pipe, a whole GPU's container and group, a vmm-gfx's frame
+ * channel end (-F), and a VMM's own binary (child_exec).  -F is kept for
+ * SESSION_KIND_GFX alone, which has no VM files, share or network; the
+ * container and group for a plain VM alone, the uplink for the trunk
+ * alone.  The bound is a plain VM's, eleven and its binary.
  */
-#define SESSION_KEEP_MAX	11
+#define SESSION_KEEP_MAX	12
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
@@ -462,6 +464,16 @@ struct session_config {
 	 * which the CREATE answer carries after the bus.  0 none.
 	 */
 	int			 gfx_frame;
+	/*
+	 * A whole GPU (doc/design-vm-vfio.md): the VFIO container and the
+	 * GPU's group, opened by root, and the card's functions,
+	 * "0000:bb:dd.f[,...]" (-C, -V, -A), all or none, a plain VM's
+	 * alone.  0 and NULL none.  No config file, command line or bus
+	 * message sets them: the monitor, after the gate.
+	 */
+	int			 vfio_container;
+	int			 vfio_group;
+	const char		*vfio_fns;
 	/*
 	 * A vmm-gfx's root: the display GPU's render node, its path and its
 	 * minor, bound at /dev/dri/renderD<minor>; the sysfs its subset is

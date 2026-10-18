@@ -60,6 +60,11 @@
  * reached the vcpu thread alone would leave the thread that reads
  * the peer outside it.
  *
+ * A VM with a whole GPU (-V, vfio.c) has closed the VFIO container and
+ * group before the filter: no request on any descriptor it holds maps,
+ * unmaps or hot-resets.  Its madvise is held to MADV_DONTNEED
+ * (vfio_rules), so its pinned RAM is never removed under the device.
+ *
  * The list is from a census: a build with -DSWM_VMM_CENSUS (make vmm
  * VMM_CENSUS=1) installs the filter with SECCOMP_RET_LOG as its deny
  * action, every suite runs under it, and the kernel's audit log
@@ -180,8 +185,11 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_rt_sigprocmask),
 	SECCOMP_ALLOW(SYS_restart_syscall),
 	SECCOMP_ALLOW(SYS_clock_gettime),	/* where the vDSO falls back */
-	/* Leaving: the thread's stack, the descriptors, the process. */
-	SECCOMP_ALLOW(SYS_madvise),
+	/*
+	 * Leaving: the thread's stack, the descriptors, the process.  The
+	 * stack's madvise is a tail's: any advice (balloon_rules), or
+	 * MADV_DONTNEED alone (vfio_rules).
+	 */
 	SECCOMP_ALLOW(SYS_munmap),
 	SECCOMP_ALLOW(SYS_close),
 	SECCOMP_ALLOW(SYS_exit),
@@ -296,17 +304,44 @@ static const struct seccomp_rule msix_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_GSI_ROUTING),
 };
 
+/*
+ * A VM with no GPU passed through: madvise with any advice.  The
+ * balloon (virtio_balloon.c) gives reported pages back with
+ * MADV_REMOVE, and a thread's exit drops its stack with MADV_DONTNEED.
+ */
+static const struct seccomp_rule balloon_rules[] = {
+	SECCOMP_ALLOW(SYS_madvise),
+};
+
+/*
+ * A VM with a GPU passed through (-V, vfio.c; doc/design-vm-vfio.md,
+ * "DMA mapping and pinning"): it has no balloon, and its guest RAM is
+ * pinned for the device's DMA.  MADV_REMOVE would take a page out of
+ * guest RAM while it stays pinned in the IOMMU: the guest's next touch
+ * gets a new page, and the device writes where the guest no longer
+ * reads.  So madvise is held to MADV_DONTNEED, a thread's exit's,
+ * which on the shared memfd drops the VMM's page tables and never the
+ * page.
+ */
+static const struct seccomp_rule vfio_rules[] = {
+	SECCOMP_ALLOW_ARG(SYS_madvise, 2, MADV_DONTNEED),
+};
+
 #define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
 #define NSHARE_RULES	(int)(sizeof(share_rules) / sizeof(share_rules[0]))
 #define NTRUNK_RULES	(int)(sizeof(trunk_rules) / sizeof(trunk_rules[0]))
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
 #define NMSIX_RULES	(int)(sizeof(msix_rules) / sizeof(msix_rules[0]))
+#define NBALLOON_RULES	(int)(sizeof(balloon_rules) / sizeof(balloon_rules[0]))
+#define NVFIO_RULES	(int)(sizeof(vfio_rules) / sizeof(vfio_rules[0]))
 
 _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
     sizeof(share_rules) / sizeof(share_rules[0]) +
     sizeof(trunk_rules) / sizeof(trunk_rules[0]) +
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
-    sizeof(msix_rules) / sizeof(msix_rules[0]) <= SECCOMP_MAX_RULES,
+    sizeof(msix_rules) / sizeof(msix_rules[0]) +
+    sizeof(balloon_rules) / sizeof(balloon_rules[0]) +
+    sizeof(vfio_rules) / sizeof(vfio_rules[0]) <= SECCOMP_MAX_RULES,
     "the VMM's rules exceed SECCOMP_MAX_RULES");
 
 /*
@@ -317,10 +352,11 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk, int gfx, int msix)
+vmm_seccomp_install(int trunk, int gfx, int msix, int vfio)
 {
 	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
-				    NGFX_RULES + NMSIX_RULES];
+				    NGFX_RULES + NMSIX_RULES + NBALLOON_RULES +
+				    NVFIO_RULES];
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES;
 
@@ -354,6 +390,13 @@ vmm_seccomp_install(int trunk, int gfx, int msix)
 		warnx("seccomp: KVM_SET_GSI_ROUTING allowed, for MSI-X");
 		memcpy(rules + n, msix_rules, sizeof(msix_rules));
 		n += NMSIX_RULES;
+	}
+	if (vfio) {
+		memcpy(rules + n, vfio_rules, sizeof(vfio_rules));
+		n += NVFIO_RULES;
+	} else {
+		memcpy(rules + n, balloon_rules, sizeof(balloon_rules));
+		n += NBALLOON_RULES;
 	}
 	if (seccomp_install_rules(rules, n, deny) != 0) {
 		warn("seccomp filter");

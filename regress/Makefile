@@ -72,7 +72,7 @@ VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B
 ifeq ($(shell uname -m),x86_64)
 KVM_TESTS = $(B)/test_vmm_halt
 # The bzImage loader: the x86_64 backend, but no KVM, so `check` runs it.
-X86_TESTS = $(B)/test_vmm_load
+X86_TESTS = $(B)/test_vmm_load $(B)/test_vfio
 endif
 
 # Namespace tests require CAP_SYS_ADMIN to run; `check` builds them but
@@ -575,6 +575,15 @@ VRNG_SRCS = test_vrng.c ../vmm/virtio_rng.c ../vmm/virtio_pci.c ../vmm/pci.c
 $(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
     ../vmm/pci.h ../vmm/vmm.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VRNG_SRCS) $(RO)/virtqueue.o
+
+# A whole GPU's setup (vfio.c) on a fake VFIO and a fake KVM (test_vfio.c's
+# ioctl), with kvm.c's run for the signals' exit codes and the VMM's filter
+# for its madvise rule.
+VFIO_SRCS = test_vfio.c ../vmm/vfio.c ../vmm/kvm.c ../vmm/seccomp_vmm.c \
+    ../lib/libsession/seccomp.c
+$(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h \
+    ../lib/libsession/seccomp.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VFIO_SRCS)
 
 $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
@@ -1190,6 +1199,7 @@ SUITES = test_tally \
 	test_virtio_fs \
 	test_acpi \
 	test_pci \
+	test_vmm_args \
 	test_vrng \
 	test_vmm_serial \
 	test_sha256 \
@@ -1376,6 +1386,15 @@ $(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_kernel_patches: test_kernel_patches.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running kernel patch test (each patch, its checked line) ==="
 	@sh test_kernel_patches.sh $(BUILDDIR)
+	@echo ""
+	@touch $@
+
+# swm-vmm's options for a whole GPU (-C, -V, -A): the shipped VMM made
+# first, its make the judge of what is stale; no KVM needed.
+$(OK)/test_vmm_args: test_vmm_args.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running swm-vmm's whole-GPU options (-C, -V, -A) ==="
+	@cd ../vmm && $(MAKE) -s BUILDDIR=$(BUILDDIR)
+	@sh test_vmm_args.sh $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 	@touch $@
 

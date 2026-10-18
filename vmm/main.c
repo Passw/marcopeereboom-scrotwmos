@@ -70,10 +70,22 @@
  * too, is the end pipe's write end, closed when the device ends, so the
  * monitor learns it; none takes neither (virtio_gpu.c).
  *
+ * -C, -V and -A give the guest a whole GPU (doc/design-vm-vfio.md,
+ * vfio.c): -C the VFIO container and -V the GPU's group, each opened by
+ * root, read-write, and -A the card's functions, 0000:bb:dd.f, a list of
+ * 1 to 8 on one slot.  They go together, on a plain VM alone: no 3D GPU
+ * path (a VM with a whole GPU has no host-visible region), no trunk and
+ * no uplink.  Such a VM has no balloon: its RAM is pinned for the
+ * device.  A -C or -V that is no VFIO file ends it with 1, as any bad
+ * argument does; a GPU the VMM cannot set up ends it with a code of its
+ * own, 5 to 8 (vmm_exit.h); a device error and the host's request for
+ * the device end a running guest with 9 and 10.
+ *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
+ *                [-C fd -V fd -A addr[,addr...]]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
@@ -596,7 +608,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[9];	/* fbkiMRE, then sn or TL */
+	struct fdopt		 fds[11];	/* fbkiMRE, sn or TL, CV */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -615,6 +627,10 @@ main(int argc, char **argv)
 	int			 efd = -1;	/* -E: the end pipe */
 	int			 g3d;		/* -G names a 3D path */
 	int			 g;		/* -R, a 3D path served */
+	int			 vfc = -1;	/* -C: the VFIO container */
+	int			 vfg = -1;	/* -V: the GPU's group */
+	const char		*vfa = NULL;	/* -A: its functions */
+	const char		*why;
 	struct in_addr		 dns = { 0 };
 	uint32_t		 ntp[NET_NTP_MAX];
 	int			 nntp = 0;
@@ -662,8 +678,21 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:")) != -1) {
+	    "A:b:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:")) !=
+	    -1) {
 		switch (ch) {
+		case 'A':
+			if ((why = vfio_addrs(optarg)) != NULL)
+				errx(VMM_EXIT_FAILURE, "-A %s: %s", optarg,
+				    why);
+			vfa = optarg;
+			break;
+		case 'C':
+			vfc = parse_num(optarg, 0, "C");
+			break;
+		case 'V':
+			vfg = parse_num(optarg, 0, "V");
+			break;
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
 			    dns.s_addr == 0)
@@ -767,7 +796,7 @@ main(int argc, char **argv)
 			    " [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
-			    " [-u name:uid:gid]"
+			    " [-u name:uid:gid] [-C fd -V fd -A addr[,addr...]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]]]");
 		}
@@ -818,6 +847,23 @@ main(int argc, char **argv)
 	if (nntp > 0 && upl < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-P needs -L: the time servers are reached out the uplink");
+	/*
+	 * A whole GPU: the container, the group and the functions together,
+	 * on a plain VM -- no host-visible region (no 3D path), and not the
+	 * net VM (doc/design-vm-vfio.md, "The descriptors").
+	 */
+	if ((vfc >= 0 || vfg >= 0 || vfa != NULL) &&
+	    (vfc < 0 || vfg < 0 || vfa == NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-C, -V and -A go together: a container, a group, its "
+		    "functions");
+	if (vfg >= 0 && g3d)
+		errx(VMM_EXIT_FAILURE,
+		    "-V takes no 3D GPU path: a VM with a whole GPU has no "
+		    "host-visible region");
+	if (vfg >= 0 && (ctl >= 0 || upl >= 0))
+		errx(VMM_EXIT_FAILURE,
+		    "-V takes no -T or -L: the net VM has no GPU");
 	if (ctl >= 0)
 		stdio_no_socket();
 	if (ctl >= 0 && bus >= 0)
@@ -846,6 +892,11 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], upl, "L", -1);
 	if (gfx >= 0)
 		fd_option(&fds[nfd++], gfx, "R", O_RDWR);
+	/* What each is, vfio_start asks of it: the VMM has no /dev. */
+	if (vfc >= 0)
+		fd_option(&fds[nfd++], vfc, "C", O_RDWR);
+	if (vfg >= 0)
+		fd_option(&fds[nfd++], vfg, "V", O_RDWR);
 	/* The end pipe's write end: nothing but a pipe, the VMM's to close. */
 	if (efd >= 0) {
 		fd_option(&fds[nfd], efd, "E", O_WRONLY);
@@ -901,12 +952,22 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "share setup failed");
 
 	/*
-	 * The balloon is always on: free page reporting needs no fd and no
-	 * config, and lets a cooperative guest hand back RAM it is not
-	 * using.  It costs nothing until the guest reports a page.
+	 * The balloon is on unless a GPU is passed through: free page
+	 * reporting needs no fd and no config, and lets a cooperative guest
+	 * hand back RAM it is not using.  It costs nothing until the guest
+	 * reports a page.  A VM with a GPU passed through has none: its RAM
+	 * is pinned for the device's DMA, and a page given back under the
+	 * pin would stay the device's while the guest's next touch got a new
+	 * one.
 	 */
-	if (vbal_start(&vm) != 0)
+	if (vfg < 0 && vbal_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "balloon setup failed");
+	/*
+	 * The GPU, set up whole before the tables that will name it and
+	 * before the guest exists; the group and the container closed.
+	 */
+	if (vfg >= 0 && (rv = vfio_start(&vm, vfc, vfg)) != 0)
+		exit(rv);
 #ifdef SWM_VMM_PCI_TEST
 	/*
 	 * The test build's one function on the PCI bus, the entropy device
@@ -976,7 +1037,8 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_DISK;
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
-	devs |= ACPI_DEV_BALLOON;	/* always present */
+	if (vfg < 0)
+		devs |= ACPI_DEV_BALLOON;	/* unless -V */
 	devs |= ACPI_DEV_PCI;		/* bus 0, empty with no function */
 	if (net >= 0 || ctl >= 0)
 		devs |= ACPI_DEV_NET;
@@ -1039,7 +1101,7 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	if (g >= 0)
 		sockets_take_none(bus, net);
-	if (vmm_seccomp_install(ctl >= 0, g, pci_msix()) != 0)
+	if (vmm_seccomp_install(ctl >= 0, g, pci_msix(), vfg >= 0) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();
@@ -1049,6 +1111,7 @@ main(int argc, char **argv)
 	vgpu_stop();
 	vnet_stop();
 	pci_stop();
+	vfio_stop();
 	/*
 	 * The device threads are joined: the verdict is complete.  A
 	 * hostile one outranks a failure of ours too.

@@ -29,5 +29,19 @@
 #define VMM_EXIT_HOSTILE	2
 #define VMM_EXIT_CRASH		3	/* triple fault or emulation error */
 #define VMM_EXIT_REBOOT		4	/* the FADT's reset register written */
+/*
+ * A passed-through GPU (-V, vfio.c): one code a cause, so the monitor
+ * branches on the number and never on the line (doc/design-vm-vfio.md,
+ * "The exit codes").  6, 7 and 8 are the gate's checks 3, 5 and 8
+ * refused at attach; 5 is any other setup failure of the GPU's.  9 and
+ * 10 end a guest that ran: a device error, and the host asking for the
+ * device back.  A -C or -V that is no VFIO file is a bad argument, 1.
+ */
+#define VMM_EXIT_GPU		5	/* the GPU's setup failed */
+#define VMM_EXIT_GPU_IR		6	/* no interrupt remapping */
+#define VMM_EXIT_GPU_RESET	7	/* no reset worked */
+#define VMM_EXIT_GPU_ATS	8	/* ATS on after the attach */
+#define VMM_EXIT_GPU_ERROR	9	/* the error eventfd fired */
+#define VMM_EXIT_GPU_TAKEN	10	/* the request eventfd fired */
 
 #endif

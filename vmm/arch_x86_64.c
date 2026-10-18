@@ -211,7 +211,10 @@ arch_vm_init(struct vm *vm)
 	 * The irqchip brings the local APIC, the IOAPIC and the 8259s.
 	 * No PIT: under a hardware-reduced FADT a kernel keeps time on
 	 * the local APIC and never programs one, and an i8254 nobody
-	 * drives is emulation in ring 0 for no one.
+	 * drives is emulation in ring 0 for no one.  This full irqchip is
+	 * the one a whole GPU's INTx needs, its resample irqfd
+	 * (arch/x86/kvm/irq.c, kvm_arch_irqfd_allowed): a split one would
+	 * have to come with -V refused.
 	 */
 	if (ioctl(vm->vm_fd, KVM_CREATE_IRQCHIP, 0) != 0) {
 		warn("KVM_CREATE_IRQCHIP");

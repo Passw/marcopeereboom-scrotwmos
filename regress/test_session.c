@@ -28,6 +28,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_trunk.h"
 #include "lib/libsession/privsep.h"
 #include "regress/fail_on.h"
 #include "lib/libsession/session_uid.h"
@@ -2330,7 +2331,7 @@ test_bus_argv(void)
 	struct session_config	cfg;
 	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
 	char			small[4];
-	int			keep[SESSION_KEEP_MAX];
+	int			keep[SESSION_KEEP_MAX], i;
 
 	tests_run++;
 	default_config(&cfg);
@@ -2483,23 +2484,35 @@ test_bus_argv(void)
 	cfg.net_ntp_n = 0;
 
 	/*
-	 * Every kept descriptor at once is the most the keep set holds, but
-	 * one: child_exec adds a VMM's own binary.
+	 * Every descriptor the trunk keeps at once: ten, and never a whole
+	 * GPU's, which a plain VM alone is given.
 	 */
 	cfg.share = 1;
 	cfg.share_fd = 11;
 	cfg.kvm_fd = 12;
 	cfg.gfx_fd = 13;
 	cfg.gfx_end = 14;
-	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 1,
-	    "bus fds: the bus, three files, /dev/kvm, a socket to vmm-gfx "
-	    "and an end pipe, a share, a NIC and an uplink fill the set but "
-	    "the binary's place");
+	cfg.vfio_container = 16;
+	cfg.vfio_group = 17;
+	cfg.vfio_fns = "0000:01:00.0";
+	ASSERT(session_bus_fds(&cfg, keep) == 10 && keep[9] == 15,
+	    "bus fds: the trunk's bus, three files, /dev/kvm, a socket to "
+	    "vmm-gfx and an end pipe, a share, a NIC and an uplink; no "
+	    "container or group");
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "bus argv: the trunk's");
+	for (i = 0; argv[i] != NULL; i++)
+		ASSERT(strcmp(argv[i], "-C") != 0 &&
+		    strcmp(argv[i], "-V") != 0 &&
+		    strcmp(argv[i], "-A") != 0,
+		    "bus argv: the trunk is given no -C, -V or -A");
 	cfg.share = 0;
 	cfg.share_fd = 0;
 	cfg.kvm_fd = 0;
 	cfg.gfx_fd = 0;
 	cfg.gfx_end = 0;
+	cfg.vfio_container = cfg.vfio_group = 0;
+	cfg.vfio_fns = NULL;
 
 	/* An uplink is the trunk's alone: a switch vm is given none. */
 	cfg.net = SESSION_NET_SWITCH;
@@ -2535,9 +2548,50 @@ test_bus_argv(void)
 	cfg.vm_ram = 1ULL << 30;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[17], "-R") == 0 && strcmp(argv[19], "-E") == 0 &&
-	    strcmp(argv[35], "-c") == 0 && argv[37] == NULL &&
-	    SESSION_ARGV_MAX == 38,
-	    "bus argv: every argument of a VM at once fills the argv");
+	    strcmp(argv[35], "-c") == 0 && argv[37] == NULL,
+	    "bus argv: every argument of a VM but a whole GPU's");
+	/*
+	 * A whole GPU's container, group and functions after the GPU
+	 * device's: every argument a VM can have at once fills the argv to
+	 * its NULL, and every descriptor the keep set, but the binary's
+	 * place (child_exec adds it).  The validator refuses a 3D path
+	 * beside them; the argv has their room all the same.
+	 */
+	cfg.vfio_container = 16;
+	cfg.vfio_group = 17;
+	cfg.vfio_fns = "0000:01:00.0,0000:01:00.1";
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[19], "-E") == 0 && strcmp(argv[21], "-C") == 0 &&
+	    strcmp(argv[22], "16") == 0 && strcmp(argv[23], "-V") == 0 &&
+	    strcmp(argv[24], "17") == 0 && strcmp(argv[25], "-A") == 0 &&
+	    argv[26] == cfg.vfio_fns && strcmp(argv[27], "-s") == 0 &&
+	    strcmp(argv[41], "-c") == 0 && argv[43] == NULL &&
+	    SESSION_ARGV_MAX == 44,
+	    "bus argv: -C -V -A after -G's, and every argument of a VM at "
+	    "once fills the argv");
+	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 1 &&
+	    keep[7] == 16 && keep[8] == 17,
+	    "bus fds: the bus, three files, /dev/kvm, a socket to vmm-gfx "
+	    "and an end pipe, a container and a group, a share and a NIC "
+	    "fill the set but the binary's place");
+	/* Every number at its longest still fits the buffer. */
+	{
+		struct session_config	sv = cfg;
+
+		cfg.bus_fd = cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd =
+		    cfg.kvm_fd = cfg.gfx_fd = cfg.gfx_end = cfg.share_fd =
+		    cfg.net_fd = cfg.vfio_container = cfg.vfio_group = INT_MAX;
+		cfg.share_gid = UINT32_MAX;
+		cfg.vm_ram = ~0ULL;
+		cfg.name = "abcdefghijklmnopqrstuvwxyz012345";
+		cfg.session_uid = UINT32_MAX;
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+		    strcmp(argv[24], "2147483647") == 0,
+		    "bus argv: a plain VM's longest text fits its buffer");
+		cfg = sv;
+	}
+	cfg.vfio_container = cfg.vfio_group = 0;
+	cfg.vfio_fns = NULL;
 	cfg.share = 0;
 	cfg.net = SESSION_NET_TRUNK;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
@@ -7025,6 +7079,151 @@ test_gfx_config(void)
 	PASS();
 }
 
+/* 1 when the validator refuses b for a whole GPU's fields. */
+static int
+vfio_refused(const struct session_config *b)
+{
+	char	err[256];
+
+	return (session_config_validate(b, err, sizeof(err)) == -1 &&
+	    strstr(err, "whole GPU") != NULL);
+}
+
+/*
+ * A whole GPU's fields (doc/design-vm-vfio.md): a plain VM takes
+ * the container, the group and the functions, all three, each
+ * descriptor above stdio and the two not one; one alone, or any on a
+ * container, a vmm-gfx, a daemon, the trunk, a VM with an uplink or on
+ * a 3D path, is refused, by this rule and not another.  Without them a
+ * VM's argv has no -C, -V or -A and keeps neither; the monitor's copies
+ * are closed with the VM's files.
+ */
+static void
+test_vfio_config(void)
+{
+	struct session_config	 vm, b, g;
+	struct mon_gfx_gpu	 gpu = { "/x/vmm-gfx", "/dev/dri/renderD128",
+				    128, "/sys" };
+	char			*argv[SESSION_ARGV_MAX];
+	char			 buf[SESSION_ARGBUF_MAX], err[256];
+	int			 keep[SESSION_KEEP_MAX], i, n, p[2], ok;
+
+	TEST(vfio_config);
+	default_config(&vm);
+	vm.name = "vm1";
+	vm.rootfs = "/";
+	vm.kind = SESSION_KIND_VM;
+	vm.bus_fd = 5;
+	ASSERT(session_config_validate(&vm, err, sizeof(err)) == 0, err);
+	ASSERT(session_bus_argv(&vm, argv, buf, sizeof(buf)) == 0 &&
+	    session_bus_fds(&vm, keep) == 1, "vfio config: a VM's argv");
+	for (i = 0; argv[i] != NULL; i++)
+		ASSERT(strcmp(argv[i], "-C") != 0 &&
+		    strcmp(argv[i], "-V") != 0 &&
+		    strcmp(argv[i], "-A") != 0,
+		    "vfio config: no whole GPU, no -C, -V or -A");
+
+	vm.vfio_container = 9;
+	vm.vfio_group = 10;
+	vm.vfio_fns = "0000:01:00.0,0000:01:00.1";
+	ASSERT(session_config_validate(&vm, err, sizeof(err)) == 0, err);
+	ASSERT(session_bus_argv(&vm, argv, buf, sizeof(buf)) == 0,
+	    "vfio config: the argv");
+	for (i = 0, ok = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-C") == 0 && argv[i + 1] != NULL &&
+		    strcmp(argv[i + 1], "9") == 0 && argv[i + 2] != NULL &&
+		    strcmp(argv[i + 2], "-V") == 0 &&
+		    strcmp(argv[i + 3], "10") == 0 &&
+		    strcmp(argv[i + 4], "-A") == 0 &&
+		    argv[i + 5] == vm.vfio_fns)
+			ok = 1;
+	n = session_bus_fds(&vm, keep);
+	ASSERT(ok && n == 3 && keep[0] == 5 && keep[1] == 9 && keep[2] == 10,
+	    "vfio config: a plain VM's -C 9 -V 10 -A <functions>, both "
+	    "descriptors kept");
+
+	b = vm;
+	b.vfio_fns = NULL;
+	ok = vfio_refused(&b);
+	b = vm;
+	b.vfio_fns = "";
+	ok = ok && vfio_refused(&b);
+	b = vm;
+	b.vfio_group = 0;
+	ok = ok && vfio_refused(&b);
+	b = vm;
+	b.vfio_container = 0;
+	ok = ok && vfio_refused(&b);
+	ASSERT(ok, "vfio config: one of the three alone is refused");
+	b = vm;
+	b.vfio_group = 2;
+	ok = vfio_refused(&b);
+	b = vm;
+	b.vfio_container = 1;
+	ok = ok && vfio_refused(&b);
+	b = vm;
+	b.vfio_group = b.vfio_container;
+	ok = ok && vfio_refused(&b);
+	ASSERT(ok, "vfio config: a descriptor of stdio, or the two one, is "
+	    "refused");
+	b = vm;
+	b.kind = SESSION_KIND_CONTAINER;
+	ok = vfio_refused(&b);
+	b = vm;
+	b.kind = SESSION_KIND_DAEMON;
+	ok = ok && vfio_refused(&b);
+	ok = ok && net_trunk_config(&b, "/x/swm-vmm", err, sizeof(err)) == 0 &&
+	    session_config_validate(&b, err, sizeof(err)) == 0;
+	b.vfio_container = 9;
+	b.vfio_group = 10;
+	b.vfio_fns = "0000:01:00.0";
+	ok = ok && vfio_refused(&b);
+	b = vm;
+	b.net_uplink = 11;
+	ok = ok && vfio_refused(&b);
+	b = vm;
+	b.vm_gpu = "nctx";
+	b.gfx_fd = 11;
+	ok = ok && vfio_refused(&b);
+	ASSERT(ok, "vfio config: a container's, a daemon's, the trunk's, a "
+	    "VM's with an uplink or a 3D path: refused");
+	/* The path by its name alone: swm-vmm refuses -V with -G nctx. */
+	b = vm;
+	b.vm_gpu = "nctx";
+	ok = vfio_refused(&b);
+	b = vm;
+	b.vm_gpu = "venus";
+	ok = ok && vfio_refused(&b);
+	b = vm;
+	b.vm_gpu = "none";
+	ok = ok && session_config_validate(&b, err, sizeof(err)) == 0;
+	ASSERT(ok, "vfio config: -G nctx or venus without its socket: "
+	    "refused; -G none taken");
+	b = vm;
+	b.vfio_container = b.vfio_group = 0;
+	b.vfio_fns = NULL;
+	b.vm_gpu = "venus";
+	ASSERT(mon_gfx_config(&g, &b, 3, &gpu, 7, 0, err, sizeof(err)) == 0,
+	    err);
+	g.vfio_container = 9;
+	g.vfio_group = 10;
+	g.vfio_fns = "0000:01:00.0";
+	ASSERT(vfio_refused(&g), "vfio config: a vmm-gfx's: refused");
+
+	/* The monitor's copies go with the VM's files after the launch. */
+	ASSERT(pipe(p) == 0, "pipe");
+	b = vm;
+	b.vfio_container = p[0];
+	b.vfio_group = p[1];
+	session_vm_files_close(&b);
+	ASSERT(b.vfio_container == 0 && b.vfio_group == 0 &&
+	    fcntl(p[0], F_GETFD) == -1 && errno == EBADF &&
+	    fcntl(p[1], F_GETFD) == -1 && errno == EBADF,
+	    "vfio config: session_vm_files_close closes the container and "
+	    "group");
+	PASS();
+}
+
 /*
  * A vmm-gfx whose cgroup setup fails: its unwind removes the group it
  * made, under scrotwm-gfx, and never the sessions' group of the same
@@ -7566,18 +7765,43 @@ out:
  * only proc, /proc only itself, no host file by name, the share's ".."
  * stays at the share's root, nothing open but what its options name --
  * and its namespaces, which must not be ours.  Each fails on a launcher
- * that leaves the VMM in the host's mount namespace.
+ * that leaves the VMM in the host's mount namespace.  Its memory lock
+ * limit the launcher's own, and with a whole GPU its RAM.
  */
+/*
+ * A probe's report on the bus, until "end" or ten seconds, a newline
+ * first so every line follows one: 1 when it ended.
+ */
+static int
+jail_report(int bus, char *buf, size_t len)
+{
+	struct pollfd	pfd;
+	size_t		off = 1;
+	ssize_t		n;
+
+	buf[0] = '\n';
+	buf[1] = '\0';
+	pfd.fd = bus;
+	pfd.events = POLLIN;
+	while (strstr(buf, "\nend\n") == NULL && off < len - 1 &&
+	    poll(&pfd, 1, 10000) == 1 &&
+	    (n = read(bus, buf + off, len - 1 - off)) > 0) {
+		off += (size_t)n;
+		buf[off] = '\0';
+	}
+	return (strstr(buf, "\nend\n") != NULL);
+}
+
 static void
 test_vm_jail(void)
 {
 	struct session_config	 cfg;
+	struct rlimit		 rl;
 	char			 helper[PATH_MAX], pub[64], sdir[64], buf[4096];
 	char			 line[256], errbuf[256], mine[128], key[64];
 	const char		*why = NULL;
 	char			*p, *nl;
-	struct pollfd		 pfd;
-	size_t			 off = 0;
+	unsigned long long	 mlc = 0, mlm = 0;
 	ssize_t			 n;
 	pid_t			 pid = -1;
 	int			 bus = -1, status, oks = 0, bads = 0, nss = 0;
@@ -7651,17 +7875,8 @@ test_vm_jail(void)
 		goto out;
 	}
 
-	/* Its report on the bus, until "end" or ten seconds. */
 	bus = cfg.bus_fd;
-	pfd.fd = bus;
-	pfd.events = POLLIN;
-	while (!end && off < sizeof(buf) - 1 && poll(&pfd, 1, 10000) == 1 &&
-	    (n = read(bus, buf + off, sizeof(buf) - 1 - off)) > 0) {
-		off += (size_t)n;
-		buf[off] = '\0';
-		end = strstr(buf, "\nend\n") != NULL;
-	}
-	buf[off] = '\0';
+	end = jail_report(bus, buf, sizeof(buf));
 	for (p = buf; (nl = strchr(p, '\n')) != NULL; p = nl + 1) {
 		*nl = '\0';
 		if (strncmp(p, "ok ", 3) == 0)
@@ -7679,7 +7894,8 @@ test_vm_jail(void)
 			else
 				printf("\n    probe: %s namespace is ours",
 				    key);
-		}
+		} else
+			(void)sscanf(p, "memlock %llu %llu", &mlc, &mlm);
 	}
 	if (!end)
 		why = "the probe ran in its jail and reported";
@@ -7687,6 +7903,49 @@ test_vm_jail(void)
 		why = "the jail holds from inside";
 	else if (nss != 4)
 		why = "mnt, ipc, uts and cgroup namespaces its own";
+	else if (getrlimit(RLIMIT_MEMLOCK, &rl) != 0 ||
+	    mlc != (unsigned long long)rl.rlim_cur ||
+	    mlm != (unsigned long long)rl.rlim_max)
+		why = "no whole GPU: RLIMIT_MEMLOCK the launcher's own";
+
+	/*
+	 * A whole GPU (doc/design-vm-vfio.md): RLIMIT_MEMLOCK its RAM, soft
+	 * and hard, set while root, before the identity change -- the
+	 * probe's uid could not raise its hard limit -- and the container
+	 * and group kept, nothing else.  Stand-ins for both: the probe
+	 * asks nothing of them.
+	 */
+	if (why == NULL) {
+		(void)close(bus);
+		bus = -1;
+		(void)waitpid(pid, &status, 0);
+		pid = -1;
+		(void)session_cleanup("vmjail");
+		cfg.vm_ram = 1ULL << 30;
+		cfg.vfio_container = open("/dev/null", O_RDWR | O_CLOEXEC);
+		cfg.vfio_group = open("/dev/null", O_RDWR | O_CLOEXEC);
+		cfg.vfio_fns = "0000:01:00.0";
+		mlc = mlm = 0;
+		if (cfg.vfio_container < 3 || cfg.vfio_group < 3 ||
+		    (pid = session_launch(&cfg)) <= 0)
+			why = "launch the probe as a VM with a whole GPU";
+		else if (!jail_report(bus = cfg.bus_fd, buf, sizeof(buf)) ||
+		    strstr(buf, "\nbad ") != NULL ||
+		    strstr(buf, "\nok -C and -V held\n") == NULL ||
+		    (p = strstr(buf, "\nmemlock ")) == NULL ||
+		    sscanf(p, "\nmemlock %llu %llu", &mlc, &mlm) != 2)
+			why = "a whole GPU: the jail holds from inside";
+		else if (mlc != 1ULL << 30 || mlm != 1ULL << 30)
+			why = "a whole GPU: RLIMIT_MEMLOCK its RAM, soft and "
+			    "hard";
+		if (cfg.vfio_container > 0)
+			(void)close(cfg.vfio_container);
+		if (cfg.vfio_group > 0)
+			(void)close(cfg.vfio_group);
+		cfg.vfio_container = cfg.vfio_group = 0;
+		cfg.vfio_fns = NULL;
+		cfg.vm_ram = 0;
+	}
 
 	/* A VM in the host's netns: the launcher refuses it, by its code. */
 	if (why == NULL) {
@@ -8634,6 +8893,7 @@ main(int argc, char *argv[])
 	test_bus_argv();
 	test_vm_gpu_path();
 	test_gfx_config();
+	test_vfio_config();
 	test_gfx_cgroup_unwind();
 	test_gfx_subset();
 	test_flip_helpers();

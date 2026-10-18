@@ -102,6 +102,29 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 }
 
 /*
+ * A device's io thread, made before the seccomp filter with the stop
+ * signals and the kick blocked: they are main's and the vcpus', and an
+ * io thread that took one would swallow it.  Returns pthread_create's
+ * answer.
+ */
+static inline int
+vm_io_thread(pthread_t *t, void *(*fn)(void *), void *arg)
+{
+	sigset_t	set, old;
+	int		rv;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGALRM);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGUSR1);
+	(void)pthread_sigmask(SIG_BLOCK, &set, &old);
+	rv = pthread_create(t, NULL, fn, arg);
+	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+	return (rv);
+}
+
+/*
  * A device model ends the guest from any thread: why, then a kick
  * that makes KVM_RUN return.  Numbered by severity: vm_halt keeps
  * the worst reason recorded, never the last, so a guest that asks to
@@ -111,10 +134,12 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 #define VMM_HALT_PEER		1	/* a peer hung up: bus, trunk control */
 #define VMM_HALT_GUEST		2	/* the guest powered off */
 #define VMM_HALT_REBOOT		3	/* the guest asked to reboot */
-#define VMM_HALT_BROKEN		4	/* a host peer broke protocol */
-#define VMM_HALT_FAILURE	5	/* the VMM itself failed: KVM_RUN */
-#define VMM_HALT_CRASH		6	/* a vcpu triple-faulted, or worse */
-#define VMM_HALT_HOSTILE	7	/* the guest lied to a device */
+#define VMM_HALT_GPU_TAKEN	4	/* the host asked for its GPU back */
+#define VMM_HALT_BROKEN		5	/* a host peer broke protocol */
+#define VMM_HALT_FAILURE	6	/* the VMM itself failed: KVM_RUN */
+#define VMM_HALT_CRASH		7	/* a vcpu triple-faulted, or worse */
+#define VMM_HALT_GPU_ERROR	8	/* its passed-through GPU's error */
+#define VMM_HALT_HOSTILE	9	/* the guest lied to a device */
 extern int vmm_halt;
 
 /*
@@ -434,9 +459,11 @@ int	arch_handle_exit(struct vcpu *v);
  * and before the guest runs; trunk adds the switch's calls (-T), and gfx,
  * -R's number on a 3D path the device serves (vgpu_region), the map's,
  * else -1; msix, a PCI function has MSI-X (pci_msix), the route
- * table's.  -1 with the reason said.
+ * table's; vfio, a GPU is passed through (-V): madvise held to
+ * MADV_DONTNEED, else any advice, the balloon's.  -1 with the reason
+ * said.
  */
-int	vmm_seccomp_install(int trunk, int gfx, int msix);
+int	vmm_seccomp_install(int trunk, int gfx, int msix, int vfio);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
@@ -513,6 +540,21 @@ int	vbal_start(struct vm *vm);
 void	vbal_stop(void);
 int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
+
+/*
+ * vfio.c — a whole GPU passed through (doc/design-vm-vfio.md): the
+ * card's functions, -A, at most VFIO_FN_MAX, on one slot, each in
+ * 0000:bb:dd.f form.  vfio_addrs takes -A's list: NULL, or why it is
+ * refused.  vfio_start, after vm_create and before the kernel's load,
+ * takes the container (-C) and the group (-V) the launcher opened, and
+ * closes both before it returns, whatever it returns: 0, or the
+ * VMM_EXIT_* code the VMM ends with, its line said.  vfio_stop, at exit:
+ * the error and request thread joined, the device descriptors closed.
+ */
+#define VFIO_FN_MAX	8
+const char	*vfio_addrs(const char *list);
+int	vfio_start(struct vm *vm, int container, int group);
+void	vfio_stop(void);
 
 /*
  * virtio_rng.c — the entropy device on virtio-pci at 00:01.0, the PCI

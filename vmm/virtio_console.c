@@ -891,7 +891,6 @@ vcon_check_fd(int fd)
 int
 vcon_start(struct vm *vm, int fd)
 {
-	sigset_t	set, old;
 	int		rv, flags;
 
 	if (vcon_check_fd(fd) != 0)
@@ -917,15 +916,7 @@ vcon_start(struct vm *vm, int fd)
 	}
 	vc.client_fd = fd;
 
-	sigemptyset(&set);
-	sigaddset(&set, SIGALRM);
-	sigaddset(&set, SIGTERM);
-	sigaddset(&set, SIGINT);
-	sigaddset(&set, SIGUSR1);
-	(void)pthread_sigmask(SIG_BLOCK, &set, &old);
-	rv = pthread_create(&vc.thread, NULL, io_thread, vm);
-	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
-	if (rv != 0) {
+	if ((rv = vm_io_thread(&vc.thread, io_thread, vm)) != 0) {
 		warnx("pthread_create: %s", strerror(rv));
 		vc.client_fd = -1;
 		close_fd(&vc.wake[0]);

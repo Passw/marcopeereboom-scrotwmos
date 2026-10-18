@@ -1,0 +1,838 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * vfio — a whole GPU given to the VM through VFIO (doc/design-vm-vfio.md).
+ *
+ * The launcher hands the VMM the VFIO container (-C) and the GPU's group
+ * (-V), both opened by root, and the PCI addresses of the card's
+ * functions (-A), as it hands the net VM its uplink; the VMM opens no
+ * VFIO file by name.  vm_create made the full in-kernel irqchip, which
+ * INTx's resample irqfd needs (arch_vm_init), or the VMM ended there.
+ * vfio_start then, before the guest exists and in this order: the group
+ * attached to the container and the type1 IOMMU set, with nothing
+ * mapped, so any DMA the card sends faults; the IOMMU's allowed ranges
+ * and the memory lock limit held against guest RAM; KVM's VFIO device
+ * told the group; each function opened, its regions and interrupt
+ * indexes read; the card reset; each config space read after the
+ * reset; ATS refused when the attach turned it on; and only then guest
+ * RAM mapped for DMA, which pins it.  Then the error and request
+ * eventfds and the thread that waits on them, and last the group and
+ * the container closed: the device descriptors keep the group, the
+ * group keeps the container and its map, and from here the VMM can
+ * map, unmap and hot-reset nothing.
+ *
+ * One map, never changed: IOVA 0 to the end of guest RAM, the guest's
+ * own addresses, so its driver programs the device with the addresses
+ * it knows.  Nothing else is mapped: not the pixel window, not a BAR.
+ * Pinning is the map (vfio_iommu_type1.c, vfio_pin_pages_remote): every
+ * page of guest RAM is resident from the start, counted against
+ * RLIMIT_MEMLOCK, which the launcher set to guest RAM as root.
+ *
+ * The reset is one the VMM names: VFIO_DEVICE_RESET of each function
+ * when every function says VFIO can reset it, else VFIO's hot reset
+ * with every function, after the kernel's probe says one is possible
+ * and reaches only -A's functions.  The line names the call, never a
+ * method: with "flr bus" in reset_method a failed FLR becomes a bus
+ * reset the VMM cannot see.
+ *
+ * Every failure is one line, the function and the step, and a fixed
+ * exit code (vmm_exit.h); the monitor branches on the code alone.
+ */
+
+#include "vmm/vmm.h"
+
+#include <linux/pci_regs.h>
+#include <linux/vfio.h>
+
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+
+#include <err.h>
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+/* 0000:bb:dd.f, as the kernel names a PCI device (dev_name). */
+#define VFIO_ADDR_LEN	sizeof("0000:00:00.0")
+#define VFIO_CFG_MAX	4096		/* a function's config space */
+#define VFIO_ECAP_START	0x100		/* the extended capabilities' */
+/* The most devices a hot reset's probe may list: -A's and a margin. */
+#define VFIO_HOT_MAX	32
+/* The most VFIO_IOMMU_GET_INFO's answer may be, its capabilities too. */
+#define VFIO_INFO_MAX	65536
+/* The thread's descriptors: two a function, and its stop. */
+#define VFIO_POLL_MAX	(2 * VFIO_FN_MAX + 1)
+/*
+ * The regions the VMM serves: the six BARs, the ROM and config space.
+ * Not the VGA region, which VFIO has only with VFIO_PCI_VGA, pinned off
+ * (kernel/host.fragment.x86_64), and refuses with EINVAL without it
+ * (vfio_pci_ioctl_get_region_info).
+ */
+#define VFIO_FN_REGIONS	(VFIO_PCI_CONFIG_REGION_INDEX + 1)
+
+/* A function: where it sits, its descriptor, what VFIO says of it. */
+struct vfio_fn {
+	char			 addr[VFIO_ADDR_LEN];
+	uint16_t		 seg;
+	uint8_t			 bus;
+	uint8_t			 devfn;
+	int			 fd;
+	struct vfio_device_info	 info;
+	struct vfio_region_info	 region[VFIO_FN_REGIONS];
+	struct vfio_irq_info	 irq[VFIO_PCI_NUM_IRQS];
+	uint8_t			 cfg[VFIO_CFG_MAX];
+	size_t			 cfg_len;
+	int			 err_efd;	/* -1: not PCIe, none */
+	int			 req_efd;
+};
+
+static struct {
+	struct vm	*vm;
+	struct vfio_fn	 fn[VFIO_FN_MAX];
+	int		 nfn;
+	int		 kvm_dev;	/* KVM's VFIO device, kept */
+	int		 stop_efd;	/* the thread's stop */
+	pthread_t	 thread;
+	int		 running;
+} vf = { .kvm_dev = -1, .stop_efd = -1 };
+
+static void
+close_fd(int *fd)
+{
+	if (*fd >= 0)
+		(void)close(*fd);
+	*fd = -1;
+}
+
+static long long
+ms_since(const struct timespec *t0)
+{
+	struct timespec	t1;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+	return ((long long)(t1.tv_sec - t0->tv_sec) * 1000 +
+	    (t1.tv_nsec - t0->tv_nsec) / 1000000);
+}
+
+/* Little-endian, as config space is, whatever the host. */
+static uint32_t
+cfg32(const struct vfio_fn *f, size_t off)
+{
+	return ((uint32_t)f->cfg[off] | (uint32_t)f->cfg[off + 1] << 8 |
+	    (uint32_t)f->cfg[off + 2] << 16 | (uint32_t)f->cfg[off + 3] << 24);
+}
+
+static uint16_t
+cfg16(const struct vfio_fn *f, size_t off)
+{
+	return ((uint16_t)(f->cfg[off] | f->cfg[off + 1] << 8));
+}
+
+/*
+ * One address, exactly 0000:bb:dd.f in lower-case hex, the device 0 to
+ * 31 and the function 0 to 7: the kernel matches the name it is given
+ * against its own (drivers/vfio/group.c,
+ * vfio_group_ioctl_get_device_fd), so no other spelling of a function
+ * is one.
+ */
+static int
+addr_parse(const char *s, size_t n, struct vfio_fn *f)
+{
+	unsigned	seg, bus, dev, fn;
+	size_t		i;
+
+	if (n != VFIO_ADDR_LEN - 1)
+		return (-1);
+	for (i = 0; i < n; i++) {
+		if (i == 4 || i == 7) {
+			if (s[i] != ':')
+				return (-1);
+		} else if (i == 10) {
+			if (s[i] != '.')
+				return (-1);
+		} else if (strchr("0123456789abcdef", s[i]) == NULL)
+			return (-1);
+	}
+	memcpy(f->addr, s, n);
+	f->addr[n] = '\0';
+	if (sscanf(f->addr, "%4x:%2x:%2x.%1x", &seg, &bus, &dev, &fn) != 4 ||
+	    dev > 31 || fn > 7)
+		return (-1);
+	f->seg = (uint16_t)seg;
+	f->bus = (uint8_t)bus;
+	f->devfn = (uint8_t)(dev << 3 | fn);
+	return (0);
+}
+
+const char *
+vfio_addrs(const char *list)
+{
+	static char	 many[32];
+	const char	*p = list;
+	size_t		 n;
+	int		 i, j;
+
+	vf.nfn = 0;
+	for (;;) {
+		n = strcspn(p, ",");
+		if (vf.nfn == VFIO_FN_MAX) {
+			(void)snprintf(many, sizeof(many),
+			    "more than %d functions", VFIO_FN_MAX);
+			return (many);
+		}
+		if (addr_parse(p, n, &vf.fn[vf.nfn]) != 0)
+			return ("not 0000:bb:dd.f, lower-case hex, a list");
+		vf.nfn++;
+		if (p[n] == '\0')
+			break;
+		p += n + 1;
+	}
+	for (i = 1; i < vf.nfn; i++) {
+		if (vf.fn[i].seg != vf.fn[0].seg ||
+		    vf.fn[i].bus != vf.fn[0].bus ||
+		    vf.fn[i].devfn >> 3 != vf.fn[0].devfn >> 3)
+			return ("functions on more than one slot");
+		for (j = 0; j < i; j++)
+			if (vf.fn[i].devfn == vf.fn[j].devfn)
+				return ("a function named twice");
+	}
+	return (NULL);
+}
+
+/*
+ * The group attached to the container, and type1 set: the IOMMU domain
+ * is made, empty.  EPERM at VFIO_SET_IOMMU is type1's refusal of a group
+ * whose interrupts are not isolated (vfio_iommu_type1.c,
+ * vfio_iommu_type1_attach_group): the gate's check 3, refused here.
+ */
+static int
+attach(int container, int group)
+{
+	struct vfio_group_status	st;
+	int				ver;
+
+	if ((ver = ioctl(container, VFIO_GET_API_VERSION)) !=
+	    VFIO_API_VERSION) {
+		warnx("vfio: -C is not a VFIO container (API version %d)",
+		    ver);
+		return (VMM_EXIT_FAILURE);
+	}
+	if (ioctl(container, VFIO_CHECK_EXTENSION, VFIO_TYPE1v2_IOMMU) <= 0) {
+		warnx("vfio: the container has no type1v2 IOMMU");
+		return (VMM_EXIT_GPU);
+	}
+	memset(&st, 0, sizeof(st));
+	st.argsz = sizeof(st);
+	if (ioctl(group, VFIO_GROUP_GET_STATUS, &st) != 0) {
+		warn("vfio: -V is not a VFIO group");
+		return (VMM_EXIT_FAILURE);
+	}
+	if (!(st.flags & VFIO_GROUP_FLAGS_VIABLE)) {
+		warnx("vfio: the group is not viable: a member is on a host "
+		    "driver");
+		return (VMM_EXIT_GPU);
+	}
+	if (st.flags & VFIO_GROUP_FLAGS_CONTAINER_SET) {
+		warnx("vfio: the group is in a container already");
+		return (VMM_EXIT_GPU);
+	}
+	if (ioctl(group, VFIO_GROUP_SET_CONTAINER, &container) != 0) {
+		warn("vfio: VFIO_GROUP_SET_CONTAINER");
+		return (VMM_EXIT_GPU);
+	}
+	if (ioctl(container, VFIO_SET_IOMMU, VFIO_TYPE1v2_IOMMU) != 0) {
+		if (errno == EPERM) {
+			warnx("vfio: VFIO_SET_IOMMU refused the group: no "
+			    "interrupt remapping (the gate's check 3)");
+			return (VMM_EXIT_GPU_IR);
+		}
+		warn("vfio: VFIO_SET_IOMMU");
+		return (VMM_EXIT_GPU);
+	}
+	return (0);
+}
+
+/*
+ * Guest RAM, 0 to its end, inside one range the IOMMU allows
+ * (VFIO_IOMMU_TYPE1_INFO_CAP_IOVA_RANGE) and whole pages of its
+ * smallest; the interrupt range at 0xfee00000 is never allowed, and RAM
+ * ends below it.  A kernel that says no ranges is refused: the map's
+ * IOVA would be a guess.
+ */
+static int
+iova_ok(struct vm *vm, int container)
+{
+	struct vfio_iommu_type1_info		 hdr, *info = NULL;
+	struct vfio_info_cap_header		*cap;
+	struct vfio_iommu_type1_info_cap_iova_range *r;
+	uint64_t				 pg, last;
+	uint32_t				 off, i, hops;
+	int					 rv = VMM_EXIT_GPU, found = 0;
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.argsz = sizeof(hdr);
+	if (ioctl(container, VFIO_IOMMU_GET_INFO, &hdr) != 0) {
+		warn("vfio: VFIO_IOMMU_GET_INFO");
+		return (VMM_EXIT_GPU);
+	}
+	if (hdr.argsz < sizeof(hdr) || hdr.argsz > VFIO_INFO_MAX ||
+	    (info = calloc(1, hdr.argsz)) == NULL) {
+		warnx("vfio: VFIO_IOMMU_GET_INFO: %u bytes", hdr.argsz);
+		return (VMM_EXIT_GPU);
+	}
+	info->argsz = hdr.argsz;
+	if (ioctl(container, VFIO_IOMMU_GET_INFO, info) != 0) {
+		warn("vfio: VFIO_IOMMU_GET_INFO");
+		goto out;
+	}
+	if (!(info->flags & VFIO_IOMMU_INFO_PGSIZES) ||
+	    info->iova_pgsizes == 0) {
+		warnx("vfio: the IOMMU says no page sizes");
+		goto out;
+	}
+	pg = info->iova_pgsizes & -info->iova_pgsizes;
+	if (vm->ram_size % pg != 0 || (uintptr_t)vm->ram % pg != 0) {
+		warnx("vfio: guest RAM is not whole IOMMU pages of %llu",
+		    (unsigned long long)pg);
+		goto out;
+	}
+	last = vm->ram_size - 1;
+	off = (info->flags & VFIO_IOMMU_INFO_CAPS) ? info->cap_offset : 0;
+	for (hops = 0; off != 0 && hops < 64; hops++) {
+		if (off < sizeof(*info) || off > info->argsz - sizeof(*cap))
+			break;
+		cap = (struct vfio_info_cap_header *)((uint8_t *)info + off);
+		if (cap->id == VFIO_IOMMU_TYPE1_INFO_CAP_IOVA_RANGE &&
+		    off + sizeof(*r) <= info->argsz) {
+			r = (struct vfio_iommu_type1_info_cap_iova_range *)cap;
+			found = 1;
+			for (i = 0; i < r->nr_iovas && off + sizeof(*r) +
+			    (i + 1) * sizeof(r->iova_ranges[0]) <= info->argsz;
+			    i++)
+				if (r->iova_ranges[i].start == 0 &&
+				    r->iova_ranges[i].end >= last)
+					rv = 0;
+		}
+		off = cap->next;
+	}
+	if (!found)
+		warnx("vfio: the IOMMU says no IOVA ranges");
+	else if (rv != 0)
+		warnx("vfio: guest RAM, 0 to 0x%llx, lies outside the IOMMU's "
+		    "IOVA ranges", (unsigned long long)last);
+out:
+	free(info);
+	return (rv);
+}
+
+/*
+ * The pin is the map's, counted against RLIMIT_MEMLOCK, which the
+ * launcher set to guest RAM as root: said here, before the kernel's
+ * own refusal at the map, which names nothing.
+ */
+static int
+limit_ok(struct vm *vm)
+{
+	struct rlimit	rl;
+
+	if (getrlimit(RLIMIT_MEMLOCK, &rl) != 0) {
+		warn("vfio: RLIMIT_MEMLOCK");
+		return (VMM_EXIT_GPU);
+	}
+	if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < vm->ram_size) {
+		warnx("vfio: RLIMIT_MEMLOCK %llu is below guest RAM %zu: the "
+		    "map pins it all", (unsigned long long)rl.rlim_cur,
+		    vm->ram_size);
+		return (VMM_EXIT_GPU);
+	}
+	return (0);
+}
+
+/*
+ * KVM's VFIO device, told the group before any function is opened, so
+ * the group knows its VM from the first open
+ * (vfio_group_ioctl_get_device_fd).  KVM registers no-snoop DMA when the
+ * IOMMU lets it through, and then honours the guest's PAT for its RAM.
+ * The device's descriptor is kept: its close takes the group off the VM
+ * (kvm_device_release).
+ */
+static int
+kvm_vfio(struct vm *vm, int container, int group)
+{
+	struct kvm_create_device	cd;
+	struct kvm_device_attr		at;
+	int32_t				fd = group;
+	int				cc;
+
+	memset(&cd, 0, sizeof(cd));
+	cd.type = KVM_DEV_TYPE_VFIO;
+	if (ioctl(vm->vm_fd, KVM_CREATE_DEVICE, &cd) != 0) {
+		warn("vfio: KVM_CREATE_DEVICE");
+		return (VMM_EXIT_GPU);
+	}
+	vf.kvm_dev = (int)cd.fd;
+	memset(&at, 0, sizeof(at));
+	at.group = KVM_DEV_VFIO_FILE;
+	at.attr = KVM_DEV_VFIO_FILE_ADD;
+	at.addr = (uint64_t)(uintptr_t)&fd;
+	if (ioctl(vf.kvm_dev, KVM_SET_DEVICE_ATTR, &at) != 0) {
+		warn("vfio: KVM_DEV_VFIO_FILE_ADD");
+		return (VMM_EXIT_GPU);
+	}
+	cc = ioctl(container, VFIO_CHECK_EXTENSION, VFIO_DMA_CC_IOMMU);
+	warnx("vfio: KVM's VFIO device has the group; DMA %s",
+	    cc > 0 ? "coherent" : "no-snoop possible");
+	return (0);
+}
+
+/*
+ * A function's descriptor, by its address, which runs the kernel's
+ * reset at first open (vfio_pci_core_enable); a vfio-pci function, and
+ * every region and interrupt index the VMM serves read.
+ */
+static int
+fn_open(int group, struct vfio_fn *f)
+{
+	uint32_t	i;
+
+	f->fd = ioctl(group, VFIO_GROUP_GET_DEVICE_FD, f->addr);
+	if (f->fd < 0) {
+		f->fd = -1;
+		warn("vfio: %s: VFIO_GROUP_GET_DEVICE_FD", f->addr);
+		return (VMM_EXIT_GPU);
+	}
+	memset(&f->info, 0, sizeof(f->info));
+	f->info.argsz = sizeof(f->info);
+	if (ioctl(f->fd, VFIO_DEVICE_GET_INFO, &f->info) != 0) {
+		warn("vfio: %s: VFIO_DEVICE_GET_INFO", f->addr);
+		return (VMM_EXIT_GPU);
+	}
+	if (!(f->info.flags & VFIO_DEVICE_FLAGS_PCI) ||
+	    f->info.num_regions < VFIO_PCI_NUM_REGIONS ||
+	    f->info.num_irqs < VFIO_PCI_NUM_IRQS) {
+		warnx("vfio: %s: not a PCI device (flags 0x%x, %u regions, "
+		    "%u interrupt indexes)", f->addr, f->info.flags,
+		    f->info.num_regions, f->info.num_irqs);
+		return (VMM_EXIT_GPU);
+	}
+	for (i = 0; i < VFIO_FN_REGIONS; i++) {
+		memset(&f->region[i], 0, sizeof(f->region[i]));
+		f->region[i].argsz = sizeof(f->region[i]);
+		f->region[i].index = i;
+		if (ioctl(f->fd, VFIO_DEVICE_GET_REGION_INFO,
+		    &f->region[i]) != 0) {
+			warn("vfio: %s: VFIO_DEVICE_GET_REGION_INFO %u",
+			    f->addr, i);
+			return (VMM_EXIT_GPU);
+		}
+	}
+	for (i = 0; i < VFIO_PCI_NUM_IRQS; i++) {
+		memset(&f->irq[i], 0, sizeof(f->irq[i]));
+		f->irq[i].argsz = sizeof(f->irq[i]);
+		f->irq[i].index = i;
+		if (ioctl(f->fd, VFIO_DEVICE_GET_IRQ_INFO, &f->irq[i]) != 0) {
+			warn("vfio: %s: VFIO_DEVICE_GET_IRQ_INFO %u", f->addr,
+			    i);
+			return (VMM_EXIT_GPU);
+		}
+	}
+	return (0);
+}
+
+/*
+ * VFIO's hot reset with every function: the kernel's probe first
+ * (vfio_pci_ioctl_get_pci_hot_reset_info), which honours its
+ * no-bus-reset quirks and lists every device the reset reaches.  Each
+ * must be one of -A's, all of which the group the VMM holds gave it;
+ * the kernel refuses the other case too, with an EINVAL that names no
+ * device.  Then the reset, with the group.
+ */
+static int
+hot_reset(int group, const char *why)
+{
+	struct vfio_pci_hot_reset_info	*hi;
+	struct vfio_pci_hot_reset	*hr;
+	struct vfio_pci_dependent_device *d;
+	struct timespec			 t0;
+	size_t				 hlen, rlen;
+	uint32_t			 i;
+	int				 j, rv = VMM_EXIT_GPU_RESET;
+
+	hlen = sizeof(*hi) + VFIO_HOT_MAX * sizeof(hi->devices[0]);
+	rlen = sizeof(*hr) + sizeof(hr->group_fds[0]);
+	if ((hi = calloc(1, hlen)) == NULL || (hr = calloc(1, rlen)) == NULL) {
+		free(hi);
+		warn("vfio: hot reset");
+		return (VMM_EXIT_GPU);
+	}
+	warnx("vfio: %s: VFIO_DEVICE_GET_PCI_HOT_RESET_INFO", why);
+	hi->argsz = (uint32_t)hlen;
+	if (ioctl(vf.fn[0].fd, VFIO_DEVICE_GET_PCI_HOT_RESET_INFO, hi) != 0) {
+		/* ENOSPC: more than fit, their number filled in. */
+		if (errno == ENOSPC)
+			warnx("vfio: no reset: the hot reset reaches %u "
+			    "devices, more than %d", hi->count, VFIO_HOT_MAX);
+		else
+			warn("vfio: no reset: %s: "
+			    "VFIO_DEVICE_GET_PCI_HOT_RESET_INFO",
+			    vf.fn[0].addr);
+		goto out;
+	}
+	for (i = 0; i < hi->count; i++) {
+		d = &hi->devices[i];
+		for (j = 0; j < vf.nfn; j++)
+			if (d->segment == vf.fn[j].seg &&
+			    d->bus == vf.fn[j].bus &&
+			    d->devfn == vf.fn[j].devfn)
+				break;
+		if (j == vf.nfn) {
+			warnx("vfio: no reset: the hot reset reaches "
+			    "%04x:%02x:%02x.%u, not one of -A's", d->segment,
+			    d->bus, d->devfn >> 3, d->devfn & 7);
+			goto out;
+		}
+	}
+	hr->argsz = (uint32_t)rlen;
+	hr->count = 1;
+	hr->group_fds[0] = group;
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	if (ioctl(vf.fn[0].fd, VFIO_DEVICE_PCI_HOT_RESET, hr) != 0) {
+		warn("vfio: no reset: VFIO_DEVICE_PCI_HOT_RESET");
+		goto out;
+	}
+	warnx("vfio: VFIO_DEVICE_PCI_HOT_RESET ok, %u device%s, %lld ms",
+	    hi->count, hi->count == 1 ? "" : "s", ms_since(&t0));
+	rv = 0;
+out:
+	free(hi);
+	free(hr);
+	return (rv);
+}
+
+/*
+ * The reset before start (doc/design-vm-vfio.md): VFIO_DEVICE_RESET of
+ * each function in -A's order when VFIO reset each at its open
+ * (VFIO_DEVICE_FLAGS_RESET); else, or when one fails, the hot reset.
+ */
+static int
+reset(int group)
+{
+	struct timespec	t0;
+	int		i;
+
+	for (i = 0; i < vf.nfn; i++)
+		if (!(vf.fn[i].info.flags & VFIO_DEVICE_FLAGS_RESET))
+			return (hot_reset(group, "a function VFIO cannot reset "
+			    "alone"));
+	for (i = 0; i < vf.nfn; i++) {
+		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+		if (ioctl(vf.fn[i].fd, VFIO_DEVICE_RESET) != 0) {
+			warn("vfio: %s: VFIO_DEVICE_RESET", vf.fn[i].addr);
+			return (hot_reset(group, "a VFIO_DEVICE_RESET failed"));
+		}
+		warnx("vfio: %s VFIO_DEVICE_RESET ok, %lld ms", vf.fn[i].addr,
+		    ms_since(&t0));
+	}
+	return (0);
+}
+
+/*
+ * A function's config space, whole, through its config region, after
+ * the reset: the copy holds nothing a former guest left.
+ */
+static int
+cfg_read(struct vfio_fn *f)
+{
+	const struct vfio_region_info	*r;
+	ssize_t				 n;
+	size_t				 got;
+
+	r = &f->region[VFIO_PCI_CONFIG_REGION_INDEX];
+	f->cfg_len = r->size < VFIO_CFG_MAX ? (size_t)r->size : VFIO_CFG_MAX;
+	if (f->cfg_len < PCI_STD_HEADER_SIZEOF) {
+		warnx("vfio: %s: config space of %zu bytes", f->addr,
+		    f->cfg_len);
+		return (VMM_EXIT_GPU);
+	}
+	for (got = 0; got < f->cfg_len; got += (size_t)n) {
+		n = pread(f->fd, f->cfg + got, f->cfg_len - got,
+		    (off_t)(r->offset + got));
+		if (n < 0 && errno == EINTR) {
+			n = 0;
+			continue;
+		}
+		if (n <= 0) {
+			warnx("vfio: %s: config space read: %s", f->addr,
+			    n < 0 ? strerror(errno) : "short");
+			return (VMM_EXIT_GPU);
+		}
+	}
+	return (0);
+}
+
+/*
+ * ATS on is the gate's check 8 refused at attach: the device would cache
+ * the IOMMU's translations and send requests the IOMMU does not check
+ * again.  The kernel turns it on when it attaches a paging domain
+ * (intel/iommu.c, domain_context_mapping), which VFIO_SET_IOMMU did;
+ * VFIO passes the capability's reads through (vfio_pci_config.c).  The
+ * walk is bounded: each capability is past the last and in the space.
+ */
+static int
+ats_off(const struct vfio_fn *f)
+{
+	uint32_t	hdr;
+	size_t		off = VFIO_ECAP_START, prev = 0;
+
+	while (off >= VFIO_ECAP_START && off > prev &&
+	    off + PCI_ATS_CTRL + 2 <= f->cfg_len) {
+		hdr = cfg32(f, off);
+		if (hdr == 0 || hdr == 0xffffffffU)
+			break;
+		if (PCI_EXT_CAP_ID(hdr) == PCI_EXT_CAP_ID_ATS &&
+		    (cfg16(f, off + PCI_ATS_CTRL) & PCI_ATS_CTRL_ENABLE)) {
+			warnx("vfio: %s: ATS is on after the attach (the "
+			    "gate's check 8)", f->addr);
+			return (VMM_EXIT_GPU_ATS);
+		}
+		prev = off;
+		off = PCI_EXT_CAP_NEXT(hdr);
+	}
+	return (0);
+}
+
+/*
+ * Guest RAM mapped for the device's DMA, once: IOVA 0 to its end, read
+ * and write.  The map pins every page (vfio_pin_pages_remote), so it
+ * takes the time to fault in all of guest RAM; said.
+ */
+static int
+dma_map(struct vm *vm, int container)
+{
+	struct vfio_iommu_type1_dma_map	map;
+	struct timespec			t0;
+
+	memset(&map, 0, sizeof(map));
+	map.argsz = sizeof(map);
+	map.flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE;
+	map.vaddr = (uint64_t)(uintptr_t)vm->ram;
+	map.iova = 0;
+	map.size = vm->ram_size;
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	if (ioctl(container, VFIO_IOMMU_MAP_DMA, &map) != 0) {
+		warn("vfio: VFIO_IOMMU_MAP_DMA of guest RAM");
+		return (VMM_EXIT_GPU);
+	}
+	warnx("vfio: guest RAM mapped for DMA, IOVA 0 to 0x%llx, %zu MiB, "
+	    "pinned in %lld ms", (unsigned long long)(vm->ram_size - 1),
+	    vm->ram_size >> 20, ms_since(&t0));
+	return (0);
+}
+
+/* One eventfd on a function's interrupt index, VFIO's to write. */
+static int
+signal_set(struct vfio_fn *f, uint32_t index, int *efd)
+{
+	union {
+		struct vfio_irq_set	s;
+		char			b[sizeof(struct vfio_irq_set) +
+					    sizeof(int32_t)];
+	}			 u;
+	struct vfio_irq_set	*s = &u.s;
+	int32_t			 fd;
+
+	if ((*efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
+		warn("vfio: %s: eventfd", f->addr);
+		return (VMM_EXIT_GPU);
+	}
+	memset(&u, 0, sizeof(u));
+	s->argsz = sizeof(u);
+	s->flags = VFIO_IRQ_SET_DATA_EVENTFD | VFIO_IRQ_SET_ACTION_TRIGGER;
+	s->index = index;
+	s->start = 0;
+	s->count = 1;
+	fd = *efd;
+	memcpy(s->data, &fd, sizeof(fd));
+	if (ioctl(f->fd, VFIO_DEVICE_SET_IRQS, s) != 0) {
+		warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s", f->addr,
+		    index == VFIO_PCI_ERR_IRQ_INDEX ? "error" : "request");
+		return (VMM_EXIT_GPU);
+	}
+	return (0);
+}
+
+/*
+ * The error and request signals' thread.  An error is a notice after
+ * the fact: VFIO's handler signals and answers that the device can
+ * recover (vfio_pci_core_aer_err_detected), and the host's recovery
+ * goes on without waiting for this thread, so the link may be reset
+ * already.  The VM is stopped when the thread sees it; the reset and
+ * scrub before the GPU's next VM are the boundary.  A request
+ * (the host unbinding the device) stops it clean, and the VMM's exit
+ * closes the device so the unbind goes on.  Each fire is said once,
+ * with its function, and read to zero.  No guest-written data is
+ * parsed here.
+ */
+static void *
+signal_thread(void *arg)
+{
+	struct pollfd	pfd[VFIO_POLL_MAX];
+	struct vfio_fn	*f;
+	uint64_t	n;
+	int		i, k, np, why;
+
+	(void)arg;
+	for (;;) {
+		np = 0;
+		pfd[np].fd = vf.stop_efd;
+		pfd[np++].events = POLLIN;
+		for (i = 0; i < vf.nfn; i++) {
+			pfd[np].fd = vf.fn[i].err_efd;
+			pfd[np++].events = POLLIN;
+			pfd[np].fd = vf.fn[i].req_efd;
+			pfd[np++].events = POLLIN;
+		}
+		if (poll(pfd, (nfds_t)np, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			warn("vfio: poll");
+			return (NULL);
+		}
+		if (pfd[0].revents != 0)
+			return (NULL);
+		for (k = 1; k < np; k++) {
+			if (!(pfd[k].revents & POLLIN))
+				continue;
+			f = &vf.fn[(k - 1) / 2];
+			why = (k - 1) % 2 == 0 ? VMM_HALT_GPU_ERROR :
+			    VMM_HALT_GPU_TAKEN;
+			if (read(pfd[k].fd, &n, sizeof(n)) != sizeof(n))
+				continue;
+			warnx("vfio: %s: %s", f->addr,
+			    why == VMM_HALT_GPU_ERROR ? "a device error, the "
+			    "host's PCIe recovery" : "the host asks for the "
+			    "device back");
+			vm_halt(vf.vm, why);
+		}
+	}
+}
+
+/*
+ * Each function's request eventfd, and its error eventfd when it is
+ * PCIe (VFIO offers the error index on PCIe alone), then the thread,
+ * before the filter.
+ */
+static int
+signals(void)
+{
+	struct vfio_fn	*f;
+	int		 i, rv;
+
+	for (i = 0; i < vf.nfn; i++) {
+		f = &vf.fn[i];
+		if (f->irq[VFIO_PCI_REQ_IRQ_INDEX].count != 1) {
+			warnx("vfio: %s: VFIO offers no request signal",
+			    f->addr);
+			return (VMM_EXIT_GPU);
+		}
+		if ((rv = signal_set(f, VFIO_PCI_REQ_IRQ_INDEX,
+		    &f->req_efd)) != 0)
+			return (rv);
+		if (f->irq[VFIO_PCI_ERR_IRQ_INDEX].count == 1 &&
+		    (rv = signal_set(f, VFIO_PCI_ERR_IRQ_INDEX,
+		    &f->err_efd)) != 0)
+			return (rv);
+	}
+	if ((vf.stop_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
+		warn("vfio: eventfd");
+		return (VMM_EXIT_GPU);
+	}
+	if ((rv = vm_io_thread(&vf.thread, signal_thread, NULL)) != 0) {
+		warnx("vfio: pthread_create: %s", strerror(rv));
+		return (VMM_EXIT_GPU);
+	}
+	vf.running = 1;
+	return (0);
+}
+
+int
+vfio_start(struct vm *vm, int container, int group)
+{
+	int	i, rv;
+
+	vf.vm = vm;
+	vf.kvm_dev = vf.stop_efd = -1;
+	vf.running = 0;
+	for (i = 0; i < VFIO_FN_MAX; i++)
+		vf.fn[i].fd = vf.fn[i].err_efd = vf.fn[i].req_efd = -1;
+	if ((rv = attach(container, group)) != 0 ||
+	    (rv = iova_ok(vm, container)) != 0 ||
+	    (rv = limit_ok(vm)) != 0 ||
+	    (rv = kvm_vfio(vm, container, group)) != 0)
+		goto out;
+	for (i = 0; i < vf.nfn; i++)
+		if ((rv = fn_open(group, &vf.fn[i])) != 0)
+			goto out;
+	if ((rv = reset(group)) != 0)
+		goto out;
+	for (i = 0; i < vf.nfn; i++)
+		if ((rv = cfg_read(&vf.fn[i])) != 0 ||
+		    (rv = ats_off(&vf.fn[i])) != 0)
+			goto out;
+	if ((rv = dma_map(vm, container)) != 0 || (rv = signals()) != 0)
+		goto out;
+	warnx("vfio: the group and the container closed; %d device "
+	    "descriptor%s kept", vf.nfn, vf.nfn == 1 ? "" : "s");
+out:
+	/*
+	 * Whatever the outcome: from here no ioctl reaches a group or a
+	 * container, so the VMM can map, unmap or hot-reset nothing more.
+	 */
+	(void)close(group);
+	(void)close(container);
+	if (rv != 0)
+		vfio_stop();
+	return (rv);
+}
+
+void
+vfio_stop(void)
+{
+	uint64_t	one = 1;
+	int		i;
+
+	if (vf.vm == NULL)
+		return;		/* never started: nothing is open */
+	if (vf.running) {
+		(void)write(vf.stop_efd, &one, sizeof(one));
+		(void)pthread_join(vf.thread, NULL);
+		vf.running = 0;
+	}
+	for (i = 0; i < VFIO_FN_MAX; i++) {
+		close_fd(&vf.fn[i].err_efd);
+		close_fd(&vf.fn[i].req_efd);
+		close_fd(&vf.fn[i].fd);
+	}
+	close_fd(&vf.stop_efd);
+	close_fd(&vf.kvm_dev);
+}

@@ -1059,7 +1059,6 @@ vnet_check_fd(int fd)
 static int
 dev_start(struct vm *vm, struct vnet *d, int fd)
 {
-	sigset_t	set, old;
 	int		rv, flags;
 
 	flags = fcntl(fd, F_GETFL);
@@ -1085,15 +1084,7 @@ dev_start(struct vm *vm, struct vnet *d, int fd)
 	}
 	d->tap_fd = fd;
 
-	sigemptyset(&set);
-	sigaddset(&set, SIGALRM);
-	sigaddset(&set, SIGTERM);
-	sigaddset(&set, SIGINT);
-	sigaddset(&set, SIGUSR1);
-	(void)pthread_sigmask(SIG_BLOCK, &set, &old);
-	rv = pthread_create(&d->thread, NULL, io_thread, d);
-	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
-	if (rv != 0) {
+	if ((rv = vm_io_thread(&d->thread, io_thread, d)) != 0) {
 		warnx("pthread_create: %s", strerror(rv));
 		d->tap_fd = -1;
 		close_fd(&d->wake[0]);

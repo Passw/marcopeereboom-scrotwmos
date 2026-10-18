@@ -1,0 +1,106 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# test_vmm_args.sh -- swm-vmm's options for a whole GPU, -C, -V and -A
+# (doc/design-vm-vfio.md), each refusal before the VM exists, with
+# exit 1 and its line: -V without -C or -A, -C without the others, -A
+# alone; -A with nine functions, on two slots, or not 0000:bb:dd.f; -V
+# with -G nctx or -G venus, with -T, with -T and -L; a descriptor of
+# stdio, two options on one file, a container open read-only.  And no
+# mlock, mlockall or MAP_LOCKED anywhere in vmm/: the map's pin is the
+# only one, so RLIMIT_MEMLOCK set to guest RAM is exact.  No KVM, no
+# VFIO and no kernel needed.
+#
+# usage: test_vmm_args.sh swm-vmm
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/regress/tally.sh"
+PLAN=15
+
+[ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
+VMM=$1
+
+echo "=== swm-vmm's whole-GPU options ==="
+
+[ -x "$VMM" ] || skip "no $VMM (make vmm)"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmmargs.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+FN=0000:01:00.0
+NINE="$FN,0000:01:00.1,0000:01:00.2,0000:01:00.3,0000:01:00.4"
+NINE="$NINE,0000:01:00.5,0000:01:00.6,0000:01:00.7,0000:01:00.7"
+
+# refused <what> <line> <args...>: exit 1, its line on stderr.  Fds 7 and
+# 8 are /dev/null read-write, 9 another.
+refused() {
+	_what=$1
+	_line=$2
+	shift 2
+	timeout 30 "$VMM" "$@" -t 1 7<> /dev/null 8<> "$WORK/b" \
+	    9<> "$WORK/c" < /dev/null > "$WORK/out" 2> "$WORK/err"
+	_rc=$?
+	if [ "$_rc" -eq 1 ] && grep -qF -- "$_line" "$WORK/err"; then
+		pass "$_what"
+	else
+		fail "$_what" "exit $_rc: $(tail -1 "$WORK/err")"
+	fi
+}
+
+: > "$WORK/b"
+: > "$WORK/c"
+TOGETHER="-C, -V and -A go together"
+refused "-V without -C or -A" "$TOGETHER" -V 8
+refused "-C and -V without -A" "$TOGETHER" -C 7 -V 8
+refused "-A alone" "$TOGETHER" -A "$FN"
+refused "-A with nine functions" "-A $NINE: more than 8 functions" \
+    -C 7 -V 8 -A "$NINE"
+refused "-A on two slots" "functions on more than one slot" \
+    -C 7 -V 8 -A "$FN,0000:01:01.0"
+refused "-A not 0000:bb:dd.f" "not 0000:bb:dd.f" -C 7 -V 8 -A 01:00.0
+refused "-V with -G nctx" "-V takes no 3D GPU path" \
+    -C 7 -V 8 -A "$FN" -G nctx
+refused "-V with -G venus" "-V takes no 3D GPU path" \
+    -C 7 -V 8 -A "$FN" -G venus
+refused "-V with -T" "-V takes no -T or -L" -C 7 -V 8 -A "$FN" -T 9
+refused "-V with -T and -L" "-V takes no -T or -L" \
+    -C 7 -V 8 -A "$FN" -T 9 -L 9
+refused "-C on stdio" "-C 2: stdio is not an option" -C 2 -V 8 -A "$FN"
+refused "-V on stdio" "-V 0: stdio is not an option" -C 7 -V 0 -A "$FN"
+refused "-C and -V one descriptor" "-C 7 and -V 7 name the same file" \
+    -C 7 -V 7 -A "$FN"
+
+# A container open for reading alone is not one the VMM can use.
+timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \
+    < /dev/null > "$WORK/out" 2> "$WORK/err"
+_rc=$?
+if [ "$_rc" -eq 1 ] && grep -qF -- "-C 6: not read-write" "$WORK/err"; then
+	pass "-C open read-only"
+else
+	fail "-C open read-only" "exit $_rc: $(tail -1 "$WORK/err")"
+fi
+
+# The pin is the map's alone.
+if grep -rnE '\bmlock(all|2)?\b|MAP_LOCKED' "$ROOT/vmm" \
+    --include='*.c' --include='*.h' > "$WORK/grep"; then
+	fail "no mlock, mlockall or MAP_LOCKED in vmm/" \
+	    "$(head -3 "$WORK/grep")"
+else
+	pass "no mlock, mlockall or MAP_LOCKED in vmm/"
+fi
+
+tally_done

@@ -18,13 +18,14 @@
  * vmjail_probe: launched as a VM-kind session's daemon (test_session's
  * vm_jail), it looks at its jail from inside -- what an escaped guest in
  * the VMM would find -- and writes one line per check to the bus (-f):
- * "ok <what>" or "bad <what>", then "ns <name> <link>" for each namespace
- * the test compares with its own, then "end".  Static: its root has no
- * loader.
+ * "ok <what>" or "bad <what>", then "memlock <soft> <hard>", then
+ * "ns <name> <link>" for each namespace the test compares with its own,
+ * then "end".  Static: its root has no loader.
  */
 
 #define _GNU_SOURCE	/* O_PATH */
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -81,13 +82,21 @@ main(int argc, char *argv[])
 	struct stat	 st;
 	char		 buf[1024], path[64], want[64];
 	const char	*ns[] = { "mnt", "ipc", "uts", "cgroup" };
+	struct rlimit	 rl;
 	int		 bus = -1, kvm = -1, share = -1, ch, fd, ok;
+	int		 vfc = -1, vfg = -1;
 	size_t		 i;
 	struct dirent	*de;
 	DIR		*d;
 
-	while ((ch = getopt(argc, argv, "f:g:M:s:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "A:C:f:g:M:s:u:V:")) != -1) {
 		switch (ch) {
+		case 'C':
+			vfc = atoi(optarg);
+			break;
+		case 'V':
+			vfg = atoi(optarg);
+			break;
 		case 'f':
 			bus = atoi(optarg);
 			break;
@@ -155,12 +164,23 @@ main(int argc, char *argv[])
 			continue;
 		fd = atoi(de->d_name);
 		if (fd > 2 && fd != bus && fd != kvm && fd != share &&
-		    fd != dirfd(d))
+		    fd != vfc && fd != vfg && fd != dirfd(d))
 			ok = 0;
 	}
 	if (d != NULL)
 		(void)closedir(d);
-	say(ok, "no descriptor but stdio, the bus, -M and -s");
+	say(ok, "no descriptor but stdio, the bus, -M, -s, -C and -V");
+	/* A whole GPU's: the two the options name, open. */
+	if (vfc >= 0 || vfg >= 0)
+		say(vfc >= 3 && vfg >= 3 && vfc != vfg &&
+		    fcntl(vfc, F_GETFD) != -1 && fcntl(vfg, F_GETFD) != -1,
+		    "-C and -V held");
+
+	/* The memory lock limit, soft and hard: a whole GPU's is its RAM. */
+	if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0)
+		fprintf(out, "memlock %llu %llu\n",
+		    (unsigned long long)rl.rlim_cur,
+		    (unsigned long long)rl.rlim_max);
 
 	for (i = 0; i < sizeof(ns) / sizeof(ns[0]); i++) {
 		ssize_t	n;

@@ -24,10 +24,12 @@
  *	pci_client: 0000:00:01.0 BAR 0 0x... BAR 2 0x...
  *	pci_client: 0000:00:01.0 2 PCI-MSIX vectors
  *
- * a line a function on the bus, or "pci_client: bus 0 empty"; its BARs
- * as the kernel has them; the MSI-X vectors /proc/interrupts names for
- * it.  Then, with an entropy device, it reads 1 MiB from /dev/hwrng and
- * says the count of the queue's vector before and after:
+ * after a line for each virtio device, "pci_client: virtio virtioN
+ * device 0x0005", a line a function on the bus, or "pci_client: bus 0
+ * empty"; its BARs as the kernel has them; the MSI-X vectors
+ * /proc/interrupts names for it.  Then, with an entropy device, it reads
+ * 1 MiB from /dev/hwrng and says the count of the queue's vector before
+ * and after:
  *
  *	pci_client: hwrng virtio_rng.0 1048576 bytes, vector A to B
  *
@@ -227,6 +229,32 @@ functions(void)
 	return (n);
 }
 
+/*
+ * Each virtio device the guest's kernel found, on the bus or on
+ * virtio-mmio, by its device id: 5 is the balloon, which a VM with a
+ * whole GPU has not (test_vfio_boot.sh).
+ */
+static void
+virtio(void)
+{
+	DIR		*d;
+	struct dirent	*de;
+	char		 path[512], id[16];
+
+	if ((d = opendir("/sys/bus/virtio/devices")) == NULL)
+		return;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/virtio/devices/%s/device", de->d_name);
+		line(path, id, sizeof(id));
+		printf("pci_client: virtio %s device %s\n", de->d_name, id);
+	}
+	(void)closedir(d);
+	fflush(stdout);
+}
+
 /* The node at path, once its driver has made it; -1 if it never does. */
 static int
 wait_open(const char *path, int flags)
@@ -302,6 +330,7 @@ int
 main(void)
 {
 	setup();
+	virtio();
 	if (functions() != 0)
 		hwrng();
 	disk();

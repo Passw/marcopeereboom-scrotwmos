@@ -2543,7 +2543,6 @@ vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 int
 vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 {
-	sigset_t	set, old;
 	int		p, rv;
 
 	if (strcmp(path, "none") == 0)
@@ -2613,15 +2612,7 @@ vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 			vg.fd = vg.efd = -1;
 			return (-1);
 		}
-		sigemptyset(&set);
-		sigaddset(&set, SIGALRM);
-		sigaddset(&set, SIGTERM);
-		sigaddset(&set, SIGINT);
-		sigaddset(&set, SIGUSR1);
-		(void)pthread_sigmask(SIG_BLOCK, &set, &old);
-		rv = pthread_create(&vg.thread, NULL, io_thread, vm);
-		(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
-		if (rv != 0) {
+		if ((rv = vm_io_thread(&vg.thread, io_thread, vm)) != 0) {
 			warnx("vgpu: pthread_create: %s", strerror(rv));
 			close_fd(&vg.wake[0]);
 			close_fd(&vg.wake[1]);

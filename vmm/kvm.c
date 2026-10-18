@@ -421,6 +421,11 @@ vm_stopped(int *result, int say)
 		if (say)
 			warnx("guest asked to reboot");
 		*result = VMM_EXIT_REBOOT;
+	} else if (halt == VMM_HALT_GPU_TAKEN) {
+		if (say)
+			warnx("the host asked for the GPU back, stopping "
+			    "guest");
+		*result = VMM_EXIT_GPU_TAKEN;
 	} else if (halt == VMM_HALT_BROKEN) {
 		if (say)
 			warnx("a host peer broke its protocol, stopping guest");
@@ -429,6 +434,10 @@ vm_stopped(int *result, int say)
 		*result = -1;
 	} else if (halt == VMM_HALT_CRASH) {
 		*result = VMM_EXIT_CRASH;
+	} else if (halt == VMM_HALT_GPU_ERROR) {
+		if (say)
+			warnx("a device error on the GPU, stopping guest");
+		*result = VMM_EXIT_GPU_ERROR;
 	} else if (__atomic_load_n(&vmm_stop, __ATOMIC_ACQUIRE) != 0) {
 		if (say)
 			warnx("signal %d, stopping guest", (int)vmm_stop);

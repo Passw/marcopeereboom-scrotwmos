@@ -99,6 +99,12 @@ vmm_exit_str(int code)
 	case VMM_EXIT_HOSTILE:	return ("the guest lied to a device: hostile");
 	case VMM_EXIT_CRASH:	return ("the guest crashed");
 	case VMM_EXIT_REBOOT:	return ("the guest asked to reboot");
+	case VMM_EXIT_GPU:	return ("the GPU's setup failed");
+	case VMM_EXIT_GPU_IR:	return ("the GPU: no interrupt remapping");
+	case VMM_EXIT_GPU_RESET: return ("the GPU: no reset worked");
+	case VMM_EXIT_GPU_ATS:	return ("the GPU: ATS on after the attach");
+	case VMM_EXIT_GPU_ERROR: return ("the GPU: a device error");
+	case VMM_EXIT_GPU_TAKEN: return ("the host took the GPU back");
 	default:		return (NULL);
 	}
 }
@@ -1705,6 +1711,29 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	/*
+	 * A whole GPU's descriptors and functions, all or none, are a plain
+	 * VM's alone: not a container's, vmm-gfx's or a daemon's, not the
+	 * net VM's (the trunk, the uplink), and on no 3D path, by its name or
+	 * its socket, as a VM with a whole GPU has no host-visible region
+	 * to give.  Each descriptor above stdio,
+	 * the two not one.
+	 */
+	if ((cfg->vfio_container != 0 || cfg->vfio_group != 0 ||
+	    cfg->vfio_fns != NULL) && (cfg->kind != SESSION_KIND_VM ||
+	    cfg->net == SESSION_NET_TRUNK || cfg->net_uplink != 0 ||
+	    mon_gfx_path(cfg->vm_gpu) || cfg->gfx_fd != 0 ||
+	    cfg->vfio_container <= STDERR_FILENO ||
+	    cfg->vfio_group <= STDERR_FILENO ||
+	    cfg->vfio_container == cfg->vfio_group ||
+	    cfg->vfio_fns == NULL || cfg->vfio_fns[0] == '\0')) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "a whole GPU (a VFIO "
+			    "container, group and functions) is a plain "
+			    "VM's, all three");
+		return (-1);
+	}
+
 	/* A VM speaks only the bus: custom argv has no meaning. */
 	if (cfg->kind == SESSION_KIND_VM && cfg->argv != NULL) {
 		if (errbuf != NULL)
@@ -2275,6 +2304,16 @@ session_vm_files_close(struct session_config *cfg)
 	if (cfg->kvm_fd > 0)
 		(void)close(cfg->kvm_fd);
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = cfg->kvm_fd = 0;
+	/*
+	 * A whole GPU's container and group: a group opens once only
+	 * (drivers/vfio/group.c, vfio_group_fops_open), so a copy left here
+	 * would keep it from the next VM.
+	 */
+	if (cfg->vfio_container > 0)
+		(void)close(cfg->vfio_container);
+	if (cfg->vfio_group > 0)
+		(void)close(cfg->vfio_group);
+	cfg->vfio_container = cfg->vfio_group = 0;
 }
 
 int
@@ -3291,6 +3330,11 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->gfx_frame;	/* -F, the frame channel */
 	if (cfg->gfx_end > 0)
 		keep[n++] = cfg->gfx_end;	/* -E: the end pipe */
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    cfg->vfio_group > 0) {
+		keep[n++] = cfg->vfio_container;	/* -C */
+		keep[n++] = cfg->vfio_group;		/* -V */
+	}
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
@@ -3332,25 +3376,27 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most thirty-eight: the program, the bus, a kernel and an initramfs
+ * At most forty-four: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), /dev/kvm (-M), the
  * GPU device's path (-G) and on a 3D path its socket to vmm-gfx and the
- * end pipe (-R -E), a share dirfd, its group and its sessions (-s
- * -g -S), a NIC and its ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a
- * VM's user (-u), and the NULL end.
+ * end pipe (-R -E), a whole GPU's container, group and functions (-C -V
+ * -A), a share dirfd, its group and its sessions (-s -g -S), a NIC and
+ * its ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a VM's user (-u),
+ * and the NULL end.
  * The trunk's uplink (-L), its clients' resolver (-D) and its time
- * servers (-P), six, come only where -G, -s, -g, -S, -N and -u, twelve,
- * never do.  -S and -G are the config's own text, not buf's.  The
- * trunk's text, each number at its longest: seven descriptors (-f -k -i
- * -b -M -T -L), 12 bytes each with the NUL; the resolver, 16; four time
- * servers, 64; its RAM (-m), 21 -- 185 bytes.  A client's: nine
- * descriptors (-f -k -i -b -M -s -n -R -E), 108; its group (-g), 11;
- * its RAM, 21; its user (-u), a name of SESSION_USER_MAX and two uids,
- * 55; its vcpus (-c), 3 -- 198 bytes.  vmm-gfx's (-R) is less.  Past
- * the buffer, the argv fails, never truncates.
+ * servers (-P), six, come only where -G, -C, -V, -A, -s, -g, -S, -N and
+ * -u, eighteen, never do.  -S, -G and -A are the config's own text, not
+ * buf's.  The trunk's text, each number at its longest: seven
+ * descriptors (-f -k -i -b -M -T -L), 12 bytes each with the NUL; the
+ * resolver, 16; four time servers, 64; its RAM (-m), 21 -- 185 bytes.
+ * A client's: eleven descriptors (-f -k -i -b -M -s -n -R -E -C -V),
+ * 132; its group (-g), 11; its RAM, 21; its user (-u), a name of
+ * SESSION_USER_MAX and two uids, 55; its vcpus (-c), 3 -- 222 bytes.
+ * vmm-gfx's (-R) is less.  Past the buffer, the argv fails, never
+ * truncates.
  */
-_Static_assert(SESSION_ARGV_MAX >= 38, "the bus argv fits");
-_Static_assert(SESSION_ARGBUF_MAX >= 9 * 12 + 11 + 21 +
+_Static_assert(SESSION_ARGV_MAX >= 44, "the bus argv fits");
+_Static_assert(SESSION_ARGBUF_MAX >= 11 * 12 + 11 + 21 +
     SESSION_USER_MAX + 23 + 3, "a client's argv text fits");
 _Static_assert(SESSION_ARGBUF_MAX >= 7 * 12 + INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
@@ -3460,6 +3506,23 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			    &off)) == NULL)
 				return (-1);
 		}
+	}
+	/*
+	 * A whole GPU, the monitor's after the gate: the container, the
+	 * group and the card's functions, as the uplink is the net VM's.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    cfg->vfio_group > 0) {
+		argv[ac++] = (char *)"-C";
+		if ((argv[ac++] = argnum(cfg->vfio_container, buf, len,
+		    &off)) == NULL)
+			return (-1);
+		argv[ac++] = (char *)"-V";
+		if ((argv[ac++] = argnum(cfg->vfio_group, buf, len, &off)) ==
+		    NULL)
+			return (-1);
+		argv[ac++] = (char *)"-A";
+		argv[ac++] = (char *)cfg->vfio_fns;
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the
@@ -4830,6 +4893,22 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		if (nofile.rlim_cur > nofile.rlim_max)
 			nofile.rlim_cur = nofile.rlim_max;
 		if (setrlimit(RLIMIT_NOFILE, &nofile) != 0)
+			_exit(SESSION_EXIT_RLIMIT);
+	}
+	/*
+	 * A whole GPU's VMM pins guest RAM for the device's DMA, counted
+	 * against RLIMIT_MEMLOCK (vfio_iommu_type1.c, vfio_lock_acct): soft
+	 * and hard, its RAM exactly, set while still root, who alone may
+	 * raise it.  It pins nothing else and has no CAP_IPC_LOCK, so the
+	 * limit is the bound (doc/design-vm-vfio.md, "DMA mapping and
+	 * pinning").
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0) {
+		struct rlimit	memlock;
+
+		memlock.rlim_cur = memlock.rlim_max = cfg->vm_ram != 0 ?
+		    cfg->vm_ram : SESSION_VM_RAM_DEFAULT;
+		if (setrlimit(RLIMIT_MEMLOCK, &memlock) != 0)
 			_exit(SESSION_EXIT_RLIMIT);
 	}
 
