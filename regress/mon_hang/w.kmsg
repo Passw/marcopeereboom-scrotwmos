@@ -1,0 +1,11 @@
+# A /dev/kmsg record built from Linux 7.2.9's printk formats with
+# kernel/patches/0001-0007, not captured: the records the hardware legs
+# copy from real hardware replace it.
+# The record: kernel/printk/printk.c:657-676, <pri>,<seq>,<usec>,<flags>;
+# facility 0, so pri is the level.  Its text: drivers/base/core.c:5019-5020
+# "%s %s: " (driver, device), include/drm/drm_print.h:614-615 "[drm] ".
+# Its dictionary: drivers/base/core.c:4948-4985, SUBSYSTEM= and DEVICE=+pci:.
+# The W: drivers/gpu/drm/drm_drv.c:597 drm_info "device wedged, %s", "needs recovery" (level 6).
+6,2305,41500000,-;i915 0000:00:02.0: [drm] device wedged, needs recovery
+ SUBSYSTEM=pci
+ DEVICE=+pci:0000:00:02.0

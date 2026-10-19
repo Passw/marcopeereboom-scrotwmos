@@ -1,0 +1,11 @@
+# A /dev/kmsg record built from Linux 7.2.9's printk formats with
+# kernel/patches/0001-0007, not captured: the records the hardware legs
+# copy from real hardware replace it.
+# The record: kernel/printk/printk.c:657-676, <pri>,<seq>,<usec>,<flags>;
+# facility 0, so pri is the level.  Its text: drivers/base/core.c:5019-5020
+# "%s %s: " (driver, device), include/drm/drm_print.h:614-615 "[drm] ".
+# Its dictionary: drivers/base/core.c:4948-4985, SUBSYSTEM= and DEVICE=+pci:.
+# An engine reset, not a hang record: drivers/gpu/drm/i915/gt/intel_reset.c:1353 drm_notice "Resetting %s for %s" (level 5).
+5,2299,41100100,-;i915 0000:00:02.0: [drm] Resetting rcs0 for preemption time out
+ SUBSYSTEM=pci
+ DEVICE=+pci:0000:00:02.0

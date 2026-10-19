@@ -1,0 +1,3 @@
+5,2304,41400000,-;i915 0000:00:02.0: [drm] GT0: Resetting chip for stopped heartbeat on rcs0
+ SUBSYSTEM=pci
+ DEVICE=+pci:0000:00:02.0

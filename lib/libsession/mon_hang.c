@@ -1,0 +1,416 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * GPU hang blame's parser and join (mon_hang.h).  The forms are Linux
+ * 7.2.9's i915 with kernel/patches/0007: the error state's line
+ * (i915_gpu_error.c, error_msg), the guilty notice
+ * (i915_gem_context_hang_notice), the full reset's line (intel_reset.c,
+ * gt_notice "Resetting chip for") and the wedge's (drm_drv.c,
+ * drm_dev_wedged_event), each written by dev_printk on the display GPU,
+ * so its text starts "<driver> <address>: [drm] " and its dictionary
+ * names the device.  The kernel escapes every byte below a space, above
+ * '~', and '\' as "\xNN": no comm can end a line or start a dictionary
+ * line, and no escape makes a '[' or a ']'.
+ */
+
+#include "lib/libsession/mon_hang.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The forms' fixed words. */
+#define W_N		" context reset due to GPU hang"
+#define W_N0		"context reset due to GPU hang"
+#define W_W		"device wedged, needs recovery"
+#define W_H		"GPU HANG: ecode "
+#define W_H_ANY		"GPU HANG:"
+#define W_H_IN		", in "
+#define W_F		": Resetting chip for "
+#define W_DRM		": [drm] "
+#define W_DRV		"i915"
+
+#define LEN(s)		(sizeof(s) - 1)
+
+/* The display GPU's address as the dictionary and the text name it. */
+#define ADDR_MAX	32
+
+/* A header field's digits: a u64's at most. */
+#define NUM_DIGITS_MAX	20
+
+int
+mon_hang_kernel(const char *buf, size_t len)
+{
+	return (len >= 2 && buf[0] >= '0' && buf[0] <= '7' && buf[1] == ',');
+}
+
+static int
+is_digit(char c)
+{
+	return (c >= '0' && c <= '9');
+}
+
+/* A lower-case hex digit, as "%x" prints. */
+static int
+is_xdigit(char c)
+{
+	return (is_digit(c) || (c >= 'a' && c <= 'f'));
+}
+
+/* Whether s, n bytes, starts with w, wl bytes. */
+static int
+starts(const char *s, size_t n, const char *w, size_t wl)
+{
+	return (n >= wl && memcmp(s, w, wl) == 0);
+}
+
+/* Whether s, n bytes, ends with w, wl bytes. */
+static int
+ends(const char *s, size_t n, const char *w, size_t wl)
+{
+	return (n >= wl && memcmp(s + n - wl, w, wl) == 0);
+}
+
+/*
+ * A pid, s to s + n: decimal, 1 to MON_HANG_PID_MAX, no sign, no leading
+ * 0.  The pid, or 0.
+ */
+static uint32_t
+pid_of(const char *s, size_t n)
+{
+	uint32_t	v = 0;
+	size_t		i;
+
+	if (n == 0 || n > 7 || s[0] == '0')
+		return (0);
+	for (i = 0; i < n; i++) {
+		if (!is_digit(s[i]))
+			return (0);
+		v = v * 10 + (uint32_t)(s[i] - '0');
+	}
+	return (v <= MON_HANG_PID_MAX ? v : 0);
+}
+
+/* The last '[' in s to s + n, or NULL. */
+static const char *
+last_bracket(const char *s, size_t n)
+{
+	while (n > 0)
+		if (s[--n] == '[')
+			return (s + n);
+	return (NULL);
+}
+
+/*
+ * A run of at least one digit (or lower-case hex digit with hex) at *p,
+ * at most max; *p moved past it.  0, or -1.
+ */
+static int
+run(const char **p, const char *end, int hex, size_t min, size_t max)
+{
+	size_t	n = 0;
+
+	while (*p + n < end && n <= max &&
+	    (hex ? is_xdigit((*p)[n]) : is_digit((*p)[n])))
+		n++;
+	if (n < min || n > max)
+		return (-1);
+	*p += n;
+	return (0);
+}
+
+/*
+ * The H's tail after "GPU HANG: ecode ": "<d>:<x>:<x8>", then nothing or
+ * ", in <comm> [<pid>]", the pid in the last '[' and the ']' the text's
+ * last byte.  The kind, H or BAD.
+ */
+static enum mon_hang_kind
+form_h(const char *s, const char *end, struct mon_hang_rec *r)
+{
+	const char	*lb;
+	size_t		 n;
+
+	if (run(&s, end, 0, 1, 10) != 0 || s == end || *s++ != ':' ||
+	    run(&s, end, 1, 1, 8) != 0 || s == end || *s++ != ':' ||
+	    run(&s, end, 1, 8, 8) != 0)
+		return (MON_HANG_BAD);
+	if (s == end)
+		return (MON_HANG_H);		/* no pid */
+	n = (size_t)(end - s);
+	if (!starts(s, n, W_H_IN, LEN(W_H_IN)) || end[-1] != ']' ||
+	    (lb = last_bracket(s, n)) == NULL ||
+	    lb < s + LEN(W_H_IN) + 1 || lb[-1] != ' ' ||
+	    (r->pid = pid_of(lb + 1, (size_t)(end - 1 - (lb + 1)))) == 0)
+		return (MON_HANG_BAD);
+	return (MON_HANG_H);
+}
+
+/*
+ * The N's head before " context reset due to GPU hang":
+ * "<comm>[<pid>]", the pid in the last '['.  The kind, N or BAD.
+ */
+static enum mon_hang_kind
+form_n(const char *s, size_t n, struct mon_hang_rec *r)
+{
+	const char	*lb;
+
+	if (n == 0 || s[n - 1] != ']' ||
+	    (lb = last_bracket(s, n)) == NULL ||
+	    (r->pid = pid_of(lb + 1, (size_t)(s + n - 1 - (lb + 1)))) == 0)
+		return (MON_HANG_BAD);
+	return (MON_HANG_N);
+}
+
+/*
+ * The text after "<drv> <addr>: [drm] ", s to s + n, by its form: N and
+ * N0 on its end first, so a comm cannot make an N read as another form;
+ * then W; then H and F on its start.
+ */
+static enum mon_hang_kind
+form(const char *s, size_t n, struct mon_hang_rec *r)
+{
+	const char	*p = s, *end = s + n;
+
+	if (n == LEN(W_N0) && memcmp(s, W_N0, n) == 0)
+		return (MON_HANG_N0);
+	if (ends(s, n, W_N, LEN(W_N)))
+		return (form_n(s, n - LEN(W_N), r));
+	if (n == LEN(W_W) && memcmp(s, W_W, n) == 0)
+		return (MON_HANG_W);
+	if (starts(s, n, W_H, LEN(W_H)))
+		return (form_h(s + LEN(W_H), end, r));
+	if (starts(s, n, W_H_ANY, LEN(W_H_ANY)))
+		return (MON_HANG_BAD);
+	if (n >= 2 && s[0] == 'G' && s[1] == 'T') {
+		p += 2;
+		if (run(&p, end, 0, 1, 10) == 0 &&
+		    starts(p, (size_t)(end - p), W_F, LEN(W_F)))
+			return (MON_HANG_F);
+	}
+	return (MON_HANG_NONE);
+}
+
+/*
+ * The header, "<pri>,<seq>,<usec>,<flags>;", at buf: the usec into *usec
+ * and the text's start returned, or NULL.  pri is one digit 0 to 7
+ * (mon_hang_kernel).
+ */
+static const char *
+header(const char *buf, const char *end, uint64_t *usec)
+{
+	const char	*p = buf + 2, *q;
+	uint64_t	 v = 0;
+
+	if (run(&p, end, 0, 1, NUM_DIGITS_MAX) != 0 || p == end ||
+	    *p++ != ',')
+		return (NULL);
+	q = p;
+	if (run(&p, end, 0, 1, NUM_DIGITS_MAX) != 0 || p == end ||
+	    *p++ != ',')
+		return (NULL);
+	for (; q < p - 1; q++) {
+		if (v > (UINT64_MAX - 9) / 10)
+			return (NULL);
+		v = v * 10 + (uint64_t)(*q - '0');
+	}
+	/* The flags: what the kernel puts there, '-' or 'c', and no more. */
+	while (p < end && *p != ';' && *p != '\n' && p - buf < 64)
+		p++;
+	if (p == end || *p != ';')
+		return (NULL);
+	*usec = v;
+	return (p + 1);
+}
+
+enum mon_hang_kind
+mon_hang_parse(const char *buf, size_t len, const char *addr,
+    const char *drv, struct mon_hang_rec *r)
+{
+	char		 dict[2 * ADDR_MAX + 64];
+	const char	*end = buf + len, *text, *nl, *body;
+	size_t		 al, dl, tl;
+	int		 k;
+
+	memset(r, 0, sizeof(*r));
+	r->kind = MON_HANG_NONE;
+	al = strlen(addr);
+	if (!mon_hang_kernel(buf, len) || al == 0 || al > ADDR_MAX ||
+	    strcmp(drv, W_DRV) != 0 ||
+	    (text = header(buf, end, &r->usec)) == NULL ||
+	    (nl = memchr(text, '\n', (size_t)(end - text))) == NULL)
+		goto none;
+
+	/* The dictionary, whole: the device's two lines and nothing else. */
+	k = snprintf(dict, sizeof(dict), " SUBSYSTEM=pci\n DEVICE=+pci:%s\n",
+	    addr);
+	if (k < 0 || (size_t)k >= sizeof(dict))
+		goto none;
+	dl = (size_t)k;
+	if ((size_t)(end - (nl + 1)) != dl && (size_t)(end - (nl + 1)) !=
+	    dl - 1)
+		goto none;
+	if (memcmp(nl + 1, dict, (size_t)(end - (nl + 1))) != 0)
+		goto none;
+
+	/* "<drv> <addr>: [drm] " */
+	tl = (size_t)(nl - text);
+	if (!starts(text, tl, W_DRV, LEN(W_DRV)) || tl < LEN(W_DRV) + 1 ||
+	    text[LEN(W_DRV)] != ' ' ||
+	    !starts(text + LEN(W_DRV) + 1, tl - LEN(W_DRV) - 1, addr, al) ||
+	    !starts(text + LEN(W_DRV) + 1 + al, tl - LEN(W_DRV) - 1 - al,
+	    W_DRM, LEN(W_DRM)))
+		goto none;
+	body = text + LEN(W_DRV) + 1 + al + LEN(W_DRM);
+
+	r->kind = form(body, (size_t)(nl - body), r);
+	if (r->kind != MON_HANG_H && r->kind != MON_HANG_N)
+		r->pid = 0;
+	if (r->kind != MON_HANG_NONE)
+		return (r->kind);
+none:
+	memset(r, 0, sizeof(*r));
+	r->kind = MON_HANG_NONE;
+	return (MON_HANG_NONE);
+}
+
+/* Waiting record i out of the join. */
+static void
+drop(struct mon_hang_join *j, size_t i)
+{
+	memmove(&j->w[i], &j->w[i + 1], (j->n - i - 1) * sizeof(j->w[0]));
+	j->n--;
+}
+
+/* A hang into ev[*n]. */
+static void
+hang(struct mon_hang_ev *ev, size_t *n, enum mon_hang_what what,
+    enum mon_hang_kind kind, uint32_t pid, uint64_t usec)
+{
+	ev[*n].what = what;
+	ev[*n].kind = kind;
+	ev[*n].pid = pid;
+	ev[*n].usec = usec;
+	(*n)++;
+}
+
+/* Whether a, then b, are within the window: b no more than it after a. */
+static int
+within(uint64_t a, uint64_t b)
+{
+	return (b < a || b - a <= MON_HANG_JOIN_US);
+}
+
+size_t
+mon_hang_expire(struct mon_hang_join *j, uint64_t now,
+    struct mon_hang_ev ev[MON_HANG_WAIT_MAX])
+{
+	size_t	i = 0, n = 0;
+
+	while (i < j->n) {
+		if (within(j->w[i].usec, now)) {
+			i++;
+			continue;
+		}
+		if (j->w[i].pid == 0)
+			hang(ev, &n, MON_HANG_HANG, j->w[i].kind, 0,
+			    j->w[i].usec);
+		drop(j, i);
+	}
+	return (n);
+}
+
+/* The oldest waiting record of the other kind, of pid (any: pid 0). */
+static size_t
+oldest(const struct mon_hang_join *j, uint8_t notice, int any, uint32_t pid)
+{
+	size_t	i;
+
+	for (i = 0; i < j->n; i++)
+		if (j->w[i].notice != notice && (any || j->w[i].pid == pid))
+			return (i);
+	return (j->n);
+}
+
+/* r into the join's waiting records; the oldest out when they are full. */
+static void
+wait_on(struct mon_hang_join *j, const struct mon_hang_rec *r,
+    uint8_t notice, struct mon_hang_ev *ev, size_t *n)
+{
+	if (j->n == MON_HANG_WAIT_MAX) {
+		if (j->w[0].pid == 0)
+			hang(ev, n, MON_HANG_HANG, j->w[0].kind, 0,
+			    j->w[0].usec);
+		drop(j, 0);
+	}
+	j->w[j->n].usec = r->usec;
+	j->w[j->n].pid = r->pid;
+	j->w[j->n].notice = notice;
+	j->w[j->n].kind = (uint8_t)r->kind;
+	j->n++;
+}
+
+size_t
+mon_hang_join(struct mon_hang_join *j, const struct mon_hang_rec *r,
+    struct mon_hang_ev ev[MON_HANG_EV_MAX])
+{
+	struct mon_hang_wait	w;
+	size_t			n, i;
+	uint8_t			notice;
+
+	if (r->kind == MON_HANG_NONE)
+		return (0);
+	n = mon_hang_expire(j, r->usec, ev);
+	switch (r->kind) {
+	case MON_HANG_W:
+		hang(ev, &n, MON_HANG_WEDGE, r->kind, 0, r->usec);
+		return (n);
+	case MON_HANG_F:
+	case MON_HANG_BAD:
+		hang(ev, &n, MON_HANG_HANG, r->kind, 0, r->usec);
+		return (n);
+	default:
+		break;
+	}
+	notice = r->kind == MON_HANG_N || r->kind == MON_HANG_N0;
+	if (r->pid != 0) {
+		/* Its own other record first, then one of no one. */
+		if ((i = oldest(j, notice, 0, r->pid)) < j->n) {
+			drop(j, i);
+			return (n);
+		}
+		if ((i = oldest(j, notice, 0, 0)) < j->n) {
+			w = j->w[i];
+			drop(j, i);
+			hang(ev, &n, MON_HANG_HANG, (enum mon_hang_kind)w.kind,
+			    r->pid, w.usec);
+			return (n);
+		}
+		hang(ev, &n, MON_HANG_HANG, r->kind, r->pid, r->usec);
+		wait_on(j, r, notice, ev, &n);
+		return (n);
+	}
+	/* No pid: the oldest of the other kind, any pid's. */
+	if ((i = oldest(j, notice, 1, 0)) < j->n) {
+		w = j->w[i];
+		drop(j, i);
+		if (w.pid == 0)
+			hang(ev, &n, MON_HANG_HANG, (enum mon_hang_kind)w.kind,
+			    0, w.usec);
+		return (n);
+	}
+	wait_on(j, r, notice, ev, &n);
+	return (n);
+}

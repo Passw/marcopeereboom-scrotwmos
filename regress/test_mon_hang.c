@@ -1,0 +1,537 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_hang -- GPU hang blame's parser and join
+ * (lib/libsession/mon_hang.c; doc/design-gpu-blame.md, "Tests").
+ * The fixture records in regress/mon_hang/ are built from Linux 7.2.9's
+ * printk formats with kernel/patches/0007, each headed with the source
+ * lines it comes from; the records the hardware legs copy from real boxes
+ * replace them.  Each form parses from the
+ * display GPU's address and i915; every other facility, dictionary,
+ * driver, address and text is refused; a comm cannot steer the pid; a
+ * bad pid in a record that starts "GPU HANG:" or ends in the notice's
+ * words is a hang of no one; the join counts each hang once.  The bench
+ * prints mon_hang_parse's ns a record.
+ */
+
+#include "lib/libsession/mon_hang.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifndef REGRESS_DIR
+#define REGRESS_DIR	"."
+#endif
+
+#define ADDR		"0000:00:02.0"
+#define DICT		" SUBSYSTEM=pci\n DEVICE=+pci:" ADDR "\n"
+#define PFX		"i915 " ADDR ": [drm] "
+#define REC_MAX		8192
+
+static int	failures, tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else								\
+		fprintf(stderr, "  PASS: %s\n", (name));		\
+} while (0)
+
+/*
+ * A fixture's record: regress/mon_hang/<name>, its '#' header lines
+ * skipped.  Its length, or exits.
+ */
+static size_t
+fixture(const char *name, char *buf, size_t cap)
+{
+	char	 path[512], line[REC_MAX];
+	FILE	*f;
+	size_t	 n = 0, l;
+
+	(void)snprintf(path, sizeof(path), "%s/mon_hang/%s", REGRESS_DIR,
+	    name);
+	if ((f = fopen(path, "r")) == NULL) {
+		perror(path);
+		exit(1);
+	}
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (n == 0 && line[0] == '#')
+			continue;
+		l = strlen(line);
+		if (n + l >= cap) {
+			fprintf(stderr, "%s: too long\n", path);
+			exit(1);
+		}
+		memcpy(buf + n, line, l);
+		n += l;
+	}
+	(void)fclose(f);
+	return (n);
+}
+
+/* A record of pri at usec, its text, and its dictionary (NULL: none). */
+static size_t
+rec(char *buf, size_t cap, unsigned pri, unsigned long long usec,
+    const char *text, const char *dict)
+{
+	int	n;
+
+	n = snprintf(buf, cap, "%u,77,%llu,-;%s\n%s", pri, usec, text,
+	    dict != NULL ? dict : "");
+	return (n < 0 || (size_t)n >= cap ? 0 : (size_t)n);
+}
+
+/* The kind of a record of pri at 1 s with the device's dictionary. */
+static enum mon_hang_kind
+kind_of(unsigned pri, const char *text, struct mon_hang_rec *r)
+{
+	char	buf[REC_MAX];
+	size_t	n;
+
+	n = rec(buf, sizeof(buf), pri, 1000000, text, DICT);
+	return (mon_hang_parse(buf, n, ADDR, "i915", r));
+}
+
+static void
+test_fixtures(void)
+{
+	char			buf[REC_MAX];
+	struct mon_hang_rec	r;
+	size_t			n;
+
+	n = fixture("h_pid.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_kernel(buf, n) &&
+	    mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_H &&
+	    r.pid == 4321 && r.usec == 41200345, "fixture: an H, in pid 4321");
+	n = fixture("h_nopid.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_H &&
+	    r.pid == 0 && r.usec == 41200400, "fixture: an H with no pid");
+	n = fixture("n.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_N &&
+	    r.pid == 4321 && r.usec == 41100123, "fixture: an N of pid 4321");
+	n = fixture("n0.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_N0 &&
+	    r.pid == 0, "fixture: an N0");
+	n = fixture("f.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_F &&
+	    r.pid == 0, "fixture: an F, its reason not read");
+	n = fixture("w.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_W,
+	    "fixture: a W");
+	n = fixture("engine.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "fixture: an engine reset's line is no hang record");
+	/* The dictionary's last newline is the reader's to keep or not. */
+	n = fixture("n.kmsg", buf, sizeof(buf));
+	CHECK(mon_hang_parse(buf, n - 1, ADDR, "i915", &r) == MON_HANG_N,
+	    "fixture: an N with no newline after its dictionary");
+}
+
+static void
+test_facility(void)
+{
+	static const unsigned	fac[] = { 1, 8, 23, 32, 64, 128, 255 };
+	char			buf[REC_MAX];
+	struct mon_hang_rec	r;
+	size_t			i, n;
+	int			ok = 1;
+
+	for (i = 0; i < sizeof(fac) / sizeof(fac[0]); i++) {
+		n = rec(buf, sizeof(buf), fac[i] << 3 | 5, 1,
+		    PFX "vmm-gfx[4321] context reset due to GPU hang", DICT);
+		if (mon_hang_kernel(buf, n) ||
+		    mon_hang_parse(buf, n, ADDR, "i915", &r) != MON_HANG_NONE)
+			ok = 0;
+	}
+	CHECK(ok, "facility 1, 8, 23, 32, 64, 128 and 255: no hang record");
+	n = rec(buf, sizeof(buf), 256, 1,
+	    PFX "vmm-gfx[4321] context reset due to GPU hang", DICT);
+	CHECK(!mon_hang_kernel(buf, n) &&
+	    mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "a pri of 256 (facility 32, level 0): no hang record");
+	/* The first-byte filter: a user's record is skipped before a parse. */
+	CHECK(!mon_hang_kernel("14,1,2,-;x\n", 11) &&
+	    !mon_hang_kernel("8,1,2,-;x\n", 10) &&
+	    mon_hang_kernel("0,1,2,-;x\n", 10) &&
+	    mon_hang_kernel("7,1,2,-;x\n", 10) && !mon_hang_kernel("7", 1),
+	    "first byte: 0 to 7 then ',' is the kernel's, all else a user's");
+}
+
+static void
+test_device(void)
+{
+	char			buf[REC_MAX];
+	struct mon_hang_rec	r;
+	size_t			n;
+	const char		*t = PFX "vmm-gfx[4321] context reset due to "
+				    "GPU hang";
+
+	n = rec(buf, sizeof(buf), 5, 1, t, NULL);
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "no dictionary: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1, t,
+	    " SUBSYSTEM=pci\n DEVICE=+pci:0000:00:03.0\n");
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "DEVICE= of another address: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1, t,
+	    " SUBSYSTEM=pci\n DEVICE=+pci:" ADDR "x\n");
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "DEVICE=+pci: with a trailing byte: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1, t,
+	    " SUBSYSTEM=usb\n DEVICE=+pci:" ADDR "\n");
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "SUBSYSTEM= other than pci: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1, t, DICT " EXTRA=1\n");
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "a dictionary line more: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1,
+	    "xe " ADDR ": [drm] vmm-gfx[4321] context reset due to GPU hang",
+	    DICT);
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "text of xe: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1,
+	    "amdgpu " ADDR ": [drm] vmm-gfx[4321] context reset due to GPU "
+	    "hang", DICT);
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "text of amdgpu: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1, t, DICT);
+	CHECK(mon_hang_parse(buf, n, ADDR, "xe", &r) == MON_HANG_NONE,
+	    "a display GPU on xe: no form known (decision 11)");
+	n = rec(buf, sizeof(buf), 5, 1,
+	    "i915 0000:00:03.0: [drm] vmm-gfx[4321] context reset due to GPU "
+	    "hang", DICT);
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "text of another address: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1,
+	    "i915 " ADDR ": vmm-gfx[4321] context reset due to GPU hang", DICT);
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "\"[drm] \" missing: no hang record");
+	n = rec(buf, sizeof(buf), 5, 1, PFX "Resetting rcs0 for preemption "
+	    "time out", DICT);
+	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	    "an engine reset's line: no hang record");
+}
+
+static void
+test_forms(void)
+{
+	struct mon_hang_rec	r;
+
+	CHECK(kind_of(6, PFX "device wedged, needs recovery!", &r) ==
+	    MON_HANG_NONE, "a W with text after recovery: no hang record");
+	CHECK(kind_of(6, PFX "device wedged, but no recovery needed", &r) ==
+	    MON_HANG_NONE, "a wedge that needs no recovery: no hang record");
+	CHECK(kind_of(6, PFX "GPU HANG: ecode 1a:1:85dffffb", &r) ==
+	    MON_HANG_BAD, "an H whose ecode has a letter for a digit: "
+	    "not understood");
+	CHECK(kind_of(6, PFX "GPU HANG: ecode 12:1:85dffffb, in x [4321] ",
+	    &r) == MON_HANG_BAD, "an H with text after ']': not understood");
+	CHECK(kind_of(6, PFX "GPU HANG: ecode 12:1:85dffff", &r) ==
+	    MON_HANG_BAD, "an H with seven digits for eight: not understood");
+	CHECK(kind_of(6, PFX "GPU HANG: ecode 12:1:85DFFFFB", &r) ==
+	    MON_HANG_BAD, "an H in upper case hex: not understood");
+	CHECK(kind_of(5, PFX "vmm-gfx[4321] context reset due to GPU hang!",
+	    &r) == MON_HANG_NONE, "an N with text after hang: no hang record");
+	CHECK(kind_of(6, PFX "GPU HANG: ecod 1:1:85dffffb", &r) ==
+	    MON_HANG_BAD, "a \"GPU HANG:\" record that does not parse: "
+	    "not understood");
+	CHECK(kind_of(5, PFX "a-long-comm-nam[1234567 context reset due to "
+	    "GPU hang", &r) == MON_HANG_BAD,
+	    "an N cut before its ']': not understood");
+	CHECK(kind_of(5, PFX "GT0: Resetting chip for x[4321] context reset "
+	    "due to GPU hang", &r) == MON_HANG_N && r.pid == 4321,
+	    "an F's words as a comm: the N, pid 4321");
+	CHECK(kind_of(5, PFX "GT12: Resetting chip for anything [1]", &r) ==
+	    MON_HANG_F && r.pid == 0, "an F with any reason: no pid");
+	CHECK(kind_of(5, PFX "GT: Resetting chip for x", &r) == MON_HANG_NONE,
+	    "an F with no GT number: no hang record");
+}
+
+/* Comms a process can set: each N and H gives the process's own pid. */
+static void
+test_comms(void)
+{
+	static const char *const	comm[] = {
+		"GPU HANG: ecode", "GPU HANG:x", "GT0: Resetting chip for",
+		"x [1]", "a]", "]]]", "[[[[[[[[[[[[[[[", "a\\x0ab", "",
+		"a b c"
+	};
+	char				text[512];
+	struct mon_hang_rec		r;
+	size_t				i;
+	int				okn = 1, okh = 1;
+
+	for (i = 0; i < sizeof(comm) / sizeof(comm[0]); i++) {
+		(void)snprintf(text, sizeof(text), PFX "%s[4321] context reset "
+		    "due to GPU hang", comm[i]);
+		if (kind_of(5, text, &r) != MON_HANG_N || r.pid != 4321) {
+			fprintf(stderr, "    N comm '%s'\n", comm[i]);
+			okn = 0;
+		}
+		(void)snprintf(text, sizeof(text), PFX "GPU HANG: ecode "
+		    "12:1:85dffffb, in %s [4321]", comm[i]);
+		if (kind_of(6, text, &r) != MON_HANG_H || r.pid != 4321) {
+			fprintf(stderr, "    H comm '%s'\n", comm[i]);
+			okh = 0;
+		}
+	}
+	CHECK(okn, "N: every comm a process can set gives its own pid");
+	CHECK(okh, "H: every comm a process can set gives its own pid");
+}
+
+static void
+test_pids(void)
+{
+	static const char *const	bad[] = {
+		"0", "4194305", "-1", "01", "12345678901234567890", "", "1 ",
+		"+1"
+	};
+	char				text[512];
+	struct mon_hang_rec		r;
+	size_t				i;
+	int				ok = 1;
+
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		(void)snprintf(text, sizeof(text), PFX "x[%s] context reset "
+		    "due to GPU hang", bad[i]);
+		if (kind_of(5, text, &r) != MON_HANG_BAD || r.pid != 0)
+			ok = 0;
+		(void)snprintf(text, sizeof(text), PFX "GPU HANG: ecode "
+		    "12:1:85dffffb, in x [%s]", bad[i]);
+		if (kind_of(6, text, &r) != MON_HANG_BAD || r.pid != 0)
+			ok = 0;
+	}
+	CHECK(ok, "pid 0, 4194305, -1, 01, 20 digits: not understood");
+	CHECK(kind_of(5, PFX "x[4194304] context reset due to GPU hang", &r) ==
+	    MON_HANG_N && r.pid == 4194304 &&
+	    kind_of(5, PFX "x[1] context reset due to GPU hang", &r) ==
+	    MON_HANG_N && r.pid == 1, "pid 1 and 4194304 parse");
+}
+
+/* The join's hangs over records, then the window past the last. */
+struct leg {
+	enum mon_hang_kind	kind;
+	uint32_t		pid;
+	uint64_t		usec;
+};
+
+static size_t
+join(const struct leg *l, size_t nl, struct mon_hang_ev *out, size_t cap,
+    size_t *wedges)
+{
+	struct mon_hang_join	j;
+	struct mon_hang_ev	ev[MON_HANG_EV_MAX];
+	struct mon_hang_rec	r;
+	uint64_t		last = 0;
+	size_t			i, k, m, n = 0;
+
+	memset(&j, 0, sizeof(j));
+	*wedges = 0;
+	for (i = 0; i < nl; i++) {
+		r.kind = l[i].kind;
+		r.pid = l[i].pid;
+		r.usec = l[i].usec;
+		last = r.usec;
+		m = mon_hang_join(&j, &r, ev);
+		for (k = 0; k < m; k++) {
+			if (ev[k].what == MON_HANG_WEDGE)
+				(*wedges)++;
+			else if (n < cap)
+				out[n++] = ev[k];
+		}
+	}
+	m = mon_hang_expire(&j, last + MON_HANG_JOIN_US + 1, ev);
+	for (k = 0; k < m && n < cap; k++)
+		out[n++] = ev[k];
+	return (n);
+}
+
+#define S	1000000ULL
+#define NL(a)	(sizeof(a) / sizeof((a)[0]))
+
+static void
+test_join(void)
+{
+	struct mon_hang_ev	ev[32];
+	size_t			n, w, i;
+	int			ok;
+
+	{
+		const struct leg l[] = { { MON_HANG_N, 50, S },
+		    { MON_HANG_H, 50, S + 300000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 50 && ev[0].usec == S &&
+		    ev[0].kind == MON_HANG_N, "join: N then H, one hang at N");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_H, 50, S },
+		    { MON_HANG_N, 50, S + 300000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 50 && ev[0].usec == S,
+		    "join: H then N, one hang at H");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_N, 50, S } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 50, "join: an N alone, one hang");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_H, 50, S } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 50, "join: an H alone, one hang");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_N0, 0, S },
+		    { MON_HANG_H, 0, S + 200000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 0,
+		    "join: an N0 and an H with no pid, one hang of no one");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_H, 0, S },
+		    { MON_HANG_N, 50, S + 200000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 50 && ev[0].usec == S,
+		    "join: an H with no pid and a VM's N, the VM's hang");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_N, 50, S },
+		    { MON_HANG_H, 0, S + 200000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].pid == 50,
+		    "join: a VM's N and an H with no pid, the VM's hang");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_N, 50, S },
+		    { MON_HANG_N, 60, S + 100000 },
+		    { MON_HANG_H, 60, S + 300000 },
+		    { MON_HANG_H, 50, S + 400000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 2 && ev[0].pid == 50 && ev[1].pid == 60,
+		    "join: two VMs' records interleaved in one second, two "
+		    "hangs");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_H, 50, S },
+		    { MON_HANG_N, 50, S + 1001000 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 2 && ev[0].pid == 50 && ev[1].pid == 50,
+		    "join: an H and an N 1.001 s apart, two hangs of that "
+		    "owner, none of no one");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_N, 50, S },
+		    { MON_HANG_H, 0, 3 * S + 100 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 2 && ev[0].pid == 50 && ev[1].pid == 0 &&
+		    ev[1].usec == 3 * S + 100, "join: an H with no pid 2 s "
+		    "after the window, one hang of no one");
+	}
+	{
+		struct leg	l[10];
+
+		for (i = 0; i < 10; i++) {
+			l[i].kind = MON_HANG_N;
+			l[i].pid = 50;
+			l[i].usec = S + i * 90000;
+		}
+		n = join(l, NL(l), ev, 32, &w);
+		for (ok = n == 10, i = 0; i < n; i++)
+			ok = ok && ev[i].pid == 50;
+		CHECK(ok, "join: ten Ns of one VM in one second, ten hangs");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_F, 0, S },
+		    { MON_HANG_N, 50, S + 100 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 2 && ev[0].kind == MON_HANG_F && ev[0].pid == 0 &&
+		    ev[1].pid == 50, "join: an F beside an N, two hangs");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_W, 0, S } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 0 && w == 1, "join: a W is the wedge, no hang");
+	}
+	{
+		const struct leg l[] = { { MON_HANG_BAD, 0, S },
+		    { MON_HANG_NONE, 0, S + 1 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 1 && ev[0].kind == MON_HANG_BAD && ev[0].pid == 0,
+		    "join: a record not understood, a hang of no one at once");
+	}
+	{
+		/* Nine records of no one, each waiting: the oldest counted. */
+		struct leg	l[9];
+
+		for (i = 0; i < 9; i++) {
+			l[i].kind = MON_HANG_H;
+			l[i].pid = 0;
+			l[i].usec = S + i;
+		}
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 9, "join: nine waiting H with no pid, nine hangs "
+		    "of no one, the eighth kept waiting");
+	}
+	{
+		/* Each record joins at most one of the other kind. */
+		const struct leg l[] = { { MON_HANG_N, 50, S },
+		    { MON_HANG_H, 50, S + 1 }, { MON_HANG_H, 50, S + 2 } };
+		n = join(l, NL(l), ev, 32, &w);
+		CHECK(n == 2, "join: an N and two H of one pid, two hangs");
+	}
+}
+
+/* mon_hang_parse's ns a record, over the N fixture. */
+static void
+test_bench(void)
+{
+	char			buf[REC_MAX];
+	struct mon_hang_rec	r;
+	struct timespec		a, b;
+	size_t			n, i, loops = 1000000;
+	double			ns;
+
+	n = fixture("n.kmsg", buf, sizeof(buf));
+	(void)clock_gettime(CLOCK_MONOTONIC, &a);
+	for (i = 0; i < loops; i++)
+		(void)mon_hang_parse(buf, n, ADDR, "i915", &r);
+	(void)clock_gettime(CLOCK_MONOTONIC, &b);
+	ns = ((double)(b.tv_sec - a.tv_sec) * 1e9 +
+	    (double)(b.tv_nsec - a.tv_nsec)) / (double)loops;
+	fprintf(stderr, "  bench: mon_hang_parse %.0f ns a record\n", ns);
+	CHECK(ns < 20000, "bench: a record parses in under 20 us");
+}
+
+int
+main(void)
+{
+	fprintf(stderr, "=== mon_hang ===\n");
+	test_fixtures();
+	test_facility();
+	test_device();
+	test_forms();
+	test_comms();
+	test_pids();
+	test_join();
+	test_bench();
+	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
+	return (failures != 0);
+}

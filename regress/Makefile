@@ -52,7 +52,8 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
-	$(B)/test_alert $(B)/test_gpu_cfg $(B)/test_fbuf $(B)/test_vm_frames \
+	$(B)/test_alert $(B)/test_mon_hang $(B)/test_gpu_cfg $(B)/test_fbuf \
+	$(B)/test_vm_frames \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa \
 	$(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware \
@@ -101,6 +102,13 @@ $(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/sa
 # The dom0's alert codes, against doc/installing.md's table.
 $(B)/test_alert: test_alert.c ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c ../lib/libsession/alert.c
+
+# GPU hang blame's parser and join on the fixture records in mon_hang/.
+$(B)/test_mon_hang: test_mon_hang.c ../lib/libsession/mon_hang.c \
+    ../lib/libsession/mon_hang.h | $(B)
+	$(CC) $(CFLAGS) -I.. -DREGRESS_DIR=\"$(CURDIR)\" -fsanitize=undefined \
+		-fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_hang.c \
+		../lib/libsession/mon_hang.c
 
 # dom0's frame buffers: the checks on real descriptors, the
 # rate, the state table; under UBSan, trapping.
@@ -792,6 +800,15 @@ $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
 		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c \
 		../vmm/virtio_pci.c ../vmm/virtqueue.c ../vmm/vfio.c
 
+# GPU hang blame's parser and join (doc/design-gpu-blame.md): records
+# split at NUL bytes, each parsed and joined; its corpus the fixture
+# records of mon_hang/.
+$(B)/fuzz_mon_hang: fuzz_mon_hang.c ../lib/libsession/mon_hang.c \
+    ../lib/libsession/mon_hang.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
+		-o $@ fuzz_mon_hang.c ../lib/libsession/mon_hang.c
+
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
 # virglrenderer.patch leaves it, which mk/agent.mk fetches, unpacks,
@@ -857,11 +874,11 @@ $(B)/test_vgfx_i915: test_vgfx_i915.c $(B)/i915_ccmd.o | $(B)
 		test_vgfx_i915.c $(B)/i915_ccmd.o
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
 		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus \
-		$(B)/fuzz_pci.corpus
+		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -879,6 +896,9 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 		fuzz_vkr_cs.corpus
 	$(B)/fuzz_pci -max_total_time=60 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_pci.corpus fuzz_pci.corpus
+	$(B)/fuzz_mon_hang -max_total_time=60 -max_len=8192 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_mon_hang.corpus \
+		fuzz_mon_hang.corpus
 
 # Each harness run under -close_fd_mask=2 writes BUG's reason to a copy
 # of stderr made before the mask.  SWM_FUZZ_BUG makes the harness BUG on
@@ -886,12 +906,12 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 # reason must be in its log.
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci
+    $(B)/fuzz_pci $(B)/fuzz_mon_hang
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
 		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs \
-		$(B)/fuzz_check/pci
+		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -911,6 +931,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 		fuzz_vkr_cs.corpus
 	$(B)/fuzz_pci -seed=1 -runs=5000 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_check/pci fuzz_pci.corpus
+	$(B)/fuzz_mon_hang -seed=1 -runs=500000 -max_len=8192 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_check/mon_hang \
+		fuzz_mon_hang.corpus
 	@mkdir -p $(B)/fuzz_check/bug
 	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vkr_cs fuzz_pci; do \
 		if SWM_FUZZ_BUG="forced by fuzz-check" $(B)/$$f -runs=1 \
@@ -1232,6 +1255,7 @@ SUITES = test_tally \
 	test_libswm \
 	test_safe_text \
 	test_alert \
+	test_mon_hang \
 	test_gpu_cfg \
 	test_fbuf \
 	test_vm_frames \
@@ -1354,6 +1378,12 @@ $(OK)/test_safe_text: $(B)/test_safe_text | $(OK)
 $(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
 	@echo "=== Running the dom0 alert codes tests ==="
 	@$(B)/test_alert ../doc/installing.md
+	@echo ""
+	@touch $@
+
+$(OK)/test_mon_hang: $(B)/test_mon_hang $(wildcard mon_hang/*.kmsg) | $(OK)
+	@echo "=== Running GPU hang blame's parser and join tests ==="
+	@$(B)/test_mon_hang
 	@echo ""
 	@touch $@
 
@@ -1850,13 +1880,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 $(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci | $(OK)
-	@echo "=== Fuzzing at a fixed seed: bus, GPU, vmm-gfx, vkr, PCI ==="
+    $(B)/fuzz_pci $(B)/fuzz_mon_hang | $(OK)
+	@echo "=== Fuzzing (fixed seed): bus, GPU, vmm-gfx, vkr, PCI, hangs ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
