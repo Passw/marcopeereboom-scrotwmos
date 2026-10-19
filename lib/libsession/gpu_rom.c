@@ -1,0 +1,392 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/* A held GPU's ROM record and note.  See gpu_rom.h. */
+
+#include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/gpu.h"
+
+#include <sys/stat.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define REC_MAGIC	"SGRR"		/* the record's */
+#define NOTE_MAGIC	"SGRN"		/* the note's */
+#define ROM_VERSION	1
+
+/* The ROM's walk (drivers/pci/rom.c). */
+#define ROM_SECTOR		512
+#define ROM_HEADER_SIZE		0x1a
+#define ROM_PTR_TO_PCIR		0x18
+#define ROM_PCIR_LEN_MIN	0x18	/* PCI_ROM_DATA_STRUCT_MIN_LEN */
+#define PCIR_DATA_LEN		0x0a	/* its own length's offset */
+#define PCIR_IMAGE_LEN		0x10
+#define PCIR_LAST		0x15
+#define PCIR_LAST_BIT		0x80
+
+static void
+put32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+static void
+put64(uint8_t *p, uint64_t v)
+{
+	put32(p, (uint32_t)v);
+	put32(p + 4, (uint32_t)(v >> 32));
+}
+
+static uint32_t
+get32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
+	    (uint32_t)p[3] << 24);
+}
+
+static uint64_t
+get64(const uint8_t *p)
+{
+	return ((uint64_t)get32(p) | (uint64_t)get32(p + 4) << 32);
+}
+
+static uint16_t
+get16(const uint8_t *p)
+{
+	return ((uint16_t)(p[0] | p[1] << 8));
+}
+
+/* Whether a is a PCI address, NUL'd within 16 (gpu_addr_ok). */
+static int
+addr_ok(const char *a)
+{
+	return (strnlen(a, 16) < 16 && gpu_addr_ok(a));
+}
+
+int
+gpu_rom_ident(const struct gpu_rom_id *id, char *buf, size_t len)
+{
+	int	n;
+
+	if (!addr_ok(id->addr) || id->vendor > 0xffff ||
+	    id->device > 0xffff || id->subvendor > 0xffff ||
+	    id->subdevice > 0xffff)
+		return (-1);
+	n = snprintf(buf, len, "%s %04x:%04x %04x:%04x", id->addr,
+	    id->vendor, id->device, id->subvendor, id->subdevice);
+	return (n > 0 && (size_t)n < len && n <= KEYS_WORLD_USER_MAX ? 0 :
+	    -1);
+}
+
+static void
+id_pack(const struct gpu_rom_id *id, uint8_t *p)
+{
+	memset(p, 0, 16);
+	memcpy(p, id->addr, strnlen(id->addr, 15));
+	put32(p + 16, id->vendor);
+	put32(p + 20, id->device);
+	put32(p + 24, id->subvendor);
+	put32(p + 28, id->subdevice);
+}
+
+static int
+id_parse(const uint8_t *p, struct gpu_rom_id *id)
+{
+	memset(id, 0, sizeof(*id));
+	if (memchr(p, '\0', 16) == NULL)
+		return (-1);
+	memcpy(id->addr, p, 16);
+	id->vendor = get32(p + 16);
+	id->device = get32(p + 20);
+	id->subvendor = get32(p + 24);
+	id->subdevice = get32(p + 28);
+	return (addr_ok(id->addr) ? 0 : -1);
+}
+
+static int
+id_same(const struct gpu_rom_id *a, const struct gpu_rom_id *b)
+{
+	return (strncmp(a->addr, b->addr, sizeof(a->addr)) == 0 &&
+	    a->vendor == b->vendor && a->device == b->device &&
+	    a->subvendor == b->subvendor && a->subdevice == b->subdevice);
+}
+
+/* Whether n bytes at p are all 0. */
+static int
+zero(const uint8_t *p, size_t n)
+{
+	while (n-- > 0)
+		if (*p++ != 0)
+			return (0);
+	return (1);
+}
+
+void
+gpu_rom_rec_pack(const struct gpu_rom_rec *r, uint8_t out[GPU_ROM_REC_LEN])
+{
+	memset(out, 0, GPU_ROM_REC_LEN);
+	memcpy(out, REC_MAGIC, 4);
+	put32(out + 4, ROM_VERSION);
+	id_pack(&r->id, out + 8);
+	put32(out + 40, r->src);
+	put64(out + 44, r->len);
+	put64(out + 52, r->watched);
+	memcpy(out + 60, r->sha, GPU_ROM_SHA);
+	put64(out + 92, r->when);
+}
+
+int
+gpu_rom_rec_parse(const uint8_t *in, size_t len, struct gpu_rom_rec *r)
+{
+	memset(r, 0, sizeof(*r));
+	if (len != GPU_ROM_REC_LEN || memcmp(in, REC_MAGIC, 4) != 0 ||
+	    get32(in + 4) != ROM_VERSION || id_parse(in + 8, &r->id) != 0 ||
+	    !zero(in + 100, 4))
+		return (-1);
+	r->src = get32(in + 40);
+	r->len = get64(in + 44);
+	r->watched = get64(in + 52);
+	memcpy(r->sha, in + 60, GPU_ROM_SHA);
+	r->when = get64(in + 92);
+	if (r->src > GPU_ROM_SRC_BOOT || r->len > GPU_ROM_MAX ||
+	    r->watched > r->len)
+		return (-1);
+	return (0);
+}
+
+void
+gpu_rom_note_pack(const struct gpu_rom_note *n, uint8_t out[GPU_ROM_NOTE_LEN])
+{
+	memset(out, 0, GPU_ROM_NOTE_LEN);
+	memcpy(out, NOTE_MAGIC, 4);
+	put32(out + 4, ROM_VERSION);
+	id_pack(&n->id, out + 8);
+	memcpy(out + 40, n->session, strnlen(n->session, GPU_ROM_SESSION - 1));
+	put64(out + 72, n->when);
+	put32(out + 80, n->changed ? 1 : 0);
+	memcpy(out + 84, n->sha, GPU_ROM_SHA);
+}
+
+int
+gpu_rom_note_parse(const uint8_t *in, size_t len, struct gpu_rom_note *n)
+{
+	memset(n, 0, sizeof(*n));
+	if (len != GPU_ROM_NOTE_LEN || memcmp(in, NOTE_MAGIC, 4) != 0 ||
+	    get32(in + 4) != ROM_VERSION || id_parse(in + 8, &n->id) != 0 ||
+	    memchr(in + 40, '\0', GPU_ROM_SESSION) == NULL ||
+	    in[40] == '\0' || get32(in + 80) > 1 || !zero(in + 116, 12))
+		return (-1);
+	memcpy(n->session, in + 40, GPU_ROM_SESSION);
+	n->when = get64(in + 72);
+	n->changed = get32(in + 80);
+	memcpy(n->sha, in + 84, GPU_ROM_SHA);
+	return (0);
+}
+
+uint64_t
+gpu_rom_walk(const uint8_t *rom, size_t n)
+{
+	size_t		image = 0, pds;
+	uint16_t	length, dlen;
+	int		last;
+
+	do {
+		/* The header: on a sector, whole, 55 AA. */
+		if (image % ROM_SECTOR != 0 || image > n ||
+		    n - image < ROM_HEADER_SIZE ||
+		    get16(rom + image) != 0xaa55)
+			break;
+		/* Its PCIR: aligned, within the bytes, its length sane. */
+		pds = image + get16(rom + image + ROM_PTR_TO_PCIR);
+		if (pds % 4 != 0 || pds > n || n - pds < PCIR_DATA_LEN + 2 ||
+		    memcmp(rom + pds, "PCIR", 4) != 0)
+			break;
+		dlen = get16(rom + pds + PCIR_DATA_LEN);
+		if (dlen < ROM_PCIR_LEN_MIN || dlen == 0xffff ||
+		    n - pds < dlen)
+			break;
+		last = rom[pds + PCIR_LAST] & PCIR_LAST_BIT;
+		length = get16(rom + pds + PCIR_IMAGE_LEN);
+		image += (size_t)length * ROM_SECTOR;
+		/* The next must hold a header too, or the walk ends here. */
+		if (!last && (image > n || n - image < ROM_HEADER_SIZE ||
+		    get16(rom + image) != 0xaa55))
+			break;
+	} while (length != 0 && !last);
+	return (image < n ? image : n);
+}
+
+/*
+ * The sealed file of kind for id under dirfd into pt (len bytes exactly):
+ * 0, 1 no file, -1 one that does not open.
+ */
+static int
+blob_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const struct gpu_rom_id *id, uint8_t *pt, size_t len)
+{
+	uint8_t		 blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN + 1], *p;
+	char		 ident[GPU_ROM_ID_LEN], name[KEYS_BLOB_NAME_LEN + 1];
+	struct stat	 st;
+	size_t		 plen;
+	ssize_t		 r;
+	int		 fd, rv = -1;
+
+	if (gpu_rom_ident(id, ident, sizeof(ident)) != 0 ||
+	    keys_blob_name(master, kind, ident, name) != 0)
+		return (-1);
+	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
+	if ((fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 1 : -1);
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		(void)close(fd);
+		return (-1);
+	}
+	r = read(fd, blob, sizeof(blob));
+	(void)close(fd);
+	if (r > 0 && keys_blob_open(master, name, blob, (size_t)r, &p,
+	    &plen) == 0 && plen == len) {
+		memcpy(pt, p, len);
+		rv = 0;
+	}
+	explicit_bzero(blob, sizeof(blob));
+	return (rv);
+}
+
+int
+gpu_rom_rec_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *id, struct gpu_rom_rec *rec)
+{
+	uint8_t	pt[GPU_ROM_REC_LEN];
+	int	rc;
+
+	if ((rc = blob_read(dirfd, master, KEYS_BLOB_GPU, id, pt,
+	    sizeof(pt))) != 0)
+		return (rc);
+	if (gpu_rom_rec_parse(pt, sizeof(pt), rec) != 0 ||
+	    !id_same(&rec->id, id))
+		return (-1);
+	return (0);
+}
+
+int
+gpu_rom_note_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *id, struct gpu_rom_note *note)
+{
+	uint8_t	pt[GPU_ROM_NOTE_LEN];
+	int	rc;
+
+	if ((rc = blob_read(dirfd, master, KEYS_BLOB_GPU_NOTE, id, pt,
+	    sizeof(pt))) != 0)
+		return (rc);
+	if (gpu_rom_note_parse(pt, sizeof(pt), note) != 0 ||
+	    !id_same(&note->id, id))
+		return (-1);
+	return (0);
+}
+
+static size_t
+seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const struct gpu_rom_id *id, const uint8_t *pt, size_t len,
+    char name[KEYS_BLOB_NAME_LEN + 1], uint8_t *out, size_t cap)
+{
+	char	ident[GPU_ROM_ID_LEN];
+
+	name[0] = '\0';
+	if (gpu_rom_ident(id, ident, sizeof(ident)) != 0 ||
+	    keys_blob_name(master, kind, ident, name) != 0 ||
+	    cap < len + KEYS_BLOB_OVERHEAD)
+		return (0);
+	return (keys_blob_seal(master, name, pt, len, out, cap));
+}
+
+size_t
+gpu_rom_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_rec *rec, char name[KEYS_BLOB_NAME_LEN + 1],
+    uint8_t *out, size_t cap)
+{
+	uint8_t	pt[GPU_ROM_REC_LEN];
+
+	gpu_rom_rec_pack(rec, pt);
+	return (seal(master, KEYS_BLOB_GPU, &rec->id, pt, sizeof(pt), name,
+	    out, cap));
+}
+
+size_t
+gpu_rom_note_seal(const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_note *note, char name[KEYS_BLOB_NAME_LEN + 1],
+    uint8_t *out, size_t cap)
+{
+	uint8_t	pt[GPU_ROM_NOTE_LEN];
+
+	gpu_rom_note_pack(note, pt);
+	return (seal(master, KEYS_BLOB_GPU_NOTE, &note->id, pt, sizeof(pt),
+	    name, out, cap));
+}
+
+int
+gpu_rom_judge(int rc, const struct gpu_rom_rec *rec,
+    const struct gpu_rom_rec *seen, const struct gpu_rom_note *note)
+{
+	if (rc == 1)
+		return (GPU_ROM_NO_RECORD);
+	if (rc != 0 || !id_same(&rec->id, &seen->id))
+		return (GPU_ROM_RECORD_BAD);
+	if (rec->src == seen->src && rec->len == seen->len &&
+	    rec->watched == seen->watched &&
+	    memcmp(rec->sha, seen->sha, GPU_ROM_SHA) == 0)
+		return (GPU_ROM_APPROVED);
+	return (note != NULL ? GPU_ROM_CHANGED_VM : GPU_ROM_CHANGED);
+}
+
+const char *
+gpu_rom_words(int answer)
+{
+	static const char *const	words[] = {
+		[GPU_ROM_UNJUDGED] = "not read",
+		[GPU_ROM_APPROVED] = "approved",
+		[GPU_ROM_NO_RECORD] = "no recorded ROM",
+		[GPU_ROM_RECORD_BAD] = "record does not open",
+		[GPU_ROM_CHANGED] = "ROM changed",
+		[GPU_ROM_CHANGED_VM] = "ROM changed after its last guest",
+	};
+
+	if (answer < 0 || (size_t)answer >= sizeof(words) / sizeof(words[0]))
+		return ("?");
+	return (words[answer]);
+}
+
+const char *
+gpu_rom_src_words(uint32_t src)
+{
+	switch (src) {
+	case GPU_ROM_SRC_CARD:
+		return ("card");
+	case GPU_ROM_SRC_BOOT:
+		return ("boot copy");
+	case GPU_ROM_SRC_NONE:
+		return ("no image");
+	default:
+		return ("?");
+	}
+}

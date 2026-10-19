@@ -897,6 +897,61 @@ gpu_group_direct(const char *sysroot, int g)
 	return (hit);
 }
 
+/* Group grp's members now into fa: mem_bad when unread or past the max. */
+static void
+gpu_members(const char *sysroot, int grp, struct gpu_facts *fa)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 dir[PATH_MAX];
+
+	fa->nmem = 0;
+	if (grp < 0 || snprintf(dir, sizeof(dir),
+	    "%s/kernel/iommu_groups/%d/devices", sysroot, grp) >=
+	    (int)sizeof(dir) || (d = opendir(dir)) == NULL) {
+		fa->mem_bad = 1;
+		return;
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		if (fa->nmem == GPU_MEMBERS ||
+		    strlen(de->d_name) >= sizeof(fa->mem[0])) {
+			fa->mem_bad = 1;
+			break;
+		}
+		(void)strlcpy(fa->mem[fa->nmem++], de->d_name,
+		    sizeof(fa->mem[0]));
+	}
+	(void)closedir(d);
+}
+
+/*
+ * Check 8's facts: the ATS capability of each of GPU g's card functions,
+ * the card's slot's and the group's members that are not bridges, read
+ * from config space before the hold, as the kernel enumerated them.
+ */
+static void
+gpu_card_ats(const char *sysroot, const struct gpu_box *box, size_t g,
+    struct gpu_facts *fa)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi], *f;
+	char			 p[PATH_MAX];
+	size_t			 j;
+
+	for (j = 0; j < box->n; j++) {
+		f = &box->fn[j];
+		if (!gpu_of_card(box, g, j) && (gf->group < 0 ||
+		    f->group != gf->group || !f->cls_ok ||
+		    (f->cls >> 8) == PCI_CLASS_BRIDGE_PCI))
+			continue;
+		fa->ats |= snprintf(p, sizeof(p),
+		    "%s/bus/pci/devices/%s/config", sysroot, f->addr) >=
+		    (int)sizeof(p) ? GPU_CFG_BAD : gpu_cfg_bridge(p, NULL) &
+		    (GPU_CFG_ATS | GPU_CFG_BAD);
+	}
+}
+
 void
 gpu_box_facts(const char *sysroot, const char *cmdline, struct gpu_box *box)
 {
@@ -917,6 +972,8 @@ gpu_box_facts(const char *sysroot, const char *cmdline, struct gpu_box *box)
 		memset(fa, 0, sizeof(*fa));
 		f = &box->fn[box->g[i].fi];
 		fa->direct = gpu_group_direct(sysroot, f->group);
+		gpu_members(sysroot, f->group, fa);
+		gpu_card_ats(sysroot, box, i, fa);
 		if (f->parent == GPU_PARENT_UNKNOWN)
 			fa->cfg |= GPU_CFG_BAD;	/* a path not walked */
 		for (j = f->parent; j >= 0; j = box->fn[j].parent) {
@@ -953,25 +1010,35 @@ gpu_of_card(const struct gpu_box *box, size_t g, size_t j)
 	    !gpu_is_gpu(f) && gpu_is_card_fn(gf, f)));
 }
 
-/* fn[j] held now: its override pci-stub, its driver re-read. */
+/*
+ * fn[j] held now as expect says: pci-stub's override and no driver but
+ * pci-stub; or, "ready", vfio-pci's override and vfio-pci bound.  Its
+ * driver re-read.
+ */
 static int
-gpu_held_now(const char *sysroot, const struct gpu_fn *fj)
+gpu_held_now(const char *sysroot, const struct gpu_fn *fj, int expect)
 {
 	struct gpu_fn	f = *fj;
+	char		dir[PATH_MAX], ov[32];
 
 	gpu_driver(sysroot, f.addr, f.drv, sizeof(f.drv));
-	return (gpu_is_held(sysroot, &f));
+	if (expect != GPU_EXPECT_VFIO)
+		return (gpu_is_held(sysroot, &f));
+	return (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
+	    f.addr) < (int)sizeof(dir) &&
+	    sys_line(dir, "driver_override", ov, sizeof(ov)) == 0 &&
+	    strcmp(ov, "vfio-pci") == 0 && strcmp(f.drv, "vfio-pci") == 0);
 }
 
-/* 1: the GPU and each function of its card held. */
+/* 1: the GPU and each function of its card held, as expected. */
 static int
 gpu_check_held(const char *sysroot, const struct gpu_box *box, size_t g)
 {
 	size_t	j;
 
 	for (j = 0; j < box->n; j++)
-		if (gpu_of_card(box, g, j) &&
-		    !gpu_held_now(sysroot, &box->fn[j]))
+		if (gpu_of_card(box, g, j) && !gpu_held_now(sysroot,
+		    &box->fn[j], box->g[g].expect))
 			return (GPU_FAIL);
 	return (GPU_PASS);
 }
@@ -1076,16 +1143,130 @@ gpu_group_ok(const char *sysroot, const struct gpu_box *box, size_t g,
 	char			 drv[NAME_MAX + 1];
 
 	if (gpu_of_card(box, g, j))
-		return (gpu_held_now(sysroot, f));
+		return (gpu_held_now(sysroot, f, box->g[g].expect));
 	if (!f->cls_ok || (f->cls >> 8) != PCI_CLASS_BRIDGE_PCI)
 		return (0);
 	gpu_driver(sysroot, f->addr, drv, sizeof(drv));
 	return (drv[0] == '\0' || strcmp(drv, "pcieport") == 0);
 }
 
+/* Whether name is one of fa's members at boot. */
+static int
+gpu_was_member(const struct gpu_facts *fa, const char *name)
+{
+	size_t	i;
+
+	for (i = 0; i < fa->nmem; i++)
+		if (strcmp(fa->mem[i], name) == 0)
+			return (1);
+	return (0);
+}
+
 /*
- * 7: a clean group and slot: each member of its group its card's, held,
- * or a port; each function in its slot its card's, held.
+ * Check 7's compare: GPU g's group number, its group's members as a set,
+ * the bridges on its path and each one's ids, read again and held to
+ * boot's.  0 the same; -1 with the item, at boot and now, in why.
+ */
+static int
+gpu_topology(const char *sysroot, const struct gpu_box *box, size_t g,
+    char *why, size_t len)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
+	const struct gpu_facts	*fa = &box->g[g].facts;
+	const struct gpu_bridge	*br;
+	struct dirent		*de;
+	DIR			*d;
+	char			 dir[PATH_MAX], real[PATH_MAX], v[32];
+	char			*c, *sv, *path[GPU_BRIDGES + 2];
+	unsigned long		 vend, dev;
+	size_t			 n = 0, i, now = 0;
+	int			 grp;
+
+	why[0] = '\0';
+	/* No group, or past what boot kept: check 7's own, "shared". */
+	if (gf->group < 0 || fa->mem_bad)
+		return (0);
+	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
+	    gf->addr) >= (int)sizeof(dir))
+		return (-1);
+	if ((grp = gpu_group(dir)) != gf->group) {
+		(void)snprintf(why, len, "its group: %d at boot, %d now",
+		    gf->group, grp);
+		return (-1);
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/kernel/iommu_groups/%d/devices",
+	    sysroot, grp);
+	if ((d = opendir(dir)) == NULL) {
+		(void)snprintf(why, len, "its group's members: unread");
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		now++;
+		if (!gpu_was_member(fa, de->d_name)) {
+			(void)snprintf(why, len, "its group: %s added since "
+			    "boot", de->d_name);
+			(void)closedir(d);
+			return (-1);
+		}
+	}
+	(void)closedir(d);
+	if (now != fa->nmem) {
+		(void)snprintf(why, len, "its group: %zu members at boot, %zu "
+		    "now", fa->nmem, now);
+		return (-1);
+	}
+	/* The path: each PCI address above the GPU's, the root port first. */
+	(void)snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
+	    gf->addr);
+	if (realpath(dir, real) == NULL) {
+		(void)snprintf(why, len, "its path: unread");
+		return (-1);
+	}
+	/*
+	 * Counted from the last root bus, as gpu_parent stops there: a VMD
+	 * domain's pciDDDDD:BB sits under a function of the host's.
+	 */
+	for (c = strtok_r(real, "/", &sv); c != NULL;
+	    c = strtok_r(NULL, "/", &sv))
+		if (strncmp(c, "pci", 3) == 0 &&
+		    isxdigit((unsigned char)c[3]) && strchr(c, ':') != NULL)
+			n = 0;
+		else if (gpu_addr_ok(c) && n < GPU_BRIDGES + 2)
+			path[n++] = c;
+	if (n == 0 || n - 1 != fa->nbr) {
+		(void)snprintf(why, len, "its path: %zu bridges at boot, %zu "
+		    "now", fa->nbr, n > 0 ? n - 1 : 0);
+		return (-1);
+	}
+	for (i = 0; i < fa->nbr; i++) {
+		br = &fa->br[i];
+		if (strcmp(path[n - 2 - i], br->addr) != 0) {
+			(void)snprintf(why, len, "its path: %s at boot, %s now",
+			    br->addr, path[n - 2 - i]);
+			return (-1);
+		}
+		(void)snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s",
+		    sysroot, br->addr);
+		vend = sys_line(dir, "vendor", v, sizeof(v)) == 0 ?
+		    strtoul(v, NULL, 16) : ~0UL;
+		dev = sys_line(dir, "device", v, sizeof(v)) == 0 ?
+		    strtoul(v, NULL, 16) : ~0UL;
+		if (vend != br->vendor || dev != br->device) {
+			(void)snprintf(why, len, "bridge %s: %04x:%04x at "
+			    "boot, %04lx:%04lx now", br->addr, br->vendor,
+			    br->device, vend, dev);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * 7: a clean group and slot, the same as at boot: the topology's
+ * compare (gpu_gate's, in why7), then each member of its group its
+ * card's, held, or a port; each function in its slot its card's, held.
  */
 static int
 gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
@@ -1097,10 +1278,13 @@ gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
 	size_t			 j;
 	int			 ok = 1, any = 0;
 
+	if (box->g[g].why7 == GPU_WHY7_TOPOLOGY || box->g[g].facts.mem_bad)
+		return (GPU_FAIL);
 	for (j = 0; j < box->n && ok; j++)
 		if (gpu_same_slot(gf->addr, box->fn[j].addr))
 			ok = gpu_of_card(box, g, j) &&
-			    gpu_held_now(sysroot, &box->fn[j]);
+			    gpu_held_now(sysroot, &box->fn[j],
+			    box->g[g].expect);
 	if (!ok || gf->group < 0 || snprintf(dir, sizeof(dir),
 	    "%s/kernel/iommu_groups/%d/devices", sysroot, gf->group) >=
 	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
@@ -1118,11 +1302,15 @@ gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
 	return (ok && any ? GPU_PASS : GPU_FAIL);
 }
 
-/* 8: no ATS: the line says noats, else the attach reads it off. */
+/*
+ * 8: no ATS, decided at boot: the line says noats, or no card function
+ * has the capability (its config space read before the hold).  One that
+ * did not read fails.
+ */
 static int
 gpu_check_ats(const char *sysroot, const struct gpu_box *box, size_t g)
 {
-	return (box->noats ? GPU_PASS : GPU_UNPROVEN);
+	return (box->noats || box->g[g].facts.ats == 0 ? GPU_PASS : GPU_FAIL);
 }
 
 const struct gpu_check	gpu_checks[] = {
@@ -1139,19 +1327,24 @@ const struct gpu_check	gpu_checks[] = {
 	    NULL, gpu_check_fixed },
 	{ GPU_GATE_GROUP, "its IOMMU group or slot is shared", NULL,
 	    gpu_check_group },
-	{ GPU_GATE_ATS, "ATS on", "ATS: checked at attach", gpu_check_ats },
+	{ GPU_GATE_ATS, "ATS capable", NULL, gpu_check_ats },
 };
 const size_t	gpu_nchecks = NITEMS(gpu_checks);
 
 void
-gpu_gate(const char *sysroot, struct gpu_box *box, size_t g)
+gpu_gate(const char *sysroot, struct gpu_box *box, size_t g, int expect)
 {
 	struct gpu_one	*o = &box->g[g];
 	size_t		 i;
 	int		 r;
 
-	o->fails = o->unproven = 0;
+	/* What holds for the boot stays failed: "left on vfio-pci". */
+	o->fails = o->boot_fails;
+	o->unproven = 0;
 	o->first = 0;
+	o->expect = (uint8_t)expect;
+	o->why7 = gpu_topology(sysroot, box, g, o->topo, sizeof(o->topo)) ==
+	    0 ? GPU_WHY7_NONE : GPU_WHY7_TOPOLOGY;
 	for (i = 0; i < gpu_nchecks; i++) {
 		r = gpu_checks[i].fn(sysroot, box, g);
 		if (r == GPU_UNPROVEN)
@@ -1159,9 +1352,24 @@ gpu_gate(const char *sysroot, struct gpu_box *box, size_t g)
 		else if (r != GPU_PASS)
 			o->fails |= 1U << gpu_checks[i].code;
 	}
+	if ((o->fails & (1U << GPU_GATE_GROUP)) && o->why7 == GPU_WHY7_NONE)
+		o->why7 = GPU_WHY7_SHARED;
 	for (i = 1; i <= GPU_GATE_ATS && o->first == 0; i++)
 		if (o->fails & (1U << i))
 			o->first = (uint8_t)i;
+}
+
+const char *
+gpu_check_words(uint8_t code, uint8_t why7)
+{
+	size_t	i;
+
+	if (code == GPU_GATE_GROUP && why7 == GPU_WHY7_TOPOLOGY)
+		return ("topology changed since boot");
+	for (i = 0; i < gpu_nchecks; i++)
+		if (gpu_checks[i].code == code)
+			return (gpu_checks[i].words);
+	return ("?");
 }
 
 uint32_t
@@ -1312,7 +1520,7 @@ gpu_status_ats(const char *sysroot, struct helper_gpu_status *s)
  * Whether a is a PCI address as sysfs names one: a 4 or 5 hex digit
  * domain, then ":bb:dd.f" in hex.  sscanf alone takes "0x" as a prefix.
  */
-static int
+int
 gpu_addr_ok(const char *a)
 {
 	size_t	len = strlen(a), i;

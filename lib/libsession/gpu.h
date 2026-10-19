@@ -51,6 +51,8 @@ struct gpu_fn {
 int	gpu_is_gpu(const struct gpu_fn *f);
 /* A function of gpu's card: its vendor's audio, USB-C or UCSI. */
 int	gpu_is_card_fn(const struct gpu_fn *gpu, const struct gpu_fn *f);
+/* Whether a is a PCI address as sysfs names one: "dddd:bb:dd.f". */
+int	gpu_addr_ok(const char *a);
 /* Same domain, bus and device: "dddd:bb:dd." */
 int	gpu_same_slot(const char *a, const char *b);
 /* The driver bound to addr into drv, "" for none. */
@@ -175,6 +177,20 @@ struct gpu_box;
 #define GPU_GATE_GROUP		7
 #define GPU_GATE_ATS		8
 
+/*
+ * The driver the gate reads back on a held GPU's card (checks 1 and 7):
+ * pci-stub's in every state of the cycle but "ready", vfio-pci's there
+ * (doc/design-gpu-handoff.md, "The gate again").
+ */
+#define GPU_EXPECT_STUB		0	/* override pci-stub, no driver */
+#define GPU_EXPECT_VFIO		1	/* override and driver vfio-pci */
+
+/* Why check 7 failed: its words. */
+#define GPU_WHY7_NONE		0
+#define GPU_WHY7_SHARED		1	/* "shared" */
+#define GPU_WHY7_TOPOLOGY	2	/* "topology changed since boot" */
+#define GPU_TOPO_LINE		128
+
 /* Check 8 passes on a pci= option that begins with this. */
 #define GPU_CMDLINE_NOATS	"noats"
 
@@ -198,12 +214,24 @@ struct gpu_bridge {
 	uint8_t		cfg;		/* GPU_CFG_* */
 };
 
+/* A group's members kept at boot, for check 7's compare. */
+#define GPU_MEMBERS		16
+
 /* One GPU's fixed facts, read once before the hold (gpu_box_facts). */
 struct gpu_facts {
 	struct gpu_bridge	br[GPU_BRIDGES];
 	size_t			nbr;
 	uint8_t			cfg;	/* every bridge's GPU_CFG_*, or'd */
 	uint8_t			direct;	/* a direct region, or unreadable */
+	/*
+	 * Check 8 at boot: every card function's GPU_CFG_ATS, or
+	 * GPU_CFG_BAD for one whose config space did not read, or'd.
+	 */
+	uint8_t			ats;
+	/* Its group's members at boot; mem_bad: unread, or past the max. */
+	char			mem[GPU_MEMBERS][16];
+	size_t			nmem;
+	uint8_t			mem_bad;
 };
 
 /*
@@ -238,10 +266,15 @@ struct gpu_check {
 extern const struct gpu_check	gpu_checks[];
 extern const size_t		gpu_nchecks;
 /*
- * Every check on GPU g of the box: its fails, unproven and first (the
- * lowest failed, 0 for none).  The mutable facts re-read.  The monitor's.
+ * Every check on GPU g of the box, its card read back on the driver
+ * expect names (GPU_EXPECT_*): its fails, unproven and first (the lowest
+ * failed, 0 for none), and check 7's why.  The mutable facts re-read,
+ * the topology compared with boot's.  The monitor's.
  */
-void	gpu_gate(const char *sysroot, struct gpu_box *box, size_t g);
+void	gpu_gate(const char *sysroot, struct gpu_box *box, size_t g,
+	    int expect);
+/* A check's words, check 7's by its why (GPU_WHY7_*). */
+const char	*gpu_check_words(uint8_t code, uint8_t why7);
 /*
  * The alert GPU g's gate raises at boot: ALERT_GPU_CHECK(first) when a
  * check failed and an allowed row would give it whole; else 0, none (no
@@ -312,6 +345,10 @@ struct gpu_one {
 	uint16_t		 unproven;	/* bit N: check N not proven */
 	uint8_t			 first;		/* lowest failed, 0, NOT_RUN */
 	struct gpu_facts	 facts;		/* read before the hold */
+	uint16_t		 boot_fails;	/* failed for the boot: kept */
+	uint8_t			 expect;	/* GPU_EXPECT_*, the last gate's */
+	uint8_t			 why7;		/* GPU_WHY7_* */
+	char			 topo[GPU_TOPO_LINE];	/* what changed */
 	uint8_t			 scrub;		/* GPU_SCRUB_* */
 	uint8_t			 scrub_why;	/* gpu_scrub.h SCRUB_W_* */
 	uint8_t			 scrub_guest;	/* the REPORT's SCRUB_R_* */

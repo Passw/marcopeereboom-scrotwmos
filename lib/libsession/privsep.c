@@ -2279,13 +2279,21 @@ gpu_report_gate(const struct gpu_box *box, size_t g)
 		if (o->fails & (1U << gpu_checks[i].code))
 			(void)snprintf(line + strlen(line),
 			    sizeof(line) - strlen(line), "; %u: %s",
-			    gpu_checks[i].code, gpu_checks[i].words);
+			    gpu_checks[i].code, gpu_check_words(
+			    gpu_checks[i].code, o->why7));
 		else if ((o->unproven & (1U << gpu_checks[i].code)) &&
 		    gpu_checks[i].unproven != NULL)
 			(void)snprintf(line + strlen(line),
 			    sizeof(line) - strlen(line), "; %s",
 			    gpu_checks[i].unproven);
 	}
+	/* Check 7's item; check 8's root port, the path's last bridge. */
+	if ((o->fails & (1U << GPU_GATE_GROUP)) && o->why7 == GPU_WHY7_TOPOLOGY)
+		(void)snprintf(line + strlen(line), sizeof(line) - strlen(line),
+		    " (%s)", o->topo);
+	if ((o->fails & (1U << GPU_GATE_ATS)) && o->facts.nbr > 0)
+		(void)snprintf(line + strlen(line), sizeof(line) - strlen(line),
+		    "; root port %s", o->facts.br[o->facts.nbr - 1].addr);
 	warnx("gpu: %s gate %s%s", box->fn[o->fi].addr,
 	    o->fails != 0 ? "failed" : "not proven", line);
 }
@@ -2307,7 +2315,7 @@ device_gpu_gate(const char *sysroot)
 	for (i = 0; i < box->ng; i++)
 		if ((int)box->g[i].fi != box->disp &&
 		    box->fn[box->g[i].fi].held) {
-			gpu_gate(sysroot, box, i);
+			gpu_gate(sysroot, box, i, GPU_EXPECT_STUB);
 			gpu_report_gate(box, i);
 		}
 	warnx("gpu: the gate in %lld ms", monitor_now_ms() - t0);

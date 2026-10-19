@@ -65,6 +65,8 @@ static const char config_name_label[] = "swm-config-blob-name";
 static const char share_name_label[] = "swm-share-blob-name";
 static const char swap_name_label[] = "swm-swap-blob-name";
 static const char fw_name_label[] = "swm-fw-blob-name";
+static const char gpu_name_label[] = "swm-gpu-blob-name";
+static const char gpu_note_label[] = "swm-gpu-note-name";
 static const char fw_master_label[] = "swm-firmware-master";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
@@ -73,7 +75,9 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(home_name_label) <= NAME_LABEL_MAX &&
     sizeof(share_name_label) <= NAME_LABEL_MAX &&
     sizeof(swap_name_label) <= NAME_LABEL_MAX &&
-    sizeof(fw_name_label) <= NAME_LABEL_MAX,
+    sizeof(fw_name_label) <= NAME_LABEL_MAX &&
+    sizeof(gpu_name_label) <= NAME_LABEL_MAX &&
+    sizeof(gpu_note_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
@@ -187,7 +191,9 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * both slots of an A/B world share it.  boot: name = SHA-512(master ||
 	 * label || le64(ulen) || user)[:8] -- the typed username picks the
 	 * slot's image (D2).  config: the same, under its own label -- each
-	 * slot has its own config.  The le64 frames the user as in keys_blob_key.
+	 * slot has its own config.  gpu and its note: the same, the GPU's
+	 * identity as the user, so a record names one GPU in one world.  The
+	 * le64 frames the user as in keys_blob_key.
 	 * The master is a uniform secret, so a hash suffices.
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
@@ -212,9 +218,12 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 		n += KEYS_MASTER_LEN;
 		memcpy(buf + n, label, llen);
 		n += llen;
-	} else if (kind == KEYS_BLOB_BOOT || kind == KEYS_BLOB_CONFIG) {
+	} else if (kind == KEYS_BLOB_BOOT || kind == KEYS_BLOB_CONFIG ||
+	    kind == KEYS_BLOB_GPU || kind == KEYS_BLOB_GPU_NOTE) {
 		const char	*label = kind == KEYS_BLOB_BOOT ?
-				    blob_name_label : config_name_label;
+				    blob_name_label : kind == KEYS_BLOB_CONFIG ?
+				    config_name_label : kind == KEYS_BLOB_GPU ?
+				    gpu_name_label : gpu_note_label;
 
 		if (user == NULL || (ulen = strlen(user)) > KEYS_WORLD_USER_MAX)
 			return (-1);

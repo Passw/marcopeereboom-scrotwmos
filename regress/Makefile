@@ -53,6 +53,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub \
+	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
@@ -118,6 +119,11 @@ $(B)/test_frame_copy: test_frame_copy.c ../bin/scrotwmd/frame_copy.c \
 
 # The monitor's GPU scrub (doc/design-gpu-scrub.md): its checks,
 # then its routine on a fake sysroot, clock and launch.
+# A held GPU's ROM record and note (doc/design-gpu-handoff.md).
+$(B)/test_gpu_rom: test_gpu_rom.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_gpu_rom.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+
 $(B)/test_mon_scrub: test_mon_scrub.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_mon_scrub.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
@@ -1353,6 +1359,7 @@ SUITES = test_tally \
 	test_alert \
 	test_mon_hang \
 	test_mon_scrub \
+	test_gpu_rom \
 	test_frame_copy \
 	test_gpu_cfg \
 	test_fbuf \
@@ -1481,6 +1488,12 @@ $(OK)/test_safe_text: $(B)/test_safe_text | $(OK)
 $(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
 	@echo "=== Running the dom0 alert codes tests ==="
 	@$(B)/test_alert ../doc/installing.md
+	@echo ""
+	@touch $@
+
+$(OK)/test_gpu_rom: $(B)/test_gpu_rom ../lib/libsession/gpu_rom.c | $(OK)
+	@echo "=== Running a held GPU's ROM record ==="
+	@$(B)/test_gpu_rom ../lib/libsession/gpu_rom.c
 	@echo ""
 	@touch $@
 

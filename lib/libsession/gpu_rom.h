@@ -1,0 +1,143 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_GPU_ROM_H_
+#define _SESSION_GPU_ROM_H_
+
+/*
+ * gpu_rom -- a held GPU's ROM record and note (doc/design-gpu-handoff.md,
+ * "The record", "The note"): their plaintext built and parsed, the
+ * kernel's walk of a ROM's images, the reader of a sealed file, and the
+ * answer a probe's reading gets against them.  The one place of the
+ * format: the approval links it to write a record, and adds no
+ * second parser.  Nothing here writes a file.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lib/libkeys/keys.h"
+
+/* The most of a ROM the probe reads: a bound of ours over the BAR's. */
+#define GPU_ROM_MAX		(16U << 20)
+#define GPU_ROM_SHA		32
+#define GPU_ROM_REC_LEN		104	/* the record's plaintext */
+#define GPU_ROM_NOTE_LEN	128	/* the note's */
+#define GPU_ROM_SESSION		32	/* the note's session name, NUL'd */
+/* The identity string, keys_blob_name's user: "addr vvvv:dddd ssss:ssss". */
+#define GPU_ROM_ID_LEN		(KEYS_WORLD_USER_MAX + 1)
+
+/* Where the ROM came from: each matches only itself. */
+#define GPU_ROM_SRC_NONE	0	/* "no image" */
+#define GPU_ROM_SRC_CARD	1	/* the card's ROM BAR */
+#define GPU_ROM_SRC_BOOT	2	/* the firmware's boot copy */
+
+/* A GPU, as the record names it. */
+struct gpu_rom_id {
+	char		addr[16];	/* dddd:bb:dd.f, NUL'd */
+	uint32_t	vendor, device;
+	uint32_t	subvendor, subdevice;
+};
+
+/* What a record holds, or what a probe read. */
+struct gpu_rom_rec {
+	struct gpu_rom_id	id;
+	uint32_t		src;		/* GPU_ROM_SRC_* */
+	uint64_t		len;		/* bytes read */
+	uint64_t		watched;	/* bytes the walk covers */
+	uint8_t			sha[GPU_ROM_SHA];
+	uint64_t		when;		/* the approval, s since 1970 */
+};
+
+/* Who was last given the GPU, and whether its ROM changed after. */
+struct gpu_rom_note {
+	struct gpu_rom_id	id;
+	char			session[GPU_ROM_SESSION];
+	uint64_t		when;		/* the give */
+	uint32_t		changed;	/* the ROM changed after it */
+	uint8_t			sha[GPU_ROM_SHA];	/* the changed one */
+};
+
+/* id's identity string into buf: 0, or -1 (a bad address, no room). */
+int	gpu_rom_ident(const struct gpu_rom_id *, char *buf, size_t len);
+
+/* The plaintexts, little-endian, every pad byte 0. */
+void	gpu_rom_rec_pack(const struct gpu_rom_rec *,
+	    uint8_t out[GPU_ROM_REC_LEN]);
+void	gpu_rom_note_pack(const struct gpu_rom_note *,
+	    uint8_t out[GPU_ROM_NOTE_LEN]);
+/* Parsed: 0, or -1 (a length, magic, version, source, pad or name). */
+int	gpu_rom_rec_parse(const uint8_t *, size_t, struct gpu_rom_rec *);
+int	gpu_rom_note_parse(const uint8_t *, size_t, struct gpu_rom_note *);
+
+/*
+ * The length of rom's images the kernel's walk covers (drivers/pci/rom.c,
+ * pci_get_rom_size), n bytes read: 0x55 0xAA at each image, on a 512-byte
+ * boundary, its PCIR within the bytes, until the image that says it is
+ * the last or a length of 0; never past n.  0 when the first has no
+ * header.
+ */
+uint64_t	gpu_rom_walk(const uint8_t *rom, size_t n);
+
+/*
+ * A record (kind KEYS_BLOB_GPU) or a note (KEYS_BLOB_GPU_NOTE) of GPU id
+ * in the directory dirfd, sealed under master: opened with no link
+ * followed and no block, one read, the seal opened, the length exact,
+ * the plaintext parsed and its identity id's.  0 with *rec or *note
+ * filled; 1, no file; -1, a file that does not open as one.
+ */
+int	gpu_rom_rec_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_id *id, struct gpu_rom_rec *rec);
+int	gpu_rom_note_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_id *id, struct gpu_rom_note *note);
+
+/*
+ * A record sealed for its GPU and master into out (cap bytes), its name
+ * into name: the envelope's length, or 0.  Step 24b's writer and the
+ * tests' use it; no code of this step writes what it makes.
+ */
+size_t	gpu_rom_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_rec *rec, char name[KEYS_BLOB_NAME_LEN + 1],
+	    uint8_t *out, size_t cap);
+size_t	gpu_rom_note_seal(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_note *note,
+	    char name[KEYS_BLOB_NAME_LEN + 1], uint8_t *out, size_t cap);
+
+/*
+ * A probe's reading against the record and the note.  0 is no answer,
+ * never approved: a zeroed state holds the GPU.
+ */
+#define GPU_ROM_UNJUDGED	0
+#define GPU_ROM_NO_RECORD	1	/* no file */
+#define GPU_ROM_RECORD_BAD	2	/* a file that does not open */
+#define GPU_ROM_CHANGED		3
+#define GPU_ROM_CHANGED_VM	4	/* changed after the note's guest */
+#define GPU_ROM_APPROVED	5
+
+/*
+ * The answer for seen, the probe's reading, given the record's read (rc
+ * as gpu_rom_rec_read returned it, rec its record) and the note (NULL
+ * for none): approved only when the source, the length, the watched
+ * length and the digest are the record's, for the same GPU.
+ */
+int	gpu_rom_judge(int rc, const struct gpu_rom_rec *rec,
+	    const struct gpu_rom_rec *seen, const struct gpu_rom_note *note);
+/* An answer in F9's words. */
+const char	*gpu_rom_words(int answer);
+/* A source in F9's words: "card", "boot copy", "no image". */
+const char	*gpu_rom_src_words(uint32_t src);
+
+#endif /* _SESSION_GPU_ROM_H_ */

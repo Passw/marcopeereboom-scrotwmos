@@ -596,6 +596,7 @@ finish(struct mon_scrub *s, int why)
 		o->scrub_at.proven |= SCRUB_PROVEN;
 	/* Left on vfio-pci: the gate's check 1 fails, for the boot. */
 	if (why == SCRUB_W_LEFT) {
+		o->boot_fails |= 1U << GPU_GATE_HELD;
 		o->fails |= 1U << GPU_GATE_HELD;
 		if (o->first == 0 || o->first > GPU_GATE_HELD)
 			o->first = GPU_GATE_HELD;

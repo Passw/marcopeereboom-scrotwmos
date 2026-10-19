@@ -246,6 +246,13 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   keys_firmware_master, from the disk key every world
  *                   opens (D1).  The stub opens it and serves the archive
  *                   keys_firmware_cpio makes of it first in the initrd.
+ *   KEYS_BLOB_GPU   a held GPU's record, one per GPU and master: its ROM's
+ *                   source, length, watched length and digest, as the
+ *                   world approved it (doc/design-gpu-handoff.md, "The
+ *                   record").  It lives in /swmdata/gpu, which the monitor
+ *                   reads.
+ *   KEYS_BLOB_GPU_NOTE the note beside it: which guest was last given
+ *                   that GPU, until a probe after it matches the record.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -256,6 +263,8 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_SHARE		4
 #define KEYS_BLOB_FIRMWARE	5
 #define KEYS_BLOB_SWAP		6
+#define KEYS_BLOB_GPU		7
+#define KEYS_BLOB_GPU_NOTE	8
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
@@ -269,7 +278,10 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
 /*
  * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
  * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT and
- * KEYS_BLOB_CONFIG (no longer than KEYS_WORLD_USER_MAX) and must be NULL
+ * KEYS_BLOB_CONFIG, and the GPU's identity for KEYS_BLOB_GPU and
+ * KEYS_BLOB_GPU_NOTE ("0000:01:00.0 10de:28b8 1458:4108": its address,
+ * its ids and its subsystem's), no longer than KEYS_WORLD_USER_MAX; it
+ * is framed by its length in the hash, as a username is.  It must be NULL
  * for KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP and
  * KEYS_BLOB_FIRMWARE (whose "master" is keys_firmware_master's).
  * 0 on success; -1 on a bad kind or user, with out set to "".

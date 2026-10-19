@@ -3625,6 +3625,9 @@ box_cases(void)
 	PASS("gpu: the box's early codes");
 }
 
+/* fake_cfg's vsec for an ATS capability in place of a VSEC. */
+#define FAKE_ATS	0x10000U
+
 /* A bridge's 4096-byte config: PCIe, its slot bits, SHPC, a VSEC id. */
 static int
 fake_cfg(const char *r, const char *path, int slot, int hpc, int shpc,
@@ -3643,7 +3646,9 @@ fake_cfg(const char *r, const char *path, int slot, int hpc, int shpc,
 	c[0x43] = slot ? 0x01 : 0;	/* Slot Implemented, bit 8 */
 	c[0x54] = hpc ? 0x40 : 0;	/* Hot-Plug Capable */
 	c[0x48] = 0x0c;
-	if (vsec != 0) {
+	if (vsec == FAKE_ATS)
+		c[0x100] = 0x0f;	/* ATS, the last; its control 0 */
+	else if (vsec != 0) {
 		c[0x100] = 0x0b;	/* a VSEC, the last */
 		c[0x104] = vsec & 0xff;
 		c[0x105] = vsec >> 8;
@@ -3722,7 +3727,7 @@ gate_run(const char *r, struct gpu_box *b, struct gpu_one *o)
 	for (i = 0; i < b->ng; i++)
 		if (strcmp(b->fn[b->g[i].fi].addr, "0000:01:00.0") == 0) {
 			b->fn[b->g[i].fi].held = 1;
-			gpu_gate(r, b, i);
+			gpu_gate(r, b, i, GPU_EXPECT_STUB);
 			*o = b->g[i];
 			return ((int)i);
 		}
@@ -3748,6 +3753,37 @@ gate_fails(const char *r, uint8_t *first, uint16_t *unproven)
 
 #define BIT(n)	(1U << (n))
 
+/* The lowest bit set in v, 0 for none. */
+static int
+first_bit(unsigned int v)
+{
+	int	i;
+
+	for (i = 1; i < 16; i++)
+		if (v & (1U << i))
+			return (i);
+	return (0);
+}
+
+/*
+ * A passing tree, its facts read as at boot; then change done to it:
+ * check 7 fails with "topology changed since boot" and its item.
+ */
+#define TOPO(what, change) do {						\
+		ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&		\
+		    (g = gate_run(r, &b, &o)) >= 0 && o.fails == 0 &&	\
+		    o.why7 == GPU_WHY7_NONE, "7: " what ": at boot");	\
+		change;							\
+		gpu_gate(r, &b, (size_t)g, GPU_EXPECT_STUB);		\
+		ASSERT((b.g[g].fails & BIT(7)) &&			\
+		    b.g[g].why7 == GPU_WHY7_TOPOLOGY &&			\
+		    b.g[g].topo[0] != '\0' &&				\
+		    strcmp(gpu_check_words(7, b.g[g].why7),		\
+		    "topology changed since boot") == 0, "7: " what);	\
+		fprintf(stderr, "    7: %s: %s\n", what, b.g[g].topo);	\
+		gpu_box_free(&b);					\
+	} while (0)
+
 /* One tree per check, each failing that check alone. */
 static void
 gate_cases(void)
@@ -3756,7 +3792,7 @@ gate_cases(void)
 	struct gpu_one	 o;
 	struct gpu_pick	 pk;
 	struct gpu_vm	 vm = { "0000:01:00.0", 1 };
-	char		 r[96], io[96], p[PATH_MAX];
+	char		 r[96], io[96], p[PATH_MAX], q[PATH_MAX];
 	uint16_t	 un;
 	uint8_t		 first;
 	int		 g;
@@ -3769,10 +3805,94 @@ gate_cases(void)
 	ASSERT(pk.path == GPU_VFIO && gpu_gate_alert(&b, (size_t)g) == 0,
 	    "passed: the whole GPU, no alert");
 	gpu_box_free(&b);
+	/* Check 8 at boot: noats, or no card function ATS capable. */
 	ASSERT(gate_tree(r, io, sizeof(r), 0) == 0 &&
-	    gate_fails(r, &first, &un) == 0 && un == BIT(8),
-	    "no noats on the line: ATS checked at attach, unproven 8");
-	PASS("gpu: the gate passes a clean Ada; ATS unproven without noats");
+	    fake_cfg(r, G_GPU, 0, 0, 0, 0) == 0 &&
+	    fake_cfg(r, G_HDA, 0, 0, 0, 0) == 0 &&
+	    gate_fails(r, &first, &un) == 0 && un == 0,
+	    "8 at boot: no noats, no ATS capability on the card: passes");
+	ASSERT(fake_cfg(r, G_HDA, 0, 0, 0, FAKE_ATS) == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(8) && first == 8 &&
+	    un == 0, "8 at boot: its audio ATS capable: fails, never unproven");
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    fake_cfg(r, G_HDA, 0, 0, 0, FAKE_ATS) == 0 &&
+	    gate_fails(r, &first, &un) == 0, "8 at boot: noats: passes");
+	ASSERT(gate_tree(r, io, sizeof(r), 0) == 0 &&
+	    fake_cfg(r, G_GPU, 0, 0, 0, 0) == 0 &&
+	    gate_fails(r, &first, &un) == (int)BIT(8),
+	    "8 at boot: a card function's config unread: fails");
+	PASS("gpu: the gate passes a clean Ada; check 8 decided at boot");
+
+	/* Check 1 and 7 read back the driver the cycle expects. */
+	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
+	    (g = gate_run(r, &b, &o)) >= 0, "a box for the expectation");
+	gpu_gate(r, &b, (size_t)g, GPU_EXPECT_VFIO);
+	ASSERT((b.g[g].fails & BIT(1)) && (b.g[g].fails & BIT(7)) &&
+	    b.g[g].why7 == GPU_WHY7_SHARED,
+	    "\"ready\" expected, the card on pci-stub: 1 and 7 fail");
+	ASSERT(fake_sys(r, "devices/" G_GPU "/driver_override", "vfio-pci") ==
+	    0 && fake_sys(r, "devices/" G_HDA "/driver_override",
+	    "vfio-pci") == 0 && fake_sys(r, "bus/pci/drivers/vfio-pci/bind",
+	    "") == 0, "the card's override vfio-pci");
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/driver", r, G_GPU);
+	ASSERT(symlink("../../../../bus/pci/drivers/vfio-pci", p) == 0,
+	    "the GPU on vfio-pci");
+	(void)snprintf(p, sizeof(p), "%s/devices/%s/driver", r, G_HDA);
+	ASSERT(symlink("../../../../bus/pci/drivers/vfio-pci", p) == 0,
+	    "its audio on vfio-pci");
+	gpu_gate(r, &b, (size_t)g, GPU_EXPECT_VFIO);
+	ASSERT(b.g[g].fails == 0, "\"ready\": vfio-pci's override and "
+	    "driver pass 1 and 7");
+	gpu_gate(r, &b, (size_t)g, GPU_EXPECT_STUB);
+	ASSERT((b.g[g].fails & BIT(1)) && first_bit(b.g[g].fails) == 1,
+	    "elsewhere: vfio-pci fails 1");
+	b.g[g].boot_fails = BIT(1);
+	gpu_gate(r, &b, (size_t)g, GPU_EXPECT_VFIO);
+	ASSERT(b.g[g].fails == BIT(1) && b.g[g].first == 1,
+	    "a fail kept for the boot (left on vfio-pci) outlives the gate");
+	gpu_box_free(&b);
+	PASS("gpu: check 1 holds the card to the driver the cycle expects");
+
+	/* Check 7's compare: each change since boot, its words. */
+	TOPO("its group number changed", {
+		(void)snprintf(p, sizeof(p), "%s/devices/%s/iommu_group", r,
+		    G_GPU);
+		(void)unlink(p);
+		(void)fake_sys(r, "kernel/iommu_groups/9/type", "DMA");
+		(void)snprintf(q, sizeof(q), "%s/kernel/iommu_groups/9", r);
+		(void)symlink(q, p);
+	});
+	TOPO("a member added", (void)fake_member(r, 1, "0000:01:00.3",
+	    G_PORT "/0000:01:00.3"));
+	TOPO("a member gone", {
+		(void)snprintf(p, sizeof(p),
+		    "%s/kernel/iommu_groups/1/devices/0000:01:00.1", r);
+		(void)unlink(p);
+	});
+	TOPO("its root port's device changed",
+	    (void)fake_sys(r, "devices/" G_PORT "/device", "0x1234"));
+	TOPO("the members unread", {
+		(void)snprintf(p, sizeof(p), "%s/kernel/iommu_groups/1/devices",
+		    r);
+		(void)snprintf(q, sizeof(q), "%s/kernel/iommu_groups/1/gone",
+		    r);
+		(void)rename(p, q);
+	});
+	TOPO("its root port's vendor changed",
+	    (void)fake_sys(r, "devices/" G_PORT "/vendor", "0x1022"));
+	TOPO("its parent moved", {
+		(void)fake_sys(r, "devices/pci0000:00/0000:00:05.0/vendor",
+		    "0x8086");
+		(void)snprintf(p, sizeof(p), "%s/devices/%s", r, G_GPU);
+		(void)snprintf(q, sizeof(q),
+		    "%s/devices/pci0000:00/0000:00:05.0/0000:01:00.0", r);
+		(void)rename(p, q);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/0000:01:00.0",
+		    r);
+		(void)unlink(p);
+		(void)symlink(q, p);
+	});
+	PASS("gpu: check 7 fails \"topology changed since boot\" for each");
 
 	/* 1: its audio on a driver, not held. */
 	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0, "tree 1");
@@ -3869,7 +3989,7 @@ gate_cases(void)
 	ASSERT(gate_run(r, &b, &o) == -1, "it is not the Ada");
 	gpu_box_free(&b);
 	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 2, "its box");
-	gpu_gate(r, &b, 1);
+	gpu_gate(r, &b, 1, GPU_EXPECT_STUB);
 	ASSERT(b.g[1].fails & BIT(5), "5: no FLR on a root bus: fails");
 	gpu_box_free(&b);
 

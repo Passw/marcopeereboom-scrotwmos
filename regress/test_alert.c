@@ -109,6 +109,8 @@ table_legs(void)
 	    alert_rank(ALERT_END_FILTER) == 2 &&
 	    alert_rank(ALERT_NET_HOSTILE) == 2 &&
 	    alert_rank(ALERT_NET_FILTER) == 2 &&
+	    alert_rank(ALERT_GPU_ROM_CHANGED_VM) == 2 &&
+	    alert_rank(ALERT_GPU_ROM_CHANGED) == 1 &&
 	    alert_rank(ALERT_NET_CRASH) == 1 &&
 	    alert_rank(ALERT_NET_BACKOFF) == 1 &&
 	    alert_rank(ALERT_NET_UPLINK_GONE) == 1 &&
@@ -170,6 +172,11 @@ defined_legs(void)
 		ALERT_GPU_SCRUB(SCRUB_W_REMAINDER),
 		ALERT_GPU_SCRUB(SCRUB_W_RESET),
 		ALERT_GPU_SCRUB(SCRUB_W_LEFT),
+		ALERT_GPU_ROM_NEW, ALERT_GPU_ROM_CHANGED,
+		ALERT_GPU_ROM_CHANGED_VM, ALERT_GPU_ROM_UNREAD,
+		ALERT_GPU_RECORD_BAD, ALERT_GPU_RESET_FAILED,
+		ALERT_GPU_SETUP_FAILED, ALERT_GPU_HAND_TAKEN,
+		ALERT_GPU_FD_LIVES, ALERT_GPU_WEDGED,
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};
@@ -235,6 +242,9 @@ id_legs(void)
 	    0x00000100U);
 	check(strcmp(id, "gpu 0000:01:00.0") == 0,
 	    "a scrub not clean: the GPU's address");
+	alert_object(id, sizeof(id), ALERT_GPU_ROM_NEW, 0x00000100U);
+	check(strcmp(id, "gpu 0000:01:00.0") == 0,
+	    "a hand-off alert: the GPU's address");
 	alert_object(id, sizeof(id), ALERT_GPU_NOT_GIVEN, 3);
 	check(strcmp(id, "object 00000003") == 0,
 	    "a VM's GPU not given: the session's object, not a GPU");

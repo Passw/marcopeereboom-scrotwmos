@@ -885,6 +885,40 @@ test_config(void)
 	check(keys_blob_name(master, KEYS_BLOB_CONFIG, NULL, nb) == -1 &&
 	    nb[0] == '\0', "world config: a NULL user is refused");
 
+	/* A held GPU's record and note: named by its identity and world. */
+	{
+		static const char	ida[] = "0000:01:00.0 10de:28b8 1458:4108";
+		static const char	idb[] = "0000:02:00.0 10de:28b8 1458:4108";
+		uint8_t			other[KEYS_MASTER_LEN];
+		char			ga[KEYS_BLOB_NAME_LEN + 1];
+		char			gb[KEYS_BLOB_NAME_LEN + 1];
+		char			gn[KEYS_BLOB_NAME_LEN + 1];
+		char			lng[KEYS_WORLD_USER_MAX + 2];
+
+		memset(other, 0x22, sizeof(other));
+		check(keys_blob_name(master, KEYS_BLOB_GPU, ida, ga) == 0 &&
+		    keys_blob_name(master, KEYS_BLOB_GPU, idb, gb) == 0 &&
+		    strcmp(ga, gb) != 0, "gpu record: two GPUs, two names");
+		check(keys_blob_name(other, KEYS_BLOB_GPU, ida, gb) == 0 &&
+		    strcmp(ga, gb) != 0, "gpu record: two worlds, two names");
+		check(keys_blob_name(master, KEYS_BLOB_GPU_NOTE, ida, gn) ==
+		    0 && strcmp(ga, gn) != 0 &&
+		    keys_blob_name(master, KEYS_BLOB_CONFIG, ida, gb) == 0 &&
+		    strcmp(ga, gb) != 0, "gpu record: not its note's, nor a "
+		    "config's of that user");
+		check(keys_blob_name(other, KEYS_BLOB_GPU_NOTE, ida, gb) == 0 &&
+		    strcmp(gn, gb) != 0 &&
+		    keys_blob_name(master, KEYS_BLOB_GPU_NOTE, idb, gb) == 0 &&
+		    strcmp(gn, gb) != 0, "gpu note: two worlds, two GPUs, four "
+		    "names");
+		memset(lng, 'a', sizeof(lng) - 1);
+		lng[sizeof(lng) - 1] = '\0';
+		check(keys_blob_name(master, KEYS_BLOB_GPU, lng, gb) == -1 &&
+		    gb[0] == '\0' && keys_blob_name(master, KEYS_BLOB_GPU, NULL,
+		    gb) == -1, "gpu record: an identity of 64 bytes, or none, "
+		    "refused");
+	}
+
 	if ((pt = malloc(KEYS_CONFIG_MAX + 1)) == NULL ||
 	    (big = calloc(1, KEYS_CONFIG_CONF_MAX + 1)) == NULL ||
 	    (arc = malloc(KEYS_CONFIG_CPIO_MAX + 1)) == NULL ||

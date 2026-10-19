@@ -260,6 +260,46 @@ static const struct alert_words	table[] = {
 	    "A held GPU stays on vfio-pci: it could not be held again.",
 	    "No VM gets it this boot; power off and on to hold it again.",
 	    LOG_GPU },
+	{ ALERT_GPU_ROM_NEW,
+	    "A held GPU's ROM is not recorded: no VM gets it.",
+	    "Check the GPU, then approve its ROM in F9 with Enter.",
+	    LOG_GPU },
+	{ ALERT_GPU_ROM_CHANGED,
+	    "A held GPU's ROM changed since it was approved.",
+	    "If you updated its firmware, approve it in F9; else keep it.",
+	    LOG_GPU },
+	{ ALERT_GPU_ROM_CHANGED_VM,
+	    "A held GPU's ROM changed after a VM had it.",
+	    "Treat that VM as hostile; power off before any approval.",
+	    LOG_GPU },
+	{ ALERT_GPU_ROM_UNREAD,
+	    "A held GPU's ROM could not be read: no VM gets it.",
+	    "It stays held this boot; the log says why.",
+	    LOG_GPU },
+	{ ALERT_GPU_RECORD_BAD,
+	    "A held GPU's ROM record does not open: swmdata may be tampered.",
+	    "Check swmdata; approve the ROM again in F9 if you trust it.",
+	    LOG_GPU },
+	{ ALERT_GPU_RESET_FAILED,
+	    "A held GPU did not reset after a VM: no VM gets it.",
+	    "It stays held this boot; power off and on to use it.",
+	    LOG_GPU },
+	{ ALERT_GPU_SETUP_FAILED,
+	    "A VM could not set up its GPU; the GPU stays held.",
+	    "Start the VM again: it gets the next path.",
+	    LOG_GPU },
+	{ ALERT_GPU_HAND_TAKEN,
+	    "A VM's GPU was taken by another driver; it stays held.",
+	    "Start the VM again: it gets the next path.",
+	    LOG_GPU },
+	{ ALERT_GPU_FD_LIVES,
+	    "A held GPU outlives its VM: a descriptor is still open.",
+	    "It stays on vfio-pci this boot; power off and on.",
+	    LOG_GPU },
+	{ ALERT_GPU_WEDGED,
+	    "A held GPU's hand-off is stuck in the kernel.",
+	    "It stays held this boot; power off and on to use it.",
+	    LOG_GPU },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",
@@ -330,7 +370,8 @@ alert_rank(uint32_t code)
 	if (alert_dead(code))
 		return (3);
 	if (code == ALERT_END_HOSTILE || code == ALERT_END_FILTER ||
-	    code == ALERT_NET_HOSTILE || code == ALERT_NET_FILTER)
+	    code == ALERT_NET_HOSTILE || code == ALERT_NET_FILTER ||
+	    code == ALERT_GPU_ROM_CHANGED_VM)
 		return (2);
 	return (1);
 }

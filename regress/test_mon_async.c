@@ -286,6 +286,10 @@ test_record(void)
 	r.object = ALERT_OBJ_NONE;
 	CHECK(fails_check(&r, "object"),
 	    "refused: a scrub's alert about no GPU");
+	r = g; r.code = ALERT_GPU_ROM_NEW;
+	r.object = alert_gpu_obj("0000:01:00.0", 1);
+	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	    "record: a hand-off alert about its GPU");
 	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_GPU_OBJ_INDEX | 17;
 	CHECK(fails_check(&r, "object"),
 	    "refused: a GPU index past the box's GPU_MAX");

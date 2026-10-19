@@ -1,0 +1,397 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_gpu_rom -- a held GPU's ROM record and note
+ * (doc/design-gpu-handoff.md, "The record", "The note"):
+ * lib/libsession/gpu_rom.c.  The plaintexts built and parsed, and each
+ * field that breaks them; sealed and opened with a test master in a
+ * scratch directory: no file, a file that does not open, a short file,
+ * another GPU's identity, another world's master, a FIFO at the name;
+ * the answer for a digest a bit off, a length one off, a source changed,
+ * each source against each, with a note and without; the kernel's walk
+ * of the images; and no write in gpu_rom.c.
+ *
+ * usage: test_gpu_rom [path/to/gpu_rom.c]
+ */
+
+#define _GNU_SOURCE	/* mkdtemp */
+
+#include "lib/libsession/gpu_rom.h"
+
+#include <sys/stat.h>
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	tests, failures;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+}
+
+static const struct gpu_rom_id	ada = {
+	"0000:01:00.0", 0x10de, 0x28b8, 0x1458, 0x4108
+};
+static const struct gpu_rom_id	other_gpu = {
+	"0000:02:00.0", 0x10de, 0x28b8, 0x1458, 0x4108
+};
+
+static void
+rec_of(struct gpu_rom_rec *r, uint32_t src)
+{
+	size_t	i;
+
+	memset(r, 0, sizeof(*r));
+	r->id = ada;
+	r->src = src;
+	if (src != GPU_ROM_SRC_NONE) {
+		r->len = 1 << 20;
+		r->watched = 62 * 1024;
+		for (i = 0; i < GPU_ROM_SHA; i++)
+			r->sha[i] = (uint8_t)(i * 7 + 1);
+	}
+	r->when = 1792000000;
+}
+
+static void
+test_format(void)
+{
+	struct gpu_rom_rec	r, p;
+	struct gpu_rom_note	n, q;
+	uint8_t			b[GPU_ROM_NOTE_LEN];
+	char			id[GPU_ROM_ID_LEN];
+
+	printf("the plaintexts:\n");
+	check(gpu_rom_ident(&ada, id, sizeof(id)) == 0 &&
+	    strcmp(id, "0000:01:00.0 10de:28b8 1458:4108") == 0,
+	    "the identity string");
+	r.id = ada;
+	(void)strlcpy(r.id.addr, "::::::::::::", sizeof(r.id.addr));
+	check(gpu_rom_ident(&r.id, id, sizeof(id)) == -1,
+	    "an address that is not one: no identity");
+	rec_of(&r, GPU_ROM_SRC_CARD);
+	gpu_rom_rec_pack(&r, b);
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == 0 &&
+	    memcmp(&p.id, &r.id, sizeof(r.id)) == 0 && p.src == r.src &&
+	    p.len == r.len && p.watched == r.watched &&
+	    memcmp(p.sha, r.sha, GPU_ROM_SHA) == 0 && p.when == r.when,
+	    "a record: 104 bytes, built and parsed back");
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN - 1, &p) == -1,
+	    "a record one byte short: refused");
+	b[0] ^= 1;
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "another magic: refused");
+	b[0] ^= 1;
+	b[4] = 2;
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "another version: refused");
+	b[4] = 1;
+	b[103] = 1;
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "a pad byte set: refused");
+	b[103] = 0;
+	b[40] = 3;
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "an unknown source: refused");
+	r.watched = r.len + 1;
+	gpu_rom_rec_pack(&r, b);
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "a watched length past the length: refused");
+	rec_of(&r, GPU_ROM_SRC_CARD);
+	gpu_rom_rec_pack(&r, b);
+	memset(b + 8, 'x', 16);
+	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "an address with no NUL: refused");
+
+	memset(&n, 0, sizeof(n));
+	n.id = ada;
+	(void)strlcpy(n.session, "work", sizeof(n.session));
+	n.when = 1792000100;
+	n.changed = 1;
+	memset(n.sha, 0xab, sizeof(n.sha));
+	gpu_rom_note_pack(&n, b);
+	check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == 0 &&
+	    strcmp(q.session, "work") == 0 && q.changed == 1 &&
+	    q.when == n.when && q.sha[31] == 0xab,
+	    "a note: 128 bytes, built and parsed back");
+	b[40] = '\0';
+	check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == -1,
+	    "a note with no session: refused");
+	gpu_rom_note_pack(&n, b);
+	b[127] = 1;
+	check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == -1,
+	    "a note's pad byte set: refused");
+}
+
+/* A scratch directory for the sealed files. */
+static char	dir[] = "/tmp/test_gpu_rom.XXXXXX";
+
+static int
+put_file(int dfd, const char *name, const uint8_t *b, size_t n)
+{
+	int	fd, ok;
+
+	if ((fd = openat(dfd, name, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
+		return (-1);
+	ok = write(fd, b, n) == (ssize_t)n;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+static void
+test_reader(void)
+{
+	uint8_t			master[KEYS_MASTER_LEN], world2[KEYS_MASTER_LEN];
+	uint8_t			env[GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD];
+	uint8_t			pt[GPU_ROM_REC_LEN];
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	char			oname[KEYS_BLOB_NAME_LEN + 1];
+	char			id[GPU_ROM_ID_LEN];
+	struct gpu_rom_rec	r, got;
+	struct gpu_rom_note	n, ngot;
+	size_t			len;
+	int			dfd;
+
+	printf("the reader:\n");
+	if (mkdtemp(dir) == NULL || (dfd = open(dir, O_RDONLY |
+	    O_DIRECTORY)) < 0) {
+		check(0, "a scratch directory");
+		return;
+	}
+	memset(master, 0x5a, sizeof(master));
+	memset(world2, 0x5b, sizeof(world2));
+	rec_of(&r, GPU_ROM_SRC_CARD);
+	check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
+	    "no file: \"no recorded ROM\"");
+	len = gpu_rom_rec_seal(master, &r, name, env, sizeof(env));
+	check(len == GPU_ROM_REC_LEN + KEYS_BLOB_OVERHEAD &&
+	    put_file(dfd, name, env, len) == 0, "a record sealed with a test "
+	    "master");
+	check(gpu_rom_rec_read(dfd, master, &ada, &got) == 0 &&
+	    got.watched == r.watched && memcmp(got.sha, r.sha,
+	    GPU_ROM_SHA) == 0, "it opens, its fields back");
+	check(gpu_rom_rec_read(dfd, world2, &ada, &got) == 1,
+	    "another world: its own name, no record");
+	(void)keys_blob_name(world2, KEYS_BLOB_GPU, "0000:01:00.0 10de:28b8 "
+	    "1458:4108", oname);
+	check(put_file(dfd, oname, env, len) == 0 &&
+	    gpu_rom_rec_read(dfd, world2, &ada, &got) == -1,
+	    "this world's record under another world's name: does not open");
+	check(put_file(dfd, name, env, len - 1) == 0 &&
+	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
+	    "a short file: does not open");
+	env[len - 1] ^= 1;
+	check(put_file(dfd, name, env, len) == 0 &&
+	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
+	    "a changed byte: does not open");
+	/* Another GPU's plaintext sealed under this GPU's name. */
+	r.id = other_gpu;
+	gpu_rom_rec_pack(&r, pt);
+	len = keys_blob_seal(master, name, pt, sizeof(pt), env, sizeof(env));
+	check(len != 0 && put_file(dfd, name, env, len) == 0 &&
+	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
+	    "another GPU's identity inside: does not open");
+	(void)unlinkat(dfd, name, 0);
+	check(mkfifoat(dfd, name, 0600) == 0 &&
+	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
+	    "a FIFO at the name: no block, does not open");
+	(void)unlinkat(dfd, name, 0);
+	check(symlinkat("/etc/passwd", dfd, name) == 0 &&
+	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
+	    "a link at the name: not followed");
+	(void)unlinkat(dfd, name, 0);
+
+	memset(&n, 0, sizeof(n));
+	n.id = ada;
+	(void)strlcpy(n.session, "work", sizeof(n.session));
+	check(gpu_rom_note_read(dfd, master, &ada, &ngot) == 1,
+	    "no note: none");
+	len = gpu_rom_note_seal(master, &n, name, env, sizeof(env));
+	check(len == GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD &&
+	    put_file(dfd, name, env, len) == 0 &&
+	    gpu_rom_note_read(dfd, master, &ada, &ngot) == 0 &&
+	    strcmp(ngot.session, "work") == 0, "a note sealed and read back");
+	check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
+	    "a note is no record");
+	(void)unlinkat(dfd, name, 0);
+	(void)gpu_rom_ident(&ada, id, sizeof(id));
+	(void)close(dfd);
+	(void)rmdir(dir);
+}
+
+static void
+test_judge(void)
+{
+	struct gpu_rom_rec	r, s;
+	struct gpu_rom_note	n;
+	uint32_t		a, b;
+	int			ok;
+
+	printf("the answer:\n");
+	rec_of(&r, GPU_ROM_SRC_CARD);
+	s = r;
+	memset(&n, 0, sizeof(n));
+	check(GPU_ROM_UNJUDGED == 0 && GPU_ROM_APPROVED != 0,
+	    "0 is no answer, never approved");
+	s.id = other_gpu;
+	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_RECORD_BAD,
+	    "another GPU's reading against this record: not approved");
+	s = r;
+	check(gpu_rom_judge(1, &r, &s, NULL) == GPU_ROM_NO_RECORD &&
+	    gpu_rom_judge(-1, &r, &s, NULL) == GPU_ROM_RECORD_BAD,
+	    "no record; a record that does not open, apart");
+	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_APPROVED,
+	    "all equal: approved");
+	s.sha[17] ^= 0x10;
+	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
+	    "a digest one bit off: \"ROM changed\"");
+	check(gpu_rom_judge(0, &r, &s, &n) == GPU_ROM_CHANGED_VM,
+	    "with a note: \"ROM changed after\" its guest");
+	s = r;
+	s.len++;
+	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
+	    "a length one off: changed");
+	s = r;
+	s.watched--;
+	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
+	    "a watched length one off: changed");
+	for (ok = 1, a = 0; a <= GPU_ROM_SRC_BOOT; a++)
+		for (b = 0; b <= GPU_ROM_SRC_BOOT; b++) {
+			rec_of(&r, a);
+			rec_of(&s, b);
+			if ((gpu_rom_judge(0, &r, &s, NULL) ==
+			    GPU_ROM_APPROVED) != (a == b))
+				ok = 0;
+		}
+	check(ok, "each source matches only itself");
+	check(strcmp(gpu_rom_words(GPU_ROM_NO_RECORD), "no recorded ROM") ==
+	    0 && strcmp(gpu_rom_words(GPU_ROM_RECORD_BAD),
+	    "record does not open") == 0 && strcmp(gpu_rom_src_words(
+	    GPU_ROM_SRC_BOOT), "boot copy") == 0, "their words");
+}
+
+/* An image at rom + at: n sectors, last or not, its PCIR at 0x1c. */
+static void
+image(uint8_t *rom, size_t at, uint16_t n, int last)
+{
+	uint8_t	*p = rom + at;
+
+	p[0] = 0x55;
+	p[1] = 0xaa;
+	p[0x18] = 0x1c;
+	p[0x19] = 0;
+	memcpy(p + 0x1c, "PCIR", 4);
+	p[0x1c + 0x0a] = 0x18;			/* its length */
+	p[0x1c + 0x0b] = 0;
+	p[0x1c + 0x10] = (uint8_t)n;
+	p[0x1c + 0x11] = (uint8_t)(n >> 8);
+	p[0x1c + 0x15] = last ? 0x80 : 0;
+}
+
+static void
+test_walk(void)
+{
+	static uint8_t	rom[64 * 1024];
+
+	printf("the walk:\n");
+	memset(rom, 0xff, sizeof(rom));
+	image(rom, 0, 4, 1);
+	check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
+	    "one image, the last: its 4 sectors");
+	memset(rom, 0xff, sizeof(rom));
+	image(rom, 0, 4, 1);
+	image(rom, 2048, 2, 0);
+	image(rom, 3072, 2, 1);
+	check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
+	    "three, the first saying last: the first alone (NVIDIA's)");
+	memset(rom, 0xff, sizeof(rom));
+	image(rom, 0, 4, 0);
+	image(rom, 2048, 2, 0);
+	image(rom, 3072, 2, 1);
+	check(gpu_rom_walk(rom, sizeof(rom)) == 4096, "three, chained: all");
+	memset(rom, 0xff, sizeof(rom));
+	check(gpu_rom_walk(rom, sizeof(rom)) == 0, "no 0x55 0xAA at 0: none");
+	memcpy(rom, "NVGI", 4);
+	image(rom, 512, 4, 1);
+	check(gpu_rom_walk(rom, sizeof(rom)) == 0,
+	    "an IFR header first: none, as the kernel finds");
+	memset(rom, 0xff, sizeof(rom));
+	image(rom, 0, 200, 1);
+	check(gpu_rom_walk(rom, sizeof(rom)) == sizeof(rom),
+	    "a length past the bytes: the bytes read");
+	memset(rom, 0xff, sizeof(rom));
+	image(rom, 0, 0, 0);
+	check(gpu_rom_walk(rom, sizeof(rom)) == 0, "a zero length: none");
+	memset(rom, 0xff, sizeof(rom));
+	image(rom, 0, 4, 0);
+	check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
+	    "a next image with no header: the walk ends after the first");
+	image(rom, 0, 4, 1);
+	check(gpu_rom_walk(rom, 20) == 0, "fewer bytes than a header: none");
+	rom[0x18] = 0xf8;
+	rom[0x19] = 0xff;
+	check(gpu_rom_walk(rom, sizeof(rom)) == 0,
+	    "a PCIR with too few bytes left: none");
+	image(rom, 0, 4, 1);
+	rom[0x1c + 0x0b] = 0x10;		/* 4120: past 4096 read */
+	check(gpu_rom_walk(rom, 4096) == 0,
+	    "a PCIR length past the bytes: none");
+}
+
+/* gpu_rom.c opens nothing for writing and writes nothing. */
+static void
+test_no_write(const char *src)
+{
+	char	 line[512];
+	FILE	*f;
+	int	 hits = 0;
+
+	printf("no record written:\n");
+	if ((f = fopen(src, "r")) == NULL) {
+		check(0, "gpu_rom.c opens");
+		return;
+	}
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strstr(line, "O_WRONLY") != NULL ||
+		    strstr(line, "O_RDWR") != NULL ||
+		    strstr(line, "O_CREAT") != NULL ||
+		    strstr(line, "write(") != NULL ||
+		    strstr(line, "rename") != NULL)
+			hits++;
+	(void)fclose(f);
+	check(hits == 0, "gpu_rom.c has no open for writing, no write");
+}
+
+int
+main(int argc, char *argv[])
+{
+	printf("a held GPU's ROM record:\n");
+	test_format();
+	test_reader();
+	test_judge();
+	test_walk();
+	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");
+	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures > 0);
+}

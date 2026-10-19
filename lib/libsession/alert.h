@@ -155,6 +155,25 @@
 #define ALERT_GPU_SCRUB(why)						\
 	ALERT_CODE(0, ALERT_S_GPU, ALERT_GPU_C_SCRUB, (why))
 /*
+ * The hand-off's (doc/design-gpu-handoff.md, "What F4, F9 and the log
+ * show"): a held GPU's ROM and its cycle, raised once a boot a GPU and a
+ * code, its object the GPU, its name "." or the session's.  A ROM that
+ * changed after a guest ranks as a hostile end.
+ */
+#define ALERT_GPU_C_HAND	5
+#define ALERT_GPU_HAND(n)						\
+	ALERT_CODE(0, ALERT_S_GPU, ALERT_GPU_C_HAND, (n))
+#define ALERT_GPU_ROM_NEW	ALERT_GPU_HAND(1)	/* no recorded ROM */
+#define ALERT_GPU_ROM_CHANGED	ALERT_GPU_HAND(2)
+#define ALERT_GPU_ROM_CHANGED_VM ALERT_GPU_HAND(3)	/* after a guest */
+#define ALERT_GPU_ROM_UNREAD	ALERT_GPU_HAND(4)
+#define ALERT_GPU_RECORD_BAD	ALERT_GPU_HAND(5)	/* does not open */
+#define ALERT_GPU_RESET_FAILED	ALERT_GPU_HAND(6)
+#define ALERT_GPU_SETUP_FAILED	ALERT_GPU_HAND(7)
+#define ALERT_GPU_HAND_TAKEN	ALERT_GPU_HAND(8)	/* by another */
+#define ALERT_GPU_FD_LIVES	ALERT_GPU_HAND(9)	/* a descriptor */
+#define ALERT_GPU_WEDGED	ALERT_GPU_HAND(10)
+/*
  * A VM started with no GPU: the tree picked a path this build cannot give
  * (doc/design-vm-gpu.md, "The monitor"), and it got -G none.  Its object
  * is the session's slot, as a session's end's is.
@@ -223,13 +242,14 @@ int				 alert_rank(uint32_t code);
  */
 uint32_t			 alert_gpu_obj(const char *addr, size_t index);
 /*
- * Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate and
- * scrub classes.
+ * Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate,
+ * scrub and hand-off classes.
  */
 #define alert_obj_is_gpu(code)						\
 	(ALERT_SUB(code) == ALERT_S_GPU &&				\
 	(ALERT_CLASS(code) == ALERT_GPU_C_GATE ||			\
-	ALERT_CLASS(code) == ALERT_GPU_C_SCRUB))
+	ALERT_CLASS(code) == ALERT_GPU_C_SCRUB ||			\
+	ALERT_CLASS(code) == ALERT_GPU_C_HAND))
 /* Whether object is a GPU's, either form. */
 int				 alert_gpu_obj_ok(uint32_t object);
 /*
