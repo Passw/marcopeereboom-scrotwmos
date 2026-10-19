@@ -5626,7 +5626,8 @@ fw_is(const char *espdev, const char *efi, const char *user,
  * opens.  Again: nothing written, no file more.  Rescue's own: d2's blob
  * taken as it is, no file more.  Then d3 for B alone (a refresh cut short
  * after B), then A and B: A takes it, B is as it was, the blob reused.
- * The decoy names the install's to the end.
+ * The decoy names the install's to the end.  A wrong password: refused
+ * before the pick is fetched, nothing written.
  */
 static void
 firmware_legs(char *espdev, const char *efi)
@@ -5678,6 +5679,12 @@ firmware_legs(char *espdev, const char *efi)
 	    fw_is(espdev, efi, "marcob", "cherry12", d3) &&
 	    esp_files(espdev, efi) == n1 + 1 &&
 	    fw_is(espdev, efi, "decoy", "decoy123", fw_dg);
+	/* A wrong password: refused before the pick is fetched. */
+	puts_to(pf, "marco wrong1234\n", 0600);
+	ok = ok && run_log("lfw6", NULL, NULL, fv) != 0 &&
+	    logged("lfw6", "no world opens") &&
+	    !logged_quiet("lfw6", "bytes picked") &&
+	    esp_files(espdev, efi) == n1 + 1;
 	fw_over[0] = '\0';
 	if (ok && !mounted_under(efi))
 		PASS();
@@ -8032,7 +8039,7 @@ main(int argc, char **argv)
 		TEST("update-boot refused: A and B one username");
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];
-		if (up_refused(&u, "A and B are one username", buf,
+		if (up_refused(&u, "slot B's username is slot A's", buf,
 		    sizeof(buf)))
 			PASS();
 		else

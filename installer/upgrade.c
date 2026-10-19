@@ -399,7 +399,8 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 	/* One username is one slot: A and B would be one pair of blobs. */
 	if (ns == UPGRADE_SLOTS &&
 	    strcmp(user[UPGRADE_A], user[UPGRADE_B]) == 0) {
-		warnx("A and B are one username: two slots are two");
+		warnx("slot B's username is slot A's: give slot B's own, or "
+		    "leave it empty");
 		return (-1);
 	}
 	if (wrap_open(espfd, "update-boot", &kw) != 0)
@@ -764,6 +765,17 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 			return (-1);
 		if (s >= lo && user[s][0] == '\0')
 			break;
+		/* Each slot has its own username: asked again at once. */
+		if (s > 0 && strcmp(user[s], user[0]) == 0) {
+			warnx("slot %s's username is slot %s's: give slot "
+			    "%s's own, or leave it empty", slot_name[s],
+			    slot_name[0], slot_name[s]);
+			cred_free(user[s], ulen[s]);
+			user[s] = NULL;
+			ulen[s] = 0;
+			s--;
+			continue;
+		}
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s password",
 		    slot_name[s]);
 		if ((pass[s] = ask_keep(prompt, &plen[s])) == NULL)
@@ -1331,10 +1343,14 @@ struct fw_in {
 	const char	*user[UPGRADE_SLOTS];
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;			/* the world's: 1 or 2 */
-	const uint8_t	*fw;			/* the pick's plaintext */
+	const char	*esp, *repo;		/* the pick's, fetched */
+	uint8_t		*fw;			/* the pick's plaintext */
 	size_t		 fwlen;
 	struct timespec	 stamp;
 };
+
+static int	firmware_pick(const char *, const char *, uint8_t **, size_t *);
+static int	firmware_said(const uint8_t *, size_t, int);
 
 /* The firmware's own blob under disk: 1 there with its digest dg, 0 not. */
 static int
@@ -1422,35 +1438,51 @@ fw_reseal(int espfd, const struct fw_in *in, struct upgrade_keys *k,
 }
 
 /*
- * The world in opens: its disk key, then the firmware's blob (unless
- * there already, a run cut short), then its configs (fw_reseal).  Every
- * ESP file one time again on any run that gets this far and ends well,
- * as on any that wrote: a run cut short after its last write leaves
- * them so.  0, or -1 said.
+ * The world in opens first: its credentials, its configs and its disk
+ * key, so a wrong password is said before the fetch, not after it.  Then
+ * the pick is fetched (a Ctrl-C there leaves nothing: the ESP is mounted
+ * in a namespace of our own and nothing is written yet), and only then
+ * are the signals held for the writes: the firmware's blob (unless there
+ * already, a run cut short), then its configs (fw_reseal).  Every ESP
+ * file one time again on any run that gets to the writes and ends well,
+ * as on any that wrote: a run cut short after its last write leaves them
+ * so.  0, or -1 said.
  */
 static int
 firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
 {
 	struct upgrade_blob	 cfg[UPGRADE_SLOTS], disk;
 	struct keys_config	 c[UPGRADE_SLOTS];
+	struct prov_sig		 sig;
 	struct timespec		 ts[2];
 	uint8_t			 dg[KEYS_CONFIG_FW_LEN], fwm[KEYS_MASTER_LEN];
-	int			 s, there, rc = -1, wrote = 0;
+	int			 s, there, rc = -1, wrote = 0, held = 0;
 
 	memset(cfg, 0, sizeof(cfg));
 	memset(&disk, 0, sizeof(disk));
 	memset(fwm, 0, sizeof(fwm));
-	keys_firmware_digest(in->fw, in->fwlen, dg);
-	if (world_open(espfd, in->user, in->pass, in->nslot, 0, k) != 0 ||
+	if (world_open(espfd, in->user, in->pass, in->nslot, 1, k) != 0 ||
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
-		goto out;
+		goto early;
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_DISK, NULL,
 	    UPGRADE_SLOTS, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &disk) != 0 ||
 	    disk.ptlen != KEYS_DISK_KEY_LEN) {
 		warnx("firmware: the world's disk key does not open");
-		goto out;
+		goto early;
 	}
+	phase(1, "swmtool: fetching the firmware for this machine");
+	if (firmware_pick(in->esp, in->repo, &in->fw, &in->fwlen) != 0 ||
+	    (s = firmware_said(in->fw, in->fwlen, 1)) < 0)
+		goto early;
+	if (s == 0) {
+		rc = 0;
+		goto early;
+	}
+	if (provision_hold(&sig) != 0)
+		goto early;
+	held = 1;
+	keys_firmware_digest(in->fw, in->fwlen, dg);
 	there = fw_blob_there(espfd, disk.pt, dg, fwm);
 	if (fw_room(espfd, in, !there) != 0)
 		goto out;
@@ -1472,6 +1504,9 @@ out:
 		warnx("firmware: the ESP's times are not one");
 		rc = -1;
 	}
+early:
+	if (held)
+		provision_release(&sig);
 	explicit_bzero(fwm, sizeof(fwm));
 	blob_free(&disk);
 	for (s = 0; s < UPGRADE_SLOTS; s++)
@@ -1485,19 +1520,14 @@ firmware_on(int espfd, void *arg)
 {
 	struct fw_in		*in = arg;
 	struct upgrade_keys	*k;
-	struct prov_sig		 sig;
 	int			 rc = -1;
 
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0)
 		return (-1);
-	if (provision_hold(&sig) != 0)
-		goto out;
 	if ((k = provision_pages(sizeof(*k), "the world's keys")) != NULL) {
 		rc = firmware_refresh(espfd, in, k);
 		provision_pages_free(k, sizeof(*k));
 	}
-	provision_release(&sig);
-out:
 	update_unlock(espfd);
 	return (rc);
 }
@@ -1611,15 +1641,14 @@ cmd_firmware(int argc, char **argv)
 		    "its own%s)", refresh ? " and mounts the ESP" : "");
 		return (1);
 	}
-	if (refresh && (esp = esp_of(esp, dev)) == NULL)
-		goto out;
-	/* Fetched before any credential is asked or the ESP is locked. */
-	if (firmware_pick(esp, a.repo, &fw, &fwlen) != 0)
-		goto out;
-	if ((s = firmware_said(fw, fwlen, refresh)) <= 0) {
-		rc = -s;
+	if (!refresh) {
+		if (firmware_pick(NULL, a.repo, &fw, &fwlen) != 0)
+			goto out;
+		rc = -firmware_said(fw, fwlen, 0);
 		goto out;
 	}
+	if ((esp = esp_of(esp, dev)) == NULL)
+		goto out;
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	/* One credential for a one-slot world (the decoy, rescue). */
 	if ((in.nslot = creds(a.passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
@@ -1629,8 +1658,9 @@ cmd_firmware(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
-	in.fw = fw;
-	in.fwlen = fwlen;
+	/* Fetched once the world opens (firmware_refresh), not before. */
+	in.esp = esp;
+	in.repo = a.repo;
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, firmware_on, &in) != 0)
 		goto out;
@@ -1640,6 +1670,7 @@ out:
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
 	}
+	free(in.fw);
 	free(fw);
 	return (rc);
 }
