@@ -26,6 +26,7 @@
 #include "wl_clip.h"
 #include "wl_log.h"
 #include "dom0_prio.h"
+#include "dom0_record.h"
 #include "lib/libbus/bus_msg.h"
 
 #include <wlr/backend/libinput.h>
@@ -6863,6 +6864,109 @@ output_power_set_mode_handler(struct wl_listener *listener, void *data)
 
 /* --- Output events ------------------------------------------------------- */
 
+#ifdef SWM_TEST_CRASH
+/*
+ * A TEST release's record of each output's frames
+ * (doc/design-dom0-priority.md, "The record"; dom0_record.c): a frame
+ * due at a frame event is committed with a scene timer, read at the
+ * next frame event, when its GPU work is done; the present's vblank
+ * count gives the misses; a line a minute.  No real release has it.
+ */
+static int	renderer_is_gles2;	/* the renderer pair's, below */
+
+static int64_t
+output_rec_now(void)
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec);
+}
+
+static void
+output_rec_present(struct wl_listener *listener, void *data)
+{
+	struct wl_output		*wlo;
+	struct wlr_output_event_present	*ev = data;
+
+	wlo = wl_container_of(listener, wlo, present);
+	if (ev->presented)
+		dom0_rec_present(wlo->rec, ev->seq);
+}
+
+static void
+output_rec_start(struct wl_output *wlo)
+{
+	if ((wlo->rec = calloc(1, sizeof(*wlo->rec))) == NULL) {
+		warnx("dom0: output %s: no record", wlo->wlr_output->name);
+		return;
+	}
+	dom0_rec_init(wlo->rec, output_rec_now());
+	wlo->present.notify = output_rec_present;
+	wl_signal_add(&wlo->wlr_output->events.present, &wlo->present);
+}
+
+/* The timer let go: before the output goes, or its renderer does. */
+static void
+output_rec_timer_drop(struct wl_output *wlo)
+{
+	wlr_scene_timer_finish(&wlo->rtimer);
+	memset(&wlo->rtimer, 0, sizeof(wlo->rtimer));
+	wlo->rtimer_live = 0;
+	wlo->rtimer_tries = 0;
+}
+
+static void
+output_rec_stop(struct wl_output *wlo)
+{
+	if (wlo->rec == NULL)
+		return;
+	wl_list_remove(&wlo->present.link);
+	output_rec_timer_drop(wlo);
+	free(wlo->rec);
+	wlo->rec = NULL;
+}
+
+/*
+ * At a frame event: the last frame's time read, this one's due counted
+ * and its timer handed back for the commit (NULL when none), and the
+ * minute's line.  The read does not wait: a GPU not done yet answers -1
+ * ("read too early"), and the slow frames are the ones the record is
+ * for.  So while the last timer is unread, the next frames are counted
+ * due but not timed, and the read is tried again at each frame event;
+ * after DOM0_REC_TRIES it is a failure.
+ */
+static struct wlr_scene_timer *
+output_rec_frame(struct wl_output *wlo, bool need)
+{
+	char		 line[256];
+	const char	*l;
+	int64_t		 ns;
+
+	/* GLES2 alone: pixman has no GPU timer, so nothing to record. */
+	if (wlo->rec == NULL || !renderer_is_gles2)
+		return (NULL);
+	if (wlo->rtimer_live) {
+		ns = wlr_scene_timer_get_duration_ns(&wlo->rtimer);
+		if (ns >= 0 || ++wlo->rtimer_tries >= DOM0_REC_TRIES) {
+			dom0_rec_time(wlo->rec, ns);
+			wlo->rtimer_live = 0;
+			wlo->rtimer_tries = 0;
+		}
+	}
+	if ((l = dom0_rec_line(wlo->rec, wlo->wlr_output->name,
+	    output_rec_now(), line, sizeof(line))) != NULL)
+		warnx("%s", l);
+	if (!need)
+		return (NULL);
+	dom0_rec_due(wlo->rec);
+	if (wlo->rtimer_live)
+		return (NULL);
+	wlo->rtimer_live = 1;
+	return (&wlo->rtimer);
+}
+#endif
+
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
@@ -6925,8 +7029,14 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	} else {
 #ifdef SWM_DOM0
 		bool	need = wlr_scene_output_needs_frame(scene_output);
+		struct wlr_scene_output_state_options	 ro, *rop = NULL;
 
-		if (wlr_scene_output_commit(scene_output, NULL) && need)
+		memset(&ro, 0, sizeof(ro));
+#ifdef SWM_TEST_CRASH
+		if ((ro.timer = output_rec_frame(wlo, need)) != NULL)
+			rop = &ro;
+#endif
+		if (wlr_scene_output_commit(scene_output, rop) && need)
 			dom0_first_frame();
 #else
 		wlr_scene_output_commit(scene_output, NULL);
@@ -7004,6 +7114,9 @@ output_cleanup(void)
 	struct wl_output	*wlo, *tmp;
 
 	wl_list_for_each_safe(wlo, tmp, &outputs, link) {
+#ifdef SWM_TEST_CRASH
+		output_rec_stop(wlo);
+#endif
 		wl_list_remove(&wlo->link);
 		wl_list_remove(&wlo->frame.link);
 		wl_list_remove(&wlo->request_state.link);
@@ -7087,6 +7200,9 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 
 	if (wlo->region == NULL) {
 		/* Output destroyed before region was assigned (no free ws). */
+#ifdef SWM_TEST_CRASH
+		output_rec_stop(wlo);
+#endif
 		wl_list_remove(&wlo->link);
 		wl_list_remove(&wlo->frame.link);
 		wl_list_remove(&wlo->request_state.link);
@@ -7152,6 +7268,9 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	wlo->region = NULL;
 
 	/* Remove from output list and clean up listeners. */
+#ifdef SWM_TEST_CRASH
+	output_rec_stop(wlo);
+#endif
 	wl_list_remove(&wlo->link);
 	wl_list_remove(&wlo->frame.link);
 	wl_list_remove(&wlo->request_state.link);
@@ -7347,6 +7466,9 @@ again:
 		return;
 	}
 	wlr_scene_output_layout_add_output(scene_layout, lo, sout);
+#ifdef SWM_TEST_CRASH
+	output_rec_start(wlo);
+#endif
 
 	/* Allocate a region for this output. */
 	wr = calloc(1, sizeof(*wr));
@@ -9797,6 +9919,15 @@ dom0_renderer_replace(const char *force)
 
 	old_r = renderer;
 	old_a = allocator;
+#ifdef SWM_TEST_CRASH
+	{
+		struct wl_output	*wlo;
+
+		/* A scene timer is its renderer's: gone before it goes. */
+		wl_list_for_each(wlo, &outputs, link)
+			output_rec_timer_drop(wlo);
+	}
+#endif
 	dom0_renderer_unhook();
 	dom0_renderer_pair(force);
 	wlr_compositor_set_renderer(compositor, renderer);

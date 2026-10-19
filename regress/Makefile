@@ -56,7 +56,8 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa \
-	$(B)/test_guru_set $(B)/test_dom0_prio $(B)/test_conflex $(B)/test_answer \
+	$(B)/test_guru_set $(B)/test_dom0_prio $(B)/test_dom0_record \
+	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware \
 	$(B)/test_media_key
@@ -162,6 +163,8 @@ $(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu.
 
 
 # The guru's set: what waits to be shown, what goes when it is full.
+$(B)/test_dom0_record: test_dom0_record.c ../bin/swm-wl/dom0_record.c ../bin/swm-wl/dom0_record.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_dom0_record.c ../bin/swm-wl/dom0_record.c
 $(B)/test_dom0_prio: test_dom0_prio.c ../bin/swm-wl/dom0_prio.c ../bin/swm-wl/dom0_prio.h | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_dom0_prio.c ../bin/swm-wl/dom0_prio.c
 $(B)/test_guru_set: test_guru_set.c ../bin/swm-wl/guru_set.c ../bin/swm-wl/guru_set.h ../lib/libsession/alert.c $(LIBCOMPAT) | $(B)
@@ -1284,6 +1287,7 @@ SUITES = test_tally \
 	test_guest_mesa \
 	test_guru_set \
 	test_dom0_prio \
+	test_dom0_record \
 	test_conflex \
 	test_answer \
 	test_plan \
@@ -1448,6 +1452,12 @@ $(OK)/test_guest_mesa: $(B)/test_guest_mesa | $(OK)
 $(OK)/test_gpu_cfg: $(B)/test_gpu_cfg | $(OK)
 	@echo "=== Running the gate's config reader tests ==="
 	@$(B)/test_gpu_cfg
+	@echo ""
+	@touch $@
+
+$(OK)/test_dom0_record: $(B)/test_dom0_record | $(OK)
+	@echo "=== Running dom0's frame record ==="
+	@$(B)/test_dom0_record
 	@echo ""
 	@touch $@
 

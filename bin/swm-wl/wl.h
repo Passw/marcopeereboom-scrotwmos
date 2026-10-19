@@ -93,6 +93,7 @@ struct wlr_xwayland_surface;
 
 struct wl_win;
 struct wlr_surface;
+struct dom0_rec;
 /*
  * The cordoned XWayland window ops.  Real bodies in wl_xwayland.c;
  * no-op bodies in wl_xwayland_stub.c (dom0).  A caller guards each with
@@ -204,6 +205,14 @@ struct wl_output {
 	struct wl_listener	request_state;
 	struct wl_listener	destroy;
 	struct wl_list		link;
+#ifdef SWM_TEST_CRASH
+	/* A TEST release's record of its frames (dom0_record.h). */
+	struct dom0_rec		*rec;
+	struct wlr_scene_timer	rtimer;		/* the last frame's */
+	int			rtimer_live;	/* not yet read */
+	int			rtimer_tries;	/* reads too early */
+	struct wl_listener	present;
+#endif
 };
 
 /* Linux evdev keycodes fit in 0..KEY_MAX (0x2FF = 767). */

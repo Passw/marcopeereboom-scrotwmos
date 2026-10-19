@@ -121,9 +121,9 @@ TEST_CRASH ?=	0
 ifeq ($(TEST_CRASH),1)
 DOM0_CFLAGS +=	-DSWM_TEST_CRASH
 endif
-DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c dom0_prio.c wl_bar.c \
-		wl_clip.c wl_guru.c wl_fbuf.c wl_fchan.c wl_layer.c wl_log.c \
-		wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
+DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c dom0_prio.c dom0_record.c \
+		wl_bar.c wl_clip.c wl_guru.c wl_fbuf.c wl_fchan.c wl_layer.c \
+		wl_log.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
 # Mesa is static too (mk/agent.mk, mesa.patch), pulled in by wlroots'
 # private requires in link order; Intel's compiler is C++.  Mesa's threads

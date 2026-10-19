@@ -1344,6 +1344,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    t=1; } && \
 	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the crash key:" \
 	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
+	t=0 && { ! grep -qa 'dom0: record %s: ' $(MUSL_WL) || t=1; } && \
+	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the frame record:" \
+	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
 	{ nm $(MUSL_WL) | grep -qE ' [Tt] iris_screen_create$$' && \
 	    nm $(MUSL_WL) | grep -qE ' [Tt] gbmint_get_backend$$' || \
 	    { echo "swm-wl has not Mesa's iris or GBM built in" >&2; exit 1; }; } && \
