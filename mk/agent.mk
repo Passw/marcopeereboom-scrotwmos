@@ -918,5 +918,6 @@ $(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,dupid)
 fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
 
-.PHONY: all agent-tools agent-want agent-gone fuzz-virgl nctx-mesa nctx-shaders clc-host
+.PHONY: all agent-tools agent-want agent-gone fuzz-virgl nctx-mesa \
+    nctx-shaders clc-host
 .DELETE_ON_ERROR:

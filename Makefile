@@ -554,8 +554,11 @@ check-hostboot: libkeys
 # vmm-gfx and guest agent, in a directory of the tree's own; then the
 # scrotwmos package, which carries them, their data and the signed guest
 # kernels.  The root is root's: xbps-install -r, chroot and the bind mounts
-# run under sudo -n.  MIRROR is where Void's packages come from; the host's
-# repo keys are the only ones trusted.
+# run under sudo -n.  MIRROR is where Void's packages come from, and
+# the only repository each xbps call names (-i: none of a root's xbps.d,
+# as a package of the root may drop one there); the host's repo keys
+# are the only ones trusted.  A root is made only from a MIRROR given
+# to make (mirror_given), never from the default.
 MUSLROOT ?= $(HOME)/musl-dev
 # An empty MUSLROOT, as regress/Makefile passes it on when none is given,
 # is the default too: never a build root in the host's /.
@@ -568,7 +571,40 @@ endif
 override MUSLROOT := $(abspath $(MUSLROOT))
 MIRROR ?= https://repo-fastly.voidlinux.org/current
 MUSL_ARCH = x86_64-musl
-MUSL_REPOS = -R $(MIRROR)/musl -R $(MIRROR)/musl/nonfree
+# The musl root's repositories are these under the mirror; the glibc
+# root's is the mirror itself.
+MUSL_REPO_DIRS = /musl /musl/nonfree
+MUSL_REPOS = $(foreach d,$(MUSL_REPO_DIRS),-R $(MIRROR)$(d))
+# A build root's install, or what it reads of the mirror, stops before
+# it fetches when MIRROR is not given to make, on its command line or in
+# its environment: the default above is the internet, and the roots are
+# made from the one mirror their builder names.  $(1) is the target.
+mirror_given = @[ '$(origin MIRROR)' != file ] || { echo "$(1): no MIRROR" \
+	"given: make $(1) MIRROR=<the Void mirror to make it from>" >&2; \
+	exit 1; }
+# The one mirror the build root $(1) is from, printed: the repository
+# of each package in its database, and each one a file of its xbps.d
+# names, with its arch's suffix, one of $(2) (none when $(2) is empty),
+# taken off.  Refused, the root named and each repository with its
+# count, when they are not one mirror, when a repository has none of
+# the suffixes, or when the root has no package.  Read on the host
+# from the root's files: nothing is fetched, MIRROR given or not.  The
+# repository indexes in its var/db/xbps are not read: a root installed
+# over keeps the old ones, and no xbps call names their mirror (-i).
+root_base = r=$$(xbps-query -r $(1) -l 2>/dev/null | awk '{ print $$2 }' | \
+	while read -r v; do xbps-query -r $(1) -p repository "$$v"; done; \
+	cat $(1)/etc/xbps.d/*.conf $(1)/usr/share/xbps.d/*.conf 2>/dev/null | \
+	sed -n 's/^[[:space:]]*repository[[:space:]]*=[[:space:]]*//p'); \
+	printf '%s\n' "$$r" | awk -v s='$(strip $(2))' -v root='$(1)' ' \
+	BEGIN { ns = split(s, sf, " ") } NF { u = $$1; b = ns ? "" : u; \
+	for (i = 1; i <= ns && b == ""; i++) { l = length(sf[i]); \
+	if (length(u) > l && substr(u, length(u) - l + 1) == sf[i]) \
+	b = substr(u, 1, length(u) - l) } if (!(u in c)) o[++n] = u; c[u]++; \
+	if (b == "") bad = 1; else if (!(b in bs)) { bs[b]; nb++; base = b } } \
+	END { if (n && !bad && nb == 1) { print base; exit 0 } \
+	printf "%s: its packages are not from one mirror%s\n", root, \
+	n ? ":" : " (no package)" > "/dev/stderr"; for (i = 1; i <= n; i++) \
+	printf "    %d %s\n", c[o[i]], o[i] > "/dev/stderr"; exit 1 }'
 MUSL_BD = /muslbuild
 MUSLBUILD = $(MUSLROOT)$(MUSL_BD)
 # The prefix, the pins', in the root's MUSL_BD/dom0; each tree's objects
@@ -655,15 +691,16 @@ endef
 # .xbps the install fetches kept with its .sig2 in the cache $(5); then
 # the foreign root's triggers, which -r skips, that the toolchain needs;
 # then the root's manifest, $(6).  In a root already made, xbps-install
-# updates what the list names to what the repositories serve; a
-# dependency it does not name keeps its version.  No target prunes a
-# cache: the root is made again from it (root_again).  The caller's
-# stamp, $@, is its last act.
+# installs what the list adds and leaves each package the root has as
+# it is, its version and its repository: it updates none.  No target
+# prunes a cache: the root is made again from it (root_again).  The
+# caller's stamp, $@, is its last act.
 define void_root
 	sudo -n rm -f $@
 	sudo -n install -d $(1)/var/db/xbps/keys
 	sudo -n cp /var/db/xbps/keys/*.plist $(1)/var/db/xbps/keys/
-	sudo -n env XBPS_ARCH=$(2) xbps-install -y -S -r $(1) -c $(5) $(3) $(4)
+	sudo -n env XBPS_ARCH=$(2) xbps-install -y -S -i -r $(1) -c $(5) \
+	    $(3) $(4)
 	sudo -n env XBPS_ARCH=$(2) xbps-reconfigure -r $(1) \
 	    -f base-files 2>/dev/null || :
 	sudo -n chroot $(1) /usr/bin/ldconfig 2>/dev/null || :
@@ -745,7 +782,7 @@ define root_again
 	    exit 1; done < $(3)
 	sudo -n env XBPS_ARCH=$(2) xbps-rindex -a $(1).again/repo/*.xbps \
 	    >/dev/null
-	o=$$(sudo -n env XBPS_ARCH=$(2) xbps-install -y -S \
+	o=$$(sudo -n env XBPS_ARCH=$(2) xbps-install -y -S -i \
 	    -r $(1).again/root -R $(1).again/repo $(5) 2>&1) || \
 	    { printf '%s\n' "$$o" >&2; exit 1; }
 	@$(call manifest_of,$(1).again/root) | cmp -s - $(3) || { \
@@ -765,6 +802,7 @@ $(MUSL_PKGS_STAMP): musl-pkgs-stamp
 musl-pkgs-stamp:
 
 $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
+	$(call mirror_given,musl-root)
 	$(call void_root,$(MUSLROOT),$(MUSL_ARCH),$(MUSL_REPOS), \
 	    $(MUSL_ROOT_PKGS),$(MUSL_CACHE),$(MUSL_MANIFEST))
 	sudo -n touch $@
@@ -777,6 +815,24 @@ $(MUSL_MANIFEST): $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) \
 musl-root-again: $(MUSL_MANIFEST)
 	$(call root_again,$(MUSLROOT),$(MUSL_ARCH),$(MUSL_MANIFEST), \
 	    $(MUSL_CACHE),$(MUSL_ROOT_PKGS))
+
+# Each root is from one mirror (root_base), and the glibc root from the
+# musl root's, held on every make before anything is built in either: a
+# root installed over from another mirror, or made before a root needed
+# MIRROR given, holds packages of two.  The musl root is installed over
+# when its list changes, which leaves each package it has, so only one
+# made from empty is from one mirror again.  A MIRROR given that is not
+# the roots' is said, not refused: a changed MIRROR alone makes no root
+# again.
+mirror_other = [ '$(origin MIRROR)' = file ] || [ "$$b" = '$(MIRROR)' ] || \
+	echo "$(1): made from $$b, not MIRROR ($(MIRROR)), which makes no" \
+	"root again alone" >&2
+musl-root-mirror: | $(MUSL_ROOT_DONE)
+	@b=$$($(call root_base,$(MUSLROOT),$(MUSL_REPO_DIRS))) || { echo \
+	    "musl-root: make it again from empty, from one mirror: remove" \
+	    "$(MUSLROOT) as root, its glibc root with it, then make" \
+	    "musl-root MIRROR=<the mirror>" >&2; exit 1; }; \
+	$(call mirror_other,musl-root)
 
 # mk/agent.mk fetches its sources from inside the root: the host's
 # resolver, or no name resolves there.  It keeps a stamp per library and
@@ -808,7 +864,8 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
     $(if $(MUSL_PREFIX_GONE),musl-prefix-gone) \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
     bin/swm-wl/mesa-shaders.sha256 \
-    $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST)
+    $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST) \
+    musl-root-mirror
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
 	$(call musl_chroot,$(MUSL_AGENT))
@@ -883,16 +940,17 @@ glibc-pkgs-stamp:
 # root it made; a root refused after its install takes that manifest
 # with it, and its copy in the kept manifests stays.
 $(GLIBC_ROOT_DONE): $(GLIBC_PKGS_STAMP)
+	$(call mirror_given,glibc-root)
 	sudo -n rm -f $@
 	$(call no_mounts,$(GLIBCROOT))
 	$(call no_mounts,$(GLIBC_NEW))
 	sudo -n rm -rf --one-file-system $(GLIBC_NEW)
 	sudo -n install -d $(GLIBC_NEW)/var/db/xbps/keys
 	sudo -n cp /var/db/xbps/keys/*.plist $(GLIBC_NEW)/var/db/xbps/keys/
-	sudo -n env XBPS_ARCH=$(GLIBC_ARCH) xbps-install -y -S \
+	sudo -n env XBPS_ARCH=$(GLIBC_ARCH) xbps-install -y -S -i \
 	    -r $(GLIBC_NEW) $(GLIBC_REPOS)
-	@v=$$(env XBPS_ARCH=$(GLIBC_ARCH) xbps-query -r $(GLIBC_NEW) -R \
-	    --repository=$(MIRROR) -p pkgver glibc); \
+	@v=$$(env XBPS_ARCH=$(GLIBC_ARCH) xbps-query -i -r $(GLIBC_NEW) \
+	    -R --repository=$(MIRROR) -p pkgver glibc); \
 	    [ "$$v" = '$(GLIBC_PIN)' ] || { echo "glibc-root: the mirror" \
 	    "serves $${v:-no glibc}, not the pin $(GLIBC_PIN): move" \
 	    "GLIBC_PIN" >&2; sudo -n rm -rf --one-file-system $(GLIBC_NEW); \
@@ -921,6 +979,16 @@ $(GLIBC_MANIFEST): $(wildcard $(GLIBCROOT)/var/db/xbps/pkgdb-*.plist) \
 glibc-root-again: $(GLIBC_MANIFEST)
 	$(call root_again,$(GLIBCROOT),$(GLIBC_ARCH),$(GLIBC_MANIFEST), \
 	    $(GLIBC_CACHE),$(GLIBC_PKGS))
+
+# The glibc root from one mirror, the musl root's (musl-root-mirror).
+glibc-root-mirror: musl-root-mirror | $(GLIBC_ROOT_DONE)
+	@m=$$($(call root_base,$(MUSLROOT),$(MUSL_REPO_DIRS))) && \
+	    b=$$($(call root_base,$(GLIBCROOT),)) && [ "$$b" = "$$m" ] || { \
+	    [ -z "$$b" ] || echo "glibc-root: made from $$b, the musl root" \
+	    "from $$m" >&2; echo "glibc-root: make it again from empty," \
+	    "from the musl root's mirror: remove $(GLIBC_ROOT_DONE), then" \
+	    "make glibc-root MIRROR=$${m:-<the musl root's>}" >&2; exit 1; }; \
+	$(call mirror_other,glibc-root)
 
 # The CLC tools' versions (mk/agent.mk's clc-host: llvm, clang,
 # llvmspirv, spirvtools, libclc, glslang) and pkgs, each CLC_PKGS
@@ -960,24 +1028,65 @@ CLC_CMP = echo "glibc-root: CLC tools, the musl root's:  $$m"; \
 	" root\047s %s\n", k, x[j], y[j] > "/dev/stderr"; bad = 1 } \
 	if (!n) print "glibc-root: no CLC tools\047 line" > "/dev/stderr"; \
 	exit bad || !n }'
+# The CLC packages MIRROR serves for XBPS_ARCH $(1) from the
+# repositories $(2), each CLC_PKGS package's pkgver joined as
+# clc_pkgver joins a root's: read from the mirror's index in memory
+# (-M), no other repository (-i), and empty when one is not served.
+clc_served = l=; for p in $(CLC_PKGS); do v=$$(env XBPS_ARCH=$(1) \
+	xbps-query -i -M $(2) -R -p pkgver $$p 2>/dev/null) && \
+	[ -n "$$v" ] || { l=; break; }; l=$$l$${l:+,}$$v; done; \
+	printf '%s' "$$l"
+# When the two lines differ: the root whose pkgs are not what MIRROR
+# serves for its arch, each named with how to make it again from
+# MIRROR; or, both roots' pkgs MIRROR's, that MIRROR serves the two
+# arches other packages, or, when it serves both the same, that the
+# tools differ in the fields CLC_CMP named, packages the same; or, when
+# MIRROR serves none of them or is not given to make (the default is
+# never asked), that no root can be held to it.
+CLC_WHICH = ms= gs= n=; mp=$${m\#\#*pkgs=}; mp=$${mp%% *}; \
+	gp=$${g\#\#*pkgs=}; gp=$${gp%% *}; \
+	if [ '$(origin MIRROR)' = file ]; then echo "glibc-root: no" \
+	    "MIRROR given, so no root can be held to it (make" \
+	    "glibc-root MIRROR=...)" >&2; else \
+	ms=$$($(call clc_served,$(MUSL_ARCH),$(foreach d,$(MUSL_REPO_DIRS), \
+	    --repository=$(MIRROR)$(d)))); \
+	gs=$$($(call clc_served,$(GLIBC_ARCH),--repository=$(MIRROR))); \
+	[ -n "$$ms" ] && [ -n "$$gs" ] || echo "glibc-root: MIRROR" \
+	    "($(MIRROR)) does not serve each of CLC_PKGS for both arches:" \
+	    "no root can be held to it" >&2; fi; \
+	[ -z "$$ms" ] || [ "$$mp" = "$$ms" ] || { n=1; echo "glibc-root:" \
+	    "the musl root's CLC packages are not MIRROR's ($(MIRROR):" \
+	    "$$ms): make it again from empty, from MIRROR (remove" \
+	    "$(MUSLROOT) as root, its glibc root with it, then make" \
+	    "musl-root MIRROR=$(MIRROR))" >&2; }; \
+	[ -z "$$gs" ] || [ "$$gp" = "$$gs" ] || { n=1; echo "glibc-root:" \
+	    "the glibc root's CLC packages are not MIRROR's ($(MIRROR):" \
+	    "$$gs): make it from MIRROR again (remove $(GLIBC_ROOT_DONE)," \
+	    "then make glibc-root MIRROR=$(MIRROR))" >&2; }; \
+	if [ -n "$$n" ] || [ -z "$$ms" ] || [ -z "$$gs" ]; then :; \
+	elif [ "$$ms" != "$$gs" ]; then echo "glibc-root: both roots are" \
+	    "MIRROR's ($(MIRROR)), which serves the two arches other CLC" \
+	    "packages: no root made again mends it" >&2; \
+	else echo "glibc-root: both roots hold MIRROR's CLC packages" \
+	    "($(MIRROR)), the same for both arches: the tools differ in" \
+	    "the fields above, which no root made again mends" >&2; fi; \
+	echo "glibc-root: mesa-shaders.sha256 is the static build's, never" \
+	    "moved for the overlay" >&2
+CLC_CHECK = $(CLC_CMP) || { $(CLC_WHICH); exit 1; }
 # The glibc root's line, written only when it changes, after each check:
 # the check runs on every make, so a musl root made again is held to
 # the glibc root's at once.  libdrm uses no CLC tool, and only waits
 # for the check; the overlay is built again when the line moves.
 CLC_SAME = $(GLIBCROOT).clc-host
-$(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE)
+$(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) \
+    glibc-root-mirror
 	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_BD))) || { echo \
 	    "glibc-root: the musl root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
 	g=$$($(call clc_host,$(GLIBCROOT),$(GLIBC_BD))) || { echo \
 	    "glibc-root: the glibc root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
-	$(CLC_CMP) || { echo "glibc-root: the glibc root's CLC tools are" \
-	    "not the musl root's: make one root again from a MIRROR that" \
-	    "serves the other's packages (the glibc root: remove" \
-	    "$(GLIBC_ROOT_DONE), then make glibc-root MIRROR=...);" \
-	    "mesa-shaders.sha256 is the static build's, never moved for" \
-	    "the overlay" >&2; exit 1; }; \
+	$(CLC_CHECK); \
 	printf '%s\n' "$$g" | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' "$$g" | sudo -n tee $@ >/dev/null
 clc-same-stamp:
@@ -1427,7 +1536,7 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 	rm -rf $(FONT_DIR)/root $(FONT_DIR)/pkgs
 	install -d $(FONT_DIR)/root/var/db/xbps/keys
 	cp /var/db/xbps/keys/*.plist $(FONT_DIR)/root/var/db/xbps/keys/
-	XBPS_ARCH=$(MUSL_ARCH) xbps-install -y -S -r $(FONT_DIR)/root \
+	XBPS_ARCH=$(MUSL_ARCH) xbps-install -y -S -i -r $(FONT_DIR)/root \
 	    -c $(FONT_DIR)/pkgs -D -R $(MIRROR)/musl \
 	    -R $(MIRROR)/musl/nonfree terminus-font >/dev/null
 	mv $(FONT_DIR)/pkgs/terminus-font-*.xbps $@
@@ -1595,8 +1704,8 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs
 	sudo -n rm -rf $(LIVE)
 	sudo -n install -d $(LIVE)/var/db/xbps/keys
 	sudo -n sh -c 'cp /var/db/xbps/keys/*.plist $(LIVE)/var/db/xbps/keys/'
-	sudo -n env XBPS_ARCH=x86_64 xbps-install -S -y -r $(LIVE) -R $(MIRROR) \
-	    -c /var/cache/xbps $(MEDIA_PKGS) >/dev/null
+	sudo -n env XBPS_ARCH=x86_64 xbps-install -S -y -i -r $(LIVE) \
+	    -R $(MIRROR) -c /var/cache/xbps $(MEDIA_PKGS) >/dev/null
 	sudo -n env XBPS_ARCH=x86_64 xbps-reconfigure -r $(LIVE) -a \
 	    > $(MEDIA_DIR)/reconfigure.log 2>&1 || { echo "install-media:" \
 	    "xbps-reconfigure failed ($(MEDIA_DIR)/reconfigure.log)" >&2; exit 1; }
@@ -1851,4 +1960,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

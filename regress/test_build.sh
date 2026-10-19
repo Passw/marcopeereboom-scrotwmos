@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=71
+PLAN=81
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -650,14 +650,22 @@ gman_ok() {
 	    [ "$(grep -cE '^[^ ]+ [0-9a-f]{64}$' "$2")" -eq "$_n" ] &&
 	    gman "$1" | cmp -s - "$2" && cmp -s "$2" "${2}s/$_s"
 }
+# MIRROR as make has it here: "file" when it was given neither on the
+# command line nor in the environment, the default.  A changed list
+# makes a root only from a MIRROR given, so these cases need one.
+_mir=$(mkvar MIRROR)
+_mor=$(mkvar 'origin MIRROR')
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no sudo -n to make the glibc root" 10
+	skip_note "no sudo -n to make the glibc root" 12
+elif [ "$_mor" = file ]; then
+	fail "check-build needs MIRROR (doc/building.md)"
+	skip_note "no MIRROR given to make the glibc root from" 11
 elif [ -z "$GMAN" ] || [ -z "$GCACHE" ] || [ -z "$MMAN" ]; then
 	fail "the Makefile names no manifest or cache"
-	skip_note "no manifest's place for the build roots' cases" 9
+	skip_note "no manifest's place for the build roots' cases" 11
 elif ! gmake glibc.log; then
 	fail "make glibc-root failed"
-	skip_note "no glibc root for its stamps' cases" 9
+	skip_note "no glibc root for its stamps' cases" 11
 else
 	_pin=$(mkvar GLIBC_PIN)
 	_ver=$(xbps-query -r "$GROOT" -p pkgver glibc 2> /dev/null)
@@ -764,6 +772,54 @@ else
 		fail "the root made again did not take its cache's files"
 	else
 		pass "a changed package list: the root from empty, libdrm again"
+	fi
+	# The root just made from empty is MIRROR's alone: each package's
+	# repository is MIRROR, the one repository xbps keeps an index of in
+	# it is MIRROR's, and no xbps.d file of the root names another, so
+	# no xbps call that forgets -i could reach one.
+	_enc=$(printf '%s' "$_mir" | sed 's/[:/.]/_/g')
+	_idx=$(cd "$GROOT/var/db/xbps" 2> /dev/null && for _d in *; do
+		[ -d "$_d" ] && [ ! -L "$_d" ] && [ "$_d" != keys ] &&
+		    echo "$_d"
+	done)
+	_rep=$(xbps-query -r "$GROOT" -l 2> /dev/null | awk '{ print $2 }' |
+	    while read -r _v; do
+		xbps-query -r "$GROOT" -p repository "$_v"
+	done | LC_ALL=C sort | uniq -c)
+	_cnf=$(cat "$GROOT"/etc/xbps.d/* "$GROOT"/usr/share/xbps.d/* \
+	    2> /dev/null | sed -n 's/^[[:space:]]*repository[[:space:]]*=//p' |
+	    grep -vxF "$_mir")
+	_n=$(xbps-query -r "$GROOT" -l 2> /dev/null | wc -l)
+	if [ -n "$_mir" ] && [ "$_idx" = "$_enc" ] && [ -z "$_cnf" ] &&
+	    [ "$_rep" = "$(printf '%7d %s' "$_n" "$_mir")" ]; then
+		pass "the glibc root's repositories: MIRROR's alone"
+	else
+		echo "    MIRROR '$_mir'; indexes '$_idx'; xbps.d '$_cnf'"
+		printf '%s\n' "$_rep" | head -3 | sed 's/^/    /'
+		fail "the glibc root holds a repository that is not MIRROR"
+	fi
+	# A make given no MIRROR, on its command line or in its
+	# environment, stops before the root's install: the default is the
+	# internet.  The old root and its stamp stay, nothing half made
+	# beside them; the list as it was, MIRROR given, makes it again.
+	_r2=$(mt "$GDONE")
+	if (cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make \
+	    glibc-root MUSLROOT="$MROOT" GLIBC_PKGS="$_rev") \
+	    > "$WORK/glibc9.log" 2>&1; then
+		fail "a changed package list with no MIRROR given made the root"
+	elif ! grep -qF 'glibc-root: no MIRROR given: make glibc-root MIRROR=' \
+	    "$WORK/glibc9.log" || grep -q 'xbps-install' "$WORK/glibc9.log"
+	then
+		tail -3 "$WORK/glibc9.log" | sed 's/^/    /'
+		fail "no MIRROR given failed, but not before the install"
+	elif [ "$(mt "$GDONE")" != "$_r2" ] || [ -e "$GROOT.new" ] ||
+	    [ "$(xbps-query -r "$GROOT" -p pkgver glibc)" != "$_pin" ]; then
+		fail "no MIRROR given moved the root, or left a root beside it"
+	elif ! gmake glibc10.log || [ "$(cat "$GPKGS")" != "$_list" ] ||
+	    ! gman_ok "$GROOT" "$GMAN"; then
+		fail "the list as it was did not make the root again"
+	else
+		pass "no MIRROR given: the root is not made from the default"
 	fi
 	# The root made again from its cache alone, no mirror: a manifest
 	# that names a digest no file of the cache has is refused, naming
@@ -884,6 +940,171 @@ else
 	fi
 fi
 
+# ── The build roots' one mirror ──────────────────────────────────────
+
+# Each root is from one mirror, the glibc root from the musl root's,
+# held by the Makefile on every make (musl-root-mirror,
+# glibc-root-mirror).  The musl root as it is, read here apart from the
+# Makefile: each package's repository one of MIRROR's two for musl, and
+# no xbps.d file in it naming another; the old indexes of a root updated
+# in place are not read.  The Makefile's check takes both roots, and
+# refuses, on copies of the roots' package databases in this suite's
+# directory: a musl root with one package of another mirror, a musl
+# root whose xbps.d names another, and a glibc root from another
+# mirror than the musl root's; each naming the root and the repository.
+# Then -i: an xbps.d file in the musl root names a local repository,
+# unsigned, which xbps takes from, holding a package no mirror serves.
+# xbps-install installs what a root lacks and leaves what it has, so
+# -i matters for a package the list adds: the list naming the decoy,
+# the musl root's install names MIRROR's repositories alone and fails,
+# not finding it, and the root does not take it.  The list as it was
+# makes the root again, one mirror's.
+_mrd=$(mkvar MUSL_REPO_DIRS)
+_march=$(mkvar MUSL_ARCH)
+mrepos() {
+	xbps-query -r "$1" -l 2> /dev/null | awk '{ print $2 }' |
+	    while read -r _v; do
+		xbps-query -r "$1" -p repository "$_v"
+	done
+}
+mcnf() {
+	cat "$1"/etc/xbps.d/*.conf "$1"/usr/share/xbps.d/*.conf 2> /dev/null |
+	    sed -n 's/^[[:space:]]*repository[[:space:]]*=[[:space:]]*//p'
+}
+# make $2... with MUSLROOT=$1 and no MIRROR, so nothing could install.
+rmake() {
+	_r=$1
+	shift
+	(cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make \
+	    MUSLROOT="$_r" "$@") > "$WORK/rm.log" 2>&1
+}
+# A copy of the root $1's stamps and package database in $2, made
+# here, whose stamps are newer than its list, so no make installs.
+rcopy() {
+	mkdir -p "$2/var/db/xbps" &&
+	    cp "$1"/var/db/xbps/pkgdb-*.plist "$2/var/db/xbps/" &&
+	    cp "$1/.root-pkgs" "$2/.root-pkgs" && touch "$2/.root-done"
+}
+if [ ! -e "$MROOT/.root-done" ] || [ ! -e "$GROOT/.root-done" ]; then
+	skip_note "no musl and glibc roots made at $MROOT" 6
+elif [ "$_mor" = file ]; then
+	skip_note "no MIRROR given to hold the roots to" 6
+else
+	_n=$(xbps-query -r "$MROOT" -l 2> /dev/null | wc -l)
+	_bad=$(mrepos "$MROOT" | awk -v m="$_mir" -v d="$_mrd" '
+	    BEGIN { n = split(d, s, " "); for (i = 1; i <= n; i++)
+	    ok[m s[i]] } !($0 in ok)')
+	_cnt=$(mrepos "$MROOT" | wc -l)
+	_cnf=$(mcnf "$MROOT")
+	if [ "$_n" -gt 0 ] && [ "$_cnt" -eq "$_n" ] && [ -z "$_bad" ] &&
+	    [ -z "$_cnf" ]; then
+		pass "the musl root's repositories: MIRROR's alone"
+	else
+		echo "    MIRROR '$_mir'; $_cnt of $_n; xbps.d '$_cnf'"
+		printf '%s\n' "$_bad" | LC_ALL=C sort | uniq -c | head -3 |
+		    sed 's/^/    /'
+		fail "the musl root holds a repository that is not MIRROR"
+	fi
+	if rmake "$MROOT" musl-root-mirror glibc-root-mirror &&
+	    ! grep -q 'not from one mirror\|make it again' "$WORK/rm.log"
+	then
+		pass "the Makefile's check takes both roots, one mirror"
+	else
+		tail -4 "$WORK/rm.log" | sed 's/^/    /'
+		fail "the Makefile's check refused roots of one mirror"
+	fi
+	# The copies: $F the musl root's, its glibc root's in it.
+	F=$WORK/froot
+	_x=https://example.invalid/current
+	if ! rcopy "$MROOT" "$F" || ! rcopy "$GROOT" "$F/glibc-root"; then
+		fail "no copy of the roots' package databases"
+		skip_note "no copy of the roots for the refusals" 1
+	else
+		_db=$(ls "$F"/var/db/xbps/pkgdb-*.plist)
+		cp "$_db" "$WORK/pkgdb.musl"
+		awk -v m="<string>$_mir/musl</string>" -v x="$_x" '
+		    !d && k && index($0, m) { sub(/<string>[^<]*/,
+		    "<string>" x "/musl"); d = 1 }
+		    { k = $0 ~ /<key>repository<\/key>/ } { print }' \
+		    "$WORK/pkgdb.musl" > "$_db"
+		touch "$F/.root-done"
+		if rmake "$F" musl-root-mirror ||
+		    ! grep -qF "$F: its packages are not from one mirror" \
+		    "$WORK/rm.log" ||
+		    ! grep -qxF "    1 $_x/musl" "$WORK/rm.log"; then
+			tail -4 "$WORK/rm.log" | sed 's/^/    /'
+			fail "a musl root with another mirror's package taken"
+		else
+			pass "a musl root with a package of another: refused"
+		fi
+		cp "$WORK/pkgdb.musl" "$_db"
+		mkdir -p "$F/etc/xbps.d"
+		printf 'repository = %s/musl\n' "$_x" > "$F/etc/xbps.d/a.conf"
+		touch "$F/.root-done"
+		_gdb=$(ls "$F"/glibc-root/var/db/xbps/pkgdb-*.plist)
+		if rmake "$F" musl-root-mirror ||
+		    ! grep -qxF "    1 $_x/musl" "$WORK/rm.log"; then
+			tail -4 "$WORK/rm.log" | sed 's/^/    /'
+			fail "a musl root whose xbps.d names another taken"
+		elif ! rm "$F/etc/xbps.d/a.conf" || ! sed -i \
+		    "s|<string>$_mir</string>|<string>$_x</string>|" "$_gdb" ||
+		    ! touch "$F/.root-done" "$F/glibc-root/.root-done" ||
+		    rmake "$F" glibc-root-mirror ||
+		    ! grep -qF "glibc-root: made from $_x, the musl root from" \
+		    "$WORK/rm.log" || ! grep -qF \
+		    "make glibc-root MIRROR=$_mir" "$WORK/rm.log"; then
+			tail -4 "$WORK/rm.log" | sed 's/^/    /'
+			fail "a glibc root of another mirror was taken"
+		else
+			pass "xbps.d of another, glibc root of another: refused"
+		fi
+	fi
+	# -i.  The decoy, swm-decoy, is no package of Void's: a list that
+	# names it can only take it from the decoy's repository.  It has no
+	# file, and is removed after if a root took it.
+	_dp=swm-decoy
+	_mp=$(mkvar MUSL_PKGS)
+	D=$WORK/decoy
+	_xd=$MROOT/usr/share/xbps.d
+	_mkd=
+	[ -d "$_xd" ] || _mkd=1
+	if ! mkdir -p "$D/pkg" "$D/repo" ||
+	    ! (cd "$D/repo" && xbps-create -q -A "$_march" -n "$_dp-1.0_1" \
+	    -s "test_build's decoy" "$D/pkg") ||
+	    ! XBPS_ARCH=$_march xbps-rindex -a "$D/repo"/*.xbps > /dev/null ||
+	    ! sudo -n install -d "$_xd" ||
+	    ! printf 'repository=%s\n' "$D/repo" |
+	    sudo -n tee "$_xd/zz-decoy.conf" > /dev/null; then
+		fail "no decoy repository named in the musl root's xbps.d"
+	elif [ "$(XBPS_ARCH=$_march xbps-query -r "$MROOT" -R -p pkgver \
+	    "$_dp" 2> /dev/null)" != "$_dp-1.0_1" ]; then
+		fail "the decoy is not what xbps without -i takes in the root"
+	elif (cd "$ROOT" && make musl-root MUSLROOT="$MROOT" \
+	    MUSL_PKGS="$_mp $_dp") > "$WORK/decoy.log" 2>&1; then
+		fail "a musl root whose list names a decoy was made"
+	elif ! grep -q 'xbps-install .* -i .* swm-decoy' "$WORK/decoy.log" ||
+	    ! grep -q "Package '$_dp' not found" "$WORK/decoy.log" ||
+	    xbps-query -r "$MROOT" "$_dp" > /dev/null 2>&1; then
+		grep "$_dp" "$WORK/decoy.log" | tail -3 | sed 's/^/    /'
+		fail "the musl root's install took the decoy of its xbps.d"
+	else
+		pass "-i: the musl root's install names MIRROR alone"
+	fi
+	sudo -n rm -f "$_xd/zz-decoy.conf"
+	[ -z "$_mkd" ] || sudo -n rmdir "$_xd"
+	! xbps-query -r "$MROOT" "$_dp" > /dev/null 2>&1 ||
+	    sudo -n xbps-remove -y -r "$MROOT" "$_dp" > /dev/null 2>&1
+	# The list as it was, MIRROR given, makes the root again.
+	if (cd "$ROOT" && make musl-root MUSLROOT="$MROOT") \
+	    > "$WORK/decoy2.log" 2>&1 && rmake "$MROOT" musl-root-mirror &&
+	    [ "$(cat "$MROOT/.root-pkgs")" = "$(mkvar MUSL_ROOT_PKGS)" ]; then
+		pass "the musl root, the decoy gone, is one mirror's again"
+	else
+		tail -4 "$WORK/decoy2.log" "$WORK/rm.log" | sed 's/^/    /'
+		fail "the musl root is not one mirror's after the decoy"
+	fi
+fi
+
 # ── The CLC tools of the two roots (decision 12) ────────────────────
 
 # The Makefile's comparison of the two roots' clc-host lines, given
@@ -919,6 +1140,83 @@ if ! clc_cmp "$_cl glslang= pkgs=${_cp}_1" "$_cl glslang= pkgs=${_cp}_1" &&
 else
 	sed 's/^/    /' "$WORK/cs.log" | head -4
 	fail "a CLC tool missing from both roots was taken, or not named"
+fi
+
+# Two lines that differ, the musl root's a package MIRROR does not
+# serve and the glibc root's what MIRROR serves for glibc, read here
+# from the mirror apart from the Makefile: the advice names the musl
+# root as not MIRROR's, and not the glibc root.  With no MIRROR given
+# it asks no mirror, the default being the internet, and says so; nor
+# does this case when its make was given none.
+clc_which() {
+	printf 'swm-cw:\n\t@m="%s"; g="%s"; $(CLC_CHECK)\n' "$1" "$2" |
+	    (cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make -s \
+	    -f Makefile -f - swm-cw ${3:+MIRROR="$3"}) > "$WORK/cw.log" 2>&1
+}
+_gs=
+for _p in $(mkvar CLC_PKGS); do
+	[ "$_mor" != file ] || break
+	_v=$(XBPS_ARCH=x86_64 xbps-query -i -M --repository="$_mir" -R \
+	    -p pkgver "$_p" 2> /dev/null) && [ -n "$_v" ] || { _gs=; break; }
+	_gs=$_gs${_gs:+,}$_v
+done
+_ms=$(printf '%s' "$_gs" | sed 's/_[0-9]*,/_999,/')
+if [ "$_mor" = file ]; then
+	skip_note "no MIRROR given to ask for the CLC advice's case" 1
+elif [ -z "$_gs" ] || [ "$_ms" = "$_gs" ]; then
+	echo "    MIRROR '$_mir' serves no CLC_PKGS line for glibc"
+	fail "no CLC packages read from MIRROR for the advice's case"
+elif clc_which "pkgs=$_ms" "pkgs=$_gs" "$_mir" ||
+    ! grep -qF "the musl root's CLC packages are not MIRROR's ($_mir:" \
+    "$WORK/cw.log" || grep -qF "the glibc root's CLC packages are not" \
+    "$WORK/cw.log"; then
+	sed 's/^/    /' "$WORK/cw.log" | tail -4
+	fail "the CLC advice did not name the root that is not MIRROR's"
+elif clc_which "pkgs=$_ms" "pkgs=$_gs" ||
+    ! grep -qF 'no MIRROR given, so no root can be held to it' \
+    "$WORK/cw.log" || grep -qF 'are not MIRROR' "$WORK/cw.log"; then
+	sed 's/^/    /' "$WORK/cw.log" | tail -4
+	fail "the CLC advice with no MIRROR given asked a mirror"
+else
+	pass "the CLC advice names the root that is not MIRROR's"
+fi
+
+# Both roots' pkgs what MIRROR serves for their arches, and the lines
+# differing in a tool's field alone (llvm=): the advice names no root.
+# When MIRROR serves both arches the same CLC packages, it says the
+# packages are the same and the tools differ, never that MIRROR serves
+# the arches other packages; when it serves them other packages, it
+# says that.  The musl arch's line is read here from MIRROR too.
+_msr=
+for _p in $(mkvar CLC_PKGS); do
+	[ -n "$_gs" ] || break
+	_v=$(XBPS_ARCH=$_march xbps-query -i -M $(for _d in $_mrd; do
+	    echo --repository="$_mir$_d"; done) -R -p pkgver "$_p" \
+	    2> /dev/null) && [ -n "$_v" ] || { _msr=; break; }
+	_msr=$_msr${_msr:+,}$_v
+done
+if [ "$_mor" = file ]; then
+	skip_note "no MIRROR given to ask for the CLC tools' case" 1
+elif [ -z "$_gs" ] || [ -z "$_msr" ]; then
+	echo "    MIRROR '$_mir' serves no CLC_PKGS line for an arch"
+	fail "no CLC packages read from MIRROR for the tools' case"
+elif clc_which "llvm=1 pkgs=$_msr" "llvm=2 pkgs=$_gs" "$_mir" ||
+    grep -qF 'are not MIRROR' "$WORK/cw.log" ||
+    ! grep -qF "llvm: the musl root's 1, the glibc root's 2" \
+    "$WORK/cw.log"; then
+	sed 's/^/    /' "$WORK/cw.log" | tail -4
+	fail "the CLC advice for a tool's field named a root, or no field"
+elif [ "$_msr" = "$_gs" ] && { grep -qF 'other CLC packages' \
+    "$WORK/cw.log" || ! grep -qF 'the same for both arches: the tools' \
+    "$WORK/cw.log"; }; then
+	sed 's/^/    /' "$WORK/cw.log" | tail -4
+	fail "the same CLC packages, other tools: the advice blamed MIRROR"
+elif [ "$_msr" != "$_gs" ] && ! grep -qF 'other CLC packages' \
+    "$WORK/cw.log"; then
+	sed 's/^/    /' "$WORK/cw.log" | tail -4
+	fail "MIRROR's other CLC packages per arch were not said"
+else
+	pass "the CLC advice for a tool's field: no root named, the cause"
 fi
 
 # ── The overlay (doc/design-vm-guest-gpu.md) ────────────────────────
