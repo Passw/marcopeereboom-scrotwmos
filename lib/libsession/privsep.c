@@ -6375,7 +6375,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 * waiting for the real client to die.
 		 */
 		if (seat_fd >= 0 && (pfd[1].revents & POLLIN)) {
-			int	newfd = seat_server_accept(seat_fd);
+			int	newfd = seat_server_accept(seat_fd,
+				    monitor_child_pid);
 
 			if (newfd >= 0) {
 				if (seat_client >= 0)
@@ -6895,6 +6896,18 @@ privsep_init(void)
 		    "(euid=%d egid=%d, expected uid=%d gid=%d)",
 		    (int)geteuid(), (int)getegid(),
 		    (int)ruid, (int)rgid);
+		(void)close(sv[0]);
+		return (-1);
+	}
+	/*
+	 * Not dumpable by its own call, whatever the suid_dumpable sysctl
+	 * says: the compositor's table holds the display's master file,
+	 * which raises GPU priority (doc/design-dom0-priority.md, Rule 5),
+	 * so no program of its uid may trace it or take its descriptors
+	 * (pidfd_getfd needs the right to trace).
+	 */
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+		warn("privsep: PR_SET_DUMPABLE");
 		(void)close(sv[0]);
 		return (-1);
 	}

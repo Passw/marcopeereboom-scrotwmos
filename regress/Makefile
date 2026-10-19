@@ -1301,6 +1301,7 @@ SUITES = test_tally \
 	test_home_keys \
 	test_ping_range \
 	test_kernel_patches \
+	test_fork_sites \
 	test_bus_msg \
 	test_bus_conn \
 	test_wl_log \
@@ -1555,6 +1556,12 @@ $(OK)/test_home_keys: test_home_keys.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running ping range test (command line vs the uid floor) ==="
 	@sh test_ping_range.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_fork_sites: test_fork_sites.sh $(SRC_TREE) | $(OK)
+	@echo "=== Running fork-site test (each fork, its child's sweep) ==="
+	@sh test_fork_sites.sh
 	@echo ""
 	@touch $@
 

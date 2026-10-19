@@ -1,0 +1,109 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# test_fork_sites.sh -- every fork of the monitor and the compositor, and
+# what its child closes before it runs other code
+# (doc/design-dom0-priority.md, Rule 3).  The display's master file and
+# dom0's renderer files raise GPU priority for whoever holds them, so a
+# child holds them only until its sweep or its close-on-exec execve, and
+# runs only the tree's code in between.  The table names each fork by its
+# file and function (a line number drifts), how many that function has,
+# and the function whose sweep the child runs, with the call it sweeps
+# with; "-" with the reason where the child sweeps nothing.  A new fork in
+# bin/swm-wl or lib/libsession fails here until it is in the table, a
+# fork gone fails it too, and a sweep the table names must be in its
+# function.
+#
+# usage: test_fork_sites.sh
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export LC_ALL=C
+. "$ROOT/regress/tally.sh"
+PLAN=3
+
+# file|function|forks|sweeping function|its call|why, when none
+TABLE="bin/swm-wl/main.c|bar_extra_setup|1|bar_extra_setup|closefrom|
+bin/swm-wl/main.c|action_spawn_custom|1|action_spawn_custom|closefrom|
+bin/swm-wl/main.c|search_start|1|search_start|closefrom|
+bin/swm-wl/stubs.c|run_deferred_autoruns|1|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
+lib/libsession/driver_none.c|none_create|1|-|-|the session daemon on the host, close-on-exec only
+lib/libsession/dbus.c|session_dbus_system_start|1|session_dbus_system_start|closefrom|
+lib/libsession/net_uplink.c|net_uplink_open_start|1|uplink_child|closefrom|
+lib/libsession/driver_container.c|have_cap_sys_admin|1|-|-|a probe: unshare, _exit; no other code, no execve
+lib/libsession/net_dhcp.c|net_dhcp_start|1|engine_exec|closefrom|
+lib/libsession/session.c|reaper_exec|1|-|-|the session's program, forked by its PID 1 after the relay's sweep
+lib/libsession/session.c|child_setup|1|child_setup|close_all_but|
+lib/libsession/session.c|session_launch|1|child_exec|close_all_but|
+lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design"
+
+# Each code line's fork, as file|function: comments are not code.
+sites() {
+	for _f in "$ROOT"/bin/swm-wl/*.c "$ROOT"/lib/libsession/*.c; do
+		awk -v F="${_f#"$ROOT"/}" '
+		/^[a-z_][a-z0-9_]*\(/ { fn = $0; sub(/\(.*/, "", fn) }
+		/^[ \t]*\/?\*/ { next }
+		/[^a-z0-9_](fork|vfork)[ \t]*\(/ { print F "|" fn }
+		' "$_f"
+	done | sort | uniq -c | awk '{ print $2 "|" $1 }'
+}
+
+# The body of function $2 in file $1.
+body() {
+	awk -v F="$2" '$0 ~ "^" F "\\(" && $0 !~ /;[ \t]*$/ { on = 1 }
+	    on { print }
+	    on && /^}/ { exit }' "$ROOT/$1"
+}
+
+_got=$(sites)
+_want=$(printf '%s\n' "$TABLE" | cut -d'|' -f1-3 | sort)
+_new=$(printf '%s\n' "$_got" | grep -vxF -e "$_want")
+_gone=$(printf '%s\n' "$_want" | grep -vxF -e "$_got")
+if [ -z "$_new" ]; then
+	pass "every fork in bin/swm-wl and lib/libsession is in the table"
+else
+	printf '%s\n' "$_new" | sed 's/^/  not in the table: /'
+	fail "a fork the table does not name"
+fi
+if [ -z "$_gone" ]; then
+	pass "every fork the table names is in the code"
+else
+	printf '%s\n' "$_gone" | sed 's/^/  gone: /'
+	fail "the table names a fork the code no longer has"
+fi
+
+_n=0
+_IFS=$IFS
+IFS='
+'
+for _row in $TABLE; do
+	IFS='|' read -r _f _fn _c _sw _call _why <<EOF
+$_row
+EOF
+	if [ "$_sw" = - ]; then
+		[ -n "$_why" ] ||
+		    { _n=$((_n + 1)); echo "  $_f $_fn: no sweep, no reason"; }
+	elif ! body "$_f" "$_sw" | grep -qE "[^a-z_]$_call[ \t]*\("; then
+		_n=$((_n + 1))
+		echo "  $_f $_fn: $_sw does not call $_call"
+	fi
+done
+IFS=$_IFS
+[ $_n = 0 ] && pass "each child's sweep is where the table says" ||
+    fail "$_n of the table's sweeps are not where it says"
+
+tally_done

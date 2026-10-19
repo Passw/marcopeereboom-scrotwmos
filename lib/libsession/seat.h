@@ -63,9 +63,13 @@ int	seat_open_device(const char *path);
 int	seat_server_listen(uid_t uid, gid_t gid);
 
 /*
- * Accept the compositor.  Returns a connected fd, or -1.
+ * Accept the compositor: the client whose SO_PEERCRED pid is peer, the
+ * compositor's (the monitor's child; -1 once reaped).  Any other client,
+ * a program of the same uid among them, is closed at accept: the seat
+ * hands out the display's master file, which raises GPU priority
+ * (doc/design-dom0-priority.md, Rule 4).  Returns a connected fd, or -1.
  */
-int	seat_server_accept(int listen_fd);
+int	seat_server_accept(int listen_fd, pid_t peer);
 
 /*
  * Serve one message.  Returns 0 when the client is still there, -1

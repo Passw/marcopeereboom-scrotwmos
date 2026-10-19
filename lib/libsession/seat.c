@@ -24,6 +24,8 @@
  * oracle with extra steps.
  */
 
+#define _GNU_SOURCE		/* struct ucred, SO_PEERCRED */
+
 #include "lib/libsession/seat.h"
 #include "lib/libsession/seat_proto.h"
 
@@ -515,9 +517,11 @@ seat_server_listen(uid_t uid, gid_t gid)
 }
 
 int
-seat_server_accept(int listen_fd)
+seat_server_accept(int listen_fd, pid_t peer)
 {
+	struct ucred	cred;
 	struct timeval	tv;
+	socklen_t	len = sizeof(cred);
 	int		fd;
 
 	do {
@@ -525,6 +529,16 @@ seat_server_accept(int listen_fd)
 	} while (fd == -1 && errno == EINTR);
 	if (fd == -1)
 		return (-1);
+	/*
+	 * The compositor's pid alone: the kernel's record of the peer at
+	 * its connect.  The pid cannot be reused while the monitor has not
+	 * reaped it, and once reaped peer is -1, so nothing matches.
+	 */
+	if (peer <= 0 || getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred,
+	    &len) != 0 || len != sizeof(cred) || cred.pid != peer) {
+		(void)close(fd);
+		return (-1);
+	}
 	if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
 		(void)close(fd);
 		return (-1);

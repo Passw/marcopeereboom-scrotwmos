@@ -291,6 +291,13 @@ int	session_store_stamp(int dirfd);
  */
 #define SESSION_VM_FILE_MAX	(512ULL << 20)
 /*
+ * A container's hard RLIMIT_NOFILE at most this (a rescue session's as
+ * it is): the appliance's own limit, and the bound of the kernel's walk
+ * of a container's table at a refused GPU raise
+ * (doc/design-dom0-priority.md, "What the walk costs").
+ */
+#define SESSION_CONTAINER_NOFILE	4096
+/*
  * The most the native-context overlay may be (doc/design-vm-guest-gpu.md,
  * "What the archive may hold"): scripts/kernel-verify.sh's NCTX_MESA_MAX,
  * the same number, which test_session holds the two to.  The monitor

@@ -1357,6 +1357,11 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	{ nm $(MUSL_WL) | grep -qE ' [Tt] swm_iris_priority$$' || \
 	    { echo "swm-wl does not define swm_iris_priority: dom0's" \
 	    "priority line would be gone" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_WL) | \
+	    grep -qE ' [Tt] wlr_drm_lease_v1_manager_create$$' || \
+	    { echo "swm-wl offers DRM leases: a client would hold a file of" \
+	    "dom0's master (doc/design-dom0-priority.md, Rule 3)" >&2; \
+	    exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qE ' [Tt] vk_icdGetInstanceProcAddr$$' || \
 	    { echo "swm-wl has anv in it: vmm-gfx's alone" >&2; \
 	    exit 1; }; } && \

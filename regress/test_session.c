@@ -6824,8 +6824,10 @@ test_seccomp_basic_launch(void)
  * capabilities are none, 2 its /dev lacks the host's kmsg, 4 /swmdata took
  * no write, 8 no_new_privs is set, 16 a seccomp filter is on, 32 it sees
  * the host's /dev/shm (a mark planted there), 64 its /mnt is not a tmpfs
- * of its own, nosuid, device nodes allowed.  A rescue session reports 0;
- * any other, the first five and 64: no session sees the host's /dev/shm.
+ * of its own, nosuid, device nodes allowed, 128 its hard descriptor limit
+ * is at most SESSION_CONTAINER_NOFILE.  A rescue session reports 0 (the
+ * test's own hard limit, raised above it before the launch, kept); any
+ * other, the first five, 64 and 128: no session sees the host's /dev/shm.
  */
 #define RESCUE_PROBE							\
 	"r=0; s=/proc/self/status; "					\
@@ -6839,6 +6841,8 @@ test_seccomp_basic_launch(void)
 	"print $6, $(i + 1) }' /proc/self/mountinfo); "			\
 	"case \"$m\" in *nodev*) r=$((r | 64)) ;; "			\
 	"*nosuid*\\ tmpfs) ;; *) r=$((r | 64)) ;; esac; "		\
+	"h=$(awk '/^Max open files/ { print $5 }' /proc/self/limits); "	\
+	"[ \"$h\" -le 4096 ] 2>/dev/null && r=$((r | 128)); "		\
 	"exit $r"
 
 /*
@@ -6918,6 +6922,13 @@ rescue_launch_child(int rescue, const char *t)
 	    O_CLOEXEC, 0600)) < 0)
 		return (113);
 	(void)close(fd);
+	/* A hard limit above the container's: the rescue session keeps it. */
+	{
+		struct rlimit	nf = { 65536, 65536 };
+
+		if (setrlimit(RLIMIT_NOFILE, &nf) != 0)
+			return (114);
+	}
 	pid = session_launch(&cfg);
 	st = pid > 0 ? session_wait(pid) : 0;
 	(void)unlink("/dev/shm/.rsctest-mark");
@@ -6957,7 +6968,7 @@ test_rescue_launch(void)
 		char	t[] = "/tmp/rsctest.XXXXXX";
 		int	ok;
 
-		want = i ? 0 : 1 | 2 | 4 | 8 | 16 | 64;
+		want = i ? 0 : 1 | 2 | 4 | 8 | 16 | 64 | 128;
 		/* The parent's, so it is removed whatever the child did. */
 		if (mkdtemp(t) == NULL)
 			FAIL("rescue launch: mkdtemp");

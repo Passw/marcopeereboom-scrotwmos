@@ -4975,6 +4975,25 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 			_exit(SESSION_EXIT_RLIMIT);
 	}
 	/*
+	 * A container's descriptors, the hard limit at most
+	 * SESSION_CONTAINER_NOFILE, set while still root: its table, and so
+	 * the kernel's walk of it at each refused GPU raise
+	 * (doc/design-dom0-priority.md, "What the walk costs"), has no more
+	 * slots.  A rescue session, root by design, keeps what it has.
+	 */
+	if (cfg->kind == SESSION_KIND_CONTAINER && !cfg->rescue) {
+		struct rlimit	nofile;
+
+		if (getrlimit(RLIMIT_NOFILE, &nofile) != 0)
+			_exit(SESSION_EXIT_RLIMIT);
+		if (nofile.rlim_max > SESSION_CONTAINER_NOFILE)
+			nofile.rlim_max = SESSION_CONTAINER_NOFILE;
+		if (nofile.rlim_cur > nofile.rlim_max)
+			nofile.rlim_cur = nofile.rlim_max;
+		if (setrlimit(RLIMIT_NOFILE, &nofile) != 0)
+			_exit(SESSION_EXIT_RLIMIT);
+	}
+	/*
 	 * A whole GPU's VMM pins guest RAM for the device's DMA, counted
 	 * against RLIMIT_MEMLOCK (vfio_iommu_type1.c, vfio_lock_acct): soft
 	 * and hard, its RAM exactly, set while still root, who alone may

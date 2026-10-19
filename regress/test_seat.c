@@ -34,6 +34,8 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -257,6 +259,93 @@ test_real_device(void)
 	check((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
 	    "the descriptor handed out is close-on-exec");
 	(void)close(fd);
+}
+
+/* ---------------------------------------------------------------- */
+/* Accept                                                            */
+/* ---------------------------------------------------------------- */
+
+/*
+ * A client that connects to path and reads: 0 when the server spoke
+ * a byte, 1 when it hung up (closed at accept).  Run as a child.
+ */
+static int
+peer_client(const char *path)
+{
+	struct sockaddr_un	sun;
+	char			b;
+	int			fd;
+
+	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0)
+		return (2);
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)strlcpy(sun.sun_path, path, sizeof(sun.sun_path));
+	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
+		return (2);
+	return (read(fd, &b, 1) == 1 ? 0 : 1);
+}
+
+/*
+ * The seat serves only the compositor's pid (doc/design-dom0-priority.md,
+ * Rule 4): a client whose SO_PEERCRED pid is another is closed at accept,
+ * a program of the same uid among them; the compositor's later connect
+ * is served; once the compositor is reaped (peer -1), nothing is.
+ */
+static void
+test_accept_peer(void)
+{
+	struct sockaddr_un	sun;
+	char			dir[] = "/tmp/seatpeer.XXXXXX";
+	char			path[sizeof(sun.sun_path)];
+	pid_t			stranger, comp, late;
+	int			lfd, fd, st;
+
+	if (mkdtemp(dir) == NULL) {
+		check(0, "accept: mkdtemp");
+		return;
+	}
+	(void)snprintf(path, sizeof(path), "%s/s", dir);
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)strlcpy(sun.sun_path, path, sizeof(sun.sun_path));
+	if ((lfd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0 ||
+	    bind(lfd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
+	    listen(lfd, 4) != 0) {
+		check(0, "accept: a listening socket");
+		goto out;
+	}
+
+	/* A stranger of the same uid connects first: closed. */
+	if ((stranger = fork()) == 0)
+		_exit(peer_client(path));
+	if ((comp = fork()) == 0) {
+		(void)usleep(200000);	/* after the stranger */
+		_exit(peer_client(path));
+	}
+	fd = seat_server_accept(lfd, comp);
+	check(fd == -1, "accept: a client not the compositor's pid is "
+	    "refused");
+	check(waitpid(stranger, &st, 0) == stranger && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 1, "accept: the stranger's socket is closed");
+	fd = seat_server_accept(lfd, comp);
+	check(fd >= 0 && write(fd, "s", 1) == 1,
+	    "accept: the compositor's later connect is served");
+	check(waitpid(comp, &st, 0) == comp && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "accept: the compositor reads the server");
+	if (fd >= 0)
+		(void)close(fd);
+
+	/* The compositor reaped: peer -1, nothing matches. */
+	if ((late = fork()) == 0)
+		_exit(peer_client(path));
+	check(seat_server_accept(lfd, -1) == -1 &&
+	    waitpid(late, &st, 0) == late && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 1, "accept: with no compositor, none served");
+	(void)close(lfd);
+out:
+	(void)unlink(path);
+	(void)rmdir(dir);
 }
 
 /* ---------------------------------------------------------------- */
@@ -827,6 +916,7 @@ main(void)
 	test_missing_node();
 	test_objects_refused();
 	test_real_device();
+	test_accept_peer();
 
 	test_protocol_malformed();
 	test_unknown_opcode();
