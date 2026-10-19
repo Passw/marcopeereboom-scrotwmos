@@ -1390,7 +1390,7 @@ $(OK)/test_media_key: $(B)/test_media_key | $(OK)
 	@touch $@
 
 $(OK)/test_dep_names: test_dep_names.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
-	@echo "=== Running the dependency files' names test (BUILDDIR, -MMD) ==="
+	@echo "=== Running the dependency file names test (BUILDDIR, -MMD) ==="
 	@sh test_dep_names.sh
 	@echo ""
 	@touch $@

@@ -465,6 +465,10 @@ endef
 # How one library is built and installed: its old build uninstalled first,
 # the source unpacked to one directory, libinput's shared library made
 # static, then meson, autotools or a plain Makefile, whichever it has.
+# What the install put in the prefix, each file changed after the build
+# began (its inode's change time: an install may keep a file's own time),
+# is listed in $(OUT)/<name>.files beside the stamp, and the stamp stands
+# only while all of it is there (scripts/prefix-gone.sh).
 # This text is part of every stamp: a change to it rebuilds the stack.
 define LIB_BUILD
 	rm -f $@
@@ -478,6 +482,8 @@ define LIB_BUILD
 		fi; \
 	done
 	mkdir -p $(PREFIX)
+	rm -f $(OUT)/$(NAME).files
+	touch $(OUT)/$(NAME).began
 	$(LIB_SRC)
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
@@ -558,6 +564,13 @@ define LIB_BUILD
 		    { echo "agent: libudev-zero: libudev.a or libudev.pc missing" \
 		    "from the prefix after install-static" >&2; exit 1; }; \
 	fi
+	@( cd $(PREFIX) && find . ! -type d -cnewer $(OUT)/$(NAME).began ) | \
+	    sed 's|^\./||' | LC_ALL=C sort > $(OUT)/$(NAME).files.new
+	@[ -s $(OUT)/$(NAME).files.new ] || \
+	    { echo "agent: $(NAME): its install put nothing in the" \
+	    "prefix" >&2; exit 1; }
+	mv $(OUT)/$(NAME).files.new $(OUT)/$(NAME).files
+	rm -f $(OUT)/$(NAME).began
 	cp $(WANT) $@
 endef
 RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
@@ -610,6 +623,12 @@ $(foreach n,$(NAMES),$(eval $(call lib_src,$(n))))
 $(foreach i,$(shell seq 1 $(words $(NAMES))),$(eval $(call lib_stamp,$(word \
 	$(i),$(NAMES)),$(if $(filter 1,$(i)),,$(OUT)/$(word $(shell expr $(i) - \
 	1),$(NAMES)).stamp))))
+
+# A library whose stamp stands while what it installed is gone from the
+# prefix builds again, and every library after it with it.
+GONE := $(shell sh $(TOP)/scripts/prefix-gone.sh $(OUT) $(NAMES))
+$(foreach n,$(GONE),$(eval $(OUT)/$(n).stamp: agent-gone))
+agent-gone:
 
 STACK = $(OUT)/$(lastword $(NAMES)).stamp
 
@@ -691,5 +710,5 @@ $(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,dupid)
 fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
 
-.PHONY: all agent-tools agent-want fuzz-virgl
+.PHONY: all agent-tools agent-want agent-gone fuzz-virgl
 .DELETE_ON_ERROR:

@@ -742,7 +742,14 @@ musl-root-again: $(MUSL_MANIFEST)
 # mk/agent.mk fetches its sources from inside the root: the host's
 # resolver, or no name resolves there.  It keeps a stamp per library and
 # rebuilds only what changed; this one says it ran to its end.
+# A library whose files are gone from the prefix, its stamp standing,
+# builds again (scripts/prefix-gone.sh); this stamp is made again then,
+# or mk/agent.mk would not run to see it.  Read from the host: the
+# stamps and the lists of what each library installed are the root's.
 MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_BD)
+MUSL_PREFIX_GONE := $(if $(wildcard $(MUSL_PREFIX_DONE)),$(shell sh \
+	scripts/prefix-gone.sh $(MUSLBUILD)/dom0 $(shell awk \
+	'$$1 ~ /^[a-z]/ { print $$1 }' bin/swm-wl/upstream)))
 # What mesa_clc, vtn_bindgen2 and glslangValidator made for iris and anv,
 # checked again here, out of the root, with the host's sha256sum: the
 # root built it as root, and its own tools are its word.  That no output
@@ -756,6 +763,7 @@ MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	"match bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; \
 	exit 1; }
 $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
+    $(if $(MUSL_PREFIX_GONE),musl-prefix-gone) \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
     bin/swm-wl/mesa-shaders.sha256 \
     $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST)
@@ -767,6 +775,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
 	sudo -n touch $@
 
 musl-root: $(MUSL_PREFIX_DONE)
+musl-prefix-gone:
 
 # --- the glibc build root (doc/design-vm-guest-gpu.md) ----------------------
 #
@@ -1675,4 +1684,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

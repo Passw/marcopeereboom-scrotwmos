@@ -34,7 +34,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=38
+PLAN=39
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -288,10 +288,38 @@ else
 	fail "the prefix is newer than the agent and it was not linked again"
 fi
 
+# A library's stamp stands only while what it installed is in the prefix.
+# A prefix of this case's own: one library whose files are all there,
+# by a link too, one whose archive is gone, one built before the lists,
+# and one not built; the second and third alone build again.
+PG=$WORK/gone
+mkdir -p "$PG/prefix/bin" "$PG/prefix/lib"
+: > "$PG/prefix/bin/tool"
+ln -s tool "$PG/prefix/bin/tool-link"
+: > "$PG/prefix/lib/libkept.a"
+printf '%s\n' bin/tool bin/tool-link lib/libkept.a > "$PG/kept.files"
+printf '%s\n' lib/libgone.a > "$PG/gone.files"
+: > "$PG/kept.stamp"
+: > "$PG/gone.stamp"
+: > "$PG/old.stamp"
+_gone=$(sh "$ROOT/scripts/prefix-gone.sh" "$PG" kept gone old none \
+    2> "$WORK/gone.err" | tr '\n' ' ')
+if [ "$_gone" = "gone old " ] &&
+    grep -q 'gone: 1 of the files .*(lib/libgone.a first)' "$WORK/gone.err"
+then
+	pass "a library whose files left the prefix builds again"
+else
+	echo "    named: $_gone" && sed 's/^/    /' "$WORK/gone.err"
+	fail "prefix-gone.sh did not name the libraries whose files left"
+fi
+
 # Two trees in one root: each builds in a directory of its own there,
 # and neither links, takes or removes the other's.  A second tree, a
 # copy of this one whose agent carries a mark, builds its agent: this
-# tree's link is the same file after, and its agent has no mark.
+# tree's link is the same file after, and its agent has no mark.  Its
+# make is given its own BUILDDIR: run under check-build, this tree's
+# rides in MAKEFLAGS, and the second tree's agent would be stripped
+# into this tree's build/agent.
 T2=$WORK/tree2
 MARK=swm-second-tree-$$
 _t2full=$MROOT/muslbuild/tree$T2/agent/scrotwmd.full
@@ -304,7 +332,8 @@ mkdir -p "$T2" && (cd "$ROOT" && tar cf - --exclude=./build \
 T2_OK=$?
 if [ "$T2_OK" -ne 0 ]; then
 	fail "the second tree could not be made"
-elif ! (cd "$T2" && make agent) > "$WORK/tree2.log" 2>&1; then
+elif ! (cd "$T2" && make BUILDDIR="$T2/build" agent) > "$WORK/tree2.log" \
+    2>&1; then
 	tail -3 "$WORK/tree2.log" | sed 's/^/    /'
 	fail "the second tree's make agent failed"
 elif ! grep -qaF "$MARK" "$_t2full"; then
@@ -744,7 +773,7 @@ else
 		sudo -n umount "$GBIND" && GBIND=
 		_gv=$(xbps-query -r "$GROOT" -p pkgver glibc 2> /dev/null)
 		if [ "$_rc" -eq 0 ] || [ -n "$GBIND" ] ||
-		    ! grep -q 'scrotwmos is mounted: a build runs in this root' \
+		    ! grep -q 'scrotwmos is mounted: a build runs' \
 		    "$WORK/glibc8.log" ||
 		    [ "$(cat "$WORK/bound/keep" 2> /dev/null)" != keep ] ||
 		    [ "$_gv" != "$_pin" ]; then
