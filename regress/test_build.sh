@@ -744,7 +744,7 @@ else
 		sudo -n umount "$GBIND" && GBIND=
 		_gv=$(xbps-query -r "$GROOT" -p pkgver glibc 2> /dev/null)
 		if [ "$_rc" -eq 0 ] || [ -n "$GBIND" ] ||
-		    ! grep -q 'scrotwmos is mounted: a stale bind' \
+		    ! grep -q 'scrotwmos is mounted: a build runs in this root' \
 		    "$WORK/glibc8.log" ||
 		    [ "$(cat "$WORK/bound/keep" 2> /dev/null)" != keep ] ||
 		    [ "$_gv" != "$_pin" ]; then

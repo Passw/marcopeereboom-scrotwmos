@@ -535,8 +535,8 @@ MUSL_BD = /muslbuild
 MUSLBUILD = $(MUSLROOT)$(MUSL_BD)
 # The prefix, the pins', in the root's MUSL_BD/dom0; each tree's objects
 # and binaries in a directory named by the tree's path, MUSL_TBD, so two
-# trees that build in one root, one after the other or at once, never
-# link or take each other's (a stick, #274's kernel and
+# trees that build in one root, one after the other, never link or take
+# each other's (a stick, #274's kernel and
 # main's swm-wl; a stamp naming the tree that built last kept only the
 # trees that took turns).  A tree moved or removed leaves its directory:
 # remove it by hand, as root.
@@ -559,7 +559,9 @@ MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 # armed before the first bind and each bind noted as it is made, so a
 # failure part way unbinds them all: a bind of the live tree left behind
 # would let the next root operation write through it into the checkout.
-# A bind already there is a crashed run's, refused, never built against.
+# A bind already there is another build's, running in the same root, or
+# a crashed run's: refused, never built against.  One build in a root at
+# a time.
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
 root_chroot = sudo -n sh -euc ' \
 	mounted=; \
@@ -569,8 +571,10 @@ root_chroot = sudo -n sh -euc ' \
 	for p in "$$2:/scrotwmos" /dev:/dev /proc:/proc /sys:/sys; do \
 		d="$$1$${p\#*:}"; \
 		mkdir -p "$$d"; \
-		! mountpoint -q "$$d" || { echo "$$d is mounted: a stale" \
-		    "bind, clear it first" >&2; exit 1; }; \
+		! mountpoint -q "$$d" || { echo "$$d is mounted: a" \
+		    "build runs in this root, wait for it; with none" \
+		    "running, a killed build left it: unmount it" >&2; \
+		    exit 1; }; \
 		mount --bind "$${p%:*}" "$$d"; \
 		mounted="$$d $$mounted"; \
 		mount --make-private "$$d"; \
@@ -800,14 +804,16 @@ GLIBC_PIN = glibc-2.41_1
 GLIBC_PKGS = $(GLIBC_PIN) base-files base-devel bash bison coreutils curl \
 	dash diffutils findutils grep gzip meson ninja patch pkgconf python3 \
 	sed tar wayland-protocols which xz
-# Refused when anything is mounted at or under $(1): a bind a killed
-# chroot left, which a removal of the root would follow into the host.
+# Refused when anything is mounted at or under $(1): a build running in
+# the root, or a bind a killed chroot left, which a removal of the root
+# would follow into the host.
 # The kernel writes each mount point with its links resolved, so $(1) is
 # resolved before it is compared: a MUSLROOT through a symlink must not
 # hide a bind.
 no_mounts = @r=$$(realpath -m -- '$(1)') && awk -v r="$$r" \
 	'$$5 == r || index($$5, r "/") == 1 { \
-	print $$5 " is mounted: a stale bind, clear it first" \
+	print $$5 " is mounted: a build runs in this root, wait for" \
+	    " it; with none running, a killed build left it: unmount it" \
 	    > "/dev/stderr"; bad = 1 } END { exit bad }' \
 	/proc/self/mountinfo
 $(GLIBC_PKGS_STAMP): glibc-pkgs-stamp
