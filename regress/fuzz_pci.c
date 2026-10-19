@@ -279,6 +279,7 @@ static const uint64_t	fixed[][2] = {
 static struct vm	vm;
 static int		tag[NFN];
 static int		errfd = STDERR_FILENO;	/* stderr, kept open */
+static const char	*forcebug;	/* SWM_FUZZ_BUG: BUG on each input */
 
 /*
  * A vector as the model holds it: its entry and vector control, the
@@ -1833,6 +1834,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	(void)argv;
 	if ((errfd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup");
+	forcebug = getenv("SWM_FUZZ_BUG");
 	return (0);
 }
 
@@ -1845,6 +1847,9 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 	uint16_t	 reg;
 	uint8_t		 data[8], op;
 	struct mfn	*m;
+
+	if (forcebug != NULL)
+		BUG(forcebug);
 
 	if (size < 1)
 		return (0);

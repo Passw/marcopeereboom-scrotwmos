@@ -108,6 +108,7 @@ static char			 obj_tag, res_tag;
 static uint64_t			 stub_calls;
 static int			 refused;	/* vkr refused a stream */
 static int			 errfd = STDERR_FILENO;	/* stderr, kept */
+static const char		*forcebug;	/* SWM_FUZZ_BUG: BUG on each */
 
 /* The writer's script and its state. */
 static const uint8_t	*script;
@@ -350,6 +351,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	(void)argv;
 	if ((errfd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup");
+	forcebug = getenv("SWM_FUZZ_BUG");
 	ctx.object_table = (struct hash_table *)&obj_tag;
 	ctx.resource_table = (struct hash_table *)&res_tag;
 	list_inithead(&ctx.rings);
@@ -393,6 +395,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	size_t		 off, at, rest, len;
 	uint8_t		 flags, nw;
 	int		 filled, w = 0;
+
+	if (forcebug != NULL)
+		BUG(forcebug);
 
 	if (size < 4)
 		return (0);

@@ -833,6 +833,10 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_pci -max_total_time=60 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_pci.corpus fuzz_pci.corpus
 
+# Each harness run under -close_fd_mask=2 writes BUG's reason to a copy
+# of stderr made before the mask.  SWM_FUZZ_BUG makes the harness BUG on
+# its first input with the variable's value: the run must fail and the
+# reason must be in its log.
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
     $(B)/fuzz_pci
@@ -860,6 +864,21 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 		fuzz_vkr_cs.corpus
 	$(B)/fuzz_pci -seed=1 -runs=5000 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_check/pci fuzz_pci.corpus
+	@mkdir -p $(B)/fuzz_check/bug
+	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vkr_cs fuzz_pci; do \
+		if SWM_FUZZ_BUG="forced by fuzz-check" $(B)/$$f -runs=1 \
+		    -close_fd_mask=2 -artifact_prefix=$(B)/fuzz_check/bug/ \
+		    > $(B)/fuzz_check/bug/$$f.log 2>&1; then \
+			echo "FAIL: $$f: a forced BUG did not end the run"; \
+			exit 1; \
+		fi; \
+		grep -qx "$$f: forced by fuzz-check" \
+		    $(B)/fuzz_check/bug/$$f.log || { echo "FAIL: $$f: a" \
+		    "BUG's reason is not in the log under -close_fd_mask=2"; \
+		    exit 1; }; \
+		echo "PASS: $$f: a BUG's reason reaches the log under" \
+		    "-close_fd_mask=2"; \
+	done
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files

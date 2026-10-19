@@ -97,6 +97,7 @@ static uint8_t	state[IDS + 1];
 static int	memfd = -1, sealed = -1;
 static uint64_t	wseq;
 static int	errfd = STDERR_FILENO;	/* stderr, kept open */
+static const char *forcebug;	/* SWM_FUZZ_BUG: BUG on each input */
 
 int
 gfx_seccomp_install(uint32_t capset)
@@ -245,6 +246,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	(void)argv;
 	if ((errfd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup");
+	forcebug = getenv("SWM_FUZZ_BUG");
 	return (0);
 }
 
@@ -264,6 +266,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	ssize_t			 got;
 	uint8_t			 flags, op;
 	int			 sv[2], fv[2], open = 1, base, nfd, rv;
+
+	if (forcebug != NULL)
+		BUG(forcebug);
 
 	if (size < 1)
 		return (0);

@@ -97,6 +97,7 @@ int	LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 static struct tl	tls[VGW_CTX_MAX + 1][VGW_RINGS];
 static int		memfd = -1;
 static int		errfd = STDERR_FILENO;	/* stderr, kept open */
+static const char	*forcebug;	/* SWM_FUZZ_BUG: BUG on each input */
 
 int
 gfx_seccomp_install(uint32_t capset)
@@ -224,6 +225,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	(void)argv;
 	if ((errfd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup");
+	forcebug = getenv("SWM_FUZZ_BUG");
 	return (0);
 }
 
@@ -241,6 +243,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	size_t		 off = 1, len, n;
 	uint8_t		 flags;
 	int		 sv[2], replies, maps, rv;
+
+	if (forcebug != NULL)
+		BUG(forcebug);
 
 	if (size < 1)
 		return (0);
