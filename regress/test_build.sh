@@ -48,7 +48,10 @@ SRCDIR="$OUT/src/linux-$_ver"
 [ -f "$BLOB" ] || skip "no blob at $BLOB (build: make kernel)"
 [ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/swmbuild.XXXXXX")
+# Physical: the top Makefile names the second tree's directory in the root
+# by its path as getcwd() gives it, with no link in it.
+WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/swmbuild.XXXXXX")" && pwd -P)
+[ -n "$WORK" ] || { echo "test_build: no work directory" >&2; exit 1; }
 GBIND=
 T2=
 # A copy of our own, pointed at with KERNEL_FRAGMENT.  Editing the
@@ -259,20 +262,30 @@ fi
 # The prefix built or installed again links the agent again.  Its
 # archives keep the times of their build (meson's install copies them),
 # older than an agent linked before the install, so the link takes the
-# prefix's stamp, the prefix build's last act; touched here as that
-# build would.
+# prefix's stamp, the prefix build's last act.  The stamp is the root's,
+# every tree's: moved, it would build every tree in the root again, and
+# written where it is missing, it would call a prefix built that is not.
+# So it is only read, and this tree's agent, its objects and its link,
+# all in this tree's directory, are put a second before it, as a prefix
+# built after them leaves them.
 MDONE=$MROOT/muslbuild/dom0/.prefix-done
-if ! sudo -n touch "$MDONE" 2> /dev/null; then
-	fail "the prefix's stamp could not be touched: $MDONE"
+_done=$(stat -c %Y "$MDONE" 2> /dev/null)
+if [ -z "$_done" ]; then
+	fail "no prefix stamp in the musl root: $MDONE"
+elif ! sudo -n find "$MTREE/agent" -maxdepth 2 -type f \
+    \( -name '*.o' -o -name scrotwmd.full \) \
+    -exec touch -d "@$((_done - 1))" {} + 2> /dev/null; then
+	fail "this tree's agent could not be put before the prefix's stamp"
 elif ! (cd "$ROOT" && make agent) > "$WORK/prefix.log" 2>&1; then
 	tail -3 "$WORK/prefix.log" | sed 's/^/    /'
-	fail "make agent failed after the prefix's stamp moved"
-elif [ "$AFULL" -nt "$MDONE" ] && [ ! "$AFULL" -nt "$AOUT/scrotwmd" ]; then
+	fail "make agent failed with the prefix newer than the agent"
+elif [ "$AFULL" -nt "$MDONE" ] && [ ! "$AFULL" -nt "$AOUT/scrotwmd" ] &&
+    [ "$(stat -c %Y "$MDONE")" = "$_done" ]; then
 	pass "a prefix built again links the agent again, and it is taken"
 else
 	ls -l --time-style=+%T.%N "$MDONE" "$AFULL" "$AOUT/scrotwmd" |
 	    sed 's/^/    /'
-	fail "the prefix's stamp moved and the agent was not linked again"
+	fail "the prefix is newer than the agent and it was not linked again"
 fi
 
 # Two trees in one root: each builds in a directory of its own there,
