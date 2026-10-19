@@ -48,9 +48,6 @@
 #include <virtgpu_drm.h>
 
 #define GGPU_DRM_MAJOR		226	/* include/uapi/linux/major.h */
-#define GGPU_RENDER_MIN		128	/* drivers/gpu/drm/drm_drv.c */
-#define GGPU_RENDER_MAX		192
-#define GGPU_RENDER		"renderD"
 
 const char	*swm_loader_driver;
 
@@ -100,6 +97,23 @@ ggpu_path(int drm, char *line, size_t len)
 	(void)snprintf(line, len, "gpu: no 3D (capsets 0x%llx)",
 	    (unsigned long long)mask);
 	return (GGPU_NO3D);
+}
+
+int
+ggpu_render(int dri)
+{
+	char	name[sizeof(GGPU_RENDER) + 8];
+	int	fd, i;
+
+	if (dri < 0)
+		return (-1);
+	for (i = GGPU_RENDER_MIN; i < GGPU_RENDER_MAX; i++) {
+		(void)snprintf(name, sizeof(name), GGPU_RENDER "%d", i);
+		fd = openat(dri, name, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+		if (fd != -1)
+			return (fd);
+	}
+	return (-1);
 }
 
 /* One line for name: why it was left alone, or that it was given. */

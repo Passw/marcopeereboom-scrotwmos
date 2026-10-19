@@ -383,8 +383,27 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 	fi
 	signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec -m $< -x $@
 
-# Its line in the index, newest first, every other entry kept; the index
-# signed again only when it changed; then the flavor checked from the
+# A line of the signed index: the name $(1), its version $(2), the file
+# $(3), newest first, every other entry kept; the index signed again only
+# when it changed.  A line already the first of its name is left where it
+# is: two names written in turn would otherwise swap places each time,
+# and an index of the same lines be signed again.  Any other line goes on
+# top, as the first line of a name is the one the launcher and
+# kernel-verify.sh take.
+define index_line
+	sha=$$(sha256sum $(3) | cut -d' ' -f1); i=$(KOUT)/index; \
+	l="$(1) $(2) $$sha $(notdir $(3))"; \
+	[ -f $$i ] || : > $$i; \
+	{ printf '%s\n' "$$l"; grep -v '^$(1) $(2) ' $$i || :; } > $$i.tmp; \
+	if [ -f $$i.sig ] && \
+	    [ "$$(grep -m1 '^$(1) ' $$i)" = "$$l" ]; then \
+		rm -f $$i.tmp; else \
+		mv $$i.tmp $$i && signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
+		    -m $$i -x $$i.sig || exit 1; \
+	fi
+endef
+
+# Its line in the index (index_line), then the flavor checked from the
 # index as the launcher will.  The stamp is newer than every input the
 # flavor was made from (its config too), even when the blob's bytes did
 # not change: the suites hold their sources to it.  A guest's blob is
@@ -401,14 +420,7 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; esac
-	sha=$$(sha256sum $< | cut -d' ' -f1); i=$(KOUT)/index; \
-	[ -f $$i ] || : > $$i; \
-	{ printf '%s %s %s %s\n' $* $(KVER) $$sha $(notdir $<); \
-	    grep -v '^$* $(KVER) ' $$i || :; } > $$i.tmp; \
-	if cmp -s $$i.tmp $$i && [ -f $$i.sig ]; then rm -f $$i.tmp; else \
-		mv $$i.tmp $$i && signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
-		    -m $$i -x $$i.sig || exit 1; \
-	fi
+	$(call index_line,$*,$(KVER),$<)
 	sh scripts/kernel-verify.sh $* $(KOUT)
 	@echo "kernel: done -- $* $(KVER) $(KHOSTARCH)" \
 	    "($$(du -h $< | cut -f1)) signed, indexed"
@@ -626,10 +638,11 @@ MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 # the Vulkan runtime anv links into SPIR-V.  None of it is linked into
 # dom0, but what it makes is (iris's and anv's shaders, pinned and
 # checked), and it runs as root in this root, as every build here does.
-# The translator's major must be LLVM's.
-MUSL_CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
+# The glibc root has them too, for the overlay's iris (below).  The
+# translator's major must be LLVM's.
+CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
 	SPIRV-Tools-devel mesa-libclc glslang
-MUSL_ROOT_PKGS = $(MUSL_PKGS) $(MUSL_CLC_PKGS)
+MUSL_ROOT_PKGS = $(MUSL_PKGS) $(CLC_PKGS)
 # A build root's package list, $(2), as its stamp in the root $(1): written
 # only when the list changes, so void_root runs again then.
 define root_pkgs
@@ -835,10 +848,15 @@ GLIBC_MANIFEST = $(GLIBCROOT).manifest
 GLIBC_CACHE = $(GLIBCROOT).cache
 GLIBC_PIN = glibc-2.41_1
 # The pinned glibc, the toolchain, and what mk/agent.mk's tools check asks
-# for.
+# for; Mesa's build tools (CLC_PKGS) and the Python modules its build
+# runs, as in the musl root; what the overlay's X11, Wayland and glvnd
+# platforms build against, and the archive's tools.
 GLIBC_PKGS = $(GLIBC_PIN) base-files base-devel bash bison coreutils curl \
 	dash diffutils findutils grep gzip meson ninja patch pkgconf python3 \
-	sed tar wayland-protocols which xz
+	python3-Mako python3-packaging python3-yaml sed tar wayland-protocols \
+	which xz $(CLC_PKGS) libX11-devel libxcb-devel libXext-devel \
+	libXfixes-devel libXrandr-devel libXxf86vm-devel libxshmfence-devel \
+	wayland-devel libglvnd-devel cpio zstd
 # Refused when anything is mounted at or under $(1): a build running in
 # the root, or a bind a killed chroot left, which a removal of the root
 # would follow into the host.
@@ -914,6 +932,55 @@ $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
 
 glibc-root: $(GLIBC_DRM)
 
+# --- the overlay (doc/design-vm-guest-gpu.md) -------------------------------
+#
+# The guest's native-context Mesa for its programs: built in the glibc
+# root (mk/agent.mk's nctx-mesa), with the root's manifest copied in
+# first, so the overlay and the manifest of the root that built it come
+# out together.  The archive is listed before it is signed
+# (kernel-verify.sh -c), then put beside the kernel blobs with that
+# manifest, each with its own line in the signed index, as a blob is:
+# kernel-verify.sh checks both from the index.  dom0 only carries them:
+# it never loads or runs the overlay (decision 4).
+NCTX_VER = $(shell awk '$$1 == "mesa" { print $$2 }' bin/swm-wl/upstream)
+NCTX_OUT = $(GLIBCBUILD)/dom0/nctx-mesa
+NCTX_DONE = $(NCTX_OUT)/.stamp
+NCTX_CPIO = nctx-mesa-$(NCTX_VER).cpio.zst
+NCTX_MAN = nctx-mesa-$(NCTX_VER).manifest
+NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_BD) \
+	ONLY_PINS="libdrm mesa" nctx-mesa
+$(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) mk/agent.mk \
+    bin/swm-wl/upstream bin/swm-wl/mesa.patch bin/swm-wl/mesa-shaders.sha256 \
+    bin/swm-wl/nctx-mesa.needed bin/swm-wl/nctx-mesa.symvers
+	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
+	sudo -n install -m 0644 $(GLIBC_MANIFEST) \
+	    $(GLIBCBUILD)/dom0/glibc-root.manifest
+	$(call root_chroot,$(GLIBCROOT),$(NCTX_AGENT))
+	test -s $(NCTX_OUT)/$(NCTX_CPIO)
+	cmp -s $(GLIBC_MANIFEST) $(NCTX_OUT)/$(NCTX_MAN)
+	sudo -n touch $@
+
+# The archive and the manifest beside the blobs, copied only when their
+# bytes change, and their lines.
+$(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) scripts/kernel-verify.sh \
+    kernel/keys/kernel.pub
+	rm -f $@
+	sh scripts/kernel-verify.sh -c $(NCTX_OUT)/$(NCTX_CPIO)
+	mkdir -p $(KOUT)
+	for f in $(NCTX_CPIO) $(NCTX_MAN); do cmp -s $(NCTX_OUT)/$$f \
+	    $(KOUT)/$$f || cp $(NCTX_OUT)/$$f $(KOUT)/$$f || exit 1; done
+	$(call index_line,nctx-mesa,$(NCTX_VER),$(KOUT)/$(NCTX_CPIO))
+	$(call index_line,nctx-mesa-manifest,$(NCTX_VER),$(KOUT)/$(NCTX_MAN))
+	sh scripts/kernel-verify.sh nctx-mesa $(KOUT)
+	sh scripts/kernel-verify.sh nctx-mesa-manifest $(KOUT)
+	@echo "nctx-mesa: $(NCTX_CPIO) $$(wc -c < $(KOUT)/$(NCTX_CPIO))" \
+	    "bytes, sha256 $$(sha256sum < $(KOUT)/$(NCTX_CPIO) | cut -c1-64)"
+	@echo "nctx-mesa: $(NCTX_MAN) sha256" \
+	    "$$(sha256sum < $(KOUT)/$(NCTX_MAN) | cut -c1-64)"
+	touch $@
+
+nctx-mesa: $(KOUT)/.indexed-nctx-mesa
+
 # What each static binary of the one Mesa build links: the agent iris,
 # zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
 # driver; none a vtest socket client, RenderDoc or a Vulkan loader
@@ -938,7 +1005,11 @@ MESA_LINKS = sh scripts/mesa-links.sh \
 # this tree's sources, and linked again after each prefix build: the
 # link, inside, takes the prefix's stamp, not its archives' times, which
 # meson's install keeps from the build, older than an agent linked
-# before the install (bin/scrotwmd/Makefile).
+# before the install (bin/scrotwmd/Makefile).  "Nothing it could load":
+# no dlopen, and no name of a library Mesa loads, but the two of the
+# five files PID 1 binds over the root's Mesa for the root's programs
+# (guest_mesa.c), each whole, which it names to bind, never to load.
+AGENT_BOUND = gbm/dri_gbm\.so|dri/libdril_dri\.so
 MUSL_AGENT_FULL = $(MUSLTREE)/agent/scrotwmd.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
 	regress/test_vdrm.c \
@@ -972,8 +1043,9 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -qiE 'llvm|clang' || \
 	    { echo "scrotwmd has LLVM or clang in it" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -qE ' [TtWw] _*dlopen$$' && \
-	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' \
-	    $(MUSL_AGENT_FULL) || \
+	    ! strings -a $(MUSL_AGENT_FULL) | \
+	    grep -E '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' | \
+	    grep -qvxE '$(AGENT_BOUND)' || \
 	    { echo "scrotwmd can load a library" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' swm_iris_read_async$$' || \
 	    { echo "scrotwmd defines swm_iris_read_async: dom0's alone" >&2; \
@@ -1253,22 +1325,25 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ)
 # VM's kernel is found and verified in, as the launcher walks up to it
 # from swm-wl (kernel-verify.sh, the marker; kernel.pub; the signed index
 # and the guest-std, netvm and scrub blobs), verified here as the launcher
-# will.
-# Its version is the commit count, so a newer build wins xbps' compare
-# (that is what makes xbps-install -u an update).  The tree is held to the
-# dom0's three programs (dom0-payload.sh) before it is packed, and the
-# repo keeps one scrotwmos.  The blobs it packs are read from the kernel
-# index when the recipe runs, after the kernels it depends on.  It
-# depends on each flavor's index stamp, not the blob: a blob made again
-# here (an input changed since make kernel) is then signed and indexed
-# too, not copied unsigned to fail the verify below.
+# will; and beside the blobs the guest's native-context Mesa and the
+# manifest of the glibc root that built it (make nctx-mesa), verified the
+# same way: dom0 only carries them, for a VM.  Its version is the commit
+# count, so a newer build wins xbps' compare (that is what makes
+# xbps-install -u an update).  The tree is held to the dom0's three
+# programs (dom0-payload.sh) before it is packed, and the repo keeps one
+# scrotwmos.  The files it packs are read from the kernel index when the
+# recipe runs, after the kernels and the overlay it depends on.  It
+# depends on each one's index stamp, not the file: a blob made again here
+# (an input changed since make kernel) is then signed and indexed too,
+# not copied unsigned to fail the verify below.
 PKGREPO = $(BUILDDIR)/pkg
 PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
 PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
-	'($$1 == "guest-std" || $$1 == "netvm" || $$1 == "scrub") && \
+	'($$1 == "guest-std" || $$1 == "netvm" || $$1 == "scrub" || \
+	$$1 == "nctx-mesa" || $$1 == "nctx-mesa-manifest") && \
 	!s[$$1]++ { print $$4 }' \
 	$(BUILDDIR)/kernel/index 2>/dev/null))
 PKG_KT = $(PKG_STAGE)/usr/local
@@ -1296,18 +1371,15 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
-# Order only: the glibc root (doc/design-vm-guest-gpu.md) is made
-# before the package; the package holds nothing of it, so a change of the
-# root does not make the package again.
 $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
-    $(call KDONE,netvm) $(call KDONE,scrub) $(FONT_XBPS) \
-    scripts/kernel-verify.sh kernel/keys/kernel.pub \
-    scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh | \
-    $(GLIBC_DRM)
+    $(call KDONE,netvm) $(call KDONE,scrub) $(KOUT)/.indexed-nctx-mesa \
+    $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
+    scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
-	@[ $(words $(PKG_BLOBS)) -eq 3 ] || { echo "pkg: no guest-std, netvm" \
-	    "and scrub blobs in $(BUILDDIR)/kernel (make kernel)" >&2; exit 1; }
+	@[ $(words $(PKG_BLOBS)) -eq 5 ] || { echo "pkg: no guest-std, netvm" \
+	    "and scrub blobs, and no nctx-mesa and its manifest, in" \
+	    "$(BUILDDIR)/kernel (make kernel nctx-mesa)" >&2; exit 1; }
 	rm -rf $(PKG_STAGE)
 	install -D -m 0755 $(MUSL_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
@@ -1323,7 +1395,7 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
 		install -D -m 0644 $(BUILDDIR)/kernel/$$f \
 		    $(PKG_KT)/build/kernel/$$f || exit 1; \
 	done
-	for f in guest-std netvm scrub; do \
+	for f in guest-std netvm scrub nctx-mesa nctx-mesa-manifest; do \
 		sh $(PKG_KT)/scripts/kernel-verify.sh $$f \
 		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
 		    "packed $$f tree does not verify" >&2; exit 1; }; \
@@ -1713,4 +1785,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again nctx-mesa musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

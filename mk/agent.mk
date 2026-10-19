@@ -283,16 +283,18 @@ WANT_virglrenderer = audit $(shell sha256sum $(VIRGL_AUDIT) | cut -c1-16) \
 
 # iris's internal shaders are OpenCL C, compiled at build time by mesa_clc
 # (LLVM) and turned into C++ by vtn_bindgen2.  The target Mesa has no LLVM
-# (-Dmesa-clc=system), so both are built first, natively in this root (a
-# glibc tool cannot run in it), from the same pinned tarball, unpatched,
-# and handed to Mesa's build through a meson native file.  LLVM, clang,
-# the SPIR-V translator and libclc are the root's packages (the Makefile's
-# MUSL_CLC_PKGS); their versions are in the want line, so a package update
-# rebuilds the tools and Mesa.  anv's Vulkan runtime has GLSL shaders
-# too, compiled by the root's glslangValidator (glslang, also in
-# MUSL_CLC_PKGS), its version in the same list.  What they all make
-# becomes GPU code in dom0: its digest is pinned (mesa-shaders.sha256
-# beside the pin file) and checked after every Mesa build.
+# (-Dmesa-clc=system), so both are built first, natively in the root this
+# runs in (a glibc tool cannot run in the musl root, nor a musl one in the
+# glibc root that builds the overlay, below), from the same pinned
+# tarball, unpatched, and handed to Mesa's build through a meson native
+# file.  LLVM, clang, the SPIR-V translator and libclc are the root's
+# packages (the Makefile's CLC_PKGS); their versions are in the want
+# line, so a package update rebuilds the tools and Mesa.  anv's Vulkan
+# runtime has GLSL shaders too, compiled by the root's glslangValidator
+# (glslang, also in CLC_PKGS), its version in the same list.  What they
+# all make becomes GPU code in dom0: its digest is pinned
+# (mesa-shaders.sha256 beside the pin file) and checked after every Mesa
+# build, and the overlay's after its own.
 ifneq ($(filter mesa,$(NAMES)),)
 CLC = $(OUT)/clc
 CLC_NATIVE = $(CLC)/native.ini
@@ -322,7 +324,7 @@ WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
 # so a fresh build and a rebuild configure alike.
 define CLC_BUILD
 	@for v in $(CLC_HOST); do case "$$v" in *=) echo "agent: mesa_clc:" \
-	    "$${v%=} missing from the root (MUSL_CLC_PKGS)" >&2; exit 1 ;; \
+	    "$${v%=} missing from the root (CLC_PKGS)" >&2; exit 1 ;; \
 	    esac; done
 	@got=$$(sha256sum $(TAR_mesa) | cut -d' ' -f1); [ "$$got" = "$(SHA_mesa)" ] || \
 	    { echo "agent: $(notdir $(TAR_mesa)) hash mismatch: $$got" >&2; exit 1; }
@@ -357,6 +359,171 @@ $(CLC_WANT): agent-want
 
 $(CLC_STAMP): $(TAR_mesa) $(CLC_WANT) | $(TOOLS_OK)
 	$(CLC_BUILD)
+
+# --- the overlay: the guest's own Mesa (doc/design-vm-guest-gpu.md) --------
+
+# The guest's programs draw on native context with a Mesa of their own,
+# the overlay: a second build of the same pinned tarball and patch, whose
+# static hunks a shared build leaves out, dynamic, for glibc, in the
+# Makefile's glibc root (the one this runs in then), with the tools above
+# built in that root too.  Its version is its own, so no root's libgallium
+# can stand in for its own; each library carries DT_RUNPATH NCTX_RUN,
+# where the guest's PID 1 puts the archive's directory, so it loads that
+# libgallium whatever the root's is.  The system libraries it needs, and
+# the highest symbol version it asks of each, are fixed lists beside the
+# pin file: a build that needs another fails here.  The archive holds the
+# files PID 1 binds over the root's, its libgallium, the lists, the glibc
+# it was built against, written in name order with every time, owner and
+# inode number fixed.  The glibc root's manifest, which the Makefile
+# copies to NCTX_ROOT, is beside it: its digest is in the overlay's want
+# line, so a root made again builds the overlay again.
+NCTX = $(OUT)/nctx-mesa
+NCTX_VER = $(VER_mesa)-swm
+NCTX_RUN = /run/swm/mesa/lib
+NCTX_ROOT = $(OUT)/glibc-root.manifest
+NCTX_CPIO = $(NCTX)/nctx-mesa-$(VER_mesa).cpio.zst
+NCTX_STAMP = $(NCTX)/.stamp
+NCTX_WANT = $(NCTX)/.want
+NCTX_NEEDED = $(dir $(PINS))nctx-mesa.needed
+NCTX_SYMVERS = $(dir $(PINS))nctx-mesa.symvers
+# The five files PID 1 binds over the root's (the links in the root lead
+# to them), then the libgallium they load, under the libdir.
+NCTX_BOUND = libEGL_mesa.so.0.0.0 libGLX_mesa.so.0.0.0 libgbm.so.1.0.0 \
+	gbm/dri_gbm.so dri/libdril_dri.so
+NCTX_LIBS = $(NCTX_BOUND) libgallium-$(NCTX_VER).so
+NCTX_OPTS = --prefix=/usr --libdir=lib --default-library=shared \
+	--buildtype=release --wrap-mode=nofallback -Dwerror=false \
+	-Dgallium-drivers=iris,softpipe -Dvulkan-drivers=[] \
+	-Dintel-virtio-experimental=true -Dllvm=disabled \
+	-Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled \
+	-Dgbm=enabled -Dgles2=enabled -Dopengl=true -Dgles1=disabled \
+	-Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dzlib=disabled \
+	-Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
+	-Dlmsensors=disabled -Dgallium-va=disabled -Dvideo-codecs=[] \
+	-Dintel-rt=disabled -Dspirv-tools=disabled -Dtools=[] \
+	-Ddisplay-info=disabled -Dmesa-clc=system --native-file $(CLC_NATIVE)
+
+# The DT_NEEDED sonames of the overlay's libraries in the directory $(1)
+# that none of them is, sorted; then, for each soname of the list $(2),
+# the highest version of each kind the libraries ask of it (GLIBC_,
+# GLIBCXX_, CXXABI_, GCC_), the soname and the version a line.
+nctx_needed = cd $(1) && { for f in $(NCTX_LIBS); do readelf -d $$f | \
+	sed -n -e 's/.*(SONAME).*\[\(.*\)\]/S \1/p' \
+	-e 's/.*(NEEDED).*\[\(.*\)\]/N \1/p'; \
+	done; } | awk '$$1 == "S" { own[$$2] = 1 } $$1 == "N" { n[$$2] = 1 } \
+	END { for (s in n) if (!(s in own)) print s }' | LC_ALL=C sort
+nctx_symvers = cd $(1) && for f in $(NCTX_LIBS); do objdump -p $$f | \
+	awk '/^Version References:/ { r = 1; next } r && /^$$/ { r = 0 } \
+	r && /required from/ { s = $$3; sub(/:$$/, "", s); next } \
+	r && NF == 4 { print s, $$4 }'; done | \
+	awk 'NR == FNR { n[$$1]; next } $$1 in n' $(2) - | \
+	awk '{ k = $$2; sub(/_[0-9.]*$$/, "", k); print $$1, k, $$2 }' | \
+	LC_ALL=C sort -k1,2 -k3V | awk '{ v[$$1 " " $$2] = $$3 } \
+	END { for (k in v) { split(k, a, " "); print a[1], v[k] } }' | \
+	LC_ALL=C sort
+
+# What mesa_clc and vtn_bindgen2 made for the overlay's iris: each a line
+# of mesa-shaders.sha256, as for the static build, which builds more.
+# libdrm is the glibc prefix's archive, linked into more than one of the
+# libraries: its names are kept local to each (--exclude-libs), so no
+# library of the overlay gives a program's own libdrm another's code.
+define NCTX_BUILD
+	@[ -s $(NCTX_ROOT) ] || { echo "agent: nctx-mesa: no $(NCTX_ROOT)," \
+	    "the glibc root's manifest" >&2; exit 1; }
+	rm -rf $(NCTX)/build $(NCTX)/dest $(NCTX)/tree $@
+	$(LIB_SRC)
+	printf '%s\n' '$(NCTX_VER)' > $(SRC)/mesa-$(VER_mesa)/VERSION
+	@echo "agent: building nctx-mesa $(NCTX_VER)"
+	@SOURCE_DATE_EPOCH=0 LDFLAGS='-Wl,-rpath,$(NCTX_RUN) \
+	    -Wl,--enable-new-dtags -Wl,--exclude-libs,libdrm.a' \
+	    meson setup $(NCTX)/build \
+	    $(SRC)/mesa-$(VER_mesa) $(NCTX_OPTS) > $(NCTX)/setup.log 2>&1 || \
+	    { echo "agent: meson setup nctx-mesa failed: see" \
+	    "$(NCTX)/setup.log" >&2; exit 1; }
+	@SOURCE_DATE_EPOCH=0 ninja -C $(NCTX)/build > $(NCTX)/build.log 2>&1 || \
+	    { echo "agent: build of nctx-mesa failed: see $(NCTX)/build.log" \
+	    >&2; exit 1; }
+	@got=$$(cd $(NCTX)/build && awk '/^build /{ b = $$0 } \
+	    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{ \
+	    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
+	    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
+	    xargs sha256sum); [ -n "$$got" ] && ! printf '%s\n' "$$got" | \
+	    grep -vxF -f $(SHADER_SUMS) > $(NCTX)/shaders.got || \
+	    { echo "agent: what mesa_clc and vtn_bindgen2 made for" \
+	    "nctx-mesa is not in mesa-shaders.sha256 (see" \
+	    "$(NCTX)/shaders.got)" >&2; exit 1; }
+	@DESTDIR=$(NCTX)/dest ninja -C $(NCTX)/build install \
+	    >> $(NCTX)/build.log 2>&1 || { echo "agent: install of nctx-mesa" \
+	    "failed: see $(NCTX)/build.log" >&2; exit 1; }
+	@for f in $(NCTX_LIBS); do \
+		[ -f $(NCTX)/dest/usr/lib/$$f ] && \
+		    [ ! -h $(NCTX)/dest/usr/lib/$$f ] || { echo "agent:" \
+		    "nctx-mesa: no file $$f" >&2; exit 1; }; \
+		[ "$$(readelf -d $(NCTX)/dest/usr/lib/$$f | sed -n \
+		    's/.*(RUNPATH).*\[\(.*\)\]/\1/p')" = '$(NCTX_RUN)' ] || \
+		    { echo "agent: nctx-mesa: $$f's DT_RUNPATH is not" \
+		    "$(NCTX_RUN)" >&2; exit 1; }; \
+		! nm -D --defined-only $(NCTX)/dest/usr/lib/$$f | \
+		    awk '{ print $$3 }' | grep -q '^drm' || { echo "agent:" \
+		    "nctx-mesa: $$f gives libdrm's names to the" \
+		    "process" >&2; exit 1; }; \
+	done
+	@$(call nctx_needed,$(NCTX)/dest/usr/lib) > $(NCTX)/needed.got
+	@cmp -s $(NCTX)/needed.got $(NCTX_NEEDED) || { echo "agent:" \
+	    "nctx-mesa: its system libraries are not $(notdir \
+	    $(NCTX_NEEDED))'s (< the list's, > the build's):" >&2; \
+	    diff $(NCTX_NEEDED) $(NCTX)/needed.got >&2; exit 1; }
+	@$(call nctx_symvers,$(NCTX)/dest/usr/lib,$(NCTX)/needed.got) \
+	    > $(NCTX)/symvers.got
+	@cmp -s $(NCTX)/symvers.got $(NCTX_SYMVERS) || { echo "agent:" \
+	    "nctx-mesa: the versions it needs are not $(notdir \
+	    $(NCTX_SYMVERS))'s (< the list's, > the build's):" >&2; \
+	    diff $(NCTX_SYMVERS) $(NCTX)/symvers.got >&2; exit 1; }
+	mkdir -p $(NCTX)/tree/nctx-mesa/lib/gbm $(NCTX)/tree/nctx-mesa/lib/dri
+	for f in $(NCTX_LIBS); do \
+		install -m 0755 $(NCTX)/dest/usr/lib/$$f \
+		    $(NCTX)/tree/nctx-mesa/lib/$$f || exit 1; \
+	done
+	install -m 0644 $(NCTX_NEEDED) $(NCTX)/tree/nctx-mesa/needed
+	install -m 0644 $(NCTX_SYMVERS) $(NCTX)/tree/nctx-mesa/symvers
+	awk '$$1 ~ /^glibc-[0-9]/ { print $$1 }' $(NCTX_ROOT) \
+	    > $(NCTX)/tree/nctx-mesa/glibc
+	@[ -s $(NCTX)/tree/nctx-mesa/glibc ] || { echo "agent: nctx-mesa:" \
+	    "no glibc in $(NCTX_ROOT)" >&2; exit 1; }
+	chmod 0755 $(NCTX)/tree/nctx-mesa $(NCTX)/tree/nctx-mesa/lib \
+	    $(NCTX)/tree/nctx-mesa/lib/gbm $(NCTX)/tree/nctx-mesa/lib/dri
+	find $(NCTX)/tree -exec touch -h -d @0 {} +
+	cd $(NCTX)/tree && find nctx-mesa | LC_ALL=C sort | \
+	    cpio -o -H newc -R 0:0 --reproducible --quiet | \
+	    zstd -q -19 -T1 > $(NCTX_CPIO).tmp
+	mv $(NCTX_CPIO).tmp $(NCTX_CPIO)
+	cp $(NCTX_ROOT) $(NCTX)/nctx-mesa-$(VER_mesa).manifest
+	@echo "agent: nctx-mesa $(NCTX_VER): $$(wc -c < $(NCTX_CPIO)) bytes," \
+	    "$$(find $(NCTX)/tree -type f -exec cat {} + | wc -c) unpacked"
+	cp $(NCTX_WANT) $@
+endef
+NCTX_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value NCTX_BUILD) \
+	$(value nctx_needed) $(value nctx_symvers))' | sha256sum | cut -c1-16)
+NCTX_WANT_LINE = $(VER_mesa) $(SHA_mesa) $(NCTX_OPTS) $(NCTX_LIBS) \
+	$(RECIPE_SUM) $(NCTX_RECIPE_SUM) $(PSUM_mesa) $(WANT_mesa) root \
+	$(shell sha256sum $(NCTX_ROOT) 2>/dev/null | cut -c1-64)
+
+$(NCTX_WANT): agent-want
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(NCTX_WANT_LINE)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(NCTX_WANT_LINE)' > $@
+
+$(NCTX_STAMP): NAME = mesa
+$(NCTX_STAMP): VER = $(VER_mesa)
+$(NCTX_STAMP): SHA = $(SHA_mesa)
+$(NCTX_STAMP): TAR = $(TAR_mesa)
+$(NCTX_STAMP): PATCH = $(PATCH_mesa)
+$(NCTX_STAMP): SRC = $(NCTX)/src
+$(NCTX_STAMP): $(TAR_mesa) $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
+    $(NCTX_NEEDED) $(NCTX_SYMVERS) $(OUT)/libdrm.stamp | $(TOOLS_OK)
+	$(NCTX_BUILD)
+
+nctx-mesa: $(NCTX_STAMP)
 endif
 
 # --- each library: its tarball, its stamp, its build -------------------------
@@ -710,5 +877,5 @@ $(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,dupid)
 fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
 
-.PHONY: all agent-tools agent-want agent-gone fuzz-virgl
+.PHONY: all agent-tools agent-want agent-gone fuzz-virgl nctx-mesa
 .DELETE_ON_ERROR:

@@ -1,0 +1,5 @@
+libc.so.6 GLIBC_2.38
+libgcc_s.so.1 GCC_3.4
+libm.so.6 GLIBC_2.29
+libstdc++.so.6 CXXABI_1.3.9
+libstdc++.so.6 GLIBCXX_3.4.29

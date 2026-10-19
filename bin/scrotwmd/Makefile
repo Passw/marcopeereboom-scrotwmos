@@ -68,7 +68,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
-OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_frame.o $(B)/guest_gpu.o $(B)/guest_kms.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
+OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_frame.o $(B)/guest_gpu.o $(B)/guest_kms.o $(B)/guest_mesa.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
@@ -88,6 +88,9 @@ $(B)/guest_gpu.o: guest_gpu.c Makefile | $(B)
 
 $(B)/guest_kms.o: guest_kms.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_kms.c
+
+$(B)/guest_mesa.o: guest_mesa.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_mesa.c
 
 $(B)/%.o: ../../kernel/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -152,7 +155,8 @@ VENUS = $(A)/venus.o
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_frame.o \
-	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_vk.o \
+	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
+	$(A)/obj/guest_vk.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h

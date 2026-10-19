@@ -20,17 +20,19 @@
  *
  * Root does the little that needs root, and forks: it says hello on
  * the serial console; inserts the modules the initramfs brought, if
- * any (modules_load); makes /dev/vda the root when the VMM attached a
- * disk, and bumps the boot count it holds (root_switch); deletes the
- * initramfs it came from (initramfs_delete); mounts what a userland
- * needs to run (runtime_mounts), makes the session's user its
- * runtime directory and its home (user_places), and gives it the GPU
- * device's render node, with sysfs (gpu_node).  The child execs
- * this same program as the guest's compositor, with the environment
- * the host's launcher would have given a daemon and its output on a
- * pipe: still root, it maps the pixel window named on the command
- * line (fb_open), opens the wire on the lowest vport it finds
- * (open_wire), drops to the user the launcher named on the same
+ * any (modules_load); holds the guest's Mesa the VMM gave beside the
+ * kernel, on native context (gmesa_take); makes /dev/vda the root when
+ * the VMM attached a disk, and bumps the boot count it holds
+ * (root_switch); deletes the initramfs it came from, all but that Mesa
+ * (initramfs_delete); mounts what a userland needs to run
+ * (runtime_mounts), makes the session's user its runtime directory and
+ * its home (user_places), gives it the GPU device's render node, with
+ * sysfs (gpu_node), and binds that Mesa over the root's (mesa_bind).
+ * The child execs this same program as the guest's compositor, with
+ * the environment the host's launcher would have given a daemon and
+ * its output on a pipe: still root, it maps the pixel window named on
+ * the command line (fb_open), opens the wire on the lowest vport it
+ * finds (open_wire), drops to the user the launcher named on the same
  * command line — never root, never the volume's word — and returns
  * into main() to be the compositor scrotwmd already is, holding the
  * wire and the window that PID 1 never had.  PID 1 keeps the console:
@@ -43,6 +45,7 @@
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
+#include "bin/scrotwmd/guest_mesa.h"
 #include "bin/swm-ntp/swm_ntp.h"
 
 #include "kernel/count.h"
@@ -477,85 +480,6 @@ root_switch(void)
 		guest_say(buf);
 	}
 	return (1);
-}
-
-/*
- * The initramfs, deleted through the descriptor we kept on its root
- * before the switch, the way switch_root does: every entry unlinked,
- * directories after their contents, never crossing to another device
- * — after the moves there is none under it, but the rule costs
- * nothing.  What this buys is hygiene, not memory: the old root is
- * unreachable to the unprivileged compositor and the files unpacked
- * into it — the modules above all — are freed, while our own text
- * stays resident for the life of the guest, as any running program's
- * does (the archive itself the kernel freed after unpacking it).
- * Counts what it unlinked; returns 0 when every unlink succeeded.
- */
-static int
-delete_tree(int dfd, dev_t dev, unsigned long *gone)
-{
-	DIR		*d;
-	struct dirent	*e;
-	struct stat	 st;
-	int		 sub, rv = 0;
-
-	d = fdopendir(dfd);
-	if (d == NULL) {
-		(void)close(dfd);
-		return (-1);
-	}
-	while ((e = readdir(d)) != NULL) {
-		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
-			continue;
-		if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-			rv = -1;
-			continue;
-		}
-		if (st.st_dev != dev)
-			continue;
-		if (S_ISDIR(st.st_mode)) {
-			sub = openat(dirfd(d), e->d_name,
-			    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-			if (sub < 0 || delete_tree(sub, dev, gone) != 0)
-				rv = -1;
-			if (unlinkat(dirfd(d), e->d_name, AT_REMOVEDIR) != 0)
-				rv = -1;
-			else
-				(*gone)++;
-		} else if (unlinkat(dirfd(d), e->d_name, 0) != 0)
-			rv = -1;
-		else
-			(*gone)++;
-	}
-	(void)closedir(d);
-	return (rv);
-}
-
-static void
-initramfs_delete(int oldroot)
-{
-	struct stat	st;
-	char		line[80];
-	unsigned long	gone = 0;
-	int		fd;
-
-	if (fstat(oldroot, &st) != 0) {
-		say_err("initramfs: cannot stat the old root", errno);
-		return;
-	}
-	fd = openat(oldroot, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (fd < 0) {
-		say_err("initramfs: cannot reopen the old root", errno);
-		return;
-	}
-	if (delete_tree(fd, st.st_dev, &gone) == 0)
-		(void)snprintf(line, sizeof(line),
-		    "initramfs deleted: %lu entries\n", gone);
-	else
-		(void)snprintf(line, sizeof(line),
-		    "initramfs not wholly deleted: %lu entries\n",
-		    gone);
-	guest_say(line);
 }
 
 /*
@@ -1002,6 +926,26 @@ gpu_node(const struct guest_user *u)
 	if (sys >= 0)
 		(void)close(sys);
 	(void)close(dri);
+}
+
+/*
+ * The overlay PID 1 took before the switch, bound over the root's Mesa
+ * (guest_mesa.h): after /run is mounted, as the overlay's directory goes
+ * there, and before the root's first program, the D-Bus daemon, runs.
+ */
+static void
+mesa_bind(int mesa)
+{
+	int	root;
+
+	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	if (root < 0) {
+		say_err("mesa: /", errno);
+		(void)close(mesa);
+		return;
+	}
+	(void)gmesa_bind(mesa, root);
+	(void)close(root);
 }
 
 /*
@@ -2284,7 +2228,7 @@ guest_init(void)
 	struct guest_user	u;
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
-	int			oldroot, switched, logp[2], fd;
+	int			oldroot, switched, logp[2], fd, mesa, dri;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -2317,11 +2261,24 @@ guest_init(void)
 	user_parse(cmdline, &u, 1);
 
 	oldroot = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	/*
+	 * The guest's Mesa for the root's programs, when the VMM gave it
+	 * and the device is native context's: held across the switch, as
+	 * the initramfs it is in is unreachable after it.
+	 */
+	mesa = -1;
+	if (oldroot >= 0) {
+		dri = open("/dev/dri", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		mesa = gmesa_take(oldroot, dri);
+		if (dri >= 0)
+			(void)close(dri);
+	}
 	switched = root_switch();
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
 	if (switched > 0 && oldroot >= 0)
-		initramfs_delete(oldroot);
+		initramfs_delete(oldroot, mesa);
 	if (oldroot >= 0)
 		(void)close(oldroot);
 
@@ -2352,6 +2309,8 @@ guest_init(void)
 	share_mount(cmdline);
 	user_places(&u);
 	gpu_node(&u);
+	if (mesa >= 0)
+		mesa_bind(mesa);
 
 	/* Lift the fd/process ceilings before the compositor and its apps
 	 * are forked, so they inherit an init's headroom, not PID 1's floor. */

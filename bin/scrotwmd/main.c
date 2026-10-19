@@ -2324,8 +2324,6 @@ bus_readable(int fd, uint32_t mask, void *data)
  */
 #define SWD_RENDERER_LOSSES	3
 #define SWD_LINUX_DMABUF_VERSION 4	/* as dom0's (bin/swm-wl/main.c) */
-#define SWD_RENDER_MINOR_MIN	128	/* lib/libsession/session.c */
-#define SWD_RENDER_MINOR_MAX	192
 
 static int			 renderer_is_gles2;
 static uint64_t		 renderer_rdev;	/* its render node, st_rdev */
@@ -2384,14 +2382,15 @@ swd_renderer_gles2(void)
 	int			 fd, i, e;
 
 	e = ENOENT;
-	for (i = SWD_RENDER_MINOR_MIN; i < SWD_RENDER_MINOR_MAX; i++) {
-		(void)snprintf(node, sizeof(node), "/dev/dri/renderD%d", i);
+	for (i = GGPU_RENDER_MIN; i < GGPU_RENDER_MAX; i++) {
+		(void)snprintf(node, sizeof(node), "/dev/dri/" GGPU_RENDER "%d",
+		    i);
 		if (stat(node, &st) == 0 && S_ISCHR(st.st_mode))
 			break;
 		if (errno != ENOENT)
 			e = errno;
 	}
-	if (i == SWD_RENDER_MINOR_MAX) {
+	if (i == GGPU_RENDER_MAX) {
 		if (e == ENOENT)
 			return ("no render node");
 		(void)snprintf(renderer_why, sizeof(renderer_why),

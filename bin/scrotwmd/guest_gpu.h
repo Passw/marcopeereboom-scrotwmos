@@ -36,6 +36,11 @@
 /* The longest line ggpu_path or ggpu_nodes says, with its NUL. */
 #define GGPU_LINE	128
 
+/* A render node's name in /dev/dri, and its minors. */
+#define GGPU_RENDER		"renderD"
+#define GGPU_RENDER_MIN		128	/* drivers/gpu/drm/drm_drv.c */
+#define GGPU_RENDER_MAX		192
+
 /*
  * The driver Mesa's loader takes in place of the kernel's name: "zink"
  * on Venus, else NULL, Mesa's own choice.  Mesa reads it through a weak
@@ -52,6 +57,12 @@ extern const char	*swm_loader_driver;
  * on a real GPU.
  */
 int	ggpu_path(int drm, char *line, size_t len);
+
+/*
+ * The first render node in dri, a directory file, opened read-write by
+ * no link; -1 when there is none.
+ */
+int	ggpu_render(int dri);
 
 /*
  * PID 1's: each renderD* in dri, a directory file, that is a character

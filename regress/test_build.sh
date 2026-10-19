@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=44
+PLAN=65
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -883,4 +883,343 @@ else
 		pass "the musl root's manifest, and the root again from cache"
 	fi
 fi
+
+# ── The overlay (doc/design-vm-guest-gpu.md) ────────────────────────
+
+# The guest's native-context Mesa for its programs, built in the glibc
+# root: its archive and the manifest of the root that built it, each
+# with its line of four words in the signed index, verified as the
+# launcher's operator would; a manifest changed after signing refused.
+# A second make moves nothing; a build again in the same root gives
+# the same bytes.  Its libraries load their libgallium, named its own
+# version, from where PID 1 puts it, need of the root the system
+# libraries of the tree's list and no more, and give no process
+# libdrm's names.  The archive's listing refuses what must never reach
+# a guest's initramfs, the build's (-c) and the index's alike.  The
+# package carries both, and the dom0 image made from it, which the
+# media boots, too.
+NVER=$(awk '$1 == "mesa" { print $2 }' "$ROOT/bin/swm-wl/upstream")
+NCPIO=nctx-mesa-$NVER.cpio.zst
+NMAN=nctx-mesa-$NVER.manifest
+NSTAMP=$GROOT/glibcbuild/dom0/nctx-mesa/.stamp
+NIDX=$OUT/.indexed-nctx-mesa
+KV="$ROOT/scripts/kernel-verify.sh"
+KEYDIR=${SCROTWMOS_KEYDIR:-$HOME/.scrotwmos/signify}
+nmake() {
+	_log=$1
+	shift
+	(cd "$ROOT" && make nctx-mesa "$@") > "$WORK/$_log" 2>&1 || {
+		tail -3 "$WORK/$_log" | sed 's/^/    /'
+		return 1
+	}
+}
+# NUL bytes, $1 of them.
+pad() {
+	_i=0
+	while [ "$_i" -lt "$1" ]; do
+		printf '\0'
+		_i=$((_i + 1))
+	done
+}
+# One newc entry, as the guest's kernel reads one: the name $1, the
+# mode $2 (octal), the data $3 (a file's, or a link's target), the
+# device $4 $5.  cpio cannot write a device node a user cannot make.
+NINO=1
+newc() {
+	_ns=$((${#1} + 1))
+	_ds=${#3}
+	printf '070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X' \
+	    "$NINO" "$((0$2))" 0 0 1 0 "$_ds" 0 0 "${4:-0}" "${5:-0}" \
+	    "$_ns" 0
+	NINO=$((NINO + 1))
+	printf '%s\0' "$1"
+	pad $(((4 - (110 + _ns) % 4) % 4))
+	printf '%s' "$3"
+	pad $(((4 - _ds % 4) % 4))
+}
+# An archive begins with the overlay's directory and a file, the
+# entries of a case follow, and the trailer ends it: as
+# nctx-mesa.cpio.zst would be.
+nhead() {
+	newc nctx-mesa 040755 ""
+	newc nctx-mesa/needed 0100644 "libc.so.6
+"
+}
+ntrail() {
+	newc 'TRAILER!!!' 0 ""
+}
+# The archive $1 refused by kernel-verify.sh -c for the reason $2.
+nrefused() {
+	! sh "$KV" -c "$1" > "$WORK/kvc.log" 2>&1 &&
+	    grep -qF "refused: $2" "$WORK/kvc.log"
+}
+# A line of the index (the Makefile's index_line) moved forward and then
+# back to bytes already in it goes on top again, as the first line of a
+# name is the one taken; one already the first of its name, beside
+# another name written in turn, is left and the index not signed again.
+if [ ! -f "$KEYDIR/kernel.sec" ]; then
+	skip_note "no kernel key at $KEYDIR to sign an index" 1
+else
+	mkdir "$WORK/il" && echo A > "$WORK/il/a" && echo B > "$WORK/il/b"
+	printf '%s\n' 'il:' \
+	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' \
+	    '	$(call index_line,guest-std,6.2,$(KOUT)/b)' \
+	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' \
+	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' \
+	    '	cp $(KOUT)/index.sig $(KOUT)/sig0' \
+	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' \
+	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' |
+	    (cd "$ROOT" && make -s -f Makefile -f - KOUT="$WORK/il" \
+	    SCROTWMOS_KEYDIR="$KEYDIR" il) > "$WORK/il.log" 2>&1
+	_a=$(sha256sum < "$WORK/il/a" | cut -c1-64)
+	if [ "$(grep -m1 '^guest-std ' "$WORK/il/index")" = \
+	    "guest-std 6.1 $_a a" ] &&
+	    [ "$(sed -n 2p "$WORK/il/index")" = "guest-std 6.1 $_a a" ] &&
+	    cmp -s "$WORK/il/sig0" "$WORK/il/index.sig"; then
+		pass "an index line moved back goes on top; the first stays"
+	else
+		sed 's/^/    /' "$WORK/il/index" "$WORK/il.log" | head -8
+		fail "an index line moved back is not the first of its name"
+	fi
+fi
+if ! sudo -n true 2> /dev/null; then
+	skip_note "no sudo -n to build the overlay in the glibc root" 20
+elif ! nmake nctx1.log; then
+	fail "make nctx-mesa failed"
+	skip_note "no overlay for its cases" 19
+else
+	_l=$(grep '^nctx-mesa ' "$OUT/index" | head -1)
+	set -- $_l
+	if [ $# -eq 4 ] && [ "$2" = "$NVER" ] && [ "$4" = "$NCPIO" ] &&
+	    [ "$3" = "$(sha256sum < "$OUT/$NCPIO" | cut -c1-64)" ] &&
+	    sh "$KV" nctx-mesa "$OUT" > /dev/null 2>&1; then
+		pass "the nctx-mesa line, four words, verified"
+	else
+		echo "    $_l"
+		fail "the nctx-mesa line is not the archive's, or not verified"
+	fi
+	_l=$(grep '^nctx-mesa-manifest ' "$OUT/index" | head -1)
+	set -- $_l
+	if [ $# -eq 4 ] && [ "$2" = "$NVER" ] && [ "$4" = "$NMAN" ] &&
+	    cmp -s "$OUT/$NMAN" "$GMAN" &&
+	    sh "$KV" nctx-mesa-manifest "$OUT" > /dev/null 2>&1; then
+		pass "the nctx-mesa-manifest line: the glibc root's, verified"
+	else
+		echo "    $_l"
+		fail "the manifest's line is not the root's manifest, verified"
+	fi
+	mkdir "$WORK/km" && cp "$OUT/index" "$OUT/index.sig" "$OUT/$NMAN" \
+	    "$WORK/km/" && echo 'gcc-0.0_1 0000' >> "$WORK/km/$NMAN"
+	if ! sh "$KV" nctx-mesa-manifest "$WORK/km" > "$WORK/km.log" 2>&1 &&
+	    grep -q "hash MISMATCH" "$WORK/km.log"; then
+		pass "a manifest changed after signing is refused"
+	else
+		fail "a manifest changed after signing was taken"
+	fi
+	_s0=$(mt "$NSTAMP") _i0=$(mt "$NIDX") _g0=$(mt "$OUT/index.sig")
+	if nmake nctx2.log && [ "$(mt "$NSTAMP")" = "$_s0" ] &&
+	    [ "$(mt "$NIDX")" = "$_i0" ] &&
+	    [ "$(mt "$OUT/index.sig")" = "$_g0" ]; then
+		pass "a second make nctx-mesa moves nothing"
+	else
+		fail "a second make nctx-mesa moved a stamp or the index"
+	fi
+	# The same root builds it again, from its source: the same bytes,
+	# so the index keeps its lines and is not signed again.
+	_d0=$(sha256sum < "$OUT/$NCPIO")
+	if sudo -n rm -f "$NSTAMP" && nmake nctx3.log &&
+	    grep -q 'agent: building nctx-mesa' "$WORK/nctx3.log" &&
+	    [ "$(sha256sum < "$OUT/$NCPIO")" = "$_d0" ] &&
+	    [ "$(mt "$OUT/index.sig")" = "$_g0" ]; then
+		pass "two builds in one glibc root give the same bytes"
+	else
+		echo "    $_d0 -> $(sha256sum < "$OUT/$NCPIO")"
+		fail "a second build in one glibc root gave other bytes"
+	fi
+	# Its libraries, read here from the archive apart from the build.
+	mkdir "$WORK/x" && (cd "$WORK/x" && zstd -dcq "$OUT/$NCPIO" |
+	    cpio -idm --quiet --no-absolute-filenames)
+	_libs=$(cd "$WORK/x" && find nctx-mesa/lib -type f | LC_ALL=C sort)
+	_g=nctx-mesa/lib/libgallium-$NVER-swm.so
+	_bad=
+	for _f in $_libs; do
+		[ "$(readelf -d "$WORK/x/$_f" | sed -n \
+		    's/.*(RUNPATH).*\[\(.*\)\]/\1/p')" = /run/swm/mesa/lib ] ||
+		    _bad="$_bad $_f"
+	done
+	if [ -n "$_libs" ] && [ -z "$_bad" ] && [ -f "$WORK/x/$_g" ] &&
+	    readelf -d "$WORK/x/$_g" | grep -q \
+	    "(SONAME).*\[libgallium-$NVER-swm.so\]"; then
+		pass "each library's DT_RUNPATH, libgallium $NVER-swm"
+	else
+		echo "    no RUNPATH /run/swm/mesa/lib:$_bad"
+		fail "a library's DT_RUNPATH, or libgallium's name, is wrong"
+	fi
+	(cd "$WORK/x" && for _f in $_libs; do readelf -d "$_f"; done) |
+	    awk '/\(SONAME\)/ { gsub(/.*\[|\].*/, ""); own[$0] = 1 }
+	    /\(NEEDED\)/ { gsub(/.*\[|\].*/, ""); n[$0] = 1 }
+	    END { for (s in n) if (!(s in own)) print s }' |
+	    LC_ALL=C sort > "$WORK/needed"
+	if cmp -s "$WORK/needed" "$ROOT/bin/swm-wl/nctx-mesa.needed" &&
+	    cmp -s "$WORK/needed" "$WORK/x/nctx-mesa/needed" &&
+	    cmp -s "$ROOT/bin/swm-wl/nctx-mesa.symvers" \
+	    "$WORK/x/nctx-mesa/symvers" &&
+	    [ "$(cat "$WORK/x/nctx-mesa/glibc")" = "$(mkvar GLIBC_PIN)" ]; then
+		pass "its DT_NEEDED set is nctx-mesa.needed, the archive's"
+	else
+		diff "$ROOT/bin/swm-wl/nctx-mesa.needed" "$WORK/needed" |
+		    head -5 | sed 's/^/    /'
+		fail "its DT_NEEDED set, or its lists, are not the tree's"
+	fi
+	_bad=
+	for _f in $_libs; do
+		! nm -D --defined-only "$WORK/x/$_f" | awk '{ print $3 }' |
+		    grep -q '^drm' || _bad="$_bad $_f"
+	done
+	if [ -n "$_libs" ] && [ -z "$_bad" ]; then
+		pass "no library of it gives a process libdrm's names"
+	else
+		echo "    $_bad"
+		fail "a library of it exports libdrm's names"
+	fi
+	# What the listing refuses, on archives built to break it.
+	{ nhead; newc nctx-mesa/lib 040755 ""
+	    newc nctx-mesa/lib/a.so 0100755 "ELF"; ntrail; pad 512; } |
+	    zstd -q > "$WORK/ok.zst"
+	if sh "$KV" -c "$WORK/ok.zst" > /dev/null 2>&1; then
+		pass "the listing takes files and directories, then zeros"
+	else
+		fail "the listing refused a good archive"
+	fi
+	{ nhead; newc etc 040755 ""; newc etc/x 0100644 "x"; ntrail; } |
+	    zstd -q > "$WORK/out.zst"
+	if nrefused "$WORK/out.zst" "not under nctx-mesa/: etc"; then
+		pass "the listing refuses an entry outside nctx-mesa/"
+	else
+		fail "an entry outside nctx-mesa/ was taken"
+	fi
+	{ nhead; newc nctx-mesa/init 0100755 "#!/bin/sh"; ntrail; } |
+	    zstd -q > "$WORK/init.zst"
+	if nrefused "$WORK/init.zst" "an entry named init: nctx-mesa/init"
+	then
+		pass "the listing refuses an entry named init"
+	else
+		fail "an entry named init was taken"
+	fi
+	{ nhead; newc nctx-mesa/mem 020600 "" 1 1; ntrail; } |
+	    zstd -q > "$WORK/dev.zst"
+	if nrefused "$WORK/dev.zst" "not a file or a directory: c"
+	then
+		pass "the listing refuses a device node"
+	else
+		fail "a device node was taken"
+	fi
+	{ nhead; newc nctx-mesa/fifo 010644 ""; ntrail; } |
+	    zstd -q > "$WORK/fifo.zst"
+	if nrefused "$WORK/fifo.zst" "not a file or a directory: p"
+	then
+		pass "the listing refuses a fifo"
+	else
+		fail "a fifo was taken"
+	fi
+	{ nhead; newc nctx-mesa/su 0104755 "ELF"; ntrail; } |
+	    zstd -q > "$WORK/suid.zst"
+	if nrefused "$WORK/suid.zst" "setuid or setgid: nctx-mesa/su"; then
+		pass "the listing refuses a setuid bit"
+	else
+		fail "a setuid file was taken"
+	fi
+	# No link at all: the kernel unpacks through one a later name
+	# runs into, so even one whose target reads as inside would
+	# carry an entry out: nctx-mesa itself a link to lib, then a
+	# module under it; a chain whose last link is the root; a link
+	# to PID 1.
+	{ nhead; newc nctx-mesa/l 0120777 "../etc/passwd"; ntrail; } |
+	    zstd -q > "$WORK/link.zst"
+	{ newc nctx-mesa 0120777 "lib"
+	    newc nctx-mesa/modules/evil.ko 0100644 "ELF"; ntrail; } |
+	    zstd -q > "$WORK/ltop.zst"
+	{ newc nctx-mesa 0120777 "init"; ntrail; } |
+	    zstd -q > "$WORK/linit.zst"
+	{ nhead; newc nctx-mesa/d 0120777 "."
+	    newc nctx-mesa/l1 0120777 "d/d"
+	    newc nctx-mesa/l2 0120777 "l1/.."
+	    newc nctx-mesa/l2/sbin/x 0100755 "ELF"; ntrail; } |
+	    zstd -q > "$WORK/lchain.zst"
+	if nrefused "$WORK/link.zst" "not a file or a directory: l" &&
+	    nrefused "$WORK/ltop.zst" "not a file or a directory: l" &&
+	    nrefused "$WORK/linit.zst" "not a file or a directory: l" &&
+	    nrefused "$WORK/lchain.zst" "not a file or a directory: l"
+	then
+		pass "the listing refuses links, a chain, nctx-mesa as one"
+	else
+		fail "an archive with a link was taken"
+	fi
+	# A second archive after the first's trailer, in the same stream:
+	# GNU cpio lists the first alone, the kernel unpacks both.
+	{ nhead; ntrail; newc init 0100755 "#!/bin/sh"
+	    newc lib 040755 ""; newc lib/evil.ko 0100644 "ELF"; ntrail; } |
+	    zstd -q > "$WORK/cat.zst"
+	if nrefused "$WORK/cat.zst" "bytes past its trailer that are not"
+	then
+		pass "the listing refuses a second archive after the first"
+	else
+		fail "a second archive after the first was taken"
+	fi
+	# Past the bound unpacked, a sparse file small on disk and in zstd.
+	_max=$(sed -n 's/^NCTX_MESA_MAX=//p' "$KV")
+	mkdir -p "$WORK/big/nctx-mesa" && truncate -s $((_max + 1)) \
+	    "$WORK/big/nctx-mesa/big" && (cd "$WORK/big" &&
+	    printf 'nctx-mesa\nnctx-mesa/big\n' | cpio -o -H newc --quiet |
+	    zstd -q -T1) > "$WORK/big.zst"
+	if nrefused "$WORK/big.zst" "unpacks past NCTX_MESA_MAX"; then
+		pass "the listing refuses a total past NCTX_MESA_MAX"
+	else
+		fail "an archive past NCTX_MESA_MAX was taken"
+	fi
+	rm -rf "$WORK/big"
+	# The index's check lists the file its line names: an archive with
+	# an init, signed into an index of its own with the tree's key.
+	{ nhead; newc nctx-mesa/init 0100755 "x"; ntrail; } |
+	    zstd -q > "$WORK/kvi.zst"
+	if [ ! -f "$KEYDIR/kernel.sec" ]; then
+		skip_note "no kernel key at $KEYDIR to sign an index" 1
+	elif mkdir "$WORK/ki" && cp "$WORK/kvi.zst" "$WORK/ki/$NCPIO" &&
+	    printf 'nctx-mesa %s %s %s\n' "$NVER" \
+	    "$(sha256sum < "$WORK/ki/$NCPIO" | cut -c1-64)" "$NCPIO" \
+	    > "$WORK/ki/index" && signify -S -s "$KEYDIR/kernel.sec" \
+	    -m "$WORK/ki/index" -x "$WORK/ki/index.sig" &&
+	    ! sh "$KV" nctx-mesa "$WORK/ki" > "$WORK/ki.log" 2>&1 &&
+	    grep -q "refused: an entry named init" "$WORK/ki.log"; then
+		pass "kernel-verify.sh lists the archive its signed line names"
+	else
+		fail "kernel-verify.sh took a signed archive with an init"
+	fi
+	# The package, and the dom0 image the media boots, made from it.
+	_pkg=
+	if (cd "$ROOT" && make pkg) > "$WORK/pkg.log" 2>&1; then
+		_pkg=$(ls "$ROOT"/build/pkg/scrotwmos-*.xbps 2> /dev/null |
+		    head -1)
+	else
+		tail -3 "$WORK/pkg.log" | sed 's/^/    /'
+	fi
+	if [ -n "$_pkg" ] && zstd -dcq "$_pkg" | tar -tf - |
+	    grep -qx "./usr/local/build/kernel/$NCPIO" && zstd -dcq "$_pkg" |
+	    tar -tf - | grep -qx "./usr/local/build/kernel/$NMAN"; then
+		pass "the package carries the overlay and its manifest"
+	else
+		fail "the package does not carry the overlay and its manifest"
+	fi
+	_img=$OUT/dom0root/usr/local/build/kernel
+	if [ -n "$_pkg" ] && (cd "$ROOT" && make "$OUT/dom0root.done") \
+	    > "$WORK/img.log" 2>&1 && cmp -s "$_img/$NCPIO" "$OUT/$NCPIO" &&
+	    cmp -s "$_img/$NMAN" "$OUT/$NMAN" &&
+	    sh "$KV" nctx-mesa "$_img" > /dev/null 2>&1; then
+		pass "the dom0 image the media boots carries them, verified"
+	else
+		tail -3 "$WORK/img.log" | sed 's/^/    /'
+		fail "the dom0 image does not carry the overlay, verified"
+	fi
+fi
+
 tally_done
