@@ -785,7 +785,10 @@ musl-root-again: $(MUSL_MANIFEST)
 # builds again (scripts/prefix-gone.sh); this stamp is made again then,
 # or mk/agent.mk would not run to see it.  Read from the host: the
 # stamps and the lists of what each library installed are the root's.
-MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_BD)
+# The CLC packages' pkgvers are read from the root's database here
+# (clc_pkgver).
+MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_BD) \
+	CLC_PKGVER=$(call clc_pkgver,$(MUSLROOT))
 MUSL_PREFIX_GONE := $(if $(wildcard $(MUSL_PREFIX_DONE)),$(shell sh \
 	scripts/prefix-gone.sh $(MUSLBUILD)/dom0 $(shell awk \
 	'$$1 ~ /^[a-z]/ { print $$1 }' bin/swm-wl/upstream)))
@@ -919,12 +922,72 @@ glibc-root-again: $(GLIBC_MANIFEST)
 	$(call root_again,$(GLIBCROOT),$(GLIBC_ARCH),$(GLIBC_MANIFEST), \
 	    $(GLIBC_CACHE),$(GLIBC_PKGS))
 
+# The CLC tools' versions (mk/agent.mk's clc-host: llvm, clang,
+# llvmspirv, spirvtools, libclc, glslang) and pkgs, each CLC_PKGS
+# package's pkgver, read from the root's package database on the host
+# (no root has xbps), so a new revision at the same upstream version
+# counts too.  Each root's line is asked of that root, in a chroot of
+# its own: no root's tool runs in the other, and the musl root is never
+# bound into the glibc root.  Both are written to the log, and the
+# glibc root's must be the musl root's before anything is built for the
+# overlay (decision 12): the same tool is the same source, recipe and
+# packages in each root, its output held to the static build's digests.
+# Roots made on other days of the mirror differ here, each field that
+# differs named with its two values, not later as a digest.  A root
+# that does not answer is said to, apart from a difference.
+clc_pkgver = $(shell l=; for p in $(CLC_PKGS); do \
+	v=$$(xbps-query -r $(1) -p pkgver $$p 2>/dev/null); \
+	[ -n "$$v" ] || exit 0; l=$$l$${l:+,}$$v; done; printf '%s' "$$l")
+clc_host = $(call root_chroot,$(1),make -s -f mk/agent.mk \
+	BUILDDIR=$(2) ONLY_PINS=mesa CLC_PKGVER=$(call clc_pkgver,$(1)) \
+	clc-host)
+# The two lines, $$m the musl root's and $$g the glibc root's, written
+# out; then a field with no value in either is refused, naming it, and
+# so is each field whose value is not the other root's, with both
+# values, package by package for pkgs.
+CLC_CMP = echo "glibc-root: CLC tools, the musl root's:  $$m"; \
+	echo "glibc-root: CLC tools, the glibc root's: $$g"; \
+	printf '%s\n%s\n' "$$m" "$$g" | awk '{ for (i = 1; i <= NF; i++) { \
+	k = $$i; sub(/=.*/, "", k); if (!(k in seen)) { seen[k]; \
+	key[++n] = k } val[NR, k] = substr($$i, length(k) + 2) } } \
+	END { for (i = 1; i <= n; i++) { k = key[i]; a = val[1, k]; \
+	b = val[2, k]; if (a == "" || b == "") { printf "glibc-root: %s:" \
+	" none in the %s root (CLC_PKGS)\n", k, a == "" ? "musl" : \
+	"glibc" > "/dev/stderr"; bad = 1; continue } if (a == b) continue; \
+	na = split(a, x, ","); nb = split(b, y, ","); \
+	for (j = 1; j <= na || j <= nb; j++) if (x[j] != y[j]) \
+	printf "glibc-root: %s: the musl root\047s %s, the glibc" \
+	" root\047s %s\n", k, x[j], y[j] > "/dev/stderr"; bad = 1 } \
+	if (!n) print "glibc-root: no CLC tools\047 line" > "/dev/stderr"; \
+	exit bad || !n }'
+# The glibc root's line, written only when it changes, after each check:
+# the check runs on every make, so a musl root made again is held to
+# the glibc root's at once.  libdrm uses no CLC tool, and only waits
+# for the check; the overlay is built again when the line moves.
+CLC_SAME = $(GLIBCROOT).clc-host
+$(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE)
+	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_BD))) || { echo \
+	    "glibc-root: the musl root gave no CLC tools' line" >&2; \
+	    exit 1; }; \
+	g=$$($(call clc_host,$(GLIBCROOT),$(GLIBC_BD))) || { echo \
+	    "glibc-root: the glibc root gave no CLC tools' line" >&2; \
+	    exit 1; }; \
+	$(CLC_CMP) || { echo "glibc-root: the glibc root's CLC tools are" \
+	    "not the musl root's: make one root again from a MIRROR that" \
+	    "serves the other's packages (the glibc root: remove" \
+	    "$(GLIBC_ROOT_DONE), then make glibc-root MIRROR=...);" \
+	    "mesa-shaders.sha256 is the static build's, never moved for" \
+	    "the overlay" >&2; exit 1; }; \
+	printf '%s\n' "$$g" | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' "$$g" | sudo -n tee $@ >/dev/null
+clc-same-stamp:
+
 # libdrm's stamp is removed first: mk/agent.mk keeps it while its pin and
 # options hold, and a changed root must build it again.
 GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_BD) ONLY_PINS=libdrm \
 	$(GLIBC_BD)/dom0/libdrm.stamp
 $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
-    bin/swm-wl/upstream
+    bin/swm-wl/upstream | $(CLC_SAME)
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
 	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT))
@@ -948,10 +1011,12 @@ NCTX_DONE = $(NCTX_OUT)/.stamp
 NCTX_CPIO = nctx-mesa-$(NCTX_VER).cpio.zst
 NCTX_MAN = nctx-mesa-$(NCTX_VER).manifest
 NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_BD) \
-	ONLY_PINS="libdrm mesa" nctx-mesa
-$(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) mk/agent.mk \
+	ONLY_PINS="libdrm mesa" \
+	CLC_PKGVER=$(call clc_pkgver,$(GLIBCROOT)) nctx-mesa
+$(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
     bin/swm-wl/upstream bin/swm-wl/mesa.patch bin/swm-wl/mesa-shaders.sha256 \
-    bin/swm-wl/nctx-mesa.needed bin/swm-wl/nctx-mesa.symvers
+    bin/swm-wl/nctx-mesa.needed bin/swm-wl/nctx-mesa.symvers \
+    bin/swm-wl/nctx-mesa.shaders
 	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
 	sudo -n install -m 0644 $(GLIBC_MANIFEST) \
 	    $(GLIBCBUILD)/dom0/glibc-root.manifest
@@ -980,6 +1045,7 @@ $(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) scripts/kernel-verify.sh \
 	touch $@
 
 nctx-mesa: $(KOUT)/.indexed-nctx-mesa
+.PHONY: nctx-mesa
 
 # What each static binary of the one Mesa build links: the agent iris,
 # zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
@@ -1785,4 +1851,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again nctx-mesa musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

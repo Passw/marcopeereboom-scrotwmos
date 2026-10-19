@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=65
+PLAN=71
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -884,6 +884,43 @@ else
 	fi
 fi
 
+# ── The CLC tools of the two roots (decision 12) ────────────────────
+
+# The Makefile's comparison of the two roots' clc-host lines, given
+# lines here: the same lines pass; a package of pkgs at another
+# revision, the same upstream version, is refused, naming it with both
+# pkgvers; a field with no value in one root is refused, naming it,
+# though the lines are the same.
+clc_cmp() {
+	printf 'swm-cs:\n\t@m="%s"; g="%s"; $(CLC_CMP)\n' "$1" "$2" |
+	    (cd "$ROOT" && make -s -f Makefile -f - swm-cs) \
+	    > "$WORK/cs.log" 2>&1
+}
+_cl='llvm=22.1.8 spirvtools=2026.3.1'
+_cp=llvm22-devel-22.1.8_1,glslang-16.6.0
+if clc_cmp "$_cl pkgs=${_cp}_1" "$_cl pkgs=${_cp}_1"; then
+	pass "two roots' same CLC tools pass"
+else
+	sed 's/^/    /' "$WORK/cs.log" | head -4
+	fail "two roots' same CLC tools were refused"
+fi
+if ! clc_cmp "$_cl pkgs=${_cp}_1" "$_cl pkgs=${_cp}_2" &&
+    grep -qF "pkgs: the musl root's glslang-16.6.0_1, the glibc root's" \
+    "$WORK/cs.log" && grep -qF "root's glslang-16.6.0_2" "$WORK/cs.log"
+then
+	pass "a CLC package at another revision is refused, named"
+else
+	sed 's/^/    /' "$WORK/cs.log" | head -4
+	fail "a CLC package at another revision was taken, or not named"
+fi
+if ! clc_cmp "$_cl glslang= pkgs=${_cp}_1" "$_cl glslang= pkgs=${_cp}_1" &&
+    grep -qF "glslang: none in the musl root" "$WORK/cs.log"; then
+	pass "a CLC tool missing from both roots is refused, named"
+else
+	sed 's/^/    /' "$WORK/cs.log" | head -4
+	fail "a CLC tool missing from both roots was taken, or not named"
+fi
+
 # ── The overlay (doc/design-vm-guest-gpu.md) ────────────────────────
 
 # The guest's native-context Mesa for its programs, built in the glibc
@@ -983,10 +1020,10 @@ else
 	fi
 fi
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no sudo -n to build the overlay in the glibc root" 20
+	skip_note "no sudo -n to build the overlay in the glibc root" 23
 elif ! nmake nctx1.log; then
 	fail "make nctx-mesa failed"
-	skip_note "no overlay for its cases" 19
+	skip_note "no overlay for its cases" 22
 else
 	_l=$(grep '^nctx-mesa ' "$OUT/index" | head -1)
 	set -- $_l
@@ -1035,6 +1072,59 @@ else
 	else
 		echo "    $_d0 -> $(sha256sum < "$OUT/$NCPIO")"
 		fail "a second build in one glibc root gave other bytes"
+	fi
+	# The shader check alone (agent.mk's nctx-shaders), on a copy of
+	# the overlay's build.ninja and of what mesa_clc and vtn_bindgen2
+	# made: exactly the lines of mesa-shaders.sha256 that
+	# nctx-mesa.shaders names.  A build that makes one of them fewer,
+	# and a copy of the sum file with one byte of an iris line
+	# changed, are refused.
+	_nb=$GROOT/glibcbuild/dom0/nctx-mesa/build
+	_sb=$WORK/sb/dom0/nctx-mesa/build
+	_spv=src/intel/shaders/intel_gfx125_shaders.spv
+	# Each output build.ninja gives the three tools, as the check reads
+	# them, is copied, not only the list's: one more is seen here too.
+	mkdir -p "$_sb" && cp "$_nb/build.ninja" "$WORK/sb.ninja" &&
+	    (cd "$_nb" && awk '/^build /{ b = $0 }
+	    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{
+	    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' build.ninja |
+	    tr ' ' '\n' | grep . | cpio -pdm --quiet "$_sb")
+	nshaders() {
+		cp "$2" "$_sb/build.ninja" &&
+		    make -s -f "$1/mk/agent.mk" BUILDDIR="$WORK/sb" \
+		    ONLY_PINS="libdrm mesa" nctx-shaders > "$WORK/ns.log" 2>&1
+	}
+	if nshaders "$ROOT" "$WORK/sb.ninja"; then
+		pass "the overlay's shaders: the list's lines, exactly"
+	else
+		sed 's/^/    /' "$WORK/ns.log" | head -6
+		fail "the overlay's shaders are not the list's lines"
+	fi
+	awk -v o="build $_spv:" 'index($0, o) == 1 { s = 1; next }
+	    s && /^ / { next } { s = 0; print }' "$WORK/sb.ninja" \
+	    > "$WORK/sb1.ninja"
+	if ! nshaders "$ROOT" "$WORK/sb1.ninja" &&
+	    grep -q "is not the lines of mesa-shaders.sha256" "$WORK/ns.log" &&
+	    grep -q "^< .*  $_spv\$" "$WORK/ns.log"; then
+		pass "a build that makes one iris shader fewer is refused"
+	else
+		fail "a build that makes one iris shader fewer was taken"
+	fi
+	mkdir -p "$WORK/t/mk" "$WORK/t/bin/swm-wl" "$WORK/t/doc" &&
+	    cp "$ROOT/mk/agent.mk" "$WORK/t/mk/" &&
+	    cp "$ROOT/doc/design-vmm-gfx.md" "$WORK/t/doc/" &&
+	    (cd "$ROOT/bin/swm-wl" && cp upstream mesa.patch \
+	    virglrenderer.audit nctx-mesa.shaders "$WORK/t/bin/swm-wl/") &&
+	    awk -v p="$_spv" '$2 == p { c = substr($0, 1, 1);
+	    $0 = (c == "0" ? "1" : "0") substr($0, 2) } { print }' \
+	    "$ROOT/bin/swm-wl/mesa-shaders.sha256" \
+	    > "$WORK/t/bin/swm-wl/mesa-shaders.sha256"
+	if ! nshaders "$WORK/t" "$WORK/sb.ninja" &&
+	    grep -q "is not the lines of mesa-shaders.sha256" "$WORK/ns.log" &&
+	    grep -q "^> .*  $_spv\$" "$WORK/ns.log"; then
+		pass "one byte of an iris line changed in the sums is refused"
+	else
+		fail "one byte of an iris line changed in the sums was taken"
 	fi
 	# Its libraries, read here from the archive apart from the build.
 	mkdir "$WORK/x" && (cd "$WORK/x" && zstd -dcq "$OUT/$NCPIO" |

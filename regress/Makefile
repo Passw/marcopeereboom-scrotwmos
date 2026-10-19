@@ -51,7 +51,12 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_alert $(B)/test_gpu_cfg $(B)/test_fbuf $(B)/test_vm_frames $(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware $(B)/test_media_key
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
+	$(B)/test_alert $(B)/test_gpu_cfg $(B)/test_fbuf $(B)/test_vm_frames \
+	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa \
+	$(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan \
+	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware \
+	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
@@ -124,8 +129,13 @@ $(B)/test_guest_gpu: test_guest_gpu.c ../bin/scrotwmd/guest_gpu.c ../bin/scrotwm
 # PID 1's overlay of the guest's Mesa (guest_mesa.c), on a fake initramfs
 # and fake roots, each a tmpfs of a user and mount namespace of the
 # test's own: libdrm's calls and guest_say are the test's own.
-$(B)/test_guest_mesa: test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c ../bin/scrotwmd/guest_mesa.h ../bin/scrotwmd/guest_gpu.c ../bin/scrotwmd/guest_gpu.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c ../bin/scrotwmd/guest_gpu.c
+$(B)/test_guest_mesa: test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c \
+    ../bin/scrotwmd/guest_mesa.h ../bin/scrotwmd/guest_gpu.c \
+    ../bin/scrotwmd/guest_gpu.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) \
+	    -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ \
+	    test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c \
+	    ../bin/scrotwmd/guest_gpu.c
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
 $(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
@@ -1341,7 +1351,7 @@ $(OK)/test_guest_gpu: $(B)/test_guest_gpu | $(OK)
 	@touch $@
 
 $(OK)/test_guest_mesa: $(B)/test_guest_mesa | $(OK)
-	@echo "=== Running a VM's overlay of its Mesa tests (scrotwmd's PID 1) ==="
+	@echo "=== Running the guest Mesa tests (scrotwmd's PID 1) ==="
 	@$(B)/test_guest_mesa
 	@echo ""
 	@touch $@

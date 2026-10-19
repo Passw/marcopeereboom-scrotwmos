@@ -308,17 +308,31 @@ CLC_OPTS = -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dllvm=enabled \
 	-Dzlib=disabled -Dshader-cache=disabled \
 	-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
 # Each tool's version, one field each; an absent one is empty, and the
-# build stops on it.
-clc_ver = $(strip $(shell $(1) 2>/dev/null))
+# build stops on it.  The whole command's stderr is dropped, a pipe's
+# too.  pkgs is each CLC_PKGS package's pkgver, comma-joined, which the
+# Makefile reads from the root's package database and passes in (no
+# root has xbps): a package's new revision, at the same upstream
+# version, rebuilds the tools and Mesa too.
+CLC_PKGVER ?=
+clc_ver = $(strip $(shell ($(1)) 2>/dev/null))
 CLC_HOST := llvm=$(call clc_ver,llvm-config --version) \
 	clang=$(call clc_ver,clang -dumpversion) \
 	llvmspirv=$(call clc_ver,pkg-config --modversion LLVMSPIRVLib) \
 	spirvtools=$(call clc_ver,pkg-config --modversion SPIRV-Tools) \
 	libclc=$(call clc_ver,pkg-config --modversion mesa-libclc) \
-	glslang=$(call clc_ver,glslangValidator --version | sed -n '1s/.*: //p')
+	glslang=$(call clc_ver,glslangValidator --version | \
+	    sed -n '1s/.*: //p') \
+	pkgs=$(CLC_PKGVER)
 SHADER_SUMS = $(dir $(PINS))mesa-shaders.sha256
 DEPS_mesa = $(CLC_STAMP) $(SHADER_SUMS)
 WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
+
+# The tools' versions and packages of the root this runs in, one line:
+# the Makefile asks each root for its own and holds the glibc root's to
+# the musl root's (CLC_SAME, CLC_CMP) before it builds anything for
+# the overlay.
+clc-host:
+	@printf '%s\n' '$(CLC_HOST)'
 
 # The tools are the host's, not the prefix's: they see no library of it,
 # so a fresh build and a rebuild configure alike.
@@ -386,6 +400,7 @@ NCTX_STAMP = $(NCTX)/.stamp
 NCTX_WANT = $(NCTX)/.want
 NCTX_NEEDED = $(dir $(PINS))nctx-mesa.needed
 NCTX_SYMVERS = $(dir $(PINS))nctx-mesa.symvers
+NCTX_SHADERS = $(dir $(PINS))nctx-mesa.shaders
 # The five files PID 1 binds over the root's (the links in the root lead
 # to them), then the libgallium they load, under the libdir.
 NCTX_BOUND = libEGL_mesa.so.0.0.0 libGLX_mesa.so.0.0.0 libgbm.so.1.0.0 \
@@ -422,8 +437,34 @@ nctx_symvers = cd $(1) && for f in $(NCTX_LIBS); do objdump -p $$f | \
 	END { for (k in v) { split(k, a, " "); print a[1], v[k] } }' | \
 	LC_ALL=C sort
 
-# What mesa_clc and vtn_bindgen2 made for the overlay's iris: each a line
-# of mesa-shaders.sha256, as for the static build, which builds more.
+# What mesa_clc and vtn_bindgen2 made for the overlay's iris, held to the
+# lines of mesa-shaders.sha256 that nctx-mesa.shaders names, with cmp, as
+# the static build holds its own to the whole file: no output missing,
+# none more, each at the static build's digest.  The list holds paths
+# alone; the digests are the static build's, and only that build is held
+# to the whole file, so nothing here writes it.  An output build.ninja
+# names that is not on disk stops it too.
+define NCTX_SHADER_CHECK
+	@awk 'NR == FNR { p[$$1]; next } $$2 in p' $(NCTX_SHADERS) \
+	    $(SHADER_SUMS) | LC_ALL=C sort -k2 > $(NCTX)/shaders.want && \
+	    [ $$(wc -l < $(NCTX)/shaders.want) -eq \
+	    $$(wc -l < $(NCTX_SHADERS)) ] || { echo "agent: nctx-mesa: not" \
+	    "each path of $(notdir $(NCTX_SHADERS)) has one line in" \
+	    "mesa-shaders.sha256" >&2; exit 1; }
+	@(cd $(NCTX)/build && awk '/^build /{ b = $$0 } \
+	    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{ \
+	    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
+	    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
+	    xargs sha256sum) > $(NCTX)/shaders.got && \
+	    [ -s $(NCTX)/shaders.got ] && \
+	    cmp -s $(NCTX)/shaders.want $(NCTX)/shaders.got || \
+	    { echo "agent: what mesa_clc and vtn_bindgen2 made for" \
+	    "nctx-mesa is not the lines of mesa-shaders.sha256 that" \
+	    "$(notdir $(NCTX_SHADERS)) names (< the static build's," \
+	    "> this build's):" >&2; diff $(NCTX)/shaders.want \
+	    $(NCTX)/shaders.got >&2; exit 1; }
+endef
+
 # libdrm is the glibc prefix's archive, linked into more than one of the
 # libraries: its names are kept local to each (--exclude-libs), so no
 # library of the overlay gives a program's own libdrm another's code.
@@ -440,18 +481,11 @@ define NCTX_BUILD
 	    $(SRC)/mesa-$(VER_mesa) $(NCTX_OPTS) > $(NCTX)/setup.log 2>&1 || \
 	    { echo "agent: meson setup nctx-mesa failed: see" \
 	    "$(NCTX)/setup.log" >&2; exit 1; }
-	@SOURCE_DATE_EPOCH=0 ninja -C $(NCTX)/build > $(NCTX)/build.log 2>&1 || \
+	@SOURCE_DATE_EPOCH=0 ninja -C $(NCTX)/build \
+	    > $(NCTX)/build.log 2>&1 || \
 	    { echo "agent: build of nctx-mesa failed: see $(NCTX)/build.log" \
 	    >&2; exit 1; }
-	@got=$$(cd $(NCTX)/build && awk '/^build /{ b = $$0 } \
-	    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{ \
-	    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
-	    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
-	    xargs sha256sum); [ -n "$$got" ] && ! printf '%s\n' "$$got" | \
-	    grep -vxF -f $(SHADER_SUMS) > $(NCTX)/shaders.got || \
-	    { echo "agent: what mesa_clc and vtn_bindgen2 made for" \
-	    "nctx-mesa is not in mesa-shaders.sha256 (see" \
-	    "$(NCTX)/shaders.got)" >&2; exit 1; }
+	$(NCTX_SHADER_CHECK)
 	@DESTDIR=$(NCTX)/dest ninja -C $(NCTX)/build install \
 	    >> $(NCTX)/build.log 2>&1 || { echo "agent: install of nctx-mesa" \
 	    "failed: see $(NCTX)/build.log" >&2; exit 1; }
@@ -503,7 +537,8 @@ define NCTX_BUILD
 	cp $(NCTX_WANT) $@
 endef
 NCTX_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value NCTX_BUILD) \
-	$(value nctx_needed) $(value nctx_symvers))' | sha256sum | cut -c1-16)
+	$(value NCTX_SHADER_CHECK) $(value nctx_needed) \
+	$(value nctx_symvers))' | sha256sum | cut -c1-16)
 NCTX_WANT_LINE = $(VER_mesa) $(SHA_mesa) $(NCTX_OPTS) $(NCTX_LIBS) \
 	$(RECIPE_SUM) $(NCTX_RECIPE_SUM) $(PSUM_mesa) $(WANT_mesa) root \
 	$(shell sha256sum $(NCTX_ROOT) 2>/dev/null | cut -c1-64)
@@ -520,10 +555,16 @@ $(NCTX_STAMP): TAR = $(TAR_mesa)
 $(NCTX_STAMP): PATCH = $(PATCH_mesa)
 $(NCTX_STAMP): SRC = $(NCTX)/src
 $(NCTX_STAMP): $(TAR_mesa) $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
-    $(NCTX_NEEDED) $(NCTX_SYMVERS) $(OUT)/libdrm.stamp | $(TOOLS_OK)
+    $(NCTX_NEEDED) $(NCTX_SYMVERS) $(NCTX_SHADERS) $(OUT)/libdrm.stamp \
+    | $(TOOLS_OK)
 	$(NCTX_BUILD)
 
 nctx-mesa: $(NCTX_STAMP)
+
+# The shader check alone, on an overlay build already in $(NCTX)/build
+# (test_build).
+nctx-shaders:
+	$(NCTX_SHADER_CHECK)
 endif
 
 # --- each library: its tarball, its stamp, its build -------------------------
@@ -877,5 +918,5 @@ $(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,dupid)
 fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
 
-.PHONY: all agent-tools agent-want agent-gone fuzz-virgl nctx-mesa
+.PHONY: all agent-tools agent-want agent-gone fuzz-virgl nctx-mesa nctx-shaders clc-host
 .DELETE_ON_ERROR:
