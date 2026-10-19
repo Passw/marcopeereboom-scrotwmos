@@ -61,7 +61,7 @@
 #     first slot ab's three sessions in it -- its own container, /share
 #     bound in, and two VMs, vm1 and vm2, /share over virtio-fs (FUSE) --
 #     each write and read /share (MOD+Shift+F8), read back off the home:
-#     root's, group 510000 named share, 2770, every owner by its session's
+#     root's, group 510000 named share, 3770, every owner by its session's
 #     name, a file of each the group's, the others' read and appended to,
 #     and one its own, the others denied.  Three VMs beside the container
 #     and the net VM: the dom0 has 6 GiB.
@@ -359,7 +359,7 @@ stale_why() {
 # with /share bound in (uid 500001), and vm1 and vm2 (500002, 500003),
 # /share over virtio-fs (FUSE) -- each in /share by MOD+Shift+F8 (ab, vm1,
 # vm2, vm1, ab), its files named by its uid: the share root's, group
-# 510000, 2770; each session in that group; each one's files its own
+# 510000, 3770; each session in that group; each one's files its own
 # uid's, the group's; every owner seen by its session's name and the group
 # as share; its .pub (660) read and appended to by both others (ab's holds
 # both VMs' lines), its .priv (600) neither read nor written by either.
@@ -379,7 +379,7 @@ share_why() {
 		for (i = 3; i <= NF; i++) if ($i == gid) g = 1
 		if (!g) bad = bad " " s ":group"
 		next }
-	$1 == "." { if ($0 != ". 0 " gid " 2770 root share")
+	$1 == "." { if ($0 != ". 0 " gid " 3770 root share")
 			bad = bad " " s ":dir"
 		next }
 	NF == 6 && $1 ~ /^[0-9]+\.(pub|priv)$/ {

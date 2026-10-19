@@ -4037,7 +4037,7 @@ store_blobs(const char *store)
  * ab's does not open under rescue's master; the blobs
  * keep the images' one modify time (reading them moves their access
  * time); the share image opens with the key, its top root's, the share
- * group's, 2770.  Nothing is left mapped.
+ * group's, 3770.  Nothing is left mapped.
  */
 static void
 share_legs(void)
@@ -4149,7 +4149,7 @@ share_legs(void)
 		    sizeof(mnt2)) == 0;
 		ok = sok && stat(mnt2, &sb) == 0 && sb.st_uid == 0 &&
 		    sb.st_gid == APPLIANCE_SHARE_GID &&
-		    (sb.st_mode & 07777) == 02770;
+		    (sb.st_mode & 07777) == 03770;
 		if (sok)
 			dom0_umount(mnt2, &dci);
 		dom0_umount(smnt, &dcs);
@@ -4356,7 +4356,7 @@ sw_refused(const char *log, const char *espdev, const char *esp,
 /*
  * As root: three A/B worlds and no share on a loop disk.  share join work
  * work, the first: work's own share made, its blob a key and label, the
- * image there (root's, the group's, 2770), its slots' configs the share's
+ * image there (root's, the group's, 3770), its slots' configs the share's
  * lines and work's in it more, every other byte kept; every other world's
  * blob and configs as they were; the ESP and the store one time.  join ab
  * ab: ab's own, another key and label (no world holds another's).  part
@@ -4448,7 +4448,7 @@ share_wizard_legs(void)
 		    sizeof(mnt2)) == 0;
 		ok = ok && stat(mnt2, &sb) == 0 && sb.st_uid == 0 &&
 		    sb.st_gid == APPLIANCE_SHARE_GID &&
-		    (sb.st_mode & 07777) == 02770;
+		    (sb.st_mode & 07777) == 03770;
 		if (ok)
 			dom0_umount(mnt2, &dci);
 	}

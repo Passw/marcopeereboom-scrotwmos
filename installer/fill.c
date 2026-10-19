@@ -45,7 +45,8 @@
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
  *
  *   swmtool fill share <gid> <mnt>
- *	The share: its top root's, gid's, 2770 (session_share_open).
+ *	The share: its top root's, gid's, 3770: setgid, and sticky, so only a
+ *	file's owner removes it (session_share_open).
  *
  * Only what a world needs, nothing more.
  */
@@ -1014,7 +1015,7 @@ fill_home(int argc, char **argv, int share)
 		return (2);
 	}
 	if (share)
-		bad = chown(mnt, 0, (gid_t)uid) != 0 || chmod(mnt, 02770) != 0;
+		bad = chown(mnt, 0, (gid_t)uid) != 0 || chmod(mnt, 03770) != 0;
 	else
 		bad = copy_tree("/etc/skel", mnt, (uid_t)uid) != 0 ||
 		    home_bashrc(mnt, (uid_t)uid) != 0 ||

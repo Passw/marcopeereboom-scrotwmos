@@ -55,8 +55,9 @@
 #define APPLIANCE_SESSION_UID	500001
 /*
  * The share's group (share_gid): above the session uid floor, no session's
- * uid and no dom0 group.  The share's top is root's, this group's, 2770;
- * each session in the share holds it, and no other session.
+ * uid and no dom0 group.  The share's top is root's, this group's, 3770
+ * (sticky: only a file's owner removes it); each session in the share
+ * holds it, and no other session.
  */
 #define APPLIANCE_SHARE_GID	510000
 /*
