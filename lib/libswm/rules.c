@@ -516,7 +516,10 @@ win_apply_quirks(struct swm_win *win)
  * Should this window receive focus when it maps?  Consults
  * SWM_Q_NOFOCUSONMAP and SWM_Q_FOCUSONMAP_SINGLE — the latter only
  * focuses the first window of its class on the workspace (mirrors
- * spectrwm's map focus logic).
+ * spectrwm's map focus logic).  A window that maps on a workspace
+ * other than the focused region's takes no focus: the user is
+ * elsewhere, on another screen or another workspace, and keeps the
+ * keyboard there.
  */
 bool
 win_focus_on_map(struct swm_win *win)
@@ -524,6 +527,10 @@ win_focus_on_map(struct swm_win *win)
 	struct swm_win	*w;
 
 	if (win->quirks & SWM_Q_NOFOCUSONMAP)
+		return (false);
+
+	if (win->s != NULL && win->s->r_focus != NULL &&
+	    win->s->r_focus->ws != win->ws)
 		return (false);
 
 	if (win->quirks & SWM_Q_FOCUSONMAP_SINGLE && win->ws != NULL) {

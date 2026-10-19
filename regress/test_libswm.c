@@ -3181,6 +3181,49 @@ TEST(focus_on_map_quirks)
 	ASSERT(win_focus_on_map(&a));
 }
 
+TEST(focus_on_map_other_region)
+{
+	struct swm_screen	s;
+	struct swm_region	r1, r2;
+	struct swm_workspace	ws1, ws4, ws3;
+	struct swm_win		a;
+
+	memset(&s, 0, sizeof(s));
+	memset(&r1, 0, sizeof(r1));
+	memset(&r2, 0, sizeof(r2));
+	memset(&ws1, 0, sizeof(ws1));
+	memset(&ws4, 0, sizeof(ws4));
+	memset(&ws3, 0, sizeof(ws3));
+	memset(&a, 0, sizeof(a));
+	TAILQ_INIT(&ws1.winlist);
+	TAILQ_INIT(&ws4.winlist);
+	TAILQ_INIT(&ws3.winlist);
+
+	/* Two screens: ws1 on one, ws4 on the other, focused; ws3 unseen. */
+	r1.ws = &ws1;
+	ws1.r = &r1;
+	r2.ws = &ws4;
+	ws4.r = &r2;
+	s.r_focus = &r2;
+	a.s = &s;
+
+	/* On the focused region's workspace: focus. */
+	a.ws = &ws4;
+	ASSERT(win_focus_on_map(&a));
+
+	/* On the other screen's workspace: none. */
+	a.ws = &ws1;
+	ASSERT(!win_focus_on_map(&a));
+
+	/* On a workspace no region shows: none. */
+	a.ws = &ws3;
+	ASSERT(!win_focus_on_map(&a));
+
+	/* No focused region yet: the quirks alone decide. */
+	s.r_focus = NULL;
+	ASSERT(win_focus_on_map(&a));
+}
+
 /* --- Main ----------------------------------------------------------------- */
 
 int
@@ -3424,6 +3467,7 @@ main(void)
 
 	printf("\nwin_focus_on_map quirks:\n");
 	run_focus_on_map_quirks();
+	run_focus_on_map_other_region();
 
 	printf("\n==================\n");
 	printf("Results: %d passed, %d failed, %d total\n",
