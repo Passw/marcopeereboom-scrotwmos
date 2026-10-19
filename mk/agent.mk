@@ -17,7 +17,7 @@
 #
 # mk/agent.mk -- the static wlroots stack the dom0 and the guest agent link.
 #
-#     make -f mk/agent.mk [BUILDDIR=...]
+#     make -f mk/agent.mk [BUILDDIR=...] [ONLY_PINS=...]
 #
 # Nothing packages a static wlroots stack, so this builds one from
 # sources pinned by version and digest, each trimmed to what its
@@ -68,6 +68,13 @@ $(foreach l,$(PIN_LINES),$(if $(filter 4,$(call pin,$(l),5)),,$(error \
 $(foreach l,$(PIN_LINES),$(if $(filter https://%,$(call pin,$(l),4)),,$(error \
 	$(call pin,$(l),1): not an https URL)))
 NAMES := $(foreach l,$(PIN_LINES),$(call pin,$(l),1))
+# ONLY_PINS, when given, are the only libraries built, in the pin file's
+# order: the Makefile's glibc root builds libdrm alone from its pin.
+ifneq ($(ONLY_PINS),)
+$(foreach n,$(ONLY_PINS),$(if $(filter $(n),$(NAMES)),,$(error \
+	mk/agent.mk: ONLY_PINS: no pin for $(n))))
+NAMES := $(filter $(ONLY_PINS),$(NAMES))
+endif
 $(foreach l,$(PIN_LINES),$(eval VER_$(call pin,$(l),1) := $(call pin,$(l),2)) \
 	$(eval SHA_$(call pin,$(l),1) := $(call pin,$(l),3)) \
 	$(eval URL_$(call pin,$(l),1) := $(call pin,$(l),4)) \

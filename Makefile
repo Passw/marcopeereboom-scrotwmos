@@ -516,8 +516,18 @@ check-hostboot: libkeys
 # run under sudo -n.  MIRROR is where Void's packages come from; the host's
 # repo keys are the only ones trusted.
 MUSLROOT ?= $(HOME)/musl-dev
+# An empty MUSLROOT, as regress/Makefile passes it on when none is given,
+# is the default too: never a build root in the host's /.
+ifeq ($(strip $(MUSLROOT)),)
+override MUSLROOT := $(HOME)/musl-dev
+endif
+# One spelling of it, absolute, with no "//", "." or trailing "/": the
+# kernel's mount table, which the root's removals are checked against,
+# has only that one.
+override MUSLROOT := $(abspath $(MUSLROOT))
 MIRROR ?= https://repo-fastly.voidlinux.org/current
 MUSL_ARCH = x86_64-musl
+MUSL_REPOS = -R $(MIRROR)/musl -R $(MIRROR)/musl/nonfree
 MUSL_BD = /muslbuild
 MUSLBUILD = $(MUSLROOT)$(MUSL_BD)
 # Each step's stamp is its last act: a step that fails part way leaves
@@ -530,16 +540,16 @@ MUSL_VMM = $(MUSLBUILD)/vmm/swm-vmm
 MUSL_GFX = $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx
 MUSL_TREE = $(MUSLBUILD)/.tree
 
-# $(1), run as root in the musl root, this tree at /scrotwmos and the
-# kernel's /dev, /proc and /sys bound in, as the build has always had
-# them.  Each bind is made private, so nothing mounted under it reaches
-# the host.  The trap is armed before the first bind and each bind noted
-# as it is made, so a failure part way unbinds them all: a bind of the
-# live tree left behind would let the next root operation write through it
-# into the checkout.  A bind already there is a crashed run's, refused,
-# never built against.  LD_PRELOAD off: spectrwm's libswmhack must not
-# ride into the build.
-musl_chroot = sudo -n sh -euc ' \
+# $(2), run as root in the build root $(1) (the musl root, or the glibc
+# root below), this tree at /scrotwmos and the kernel's /dev, /proc and
+# /sys bound in, as the build has always had them.  Each bind is made
+# private, so nothing mounted under it reaches the host.  The trap is
+# armed before the first bind and each bind noted as it is made, so a
+# failure part way unbinds them all: a bind of the live tree left behind
+# would let the next root operation write through it into the checkout.
+# A bind already there is a crashed run's, refused, never built against.
+# LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
+root_chroot = sudo -n sh -euc ' \
 	mounted=; \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
 	    umount -l "$$m" 2>/dev/null || :; done; }; \
@@ -554,7 +564,8 @@ musl_chroot = sudo -n sh -euc ' \
 		mount --make-private "$$d"; \
 	done; \
 	chroot "$$1" /bin/sh -euc "unset LD_PRELOAD; cd /scrotwmos; $$3"' \
-	sh $(MUSLROOT) $(CURDIR) '$(1)'
+	sh $(1) $(CURDIR) '$(2)'
+musl_chroot = $(call root_chroot,$(MUSLROOT),$(1))
 
 # The root: the toolchain, and the build deps of mk/agent.mk's musl stack (the
 # stack itself is built from source into the prefix).  base-files lays the
@@ -576,26 +587,141 @@ MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 # The translator's major must be LLVM's.
 MUSL_CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
 	SPIRV-Tools-devel mesa-libclc glslang
+MUSL_ROOT_PKGS = $(MUSL_PKGS) $(MUSL_CLC_PKGS)
+# A build root's package list, $(2), as its stamp in the root $(1): written
+# only when the list changes, so void_root runs again then.
+define root_pkgs
+	@printf '%s\n' '$(2)' | cmp -s - $@ 2>/dev/null || \
+	    { sudo -n install -d $(1) && \
+	    printf '%s\n' '$(2)' | sudo -n tee $@ >/dev/null; }
+endef
+# A Void build root $(1) of XBPS_ARCH $(2): the packages $(4) from the
+# repositories $(3), the host's repo keys the only ones trusted, each
+# .xbps the install fetches kept with its .sig2 in the cache $(5); then
+# the foreign root's triggers, which -r skips, that the toolchain needs;
+# then the root's manifest, $(6).  In a root already made, xbps-install
+# updates what the list names to what the repositories serve; a
+# dependency it does not name keeps its version.  No target prunes a
+# cache: the root is made again from it (root_again).  The caller's
+# stamp, $@, is its last act.
+define void_root
+	sudo -n rm -f $@
+	sudo -n install -d $(1)/var/db/xbps/keys
+	sudo -n cp /var/db/xbps/keys/*.plist $(1)/var/db/xbps/keys/
+	sudo -n env XBPS_ARCH=$(2) xbps-install -y -S -r $(1) -c $(5) $(3) $(4)
+	sudo -n env XBPS_ARCH=$(2) xbps-reconfigure -r $(1) \
+	    -f base-files 2>/dev/null || :
+	sudo -n chroot $(1) /usr/bin/ldconfig 2>/dev/null || :
+	test -x $(1)/usr/bin/gcc
+	$(call root_manifest,$(1),$(6))
+endef
+
+# The manifest of the build root $(1): every package of the root, its
+# pkgver and its file's sha256 from the package database, sorted.  The
+# sha256 is the .xbps archive's, as the mirror's signed index gave it at
+# the install, not a digest of the files installed.
+manifest_of = xbps-query -r $(1) -l | awk '{ print $$2 }' | LC_ALL=C sort | \
+	while read -r v; do printf '%s %s\n' "$$v" \
+	"$$(xbps-query -r $(1) -p filename-sha256 "$$v")"; done
+# The manifest of the root $(1) written to $(2), a file outside the
+# root, by the build, never by hand, and refused unless it holds each of
+# the root's packages with a digest.  Each manifest written is kept too,
+# in the directory $(2)s, named by its sha256, and no target removes
+# one: the record of a root outlives the root, when it is made again
+# from empty.  Its sha256 printed.
+root_manifest_name = $(notdir $(basename $(1)))
+define root_manifest
+	sudo -n rm -f $(2).new
+	@$(call manifest_of,$(1)) | sudo -n tee $(2).new >/dev/null
+	@n=$$(xbps-query -r $(1) -l | wc -l); [ "$$n" -gt 0 ] && \
+	    [ "$$(grep -cE '^[^ ]+ [0-9a-f]{64}$$' $(2).new)" -eq "$$n" ] || \
+	    { echo "$(call root_manifest_name,$(2)): the manifest does not" \
+	    "hold each of the root's $$n packages" >&2; exit 1; }
+	@s=$$(sha256sum < $(2).new | cut -c1-64) && \
+	    sudo -n install -d $(2)s && { sudo -n test -e $(2)s/$$s || \
+	    sudo -n cp $(2).new $(2)s/$$s; }
+	sudo -n mv $(2).new $(2)
+	@echo "$(call root_manifest_name,$(2)): manifest $$(sha256sum < $(2))"
+endef
+# The host's Void repository keys, /var/db/xbps/keys, each written as
+# the PEM its plist holds into the directory $(1), and refused unless
+# there is one and each is a public key.  They are the only keys a
+# cache's file is checked with: none of the cache's or the mirror's.
+define host_keys
+	sudo -n install -d $(1)
+	@set -- /var/db/xbps/keys/*.plist; [ -f "$$1" ] || { echo "no Void" \
+	    "key in /var/db/xbps/keys" >&2; exit 1; }; for k; do \
+	    p=$(1)/$${k##*/}.pem; awk '/<key>public-key<\/key>/ { f = 1; \
+	    next } f && sub(/.*<data>/, "") { d = 1 } d { e = \
+	    sub(/<\/data>.*/, ""); print; if (e) exit }' "$$k" | \
+	    tr -d ' \t\n' | openssl base64 -d -A | \
+	    sudo -n tee "$$p" >/dev/null && \
+	    [ "$$(head -n 1 "$$p")" = '-----BEGIN PUBLIC KEY-----' ] || \
+	    { echo "$$k: not a Void key" >&2; exit 1; }; done
+endef
+# The build root $(1) of XBPS_ARCH $(2) made again from its cache $(4)
+# alone, from no mirror, in the empty $(1).again: each package its
+# manifest $(3) names copied from the cache with its .sig2, held to the
+# manifest's sha256, and its .sig2 verified with one of the host's Void
+# keys (host_keys), as xbps verifies a file it fetches; then the copies
+# made a local repository, and the package list $(5) installed from it.
+# xbps checks no signature of a local repository, so this is the check.
+# The root made again must have the manifest $(3), byte for byte.
+# $(1).again is removed after, or left on a failure to be read, and
+# removed by the next run.
+define root_again
+	$(call no_mounts,$(1).again)
+	sudo -n rm -rf --one-file-system $(1).again
+	sudo -n install -d $(1).again/repo
+	$(call host_keys,$(1).again/keys)
+	@while read -r v s; do set -- $(strip $(4))/$$v.*.xbps; \
+	    [ $$# -eq 1 ] && [ -f "$$1" ] || { echo "$(notdir $(1)): the" \
+	    "cache $(strip $(4)) has no one file of $$v" >&2; exit 1; }; \
+	    [ -f "$$1.sig2" ] || { echo "$(notdir $(1)): $$1 has no" \
+	    ".sig2" >&2; exit 1; }; \
+	    f=$(1).again/repo/$${1##*/}; sudo -n cp "$$1" "$$1.sig2" \
+	    $(1).again/repo/ && \
+	    [ "$$(sha256sum < "$$f" | cut -c1-64)" = "$$s" ] || { \
+	    echo "$(notdir $(1)): $$1 is not the manifest's sha256" >&2; \
+	    exit 1; }; for k in $(1).again/keys/*.pem; do openssl dgst \
+	    -sha256 -verify "$$k" -signature "$$f.sig2" "$$f" \
+	    >/dev/null 2>&1 && continue 2; done; echo "$(notdir $(1)):" \
+	    "$$1.sig2 is not a signature of a host's Void key" >&2; \
+	    exit 1; done < $(3)
+	sudo -n env XBPS_ARCH=$(2) xbps-rindex -a $(1).again/repo/*.xbps \
+	    >/dev/null
+	o=$$(sudo -n env XBPS_ARCH=$(2) xbps-install -y -S \
+	    -r $(1).again/root -R $(1).again/repo $(5) 2>&1) || \
+	    { printf '%s\n' "$$o" >&2; exit 1; }
+	@$(call manifest_of,$(1).again/root) | cmp -s - $(3) || { \
+	    echo "$(notdir $(1)): made again from its cache, its manifest" \
+	    "is not $(3)" >&2; exit 1; }
+	sudo -n rm -rf --one-file-system $(1).again
+	@echo "$(notdir $(1)): made again from its cache, the manifest's" \
+	    "bytes"
+endef
+
+# The musl root keeps its cache where xbps does, in the root, which no
+# target removes; its manifest is beside it.
+MUSL_CACHE = $(MUSLROOT)/var/cache/xbps
+MUSL_MANIFEST = $(MUSLROOT).manifest
 $(MUSL_PKGS_STAMP): musl-pkgs-stamp
-	@printf '%s\n' '$(MUSL_PKGS) $(MUSL_CLC_PKGS)' | cmp -s - $@ 2>/dev/null || \
-	    { sudo -n install -d $(MUSLROOT) && \
-	    printf '%s\n' '$(MUSL_PKGS) $(MUSL_CLC_PKGS)' | \
-	    sudo -n tee $@ >/dev/null; }
+	$(call root_pkgs,$(MUSLROOT),$(MUSL_ROOT_PKGS))
 musl-pkgs-stamp:
 
 $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
-	sudo -n rm -f $@
-	sudo -n install -d $(MUSLROOT)/var/db/xbps/keys
-	sudo -n cp /var/db/xbps/keys/*.plist $(MUSLROOT)/var/db/xbps/keys/
-	sudo -n env XBPS_ARCH=$(MUSL_ARCH) xbps-install -y -S -r $(MUSLROOT) \
-	    -R $(MIRROR)/musl -R $(MIRROR)/musl/nonfree $(MUSL_PKGS) \
-	    $(MUSL_CLC_PKGS)
-# The foreign root's triggers, which -r skips, that the toolchain needs.
-	sudo -n env XBPS_ARCH=$(MUSL_ARCH) xbps-reconfigure -r $(MUSLROOT) \
-	    -f base-files 2>/dev/null || :
-	sudo -n chroot $(MUSLROOT) /usr/bin/ldconfig 2>/dev/null || :
-	test -x $(MUSLROOT)/usr/bin/gcc
+	$(call void_root,$(MUSLROOT),$(MUSL_ARCH),$(MUSL_REPOS), \
+	    $(MUSL_ROOT_PKGS),$(MUSL_CACHE),$(MUSL_MANIFEST))
 	sudo -n touch $@
+
+# Written by void_root, and again when the package database changes.
+$(MUSL_MANIFEST): $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) \
+    | $(MUSL_ROOT_DONE)
+	$(call root_manifest,$(MUSLROOT),$@)
+
+musl-root-again: $(MUSL_MANIFEST)
+	$(call root_again,$(MUSLROOT),$(MUSL_ARCH),$(MUSL_MANIFEST), \
+	    $(MUSL_CACHE),$(MUSL_ROOT_PKGS))
 
 # mk/agent.mk fetches its sources from inside the root: the host's
 # resolver, or no name resolves there.  It keeps a stamp per library and
@@ -616,7 +742,7 @@ MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
     bin/swm-wl/mesa-shaders.sha256 \
-    $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist)
+    $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST)
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
 	$(call musl_chroot,$(MUSL_AGENT))
@@ -625,6 +751,115 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
 	sudo -n touch $@
 
 musl-root: $(MUSL_PREFIX_DONE)
+
+# --- the glibc build root (doc/design-vm-guest-gpu.md) ----------------------
+#
+# The guest's native-context Mesa, the overlay, is a dynamic glibc build
+# for the programs of a VM's root (decision 4), used only inside VMs:
+# dom0 never loads or runs it.  It is built in a glibc Void root of its
+# own, made as the musl root is, from MIRROR, so no library of the build
+# host's is in it.  The root sits in the musl root, so each worker's is its
+# own and goes with it.  Its package list is a stamp, and when the list
+# changes the root is made again from empty, never installed over: each
+# root is one day of the mirror (decision 11).  A changed MIRROR alone
+# does not.  Its glibc, the overlay's ABI floor, is pinned by version: a
+# mirror that no longer serves the pin fails the root, the error naming
+# what it serves, and a root whose glibc is not the pin is refused.  The
+# other packages are the mirror's of that day, written down in the
+# manifest, and their files kept in the cache; both are beside the root,
+# outside it, so they outlive it when it is made again.  What is built in
+# it depends on its package database, and is built again when that
+# changes.  In it, mk/agent.mk builds libdrm alone from its pin, static,
+# into GLIBCBUILD's prefix.
+GLIBCROOT = $(MUSLROOT)/glibc-root
+GLIBC_NEW = $(GLIBCROOT).new
+GLIBC_ARCH = x86_64
+GLIBC_REPOS = -R $(MIRROR)
+GLIBC_BD = /glibcbuild
+GLIBCBUILD = $(GLIBCROOT)$(GLIBC_BD)
+GLIBC_ROOT_DONE = $(GLIBCROOT)/.root-done
+GLIBC_PKGS_STAMP = $(GLIBCROOT)/.root-pkgs
+GLIBC_DRM = $(GLIBCBUILD)/dom0/libdrm.stamp
+GLIBC_MANIFEST = $(GLIBCROOT).manifest
+GLIBC_CACHE = $(GLIBCROOT).cache
+GLIBC_PIN = glibc-2.41_1
+# The pinned glibc, the toolchain, and what mk/agent.mk's tools check asks
+# for.
+GLIBC_PKGS = $(GLIBC_PIN) base-files base-devel bash bison coreutils curl \
+	dash diffutils findutils grep gzip meson ninja patch pkgconf python3 \
+	sed tar wayland-protocols which xz
+# Refused when anything is mounted at or under $(1): a bind a killed
+# chroot left, which a removal of the root would follow into the host.
+# The kernel writes each mount point with its links resolved, so $(1) is
+# resolved before it is compared: a MUSLROOT through a symlink must not
+# hide a bind.
+no_mounts = @r=$$(realpath -m -- '$(1)') && awk -v r="$$r" \
+	'$$5 == r || index($$5, r "/") == 1 { \
+	print $$5 " is mounted: a stale bind, clear it first" \
+	    > "/dev/stderr"; bad = 1 } END { exit bad }' \
+	/proc/self/mountinfo
+$(GLIBC_PKGS_STAMP): glibc-pkgs-stamp
+	$(call root_pkgs,$(GLIBCROOT),$(GLIBC_PKGS))
+glibc-pkgs-stamp:
+
+# The root is made in GLIBC_NEW and put in GLIBCROOT's place only when it
+# is whole, so a pin the mirror does not serve leaves the old root as it
+# was, without its stamp.  The pin is held to the mirror's signed index
+# before anything is installed.  void_root writes the manifest of the
+# root it made; a root refused after its install takes that manifest
+# with it, and its copy in the kept manifests stays.
+$(GLIBC_ROOT_DONE): $(GLIBC_PKGS_STAMP)
+	sudo -n rm -f $@
+	$(call no_mounts,$(GLIBCROOT))
+	$(call no_mounts,$(GLIBC_NEW))
+	sudo -n rm -rf --one-file-system $(GLIBC_NEW)
+	sudo -n install -d $(GLIBC_NEW)/var/db/xbps/keys
+	sudo -n cp /var/db/xbps/keys/*.plist $(GLIBC_NEW)/var/db/xbps/keys/
+	sudo -n env XBPS_ARCH=$(GLIBC_ARCH) xbps-install -y -S \
+	    -r $(GLIBC_NEW) $(GLIBC_REPOS)
+	@v=$$(env XBPS_ARCH=$(GLIBC_ARCH) xbps-query -r $(GLIBC_NEW) -R \
+	    --repository=$(MIRROR) -p pkgver glibc); \
+	    [ "$$v" = '$(GLIBC_PIN)' ] || { echo "glibc-root: the mirror" \
+	    "serves $${v:-no glibc}, not the pin $(GLIBC_PIN): move" \
+	    "GLIBC_PIN" >&2; sudo -n rm -rf --one-file-system $(GLIBC_NEW); \
+	    exit 1; }
+	$(call void_root,$(GLIBC_NEW),$(GLIBC_ARCH),$(GLIBC_REPOS), \
+	    $(GLIBC_PKGS),$(GLIBC_CACHE),$(GLIBC_MANIFEST))
+	@v=$$(xbps-query -r $(GLIBC_NEW) -p pkgver glibc); \
+	    echo "glibc-root: $$v from" \
+	    "$$(xbps-query -r $(GLIBC_NEW) -p repository glibc)"; \
+	    [ "$$v" = '$(GLIBC_PIN)' ] || { echo "glibc-root: its glibc is" \
+	    "not the pin, $(GLIBC_PIN)" >&2; sudo -n rm -f $(GLIBC_MANIFEST); \
+	    sudo -n rm -rf --one-file-system $(GLIBC_NEW); exit 1; }
+	sudo -n cp $(GLIBC_PKGS_STAMP) $(GLIBC_NEW)/.root-pkgs
+	$(call no_mounts,$(GLIBCROOT))
+	sudo -n rm -rf --one-file-system $(GLIBCROOT)
+	sudo -n mv $(GLIBC_NEW) $(GLIBCROOT)
+	sudo -n touch $@
+
+# The manifest (root_manifest), written by void_root and again when the
+# package database changes, for the overlay to keep up.  It is a
+# record: nothing checks the root against it but glibc-root-again.
+$(GLIBC_MANIFEST): $(wildcard $(GLIBCROOT)/var/db/xbps/pkgdb-*.plist) \
+    | $(GLIBC_ROOT_DONE)
+	$(call root_manifest,$(GLIBCROOT),$@)
+
+glibc-root-again: $(GLIBC_MANIFEST)
+	$(call root_again,$(GLIBCROOT),$(GLIBC_ARCH),$(GLIBC_MANIFEST), \
+	    $(GLIBC_CACHE),$(GLIBC_PKGS))
+
+# libdrm's stamp is removed first: mk/agent.mk keeps it while its pin and
+# options hold, and a changed root must build it again.
+GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_BD) ONLY_PINS=libdrm \
+	$(GLIBC_BD)/dom0/libdrm.stamp
+$(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
+    bin/swm-wl/upstream
+	sudo -n rm -f $@
+	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
+	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT))
+	test -s $(GLIBCBUILD)/dom0/prefix/lib/libdrm.a
+
+glibc-root: $(GLIBC_DRM)
 
 # What each static binary of the one Mesa build links: the agent iris,
 # zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
@@ -1016,10 +1251,13 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
+# Order only: the glibc root (doc/design-vm-guest-gpu.md) is made
+# before the package; the package holds nothing of it, so a change of the
+# root does not make the package again.
 $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
     $(call KDONE,netvm) $(FONT_XBPS) scripts/kernel-verify.sh \
     kernel/keys/kernel.pub scripts/appliance/dom0.conf \
-    scripts/appliance/dom0-payload.sh
+    scripts/appliance/dom0-payload.sh | $(GLIBC_DRM)
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
 	@[ $(words $(PKG_BLOBS)) -eq 2 ] || { echo "pkg: no guest-std and" \
@@ -1429,4 +1667,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

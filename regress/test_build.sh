@@ -17,8 +17,10 @@
 # already built -- they measure `make kernel` on it, they do not
 # build one from scratch.  The last hold the Mesa for a guest (step
 # 15): the checks of what each static binary links, each refusing a
-# binary built to break it; libvdrm with no device file; and the
-# bounds on the agent's and the guest-std blob's sizes.
+# binary built to break it; libvdrm with no device file; the bounds
+# on the agent's and the guest-std blob's sizes; and the glibc root
+# the guest's Mesa is built in, its manifest, when it is made again
+# from empty, and the build roots made again from their caches.
 #
 # usage: sh test_build.sh
 
@@ -30,7 +32,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=25
+PLAN=35
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -45,6 +47,7 @@ SRCDIR="$OUT/src/linux-$_ver"
 [ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/swmbuild.XXXXXX")
+GBIND=
 # A copy of our own, pointed at with KERNEL_FRAGMENT.  Editing the
 # tree's fragment races another run and outlives a killed one.
 FRAG="$WORK/guest-std.fragment"
@@ -63,6 +66,7 @@ cleanup() {
 	# reads them; with the agent unchanged this is a no-op build.
 	(cd "$ROOT" && make kernel) > "$WORK/settle.log" 2>&1 ||
 	    cat "$WORK/settle.log" >&2
+	[ -z "$GBIND" ] || sudo -n umount "$GBIND"
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -401,4 +405,306 @@ else
 	fail "the guest-std blob was not signed and indexed again"
 fi
 
+
+# ── The glibc build root (doc/design-vm-guest-gpu.md) ───────────────
+
+# The root the guest's Mesa is built in: made from MIRROR, as the musl
+# root is, its glibc the pin, with libdrm alone from its pin in it.
+# Beside the root, outside it, the manifest of the root's packages,
+# which must be the package database's own, its sha256 printed when it
+# is written, and each manifest written kept by its sha256.  A changed
+# package list makes the root again from empty: no file and no package
+# of the old root is left, and the old root's manifest and the files of
+# its packages, in the cache beside the root, are.  The root is made
+# again from that cache alone, to the manifest's bytes, and a cache file
+# that is not the manifest's sha256 is refused.  A bind left under the
+# root refuses its removal, however MUSLROOT is spelled.  libdrm is
+# built again when the root's package database changes; a make with
+# neither changed moves no stamp.  The database's change is make's -W,
+# which writes nothing in the root.  A pin the mirror does not serve
+# fails the root, names what the mirror serves, and leaves the old root
+# and no stamp of it.  The musl root has its manifest too, and is made
+# again from its own cache.  The first case asks glibc's repository to
+# be a mirror's current, not MIRROR: the root keeps what it was made
+# from.
+MROOT=${MUSLROOT:-$HOME/musl-dev}
+GROOT=$MROOT/glibc-root
+GPKGS=$GROOT/.root-pkgs
+GDONE=$GROOT/.root-done
+GDRM=$GROOT/glibcbuild/dom0/libdrm.stamp
+mt() {
+	stat -c %y "$1" 2> /dev/null
+}
+# A variable of the Makefile, as make gives it.
+mkvar() {
+	printf 'swm-var:\n\t@echo $(%s)\n' "$1" |
+	    (cd "$ROOT" && make -s -f Makefile -f - swm-var) 2> /dev/null
+}
+GMAN=$(mkvar GLIBC_MANIFEST)
+GCACHE=$(mkvar GLIBC_CACHE)
+MMAN=$(mkvar MUSL_MANIFEST)
+gmake() {
+	_log=$1
+	shift
+	(cd "$ROOT" && make glibc-root "$@") > "$WORK/$_log" 2>&1 || {
+		tail -3 "$WORK/$_log" | sed 's/^/    /'
+		return 1
+	}
+}
+# The manifest of the root $1 as its package database gives it, made
+# here apart from the Makefile's words: each package's pkgver and
+# sha256, sorted.
+gman() {
+	xbps-query -r "$1" -l | awk '{ print $2 }' | LC_ALL=C sort |
+	    while read -r _v; do
+		printf '%s %s\n' "$_v" \
+		    "$(xbps-query -r "$1" -p filename-sha256 "$_v")"
+	done
+}
+# The manifest $2 holds every package of the root $1, each with a
+# digest, and is the database's word for word.  It is outside the root,
+# and kept by its sha256 beside it.
+gman_ok() {
+	_n=$(xbps-query -r "$1" -l 2> /dev/null | wc -l)
+	_s=$(sha256sum < "$2" 2> /dev/null | cut -c1-64)
+	case $2 in
+	"$1"/*) return 1 ;;
+	esac
+	[ "$_n" -gt 0 ] && [ -s "$2" ] &&
+	    [ "$(grep -cE '^[^ ]+ [0-9a-f]{64}$' "$2")" -eq "$_n" ] &&
+	    gman "$1" | cmp -s - "$2" && cmp -s "$2" "${2}s/$_s"
+}
+if ! sudo -n true 2> /dev/null; then
+	skip_note "no sudo -n to make the glibc root" 10
+elif [ -z "$GMAN" ] || [ -z "$GCACHE" ] || [ -z "$MMAN" ]; then
+	fail "the Makefile names no manifest or cache"
+	skip_note "no manifest's place for the build roots' cases" 9
+elif ! gmake glibc.log; then
+	fail "make glibc-root failed"
+	skip_note "no glibc root for its stamps' cases" 9
+else
+	_pin=$(mkvar GLIBC_PIN)
+	_ver=$(xbps-query -r "$GROOT" -p pkgver glibc 2> /dev/null)
+	_repo=$(xbps-query -r "$GROOT" -p repository glibc 2> /dev/null)
+	_stamps=$(cd "$GROOT/glibcbuild/dom0" 2> /dev/null && echo *.stamp)
+	case $_repo in
+	http://*/current | https://*/current) _rok=1 ;;
+	*) _rok= ;;
+	esac
+	if [ -n "$_pin" ] && [ "$_ver" = "$_pin" ] && [ -n "$_rok" ] &&
+	    [ -e "$GROOT/usr/lib/libc.so.6" ] &&
+	    [ "$_stamps" = libdrm.stamp ] &&
+	    [ -s "$GROOT/glibcbuild/dom0/prefix/lib/libdrm.a" ]; then
+		pass "make glibc-root: the pinned glibc, libdrm alone in it"
+	else
+		echo "    glibc '$_ver' from '$_repo', pin '$_pin';" \
+		    "stamps '$_stamps'"
+		fail "the glibc root is not the pin, or not libdrm alone"
+	fi
+	if gman_ok "$GROOT" "$GMAN"; then
+		pass "the glibc root's manifest: its database's, outside it"
+	else
+		echo "    $GMAN"
+		gman "$GROOT" | diff - "$GMAN" 2>&1 | head -5 | sed 's/^/    /'
+		fail "the glibc root's manifest is not its database's, kept"
+	fi
+	_p0=$(mt "$GPKGS") _r0=$(mt "$GDONE") _d0=$(mt "$GDRM")
+	_m0=$(mt "$GMAN")
+	if gmake glibc2.log && [ "$(mt "$GPKGS")" = "$_p0" ] &&
+	    [ "$(mt "$GDONE")" = "$_r0" ] && [ "$(mt "$GDRM")" = "$_d0" ] &&
+	    [ "$(mt "$GMAN")" = "$_m0" ]; then
+		pass "a second make glibc-root moves no stamp"
+	else
+		fail "make glibc-root moved a stamp with nothing changed"
+	fi
+	_db=$(ls "$GROOT"/var/db/xbps/pkgdb-*.plist 2> /dev/null | head -1)
+	if [ -n "$_db" ] && gmake glibc3.log -W "$_db" &&
+	    [ "$(mt "$GDRM")" != "$_d0" ] && [ "$(mt "$GMAN")" != "$_m0" ] &&
+	    [ "$(mt "$GDONE")" = "$_r0" ] &&
+	    [ "$(mt "$GPKGS")" = "$_p0" ] &&
+	    grep -qF "glibc-root: manifest $(sha256sum < "$GMAN")" \
+	    "$WORK/glibc3.log"; then
+		pass "a changed package database builds libdrm again alone"
+	else
+		fail "a changed package database did not build libdrm alone"
+	fi
+	# The same packages in another order: the root is made again from
+	# empty, so a file left in the old root is gone and every package
+	# was installed after the make began; libdrm is built again and the
+	# manifest is the new database's.  The old root's manifest is still
+	# kept, as it was, and no file of the cache is gone.  Then the list
+	# as it was, its every package from the cache, none downloaded.
+	# The install dates are to the minute: the make begins in a minute
+	# after the old root's newest one, and each package must have a
+	# date.
+	_list=$(cat "$GPKGS")
+	_rev=$(printf '%s\n' $_list | sort -r | tr '\n' ' ')
+	_d1=$(mt "$GDRM")
+	_ms=$(sha256sum < "$GMAN" | cut -c1-64)
+	_mk=$(mt "${GMAN}s/$_ms")
+	gdates() {
+		xbps-query -r "$GROOT" -l | awk '{ print $2 }' |
+		    while read -r _v; do
+			xbps-query -r "$GROOT" -p install-date "$_v" |
+			    cut -c1-16
+		done
+	}
+	gcache() {
+		(cd "$GCACHE" 2> /dev/null && ls) | LC_ALL=C sort
+	}
+	gcache > "$WORK/cache.before"
+	_old=$(gdates | LC_ALL=C sort | tail -1)
+	while [ "$(date '+%Y-%m-%d %H:%M')" = "$_old" ]; do
+		sleep 5
+	done
+	sudo -n touch "$GROOT/.old-day"
+	_t0=$(date '+%Y-%m-%d %H:%M')
+	if [ -z "$_old" ]; then
+		fail "the old glibc root's install dates could not be read"
+	elif ! gmake glibc4.log GLIBC_PKGS="$_rev"; then
+		fail "a changed package list did not make the root"
+	elif [ -e "$GROOT/.old-day" ] || [ -e "$GROOT.new" ] ||
+	    [ "$(cat "$GPKGS")" = "$_list" ] ||
+	    [ "$(mt "$GDONE")" = "$_r0" ] || [ "$(mt "$GDRM")" = "$_d1" ]; then
+		fail "a changed package list did not make the root from empty"
+	elif _dates=$(gdates); _n=$(xbps-query -r "$GROOT" -l | wc -l)
+	    _ok=$(printf '%s\n' "$_dates" |
+	    grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$')
+	    [ "$_n" -eq 0 ] || [ "$_ok" -ne "$_n" ] ||
+	    [ -n "$(printf '%s\n' "$_dates" | awk -v t="$_t0" '$0 < t')" ]; then
+		fail "a changed package list left a package of the old day"
+	elif ! gman_ok "$GROOT" "$GMAN"; then
+		fail "the new root's manifest is not its package database's"
+	elif [ -z "$_mk" ] || [ "$(mt "${GMAN}s/$_ms")" != "$_mk" ] ||
+	    [ "$(sha256sum < "${GMAN}s/$_ms" | cut -c1-64)" != "$_ms" ]; then
+		fail "the old root's manifest went with the old root"
+	elif [ -n "$(gcache | LC_ALL=C comm -23 "$WORK/cache.before" -)" ]
+	then
+		fail "a root made again from empty pruned its cache"
+	elif ! gmake glibc5.log || [ "$(cat "$GPKGS")" != "$_list" ]; then
+		fail "the package list as it was did not make the root again"
+	elif ! grep -q '^0 downloaded' "$WORK/glibc5.log"; then
+		grep 'downloaded' "$WORK/glibc5.log" | sed 's/^/    /'
+		fail "the root made again did not take its cache's files"
+	else
+		pass "a changed package list: the root from empty, libdrm again"
+	fi
+	# The root made again from its cache alone, no mirror: a manifest
+	# that names a digest no file of the cache has is refused, naming
+	# the file; the manifest as it is gives the same bytes again.
+	# Neither leaves the root's manifest or stamp moved, and the second
+	# leaves no glibc-root.again.
+	_m1=$(mt "$GMAN") _r1=$(mt "$GDONE")
+	awk 'NR == 1 { $2 = substr($2, 1, 63) (substr($2, 64) == "0" ?
+	    "1" : "0") } { print }' "$GMAN" > "$WORK/bad.manifest"
+	if (cd "$ROOT" && make glibc-root-again \
+	    GLIBC_MANIFEST="$WORK/bad.manifest") > "$WORK/again1.log" 2>&1
+	then
+		fail "a cache file not the manifest's sha256 was taken"
+	elif ! grep -q "is not the manifest's sha256" "$WORK/again1.log"; then
+		tail -3 "$WORK/again1.log" | sed 's/^/    /'
+		fail "a bad digest failed, but not for its digest"
+	elif ! (cd "$ROOT" && make glibc-root-again) > "$WORK/again2.log" \
+	    2>&1 || ! grep -q "glibc-root: made again from its cache" \
+	    "$WORK/again2.log"; then
+		tail -3 "$WORK/again2.log" | sed 's/^/    /'
+		fail "the glibc root was not made again from its cache"
+	elif [ -e "$GROOT.again" ] || [ "$(mt "$GMAN")" != "$_m1" ] ||
+	    [ "$(mt "$GDONE")" != "$_r1" ]; then
+		fail "making the glibc root again moved the root or left a dir"
+	else
+		pass "the glibc root made again from its cache, the same bytes"
+	fi
+	# Each file of the cache is checked with its .sig2 and the host's
+	# Void keys only.  A cache of links to the root's, but the first
+	# package's .sig2 a good signature of a key the host does not
+	# hold, then no .sig2 for it: each is refused, naming the file.
+	_v=$(awk 'NR == 1 { print $1 }' "$GMAN")
+	_fc=
+	_x=$(ls "$GCACHE/$_v".*.xbps 2> /dev/null)
+	mkdir "$WORK/cache" && ln -s "$GCACHE"/* "$WORK/cache/" &&
+	    rm "$WORK/cache/${_x##*/}.sig2" &&
+	    openssl genpkey -algorithm RSA -out "$WORK/foreign.pem" \
+	    2> /dev/null && openssl dgst -sha256 -sign "$WORK/foreign.pem" \
+	    -out "$WORK/cache/${_x##*/}.sig2" "$_x" 2> /dev/null &&
+	    _fc=$WORK/cache
+	if [ -z "$_fc" ] || [ -z "$_x" ]; then
+		fail "no scratch cache with a foreign .sig2"
+	elif (cd "$ROOT" && make glibc-root-again GLIBC_CACHE="$_fc") \
+	    > "$WORK/again3.log" 2>&1; then
+		fail "a .sig2 of a key the host does not hold was taken"
+	elif ! grep -q "sig2 is not a signature of a host's Void key" \
+	    "$WORK/again3.log"; then
+		tail -3 "$WORK/again3.log" | sed 's/^/    /'
+		fail "a foreign .sig2 failed, but not for its signature"
+	elif ! rm "$_fc/${_x##*/}.sig2" || (cd "$ROOT" &&
+	    make glibc-root-again GLIBC_CACHE="$_fc") \
+	    > "$WORK/again4.log" 2>&1; then
+		fail "a cache file with no .sig2 was taken"
+	elif ! grep -q "xbps has no .sig2" "$WORK/again4.log"; then
+		tail -3 "$WORK/again4.log" | sed 's/^/    /'
+		fail "a missing .sig2 failed, but not for its .sig2"
+	else
+		pass "a cache file is checked with the host's Void keys only"
+	fi
+	# A bind a killed chroot left under the root, with MUSLROOT spelled
+	# through a symlink and with a trailing "/": a changed list is
+	# refused, naming the bind, and neither the root nor what is bound
+	# loses a file.  The bound dir is a scratch dir of this suite's.
+	mkdir "$WORK/bound" && echo keep > "$WORK/bound/keep" &&
+	    ln -s "$(realpath "$GROOT/..")" "$WORK/mroot" &&
+	    sudo -n mount --bind "$WORK/bound" "$GROOT/scrotwmos" &&
+	    GBIND=$GROOT/scrotwmos
+	if [ -z "$GBIND" ]; then
+		fail "no scratch bind under the glibc root"
+	else
+		gmake glibc8.log MUSLROOT="$WORK/mroot/" GLIBC_PKGS="$_rev"
+		_rc=$?
+		sudo -n umount "$GBIND" && GBIND=
+		_gv=$(xbps-query -r "$GROOT" -p pkgver glibc 2> /dev/null)
+		if [ "$_rc" -eq 0 ] || [ -n "$GBIND" ] ||
+		    ! grep -q 'scrotwmos is mounted: a stale bind' \
+		    "$WORK/glibc8.log" ||
+		    [ "$(cat "$WORK/bound/keep" 2> /dev/null)" != keep ] ||
+		    [ "$_gv" != "$_pin" ]; then
+			fail "a bind under a symlinked MUSLROOT/ not refused"
+		else
+			pass "a bind under the root refuses its removal"
+		fi
+	fi
+	# A pin no mirror serves: make fails and names the glibc the mirror
+	# serves, the root's stamp is gone, the old root is there with glibc
+	# the pin and no half-made root beside it; then the pin as it was
+	# makes the root again.
+	if gmake glibc6.log GLIBC_PIN=glibc-2.41_999 > /dev/null; then
+		fail "a glibc pin the mirror does not serve made the root"
+	elif ! grep -qF "the mirror serves $_pin, not the pin glibc-2.41_999" \
+	    "$WORK/glibc6.log"; then
+		tail -3 "$WORK/glibc6.log" | sed 's/^/    /'
+		fail "a failed glibc pin did not name what the mirror serves"
+	elif [ -e "$GDONE" ] || [ -e "$GROOT.new" ] ||
+	    [ "$(xbps-query -r "$GROOT" -p pkgver glibc)" != "$_pin" ]; then
+		fail "a failed glibc pin left the root's stamp, or moved glibc"
+	elif ! gmake glibc7.log || [ ! -e "$GDONE" ] ||
+	    ! gman_ok "$GROOT" "$GMAN"; then
+		fail "the pin as it was did not make the glibc root again"
+	else
+		pass "a glibc pin the mirror does not serve fails the root"
+	fi
+	# The musl root's manifest, written as the glibc root's, outside
+	# it, and the musl root made again from its own cache to its bytes.
+	# A MUSLROOT not yet made is not made here: that is the whole
+	# toolchain.
+	if [ ! -e "$MROOT/.root-done" ]; then
+		skip_note "no musl root made at $MROOT" 1
+	elif ! (cd "$ROOT" && make musl-root-again) > "$WORK/musl.log" 2>&1
+	then
+		tail -3 "$WORK/musl.log" | sed 's/^/    /'
+		fail "the musl root was not made again from its cache"
+	elif ! gman_ok "$MROOT" "$MMAN" || [ -e "$MROOT.again" ]; then
+		fail "the musl root's manifest is not its database's, kept"
+	else
+		pass "the musl root's manifest, and the root again from cache"
+	fi
+fi
 tally_done
