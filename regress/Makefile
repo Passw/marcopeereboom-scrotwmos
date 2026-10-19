@@ -1887,14 +1887,16 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_te
 ROOTFS ?= $(HOME)/scrotwmos-root
 # The switch suite alone: the one a stage's e2e run is, on the musl
 # swm-wl and swm-vmm the appliance ships (top-level check-vm-switch
-# builds them).
-MUSLBUILD = $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild
+# builds them), this tree's, in its own directory in the root (the top
+# Makefile's MUSL_TBD).
+MUSL_ROOTDIR = $(abspath $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev))
+MUSLTREE = $(MUSL_ROOTDIR)/muslbuild/tree$(abspath $(CURDIR)/..)
 check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
     $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test \
     $(B)/test_vm_switch
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
-	    $(MUSLBUILD)/bin/swm-wl/dom0/swm-wl $(MUSLBUILD)/vmm/swm-vmm
+	    $(MUSLTREE)/bin/swm-wl/dom0/swm-wl $(MUSLTREE)/vmm/swm-vmm
 
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
@@ -1920,7 +1922,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM GPU tests ==="
-	@sh test_vm_gpu.sh $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx
+	@sh test_vm_gpu.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 	@echo ""
 	@echo "=== Running VM PCI bus tests ==="
 	@sh test_vm_pci.sh $(PCITEST)/vmm/swm-vmm $(PCICENSUS)/vmm/swm-vmm
@@ -2144,12 +2146,12 @@ check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/te
 	@echo "=== Running the dom0 panels (the musl dom0 swm-wl, as a user) ==="
 	@env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
-	    -p $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild/bin/swm-wl/dom0/swm-wl
+	    -p $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 	@echo ""
 	@echo "=== Running the dom0 panels as root (the musl dom0 swm-wl, its monitor) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
-	    -P $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild/bin/swm-wl/dom0/swm-wl
+	    -P $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 	@echo ""
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \

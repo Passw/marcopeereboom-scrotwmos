@@ -37,11 +37,12 @@ T="$(cd "$(dirname "$0")" && pwd)/tally.sh"
 PLAN=6
 . "$T"
 
-REPO=$(cd "$(dirname "$0")/.." && pwd)
+REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 _home=$HOME
 [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 MUSLROOT=${MUSLROOT:-$_home/musl-dev}
-BD=/muslbuild
+# This tree's directory in the root (the top Makefile's MUSL_TBD).
+BD=/muslbuild/tree$REPO
 BIN=$MUSLROOT$BD/regress/test_vmm_brk
 
 echo "=== test_vmm_brk under musl ($MUSLROOT) ==="

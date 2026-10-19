@@ -105,16 +105,22 @@ $(B):
 # Built in the musl root (the top Makefile's agent), against the dom0
 # prefix mk/agent.mk builds: the same wlroots, the same Mesa, the same
 # pins as the dom0's swm-wl (bin/swm-wl/upstream).  The prefix's
-# pkgconfig alone, then the root's for expat and libffi.  The archives
-# are prerequisites, so a rebuilt prefix relinks the agent; so is this
-# file.  The link takes the dom0's rules (bin/swm-wl/Makefile): C++ for
-# Intel's compiler, the thread stack Mesa's threads need, -static-pie,
-# and a link that warns fails.  It keeps its symbols in
-# build/agent/scrotwmd.full, which the top Makefile splits into the
-# stripped agent and its .debug, and its link map beside it, .map: the
-# archive members it took, Mesa's among them.
+# pkgconfig alone, then the root's for expat and libffi.  The prefix is
+# DOM0's, the root's, every tree's (the top Makefile passes DOM0).  Its
+# stamp, written last by each build of it, is a prerequisite of each
+# object and link, so a prefix built or installed again compiles and
+# links the agent again: not the times of its headers and archives,
+# which meson's install keeps from the build, older than an agent made
+# before the install.  So is this file.  The link takes the dom0's rules
+# (bin/swm-wl/Makefile): C++ for Intel's compiler, the thread stack
+# Mesa's threads need, -static-pie, and a link that warns fails.  It
+# keeps its symbols in build/agent/scrotwmd.full, which the top Makefile
+# splits into the stripped agent and its .debug, and its link map beside
+# it, .map: the archive members it took, Mesa's among them.
 
-AGENT_PREFIX ?= $(BUILDDIR)/dom0/prefix
+DOM0 ?= $(BUILDDIR)/dom0
+AGENT_PREFIX = $(DOM0)/prefix
+PREFIX_DONE = $(DOM0)/.prefix-done
 A = $(BUILDDIR)/agent
 
 # The net VM's DHCP engine and PID 1's side of it: built in (net_dhcp.h).
@@ -138,11 +144,10 @@ AGENT_LDLIBS = -lbus -lcompat -Wl,--require-defined=swm_zink \
 	$(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
 VENUS = $(A)/venus.o
-AGENT_ARCHIVES = $(wildcard $(AGENT_PREFIX)/lib/*.a)
 # The Vulkan headers of the Mesa the Venus driver is built from, for
 # guest_vk.c: Mesa installs none (as bin/vmm-gfx/Makefile's MESA_INC).
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
-MESA_INC = $(BUILDDIR)/dom0/src/mesa-$(MESA_VER)/include
+MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_vk.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
@@ -158,11 +163,11 @@ static: $(A)/scrotwmd.full $(A)/test_vdrm
 $(A)/obj/test_vdrm.o: ../../regress/test_vdrm.c | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(AGENT_ARCHIVES)
+$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(PREFIX_DONE)
 	$(CC) -static-pie -Wl,--gc-sections -o $@ $(A)/obj/test_vdrm.o \
 	    -L$(AGENT_PREFIX)/lib -lgallium-$(MESA_VER) -ldrm -lm -lpthread
 
-$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(AGENT_ARCHIVES) \
+$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
 	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
 	    -Wl,--gc-sections -Wl,-Map=$@.map -o $@ $(AGENT_OBJS) $(VENUS) \
@@ -172,11 +177,11 @@ $(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(AGENT_ARCHIVES) \
 
 include ../../mk/part.mk
 
-$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a Makefile ../../mk/part.mk | \
-    $(A)/obj
+$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) Makefile \
+    ../../mk/part.mk | $(A)/obj
 	$(PART)
 
-$(AGENT_OBJS): Makefile
+$(AGENT_OBJS) $(A)/obj/test_vdrm.o: Makefile $(PREFIX_DONE)
 
 $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@

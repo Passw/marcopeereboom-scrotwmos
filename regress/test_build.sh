@@ -11,7 +11,9 @@
 # message said they were on.  The agent had its own: the split that
 # makes the stripped agent and its symbols was keyed on whether the
 # link's bytes changed, so a rebuild that reproduced the same bytes
-# skipped the split and left no agent at all.
+# skipped the split and left no agent at all.  And the agent shipped
+# could be another tree's, built in the same musl root, or one linked
+# before the root's prefix was built again.
 #
 # These cases hold the fixes.  The kernel ones reuse the tree that is
 # already built -- they measure `make kernel` on it, they do not
@@ -32,7 +34,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=35
+PLAN=38
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -48,6 +50,7 @@ SRCDIR="$OUT/src/linux-$_ver"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/swmbuild.XXXXXX")
 GBIND=
+T2=
 # A copy of our own, pointed at with KERNEL_FRAGMENT.  Editing the
 # tree's fragment races another run and outlives a killed one.
 FRAG="$WORK/guest-std.fragment"
@@ -67,6 +70,11 @@ cleanup() {
 	(cd "$ROOT" && make kernel) > "$WORK/settle.log" 2>&1 ||
 	    cat "$WORK/settle.log" >&2
 	[ -z "$GBIND" ] || sudo -n umount "$GBIND"
+	# The second tree's directory in the root (its agent's case), and
+	# the one it is in, if empty.
+	[ -z "$T2" ] || { sudo -n rm -rf --one-file-system \
+	    "$MROOT/muslbuild/tree$WORK"; sudo -n rmdir \
+	    "$MROOT/muslbuild/tree${WORK%/*}" 2> /dev/null || :; }
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -236,7 +244,9 @@ fi
 # The stripped agent must be newer than the link it came from (in the
 # musl root), or the stale guard in check-kernel reads it as older than
 # its sources and skips for good after the rebuild it asked for.
-AFULL=${MUSLROOT:-$HOME/musl-dev}/muslbuild/agent/scrotwmd.full
+MROOT=${MUSLROOT:-$HOME/musl-dev}
+MTREE=$MROOT/muslbuild/tree$(cd "$ROOT" && pwd -P)
+AFULL=$MTREE/agent/scrotwmd.full
 if [ ! -s "$AFULL" ]; then
 	fail "no agent link in the musl root: $AFULL"
 elif [ ! "$AFULL" -nt "$AOUT/scrotwmd" ]; then
@@ -244,6 +254,65 @@ elif [ ! "$AFULL" -nt "$AOUT/scrotwmd" ]; then
 else
 	ls -l --time-style=+%T "$AFULL" "$AOUT/scrotwmd" | sed 's/^/    /'
 	fail "the agent is older than its own link"
+fi
+
+# The prefix built or installed again links the agent again.  Its
+# archives keep the times of their build (meson's install copies them),
+# older than an agent linked before the install, so the link takes the
+# prefix's stamp, the prefix build's last act; touched here as that
+# build would.
+MDONE=$MROOT/muslbuild/dom0/.prefix-done
+if ! sudo -n touch "$MDONE" 2> /dev/null; then
+	fail "the prefix's stamp could not be touched: $MDONE"
+elif ! (cd "$ROOT" && make agent) > "$WORK/prefix.log" 2>&1; then
+	tail -3 "$WORK/prefix.log" | sed 's/^/    /'
+	fail "make agent failed after the prefix's stamp moved"
+elif [ "$AFULL" -nt "$MDONE" ] && [ ! "$AFULL" -nt "$AOUT/scrotwmd" ]; then
+	pass "a prefix built again links the agent again, and it is taken"
+else
+	ls -l --time-style=+%T.%N "$MDONE" "$AFULL" "$AOUT/scrotwmd" |
+	    sed 's/^/    /'
+	fail "the prefix's stamp moved and the agent was not linked again"
+fi
+
+# Two trees in one root: each builds in a directory of its own there,
+# and neither links, takes or removes the other's.  A second tree, a
+# copy of this one whose agent carries a mark, builds its agent: this
+# tree's link is the same file after, and its agent has no mark.
+T2=$WORK/tree2
+MARK=swm-second-tree-$$
+_t2full=$MROOT/muslbuild/tree$T2/agent/scrotwmd.full
+_sum=$(sha256sum < "$AFULL" 2> /dev/null)
+_was=$(stat -c %Y.%y "$AFULL" 2> /dev/null)
+mkdir -p "$T2" && (cd "$ROOT" && tar cf - --exclude=./build \
+    --exclude=./.git .) | (cd "$T2" && tar xf -) &&
+    printf '__asm__(".section .comment\\n.string \\"%s\\"\\n.previous");\n' \
+    "$MARK" >> "$T2/bin/scrotwmd/main.c"
+T2_OK=$?
+if [ "$T2_OK" -ne 0 ]; then
+	fail "the second tree could not be made"
+elif ! (cd "$T2" && make agent) > "$WORK/tree2.log" 2>&1; then
+	tail -3 "$WORK/tree2.log" | sed 's/^/    /'
+	fail "the second tree's make agent failed"
+elif ! grep -qaF "$MARK" "$_t2full"; then
+	fail "the second tree's agent is not in its own directory: $_t2full"
+elif [ "$(sha256sum < "$AFULL")" = "$_sum" ] &&
+    [ "$(stat -c %Y.%y "$AFULL")" = "$_was" ]; then
+	pass "a second tree's agent leaves this tree's link as it was"
+else
+	fail "a second tree's agent build changed this tree's link"
+fi
+if [ "$T2_OK" -ne 0 ]; then
+	fail "no second tree: its agent cannot be told apart"
+elif ! (cd "$ROOT" && make agent) > "$WORK/tree1.log" 2>&1; then
+	tail -3 "$WORK/tree1.log" | sed 's/^/    /'
+	fail "make agent failed after the second tree's"
+elif ! grep -qaF "$MARK" "$AOUT/scrotwmd" &&
+    ! grep -qaF "$MARK" "$AFULL" &&
+    grep -qaF "$MARK" "$T2/build/agent/scrotwmd"; then
+	pass "this tree's agent is its own, not the second tree's"
+else
+	fail "this tree took the second tree's agent"
 fi
 
 # ── The Mesa for a guest (doc/design-vm-guest-gpu.md) ────────────────
@@ -352,7 +421,7 @@ fi
 # libvdrm given no device file, in the static build: no device, and no
 # vtest socket touched (regress/test_vdrm.c, built beside the agent).
 # Its /tmp is its own, where vtest's socket is.
-TVDRM=${MUSLROOT:-$HOME/musl-dev}/muslbuild/agent/test_vdrm
+TVDRM=$MTREE/agent/test_vdrm
 if [ ! -x "$TVDRM" ]; then
 	fail "no test_vdrm beside the agent: $TVDRM"
 elif ! command -v unshare > /dev/null 2>&1 ||
@@ -427,7 +496,6 @@ fi
 # again from its own cache.  The first case asks glibc's repository to
 # be a mirror's current, not MIRROR: the root keeps what it was made
 # from.
-MROOT=${MUSLROOT:-$HOME/musl-dev}
 GROOT=$MROOT/glibc-root
 GPKGS=$GROOT/.root-pkgs
 GDONE=$GROOT/.root-done

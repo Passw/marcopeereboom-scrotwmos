@@ -509,11 +509,11 @@ check-hostboot: libkeys
 
 # --- the musl dom0 ----------------------------------------------------------
 #
-# The dom0 is musl.  Its build root is a Void musl chroot in MUSLROOT (give
-# each worker its own: two builds in one root swap binaries under each
-# other), with the toolchain, and in it the static wlroots/libinput prefix
-# mk/agent.mk builds (bin/swm-wl/upstream's pins).  In the
-# root, against that prefix, the static swm-wl and swm-vmm; then the
+# The dom0 is musl.  Its build root is a Void musl chroot in MUSLROOT, with
+# the toolchain, and in it the static wlroots/libinput prefix mk/agent.mk
+# builds (bin/swm-wl/upstream's pins), one per root, every tree's.  In
+# the root, against that prefix, each tree's own static swm-wl, swm-vmm,
+# vmm-gfx and guest agent, in a directory of the tree's own; then the
 # scrotwmos package, which carries them, their data and the signed guest
 # kernels.  The root is root's: xbps-install -r, chroot and the bind mounts
 # run under sudo -n.  MIRROR is where Void's packages come from; the host's
@@ -533,15 +533,24 @@ MUSL_ARCH = x86_64-musl
 MUSL_REPOS = -R $(MIRROR)/musl -R $(MIRROR)/musl/nonfree
 MUSL_BD = /muslbuild
 MUSLBUILD = $(MUSLROOT)$(MUSL_BD)
+# The prefix, the pins', in the root's MUSL_BD/dom0; each tree's objects
+# and binaries in a directory named by the tree's path, MUSL_TBD, so two
+# trees that build in one root, one after the other or at once, never
+# link or take each other's (a stick, #274's kernel and
+# main's swm-wl; a stamp naming the tree that built last kept only the
+# trees that took turns).  A tree moved or removed leaves its directory:
+# remove it by hand, as root.
+MUSL_TBD = $(MUSL_BD)/tree$(CURDIR)
+MUSLTREE = $(MUSLROOT)$(MUSL_TBD)
+MUSL_DOM0 = BUILDDIR=$(MUSL_TBD) DOM0=$(MUSL_BD)/dom0
 # Each step's stamp is its last act: a step that fails part way leaves
 # none, and is made again.
 MUSL_ROOT_DONE = $(MUSLROOT)/.root-done
 MUSL_PKGS_STAMP = $(MUSLROOT)/.root-pkgs
 MUSL_PREFIX_DONE = $(MUSLBUILD)/dom0/.prefix-done
-MUSL_WL = $(MUSLBUILD)/bin/swm-wl/dom0/swm-wl
-MUSL_VMM = $(MUSLBUILD)/vmm/swm-vmm
-MUSL_GFX = $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx
-MUSL_TREE = $(MUSLBUILD)/.tree
+MUSL_WL = $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
+MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
+MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 
 # $(2), run as root in the build root $(1) (the musl root, or the glibc
 # root below), this tree at /scrotwmos and the kernel's /dev, /proc and
@@ -884,17 +893,21 @@ MESA_LINKS = sh scripts/mesa-links.sh \
 # of anv (mesa-links.sh).  Its size printed.  Then split, out of the
 # root, into the stripped agent and its symbols, each replaced only when
 # its bytes change: an unchanged agent is an unchanged initramfs; the
-# stripped agent held to its bound.
-MUSL_AGENT_FULL = $(MUSLBUILD)/agent/scrotwmd.full
+# stripped agent held to its bound.  It is this tree's (MUSL_TBD), from
+# this tree's sources, and linked again after each prefix build: the
+# link, inside, takes the prefix's stamp, not its archives' times, which
+# meson's install keeps from the build, older than an agent linked
+# before the install (bin/scrotwmd/Makefile).
+MUSL_AGENT_FULL = $(MUSLTREE)/agent/scrotwmd.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
 	regress/test_vdrm.c \
 	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
 	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
 	\( -name '*.[ch]' -o -name Makefile \))
 AGENT_BUILD = for l in libcompat libbus; do \
-		make -C lib/$$l BUILDDIR=$(MUSL_BD); \
+		make -C lib/$$l BUILDDIR=$(MUSL_TBD); \
 	done; \
-	make -C bin/scrotwmd static BUILDDIR=$(MUSL_BD)
+	make -C bin/scrotwmd static $(MUSL_DOM0)
 # What runs before main in the guest's PID 1, as dom0's: Mesa's and
 # libstdc++'s constructors, 158 with Mesa 26.2.3, zink and the Venus
 # driver adding none.  Its own bound: a new constructor in the agent is
@@ -934,8 +947,7 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	    "$(AGENT_INIT_MAX) (AGENT_INIT_MAX): read what is new" >&2; \
 	    exit 1; }; } && \
 	$(MESA_LINKS) scrotwmd $(MUSL_AGENT_FULL)
-$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) $(MUSL_TREE) \
-    scripts/mesa-links.sh
+$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) scripts/mesa-links.sh
 	$(call musl_chroot,$(AGENT_BUILD))
 	@( $(AGENT_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
@@ -965,9 +977,9 @@ $(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
 # DOM0_DHCP: 1 (the default) builds the dom0 DHCP client in
 # (lib/libsession/net_dhcp.c), 0 stubs it; its stamp rebuilds them when it
 # changes.  Each sub-make keeps its own objects and redoes only what
-# changed (their -MMD, the flags' stamp, swm-wl relinked on the prefix's
-# archives).  DOM0_TEST: 1 for a TEST release (RELEASE_KEY=test) builds
-# swm-wl's crash key in (SWM_TEST_CRASH), the crash proof's; a real
+# changed (their -MMD, the flags' stamp, swm-wl and vmm-gfx relinked on
+# the prefix's stamp).  DOM0_TEST: 1 for a TEST release (RELEASE_KEY=test)
+# builds swm-wl's crash key in (SWM_TEST_CRASH), the crash proof's; a real
 # release's swm-wl has none.  The chroot has no wayland-scanner on PATH;
 # the prefix's is named.
 DOM0_DHCP ?= 1
@@ -983,14 +995,14 @@ DOM0_VER := $(shell scripts/version.sh)
 DOM0_DATE := $(shell scripts/version.sh -d)
 DOM0_VER_STAMP = $(BUILDDIR)/dom0-version
 DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
-		make -C lib/$$l BUILDDIR=$(MUSL_BD) DOM0_DHCP=$(DOM0_DHCP) \
+		make -C lib/$$l BUILDDIR=$(MUSL_TBD) DOM0_DHCP=$(DOM0_DHCP) \
 		    HOST_ROOTFS=0; \
 	done; \
-	make -C bin/swm-wl static BUILDDIR=$(MUSL_BD) \
+	make -C bin/swm-wl static $(MUSL_DOM0) \
 	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner \
 	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE) \
 	    TEST_CRASH=$(DOM0_TEST); \
-	make -C vmm BUILDDIR=$(MUSL_BD)
+	make -C vmm BUILDDIR=$(MUSL_TBD)
 
 # A dom0 binary is the initramfs-as-OS TCB: fully static (no interpreter,
 # no DT_NEEDED: there is no loader and no .so on the dom0), and W^X (no
@@ -1092,7 +1104,7 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # allocator, which maps, is not in it at all.  Built as root in the
 # chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
-    $(DOM0_VER_STAMP) $(MUSL_TREE) scripts/mesa-links.sh
+    $(DOM0_VER_STAMP) scripts/mesa-links.sh
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
@@ -1123,7 +1135,7 @@ GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
 # The census build (bin/vmm-gfx/seccomp_gfx.c): make musl-dom0
 # VMM_GFX_CENSUS=1.  A stamp named for the flag makes a flip relink.
 GFX_CENSUS = $(BUILDDIR)/.gfx-census.$(if $(VMM_GFX_CENSUS),on,off)
-GFX_BUILD = make -C bin/vmm-gfx static test BUILDDIR=$(MUSL_BD) \
+GFX_BUILD = make -C bin/vmm-gfx static test $(MUSL_DOM0) \
 	$(if $(VMM_GFX_CENSUS),VMM_GFX_CENSUS=1)
 $(GFX_CENSUS):
 	@mkdir -p $(BUILDDIR)
@@ -1153,7 +1165,7 @@ GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
 	    "$(GFX_INIT_MAX) (GFX_INIT_MAX): read what is new" >&2; \
 	    exit 1; }; } && \
 	$(MESA_LINKS) vmm-gfx $(MUSL_GFX)
-$(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile $(MUSL_TREE) \
+$(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
     $(GFX_CENSUS) scripts/mesa-links.sh
 	$(call musl_chroot,$(GFX_BUILD))
 	@( $(GFX_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
@@ -1169,7 +1181,7 @@ musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
 # its capset, list and the patch's refusals, one empty batch run.  A box
 # with no Intel GPU on i915 says so and skips.  As the user.
 check-gfx: $(MUSL_GFX)
-	unset LD_PRELOAD; $(MUSLBUILD)/bin/vmm-gfx/test_vgfx_hw $(MUSL_GFX)
+	unset LD_PRELOAD; $(MUSLTREE)/bin/vmm-gfx/test_vgfx_hw $(MUSL_GFX)
 
 # fuzz_vgfx_race (regress/fuzz_vgfx_race.c): vmm-gfx's server on this
 # box's GPU while the guest writes every blob it maps, under libFuzzer,
@@ -1180,28 +1192,15 @@ check-gfx: $(MUSL_GFX)
 # table's row allows (regress/gfx_fuzz.sh), and says so and stops
 # elsewhere.  It hangs the GPU at times (the design's Risk 1): a test
 # box's, never in check-all.
-MUSL_GFX_FUZZ = $(MUSLBUILD)/bin/vmm-gfx/fuzz_vgfx_race
+MUSL_GFX_FUZZ = $(MUSLTREE)/bin/vmm-gfx/fuzz_vgfx_race
 GFX_FUZZ_BUILD = make -f mk/agent.mk BUILDDIR=$(MUSL_BD) fuzz-virgl && \
-	make -C bin/vmm-gfx fuzz BUILDDIR=$(MUSL_BD)
+	make -C bin/vmm-gfx fuzz $(MUSL_DOM0)
 $(MUSL_GFX_FUZZ): $(MUSL_GFX) regress/fuzz_vgfx_race.c regress/gfx_hw.c \
     regress/gfx_hw.h mk/agent.mk
 	$(call musl_chroot,$(GFX_FUZZ_BUILD))
 check-gfx-fuzz: $(MUSL_GFX_FUZZ)
 	unset LD_PRELOAD; sh regress/gfx_fuzz.sh $(MUSLROOT) \
-	    $(MUSLBUILD)/bin/vmm-gfx $(BUILDDIR)/gfx-fuzz
-
-# One MUSLBUILD per box, and every checkout builds into it: another tree's
-# objects and binaries are newer than this tree's sources, and make took
-# them as current (a stick: one tree's kernel, another's swm-wl).
-# The stamp names the tree they are from; another tree's are removed and
-# built again from this one.  The prefix is the pins', not a tree's.
-$(MUSL_TREE): musl-tree | $(MUSL_PREFIX_DONE)
-	@printf '%s\n' '$(CURDIR)' | cmp -s - $@ 2>/dev/null || { \
-	    sudo -n rm -rf $(MUSLBUILD)/lib $(MUSLBUILD)/bin $(MUSLBUILD)/vmm \
-	    $(MUSLBUILD)/agent/obj $(MUSLBUILD)/agent/scrotwmd.full \
-	    $(MUSLBUILD)/agent/scrotwmd.full.link && \
-	    printf '%s\n' '$(CURDIR)' | sudo -n tee $@ >/dev/null; }
-musl-tree:
+	    $(MUSLTREE)/bin/vmm-gfx $(BUILDDIR)/gfx-fuzz
 
 # The scrotwmos package, in the local repo $(PKGREPO) (make kernel-host
 # extracts it as the dom0's root): no dependencies.  It carries the static
@@ -1670,4 +1669,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 musl-tree dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

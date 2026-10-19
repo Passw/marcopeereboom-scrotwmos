@@ -28,12 +28,19 @@ NM ?=		nm
 BUILDDIR ?=	../../build
 override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/vmm-gfx
-DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
+# The prefix is DOM0's, the root's, every tree's (the top Makefile
+# passes DOM0).  Its stamp, written last by each build of it, is a
+# prerequisite of each object and part: not the times of the prefix's
+# headers and archives, which meson's install keeps from the build,
+# older than a vmm-gfx made before the install.
+DOM0 ?=		$(BUILDDIR)/dom0
+DOM0_PREFIX =	$(DOM0)/prefix
+PREFIX_DONE =	$(DOM0)/.prefix-done
 L =		$(DOM0_PREFIX)/lib
 # The Vulkan headers of the Mesa that anv is built from: the probe (gfx.c)
 # calls anv through them.  Mesa installs none.
 MESA_VER :=	$(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
-MESA_INC =	$(BUILDDIR)/dom0/src/mesa-$(MESA_VER)/include
+MESA_INC =	$(DOM0)/src/mesa-$(MESA_VER)/include
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 
@@ -131,7 +138,7 @@ $(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 # shared memory.  Linked dynamic, as the sanitizers need, against the
 # root's own libc: the top Makefile's check-gfx-fuzz runs it with the
 # root's loader (regress/gfx_fuzz.sh).
-FUZZ_V =	$(BUILDDIR)/dom0/fuzz
+FUZZ_V =	$(DOM0)/fuzz
 FB =		$(B)/fuzz
 FUZZ_CC =	clang
 FUZZ_SAN =	-fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -190,6 +197,7 @@ $(CENSUS_STAMP): | $(B)
 	rm -f $(B)/.census.on $(B)/.census.off
 	touch $@
 $(B)/seccomp_gfx.o: $(CENSUS_STAMP)
+$(OBJS) $(TEST_OBJS) $(FUZZ_OBJS): $(PREFIX_DONE)
 
 -include $(wildcard $(B)/*.d)
 
@@ -197,10 +205,12 @@ $(B)/seccomp_gfx.o: $(CENSUS_STAMP)
 # (mk/part.mk).
 include ../../mk/part.mk
 
-$(B)/virglrenderer.o: $(L)/libvirglrenderer.a Makefile ../../mk/part.mk | $(B)
+$(B)/virglrenderer.o: $(L)/libvirglrenderer.a $(PREFIX_DONE) Makefile \
+    ../../mk/part.mk | $(B)
 	$(PART)
 
-$(B)/anv.o: $(L)/libvulkan_intel.a Makefile ../../mk/part.mk | $(B)
+$(B)/anv.o: $(L)/libvulkan_intel.a $(PREFIX_DONE) Makefile \
+    ../../mk/part.mk | $(B)
 	$(PART)
 
 # The parts kept apart.  A strong name defined twice in what the link

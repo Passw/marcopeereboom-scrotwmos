@@ -90,7 +90,14 @@ clean:
 # libinput/wlroots link libudev.a and the -static-pie link below leaves NO
 # interpreter and NO DT_NEEDED -- one binary, the initramfs-as-OS TCB --
 # and is loaded at a random address, as Mesa makes it nine times larger.
-DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
+# The prefix is DOM0's, the root's, every tree's (the top Makefile
+# passes DOM0).  Its stamp, written last by each build of it, is a
+# prerequisite of each object and of the link: not the times of the
+# prefix's headers and archives, which meson's install keeps from the
+# build, older than a swm-wl made before the install.
+DOM0 ?=		$(BUILDDIR)/dom0
+DOM0_PREFIX =	$(DOM0)/prefix
+PREFIX_DONE =	$(DOM0)/.prefix-done
 D =		$(BUILDDIR)/bin/swm-wl/dom0
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
@@ -130,7 +137,7 @@ $(D):
 	mkdir -p $@
 
 # Reuse the dynamic build's generated protocol headers (-I$(B)).
-$(DOM0_OBJS): $(PROTO_HDR)
+$(DOM0_OBJS): $(PROTO_HDR) $(PREFIX_DONE)
 # The stamp above, here: D is set only now.
 $(D)/main.o $(D)/wl_panel.o: $(BUILD_STAMP)
 
@@ -139,11 +146,11 @@ $(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION | $(D)
 
 -include $(wildcard $(D)/*.d)
 
-# Relinked when the prefix's archives change (a new pin), not only ours.
+# Relinked when the prefix is built again (a new pin), not only ours.
 $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a \
-    $(wildcard $(DOM0_PREFIX)/lib/*.a) | $(D)
+    $(PREFIX_DONE) | $(D)
 	$(CC) $(LDFLAGS) -static-pie -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS) \
 	    2> $@.link || { cat $@.link >&2; exit 1; }
 	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
