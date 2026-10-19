@@ -56,7 +56,8 @@
  * dispatched from the copy, to its last, and the context not ended, so
  * the copy holds the whole stream when it is past the base; and once
  * the submit is done, no copy larger than the base is kept.  Anything
- * else is a bug, and BUG says what before abort().
+ * else is a bug, and BUG says what before abort(), on a copy of stderr
+ * that -close_fd_mask=2, which quiets vkr's lines, leaves open.
  */
 
 #include "vkr_context.h"
@@ -64,12 +65,14 @@
 #include "vkr_transport.h"
 #include "venus-protocol/vn_protocol_renderer_dispatches.h"
 
+#include <err.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define F_PAST		0x01
 #define F_GROW		0x02
@@ -89,7 +92,7 @@
 
 /* A bug: what broke, said, then abort. */
 #define BUG(s) do {							\
-	(void)fprintf(stderr, "fuzz_vkr_cs: %s\n", (s));		\
+	(void)dprintf(errfd, "fuzz_vkr_cs: %s\n", (s));			\
 	abort();							\
 } while (0)
 
@@ -104,6 +107,7 @@ static struct hash_entry	 found;
 static char			 obj_tag, res_tag;
 static uint64_t			 stub_calls;
 static int			 refused;	/* vkr refused a stream */
+static int			 errfd = STDERR_FILENO;	/* stderr, kept */
 
 /* The writer's script and its state. */
 static const uint8_t	*script;
@@ -335,11 +339,17 @@ fill(uint8_t *p, size_t size)
 	}
 }
 
+/*
+ * libFuzzer's -close_fd_mask=2 puts /dev/null over stderr once this
+ * returns, to quiet vkr's lines; BUG's go to a copy made first.
+ */
 int
 LLVMFuzzerInitialize(int *argc, char ***argv)
 {
 	(void)argc;
 	(void)argv;
+	if ((errfd = dup(STDERR_FILENO)) == -1)
+		err(1, "dup");
 	ctx.object_table = (struct hash_table *)&obj_tag;
 	ctx.resource_table = (struct hash_table *)&res_tag;
 	list_inithead(&ctx.rings);

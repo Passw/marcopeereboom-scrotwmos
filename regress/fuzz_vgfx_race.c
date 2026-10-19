@@ -62,7 +62,8 @@
  * guest says, what 9368c896 fixed (mmap and munmap are wrapped at the
  * link, bin/vmm-gfx/Makefile); a mapping the table cannot take is a
  * bug too, so the check never stops unseen.  Anything else is a bug,
- * and BUG says what before abort().
+ * and BUG says what before abort(), on a copy of stderr made before
+ * libFuzzer's -close_fd_mask=2, given, would put /dev/null over it.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -78,6 +79,7 @@
 
 #include <linux/magic.h>
 
+#include <err.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -111,7 +113,7 @@
 
 /* A bug: what broke, said, then abort. */
 #define BUG(s) do {							\
-	(void)fprintf(stderr, "fuzz_vgfx_race: %s\n", (s));		\
+	(void)dprintf(errfd, "fuzz_vgfx_race: %s\n", (s));		\
 	abort();							\
 } while (0)
 
@@ -159,6 +161,7 @@ static int		 nmaps;
 static const uint8_t	*script;
 static size_t		 script_len;
 static atomic_int	 writing;
+static int		 errfd = STDERR_FILENO;	/* stderr, kept */
 
 /* Every memfd mapping of the process, by the wrapped mmap. */
 static pthread_mutex_t	 tmtx = PTHREAD_MUTEX_INITIALIZER;
@@ -358,6 +361,10 @@ drain(int fd, uint64_t mapsize)
 	}
 }
 
+/*
+ * libFuzzer's -close_fd_mask=2 puts /dev/null over stderr once this
+ * returns; BUG's go to a copy made first.
+ */
 int
 LLVMFuzzerInitialize(int *argc, char ***argv)
 {
@@ -368,6 +375,8 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 
 	(void)argc;
 	(void)argv;
+	if ((errfd = dup(STDERR_FILENO)) == -1)
+		err(1, "dup");
 	unsetenv("LD_PRELOAD");
 	if (gfx_hw_find(node, sizeof(node), &id) != 0) {
 		printf("SKIP: fuzz_vgfx_race: no Intel display GPU on i915\n");

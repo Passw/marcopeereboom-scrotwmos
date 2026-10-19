@@ -44,7 +44,8 @@
  * a FENCE_SIGNALED names a fence sent on its timeline, and every FENCE
  * taken is signaled at once (the fake signals as it makes).  A message
  * the server refuses ends the input, as it ends vmm-gfx.  Anything else
- * is a bug, and BUG says what before abort().
+ * is a bug, and BUG says what before abort(), on a copy of stderr
+ * that -close_fd_mask=2, which quiets the server's lines, leaves open.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -56,6 +57,7 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -78,7 +80,7 @@
 
 /* A bug: what broke, said, then abort. */
 #define BUG(s) do {							\
-	(void)fprintf(stderr, "fuzz_vgfx_wire: %s\n", (s));		\
+	(void)dprintf(errfd, "fuzz_vgfx_wire: %s\n", (s));		\
 	abort();							\
 } while (0)
 
@@ -89,10 +91,12 @@ struct tl {
 	uint64_t	signaled;	/* the highest FENCE_SIGNALED */
 };
 
+int	LLVMFuzzerInitialize(int *, char ***);
 int	LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 
 static struct tl	tls[VGW_CTX_MAX + 1][VGW_RINGS];
 static int		memfd = -1;
+static int		errfd = STDERR_FILENO;	/* stderr, kept open */
 
 int
 gfx_seccomp_install(uint32_t capset)
@@ -207,6 +211,20 @@ drain(int fd, uint64_t seq, int *replies, int *maps, uint64_t *mapsize)
 		if (got >= 0)
 			(void)close(got);
 	}
+}
+
+/*
+ * libFuzzer's -close_fd_mask=2 puts /dev/null over stderr once this
+ * returns, to quiet the server's lines; BUG's go to a copy made first.
+ */
+int
+LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+	(void)argc;
+	(void)argv;
+	if ((errfd = dup(STDERR_FILENO)) == -1)
+		err(1, "dup");
+	return (0);
 }
 
 int

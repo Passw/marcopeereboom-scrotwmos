@@ -48,7 +48,8 @@
  * which nothing more is answered on it, and a device FENCE on the wire is
  * still signaled.  Every descriptor sent is closed: the input ends with
  * as many open as it began.  Anything else is a bug, and BUG says what
- * before abort().
+ * before abort(), on a copy of stderr that -close_fd_mask=2, which
+ * quiets the server's lines, leaves open.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -62,6 +63,7 @@
 #include <sys/uio.h>
 
 #include <dirent.h>
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -83,16 +85,18 @@
 
 /* A bug: what broke, said, then abort. */
 #define BUG(s) do {							\
-	(void)fprintf(stderr, "fuzz_vgfx_frame: %s\n", (s));		\
+	(void)dprintf(errfd, "fuzz_vgfx_frame: %s\n", (s));		\
 	abort();							\
 } while (0)
 
+int	LLVMFuzzerInitialize(int *, char ***);
 int	LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 
 /* What each id is: 0 never live or gone, 1 live, 2 live SHAREABLE. */
 static uint8_t	state[IDS + 1];
 static int	memfd = -1, sealed = -1;
 static uint64_t	wseq;
+static int	errfd = STDERR_FILENO;	/* stderr, kept open */
 
 int
 gfx_seccomp_install(uint32_t capset)
@@ -228,6 +232,20 @@ expected(uint8_t flags, uint32_t id)
 	if (!(flags & F_DMABUF))
 		return (VGF_KIND);
 	return ((flags & F_FAULT_ERR) ? VGF_FAILED : VGF_OK);
+}
+
+/*
+ * libFuzzer's -close_fd_mask=2 puts /dev/null over stderr once this
+ * returns, to quiet the server's lines; BUG's go to a copy made first.
+ */
+int
+LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+	(void)argc;
+	(void)argv;
+	if ((errfd = dup(STDERR_FILENO)) == -1)
+		err(1, "dup");
+	return (0);
 }
 
 int
