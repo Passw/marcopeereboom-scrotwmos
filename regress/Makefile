@@ -80,7 +80,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_gfxvm_agent $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -499,6 +499,9 @@ $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsess
 $(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
+$(B)/test_gfxvm_agent: test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c
+
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
@@ -864,6 +867,14 @@ $(B)/fuzz_vgfx_trunk: fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
 		-o $@ fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
 		../lib/libsession/net_switch.c
 
+# The gfx VM's reader of its trunk (doc/design-gfx-vm.md): the
+# trunk as read, in chunks.
+$(B)/fuzz_gfxvm_agent: fuzz_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c \
+    ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
+		-o $@ fuzz_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c
+
 # GPU hang blame's parser and join (doc/design-gpu-blame.md): records
 # split at NUL bytes, each parsed and joined; its corpus the fixture
 # records of mon_hang/.
@@ -938,12 +949,12 @@ $(B)/test_vgfx_i915: test_vgfx_i915.c $(B)/i915_ccmd.o | $(B)
 		test_vgfx_i915.c $(B)/i915_ccmd.o
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
 		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus \
 		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus \
-		$(B)/fuzz_vgfx_trunk.corpus
+		$(B)/fuzz_vgfx_trunk.corpus $(B)/fuzz_gfxvm_agent.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -967,6 +978,9 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_vgfx_trunk -max_total_time=60 -max_len=70000 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_trunk.corpus \
 		fuzz_vgfx_trunk.corpus
+	$(B)/fuzz_gfxvm_agent -max_total_time=60 -max_len=65536 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_gfxvm_agent.corpus \
+		fuzz_gfxvm_agent.corpus
 
 # Each harness run under -close_fd_mask=2 writes BUG's reason to a copy
 # of stderr made before the mask.  SWM_FUZZ_BUG makes the harness BUG on
@@ -974,13 +988,14 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 # reason must be in its log.
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk
+    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk \
+    $(B)/fuzz_gfxvm_agent
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
 		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs \
 		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang \
-		$(B)/fuzz_check/vgfx_trunk
+		$(B)/fuzz_check/vgfx_trunk $(B)/fuzz_check/gfxvm_agent
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -1006,6 +1021,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_vgfx_trunk -seed=1 -runs=200000 -max_len=70000 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_check/vgfx_trunk \
 		fuzz_vgfx_trunk.corpus
+	$(B)/fuzz_gfxvm_agent -seed=1 -runs=500000 -max_len=65536 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_check/gfxvm_agent \
+		fuzz_gfxvm_agent.corpus
 	@mkdir -p $(B)/fuzz_check/bug
 	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vkr_cs fuzz_pci; do \
 		if SWM_FUZZ_BUG="forced by fuzz-check" $(B)/$$f -runs=1 \
@@ -1428,6 +1446,7 @@ SUITES = test_tally \
 	test_vballoon \
 	test_vnet \
 	test_vgfx_trunk \
+	test_gfxvm_agent \
 	test_vfs_fuse \
 	test_virtio_fs \
 	test_acpi \
@@ -1934,6 +1953,12 @@ $(OK)/test_vgfx_trunk: $(B)/test_vgfx_trunk | $(OK)
 	@echo ""
 	@touch $@
 
+$(OK)/test_gfxvm_agent: $(B)/test_gfxvm_agent | $(OK)
+	@echo "=== Running test_gfxvm_agent ==="
+	@$(B)/test_gfxvm_agent
+	@echo ""
+	@touch $@
+
 $(OK)/test_vfs_fuse: $(B)/test_vfs_fuse | $(OK)
 	@echo "=== Running test_vfs_fuse ==="
 	@$(B)/test_vfs_fuse
@@ -2038,13 +2063,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 $(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk | $(OK)
+    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent | $(OK)
 	@echo "=== Fuzzing (fixed seed): bus, GPU, vmm-gfx, vkr, PCI, hangs ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
@@ -2233,6 +2258,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running the gfx VM's trunk tests ==="
 	@sh test_vm_trunk.sh
+	@echo ""
+	@echo "=== Running the gfx VM's image tests ==="
+	@sh test_vm_gfxvm.sh
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \

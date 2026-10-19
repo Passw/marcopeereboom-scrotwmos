@@ -47,7 +47,11 @@ struct guest_wire {
 void	guest_init(void) __attribute__((__noreturn__));
 void	guest_compositor(struct guest_wire *gw);
 
-/* A line on the console — PID 1's, the guest's serial and the suites' witness. */
+/*
+ * A line on the console — PID 1's, the guest's serial and the suites'
+ * witness.  NULL says nothing, and untags a child of PID 1's that
+ * inherited its tag.
+ */
 void	guest_say(const char *s);
 
 #endif /* _GUEST_H_ */

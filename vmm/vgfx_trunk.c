@@ -463,26 +463,6 @@ up_out(struct vgt_trunk *t, const struct iovec *dst, int dstcnt)
 	return ((ssize_t)(sizeof(r.h) + len));
 }
 
-/* The types a client's VMM sends. */
-static int
-client_type(uint32_t type)
-{
-	switch (type) {
-	case VGW_HELLO:
-	case VGW_CTX_CREATE:
-	case VGW_CTX_DESTROY:
-	case VGW_CTX_RES:
-	case VGW_BLOB_CREATE:
-	case VGW_RES_UNREF:
-	case VGW_SUBMIT:
-	case VGW_FENCE:
-	case VGW_MAP:
-		return (1);
-	default:
-		return (0);
-	}
-}
-
 /*
  * One message of a port poll marked, as a record into dst.  Its length;
  * 0 when the port gave none for the trunk (nothing to read, no tokens,
@@ -531,7 +511,7 @@ up_port(struct vgt_trunk *t, struct vgt_port *p, struct pollfd *pfd,
 	/* vgw_check reads the header and a size, all inside head. */
 	type = (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ? 0 :
 	    vgw_check(head, (size_t)n);
-	if (!client_type(type)) {
+	if (!vgt_client_type(type)) {
 		port_close(t, p);
 		return (0);
 	}

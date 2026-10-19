@@ -58,7 +58,9 @@
  * console gets a third port, the trunk, that carries the ports' messages
  * (virtio_console.c, vgfx_trunk.c, vgpu_trunk.h).  It takes no -G, -R
  * or -E, no -T, -L, -n, -N, -s, -g or -S, no -V, -C or -A, and no -b
- * at all: the gfx VM holds nothing it has no use for.  A bus
+ * (decision 18), and no -u: the gfx VM holds nothing it has no use for.
+ * Its flavor, standalone, is "gfxvm" (kernel/gfxvm.fragment), and the
+ * guest is told its role, swm_gfx=trunk (decision 25).  A bus
  * (-f) only one that takes no descriptor, no framebuffer on it, and no
  * socket for stdio, as the net VM's; its timer slack is 1 ns, so its
  * vcpus' sleeps, vkr's ring waits inside the gfx VM, end on time.
@@ -503,7 +505,7 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const char *peers, const struct guest_user *user, const char *ipcfg,
-    int trunk, uint32_t dns, const uint32_t *ntp, int nntp, int hvc)
+    int trunk, int gfx, uint32_t dns, const uint32_t *ntp, int nntp, int hvc)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
@@ -636,12 +638,17 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * kvm-clock: ptp_kvm's cross-timestamp, dom0's clock beside
 	 * its own, is had on no other, and an invariant TSC makes the
 	 * guest pick tsc.
+	 *
+	 * The gfx VM is told its role the same way, and only -W tells it
+	 * (doc/design-gfx-vm.md, decision 25); none of the words above but
+	 * the console's goes beside it.
 	 */
 	n = snprintf(buf, len,
-	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s",
+	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s",
 	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock " NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
-	    "", dnsarg, ntparg);
+	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "", dnsarg,
+	    ntparg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -964,6 +971,9 @@ main(int argc, char **argv)
 	if (wct >= 0 && disk >= 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -b: the gfx VM's image is signed and fixed");
+	if (wct >= 0 && user != NULL)
+		errx(VMM_EXIT_FAILURE,
+		    "-W takes no -u: the gfx VM runs no user's programs");
 	if (ctl >= 0 || wct >= 0)
 		stdio_no_socket(ctl >= 0 ? "T" : "W");
 	if ((ctl >= 0 || wct >= 0 || scrub) && bus >= 0)
@@ -976,7 +986,8 @@ main(int argc, char **argv)
 	if (wct >= 0 && prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
 		err(VMM_EXIT_FAILURE, "PR_SET_TIMERSLACK");
 	if (flavor == NULL)
-		flavor = ctl >= 0 ? "netvm" : scrub ? "scrub" : "guest-std";
+		flavor = ctl >= 0 ? "netvm" : scrub ? "scrub" :
+		    wct >= 0 ? "gfxvm" : "guest-std";
 	as_is = kernel >= 0;
 
 	/* Every descriptor option, before anything is opened. */
@@ -1138,7 +1149,7 @@ main(int argc, char **argv)
 	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath, gfx, efd) != 0))
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
-	    user, netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp,
+	    user, netip, ctl >= 0, wct >= 0, ntohl(dns.s_addr), ntp, nntp,
 	    !as_is || signed_blob);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);

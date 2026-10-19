@@ -177,6 +177,26 @@ vgt_check(const uint8_t *buf, size_t n)
 	}
 }
 
+/* The types a client's VMM sends: what a port, and so the agent, carries. */
+static inline int
+vgt_client_type(uint32_t type)
+{
+	switch (type) {
+	case VGW_HELLO:
+	case VGW_CTX_CREATE:
+	case VGW_CTX_DESTROY:
+	case VGW_CTX_RES:
+	case VGW_BLOB_CREATE:
+	case VGW_RES_UNREF:
+	case VGW_SUBMIT:
+	case VGW_FENCE:
+	case VGW_MAP:
+		return (1);
+	default:
+		return (0);
+	}
+}
+
 /*
  * The bad-content records before the trunk ends, in a gfx VM's life
  * (doc/design-gfx-vm.md, "The trunk").

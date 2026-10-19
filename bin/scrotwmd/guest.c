@@ -54,6 +54,7 @@
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
 #include "lib/libbus/bus_conn.h"
+#include "lib/libsession/gfxvm_agent.h"
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
@@ -244,6 +245,10 @@ guest_say(const char *s)
 	 */
 	if (tagged < 0)
 		tagged = getpid() == 1;
+	if (s == NULL) {
+		tagged = 0;	/* a child of PID 1's that says its own */
+		return;
+	}
 	if (tagged) {
 		iov[n].iov_base = guest_tag;
 		iov[n].iov_len = guest_tag_len;
@@ -2225,6 +2230,119 @@ guest_net_trunk(const char *cmdline)
 	guest_halt(RB_POWER_OFF);
 }
 
+/* The gfx VM's trunk, console port 2, and how long it may take to come. */
+#define GFX_TRUNK_PORT		"/dev/vport0p2"
+#define GFX_TRUNK_WAIT_MS	10000
+#define GFX_TRUNK_READ		4096	/* a page: what one read gives */
+#define GFX_VIRGLHACK		"/sys/module/virtio_gpu/parameters/virglhack"
+
+/*
+ * The gfx VM's agent, the child PID 1 forks (guest_gfx_trunk): the trunk
+ * open, then the cage (net_agent_cage: no capability, a filter of read,
+ * write, writev, ppoll and exit), then the trunk read record by record
+ * (gfxvm_agent.c) and each answer written whole.  Any end is its exit,
+ * and PID 1 powers off on it.
+ */
+static void __attribute__((__noreturn__))
+guest_gfx_agent(int fd)
+{
+	static struct gfxvm_agent	a;
+	static uint8_t			in[GFX_TRUNK_READ];
+	static uint8_t			out[GFXVM_AGENT_ROOM(GFX_TRUNK_READ)];
+	size_t				nout, off;
+	ssize_t				n;
+
+	guest_say(NULL);	/* its lines its own, not PID 1's */
+	gfxvm_agent_init(&a, guest_say);
+	if (net_agent_cage() != 0) {
+		say_err("gfx: the agent's cage", errno);
+		_exit(1);
+	}
+	guest_say("gfx: the agent reads the trunk\n");
+	for (;;) {
+		n = read(fd, in, sizeof(in));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			_exit(1);
+		if (gfxvm_agent_feed(&a, in, (size_t)n, out, sizeof(out),
+		    &nout) != 0) {
+			guest_say("gfx: a record its VMM never writes\n");
+			_exit(1);
+		}
+		for (off = 0; off < nout; off += (size_t)n) {
+			n = write(fd, out + off, nout - off);
+			if (n < 0 && errno == EINTR) {
+				n = 0;
+				continue;
+			}
+			if (n <= 0)
+				_exit(1);
+		}
+	}
+}
+
+/*
+ * The gfx VM's role (swm_gfx=trunk, which only -W writes;
+ * the VMM's flag): its kernel held to what
+ * the gfx VM is given -- no modules, and virtio-gpu's virglhack read
+ * back from sysfs as 1, its counter that never reuses a resource id --
+ * then its trunk, console port 2,
+ * which must come, then the agent, forked and caged, which holds the
+ * trunk.  No user, no share, no compositor, no bus of its own.  PID 1
+ * powers off when the agent ends, or when anything before it fails.
+ */
+static void __attribute__((__noreturn__))
+guest_gfx_trunk(const char *cmdline)
+{
+	struct timespec	ts = { 0, 10 * 1000 * 1000 };
+	char		line[64], hack[3];
+	pid_t		pid;
+	int		fd = -1, i, st;
+
+	if (access("/proc/modules", F_OK) == 0) {
+		guest_say("gfx: a kernel with modules\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	if (mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL, 0555) != 0 || (fd = open(GFX_VIRGLHACK,
+	    O_RDONLY | O_CLOEXEC)) < 0 || read(fd, hack, sizeof(hack)) != 2 ||
+	    memcmp(hack, "1\n", 2) != 0) {
+		guest_say("gfx: virtio-gpu's virglhack not read back as 1\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	(void)close(fd);
+	fd = -1;
+	for (i = 0; i < GFX_TRUNK_WAIT_MS / 10 && fd < 0; i++) {
+		if ((fd = open(GFX_TRUNK_PORT, O_RDWR | O_CLOEXEC)) < 0)
+			(void)nanosleep(&ts, NULL);
+	}
+	if (fd < 0) {
+		say_err("gfx: no trunk, " GFX_TRUNK_PORT, errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if ((pid = fork()) < 0) {
+		say_err("gfx: fork", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if (pid == 0)
+		guest_gfx_agent(fd);
+	(void)close(fd);
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR) {
+			st = -1;
+			break;
+		}
+	if (st != -1 && WIFSIGNALED(st))
+		(void)snprintf(line, sizeof(line), "gfx: the agent ended: "
+		    "signal %d\n", WTERMSIG(st));
+	else
+		(void)snprintf(line, sizeof(line), "gfx: the agent ended: "
+		    "status %d\n", st != -1 ? WEXITSTATUS(st) : -1);
+	guest_say(line);
+	guest_halt(RB_POWER_OFF);
+}
+
 void
 guest_init(void)
 {
@@ -2232,7 +2350,7 @@ guest_init(void)
 	struct guest_user	u;
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
-	int			oldroot, switched, logp[2], fd, mesa, dri;
+	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -2264,7 +2382,13 @@ guest_init(void)
 	memset(&u, 0, sizeof(u));
 	user_parse(cmdline, &u, 1);
 
-	oldroot = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	/*
+	 * The gfx VM has no disk and no Mesa of its own to keep: its
+	 * root is its initramfs, and it does not wait for a disk to come.
+	 */
+	gfx = gfx_role_cmdline(cmdline);
+	oldroot = gfx == GFX_ROLE_NONE ?
+	    open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
 	/*
 	 * The guest's Mesa for the root's programs, when the VMM gave it
 	 * and the device is native context's: held across the switch, as
@@ -2278,7 +2402,7 @@ guest_init(void)
 		if (dri >= 0)
 			(void)close(dri);
 	}
-	switched = root_switch();
+	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
 	if (switched > 0 && oldroot >= 0)
@@ -2288,6 +2412,16 @@ guest_init(void)
 
 	if (runtime_mounts() != 0)
 		guest_halt(RB_POWER_OFF);
+	switch (gfx) {
+	case GFX_ROLE_NONE:
+		break;
+	case GFX_ROLE_TRUNK:
+		guest_gfx_trunk(cmdline);
+		/* NOTREACHED */
+	default:
+		guest_say("gfx: a bad swm_gfx, or beside another's word\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	switch (net_role_cmdline(cmdline)) {
 	case NET_ROLE_NONE:
 		/*

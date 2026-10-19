@@ -1,0 +1,68 @@
+# The gfx VM (doc/design-gfx-vm.md, decision 24): guest-std
+# (guest-std.fragment, merged first) with the controllers its agent's
+# jails need, and less what the gfx VM never uses.  A symbol stated here
+# wins over guest-std's (kconfig-check.sh checks this line, not
+# guest-std's).  Its initramfs is guest-std's, the agent as /init, which
+# the gfx VM's VMM tells its role (swm_gfx=trunk, -W only).  It runs one
+# vmm-gfx a client, each in a jail and a cgroup PID 1 makes at the
+# agent's request (decisions 26 and 31), and talks to no one but
+# its VMM: the bus and the trunk, two console ports.
+
+# Each vmm-gfx's memory.max and cpu.max: the memory controller and the
+# CFS bandwidth limit, both off in guest-std.  pids.max, the namespaces
+# a jail is made of and the filter vmm-gfx installs itself are on in
+# guest-std's base; stated, so a change of the base cannot drop them.
+# Their cost on each allocation and each schedule is measured once
+# against guest-std's (M0 to M3).
+CONFIG_MEMCG=y
+CONFIG_CFS_BANDWIDTH=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_SECCOMP_FILTER=y
+CONFIG_PID_NS=y
+CONFIG_IPC_NS=y
+CONFIG_UTS_NS=y
+CONFIG_NET_NS=y
+CONFIG_CGROUPS=y
+
+# Freed client buffers pass through this kernel: zeroed at their free,
+# as the host's are, and at their allocation (guest-std's).
+CONFIG_INIT_ON_FREE_DEFAULT_ON=y
+
+# PID 1 makes the jails as root, with no user namespace (guest-std has
+# them for a browser's sandbox; the gfx VM runs no browser).
+# CONFIG_USER_NS is not set
+
+# No network: the VMM (-W) gives it the trunk and the bus, two console
+# ports, and no network device.  AF_UNIX socket pairs, between the agent
+# and each vmm-gfx, need NET and UNIX, so those stay; no IP stack, so
+# no parser of a packet nobody sends, and no packet socket.  The guest's
+# IP autoconfig goes with them.
+CONFIG_NET=y
+CONFIG_UNIX=y
+CONFIG_VIRTIO_CONSOLE=y
+# CONFIG_INET is not set
+# CONFIG_VIRTIO_NET is not set
+# CONFIG_IP_PNP is not set
+# CONFIG_PACKET is not set
+
+# No disk and no share: it reads no file but its initramfs and sysfs.
+# CONFIG_VIRTIO_BLK is not set
+# CONFIG_FUSE_FS is not set
+# CONFIG_VIRTIO_FS is not set
+# CONFIG_XFS_FS is not set
+
+# A slot's native-context device is virtio-gpu, rendered to and
+# never shown: no KMS, no modeset parser in a VM with no screen.
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+# CONFIG_DRM_VIRTIO_GPU_KMS is not set
+
+# No /dev/mem: nothing here maps physical memory; the two checks under
+# it go with it.
+# CONFIG_DEVMEM is not set
+# CONFIG_STRICT_DEVMEM is not set
+# CONFIG_IO_STRICT_DEVMEM is not set
+
+# No modules, as guest-std: the kernel is the signed blob, whole.
+# CONFIG_MODULES is not set

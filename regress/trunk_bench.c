@@ -22,6 +22,7 @@
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 bench
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 clients \
  *	    cmd1 cmd2
+ *	trunk_bench -v vmm -k blob -K sha256 boot runs
  *
  * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
  * each port a pair whose gfx VM end takes no descriptor and whose client
@@ -53,6 +54,11 @@
  * on ports 3 and 4: a client that sends what vmm-gfx sends has its port
  * closed and no other; a client that hangs up closes its own alone.
  * Each check is said PASS or FAIL.
+ *
+ * boot starts the blob as it is, the gfx VM's image, runs times:
+ * boot to ready is the VMM's start to its first client's END, a port
+ * closed, held to decision 8's 5 s at p99; the first start also ends a
+ * second slot's client and a deleted slot's next one.
  */
 
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
@@ -89,6 +95,10 @@
 #define BAR_RECORDS	100000ULL	/* a second */
 #define BAR_FAIR	10		/* % off an equal share */
 #define CLIENT_FD	9
+#define BOOT_RUNS	50		/* boot's starts, at most */
+#define BOOT_WAIT_MS	30000		/* a start to ready, at most */
+#define BAR_BOOT_MS	5000		/* decision 8 */
+#define ALIVE_MS	200		/* a powered-off VM's VMM exits within it */
 
 static int		ctl = -1;		/* the monitor's end of -W */
 static int		port[GFXVM_SLOTS + 1];	/* client ends, by slot */
@@ -120,30 +130,64 @@ static void
 start(const char *vpath, const char *blob, const char *ksum,
     const char *cpio, const char *isum)
 {
-	int	sv[2], b, c;
+	int	sv[2], b, c = -1;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	if ((b = open(blob, O_RDONLY | O_CLOEXEC)) == -1)
 		err(1, "%s", blob);
-	if ((c = open(cpio, O_RDONLY | O_CLOEXEC)) == -1)
+	if (cpio != NULL && (c = open(cpio, O_RDONLY | O_CLOEXEC)) == -1)
 		err(1, "%s", cpio);
 	fflush(stdout);
 	if ((vmm = fork()) == -1)
 		err(1, "fork");
 	if (vmm == 0) {
 		if (dup2(sv[1], 3) == -1 || dup2(b, 4) == -1 ||
-		    dup2(c, 5) == -1)
+		    (c != -1 && dup2(c, 5) == -1))
 			_exit(126);
-		execl(vpath, "swm-vmm", "-W", "3", "-k", "4", "-B", "-K", ksum,
-		    "-i", "5", "-I", isum, "-c", "2", "-t", "600",
-		    (char *)NULL);
+		if (c == -1)
+			execl(vpath, "swm-vmm", "-W", "3", "-k", "4", "-B",
+			    "-K", ksum, "-c", "2", "-t", "600", (char *)NULL);
+		else
+			execl(vpath, "swm-vmm", "-W", "3", "-k", "4", "-B",
+			    "-K", ksum, "-i", "5", "-I", isum, "-c", "2", "-t",
+			    "600", (char *)NULL);
 		_exit(127);
 	}
 	(void)close(sv[1]);
 	(void)close(b);
-	(void)close(c);
+	if (c != -1)
+		(void)close(c);
 	ctl = sv[0];
+}
+
+/*
+ * Whether the gfx VM's VMM still runs: a port closed by an END, not by
+ * a VM that ended.  Its status kept for stop when it did not.
+ */
+static int	vmm_st, vmm_reaped;
+
+static int
+alive(void)
+{
+	(void)poll(NULL, 0, ALIVE_MS);	/* a VM that ended has, by now */
+	if (vmm_reaped)
+		return (0);
+	if (waitpid(vmm, &vmm_st, WNOHANG) == vmm)
+		vmm_reaped = 1;
+	return (!vmm_reaped);
+}
+
+/* The gfx VM's VMM gone: -W closed, its exit reaped and said. */
+static int
+stop(void)
+{
+	(void)close(ctl);
+	if (!vmm_reaped && waitpid(vmm, &vmm_st, 0) != vmm)
+		err(1, "waitpid");
+	vmm_reaped = 0;
+	return (WIFEXITED(vmm_st) ? WEXITSTATUS(vmm_st) :
+	    128 + WTERMSIG(vmm_st));
 }
 
 /* A port in slot: the pair, the send buffer, ADD; the client's end. */
@@ -569,6 +613,78 @@ clients(char **cmd)
 	    "closed; slot 1, deleted, takes a new client, which is answered");
 }
 
+/* A client's first message: a HELLO of the Venus capset. */
+static int
+hello(int fd)
+{
+	struct vgw_hello	h;
+
+	memset(&h, 0, sizeof(h));
+	h.hdr.type = VGW_HELLO;
+	h.hdr.len = sizeof(h);
+	h.hdr.seq = 1;
+	h.version = VGW_VERSION;
+	h.capset = 4;
+	return (send(fd, &h, sizeof(h), 0) == sizeof(h) ? 0 : -1);
+}
+
+/*
+ * The gfx VM's image booted runs times (doc/design-gfx-vm.md):
+ * from the VMM's start to the END of slot 1's first client, its port
+ * closed, is boot to ready (decision 8's 5 s); on the first boot, slot
+ * 2's client too, and slot 1's next tag after a DEL.
+ */
+static void
+boot(const char *vpath, const char *blob, const char *ksum, int runs)
+{
+	uint64_t	t[BOOT_RUNS], t0;
+	char		line[192];
+	int		r, c, c2, ok = 1, more = 1, st;
+
+	for (r = 0; r < runs; r++) {
+		t0 = now_ns();
+		start(vpath, blob, ksum, NULL, NULL);
+		c = add(1);
+		if (hello(c) != 0 || !hung(c, BOOT_WAIT_MS)) {
+			ok = 0;
+			t[r] = UINT64_MAX;
+		} else {
+			t[r] = now_ns() - t0;
+			ok = ok && alive();
+		}
+		(void)close(c);
+		if (r == 0) {
+			c = add(2);
+			more = hello(c) == 0 && hung(c, 5000) &&
+			    alive();
+			(void)close(c);
+			del(1);
+			c2 = add(1);
+			more = more && hello(c2) == 0 && hung(c2, 5000) &&
+			    alive();
+			(void)close(c2);
+			del(2);
+		}
+		del(1);
+		st = stop();
+		printf("trunk_bench: boot run %d: ready in %llu ms, swm-vmm "
+		    "exit %d\n", r + 1, t[r] == UINT64_MAX ? 0ULL :
+		    (unsigned long long)(t[r] / 1000000), st);
+		if (st != 0)
+			ok = 0;
+	}
+	verdict(ok, "boot: each client's first record ended by the gfx "
+	    "VM's END, its port closed; each VMM ends clean");
+	verdict(more, "boot: a second slot, and a deleted slot's next tag, "
+	    "the same");
+	qsort(t, (size_t)runs, sizeof(t[0]), cmp_u64);
+	(void)snprintf(line, sizeof(line), "boot: ready p50 %llu ms p99 "
+	    "%llu ms over %d starts, bar %d", (unsigned long long)
+	    (t[runs / 2] / 1000000), (unsigned long long)
+	    (t[runs * 99 / 100] / 1000000), runs, BAR_BOOT_MS);
+	verdict(ok && t[runs * 99 / 100] <= BAR_BOOT_MS * 1000000ULL, line);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -600,12 +716,21 @@ main(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
+	if (vpath != NULL && blob != NULL && ksum != NULL && cpio == NULL &&
+	    argc == 2 && strcmp(argv[0], "boot") == 0) {
+		ch = atoi(argv[1]);
+		if (ch < 1 || ch > BOOT_RUNS)
+			errx(2, "boot: 1 to %d runs", BOOT_RUNS);
+		boot(vpath, blob, ksum, ch);
+		return (failed);
+	}
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||
 	    isum == NULL || argc < 1 ||
 	    (strcmp(argv[0], "bench") != 0 &&
 	    (strcmp(argv[0], "clients") != 0 || argc != 3)))
 		errx(2, "usage: trunk_bench -v vmm -k blob -K sha -i cpio "
-		    "-I sha bench | clients cmd1 cmd2");
+		    "-I sha bench | clients cmd1 cmd2 | -v vmm -k blob -K sha "
+		    "boot runs");
 	start(vpath, blob, ksum, cpio, isum);
 	for (i = 1; i <= GFXVM_SLOTS; i++)
 		port[i] = add((uint32_t)i);

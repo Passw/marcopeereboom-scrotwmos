@@ -284,6 +284,28 @@ main(void)
 	    net_role_cmdline("swm_net=trunk swm_net=trunk") == -1,
 	    "an unknown, tailed, empty or repeated role is refused (-1)");
 
+	/* The gfx VM's role: only -W writes it, alone of the roles. */
+	check(gfx_role_cmdline("console=hvc0 panic=-1 swm_gfx=trunk") ==
+	    GFX_ROLE_TRUNK &&
+	    gfx_role_cmdline("swm_gfx=trunk\n") == GFX_ROLE_TRUNK,
+	    "swm_gfx=trunk is the gfx VM");
+	check(gfx_role_cmdline("console=hvc0 swm_net=trunk") ==
+	    GFX_ROLE_NONE && gfx_role_cmdline("noswm_gfx=trunk") ==
+	    GFX_ROLE_NONE && gfx_role_cmdline(NULL) == GFX_ROLE_NONE,
+	    "no swm_gfx token is no gfx role");
+	check(gfx_role_cmdline("swm_gfx=trunkX") == -1 &&
+	    gfx_role_cmdline("swm_gfx=") == -1 &&
+	    gfx_role_cmdline("swm_gfx=trunk swm_gfx=trunk") == -1,
+	    "an unknown, tailed, empty or repeated gfx role is refused");
+	check(gfx_role_cmdline("swm_gfx=trunk swm_net=trunk") == -1 &&
+	    gfx_role_cmdline("swm_dns=9.9.9.9 swm_gfx=trunk") == -1 &&
+	    gfx_role_cmdline("swm_gfx=trunk swm_ntp=1.1.1.1") == -1 &&
+	    gfx_role_cmdline("swm_gfx=trunk swm_share=600") == -1 &&
+	    gfx_role_cmdline("swm_gfx=trunk swm_user=a:500000:500000") ==
+	    -1 && gfx_role_cmdline("swm_fb=8192K@0x100000000 swm_gfx=trunk")
+	    == -1,
+	    "the gfx role beside another machine's word is refused");
+
 	/* The clients' resolver the operator named: absent, one, bad. */
 	{
 		uint32_t	a = 0;

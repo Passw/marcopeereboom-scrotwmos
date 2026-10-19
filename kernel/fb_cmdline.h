@@ -80,6 +80,20 @@ int	share_cmdline_present(const char *line);
 int	net_role_cmdline(const char *line);
 
 /*
+ * The gfx VM's role, from swm_gfx=<role>, which only the gfx VM's VMM
+ * (-W) writes (doc/design-gfx-vm.md, decision 25): GFX_ROLE_NONE when
+ * absent, GFX_ROLE_TRUNK for "trunk", -1 for anything else -- a role
+ * unknown or with a tail, a second token, or beside a word only another
+ * machine is given (swm_net, swm_dns, swm_ntp, swm_share, swm_user,
+ * swm_fb): the guest powers off.
+ */
+#define GFX_ROLE_KEY		"swm_gfx="
+#define GFX_ROLE_TRUNK_WORD	"trunk"
+#define GFX_ROLE_NONE	0
+#define GFX_ROLE_TRUNK	1
+int	gfx_role_cmdline(const char *line);
+
+/*
  * The clients' resolver the operator named (net_dns, 3c), from
  * swm_dns=<a.b.c.d>, which only the trunk's VMM writes: 0 when absent; 1
  * with *a, host order, for one well-formed address; -1 for anything else

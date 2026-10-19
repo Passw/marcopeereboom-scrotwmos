@@ -147,6 +147,9 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #   scrub       guest-std's config and kernel/scrub.fragment (no network,
 #               DRM, disk or share); the static swm-scrub alone as /init,
 #               the GPU scrub VM's (x86_64 only)
+#   gfxvm       guest-std's config and kernel/gfxvm.fragment (memcg and
+#               bandwidth, no IP, disk or share); guest-std's initramfs,
+#               the agent as /init, the gfx VM's (x86_64 only)
 #   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
 #               and the keymap SWM_KEYMAP_LAYOUT names (default us)
 #   installer   the host's config and kernel/installer.fragment; the live
@@ -173,19 +176,19 @@ SWM_KEYMAP_LAYOUT ?= us
 
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
 kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
-	scrub,$(1)),guest-std,$(1)))
+	scrub gfxvm,$(1)),guest-std,$(1)))
 kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
 kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # Its initramfs source and the uid kbuild maps it from: a cpio list for a
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
-kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
+kisrc = $(if $(filter guest-std gfxvm,$(1)),$(KOUT)/initramfs.list,$(if \
 	$(filter netvm scrub,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
 	$(KOUT)/installer.devnodes)))
-kiuid = $(if $(filter guest-std netvm scrub,$(1)),0,$(shell id -u))
-kigid = $(if $(filter guest-std netvm scrub,$(1)),0,$(shell id -g))
+kiuid = $(if $(filter guest-std netvm scrub gfxvm,$(1)),0,$(shell id -u))
+kigid = $(if $(filter guest-std netvm scrub gfxvm,$(1)),0,$(shell id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
 
@@ -369,6 +372,7 @@ kernel-image:
 $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
 $(KOBJ)/scrub/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-scrub.list
+$(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
 # The blob, only when its bytes change, so what carries it (the package)
@@ -420,13 +424,13 @@ endef
 # held to GUEST_STD_MAX first: its kernel and the agent, every VM's (the
 # scrub VM's, with no agent, far under it).
 # 22930432 bytes for guest-std with its Mesa in the agent, and a
-# tenth more; the net VM's, the same agent, is under it too.  A growth
-# past it is read before the number moves.
+# tenth more; the net VM's and the gfx VM's, the same agent, are under
+# it too.  A growth past it is read before the number moves.
 GUEST_STD_MAX = 25223475
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
-	@case $* in guest-std|netvm|scrub) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm|scrub|gfxvm) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; esac
@@ -443,11 +447,12 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
 # Every VM's kernel: guest-std, the net VM's (the trunk, -T), and on x86_64
-# the GPU scrub VM's, whose program is x86_64's.
-KSCRUB = $(if $(filter x86_64,$(KHOSTARCH)),scrub)
-kernel: agent swm-ntp $(if $(KSCRUB),swm-scrub)
+# the GPU scrub VM's, whose program is x86_64's, and the gfx
+# VM's (-W; doc/design-gfx-vm.md, decision 23).
+KX86 = $(if $(filter x86_64,$(KHOSTARCH)),scrub gfxvm)
+kernel: agent swm-ntp $(if $(KX86),swm-scrub)
 	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
-	    $(foreach f,$(KSCRUB),$(call KDONE,$(f)))
+	    $(foreach f,$(KX86),$(call KDONE,$(f)))
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.

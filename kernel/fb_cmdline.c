@@ -260,6 +260,34 @@ net_role_cmdline(const char *line)
 }
 
 /*
+ * The gfx VM's role: the token "swm_gfx=trunk", whole, once, which only
+ * its VMM writes (-W), and none of the words it never writes beside it.
+ * Absent is GFX_ROLE_NONE, every other machine; anything else is -1.
+ */
+int
+gfx_role_cmdline(const char *line)
+{
+	static const char *const	 other[] = {
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, "swm_share=",
+		"swm_user=", "swm_fb="
+	};
+	const size_t			 n = sizeof(GFX_ROLE_TRUNK_WORD) - 1;
+	const char			*p;
+	size_t				 i;
+
+	if (line == NULL || (p = cmdline_token(line, GFX_ROLE_KEY)) == NULL)
+		return (GFX_ROLE_NONE);
+	if (strncmp(p, GFX_ROLE_TRUNK_WORD, n) != 0 ||
+	    (p[n] != '\0' && p[n] != ' ' && p[n] != '\n') ||
+	    cmdline_token(p, GFX_ROLE_KEY) != NULL)
+		return (-1);
+	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+		if (cmdline_token(line, other[i]) != NULL)
+			return (-1);
+	return (GFX_ROLE_TRUNK);
+}
+
+/*
  * Whether a dropped process's supplementary group set is exactly what
  * the guest is allowed to keep.  `field` is the text after "Groups:" in
  * /proc/<pid>/status -- a space/tab separated list, the trailing space
