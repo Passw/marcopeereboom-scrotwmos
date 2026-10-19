@@ -304,8 +304,12 @@ WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
 # IOMMU line as "VT-d, 1 unit" -- its last three cells lit (to x 208 at
 # 1280x800, 8-pixel cells from x 8) and dark past them -- and the two non-bridge
 # functions of the ICH9 device (00:1f.2, 00:1f.3), one group, marked
-# shared (x 624..672, rows y 352..384: the ME and PSP block above them
-# moved them two rows down).
+# shared (x 624..672).  The panel's body line i is at y 64 + 16 * i (its
+# iommu line, 2, at 96..112).  Its rows are not fixed: the GPU part, of
+# as many lines as the panel says it drew ("panel 9: gpu part N lines",
+# in the console's log), starts at its line F9_DEV0
+# (bin/swm-wl/wl_panel.c), then the devices' header, then the seven
+# devices, 00:1f.2 and 00:1f.3 the last two.
 # dark: ppm_region's share under its band (exit 1), not an error (2).
 dark() {
 	"$PPM" "$@" 0.01 100 >/dev/null 2>&1
@@ -315,8 +319,18 @@ f9_ok() {
 	"$PPM" "$1" $(($2 - 24)) 96 "$2" 112 1 100 >/dev/null 2>&1 &&
 	    dark "$1" "$3" 96 1270 112
 }
-f9_ok "$WORK/f9.ppm" 208 212 &&
-    "$PPM" "$WORK/f9.ppm" 624 352 672 384 1 100 >/dev/null 2>&1 \
+F9_DEV0=$(sed -n 's/^#define F9_DEV0[[:space:]]*\([0-9]*\).*/\1/p' \
+    "$ROOT/bin/swm-wl/wl_panel.c")
+# The y of the device row d (1..7) on a boot whose log is $1, or nothing.
+f9_dev_y() {
+	_n=$(grep -a 'panel 9: gpu part [0-9]* lines' "$1" | tail -1 |
+	    sed 's/.*panel 9: gpu part \([0-9]*\) lines.*/\1/')
+	[ -n "$_n" ] && [ -n "$F9_DEV0" ] &&
+	    echo $((64 + 16 * (F9_DEV0 + _n + $2)))
+}
+_y=$(f9_dev_y "$LOG" 6)
+f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
+    "$PPM" "$WORK/f9.ppm" 624 "$_y" 672 $((_y + 32)) 1 100 >/dev/null 2>&1 \
 	&& pass "F9 under VT-d: the IOMMU and its unit, a shared group marked" \
 	|| fail "F9 under VT-d: not the IOMMU line or no shared mark (f9.ppm)"
 
@@ -358,9 +372,11 @@ grep -aqF "dom0: renderer pixman (no GLES2 on the display GPU)" "$VLOG" &&
 	     fail "simpledrm: no pixman pair or no first frame"; }
 
 # F9 with no IOMMU: "none: every device can reach all memory", lit to x
-# 424 and dark past it, and nothing marked shared.
-f9_ok "$WORK/vf9.ppm" 424 432 &&
-    dark "$WORK/vf9.ppm" 616 240 1270 400 \
+# 424 and dark past it, and none of the seven devices' rows marked
+# shared (their rows read from the log, as above).
+_y=$(f9_dev_y "$VLOG" 1)
+f9_ok "$WORK/vf9.ppm" 424 432 && [ -n "$_y" ] &&
+    dark "$WORK/vf9.ppm" 616 "$_y" 1270 $((_y + 7 * 16)) \
 	&& pass "F9 with no IOMMU: says every device can reach all memory" \
 	|| fail "F9 with no IOMMU: not its line, or a mark (vf9.ppm)"
 
