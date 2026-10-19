@@ -49,7 +49,10 @@ ifneq ($(NET_TIME_EPOCH),)
 CFLAGS += -DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL
 endif
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libsession
 
 SRCS = alert.c session.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_trunk.c net_agent.c mon_async.c mon_sync.c mon_gfx.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c swap_part.c sysfs.c net_dhcp.c net_dns.c net_ntp.c net_time.c

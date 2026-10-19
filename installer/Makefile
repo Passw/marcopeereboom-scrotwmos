@@ -45,7 +45,10 @@ ifdef RELEASE_PK_NOTREL
 KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
 endif
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/installer
 PROG = $(B)/swmtool
 # The product's directory: $(B), or wherever PROG names (regress builds

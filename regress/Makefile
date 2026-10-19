@@ -34,7 +34,10 @@ LDFLAGS += -Wl,--gc-sections
 # prove it.
 unexport SWM_STARTED SWM_RESTART LD_PRELOAD
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/regress
 RO = $(B)/obj
 

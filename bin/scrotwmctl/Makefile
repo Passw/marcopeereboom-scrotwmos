@@ -24,7 +24,10 @@ CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I../..
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/scrotwmctl
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat

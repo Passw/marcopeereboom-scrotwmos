@@ -24,7 +24,10 @@ VEND_CFLAGS = -w -ffunction-sections -fdata-sections -g \
 VEND_CFLAGS += -include ../libsignify/compat.h
 VEND_CFLAGS += -MMD -MP
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libkeys
 LIB = $(B)/libkeys.a
 

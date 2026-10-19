@@ -25,7 +25,10 @@ CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I../..
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libcompat
 
 SRCS = strl.c timingsafe.c closefrom.c mount_api.c fparseln.c

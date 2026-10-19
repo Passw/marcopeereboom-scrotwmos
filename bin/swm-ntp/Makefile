@@ -17,7 +17,10 @@
 
 CC ?= cc
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/swm-ntp
 
 # Ours: the project's warnings.  ntpd.h is read by ours too, so the shim

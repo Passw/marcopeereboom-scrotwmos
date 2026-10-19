@@ -26,7 +26,10 @@ CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I../.. -I$(B)
 CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl)
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/scrotwmd
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat

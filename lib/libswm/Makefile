@@ -38,7 +38,10 @@ CFLAGS += -I../..
 # under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
 CFLAGS += -D_GNU_SOURCE
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libswm
 
 SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c

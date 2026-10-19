@@ -25,7 +25,10 @@ CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 CFLAGS +=	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?=	../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/swm-wl
 CFLAGS +=	-I$(B)
 LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections

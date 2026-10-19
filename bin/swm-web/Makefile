@@ -11,7 +11,10 @@ CFLAGS +=	-D_GNU_SOURCE
 # The release: release/VERSION, the one place it is set.
 CFLAGS +=	-DSWM_VERSION=\"$(shell cat ../../release/VERSION)\"
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?=	../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/swm-web
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS +=	-lswm -lcompat -lwebsockets -lutil

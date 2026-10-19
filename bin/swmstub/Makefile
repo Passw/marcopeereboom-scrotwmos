@@ -117,7 +117,10 @@ LDFLAGS += -nostdlib -s
 # so a to-be-signed/measured artifact is bit-for-bit stable across builds.
 LDFLAGS += --no-insert-timestamp
 
+# Absolute, as the top Makefile passes it: a dependency file (-MMD)
+# names its target as make names it, run from here or from the top.
 BUILDDIR ?= ../../build
+override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/swmstub
 PROG = $(B)/swmstub.efi
 # The install media's loader: the stub's console, key and ESP reads.
