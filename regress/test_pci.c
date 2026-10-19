@@ -49,8 +49,9 @@
  * entry's address or data, a mask, a Function Mask set, MSI-X disabled
  * and an unmask of an unchanged entry send nothing; the allowlist, each
  * entry off it not routed and its old route taken out; the vectors a VM
- * bounded; the budget's line; a table KVM refuses halts the VM
- * as the VMM's failure; KVM without irqfds refused; the filter's route
+ * bounded; the budget's line, and no debt on the bus's own function,
+ * whose count starts again each second; a table KVM refuses halts the
+ * VM as the VMM's failure; KVM without irqfds refused; the filter's route
  * rule only with MSI-X.  A function's own capabilities linked before
  * MSI-X's, read-only, the mirror following MSI-X's where it moved, and
  * the lists pci_add refuses; Bus Master Enable's hook told each change
@@ -1414,6 +1415,18 @@ test_msix_bounds(void)
 	    said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
 	    "past 100 interrupt changes a second") != NULL,
 	    "budget: the 101st commit in a second said, once; still sent");
+	for (i = 102; i < 300; i++) {
+		vmask(0, 1);
+		entry(0, GOOD_LO(0), 0, GOOD_DATA(1 + (i & 1)));
+		vmask(0, 0);
+	}
+	next_second();
+	next_second();
+	vmask(0, 1);
+	entry(0, GOOD_LO(0), 0, GOOD_DATA(3));
+	vmask(0, 0);
+	CHECK(kvm.commits == n + 301, "budget: 300 commits in a second, then "
+	    "one two seconds later: each sent");
 	kvm.refuse = 1;
 	vmask(0, 1);
 	entry(0, GOOD_LO(0), 0, GOOD_DATA(5));
@@ -1424,8 +1437,9 @@ test_msix_bounds(void)
 	said_begin();
 	pci_stop();
 	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "vectors: 0 "
-	    "refused, 0 fires lost, 3 changes past the budget") != NULL,
-	    "budget: counted, said at the end");
+	    "refused, 0 fires lost, 200 changes past the budget") != NULL,
+	    "budget: counted, said at the end; an own function carries no "
+	    "debt, so the commit two seconds on is not past it");
 }
 
 /*

@@ -100,9 +100,9 @@
  * that stopped lose their irqfds.  Every route commit, irqfd change and
  * call the device makes for a mode counts against the function's
  * budget.  Past it, a vcpu whose config or table write could make
- * another sleeps to the second's end before the exit does anything,
+ * another sleeps until the debt is paid before the exit does anything,
  * holding no lock, in pci_mmio; an exit begun under it makes its
- * changes whole.
+ * changes whole, and what it made past the budget the next seconds pay.
  *
  * The locks, in the order taken: the bus lock; the device's own (struct
  * pci_func's lock), around what the device must see whole; the vector
@@ -580,33 +580,44 @@ msix_said(struct pci_msix *m, uint32_t kind)
 }
 
 /*
- * The sleep the budget asks of this vcpu: the end of the second its
- * exit found spent (spent).  Each vcpu is a thread, and it takes the
- * sleep in pci_mmio once it holds no lock (pay).
+ * The sleep the budget asks of this vcpu: the start of the second in
+ * which its function's debt is paid (spent).  Each vcpu is a thread,
+ * and it takes the sleep in pci_mmio once it holds no lock (pay).
  */
 static __thread struct timespec	owed;
 
 /*
- * n changes to the function's interrupts, under the vector lock: past
- * PCI_BUDGET in a second each is counted, the first said.  A
- * passed-through function's next exit then finds the budget spent.
+ * n changes to the function's interrupts, under the vector lock; n 0
+ * only brings the count to this second (spent).  At a new second, a
+ * passed-through function pays PCI_BUDGET off the count for each second
+ * gone, down to 0: what an exit made past the budget is a debt the next
+ * seconds pay, in spent's sleep, so over time it makes PCI_BUDGET a
+ * second.  The bus's own functions never sleep, so nothing would pay
+ * theirs: their count starts again at 0.  Each change
+ * past the budget is counted, the first said.  A passed-through
+ * function's next exit then finds the budget spent.
  */
 static void
-budget(struct pci_fn *f, int n)
+budget(struct pci_fn *f, uint32_t n)
 {
 	struct pci_msix	*m = &f->m;
 	struct timespec	 ts;
+	time_t		 gone;
 	uint32_t	 was;
 
-	if (n <= 0)
-		return;
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	if (ts.tv_sec != m->sec) {
+		gone = ts.tv_sec - m->sec;
+		if (m->irq == NULL || gone > m->items / PCI_BUDGET)
+			m->items = 0;
+		else
+			m->items -= gone * PCI_BUDGET;
 		m->sec = ts.tv_sec;
-		m->items = 0;
 	}
+	if (n == 0)
+		return;
 	was = m->items;
-	m->items += (uint32_t)n;
+	m->items += n;
 	if (m->items <= PCI_BUDGET)
 		return;
 	m->over += m->items - (was > PCI_BUDGET ? was : PCI_BUDGET);
@@ -617,31 +628,31 @@ budget(struct pci_fn *f, int n)
 
 /*
  * Before an exit that may change a passed-through function's interrupts,
- * under the vector lock: 1 when the second's budget is spent, the vcpu
- * owing the sleep to its end, taken before the exit does anything, so
- * no exit begun past the budget makes an item.
+ * under the vector lock: 1 when the budget is spent, this second's 100
+ * made or owed, the vcpu owing the sleep to the start of the second in
+ * which the count is under PCI_BUDGET again, taken before the exit does
+ * anything, so no exit begun past the budget makes an item.
  */
 static int
 spent(struct pci_fn *f)
 {
 	struct pci_msix	*m = &f->m;
-	struct timespec	 ts;
 
 	if (m->irq == NULL)
 		return (0);
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	if (ts.tv_sec != m->sec || m->items < PCI_BUDGET)
+	budget(f, 0);
+	if (m->items < PCI_BUDGET)
 		return (0);
-	owed.tv_sec = m->sec + 1;
+	owed.tv_sec = m->sec + m->items / PCI_BUDGET;
 	owed.tv_nsec = 0;
 	return (1);
 }
 
 /*
- * The sleep a vcpu owes the budget, with no lock held: to the end of the
- * second whose budget its exit found spent, on the clock the budget
- * reads.  Returns 1 when it slept to that end; 0 when a signal that
- * ends the VM ended it early.
+ * The sleep a vcpu owes the budget, with no lock held: to the second in
+ * which its function's debt is paid, on the clock the budget reads.
+ * Returns 1 when it slept to then; 0 when a signal that ends the VM
+ * ended it early.
  */
 static int
 pay(void)
@@ -871,7 +882,8 @@ mirror(struct vm *vm, struct pci_fn *f, int datawr)
 	uint8_t		 xwas[PCI_MSIX_MAX], mwas[PCI_MSI_MAX];
 	int		 efd[PCI_MSIX_MAX];
 	uint16_t	 ctl = 0, mf = 0;
-	int		 was_master, changed, on, v, mode, n, k, nomask;
+	uint32_t	 calls;
+	int		 was_master, changed, on, v, mode, n, nomask;
 
 	if (m->nvec != 0)
 		ctl = get16(f->cfg, m->cap + PCI_MSIX_FLAGS);
@@ -915,9 +927,10 @@ mirror(struct vm *vm, struct pci_fn *f, int datawr)
 			efd[n++] = m->v[v].efd;
 		for (v = 0; mode == PCI_IRQ_MSI && v < m->msi_n; v++)
 			efd[n++] = m->mv[v].efd;
-		if ((k = m->irq(vm, m->arg, mode, n, efd)) < 0)
+		if (m->irq(vm, m->arg, mode, n, efd, &calls) != 0)
 			vm_halt(vm, VMM_HALT_FAILURE);
-		budget(f, k);
+		else
+			budget(f, calls);
 		m->mode = mode;
 	}
 	for (v = 0; m->irq != NULL && v < m->nvec; v++)

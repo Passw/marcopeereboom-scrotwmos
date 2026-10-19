@@ -341,7 +341,7 @@ static const struct seccomp_rule balloon_rules[] = {
  * still held to each of them, its number written into the copy at
  * install (VFIO_RULE), so no descriptor the VMM did not keep is
  * answered.  Past the budget a vcpu
- * sleeps to the second's end: clock_nanosleep, held to the monotonic
+ * sleeps until the debt is paid: clock_nanosleep, held to the monotonic
  * clock and an absolute time.
  */
 #define VFIO_RULE	SECCOMP_ALLOW_ARG2(SYS_ioctl, 0, 0, 1, \

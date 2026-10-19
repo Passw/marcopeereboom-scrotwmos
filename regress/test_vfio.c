@@ -101,7 +101,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define WATCHDOG_S	60
+#define WATCHDOG_S	90
 #define RAM		(4ULL << 20)	/* the fake guest's RAM */
 #define CFG_OFF		0x10000ULL	/* the config region's, in a memfd */
 #define BAR_OFF(i)	((uint64_t)((i) + 1) << 40)	/* a BAR region's */
@@ -1997,34 +1997,34 @@ test_msix(void)
 	teardown();
 }
 
-/* The start of a second of the budget's clock, 20 ms into it. */
+/* The start of the kth second of the budget's clock from now, 20 ms in. */
 static void
-second(void)
+second(int k)
 {
 	struct timespec	t, d;
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
-	d.tv_sec = 0;
+	d.tv_sec = k - 1;
 	d.tv_nsec = 1000000000L - t.tv_nsec + 20000000L;
 	if (d.tv_nsec >= 1000000000L) {
-		d.tv_sec = 1;
+		d.tv_sec++;
 		d.tv_nsec -= 1000000000L;
 	}
 	(void)nanosleep(&d, NULL);
 }
 
 /*
- * After an exit that found the second's 100 changes made: one sleep, to
- * the second's end on the monotonic clock, absolute, with no lock held,
- * before the exit asked KVM for anything (had, items() as it began);
- * then the exit done.  Before it, no sleep.
+ * After an exit that found the budget spent: one sleep, to the start of
+ * second at, in which the debt is paid, on the monotonic clock,
+ * absolute, with no lock held, before the exit asked KVM for anything
+ * (had, items() as it began); then the exit done.  Before it, no sleep.
  */
 static int
-slept(int before, int s0, time_t sec, int had)
+slept(int before, int s0, time_t at, int had)
 {
 	return (before == s0 && fk.nsleep == s0 + 1 &&
 	    fk.sleep_clock == CLOCK_MONOTONIC &&
-	    fk.sleep_flags == TIMER_ABSTIME && fk.sleep_at.tv_sec == sec + 1 &&
+	    fk.sleep_flags == TIMER_ABSTIME && fk.sleep_at.tv_sec == at &&
 	    fk.sleep_at.tv_nsec == 0 && fk.sleep_held == 0 &&
 	    fk.sleep_items == had && items() > had);
 }
@@ -2035,8 +2035,8 @@ slept(int before, int s0, time_t sec, int had)
  * lock: the 101st a commit (an MSI data write), an irqfd change (an
  * MSI-X mask) or a VFIO_DEVICE_SET_IRQS (MSI-X's Enable cleared).  An
  * exit begun under the budget is made whole: a Function Mask cleared
- * at the 91st arms all PCI_MSIX_MAX vectors, and the next exit sleeps
- * before it makes one.
+ * at the 92nd arms all PCI_MSIX_MAX vectors, and the next exit sleeps
+ * before it makes one, until the seconds after have paid the debt.
  */
 static void
 test_budget(void)
@@ -2051,7 +2051,7 @@ test_budget(void)
 		errx(1, "setup");
 	cfg_wr(0, MSI_LO, 4, 0xfee00000);
 	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
-	second();
+	second(1);
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
 	s0 = fk.nsleep;
 	for (i = 0; i < 100; i++)
@@ -2059,8 +2059,9 @@ test_budget(void)
 	before = fk.nsleep;
 	had = items();
 	cfg_wr(0, MSI_DATA, 2, 0x40);
-	CHECK(slept(before, s0, t.tv_sec, had), "the 101st commit in a second: "
-	    "the vcpu sleeps to its end, absolute, monotonic, holding no lock");
+	CHECK(slept(before, s0, t.tv_sec + 1, had), "the 101st commit in a "
+	    "second: the vcpu sleeps to its end, absolute, monotonic, holding "
+	    "no lock");
 	teardown();
 
 	fresh(1);
@@ -2073,7 +2074,7 @@ test_budget(void)
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_DATA), 0x71);
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
-	second();
+	second(1);
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
 	s0 = fk.nsleep;
 	for (i = 0; i < 100; i++)
@@ -2081,10 +2082,10 @@ test_budget(void)
 	before = fk.nsleep;
 	had = items();
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
-	CHECK(slept(before, s0, t.tv_sec, had), "the 101st irqfd change in a "
-	    "second: the vcpu sleeps to its end, holding no lock");
+	CHECK(slept(before, s0, t.tv_sec + 1, had), "the 101st irqfd change "
+	    "in a second: the vcpu sleeps to its end, holding no lock");
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
-	second();
+	second(1);
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
 	s0 = fk.nsleep;
 	for (i = 0; i < 100; i++)
@@ -2094,7 +2095,7 @@ test_budget(void)
 	fk.log[0] = '\0';
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, 0);
 	CHECK(strncmp(fk.log, "off:", 4) == 0 &&
-	    slept(before, s0, t.tv_sec, had), "the 101st a "
+	    slept(before, s0, t.tv_sec + 1, had), "the 101st a "
 	    "VFIO_DEVICE_SET_IRQS of an Enable cleared: the vcpu sleeps, "
 	    "once, first");
 	teardown();
@@ -2111,7 +2112,7 @@ test_budget(void)
 	}
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
-	second();
+	second(1);
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
 	s0 = fk.nsleep;
 	had = items();
@@ -2130,9 +2131,158 @@ test_budget(void)
 	before = fk.nsleep;
 	had = items();
 	bar_wr(TAB(5, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
-	CHECK(slept(before, s0, t.tv_sec, had) && items() == had + 1,
+	CHECK(slept(before, s0, t.tv_sec + 3, had) && items() == had + 1,
 	    "the next exit, a mask: the vcpu sleeps before any route or "
-	    "irqfd change, then takes the irqfd off");
+	    "irqfd change, past the next second, still owed, to the third, "
+	    "in which the 246 past the budget are paid, then takes the "
+	    "irqfd off");
+	teardown();
+}
+
+/*
+ * One exit of test_debt's loop: the Function Mask's word (cfg) or vector
+ * 0's control written v, its changes added to *n.  Returns 0, nothing
+ * added, when it began at second end or later, or slept to it: its
+ * changes fall past the seconds counted.
+ */
+static int
+debt_exit(time_t end, int *n, int cfg, uint32_t v)
+{
+	struct timespec	t;
+	int		before, had;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	if (t.tv_sec >= end)
+		return (0);
+	before = fk.nsleep;
+	had = items();
+	if (cfg)
+		cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, v);
+	else
+		bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), v);
+	if (fk.nsleep != before && fk.sleep_at.tv_sec >= end)
+		return (0);
+	*n += items() - had;
+	return (1);
+}
+
+/*
+ * A function of PCI_MSIX_MAX vectors, each with an entry, Enable and the
+ * Function Mask set, every vector unmasked: none armed yet.
+ */
+static void
+debt_setup(void)
+{
+	int	i;
+
+	fresh(1);
+	fk.msix = PCI_MSIX_MAX;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	for (i = 0; i < PCI_MSIX_MAX; i++) {
+		bar_wr(TAB(i, PCI_MSIX_ENTRY_LOWER_ADDR), 0xfee00000);
+		bar_wr(TAB(i, PCI_MSIX_ENTRY_DATA), (uint32_t)(0x40 + i));
+	}
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE |
+	    PCI_MSIX_FLAGS_MASKALL);
+	for (i = 0; i < PCI_MSIX_MAX; i++)
+		bar_wr(TAB(i, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+}
+
+/*
+ * The debt (decision 8): what an exit begun under the budget makes past
+ * it, the seconds after pay, PCI_BUDGET each.  The worst case: all
+ * PCI_MSIX_MAX vectors unmasked at the 99th change, the Function Mask
+ * set takes every irqfd off in one exit, no sleep; cleared, the exit
+ * sleeps first, past the next second, to the one in which the debt is
+ * paid, then puts them back; and the next exit sleeps again.  The line
+ * is said once, and the changes past the budget counted on the VMM's
+ * last line.  Then a loop that sets and clears the Function Mask, 98
+ * changes of a vector's mask between, makes at most PCI_BUDGET a second
+ * and one PCI_BURST in T_DEBT seconds; with the count set to 0 at each
+ * second, as before the debt, it makes about 200 a second, past it.
+ */
+#ifndef T_DEBT
+#define T_DEBT	4
+#endif
+
+static void
+test_debt(void)
+{
+	struct timespec	 t;
+	time_t		 end;
+	const char	*p;
+	int		 i, s0, before, had, n;
+
+	printf("the debt\n");
+	(void)limit(RAM);
+	debt_setup();
+	said_begin();
+	/*
+	 * The Function Mask cleared at a second's start arms every vector,
+	 * 156 past the budget; a mask then sleeps two seconds, to 56, and
+	 * makes one more; the second after, the count is 0.
+	 */
+	second(1);
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
+	second(1);
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	s0 = fk.nsleep;
+	had = items();
+	for (i = 0; i < 99; i++)
+		bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), (uint32_t)(i & 1));
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE |
+	    PCI_MSIX_FLAGS_MASKALL);
+	n = items() - had;
+	CHECK(fk.nsleep == s0 && n == 99 + PCI_MSIX_MAX, "the Function Mask "
+	    "set at the 100th change, all the vectors unmasked: every irqfd "
+	    "off in one exit, no sleep");
+	before = fk.nsleep;
+	had = items();
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	CHECK(slept(before, s0, t.tv_sec + 2, had) &&
+	    items() == had + PCI_MSIX_MAX && n <= PCI_BUDGET + PCI_BURST,
+	    "cleared: the vcpu sleeps first, past the next second, still "
+	    "owed, to the one after, in which the 127 past the budget are "
+	    "paid; "
+	    "then every irqfd back; the first second under 100 and a burst");
+	before = fk.nsleep;
+	had = items();
+	bar_wr(TAB(5, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
+	CHECK(slept(before, before, t.tv_sec + 3, had) &&
+	    items() == had + 1, "the next exit, a mask: the vcpu sleeps "
+	    "again, the 55 past the budget paid a second later");
+	teardown();
+	said_end();
+	for (n = 0, p = said; (p = strstr(p, "past 100 interrupt changes a "
+	    "second")) != NULL; p++)
+		n++;
+	CHECK(n == 1 && strstr(said, " 338 changes past the budget") != NULL,
+	    "the line said once; the 156, 127 and 55 past the budget counted "
+	    "on the last line");
+
+	debt_setup();
+	second(1);
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	end = t.tv_sec + T_DEBT;
+	s0 = fk.nsleep;
+	for (n = 0;;) {
+		if (!debt_exit(end, &n, 1, PCI_MSIX_FLAGS_ENABLE))
+			break;
+		for (i = 0; i < 98; i++)
+			if (!debt_exit(end, &n, 0, (uint32_t)(~i & 1)))
+				break;
+		if (i < 98 || !debt_exit(end, &n, 1, PCI_MSIX_FLAGS_ENABLE |
+		    PCI_MSIX_FLAGS_MASKALL))
+			break;
+	}
+	CHECK(fk.nsleep > s0 && n > 2 * PCI_MSIX_MAX &&
+	    n <= PCI_BUDGET * T_DEBT + PCI_BURST, "the Function Mask set and "
+	    "cleared for 4 seconds, 98 masks between: at most 100 a second "
+	    "and one burst");
 	teardown();
 }
 
@@ -2443,6 +2593,7 @@ main(void)
 	test_msi();
 	test_msix();
 	test_budget();
+	test_debt();
 	test_threads();
 	test_efault();
 	test_signals();

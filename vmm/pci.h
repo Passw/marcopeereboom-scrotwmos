@@ -70,12 +70,24 @@ _Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
  * The changes a guest causes to a passed-through function's interrupts
  * a second, each route commit, irqfd taken off or put back and
  * VFIO_DEVICE_SET_IRQS: past it a vcpu whose exit could make another
- * sleeps to the second's end before the exit does anything, holding no
- * lock; an exit begun under it makes its changes whole
+ * sleeps until the debt is paid before the exit does anything, holding
+ * no lock; an exit begun under it makes its changes whole, at most
+ * PCI_BURST, and the next seconds pay what it made past the budget, so
+ * over time a function makes PCI_BUDGET a second
  * (doc/design-vm-vfio.md, decision 8).
  * A function of the VMM's own has its route commits counted and said.
  */
 #define PCI_BUDGET	100
+
+/*
+ * The most the exits begun under the budget make: one config write's,
+ * two a vector it arms, one a vector it stops and the switch's three,
+ * and a table write's two.  doc/design-vm-vfio.md states it, in its
+ * Bounds row and decision 8: a change of PCI_MSIX_MAX or PCI_MSI_MAX
+ * changes it there too.
+ */
+#define PCI_BURST	(2 * PCI_MSIX_MAX + PCI_MSI_MAX + 3 + 2)
+_Static_assert(PCI_BURST == 293, "the burst doc/design-vm-vfio.md states");
 
 /*
  * INTx: a line of its own for each function with a pin, a GSI of the
@@ -140,11 +152,11 @@ typedef void	(*pci_cmd_fn)(struct vm *vm, void *arg, uint16_t cmd);
  * every other vcpu's exit to the bus waits while VFIO sets up as many
  * as PCI_MSIX_MAX host vectors; after the vectors that became
  * deliverable have their routes and irqfds, before those that stopped
- * lose theirs.  Returns the calls it made, each counted against the
- * budget, or -1: the VMM's failure, said.
+ * lose theirs.  The calls it made, each counted against the budget, in
+ * *calls; returns 0, or -1: the VMM's failure, said.
  */
 typedef int	(*pci_irq_fn)(struct vm *vm, void *arg, int mode, int n,
-		    const int *efd);
+		    const int *efd, uint32_t *calls);
 
 /*
  * A capability of the function's own, len bytes of it whole, its id

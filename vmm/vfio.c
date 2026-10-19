@@ -1041,7 +1041,7 @@ resample(struct vm *vm, struct vfio_fn *f, int on)
  * VFIO masks the line at each interrupt, so a level the guest has not
  * ended never storms the host.  The resample needs the full in-kernel
  * irqchip (arch_vm_init).  The irqfd first, so no interrupt VFIO sends
- * finds no line; its calls, or -1.
+ * finds no line; three calls.  Returns 0, or -1.
  */
 static int
 intx_on(struct vm *vm, struct vfio_fn *f)
@@ -1056,7 +1056,7 @@ intx_on(struct vm *vm, struct vfio_fn *f)
 		warn("vfio: %s: VFIO refuses INTx", f->addr);
 		return (-1);
 	}
-	return (3);
+	return (0);
 }
 
 /*
@@ -1073,7 +1073,7 @@ intx(struct vm *vm, struct vfio_fn *f)
 		warn("vfio: %s: eventfd", f->addr);
 		return (VMM_EXIT_GPU);
 	}
-	return (intx_on(vm, f) < 0 ? VMM_EXIT_GPU : 0);
+	return (intx_on(vm, f) != 0 ? VMM_EXIT_GPU : 0);
 }
 
 /* VFIO's interrupt index of a mode. */
@@ -1093,16 +1093,18 @@ irq_index(int mode)
  * MSI-X's vectors all at once, each eventfd VFIO's trigger, so a later
  * unmask costs the host no interrupt setup; or INTx's line again.  A
  * function with no line has no INTx to turn off or on.  The calls made,
- * each a change of the budget's, or -1: the VMM's failure.
+ * each a change of the budget's, in *calls; returns 0, or -1: the
+ * VMM's failure.
  */
 static int
-irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd)
+irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd,
+    uint32_t *calls)
 {
 	struct vfio_fn	*f = arg;
-	int		 calls = 0, k;
 
+	*calls = 0;
 	if (f->mode != PCI_IRQ_INTX) {
-		calls++;
+		(*calls)++;
 		if (irq_set(f, irq_index(f->mode), VFIO_IRQ_SET_ACTION_TRIGGER,
 		    0, NULL) != 0) {
 			warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s off", f->addr,
@@ -1110,7 +1112,7 @@ irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd)
 			return (-1);
 		}
 	} else if (f->intx_efd >= 0) {
-		calls += 2;
+		*calls += 2;
 		if (irq_set(f, VFIO_PCI_INTX_IRQ_INDEX,
 		    VFIO_IRQ_SET_ACTION_TRIGGER, 0, NULL) != 0 ||
 		    resample(vm, f, 0) != 0) {
@@ -1120,7 +1122,7 @@ irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd)
 	}
 	f->mode = PCI_IRQ_INTX;
 	if (mode != PCI_IRQ_INTX) {
-		calls++;
+		(*calls)++;
 		if (irq_set(f, irq_index(mode), VFIO_IRQ_SET_ACTION_TRIGGER, n,
 		    efd) != 0) {
 			warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s, %d vector%s",
@@ -1129,12 +1131,12 @@ irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd)
 			return (-1);
 		}
 	} else if (f->intx_efd >= 0) {
-		if ((k = intx_on(vm, f)) < 0)
+		*calls += 3;
+		if (intx_on(vm, f) != 0)
 			return (-1);
-		calls += k;
 	}
 	f->mode = mode;
-	return (calls);
+	return (0);
 }
 
 /*
