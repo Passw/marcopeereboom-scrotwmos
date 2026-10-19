@@ -23,6 +23,8 @@
 # on the agent's and the guest-std blob's sizes; and the glibc root
 # the guest's Mesa is built in, its manifest, when it is made again
 # from empty, and the build roots made again from their caches.
+# Between them, the GPU scrub VM's image: its index line,
+# its config, its initramfs and the package's three blobs.
 #
 # usage: sh test_build.sh
 
@@ -34,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=39
+PLAN=44
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -47,6 +49,12 @@ BLOB="$OUT/Image-guest-std-$_ver"
 SRCDIR="$OUT/src/linux-$_ver"
 [ -f "$BLOB" ] || skip "no blob at $BLOB (build: make kernel)"
 [ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
+
+# A variable of the Makefile, as make gives it.
+mkvar() {
+	printf 'swm-var:\n\t@echo $(%s)\n' "$1" |
+	    (cd "$ROOT" && make -s -f Makefile -f - swm-var) 2> /dev/null
+}
 
 # Physical: the top Makefile names the second tree's directory in the root
 # by its path as getcwd() gives it, with no link in it.
@@ -516,6 +524,69 @@ else
 	fail "the guest-std blob was not signed and indexed again"
 fi
 
+# ── The GPU scrub VM's image (doc/design-gpu-scrub.md) ───────────────
+
+# make kernel's third flavor: one line of each flavor in the index, the
+# scrub's checked from it as the launcher will; its config with what
+# kernel/scrub.fragment turns off read back off, beside what it rests on
+# read back on; its initramfs one file, /init, the static swm-scrub as
+# it ships, with no test backend in it; and the package's blobs three.
+# The make kernel above has made it.
+if [ "$(awk '{ print $1 }' "$OUT/index" | sort | uniq -c |
+    awk '{ printf "%s:%s ", $2, $1 }')" = "guest-std:1 netvm:1 scrub:1 " ]
+then
+	pass "make kernel indexes three flavors, guest-std, netvm and scrub"
+else
+	sed 's/^/    /' "$OUT/index"
+	fail "the index is not one line each of guest-std, netvm and scrub"
+fi
+if sh "$ROOT/scripts/kernel-verify.sh" scrub "$OUT" > "$WORK/kv.out" 2>&1
+then
+	pass "kernel-verify.sh scrub passes on the signed index"
+else
+	sed 's/^/    /' "$WORK/kv.out"
+	fail "kernel-verify.sh scrub failed"
+fi
+_scfg="$OUT/obj/scrub/.config"
+_on=0
+for _s in PCI VIRTIO_PCI VIRTIO_CONSOLE SYSFS DEVTMPFS_MOUNT X86_PAT; do
+	grep -q "^CONFIG_$_s=y" "$_scfg" 2> /dev/null || _on=1
+done
+_off=$(grep -E \
+    '^CONFIG_(NET|DRM|USER_NS|DEVMEM|MODULES|SECURITY_LOCKDOWN_LSM)=' \
+    "$_scfg" 2> /dev/null)
+if [ "$_on" -eq 0 ] && [ -z "$_off" ]; then
+	pass "the scrub config: what scrub.fragment turns off is off"
+else
+	echo "$_off" | sed 's/^/    /'
+	fail "the scrub config is not what kernel/scrub.fragment states"
+fi
+mkdir -p "$WORK/scrubrd"
+_cpio=$OUT/obj/scrub/usr/initramfs_data.cpio
+_files=$(cpio -it < "$_cpio" 2> /dev/null |
+    while read -r _f; do
+	[ "$_f" = dev ] || [ "$_f" = proc ] || [ "$_f" = dev/console ] ||
+	    printf '%s ' "$_f"
+done)
+(cd "$WORK/scrubrd" && cpio -id init < "$_cpio") 2> /dev/null
+if [ "$_files" = "init " ] && [ -f "$WORK/scrubrd/init" ] &&
+    ! readelf -l "$WORK/scrubrd/init" | grep -q INTERP &&
+    cmp -s "$WORK/scrubrd/init" "$ROOT/build/bin/swm-scrub/swm-scrub" &&
+    ! strings "$WORK/scrubrd/init" | grep -q 'test: ivshmem'; then
+	pass "the scrub initramfs: /init alone, the static swm-scrub"
+else
+	echo "    files: $_files"
+	fail "the scrub initramfs is not the static swm-scrub alone"
+fi
+_pb=$(mkvar PKG_BLOBS)
+if [ "$(for _b in $_pb; do basename "$_b"; done | sort | tr '\n' ' ')" = \
+    "Image-guest-std-$_ver Image-netvm-$_ver Image-scrub-$_ver " ]; then
+	pass "the package carries three blobs: guest-std, netvm and scrub"
+else
+	echo "    $_pb"
+	fail "the package's blobs are not guest-std, netvm and scrub"
+fi
+
 
 # ── The glibc build root (doc/design-vm-guest-gpu.md) ───────────────
 
@@ -544,11 +615,6 @@ GDONE=$GROOT/.root-done
 GDRM=$GROOT/glibcbuild/dom0/libdrm.stamp
 mt() {
 	stat -c %y "$1" 2> /dev/null
-}
-# A variable of the Makefile, as make gives it.
-mkvar() {
-	printf 'swm-var:\n\t@echo $(%s)\n' "$1" |
-	    (cd "$ROOT" && make -s -f Makefile -f - swm-var) 2> /dev/null
 }
 GMAN=$(mkvar GLIBC_MANIFEST)
 GCACHE=$(mkvar GLIBC_CACHE)

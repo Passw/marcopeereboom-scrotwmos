@@ -39,6 +39,12 @@ scrotwmd: libbus libcompat
 swm-ntp: libsession libcompat
 	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
 
+# The GPU scrub VM's /init: static, for its initramfs.  SCRUB_TEST
+# names a mode of its test build (bin/swm-scrub/Makefile), built apart.
+swm-scrub:
+	cd bin/swm-scrub && $(MAKE) BUILDDIR=$(BUILDDIR) \
+	    SCRUB_TEST=$(SCRUB_TEST)
+
 scrotwmctl: libbus libcompat
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 
@@ -128,6 +134,9 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #   guest-std   a guest's: the static agent as /init
 #   netvm       guest-std's config and kernel/netvm.fragment (802.1Q, no
 #               IPv6); the agent and the static swm-ntp
+#   scrub       guest-std's config and kernel/scrub.fragment (no network,
+#               DRM, disk or share); the static swm-scrub alone as /init,
+#               the GPU scrub VM's (x86_64 only)
 #   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
 #               and the keymap SWM_KEYMAP_LAYOUT names (default us)
 #   installer   the host's config and kernel/installer.fragment; the live
@@ -153,7 +162,8 @@ SCROTWMOS_KEYDIR ?= $(HOME)/.scrotwmos/signify
 SWM_KEYMAP_LAYOUT ?= us
 
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
-kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm,$(1)),guest-std,$(1)))
+kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
+	scrub,$(1)),guest-std,$(1)))
 kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
 kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
@@ -161,11 +171,11 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
 kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
-	$(filter netvm,$(1)),$(KOUT)/initramfs-netvm.list,$(if \
+	$(filter netvm scrub,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
 	$(KOUT)/installer.devnodes)))
-kiuid = $(if $(filter guest-std netvm,$(1)),0,$(shell id -u))
-kigid = $(if $(filter guest-std netvm,$(1)),0,$(shell id -g))
+kiuid = $(if $(filter guest-std netvm scrub,$(1)),0,$(shell id -u))
+kigid = $(if $(filter guest-std netvm scrub,$(1)),0,$(shell id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
 
@@ -239,10 +249,10 @@ $(KBASE): | $(KSRC)/Makefile
 	make -C $(KSRC) O=$(KOBJ)/defconfig ARCH=$(KARCH) defconfig >/dev/null
 	cp $(KOBJ)/defconfig/.config $@
 
-# A guest's /init, and the net VM's swm-ntp: static, copied only when
-# they change (mtime kept), so an unchanged agent is an unchanged
-# initramfs.  The lists are written only when their lines change: kbuild
-# names them as the cpio's prerequisites.
+# A guest's /init, the net VM's swm-ntp and the scrub VM's /init: static,
+# copied only when they change (mtime kept), so an unchanged agent is an
+# unchanged initramfs.  The lists are written only when their lines
+# change: kbuild names them as the cpio's prerequisites.
 $(KOUT)/init: $(BUILDDIR)/agent/scrotwmd
 	@! readelf -l $< | grep -q INTERP || \
 	    { echo "kernel: $< is not static" >&2; exit 1; }
@@ -253,13 +263,24 @@ $(KOUT)/swm-ntp: $(BUILDDIR)/bin/swm-ntp/swm-ntp
 	    { echo "kernel: $< is not static" >&2; exit 1; }
 	mkdir -p $(@D)
 	cmp -s $< $@ || cp -p $< $@
-KLIST = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\nfile /init $(KOUT)/init 0755 0 0\n
+$(KOUT)/swm-scrub: $(BUILDDIR)/bin/swm-scrub/swm-scrub
+	@! readelf -l $< | grep -q INTERP || \
+	    { echo "kernel: $< is not static" >&2; exit 1; }
+	mkdir -p $(@D)
+	cmp -s $< $@ || cp -p $< $@
+# A guest's list, with $(1) as its /init after /dev, its console and /proc.
+kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
+klist = $(kdevs)file /init $(1) 0755 0 0\n
+KLIST = $(call klist,$(KOUT)/init)
 $(KOUT)/initramfs.list: $(KOUT)/init kernel-lists
 	@printf '$(KLIST)' | cmp -s - $@ 2>/dev/null || printf '$(KLIST)' > $@
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
 	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
 	    printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' > $@
+$(KOUT)/initramfs-scrub.list: $(KOUT)/swm-scrub kernel-lists
+	@printf '$(call klist,$(KOUT)/swm-scrub)' | cmp -s - $@ 2>/dev/null || \
+	    printf '$(call klist,$(KOUT)/swm-scrub)' > $@
 $(KOUT)/%.devnodes:
 	mkdir -p $(@D)
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
@@ -337,6 +358,7 @@ kernel-image:
 # Each flavor's initramfs, there before kbuild packs it.
 $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
+$(KOBJ)/scrub/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-scrub.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
 # The blob, only when its bytes change, so what carries it (the package)
@@ -366,7 +388,8 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 # index as the launcher will.  The stamp is newer than every input the
 # flavor was made from (its config too), even when the blob's bytes did
 # not change: the suites hold their sources to it.  A guest's blob is
-# held to GUEST_STD_MAX first: its kernel and the agent, every VM's.
+# held to GUEST_STD_MAX first: its kernel and the agent, every VM's (the
+# scrub VM's, with no agent, far under it).
 # 22930432 bytes for guest-std with its Mesa in the agent, and a
 # tenth more; the net VM's, the same agent, is under it too.  A growth
 # past it is read before the number moves.
@@ -374,7 +397,7 @@ GUEST_STD_MAX = 25223475
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
-	@case $* in guest-std|netvm) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm|scrub) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; esac
@@ -397,9 +420,12 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE) $(KOUT)/Image-%-$(KVER) \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
-# Every VM's kernel: guest-std, and the net VM's (the trunk, -T).
-kernel: agent swm-ntp
-	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm)
+# Every VM's kernel: guest-std, the net VM's (the trunk, -T), and on x86_64
+# the GPU scrub VM's, whose program is x86_64's.
+KSCRUB = $(if $(filter x86_64,$(KHOSTARCH)),scrub)
+kernel: agent swm-ntp $(if $(KSCRUB),swm-scrub)
+	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
+	    $(foreach f,$(KSCRUB),$(call KDONE,$(f)))
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
@@ -1226,7 +1252,8 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ)
 # default is the build tree, not there on the appliance); and the tree a
 # VM's kernel is found and verified in, as the launcher walks up to it
 # from swm-wl (kernel-verify.sh, the marker; kernel.pub; the signed index
-# and the guest-std and netvm blobs), verified here as the launcher will.
+# and the guest-std, netvm and scrub blobs), verified here as the launcher
+# will.
 # Its version is the commit count, so a newer build wins xbps' compare
 # (that is what makes xbps-install -u an update).  The tree is held to the
 # dom0's three programs (dom0-payload.sh) before it is packed, and the
@@ -1241,7 +1268,8 @@ PKG_STAGE = $(BUILDDIR)/pkg-stage
 PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
-	'($$1 == "guest-std" || $$1 == "netvm") && !s[$$1]++ { print $$4 }' \
+	'($$1 == "guest-std" || $$1 == "netvm" || $$1 == "scrub") && \
+	!s[$$1]++ { print $$4 }' \
 	$(BUILDDIR)/kernel/index 2>/dev/null))
 PKG_KT = $(PKG_STAGE)/usr/local
 # The bar font: terminus-font's .xbps, downloaded once (into a private
@@ -1272,13 +1300,14 @@ PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 # before the package; the package holds nothing of it, so a change of the
 # root does not make the package again.
 $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
-    $(call KDONE,netvm) $(FONT_XBPS) scripts/kernel-verify.sh \
-    kernel/keys/kernel.pub scripts/appliance/dom0.conf \
-    scripts/appliance/dom0-payload.sh | $(GLIBC_DRM)
+    $(call KDONE,netvm) $(call KDONE,scrub) $(FONT_XBPS) \
+    scripts/kernel-verify.sh kernel/keys/kernel.pub \
+    scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh | \
+    $(GLIBC_DRM)
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
-	@[ $(words $(PKG_BLOBS)) -eq 2 ] || { echo "pkg: no guest-std and" \
-	    "netvm blobs in $(BUILDDIR)/kernel (make kernel)" >&2; exit 1; }
+	@[ $(words $(PKG_BLOBS)) -eq 3 ] || { echo "pkg: no guest-std, netvm" \
+	    "and scrub blobs in $(BUILDDIR)/kernel (make kernel)" >&2; exit 1; }
 	rm -rf $(PKG_STAGE)
 	install -D -m 0755 $(MUSL_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
@@ -1294,7 +1323,7 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
 		install -D -m 0644 $(BUILDDIR)/kernel/$$f \
 		    $(PKG_KT)/build/kernel/$$f || exit 1; \
 	done
-	for f in guest-std netvm; do \
+	for f in guest-std netvm scrub; do \
 		sh $(PKG_KT)/scripts/kernel-verify.sh $$f \
 		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
 		    "packed $$f tree does not verify" >&2; exit 1; }; \
@@ -1684,4 +1713,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
