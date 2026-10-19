@@ -301,6 +301,12 @@ static const uint16_t	ids_xe2[] = {
 };
 /* The measured card, read back from its sysfs: the RTX 2000 Ada. */
 static const uint16_t	ids_ada[] = { 0x28b8 };
+/*
+ * Intel's NPUs, onboard AI accelerators (class 0x12, held as a GPU is):
+ * Meteor Lake, Arrow Lake, Lunar Lake, Panther Lake
+ * (drivers/accel/ivpu/ivpu_drv.h).  Not GPUs: a row of their own.
+ */
+static const uint16_t	ids_npu[] = { 0x7d1d, 0xad1d, 0x643e, 0xb03e };
 
 #define NITEMS(a)	(sizeof(a) / sizeof((a)[0]))
 #define IDS(a)		(a), NITEMS(a), 0, 0
@@ -373,6 +379,9 @@ const struct gpu_row	gpu_rows[] = {
 	{ GPU_VENDOR_ANY, ANYID, GPU_EXTERNAL, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_DEFERRED, "Any GPU on Thunderbolt",
 	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only" },
+	{ PCI_VENDOR_INTEL, IDS(ids_npu), GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_UNMEASURED, "Intel NPU, onboard, an AI accelerator, not a GPU",
+	    "not measured; no VM is given one" },
 	{ GPU_VENDOR_ANY, ANYID, GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any onboard GPU, not the display GPU",
 	    "not measured; an Intel onboard GPU always fails the gate "

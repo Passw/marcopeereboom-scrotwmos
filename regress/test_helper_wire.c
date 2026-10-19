@@ -3284,6 +3284,14 @@ held_cases(void)
 	    NULL && strcmp(r->gpu, "Any onboard GPU, not the display GPU") ==
 	    0 && pick_of(&b, "0000:00:04.0", 0, NULL).fell == GPU_FELL_NO_ROW,
 	    "an onboard GPU held: its row, no GPU");
+	/* Meteor Lake's NPU (00:0b.0): its own row, not a GPU's. */
+	mem_fn(&fn[2], "0000:00:0b.0", 0x8086, 0x7d1d, "", GPU_PARENT_ROOT,
+	    1);
+	mem_box(&b, fn, 3, 0);
+	ASSERT(b.g[1].where == GPU_ONBOARD && (r = row_of(&b, 1, GPU_VFIO)) !=
+	    NULL && strcmp(r->gpu, "Intel NPU, onboard, an AI accelerator, "
+	    "not a GPU") == 0 && pick_of(&b, "0000:00:0b.0", 0, NULL).fell ==
+	    GPU_FELL_NO_ROW, "Meteor Lake's NPU held: the NPU's row, no GPU");
 
 	/* The Ada on Thunderbolt: deferred, whatever its id. */
 	mem_fn(&fn[2], "0000:01:00.0", 0x10de, 0x28b8, "", 1, 1);
