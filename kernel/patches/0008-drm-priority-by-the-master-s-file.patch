@@ -1,0 +1,95 @@
+drm: priority by the master's file
+
+dom0's compositor draws on a render node with no capabilities, so i915
+and xe refuse it a context above normal priority: they ask for
+CAP_SYS_NICE (doc/design-dom0-priority.md).  The monitor holds the
+display's master and passes its file to the compositor.
+
+drm_master_file_in_caller() says whether the device has a current
+master that is no lessee's, and the open file of the DRM file that
+holds it is in the caller's file table: it walks current->files with
+iterate_fd, under the table's lock, and tests each DRM file of the
+device under its master_lookup_lock (a new order: file_lock, then
+master_lookup_lock).  dev->master is read once and only compared.  For
+GPU priority alone; i915 and xe call it in the next two patches.
+
+Check: drivers/gpu/drm/drm_auth.c EXPORT_SYMBOL_GPL(drm_master_file_in_caller);
+
+--- a/drivers/gpu/drm/drm_auth.c
++++ b/drivers/gpu/drm/drm_auth.c
+@@ -29,6 +29,8 @@
+  */
+ 
+ #include <linux/export.h>
++#include <linux/fdtable.h>
++#include <linux/sched.h>
+ #include <linux/slab.h>
+ 
+ #include <drm/drm_auth.h>
+@@ -91,6 +93,56 @@
+ }
+ EXPORT_SYMBOL(drm_is_current_master);
+ 
++/*
++ * Is this open file the device's current master's own?  dev->master is
++ * written under dev->master_mutex alone: it is read once, unlocked, and
++ * only compared, never followed.
++ */
++static int drm_master_file_match(const void *p, struct file *file,
++				 unsigned int fd)
++{
++	const struct drm_device *dev = p;
++	struct drm_master *cur;
++	struct drm_file *fpriv;
++	int ret;
++
++	if (file->f_op != dev->driver->fops)
++		return 0;
++	fpriv = file->private_data;
++	if (!fpriv || fpriv->minor->dev != dev ||
++	    !drm_is_primary_client(fpriv))
++		return 0;
++	cur = READ_ONCE(dev->master);
++	spin_lock(&fpriv->master_lookup_lock);
++	ret = cur && fpriv->is_master && fpriv->master == cur &&
++	      !fpriv->master->lessor;
++	spin_unlock(&fpriv->master_lookup_lock);
++	return ret;
++}
++
++/**
++ * drm_master_file_in_caller - may the caller raise a GPU context
++ * @dev: the DRM device
++ *
++ * True when @dev has a current master that is no lessee's, and the open
++ * file of the DRM file that holds it is in current->files.  For GPU
++ * priority only: no other caller may use it as a check of authority.
++ * Process context, no spinlock held: it takes current->files->file_lock,
++ * then each DRM file's master_lookup_lock.  The answer is for one
++ * moment: a master dropped during the walk may still pass.
++ *
++ * Returns: true when the caller holds the current master's file.
++ */
++bool drm_master_file_in_caller(struct drm_device *dev)
++{
++	might_sleep();
++	if (!READ_ONCE(dev->master))
++		return false;
++	return iterate_fd(current->files, 0, drm_master_file_match,
++			  dev) != 0;
++}
++EXPORT_SYMBOL_GPL(drm_master_file_in_caller);
++
+ int drm_getmagic(struct drm_device *dev, void *data, struct drm_file *file_priv)
+ {
+ 	struct drm_auth *auth = data;
+--- a/include/drm/drm_auth.h
++++ b/include/drm/drm_auth.h
+@@ -133,6 +133,7 @@
+ struct drm_master *drm_file_get_master(struct drm_file *file_priv);
+ void drm_master_put(struct drm_master **master);
+ bool drm_is_current_master(struct drm_file *fpriv);
++bool drm_master_file_in_caller(struct drm_device *dev);
+ 
+ struct drm_master *drm_master_create(struct drm_device *dev);
+ 

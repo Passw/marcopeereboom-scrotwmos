@@ -1,0 +1,53 @@
+xe: priority by the master's file
+
+xe_exec_queue_device_get_max_priority() answers high for the caller
+that holds the device's current master file (drm_master_file_in_caller),
+as for one with CAP_SYS_NICE; the config query and the queue's set
+answer by it alike.  The set asks only for a value above normal, so a
+queue made at normal or low walks no file table.  A multi-queue group's
+inner priority is as upstream.
+
+Check: drivers/gpu/drm/xe/xe_exec_queue.c 	return drm_master_file_in_caller(&xe->drm) ||
+
+--- a/drivers/gpu/drm/xe/xe_exec_queue.c
++++ b/drivers/gpu/drm/xe/xe_exec_queue.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/nospec.h>
+ 
++#include <drm/drm_auth.h>
+ #include <drm/drm_device.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_file.h>
+@@ -691,12 +692,18 @@
+  *
+  * Returns the maximum priority level that can be assigned to an exec queues.
+  *
+- * Return: Maximum priority level (HIGH if CAP_SYS_NICE, NORMAL otherwise)
++ * The caller holding the device's current master file (dom0's compositor,
++ * which has no capabilities) gets HIGH, as one with CAP_SYS_NICE does.  It
++ * walks the caller's file table at each call.
++ *
++ * Return: Maximum priority level (HIGH for the master's holder or with
++ * CAP_SYS_NICE, NORMAL otherwise)
+  */
+ enum xe_exec_queue_priority
+ xe_exec_queue_device_get_max_priority(struct xe_device *xe)
+ {
+-	return capable(CAP_SYS_NICE) ? XE_EXEC_QUEUE_PRIORITY_HIGH :
++	return drm_master_file_in_caller(&xe->drm) ||
++	       capable(CAP_SYS_NICE) ? XE_EXEC_QUEUE_PRIORITY_HIGH :
+ 				       XE_EXEC_QUEUE_PRIORITY_NORMAL;
+ }
+ 
+@@ -706,7 +713,9 @@
+ 	if (XE_IOCTL_DBG(xe, value > XE_EXEC_QUEUE_PRIORITY_HIGH))
+ 		return -EINVAL;
+ 
+-	if (XE_IOCTL_DBG(xe, value > xe_exec_queue_device_get_max_priority(xe)))
++	/* Only a raise asks: a create at normal or low walks no table. */
++	if (value > XE_EXEC_QUEUE_PRIORITY_NORMAL &&
++	    XE_IOCTL_DBG(xe, value > xe_exec_queue_device_get_max_priority(xe)))
+ 		return -EPERM;
+ 
+ 	q->sched_props.priority = value;

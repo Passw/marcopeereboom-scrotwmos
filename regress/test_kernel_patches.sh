@@ -15,10 +15,11 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # test_kernel_patches.sh -- the kernel patches a session's GPU buffers in
-# dom0 depend on, those the guests' console on hvc0 depends on, and the
-# one the monitor's hang blame depends on, are in the tree, each with
-# the line the build checks in the patched source, a line the patch
-# itself adds; the blame patch's three other lines too.  The patches are one series,
+# dom0 depend on, those the guests' console on hvc0 depends on, the one
+# the monitor's hang blame depends on, and those dom0's GPU priority
+# depends on, are in the tree, each with the line the build checks in the
+# patched source, a line the patch itself adds; the blame patch's three
+# other lines too.  The patches are one series,
 # numbered in the order they apply, applied to the one pinned source
 # every kernel is built from (the host's, guest-std and netvm).  A
 # kernel bump that drops one fails here; one that no longer applies
@@ -34,7 +35,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=20
+PLAN=26
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -50,7 +51,15 @@ BOOTWAIT=0006-virtio_console-the-console-port-waited-for-at-boot.patch
 # What it gives the monitor: every hang named by the live process that
 # made the context, or by no one (doc/design-gpu-blame.md).
 BLAME=0007-i915-a-GPU-hang-names-the-live-process.patch
-NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME"
+# What they give dom0's compositor, which has no capabilities: its
+# contexts raised above normal, as the holder of the display's master
+# file (doc/design-dom0-priority.md): the DRM core's rule, and i915's and
+# xe's calls of it.
+PRIO_DRM=0008-drm-priority-by-the-master-s-file.patch
+PRIO_I915=0009-i915-priority-by-the-master-s-file.patch
+PRIO_XE=0010-xe-priority-by-the-master-s-file.patch
+NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
+    $PRIO_I915 $PRIO_XE"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,
@@ -97,7 +106,7 @@ EOF
 [ $_n = 0 ] && pass "$BLAME adds its three other lines" ||
     fail "$BLAME lacks $_n of its three other lines"
 
-# Every patch in the tree, these seven or another, has such a line.
+# Every patch in the tree, these ten or another, has such a line.
 _n=0
 for _p in "$ROOT"/kernel/patches/*.patch; do
 	[ -f "$_p" ] || continue
@@ -157,7 +166,7 @@ _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||
     [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
-	skip_note "$_why" 8
+	skip_note "$_why" 11
 else
 	for _n in $NAMED; do
 		_f=$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' "$ROOT/kernel/patches/$_n")

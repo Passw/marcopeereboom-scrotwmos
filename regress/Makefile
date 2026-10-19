@@ -1073,6 +1073,12 @@ $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 $(B)/vm_color_client: vm_color_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vm_color_client.c
 
+# The probe of the kernel's rule for a raised GPU context, run on
+# hardware (doc/design-dom0-priority.md, Tests): static, so it runs as a
+# container's program and on a BYOL root alike.  Built on demand.
+$(B)/gpu_prio: gpu_prio.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gpu_prio.c -lpthread
+
 # The probe in a VM's root (doc/design-vm-guest-gpu.md): dynamic,
 # glibc, so it draws with the Mesa the root's loader finds.  Built on
 # demand, not by all: it needs the host's EGL and Wayland headers.
