@@ -505,6 +505,14 @@ check-vfio: $(KSRC)/Makefile vmm
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)/vfiocensus VMM_CENSUS=1
 	sh regress/test_vfio_boot.sh $(KSRC) $(KOUT)/vfio $(BUILDDIR)
 
+# The GPU scrub (doc/design-gpu-scrub.md, "check-scrub") in nested qemu:
+# the host config under an emulated IOMMU, an ivshmem device as the GPU,
+# a test /init that holds it and runs the monitor's scrub routine once a
+# leg on swm-scrub's test builds, signed with a key of the suite's own.
+# Compiles a kernel of its own and needs nested KVM: not in check-all.
+check-scrub: $(KSRC)/Makefile vmm libsession libkeys libcompat
+	sh regress/test_scrub_boot.sh $(KSRC) $(KOUT)/scrub-check $(BUILDDIR)
+
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
 # kernel's source only, no kernel build.
 check-gpu-ids: $(KSRC)/Makefile libsession libcompat
@@ -1987,4 +1995,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

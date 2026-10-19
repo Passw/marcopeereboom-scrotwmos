@@ -15,9 +15,9 @@
  */
 
 /*
- * main.c -- swm-scrub as PID 1 of the scrub VM: sysfs mounted (the
- * kernel mounts devtmpfs), the bus opened, the program (scrub.c) run
- * over it, the power off.  The bus is the VM's lowest-numbered virtio
+ * main.c -- swm-scrub as PID 1 of the scrub VM: devtmpfs and sysfs
+ * mounted, the bus opened, the program (scrub.c) run over it, the power
+ * off.  The bus is the VM's lowest-numbered virtio
  * console port, as the agent finds its own (bin/scrotwmd/guest.c,
  * open_wire): under swm-vmm port 0, before hvc0, the kernel's console,
  * which the VMM writes to its stdout.  It shows a moment after the
@@ -81,6 +81,12 @@ main(void)
 {
 	int	fd;
 
+	/*
+	 * devtmpfs, for the port's node: the kernel mounts it on its own
+	 * only over a root it mounted, never over an initramfs, ours.
+	 */
+	(void)mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC,
+	    NULL);
 	(void)mkdir("/sys", 0555);
 	(void)mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
 	    NULL);

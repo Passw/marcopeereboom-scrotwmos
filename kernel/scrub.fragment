@@ -46,8 +46,8 @@
 
 # What it rests on, stated so a base or guest-std change cannot drop it:
 # PCI and sysfs for the function's files; the virtio console for the bus
-# and the kernel's console; devtmpfs, which the kernel mounts, for the
-# port; PAT, without which the kernel makes no resourceN_wc file and BAR1
+# and the kernel's console; devtmpfs, which swm-scrub mounts (the
+# kernel's own mount skips an initramfs), for the port; PAT, without which the kernel makes no resourceN_wc file and BAR1
 # could not be mapped write-combined (arch_can_pci_mmap_wc).
 CONFIG_PCI=y
 CONFIG_VIRTIO_PCI=y

@@ -2157,6 +2157,31 @@ session_blob_open(struct session_config *cfg, const char *name,
 	if (kernel_blob_resolve(root, NULL, flavor, blob, sizeof(blob),
 	    cfg->kernel_hash, sizeof(cfg->kernel_hash), errbuf, errlen) != 0)
 		return (-1);
+	/*
+	 * The scrub's blob held to the index's digest here too, before the
+	 * monitor binds the card for it (doc/design-gpu-scrub.md, "How the
+	 * monitor runs it"): the VMM's own check would come only
+	 * after the take.
+	 */
+	if (cfg->scrub) {
+		char	got[SESSION_HASH_MAX];
+		off_t	n;
+
+		if ((fd = vm_file_open("kernel", blob, O_RDONLY, got, &n,
+		    errbuf, errlen)) < 0)
+			return (-1);
+		if (strcmp(got, cfg->kernel_hash) != 0) {
+			snprintf(errbuf, errlen, "kernel %s: not the digest the "
+			    "signed index names", blob);
+			(void)close(fd);
+			return (-1);
+		}
+		cfg->kernel_fd = fd;
+		warnx("session %s: kernel %s %lld bytes sha256=%s (signed "
+		    "blob, held to it)", name, blob, (long long)n,
+		    cfg->kernel_hash);
+		return (0);
+	}
 	fd = open(blob, O_RDONLY | O_CLOEXEC | O_NOCTTY);
 	if (fd < 0) {
 		snprintf(errbuf, errlen, "kernel %s: %s", blob, strerror(errno));

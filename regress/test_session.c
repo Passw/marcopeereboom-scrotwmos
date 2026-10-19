@@ -985,6 +985,28 @@ test_blob(void)
 		    "kernel)\n");
 	}
 
+	/*
+	 * The scrub's blob is held to the index's digest before the take:
+	 * the real tree's, where it carries the scrub flavor.  A blob that
+	 * does not hold is check-scrub's "digest" leg.
+	 */
+	if (kernel_blob_resolve(rroot, NULL, "scrub", blob, sizeof(blob),
+	    realhash, sizeof(realhash), errbuf, sizeof(errbuf)) == 0 &&
+	    session_scrub_config(&cfg, "/usr/bin/swm-vmm", 0, 0, "0000:01:00.0",
+	    errbuf, sizeof(errbuf)) == 0) {
+		before = open_fds();
+		if (session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0) {
+			ASSERT(cfg.kernel_fd > 2 &&
+			    strcmp(cfg.kernel_hash, realhash) == 0,
+			    "blob: the scrub's blob opens, its digest held");
+			session_vm_files_close(&cfg);
+			ASSERT(open_fds() == before,
+			    "blob: the scrub's open leaks no fd");
+		} else
+			printf("  (note: launcher tree not resolvable here: "
+			    "%s)\n", errbuf);
+	}
+
 	unlink(canary);		/* the canary, if the probe somehow wrote it */
 	unlink(script);
 	unlink(index);

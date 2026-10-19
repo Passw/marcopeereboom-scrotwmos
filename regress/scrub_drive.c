@@ -52,7 +52,7 @@ drive_say(const char *line)
 static void
 drive_alert(uint32_t code, size_t g)
 {
-	fprintf(stderr, "alert #%08X\n", code);
+	fprintf(stderr, "alert #%08X gpu %zu\n", code, g);
 }
 
 static void
