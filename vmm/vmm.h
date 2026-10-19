@@ -467,11 +467,14 @@ int	arch_handle_exit(struct vcpu *v);
  * and before the guest runs; trunk adds the switch's calls (-T), and gfx,
  * -R's number on a 3D path the device serves (vgpu_region), the map's,
  * else -1; msix, a PCI function has MSI-X (pci_msix), the route
- * table's; vfio, a GPU is passed through (-V): madvise held to
- * MADV_DONTNEED and the memslot request for its BARs, else any advice,
- * the balloon's.  -1 with the reason said.
+ * table's; vfio, nvfio of them, the device descriptors of a GPU passed
+ * through (-V, vfio_fds): madvise held to MADV_DONTNEED, the memslot
+ * request for its BARs, KVM_IRQFD, VFIO_DEVICE_SET_IRQS on those
+ * descriptors and the budget's sleep (pci.c); with none, any advice, the
+ * balloon's.  -1 with the reason said.
  */
-int	vmm_seccomp_install(int trunk, int gfx, int msix, int vfio);
+int	vmm_seccomp_install(int trunk, int gfx, int msix, const int *vfio,
+	    int nvfio);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
@@ -561,10 +564,13 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * closes both before it returns, whatever it returns: 0, or the
  * VMM_EXIT_* code the VMM ends with, its line said.  vfio_stop, at exit:
  * the error and request thread joined, the device descriptors closed.
+ * vfio_fds: the device descriptors, for the filter, into fd, at most
+ * max; their count.
  */
 #define VFIO_FN_MAX	8
 const char	*vfio_addrs(const char *list);
 int	vfio_start(struct vm *vm, int container, int group);
+int	vfio_fds(int *fd, int max);
 void	vfio_stop(void);
 
 /*

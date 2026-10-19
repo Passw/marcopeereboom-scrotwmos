@@ -1225,7 +1225,7 @@ run(enum leg leg, int rootfd)
 	if ((leg == L_FUSE || leg >= L_OPENDIR) &&
 	    (s = fuse_up(rootfd)) == NULL)
 		_exit(2);
-	if (vmm_seccomp_install(trunk, -1, 0, 0) != 0)
+	if (vmm_seccomp_install(trunk, -1, 0, NULL, 0) != 0)
 		_exit(3);
 	switch (leg) {
 	case L_CONTROL:

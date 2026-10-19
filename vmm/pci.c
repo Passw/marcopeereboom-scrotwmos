@@ -83,15 +83,39 @@
  * the PBA bit while masked, the eventfd while routed.  None of what the
  * guest gets wrong here is hostile: it reaches no one but that guest.
  *
+ * A passed-through function's vectors (doc/design-vm-vfio.md,
+ * "Interrupts") are the device's: VFIO writes their eventfds in the host
+ * kernel, and the bus never fires them.  Its table and PBA sit in the
+ * device's own BARs, on pages that exit.  Each vector has its irqfd only
+ * while it is deliverable: a masked vector's interrupts count in its
+ * eventfd, and putting the irqfd back delivers them once, as KVM's
+ * assign does when the count is above zero; a read of its pending bit
+ * is a ppoll of the eventfd with no wait, which reads nothing.  Plain
+ * MSI is such a function's alone: its vectors are deliverable while
+ * Enable is set and MSI-X's is not, and unmasked when the capability
+ * masks; one with no mask commits at Enable and at each write of its
+ * data word (decision 6).  The function's mode, INTx, MSI or MSI-X, is
+ * the device's to hear (struct pci_func's irq): the vectors that become
+ * deliverable are armed first, then the device told, then the vectors
+ * that stopped lose their irqfds.  Every route commit, irqfd change and
+ * call the device makes for a mode counts against the function's
+ * budget.  Past it, a vcpu whose config or table write could make
+ * another sleeps to the second's end before the exit does anything,
+ * holding no lock, in pci_mmio; an exit begun under it makes its
+ * changes whole.
+ *
  * The locks, in the order taken: the bus lock; the device's own (struct
  * pci_func's lock), around what the device must see whole; the vector
- * lock, one a function, which guards its table, PBA, eventfds, the
- * entries last checked, and the mirror of Bus Master Enable, MSI-X
- * Enable and the Function Mask, copied from config space by the write
+ * lock, one a function, which guards its table, PBA, eventfds and their
+ * irqfds, the entries last checked, the mode, the budget, and the
+ * mirror of Bus Master Enable, MSI-X Enable, the Function Mask and
+ * MSI's Enable and mask bits, copied from config space by the write
  * that changes them; the route lock, one a VM, around the route table
  * and its commit.  The fire path and the device's DMA check read the
  * mirror under the vector lock alone, never config space.
  */
+
+#define _GNU_SOURCE	/* ppoll(2) */
 
 #include "vmm/pci.h"
 
@@ -99,6 +123,7 @@
 #include <sys/ioctl.h>
 
 #include <err.h>
+#include <poll.h>
 #include <pthread.h>
 #include <string.h>
 #include <time.h>
@@ -110,7 +135,7 @@
 #define PCI_SAID_ACCESS		0x4	/* a bad width, or across the end */
 #define PCI_SAID_TABLE		0x8	/* the MSI-X table's or PBA's */
 #define PCI_SAID_ROUTE		0x10	/* an entry off the allowlist */
-#define PCI_SAID_BUDGET		0x20	/* past the commit budget */
+#define PCI_SAID_BUDGET		0x20	/* past the budget */
 
 #define PCI_BAR_REG(i)		(PCI_BASE_ADDRESS_0 + 4 * (i))
 #define PCI_CMD_WRITABLE	(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | \
@@ -122,13 +147,11 @@
 
 /*
  * The capability list's start, past the type 0 header, and the offset
- * past a capability of len bytes at at, 4-byte aligned; the commits a
- * function makes in a second before each is counted and said; the
- * routes, KVM's own 40 and one a vector.
+ * past a capability of len bytes at at, 4-byte aligned; the routes,
+ * KVM's own 40 and one a vector.
  */
 #define PCI_CAP_START		0x40
 #define PCI_CAP_NEXT(at, len)	(((at) + (len) + 3) & ~3U)
-#define PCI_COMMIT_BUDGET	100
 #define PCI_ROUTE_IRQCHIP	40
 #define PCI_ROUTE_MAX		(PCI_ROUTE_IRQCHIP + PCI_GSI_MAX)
 
@@ -137,12 +160,14 @@ _Static_assert(PCI_GSI_BASE + PCI_GSI_MAX <= 4096,
     "the GSIs pass KVM's routes (KVM_MAX_IRQ_ROUTES)");
 
 /*
- * A vector: its eventfd, bound by an irqfd to its GSI; and the entry
- * last checked at a commit, routed when it passed the allowlist.
+ * A vector: its eventfd, bound by an irqfd to its GSI, a passed-through
+ * function's only while on; and the entry last checked at a commit,
+ * routed when it passed the allowlist.
  */
 struct pci_vec {
 	int		efd;
 	uint32_t	gsi;
+	int		on;
 	int		checked;
 	int		routed;
 	uint32_t	addr_lo;
@@ -150,12 +175,21 @@ struct pci_vec {
 	uint32_t	data;
 };
 
-/* A function's vectors, under mtx, the vector lock. */
+/*
+ * A function's vectors, under mtx, the vector lock: MSI-X's, and a
+ * passed-through function's plain MSI's.
+ */
 struct pci_msix {
 	pthread_mutex_t	 mtx;
 	pthread_mutex_t	*dev;		/* the device's, taken before mtx */
+	pci_irq_fn	 irq;		/* a passed-through function's */
+	void		*arg;
+	int		 mode;		/* PCI_IRQ_*, as irq last heard it */
 	int		 nvec;		/* 0: no MSI-X */
-	int		 bar;
+	int		 bar;		/* the table's BAR, */
+	uint64_t	 tab_off;	/* its offset in it, */
+	int		 pba_bar;	/* and the PBA's */
+	uint64_t	 pba_off;
 	uint32_t	 cap;		/* the capability's offset */
 	int		 master;	/* the mirror of config space */
 	int		 enable;
@@ -163,12 +197,19 @@ struct pci_msix {
 	uint32_t	 tab[PCI_MSIX_MAX][PCI_MSIX_ENTRY_SIZE / 4];
 	uint64_t	 pba[PCI_MSIX_MAX / 64];
 	struct pci_vec	 v[PCI_MSIX_MAX];
+	int		 nmsi;		/* plain MSI's vectors, 0: none */
+	uint32_t	 msi;		/* its capability's offset */
+	uint16_t	 msi_flags;	/* its flags as pci_add made them */
+	int		 msi_on;	/* the mirror of its Enable, */
+	int		 msi_n;		/* the vectors Enable took, */
+	uint32_t	 msi_mask;	/* and its mask bits */
+	struct pci_vec	 mv[PCI_MSI_MAX];
 	time_t		 sec;		/* the budget's second */
-	uint32_t	 commits;	/* and the commits made in it */
+	uint32_t	 items;		/* and the changes made in it */
 	uint32_t	 said;
 	uint64_t	 refused;	/* bad accesses, entries not routed */
 	uint64_t	 lost;		/* fires with nothing to deliver */
-	uint64_t	 over;		/* commits past the budget */
+	uint64_t	 over;		/* changes past the budget */
 };
 
 /* A mapped piece of a passed-through BAR: its offset, length, memslot. */
@@ -539,26 +580,122 @@ msix_said(struct pci_msix *m, uint32_t kind)
 }
 
 /*
- * The commit, under the vector lock, when vector v has become
- * deliverable: nothing when its entry is the one last checked; else the
- * entry checked against the allowlist, and the route table, with its
- * route in, changed or taken out, sent whole.  An entry refused with no
- * route before sends nothing.  A table KVM refuses is the VMM's failure,
- * not the guest's: every entry in it passed the allowlist.
+ * The sleep the budget asks of this vcpu: the end of the second its
+ * exit found spent (spent).  Each vcpu is a thread, and it takes the
+ * sleep in pci_mmio once it holds no lock (pay).
+ */
+static __thread struct timespec	owed;
+
+/*
+ * n changes to the function's interrupts, under the vector lock: past
+ * PCI_BUDGET in a second each is counted, the first said.  A
+ * passed-through function's next exit then finds the budget spent.
  */
 static void
-commit(struct vm *vm, struct pci_fn *f, int v)
+budget(struct pci_fn *f, int n)
+{
+	struct pci_msix	*m = &f->m;
+	struct timespec	 ts;
+	uint32_t	 was;
+
+	if (n <= 0)
+		return;
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	if (ts.tv_sec != m->sec) {
+		m->sec = ts.tv_sec;
+		m->items = 0;
+	}
+	was = m->items;
+	m->items += (uint32_t)n;
+	if (m->items <= PCI_BUDGET)
+		return;
+	m->over += m->items - (was > PCI_BUDGET ? was : PCI_BUDGET);
+	if (!msix_said(m, PCI_SAID_BUDGET))
+		warnx("pci: 00:%02x.%x: past %d interrupt changes a second",
+		    f->devfn >> 3, f->devfn & 7, PCI_BUDGET);
+}
+
+/*
+ * Before an exit that may change a passed-through function's interrupts,
+ * under the vector lock: 1 when the second's budget is spent, the vcpu
+ * owing the sleep to its end, taken before the exit does anything, so
+ * no exit begun past the budget makes an item.
+ */
+static int
+spent(struct pci_fn *f)
+{
+	struct pci_msix	*m = &f->m;
+	struct timespec	 ts;
+
+	if (m->irq == NULL)
+		return (0);
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	if (ts.tv_sec != m->sec || m->items < PCI_BUDGET)
+		return (0);
+	owed.tv_sec = m->sec + 1;
+	owed.tv_nsec = 0;
+	return (1);
+}
+
+/*
+ * The sleep a vcpu owes the budget, with no lock held: to the end of the
+ * second whose budget its exit found spent, on the clock the budget
+ * reads.  Returns 1 when it slept to that end; 0 when a signal that
+ * ends the VM ended it early.
+ */
+static int
+pay(void)
+{
+	return (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &owed,
+	    NULL) == 0);
+}
+
+/*
+ * A passed-through function's vector given its irqfd (on 1) or its irqfd
+ * taken off, a change of the budget's; taking it off reads its eventfd
+ * to zero in KVM (virt/kvm/eventfd.c, irqfd_shutdown), and putting it
+ * back delivers once when the count is above zero.  An irqfd KVM refuses
+ * is the VMM's failure.
+ */
+static void
+irqfd(struct vm *vm, struct pci_fn *f, struct pci_vec *e, int on)
+{
+	struct kvm_irqfd	q;
+
+	if (e->on == on)
+		return;
+	budget(f, 1);
+	memset(&q, 0, sizeof(q));
+	q.fd = (uint32_t)e->efd;
+	q.gsi = e->gsi;
+	q.flags = on ? 0 : KVM_IRQFD_FLAG_DEASSIGN;
+	if (ioctl(vm->vm_fd, KVM_IRQFD, &q) != 0) {
+		warn("pci: 00:%02x.%x: KVM_IRQFD on GSI %u", f->devfn >> 3,
+		    f->devfn & 7, e->gsi);
+		vm_halt(vm, VMM_HALT_FAILURE);
+		return;
+	}
+	e->on = on;
+}
+
+/*
+ * The commit, under the vector lock, when vector v, e, has become
+ * deliverable with the entry lo, hi, data: nothing when it is the one
+ * last checked; else the entry checked against the allowlist, and the
+ * route table, with its route in, changed or taken out, sent whole.  An
+ * entry refused with no route before sends nothing.  A table KVM refuses
+ * is the VMM's failure, not the guest's: every entry in it passed the
+ * allowlist.
+ */
+static void
+commit(struct vm *vm, struct pci_fn *f, struct pci_vec *e, int v,
+    uint32_t lo, uint32_t hi, uint32_t data)
 {
 	struct pci_msix			*m = &f->m;
-	struct pci_vec			*e = &m->v[v];
 	struct kvm_irq_routing_entry	*r = bus.rt.r.entries;
-	struct timespec			 ts;
-	uint32_t			 lo, hi, data, i;
+	uint32_t			 i;
 	int				 ok, had, rv;
 
-	lo = m->tab[v][PCI_MSIX_ENTRY_LOWER_ADDR / 4];
-	hi = m->tab[v][PCI_MSIX_ENTRY_UPPER_ADDR / 4];
-	data = m->tab[v][PCI_MSIX_ENTRY_DATA / 4];
 	if (e->checked && e->addr_lo == lo && e->addr_hi == hi &&
 	    e->data == data)
 		return;
@@ -579,18 +716,7 @@ commit(struct vm *vm, struct pci_fn *f, int v)
 			return;
 	}
 
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	if (ts.tv_sec != m->sec) {
-		m->sec = ts.tv_sec;
-		m->commits = 0;
-	}
-	if (++m->commits > PCI_COMMIT_BUDGET) {
-		m->over++;
-		if (!msix_said(m, PCI_SAID_BUDGET))
-			warnx("pci: 00:%02x.%x: past %d route commits a second",
-			    f->devfn >> 3, f->devfn & 7, PCI_COMMIT_BUDGET);
-	}
-
+	budget(f, 1);
 	(void)pthread_mutex_lock(&bus.rmtx);
 	for (i = PCI_ROUTE_IRQCHIP; i < bus.rt.r.nr; i++)
 		if (r[i].gsi == e->gsi)
@@ -660,7 +786,13 @@ arm(struct vm *vm, struct pci_fn *f, int v)
 	struct pci_msix	*m = &f->m;
 	uint64_t	 bit = 1ULL << (v % 64);
 
-	commit(vm, f, v);
+	commit(vm, f, &m->v[v], v, m->tab[v][PCI_MSIX_ENTRY_LOWER_ADDR / 4],
+	    m->tab[v][PCI_MSIX_ENTRY_UPPER_ADDR / 4],
+	    m->tab[v][PCI_MSIX_ENTRY_DATA / 4]);
+	if (m->irq != NULL) {
+		irqfd(vm, f, &m->v[v], 1);
+		return;
+	}
 	if (m->pba[v / 64] & bit) {
 		m->pba[v / 64] &= ~bit;
 		fire(m, v);
@@ -668,33 +800,132 @@ arm(struct vm *vm, struct pci_fn *f, int v)
 }
 
 /*
- * The mirror, after a config write to the command register or the
- * control word, under the bus lock: Bus Master Enable, MSI-X Enable and
- * the Function Mask copied under the device's lock and the vector lock,
- * and each vector that this write made deliverable armed, in order;
- * then, the vector lock dropped, the device told of a change of Bus
- * Master Enable, under its own.
+ * Plain MSI's registers in its capability: the data word, the mask bits
+ * and the pending bits, where its flags put them; and its length.
+ */
+static uint32_t
+msi_reg(const struct pci_msix *m, uint32_t reg32, uint32_t reg64)
+{
+	return (m->msi + ((m->msi_flags & PCI_MSI_FLAGS_64BIT) ? reg64 :
+	    reg32));
+}
+
+static uint32_t
+msi_len(int is64, int mask)
+{
+	if (mask)
+		return (is64 ? PCI_MSI_PENDING_64 + 4 : PCI_MSI_PENDING_32 + 4);
+	return (is64 ? PCI_MSI_DATA_64 + 2 : PCI_MSI_DATA_32 + 2);
+}
+
+/*
+ * MSI's vector i deliverable: Enable set, MSI-X's not, one of the
+ * vectors Enable took, and unmasked when the capability masks.
+ */
+static int
+msi_deliverable(const struct pci_msix *m, int i)
+{
+	return (m->msi_on && !m->enable && i < m->msi_n &&
+	    !((m->msi_flags & PCI_MSI_FLAGS_MASKBIT) &&
+	    (m->msi_mask >> i & 1)));
+}
+
+/*
+ * MSI's vector i has just become deliverable, or a capability with no
+ * mask has had its data word written while it is: its route committed
+ * if its entry changed, and its irqfd.  The entry is the capability's
+ * address and its data with the vector's number in the bits Enable gave
+ * the device, under the bus lock that guards config space.
  */
 static void
-mirror(struct vm *vm, struct pci_fn *f)
+msi_arm(struct vm *vm, struct pci_fn *f, int i)
 {
 	struct pci_msix	*m = &f->m;
-	uint16_t	 ctl = 0;
-	int		 was, was_master, changed, on, v;
+	uint32_t	 lo, hi = 0, data;
+
+	lo = get32(f->cfg, m->msi + PCI_MSI_ADDRESS_LO);
+	if (m->msi_flags & PCI_MSI_FLAGS_64BIT)
+		hi = get32(f->cfg, m->msi + PCI_MSI_ADDRESS_HI);
+	data = get16(f->cfg, msi_reg(m, PCI_MSI_DATA_32, PCI_MSI_DATA_64));
+	data = (data & ~(uint32_t)(m->msi_n - 1)) | (uint32_t)i;
+	commit(vm, f, &m->mv[i], i, lo, hi, data);
+	irqfd(vm, f, &m->mv[i], 1);
+}
+
+/*
+ * The mirror, after a config write to the command register, the MSI-X
+ * control word or the MSI capability, under the bus lock: Bus Master
+ * Enable, MSI-X Enable, the Function Mask, MSI's Enable and mask bits
+ * copied under the device's lock and the vector lock, and each vector
+ * that this write made deliverable armed, in order; MSI's with no mask
+ * committed again at a write of its data word (datawr).  Then a
+ * passed-through function's device told its new mode, and each vector
+ * that stopped being deliverable has its irqfd taken off.  Then, the
+ * vector lock dropped, the device told of a change of Bus Master Enable,
+ * under its own.
+ */
+static void
+mirror(struct vm *vm, struct pci_fn *f, int datawr)
+{
+	struct pci_msix	*m = &f->m;
+	uint8_t		 xwas[PCI_MSIX_MAX], mwas[PCI_MSI_MAX];
+	int		 efd[PCI_MSIX_MAX];
+	uint16_t	 ctl = 0, mf = 0;
+	int		 was_master, changed, on, v, mode, n, k, nomask;
 
 	if (m->nvec != 0)
 		ctl = get16(f->cfg, m->cap + PCI_MSIX_FLAGS);
+	if (m->nmsi != 0)
+		mf = get16(f->cfg, m->msi + PCI_MSI_FLAGS);
+	nomask = !(m->msi_flags & PCI_MSI_FLAGS_MASKBIT);
 	if (m->dev != NULL)
 		(void)pthread_mutex_lock(m->dev);
 	(void)pthread_mutex_lock(&m->mtx);
-	was = m->enable && !m->fmask;
+	for (v = 0; v < m->nvec; v++)
+		xwas[v] = (uint8_t)deliverable(m, v);
+	for (v = 0; v < m->nmsi; v++)
+		mwas[v] = (uint8_t)msi_deliverable(m, v);
 	was_master = m->master;
 	m->master = (f->cfg[PCI_COMMAND] & PCI_COMMAND_MASTER) != 0;
 	m->enable = (ctl & PCI_MSIX_FLAGS_ENABLE) != 0;
 	m->fmask = (ctl & PCI_MSIX_FLAGS_MASKALL) != 0;
-	for (v = 0; !was && v < m->nvec; v++)
-		if (deliverable(m, v))
+	if (m->nmsi != 0) {
+		/* The vectors the device may use are fixed at Enable. */
+		if ((mf & PCI_MSI_FLAGS_ENABLE) && !m->msi_on) {
+			m->msi_n = 1 << ((mf & PCI_MSI_FLAGS_QSIZE) >> 4);
+			if (m->msi_n > m->nmsi)
+				m->msi_n = m->nmsi;
+		}
+		m->msi_on = (mf & PCI_MSI_FLAGS_ENABLE) != 0;
+		if (!nomask)
+			m->msi_mask = get32(f->cfg, msi_reg(m,
+			    PCI_MSI_MASK_32, PCI_MSI_MASK_64));
+	}
+	for (v = 0; v < m->nvec; v++)
+		if (!xwas[v] && deliverable(m, v))
 			arm(vm, f, v);
+	for (v = 0; v < m->nmsi; v++)
+		if (msi_deliverable(m, v) && (!mwas[v] || (datawr && nomask)))
+			msi_arm(vm, f, v);
+	mode = m->enable ? PCI_IRQ_MSIX : m->msi_on ? PCI_IRQ_MSI :
+	    PCI_IRQ_INTX;
+	if (m->irq != NULL && mode != m->mode) {
+		n = 0;
+		for (v = 0; mode == PCI_IRQ_MSIX && v < m->nvec; v++)
+			efd[n++] = m->v[v].efd;
+		for (v = 0; mode == PCI_IRQ_MSI && v < m->msi_n; v++)
+			efd[n++] = m->mv[v].efd;
+		if ((k = m->irq(vm, m->arg, mode, n, efd)) < 0)
+			vm_halt(vm, VMM_HALT_FAILURE);
+		budget(f, k);
+		m->mode = mode;
+	}
+	for (v = 0; m->irq != NULL && v < m->nvec; v++)
+		if (xwas[v] && !deliverable(m, v))
+			irqfd(vm, f, &m->v[v], 0);
+	for (v = 0; v < m->nmsi; v++)
+		if (mwas[v] && !msi_deliverable(m, v))
+			irqfd(vm, f, &m->mv[v], 0);
 	changed = was_master != m->master;
 	on = m->master;
 	(void)pthread_mutex_unlock(&m->mtx);
@@ -705,30 +936,123 @@ mirror(struct vm *vm, struct pci_fn *f)
 }
 
 /*
- * The guest at the MSI-X BAR, under the device's lock and the vector
- * lock: 4 or 8 bytes, aligned to the width, inside the table or the
- * PBA; anything else reads all ones and its write is dropped, counted.
- * A write to an entry's address or data changes the bus's copy alone;
- * one that unmasks a vector that is then deliverable arms it.  The PBA
- * is read-only.
+ * The pending bits of n vectors at e, under the vector lock: each that
+ * idle names, one not deliverable, whose irqfd is off, polled with no
+ * wait, one ppoll for them all; an eventfd with a count is pending.
+ * Polling reads nothing, so the count stays for the irqfd's return.
  */
 static void
-msix_io(struct vm *vm, struct pci_fn *f, uint64_t off, uint32_t len,
-    uint8_t *data, int is_write)
+polled(const struct pci_vec *e, const uint8_t *idle, int n, uint64_t *bits)
+{
+	struct pollfd	pfd[PCI_MSIX_MAX];
+	struct timespec	zero = { 0, 0 };
+	int		at[PCI_MSIX_MAX], np = 0, v;
+
+	memset(bits, 0, (size_t)(n + 63) / 64 * sizeof(*bits));
+	for (v = 0; v < n; v++) {
+		if (!idle[v])
+			continue;
+		pfd[np].fd = e[v].efd;
+		pfd[np].events = POLLIN;
+		pfd[np].revents = 0;
+		at[np++] = v;
+	}
+	if (np == 0 || ppoll(pfd, (nfds_t)np, &zero, NULL) <= 0)
+		return;
+	for (v = 0; v < np; v++)
+		if (pfd[v].revents & POLLIN)
+			bits[at[v] / 64] |= 1ULL << (at[v] % 64);
+}
+
+/*
+ * MSI's pending bits, before the guest reads them, under the bus lock:
+ * polled into the bus's copy.
+ */
+static void
+msi_pending(struct pci_fn *f)
 {
 	struct pci_msix	*m = &f->m;
-	uint64_t	 tab = (uint64_t)m->nvec * PCI_MSIX_ENTRY_SIZE;
-	uint64_t	 pba = (uint64_t)(m->nvec + 63) / 64 * 8;
-	uint32_t	 val, *w;
-	uint64_t	 k;
-	int		 v, was;
+	uint8_t		 idle[PCI_MSI_MAX];
+	uint64_t	 bits;
+	int		 i;
 
+	(void)pthread_mutex_lock(&m->mtx);
+	for (i = 0; i < m->nmsi; i++)
+		idle[i] = (uint8_t)!msi_deliverable(m, i);
+	polled(m->mv, idle, m->nmsi, &bits);
+	(void)pthread_mutex_unlock(&m->mtx);
+	put32(f->cfg, msi_reg(m, PCI_MSI_PENDING_32, PCI_MSI_PENDING_64),
+	    (uint32_t)bits);
+}
+
+/* The MSI-X table's and PBA's lengths. */
+static uint64_t
+tab_len(const struct pci_msix *m)
+{
+	return ((uint64_t)m->nvec * PCI_MSIX_ENTRY_SIZE);
+}
+
+static uint64_t
+pba_len(const struct pci_msix *m)
+{
+	return ((uint64_t)(m->nvec + 63) / 64 * 8);
+}
+
+/*
+ * An access to BAR bar at off, len bytes, that the bus serves as MSI-X's:
+ * of a function of the VMM's own, any in its MSI-X BAR; of a
+ * passed-through function, any that touches the table or the PBA, the
+ * rest of their pages the device's.  Fixed at pci_add: read unlocked.
+ */
+static int
+msix_hit(const struct pci_msix *m, int bar, uint64_t off, uint32_t len)
+{
+	if (m->nvec == 0)
+		return (0);
+	if (m->irq == NULL)
+		return (bar == m->bar);
+	return ((bar == m->bar && off < m->tab_off + tab_len(m) &&
+	    m->tab_off < off + len) || (bar == m->pba_bar &&
+	    off < m->pba_off + pba_len(m) && m->pba_off < off + len));
+}
+
+/*
+ * The guest at the MSI-X table or PBA, in BAR bar, under the device's
+ * lock and the vector lock: 4 or 8 bytes, aligned to the width, inside
+ * the table or the PBA; anything else reads all ones and its write is
+ * dropped, counted.  A write to an entry's address or data changes the
+ * bus's copy alone; one that unmasks a vector that is then deliverable
+ * arms it, and one that masks a passed-through function's takes its
+ * irqfd off.  The PBA is read-only: a passed-through function's polled.
+ * With check, a table write of a passed-through function finds its
+ * budget spent or not: spent, it returns 1, the vcpu owing a sleep and
+ * nothing done; else 0.
+ */
+static int
+msix_io(struct vm *vm, struct pci_fn *f, int bar, uint64_t off,
+    uint32_t len, uint8_t *data, int is_write, int check)
+{
+	struct pci_msix	*m = &f->m;
+	uint64_t	 pba[PCI_MSIX_MAX / 64], k, t;
+	uint8_t		 idle[PCI_MSIX_MAX];
+	uint32_t	 val, *w;
+	int		 v, was, in_tab, in_pba;
+
+	in_tab = bar == m->bar && off >= m->tab_off &&
+	    off - m->tab_off + len <= tab_len(m);
+	in_pba = bar == m->pba_bar && off >= m->pba_off &&
+	    off - m->pba_off + len <= pba_len(m);
 	if (m->dev != NULL)
 		(void)pthread_mutex_lock(m->dev);
 	(void)pthread_mutex_lock(&m->mtx);
+	if (is_write && in_tab && check && spent(f)) {
+		(void)pthread_mutex_unlock(&m->mtx);
+		if (m->dev != NULL)
+			(void)pthread_mutex_unlock(m->dev);
+		return (1);
+	}
 	if ((len != 4 && len != 8) || (off & (len - 1)) != 0 ||
-	    (off + len > tab && (off < PCI_MSIX_PBA_OFF ||
-	    off + len > PCI_MSIX_PBA_OFF + pba))) {
+	    (!in_tab && !in_pba)) {
 		m->refused++;
 		if (!msix_said(m, PCI_SAID_TABLE))
 			warnx("pci: 00:%02x.%x: MSI-X table or PBA accessed "
@@ -736,16 +1060,22 @@ msix_io(struct vm *vm, struct pci_fn *f, uint64_t off, uint32_t len,
 			    (unsigned long long)off, len);
 		if (!is_write)
 			memset(data, 0xff, len);
-	} else if (off >= PCI_MSIX_PBA_OFF) {
-		if (!is_write)
-			memcpy(data, (uint8_t *)m->pba + off -
-			    PCI_MSIX_PBA_OFF, len);
+	} else if (!in_tab) {
+		if (!is_write && m->irq != NULL) {
+			for (v = 0; v < m->nvec; v++)
+				idle[v] = (uint8_t)!deliverable(m, v);
+			polled(m->v, idle, m->nvec, pba);
+			memcpy(data, (uint8_t *)pba + off - m->pba_off, len);
+		} else if (!is_write)
+			memcpy(data, (uint8_t *)m->pba + off - m->pba_off,
+			    len);
 	} else if (!is_write)
-		memcpy(data, (uint8_t *)m->tab + off, len);
+		memcpy(data, (uint8_t *)m->tab + off - m->tab_off, len);
 	else
 		for (k = 0; k < len; k += 4) {
-			v = (int)((off + k) / PCI_MSIX_ENTRY_SIZE);
-			w = &m->tab[v][(off + k) % PCI_MSIX_ENTRY_SIZE / 4];
+			t = off - m->tab_off + k;
+			v = (int)(t / PCI_MSIX_ENTRY_SIZE);
+			w = &m->tab[v][t % PCI_MSIX_ENTRY_SIZE / 4];
 			memcpy(&val, data + k, sizeof(val));
 			if (w != &m->tab[v][PCI_MSIX_ENTRY_VECTOR_CTRL / 4]) {
 				*w = val;
@@ -755,10 +1085,13 @@ msix_io(struct vm *vm, struct pci_fn *f, uint64_t off, uint32_t len,
 			*w = val & PCI_MSIX_ENTRY_CTRL_MASKBIT;
 			if (!was && deliverable(m, v))
 				arm(vm, f, v);
+			else if (was && !deliverable(m, v) && m->irq != NULL)
+				irqfd(vm, f, &m->v[v], 0);
 		}
 	(void)pthread_mutex_unlock(&m->mtx);
 	if (m->dev != NULL)
 		(void)pthread_mutex_unlock(m->dev);
+	return (0);
 }
 
 void
@@ -794,20 +1127,17 @@ pci_msix(void)
 }
 
 /*
- * A function's vectors, at pci_add: KVM's routing and irqfds checked for
+ * n vectors at e, on the next GSIs: KVM's routing and irqfds checked for
  * once a VM, the route table begun with KVM's own; then for each vector
- * an eventfd and its irqfd on the next GSI, the vector masked; then the
- * capability at at, linked from the next pointer at link, its Enable and
- * Function Mask the guest's to write.  Returns 0, or -1 with the reason
- * said and every eventfd closed.
+ * an eventfd and, but for a passed-through function's, whose irqfds come
+ * and go with what is deliverable, its irqfd.  Returns 0, or -1 with the
+ * reason said and every eventfd closed.
  */
 static int
-msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
-    uint32_t at, uint32_t link)
+vecs_add(struct vm *vm, struct pci_vec *e, int n, int passed)
 {
-	struct pci_msix		*m = &f->m;
-	struct kvm_irqfd	 irqfd;
-	int			 v;
+	struct kvm_irqfd	irqfd;
+	int			v;
 
 	if (bus.ngsi == 0) {
 		if (ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IRQFD) <= 0 ||
@@ -818,33 +1148,105 @@ msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
 		}
 		route_init();
 	}
-	for (v = 0; v < pf->nvec; v++) {
-		m->v[v].gsi = (uint32_t)(PCI_GSI_BASE + bus.ngsi + v);
-		if ((m->v[v].efd = eventfd(0, EFD_CLOEXEC |
-		    EFD_NONBLOCK)) == -1) {
+	for (v = 0; v < n; v++) {
+		e[v].gsi = (uint32_t)(PCI_GSI_BASE + bus.ngsi + v);
+		if ((e[v].efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) == -1) {
 			warn("pci: eventfd");
 			break;
 		}
+		if (passed)
+			continue;
 		memset(&irqfd, 0, sizeof(irqfd));
-		irqfd.fd = (uint32_t)m->v[v].efd;
-		irqfd.gsi = m->v[v].gsi;
+		irqfd.fd = (uint32_t)e[v].efd;
+		irqfd.gsi = e[v].gsi;
 		if (ioctl(vm->vm_fd, KVM_IRQFD, &irqfd) != 0) {
 			warn("pci: KVM_IRQFD");
-			(void)close(m->v[v].efd);
+			(void)close(e[v].efd);
 			break;
 		}
-		m->tab[v][PCI_MSIX_ENTRY_VECTOR_CTRL / 4] =
-		    PCI_MSIX_ENTRY_CTRL_MASKBIT;
+		e[v].on = 1;
 	}
-	if (v < pf->nvec) {
+	if (v < n) {
 		while (v-- > 0)
-			(void)close(m->v[v].efd);
+			(void)close(e[v].efd);
 		return (-1);
 	}
+	bus.ngsi += n;
+	return (0);
+}
+
+/*
+ * A passed-through function's plain MSI, at pci_add: its vectors, then
+ * the capability at at, linked from the next pointer at link, offering
+ * pf->msi vectors, 64-bit and masking as pf says.  The guest may write
+ * Enable, the vectors it enables, the address, 16 bits of data and the
+ * mask bits of those offered; the pending bits are polled at each read.
+ */
+static int
+msi_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
+    uint32_t at, uint32_t link)
+{
+	struct pci_msix	*m = &f->m;
+	uint16_t	 flags;
+
+	if (vecs_add(vm, m->mv, pf->msi, 1) != 0)
+		return (-1);
+	flags = (uint16_t)(__builtin_ctz((unsigned)pf->msi) << 1);
+	if (pf->msi64)
+		flags |= PCI_MSI_FLAGS_64BIT;
+	if (pf->msi_mask)
+		flags |= PCI_MSI_FLAGS_MASKBIT;
+	m->nmsi = pf->msi;
+	m->msi = at;
+	m->msi_flags = flags;
+
+	f->cfg[link] = (uint8_t)at;
+	put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
+	f->cfg[at] = PCI_CAP_ID_MSI;
+	put16(f->cfg, at + PCI_MSI_FLAGS, flags);
+	put16(f->wmask, at + PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE |
+	    PCI_MSI_FLAGS_QSIZE);
+	put32(f->wmask, at + PCI_MSI_ADDRESS_LO, 0xfffffffc);
+	if (pf->msi64)
+		put32(f->wmask, at + PCI_MSI_ADDRESS_HI, 0xffffffff);
+	put16(f->wmask, msi_reg(m, PCI_MSI_DATA_32, PCI_MSI_DATA_64), 0xffff);
+	if (pf->msi_mask)
+		put32(f->wmask, msi_reg(m, PCI_MSI_MASK_32, PCI_MSI_MASK_64),
+		    pf->msi == PCI_MSI_MAX ? 0xffffffffU :
+		    (1U << pf->msi) - 1);
+	return (0);
+}
+
+/*
+ * A function's MSI-X, at pci_add: its vectors, each masked; then the
+ * capability at at, linked from the next pointer at link, its Enable and
+ * Function Mask the guest's to write.  The table and the PBA are the
+ * bus's own BAR's, or, of a passed-through function, where pf puts them
+ * in the device's BARs.
+ */
+static int
+msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
+    uint32_t at, uint32_t link)
+{
+	struct pci_msix	*m = &f->m;
+	int		 v;
+
+	if (vecs_add(vm, m->v, pf->nvec, pf->irq != NULL) != 0)
+		return (-1);
+	for (v = 0; v < pf->nvec; v++)
+		m->tab[v][PCI_MSIX_ENTRY_VECTOR_CTRL / 4] =
+		    PCI_MSIX_ENTRY_CTRL_MASKBIT;
 	m->nvec = pf->nvec;
 	m->bar = pf->msix_bar;
+	m->tab_off = 0;
+	m->pba_bar = pf->msix_bar;
+	m->pba_off = PCI_MSIX_PBA_OFF;
+	if (pf->irq != NULL) {
+		m->tab_off = pf->msix_tab;
+		m->pba_bar = pf->msix_pba_bar;
+		m->pba_off = pf->msix_pba;
+	}
 	m->cap = at;
-	bus.ngsi += pf->nvec;
 
 	f->cfg[link] = (uint8_t)at;
 	put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
@@ -852,32 +1254,45 @@ msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
 	put16(f->cfg, at + PCI_MSIX_FLAGS, (uint16_t)(pf->nvec - 1));
 	put16(f->wmask, at + PCI_MSIX_FLAGS, PCI_MSIX_FLAGS_ENABLE |
 	    PCI_MSIX_FLAGS_MASKALL);
-	put32(f->cfg, at + PCI_MSIX_TABLE, (uint32_t)pf->msix_bar);
-	put32(f->cfg, at + PCI_MSIX_PBA, (uint32_t)PCI_MSIX_PBA_OFF |
-	    (uint32_t)pf->msix_bar);
+	put32(f->cfg, at + PCI_MSIX_TABLE, (uint32_t)m->tab_off |
+	    (uint32_t)m->bar);
+	put32(f->cfg, at + PCI_MSIX_PBA, (uint32_t)m->pba_off |
+	    (uint32_t)m->pba_bar);
 	return (0);
+}
+
+/* The access at reg, len bytes, touches the n bytes at at. */
+static int
+over(uint32_t reg, uint32_t len, uint32_t at, uint32_t n)
+{
+	return (reg < at + n && at < reg + len);
 }
 
 /* The write at reg, len bytes, touches the two bytes at at. */
 static int
 touches(uint32_t reg, uint32_t len, uint32_t at)
 {
-	return (reg < at + 2 && at < reg + len);
+	return (over(reg, len, at, 2));
 }
 
 /*
  * A config access, under the bus lock: 1, 2 or 4 bytes, aligned, as the
  * ECAM's rule asks; anything else reads all ones and its write is
  * dropped, counted.  No function there reads all ones too, and its
- * write vanishes, which is how the guest sees an empty slot.
+ * write vanishes, which is how the guest sees an empty slot.  With
+ * check, a write that may change a passed-through function's vectors
+ * finds its budget spent or not: spent, it returns 1, the vcpu owing a
+ * sleep and nothing done; else 0.
  */
-static void
+static int
 cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
-    int is_write)
+    int is_write, int check)
 {
 	struct pci_fn	*f;
-	uint32_t	 reg = ECAM_REG(off), k;
+	struct pci_msix	*m;
+	uint32_t	 reg = ECAM_REG(off), k, mlen = 0;
 	uint16_t	 was, now;
+	int		 vw, s;
 
 	if ((len != 1 && len != 2 && len != 4) || (reg & (len - 1)) != 0) {
 		bus.refused++;
@@ -892,11 +1307,31 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 	if (f == NULL) {
 		if (!is_write)
 			memset(data, 0xff, len);
-		return;
+		return (0);
 	}
+	m = &f->m;
+	if (m->nmsi != 0)
+		mlen = msi_len(m->msi_flags & PCI_MSI_FLAGS_64BIT,
+		    m->msi_flags & PCI_MSI_FLAGS_MASKBIT);
 	if (!is_write) {
+		if ((m->msi_flags & PCI_MSI_FLAGS_MASKBIT) && over(reg, len,
+		    msi_reg(m, PCI_MSI_PENDING_32, PCI_MSI_PENDING_64), 4))
+			msi_pending(f);
 		memcpy(data, f->cfg + reg, len);
-		return;
+		return (0);
+	}
+	/*
+	 * A write to MSI-X's control word or to MSI's capability may change
+	 * the vectors: with check and the budget spent, nothing is done.
+	 */
+	vw = (m->nvec != 0 && touches(reg, len, m->cap + PCI_MSIX_FLAGS)) ||
+	    (m->nmsi != 0 && over(reg, len, m->msi, mlen));
+	if (vw && check) {
+		(void)pthread_mutex_lock(&m->mtx);
+		s = spent(f);
+		(void)pthread_mutex_unlock(&m->mtx);
+		if (s)
+			return (1);
 	}
 	was = get16(f->cfg, PCI_COMMAND) & PCI_CMD_WRITABLE;
 	for (k = 0; k < len; k++)
@@ -914,21 +1349,27 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 		decode(vm);
 	if (f->cmd != NULL && now != was && !(now & PCI_COMMAND_MEMORY))
 		f->cmd(vm, f->arg, now);
-	if (touches(reg, len, PCI_COMMAND) || (f->m.nvec != 0 &&
-	    touches(reg, len, f->m.cap + PCI_MSIX_FLAGS)))
-		mirror(vm, f);
+	/*
+	 * Of MSI, a write that covers the data word at any width is a data
+	 * write (decision 6).
+	 */
+	if (vw || touches(reg, len, PCI_COMMAND))
+		mirror(vm, f, m->nmsi != 0 && touches(reg, len, msi_reg(m,
+		    PCI_MSI_DATA_32, PCI_MSI_DATA_64)));
+	return (0);
 }
 
 /*
- * Where a function's own capabilities end, MSI-X's going there; 0 for a
- * list pci_add refuses: more than PCI_CAP_MAX, one shorter than its id
- * and next pointer, or MSI-X's past config space's first 256 bytes.
- * The placement in pci_add takes the same steps.
+ * Where a function's own capabilities end, MSI's then MSI-X's going
+ * there; 0 for a list pci_add refuses: more than PCI_CAP_MAX, one
+ * shorter than its id and next pointer, or MSI's or MSI-X's past config
+ * space's first 256 bytes.  The placement in pci_add takes the same
+ * steps.
  */
 static uint32_t
 cap_end(const struct pci_func *pf)
 {
-	uint32_t	at = PCI_CAP_START;
+	uint32_t	at = PCI_CAP_START, end;
 	int		i;
 
 	if (pf->ncap < 0 || pf->ncap > PCI_CAP_MAX)
@@ -938,7 +1379,10 @@ cap_end(const struct pci_func *pf)
 			return (0);
 		at = PCI_CAP_NEXT(at, pf->cap[i].len);
 	}
-	if (at + (pf->nvec != 0 ? PCI_CAP_MSIX_SIZEOF : 0) >
+	end = at;
+	if (pf->msi != 0)
+		end = PCI_CAP_NEXT(end, msi_len(pf->msi64, pf->msi_mask));
+	if (end + (pf->nvec != 0 ? PCI_CAP_MSIX_SIZEOF : 0) >
 	    PCI_CFG_SPACE_SIZE)
 		return (0);
 	return (at);
@@ -1027,6 +1471,44 @@ traps_ok(const struct pci_bar *b)
 	return (1);
 }
 
+/*
+ * A function's vectors as pci_add takes them: plain MSI a passed-through
+ * function's alone, a power of two to PCI_MSI_MAX; MSI-X up to
+ * PCI_MSIX_MAX vectors, the table and the PBA in a 32-bit BAR of their
+ * own of PCI_MSIX_BAR bytes, or, a passed-through function's, each whole
+ * inside a BAR of the device's, 8-byte aligned, over neither each other.
+ */
+static int
+vecs_ok(const struct pci_func *pf)
+{
+	uint64_t	tl, pl, ts, ps;
+
+	if (pf->msi < 0 || (pf->msi != 0 && (pf->irq == NULL ||
+	    !pow2((uint64_t)pf->msi) || pf->msi > PCI_MSI_MAX)))
+		return (0);
+	if (pf->nvec == 0)
+		return (1);
+	if (pf->nvec < 0 || pf->nvec > PCI_MSIX_MAX || pf->msix_bar < 0 ||
+	    pf->msix_bar >= PCI_BAR_MAX)
+		return (0);
+	if (pf->irq == NULL)
+		return (pf->bar[pf->msix_bar].size == PCI_MSIX_BAR &&
+		    !pf->bar[pf->msix_bar].is64);
+	if (pf->msix_pba_bar < 0 || pf->msix_pba_bar >= PCI_BAR_MAX ||
+	    ((pf->msix_tab | pf->msix_pba) & 7) != 0)
+		return (0);
+	tl = (uint64_t)pf->nvec * PCI_MSIX_ENTRY_SIZE;
+	pl = (uint64_t)(pf->nvec + 63) / 64 * 8;
+	ts = pf->bar[pf->msix_bar].size;
+	ps = pf->bar[pf->msix_pba_bar].size;
+	if (pf->msix_tab > ts || tl > ts - pf->msix_tab ||
+	    pf->msix_pba > ps || pl > ps - pf->msix_pba)
+		return (0);
+	return (pf->msix_bar != pf->msix_pba_bar ||
+	    pf->msix_tab >= pf->msix_pba + pl ||
+	    pf->msix_pba >= pf->msix_tab + tl);
+}
+
 struct pci_fn *
 pci_add(struct vm *vm, const struct pci_func *pf)
 {
@@ -1047,12 +1529,10 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		    pf->fn, pf->ncap);
 		return (NULL);
 	}
-	if (pf->nvec < 0 || pf->nvec > PCI_MSIX_MAX || (pf->nvec != 0 &&
-	    (pf->msix_bar < 0 || pf->msix_bar >= PCI_BAR_MAX ||
-	    pf->bar[pf->msix_bar].size != PCI_MSIX_BAR ||
-	    pf->bar[pf->msix_bar].is64))) {
-		warnx("pci: 00:%02x.%x: %d MSI-X vectors in BAR %d refused",
-		    pf->dev, pf->fn, pf->nvec, pf->msix_bar);
+	if (!vecs_ok(pf)) {
+		warnx("pci: 00:%02x.%x: %d MSI-X vectors in BAR %d, %d MSI "
+		    "vectors refused", pf->dev, pf->fn, pf->nvec, pf->msix_bar,
+		    pf->msi);
 		return (NULL);
 	}
 	mapped = 0;
@@ -1085,9 +1565,9 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		    "order", pf->dev, pf->fn, PCI_FN_MAX);
 		goto out;
 	}
-	if (bus.ngsi + pf->nvec > PCI_GSI_MAX) {
-		warnx("pci: 00:%02x.%x: past %d MSI-X vectors a VM", pf->dev,
-		    pf->fn, PCI_GSI_MAX);
+	if (bus.ngsi + pf->nvec + pf->msi > PCI_GSI_MAX) {
+		warnx("pci: 00:%02x.%x: past %d MSI and MSI-X vectors a VM",
+		    pf->dev, pf->fn, PCI_GSI_MAX);
 		goto out;
 	}
 	/* A pin the slot's functions do not share; four a slot. */
@@ -1136,6 +1616,9 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	f->wmask[PCI_LATENCY_TIMER] = 0xff;
 	f->wmask[PCI_INTERRUPT_LINE] = 0xff;
 	f->m.dev = pf->lock;
+	f->m.irq = pf->irq;
+	f->m.arg = pf->arg;
+	f->m.mode = PCI_IRQ_INTX;
 	(void)pthread_mutex_init(&f->m.mtx, NULL);
 
 	/*
@@ -1214,7 +1697,18 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	}
 	if (pf->ncap != 0)
 		put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
+	if (pf->msi != 0) {
+		if (msi_add(vm, f, pf, at, link) != 0) {
+			(void)pthread_mutex_destroy(&f->m.mtx);
+			goto out;
+		}
+		link = at + PCI_CAP_LIST_NEXT;
+		at = PCI_CAP_NEXT(at, msi_len(pf->msi64, pf->msi_mask));
+	}
 	if (pf->nvec != 0 && msix_add(vm, f, pf, at, link) != 0) {
+		for (i = 0; i < pf->msi; i++)
+			(void)close(f->m.mv[i].efd);
+		bus.ngsi -= pf->msi;
 		(void)pthread_mutex_destroy(&f->m.mtx);
 		goto out;
 	}
@@ -1261,12 +1755,23 @@ pci_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
     int is_write)
 {
 	struct pci_dec	 d;
-	int		 i;
+	int		 i, wait, check = 1;
 
+	/*
+	 * An exit that found its function's budget spent did nothing: the
+	 * vcpu sleeps, holding no lock, and the exit begins again, from the
+	 * decode, checked again unless a signal cut the sleep short.
+	 */
+again:
 	if (addr >= PCI_ECAM_BASE && addr - PCI_ECAM_BASE < PCI_ECAM_SIZE) {
 		(void)pthread_mutex_lock(&bus.mtx);
-		cfg_access(vm, addr - PCI_ECAM_BASE, len, data, is_write);
+		wait = cfg_access(vm, addr - PCI_ECAM_BASE, len, data,
+		    is_write, check);
 		(void)pthread_mutex_unlock(&bus.mtx);
+		if (wait) {
+			check = pay();
+			goto again;
+		}
 		return (1);
 	}
 	(void)pthread_mutex_lock(&bus.mtx);
@@ -1295,9 +1800,13 @@ pci_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 		return (1);
 	}
 	(void)pthread_mutex_unlock(&bus.mtx);
-	if (d.f->m.nvec != 0 && d.bar == d.f->m.bar)
-		msix_io(vm, d.f, addr - d.base, len, data, is_write);
-	else
+	if (msix_hit(&d.f->m, d.bar, addr - d.base, len)) {
+		if (msix_io(vm, d.f, d.bar, addr - d.base, len, data,
+		    is_write, check)) {
+			check = pay();
+			goto again;
+		}
+	} else
 		d.f->io(vm, d.f->arg, d.bar, addr - d.base, len, data,
 		    is_write);
 	return (1);
@@ -1317,14 +1826,16 @@ pci_stop(void)
 			    f->devfn >> 3, f->devfn & 7,
 			    (unsigned long long)f->refused);
 		if (f->m.refused != 0 || f->m.lost != 0 || f->m.over != 0)
-			warnx("pci: 00:%02x.%x: MSI-X: %llu refused, %llu "
-			    "fires lost, %llu commits past the budget",
+			warnx("pci: 00:%02x.%x: vectors: %llu refused, %llu "
+			    "fires lost, %llu changes past the budget",
 			    f->devfn >> 3, f->devfn & 7,
 			    (unsigned long long)f->m.refused,
 			    (unsigned long long)f->m.lost,
 			    (unsigned long long)f->m.over);
 		for (v = 0; v < f->m.nvec; v++)
 			(void)close(f->m.v[v].efd);
+		for (v = 0; v < f->m.nmsi; v++)
+			(void)close(f->m.mv[v].efd);
 		(void)pthread_mutex_destroy(&f->m.mtx);
 	}
 	if (bus.refused != 0)

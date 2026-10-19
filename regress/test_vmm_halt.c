@@ -457,7 +457,7 @@ smp_seccomp(void)
 		k.vm = &vm;
 		k.why = VMM_HALT_PEER;
 		(void)kick_later(&k);	/* before the filter, as io threads */
-		if (vmm_seccomp_install(0, -1, 0, 0) != 0)
+		if (vmm_seccomp_install(0, -1, 0, NULL, 0) != 0)
 			_exit(11);
 		_exit(vm_run(&vm) == 0 ? 0 : 12);
 	}

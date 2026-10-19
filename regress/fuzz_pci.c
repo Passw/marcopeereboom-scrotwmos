@@ -129,17 +129,32 @@
  * is.  V sits at 00:03.0, past P.
  *
  * P: a device passed through (vmm/vfio.c; doc/design-vm-vfio.md),
- * which vfio_start puts at 00:02.0 from a fake VFIO of the harness's:
- * the device's config space in a memfd its descriptor reads and writes,
- * with a pin, power management, PCI Express with FLR, and MSI-X, its
- * table and PBA in the middle of BAR 0; BAR 0 of 64 KiB, BAR 2 of 1 MiB,
+ * which vfio_start puts at 00:02.0 from a fake VFIO of the
+ * harness's: the device's config space in a memfd its descriptor reads
+ * and writes, with a pin, power management, PCI Express with FLR,
+ * MSI-X of 4 vectors, its table and PBA in the middle of BAR 0, and a
+ * maskable 64-bit MSI of 4; BAR 0 of 64 KiB, BAR 2 of 1 MiB,
  * prefetchable 64-bit, both mapped, and a port BAR.  The model holds the
- * guest's view as the design gives it: PCI Express alone at 0x40, its
- * Device Control writable but the FLR bit, and Device Control 2, the
- * port BAR none.  After each record the device's config space in the
- * memfd is as it was set up but for its command register, which holds
- * the device's own bits and the model's Memory Space Enable, Bus Master
- * Enable and INTx Disable: no other config write reaches the device.
+ * guest's view as the design gives it: PCI Express at 0x40, its Device
+ * Control writable but the FLR bit, and Device Control 2; then the
+ * VMM's MSI and MSI-X, whose table and PBA in BAR 0 are the bus's, the
+ * rest of their pages the device's; the port BAR none.  P's vectors are
+ * the device's to fire, so the model fires none, and its PBA and MSI's
+ * pending bits read 0; a vector it makes deliverable is committed as a
+ * fake's is, and has its irqfd while it stays deliverable.  MSI takes
+ * the vectors its Enable asks for, the data's low bits each one's
+ * number.  The fake VFIO takes one kind of interrupt on at a time, the
+ * kind on off before another, and the fake KVM an irqfd on a GSI with
+ * none, on the eventfd it first had, off only when on; the budget's
+ * sleep is cut short, as a signal would, so a run's changes go on.
+ * After each record the device's config space in the memfd is as it was
+ * set up but for its command register, which holds the device's own
+ * bits and the model's Memory Space Enable, Bus Master Enable and INTx
+ * Disable: no other config write reaches the device, and its table and
+ * PBA stay as they were: no table write reaches them.  Each of P's
+ * vectors has its irqfd exactly while the model has it deliverable;
+ * VFIO has the model's mode on, MSI-X, MSI or INTx, with its vectors'
+ * eventfds, and INTx's irqfd is on in INTx alone.
  * The fake KVM's memslots are the model's: each piece of P's mapped
  * BARs, around the table's and the PBA's pages, at the address the
  * model decodes it at, while it decodes it, and nothing else; a memslot
@@ -169,6 +184,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define NFAKE		2	/* A and B */
@@ -193,6 +209,7 @@
  * none of the function's own, the table, the PBA.
  */
 #define NVEC_MAX	65
+#define NMSI_MAX	4	/* P's plain MSI */
 #define MSIX_CAP	0x40
 #define MSIX_CTL(m)	((m)->xcap + 2)
 #define MSIX_ENABLE	0x8000
@@ -288,17 +305,27 @@ static struct mfn {
 	uint8_t		 cfg[PCI_CFG_SIZE];
 	uint8_t		 wmask[PCI_CFG_SIZE];
 	struct pci_fn	*fn;		/* the bus's handle */
+	int		 passed;	/* P: irqfds while deliverable */
 	int		 nvec;
-	int		 xbar;		/* the table's BAR */
+	int		 xbar;		/* the table's BAR, the PBA's too */
+	uint64_t	 xtab;		/* the table's offset in it */
+	uint64_t	 xpba;		/* and the PBA's */
 	uint32_t	 xcap;		/* the MSI-X capability */
 	uint64_t	 pba[2];
 	struct mvec	 v[NVEC_MAX];
+	int		 nmsi;		/* P's plain MSI, 0: none */
+	uint32_t	 mcap;		/* its capability */
+	int		 msi_n;		/* the vectors its Enable took */
+	struct mvec	 mv[NMSI_MAX];
 } mfn[NFN];
 
-/* What the fake KVM was told, and the commits the model makes. */
+/*
+ * What the fake KVM was told: each vector GSI's irqfd now and the
+ * eventfd its first had; and the commits the model makes.
+ */
 static struct {
-	int				nirqfd;
-	int				efd[NFN * NVEC_MAX];
+	int				fd[256];	/* GSI 24 on, -1 */
+	int				first[256];	/* its first's */
 	int				commits;
 	uint32_t			nr;
 	struct kvm_irq_routing_entry	e[ROUTES];
@@ -452,8 +479,9 @@ table_check(const struct kvm_irq_routing *r)
 /*
  * P's device, the fake VFIO's: its descriptor, a memfd holding its
  * config space at P_CFG_OFF and its BARs from P_BAR_OFF; the container
- * and the group; its config space as set up; and the fake KVM's
- * memslots, which only P's BARs make.
+ * and the group; its config space as set up; the fake KVM's memslots,
+ * which only P's BARs make; its INTx irqfd; VFIO's interrupt kind on,
+ * with its eventfds.
  */
 #define P_ADDR		"0000:01:00.0"
 #define P_CMD		PCI_COMMAND_SERR	/* the device's own bits */
@@ -464,6 +492,12 @@ table_check(const struct kvm_irq_routing *r)
 #define P_EXP		0x50		/* its PCI Express capability */
 #define P_GUEST_EXP	0x40		/* and the guest's */
 #define P_NPIECE	4		/* BAR 0's three, BAR 2's one */
+#define P_MSIX		0x90		/* its MSI-X capability */
+#define P_MSI		0xa0		/* and its MSI's */
+#define P_NMSIX		4		/* MSI-X's vectors, */
+#define P_NMSI		NMSI_MAX	/* MSI's */
+#define P_TAB		0x2000		/* the table, in BAR 0 */
+#define P_PBA		0x8000		/* and the PBA */
 
 static const struct pci_range	p_piece[P_NPIECE] = {
 	{ 0, 0x2000 }, { 0x3000, 0x5000 }, { 0x9000, 0x7000 }, { 0, 1 << 20 }
@@ -479,7 +513,10 @@ static struct {
 		uint64_t	size;
 	}		 slot[PCI_SLOT_END];
 	int		 nslot;
-	int		 nintx;
+	int		 intx;		/* INTx's irqfd on */
+	int		 kind;		/* VFIO's index on, -1 none */
+	int		 nkefd;		/* and its eventfds */
+	int32_t		 kefd[P_NMSIX];
 } pk = { .dev = -1, .container = -1, .group = -1 };
 
 /* The fake KVM's memslots: made over none, taken only when made. */
@@ -507,6 +544,57 @@ fake_slot(const struct kvm_userspace_memory_region *r)
 	pk.slot[r->slot].gpa = r->guest_phys_addr;
 	pk.slot[r->slot].size = r->memory_size;
 	pk.nslot++;
+	return (0);
+}
+
+/*
+ * VFIO_DEVICE_SET_IRQS as VFIO takes it (vfio_pci_intrs.c): INTx, MSI or
+ * MSI-X on with eventfds, the index's count at most, one kind at a time;
+ * the kind that is on off, with no data and a count of 0; INTx's unmask
+ * while INTx is on; the error and request indexes' one eventfd each.
+ */
+static int
+fake_irqs(const struct vfio_irq_set *s)
+{
+	uint32_t	action = s->flags & VFIO_IRQ_SET_ACTION_TYPE_MASK;
+	uint32_t	data = s->flags & VFIO_IRQ_SET_DATA_TYPE_MASK;
+	uint32_t	max;
+
+	if (s->index == VFIO_PCI_ERR_IRQ_INDEX ||
+	    s->index == VFIO_PCI_REQ_IRQ_INDEX) {
+		if (action != VFIO_IRQ_SET_ACTION_TRIGGER || s->count != 1 ||
+		    data != VFIO_IRQ_SET_DATA_EVENTFD)
+			BUG("a signal VFIO refuses");
+		return (0);
+	}
+	if (s->index > VFIO_PCI_MSIX_IRQ_INDEX)
+		BUG("an interrupt index P does not have");
+	if (action == VFIO_IRQ_SET_ACTION_UNMASK) {
+		if (s->index != VFIO_PCI_INTX_IRQ_INDEX ||
+		    pk.kind != VFIO_PCI_INTX_IRQ_INDEX || s->count != 1 ||
+		    data != VFIO_IRQ_SET_DATA_EVENTFD)
+			BUG("INTx's unmask while INTx is not on");
+		return (0);
+	}
+	if (action != VFIO_IRQ_SET_ACTION_TRIGGER)
+		BUG("an interrupt action vfio.c does not take");
+	if (data == VFIO_IRQ_SET_DATA_NONE && s->count == 0) {
+		if (pk.kind != (int)s->index)
+			BUG("an interrupt kind put off that is not on");
+		pk.kind = -1;
+		pk.nkefd = 0;
+		return (0);
+	}
+	max = s->index == VFIO_PCI_MSIX_IRQ_INDEX ? P_NMSIX :
+	    s->index == VFIO_PCI_MSI_IRQ_INDEX ? P_NMSI : 1;
+	if (data != VFIO_IRQ_SET_DATA_EVENTFD || s->start != 0 ||
+	    s->count < 1 || s->count > max)
+		BUG("an interrupt trigger VFIO refuses");
+	if (pk.kind != -1)
+		BUG("a kind of interrupt on over one that is on");
+	pk.kind = (int)s->index;
+	pk.nkefd = (int)s->count;
+	memcpy(pk.kefd, s->data, s->count * sizeof(pk.kefd[0]));
 	return (0);
 }
 
@@ -586,16 +674,23 @@ fake_vfio(int fd, unsigned long req, void *arg)
 	case VFIO_DEVICE_GET_IRQ_INFO:
 		q = arg;
 		q->flags = VFIO_IRQ_INFO_EVENTFD;
-		q->count = q->index == VFIO_PCI_MSIX_IRQ_INDEX ? 0 : 1;
+		q->count = q->index == VFIO_PCI_MSIX_IRQ_INDEX ? P_NMSIX :
+		    q->index == VFIO_PCI_MSI_IRQ_INDEX ? P_NMSI : 1;
 		return (0);
 	case VFIO_DEVICE_RESET:
-	case VFIO_DEVICE_SET_IRQS:
 		return (0);
+	case VFIO_DEVICE_SET_IRQS:
+		return (fake_irqs(arg));
 	}
 	BUG("a VFIO request vfio.c does not make");
 }
 
-/* The fake KVM and VFIO: routing, irqfds and memslots, each checked. */
+/*
+ * The fake KVM and VFIO: routing, irqfds and memslots, each checked.  An
+ * irqfd is put on a vector's GSI only when it has none, always with the
+ * eventfd it first had, and taken off only when on; INTx's, with its
+ * resample, likewise on GSI 16.
+ */
 int
 ioctl(int fd, unsigned long req, ...)
 {
@@ -604,6 +699,7 @@ ioctl(int fd, unsigned long req, ...)
 	struct kvm_create_device *cd;
 	va_list			 ap;
 	void			*arg;
+	uint32_t		 g;
 	int			 efd;
 
 	va_start(ap, req);
@@ -628,15 +724,32 @@ ioctl(int fd, unsigned long req, ...)
 		return (fake_slot(arg));
 	case KVM_IRQFD:
 		q = arg;
-		if (q->flags == KVM_IRQFD_FLAG_RESAMPLE) {
-			if (pk.nintx++ != 0 || q->gsi != PCI_INTX_BASE)
+		if (q->flags == KVM_IRQFD_FLAG_RESAMPLE ||
+		    (q->flags == KVM_IRQFD_FLAG_DEASSIGN &&
+		    q->gsi == PCI_INTX_BASE)) {
+			if (q->gsi != PCI_INTX_BASE)
 				BUG("an INTx irqfd not P's, on GSI 16");
+			if (pk.intx == (q->flags == KVM_IRQFD_FLAG_RESAMPLE))
+				BUG("INTx's irqfd put on twice, or taken off "
+				    "when off");
+			pk.intx = q->flags == KVM_IRQFD_FLAG_RESAMPLE;
 			return (0);
 		}
-		if (kvm.nirqfd == NFN * NVEC_MAX || q->flags != 0 ||
-		    q->gsi != (uint32_t)(24 + kvm.nirqfd))
-			BUG("an irqfd past the vectors or off its GSI");
-		kvm.efd[kvm.nirqfd++] = (int)q->fd;
+		g = q->gsi - 24;
+		if (q->gsi < 24 || g >= 256 ||
+		    (q->flags & ~(uint32_t)KVM_IRQFD_FLAG_DEASSIGN) != 0)
+			BUG("an irqfd off the vectors' GSIs");
+		if (q->flags == KVM_IRQFD_FLAG_DEASSIGN) {
+			if (kvm.fd[g] != (int)q->fd)
+				BUG("an irqfd taken off that is not on");
+			kvm.fd[g] = -1;
+			return (0);
+		}
+		if (kvm.fd[g] != -1)
+			BUG("an irqfd put on twice");
+		if (kvm.first[g] != -1 && kvm.first[g] != (int)q->fd)
+			BUG("a GSI's irqfd on another eventfd");
+		kvm.fd[g] = kvm.first[g] = (int)q->fd;
 		return (0);
 	case KVM_SET_GSI_ROUTING:
 		r = arg;
@@ -765,6 +878,19 @@ mdeliverable(const struct mfn *m, int v)
 	return (mon(m) && !(m->v[v].tab[3] & 1));
 }
 
+/*
+ * P's MSI vector i deliverable: Enable set, MSI-X's not, one of the
+ * vectors Enable took, unmasked.
+ */
+static int
+mmsi_deliverable(const struct mfn *m, int i)
+{
+	return (m->nmsi != 0 &&
+	    (get16(m->cfg, m->mcap + PCI_MSI_FLAGS) & PCI_MSI_FLAGS_ENABLE) &&
+	    !(get16(m->cfg, MSIX_CTL(m)) & MSIX_ENABLE) && i < m->msi_n &&
+	    !(get32(m->cfg, m->mcap + PCI_MSI_MASK_64) >> i & 1));
+}
+
 /* Vector v raised, as the design says the device's fire goes. */
 static void
 mfire(struct mfn *m, int v)
@@ -781,31 +907,82 @@ mfire(struct mfn *m, int v)
 }
 
 /*
- * Vector v has become deliverable: a commit when its entry is not the
- * one last checked and either passes or takes a route out; then its
- * PBA bit fired.
+ * A vector e has become deliverable with the entry lo, hi, data: a
+ * commit when it is not the one last checked and either passes or takes
+ * a route out.
+ */
+static void
+mcommit(struct mvec *e, uint32_t lo, uint32_t hi, uint32_t data)
+{
+	int	ok;
+
+	if (e->checked && e->lo == lo && e->hi == hi && e->data == data)
+		return;
+	ok = allowed(lo, hi, data);
+	if (ok || e->routed)
+		mcommits++;
+	e->checked = 1;
+	e->routed = ok;
+	e->lo = lo;
+	e->hi = hi;
+	e->data = data;
+}
+
+/*
+ * MSI-X's vector v has become deliverable: its commit; then, but for
+ * P's, whose vectors the device fires, its PBA bit fired.
  */
 static void
 marm(struct mfn *m, int v)
 {
 	struct mvec	*e = &m->v[v];
-	int		 ok;
 
-	if (!e->checked || e->lo != e->tab[0] || e->hi != e->tab[1] ||
-	    e->data != e->tab[2]) {
-		ok = allowed(e->tab[0], e->tab[1], e->tab[2]);
-		if (ok || e->routed)
-			mcommits++;
-		e->checked = 1;
-		e->routed = ok;
-		e->lo = e->tab[0];
-		e->hi = e->tab[1];
-		e->data = e->tab[2];
-	}
-	if (m->pba[v / 64] & 1ULL << (v % 64)) {
+	mcommit(e, e->tab[0], e->tab[1], e->tab[2]);
+	if (!m->passed && m->pba[v / 64] & 1ULL << (v % 64)) {
 		m->pba[v / 64] &= ~(1ULL << (v % 64));
 		mfire(m, v);
 	}
+}
+
+/*
+ * P's MSI vector i has become deliverable: its commit, the capability's
+ * address and its data with the vector's number in the bits Enable
+ * gave the device.
+ */
+static void
+msi_marm(struct mfn *m, int i)
+{
+	uint32_t	data;
+
+	data = get16(m->cfg, m->mcap + PCI_MSI_DATA_64);
+	data = (data & ~(uint32_t)(m->msi_n - 1)) | (uint32_t)i;
+	mcommit(&m->mv[i], get32(m->cfg, m->mcap + PCI_MSI_ADDRESS_LO),
+	    get32(m->cfg, m->mcap + PCI_MSI_ADDRESS_HI), data);
+}
+
+static uint64_t
+tab_len(const struct mfn *m)
+{
+	return ((uint64_t)m->nvec * 16);
+}
+
+static uint64_t
+pba_len(const struct mfn *m)
+{
+	return ((uint64_t)(m->nvec + 63) / 64 * 8);
+}
+
+/*
+ * An access at off, len bytes, in the table's BAR, that the bus serves
+ * as MSI-X's: a fake's or V's anywhere in it; P's where it touches the
+ * table or the PBA, the rest the device's.
+ */
+static int
+mhit(const struct mfn *m, uint64_t off, uint32_t len)
+{
+	return (!m->passed || (off < m->xtab + tab_len(m) &&
+	    m->xtab < off + len) || (off < m->xpba + pba_len(m) &&
+	    m->xpba < off + len));
 }
 
 /*
@@ -817,32 +994,34 @@ static void
 msix_access(struct mfn *m, uint64_t off, uint32_t len, const uint8_t *data,
     const uint8_t *got, int is_write)
 {
-	uint64_t	tab = (uint64_t)m->nvec * 16;
-	uint64_t	pba = (uint64_t)(m->nvec + 63) / 64 * 8;
+	uint64_t	t;
 	uint32_t	val, k;
-	int		v, was;
+	int		v, was, in_tab, in_pba;
 
+	in_tab = off >= m->xtab && off - m->xtab + len <= tab_len(m);
+	in_pba = off >= m->xpba && off - m->xpba + len <= pba_len(m);
 	if ((len != 4 && len != 8) || (off & (len - 1)) != 0 ||
-	    (off + len > tab && (off < PBA_OFF || off + len > PBA_OFF + pba))) {
+	    (!in_tab && !in_pba)) {
 		for (k = 0; !is_write && k < len; k++)
 			if (got[k] != 0xff)
 				BUG("a bad table access not all ones");
 		return;
 	}
 	if (!is_write) {
-		if (memcmp(got, off >= PBA_OFF ? (uint8_t *)m->pba + off -
-		    PBA_OFF : (uint8_t *)m->v[off / 16].tab + off % 16,
-		    len) != 0)
+		t = off - m->xtab;
+		if (memcmp(got, !in_tab ? (uint8_t *)m->pba + off - m->xpba :
+		    (uint8_t *)m->v[t / 16].tab + t % 16, len) != 0)
 			BUG("a table or PBA read not the model's");
 		return;
 	}
-	if (off >= PBA_OFF)
+	if (!in_tab)
 		return;
 	for (k = 0; k < len; k += 4) {
-		v = (int)((off + k) / 16);
+		t = off - m->xtab + k;
+		v = (int)(t / 16);
 		memcpy(&val, data + k, sizeof(val));
-		if ((off + k) % 16 != 12) {
-			m->v[v].tab[(off + k) % 16 / 4] = val;
+		if (t % 16 != 12) {
+			m->v[v].tab[t % 16 / 4] = val;
 			continue;
 		}
 		was = mdeliverable(m, v);
@@ -853,6 +1032,34 @@ msix_access(struct mfn *m, uint64_t off, uint32_t len, const uint8_t *data,
 }
 
 /*
+ * A vector after a record: its eventfd holding what the model delivered,
+ * P's none, the device's to write; routed, in the last table with its
+ * entry, counted in routed.
+ */
+static void
+check_vec(struct mvec *e, uint32_t *routed)
+{
+	uint64_t	n = 0;
+	uint32_t	i;
+
+	if (e->efd != -1 && read(e->efd, &n, sizeof(n)) != sizeof(n))
+		n = 0;
+	if (n != e->due)
+		BUG("a vector's eventfd not what the model delivered");
+	e->due = 0;
+	if (!e->routed)
+		return;
+	(*routed)++;
+	for (i = 40; i < kvm.nr; i++)
+		if (kvm.e[i].gsi == e->gsi)
+			break;
+	if (i == kvm.nr || kvm.e[i].u.msi.address_lo != e->lo ||
+	    kvm.e[i].u.msi.address_hi != e->hi ||
+	    kvm.e[i].u.msi.data != e->data)
+		BUG("a routed vector not in the last table");
+}
+
+/*
  * After each record: the bus's commits the model's, the last table's
  * routes the model's, and each eventfd holding what the model delivered.
  */
@@ -860,35 +1067,17 @@ static void
 check_msix(void)
 {
 	struct mfn	*m;
-	struct mvec	*e;
-	uint64_t	 n;
-	uint32_t	 i, routed = 0;
+	uint32_t	 routed = 0;
 	int		 f, v;
 
 	if (kvm.commits != mcommits)
 		BUG("the commits not the model's");
 	for (f = 0; f < NFN; f++) {
 		m = &mfn[f];
-		for (v = 0; v < m->nvec; v++) {
-			e = &m->v[v];
-			n = 0;
-			if (read(e->efd, &n, sizeof(n)) != sizeof(n))
-				n = 0;
-			if (n != e->due)
-				BUG("a vector's eventfd not what the model "
-				    "delivered");
-			e->due = 0;
-			if (!e->routed)
-				continue;
-			routed++;
-			for (i = 40; i < kvm.nr; i++)
-				if (kvm.e[i].gsi == e->gsi)
-					break;
-			if (i == kvm.nr || kvm.e[i].u.msi.address_lo != e->lo ||
-			    kvm.e[i].u.msi.address_hi != e->hi ||
-			    kvm.e[i].u.msi.data != e->data)
-				BUG("a routed vector not in the last table");
-		}
+		for (v = 0; v < m->nvec; v++)
+			check_vec(&m->v[v], &routed);
+		for (v = 0; v < m->nmsi; v++)
+			check_vec(&m->mv[v], &routed);
 	}
 	if (kvm.commits != 0 && kvm.nr != 40 + routed)
 		BUG("the last table routes what the model does not");
@@ -1052,8 +1241,10 @@ put16(uint8_t *p, uint32_t off, uint16_t v)
 
 /*
  * P's device as the fake VFIO hands it over: its config space, as it
- * reads after the reset, into its memfd; then vfio_start, which puts P
- * on the bus at 00:02.0.  Into f, P's BARs as the guest gets them.
+ * reads after the reset, into its memfd, with power management, PCI
+ * Express, MSI-X and a maskable 64-bit MSI; then vfio_start, which puts
+ * P on the bus at 00:02.0, its INTx on.  Into f, P's BARs and vectors as
+ * the guest gets them.
  */
 static void
 pstart(struct pci_func *f)
@@ -1074,15 +1265,19 @@ pstart(struct pci_func *f)
 	c[0x40] = PCI_CAP_ID_PM;
 	c[0x41] = P_EXP;
 	c[P_EXP] = PCI_CAP_ID_EXP;
-	c[P_EXP + 1] = 0x90;
+	c[P_EXP + 1] = P_MSIX;
 	put16(c, P_EXP + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4);
 	put32(c, P_EXP + PCI_EXP_DEVCAP, 0x8fe1 | PCI_EXP_DEVCAP_FLR);
 	put16(c, P_EXP + PCI_EXP_DEVCTL, 0x2810);
 	put32(c, P_EXP + PCI_EXP_LNKCAP, 0x00411c43);
-	c[0x90] = PCI_CAP_ID_MSIX;
-	put16(c, 0x90 + PCI_MSIX_FLAGS, 3);
-	put32(c, 0x90 + PCI_MSIX_TABLE, 0x2000);
-	put32(c, 0x90 + PCI_MSIX_PBA, 0x8000);
+	c[P_MSIX] = PCI_CAP_ID_MSIX;
+	c[P_MSIX + 1] = P_MSI;
+	put16(c, P_MSIX + PCI_MSIX_FLAGS, P_NMSIX - 1);
+	put32(c, P_MSIX + PCI_MSIX_TABLE, P_TAB);
+	put32(c, P_MSIX + PCI_MSIX_PBA, P_PBA);
+	c[P_MSI] = PCI_CAP_ID_MSI;
+	put16(c, P_MSI + PCI_MSI_FLAGS, (uint16_t)(PCI_MSI_FLAGS_64BIT |
+	    PCI_MSI_FLAGS_MASKBIT | __builtin_ctz(P_NMSI) << 1));
 	if ((pk.dev = memfd_create("fuzz-p", MFD_CLOEXEC)) == -1 ||
 	    ftruncate(pk.dev, (off_t)P_BAR_OFF(PCI_BAR_MAX)) != 0 ||
 	    pwrite(pk.dev, c, sizeof(pk.cfg), (off_t)P_CFG_OFF) !=
@@ -1092,23 +1287,78 @@ pstart(struct pci_func *f)
 	    (pk.group = eventfd(0, EFD_CLOEXEC)) == -1)
 		err(1, "eventfd");
 	memset(pk.slot, 0, sizeof(pk.slot));
-	pk.nslot = pk.nintx = 0;
+	pk.nslot = pk.intx = pk.nkefd = 0;
+	pk.kind = -1;
 	if (vfio_addrs(P_ADDR) != NULL ||
 	    vfio_start(&vm, pk.container, pk.group) != 0)
 		BUG("vfio_start refused P");
+	if (!pk.intx || pk.kind != VFIO_PCI_INTX_IRQ_INDEX)
+		BUG("P's INTx not on after vfio_start");
 	memset(f, 0, sizeof(*f));
 	f->dev = 2;
 	f->bar[0].size = 64 << 10;
 	f->bar[2].size = 1 << 20;
 	f->bar[2].is64 = 1;
 	f->bar[2].prefetch = 1;
-	f->msix_bar = -1;
+	f->nvec = P_NMSIX;
+	f->msix_bar = 0;
+	f->msi = P_NMSI;
+}
+
+/*
+ * After each record: P's interrupts as the model has them.  Each vector
+ * has its irqfd while deliverable, and only then; VFIO has the model's
+ * mode on, MSI-X, MSI or INTx, with that many eventfds, each the one
+ * its vector's irqfd was given; INTx's irqfd is on in INTx alone; and
+ * no table or PBA write reached the device's own.
+ */
+static void
+check_pirq(const struct mfn *m)
+{
+	uint8_t		 dev[P_NMSIX * 16 + 8];
+	uint32_t	 g;
+	int		 v, kind, n;
+
+	for (v = 0; v < m->nvec; v++)
+		if ((kvm.fd[m->v[v].gsi - 24] != -1) != mdeliverable(m, v))
+			BUG("an irqfd of P's MSI-X not as the model has it");
+	for (v = 0; v < m->nmsi; v++)
+		if ((kvm.fd[m->mv[v].gsi - 24] != -1) != mmsi_deliverable(m, v))
+			BUG("an irqfd of P's MSI not as the model has it");
+	kind = VFIO_PCI_INTX_IRQ_INDEX;
+	n = 1;
+	if (get16(m->cfg, MSIX_CTL(m)) & MSIX_ENABLE) {
+		kind = VFIO_PCI_MSIX_IRQ_INDEX;
+		n = m->nvec;
+	} else if (get16(m->cfg, m->mcap + PCI_MSI_FLAGS) &
+	    PCI_MSI_FLAGS_ENABLE) {
+		kind = VFIO_PCI_MSI_IRQ_INDEX;
+		n = m->msi_n;
+	}
+	if (pk.kind != kind || pk.nkefd != n)
+		BUG("VFIO's interrupts not the model's mode");
+	if (pk.intx != (kind == VFIO_PCI_INTX_IRQ_INDEX))
+		BUG("INTx's irqfd on outside INTx, or off in it");
+	for (v = 0; kind != VFIO_PCI_INTX_IRQ_INDEX && v < n; v++) {
+		g = (kind == VFIO_PCI_MSIX_IRQ_INDEX ? m->v[v].gsi :
+		    m->mv[v].gsi) - 24;
+		if (kvm.first[g] != -1 && kvm.first[g] != pk.kefd[v])
+			BUG("VFIO's eventfd not its vector's irqfd's");
+	}
+	if (pread(pk.dev, dev, P_NMSIX * 16, (off_t)(P_BAR_OFF(0) + P_TAB)) !=
+	    P_NMSIX * 16 || pread(pk.dev, dev + P_NMSIX * 16, 8,
+	    (off_t)(P_BAR_OFF(0) + P_PBA)) != 8)
+		err(1, "pread");
+	for (v = 0; v < (int)sizeof(dev); v++)
+		if (dev[v] != 0)
+			BUG("a table or PBA write reached P's device");
 }
 
 /*
  * After each record: P's device as it was set up but for its command
- * register, which holds its own bits and the model's three; and the
- * memslots each piece of P's decoded BARs, at the model's address.
+ * register, which holds its own bits and the model's three; the
+ * memslots each piece of P's decoded BARs, at the model's address; and
+ * its interrupts.
  */
 static void
 check_p(void)
@@ -1148,30 +1398,57 @@ check_p(void)
 	}
 	if (n != pk.nslot)
 		BUG("a memslot where the model decodes no BAR of P's");
+	check_pirq(m);
 }
 
 /*
- * P's capabilities as the design gives them: PCI Express alone, at 0x40,
- * a root-complex integrated endpoint without FLR, its Device Control
- * and Device Control 2 the guest's to write but the FLR bit, into the
- * model's mask; its pin INTA.
+ * P's capabilities as the design gives them: PCI Express at 0x40, a
+ * root-complex integrated endpoint without FLR, its Device Control and
+ * Device Control 2 the guest's to write but the FLR bit; then the VMM's
+ * MSI, the device's four vectors, 64-bit and masking, Enable off, its
+ * Enable, the vectors asked, the address, 16 bits of data and the four
+ * mask bits the guest's; then the VMM's MSI-X, the device's four
+ * vectors, the table and the PBA where the device has them; each
+ * 4-byte aligned, after the one before.  Into the model's mask; its pin
+ * INTA.
  */
 static void
 pcaps(struct mfn *m)
 {
 	const uint8_t	*c = m->cfg + P_GUEST_EXP;
+	uint32_t	 mc, xc;
 
+	mc = c[1];
+	xc = m->cfg[mc + 1];
 	if (m->cfg[PCI_CAPABILITY_LIST] != P_GUEST_EXP ||
-	    c[0] != PCI_CAP_ID_EXP || c[1] != 0 ||
+	    c[0] != PCI_CAP_ID_EXP ||
 	    (get16(c, PCI_EXP_FLAGS) & PCI_EXP_FLAGS_TYPE) >> 4 !=
 	    PCI_EXP_TYPE_RC_END ||
 	    (get32(c, PCI_EXP_DEVCAP) & PCI_EXP_DEVCAP_FLR) ||
 	    get32(c, PCI_EXP_LNKCAP) != 0 ||
 	    m->cfg[PCI_INTERRUPT_PIN] != 1)
 		BUG("P's capabilities or pin not the design's");
+	if (mc <= P_GUEST_EXP || (mc & 3) != 0 || xc < mc + 0x18 ||
+	    (xc & 3) != 0 || xc + 12 > CFG_OWN ||
+	    m->cfg[mc] != PCI_CAP_ID_MSI ||
+	    get16(m->cfg, mc + PCI_MSI_FLAGS) != (PCI_MSI_FLAGS_64BIT |
+	    PCI_MSI_FLAGS_MASKBIT | __builtin_ctz(P_NMSI) << 1) ||
+	    m->cfg[xc] != PCI_CAP_ID_MSIX || m->cfg[xc + 1] != 0 ||
+	    get16(m->cfg, xc + PCI_MSIX_FLAGS) != P_NMSIX - 1 ||
+	    get32(m->cfg, xc + PCI_MSIX_TABLE) != P_TAB ||
+	    get32(m->cfg, xc + PCI_MSIX_PBA) != P_PBA)
+		BUG("P's MSI or MSI-X not the design's");
+	m->mcap = mc;
+	m->xcap = xc;
 	put16(m->wmask, P_GUEST_EXP + PCI_EXP_DEVCTL,
 	    (uint16_t)~PCI_EXP_DEVCTL_BCR_FLR);
 	put16(m->wmask, P_GUEST_EXP + PCI_EXP_DEVCTL2, 0xffff);
+	put16(m->wmask, mc + PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE |
+	    PCI_MSI_FLAGS_QSIZE);
+	put32(m->wmask, mc + PCI_MSI_ADDRESS_LO, 0xfffffffc);
+	put32(m->wmask, mc + PCI_MSI_ADDRESS_HI, 0xffffffff);
+	put16(m->wmask, mc + PCI_MSI_DATA_64, 0xffff);
+	put32(m->wmask, mc + PCI_MSI_MASK_64, (1U << P_NMSI) - 1);
 }
 
 /*
@@ -1186,12 +1463,15 @@ model_init(void)
 {
 	struct pci_func	 f;
 	struct mfn	*m;
+	struct mvec	*e;
 	uint64_t	 size, base;
 	uint32_t	 reg;
 	uint8_t		 data[4];
-	int		 i, j, k, l;
+	int		 i, j, k, l, ngsi = 0;
 
 	memset(&kvm, 0, sizeof(kvm));
+	for (j = 0; j < 256; j++)
+		kvm.fd[j] = kvm.first[j] = -1;
 	mcommits = 0;
 	nowed = 0;
 	for (i = 0; i < NFN; i++) {
@@ -1208,10 +1488,25 @@ model_init(void)
 			BUG("pci_add refused a function");
 		m->nvec = f.nvec;
 		m->xbar = f.msix_bar;
-		for (j = 0; j < m->nvec; j++) {
-			m->v[j].tab[3] = 1;
-			m->v[j].gsi = (uint32_t)(24 + kvm.nirqfd - m->nvec + j);
-			m->v[j].efd = kvm.efd[kvm.nirqfd - m->nvec + j];
+		m->xpba = PBA_OFF;
+		if (i == PFN) {
+			m->passed = 1;
+			m->xtab = P_TAB;
+			m->xpba = P_PBA;
+			m->nmsi = f.msi;
+		}
+		/*
+		 * The GSIs in the order the vectors were made, P's MSI
+		 * before its MSI-X; an irqfd on each from pci_add but P's,
+		 * which have none until they are deliverable.
+		 */
+		for (j = 0; j < m->nmsi + m->nvec; j++) {
+			e = j < m->nmsi ? &m->mv[j] : &m->v[j - m->nmsi];
+			e->tab[3] = 1;
+			e->gsi = (uint32_t)(24 + ngsi);
+			e->efd = kvm.fd[ngsi++];
+			if ((e->efd == -1) != m->passed)
+				BUG("a vector's irqfd not as pci_add makes it");
 		}
 		m->devfn = (uint8_t)(f.dev << 3 | f.fn);
 		memcpy(m->bar, f.bar, sizeof(m->bar));
@@ -1231,9 +1526,7 @@ model_init(void)
 		m->wmask[PCI_CACHE_LINE_SIZE] = 0xff;
 		m->wmask[PCI_LATENCY_TIMER] = 0xff;
 		m->wmask[PCI_INTERRUPT_LINE] = 0xff;
-		if (i != PFN)
-			m->wmask[MSIX_CTL(m) + 1] =
-			    (MSIX_ENABLE | MSIX_MASKALL) >> 8;
+		m->wmask[MSIX_CTL(m) + 1] = (MSIX_ENABLE | MSIX_MASKALL) >> 8;
 		if (i != PFN && (m->cfg[m->xcap] != PCI_CAP_ID_MSIX ||
 		    m->cfg[m->xcap + 1] != 0 ||
 		    get16(m->cfg, MSIX_CTL(m)) != m->nvec - 1 ||
@@ -1272,6 +1565,9 @@ model_init(void)
 						    "other");
 		}
 	}
+	for (j = ngsi; j < 256; j++)
+		if (kvm.fd[j] != -1)
+			BUG("an irqfd on a GSI no vector has");
 	model_decode();
 }
 
@@ -1340,8 +1636,9 @@ config(uint64_t off, uint32_t len, uint8_t *data, int is_write)
 {
 	struct mfn	*m;
 	uint64_t	 old[PCI_BAR_MAX];
-	uint8_t		 got[8];
+	uint8_t		 got[8], xwas[NVEC_MAX], mwas[NMSI_MAX];
 	uint32_t	 reg = off & (PCI_CFG_SIZE - 1), k;
+	uint16_t	 mf;
 	int		 j, v, was;
 
 	memcpy(got, data, sizeof(got));
@@ -1364,13 +1661,28 @@ config(uint64_t off, uint32_t len, uint8_t *data, int is_write)
 	}
 	for (j = 0; j < PCI_BAR_MAX; j++)
 		old[j] = mbase(m, j);
-	was = mon(m);
+	for (v = 0; v < m->nvec; v++)
+		xwas[v] = (uint8_t)mdeliverable(m, v);
+	for (v = 0; v < m->nmsi; v++)
+		mwas[v] = (uint8_t)mmsi_deliverable(m, v);
+	was = m->nmsi != 0 &&
+	    (get16(m->cfg, m->mcap + PCI_MSI_FLAGS) & PCI_MSI_FLAGS_ENABLE);
 	for (k = 0; k < len; k++)
 		m->cfg[reg + k] = (m->cfg[reg + k] & ~m->wmask[reg + k]) |
 		    (data[k] & m->wmask[reg + k]);
-	for (v = 0; !was && mon(m) && v < m->nvec; v++)
-		if (mdeliverable(m, v))
+	/* MSI's vectors are fixed at Enable: as many as asked, if offered. */
+	if (m->nmsi != 0 && !was && ((mf = get16(m->cfg, m->mcap +
+	    PCI_MSI_FLAGS)) & PCI_MSI_FLAGS_ENABLE)) {
+		m->msi_n = 1 << ((mf & PCI_MSI_FLAGS_QSIZE) >> 4);
+		if (m->msi_n > m->nmsi)
+			m->msi_n = m->nmsi;
+	}
+	for (v = 0; v < m->nvec; v++)
+		if (!xwas[v] && mdeliverable(m, v))
 			marm(m, v);
+	for (v = 0; v < m->nmsi; v++)
+		if (!mwas[v] && mmsi_deliverable(m, v))
+			msi_marm(m, v);
 	fire_owed();
 	model_decode();
 	for (j = 0; j < PCI_BAR_MAX; j++)
@@ -1408,7 +1720,8 @@ bar_access(uint64_t addr, uint32_t len, uint8_t *data, int is_write)
 				BUG("a refused BAR read not all ones");
 		return;
 	}
-	if (e->bar == mfn[e->fn].xbar) {
+	if (e->bar == mfn[e->fn].xbar &&
+	    mhit(&mfn[e->fn], addr - e->base, len)) {
 		if (last.n != n)
 			BUG("the MSI-X table's BAR reached its function");
 		msix_access(&mfn[e->fn], addr - e->base, len, data, data,
@@ -1490,6 +1803,23 @@ check_table(void)
 			if (overlap(mdec[i].base, mdec[i].size, fixed[k][0],
 			    fixed[k][1]))
 				BUG("a decoded BAR over a fixed range");
+}
+
+/*
+ * The budget's sleep (pci.c, pay), on the monotonic clock to an absolute
+ * time: cut short at once, as a signal would, so the exit goes on as the
+ * model has it; a run makes P's changes far faster than 100 a second.
+ * Any other sleep, libFuzzer's, is slept.
+ */
+int
+clock_nanosleep(clockid_t clock, int flags, const struct timespec *t,
+    struct timespec *rem)
+{
+	if (clock == CLOCK_MONOTONIC && flags == TIMER_ABSTIME)
+		return (EINTR);
+	if (syscall(SYS_clock_nanosleep, clock, flags, t, rem) != 0)
+		return (errno);
+	return (0);
 }
 
 /*

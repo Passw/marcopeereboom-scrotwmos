@@ -56,6 +56,28 @@ _Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
     "the PBA runs past its BAR");
 
 /*
+ * A passed-through function's interrupts (vfio.c; doc/design-vm-vfio.md,
+ * "Interrupts"): its INTx line, plain MSI with up to PCI_MSI_MAX vectors,
+ * or MSI-X, one at a time, as the guest enables them.  Its vectors are
+ * the device's: VFIO writes their eventfds, the bus never fires them.
+ */
+#define PCI_MSI_MAX	32
+#define PCI_IRQ_INTX	0
+#define PCI_IRQ_MSI	1
+#define PCI_IRQ_MSIX	2
+
+/*
+ * The changes a guest causes to a passed-through function's interrupts
+ * a second, each route commit, irqfd taken off or put back and
+ * VFIO_DEVICE_SET_IRQS: past it a vcpu whose exit could make another
+ * sleeps to the second's end before the exit does anything, holding no
+ * lock; an exit begun under it makes its changes whole
+ * (doc/design-vm-vfio.md, decision 8).
+ * A function of the VMM's own has its route commits counted and said.
+ */
+#define PCI_BUDGET	100
+
+/*
  * INTx: a line of its own for each function with a pin, a GSI of the
  * IOAPIC's free pins 16 to 23, in the order the functions come; never
  * two on one line.
@@ -110,6 +132,19 @@ typedef void	(*pci_master_fn)(struct vm *vm, void *arg, int on);
  * not decode.
  */
 typedef void	(*pci_cmd_fn)(struct vm *vm, void *arg, uint16_t cmd);
+/*
+ * A passed-through function's interrupt mode has just changed, by the
+ * guest's MSI or MSI-X Enable: now mode, PCI_IRQ_*, its n vectors'
+ * eventfds in efd (none for INTx), for the device.  Called under the
+ * bus lock and the vector lock (and the device's, when it has one), so
+ * every other vcpu's exit to the bus waits while VFIO sets up as many
+ * as PCI_MSIX_MAX host vectors; after the vectors that became
+ * deliverable have their routes and irqfds, before those that stopped
+ * lose theirs.  Returns the calls it made, each counted against the
+ * budget, or -1: the VMM's failure, said.
+ */
+typedef int	(*pci_irq_fn)(struct vm *vm, void *arg, int mode, int n,
+		    const int *efd);
 
 /*
  * A capability of the function's own, len bytes of it whole, its id
@@ -166,6 +201,17 @@ struct pci_bar {
  * (drivers/acpi/pci_irq.c), so at most four a slot.  cmd, or NULL, is a
  * passed-through function's: it hears the command register's three
  * writable bits, for the device.
+ *
+ * irq, or NULL, makes the function's vectors a passed-through device's
+ * (doc/design-vm-vfio.md, "Interrupts"): they get eventfds and GSIs at
+ * pci_add but an irqfd only while deliverable, so a masked vector's
+ * interrupts count in its eventfd, which a read of its pending bit
+ * polls; and irq hears each change of mode.  Such a function may have
+ * plain MSI: msi vectors, a power of two to PCI_MSI_MAX, its capability
+ * after its own, 64-bit with msi64, with per-vector masking with
+ * msi_mask.  Its MSI-X table is at msix_tab in BAR msix_bar and its PBA
+ * at msix_pba in BAR msix_pba_bar, inside the device's own BARs, whose
+ * other offsets reach io; without irq the bus's own BAR holds both.
  */
 struct pci_func {
 	uint8_t		 dev;		/* 0 to 31 */
@@ -188,6 +234,13 @@ struct pci_func {
 	int		 ncap;
 	int		 intx;
 	pci_cmd_fn	 cmd;
+	pci_irq_fn	 irq;
+	int		 msi;
+	int		 msi64;
+	int		 msi_mask;
+	uint64_t	 msix_tab;
+	int		 msix_pba_bar;
+	uint64_t	 msix_pba;
 };
 
 /*
@@ -197,9 +250,10 @@ struct pci_func {
  * or in the 32-bit window when there is no room above; every other BAR
  * in the 32-bit window, since Linux puts a BAR that is not prefetchable
  * in no prefetchable window, and the 64-bit window is one.  A function
- * with a BAR needs a handler.  Its capabilities linked from 0x40,
- * MSI-X's last.  With MSI-X, each vector's eventfd and irqfd, and KVM's
- * routing checked for once.  With intx, the next INTx line and pin.
+ * with a BAR needs a handler.  Its capabilities linked from 0x40, then
+ * MSI's, then MSI-X's.  With MSI or MSI-X, each vector's eventfd and,
+ * but for a passed-through function's, its irqfd, and KVM's routing
+ * checked for once.  With intx, the next INTx line and pin.
  * With a BAR mapping, its memslots' numbers.  Returns the function, for
  * pci_msix_fire, pci_master and pci_intx, or NULL with the reason said.
  */
@@ -225,7 +279,10 @@ int	pci_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 void	pci_msix_fire(struct pci_fn *f, int v);
 /* 1 while Bus Master Enable is set: the device may touch guest memory. */
 int	pci_master(struct pci_fn *f);
-/* 1 when a function has MSI-X: the filter then lets the routes go to KVM. */
+/*
+ * 1 when a function has MSI or MSI-X: the filter then lets the routes go
+ * to KVM.
+ */
 int	pci_msix(void);
 /* At exit: what was refused, said; the functions and their eventfds gone. */
 void	pci_stop(void);

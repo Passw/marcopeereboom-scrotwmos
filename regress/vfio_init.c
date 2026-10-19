@@ -17,15 +17,18 @@
 /*
  * vfio_init -- the outer VM's /init for test_vfio_boot.sh (make
  * check-vfio; doc/design-vm-vfio.md).  It is the root test
- * harness the design names, never shipped: as root it binds a device to
- * vfio-pci by driver_override, writes its reset_method, sets
+ * harness the design names, never shipped: as root it binds a device, or
+ * a slot's functions, to vfio-pci by driver_override, writes their
+ * reset_method, says a device's MSI capability as lspci would, sets
  * RLIMIT_MEMLOCK, opens /dev/vfio/vfio, the device's group and /dev/kvm,
  * and starts swm-vmm as a user with those descriptors (-C, -V, -M) and
  * -A, the inner guest's kernel and initramfs from its own root.  The VMM's
  * output, its own lines and the inner guest's console, comes back
  * through a pipe and goes to the console line by line.  At the VMM's
  * "booting" line, its guest set up, it reads the VMM's VmLck and its
- * descriptors, or asks the kernel to unbind the device.  Each leg says
+ * descriptors, asks the kernel to unbind the device, or reads what the
+ * host's interrupts have cost so far, which it reads again at the end.
+ * Each leg says
  *
  *	vfioinit: <leg> begin
  *	vfioinit: <leg> <fact>
@@ -35,19 +38,26 @@
  * and the script reads them off the serial console.  Which legs run is
  * the boot's, named in /leg: "main" (the setup, the limit one page
  * short, the hot reset, a group with a function on a host driver, the
- * unbind, an AHCI disk on its INTx line), "ir" (no interrupt remapping)
- * or "ats" (a device with ATS).
+ * unbind, an AHCI disk on MSI, the storm of IOMMU faults from it, an
+ * NVMe disk on MSI-X, the two on one slot, an SD card's host on INTx),
+ * "census" (the same with the VMM's census build), "ir" (no interrupt
+ * remapping) or "ats" (a device with ATS).
  * Then it powers the VM off.  Static, alone in its initramfs with the
  * VMM and the inner guest's files.
  */
 
+#include <linux/filter.h>
+#include <linux/pci_regs.h>
+#include <linux/seccomp.h>
 #include <linux/vfio.h>
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/reboot.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <dirent.h>
@@ -58,6 +68,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,7 +82,10 @@
 #define VI_DEV		"0000:01:00.0"	/* behind the first root port */
 #define VI_PAIR0	"0000:02:00.0"	/* a slot of two, the second */
 #define VI_PAIR1	"0000:02:00.1"	/* function on a host driver */
-#define VI_AHCI		"0000:03:00.0"	/* a disk, behind the third */
+#define VI_AHCI		"0000:03:00.0"	/* an AHCI disk, behind the third */
+#define VI_NVME		"0000:04:00.0"	/* an NVMe disk, the fourth */
+#define VI_DUO		"0000:05:00.0,0000:05:00.1"	/* both, one slot */
+#define VI_SDHCI	"0000:06:00.0"	/* an SD card's host, the sixth */
 
 static void
 off(void)
@@ -240,13 +254,106 @@ vfio_fds(pid_t pid, char *buf, size_t len)
 	return (found == 0 ? total : -1 - found);
 }
 
+/*
+ * The MSI capability of addr as lspci shows it, from its config space in
+ * sysfs: "Count=E/C Maskable+|- 64bit+|-", the vectors enabled and
+ * capable; into buf, or "none".
+ */
+static void
+msi_of(const char *addr, char *buf, size_t len)
+{
+	char		path[256];
+	uint8_t		cfg[256];
+	uint16_t	flags;
+	unsigned	at;
+	int		fd, hops;
+
+	(void)snprintf(buf, len, "none");
+	(void)snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/config",
+	    addr);
+	if ((fd = open(path, O_RDONLY)) < 0)
+		return;
+	if (read(fd, cfg, sizeof(cfg)) != (ssize_t)sizeof(cfg)) {
+		(void)close(fd);
+		return;
+	}
+	(void)close(fd);
+	if (!(cfg[PCI_STATUS] & PCI_STATUS_CAP_LIST))
+		return;
+	for (at = cfg[PCI_CAPABILITY_LIST] & ~3U, hops = 0; at >= 0x40 &&
+	    at < sizeof(cfg) - 4 && hops < 48; at = cfg[at + 1] & ~3U, hops++) {
+		if (cfg[at] != PCI_CAP_ID_MSI)
+			continue;
+		flags = (uint16_t)(cfg[at + PCI_MSI_FLAGS] |
+		    cfg[at + PCI_MSI_FLAGS + 1] << 8);
+		(void)snprintf(buf, len, "Count=%d/%d Maskable%c 64bit%c",
+		    1 << ((flags & PCI_MSI_FLAGS_QSIZE) >> 4),
+		    1 << ((flags & PCI_MSI_FLAGS_QMASK) >> 1),
+		    flags & PCI_MSI_FLAGS_MASKBIT ? '+' : '-',
+		    flags & PCI_MSI_FLAGS_64BIT ? '+' : '-');
+		return;
+	}
+}
+
+/*
+ * The host's cost of the storm: the interrupts of its IOMMU's fault line
+ * (dmar0's, /proc/interrupts), and the CPU time all CPUs spent in hard
+ * and soft interrupts, in ticks (/proc/stat).
+ */
+struct cost {
+	unsigned long long	faults;
+	unsigned long long	irq;
+	unsigned long long	softirq;
+};
+
+static void
+cost_of(struct cost *c)
+{
+	FILE			*f;
+	char			 buf[1024], *p, *e;
+	unsigned long long	 v[7];
+
+	memset(c, 0, sizeof(*c));
+	if ((f = fopen("/proc/interrupts", "r")) != NULL) {
+		while (fgets(buf, sizeof(buf), f) != NULL) {
+			if (strstr(buf, "dmar") == NULL ||
+			    (p = strchr(buf, ':')) == NULL)
+				continue;
+			for (p++;; p = e) {
+				v[0] = strtoull(p, &e, 10);
+				if (e == p)
+					break;
+				c->faults += v[0];
+			}
+		}
+		(void)fclose(f);
+	}
+	if ((f = fopen("/proc/stat", "r")) != NULL) {
+		if (fgets(buf, sizeof(buf), f) != NULL &&
+		    sscanf(buf, "cpu %llu %llu %llu %llu %llu %llu %llu", &v[0],
+		    &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7) {
+			c->irq = v[5];
+			c->softirq = v[6];
+		}
+		(void)fclose(f);
+	}
+}
+
 struct leg {
 	const char	*name;
-	const char	*addr;		/* -A */
+	const char	*addr;		/* -A: one, or a slot's, by commas */
 	const char	*reset;		/* reset_method, NULL to leave */
 	uint64_t	 memlock;	/* RLIMIT_MEMLOCK */
-	int		 at_boot;	/* at "booting": 1 read, 2 unbind */
+	int		 at_boot;	/* at "booting": AT_* */
+	const char	*initrd;	/* L2's, NULL for /l2/initrd */
+	int		 msi;		/* its MSI said first */
 };
+#define AT_READ		1	/* VmLck and the descriptors read */
+#define AT_UNBIND	2	/* the device unbound */
+#define AT_COST		3	/* the storm's cost read, and at the end */
+
+/* The VMM: the shipped build, or the census build at the census boot. */
+static const char	*vmm = "/swm-vmm";
 
 /*
  * The unbind, in a child: it blocks in the kernel until the VMM lets
@@ -263,6 +370,50 @@ unbind(const char *addr)
 		    0 : 1);
 	}
 	return (pid);
+}
+
+/*
+ * Each of l's functions on vfio-pci, its reset_method written, its MSI
+ * said: their group, which must be one; -1 with the reason said.
+ */
+static int
+prepare(const struct leg *l)
+{
+	char		 addr[64], path[256], msi[64];
+	const char	*p = l->addr;
+	size_t		 n;
+	int		 grp = -1, g;
+
+	for (; *p != '\0'; p += n + (p[n] == ',')) {
+		n = strcspn(p, ",");
+		(void)snprintf(addr, sizeof(addr), "%.*s", (int)n, p);
+		if ((g = bind_vfio(addr)) < 0) {
+			say(l->name, "FAIL bind %s: %s", addr, strerror(errno));
+			return (-1);
+		}
+		if (grp >= 0 && g != grp) {
+			say(l->name, "FAIL %s in group %d, not %d", addr, g,
+			    grp);
+			return (-1);
+		}
+		grp = g;
+		if (l->msi) {
+			msi_of(addr, msi, sizeof(msi));
+			say(l->name, "%s msi %s", addr, msi);
+		}
+		if (l->reset == NULL)
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/pci/devices/%s/reset_method", addr);
+		if (put(path, l->reset[0] != '\0' ? l->reset : "\n") != 0) {
+			say(l->name, "FAIL reset_method %s: %s", l->reset,
+			    strerror(errno));
+			return (-1);
+		}
+		say(l->name, "reset_method %s", l->reset[0] != '\0' ?
+		    l->reset : "(empty)");
+	}
+	return (grp);
 }
 
 /*
@@ -289,7 +440,8 @@ kmsg_say(const char *leg, int fd)
 		msg++;
 		if (strstr(msg, "0000:0") != NULL || strstr(msg, "vfio") !=
 		    NULL || strstr(msg, "DMAR") != NULL ||
-		    strstr(msg, "AER") != NULL)
+		    strstr(msg, "AER") != NULL ||
+		    strstr(msg, "type=1326") != NULL)
 			say(leg, "kmsg %s", msg);
 	}
 	(void)close(fd);
@@ -306,6 +458,59 @@ kmsg_mark(void)
 	return (fd);
 }
 
+/*
+ * The census's control: a child under a filter that logs getppid, as
+ * the census build logs a call off its list, calls it; the kernel's audit
+ * line of it (type=1326) must reach /dev/kmsg, or an absent line in a
+ * leg proves nothing.
+ */
+static void
+census_control(void)
+{
+	struct sock_filter	insn[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getppid, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_LOG),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog	prog = { sizeof(insn) / sizeof(insn[0]), insn };
+	char			rec[2048], want[32];
+	ssize_t			n;
+	pid_t			pid;
+	int			fd, st, seen = 0, i;
+
+	fd = kmsg_mark();
+	if ((pid = fork()) == 0) {
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+		    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0)
+			_exit(1);
+		(void)syscall(SYS_getppid);
+		_exit(0);
+	}
+	(void)waitpid(pid, &st, 0);
+	(void)snprintf(want, sizeof(want), "syscall=%d ", SYS_getppid);
+	/* kauditd prints it after the call, on its own thread. */
+	for (i = 0; fd >= 0 && !seen && i < 20; i++) {
+		while ((n = read(fd, rec, sizeof(rec) - 1)) > 0 ||
+		    (n < 0 && errno == EPIPE))
+			if (n > 0) {
+				rec[n] = '\0';
+				if (strstr(rec, "type=1326") != NULL &&
+				    strstr(rec, want) != NULL)
+					seen = 1;
+			}
+		if (!seen)
+			(void)usleep(100000);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	printf("vfioinit: census control %s\n", seen ? "logged" :
+	    "not logged");
+	fflush(stdout);
+}
+
+
 static void
 run(const struct leg *l)
 {
@@ -318,31 +523,21 @@ run(const struct leg *l)
 	pid_t		 pid, ub = -1;
 	time_t		 t0;
 	int		 cfd = -1, gfd = -1, kfd = -1, kern = -1, rd = -1;
+	struct cost	 c0, c1;
 	int		 p[2], grp, st, ext, ok, seen = 0, km;
 
 	say(l->name, "begin");
+	memset(&c0, 0, sizeof(c0));
 	km = kmsg_mark();
-	if ((grp = bind_vfio(l->addr)) < 0) {
-		say(l->name, "FAIL bind %s: %s", l->addr, strerror(errno));
+	if ((grp = prepare(l)) < 0)
 		goto end;
-	}
-	if (l->reset != NULL) {
-		(void)snprintf(path, sizeof(path),
-		    "/sys/bus/pci/devices/%s/reset_method", l->addr);
-		if (put(path, l->reset[0] != '\0' ? l->reset : "\n") != 0) {
-			say(l->name, "FAIL reset_method %s: %s", l->reset,
-			    strerror(errno));
-			goto end;
-		}
-		say(l->name, "reset_method %s", l->reset[0] != '\0' ?
-		    l->reset : "(empty)");
-	}
 	(void)snprintf(path, sizeof(path), "/dev/vfio/%d", grp);
 	if ((cfd = open("/dev/vfio/vfio", O_RDWR)) < 0 ||
 	    (gfd = open(path, O_RDWR)) < 0 ||
 	    (kfd = open("/dev/kvm", O_RDWR)) < 0 ||
 	    (kern = open("/l2/kernel", O_RDONLY)) < 0 ||
-	    (rd = open("/l2/initrd", O_RDONLY)) < 0 || pipe(p) != 0) {
+	    (rd = open(l->initrd != NULL ? l->initrd : "/l2/initrd",
+	    O_RDONLY)) < 0 || pipe(p) != 0) {
 		say(l->name, "FAIL open: %s", strerror(errno));
 		goto end;
 	}
@@ -365,7 +560,7 @@ run(const struct leg *l)
 		(void)close(p[1]);
 		(void)snprintf(buf, sizeof(buf), "%llu",
 		    (unsigned long long)VI_RAM);
-		execl("/swm-vmm", "swm-vmm", "-C", a, "-V", b, "-A", l->addr,
+		execl(vmm, "swm-vmm", "-C", a, "-V", b, "-A", l->addr,
 		    "-M", c, "-k", d, "-i", e, "-m", buf, "-c", "1", "-t",
 		    "120",
 		    (char *)NULL);
@@ -404,7 +599,7 @@ run(const struct leg *l)
 			if (seen || strstr(line, "swm-vmm: booting") == NULL)
 				continue;
 			seen = 1;
-			if (l->at_boot == 1) {
+			if (l->at_boot == AT_READ) {
 				say(l->name, "vmlck %ld kB", vmlck(pid));
 				ok = vfio_fds(pid, fds, sizeof(fds));
 				if (ok >= 0)
@@ -412,10 +607,11 @@ run(const struct leg *l)
 					    "group, %d device", ok);
 				else
 					say(l->name, "fds: holds%s", fds);
-			} else if (l->at_boot == 2) {
+			} else if (l->at_boot == AT_UNBIND) {
 				say(l->name, "unbind asked");
 				ub = unbind(l->addr);
-			}
+			} else if (l->at_boot == AT_COST)
+				cost_of(&c0);
 		}
 		if (off == sizeof(buf) - 1)
 			off = 0;
@@ -425,6 +621,12 @@ run(const struct leg *l)
 		st = -1;
 	ext = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 	say(l->name, "exit %d", ext);
+	if (l->at_boot == AT_COST && seen) {
+		cost_of(&c1);
+		say(l->name, "cost dmar faults %llu, irq ticks %llu, softirq "
+		    "ticks %llu", c1.faults - c0.faults, c1.irq - c0.irq,
+		    c1.softirq - c0.softirq);
+	}
 	if (ub > 0) {
 		if (waitpid(ub, &st, 0) == ub && WIFEXITED(st) &&
 		    WEXITSTATUS(st) == 0) {
@@ -452,15 +654,22 @@ int
 main(void)
 {
 	static const struct leg	main_legs[] = {
-		{ "setup", VI_DEV, "flr", VI_RAM, 1 },
-		{ "limit", VI_DEV, NULL, VI_RAM - 4096, 0 },
-		{ "hot", VI_DEV, "", VI_RAM, 0 },
-		{ "group", VI_PAIR0, NULL, VI_RAM, 0 },
-		{ "unbind", VI_DEV, "flr", VI_RAM, 2 },
-		{ "intx", VI_AHCI, NULL, VI_RAM, 0 },
+		{ "setup", VI_DEV, "flr", VI_RAM, AT_READ, NULL, 0 },
+		{ "limit", VI_DEV, NULL, VI_RAM - 4096, 0, NULL, 0 },
+		{ "hot", VI_DEV, "", VI_RAM, 0, NULL, 0 },
+		{ "group", VI_PAIR0, NULL, VI_RAM, 0, NULL, 0 },
+		{ "unbind", VI_DEV, "flr", VI_RAM, AT_UNBIND, NULL, 0 },
+		{ "msi", VI_AHCI, NULL, VI_RAM, 0, NULL, 1 },
+		{ "storm", VI_AHCI, NULL, VI_RAM, AT_COST, "/l2/initrd-storm",
+		    0 },
+		{ "msix", VI_NVME, NULL, VI_RAM, 0, NULL, 0 },
+		{ "pair", VI_DUO, "", VI_RAM, 0, NULL, 0 },
+		{ "intx", VI_SDHCI, NULL, VI_RAM, 0, NULL, 1 },
 	};
-	static const struct leg	ir_leg = { "ir", VI_DEV, NULL, VI_RAM, 0 };
-	static const struct leg	ats_leg = { "ats", VI_DEV, NULL, VI_RAM, 0 };
+	static const struct leg	ir_leg = { "ir", VI_DEV, NULL, VI_RAM, 0, NULL,
+				    0 };
+	static const struct leg	ats_leg = { "ats", VI_DEV, NULL, VI_RAM, 0,
+				    NULL, 0 };
 	char			 which[16], drv[64];
 	FILE			*f;
 	size_t			 i;
@@ -474,7 +683,11 @@ main(void)
 	}
 	which[strcspn(which, "\n")] = '\0';
 	printf("vfioinit: boot %s\n", which);
-	if (strcmp(which, "main") == 0) {
+	if (strcmp(which, "census") == 0) {
+		vmm = "/swm-vmm-census";
+		census_control();
+	}
+	if (strcmp(which, "main") == 0 || strcmp(which, "census") == 0) {
 		driver_of(VI_PAIR1, drv, sizeof(drv));
 		printf("vfioinit: %s driver %s\n", VI_PAIR1, drv);
 		for (i = 0; i < sizeof(main_legs) / sizeof(main_legs[0]); i++)

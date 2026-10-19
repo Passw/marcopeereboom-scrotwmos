@@ -38,19 +38,24 @@
  * its map, and from here the VMM can map, unmap and hot-reset nothing.
  *
  * On the bus the guest sees the device's ids, its memory BARs, a pin of
- * the slot's own, and of its capabilities PCI Express alone, rewritten
- * as an endpoint with no link and no FLR.
- * Of every config write the guest makes, the device hears
- * Memory Space Enable, Bus Master Enable and INTx Disable alone
- * (cmd_set), over the rest of its command register as read after the
- * reset; the rest stays in the bus's copy.  The allowlist, the FLR
- * hiding and the three bits bind config space alone: a BAR mapped whole
- * is mapped with all it holds, and NVIDIA's BAR0 mirrors the device's
- * config space from 0x88000, where the guest writes the device's own
- * registers past the VMM and past VFIO (doc/design-vm-vfio.md, "The
- * config mirror").  A BAR's trapped pages, and a
- * BAR VFIO does not let the VMM map, are the device's region, read and
- * written with preadv and pwritev (bar_io).
+ * the slot's own, of its capabilities PCI Express alone, rewritten as an
+ * endpoint with no link and no FLR, and MSI and MSI-X of the VMM's own
+ * on the bus's vectors, each offered when the device has it.  The
+ * guest's Enable picks the mode, INTx, MSI or MSI-X, and the VMM puts
+ * VFIO in it (irq_mode); the guest's addresses and data stay in the
+ * VMM, checked before KVM routes them (pci.c).  Of every config write
+ * the guest makes, the device hears Memory Space Enable, Bus Master
+ * Enable and INTx Disable alone (cmd_set), over the rest of its command
+ * register as read after the reset; the rest stays in the bus's copy.
+ * The allowlist, the FLR hiding and the three bits bind config space
+ * alone: a BAR mapped whole is mapped with all it holds, and NVIDIA's
+ * BAR0 mirrors the device's config space from 0x88000, where the guest
+ * writes the device's own registers past the VMM and past VFIO
+ * (doc/design-vm-vfio.md, "The config mirror", decision 12).  A BAR's
+ * trapped pages, the MSI-X table's and the PBA's, and a BAR VFIO does
+ * not let the VMM map, are the device's region, read and written with
+ * preadv and pwritev (bar_io), but for the table and the PBA themselves,
+ * which are the bus's.
  *
  * One map, never changed: IOVA 0 to the end of guest RAM, the guest's
  * own addresses, so its driver programs the device with the addresses
@@ -125,7 +130,8 @@
  * A function: where it sits, its descriptor, what VFIO says of it, its
  * config space as read after the reset; on the bus, its BARs' mappings,
  * the command register the device is told, its rewritten PCI Express
- * capability, and its INTx line's two eventfds.
+ * capability, its INTx line's two eventfds and GSI, and the interrupt
+ * mode VFIO has it in.
  */
 struct vfio_fn {
 	char			 addr[VFIO_ADDR_LEN];
@@ -148,6 +154,8 @@ struct vfio_fn {
 	uint8_t			 pcie_wm[VFIO_PCIE_LEN];
 	int			 intx_efd;	/* -1: no line */
 	int			 intx_rfd;	/* the resample */
+	int			 gsi;		/* the line's */
+	int			 mode;		/* PCI_IRQ_*, VFIO's now */
 	int			 said;		/* a region access failed */
 };
 
@@ -781,10 +789,14 @@ pcie_cap(struct vfio_fn *f)
 }
 
 /*
- * A BAR's pages that exit even when the BAR is mapped: the MSI-X table's
- * and the PBA's, whole pages, read from the device's MSI-X capability
- * structure.  0, or -1 for a
- * table or PBA that does not lie in its BAR.
+ * The device's MSI-X capability, read once: its table and its PBA,
+ * each inside its BAR, else -1; a mapped BAR's pages that hold them
+ * trapped, whole pages, so they exit even when the BAR is mapped
+ * (doc/design-vm-pci.md, "What step 19 must hold to"); and, when VFIO
+ * offers the index, the bus's MSI-X where the device has it, the
+ * table's vectors up to PCI_MSIX_MAX, inside the pages trapped, the
+ * guest told of no more: VFIO's count is the table's size
+ * (vfio_pci_get_irq_count).
  */
 static int
 msix_traps(const struct vfio_fn *f, struct pci_func *pf)
@@ -803,6 +815,13 @@ msix_traps(const struct vfio_fn *f, struct pci_func *pf)
 		reg = cfg32(f, at + (k == 0 ? PCI_MSIX_TABLE : PCI_MSIX_PBA));
 		bir = (int)(reg & PCI_MSIX_TABLE_BIR);
 		off = reg & PCI_MSIX_TABLE_OFFSET;
+		if (k == 0) {
+			pf->msix_bar = bir;
+			pf->msix_tab = off;
+		} else {
+			pf->msix_pba_bar = bir;
+			pf->msix_pba = off;
+		}
 		len = k == 0 ? (uint64_t)n * PCI_MSIX_ENTRY_SIZE :
 		    (uint64_t)(n + 63) / 64 * 8;
 		end = (off + len + PCI_BAR_MIN - 1) & ~(PCI_BAR_MIN - 1);
@@ -818,6 +837,8 @@ msix_traps(const struct vfio_fn *f, struct pci_func *pf)
 		t->off = off;
 		t->len = end - off;
 	}
+	if (f->irq[VFIO_PCI_MSIX_IRQ_INDEX].count != 0)
+		pf->nvec = n > PCI_MSIX_MAX ? PCI_MSIX_MAX : n;
 	return (0);
 }
 
@@ -967,12 +988,194 @@ cmd_set(struct vm *vm, void *arg, uint16_t cmd)
 }
 
 /*
+ * VFIO_DEVICE_SET_IRQS on a function's interrupt index for VFIO's action:
+ * n eventfds from efd, or with n 0 none, which for the trigger turns the
+ * index off (vfio_pci_set_intx_trigger, vfio_pci_set_msi_trigger).
+ */
+static int
+irq_set(struct vfio_fn *f, uint32_t index, uint32_t action, int n,
+    const int *efd)
+{
+	union {
+		struct vfio_irq_set	s;
+		char			b[sizeof(struct vfio_irq_set) +
+					    PCI_MSIX_MAX * sizeof(int32_t)];
+	}			 u;
+	struct vfio_irq_set	*s = &u.s;
+	int32_t			 fd;
+	int			 i;
+
+	if (n < 0 || n > PCI_MSIX_MAX)
+		return (-1);
+	memset(&u, 0, sizeof(u));
+	s->argsz = (uint32_t)(sizeof(*s) + (size_t)n * sizeof(fd));
+	s->flags = (n == 0 ? VFIO_IRQ_SET_DATA_NONE :
+	    VFIO_IRQ_SET_DATA_EVENTFD) | action;
+	s->index = index;
+	s->start = 0;
+	s->count = (uint32_t)n;
+	for (i = 0; i < n; i++) {
+		fd = efd[i];
+		memcpy(s->data + (size_t)i * sizeof(fd), &fd, sizeof(fd));
+	}
+	return (ioctl(f->fd, VFIO_DEVICE_SET_IRQS, s));
+}
+
+/*
+ * INTx's irqfd on the function's GSI with its resample eventfd (on 1),
+ * or taken off, which lowers the GSI when it was the line's last
+ * (virt/kvm/eventfd.c, irqfd_resampler_shutdown).
+ */
+static int
+resample(struct vm *vm, struct vfio_fn *f, int on)
+{
+	struct kvm_irqfd	irqfd;
+
+	memset(&irqfd, 0, sizeof(irqfd));
+	irqfd.fd = (uint32_t)f->intx_efd;
+	irqfd.gsi = (uint32_t)f->gsi;
+	if (on) {
+		irqfd.flags = KVM_IRQFD_FLAG_RESAMPLE;
+		irqfd.resamplefd = (uint32_t)f->intx_rfd;
+	} else
+		irqfd.flags = KVM_IRQFD_FLAG_DEASSIGN;
+	return (ioctl(vm->vm_fd, KVM_IRQFD, &irqfd));
+}
+
+/*
+ * A function's INTx line, wired in the host kernel: KVM raises its GSI
+ * when VFIO writes the trigger eventfd, and writes the resample eventfd
+ * when the guest ends the interrupt, which VFIO takes as its unmask.
+ * VFIO masks the line at each interrupt, so a level the guest has not
+ * ended never storms the host.  The resample needs the full in-kernel
+ * irqchip (arch_vm_init).  The irqfd first, so no interrupt VFIO sends
+ * finds no line; its calls, or -1.
+ */
+static int
+intx_on(struct vm *vm, struct vfio_fn *f)
+{
+	if (resample(vm, f, 1) != 0) {
+		warn("vfio: %s: KVM_IRQFD on GSI %d", f->addr, f->gsi);
+		return (-1);
+	}
+	if (irq_set(f, VFIO_PCI_INTX_IRQ_INDEX, VFIO_IRQ_SET_ACTION_TRIGGER,
+	    1, &f->intx_efd) != 0 || irq_set(f, VFIO_PCI_INTX_IRQ_INDEX,
+	    VFIO_IRQ_SET_ACTION_UNMASK, 1, &f->intx_rfd) != 0) {
+		warn("vfio: %s: VFIO refuses INTx", f->addr);
+		return (-1);
+	}
+	return (3);
+}
+
+/*
+ * The line made at setup: its two eventfds, then wired.  A line VFIO
+ * refuses is never declared unwired: the VMM ends.
+ */
+static int
+intx(struct vm *vm, struct vfio_fn *f)
+{
+	if (f->pci == NULL || (f->gsi = pci_intx(f->pci)) < 0)
+		return (0);
+	if ((f->intx_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
+	    (f->intx_rfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
+		warn("vfio: %s: eventfd", f->addr);
+		return (VMM_EXIT_GPU);
+	}
+	return (intx_on(vm, f) < 0 ? VMM_EXIT_GPU : 0);
+}
+
+/* VFIO's interrupt index of a mode. */
+static uint32_t
+irq_index(int mode)
+{
+	return (mode == PCI_IRQ_MSIX ? VFIO_PCI_MSIX_IRQ_INDEX :
+	    mode == PCI_IRQ_MSI ? VFIO_PCI_MSI_IRQ_INDEX :
+	    VFIO_PCI_INTX_IRQ_INDEX);
+}
+
+/*
+ * The guest has switched the function's interrupts to mode, n vectors at
+ * efd (pci.c, mirror).  VFIO takes one kind at a time, so the old one
+ * goes first: MSI or MSI-X off, or INTx's line off and its resample
+ * irqfd taken off, which lowers the GSI.  Then the new one: MSI's or
+ * MSI-X's vectors all at once, each eventfd VFIO's trigger, so a later
+ * unmask costs the host no interrupt setup; or INTx's line again.  A
+ * function with no line has no INTx to turn off or on.  The calls made,
+ * each a change of the budget's, or -1: the VMM's failure.
+ */
+static int
+irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd)
+{
+	struct vfio_fn	*f = arg;
+	int		 calls = 0, k;
+
+	if (f->mode != PCI_IRQ_INTX) {
+		calls++;
+		if (irq_set(f, irq_index(f->mode), VFIO_IRQ_SET_ACTION_TRIGGER,
+		    0, NULL) != 0) {
+			warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s off", f->addr,
+			    f->mode == PCI_IRQ_MSIX ? "MSI-X" : "MSI");
+			return (-1);
+		}
+	} else if (f->intx_efd >= 0) {
+		calls += 2;
+		if (irq_set(f, VFIO_PCI_INTX_IRQ_INDEX,
+		    VFIO_IRQ_SET_ACTION_TRIGGER, 0, NULL) != 0 ||
+		    resample(vm, f, 0) != 0) {
+			warn("vfio: %s: INTx off", f->addr);
+			return (-1);
+		}
+	}
+	f->mode = PCI_IRQ_INTX;
+	if (mode != PCI_IRQ_INTX) {
+		calls++;
+		if (irq_set(f, irq_index(mode), VFIO_IRQ_SET_ACTION_TRIGGER, n,
+		    efd) != 0) {
+			warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s, %d vector%s",
+			    f->addr, mode == PCI_IRQ_MSIX ? "MSI-X" : "MSI", n,
+			    n == 1 ? "" : "s");
+			return (-1);
+		}
+	} else if (f->intx_efd >= 0) {
+		if ((k = intx_on(vm, f)) < 0)
+			return (-1);
+		calls += k;
+	}
+	f->mode = mode;
+	return (calls);
+}
+
+/*
+ * The device's plain MSI as the guest gets it, the VMM's own
+ * capability on the bus's vectors (pci.c), offered when the device has
+ * the capability and VFIO the index: VFIO's count of vectors, 1 <<
+ * QMASK (vfio_pci_get_irq_count), 64-bit and masking as the device's.
+ * MSI-X is msix_traps'.
+ */
+static void
+vecs(const struct vfio_fn *f, struct pci_func *pf)
+{
+	uint16_t	flags;
+	size_t		at;
+
+	if ((at = cap_find(f, PCI_CAP_ID_MSI)) == 0 ||
+	    at + PCI_MSI_FLAGS + 2 > PCI_CFG_SPACE_SIZE ||
+	    f->irq[VFIO_PCI_MSI_IRQ_INDEX].count == 0)
+		return;
+	flags = cfg16(f, at + PCI_MSI_FLAGS);
+	pf->msi = (int)f->irq[VFIO_PCI_MSI_IRQ_INDEX].count;
+	pf->msi64 = (flags & PCI_MSI_FLAGS_64BIT) != 0;
+	pf->msi_mask = (flags & PCI_MSI_FLAGS_MASKBIT) != 0;
+}
+
+/*
  * Each function on bus 0, slot VFIO_SLOT, at its host function number,
- * in function order, as the bus asks: its ids, its BARs, its PCI Express
- * capability alone of the device's,
- * an INTx line when it has a pin and VFIO offers the index, and
- * the multifunction bit when the card has more than one.  The guest sees
- * a slot's functions only with its function 0 there.
+ * in function order, as the bus asks: its ids, its BARs, of the
+ * device's capabilities its PCI Express alone, rewritten, and the VMM's
+ * own MSI and MSI-X in place of the device's, an INTx line when it has
+ * a pin and VFIO offers the index, and the multifunction bit when the
+ * card has more than one.  The guest sees a slot's functions only with
+ * its function 0 there.
  */
 static int
 bus_add(struct vm *vm)
@@ -1008,6 +1211,7 @@ bus_add(struct vm *vm)
 		pf.io = bar_io;
 		pf.arg = f;
 		pf.cmd = cmd_set;
+		pf.irq = irq_mode;
 		pf.intx = f->cfg[PCI_INTERRUPT_PIN] != 0 &&
 		    f->irq[VFIO_PCI_INTX_IRQ_INDEX].count == 1;
 		if ((cap.len = (uint8_t)pcie_cap(f)) != 0) {
@@ -1020,74 +1224,14 @@ bus_add(struct vm *vm)
 		    ~(PCI_COMMAND_IO | VFIO_CMD_FWD);
 		if ((rv = bars(f, &pf)) != 0)
 			return (rv);
+		vecs(f, &pf);
 		if ((f->pci = pci_add(vm, &pf)) == NULL) {
 			warnx("vfio: %s: not on the bus", f->addr);
 			return (VMM_EXIT_GPU);
 		}
-		warnx("vfio: %s is 00:%02x.%d, INTx %s", f->addr, VFIO_SLOT, n,
-		    pci_intx(f->pci) < 0 ? "none" : "on its own GSI");
-	}
-	return (0);
-}
-
-/* One eventfd on a function's interrupt index, for VFIO's action. */
-static int
-irq_set(struct vfio_fn *f, uint32_t index, uint32_t action, int efd)
-{
-	union {
-		struct vfio_irq_set	s;
-		char			b[sizeof(struct vfio_irq_set) +
-					    sizeof(int32_t)];
-	}			 u;
-	struct vfio_irq_set	*s = &u.s;
-	int32_t			 fd = efd;
-
-	memset(&u, 0, sizeof(u));
-	s->argsz = sizeof(u);
-	s->flags = VFIO_IRQ_SET_DATA_EVENTFD | action;
-	s->index = index;
-	s->start = 0;
-	s->count = 1;
-	memcpy(s->data, &fd, sizeof(fd));
-	return (ioctl(f->fd, VFIO_DEVICE_SET_IRQS, s));
-}
-
-/*
- * A function's INTx line, wired in the host kernel: KVM raises its GSI
- * when VFIO writes the trigger eventfd, and writes the resample eventfd
- * when the guest ends the interrupt, which VFIO takes as its unmask.
- * VFIO masks the line at each interrupt, so a level the guest has not
- * ended never storms the host.  The resample needs the full in-kernel
- * irqchip (arch_vm_init).  A line VFIO refuses is never declared unwired:
- * the VMM ends.
- */
-static int
-intx(struct vm *vm, struct vfio_fn *f)
-{
-	struct kvm_irqfd	irqfd;
-	int			gsi;
-
-	if (f->pci == NULL || (gsi = pci_intx(f->pci)) < 0)
-		return (0);
-	if ((f->intx_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
-	    (f->intx_rfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
-		warn("vfio: %s: eventfd", f->addr);
-		return (VMM_EXIT_GPU);
-	}
-	memset(&irqfd, 0, sizeof(irqfd));
-	irqfd.fd = (uint32_t)f->intx_efd;
-	irqfd.gsi = (uint32_t)gsi;
-	irqfd.flags = KVM_IRQFD_FLAG_RESAMPLE;
-	irqfd.resamplefd = (uint32_t)f->intx_rfd;
-	if (ioctl(vm->vm_fd, KVM_IRQFD, &irqfd) != 0) {
-		warn("vfio: %s: KVM_IRQFD on GSI %d", f->addr, gsi);
-		return (VMM_EXIT_GPU);
-	}
-	if (irq_set(f, VFIO_PCI_INTX_IRQ_INDEX, VFIO_IRQ_SET_ACTION_TRIGGER,
-	    f->intx_efd) != 0 || irq_set(f, VFIO_PCI_INTX_IRQ_INDEX,
-	    VFIO_IRQ_SET_ACTION_UNMASK, f->intx_rfd) != 0) {
-		warn("vfio: %s: VFIO refuses INTx", f->addr);
-		return (VMM_EXIT_GPU);
+		warnx("vfio: %s is 00:%02x.%d, INTx %s, MSI %d, MSI-X %d",
+		    f->addr, VFIO_SLOT, n, pci_intx(f->pci) < 0 ? "none" :
+		    "on its own GSI", pf.msi, pf.nvec);
 	}
 	return (0);
 }
@@ -1100,7 +1244,7 @@ signal_set(struct vfio_fn *f, uint32_t index, int *efd)
 		warn("vfio: %s: eventfd", f->addr);
 		return (VMM_EXIT_GPU);
 	}
-	if (irq_set(f, index, VFIO_IRQ_SET_ACTION_TRIGGER, *efd) != 0) {
+	if (irq_set(f, index, VFIO_IRQ_SET_ACTION_TRIGGER, 1, efd) != 0) {
 		warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s", f->addr,
 		    index == VFIO_PCI_ERR_IRQ_INDEX ? "error" : "request");
 		return (VMM_EXIT_GPU);
@@ -1213,7 +1357,8 @@ vfio_start(struct vm *vm, int container, int group)
 	vm->vfio = 1;
 	for (i = 0; i < VFIO_FN_MAX; i++) {
 		vf.fn[i].fd = vf.fn[i].err_efd = vf.fn[i].req_efd = -1;
-		vf.fn[i].intx_efd = vf.fn[i].intx_rfd = -1;
+		vf.fn[i].intx_efd = vf.fn[i].intx_rfd = vf.fn[i].gsi = -1;
+		vf.fn[i].mode = PCI_IRQ_INTX;
 		vf.fn[i].pci = NULL;
 		vf.fn[i].said = 0;
 		memset(vf.fn[i].map, 0, sizeof(vf.fn[i].map));
@@ -1251,6 +1396,17 @@ out:
 	if (rv != 0)
 		vfio_stop();
 	return (rv);
+}
+
+int
+vfio_fds(int *fd, int max)
+{
+	int	i, n = 0;
+
+	for (i = 0; i < vf.nfn && n < max; i++)
+		if (vf.fn[i].fd >= 0)
+			fd[n++] = vf.fn[i].fd;
+	return (n);
 }
 
 void

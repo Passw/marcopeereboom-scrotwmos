@@ -91,6 +91,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -108,6 +109,8 @@
 #define ATS_AT		0x110		/* the fake's ATS capability */
 #define PCIE_AT		0x78		/* and its PCI Express one */
 #define MSIX_AT		0xc8		/* and MSI-X, when it has it */
+#define MSI_AT		0x6c		/* the guest's MSI, past PCI Express */
+#define MSIX_GUEST	0x7c		/* and its MSI-X, past that */
 #define DEV_CMD		PCI_COMMAND_SERR	/* its command, reset */
 #define ECAM(fn, reg)	(PCI_ECAM_BASE | (uint64_t)(2 << 3 | (fn)) << 12 | \
 			    (reg))
@@ -144,6 +147,8 @@ arch_handle_exit(struct vcpu *v)
 /* --- the fake VFIO and KVM --- */
 
 #define DEV_MAX		VFIO_FN_MAX
+#define IRQFD_MAX	64
+#define GSI_END		(PCI_GSI_BASE + PCI_GSI_MAX)
 #define SLOT_MAX	(PCI_SLOT_BASE + PCI_SLOT_FNS * PCI_SLOT_FN)
 
 /* A BAR of the fake's: its size, its type bits, VFIO lets it be mapped. */
@@ -163,8 +168,10 @@ struct fdev {
 	int		 pcie;		/* has the error index */
 	int		 intx0;		/* no INTx index: count 0 */
 	int		 fd;		/* its descriptor, once opened */
-	int		 efd[VFIO_PCI_NUM_IRQS];	/* SET_IRQS' triggers */
+	int		 efd[VFIO_PCI_NUM_IRQS];	/* the first trigger */
+	int		 nefd[VFIO_PCI_NUM_IRQS];	/* and their number */
 	int		 unmask;	/* INTx's unmask eventfd */
+	int		 type;		/* VFIO's interrupt index on, or -1 */
 };
 
 /* A memslot as the fake KVM has it. */
@@ -182,7 +189,9 @@ static struct {
 	int				 hot_many;	/* lists 40: ENOSPC */
 	int				 hot_extra;	/* lists 01:00.7 */
 	int				 nointx;	/* INTx refused */
-	int				 msix;		/* has MSI-X */
+	int				 msix;		/* MSI-X vectors */
+	int				 msi_n;		/* VFIO's MSI count */
+	int				 msi_mask;	/* MSI masks */
 	struct fbar			 bar[PCI_BAR_MAX];
 	int				 container, group;
 	struct fdev			 dev[DEV_MAX];
@@ -193,14 +202,30 @@ static struct {
 	int				 hot_group, hot_count;
 	int				 kvm_dev;
 	struct fslot			 slot[SLOT_MAX];
-	int				 nirqfd;
-	struct kvm_irqfd		 irqfd[DEV_MAX];
+	int				 nirqfd;	/* irqfds, last kept */
+	int				 nunirqfd;	/* irqfds taken off */
+	struct kvm_irqfd		 irqfd[IRQFD_MAX];
+	int				 on[GSI_END];	/* its irqfd, or -1 */
+	int				 nroute;	/* route tables sent */
+	struct kvm_irq_routing_entry	 route[GSI_END];
+	int				 nr;		/* and the last table */
+	int				 nppoll;
+	int				 ppoll_wait;	/* a ppoll that waits */
+	int				 nsleep;	/* clock_nanosleep */
+	clockid_t			 sleep_clock;
+	int				 sleep_flags;
+	struct timespec			 sleep_at;
+	int				 sleep_items;	/* items() then */
+	int				 sleep_held;	/* a lock held then */
 	int				 nrun;		/* KVM_RUNs */
 	int				 run_errno;
 	int				 nbario;	/* BAR region I/O */
 } fk;
 
 static int	vmfd = -1, vcpufd = -1;	/* the fake KVM's VM and vcpu */
+
+static void	logs(const char *, ...)
+	__attribute__((__format__(__printf__, 1, 2)));
 
 static void
 logs(const char *fmt, ...)
@@ -275,7 +300,9 @@ cfg_write(struct fdev *d, int ats)
 	put16(cfg, 0x62, 0x0003);
 	cfg[0x68] = PCI_CAP_ID_MSI;
 	cfg[0x69] = PCIE_AT;
-	put16(cfg, 0x6a, PCI_MSI_FLAGS_64BIT);
+	put16(cfg, 0x6a, (uint16_t)(PCI_MSI_FLAGS_64BIT |
+	    __builtin_ctz((unsigned)fk.msi_n) << 1 |
+	    (fk.msi_mask ? PCI_MSI_FLAGS_MASKBIT : 0)));
 	cfg[PCIE_AT] = PCI_CAP_ID_EXP;
 	cfg[PCIE_AT + 1] = 0xb4;
 	put16(cfg, PCIE_AT + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4 |
@@ -291,7 +318,7 @@ cfg_write(struct fdev *d, int ats)
 	cfg[0xb6] = 0x14;
 	if (fk.msix) {
 		cfg[MSIX_AT] = PCI_CAP_ID_MSIX;
-		put16(cfg, MSIX_AT + PCI_MSIX_FLAGS, 3);
+		put16(cfg, MSIX_AT + PCI_MSIX_FLAGS, (uint16_t)(fk.msix - 1));
 		put32(cfg, MSIX_AT + PCI_MSIX_TABLE, 0x2000);
 		put32(cfg, MSIX_AT + PCI_MSIX_PBA, 0x8000);
 	}
@@ -444,7 +471,10 @@ fake_irq(struct fdev *d, struct vfio_irq_info *q)
 		q->count = 1;
 		break;
 	case VFIO_PCI_MSIX_IRQ_INDEX:
-		q->count = 0;
+		q->count = (uint32_t)fk.msix;
+		break;
+	case VFIO_PCI_MSI_IRQ_INDEX:
+		q->count = (uint32_t)fk.msi_n;
 		break;
 	case VFIO_PCI_INTX_IRQ_INDEX:
 		q->count = d->intx0 ? 0 : 1;
@@ -456,39 +486,77 @@ fake_irq(struct fdev *d, struct vfio_irq_info *q)
 	return (0);
 }
 
+/*
+ * VFIO_DEVICE_SET_IRQS as VFIO takes it (vfio_pci_intrs.c): an index's
+ * trigger with eventfds turns INTx, MSI or MSI-X on, one kind at a time,
+ * so another kind on is EINVAL; with no data and a count of 0 it turns
+ * the kind that is on off; INTx's unmask takes an eventfd while INTx is
+ * on; the error and request indexes take one eventfd each.  Logged
+ * "irqs:<function>:<index>", "off:..." or "unmask:...".
+ */
 static int
 fake_set_irqs(struct fdev *d, struct vfio_irq_set *s)
 {
 	uint32_t	action = s->flags & VFIO_IRQ_SET_ACTION_TYPE_MASK;
+	uint32_t	data = s->flags & VFIO_IRQ_SET_DATA_TYPE_MASK;
 	int32_t		fd;
+	int		kind;
 
+	kind = s->index <= VFIO_PCI_MSIX_IRQ_INDEX;
+	if (data == VFIO_IRQ_SET_DATA_NONE && s->count == 0 &&
+	    action == VFIO_IRQ_SET_ACTION_TRIGGER) {
+		logs("off:%s:%u", d->addr, s->index);
+		if (!kind || d->type != (int)s->index)
+			return (fail(EINVAL));
+		d->type = -1;
+		d->efd[s->index] = -1;
+		d->nefd[s->index] = 0;
+		if (s->index == VFIO_PCI_INTX_IRQ_INDEX)
+			d->unmask = -1;
+		return (0);
+	}
 	logs("%s:%s:%u", action == VFIO_IRQ_SET_ACTION_UNMASK ? "unmask" :
 	    "irqs", d->addr, s->index);
-	if (s->count != 1 || s->start != 0 || s->index >= VFIO_PCI_NUM_IRQS ||
-	    (s->flags & VFIO_IRQ_SET_DATA_TYPE_MASK) !=
-	    VFIO_IRQ_SET_DATA_EVENTFD)
+	if (s->count < 1 || s->start != 0 || s->index >= VFIO_PCI_NUM_IRQS ||
+	    data != VFIO_IRQ_SET_DATA_EVENTFD ||
+	    (s->count != 1 && s->index != VFIO_PCI_MSI_IRQ_INDEX &&
+	    s->index != VFIO_PCI_MSIX_IRQ_INDEX) ||
+	    s->argsz < sizeof(*s) + s->count * sizeof(fd))
 		return (fail(EINVAL));
 	if (s->index == VFIO_PCI_INTX_IRQ_INDEX && fk.nointx)
 		return (fail(EINVAL));
 	memcpy(&fd, s->data, sizeof(fd));
-	if (action == VFIO_IRQ_SET_ACTION_TRIGGER)
+	if (action == VFIO_IRQ_SET_ACTION_TRIGGER) {
+		if (kind && d->type != -1 && d->type != (int)s->index)
+			return (fail(EINVAL));
+		if (kind)
+			d->type = (int)s->index;
 		d->efd[s->index] = fd;
-	else if (action == VFIO_IRQ_SET_ACTION_UNMASK &&
-	    s->index == VFIO_PCI_INTX_IRQ_INDEX)
+		d->nefd[s->index] = (int)s->count;
+	} else if (action == VFIO_IRQ_SET_ACTION_UNMASK &&
+	    s->index == VFIO_PCI_INTX_IRQ_INDEX &&
+	    d->type == VFIO_PCI_INTX_IRQ_INDEX)
 		d->unmask = fd;
 	else
 		return (fail(EINVAL));
 	return (0);
 }
 
-/* The VM's own requests: a memslot made or taken, an irqfd. */
+/*
+ * The VM's own requests: a memslot made or taken; an irqfd put on a GSI
+ * or taken off it, each logged "irqfd:<gsi>" or "unirqfd:<gsi>", one a
+ * GSI; a route table, logged "route", kept; KVM's answer to a check.
+ */
 static int
 fake_vm(unsigned long req, void *arg)
 {
 	struct kvm_userspace_memory_region	*r;
+	struct kvm_irq_routing			*rt;
 	struct kvm_irqfd			*q;
 
 	switch (req) {
+	case KVM_CHECK_EXTENSION:
+		return (1);
 	case KVM_SET_USER_MEMORY_REGION:
 		r = arg;
 		if (r->slot < PCI_SLOT_BASE || r->slot >= SLOT_MAX)
@@ -508,17 +576,38 @@ fake_vm(unsigned long req, void *arg)
 		return (0);
 	case KVM_IRQFD:
 		q = arg;
+		if (q->gsi >= GSI_END)
+			return (fail(EINVAL));
+		if (q->flags & KVM_IRQFD_FLAG_DEASSIGN) {
+			logs("unirqfd:%u", q->gsi);
+			if (fk.on[q->gsi] != (int)q->fd)
+				return (fail(ENOENT));
+			fk.on[q->gsi] = -1;
+			fk.nunirqfd++;
+			return (0);
+		}
 		logs("irqfd:%u", q->gsi);
-		if (fk.nirqfd == DEV_MAX)
-			return (fail(ENOSPC));
-		fk.irqfd[fk.nirqfd++] = *q;
+		if (fk.on[q->gsi] != -1)
+			return (fail(EEXIST));
+		fk.on[q->gsi] = (int)q->fd;
+		fk.irqfd[fk.nirqfd % IRQFD_MAX] = *q;
+		fk.nirqfd++;
+		return (0);
+	case KVM_SET_GSI_ROUTING:
+		rt = arg;
+		logs("route");
+		if (rt->nr > GSI_END)
+			return (fail(EINVAL));
+		fk.nroute++;
+		fk.nr = (int)rt->nr;
+		memcpy(fk.route, rt->entries, rt->nr * sizeof(fk.route[0]));
 		return (0);
 	}
 	return (fail(ENOTTY));
 }
 
-int
-ioctl(int fd, unsigned long req, ...)
+static int
+fake_ioctl(int fd, unsigned long req, void *arg)
 {
 	struct vfio_device_info		*di;
 	struct vfio_group_status	*gs;
@@ -526,13 +615,8 @@ ioctl(int fd, unsigned long req, ...)
 	struct kvm_device_attr		*at;
 	struct vfio_pci_hot_reset	*hr;
 	struct fdev			*d;
-	va_list				 ap;
-	void				*arg;
 	int				 i;
 
-	va_start(ap, req);
-	arg = va_arg(ap, void *);
-	va_end(ap);
 	if (fd == vmfd && vmfd >= 0 && req != KVM_CREATE_DEVICE)
 		return (fake_vm(req, arg));
 	if (fd == vcpufd && vcpufd >= 0) {
@@ -634,6 +718,24 @@ ioctl(int fd, unsigned long req, ...)
 	return (fail(ENOTTY));
 }
 
+/* The fake kernel's own lock: its state is any vcpu's to change. */
+static pthread_mutex_t	fkmtx = PTHREAD_MUTEX_INITIALIZER;
+
+int
+ioctl(int fd, unsigned long req, ...)
+{
+	va_list	ap;
+	void	*arg;
+	int	rv;
+
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	(void)pthread_mutex_lock(&fkmtx);
+	rv = fake_ioctl(fd, req, arg);
+	(void)pthread_mutex_unlock(&fkmtx);
+	return (rv);
+}
 /*
  * The device's regions as vfio.c writes and reads them after setup: a
  * config write logged with its register and value, a BAR access counted.
@@ -642,9 +744,11 @@ ioctl(int fd, unsigned long req, ...)
 ssize_t
 pwritev(int fd, const struct iovec *iov, int n, off_t off)
 {
-	struct fdev	*d = dev_of(fd);
+	struct fdev	*d;
 	uint16_t	 v = 0;
 
+	(void)pthread_mutex_lock(&fkmtx);
+	d = dev_of(fd);
 	if (d != NULL && n == 1 && (uint64_t)off >= CFG_OFF &&
 	    (uint64_t)off < CFG_OFF + 4096) {
 		if (iov[0].iov_len == 2)
@@ -653,6 +757,7 @@ pwritev(int fd, const struct iovec *iov, int n, off_t off)
 		    v);
 	} else if (d != NULL)
 		fk.nbario++;
+	(void)pthread_mutex_unlock(&fkmtx);
 	if (n != 1)
 		return (fail(EINVAL));
 	return (pwrite(fd, iov[0].iov_base, iov[0].iov_len, off));
@@ -661,8 +766,10 @@ pwritev(int fd, const struct iovec *iov, int n, off_t off)
 ssize_t
 preadv(int fd, const struct iovec *iov, int n, off_t off)
 {
+	(void)pthread_mutex_lock(&fkmtx);
 	if (dev_of(fd) != NULL)
 		fk.nbario++;
+	(void)pthread_mutex_unlock(&fkmtx);
 	if (n != 1)
 		return (fail(EINVAL));
 	return (pread(fd, iov[0].iov_base, iov[0].iov_len, off));
@@ -741,9 +848,13 @@ fresh(int n)
 		fk.dev[i].pcie = 1;
 		fk.dev[i].fd = -1;
 		fk.dev[i].unmask = -1;
+		fk.dev[i].type = -1;
 		for (j = 0; j < VFIO_PCI_NUM_IRQS; j++)
 			fk.dev[i].efd[j] = -1;
 	}
+	for (i = 0; i < GSI_END; i++)
+		fk.on[i] = -1;
+	fk.msi_n = 1;
 	fk.kvm_dev = -1;
 	fk.run_errno = EFAULT;
 	if ((fk.container = eventfd(0, EFD_CLOEXEC)) == -1 ||
@@ -848,6 +959,77 @@ slot_at(uint64_t gpa, uint64_t size)
 		if (fk.slot[i].size == size && fk.slot[i].gpa == gpa)
 			return (i);
 	return (-1);
+}
+
+/*
+ * ppoll, as pci.c polls a masked vector's eventfd for its pending bit:
+ * counted, and whether it would wait; the kernel's answer.
+ */
+int
+ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t,
+    const sigset_t *mask)
+{
+	(void)pthread_mutex_lock(&fkmtx);
+	fk.nppoll++;
+	if (t == NULL || t->tv_sec != 0 || t->tv_nsec != 0)
+		fk.ppoll_wait++;
+	(void)pthread_mutex_unlock(&fkmtx);
+	return ((int)syscall(SYS_ppoll, fds, n, t, mask, sizeof(sigset_t) / 8));
+}
+
+/*
+ * Another thread at the bus while a vcpu sleeps: a config read, which
+ * takes the bus lock, and with MSI-X a read of its table, which takes the
+ * vector lock.
+ */
+static void *
+probe(void *arg)
+{
+	uint32_t	v;
+
+	(void)arg;
+	(void)cfg_rd(0, PCI_VENDOR_ID, 4);
+	if (fk.msix)
+		(void)pci_mmio(&vm, bar_at(0, 0, 0) + 0x2000, 4, (uint8_t *)&v,
+		    0);
+	return (NULL);
+}
+
+/* The changes KVM was asked for: the budget's items, VFIO's calls aside. */
+static int
+items(void)
+{
+	return (fk.nroute + fk.nirqfd + fk.nunirqfd);
+}
+
+/*
+ * The budget's sleep, recorded: its clock, flags and time, the changes
+ * KVM was asked for before it (routes sent, irqfds put on and taken
+ * off), and whether the bus could be reached meanwhile, which it cannot
+ * while the sleeper holds the bus lock or a vector lock.  Then slept, as
+ * the exit that found the budget spent checks it again after.
+ */
+int
+clock_nanosleep(clockid_t clock, int flags, const struct timespec *t,
+    struct timespec *rem)
+{
+	struct timespec	ts;
+	pthread_t	th;
+
+	fk.nsleep++;
+	fk.sleep_items = items();
+	fk.sleep_clock = clock;
+	fk.sleep_flags = flags;
+	fk.sleep_at = *t;
+	if (pthread_create(&th, NULL, probe, NULL) != 0)
+		err(1, "pthread_create");
+	(void)clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += 5;
+	if (pthread_timedjoin_np(th, NULL, &ts) != 0)
+		fk.sleep_held++;	/* the probe is left stuck */
+	if (syscall(SYS_clock_nanosleep, clock, flags, t, rem) != 0)
+		return (errno);
+	return (0);
 }
 
 static void
@@ -1099,8 +1281,12 @@ test_config(void)
 	at = cfg_rd(0, PCI_CAPABILITY_LIST, 1);
 	v = cfg_rd(0, at + PCI_EXP_FLAGS, 2);
 	CHECK(at == 0x40 && cfg_rd(0, at, 1) == PCI_CAP_ID_EXP &&
-	    cfg_rd(0, at + 1, 1) == 0, "capabilities: PCI Express alone, "
-	    "no power management, MSI or vendor one");
+	    cfg_rd(0, at + 1, 1) == MSI_AT && cfg_rd(0, MSI_AT, 1) ==
+	    PCI_CAP_ID_MSI && cfg_rd(0, MSI_AT + 1, 1) == 0,
+	    "capabilities: PCI Express, then the VMM's MSI; no power "
+	    "management or vendor one");
+	CHECK(cfg_rd(0, MSI_AT + PCI_MSI_FLAGS, 2) == PCI_MSI_FLAGS_64BIT,
+	    "MSI: one vector, 64-bit, no mask, off, as the Ada's");
 	CHECK((v & PCI_EXP_FLAGS_VERS) == 2 &&
 	    ((v & PCI_EXP_FLAGS_TYPE) >> 4) == PCI_EXP_TYPE_RC_END &&
 	    !(v & PCI_EXP_FLAGS_SLOT) &&
@@ -1237,7 +1423,7 @@ mapping(uintptr_t a, uintptr_t *end, char *perm, uintptr_t *prev_end,
 static void
 test_bars(void)
 {
-	uintptr_t	host, end, pend, nend;
+	uintptr_t	host, end = 0, pend, nend;
 	char		perm[8], pperm[8], nperm[8];
 	uint8_t		data[4];
 	int		ok, k, n;
@@ -1273,7 +1459,7 @@ test_bars(void)
 	teardown();
 
 	fresh(1);
-	fk.msix = 1;
+	fk.msix = 4;
 	fk.bar[0].size = 64 << 10;
 	if (setup() != 0)
 		errx(1, "setup");
@@ -1286,12 +1472,24 @@ test_bars(void)
 	    "an MSI-X table at 0x2000 and a PBA at 0x8000 of BAR 0: three "
 	    "memslots around their pages");
 	CHECK(cfg_rd(0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
-	    cfg_rd(0, 0x41, 1) == 0, "the MSI-X capability hidden");
+	    cfg_rd(0, 0x41, 1) == MSI_AT && cfg_rd(0, MSI_AT + 1, 1) ==
+	    MSIX_GUEST && cfg_rd(0, MSIX_GUEST, 1) == PCI_CAP_ID_MSIX &&
+	    cfg_rd(0, MSIX_GUEST + 1, 1) == 0 &&
+	    cfg_rd(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2) == 3 &&
+	    cfg_rd(0, MSIX_GUEST + PCI_MSIX_TABLE, 4) == 0x2000 &&
+	    cfg_rd(0, MSIX_GUEST + PCI_MSIX_PBA, 4) == 0x8000,
+	    "MSI-X: the VMM's capability last, 4 vectors, its table and PBA "
+	    "where the device has them");
 	fk.nbario = 0;
 	memset(data, 0, sizeof(data));
-	CHECK(pci_mmio(&vm, PCI_MEM32_BASE + 0x2000, 4, data, 0) == 1 &&
+	CHECK(pci_mmio(&vm, PCI_MEM32_BASE + 0x200c, 4, data, 0) == 1 &&
+	    memcmp(data, "\1\0\0\0", 4) == 0 &&
 	    pci_mmio(&vm, PCI_MEM32_BASE + 0x8004, 4, data, 1) == 1 &&
-	    fk.nbario == 2, "the trapped pages: served by the region");
+	    fk.nbario == 0, "the table and the PBA: the bus's, each vector "
+	    "masked");
+	CHECK(pci_mmio(&vm, PCI_MEM32_BASE + 0x2040, 4, data, 0) == 1 &&
+	    pci_mmio(&vm, PCI_MEM32_BASE + 0x8008, 4, data, 1) == 1 &&
+	    fk.nbario == 2, "the rest of their pages: served by the region");
 	teardown();
 
 	fresh(1);
@@ -1448,6 +1646,588 @@ test_intx(void)
 	unwired("a ninth INTx line in the VM");
 }
 
+/*
+ * MSI and MSI-X.  The guest's MSI, MSI-X table and PBA, and their
+ * GSIs: MSI's vector first, then MSI-X's.
+ */
+#define MSI_FLAGS	(MSI_AT + PCI_MSI_FLAGS)
+#define MSI_LO		(MSI_AT + PCI_MSI_ADDRESS_LO)
+#define MSI_HI		(MSI_AT + PCI_MSI_ADDRESS_HI)
+#define MSI_DATA	(MSI_AT + PCI_MSI_DATA_64)
+#define MSI_MASK	(MSI_AT + PCI_MSI_MASK_64)
+#define MSI_PEND	(MSI_AT + PCI_MSI_PENDING_64)
+#define MSI_GSI		PCI_GSI_BASE
+#define TAB(v, reg)	(PCI_MEM32_BASE + 0x2000 + 16 * (v) + (reg))
+#define PBA		(PCI_MEM32_BASE + 0x8000)
+#define MSIX_GSI(v)	(PCI_GSI_BASE + 1 + (v))
+#define I_INTX		VFIO_PCI_INTX_IRQ_INDEX
+#define I_MSI		VFIO_PCI_MSI_IRQ_INDEX
+#define I_MSIX		VFIO_PCI_MSIX_IRQ_INDEX
+
+/* The route KVM has for gsi, its address and data; 0 without one. */
+static int
+route_of(uint32_t gsi, uint32_t *lo, uint32_t *hi, uint32_t *data)
+{
+	int	i;
+
+	for (i = 0; i < fk.nr; i++)
+		if (fk.route[i].gsi == gsi &&
+		    fk.route[i].type == KVM_IRQ_ROUTING_MSI) {
+			*lo = fk.route[i].u.msi.address_lo;
+			*hi = fk.route[i].u.msi.address_hi;
+			*data = fk.route[i].u.msi.data;
+			return (1);
+		}
+	return (0);
+}
+
+/* The guest at a BAR, 4 bytes. */
+static uint32_t
+bar_rd(uint64_t a)
+{
+	uint32_t	v = 0;
+
+	if (pci_mmio(&vm, a, 4, (uint8_t *)&v, 0) != 1)
+		return (0xdeadbeef);
+	return (v);
+}
+
+static void
+bar_wr(uint64_t a, uint32_t v)
+{
+	(void)pci_mmio(&vm, a, 4, (uint8_t *)&v, 1);
+}
+
+/* An eventfd's count, read: what VFIO wrote that no one has taken. */
+static uint64_t
+count_of(int efd)
+{
+	uint64_t	n = 0;
+
+	if (read(efd, &n, sizeof(n)) != sizeof(n))
+		return (0);
+	return (n);
+}
+
+/* What VFIO does at an interrupt: its trigger eventfd written. */
+static void
+raise_efd(int efd)
+{
+	uint64_t	one = 1;
+
+	if (write(efd, &one, sizeof(one)) != sizeof(one))
+		err(1, "write");
+}
+
+/* fk.log is want; else both said. */
+static int
+logged(const char *want)
+{
+	if (strcmp(fk.log, want) == 0)
+		return (1);
+	printf("    got:  %s\n    want: %s\n", fk.log, want);
+	return (0);
+}
+
+/*
+ * Plain MSI, the Ada's: one vector, 64-bit, no mask.  Enable turns
+ * VFIO's INTx off and takes its resample irqfd off, then MSI on, the
+ * vector routed and its irqfd on first; a data write while enabled
+ * commits once at each width; an address write alone, and a flags
+ * write that keeps Enable, commit nothing; Linux's two-step move commits
+ * twice; Enable cleared puts VFIO's MSI off, then the resample irqfd and
+ * INTx back.  Then a maskable MSI: Enable with the vector masked routes
+ * nothing; an interrupt while masked counts in its eventfd, and the
+ * pending bit is a ppoll with no wait; the unmask commits and puts the
+ * irqfd back, and reads and writes no eventfd; a data write while
+ * unmasked commits nothing; the mask takes the irqfd off.  Then four
+ * vectors that mask, with MSI-X too: the guest may mask four alone;
+ * Enable takes the number the guest asked for, no more than four, and
+ * hands VFIO that many eventfds; each vector's route is the data with
+ * its number in the low bits, on its own GSI, masked and unmasked
+ * alone; MSI-X's Enable while MSI is on puts MSI off in VFIO and MSI-X
+ * on, with no INTx between, then MSI's irqfds off.
+ */
+static void
+test_msi(void)
+{
+	char		 want[256];
+	struct kvm_irqfd	*q;
+	uint32_t	 lo = 0, hi = 0, data = 0;
+	int		 n, a, b, c, np, efd, i, ok;
+
+	printf("MSI: the Ada's, one vector, no mask\n");
+	(void)limit(RAM);
+	fresh(1);
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, MSI_LO, 4, 0xfee00000);
+	cfg_wr(0, MSI_HI, 4, 0);
+	cfg_wr(0, MSI_DATA, 2, 0x41);
+	CHECK(fk.nroute == 0 && fk.on[MSI_GSI] == -1, "the address and data "
+	    "written with Enable off: nothing routed, no irqfd");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
+	(void)snprintf(want, sizeof(want), "route irqfd:%d off:0000:01:00.0:%u "
+	    "unirqfd:16 irqs:0000:01:00.0:%u", MSI_GSI, I_INTX, I_MSI);
+	CHECK(logged(want), "Enable: the vector's route and irqfd, then VFIO's "
+	    "INTx off and INTx's resample irqfd off, then VFIO's MSI on");
+	CHECK(fk.dev[0].type == (int)I_MSI && fk.dev[0].nefd[I_MSI] == 1 &&
+	    fk.dev[0].efd[I_MSI] == fk.on[MSI_GSI] && fk.on[16] == -1,
+	    "VFIO's MSI trigger is the irqfd's eventfd on GSI 24; GSI 16 has "
+	    "no irqfd");
+	CHECK(route_of(MSI_GSI, &lo, &hi, &data) && lo == 0xfee00000 &&
+	    hi == 0 && data == 0x41, "the route: the guest's address and data");
+
+	n = fk.nroute;
+	cfg_wr(0, MSI_DATA, 1, 0x42);
+	a = fk.nroute - n;
+	cfg_wr(0, MSI_DATA, 2, 0x43);
+	b = fk.nroute - n - a;
+	cfg_wr(0, MSI_DATA, 4, 0x44);
+	c = fk.nroute - n - a - b;
+	CHECK(a == 1 && b == 1 && c == 1 && route_of(MSI_GSI, &lo, &hi,
+	    &data) && data == 0x44, "a data write while enabled commits once, "
+	    "at width 1, 2 and 4");
+	n = fk.nroute;
+	cfg_wr(0, MSI_LO, 4, 0xfee01000);
+	cfg_wr(0, MSI_HI, 4, 0);
+	CHECK(fk.nroute == n, "an address write alone commits nothing");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
+	cfg_wr(0, MSI_AT, 4, (uint32_t)PCI_MSI_FLAGS_ENABLE << 16);
+	CHECK(fk.nroute == n && fk.log[0] == '\0', "a flags write that keeps "
+	    "Enable commits nothing, and VFIO hears nothing");
+	cfg_wr(0, MSI_LO, 4, 0xfee00000);
+	cfg_wr(0, MSI_HI, 4, 0);
+	cfg_wr(0, MSI_DATA, 2, 0x51);
+	cfg_wr(0, MSI_LO, 4, 0xfee02000);
+	cfg_wr(0, MSI_HI, 4, 0);
+	cfg_wr(0, MSI_DATA, 2, 0x51);
+	CHECK(fk.nroute - n == 2 && route_of(MSI_GSI, &lo, &hi, &data) &&
+	    lo == 0xfee02000 && data == 0x51, "Linux's two-step move: two "
+	    "commits, the second's routed");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_FLAGS, 2, 0);
+	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u irqfd:16 "
+	    "irqs:0000:01:00.0:%u unmask:0000:01:00.0:%u unirqfd:%d", I_MSI,
+	    I_INTX, I_INTX, MSI_GSI);
+	CHECK(logged(want), "Enable cleared: VFIO's MSI off, then INTx's "
+	    "resample irqfd and VFIO's INTx back, then the vector's irqfd off");
+	q = &fk.irqfd[(fk.nirqfd - 1) % IRQFD_MAX];
+	CHECK(fk.dev[0].type == (int)I_INTX && fk.on[16] ==
+	    fk.dev[0].efd[I_INTX] && q->flags == KVM_IRQFD_FLAG_RESAMPLE &&
+	    (int)q->resamplefd == fk.dev[0].unmask, "INTx back as at setup: "
+	    "its irqfd with the resample VFIO unmasks by");
+	teardown();
+
+	printf("MSI: one that masks\n");
+	fresh(1);
+	fk.msi_mask = 1;
+	if (setup() != 0)
+		errx(1, "setup");
+	CHECK(cfg_rd(0, MSI_FLAGS, 2) == (PCI_MSI_FLAGS_64BIT |
+	    PCI_MSI_FLAGS_MASKBIT), "the capability masks, as the device's");
+	cfg_wr(0, MSI_LO, 4, 0xfee00000);
+	cfg_wr(0, MSI_DATA, 2, 0x61);
+	cfg_wr(0, MSI_MASK, 4, 1);
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
+	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u unirqfd:16 "
+	    "irqs:0000:01:00.0:%u", I_INTX, I_MSI);
+	CHECK(logged(want) && fk.nroute == 0, "Enable with the vector masked: "
+	    "VFIO's MSI on, no route and no irqfd");
+	efd = fk.dev[0].efd[I_MSI];
+	raise_efd(efd);
+	np = fk.nppoll;
+	CHECK(cfg_rd(0, MSI_PEND, 4) == 1 && fk.nppoll == np + 1 &&
+	    fk.ppoll_wait == 0, "an interrupt while masked: pending, read by "
+	    "one ppoll with no wait");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_MASK, 4, 0);
+	(void)snprintf(want, sizeof(want), "route irqfd:%d", MSI_GSI);
+	CHECK(logged(want) && fk.on[MSI_GSI] == efd, "the unmask: the commit, "
+	    "then the irqfd back");
+	CHECK(count_of(efd) == 1, "the unmask reads and writes no eventfd: "
+	    "the count stays for KVM's assign");
+	n = fk.nroute;
+	cfg_wr(0, MSI_DATA, 2, 0x62);
+	CHECK(fk.nroute == n, "a data write while unmasked commits nothing: "
+	    "the next unmask does");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_MASK, 4, 1);
+	(void)snprintf(want, sizeof(want), "unirqfd:%d", MSI_GSI);
+	CHECK(logged(want), "the mask: the irqfd off, and nothing else");
+	teardown();
+
+	printf("MSI: four vectors that mask, and MSI-X\n");
+	fresh(1);
+	fk.msi_n = 4;
+	fk.msi_mask = 1;
+	fk.msix = 4;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	CHECK(cfg_rd(0, MSI_FLAGS, 2) == (PCI_MSI_FLAGS_64BIT |
+	    PCI_MSI_FLAGS_MASKBIT | 2 << 1), "four vectors offered, as VFIO "
+	    "counts them");
+	cfg_wr(0, MSI_MASK, 4, 0xffffffff);
+	CHECK(cfg_rd(0, MSI_MASK, 4) == 0xf, "the guest masks the four "
+	    "alone");
+	cfg_wr(0, MSI_LO, 4, 0xfee00000);
+	cfg_wr(0, MSI_DATA, 2, 0x5f);
+	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE | 2 << 4);
+	CHECK(fk.dev[0].type == (int)I_MSI && fk.dev[0].nefd[I_MSI] == 4 &&
+	    fk.nroute == 0, "Enable with four asked, all masked: four "
+	    "eventfds to VFIO, nothing routed");
+	cfg_wr(0, MSI_MASK, 4, 0);
+	for (ok = 1, i = 0; ok && i < 4; i++)
+		ok = route_of(MSI_GSI + (uint32_t)i, &lo, &hi, &data) &&
+		    lo == 0xfee00000 && hi == 0 &&
+		    data == (0x5cU | (uint32_t)i) && fk.on[MSI_GSI + i] != -1;
+	CHECK(ok, "the unmask: a route and an irqfd on each of GSIs 24 to "
+	    "27, the data's low two bits the vector's number");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_MASK, 4, 1 << 2);
+	(void)snprintf(want, sizeof(want), "unirqfd:%d", MSI_GSI + 2);
+	CHECK(logged(want), "vector 2 masked: its irqfd alone off");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSI_MASK, 4, 0);
+	(void)snprintf(want, sizeof(want), "irqfd:%d", MSI_GSI + 2);
+	CHECK(logged(want), "and unmasked: its irqfd alone back, its route "
+	    "unchanged");
+	/* MSI-X's past MSI's, which is longer when it masks. */
+	n = (int)cfg_rd(0, MSI_AT + PCI_CAP_LIST_NEXT, 1);
+	fk.log[0] = '\0';
+	cfg_wr(0, (uint32_t)n + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u "
+	    "irqs:0000:01:00.0:%u unirqfd:%d unirqfd:%d unirqfd:%d "
+	    "unirqfd:%d", I_MSI, I_MSIX, MSI_GSI, MSI_GSI + 1, MSI_GSI + 2,
+	    MSI_GSI + 3);
+	CHECK(cfg_rd(0, (uint32_t)n, 1) == PCI_CAP_ID_MSIX && logged(want) &&
+	    fk.dev[0].type == (int)I_MSIX &&
+	    fk.dev[0].nefd[I_MSIX] == 4, "MSI-X's Enable while MSI is on: "
+	    "VFIO's MSI off, its MSI-X on, no INTx between, then MSI's four "
+	    "irqfds off");
+	teardown();
+
+	fresh(1);
+	fk.msi_n = 4;
+	fk.msi_mask = 1;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE | 5 << 4);
+	CHECK(fk.dev[0].nefd[I_MSI] == 4, "Enable with 32 asked of four: "
+	    "four eventfds to VFIO");
+	teardown();
+}
+
+/*
+ * MSI-X, a card's that has it: Enable with every vector masked turns
+ * VFIO's INTx off and its resample irqfd, then every vector on in VFIO
+ * at once, routing nothing; an unmask commits and puts the irqfd on, the
+ * mask takes it off; an interrupt while masked counts in the eventfd,
+ * the PBA read is one ppoll with no wait, and the unmask puts the irqfd
+ * back and nothing more; the Function Mask takes every irqfd off and
+ * back; Enable cleared puts MSI-X off in VFIO and INTx back.
+ */
+static void
+test_msix(void)
+{
+	char		want[256];
+	uint32_t	lo = 0, hi = 0, data = 0;
+	int		np, efd;
+
+	printf("MSI-X: a card's that has it\n");
+	(void)limit(RAM);
+	fresh(1);
+	fk.msix = 4;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_LOWER_ADDR), 0xfee00000);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_UPPER_ADDR), 0);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_DATA), 0x71);
+	fk.log[0] = '\0';
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u unirqfd:16 "
+	    "irqs:0000:01:00.0:%u", I_INTX, I_MSIX);
+	CHECK(logged(want) && fk.dev[0].nefd[I_MSIX] == 4 && fk.nroute == 0,
+	    "Enable with every vector masked: VFIO's INTx off and its "
+	    "resample irqfd, then all 4 vectors on in VFIO, nothing routed");
+	efd = fk.dev[0].efd[I_MSIX];
+	fk.log[0] = '\0';
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+	(void)snprintf(want, sizeof(want), "route irqfd:%d", MSIX_GSI(0));
+	CHECK(logged(want) && fk.on[MSIX_GSI(0)] == efd &&
+	    route_of(MSIX_GSI(0), &lo, &hi, &data) && lo == 0xfee00000 &&
+	    data == 0x71, "an unmask: the route, then the irqfd, on VFIO's "
+	    "eventfd for the vector");
+	fk.log[0] = '\0';
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
+	(void)snprintf(want, sizeof(want), "unirqfd:%d", MSIX_GSI(0));
+	CHECK(logged(want), "masking takes the irqfd off, and nothing else");
+	raise_efd(efd);
+	np = fk.nppoll;
+	CHECK(bar_rd(PBA) == 1 && bar_rd(PBA + 4) == 0 && fk.nppoll == np + 2 &&
+	    fk.ppoll_wait == 0, "an interrupt while masked: its PBA bit set, "
+	    "a PBA read a ppoll with no wait");
+	fk.log[0] = '\0';
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+	(void)snprintf(want, sizeof(want), "irqfd:%d", MSIX_GSI(0));
+	CHECK(logged(want) && count_of(efd) == 1, "unmask puts the irqfd back "
+	    "and nothing more: no commit, no eventfd read or written, the "
+	    "count left for KVM's assign");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE |
+	    PCI_MSIX_FLAGS_MASKALL);
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	(void)snprintf(want, sizeof(want), "unirqfd:%d irqfd:%d", MSIX_GSI(0),
+	    MSIX_GSI(0));
+	CHECK(logged(want), "the Function Mask: the irqfd off, and back when "
+	    "it clears");
+	fk.log[0] = '\0';
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, 0);
+	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u irqfd:16 "
+	    "irqs:0000:01:00.0:%u unmask:0000:01:00.0:%u unirqfd:%d", I_MSIX,
+	    I_INTX, I_INTX, MSIX_GSI(0));
+	CHECK(logged(want), "Enable cleared: VFIO's MSI-X off, INTx back, the "
+	    "vector's irqfd off");
+	teardown();
+}
+
+/* The start of a second of the budget's clock, 20 ms into it. */
+static void
+second(void)
+{
+	struct timespec	t, d;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	d.tv_sec = 0;
+	d.tv_nsec = 1000000000L - t.tv_nsec + 20000000L;
+	if (d.tv_nsec >= 1000000000L) {
+		d.tv_sec = 1;
+		d.tv_nsec -= 1000000000L;
+	}
+	(void)nanosleep(&d, NULL);
+}
+
+/*
+ * After an exit that found the second's 100 changes made: one sleep, to
+ * the second's end on the monotonic clock, absolute, with no lock held,
+ * before the exit asked KVM for anything (had, items() as it began);
+ * then the exit done.  Before it, no sleep.
+ */
+static int
+slept(int before, int s0, time_t sec, int had)
+{
+	return (before == s0 && fk.nsleep == s0 + 1 &&
+	    fk.sleep_clock == CLOCK_MONOTONIC &&
+	    fk.sleep_flags == TIMER_ABSTIME && fk.sleep_at.tv_sec == sec + 1 &&
+	    fk.sleep_at.tv_nsec == 0 && fk.sleep_held == 0 &&
+	    fk.sleep_items == had && items() > had);
+}
+
+/*
+ * The budget: 100 changes a function a second, and the vcpu whose exit
+ * would make the 101st sleeps to the second's end first, holding no
+ * lock: the 101st a commit (an MSI data write), an irqfd change (an
+ * MSI-X mask) or a VFIO_DEVICE_SET_IRQS (MSI-X's Enable cleared).  An
+ * exit begun under the budget is made whole: a Function Mask cleared
+ * at the 91st arms all PCI_MSIX_MAX vectors, and the next exit sleeps
+ * before it makes one.
+ */
+static void
+test_budget(void)
+{
+	struct timespec	t;
+	int		i, s0, before, had, n;
+
+	printf("the budget\n");
+	(void)limit(RAM);
+	fresh(1);
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, MSI_LO, 4, 0xfee00000);
+	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
+	second();
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	s0 = fk.nsleep;
+	for (i = 0; i < 100; i++)
+		cfg_wr(0, MSI_DATA, 2, (uint32_t)(0x30 + i % 2));
+	before = fk.nsleep;
+	had = items();
+	cfg_wr(0, MSI_DATA, 2, 0x40);
+	CHECK(slept(before, s0, t.tv_sec, had), "the 101st commit in a second: "
+	    "the vcpu sleeps to its end, absolute, monotonic, holding no lock");
+	teardown();
+
+	fresh(1);
+	fk.msix = 4;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_LOWER_ADDR), 0xfee00000);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_DATA), 0x71);
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+	second();
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	s0 = fk.nsleep;
+	for (i = 0; i < 100; i++)
+		bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), (uint32_t)(~i & 1));
+	before = fk.nsleep;
+	had = items();
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
+	CHECK(slept(before, s0, t.tv_sec, had), "the 101st irqfd change in a "
+	    "second: the vcpu sleeps to its end, holding no lock");
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+	second();
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	s0 = fk.nsleep;
+	for (i = 0; i < 100; i++)
+		bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), (uint32_t)(~i & 1));
+	before = fk.nsleep;
+	had = items();
+	fk.log[0] = '\0';
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, 0);
+	CHECK(strncmp(fk.log, "off:", 4) == 0 &&
+	    slept(before, s0, t.tv_sec, had), "the 101st a "
+	    "VFIO_DEVICE_SET_IRQS of an Enable cleared: the vcpu sleeps, "
+	    "once, first");
+	teardown();
+
+	fresh(1);
+	fk.msix = PCI_MSIX_MAX;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	for (i = 0; i < PCI_MSIX_MAX; i++) {
+		bar_wr(TAB(i, PCI_MSIX_ENTRY_LOWER_ADDR), 0xfee00000);
+		bar_wr(TAB(i, PCI_MSIX_ENTRY_DATA), (uint32_t)(0x40 + i));
+	}
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+	second();
+	(void)clock_gettime(CLOCK_MONOTONIC, &t);
+	s0 = fk.nsleep;
+	had = items();
+	for (i = 0; i < 90; i++)
+		bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), (uint32_t)(~i & 1));
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE |
+	    PCI_MSIX_FLAGS_MASKALL);
+	for (i = 1; i < PCI_MSIX_MAX; i++)
+		bar_wr(TAB(i, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	n = items() - had;
+	CHECK(fk.nsleep == s0 && n == 91 + 2 * PCI_MSIX_MAX - 1 &&
+	    n < PCI_BUDGET + 2 * PCI_MSIX_MAX, "the Function Mask cleared at "
+	    "the 92nd change: all the vectors armed in one exit, no sleep, "
+	    "under 100 and one exit's two a vector");
+	before = fk.nsleep;
+	had = items();
+	bar_wr(TAB(5, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
+	CHECK(slept(before, s0, t.tv_sec, had) && items() == had + 1,
+	    "the next exit, a mask: the vcpu sleeps before any route or "
+	    "irqfd change, then takes the irqfd off");
+	teardown();
+}
+
+/*
+ * check-tsan: four vcpus take BAR exits (the table page past the table,
+ * the PBA) and config writes, while a fifth moves BAR 0 and toggles
+ * Memory Space Enable, and a sixth toggles a vector's mask past the
+ * budget; the sleep's probe finds no lock held.
+ */
+#ifndef T_ROUNDS
+#define T_ROUNDS	2000
+#endif
+
+static void *
+t_vcpu(void *arg)
+{
+	uint64_t	v;
+	int		i, k = (int)(intptr_t)arg;
+
+	for (i = 0; i < T_ROUNDS; i++) {
+		(void)pci_mmio(&vm, bar_at(0, 0, 0) + 0x2040, 4, (uint8_t *)&v,
+		    0);
+		(void)pci_mmio(&vm, bar_at(0, 0, 0) + 0x8000, 8, (uint8_t *)&v,
+		    0);
+		cfg_wr(0, PCI_INTERRUPT_LINE, 1, (uint32_t)(k + i));
+		(void)cfg_rd(0, PCI_COMMAND, 2);
+	}
+	return (NULL);
+}
+
+static void *
+t_mover(void *arg)
+{
+	int	i;
+
+	(void)arg;
+	for (i = 0; i < T_ROUNDS; i++) {
+		cfg_wr(0, PCI_BASE_ADDRESS_0, 4, (uint32_t)PCI_MEM32_BASE +
+		    (i & 1 ? 0x10000U : 0));
+		cfg_wr(0, PCI_COMMAND, 2, i & 2 ? 0 : PCI_COMMAND_MEMORY);
+	}
+	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, (uint32_t)PCI_MEM32_BASE);
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	return (NULL);
+}
+
+static void *
+t_budget(void *arg)
+{
+	int	i;
+
+	(void)arg;
+	for (i = 0; i < T_ROUNDS; i++)
+		bar_wr(bar_at(0, 0, 0) + 0x200c, (uint32_t)(i & 1));
+	return (NULL);
+}
+
+static void
+test_threads(void)
+{
+	pthread_t	th[6];
+	int		i, ok = 1;
+
+	printf("six vcpus at once\n");
+	(void)limit(RAM);
+	fresh(1);
+	fk.msix = 4;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_LOWER_ADDR), 0xfee00000);
+	bar_wr(TAB(0, PCI_MSIX_ENTRY_DATA), 0x71);
+	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
+	said_begin();
+	for (i = 0; i < 4; i++)
+		ok = ok && pthread_create(&th[i], NULL, t_vcpu,
+		    (void *)(intptr_t)i) == 0;
+	ok = ok && pthread_create(&th[4], NULL, t_mover, NULL) == 0;
+	ok = ok && pthread_create(&th[5], NULL, t_budget, NULL) == 0;
+	if (!ok)
+		errx(1, "pthread_create");
+	for (i = 0; i < 6; i++)
+		(void)pthread_join(th[i], NULL);
+	said_end();
+	CHECK(fk.nsleep > 0 && fk.sleep_held == 0 && vmm_halt == 0,
+	    "BAR exits, config writes, a BAR moved and decoded on and off, "
+	    "and a vcpu past the budget at once: it slept with no lock held, "
+	    "nothing failed");
+	CHECK(nslots() == 5 && slot_at(PCI_MEM32_BASE, 0x2000) >= 0,
+	    "after: BAR 0 decoded where it was put back, its three memslots "
+	    "and the other BARs' two");
+	teardown();
+}
+
 /* A KVM_RUN that fails EFAULT: with a GPU, the guest's crash, once. */
 static void
 test_efault(void)
@@ -1517,31 +2297,71 @@ test_signals(void)
 	teardown();
 }
 
+#ifndef VFIO_TSAN
+/* A child under seccomp: no ThreadSanitizer runtime can run there. */
+
 /*
- * A child under the filter: madvise with advice adv, or with adv -1 the
- * memslot's request on a descriptor that is no KVM's; 1 when answered.
+ * What a child under the filter tries: madvise with an advice of 0 or
+ * more, or one of these.
+ */
+#define F_SLOT		-1	/* the memslot's request */
+#define F_IRQFD		-2	/* KVM_IRQFD */
+#define F_IRQS		-3	/* VFIO_DEVICE_SET_IRQS on the device's */
+#define F_IRQS_OTHER	-4	/* and on another descriptor */
+#define F_SLEEP		-5	/* clock_nanosleep, monotonic, absolute */
+#define F_SLEEP_REL	-6	/* and relative */
+
+/*
+ * A child under the filter, with -V a descriptor of its own as the
+ * device's: op, each request on a descriptor that is no KVM's or VFIO's,
+ * so the kernel answers ENOTTY when the filter lets it by; 1 when
+ * answered.
  */
 static int
-filtered(int vfio, int adv)
+filtered(int vfio, int op)
 {
-	pid_t	pid;
-	void	*p;
-	int	st;
+	struct timespec	ts = { 0, 0 };
+	pid_t		pid;
+	void		*p;
+	int		st, dev;
 
 	if ((pid = fork()) == -1)
 		err(1, "fork");
 	if (pid == 0) {
 		p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
 		    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-		if (p == MAP_FAILED)
+		if (p == MAP_FAILED || (dev = open("/dev/null", O_RDONLY)) < 0)
 			_exit(2);
-		if (vmm_seccomp_install(0, -1, 0, vfio) != 0)
+		if (vmm_seccomp_install(0, -1, 0, vfio ? &dev : NULL,
+		    vfio ? 1 : 0) != 0)
 			_exit(3);
-		if (adv < 0)
+		switch (op) {
+		case F_SLOT:
 			(void)syscall(SYS_ioctl, STDIN_FILENO,
 			    KVM_SET_USER_MEMORY_REGION, NULL);
-		else
-			(void)madvise(p, 4096, adv);
+			break;
+		case F_IRQFD:
+			(void)syscall(SYS_ioctl, STDIN_FILENO, KVM_IRQFD, NULL);
+			break;
+		case F_IRQS:
+			(void)syscall(SYS_ioctl, dev, VFIO_DEVICE_SET_IRQS,
+			    NULL);
+			break;
+		case F_IRQS_OTHER:
+			(void)syscall(SYS_ioctl, STDIN_FILENO,
+			    VFIO_DEVICE_SET_IRQS, NULL);
+			break;
+		case F_SLEEP:
+			(void)syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC,
+			    TIMER_ABSTIME, &ts, NULL);
+			break;
+		case F_SLEEP_REL:
+			(void)syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0,
+			    &ts, NULL);
+			break;
+		default:
+			(void)madvise(p, 4096, op);
+		}
 		_exit(0);
 	}
 	if (waitpid(pid, &st, 0) != pid)
@@ -1557,12 +2377,23 @@ test_filter(void)
 	printf("the filter\n");
 	CHECK(filtered(1, MADV_DONTNEED), "with -V: MADV_DONTNEED answered");
 	CHECK(!filtered(1, MADV_REMOVE), "with -V: MADV_REMOVE kills");
-	CHECK(filtered(1, -1), "with -V: KVM_SET_USER_MEMORY_REGION "
+	CHECK(filtered(1, F_SLOT), "with -V: KVM_SET_USER_MEMORY_REGION "
 	    "answered, for the BARs' memslots");
+	CHECK(filtered(1, F_IRQFD), "with -V: KVM_IRQFD answered, for a "
+	    "vector's mask and the INTx switch");
+	CHECK(filtered(1, F_IRQS) && !filtered(1, F_IRQS_OTHER),
+	    "with -V: VFIO_DEVICE_SET_IRQS answered on the device's "
+	    "descriptor, and kills on another");
+	CHECK(filtered(1, F_SLEEP) && !filtered(1, F_SLEEP_REL),
+	    "with -V: clock_nanosleep answered on the monotonic clock to an "
+	    "absolute time, and kills relative");
 	CHECK(filtered(0, MADV_REMOVE) && filtered(0, MADV_DONTNEED),
 	    "without: MADV_REMOVE answered, the balloon's");
-	CHECK(!filtered(0, -1), "without: no memslot request");
+	CHECK(!filtered(0, F_SLOT) && !filtered(0, F_IRQFD) &&
+	    !filtered(0, F_SLEEP), "without: no memslot request, irqfd or "
+	    "sleep");
 }
+#endif
 
 static void
 fatal_handler(int sig)
@@ -1603,9 +2434,15 @@ main(void)
 	test_command();
 	test_bars();
 	test_intx();
+	test_msi();
+	test_msix();
+	test_budget();
+	test_threads();
 	test_efault();
 	test_signals();
+#ifndef VFIO_TSAN
 	test_filter();
+#endif
 
 	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
 	return (tests_passed == tests_run ? 0 : 1);

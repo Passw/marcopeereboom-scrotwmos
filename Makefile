@@ -449,9 +449,12 @@ check-gpu-hold: $(KSRC)/Makefile libsession libkeys libcompat
 
 # A device passed through VFIO (doc/design-vm-vfio.md) in nested qemu: the
 # host config under an emulated IOMMU, a test /init that binds the device
-# and runs swm-vmm, the guest-std blob inside.  Compiles a kernel of its
-# own and needs nested KVM: not in check-all.
+# and runs swm-vmm, the guest-std blob inside; and again with the VMM's
+# census build, made in a tree of its own so $(BUILDDIR)/vmm/swm-vmm
+# stays the shipped one.  Compiles a kernel of its own and needs nested
+# KVM: not in check-all.
 check-vfio: $(KSRC)/Makefile vmm
+	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)/vfiocensus VMM_CENSUS=1
 	sh regress/test_vfio_boot.sh $(KSRC) $(KOUT)/vfio $(BUILDDIR)
 
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the

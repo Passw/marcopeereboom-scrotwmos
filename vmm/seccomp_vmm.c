@@ -85,6 +85,7 @@
 #include <linux/fs.h>
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
+#include <linux/vfio.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -93,6 +94,7 @@
 
 #include <err.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef SECCOMP_RET_KILL_PROCESS
 #define SECCOMP_RET_KILL_PROCESS	0x80000000U
@@ -326,11 +328,30 @@ static const struct seccomp_rule balloon_rules[] = {
  * (pci.c), made and taken as the guest moves a BAR or turns its decode
  * on and off: ioctl answers the memslot's request too, for the VMM's
  * own VM.  The device's regions, its config space and the BAR pages
- * that exit, are preadv and pwritev on its descriptor, in the base set.
+ * that exit, are preadv and pwritev on its descriptor, in the base set;
+ * so is the ppoll that reads a masked vector's pending bit.
+ *
+ * The guest's interrupts (pci.c, vfio.c): an MSI or MSI-X vector masked
+ * or unmasked takes its irqfd off or puts it back, and a change of mode
+ * takes INTx's resample irqfd off or puts it back, so ioctl answers
+ * KVM_IRQFD, for the VMM's own VM; the change of mode is VFIO's too,
+ * VFIO_DEVICE_SET_IRQS.  No other VFIO request is VFIO_BASE + 10, and
+ * the container and the group are closed before install (vfio_start),
+ * so the device descriptors are the only VFIO ones left; the rule is
+ * still held to each of them, its number written into the copy at
+ * install (VFIO_RULE), so no descriptor the VMM did not keep is
+ * answered.  Past the budget a vcpu
+ * sleeps to the second's end: clock_nanosleep, held to the monotonic
+ * clock and an absolute time.
  */
+#define VFIO_RULE	SECCOMP_ALLOW_ARG2(SYS_ioctl, 0, 0, 1, \
+			    VFIO_DEVICE_SET_IRQS)
 static const struct seccomp_rule vfio_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_madvise, 2, MADV_DONTNEED),
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_USER_MEMORY_REGION),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_IRQFD),
+	SECCOMP_ALLOW_ARG2(SYS_clock_nanosleep, 0, CLOCK_MONOTONIC, 1,
+	    TIMER_ABSTIME),
 };
 
 #define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
@@ -347,7 +368,8 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
     sizeof(msix_rules) / sizeof(msix_rules[0]) +
     sizeof(balloon_rules) / sizeof(balloon_rules[0]) +
-    sizeof(vfio_rules) / sizeof(vfio_rules[0]) <= SECCOMP_MAX_RULES,
+    sizeof(vfio_rules) / sizeof(vfio_rules[0]) + VFIO_FN_MAX <=
+    SECCOMP_MAX_RULES,
     "the VMM's rules exceed SECCOMP_MAX_RULES");
 
 /*
@@ -358,13 +380,14 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk, int gfx, int msix, int vfio)
+vmm_seccomp_install(int trunk, int gfx, int msix, const int *vfio, int nvfio)
 {
 	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
 				    NGFX_RULES + NMSIX_RULES + NBALLOON_RULES +
-				    NVFIO_RULES];
+				    NVFIO_RULES + VFIO_FN_MAX];
+	const struct seccomp_rule set_irqs = VFIO_RULE;
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
-	int			n = NVMM_RULES;
+	int			n = NVMM_RULES, i;
 
 #ifdef SWM_VMM_CENSUS
 	/* The census build: log instead of deny.  Never shipped. */
@@ -397,9 +420,17 @@ vmm_seccomp_install(int trunk, int gfx, int msix, int vfio)
 		memcpy(rules + n, msix_rules, sizeof(msix_rules));
 		n += NMSIX_RULES;
 	}
-	if (vfio) {
+	if (nvfio < 0 || nvfio > VFIO_FN_MAX) {
+		warnx("seccomp: %d device descriptors", nvfio);
+		return (-1);
+	}
+	if (nvfio != 0) {
 		memcpy(rules + n, vfio_rules, sizeof(vfio_rules));
 		n += NVFIO_RULES;
+		for (i = 0; i < nvfio; i++) {
+			rules[n] = set_irqs;
+			rules[n++].value = (uint64_t)vfio[i];
+		}
 	} else {
 		memcpy(rules + n, balloon_rules, sizeof(balloon_rules));
 		n += NBALLOON_RULES;

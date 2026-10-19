@@ -49,7 +49,7 @@
  * entry's address or data, a mask, a Function Mask set, MSI-X disabled
  * and an unmask of an unchanged entry send nothing; the allowlist, each
  * entry off it not routed and its old route taken out; the vectors a VM
- * bounded; the commit budget's line; a table KVM refuses halts the VM
+ * bounded; the budget's line; a table KVM refuses halts the VM
  * as the VMM's failure; KVM without irqfds refused; the filter's route
  * rule only with MSI-X.  A function's own capabilities linked before
  * MSI-X's, read-only, the mirror following MSI-X's where it moved, and
@@ -1136,7 +1136,7 @@ test_msix_table(void)
 	said_begin();
 	pci_stop();
 	CHECK(said_end(buf, sizeof(buf)) == 2 && strstr(buf, "pci: 00:02.0: "
-	    "MSI-X: 24 refused, 0 fires lost, 0 commits past the budget") !=
+	    "vectors: 24 refused, 0 fires lost, 0 changes past the budget") !=
 	    NULL && strstr(buf, "pci: 00:02.0: 2 refused in all") != NULL,
 	    "table: each counted, said at the end");
 }
@@ -1237,7 +1237,7 @@ test_msix_fire(void)
 	said_begin();
 	pci_stop();
 	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
-	    "MSI-X: 0 refused, 2 fires lost, 0 commits past the budget") !=
+	    "vectors: 0 refused, 2 fires lost, 0 changes past the budget") !=
 	    NULL, "fire: the two lost counted, said at the end");
 }
 
@@ -1324,7 +1324,7 @@ test_msix_allow(void)
 	said_begin();
 	pci_stop();
 	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
-	    "MSI-X: 18 refused, 16 fires lost, 0 commits past the budget") !=
+	    "vectors: 18 refused, 16 fires lost, 0 changes past the budget") !=
 	    NULL, "allow: each counted, said at the end");
 }
 
@@ -1412,7 +1412,7 @@ test_msix_bounds(void)
 	vmask(0, 0);
 	CHECK(ok && kvm.commits == n + 102 &&
 	    said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
-	    "past 100 route commits a second") != NULL,
+	    "past 100 interrupt changes a second") != NULL,
 	    "budget: the 101st commit in a second said, once; still sent");
 	kvm.refuse = 1;
 	vmask(0, 1);
@@ -1423,8 +1423,8 @@ test_msix_bounds(void)
 	    1, "commit: a table KVM refuses: the VMM's failure, said");
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "MSI-X: 0 "
-	    "refused, 0 fires lost, 3 commits past the budget") != NULL,
+	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "vectors: 0 "
+	    "refused, 0 fires lost, 3 changes past the budget") != NULL,
 	    "budget: counted, said at the end");
 }
 
@@ -1557,7 +1557,7 @@ filter_routes(int msix)
 		err(1, "fork");
 	if (pid == 0) {
 		(void)close(p[0]);
-		if (vmm_seccomp_install(0, -1, msix, 0) != 0)
+		if (vmm_seccomp_install(0, -1, msix, NULL, 0) != 0)
 			_exit(2);
 		if (syscall(SYS_ioctl, -1, KVM_SET_GSI_ROUTING, NULL) == -1 &&
 		    errno == EBADF)

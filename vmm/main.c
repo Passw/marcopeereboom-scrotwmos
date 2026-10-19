@@ -657,6 +657,7 @@ main(int argc, char **argv)
 	int			 vfc = -1;	/* -C: the VFIO container */
 	int			 vfg = -1;	/* -V: the GPU's group */
 	const char		*vfa = NULL;	/* -A: its functions */
+	int			 vfd[VFIO_FN_MAX], nvfd = 0;
 	const char		*why;
 	struct in_addr		 dns = { 0 };
 	uint32_t		 ntp[NET_NTP_MAX];
@@ -1129,14 +1130,17 @@ main(int argc, char **argv)
 	/*
 	 * A 3D path the device serves: the region's address space, last
 	 * before the filter, and no socket but -R that takes a descriptor.
-	 * Then the filter, with the map's tail on that path alone, and the
-	 * route table's with a PCI function that has MSI-X.
+	 * Then the filter, with the map's tail on that path alone, the
+	 * route table's with a PCI function that has MSI or MSI-X, and a
+	 * GPU's with its device descriptors.
 	 */
 	if ((g = vgpu_region()) == -2)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	if (g >= 0)
 		sockets_take_none(bus, net);
-	if (vmm_seccomp_install(ctl >= 0, g, pci_msix(), vfg >= 0) != 0)
+	if (vfg >= 0)
+		nvfd = vfio_fds(vfd, VFIO_FN_MAX);
+	if (vmm_seccomp_install(ctl >= 0, g, pci_msix(), vfd, nvfd) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();

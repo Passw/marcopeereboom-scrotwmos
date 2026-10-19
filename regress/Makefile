@@ -516,6 +516,18 @@ PCI_SRCS = test_pci.c ../vmm/pci.c ../vmm/seccomp_vmm.c \
 $(TS)/test_pci: $(PCI_SRCS) ../vmm/pci.h ../vmm/vmm.h | $(TS)
 	$(TSAN_CC) $(TSAN_FLAGS) -DPCI_TSAN -o $@ $(PCI_SRCS)
 
+# test_vfio's, here for the ThreadSanitizer build too.
+VFIO_SRCS = test_vfio.c ../vmm/vfio.c ../vmm/pci.c ../vmm/kvm.c \
+    ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+# A whole GPU's function (vfio.c, pci.c) on the fake VFIO and KVM: four
+# vcpus take BAR exits and config writes while a fifth moves a BAR and
+# toggles its decode, and a sixth runs past the budget, whose sleep
+# finds no lock held (test_threads).  Its filter test forks a child
+# under seccomp, which the sanitizer cannot run in: left out.
+$(TS)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
+    ../lib/libsession/seccomp.h | $(TS)
+	$(TSAN_CC) $(TSAN_FLAGS) -DVFIO_TSAN -o $@ $(VFIO_SRCS)
+
 # vmm-gfx's fence callbacks from eight threads while its main thread
 # writes the socket (test_storm); the list as its census build has it,
 # logging, as the sanitizer's own calls are not on it.
@@ -529,10 +541,10 @@ check-tsan:
 	$(MAKE) BUILDDIR=$(BUILDDIR) tsan-run
 
 tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vgpu \
-    $(TS)/test_vgfx $(TS)/test_pci
+    $(TS)/test_vgfx $(TS)/test_pci $(TS)/test_vfio
 	@echo "=== Running the device models under ThreadSanitizer ==="
 	@for t in test_vblk test_vballoon test_virtio_fs test_vgpu test_vgfx \
-	    test_pci; do \
+	    test_pci test_vfio; do \
 		TSAN_OPTIONS=halt_on_error=1:exitcode=66 $(TS)/$$t > $(TS)/$$t.log 2>&1 || \
 		    { tail -40 $(TS)/$$t.log; echo "FAIL: $$t under tsan"; exit 1; }; \
 		grep -h 'passed ---' $(TS)/$$t.log; \
@@ -577,11 +589,9 @@ $(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VRNG_SRCS) $(RO)/virtqueue.o
 
 # A whole GPU's setup and its function on the bus (vfio.c, pci.c) on a fake
-# VFIO and a fake KVM (test_vfio.c's ioctl, pwritev and preadv), with
-# kvm.c's run for the signals' exit codes and EFAULT's, and the VMM's
-# filter for its madvise and memslot rules.
-VFIO_SRCS = test_vfio.c ../vmm/vfio.c ../vmm/pci.c ../vmm/kvm.c \
-    ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+# VFIO and a fake KVM (test_vfio.c's ioctl, pwritev, preadv, ppoll and
+# clock_nanosleep), with kvm.c's run for the signals' exit codes and
+# EFAULT's, and the VMM's filter for its rules with -V.
 $(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
     ../lib/libsession/seccomp.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VFIO_SRCS)
@@ -738,8 +748,9 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 # width and place, and a table moved over another BAR and fired at; and
 # the virtio function: a driver's bring-up, a chain answered, and one
 # held while Bus Master Enable is clear and served when it is set.  A
-# function passed through (doc/design-vm-vfio.md), vfio.c built in
-# from source on the harness's fake VFIO, takes the same records.
+# function passed through (doc/design-vm-vfio.md), vfio.c
+# built in from source on the harness's fake VFIO, takes the same
+# records, its MSI and MSI-X with them.
 $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
     ../vmm/vfio.c ../vmm/pci.h ../vmm/vmm.h ../vmm/acpi.h \
     ../vmm/virtio_pci.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
