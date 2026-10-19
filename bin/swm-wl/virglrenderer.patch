@@ -32,6 +32,8 @@ This tree's own:
   - no protected content, as a context param or a GEM create extension;
   - the execbuffer flags masked to those Mesa's native-context driver
     sends;
+  - no guest buffer marked for capture: EXEC_OBJECT_CAPTURE cleared on
+    each, so a hang does not compress guest memory into dom0's;
   - a Venus command stream copied before it is decoded, into a buffer of
     VKR_CS_COPY_BASE kept for the decoder, or one of the stream's own size,
     which its blob bounds, freed once its streams are decoded;
@@ -660,6 +662,19 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     unsigned relocs_count = 0;
  
     for (unsigned i = 0; i < req->buffer_count; i++) {
+@@ -495,6 +743,12 @@
+       }
+ 
+       buffers[i].handle = dobj->handle;
++      /*
++       * No guest buffer captured at a hang: i915 would compress it into
++       * dom0's memory with the error state, at the guest's word, and delay
++       * the hang's record (doc/design-gpu-blame.md).
++       */
++      buffers[i].flags &= ~(uint64_t)EXEC_OBJECT_CAPTURE;
+ 
+       if (buffers[i].relocation_count) {
+          if (size_add(relocs_count, buffers[i].relocation_count) > req->relocs_count) {
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.h b/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.h
 --- a/src/drm/i915/i915_ccmd.h
 +++ b/src/drm/i915/i915_ccmd.h

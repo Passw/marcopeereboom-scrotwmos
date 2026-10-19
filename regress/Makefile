@@ -73,7 +73,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -835,6 +835,23 @@ $(B)/fuzz_vkr_cs: fuzz_vkr_cs.c $(B)/fuzz_vkr_cs_stubs.h $(B)/vkr_cs.o \
 		-DNDEBUG -I$(B) $(VKR_INC) -o $@ fuzz_vkr_cs.c \
 		$(B)/vkr_cs.o $(B)/vkr_transport.o
 
+# virglrenderer's i915 backend, i915_ccmd.c from the same patched host
+# source, on a fake drmIoctl and stubs of the drm context's calls
+# (test_vgfx_i915.c): what the guest's execbuffer gives i915.
+I915_INC = -Ivkr -isystem $(VKR_SRC) -isystem $(VKR_SRC)/drm \
+	-isystem $(VKR_SRC)/drm/drm-uapi -isystem $(VKR_SRC)/drm/i915 \
+	-isystem $(VKR_SRC)/mesa -isystem $(VKR_SRC)/mesa/compat \
+	-isystem $(VKR_SRC)/mesa/util -isystem $(VKR_SRC)/mesa/pipe \
+	-isystem $(VKR_SRC)/gallium/include \
+	$(patsubst -I%,-isystem %,$(shell pkg-config --cflags libdrm))
+$(B)/i915_ccmd.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
+	$(CC) -std=gnu11 -w -D_GNU_SOURCE -DENABLE_DRM -DENABLE_DRM_I915 \
+		$(I915_INC) -c -o $@ $(VKR_SRC)/drm/i915/i915_ccmd.c
+$(B)/test_vgfx_i915: test_vgfx_i915.c $(B)/i915_ccmd.o | $(B)
+	$(CC) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE -DENABLE_DRM \
+		-DENABLE_DRM_I915 $(I915_INC) $(LDFLAGS) -o $@ \
+		test_vgfx_i915.c $(B)/i915_ccmd.o
+
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
     $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
@@ -1267,6 +1284,7 @@ SUITES = test_tally \
 	test_virtqueue \
 	test_vgpu \
 	test_vgfx \
+	test_vgfx_i915 \
 	test_vcon \
 	test_vblk \
 	test_vballoon \
@@ -1690,6 +1708,12 @@ $(OK)/test_vgpu: $(B)/test_vgpu | $(OK)
 $(OK)/test_vgfx: $(B)/test_vgfx | $(OK)
 	@echo "=== Running test_vgfx ==="
 	@$(B)/test_vgfx
+	@echo ""
+	@touch $@
+
+$(OK)/test_vgfx_i915: $(B)/test_vgfx_i915 | $(OK)
+	@echo "=== Running test_vgfx_i915 ==="
+	@$(B)/test_vgfx_i915
 	@echo ""
 	@touch $@
 

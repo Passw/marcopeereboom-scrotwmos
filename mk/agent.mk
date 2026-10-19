@@ -242,6 +242,7 @@ VIRGL_LINES = \
 	protected:src/drm/i915/i915_ccmd.c:protected@context@refused \
 	protected:src/drm/i915/i915_ccmd.c:protected@object@refused \
 	flags:src/drm/i915/i915_ccmd.c:~(uint64_t)I915_CCMD_EXEC_FLAGS)@{ \
+	capture:src/drm/i915/i915_ccmd.c:~(uint64_t)EXEC_OBJECT_CAPTURE; \
 	stream:src/venus/vkr_cs.c:if@(size@>@dec->stream_copy_size)@{ \
 	stream:src/venus/vkr_cs.c:(dec->stream_copy_size@>@VKR_CS_COPY_BASE)@{ \
 	stream:src/venus/vkr_cs.c:dec->cur@=@dec->stream_copy; \
