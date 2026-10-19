@@ -32,6 +32,7 @@
 
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/guest_kms.h"
 
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -191,4 +192,31 @@ ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid)
 	}
 	(void)closedir(d);
 	return (n);
+}
+
+int
+ggpu_fb_card(int card, char *line, size_t len)
+{
+	drmVersionPtr	v;
+	char		name[32];
+
+	if (len > 0)
+		line[0] = '\0';
+	(void)snprintf(name, sizeof(name), "unknown");
+	if ((v = drmGetVersion(card)) != NULL) {
+		if (v->name != NULL)
+			(void)snprintf(name, sizeof(name), "%s", v->name);
+		drmFreeVersion(v);
+	}
+	if (strcmp(name, "virtio_gpu") != 0) {
+		(void)snprintf(line, len, "pixel window: card0 is %s, not a "
+		    "frame device", name);
+		return (0);
+	}
+	if (gkms_probe(card) != 0) {
+		(void)snprintf(line, len, "GPU device has no scanout, the "
+		    "window used");
+		return (0);
+	}
+	return (1);
 }

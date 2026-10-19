@@ -84,6 +84,8 @@
 #      first was, its range free again: the fake gave two descriptors.
 #   6. The same with no GPU device (vm_wire_test -s -W): the compositor
 #      maps the pixel window, as a VM with no device does.
+#  6b. The same, regress/win_copy.c as /init: a 4K frame copied into
+#      the window through /dev/mem at most 10% slower than into RAM.
 #   7. swm-vmm -G nctx -R with the real vmm-gfx as its peer (the argument,
 #      the musl root's; doc/design-vmm-gfx.md), on a host whose
 #      display GPU is Intel's on i915: vmm-gfx in a user and mount
@@ -160,12 +162,13 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=131
+PLAN=132
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 COLORC="$ROOT/build/regress/vm_color_client"
+WINCOPY="$ROOT/build/regress/win_copy"
 VGFX="$ROOT/build/regress/vgfx_fake"
 GFX=${1:-}
 NCTX="vgpu_client: nctx shared page made, 40 requests fenced, map made"
@@ -389,6 +392,11 @@ unsplit() {
 			held = held substr(body, 1, RSTART - 1)
 			next
 		}
+		# A kernel line with nothing before it: the held text goes on.
+		if (held != "" && body ~ /^\[ *[0-9]+\.[0-9]+\] /) {
+			print
+			next
+		}
 		if (held != "") {
 			$0 = hpre held body
 			held = ""
@@ -547,6 +555,28 @@ fi
 has "$WORK/win.log" "WIRE HANDSHAKE-OK" \
     "a VM session, no device: the agent answers the bus"
 has "$WORK/win.log" "WIRE EOF-OK" "a VM session, no device: it ends clean"
+
+# 6b. The window's copy against RAM's (doc/design-vfio-copyout.md,
+# Risk 4): with no GPU device, regress/win_copy.c as /init maps the
+# window through /dev/mem as fb_open does and copies a 4K frame into it,
+# and into RAM: at most 10% slower.  With no VFIO device KVM maps the
+# window write-back whatever the guest asks, so this shows the copy, not
+# the type a VM with a whole GPU gets: that leg runs on hardware.
+if [ -x "$WINCOPY" ]; then
+	mkdir "$WORK/wc"
+	cp "$WINCOPY" "$WORK/wc/init"
+	(cd "$WORK/wc" && echo init | cpio --quiet -o -H newc -R 0:0) \
+	    > "$WORK/wincopy.cpio"
+	timeout 180 "$WIRE" -s -W -K "$BLOBFILE" -I "$WORK/wincopy.cpio" \
+	    < /dev/null > "$WORK/wincopy.log" 2>&1
+	tr -d '\r' < "$WORK/wincopy.log" > "$WORK/wincopy.log.t" &&
+	    mv "$WORK/wincopy.log.t" "$WORK/wincopy.log"
+	grep -F "win_copy:" "$WORK/wincopy.log" | sed 's/^/    /'
+	has "$WORK/wincopy.log" "slower: PASS" \
+	    "the window's copy within 10% of RAM's, through /dev/mem"
+else
+	skip_note "no win_copy (make -C regress win_copy)" 1
+fi
 
 # 9 and 10. The session of 4, the fake hanging up while the compositor's
 # Mesa waits on it: at the guest's first SUBMIT on native context, its

@@ -155,6 +155,17 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	return (0);
 }
 
+/* ggpu_fb_card's probe, never reached here (test_guest_fb's). */
+int	gkms_probe(int);
+
+int
+gkms_probe(int fd)
+{
+	(void)fd;
+	drm.bad++;
+	return (-1);
+}
+
 /* --- PID 1's lines, the nodes' fstat and changes, faked ----------------- */
 
 static char	said[4096];

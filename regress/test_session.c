@@ -2863,29 +2863,34 @@ test_bus_argv(void)
 	    strcmp(argv[35], "-c") == 0 && argv[37] == NULL,
 	    "bus argv: every argument of a VM but a whole GPU's");
 	/*
-	 * A whole GPU's container, group and functions after the GPU
-	 * device's: every argument a VM can have at once fills the argv to
-	 * its NULL, and every descriptor the keep set, but the binary's
-	 * place (child_exec adds it).  The validator refuses a 3D path
-	 * beside them; the argv has their room all the same.
+	 * A whole GPU's container, group and functions in place of the GPU
+	 * device's -G, -R and -E: a VM with a whole GPU has no virtio-gpu
+	 * device (doc/design-vfio-copyout.md, decision 4), its VMM refuses
+	 * every -G beside -V, so none is given whatever the path.  Every
+	 * argument such a VM can have stays within SESSION_ARGV_MAX, and
+	 * every descriptor within SESSION_KEEP_MAX.
 	 */
 	cfg.vfio_container = 16;
 	cfg.vfio_group = 17;
 	cfg.vfio_fns = "0000:01:00.0,0000:01:00.1";
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    strcmp(argv[19], "-E") == 0 && strcmp(argv[21], "-C") == 0 &&
-	    strcmp(argv[22], "16") == 0 && strcmp(argv[23], "-V") == 0 &&
-	    strcmp(argv[24], "17") == 0 && strcmp(argv[25], "-A") == 0 &&
-	    argv[26] == cfg.vfio_fns && strcmp(argv[27], "-s") == 0 &&
-	    strcmp(argv[41], "-c") == 0 && argv[43] == NULL &&
-	    SESSION_ARGV_MAX == 44,
-	    "bus argv: -C -V -A after -G's, and every argument of a VM at "
-	    "once fills the argv");
-	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 1 &&
-	    keep[7] == 16 && keep[8] == 17,
-	    "bus fds: the bus, three files, /dev/kvm, a socket to vmm-gfx "
-	    "and an end pipe, a container and a group, a share and a NIC "
-	    "fill the set but the binary's place");
+	    strcmp(argv[15], "-C") == 0 && strcmp(argv[16], "16") == 0 &&
+	    strcmp(argv[17], "-V") == 0 && strcmp(argv[18], "17") == 0 &&
+	    strcmp(argv[19], "-A") == 0 && argv[20] == cfg.vfio_fns &&
+	    strcmp(argv[21], "-s") == 0 && strcmp(argv[35], "-c") == 0 &&
+	    argv[37] == NULL && SESSION_ARGV_MAX == 44,
+	    "bus argv: a whole GPU's -C -V -A in place of -G -R -E, its "
+	    "arguments within the argv");
+	for (i = 0; argv[i] != NULL; i++)
+		ASSERT(strcmp(argv[i], "-G") != 0 &&
+		    strcmp(argv[i], "-R") != 0 && strcmp(argv[i], "-E") != 0,
+		    "bus argv: a VM with a whole GPU is given no -G, -R or -E");
+	ASSERT(i == 37, "bus argv: a whole GPU's argv checked to its end");
+	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 3 &&
+	    keep[5] == 16 && keep[6] == 17,
+	    "bus fds: the bus, three files, /dev/kvm, a container and a "
+	    "group, a share and a NIC, but no socket to vmm-gfx or end "
+	    "pipe, as the argv gives no -R or -E");
 	/* Every number at its longest still fits the buffer. */
 	{
 		struct session_config	sv = cfg;
@@ -2898,7 +2903,7 @@ test_bus_argv(void)
 		cfg.name = "abcdefghijklmnopqrstuvwxyz012345";
 		cfg.session_uid = UINT32_MAX;
 		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-		    strcmp(argv[24], "2147483647") == 0,
+		    strcmp(argv[18], "2147483647") == 0,
 		    "bus argv: a plain VM's longest text fits its buffer");
 		cfg = sv;
 	}

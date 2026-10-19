@@ -904,10 +904,16 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-C, -V and -A go together: a container, a group, its "
 		    "functions");
-	if (vfg >= 0 && g3d)
+	/*
+	 * No GPU device at all beside a whole GPU, -G none too: the guest
+	 * copies its frames into the window itself (doc/design-vfio-copyout.md,
+	 * decision 4), and a 3D path would want a host-visible region.  The
+	 * scrub (-X) says its own line below.
+	 */
+	if (vfg >= 0 && gpath != NULL && !scrub)
 		errx(VMM_EXIT_FAILURE,
-		    "-V takes no 3D GPU path: a VM with a whole GPU has no "
-		    "host-visible region");
+		    "-V takes no -G: a VM with a whole GPU has no virtio-gpu "
+		    "device");
 	if (vfg >= 0 && (ctl >= 0 || upl >= 0))
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -T or -L: the net VM has no GPU");

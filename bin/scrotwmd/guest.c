@@ -563,6 +563,7 @@ fb_open(const char *cmdline, struct guest_wire *gw)
 {
 	uint64_t	base, size;
 	void		*p;
+	char		why[GGPU_LINE];
 	int		fd;
 
 	gw->fb = NULL;
@@ -575,17 +576,20 @@ fb_open(const char *cmdline, struct guest_wire *gw)
 	 * The GPU device, when the VMM gave one (-G): the frames go into its
 	 * dumb buffers, which the VMM flushes into the window, and the
 	 * window is not mapped here (guest_kms.h).  The driver is built in
-	 * and has probed before /init runs.  A device with no scanout to show
-	 * a frame on is closed, and the window used.
+	 * and has probed before /init runs.  Only a virtio_gpu card with a
+	 * scanout (ggpu_fb_card): a VM given a whole GPU has none, and its
+	 * card0 is the real GPU's, whose dumb buffers dom0 never sees.  Any
+	 * other card is closed, and the window used.
 	 */
 	if ((fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) >= 0) {
-		if (gkms_probe(fd) == 0) {
+		if (ggpu_fb_card(fd, why, sizeof(why))) {
 			gw->card = fd;
 			gw->fb_size = size;
 			guest_say("pixel window: on the GPU device\n");
 			return;
 		}
-		say_err("GPU device has no scanout, the window used", errno);
+		guest_say(why);
+		guest_say("\n");
 		(void)close(fd);
 	} else if (errno != ENOENT)
 		say_err("GPU device unopened, the window used", errno);

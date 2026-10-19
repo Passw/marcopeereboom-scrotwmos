@@ -56,7 +56,8 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_frame_copy \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
-	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa \
+	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
+	$(B)/test_guest_mesa \
 	$(B)/test_guru_set $(B)/test_dom0_prio $(B)/test_dom0_record \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
@@ -153,6 +154,10 @@ $(B)/test_guest_frame: test_guest_frame.c ../bin/scrotwmd/guest_frame.c ../bin/s
 # guest_say are the test's own.
 $(B)/test_guest_gpu: test_guest_gpu.c ../bin/scrotwmd/guest_gpu.c ../bin/scrotwmd/guest_gpu.h | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=fstat,--wrap=syscall,--wrap=fchownat test_guest_gpu.c ../bin/scrotwmd/guest_gpu.c
+
+# Which card0 takes PID 1's frames (ggpu_fb_card), on a fake DRM.
+$(B)/test_guest_fb: test_guest_fb.c ../bin/scrotwmd/guest_gpu.c ../bin/scrotwmd/guest_gpu.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_fb.c ../bin/scrotwmd/guest_gpu.c
 
 # PID 1's overlay of the guest's Mesa (guest_mesa.c), on a fake initramfs
 # and fake roots, each a tmpfs of a user and mount namespace of the
@@ -1092,6 +1097,12 @@ $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 $(B)/vm_color_client: vm_color_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vm_color_client.c
 
+# The window's copy against RAM's, as /init in test_vm_gpu.sh (a VM with
+# no GPU device maps the window through /dev/mem as fb_open does).
+$(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h | $(B)
+	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -static -o $@ win_copy.c \
+		../kernel/fb_cmdline.c
+
 # The probe of the kernel's rule for a raised GPU context, run on
 # hardware (doc/design-dom0-priority.md, Tests): static, so it runs as a
 # container's program and on a BYOL root alike.  Built on demand.
@@ -1293,6 +1304,7 @@ SUITES = test_tally \
 	test_vm_frames \
 	test_guest_frame \
 	test_guest_gpu \
+	test_guest_fb \
 	test_guest_mesa \
 	test_guru_set \
 	test_dom0_prio \
@@ -1449,6 +1461,12 @@ $(OK)/test_vm_frames: $(B)/test_vm_frames | $(OK)
 $(OK)/test_guest_frame: $(B)/test_guest_frame | $(OK)
 	@echo "=== Running a VM's frames as dma-bufs tests (scrotwmd's sender) ==="
 	@$(B)/test_guest_frame
+	@echo ""
+	@touch $@
+
+$(OK)/test_guest_fb: $(B)/test_guest_fb | $(OK)
+	@echo "=== Running which card0 takes PID 1's frames (fake DRM) ==="
+	@$(B)/test_guest_fb
 	@echo ""
 	@touch $@
 
@@ -2102,7 +2120,8 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
-    $(B)/vm_color_client $(B)/pci_client $(B)/panic_client vmm-pcitest
+    $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
+    vmm-pcitest
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""

@@ -20,10 +20,10 @@
 # (doc/design-vm-vfio.md), each refusal before the VM exists, with
 # exit 1 and its line: -V without -C or -A, -C without the others, -A
 # alone; -A with nine functions, on two slots, or not 0000:bb:dd.f; -V
-# with -G nctx or -G venus, with -T, with -T and -L; a descriptor of
-# stdio, two options on one file, a container open read-only; -X without
-# -V or -f, with -G, -n, -s, -b, -T or -L (the scrub's rule
-# 2).  And no
+# with any -G, none, nctx or venus (the copy-out's rule
+# 4), with -T, with -T and -L; a descriptor of stdio, two options on one
+# file, a container open read-only; -X without -V or -f, with -G, -n,
+# -s, -b, -T or -L (doc/design-gpu-scrub.md).  And no
 # mlock, mlockall or MAP_LOCKED anywhere in vmm/: the map's pin is the
 # only one, so RLIMIT_MEMLOCK set to guest RAM is exact.  No KVM, no
 # VFIO and no kernel needed.
@@ -32,7 +32,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=23
+PLAN=24
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -74,10 +74,9 @@ refused "-A with nine functions" "-A $NINE: more than 8 functions" \
 refused "-A on two slots" "functions on more than one slot" \
     -C 7 -V 8 -A "$FN,0000:01:01.0"
 refused "-A not 0000:bb:dd.f" "not 0000:bb:dd.f" -C 7 -V 8 -A 01:00.0
-refused "-V with -G nctx" "-V takes no 3D GPU path" \
-    -C 7 -V 8 -A "$FN" -G nctx
-refused "-V with -G venus" "-V takes no 3D GPU path" \
-    -C 7 -V 8 -A "$FN" -G venus
+refused "-V with -G none" "-V takes no -G" -C 7 -V 8 -A "$FN" -G none
+refused "-V with -G nctx" "-V takes no -G" -C 7 -V 8 -A "$FN" -G nctx
+refused "-V with -G venus" "-V takes no -G" -C 7 -V 8 -A "$FN" -G venus
 refused "-V with -T" "-V takes no -T or -L" -C 7 -V 8 -A "$FN" -T 9
 refused "-V with -T and -L" "-V takes no -T or -L" \
     -C 7 -V 8 -A "$FN" -T 9 -L 9

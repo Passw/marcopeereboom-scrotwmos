@@ -3441,7 +3441,11 @@ nctx_given(const struct session_config *cfg)
 int
 session_bus_fds(const struct session_config *cfg, int *keep)
 {
-	int	n = 0;
+	int	n = 0, whole;
+
+	/* A whole GPU: -C and -V, and no -G, so no -R or -E. */
+	whole = cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    cfg->vfio_group > 0;
 
 	if (cfg->bus_fd >= 0)
 		keep[n++] = cfg->bus_fd;
@@ -3454,14 +3458,13 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->disk_fd;
 	if (cfg->kvm_fd > 0)
 		keep[n++] = cfg->kvm_fd;
-	if (cfg->gfx_fd > 0)
+	if (cfg->gfx_fd > 0 && !whole)
 		keep[n++] = cfg->gfx_fd;	/* -R, the 3D path's socket */
 	if (cfg->gfx_frame > 0 && cfg->kind == SESSION_KIND_GFX)
 		keep[n++] = cfg->gfx_frame;	/* -F, the frame channel */
-	if (cfg->gfx_end > 0)
+	if (cfg->gfx_end > 0 && !whole)
 		keep[n++] = cfg->gfx_end;	/* -E: the end pipe */
-	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    cfg->vfio_group > 0) {
+	if (whole) {
 		keep[n++] = cfg->vfio_container;	/* -C */
 		keep[n++] = cfg->vfio_group;		/* -V */
 	}
@@ -3628,9 +3631,13 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	}
 	/*
 	 * The GPU device, on the path the monitor named (gpu_vmm_path); the
-	 * net VM has no screen and gets none.
+	 * net VM has no screen and gets none, nor does a VM with a whole
+	 * GPU, which copies its frames into the window itself and has no
+	 * virtio-gpu device (doc/design-vfio-copyout.md, decision 4): its
+	 * VMM refuses every -G beside -V.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    cfg->vfio_group <= 0 &&
 	    cfg->vm_gpu != NULL && cfg->vm_gpu[0] != '\0') {
 		argv[ac++] = (char *)"-G";
 		argv[ac++] = (char *)cfg->vm_gpu;
