@@ -381,11 +381,12 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
     unsigned devs, const char *expect, const char *rd_expect)
 {
 	uint8_t		*img, *rd, *bp;
+	struct acpi_prt	 prt[ACPI_PRT_MAX];
 	size_t		 img_len, rd_len, setup_len, plen;
 	uint64_t	 rd_gpa, need, room;
 	uint32_t	 align;
 	uint8_t		 sects;
-	int		 n;
+	int		 n, nprt;
 
 	/* The command line first: it depends on nothing in the image. */
 	n = snprintf((char *)vm->ram + CMDLINE_GPA, CMDLINE_MAX, "%s", cmdline);
@@ -552,10 +553,12 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	/*
 	 * The ACPI tables that name our devices, and where they are:
 	 * the boot protocol carries the RSDP address, so no scan of the
-	 * BIOS area is needed, and e820 says the block is ACPI data.
+	 * BIOS area is needed, and e820 says the block is ACPI data.  The
+	 * bus's INTx lines go in its _PRT.
 	 */
+	nprt = pci_prt(prt, ACPI_PRT_MAX);
 	if (acpi_build(vm->ram + ACPI_GPA, ACPI_SIZE, ACPI_GPA, devs,
-	    vm->nvcpu, vm->mem64_end) == 0) {
+	    vm->nvcpu, vm->mem64_end, prt, nprt) == 0) {
 		warnx("acpi tables do not fit");
 		free(img);
 		return (-1);

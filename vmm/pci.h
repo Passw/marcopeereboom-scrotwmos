@@ -55,6 +55,36 @@ _Static_assert(PCI_MSIX_MAX * PCI_MSIX_ENTRY_SIZE <= PCI_MSIX_PBA_OFF,
 _Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
     "the PBA runs past its BAR");
 
+/*
+ * INTx: a line of its own for each function with a pin, a GSI of the
+ * IOAPIC's free pins 16 to 23, in the order the functions come; never
+ * two on one line.
+ */
+#define PCI_INTX_BASE	16
+#define PCI_INTX_MAX	8
+#define PCI_PIN_MAX	4		/* INTA to INTD, a slot */
+
+_Static_assert(PCI_INTX_MAX <= ACPI_PRT_MAX, "an INTx line the _PRT drops");
+
+/*
+ * A passed-through BAR's memslots (vfio.c): each mapped piece of it one
+ * memslot, present while the bus decodes that BAR.  A BAR is one piece,
+ * or up to three around its trapped pages; a function's BARs take at
+ * most 6 + 2 pieces, since only its MSI-X table and its PBA are trapped,
+ * each splitting one piece in two.  PCI_SLOT_FN slots a function, from
+ * PCI_SLOT_BASE, past the GPU device's 2 to 4097 (virtio_gpu.c), for
+ * PCI_SLOT_FNS functions, inside the 4098 to 4353 the bus's design keeps.
+ */
+#define PCI_TRAP_MAX	2		/* trapped ranges a BAR */
+#define PCI_PIECE_MAX	(PCI_TRAP_MAX + 1)	/* pieces a BAR */
+#define PCI_SLOT_BASE	4098
+#define PCI_SLOT_FN	(PCI_BAR_MAX + PCI_TRAP_MAX)
+#define PCI_SLOT_FNS	VFIO_FN_MAX
+#define PCI_SLOT_END	4354
+
+_Static_assert(PCI_SLOT_BASE + PCI_SLOT_FNS * PCI_SLOT_FN <= PCI_SLOT_END,
+    "the BAR memslots run past 4353");
+
 struct pci_fn;
 
 /*
@@ -71,28 +101,50 @@ typedef void	(*pci_io)(struct vm *vm, void *arg, int bar, uint64_t off,
  * so a device that held work while it was off serves it now.
  */
 typedef void	(*pci_master_fn)(struct vm *vm, void *arg, int on);
+/*
+ * A passed-through function's command register has just changed in
+ * Memory Space Enable, Bus Master Enable or INTx Disable: cmd is the
+ * three bits, for the device.  Called under the bus lock: after the
+ * function's BAR memslots go when Memory Space Enable clears, before
+ * they come when it is set, so no memslot reaches a BAR the device does
+ * not decode.
+ */
+typedef void	(*pci_cmd_fn)(struct vm *vm, void *arg, uint16_t cmd);
 
 /*
  * A capability of the function's own, len bytes of it whole, its id
  * first: placed in the list from 0x40, 4-byte aligned, in order, before
- * MSI-X's; the bus writes its next pointer.  Read-only: a capability
- * with bits the guest may write comes with its own masks.
+ * MSI-X's; the bus writes its next pointer.  wmask, len bytes, the bits
+ * the guest may write in the bus's copy, or NULL: read-only.
  */
 struct pci_cap {
 	const void	*data;
+	const void	*wmask;
 	uint8_t		 len;
 };
 #define PCI_CAP_MAX	8		/* a function's own */
 
+/* A range inside a BAR: its offset and length. */
+struct pci_range {
+	uint64_t	off;
+	uint64_t	len;
+};
+
 /*
  * A BAR: size 0 for none, else a power of two from PCI_BAR_MIN to
  * PCI_BAR_TOP.  A 64-bit BAR takes the next BAR's register too, whose
- * size is then 0; one of 4 GiB or more is 64-bit.
+ * size is then 0; one of 4 GiB or more is 64-bit.  host: a
+ * passed-through BAR's mapping, size bytes, which the bus makes memslots
+ * of while it decodes the BAR, or NULL: every access exits to the
+ * handler.  trap: page-aligned ranges of it that exit even so, length 0
+ * for none (the MSI-X table's and the PBA's).
  */
 struct pci_bar {
-	uint64_t	size;
-	int		is64;
-	int		prefetch;
+	uint64_t	 size;
+	int		 is64;
+	int		 prefetch;
+	uint8_t		*host;
+	struct pci_range trap[PCI_TRAP_MAX];
 };
 
 /*
@@ -108,7 +160,12 @@ struct pci_bar {
  * MSI-X control word, so the device sees each whole; master, or NULL,
  * hears Bus Master Enable change, under that lock.  cap, ncap: its own
  * capabilities, up to PCI_CAP_MAX, all in config space's first 256
- * bytes with MSI-X's.
+ * bytes with MSI-X's.  intx gives it an INTx line of its own: a GSI,
+ * and an Interrupt Pin the slot's functions do not share, since the
+ * guest finds a line in the DSDT's _PRT by slot and pin alone
+ * (drivers/acpi/pci_irq.c), so at most four a slot.  cmd, or NULL, is a
+ * passed-through function's: it hears the command register's three
+ * writable bits, for the device.
  */
 struct pci_func {
 	uint8_t		 dev;		/* 0 to 31 */
@@ -129,19 +186,31 @@ struct pci_func {
 	pci_master_fn	 master;
 	const struct pci_cap *cap;
 	int		 ncap;
+	int		 intx;
+	pci_cmd_fn	 cmd;
 };
 
 /*
- * Register a function, before the guest runs, in slot order: each BAR
- * placed in the 32-bit window from its base, aligned to its size, or,
- * if 64-bit and it has no room there, in the 64-bit window; decode off.
- * A function with a BAR needs a handler.  Its capabilities linked from
- * 0x40, MSI-X's last.  With MSI-X, each vector's
- * eventfd and irqfd, and KVM's routing checked for once.  Returns the
- * function, for pci_msix_fire and pci_master, or NULL with the reason
- * said.
+ * Register a function, before the guest runs, in slot order: its BARs
+ * placed largest first, each aligned to its size from its window's free
+ * end, decode off.  A prefetchable 64-bit BAR goes in the 64-bit window,
+ * or in the 32-bit window when there is no room above; every other BAR
+ * in the 32-bit window, since Linux puts a BAR that is not prefetchable
+ * in no prefetchable window, and the 64-bit window is one.  A function
+ * with a BAR needs a handler.  Its capabilities linked from 0x40,
+ * MSI-X's last.  With MSI-X, each vector's eventfd and irqfd, and KVM's
+ * routing checked for once.  With intx, the next INTx line and pin.
+ * With a BAR mapping, its memslots' numbers.  Returns the function, for
+ * pci_msix_fire, pci_master and pci_intx, or NULL with the reason said.
  */
 struct pci_fn	*pci_add(struct vm *vm, const struct pci_func *f);
+/* A function's INTx line, its GSI; -1 when it has none. */
+int	pci_intx(struct pci_fn *f);
+/*
+ * The INTx lines, for the DSDT's _PRT: each function's slot, pin and
+ * GSI, into prt, at most max; their count.
+ */
+int	pci_prt(struct acpi_prt *prt, int max);
 /*
  * An MMIO exit no virtio-mmio device took: the declared ECAM's, or a
  * decoded BAR's.  Returns 1 = ours (data filled or consumed), 0 = not.

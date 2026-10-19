@@ -315,11 +315,12 @@ main(void)
 
 	fprintf(stderr, "--- test_acpi ---\n");
 
-	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1, 0) == 0,
+	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1, 0, NULL,
+	    0) == 0,
 	    "a block under the 4K the tables are laid out in is refused");
 
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK, 1,
-	    0);
+	    0, NULL, 0);
 	CHECK(used > 0 && used <= LEN, "both devices fit in the block");
 
 	rsdp = buf;
@@ -403,7 +404,7 @@ main(void)
 
 	/* CONSOLE, DISK and the share: the third device joins the body. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS, 1, 0);
+	    ACPI_DEV_FS, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "three devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -427,7 +428,7 @@ main(void)
 
 	/* CONSOLE, DISK, the share and the balloon: the fourth device. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS | ACPI_DEV_BALLOON, 1, 0);
+	    ACPI_DEV_FS | ACPI_DEV_BALLOON, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "four devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -452,7 +453,7 @@ main(void)
 
 	/* CONSOLE, DISK, share, balloon and net: the fifth device joins. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
-	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET, 1, 0);
+	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "five devices: built, the chain lands");
 	if (dsdt == NULL) {
@@ -475,7 +476,7 @@ main(void)
 	    sizeof(net_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: the net device, byte for byte, checksum");
 
-	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK, 1, 0);
+	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "one device: built, the chain lands");
 	if (dsdt == NULL) {
@@ -492,7 +493,7 @@ main(void)
 	    sizeof(disk_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: one device, a two-byte PkgLength of 114, checksum");
 
-	used = acpi_build(buf, LEN, BASE, 0, 1, 0);
+	used = acpi_build(buf, LEN, BASE, 0, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
 	CHECK(used > 0 && dsdt != NULL, "no device: built, the chain lands");
 	if (dsdt == NULL) {
@@ -521,7 +522,7 @@ main(void)
 		for (k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
 			n = ns[k];
 			used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
-			    ACPI_DEV_DISK, n, 0);
+			    ACPI_DEV_DISK, n, 0, NULL, 0);
 			dsdt = chain(buf, &fadt, &madt);
 			ok = used > 0 && dsdt != NULL && madt != NULL &&
 			    memcmp(madt, "APIC", 4) == 0 &&
@@ -542,8 +543,9 @@ main(void)
 			CHECK(ok, "MADT: a LAPIC for each vcpu, then the "
 			    "IOAPIC, the DSDT after it whole");
 		}
-		CHECK(acpi_build(buf, LEN, BASE, 0, 0, 0) == 0 &&
-		    acpi_build(buf, LEN, BASE, 0, VMM_NVCPU_MAX + 1, 0) == 0,
+		CHECK(acpi_build(buf, LEN, BASE, 0, 0, 0, NULL, 0) == 0 &&
+		    acpi_build(buf, LEN, BASE, 0, VMM_NVCPU_MAX + 1, 0, NULL,
+		    0) == 0,
 		    "MADT: no vcpu, and one past the most, refused");
 	}
 
@@ -556,7 +558,7 @@ main(void)
 		const uint8_t	*mcfg, *pci0;
 
 		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
-		    ACPI_DEV_DISK | ACPI_DEV_PCI, 1, PCI_MEM64_END);
+		    ACPI_DEV_DISK | ACPI_DEV_PCI, 1, PCI_MEM64_END, NULL, 0);
 		xsdt = at(buf, rd64(buf, 24));
 		dsdt = chain(buf, &fadt, &madt);
 		CHECK(used > 0 && xsdt != NULL && dsdt != NULL &&
@@ -619,10 +621,41 @@ main(void)
 		    "PCI: MRES, PNP0C02 reserving the ECAM, byte for byte");
 		CHECK(find(aml, aml_len, "_PRT", 4) == NULL &&
 		    find(aml, aml_len, "_OSC", 4) == NULL,
-		    "PCI: no _PRT, no _OSC");
+		    "PCI: with no INTx line no _PRT, and no _OSC");
+
+		/*
+		 * Two INTx lines: PCI0's _PRT right after _BBN, each entry
+		 * slot 2's every function, its pin, no link device, its GSI.
+		 */
+		{
+			static const struct acpi_prt	two[] = {
+				{ 2, 0, 16 }, { 2, 1, 17 } };
+			static const uint8_t		prt[] = {
+				0x08, '_', 'B', 'B', 'N', 0x0a, 0x00,
+				0x08, '_', 'P', 'R', 'T', 0x12, 0x1a, 0x02,
+				0x12, 0x0b, 0x04, 0x0c, 0xff, 0xff, 0x02, 0x00,
+				0x00, 0x00, 0x0a, 0x10,
+				0x12, 0x0b, 0x04, 0x0c, 0xff, 0xff, 0x02, 0x00,
+				0x01, 0x00, 0x0a, 0x11 };
+			struct acpi_prt			nine[ACPI_PRT_MAX + 1];
+
+			used = acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1,
+			    PCI_MEM64_END, two, 2);
+			dsdt = chain(buf, NULL, NULL);
+			CHECK(used > 0 && dsdt != NULL &&
+			    find(dsdt + 36, rd32(dsdt, 4) - 36, prt,
+			    sizeof(prt)) != NULL &&
+			    sums_to_zero(dsdt, rd32(dsdt, 4)),
+			    "PCI: two INTx lines, PCI0's _PRT after _BBN, "
+			    "GSIs 16 and 17, byte for byte");
+			memset(nine, 0, sizeof(nine));
+			CHECK(acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1,
+			    PCI_MEM64_END, nine, ACPI_PRT_MAX + 1) == 0,
+			    "PCI: a _PRT past ACPI_PRT_MAX lines refused");
+		}
 
 		/* No 64-bit window: the QWord range is left out. */
-		used = acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1, 0);
+		used = acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1, 0, NULL, 0);
 		dsdt = chain(buf, NULL, NULL);
 		CHECK(used > 0 && dsdt != NULL &&
 		    find(dsdt + 36, rd32(dsdt, 4) - 36, pci0_dev32,
@@ -633,7 +666,7 @@ main(void)
 
 		/* Without the bus: two tables, no PCI0, no MRES. */
 		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE, 1,
-		    PCI_MEM64_END);
+		    PCI_MEM64_END, NULL, 0);
 		xsdt = at(buf, rd64(buf, 24));
 		dsdt = chain(buf, NULL, NULL);
 		CHECK(used > 0 && xsdt != NULL && dsdt != NULL &&
@@ -646,7 +679,7 @@ main(void)
 		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
 		    ACPI_DEV_DISK | ACPI_DEV_FS | ACPI_DEV_BALLOON |
 		    ACPI_DEV_NET | ACPI_DEV_UPLINK | ACPI_DEV_GPU |
-		    ACPI_DEV_PCI, VMM_NVCPU_MAX, PCI_MEM64_END);
+		    ACPI_DEV_PCI, VMM_NVCPU_MAX, PCI_MEM64_END, NULL, 0);
 		dsdt = chain(buf, NULL, &madt);
 		CHECK(used > 0 && used <= LEN && dsdt != NULL &&
 		    madt != NULL && madt + rd32(madt, 4) <= dsdt &&

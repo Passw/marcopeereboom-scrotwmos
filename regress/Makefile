@@ -576,12 +576,13 @@ $(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
     ../vmm/pci.h ../vmm/vmm.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VRNG_SRCS) $(RO)/virtqueue.o
 
-# A whole GPU's setup (vfio.c) on a fake VFIO and a fake KVM (test_vfio.c's
-# ioctl), with kvm.c's run for the signals' exit codes and the VMM's filter
-# for its madvise rule.
-VFIO_SRCS = test_vfio.c ../vmm/vfio.c ../vmm/kvm.c ../vmm/seccomp_vmm.c \
-    ../lib/libsession/seccomp.c
-$(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h \
+# A whole GPU's setup and its function on the bus (vfio.c, pci.c) on a fake
+# VFIO and a fake KVM (test_vfio.c's ioctl, pwritev and preadv), with
+# kvm.c's run for the signals' exit codes and EFAULT's, and the VMM's
+# filter for its madvise and memslot rules.
+VFIO_SRCS = test_vfio.c ../vmm/vfio.c ../vmm/pci.c ../vmm/kvm.c \
+    ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+$(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
     ../lib/libsession/seccomp.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VFIO_SRCS)
 
@@ -736,14 +737,16 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 # tables, entries off the allowlist, table and PBA accesses of every
 # width and place, and a table moved over another BAR and fired at; and
 # the virtio function: a driver's bring-up, a chain answered, and one
-# held while Bus Master Enable is clear and served when it is set.
+# held while Bus Master Enable is clear and served when it is set.  A
+# function passed through (doc/design-vm-vfio.md), vfio.c built in
+# from source on the harness's fake VFIO, takes the same records.
 $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
-    ../vmm/pci.h ../vmm/vmm.h ../vmm/acpi.h ../vmm/virtio_pci.h \
-    ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
+    ../vmm/vfio.c ../vmm/pci.h ../vmm/vmm.h ../vmm/acpi.h \
+    ../vmm/virtio_pci.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -Wall -Wextra -Werror \
 		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c \
-		../vmm/virtio_pci.c ../vmm/virtqueue.c
+		../vmm/virtio_pci.c ../vmm/virtqueue.c ../vmm/vfio.c
 
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
@@ -1200,6 +1203,7 @@ SUITES = test_tally \
 	test_acpi \
 	test_pci \
 	test_vmm_args \
+	test_vfio_l2 \
 	test_vrng \
 	test_vmm_serial \
 	test_sha256 \
@@ -1395,6 +1399,14 @@ $(OK)/test_vmm_args: test_vmm_args.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running swm-vmm's whole-GPU options (-C, -V, -A) ==="
 	@cd ../vmm && $(MAKE) -s BUILDDIR=$(BUILDDIR)
 	@sh test_vmm_args.sh $(BUILDDIR)/vmm/swm-vmm
+	@echo ""
+	@touch $@
+
+# check-vfio's inner kernel named by check-vfio alone, never signed
+# (decision 20); no kernel needed.
+$(OK)/test_vfio_l2: test_vfio_l2.sh $(SRC_TREE) | $(OK)
+	@echo "=== Running check-vfio's inner kernel, never shipped ==="
+	@sh test_vfio_l2.sh
 	@echo ""
 	@touch $@
 

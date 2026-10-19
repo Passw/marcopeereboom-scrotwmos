@@ -63,7 +63,8 @@
  * A VM with a whole GPU (-V, vfio.c) has closed the VFIO container and
  * group before the filter: no request on any descriptor it holds maps,
  * unmaps or hot-resets.  Its madvise is held to MADV_DONTNEED
- * (vfio_rules), so its pinned RAM is never removed under the device.
+ * (vfio_rules), so its pinned RAM is never removed under the device;
+ * ioctl answers the memslot's request, for the device's BARs.
  *
  * The list is from a census: a build with -DSWM_VMM_CENSUS (make vmm
  * VMM_CENSUS=1) installs the filter with SECCOMP_RET_LOG as its deny
@@ -321,10 +322,15 @@ static const struct seccomp_rule balloon_rules[] = {
  * gets a new page, and the device writes where the guest no longer
  * reads.  So madvise is held to MADV_DONTNEED, a thread's exit's,
  * which on the shared memfd drops the VMM's page tables and never the
- * page.
+ * page.  The device's BARs are memslots while the bus decodes them
+ * (pci.c), made and taken as the guest moves a BAR or turns its decode
+ * on and off: ioctl answers the memslot's request too, for the VMM's
+ * own VM.  The device's regions, its config space and the BAR pages
+ * that exit, are preadv and pwritev on its descriptor, in the base set.
  */
 static const struct seccomp_rule vfio_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_madvise, 2, MADV_DONTNEED),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_USER_MEMORY_REGION),
 };
 
 #define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))

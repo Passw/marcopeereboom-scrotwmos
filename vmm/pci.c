@@ -37,6 +37,24 @@
  * hostile: the guest sizes BARs with decode off, and a guest kernel that
  * places one wrong loses that device and nothing else.
  *
+ * Placement.  Before the guest runs the bus places each function's
+ * BARs, largest first, each aligned to its size: a prefetchable 64-bit
+ * BAR in the 64-bit window, every other in the 32-bit window, since the
+ * 64-bit window is prefetchable and Linux puts no other BAR in one
+ * (drivers/pci/bus.c, pci_bus_alloc_from_region).
+ *
+ * Passed-through functions (vfio.c, doc/design-vm-vfio.md).  A BAR with
+ * a host mapping is a memslot of each mapped piece while it is decoded,
+ * from slot PCI_SLOT_BASE, at the address it is decoded at: the table
+ * makes and takes them each time it is built, every one that goes
+ * before every one that comes.  Its trapped pages, and a BAR with no
+ * mapping, exit to the function's handler.  The command register's
+ * three writable bits go to the device through the function's cmd:
+ * Memory Space Enable set before the memslots come, cleared after they
+ * go.  A function that asks for INTx gets a GSI from 16 and a pin no
+ * other function of its slot has, which the DSDT's _PRT names
+ * (pci_prt); the guest finds a line by slot and pin alone.
+ *
  * Every access is served on the vcpu that took the exit.  The bus lock
  * guards the function table, every config space and the decode table; a
  * BAR access takes it to find the BAR, and the function's handler runs
@@ -46,8 +64,8 @@
  * function goes while the VM runs.
  *
  * Capabilities.  The list runs from PCI_CAP_START: the function's own,
- * read-only, then MSI-X's, each 4-byte aligned, the bus writing each
- * next pointer.
+ * each with the bits it lets the guest write in the copy, then MSI-X's,
+ * each 4-byte aligned, the bus writing each next pointer.
  *
  * MSI-X.  A function with vectors has the capability last in its list,
  * its table and PBA in a BAR the bus serves itself.  Each vector is an
@@ -153,6 +171,13 @@ struct pci_msix {
 	uint64_t	 over;		/* commits past the budget */
 };
 
+/* A mapped piece of a passed-through BAR: its offset, length, memslot. */
+struct pci_piece {
+	uint64_t	off;
+	uint64_t	len;
+	uint32_t	slot;
+};
+
 struct pci_fn {
 	uint8_t		devfn;
 	uint8_t		cfg[PCI_CFG_SIZE];
@@ -161,9 +186,16 @@ struct pci_fn {
 	uint32_t	refusing[PCI_BAR_MAX];	/* PCI_SAID_*, now */
 	pci_io		io;
 	pci_master_fn	master;
+	pci_cmd_fn	cmd;
 	void		*arg;
 	uint32_t	said;
 	uint64_t	refused;
+	int		gsi;			/* INTx's, -1 none */
+	/* Each BAR's mapped pieces, and where their memslots are now. */
+	struct pci_piece piece[PCI_BAR_MAX][PCI_PIECE_MAX];
+	int		npiece[PCI_BAR_MAX];
+	int		slotted[PCI_BAR_MAX];
+	uint64_t	at[PCI_BAR_MAX];
 	struct pci_msix	m;
 };
 
@@ -186,6 +218,8 @@ static struct {
 	int		said;
 	uint64_t	refused;	/* config accesses of a bad width */
 	int		ngsi;		/* vectors made, a GSI each */
+	int		nintx;		/* INTx lines given */
+	int		nslotfn;	/* functions with BAR memslots */
 	pthread_mutex_t	rmtx;		/* the route lock */
 	union {
 		struct kvm_irq_routing	r;
@@ -302,13 +336,93 @@ in_window(const struct vm *vm, const struct pci_bar *b, uint64_t base)
 }
 
 /*
+ * A passed-through BAR's memslots: each mapped piece at base, or, with
+ * on 0, each taken away.  KVM_SET_USER_MEMORY_REGION returns once no vcpu
+ * uses the old slot.  A memslot KVM refuses is the VMM's failure: every
+ * piece is whole pages inside a decoded BAR, over no other.
+ */
+static int
+slots(struct vm *vm, struct pci_fn *f, int i, uint64_t base, int on)
+{
+	struct kvm_userspace_memory_region	r;
+	const struct pci_piece			*p;
+	int					k;
+
+	for (k = 0; k < f->npiece[i]; k++) {
+		p = &f->piece[i][k];
+		memset(&r, 0, sizeof(r));
+		r.slot = p->slot;
+		r.guest_phys_addr = base + p->off;
+		if (on) {
+			r.memory_size = p->len;
+			r.userspace_addr = (uintptr_t)(f->bar[i].host + p->off);
+		}
+		if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &r) != 0) {
+			warn("pci: 00:%02x.%x: BAR %d: memslot %u at 0x%llx",
+			    f->devfn >> 3, f->devfn & 7, i, p->slot,
+			    (unsigned long long)r.guest_phys_addr);
+			vm_halt(vm, VMM_HALT_FAILURE);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * The memslots after the decode table changed: a passed-through BAR has
+ * them while it is decoded, at the address it is decoded at.  Every one
+ * that goes or moves is taken away first, then every one that comes is
+ * made, so no two are ever over each other.
+ */
+static void
+slots_sync(struct vm *vm)
+{
+	uint64_t	 want[PCI_FN_MAX][PCI_BAR_MAX];
+	int		 on[PCI_FN_MAX][PCI_BAR_MAX];
+	struct pci_fn	*f;
+	int		 i, j;
+
+	memset(on, 0, sizeof(on));
+	memset(want, 0, sizeof(want));
+	for (i = 0; i < bus.ndec; i++) {
+		f = bus.dec[i].f;
+		on[f - bus.fn][bus.dec[i].bar] = 1;
+		want[f - bus.fn][bus.dec[i].bar] = bus.dec[i].base;
+	}
+	for (i = 0; i < bus.nfn; i++) {
+		f = &bus.fn[i];
+		for (j = 0; j < PCI_BAR_MAX; j++) {
+			if (!f->slotted[j] || (on[i][j] && want[i][j] ==
+			    f->at[j]))
+				continue;
+			if (slots(vm, f, j, f->at[j], 0) != 0)
+				return;
+			f->slotted[j] = 0;
+		}
+	}
+	for (i = 0; i < bus.nfn; i++) {
+		f = &bus.fn[i];
+		for (j = 0; j < PCI_BAR_MAX; j++) {
+			if (f->bar[j].host == NULL || !on[i][j] ||
+			    f->slotted[j])
+				continue;
+			if (slots(vm, f, j, want[i][j], 1) != 0)
+				return;
+			f->slotted[j] = 1;
+			f->at[j] = want[i][j];
+		}
+	}
+}
+
+/*
  * The decode table, built again whole from config space: every
  * candidate, then each kept that overlaps no other.  A BAR newly refused,
  * or refused now for another reason, is counted, its kind said once a
  * function; one still refused for the same reason is not counted again.
+ * Then the passed-through BARs' memslots follow it.
  */
 static void
-decode(const struct vm *vm)
+decode(struct vm *vm)
 {
 	struct pci_dec	 cand[PCI_DECODE_MAX];
 	uint32_t	 now[PCI_FN_MAX][PCI_BAR_MAX];
@@ -360,6 +474,8 @@ decode(const struct vm *vm)
 			f->refusing[j] = now[i][j];
 		}
 	}
+	if (bus.nslotfn != 0)
+		slots_sync(vm);
 }
 
 /*
@@ -761,6 +877,7 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 {
 	struct pci_fn	*f;
 	uint32_t	 reg = ECAM_REG(off), k;
+	uint16_t	 was, now;
 
 	if ((len != 1 && len != 2 && len != 4) || (reg & (len - 1)) != 0) {
 		bus.refused++;
@@ -781,11 +898,22 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 		memcpy(data, f->cfg + reg, len);
 		return;
 	}
+	was = get16(f->cfg, PCI_COMMAND) & PCI_CMD_WRITABLE;
 	for (k = 0; k < len; k++)
 		f->cfg[reg + k] = (f->cfg[reg + k] & ~f->wmask[reg + k]) |
 		    (data[k] & f->wmask[reg + k]);
+	/*
+	 * A passed-through function's device hears its three bits: Memory
+	 * Space Enable set reaches it before its memslots come, cleared
+	 * after they go.
+	 */
+	now = get16(f->cfg, PCI_COMMAND) & PCI_CMD_WRITABLE;
+	if (f->cmd != NULL && now != was && (now & PCI_COMMAND_MEMORY))
+		f->cmd(vm, f->arg, now);
 	if (reg < PCI_BAR_REG(PCI_BAR_MAX) && reg + len > PCI_COMMAND)
 		decode(vm);
+	if (f->cmd != NULL && now != was && !(now & PCI_COMMAND_MEMORY))
+		f->cmd(vm, f->arg, now);
 	if (touches(reg, len, PCI_COMMAND) || (f->m.nvec != 0 &&
 	    touches(reg, len, f->m.cap + PCI_MSIX_FLAGS)))
 		mirror(vm, f);
@@ -816,14 +944,99 @@ cap_end(const struct pci_func *pf)
 	return (at);
 }
 
+/*
+ * A passed-through BAR's mapped pieces: the BAR less its trapped ranges,
+ * which may overlap or touch, into p; their count.  Each trapped range
+ * lies whole in the BAR, in whole pages (pci_add checks).
+ */
+static int
+pieces(const struct pci_bar *b, struct pci_piece *p)
+{
+	struct pci_range	t[PCI_TRAP_MAX], x;
+	uint64_t		at = 0;
+	int			n = 0, nt = 0, i;
+
+	for (i = 0; i < PCI_TRAP_MAX; i++)
+		if (b->trap[i].len != 0)
+			t[nt++] = b->trap[i];
+	if (nt == 2 && t[1].off < t[0].off) {
+		x = t[0];
+		t[0] = t[1];
+		t[1] = x;
+	}
+	for (i = 0; i < nt; i++) {
+		if (t[i].off > at) {
+			p[n].off = at;
+			p[n++].len = t[i].off - at;
+		}
+		if (t[i].off + t[i].len > at)
+			at = t[i].off + t[i].len;
+	}
+	if (at < b->size) {
+		p[n].off = at;
+		p[n++].len = b->size - at;
+	}
+	return (n);
+}
+
+/*
+ * Where a BAR goes, from the windows' free ends *n32 and *n64, which move
+ * past it: a prefetchable 64-bit BAR in the 64-bit window, or the 32-bit
+ * one with no room above; every other in the 32-bit window.  0 for no
+ * room, the window's name in *win.
+ */
+static uint64_t
+place(const struct vm *vm, const struct pci_bar *b, uint64_t *n32,
+    uint64_t *n64, const char **win)
+{
+	uint64_t	size = b->size, a;
+
+	if (b->is64 && b->prefetch && vm->mem64_end != 0) {
+		a = (*n64 + size - 1) & ~(size - 1);
+		if (inside(a, size, PCI_MEM64_BASE, vm->mem64_end)) {
+			*n64 = a + size;
+			return (a);
+		}
+	}
+	a = (*n32 + size - 1) & ~(size - 1);
+	if (inside(a, size, PCI_MEM32_BASE, PCI_MEM32_BASE + PCI_MEM32_SIZE)) {
+		*n32 = a + size;
+		return (a);
+	}
+	*win = b->is64 && b->prefetch && vm->mem64_end != 0 ? "either window" :
+	    "the 32-bit window";
+	return (0);
+}
+
+/* A BAR's trapped ranges: whole pages, inside it, and only with a host. */
+static int
+traps_ok(const struct pci_bar *b)
+{
+	const struct pci_range	*t;
+	int			 i;
+
+	for (i = 0; i < PCI_TRAP_MAX; i++) {
+		t = &b->trap[i];
+		if (t->len == 0)
+			continue;
+		if (b->host == NULL || t->off % PCI_BAR_MIN != 0 ||
+		    t->len % PCI_BAR_MIN != 0 || t->off > b->size ||
+		    t->len > b->size - t->off)
+			return (0);
+	}
+	return (1);
+}
+
 struct pci_fn *
 pci_add(struct vm *vm, const struct pci_func *pf)
 {
 	struct pci_fn	*f, *rv = NULL;
 	uint8_t		 devfn = (uint8_t)(pf->dev << 3 | pf->fn);
 	uint64_t	 size, a, mask, next32, next64;
-	uint32_t	 lo, at, link;
-	int		 i;
+	uint32_t	 lo, at, link, slot;
+	const char	*win = NULL;
+	const uint8_t	*wm;
+	int		 i, j, k, big, done[PCI_BAR_MAX], pin, mapped;
 
 	if (pf->dev > 31 || pf->fn > 7 || devfn == 0) {
 		warnx("pci: no function at 00:%02x.%x", pf->dev, pf->fn);
@@ -842,6 +1055,7 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		    pf->dev, pf->fn, pf->nvec, pf->msix_bar);
 		return (NULL);
 	}
+	mapped = 0;
 	for (i = 0; i < PCI_BAR_MAX; i++) {
 		size = pf->bar[i].size;
 		if (size == 0)
@@ -851,12 +1065,15 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		    size > PCI_BAR_TOP || (size >= (1ULL << 32) &&
 		    !pf->bar[i].is64) ||
 		    (pf->bar[i].is64 && (i + 1 == PCI_BAR_MAX ||
-		    pf->bar[i + 1].size != 0))) {
+		    pf->bar[i + 1].size != 0)) ||
+		    !traps_ok(&pf->bar[i])) {
 			warnx("pci: 00:%02x.%x: BAR %d of 0x%llx bytes "
 			    "refused", pf->dev, pf->fn, i,
 			    (unsigned long long)size);
 			return (NULL);
 		}
+		if (pf->bar[i].host != NULL)
+			mapped = 1;
 		if (pf->bar[i].is64)
 			i++;
 	}
@@ -873,12 +1090,38 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		    pf->fn, PCI_GSI_MAX);
 		goto out;
 	}
+	/* A pin the slot's functions do not share; four a slot. */
+	pin = 0;
+	if (pf->intx) {
+		pin = 1;
+		for (i = 0; i < bus.nfn; i++)
+			if (bus.fn[i].devfn >> 3 == pf->dev &&
+			    bus.fn[i].gsi >= 0)
+				pin++;
+		if (bus.nintx == PCI_INTX_MAX) {
+			warnx("pci: 00:%02x.%x: past %d INTx lines a VM",
+			    pf->dev, pf->fn, PCI_INTX_MAX);
+			goto out;
+		}
+		if (pin > PCI_PIN_MAX) {
+			warnx("pci: 00:%02x.%x: past %d INTx pins a slot",
+			    pf->dev, pf->fn, PCI_PIN_MAX);
+			goto out;
+		}
+	}
+	if (mapped && bus.nslotfn == PCI_SLOT_FNS) {
+		warnx("pci: 00:%02x.%x: past %d functions with BAR memslots",
+		    pf->dev, pf->fn, PCI_SLOT_FNS);
+		goto out;
+	}
 	f = &bus.fn[bus.nfn];
 	memset(f, 0, sizeof(*f));
 	f->devfn = devfn;
 	f->io = pf->io;
 	f->master = pf->master;
+	f->cmd = pf->cmd;
 	f->arg = pf->arg;
+	f->gsi = -1;
 	memcpy(f->bar, pf->bar, sizeof(f->bar));
 	put16(f->cfg, PCI_VENDOR_ID, pf->vendor);
 	put16(f->cfg, PCI_DEVICE_ID, pf->device);
@@ -887,6 +1130,7 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	    (pf->multi ? PCI_HEADER_TYPE_MFD : 0);
 	put16(f->cfg, PCI_SUBSYSTEM_VENDOR_ID, pf->subvendor);
 	put16(f->cfg, PCI_SUBSYSTEM_ID, pf->subdevice);
+	f->cfg[PCI_INTERRUPT_PIN] = (uint8_t)pin;
 	put16(f->wmask, PCI_COMMAND, PCI_CMD_WRITABLE);
 	f->wmask[PCI_CACHE_LINE_SIZE] = 0xff;
 	f->wmask[PCI_LATENCY_TIMER] = 0xff;
@@ -895,31 +1139,31 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	(void)pthread_mutex_init(&f->m.mtx, NULL);
 
 	/*
-	 * Each BAR at its place, in the order the functions come, and the
-	 * address bits below its size read-only zero: the size mask a
-	 * write of all ones reads back.  The windows' free ends move only
-	 * once every BAR has its place.
+	 * Each BAR at its place, largest first, and the address bits below
+	 * its size read-only zero: the size mask a write of all ones reads
+	 * back.  The windows' free ends move only once every BAR has its
+	 * place.
 	 */
 	next32 = bus.next32;
 	next64 = bus.next64;
-	for (i = 0; i < PCI_BAR_MAX; i++) {
+	memset(done, 0, sizeof(done));
+	for (k = 0; k < PCI_BAR_MAX; k++) {
+		big = -1;
+		for (i = 0; i < PCI_BAR_MAX; i++)
+			if (!done[i] && f->bar[i].size != 0 && (big < 0 ||
+			    f->bar[i].size > f->bar[big].size))
+				big = i;
+		if (big < 0)
+			break;
+		i = big;
+		done[i] = 1;
 		size = f->bar[i].size;
-		if (size == 0)
-			continue;
-		a = (next32 + size - 1) & ~(size - 1);
-		if (inside(a, size, PCI_MEM32_BASE,
-		    PCI_MEM32_BASE + PCI_MEM32_SIZE))
-			next32 = a + size;
-		else {
-			a = (next64 + size - 1) & ~(size - 1);
-			if (!f->bar[i].is64 || vm->mem64_end == 0 ||
-			    !inside(a, size, PCI_MEM64_BASE, vm->mem64_end)) {
-				warnx("pci: 00:%02x.%x: no room for BAR %d of "
-				    "0x%llx bytes", pf->dev, pf->fn, i,
-				    (unsigned long long)size);
-				goto out;
-			}
-			next64 = a + size;
+		if ((a = place(vm, &f->bar[i], &next32, &next64, &win)) == 0) {
+			warnx("pci: 00:%02x.%x: no room for BAR %d of 0x%llx "
+			    "bytes in %s", pf->dev, pf->fn, i,
+			    (unsigned long long)size, win);
+			(void)pthread_mutex_destroy(&f->m.mtx);
+			goto out;
 		}
 		mask = ~(size - 1);
 		lo = (uint32_t)a | (f->bar[i].is64 ?
@@ -929,26 +1173,55 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		put32(f->wmask, PCI_BAR_REG(i),
 		    (uint32_t)mask & PCI_BASE_ADDRESS_MEM_MASK);
 		if (f->bar[i].is64) {
-			i++;
-			put32(f->cfg, PCI_BAR_REG(i), (uint32_t)(a >> 32));
-			put32(f->wmask, PCI_BAR_REG(i),
+			put32(f->cfg, PCI_BAR_REG(i + 1), (uint32_t)(a >> 32));
+			put32(f->wmask, PCI_BAR_REG(i + 1),
 			    (uint32_t)(mask >> 32));
 		}
 	}
-	/* The function's own capabilities, linked in order; MSI-X's last. */
+	/*
+	 * The mapped BARs' pieces, numbered from the function's memslots,
+	 * in BAR order.
+	 */
+	slot = PCI_SLOT_BASE + (uint32_t)bus.nslotfn * PCI_SLOT_FN;
+	for (i = 0, k = 0; mapped && i < PCI_BAR_MAX; i++) {
+		if (f->bar[i].host == NULL)
+			continue;
+		f->npiece[i] = pieces(&f->bar[i], f->piece[i]);
+		for (j = 0; j < f->npiece[i]; j++, k++)
+			f->piece[i][j].slot = slot + (uint32_t)k;
+	}
+	if (k > PCI_SLOT_FN) {
+		warnx("pci: 00:%02x.%x: %d BAR memslots, past %d", pf->dev,
+		    pf->fn, k, PCI_SLOT_FN);
+		(void)pthread_mutex_destroy(&f->m.mtx);
+		goto out;
+	}
+	/*
+	 * The function's own capabilities, linked in order, each with the
+	 * bits the guest may write; MSI-X's last.
+	 */
 	at = PCI_CAP_START;
 	link = PCI_CAPABILITY_LIST;
 	for (i = 0; i < pf->ncap; i++) {
 		f->cfg[link] = (uint8_t)at;
 		memcpy(f->cfg + at, pf->cap[i].data, pf->cap[i].len);
 		f->cfg[at + PCI_CAP_LIST_NEXT] = 0;
+		if ((wm = pf->cap[i].wmask) != NULL)
+			for (j = PCI_CAP_LIST_NEXT + 1; j < pf->cap[i].len; j++)
+				f->wmask[at + j] = wm[j];
 		link = at + PCI_CAP_LIST_NEXT;
 		at = PCI_CAP_NEXT(at, pf->cap[i].len);
 	}
 	if (pf->ncap != 0)
 		put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
-	if (pf->nvec != 0 && msix_add(vm, f, pf, at, link) != 0)
+	if (pf->nvec != 0 && msix_add(vm, f, pf, at, link) != 0) {
+		(void)pthread_mutex_destroy(&f->m.mtx);
 		goto out;
+	}
+	if (pin != 0)
+		f->gsi = PCI_INTX_BASE + bus.nintx++;
+	if (mapped)
+		bus.nslotfn++;
 	bus.next32 = next32;
 	bus.next64 = next64;
 	bus.nfn++;
@@ -956,6 +1229,31 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 out:
 	(void)pthread_mutex_unlock(&bus.mtx);
 	return (rv);
+}
+
+int
+pci_intx(struct pci_fn *f)
+{
+	return (f->gsi);
+}
+
+int
+pci_prt(struct acpi_prt *prt, int max)
+{
+	struct pci_fn	*f;
+	int		 i, n = 0;
+
+	(void)pthread_mutex_lock(&bus.mtx);
+	for (i = 0; i < bus.nfn && n < max; i++) {
+		f = &bus.fn[i];
+		if (f->gsi < 0)
+			continue;
+		prt[n].slot = f->devfn >> 3;
+		prt[n].pin = (uint8_t)(f->cfg[PCI_INTERRUPT_PIN] - 1);
+		prt[n++].gsi = (uint8_t)f->gsi;
+	}
+	(void)pthread_mutex_unlock(&bus.mtx);
+	return (n);
 }
 
 int
@@ -1039,5 +1337,7 @@ pci_stop(void)
 	bus.said = 0;
 	bus.refused = 0;
 	bus.ngsi = 0;
+	bus.nintx = 0;
+	bus.nslotfn = 0;
 	(void)pthread_mutex_unlock(&bus.mtx);
 }

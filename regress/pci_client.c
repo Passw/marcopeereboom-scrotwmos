@@ -27,11 +27,17 @@
  * after a line for each virtio device, "pci_client: virtio virtioN
  * device 0x0005", a line a function on the bus, or "pci_client: bus 0
  * empty"; its BARs as the kernel has them; the MSI-X vectors
- * /proc/interrupts names for it.  Then, with an entropy device, it reads
- * 1 MiB from /dev/hwrng and says the count of the queue's vector before
- * and after:
+ * /proc/interrupts names for it.  Then, with an entropy device bound to
+ * virtio-pci, it reads 1 MiB from /dev/hwrng and says the count of the
+ * queue's vector before and after:
  *
  *	pci_client: hwrng virtio_rng.0 1048576 bytes, vector A to B
+ *
+ * with an AHCI disk bound to ahci (a device passed through, check-vfio's
+ * INTx leg), 1 MiB of /dev/sda past the page cache, its cksum(1) CRC, and
+ * the count of its INTx line, GSI 16, before and after:
+ *
+ *	pci_client: sda 1048576 bytes cksum C, line 16 A to B
  *
  * and, with a disk, after those route commits, a read of /dev/vda past
  * the page cache and the count of the disk's IO-APIC line before and
@@ -68,6 +74,9 @@
 #define PC_WAIT_MS	5000
 #define PC_POLL_MS	10
 #define PC_BLOCK	4096
+#define PC_SATA_BYTES	(1024 * 1024)
+#define PC_SATA_CHUNK	(64 * 1024)
+#define PC_SATA_LINE	" 16-fasteoi"	/* the first INTx line, a GSI */
 
 /*
  * Off, once the console has sent what it holds: the tty drains it after
@@ -139,6 +148,9 @@ line(const char *path, char *buf, size_t n)
  * what and what2: their count, summed over the CPUs; the lines found in
  * *nlines.
  */
+/* What each function on the bus is bound to: an entropy device, a disk. */
+static int	bound_rng, bound_ahci;
+
 static uint64_t
 interrupts(const char *what, const char *what2, int *nlines)
 {
@@ -198,6 +210,10 @@ functions(void)
 		buf[r < 0 ? 0 : r] = '\0';
 		(void)snprintf(drv, sizeof(drv), "%s",
 		    strrchr(buf, '/') != NULL ? strrchr(buf, '/') + 1 : "none");
+		if (strcmp(drv, "virtio-pci") == 0)
+			bound_rng = 1;
+		if (strcmp(drv, "ahci") == 0)
+			bound_ahci = 1;
 		printf("pci_client: function %s %s:%s driver %s\n", de->d_name,
 		    vendor + (strncmp(vendor, "0x", 2) == 0 ? 2 : 0),
 		    dev + (strncmp(dev, "0x", 2) == 0 ? 2 : 0), drv);
@@ -326,13 +342,71 @@ disk(void)
 	fflush(stdout);
 }
 
+/*
+ * POSIX cksum's CRC, one byte on: the polynomial 0x04c11db7, the high bit
+ * first, as cksum(1) computes it.
+ */
+static uint32_t
+crc_byte(uint32_t crc, uint8_t b)
+{
+	int	i;
+
+	crc ^= (uint32_t)b << 24;
+	for (i = 0; i < 8; i++)
+		crc = crc & 0x80000000U ? crc << 1 ^ 0x04c11db7U : crc << 1;
+	return (crc);
+}
+
+/*
+ * PC_SATA_BYTES of the AHCI disk past the page cache, which the device
+ * writes into guest RAM by DMA, their cksum(1) CRC, and the disk's INTx
+ * line, its first GSI, before and after.
+ */
+static void
+sata(void)
+{
+	void		*buf;
+	uint64_t	 a, b, n;
+	uint32_t	 crc = 0;
+	size_t		 got = 0, k;
+	ssize_t		 r;
+	int		 fd, nl;
+
+	if ((fd = wait_open("/dev/sda", O_RDONLY | O_DIRECT)) < 0)
+		fail("open /dev/sda");
+	if (posix_memalign(&buf, PC_BLOCK, PC_SATA_CHUNK) != 0)
+		fail("posix_memalign");
+	a = interrupts(PC_SATA_LINE, "ahci", &nl);
+	while (got < PC_SATA_BYTES) {
+		r = pread(fd, buf, PC_SATA_CHUNK, (off_t)got);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			fail("read /dev/sda");
+		for (k = 0; k < (size_t)r; k++)
+			crc = crc_byte(crc, ((uint8_t *)buf)[k]);
+		got += (size_t)r;
+	}
+	b = interrupts(PC_SATA_LINE, "ahci", &nl);
+	(void)close(fd);
+	free(buf);
+	for (n = got; n != 0; n >>= 8)
+		crc = crc_byte(crc, (uint8_t)n);
+	printf("pci_client: sda %zu bytes cksum %u, line 16 %llu to %llu\n",
+	    got, ~crc, (unsigned long long)a, (unsigned long long)b);
+	fflush(stdout);
+}
+
 int
 main(void)
 {
 	setup();
 	virtio();
-	if (functions() != 0)
+	(void)functions();
+	if (bound_rng)
 		hwrng();
+	if (bound_ahci)
+		sata();
 	disk();
 	printf("pci_client: done\n");
 	off();

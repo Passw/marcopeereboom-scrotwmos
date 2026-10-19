@@ -29,11 +29,28 @@
  * told the group; each function opened, its regions and interrupt
  * indexes read; the card reset; each config space read after the
  * reset; ATS refused when the attach turned it on; and only then guest
- * RAM mapped for DMA, which pins it.  Then the error and request
- * eventfds and the thread that waits on them, and last the group and
- * the container closed: the device descriptors keep the group, the
- * group keeps the container and its map, and from here the VMM can
- * map, unmap and hot-reset nothing.
+ * RAM mapped for DMA, which pins it.  Then each function on the bus
+ * (pci.c) at 00:02, its config space built from the device's, its
+ * mappable BARs mapped for the bus's memslots, its INTx line wired in
+ * the host kernel; the error and request eventfds and the thread that
+ * waits on them; and last the group and the container closed: the
+ * device descriptors keep the group, the group keeps the container and
+ * its map, and from here the VMM can map, unmap and hot-reset nothing.
+ *
+ * On the bus the guest sees the device's ids, its memory BARs, a pin of
+ * the slot's own, and of its capabilities PCI Express alone, rewritten
+ * as an endpoint with no link and no FLR.
+ * Of every config write the guest makes, the device hears
+ * Memory Space Enable, Bus Master Enable and INTx Disable alone
+ * (cmd_set), over the rest of its command register as read after the
+ * reset; the rest stays in the bus's copy.  The allowlist, the FLR
+ * hiding and the three bits bind config space alone: a BAR mapped whole
+ * is mapped with all it holds, and NVIDIA's BAR0 mirrors the device's
+ * config space from 0x88000, where the guest writes the device's own
+ * registers past the VMM and past VFIO (doc/design-vm-vfio.md, "The
+ * config mirror").  A BAR's trapped pages, and a
+ * BAR VFIO does not let the VMM map, are the device's region, read and
+ * written with preadv and pwritev (bar_io).
  *
  * One map, never changed: IOVA 0 to the end of guest RAM, the guest's
  * own addresses, so its driver programs the device with the addresses
@@ -53,14 +70,16 @@
  * exit code (vmm_exit.h); the monitor branches on the code alone.
  */
 
-#include "vmm/vmm.h"
+#include "vmm/pci.h"
 
 #include <linux/pci_regs.h>
 #include <linux/vfio.h>
 
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/uio.h>
 
 #include <err.h>
 #include <errno.h>
@@ -76,6 +95,8 @@
 #define VFIO_ADDR_LEN	sizeof("0000:00:00.0")
 #define VFIO_CFG_MAX	4096		/* a function's config space */
 #define VFIO_ECAP_START	0x100		/* the extended capabilities' */
+/* The most capabilities a walk follows, as Linux's PCI_FIND_CAP_TTL. */
+#define VFIO_CAP_TTL	48
 /* The most devices a hot reset's probe may list: -A's and a margin. */
 #define VFIO_HOT_MAX	32
 /* The most VFIO_IOMMU_GET_INFO's answer may be, its capabilities too. */
@@ -89,8 +110,23 @@
  * (vfio_pci_ioctl_get_region_info).
  */
 #define VFIO_FN_REGIONS	(VFIO_PCI_CONFIG_REGION_INDEX + 1)
+/*
+ * The PCI Express capability the guest sees: an endpoint with no link,
+ * up to Device Status 2 (v2), or Device Status (v1).
+ */
+#define VFIO_PCIE_LEN	PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V2
+/* The guest's slot: 00:00 is the host bridge's, 00:01 the test build's. */
+#define VFIO_SLOT	2
+/* The command bits the device hears: the three the guest may write. */
+#define VFIO_CMD_FWD	(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | \
+			 PCI_COMMAND_INTX_DISABLE)
 
-/* A function: where it sits, its descriptor, what VFIO says of it. */
+/*
+ * A function: where it sits, its descriptor, what VFIO says of it, its
+ * config space as read after the reset; on the bus, its BARs' mappings,
+ * the command register the device is told, its rewritten PCI Express
+ * capability, and its INTx line's two eventfds.
+ */
 struct vfio_fn {
 	char			 addr[VFIO_ADDR_LEN];
 	uint16_t		 seg;
@@ -104,6 +140,15 @@ struct vfio_fn {
 	size_t			 cfg_len;
 	int			 err_efd;	/* -1: not PCIe, none */
 	int			 req_efd;
+	struct pci_fn		*pci;		/* the bus's handle */
+	uint8_t			*map[PCI_BAR_MAX];	/* NULL: exits */
+	uint64_t		 map_len[PCI_BAR_MAX];
+	uint16_t		 cmd;		/* its own, the 3 bits 0 */
+	uint8_t			 pcie[VFIO_PCIE_LEN];
+	uint8_t			 pcie_wm[VFIO_PCIE_LEN];
+	int			 intx_efd;	/* -1: no line */
+	int			 intx_rfd;	/* the resample */
+	int			 said;		/* a region access failed */
 };
 
 static struct {
@@ -450,11 +495,17 @@ fn_open(int group, struct vfio_fn *f)
 		memset(&f->irq[i], 0, sizeof(f->irq[i]));
 		f->irq[i].argsz = sizeof(f->irq[i]);
 		f->irq[i].index = i;
-		if (ioctl(f->fd, VFIO_DEVICE_GET_IRQ_INFO, &f->irq[i]) != 0) {
-			warn("vfio: %s: VFIO_DEVICE_GET_IRQ_INFO %u", f->addr,
-			    i);
-			return (VMM_EXIT_GPU);
-		}
+		if (ioctl(f->fd, VFIO_DEVICE_GET_IRQ_INFO, &f->irq[i]) == 0)
+			continue;
+		/*
+		 * A function that is not PCIe has no error index: VFIO
+		 * answers EINVAL (vfio_pci_ioctl_get_irq_info), and its
+		 * count stays 0.
+		 */
+		if (i == VFIO_PCI_ERR_IRQ_INDEX && errno == EINVAL)
+			continue;
+		warn("vfio: %s: VFIO_DEVICE_GET_IRQ_INFO %u", f->addr, i);
+		return (VMM_EXIT_GPU);
 	}
 	return (0);
 }
@@ -649,9 +700,339 @@ dma_map(struct vm *vm, int container)
 	return (0);
 }
 
-/* One eventfd on a function's interrupt index, VFIO's to write. */
+/* Little-endian stores into a copy of config space. */
+static void
+put16(uint8_t *p, size_t off, uint16_t v)
+{
+	p[off] = (uint8_t)v;
+	p[off + 1] = (uint8_t)(v >> 8);
+}
+
+static void
+put32(uint8_t *p, size_t off, uint32_t v)
+{
+	put16(p, off, (uint16_t)v);
+	put16(p, off + 2, (uint16_t)(v >> 16));
+}
+
+/*
+ * A capability of the device's in config space's first 256 bytes, by
+ * its id: its offset, or 0.  The walk is bounded: each pointer past the
+ * header, inside the 256 bytes, at most VFIO_CAP_TTL of them.
+ */
+static size_t
+cap_find(const struct vfio_fn *f, uint8_t id)
+{
+	size_t	at;
+	int	hops;
+
+	if (!(cfg16(f, PCI_STATUS) & PCI_STATUS_CAP_LIST))
+		return (0);
+	at = f->cfg[PCI_CAPABILITY_LIST] & ~3U;
+	for (hops = 0; hops < VFIO_CAP_TTL && at >= PCI_STD_HEADER_SIZEOF &&
+	    at + 2 <= PCI_CFG_SPACE_SIZE; hops++) {
+		if (f->cfg[at] == id)
+			return (at);
+		at = f->cfg[at + PCI_CAP_LIST_NEXT] & ~3U;
+	}
+	return (0);
+}
+
+/*
+ * The PCI Express capability the guest sees (doc/design-vm-vfio.md,
+ * "The function on the bus"): the device's, as a root-complex
+ * integrated endpoint with no link, no slot and no port registers;
+ * Device Capabilities without FLR, so the guest cannot reset the
+ * function through config space; Device Control and Device Control 2
+ * the guest's to write in the bus's copy, the FLR bit never; the status
+ * registers 0.  Its length, or 0 when the device has none.
+ */
+static size_t
+pcie_cap(struct vfio_fn *f)
+{
+	size_t		at, len;
+	uint16_t	flags;
+	uint32_t	devcap;
+
+	if ((at = cap_find(f, PCI_CAP_ID_EXP)) == 0)
+		return (0);
+	flags = cfg16(f, at + PCI_EXP_FLAGS);
+	len = (flags & PCI_EXP_FLAGS_VERS) >= 2 ?
+	    PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V2 :
+	    PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V1;
+	if (at + len > PCI_CFG_SPACE_SIZE)
+		return (0);
+	memset(f->pcie, 0, sizeof(f->pcie));
+	memset(f->pcie_wm, 0, sizeof(f->pcie_wm));
+	memcpy(f->pcie, f->cfg + at, PCI_EXP_LNKCAP);
+	put16(f->pcie, PCI_EXP_FLAGS, (uint16_t)((flags & PCI_EXP_FLAGS_VERS) |
+	    PCI_EXP_TYPE_RC_END << 4));
+	devcap = cfg32(f, at + PCI_EXP_DEVCAP) & ~(uint32_t)PCI_EXP_DEVCAP_FLR;
+	put32(f->pcie, PCI_EXP_DEVCAP, devcap);
+	put16(f->pcie, PCI_EXP_DEVSTA, 0);
+	put16(f->pcie_wm, PCI_EXP_DEVCTL,
+	    (uint16_t)~PCI_EXP_DEVCTL_BCR_FLR);
+	if (len == PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V2) {
+		put32(f->pcie, PCI_EXP_DEVCAP2, cfg32(f, at + PCI_EXP_DEVCAP2));
+		put16(f->pcie, PCI_EXP_DEVCTL2, cfg16(f, at + PCI_EXP_DEVCTL2));
+		put16(f->pcie_wm, PCI_EXP_DEVCTL2, 0xffff);
+	}
+	return (len);
+}
+
+/*
+ * A BAR's pages that exit even when the BAR is mapped: the MSI-X table's
+ * and the PBA's, whole pages, read from the device's MSI-X capability
+ * structure.  0, or -1 for a
+ * table or PBA that does not lie in its BAR.
+ */
 static int
-signal_set(struct vfio_fn *f, uint32_t index, int *efd)
+msix_traps(const struct vfio_fn *f, struct pci_func *pf)
+{
+	struct pci_range	*t;
+	uint64_t		 off, len, end;
+	uint32_t		 reg;
+	size_t			 at;
+	int			 n, k, bir;
+
+	if ((at = cap_find(f, PCI_CAP_ID_MSIX)) == 0 ||
+	    at + PCI_CAP_MSIX_SIZEOF > PCI_CFG_SPACE_SIZE)
+		return (0);
+	n = (cfg16(f, at + PCI_MSIX_FLAGS) & PCI_MSIX_FLAGS_QSIZE) + 1;
+	for (k = 0; k < PCI_TRAP_MAX; k++) {
+		reg = cfg32(f, at + (k == 0 ? PCI_MSIX_TABLE : PCI_MSIX_PBA));
+		bir = (int)(reg & PCI_MSIX_TABLE_BIR);
+		off = reg & PCI_MSIX_TABLE_OFFSET;
+		len = k == 0 ? (uint64_t)n * PCI_MSIX_ENTRY_SIZE :
+		    (uint64_t)(n + 63) / 64 * 8;
+		end = (off + len + PCI_BAR_MIN - 1) & ~(PCI_BAR_MIN - 1);
+		off &= ~(PCI_BAR_MIN - 1);
+		if (bir >= PCI_BAR_MAX || end > pf->bar[bir].size) {
+			warnx("vfio: %s: MSI-X %s outside BAR %d", f->addr,
+			    k == 0 ? "table" : "PBA", bir);
+			return (-1);
+		}
+		if (pf->bar[bir].host == NULL)
+			continue;
+		t = &pf->bar[bir].trap[k];
+		t->off = off;
+		t->len = end - off;
+	}
+	return (0);
+}
+
+/*
+ * A memory BAR VFIO lets the VMM map, mapped whole, shared, read-write,
+ * from the device's descriptor, at a host address aligned to its size
+ * up to 1 GiB: an address range reserved PROT_NONE, the BAR mapped over
+ * it, the slack on each side unmapped, so no read-write memory is left
+ * beside it.  The host and the guest address then agree at 2 MiB and
+ * 1 GiB, and VFIO inserts large pages (vfio_pci_core.c,
+ * vfio_pci_mmap_huge_fault) where the kernel has them.  Whole means
+ * NVIDIA's config mirror in BAR0 too: the guest's, unfiltered (decision
+ * 12).
+ */
+static int
+bar_map(struct vfio_fn *f, int i, uint64_t size)
+{
+	uint8_t		*resv, *p;
+	uintptr_t	 a;
+	uint64_t	 align;
+
+	align = size < (1ULL << 30) ? size : 1ULL << 30;
+	resv = mmap(NULL, size + align, PROT_NONE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (resv == MAP_FAILED) {
+		warn("vfio: %s: BAR %d: reserving %llu bytes", f->addr, i,
+		    (unsigned long long)(size + align));
+		return (VMM_EXIT_GPU);
+	}
+	a = ((uintptr_t)resv + align - 1) & ~(uintptr_t)(align - 1);
+	p = mmap((void *)a, size, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_FIXED, f->fd, (off_t)f->region[i].offset);
+	if (p == MAP_FAILED) {
+		warn("vfio: %s: BAR %d: mmap", f->addr, i);
+		(void)munmap(resv, size + align);
+		return (VMM_EXIT_GPU);
+	}
+	if ((uint8_t *)a > resv)
+		(void)munmap(resv, (size_t)((uint8_t *)a - resv));
+	if (resv + size + align > p + size)
+		(void)munmap(p + size, (size_t)(resv + size + align -
+		    (p + size)));
+	f->map[i] = p;
+	f->map_len[i] = size;
+	return (0);
+}
+
+/*
+ * A function's BARs, as the guest gets them: each memory BAR at the
+ * device's size, a page at least, its type the device's; a BAR VFIO
+ * lets the VMM map is mapped, the rest exit to bar_io.  A port BAR is
+ * hidden: it reads 0 and sizes to 0.  The ROM BAR is never one.
+ */
+static int
+bars(struct vfio_fn *f, struct pci_func *pf)
+{
+	const struct vfio_region_info	*r;
+	uint64_t			 size;
+	uint32_t			 reg;
+	int				 i, rv, is64;
+
+	for (i = 0; i < PCI_BAR_MAX; i++) {
+		reg = cfg32(f, PCI_BASE_ADDRESS_0 + 4 * (size_t)i);
+		r = &f->region[i];
+		if ((reg & PCI_BASE_ADDRESS_SPACE_IO) || r->size == 0)
+			continue;
+		is64 = (reg & PCI_BASE_ADDRESS_MEM_TYPE_MASK) ==
+		    PCI_BASE_ADDRESS_MEM_TYPE_64;
+		size = r->size < PCI_BAR_MIN ? PCI_BAR_MIN : r->size;
+		if ((size & (size - 1)) != 0 ||
+		    (is64 && i + 1 == PCI_BAR_MAX)) {
+			warnx("vfio: %s: BAR %d of %llu bytes", f->addr, i,
+			    (unsigned long long)r->size);
+			return (VMM_EXIT_GPU);
+		}
+		pf->bar[i].size = size;
+		pf->bar[i].is64 = is64;
+		pf->bar[i].prefetch =
+		    (reg & PCI_BASE_ADDRESS_MEM_PREFETCH) != 0;
+		if ((r->flags & VFIO_REGION_INFO_FLAG_MMAP) &&
+		    (rv = bar_map(f, i, size)) != 0)
+			return (rv);
+		pf->bar[i].host = f->map[i];
+		if (is64)
+			i++;
+	}
+	return (msix_traps(f, pf) == 0 ? 0 : VMM_EXIT_GPU);
+}
+
+/*
+ * A BAR access that exits, a trapped page's or an unmapped BAR's: the
+ * device's region, read or written at the offset with preadv or pwritev.
+ * Past the device's own size (a BAR under a page, given a page), or when
+ * the region refuses, a read is all ones and a write is dropped; the
+ * first refusal said.
+ */
+static void
+bar_io(struct vm *vm, void *arg, int bar, uint64_t off, uint32_t len,
+    uint8_t *data, int is_write)
+{
+	struct vfio_fn		*f = arg;
+	const struct vfio_region_info *r = &f->region[bar];
+	struct iovec		 iov;
+	ssize_t			 n = -1;
+	int			 in;
+
+	(void)vm;
+	iov.iov_base = data;
+	iov.iov_len = len;
+	if ((in = off < r->size && len <= r->size - off))
+		n = is_write ? pwritev(f->fd, &iov, 1, (off_t)(r->offset +
+		    off)) : preadv(f->fd, &iov, 1, (off_t)(r->offset + off));
+	if (n == (ssize_t)len)
+		return;
+	if (!is_write)
+		memset(data, 0xff, len);
+	/* Any vcpu's, outside the bus lock: the latch is atomic. */
+	if (!__atomic_exchange_n(&f->said, 1, __ATOMIC_RELAXED))
+		warnx("vfio: %s: BAR %d at 0x%llx, %u bytes: %s", f->addr, bar,
+		    (unsigned long long)off, len, !in ?
+		    "past the device's BAR" : n < 0 ? strerror(errno) :
+		    "short");
+}
+
+/*
+ * The command register's three bits, for the device, through its config
+ * region; the rest of the register is the device's as read after the
+ * reset.  A write VFIO refuses leaves the bus's copy and the device
+ * apart: the VMM's failure.
+ */
+static void
+cmd_set(struct vm *vm, void *arg, uint16_t cmd)
+{
+	struct vfio_fn	*f = arg;
+	struct iovec	 iov;
+	uint8_t		 b[2];
+
+	put16(b, 0, (uint16_t)(f->cmd | (cmd & VFIO_CMD_FWD)));
+	iov.iov_base = b;
+	iov.iov_len = sizeof(b);
+	if (pwritev(f->fd, &iov, 1, (off_t)(f->region[
+	    VFIO_PCI_CONFIG_REGION_INDEX].offset + PCI_COMMAND)) !=
+	    (ssize_t)sizeof(b)) {
+		warn("vfio: %s: the command register", f->addr);
+		vm_halt(vm, VMM_HALT_FAILURE);
+	}
+}
+
+/*
+ * Each function on bus 0, slot VFIO_SLOT, at its host function number,
+ * in function order, as the bus asks: its ids, its BARs, its PCI Express
+ * capability alone of the device's,
+ * an INTx line when it has a pin and VFIO offers the index, and
+ * the multifunction bit when the card has more than one.  The guest sees
+ * a slot's functions only with its function 0 there.
+ */
+static int
+bus_add(struct vm *vm)
+{
+	struct pci_func	 pf;
+	struct pci_cap	 cap;
+	struct vfio_fn	*f;
+	int		 i, n, rv;
+
+	for (i = 0; i < vf.nfn; i++)
+		if ((vf.fn[i].devfn & 7) == 0)
+			break;
+	if (i == vf.nfn) {
+		warnx("vfio: no function 0 in -A: the guest would see none");
+		return (VMM_EXIT_GPU);
+	}
+	for (n = 0; n < VFIO_FN_MAX; n++) {
+		for (i = 0, f = NULL; i < vf.nfn; i++)
+			if ((vf.fn[i].devfn & 7) == n)
+				f = &vf.fn[i];
+		if (f == NULL)
+			continue;
+		memset(&pf, 0, sizeof(pf));
+		pf.dev = VFIO_SLOT;
+		pf.fn = (uint8_t)n;
+		pf.vendor = cfg16(f, PCI_VENDOR_ID);
+		pf.device = cfg16(f, PCI_DEVICE_ID);
+		pf.subvendor = cfg16(f, PCI_SUBSYSTEM_VENDOR_ID);
+		pf.subdevice = cfg16(f, PCI_SUBSYSTEM_ID);
+		pf.revision = f->cfg[PCI_REVISION_ID];
+		pf.class = cfg32(f, PCI_CLASS_REVISION) >> 8;
+		pf.multi = vf.nfn > 1;
+		pf.io = bar_io;
+		pf.arg = f;
+		pf.cmd = cmd_set;
+		pf.intx = f->cfg[PCI_INTERRUPT_PIN] != 0 &&
+		    f->irq[VFIO_PCI_INTX_IRQ_INDEX].count == 1;
+		if ((cap.len = (uint8_t)pcie_cap(f)) != 0) {
+			cap.data = f->pcie;
+			cap.wmask = f->pcie_wm;
+			pf.cap = &cap;
+			pf.ncap = 1;
+		}
+		f->cmd = cfg16(f, PCI_COMMAND) &
+		    ~(PCI_COMMAND_IO | VFIO_CMD_FWD);
+		if ((rv = bars(f, &pf)) != 0)
+			return (rv);
+		if ((f->pci = pci_add(vm, &pf)) == NULL) {
+			warnx("vfio: %s: not on the bus", f->addr);
+			return (VMM_EXIT_GPU);
+		}
+		warnx("vfio: %s is 00:%02x.%d, INTx %s", f->addr, VFIO_SLOT, n,
+		    pci_intx(f->pci) < 0 ? "none" : "on its own GSI");
+	}
+	return (0);
+}
+
+/* One eventfd on a function's interrupt index, for VFIO's action. */
+static int
+irq_set(struct vfio_fn *f, uint32_t index, uint32_t action, int efd)
 {
 	union {
 		struct vfio_irq_set	s;
@@ -659,21 +1040,67 @@ signal_set(struct vfio_fn *f, uint32_t index, int *efd)
 					    sizeof(int32_t)];
 	}			 u;
 	struct vfio_irq_set	*s = &u.s;
-	int32_t			 fd;
+	int32_t			 fd = efd;
 
+	memset(&u, 0, sizeof(u));
+	s->argsz = sizeof(u);
+	s->flags = VFIO_IRQ_SET_DATA_EVENTFD | action;
+	s->index = index;
+	s->start = 0;
+	s->count = 1;
+	memcpy(s->data, &fd, sizeof(fd));
+	return (ioctl(f->fd, VFIO_DEVICE_SET_IRQS, s));
+}
+
+/*
+ * A function's INTx line, wired in the host kernel: KVM raises its GSI
+ * when VFIO writes the trigger eventfd, and writes the resample eventfd
+ * when the guest ends the interrupt, which VFIO takes as its unmask.
+ * VFIO masks the line at each interrupt, so a level the guest has not
+ * ended never storms the host.  The resample needs the full in-kernel
+ * irqchip (arch_vm_init).  A line VFIO refuses is never declared unwired:
+ * the VMM ends.
+ */
+static int
+intx(struct vm *vm, struct vfio_fn *f)
+{
+	struct kvm_irqfd	irqfd;
+	int			gsi;
+
+	if (f->pci == NULL || (gsi = pci_intx(f->pci)) < 0)
+		return (0);
+	if ((f->intx_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
+	    (f->intx_rfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
+		warn("vfio: %s: eventfd", f->addr);
+		return (VMM_EXIT_GPU);
+	}
+	memset(&irqfd, 0, sizeof(irqfd));
+	irqfd.fd = (uint32_t)f->intx_efd;
+	irqfd.gsi = (uint32_t)gsi;
+	irqfd.flags = KVM_IRQFD_FLAG_RESAMPLE;
+	irqfd.resamplefd = (uint32_t)f->intx_rfd;
+	if (ioctl(vm->vm_fd, KVM_IRQFD, &irqfd) != 0) {
+		warn("vfio: %s: KVM_IRQFD on GSI %d", f->addr, gsi);
+		return (VMM_EXIT_GPU);
+	}
+	if (irq_set(f, VFIO_PCI_INTX_IRQ_INDEX, VFIO_IRQ_SET_ACTION_TRIGGER,
+	    f->intx_efd) != 0 || irq_set(f, VFIO_PCI_INTX_IRQ_INDEX,
+	    VFIO_IRQ_SET_ACTION_UNMASK, f->intx_rfd) != 0) {
+		warn("vfio: %s: VFIO refuses INTx", f->addr);
+		return (VMM_EXIT_GPU);
+	}
+	return (0);
+}
+
+/* One eventfd on a function's interrupt index, VFIO's to write. */
+static int
+signal_set(struct vfio_fn *f, uint32_t index, int *efd)
+{
 	if ((*efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
 		warn("vfio: %s: eventfd", f->addr);
 		return (VMM_EXIT_GPU);
 	}
-	memset(&u, 0, sizeof(u));
-	s->argsz = sizeof(u);
-	s->flags = VFIO_IRQ_SET_DATA_EVENTFD | VFIO_IRQ_SET_ACTION_TRIGGER;
-	s->index = index;
-	s->start = 0;
-	s->count = 1;
-	fd = *efd;
-	memcpy(s->data, &fd, sizeof(fd));
-	if (ioctl(f->fd, VFIO_DEVICE_SET_IRQS, s) != 0) {
+	if (irq_set(f, index, VFIO_IRQ_SET_ACTION_TRIGGER, *efd) != 0) {
 		warn("vfio: %s: VFIO_DEVICE_SET_IRQS %s", f->addr,
 		    index == VFIO_PCI_ERR_IRQ_INDEX ? "error" : "request");
 		return (VMM_EXIT_GPU);
@@ -783,8 +1210,14 @@ vfio_start(struct vm *vm, int container, int group)
 	vf.vm = vm;
 	vf.kvm_dev = vf.stop_efd = -1;
 	vf.running = 0;
-	for (i = 0; i < VFIO_FN_MAX; i++)
+	vm->vfio = 1;
+	for (i = 0; i < VFIO_FN_MAX; i++) {
 		vf.fn[i].fd = vf.fn[i].err_efd = vf.fn[i].req_efd = -1;
+		vf.fn[i].intx_efd = vf.fn[i].intx_rfd = -1;
+		vf.fn[i].pci = NULL;
+		vf.fn[i].said = 0;
+		memset(vf.fn[i].map, 0, sizeof(vf.fn[i].map));
+	}
 	if ((rv = attach(container, group)) != 0 ||
 	    (rv = iova_ok(vm, container)) != 0 ||
 	    (rv = limit_ok(vm)) != 0 ||
@@ -799,7 +1232,12 @@ vfio_start(struct vm *vm, int container, int group)
 		if ((rv = cfg_read(&vf.fn[i])) != 0 ||
 		    (rv = ats_off(&vf.fn[i])) != 0)
 			goto out;
-	if ((rv = dma_map(vm, container)) != 0 || (rv = signals()) != 0)
+	if ((rv = dma_map(vm, container)) != 0 || (rv = bus_add(vm)) != 0)
+		goto out;
+	for (i = 0; i < vf.nfn; i++)
+		if ((rv = intx(vm, &vf.fn[i])) != 0)
+			goto out;
+	if ((rv = signals()) != 0)
 		goto out;
 	warnx("vfio: the group and the container closed; %d device "
 	    "descriptor%s kept", vf.nfn, vf.nfn == 1 ? "" : "s");
@@ -819,7 +1257,7 @@ void
 vfio_stop(void)
 {
 	uint64_t	one = 1;
-	int		i;
+	int		i, b;
 
 	if (vf.vm == NULL)
 		return;		/* never started: nothing is open */
@@ -831,6 +1269,14 @@ vfio_stop(void)
 	for (i = 0; i < VFIO_FN_MAX; i++) {
 		close_fd(&vf.fn[i].err_efd);
 		close_fd(&vf.fn[i].req_efd);
+		close_fd(&vf.fn[i].intx_efd);
+		close_fd(&vf.fn[i].intx_rfd);
+		for (b = 0; b < PCI_BAR_MAX; b++)
+			if (vf.fn[i].map[b] != NULL) {
+				(void)munmap(vf.fn[i].map[b],
+				    vf.fn[i].map_len[b]);
+				vf.fn[i].map[b] = NULL;
+			}
 		close_fd(&vf.fn[i].fd);
 	}
 	close_fd(&vf.stop_efd);

@@ -352,6 +352,7 @@ vpci_add(struct vm *vm, struct vpci *t)
 	    VPCI_NOTIFY_MULT);
 	ntf.notify_off_multiplier = VPCI_NOTIFY_MULT;
 	vcap(&isr, sizeof(isr), VIRTIO_PCI_CAP_ISR_CFG, VPCI_ISR, 1);
+	memset(cap, 0, sizeof(cap));
 	cap[0].data = &common;
 	cap[0].len = sizeof(common);
 	cap[1].data = &ntf;

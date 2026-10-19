@@ -15,19 +15,25 @@
  */
 
 /*
- * test_vfio — a whole GPU's setup (vmm/vfio.c, doc/design-vm-vfio.md)
- * on a fake VFIO and a fake KVM that record each call, with real
- * eventfds and each function's config space in a memfd its descriptor
- * reads.  The setup's order: the group, the container, the IOMMU, its
- * ranges, the limit, KVM's VFIO device and its file, the functions,
- * the reset, the config read, ATS, the map, the error and request
- * eventfds, the close; no map before the reset or the ATS check.  Each
- * refusal with its code and line: a group not viable, an IOVA range
- * that misses RAM, a limit one page short, a function that is not PCI
- * (VMM_EXIT_GPU); EPERM at VFIO_SET_IOMMU (VMM_EXIT_GPU_IR); ATS Enable
- * set (VMM_EXIT_GPU_ATS).  The map: one, IOVA 0 to RAM's end, read and
- * write, at the VMM's RAM.  The reset: every function reset by VFIO at
- * open gives a VFIO_DEVICE_RESET each in -A's order; one function
+ * test_vfio — a whole GPU's setup and its function on the bus (vmm/vfio.c,
+ * vmm/pci.c; doc/design-vm-vfio.md) on a fake VFIO and a
+ * fake KVM that record each call, with real eventfds and each function's
+ * regions in a memfd its descriptor reads, maps and writes.  The fake
+ * device is the Ada's shape: its ids, a 16 MiB BAR 0 below 4 GiB, an 8
+ * GiB and a 32 MiB prefetchable 64-bit BAR, a port BAR, a pin, power
+ * management, MSI, PCI Express with FLR and a vendor capability, and
+ * ATS among its extended ones.
+ *
+ * The setup: its order, the group, the container, the IOMMU, its
+ * ranges, the limit, KVM's VFIO device and its file, the functions, the
+ * reset, the config read, ATS, the map, the bus, INTx, the error and
+ * request eventfds, the close; no map before the reset or the ATS
+ * check.  Each refusal with its code and line: a group not viable, an
+ * IOVA range that misses RAM, a limit one page short, a function that
+ * is not PCI (VMM_EXIT_GPU); EPERM at VFIO_SET_IOMMU (VMM_EXIT_GPU_IR);
+ * ATS Enable set (VMM_EXIT_GPU_ATS).  The map: one, IOVA 0 to RAM's end,
+ * read and write, at the VMM's RAM.  The reset: every function reset by
+ * VFIO at open gives a VFIO_DEVICE_RESET each in -A's order; one function
  * without, or a reset that fails, gives the hot reset with the group; a
  * device the probe lists outside -A refused with its name; no probe
  * answer, or one that lists more devices than fit, VMM_EXIT_GPU_RESET;
@@ -36,14 +42,40 @@
  * The container and the group closed whatever the outcome.  A write to
  * the error eventfd ends the run with VMM_EXIT_GPU_ERROR, to the request
  * eventfd with VMM_EXIT_GPU_TAKEN.  -A's list: 1 to 8 functions on one
- * slot, each 0000:bb:dd.f.  And the filter with -V: madvise
- * MADV_DONTNEED answered, MADV_REMOVE kills; without, MADV_REMOVE
- * answered.
+ * slot, each 0000:bb:dd.f.
+ *
+ * The function on the bus, read through the ECAM as the guest
+ * reads it: the device's ids and class, Status's Capabilities List
+ * alone, the ROM BAR 0, the port BAR reading 0 and sizing to 0, the
+ * PCI Express capability alone, as a root-complex integrated endpoint
+ * with no link and FLR clear, its Device Control the guest's but the FLR
+ * bit, the extended space 0.  Command writes: of every write the guest
+ * makes, only Memory Space Enable, Bus Master Enable and INTx Disable
+ * reach the device's config region, over the rest of its register as
+ * read after the reset; each BAR's memslots come after a Memory Space
+ * Enable set reaches the device and go before a clear does, and move
+ * with the BAR.  The BARs: the Ada's three placed (8 GiB at 64 GiB, 32
+ * MiB at 72 GiB, 16 MiB below 4 GiB); a 64-bit BAR not prefetchable
+ * below 4 GiB; one too large refused, its window named; each host
+ * mapping aligned to its size up to 1 GiB, its reservation's slack
+ * unmapped; an MSI-X table and PBA in the middle of a BAR: three
+ * memslots around them, their pages served by the region; a BAR of
+ * 256 bytes read across its end: all ones, said as past it.  INTx: four
+ * functions INTA to INTD and GSIs 16 to 19, the _PRT naming the pin
+ * the guest reads, an irqfd with a resample eventfd, VFIO's trigger the
+ * irqfd's eventfd and its unmask the resample; Interrupt Pin and Line
+ * never written to the device; a function with no INTx index no pin
+ * and no _PRT entry; VFIO refusing INTx, -A without function 0, a fifth
+ * INTx function on the slot and a ninth INTx line in the VM:
+ * VMM_EXIT_GPU, the last two before any irqfd or SET_IRQS.  A
+ * KVM_RUN EFAULT with a GPU passed through: exit 3, KVM_RUN once.  And
+ * the filter with -V: madvise MADV_DONTNEED and KVM_SET_USER_MEMORY_REGION
+ * answered, MADV_REMOVE kills; without, MADV_REMOVE answered.
  */
 
 #define _GNU_SOURCE	/* memfd_create, MADV_REMOVE */
 
-#include "vmm/vmm.h"
+#include "vmm/pci.h"
 
 #include <linux/pci_regs.h>
 #include <linux/vfio.h>
@@ -53,6 +85,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -70,7 +103,14 @@
 #define WATCHDOG_S	60
 #define RAM		(4ULL << 20)	/* the fake guest's RAM */
 #define CFG_OFF		0x10000ULL	/* the config region's, in a memfd */
+#define BAR_OFF(i)	((uint64_t)((i) + 1) << 40)	/* a BAR region's */
+#define MEMFD_SIZE	BAR_OFF(PCI_BAR_MAX + 1)
 #define ATS_AT		0x110		/* the fake's ATS capability */
+#define PCIE_AT		0x78		/* and its PCI Express one */
+#define MSIX_AT		0xc8		/* and MSI-X, when it has it */
+#define DEV_CMD		PCI_COMMAND_SERR	/* its command, reset */
+#define ECAM(fn, reg)	(PCI_ECAM_BASE | (uint64_t)(2 << 3 | (fn)) << 12 | \
+			    (reg))
 
 static int	tests_run, tests_passed;
 
@@ -103,7 +143,15 @@ arch_handle_exit(struct vcpu *v)
 
 /* --- the fake VFIO and KVM --- */
 
-#define DEV_MAX	VFIO_FN_MAX
+#define DEV_MAX		VFIO_FN_MAX
+#define SLOT_MAX	(PCI_SLOT_BASE + PCI_SLOT_FNS * PCI_SLOT_FN)
+
+/* A BAR of the fake's: its size, its type bits, VFIO lets it be mapped. */
+struct fbar {
+	uint64_t	size;
+	uint32_t	type;
+	int		mmap;
+};
 
 struct fdev {
 	const char	*addr;
@@ -113,8 +161,17 @@ struct fdev {
 	int		 ats_before;	/* ATS Enable before the reset */
 	int		 ats_after;	/* and after */
 	int		 pcie;		/* has the error index */
+	int		 intx0;		/* no INTx index: count 0 */
 	int		 fd;		/* its descriptor, once opened */
-	int		 efd[VFIO_PCI_NUM_IRQS];	/* SET_IRQS' eventfds */
+	int		 efd[VFIO_PCI_NUM_IRQS];	/* SET_IRQS' triggers */
+	int		 unmask;	/* INTx's unmask eventfd */
+};
+
+/* A memslot as the fake KVM has it. */
+struct fslot {
+	uint64_t	gpa;
+	uint64_t	size;
+	uint64_t	host;
 };
 
 static struct {
@@ -124,15 +181,26 @@ static struct {
 	int				 noprobe;	/* hot reset info */
 	int				 hot_many;	/* lists 40: ENOSPC */
 	int				 hot_extra;	/* lists 01:00.7 */
+	int				 nointx;	/* INTx refused */
+	int				 msix;		/* has MSI-X */
+	struct fbar			 bar[PCI_BAR_MAX];
 	int				 container, group;
 	struct fdev			 dev[DEV_MAX];
 	int				 ndev;
-	char				 log[2048];
+	char				 log[4096];
 	int				 nmap;
 	struct vfio_iommu_type1_dma_map	 map;
 	int				 hot_group, hot_count;
 	int				 kvm_dev;
+	struct fslot			 slot[SLOT_MAX];
+	int				 nirqfd;
+	struct kvm_irqfd		 irqfd[DEV_MAX];
+	int				 nrun;		/* KVM_RUNs */
+	int				 run_errno;
+	int				 nbario;	/* BAR region I/O */
 } fk;
+
+static int	vmfd = -1, vcpufd = -1;	/* the fake KVM's VM and vcpu */
 
 static void
 logs(const char *fmt, ...)
@@ -158,19 +226,75 @@ dev_of(int fd)
 	return (NULL);
 }
 
-/* A function's config space, written into its memfd: ATS on or off. */
+static void
+put16(uint8_t *p, size_t off, uint16_t v)
+{
+	memcpy(p + off, &v, sizeof(v));
+}
+
+static void
+put32(uint8_t *p, size_t off, uint32_t v)
+{
+	memcpy(p + off, &v, sizeof(v));
+}
+
+/*
+ * A function's config space, written into its memfd: the Ada's ids and
+ * BAR types, a pin, power management at 0x60, MSI at 0x68, PCI Express
+ * at PCIE_AT (v2, an endpoint with a link, FLR), a vendor capability at
+ * 0xb4, MSI-X at MSIX_AT when the fake has it (4 vectors, the table at
+ * 0x2000 and the PBA at 0x8000 of BAR 0); then a vendor extended
+ * capability and ATS, on or off.
+ */
 static void
 cfg_write(struct fdev *d, int ats)
 {
 	uint8_t		cfg[4096];
 	uint32_t	hdr;
 	uint16_t	ctl;
+	int		i;
 
 	memset(cfg, 0, sizeof(cfg));
-	cfg[0] = 0xde;
-	cfg[1] = 0x10;
-	cfg[2] = 0x28;
-	cfg[3] = 0x28;
+	put16(cfg, PCI_VENDOR_ID, 0x10de);
+	put16(cfg, PCI_DEVICE_ID, 0x28b8);
+	put16(cfg, PCI_COMMAND, DEV_CMD);
+	put16(cfg, PCI_STATUS, PCI_STATUS_CAP_LIST |
+	    PCI_STATUS_REC_MASTER_ABORT);
+	put32(cfg, PCI_CLASS_REVISION, 0x030200a1);
+	cfg[PCI_HEADER_TYPE] = fk.ndev > 1 ? PCI_HEADER_TYPE_MFD : 0;
+	for (i = 0; i < PCI_BAR_MAX; i++)
+		put32(cfg, PCI_BASE_ADDRESS_0 + 4 * i, fk.bar[i].type);
+	put16(cfg, PCI_SUBSYSTEM_VENDOR_ID, 0x17aa);
+	put16(cfg, PCI_SUBSYSTEM_ID, 0x22e9);
+	put32(cfg, PCI_ROM_ADDRESS, 0xfff00001);
+	cfg[PCI_CAPABILITY_LIST] = 0x60;
+	cfg[PCI_INTERRUPT_LINE] = 0xff;
+	cfg[PCI_INTERRUPT_PIN] = 1;
+	cfg[0x60] = PCI_CAP_ID_PM;
+	cfg[0x61] = 0x68;
+	put16(cfg, 0x62, 0x0003);
+	cfg[0x68] = PCI_CAP_ID_MSI;
+	cfg[0x69] = PCIE_AT;
+	put16(cfg, 0x6a, PCI_MSI_FLAGS_64BIT);
+	cfg[PCIE_AT] = PCI_CAP_ID_EXP;
+	cfg[PCIE_AT + 1] = 0xb4;
+	put16(cfg, PCIE_AT + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4 |
+	    PCI_EXP_FLAGS_SLOT);
+	put32(cfg, PCIE_AT + PCI_EXP_DEVCAP, 0x00008fe1 | PCI_EXP_DEVCAP_FLR);
+	put16(cfg, PCIE_AT + PCI_EXP_DEVCTL, 0x2810);
+	put16(cfg, PCIE_AT + PCI_EXP_DEVSTA, 0x0004);
+	put32(cfg, PCIE_AT + PCI_EXP_LNKCAP, 0x00411c43);
+	put16(cfg, PCIE_AT + PCI_EXP_LNKSTA, 0x1043);
+	put32(cfg, PCIE_AT + PCI_EXP_DEVCAP2, 0x00000802);
+	cfg[0xb4] = PCI_CAP_ID_VNDR;
+	cfg[0xb5] = fk.msix ? MSIX_AT : 0;
+	cfg[0xb6] = 0x14;
+	if (fk.msix) {
+		cfg[MSIX_AT] = PCI_CAP_ID_MSIX;
+		put16(cfg, MSIX_AT + PCI_MSIX_FLAGS, 3);
+		put32(cfg, MSIX_AT + PCI_MSIX_TABLE, 0x2000);
+		put32(cfg, MSIX_AT + PCI_MSIX_PBA, 0x8000);
+	}
 	/* A vendor capability first, then ATS, the list's end. */
 	hdr = PCI_EXT_CAP_ID_VNDR | 1 << 16 | (uint32_t)ATS_AT << 20;
 	memcpy(cfg + 0x100, &hdr, 4);
@@ -180,6 +304,25 @@ cfg_write(struct fdev *d, int ats)
 	memcpy(cfg + ATS_AT + PCI_ATS_CTRL, &ctl, 2);
 	if (pwrite(d->fd, cfg, sizeof(cfg), (off_t)CFG_OFF) != sizeof(cfg))
 		err(1, "pwrite");
+}
+
+/* The Ada's BARs: 16 MiB, 8 GiB and 32 MiB of memory, a port BAR. */
+static void
+ada_bars(void)
+{
+	memset(fk.bar, 0, sizeof(fk.bar));
+	fk.bar[0].size = 16ULL << 20;
+	fk.bar[0].mmap = 1;
+	fk.bar[1].size = 8ULL << 30;
+	fk.bar[1].type = PCI_BASE_ADDRESS_MEM_TYPE_64 |
+	    PCI_BASE_ADDRESS_MEM_PREFETCH;
+	fk.bar[1].mmap = 1;
+	fk.bar[3].size = 32ULL << 20;
+	fk.bar[3].type = PCI_BASE_ADDRESS_MEM_TYPE_64 |
+	    PCI_BASE_ADDRESS_MEM_PREFETCH;
+	fk.bar[3].mmap = 1;
+	fk.bar[5].size = 128;
+	fk.bar[5].type = PCI_BASE_ADDRESS_SPACE_IO;
 }
 
 static int
@@ -263,7 +406,8 @@ fake_device_fd(const char *addr)
 	logs("open:%s", addr);
 	if (d == NULL)
 		return (fail(ENODEV));
-	if ((d->fd = memfd_create("fakedev", MFD_CLOEXEC)) == -1)
+	if ((d->fd = memfd_create("fakedev", MFD_CLOEXEC)) == -1 ||
+	    ftruncate(d->fd, (off_t)MEMFD_SIZE) != 0)
 		err(1, "memfd_create");
 	cfg_write(d, d->ats_before);
 	return (d->fd);
@@ -276,9 +420,16 @@ fake_region(struct vfio_region_info *r)
 	if (r->index >= VFIO_PCI_VGA_REGION_INDEX)
 		return (fail(EINVAL));
 	r->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
-	r->size = r->index == VFIO_PCI_CONFIG_REGION_INDEX ? 4096 : 0;
-	r->offset = r->index == VFIO_PCI_CONFIG_REGION_INDEX ? CFG_OFF :
-	    (uint64_t)r->index << 40;
+	r->size = 0;
+	r->offset = BAR_OFF(r->index);
+	if (r->index == VFIO_PCI_CONFIG_REGION_INDEX) {
+		r->size = 4096;
+		r->offset = CFG_OFF;
+	} else if (r->index < PCI_BAR_MAX) {
+		r->size = fk.bar[r->index].size;
+		if (fk.bar[r->index].mmap)
+			r->flags |= VFIO_REGION_INFO_FLAG_MMAP;
+	}
 	return (0);
 }
 
@@ -287,10 +438,16 @@ fake_irq(struct fdev *d, struct vfio_irq_info *q)
 {
 	switch (q->index) {
 	case VFIO_PCI_ERR_IRQ_INDEX:
-		q->count = d->pcie ? 1 : 0;
+		/* PCIe alone: else EINVAL (vfio_pci_ioctl_get_irq_info). */
+		if (!d->pcie)
+			return (fail(EINVAL));
+		q->count = 1;
 		break;
 	case VFIO_PCI_MSIX_IRQ_INDEX:
 		q->count = 0;
+		break;
+	case VFIO_PCI_INTX_IRQ_INDEX:
+		q->count = d->intx0 ? 0 : 1;
 		break;
 	default:
 		q->count = 1;
@@ -302,16 +459,62 @@ fake_irq(struct fdev *d, struct vfio_irq_info *q)
 static int
 fake_set_irqs(struct fdev *d, struct vfio_irq_set *s)
 {
-	int32_t	fd;
+	uint32_t	action = s->flags & VFIO_IRQ_SET_ACTION_TYPE_MASK;
+	int32_t		fd;
 
-	logs("irqs:%s:%u", d->addr, s->index);
+	logs("%s:%s:%u", action == VFIO_IRQ_SET_ACTION_UNMASK ? "unmask" :
+	    "irqs", d->addr, s->index);
 	if (s->count != 1 || s->start != 0 || s->index >= VFIO_PCI_NUM_IRQS ||
-	    s->flags != (VFIO_IRQ_SET_DATA_EVENTFD |
-	    VFIO_IRQ_SET_ACTION_TRIGGER))
+	    (s->flags & VFIO_IRQ_SET_DATA_TYPE_MASK) !=
+	    VFIO_IRQ_SET_DATA_EVENTFD)
+		return (fail(EINVAL));
+	if (s->index == VFIO_PCI_INTX_IRQ_INDEX && fk.nointx)
 		return (fail(EINVAL));
 	memcpy(&fd, s->data, sizeof(fd));
-	d->efd[s->index] = fd;
+	if (action == VFIO_IRQ_SET_ACTION_TRIGGER)
+		d->efd[s->index] = fd;
+	else if (action == VFIO_IRQ_SET_ACTION_UNMASK &&
+	    s->index == VFIO_PCI_INTX_IRQ_INDEX)
+		d->unmask = fd;
+	else
+		return (fail(EINVAL));
 	return (0);
+}
+
+/* The VM's own requests: a memslot made or taken, an irqfd. */
+static int
+fake_vm(unsigned long req, void *arg)
+{
+	struct kvm_userspace_memory_region	*r;
+	struct kvm_irqfd			*q;
+
+	switch (req) {
+	case KVM_SET_USER_MEMORY_REGION:
+		r = arg;
+		if (r->slot < PCI_SLOT_BASE || r->slot >= SLOT_MAX)
+			return (fail(EINVAL));
+		if (r->memory_size == 0) {
+			logs("unslot:%u", r->slot);
+			if (fk.slot[r->slot].size == 0)
+				return (fail(EINVAL));
+		} else {
+			logs("slot:%u", r->slot);
+			if (fk.slot[r->slot].size != 0)
+				return (fail(EEXIST));
+		}
+		fk.slot[r->slot].gpa = r->guest_phys_addr;
+		fk.slot[r->slot].size = r->memory_size;
+		fk.slot[r->slot].host = r->userspace_addr;
+		return (0);
+	case KVM_IRQFD:
+		q = arg;
+		logs("irqfd:%u", q->gsi);
+		if (fk.nirqfd == DEV_MAX)
+			return (fail(ENOSPC));
+		fk.irqfd[fk.nirqfd++] = *q;
+		return (0);
+	}
+	return (fail(ENOTTY));
 }
 
 int
@@ -330,6 +533,14 @@ ioctl(int fd, unsigned long req, ...)
 	va_start(ap, req);
 	arg = va_arg(ap, void *);
 	va_end(ap);
+	if (fd == vmfd && vmfd >= 0 && req != KVM_CREATE_DEVICE)
+		return (fake_vm(req, arg));
+	if (fd == vcpufd && vcpufd >= 0) {
+		if (req != KVM_RUN)
+			return (fail(ENOTTY));
+		fk.nrun++;
+		return (fail(fk.run_errno));
+	}
 	d = dev_of(fd);
 	switch (req) {
 	case KVM_CREATE_DEVICE:
@@ -423,6 +634,40 @@ ioctl(int fd, unsigned long req, ...)
 	return (fail(ENOTTY));
 }
 
+/*
+ * The device's regions as vfio.c writes and reads them after setup: a
+ * config write logged with its register and value, a BAR access counted.
+ * One iovec, as vfio.c gives.
+ */
+ssize_t
+pwritev(int fd, const struct iovec *iov, int n, off_t off)
+{
+	struct fdev	*d = dev_of(fd);
+	uint16_t	 v = 0;
+
+	if (d != NULL && n == 1 && (uint64_t)off >= CFG_OFF &&
+	    (uint64_t)off < CFG_OFF + 4096) {
+		if (iov[0].iov_len == 2)
+			memcpy(&v, iov[0].iov_base, sizeof(v));
+		logs("cfgwr:%llx:%04x", (unsigned long long)(off - CFG_OFF),
+		    v);
+	} else if (d != NULL)
+		fk.nbario++;
+	if (n != 1)
+		return (fail(EINVAL));
+	return (pwrite(fd, iov[0].iov_base, iov[0].iov_len, off));
+}
+
+ssize_t
+preadv(int fd, const struct iovec *iov, int n, off_t off)
+{
+	if (dev_of(fd) != NULL)
+		fk.nbario++;
+	if (n != 1)
+		return (fail(EINVAL));
+	return (pread(fd, iov[0].iov_base, iov[0].iov_len, off));
+}
+
 /* --- what the VMM says, caught off stderr --- */
 
 static int	said_fd = -1, saved_fd = -1;
@@ -465,31 +710,47 @@ closed(int fd)
 	return (fcntl(fd, F_GETFD) == -1 && errno == EBADF);
 }
 
+/* The bus and the GPU gone, as main's exit takes them. */
+static void
+teardown(void)
+{
+	pci_stop();
+	vfio_stop();
+}
+
 /*
  * A fresh fake with n functions on 01:00, each reset by VFIO at open,
- * PCIe, ATS off, and the container and group as two descriptors.
+ * PCIe, ATS off, the Ada's BARs, and the container and group as two
+ * descriptors.
  */
 static void
 fresh(int n)
 {
 	static const char	*addrs[] = { "0000:01:00.0", "0000:01:00.1",
-				    "0000:01:00.2" };
+				    "0000:01:00.2", "0000:01:00.3",
+				    "0000:01:00.4", "0000:01:00.5",
+				    "0000:01:00.6", "0000:01:00.7" };
 	int			 i, j;
 
+	pci_stop();
 	memset(&fk, 0, sizeof(fk));
+	ada_bars();
 	fk.ndev = n;
 	for (i = 0; i < n; i++) {
 		fk.dev[i].addr = addrs[i];
 		fk.dev[i].pcie = 1;
 		fk.dev[i].fd = -1;
+		fk.dev[i].unmask = -1;
 		for (j = 0; j < VFIO_PCI_NUM_IRQS; j++)
 			fk.dev[i].efd[j] = -1;
 	}
 	fk.kvm_dev = -1;
+	fk.run_errno = EFAULT;
 	if ((fk.container = eventfd(0, EFD_CLOEXEC)) == -1 ||
 	    (fk.group = eventfd(0, EFD_CLOEXEC)) == -1)
 		err(1, "eventfd");
 	vmm_halt = 0;
+	vm.vfio = 0;
 }
 
 /* -A's list for the fake's functions, then the setup, its lines caught. */
@@ -524,6 +785,69 @@ limit(uint64_t bytes)
 		return (-1);
 	rl.rlim_cur = bytes;
 	return (setrlimit(RLIMIT_MEMLOCK, &rl));
+}
+
+/* A config read or write of the guest's at function fn of slot 2. */
+static uint32_t
+cfg_rd(int fn, uint32_t reg, uint32_t len)
+{
+	uint32_t	v = 0;
+
+	if (pci_mmio(&vm, ECAM(fn, reg), len, (uint8_t *)&v, 0) != 1)
+		return (0xdeadbeef);
+	return (v);
+}
+
+static void
+cfg_wr(int fn, uint32_t reg, uint32_t len, uint32_t v)
+{
+	(void)pci_mmio(&vm, ECAM(fn, reg), len, (uint8_t *)&v, 1);
+}
+
+/* A BAR's address as the guest's config space holds it, its type off. */
+static uint64_t
+bar_at(int fn, int i, int is64)
+{
+	uint64_t	a;
+
+	a = cfg_rd(fn, PCI_BASE_ADDRESS_0 + 4 * (uint32_t)i, 4) &
+	    PCI_BASE_ADDRESS_MEM_MASK;
+	if (is64)
+		a |= (uint64_t)cfg_rd(fn, PCI_BASE_ADDRESS_0 + 4 *
+		    (uint32_t)i + 4, 4) << 32;
+	return (a);
+}
+
+/* The device's config space as its memfd holds it now. */
+static void
+dev_cfg(int i, uint8_t *cfg)
+{
+	if (pread(fk.dev[i].fd, cfg, 4096, (off_t)CFG_OFF) != 4096)
+		err(1, "pread");
+}
+
+/* The memslots the fake KVM has: their count. */
+static int
+nslots(void)
+{
+	int	i, n = 0;
+
+	for (i = PCI_SLOT_BASE; i < SLOT_MAX; i++)
+		if (fk.slot[i].size != 0)
+			n++;
+	return (n);
+}
+
+/* A memslot at gpa of size, over host + off: its number, or -1. */
+static int
+slot_at(uint64_t gpa, uint64_t size)
+{
+	int	i;
+
+	for (i = PCI_SLOT_BASE; i < SLOT_MAX; i++)
+		if (fk.slot[i].size == size && fk.slot[i].gpa == gpa)
+			return (i);
+	return (-1);
 }
 
 static void
@@ -568,14 +892,18 @@ test_order(void)
 	(void)snprintf(want, sizeof(want), "status container iommu info info "
 	    "kvmdev fileadd open:0000:01:00.0 open:0000:01:00.1 "
 	    "reset:0000:01:00.0 reset:0000:01:00.1 map "
+	    "irqfd:16 irqs:0000:01:00.0:%u unmask:0000:01:00.0:%u "
+	    "irqfd:17 irqs:0000:01:00.1:%u unmask:0000:01:00.1:%u "
 	    "irqs:0000:01:00.0:%u irqs:0000:01:00.0:%u "
 	    "irqs:0000:01:00.1:%u irqs:0000:01:00.1:%u",
+	    VFIO_PCI_INTX_IRQ_INDEX, VFIO_PCI_INTX_IRQ_INDEX,
+	    VFIO_PCI_INTX_IRQ_INDEX, VFIO_PCI_INTX_IRQ_INDEX,
 	    VFIO_PCI_REQ_IRQ_INDEX, VFIO_PCI_ERR_IRQ_INDEX,
 	    VFIO_PCI_REQ_IRQ_INDEX, VFIO_PCI_ERR_IRQ_INDEX);
 	CHECK(rv == 0, "two functions set up");
 	CHECK(strcmp(fk.log, want) == 0, "group, container, IOMMU, its "
 	    "ranges, KVM's device and its file, the functions, the reset "
-	    "in -A's order, the map, the error and request eventfds");
+	    "in -A's order, the map, INTx, the error and request eventfds");
 	if (strcmp(fk.log, want) != 0)
 		printf("    got:  %s\n    want: %s\n", fk.log, want);
 	CHECK(fk.nmap == 1 && fk.map.iova == 0 && fk.map.size == RAM &&
@@ -596,7 +924,8 @@ test_order(void)
 	CHECK(!closed(fk.dev[0].fd) && !closed(fk.dev[1].fd) &&
 	    !closed(fk.kvm_dev),
 	    "the device descriptors and KVM's device kept");
-	vfio_stop();
+	CHECK(vm.vfio, "the VM knows a GPU is passed through");
+	teardown();
 	CHECK(closed(fk.dev[0].fd) && closed(fk.dev[1].fd) &&
 	    closed(fk.kvm_dev), "vfio_stop closes them");
 }
@@ -616,6 +945,29 @@ refused(const char *name, int code, const char *line)
 	(void)snprintf(what, sizeof(what), "%s: no map, the container and "
 	    "the group closed", name);
 	CHECK(fk.nmap == 0 && closed(fk.container) && closed(fk.group), what);
+	pci_stop();
+}
+
+/*
+ * name: a refusal after the map, at the bus or INTx: rv and the line, the
+ * container and the group closed, the device descriptors too.
+ */
+static void
+late(const char *name, int code, const char *line)
+{
+	char	what[256];
+	int	rv;
+
+	rv = setup();
+	(void)snprintf(what, sizeof(what), "%s: exit %d, said", name, code);
+	CHECK(rv == code && strstr(said, line) != NULL, what);
+	if (rv != code || strstr(said, line) == NULL)
+		printf("    exit %d, said: %s", rv, said);
+	(void)snprintf(what, sizeof(what), "%s: the container, the group "
+	    "and the device closed", name);
+	CHECK(closed(fk.container) && closed(fk.group) &&
+	    closed(fk.dev[0].fd), what);
+	pci_stop();
 }
 
 static void
@@ -655,7 +1007,7 @@ test_refusals(void)
 	fk.dev[0].ats_before = 1;
 	CHECK(setup() == 0, "the config read after the reset: ATS on before "
 	    "it and off after passes");
-	vfio_stop();
+	teardown();
 }
 
 static void
@@ -674,13 +1026,13 @@ test_reset(void)
 	    != NULL && strstr(said, "FLR") == NULL &&
 	    strstr(said, "bus reset") == NULL,
 	    "the hot reset's line: the call, its devices, never a method");
-	vfio_stop();
+	teardown();
 	fresh(2);
 	fk.dev[0].reset_fails = 1;
 	CHECK(setup() == 0 && strstr(fk.log, "reset:0000:01:00.0 hotinfo "
 	    "hotreset map") != NULL, "a VFIO_DEVICE_RESET that fails: the "
 	    "hot reset");
-	vfio_stop();
+	teardown();
 	fresh(2);
 	fk.dev[1].noreset = 1;
 	fk.hot_extra = 1;
@@ -698,6 +1050,427 @@ test_reset(void)
 	fk.hot_many = 1;
 	refused("a probe that lists more than fit", VMM_EXIT_GPU_RESET,
 	    "no reset: the hot reset reaches 40 devices, more than 32");
+}
+
+/*
+ * The function as the guest reads it: the device's ids and class,
+ * Status's Capabilities List alone, the BARs the VMM placed, the port
+ * BAR and the ROM BAR 0, the pin, the PCI Express capability alone and
+ * rewritten, the extended space 0.
+ */
+static void
+test_config(void)
+{
+	uint32_t	at, v;
+	int		ok, n;
+
+	printf("the function on the bus: config space\n");
+	(void)limit(RAM);
+	fresh(1);
+	CHECK(setup() == 0 && strstr(said, "vfio: 0000:01:00.0 is 00:02.0, "
+	    "INTx on its own GSI") != NULL, "the Ada set up, at 00:02.0");
+	CHECK(cfg_rd(0, PCI_VENDOR_ID, 4) == 0x28b810de &&
+	    cfg_rd(0, PCI_CLASS_REVISION, 4) == 0x030200a1 &&
+	    cfg_rd(0, PCI_SUBSYSTEM_VENDOR_ID, 4) == 0x22e917aa &&
+	    cfg_rd(0, PCI_HEADER_TYPE, 1) == 0,
+	    "ids, class, revision, subsystem: the device's; one function");
+	CHECK(cfg_rd(0, PCI_COMMAND, 2) == 0 &&
+	    cfg_rd(0, PCI_STATUS, 2) == PCI_STATUS_CAP_LIST,
+	    "command 0; Status: Capabilities List, no error bit");
+	CHECK(bar_at(0, 0, 0) == PCI_MEM32_BASE &&
+	    cfg_rd(0, PCI_BASE_ADDRESS_0, 4) == PCI_MEM32_BASE &&
+	    bar_at(0, 1, 1) == PCI_MEM64_BASE &&
+	    (cfg_rd(0, PCI_BASE_ADDRESS_1, 4) & 0xf) == 0xc &&
+	    bar_at(0, 3, 1) == PCI_MEM64_BASE + (8ULL << 30) &&
+	    (cfg_rd(0, PCI_BASE_ADDRESS_3, 4) & 0xf) == 0xc,
+	    "BARs: 16 MiB at the 32-bit window's base, 8 GiB at 64 GiB, 32 "
+	    "MiB at 72 GiB, prefetchable 64-bit");
+	cfg_wr(0, PCI_BASE_ADDRESS_5, 4, 0xffffffff);
+	cfg_wr(0, PCI_ROM_ADDRESS, 4, 0xffffffff);
+	CHECK(cfg_rd(0, PCI_BASE_ADDRESS_5, 4) == 0 &&
+	    cfg_rd(0, PCI_ROM_ADDRESS, 4) == 0,
+	    "the port BAR and the ROM BAR read 0 and size to 0");
+	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, 0xffffffff);
+	CHECK(cfg_rd(0, PCI_BASE_ADDRESS_0, 4) == 0xff000000,
+	    "BAR 0 sizes to the device's 16 MiB");
+	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, (uint32_t)PCI_MEM32_BASE);
+	CHECK(cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1, "Interrupt Pin: INTA");
+
+	at = cfg_rd(0, PCI_CAPABILITY_LIST, 1);
+	v = cfg_rd(0, at + PCI_EXP_FLAGS, 2);
+	CHECK(at == 0x40 && cfg_rd(0, at, 1) == PCI_CAP_ID_EXP &&
+	    cfg_rd(0, at + 1, 1) == 0, "capabilities: PCI Express alone, "
+	    "no power management, MSI or vendor one");
+	CHECK((v & PCI_EXP_FLAGS_VERS) == 2 &&
+	    ((v & PCI_EXP_FLAGS_TYPE) >> 4) == PCI_EXP_TYPE_RC_END &&
+	    !(v & PCI_EXP_FLAGS_SLOT) &&
+	    cfg_rd(0, at + PCI_EXP_DEVCAP, 4) == 0x00008fe1 &&
+	    cfg_rd(0, at + PCI_EXP_DEVCTL, 2) == 0x2810 &&
+	    cfg_rd(0, at + PCI_EXP_DEVSTA, 2) == 0 &&
+	    cfg_rd(0, at + PCI_EXP_LNKCAP, 4) == 0 &&
+	    cfg_rd(0, at + PCI_EXP_LNKSTA, 2) == 0 &&
+	    cfg_rd(0, at + PCI_EXP_DEVCAP2, 4) == 0x802,
+	    "PCI Express: a root-complex integrated endpoint, no slot, no "
+	    "link, FLR clear, Device Control the device's");
+	cfg_wr(0, at + PCI_EXP_DEVCTL, 2, 0xffff);
+	cfg_wr(0, at + PCI_EXP_DEVCAP, 4, 0xffffffff);
+	CHECK(cfg_rd(0, at + PCI_EXP_DEVCTL, 2) == 0x7fff &&
+	    cfg_rd(0, at + PCI_EXP_DEVCAP, 4) == 0x00008fe1,
+	    "Device Control the guest's to write, never its FLR bit; Device "
+	    "Capabilities read-only");
+	for (ok = 1, n = 0x100; n < 4096; n += 4)
+		ok = ok && cfg_rd(0, (uint32_t)n, 4) == 0;
+	CHECK(ok, "the extended space reads 0: no ATS, no extended "
+	    "capability");
+	teardown();
+}
+
+/*
+ * Of everything the guest writes to config space, the device hears the
+ * command register's three bits alone, over the rest of its register;
+ * the BARs' memslots come after Memory Space Enable reaches it and go
+ * before, and move with a BAR.
+ */
+static void
+test_command(void)
+{
+	uint8_t		before[4096], after[4096];
+	uint32_t	reg;
+	uint64_t	host;
+	char		*p, *q;
+	int		ok, k, k1;
+
+	printf("the function on the bus: the command register, memslots\n");
+	(void)limit(RAM);
+	fresh(1);
+	if (setup() != 0)
+		errx(1, "setup");
+	dev_cfg(0, before);
+	fk.log[0] = '\0';
+	for (reg = 0; reg < 4096; reg += 4)
+		if (reg != PCI_COMMAND && (reg < PCI_BASE_ADDRESS_0 ||
+		    reg > PCI_BASE_ADDRESS_5))
+			cfg_wr(0, reg, 4, 0xffffffff);
+	cfg_wr(0, PCI_STATUS, 2, 0xffff);
+	cfg_wr(0, PCI_COMMAND, 2, 0xffff);
+	dev_cfg(0, after);
+	ok = memcmp(before, after, PCI_COMMAND) == 0 &&
+	    memcmp(before + PCI_COMMAND + 2, after + PCI_COMMAND + 2,
+	    sizeof(before) - PCI_COMMAND - 2) == 0;
+	CHECK(ok && (after[PCI_COMMAND] | after[PCI_COMMAND + 1] << 8) ==
+	    (DEV_CMD | PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+	    PCI_COMMAND_INTX_DISABLE), "every register written all ones: the "
+	    "device hears Memory Space, Bus Master and INTx Disable alone, "
+	    "over the rest of its command register");
+	p = strstr(fk.log, "cfgwr:4:0506");
+	q = strstr(fk.log, "slot:4098");
+	CHECK(p != NULL && q != NULL && p < q &&
+	    strstr(fk.log, "cfgwr:") == p && nslots() == 3,
+	    "Memory Space Enable set: the device first, then a memslot "
+	    "each mapped BAR");
+	CHECK(slot_at(PCI_MEM32_BASE, 16ULL << 20) >= 0 &&
+	    slot_at(PCI_MEM64_BASE, 8ULL << 30) >= 0 &&
+	    slot_at(PCI_MEM64_BASE + (8ULL << 30), 32ULL << 20) >= 0,
+	    "the memslots: each BAR whole, where the guest has it");
+	k = slot_at(PCI_MEM32_BASE, 16ULL << 20);
+	k1 = slot_at(PCI_MEM64_BASE, 8ULL << 30);
+	CHECK(k >= 0 && k1 >= 0 && fk.slot[k].host % (16ULL << 20) == 0 &&
+	    fk.slot[k1].host % (1ULL << 30) == 0, "each host mapping "
+	    "aligned to its size, up to 1 GiB");
+
+	host = fk.slot[4098].host;
+	fk.log[0] = '\0';
+	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, (uint32_t)PCI_MEM32_BASE +
+	    (16U << 20));
+	CHECK(strcmp(fk.log, "unslot:4098 slot:4098") == 0 &&
+	    slot_at(PCI_MEM32_BASE + (16ULL << 20), 16ULL << 20) == 4098 &&
+	    fk.slot[4098].host == host,
+	    "a BAR moved: its memslot taken, then made at the new address");
+	fk.log[0] = '\0';
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MASTER);
+	p = strstr(fk.log, "cfgwr:4:0104");
+	q = strstr(fk.log, "unslot:");
+	CHECK(p != NULL && q != NULL && q < p && nslots() == 0,
+	    "Memory Space Enable cleared: the memslots go first, then the "
+	    "device");
+	fk.log[0] = '\0';
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MASTER);
+	cfg_wr(0, PCI_CACHE_LINE_SIZE, 1, 0x10);
+	CHECK(fk.log[0] == '\0', "a write that changes none of the three: "
+	    "the device hears nothing");
+	teardown();
+}
+
+/* /proc/self/maps' line that begins at a, its end and permissions. */
+static int
+mapping(uintptr_t a, uintptr_t *end, char *perm, uintptr_t *prev_end,
+    char *prev_perm)
+{
+	FILE		*f;
+	char		 line[512], pp[8] = "";
+	unsigned long	 s, e, pe = 0;
+	int		 found = 0;
+
+	if ((f = fopen("/proc/self/maps", "r")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "%lx-%lx %4s", &s, &e, perm) != 3)
+			continue;
+		if (s == a) {
+			*end = e;
+			*prev_end = pe;
+			memcpy(prev_perm, pp, sizeof(pp));
+			found = 1;
+			break;
+		}
+		pe = e;
+		memcpy(pp, perm, sizeof(pp));
+	}
+	(void)fclose(f);
+	return (found);
+}
+
+/*
+ * The BARs: the window rule, a BAR too large, the host mapping's
+ * reservation, and an MSI-X table and PBA in the middle of a BAR.
+ */
+static void
+test_bars(void)
+{
+	uintptr_t	host, end, pend, nend;
+	char		perm[8], pperm[8], nperm[8];
+	uint8_t		data[4];
+	int		ok, k, n;
+
+	printf("the function on the bus: BARs\n");
+	(void)limit(RAM);
+	fresh(1);
+	fk.bar[3].type = PCI_BASE_ADDRESS_MEM_TYPE_64;
+	CHECK(setup() == 0 && bar_at(0, 3, 1) == PCI_MEM32_BASE +
+	    (16ULL << 20) && bar_at(0, 0, 0) == PCI_MEM32_BASE + (48ULL << 20),
+	    "a 64-bit BAR not prefetchable: below 4 GiB, the largest first");
+	teardown();
+
+	fresh(1);
+	fk.bar[0].size = 512ULL << 20;
+	late("a BAR past its window", VMM_EXIT_GPU,
+	    "no room for BAR 0 of 0x20000000 bytes in the 32-bit window");
+
+	fresh(1);
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	k = slot_at(PCI_MEM64_BASE, 8ULL << 30);
+	ok = k >= 0;
+	host = ok ? (uintptr_t)fk.slot[k].host : 0;
+	ok = ok && mapping(host, &end, perm, &pend, pperm);
+	CHECK(ok && end == host + (8ULL << 30) && strcmp(perm, "rw-s") == 0 &&
+	    (pend != host || strcmp(pperm, "---p") != 0),
+	    "BAR 1's mapping: 8 GiB, shared, read-write, no reservation left "
+	    "below it");
+	CHECK(!mapping(end, &nend, nperm, &pend, pperm) ||
+	    strcmp(nperm, "---p") != 0, "and none left above it");
+	teardown();
+
+	fresh(1);
+	fk.msix = 1;
+	fk.bar[0].size = 64 << 10;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	n = nslots();
+	CHECK(n == 5 && slot_at(PCI_MEM32_BASE, 0x2000) == 4098 &&
+	    slot_at(PCI_MEM32_BASE + 0x3000, 0x5000) == 4099 &&
+	    slot_at(PCI_MEM32_BASE + 0x9000, 0x7000) == 4100 &&
+	    fk.slot[4099].host == fk.slot[4098].host + 0x3000,
+	    "an MSI-X table at 0x2000 and a PBA at 0x8000 of BAR 0: three "
+	    "memslots around their pages");
+	CHECK(cfg_rd(0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
+	    cfg_rd(0, 0x41, 1) == 0, "the MSI-X capability hidden");
+	fk.nbario = 0;
+	memset(data, 0, sizeof(data));
+	CHECK(pci_mmio(&vm, PCI_MEM32_BASE + 0x2000, 4, data, 0) == 1 &&
+	    pci_mmio(&vm, PCI_MEM32_BASE + 0x8004, 4, data, 1) == 1 &&
+	    fk.nbario == 2, "the trapped pages: served by the region");
+	teardown();
+
+	fresh(1);
+	fk.bar[0].size = 256;
+	fk.bar[0].mmap = 0;
+	if (setup() != 0)
+		errx(1, "setup");
+	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
+	fk.nbario = 0;
+	memset(data, 0, sizeof(data));
+	said_begin();
+	errno = EBADMSG;
+	n = pci_mmio(&vm, bar_at(0, 0, 0) + 0xfe, 4, data, 0);
+	said_end();
+	CHECK(n == 1 && fk.nbario == 0 && memcmp(data, "\xff\xff\xff\xff",
+	    4) == 0 && strstr(said, "vfio: 0000:01:00.0: BAR 0 at 0xfe, 4 "
+	    "bytes: past the device's BAR") != NULL,
+	    "a BAR of 256 bytes, read across its end: all ones, said as past "
+	    "it, no stale error");
+	if (strstr(said, "past the device's BAR") == NULL)
+		printf("    said: %s", said);
+	teardown();
+}
+
+/*
+ * INTx.  Four functions on the slot, each device saying INTA: INTA to
+ * INTD in function order and GSIs 16 to 19, each function's _PRT entry
+ * its slot and the pin the guest reads, no slot and pin or GSI twice;
+ * each an irqfd with a resample eventfd that is VFIO's unmask, its
+ * eventfd VFIO's trigger.  Interrupt Pin and Line are the VMM's copy:
+ * the pin read-only, neither written to the device.  A function whose
+ * INTx index VFIO does not offer: no pin, no _PRT entry, no irqfd, and
+ * the next function the next pin.  VFIO refusing INTx, -A without
+ * function 0, a fifth function with a pin on the slot and a ninth INTx
+ * line in the VM each end the setup with exit 5; the last two before
+ * any irqfd or VFIO_DEVICE_SET_IRQS.
+ */
+
+/* name: nothing of INTx wired, no irqfd and no VFIO_DEVICE_SET_IRQS. */
+static void
+unwired(const char *name)
+{
+	char	what[256];
+
+	(void)snprintf(what, sizeof(what), "%s: refused before any irqfd or "
+	    "VFIO_DEVICE_SET_IRQS", name);
+	CHECK(fk.nirqfd == 0 && strstr(fk.log, "irqfd:") == NULL &&
+	    strstr(fk.log, "irqs:") == NULL &&
+	    strstr(fk.log, "unmask:") == NULL, what);
+}
+
+static void
+test_intx(void)
+{
+	struct acpi_prt	prt[ACPI_PRT_MAX];
+	struct pci_func	pf;
+	uint8_t		before[4096], after[4096];
+	uint32_t	pin;
+	int		n, i, ok;
+
+	printf("the function on the bus: INTx\n");
+	(void)limit(RAM);
+	fresh(4);
+	CHECK(setup() == 0 && cfg_rd(0, PCI_HEADER_TYPE, 1) ==
+	    PCI_HEADER_TYPE_MFD, "four functions: 00:02.0 says it has more");
+	n = pci_prt(prt, ACPI_PRT_MAX);
+	for (ok = n == 4, i = 0; ok && i < n; i++) {
+		pin = cfg_rd(i, PCI_INTERRUPT_PIN, 1);
+		ok = prt[i].slot == 2 && pin == (uint32_t)(i + 1) &&
+		    prt[i].pin == pin - 1 && prt[i].gsi == PCI_INTX_BASE + i;
+	}
+	CHECK(ok, "four functions, each device saying INTA: INTA to INTD "
+	    "and GSIs 16 to 19, each _PRT entry the pin the guest reads, so "
+	    "no slot and pin, no GSI twice");
+	for (ok = fk.nirqfd == 4, i = 0; ok && i < 4; i++)
+		ok = fk.irqfd[i].flags == KVM_IRQFD_FLAG_RESAMPLE &&
+		    fk.irqfd[i].gsi == (uint32_t)(PCI_INTX_BASE + i) &&
+		    (int)fk.irqfd[i].fd ==
+		    fk.dev[i].efd[VFIO_PCI_INTX_IRQ_INDEX] &&
+		    (int)fk.irqfd[i].resamplefd == fk.dev[i].unmask &&
+		    fk.dev[i].unmask >= 0;
+	CHECK(ok, "each an irqfd on its GSI with a resample eventfd: VFIO's "
+	    "trigger is its eventfd, VFIO's unmask its resample");
+	dev_cfg(0, before);
+	fk.log[0] = '\0';
+	cfg_wr(0, PCI_INTERRUPT_LINE, 1, 0x0b);
+	cfg_wr(0, PCI_INTERRUPT_PIN, 1, 0x03);
+	cfg_wr(1, PCI_INTERRUPT_LINE, 2, 0x0405);
+	dev_cfg(0, after);
+	CHECK(cfg_rd(0, PCI_INTERRUPT_LINE, 1) == 0x0b &&
+	    cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1 &&
+	    cfg_rd(1, PCI_INTERRUPT_LINE, 1) == 0x05 &&
+	    cfg_rd(1, PCI_INTERRUPT_PIN, 1) == 2 &&
+	    memcmp(before, after, sizeof(before)) == 0 &&
+	    strstr(fk.log, "cfgwr:") == NULL,
+	    "Interrupt Line the guest's in the copy, Interrupt Pin read-only; "
+	    "neither written to the device");
+	teardown();
+
+	fresh(3);
+	fk.dev[1].intx0 = 1;
+	CHECK(setup() == 0 && strstr(said, "vfio: 0000:01:00.1 is 00:02.1, "
+	    "INTx none") != NULL, "a function VFIO offers no INTx index: set "
+	    "up, with no line");
+	n = pci_prt(prt, ACPI_PRT_MAX);
+	CHECK(n == 2 && cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1 &&
+	    cfg_rd(1, PCI_INTERRUPT_PIN, 1) == 0 &&
+	    cfg_rd(2, PCI_INTERRUPT_PIN, 1) == 2 && prt[0].slot == 2 &&
+	    prt[0].pin == 0 && prt[0].gsi == PCI_INTX_BASE &&
+	    prt[1].slot == 2 && prt[1].pin == 1 &&
+	    prt[1].gsi == PCI_INTX_BASE + 1, "it: no pin and no _PRT entry; "
+	    "00:02.2 INTB on GSI 17");
+	CHECK(fk.nirqfd == 2 && fk.dev[1].efd[VFIO_PCI_INTX_IRQ_INDEX] ==
+	    -1 && fk.dev[1].unmask == -1, "it: no irqfd, no INTx trigger or "
+	    "unmask");
+	teardown();
+
+	fresh(1);
+	fk.nointx = 1;
+	late("VFIO refusing INTx", VMM_EXIT_GPU, "VFIO refuses INTx");
+	fresh(1);
+	fk.dev[0].addr = "0000:01:00.1";
+	late("-A without function 0", VMM_EXIT_GPU,
+	    "vfio: no function 0 in -A: the guest would see none");
+
+	fresh(5);
+	late("a fifth INTx function on the slot", VMM_EXIT_GPU,
+	    "pci: 00:02.4: past 4 INTx pins a slot");
+	CHECK(strstr(said, "lines a VM") == NULL,
+	    "a fifth INTx function on the slot: the slot's bound alone said");
+	unwired("a fifth INTx function on the slot");
+	for (ok = 1, i = 0; i < 5; i++)
+		ok = ok && closed(fk.dev[i].fd);
+	CHECK(ok, "a fifth INTx function on the slot: every device closed");
+
+	/* Eight lines on slots 0 and 1 first: 00:00.1 to .4, 00:01.0 to .3. */
+	fresh(1);
+	for (ok = 1, i = 0; i < PCI_INTX_MAX; i++) {
+		memset(&pf, 0, sizeof(pf));
+		pf.dev = (uint8_t)(i / PCI_PIN_MAX);
+		pf.fn = (uint8_t)(i % PCI_PIN_MAX + (pf.dev == 0));
+		pf.vendor = 0x1af4;
+		pf.device = 0x10f0;
+		pf.class = 0xff0000;
+		pf.multi = 1;
+		pf.intx = 1;
+		ok = ok && pci_add(&vm, &pf) != NULL;
+	}
+	CHECK(ok, "eight INTx lines on slots 0 and 1");
+	late("a ninth INTx line in the VM", VMM_EXIT_GPU,
+	    "pci: 00:02.0: past 8 INTx lines a VM");
+	CHECK(strstr(said, "pins a slot") == NULL,
+	    "a ninth INTx line in the VM: the VM's bound alone said");
+	unwired("a ninth INTx line in the VM");
+}
+
+/* A KVM_RUN that fails EFAULT: with a GPU, the guest's crash, once. */
+static void
+test_efault(void)
+{
+	int	rv;
+
+	printf("KVM_RUN's EFAULT\n");
+	fresh(1);
+	vm.vcpu[0].fd = vcpufd;
+	vm.vfio = 1;
+	said_begin();
+	rv = vm_run(&vm);
+	said_end();
+	CHECK(rv == VMM_EXIT_CRASH && fk.nrun == 1,
+	    "with a GPU passed through: exit 3, KVM_RUN not retried");
+	fresh(1);
+	vm.vfio = 0;
+	said_begin();
+	rv = vm_run(&vm);
+	said_end();
+	CHECK(rv == -1 && fk.nrun == 1,
+	    "without: the VMM's failure (-1, exit 1), as before");
+	vm.vcpu[0].fd = -1;
 }
 
 /* The signal on index ix of the first function, and the run's code. */
@@ -719,7 +1492,7 @@ fire(unsigned ix)
 	    __ATOMIC_ACQUIRE) == 0; i++)
 		(void)nanosleep(&ts, NULL);
 	rv = vm_run(&vm);
-	vfio_stop();
+	teardown();
 	said_end();
 	return (rv);
 }
@@ -741,12 +1514,15 @@ test_signals(void)
 	CHECK(setup() == 0 && fk.dev[0].efd[VFIO_PCI_ERR_IRQ_INDEX] == -1 &&
 	    fk.dev[0].efd[VFIO_PCI_REQ_IRQ_INDEX] >= 0,
 	    "a function that is not PCIe: a request eventfd, no error one");
-	vfio_stop();
+	teardown();
 }
 
-/* A child under the filter: madvise with advice adv, 1 when answered. */
+/*
+ * A child under the filter: madvise with advice adv, or with adv -1 the
+ * memslot's request on a descriptor that is no KVM's; 1 when answered.
+ */
 static int
-madvised(int vfio, int adv)
+filtered(int vfio, int adv)
 {
 	pid_t	pid;
 	void	*p;
@@ -761,7 +1537,11 @@ madvised(int vfio, int adv)
 			_exit(2);
 		if (vmm_seccomp_install(0, -1, 0, vfio) != 0)
 			_exit(3);
-		(void)madvise(p, 4096, adv);
+		if (adv < 0)
+			(void)syscall(SYS_ioctl, STDIN_FILENO,
+			    KVM_SET_USER_MEMORY_REGION, NULL);
+		else
+			(void)madvise(p, 4096, adv);
 		_exit(0);
 	}
 	if (waitpid(pid, &st, 0) != pid)
@@ -775,10 +1555,13 @@ static void
 test_filter(void)
 {
 	printf("the filter\n");
-	CHECK(madvised(1, MADV_DONTNEED), "with -V: MADV_DONTNEED answered");
-	CHECK(!madvised(1, MADV_REMOVE), "with -V: MADV_REMOVE kills");
-	CHECK(madvised(0, MADV_REMOVE) && madvised(0, MADV_DONTNEED),
+	CHECK(filtered(1, MADV_DONTNEED), "with -V: MADV_DONTNEED answered");
+	CHECK(!filtered(1, MADV_REMOVE), "with -V: MADV_REMOVE kills");
+	CHECK(filtered(1, -1), "with -V: KVM_SET_USER_MEMORY_REGION "
+	    "answered, for the BARs' memslots");
+	CHECK(filtered(0, MADV_REMOVE) && filtered(0, MADV_DONTNEED),
 	    "without: MADV_REMOVE answered, the balloon's");
+	CHECK(!filtered(0, -1), "without: no memslot request");
 }
 
 static void
@@ -798,9 +1581,13 @@ main(void)
 	    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (ram == MAP_FAILED)
 		err(1, "mmap");
-	vm.vm_fd = -1;
+	if ((vmfd = eventfd(0, EFD_CLOEXEC)) == -1 ||
+	    (vcpufd = eventfd(0, EFD_CLOEXEC)) == -1)
+		err(1, "eventfd");
+	vm.vm_fd = vmfd;
 	vm.ram = ram;
 	vm.ram_size = RAM;
+	vm.mem64_end = PCI_MEM64_END;
 	vm.nvcpu = 1;
 	vm.vcpu[0].vm = &vm;
 	vm.vcpu[0].run = &run;
@@ -812,6 +1599,11 @@ main(void)
 	test_order();
 	test_refusals();
 	test_reset();
+	test_config();
+	test_command();
+	test_bars();
+	test_intx();
+	test_efault();
 	test_signals();
 	test_filter();
 

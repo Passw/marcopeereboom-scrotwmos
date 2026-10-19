@@ -36,7 +36,7 @@
  * leaves room for it), and a PNP0C02 motherboard resource reserving
  * the ECAM, as that spec asks.  No _OSC, so the guest keeps PCIe
  * hot-plug, AER, PME, LTR and DPC to the firmware, which is to say
- * off; no _PRT, since no function has an INTx pin.
+ * off; a _PRT naming each INTx line a function of the bus has.
  *
  * The one thing the guest may do to the host through these tables
  * is power itself off: _S5_ names the sleep type and the FADT names
@@ -159,6 +159,7 @@ _Static_assert(OFF_MCFG + MCFG_LEN <= OFF_MADT,
 #define AML_BYTE	0x0a
 #define AML_DWORD	0x0c
 #define AML_ZERO	0x00
+#define AML_ONE		0x01
 #define AML_EXT		0x5b
 #define AML_DEVICE	0x82
 #define AML_ROOT	0x5c
@@ -520,16 +521,65 @@ s5(struct aml *a)
 }
 
 /*
+ * An integer as iasl writes one: Zero, One, a byte or a dword (20.2.3).
+ */
+static void
+integer(struct aml *a, uint32_t v)
+{
+	if (v == 0)
+		put(a, AML_ZERO);
+	else if (v == 1)
+		put(a, AML_ONE);
+	else if (v <= UINT8_MAX) {
+		put(a, AML_BYTE);
+		put(a, (uint8_t)v);
+	} else {
+		put(a, AML_DWORD);
+		put_bytes(a, &v, sizeof(v));
+	}
+}
+
+/*
+ * Name(_PRT, Package() { Package() { slot << 16 | 0xffff, pin, 0, gsi },
+ * ... }): each INTx line straight to its GSI, no link device, which
+ * Linux takes as level-triggered and active-low (drivers/acpi/pci_irq.c).
+ */
+static void
+prt_name(struct aml *a, const struct acpi_prt *prt, int nprt)
+{
+	size_t	pkg, ent;
+	int	i;
+
+	put(a, AML_NAME);
+	put_bytes(a, "_PRT", 4);
+	put(a, AML_PACKAGE);
+	pkg = open_pkg(a);
+	put(a, (uint8_t)nprt);
+	for (i = 0; i < nprt; i++) {
+		put(a, AML_PACKAGE);
+		ent = open_pkg(a);
+		put(a, 4);
+		integer(a, (uint32_t)prt[i].slot << 16 | 0xffff);
+		integer(a, prt[i].pin);
+		integer(a, 0);
+		integer(a, prt[i].gsi);
+		close_pkg(a, ent);
+	}
+	close_pkg(a, pkg);
+}
+
+/*
  * The root bridge: Device(PCI0) { Name(_HID, EisaId("PNP0A08"))
  * Name(_CID, EisaId("PNP0A03")) Name(_UID, 0) Name(_SEG, 0)
  * Name(_BBN, 0) Name(_CRS, ResourceTemplate() { WordBusNumber(bus 0
  * to 0) DWordMemory(the 32-bit window, non-cacheable)
  * QWordMemory(the 64-bit window, prefetchable) }) }, each range one
- * the bridge produces.  No 64-bit window when mem64_end is 0.  No
- * I/O range: no function has a port BAR.
+ * the bridge produces, and with INTx lines their Name(_PRT).  No 64-bit
+ * window when mem64_end is 0.  No I/O range: no function has a port BAR.
  */
 static void
-pci0(struct aml *a, uint64_t mem64_end)
+pci0(struct aml *a, uint64_t mem64_end, const struct acpi_prt *prt,
+    int nprt)
 {
 	uint8_t	res[ADDR_LEN(2) + ADDR_LEN(4) + ADDR_LEN(8) + 2];
 	size_t	pkg, n;
@@ -546,6 +596,8 @@ pci0(struct aml *a, uint64_t mem64_end)
 	name_byte(a, "_UID", 0);
 	name_byte(a, "_SEG", 0);
 	name_byte(a, "_BBN", 0);
+	if (nprt > 0)
+		prt_name(a, prt, nprt);
 
 	n = addr_space(res, RES_WORD, 2, ADDR_BUS, 0, 0, 1);
 	n += addr_space(res + n, RES_DWORD, 4, ADDR_MEM, ADDR_MEM_RW,
@@ -588,7 +640,8 @@ mres(struct aml *a)
  * the bus PCI0 and MRES }.
  */
 static size_t
-dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end)
+dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end,
+    const struct acpi_prt *prt, int nprt)
 {
 	struct aml	a;
 	size_t		pkg;
@@ -625,7 +678,7 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end)
 		device(&a, 6, (uint32_t)VGPU_MMIO_BASE,
 		    (uint32_t)VGPU_MMIO_SIZE, VGPU_IRQ);
 	if (devs & ACPI_DEV_PCI) {
-		pci0(&a, mem64_end);
+		pci0(&a, mem64_end, prt, nprt);
 		mres(&a);
 	}
 	close_pkg(&a, pkg);
@@ -640,20 +693,21 @@ _Static_assert(OFF_MADT + MADT_LEN(VMM_NVCPU_MAX) <= OFF_DSDT,
 
 size_t
 acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu,
-    uint64_t mem64_end)
+    uint64_t mem64_end, const struct acpi_prt *prt, int nprt)
 {
 	uint8_t	*t, *e;
 	size_t	 aml, dsdt_len;
 	int	 i, nx;
 
-	if (len < BLOCK_MAX || nvcpu < 1 || nvcpu > VMM_NVCPU_MAX)
+	if (len < BLOCK_MAX || nvcpu < 1 || nvcpu > VMM_NVCPU_MAX ||
+	    nprt < 0 || nprt > ACPI_PRT_MAX)
 		return (0);
 	memset(buf, 0, BLOCK_MAX);
 
 	/* DSDT first: its length feeds nothing, but its address does. */
 	t = buf + OFF_DSDT;
 	aml = dsdt_body(t + HDR_LEN, BLOCK_MAX - OFF_DSDT - HDR_LEN, devs,
-	    mem64_end);
+	    mem64_end, prt, nprt);
 	if (aml == 0)
 		return (0);
 	dsdt_len = HDR_LEN + aml;

@@ -61,14 +61,28 @@
 #define ACPI_RESET_VALUE	0xcf
 
 /*
+ * An INTx line the DSDT's _PRT names: a PCI function's slot on bus 0, its
+ * pin (0 to 3, INTA to INTD) and the GSI it reaches, which Linux takes as
+ * level-triggered and active-low (drivers/acpi/pci_irq.c).
+ */
+struct acpi_prt {
+	uint8_t		slot;
+	uint8_t		pin;
+	uint8_t		gsi;
+};
+#define ACPI_PRT_MAX	8
+
+/*
  * Write the tables into buf, which the guest will see at physical
  * address base (the pointers inside are absolute).  mem64_end is the
- * 64-bit PCI window's end (pci_mem64_end), 0 for no such window.
- * Returns the bytes used, 0 when len is under the 4K block the tables
- * are laid out in.
+ * 64-bit PCI window's end (pci_mem64_end), 0 for no such window.  prt,
+ * nprt: the INTx lines of PCI0's _PRT, at most ACPI_PRT_MAX; with none,
+ * no _PRT.  Returns the bytes used, 0 when len is under the 4K block the
+ * tables are laid out in.
  */
 size_t	acpi_build(uint8_t *buf, size_t len, uint64_t base,
-	    unsigned devs, int nvcpu, uint64_t mem64_end);
+	    unsigned devs, int nvcpu, uint64_t mem64_end,
+	    const struct acpi_prt *prt, int nprt);
 
 
 /*

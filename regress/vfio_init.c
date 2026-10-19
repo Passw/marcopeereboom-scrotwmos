@@ -16,12 +16,12 @@
 
 /*
  * vfio_init -- the outer VM's /init for test_vfio_boot.sh (make
- * check-vfio; doc/design-vm-vfio.md).  It is the root test harness
- * the design names, never shipped: as root it binds a device to vfio-pci
- * by driver_override, writes its reset_method, sets RLIMIT_MEMLOCK,
- * opens /dev/vfio/vfio, the device's group and /dev/kvm, and starts
- * swm-vmm as a user with those descriptors (-C, -V, -M) and -A, the
- * inner guest's kernel and initramfs from its own root.  The VMM's
+ * check-vfio; doc/design-vm-vfio.md).  It is the root test
+ * harness the design names, never shipped: as root it binds a device to
+ * vfio-pci by driver_override, writes its reset_method, sets
+ * RLIMIT_MEMLOCK, opens /dev/vfio/vfio, the device's group and /dev/kvm,
+ * and starts swm-vmm as a user with those descriptors (-C, -V, -M) and
+ * -A, the inner guest's kernel and initramfs from its own root.  The VMM's
  * output, its own lines and the inner guest's console, comes back
  * through a pipe and goes to the console line by line.  At the VMM's
  * "booting" line, its guest set up, it reads the VMM's VmLck and its
@@ -35,7 +35,8 @@
  * and the script reads them off the serial console.  Which legs run is
  * the boot's, named in /leg: "main" (the setup, the limit one page
  * short, the hot reset, a group with a function on a host driver, the
- * unbind), "ir" (no interrupt remapping) or "ats" (a device with ATS).
+ * unbind, an AHCI disk on its INTx line), "ir" (no interrupt remapping)
+ * or "ats" (a device with ATS).
  * Then it powers the VM off.  Static, alone in its initramfs with the
  * VMM and the inner guest's files.
  */
@@ -70,6 +71,7 @@
 #define VI_DEV		"0000:01:00.0"	/* behind the first root port */
 #define VI_PAIR0	"0000:02:00.0"	/* a slot of two, the second */
 #define VI_PAIR1	"0000:02:00.1"	/* function on a host driver */
+#define VI_AHCI		"0000:03:00.0"	/* a disk, behind the third */
 
 static void
 off(void)
@@ -455,6 +457,7 @@ main(void)
 		{ "hot", VI_DEV, "", VI_RAM, 0 },
 		{ "group", VI_PAIR0, NULL, VI_RAM, 0 },
 		{ "unbind", VI_DEV, "flr", VI_RAM, 2 },
+		{ "intx", VI_AHCI, NULL, VI_RAM, 0 },
 	};
 	static const struct leg	ir_leg = { "ir", VI_DEV, NULL, VI_RAM, 0 };
 	static const struct leg	ats_leg = { "ats", VI_DEV, NULL, VI_RAM, 0 };

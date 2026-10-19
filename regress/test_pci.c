@@ -33,7 +33,9 @@
  * writes: neither decoded, and the other decoded again once one moves
  * away or stops decoding; a BAR access of 3 or 5 bytes, or across its
  * end; the table full at 96.  And pci_add's bounds, a BAR with no
- * handler among them.
+ * handler among them.  INTx: a pin of its own for each of a slot's
+ * functions, INTA to INTD, a fifth refused; a GSI each from 16, a
+ * ninth line refused; the _PRT naming each.
  *
  * MSI-X, on a fake KVM that records each ioctl and real eventfds: the
  * capability and its control word's writable bits; the table's fields
@@ -342,12 +344,16 @@ fake_a(void)
 	return (f);
 }
 
-/* Where pci_add puts A's BARs, in order, from each window's base. */
-#define A_BAR0		PCI_MEM32_BASE
-#define A_BAR1		(PCI_MEM32_BASE + (1ULL << 20))
+/*
+ * Where pci_add puts A's BARs, largest first, each aligned to its size
+ * from its window's base: the prefetchable 64-bit one above 64 GiB, the
+ * rest below 4 GiB.
+ */
 #define A_BAR2		PCI_MEM64_BASE
 #define A_BAR4		(PCI_MEM32_BASE + (16ULL << 20))
-#define B_BAR0		(A_BAR4 + (32ULL << 20))
+#define A_BAR1		(A_BAR4 + (32ULL << 20))
+#define A_BAR0		(A_BAR1 + (1ULL << 20))
+#define B_BAR0		(A_BAR0 + 0x1000)
 #define C_BAR0		(B_BAR0 + 0x1000)
 
 static void
@@ -441,15 +447,35 @@ test_add(void)
 	CHECK(ok && said_end(buf, sizeof(buf)) == 12,
 	    "add: 00:00.0, a bad BAR, no handler, no room, slot order: said");
 
-	/* A 256 MiB 64-bit BAR has no room below 4 GiB: the 64-bit window. */
+	/*
+	 * A prefetchable 64-bit BAR goes in the 64-bit window; one that is
+	 * not prefetchable only below 4 GiB, where 256 MiB has no room.
+	 */
 	f = fake(1, 0, 0x10f0, 0, &tag[0]);
 	f.bar[0].size = 256ULL << 20;
 	f.bar[0].is64 = 1;
+	f.bar[0].prefetch = 1;
 	CHECK(pci_add(&vm, &f) != NULL &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_1, 4) == PCI_MEM64_BASE >> 32 &&
-	    cfg_rd(1, 0, PCI_BASE_ADDRESS_0, 4) == 0x4,
-	    "add: a 64-bit BAR with no room below 4 GiB goes above 64 GiB");
+	    cfg_rd(1, 0, PCI_BASE_ADDRESS_0, 4) == 0xc,
+	    "add: a prefetchable 64-bit BAR goes above 64 GiB");
 	pci_stop();
+	f.bar[0].prefetch = 0;
+	said_begin();
+	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	    strstr(buf, "no room for BAR 0 of 0x10000000 bytes in the "
+	    "32-bit window") != NULL,
+	    "add: one not prefetchable with no room below 4 GiB: refused, "
+	    "the window named");
+	pci_stop();
+	f.bar[0].size = 16ULL << 20;
+	CHECK(pci_add(&vm, &f) != NULL &&
+	    cfg_rd(1, 0, PCI_BASE_ADDRESS_0, 4) == (PCI_MEM32_BASE | 0x4) &&
+	    cfg_rd(1, 0, PCI_BASE_ADDRESS_1, 4) == 0,
+	    "add: a 64-bit BAR not prefetchable goes below 4 GiB");
+	pci_stop();
+	f.bar[0].prefetch = 1;
+	f.bar[0].size = 256ULL << 20;
 	vm.mem64_end = 0;
 	said_begin();
 	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
@@ -656,7 +682,7 @@ test_decode(void)
 		    "the function not reached");
 	}
 	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
-	    "pci: 00:03.0: BAR 0 at 0xe1000000 accessed at a bad width or "
+	    "pci: 00:03.0: BAR 0 at 0xe4100000 accessed at a bad width or "
 	    "across its end") != NULL, "decode: one line for both");
 
 	said_begin();
@@ -1426,6 +1452,7 @@ test_caps(void)
 	printf("capabilities and Bus Master Enable's hook\n");
 	memset(&kvm, 0, sizeof(kvm));
 	kvm.caps = 1;
+	memset(cap, 0, sizeof(cap));
 	for (i = 0; i <= PCI_CAP_MAX; i++) {
 		cap[i].data = c0;
 		cap[i].len = sizeof(c0);
@@ -1646,6 +1673,64 @@ test_four(void)
 	(void)said_end(buf, sizeof(buf));
 }
 
+/*
+ * INTx: four functions of one slot take INTA to INTD and GSIs 16 to 19,
+ * a fifth on the slot is refused; four more on another slot take GSIs
+ * 20 to 23, and a ninth line in the VM is refused, the VM's bound said
+ * first when a function passes both; the _PRT names the eight.
+ */
+static void
+test_intx(void)
+{
+	struct acpi_prt	prt[ACPI_PRT_MAX];
+	struct pci_func	f;
+	char		buf[4096];
+	int		i, n, ok = 1;
+
+	printf("INTx: a pin a slot's function, a GSI a function\n");
+	for (i = 0; i < 4; i++) {
+		f = fake(1, i, 0x10f0, i == 0, &tag[i]);
+		f.intx = 1;
+		ok = ok && pci_add(&vm, &f) != NULL &&
+		    cfg_rd(1, i, PCI_INTERRUPT_PIN, 1) == (uint32_t)(i + 1);
+	}
+	CHECK(ok, "intx: four on one slot: INTA to INTD");
+	said_begin();
+	f = fake(1, 4, 0x10f0, 0, &tag[4]);
+	f.intx = 1;
+	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	    strstr(buf, "pci: 00:01.4: past 4 INTx pins a slot") != NULL &&
+	    strstr(buf, "a VM") == NULL,
+	    "intx: a fifth pin on the slot: refused, the slot's bound said");
+	for (i = 0; i < 4; i++) {
+		f = fake(2, i, 0x10f0, i == 0, &tag[4 + i]);
+		f.intx = 1;
+		ok = ok && pci_add(&vm, &f) != NULL;
+	}
+	CHECK(ok, "intx: four more on another slot");
+	said_begin();
+	f = fake(2, 4, 0x10f0, 0, &tag[8]);
+	f.intx = 1;
+	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	    strstr(buf, "pci: 00:02.4: past 8 INTx lines a VM") != NULL &&
+	    strstr(buf, "a slot") == NULL,
+	    "intx: a fifth pin on a slot and a ninth line: the VM's bound "
+	    "said, not the slot's");
+	said_begin();
+	f = fake(3, 0, 0x10f0, 0, &tag[8]);
+	f.intx = 1;
+	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	    strstr(buf, "pci: 00:03.0: past 8 INTx lines a VM") != NULL &&
+	    strstr(buf, "a slot") == NULL,
+	    "intx: a ninth line in the VM: refused, the VM's bound said");
+	n = pci_prt(prt, ACPI_PRT_MAX);
+	for (ok = n == PCI_INTX_MAX, i = 0; ok && i < n; i++)
+		ok = prt[i].slot == 1 + i / 4 && prt[i].pin == i % 4 &&
+		    prt[i].gsi == PCI_INTX_BASE + i;
+	CHECK(ok, "intx: the _PRT: eight lines, GSIs 16 to 23 in order");
+	pci_stop();
+}
+
 static void
 fatal_handler(int sig)
 {
@@ -1673,6 +1758,7 @@ main(void)
 	test_caps();
 	test_msix_filter();
 	test_four();
+	test_intx();
 
 	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
 	return (tests_passed == tests_run ? 0 : 1);

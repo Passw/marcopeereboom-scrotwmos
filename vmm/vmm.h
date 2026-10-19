@@ -83,6 +83,7 @@ struct vm {
 	size_t		 fb_size;
 	int		 fb_fd;		/* memfd; goes to the compositor */
 	int		 gfx;		/* a 3D GPU path: two KVM quirks off */
+	int		 vfio;		/* a GPU passed through (vfio.c) */
 	uint64_t	 mem64_end;	/* the 64-bit PCI window's, 0 none */
 };
 
@@ -460,8 +461,8 @@ int	arch_handle_exit(struct vcpu *v);
  * -R's number on a 3D path the device serves (vgpu_region), the map's,
  * else -1; msix, a PCI function has MSI-X (pci_msix), the route
  * table's; vfio, a GPU is passed through (-V): madvise held to
- * MADV_DONTNEED, else any advice, the balloon's.  -1 with the reason
- * said.
+ * MADV_DONTNEED and the memslot request for its BARs, else any advice,
+ * the balloon's.  -1 with the reason said.
  */
 int	vmm_seccomp_install(int trunk, int gfx, int msix, int vfio);
 

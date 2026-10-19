@@ -962,21 +962,23 @@ main(int argc, char **argv)
 	 */
 	if (vfg < 0 && vbal_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "balloon setup failed");
-	/*
-	 * The GPU, set up whole before the tables that will name it and
-	 * before the guest exists; the group and the container closed.
-	 */
-	if (vfg >= 0 && (rv = vfio_start(&vm, vfc, vfg)) != 0)
-		exit(rv);
 #ifdef SWM_VMM_PCI_TEST
 	/*
 	 * The test build's one function on the PCI bus, the entropy device
-	 * at 00:01.0 (make vmm VMM_PCI_TEST=1); the shipped VMM's bus 0 is
-	 * empty, and its filter has no route rule (pci_msix).
+	 * at 00:01.0 (make vmm VMM_PCI_TEST=1), first, as the bus takes its
+	 * functions in slot order; the shipped VMM has no function of its
+	 * own on bus 0, and its filter has no route rule (pci_msix).
 	 */
 	if (vrng_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "entropy device setup failed");
 #endif
+	/*
+	 * The GPU, set up whole before the tables that will name it and
+	 * before the guest exists, its functions on bus 0 at 00:02; the group
+	 * and the container closed.
+	 */
+	if (vfg >= 0 && (rv = vfio_start(&vm, vfc, vfg)) != 0)
+		exit(rv);
 
 	/*
 	 * A tap the launcher opened and routed before it dropped

@@ -458,7 +458,7 @@ static int
 vcpu_loop(struct vcpu *v)
 {
 	struct vm	*vm = v->vm;
-	int		 result;
+	int		 result, crash;
 
 	for (;;) {
 		/*
@@ -478,8 +478,16 @@ vcpu_loop(struct vcpu *v)
 			 */
 			if (errno == EINTR || errno == EAGAIN)
 				continue;
+			/*
+			 * With a GPU passed through, EFAULT is a BAR's memslot
+			 * over pages VFIO took away (mmu.c,
+			 * kvm_handle_error_pfn): a memslot that outlived its
+			 * BAR, which the bus's order rules out.  A crash, never
+			 * a retry.
+			 */
+			crash = vm->vfio && errno == EFAULT;
 			warn("KVM_RUN vcpu %d", v->id);
-			vm_halt(vm, VMM_HALT_FAILURE);
+			vm_halt(vm, crash ? VMM_HALT_CRASH : VMM_HALT_FAILURE);
 			continue;
 		}
 

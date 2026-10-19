@@ -23,7 +23,7 @@
  * 64-bit BAR.  B: 00:01.1; a 128 MiB 64-bit, a 4 KiB, a 2 MiB 64-bit and
  * an 8 KiB BAR.  Between them every BAR register is a BAR's, and the
  * last, 0x24, is both a 64-bit BAR's high half and a 32-bit BAR.  V:
- * 00:02.0, the virtio-pci transport (vmm/virtio_pci.c) with a device of
+ * 00:03.0, the virtio-pci transport (vmm/virtio_pci.c) with a device of
  * the harness's own on it, below.
  *
  * An input is a byte that names the guest's address width, as KVM's
@@ -40,7 +40,7 @@
  *			rest ignored (V, below)
  *	u8	len	1 + len % 8 bytes
  *	u8	anchor	anchor % NANCHOR: a BAR's address as config space
- *			holds it now (A's six registers, then B's), or a
+ *			holds it now (A's six registers, B's, then P's), or a
  *			fixed one: a window's ends, the ECAM's, the
  *			console's MMIO base, where RAM must end, the pixel
  *			window, the host-visible region, the LAPIC, 0;
@@ -126,12 +126,36 @@
  * a heap block of its own, so a write past it is the address checker's;
  * msix_config and the queue's vector are each 0, 1 or 0xffff.  A ring
  * that lies halts the guest as hostile, which is no bug; any other halt
- * is.
+ * is.  V sits at 00:03.0, past P.
+ *
+ * P: a device passed through (vmm/vfio.c; doc/design-vm-vfio.md),
+ * which vfio_start puts at 00:02.0 from a fake VFIO of the harness's:
+ * the device's config space in a memfd its descriptor reads and writes,
+ * with a pin, power management, PCI Express with FLR, and MSI-X, its
+ * table and PBA in the middle of BAR 0; BAR 0 of 64 KiB, BAR 2 of 1 MiB,
+ * prefetchable 64-bit, both mapped, and a port BAR.  The model holds the
+ * guest's view as the design gives it: PCI Express alone at 0x40, its
+ * Device Control writable but the FLR bit, and Device Control 2, the
+ * port BAR none.  After each record the device's config space in the
+ * memfd is as it was set up but for its command register, which holds
+ * the device's own bits and the model's Memory Space Enable, Bus Master
+ * Enable and INTx Disable: no other config write reaches the device.
+ * The fake KVM's memslots are the model's: each piece of P's mapped
+ * BARs, around the table's and the PBA's pages, at the address the
+ * model decodes it at, while it decodes it, and nothing else; a memslot
+ * made over one that exists, or one taken that does not, is a bug.
  */
+
+#define _GNU_SOURCE	/* memfd_create */
 
 #include "vmm/pci.h"
 #include "vmm/acpi.h"
 #include "vmm/virtio_pci.h"
+
+#include <linux/vfio.h>
+
+#include <sys/eventfd.h>
+#include <sys/mman.h>
 
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -148,8 +172,10 @@
 #include <unistd.h>
 
 #define NFAKE		2	/* A and B */
-#define VFN		NFAKE	/* V, the model's last */
-#define NFN		(NFAKE + 1)
+#define PFN		NFAKE	/* P, after them */
+#define VFN		(NFAKE + 1)	/* V, the model's last */
+#define NFN		(NFAKE + 2)
+#define NBARFN		(NFAKE + 1)	/* the functions whose BARs anchor */
 #define REC		18
 #define OP_WRITE	0x01
 #define OP_ANCHOR	0x02
@@ -158,7 +184,7 @@
 #define OP_FIRE		0x10
 #define OP_RAM		0x20
 #define NFIXED		12	/* the fixed anchors */
-#define NANCHOR		(NFAKE * PCI_BAR_MAX + NFIXED + 2)
+#define NANCHOR		(NBARFN * PCI_BAR_MAX + NFIXED + 2)
 #define CFG_OWN		256	/* what a function of the VMM's own fills */
 #define BAR_REG(i)	(PCI_BASE_ADDRESS_0 + 4 * (i))
 
@@ -179,7 +205,7 @@
  * 64; the vendor capabilities' lengths and types (common, notify, ISR)
  * and where each puts its structure in BAR 0; the guest's RAM.
  */
-#define V_DEV		2
+#define V_DEV		3
 #define V_QMAX		64
 #define V_NCAP		3
 #define V_NSEGS		V_QMAX
@@ -423,25 +449,190 @@ table_check(const struct kvm_irq_routing *r)
 	}
 }
 
-/* The fake KVM: routing and irqfds, each checked; nothing else. */
+/*
+ * P's device, the fake VFIO's: its descriptor, a memfd holding its
+ * config space at P_CFG_OFF and its BARs from P_BAR_OFF; the container
+ * and the group; its config space as set up; and the fake KVM's
+ * memslots, which only P's BARs make.
+ */
+#define P_ADDR		"0000:01:00.0"
+#define P_CMD		PCI_COMMAND_SERR	/* the device's own bits */
+#define P_FWD		(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | \
+			 PCI_COMMAND_INTX_DISABLE)
+#define P_CFG_OFF	0x10000ULL
+#define P_BAR_OFF(i)	((uint64_t)((i) + 1) << 32)
+#define P_EXP		0x50		/* its PCI Express capability */
+#define P_GUEST_EXP	0x40		/* and the guest's */
+#define P_NPIECE	4		/* BAR 0's three, BAR 2's one */
+
+static const struct pci_range	p_piece[P_NPIECE] = {
+	{ 0, 0x2000 }, { 0x3000, 0x5000 }, { 0x9000, 0x7000 }, { 0, 1 << 20 }
+};
+static const int		p_piece_bar[P_NPIECE] = { 0, 0, 0, 2 };
+
+static struct {
+	int		 dev;
+	int		 container, group;
+	uint8_t		 cfg[PCI_CFG_SIZE];
+	struct {
+		uint64_t	gpa;
+		uint64_t	size;
+	}		 slot[PCI_SLOT_END];
+	int		 nslot;
+	int		 nintx;
+} pk = { .dev = -1, .container = -1, .group = -1 };
+
+/* The fake KVM's memslots: made over none, taken only when made. */
+static int
+fake_slot(const struct kvm_userspace_memory_region *r)
+{
+	uint32_t	i;
+
+	if (r->slot < PCI_SLOT_BASE || r->slot >= PCI_SLOT_END)
+		BUG("a memslot outside the BARs' numbers");
+	if (r->memory_size == 0) {
+		if (pk.slot[r->slot].size == 0)
+			BUG("a memslot taken that was not made");
+		pk.slot[r->slot].size = 0;
+		pk.nslot--;
+		return (0);
+	}
+	if (pk.slot[r->slot].size != 0)
+		BUG("a memslot made over one that is there");
+	for (i = PCI_SLOT_BASE; i < PCI_SLOT_END; i++)
+		if (pk.slot[i].size != 0 && r->guest_phys_addr <
+		    pk.slot[i].gpa + pk.slot[i].size && pk.slot[i].gpa <
+		    r->guest_phys_addr + r->memory_size)
+			BUG("two memslots over each other");
+	pk.slot[r->slot].gpa = r->guest_phys_addr;
+	pk.slot[r->slot].size = r->memory_size;
+	pk.nslot++;
+	return (0);
+}
+
+/* The fake VFIO: P's container, group and device, as vfio.c asks. */
+static int
+fake_vfio(int fd, unsigned long req, void *arg)
+{
+	struct vfio_iommu_type1_info			*info;
+	struct vfio_iommu_type1_info_cap_iova_range	*r;
+	struct vfio_device_info				*di;
+	struct vfio_region_info				*ri;
+	struct vfio_irq_info				*q;
+	struct vfio_group_status			*gs;
+	size_t						 need;
+
+	switch (req) {
+	case VFIO_GET_API_VERSION:
+		return (VFIO_API_VERSION);
+	case VFIO_CHECK_EXTENSION:
+		return ((int)(uintptr_t)arg == VFIO_TYPE1v2_IOMMU);
+	case VFIO_GROUP_GET_STATUS:
+		gs = arg;
+		gs->flags = VFIO_GROUP_FLAGS_VIABLE;
+		return (0);
+	case VFIO_GROUP_SET_CONTAINER:
+	case VFIO_SET_IOMMU:
+		return (0);
+	case VFIO_GROUP_GET_DEVICE_FD:
+		if (strcmp(arg, P_ADDR) != 0)
+			BUG("a device that is not P's");
+		return (pk.dev);
+	}
+	if (fd == pk.container && req == VFIO_IOMMU_GET_INFO) {
+		info = arg;
+		need = sizeof(*info) + sizeof(*r) + sizeof(r->iova_ranges[0]);
+		info->flags = VFIO_IOMMU_INFO_PGSIZES | VFIO_IOMMU_INFO_CAPS;
+		info->iova_pgsizes = 0x1000;
+		if (info->argsz < need) {
+			info->argsz = (uint32_t)need;
+			info->cap_offset = 0;
+			return (0);
+		}
+		info->cap_offset = sizeof(*info);
+		r = (void *)((uint8_t *)info + sizeof(*info));
+		memset(r, 0, sizeof(*r));
+		r->header.id = VFIO_IOMMU_TYPE1_INFO_CAP_IOVA_RANGE;
+		r->nr_iovas = 1;
+		r->iova_ranges[0].end = 0xfedfffffULL;
+		return (0);
+	}
+	if (fd == pk.container && req == VFIO_IOMMU_MAP_DMA)
+		return (0);
+	if (fd != pk.dev)
+		BUG("a VFIO request on no descriptor of P's");
+	switch (req) {
+	case VFIO_DEVICE_GET_INFO:
+		di = arg;
+		di->flags = VFIO_DEVICE_FLAGS_PCI | VFIO_DEVICE_FLAGS_RESET;
+		di->num_regions = VFIO_PCI_NUM_REGIONS;
+		di->num_irqs = VFIO_PCI_NUM_IRQS;
+		return (0);
+	case VFIO_DEVICE_GET_REGION_INFO:
+		ri = arg;
+		ri->flags = VFIO_REGION_INFO_FLAG_READ |
+		    VFIO_REGION_INFO_FLAG_WRITE;
+		ri->offset = P_BAR_OFF(ri->index);
+		ri->size = 0;
+		if (ri->index == VFIO_PCI_CONFIG_REGION_INDEX) {
+			ri->offset = P_CFG_OFF;
+			ri->size = PCI_CFG_SIZE;
+		} else if (ri->index == 0 || ri->index == 2) {
+			ri->size = ri->index == 0 ? 64 << 10 : 1 << 20;
+			ri->flags |= VFIO_REGION_INFO_FLAG_MMAP;
+		} else if (ri->index == 4)
+			ri->size = 32;
+		return (0);
+	case VFIO_DEVICE_GET_IRQ_INFO:
+		q = arg;
+		q->flags = VFIO_IRQ_INFO_EVENTFD;
+		q->count = q->index == VFIO_PCI_MSIX_IRQ_INDEX ? 0 : 1;
+		return (0);
+	case VFIO_DEVICE_RESET:
+	case VFIO_DEVICE_SET_IRQS:
+		return (0);
+	}
+	BUG("a VFIO request vfio.c does not make");
+}
+
+/* The fake KVM and VFIO: routing, irqfds and memslots, each checked. */
 int
 ioctl(int fd, unsigned long req, ...)
 {
 	struct kvm_irqfd	*q;
 	struct kvm_irq_routing	*r;
+	struct kvm_create_device *cd;
 	va_list			 ap;
 	void			*arg;
+	int			 efd;
 
 	va_start(ap, req);
 	arg = va_arg(ap, void *);
 	va_end(ap);
+	if (_IOC_TYPE(req) == VFIO_TYPE)
+		return (fake_vfio(fd, req, arg));
 	if (_IOC_TYPE(req) != KVMIO)
 		return ((int)syscall(SYS_ioctl, fd, req, arg));
 	switch (req) {
 	case KVM_CHECK_EXTENSION:
 		return (1);
+	case KVM_CREATE_DEVICE:
+		cd = arg;
+		if ((efd = eventfd(0, EFD_CLOEXEC)) == -1)
+			err(1, "eventfd");
+		cd->fd = (uint32_t)efd;
+		return (0);
+	case KVM_SET_DEVICE_ATTR:
+		return (0);
+	case KVM_SET_USER_MEMORY_REGION:
+		return (fake_slot(arg));
 	case KVM_IRQFD:
 		q = arg;
+		if (q->flags == KVM_IRQFD_FLAG_RESAMPLE) {
+			if (pk.nintx++ != 0 || q->gsi != PCI_INTX_BASE)
+				BUG("an INTx irqfd not P's, on GSI 16");
+			return (0);
+		}
 		if (kvm.nirqfd == NFN * NVEC_MAX || q->flags != 0 ||
 		    q->gsi != (uint32_t)(24 + kvm.nirqfd))
 			BUG("an irqfd past the vectors or off its GSI");
@@ -802,8 +993,8 @@ model_fn(uint8_t devfn)
 
 /*
  * V added afresh through vpci_add, as the entropy device adds itself
- * but at 00:02.0, after the fakes, so their BARs keep their places; its
- * BARs as the design gives them, into f.
+ * but at 00:03.0, after the fakes and P, so their BARs keep their
+ * places; its BARs as the design gives them, into f.
  */
 static struct pci_fn *
 vadd(struct pci_func *f)
@@ -853,6 +1044,136 @@ caps(const struct mfn *m, int i)
 	return (at);
 }
 
+static void
+put16(uint8_t *p, uint32_t off, uint16_t v)
+{
+	memcpy(p + off, &v, sizeof(v));
+}
+
+/*
+ * P's device as the fake VFIO hands it over: its config space, as it
+ * reads after the reset, into its memfd; then vfio_start, which puts P
+ * on the bus at 00:02.0.  Into f, P's BARs as the guest gets them.
+ */
+static void
+pstart(struct pci_func *f)
+{
+	uint8_t	*c = pk.cfg;
+
+	memset(c, 0, sizeof(pk.cfg));
+	put16(c, PCI_VENDOR_ID, 0x10de);
+	put16(c, PCI_DEVICE_ID, 0x28b8);
+	put16(c, PCI_COMMAND, P_CMD);
+	put16(c, PCI_STATUS, PCI_STATUS_CAP_LIST);
+	put32(c, PCI_CLASS_REVISION, 0x030200a1);
+	put32(c, PCI_BASE_ADDRESS_2, PCI_BASE_ADDRESS_MEM_TYPE_64 |
+	    PCI_BASE_ADDRESS_MEM_PREFETCH);
+	put32(c, PCI_BASE_ADDRESS_4, PCI_BASE_ADDRESS_SPACE_IO);
+	c[PCI_CAPABILITY_LIST] = 0x40;
+	c[PCI_INTERRUPT_PIN] = 1;
+	c[0x40] = PCI_CAP_ID_PM;
+	c[0x41] = P_EXP;
+	c[P_EXP] = PCI_CAP_ID_EXP;
+	c[P_EXP + 1] = 0x90;
+	put16(c, P_EXP + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4);
+	put32(c, P_EXP + PCI_EXP_DEVCAP, 0x8fe1 | PCI_EXP_DEVCAP_FLR);
+	put16(c, P_EXP + PCI_EXP_DEVCTL, 0x2810);
+	put32(c, P_EXP + PCI_EXP_LNKCAP, 0x00411c43);
+	c[0x90] = PCI_CAP_ID_MSIX;
+	put16(c, 0x90 + PCI_MSIX_FLAGS, 3);
+	put32(c, 0x90 + PCI_MSIX_TABLE, 0x2000);
+	put32(c, 0x90 + PCI_MSIX_PBA, 0x8000);
+	if ((pk.dev = memfd_create("fuzz-p", MFD_CLOEXEC)) == -1 ||
+	    ftruncate(pk.dev, (off_t)P_BAR_OFF(PCI_BAR_MAX)) != 0 ||
+	    pwrite(pk.dev, c, sizeof(pk.cfg), (off_t)P_CFG_OFF) !=
+	    (ssize_t)sizeof(pk.cfg))
+		err(1, "P's memfd");
+	if ((pk.container = eventfd(0, EFD_CLOEXEC)) == -1 ||
+	    (pk.group = eventfd(0, EFD_CLOEXEC)) == -1)
+		err(1, "eventfd");
+	memset(pk.slot, 0, sizeof(pk.slot));
+	pk.nslot = pk.nintx = 0;
+	if (vfio_addrs(P_ADDR) != NULL ||
+	    vfio_start(&vm, pk.container, pk.group) != 0)
+		BUG("vfio_start refused P");
+	memset(f, 0, sizeof(*f));
+	f->dev = 2;
+	f->bar[0].size = 64 << 10;
+	f->bar[2].size = 1 << 20;
+	f->bar[2].is64 = 1;
+	f->bar[2].prefetch = 1;
+	f->msix_bar = -1;
+}
+
+/*
+ * After each record: P's device as it was set up but for its command
+ * register, which holds its own bits and the model's three; and the
+ * memslots each piece of P's decoded BARs, at the model's address.
+ */
+static void
+check_p(void)
+{
+	const struct mfn	*m = &mfn[PFN];
+	uint8_t			 cfg[PCI_CFG_SIZE];
+	uint64_t		 gpa;
+	uint32_t		 s;
+	int			 i, k, n = 0;
+
+	if (pread(pk.dev, cfg, sizeof(cfg), (off_t)P_CFG_OFF) !=
+	    (ssize_t)sizeof(cfg))
+		err(1, "pread");
+	if (memcmp(cfg, pk.cfg, PCI_COMMAND) != 0 ||
+	    memcmp(cfg + PCI_COMMAND + 2, pk.cfg + PCI_COMMAND + 2,
+	    sizeof(cfg) - PCI_COMMAND - 2) != 0)
+		BUG("a config write reached P's device past its command");
+	if (get16(cfg, PCI_COMMAND) != (P_CMD | (get16(m->cfg, PCI_COMMAND) &
+	    P_FWD)))
+		BUG("P's device's command not the model's three bits");
+	for (i = 0; i < nmdec; i++) {
+		if (mdec[i].fn != PFN)
+			continue;
+		for (k = 0; k < P_NPIECE; k++) {
+			if (p_piece_bar[k] != mdec[i].bar)
+				continue;
+			gpa = mdec[i].base + p_piece[k].off;
+			for (s = PCI_SLOT_BASE; s < PCI_SLOT_END; s++)
+				if (pk.slot[s].size == p_piece[k].len &&
+				    pk.slot[s].gpa == gpa)
+					break;
+			if (s == PCI_SLOT_END)
+				BUG("a piece of P's decoded BAR with no "
+				    "memslot");
+			n++;
+		}
+	}
+	if (n != pk.nslot)
+		BUG("a memslot where the model decodes no BAR of P's");
+}
+
+/*
+ * P's capabilities as the design gives them: PCI Express alone, at 0x40,
+ * a root-complex integrated endpoint without FLR, its Device Control
+ * and Device Control 2 the guest's to write but the FLR bit, into the
+ * model's mask; its pin INTA.
+ */
+static void
+pcaps(struct mfn *m)
+{
+	const uint8_t	*c = m->cfg + P_GUEST_EXP;
+
+	if (m->cfg[PCI_CAPABILITY_LIST] != P_GUEST_EXP ||
+	    c[0] != PCI_CAP_ID_EXP || c[1] != 0 ||
+	    (get16(c, PCI_EXP_FLAGS) & PCI_EXP_FLAGS_TYPE) >> 4 !=
+	    PCI_EXP_TYPE_RC_END ||
+	    (get32(c, PCI_EXP_DEVCAP) & PCI_EXP_DEVCAP_FLR) ||
+	    get32(c, PCI_EXP_LNKCAP) != 0 ||
+	    m->cfg[PCI_INTERRUPT_PIN] != 1)
+		BUG("P's capabilities or pin not the design's");
+	put16(m->wmask, P_GUEST_EXP + PCI_EXP_DEVCTL,
+	    (uint16_t)~PCI_EXP_DEVCTL_BCR_FLR);
+	put16(m->wmask, P_GUEST_EXP + PCI_EXP_DEVCTL2, 0xffff);
+}
+
 /*
  * The functions added, each header read back as the VMM wrote it -- a
  * function of the VMM's own fills only its first 256 bytes, the rest 0
@@ -879,9 +1200,11 @@ model_init(void)
 		if (i < NFAKE) {
 			f = fake(i);
 			m->fn = pci_add(&vm, &f);
-		} else
+		} else if (i == PFN)
+			pstart(&f);
+		else
 			m->fn = vadd(&f);
-		if (m->fn == NULL)
+		if (m->fn == NULL && i != PFN)
 			BUG("pci_add refused a function");
 		m->nvec = f.nvec;
 		m->xbar = f.msix_bar;
@@ -898,21 +1221,25 @@ model_init(void)
 				BUG("the ECAM not the bus's");
 			memcpy(m->cfg + reg, data, 4);
 		}
-		if ((m->xcap = caps(m, i)) == 0)
+		if (i != PFN && (m->xcap = caps(m, i)) == 0)
 			BUG("the capability list not the design's");
+		if (i == PFN)
+			pcaps(m);
 		m->wmask[PCI_COMMAND] = PCI_COMMAND_MEMORY |
 		    PCI_COMMAND_MASTER;
 		m->wmask[PCI_COMMAND + 1] = PCI_COMMAND_INTX_DISABLE >> 8;
 		m->wmask[PCI_CACHE_LINE_SIZE] = 0xff;
 		m->wmask[PCI_LATENCY_TIMER] = 0xff;
 		m->wmask[PCI_INTERRUPT_LINE] = 0xff;
-		m->wmask[MSIX_CTL(m) + 1] = (MSIX_ENABLE | MSIX_MASKALL) >> 8;
-		if (m->cfg[m->xcap] != PCI_CAP_ID_MSIX ||
+		if (i != PFN)
+			m->wmask[MSIX_CTL(m) + 1] =
+			    (MSIX_ENABLE | MSIX_MASKALL) >> 8;
+		if (i != PFN && (m->cfg[m->xcap] != PCI_CAP_ID_MSIX ||
 		    m->cfg[m->xcap + 1] != 0 ||
 		    get16(m->cfg, MSIX_CTL(m)) != m->nvec - 1 ||
 		    get32(m->cfg, m->xcap + 4) != (uint32_t)m->xbar ||
 		    get32(m->cfg, m->xcap + 8) !=
-		    (uint32_t)(PBA_OFF | m->xbar))
+		    (uint32_t)(PBA_OFF | m->xbar)))
 			BUG("the MSI-X capability not the design's");
 		for (j = 0; j < PCI_BAR_MAX; j++) {
 			size = m->bar[j].size;
@@ -962,10 +1289,10 @@ anchor(uint8_t a)
 
 	_Static_assert(sizeof(fixed_anchor) / sizeof(fixed_anchor[0]) ==
 	    NFIXED, "an anchor each");
-	if (i >= NFAKE * PCI_BAR_MAX + NFIXED)
+	if (i >= NBARFN * PCI_BAR_MAX + NFIXED)
 		return (mbase(&mfn[VFN], i == NANCHOR - 1 ? 2 : 0));
-	if (i >= NFAKE * PCI_BAR_MAX)
-		return (fixed_anchor[i - NFAKE * PCI_BAR_MAX]);
+	if (i >= NBARFN * PCI_BAR_MAX)
+		return (fixed_anchor[i - NBARFN * PCI_BAR_MAX]);
 	m = &mfn[i / PCI_BAR_MAX];
 	i %= PCI_BAR_MAX;
 	if (m->bar[i].size == 0)
@@ -1088,6 +1415,11 @@ bar_access(uint64_t addr, uint32_t len, uint8_t *data, int is_write)
 		    is_write);
 		return;
 	}
+	if (e->fn == PFN) {
+		if (last.n != n)
+			BUG("P's BAR reached a fake");
+		return;
+	}
 	if (e->fn == VFN) {
 		if (last.n != n)
 			BUG("V's BAR 0 reached a fake");
@@ -1189,13 +1521,15 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 	vm.mem64_end = pci_mem64_end(widths[in[0] % 4].eax);
 	if (vm.mem64_end != widths[in[0] % 4].end)
 		BUG("the 64-bit window's end not the design's");
-	if ((vm.ram = calloc(1, RAM_SIZE)) == NULL)
-		err(1, "calloc");
+	if ((vm.ram = aligned_alloc(4096, RAM_SIZE)) == NULL)
+		err(1, "aligned_alloc");
+	memset(vm.ram, 0, RAM_SIZE);
 	vm.ram_size = RAM_SIZE;
 	model_init();
 	check_table();
 	check_msix();
 	check_v();
+	check_p();
 	for (r = in + 1; r + REC <= in + size; r += REC) {
 		op = r[0];
 		if (op & OP_FIRE) {
@@ -1203,6 +1537,7 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 			pci_msix_fire(m->fn, r[2] % m->nvec);
 			mfire(m, r[2] % m->nvec);
 			check_msix();
+			check_p();
 			continue;
 		}
 		len = 1 + r[1] % 8;
@@ -1234,8 +1569,11 @@ LLVMFuzzerTestOneInput(const uint8_t *in, size_t size)
 		check_table();
 		check_msix();
 		check_v();
+		check_p();
 	}
 	pci_stop();
+	vfio_stop();		/* closes P's device, pk.dev */
+	pk.dev = -1;
 	(void)pthread_mutex_destroy(&vt.mtx);
 	free(vm.ram);
 	vm.ram = NULL;
