@@ -2129,6 +2129,13 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_te
 # that is missing.
 # The rootfs the VM's volume is made from: the one check-container uses.
 ROOTFS ?= $(HOME)/scrotwmos-root
+# The monitor under a container that floods its standard error for 60 s
+# (doc/design-gpu-blame.md): needs passwordless sudo, wtype and
+# the rootfs.
+check-mon-flood: $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@ROOTFS=$(ROOTFS) sh test_mon_flood.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
+
 # The switch suite alone: the one a stage's e2e run is, on the musl
 # swm-wl and swm-vmm the appliance ships (top-level check-vm-switch
 # builds them), this tree's, in its own directory in the root (the top
@@ -2451,7 +2458,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-tsan vmm-brk vmm-pcitest swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
