@@ -91,7 +91,7 @@ mkdev(const char *sys, const char *bus, const char *dev, const char *alias)
 static void
 test_names(void)
 {
-	char	 sys[] = "/tmp/test-fw-sys.XXXXXX", cmd[64], *names[8];
+	char	 sys[] = "/tmp/test-fw-sys.XXXXXX", cmd[128], *names[8];
 	int	 n, i;
 
 	if (mkdtemp(sys) == NULL)
@@ -115,6 +115,18 @@ test_names(void)
 	    strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0,
 	    "names: each present driver's, once; tg3's NIC absent; a path "
 	    "out left");
+	for (i = 0; i < n; i++)
+		free(names[i]);
+	/* tg3's NIC, held as the boot holds a GPU: still no tg3 firmware. */
+	mkdev(sys, "pci", "0000:03:00.0",
+	    "pci:v000014E4d00001677sv00001043sd00001A13bc02sc00i00");
+	(void)snprintf(cmd, sizeof(cmd), "echo pci-stub > "
+	    "%s/bus/pci/devices/0000:03:00.0/driver_override", sys);
+	if (system(cmd) != 0)
+		errx(1, "%s", cmd);
+	n = firmware_names(&firmware_map, sys, names, 8);
+	check(n == 4 && strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0,
+	    "names: a device the boot holds (pci-stub) wants none");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	n = firmware_names(&firmware_map, sys, names, 3);

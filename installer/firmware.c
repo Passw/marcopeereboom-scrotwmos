@@ -60,9 +60,38 @@ name_ok(const char *name)
 }
 
 /*
+ * Whether the device whose modalias file is path is held: its
+ * driver_override pci-stub, as the boot holds every display and
+ * accelerator function (kernel/host.fragment, pci-stub.ids) until dom0
+ * lets one go.  No driver of dom0's binds a held one, so it wants no
+ * firmware of dom0's: a VM it goes to brings its own.
+ */
+static int
+dev_held(const char *path)
+{
+	char	 ov[PATH_MAX], buf[32];
+	ssize_t	 r;
+	int	 fd;
+
+	if (strstr(path, "/bus/pci/devices/") == NULL ||
+	    snprintf(ov, sizeof(ov), "%.*s/driver_override",
+	    (int)(strrchr(path, '/') - path), path) >= (int)sizeof(ov) ||
+	    (fd = open(ov, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	r = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (r <= 0)
+		return (0);
+	buf[r] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	return (strcmp(buf, "pci-stub") == 0);
+}
+
+/*
  * Every device's modalias under sys: *dev (malloc'd, each malloc'd) and
- * *ndev.  A device that has none, or cannot be read, is not one.  0; 1
- * when sys cannot be walked; -1 on no memory.
+ * *ndev.  A device that has none, or cannot be read, is not one; nor is
+ * one the boot holds (dev_held).  0; 1 when sys cannot be walked; -1 on
+ * no memory.
  */
 static int
 dev_aliases(const char *sys, char ***dev, size_t *ndev)
@@ -94,7 +123,8 @@ dev_aliases(const char *sys, char ***dev, size_t *ndev)
 	if ((v = calloc(g.gl_pathc, sizeof(*v))) == NULL)
 		goto out;
 	for (i = 0; i < g.gl_pathc; i++) {
-		if ((fd = open(g.gl_pathv[i], O_RDONLY | O_CLOEXEC)) < 0)
+		if (dev_held(g.gl_pathv[i]) ||
+		    (fd = open(g.gl_pathv[i], O_RDONLY | O_CLOEXEC)) < 0)
 			continue;
 		r = read(fd, buf, sizeof(buf) - 1);
 		(void)close(fd);
