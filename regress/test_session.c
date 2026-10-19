@@ -2919,6 +2919,155 @@ test_vm_gpu_path(void)
 	printf("PASS: a VM's GPU device path for each pick\n");
 }
 
+/* A file under root, made with its directories, holding v ("": empty). */
+static void
+gate_put(const char *root, const char *file, const char *v)
+{
+	char	 path[PATH_MAX], cmd[PATH_MAX + 16];
+	FILE	*f;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", root, file);
+	(void)snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", path);
+	*strrchr(cmd, '/') = '\0';
+	(void)strlcat(cmd, "'", sizeof(cmd));
+	if (system(cmd) != 0 || (f = fopen(path, "w")) == NULL ||
+	    fprintf(f, "%s\n", v) < 0 || fclose(f) != 0)
+		printf("  gate_put %s: %s\n", path, strerror(errno));
+}
+
+/*
+ * Hang blame's run-time gate (gpu_hang_gate; doc/design-gpu-blame.md,
+ * "Turning the shared paths on") on a fake sysfs and proc, and the rule
+ * that gives a VM a shared path: GPU_SHARED_ON && gate && !tripped, for
+ * each of the eight cases, and the trip's alert in place of
+ * ALERT_GPU_SHARED_OFF.
+ */
+static void
+test_vm_gpu_gate(void)
+{
+	static const struct {
+		const char	*file;	/* under sys/ or proc/ */
+		const char	*v;	/* NULL: removed; "/": a directory */
+		const char	*why;	/* in the reason */
+	} one[] = {
+		{ "sys/class/drm/card0/engine/rcs0/preempt_timeout_ms", "640",
+		    "rcs0's preempt timeout is 640 ms" },
+		{ "sys/class/drm/card0/engine/rcs0/preempt_timeout_ms", "/",
+		    "rcs0's preempt timeout is not read" },
+		{ "sys/class/drm/card0/engine/bcs0/heartbeat_interval_ms", "0",
+		    "bcs0's heartbeat is 0 ms" },
+		{ "sys/class/drm/card0/engine/bcs0/heartbeat_interval_ms",
+		    "2501", "bcs0's heartbeat is 2501 ms" },
+		{ "sys/class/drm/card0/engine/rcs0/heartbeat_interval_ms", NULL,
+		    "rcs0's heartbeat is not read" },
+		{ "sys/class/drm/card0/engine/rcs0/timeslice_duration_ms", "0",
+		    "rcs0's timeslice is off" },
+		{ "sys/module/i915/parameters/error_capture", "N",
+		    "error capture is off" },
+		{ "sys/module/i915/parameters/enable_hangcheck", "N",
+		    "hang check is off" },
+		{ "sys/module/i915/parameters/reset", "1",
+		    "engine reset is off" },
+		{ "proc/sys/kernel/pid_max", "1000000",
+		    "pid_max is past six digits" },
+	};
+	static const char *const	good[][2] = {
+		{ "sys/class/drm/card0/engine/rcs0/preempt_timeout_ms", "100" },
+		{ "sys/class/drm/card0/engine/rcs0/heartbeat_interval_ms",
+		    "2500" },
+		{ "sys/class/drm/card0/engine/rcs0/timeslice_duration_ms", "1" },
+		{ "sys/class/drm/card0/engine/bcs0/preempt_timeout_ms", "100" },
+		{ "sys/class/drm/card0/engine/bcs0/heartbeat_interval_ms",
+		    "2500" },
+		{ "sys/module/i915/parameters/error_capture", "Y" },
+		{ "sys/module/i915/parameters/enable_hangcheck", "Y" },
+		{ "sys/module/i915/parameters/reset", "2" },
+		{ "proc/sys/kernel/pid_max", "32768" },
+		{ "sys/bus/pci/devices/0000:00:02.0/drm/card0/dev", "226:0" },
+	};
+	static struct gpu_fn	fn;
+	static struct gpu_box	box;
+	char			dir[] = "/tmp/test-gate.XXXXXX", sys[64];
+	char			proc[64], why[GPU_VMM_LINE_MAX];
+	char			path[PATH_MAX], cmd[PATH_MAX + 32];
+	size_t			i, k;
+	int			ok = 1, on, gate, trip, sh;
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL)
+		FAIL("gate: mkdtemp");
+	(void)snprintf(sys, sizeof(sys), "%s/sys", dir);
+	(void)snprintf(proc, sizeof(proc), "%s/proc", dir);
+	memset(&fn, 0, sizeof(fn));
+	(void)strlcpy(fn.addr, "0000:00:02.0", sizeof(fn.addr));
+	(void)strlcpy(fn.drv, "i915", sizeof(fn.drv));
+	memset(&box, 0, sizeof(box));
+	box.fn = &fn;
+	box.n = 1;
+	box.disp = 0;
+	box.box = GPU_BOX_READ;
+	for (k = 0; k < sizeof(good) / sizeof(good[0]); k++)
+		gate_put(dir, good[k][0], good[k][1]);
+	ASSERT(gpu_hang_gate(sys, proc, "7.2.9", &box, why, sizeof(why)) ==
+	    1 && why[0] == '\0', "gate: every engine at 100, heartbeat 2500, "
+	    "timeslice 1, Y, Y, 2, pid_max 32768, 7.2.9: passes");
+
+	/* Each failure alone, the reason naming it; then put back. */
+	for (i = 0; i < sizeof(one) / sizeof(one[0]); i++) {
+		(void)snprintf(path, sizeof(path), "%s/%s", dir, one[i].file);
+		(void)unlink(path);
+		if (one[i].v != NULL && strcmp(one[i].v, "/") == 0)
+			(void)mkdir(path, 0755);
+		else if (one[i].v != NULL)
+			gate_put(dir, one[i].file, one[i].v);
+		if (gpu_hang_gate(sys, proc, "7.2.9", &box, why,
+		    sizeof(why)) != 0 || strstr(why, one[i].why) == NULL) {
+			printf("  %s = %s: \"%s\"\n", one[i].file,
+			    one[i].v != NULL ? one[i].v : "(none)", why);
+			ok = 0;
+		}
+		(void)rmdir(path);
+		(void)unlink(path);
+		for (k = 0; k < sizeof(good) / sizeof(good[0]); k++)
+			if (strcmp(good[k][0], one[i].file) == 0)
+				gate_put(dir, good[k][0], good[k][1]);
+	}
+	ASSERT(ok, "gate: each failure alone fails it, its line naming why");
+	ASSERT(gpu_hang_gate(sys, proc, "7.2.10", &box, why, sizeof(why)) ==
+	    0 && strstr(why, "7.2.10") != NULL, "gate: the release 7.2.10");
+	(void)strlcpy(fn.drv, "xe", sizeof(fn.drv));
+	ASSERT(gpu_hang_gate(sys, proc, "7.2.9", &box, why, sizeof(why)) ==
+	    0 && strstr(why, "xe, not i915") != NULL, "gate: a driver xe");
+	(void)strlcpy(fn.drv, "i915", sizeof(fn.drv));
+	(void)snprintf(cmd, sizeof(cmd), "mv %s/class/drm/card0/engine "
+	    "%s/class/drm/card0/engine.x", sys, sys);
+	ASSERT(system(cmd) == 0 && gpu_hang_gate(sys, proc, "7.2.9", &box, why,
+	    sizeof(why)) == 0 && strstr(why, "no engine directory") != NULL,
+	    "gate: no engine directory");
+	ASSERT(gpu_hang_gate(sys, proc, "7.2.9", &box, why, sizeof(why)) == 0,
+	    "gate: still fails, nothing put back");
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+	(void)system(cmd);
+
+	/* The eight cases, and the alert each shared pick not given gets. */
+	for (ok = 1, i = 0; i < 8; i++) {
+		on = (i & 4) != 0;
+		gate = (i & 2) != 0;
+		trip = (i & 1) != 0;
+		sh = gpu_shared(on, gate, trip);
+		if (sh != (on && gate && !trip) ||
+		    gpu_shared_alert(on, trip, ALERT_GPU_SHARED_OFF) !=
+		    (on && trip ? ALERT_GPU_HANGS_OFF : ALERT_GPU_SHARED_OFF) ||
+		    gpu_shared_alert(on, trip, ALERT_GPU_NOT_GIVEN) !=
+		    ALERT_GPU_NOT_GIVEN || gpu_shared_alert(on, trip, 0) != 0)
+			ok = 0;
+	}
+	ASSERT(ok, "gate: shared is GPU_SHARED_ON && gate && !tripped, eight "
+	    "cases; a trip's #08020003 in place of #08020002");
+	tests_passed++;
+	printf("PASS: hang blame's gate and the shared paths' rule\n");
+}
+
 /*
  * The identity a session's userland runs as is said in the config,
  * not derived: a number at or above the floor, unique among sessions,
@@ -9185,6 +9334,7 @@ main(int argc, char *argv[])
 	test_vm_files_kvm();
 	test_bus_argv();
 	test_vm_gpu_path();
+	test_vm_gpu_gate();
 	test_gfx_config();
 	test_vfio_config();
 	test_gfx_cgroup_unwind();

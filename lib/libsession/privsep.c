@@ -85,6 +85,7 @@
 #include <sys/sysmacros.h>	/* makedev: a render node */
 #include <sys/syscall.h>
 #include <sys/timex.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 
 #include <arpa/inet.h>		/* ntohl: a lease's rules */
@@ -201,6 +202,16 @@ static struct mon_hang_join	monitor_hang_join;
 static struct mon_hang_grace	monitor_hang_grace;
 static struct mon_hang_ends	monitor_hang_ends;
 static struct mon_hang_trip	monitor_hang_trip;
+/*
+ * F9's record of this boot's hangs (helper.h): the counts, the last
+ * HELPER_HANGS_LAST, the records lost, the full resets; and the run-time
+ * gate (doc/design-gpu-blame.md, "Turning the shared paths on"), its
+ * reason, and whether the trip was a wedge.
+ */
+static struct helper_gpu_hangs	monitor_hang_book;
+static int			monitor_hang_gate_ok;
+static int			monitor_hang_wedged;
+static void			monitor_hang_gate(void);
 _Static_assert(NET_NAT_CLIENTS == MONITOR_MAX_SESSIONS,
     "the conntrack table is sized for every session a client");
 
@@ -2896,6 +2907,17 @@ handle_gpu_status(int ctl_fd)
 
 	gpu_status_pack(&gpu_box, &s);
 	gpu_status_ats("/sys", &s);
+	/* This boot's hangs, and the shared paths' state, the trip first. */
+	s.hangs = monitor_hang_book;
+	if (monitor_hang_trip.tripped)
+		s.hangs.shared = monitor_hang_wedged ? HELPER_SHARED_WEDGE :
+		    HELPER_SHARED_TRIP;
+	else if (!GPU_SHARED_ON)
+		s.hangs.shared = HELPER_SHARED_BUILD;
+	else if (!monitor_hang_gate_ok)
+		s.hangs.shared = HELPER_SHARED_BOX;
+	else
+		s.hangs.shared = HELPER_SHARED_ON;
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
@@ -3879,8 +3901,30 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
 	if (why[0] != '\0')
 		warnx("session %s: %s", cfg->name, why);
 	gpu_tree(device_gpu_box(), &vm, NULL, &pick);
-	code = gpu_vmm_path(&pick, cfg->name, GPU_SHARED_ON, &cfg->vm_gpu,
+	/*
+	 * The shared paths only with the build's word, the gate and no trip
+	 * (doc/design-gpu-blame.md, "Turning the shared paths on"): the
+	 * gate read again at each VM start on a shared path while it holds.
+	 */
+	if (GPU_SHARED_ON && monitor_hang_gate_ok &&
+	    !monitor_hang_trip.tripped &&
+	    (pick.path == GPU_NCTX || pick.path == GPU_VENUS))
+		monitor_hang_gate();
+	code = gpu_vmm_path(&pick, cfg->name, gpu_shared(GPU_SHARED_ON,
+	    monitor_hang_gate_ok, monitor_hang_trip.tripped), &cfg->vm_gpu,
 	    line, len);
+	if (code == ALERT_GPU_SHARED_OFF && GPU_SHARED_ON) {
+		if (monitor_hang_trip.tripped)
+			(void)snprintf(line, len, "gpu: %s: shared paths off "
+			    "until reboot: GPU hangs no VM was named for; no "
+			    "GPU given", cfg->name);
+		else
+			(void)snprintf(line, len, "gpu: %s: shared paths off: "
+			    "%s; no GPU given", cfg->name,
+			    monitor_hang_book.why);
+	}
+	code = gpu_shared_alert(GPU_SHARED_ON, monitor_hang_trip.tripped,
+	    code);
 	if (vm.nctx && strcmp(cfg->vm_gpu, "nctx") != 0) {
 		(void)close(cfg->initrd_fd);
 		cfg->initrd_fd = 0;
@@ -5672,6 +5716,57 @@ monitor_hang_open(void)
 	}
 }
 
+/*
+ * The run-time gate (gpu_hang_gate), checks 1 to 6: at the loop's start,
+ * after the reader, and again at each VM start on a shared path while it
+ * holds; a failure turns the shared paths off for this boot, said once.
+ */
+static void
+monitor_hang_gate(void)
+{
+	struct utsname	u;
+
+	if (monitor_hang_fd < 0)
+		(void)strlcpy(monitor_hang_book.why, "the kernel log is not "
+		    "read", sizeof(monitor_hang_book.why));
+	else if (uname(&u) != 0)
+		(void)strlcpy(monitor_hang_book.why, "the kernel's release is "
+		    "not read", sizeof(monitor_hang_book.why));
+	else if (gpu_hang_gate("/sys", "/proc", u.release, &gpu_box,
+	    monitor_hang_book.why, sizeof(monitor_hang_book.why))) {
+		monitor_hang_gate_ok = 1;
+		return;
+	}
+	warnx("gpu: shared paths off: %s", monitor_hang_book.why);
+	monitor_hang_gate_ok = 0;
+}
+
+/* One hang into F9's book: its owner's count, the newest of the last. */
+_Static_assert(MON_HANG_NOONE == HELPER_HANG_NOONE &&
+    MON_HANG_VM == HELPER_HANG_VM &&
+    MON_HANG_CONTAINER == HELPER_HANG_CONTAINER &&
+    MON_HANG_DOM0 == HELPER_HANG_DOM0,
+    "a hang's owner, as F9's record says it");
+
+static void
+monitor_hang_book_add(uint32_t kind, const char *name, uint64_t usec)
+{
+	struct helper_gpu_hangs	*b = &monitor_hang_book;
+
+	if (kind > HELPER_HANG_DOM0)
+		return;
+	b->count[kind]++;
+	memmove(&b->last[1], &b->last[0], (HELPER_HANGS_LAST - 1) *
+	    sizeof(b->last[0]));
+	memset(&b->last[0], 0, sizeof(b->last[0]));
+	b->last[0].usec = usec;
+	b->last[0].kind = kind;
+	if (name != NULL)
+		(void)strlcpy(b->last[0].name, name, sizeof(b->last[0].name));
+	if (b->nlast < HELPER_HANGS_LAST)
+		b->nlast++;
+}
+
 /* The kernel's time now, the records' clock, in microseconds. */
 static uint64_t
 monitor_kernel_usec(void)
@@ -5707,6 +5802,7 @@ monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
 	int		act;
 
 	act = mon_hang_count_vm(&ms->hangs, usec, &minute);
+	monitor_hang_book_add(HELPER_HANG_VM, ms->name, usec);
 	warnx("gpu: %s: GPU hang, %u in the last minute (VM)", ms->name,
 	    minute);
 	if (act & MON_HANG_DO_BAND)
@@ -5733,8 +5829,10 @@ monitor_hang(const struct mon_hang_ev *ev)
 	int			i;
 
 	if (ev->what == MON_HANG_WEDGE) {
-		if (mon_hang_count_wedge(&monitor_hang_trip))
+		if (mon_hang_count_wedge(&monitor_hang_trip)) {
+			monitor_hang_wedged = 1;
 			monitor_hang_trip_now("the GPU is wedged");
+		}
 		return;
 	}
 	/* The capture of a hang whose owner just ended: logged alone. */
@@ -5755,6 +5853,8 @@ monitor_hang(const struct mon_hang_ev *ev)
 	}
 	mon_hang_owner("/proc", ev->pid, s, MONITOR_MAX_SESSIONS,
 	    &monitor_hang_grace, (uint64_t)monitor_now_ms(), &o);
+	if (ev->kind == MON_HANG_F)
+		monitor_hang_book.full++;
 	if (ev->pid != 0)
 		(void)snprintf(pid, sizeof(pid), "pid %u", ev->pid);
 	else
@@ -5762,6 +5862,7 @@ monitor_hang(const struct mon_hang_ev *ev)
 	switch (o.who) {
 	case MON_HANG_VM:
 		if (o.grace) {
+			monitor_hang_book_add(HELPER_HANG_VM, o.name, ev->usec);
 			warnx("gpu: %s: GPU hang after its vmm-gfx ended (VM)",
 			    o.name);
 			return;
@@ -5769,6 +5870,7 @@ monitor_hang(const struct mon_hang_ev *ev)
 		monitor_hang_vm(&msessions[o.slot], ev->usec);
 		return;
 	case MON_HANG_CONTAINER:
+		monitor_hang_book_add(HELPER_HANG_CONTAINER, o.name, ev->usec);
 		if (mon_hang_count_container(&msessions[o.slot].hangs,
 		    ev->usec, &minute) & MON_HANG_DO_BAND)
 			mon_async_raise(&monitor_alerts, ALERT_GPU_HANG,
@@ -5781,6 +5883,8 @@ monitor_hang(const struct mon_hang_ev *ev)
 		break;
 	}
 	i = mon_hang_count_noone(&monitor_hang_trip, ev->usec, &minute);
+	monitor_hang_book_add(o.who == MON_HANG_DOM0 ? HELPER_HANG_DOM0 :
+	    HELPER_HANG_NOONE, NULL, ev->usec);
 	if (o.who == MON_HANG_DOM0)
 		warnx("gpu: dom0: GPU hang (%s), %u in the last minute named "
 		    "no VM", pid, minute);
@@ -5839,6 +5943,7 @@ monitor_hang_pass(void)
 		monitor_hang_fd = -1;
 	}
 	for (k = 0; k < lost; k++) {
+		monitor_hang_book.lost++;
 		warnx("gpu: kernel records lost; counted as a GPU hang of no "
 		    "session");
 		memset(&lost_ev, 0, sizeof(lost_ev));
@@ -5929,6 +6034,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	}
 	monitor_gpu_gate();
 	monitor_hang_open();
+	monitor_hang_gate();
 	seat_client = -1;
 
 	/*

@@ -258,6 +258,15 @@ void	gpu_status_ats(const char *sysroot, struct helper_gpu_status *s);
  */
 int	gpu_status_check(struct helper_gpu_status *s);
 
+struct helper_gpu_hangs;
+/*
+ * F9's hang part, line k into buf: 0 the shared paths' state, 1 the
+ * hangs by owner, 2 the records lost and the full resets, then the last
+ * hangs, the newest first.  1, or 0 past its last line.
+ */
+int	gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf,
+	    size_t len);
+
 /* One GPU of the box. */
 struct gpu_one {
 	size_t			 fi;		/* its index in box->fn[] */
@@ -339,8 +348,42 @@ void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
  * Whether the shared paths, native context and Venus, are given: 0 until
  * a GPU hang can be blamed on the VM that caused it (doc/gpu.md, hang
  * blame), which sets it to 1.  A constant in the code, not a setting.
+ * Even at 1 a box gives them only while the run-time gate holds and no
+ * trip has turned them off (gpu_shared; doc/design-gpu-blame.md,
+ * "Turning the shared paths on").
  */
 #define GPU_SHARED_ON		0
+
+/*
+ * The kernel release hang blame's forms are read for: the tree's pin,
+ * kernel/upstream's (test_kernel_patches.sh holds the two together).  A
+ * kernel of another release keeps the shared paths off.
+ */
+#define GPU_KERNEL_RELEASE	"7.2.9"
+
+/* Whether a VM's shared pick is given: on, the gate passed, no trip. */
+int	gpu_shared(int on, int gate, int tripped);
+/*
+ * The alert for a shared pick not given (gpu_vmm_path's code): a trip's,
+ * ALERT_GPU_HANGS_OFF, in place of ALERT_GPU_SHARED_OFF when the build
+ * has the paths on and a trip took them off; else code as it is.
+ */
+uint32_t	gpu_shared_alert(int on, int tripped, uint32_t code);
+
+/*
+ * The run-time gate ("Turning the shared paths on"), checks 2 to 6: the
+ * running kernel's release is GPU_KERNEL_RELEASE; the display GPU's
+ * driver i915; each engine of its DRM card under sysroot
+ * (class/drm/card<N>/engine/<each>): preempt_timeout_ms 100,
+ * heartbeat_interval_ms 1 to 2500, timeslice_duration_ms more than 0
+ * where there is one; i915's error_capture and enable_hangcheck Y and
+ * reset 2 or more; proc's sys/kernel/pid_max at most 999999.  1, or 0
+ * with why ("one engine's preempt timeout is 640", ...).  The monitor's
+ * check 1, its reader, is its own.
+ */
+int	gpu_hang_gate(const char *sysroot, const char *proc,
+	    const char *release, const struct gpu_box *box, char *why,
+	    size_t len);
 /*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
  * "nctx" or "venus" for those picks when shared is 1 (the monitor passes

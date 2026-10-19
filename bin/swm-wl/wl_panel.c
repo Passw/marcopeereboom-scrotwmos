@@ -2666,9 +2666,11 @@ static int		f9d_n, f9d_more, f9_top;
 /*
  * The GPU part, the first lines F9 scrolls: the monitor's box (GPU_STATUS,
  * the gate's results), each GPU and what a VM gets on it, in words from
- * gpu.c's table; at most F9_GPU_LINES, "and N more" the last.
+ * gpu.c's table, "and N more" past them; then this boot's GPU hangs
+ * (gpu_hang_line): the shared paths' state, the counts and the last
+ * hangs.  At most F9_GPU_LINES.
  */
-#define F9_GPU_LINES	12
+#define F9_GPU_LINES	24
 #define F9_GPU_COLS	200
 static char		f9g[F9_GPU_LINES][F9_GPU_COLS];
 static int		f9g_n;
@@ -2841,9 +2843,9 @@ f9_gpu_sample(void)
 {
 	static struct helper_gpu_status	 s;
 	static int			 said = -1;
-	char				 w[96];
+	char				 w[96], hw[F9_GPU_COLS - 12];
 	uint32_t			 i, gave = 0;
-	int				 ok;
+	int				 ok, nh, k;
 
 	f9g_n = 0;
 	ok = privsep_gpu_status(&s) == 0;
@@ -2866,11 +2868,17 @@ f9_gpu_sample(void)
 	for (i = 0; ok && i < s.n; i++)
 		if (s.g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(s.g[i].addr);
-	for (i = 0; ok && i < s.n && f9g_n + 2 < F9_GPU_LINES; i++)
+	/* Room kept for the hangs' lines below the GPUs. */
+	nh = ok ? 3 + (int)s.hangs.nlast : 0;
+	for (i = 0; ok && i < s.n && f9g_n + 2 + nh < F9_GPU_LINES; i++)
 		f9_gpu_one(&s.g[i]);
 	if (ok && s.n - i + s.more > 0)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %u more", "",
 		    s.n - i + s.more);
+	for (k = 0; ok && f9g_n < F9_GPU_LINES &&
+	    gpu_hang_line(&s.hangs, k, hw, sizeof(hw)); k++)
+		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %s",
+		    k == 0 ? "hangs" : "", hw);
 	if (said != f9g_n) {
 		warnx("panel 9: gpu part %d lines", f9g_n);
 		said = f9g_n;

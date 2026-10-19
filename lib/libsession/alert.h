@@ -159,7 +159,9 @@
 #define ALERT_GPU_SHARED_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 2)
 /*
  * GPU hangs that named no VM tripped every VM's shared path off until
- * reboot (doc/design-gpu-blame.md, "The trip"): no object.
+ * reboot (doc/design-gpu-blame.md, "The trip"): no object at the trip,
+ * then the session's slot at each VM start, in place of
+ * ALERT_GPU_SHARED_OFF.
  */
 #define ALERT_GPU_HANGS_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 3)
 /* A VM's GPU process ended; the VM runs on with no GPU.  The session. */

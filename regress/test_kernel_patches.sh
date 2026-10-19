@@ -34,7 +34,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=19
+PLAN=20
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -114,6 +114,16 @@ _w=0; [ -f "$ROOT/kernel/patches/$ASYNC" ] && _w=1
 [ "$_k" = "$_w" ] &&
     pass "BUS_ASYNC_NO_LLC is $_k, the ASYNC patch present: $_w" ||
     fail "BUS_ASYNC_NO_LLC is '$_k', the ASYNC patch present: $_w"
+
+# Hang blame's gate reads its forms only on the release the tree pins
+# (gpu.h GPU_KERNEL_RELEASE): the pin, the patch and the gate move
+# together.
+_r=$(sed -n 's/^#define GPU_KERNEL_RELEASE[[:space:]]*"\(.*\)"$/\1/p' \
+    "$ROOT/lib/libsession/gpu.h")
+_k=$(cut -d' ' -f1 "$ROOT/kernel/upstream")
+[ -n "$_r" ] && [ "$_r" = "$_k" ] &&
+    pass "GPU_KERNEL_RELEASE is the pin's release, $_k" ||
+    fail "GPU_KERNEL_RELEASE is '$_r', the pin's release $_k"
 
 # The SHUTDOWN patch leaves a console's device as it is at power-off and
 # restart, and resets it only under a kexec, whose next kernel must find

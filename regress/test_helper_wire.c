@@ -4115,6 +4115,19 @@ gpu_status_box(struct helper_gpu_status *s)
 	b.g[3].first = 0;
 	b.g[3].unproven = 1U << 8;
 	gpu_status_pack(&b, s);
+	/* This boot's hangs: a VM's, then no one's, the newest first. */
+	s->hangs.count[HELPER_HANG_VM] = 3;
+	s->hangs.count[HELPER_HANG_NOONE] = 1;
+	s->hangs.lost = 1;
+	s->hangs.full = 2;
+	s->hangs.shared = HELPER_SHARED_BUILD;
+	s->hangs.nlast = 2;
+	s->hangs.last[0].usec = 41200345;
+	s->hangs.last[0].kind = HELPER_HANG_VM;
+	(void)strlcpy(s->hangs.last[0].name, "work",
+	    sizeof(s->hangs.last[0].name));
+	s->hangs.last[1].usec = 3000000;
+	s->hangs.last[1].kind = HELPER_HANG_NOONE;
 }
 
 /*
@@ -4129,7 +4142,7 @@ test_gpu_status(void)
 	struct helper_cmd		cmd;
 	pid_t				pid;
 	int				sv[2], i, status, rv;
-	const int			cases = 21;
+	const int			cases = 28;
 
 	for (i = 0; i < cases; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
@@ -4207,6 +4220,29 @@ test_gpu_status(void)
 			case 20:
 				sent.g[1].where = 0;
 				break;
+			case 21:
+				sent.hangs.shared = HELPER_SHARED_WEDGE + 1;
+				break;
+			case 22:
+				sent.hangs.nlast = HELPER_HANGS_LAST + 1;
+				break;
+			case 23:
+				memset(sent.hangs.why, 'w', HELPER_HANG_WHY);
+				break;
+			case 24:
+				sent.hangs.last[1].kind = HELPER_HANG_DOM0 + 1;
+				break;
+			case 25:
+				sent.hangs.last[0].name[0] = '\0';
+				break;
+			case 26:
+				(void)strlcpy(sent.hangs.last[1].name, "x",
+				    HELPER_HANG_NAME);
+				break;
+			case 27:
+				memset(sent.hangs.last[0].name, 'n',
+				    HELPER_HANG_NAME);
+				break;
 			default:
 				break;
 			}
@@ -4255,6 +4291,60 @@ test_gpu_status(void)
 	PASS("gpu: GPU_STATUS, 16 GPUs whole; each bad code refused");
 }
 
+/*
+ * F9's hang part (gpu_hang_line) from the fixture status: the shared
+ * paths' state for each word, the counts, the lost and full resets, the
+ * last hangs newest first, nothing past them; the record's size.
+ */
+static void
+test_gpu_hang_lines(void)
+{
+	static struct helper_gpu_status	s;
+	static const char *const	want[] = {
+		"shared paths: off (build)",
+		"hangs: VM 3, container 0, dom0 0, no one 1",
+		"records lost 1, full resets 2",
+		"41.200 s  VM work",
+		"3.000 s  no one",
+	};
+	char				buf[256];
+	size_t				k;
+	int				ok = 1;
+
+	ASSERT(sizeof(struct helper_gpu_status) == 16 + 16 * 52 + 768,
+	    "gpu: GPU_STATUS's record is its 16 GPUs and its hang part");
+	gpu_status_box(&s);
+	for (k = 0; k < sizeof(want) / sizeof(want[0]); k++)
+		if (!gpu_hang_line(&s.hangs, (int)k, buf, sizeof(buf)) ||
+		    strcmp(buf, want[k]) != 0) {
+			printf("    line %zu: \"%s\"\n", k, buf);
+			ok = 0;
+		}
+	ASSERT(ok && !gpu_hang_line(&s.hangs, 5, buf, sizeof(buf)) &&
+	    !gpu_hang_line(&s.hangs, -1, buf, sizeof(buf)),
+	    "gpu: F9's hang lines from a fixture status, nothing past them");
+	s.hangs.shared = HELPER_SHARED_ON;
+	ok = gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
+	    strcmp(buf, "shared paths: on") == 0;
+	s.hangs.shared = HELPER_SHARED_BOX;
+	(void)strlcpy(s.hangs.why, "engine rcs0's preempt timeout is 640 ms, "
+	    "not 100", sizeof(s.hangs.why));
+	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
+	    strcmp(buf, "shared paths: off (box: engine rcs0's preempt "
+	    "timeout is 640 ms, not 100)") == 0;
+	s.hangs.shared = HELPER_SHARED_TRIP;
+	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
+	    strcmp(buf, "shared paths: off (three GPU hangs in a minute "
+	    "named no VM)") == 0;
+	s.hangs.shared = HELPER_SHARED_WEDGE;
+	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
+	    strcmp(buf, "shared paths: off (the GPU is wedged)") == 0;
+	s.hangs.shared = HELPER_SHARED_WEDGE + 1;
+	ok = ok && !gpu_hang_line(&s.hangs, 0, buf, sizeof(buf));
+	ASSERT(ok, "gpu: the shared paths' state in each word; a bad one none");
+	PASS("gpu: F9's hang part from a fixture status");
+}
+
 static void
 test_gpu_hold(void)
 {
@@ -4267,6 +4357,7 @@ test_gpu_hold(void)
 	gate_cases();
 	swmtool_cases();
 	test_gpu_status();
+	test_gpu_hang_lines();
 	gpu_root_rm();
 }
 

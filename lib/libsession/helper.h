@@ -454,12 +454,55 @@ struct helper_gpu {
 	uint16_t	ats;		/* HELPER_ATS_*, the GPU's own */
 	char		drv[HELPER_GPU_DRV];	/* "" for none */
 };
+/*
+ * This boot's GPU hangs, for F9 (doc/design-gpu-blame.md, "F9"): the
+ * counts by owner, the records lost, the full resets, the last
+ * HELPER_HANGS_LAST hangs, and the shared paths' state with its reason.
+ */
+#define HELPER_HANGS_LAST	8
+#define HELPER_HANG_NAME	64	/* session.h SESSION_NAME_MAX */
+#define HELPER_HANG_WHY		96
+/* shared: the shared paths are ... */
+#define HELPER_SHARED_ON	0	/* on */
+#define HELPER_SHARED_BUILD	1	/* off by the build, GPU_SHARED_ON 0 */
+#define HELPER_SHARED_BOX	2	/* off by the box's gate: why */
+#define HELPER_SHARED_TRIP	3	/* off by three hangs of no VM */
+#define HELPER_SHARED_WEDGE	4	/* off by a wedge */
+/* kind: whose a hang was, mon_hang.h's enum mon_hang_who. */
+#define HELPER_HANG_NOONE	0
+#define HELPER_HANG_VM		1
+#define HELPER_HANG_CONTAINER	2
+#define HELPER_HANG_DOM0	3
+
+struct helper_gpu_hang {
+	uint64_t	usec;		/* its first record's kernel time */
+	uint32_t	kind;		/* HELPER_HANG_* */
+	uint32_t	pad;		/* 0 */
+	char		name[HELPER_HANG_NAME];	/* a session's, or "" */
+};
+struct helper_gpu_hangs {
+	uint32_t		count[4];	/* by HELPER_HANG_* */
+	uint32_t		lost;		/* reads that lost records */
+	uint32_t		full;		/* full resets (F) */
+	uint32_t		shared;		/* HELPER_SHARED_* */
+	uint32_t		nlast;		/* <= HELPER_HANGS_LAST */
+	char			why[HELPER_HANG_WHY];	/* the gate's */
+	/* The last hangs, the newest first. */
+	struct helper_gpu_hang	last[HELPER_HANGS_LAST];
+};
+_Static_assert(sizeof(struct helper_gpu_hang) == 80,
+    "helper_gpu_hang is packed");
+_Static_assert(sizeof(struct helper_gpu_hangs) ==
+    32 + HELPER_HANG_WHY + HELPER_HANGS_LAST * 80,
+    "helper_gpu_hangs is packed");
+
 struct helper_gpu_status {
 	uint32_t		n;	/* <= HELPER_GPUS */
 	uint32_t		box;	/* GPU_BOX_* */
 	uint32_t		more;	/* GPUs past n, <= HELPER_GPU_MORE */
 	uint32_t		pad;	/* 0 */
 	struct helper_gpu	g[HELPER_GPUS];
+	struct helper_gpu_hangs	hangs;
 };
 _Static_assert(sizeof(struct helper_gpu) == 52, "helper_gpu is packed");
 _Static_assert(offsetof(struct helper_gpu, vendor) == 16 &&
@@ -469,8 +512,8 @@ _Static_assert(offsetof(struct helper_gpu, vendor) == 16 &&
     offsetof(struct helper_gpu, unproven) == 32 &&
     offsetof(struct helper_gpu, drv) == 36, "helper_gpu's fields");
 _Static_assert(sizeof(struct helper_gpu_status) ==
-    16 + HELPER_GPUS * sizeof(struct helper_gpu),
-    "helper_gpu_status is packed");
+    16 + HELPER_GPUS * sizeof(struct helper_gpu) +
+    sizeof(struct helper_gpu_hangs), "helper_gpu_status is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

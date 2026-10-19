@@ -1321,6 +1321,30 @@ gpu_addr_ok(const char *a)
 	return (a[len - 1] <= '7');
 }
 
+/*
+ * The hang part as the compositor takes it: each code in range, each
+ * name and the why ended within its field; a name only on a VM or a
+ * container.  0, or -1.
+ */
+static int
+gpu_hangs_check(const struct helper_gpu_hangs *h)
+{
+	uint32_t	i;
+
+	if (h->shared > HELPER_SHARED_WEDGE || h->nlast > HELPER_HANGS_LAST ||
+	    memchr(h->why, '\0', sizeof(h->why)) == NULL)
+		return (-1);
+	for (i = 0; i < h->nlast; i++)
+		if (h->last[i].kind > HELPER_HANG_DOM0 || h->last[i].pad != 0 ||
+		    memchr(h->last[i].name, '\0',
+		    sizeof(h->last[i].name)) == NULL ||
+		    ((h->last[i].kind == HELPER_HANG_VM ||
+		    h->last[i].kind == HELPER_HANG_CONTAINER) !=
+		    (h->last[i].name[0] != '\0')))
+			return (-1);
+	return (0);
+}
+
 int
 gpu_status_check(struct helper_gpu_status *s)
 {
@@ -1351,5 +1375,219 @@ gpu_status_check(struct helper_gpu_status *s)
 			    !(gpu_rows[h->row[p]].paths & status_path[p])))
 				return (-1);
 	}
-	return (0);
+	return (gpu_hangs_check(&s->hangs));
+}
+
+int
+gpu_shared(int on, int gate, int tripped)
+{
+	return (on && gate && !tripped);
+}
+
+uint32_t
+gpu_shared_alert(int on, int tripped, uint32_t code)
+{
+	if (code == ALERT_GPU_SHARED_OFF && on && tripped)
+		return (ALERT_GPU_HANGS_OFF);
+	return (code);
+}
+
+/* A file under dir as a decimal number, or -1 (none, or not one). */
+static long
+gate_num(const char *dir, const char *file)
+{
+	char	v[32], *e;
+	long	n;
+
+	if (sys_line(dir, file, v, sizeof(v)) != 0 || v[0] == '\0')
+		return (-1);
+	errno = 0;
+	n = strtol(v, &e, 10);
+	if (errno != 0 || *e != '\0' || n < 0)
+		return (-1);
+	return (n);
+}
+
+/* The display GPU's DRM card under sysroot, "card<N>", into card. */
+static int
+gate_card(const char *sysroot, const char *addr, char *card, size_t len)
+{
+	char		 dir[PATH_MAX];
+	struct dirent	*de;
+	DIR		*d;
+	int		 rc = -1;
+
+	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s/drm", sysroot,
+	    addr) >= (int)sizeof(dir) || (d = opendir(dir)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL)
+		if (strncmp(de->d_name, "card", 4) == 0 &&
+		    strlcpy(card, de->d_name, len) < len) {
+			rc = 0;
+			break;
+		}
+	(void)closedir(d);
+	return (rc);
+}
+
+/* Each engine of card, as the gate wants it.  1, or 0 with why. */
+static int
+gate_engines(const char *sysroot, const char *card, char *why, size_t len)
+{
+	char		 dir[PATH_MAX], eng[PATH_MAX], t[16];
+	struct dirent	*de;
+	DIR		*d;
+	long		 v;
+	int		 n = 0, ok = 1;
+
+	if (snprintf(dir, sizeof(dir), "%s/class/drm/%s/engine", sysroot,
+	    card) >= (int)sizeof(dir) || (d = opendir(dir)) == NULL) {
+		(void)snprintf(why, len, "the display GPU has no engine "
+		    "directory");
+		return (0);
+	}
+	while (ok && (de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		if (snprintf(eng, sizeof(eng), "%s/%s", dir, de->d_name) >=
+		    (int)sizeof(eng))
+			continue;
+		n++;
+		if ((v = gate_num(eng, "preempt_timeout_ms")) != 100) {
+			if (v < 0)
+				(void)snprintf(why, len, "engine %s's preempt "
+				    "timeout is not read", de->d_name);
+			else
+				(void)snprintf(why, len, "engine %s's preempt "
+				    "timeout is %ld ms, not 100", de->d_name,
+				    v);
+			ok = 0;
+		} else if ((v = gate_num(eng, "heartbeat_interval_ms")) < 1 ||
+		    v > 2500) {
+			if (v < 0)
+				(void)snprintf(why, len, "engine %s's "
+				    "heartbeat is not read", de->d_name);
+			else
+				(void)snprintf(why, len, "engine %s's "
+				    "heartbeat is %ld ms, not 1 to 2500",
+				    de->d_name, v);
+			ok = 0;
+		} else if (sys_line(eng, "timeslice_duration_ms", t,
+		    sizeof(t)) == 0 &&
+		    gate_num(eng, "timeslice_duration_ms") < 1) {
+			(void)snprintf(why, len, "engine %s's timeslice is "
+			    "off", de->d_name);
+			ok = 0;
+		}
+	}
+	(void)closedir(d);
+	if (ok && n == 0) {
+		(void)snprintf(why, len, "the display GPU has no engine");
+		ok = 0;
+	}
+	return (ok);
+}
+
+int
+gpu_hang_gate(const char *sysroot, const char *proc, const char *release,
+    const struct gpu_box *box, char *why, size_t len)
+{
+	char		 dir[PATH_MAX], card[64], v[16];
+	const char	*drv;
+	long		 n;
+
+	why[0] = '\0';
+	if (strcmp(release, GPU_KERNEL_RELEASE) != 0) {
+		(void)snprintf(why, len, "the kernel is %s, not %s", release,
+		    GPU_KERNEL_RELEASE);
+		return (0);
+	}
+	if (box->box != GPU_BOX_READ || box->disp < 0) {
+		(void)snprintf(why, len, "no display GPU");
+		return (0);
+	}
+	drv = box->fn[box->disp].drv;
+	if (strcmp(drv, "i915") != 0) {
+		(void)snprintf(why, len, "the display GPU's driver is %s, not "
+		    "i915", drv[0] != '\0' ? drv : "none");
+		return (0);
+	}
+	if (gate_card(sysroot, box->fn[box->disp].addr, card,
+	    sizeof(card)) != 0) {
+		(void)snprintf(why, len, "the display GPU has no DRM card");
+		return (0);
+	}
+	if (!gate_engines(sysroot, card, why, len))
+		return (0);
+	(void)snprintf(dir, sizeof(dir), "%s/module/i915/parameters", sysroot);
+	if (sys_line(dir, "error_capture", v, sizeof(v)) != 0 ||
+	    strcmp(v, "Y") != 0) {
+		(void)snprintf(why, len, "i915's error capture is off");
+		return (0);
+	}
+	if (sys_line(dir, "enable_hangcheck", v, sizeof(v)) != 0 ||
+	    strcmp(v, "Y") != 0) {
+		(void)snprintf(why, len, "i915's hang check is off");
+		return (0);
+	}
+	if ((n = gate_num(dir, "reset")) < 2) {
+		(void)snprintf(why, len, "i915's engine reset is off");
+		return (0);
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/sys/kernel", proc);
+	if ((n = gate_num(dir, "pid_max")) < 1 || n > 999999) {
+		(void)snprintf(why, len, "pid_max is past six digits");
+		return (0);
+	}
+	return (1);
+}
+
+int
+gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf, size_t len)
+{
+	static const char *const	kind[] = {
+		"no one", "VM", "container", "dom0"
+	};
+	static const char *const	state[] = {
+		"on", "off (build)", "off (box)",
+		"off (three GPU hangs in a minute named no VM)",
+		"off (the GPU is wedged)"
+	};
+	const struct helper_gpu_hang	*l;
+
+	buf[0] = '\0';
+	if (k < 0 || h->shared > HELPER_SHARED_WEDGE ||
+	    h->nlast > HELPER_HANGS_LAST)
+		return (0);
+	switch (k) {
+	case 0:
+		if (h->shared == HELPER_SHARED_BOX)
+			(void)snprintf(buf, len, "shared paths: off (box: %s)",
+			    h->why);
+		else
+			(void)snprintf(buf, len, "shared paths: %s",
+			    state[h->shared]);
+		return (1);
+	case 1:
+		(void)snprintf(buf, len, "hangs: VM %u, container %u, dom0 "
+		    "%u, no one %u", h->count[HELPER_HANG_VM],
+		    h->count[HELPER_HANG_CONTAINER], h->count[HELPER_HANG_DOM0],
+		    h->count[HELPER_HANG_NOONE]);
+		return (1);
+	case 2:
+		(void)snprintf(buf, len, "records lost %u, full resets %u",
+		    h->lost, h->full);
+		return (1);
+	default:
+		if ((uint32_t)(k - 3) >= h->nlast)
+			return (0);
+		l = &h->last[k - 3];
+		if (l->kind > HELPER_HANG_DOM0)
+			return (0);
+		(void)snprintf(buf, len, "%llu.%03llu s  %s%s%s",
+		    (unsigned long long)(l->usec / 1000000),
+		    (unsigned long long)(l->usec / 1000 % 1000),
+		    kind[l->kind], l->name[0] != '\0' ? " " : "", l->name);
+		return (1);
+	}
 }
