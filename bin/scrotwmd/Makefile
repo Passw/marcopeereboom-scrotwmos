@@ -42,7 +42,13 @@ PROTO_HDR = $(B)/wlr-layer-shell-unstable-v1-protocol.h
 
 PROG = $(B)/scrotwmd
 
-all: $(PROG)
+# A test build whose reads take the GL sync object even where EGL makes
+# native fences (main.c SWD_COPY_GL_SYNC), for test_e2e's GL sync leg
+# on a GPU that has them.  Never shipped.
+GLSYNC = $(B)/scrotwmd-glsync
+GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
+
+all: $(PROG) $(GLSYNC)
 
 $(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
@@ -68,7 +74,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
-OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_frame.o $(B)/guest_gpu.o \
+OBJS = $(B)/main.o $(B)/frame_copy.o $(B)/guest.o $(B)/guest_frame.o \
+	$(B)/guest_gpu.o \
 	$(B)/guest_kms.o $(B)/guest_mesa.o \
 	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
@@ -78,6 +85,15 @@ $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libco
 
 $(B)/main.o: main.c $(PROTO_HDR) Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
+
+$(B)/main-glsync.o: main.c $(PROTO_HDR) Makefile | $(B)
+	$(CC) $(CFLAGS) -DSWD_COPY_GL_SYNC -MMD -MP -c -o $@ main.c
+
+$(GLSYNC): $(GLSYNC_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
+	$(CC) $(LDFLAGS) -o $@ $(GLSYNC_OBJS) $(LDLIBS)
+
+$(B)/frame_copy.o: frame_copy.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_copy.c
 
 $(B)/guest.o: guest.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
@@ -156,7 +172,8 @@ VENUS = $(A)/venus.o
 # guest_vk.c: Mesa installs none (as bin/vmm-gfx/Makefile's MESA_INC).
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
-AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o $(A)/obj/guest_frame.o \
+AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/guest.o \
+	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
 	$(A)/obj/guest_vk.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \

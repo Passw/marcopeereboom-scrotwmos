@@ -34,6 +34,7 @@
  * is exported as WAYLAND_DISPLAY.
  */
 
+#include "bin/scrotwmd/frame_copy.h"
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_frame.h"
 #include "bin/scrotwmd/guest_gpu.h"
@@ -49,6 +50,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -59,11 +61,14 @@
 #include "lib/libcompat/closefrom.h"	/* closefrom() shim on musl / glibc < 2.34 */
 #include <time.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+
+#include <linux/sync_file.h>
 
 #include <drm_fourcc.h>
 #include <xf86drm.h>
@@ -76,6 +81,9 @@
 #include <wlr/render/allocator.h>
 #include <wlr/render/egl.h>
 #include <wlr/render/gles2.h>
+/* After gles2.h's gl2.h: GLES 3.0's calls, loaded through EGL. */
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include <wlr/render/pixman.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/wlr_renderer.h>
@@ -215,6 +223,8 @@ static struct {
 } dbs;
 static void	bus_handle_buf_formats(struct bus_msg *);
 static void	bus_handle_buf_release(struct bus_msg *);
+/* Copy mode's reads out dropped, the next whole (frame_copy.h). */
+static void	fcopy_drop(int);
 
 /*
  * Bus keyboard — created via wlr_keyboard_init() (no headless
@@ -1493,6 +1503,8 @@ bus_handle_output_size(struct bus_msg *msg)
 	 */
 	if (dbs.sc != NULL)
 		return;
+	/* The reads out are of the old size: dropped, the next whole. */
+	fcopy_drop(0);
 	w = (int)msg->u.output_size.width;
 	h = (int)msg->u.output_size.height;
 
@@ -2506,8 +2518,8 @@ swd_renderer_hook(void)
 	renderer_is_gles2 = 1;
 	renderer_lost.notify = swd_renderer_lost;
 	wl_signal_add(&wl_renderer->events.lost, &renderer_lost);
-	if (guest)
-		swd_renderer_fences();
+	/* A guest's frames and every copy-mode read wait on these. */
+	swd_renderer_fences();
 }
 
 /* Build the pair into wl_renderer and wl_allocator, at start. */
@@ -2538,6 +2550,7 @@ copy_drop(void)
 		wlr_buffer_unlock(copy_pending);
 		copy_pending = NULL;
 	}
+	fcopy_drop(1);
 }
 
 /* Before the renderer is destroyed: wlroots asserts no listener is left. */
@@ -3136,14 +3149,526 @@ frame_target(uint32_t w, uint32_t h)
 }
 
 /*
- * Copy mode: read the frame built at the last frame event into the
- * region and send FRAME_DAMAGE.  wlr_texture_read_pixels on GLES2 calls
- * glFinish first (render/gles2/texture.c): it waits for all GPU work sent
- * so far, the frame this event built too, so its time is in the read.
- * This adds one frame of latency.
+ * Copy mode's read that never waits (frame_copy.h;
+ * doc/design-vfio-copyout.md): the GL glue.  Every GLES 3.0 entry point
+ * is the renderer's EGL's (eglGetProcAddress), so neither the host's
+ * link nor the agent's static one changes.  Each touch ends with the
+ * pack buffer 0, the read framebuffer 0 and the old context current
+ * (rule 9): wlroots resets no pack buffer, and one left bound would turn
+ * screencopy's read into a write into a PBO.
+ */
+static struct {
+	const GLubyte	*(*GetString)(GLenum);
+	void		 (*BindFramebuffer)(GLenum, GLuint);
+	void		 (*BindBuffer)(GLenum, GLuint);
+	void		 (*GenBuffers)(GLsizei, GLuint *);
+	void		 (*DeleteBuffers)(GLsizei, const GLuint *);
+	void		 (*BufferData)(GLenum, GLsizeiptr, const void *,
+			    GLenum);
+	void		 (*ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum,
+			    GLenum, void *);
+	GLsync		 (*FenceSync)(GLenum, GLbitfield);
+	GLenum		 (*ClientWaitSync)(GLsync, GLbitfield, GLuint64);
+	void		 (*DeleteSync)(GLsync);
+	void		 (*Flush)(void);
+	void		*(*MapBufferRange)(GLenum, GLintptr, GLsizeiptr,
+			    GLbitfield);
+	GLboolean	 (*UnmapBuffer)(GLenum);
+	GLenum		 (*GetGraphicsResetStatus)(void);	/* or NULL */
+} gl;
+
+static struct frame_copy	 fcopy;
+static int			 fcopy_mode;	/* 0 not asked, 1 no wait, -1 */
+static int			 fcopy_said;	/* the first read's line */
+static struct wlr_buffer	*fcopy_buffer;	/* the frame fc_issue reads */
+static GLuint			 fcopy_pbo[FC_SLOTS];
+static uint64_t			 fcopy_pbo_size[FC_SLOTS];
+static struct wl_event_source	*fcopy_watch_src;
+static int			 fcopy_watch_fd = -1;
+static uint64_t		 fcopy_watch_at;	/* its slot's issue */
+static struct wl_event_source	*fcopy_timer;
+
+/* The context before ours, put back by fcopy_leave. */
+struct fcopy_ctx {
+	EGLDisplay	dpy;
+	EGLContext	ctx;
+	EGLSurface	draw, read;
+};
+
+/* The renderer's context made current, the old one kept.  0, or -1. */
+static int
+fcopy_enter(struct fcopy_ctx *c)
+{
+	struct wlr_egl	*egl = wlr_gles2_renderer_get_egl(wl_renderer);
+
+	c->dpy = eglGetCurrentDisplay();
+	c->ctx = eglGetCurrentContext();
+	c->draw = eglGetCurrentSurface(EGL_DRAW);
+	c->read = eglGetCurrentSurface(EGL_READ);
+	return (eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE,
+	    EGL_NO_SURFACE, wlr_egl_get_context(egl)) ? 0 : -1);
+}
+
+static void
+fcopy_leave(const struct fcopy_ctx *c)
+{
+	EGLDisplay	dpy;
+
+	dpy = wlr_egl_get_display(wlr_gles2_renderer_get_egl(wl_renderer));
+	if (gl.BindBuffer != NULL)
+		gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	if (gl.BindFramebuffer != NULL)
+		gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	if (c->dpy == EGL_NO_DISPLAY)
+		(void)eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
+		    EGL_NO_CONTEXT);
+	else
+		(void)eglMakeCurrent(c->dpy, c->draw, c->read, c->ctx);
+}
+
+/*
+ * Whether this renderer reads without waiting: GLES 3.0 or later, BGRA
+ * reads, and every entry point.  Asked once a renderer, with its context
+ * current.  Else the waiting read stays, said once with why.
+ */
+static int
+fcopy_ask(void)
+{
+	struct fcopy_ctx	 c;
+	const char		*ver, *ext, *why = NULL;
+
+	if (fcopy_mode != 0)
+		return (fcopy_mode);
+#define GLP(n)	(gl.n = (void *)eglGetProcAddress("gl" #n))
+	GLP(GetString);
+	GLP(BindFramebuffer);
+	GLP(BindBuffer);
+	GLP(GenBuffers);
+	GLP(DeleteBuffers);
+	GLP(BufferData);
+	GLP(ReadPixels);
+	GLP(FenceSync);
+	GLP(ClientWaitSync);
+	GLP(DeleteSync);
+	GLP(Flush);
+	GLP(MapBufferRange);
+	GLP(UnmapBuffer);
+#undef GLP
+	gl.GetGraphicsResetStatus = (GLenum (*)(void))
+	    eglGetProcAddress("glGetGraphicsResetStatusKHR");
+	if (gl.GetString == NULL || gl.BindFramebuffer == NULL ||
+	    gl.BindBuffer == NULL || gl.GenBuffers == NULL ||
+	    gl.DeleteBuffers == NULL || gl.BufferData == NULL ||
+	    gl.ReadPixels == NULL || gl.FenceSync == NULL ||
+	    gl.ClientWaitSync == NULL || gl.DeleteSync == NULL ||
+	    gl.Flush == NULL || gl.MapBufferRange == NULL ||
+	    gl.UnmapBuffer == NULL)
+		why = "no GLES 3.0 entry points";
+	else if (fcopy_enter(&c) != 0)
+		why = "no context";
+	else {
+		ver = (const char *)gl.GetString(GL_VERSION);
+		ext = (const char *)gl.GetString(GL_EXTENSIONS);
+		if (ver == NULL || strncmp(ver, "OpenGL ES ", 10) != 0 ||
+		    ver[10] < '3' || ver[10] > '9')
+			why = "GLES below 3.0";
+		else if (ext == NULL || !egl_has(ext,
+		    "GL_EXT_read_format_bgra"))
+			why = "no GL_EXT_read_format_bgra";
+		fcopy_leave(&c);
+	}
+	if (why != NULL) {
+		wlr_log(WLR_ERROR, "frames copied, with a wait (%s)", why);
+		fcopy_mode = -1;
+	} else
+		fcopy_mode = 1;
+	return (fcopy_mode);
+}
+
+static struct fcopy_ctx	fcopy_held;	/* between begin and end, map and
+					 * unmap */
+
+static int
+fcopy_begin(void *arg, int slot, uint32_t w, uint32_t h)
+{
+	uint64_t	size = (uint64_t)w * FC_BPP * h;
+
+	(void)arg;
+	if (fcopy_enter(&fcopy_held) != 0)
+		return (-1);
+	if (fcopy_pbo[slot] == 0)
+		gl.GenBuffers(1, &fcopy_pbo[slot]);
+	gl.BindBuffer(GL_PIXEL_PACK_BUFFER, fcopy_pbo[slot]);
+	if (fcopy_pbo_size[slot] != size) {
+		gl.BufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)size, NULL,
+		    GL_STREAM_READ);
+		fcopy_pbo_size[slot] = size;
+	}
+	gl.BindFramebuffer(GL_READ_FRAMEBUFFER,
+	    wlr_gles2_renderer_get_buffer_fbo(wl_renderer, fcopy_buffer));
+	return (0);
+}
+
+/* Row y of the read is row y of the buffer, no flip, as wlroots reads. */
+static void
+fcopy_read(void *arg, int slot, uint32_t w, const struct fc_band *b)
+{
+	(void)arg;
+	(void)slot;
+	gl.ReadPixels(0, (GLint)b->y, (GLsizei)w, (GLsizei)b->h, GL_BGRA_EXT,
+	    GL_UNSIGNED_BYTE,
+	    (void *)(uintptr_t)((uint64_t)b->y * w * FC_BPP));
+}
+
+/*
+ * An EGL native fence, a sync file, of the work sent so far, the
+ * context the renderer's and current, as dbuf_fence makes one.  -1:
+ * none.
+ */
+static int
+fcopy_native(void)
+{
+	struct wlr_egl		*egl;
+	EGLDisplay		 dpy;
+	EGLSyncKHR		 s;
+	static const EGLint	 attr[] = {
+		EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
+		EGL_NO_NATIVE_FENCE_FD_ANDROID,
+		EGL_NONE,
+	};
+	int			 fd = -1;
+
+	if (!renderer_fences.native)
+		return (-1);
+	egl = wlr_gles2_renderer_get_egl(wl_renderer);
+	dpy = wlr_egl_get_display(egl);
+	s = egl_create_sync(dpy, EGL_SYNC_NATIVE_FENCE_ANDROID, attr);
+	if (s != EGL_NO_SYNC_KHR) {
+		fd = egl_dup_fence(dpy, s);
+		(void)egl_destroy_sync(dpy, s);
+	}
+	return (fd < 0 ? -1 : fd);
+}
+
+/*
+ * The read's fence: a sync file where EGL makes one, else a GL sync
+ * object, which fc_issue flushes.  A test build (SWD_COPY_GL_SYNC)
+ * takes the GL sync object always, so the e2e leg tests it on a GPU
+ * with native fences.
+ */
+static int
+fcopy_fence(void *arg, int *fd, void **sync)
+{
+	(void)arg;
+	*sync = NULL;
+#ifdef SWD_COPY_GL_SYNC
+	*fd = -1;
+	(void)fcopy_native;
+#else
+	if ((*fd = fcopy_native()) >= 0)
+		return (0);
+#endif
+	*sync = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	return (*sync != NULL ? 0 : -1);
+}
+
+static void
+fcopy_flush(void *arg)
+{
+	(void)arg;
+	gl.Flush();
+}
+
+static void
+fcopy_end(void *arg)
+{
+	(void)arg;
+	fcopy_leave(&fcopy_held);
+}
+
+/* No reset since the context began; asked with it current. */
+static int
+fcopy_no_reset(void)
+{
+	return (gl.GetGraphicsResetStatus == NULL ||
+	    gl.GetGraphicsResetStatus() == GL_NO_ERROR);
+}
+
+static int
+fcopy_ready(void *arg, const struct fc_slot *s)
+{
+	struct sync_file_info	 info;
+	struct pollfd		 p;
+	struct fcopy_ctx	 c;
+	GLenum			 r;
+	int			 rv;
+
+	(void)arg;
+	if (s->fd >= 0) {
+		p.fd = s->fd;
+		p.events = POLLIN;
+		p.revents = 0;
+		if (poll(&p, 1, 0) <= 0)
+			return (0);
+		memset(&info, 0, sizeof(info));
+		if (ioctl(s->fd, SYNC_IOC_FILE_INFO, &info) != 0 ||
+		    info.status < 0)
+			return (-1);	/* the fence ended in an error */
+		if (fcopy_enter(&c) != 0)
+			return (-1);
+		rv = fcopy_no_reset() ? 1 : -1;
+		fcopy_leave(&c);
+		return (rv);
+	}
+	if (fcopy_enter(&c) != 0)
+		return (-1);
+	r = gl.ClientWaitSync((GLsync)s->sync, 0, 0);	/* never waits */
+	rv = r == GL_TIMEOUT_EXPIRED ? 0 : r == GL_WAIT_FAILED ||
+	    !fcopy_no_reset() ? -1 : 1;
+	fcopy_leave(&c);
+	return (rv);
+}
+
+static const void *
+fcopy_map(void *arg, int slot, size_t off, size_t len)
+{
+	void	*p;
+
+	(void)arg;
+	if (fcopy_enter(&fcopy_held) != 0)
+		return (NULL);
+	gl.BindBuffer(GL_PIXEL_PACK_BUFFER, fcopy_pbo[slot]);
+	p = gl.MapBufferRange(GL_PIXEL_PACK_BUFFER, (GLintptr)off,
+	    (GLsizeiptr)len, GL_MAP_READ_BIT);
+	if (p == NULL)
+		fcopy_leave(&fcopy_held);
+	return (p);
+}
+
+static void
+fcopy_unmap(void *arg, int slot)
+{
+	(void)arg;
+	(void)slot;
+	(void)gl.UnmapBuffer(GL_PIXEL_PACK_BUFFER);
+	fcopy_leave(&fcopy_held);
+}
+
+static void
+fcopy_release(void *arg, struct fc_slot *s)
+{
+	struct fcopy_ctx	c;
+
+	(void)arg;
+	if (s->fd >= 0)
+		(void)close(s->fd);
+	if (s->sync != NULL && fcopy_enter(&c) == 0) {
+		gl.DeleteSync((GLsync)s->sync);
+		fcopy_leave(&c);
+	}
+	s->fd = -1;
+	s->sync = NULL;
+}
+
+static void *
+fcopy_target(void *arg, uint32_t w, uint32_t h)
+{
+	(void)arg;
+	return (frame_target(w, h));
+}
+
+static void
+fcopy_send(void *arg, uint32_t w, uint32_t h)
+{
+	(void)arg;
+	send_frame_damage(w, h, w * FC_BPP);
+}
+
+static void
+fcopy_say(void *arg, const char *line)
+{
+	(void)arg;
+	wlr_log(WLR_INFO, "%s", line);
+}
+
+static uint64_t
+fcopy_now(void *arg)
+{
+	struct timespec	ts;
+
+	(void)arg;
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000);
+}
+
+static const struct fc_ops	fcopy_ops = {
+	fcopy_begin, fcopy_read, fcopy_fence, fcopy_flush, fcopy_end,
+	fcopy_ready, fcopy_map, fcopy_unmap, fcopy_release, fcopy_target,
+	fcopy_send, fcopy_say, fcopy_now
+};
+
+static void	fcopy_watch(void);
+
+/* The oldest read's sync file readable, or the 2 ms timer: copy. */
+static int
+fcopy_woke(int fd, uint32_t mask, void *data)
+{
+	(void)fd;
+	(void)mask;
+	(void)data;
+	(void)fc_poll(&fcopy);
+	fcopy_watch();
+	return (0);
+}
+
+static int
+fcopy_tick(void *data)
+{
+	(void)data;
+	(void)fc_poll(&fcopy);
+	fcopy_watch();
+	return (0);
+}
+
+/*
+ * The oldest read watched: its sync file in the event loop, else the
+ * 2 ms timer armed while a GL sync object is out (decision 3), and
+ * nothing while no read is out.
  */
 static void
-frame_copy(void)
+fcopy_watch(void)
+{
+	uint64_t	at;
+	int		fd = fc_watch_fd(&fcopy);
+
+	/*
+	 * The slot, not only its descriptor's number: a slot copied closes
+	 * its sync file, and the next fence may take the same number; the
+	 * loop's copy of the old one would stay readable and spin.
+	 */
+	at = fcopy.n > 0 ? fcopy.slot[fcopy.head].issued_us : 0;
+	if ((fd != fcopy_watch_fd || at != fcopy_watch_at) &&
+	    fcopy_watch_src != NULL) {
+		wl_event_source_remove(fcopy_watch_src);
+		fcopy_watch_src = NULL;
+	}
+	fcopy_watch_fd = fd;
+	fcopy_watch_at = at;
+	if (fd >= 0 && fcopy_watch_src == NULL &&
+	    (fcopy_watch_src = wl_event_loop_add_fd(event_loop, fd,
+	    WL_EVENT_READABLE, fcopy_woke, NULL)) == NULL)
+		errx(1, "copy-out: cannot watch a read's fence");
+	if (fcopy_timer == NULL && (fcopy_timer =
+	    wl_event_loop_add_timer(event_loop, fcopy_tick, NULL)) == NULL)
+		errx(1, "copy-out: no timer");
+	(void)wl_event_source_timer_update(fcopy_timer,
+	    fc_wants_timer(&fcopy) ? FC_POLL_MS : 0);
+}
+
+/*
+ * Every read out dropped, its PBO freed with the renderer's context
+ * current: a lost or rebuilt renderer, an OUTPUT_SIZE.  The next read is
+ * whole.
+ */
+static void
+fcopy_drop(int pbos)
+{
+	struct fcopy_ctx	c;
+	int			i;
+
+	if (fcopy.ops == NULL)
+		return;
+	fc_drop(&fcopy);
+	fcopy_watch();
+	if (!pbos)
+		return;
+	if (wl_renderer != NULL && renderer_is_gles2 &&
+	    gl.DeleteBuffers != NULL && fcopy_enter(&c) == 0) {
+		for (i = 0; i < FC_SLOTS; i++)
+			if (fcopy_pbo[i] != 0)
+				gl.DeleteBuffers(1, &fcopy_pbo[i]);
+		fcopy_leave(&c);
+	}
+	memset(fcopy_pbo, 0, sizeof(fcopy_pbo));
+	memset(fcopy_pbo_size, 0, sizeof(fcopy_pbo_size));
+	fcopy_mode = 0;		/* asked again of the next renderer */
+	fcopy_said = 0;
+}
+
+/*
+ * A frame built in copy mode on GLES2: its damage kept, read or not
+ * (rule 10); the whole frame when the state carries none.
+ */
+static void
+fcopy_damage(const struct wlr_output_state *state)
+{
+	struct fc_rect	 r[FC_BANDS + 1];
+	pixman_box32_t	*b;
+	int		 n, i;
+
+	if (fcopy.ops == NULL)
+		fc_init(&fcopy, &fcopy_ops, NULL);
+	if (!(state->committed & WLR_OUTPUT_STATE_DAMAGE)) {
+		fc_damage(&fcopy, NULL, 0, 1, (uint32_t)state->buffer->height);
+		return;
+	}
+	b = pixman_region32_rectangles((pixman_region32_t *)&state->damage,
+	    &n);
+	if (n > FC_BANDS) {
+		b = pixman_region32_extents(
+		    (pixman_region32_t *)&state->damage);
+		n = 1;
+	}
+	for (i = 0; i < n; i++) {
+		r[i].x = b[i].x1;
+		r[i].y = b[i].y1;
+		r[i].w = b[i].x2 - b[i].x1;
+		r[i].h = b[i].y2 - b[i].y1;
+	}
+	/* Damage the state says is none: nothing changed, nothing kept. */
+	if (n > 0)
+		fc_damage(&fcopy, r, (size_t)n, 0,
+		    (uint32_t)state->buffer->height);
+}
+
+/*
+ * The frame just committed: its read issued, never waited on.  A
+ * renderer's first read says which fence its reads wait on.
+ */
+static void
+fcopy_issue(struct wlr_buffer *b)
+{
+	static int	said;
+
+	/* Larger than the window: not read, its damage kept, said once. */
+	if ((uint64_t)b->width * FC_BPP * (uint64_t)b->height > shm_size &&
+	    !said) {
+		said = 1;
+		wlr_log(WLR_ERROR, "frame %dx%d exceeds the shm region (%llu "
+		    "bytes): frames go nowhere", b->width, b->height,
+		    (unsigned long long)shm_size);
+	}
+	fcopy_buffer = b;
+	if (fc_issue(&fcopy, (uint32_t)b->width, (uint32_t)b->height,
+	    fcopy_now(NULL), shm_size) == 0 && !fcopy_said) {
+		fcopy_said = 1;
+		wlr_log(WLR_INFO, "copy-out: frames read without a wait, "
+		    "fence %s", fcopy.native ? "native" : "gl");
+	}
+	fcopy_buffer = NULL;
+	fcopy_watch();
+}
+
+/*
+ * Copy mode with a wait: read the frame built at the last frame event
+ * into the region and send FRAME_DAMAGE.  wlr_texture_read_pixels on
+ * GLES2 calls glFinish first (render/gles2/texture.c): it waits for all
+ * GPU work sent so far, the frame this event built too, so its time is
+ * in the read.  This adds one frame of latency.  Only where GLES 3.0 or
+ * BGRA reads are missing (fcopy_ask).
+ */
+static void
+frame_copy_wait(void)
 {
 	struct wlr_texture	*t;
 	uint32_t		 w, h, stride;
@@ -3273,6 +3798,7 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	struct wlr_buffer	*built = NULL;
 	struct wlr_scene_output_state_options	opts;
 	struct timespec		 now;
+	int			 nowait = 0;
 
 	(void)listener;
 	(void)data;
@@ -3331,6 +3857,14 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		 * buffer has a data pointer and is copied now, and GLES2's
 		 * has none, and is held until the next event reads it.
 		 */
+		/*
+		 * Copy mode on GLES2: every frame built keeps its damage,
+		 * read or not (doc/design-vfio-copyout.md, rule 10).
+		 */
+		nowait = dbs.sc == NULL && renderer_is_gles2 &&
+		    state.buffer != NULL && fcopy_ask() == 1;
+		if (nowait)
+			fcopy_damage(&state);
 		if (has_mapped_surfaces() && state.buffer != NULL) {
 			if (dbs.sc != NULL)
 				dbuf_frame(&state);
@@ -3345,9 +3879,18 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		 * the next event a frame period from now
 		 * (backend/headless/output.c).
 		 */
-		if (!wlr_output_commit_state(headless_output, &state) &&
-		    built != NULL) {
-			/* Not shown: not read, not sent. */
+		if (!wlr_output_commit_state(headless_output, &state)) {
+			if (built != NULL) {
+				/* Not shown: not read, not sent. */
+				wlr_buffer_unlock(built);
+				built = NULL;
+			}
+		} else if (nowait && built != NULL) {
+			/*
+			 * Shown: its read issued at once, after the
+			 * commit, and never waited on.
+			 */
+			fcopy_issue(built);
 			wlr_buffer_unlock(built);
 			built = NULL;
 		}
@@ -3355,14 +3898,19 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * Copy mode: the frame built at the event before is read now,
-	 * after the commit so its time does not lengthen the frame
-	 * period, and whether or not a frame was built: the last frame of
-	 * a burst is read at the event its commit armed.
+	 * Copy mode with a wait: the frame built at the event before is
+	 * read now, after the commit so its time does not lengthen the
+	 * frame period, and whether or not a frame was built: the last
+	 * frame of a burst is read at the event its commit armed.
 	 */
-	frame_copy();
+	frame_copy_wait();
 	if (built != NULL)
 		copy_pending = built;
+	/* The reads out whose fences signaled, polled at each event. */
+	if (fcopy.ops != NULL && fcopy.n > 0) {
+		(void)fc_poll(&fcopy);
+		fcopy_watch();
+	}
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);

@@ -962,6 +962,43 @@ launch_client_pipe(int *out_pipe)
 }
 
 /*
+ * wl_test_client with args (NULL-terminated, at most 15), stdout through
+ * a pipe into *out_pipe.  Its pid, or -1.
+ */
+static pid_t
+launch_client_args(int *out_pipe, const char *const *args)
+{
+	const char	*argv[17];
+	pid_t		 pid;
+	int		 pipefd[2], i;
+
+	argv[0] = client_path;
+	for (i = 0; i < 15 && args[i] != NULL; i++)
+		argv[i + 1] = args[i];
+	argv[i + 1] = NULL;
+	if (pipe(pipefd) != 0)
+		return (-1);
+	if ((pid = fork()) < 0) {
+		(void)close(pipefd[0]);
+		(void)close(pipefd[1]);
+		return (-1);
+	}
+	if (pid == 0) {
+		(void)close(pipefd[0]);
+		(void)dup2(pipefd[1], STDOUT_FILENO);
+		(void)close(pipefd[1]);
+		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+		setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+		unsetenv("LD_PRELOAD");
+		execv(client_path, (char *const *)argv);
+		_exit(127);
+	}
+	(void)close(pipefd[1]);
+	*out_pipe = pipefd[0];
+	return (pid);
+}
+
+/*
  * Read lines from a pipe fd with timeout, looking for a prefix match.
  * Returns 0 if found (and copies the line into buf), -1 on timeout.
  */
@@ -3945,6 +3982,196 @@ render_rdev(void)
 	return (0);
 }
 
+/* A window pixel, XRGB as read, at (x, y) of a w-wide frame. */
+static uint32_t
+win_px(uint32_t w, uint32_t x, uint32_t y)
+{
+	return (((const uint32_t *)shm_base)[(size_t)y * w + x] & 0xffffff);
+}
+
+/*
+ * The copy-out leg (doc/design-vfio-copyout.md, "Tests") on the
+ * box's render node, a session in copy mode (dom0 offers no modifier),
+ * by bin, scrotwmd or its GL sync test build: a client placed over the
+ * whole output, its fill in the window; then only its first and last
+ * rows changed, red and blue, and the window's first and last rows
+ * those, the rest the fill;
+ * grim's screencopy of the output the same (a pack buffer left bound
+ * would write the read into a PBO, and grim's image would be wrong); the
+ * log names the fence (want) and has no "with a wait" line.
+ */
+static void
+test_copy_read_one(const char *bin, const char *want, const char *name)
+{
+	static const char	 shot[] = "'sh' '-c' 'grim -t ppm "
+	    "\"$HOME/copy.ppm.tmp\" && mv \"$HOME/copy.ppm.tmp\" "
+	    "\"$HOME/copy.ppm\"'";
+	const char		*saved = scrotwmd_path;
+	uint64_t		 id = 0;
+	struct bus_msg		 msg;
+	char			 line[256], path[512], hdr[64], logl[512];
+	unsigned char		 rgb[3];
+	FILE			*f;
+	uint32_t		 W = 640, H = 480;
+	int			 rv, i, cpipe = -1, full = 0, rows = 0, ok;
+	int			 said = 0, waited = 0, pw, ph, pm;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	scrotwmd_path = bin;
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	scrotwmd_path = saved;
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	ASSERT(bus_conn_handshake_client(&bus) == 0, "bus handshake");
+	shm_fd = -1;
+	ASSERT(bus_conn_recv_fd(&bus, &msg, &shm_fd) == 0 &&
+	    msg.hdr.type == BUS_MSG_SHM_CREATE, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap the window");
+	ASSERT(wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS) == 0,
+	    "wayland-0 socket appeared");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
+	msg.hdr.len = sizeof(msg.u.output_size);
+	msg.u.output_size.width = W;
+	msg.u.output_size.height = H;
+	ASSERT(bus_conn_send(&bus, &msg) == 0, "send OUTPUT_SIZE");
+
+	client_pid = launch_client_args(&cpipe, (const char *[]){ "-R", "-c",
+	    "445566", "-t", "e2e_copy", "-d", "30000", NULL });
+	ASSERT(client_pid > 0, "launch wl_test_client -R");
+
+	/* The fill, whole: the first read reads the whole frame. */
+	for (i = 0; i < 200 && !full; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		/* dom0 places it: the whole output, at 0,0. */
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id = msg.u.surface_create.surface_id;
+			memset(&msg, 0, sizeof(msg));
+			msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+			msg.hdr.len = sizeof(msg.u.surface_configure);
+			msg.u.surface_configure.surface_id = id;
+			msg.u.surface_configure.width = W;
+			msg.u.surface_configure.height = H;
+			ASSERT(bus_conn_send(&bus, &msg) == 0,
+			    "send SURFACE_CONFIGURE 640x480");
+			continue;
+		}
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE &&
+		    msg.u.frame_damage.width == W &&
+		    msg.u.frame_damage.height == H)
+			full = win_px(W, 0, 0) == 0x445566 &&
+			    win_px(W, W / 2, H / 2) == 0x445566 &&
+			    win_px(W, W - 1, H - 1) == 0x445566;
+	}
+	ASSERT(full, "copy: the client's fill in the window, whole");
+
+	/* Its first and last rows changed: only those rows copied. */
+	ASSERT(wait_for_line(cpipe, "ROWS", line, sizeof(line),
+	    MSG_TIMEOUT_MS) == 0, "the client drew its two rows");
+	for (i = 0; i < 200 && !rows; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			rows = win_px(W, 0, 0) == 0xff0000 &&
+			    win_px(W, W - 1, 0) == 0xff0000 &&
+			    win_px(W, 0, H - 1) == 0x0000ff &&
+			    win_px(W, W - 1, H - 1) == 0x0000ff &&
+			    win_px(W, 0, 1) == 0x445566 &&
+			    win_px(W, W / 2, H / 2) == 0x445566 &&
+			    win_px(W, 0, H - 2) == 0x445566;
+	}
+	ASSERT(rows, "copy: damage at the top and bottom rows, those rows "
+	    "in the window, the rest kept");
+
+	/* grim's screencopy after a copied frame: the client's pixels. */
+	if (access("/usr/bin/grim", X_OK) == 0) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN;
+		msg.hdr.len = sizeof(msg.u.spawn);
+		(void)strlcpy((char *)msg.u.spawn.cmd, shot,
+		    sizeof(msg.u.spawn.cmd));
+		ASSERT(bus_conn_send(&bus, &msg) == 0, "send SPAWN grim");
+		(void)snprintf(path, sizeof(path), "%s/copy.ppm", tmpdir);
+		ASSERT(wait_for_file(tmpdir, "copy.ppm", MSG_TIMEOUT_MS) == 0,
+		    "grim wrote its shot");
+		ok = 0;
+		if ((f = fopen(path, "r")) != NULL) {
+			if (fgets(hdr, sizeof(hdr), f) != NULL &&
+			    strcmp(hdr, "P6\n") == 0 &&
+			    fscanf(f, "%d %d %d", &pw, &ph, &pm) == 3 &&
+			    fgetc(f) == '\n' && pw == (int)W && ph == (int)H &&
+			    pm == 255) {
+				ok = fread(rgb, 1, 3, f) == 3 &&
+				    rgb[0] == 0xff && rgb[1] == 0 && rgb[2] == 0;
+				ok = ok && fseek(f, (long)((W * (H / 2) + W / 2 -
+				    1) * 3), SEEK_CUR) == 0 &&
+				    fread(rgb, 1, 3, f) == 3 && rgb[0] == 0x44 &&
+				    rgb[1] == 0x55 && rgb[2] == 0x66;
+			}
+			(void)fclose(f);
+		}
+		ASSERT(ok, "copy: grim's screencopy after a copied frame is the "
+		    "client's pixels (no pack buffer left bound)");
+	} else
+		printf("    (grim not installed: no screencopy leg)\n");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	ASSERT(wait_scrotwmd_exit() == 0, "scrotwmd exited after SHUTDOWN");
+	if ((f = fopen(logpath, "r")) != NULL) {
+		while (fgets(logl, sizeof(logl), f) != NULL) {
+			if (strstr(logl, "with a wait") != NULL)
+				waited = 1;
+			if (strstr(logl, "copy-out: frames read without a "
+			    "wait, fence ") != NULL && strstr(logl, want) !=
+			    NULL)
+				said = 1;
+		}
+		(void)fclose(f);
+	}
+	ASSERT(said && !waited, "copy: read without a wait, its fence named, "
+	    "no \"with a wait\" line");
+	(void)close(cpipe);
+	(void)munmap(shm_base, shm_size);
+	shm_base = NULL;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_all();
+	PASS(name);
+}
+
+/*
+ * Both fences: scrotwmd as built, whose reads take the EGL native fence
+ * where EGL has one; and its test build that takes the GL sync object
+ * always (bin/scrotwmd/Makefile, scrotwmd-glsync).
+ */
+static void
+test_copy_read(void)
+{
+	char	gl[PATH_MAX];
+
+	if (render_rdev() == 0) {
+		printf("  SKIP  copy_read (no render node)\n");
+		skip_count++;
+		return;
+	}
+	test_copy_read_one(scrotwmd_path, "native", "copy_read");
+	(void)snprintf(gl, sizeof(gl), "%s-glsync", scrotwmd_path);
+	if (access(gl, X_OK) != 0) {
+		printf("  SKIP  copy_read_glsync (no %s)\n", gl);
+		skip_count++;
+		return;
+	}
+	test_copy_read_one(gl, "gl", "copy_read_glsync");
+}
+
 static void
 send_buf_formats(uint64_t epoch, uint64_t rdev, uint64_t n)
 {
@@ -4475,6 +4702,7 @@ main(void)
 	test_spawn_chromium();
 	test_dmabuf_frames();
 	test_dmabuf_hidden();
+	test_copy_read();
 	test_firefox_frames();
 
 	printf("\n%d passed, %d failed, %d skipped\n", pass_count,

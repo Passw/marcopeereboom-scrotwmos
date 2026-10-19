@@ -24,6 +24,8 @@
  * Usage: wl_test_client [-A] [-t title] [-d duration_ms]
  *
  * -A animates: a new color at every frame callback.
+ * -R: once shown, its first row red and its last blue, those damaged;
+ *    "ROWS <w> <h>" said.
  *
  * Output format (one event per line):
  *   CONFIGURED <width> <height>
@@ -90,6 +92,9 @@ static bool			 activation_token_received;
 static bool			 fullscreen_mode;
 /* -A: a new color at every frame callback, as an animation draws. */
 static bool			 animate_mode;
+/* -R: once shown, its first row red and its last blue, those damaged. */
+static bool			 rows_mode;
+static bool			 rows_done;
 static bool			 dialog_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
@@ -203,6 +208,67 @@ anim_frame(void *data, struct wl_callback *cb, uint32_t time)
 	wl_callback_add_listener(wl_surface_frame(surface), &anim_listener,
 	    NULL);
 	wl_surface_commit(surface);
+}
+
+/* --- -R: two rows ------------------------------------------------------- */
+
+static void	rows_frame(void *, struct wl_callback *, uint32_t);
+
+static const struct wl_callback_listener rows_listener = {
+	.done = rows_frame,
+};
+
+/*
+ * The frame after the first shown: the same fill, its first row red
+ * (ff0000) and its last blue (0000ff), and only those two rows damaged,
+ * as a cursor or a scroll damages a compositor's first and last rows.
+ */
+static void
+rows_frame(void *data, struct wl_callback *cb, uint32_t time)
+{
+	struct wl_shm_pool	*pool;
+	struct wl_buffer	*buffer;
+	uint32_t		*px;
+	int			 w, h, fd, i;
+	size_t			 size;
+
+	(void)data;
+	(void)time;
+	if (cb != NULL)
+		wl_callback_destroy(cb);
+	/* Once, and only at a size the compositor gave: the next configure's. */
+	if (rows_done || conf_width <= 0 || conf_height <= 0)
+		return;
+	rows_done = true;
+	w = conf_width;
+	h = conf_height;
+	size = (size_t)w * 4 * (size_t)h;
+	if ((fd = create_shm_file(size)) < 0)
+		return;
+	px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (px == MAP_FAILED) {
+		close(fd);
+		return;
+	}
+	for (i = 0; i < w * h; i++)
+		px[i] = fill_color;
+	for (i = 0; i < w; i++) {
+		px[i] = 0xffff0000;
+		px[(h - 1) * w + i] = 0xff0000ff;
+	}
+	pool = wl_shm_create_pool(shm, fd, (int32_t)size);
+	buffer = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4,
+	    WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	munmap(px, size);
+	close(fd);
+	wl_buffer_add_listener(buffer, &buffer_listener, NULL);
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage_buffer(surface, 0, 0, w, 1);
+	wl_surface_damage_buffer(surface, 0, h - 1, w, 1);
+	wl_surface_commit(surface);
+	printf("ROWS %d %d\n", w, h);
+	fflush(stdout);
 }
 
 /* --- Layer surface listeners ---------------------------------------------- */
@@ -358,6 +424,9 @@ xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
 			xdg_surface_set_window_geometry(xdg_surf, geom_inset,
 			    geom_inset, w - 2 * geom_inset, h - 2 * geom_inset);
 		wl_surface_commit(surface);
+		if (rows_mode && !rows_done)
+			wl_callback_add_listener(wl_surface_frame(surface),
+			    &rows_listener, NULL);
 
 		if (!configured) {
 			configured = true;
@@ -751,7 +820,7 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "AaCFl:c:t:d:g:")) != -1) {
+	while ((ch = getopt(argc, argv, "AaCFRl:c:t:d:g:")) != -1) {
 		switch (ch) {
 		case 'A':
 			animate_mode = true;
@@ -764,6 +833,9 @@ main(int argc, char **argv)
 			break;
 		case 'F':
 			fullscreen_mode = true;
+			break;
+		case 'R':
+			rows_mode = true;
 			break;
 		case 'l':
 			layer_mode = true;
@@ -789,7 +861,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-A] [-a] [-C] [-F]"
+			    "usage: wl_test_client [-A] [-a] [-C] [-F] [-R]"
 			    " [-l layer] [-c RRGGBB] [-t title] [-d ms]"
 			    " [-g inset]\n");
 			return (1);

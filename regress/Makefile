@@ -52,7 +52,8 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
-	$(B)/test_alert $(B)/test_mon_hang $(B)/test_gpu_cfg $(B)/test_fbuf \
+	$(B)/test_alert $(B)/test_mon_hang $(B)/test_frame_copy \
+	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa \
 	$(B)/test_guru_set $(B)/test_dom0_prio $(B)/test_conflex $(B)/test_answer \
@@ -103,6 +104,13 @@ $(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/sa
 # The dom0's alert codes, against doc/installing.md's table.
 $(B)/test_alert: test_alert.c ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c ../lib/libsession/alert.c
+
+# Copy mode's read that never waits (bin/scrotwmd/frame_copy.c), on
+# fake GL: no GL, no wlroots.
+$(B)/test_frame_copy: test_frame_copy.c ../bin/scrotwmd/frame_copy.c \
+    ../bin/scrotwmd/frame_copy.h | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
+		$(LDFLAGS) -o $@ test_frame_copy.c ../bin/scrotwmd/frame_copy.c
 
 # GPU hang blame's parser and join on the fixture records in mon_hang/,
 # and its owner map on a fake proc tree.
@@ -1267,6 +1275,7 @@ SUITES = test_tally \
 	test_safe_text \
 	test_alert \
 	test_mon_hang \
+	test_frame_copy \
 	test_gpu_cfg \
 	test_fbuf \
 	test_vm_frames \
@@ -1396,6 +1405,12 @@ $(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
 $(OK)/test_mon_hang: $(B)/test_mon_hang $(wildcard mon_hang/*.kmsg) | $(OK)
 	@echo "=== Running GPU hang blame's parser and join tests ==="
 	@$(B)/test_mon_hang
+	@echo ""
+	@touch $@
+
+$(OK)/test_frame_copy: $(B)/test_frame_copy | $(OK)
+	@echo "=== Running copy mode's read that never waits (fake GL) ==="
+	@$(B)/test_frame_copy
 	@echo ""
 	@touch $@
 
