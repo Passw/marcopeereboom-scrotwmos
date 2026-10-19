@@ -30,6 +30,8 @@
 
 #include "lib/libsession/session.h"	/* SESSION_NAME_MAX */
 
+#include <sys/types.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -203,5 +205,88 @@ void	mon_hang_owner(const char *proc, uint32_t pid,
 	    const struct mon_hang_sess *s, size_t ns,
 	    const struct mon_hang_grace *g, uint64_t now_ms,
 	    struct mon_hang_owner *o);
+
+/*
+ * What a hang does ("What a hang does", "The take", "The trip"): on the
+ * records' kernel time (decision 10), a hang's time its first record's.
+ * A VM's third hang within MON_HANG_MINUTE_US, or its sixth within
+ * MON_HANG_TEN_US, takes its GPU; dom0's and no one's third within
+ * MON_HANG_MINUTE_US, or a wedge, trips every VM's shared path.
+ */
+#define MON_HANG_MINUTE_US	60000000ULL
+#define MON_HANG_TEN_US		600000000ULL
+#define MON_HANG_VM_KEEP	6	/* a VM's last hang times kept */
+#define MON_HANG_NOONE_KEEP	3	/* dom0's and no one's */
+
+/* What the monitor does for a hang, beside its line: bits. */
+#define MON_HANG_DO_BAND	0x1	/* ALERT_GPU_HANG, the first */
+#define MON_HANG_DO_TAKE	0x2	/* ALERT_GPU_TAKEN, vmm-gfx killed */
+#define MON_HANG_DO_TRIP	0x4	/* ALERT_GPU_HANGS_OFF, every one */
+
+/* A session's hangs, VM or container: zeroed at each launch. */
+struct mon_hang_tally {
+	uint64_t	t[MON_HANG_VM_KEEP];	/* oldest first */
+	size_t		n;
+	int		banded;			/* its ALERT_GPU_HANG raised */
+	int		taken;			/* its GPU taken */
+};
+
+/* dom0's and no one's hangs, and the trip: zeroed at the monitor's start. */
+struct mon_hang_trip {
+	uint64_t	t[MON_HANG_NOONE_KEEP];
+	size_t		n;
+	int		tripped;		/* never cleared, once set */
+};
+
+/*
+ * A VM's hang at usec: MON_HANG_DO_BAND at its first, MON_HANG_DO_TAKE
+ * at the take, once; nothing after the take.  *minute: its hangs in the
+ * last minute, this one with them.
+ */
+int	mon_hang_count_vm(struct mon_hang_tally *t, uint64_t usec,
+	    unsigned *minute);
+/* A container's hang: MON_HANG_DO_BAND at its first; never a take. */
+int	mon_hang_count_container(struct mon_hang_tally *t, uint64_t usec,
+	    unsigned *minute);
+/* dom0's or no one's hang: MON_HANG_DO_TRIP at the trip, once. */
+int	mon_hang_count_noone(struct mon_hang_trip *tr, uint64_t usec,
+	    unsigned *minute);
+/* A wedge: MON_HANG_DO_TRIP at once, unless tripped. */
+int	mon_hang_count_wedge(struct mon_hang_trip *tr);
+
+/*
+ * The vmm-gfx ends the monitor made or saw, each on its clock: an H with
+ * no pid that joins nothing within MON_HANG_END_MS after one is the
+ * capture of a hang whose owner just ended, logged and not counted, at
+ * most one for each end ("One hang from several records").
+ */
+#define MON_HANG_END_MS		10000
+
+struct mon_hang_ends {
+	uint64_t	ms[MON_HANG_GRACE_MAX];
+	uint8_t		live[MON_HANG_GRACE_MAX];	/* not yet used */
+	size_t		next;
+};
+
+void	mon_hang_end_add(struct mon_hang_ends *e, uint64_t ms);
+/* 1, and that end used, when one within MON_HANG_END_MS of now waits. */
+int	mon_hang_end_take(struct mon_hang_ends *e, uint64_t now_ms);
+
+/*
+ * The reader ("Where the records come from"): at most MON_HANG_PASS
+ * records a pass from fd, one a read into MON_HANG_REC_MAX, each to fn.
+ * EAGAIN ends the pass; EPIPE, records lost, adds one to *lost and reads
+ * on from the oldest left; EINVAL skips one record; EINTR reads again.
+ * rd is read(2) but for a test.  The records given, or -1 on any other
+ * error or an end, when the monitor closes the reader.
+ */
+#define MON_HANG_PASS		256
+#define MON_HANG_REC_MAX	8192
+
+typedef ssize_t	(*mon_hang_read_fn)(int, void *, size_t);
+
+ssize_t	mon_hang_drain(int fd, mon_hang_read_fn rd,
+	    void (*fn)(const char *, size_t, void *), void *arg,
+	    unsigned *lost);
 
 #endif /* _MON_HANG_H_ */

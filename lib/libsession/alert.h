@@ -157,8 +157,17 @@
  * The session's slot, as ALERT_GPU_NOT_GIVEN's.
  */
 #define ALERT_GPU_SHARED_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 2)
+/*
+ * GPU hangs that named no VM tripped every VM's shared path off until
+ * reboot (doc/design-gpu-blame.md, "The trip"): no object.
+ */
+#define ALERT_GPU_HANGS_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 3)
 /* A VM's GPU process ended; the VM runs on with no GPU.  The session. */
 #define ALERT_GPU_LOST		ALERT_CODE(0, ALERT_S_GPU, 3, 1)
+/* A session hung the GPU, its first in its life ("What a hang does"). */
+#define ALERT_GPU_HANG		ALERT_CODE(0, ALERT_S_GPU, 3, 2)
+/* A VM hung the GPU too often; its vmm-gfx is killed ("The take"). */
+#define ALERT_GPU_TAKEN		ALERT_CODE(0, ALERT_S_GPU, 3, 3)
 /*
  * A GPU as an alert's object: its address packed, domain << 16 | bus << 8
  * | devfn, for a domain up to 0xfffe; else this | its index in the

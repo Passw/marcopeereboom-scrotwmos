@@ -31,6 +31,7 @@
 
 #include <sys/stat.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -600,4 +601,140 @@ grace:
 			    g->r[i].name);
 			return;
 		}
+}
+
+/* usec into a tally of keep times, the oldest out when it is full. */
+static void
+keep(uint64_t *t, size_t *n, size_t cap, uint64_t usec)
+{
+	if (*n == cap) {
+		memmove(t, t + 1, (cap - 1) * sizeof(*t));
+		(*n)--;
+	}
+	t[(*n)++] = usec;
+}
+
+/* How many of the n kept times are within span before usec, inclusive. */
+static unsigned
+within_span(const uint64_t *t, size_t n, uint64_t usec, uint64_t span)
+{
+	unsigned	k = 0;
+	size_t		i;
+
+	for (i = 0; i < n; i++)
+		if (t[i] > usec || usec - t[i] <= span)
+			k++;
+	return (k);
+}
+
+int
+mon_hang_count_vm(struct mon_hang_tally *t, uint64_t usec, unsigned *minute)
+{
+	int	act = 0;
+
+	if (t->taken) {
+		*minute = within_span(t->t, t->n, usec, MON_HANG_MINUTE_US);
+		return (0);
+	}
+	keep(t->t, &t->n, MON_HANG_VM_KEEP, usec);
+	*minute = within_span(t->t, t->n, usec, MON_HANG_MINUTE_US);
+	if (!t->banded) {
+		t->banded = 1;
+		act |= MON_HANG_DO_BAND;
+	}
+	if (*minute >= 3 || within_span(t->t, t->n, usec, MON_HANG_TEN_US) >=
+	    MON_HANG_VM_KEEP) {
+		t->taken = 1;
+		act |= MON_HANG_DO_TAKE;
+	}
+	return (act);
+}
+
+int
+mon_hang_count_container(struct mon_hang_tally *t, uint64_t usec,
+    unsigned *minute)
+{
+	keep(t->t, &t->n, MON_HANG_VM_KEEP, usec);
+	*minute = within_span(t->t, t->n, usec, MON_HANG_MINUTE_US);
+	if (t->banded)
+		return (0);
+	t->banded = 1;
+	return (MON_HANG_DO_BAND);
+}
+
+int
+mon_hang_count_noone(struct mon_hang_trip *tr, uint64_t usec,
+    unsigned *minute)
+{
+	keep(tr->t, &tr->n, MON_HANG_NOONE_KEEP, usec);
+	*minute = within_span(tr->t, tr->n, usec, MON_HANG_MINUTE_US);
+	if (tr->tripped || *minute < MON_HANG_NOONE_KEEP)
+		return (0);
+	tr->tripped = 1;
+	return (MON_HANG_DO_TRIP);
+}
+
+int
+mon_hang_count_wedge(struct mon_hang_trip *tr)
+{
+	if (tr->tripped)
+		return (0);
+	tr->tripped = 1;
+	return (MON_HANG_DO_TRIP);
+}
+
+void
+mon_hang_end_add(struct mon_hang_ends *e, uint64_t ms)
+{
+	e->ms[e->next] = ms;
+	e->live[e->next] = 1;
+	e->next = (e->next + 1) % MON_HANG_GRACE_MAX;
+}
+
+int
+mon_hang_end_take(struct mon_hang_ends *e, uint64_t now_ms)
+{
+	size_t	i;
+
+	for (i = 0; i < MON_HANG_GRACE_MAX; i++)
+		if (e->live[i] && now_ms >= e->ms[i] &&
+		    now_ms - e->ms[i] <= MON_HANG_END_MS) {
+			e->live[i] = 0;
+			return (1);
+		}
+	return (0);
+}
+
+ssize_t
+mon_hang_drain(int fd, mon_hang_read_fn rd,
+    void (*fn)(const char *, size_t, void *), void *arg, unsigned *lost)
+{
+	char	buf[MON_HANG_REC_MAX];
+	ssize_t	r, n = 0;
+	int	tries;
+
+	/* Each read a record or an error; at most a pass's of either. */
+	for (tries = 0; tries < 2 * MON_HANG_PASS && n < MON_HANG_PASS;
+	    tries++) {
+		if ((r = rd(fd, buf, sizeof(buf))) > 0) {
+			fn(buf, (size_t)r, arg);
+			n++;
+			continue;
+		}
+		if (r == 0)
+			return (-1);
+		switch (errno) {
+		case EAGAIN:
+			return (n);
+		case EPIPE:
+			(*lost)++;
+			continue;
+		case EINVAL:
+		case EINTR:
+			continue;
+		default:
+			return (-1);
+		}
+	}
+	return (n);
 }

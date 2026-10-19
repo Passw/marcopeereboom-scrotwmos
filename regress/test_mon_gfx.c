@@ -560,6 +560,27 @@ test_vmm_ends(void)
 	    "vmm ends: the monitor's own kill raises nothing");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
+
+	/*
+	 * Hang blame's take (doc/design-gpu-blame.md, "The take"): vmm-gfx
+	 * killed while its VM runs on, its end pipe closed unread, the VM
+	 * still active long after: ALERT_GPU_TAKEN is the one band, never
+	 * ALERT_GPU_LOST beside it.
+	 */
+	vpid = start(&g, &vm);
+	gpid = g.pid;
+	mon_gfx_kill(&g);
+	CHECK(g.end == -1 && g.killed && mon_gfx_busy(&g),
+	    "take: vmm-gfx killed, its end pipe closed unread, held to its "
+	    "reap");
+	(void)reap(gpid);
+	CHECK(mon_gfx_reaped(&g, gpid, T0) &&
+	    mon_gfx_judge(&g, 1, T0) == 0 &&
+	    mon_gfx_judge(&g, 1, LATER) == 0 &&
+	    mon_gfx_judge(&g, 1, LATER + MON_GFX_JUDGE_MS) == 0,
+	    "take: its VM runs on, no ALERT_GPU_LOST at any judge");
+	(void)kill(vpid, SIGKILL);
+	(void)reap(vpid);
 }
 
 static void

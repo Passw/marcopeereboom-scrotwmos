@@ -39,6 +39,7 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_gfx.h"
+#include "lib/libsession/mon_hang.h"
 #include "lib/libsession/mon_log.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -150,6 +151,8 @@ struct monitor_session {
 	 */
 	struct mon_log	out;
 	struct mon_log	gfx_out;
+	/* Its GPU hangs (mon_hang.h): zeroed with the slot at each launch. */
+	struct mon_hang_tally	hangs;
 };
 
 int				privsep_monitor_fd = -1;
@@ -185,6 +188,19 @@ static uid_t			monitor_compositor_uid;
 static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
+
+/*
+ * GPU hang blame (doc/design-gpu-blame.md; mon_hang.h): the monitor's own
+ * reader on /dev/kmsg, from the end at the loop's start; the join's
+ * waiting records; the reaped vmm-gfx pids and the ends that excuse an H
+ * with no pid; dom0's and no one's hangs, and the trip, whose flag is
+ * never cleared while the monitor runs.
+ */
+static int			monitor_hang_fd = -1;
+static struct mon_hang_join	monitor_hang_join;
+static struct mon_hang_grace	monitor_hang_grace;
+static struct mon_hang_ends	monitor_hang_ends;
+static struct mon_hang_trip	monitor_hang_trip;
 _Static_assert(NET_NAT_CLIENTS == MONITOR_MAX_SESSIONS,
     "the conntrack table is sized for every session a client");
 
@@ -3064,6 +3080,14 @@ reap_sessions(void)
 			    (uint64_t)monitor_now_ms()))
 				break;
 		if (i < MONITOR_MAX_SESSIONS) {
+			/*
+			 * Its number, its VM's for a hang record that comes
+			 * after the reap; its end, for an H with no pid.
+			 */
+			mon_hang_grace_add(&monitor_hang_grace, (uint32_t)pid,
+			    msessions[i].name, (uint64_t)monitor_now_ms());
+			mon_hang_end_add(&monitor_hang_ends,
+			    (uint64_t)monitor_now_ms());
 			if (WIFSIGNALED(status))
 				warnx("vmm-gfx %s: killed by signal %d",
 				    msessions[i].name, WTERMSIG(status));
@@ -5627,10 +5651,212 @@ monitor_trunk_tick(void)
 }
 
 /*
- * The monitor's own descriptors in its poll set, pfd[0] to pfd[9]; then
+ * GPU hang blame's reader (doc/design-gpu-blame.md, "Where the records
+ * come from"): /dev/kmsg for the monitor alone, read-only, non-blocking,
+ * moved past the last record at the loop's start (decision 2): records
+ * from before are not counted, no session ran then.  A reader that does
+ * not open is said; blame then sees no hang.
+ */
+static void
+monitor_hang_open(void)
+{
+	if ((monitor_hang_fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		warn("gpu: the kernel log, for hang blame");
+		return;
+	}
+	if (lseek(monitor_hang_fd, 0, SEEK_END) < 0) {
+		warn("gpu: the kernel log's end, for hang blame");
+		(void)close(monitor_hang_fd);
+		monitor_hang_fd = -1;
+	}
+}
+
+/* The kernel's time now, the records' clock, in microseconds. */
+static uint64_t
+monitor_kernel_usec(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000);
+}
+
+/*
+ * The trip ("The trip"): its flag set for good, every live vmm-gfx
+ * killed as a take kills one, ALERT_GPU_HANGS_OFF once.
+ */
+static void
+monitor_hang_trip_now(const char *why)
+{
+	int	i;
+
+	warnx("gpu: %s; every VM's shared path off until reboot", why);
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if (mon_gfx_busy(&msessions[i].gfx))
+			mon_gfx_kill(&msessions[i].gfx);
+	mon_async_raise(&monitor_alerts, ALERT_GPU_HANGS_OFF, ALERT_OBJ_NONE,
+	    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
+}
+
+/* A VM's hang, slot ms: its line, its band, its take. */
+static void
+monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
+{
+	unsigned	minute;
+	int		act;
+
+	act = mon_hang_count_vm(&ms->hangs, usec, &minute);
+	warnx("gpu: %s: GPU hang, %u in the last minute (VM)", ms->name,
+	    minute);
+	if (act & MON_HANG_DO_BAND)
+		mon_async_raise(&monitor_alerts, ALERT_GPU_HANG,
+		    monitor_slot_tag(ms), ms->name, (uint64_t)monitor_now_ms());
+	if (act & MON_HANG_DO_TAKE) {
+		warnx("gpu: %s: too many GPU hangs; vmm-gfx killed, the VM "
+		    "runs on with no GPU", ms->name);
+		/* The monitor's own kill: mon_gfx_judge raises no loss. */
+		mon_gfx_kill(&ms->gfx);
+		mon_async_raise(&monitor_alerts, ALERT_GPU_TAKEN,
+		    monitor_slot_tag(ms), ms->name, (uint64_t)monitor_now_ms());
+	}
+}
+
+/* One hang the join gave: its owner at once, then what it does. */
+static void
+monitor_hang(const struct mon_hang_ev *ev)
+{
+	struct mon_hang_sess	s[MONITOR_MAX_SESSIONS];
+	struct mon_hang_owner	o;
+	unsigned		minute;
+	char			pid[32];
+	int			i;
+
+	if (ev->what == MON_HANG_WEDGE) {
+		if (mon_hang_count_wedge(&monitor_hang_trip))
+			monitor_hang_trip_now("the GPU is wedged");
+		return;
+	}
+	/* The capture of a hang whose owner just ended: logged alone. */
+	if (ev->pid == 0 && ev->kind == MON_HANG_H &&
+	    mon_hang_end_take(&monitor_hang_ends, (uint64_t)monitor_now_ms())) {
+		warnx("gpu: a GPU hang record with no pid after a vmm-gfx "
+		    "ended; not counted");
+		return;
+	}
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		s[i].name = msessions[i].active ||
+		    mon_gfx_busy(&msessions[i].gfx) ? msessions[i].name : NULL;
+		s[i].vm = msessions[i].kind == SESSION_KIND_VM;
+		s[i].live = msessions[i].active;
+		s[i].gfx = mon_gfx_busy(&msessions[i].gfx) &&
+		    msessions[i].gfx.pid > 0 ? (uint32_t)msessions[i].gfx.pid :
+		    0;
+	}
+	mon_hang_owner("/proc", ev->pid, s, MONITOR_MAX_SESSIONS,
+	    &monitor_hang_grace, (uint64_t)monitor_now_ms(), &o);
+	if (ev->pid != 0)
+		(void)snprintf(pid, sizeof(pid), "pid %u", ev->pid);
+	else
+		(void)strlcpy(pid, "no pid", sizeof(pid));
+	switch (o.who) {
+	case MON_HANG_VM:
+		if (o.grace) {
+			warnx("gpu: %s: GPU hang after its vmm-gfx ended (VM)",
+			    o.name);
+			return;
+		}
+		monitor_hang_vm(&msessions[o.slot], ev->usec);
+		return;
+	case MON_HANG_CONTAINER:
+		if (mon_hang_count_container(&msessions[o.slot].hangs,
+		    ev->usec, &minute) & MON_HANG_DO_BAND)
+			mon_async_raise(&monitor_alerts, ALERT_GPU_HANG,
+			    monitor_slot_tag(&msessions[o.slot]), o.name,
+			    (uint64_t)monitor_now_ms());
+		warnx("gpu: %s: GPU hang, %u in the last minute (container)",
+		    o.name, minute);
+		return;
+	default:
+		break;
+	}
+	i = mon_hang_count_noone(&monitor_hang_trip, ev->usec, &minute);
+	if (o.who == MON_HANG_DOM0)
+		warnx("gpu: dom0: GPU hang (%s), %u in the last minute named "
+		    "no VM", pid, minute);
+	else
+		warnx("gpu: GPU hang of no session (%s), %u in the last "
+		    "minute named no VM", pid, minute);
+	if (i & MON_HANG_DO_TRIP)
+		monitor_hang_trip_now("three GPU hangs in a minute named no "
+		    "VM");
+}
+
+/* One record read: a hang record of the display GPU, joined. */
+static void
+monitor_hang_rec(const char *buf, size_t len, void *arg)
+{
+	struct mon_hang_rec	r;
+	struct mon_hang_ev	ev[MON_HANG_EV_MAX];
+	const struct gpu_fn	*d;
+	size_t			n, i;
+
+	(void)arg;
+	/* A user's record, skipped before any parse. */
+	if (!mon_hang_kernel(buf, len) || gpu_box.box != GPU_BOX_READ ||
+	    gpu_box.disp < 0)
+		return;
+	d = &gpu_box.fn[gpu_box.disp];
+	if (mon_hang_parse(buf, len, d->addr, d->drv, &r) == MON_HANG_NONE)
+		return;
+	if (r.kind == MON_HANG_BAD)
+		warnx("gpu: a GPU hang record not understood");
+	n = mon_hang_join(&monitor_hang_join, &r, ev);
+	for (i = 0; i < n; i++)
+		monitor_hang(&ev[i]);
+}
+
+/*
+ * A pass of the reader: at most MON_HANG_PASS records, each lost run one
+ * hang of no one (decision 9), then the joins whose window has ended.
+ * Drained before the pass's session lines and before reap_sessions, so a
+ * record lands before the reap of the vmm-gfx it names.
+ */
+static void
+monitor_hang_pass(void)
+{
+	struct mon_hang_ev	ev[MON_HANG_WAIT_MAX];
+	struct mon_hang_ev	lost_ev;
+	unsigned		lost = 0, k;
+	size_t			n, i;
+
+	if (monitor_hang_fd < 0)
+		return;
+	if (mon_hang_drain(monitor_hang_fd, read, monitor_hang_rec, NULL,
+	    &lost) < 0) {
+		warn("gpu: the kernel log ended; hang blame reads no more");
+		(void)close(monitor_hang_fd);
+		monitor_hang_fd = -1;
+	}
+	for (k = 0; k < lost; k++) {
+		warnx("gpu: kernel records lost; counted as a GPU hang of no "
+		    "session");
+		memset(&lost_ev, 0, sizeof(lost_ev));
+		lost_ev.what = MON_HANG_HANG;
+		lost_ev.kind = MON_HANG_BAD;
+		lost_ev.usec = monitor_kernel_usec();
+		monitor_hang(&lost_ev);
+	}
+	n = mon_hang_expire(&monitor_hang_join, monitor_kernel_usec(), ev);
+	for (i = 0; i < n; i++)
+		monitor_hang(&ev[i]);
+}
+
+/*
+ * The monitor's own descriptors in its poll set, pfd[0] to pfd[10]; then
  * each slot's VM end pipe, its output pipe and its vmm-gfx's.
  */
-#define MONITOR_PFD_OWN	10
+#define MONITOR_PFD_OWN	11
 #define MONITOR_PFD_N	(MONITOR_PFD_OWN + 3 * MONITOR_MAX_SESSIONS)
 
 /*
@@ -5702,6 +5928,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		}
 	}
 	monitor_gpu_gate();
+	monitor_hang_open();
 	seat_client = -1;
 
 	/*
@@ -5846,6 +6073,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 * and avoids the race where SIGCHLD arrives between
 		 * flag check and reap.
 		 */
+		monitor_hang_pass();
 		reap_sessions();
 		/*
 		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);
@@ -5919,6 +6147,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[8].fd = monitor_kmsg_fd;	/* -1 => poll ignores it */
 		pfd[8].events = POLLIN;
 		pfd[8].revents = 0;
+		/* The kernel log, for hang blame (monitor_hang_pass). */
+		pfd[10].fd = monitor_hang_fd;	/* -1 => poll ignores it */
+		pfd[10].events = POLLIN;
+		pfd[10].revents = 0;
 		/*
 		 * Each VM's end pipe, any event its end (mon_gfx.h); never
 		 * read.  At most one wake a VM: its first event closes it.
@@ -5972,6 +6204,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				    "killed", msessions[i].name);
 				mon_gfx_end_event(&msessions[i].gfx);
 			}
+
+		/* Hang records before the pass's session lines (decision 2). */
+		monitor_hang_pass();
 
 		/* The sessions' output, a pass's worth (monitor_out_pass). */
 		monitor_out_pass(pfd);

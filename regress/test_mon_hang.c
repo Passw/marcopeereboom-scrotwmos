@@ -27,18 +27,26 @@
  * words is a hang of no one; the join counts each hang once.  The owner
  * map on a fake proc tree: a held vmm-gfx pid, the cgroup and
  * its Tgid: check, containers, dom0, every malformed or missing file no
- * one, and the grace table's 10 s and 64 entries.  The bench prints
- * mon_hang_parse's ns a record.
+ * one, and the grace table's 10 s and 64 entries.  The counts:
+ * a VM's band and take, a container's band, the trip on dom0's and no
+ * one's hangs or a wedge, the ends that excuse an H with no pid; the
+ * reader on a pipe of records and a fake that gives EPIPE, EINVAL and an
+ * end.  The bench prints mon_hang_parse's ns a record.
  */
+
+#define _GNU_SOURCE	/* pipe2(2) */
 
 #include "lib/libsession/mon_hang.h"
 
 #include <sys/stat.h>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifndef REGRESS_DIR
 #define REGRESS_DIR	"."
@@ -652,6 +660,201 @@ test_owner(void)
 		fprintf(stderr, "warning: %s failed\n", cmd);
 }
 
+static void
+test_counts(void)
+{
+	struct mon_hang_tally	t;
+	struct mon_hang_trip	tr;
+	struct mon_hang_ends	e;
+	unsigned		m;
+	int			a, b, c, d, i, ok;
+
+	memset(&t, 0, sizeof(t));
+	a = mon_hang_count_vm(&t, 0 * S + 5, &m);
+	b = mon_hang_count_vm(&t, 30 * S + 5, &m);
+	c = mon_hang_count_vm(&t, 59900000 + 5, &m);
+	CHECK(a == MON_HANG_DO_BAND && b == 0 && c == MON_HANG_DO_TAKE &&
+	    m == 3, "counts: a VM's hangs at 0, 30 and 59.9 s: the band at "
+	    "the first, the take at the third");
+	d = mon_hang_count_vm(&t, 60 * S, &m);
+	CHECK(d == 0 && t.taken, "counts: a fourth after the take: nothing");
+	memset(&t, 0, sizeof(t));
+	a = mon_hang_count_vm(&t, 0 * S + 5, &m);
+	b = mon_hang_count_vm(&t, 30 * S + 5, &m);
+	c = mon_hang_count_vm(&t, 60100000 + 5, &m);
+	CHECK(a == MON_HANG_DO_BAND && b == 0 && c == 0 && m == 2,
+	    "counts: at 0, 30 and 60.1 s: no take");
+	memset(&t, 0, sizeof(t));
+	for (ok = 1, i = 0; i < 6; i++) {
+		a = mon_hang_count_vm(&t, (uint64_t)i * 100 * S + 7, &m);
+		if (a != (i == 0 ? MON_HANG_DO_BAND : i == 5 ?
+		    MON_HANG_DO_TAKE : 0))
+			ok = 0;
+	}
+	CHECK(ok, "counts: six at 0, 100, ..., 500 s: the take at the sixth");
+
+	memset(&t, 0, sizeof(t));
+	a = mon_hang_count_container(&t, 1 * S, &m);
+	b = mon_hang_count_container(&t, 2 * S, &m);
+	c = mon_hang_count_container(&t, 3 * S, &m);
+	CHECK(a == MON_HANG_DO_BAND && b == 0 && c == 0 && m == 3 &&
+	    !t.taken, "counts: a container's three in a minute: lines and "
+	    "one band, no take");
+
+	memset(&tr, 0, sizeof(tr));
+	a = mon_hang_count_noone(&tr, 1 * S, &m);
+	b = mon_hang_count_noone(&tr, 20 * S, &m);
+	c = mon_hang_count_noone(&tr, 60 * S, &m);
+	d = mon_hang_count_noone(&tr, 61 * S, &m);
+	CHECK(a == 0 && b == 0 && c == MON_HANG_DO_TRIP && d == 0 &&
+	    tr.tripped, "counts: dom0's and no one's three in 60 s: the trip "
+	    "once");
+	memset(&tr, 0, sizeof(tr));
+	a = mon_hang_count_noone(&tr, 1 * S, &m);
+	b = mon_hang_count_noone(&tr, 30 * S, &m);
+	c = mon_hang_count_noone(&tr, 61 * S + 1, &m);
+	CHECK(a == 0 && b == 0 && c == 0 && !tr.tripped && m == 2,
+	    "counts: three of no one over 60 s: no trip");
+	memset(&tr, 0, sizeof(tr));
+	CHECK(mon_hang_count_wedge(&tr) == MON_HANG_DO_TRIP &&
+	    mon_hang_count_wedge(&tr) == 0 &&
+	    mon_hang_count_noone(&tr, 1, &m) == 0 && tr.tripped,
+	    "counts: a W, the trip at once; the flag never cleared");
+	/* The times are the records': a far kernel time counts as any. */
+	memset(&t, 0, sizeof(t));
+	(void)mon_hang_count_vm(&t, 900000 * S, &m);
+	(void)mon_hang_count_vm(&t, 900001 * S, &m);
+	CHECK(mon_hang_count_vm(&t, 900002 * S, &m) == MON_HANG_DO_TAKE,
+	    "counts: the windows on the records' time, not the read's");
+
+	memset(&e, 0, sizeof(e));
+	mon_hang_end_add(&e, 50000);
+	CHECK(mon_hang_end_take(&e, 53000) == 1 &&
+	    mon_hang_end_take(&e, 53001) == 0,
+	    "ends: an H with no pid 3 s after a take: excused, once");
+	mon_hang_end_add(&e, 50000);
+	CHECK(mon_hang_end_take(&e, 60001) == 0,
+	    "ends: 10.001 s after: not excused");
+}
+
+/* A fake reader's script: a record, or an errno (negative). */
+static const int	*script;
+static size_t		 script_n, script_at;
+static char		 script_rec[REC_MAX];
+static size_t		 script_len;
+
+static ssize_t
+fake_read(int fd, void *buf, size_t len)
+{
+	int	s;
+
+	(void)fd;
+	if (script_at == script_n) {
+		errno = EAGAIN;
+		return (-1);
+	}
+	if ((s = script[script_at++]) < 0) {
+		errno = -s;
+		return (-1);
+	}
+	if (s == 0)
+		return (0);
+	memcpy(buf, script_rec, script_len < len ? script_len : len);
+	return ((ssize_t)script_len);
+}
+
+/* One record a read from a pipe of records of pipe_len bytes each. */
+static size_t	pipe_len;
+
+static ssize_t
+pipe_read(int fd, void *buf, size_t len)
+{
+	return (read(fd, buf, pipe_len < len ? pipe_len : len));
+}
+
+static void
+count_rec(const char *buf, size_t len, void *arg)
+{
+	struct mon_hang_rec	r;
+
+	if (mon_hang_parse(buf, len, ADDR, "i915", &r) == MON_HANG_N)
+		(*(int *)arg)++;
+}
+
+static void
+test_drain(void)
+{
+	char		rec[REC_MAX];
+	size_t		n;
+	ssize_t		a, b, c;
+	unsigned	lost = 0;
+	int		sv[2], got = 0, i, ok = 1;
+
+	/* A pipe of 300 records, read one a read as kmsg gives them. */
+	n = fixture("n.kmsg", rec, sizeof(rec));
+	pipe_len = n;
+	if (pipe2(sv, O_NONBLOCK) != 0) {
+		perror("pipe2");
+		exit(1);
+	}
+	for (i = 0; i < 300; i++)
+		if (write(sv[1], rec, n) != (ssize_t)n)
+			ok = 0;
+	a = mon_hang_drain(sv[0], pipe_read, count_rec, &got, &lost);
+	b = mon_hang_drain(sv[0], pipe_read, count_rec, &got, &lost);
+	c = mon_hang_drain(sv[0], pipe_read, count_rec, &got, &lost);
+	CHECK(ok && a == 256 && b == 44 && c == 0 && got == 300 && lost == 0,
+	    "drain: 300 records give 256 in one pass, 44 in the next");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	memcpy(script_rec, rec, n);
+	script_len = n;
+	{
+		static const int	s[] = { 1, -EPIPE, 1 };
+
+		script = s;
+		script_n = NL(s);
+		script_at = 0;
+		got = 0;
+		lost = 0;
+		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
+		CHECK(a == 2 && got == 2 && lost == 1,
+		    "drain: EPIPE counts once, and reads on");
+	}
+	{
+		static const int	s[] = { 1, -EINVAL, 1, -EINTR, 1 };
+
+		script = s;
+		script_n = NL(s);
+		script_at = 0;
+		got = 0;
+		lost = 0;
+		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
+		CHECK(a == 3 && got == 3 && lost == 0,
+		    "drain: EINVAL skips one record and reads on; EINTR again");
+	}
+	{
+		static const int	s[] = { 1, 0 };
+
+		script = s;
+		script_n = NL(s);
+		script_at = 0;
+		got = 0;
+		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
+		CHECK(a == -1 && got == 1, "drain: an end closes the reader");
+	}
+	{
+		static const int	s[] = { -EIO };
+
+		script = s;
+		script_n = NL(s);
+		script_at = 0;
+		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
+		CHECK(a == -1, "drain: another error closes the reader");
+	}
+}
+
 /* mon_hang_parse's ns a record, over the N fixture. */
 static void
 test_bench(void)
@@ -685,6 +888,8 @@ main(void)
 	test_pids();
 	test_join();
 	test_owner();
+	test_counts();
+	test_drain();
 	test_bench();
 	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
 	return (failures != 0);
