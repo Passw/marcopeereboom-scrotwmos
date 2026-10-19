@@ -55,6 +55,11 @@
 #     (iommu_check.sh).  The decoy's VM emulates its devices in dom0
 #     userspace, so none of its DMA reaches the IOMMU; nothing is claimed
 #     for it.
+#   F9 (the first slot): a second GPU beside the display GPU (qemu_console
+#     --gpu2: a bochs-display on a root port of its own, the console on
+#     virtio-vga, which OVMF's framebuffer and so the dom0 take as the
+#     display GPU) is held, MOD+F9 draws its GPU part, and every row the
+#     monitor says for a GPU is doc/gpu.md's (gpu_f9_why).
 #   the share (ab only): its monitor mounts it once, and no other world's
 #     mounts one; vm3, an ab session not put in it, is given no route to
 #     it (no share on its VM's command line, no virtio-fs device); on the
@@ -493,6 +498,59 @@ panel_why() {
 	    echo "the compositor refused the monitor's firmware answer"
 }
 
+# F9 in the appliance (doc/design-gpu-approval.md): the first slot's
+# boot has a second GPU (qemu_console --gpu2, a bochs-display on a root
+# port of its own) beside its display GPU; MOD+F9's shot taken.  The
+# second GPU held, and every row the monitor said for a GPU ("gpu: <addr>
+# row '<gpu>': <path> <state>") is a row of doc/gpu.md's table: its GPU
+# column, its path (the table's "any" for every path, "any shared" for
+# native context and Venus) and its state; a held GPU among them; and
+# the panel said its GPU part ("panel 9: gpu part N lines").
+gpu_f9_why() {
+	[ -s "$2" ] || { echo "no F9 shot $2"; return; }
+	tr -d '\r' < "$1" > "$1.gpu"
+	_held=$(sed -n 's/.*init: gpu: \([0-9a-f:.]*\) held$/\1/p' \
+	    "$1.gpu" | head -1)
+	if [ -z "$_held" ]; then
+		echo "no GPU held"
+	elif ! grep -aq "gpu: $_held row '" "$1.gpu"; then
+		echo "the held GPU $_held has no row"
+	elif ! grep -aqE 'panel 9: gpu part [0-9]+ lines' "$1.gpu"; then
+		echo "F9 did not draw its GPU part"
+	else
+		awk -F'|' '
+		FNR == NR {
+			if ($0 ~ /^\| GPU \| dom0 driver \| Path \| State \|/)
+				t = 1
+			else if (t && $0 !~ /^\|/)
+				t = 0
+			else if (t && $2 !~ /^-/) {
+				for (i = 2; i <= 5; i++)
+					gsub(/^ +| +$/, "", $i)
+				row[$2 "|" $4 "|" $5] = 1
+			}
+			next
+		}
+		/init: gpu: [0-9a-f:.]* row \x27/ {
+			s = $0
+			sub(/.*row \x27/, "", s)
+			g = s; sub(/\x27: .*/, "", g)
+			p = s; sub(/^[^\x27]*\x27: /, "", p)
+			sub(/, gate not run$/, "", p)
+			st = p; sub(/.* /, "", st)
+			sub(/ [a-z]*$/, "", p)
+			if (!(g "|" p "|" st in row) &&
+			    !(g "|any|" st in row) &&
+			    !((p == "native context" || p == "Venus") &&
+			    g "|any shared|" st in row)) {
+				print "not doc/gpu.md'\''s: " g ", " p ", " st
+				exit
+			}
+		}' "$REPO/doc/gpu.md" "$1.gpu"
+	fi
+	rm -f "$1.gpu"
+}
+
 # <user> <session> <isolation> <root> <password-env> [powerdown]: boot,
 # unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
 # after the lock leg, then end with the power button instead of a kill
@@ -535,8 +593,9 @@ boot_world() {
 	_endshot="$OUTDIR/$_u-end.ppm"
 	_f8="$OUTDIR/$_u-f8.ppm"; _f7="$OUTDIR/$_u-f7.ppm"
 	_f1="$OUTDIR/$_u-f1.ppm"
+	_f9="$OUTDIR/$_u-f9.ppm"
 	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
-	    "$_f1"
+	    "$_f1" "$_f9"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
@@ -549,7 +608,7 @@ boot_world() {
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
-	    --settle 12 ${_pd:+--usb-kbd} \
+	    --settle 12 ${_pd:+--usb-kbd} ${_pd:+--gpu2} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
@@ -570,6 +629,8 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"meta_l f8"} ${_pd:+--keyshot} ${_pd:+"$_f8"} \
 	    ${_pd:+--key} ${_pd:+"esc"} \
 	    ${_pd:+--key} ${_pd:+"meta_l f7"} ${_pd:+--keyshot} ${_pd:+"$_f7"} \
+	    ${_pd:+--key} ${_pd:+"esc"} \
+	    ${_pd:+--key} ${_pd:+"meta_l f9"} ${_pd:+--keyshot} ${_pd:+"$_f9"} \
 	    ${_pd:+--key} ${_pd:+"esc"} \
 	    ${_pd:+--key} ${_pd:+"meta_l f1"} \
 	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
@@ -600,6 +661,8 @@ boot_world() {
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
 	    _why=$(panel_why "$_log" "$OUTDIR/$_u")
+	[ -n "$_why" ] || [ -z "$_pd" ] ||
+	    _why=$(gpu_f9_why "$_log" "$_f9")
 	# The swap, under the one static key (KEYS_BLOB_SWAP); the
 	# decoy has none.
 	if [ -z "$_why" ]; then
@@ -759,7 +822,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, the end drawn}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

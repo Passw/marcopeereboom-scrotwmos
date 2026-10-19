@@ -51,7 +51,7 @@
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu]
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
- *                     [--nic MODEL] [--s3] [--vga-std]
+ *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --wait N | --until LINE |
  *                      --sleep-wake N | --powerdown | --powershot F]...
@@ -85,6 +85,14 @@
  * --vga-std: qemu's std VGA is the only display, no virtio-gpu: the dom0
  * has no driver for it, so it draws on the framebuffer OVMF left, through
  * simpledrm, as on a machine whose GPU it does not drive.
+ *
+ * --gpu2: a second GPU, a bochs-display behind a pcie-root-port of its own
+ * (hot-plug off): the dom0 holds it at boot, as it holds every GPU but
+ * the display's, and F9 shows it with its row.  The console's GPU is then
+ * virtio-vga, not virtio-gpu: OVMF puts its framebuffer in a BAR, and the
+ * dom0 takes the framebuffer's device as the display GPU (gpu_display),
+ * so on virtio-gpu, whose framebuffer is in RAM, it would take the
+ * bochs-display's and hold the console's GPU instead.
  *
  * --s3: the q35 chipset offers ACPI S3 (ICH9-LPC.disable_s3=0), so the
  * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
@@ -134,8 +142,8 @@
 
 #define READ_CHUNK	4096
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
- * 4 net + 2 s3 + 2*8 --disk + NULL */
-#define QARGV_MAX	72
+ * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + NULL */
+#define QARGV_MAX	76
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
@@ -691,7 +699,7 @@ main(int argc, char **argv)
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
-	int		 vga_std = 0;
+	int		 vga_std = 0, gpu2 = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0, s3 = 0, failed = 0;
@@ -778,6 +786,8 @@ main(int argc, char **argv)
 			usb_kbd = 1;
 		else if (strcmp(argv[i], "--vga-std") == 0)
 			vga_std = 1;
+		else if (strcmp(argv[i], "--gpu2") == 0)
+			gpu2 = 1;
 		else if (strcmp(argv[i], "--usb-disk") == 0)
 			usb_disk = 1;
 		else if (strcmp(argv[i], "--nvme-disk") == 0)
@@ -861,7 +871,7 @@ main(int argc, char **argv)
 		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL] "
-		    "[--s3] [--vga-std] [--key CHORD | --keyshot F | "
+		    "[--s3] [--vga-std] [--gpu2] [--key CHORD | --keyshot F | "
 		    "--type-env VAR | --memdump F | --wait N | --until LINE | --sleep-wake N | "
 		    "--powerdown]...");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
@@ -990,7 +1000,21 @@ main(int argc, char **argv)
 	else {
 		qadd(qargv, &qn, (char *)"none");
 		qadd(qargv, &qn, (char *)"-device");
-		qadd(qargv, &qn, (char *)"virtio-gpu");
+		qadd(qargv, &qn, gpu2 ? (char *)"virtio-vga" :
+		    (char *)"virtio-gpu");
+	}
+	/*
+	 * --gpu2: a second GPU, held at boot (pci-stub takes every display
+	 * device): a bochs-display behind a pcie-root-port of its own, its
+	 * hot-plug off, after the console's GPU (virtio-vga, above), so the
+	 * screendump stays that one's.
+	 */
+	if (gpu2) {
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"pcie-root-port,id=rpg,chassis=9,"
+		    "slot=9,hotplug=off");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"bochs-display,bus=rpg,addr=0x0");
 	}
 	qadd(qargv, &qn, (char *)"-display");
 	qadd(qargv, &qn, (char *)"none");
