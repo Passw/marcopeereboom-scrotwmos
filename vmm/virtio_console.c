@@ -88,6 +88,8 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "vmm/vgpu_trunk.h"
+#include "lib/libsession/net_switch.h"	/* net_switch_ctl_ok */
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -99,21 +101,31 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Device parameters; the register map is virtio_mmio.h. */
 #define VCON_VENDOR	0x006d7773	/* "swm" */
 #define VCON_RXBUF	4096		/* one driver rx buffer */
-#define VCON_NQUEUES	6
+#define VCON_NQUEUES	8
 #define VCON_RXQ	0		/* port 0 data, host to guest */
 #define VCON_TXQ	1		/* port 0 data, guest to host */
 #define VCON_CRXQ	2		/* control, host to guest */
 #define VCON_CTXQ	3		/* control, guest to host */
 #define VCON_CONS_RXQ	4		/* port 1 data, host to guest: unused */
 #define VCON_CONS_TXQ	5		/* port 1 data, guest to host */
+#define VCON_TRK_RXQ	6		/* port 2 data, host to guest */
+#define VCON_TRK_TXQ	7		/* port 2 data, guest to host */
 #define VCON_BUS	0		/* port 0: the bus */
 #define VCON_CONS	1		/* port 1: the console, hvc0 */
-#define VCON_NPORTS	2
+#define VCON_TRUNK	2		/* port 2: the gfx VM's trunk, -W */
+#define VCON_NPORTS	3
+#define VCON_NQUEUES_PLAIN	6	/* every guest's but the gfx VM's */
+#define VCON_NPORTS_PLAIN	2
+/* The trunk's rx chains held at once, and their segments. */
+#define VCON_TRK_HELD	VCON_QUEUE_MAX
+#define VCON_TRK_SEGS	(4 * VCON_QUEUE_MAX)
+#define VCON_TRK_PASS	256		/* records a pass, at most */
 #define VCON_CTL_PENDING	8	/* control answers not yet taken */
 #define VF_WORDS	2		/* 64 feature bits, two selectors */
 
@@ -162,12 +174,41 @@ static struct {
 	uint8_t			rx_buf[VCON_RXBUF];
 	uint32_t		rx_off;
 	uint32_t		rx_len;
+
+	/*
+	 * The gfx VM's trunk, port 2 (-W; vmm/vgfx_trunk.c): the monitor's
+	 * control socket, the agent's PORT_OPEN, and the rx chains taken
+	 * and not yet filled, a record written across them whole.
+	 */
+	int			trunk;
+	int			trk_ctl;	/* -1 once the monitor left */
+	int			trk_open;
+	int			trk_over;	/* the trunk ended: halt */
+	struct vgt_trunk	trk;
+	uint32_t		trk_nheld;
+	uint32_t		trk_nseg;
+	uint64_t		trk_room;	/* free past trk_off */
+	uint32_t		trk_off;	/* written of the first held */
+	struct {
+		uint16_t	head;
+		uint32_t	nseg;
+		uint64_t	room;
+	}			trk_held[VCON_TRK_HELD];
+	struct vq_seg		trk_seg[VCON_TRK_SEGS];
 } vc = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.cons_mtx = PTHREAD_MUTEX_INITIALIZER,
 	.client_fd = -1,
+	.trk_ctl = -1,
 	.wake = { -1, -1 },
 };
+
+/* The queues and ports this guest sees: port 2's only with -W. */
+static uint32_t
+nqueues(void)
+{
+	return (vc.trunk ? VCON_NQUEUES : VCON_NQUEUES_PLAIN);
+}
 
 /* The used-buffer interrupt: note it in the isr, then raise the line. */
 static void
@@ -272,13 +313,18 @@ rx_flush(struct vm *vm)
 }
 
 /* The tx queue of each port. */
-static const uint32_t	tx_queue[VCON_NPORTS] = { VCON_TXQ, VCON_CONS_TXQ };
+static const uint32_t	tx_queue[VCON_NPORTS] = {
+	VCON_TXQ, VCON_CONS_TXQ, VCON_TRK_TXQ
+};
 
 /*
  * Push guest bytes out of a port without blocking.  Returns the count
  * taken; 0 means the peer is full and the chain parks until POLLOUT.
  * The console takes everything: into its buffer while there is room,
- * past that dropped (VCON_CONS_MAX).  No peer, or a peer that died,
+ * past that dropped (VCON_CONS_MAX).  The trunk takes everything too:
+ * each record whole is checked and sent to its port, which never waits
+ * (vgt_down); a record that ends the trunk marks it over, and the
+ * notify halts the guest.  No peer, or a peer that died,
  * takes everything: bytes to nowhere vanish, as on any unplugged
  * serial line, and the io thread reaps the corpse on POLLHUP.
  * MSG_NOSIGNAL keeps it from SIGPIPE-ing the VMM.
@@ -295,6 +341,11 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 			k = n;
 		memcpy(vc.cons_buf + vc.cons_len, p, k);
 		vc.cons_len += (uint32_t)k;
+		return (n);
+	}
+	if (port == VCON_TRUNK) {
+		if (vgt_down(&vc.trk, p, n) != 0)
+			vc.trk_over = 1;
 		return (n);
 	}
 	if (vc.client_fd == -1)
@@ -441,6 +492,13 @@ vcon_reset(void)
 	vc.queue_sel = 0;
 	vc.guest_open = 0;
 	vc.ctl_npend = 0;
+	vc.trk_open = 0;
+	vc.trk_nheld = 0;
+	vc.trk_nseg = 0;
+	vc.trk_room = 0;
+	vc.trk_off = 0;
+	if (vgt_down_reset(&vc.trk) != 0 && vc.trk_over == 0)
+		vc.trk_over = 1;	/* a record cut: the trunk is over */
 	io_wake();
 }
 
@@ -576,7 +634,10 @@ ctl_flush(struct vm *vm)
  * side: the bus is opened, the console port marked the console, which
  * makes it hvc0.  PORT_OPEN on the bus is the agent opening or closing
  * it: the gate on everything the peer sends.  On the console port it
- * is hvc saying it is up, and gates nothing.
+ * is hvc saying it is up, and gates nothing.  The gfx VM's trunk, port
+ * 2, is added last, opened as the bus is and never the console; its
+ * PORT_OPEN gates the records to the gfx VM (doc/design-gfx-vm.md,
+ * decision 17).
  */
 static void
 ctl_input(struct vm *vm, const struct vcon_ctl *c)
@@ -588,16 +649,25 @@ ctl_input(struct vm *vm, const struct vcon_ctl *c)
 		if (vc.bus)
 			ctl_queue(VCON_BUS, VCON_CTL_PORT_ADD, 1);
 		ctl_queue(VCON_CONS, VCON_CTL_PORT_ADD, 1);
+		if (vc.trunk)
+			ctl_queue(VCON_TRUNK, VCON_CTL_PORT_ADD, 1);
 		break;
 	case VCON_CTL_PORT_READY:
 		if (c->value != 1)
 			break;
-		if (c->id == VCON_BUS && vc.bus)
+		if ((c->id == VCON_BUS && vc.bus) ||
+		    (c->id == VCON_TRUNK && vc.trunk))
 			ctl_queue(c->id, VCON_CTL_PORT_OPEN, 1);
 		else if (c->id == VCON_CONS)
 			ctl_queue(c->id, VCON_CTL_CONSOLE_PORT, 1);
 		break;
 	case VCON_CTL_PORT_OPEN:
+		/* The agent opened the trunk, or closed it: the gate. */
+		if (c->id == VCON_TRUNK && vc.trunk) {
+			vc.trk_open = c->value != 0;
+			io_wake();
+			break;
+		}
 		if (c->id == VCON_BUS) {
 			vc.guest_open = c->value != 0;
 			/*
@@ -689,8 +759,264 @@ queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
 	for (port = 0; port < VCON_NPORTS; port++)
 		if (off == R_QUEUE_READY && q == &vc.q[tx_queue[port]])
 			memset(&vc.txp[port], 0, sizeof(vc.txp[port]));
+	/* The trunk's held rx chains go with their ring the same way. */
+	if (off == R_QUEUE_READY && q == &vc.q[VCON_TRK_RXQ]) {
+		vc.trk_nheld = 0;
+		vc.trk_nseg = 0;
+		vc.trk_room = 0;
+		vc.trk_off = 0;
+	}
 	vq_queue_write(vm, q, off, v, VCON_QUEUE_MAX, &vc.status,
 	    "virtio-console");
+}
+
+/*
+ * The trunk's tx queue, the gfx VM's records: served as any port's, in
+ * the notify exit, and never parked -- each record whole is checked and
+ * sent to its port, or dropped (vgt_down).  A record that ends the trunk
+ * (a header it cannot trust, the last strike, or one a reset cut, at
+ * the status write) halts the gfx VM as a guest that lied: the monitor
+ * starts a new one.  Mutex held.
+ */
+static void
+trk_halt(struct vm *vm)
+{
+	if (vc.trk_over == 1) {
+		vc.trk_over = 2;	/* said once */
+		warnx("virtio-console: trunk: the gfx VM broke it, ended");
+		vm_halt(vm, VMM_HALT_HOSTILE);
+	}
+}
+
+static void
+trk_notify(struct vm *vm)
+{
+	unsigned	closed = vc.trk.closed;
+
+	tx_drain(vm, VCON_TRUNK);
+	trk_halt(vm);
+	/*
+	 * A port vgt_down closed is still in the io thread's poll, which
+	 * holds its file: the client sees its hang-up only once that poll
+	 * is done.  So it is woken then, and only then.
+	 */
+	if (vc.trk.closed != closed)
+		io_wake();
+}
+
+/* The io thread's clock, for the ports' buckets. */
+static uint64_t
+now_ns(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
+}
+
+/*
+ * Take rx chains of the trunk until those held have room for the
+ * longest record past what is written in the first: a record is written
+ * across them whole, so none is read from a port before there is room
+ * for it.  Each chain all device-writable, inside guest RAM, its walk
+ * within the ring; one that lies wedges the device.  1 when there is
+ * room.  Mutex held.
+ */
+static int
+trk_take(struct vm *vm)
+{
+	struct vq	*q = &vc.q[VCON_TRK_RXQ];
+	uint32_t	 i, n, k;
+	uint16_t	 head;
+	uint64_t	 room;
+	int		 rv;
+
+	for (k = 0; vc.trk_room < VGT_REC_MAX && vc.trk_nheld < VCON_TRK_HELD &&
+	    vc.trk_open && vq_live(q, vc.status) && k < q->num; k++) {
+		rv = vq_take(vm, q, &head);
+		if (rv < 0)
+			wedge(vm, "trunk rx avail ring");
+		if (rv <= 0)
+			break;
+		if (vq_chain(vm, q, head, vc.trk_seg + vc.trk_nseg,
+		    VCON_TRK_SEGS - vc.trk_nseg, &n) != 0) {
+			wedge(vm, "trunk rx descriptor");
+			break;
+		}
+		for (i = 0, room = 0; i < n; i++) {
+			if (!vc.trk_seg[vc.trk_nseg + i].write)
+				break;
+			room += vc.trk_seg[vc.trk_nseg + i].len;
+		}
+		if (i < n) {
+			wedge(vm, "trunk rx descriptor");
+			break;
+		}
+		vc.trk_held[vc.trk_nheld].head = head;
+		vc.trk_held[vc.trk_nheld].nseg = n;
+		vc.trk_held[vc.trk_nheld].room = room;
+		vc.trk_nheld++;
+		vc.trk_nseg += n;
+		vc.trk_room += room;
+	}
+	return (vc.trk_room >= VGT_REC_MAX && vq_live(q, vc.status) &&
+	    vc.trk_open);
+}
+
+/*
+ * Whether the driver should kick the trunk's rx queue when it posts a
+ * chain: not while the chains held have room for a record, so a reader
+ * that gives back a page at a time costs no exit a page; again once
+ * they have none, and then the avail ring looked at once more, for a
+ * chain posted before the driver saw the flag.  1 when there is room.
+ * Mutex held.
+ */
+static int
+trk_ready(struct vm *vm)
+{
+	struct vq	*q = &vc.q[VCON_TRK_RXQ];
+
+	if (trk_take(vm)) {
+		vq_notify(vm, q, 0);
+		return (1);
+	}
+	if (!vq_live(q, vc.status))
+		return (0);
+	vq_notify(vm, q, 1);
+	return (trk_take(vm));
+}
+
+/* The first held chain handed back with len bytes in it.  Mutex held. */
+static int
+trk_put(struct vm *vm, uint32_t len)
+{
+	int	rv;
+
+	vc.trk_room -= vc.trk_held[0].room - vc.trk_off;
+	rv = vq_put(vm, &vc.q[VCON_TRK_RXQ], vc.trk_held[0].head, len);
+	vc.trk_nseg -= vc.trk_held[0].nseg;
+	memmove(vc.trk_seg, vc.trk_seg + vc.trk_held[0].nseg,
+	    vc.trk_nseg * sizeof(vc.trk_seg[0]));
+	vc.trk_nheld--;
+	memmove(vc.trk_held, vc.trk_held + 1,
+	    vc.trk_nheld * sizeof(vc.trk_held[0]));
+	vc.trk_off = 0;
+	if (rv < 0) {
+		wedge(vm, "trunk rx used ring");
+		return (0);
+	}
+	return (rv);
+}
+
+/*
+ * A record of len bytes written from trk_off on: each chain it filled
+ * handed back whole; the one it ends in kept, written to its new offset,
+ * for the next record.  The stream is the agent's to cut into records,
+ * so records follow each other with no gap.  Mutex held; returns whether
+ * to raise the interrupt.
+ */
+static int
+trk_wrote(struct vm *vm, uint64_t len)
+{
+	uint64_t	left;
+	int		irq = 0;
+
+	while (vc.trk_nheld > 0 && len > 0) {
+		left = vc.trk_held[0].room - vc.trk_off;
+		if (len < left) {
+			vc.trk_off += len;
+			vc.trk_room -= len;
+			break;
+		}
+		len -= left;
+		irq |= trk_put(vm, (uint32_t)vc.trk_held[0].room);
+	}
+	return (irq);
+}
+
+/*
+ * Host to guest on the trunk, on the io thread: records straight into
+ * the held chains, one after another, the trunk messages owed first,
+ * then the ports poll marked (pfd, the poll vgt_poll asked for; NULL
+ * when none was), while there is room -- at most VCON_TRK_PASS records
+ * a pass, the mutex let go between them -- then the chain written in
+ * part handed back too, and one interrupt for them all.  Mutex held.
+ */
+static void
+trk_fill(struct vm *vm, struct pollfd *pfd)
+{
+	struct pollfd	 none[GFXVM_SLOTS];
+	struct iovec	 iov[VCON_TRK_SEGS];
+	uint64_t	 skip;
+	uint32_t	 i, cnt, k;
+	ssize_t		 n;
+	int		 irq = 0;
+
+	if (pfd == NULL) {
+		memset(none, 0, sizeof(none));
+		pfd = none;
+	}
+	for (k = 0; k < VCON_TRK_PASS && trk_take(vm); k++) {
+		for (i = 0, cnt = 0, skip = vc.trk_off; i < vc.trk_nseg; i++) {
+			if (vc.trk_seg[i].len <= skip) {
+				skip -= vc.trk_seg[i].len;
+				continue;
+			}
+			iov[cnt].iov_base = vc.trk_seg[i].p + skip;
+			iov[cnt].iov_len = vc.trk_seg[i].len - skip;
+			skip = 0;
+			cnt++;
+		}
+		n = vgt_up(&vc.trk, pfd, iov, (int)cnt, now_ns());
+		if (n <= 0)
+			break;
+		irq |= trk_wrote(vm, (uint64_t)n);
+		pthread_mutex_unlock(&vc.mtx);
+		pthread_mutex_lock(&vc.mtx);
+	}
+	if (vc.trk_nheld > 0 && vc.trk_off > 0)
+		irq |= trk_put(vm, vc.trk_off);
+	if (irq && vq_live(&vc.q[VCON_TRK_RXQ], vc.status))
+		raise_irq(vm);
+}
+
+/*
+ * One record on -W from the monitor (vgt_ctl): a client added or
+ * deleted.  A slot the trunk refuses is logged, as there is no reply.
+ * The monitor gone halts the gfx VM as a peer's hang-up; a record the
+ * two binaries disagree on, or any other failure, halts it as a broken
+ * peer, as the net VM's trunk does (virtio_net.c, ctl_take).  Mutex
+ * held.
+ */
+static void
+trk_ctl_take(struct vm *vm)
+{
+	uint32_t	slot;
+
+	if (vgt_ctl(&vc.trk, vc.trk_ctl, now_ns(), &slot) == 0)
+		return;
+	switch (errno) {
+	case EAGAIN:
+	case EINTR:
+		return;
+	case EINVAL:
+	case EEXIST:
+	case ENOENT:
+	case EOPNOTSUPP:
+	case EOVERFLOW:
+		warn("virtio-console: trunk: slot %u refused", slot);
+		return;
+	case ENOTCONN:
+		warnx("virtio-console: trunk: the monitor is gone");
+		close_fd(&vc.trk_ctl);
+		vm_halt(vm, VMM_HALT_PEER);
+		return;
+	default:
+		warn("virtio-console: trunk: control socket");
+		close_fd(&vc.trk_ctl);
+		vm_halt(vm, VMM_HALT_BROKEN);
+		return;
+	}
 }
 
 /*
@@ -701,7 +1027,7 @@ queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
 static uint32_t
 mmio_read(uint64_t off)
 {
-	const struct vq	*q = vc.queue_sel < VCON_NQUEUES ?
+	const struct vq	*q = vc.queue_sel < nqueues() ?
 	    &vc.q[vc.queue_sel] : NULL;
 
 	switch (off) {
@@ -726,7 +1052,7 @@ mmio_read(uint64_t off)
 	case R_STATUS:
 		return (vc.status);
 	case R_CONFIG + VCON_CFG_MAX_PORTS:
-		return (VCON_NPORTS);
+		return (vc.trunk ? VCON_NPORTS : VCON_NPORTS_PLAIN);
 	case R_CONFIG_GEN:
 	default:
 		return (0);
@@ -736,7 +1062,7 @@ mmio_read(uint64_t off)
 static void
 mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 {
-	struct vq	*q = vc.queue_sel < VCON_NQUEUES ?
+	struct vq	*q = vc.queue_sel < nqueues() ?
 	    &vc.q[vc.queue_sel] : NULL;
 
 	switch (off) {
@@ -762,6 +1088,10 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 			ctl_flush(vm);
 		else if (v == VCON_CTXQ)
 			ctl_drain(vm);
+		else if (v == VCON_TRK_RXQ && vc.trunk)
+			io_wake();	/* rx chains for the io thread */
+		else if (v == VCON_TRK_TXQ && vc.trunk)
+			trk_notify(vm);
 		break;
 	case R_INT_ACK:
 		vc.isr &= ~v;
@@ -770,6 +1100,7 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 		break;
 	case R_STATUS:
 		status_write(v);
+		trk_halt(vm);	/* a reset that cut the trunk's record */
 		io_wake();	/* the rx queue may have come alive */
 		break;
 	case R_QUEUE_NUM:
@@ -917,22 +1248,31 @@ io_client(struct vm *vm, const struct pollfd *pfd)
 }
 
 /*
- * The io thread: the one peer, whatever it sends, until it leaves.
- * The socket is this thread's alone: it closes the peer fd; the vcpu
- * thread only ever sends on it, under the mutex.  What it waits for is
- * recomputed from device state on every wake.
+ * The io thread: the one peer, whatever it sends, until it leaves; and
+ * on the gfx VM, the trunk's control socket and its ports.  The sockets
+ * are this thread's alone: it closes the peer fd and the control
+ * socket, and vgt_up closes a port; the vcpu thread only ever sends on
+ * them, under the mutex, and closes a port vgt_down refused.  What it
+ * waits for is recomputed from device state on every wake: on the
+ * trunk, the trunk messages owed go out first, and the ports are asked
+ * for POLLIN while the held chains have room for a record and the port
+ * has tokens (vgt_poll), for no longer than the first starved port's
+ * wait.
  */
 static void *
 io_thread(void *arg)
 {
 	struct vm	*vm = arg;
-	struct pollfd	 pfd[2];
+	struct pollfd	 pfd[3 + GFXVM_SLOTS];
+	nfds_t		 i;
+	int		 to, ready;
 
 	pfd[0].fd = vc.wake[0];
 	pfd[0].events = POLLIN;
 	for (;;) {
 		pthread_mutex_lock(&vc.mtx);
-		if (vc.stop || vc.client_fd == -1) {
+		if (vc.stop || (vc.bus && vc.client_fd == -1) ||
+		    (vc.trunk && vc.trk_ctl == -1)) {
 			pthread_mutex_unlock(&vc.mtx);
 			break;
 		}
@@ -943,15 +1283,40 @@ io_thread(void *arg)
 			pfd[1].events |= POLLIN;
 		if (vc.txp[VCON_BUS].active)
 			pfd[1].events |= POLLOUT;
+		pfd[2].fd = vc.trk_ctl;
+		pfd[2].events = POLLIN;
+		to = -1;
+		for (i = 3; i < 3 + GFXVM_SLOTS; i++)
+			pfd[i].fd = -1;
+		if (vc.trunk) {
+			if (vgt_pending(&vc.trk))
+				trk_fill(vm, NULL);
+			ready = trk_ready(vm);
+			to = vgt_poll(&vc.trk, pfd + 3, ready, now_ns());
+		}
 		pthread_mutex_unlock(&vc.mtx);
 
-		pfd[0].revents = pfd[1].revents = 0;
-		if (poll(pfd, 2, -1) <= 0)
+		for (i = 0; i < 3 + GFXVM_SLOTS; i++)
+			pfd[i].revents = 0;
+		if (poll(pfd, 3 + GFXVM_SLOTS, to) <= 0)
 			continue;
 		if (pfd[0].revents & POLLIN)
 			io_drain_wake();
 		if (pfd[1].revents != 0 && io_client(vm, &pfd[1]))
 			break;
+		if (pfd[2].revents != 0) {
+			pthread_mutex_lock(&vc.mtx);
+			trk_ctl_take(vm);
+			pthread_mutex_unlock(&vc.mtx);
+		}
+		for (i = 3; i < 3 + GFXVM_SLOTS; i++)
+			if (pfd[i].revents != 0)
+				break;
+		if (i < 3 + GFXVM_SLOTS) {
+			pthread_mutex_lock(&vc.mtx);
+			trk_fill(vm, pfd + 3);
+			pthread_mutex_unlock(&vc.mtx);
+		}
 	}
 	return (NULL);
 }
@@ -978,17 +1343,25 @@ vcon_check_fd(int fd)
  * Bring the device up: the console port always, and the wire when the
  * launcher handed us a bus fd (-1 for none).  The bus must be a socket
  * — a pipe has no hang-up we can trust and no way to send — and it
- * becomes ours, non-blocking, closed on exec.  Then the device at
- * reset and, with a bus, the io thread.  Runs before the vcpu does, so
- * the enabled flag needs no lock.  The stop and kick signals belong to
- * the vcpu thread; they are blocked around the create so the io thread
- * can never swallow the one that has to interrupt KVM_RUN.
+ * becomes ours, non-blocking, closed on exec.  With -W (trunk, -1 for
+ * none) the gfx VM's trunk too, port 2: the monitor's control socket,
+ * a connected SOCK_SEQPACKET that takes descriptors and no credential
+ * (net_switch_ctl_ok), as the net VM's trunk's.  Then the device at
+ * reset and, with a bus or a trunk, the io thread.  Runs before the
+ * vcpu does, so the enabled flag needs no lock.  The stop and kick
+ * signals belong to the vcpu thread; they are blocked around the create
+ * so the io thread can never swallow the one that has to interrupt
+ * KVM_RUN.
  */
 int
-vcon_start(struct vm *vm, int fd)
+vcon_start(struct vm *vm, int fd, int trunk)
 {
 	int		rv, flags;
 
+	if (trunk != -1 && net_switch_ctl_ok(trunk) != 0) {
+		warnx("-W %d is not the monitor's control socket", trunk);
+		return (-1);
+	}
 	if (fd != -1) {
 		if (vcon_check_fd(fd) != 0)
 			return (-1);
@@ -1002,6 +1375,9 @@ vcon_start(struct vm *vm, int fd)
 	}
 	vc.stop = 0;
 	vc.bus = fd != -1;
+	vc.trunk = trunk != -1;
+	vc.trk_over = 0;
+	vgt_init(&vc.trk, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	vcon_reset();
 	/*
 	 * vcon_reset() preserves pending bytes across a driver reset
@@ -1009,22 +1385,24 @@ vcon_start(struct vm *vm, int fd)
 	 */
 	vc.rx_off = 0;
 	vc.rx_len = 0;
-	if (!vc.bus) {
+	if (!vc.bus && !vc.trunk) {
 		vc.enabled = 1;
 		return (0);
 	}
 	if (pipe2(vc.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		warn("pipe");
 		vc.wake[0] = vc.wake[1] = -1;
-		vc.bus = 0;
+		vc.bus = vc.trunk = 0;
 		return (-1);
 	}
 	vc.client_fd = fd;
+	vc.trk_ctl = trunk;
 
 	if ((rv = vm_io_thread(&vc.thread, io_thread, vm)) != 0) {
 		warnx("pthread_create: %s", strerror(rv));
 		vc.client_fd = -1;
-		vc.bus = 0;
+		vc.trk_ctl = -1;
+		vc.bus = vc.trunk = 0;
 		close_fd(&vc.wake[0]);
 		close_fd(&vc.wake[1]);
 		return (-1);
@@ -1034,24 +1412,27 @@ vcon_start(struct vm *vm, int fd)
 }
 
 /*
- * Tear the device down once the guest is gone: with a bus, stop the io
- * thread and drop the peer.
+ * Tear the device down once the guest is gone: with a bus or a trunk,
+ * stop the io thread and drop the peer, the control socket and the
+ * ports.
  */
 void
 vcon_stop(void)
 {
 	if (!vc.enabled)
 		return;
-	if (vc.bus) {
+	if (vc.bus || vc.trunk) {
 		pthread_mutex_lock(&vc.mtx);
 		vc.stop = 1;
 		pthread_mutex_unlock(&vc.mtx);
 		io_wake();
 		(void)pthread_join(vc.thread, NULL);
 		close_fd(&vc.client_fd);
+		close_fd(&vc.trk_ctl);
+		vgt_close(&vc.trk);
 		close_fd(&vc.wake[0]);
 		close_fd(&vc.wake[1]);
 	}
-	vc.bus = 0;
+	vc.bus = vc.trunk = 0;
 	vc.enabled = 0;
 }

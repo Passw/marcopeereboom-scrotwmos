@@ -1,0 +1,625 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * trunk_bench -- the gfx VM's trunk under KVM (doc/design-gfx-vm.md,
+ * decisions 19 and 21): the monitor of a gfx VM whose /init is
+ * trunk_echo, and the clients of its ports.
+ *
+ *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 bench
+ *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 clients \
+ *	    cmd1 cmd2
+ *
+ * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
+ * each port a pair whose gfx VM end takes no descriptor and whose client
+ * end does, the gfx VM end's send buffer GFXVM_PORT_SNDBUF (forced, as
+ * root; else the most a user may ask), each port given by ADD.  The
+ * VMM's console goes to our stdout.
+ *
+ * bench measures the trunk and holds it to decision 21's bars:
+ *
+ *	fence idle         one FENCE round trip, port 1 alone, against the
+ *	                   same answer code (trunk_answer.h) on a socket
+ *	                   pair: the added p99 at most 250 us
+ *	fence flood        the same, ports 2 to 4 flooding SUBMIT pieces
+ *	                   of 32 KiB: at most 500 us
+ *	fence small        the same, ports 2 to 4 flooding RES_UNREF, the
+ *	                   smallest message: at most 500 us
+ *	up                 one port's SUBMIT pieces: at least 1 GB/s
+ *	records            one port's FENCEs, 100 to 200 in flight: at least
+ *	                   100000 a second
+ *	fair               four ports flooding: each within 10% of an
+ *	                   equal share
+ *
+ * each latency leg ROUNDS round trips a run, RUNS runs; said per run
+ * (p50, p99, max) and as the median of the runs' p99 with their spread.
+ * Each bar's line ends PASS or FAIL; the exit is 0 when every one passed.
+ *
+ * clients runs each cmd under sh with its port's client end on fd 9 (a
+ * client swm-vmm, -G path -R 9), the two at once, and then, beside them
+ * on ports 3 and 4: a client that sends what vmm-gfx sends has its port
+ * closed and no other; a client that hangs up closes its own alone.
+ * Each check is said PASS or FAIL.
+ */
+
+#define _GNU_SOURCE	/* SO_SNDBUFFORCE */
+
+#include "vmm/vgpu_trunk.h"
+#include "regress/trunk_answer.h"
+#include "lib/libsession/net_switch.h"
+
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ROUNDS		10000		/* round trips a run */
+#define RUNS		5
+#define WAIT_MS		30000		/* the gfx VM's boot, at most */
+#define FLOOD_MS	3000		/* the fair leg's flood */
+#define UP_BYTES	(2ULL << 30)	/* the up leg's pieces */
+#define RECORDS		200000		/* the records leg's FENCEs */
+#define WINDOW		200		/* FENCEs in flight: under 256 */
+#define BAR_IDLE_NS	250000ULL
+#define BAR_FLOOD_NS	500000ULL
+#define BAR_UP		1000000000ULL	/* bytes a second */
+#define BAR_RECORDS	100000ULL	/* a second */
+#define BAR_FAIR	10		/* % off an equal share */
+#define CLIENT_FD	9
+
+static int		ctl = -1;		/* the monitor's end of -W */
+static int		port[GFXVM_SLOTS + 1];	/* client ends, by slot */
+static pid_t		vmm = -1;
+static int		failed;
+static volatile int	flood_stop;
+static uint64_t		flood_bytes[GFXVM_SLOTS + 1];
+
+static uint64_t
+now_ns(void)
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
+}
+
+static void
+verdict(int ok, const char *line)
+{
+	printf("trunk_bench: %s: %s\n", line, ok ? "PASS" : "FAIL");
+	fflush(stdout);
+	if (!ok)
+		failed = 1;
+}
+
+/* The gfx VM's VMM, -W on fd 3, the blob on 4, the cpio on 5. */
+static void
+start(const char *vpath, const char *blob, const char *ksum,
+    const char *cpio, const char *isum)
+{
+	int	sv[2], b, c;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	if ((b = open(blob, O_RDONLY | O_CLOEXEC)) == -1)
+		err(1, "%s", blob);
+	if ((c = open(cpio, O_RDONLY | O_CLOEXEC)) == -1)
+		err(1, "%s", cpio);
+	fflush(stdout);
+	if ((vmm = fork()) == -1)
+		err(1, "fork");
+	if (vmm == 0) {
+		if (dup2(sv[1], 3) == -1 || dup2(b, 4) == -1 ||
+		    dup2(c, 5) == -1)
+			_exit(126);
+		execl(vpath, "swm-vmm", "-W", "3", "-k", "4", "-B", "-K", ksum,
+		    "-i", "5", "-I", isum, "-c", "2", "-t", "600",
+		    (char *)NULL);
+		_exit(127);
+	}
+	(void)close(sv[1]);
+	(void)close(b);
+	(void)close(c);
+	ctl = sv[0];
+}
+
+/* A port in slot: the pair, the send buffer, ADD; the client's end. */
+static int
+add(uint32_t slot)
+{
+	struct vgt_ctl	rec;
+	int		sv[2], sz = (int)GFXVM_PORT_SNDBUF;
+
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0)
+		err(1, "net_rights_pair");
+	if (setsockopt(sv[0], SOL_SOCKET, SO_SNDBUFFORCE, &sz,
+	    sizeof(sz)) != 0)
+		(void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+	memset(&rec, 0, sizeof(rec));
+	rec.op = VGT_CTL_ADD;
+	rec.slot = slot;
+	rec.ram = 1ULL << 30;
+	if (vgt_ctl_send(ctl, &rec, sv[0], -1) != 0)
+		err(1, "ADD");
+	(void)close(sv[0]);
+	return (sv[1]);
+}
+
+static void
+del(uint32_t slot)
+{
+	struct vgt_ctl	rec;
+
+	memset(&rec, 0, sizeof(rec));
+	rec.op = VGT_CTL_DEL;
+	rec.slot = slot;
+	if (vgt_ctl_send(ctl, &rec, -1, -1) != 0)
+		err(1, "DEL");
+}
+
+static void
+fence_msg(struct vgw_fence *f, uint64_t n)
+{
+	memset(f, 0, sizeof(*f));
+	f->hdr.type = VGW_FENCE;
+	f->hdr.len = sizeof(*f);
+	f->hdr.seq = n;
+	f->ctx = 1;
+	f->fence = n;
+}
+
+/* One message within ms into buf: its length, 0 at a hang-up, -1 none. */
+static ssize_t
+recv_ms(int fd, void *buf, size_t len, int ms)
+{
+	struct pollfd	p;
+	ssize_t		n;
+
+	/* One call when it is there: the bench's own cost kept small. */
+	if ((n = recv(fd, buf, len, MSG_DONTWAIT)) >= 0 || errno != EAGAIN)
+		return (n);
+	p.fd = fd;
+	p.events = POLLIN;
+	p.revents = 0;
+	if (poll(&p, 1, ms) != 1)
+		return (-1);
+	return (recv(fd, buf, len, 0));
+}
+
+/* A FENCE out on fd and its FENCE_SIGNALED back within ms. */
+static int
+fence_rt(int fd, uint64_t n, int ms)
+{
+	struct vgw_fence	f, g;
+
+	fence_msg(&f, n);
+	if (send(fd, &f, sizeof(f), 0) != sizeof(f))
+		return (-1);
+	if (recv_ms(fd, &g, sizeof(g), ms) != sizeof(g) ||
+	    g.hdr.type != VGW_FENCE_SIGNALED || g.fence != n)
+		return (-1);
+	return (0);
+}
+
+/* The direct baseline: trunk_answer on the other end of a pair. */
+static void *
+direct(void *arg)
+{
+	uint8_t		m[VGT_MSG_MAX + 1], a[TRUNK_ANSWER_MAX];
+	uint32_t	n;
+	ssize_t		r;
+	int		fd = *(int *)arg;
+
+	while ((r = recv(fd, m, sizeof(m), 0)) > 0)
+		if ((n = trunk_answer(m, (uint32_t)r, a)) > 0)
+			(void)send(fd, a, n, 0);
+	return (NULL);
+}
+
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t	x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+struct lat {
+	uint64_t	p50, p99, max;
+};
+
+/* ROUNDS round trips on fd: its p50, p99 and max. */
+static struct lat
+rounds(int fd)
+{
+	static uint64_t	t[ROUNDS];
+	struct lat	l;
+	uint64_t	t0;
+	int		i;
+
+	for (i = 0; i < ROUNDS; i++) {
+		t0 = now_ns();
+		if (fence_rt(fd, (uint64_t)i + 1, 5000) != 0)
+			errx(1, "a round trip lost");
+		t[i] = now_ns() - t0;
+	}
+	qsort(t, ROUNDS, sizeof(t[0]), cmp_u64);
+	l.p50 = t[ROUNDS / 2];
+	l.p99 = t[ROUNDS * 99 / 100];
+	l.max = t[ROUNDS - 1];
+	return (l);
+}
+
+/* A flooding client: its slot's messages until flood_stop. */
+struct flood {
+	int		slot;
+	uint32_t	type;	/* VGW_SUBMIT or VGW_RES_UNREF */
+	pthread_t	th;
+};
+
+static void *
+flood(void *arg)
+{
+	struct flood		*fl = arg;
+	static __thread uint8_t	 piece[sizeof(struct vgw_submit) +
+				    VGW_PIECE_MAX];
+	struct vgw_submit	 s;
+	struct vgw_res_unref	 u;
+	size_t			 len;
+	ssize_t			 w;
+
+	memset(piece, 0, sizeof(piece));
+	if (fl->type == VGW_SUBMIT) {
+		memset(&s, 0, sizeof(s));
+		s.hdr.type = VGW_SUBMIT;
+		s.hdr.len = sizeof(piece);
+		s.ctx = 1;
+		s.total = VGW_PIECE_MAX;
+		s.size = VGW_PIECE_MAX;
+		memcpy(piece, &s, sizeof(s));
+		len = sizeof(piece);
+	} else {
+		memset(&u, 0, sizeof(u));
+		u.hdr.type = VGW_RES_UNREF;
+		u.hdr.len = sizeof(u);
+		u.res = 1;
+		memcpy(piece, &u, sizeof(u));
+		len = sizeof(u);
+	}
+	while (!flood_stop) {
+		w = send(port[fl->slot], piece, len, MSG_DONTWAIT);
+		if (w == (ssize_t)len)
+			__atomic_add_fetch(&flood_bytes[fl->slot], len,
+			    __ATOMIC_RELAXED);
+		else if (w == -1 && errno == EAGAIN) {
+			struct pollfd	p = { port[fl->slot], POLLOUT, 0 };
+
+			(void)poll(&p, 1, 10);
+		} else
+			break;
+	}
+	return (NULL);
+}
+
+static void
+floods(struct flood *fl, int from, int to, uint32_t type)
+{
+	int	i;
+
+	flood_stop = 0;
+	for (i = from; i <= to; i++) {
+		fl[i].slot = i;
+		fl[i].type = type;
+		flood_bytes[i] = 0;
+		if (pthread_create(&fl[i].th, NULL, flood, &fl[i]) != 0)
+			errx(1, "pthread_create");
+	}
+}
+
+/* The floods stopped, and every port drained: its FENCE answered. */
+static void
+floods_end(struct flood *fl, int from, int to)
+{
+	int	i;
+
+	flood_stop = 1;
+	for (i = from; i <= to; i++) {
+		(void)pthread_join(fl[i].th, NULL);
+		if (fence_rt(port[i], 1, 60000) != 0)
+			errx(1, "slot %d did not drain", i);
+	}
+}
+
+/* One latency leg: RUNS runs, trunk and direct alternating. */
+static void
+leg_fence(const char *name, int dfd, uint32_t flood_type, uint64_t bar)
+{
+	struct flood	fl[GFXVM_SLOTS + 1];
+	struct lat	tr[RUNS], di[RUNS];
+	uint64_t	tp99[RUNS], dp99[RUNS], added;
+	char		line[256];
+	int		r;
+
+	for (r = 0; r < RUNS; r++) {
+		if (flood_type != 0)
+			floods(fl, 2, GFXVM_SLOTS, flood_type);
+		tr[r] = rounds(port[1]);
+		if (flood_type != 0)
+			floods_end(fl, 2, GFXVM_SLOTS);
+		di[r] = rounds(dfd);
+		printf("trunk_bench: fence %s run %d: trunk p50 %llu p99 %llu "
+		    "max %llu us, direct p50 %llu p99 %llu max %llu us\n",
+		    name, r + 1,
+		    (unsigned long long)tr[r].p50 / 1000,
+		    (unsigned long long)tr[r].p99 / 1000,
+		    (unsigned long long)tr[r].max / 1000,
+		    (unsigned long long)di[r].p50 / 1000,
+		    (unsigned long long)di[r].p99 / 1000,
+		    (unsigned long long)di[r].max / 1000);
+		tp99[r] = tr[r].p99;
+		dp99[r] = di[r].p99;
+	}
+	qsort(tp99, RUNS, sizeof(tp99[0]), cmp_u64);
+	qsort(dp99, RUNS, sizeof(dp99[0]), cmp_u64);
+	added = tp99[RUNS / 2] > dp99[RUNS / 2] ?
+	    tp99[RUNS / 2] - dp99[RUNS / 2] : 0;
+	(void)snprintf(line, sizeof(line), "fence %s: p99 median trunk %llu "
+	    "us (runs %llu to %llu), direct %llu us; added %llu us, bar %llu",
+	    name, (unsigned long long)tp99[RUNS / 2] / 1000,
+	    (unsigned long long)tp99[0] / 1000,
+	    (unsigned long long)tp99[RUNS - 1] / 1000,
+	    (unsigned long long)dp99[RUNS / 2] / 1000,
+	    (unsigned long long)added / 1000, (unsigned long long)bar / 1000);
+	verdict(added <= bar, line);
+}
+
+/* One port's SUBMIT pieces up, until its last FENCE comes back. */
+static void
+leg_up(void)
+{
+	struct flood	fl[GFXVM_SLOTS + 1];
+	uint64_t	t0, dt, rate;
+	char		line[160];
+
+	t0 = now_ns();
+	floods(fl, 1, 1, VGW_SUBMIT);
+	while (__atomic_load_n(&flood_bytes[1], __ATOMIC_RELAXED) < UP_BYTES)
+		(void)poll(NULL, 0, 5);
+	floods_end(fl, 1, 1);
+	dt = now_ns() - t0;
+	rate = flood_bytes[1] * 1000000000ULL / dt;
+	(void)snprintf(line, sizeof(line), "up: %llu MB in %llu ms, %llu "
+	    "MB/s, bar %llu", (unsigned long long)flood_bytes[1] / 1000000,
+	    (unsigned long long)dt / 1000000,
+	    (unsigned long long)rate / 1000000,
+	    (unsigned long long)BAR_UP / 1000000);
+	verdict(rate >= BAR_UP, line);
+}
+
+/* One port's FENCEs, WINDOW / 2 to WINDOW in flight, each answered. */
+static void
+leg_records(void)
+{
+	struct vgw_fence	f, g;
+	uint64_t		sent = 0, got = 0, t0, dt, rate;
+	char			line[160];
+
+	t0 = now_ns();
+	while (got < RECORDS) {
+		/* Topped up to WINDOW each time half of it is back. */
+		if (sent - got <= WINDOW / 2)
+			while (sent < RECORDS && sent - got < WINDOW) {
+				fence_msg(&f, ++sent);
+				if (send(port[1], &f, sizeof(f), 0) !=
+				    sizeof(f))
+					err(1, "send");
+			}
+		if (recv_ms(port[1], &g, sizeof(g), 5000) != sizeof(g) ||
+		    g.fence != got + 1)
+			errx(1, "the records leg lost an answer");
+		got++;
+	}
+	dt = now_ns() - t0;
+	rate = RECORDS * 1000000000ULL / dt;
+	(void)snprintf(line, sizeof(line), "records: %d FENCEs answered in "
+	    "%llu ms, %llu a second, bar %llu", RECORDS,
+	    (unsigned long long)dt / 1000000, (unsigned long long)rate,
+	    (unsigned long long)BAR_RECORDS);
+	verdict(rate >= BAR_RECORDS, line);
+}
+
+/* Four ports flooding at once: each port's share of what went up. */
+static void
+leg_fair(void)
+{
+	struct flood	fl[GFXVM_SLOTS + 1];
+	uint64_t	b[GFXVM_SLOTS + 1], sum = 0, mean, off, worst = 0;
+	char		line[256];
+	int		i;
+
+	floods(fl, 1, GFXVM_SLOTS, VGW_SUBMIT);
+	(void)poll(NULL, 0, FLOOD_MS);
+	for (i = 1; i <= GFXVM_SLOTS; i++)
+		b[i] = __atomic_load_n(&flood_bytes[i], __ATOMIC_RELAXED);
+	floods_end(fl, 1, GFXVM_SLOTS);
+	for (i = 1; i <= GFXVM_SLOTS; i++)
+		sum += b[i];
+	mean = sum / GFXVM_SLOTS;
+	for (i = 1; i <= GFXVM_SLOTS; i++) {
+		off = b[i] > mean ? b[i] - mean : mean - b[i];
+		if (off * 100 / mean > worst)
+			worst = off * 100 / mean;
+	}
+	(void)snprintf(line, sizeof(line), "fair: four ports %llu %llu %llu "
+	    "%llu MB in %d ms, %llu MB/s in all; worst %llu%% off an equal "
+	    "share, bar %d", (unsigned long long)b[1] / 1000000,
+	    (unsigned long long)b[2] / 1000000,
+	    (unsigned long long)b[3] / 1000000,
+	    (unsigned long long)b[4] / 1000000, FLOOD_MS,
+	    (unsigned long long)(sum * 1000 / FLOOD_MS) / 1000000,
+	    (unsigned long long)worst, BAR_FAIR);
+	verdict(worst <= BAR_FAIR, line);
+}
+
+static void
+bench(void)
+{
+	pthread_t	th;
+	int		sv[2], i;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	if (pthread_create(&th, NULL, direct, &sv[1]) != 0)
+		errx(1, "pthread_create");
+	for (i = 1; i <= GFXVM_SLOTS; i++)
+		if (fence_rt(port[i], 1, i == 1 ? WAIT_MS : 5000) != 0)
+			errx(1, "slot %d: no answer from the gfx VM", i);
+	printf("trunk_bench: the gfx VM answers on four ports\n");
+	leg_fence("idle", sv[0], 0, BAR_IDLE_NS);
+	leg_fence("flood", sv[0], VGW_SUBMIT, BAR_FLOOD_NS);
+	leg_fence("small", sv[0], VGW_RES_UNREF, BAR_FLOOD_NS);
+	leg_up();
+	leg_records();
+	leg_fair();
+	(void)shutdown(sv[0], SHUT_RDWR);
+	(void)pthread_join(th, NULL);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/* Whether fd was closed by the gfx VM's VMM: a hang-up, at once. */
+static int
+hung(int fd, int ms)
+{
+	struct pollfd	p;
+
+	p.fd = fd;
+	p.events = POLLIN;
+	p.revents = 0;
+	return (poll(&p, 1, ms) == 1 && (p.revents & POLLHUP) != 0);
+}
+
+static void
+clients(char **cmd)
+{
+	struct vgw_reply	r;
+	pid_t			pid[2];
+	int			i, st, ok;
+
+	if (fence_rt(port[3], 1, WAIT_MS) != 0)
+		errx(1, "no answer from the gfx VM");
+	for (i = 0; i < 2; i++) {
+		fflush(stdout);
+		if ((pid[i] = fork()) == -1)
+			err(1, "fork");
+		if (pid[i] == 0) {
+			if (dup2(port[i + 1], CLIENT_FD) == -1)
+				_exit(126);
+			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
+			_exit(127);
+		}
+		(void)close(port[i + 1]);
+	}
+	for (i = 0; i < 2; i++) {
+		if (waitpid(pid[i], &st, 0) != pid[i])
+			err(1, "waitpid");
+		printf("trunk_bench: client %d exit %d\n", i + 1,
+		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	}
+
+	/* A client's hang-up: its port alone. */
+	(void)close(port[4]);
+	port[4] = -1;
+	ok = fence_rt(port[3], 2, 5000) == 0;
+	verdict(ok, "clients: a client's hang-up closes its own port, the "
+	    "next port still answers");
+	/* A client that sends what vmm-gfx sends: its port alone. */
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGW_REPLY;
+	r.hdr.len = sizeof(r);
+	ok = send(port[3], &r, sizeof(r), 0) == sizeof(r) &&
+	    hung(port[3], 5000);
+	del(1);
+	port[1] = add(1);
+	ok = ok && fence_rt(port[1], 3, 5000) == 0;
+	verdict(ok, "clients: a client that sends a REPLY has its port "
+	    "closed; slot 1, deleted, takes a new client, which is answered");
+}
+
+int
+main(int argc, char **argv)
+{
+	const char	*vpath = NULL, *blob = NULL, *ksum = NULL;
+	const char	*cpio = NULL, *isum = NULL;
+	int		 ch, i, st;
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	while ((ch = getopt(argc, argv, "I:i:K:k:v:")) != -1) {
+		switch (ch) {
+		case 'I':
+			isum = optarg;
+			break;
+		case 'i':
+			cpio = optarg;
+			break;
+		case 'K':
+			ksum = optarg;
+			break;
+		case 'k':
+			blob = optarg;
+			break;
+		case 'v':
+			vpath = optarg;
+			break;
+		default:
+			errx(2, "usage");
+		}
+	}
+	argc -= optind;
+	argv += optind;
+	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||
+	    isum == NULL || argc < 1 ||
+	    (strcmp(argv[0], "bench") != 0 &&
+	    (strcmp(argv[0], "clients") != 0 || argc != 3)))
+		errx(2, "usage: trunk_bench -v vmm -k blob -K sha -i cpio "
+		    "-I sha bench | clients cmd1 cmd2");
+	start(vpath, blob, ksum, cpio, isum);
+	for (i = 1; i <= GFXVM_SLOTS; i++)
+		port[i] = add((uint32_t)i);
+	if (strcmp(argv[0], "bench") == 0)
+		bench();
+	else
+		clients(argv + 1);	/* slots 1 and 2 the clients' */
+	for (i = 1; i <= GFXVM_SLOTS; i++)
+		del((uint32_t)i);
+	(void)poll(NULL, 0, 500);	/* the DELs said on the console */
+	(void)close(ctl);
+	if (waitpid(vmm, &st, 0) != vmm)
+		err(1, "waitpid");
+	printf("trunk_bench: swm-vmm exit %d\n",
+	    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	return (failed);
+}

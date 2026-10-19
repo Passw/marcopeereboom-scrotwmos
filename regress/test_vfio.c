@@ -2554,7 +2554,7 @@ filtered(int vfio, int op)
 		    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 		if (p == MAP_FAILED || (dev = open("/dev/null", O_RDONLY)) < 0)
 			_exit(2);
-		if (vmm_seccomp_install(0, -1, 0, vfio ? &dev : NULL,
+		if (vmm_seccomp_install(0, -1, -1, 0, vfio ? &dev : NULL,
 		    vfio ? 1 : 0) != 0)
 			_exit(3);
 		switch (op) {

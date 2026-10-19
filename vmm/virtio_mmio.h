@@ -77,6 +77,7 @@
 #define INT_VRING		0x1	/* used-buffer notification */
 #define INT_CONFIG		0x2	/* the device's config changed */
 #define AVAIL_F_NO_INTERRUPT	1	/* driver: skip the used irq */
+#define USED_F_NO_NOTIFY	1	/* device: skip the kick */
 
 /* Split virtqueue descriptor (spec 2.7.5). */
 struct vring_desc {
@@ -459,6 +460,7 @@ _Static_assert(sizeof(struct vgpu_ctrl_hdr) == 24 &&
 #define VRING_AVAIL_IDX		2
 #define VRING_AVAIL_RING(i)	(4 + 2 * (uint64_t)(i))
 #define VRING_AVAIL_SIZE(n)	(6 + 2 * (uint64_t)(n))
+#define VRING_USED_FLAGS	0
 #define VRING_USED_IDX		2
 #define VRING_USED_ELEM(i)	(4 + 8 * (uint64_t)(i))
 #define VRING_USED_SIZE(n)	(6 + 8 * (uint64_t)(n))

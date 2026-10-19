@@ -277,6 +277,18 @@ int	net_sock_take_none(int fd);
  */
 int	net_frame_tagged(const struct iovec *v, int cnt, uint64_t off);
 
+/*
+ * A byte bucket, the switch's ports' and the gfx VM's trunk's
+ * (vmm/vgpu_trunk.h): tokens topped up at rate bytes a second to burst,
+ * for the time since *stamp, which the refill moves; debt is the most a
+ * charge can take it below 0.  net_bucket_wait: the ns from now until a
+ * bucket at or below 0 has a token again, never 0.
+ */
+void	net_bucket_refill(int64_t *tokens, uint64_t *stamp, uint64_t rate,
+	    uint64_t burst, uint64_t debt, uint64_t now);
+uint64_t net_bucket_wait(int64_t tokens, uint64_t stamp, uint64_t rate,
+	    uint64_t now);
+
 /* Every slot free, no tag known. */
 void	net_switch_init(struct net_switch *sw);
 

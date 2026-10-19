@@ -53,6 +53,16 @@
  * no socket for stdio: its filter lets sendmsg through, which can carry
  * a descriptor the filter cannot see.
  *
+ * -W makes the guest the gfx VM (doc/design-gfx-vm.md): <fd> is the
+ * control socket the monitor sends each client's port on, and the
+ * console gets a third port, the trunk, that carries the ports' messages
+ * (virtio_console.c, vgfx_trunk.c, vgpu_trunk.h).  It takes no -G, -R
+ * or -E, no -T, -L, -n, -N, -s, -g or -S, no -V, -C or -A, and no -b
+ * at all: the gfx VM holds nothing it has no use for.  A bus
+ * (-f) only one that takes no descriptor, no framebuffer on it, and no
+ * socket for stdio, as the net VM's; its timer slack is 1 ns, so its
+ * vcpus' sleeps, vkr's ring waits inside the gfx VM, end on time.
+ *
  * -k boots the kernel open on a descriptor as it is — the host's own
  * vmlinuz, trusted as the host is, with -i the initramfs that carries
  * our agent and the host's modules — in place of the verified blob.
@@ -104,7 +114,7 @@
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [-C fd -V fd -A addr[,addr...] [-X]]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
- *                 -T fd [-L fd [-D resolver] [-P servers]]]
+ *                 -T fd [-L fd [-D resolver] [-P servers]] | -W fd]
  */
 
 #include "vmm/vmm.h"
@@ -261,11 +271,12 @@ fd_option(struct fdopt *o, int fd, const char *opt, int mode)
 }
 
 /*
- * The trunk's stdio: an escaped guest could sendmsg a descriptor to a
- * socket there -- a journald stream takes them -- so none may be one.
+ * A trunk's stdio, the net VM's (-T) or the gfx VM's (-W), opt the
+ * option: an escaped guest could sendmsg a descriptor to a socket there
+ * -- a journald stream takes them -- so none may be one.
  */
 static void
-stdio_no_socket(void)
+stdio_no_socket(const char *opt)
 {
 	struct stat	st;
 	int		fd;
@@ -273,8 +284,8 @@ stdio_no_socket(void)
 	for (fd = 0; fd < 3; fd++)
 		if (fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode))
 			errx(VMM_EXIT_FAILURE,
-			    "-T: fd %d is a socket; the trunk's stdio is not",
-			    fd);
+			    "-%s: fd %d is a socket; the trunk's stdio is not",
+			    opt, fd);
 }
 
 /*
@@ -307,17 +318,18 @@ netip_addr(const char *ipcfg)
 }
 
 /*
- * The trunk's bus and the scrub's (-X) take no descriptor: the monitor
- * made both ends with SO_PASSRIGHTS off, so nothing sent can queue a
- * descriptor in the process that holds every port, or the GPU.  A bus
- * that would -- or a kernel that cannot say, before 6.16 -- is refused.
+ * The trunks' buses, the net VM's (-T) and the gfx VM's (-W), and the
+ * scrub's (-X) take no descriptor: the monitor made both ends with
+ * SO_PASSRIGHTS off, so nothing sent can queue a descriptor in the
+ * process that holds every port, or the GPU.  A bus that would -- or a
+ * kernel that cannot say, before 6.16 -- is refused.
  */
 static void
 bus_takes_no_rights(int fd)
 {
 	if (net_sock_rights(fd) != 0)
 		errx(VMM_EXIT_FAILURE,
-		    "the bus -f %d takes descriptors; the trunk's and the "
+		    "the bus -f %d takes descriptors; the trunks' and the "
 		    "scrub's take none", fd);
 }
 
@@ -641,7 +653,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[11];	/* fbkiMRE, sn or TL, CV */
+	struct fdopt		 fds[11];	/* fbkiMRE, sn, TL or W, CV */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -655,6 +667,7 @@ main(int argc, char **argv)
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 signed_blob = 0; /* -B: -k is the tree's */
 	int			 net = -1, ctl = -1, upl = -1;
+	int			 wct = -1;	/* -W: the gfx VM's control */
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
 	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
@@ -714,7 +727,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:X")) !=
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:W:X")) !=
 	    -1) {
 		switch (ch) {
 		case 'A':
@@ -825,6 +838,9 @@ main(int argc, char **argv)
 		case 'T':
 			ctl = parse_num(optarg, 0, "T");
 			break;
+		case 'W':
+			wct = parse_num(optarg, 0, "W");
+			break;
 		case 't':
 			tmo = parse_num(optarg, 0, "t");
 			break;
@@ -841,7 +857,8 @@ main(int argc, char **argv)
 			    " [-u name:uid:gid]"
 			    " [-C fd -V fd -A addr[,addr...] [-X]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
-			    " -T fd [-L fd [-D resolver] [-P servers]]]");
+			    " -T fd [-L fd [-D resolver] [-P servers]] |"
+			    " -W fd]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -929,10 +946,35 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-X takes no -G, -T, -L, -n, -s or -b: the scrub has no "
 		    "screen, network, share or disk");
-	if (ctl >= 0)
-		stdio_no_socket();
-	if ((ctl >= 0 || scrub) && bus >= 0)
+	/* The gfx VM's: one refusal a group, each with its line. */
+	if (wct >= 0 && ctl >= 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-W takes no -T: the gfx VM is not the net VM");
+	if (wct >= 0 && (gpath != NULL || gfx >= 0 || efd >= 0))
+		errx(VMM_EXIT_FAILURE,
+		    "-W takes no -G, -R or -E: the gfx VM has no GPU device");
+	if (wct >= 0 && (upl >= 0 || net >= 0 || netip != NULL ||
+	    share >= 0 || share_gid != 0 || peers != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-W takes no -L, -n, -N, -s, -g or -S: the gfx VM has no "
+		    "network and no share");
+	if (wct >= 0 && (vfc >= 0 || vfg >= 0 || vfa != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-W takes no -V, -C or -A: the gfx VM has no whole GPU");
+	if (wct >= 0 && disk >= 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-W takes no -b: the gfx VM's image is signed and fixed");
+	if (ctl >= 0 || wct >= 0)
+		stdio_no_socket(ctl >= 0 ? "T" : "W");
+	if ((ctl >= 0 || wct >= 0 || scrub) && bus >= 0)
 		bus_takes_no_rights(bus);
+	/*
+	 * vkr's ring waits run inside the gfx VM as guest timers: each
+	 * ends on a vcpu thread's halt exit, which the slack would delay.
+	 * Set before the first thread, which inherits it.
+	 */
+	if (wct >= 0 && prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
+		err(VMM_EXIT_FAILURE, "PR_SET_TIMERSLACK");
 	if (flavor == NULL)
 		flavor = ctl >= 0 ? "netvm" : scrub ? "scrub" : "guest-std";
 	as_is = kernel >= 0;
@@ -953,6 +995,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], net, "n", -1);
 	if (ctl >= 0)
 		fd_option(&fds[nfd++], ctl, "T", -1);
+	if (wct >= 0)
+		fd_option(&fds[nfd++], wct, "W", -1);
 	if (upl >= 0)
 		fd_option(&fds[nfd++], upl, "L", -1);
 	if (gfx >= 0)
@@ -1072,7 +1116,7 @@ main(int argc, char **argv)
 	 */
 	/*
 	 * The trunk's guest, the net VM, is headless: its bus carries the
-	 * port plan and no window.
+	 * port plan and no window.  So is the gfx VM.
 	 */
 	fb = 0;
 	if (bus >= 0) {
@@ -1080,7 +1124,7 @@ main(int argc, char **argv)
 		if (vcon_check_fd(bus) != 0)
 			errx(VMM_EXIT_FAILURE, "wire setup failed");
 	}
-	if (bus >= 0 && ctl < 0 && !scrub) {
+	if (bus >= 0 && ctl < 0 && wct < 0 && !scrub) {
 		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
 			errx(VMM_EXIT_FAILURE,
 			    "pixel window: refusing to boot a blind guest");
@@ -1133,7 +1177,7 @@ main(int argc, char **argv)
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    sigaction(SIGALRM, &sa, NULL) != 0)
 		err(VMM_EXIT_FAILURE, "sigaction");
-	if (vcon_start(&vm, bus) != 0)
+	if (vcon_start(&vm, bus, wct) != 0)
 		errx(VMM_EXIT_FAILURE, "wire setup failed");
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);
@@ -1170,7 +1214,7 @@ main(int argc, char **argv)
 		sockets_take_none(bus, net);
 	if (vfg >= 0)
 		nvfd = vfio_fds(vfd, VFIO_FN_MAX);
-	if (vmm_seccomp_install(ctl >= 0, g, pci_msix(), vfd, nvfd) != 0)
+	if (vmm_seccomp_install(ctl >= 0, wct, g, pci_msix(), vfd, nvfd) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();

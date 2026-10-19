@@ -1,0 +1,682 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * vgfx_trunk -- the gfx VM's trunk on the VMM's side: its ports, their
+ * buckets, the records each way (vmm/vgpu_trunk.h says what a record is;
+ * doc/design-gfx-vm.md, "The gfx VM's VMM: ports and the trunk", why).
+ *
+ * Port to trunk is the switch's shape (lib/libsession/net_switch.h): the
+ * ports by round robin, one message a turn, each charged to its port's
+ * byte bucket; a port with no tokens, or no room in the trunk, waits in
+ * its socket, so its client's queue fills and its guest slows.  The
+ * message is received straight into the gfx VM's chains past the
+ * record's header, but for its first 32 bytes, which land here first:
+ * the header that vgw_check reads is the one the gfx VM gets, whatever
+ * the gfx VM writes over its buffer meanwhile.  A client's VMM is
+ * checked too, as an escaped one sends what it likes: a message that
+ * fails vgw_check, comes cut, or is of a type no VMM sends closes its
+ * port.
+ *
+ * Trunk to port never waits: a port that cannot take a message is
+ * closed, and its client's device ends; with the send buffer the monitor
+ * gives each port (GFXVM_PORT_SNDBUF) only a client that broke the
+ * protocol meets this.  The gfx VM's stream is read record by record
+ * into msg, whole before any byte of it leaves, and every record is
+ * checked by its tag (decision 22) and its channel (decision 13).
+ *
+ * The control socket's records come from the monitor alone, and so are
+ * trusted for what they name, but not for their shape: a record of
+ * another shape halts the trunk as a broken release.
+ *
+ * The calls it makes, which the gfx VM's VMM's filter lets through
+ * (vmm/seccomp_vmm.c, gfxvm_rules): recvmsg (MSG_DONTWAIT |
+ * MSG_CMSG_CLOEXEC, on a port and on the control socket), send (sendto
+ * with no address, MSG_DONTWAIT | MSG_NOSIGNAL), getsockopt (SO_TYPE,
+ * SO_PASSRIGHTS, SO_COOKIE), getpeername and close.  vgt_ctl_send is the
+ * monitor's, not the VMM's.
+ */
+
+#include "vmm/vgpu_trunk.h"
+#include "vmm/virtio_mmio.h"			/* VGPU_RESP_OK_NODATA */
+#include "lib/libsession/net_switch.h"	/* net_sock_ok, net_bucket_* */
+
+#include <sys/socket.h>
+
+#include <errno.h>
+#include <limits.h>
+#include <string.h>
+#include <unistd.h>
+
+#define NS		1000000000ULL
+#define NS_MS		1000000ULL
+#define HEAD		32	/* a message's bytes that vgw_check reads */
+#define UP_SEGS		(UIO_MAXIOV - 1)	/* dst's segments, at most */
+#define IN_MAX		(sizeof(struct vgt_hdr) + sizeof(struct vgt_add))
+
+_Static_assert(HEAD >= sizeof(struct vgw_capset) &&
+    HEAD >= sizeof(struct vgw_submit),
+    "vgw_check reads past the head");
+
+static uint64_t
+iov_total(const struct iovec *v, int cnt)
+{
+	uint64_t	n = 0;
+	int		i;
+
+	for (i = 0; i < cnt; i++)
+		n += v[i].iov_len;
+	return (n);
+}
+
+/* The pieces of v from off, len bytes at most, into out: their count. */
+static int
+iov_slice(const struct iovec *v, int cnt, uint64_t off, uint64_t len,
+    struct iovec *out)
+{
+	uint64_t	k;
+	int		i, n = 0;
+
+	for (i = 0; i < cnt && len > 0; i++) {
+		if (off >= v[i].iov_len) {
+			off -= v[i].iov_len;
+			continue;
+		}
+		k = v[i].iov_len - off;
+		if (k > len)
+			k = len;
+		out[n].iov_base = (uint8_t *)v[i].iov_base + off;
+		out[n].iov_len = (size_t)k;
+		n++;
+		len -= k;
+		off = 0;
+	}
+	return (n);
+}
+
+/*
+ * len bytes of buf, at most IN_MAX, into v at off, wherever the segments
+ * cut them: each piece a byte at least.
+ */
+static void
+iov_in(const struct iovec *v, int cnt, uint64_t off, const void *buf,
+    size_t len)
+{
+	struct iovec	piece[IN_MAX];
+	const uint8_t	*b = buf;
+	int		n, i;
+
+	n = iov_slice(v, cnt, off, len, piece);
+	for (i = 0; i < n; i++) {
+		memcpy(piece[i].iov_base, b, piece[i].iov_len);
+		b += piece[i].iov_len;
+	}
+}
+
+/* The port's client end closed: its tag stays the slot's until DEL. */
+static void
+port_close(struct vgt_trunk *t, struct vgt_port *p)
+{
+	if (p->fd != -1) {
+		(void)close(p->fd);
+		t->closed++;
+	}
+	p->fd = -1;
+	p->polled = 0;
+}
+
+/* Bad content from the gfx VM: its port closed, if it has one, a strike. */
+static void
+strike(struct vgt_trunk *t, struct vgt_port *p)
+{
+	if (p != NULL)
+		port_close(t, p);
+	if (++t->strikes >= GFXVM_STRIKES)
+		t->ended = 1;
+}
+
+/*
+ * A trunk message owed the agent.  A DEL whose ADD has not gone yet
+ * takes that ADD back: the agent never hears of the tag, and no record
+ * of it went, since every record waits for the messages owed.  So the
+ * owed are at most a DEL and an ADD a slot.
+ */
+static void
+out_add(struct vgt_trunk *t, uint32_t type, uint32_t tag, uint32_t slot,
+    uint64_t ram)
+{
+	unsigned	i;
+
+	if (type == VGT_DEL)
+		for (i = 0; i < t->nout; i++)
+			if (t->out[i].type == VGT_ADD && t->out[i].tag == tag) {
+				t->nout--;
+				memmove(&t->out[i], &t->out[i + 1],
+				    (t->nout - i) * sizeof(t->out[0]));
+				return;
+			}
+	if (t->nout >= sizeof(t->out) / sizeof(t->out[0]))
+		return;		/* cannot be: the bound above */
+	t->out[t->nout].type = type;
+	t->out[t->nout].tag = tag;
+	t->out[t->nout].slot = slot;
+	t->out[t->nout].ram = ram;
+	t->nout++;
+}
+
+void
+vgt_init(struct vgt_trunk *t, uint64_t rate, uint64_t burst)
+{
+	int	i;
+
+	memset(t, 0, sizeof(*t));
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		t->port[i].fd = -1;
+	t->rate = rate;
+	t->burst = burst;
+}
+
+void
+vgt_close(struct vgt_trunk *t)
+{
+	int	i;
+
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		port_close(t, &t->port[i]);
+}
+
+/*
+ * One record from the monitor, with room for two descriptors: a third
+ * comes as MSG_CTRUNC, the kernel closing it, and the record is refused.
+ * 0, *nfd descriptors in fds; -1 with errno, none left open.
+ */
+static int
+ctl_recv(int ctl, struct vgt_ctl *rec, int *fds, int *nfd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	struct cmsghdr		*c;
+	struct msghdr		 msg;
+	struct iovec		 iov;
+	ssize_t			 n;
+	int			 i;
+
+	*nfd = 0;
+	memset(rec, 0, sizeof(*rec));
+	iov.iov_base = rec;
+	iov.iov_len = sizeof(*rec);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	n = recvmsg(ctl, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n == -1)
+		return (-1);
+	c = CMSG_FIRSTHDR(&msg);
+	if (c != NULL && c->cmsg_level == SOL_SOCKET &&
+	    c->cmsg_type == SCM_RIGHTS) {
+		*nfd = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+		memcpy(fds, CMSG_DATA(c), (size_t)*nfd * sizeof(int));
+	}
+	if (n == 0 && c == NULL) {
+		errno = ENOTCONN;	/* the monitor closed its end */
+		return (-1);
+	}
+	if ((msg.msg_flags & MSG_CTRUNC) != 0 || n != (ssize_t)sizeof(*rec) ||
+	    (msg.msg_flags & MSG_TRUNC) != 0 ||
+	    (c != NULL && c->cmsg_type != SCM_RIGHTS)) {
+		for (i = 0; i < *nfd; i++)
+			(void)close(fds[i]);
+		*nfd = 0;
+		errno = (msg.msg_flags & MSG_CTRUNC) != 0 ? EINVAL : EPROTO;
+		return (-1);
+	}
+	return (0);
+}
+
+/* A socket's cookie, the socket itself however dup'd; 0 when none. */
+static uint64_t
+sock_cookie(int fd)
+{
+	socklen_t	len;
+	uint64_t	cookie = 0;
+
+	len = sizeof(cookie);
+	if (getsockopt(fd, SOL_SOCKET, SO_COOKIE, &cookie, &len) != 0)
+		return (0);
+	return (cookie);
+}
+
+/* An ADD's checks, the take of its port and the ADD owed the agent. */
+static int
+ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
+    int nfd, uint64_t now)
+{
+	struct vgt_port	*p = &t->port[rec->slot - 1];
+	uint64_t	 ck[2], tag;
+	int		 i, j;
+
+	if (rec->ram == 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (p->live) {
+		errno = EEXIST;
+		return (-1);
+	}
+	for (i = 0; i < nfd; i++) {
+		ck[i] = sock_cookie(fds[i]);
+		if (!net_sock_ok(fds[i], 0) || ck[i] == 0) {
+			errno = EINVAL;
+			return (-1);
+		}
+		for (j = 0; j < GFXVM_SLOTS; j++)
+			if (t->port[j].fd != -1 && t->port[j].cookie == ck[i]) {
+				errno = EINVAL;
+				return (-1);
+			}
+	}
+	if (nfd == 2 && ck[0] == ck[1]) {
+		errno = EINVAL;
+		return (-1);
+	}
+	/* No relay for the frame channel yet (decision 15). */
+	if (nfd == 2) {
+		errno = EOPNOTSUPP;
+		return (-1);
+	}
+	tag = (uint64_t)p->gen * GFXVM_SLOTS + rec->slot - 1;
+	if (tag > VGT_TAG_MASK) {
+		errno = EOVERFLOW;
+		return (-1);
+	}
+	p->fd = fds[0];
+	p->live = 1;
+	p->polled = 0;
+	p->tag = (uint32_t)tag;
+	p->gen++;
+	p->maps = 0;
+	p->cookie = ck[0];
+	p->tokens = (int64_t)t->burst;
+	p->stamp = now;
+	memset(&p->st, 0, sizeof(p->st));
+	out_add(t, VGT_ADD, p->tag, rec->slot, rec->ram);
+	return (0);
+}
+
+int
+vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot)
+{
+	struct vgt_port	*p;
+	struct vgt_ctl	 rec;
+	int		 fds[2], nfd, i, saved;
+
+	*slot = 0;
+	if (ctl_recv(ctl, &rec, fds, &nfd) != 0)
+		return (-1);
+	*slot = rec.slot;
+	if ((rec.op == VGT_CTL_ADD && (nfd < 1 || nfd > 2)) ||
+	    (rec.op == VGT_CTL_DEL && (nfd != 0 || rec.ram != 0)) ||
+	    (rec.op != VGT_CTL_ADD && rec.op != VGT_CTL_DEL)) {
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
+		errno = EPROTO;
+		return (-1);
+	}
+	if (rec.slot < 1 || rec.slot > GFXVM_SLOTS) {
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
+		errno = EINVAL;
+		return (-1);
+	}
+	if (rec.op == VGT_CTL_ADD) {
+		if (ctl_add(t, &rec, fds, nfd, now) == 0)
+			return (0);
+		saved = errno;
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
+		errno = saved;
+		return (-1);
+	}
+	p = &t->port[rec.slot - 1];
+	if (!p->live) {
+		errno = ENOENT;
+		return (-1);
+	}
+	port_close(t, p);
+	p->live = 0;
+	out_add(t, VGT_DEL, p->tag, rec.slot, 0);
+	return (0);
+}
+
+int
+vgt_ctl_send(int ctl, const struct vgt_ctl *rec, int wire, int frame)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	struct msghdr	msg;
+	struct iovec	iov;
+	int		fds[2], nfd = 0;
+
+	if (wire != -1)
+		fds[nfd++] = wire;
+	if (frame != -1)
+		fds[nfd++] = frame;
+	iov.iov_base = (void *)(uintptr_t)rec;	/* sendmsg only reads it */
+	iov.iov_len = sizeof(*rec);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (nfd > 0) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN((size_t)nfd * sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), fds, (size_t)nfd * sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = CMSG_SPACE((size_t)nfd * sizeof(int));
+	}
+	return (sendmsg(ctl, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
+}
+
+int
+vgt_poll(struct vgt_trunk *t, struct pollfd *pfd, int up_ready, uint64_t now)
+{
+	struct vgt_port	*p;
+	uint64_t	 wait, soonest = 0;
+	int		 i;
+
+	for (i = 0; i < GFXVM_SLOTS; i++) {
+		p = &t->port[i];
+		pfd[i].fd = -1;
+		pfd[i].events = 0;
+		pfd[i].revents = 0;
+		if (!up_ready || p->fd == -1)
+			continue;
+		net_bucket_refill(&p->tokens, &p->stamp, t->rate, t->burst,
+		    VGT_REC_MAX, now);
+		if (p->tokens <= 0) {
+			wait = net_bucket_wait(p->tokens, p->stamp, t->rate,
+			    now);
+			if (soonest == 0 || wait < soonest)
+				soonest = wait;
+			continue;
+		}
+		p->polled = 1;
+		pfd[i].fd = p->fd;
+		pfd[i].events = POLLIN;
+	}
+	if (soonest == 0)
+		return (-1);
+	return ((int)((soonest + NS_MS - 1) / NS_MS));
+}
+
+int
+vgt_pending(const struct vgt_trunk *t)
+{
+	return (t->nout > 0);
+}
+
+/* The first trunk message owed, as a record into dst: its length. */
+static ssize_t
+up_out(struct vgt_trunk *t, const struct iovec *dst, int dstcnt)
+{
+	struct {
+		struct vgt_hdr	h;
+		struct vgt_add	m;
+	} r;
+	const struct vgt_out	*o = &t->out[0];
+	size_t			 len;
+
+	memset(&r, 0, sizeof(r));
+	len = o->type == VGT_ADD ? sizeof(struct vgt_add) :
+	    sizeof(struct vgt_end);
+	r.h.word = VGT_WORD(VGT_CHAN_TRUNK, o->tag);
+	r.h.len = (uint32_t)len;
+	r.m.hdr.type = o->type;
+	r.m.hdr.len = (uint32_t)len;
+	if (o->type == VGT_ADD) {
+		r.m.slot = o->slot;
+		r.m.ram = o->ram;
+	}
+	iov_in(dst, dstcnt, 0, &r, sizeof(r.h) + len);
+	t->nout--;
+	memmove(&t->out[0], &t->out[1], t->nout * sizeof(t->out[0]));
+	return ((ssize_t)(sizeof(r.h) + len));
+}
+
+/* The types a client's VMM sends. */
+static int
+client_type(uint32_t type)
+{
+	switch (type) {
+	case VGW_HELLO:
+	case VGW_CTX_CREATE:
+	case VGW_CTX_DESTROY:
+	case VGW_CTX_RES:
+	case VGW_BLOB_CREATE:
+	case VGW_RES_UNREF:
+	case VGW_SUBMIT:
+	case VGW_FENCE:
+	case VGW_MAP:
+		return (1);
+	default:
+		return (0);
+	}
+}
+
+/*
+ * One message of a port poll marked, as a record into dst.  Its length;
+ * 0 when the port gave none for the trunk (nothing to read, no tokens,
+ * closed), its revents cleared; -1 with errno EFAULT when the kernel
+ * could not write dst, the message lost and the port closed.
+ */
+static ssize_t
+up_port(struct vgt_trunk *t, struct vgt_port *p, struct pollfd *pfd,
+    const struct iovec *dst, int dstcnt, uint64_t now)
+{
+	struct iovec	iov[1 + UP_SEGS + 1];
+	struct msghdr	msg;
+	struct vgt_hdr	h;
+	uint8_t		head[HEAD];
+	uint32_t	type;
+	ssize_t		n;
+	int		cnt;
+
+	pfd->revents = 0;
+	if (!p->polled || p->fd == -1)
+		return (0);	/* closed since the poll */
+	net_bucket_refill(&p->tokens, &p->stamp, t->rate, t->burst,
+	    VGT_REC_MAX, now);
+	if (p->tokens <= 0)
+		return (0);	/* spent since the poll */
+	iov[0].iov_base = head;
+	iov[0].iov_len = sizeof(head);
+	cnt = 1 + iov_slice(dst, dstcnt, sizeof(h) + HEAD, VGT_MSG_MAX - HEAD,
+	    iov + 1);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = iov;
+	msg.msg_iovlen = (size_t)cnt;
+	n = recvmsg(p->fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n == -1 && (errno == EAGAIN || errno == EINTR))
+		return (0);
+	if (n == -1 && errno == EFAULT) {
+		port_close(t, p);
+		return (-1);
+	}
+	if (n <= 0) {
+		port_close(t, p);	/* the client's VMM hung up, or an empty one */
+		return (0);
+	}
+	p->tokens -= (int64_t)sizeof(h) + n < GFXVM_CHARGE_MIN ?
+	    GFXVM_CHARGE_MIN : (int64_t)sizeof(h) + n;
+	/* vgw_check reads the header and a size, all inside head. */
+	type = (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ? 0 :
+	    vgw_check(head, (size_t)n);
+	if (!client_type(type)) {
+		port_close(t, p);
+		return (0);
+	}
+	if (type == VGW_MAP && p->maps < UINT32_MAX)
+		p->maps++;
+	h.word = VGT_WORD(VGT_CHAN_WIRE, p->tag);
+	h.len = (uint32_t)n;
+	iov_in(dst, dstcnt, 0, &h, sizeof(h));
+	iov_in(dst, dstcnt, sizeof(h), head,
+	    (size_t)n < sizeof(head) ? (size_t)n : sizeof(head));
+	p->st.up_msgs++;
+	p->st.up_bytes += (uint64_t)n;
+	return ((ssize_t)sizeof(h) + n);
+}
+
+ssize_t
+vgt_up(struct vgt_trunk *t, struct pollfd *pfd, const struct iovec *dst,
+    int dstcnt, uint64_t now)
+{
+	ssize_t		n;
+	unsigned	k, i;
+
+	if (dstcnt > UP_SEGS || iov_total(dst, dstcnt) < VGT_REC_MAX) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (t->nout > 0)
+		return (up_out(t, dst, dstcnt));
+	for (k = 0; k < GFXVM_SLOTS; k++) {
+		i = (t->next + k) % GFXVM_SLOTS;
+		if (pfd[i].revents == 0)
+			continue;
+		n = up_port(t, &t->port[i], &pfd[i], dst, dstcnt, now);
+		if (n > 0)
+			t->next = i + 1;
+		if (n != 0)
+			return (n);
+	}
+	return (0);
+}
+
+/*
+ * A wire message of the gfx VM's: one vmm-gfx sends, and a MAP_REPLY
+ * only with a code that is not OK, to a MAP still open (decision 16).
+ */
+static int
+down_wire(struct vgt_port *p, const uint8_t *m, uint32_t len)
+{
+	struct vgw_map_reply	r;
+
+	switch (vgw_check(m, len)) {
+	case VGW_CAPSET:
+	case VGW_REPLY:
+	case VGW_FENCE_SIGNALED:
+		return (0);
+	case VGW_MAP_REPLY:
+		memcpy(&r, m, sizeof(r));
+		if (r.code == VGPU_RESP_OK_NODATA || p->maps == 0)
+			return (-1);
+		p->maps--;
+		return (0);
+	default:
+		return (-1);
+	}
+}
+
+/* One whole record of the gfx VM's: to its port, dropped, or a strike. */
+static void
+down_rec(struct vgt_trunk *t)
+{
+	struct vgt_port	*p;
+	uint32_t	 chan, tag, len = t->hdr.len;
+	ssize_t		 n;
+
+	chan = t->hdr.word >> VGT_CHAN_SHIFT;
+	tag = t->hdr.word & VGT_TAG_MASK;
+	p = &t->port[tag % GFXVM_SLOTS];
+	if (tag / GFXVM_SLOTS >= p->gen) {
+		strike(t, NULL);	/* a tag never given */
+		return;
+	}
+	if (!p->live || tag != p->tag || p->fd == -1) {
+		p->st.dropped++;	/* older, or closed before its DEL */
+		return;
+	}
+	if (chan == VGT_CHAN_TRUNK) {
+		if (vgt_check(t->msg, len) == VGT_END)
+			port_close(t, p);
+		else
+			strike(t, p);	/* the VMM's, or a kind unknown */
+		return;
+	}
+	if (chan != VGT_CHAN_WIRE || down_wire(p, t->msg, len) != 0) {
+		strike(t, p);		/* no frame channel yet */
+		return;
+	}
+	n = send(p->fd, t->msg, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+	if (n != (ssize_t)len) {
+		port_close(t, p);	/* the client cannot take it, or is gone */
+		return;
+	}
+	p->st.down_msgs++;
+	p->st.down_bytes += len;
+}
+
+int
+vgt_down(struct vgt_trunk *t, const uint8_t *p, size_t n)
+{
+	size_t	k;
+
+	while (n > 0 && !t->ended) {
+		if (t->got < sizeof(t->hdr)) {
+			k = sizeof(t->hdr) - t->got;
+			if (k > n)
+				k = n;
+			memcpy((uint8_t *)&t->hdr + t->got, p, k);
+			t->got += (uint32_t)k;
+			p += k;
+			n -= k;
+			/* A length it cannot trust: no later byte can be. */
+			if (t->got == sizeof(t->hdr) &&
+			    (t->hdr.len == 0 || t->hdr.len > VGT_MSG_MAX))
+				t->ended = 1;
+			continue;
+		}
+		k = sizeof(t->hdr) + t->hdr.len - t->got;
+		if (k > n)
+			k = n;
+		memcpy(t->msg + t->got - sizeof(t->hdr), p, k);
+		t->got += (uint32_t)k;
+		p += k;
+		n -= k;
+		if (t->got == sizeof(t->hdr) + t->hdr.len) {
+			down_rec(t);
+			t->got = 0;
+		}
+	}
+	return (t->ended ? -1 : 0);
+}
+
+int
+vgt_down_reset(struct vgt_trunk *t)
+{
+	if (t->got != 0)
+		t->ended = 1;
+	t->got = 0;
+	return (t->ended ? -1 : 0);
+}

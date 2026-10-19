@@ -79,7 +79,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -478,8 +478,8 @@ $(B)/test_vgfx: $(VGFX_DEPS) | $(B)
 $(B)/test_virtqueue: test_virtqueue.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtqueue.c $(RO)/virtqueue.o
 
-$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c $(RO)/virtqueue.o
+$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/vgpu_trunk.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c $(RO)/virtqueue.o
 
 $(B)/test_vblk: test_vblk.c two_vcpus.h ../vmm/virtio_blk.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o
@@ -490,16 +490,19 @@ $(B)/test_vballoon: test_vballoon.c two_vcpus.h ../vmm/virtio_balloon.c $(RO)/vi
 $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
+$(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
 $(B)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=pthread_kill -o $@ \
 	    test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
+		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
 		../lib/libsession/seccomp.c
 
@@ -683,9 +686,9 @@ $(B)/test_gpu_table: $(GPU_TABLE_SRCS) ../lib/libsession/gpu.h \
 	$(CC) $(CFLAGS) -I.. -D_GNU_SOURCE $(LDFLAGS) -o $@ \
 	    $(GPU_TABLE_SRCS) $(COMPAT)
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
+		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
@@ -846,6 +849,15 @@ $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
 		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c \
 		../vmm/virtio_pci.c ../vmm/virtqueue.c ../vmm/vfio.c
 
+# The gfx VM's trunk on the VMM's side (doc/design-gfx-vm.md): the
+# gfx VM's stream down, or clients' messages up, to four real ports.
+$(B)/fuzz_vgfx_trunk: fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
+    ../lib/libsession/net_switch.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
+		-o $@ fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
+		../lib/libsession/net_switch.c
+
 # GPU hang blame's parser and join (doc/design-gpu-blame.md): records
 # split at NUL bytes, each parsed and joined; its corpus the fixture
 # records of mon_hang/.
@@ -920,11 +932,12 @@ $(B)/test_vgfx_i915: test_vgfx_i915.c $(B)/i915_ccmd.o | $(B)
 		test_vgfx_i915.c $(B)/i915_ccmd.o
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
 		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus \
-		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus
+		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus \
+		$(B)/fuzz_vgfx_trunk.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -945,6 +958,9 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_mon_hang -max_total_time=60 -max_len=8192 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_mon_hang.corpus \
 		fuzz_mon_hang.corpus
+	$(B)/fuzz_vgfx_trunk -max_total_time=60 -max_len=70000 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_trunk.corpus \
+		fuzz_vgfx_trunk.corpus
 
 # Each harness run under -close_fd_mask=2 writes BUG's reason to a copy
 # of stderr made before the mask.  SWM_FUZZ_BUG makes the harness BUG on
@@ -952,12 +968,13 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 # reason must be in its log.
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci $(B)/fuzz_mon_hang
+    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
 		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs \
-		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang
+		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang \
+		$(B)/fuzz_check/vgfx_trunk
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -980,6 +997,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_mon_hang -seed=1 -runs=500000 -max_len=8192 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_check/mon_hang \
 		fuzz_mon_hang.corpus
+	$(B)/fuzz_vgfx_trunk -seed=1 -runs=200000 -max_len=70000 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_check/vgfx_trunk \
+		fuzz_vgfx_trunk.corpus
 	@mkdir -p $(B)/fuzz_check/bug
 	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vkr_cs fuzz_pci; do \
 		if SWM_FUZZ_BUG="forced by fuzz-check" $(B)/$$f -runs=1 \
@@ -1108,6 +1128,15 @@ cover: | $(B)
 # initramfs.
 $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
+
+# The gfx VM's trunk under KVM (test_vm_trunk.sh; doc/design-gfx-vm.md,
+# decision 19): trunk_echo the test gfx VM's static /init, trunk_bench
+# its monitor and its clients.
+$(B)/trunk_echo: trunk_echo.c trunk_answer.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ trunk_echo.c
+
+$(B)/trunk_bench: trunk_bench.c trunk_answer.h ../vmm/vgfx_trunk.c ../vmm/vgpu_trunk.h ../lib/libsession/net_switch.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ trunk_bench.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c
 
 # The guest's client in test_vm_gpu.sh's legs 11 and 12, at /bin/sh in
 # their initramfs: static, as the guest has no library to load.
@@ -1391,6 +1420,7 @@ SUITES = test_tally \
 	test_vblk \
 	test_vballoon \
 	test_vnet \
+	test_vgfx_trunk \
 	test_vfs_fuse \
 	test_virtio_fs \
 	test_acpi \
@@ -1885,6 +1915,12 @@ $(OK)/test_vnet: $(B)/test_vnet | $(OK)
 	@echo ""
 	@touch $@
 
+$(OK)/test_vgfx_trunk: $(B)/test_vgfx_trunk | $(OK)
+	@echo "=== Running test_vgfx_trunk ==="
+	@$(B)/test_vgfx_trunk
+	@echo ""
+	@touch $@
+
 $(OK)/test_vfs_fuse: $(B)/test_vfs_fuse | $(OK)
 	@echo "=== Running test_vfs_fuse ==="
 	@$(B)/test_vfs_fuse
@@ -1989,13 +2025,13 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 $(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci $(B)/fuzz_mon_hang | $(OK)
+    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk | $(OK)
 	@echo "=== Fuzzing (fixed seed): bus, GPU, vmm-gfx, vkr, PCI, hangs ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
@@ -2154,7 +2190,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
-    vmm-pcitest swm-wl-sharedtest
+    vmm-pcitest swm-wl-sharedtest $(B)/trunk_echo $(B)/trunk_bench
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -2181,6 +2217,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@echo ""
 	@echo "=== Running VM panic tests ==="
 	@sh test_vm_panic.sh
+	@echo ""
+	@echo "=== Running the gfx VM's trunk tests ==="
+	@sh test_vm_trunk.sh
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \

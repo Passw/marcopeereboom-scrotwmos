@@ -377,3 +377,22 @@ vq_queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v,
 		break;
 	}
 }
+
+/*
+ * Whether the driver should notify the device when it posts a chain:
+ * the used ring's NO_NOTIFY flag, cleared for on.  A hint the driver
+ * may ignore; a device that asks again for notifies looks at the avail
+ * ring once more after, for a chain posted before the driver saw it, so
+ * the fence keeps the flag's store before that load.
+ */
+void
+vq_notify(struct vm *vm, const struct vq *q, int on)
+{
+	uint8_t	*u;
+
+	if ((u = vm_gpa(vm, q->used, VRING_USED_SIZE(q->num))) == NULL)
+		return;
+	__atomic_store_n((uint16_t *)(u + VRING_USED_FLAGS),
+	    (uint16_t)(on ? 0 : USED_F_NO_NOTIFY), __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+}

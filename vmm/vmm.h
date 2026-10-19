@@ -477,17 +477,19 @@ int	arch_handle_exit(struct vcpu *v);
 
 /*
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done
- * and before the guest runs; trunk adds the switch's calls (-T), and gfx,
- * -R's number on a 3D path the device serves (vgpu_region), the map's,
- * else -1; msix, a PCI function has MSI-X (pci_msix), the route
- * table's; vfio, nvfio of them, the device descriptors of a GPU passed
- * through (-V, vfio_fds): madvise held to MADV_DONTNEED, the memslot
- * request for its BARs, KVM_IRQFD, VFIO_DEVICE_SET_IRQS on those
- * descriptors and the budget's sleep (pci.c); with none, any advice, the
- * balloon's.  -1 with the reason said.
+ * and before the guest runs; trunk adds the switch's calls (-T); gctl,
+ * the gfx VM's control socket (-W), else -1, its trunk's (gfxvm_rules);
+ * gfx, -R's number on a 3D path the device serves
+ * (vgpu_region), the map's, else -1; msix, a PCI function has MSI-X
+ * (pci_msix), the route table's; vfio, nvfio of them, the device
+ * descriptors of a GPU passed through (-V, vfio_fds): madvise held to
+ * MADV_DONTNEED, the memslot request for its BARs, KVM_IRQFD,
+ * VFIO_DEVICE_SET_IRQS on those descriptors and the budget's sleep
+ * (pci.c); with none, any advice, the balloon's.  -1 with the reason
+ * said.
  */
-int	vmm_seccomp_install(int trunk, int gfx, int msix, const int *vfio,
-	    int nvfio);
+int	vmm_seccomp_install(int trunk, int gctl, int gfx, int msix,
+	    const int *vfio, int nvfio);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
@@ -514,11 +516,12 @@ void	serial_end(void);
 
 /*
  * virtio_console.c — the guest's console, hvc0, and the bus wire; fd is
- * the launcher's socketpair end, -1 for a VM with no bus.
+ * the launcher's socketpair end, -1 for a VM with no bus; trunk, the gfx
+ * VM's control socket (-W, vmm/vgpu_trunk.h), -1 for any other VM.
  */
 /* Refuses a bus fd that is not a socket; the only check on it. */
 int	vcon_check_fd(int fd);
-int	vcon_start(struct vm *vm, int fd);
+int	vcon_start(struct vm *vm, int fd, int trunk);
 void	vcon_stop(void);
 /* Returns 1 = ours (data filled or consumed), 0 = not our window. */
 int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,

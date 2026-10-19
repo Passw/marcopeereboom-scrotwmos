@@ -35,6 +35,8 @@
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
+#include "vmm/vgpu_trunk.h"
+#include "lib/libsession/net_switch.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -76,8 +78,9 @@
 #define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
 			    VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
 #define VCON_NQUEUES_TEST	6	/* two ports' data, control */
+#define VCON_NQUEUES_TRUNK	8	/* and the trunk's, port 2 */
 #define CONS_TXQ	5		/* port 1, the console: guest to host */
-#define CONS_BUF	0x17000ULL	/* the console's tx buffers */
+#define CONS_BUF	0x18000ULL	/* the console's tx buffers */
 #define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
 
 static int	failures;
@@ -95,7 +98,7 @@ static int	tests;
 
 static struct vm	vm;
 static int		peer_fd = -1;	/* our end of the session's bus */
-static uint16_t		avail_idx[VCON_NQUEUES_TEST];
+static uint16_t		avail_idx[VCON_NQUEUES_TRUNK];
 static uint16_t		next_used;	/* rx used elements consumed */
 static uint16_t		next_post;	/* next rx buffer to post */
 static uint16_t		ctl_slot;	/* next control rx buffer */
@@ -311,8 +314,8 @@ negotiate(uint32_t feat_lo, uint32_t feat_hi)
 	int	i;
 
 	reg_write(R_STATUS, 0);
-	memset(gpa(Q_DESC(0)), 0, VCON_NQUEUES_TEST * 0x1000);
-	for (i = 0; i < VCON_NQUEUES_TEST; i++)
+	memset(gpa(Q_DESC(0)), 0, VCON_NQUEUES_TRUNK * 0x1000);
+	for (i = 0; i < VCON_NQUEUES_TRUNK; i++)
 		avail_idx[i] = 0;
 	next_used = next_post = 0;
 	ctl_slot = ctl_used = 0;
@@ -510,7 +513,7 @@ dev_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	if (vcon_start(&vm, sv[1]) != 0)
+	if (vcon_start(&vm, sv[1], -1) != 0)
 		errx(1, "vcon_start");
 	vmm_halt = 0;
 	peer_fd = sv[0];
@@ -554,18 +557,18 @@ test_start(void)
 {
 	int	pfd[2], sv[2];
 
-	CHECK(vcon_start(&vm, -2) == -1, "start: refuses a negative fd");
-	CHECK(vcon_start(&vm, 999) == -1, "start: refuses a closed fd");
+	CHECK(vcon_start(&vm, -2, -1) == -1, "start: refuses a negative fd");
+	CHECK(vcon_start(&vm, 999, -1) == -1, "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	CHECK(vcon_start(&vm, pfd[1]) == -1,
+	CHECK(vcon_start(&vm, pfd[1], -1) == -1,
 	    "start: refuses a pipe, the bus must be a socket");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vcon_start(&vm, sv[1]) == 0, "start: takes a socketpair end");
+	CHECK(vcon_start(&vm, sv[1], -1) == 0, "start: takes a socketpair end");
 	CHECK((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
 	    "start: the bus is non-blocking and closed on exec");
@@ -1169,7 +1172,7 @@ test_console(void)
 	int		peer;
 
 	/* A VM with no bus: the console port alone. */
-	CHECK(vcon_start(&vm, -1) == 0, "console: -1 is a VM with no bus");
+	CHECK(vcon_start(&vm, -1, -1) == 0, "console: -1 is a VM with no bus");
 	vmm_halt = 0;
 	driver_up();
 	ctl_rx_post();
@@ -1293,7 +1296,7 @@ test_console_bounds(void)
 	uint16_t	i;
 	long		ms;
 
-	CHECK(vcon_start(&vm, -1) == 0, "console bounds: a VM with no bus");
+	CHECK(vcon_start(&vm, -1, -1) == 0, "console bounds: a VM with no bus");
 	cons_init();
 	vmm_halt = 0;
 	memset(gpa(RAM_SIZE / 2), 0, RAM_SIZE / 2);
@@ -1698,6 +1701,295 @@ test_hostile_tx_idx(void)
 	dev_stop();
 }
 
+/* A FENCE or FENCE_SIGNALED of the device's timeline. */
+static void
+fence_msg_vcon(struct vgw_fence *f, uint32_t type)
+{
+	memset(f, 0, sizeof(*f));
+	f->hdr.type = type;
+	f->hdr.len = sizeof(*f);
+	f->hdr.seq = 1;
+	f->ctx = 1;
+	f->fence = 1;
+}
+
+/* --- cases: the gfx VM's trunk, port 2 (-W) ---------------------------- */
+
+#define TRK_RXQ		6		/* port 2: host to guest */
+#define TRK_TXQ		7		/* port 2: guest to host */
+#define TRK_RXBUF(i)	(0xb0000ULL + (uint64_t)(i) * RXBUF)
+#define TRK_NBUF	16		/* rx buffers posted: four records */
+#define TRK_TXBUF	0xc0000ULL
+
+static uint16_t		trk_post;	/* next trunk rx buffer to post */
+static uint16_t		trk_used;	/* trunk rx used elements consumed */
+static uint16_t		trk_tx;		/* trunk tx chains sent */
+
+/*
+ * A gfx VM's device: the control socket a SEQPACKET pair, the monitor's
+ * end returned; the bus as given, -1 for none.
+ */
+static int
+trunk_start(int bus)
+{
+	int	sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	if (vcon_start(&vm, bus, sv[1]) != 0)
+		errx(1, "vcon_start -W");
+	vmm_halt = 0;
+	trk_post = trk_used = trk_tx = 0;
+	return (sv[0]);
+}
+
+/* The driver's probe with port 2's queues too. */
+static void
+trunk_driver_up(void)
+{
+	int	i;
+
+	negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
+	for (i = 0; i < VCON_NQUEUES_TRUNK; i++)
+		(void)queue_setup(i, QNUM, Q_DESC(i), Q_AVAIL(i), Q_USED(i));
+	reg_write(R_STATUS, STATUS_LIVE);
+}
+
+static void
+trk_rx_post(uint16_t count)
+{
+	uint16_t	i;
+
+	for (i = 0; i < count; i++) {
+		desc_set(TRK_RXQ, trk_post, TRK_RXBUF(trk_post % TRK_NBUF),
+		    RXBUF, DESC_F_WRITE, 0);
+		avail_push(TRK_RXQ, trk_post);
+		trk_post = (uint16_t)((trk_post + 1) % QNUM);
+	}
+	reg_write(R_QUEUE_NOTIFY, TRK_RXQ);
+}
+
+/* want bytes of the trunk's stream into out, buffers given back. */
+static int
+trk_collect(uint8_t *out, size_t want)
+{
+	size_t		got = 0;
+	uint32_t	id, len;
+	int		i;
+
+	for (i = 0; got < want && i < WAIT_MS; i++) {
+		if (used_idx(TRK_RXQ) == trk_used) {
+			(void)poll(NULL, 0, 1);
+			continue;
+		}
+		used_elem(TRK_RXQ, trk_used, &id, &len);
+		if (id >= QNUM || len > RXBUF || got + len > want)
+			return (0);
+		memcpy(out + got, gpa(TRK_RXBUF(id % TRK_NBUF)), len);
+		got += len;
+		trk_used++;
+		trk_rx_post(1);
+	}
+	return (got == want);
+}
+
+/* The gfx VM writes bytes on the trunk, one chain. */
+static void
+trk_write(const void *p, uint32_t len)
+{
+	uint16_t	i = (uint16_t)(trk_tx % QNUM);
+
+	memcpy(gpa(TRK_TXBUF), p, len);
+	desc_set(TRK_TXQ, i, TRK_TXBUF, len, 0, 0);
+	avail_push(TRK_TXQ, i);
+	trk_tx++;
+	reg_write(R_QUEUE_NOTIFY, TRK_TXQ);
+}
+
+/* The monitor's ADD of slot with the VMM's end of a port pair. */
+static int
+trk_add(int mon, uint32_t slot)
+{
+	struct vgt_ctl	rec;
+	int		sv[2];
+
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_BOTH, sv) != 0)
+		err(1, "net_rights_pair");
+	memset(&rec, 0, sizeof(rec));
+	rec.op = VGT_CTL_ADD;
+	rec.slot = slot;
+	rec.ram = 1ULL << 30;
+	if (vgt_ctl_send(mon, &rec, sv[0], -1) != 0)
+		err(1, "vgt_ctl_send");
+	(void)close(sv[0]);
+	return (sv[1]);
+}
+
+static void
+test_trunk(void)
+{
+	uint8_t			buf[sizeof(struct vgt_hdr) + VGT_MSG_MAX];
+	uint8_t			piece[sizeof(struct vgw_submit) +
+				    VGW_PIECE_MAX];
+	struct vgw_submit	s;
+	struct vgw_fence	f, g;
+	struct vgt_hdr		h;
+	struct vgt_add		a;
+	int			sv[2], mon, c, peer;
+	size_t			i;
+
+	/* -W must be the monitor's control socket. */
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	CHECK(vcon_start(&vm, -1, sv[1]) == -1,
+	    "trunk: a stream socket is no control socket for -W");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	/* No bus: the console and the trunk, port 2 last. */
+	mon = trunk_start(-1);
+	CHECK(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 3,
+	    "trunk: config says three ports");
+	reg_write(R_QUEUE_SEL, TRK_TXQ);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	    "trunk: port 2's queues exist");
+	reg_write(R_QUEUE_SEL, TRK_TXQ + 1);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "trunk: no ninth queue");
+	trunk_driver_up();
+	ctl_rx_post();
+	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
+	ctl_rx_post();
+	CHECK(ctl_expect(1, VCON_CTL_PORT_ADD, 1) &&
+	    ctl_expect(2, VCON_CTL_PORT_ADD, 1),
+	    "trunk: DEVICE_READY adds the console, then port 2");
+	ctl_rx_post();
+	ctl_tx(1, VCON_CTL_PORT_READY, 1);
+	CHECK(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
+	    "trunk: the console is still the console");
+	ctl_rx_post();
+	ctl_tx(2, VCON_CTL_PORT_READY, 1);
+	CHECK(ctl_expect(2, VCON_CTL_PORT_OPEN, 1),
+	    "trunk: port 2 opened by the host, never made a console");
+
+	/* Until the agent's PORT_OPEN, nothing reaches the gfx VM. */
+	trk_rx_post(TRK_NBUF);
+	c = trk_add(mon, 1);
+	(void)poll(NULL, 0, 100);
+	CHECK(used_idx(TRK_RXQ) == 0,
+	    "trunk: before the agent's PORT_OPEN for port 2 nothing goes");
+	ctl_tx(2, VCON_CTL_PORT_OPEN, 1);
+	CHECK(trk_collect(buf, sizeof(h) + sizeof(a)),
+	    "trunk: the agent's PORT_OPEN lets the ADD through");
+	memcpy(&h, buf, sizeof(h));
+	memcpy(&a, buf + sizeof(h), sizeof(a));
+	CHECK(h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) &&
+	    vgt_check((uint8_t *)&a, sizeof(a)) == VGT_ADD && a.slot == 1,
+	    "trunk: the ADD of slot 1, tag 0");
+
+	/* A client's FENCE, and a whole SUBMIT piece across the chains. */
+	fence_msg_vcon(&f, VGW_FENCE);
+	if (send(c, &f, sizeof(f), 0) != sizeof(f))
+		err(1, "send");
+	CHECK(trk_collect(buf, sizeof(h) + sizeof(f)) &&
+	    memcmp(buf + sizeof(h), &f, sizeof(f)) == 0,
+	    "trunk: a client's FENCE reaches the gfx VM");
+	memset(&s, 0, sizeof(s));
+	s.hdr.type = VGW_SUBMIT;
+	s.hdr.len = sizeof(piece);
+	s.ctx = 1;
+	s.total = VGW_PIECE_MAX;
+	s.size = VGW_PIECE_MAX;
+	memcpy(piece, &s, sizeof(s));
+	for (i = sizeof(s); i < sizeof(piece); i++)
+		piece[i] = (uint8_t)(i * 13);
+	if (send(c, piece, sizeof(piece), 0) != sizeof(piece))
+		err(1, "send");
+	CHECK(trk_collect(buf, sizeof(h) + sizeof(piece)) &&
+	    memcmp(buf + sizeof(h), piece, sizeof(piece)) == 0,
+	    "trunk: a 32 KiB piece reaches the gfx VM whole, over nine "
+	    "chains");
+
+	/* The gfx VM's answer, to the client. */
+	fence_msg_vcon(&f, VGW_FENCE_SIGNALED);
+	h.word = VGT_WORD(VGT_CHAN_WIRE, 0);
+	h.len = sizeof(f);
+	memcpy(buf, &h, sizeof(h));
+	memcpy(buf + sizeof(h), &f, sizeof(f));
+	trk_write(buf, sizeof(h) + sizeof(f));
+	CHECK(peer_recv(c, &g, sizeof(g)) && memcmp(&f, &g, sizeof(f)) == 0,
+	    "trunk: the gfx VM's FENCE_SIGNALED reaches the client");
+
+	/*
+	 * END on an idle trunk, its port in the io thread's poll: the
+	 * client sees its hang-up at once, not at the next event.
+	 */
+	{
+		struct pollfd	p = { c, POLLIN, 0 };
+		struct vgt_end	e;
+
+		memset(&e, 0, sizeof(e));
+		e.hdr.type = VGT_END;
+		e.hdr.len = sizeof(e);
+		h.word = VGT_WORD(VGT_CHAN_TRUNK, 0);
+		h.len = sizeof(e);
+		memcpy(buf, &h, sizeof(h));
+		memcpy(buf + sizeof(h), &e, sizeof(e));
+		(void)poll(NULL, 0, 50);	/* the io thread asleep */
+		trk_write(buf, sizeof(h) + sizeof(e));
+		CHECK(poll(&p, 1, 1000) == 1 &&
+		    (p.revents & POLLHUP) != 0 && vmm_halt == 0,
+		    "trunk: the agent's END on an idle trunk hangs its "
+		    "client up at once");
+	}
+
+	/* A header it cannot trust halts the gfx VM. */
+	h.len = 0;
+	trk_write(&h, sizeof(h));
+	CHECK(vmm_halt == VMM_HALT_HOSTILE,
+	    "trunk: a length of 0 halts the gfx VM as hostile");
+	dev_stop();
+	(void)close(c);
+	(void)close(mon);
+
+	/* A reset that cuts a record halts it too. */
+	mon = trunk_start(-1);
+	trunk_driver_up();
+	h.len = sizeof(f);
+	trk_write(&h, 4);
+	reg_write(R_STATUS, 0);
+	CHECK(vmm_halt == VMM_HALT_HOSTILE,
+	    "trunk: a reset that cuts a record halts the gfx VM");
+	dev_stop();
+	(void)close(mon);
+
+	/* With a bus: ports 0 and 1 as before, port 2 after. */
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	mon = trunk_start(sv[1]);
+	peer = sv[0];
+	trunk_driver_up();
+	ctl_rx_post();
+	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
+	ctl_rx_post();
+	ctl_rx_post();
+	CHECK(ctl_expect(0, VCON_CTL_PORT_ADD, 1) &&
+	    ctl_expect(1, VCON_CTL_PORT_ADD, 1) &&
+	    ctl_expect(2, VCON_CTL_PORT_ADD, 1),
+	    "trunk: with a bus, ports 0, 1 and 2 in order");
+	ctl_rx_post();
+	ctl_tx(0, VCON_CTL_PORT_READY, 1);
+	CHECK(ctl_expect(0, VCON_CTL_PORT_OPEN, 1),
+	    "trunk: the bus opened as before");
+	ctl_tx(0, VCON_CTL_PORT_OPEN, 1);
+	rx_post(4);
+	peer_send(peer, "bus", 3);
+	CHECK(rx_collect(buf, 3) && memcmp(buf, "bus", 3) == 0,
+	    "trunk: the bus carries its bytes beside the trunk");
+	dev_stop();
+	(void)close(peer);
+	(void)close(mon);
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int
@@ -1740,6 +2032,7 @@ main(void)
 	test_console_bounds();
 	test_console_stall();
 	test_window();
+	test_trunk();
 	test_live_geometry();
 	test_hostile_geometry();
 	test_hostile_rx();

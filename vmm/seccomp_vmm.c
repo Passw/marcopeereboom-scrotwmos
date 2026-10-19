@@ -44,7 +44,10 @@
  * stdio (main refuses a socket there), not the uplink (a packet socket
  * takes none, and reaches no link but its own: net_uplink.h); a socket
  * the launcher leaked above stdio is the launcher's to close
- * before exec.
+ * (doc/open-questions.html #open-netvm, 5b, 5d, 3a).  The gfx VM's
+ * (-W) runs without the share's calls too, with the trunk's
+ * (gfxvm_rules): recvmsg takes a descriptor on -W alone, and no call
+ * sets a socket option, so every port stays an end that takes none.
  * What holds beside it: the VMM runs as the session's own uid, which
  * owns no other process, in mount, IPC, UTS and cgroup namespaces of
  * its own and its netns, its root an empty read-only tmpfs with only
@@ -274,6 +277,28 @@ static const struct seccomp_rule trunk_rules[] = {
 };
 
 /*
+ * The gfx VM's tail (-W; doc/design-gfx-vm.md, "Its seccomp list"): the
+ * trunk's calls (vmm/vgfx_trunk.c lists them), and not the share's, so
+ * the process that holds every client's port opens nothing by name.
+ * recvmsg is held to MSG_DONTWAIT | MSG_CMSG_CLOEXEC, on any socket: a
+ * port's message, which a port's end brings no descriptor with
+ * (SO_PASSRIGHTS off, checked at ADD), and -W's record, whose
+ * descriptors so come close-on-exec, read with the same flags.  A rule
+ * cannot keep -W's number out of the first use, so it is not held to it.
+ * getsockopt is held by optname to ADD's checks; setsockopt is on no
+ * list, so no socket option changes after the filter: no end that takes
+ * none is made to take one.  A record goes to a port with send, sendto
+ * with no address, in the base set.
+ */
+static const struct seccomp_rule gfxvm_rules[] = {
+	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT | MSG_CMSG_CLOEXEC),
+	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_TYPE),
+	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_PASSRIGHTS),
+	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_COOKIE),
+	SECCOMP_ALLOW(SYS_getpeername),
+};
+
+/*
  * The GPU's tail (doc/design-vmm-gfx.md, decision 10): a client VMM whose
  * device serves a 3D path when the filter goes in, and no other, maps the
  * host blobs vmm-gfx sends it.  recvmsg is held to -R's number and the
@@ -357,6 +382,7 @@ static const struct seccomp_rule vfio_rules[] = {
 #define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
 #define NSHARE_RULES	(int)(sizeof(share_rules) / sizeof(share_rules[0]))
 #define NTRUNK_RULES	(int)(sizeof(trunk_rules) / sizeof(trunk_rules[0]))
+#define NGFXVM_RULES	(int)(sizeof(gfxvm_rules) / sizeof(gfxvm_rules[0]))
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
 #define NMSIX_RULES	(int)(sizeof(msix_rules) / sizeof(msix_rules[0]))
 #define NBALLOON_RULES	(int)(sizeof(balloon_rules) / sizeof(balloon_rules[0]))
@@ -365,6 +391,7 @@ static const struct seccomp_rule vfio_rules[] = {
 _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
     sizeof(share_rules) / sizeof(share_rules[0]) +
     sizeof(trunk_rules) / sizeof(trunk_rules[0]) +
+    sizeof(gfxvm_rules) / sizeof(gfxvm_rules[0]) +
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
     sizeof(msix_rules) / sizeof(msix_rules[0]) +
     sizeof(balloon_rules) / sizeof(balloon_rules[0]) +
@@ -380,11 +407,12 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk, int gfx, int msix, const int *vfio, int nvfio)
+vmm_seccomp_install(int trunk, int gctl, int gfx, int msix, const int *vfio,
+    int nvfio)
 {
 	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
-				    NGFX_RULES + NMSIX_RULES + NBALLOON_RULES +
-				    NVFIO_RULES + VFIO_FN_MAX];
+				    NGFXVM_RULES + NGFX_RULES + NMSIX_RULES +
+				    NBALLOON_RULES + NVFIO_RULES + VFIO_FN_MAX];
 	const struct seccomp_rule set_irqs = VFIO_RULE;
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES, i;
@@ -402,6 +430,9 @@ vmm_seccomp_install(int trunk, int gfx, int msix, const int *vfio, int nvfio)
 	if (trunk) {
 		memcpy(rules + n, trunk_rules, sizeof(trunk_rules));
 		n += NTRUNK_RULES;
+	} else if (gctl >= 0) {
+		memcpy(rules + n, gfxvm_rules, sizeof(gfxvm_rules));
+		n += NGFXVM_RULES;
 	} else {
 		memcpy(rules + n, share_rules, sizeof(share_rules));
 		n += NSHARE_RULES;
