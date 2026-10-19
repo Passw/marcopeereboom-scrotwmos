@@ -690,10 +690,11 @@ fb_open(const char *cmdline, struct guest_wire *gw)
  * port 0 being reserved for consoles there — so scan, never guess.
  * Under swm-vmm the console, hvc0, is a port too, 0p1: it is added
  * after the bus, and until the driver has made it the console it opens
- * as a plain port, so the bus is the lowest port, not the first a
- * directory lists.  The port shows up a moment after the device
- * probes, so the scan is tried VPORT_TRIES times, TICK_MS apart, by
- * both its callers.
+ * as a plain port (the tree's kernels make it the console before
+ * /init runs, kernel/patches/0006; a host kernel's module, later), so
+ * the bus is the lowest port, not the first a directory lists.  The
+ * port shows up a moment after the device probes, so the scan is
+ * tried VPORT_TRIES times, TICK_MS apart, by both its callers.
  */
 static int
 open_wire(void)
@@ -2283,11 +2284,23 @@ guest_init(void)
 	struct guest_user	u;
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
-	int			oldroot, switched, logp[2];
-
-	guest_say("hello\n");
+	int			oldroot, switched, logp[2], fd;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	/*
+	 * The kernel opened the console as our 0, 1 and 2, or none of
+	 * them when it had no console yet.  Whichever is missing is the
+	 * console now, or /dev/null: an fd we open later must never be
+	 * one of them, or guest_say() would write into it.
+	 */
+	while ((fd = open("/dev/console", O_RDWR | O_NOCTTY)) >= 0 ||
+	    (fd = open("/dev/null", O_RDWR)) >= 0)
+		if (fd > STDERR_FILENO) {
+			(void)close(fd);
+			break;
+		}
+
+	guest_say("hello\n");
 
 	/*
 	 * Needs devtmpfs for /dev/vda and /dev/mem, procfs for the

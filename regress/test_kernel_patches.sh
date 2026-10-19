@@ -33,18 +33,20 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=13
+PLAN=15
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
 ASYNC=0002-i915-ASYNC-kept-on-a-part-with-no-LLC.patch
 # What each keeps a guest whose console is hvc0 from: losing every line
 # before the console port is up; a panic spinning on a lock a stopped
-# CPU holds; losing "reboot: Power down" to the core's reset.
+# CPU holds; losing "reboot: Power down" to the core's reset; init
+# started before the console port is, with no stdin, stdout or stderr.
 HVCLIST=0003-virtio_console-the-console-port-listed-before-hvc.patch
 PANIC=0004-virtio_console-a-panic-waits-a-bounded-time.patch
 SHUTDOWN=0005-virtio_console-the-console-port-kept-at-shutdown.patch
-NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN"
+BOOTWAIT=0006-virtio_console-the-console-port-waited-for-at-boot.patch
+NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT"
 
 # A patch's checked line: one, in a file the patch changes, a line the
 # patch itself adds.  Prints why not, or nothing.
@@ -72,7 +74,7 @@ for _n in $NAMED; do
 	fi
 done
 
-# Every patch in the tree, these five or another, has such a line.
+# Every patch in the tree, these six or another, has such a line.
 _n=0
 for _p in "$ROOT"/kernel/patches/*.patch; do
 	[ -f "$_p" ] || continue
@@ -122,7 +124,7 @@ _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||
     [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
-	skip_note "$_why" 5
+	skip_note "$_why" 6
 else
 	for _n in $NAMED; do
 		_f=$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' "$ROOT/kernel/patches/$_n")

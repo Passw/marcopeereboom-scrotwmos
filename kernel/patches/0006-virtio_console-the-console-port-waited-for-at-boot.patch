@@ -1,0 +1,62 @@
+virtio_console: a multiport probe at boot waits for the console port
+
+A multiport device's console port comes from the host's answers to
+DEVICE_READY: PORT_ADD, the driver's PORT_READY, then CONSOLE_PORT,
+each taken by control_work_handler() on the system workqueue.
+virtcons_probe() returns once DEVICE_READY is sent, and nothing at
+boot waits for that work before console_on_rootfs() opens
+/dev/console for init.  When the work has not run yet, the kernel
+says "unable to open an initial console" and init starts with no
+stdin, stdout or stderr: its first open(2)s become them, and what it
+writes goes into whatever it opened.  A port that is to be the
+console, not yet made one, opens as a plain port meanwhile.  The 8250
+console has no such gap: it registers in its initcall.
+
+The probe now waits for CONSOLE_PORT at boot, as this driver did for
+its early console until that was removed; early_console_added is
+still completed by CONSOLE_PORT and was waited on nowhere.  The wait
+is bounded, 1000 ms, since a host may offer no console port, and
+only at boot: a device probed once the system runs never waits.
+
+Upstream: to go to virtualization@lists.linux.dev with 0003, as the
+fix for any guest whose console is hvc0 on a multiport device.  Not
+sent yet.  Once a pinned kernel carries it, this patch no longer
+applies, the build fails on it, and it is dropped from the series.
+
+Check: drivers/char/virtio_console.c 	    !wait_for_completion_timeout(&early_console_added,
+
+--- a/drivers/char/virtio_console.c
++++ b/drivers/char/virtio_console.c
+@@ -35,6 +35,9 @@
+ #define is_rproc_enabled IS_ENABLED(CONFIG_REMOTEPROC)
+ #define VIRTCONS_MAX_PORTS 0x8000
+ 
++/* How long a multiport probe at boot waits for the host's console port */
++#define VIRTCONS_CONSOLE_WAIT_MS 1000
++
+ /*
+  * This is a global struct for storing common data for all the devices
+  * this driver handles.
+@@ -2172,6 +2175,22 @@
+ 
+ 	update_size_from_config(portdev);
+ 
++	/*
++	 * A multiport device's console port is made by the host's answers
++	 * to DEVICE_READY, which control_work_handler() takes on the system
++	 * workqueue, after we return.  At boot nothing waits for that work
++	 * before the kernel opens /dev/console for init: if it has not run
++	 * yet, init starts with no stdin, stdout or stderr, and a port that
++	 * is to be the console opens as a plain one.  So wait for the
++	 * console port at boot, as this driver once did for its early
++	 * console, a bounded time, since the host may offer none.
++	 */
++	if (multiport && system_state < SYSTEM_RUNNING &&
++	    !wait_for_completion_timeout(&early_console_added,
++			msecs_to_jiffies(VIRTCONS_CONSOLE_WAIT_MS)))
++		dev_info(&vdev->dev, "no console port in %u ms\n",
++			 VIRTCONS_CONSOLE_WAIT_MS);
++
+ 	return 0;
+ 
+ free_chrdev:

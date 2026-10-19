@@ -28,10 +28,13 @@
  * go to serial_write(), the UART's path, under the same prefix, line
  * framing and budget (serial.c); nothing flows the other way.  The bus
  * is added first, so its node is made first and has the lower port
- * number: the agent takes the lowest, never the console port, which
- * opens as a plain port until it is made the console.  Queues 0 and 1
- * are port 0's data rx (host to guest) and tx, 2 and 3 the control
- * ring the PORT_* dance rides on, 4 and 5 port 1's rx and tx.
+ * number: the agent takes the lowest, never the console port.  The
+ * tree's kernels make port 1 the console before /init runs, their
+ * probe waiting for our CONSOLE_PORT (kernel/patches/0006); a kernel
+ * whose driver is a module makes it later, and until then it opens
+ * as a plain port.  Queues 0 and 1 are port 0's data rx (host to
+ * guest) and tx, 2 and 3 the control ring the PORT_* dance rides on,
+ * 4 and 5 port 1's rx and tx.
  * The bus's host side is one socket the launcher handed us — its end
  * of a socketpair — so there is one peer by construction, no path
  * anyone else could reach, and nothing to listen on.  The peer is the

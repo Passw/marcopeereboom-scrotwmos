@@ -598,7 +598,9 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * virtio console's second port (virtio_console.c): sixteen bytes
 	 * a notify exit, where the UART's console takes two port exits a
 	 * byte.  Lines printed before its driver probes are printed once
-	 * it is up; a panic before then prints nothing, and panic=-1
+	 * it is up, and it is up before /init runs (kernel/patches/0006:
+	 * the probe waits for the console port, so /init has hvc0 as its
+	 * stdout); a panic before then prints nothing, and panic=-1
 	 * still ends the VM, even with another vcpu inside the driver's
 	 * send (kernel/patches/0004; doc/design-vm-pci.md, decision 14).
 	 * Any other kernel, a config's own, keeps ttyS0: its driver may
