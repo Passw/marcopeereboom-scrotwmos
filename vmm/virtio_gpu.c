@@ -377,14 +377,6 @@ wedge(struct vm *vm, const char *what)
 	vq_wedge(vm, &vg.status, "virtio-gpu", what);
 }
 
-static void
-close_fd(int *fd)
-{
-	if (*fd != -1)
-		(void)close(*fd);
-	*fd = -1;
-}
-
 /* Tell the io thread to recompute what it waits for. */
 static void
 io_wake(void)

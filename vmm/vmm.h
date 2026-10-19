@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <unistd.h>
 
 /*
  * The default guest RAM when the launcher names none (session_ram).  It
@@ -123,6 +124,18 @@ vm_io_thread(pthread_t *t, void *(*fn)(void *), void *arg)
 	rv = pthread_create(t, NULL, fn, arg);
 	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
 	return (rv);
+}
+
+/*
+ * A descriptor closed, if it is open, and marked closed, -1: what each
+ * device does with its own as it stops, and again on a second stop.
+ */
+static inline void
+close_fd(int *fd)
+{
+	if (*fd >= 0)
+		(void)close(*fd);
+	*fd = -1;
 }
 
 /*

@@ -304,14 +304,6 @@ io_wake(struct vnet *d)
 		(void)write(d->wake[1], &b, sizeof(b));
 }
 
-static void
-close_fd(int *fd)
-{
-	if (*fd != -1)
-		(void)close(*fd);
-	*fd = -1;
-}
-
 /* The switch's clock: CLOCK_MONOTONIC, nanoseconds. */
 static uint64_t
 now_ns(void)

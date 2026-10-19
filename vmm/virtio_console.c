@@ -187,14 +187,6 @@ io_wake(void)
 		(void)write(vc.wake[1], &b, sizeof(b));
 }
 
-static void
-close_fd(int *fd)
-{
-	if (*fd != -1)
-		(void)close(*fd);
-	*fd = -1;
-}
-
 /* The ring lied; vq_wedge() says what that means.  Ours is the console. */
 static void
 wedge(struct vm *vm, const char *what)

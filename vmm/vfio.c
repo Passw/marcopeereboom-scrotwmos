@@ -169,14 +169,6 @@ static struct {
 	int		 running;
 } vf = { .kvm_dev = -1, .stop_efd = -1 };
 
-static void
-close_fd(int *fd)
-{
-	if (*fd >= 0)
-		(void)close(*fd);
-	*fd = -1;
-}
-
 static long long
 ms_since(const struct timespec *t0)
 {
