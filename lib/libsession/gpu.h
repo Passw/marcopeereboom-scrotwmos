@@ -29,6 +29,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/libsession/gpu_rom.h"
+
 /* gpu_fn's parent when it is not an index. */
 #define GPU_PARENT_ROOT		-1	/* on a host bridge's root bus */
 #define GPU_PARENT_UNKNOWN	-2	/* no bridge found in the scan */
@@ -309,6 +311,15 @@ struct helper_gpu;
  */
 void	gpu_scrub_line(const struct helper_gpu *h, char *buf, size_t len);
 
+/*
+ * F9's and the log's words for a GPU's hand-off cycle into buf
+ * (doc/design-gpu-handoff.md, "What F4, F9 and the log show"): "ready",
+ * "checking" (to check, taking, probing, clean, holding), "scrubbing",
+ * or "held: <reason>".
+ */
+struct gpu_one;
+void	gpu_hand_line(const struct gpu_one *o, char *buf, size_t len);
+
 struct helper_gpu_hangs;
 /*
  * F9's hang part, line k into buf: 0 the shared paths' state, 1 the
@@ -336,6 +347,38 @@ struct gpu_attach {
 #define GPU_SCRUB_DIRTY		3	/* not clean: scrub_why */
 #define GPU_SCRUB_LEFT		4	/* left on vfio-pci, for the boot */
 
+/*
+ * A held GPU's hand-off cycle (doc/design-gpu-handoff.md, "The cycle of
+ * one held GPU"): every boot starts at "to check"; the first probe, the
+ * scrub, the second probe, "ready"; or held for the boot with a reason.
+ */
+#define GPU_HAND_CHECK		0	/* to check */
+#define GPU_HAND_TAKING		1
+#define GPU_HAND_PROBING	2
+#define GPU_HAND_SCRUBBING	3
+#define GPU_HAND_CLEAN		4	/* the take and second probe next */
+#define GPU_HAND_READY		5	/* the monitor holds the descriptors */
+#define GPU_HAND_HOLDING	6
+#define GPU_HAND_HELD		7	/* hand_why */
+
+/* Why a GPU is held for the boot. */
+#define GPU_HELD_NONE		0
+#define GPU_HELD_NO_RECORD	1	/* no recorded ROM */
+#define GPU_HELD_ROM_CHANGED	2
+#define GPU_HELD_ROM_CHANGED_VM	3	/* after its last guest */
+#define GPU_HELD_ROM_UNREAD	4
+#define GPU_HELD_RECORD_BAD	5	/* the record does not open */
+#define GPU_HELD_RESET		6	/* reset failed */
+#define GPU_HELD_SETUP		7	/* setup failed */
+#define GPU_HELD_WEDGED		8	/* a child past HAND_REAP_MS */
+#define GPU_HELD_TOPOLOGY	9	/* topology changed since boot */
+#define GPU_HELD_REFUSED	10	/* hand_check refused at attach */
+#define GPU_HELD_NOT_CLEAN	11	/* the scrub's: scrub_why */
+#define GPU_HELD_LEFT		12	/* left on vfio-pci */
+#define GPU_HELD_HANDOFF	13
+#define GPU_HELD_GATE		14	/* the gate again: hand_check */
+#define GPU_HELD_MAX		14
+
 /* One GPU of the box. */
 struct gpu_one {
 	size_t			 fi;		/* its index in box->fn[] */
@@ -346,7 +389,7 @@ struct gpu_one {
 	uint8_t			 first;		/* lowest failed, 0, NOT_RUN */
 	struct gpu_facts	 facts;		/* read before the hold */
 	uint16_t		 boot_fails;	/* failed for the boot: kept */
-	uint8_t			 expect;	/* GPU_EXPECT_*, the last gate's */
+	uint8_t			 expect;	/* GPU_EXPECT_*, last gate's */
 	uint8_t			 why7;		/* GPU_WHY7_* */
 	char			 topo[GPU_TOPO_LINE];	/* what changed */
 	uint8_t			 scrub;		/* GPU_SCRUB_* */
@@ -355,6 +398,13 @@ struct gpu_one {
 	uint8_t			 scrub_said;	/* its alert raised */
 	uint32_t		 scrub_ms;	/* the run: launch to exit */
 	struct gpu_attach	 scrub_at;	/* what its exit proved */
+	uint8_t			 hand;		/* GPU_HAND_* */
+	uint8_t			 hand_why;	/* GPU_HELD_* */
+	uint8_t			 hand_check;	/* the check refused, failed */
+	uint16_t		 hand_said;	/* class 5's codes raised */
+	struct gpu_attach	 hand_at;	/* the probe's proofs */
+	struct gpu_rom_rec	 rom;		/* the first probe's reading */
+	int			 ready[2];	/* container, group; -1 */
 };
 
 /* The box's GPUs. */

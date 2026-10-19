@@ -278,6 +278,8 @@ static struct mon_scrub		monitor_scrub = { .phase = MON_SCRUB_IDLE,
 				    .child = -1, .ch = -1, .vmm_pid = -1,
 				    .bus = -1 };
 static struct mon_log		monitor_scrub_out;
+/* /swmdata/gpu, the held GPUs' records and notes (gpu_rom.h); -1 none. */
+static int			monitor_gpu_dir = -1;
 static char			monitor_trunk_vmm[SESSION_PATH_MAX];
 static int			monitor_trunk_off;
 static uid_t			monitor_trunk_owner;	/* the operator */
@@ -3951,6 +3953,43 @@ monitor_scrub_say(const char *line)
 	warnx("%s", line);
 }
 
+static int
+monitor_scrub_rom(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
+    struct gpu_rom_note *note, int *has_note)
+{
+	return (monitor_keys_gpu(monitor_gpu_dir, id, rec, note, has_note));
+}
+
+/*
+ * /swmdata/gpu, the monitor's, 0700, made as the clock's floor's place
+ * is: on a mounted swmdata only (PID 1), never through a link.  None: no
+ * record is read, and every held GPU stays "no recorded ROM".
+ */
+static void
+monitor_gpu_dir_open(void)
+{
+	struct stat	st;
+
+	if (monitor_time_dir < 0)
+		return;
+	if (mkdirat(monitor_time_dir, "gpu", 0700) != 0 && errno != EEXIST) {
+		warn("gpu: %s/gpu", SESSION_SWMDATA_ROOT);
+		return;
+	}
+	if ((monitor_gpu_dir = openat(monitor_time_dir, "gpu", O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("gpu: %s/gpu", SESSION_SWMDATA_ROOT);
+		return;
+	}
+	if (fstat(monitor_gpu_dir, &st) != 0 || st.st_uid != 0 ||
+	    (st.st_mode & 077) != 0) {
+		warnx("gpu: %s/gpu is not root's alone: no record read",
+		    SESSION_SWMDATA_ROOT);
+		(void)close(monitor_gpu_dir);
+		monitor_gpu_dir = -1;
+	}
+}
+
 static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.files = session_vm_files_open,
 	.vmm_ok = monitor_scrub_vmm_ok,
@@ -3959,6 +3998,7 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.cleanup = monitor_scrub_cleanup,
 	.alert = monitor_scrub_alert,
 	.say = monitor_scrub_say,
+	.rom_read = monitor_scrub_rom,
 };
 
 /*
@@ -6131,6 +6171,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		}
 	}
 	monitor_gpu_gate();
+	monitor_gpu_dir_open();
 	monitor_hang_open();
 	monitor_hang_gate();
 	seat_client = -1;

@@ -36,10 +36,12 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -52,16 +54,24 @@
 #include <unistd.h>
 
 #include "lib/libcompat/strl.h"
+#include "lib/libdigest/sha256.h"
 #include "vmm/vmm_exit.h"
 
+#include <linux/vfio.h>
+
 static int	tests, failures;
+
+static void	dump_lines(void);
+static void	fds_note(void);
 
 static void
 check(int ok, const char *what)
 {
 	tests++;
-	if (!ok)
+	if (!ok) {
 		failures++;
+		dump_lines();
+	}
 	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
 }
 
@@ -463,6 +473,7 @@ static int	f_reset = 0;		/* a reset refused */
 static int	f_hang = 0;		/* the take hangs at its override */
 static int	f_hold_hang = 0;	/* the hold hangs at its reset */
 static int	f_launch = 0;		/* the launch fails */
+static int	f_nokill = 0;		/* a child SIGKILL does not end */
 static int	vmm_end = -1;		/* the fake VMM's end of the bus */
 static int	launched, closed_copies, cleaned, killed_vmm;
 static int	got_container, got_group, forks;
@@ -470,6 +481,16 @@ static uint32_t	alerts[8];
 static size_t	nalert;
 static char	lines[64][1600];
 static size_t	nline;
+
+/* A failed leg's lines, for its reader. */
+static void
+dump_lines(void)
+{
+	size_t	i;
+
+	for (i = 0; i < nline; i++)
+		fprintf(stderr, "    | %.300s\n", lines[i]);
+}
 
 static uint64_t
 fk_now(void)
@@ -491,11 +512,17 @@ fk_rnd(void *buf, size_t n)
 	return (0);
 }
 
+static pid_t	last_child = -1;
+
 static pid_t
 fk_fork(void)
 {
+	pid_t	pid;
+
 	forks++;
-	return (fork());
+	if ((pid = fork()) > 0)
+		last_child = pid;
+	return (pid);
 }
 
 static int
@@ -505,6 +532,8 @@ fk_kill(pid_t pid, int sig)
 		killed_vmm = 1;
 		return (0);
 	}
+	if (f_nokill)
+		return (0);	/* a child the kernel holds: no end */
 	return (kill(pid, sig));
 }
 
@@ -544,6 +573,7 @@ fk_write(const char *sysroot, const char *rel, const char *val)
 	size_t		 n;
 
 	wlog_add(rel, val);
+	fds_note();
 	if (strncmp(rel, "bus/pci/drivers/", 16) == 0 &&
 	    (p = strchr(rel + 16, '/')) != NULL) {
 		n = (size_t)(p - (rel + 16));
@@ -658,6 +688,225 @@ fk_say(const char *line)
 		(void)strlcpy(lines[nline++], line, sizeof(lines[0]));
 }
 
+/*
+ * The fake VFIO: a viable group, an attach, a device for each function
+ * with its reset flag, a hot reset that reaches the card alone, a config
+ * region and a ROM of fk_rom's bytes; each fault a flag.
+ */
+#define CFG_OFF		0x100000
+#define ROM_OFF		0x200000
+#define ROM_LEN		(64 * 1024)
+static uint8_t	fk_romb[ROM_LEN];
+static uint64_t	f_romsize = ROM_LEN;	/* the ROM region's size */
+static int	f_eperm, f_noreset, f_hot_other, f_romshort, f_viable = 1;
+static int	f_probe_hang, f_romerr;
+static int	fk_set, fk_iommu;	/* the attach's order, a child's */
+/* The record's answer: rc, its digest one bit off, a note. */
+static int	f_rec_rc, f_rec_off, f_note;
+static uint32_t	f_rec_src = GPU_ROM_SRC_CARD;
+
+/* The descriptors this process holds, onto root/fds: "pid count". */
+static void
+fds_note(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[160];
+	FILE		*f;
+	int		 n = 0;
+
+	if ((d = opendir("/proc/self/fd")) == NULL)
+		return;
+	while ((de = readdir(d)) != NULL)
+		if (de->d_name[0] != '.')
+			n++;
+	(void)closedir(d);
+	(void)snprintf(p, sizeof(p), "%s/fds", root);
+	if ((f = fopen(p, "a")) != NULL) {
+		fprintf(f, "%d %d\n", (int)getpid(), n - 1);	/* not d's */
+		(void)fclose(f);
+	}
+}
+
+/* The most descriptors any child noted: stdio, its end, two of VFIO. */
+static int
+fds_most(void)
+{
+	char	p[160];
+	FILE	*f;
+	int	pid, n, most = -1;
+
+	(void)snprintf(p, sizeof(p), "%s/fds", root);
+	if ((f = fopen(p, "r")) == NULL)
+		return (-1);
+	while (fscanf(f, "%d %d", &pid, &n) == 2)
+		if (n > most)
+			most = n;
+	(void)fclose(f);
+	return (most);
+}
+
+/* A call out of the kernel's order or convention: logged, refused. */
+static int
+violation(const char *what)
+{
+	wlog_add("VIOLATION", what);
+	errno = EINVAL;
+	return (-1);
+}
+
+static int
+fk_ioctl(int fd, unsigned long req, void *arg)
+{
+	struct vfio_group_status		*st = arg;
+	struct vfio_device_info			*di = arg;
+	struct vfio_region_info			*ri = arg;
+	struct vfio_pci_hot_reset_info		*hi = arg;
+
+	if (f_probe_hang)
+		for (;;)
+			(void)pause();
+	switch (req) {
+	case VFIO_GROUP_GET_STATUS:
+		fds_note();
+		st->flags = f_viable ? VFIO_GROUP_FLAGS_VIABLE : 0;
+		return (0);
+	case VFIO_GROUP_SET_CONTAINER:
+		/* The group's, a pointer to the container's descriptor. */
+		if (fd != 5 || *(int *)arg != 4)
+			return (violation("SET_CONTAINER"));
+		fk_set = 1;
+		return (0);
+	case VFIO_GROUP_UNSET_CONTAINER:
+		if (fd != 5 || !fk_set)
+			return (violation("UNSET_CONTAINER"));
+		return (0);
+	case VFIO_SET_IOMMU:
+		/* The container's, after the attach, the type by value. */
+		if (fd != 4 || !fk_set ||
+		    (uintptr_t)arg != VFIO_TYPE1v2_IOMMU)
+			return (violation("SET_IOMMU"));
+		if (f_eperm) {
+			errno = EPERM;
+			return (-1);
+		}
+		fk_iommu = 1;
+		return (0);
+	case VFIO_GROUP_GET_DEVICE_FD:
+		if (fd != 5 || !fk_iommu || (strcmp(arg, GPU0) != 0 &&
+		    strcmp(arg, AUD0) != 0))
+			return (violation("GET_DEVICE_FD"));
+		return (open("/dev/null", O_RDWR | O_CLOEXEC));
+	case VFIO_DEVICE_GET_INFO:
+		di->flags = f_noreset ? 0 : VFIO_DEVICE_FLAGS_RESET;
+		return (0);
+	case VFIO_DEVICE_GET_PCI_HOT_RESET_INFO:
+		hi->count = f_hot_other ? 2 : 1;
+		hi->devices[0].group_id = GROUP;
+		hi->devices[0].segment = 0;
+		hi->devices[0].bus = 1;
+		hi->devices[0].devfn = 0;
+		hi->devices[1].group_id = GROUP + 1;
+		hi->devices[1].bus = 2;
+		hi->devices[1].devfn = 0;
+		return (0);
+	case VFIO_DEVICE_GET_REGION_INFO:
+		if (ri->argsz < sizeof(*ri))
+			return (violation("GET_REGION_INFO argsz"));
+		if (f_romerr && ri->index == VFIO_PCI_ROM_REGION_INDEX) {
+			errno = EIO;
+			return (-1);
+		}
+		if (ri->index == VFIO_PCI_CONFIG_REGION_INDEX) {
+			ri->offset = CFG_OFF;
+			ri->size = 256;
+			ri->flags = VFIO_REGION_INFO_FLAG_READ;
+		} else if (ri->index == VFIO_PCI_ROM_REGION_INDEX) {
+			ri->offset = ROM_OFF;
+			ri->size = f_romsize;
+			ri->flags = f_romsize != 0 ?
+			    VFIO_REGION_INFO_FLAG_READ : 0;
+		} else
+			return (-1);
+		return (0);
+	default:
+		errno = ENOTTY;
+		return (-1);
+	}
+}
+
+static ssize_t
+fk_pread(int fd, void *buf, size_t n, off_t off)
+{
+	if (off >= CFG_OFF && off < CFG_OFF + 256) {
+		memset(buf, 0, n);
+		return ((ssize_t)n);
+	}
+	off -= ROM_OFF;
+	if (off < 0 || (uint64_t)off >= f_romsize ||
+	    (f_romshort && off >= ROM_LEN / 2))
+		return (0);
+	if ((uint64_t)off + n > ROM_LEN)
+		n = off < ROM_LEN ? ROM_LEN - (size_t)off : 0;
+	if (n == 0)
+		return (0);
+	memcpy(buf, fk_romb + off, n);
+	return ((ssize_t)n);
+}
+
+static ssize_t
+fk_pwrite(int fd, const void *buf, size_t n, off_t off)
+{
+	return ((ssize_t)n);
+}
+
+static const struct mon_vfio_ops	fk_vfio = {
+	.ioctl = fk_ioctl,
+	.pread = fk_pread,
+	.pwrite = fk_pwrite,
+};
+
+/* The ROM: one image of 32 KiB that says it is the last, then 0xff. */
+static void
+fk_rom_init(void)
+{
+	memset(fk_romb, 0xff, sizeof(fk_romb));
+	memset(fk_romb, 0x11, 32 * 1024);
+	fk_romb[0] = 0x55;
+	fk_romb[1] = 0xaa;
+	fk_romb[0x18] = 0x1c;
+	fk_romb[0x19] = 0;
+	memcpy(fk_romb + 0x1c, "PCIR", 4);
+	fk_romb[0x1c + 0x0a] = 0x18;
+	fk_romb[0x1c + 0x0b] = 0;
+	fk_romb[0x1c + 0x10] = 64;		/* 64 sectors: 32 KiB */
+	fk_romb[0x1c + 0x11] = 0;
+	fk_romb[0x1c + 0x15] = 0x80;
+}
+
+/* The record, as the world approved the fake ROM, or not. */
+static int
+fk_rom_read(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
+    struct gpu_rom_note *note, int *has_note)
+{
+	memset(rec, 0, sizeof(*rec));
+	rec->id = *id;
+	rec->src = f_rec_src;
+	if (f_rec_src != GPU_ROM_SRC_NONE) {
+		rec->len = ROM_LEN;
+		rec->watched = 32 * 1024;
+		sha256(fk_romb, ROM_LEN, rec->sha);
+	}
+	rec->sha[0] ^= (uint8_t)f_rec_off;
+	*has_note = f_note;
+	if (f_note) {
+		memset(note, 0, sizeof(*note));
+		note->id = *id;
+		(void)strlcpy(note->session, "work", sizeof(note->session));
+	}
+	return (f_rec_rc);
+}
+
 static const struct mon_scrub_ops	fk_ops = {
 	.now = fk_now,
 	.rnd = fk_rnd,
@@ -670,6 +919,8 @@ static const struct mon_scrub_ops	fk_ops = {
 	.cleanup = fk_cleanup,
 	.alert = fk_alert,
 	.say = fk_say,
+	.vfio = &fk_vfio,
+	.rom_read = fk_rom_read,
 };
 
 static int
@@ -725,7 +976,9 @@ world(void)
 	    "flr bus\n");
 	(void)mkfile(sysr, "bus/pci/devices/" GPU0 "/resource",
 	    "0x0000000083000000 0x0000000083ffffff 0x0000000000040200\n"
-	    "0x0000006000000000 0x000000600fffffff 0x000000000014220c\n");
+	    "0x0000006000000000 0x000000600fffffff 0x000000000014220c\n"
+	    "0 0 0\n0 0 0\n0 0 0\n0 0 0\n"
+	    "0x0000000084000000 0x000000008407ffff 0x0000000000046200\n");
 	(void)mkfile(sysr, "bus/pci/devices/" AUD0 "/driver_override",
 	    "pci-stub\n");
 	(void)mkfile(sysr, "bus/pci/devices/" AUD0 "/reset_method",
@@ -736,6 +989,14 @@ world(void)
 	    sysr);
 	(void)snprintf(t, sizeof(t), "../../../../bus/pci/drivers/pci-stub");
 	(void)symlink(t, p);
+	(void)snprintf(t, sizeof(t), "kernel/iommu_groups/%d/devices/" GPU0,
+	    GROUP);
+	(void)mkfile(sysr, t, "");
+	(void)snprintf(t, sizeof(t), "kernel/iommu_groups/%d/devices/" AUD0,
+	    GROUP);
+	(void)mkfile(sysr, t, "");
+	(void)mkfile(sysr, "module/vfio_iommu_type1/parameters/"
+	    "allow_unsafe_interrupts", "N\n");
 	(void)mkfile(devr, "vfio/vfio", "");
 	(void)snprintf(t, sizeof(t), "vfio/%d", GROUP);
 	(void)mkfile(devr, t, "");
@@ -755,6 +1016,14 @@ faults_off(void)
 {
 	f_files = f_bind = f_unbind = f_reset = f_hang = f_hold_hang = 0;
 	f_launch = 0;
+	f_eperm = f_noreset = f_hot_other = f_romshort = f_probe_hang = 0;
+	f_romerr = 0;
+	f_nokill = 0;
+	f_viable = 1;
+	f_romsize = ROM_LEN;
+	f_rec_rc = f_rec_off = f_note = 0;
+	f_rec_src = GPU_ROM_SRC_CARD;
+	fk_rom_init();
 }
 
 /* The writes so far, in order, "rel val" a line, and whether any was ours. */
@@ -902,10 +1171,20 @@ drive(struct mon_scrub *s, const struct vm *v)
 			killed_vmm = 0;
 			(void)mon_scrub_reaped(s, VMPID, SIGKILL);
 		}
-		if (rc == 0)
+		/*
+		 * The clock moves on only while no child of the hand-off
+		 * works, or one is meant to hang: a slow fork is not a
+		 * deadline missed.
+		 */
+		if (rc == 0 && (s->child == -1 || f_hang || f_hold_hang ||
+		    f_probe_hang))
 			clk += 500;
 	}
 	reap(s);
+	/* The fake VMM's end goes with its run: the next starts with none. */
+	if (vmm_end >= 0)
+		(void)close(vmm_end);
+	vmm_end = -1;
 	return (s->phase == MON_SCRUB_IDLE);
 }
 
@@ -1000,6 +1279,7 @@ test_routine(void)
 	int			mine, n;
 
 	printf("the routine:\n");
+	faults_off();
 	memset(&v, 0, sizeof(v));
 	v.size = S;
 	check(run(&s, &v) && one.scrub == GPU_SCRUB_CLEAN &&
@@ -1195,8 +1475,9 @@ test_routine(void)
 	    "an unbind that does not read back twice: \"left on vfio-pci\", "
 	    "its alert, check 1 failed");
 	check(mon_scrub_start(&s, &job, &one, 3) == -1 &&
-	    !mon_scrub_hand_ok(one.scrub, 0) && !mon_scrub_hand_ok(one.scrub,
-	    1), "left: no later hand-off of it, scrub or guest");
+	    one.hand == GPU_HAND_HELD && one.hand_why == GPU_HELD_LEFT &&
+	    !mon_scrub_hand_ok(one.hand, 0) && !mon_scrub_hand_ok(one.hand,
+	    1), "left: held for the boot, no later hand-off, scrub or guest");
 
 	/* The next GPU's run carries nothing of this one's. */
 	{
@@ -1206,12 +1487,17 @@ test_routine(void)
 		box_of(&box, fn, 1);
 		fn[0].group = -1;
 		nalert = 0;
+		forks = 0;
 		check(mon_scrub_tick(&s, &box, 0, 0) >= 0 &&
-		    box.g[0].scrub == GPU_SCRUB_DIRTY &&
-		    box.g[0].scrub_why == SCRUB_W_HANDOFF &&
-		    box.g[0].fails == 0 && box.g[0].scrub_at.refused == 0 &&
-		    nalert == 1 && alerts[0] == ALERT_GPU_SCRUB(SCRUB_W_HANDOFF),
-		    "a card with no group after one left: \"hand-off\", none "
+		    s.phase == MON_SCRUB_IDLE && forks == 0 &&
+		    box.g[0].hand == GPU_HAND_HELD &&
+		    box.g[0].hand_why == GPU_HELD_GATE &&
+		    box.g[0].hand_check == box.g[0].first &&
+		    box.g[0].scrub == GPU_SCRUB_NOT &&
+		    box.g[0].scrub_at.refused == 0 && nalert == 1 &&
+		    alerts[0] == ALERT_GPU_CHECK(box.g[0].first),
+		    "a card with no group after one left: the gate before the "
+		    "take holds it, its check's alert, no child, none "
 		    "of the last run's state");
 	}
 
@@ -1226,6 +1512,202 @@ test_routine(void)
 	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 	root[0] = '\0';
 #undef NOT
+}
+
+/*
+ * A probe's leg: faults set on a fresh world, the cycle driven to its
+ * end; the GPU held with why, alert the first raised.
+ */
+#define PROBE(what, set, why, alert) do {				\
+		faults_off();						\
+		memset(&v, 0, sizeof(v));				\
+		v.size = S;						\
+		world();						\
+		job_set();						\
+		set;							\
+		mon_scrub_init(&s, &fk_ops, sysr, devr,			\
+		    "/usr/bin/swm-vmm");					\
+		check(mon_scrub_start(&s, &job, &one, 3) == 0 &&	\
+		    drive(&s, &v) && one.hand == GPU_HAND_HELD &&	\
+		    one.hand_why == (why) && nalert >= 1 &&		\
+		    alerts[0] == (alert) && launched == 0 &&		\
+		    one.scrub == GPU_SCRUB_NOT &&			\
+		    strstr((writes(w, sizeof(w), &mine), w),		\
+		    "driver_override pci-stub") != NULL && !mine, what);	\
+	} while (0)
+
+/* The ROM BAR's resource line, the seventh: start 0, the boot copy. */
+static void
+boot_copy(void)
+{
+	(void)mkfile(sysr, "bus/pci/devices/" GPU0 "/resource",
+	    "0x83000000 0x83ffffff 0x40200\n"
+	    "0x6000000000 0x600fffffff 0x14220c\n"
+	    "0 0 0\n0 0 0\n0 0 0\n0 0 0\n"
+	    "0x0000000000000000 0x000000000007ffff 0x0\n");
+}
+
+/* The ROM BAR as x86's video fixup leaves it: the shadow at 0xc0000. */
+static void
+shadow_copy(void)
+{
+	(void)mkfile(sysr, "bus/pci/devices/" GPU0 "/resource",
+	    "0x83000000 0x83ffffff 0x40200\n"
+	    "0x6000000000 0x600fffffff 0x14220c\n"
+	    "0 0 0\n0 0 0\n0 0 0\n0 0 0\n"
+	    "0x00000000000c0000 0x00000000000dffff 0x0000000000000202\n");
+}
+
+static void
+test_probe(void)
+{
+	struct mon_scrub	s;
+	struct vm		v;
+	char			w[4096], t[128];
+	int			mine, st;
+
+	printf("the probe and the ROM:\n");
+	PROBE("no record: \"no recorded ROM\", its alert, no scrub, held "
+	    "again", f_rec_rc = 1, GPU_HELD_NO_RECORD, ALERT_GPU_ROM_NEW);
+	PROBE("a record that does not open: its own reason, apart",
+	    f_rec_rc = -1, GPU_HELD_RECORD_BAD, ALERT_GPU_RECORD_BAD);
+	PROBE("a digest one bit off: \"ROM changed\"", f_rec_off = 1,
+	    GPU_HELD_ROM_CHANGED, ALERT_GPU_ROM_CHANGED);
+	PROBE("with a note: \"ROM changed after\" its guest",
+	    (f_rec_off = 1, f_note = 1), GPU_HELD_ROM_CHANGED_VM,
+	    ALERT_GPU_ROM_CHANGED_VM);
+	PROBE("EPERM at the attach: check 3 refused", f_eperm = 1,
+	    GPU_HELD_REFUSED, ALERT_GPU_CHECK(3));
+	check(one.hand_check == 3 && (one.hand_at.refused & (1U << 3)),
+	    "its gpu_attach: check 3 refused");
+	PROBE("allow_unsafe_interrupts Y after the attach: check 3 refused",
+	    (void)mkfile(sysr, "module/vfio_iommu_type1/parameters/"
+	    "allow_unsafe_interrupts", "Y\n"), GPU_HELD_REFUSED,
+	    ALERT_GPU_CHECK(3));
+	PROBE("no reset flag after the open, with FLR: check 5 refused",
+	    f_noreset = 1, GPU_HELD_REFUSED, ALERT_GPU_CHECK(5));
+	PROBE("bus only, a hot reset that reaches another device: check 5 "
+	    "refused", (f_hot_other = 1, job.flr = 0), GPU_HELD_REFUSED,
+	    ALERT_GPU_CHECK(5));
+	PROBE("a member of the group not the card's: refused", {
+		(void)snprintf(t, sizeof(t), "kernel/iommu_groups/%d/devices/"
+		    "0000:01:00.2", GROUP);
+		(void)mkfile(sysr, t, "");
+		(void)mkfile(sysr, "bus/pci/devices/0000:01:00.2/class",
+		    "0x040300\n");
+	}, GPU_HELD_REFUSED, ALERT_GPU_CHECK(7));
+	PROBE("ROM size 0 against a card's record: changed", f_romsize = 0,
+	    GPU_HELD_ROM_CHANGED, ALERT_GPU_ROM_CHANGED);
+	PROBE("a ROM BAR start of 0, the boot copy, against a card's record: "
+	    "changed", boot_copy(), GPU_HELD_ROM_CHANGED,
+	    ALERT_GPU_ROM_CHANGED);
+	PROBE("the shadowed ROM (IORESOURCE_ROM_SHADOW): the boot copy, "
+	    "against a card's record: changed", shadow_copy(),
+	    GPU_HELD_ROM_CHANGED, ALERT_GPU_ROM_CHANGED);
+	PROBE("no resource line for the ROM BAR: \"ROM unreadable\"",
+	    (void)mkfile(sysr, "bus/pci/devices/" GPU0 "/resource", "0 0 0\n"),
+	    GPU_HELD_ROM_UNREAD, ALERT_GPU_ROM_UNREAD);
+	PROBE("the ROM region's info refused: \"ROM unreadable\", not \"no "
+	    "image\"", (f_romerr = 1, f_rec_src = GPU_ROM_SRC_NONE),
+	    GPU_HELD_ROM_UNREAD, ALERT_GPU_ROM_UNREAD);
+	PROBE("a ROM past 16 MiB: \"ROM unreadable\"",
+	    f_romsize = GPU_ROM_MAX + 4096, GPU_HELD_ROM_UNREAD,
+	    ALERT_GPU_ROM_UNREAD);
+	PROBE("a short read: \"ROM unreadable\"", f_romshort = 1,
+	    GPU_HELD_ROM_UNREAD, ALERT_GPU_ROM_UNREAD);
+
+	/* Each source matches its own record: the scrub goes on. */
+	faults_off();
+	memset(&v, 0, sizeof(v));
+	v.size = S;
+	world();
+	job_set();
+	f_romsize = 0;
+	f_rec_src = GPU_ROM_SRC_NONE;
+	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
+	    one.hand == GPU_HAND_CLEAN && launched == 1,
+	    "no ROM image against a record of none: scrubbed");
+	faults_off();
+	world();
+	job_set();
+	boot_copy();
+	f_rec_src = GPU_ROM_SRC_BOOT;
+	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
+	    one.hand == GPU_HAND_CLEAN && one.rom.src == GPU_ROM_SRC_BOOT,
+	    "the boot copy against a record of it: scrubbed");
+
+	/* The cycle: the first probe, the scrub, the second, ready. */
+	faults_off();
+	world();
+	job_set();
+	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
+	    one.hand == GPU_HAND_CLEAN && one.scrub == GPU_SCRUB_CLEAN &&
+	    one.rom.watched == 32 * 1024 && one.rom.len == ROM_LEN &&
+	    (one.hand_at.proven & (1U << 3)) && (one.hand_at.proven &
+	    (1U << 5)) && one.hand_at.refused == 0,
+	    "the first probe matches: scrubbed clean on its descriptors; "
+	    "checks 3 and 5 proven, the walk's 32 KiB of 64");
+	launched = 0;
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
+	    one.hand == GPU_HAND_READY && launched == 0 &&
+	    fcntl(one.ready[0], F_GETFD) != -1 &&
+	    fcntl(one.ready[1], F_GETFD) != -1 &&
+	    strcmp(drv_of(GPU0), "vfio-pci") == 0,
+	    "the second probe, the same: ready, the container and the group "
+	    "kept, vfio-pci bound, no launch");
+	check(!mon_scrub_hand_ok(one.hand, 0) && mon_scrub_hand_ok(one.hand,
+	    1), "ready: a guest's, never taken again by the monitor");
+	check(strstr((writes(w, sizeof(w), &mine), w), "VIOLATION") == NULL,
+	    "the probe's VFIO calls in the kernel's order and conventions");
+	check(fds_most() >= 4 && fds_most() <= 6, "every child holds stdio, "
+	    "its answer's end and, the probe, the container and the group: "
+	    "none of the monitor's");
+	(void)close(one.ready[0]);
+	(void)close(one.ready[1]);
+
+	faults_off();
+	world();
+	job_set();
+	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	(void)mon_scrub_start(&s, &job, &one, 3);
+	(void)drive(&s, &v);
+	fk_romb[100] ^= 1;		/* served from state a guest can write */
+	nalert = 0;
+	check(one.hand == GPU_HAND_CLEAN && mon_scrub_start(&s, &job, &one,
+	    3) == 0 && drive(&s, &v) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_ROM_CHANGED && nalert == 1 &&
+	    alerts[0] == ALERT_GPU_ROM_CHANGED,
+	    "a second probe whose digest is not the first's: \"ROM changed\","
+	    " held, no ready");
+
+	/* A probe past its deadline; one the kernel never lets go. */
+	PROBE("a probe past SCRUB_HAND_MS: killed, its descriptors closed, "
+	    "the hold after its reap", f_probe_hang = 1, GPU_HELD_HANDOFF,
+	    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
+	faults_off();
+	world();
+	job_set();
+	f_probe_hang = 1;
+	f_nokill = 1;
+	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
+	    one.hand == GPU_HAND_HELD && one.hand_why == GPU_HELD_WEDGED &&
+	    nalert == 1 && alerts[0] == ALERT_GPU_WEDGED &&
+	    (one.boot_fails & (1U << GPU_GATE_HELD)) &&
+	    said("wedged"), "a child that does not end after its SIGKILL: "
+	    "\"hand-off wedged\" at HAND_REAP_MS, held for the boot");
+	check(mon_scrub_start(&s, &job, &one, 3) == -1,
+	    "wedged: no further child for it");
+	if (last_child > 0) {
+		(void)kill(last_child, SIGKILL);
+		(void)waitpid(last_child, &st, 0);
+	}
+	reap(&s);
+	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
+	root[0] = '\0';
 }
 
 /* A box of n held GPUs on the Ada's row, the gate passed. */
@@ -1279,9 +1761,9 @@ test_pick(void)
 	check(box.g[0].row[gpu_path_slot(GPU_VFIO)] != NULL &&
 	    mon_scrub_pick(&box) == 0, "a held GPU, its gate passed, its "
 	    "VFIO row allowed: scrubbed");
-	box.g[0].scrub = GPU_SCRUB_RUNNING;
+	box.g[0].hand = GPU_HAND_SCRUBBING;
 	check(mon_scrub_pick(&box) == 1, "the next waits its turn");
-	box.g[0].scrub = GPU_SCRUB_CLEAN;
+	box.g[0].hand = GPU_HAND_READY;
 	box.g[1].fails = 1U << GPU_GATE_IRQ;
 	box.g[1].first = GPU_GATE_IRQ;
 	check(mon_scrub_pick(&box) == 2, "a GPU that failed the gate: never "
@@ -1292,7 +1774,7 @@ test_pick(void)
 	box.g[2].row[gpu_path_slot(GPU_VFIO)] = NULL;
 	check(mon_scrub_pick(&box) == -1, "no allowed VFIO row: never "
 	    "scrubbed");
-	box.g[2].scrub = GPU_SCRUB_DIRTY;
+	box.g[2].hand = GPU_HAND_HELD;
 	box.box = GPU_BOX_NO_STUB;
 	check(mon_scrub_pick(&box) == -1, "a box not read: none");
 
@@ -1308,31 +1790,42 @@ test_pick(void)
 	fn[0].group = -1;
 	check(mon_scrub_job_of(&box, 0, &j) == -1, "no group: no job");
 
-	check(mon_scrub_hand_ok(GPU_SCRUB_NOT, 0) &&
-	    !mon_scrub_hand_ok(GPU_SCRUB_NOT, 1) &&
-	    !mon_scrub_hand_ok(GPU_SCRUB_RUNNING, 1) &&
-	    !mon_scrub_hand_ok(GPU_SCRUB_RUNNING, 0) &&
-	    mon_scrub_hand_ok(GPU_SCRUB_CLEAN, 1) &&
-	    !mon_scrub_hand_ok(GPU_SCRUB_CLEAN, 0) &&
-	    !mon_scrub_hand_ok(GPU_SCRUB_DIRTY, 1),
-	    "a guest VM refused on \"not scrubbed\" and \"scrubbing\"; the "
-	    "scrub only on \"not scrubbed\"");
+	check(mon_scrub_hand_ok(GPU_HAND_CHECK, 0) &&
+	    mon_scrub_hand_ok(GPU_HAND_CLEAN, 0) &&
+	    !mon_scrub_hand_ok(GPU_HAND_CHECK, 1) &&
+	    !mon_scrub_hand_ok(GPU_HAND_CLEAN, 1) &&
+	    !mon_scrub_hand_ok(GPU_HAND_SCRUBBING, 1) &&
+	    !mon_scrub_hand_ok(GPU_HAND_PROBING, 1) &&
+	    !mon_scrub_hand_ok(GPU_HAND_SCRUBBING, 0) &&
+	    mon_scrub_hand_ok(GPU_HAND_READY, 1) &&
+	    !mon_scrub_hand_ok(GPU_HAND_READY, 0) &&
+	    !mon_scrub_hand_ok(GPU_HAND_HELD, 1) &&
+	    !mon_scrub_hand_ok(GPU_HAND_HELD, 0),
+	    "a guest VM only on \"ready\", refused on \"to check\", "
+	    "\"probing\" and \"scrubbing\"; the take only to check or clean");
 	memset(&o, 0, sizeof(o));
-	o.scrub = GPU_SCRUB_RUNNING;
+	o.hand = GPU_HAND_SCRUBBING;
 	world();
 	job_set();
 	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
 	check(mon_scrub_start(&s, &job, &o, 0) == -1 && forks == 0,
 	    "a GPU scrubbing: no second hand-off");
-	o.scrub = GPU_SCRUB_NOT;
+	o.hand = GPU_HAND_CHECK;
 	s.phase = MON_SCRUB_RUN;
 	check(mon_scrub_start(&s, &job, &o, 0) == -1 && forks == 0,
 	    "one GPU at a time");
 	s.phase = MON_SCRUB_IDLE;
 	box_of(&box, fn, 1);
-	box.g[0].scrub = GPU_SCRUB_DIRTY;
+	box.g[0].hand = GPU_HAND_HELD;
+	box.g[0].hand_why = GPU_HELD_NOT_CLEAN;
 	check(mon_scrub_pick(&box) == -1, "not clean: held for the boot, "
 	    "never scrubbed again");
+	box.g[0].hand = GPU_HAND_CLEAN;
+	check(mon_scrub_pick(&box) == 0, "clean: taken again for its "
+	    "second probe");
+	box.g[0].boot_fails = 1U << GPU_GATE_HELD;
+	check(mon_scrub_pick(&box) == -1, "failed for the boot: never "
+	    "taken");
 	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 	root[0] = '\0';
 }
@@ -1423,6 +1916,7 @@ main(void)
 	test_verdict();
 	test_words();
 	test_routine();
+	test_probe();
 	test_pick();
 	test_f9();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

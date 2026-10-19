@@ -83,6 +83,18 @@ int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
  */
 int	monitor_keys_home_key(uint8_t *out, size_t outlen);
 
+struct gpu_rom_id;
+struct gpu_rom_rec;
+struct gpu_rom_note;
+/*
+ * A held GPU's record and note in dirfd, under the world's master
+ * (gpu_rom.h): gpu_rom_rec_read's 0, 1 (no file) or -1, and *has_note 1
+ * when its note opened; a note that does not open is -1, as a record
+ * that does not.  No master, no world: 1, no record.
+ */
+int	monitor_keys_gpu(int dirfd, const struct gpu_rom_id *id,
+	    struct gpu_rom_rec *rec, struct gpu_rom_note *note, int *has_note);
+
 /*
  * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held
  * master, in the image store open as storefd, into key (KEYS_SHARE_KEY_LEN

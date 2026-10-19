@@ -483,6 +483,7 @@ gpu_box_keep(const char *sysroot, struct gpu_box *box, size_t i)
 	g = &box->g[box->ng++];
 	g->fi = i;
 	g->first = GPU_GATE_NOT_RUN;
+	g->ready[0] = g->ready[1] = -1;
 	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
 	    box->fn[i].addr) < (int)sizeof(dir) &&
 	    sys_line(dir, "removable", v, sizeof(v)) == 0 &&
@@ -1587,6 +1588,59 @@ gpu_scrub_line(const struct helper_gpu *h, char *buf, size_t len)
 		    scrub_why_words(h->scrub_why, h->scrub_guest));
 	else
 		(void)strlcpy(buf, gpu_scrub_states[h->scrub], len);
+}
+
+/* The held reasons' words (GPU_HELD_*), a table as the checks' are. */
+static const char *const	gpu_held_words[] = {
+	[GPU_HELD_NONE] = "",
+	[GPU_HELD_NO_RECORD] = "no recorded ROM (Enter to approve)",
+	[GPU_HELD_ROM_CHANGED] = "ROM changed (Enter to approve)",
+	[GPU_HELD_ROM_CHANGED_VM] = "ROM changed after its last guest: "
+	    "power off, then approve",
+	[GPU_HELD_ROM_UNREAD] = "ROM unreadable",
+	[GPU_HELD_RECORD_BAD] = "record does not open, swmdata may be "
+	    "tampered (Enter to approve)",
+	[GPU_HELD_RESET] = "reset failed",
+	[GPU_HELD_SETUP] = "setup failed",
+	[GPU_HELD_WEDGED] = "hand-off wedged",
+	[GPU_HELD_TOPOLOGY] = "topology changed since boot",
+	[GPU_HELD_REFUSED] = "refused at attach",
+	[GPU_HELD_NOT_CLEAN] = "scrub not clean",
+	[GPU_HELD_LEFT] = "left on vfio-pci",
+	[GPU_HELD_HANDOFF] = "hand-off",
+	[GPU_HELD_GATE] = "the gate failed",
+};
+
+void
+gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
+{
+	switch (o->hand) {
+	case GPU_HAND_READY:
+		(void)strlcpy(buf, "ready", len);
+		return;
+	case GPU_HAND_SCRUBBING:
+		(void)strlcpy(buf, "scrubbing", len);
+		return;
+	case GPU_HAND_HELD:
+		break;
+	default:
+		(void)strlcpy(buf, "checking", len);
+		return;
+	}
+	if (o->hand_why > GPU_HELD_MAX)
+		(void)strlcpy(buf, "held: ?", len);
+	else if (o->hand_why == GPU_HELD_REFUSED ||
+	    o->hand_why == GPU_HELD_GATE)
+		(void)snprintf(buf, len, "held: %u: %s%s", o->hand_check,
+		    gpu_check_words(o->hand_check, o->why7),
+		    o->hand_why == GPU_HELD_REFUSED ? ", refused at attach" :
+		    "");
+	else if (o->hand_why == GPU_HELD_NOT_CLEAN)
+		(void)snprintf(buf, len, "held: scrub not clean (%s)",
+		    scrub_why_words(o->scrub_why, o->scrub_guest));
+	else
+		(void)snprintf(buf, len, "held: %s",
+		    gpu_held_words[o->hand_why]);
 }
 
 /*

@@ -195,7 +195,8 @@ static void
 take_child(const struct mon_scrub *s, int ch)
 {
 	struct hand_ans	 a;
-	char		 rel[PATH_MAX], dir[PATH_MAX], v[128], drv[NAME_MAX + 1];
+	char		 rel[PATH_MAX], dir[PATH_MAX], v[128];
+	char		 drv[NAME_MAX + 1];
 	char		*w, *sv;
 	const char	*word;
 	int		 fds[2] = { -1, -1 };
@@ -355,6 +356,21 @@ hold_child(const struct mon_scrub *s, int ch)
 	_exit(0);
 }
 
+/* The probe, on the take's container and group (mon_probe.c). */
+static void
+probe_child(const struct mon_scrub *s, int ch)
+{
+	struct mon_probe_ans	a;
+
+	mon_probe_run(s->sysroot, (const char (*)[MON_PROBE_ADDR])s->job.fn,
+	    s->job.nfn,
+	    s->job.group, s->job.flr, HAND_FD + 1, HAND_FD + 2, s->ops->vfio,
+	    &a);
+	while (send(ch, &a, sizeof(a), MSG_NOSIGNAL) == -1 && errno == EINTR)
+		continue;
+	_exit(0);
+}
+
 /* ------------------------------------------------------------------ */
 /* The monitor's side                                                 */
 /* ------------------------------------------------------------------ */
@@ -381,12 +397,14 @@ mon_scrub_init(struct mon_scrub *s, const struct mon_scrub_ops *ops,
 	s->phase = MON_SCRUB_IDLE;
 	s->child = s->vmm_pid = -1;
 	s->ch = s->bus = -1;
+	s->vfio[0] = s->vfio[1] = -1;
 }
 
 int
 mon_scrub_hand_ok(uint8_t state, int guest)
 {
-	return (guest ? state == GPU_SCRUB_CLEAN : state == GPU_SCRUB_NOT);
+	return (guest ? state == GPU_HAND_READY : state == GPU_HAND_CHECK ||
+	    state == GPU_HAND_CLEAN);
 }
 
 int
@@ -402,8 +420,9 @@ mon_scrub_pick(const struct gpu_box *box)
 		o = &box->g[g];
 		r = o->row[gpu_path_slot(GPU_VFIO)];
 		if ((int)o->fi != box->disp && box->fn[o->fi].held &&
-		    o->first == 0 && o->fails == 0 && r != NULL &&
-		    r->state == GPU_ALLOWED && o->scrub == GPU_SCRUB_NOT)
+		    o->first == 0 && o->fails == 0 && o->boot_fails == 0 &&
+		    r != NULL && r->state == GPU_ALLOWED &&
+		    mon_scrub_hand_ok(o->hand, 0))
 			return ((int)g);
 	}
 	return (-1);
@@ -430,6 +449,9 @@ mon_scrub_job_of(const struct gpu_box *box, size_t g, struct mon_scrub_job *job)
 		    MON_SCRUB_ADDR);
 	}
 	job->group = gf->group;
+	(void)strlcpy(job->id.addr, gf->addr, sizeof(job->id.addr));
+	job->id.vendor = gf->vendor;
+	job->id.device = gf->device;
 	/* Check 5 passed, not unproven: every function has FLR. */
 	job->flr = !(o->unproven & (1U << GPU_GATE_RESET));
 	if (gf->parent >= 0)
@@ -468,13 +490,15 @@ bar_len(const struct mon_scrub *s)
 }
 
 /*
- * A child forked for the hand-off, fn its work, its answer's end kept:
+ * A child forked for the hand-off, fn its work, its answer's end kept,
+ * and with vfio the take's container and group, at HAND_FD + 1 and + 2:
  * 0, or -1 (nothing forked).
  */
 static int
-hand_fork(struct mon_scrub *s, void (*fn)(const struct mon_scrub *, int))
+hand_fork(struct mon_scrub *s, void (*fn)(const struct mon_scrub *, int),
+    int vfio)
 {
-	int	sv[2], fd;
+	int	sv[2], fd, c, g;
 	pid_t	pid;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
@@ -493,9 +517,13 @@ hand_fork(struct mon_scrub *s, void (*fn)(const struct mon_scrub *, int))
 		 * monitor's descriptors (doc/design-dom0-priority.md, Rule 3).
 		 */
 		if ((fd = fcntl(sv[1], F_DUPFD_CLOEXEC, 10)) < 0 ||
-		    dup3(fd, HAND_FD, O_CLOEXEC) != HAND_FD)
+		    (vfio && ((c = fcntl(s->vfio[0], F_DUPFD_CLOEXEC,
+		    10)) < 0 || (g = fcntl(s->vfio[1], F_DUPFD_CLOEXEC,
+		    10)) < 0 || dup3(c, HAND_FD + 1, O_CLOEXEC) !=
+		    HAND_FD + 1 || dup3(g, HAND_FD + 2, O_CLOEXEC) !=
+		    HAND_FD + 2)) || dup3(fd, HAND_FD, O_CLOEXEC) != HAND_FD)
 			_exit(1);	/* no answer: the parent sees the end */
-		closefrom(HAND_FD + 1);
+		closefrom(vfio ? HAND_FD + 3 : HAND_FD + 1);
 		fn(s, HAND_FD);
 		_exit(1);
 	}
@@ -565,6 +593,7 @@ hand_recv(struct mon_scrub *s, struct hand_ans *a, int *fds, size_t n)
 }
 
 static void	hold_start(struct mon_scrub *);
+static void	reap_wait(struct mon_scrub *, int, uint64_t);
 
 /* The run's end: its state, its line, its alert once; idle. */
 static void
@@ -632,9 +661,84 @@ finish(struct mon_scrub *s, int why)
 		if (s->ops->alert != NULL)
 			s->ops->alert(ALERT_GPU_SCRUB(why), s->g);
 	}
+	/* The cycle: clean goes on to the second probe; else held. */
+	o->hand = why == SCRUB_W_CLEAN ? GPU_HAND_CLEAN : GPU_HAND_HELD;
+	o->hand_why = why == SCRUB_W_CLEAN ? GPU_HELD_NONE :
+	    why == SCRUB_W_LEFT ? GPU_HELD_LEFT : GPU_HELD_NOT_CLEAN;
 	explicit_bzero(s->seed, sizeof(s->seed));
 	explicit_bzero(&s->rx, sizeof(s->rx));
 	s->phase = MON_SCRUB_IDLE;
+}
+
+/* The take's descriptors closed: no copy of the group stays here. */
+static void
+vfio_close(struct mon_scrub *s)
+{
+	if (s->vfio[0] >= 0)
+		(void)close(s->vfio[0]);
+	if (s->vfio[1] >= 0)
+		(void)close(s->vfio[1]);
+	s->vfio[0] = s->vfio[1] = -1;
+}
+
+/* code raised for the GPU, once a boot a code of class 5 or its own. */
+static void
+hand_alert(struct mon_scrub *s, uint32_t code)
+{
+	uint16_t	bit;
+
+	if (code == 0)
+		return;
+	if (ALERT_CLASS(code) == ALERT_GPU_C_HAND) {
+		bit = (uint16_t)(1U << (code & 0xf));
+		if (s->o->hand_said & bit)
+			return;
+		s->o->hand_said |= bit;
+	}
+	if (s->ops->alert != NULL)
+		s->ops->alert(code, s->g);
+}
+
+/*
+ * The cycle's end with a reason the hand-off found (s->held), after the
+ * hold: held for the boot, its alert once; "left on vfio-pci" first.
+ */
+static void
+held_end(struct mon_scrub *s)
+{
+	struct gpu_one	*o = s->o;
+	char		 w[160];
+
+	o->hand = GPU_HAND_HELD;
+	/* No scrub ran: its state is not "scrubbing". */
+	if (o->scrub == GPU_SCRUB_RUNNING)
+		o->scrub = GPU_SCRUB_NOT;
+	if (s->left) {
+		o->hand_why = GPU_HELD_LEFT;
+		o->boot_fails |= 1U << GPU_GATE_HELD;
+		o->fails |= 1U << GPU_GATE_HELD;
+		if (o->first == 0 || o->first > GPU_GATE_HELD)
+			o->first = GPU_GATE_HELD;
+		hand_alert(s, ALERT_GPU_SCRUB(SCRUB_W_LEFT));
+	} else {
+		o->hand_why = (uint8_t)s->held;
+		o->hand_check = (uint8_t)s->held_check;
+		hand_alert(s, s->held_alert);
+	}
+	gpu_hand_line(o, w, sizeof(w));
+	say(s, "%s; the writes: %s", w, s->text[0] != '\0' ? s->text :
+	    "none");
+	s->phase = MON_SCRUB_IDLE;
+}
+
+/* Held for why (check: the check), its alert after the hold. */
+static void
+held_for(struct mon_scrub *s, int why, int check, uint32_t alert)
+{
+	s->held = why;
+	s->held_check = check;
+	s->held_alert = alert;
+	s->o->hand = GPU_HAND_HOLDING;
 }
 
 /* The bus closed: no more records read. */
@@ -732,7 +836,7 @@ records(struct mon_scrub *s, uint64_t now)
 				s->force = s->seen.report != SCRUB_W_CLEAN ?
 				    s->seen.report : SCRUB_W_CHALLENGE;
 				hand_kill(s, s->vmm_pid);
-				s->phase = MON_SCRUB_VMM_REAP;
+				reap_wait(s, MON_SCRUB_VMM_REAP, now);
 				say(s, "REPORT; no CHALLENGE could go out; the "
 				    "VMM killed");
 				return;
@@ -850,7 +954,7 @@ launch(struct mon_scrub *s, int *fds)
 static void
 hold_start(struct mon_scrub *s)
 {
-	if (hand_fork(s, hold_child) != 0) {
+	if (hand_fork(s, hold_child, 0) != 0) {
 		say(s, "no hold child: %s", strerror(errno));
 		s->reset_bad = 1;
 		s->seen.reset = 0;
@@ -858,6 +962,7 @@ hold_start(struct mon_scrub *s)
 		s->child = -1;
 		return;
 	}
+	s->by = now_ms(s) + HAND_HOLD_MS;
 	s->phase = MON_SCRUB_HOLD;
 }
 
@@ -874,6 +979,10 @@ hold_done(struct mon_scrub *s)
 			s->left = 1;
 		}
 	s->seen.reset = !s->reset_bad && !s->left;
+	if (s->held != GPU_HELD_NONE) {
+		held_end(s);
+		return;
+	}
 	finish(s, SCRUB_W_CLEAN);
 }
 
@@ -892,8 +1001,213 @@ run_reset(struct mon_scrub *s, const struct mon_scrub_job *job,
 	memset(&s->seen, 0, sizeof(s->seen));
 	memset(&s->rx, 0, sizeof(s->rx));
 	memset(s->seed, 0, sizeof(s->seed));
+	memset(&s->probe, 0, sizeof(s->probe));
 	s->seen.report = -1;
-	o->scrub = GPU_SCRUB_RUNNING;
+	s->held = GPU_HELD_NONE;
+	s->held_check = 0;
+	s->held_alert = 0;
+	s->vfio[0] = s->vfio[1] = -1;
+	s->second = o->hand == GPU_HAND_CLEAN;
+	if (!s->second)
+		o->scrub = GPU_SCRUB_RUNNING;
+	o->hand = GPU_HAND_TAKING;
+}
+
+/* The proofs a probe must make before the ROM counts: checks 3 and 5. */
+#define PROBE_PROOFS	((uint16_t)(1U << GPU_GATE_IRQ | 1U << GPU_GATE_RESET))
+
+/* The probe child forked on the take's descriptors. */
+static void
+probe_start(struct mon_scrub *s)
+{
+	s->o->hand = GPU_HAND_PROBING;
+	if (hand_fork(s, probe_child, 1) != 0) {
+		say(s, "no probe child: %s", strerror(errno));
+		vfio_close(s);
+		s->ops->files_close(&s->cfg);
+		held_for(s, GPU_HELD_HANDOFF, 0,
+		    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
+		if (s->child == -1)
+			hold_start(s);
+		else
+			reap_wait(s, MON_SCRUB_TAKE_REAP, now_ms(s));
+		return;
+	}
+	s->phase = MON_SCRUB_PROBE;
+}
+
+/* The probe's answer, a fixed record; none read is a failed probe. */
+static void
+probe_recv(struct mon_scrub *s)
+{
+	ssize_t	n;
+
+	memset(&s->probe, 0, sizeof(s->probe));
+	while ((n = recv(s->ch, &s->probe, sizeof(s->probe),
+	    MSG_DONTWAIT)) == -1 && errno == EINTR)
+		continue;
+	(void)close(s->ch);
+	s->ch = -1;
+	if (n != (ssize_t)sizeof(s->probe)) {
+		memset(&s->probe, 0, sizeof(s->probe));
+		s->probe.code = MON_PROBE_FAIL;
+		(void)strlcpy(s->probe.text, "no answer",
+		    sizeof(s->probe.text));
+	}
+	s->probe.text[sizeof(s->probe.text) - 1] = '\0';
+}
+
+/* A reap awaited in phase, at most HAND_REAP_MS from now. */
+static void
+reap_wait(struct mon_scrub *s, int phase, uint64_t now)
+{
+	s->reap_by = now + HAND_REAP_MS;
+	s->phase = phase;
+}
+
+/*
+ * A child or the VMM not reaped by HAND_REAP_MS after its SIGKILL: stuck
+ * in the kernel.  The GPU held for the boot, "hand-off wedged", no
+ * further child for it; the cycle goes on with the next GPU.  Its pid
+ * forgotten: the loop's reap collects it if it ever ends.
+ */
+static void
+wedged(struct mon_scrub *s)
+{
+	struct gpu_one	*o = s->o;
+
+	say(s, "%s %d not reaped in %d ms after its kill: wedged",
+	    s->phase == MON_SCRUB_VMM_REAP ? "the VMM" : "the child",
+	    (int)(s->phase == MON_SCRUB_VMM_REAP ? s->vmm_pid : s->child),
+	    HAND_REAP_MS);
+	s->child = s->vmm_pid = -1;
+	if (s->ch >= 0)
+		(void)close(s->ch);
+	s->ch = -1;
+	bus_close(s);
+	vfio_close(s);
+	s->ops->files_close(&s->cfg);
+	o->hand = GPU_HAND_HELD;
+	o->hand_why = GPU_HELD_WEDGED;
+	if (o->scrub == GPU_SCRUB_RUNNING)
+		o->scrub = GPU_SCRUB_NOT;
+	o->boot_fails |= 1U << GPU_GATE_HELD;
+	o->fails |= 1U << GPU_GATE_HELD;
+	if (o->first == 0 || o->first > GPU_GATE_HELD)
+		o->first = GPU_GATE_HELD;
+	hand_alert(s, ALERT_GPU_WEDGED);
+	s->phase = MON_SCRUB_IDLE;
+}
+
+/* The GPU's subsystem ids, for its record's identity. */
+static void
+ids_read(struct mon_scrub *s)
+{
+	char	dir[PATH_MAX], v[32];
+
+	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", s->sysroot,
+	    s->job.fn[0]) >= (int)sizeof(dir))
+		return;
+	if (sys_line(dir, "subsystem_vendor", v, sizeof(v)) == 0)
+		s->job.id.subvendor = (uint32_t)strtoul(v, NULL, 16);
+	if (sys_line(dir, "subsystem_device", v, sizeof(v)) == 0)
+		s->job.id.subdevice = (uint32_t)strtoul(v, NULL, 16);
+}
+
+/* Whether two readings of the ROM are the same: source, lengths, digest. */
+static int
+rom_same(const struct gpu_rom_rec *a, const struct gpu_rom_rec *b)
+{
+	return (a->src == b->src && a->len == b->len &&
+	    a->watched == b->watched && memcmp(a->sha, b->sha,
+	    GPU_ROM_SHA) == 0);
+}
+
+/*
+ * The probe's answer, its child reaped: the attach's proofs into the
+ * GPU's gpu_attach; a refused check, a setup failure or a ROM that did
+ * not read held; else the ROM against the record (and, at the second
+ * probe, the first's reading): the scrub on the same descriptors, or
+ * "ready" with them; or held with the ROM's reason.
+ */
+static void
+decide(struct mon_scrub *s)
+{
+	static const int	 held[] = {
+		[GPU_ROM_UNJUDGED] = GPU_HELD_RECORD_BAD,
+		[GPU_ROM_NO_RECORD] = GPU_HELD_NO_RECORD,
+		[GPU_ROM_RECORD_BAD] = GPU_HELD_RECORD_BAD,
+		[GPU_ROM_CHANGED] = GPU_HELD_ROM_CHANGED,
+		[GPU_ROM_CHANGED_VM] = GPU_HELD_ROM_CHANGED_VM,
+	};
+	static const uint32_t	 alert[] = {
+		[GPU_ROM_UNJUDGED] = ALERT_GPU_RECORD_BAD,
+		[GPU_ROM_NO_RECORD] = ALERT_GPU_ROM_NEW,
+		[GPU_ROM_RECORD_BAD] = ALERT_GPU_RECORD_BAD,
+		[GPU_ROM_CHANGED] = ALERT_GPU_ROM_CHANGED,
+		[GPU_ROM_CHANGED_VM] = ALERT_GPU_ROM_CHANGED_VM,
+	};
+	struct mon_probe_ans	*a = &s->probe;
+	struct gpu_one		*o = s->o;
+	struct gpu_rom_rec	 rec, seen;
+	struct gpu_rom_note	 note;
+	int			 rc, has = 0, ans, n;
+
+	/* This probe's proofs: they hold until the next probe. */
+	o->hand_at.refused = a->refused;
+	o->hand_at.proven = a->proven & ~a->refused;
+	say(s, "probed%s: %s; ATS on %#x", s->second ? " again" : "",
+	    a->text[0] != '\0' ? a->text : "no answer", a->ats);
+	if (a->refused != 0) {
+		for (n = 1; n < 16 && !(a->refused & (1U << n)); n++)
+			;
+		held_for(s, GPU_HELD_REFUSED, n, ALERT_GPU_CHECK(n));
+		goto hold;
+	}
+	/* Checks 3 and 5 proved in this boot, or nothing goes on. */
+	if (a->code != MON_PROBE_DONE || (a->proven & PROBE_PROOFS) !=
+	    PROBE_PROOFS) {
+		held_for(s, GPU_HELD_SETUP, 0, ALERT_GPU_SETUP_FAILED);
+		goto hold;
+	}
+	if (a->rom == MON_ROM_UNREAD) {
+		held_for(s, GPU_HELD_ROM_UNREAD, 0, ALERT_GPU_ROM_UNREAD);
+		goto hold;
+	}
+	seen = a->read;
+	seen.id = s->job.id;
+	memset(&rec, 0, sizeof(rec));
+	rc = s->ops->rom_read != NULL ? s->ops->rom_read(&s->job.id, &rec,
+	    &note, &has) : 1;
+	ans = gpu_rom_judge(rc, &rec, &seen, has ? &note : NULL);
+	/* The second: the scrub and two resets left the ROM as it was. */
+	if (ans == GPU_ROM_APPROVED && s->second && !rom_same(&seen, &o->rom))
+		ans = has ? GPU_ROM_CHANGED_VM : GPU_ROM_CHANGED;
+	say(s, "the ROM: %s", gpu_rom_words(ans));
+	if (ans == GPU_ROM_APPROVED && !s->second) {
+		o->rom = seen;
+		o->hand = GPU_HAND_SCRUBBING;
+		launch(s, s->vfio);
+		s->vfio[0] = s->vfio[1] = -1;	/* the launch's now */
+		return;
+	}
+	if (ans == GPU_ROM_APPROVED) {
+		o->ready[0] = s->vfio[0];
+		o->ready[1] = s->vfio[1];
+		s->vfio[0] = s->vfio[1] = -1;
+		o->hand = GPU_HAND_READY;
+		o->hand_why = GPU_HELD_NONE;
+		say(s, "ready: the monitor holds its container and group");
+		s->phase = MON_SCRUB_IDLE;
+		return;
+	}
+	if (ans < 0 || (size_t)ans >= sizeof(held) / sizeof(held[0]))
+		ans = GPU_ROM_UNJUDGED;
+	held_for(s, held[ans], 0, alert[ans]);
+hold:
+	vfio_close(s);
+	s->ops->files_close(&s->cfg);
+	hold_start(s);
 }
 
 int
@@ -903,17 +1217,22 @@ mon_scrub_start(struct mon_scrub *s, const struct mon_scrub_job *job,
 	char	errbuf[256];
 	size_t	i, n = 0;
 
-	if (s->phase != MON_SCRUB_IDLE || !mon_scrub_hand_ok(o->scrub, 0) ||
+	if (s->phase != MON_SCRUB_IDLE || !mon_scrub_hand_ok(o->hand, 0) ||
 	    job->nfn == 0 || job->nfn > MON_SCRUB_FNS)
 		return (-1);
 	run_reset(s, job, o, g);
+	ids_read(s);
 	for (i = 0; i < s->job.nfn; i++)
 		n += (size_t)snprintf(s->fns + n, sizeof(s->fns) - n, "%s%s",
 		    i != 0 ? "," : "", s->job.fn[i]);
 	s->bar1 = bar_len(s);
-	say(s, "starts: %zu functions (%s), group %d, %s, BAR%d %llu bytes",
-	    s->job.nfn, s->fns, s->job.group, s->job.flr ? "FLR" :
-	    "the bridge's reset", s->job.win, (unsigned long long)s->bar1);
+	say(s, "starts%s: %zu functions (%s), group %d, %s, BAR%d %llu bytes",
+	    s->second ? " the second probe" : "", s->job.nfn, s->fns,
+	    s->job.group, s->job.flr ? "FLR" : "the bridge's reset",
+	    s->job.win, (unsigned long long)s->bar1);
+	/* The second probe launches nothing: no image, no VMM. */
+	if (s->second)
+		goto take;
 	/* The image first: nothing is written before it holds. */
 	if (session_scrub_config(&s->cfg, s->vmm, 0, 0, s->fns, errbuf,
 	    sizeof(errbuf)) != 0) {
@@ -937,10 +1256,16 @@ mon_scrub_start(struct mon_scrub *s, const struct mon_scrub_job *job,
 		finish(s, SCRUB_W_SETUP);
 		return (0);
 	}
-	if (hand_fork(s, take_child) != 0) {
+take:
+	if (hand_fork(s, take_child, 0) != 0) {
 		say(s, "no take child: %s", strerror(errno));
 		s->ops->files_close(&s->cfg);
-		finish(s, SCRUB_W_HANDOFF);
+		if (s->second) {
+			held_for(s, GPU_HELD_HANDOFF, 0,
+			    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
+			held_end(s);
+		} else
+			finish(s, SCRUB_W_HANDOFF);
 		return (0);
 	}
 	s->phase = MON_SCRUB_TAKE;
@@ -953,7 +1278,7 @@ wait_ms(const struct mon_scrub *s, uint64_t now)
 {
 	/* Idle, or a reap awaited: SIGCHLD wakes the poll, no deadline. */
 	if (s->phase != MON_SCRUB_TAKE && s->phase != MON_SCRUB_RUN &&
-	    s->phase != MON_SCRUB_HOLD)
+	    s->phase != MON_SCRUB_HOLD && s->phase != MON_SCRUB_PROBE)
 		return (1000);
 	if (s->by <= now)
 		return (0);
@@ -975,17 +1300,29 @@ mon_scrub_step(struct mon_scrub *s, int ch, int bus)
 				    a.text);
 				s->seen.handoff = 1;
 				say(s, "taken: %s", a.text);
-				launch(s, fds);
+				s->vfio[0] = fds[0];
+				s->vfio[1] = fds[1];
+				/* No new child before the last one's reap. */
+				if (s->child == -1)
+					probe_start(s);
+				else
+					reap_wait(s, MON_SCRUB_TAKEN_REAP, now);
 				break;
 			}
 			text_add(s->text, sizeof(s->text), "take: %s", a.text);
 			say(s, "not taken: %s", a.text);
 			s->ops->files_close(&s->cfg);
+			if (s->second)
+				held_for(s, GPU_HELD_HANDOFF, 0,
+				    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
 		} else if (now >= s->by) {
 			hand_kill(s, s->child);
 			(void)close(s->ch);
 			s->ch = -1;
 			s->ops->files_close(&s->cfg);
+			if (s->second)
+				held_for(s, GPU_HELD_HANDOFF, 0,
+				    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
 			text_add(s->text, sizeof(s->text), "take: no answer");
 			say(s, "the take child gave no answer in %d ms; killed",
 			    SCRUB_HAND_MS);
@@ -995,7 +1332,38 @@ mon_scrub_step(struct mon_scrub *s, int ch, int bus)
 		if (s->child == -1)
 			hold_start(s);
 		else
-			s->phase = MON_SCRUB_TAKE_REAP;
+			reap_wait(s, MON_SCRUB_TAKE_REAP, now);
+		break;
+	case MON_SCRUB_PROBE:
+		if (ch && s->ch >= 0) {
+			probe_recv(s);
+			if (s->child == -1)
+				decide(s);
+			else
+				reap_wait(s, MON_SCRUB_PROBE_REAP, now);
+		} else if (now >= s->by) {
+			/* Its descriptors closed, then its reap, the hold. */
+			hand_kill(s, s->child);
+			(void)close(s->ch);
+			s->ch = -1;
+			vfio_close(s);
+			s->ops->files_close(&s->cfg);
+			held_for(s, GPU_HELD_HANDOFF, 0,
+			    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
+			say(s, "the probe child gave no answer in %d ms; "
+			    "killed", SCRUB_HAND_MS);
+			if (s->child == -1)
+				hold_start(s);
+			else
+				reap_wait(s, MON_SCRUB_TAKE_REAP, now);
+		}
+		break;
+	case MON_SCRUB_TAKE_REAP:
+	case MON_SCRUB_TAKEN_REAP:
+	case MON_SCRUB_PROBE_REAP:
+	case MON_SCRUB_VMM_REAP:
+		if (now >= s->reap_by)
+			wedged(s);
 		break;
 	case MON_SCRUB_RUN:
 		if (bus && s->bus >= 0)
@@ -1006,7 +1374,7 @@ mon_scrub_step(struct mon_scrub *s, int ch, int bus)
 			say(s, "a deadline passed at %llu ms after the launch; "
 			    "the VMM killed",
 			    (unsigned long long)(now - s->t_launch));
-			s->phase = MON_SCRUB_VMM_REAP;
+			reap_wait(s, MON_SCRUB_VMM_REAP, now);
 		}
 		break;
 	case MON_SCRUB_HOLD:
@@ -1026,17 +1394,19 @@ mon_scrub_step(struct mon_scrub *s, int ch, int bus)
 			s->reset_bad = 1;
 			text_add(s->text, sizeof(s->text), "hold: no answer");
 			say(s, "the hold child gave no answer in %d ms; killed",
-			    SCRUB_HAND_MS);
+			    HAND_HOLD_MS);
 		} else
 			break;
 		if (s->child == -1)
 			hold_done(s);
 		else
-			s->phase = MON_SCRUB_HOLD_REAP;
+			reap_wait(s, MON_SCRUB_HOLD_REAP, now);
 		break;
 	case MON_SCRUB_HOLD_REAP:
 		if (s->child == -1)
 			hold_done(s);
+		else if (now >= s->reap_by)
+			wedged(s);
 		break;
 	default:
 		break;
@@ -1053,6 +1423,27 @@ mon_scrub_tick(struct mon_scrub *s, struct gpu_box *box, int ch, int bus)
 
 	if (s->phase == MON_SCRUB_IDLE && (g = mon_scrub_pick(box)) >= 0) {
 		o = &box->g[g];
+		/* The gate and the topology again, before every take. */
+		gpu_gate(s->sysroot, box, (size_t)g, GPU_EXPECT_STUB);
+		if (o->fails != 0) {
+			memset(&job, 0, sizeof(job));
+			(void)strlcpy(job.fn[0], box->fn[o->fi].addr,
+			    sizeof(job.fn[0]));
+			s->job = job;
+			s->o = o;
+			s->g = (size_t)g;
+			o->hand = GPU_HAND_HELD;
+			o->hand_why = o->why7 == GPU_WHY7_TOPOLOGY ?
+			    GPU_HELD_TOPOLOGY : GPU_HELD_GATE;
+			o->hand_check = o->first;
+			say(s, "the gate before the take: %u: %s%s%s",
+			    o->first, gpu_check_words(o->first, o->why7),
+			    o->why7 == GPU_WHY7_TOPOLOGY ? ", " : "",
+			    o->why7 == GPU_WHY7_TOPOLOGY ? o->topo : "");
+			hand_alert(s, ALERT_GPU_CHECK(o->first));
+			s->phase = MON_SCRUB_IDLE;
+			return (mon_scrub_step(s, ch, bus));
+		}
 		if (mon_scrub_job_of(box, (size_t)g, &job) != 0) {
 			memset(&job, 0, sizeof(job));
 			(void)strlcpy(job.fn[0], box->fn[o->fi].addr,
@@ -1103,6 +1494,10 @@ mon_scrub_reaped(struct mon_scrub *s, pid_t pid, int status)
 		s->child = -1;
 		if (s->phase == MON_SCRUB_TAKE_REAP)
 			hold_start(s);
+		else if (s->phase == MON_SCRUB_TAKEN_REAP)
+			probe_start(s);
+		else if (s->phase == MON_SCRUB_PROBE_REAP)
+			decide(s);
 		else if (s->phase == MON_SCRUB_HOLD_REAP)
 			hold_done(s);
 		return (1);

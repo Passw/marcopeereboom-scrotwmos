@@ -27,6 +27,7 @@
 #include "lib/libsession/monitor_keys.h"
 
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_LABEL_MAX */
 
 _Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
@@ -272,6 +273,22 @@ monitor_keys_take_disk_key(uint8_t *out, size_t outlen)
 	explicit_bzero(ms->disk, sizeof(ms->disk));
 	ms->disk_present = 0;
 	return (0);
+}
+
+int
+monitor_keys_gpu(int dirfd, const struct gpu_rom_id *id,
+    struct gpu_rom_rec *rec, struct gpu_rom_note *note, int *has_note)
+{
+	int	rc;
+
+	*has_note = 0;
+	if (!monitor_keys_have() || dirfd < 0)
+		return (1);
+	/* A note that does not open would hide who last had the GPU. */
+	if ((rc = gpu_rom_note_read(dirfd, ms->master, id, note)) == -1)
+		return (-1);
+	*has_note = rc == 0;
+	return (gpu_rom_rec_read(dirfd, ms->master, id, rec));
 }
 
 int

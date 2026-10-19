@@ -37,6 +37,7 @@
 
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/gpu_scrub.h"
+#include "lib/libsession/mon_probe.h"
 #include "lib/libsession/session.h"
 
 /* A card's functions the hand-off moves, the GPU's first. */
@@ -44,6 +45,16 @@
 #define MON_SCRUB_ADDR		16	/* dddd:bb:dd.f */
 /* What a child says of its writes: each one and its time. */
 #define MON_SCRUB_TEXT		480
+/*
+ * The hold child's deadline: an FLR's and a bus reset's 60 s waits, and
+ * 5 s; a child's reap after SIGKILL: the kernel's 60 s wait, and 5 s,
+ * then "hand-off wedged" (doc/design-gpu-handoff.md, "Bounds").
+ */
+#define HAND_HOLD_MS		125000
+#define HAND_REAP_MS		65000
+
+_Static_assert(MON_SCRUB_FNS == MON_PROBE_FNS &&
+    MON_SCRUB_ADDR == MON_PROBE_ADDR, "the probe takes the job's functions");
 
 /* One hand-off: a GPU's card, from the box (mon_scrub_job_of). */
 struct mon_scrub_job {
@@ -54,6 +65,7 @@ struct mon_scrub_job {
 	char			bridge[MON_SCRUB_ADDR];	/* else its reset */
 	int			win;		/* the window BAR: 1, BAR1 */
 	struct scrub_row	row;
+	struct gpu_rom_id	id;		/* its record's; ids read */
 };
 
 /*
@@ -64,7 +76,9 @@ struct mon_scrub_job {
  * VMM may run (NULL: it may), files_close closes the
  * monitor's copies (session_vm_files_close), launch is monitor_launch,
  * cleanup ends the scrub's cgroup, alert raises a GPU's alert, say logs
- * a "gpu:" line.
+ * a "gpu:" line.  vfio is the probe child's VFIO (NULL: the kernel's);
+ * rom_read reads a GPU's record and note (gpu_rom_rec_read's 0, 1 or
+ * -1; *has_note 1 with a note), NULL as no world: no record.
  */
 struct mon_scrub_ops {
 	uint64_t	(*now)(void);
@@ -79,6 +93,10 @@ struct mon_scrub_ops {
 	void		(*cleanup)(void);
 	void		(*alert)(uint32_t, size_t);
 	void		(*say)(const char *);
+	const struct mon_vfio_ops *vfio;
+	int		(*rom_read)(const struct gpu_rom_id *,
+			    struct gpu_rom_rec *, struct gpu_rom_note *,
+			    int *has_note);
 };
 
 /* Where a hand-off is. */
@@ -89,6 +107,9 @@ struct mon_scrub_ops {
 #define MON_SCRUB_VMM_REAP	4	/* a killed VMM's reap */
 #define MON_SCRUB_HOLD		5	/* the hold child's answer */
 #define MON_SCRUB_HOLD_REAP	6	/* the hold child's reap */
+#define MON_SCRUB_PROBE		7	/* the probe child's answer */
+#define MON_SCRUB_PROBE_REAP	8	/* the probe child's reap */
+#define MON_SCRUB_TAKEN_REAP	9	/* the take's reap, then the probe */
 
 struct mon_scrub {
 	const struct mon_scrub_ops	*ops;
@@ -116,6 +137,13 @@ struct mon_scrub {
 	int			 left;		/* not held after the hold */
 	int			 reset_bad;
 	int			 force;		/* a reason found first */
+	int			 second;	/* the second probe's cycle */
+	int			 vfio[2];	/* the take's container, group */
+	struct mon_probe_ans	 probe;
+	int			 held;		/* GPU_HELD_*, for the hold */
+	int			 held_check;
+	uint32_t		 held_alert;
+	uint64_t		 reap_by;	/* a killed child's reap, ms */
 	char			 text[2 * MON_SCRUB_TEXT];	/* the writes */
 };
 
@@ -123,15 +151,16 @@ void	mon_scrub_init(struct mon_scrub *, const struct mon_scrub_ops *,
 	    const char *sysroot, const char *dev, const char *vmm);
 
 /*
- * Whether a hand-off may take a GPU in state: the scrub only one not
- * scrubbed, a guest VM (guest 1) only a clean one.  1 or 0.
+ * Whether a hand-off may take a GPU in hand-off state (GPU_HAND_*): the
+ * monitor's take only one to check (the first probe) or clean (the
+ * second); a guest VM (guest 1) only a ready one.  1 or 0.
  */
 int	mon_scrub_hand_ok(uint8_t state, int guest);
 
 /*
- * The GPU the scrub takes next: held, its gate run with no check failed,
- * its VFIO row allowed, not scrubbed; the first, or -1.  None while one
- * runs, nor on a box not read.
+ * The GPU the cycle takes next: held, its gate run at boot with no check
+ * failed, its VFIO row allowed, to check or clean; the first, or -1.
+ * None on a box not read.
  */
 int	mon_scrub_pick(const struct gpu_box *);
 
