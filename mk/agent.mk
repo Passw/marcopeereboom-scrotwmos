@@ -181,6 +181,12 @@ $(foreach n,$(NAMES),$(if $(PATCH_$(n)),$(eval PSUM_$(n) := patch \
 # patch made again for a new Mesa that drops it fails here, not on glass.
 IRIS_SUBMIT = src/gallium/drivers/iris/i915/iris_kmd_backend.c
 
+# And for dom0's priority line:
+# each of iris's kernel backends tells swm_iris_priority what its context
+# got, i915's read back, xe's from the create that succeeded.
+IRIS_PRIO = src/gallium/drivers/iris/i915/iris_batch.c \
+	src/gallium/drivers/iris/xe/iris_batch.c
+
 # The same for anv's contexts, made non-persistent (mesa.patch): the work
 # of a killed vmm-gfx goes with it.
 ANV_PERSIST = src/intel/vulkan/i915/anv_device.c \
@@ -618,6 +624,12 @@ define LIB_SRC
 		    $(SRC)/$(NAME)-$(VER)/$(IRIS_SUBMIT) || \
 		    { echo "agent: mesa: $(IRIS_SUBMIT) lacks the read-async" \
 		    "line (bin/swm-wl/mesa.patch lost it?)" >&2; exit 1; }; \
+		for f in $(IRIS_PRIO); do \
+			grep -q 'swm_iris_priority(priority,' \
+			    $(SRC)/$(NAME)-$(VER)/$$f || \
+			    { echo "agent: mesa: $$f lacks the priority" \
+			    "report (mesa.patch lost it?)" >&2; exit 1; }; \
+		done; \
 		for f in $(ANV_PERSIST); do \
 			grep -q 'I915_CONTEXT_PARAM_PERSISTENCE' \
 			    $(SRC)/$(NAME)-$(VER)/$$f || \

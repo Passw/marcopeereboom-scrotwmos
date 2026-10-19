@@ -25,6 +25,7 @@
 #include "wl.h"
 #include "wl_clip.h"
 #include "wl_log.h"
+#include "dom0_prio.h"
 #include "lib/libbus/bus_msg.h"
 
 #include <wlr/backend/libinput.h>
@@ -9700,7 +9701,13 @@ dom0_renderer_pair(const char *force)
 {
 	drmVersionPtr	 v;
 	const char	*why;
+	char		 prio[96];
 
+	/*
+	 * iris makes its kernel contexts inside the build, and tells each
+	 * one's priority (dom0_prio.c), so the counts are whole after it.
+	 */
+	dom0_prio_clear();
 	why = force != NULL ? force : dom0_renderer_gles2();
 	if (why == NULL) {
 		/* No GL context is current here: ask the kernel, not GL. */
@@ -9709,6 +9716,8 @@ dom0_renderer_pair(const char *force)
 		    v != NULL && v->name != NULL ? v->name : "unknown driver");
 		if (v != NULL)
 			drmFreeVersion(v);
+		if (dom0_prio_line(prio, sizeof(prio)) != NULL)
+			warnx("%s", prio);
 		renderer_is_gles2 = 1;
 		renderer_lost.notify = dom0_renderer_lost;
 		wl_signal_add(&renderer->events.lost, &renderer_lost);

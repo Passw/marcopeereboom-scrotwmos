@@ -207,6 +207,52 @@ diff -ru a/mesa-26.2.3/src/gallium/auxiliary/target-helpers/sw_helper.h b/mesa-2
  }
  
  struct pipe_screen *
+diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_batch.c b/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_batch.c
+--- a/src/gallium/drivers/iris/i915/iris_batch.c
++++ b/src/gallium/drivers/iris/i915/iris_batch.c
+@@ -46,6 +46,15 @@
+    }
+ }
+ 
++/*
++ * swm: what each kernel context got, told to the one binary that defines
++ * this (swm-wl, dom0's "GPU priority" line): asked and got are iris's
++ * levels, err the errno of a refused set.  Weak: the agent and vmm-gfx
++ * leave it undefined, and it is tested for null before each call.
++ */
++extern void swm_iris_priority(int asked, int got, int err)
++   __attribute__((weak));
++
+ static int
+ context_set_priority(struct iris_bufmgr *bufmgr, uint32_t ctx_id,
+                      enum iris_context_priority priority)
+@@ -56,6 +65,26 @@
+                                     I915_CONTEXT_PARAM_PRIORITY, i915_priority))
+       err = -errno;
+ 
++   /*
++    * swm: the priority read back, not the one asked: a refused raise
++    * leaves the context at normal.  The last call on a new context in
++    * each caller, so the read, which makes a draft context whole, comes
++    * after every setparam.
++    */
++   if (swm_iris_priority != NULL) {
++      uint64_t got = 0;
++      int level = IRIS_CONTEXT_MEDIUM_PRIORITY, gerr = -err;
++
++      if (intel_gem_get_context_param(iris_bufmgr_get_fd(bufmgr), ctx_id,
++                                      I915_CONTEXT_PARAM_PRIORITY, &got))
++         level = (int64_t)got > 0 ? IRIS_CONTEXT_HIGH_PRIORITY :
++                 (int64_t)got < 0 ? IRIS_CONTEXT_LOW_PRIORITY :
++                 IRIS_CONTEXT_MEDIUM_PRIORITY;
++      else if (gerr == 0)
++         gerr = errno;
++      swm_iris_priority(priority, level, gerr);
++   }
++
+    return err;
+ }
+ 
 diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_kmd_backend.c b/mesa-26.2.3/src/gallium/drivers/iris/i915/iris_kmd_backend.c
 --- a/src/gallium/drivers/iris/i915/iris_kmd_backend.c
 +++ b/src/gallium/drivers/iris/i915/iris_kmd_backend.c
@@ -290,6 +336,66 @@ diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/meson.build b/mesa-26.2.3/src/ga
    cpp_args : [intel_common_args, sse2_args],
    gnu_symbol_visibility : 'hidden',
    dependencies : [dep_libdrm, dep_valgrind, idep_genxml, idep_nir_headers,
+diff -ru a/mesa-26.2.3/src/gallium/drivers/iris/xe/iris_batch.c b/mesa-26.2.3/src/gallium/drivers/iris/xe/iris_batch.c
+--- a/src/gallium/drivers/iris/xe/iris_batch.c
++++ b/src/gallium/drivers/iris/xe/iris_batch.c
+@@ -51,6 +51,10 @@
+    }
+ }
+ 
++/* swm: dom0's report, as i915/iris_batch.c's (weak, tested for null). */
++extern void swm_iris_priority(int asked, int got, int err)
++   __attribute__((weak));
++
+ static bool
+ iris_xe_init_batch(struct iris_bufmgr *bufmgr,
+                    struct intel_query_engine_info *engines_info,
+@@ -111,7 +115,7 @@
+       intel_xe_gem_add_ext((uint64_t *)&create.extensions,
+                            DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY,
+                            &pxp_ext.base);
+-   int ret;
++   int ret, err = 0;
+    bool retry;
+    do {
+       ret = intel_ioctl(iris_bufmgr_get_fd(bufmgr),
+@@ -121,10 +125,36 @@
+          usleep(1000);
+    } while (retry);
+ 
++   /*
++    * swm: a raise the kernel refused at the create (a master dropped
++    * between the query and the create): made again at normal, so the
++    * batch has a queue, and the refusal told.
++    */
++   if (ret == -1 && errno == EPERM &&
++       allowed_priority > DRM_SCHED_PRIORITY_NORMAL) {
++      err = EPERM;
++      allowed_priority = DRM_SCHED_PRIORITY_NORMAL;
++      priority_ext.value = allowed_priority;
++      ret = intel_ioctl(iris_bufmgr_get_fd(bufmgr),
++                        DRM_IOCTL_XE_EXEC_QUEUE_CREATE, &create);
++   }
++
+    free(instances);
+    if (ret)
+       goto error_create_exec_queue;
+ 
++   /*
++    * swm: the priority of the create that succeeded, never the query's
++    * answer, which is not a read back.
++    */
++   if (swm_iris_priority != NULL)
++      swm_iris_priority(priority,
++                        allowed_priority >= DRM_SCHED_PRIORITY_HIGH ?
++                        IRIS_CONTEXT_HIGH_PRIORITY :
++                        allowed_priority == DRM_SCHED_PRIORITY_NORMAL ?
++                        IRIS_CONTEXT_MEDIUM_PRIORITY :
++                        IRIS_CONTEXT_LOW_PRIORITY, err);
++
+    /* TODO: handle "protected" context/exec_queue */
+    *exec_queue_id = create.exec_queue_id;
+ error_create_exec_queue:
 diff -ru a/mesa-26.2.3/src/gallium/drivers/zink/meson.build b/mesa-26.2.3/src/gallium/drivers/zink/meson.build
 --- a/src/gallium/drivers/zink/meson.build
 +++ b/src/gallium/drivers/zink/meson.build

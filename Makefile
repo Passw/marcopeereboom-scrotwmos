@@ -1225,6 +1225,9 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' swm_iris_read_async$$' || \
 	    { echo "scrotwmd defines swm_iris_read_async: dom0's alone" >&2; \
 	    exit 1; }; } && \
+	{ ! nm $(MUSL_AGENT_FULL) | grep -qE ' [Tt] swm_iris_priority$$' || \
+	    { echo "scrotwmd defines swm_iris_priority: dom0's alone" >&2; \
+	    exit 1; }; } && \
 	{ readelf -h $(MUSL_AGENT_FULL) | grep -q 'Type: *DYN' || \
 	    { echo "scrotwmd is not position independent" >&2; exit 1; }; } && \
 	n=$$(readelf -SW $(MUSL_AGENT_FULL) | awk '$$2 == ".init_array" \
@@ -1351,6 +1354,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	{ nm $(MUSL_WL) | grep -qE ' [RrDd] swm_iris_read_async$$' || \
 	    { echo "swm-wl does not define swm_iris_read_async: dom0 would" \
 	    "wait on a session's GPU work" >&2; exit 1; }; } && \
+	{ nm $(MUSL_WL) | grep -qE ' [Tt] swm_iris_priority$$' || \
+	    { echo "swm-wl does not define swm_iris_priority: dom0's" \
+	    "priority line would be gone" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qE ' [Tt] vk_icdGetInstanceProcAddr$$' || \
 	    { echo "swm-wl has anv in it: vmm-gfx's alone" >&2; \
 	    exit 1; }; } && \
@@ -1438,6 +1444,9 @@ GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
 	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_GFX) | grep -qE ' [Tt] iris_screen_create$$' || \
 	    { echo "vmm-gfx has iris in it" >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_GFX) | grep -qE ' [Tt] swm_iris_priority$$' || \
+	    { echo "vmm-gfx defines swm_iris_priority: dom0's alone" >&2; \
+	    exit 1; }; } && \
 	for f in init settype destroy; do nm $(MUSL_GFX) | \
 	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
 	    { echo "vmm-gfx: Mesa's weak pthread_mutexattr_$$f is null" >&2; \
