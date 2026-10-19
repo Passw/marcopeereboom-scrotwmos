@@ -24,11 +24,16 @@
  * display GPU's address and i915; every other facility, dictionary,
  * driver, address and text is refused; a comm cannot steer the pid; a
  * bad pid in a record that starts "GPU HANG:" or ends in the notice's
- * words is a hang of no one; the join counts each hang once.  The bench
- * prints mon_hang_parse's ns a record.
+ * words is a hang of no one; the join counts each hang once.  The owner
+ * map on a fake proc tree: a held vmm-gfx pid, the cgroup and
+ * its Tgid: check, containers, dom0, every malformed or missing file no
+ * one, and the grace table's 10 s and 64 entries.  The bench prints
+ * mon_hang_parse's ns a record.
  */
 
 #include "lib/libsession/mon_hang.h"
+
+#include <sys/stat.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -499,6 +504,154 @@ test_join(void)
 	}
 }
 
+static char	proc_root[] = "/tmp/test-mon-hang.XXXXXX";
+
+/*
+ * A task under the fake proc root: <pid>/, its cgroup's bytes (NULL: no
+ * file) and its status's Tgid: (0: no file).
+ */
+static void
+mkproc(uint32_t pid, const char *cgroup, uint32_t tgid)
+{
+	char	 path[512];
+	FILE	*f;
+
+	(void)snprintf(path, sizeof(path), "%s/%u", proc_root, pid);
+	if (mkdir(path, 0755) != 0) {
+		perror(path);
+		exit(1);
+	}
+	if (cgroup != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%u/cgroup", proc_root,
+		    pid);
+		if ((f = fopen(path, "w")) == NULL ||
+		    fputs(cgroup, f) == EOF || fclose(f) != 0) {
+			perror(path);
+			exit(1);
+		}
+	}
+	if (tgid != 0) {
+		(void)snprintf(path, sizeof(path), "%s/%u/status", proc_root,
+		    pid);
+		if ((f = fopen(path, "w")) == NULL || fprintf(f, "Name:\t"
+		    "vmm-gfx\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t%u\n"
+		    "Ngid:\t0\nPid:\t%u\nPPid:\t1\n", tgid, pid) < 0 ||
+		    fclose(f) != 0) {
+			perror(path);
+			exit(1);
+		}
+	}
+}
+
+/* The owner of pid at now_ms. */
+static enum mon_hang_who
+who(uint32_t pid, const struct mon_hang_sess *s, size_t ns,
+    const struct mon_hang_grace *g, uint64_t now, struct mon_hang_owner *o)
+{
+	mon_hang_owner(proc_root, pid, s, ns, g, now, o);
+	return (o->who);
+}
+
+static void
+test_owner(void)
+{
+	static const struct mon_hang_sess	s[] = {
+		{ "vm1", 1, 1, 1000 },		/* its vmm-gfx held */
+		{ "c1", 0, 1, 0 },		/* a live container */
+		{ "vm2", 1, 1, 0 },		/* its vmm-gfx not live */
+		{ NULL, 0, 0, 0 },		/* an empty slot */
+		{ "c2", 0, 0, 0 }		/* a container that ended */
+	};
+	const size_t				ns = NL(s);
+	struct mon_hang_grace			g;
+	struct mon_hang_owner			o;
+	char					big[4200];
+	uint64_t				t = 50000;
+	uint32_t				p;
+	char					cmd[128];
+
+	if (mkdtemp(proc_root) == NULL) {
+		perror("mkdtemp");
+		exit(1);
+	}
+	memset(&g, 0, sizeof(g));
+	CHECK(who(1000, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 0 &&
+	    strcmp(o.name, "vm1") == 0 && !o.grace,
+	    "owner: a held vmm-gfx pid, no proc entry (a zombie): that VM");
+	mkproc(1001, "0::/scrotwm-gfx/vm1\n", 1000);
+	CHECK(who(1001, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 0,
+	    "owner: scrotwm-gfx/vm1, Tgid: vm1's vmm-gfx pid: vm1");
+	mkproc(1002, "0::/scrotwm-gfx/vm1\n", 1500);
+	CHECK(who(1002, s, ns, &g, t, &o) == MON_HANG_NOONE && o.slot == -1,
+	    "owner: scrotwm-gfx/vm1 with another Tgid: no one");
+	mkproc(1003, "0::/scrotwm-gfx/vm2\n", 1003);
+	CHECK(who(1003, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: scrotwm-gfx/vm2, its vmm-gfx not live: no one");
+	mkproc(1013, "0::/scrotwm-gfx/vm1/x\n", 1000);
+	CHECK(who(1013, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: a path below scrotwm-gfx/vm1: no one");
+	mkproc(1004, "0::/scrotwm/c1\n", 0);
+	mkproc(1005, "0::/scrotwm/c1/sub\n", 0);
+	CHECK(who(1004, s, ns, &g, t, &o) == MON_HANG_CONTAINER &&
+	    o.slot == 1 && strcmp(o.name, "c1") == 0 &&
+	    who(1005, s, ns, &g, t, &o) == MON_HANG_CONTAINER && o.slot == 1,
+	    "owner: scrotwm/c1 and scrotwm/c1/sub, a live container: c1");
+	mkproc(1014, "0::/scrotwm/c2\n", 0);
+	CHECK(who(1014, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: scrotwm/c2, a container that ended: no one");
+	mkproc(1006, "0::/scrotwm/vm1\n", 0);
+	CHECK(who(1006, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: scrotwm/vm1, a VM's own cgroup: no one");
+	mkproc(1007, "0::/\n", 0);
+	CHECK(who(1007, s, ns, &g, t, &o) == MON_HANG_DOM0,
+	    "owner: the root cgroup: dom0");
+	mkproc(1008, "0::/other\n", 0);
+	mkproc(1009, "", 0);
+	mkproc(1010, NULL, 0);
+	mkproc(1011, "1:cpu:/x\n", 0);
+	mkproc(1015, "0::/\n0::/scrotwm/c1\n", 0);
+	mkproc(1016, "0::/scrotwm/c1", 0);
+	CHECK(who(1008, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1009, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1010, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1011, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1015, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1016, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: /other, an empty file, no file, 1:cpu:/x, two lines, no "
+	    "newline: no one");
+	memset(big, 'a', sizeof(big));
+	memcpy(big, "0::/scrotwm/", 12);
+	big[4095] = '\n';
+	big[4096] = '\0';
+	mkproc(1012, big, 0);
+	CHECK(who(1012, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: a cgroup line of 4096 bytes: no one, no overrun");
+	CHECK(who(0, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: no pid: no one");
+
+	/* The grace table: a reaped vmm-gfx's number, for 10 s. */
+	mon_hang_grace_add(&g, 2000, "vm9", t);
+	CHECK(who(2000, s, ns, &g, t + 9900, &o) == MON_HANG_VM && o.grace &&
+	    o.slot == -1 && strcmp(o.name, "vm9") == 0,
+	    "grace: a reaped vmm-gfx's pid, no proc entry, at 9.9 s: vm9");
+	CHECK(who(2000, s, ns, &g, t + 10100, &o) == MON_HANG_NOONE,
+	    "grace: at 10.1 s: no one");
+	mon_hang_grace_add(&g, 1004, "vm9", t);
+	CHECK(who(1004, s, ns, &g, t + 100, &o) == MON_HANG_CONTAINER &&
+	    !o.grace, "grace: the number in /proc under scrotwm/c1: c1");
+	memset(&g, 0, sizeof(g));
+	for (p = 3000; p < 3065; p++)
+		mon_hang_grace_add(&g, p, "vm8", t);
+	CHECK(who(3000, s, ns, &g, t + 1, &o) == MON_HANG_NOONE &&
+	    who(3001, s, ns, &g, t + 1, &o) == MON_HANG_VM &&
+	    who(3064, s, ns, &g, t + 1, &o) == MON_HANG_VM,
+	    "grace: 65 reaps, the oldest gone");
+
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", proc_root);
+	if (system(cmd) != 0)
+		fprintf(stderr, "warning: %s failed\n", cmd);
+}
+
 /* mon_hang_parse's ns a record, over the N fixture. */
 static void
 test_bench(void)
@@ -531,6 +684,7 @@ main(void)
 	test_comms();
 	test_pids();
 	test_join();
+	test_owner();
 	test_bench();
 	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
 	return (failures != 0);

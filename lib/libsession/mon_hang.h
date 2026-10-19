@@ -20,11 +20,15 @@
 /*
  * mon_hang -- GPU hang blame's parser and join (doc/design-gpu-blame.md,
  * "Where the records come from", "The forms", "One hang from several
- * records"): a /dev/kmsg record's bytes, the display GPU's address and
- * driver in, a hang record or none out; hang records joined into hangs.
- * Pure code: no I/O, no clock, no global state.  The monitor reads the
- * records and holds the join's state.
+ * records", "From a pid to an owner"): a /dev/kmsg record's bytes, the
+ * display GPU's address and driver in, a hang record or none out; hang
+ * records joined into hangs; a pid into its owner.  The parse and the
+ * join are pure code: no I/O, no clock, no global state; the owner map
+ * reads <proc>/<pid> only.  The monitor reads the records and holds the
+ * join's state and the grace table.
  */
+
+#include "lib/libsession/session.h"	/* SESSION_NAME_MAX */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -134,5 +138,70 @@ size_t	mon_hang_join(struct mon_hang_join *j, const struct mon_hang_rec *r,
  */
 size_t	mon_hang_expire(struct mon_hang_join *j, uint64_t now,
 	    struct mon_hang_ev ev[MON_HANG_WAIT_MAX]);
+
+/*
+ * The grace table ("From a pid to an owner"): the last
+ * MON_HANG_GRACE_MAX vmm-gfx pids the monitor reaped, each its VM's for
+ * MON_HANG_GRACE_MS of the monitor's clock, used only for a pid not in
+ * /proc.  It covers the records that come after the reap.
+ */
+#define MON_HANG_GRACE_MAX	64
+#define MON_HANG_GRACE_MS	10000
+
+struct mon_hang_reaped {
+	uint32_t	pid;		/* 0: an empty entry */
+	uint64_t	ms;		/* the reap, the monitor's clock */
+	char		name[SESSION_NAME_MAX];	/* its VM */
+};
+
+/* Zeroed to start; the oldest entry goes at the 65th reap. */
+struct mon_hang_grace {
+	struct mon_hang_reaped	r[MON_HANG_GRACE_MAX];
+	size_t			next;
+};
+
+/* A vmm-gfx of the VM name reaped at ms, the monitor's clock. */
+void	mon_hang_grace_add(struct mon_hang_grace *g, uint32_t pid,
+	    const char *name, uint64_t ms);
+
+/* One session as the owner map sees it: a slot of the monitor's. */
+struct mon_hang_sess {
+	const char	*name;		/* NULL: an empty slot */
+	int		 vm;		/* 1: a VM; 0: a container */
+	int		 live;		/* it runs */
+	uint32_t	 gfx;		/* its vmm-gfx not reaped; 0: none */
+};
+
+/* Whose a hang is. */
+enum mon_hang_who {
+	MON_HANG_NOONE = 0,
+	MON_HANG_VM,
+	MON_HANG_CONTAINER,
+	MON_HANG_DOM0
+};
+
+struct mon_hang_owner {
+	enum mon_hang_who	who;
+	int			slot;	/* the session's; -1 none or grace */
+	int			grace;	/* named through the grace table */
+	/* The VM's or the container's name. */
+	char			name[SESSION_NAME_MAX];
+};
+
+/*
+ * The owner of pid at once, as the record is read (decision 3): a
+ * vmm-gfx of s the monitor has not reaped, that VM; else the one line of
+ * <proc>/<pid>/cgroup: "0::/scrotwm-gfx/<name>" that VM when its
+ * vmm-gfx is live and <proc>/<pid>/status's Tgid: is its pid,
+ * "0::/scrotwm/<name>" or a path below it that container when it is
+ * live and a container, "0::/" dom0, all else no one; else, with no
+ * <proc>/<pid> at all, a vmm-gfx reaped within MON_HANG_GRACE_MS of now
+ * its VM; else no one.  pid 0 is no one.  Never the comm, never a uid.
+ * At most two reads, each bounded.
+ */
+void	mon_hang_owner(const char *proc, uint32_t pid,
+	    const struct mon_hang_sess *s, size_t ns,
+	    const struct mon_hang_grace *g, uint64_t now_ms,
+	    struct mon_hang_owner *o);
 
 #endif /* _MON_HANG_H_ */

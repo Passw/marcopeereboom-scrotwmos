@@ -103,8 +103,10 @@ $(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/sa
 $(B)/test_alert: test_alert.c ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c ../lib/libsession/alert.c
 
-# GPU hang blame's parser and join on the fixture records in mon_hang/.
+# GPU hang blame's parser and join on the fixture records in mon_hang/,
+# and its owner map on a fake proc tree.
 $(B)/test_mon_hang: test_mon_hang.c ../lib/libsession/mon_hang.c \
+    ../lib/libsession/session.h \
     ../lib/libsession/mon_hang.h | $(B)
 	$(CC) $(CFLAGS) -I.. -DREGRESS_DIR=\"$(CURDIR)\" -fsanitize=undefined \
 		-fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_hang.c \

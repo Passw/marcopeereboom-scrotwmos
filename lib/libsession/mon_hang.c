@@ -29,8 +29,13 @@
 
 #include "lib/libsession/mon_hang.h"
 
+#include <sys/stat.h>
+
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The forms' fixed words. */
 #define W_N		" context reset due to GPU hang"
@@ -413,4 +418,186 @@ mon_hang_join(struct mon_hang_join *j, const struct mon_hang_rec *r,
 	}
 	wait_on(j, r, notice, ev, &n);
 	return (n);
+}
+
+void
+mon_hang_grace_add(struct mon_hang_grace *g, uint32_t pid, const char *name,
+    uint64_t ms)
+{
+	struct mon_hang_reaped	*r = &g->r[g->next];
+
+	if (pid == 0 || name == NULL)
+		return;
+	r->pid = pid;
+	r->ms = ms;
+	(void)snprintf(r->name, sizeof(r->name), "%s", name);
+	g->next = (g->next + 1) % MON_HANG_GRACE_MAX;
+}
+
+/*
+ * <proc>/<pid>/<what> into buf, NUL-terminated: 0; -1 when it does not
+ * open or read, or fills buf (a file larger than any the map reads).
+ */
+static int
+proc_read(const char *proc, uint32_t pid, const char *what, char *buf,
+    size_t cap)
+{
+	char	path[PATH_MAX];
+	ssize_t	r;
+	size_t	n = 0;
+	int	fd, k;
+
+	k = snprintf(path, sizeof(path), "%s/%u/%s", proc, pid, what);
+	if (k < 0 || (size_t)k >= sizeof(path) ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return (-1);
+	while (n < cap - 1 && (r = read(fd, buf + n, cap - 1 - n)) > 0)
+		n += (size_t)r;
+	(void)close(fd);
+	if (n == 0 || n >= cap - 1)
+		return (-1);
+	buf[n] = '\0';
+	return (0);
+}
+
+/* Whether <proc>/<pid> exists: the kernel has a task of that number. */
+static int
+proc_has(const char *proc, uint32_t pid)
+{
+	char		path[PATH_MAX];
+	struct stat	sb;
+	int		k;
+
+	k = snprintf(path, sizeof(path), "%s/%u", proc, pid);
+	return (k >= 0 && (size_t)k < sizeof(path) && lstat(path, &sb) == 0);
+}
+
+/* <proc>/<pid>/status's Tgid:, or 0. */
+static uint32_t
+proc_tgid(const char *proc, uint32_t pid)
+{
+	char		 buf[4096];
+	const char	*t, *e;
+
+	if (proc_read(proc, pid, "status", buf, sizeof(buf)) != 0 ||
+	    (t = strstr(buf, "\nTgid:\t")) == NULL)
+		return (0);
+	t += LEN("\nTgid:\t");
+	if ((e = strchr(t, '\n')) == NULL)
+		return (0);
+	return (pid_of(t, (size_t)(e - t)));
+}
+
+/* The slot of the session name, a VM (vm 1) or a container, or -1. */
+static int
+sess_of(const struct mon_hang_sess *s, size_t ns, const char *name,
+    size_t nl, int vm)
+{
+	size_t	i;
+
+	for (i = 0; i < ns; i++)
+		if (s[i].name != NULL && s[i].live && s[i].vm == vm &&
+		    strlen(s[i].name) == nl && memcmp(s[i].name, name, nl) == 0)
+			return ((int)i);
+	return (-1);
+}
+
+/* o names slot i of s, who. */
+static void
+owner_is(struct mon_hang_owner *o, enum mon_hang_who who,
+    const struct mon_hang_sess *s, int i)
+{
+	o->who = who;
+	o->slot = i;
+	(void)snprintf(o->name, sizeof(o->name), "%s", s[i].name);
+}
+
+#define CG_GFX		"/scrotwm-gfx/"
+#define CG_SESS		"/scrotwm/"
+
+/* The one cgroup line's path, p to its end, into o. */
+static void
+owner_cgroup(const char *proc, uint32_t pid, const char *p, size_t n,
+    const struct mon_hang_sess *s, size_t ns, struct mon_hang_owner *o)
+{
+	const char	*name;
+	size_t		 nl;
+	int		 i;
+
+	if (n == 1 && p[0] == '/') {
+		o->who = MON_HANG_DOM0;
+		return;
+	}
+	if (starts(p, n, CG_GFX, LEN(CG_GFX))) {
+		name = p + LEN(CG_GFX);
+		nl = n - LEN(CG_GFX);
+		/* The VM's vmm-gfx itself: its own cgroup, no deeper. */
+		if (memchr(name, '/', nl) != NULL ||
+		    (i = sess_of(s, ns, name, nl, 1)) < 0 || s[i].gfx == 0 ||
+		    proc_tgid(proc, pid) != s[i].gfx)
+			return;
+		owner_is(o, MON_HANG_VM, s, i);
+		return;
+	}
+	if (starts(p, n, CG_SESS, LEN(CG_SESS))) {
+		name = p + LEN(CG_SESS);
+		nl = n - LEN(CG_SESS);
+		if (memchr(name, '/', nl) != NULL)
+			nl = (size_t)((const char *)memchr(name, '/', nl) -
+			    name);
+		/* A VM's VMM has no render node: a VM's path is no one's. */
+		if ((i = sess_of(s, ns, name, nl, 0)) >= 0)
+			owner_is(o, MON_HANG_CONTAINER, s, i);
+	}
+}
+
+void
+mon_hang_owner(const char *proc, uint32_t pid, const struct mon_hang_sess *s,
+    size_t ns, const struct mon_hang_grace *g, uint64_t now_ms,
+    struct mon_hang_owner *o)
+{
+	char	buf[4096];
+	size_t	i, n;
+
+	memset(o, 0, sizeof(*o));
+	o->who = MON_HANG_NOONE;
+	o->slot = -1;
+	if (pid == 0)
+		return;
+	/* 1. A vmm-gfx the monitor holds: its pid is no other process's. */
+	for (i = 0; i < ns; i++)
+		if (s[i].name != NULL && s[i].vm && s[i].gfx == pid) {
+			owner_is(o, MON_HANG_VM, s, (int)i);
+			return;
+		}
+	/*
+	 * 2. Its cgroup, while the kernel has the number.  A task that ends
+	 * between the look and the read is gone: the grace table's.
+	 */
+	if (proc_has(proc, pid)) {
+		if (proc_read(proc, pid, "cgroup", buf, sizeof(buf)) != 0) {
+			if (!proc_has(proc, pid))
+				goto grace;
+			return;
+		}
+		if (!starts(buf, strlen(buf), "0::", 3))
+			return;
+		n = strlen(buf);
+		if (n < 5 || buf[n - 1] != '\n' ||
+		    memchr(buf, '\n', n - 1) != NULL)
+			return;
+		owner_cgroup(proc, pid, buf + 3, n - 4, s, ns, o);
+		return;
+	}
+grace:
+	/* 3. A vmm-gfx reaped within the grace, its number not taken. */
+	for (i = 0; g != NULL && i < MON_HANG_GRACE_MAX; i++)
+		if (g->r[i].pid == pid && now_ms >= g->r[i].ms &&
+		    now_ms - g->r[i].ms <= MON_HANG_GRACE_MS) {
+			o->who = MON_HANG_VM;
+			o->grace = 1;
+			(void)snprintf(o->name, sizeof(o->name), "%s",
+			    g->r[i].name);
+			return;
+		}
 }
