@@ -1024,6 +1024,14 @@ $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 $(B)/vm_color_client: vm_color_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vm_color_client.c
 
+# The probe in a VM's root (doc/design-vm-guest-gpu.md): dynamic,
+# glibc, so it draws with the Mesa the root's loader finds.  Built on
+# demand, not by all: it needs the host's EGL and Wayland headers.
+$(B)/gl_probe: gl_probe.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ gl_probe.c \
+	    $$(pkg-config --cflags --libs wayland-client wayland-egl egl \
+	    glesv2) -ldl
+
 # The guest's half of test_vm_pci.sh, its /init: static, alone in its
 # initramfs.
 $(B)/pci_client: pci_client.c | $(B)

@@ -3108,6 +3108,19 @@ display_cases(void)
 	pk = pick_of(&b, NULL, 0, NULL);
 	ASSERT(pk.path == GPU_VENUS, "Tiger Lake, no native context: Venus");
 
+	/*
+	 * Rocket Lake (8086:4c8a), the measured row: a guest the
+	 * monitor holds the overlay for (nctx 1) gets native context.
+	 */
+	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x4c8a, "i915",
+	    GPU_PARENT_ROOT, 0);
+	mem_box(&b, fn, 1, 0);
+	pk = pick_of(&b, NULL, 1, NULL);
+	ASSERT(pk.path == GPU_NCTX && pk.fell == 0,
+	    "Rocket Lake, a guest with native context: native context");
+	pk = pick_of(&b, NULL, 0, NULL);
+	ASSERT(pk.path == GPU_VENUS, "Rocket Lake, no overlay held: Venus");
+
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x7d55, "i915",
 	    GPU_PARENT_ROOT, 0);
 	mem_box(&b, fn, 1, 0);

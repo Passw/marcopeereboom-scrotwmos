@@ -3740,23 +3740,46 @@ monitor_launch(struct session_config *cfg)
 
 /*
  * A VM's GPU device: the tree asked for its path and the path its VMM is
- * given (-G), into cfg.  No VM config carries a held GPU's name or says
- * its image has native-context Mesa, so the tree is asked with neither:
- * it picks Venus or none.  A path not given: its line into line, and
- * its alert (gpu_vmm_path), said and raised once the VM has started;
- * else 0.
+ * given (-G), into cfg.  No VM config carries a held GPU's name.  Its
+ * image has native-context Mesa when the tree's signed index says so
+ * and the monitor holds the overlay to it (session_nctx_open): only a VM
+ * on the tree's guest-std, never one on a kernel of its own; else, with
+ * a line in F3, the tree picks Venus or none.  The overlay goes with the
+ * VM only on native context, and is closed on any other path.  A path
+ * not given: its line into line, and its alert (gpu_vmm_path), said and
+ * raised once the VM has started; else 0.
  */
 static uint32_t
 monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
 {
 	struct gpu_vm	vm;
 	struct gpu_pick	pick;
+	char		root[SESSION_PATH_MAX], why[256];
+	uint32_t	code;
 
 	vm.gpu = NULL;
 	vm.nctx = 0;
+	why[0] = '\0';
+	if (cfg->kernel_path == NULL) {
+		if (session_launcher_tree(root, sizeof(root), NULL, line,
+		    len) == 0)
+			vm.nctx = session_nctx_open(root, cfg, why,
+			    sizeof(why));
+		else
+			(void)snprintf(why, sizeof(why), "mesa: no native "
+			    "context: %s", line);
+	}
+	if (why[0] != '\0')
+		warnx("session %s: %s", cfg->name, why);
 	gpu_tree(device_gpu_box(), &vm, NULL, &pick);
-	return (gpu_vmm_path(&pick, cfg->name, GPU_SHARED_ON, &cfg->vm_gpu,
-	    line, len));
+	code = gpu_vmm_path(&pick, cfg->name, GPU_SHARED_ON, &cfg->vm_gpu,
+	    line, len);
+	if (vm.nctx && strcmp(cfg->vm_gpu, "nctx") != 0) {
+		(void)close(cfg->initrd_fd);
+		cfg->initrd_fd = 0;
+		cfg->initrd_hash[0] = '\0';
+	}
+	return (code);
 }
 
 /*

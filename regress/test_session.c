@@ -526,6 +526,161 @@ index_has(const char *path, const char *flavor)
 	return (found);
 }
 
+/* Sign tree's index with its own key (signify -S), as make kernel does. */
+static int
+nctx_sign(const char *tree)
+{
+	char	cmd[3 * PATH_MAX];
+
+	(void)snprintf(cmd, sizeof(cmd), "signify -S -s "
+	    "%s/kernel/keys/kernel.sec -m %s/build/kernel/index -x "
+	    "%s/build/kernel/index.sig", tree, tree, tree);
+	return (system(cmd) == 0 ? 0 : -1);
+}
+
+/* The overlay's index line in tree, its digest dg, and the index signed. */
+static int
+nctx_index(const char *tree, const char *dg, int with)
+{
+	char	p[PATH_MAX], text[512];
+
+	(void)snprintf(text, sizeof(text), "guest-std 7.2.9 %064d "
+	    "Image-guest-std-7.2.9\n%s%s%s", 0, with ? "nctx-mesa 26.2.3 " : "",
+	    with ? dg : "", with ? " nctx-mesa-26.2.3.cpio.zst\n" : "");
+	(void)snprintf(p, sizeof(p), "%s/build/kernel/index", tree);
+	return (write_file(p, text, 0644) != 0 ? -1 : nctx_sign(tree));
+}
+
+/*
+ * session_nctx_open on a tree of the test's own: a signify key made
+ * here, so it needs no make kernel.  The overlay given only to a VM on
+ * the tree's guest-std whose signed index names it and whose file holds
+ * to the line's digest within NCTX_MESA_MAX; every other case none, with
+ * a line, and nothing left open.  NCTX_MESA_MAX is kernel-verify.sh's.
+ */
+static void
+test_nctx_open(void)
+{
+	struct session_config	cfg;
+	char			tree[] = "/tmp/nctx-XXXXXX", p[PATH_MAX];
+	char			cmd[2 * PATH_MAX + 64], line[512];
+	char			rroot[PATH_MAX], dg[SESSION_HASH_MAX];
+	unsigned long long	max = 0;
+	FILE			*fp;
+	int			before, fd;
+
+	tests_run++;
+	if (system("command -v signify >/dev/null 2>&1") != 0)
+		SKIP("nctx: no signify");
+	if (repo_root(rroot, sizeof(rroot)) != 0)
+		FAIL("nctx: repo root");
+	if (snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", rroot) >=
+	    (int)sizeof(p))
+		FAIL("nctx: path too long");
+	if ((fp = fopen(p, "r")) != NULL) {
+		while (fgets(line, sizeof(line), fp) != NULL)
+			if (sscanf(line, "NCTX_MESA_MAX=%llu", &max) == 1)
+				break;
+		(void)fclose(fp);
+	}
+	ASSERT(max == NCTX_MESA_MAX,
+	    "nctx: NCTX_MESA_MAX is kernel-verify.sh's");
+
+	if (mkdtemp(tree) == NULL)
+		FAIL("nctx: mkdtemp");
+	(void)snprintf(cmd, sizeof(cmd), "mkdir -p %s/kernel/keys "
+	    "%s/build/kernel && signify -G -n -p %s/kernel/keys/kernel.pub "
+	    "-s %s/kernel/keys/kernel.sec", tree, tree, tree, tree);
+	if (system(cmd) != 0)
+		FAIL("nctx: the tree's key");
+	(void)snprintf(p, sizeof(p), "%s/build/kernel/nctx-mesa-26.2.3."
+	    "cpio.zst", tree);
+	if (write_file(p, "an overlay\n", 0644) != 0)
+		FAIL("nctx: the overlay");
+	fd = open(p, O_RDONLY);
+	ASSERT(fd >= 0, "nctx: open the overlay");
+	(void)close(fd);
+	/* Its digest, as the launcher reads it. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = NULL;
+	cfg.kernel_fd = 7;
+	cfg.initrd_fd = 0;
+	if (nctx_index(tree, "0000000000000000000000000000000000000000000000"
+	    "000000000000000000", 1) != 0)
+		FAIL("nctx: an index");
+	before = open_fds();
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "not the digest the signed index names") != NULL &&
+	    cfg.initrd_fd == 0 && open_fds() == before,
+	    "nctx: a file off the index's digest: none, said, nothing open");
+	(void)snprintf(cmd, sizeof(cmd), "sha256sum %s | cut -c1-64 > "
+	    "%s/dg", p, tree);
+	if (system(cmd) != 0)
+		FAIL("nctx: sha256sum");
+	(void)snprintf(cmd, sizeof(cmd), "%s/dg", tree);
+	if ((fp = fopen(cmd, "r")) == NULL ||
+	    fgets(dg, sizeof(dg), fp) == NULL)
+		FAIL("nctx: read the digest");
+	(void)fclose(fp);
+	dg[strcspn(dg, "\n")] = '\0';
+
+	/* The line and the file agree: given, its digest the index's. */
+	if (nctx_index(tree, dg, 1) != 0)
+		FAIL("nctx: the index");
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 1 &&
+	    cfg.initrd_fd > 2 && strcmp(cfg.initrd_hash, dg) == 0 &&
+	    line[0] == '\0', "nctx: the signed line and its file: given");
+	(void)close(cfg.initrd_fd);
+	cfg.initrd_fd = 0;
+
+	/* A VM on its own kernel, or with an initramfs: not asked. */
+	cfg.kernel_path = "/boot/vmlinuz";
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    line[0] == '\0' && cfg.initrd_fd == 0,
+	    "nctx: a config's own kernel: none, nothing said");
+	cfg.kernel_path = NULL;
+	cfg.net = SESSION_NET_TRUNK;
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    line[0] == '\0', "nctx: the net VM: none");
+	cfg.net = SESSION_NET_NONE;
+
+	/* A bad signature: none, said. */
+	(void)snprintf(cmd, sizeof(cmd), "%s/build/kernel/index", tree);
+	if (write_file(cmd, "guest-std 7.2.9 x y\n", 0644) != 0)
+		FAIL("nctx: tamper");
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "refusing to boot") != NULL && cfg.initrd_fd == 0,
+	    "nctx: an index off its signature: none, said");
+
+	/* No nctx-mesa line: none, said. */
+	if (nctx_index(tree, dg, 0) != 0)
+		FAIL("nctx: an index with no line");
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "not in the verified index") != NULL,
+	    "nctx: no nctx-mesa line: none, said");
+
+	/* The file missing: none, said. */
+	if (nctx_index(tree, dg, 1) != 0 || unlink(p) != 0)
+		FAIL("nctx: remove the overlay");
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "No such file") != NULL && cfg.initrd_fd == 0,
+	    "nctx: the overlay missing: none, said");
+
+	/* Past NCTX_MESA_MAX: refused by its size, before a byte is read. */
+	fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	ASSERT(fd >= 0 && ftruncate(fd, (off_t)NCTX_MESA_MAX + 1) == 0,
+	    "nctx: a sparse overlay past the bound");
+	(void)close(fd);
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "past NCTX_MESA_MAX") != NULL && cfg.initrd_fd == 0,
+	    "nctx: an overlay past NCTX_MESA_MAX: none, said");
+
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", tree);
+	(void)system(cmd);
+	PASS();
+}
+
 static void
 test_blob(void)
 {
@@ -2381,6 +2536,53 @@ test_bus_argv(void)
 		if (i != 5 && strcmp(argv[i], "-B") == 0)
 			break;
 	ASSERT(argv[i] == NULL, "bus argv: -B once, the blob's");
+
+	/*
+	 * The blob's one initramfs, the native-context overlay
+	 * (session_nctx_open): -i and -I on native context, as a real file
+	 * within NCTX_MESA_MAX; none on Venus, none on no GPU, none past the
+	 * bound, and its descriptor kept only when it is given.
+	 */
+	{
+		char	small_f[] = "/tmp/nctxarg-XXXXXX";
+		char	big_f[] = "/tmp/nctxbig-XXXXXX";
+		int	sfd, bfd;
+
+		sfd = mkstemp(small_f);
+		bfd = mkstemp(big_f);
+		ASSERT(sfd > 2 && bfd > 2 && write(sfd, "x", 1) == 1 &&
+		    ftruncate(bfd, (off_t)NCTX_MESA_MAX + 1) == 0,
+		    "bus argv: the overlay's files");
+		(void)unlink(small_f);
+		(void)unlink(big_f);
+		cfg.initrd_fd = sfd;
+		cfg.vm_gpu = "nctx";
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+		    strcmp(argv[5], "-B") == 0 && strcmp(argv[8], "-i") == 0 &&
+		    atoi(argv[9]) == sfd && strcmp(argv[10], "-I") == 0 &&
+		    argv[11] == cfg.initrd_hash && strcmp(argv[12], "-b") == 0,
+		    "bus argv: the blob on native context: -B, then -i -I");
+		ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[2] == sfd,
+		    "bus fds: the overlay kept on native context");
+		cfg.vm_gpu = "venus";
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+		    strcmp(argv[8], "-b") == 0 &&
+		    session_bus_fds(&cfg, keep) == 3,
+		    "bus argv: the blob on Venus: no -i, not kept");
+		cfg.vm_gpu = "none";
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+		    strcmp(argv[8], "-b") == 0, "bus argv: no GPU: no -i");
+		cfg.vm_gpu = "nctx";
+		cfg.initrd_fd = bfd;
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+		    strcmp(argv[8], "-b") == 0 &&
+		    session_bus_fds(&cfg, keep) == 3,
+		    "bus argv: an overlay past NCTX_MESA_MAX: no -i");
+		(void)close(sfd);
+		(void)close(bfd);
+		cfg.vm_gpu = NULL;
+		cfg.initrd_fd = 0;
+	}
 	cfg.kernel_path = "/boot/vmlinuz";
 	cfg.initrd_fd = 8;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
@@ -8928,6 +9130,7 @@ main(int argc, char *argv[])
 	test_vm_ram();
 	test_vm_vcpus();
 	test_blob();
+	test_nctx_open();
 	test_launcher_tree();
 	test_tree_file_ok();
 	test_launcher_tree_self();

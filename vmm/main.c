@@ -842,7 +842,7 @@ main(int argc, char **argv)
 		    "-B needs -k: it says what the -k file is");
 	if (initrd >= 0 && kernel < 0)
 		errx(VMM_EXIT_FAILURE,
-		    "-i needs -k: the blob carries its own initramfs");
+		    "-i needs -k: an initramfs rides on a kernel");
 	/* A digest is a promise about a file the launcher opened. */
 	if (kexp != NULL && kernel < 0)
 		errx(VMM_EXIT_FAILURE,

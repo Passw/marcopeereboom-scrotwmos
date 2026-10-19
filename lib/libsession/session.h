@@ -291,6 +291,15 @@ int	session_store_stamp(int dirfd);
  */
 #define SESSION_VM_FILE_MAX	(512ULL << 20)
 /*
+ * The most the native-context overlay may be (doc/design-vm-guest-gpu.md,
+ * "What the archive may hold"): scripts/kernel-verify.sh's NCTX_MESA_MAX,
+ * the same number, which test_session holds the two to.  The monitor
+ * refuses a larger file before it hashes it, and the launcher before it
+ * passes -i: the guest's kernel unpacks the archive into its RAM before
+ * PID 1 could refuse it.
+ */
+#define NCTX_MESA_MAX		(64ULL << 20)
+/*
  * The guest RAM a VM gets when session_ram names none: the VMM's own
  * default.  MUST equal vmm/vmm.h VMM_RAM_SIZE -- the launcher validates
  * against this, the VMM applies that, and they must agree.  A
@@ -702,6 +711,18 @@ void	child_build_envp(const struct session_config *cfg, char **full_envp,
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);
+/*
+ * The native-context overlay for a VM that boots the tree's signed
+ * guest-std (no kernel_path, no initramfs of its own): root's verified
+ * index (kernel_blob_resolve) names it on its nctx-mesa line, and the
+ * file is opened by the launcher, held to NCTX_MESA_MAX and read through
+ * against the line's digest.  1 with it in initrd_fd and initrd_hash,
+ * for the launch to give the VMM as -i and -I on native context; 0 when
+ * the VM may not have it, with why in line (empty for a VM that is not
+ * the blob's, which has nothing to say), nothing left open.
+ */
+int	session_nctx_open(const char *root, struct session_config *cfg,
+	    char *line, size_t len);
 
 /*
  * Bring up a VM's NIC as the monitor, before the launch fork, on the
