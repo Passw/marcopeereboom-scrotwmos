@@ -386,11 +386,12 @@ wrap_open(int espfd, const char *who, struct keys_wrap *kw)
  * A's and B's credentials open keys.wrap on espfd to one world's master,
  * into k->master[UPGRADE_A]: each password wiped at its last use, B's copy
  * of the master at once.  One username is one slot, and two masters are
- * two worlds: refused.  Said by slot, never by username.  0, or -1.
+ * two worlds: refused.  Said by slot, never by username, and each slot
+ * as it opens if said.  0, or -1.
  */
 static int
 world_open(int espfd, const char *const user[UPGRADE_SLOTS],
-    char *const pass[UPGRADE_SLOTS], int ns, struct upgrade_keys *k)
+    char *const pass[UPGRADE_SLOTS], int ns, int said, struct upgrade_keys *k)
 {
 	struct keys_wrap	 kw;
 	int			 s, rc;
@@ -405,8 +406,11 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 		return (-1);
 	rc = -1;
 	for (s = 0; s < ns; s++) {
-		int	slot = keys_unwrap(&kw, user[s], pass[s],
-		    k->master[s]);
+		int	slot;
+
+		phase(said, s == UPGRADE_A ? "swmtool: opening slot A" :
+		    "swmtool: opening slot B");
+		slot = keys_unwrap(&kw, user[s], pass[s], k->master[s]);
 
 		explicit_bzero(pass[s], strlen(pass[s]));
 		if (slot < 0) {
@@ -507,16 +511,11 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
-	phase(in->said, in->nslot == UPGRADE_SLOTS ? "swmtool: opening "
-	    "world (slot A's and B's passwords)" : "swmtool: opening world "
-	    "(slot A's password; slot B unchanged)");
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0)
+	    world_open(espfd, in->user, in->pass, in->nslot, in->said, k) != 0)
 		goto out;
 
-	phase(in->said, in->nslot == UPGRADE_SLOTS ? "swmtool: reading slot "
-	    "A's and B's boot images" : "swmtool: reading slot A's boot "
-	    "image");
+	phase(in->said, "swmtool: reading boot slot A");
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
@@ -536,6 +535,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 * B's image now, said with A's before either refusal.  One B cannot
 	 * open or run is overwritten as it is.
 	 */
+	if (in->nslot == UPGRADE_SLOTS)
+		phase(in->said, "swmtool: reading boot slot B");
 	bruns = in->nslot == UPGRADE_SLOTS && blob_open(espfd,
 	    k->master[UPGRADE_A], KEYS_BLOB_BOOT, in->user[UPGRADE_B],
 	    UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
@@ -1440,7 +1441,7 @@ firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
 	memset(&disk, 0, sizeof(disk));
 	memset(fwm, 0, sizeof(fwm));
 	keys_firmware_digest(in->fw, in->fwlen, dg);
-	if (world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
+	if (world_open(espfd, in->user, in->pass, in->nslot, 0, k) != 0 ||
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
 		goto out;
@@ -2201,7 +2202,7 @@ session_on(int espfd, void *arg)
 		goto out;
 	}
 	if ((k = provision_pages(sizeof(*k), "the session's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
+	    world_open(espfd, in->user, in->pass, in->nslot, 0, k) != 0 ||
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
 		goto out;
@@ -3679,7 +3680,7 @@ share_on(int espfd, void *arg)
 	}
 	m = k->w.master[UPGRADE_A];
 	if (world_open(espfd, (const char *const *)in->user, in->pass,
-	    UPGRADE_SLOTS, &k->w) != 0 || configs_open(espfd, m,
+	    UPGRADE_SLOTS, 0, &k->w) != 0 || configs_open(espfd, m,
 	    (const char *const *)in->user, UPGRADE_SLOTS, cfg, c) != 0 ||
 	    (s = share_read(sfd, m, k->pt, lab)) < 0) {
 		warnx("share: the world: refused");
