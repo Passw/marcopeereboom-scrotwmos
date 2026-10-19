@@ -67,7 +67,7 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # where libc has closefrom) rather than linking the libcompat archive, as
 # are dom0_fstab.c, session_caps.c and dmcrypt.c rather than the
 # libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c firmware.c upgrade.c release.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c firmware.c upgrade.c release.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the

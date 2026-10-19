@@ -124,6 +124,15 @@ struct gpu_row {
 	uint8_t			 state;		/* GPU_ALLOWED, ... */
 	const char		*gpu;		/* the doc's GPU column */
 	const char		*why;		/* the doc's measured column */
+	/*
+	 * A VFIO row's scrub (doc/design-gpu-scrub.md, "The remainder"),
+	 * each from its measure, 0 until then: the VRAM size the scrub
+	 * takes, the most bytes the card may keep, and its backend's
+	 * scratch registers.  A size of 0 is never clean.
+	 */
+	uint64_t		 scrub_size;
+	uint64_t		 scrub_left;
+	unsigned int		 scrub_regs;
 };
 extern const struct gpu_row	gpu_rows[];
 extern const size_t		gpu_nrows;
@@ -258,6 +267,15 @@ void	gpu_status_ats(const char *sysroot, struct helper_gpu_status *s);
  */
 int	gpu_status_check(struct helper_gpu_status *s);
 
+struct helper_gpu;
+/*
+ * F9's words for a GPU's scrub into buf (doc/design-gpu-scrub.md, "What
+ * F4 and F9 show"): "scrubbed clean, <MiB> MiB in <s> s", "scrubbing",
+ * "held: scrub not clean (<reason>)", "held: left on vfio-pci", or "not
+ * scrubbed" for a GPU the scrub takes; "" for one it never takes.
+ */
+void	gpu_scrub_line(const struct helper_gpu *h, char *buf, size_t len);
+
 struct helper_gpu_hangs;
 /*
  * F9's hang part, line k into buf: 0 the shared paths' state, 1 the
@@ -266,6 +284,24 @@ struct helper_gpu_hangs;
  */
 int	gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf,
 	    size_t len);
+
+/* The monitor's results at attach; NULL before. */
+struct gpu_attach {
+	uint16_t	proven;		/* bit N: check N proven at attach */
+	uint16_t	refused;	/* bit N: check N refused at attach */
+};
+
+/*
+ * A held GPU's scrub (doc/design-gpu-scrub.md, "At boot, and after each
+ * VM"), in the monitor's memory: a reboot forgets it.  Only a GPU whose
+ * gate failed no check and whose VFIO row is allowed is scrubbed; the
+ * rest stay GPU_SCRUB_NOT, and F9 says nothing of it.
+ */
+#define GPU_SCRUB_NOT		0	/* not scrubbed */
+#define GPU_SCRUB_RUNNING	1	/* scrubbing */
+#define GPU_SCRUB_CLEAN		2
+#define GPU_SCRUB_DIRTY		3	/* not clean: scrub_why */
+#define GPU_SCRUB_LEFT		4	/* left on vfio-pci, for the boot */
 
 /* One GPU of the box. */
 struct gpu_one {
@@ -276,6 +312,12 @@ struct gpu_one {
 	uint16_t		 unproven;	/* bit N: check N not proven */
 	uint8_t			 first;		/* lowest failed, 0, NOT_RUN */
 	struct gpu_facts	 facts;		/* read before the hold */
+	uint8_t			 scrub;		/* GPU_SCRUB_* */
+	uint8_t			 scrub_why;	/* gpu_scrub.h SCRUB_W_* */
+	uint8_t			 scrub_guest;	/* the REPORT's SCRUB_R_* */
+	uint8_t			 scrub_said;	/* its alert raised */
+	uint32_t		 scrub_ms;	/* the run: launch to exit */
+	struct gpu_attach	 scrub_at;	/* what its exit proved */
 };
 
 /* The box's GPUs. */
@@ -308,6 +350,11 @@ void	gpu_box_rows(struct gpu_box *box);
  */
 void	gpu_box_rows_by_id(struct gpu_box *box);
 void	gpu_box_free(struct gpu_box *box);
+/*
+ * Whether fn[j] is one of GPU g's card: g itself, or in its slot one of
+ * its vendor's card functions (the hold's rule, gpu_hold_slots).
+ */
+int	gpu_of_card(const struct gpu_box *box, size_t g, size_t j);
 /* A path's row slot, 0 to GPU_PATHS - 1, for one GPU_* path bit. */
 int	gpu_path_slot(uint8_t path);
 /* A row slot's path in doc/gpu.md's words: "native context", ... */
@@ -327,11 +374,6 @@ const char	*gpu_state_words(uint8_t state);
 struct gpu_vm {
 	const char	*gpu;		/* the held GPU named for it, or NULL */
 	int		 nctx;		/* its image has native-context Mesa */
-};
-/* The monitor's results at attach; NULL before. */
-struct gpu_attach {
-	uint16_t	proven;		/* bit N: check N proven at attach */
-	uint16_t	refused;	/* bit N: check N refused at attach */
 };
 struct gpu_pick {
 	uint8_t			 path;	/* GPU_VFIO, NCTX, VENUS, NONE */

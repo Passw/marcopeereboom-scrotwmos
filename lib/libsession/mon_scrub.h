@@ -1,0 +1,175 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_MON_SCRUB_H_
+#define _SESSION_MON_SCRUB_H_
+
+/*
+ * mon_scrub -- the monitor's hand-off of a held GPU, run for its scrub
+ * (doc/design-gpu-scrub.md, "How the monitor runs it"): the image opened
+ * first; a take child binds vfio-pci and opens the container and the
+ * group; the launch; SEED, SIZE, REPORT, CHALLENGE, ANSWER on the
+ * monitor's end of the bus, each under its deadline; the reap; a hold
+ * child resets the card and holds it again on pci-stub.  One GPU at a
+ * time, never blocking: the loop calls mon_scrub_tick each pass, and
+ * every sysfs write is in a child.  gpu_scrub.c checks what comes back.
+ * The hand-off has no scrub-only branch in the bind, the reset or the
+ * hold: a guest VM's hand-off runs it as it is.
+ */
+
+#include <sys/types.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lib/libsession/gpu.h"
+#include "lib/libsession/gpu_scrub.h"
+#include "lib/libsession/session.h"
+
+/* A card's functions the hand-off moves, the GPU's first. */
+#define MON_SCRUB_FNS		8
+#define MON_SCRUB_ADDR		16	/* dddd:bb:dd.f */
+/* What a child says of its writes: each one and its time. */
+#define MON_SCRUB_TEXT		480
+
+/* One hand-off: a GPU's card, from the box (mon_scrub_job_of). */
+struct mon_scrub_job {
+	char			fn[MON_SCRUB_FNS][MON_SCRUB_ADDR];
+	size_t			nfn;
+	int			group;		/* its IOMMU group */
+	int			flr;		/* check 5 passed by FLR */
+	char			bridge[MON_SCRUB_ADDR];	/* else its reset */
+	int			win;		/* the window BAR: 1, BAR1 */
+	struct scrub_row	row;
+};
+
+/*
+ * The monitor's parts, and the tests' fakes of them.  A NULL now, rnd,
+ * fork, kill or write is the real one: CLOCK_MONOTONIC in ms, getrandom,
+ * fork, kill, and a write of a sysfs file (the children's).  files opens
+ * the launcher's files (session_vm_files_open), vmm_ok tells whether the
+ * VMM may run (NULL: it may), files_close closes the
+ * monitor's copies (session_vm_files_close), launch is monitor_launch,
+ * cleanup ends the scrub's cgroup, alert raises a GPU's alert, say logs
+ * a "gpu:" line.
+ */
+struct mon_scrub_ops {
+	uint64_t	(*now)(void);
+	int		(*rnd)(void *, size_t);
+	pid_t		(*fork)(void);
+	int		(*kill)(pid_t, int);
+	int		(*write)(const char *, const char *, const char *);
+	int		(*files)(struct session_config *, char *, size_t);
+	int		(*vmm_ok)(const char *);
+	void		(*files_close)(struct session_config *);
+	pid_t		(*launch)(struct session_config *);
+	void		(*cleanup)(void);
+	void		(*alert)(uint32_t, size_t);
+	void		(*say)(const char *);
+};
+
+/* Where a hand-off is. */
+#define MON_SCRUB_IDLE		0
+#define MON_SCRUB_TAKE		1	/* the take child's answer */
+#define MON_SCRUB_TAKE_REAP	2	/* a killed take child's reap */
+#define MON_SCRUB_RUN		3	/* the VMM, its records */
+#define MON_SCRUB_VMM_REAP	4	/* a killed VMM's reap */
+#define MON_SCRUB_HOLD		5	/* the hold child's answer */
+#define MON_SCRUB_HOLD_REAP	6	/* the hold child's reap */
+
+struct mon_scrub {
+	const struct mon_scrub_ops	*ops;
+	const char		*sysroot;	/* /sys */
+	const char		*dev;		/* /dev */
+	const char		*vmm;		/* swm-vmm */
+	int			 phase;		/* MON_SCRUB_* */
+	struct gpu_one		*o;		/* the GPU's state */
+	size_t			 g;		/* its index, for its alert */
+	struct mon_scrub_job	 job;
+	char			 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
+	struct session_config	 cfg;
+	uint64_t		 bar1;		/* the window's length */
+	pid_t			 child;		/* take or hold, or -1 */
+	int			 ch;		/* its answer's end, or -1 */
+	int			 retried;	/* the hold's second try */
+	pid_t			 vmm_pid;	/* or -1 */
+	int			 bus;		/* the monitor's end, or -1 */
+	uint64_t		 t_launch, by;	/* ms: the next deadline */
+	uint64_t		 t_end;
+	struct scrub_rx		 rx;
+	uint8_t			 seed[SCRUB_SEED_LEN];
+	uint64_t		 addr[SCRUB_WORDS];	/* the challenge */
+	struct scrub_seen	 seen;
+	int			 left;		/* not held after the hold */
+	int			 reset_bad;
+	int			 force;		/* a reason found first */
+	char			 text[2 * MON_SCRUB_TEXT];	/* the writes */
+};
+
+void	mon_scrub_init(struct mon_scrub *, const struct mon_scrub_ops *,
+	    const char *sysroot, const char *dev, const char *vmm);
+
+/*
+ * Whether a hand-off may take a GPU in state: the scrub only one not
+ * scrubbed, a guest VM (guest 1) only a clean one.  1 or 0.
+ */
+int	mon_scrub_hand_ok(uint8_t state, int guest);
+
+/*
+ * The GPU the scrub takes next: held, its gate run with no check failed,
+ * its VFIO row allowed, not scrubbed; the first, or -1.  None while one
+ * runs, nor on a box not read.
+ */
+int	mon_scrub_pick(const struct gpu_box *);
+
+/*
+ * GPU g's hand-off from the box: its card's functions as held, its
+ * group, its reset, its row's scrub.  0, or -1 (too many functions, no
+ * group).
+ */
+int	mon_scrub_job_of(const struct gpu_box *, size_t g,
+	    struct mon_scrub_job *);
+
+/*
+ * The scrub of one GPU, its state o (index g, for its alert): refused
+ * (-1) unless idle and o's state is not scrubbed.  The image is opened
+ * here, before anything is written; a refusal ends it "signature".
+ */
+int	mon_scrub_start(struct mon_scrub *, const struct mon_scrub_job *,
+	    struct gpu_one *o, size_t g);
+
+/*
+ * A pass of the loop: what the child's end (ch) or the bus (bus) has,
+ * each 1 when the poll found it ready, then the deadlines.  The wait
+ * the loop may poll for, in ms, at most 1000.
+ */
+int	mon_scrub_step(struct mon_scrub *, int ch, int bus);
+
+/* At the loop's pass: start the next GPU of box if idle, then step. */
+int	mon_scrub_tick(struct mon_scrub *, struct gpu_box *, int ch,
+	    int bus);
+
+/* A child reaped: 1 when it was the hand-off's (the VMM, a child). */
+int	mon_scrub_reaped(struct mon_scrub *, pid_t, int status);
+
+/* The descriptors the loop polls: the child's answer, the bus; -1. */
+int	mon_scrub_ch(const struct mon_scrub *);
+int	mon_scrub_bus(const struct mon_scrub *);
+
+/* The monitor stops: its VMM and child killed, no hold after. */
+void	mon_scrub_stop(struct mon_scrub *);
+
+#endif /* _SESSION_MON_SCRUB_H_ */

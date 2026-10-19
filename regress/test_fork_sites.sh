@@ -44,6 +44,7 @@ bin/swm-wl/stubs.c|run_deferred_autoruns|1|-|-|close-on-exec only; dom0 as PID 1
 lib/libsession/driver_none.c|none_create|1|-|-|the session daemon on the host, close-on-exec only
 lib/libsession/dbus.c|session_dbus_system_start|1|session_dbus_system_start|closefrom|
 lib/libsession/net_uplink.c|net_uplink_open_start|1|uplink_child|closefrom|
+lib/libsession/mon_scrub.c|hand_fork|1|hand_fork|closefrom|
 lib/libsession/driver_container.c|have_cap_sys_admin|1|-|-|a probe: unshare, _exit; no other code, no execve
 lib/libsession/net_dhcp.c|net_dhcp_start|1|engine_exec|closefrom|
 lib/libsession/session.c|reaper_exec|1|-|-|the session's program, forked by its PID 1 after the relay's sweep

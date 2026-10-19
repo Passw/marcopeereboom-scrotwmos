@@ -86,7 +86,8 @@ VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i91
 ifeq ($(shell uname -m),x86_64)
 KVM_TESTS = $(B)/test_vmm_halt
 # The bzImage loader: the x86_64 backend, but no KVM, so `check` runs it.
-X86_TESTS = $(B)/test_vmm_load $(B)/test_vfio $(B)/test_scrub
+X86_TESTS = $(B)/test_vmm_load $(B)/test_vfio $(B)/test_scrub \
+	$(B)/test_gpu_table
 endif
 
 # Namespace tests require CAP_SYS_ADMIN to run; `check` builds them but
@@ -95,7 +96,7 @@ endif
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan $(B)/scrub_drive
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these include; see lib/libswm/Makefile.  A key name resolves through the
@@ -115,12 +116,11 @@ $(B)/test_frame_copy: test_frame_copy.c ../bin/scrotwmd/frame_copy.c \
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
 		$(LDFLAGS) -o $@ test_frame_copy.c ../bin/scrotwmd/frame_copy.c
 
-# The monitor's checks of a GPU scrub (doc/design-gpu-scrub.md):
-# the records, the REPORT, the challenge, the exits, the verdict.
-$(B)/test_mon_scrub: test_mon_scrub.c ../lib/libsession/gpu_scrub.c \
-    ../lib/libsession/gpu_scrub.h ../vmm/scrub_wire.h | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
-		$(LDFLAGS) -o $@ test_mon_scrub.c ../lib/libsession/gpu_scrub.c
+# The monitor's GPU scrub (doc/design-gpu-scrub.md): its checks,
+# then its routine on a fake sysroot, clock and launch.
+$(B)/test_mon_scrub: test_mon_scrub.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_mon_scrub.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # GPU hang blame's parser and join on the fixture records in mon_hang/,
 # and its owner map on a fake proc tree.
@@ -171,8 +171,8 @@ $(B)/test_guest_mesa: test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c \
 	    ../bin/scrotwmd/guest_gpu.c
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
-$(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c $(COMPAT)
+$(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c $(COMPAT)
 
 
 # The guru's set: what waits to be shown, what goes when it is full.
@@ -337,6 +337,12 @@ $(B)/keys_open_disk: keys_open_disk.c $(LIBKEYS) | $(B)
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
 # boot test and verify-appliance-usb.sh).
+# The monitor's scrub routine run as root on one held card, for
+# check-scrub's monitor legs (doc/design-gpu-scrub.md, "Tests").
+$(B)/scrub_drive: scrub_drive.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ scrub_drive.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+
 $(B)/handoff_scan: handoff_scan.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
 
@@ -665,6 +671,17 @@ $(B)/test_scrub: $(SCRUB_SRCS) ../bin/swm-scrub/scrub.h ../vmm/scrub_wire.h \
     $(RO)/tally.o | $(B)
 	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ $(SCRUB_SRCS) \
 	    $(RO)/tally.o
+
+# The GPU table against swm-scrub's backends and doc/gpu.md: each
+# allowed VFIO row's backend and scrub fields.
+GPU_TABLE_SRCS = test_gpu_table.c ../lib/libsession/gpu.c \
+    ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c \
+    ../bin/swm-scrub/ada.c ../bin/swm-scrub/scrub.c \
+    ../bin/swm-scrub/pattern.c
+$(B)/test_gpu_table: $(GPU_TABLE_SRCS) ../lib/libsession/gpu.h \
+    ../bin/swm-scrub/scrub.h $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. -D_GNU_SOURCE $(LDFLAGS) -o $@ \
+	    $(GPU_TABLE_SRCS) $(COMPAT)
 
 $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
@@ -1289,6 +1306,7 @@ $(X86_OKS): $(OK)/%: $(B)/% | $(OK)
 	@$<
 	@echo ""
 	@touch $@
+$(OK)/test_gpu_table: ../doc/gpu.md
 SUITES = test_tally \
 	test_e2elib \
 	test_dom0_payload \
@@ -1429,7 +1447,7 @@ $(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
 	@touch $@
 
 $(OK)/test_mon_scrub: $(B)/test_mon_scrub | $(OK)
-	@echo "=== Running the monitor's checks of a GPU scrub ==="
+	@echo "=== Running the monitor's GPU scrub: its checks and its routine ==="
 	@$(B)/test_mon_scrub
 	@echo ""
 	@touch $@

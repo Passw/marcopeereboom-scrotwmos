@@ -25,6 +25,7 @@
  */
 
 #include "lib/libsession/alert.h"
+#include "lib/libsession/gpu_scrub.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/net_trunk.h"	/* NET_TRUNK_NAME */
 #include "lib/libsession/net_switch.h"
@@ -278,6 +279,13 @@ test_record(void)
 	r.count = 1; memset(r.name, 'a', sizeof(r.name));
 	CHECK(fails_check(&r, "name unterminated"),
 	    "refused: a GPU alert whose name has no NUL");
+	r = g; r.code = ALERT_GPU_SCRUB(SCRUB_W_LEFT);
+	r.object = alert_gpu_obj("0000:01:00.0", 1);
+	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	    "record: a scrub's alert about its GPU");
+	r.object = ALERT_OBJ_NONE;
+	CHECK(fails_check(&r, "object"),
+	    "refused: a scrub's alert about no GPU");
 	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_GPU_OBJ_INDEX | 17;
 	CHECK(fails_check(&r, "object"),
 	    "refused: a GPU index past the box's GPU_MAX");

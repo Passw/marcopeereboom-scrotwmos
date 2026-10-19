@@ -3671,9 +3671,17 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			return (-1);
 		argv[ac++] = (char *)"-A";
 		argv[ac++] = (char *)cfg->vfio_fns;
-		/* The scrub: no map, no interrupt, a headless bus. */
-		if (cfg->scrub)
+		/*
+		 * The scrub: no map, no interrupt, a headless bus; -t, a
+		 * fence behind the monitor's own deadlines.
+		 */
+		if (cfg->scrub) {
 			argv[ac++] = (char *)"-X";
+			argv[ac++] = (char *)"-t";
+			if ((argv[ac++] = argfmt(buf, len, &off, "%d",
+			    SCRUB_VMM_S)) == NULL)
+				return (-1);
+		}
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the

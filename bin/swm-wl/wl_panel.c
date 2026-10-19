@@ -2794,7 +2794,7 @@ static void
 f9_gpu_one(const struct helper_gpu *h)
 {
 	const struct gpu_row	*r = NULL;
-	char			 w[96], why[F9_GPU_COLS];
+	char			 w[96], why[F9_GPU_COLS], sw[96];
 	size_t			 p, k;
 
 	for (p = HELPER_GPU_PATHS; r == NULL && p-- > 0;)
@@ -2831,6 +2831,9 @@ f9_gpu_one(const struct helper_gpu *h)
 		    gpu_checks[k].unproven != NULL)
 			f9_cat(why, sizeof(why), "; %s",
 			    gpu_checks[k].unproven);
+	gpu_scrub_line(h, sw, sizeof(sw));
+	if (sw[0] != '\0')
+		f9_cat(why, sizeof(why), "; %s", sw);
 	f9_gpu_add("  %-8s %s%s", "", w, why);
 }
 

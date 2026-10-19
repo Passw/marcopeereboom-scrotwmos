@@ -25,6 +25,7 @@
  */
 
 #include "lib/libsession/alert.h"
+#include "lib/libsession/gpu_scrub.h"
 #include "vmm/vmm_exit.h"
 
 #include <signal.h>
@@ -154,6 +155,21 @@ defined_legs(void)
 		ALERT_GPU_GROUP, ALERT_GPU_ATS,
 		ALERT_GPU_NOT_GIVEN, ALERT_GPU_SHARED_OFF, ALERT_GPU_HANGS_OFF,
 		ALERT_GPU_LOST, ALERT_GPU_HANG, ALERT_GPU_TAKEN,
+		ALERT_GPU_SCRUB(SCRUB_W_SIGNATURE),
+		ALERT_GPU_SCRUB(SCRUB_W_HANDOFF),
+		ALERT_GPU_SCRUB(SCRUB_W_SETUP),
+		ALERT_GPU_SCRUB(SCRUB_W_DEVICE),
+		ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT),
+		ALERT_GPU_SCRUB(SCRUB_W_CRASH),
+		ALERT_GPU_SCRUB(SCRUB_W_MALFORMED),
+		ALERT_GPU_SCRUB(SCRUB_W_GUEST),
+		ALERT_GPU_SCRUB(SCRUB_W_SIZE),
+		ALERT_GPU_SCRUB(SCRUB_W_MISMATCH),
+		ALERT_GPU_SCRUB(SCRUB_W_CHALLENGE),
+		ALERT_GPU_SCRUB(SCRUB_W_SCRATCH),
+		ALERT_GPU_SCRUB(SCRUB_W_REMAINDER),
+		ALERT_GPU_SCRUB(SCRUB_W_RESET),
+		ALERT_GPU_SCRUB(SCRUB_W_LEFT),
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};
@@ -215,6 +231,10 @@ id_legs(void)
 	check(strcmp(id, "gpu 0000:01:00.0") == 0, "its words: the address");
 	alert_object(id, sizeof(id), ALERT_GPU_RESET, ALERT_GPU_OBJ_INDEX | 5);
 	check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
+	alert_object(id, sizeof(id), ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT),
+	    0x00000100U);
+	check(strcmp(id, "gpu 0000:01:00.0") == 0,
+	    "a scrub not clean: the GPU's address");
 	alert_object(id, sizeof(id), ALERT_GPU_NOT_GIVEN, 3);
 	check(strcmp(id, "object 00000003") == 0,
 	    "a VM's GPU not given: the session's object, not a GPU");

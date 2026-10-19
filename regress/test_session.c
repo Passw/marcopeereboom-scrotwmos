@@ -732,6 +732,9 @@ test_scrub_config(void)
 	    "scrub: -f, then the signed blob");
 	ASSERT(a > 0 && x == a + 2 && strcmp(argv[a + 1], fns) == 0 &&
 	    strcmp(argv[a - 1], "8") == 0, "scrub: -C -V -A, then -X");
+	ASSERT(strcmp(argv[x + 1], "-t") == 0 &&
+	    strcmp(argv[x + 2], "600") == 0 && SCRUB_VMM_S == 600,
+	    "scrub: -t at SCRUB_MAX_MS, a second fence");
 	ASSERT(u == -1, "scrub: no -u, its guest has no user");
 	ASSERT(strcmp(argv[i - 2], "-c") == 0 && strcmp(argv[i - 1], "1") == 0,
 	    "scrub: one vCPU");

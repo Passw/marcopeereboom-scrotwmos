@@ -146,6 +146,15 @@
 #define ALERT_GPU_GROUP		ALERT_GPU_CHECK(7)
 #define ALERT_GPU_ATS		ALERT_GPU_CHECK(8)
 /*
+ * A held GPU's scrub was not clean (doc/design-gpu-scrub.md, "What F4 and
+ * F9 show"): its code the reason, gpu_scrub.h SCRUB_W_SIGNATURE to
+ * SCRUB_W_LEFT, the last "left on vfio-pci".  Raised once a boot a GPU,
+ * its object the GPU, its name ".", as the gate's.
+ */
+#define ALERT_GPU_C_SCRUB	4
+#define ALERT_GPU_SCRUB(why)						\
+	ALERT_CODE(0, ALERT_S_GPU, ALERT_GPU_C_SCRUB, (why))
+/*
  * A VM started with no GPU: the tree picked a path this build cannot give
  * (doc/design-vm-gpu.md, "The monitor"), and it got -G none.  Its object
  * is the session's slot, as a session's end's is.
@@ -213,10 +222,14 @@ int				 alert_rank(uint32_t code);
  * packed address, or the index form.
  */
 uint32_t			 alert_gpu_obj(const char *addr, size_t index);
-/* Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate class. */
+/*
+ * Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate and
+ * scrub classes.
+ */
 #define alert_obj_is_gpu(code)						\
 	(ALERT_SUB(code) == ALERT_S_GPU &&				\
-	ALERT_CLASS(code) == ALERT_GPU_C_GATE)
+	(ALERT_CLASS(code) == ALERT_GPU_C_GATE ||			\
+	ALERT_CLASS(code) == ALERT_GPU_C_SCRUB))
 /* Whether object is a GPU's, either form. */
 int				 alert_gpu_obj_ok(uint32_t object);
 /*

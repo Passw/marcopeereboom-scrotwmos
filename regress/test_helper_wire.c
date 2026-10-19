@@ -4311,7 +4311,7 @@ test_gpu_hang_lines(void)
 	size_t				k;
 	int				ok = 1;
 
-	ASSERT(sizeof(struct helper_gpu_status) == 16 + 16 * 52 + 768,
+	ASSERT(sizeof(struct helper_gpu_status) == 16 + 16 * 60 + 768,
 	    "gpu: GPU_STATUS's record is its 16 GPUs and its hang part");
 	gpu_status_box(&s);
 	for (k = 0; k < sizeof(want) / sizeof(want[0]); k++)

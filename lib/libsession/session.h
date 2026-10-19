@@ -59,6 +59,7 @@
 #define SCRUB_RAM		(128ULL << 20)
 #define SCRUB_VMM_MEM		(64ULL << 20)	/* the VMM's own, over it */
 #define SCRUB_CPU_WEIGHT	50	/* dom0's compositor, 100, wins */
+#define SCRUB_VMM_S		600	/* -t: gpu_scrub.h SCRUB_MAX_MS */
 
 /*
  * A VM's NIC modes, the monitor giving the VMM its -n (or the trunk's

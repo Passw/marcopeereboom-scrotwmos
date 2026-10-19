@@ -453,6 +453,16 @@ struct helper_gpu {
 	uint16_t	unproven;	/* bit N: check N not proven */
 	uint16_t	ats;		/* HELPER_ATS_*, the GPU's own */
 	char		drv[HELPER_GPU_DRV];	/* "" for none */
+	/*
+	 * Its scrub (doc/design-gpu-scrub.md, "What F4 and F9 show"):
+	 * gpu.h GPU_SCRUB_*, the reason (gpu_scrub.h SCRUB_W_*) and the
+	 * REPORT's own (SCRUB_R_*) when not clean, and a clean run's time.
+	 */
+	uint8_t		scrub;
+	uint8_t		scrub_why;
+	uint8_t		scrub_guest;
+	uint8_t		pad;		/* 0 */
+	uint32_t	scrub_ms;
 };
 /*
  * This boot's GPU hangs, for F9 (doc/design-gpu-blame.md, "F9"): the
@@ -504,13 +514,15 @@ struct helper_gpu_status {
 	struct helper_gpu	g[HELPER_GPUS];
 	struct helper_gpu_hangs	hangs;
 };
-_Static_assert(sizeof(struct helper_gpu) == 52, "helper_gpu is packed");
+_Static_assert(sizeof(struct helper_gpu) == 60, "helper_gpu is packed");
 _Static_assert(offsetof(struct helper_gpu, vendor) == 16 &&
     offsetof(struct helper_gpu, where) == 20 &&
     offsetof(struct helper_gpu, row) == 24 &&
     offsetof(struct helper_gpu, fails) == 30 &&
     offsetof(struct helper_gpu, unproven) == 32 &&
-    offsetof(struct helper_gpu, drv) == 36, "helper_gpu's fields");
+    offsetof(struct helper_gpu, drv) == 36 &&
+    offsetof(struct helper_gpu, scrub) == 52 &&
+    offsetof(struct helper_gpu, scrub_ms) == 56, "helper_gpu's fields");
 _Static_assert(sizeof(struct helper_gpu_status) ==
     16 + HELPER_GPUS * sizeof(struct helper_gpu) +
     sizeof(struct helper_gpu_hangs), "helper_gpu_status is packed");
