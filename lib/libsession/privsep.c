@@ -39,6 +39,7 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_gfx.h"
+#include "lib/libsession/mon_log.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
@@ -143,6 +144,12 @@ struct monitor_session {
 	 * event.  The slot is free only once it is reaped too.
 	 */
 	struct mon_gfx	gfx;
+	/*
+	 * Its launches' standard error through the monitor (mon_log.h):
+	 * the session's own, and its vmm-gfx's.  -1 none.
+	 */
+	struct mon_log	out;
+	struct mon_log	gfx_out;
 };
 
 int				privsep_monitor_fd = -1;
@@ -228,6 +235,13 @@ static long long		monitor_dhcp_link_ms;	/* the next link read */
  * monitor is going down.
  */
 static struct net_trunk		monitor_trunk = { .pid = -1, .ctl = -1 };
+static struct mon_log		monitor_trunk_out;	/* the VMM's stderr */
+/*
+ * The read ends of the last launch's pipe (monitor_launch): a vmm-gfx's,
+ * and any other launch's.  Its caller takes them (monitor_out_take); -1
+ * none.
+ */
+static int			monitor_out_main = -1, monitor_out_gfx = -1;
 static char			monitor_trunk_vmm[SESSION_PATH_MAX];
 static int			monitor_trunk_off;
 static uid_t			monitor_trunk_owner;	/* the operator */
@@ -311,6 +325,34 @@ monitor_now_ms(void)
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/*
+ * A session's line onto the monitor's own standard error, whole, in one
+ * write: the kernel's log on dom0 (bin/swm-wl/main.c), one record a line.
+ */
+static void
+monitor_out_line(void *arg, const char *line, size_t len)
+{
+	(void)arg;
+	(void)write(STDERR_FILENO, line, len);
+}
+
+/* The launch's read end *fd into l, under name; *fd -1 after. */
+static void
+monitor_out_take(struct mon_log *l, int *fd, const char *name)
+{
+	if (*fd >= 0)
+		mon_log_open(l, *fd, name, (uint64_t)monitor_now_ms(),
+		    monitor_out_line, NULL);
+	*fd = -1;
+}
+
+/* l's last lines out, its pipe closed. */
+static void
+monitor_out_close(struct mon_log *l)
+{
+	mon_log_close(l, (uint64_t)monitor_now_ms(), monitor_out_line, NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -777,12 +819,18 @@ monitor_alloc_session(void)
 			 * have_dc/lock_fd/port, but zero the reused slot so a
 			 * future missed teardown can never present a stale live
 			 * dc (or a stale lock_fd or port) as a fresh session --
-			 * though a missed port close is then a leak.
+			 * though a missed port close is then a leak.  A
+			 * vmm-gfx's output pipe whose hang-up was not read
+			 * yet is closed first.
 			 */
+			monitor_out_close(&msessions[i].out);
+			monitor_out_close(&msessions[i].gfx_out);
 			memset(&msessions[i], 0, sizeof(msessions[i]));
 			msessions[i].lock_fd = -1;
 			msessions[i].port = -1;
 			mon_gfx_init(&msessions[i].gfx);
+			mon_log_init(&msessions[i].out);
+			mon_log_init(&msessions[i].gfx_out);
 			return (&msessions[i]);
 		}
 	}
@@ -835,6 +883,8 @@ monitor_session_release(struct monitor_session *ms)
 {
 	int	mapped = ms->have_dc || ms->have_dc_home;
 
+	/* Its last lines out, before its end's own. */
+	monitor_out_close(&ms->out);
 	if (ms->port != -1 && !ms->held) {
 		/*
 		 * If the net VM was told of the port, its DEL goes there and
@@ -2995,6 +3045,7 @@ reap_sessions(void)
 				mon_async_raise(&monitor_alerts, code,
 				    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
 				    (uint64_t)monitor_now_ms());
+			monitor_out_close(&monitor_trunk_out);
 			/* A take's restart is no end, nor a wait. */
 			if (!quiet)
 				monitor_trunk_capped();
@@ -3019,6 +3070,7 @@ reap_sessions(void)
 			else
 				warnx("vmm-gfx %s: exited %d",
 				    msessions[i].name, WEXITSTATUS(status));
+			monitor_out_close(&msessions[i].gfx_out);
 			monitor_gfx_cgroup_ends(&msessions[i]);
 			continue;
 		}
@@ -3079,6 +3131,7 @@ kill_all_sessions(void)
 		(void)session_kill(monitor_trunk.pid, 0, 5000, NULL);
 		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid, 0,
 		    (uint64_t)monitor_now_ms());
+		monitor_out_close(&monitor_trunk_out);
 		(void)session_cleanup(NET_TRUNK_NAME);
 	}
 	monitor_held_free_all();
@@ -3091,6 +3144,7 @@ kill_all_sessions(void)
 			(void)session_kill(pid, 0, 5000, NULL);
 			(void)mon_gfx_reaped(&msessions[i].gfx, pid, 0);
 			(void)mon_gfx_judge(&msessions[i].gfx, 0, 0);
+			monitor_out_close(&msessions[i].gfx_out);
 		}
 		if (msessions[i].active) {
 			(void)session_kill(msessions[i].child_pid, 0, 5000,
@@ -3712,9 +3766,30 @@ monitor_launch(struct session_config *cfg)
 {
 	sigset_t	mask, omask;
 	pid_t		pid;
-	int		trunk, err2 = -1, nullfd;
+	int		trunk, err2 = -1, nullfd, lp[2] = { -1, -1 };
+	int		*keep;
 
 	trunk = cfg->net == SESSION_NET_TRUNK;
+	/*
+	 * Its standard error a pipe of the monitor's (mon_log.h).  With no
+	 * pipe it keeps the monitor's, said.
+	 */
+	keep = cfg->kind == SESSION_KIND_GFX ? &monitor_out_gfx :
+	    &monitor_out_main;
+	if (*keep >= 0)
+		(void)close(*keep);
+	*keep = -1;
+	if (pipe2(lp, O_CLOEXEC) != 0 ||
+	    fcntl(lp[0], F_SETFL, O_NONBLOCK) != 0) {
+		warn("session %s: its output pipe; its lines unbudgeted",
+		    cfg->name);
+		if (lp[0] >= 0)
+			(void)close(lp[0]);
+		if (lp[1] >= 0)
+			(void)close(lp[1]);
+		lp[0] = lp[1] = -1;
+	}
+	cfg->log_fd = lp[1] > 0 ? lp[1] : 0;
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGCHLD);
 	(void)sigprocmask(SIG_BLOCK, &mask, &omask);
@@ -3735,6 +3810,14 @@ monitor_launch(struct session_config *cfg)
 	if (cfg->kind == SESSION_KIND_VM)
 		monitor_stdout_null();
 	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+	/* The child has the write end, or nobody does. */
+	if (lp[1] >= 0)
+		(void)close(lp[1]);
+	cfg->log_fd = 0;
+	if (pid >= 0)
+		*keep = lp[0];
+	else if (lp[0] >= 0)
+		(void)close(lp[0]);
 	return (pid);
 }
 
@@ -4140,6 +4223,18 @@ handle_create(int ctl_fd)
 	monitor_gfx_gpu(&cfg, &gfxgpu, gfxnode, sizeof(gfxnode));
 	child_pid = mon_gfx_launch(&ms->gfx, &cfg, (int)(ms - msessions),
 	    &gfxgpu, monitor_launch, &gfxcode);
+	/*
+	 * Their standard error, the monitor's to read: the session's own and
+	 * its vmm-gfx's, if it got one.  A failed launch's slot release
+	 * closes them.
+	 */
+	{
+		char	gname[MON_LOG_NAME];
+
+		(void)snprintf(gname, sizeof(gname), "vmm-gfx %s", ms->name);
+		monitor_out_take(&ms->out, &monitor_out_main, ms->name);
+		monitor_out_take(&ms->gfx_out, &monitor_out_gfx, gname);
+	}
 	/*
 	 * The port's switch end is the monitor's: into the slot whether the
 	 * launch worked or not, so the release on every path closes it.
@@ -5504,6 +5599,8 @@ monitor_trunk_tick(void)
 			} else {
 				net_trunk_started(&monitor_trunk, pid, ctl,
 				    now);
+				monitor_out_take(&monitor_trunk_out,
+				    &monitor_out_main, "trunk");
 				warnx("trunk: started (pid %d) for %d ports",
 				    (int)pid, live);
 				/* Its bus, the compositor's end: no copy. */
@@ -5529,21 +5626,57 @@ monitor_trunk_tick(void)
 	return (due < 1000 ? (int)due : 1000);
 }
 
-/* The monitor's own descriptors in its poll set, pfd[0] to pfd[8]. */
-#define MONITOR_PFD_OWN	9
+/*
+ * The monitor's own descriptors in its poll set, pfd[0] to pfd[9]; then
+ * each slot's VM end pipe, its output pipe and its vmm-gfx's.
+ */
+#define MONITOR_PFD_OWN	10
+#define MONITOR_PFD_N	(MONITOR_PFD_OWN + 3 * MONITOR_MAX_SESSIONS)
+
+/*
+ * One pass of the sessions' output (mon_log.h): each pipe the poll found
+ * ready read once, all of them together at most MON_LOG_PASS of lines;
+ * the trunk's first, then the slots from where the last pass stopped, so
+ * a full pass leaves no slot unread for good.  A pipe that hung up is
+ * closed by its read.
+ */
+static void
+monitor_out_pass(const struct pollfd *pfd)
+{
+	static int	next;
+	size_t		pass = 0;
+	uint64_t	now = (uint64_t)monitor_now_ms();
+	int		i, j, k;
+
+	if (pfd[9].fd >= 0 && pfd[9].revents != 0)
+		(void)mon_log_read(&monitor_trunk_out, now, &pass,
+		    monitor_out_line, NULL);
+	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
+		i = (next + j) % MONITOR_MAX_SESSIONS;
+		k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
+		if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+			(void)mon_log_read(&msessions[i].out, now, &pass,
+			    monitor_out_line, NULL);
+		if (pfd[k + 1].fd >= 0 && pfd[k + 1].revents != 0)
+			(void)mon_log_read(&msessions[i].gfx_out, now, &pass,
+			    monitor_out_line, NULL);
+	}
+	next = (next + 1) % MONITOR_MAX_SESSIONS;
+}
 
 static void
 monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
     int async_fd)
 {
 	struct sigaction	sa;
-	/* The monitor's own, then each slot's end pipe (mon_gfx.h). */
-	struct pollfd		pfd[MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS];
+	/* The monitor's own, then each slot's pipes (MONITOR_PFD_N). */
+	struct pollfd		pfd[MONITOR_PFD_N];
 	struct helper_cmd	cmd;
 	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
-	int			i;
+	uint64_t		lnow;
+	int			i, k;
 	int			child_gone;	/* broke on compositor EOF/HUP */
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
 
@@ -5634,9 +5767,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk.chan = chan_fd;
 	monitor_trunk_find();
-	/* No slot has a vmm-gfx, nor an end pipe to poll. */
-	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+	/*
+	 * No slot has a vmm-gfx, nor an end pipe to poll, nor any launch
+	 * an output pipe.
+	 */
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		mon_gfx_init(&msessions[i].gfx);
+		mon_log_init(&msessions[i].out);
+		mon_log_init(&msessions[i].gfx_out);
+	}
+	mon_log_init(&monitor_trunk_out);
 	monitor_uplink_open();
 	net_carrier_line_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -5788,9 +5928,30 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			pfd[MONITOR_PFD_OWN + i].events = POLLIN;
 			pfd[MONITOR_PFD_OWN + i].revents = 0;
 		}
+		/*
+		 * Each launch's output pipe (mon_log.h), the trunk's too: read
+		 * after the poll, a pass at most MON_LOG_PASS of lines; one
+		 * whose budget is spent not polled until it comes back.
+		 */
+		lnow = (uint64_t)monitor_now_ms();
+		pfd[9].fd = mon_log_wants(&monitor_trunk_out, lnow) ?
+		    monitor_trunk_out.fd : -1;
+		pfd[9].events = POLLIN;
+		pfd[9].revents = 0;
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+			k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
+			pfd[k].fd = mon_log_wants(&msessions[i].out, lnow) ?
+			    msessions[i].out.fd : -1;
+			pfd[k].events = POLLIN;
+			pfd[k].revents = 0;
+			pfd[k + 1].fd = mon_log_wants(&msessions[i].gfx_out,
+			    lnow) ? msessions[i].gfx_out.fd : -1;
+			pfd[k + 1].events = POLLIN;
+			pfd[k + 1].revents = 0;
+		}
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
-		nfds = poll(pfd, MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS,
+		nfds = poll(pfd, MONITOR_PFD_N,
 		    trunk_wait);
 		if (nfds < 0) {
 			if (errno == EINTR)
@@ -5811,6 +5972,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				    "killed", msessions[i].name);
 				mon_gfx_end_event(&msessions[i].gfx);
 			}
+
+		/* The sessions' output, a pass's worth (monitor_out_pass). */
+		monitor_out_pass(pfd);
 
 		/*
 		 * The kernel asked for the console and is holding the

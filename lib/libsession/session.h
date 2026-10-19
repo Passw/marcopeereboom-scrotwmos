@@ -526,6 +526,12 @@ struct session_config {
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	int			 bus_fd;	/* set by session_launch */
+	/*
+	 * The monitor's: the write end of the pipe the launch's standard
+	 * error becomes (lib/libsession/mon_log.h), so no session writes
+	 * the kernel's log itself.  0 none: the launcher's own is kept.
+	 */
+	int			 log_fd;
 
 	/*
 	 * Custom exec mode.  If argv is non-NULL, exec daemon_path

@@ -6242,6 +6242,72 @@ read_cgroup_file(const char *path, char *buf, size_t len)
 	return (0);
 }
 
+/*
+ * A launch given a log pipe (log_fd, the monitor's: mon_log.h): its
+ * standard error is the pipe, so its lines reach the monitor and never
+ * the kernel's log by the inherited descriptor; its standard output is
+ * the launcher's, unchanged.  The parent's write end stays its own to
+ * close.
+ */
+static void
+test_launch_log_fd(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[4];
+	char			 out[] = "/tmp/logfd-out.XXXXXX";
+	char			 buf[256];
+	pid_t			 pid;
+	ssize_t			 n;
+	size_t			 got = 0;
+	int			 lp[2], ofd, saved;
+
+	TEST(launch_log_fd);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	(void)session_cleanup("logfd");
+	default_config(&cfg);
+	cfg.name = "logfd";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sh";
+	argv[0] = "sh";
+	argv[1] = "-c";
+	argv[2] = "echo to-stderr >&2; echo to-stdout";
+	argv[3] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+	ASSERT(pipe(lp) == 0, "pipe");
+	ASSERT((ofd = mkstemp(out)) >= 0, "mkstemp");
+	(void)fflush(stdout);
+	saved = dup(STDOUT_FILENO);
+	(void)dup2(ofd, STDOUT_FILENO);
+	cfg.log_fd = lp[1];
+	pid = session_launch(&cfg);
+	(void)dup2(saved, STDOUT_FILENO);
+	(void)close(saved);
+	ASSERT(pid > 0, "launch should succeed");
+	ASSERT(fcntl(lp[1], F_GETFD) != -1,
+	    "the parent's write end not closed by the launch");
+	(void)close(lp[1]);
+	(void)session_wait(pid);
+	(void)session_cleanup("logfd");
+	while (got < sizeof(buf) - 1 &&
+	    (n = read(lp[0], buf + got, sizeof(buf) - 1 - got)) > 0)
+		got += (size_t)n;
+	buf[got] = '\0';
+	(void)close(lp[0]);
+	ASSERT(strcmp(buf, "to-stderr\n") == 0,
+	    "standard error came through the pipe, and only it");
+	n = pread(ofd, buf, sizeof(buf) - 1, 0);
+	buf[n > 0 ? n : 0] = '\0';
+	(void)close(ofd);
+	(void)unlink(out);
+	ASSERT(strcmp(buf, "to-stdout\n") == 0,
+	    "standard output stayed the launcher's");
+	PASS();
+}
+
 static void
 test_cgroup_limits(void)
 {
@@ -9156,6 +9222,7 @@ main(int argc, char *argv[])
 	/* Cgroup integration — needs root + cgroup v2. */
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
+	test_launch_log_fd();
 	test_relay_signal_death();
 	test_pdeathsig_cascade();
 	test_vm_pdeathsig();

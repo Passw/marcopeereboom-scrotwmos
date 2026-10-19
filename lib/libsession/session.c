@@ -5790,6 +5790,18 @@ session_launch(struct session_config *cfg)
 			(void)close(sv[0]);
 		if (sync_fd[1] >= 0)
 			(void)close(sync_fd[1]);
+		/*
+		 * Standard error into the monitor's pipe (mon_log.h), before
+		 * anything is said: every line of the session goes through
+		 * the monitor's budget.  Standard output stays: a VM's guest
+		 * serial, budgeted by its VMM (vmm/serial.c); /dev/null for
+		 * the rest.
+		 */
+		if (cfg->log_fd > 0 && cfg->log_fd != STDERR_FILENO) {
+			if (dup2(cfg->log_fd, STDERR_FILENO) < 0)
+				_exit(SESSION_EXIT_FDSETUP);
+			(void)close(cfg->log_fd);
+		}
 		child_setup(cfg, sync_fd[0], root);
 		/* NOTREACHED */
 	}
