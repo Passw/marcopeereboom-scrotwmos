@@ -53,7 +53,7 @@ $(B)/www/.synced: $(shell find www -type f) | $(B)
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION | $(B)
+$(B)/%.o: %.c ../../release/VERSION Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

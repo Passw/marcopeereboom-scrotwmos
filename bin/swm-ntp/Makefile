@@ -60,13 +60,13 @@ all: $(PROG)
 $(B):
 	mkdir -p $(B)
 
-$(B)/v_ntpd.o: VENDOR/ntpd.c $(HDRS) | $(B)
+$(B)/v_ntpd.o: VENDOR/ntpd.c $(HDRS) Makefile | $(B)
 	$(CC) $(VCFLAGS) -Dmain=ntpd_main -c -o $@ VENDOR/ntpd.c
 
-$(B)/v_%.o: VENDOR/%.c $(HDRS) | $(B)
+$(B)/v_%.o: VENDOR/%.c $(HDRS) Makefile | $(B)
 	$(CC) $(VCFLAGS) -c -o $@ $<
 
-$(B)/%.o: %.c $(HDRS) | $(B)
+$(B)/%.o: %.c $(HDRS) Makefile | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(PROG): $(OBJS)

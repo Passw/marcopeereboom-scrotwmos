@@ -167,56 +167,56 @@ PAYLOAD = $(B)/payload.efi
 ROGUE = $(B)/rogue_initrd.efi
 WATCHDOG = $(B)/watchdog.efi
 payload: $(PAYLOAD) $(ROGUE) $(WATCHDOG)
-$(B)/chainload_test.o: chainload_test.c $(HDRS) | $(B)
+$(B)/chainload_test.o: chainload_test.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c chainload_test.c -o $@
 $(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o | $(B)
 	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(B)/chainload_test.o $(B)/rt.o -o $@
-$(B)/rogue_initrd.o: rogue_initrd.c $(HDRS) | $(B)
+$(B)/rogue_initrd.o: rogue_initrd.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c rogue_initrd.c -o $@
 $(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o | $(B)
 	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o -o $@
-$(B)/watchdog.o: watchdog.c $(HDRS) | $(B)
+$(B)/watchdog.o: watchdog.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c watchdog.c -o $@
 $(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o | $(B)
 	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(B)/watchdog.o $(B)/esp.o $(B)/rt.o -o $@
 
 # Our stub sources.
-$(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
+$(B)/swmstub.o: swmstub.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
-$(B)/swminstall.o: swminstall.c $(HDRS) | $(B)
+$(B)/swminstall.o: swminstall.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c swminstall.c -o $@
-$(B)/key-release.o: key.c $(HDRS) $(B)/release.key | $(B)
+$(B)/key-release.o: key.c $(HDRS) $(B)/release.key Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) $(STUB_KEY) -c key.c -o $@
-$(B)/key-installer.o: key.c $(HDRS) $(B)/release.key | $(B)
+$(B)/key-installer.o: key.c $(HDRS) $(B)/release.key Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) $(INSTALL_KEY) -c key.c -o $@
-$(B)/con.o: con.c $(HDRS) | $(B)
+$(B)/con.o: con.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c con.c -o $@
-$(B)/initrd.o: initrd.c $(HDRS) | $(B)
+$(B)/initrd.o: initrd.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c initrd.c -o $@
-$(B)/rt.o: rt.c $(HDRS) | $(B)
+$(B)/rt.o: rt.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c rt.c -o $@
-$(B)/esp.o: esp.c $(HDRS) | $(B)
+$(B)/esp.o: esp.c $(HDRS) Makefile | $(B)
 	$(CC) $(STUB_CFLAGS) -c esp.c -o $@
 
 # libkeys' own code.
-$(B)/keys.o: $(TOP)/lib/libkeys/keys.c | $(B)
+$(B)/keys.o: $(TOP)/lib/libkeys/keys.c Makefile | $(B)
 	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/keys.c -o $@
-$(B)/aead.o: $(TOP)/lib/libkeys/aead.c | $(B)
+$(B)/aead.o: $(TOP)/lib/libkeys/aead.c Makefile | $(B)
 	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/aead.c -o $@
 
 # Vendored crypto: OpenBSD bcrypt_pbkdf + blowfish (the password KDF) and
 # TweetNaCl (symmetric/hash/signature).  bcrypt calls crypto_hash_sha512;
 # route it to TweetNaCl's crypto_hash_sha512_tweet so no OpenBSD SHA-512
 # is needed.
-$(B)/bcrypt_pbkdf.o: $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c | $(B)
+$(B)/bcrypt_pbkdf.o: $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c Makefile | $(B)
 	$(CC) $(VEND_CFLAGS) -Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
 	    -c $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c -o $@
-$(B)/blowfish.o: $(TOP)/lib/libkeys/VENDOR/blowfish.c | $(B)
+$(B)/blowfish.o: $(TOP)/lib/libkeys/VENDOR/blowfish.c Makefile | $(B)
 	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/blowfish.c -o $@
-$(B)/tweetnacl.o: $(TOP)/lib/libkeys/VENDOR/tweetnacl.c | $(B)
+$(B)/tweetnacl.o: $(TOP)/lib/libkeys/VENDOR/tweetnacl.c Makefile | $(B)
 	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/tweetnacl.c -o $@
 
 $(B):

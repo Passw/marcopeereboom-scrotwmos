@@ -43,7 +43,7 @@ $(LIB): $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

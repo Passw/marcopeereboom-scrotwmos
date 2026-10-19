@@ -84,19 +84,19 @@ $(LIB): $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/sha256.o: ../libdigest/sha256.c | $(B)
+$(B)/sha256.o: ../libdigest/sha256.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/verify.o: $(SIGDIR)/verify.c | $(B)
+$(B)/verify.o: $(SIGDIR)/verify.c Makefile | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sigfile.o: $(SIGDIR)/file.c | $(B)
+$(B)/sigfile.o: $(SIGDIR)/file.c Makefile | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sig_%.o: $(SIGDIR)/%.c | $(B)
+$(B)/sig_%.o: $(SIGDIR)/%.c Makefile | $(B)
 	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

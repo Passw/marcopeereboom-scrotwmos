@@ -39,7 +39,7 @@ all: $(PROG)
 $(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
 
-$(B)/main.o: main.c | $(B)
+$(B)/main.o: main.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
 
 -include $(B)/main.d

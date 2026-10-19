@@ -116,7 +116,7 @@ static: $(BIN)
 TEST =		$(B)/test_vgfx_hw
 test: $(TEST)
 
-$(B)/%.o: ../../regress/%.c | $(B)
+$(B)/%.o: ../../regress/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_hw.o $(B)/gfx_node.o \
@@ -154,14 +154,14 @@ fuzz: $(FUZZ)
 $(FB):
 	mkdir -p $@
 
-$(FB)/%.o: %.c | $(FB)
+$(FB)/%.o: %.c Makefile | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(FB)/sysfs.o: ../../lib/libsession/sysfs.c | $(FB)
+$(FB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(FB)/%.o: ../../regress/%.c | $(FB)
+$(FB)/%.o: ../../regress/%.c Makefile | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a Makefile \
@@ -185,12 +185,12 @@ $(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%): $(B)/fuzz_vgfx_race_%: \
 $(B):
 	mkdir -p $@
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # Built as their own Makefile builds them, with no _GNU_SOURCE:
 # net_switch.c defines its own.
-$(B)/%.o: ../../lib/libsession/%.c | $(B)
+$(B)/%.o: ../../lib/libsession/%.c Makefile | $(B)
 	$(CC) $(filter-out -D_GNU_SOURCE,$(CFLAGS)) -MMD -MP -c -o $@ $<
 
 $(CENSUS_STAMP): | $(B)

@@ -130,34 +130,34 @@ $(PROG): $(OBJS) | $(B)
 	    { echo "vmm: $@ is not static-pie" >&2; rm -f $@.tmp; exit 1; }
 	mv $@.tmp $@
 
-$(B)/digest_sha256.o: ../lib/libdigest/sha256.c | $(B)
+$(B)/digest_sha256.o: ../lib/libdigest/sha256.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/seccomp.o: ../lib/libsession/seccomp.c | $(B)
+$(B)/seccomp.o: ../lib/libsession/seccomp.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/net_switch.o: ../lib/libsession/net_switch.c | $(B)
+$(B)/net_switch.o: ../lib/libsession/net_switch.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/fb_cmdline.o: ../kernel/fb_cmdline.c | $(B)
+$(B)/fb_cmdline.o: ../kernel/fb_cmdline.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/session_uid.o: ../lib/libsession/session_uid.c | $(B)
+$(B)/session_uid.o: ../lib/libsession/session_uid.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c | $(B)
+$(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/verify.o: $(SIGDIR)/verify.c | $(B)
+$(B)/verify.o: $(SIGDIR)/verify.c Makefile | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sigfile.o: $(SIGDIR)/file.c | $(B)
+$(B)/sigfile.o: $(SIGDIR)/file.c Makefile | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sig_%.o: $(SIGDIR)/%.c | $(B)
+$(B)/sig_%.o: $(SIGDIR)/%.c Makefile | $(B)
 	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c | $(B)
+$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # The footer check value is ours, never time()'s (brk_malloc.h).
@@ -184,7 +184,7 @@ $(PCITEST_STAMP): | $(B)
 	touch $@
 $(B)/main.o: $(PCITEST_STAMP)
 
-$(B)/%.o: %.c | $(B)
+$(B)/%.o: %.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(OBJS:.o=.d)

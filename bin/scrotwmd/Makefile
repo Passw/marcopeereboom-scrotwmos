@@ -74,28 +74,28 @@ OBJS = $(B)/main.o $(B)/guest.o $(B)/guest_frame.o $(B)/guest_gpu.o $(B)/guest_k
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(B)/main.o: main.c $(PROTO_HDR) | $(B)
+$(B)/main.o: main.c $(PROTO_HDR) Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
 
-$(B)/guest.o: guest.c | $(B)
+$(B)/guest.o: guest.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
 
-$(B)/guest_frame.o: guest_frame.c | $(B)
+$(B)/guest_frame.o: guest_frame.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_frame.c
 
-$(B)/guest_gpu.o: guest_gpu.c | $(B)
+$(B)/guest_gpu.o: guest_gpu.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_gpu.c
 
-$(B)/guest_kms.o: guest_kms.c | $(B)
+$(B)/guest_kms.o: guest_kms.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_kms.c
 
-$(B)/%.o: ../../kernel/%.c | $(B)
+$(B)/%.o: ../../kernel/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/%.o: ../swm-wl/%.c | $(B)
+$(B)/%.o: ../swm-wl/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/%.o: ../../lib/libsession/%.c | $(B)
+$(B)/%.o: ../../lib/libsession/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(OBJS:.o=.d)

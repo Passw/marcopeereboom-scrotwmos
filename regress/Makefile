@@ -482,9 +482,9 @@ $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.
 # test's own copy): the C tally, the e2e library, the virtqueue.
 $(RO):
 	mkdir -p $@
-$(RO)/tally.o: tally.c | $(RO)
+$(RO)/tally.o: tally.c Makefile | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(RO)/e2e.o: e2e.c | $(RO)
+$(RO)/e2e.o: e2e.c Makefile | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 # The device models under clang's ThreadSanitizer: two vcpus at a
 # register block at once (test_two_vcpus) is a
@@ -553,7 +553,7 @@ tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vg
 		grep -h 'passed ---' $(TS)/$$t.log; \
 	done
 
-$(RO)/virtqueue.o: ../vmm/virtqueue.c | $(RO)
+$(RO)/virtqueue.o: ../vmm/virtqueue.c Makefile | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 -include $(wildcard $(RO)/*.d)
 
@@ -1175,6 +1175,7 @@ SUITES = test_tally \
 	test_media_key \
 	test_plan_gen \
 	test_release_stamp \
+	test_dep_names \
 	test_keys \
 	test_firmware \
 	test_home_keys \
@@ -1366,6 +1367,12 @@ $(OK)/test_world_repo: test_world_repo.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_media_key: $(B)/test_media_key | $(OK)
 	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
 	@$(B)/test_media_key
+	@echo ""
+	@touch $@
+
+$(OK)/test_dep_names: test_dep_names.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running the dependency files' names test (BUILDDIR, -MMD) ==="
+	@sh test_dep_names.sh
 	@echo ""
 	@touch $@
 

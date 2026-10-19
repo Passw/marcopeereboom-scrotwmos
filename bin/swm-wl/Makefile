@@ -57,7 +57,7 @@ $(OBJS): $(PROTO_HDR)
 
 DEPS	= $(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION | $(B)
+$(B)/%.o: %.c ../../release/VERSION Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)
@@ -144,7 +144,7 @@ $(DOM0_OBJS): $(PROTO_HDR) $(PREFIX_DONE)
 # The stamp above, here: D is set only now.
 $(D)/main.o $(D)/wl_panel.o: $(BUILD_STAMP)
 
-$(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION | $(D)
+$(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION Makefile | $(D)
 	$(CC) $(DOM0_CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(wildcard $(D)/*.d)
