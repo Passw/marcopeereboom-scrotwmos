@@ -52,7 +52,8 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
-	$(B)/test_alert $(B)/test_mon_hang $(B)/test_frame_copy \
+	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub \
+	$(B)/test_frame_copy \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_mesa \
@@ -112,6 +113,13 @@ $(B)/test_frame_copy: test_frame_copy.c ../bin/scrotwmd/frame_copy.c \
     ../bin/scrotwmd/frame_copy.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
 		$(LDFLAGS) -o $@ test_frame_copy.c ../bin/scrotwmd/frame_copy.c
+
+# The monitor's checks of a GPU scrub (doc/design-gpu-scrub.md):
+# the records, the REPORT, the challenge, the exits, the verdict.
+$(B)/test_mon_scrub: test_mon_scrub.c ../lib/libsession/gpu_scrub.c \
+    ../lib/libsession/gpu_scrub.h ../vmm/scrub_wire.h | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
+		$(LDFLAGS) -o $@ test_mon_scrub.c ../lib/libsession/gpu_scrub.c
 
 # GPU hang blame's parser and join on the fixture records in mon_hang/,
 # and its owner map on a fake proc tree.
@@ -1278,6 +1286,7 @@ SUITES = test_tally \
 	test_safe_text \
 	test_alert \
 	test_mon_hang \
+	test_mon_scrub \
 	test_frame_copy \
 	test_gpu_cfg \
 	test_fbuf \
@@ -1404,6 +1413,12 @@ $(OK)/test_safe_text: $(B)/test_safe_text | $(OK)
 $(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
 	@echo "=== Running the dom0 alert codes tests ==="
 	@$(B)/test_alert ../doc/installing.md
+	@echo ""
+	@touch $@
+
+$(OK)/test_mon_scrub: $(B)/test_mon_scrub | $(OK)
+	@echo "=== Running the monitor's checks of a GPU scrub ==="
+	@$(B)/test_mon_scrub
 	@echo ""
 	@touch $@
 
