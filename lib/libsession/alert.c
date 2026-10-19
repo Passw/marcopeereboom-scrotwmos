@@ -241,6 +241,26 @@ alert_dead(uint32_t code)
 	return ((code & ALERT_DEAD) != 0);
 }
 
+/* Each subsystem's word, by its ALERT_S_*: test_alert holds every one. */
+static const char *const	sub_names[16] = {
+	[ALERT_S_DISK] = "disk",
+	[ALERT_S_SESSION] = "session",
+	[ALERT_S_SPAWN] = "spawn",
+	[ALERT_S_ALERT] = "alerts",
+	[ALERT_S_NET] = "net",
+	[ALERT_S_POWER] = "power",
+	[ALERT_S_DOM0] = "dom0",
+	[ALERT_S_GPU] = "gpu",
+};
+
+const char *
+alert_sub_name(uint32_t code)
+{
+	const char	*s = sub_names[(code >> 24) & 0x0f];
+
+	return (s != NULL ? s : "?");
+}
+
 int
 alert_rank(uint32_t code)
 {

@@ -66,7 +66,7 @@ table_legs(void)
 	const struct alert_words	*t;
 	size_t				 n, i;
 	int				 order = 1, lines = 1, dead = 1;
-	int				 fields = 1;
+	int				 fields = 1, named = 1;
 
 	t = alert_table(&n);
 	check(n > 0, "the table has codes");
@@ -92,7 +92,13 @@ table_legs(void)
 			fields = 0;
 		if (alert_words(t[i].code) != &t[i])
 			order = 0;
+		if (strcmp(alert_sub_name(t[i].code), "?") == 0)
+			named = 0;
 	}
+	check(named, "each code's subsystem has a word (F4 says it)");
+	check(strcmp(alert_sub_name(ALERT_CODE(0, ALERT_S_GPU, 2, 2)),
+	    "gpu") == 0 && strcmp(alert_sub_name(ALERT_CODE(0, 0xf, 1, 1)),
+	    "?") == 0, "subsystem 8 is the gpu's; one with no word is ?");
 	check(order, "in code order, each code once, none 0, each found by "
 	    "its code");
 	check(lines, "three lines each, none empty, none over 64 columns");

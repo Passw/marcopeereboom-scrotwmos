@@ -189,6 +189,8 @@ const struct alert_words	*alert_table(size_t *n);
 const struct alert_words	*alert_words(uint32_t code);
 /* 1 if the code is a dead end. */
 int				 alert_dead(uint32_t code);
+/* A code's subsystem (its S) in a word: "disk", "gpu"; "?" for none. */
+const char			*alert_sub_name(uint32_t code);
 /*
  * How severe a code is, for what to keep when not all can be: 3 a dead
  * end; 2 a hostile end or a VMM killed by its filter, a session's or the

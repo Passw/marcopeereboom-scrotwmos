@@ -2024,10 +2024,6 @@ f8_line(char *raw, size_t len, int idx)
 static int	f4_sel;
 
 /* The subsystems' names, S of #DSCCEEEE (alert.h). */
-static const char *const	f4_sub[] = {
-	"?", "disk", "session", "spawn", "alerts", "net", "power"
-};
-
 /* How many alerts F4 lists: those waiting, the lost line, those done. */
 static int
 f4_count(void)
@@ -2075,8 +2071,7 @@ f4_detail(char *raw, size_t len, int d, const struct guru_alert *a)
 		break;
 	case 5:
 		(void)snprintf(raw, len, "  |  `- subsystem %" PRIX32 ": %s",
-		    sub, sub < sizeof(f4_sub) / sizeof(f4_sub[0]) ?
-		    f4_sub[sub] : "?");
+		    sub, alert_sub_name(a->code));
 		break;
 	case 6:
 		(void)snprintf(raw, len, "  `- %s", alert_dead(a->code) ?
