@@ -530,10 +530,13 @@ fi
 # scrub's checked from it as the launcher will; its config with what
 # kernel/scrub.fragment turns off read back off, beside what it rests on
 # read back on; its initramfs one file, /init, the static swm-scrub as
-# it ships, with no test backend in it; and the package's blobs three.
+# it ships, with no test backend in it; and the package's three kernel
+# blobs.  The guest's Mesa overlay indexes and packs files of its own
+# (nctx-mesa), held by its own cases: these read the kernels' alone.
 # The make kernel above has made it.
-if [ "$(awk '{ print $1 }' "$OUT/index" | sort | uniq -c |
-    awk '{ printf "%s:%s ", $2, $1 }')" = "guest-std:1 netvm:1 scrub:1 " ]
+if [ "$(awk '$1 !~ /^nctx-mesa/ { print $1 }' "$OUT/index" | sort |
+    uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
+    "guest-std:1 netvm:1 scrub:1 " ]
 then
 	pass "make kernel indexes three flavors, guest-std, netvm and scrub"
 else
@@ -579,12 +582,13 @@ else
 	fail "the scrub initramfs is not the static swm-scrub alone"
 fi
 _pb=$(mkvar PKG_BLOBS)
-if [ "$(for _b in $_pb; do basename "$_b"; done | sort | tr '\n' ' ')" = \
+if [ "$(for _b in $_pb; do basename "$_b"; done | grep '^Image-' | sort |
+    tr '\n' ' ')" = \
     "Image-guest-std-$_ver Image-netvm-$_ver Image-scrub-$_ver " ]; then
-	pass "the package carries three blobs: guest-std, netvm and scrub"
+	pass "the package carries three kernel blobs: guest-std, netvm and scrub"
 else
 	echo "    $_pb"
-	fail "the package's blobs are not guest-std, netvm and scrub"
+	fail "the package's kernel blobs are not guest-std, netvm and scrub"
 fi
 
 
