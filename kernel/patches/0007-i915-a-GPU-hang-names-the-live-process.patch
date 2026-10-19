@@ -1,0 +1,152 @@
+i915: a GPU hang names the live process
+
+A hang's records leave four holes, and the monitor blames a hang on
+whom they name (doc/design-gpu-blame.md): a closed context's hang on
+GuC has no record, one on execlists only a best-effort error state's
+line; the guilty notice names the thread that made the context, as it
+was when the context was made, so its pid can be stale and its name
+cut at 24 bytes; and a context whose maker thread ended names no live
+pid, which a guest on Venus can bring about.
+
+A context now keeps its maker's process, not its thread
+(PIDTYPE_TGID), and the error state's line looks that process up.
+Every guilty request gets the notice, closed, with its GEM context
+gone, not bannable or bannable, written at the reset from the live
+process: "<comm>[<pid>] context reset due to GPU hang", or "context
+reset due to GPU hang" when the process is gone.  A context the GuC
+reset and i915 ignores, closed or banned, gets the same notice.  Bans
+and counts are as they were; no interface changes, only the words of
+two log lines and the pid in the error state's dump.
+
+Check: drivers/gpu/drm/i915/gem/i915_gem_context.c 	ctx->pid = get_task_pid(current, PIDTYPE_TGID);
+
+--- a/drivers/gpu/drm/i915/gem/i915_gem_context.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_context.c
+@@ -1326,6 +1326,46 @@
+ 	queue_work(ctx->i915->wq, &ctx->release_work);
+ }
+ 
++/*
++ * The notice of a guilty request's reset, for every one: its context
++ * closed or open, bannable or not, its GEM context there or gone.  The
++ * maker's process is looked up now, so the name is never stale and
++ * never cut; a process that is gone, or a context with no GEM context,
++ * is named by no one.  The reference keeps ctx->pid until the lookup is
++ * done; its put only queues the release, so any context may call this.
++ */
++void i915_gem_context_hang_notice(struct intel_context *ce)
++{
++	struct drm_i915_private *i915 = ce->engine->i915;
++	struct i915_gem_context *ctx;
++	struct task_struct *task;
++	char comm[TASK_COMM_LEN] = "";
++	pid_t pid = 0;
++
++	rcu_read_lock();
++	ctx = rcu_dereference(ce->gem_context);
++	if (ctx && !kref_get_unless_zero(&ctx->ref))
++		ctx = NULL;
++	rcu_read_unlock();
++
++	if (ctx) {
++		rcu_read_lock();
++		task = pid_task(ctx->pid, PIDTYPE_TGID);
++		if (task) {
++			strscpy(comm, task->comm);
++			pid = pid_nr(ctx->pid);
++		}
++		rcu_read_unlock();
++		i915_gem_context_put(ctx);
++	}
++
++	if (pid)
++		drm_notice(&i915->drm, "%s[%d] context reset due to GPU hang\n",
++			   comm, pid);
++	else
++		drm_notice(&i915->drm, "context reset due to GPU hang\n");
++}
++
+ static inline struct i915_gem_engines *
+ __context_engines_static(const struct i915_gem_context *ctx)
+ {
+@@ -1727,7 +1767,13 @@
+ 
+ 	ctx->file_priv = fpriv;
+ 
+-	ctx->pid = get_task_pid(current, PIDTYPE_PID);
++	/*
++	 * The maker's process, not its thread: a context made by any
++	 * thread names the process, and a thread that ends before its
++	 * context leaves the process to name (the error state's line,
++	 * i915_gem_context_hang_notice).
++	 */
++	ctx->pid = get_task_pid(current, PIDTYPE_TGID);
+ 	ctx->client = i915_drm_client_get(fpriv->client);
+ 
+ 	snprintf(ctx->name, sizeof(ctx->name), "%s[%d]",
+--- a/drivers/gpu/drm/i915/gem/i915_gem_context.h
++++ b/drivers/gpu/drm/i915/gem/i915_gem_context.h
+@@ -121,6 +121,7 @@
+ void i915_gem_context_close(struct drm_file *file);
+ 
+ void i915_gem_context_release(struct kref *ctx_ref);
++void i915_gem_context_hang_notice(struct intel_context *ce);
+ 
+ int i915_gem_vm_create_ioctl(struct drm_device *dev, void *data,
+ 			     struct drm_file *file);
+--- a/drivers/gpu/drm/i915/i915_gpu_error.c
++++ b/drivers/gpu/drm/i915/i915_gpu_error.c
+@@ -1460,7 +1460,8 @@
+ 		return true;
+ 
+ 	rcu_read_lock();
+-	task = pid_task(ctx->pid, PIDTYPE_PID);
++	/* The maker's process while it lives (gem_context_register). */
++	task = pid_task(ctx->pid, PIDTYPE_TGID);
+ 	if (task) {
+ 		strscpy(e->comm, task->comm);
+ 		e->pid = task->pid;
+--- a/drivers/gpu/drm/i915/gt/intel_reset.c
++++ b/drivers/gpu/drm/i915/gt/intel_reset.c
+@@ -68,6 +68,14 @@
+ 	bool banned;
+ 	int i;
+ 
++	/*
++	 * The notice for every guilty request, ahead of the returns below:
++	 * a closed context, one whose GEM context is gone and one not
++	 * bannable are reset as the others are.  Bans and counts are as
++	 * they were.
++	 */
++	i915_gem_context_hang_notice(rq->context);
++
+ 	if (intel_context_is_closed(rq->context))
+ 		return true;
+ 
+@@ -87,10 +95,6 @@
+ 		goto out;
+ 	}
+ 
+-	drm_notice(&ctx->i915->drm,
+-		   "%s context reset due to GPU hang\n",
+-		   ctx->name);
+-
+ 	/* Record the timestamp for the last N hangs */
+ 	prev_hang = ctx->hang_timestamp[0];
+ 	for (i = 0; i < ARRAY_SIZE(ctx->hang_timestamp) - 1; i++)
+--- a/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
++++ b/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
+@@ -5240,6 +5240,13 @@
+ 	if (capture) {
+ 		capture_error_state(guc, ce);
+ 		guc_context_replay(ce);
++	} else {
++		/*
++		 * A closed or banned context the GuC reset: no capture and
++		 * no replay, so no other record.  The notice says the reset
++		 * happened, and whose it was.
++		 */
++		i915_gem_context_hang_notice(ce);
+ 	}
+ }
+ 

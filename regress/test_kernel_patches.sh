@@ -15,9 +15,10 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # test_kernel_patches.sh -- the kernel patches a session's GPU buffers in
-# dom0 depend on, and those the guests' console on hvc0 depends on, are
-# in the tree, each with the line the build checks in the patched
-# source, a line the patch itself adds.  The patches are one series,
+# dom0 depend on, those the guests' console on hvc0 depends on, and the
+# one the monitor's hang blame depends on, are in the tree, each with
+# the line the build checks in the patched source, a line the patch
+# itself adds; the blame patch's three other lines too.  The patches are one series,
 # numbered in the order they apply, applied to the one pinned source
 # every kernel is built from (the host's, guest-std and netvm).  A
 # kernel bump that drops one fails here; one that no longer applies
@@ -33,7 +34,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=15
+PLAN=19
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -46,7 +47,17 @@ HVCLIST=0003-virtio_console-the-console-port-listed-before-hvc.patch
 PANIC=0004-virtio_console-a-panic-waits-a-bounded-time.patch
 SHUTDOWN=0005-virtio_console-the-console-port-kept-at-shutdown.patch
 BOOTWAIT=0006-virtio_console-the-console-port-waited-for-at-boot.patch
-NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT"
+# What it gives the monitor: every hang named by the live process that
+# made the context, or by no one (doc/design-gpu-blame.md).
+BLAME=0007-i915-a-GPU-hang-names-the-live-process.patch
+NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME"
+
+# The BLAME patch's other three lines, each file and the line it adds:
+# the error state's lookup, the notice ahead of mark_guilty's returns,
+# and the notice of a context the GuC reset and i915 ignores.
+BLAME_LINES="drivers/gpu/drm/i915/i915_gpu_error.c|	task = pid_task(ctx->pid, PIDTYPE_TGID);
+drivers/gpu/drm/i915/gt/intel_reset.c|	i915_gem_context_hang_notice(rq->context);
+drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c|		i915_gem_context_hang_notice(ce);"
 
 # A patch's checked line: one, in a file the patch changes, a line the
 # patch itself adds.  Prints why not, or nothing.
@@ -74,7 +85,19 @@ for _n in $NAMED; do
 	fi
 done
 
-# Every patch in the tree, these six or another, has such a line.
+# The BLAME patch adds its other three lines, each in its file.
+_n=0
+while IFS='|' read -r _f _t; do
+	grep -qxF "+++ b/$_f" "$ROOT/kernel/patches/$BLAME" &&
+	    grep '^+' "$ROOT/kernel/patches/$BLAME" | grep -qxF -- "+$_t" ||
+	    { _n=$((_n + 1)); echo "  $BLAME does not add to $_f: $_t"; }
+done <<EOF
+$BLAME_LINES
+EOF
+[ $_n = 0 ] && pass "$BLAME adds its three other lines" ||
+    fail "$BLAME lacks $_n of its three other lines"
+
+# Every patch in the tree, these seven or another, has such a line.
 _n=0
 for _p in "$ROOT"/kernel/patches/*.patch; do
 	[ -f "$_p" ] || continue
@@ -124,7 +147,7 @@ _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||
     [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
-	skip_note "$_why" 6
+	skip_note "$_why" 8
 else
 	for _n in $NAMED; do
 		_f=$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' "$ROOT/kernel/patches/$_n")
@@ -133,6 +156,16 @@ else
 		    pass "the extracted source carries $_n" ||
 		    fail "the extracted source lacks $_n ($_f)"
 	done
+	_n=0
+	while IFS='|' read -r _f _t; do
+		grep -qxF -- "$_t" "$_src/$_f" ||
+		    { _n=$((_n + 1)); echo "  $_f lacks: $_t"; }
+	done <<EOF
+$BLAME_LINES
+EOF
+	[ $_n = 0 ] &&
+	    pass "the extracted source carries $BLAME's three other lines" ||
+	    fail "the extracted source lacks $_n of $BLAME's other lines"
 fi
 
 tally_done
