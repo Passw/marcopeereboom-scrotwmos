@@ -681,6 +681,91 @@ test_nctx_open(void)
 	PASS();
 }
 
+/*
+ * The GPU scrub's config (doc/design-gpu-scrub.md): fixed in code,
+ * valid as it is; its argv the blob (-B), -X after the GPU's -C -V -A,
+ * -f, its RAM and one vCPU, no -u; and the refusals: scrub on another
+ * kind, on the net VM, without the GPU, with a share, a kernel, a disk
+ * or a GPU device, under another name or uid; its name or uid without
+ * it.
+ */
+static void
+test_scrub_config(void)
+{
+	struct session_config	cfg, c;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			errbuf[256], fns[] = "0000:01:00.0";
+	int			i, x, a, u, keep[SESSION_KEEP_MAX];
+
+	tests_run++;
+	ASSERT(session_scrub_config(&cfg, "/usr/bin/swm-vmm", 7, 8, fns,
+	    errbuf, sizeof(errbuf)) == 0, "scrub: the config");
+	ASSERT(strcmp(cfg.name, SCRUB_NAME) == 0 && cfg.scrub &&
+	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_NONE &&
+	    cfg.session_uid == SCRUB_UID && cfg.run_uid == SCRUB_UID &&
+	    cfg.run_gid == SCRUB_UID && cfg.vm_ram == SCRUB_RAM &&
+	    cfg.vm_vcpus == 1 && cfg.cg_mem_max == SCRUB_RAM + SCRUB_VMM_MEM &&
+	    cfg.cg_cpu_weight == SCRUB_CPU_WEIGHT && cfg.bus_fd == -1 &&
+	    cfg.vfio_container == 7 && cfg.vfio_group == 8 &&
+	    cfg.vfio_fns == fns, "scrub: its fields as fixed");
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+
+	/* The argv: the blob, -X with the GPU, -f, no -u. */
+	c = cfg;
+	c.bus_fd = 5;
+	c.kernel_fd = 6;		/* the blob (session_blob_open) */
+	memset(c.kernel_hash, 'a', 64);
+	c.kvm_fd = 9;
+	ASSERT(session_bus_argv(&c, argv, buf, sizeof(buf)) == 0,
+	    "scrub: the argv fits");
+	for (i = 0, x = a = u = -1; argv[i] != NULL; i++) {
+		if (strcmp(argv[i], "-X") == 0)
+			x = i;
+		else if (strcmp(argv[i], "-A") == 0)
+			a = i;
+		else if (strcmp(argv[i], "-u") == 0)
+			u = i;
+	}
+	ASSERT(strcmp(argv[1], "-f") == 0 && strcmp(argv[2], "5") == 0 &&
+	    strcmp(argv[3], "-k") == 0 && strcmp(argv[5], "-B") == 0,
+	    "scrub: -f, then the signed blob");
+	ASSERT(a > 0 && x == a + 2 && strcmp(argv[a + 1], fns) == 0 &&
+	    strcmp(argv[a - 1], "8") == 0, "scrub: -C -V -A, then -X");
+	ASSERT(u == -1, "scrub: no -u, its guest has no user");
+	ASSERT(strcmp(argv[i - 2], "-c") == 0 && strcmp(argv[i - 1], "1") == 0,
+	    "scrub: one vCPU");
+	ASSERT(session_bus_fds(&c, keep) == 5 && keep[0] == 5 &&
+	    keep[1] == 6 && keep[2] == 9 && keep[3] == 7 && keep[4] == 8,
+	    "scrub: it keeps the bus, the blob, /dev/kvm, -C and -V");
+
+	/* The refusals. */
+#define SCRUB_REFUSED(what, mut) do {					\
+		c = cfg;						\
+		mut;							\
+		ASSERT(session_config_validate(&c, errbuf,		\
+		    sizeof(errbuf)) != 0, "scrub: refused " what);	\
+	} while (0)
+	SCRUB_REFUSED("on a container", c.kind = SESSION_KIND_CONTAINER);
+	SCRUB_REFUSED("on vmm-gfx's kind", c.kind = SESSION_KIND_GFX);
+	SCRUB_REFUSED("on the net VM", c.net = SESSION_NET_TRUNK);
+	SCRUB_REFUSED("with a NIC", c.net = SESSION_NET_NAT);
+	SCRUB_REFUSED("without the GPU",
+	    (c.vfio_container = c.vfio_group = 0, c.vfio_fns = NULL));
+	SCRUB_REFUSED("with a share", (c.share = 1, c.share_dir = "/srv"));
+	SCRUB_REFUSED("with its own kernel", c.kernel_path = "/boot/k");
+	SCRUB_REFUSED("with a disk", c.disk_path = "/srv/d");
+	SCRUB_REFUSED("with a GPU device", c.vm_gpu = "none");
+	SCRUB_REFUSED("under another name", c.name = "scrubbed");
+	SCRUB_REFUSED("under another uid",
+	    c.session_uid = c.run_uid = c.run_gid = 500100);
+	SCRUB_REFUSED("its uid without it", c.scrub = 0);
+	SCRUB_REFUSED("its name without it",
+	    (c.scrub = 0, c.session_uid = c.run_uid = c.run_gid = 500100));
+#undef SCRUB_REFUSED
+	PASS();
+}
+
 static void
 test_blob(void)
 {
@@ -8400,6 +8485,55 @@ test_vm_jail(void)
 		cfg.vm_ram = 0;
 	}
 
+	/*
+	 * The GPU scrub (doc/design-gpu-scrub.md), the probe in its
+	 * VMM's place: -X, the container and group held, RLIMIT_MEMLOCK 0
+	 * (it maps nothing), its own uid SCRUB_UID.
+	 */
+	if (why == NULL) {
+		struct session_config	scfg;
+		int			sc, sg;
+
+		(void)close(bus);
+		bus = -1;
+		(void)waitpid(pid, &status, 0);
+		pid = -1;
+		(void)session_cleanup("vmjail");
+		(void)session_cleanup(SCRUB_NAME);
+		memset(&scfg, 0, sizeof(scfg));
+		sc = open("/dev/null", O_RDWR | O_CLOEXEC);
+		sg = open("/dev/null", O_RDWR | O_CLOEXEC);
+		if (sc < 3 || sg < 3 || session_scrub_config(&scfg, pub, sc, sg,
+		    "0000:01:00.0", errbuf, sizeof(errbuf)) != 0 ||
+		    (scfg.kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) < 3 ||
+		    (pid = session_launch(&scfg)) <= 0)
+			why = "launch the probe as the GPU scrub";
+		else if (!jail_report(scfg.bus_fd, buf, sizeof(buf)) ||
+		    strstr(buf, "\nok -C and -V held\n") == NULL ||
+		    strstr(buf, "\nscrub 1\n") == NULL)
+			why = "the scrub: -X, the container and group held";
+		else if (strstr(buf, "\nmemlock 0 0\n") == NULL)
+			why = "the scrub: RLIMIT_MEMLOCK 0, soft and hard";
+		else {
+			(void)snprintf(line, sizeof(line), "\nuid %u\n",
+			    (unsigned)SCRUB_UID);
+			if (strstr(buf, line) == NULL)
+				why = "the scrub: its own uid, SCRUB_UID";
+		}
+		if (scfg.kvm_fd > 0)
+			(void)close(scfg.kvm_fd);
+		if (sc >= 0)
+			(void)close(sc);
+		if (sg >= 0)
+			(void)close(sg);
+		if (pid > 0) {
+			(void)close(scfg.bus_fd);
+			(void)waitpid(pid, &status, 0);
+			pid = -1;
+		}
+		(void)session_cleanup(SCRUB_NAME);
+	}
+
 	/* A VM in the host's netns: the launcher refuses it, by its code. */
 	if (why == NULL) {
 		(void)close(bus);
@@ -9358,6 +9492,7 @@ main(int argc, char *argv[])
 	test_vm_vcpus();
 	test_blob();
 	test_nctx_open();
+	test_scrub_config();
 	test_launcher_tree();
 	test_tree_file_ok();
 	test_launcher_tree_self();

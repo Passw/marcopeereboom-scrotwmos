@@ -49,6 +49,14 @@
 #define NET_TRUNK_UID		(SESSION_UID_FLOOR - 2U)
 
 /*
+ * The uid the GPU scrub's VMM runs as (doc/design-gpu-scrub.md, "How the
+ * monitor runs it"): the monitor's alone, below the floor and apart from
+ * the trunk's and the DHCP engine's, so no session's config can name it
+ * and the scrub VM shares no uid with the net VM.
+ */
+#define SCRUB_UID		(SESSION_UID_FLOOR - 3U)
+
+/*
  * The uids of the VMs' vmm-gfx processes (doc/design-vmm-gfx.md, decision
  * 16): one for each of the monitor's slots, below the floor and the
  * trunk's and the DHCP engine's, so no session's config can name one and
@@ -59,6 +67,8 @@
 #define SESSION_GFX_UID(slot)	(SESSION_GFX_UID_BASE + (unsigned)(slot))
 _Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS < NET_TRUNK_UID - 1U,
     "vmm-gfx's uids are below the trunk's and the DHCP engine's");
+_Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS <= SCRUB_UID,
+    "vmm-gfx's uids are below the scrub's");
 
 /*
  * A session name that can also be a user name and a home directory:

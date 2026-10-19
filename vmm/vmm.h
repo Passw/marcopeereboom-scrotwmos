@@ -578,11 +578,15 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * VMM_EXIT_* code the VMM ends with, its line said.  vfio_stop, at exit:
  * the error and request thread joined, the device descriptors closed.
  * vfio_fds: the device descriptors, for the filter, into fd, at most
- * max; their count.
+ * max; their count.  With scrub (-X, doc/design-gpu-scrub.md, "The
+ * VMM's part"): no DMA map and no limit check, the group's IOMMU
+ * domain left empty; no interrupt (no INTx line, no MSI or MSI-X, the
+ * PCI Express capability alone and Interrupt Pin 0); of the Command
+ * register only Memory Space Enable reaches the card.
  */
 #define VFIO_FN_MAX	8
 const char	*vfio_addrs(const char *list);
-int	vfio_start(struct vm *vm, int container, int group);
+int	vfio_start(struct vm *vm, int container, int group, int scrub);
 int	vfio_fds(int *fd, int max);
 void	vfio_stop(void);
 

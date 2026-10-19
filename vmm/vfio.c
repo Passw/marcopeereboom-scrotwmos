@@ -167,7 +167,9 @@ static struct {
 	int		 stop_efd;	/* the thread's stop */
 	pthread_t	 thread;
 	int		 running;
-} vf = { .kvm_dev = -1, .stop_efd = -1 };
+	int		 scrub;		/* -X: no map, no interrupt */
+	uint16_t	 fwd;		/* the command bits the card hears */
+} vf = { .kvm_dev = -1, .stop_efd = -1, .fwd = VFIO_CMD_FWD };
 
 static long long
 ms_since(const struct timespec *t0)
@@ -968,7 +970,7 @@ cmd_set(struct vm *vm, void *arg, uint16_t cmd)
 	struct iovec	 iov;
 	uint8_t		 b[2];
 
-	put16(b, 0, (uint16_t)(f->cmd | (cmd & VFIO_CMD_FWD)));
+	put16(b, 0, (uint16_t)(f->cmd | (cmd & vf.fwd)));
 	iov.iov_base = b;
 	iov.iov_len = sizeof(b);
 	if (pwritev(f->fd, &iov, 1, (off_t)(f->region[
@@ -1103,6 +1105,11 @@ irq_mode(struct vm *vm, void *arg, int mode, int n, const int *efd,
 	struct vfio_fn	*f = arg;
 
 	*calls = 0;
+	/* The scrub offers no interrupt: a switch to one is a failure. */
+	if (vf.scrub) {
+		warnx("vfio: %s: an interrupt asked of the scrub", f->addr);
+		return (-1);
+	}
 	if (f->mode != PCI_IRQ_INTX) {
 		(*calls)++;
 		if (irq_set(f, irq_index(f->mode), VFIO_IRQ_SET_ACTION_TRIGGER,
@@ -1206,7 +1213,7 @@ bus_add(struct vm *vm)
 		pf.arg = f;
 		pf.cmd = cmd_set;
 		pf.irq = irq_mode;
-		pf.intx = f->cfg[PCI_INTERRUPT_PIN] != 0 &&
+		pf.intx = !vf.scrub && f->cfg[PCI_INTERRUPT_PIN] != 0 &&
 		    f->irq[VFIO_PCI_INTX_IRQ_INDEX].count == 1;
 		if ((cap.len = (uint8_t)pcie_cap(f)) != 0) {
 			cap.data = f->pcie;
@@ -1218,7 +1225,15 @@ bus_add(struct vm *vm)
 		    ~(PCI_COMMAND_IO | VFIO_CMD_FWD);
 		if ((rv = bars(f, &pf)) != 0)
 			return (rv);
-		vecs(f, &pf);
+		/*
+		 * The scrub: no MSI or MSI-X capability in the list, so the
+		 * guest sees the PCI Express one alone (its table's pages
+		 * stay trapped).
+		 */
+		if (vf.scrub)
+			pf.nvec = 0;
+		else
+			vecs(f, &pf);
 		if ((f->pci = pci_add(vm, &pf)) == NULL) {
 			warnx("vfio: %s: not on the bus", f->addr);
 			return (VMM_EXIT_GPU);
@@ -1341,13 +1356,22 @@ signals(void)
 }
 
 int
-vfio_start(struct vm *vm, int container, int group)
+vfio_start(struct vm *vm, int container, int group, int scrub)
 {
 	int	i, rv;
 
 	vf.vm = vm;
 	vf.kvm_dev = vf.stop_efd = -1;
 	vf.running = 0;
+	/*
+	 * The scrub (-X): the IOMMU domain stays empty, so the card reaches
+	 * no byte of guest RAM, and no interrupt is set up; of the Command
+	 * register, Memory Space Enable alone.  A convenience, not the
+	 * guarantee: the card's own config mirror can set the rest, and
+	 * the empty domain and interrupt remapping are what hold.
+	 */
+	vf.scrub = scrub;
+	vf.fwd = scrub ? PCI_COMMAND_MEMORY : VFIO_CMD_FWD;
 	vm->vfio = 1;
 	for (i = 0; i < VFIO_FN_MAX; i++) {
 		vf.fn[i].fd = vf.fn[i].err_efd = vf.fn[i].req_efd = -1;
@@ -1359,7 +1383,7 @@ vfio_start(struct vm *vm, int container, int group)
 	}
 	if ((rv = attach(container, group)) != 0 ||
 	    (rv = iova_ok(vm, container)) != 0 ||
-	    (rv = limit_ok(vm)) != 0 ||
+	    (!scrub && (rv = limit_ok(vm)) != 0) ||
 	    (rv = kvm_vfio(vm, container, group)) != 0)
 		goto out;
 	for (i = 0; i < vf.nfn; i++)
@@ -1371,9 +1395,10 @@ vfio_start(struct vm *vm, int container, int group)
 		if ((rv = cfg_read(&vf.fn[i])) != 0 ||
 		    (rv = ats_off(&vf.fn[i])) != 0)
 			goto out;
-	if ((rv = dma_map(vm, container)) != 0 || (rv = bus_add(vm)) != 0)
+	if ((!scrub && (rv = dma_map(vm, container)) != 0) ||
+	    (rv = bus_add(vm)) != 0)
 		goto out;
-	for (i = 0; i < vf.nfn; i++)
+	for (i = 0; !scrub && i < vf.nfn; i++)
 		if ((rv = intx(vm, &vf.fn[i])) != 0)
 			goto out;
 	if ((rv = signals()) != 0)

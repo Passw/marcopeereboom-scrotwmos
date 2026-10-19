@@ -1533,7 +1533,7 @@ session_config_validate(const struct session_config *cfg,
 	if ((cfg->kind == SESSION_KIND_VM ||
 	    cfg->kind == SESSION_KIND_CONTAINER) &&
 	    cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->net != SESSION_NET_TRUNK) {
+	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "an isolated session needs session_uid at or "
@@ -1541,7 +1541,8 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->net != SESSION_NET_TRUNK && cfg->kind != SESSION_KIND_GFX) {
+	    cfg->net != SESSION_NET_TRUNK && cfg->kind != SESSION_KIND_GFX &&
+	    !cfg->scrub) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %u is below the floor %u",
@@ -1731,6 +1732,32 @@ session_config_validate(const struct session_config *cfg,
 			snprintf(errbuf, errlen, "a whole GPU (a VFIO "
 			    "container, group and functions) is a plain "
 			    "VM's, all three");
+		return (-1);
+	}
+
+	/*
+	 * The GPU scrub (doc/design-gpu-scrub.md) is the monitor's own VM,
+	 * as the trunk is: a VM with a whole GPU and a bus, its name and its
+	 * uid, the tree's signed scrub image, and nothing a guest could
+	 * reach besides -- no network, share, disk, kernel or initramfs of
+	 * its own, no GPU device.  Its name and uid, given without it, are
+	 * refused too, so neither passes alone.
+	 */
+	if ((cfg->scrub && (cfg->kind != SESSION_KIND_VM ||
+	    cfg->net != SESSION_NET_NONE || cfg->vfio_group <= 0 ||
+	    cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
+	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
+	    cfg->rescue || strcmp(cfg->name, SCRUB_NAME) != 0 ||
+	    cfg->session_uid != SCRUB_UID || cfg->run_uid != SCRUB_UID ||
+	    cfg->run_gid != SCRUB_UID)) ||
+	    (!cfg->scrub && (cfg->session_uid == SCRUB_UID ||
+	    strcmp(cfg->name, SCRUB_NAME) == 0))) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "the GPU scrub is the "
+			    "monitor's: a VM with a whole GPU and a bus, its "
+			    "own name and uid, the signed scrub image, and "
+			    "nothing else");
 		return (-1);
 	}
 
@@ -2168,8 +2195,8 @@ session_nctx_open(const char *root, struct session_config *cfg, char *line,
 	 * vouch for, and the net VM boots another flavor.
 	 */
 	if (cfg->kind != SESSION_KIND_VM || cfg->kernel_path != NULL ||
-	    cfg->net == SESSION_NET_TRUNK || cfg->kernel_fd <= 0 ||
-	    cfg->initrd_fd > 0)
+	    cfg->net == SESSION_NET_TRUNK || cfg->scrub ||
+	    cfg->kernel_fd <= 0 || cfg->initrd_fd > 0)
 		return (0);
 	if (kernel_blob_resolve(root, NULL, "nctx-mesa", blob, sizeof(blob),
 	    want, sizeof(want), why, sizeof(why)) != 0) {
@@ -2203,6 +2230,40 @@ session_nctx_open(const char *root, struct session_config *cfg, char *line,
 }
 
 int
+session_scrub_config(struct session_config *cfg, const char *daemon,
+    int container, int group, const char *fns, char *errbuf, size_t errlen)
+{
+	const char	*real;
+
+	/* As the trunk's: a passwd or group entry would share its identity. */
+	if ((real = session_id_real(SCRUB_UID)) != NULL) {
+		(void)snprintf(errbuf, errlen, "the scrub's uid %u is a real "
+		    "%s", (unsigned)SCRUB_UID, real);
+		return (-1);
+	}
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = SCRUB_NAME;
+	cfg->rootfs = "/";		/* a VM never pivots */
+	cfg->daemon_path = daemon;
+	cfg->kind = SESSION_KIND_VM;
+	cfg->net = SESSION_NET_NONE;
+	cfg->seccomp = SESSION_SECCOMP_BASIC;
+	cfg->session_uid = SCRUB_UID;
+	cfg->run_uid = SCRUB_UID;
+	cfg->run_gid = SCRUB_UID;
+	cfg->vm_ram = SCRUB_RAM;
+	cfg->vm_vcpus = 1;
+	cfg->cg_mem_max = SCRUB_RAM + SCRUB_VMM_MEM;
+	cfg->cg_cpu_weight = SCRUB_CPU_WEIGHT;
+	cfg->bus_fd = -1;		/* the launch makes it, rights off */
+	cfg->vfio_container = container;
+	cfg->vfio_group = group;
+	cfg->vfio_fns = fns;
+	cfg->scrub = 1;
+	return (0);
+}
+
+int
 session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct as_session	 as;
@@ -2229,9 +2290,10 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * any kernel, which is why a flipped VM boots at all.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
-		/* The net VM boots its own flavor; the name is a literal. */
+		/* The net VM and the scrub boot their own; each a literal. */
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
-		    "netvm" : "guest-std", errbuf, errlen) != 0)
+		    "netvm" : cfg->scrub ? "scrub" : "guest-std", errbuf,
+		    errlen) != 0)
 			return (-1);
 	}
 	/*
@@ -3602,6 +3664,9 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			return (-1);
 		argv[ac++] = (char *)"-A";
 		argv[ac++] = (char *)cfg->vfio_fns;
+		/* The scrub: no map, no interrupt, a headless bus. */
+		if (cfg->scrub)
+			argv[ac++] = (char *)"-X";
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the
@@ -3673,9 +3738,11 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	}
 	/*
 	 * A VM's user: the session's own uid, gid the same, which the
-	 * VMM forwards to the guest verbatim.
+	 * VMM forwards to the guest verbatim.  The scrub's guest runs its
+	 * /init alone and has no user.
 	 */
-	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK) {
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    !cfg->scrub) {
 		argv[ac++] = (char *)"-u";
 		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
 		    cfg->name, (unsigned)cfg->session_uid,
@@ -5004,8 +5071,9 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0) {
 		struct rlimit	memlock;
 
-		memlock.rlim_cur = memlock.rlim_max = cfg->vm_ram != 0 ?
-		    cfg->vm_ram : SESSION_VM_RAM_DEFAULT;
+		/* The scrub maps nothing (-X), so it may pin nothing. */
+		memlock.rlim_cur = memlock.rlim_max = cfg->scrub ? 0 :
+		    cfg->vm_ram != 0 ? cfg->vm_ram : SESSION_VM_RAM_DEFAULT;
 		if (setrlimit(RLIMIT_MEMLOCK, &memlock) != 0)
 			_exit(SESSION_EXIT_RLIMIT);
 	}
@@ -5706,13 +5774,14 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * The trunk's bus takes no descriptor either way: the kernel
 	 * checks the receiver's flag, so the compositor's end stops a port
 	 * leaving the process that holds them all, and the VMM's end, which
-	 * -T checks, stops a descriptor queueing in it.  Both, before the
-	 * fork.  A client's carries its framebuffer's descriptor to the
-	 * compositor, whose end takes it; the client's end takes none, which
-	 * a VMM on a 3D GPU path checks.
+	 * -T checks, stops a descriptor queueing in it; the GPU scrub's the
+	 * same, its VMM's -X checks it.  Both, before the fork.  A client's
+	 * carries its framebuffer's descriptor to the compositor, whose end
+	 * takes it; the client's end takes none, which a VMM on a 3D GPU
+	 * path checks.
 	 */
-	return (net_rights_pair(SOCK_STREAM, cfg->net == SESSION_NET_TRUNK ?
-	    NET_RIGHTS_OFF_BOTH : NET_RIGHTS_OFF_1, sv));
+	return (net_rights_pair(SOCK_STREAM, cfg->net == SESSION_NET_TRUNK ||
+	    cfg->scrub ? NET_RIGHTS_OFF_BOTH : NET_RIGHTS_OFF_1, sv));
 }
 
 pid_t
