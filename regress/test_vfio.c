@@ -1016,7 +1016,7 @@ clock_nanosleep(clockid_t clock, int flags, const struct timespec *t,
 	struct timespec	ts;
 	pthread_t	th;
 
-	fk.nsleep++;
+	__atomic_fetch_add(&fk.nsleep, 1, __ATOMIC_RELEASE);
 	fk.sleep_items = items();
 	fk.sleep_clock = clock;
 	fk.sleep_flags = flags;
@@ -2185,7 +2185,13 @@ t_budget(void *arg)
 	int	i;
 
 	(void)arg;
-	for (i = 0; i < T_ROUNDS; i++)
+	/*
+	 * A toggle counts only while BAR 0 is decoded where bar_at found
+	 * it, so while t_mover runs most go nowhere: on, past T_ROUNDS,
+	 * until one has slept, as one must once BAR 0 stays put.
+	 */
+	for (i = 0; i < T_ROUNDS ||
+	    __atomic_load_n(&fk.nsleep, __ATOMIC_ACQUIRE) == 0; i++)
 		bar_wr(bar_at(0, 0, 0) + 0x200c, (uint32_t)(i & 1));
 	return (NULL);
 }

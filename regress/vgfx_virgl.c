@@ -42,7 +42,7 @@ static struct virgl_renderer_callbacks	*cbs;
 static pthread_mutex_t	storm_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t	storm_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t	storm_t[VFAKE_STORM];
-static int		storm_up;
+static uint32_t		storm_up;	/* storm threads running */
 
 static struct vfake_call *
 rec(uint32_t what, uint32_t a, uint32_t b, uint32_t c, uint64_t d,
@@ -80,6 +80,8 @@ storm_main(void *arg)
 	uint32_t	me = (uint32_t)(uintptr_t)arg, f, i;
 
 	pthread_mutex_lock(&storm_mtx);
+	storm_up++;
+	pthread_cond_broadcast(&storm_cv);
 	while (!__atomic_load_n(&vfake->storm_go, __ATOMIC_ACQUIRE))
 		pthread_cond_wait(&storm_cv, &storm_mtx);
 	pthread_mutex_unlock(&storm_mtx);
@@ -123,13 +125,21 @@ virgl_renderer_init(void *cookie, int flags,
 	cbs = cb;
 	if (vfake->init != 0)
 		return (vfake->init);
-	/* As virglrenderer's threads are: before vmm-gfx's list. */
+	/*
+	 * As virglrenderer's threads are: before vmm-gfx's list.  Each has
+	 * run before init returns: libc's own start of a thread (glibc's
+	 * rseq, when the test is built on it) is not the list's to allow,
+	 * and under load a thread may first run long after the list is in.
+	 */
 	if (vfake->storm && !storm_up) {
 		for (i = 0; i < VFAKE_STORM; i++)
 			if (pthread_create(&storm_t[i], NULL, storm_main,
 			    (void *)i) != 0 || pthread_detach(storm_t[i]) != 0)
 				return (-1);
-		storm_up = 1;
+		pthread_mutex_lock(&storm_mtx);
+		while (storm_up < VFAKE_STORM)
+			pthread_cond_wait(&storm_cv, &storm_mtx);
+		pthread_mutex_unlock(&storm_mtx);
 	}
 	return (0);
 }
