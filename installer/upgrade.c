@@ -62,6 +62,7 @@
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
+#include "lib/libsession/sysfs.h"	/* sys_uevent: the ESP's PARTUUID */
 #include "lib/libswm/conflex.h"
 
 #include <sys/file.h>		/* flock */
@@ -76,6 +77,7 @@
 
 #include <linux/capability.h>	/* CAP_* */
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -95,6 +97,10 @@
 #define UPGRADE_DEV_MAX		300
 /* A loop device's name, before its number. */
 #define UPGRADE_LOOP		"/dev/loop"
+/* Each block device, a partition's beside its disk's. */
+#define UPGRADE_BLOCK		"/sys/class/block"
+/* unlock's swmdata node, in the root-only /dev. */
+#define UNLOCK_NODE		"/dev/.swo-swmdata"
 /* No RELEASE named: the one beside swmtool, the stick's or a build box's. */
 #define UPGRADE_OWN_RELEASE	"../release/" APPLIANCE_IMAGE
 
@@ -676,8 +682,8 @@ cred_keep(char *s, size_t *lenp)
 		explicit_bzero(s, len);
 		return (NULL);
 	}
-	(void)mlock(c, len + 1);
 	memcpy(c, s, len + 1);
+	(void)mlock(c, len + 1);
 	explicit_bzero(s, len);
 	*lenp = len;
 	return (c);
@@ -871,6 +877,83 @@ hook(const char *esp, const char *var, const char *what, const char *said)
 	return (getenv(var));
 }
 
+/* A device's name under /dev: /dev/sdc1 and sdc1 are sdc1. */
+static const char *
+dev_base(const char *dev)
+{
+	const char	*b;
+
+	return ((b = strrchr(dev, '/')) != NULL ? b + 1 : dev);
+}
+
+/*
+ * swmdata open at mnt already: mounted there (the kernel says, as
+ * monitor_mounted asks), or mapped by an unlock before, its node there
+ * till poweroff.  1 open, 0 not.
+ */
+static int
+swmdata_open(const char *mnt)
+{
+	struct statx	sx;
+	struct stat	sb;
+
+	return ((statx(AT_FDCWD, mnt, AT_SYMLINK_NOFOLLOW, 0, &sx) == 0 &&
+	    (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0) ||
+	    lstat(UNLOCK_NODE, &sb) == 0);
+}
+
+/*
+ * The disk of the partition that holds the file system store is on,
+ * through its mapping (swmdata is a crypt line: one slave), into disk
+ * (PATH_MAX).  0, or -1.
+ */
+static int
+store_disk(const char *store, char *disk)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	DIR		*d;
+	char		 p[PATH_MAX], part[NAME_MAX + 1];
+	int		 n = 0;
+
+	if (stat(store, &sb) != 0 || snprintf(p, sizeof(p),
+	    "/sys/dev/block/%u:%u/slaves", major(sb.st_dev),
+	    minor(sb.st_dev)) >= (int)sizeof(p) || (d = opendir(p)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL)
+		if (de->d_name[0] != '.' && n++ == 0)
+			(void)snprintf(part, sizeof(part), "%s", de->d_name);
+	(void)closedir(d);
+	return (n == 1 ? sys_disk_of(UPGRADE_BLOCK, part, disk) : -1);
+}
+
+/*
+ * The store, on swmdata open on the ESP's disk: the installer lays them
+ * together, and another install's disk in the box carries a swmdata too,
+ * which the monitor of rescue or an unlock may have open.  The store
+ * named by the hook on a loop device (a test's).  NULL, said.
+ */
+static const char *
+store_on(const char *esp)
+{
+	const char	*store;
+	char		 sd[PATH_MAX], ed[PATH_MAX];
+
+	store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	if (access(store, F_OK) != 0) {
+		warnx("%s: swmdata is not open: swmtool unlock first", store);
+		return (NULL);
+	}
+	if (store_disk(store, sd) != 0 || sys_disk_of(UPGRADE_BLOCK,
+	    dev_base(esp), ed) != 0 || strcmp(sd, ed) != 0) {
+		warnx("%s: swmdata open is not on the disk of %s: refused",
+		    store, esp);
+		return (NULL);
+	}
+	return (store);
+}
+
 /*
  * The worlds' repo (APPLIANCE_REPO): beside this swmtool, the stick's or
  * a build box's release's, or the copy in rescue's root; SWM_OWN_REPO on a
@@ -964,7 +1047,7 @@ repo_ask(void)
 }
 
 static int	update_roots(const char *, const char *, const char *,
-		    const char *, char *, char *, int);
+		    const char *, char *, char *, struct dmcrypt *);
 
 /* upgrade_boot, on the ESP upgrade_mounted opened. */
 static int
@@ -978,16 +1061,50 @@ boot_on(int espfd, void *arg)
 	return (0);
 }
 
+/*
+ * A's and B's credentials checked, as upgrade_boot will open them, on
+ * copies: before update opens swmdata, so a wrong one changes nothing.
+ */
+static int
+creds_on(int espfd, void *arg)
+{
+	const struct upgrade_in	*in = arg;
+	struct upgrade_keys	*k;
+	char			*p[UPGRADE_SLOTS] = { NULL, NULL }, *t;
+	size_t			 pl[UPGRADE_SLOTS] = { 0, 0 };
+	int			 s, rc = -1;
+
+	for (s = 0; s < in->nslot; s++) {
+		if ((t = strdup(in->pass[s])) == NULL) {
+			warn("strdup");
+			goto out;
+		}
+		p[s] = cred_keep(t, &pl[s]);
+		free(t);
+		if (p[s] == NULL)
+			goto out;
+	}
+	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL)
+		goto out;
+	rc = world_open(espfd, in->user, p, in->nslot, 0, k);
+	provision_pages_free(k, sizeof(*k));
+out:
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		cred_free(p[s], pl[s]);
+	return (rc);
+}
+
 int
 cmd_upgrade(int argc, char **argv)
 {
 	struct upgrade_in	 in;
 	struct keys_image_hdr	 h, was;
+	struct dmcrypt		 dc;
 	char			 dev[UPGRADE_DEV_MAX], d[40];
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
-	const char		*repo = NULL, *ownr = NULL;
+	const char		*repo = NULL, *ownr = NULL, *mnt = NULL;
 	char			*own = NULL, *ownp = NULL, *asked = NULL, *t;
 	char			*rk[4] = { NULL, NULL, NULL, NULL };
 	size_t			 rklen[4] = { 0, 0, 0, 0 };
@@ -1002,6 +1119,8 @@ cmd_upgrade(int argc, char **argv)
 	memset(&in, 0, sizeof(in));
 	in.was = &was;
 	in.said = 1;
+	memset(&dc, 0, sizeof(dc));
+	dc.img_fd = dc.loop_fd = -1;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--force") == 0)
 			in.downgrade = 1;
@@ -1058,6 +1177,17 @@ cmd_upgrade(int argc, char **argv)
 	if ((esp = esp_of(esp, dev)) == NULL)
 		goto out;
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	/*
+	 * update opens swmdata on the ESP's disk and closes it: one open
+	 * already (an unlock's, rescue's) is refused before anything is
+	 * asked.  update-root takes one open.
+	 */
+	if (roots && swmdata_open(mnt = hook(esp, "SWM_SWMDATA",
+	    SESSION_SWMDATA_ROOT, "swmdata mounts at"))) {
+		warnx("update: swmdata is open: update opens and closes its "
+		    "own; power off, or run update-boot and update-root");
+		goto out;
+	}
 	/* update's roots: the worlds' repo and the repo, before a password. */
 	if (roots && (ownr = own_repo(esp, &ownp)) == NULL)
 		goto out;
@@ -1074,6 +1204,9 @@ cmd_upgrade(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
+	/* Both slots' credentials, before swmdata opens. */
+	if (roots && upgrade_mounted(esp, efi, creds_on, &in) != 0)
+		goto out;
 	/*
 	 * The roots' credentials, slot A's, kept apart: the boot update
 	 * wipes its own at their last use; rk[0..1] open swmdata, rk[2..3]
@@ -1091,7 +1224,8 @@ cmd_upgrade(int argc, char **argv)
 			goto out;
 	}
 	/* swmdata open before anything is written: the roots are in it. */
-	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1], 1) != 0)
+	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1], &dc) !=
+	    0)
 		goto out;
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
@@ -1105,11 +1239,22 @@ cmd_upgrade(int argc, char **argv)
 	else
 		printf("slot B unchanged\n");
 	/* Then the world's roots, opened by slot A's credentials. */
-	if (roots && update_roots(esp, efi, ownr, repo, rk[2], rk[3], 0) != 0)
+	if (roots && update_roots(esp, efi, ownr, repo, rk[2], rk[3], NULL) !=
+	    0)
 		goto out;
 	ok_said(img, &h);
 	rc = 0;
 out:
+	/* The swmdata update opened, closed, done or not. */
+	if (dc.node[0] != '\0') {
+		if (umount2(mnt, UMOUNT_NOFOLLOW) != 0)
+			warn("umount %s", mnt);
+		if (dmcrypt_close(&dc) != 0) {
+			warnx("update: swmdata is not closed: power off");
+			rc = 1;
+		} else
+			printf("swmtool: swmdata closed\n");
+	}
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
@@ -2967,6 +3112,7 @@ struct add_in {
 	int		 update;	/* swmtool update: every package */
 	int		 unlock;	/* swmtool unlock: swmdata */
 	char		 fstab[KEYS_CONFIG_FSTAB_MAX + 1];	/* unlock's */
+	struct dmcrypt	*dc;		/* update's unlock: closed by update */
 	uint8_t		*keys;		/* open's: root's, then home's */
 	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
 	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
@@ -3497,24 +3643,22 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 	return (rc);
 }
 
-/* unlock's swmdata node, in the root-only /dev. */
-#define UNLOCK_NODE	"/dev/.swo-swmdata"
-
 /*
  * swmtool unlock, on the install stick: the world's swmdata line of its
  * dom0.fstab opened under the disk key and mounted as the dom0 mounts it,
  * in the stick's namespace, so every rescue command finds the store.  On
- * an installed box the monitor has it open: refused.  0, or 1 said.
+ * an installed box the monitor has it open: refused.  update's (in->dc)
+ * stays in a namespace of its own, its mapping in *in->dc for update to
+ * close.  0, or 1 said.
  */
 static int
 add_unlock(struct add_in *in, const char *esp, const char *efi)
 {
 	struct dom0_fstab_ent	 e;
 	struct dmcrypt		 dc;
-	struct statx		 sx;
-	struct stat		 sb;
 	const char		*mnt, *dev;
-	char			 src[300];
+	char			 src[300], dir[PATH_MAX];
+	char			 part[DOM0_BOOT_PART_LEN];
 	FILE			*ff = NULL;
 	int			 ns, fd, r, got = 0, rc;
 
@@ -3526,7 +3670,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		return (1);
 	}
 	rc = upgrade_mounted(esp, efi, add_on, in) != 0 ||
-	    setns(ns, CLONE_NEWNS) != 0;
+	    (in->dc == NULL && setns(ns, CLONE_NEWNS) != 0);
 	(void)close(ns);
 	if (rc == 0 && (ff = fmemopen(in->fstab, strlen(in->fstab), "r")) ==
 	    NULL)
@@ -3546,26 +3690,26 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT, "swmdata mounts "
 	    "at");
 	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
-	/*
-	 * Open already: mounted (the kernel says, as monitor_mounted asks),
-	 * or mapped by an unlock before, its node there till poweroff.
-	 */
-	if (rc == 0 && ((statx(AT_FDCWD, mnt, AT_SYMLINK_NOFOLLOW, 0, &sx) ==
-	    0 && (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
-	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0) ||
-	    lstat(UNLOCK_NODE, &sb) == 0)) {
+	if (rc == 0 && swmdata_open(mnt)) {
 		warnx("unlock: swmdata is open already");
 		rc = 1;
 	}
 	/*
-	 * Its device by its label, on any disk: the stick booted, so no boot
-	 * disk names it.  A test's own by the hook.
+	 * Its device by its label, on the ESP's disk: the installer lays
+	 * them together, and the stick booted, so the ESP named is the boot
+	 * partition the monitor would hold it to.  Another install's disk in
+	 * the box carries a swmdata too.  A test's own by the hook.
 	 */
 	src[0] = '\0';
 	if (rc == 0 && (dev = hook(esp, "SWM_SWMDATA_DEV", NULL,
 	    "swmdata is")) != NULL)
 		(void)snprintf(src, sizeof(src), "%s", dev);
-	else if (rc == 0 && dom0_fstab_resolve(&e, NULL, src,
+	else if (rc == 0 && (snprintf(dir, sizeof(dir), "%s/%s",
+	    UPGRADE_BLOCK, dev_base(esp)) >= (int)sizeof(dir) ||
+	    sys_uevent(dir, "PARTUUID", part, sizeof(part)) != 0)) {
+		warnx("unlock: %s: no partition of a GPT disk", esp);
+		rc = 1;
+	} else if (rc == 0 && dom0_fstab_resolve(&e, part, src,
 	    sizeof(src)) != 0)
 		src[0] = '\0';
 	if (rc == 0 && (src[0] == '\0' ||
@@ -3584,6 +3728,8 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	}
 	if (rc == 0)
 		printf("swmtool: swmdata open at %s\n", mnt);
+	if (rc == 0 && in->dc != NULL)
+		*in->dc = dc;
 	return (rc);
 }
 
@@ -3935,20 +4081,19 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 /*
  * swmtool update's roots, after its boot image: update-root's, the world
  * user and pass open (kept as cred_keep keeps them, the originals wiped),
- * with the worlds' repo own and repo.  With unlock, before the boot image:
- * swmdata opened by them as swmtool unlock opens it, the store not there
- * yet; there, nothing.  0, or 1, said.
+ * with the worlds' repo own and repo.  With dc, before the boot image:
+ * swmdata opened by them as swmtool unlock opens it, on the ESP's disk,
+ * its mapping in *dc for update to close.  0, or 1, said.
  */
 static int
 update_roots(const char *esp, const char *efi, const char *own,
-    const char *repo, char *user, char *pass, int unlock)
+    const char *repo, char *user, char *pass, struct dmcrypt *dc)
 {
 	static char *const	 none[] = { NULL };
 	struct add_in		 in;
 	struct prov_sig		 sig;
-	struct stat		 sb;
 	size_t			 ulen = 0, plen = 0;
-	int			 n, rc = 1;
+	int			 n, rc = 1, unlock = dc != NULL;
 
 	memset(&in, 0, sizeof(in));
 	in.sfd = -1;
@@ -3956,14 +4101,14 @@ update_roots(const char *esp, const char *efi, const char *own,
 		in.r[n].fd = -1;
 	in.update = 1;
 	in.unlock = unlock;
+	in.dc = dc;
 	in.pkg = none;
 	in.own = own;
 	in.repo = repo;
-	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
-	if (unlock && stat(in.store, &sb) == 0 && S_ISDIR(sb.st_mode))
-		rc = 0;
-	else if ((in.user = cred_keep(user, &ulen)) != NULL &&
+	if (!unlock && (in.store = store_on(esp)) == NULL)
+		return (1);
+	if ((in.user = cred_keep(user, &ulen)) != NULL &&
 	    (in.pass = cred_keep(pass, &plen)) != NULL && unlock &&
 	    provision_hold(&sig) == 0) {
 		rc = add_unlock(&in, esp, efi);
@@ -4058,7 +4203,9 @@ cmd_add(int argc, char **argv)
 	if ((esp = esp_of(esp, dev)) == NULL)
 		return (1);
 	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
-	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	/* unlock's store is not there yet: the others', on the ESP's disk. */
+	if (!in.unlock && (in.store = store_on(esp)) == NULL)
+		return (1);
 	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
 	if (sh)
 		return (share_run(argv + i, passfile, esp, efi, in.store));

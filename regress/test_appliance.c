@@ -5075,66 +5075,54 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	}
 
 	/*
-	 * swmtool update: update-boot's, then update-root's, on one set of
-	 * answers -- the repo first (no --passwords), then slot A's and B's
-	 * lines; A boots the newer release, then every root of the world
-	 * slot A's credentials open is updated, from --repo too.
+	 * swmtool update with swmdata open (here at smnt, the hook's mount
+	 * point): it opens and closes its own, so it refuses before anything
+	 * is asked or written -- the repo, a password, a slot.  The update
+	 * itself, swmdata opened and closed, is unlock_leg's.
 	 */
-	TEST("swmtool update: the boot image, then every root, asked once");
+	TEST("swmtool update refused with swmdata open: nothing asked");
 	{
-		char		 pf[600], rel[600], lines[160], *uv[12];
-		const char	*o;
-		uint8_t		*lg;
-		size_t		 len;
+		char	 pf[600], rel[600], lines[160], smnt[600], *uv[10];
+		char	*sl;
 
+		(void)strlcpy(smnt, store, sizeof(smnt));
+		if ((sl = strrchr(smnt, '/')) != NULL)
+			*sl = '\0';
 		release_of("relu", 0, REL_VERSION + 5, REL_DATE, "");
 		at("relu/" APPLIANCE_IMAGE, rel, sizeof(rel));
 		at("pwu8", pf, sizeof(pf));
 		(void)snprintf(lines, sizeof(lines), "%s %s\n%s %s\n",
 		    users[0], passes[0], users[1], passes[1]);
 		puts_to(pf, lines, 0600);
+		(void)setenv("SWM_SWMDATA", smnt, 1);
 		uv[0] = swmtool;
 		uv[1] = (char *)"update";
 		uv[2] = w_esp;
 		uv[3] = espdev;
 		uv[4] = rel;
 		uv[5] = NULL;
-		/* No --passwords: the repo asked before any password. */
-		ok = script_run("lu8", "\n", NULL, uv) == 1 &&
-		    logged("lu8", "Package repository [" INSTALL_REPO_DEFAULT
-		    "]: ") && logged("lu8", "the repo: " INSTALL_REPO_DEFAULT
-		    "\n") && logged("lu8", "no terminal to ask on") &&
-		    !logged_quiet("lu8", "swmtool: slot A ");
+		ok = script_run("lu8", "\n", NULL, uv) != 0 &&
+		    logged("lu8", "update: swmdata is open") &&
+		    !logged_quiet("lu8", "Package repository") &&
+		    !logged_quiet("lu8", "no terminal to ask on");
 		uv[4] = w_repo;
 		uv[5] = (char *)"https://mirror.lan/current";
 		uv[6] = w_passwords;
 		uv[7] = pf;
 		uv[8] = rel;
 		uv[9] = NULL;
-		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
-		ok = ok && run_log("lu9", NULL, NULL, uv) == 0 &&
-		    !logged_quiet("lu9", "Package repository") &&
-		    logged("lu9", "swmtool: slot A ") &&
-		    logged("lu9", ", slot B ") &&
-		    !logged_quiet("lu9", "slot B unchanged") &&
-		    logged("lu9", "swmtool: root 3 of 3\n") &&
-		    logged("lu9", "swmtool: package update complete\n") &&
-		    !logged_quiet("lu9", "xbps: done") &&
-		    no_mappers();
-		(void)unsetenv("SWM_XBPS");
-		/* The boot first, then the roots. */
-		at("lu9", p, sizeof(p));
-		lg = slurp(p, &len);
-		ok = ok && lg != NULL && (o = strstr((char *)lg,
-		    "swmtool: slot A ")) != NULL && strstr(o,
-		    "swmtool: root 1 of 3\n") != NULL;
-		free(lg);
+		ok = ok && run_log("lu9", NULL, NULL, uv) != 0 &&
+		    logged("lu9", "update: swmdata is open") &&
+		    !logged_quiet("lu9", "opening slot A") &&
+		    !logged_quiet("lu9", "swmtool: slot A ") && no_mappers();
+		(void)unsetenv("SWM_SWMDATA");
 	}
 	if (ok && !mounted_under(efi))
 		PASS();
 	else {
+		show_log("lu8");
 		show_log("lu9");
-		FAILM("not both, or not in order, or asked twice");
+		FAILM("update ran with swmdata open");
 	}
 }
 
@@ -5729,7 +5717,8 @@ static void
 unlock_leg(char *espdev, const char *efi, const char *dev)
 {
 	char		 pf[600], top[600], p[700], user[] = "marco", *uv[8];
-	char		 rel[600], *upv[10];
+	char		 rel[600], *upv[10], *rv[10];
+	char		 odev[64] = "", oesp[80], cmd[256];
 	const char	*o;
 	uint8_t		*lg;
 	struct stat	 sb;
@@ -5737,13 +5726,14 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	int		 ok;
 
 	/*
-	 * swmtool update with swmdata not open: it opens it by slot A's
-	 * credentials, as unlock does, before the boot image, then the
-	 * roots in it.
+	 * swmtool update with swmdata not open: both slots' credentials
+	 * checked first, a wrong one refused before swmdata opens; then
+	 * swmdata opened by slot A's, as unlock does, on the ESP's disk,
+	 * before the boot image, then the roots in it; then closed.
 	 */
 	TEST("swmtool update: swmdata opened first, then the boot, the roots");
 	at("pwun", pf, sizeof(pf));
-	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
+	puts_to(pf, "marco banana12\nmarcob cherry13\n", 0600);
 	at("swmun", top, sizeof(top));
 	release_of("relun", 0, REL_VERSION + 6, REL_DATE, "");
 	at("relun/" APPLIANCE_IMAGE, rel, sizeof(rel));
@@ -5764,8 +5754,15 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	upv[7] = espdev;
 	upv[8] = rel;
 	upv[9] = NULL;
-	ok = run_log("lunu", NULL, "fill", upv) == 0 &&
-	    logged("lunu", "swmtool: package update complete\n");
+	ok = run_log("lunb", NULL, "fill", upv) != 0 &&
+	    logged("lunb", "slot B: no world opens") &&
+	    !logged_quiet("lunb", "swmdata open at") &&
+	    lstat("/dev/.swo-swmdata", &sb) != 0 && !mounted_under(top);
+	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
+	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
+	    logged("lunu", "swmtool: package update complete\n") &&
+	    logged("lunu", "swmtool: swmdata closed\n") &&
+	    lstat("/dev/.swo-swmdata", &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
 	ok = ok && lg != NULL && (o = strstr((char *)lg,
@@ -5779,8 +5776,10 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	if (ok && !mounted_under(top))
 		PASS();
 	else {
+		show_log("lunb");
 		show_log("lunu");
-		FAILM("update did not open swmdata first, or not the roots");
+		FAILM("update did not open swmdata first, or not the roots, or "
+		    "left it open");
 	}
 
 	TEST("swmtool unlock: swmdata opens by a world's credential, once");
@@ -5803,6 +5802,39 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	ok = ok && stat(p, &sb) == 0 && S_ISDIR(sb.st_mode) &&
 	    run_log("lun2", NULL, "fill", uv) != 0 &&
 	    logged("lun2", "is open already");
+	/* update after an unlock: refused, it opens and closes its own. */
+	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
+	ok = ok && run_log("lunx", NULL, "fill", upv) != 0 &&
+	    logged("lunx", "update: swmdata is open") &&
+	    !logged_quiet("lunx", "swmtool: slot A ") && mounted_under(top);
+	puts_to(pf, "marco banana12\n", 0600);
+	/*
+	 * update-root with that swmdata open, --esp another disk's (a
+	 * second install's in the box): refused before a password is read.
+	 */
+	ok = ok && loop_disk("dother.img", 512, odev, sizeof(odev)) == 0;
+	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\nstart=1MiB, "
+	    "size=8MiB, type=uefi\\n' | sfdisk -q '%s' >/dev/null 2>&1 && "
+	    "udevadm settle", odev);
+	ok = ok && system(cmd) == 0;
+	(void)snprintf(oesp, sizeof(oesp), "%sp1", odev);
+	(void)setenv("SWM_STORE", p, 1);
+	rv[0] = swmtool;
+	rv[1] = w_update;
+	rv[2] = w_repo;
+	rv[3] = (char *)"https://mirror.lan/current";
+	rv[4] = w_passwords;
+	rv[5] = pf;
+	rv[6] = w_esp;
+	rv[7] = oesp;
+	rv[8] = user;
+	rv[9] = NULL;
+	ok = ok && run_log("luno", NULL, "fill", rv) != 0 &&
+	    logged("luno", "is not on the disk of") &&
+	    !logged_quiet("luno", "package update complete");
+	(void)unsetenv("SWM_STORE");
+	if (odev[0] != '\0')
+		loop_free(odev);
 	/* Unmounted, still mapped: refused too. */
 	(void)umount(top);
 	ok = ok && run_log("lun3", NULL, "fill", uv) != 0 &&
@@ -5817,6 +5849,8 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 		show_log("lunw");
 		show_log("lun");
 		show_log("lun2");
+		show_log("lunx");
+		show_log("luno");
 		show_log("lun3");
 		FAILM("unlock did not open swmdata, or opened it twice");
 	}
