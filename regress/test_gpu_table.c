@@ -116,11 +116,13 @@ main(int argc, char *argv[])
 		rows++;
 		/* Exact ids only: a range would take cards not measured. */
 		(void)snprintf(what, sizeof(what), "'%s': its ids listed, "
-		    "each with a backend whose list is scrub_regs", r->gpu);
+		    "each with a backend whose list is scrub_regs and whose "
+		    "window is scrub_win", r->gpu);
 		ok = r->ids != NULL && r->nids > 0;
 		for (k = 0; ok && k < r->nids; k++)
 			ok = (b = backend(r->vendor, r->ids[k])) != NULL &&
-			    b->nregs == r->scrub_regs;
+			    b->nregs == r->scrub_regs &&
+			    b->win_bar == r->scrub_win;
 		check(ok, what);
 		scrub_words(r, w, sizeof(w));
 		(void)snprintf(what, sizeof(what), "'%s': the doc's line ends "

@@ -518,6 +518,15 @@ check-vfio: $(KSRC)/Makefile vmm
 check-scrub: $(KSRC)/Makefile vmm libsession libkeys libcompat
 	sh regress/test_scrub_boot.sh $(KSRC) $(KOUT)/scrub-check $(BUILDDIR)
 
+# The GPU hand-off's probe (doc/design-gpu-handoff.md, "Tests") in
+# nested qemu: the host config under an emulated IOMMU, a bochs-display
+# as the held card with a ROM the suite makes, the test build's GPU rows,
+# a test init that holds it and runs the monitor's cycle, the scrub on
+# swm-scrub's test build signed with the suite's own key; six boots.
+# Compiles two kernels and needs nested KVM: not in check-all.
+check-handoff: $(KSRC)/Makefile vmm libsession libkeys libcompat
+	sh regress/test_handoff_boot.sh $(KSRC) $(KOUT)/handoff-check $(BUILDDIR)
+
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
 # kernel's source only, no kernel build.
 check-gpu-ids: $(KSRC)/Makefile libsession libcompat
@@ -2000,4 +2009,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-handoff check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

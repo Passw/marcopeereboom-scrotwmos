@@ -1,0 +1,324 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * handoff_drive -- the outer VM's /init for test_handoff_boot.sh (make
+ * check-handoff; doc/design-gpu-handoff.md, "Tests", the probe legs).
+ * Never shipped.  As PID 1 it holds the GPUs as the dom0's PID 1 does
+ * (device_gpu_hold), runs the gate (device_gpu_gate), then the monitor's
+ * hand-off cycle (lib/libsession/mon_scrub.c) on each held GPU the test
+ * build's rows allow, with the real sysfs, /dev, children and VMM, until
+ * no GPU is left to take.  The record lives on a raw disk, /dev/vda,
+ * across L1's boots: read into /tmp/gpu at boot; written, sealed with a
+ * test master, by this test init alone, after a probe that found none.
+ * No path of the monitor takes "no recorded ROM" as approved.  Its lines:
+ *
+ *	handoffinit: leg <name>
+ *	handoffinit: record <none|read|written> ...
+ *	handoffinit: gpu <addr> hand <n> why <n> check <n> words <...>
+ *	handoffinit: done
+ *
+ * beside the monitor's own "gpu:" lines.  Static.
+ */
+
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "lib/libsession/gpu.h"
+#include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/mon_scrub.h"
+#include "lib/libsession/privsep.h"
+#include "lib/libcompat/strl.h"
+
+#define HD_DISK		"/dev/vda"	/* the record's, across boots */
+#define HD_DIR		"/tmp/gpu"
+#define HD_MAGIC	"SWMGPUR1"
+#define HD_RUN_S	900		/* the cycles, at most */
+
+/* The test world's master: the suite's, never a real world's. */
+static uint8_t		master[KEYS_MASTER_LEN];
+static int		dirfd = -1;
+
+static void
+off(void)
+{
+	fflush(stdout);
+	sync();
+	(void)reboot(RB_POWER_OFF);
+	for (;;)
+		pause();
+}
+
+static int
+put(const char *path, const char *s)
+{
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = open(path, O_WRONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	n = write(fd, s, strlen(s));
+	(void)close(fd);
+	return (n == (ssize_t)strlen(s) ? 0 : -1);
+}
+
+static void
+hd_say(const char *line)
+{
+	fprintf(stderr, "%s\n", line);
+}
+
+static void
+hd_alert(uint32_t code, size_t g)
+{
+	printf("handoffinit: alert #%08X gpu %zu\n", code, g);
+	fflush(stdout);
+}
+
+static void
+hd_cleanup(void)
+{
+	(void)session_cleanup(SCRUB_NAME);
+}
+
+static int
+hd_rom(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
+    struct gpu_rom_note *note, int *has_note)
+{
+	*has_note = 0;
+	return (gpu_rom_rec_read(dirfd, master, id, rec));
+}
+
+static const struct mon_scrub_ops	hd_ops = {
+	.files = session_vm_files_open,
+	.files_close = session_vm_files_close,
+	.launch = session_launch,
+	.cleanup = hd_cleanup,
+	.alert = hd_alert,
+	.say = hd_say,
+	.rom_read = hd_rom,
+};
+
+/* The record on the disk, if any, into the directory: its name. */
+static void
+record_in(void)
+{
+	uint8_t		buf[512];
+	char		name[KEYS_BLOB_NAME_LEN + 1];
+	uint32_t	len;
+	int		fd, out;
+
+	if ((fd = open(HD_DISK, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    read(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
+		printf("handoffinit: record none (no disk)\n");
+		if (fd >= 0)
+			(void)close(fd);
+		return;
+	}
+	(void)close(fd);
+	memcpy(&len, buf + 8, sizeof(len));
+	if (memcmp(buf, HD_MAGIC, 8) != 0 || len > sizeof(buf) - 32) {
+		printf("handoffinit: record none\n");
+		return;
+	}
+	memcpy(name, buf + 12, KEYS_BLOB_NAME_LEN);
+	name[KEYS_BLOB_NAME_LEN] = '\0';
+	if (strspn(name, "0123456789abcdef") != KEYS_BLOB_NAME_LEN) {
+		printf("handoffinit: record FAIL: a name not a blob's\n");
+		return;
+	}
+	if ((out = openat(dirfd, name, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_CLOEXEC, 0600)) < 0 || write(out, buf + 32, len) !=
+	    (ssize_t)len) {
+		printf("handoffinit: record FAIL: %s\n", strerror(errno));
+		if (out >= 0)
+			(void)close(out);
+		return;
+	}
+	(void)close(out);
+	printf("handoffinit: record read %s\n", name);
+}
+
+/* The test world's record of what the probe read, onto the disk. */
+static void
+record_out(const struct mon_scrub *s)
+{
+	struct gpu_rom_rec	rec;
+	uint8_t			buf[512];
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	size_t			len;
+	uint32_t		l;
+	int			fd;
+
+	rec = s->probe.read;
+	rec.id = s->job.id;
+	rec.when = (uint64_t)time(NULL);
+	memset(buf, 0, sizeof(buf));
+	if ((len = gpu_rom_rec_seal(master, &rec, name, buf + 32,
+	    sizeof(buf) - 32)) == 0) {
+		printf("handoffinit: record FAIL: not sealed\n");
+		return;
+	}
+	memcpy(buf, HD_MAGIC, 8);
+	l = (uint32_t)len;
+	memcpy(buf + 8, &l, sizeof(l));
+	memcpy(buf + 12, name, KEYS_BLOB_NAME_LEN);
+	if ((fd = open(HD_DISK, O_WRONLY | O_CLOEXEC)) < 0 ||
+	    write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf) ||
+	    fsync(fd) != 0) {
+		printf("handoffinit: record FAIL: %s\n", strerror(errno));
+		if (fd >= 0)
+			(void)close(fd);
+		return;
+	}
+	(void)close(fd);
+	printf("handoffinit: record written %s src %s len %llu watched %llu "
+	    "sha %02x%02x%02x%02x%02x%02x%02x%02x\n", name,
+	    gpu_rom_src_words(rec.src), (unsigned long long)rec.len,
+	    (unsigned long long)rec.watched, rec.sha[0], rec.sha[1],
+	    rec.sha[2], rec.sha[3], rec.sha[4], rec.sha[5], rec.sha[6],
+	    rec.sha[7]);
+}
+
+int
+main(void)
+{
+	struct mon_scrub	 s;
+	struct gpu_box		*box;
+	struct pollfd		 pfd[2];
+	const struct gpu_one	*o;
+	char			 leg[32], w[160];
+	time_t			 t0;
+	pid_t			 pid;
+	size_t			 g;
+	int			 fd, st, wait_ms = 0, wrote = 0;
+
+	(void)mkdir("/dev", 0755);
+	(void)mkdir("/sys", 0755);
+	(void)mkdir("/proc", 0755);
+	(void)mkdir("/tmp", 01777);
+	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	if ((fd = open("/dev/console", O_RDWR)) >= 0) {
+		(void)dup2(fd, STDOUT_FILENO);
+		(void)dup2(fd, STDERR_FILENO);
+		if (fd > STDERR_FILENO)
+			(void)close(fd);
+	}
+	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0 ||
+	    mount("proc", "/proc", "proc", 0, NULL) != 0 ||
+	    mount("cgroup2", "/sys/fs/cgroup", "cgroup2", 0, NULL) != 0) {
+		printf("handoffinit: FAIL mount: %s\n", strerror(errno));
+		off();
+	}
+	(void)put("/sys/fs/cgroup/cgroup.subtree_control",
+	    "+cpu +memory +pids");
+	(void)put("/proc/sys/kernel/printk", "1");
+	leg[0] = '\0';
+	if ((fd = open("/leg", O_RDONLY)) >= 0) {
+		ssize_t	n = read(fd, leg, sizeof(leg) - 1);
+
+		leg[n > 0 ? n : 0] = '\0';
+		(void)close(fd);
+	}
+	leg[strcspn(leg, "\n")] = '\0';
+	printf("handoffinit: leg %s\n", leg);
+	memset(master, 0x7e, sizeof(master));
+	(void)mkdir(HD_DIR, 0700);
+	if ((dirfd = open(HD_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		printf("handoffinit: FAIL %s: %s\n", HD_DIR, strerror(errno));
+	else
+		record_in();
+
+	printf("handoffinit: held %d\n", device_gpu_hold("/sys",
+	    "/proc/iomem", "/proc/cmdline"));
+	fflush(stdout);
+	device_gpu_gate("/sys");
+	/*
+	 * The monitor's own box, which only PID 1's loop changes: this init
+	 * is that loop here, so it drives the cycle on it as the loop does.
+	 */
+	box = (struct gpu_box *)device_gpu_box();
+	/* The gate's alerts at boot, as the monitor's loop raises them. */
+	for (g = 0; box->box == GPU_BOX_READ && g < box->ng; g++)
+		if ((int)box->g[g].fi != box->disp &&
+		    box->fn[box->g[g].fi].held &&
+		    gpu_gate_alert(box, g) != 0)
+			printf("handoffinit: boot alert #%08X gpu %s\n",
+			    gpu_gate_alert(box, g), box->fn[box->g[g].fi].addr);
+	if (strcmp(leg, "unsafe") == 0)
+		printf("handoffinit: allow_unsafe_interrupts Y %s\n",
+		    put("/sys/module/vfio_iommu_type1/parameters/"
+		    "allow_unsafe_interrupts", "Y") == 0 ? "written" :
+		    "NOT written");
+	fflush(stdout);
+
+	mon_scrub_init(&s, &hd_ops, "/sys", "/dev", "/tree/bin/swm-vmm");
+	t0 = time(NULL);
+	for (;;) {
+		wait_ms = mon_scrub_tick(&s, box, 0, 0);
+		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0)
+			break;
+		if (time(NULL) - t0 > HD_RUN_S) {
+			printf("handoffinit: FAIL the cycles past %d s\n",
+			    HD_RUN_S);
+			break;
+		}
+		pfd[0].fd = mon_scrub_ch(&s);
+		pfd[1].fd = mon_scrub_bus(&s);
+		pfd[0].events = pfd[1].events = POLLIN;
+		pfd[0].revents = pfd[1].revents = 0;
+		(void)poll(pfd, 2, wait_ms < 100 ? wait_ms : 100);
+		while ((pid = waitpid(-1, &st, WNOHANG)) > 0)
+			(void)mon_scrub_reaped(&s, pid, st);
+		(void)mon_scrub_step(&s, pfd[0].fd >= 0 &&
+		    pfd[0].revents != 0, pfd[1].fd >= 0 &&
+		    pfd[1].revents != 0);
+		/* The test world approves what the first probe read. */
+		if (!wrote && s.phase != MON_SCRUB_IDLE && s.o != NULL &&
+		    s.o->hand == GPU_HAND_HOLDING &&
+		    s.held == GPU_HELD_NO_RECORD &&
+		    s.probe.code == MON_PROBE_DONE &&
+		    s.probe.rom != MON_ROM_UNREAD) {
+			record_out(&s);
+			wrote = 1;
+		}
+	}
+	for (g = 0; g < box->ng; g++) {
+		o = &box->g[g];
+		if ((int)o->fi == box->disp || !box->fn[o->fi].held)
+			continue;
+		gpu_hand_line(o, w, sizeof(w));
+		printf("handoffinit: gpu %s hand %u why %u check %u first %u "
+		    "fails 0x%03x proven 0x%03x refused 0x%03x words %s\n",
+		    box->fn[o->fi].addr, o->hand, o->hand_why, o->hand_check,
+		    o->first, o->fails, o->hand_at.proven,
+		    o->hand_at.refused, w);
+	}
+	printf("handoffinit: done\n");
+	off();
+	return (0);
+}

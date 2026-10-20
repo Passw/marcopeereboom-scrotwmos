@@ -35,7 +35,8 @@
 #      APU's CPU USB beside its GPU): kept on its driver.
 #
 # and the gate on each held GPU (device_gpu_gate), the built-in command
-# line (no noats, so ATS is unproven, bit 8, on every GPU):
+# line (no noats; check 8 is decided at boot from each card function's
+# ATS capability, which none of these has, so it passes):
 #
 #   2's GPU, on the root bus with no FLR: check 5;
 #   6. a GPU behind a root port with hot-plug off, with FLR: passed,
@@ -62,8 +63,15 @@ KSRC=$(cd "$1" && pwd)
 OUT=$2
 BUILD=$(cd "$3" && pwd)
 TREE=$(cd "$(dirname "$0")/.." && pwd)
-OVMF_CODE=${OVMF_CODE:-/usr/share/edk2/x64/OVMF_CODE.4m.fd}
-OVMF_VARS=${OVMF_VARS:-/usr/share/edk2/x64/OVMF_VARS.4m.fd}
+# The UEFI firmware: Void's edk2-ovmf's pair, else QEMU's own, which
+# every QEMU install carries (test_host_boot.sh boots on it).
+if [ -f /usr/share/edk2/x64/OVMF_CODE.4m.fd ]; then
+	OVMF_CODE=${OVMF_CODE:-/usr/share/edk2/x64/OVMF_CODE.4m.fd}
+	OVMF_VARS=${OVMF_VARS:-/usr/share/edk2/x64/OVMF_VARS.4m.fd}
+else
+	OVMF_CODE=${OVMF_CODE:-/usr/share/qemu/edk2-x86_64-code.fd}
+	OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
+fi
 fail=0
 
 mkdir -p "$OUT/obj"
@@ -172,15 +180,15 @@ same() {
 	    "the gate did not change its runtime power state"
 }
 
-gate two 0000:00:03.0 5 0x020 0x100 \
+gate two 0000:00:03.0 5 0x020 0x000 \
     "a GPU on the root bus with no FLR: no bus reset either, check 5"
 same two 0000:00:03.0
 
 run rp -device virtio-vga,addr=0x2 \
     -device pcie-root-port,id=rp,chassis=1,slot=1,hotplug=off,addr=0x4 \
     -device virtio-gpu-pci,bus=rp,addr=0x0
-gate rp 0000:01:00.0 0 0x000 0x100 \
-    "behind a root port, hot-plug off: passed, ATS checked at attach"
+gate rp 0000:01:00.0 0 0x000 0x000 \
+    "behind a root port, hot-plug off: passed, no ATS capability"
 expect rp "gpuhold: gpu 0000:01:00.0 row none path none " \
     "no row allows it: no VM gets it"
 same rp 0000:01:00.0
@@ -188,7 +196,7 @@ same rp 0000:01:00.0
 run hp -device virtio-vga,addr=0x2 \
     -device pcie-root-port,id=rp,chassis=1,slot=1,addr=0x4 \
     -device virtio-gpu-pci,bus=rp,addr=0x0
-gate hp 0000:01:00.0 6 0x040 0x100 "the root port hot-plug capable: check 6"
+gate hp 0000:01:00.0 6 0x040 0x000 "the root port hot-plug capable: check 6"
 
 if grep -Eq "gpuhold: gpu 0000:01:01.0 bridge .* cfg 0x0[2367abef]" \
     "$OUT/group.log"; then
@@ -205,7 +213,7 @@ run mf -device virtio-vga,addr=0x2 \
     -device pcie-root-port,id=rp,chassis=1,slot=1,hotplug=off,addr=0x4 \
     -device virtio-gpu-pci,bus=rp,multifunction=on,addr=0x0.0 \
     -device virtio-net-pci,bus=rp,addr=0x0.1
-gate mf 0000:01:00.0 7 0x080 0x100 "a NIC in its slot: check 7 alone"
+gate mf 0000:01:00.0 7 0x080 0x000 "a NIC in its slot: check 7 alone"
 expect mf "gpuhold: gpu 0000:01:00.0 group [0-9]+ 0000:01:00.1" \
     "the NIC shares its group"
 
@@ -213,6 +221,6 @@ IOMMU=intel-iommu,intremap=off
 run ir -device virtio-vga,addr=0x2 \
     -device pcie-root-port,id=rp,chassis=1,slot=1,hotplug=off,addr=0x4 \
     -device virtio-gpu-pci,bus=rp,addr=0x0
-gate ir 0000:01:00.0 3 0x008 0x100 "interrupt remapping off: check 3"
+gate ir 0000:01:00.0 3 0x008 0x000 "interrupt remapping off: check 3"
 
 exit $fail

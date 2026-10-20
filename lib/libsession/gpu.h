@@ -132,11 +132,13 @@ struct gpu_row {
 	 * A VFIO row's scrub (doc/design-gpu-scrub.md, "The remainder"),
 	 * each from its measure, 0 until then: the VRAM size the scrub
 	 * takes, the most bytes the card may keep, and its backend's
-	 * scratch registers.  A size of 0 is never clean.
+	 * scratch registers, and the BAR its backend reaches VRAM through.  A
+ * size of 0 is never clean.
 	 */
 	uint64_t		 scrub_size;
 	uint64_t		 scrub_left;
 	unsigned int		 scrub_regs;
+	uint8_t			 scrub_win;	/* its window BAR, the backend's */
 };
 extern const struct gpu_row	gpu_rows[];
 extern const size_t		gpu_nrows;

@@ -45,6 +45,9 @@ const struct scrub_backend	scrub_backends[] = {
 #ifdef SCRUB_TEST
 	{ IVSHMEM_VENDOR, IVSHMEM_DEVICE, "test: ivshmem", 2, 0, NULL, 0,
 	    ivshmem_run, ivshmem_answer },
+	/* check-handoff's card: its framebuffer, BAR0, the "VRAM". */
+	{ 0x1234, 0x1111, "test: bochs-display", 0, 0, NULL, 0,
+	    ivshmem_run, ivshmem_answer },
 #endif
 };
 const size_t	scrub_nbackends = sizeof(scrub_backends) /

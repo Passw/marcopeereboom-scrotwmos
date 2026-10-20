@@ -302,6 +302,14 @@ static const uint16_t	ids_xe2[] = {
 };
 /* The measured card, read back from its sysfs: the RTX 2000 Ada. */
 static const uint16_t	ids_ada[] = { 0x28b8 };
+#if defined(GPU_TEST_ROWS) && !defined(SWM_TEST_BUILD)
+#error "GPU_TEST_ROWS gives emulated cards whole: a test build's alone"
+#endif
+#ifdef GPU_TEST_ROWS
+/* check-handoff's cards, a test build's alone (regress/test_handoff_boot.sh). */
+static const uint16_t	ids_test_bochs[] = { 0x1111 };	/* bochs-display */
+static const uint16_t	ids_test_virtio[] = { 0x1050 };	/* virtio-gpu-pci */
+#endif
 /*
  * Intel's NPUs, onboard AI accelerators (class 0x12, held as a GPU is):
  * Meteor Lake, Arrow Lake, Lunar Lake, Panther Lake
@@ -331,13 +339,27 @@ static const char *const	drv_nvidia[] = { "nvidia", "nouveau", NULL };
 static const char *const	drv_amd[] = { "amdgpu", "radeon", NULL };
 
 /* A row the scrub never takes: no VFIO, or not allowed. */
-#define NOSCRUB		0, 0, 0
+#define NOSCRUB		0, 0, 0, 0
 
 /*
  * doc/gpu.md's table, row for row (test_helper_wire's table_doc_cases
  * holds the two together).  An allowlist: only a GPU_ALLOWED row gives a path.
  */
 const struct gpu_row	gpu_rows[] = {
+#ifdef GPU_TEST_ROWS
+	/*
+	 * check-handoff's emulated cards, given whole: never in a shipped
+	 * build (the Makefile builds none with GPU_TEST_ROWS), never in
+	 * doc/gpu.md.  The bochs-display's 16 MiB framebuffer is what the
+	 * scrub's test backend takes as its "VRAM".
+	 */
+	{ 0x1234, IDS(ids_test_bochs), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_ALLOWED, "test: bochs-display", "check-handoff only",
+	    16 << 20, 0, 0, 0 },
+	{ 0x1af4, IDS(ids_test_virtio), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only",
+	    NOSCRUB },
+#endif
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
 	    "one VM with dom0, 1080p and 4K; hang test", NOSCRUB },
@@ -376,7 +398,7 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
 	    "the display GPU", "rendering only and with dom0, 1080p and 4K; "
 	    "hang test on the 5060 Ti only; scrub: not measured",
-	    0, 0, 0 },		/* the scrub's: XXX measure them */
+	    0, 0, 0, 1 },		/* the scrub's: M1 measures; BAR1 */
 	{ PCI_VENDOR_NVIDIA, RANGE(GPU_NV_TURING_FIRST, 0xffff), GPU_SECOND,
 	    GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Other Nvidia Turing and later, discrete, PCIe",
@@ -1206,7 +1228,7 @@ gpu_topology(const char *sysroot, const struct gpu_box *box, size_t g,
 			continue;
 		now++;
 		if (!gpu_was_member(fa, de->d_name)) {
-			(void)snprintf(why, len, "its group: %s added since "
+			(void)snprintf(why, len, "its group: %.32s added since "
 			    "boot", de->d_name);
 			(void)closedir(d);
 			return (-1);

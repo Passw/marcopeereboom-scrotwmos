@@ -457,8 +457,8 @@ mon_scrub_job_of(const struct gpu_box *box, size_t g, struct mon_scrub_job *job)
 	if (gf->parent >= 0)
 		(void)strlcpy(job->bridge, box->fn[gf->parent].addr,
 		    sizeof(job->bridge));
-	/* Every allowed VFIO row is Nvidia's: BAR1, swm-scrub's window. */
-	job->win = 1;
+	/* The BAR its backend reaches VRAM through, as the row says. */
+	job->win = r->scrub_win;
 	job->row.size = r->scrub_size;
 	job->row.left = r->scrub_left;
 	job->row.regs = r->scrub_regs;
