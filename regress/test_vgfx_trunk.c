@@ -68,6 +68,7 @@ static int		mon = -1, ctl = -1;	/* -W: monitor's, VMM's */
 static uint8_t		rx[3 * SEG];		/* the gfx VM's rx chains */
 static struct iovec	dst[3];
 static uint64_t		now = 1000 * NS;
+static uint32_t		add_cpu;	/* the next ADD's cpu.max */
 
 /* vm_halt is the VMM's; the filter's file needs none of it here. */
 int	vmm_halt;
@@ -120,6 +121,7 @@ add(uint32_t slot, uint64_t ram, int wire, int frame, int *e)
 	rec.op = VGT_CTL_ADD;
 	rec.slot = slot;
 	rec.ram = ram;
+	rec.cpu = add_cpu;
 	if (vgt_ctl_send(mon, &rec, wire, frame) != 0)
 		err(1, "vgt_ctl_send");
 	if (wire != -1)
@@ -251,6 +253,7 @@ test_add(void)
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 
 	/* A seqpacket end that takes none: the port; the ADD owed first. */
+	add_cpu = 150;
 	port_pair(sv);
 	CHECK(add(1, 1ULL << 30, sv[0], -1, &e) == 0 && vgt_pending(&t),
 	    "add: a seqpacket end that takes none is a port, its ADD owed");
@@ -259,8 +262,10 @@ test_add(void)
 	CHECK(n == (ssize_t)(sizeof(h) + sizeof(a)) &&
 	    h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) && h.len == sizeof(a) &&
 	    vgt_check((uint8_t *)&a, sizeof(a)) == VGT_ADD && a.slot == 1 &&
-	    a.ram == 1ULL << 30 && !vgt_pending(&t),
-	    "add: the ADD goes to the gfx VM, tag 0 of slot 1, the RAM");
+	    a.ram == 1ULL << 30 && a.cpu == 150 && !vgt_pending(&t),
+	    "add: the ADD goes to the gfx VM, tag 0 of slot 1, the RAM and "
+	    "the cpu.max");
+	add_cpu = 0;
 	(void)close(sv[1]);
 
 	/* An end that takes descriptors: refused, closed. */
@@ -355,6 +360,10 @@ test_add(void)
 	    e == EINVAL, "add: a slot past GFXVM_SLOTS is refused");
 	CHECK(add(2, 0, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
 	    "add: a RAM of 0 is refused");
+	add_cpu = GFXVM_CPU_MAX_PCT + 1;
+	CHECK(add(2, 1, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
+	    "add: a cpu.max past GFXVM_CPU_MAX_PCT is refused");
+	add_cpu = 0;
 	CHECK(add(1, 1, dup(sv[0]), -1, &e) == -1 && e == EEXIST,
 	    "add: a slot in use is refused");
 	CHECK(add(2, 1, -1, -1, &e) == -1 && e == EPROTO,

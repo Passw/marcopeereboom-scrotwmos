@@ -18,27 +18,53 @@
 #define _GFXVM_AGENT_H_
 
 /*
- * gfxvm_agent -- the gfx VM's agent, its reader of the trunk
- * inside the gfx VM: the
- * records its VMM writes on /dev/vport0p2, fed as they are read, and the
- * records it answers.  Pure: it makes no system call but its log, so a
- * test and a fuzzer drive it on bytes alone, and PID 1's caged child
- * (bin/scrotwmd/guest.c) only reads and writes for it.
+ * gfxvm_agent -- the gfx VM's agent (doc/design-gfx-vm.md, "Inside the
+ * gfx VM", decisions 26 to 31): between the trunk, /dev/vport0p2, whose
+ * records its VMM writes, and one vmm-gfx a tag, each on its own socket.
+ * Pure: it makes no system call but through its callbacks and its log,
+ * so a test and a fuzzer drive it on bytes alone; PID 1's caged child
+ * (bin/scrotwmd/guest.c) reads, writes and polls for it, and PID 1 makes
+ * and ends each vmm-gfx's jail when the agent asks (gfxvm_jail.h).
  *
- * It keeps each slot's tag from ADD to DEL, and answers a tag's
- * first record with its END, once: the gfx VM has no vmm-gfx yet
- * to run, and END is how a client's VMM learns its device is
- * gone.
+ * At an ADD it asks for that tag's vmm-gfx; a tag that gets none, as
+ * with no vmm-gfx in the image (decision 29), is ended by its END at
+ * once.  Each client message goes to its tag's vmm-gfx.  Each message of
+ * a vmm-gfx is held to what vmm-gfx sends -- vgw_check, CAPSET, REPLY,
+ * FENCE_SIGNALED, MAP_REPLY -- and to its descriptors: one, with a
+ * MAP_REPLY that is OK and no other.  That descriptor is closed and the
+ * client told its MAP failed (decision 30).
+ * Anything else ends that vmm-gfx: killed, its socket closed,
+ * its END written.  A vmm-gfx that hangs up, or will not take a
+ * message, ends the same way.  At a DEL its vmm-gfx is killed.
  *
  * The records come from the gfx VM's VMM, which checked each one, so
  * one of another shape is the VMM's or a broken release's: the agent
- * ends, and the gfx VM with it.
+ * ends, and the gfx VM with it.  A vmm-gfx's bad message ends that
+ * vmm-gfx alone.
  */
 
 #include "vmm/vgpu_trunk.h"
 
+#include <sys/types.h>
+
 #include <stddef.h>
 #include <stdint.h>
+
+/*
+ * What the agent asks of the world.  spawn: the tag's vmm-gfx, made
+ * by PID 1 in its jail, and the agent's end of its socket, which takes
+ * descriptors, or -1.  kill: the slot's vmm-gfx ended, and its jail.
+ * send: one message to a vmm-gfx, without a wait: 0, or -1 when it did
+ * not take it.  close: a descriptor done with.
+ */
+struct gfxvm_agent_ops {
+	void	*ctx;
+	int	(*spawn)(void *ctx, uint32_t slot, uint32_t tag, uint64_t ram,
+		    uint32_t cpu);
+	void	(*kill)(void *ctx, uint32_t slot);
+	int	(*send)(void *ctx, int fd, const void *msg, size_t len);
+	void	(*close)(void *ctx, int fd);
+};
 
 struct gfxvm_agent {
 	struct {
@@ -46,8 +72,10 @@ struct gfxvm_agent {
 		int		live;	/* ADD read, DEL not yet */
 		int		ended;	/* its END written */
 		int		seen;	/* a tag added: the next must be newer */
+		int		fd;	/* its vmm-gfx's socket, or -1 */
 	}		 slot[GFXVM_SLOTS];
 	void		(*say)(const char *line);	/* the log */
+	const struct gfxvm_agent_ops	*ops;
 	/* The stream: the record being read. */
 	uint32_t	 got;
 	struct vgt_hdr	 hdr;
@@ -72,8 +100,35 @@ _Static_assert(sizeof(struct vgt_end) <= sizeof(struct vgw_ctx_destroy) &&
     sizeof(struct vgt_end) <= sizeof(struct vgw_hello),
     "a record shorter than a DEL's would outrun GFXVM_AGENT_ROOM");
 
-/* Nothing read, no slot live. */
-void	gfxvm_agent_init(struct gfxvm_agent *a, void (*say)(const char *));
+/*
+ * A vmm-gfx's message, read: room for one byte past its longest, a
+ * CAPSET, and the record it makes, the one it answers at most.
+ */
+#define GFXVM_AGENT_GFX_READ	VGW_READ_SETUP
+#define GFXVM_AGENT_GFX_ROOM	(sizeof(struct vgt_hdr) + VGW_READ_SETUP)
+
+/*
+ * PID 1's side of spawn and kill, on a socket pair between the two
+ * (decision 31): the agent's request, then one byte back, 0 when done,
+ * beside a spawn's socket end by SCM_RIGHTS.
+ */
+#define GFXVM_REQ_SPAWN		1
+#define GFXVM_REQ_KILL		2
+
+struct gfxvm_req {
+	uint32_t	op;
+	uint32_t	slot;		/* 1 to GFXVM_SLOTS */
+	uint32_t	tag;
+	uint32_t	cpu;
+	uint64_t	ram;
+};
+
+_Static_assert(sizeof(struct gfxvm_req) == 24,
+    "gfxvm_req is not its documented length");
+
+/* Nothing read, no slot live; ops NULL asks for no vmm-gfx. */
+void	gfxvm_agent_init(struct gfxvm_agent *a, void (*say)(const char *),
+	    const struct gfxvm_agent_ops *ops);
 
 /*
  * n bytes of the trunk, as read: each record whole is taken, and what
@@ -81,13 +136,24 @@ void	gfxvm_agent_init(struct gfxvm_agent *a, void (*say)(const char *));
  * GFXVM_AGENT_ROOM(n) is always enough.  0, or -1 when a record is not
  * one the VMM writes -- a length of 0 or past VGT_MSG_MAX, a trunk
  * message not ADD or DEL or not of its size, an ADD of a slot out of
- * range or not its tag's, a second ADD of a live slot, an ADD of a
- * tag not newer than the slot's last, a DEL or a
- * record of a tag not live, a wire message that fails vgw_check or is
- * not of a type a client's VMM sends, any other channel -- or out has
- * no room: the agent ends.
+ * range or not its tag's, a cpu.max past GFXVM_CPU_MAX_PCT, a second ADD
+ * of a live slot, an ADD of a tag not newer than the slot's last
+ * (decision 22), a DEL or a record of a tag not live, a wire message
+ * that fails vgw_check or is not of a type a client's VMM sends, any
+ * other channel -- or out has no room: the agent ends.
  */
 int	gfxvm_agent_feed(struct gfxvm_agent *a, const uint8_t *p, size_t n,
 	    uint8_t *out, size_t room, size_t *outn);
+
+/*
+ * One read of slot's vmm-gfx (1 to GFXVM_SLOTS): n bytes of m, -1 or 0
+ * for an error or its hang-up, with fds[0..nfd) beside it (the agent
+ * closes each).  What it answers on the trunk into out, room at least
+ * GFXVM_AGENT_GFX_ROOM, *outn its bytes.  0; -1 only when out has no
+ * room.
+ */
+int	gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot,
+	    const uint8_t *m, ssize_t n, const int *fds, int nfd, uint8_t *out,
+	    size_t room, size_t *outn);
 
 #endif

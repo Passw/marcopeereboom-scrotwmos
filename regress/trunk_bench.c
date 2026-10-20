@@ -268,6 +268,24 @@ fence_rt(int fd, uint64_t n, int ms)
 	return (0);
 }
 
+static int	hello(int);
+
+/*
+ * A client's first exchange, as a client VMM's setup: HELLO of the Venus
+ * capset, and its CAPSET back within ms.  0 or -1.
+ */
+static int
+greet(int fd, int ms)
+{
+	uint8_t	buf[VGW_READ_SETUP];
+	ssize_t	n;
+
+	if (hello(fd) != 0 || (n = recv_ms(fd, buf, sizeof(buf), ms)) <= 0 ||
+	    vgw_check(buf, (size_t)n) != VGW_CAPSET)
+		return (-1);
+	return (0);
+}
+
 /* The direct baseline: trunk_answer on the other end of a pair. */
 static void *
 direct(void *arg)
@@ -570,11 +588,23 @@ static void
 clients(char **cmd)
 {
 	struct vgw_reply	r;
+	uint64_t		t0;
+	char			line[160];
 	pid_t			pid[2];
 	int			i, st, ok;
 
-	if (fence_rt(port[3], 1, WAIT_MS) != 0)
+	if (greet(port[3], WAIT_MS) != 0 || fence_rt(port[3], 1, 5000) != 0)
 		errx(1, "no answer from the gfx VM");
+	/* A slot's vmm-gfx made again: ADD to its CAPSET, the jail's start. */
+	del(4);
+	t0 = now_ns();
+	port[4] = add(4);
+	ok = greet(port[4], 5000) == 0;
+	t0 = now_ns() - t0;
+	(void)snprintf(line, sizeof(line), "clients: a slot's next client, "
+	    "ADD to its CAPSET, in %llu ms, bar 5000",
+	    (unsigned long long)t0 / 1000000);
+	verdict(ok && t0 <= 5000000000ULL, line);
 	for (i = 0; i < 2; i++) {
 		fflush(stdout);
 		if ((pid[i] = fork()) == -1)
@@ -608,7 +638,8 @@ clients(char **cmd)
 	    hung(port[3], 5000);
 	del(1);
 	port[1] = add(1);
-	ok = ok && fence_rt(port[1], 3, 5000) == 0;
+	ok = ok && greet(port[1], 5000) == 0 &&
+	    fence_rt(port[1], 3, 5000) == 0;
 	verdict(ok, "clients: a client that sends a REPLY has its port "
 	    "closed; slot 1, deleted, takes a new client, which is answered");
 }

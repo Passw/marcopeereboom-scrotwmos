@@ -15,11 +15,12 @@
  */
 
 /*
- * gfxvm_agent -- the gfx VM's reader of its trunk; gfxvm_agent.h says
- * what it keeps and what it answers.
+ * gfxvm_agent -- the gfx VM's agent between its trunk and one vmm-gfx a
+ * tag; gfxvm_agent.h says what it keeps, checks and answers.
  */
 
 #include "lib/libsession/gfxvm_agent.h"
+#include "vmm/virtio_mmio.h"			/* VGPU_RESP_* */
 
 #include <stdio.h>
 #include <string.h>
@@ -36,33 +37,68 @@ say_tag(const struct gfxvm_agent *a, const char *what, uint32_t tag)
 }
 
 void
-gfxvm_agent_init(struct gfxvm_agent *a, void (*say)(const char *))
+gfxvm_agent_init(struct gfxvm_agent *a, void (*say)(const char *),
+    const struct gfxvm_agent_ops *ops)
 {
+	int	i;
+
 	memset(a, 0, sizeof(*a));
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		a->slot[i].fd = -1;
 	a->say = say;
+	a->ops = ops;
+}
+
+/* A record of tag on chan, of a message of len bytes, at out: its size. */
+static size_t
+put_rec(uint8_t *out, uint32_t chan, uint32_t tag, const void *m,
+    uint32_t len)
+{
+	struct vgt_hdr	h;
+
+	h.word = VGT_WORD(chan, tag);
+	h.len = len;
+	memcpy(out, &h, sizeof(h));
+	memcpy(out + sizeof(h), m, len);
+	return (sizeof(h) + len);
 }
 
 /* The END of tag, as a record, at out. */
 static size_t
 put_end(uint8_t *out, uint32_t tag)
 {
-	struct {
-		struct vgt_hdr	h;
-		struct vgt_end	m;
-	} r;
+	struct vgt_end	e;
 
-	memset(&r, 0, sizeof(r));
-	r.h.word = VGT_WORD(VGT_CHAN_TRUNK, tag);
-	r.h.len = sizeof(r.m);
-	r.m.hdr.type = VGT_END;
-	r.m.hdr.len = sizeof(r.m);
-	memcpy(out, &r, sizeof(r));
-	return (sizeof(r));
+	memset(&e, 0, sizeof(e));
+	e.hdr.type = VGT_END;
+	e.hdr.len = sizeof(e);
+	return (put_rec(out, VGT_CHAN_TRUNK, tag, &e, sizeof(e)));
 }
 
-/* A trunk message of the VMM's: ADD or DEL.  0, or -1. */
+/*
+ * Slot s's vmm-gfx ended: its socket closed, its jail killed, its END
+ * at out unless written already.  The bytes put.
+ */
+static size_t
+end_slot(struct gfxvm_agent *a, uint32_t s, uint8_t *out, const char *why)
+{
+	if (a->slot[s].fd != -1) {
+		if (a->ops != NULL)
+			a->ops->close(a->ops->ctx, a->slot[s].fd);
+		a->slot[s].fd = -1;
+		if (a->ops != NULL)
+			a->ops->kill(a->ops->ctx, s + 1);
+	}
+	if (a->slot[s].ended)
+		return (0);
+	a->slot[s].ended = 1;
+	say_tag(a, why, a->slot[s].tag);
+	return (put_end(out, a->slot[s].tag));
+}
+
+/* A trunk message of the VMM's: ADD or DEL.  0, or -1; *k put at out. */
 static int
-trunk_msg(struct gfxvm_agent *a, uint32_t tag)
+trunk_msg(struct gfxvm_agent *a, uint32_t tag, uint8_t *out, size_t *k)
 {
 	struct vgt_add	add;
 	uint32_t	s = tag % GFXVM_SLOTS;
@@ -72,17 +108,28 @@ trunk_msg(struct gfxvm_agent *a, uint32_t tag)
 		memcpy(&add, a->msg, sizeof(add));
 		/* A tag new at each ADD, never one the slot had (decision 22). */
 		if (add.slot != s + 1 || a->slot[s].live || add.ram == 0 ||
+		    add.cpu > GFXVM_CPU_MAX_PCT ||
 		    (a->slot[s].seen && tag <= a->slot[s].tag))
 			return (-1);
 		a->slot[s].seen = 1;
 		a->slot[s].tag = tag;
 		a->slot[s].live = 1;
 		a->slot[s].ended = 0;
-		say_tag(a, "added", tag);
+		a->slot[s].fd = a->ops == NULL || a->ops->spawn == NULL ? -1 :
+		    a->ops->spawn(a->ops->ctx, s + 1, tag, add.ram, add.cpu);
+		if (a->slot[s].fd == -1)
+			*k = end_slot(a, s, out, "no vmm-gfx: its END");
+		else
+			say_tag(a, "added, its vmm-gfx started", tag);
 		return (0);
 	case VGT_DEL:
 		if (!a->slot[s].live || a->slot[s].tag != tag)
 			return (-1);
+		if (a->slot[s].fd != -1) {
+			a->ops->close(a->ops->ctx, a->slot[s].fd);
+			a->slot[s].fd = -1;
+			a->ops->kill(a->ops->ctx, s + 1);
+		}
 		a->slot[s].live = 0;
 		say_tag(a, "deleted", tag);
 		return (0);
@@ -98,22 +145,21 @@ record(struct gfxvm_agent *a, uint8_t *out, size_t room, size_t *k)
 	uint32_t	chan, tag, s;
 
 	*k = 0;
+	if (room < GFXVM_AGENT_OUT)
+		return (-1);
 	chan = a->hdr.word >> VGT_CHAN_SHIFT;
 	tag = a->hdr.word & VGT_TAG_MASK;
 	s = tag % GFXVM_SLOTS;
 	if (chan == VGT_CHAN_TRUNK)
-		return (trunk_msg(a, tag));
+		return (trunk_msg(a, tag, out, k));
 	if (chan != VGT_CHAN_WIRE || !a->slot[s].live ||
 	    a->slot[s].tag != tag ||
 	    !vgt_client_type(vgw_check(a->msg, a->hdr.len)))
 		return (-1);
-	if (a->slot[s].ended)
-		return (0);
-	if (room < GFXVM_AGENT_OUT)
-		return (-1);
-	*k = put_end(out, tag);
-	a->slot[s].ended = 1;
-	say_tag(a, "no vmm-gfx: its END", tag);
+	if (a->slot[s].fd == -1)
+		return (0);	/* ended: its END went */
+	if (a->ops->send(a->ops->ctx, a->slot[s].fd, a->msg, a->hdr.len) != 0)
+		*k = end_slot(a, s, out, "its vmm-gfx took no message: ended");
 	return (0);
 }
 
@@ -152,5 +198,72 @@ gfxvm_agent_feed(struct gfxvm_agent *a, const uint8_t *p, size_t n,
 			return (-1);
 		*outn += k;
 	}
+	return (0);
+}
+
+/*
+ * A vmm-gfx's message, held to what vmm-gfx sends: 0 to frame it as it
+ * is, 1 to frame the MAP_REPLY not OK put in *r in its place, -1 to end
+ * that vmm-gfx.
+ */
+static int
+gfx_check(const uint8_t *m, size_t n, int nfd, struct vgw_map_reply *r)
+{
+	switch (vgw_check(m, n)) {
+	case VGW_CAPSET:
+	case VGW_REPLY:
+	case VGW_FENCE_SIGNALED:
+		return (nfd == 0 ? 0 : -1);
+	case VGW_MAP_REPLY:
+		memcpy(r, m, sizeof(*r));
+		if (r->code != VGPU_RESP_OK_NODATA)
+			return (nfd == 0 ? 0 : -1);
+		if (nfd != 1)
+			return (-1);
+		/* Its memory has no way to the client. */
+		r->code = VGPU_RESP_ERR_UNSPEC;
+		r->cache = 0;
+		r->size = 0;
+		return (1);
+	default:
+		return (-1);
+	}
+}
+
+int
+gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
+    ssize_t n, const int *fds, int nfd, uint8_t *out, size_t room,
+    size_t *outn)
+{
+	struct vgw_map_reply	r;
+	uint32_t		s = slot - 1;
+	int			i, rv;
+
+	*outn = 0;
+	for (i = 0; i < nfd; i++)
+		if (a->ops != NULL)
+			a->ops->close(a->ops->ctx, fds[i]);
+	if (slot < 1 || slot > GFXVM_SLOTS || a->slot[s].fd == -1)
+		return (0);	/* none there: nothing to answer */
+	if (room < GFXVM_AGENT_GFX_ROOM)
+		return (-1);
+	if (n <= 0) {
+		*outn = end_slot(a, s, out, "its vmm-gfx hung up: ended");
+		return (0);
+	}
+	rv = gfx_check(m, (size_t)n, nfd, &r);
+	if (rv < 0) {
+		*outn = end_slot(a, s, out, "its vmm-gfx broke the wire: "
+		    "ended");
+		return (0);
+	}
+	if (rv == 1) {
+		say_tag(a, "a MAP's descriptor closed, MAP_REPLY not OK",
+		    a->slot[s].tag);
+		*outn = put_rec(out, VGT_CHAN_WIRE, a->slot[s].tag, &r,
+		    sizeof(r));
+	} else
+		*outn = put_rec(out, VGT_CHAN_WIRE, a->slot[s].tag, m,
+		    (uint32_t)n);
 	return (0);
 }

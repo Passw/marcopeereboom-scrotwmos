@@ -27,18 +27,33 @@
 #   4. A second slot, and a deleted slot's next tag, the same.
 #   5. Boot to ready, the VMM's start to that END, under decision 8's 5 s
 #      at p99 over 20 starts; each VMM ends clean.
+#   6. With a test initramfs appended that holds regress/vgfx_fake,
+#      static, as /vmm-gfx (decision 29): two client swm-vmm, -G
+#      venus, -R on slots 1 and 2, booting vgpu_client.  The agent asks
+#      PID 1 for each tag's vmm-gfx, jailed; HELLO and CAPSET cross the
+#      trunk both ways, so each guest gets the Venus capset and makes
+#      its context, within the client's 5 s setup; the fake's MAP_REPLY
+#      with its memfd is turned into one not OK (decision 30); neither
+#      VMM sees its protocol broken.  A slot's next client gets its
+#      vmm-gfx, ADD to CAPSET, within 5 s; a client's hang-up and a
+#      client's bad message each close that port alone.
 #
-# Needs /dev/kvm and the gfxvm blob (make kernel, x86_64).  Measured on a
-# quiet box: the starts are timed.
+# Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
+# vgpu_client, vgfx_fake_static and vm_wire_test.  Measured on a quiet
+# box: the starts are timed.
 #
 # usage: test_vm_gfxvm.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=9
+PLAN=21
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
+WIRE="$ROOT/build/regress/vm_wire_test"
+CLIENT="$ROOT/build/regress/vgpu_client"
+FAKE="$ROOT/build/regress/vgfx_fake_static"
+GBLOB=
 STARTS=20
 
 echo "=== The gfx VM's image ==="
@@ -97,5 +112,61 @@ has "$L" "gfx: tag 4: no vmm-gfx: its END" \
 verdict "$L" "boot: each client's first record"
 verdict "$L" "boot: a second slot"
 verdict "$L" "boot: ready"
+
+# 6. Two clients on vmm-gfx, the fake, inside the gfx VM.
+if [ -x "$FAKE" ] && [ -x "$CLIENT" ] && [ -x "$WIRE" ] &&
+    command -v cpio > /dev/null 2>&1; then
+	mkdir "$WORK/fake" "$WORK/client"
+	cp "$FAKE" "$WORK/fake/vmm-gfx"
+	(cd "$WORK/fake" && echo vmm-gfx | cpio --quiet -o -H newc -R 0:0) \
+	    > "$WORK/fake.cpio"
+	cp "$CLIENT" "$WORK/client/init"
+	(cd "$WORK/client" && echo init | cpio --quiet -o -H newc -R 0:0) \
+	    > "$WORK/client.cpio"
+	echo "    the test /vmm-gfx's initramfs: $(wc -c < "$WORK/fake.cpio")" \
+	    "bytes"
+	FSUM=$(sha256sum "$WORK/fake.cpio" | cut -d' ' -f1)
+	CSUM=$(sha256sum "$WORK/client.cpio" | cut -d' ' -f1)
+	GBLOB=$(awk '$1 == "guest-std" { print $4; exit }' \
+	    "$ROOT/build/kernel/index")
+	GSUM=$(sha256sum "$ROOT/build/kernel/$GBLOB" | cut -d' ' -f1)
+	client() {
+		echo "\"$WIRE\" -P -G venus -R 9 -k 8 -B -K $GSUM -i 7" \
+		    "-I $CSUM -t 60 8< \"$ROOT/build/kernel/$GBLOB\"" \
+		    "7< \"$WORK/client.cpio\" < /dev/null" \
+		    "> \"$WORK/client-$1.log\" 2>&1"
+	}
+	L="$WORK/clients.log"
+	timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
+	    -i "$WORK/fake.cpio" -I "$FSUM" clients "$(client a)" \
+	    "$(client b)" < /dev/null > "$L" 2>&1
+	for f in "$L" "$WORK/client-a.log" "$WORK/client-b.log"; do
+		tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
+	done
+	has "$L" "gfx: tag 0: added, its vmm-gfx started" \
+	    "PID 1 jails slot 1's vmm-gfx at the agent's request"
+	has "$L" "gfx: tag 1: added, its vmm-gfx started" \
+	    "and slot 2's"
+	for c in a b; do
+		has "$WORK/client-$c.log" "[drm] cap set 0: id 4," \
+		    "client $c: its guest gets the Venus capset through the trunk"
+		has "$WORK/client-$c.log" \
+		    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
+		    "client $c: its guest makes its Venus context"
+		if grep -qF "broke protocol" "$WORK/client-$c.log"; then
+			fail "client $c: its VMM sees only its own replies" \
+			    "$(grep -F 'broke protocol' "$WORK/client-$c.log")"
+		else
+			pass "client $c: its VMM sees only its own replies"
+		fi
+	done
+	has "$L" "a MAP's descriptor closed, MAP_REPLY not OK" \
+	    "a vmm-gfx's MAP_REPLY OK: its memfd closed, not OK sent"
+	verdict "$L" "clients: a slot's next client"
+	verdict "$L" "clients: a client's hang-up"
+	verdict "$L" "clients: a client that sends a REPLY"
+else
+	skip_note "no vgfx_fake_static, vgpu_client, vm_wire_test or cpio" 12
+fi
 
 tally_done

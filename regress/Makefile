@@ -502,6 +502,14 @@ $(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/ne
 $(B)/test_gfxvm_agent: test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c
 
+# The gfx VM's jail of a vmm-gfx (doc/design-gfx-vm.md, decision 26), run
+# as root by check-root on jail_probe, static: the jail's root is empty.
+$(B)/test_gfxvm_jail: test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c ../lib/libsession/gfxvm_jail.h ../lib/libsession/session_caps.c | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c ../lib/libsession/session_caps.c
+
+$(B)/jail_probe: jail_probe.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ jail_probe.c
+
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
@@ -1218,6 +1226,12 @@ swm-wl-sharedtest:
 # -R peer, its capset queued, every message read and answered.
 $(B)/vgfx_fake: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -DVGFX_FAKE_MAIN -o $@ vgfx_fake.c
+
+# The same, static: the gfx VM's test /vmm-gfx (test_vm_gfxvm.sh,
+# doc/design-gfx-vm.md, decision 29), alone in an initramfs appended to the
+# gfxvm blob.
+$(B)/vgfx_fake_static: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -DVGFX_FAKE_MAIN -o $@ vgfx_fake.c
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -2228,7 +2242,8 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
-    vmm-pcitest swm-wl-sharedtest $(B)/trunk_echo $(B)/trunk_bench
+    vmm-pcitest swm-wl-sharedtest $(B)/trunk_echo $(B)/trunk_bench \
+    $(B)/vgfx_fake_static
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -2420,9 +2435,12 @@ swmtool-test: $(LIBKEYS)
 swmtool-nokey: $(LIBKEYS) swmtool-test
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
+check-root: $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_e2elib
+	@echo ""
+	@echo "=== Running the gfx VM's jail of a vmm-gfx as root (decision 26) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_gfxvm_jail $(B)/jail_probe
 	@echo ""
 	@echo "=== Running the net device on a real tap, which must run ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet

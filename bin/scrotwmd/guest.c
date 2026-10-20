@@ -55,6 +55,8 @@
 #include "kernel/osrelease.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libsession/gfxvm_agent.h"
+#include "lib/libsession/gfxvm_jail.h"
+#include "lib/libsession/seccomp.h"
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
@@ -85,6 +87,7 @@
 #include <net/if_arp.h>
 
 #include <linux/capability.h>
+#include <linux/seccomp.h>
 #include <linux/module.h>
 
 #include <dirent.h>
@@ -2235,31 +2238,254 @@ guest_net_trunk(const char *cmdline)
 #define GFX_TRUNK_WAIT_MS	10000
 #define GFX_TRUNK_READ		4096	/* a page: what one read gives */
 #define GFX_VIRGLHACK		"/sys/module/virtio_gpu/parameters/virglhack"
+#define GFX_VMM_GFX		"/vmm-gfx"
+#define GFX_REAP_MS		1000	/* PID 1 looks for its children at least */
+/*
+ * The agent's send buffer to a vmm-gfx: what a client may send ahead of
+ * its vmm-gfx's reads, 256 of SUBMIT's longest pieces.  A vmm-gfx that
+ * falls further behind is ended, as one that will not read; the agent
+ * never waits on one slot (doc/design-gfx-vm.md, "Inside the gfx VM").
+ */
+#define GFX_AGENT_SNDBUF	(256 * \
+				    (int)(sizeof(struct vgw_submit) + VGW_PIECE_MAX))
 
 /*
- * The gfx VM's agent, the child PID 1 forks (guest_gfx_trunk): the trunk
- * open, then the cage (net_agent_cage: no capability, a filter of read,
- * write, writev, ppoll and exit), then the trunk read record by record
- * (gfxvm_agent.c) and each answer written whole.  Any end is its exit,
- * and PID 1 powers off on it.
+ * The agent's cage (doc/design-gfx-vm.md, decision 31): no capability,
+ * and a filter of what it reads and writes with -- the trunk, its
+ * vmm-gfx sockets with their descriptors, PID 1's socket -- its poll,
+ * its closes and its exit.  send(2) is sendto with no address.
+ */
+static int
+gfx_agent_cage(void)
+{
+	static const struct seccomp_rule	rules[] = {
+		SECCOMP_ALLOW(SYS_read),
+		SECCOMP_ALLOW(SYS_write),
+		SECCOMP_ALLOW(SYS_writev),
+		SECCOMP_ALLOW(SYS_recvmsg),
+		SECCOMP_ALLOW(SYS_sendmsg),
+		SECCOMP_ALLOW_ARG(SYS_sendto, 4, 0),
+		SECCOMP_ALLOW(SYS_ppoll),
+		SECCOMP_ALLOW(SYS_close),
+		SECCOMP_ALLOW(SYS_exit),
+		SECCOMP_ALLOW(SYS_exit_group),
+		SECCOMP_ALLOW(SYS_rt_sigreturn),
+		SECCOMP_ALLOW(SYS_restart_syscall),
+	};
+
+	if (session_caps_drop_phase1(0) != 0 ||
+	    session_caps_drop_phase2(0) != 0)
+		return (-1);
+	return (seccomp_install_rules(rules, sizeof(rules) / sizeof(rules[0]),
+	    SECCOMP_RET_KILL_PROCESS));
+}
+
+/* PID 1's socket: one request, then its byte and a spawn's end.  -1. */
+static int
+gfx_ask(int pid1, const struct gfxvm_req *q, int *fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct cmsghdr	*c;
+	struct msghdr	 msg;
+	struct iovec	 iov;
+	uint8_t		 b;
+
+	*fd = -1;
+	if (send(pid1, q, sizeof(*q), MSG_NOSIGNAL) != (ssize_t)sizeof(*q))
+		return (-1);
+	iov.iov_base = &b;
+	iov.iov_len = 1;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	if (recvmsg(pid1, &msg, MSG_CMSG_CLOEXEC) != 1)
+		return (-1);
+	c = CMSG_FIRSTHDR(&msg);
+	if (c != NULL && c->cmsg_type == SCM_RIGHTS &&
+	    c->cmsg_len == CMSG_LEN(sizeof(int)))
+		memcpy(fd, CMSG_DATA(c), sizeof(int));
+	if (b != 0 && *fd != -1) {
+		(void)close(*fd);
+		*fd = -1;
+	}
+	return (b == 0 ? 0 : -1);
+}
+
+static int
+gfx_spawn(void *ctx, uint32_t slot, uint32_t tag, uint64_t ram, uint32_t cpu)
+{
+	struct gfxvm_req	q;
+	int			fd;
+
+	memset(&q, 0, sizeof(q));
+	q.op = GFXVM_REQ_SPAWN;
+	q.slot = slot;
+	q.tag = tag;
+	q.cpu = cpu;
+	q.ram = ram;
+	if (gfx_ask(*(int *)ctx, &q, &fd) != 0 && errno == EPIPE)
+		_exit(1);	/* PID 1 is gone */
+	return (fd);
+}
+
+static void
+gfx_kill(void *ctx, uint32_t slot)
+{
+	struct gfxvm_req	q;
+	int			fd;
+
+	memset(&q, 0, sizeof(q));
+	q.op = GFXVM_REQ_KILL;
+	q.slot = slot;
+	/*
+	 * A kill PID 1 could not send is said; the slot's next spawn waits
+	 * for it to empty, and is refused, its ADD ended, past the bound
+	 * (decision 27).
+	 */
+	if (gfx_ask(*(int *)ctx, &q, &fd) != 0)
+		guest_say("gfx: a vmm-gfx's jail would not take its kill\n");
+}
+
+static int
+gfx_send(void *ctx, int fd, const void *msg, size_t len)
+{
+	(void)ctx;
+	return (send(fd, msg, len, MSG_DONTWAIT | MSG_NOSIGNAL) ==
+	    (ssize_t)len ? 0 : -1);
+}
+
+static void
+gfx_close(void *ctx, int fd)
+{
+	(void)ctx;
+	(void)close(fd);
+}
+
+/* Bytes onto the trunk, whole; any failure is the agent's end. */
+static void
+gfx_put(int fd, const uint8_t *p, size_t n)
+{
+	ssize_t	w;
+
+	while (n > 0) {
+		w = write(fd, p, n);
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w <= 0)
+			_exit(1);
+		p += w;
+		n -= (size_t)w;
+	}
+}
+
+/*
+ * One read of a vmm-gfx's socket: a message and up to two descriptors,
+ * close-on-exec; a third the kernel closes.  A message cut, or its
+ * descriptors cut, reads as broken: -2, the descriptors that came in
+ * fds.  The read's length, 0 at a hang-up, -1 none waiting.
+ */
+static ssize_t
+gfx_recv(int fd, uint8_t *buf, size_t len, int *fds, int *nfd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	struct cmsghdr	*c;
+	struct msghdr	 msg;
+	struct iovec	 iov;
+	ssize_t		 n;
+
+	*nfd = 0;
+	iov.iov_base = buf;
+	iov.iov_len = len;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	n = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n < 0)
+		return (errno == EAGAIN || errno == EINTR ? -1 : 0);
+	for (c = CMSG_FIRSTHDR(&msg); c != NULL; c = CMSG_NXTHDR(&msg, c))
+		if (c->cmsg_level == SOL_SOCKET &&
+		    c->cmsg_type == SCM_RIGHTS && *nfd == 0) {
+			*nfd = (int)((c->cmsg_len - CMSG_LEN(0)) /
+			    sizeof(int));
+			memcpy(fds, CMSG_DATA(c), (size_t)*nfd * sizeof(int));
+		}
+	if ((msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0)
+		return (-2);
+	return (n);
+}
+
+/*
+ * The gfx VM's agent, the child PID 1 forks (guest_gfx_trunk): its cage
+ * (gfx_agent_cage), then the trunk and each tag's vmm-gfx, polled
+ * together, each read handed to gfxvm_agent.c and each answer written
+ * whole on the trunk; a vmm-gfx asked of PID 1 on pid1, and ended there.
+ * Any end of the trunk, or of PID 1, is its exit, and PID 1 powers off
+ * on it.
  */
 static void __attribute__((__noreturn__))
-guest_gfx_agent(int fd)
+guest_gfx_agent(int fd, int pid1)
 {
 	static struct gfxvm_agent	a;
 	static uint8_t			in[GFX_TRUNK_READ];
 	static uint8_t			out[GFXVM_AGENT_ROOM(GFX_TRUNK_READ)];
-	size_t				nout, off;
+	static uint8_t			gin[GFXVM_AGENT_GFX_READ];
+	static uint8_t			gout[GFXVM_AGENT_GFX_ROOM];
+	static int			ctx;
+	static const struct gfxvm_agent_ops	ops = {
+		&ctx, gfx_spawn, gfx_kill, gfx_send, gfx_close
+	};
+	struct pollfd			pfd[1 + GFXVM_SLOTS];
+	size_t				nout;
 	ssize_t				n;
+	int				fds[2], nfd, i;
 
+	ctx = pid1;
 	guest_say(NULL);	/* its lines its own, not PID 1's */
-	gfxvm_agent_init(&a, guest_say);
-	if (net_agent_cage() != 0) {
+	gfxvm_agent_init(&a, guest_say, &ops);
+	if (gfx_agent_cage() != 0) {
 		say_err("gfx: the agent's cage", errno);
 		_exit(1);
 	}
 	guest_say("gfx: the agent reads the trunk\n");
 	for (;;) {
+		pfd[0].fd = fd;
+		pfd[0].events = POLLIN;
+		for (i = 0; i < GFXVM_SLOTS; i++) {
+			pfd[1 + i].fd = a.slot[i].fd;
+			pfd[1 + i].events = POLLIN;
+		}
+		for (i = 0; i < 1 + GFXVM_SLOTS; i++)
+			pfd[i].revents = 0;
+		if (ppoll(pfd, 1 + GFXVM_SLOTS, NULL, NULL) < 0) {
+			if (errno == EINTR)
+				continue;
+			_exit(1);
+		}
+		for (i = 0; i < GFXVM_SLOTS; i++) {
+			if (pfd[1 + i].revents == 0 ||
+			    pfd[1 + i].fd != a.slot[i].fd)
+				continue;
+			n = gfx_recv(a.slot[i].fd, gin, sizeof(gin), fds, &nfd);
+			if (n == -1)
+				continue;
+			if (gfxvm_agent_gfx(&a, (uint32_t)i + 1, gin,
+			    n == -2 ? -1 : n, fds, nfd, gout, sizeof(gout),
+			    &nout) != 0)
+				_exit(1);
+			gfx_put(fd, gout, nout);
+		}
+		if (pfd[0].revents == 0)
+			continue;
 		n = read(fd, in, sizeof(in));
 		if (n < 0 && errno == EINTR)
 			continue;
@@ -2270,36 +2496,120 @@ guest_gfx_agent(int fd)
 			guest_say("gfx: a record its VMM never writes\n");
 			_exit(1);
 		}
-		for (off = 0; off < nout; off += (size_t)n) {
-			n = write(fd, out + off, nout - off);
-			if (n < 0 && errno == EINTR) {
-				n = 0;
-				continue;
-			}
-			if (n <= 0)
-				_exit(1);
-		}
+		gfx_put(fd, out, nout);
 	}
+}
+
+/* The slots PID 1 killed and has not seen empty and removed yet. */
+static int	gfx_killed[GFXVM_SLOTS];
+
+/*
+ * PID 1's answer to one request of the agent's (gfxvm_jail.h): a spawn
+ * ends the slot's last jail first, then makes the vmm-gfx's socket pair
+ * -- its end taking no descriptor, the agent's taking them -- and its
+ * jail, and sends the agent's end back; a kill ends the slot's jail.
+ * One byte back, 0 done.  -1 when the agent is gone, or asked what it
+ * never asks.
+ */
+static int
+gfx_serve(int s, int exe)
+{
+	static const char	*argv0 = "vmm-gfx";
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct gfxvm_req	q;
+	struct msghdr		msg;
+	struct iovec		iov;
+	char			name[32];
+	char			*argv[8];
+	uint8_t			b = 1;
+	pid_t			pid;
+	int			sv[2] = { -1, -1 }, off = 0;
+	int			sndbuf = GFX_AGENT_SNDBUF;
+	ssize_t			n;
+
+	n = recv(s, &q, sizeof(q), MSG_DONTWAIT);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return (0);
+	if (n != (ssize_t)sizeof(q) || q.slot < 1 || q.slot > GFXVM_SLOTS ||
+	    (q.op != GFXVM_REQ_SPAWN && q.op != GFXVM_REQ_KILL))
+		return (-1);
+	/*
+	 * A kill does not wait: the slot empties while the agent goes on,
+	 * and PID 1's tick removes it (gfxvm_jail_reap), a killed slot
+	 * alone.  A spawn waits for
+	 * the slot's last jail to end, GFXVM_KILL_MS at most.
+	 */
+	if ((q.op == GFXVM_REQ_KILL ? gfxvm_jail_kill(GFXVM_CG_ROOT,
+	    (int)q.slot) : gfxvm_jail_stop(GFXVM_CG_ROOT, (int)q.slot)) == 0)
+		b = 0;
+	gfx_killed[q.slot - 1] = q.op == GFXVM_REQ_KILL;
+	if (q.op == GFXVM_REQ_SPAWN && b == 0) {
+		b = 1;
+		(void)snprintf(name, sizeof(name), "client-%u", q.tag);
+		argv[0] = (char *)(uintptr_t)argv0;
+		argv[1] = (char *)(uintptr_t)"-G";
+		argv[2] = (char *)(uintptr_t)"venus";
+		argv[3] = (char *)(uintptr_t)"-R";
+		argv[4] = (char *)(uintptr_t)"3";
+		argv[5] = (char *)(uintptr_t)"-n";
+		argv[6] = name;
+		argv[7] = NULL;
+		if (exe >= 0 && socketpair(AF_UNIX, SOCK_SEQPACKET |
+		    SOCK_CLOEXEC, 0, sv) == 0 && setsockopt(sv[1], SOL_SOCKET,
+		    SO_PASSRIGHTS, &off, sizeof(off)) == 0 &&
+		    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf,
+		    sizeof(sndbuf)) == 0 &&
+		    (pid = gfxvm_jail_start(GFXVM_CG_ROOT, (int)q.slot, q.ram,
+		    q.cpu, exe, sv[1], argv)) > 0)
+			b = 0;
+		if (sv[1] != -1)
+			(void)close(sv[1]);
+	}
+	iov.iov_base = &b;
+	iov.iov_len = 1;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (b == 0 && sv[0] != -1) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), &sv[0], sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = sizeof(cm.b);
+	}
+	n = sendmsg(s, &msg, MSG_NOSIGNAL);
+	if (sv[0] != -1)
+		(void)close(sv[0]);
+	return (n == 1 ? 0 : -1);
 }
 
 /*
  * The gfx VM's role (swm_gfx=trunk, which only -W writes;
- * the VMM's flag): its kernel held to what
+ * doc/design-gfx-vm.md, decisions 24 to 31): its kernel held to what
  * the gfx VM is given -- no modules, and virtio-gpu's virglhack read
  * back from sysfs as 1, its counter that never reuses a resource id --
- * then its trunk, console port 2,
- * which must come, then the agent, forked and caged, which holds the
- * trunk.  No user, no share, no compositor, no bus of its own.  PID 1
- * powers off when the agent ends, or when anything before it fails.
+ * then the cgroup of the jails, /vmm-gfx when the image has one, its
+ * trunk, console port 2, which must come, then the agent, forked and
+ * caged, which holds the trunk and asks PID 1 for each vmm-gfx.  PID 1
+ * makes and ends their jails and reaps.  No user, no share, no
+ * compositor, no bus of its own.  PID 1 powers off when the agent ends,
+ * or when anything before it fails.
  */
 static void __attribute__((__noreturn__))
 guest_gfx_trunk(const char *cmdline)
 {
 	struct timespec	ts = { 0, 10 * 1000 * 1000 };
+	struct pollfd	p;
 	char		line[64], hack[3];
-	pid_t		pid;
-	int		fd = -1, i, st;
+	pid_t		pid, r;
+	int		fd = -1, i, st, exe, ag[2];
 
+	(void)cmdline;
 	if (access("/proc/modules", F_OK) == 0) {
 		guest_say("gfx: a kernel with modules\n");
 		guest_halt(RB_POWER_OFF);
@@ -2313,6 +2623,14 @@ guest_gfx_trunk(const char *cmdline)
 	}
 	(void)close(fd);
 	fd = -1;
+	if (mount("cgroup2", "/sys/fs/cgroup", "cgroup2", MS_NOSUID |
+	    MS_NODEV | MS_NOEXEC, NULL) != 0 ||
+	    gfxvm_jail_init(GFXVM_CG_ROOT) != 0) {
+		say_err("gfx: the cgroup of the jails", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if ((exe = open(GFX_VMM_GFX, O_PATH | O_CLOEXEC)) < 0)
+		guest_say("gfx: no " GFX_VMM_GFX ": each client is ended\n");
 	for (i = 0; i < GFX_TRUNK_WAIT_MS / 10 && fd < 0; i++) {
 		if ((fd = open(GFX_TRUNK_PORT, O_RDWR | O_CLOEXEC)) < 0)
 			(void)nanosleep(&ts, NULL);
@@ -2321,18 +2639,52 @@ guest_gfx_trunk(const char *cmdline)
 		say_err("gfx: no trunk, " GFX_TRUNK_PORT, errno);
 		guest_halt(RB_POWER_OFF);
 	}
-	if ((pid = fork()) < 0) {
-		say_err("gfx: fork", errno);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ag) != 0 ||
+	    (pid = fork()) < 0) {
+		say_err("gfx: the agent", errno);
 		guest_halt(RB_POWER_OFF);
 	}
-	if (pid == 0)
-		guest_gfx_agent(fd);
+	if (pid == 0) {
+		(void)close(ag[0]);
+		if (exe >= 0)
+			(void)close(exe);
+		guest_gfx_agent(fd, ag[1]);
+	}
 	(void)close(fd);
-	while (waitpid(pid, &st, 0) < 0)
-		if (errno != EINTR) {
-			st = -1;
+	(void)close(ag[1]);
+	st = -1;
+	for (;;) {
+		p.fd = ag[0];
+		p.events = POLLIN;
+		p.revents = 0;
+		(void)poll(&p, 1, GFX_REAP_MS);
+		if ((p.revents & POLLIN) != 0 && gfx_serve(ag[0], exe) != 0)
 			break;
+		/*
+		 * Every child: the agent, and each jail's first process,
+		 * whose exit is said: a jail that failed its steps exits
+		 * GFXVM_JAIL_EXIT_*.  Then each slot that has emptied.
+		 */
+		while ((r = waitpid(-1, &i, WNOHANG)) > 0) {
+			if (r == pid) {
+				st = i;
+				continue;
+			}
+			(void)snprintf(line, sizeof(line), "gfx: a jail "
+			    "ended: %s %d\n", WIFEXITED(i) ? "status" :
+			    "signal", WIFEXITED(i) ? WEXITSTATUS(i) :
+			    WTERMSIG(i));
+			guest_say(line);
 		}
+		for (r = 1; r <= GFXVM_SLOTS; r++)
+			if (gfx_killed[r - 1] &&
+			    gfxvm_jail_reap(GFXVM_CG_ROOT, (int)r))
+				gfx_killed[r - 1] = 0;
+		if (st != -1 || (p.revents & (POLLHUP | POLLERR)) != 0)
+			break;
+	}
+	if (st == -1)
+		(void)waitpid(pid, &st, 0);
 	if (st != -1 && WIFSIGNALED(st))
 		(void)snprintf(line, sizeof(line), "gfx: the agent ended: "
 		    "signal %d\n", WTERMSIG(st));

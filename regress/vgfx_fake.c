@@ -19,6 +19,7 @@
  * VGFX_FAKE_MAIN it is check-vm's host process (test_vm_gpu.sh):
  *
  *	vgfx_fake [-x n] [-c capset] [-g gfxcmd] -R fd cmd [arg ...]
+ *	vgfx_fake -G path -R fd -n name
  *
  * runs cmd with the VMM's end of a fresh pair on fd -- cmd is the
  * launcher of a swm-vmm given -G nctx (or venus, -c 4) -R fd -- the
@@ -57,6 +58,9 @@
  *	VGFX GFX EXIT n
  *
  * its exit status, then cmd's as this one's own.
+ *
+ * With -G and no cmd it is shaped as vmm-gfx is run, and serves the VMM
+ * on fd itself (as_vmm_gfx): the gfx VM's test /vmm-gfx.
  */
 
 #define _GNU_SOURCE	/* memfd_create(2), F_ADD_SEALS */
@@ -474,8 +478,50 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose,
 #ifdef VGFX_FAKE_MAIN
 #define SETUP_MS	10000	/* the VMM's HELLO, at most */
 #define USAGE		"usage: vgfx_fake [-x n] [-c capset] [-g gfxcmd] " \
-			    "-R fd cmd ..."
+			    "-R fd cmd ... | -G path -R fd -n name"
 #define GFX_FD		3	/* the real vmm-gfx's -R, under -g */
+
+/*
+ * Shaped as vmm-gfx is run (doc/design-gfx-vm.md, decision 29): -G
+ * path -R fd -n name, the VMM's end on fd, no command.  The gfx VM's
+ * test initramfs holds it as /vmm-gfx: its jail gives it its socket as
+ * 3 and nothing else.  It takes the VMM's HELLO of the path's capset,
+ * answers the capset, and serves as the fake does until its peer hangs
+ * up; a HELLO of another capset, or none, is its exit, 1.
+ */
+static int
+as_vmm_gfx(const char *path, int fd, const char *name, int extra,
+    const uint32_t *vcap, size_t vlen, const uint32_t *cap, size_t clen)
+{
+	struct vgfx_stats	st;
+	struct vgw_hello	hello;
+	static uint8_t		buf[VGW_READ_GFX];
+	static int		stop;
+	uint32_t		capset;
+	ssize_t			n;
+
+	if (fd < 0 || name == NULL || extra != 0)
+		errx(2, USAGE);
+	if (strcmp(path, "venus") == 0)
+		capset = VGPU_CAPSET_VENUS;
+	else if (strcmp(path, "nctx") == 0)
+		capset = VGPU_CAPSET_DRM;
+	else
+		errx(2, "-G %s: not venus or nctx", path);
+	if ((n = vgfx_recv(fd, buf, SETUP_MS)) != sizeof(hello))
+		return (1);
+	memcpy(&hello, buf, sizeof(hello));
+	if (hello.hdr.type != VGW_HELLO || hello.version != VGW_VERSION ||
+	    hello.capset != capset)
+		return (1);
+	if (vgfx_capset(fd, capset, 0, capset == VGPU_CAPSET_VENUS ?
+	    (const void *)vcap : (const void *)cap, (uint32_t)(capset ==
+	    VGPU_CAPSET_VENUS ? vlen : clen)) != 0)
+		return (1);
+	memset(&st, 0, sizeof(st));
+	vgfx_serve(fd, &st, &stop, 0, 0);
+	return (st.bad ? 1 : 0);
+}
 
 /* A decimal option's value in [min, max], or the usage. */
 static int
@@ -517,10 +563,16 @@ main(int argc, char **argv)
 	ssize_t			n;
 	int			ch, sv[2], rfd = -1, ws, gws, off = 0;
 	int			capset = VGPU_CAPSET_DRM, end_submit = 0;
-	const char		*gfx = NULL;
+	const char		*gfx = NULL, *path = NULL, *name = NULL;
 
-	while ((ch = getopt(argc, argv, "+c:g:R:x:")) != -1) {
+	while ((ch = getopt(argc, argv, "+c:G:g:n:R:x:")) != -1) {
 		switch (ch) {
+		case 'G':
+			path = optarg;
+			break;
+		case 'n':
+			name = optarg;
+			break;
 		case 'c':
 			capset = num(optarg, 1, INT_MAX);
 			break;
@@ -537,6 +589,9 @@ main(int argc, char **argv)
 			errx(2, USAGE);
 		}
 	}
+	if (path != NULL)
+		return (as_vmm_gfx(path, rfd, name, argc - optind, vcap,
+		    sizeof(vcap), cap, sizeof(cap)));
 	if (rfd < 3 || rfd == GFX_FD || optind >= argc)
 		errx(2, USAGE);
 	if (vgfx_pair(sv) != 0)

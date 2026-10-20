@@ -54,7 +54,8 @@
  * The control socket, -W: the monitor's records to the VMM, one a
  * SEQPACKET message, as the net VM's trunk's (lib/libsession/
  * net_switch.h).  ADD names the slot and the client's guest RAM, with
- * the port's descriptor, and the client's frame channel end or none;
+ * its cpu.max (decision 28), with the port's descriptor, and the
+ * client's frame channel end or none;
  * DEL names the slot.  There is no reply: an ADD the VMM refuses is
  * known from its log.  The two ends ship in one release, so the record
  * has no version.
@@ -108,11 +109,14 @@ struct vgt_hdr {
 #define VGT_MAP_REPLY		4	/* agent: a MAP's memory, by kind */
 #define VGT_EXPORT_REPLY	5	/* agent: an EXPORT's buffer, by kind */
 
-/* ADD: the slot, 1 to GFXVM_SLOTS, and the client's guest RAM. */
+/*
+ * ADD: the slot, 1 to GFXVM_SLOTS; the client's cpu.max, percent of one
+ * CPU, 0 for none (decision 28); the client's guest RAM.
+ */
 struct vgt_add {
 	struct vgw_hdr	hdr;
 	uint32_t	slot;
-	uint32_t	pad;
+	uint32_t	cpu;
 	uint64_t	ram;
 };
 
@@ -139,13 +143,20 @@ struct vgt_ctl {
 	uint32_t	op;
 	uint32_t	slot;		/* 1 to GFXVM_SLOTS */
 	uint64_t	ram;		/* ADD: the client's guest RAM, bytes */
+	uint32_t	cpu;		/* ADD: its cpu.max, percent, 0 none */
+	uint32_t	pad;
 };
+
+/* A client's cpu.max at most, as the monitor's: 100 CPUs. */
+#define GFXVM_CPU_MAX_PCT	10000
+/* A slot's host-visible region, as each client's (vmm/vmm.h VGPU_HV_SIZE). */
+#define GFXVM_SLOT_HV		(8ULL << 30)
 
 _Static_assert(sizeof(struct vgt_hdr) == 8 &&
     sizeof(struct vgt_add) == 32 &&
     sizeof(struct vgt_end) == 16 &&
     sizeof(struct vgt_kind) == 24 &&
-    sizeof(struct vgt_ctl) == 16,
+    sizeof(struct vgt_ctl) == 24,
     "a vgpu_trunk record is not its documented length");
 
 /*
@@ -265,6 +276,7 @@ struct vgt_out {
 	uint32_t	type;
 	uint32_t	tag;
 	uint32_t	slot;
+	uint32_t	cpu;
 	uint64_t	ram;
 };
 
@@ -291,11 +303,12 @@ void	vgt_close(struct vgt_trunk *t);
  * One record from the monitor on ctl.  0 when it was taken, *slot the
  * slot it named; -1 with errno: EAGAIN none waiting; ENOTCONN the
  * monitor is gone; EPROTO a record of another shape (the two binaries
- * disagree); EINVAL a slot out of range, a RAM of 0, a descriptor not a
- * connected SOCK_SEQPACKET that takes none, two copies of one socket, or
- * one already a port; EEXIST a slot in use; ENOENT a DEL of a slot not
- * in use; EOPNOTSUPP a frame channel end (decision 15);
- * EOVERFLOW the slot's tags spent.  A refused ADD's descriptors closed.
+ * disagree); EINVAL a slot out of range, a RAM of 0, a cpu.max past
+ * GFXVM_CPU_MAX_PCT, a descriptor not a connected SOCK_SEQPACKET that
+ * takes none, two copies of one socket, or one already a port; EEXIST
+ * a slot in use; ENOENT a DEL of a slot not in use; EOPNOTSUPP a frame
+ * channel end (decision 15); EOVERFLOW the slot's tags
+ * spent.  A refused ADD's descriptors closed.
  */
 int	vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot);
 /* The monitor's: one record onto ctl, with up to two descriptors. */

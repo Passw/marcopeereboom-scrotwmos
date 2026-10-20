@@ -1,0 +1,366 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * gfxvm_jail -- a vmm-gfx's jail in the gfx VM; gfxvm_jail.h says each
+ * step and how it stands beside dom0's.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* unshare(2), AT_EMPTY_PATH; the agent's build sets it */
+#endif
+
+#include "lib/libsession/gfxvm_jail.h"
+#include "lib/libsession/mon_gfx.h"		/* GFX_PIDS_MAX */
+#include "lib/libsession/session_caps.h"
+#include "lib/libcompat/closefrom.h"
+#include "vmm/vgpu_wire.h"			/* GFX_NOFILE */
+
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <poll.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define JAIL_TOP	"/run"	/* the new root mounted over it, the child's ns */
+
+/* path's whole content as value, one write.  0 or -1. */
+static int
+put(const char *path, const char *value)
+{
+	size_t	n = strlen(value);
+	int	fd, rv;
+
+	if ((fd = open(path, O_WRONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rv = write(fd, value, n) == (ssize_t)n ? 0 : -1;
+	(void)close(fd);
+	return (rv);
+}
+
+/* Up to len - 1 bytes of path into buf.  Its length, or -1. */
+static ssize_t
+get(const char *path, char *buf, size_t len)
+{
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	n = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (n >= 0)
+		buf[n] = '\0';
+	return (n);
+}
+
+static int
+cg_path(char *buf, size_t len, const char *root, int slot, const char *file)
+{
+	int	n;
+
+	n = file == NULL ? snprintf(buf, len, "%s/slot%d", root, slot) :
+	    snprintf(buf, len, "%s/slot%d/%s", root, slot, file);
+	return (n < 0 || (size_t)n >= len ? -1 : 0);
+}
+
+/* Whether the controllers of path's subtree_control include all three. */
+static int
+has_controllers(const char *path)
+{
+	char	buf[256];
+
+	char	*w, *last;
+	int	have = 0;
+
+	if (get(path, buf, sizeof(buf)) < 0)
+		return (0);
+	/* Whole words: "cpu" is not "cpuset". */
+	for (w = strtok_r(buf, " \n", &last); w != NULL;
+	    w = strtok_r(NULL, " \n", &last))
+		have |= (strcmp(w, "memory") == 0) | (strcmp(w, "pids") == 0) <<
+		    1 | (strcmp(w, "cpu") == 0) << 2;
+	return (have == 7);
+}
+
+int
+gfxvm_jail_init(const char *root)
+{
+	char		path[PATH_MAX];
+	const char	*slash;
+	int		n;
+
+	/* The parent's, written only when it lacks one of them. */
+	if ((slash = strrchr(root, '/')) == NULL || slash == root)
+		return (-1);
+	n = snprintf(path, sizeof(path), "%.*s/cgroup.subtree_control",
+	    (int)(slash - root), root);
+	if (n < 0 || (size_t)n >= sizeof(path) ||
+	    (!has_controllers(path) && put(path, "+memory +pids +cpu") != 0))
+		return (-1);
+	if (mkdir(root, 0700) != 0 && errno != EEXIST)
+		return (-1);
+	n = snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
+	if (n < 0 || (size_t)n >= sizeof(path) ||
+	    put(path, "+memory +pids +cpu") != 0)
+		return (-1);
+	return (0);
+}
+
+/* The slot's cgroup, made new and bounded.  0 or -1. */
+static int
+cg_make(const char *root, int slot, uint64_t ram, uint32_t cpu)
+{
+	char		path[PATH_MAX], value[64], back[64];
+	uint64_t	mem;
+
+	if (__builtin_add_overflow(ram, GFXVM_SLOT_HV, &mem))
+		return (-1);
+	if (cg_path(path, sizeof(path), root, slot, NULL) != 0 ||
+	    mkdir(path, 0700) != 0)
+		return (-1);
+	(void)snprintf(value, sizeof(value), "%llu",
+	    (unsigned long long)mem);
+	if (cg_path(path, sizeof(path), root, slot, "memory.max") != 0 ||
+	    put(path, value) != 0)
+		return (-1);
+	(void)snprintf(value, sizeof(value), "%d", GFX_PIDS_MAX);
+	if (cg_path(path, sizeof(path), root, slot, "pids.max") != 0 ||
+	    put(path, value) != 0)
+		return (-1);
+	/* As dom0's: percent of one CPU out of a 100 ms period. */
+	if (cpu == 0)
+		(void)snprintf(value, sizeof(value), "max 100000");
+	else
+		(void)snprintf(value, sizeof(value), "%llu 100000",
+		    (unsigned long long)cpu * 1000);
+	if (cg_path(path, sizeof(path), root, slot, "cpu.max") != 0 ||
+	    put(path, value) != 0 || get(path, back, sizeof(back)) < 0 ||
+	    strncmp(back, value, strlen(value)) != 0)
+		return (-1);
+	if (cg_path(path, sizeof(path), root, slot, "memory.oom.group") != 0 ||
+	    put(path, "1") != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The child's steps, as root in the new namespaces: its own empty root,
+ * then the slot's identity with no capability, then the exec.  Each
+ * failure its own exit code.
+ */
+static void __attribute__((__noreturn__))
+jail_child(int slot, int exe, char *const argv[])
+{
+	static char *const	envp[] = { NULL };
+	struct rlimit		r;
+	uid_t			uid = GFXVM_UID(slot);
+
+	/*
+	 * Nothing of ours propagates back, and the old root goes.  The new
+	 * root is a tmpfs over JAIL_TOP, a directory there already, in this
+	 * namespace alone: nothing is made in the tree the gfx VM shares.
+	 */
+	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", JAIL_TOP, "tmpfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, "size=64k,mode=0755") != 0 ||
+	    mkdir(JAIL_TOP "/old", 0700) != 0 ||
+	    syscall(SYS_pivot_root, JAIL_TOP, JAIL_TOP "/old") != 0 ||
+	    chdir("/") != 0 || umount2("/old", MNT_DETACH) != 0 ||
+	    rmdir("/old") != 0 ||
+	    mount(NULL, "/", NULL, MS_REMOUNT | MS_BIND | MS_RDONLY |
+	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
+		_exit(GFXVM_JAIL_EXIT_ROOT);
+	/* The descriptors, set while root, who alone may raise them. */
+	r.rlim_cur = r.rlim_max = GFX_NOFILE;
+	if (setrlimit(RLIMIT_NOFILE, &r) != 0)
+		_exit(GFXVM_JAIL_EXIT_ID);
+	r.rlim_cur = r.rlim_max = 0;
+	if (setrlimit(RLIMIT_CORE, &r) != 0)
+		_exit(GFXVM_JAIL_EXIT_ID);
+	if (session_caps_drop_phase1(0) != 0 || setgroups(0, NULL) != 0 ||
+	    setgid(uid) != 0 || setuid(uid) != 0 ||
+	    session_caps_drop_phase2(0) != 0 ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+		_exit(GFXVM_JAIL_EXIT_ID);
+	/*
+	 * Its parent is outside its PID namespace, so getppid says 0 and
+	 * cannot tell a parent gone before the arm: that parent goes only
+	 * when PID 1 kills it, and the cgroup's kill takes this one too.
+	 */
+	(void)syscall(SYS_execveat, exe, "", argv, envp, AT_EMPTY_PATH);
+	_exit(GFXVM_JAIL_EXIT_EXEC);
+}
+
+/*
+ * The process that unshares, PID 1's child: in the slot's cgroup first,
+ * so its cgroup namespace is rooted there; then the namespaces; then the
+ * child, the new PID namespace's first, whose exit it waits for and
+ * takes as its own.  Killed, it takes that child with it.
+ */
+static void __attribute__((__noreturn__))
+jail_outer(const char *root, int slot, int exe, int fd, char *const argv[])
+{
+	char		path[PATH_MAX], pid[16];
+	sigset_t	all;
+	pid_t		c;
+	int		st, null;
+
+	if (cg_path(path, sizeof(path), root, slot, "cgroup.procs") != 0)
+		_exit(GFXVM_JAIL_EXIT_CGROUP);
+	(void)snprintf(pid, sizeof(pid), "%d", (int)getpid());
+	if (put(path, pid) != 0)
+		_exit(GFXVM_JAIL_EXIT_CGROUP);
+	/*
+	 * Its descriptors: the socket as 3, the binary, nothing else -- not
+	 * PID 1's console as its stdio.  The binary moved above 3 first,
+	 * which it may be.
+	 */
+	if ((exe = fcntl(exe, F_DUPFD_CLOEXEC, 4)) < 0 ||
+	    (fd != 3 && (dup2(fd, 3) != 3 || close(fd) != 0)) ||
+	    fcntl(3, F_SETFD, 0) != 0 ||
+	    (null = open("/dev/null", O_RDWR | O_CLOEXEC)) < 0 ||
+	    dup2(null, 0) != 0 || dup2(null, 1) != 1 || dup2(null, 2) != 2 ||
+	    (null > 3 && null != exe && close(null) != 0) ||
+	    (exe > 4 && syscall(SYS_close_range, 4, exe - 1, 0) != 0))
+		_exit(GFXVM_JAIL_EXIT_NS);
+	closefrom(exe + 1);
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    unshare(CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS |
+	    CLONE_NEWCGROUP | CLONE_NEWNET | CLONE_NEWPID) != 0)
+		_exit(GFXVM_JAIL_EXIT_NS);
+	if ((c = fork()) < 0)
+		_exit(GFXVM_JAIL_EXIT_NS);
+	if (c == 0)
+		jail_child(slot, exe, argv);
+	(void)close(exe);
+	(void)close(3);
+	(void)sigfillset(&all);
+	(void)sigprocmask(SIG_BLOCK, &all, NULL);
+	while (waitpid(c, &st, 0) < 0)
+		if (errno != EINTR)
+			_exit(GFXVM_JAIL_EXIT_NS);
+	_exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+}
+
+pid_t
+gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
+    int exe, int fd, char *const argv[])
+{
+	char	path[PATH_MAX];
+	pid_t	pid;
+
+	if (slot < 1 || slot > GFXVM_SLOTS || cpu > GFXVM_CPU_MAX_PCT ||
+	    exe < 0 || fd < 0)
+		return (-1);
+	if (cg_make(root, slot, ram, cpu) != 0) {
+		if (cg_path(path, sizeof(path), root, slot, NULL) == 0)
+			(void)rmdir(path);
+		return (-1);
+	}
+	if ((pid = fork()) < 0) {
+		(void)gfxvm_jail_stop(root, slot);
+		return (-1);
+	}
+	if (pid == 0)
+		jail_outer(root, slot, exe, fd, argv);
+	return (pid);
+}
+
+static uint64_t
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+int
+gfxvm_jail_kill(const char *root, int slot)
+{
+	char	path[PATH_MAX];
+
+	if (cg_path(path, sizeof(path), root, slot, NULL) != 0)
+		return (-1);
+	if (access(path, F_OK) != 0)
+		return (errno == ENOENT ? 0 : -1);
+	if (cg_path(path, sizeof(path), root, slot, "cgroup.kill") != 0 ||
+	    put(path, "1") != 0)
+		return (-1);
+	return (0);
+}
+
+int
+gfxvm_jail_reap(const char *root, int slot)
+{
+	char	path[PATH_MAX], ev[256];
+
+	if (cg_path(path, sizeof(path), root, slot, NULL) != 0)
+		return (0);
+	if (access(path, F_OK) != 0)
+		return (errno == ENOENT);
+	if (cg_path(path, sizeof(path), root, slot, "cgroup.events") != 0 ||
+	    get(path, ev, sizeof(ev)) < 0 ||
+	    strstr(ev, "populated 0") == NULL ||
+	    cg_path(path, sizeof(path), root, slot, NULL) != 0)
+		return (0);
+	return (rmdir(path) == 0);
+}
+
+int
+gfxvm_jail_stop(const char *root, int slot)
+{
+	char		path[PATH_MAX], ev[256];
+	uint64_t	end;
+
+	if (cg_path(path, sizeof(path), root, slot, NULL) != 0)
+		return (-1);
+	if (access(path, F_OK) != 0)
+		return (errno == ENOENT ? 0 : -1);
+	if (cg_path(path, sizeof(path), root, slot, "cgroup.kill") != 0 ||
+	    put(path, "1") != 0)
+		return (-1);
+	if (cg_path(path, sizeof(path), root, slot, "cgroup.events") != 0)
+		return (-1);
+	for (end = now_ms() + GFXVM_KILL_MS;;) {
+		if (get(path, ev, sizeof(ev)) < 0)
+			return (-1);
+		if (strstr(ev, "populated 0") != NULL)
+			break;
+		if (now_ms() >= end)
+			return (-1);
+		(void)poll(NULL, 0, 10);
+	}
+	if (cg_path(path, sizeof(path), root, slot, NULL) != 0 ||
+	    rmdir(path) != 0)
+		return (-1);
+	return (0);
+}

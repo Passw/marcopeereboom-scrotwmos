@@ -156,7 +156,7 @@ strike(struct vgt_trunk *t, struct vgt_port *p)
  */
 static void
 out_add(struct vgt_trunk *t, uint32_t type, uint32_t tag, uint32_t slot,
-    uint64_t ram)
+    uint64_t ram, uint32_t cpu)
 {
 	unsigned	i;
 
@@ -174,6 +174,7 @@ out_add(struct vgt_trunk *t, uint32_t type, uint32_t tag, uint32_t slot,
 	t->out[t->nout].tag = tag;
 	t->out[t->nout].slot = slot;
 	t->out[t->nout].ram = ram;
+	t->out[t->nout].cpu = cpu;
 	t->nout++;
 }
 
@@ -272,7 +273,7 @@ ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
 	uint64_t	 ck[2], tag;
 	int		 i, j;
 
-	if (rec->ram == 0) {
+	if (rec->ram == 0 || rec->cpu > GFXVM_CPU_MAX_PCT || rec->pad != 0) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -316,7 +317,7 @@ ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
 	p->tokens = (int64_t)t->burst;
 	p->stamp = now;
 	memset(&p->st, 0, sizeof(p->st));
-	out_add(t, VGT_ADD, p->tag, rec->slot, rec->ram);
+	out_add(t, VGT_ADD, p->tag, rec->slot, rec->ram, rec->cpu);
 	return (0);
 }
 
@@ -332,7 +333,8 @@ vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot)
 		return (-1);
 	*slot = rec.slot;
 	if ((rec.op == VGT_CTL_ADD && (nfd < 1 || nfd > 2)) ||
-	    (rec.op == VGT_CTL_DEL && (nfd != 0 || rec.ram != 0)) ||
+	    (rec.op == VGT_CTL_DEL && (nfd != 0 || rec.ram != 0 ||
+	    rec.cpu != 0 || rec.pad != 0)) ||
 	    (rec.op != VGT_CTL_ADD && rec.op != VGT_CTL_DEL)) {
 		for (i = 0; i < nfd; i++)
 			(void)close(fds[i]);
@@ -361,7 +363,7 @@ vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot)
 	}
 	port_close(t, p);
 	p->live = 0;
-	out_add(t, VGT_DEL, p->tag, rec.slot, 0);
+	out_add(t, VGT_DEL, p->tag, rec.slot, 0, 0);
 	return (0);
 }
 
@@ -455,6 +457,7 @@ up_out(struct vgt_trunk *t, const struct iovec *dst, int dstcnt)
 	r.m.hdr.len = (uint32_t)len;
 	if (o->type == VGT_ADD) {
 		r.m.slot = o->slot;
+		r.m.cpu = o->cpu;
 		r.m.ram = o->ram;
 	}
 	iov_in(dst, dstcnt, 0, &r, sizeof(r.h) + len);

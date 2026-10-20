@@ -15,14 +15,19 @@
  */
 
 /*
- * test_gfxvm_agent -- the gfx VM's reader of its trunk
- * (lib/libsession/gfxvm_agent.c; doc/design-gfx-vm.md), on bytes
- * as its VMM writes them: ADD and DEL kept, a tag's first record
- * answered by its END and no other, records cut anywhere read the same,
- * and every record the VMM never writes the agent's end.
+ * test_gfxvm_agent -- the gfx VM's agent (lib/libsession/gfxvm_agent.c;
+ * doc/design-gfx-vm.md), on bytes as its VMM and each vmm-gfx
+ * send them, its callbacks faked: PID 1's spawn and kill counted, each
+ * vmm-gfx a number and what it was sent kept.  ADD and DEL kept; a tag
+ * that gets no vmm-gfx ended by its END at once; a client's message to
+ * its tag's vmm-gfx and none other; each vmm-gfx message held to what
+ * vmm-gfx sends, a MAP_REPLY OK's descriptor closed and a not-OK one
+ * sent; every bad one, a hang-up or a full socket ends
+ * that vmm-gfx alone; every record the VMM never writes refused.
  */
 
 #include "lib/libsession/gfxvm_agent.h"
+#include "vmm/virtio_mmio.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -40,8 +45,61 @@ static int	tests;
 	}								\
 } while (0)
 
+/* The fakes: vmm-gfx of slot s is socket 100 + s. */
+static struct {
+	int		spawn_ok;	/* spawn gives a socket */
+	int		send_ok;	/* a vmm-gfx takes what it is sent */
+	int		spawns, kills, closes;
+	uint32_t	last_cpu;
+	uint64_t	last_ram;
+	int		sent_fd;
+	size_t		sent_len;
+	uint8_t		sent[64];
+} fk;
+
+static int
+fk_spawn(void *ctx, uint32_t slot, uint32_t tag, uint64_t ram, uint32_t cpu)
+{
+	(void)ctx;
+	(void)tag;
+	fk.spawns++;
+	fk.last_ram = ram;
+	fk.last_cpu = cpu;
+	return (fk.spawn_ok ? 100 + (int)slot : -1);
+}
+
+static void
+fk_kill(void *ctx, uint32_t slot)
+{
+	(void)ctx;
+	(void)slot;
+	fk.kills++;
+}
+
+static int
+fk_send(void *ctx, int fd, const void *msg, size_t len)
+{
+	(void)ctx;
+	fk.sent_fd = fd;
+	fk.sent_len = len;
+	memcpy(fk.sent, msg, len < sizeof(fk.sent) ? len : sizeof(fk.sent));
+	return (fk.send_ok ? 0 : -1);
+}
+
+static void
+fk_close(void *ctx, int fd)
+{
+	(void)ctx;
+	(void)fd;
+	fk.closes++;
+}
+
+static const struct gfxvm_agent_ops	ops = {
+	NULL, fk_spawn, fk_kill, fk_send, fk_close
+};
+
 static struct gfxvm_agent	a;
-static uint8_t			out[8 * GFXVM_AGENT_OUT];
+static uint8_t			out[GFXVM_AGENT_GFX_ROOM + 8 * GFXVM_AGENT_OUT];
 static size_t			nout;
 static int			said;
 
@@ -50,6 +108,15 @@ say(const char *line)
 {
 	(void)line;
 	said++;
+}
+
+static void
+fresh(int spawn_ok)
+{
+	memset(&fk, 0, sizeof(fk));
+	fk.spawn_ok = spawn_ok;
+	fk.send_ok = 1;
+	gfxvm_agent_init(&a, say, &ops);
 }
 
 /* A record: its channel, tag and message, appended at b; its length. */
@@ -74,6 +141,7 @@ add(uint8_t *b, uint32_t tag, uint32_t slot)
 	m.hdr.type = VGT_ADD;
 	m.hdr.len = sizeof(m);
 	m.slot = slot;
+	m.cpu = 200;
 	m.ram = 1ULL << 30;
 	return (rec(b, VGT_CHAN_TRUNK, tag, &m, sizeof(m)));
 }
@@ -108,6 +176,16 @@ feed(const uint8_t *b, size_t n)
 	return (gfxvm_agent_feed(&a, b, n, out, sizeof(out), &nout));
 }
 
+/* A vmm-gfx's read, of slot, with nfd descriptors beside it. */
+static int
+gfx(uint32_t slot, const void *m, ssize_t n, int nfd)
+{
+	static const int	fds[2] = { 7, 8 };
+
+	return (gfxvm_agent_gfx(&a, slot, m, n, fds, nfd, out, sizeof(out),
+	    &nout));
+}
+
 /* Whether out holds exactly the END of tag, at off. */
 static int
 is_end(size_t off, uint32_t tag)
@@ -123,45 +201,145 @@ is_end(size_t off, uint32_t tag)
 }
 
 static void
-test_keep(void)
+test_none(void)
 {
 	uint8_t	b[512];
 	size_t	n, i;
 	int	ok;
 
-	gfxvm_agent_init(&a, say);
+	fresh(0);
 	n = add(b, 0, 1);
-	CHECK(feed(b, n) == 0 && nout == 0 && a.slot[0].live &&
-	    a.slot[0].tag == 0, "an ADD keeps its slot's tag, answers nothing");
+	CHECK(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT && is_end(0, 0) &&
+	    a.slot[0].live && fk.spawns == 1,
+	    "no vmm-gfx: an ADD asks for one and, given none, ends its tag");
 	n = hello(b, 0);
-	CHECK(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT && is_end(0, 0),
-	    "a tag's first record is answered by its END");
 	CHECK(feed(b, n) == 0 && nout == 0,
-	    "and only the first: the END is written once");
+	    "an ended tag's record is dropped: its END went once");
 	n = del(b, 0);
 	n += add(b + n, GFXVM_SLOTS, 1);
-	n += hello(b + n, GFXVM_SLOTS);
 	CHECK(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT &&
-	    is_end(0, GFXVM_SLOTS),
-	    "DEL, the slot's next ADD, its tag's first record: its END");
+	    is_end(0, GFXVM_SLOTS), "DEL, the slot's next ADD: its END");
 
-	/* Two slots in one read, cut a byte at a time: the same answers. */
-	gfxvm_agent_init(&a, say);
+	/* Two ADDs cut a byte at a time: the same answers. */
+	fresh(0);
 	n = add(b, 0, 1);
 	n += add(b + n, 1, 2);
-	n += hello(b + n, 1);
-	n += hello(b + n, 0);
 	ok = 1;
-	for (i = 0; i < n; i++) {
-		if (feed(b + i, 1) != 0)
+	for (i = 0; i < n; i++)
+		if (feed(b + i, 1) != 0 || (nout != 0 &&
+		    !is_end(0, i < n / 2 ? 0 : 1)))
 			ok = 0;
-		if (nout != 0 && !(is_end(0, i < n - sizeof(struct vgt_hdr) -
-		    sizeof(struct vgw_hello) ? 1 : 0)))
-			ok = 0;
-	}
 	CHECK(ok && a.slot[0].ended && a.slot[1].ended,
 	    "records cut a byte at a time are read whole, each tag ended");
+	gfxvm_agent_init(&a, say, NULL);
+	n = add(b, 0, 1);
+	CHECK(feed(b, n) == 0 && is_end(0, 0),
+	    "with no callbacks, no vmm-gfx: the same END");
 	CHECK(said > 0, "it says what it did");
+}
+
+static void
+test_relay(void)
+{
+	struct vgw_map_reply	r;
+	struct vgw_fence	f;
+	struct vgt_hdr		h;
+	uint8_t			b[512], capset[sizeof(struct vgw_capset) + 8];
+	struct vgw_capset	c;
+	size_t			n;
+
+	fresh(1);
+	n = add(b, 0, 1);
+	n += add(b + n, 1, 2);
+	CHECK(feed(b, n) == 0 && nout == 0 && fk.spawns == 2 &&
+	    a.slot[0].fd == 101 && a.slot[1].fd == 102 && fk.last_cpu == 200 &&
+	    fk.last_ram == 1ULL << 30,
+	    "an ADD starts its tag's vmm-gfx with the client's RAM and cpu.max");
+	n = hello(b, 1);
+	CHECK(feed(b, n) == 0 && nout == 0 && fk.sent_fd == 102 &&
+	    fk.sent_len == sizeof(struct vgw_hello),
+	    "a client's message goes to its own tag's vmm-gfx");
+
+	/* vmm-gfx to the trunk, under its tag. */
+	memset(&c, 0, sizeof(c));
+	c.hdr.type = VGW_CAPSET;
+	c.hdr.len = sizeof(capset);
+	c.id = 4;
+	c.size = 8;
+	memset(capset, 0, sizeof(capset));
+	memcpy(capset, &c, sizeof(c));
+	memcpy(&h, out, sizeof(h));
+	CHECK(gfx(2, capset, sizeof(capset), 0) == 0 &&
+	    nout == sizeof(h) + sizeof(capset) &&
+	    (memcpy(&h, out, sizeof(h)), h.word == VGT_WORD(VGT_CHAN_WIRE, 1)) &&
+	    memcmp(out + sizeof(h), capset, sizeof(capset)) == 0,
+	    "a vmm-gfx's CAPSET goes on the trunk whole, under its tag");
+
+	/* MAP_REPLY: OK with one descriptor, closed, not OK sent. */
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGW_MAP_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = 9;
+	r.code = VGPU_RESP_OK_NODATA;
+	r.cache = VGW_CACHE_CACHED;
+	r.size = 4096;
+	CHECK(gfx(2, &r, sizeof(r), 1) == 0 && fk.closes == 1 &&
+	    nout == sizeof(h) + sizeof(r) &&
+	    (memcpy(&r, out + sizeof(h), sizeof(r)),
+	    r.code == VGPU_RESP_ERR_UNSPEC && r.size == 0 && r.hdr.seq == 9) &&
+	    a.slot[1].fd == 102,
+	    "a MAP_REPLY OK: its descriptor closed, the client's is not OK, "
+	    "the vmm-gfx kept");
+	r.code = VGPU_RESP_ERR_UNSPEC;
+	CHECK(gfx(2, &r, sizeof(r), 0) == 0 && nout == sizeof(h) + sizeof(r),
+	    "a MAP_REPLY not OK, with no descriptor, goes as it is");
+
+	/* What ends a vmm-gfx: each its own, that slot alone. */
+	r.code = VGPU_RESP_OK_NODATA;
+	CHECK(gfx(2, &r, sizeof(r), 0) == 0 && is_end(0, 1) &&
+	    a.slot[1].fd == -1 && fk.kills == 1 && a.slot[0].fd == 101,
+	    "a MAP_REPLY OK with no descriptor ends that vmm-gfx alone");
+	fresh(1);
+	n = add(b, 0, 1);
+	(void)feed(b, n);
+	CHECK(gfx(1, &r, sizeof(r), 2) == 0 && is_end(0, 0) &&
+	    fk.closes == 3, "two descriptors: both closed, the vmm-gfx ended");
+	fresh(1);
+	(void)feed(b, n);
+	memset(&f, 0, sizeof(f));
+	f.hdr.type = VGW_FENCE;
+	f.hdr.len = sizeof(f);
+	CHECK(gfx(1, &f, sizeof(f), 0) == 0 && is_end(0, 0),
+	    "a type vmm-gfx never sends ends it");
+	fresh(1);
+	(void)feed(b, n);
+	f.hdr.type = VGW_FENCE_SIGNALED;
+	CHECK(gfx(1, &f, sizeof(f), 1) == 0 && is_end(0, 0),
+	    "a descriptor beside a FENCE_SIGNALED ends it");
+	fresh(1);
+	(void)feed(b, n);
+	CHECK(gfx(1, &f, 9, 0) == 0 && is_end(0, 0),
+	    "a message cut short ends it");
+	fresh(1);
+	(void)feed(b, n);
+	CHECK(gfx(1, NULL, 0, 0) == 0 && is_end(0, 0) && fk.kills == 1,
+	    "a hang-up ends it");
+	fresh(1);
+	(void)feed(b, n);
+	fk.send_ok = 0;
+	n = hello(b, 0);
+	CHECK(feed(b, n) == 0 && is_end(0, 0) && fk.kills == 1,
+	    "a vmm-gfx that takes no message is ended");
+
+	/* DEL kills; a slot with none answers nothing. */
+	fresh(1);
+	n = add(b, 0, 1);
+	n += del(b + n, 0);
+	CHECK(feed(b, n) == 0 && nout == 0 && fk.kills == 1 &&
+	    a.slot[0].fd == -1 && !a.slot[0].live,
+	    "a DEL kills its vmm-gfx, and writes no END");
+	CHECK(gfx(1, &f, sizeof(f), 0) == 0 && nout == 0,
+	    "a read of a slot with no vmm-gfx answers nothing");
 }
 
 static void
@@ -169,55 +347,68 @@ test_refused(void)
 {
 	struct vgt_end	e;
 	struct vgt_hdr	h;
+	struct vgt_add	m;
 	uint8_t		b[512];
 	size_t		n;
 
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	h.word = VGT_WORD(VGT_CHAN_WIRE, 0);
 	h.len = 0;
 	CHECK(feed((uint8_t *)&h, sizeof(h)) == -1,
 	    "refused: a length of 0");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	h.len = VGT_MSG_MAX + 1;
 	CHECK(feed((uint8_t *)&h, sizeof(h)) == -1,
 	    "refused: a length past the longest message");
-
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	n = hello(b, 0);
 	CHECK(feed(b, n) == -1, "refused: a record of a tag never added");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	n = add(b, 0, 2);
 	CHECK(feed(b, n) == -1, "refused: an ADD of a slot not its tag's");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGT_ADD;
+	m.hdr.len = sizeof(m);
+	m.slot = 1;
+	m.cpu = GFXVM_CPU_MAX_PCT + 1;
+	m.ram = 1;
+	n = rec(b, VGT_CHAN_TRUNK, 0, &m, sizeof(m));
+	CHECK(feed(b, n) == -1, "refused: an ADD's cpu.max past the bound");
+	fresh(1);
 	n = add(b, 0, 1);
 	n += add(b + n, GFXVM_SLOTS, 1);
 	CHECK(feed(b, n) == -1, "refused: a second ADD of a live slot");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
+	n = add(b, GFXVM_SLOTS, 1);
+	n += del(b + n, GFXVM_SLOTS);
+	n += add(b + n, 0, 1);
+	CHECK(feed(b, n) == -1, "refused: an ADD of a tag older than the "
+	    "slot's last (decision 22)");
+	fresh(1);
 	n = del(b, 0);
 	CHECK(feed(b, n) == -1, "refused: a DEL of a tag not live");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	n = add(b, 0, 1);
 	n += del(b + n, GFXVM_SLOTS);
 	CHECK(feed(b, n) == -1, "refused: a DEL of another tag of the slot");
-
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	memset(&e, 0, sizeof(e));
 	e.hdr.type = VGT_END;
 	e.hdr.len = sizeof(e);
 	n = add(b, 0, 1);
 	n += rec(b + n, VGT_CHAN_TRUNK, 0, &e, sizeof(e));
 	CHECK(feed(b, n) == -1, "refused: an END, the agent's own");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	n = add(b, 0, 1);
 	n += rec(b + n, VGT_CHAN_FRAME, 0, &e, sizeof(e));
 	CHECK(feed(b, n) == -1, "refused: the frame channel");
-
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	n = add(b, 0, 1);
 	n += rec(b + n, VGT_CHAN_WIRE, 0, "x", 1);
 	CHECK(feed(b, n) == -1, "refused: a wire record shorter than a "
 	    "message");
-	gfxvm_agent_init(&a, say);
+	fresh(1);
 	{
 		struct vgw_fence	f;
 
@@ -229,16 +420,8 @@ test_refused(void)
 		CHECK(feed(b, n) == -1, "refused: a message vmm-gfx sends, "
 		    "which no client does");
 	}
-	gfxvm_agent_init(&a, say);
-	n = add(b, GFXVM_SLOTS, 1);
-	n += del(b + n, GFXVM_SLOTS);
-	n += add(b + n, 0, 1);
-	CHECK(feed(b, n) == -1, "refused: an ADD of a tag older than the "
-	    "slot's last (decision 22)");
-
-	gfxvm_agent_init(&a, say);
+	fresh(0);
 	n = add(b, 0, 1);
-	n += hello(b + n, 0);
 	CHECK(gfxvm_agent_feed(&a, b, n, out, GFXVM_AGENT_OUT - 1,
 	    &nout) == -1, "refused: no room for the END");
 }
@@ -246,7 +429,8 @@ test_refused(void)
 int
 main(void)
 {
-	test_keep();
+	test_none();
+	test_relay();
 	test_refused();
 	fprintf(stderr, "test_gfxvm_agent: %d/%d passed\n", tests - failures,
 	    tests);

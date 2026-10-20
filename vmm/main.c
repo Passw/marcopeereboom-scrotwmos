@@ -123,6 +123,7 @@
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 #include "vmm/pci.h"
+#include "vmm/vgpu_trunk.h"	/* GFXVM_CPU_MAX_PCT */
 #include "lib/libdigest/sha256.h"
 
 #include "lib/libbus/bus_msg.h"
@@ -139,6 +140,12 @@
  */
 _Static_assert(VMM_RAM_SIZE == SESSION_VM_RAM_DEFAULT,
     "vmm.h VMM_RAM_SIZE and session.h SESSION_VM_RAM_DEFAULT must match");
+/* The gfx VM's clients' cpu.max, the monitor's bound (decision 28). */
+_Static_assert(GFXVM_CPU_MAX_PCT == SESSION_CPU_MAX_PCT,
+    "vgpu_trunk.h GFXVM_CPU_MAX_PCT and session.h SESSION_CPU_MAX_PCT "
+    "must match");
+_Static_assert(GFXVM_SLOT_HV == VGPU_HV_SIZE,
+    "vgpu_trunk.h GFXVM_SLOT_HV and vmm.h VGPU_HV_SIZE must match");
 #include "kernel/fb_cmdline.h"
 
 #include <sys/prctl.h>
