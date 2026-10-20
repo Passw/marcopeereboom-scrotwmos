@@ -90,6 +90,7 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "vmm/pci.h"		/* VGPU_N_SLOT */
 #include "vmm/vgpu_wire.h"
 #include "lib/libsession/net_switch.h"	/* net_sock_ok */
 
@@ -142,12 +143,6 @@
 #define VGPU_HOLD_MS		10000		/* a held chain, at most */
 #endif
 #define VGPU_SETUP_MS		5000		/* vmm-gfx's CAPSET, at most */
-/*
- * Mapped host blobs a VM, at most, each a memslot: slots 0 and 1 are RAM
- * and the window, so 2 to 4097 (doc/design-vm-gpu.md, "Bounds").
- */
-#define VGPU_MAPS_MAX		4096
-#define VGPU_MAP_SLOT		2
 #ifndef DMA_BUF_MAGIC
 #define DMA_BUF_MAGIC		0x444d4142	/* linux/magic.h, 3.19 */
 #endif
@@ -284,8 +279,14 @@ struct vgpu_hold {
 	struct vgpu_piece	 pc[VGPU_HOLD_KEEP];
 };
 
-static struct {
+struct vgpu_dev {
 	pthread_mutex_t	 mtx;
+	int		 n;		/* the instance: 0 a client's */
+	int		 slot;		/* a gfx VM slot's: no scanout, no 2D */
+	struct vm	*vm;
+	int		 ffd;		/* -Y's frame channel; -1 none, or the
+				   slot dead: a dead slot holds none of its
+				   three */
 	int		 enabled;
 	int		 path;		/* VGPU_PATH_* */
 	uint32_t	 status;
@@ -335,13 +336,20 @@ static struct {
 	struct vq_seg	 segs[VGPU_NSEGS];
 	/* The command, copied out of the guest's chain. */
 	uint8_t		 cmd[VGPU_CMD_MAX] __attribute__((aligned(8)));
-} vg = {
-	.mtx = PTHREAD_MUTEX_INITIALIZER,
-	.fd = -1,
-	.efd = -1,
-	.vm_fd = -1,
-	.wake = { -1, -1 },
 };
+
+/*
+ * The instances, zeroed, so in .bss: an initializer would put their 32
+ * MB into the binary.  Their numbers and descriptors are set at the
+ * first start or stop (vgs_init), on the main thread; until then none is
+ * enabled, so no MMIO exit reaches one.
+ */
+static struct vgpu_dev	vgs[VGPU_DEVS];
+static int		vgs_set;
+
+#define VG_IRQ(vg)	VGPU_N_IRQ((vg)->n)
+#define VG_HV(vg)	VGPU_N_HV((vg)->n)
+#define VG_SLOT(vg, i)	(VGPU_N_SLOT((vg)->n) + (i))
 
 #define VGPU_SAID_3D		0x01
 #define VGPU_SAID_CMD		0x02
@@ -355,36 +363,36 @@ static struct {
 
 /* A refusal: counted; the first of each kind said, one line. */
 static void
-refuse(uint32_t kind, const char *what)
+refuse(struct vgpu_dev *vg, uint32_t kind, const char *what)
 {
-	vg.refused++;
-	if (vg.said & kind)
+	vg->refused++;
+	if (vg->said & kind)
 		return;
-	vg.said |= kind;
+	vg->said |= kind;
 	warnx("vgpu: refused %s", what);
 }
 
 static void
-raise_irq(struct vm *vm)
+raise_irq(struct vgpu_dev *vg, struct vm *vm)
 {
-	vg.isr |= INT_VRING;
-	vq_irq(vm, VGPU_IRQ, 1);
+	vg->isr |= INT_VRING;
+	vq_irq(vm, VG_IRQ(vg), 1);
 }
 
 static void
-wedge(struct vm *vm, const char *what)
+wedge(struct vgpu_dev *vg, struct vm *vm, const char *what)
 {
-	vq_wedge(vm, &vg.status, "virtio-gpu", what);
+	vq_wedge(vm, &vg->status, "virtio-gpu", what);
 }
 
 /* Tell the io thread to recompute what it waits for. */
 static void
-io_wake(void)
+io_wake(struct vgpu_dev *vg)
 {
 	uint8_t	b = 0;
 
-	if (vg.wake[1] != -1)
-		(void)write(vg.wake[1], &b, sizeof(b));
+	if (vg->wake[1] != -1)
+		(void)write(vg->wake[1], &b, sizeof(b));
 }
 
 static uint64_t
@@ -398,30 +406,30 @@ now_ms(void)
 
 /* The features a path offers, the low word; VERSION_1 is the high. */
 static uint32_t
-feat_lo(void)
+feat_lo(struct vgpu_dev *vg)
 {
-	if (vg.path == VGPU_PATH_NONE)
+	if (vg->path == VGPU_PATH_NONE)
 		return (0);
 	return (VGPU_F_VIRGL | VGPU_F_RESOURCE_BLOB | VGPU_F_CONTEXT_INIT);
 }
 
 static struct vgpu_res *
-res_find(uint32_t id)
+res_find(struct vgpu_dev *vg, uint32_t id)
 {
 	size_t	i;
 
 	if (id == 0)
 		return (NULL);
 	for (i = 0; i < VGPU_RES_MAX; i++)
-		if (vg.res[i].id == id)
-			return (&vg.res[i]);
+		if (vg->res[i].id == id)
+			return (&vg->res[i]);
 	return (NULL);
 }
 
 static void
-res_detach(struct vgpu_res *r)
+res_detach(struct vgpu_dev *vg, struct vgpu_res *r)
 {
-	vg.nent -= r->nent;
+	vg->nent -= r->nent;
 	free(r->ent);
 	r->ent = NULL;
 	r->nent = 0;
@@ -429,63 +437,63 @@ res_detach(struct vgpu_res *r)
 }
 
 static void
-res_free(struct vgpu_res *r)
+res_free(struct vgpu_dev *vg, struct vgpu_res *r)
 {
-	if (vg.scanout == r->id)
-		vg.scanout = 0;
-	res_detach(r);
+	if (vg->scanout == r->id)
+		vg->scanout = 0;
+	res_detach(vg, r);
 	memset(r, 0, sizeof(*r));
 }
 
 /* A live context's slot by the guest's id; -1 none. */
 static int
-ctx_find(uint32_t id)
+ctx_find(struct vgpu_dev *vg, uint32_t id)
 {
 	int	i;
 
 	if (id == 0)
 		return (-1);
 	for (i = 0; i < VGPU_CTX_MAX; i++)
-		if (vg.ctx[i].id == id && vg.ctx[i].state == VGPU_CTX_LIVE)
+		if (vg->ctx[i].id == id && vg->ctx[i].state == VGPU_CTX_LIVE)
 			return (i);
 	return (-1);
 }
 
 /* A context's slot, live or dying, by its handle; -1 none. */
 static int
-ctx_of_handle(uint32_t handle)
+ctx_of_handle(struct vgpu_dev *vg, uint32_t handle)
 {
 	int	s = (int)(handle % VGPU_CTX_MAX);
 
-	if (handle == 0 || vg.ctx[s].state == VGPU_CTX_FREE ||
-	    vg.ctx[s].handle != handle)
+	if (handle == 0 || vg->ctx[s].state == VGPU_CTX_FREE ||
+	    vg->ctx[s].handle != handle)
 		return (-1);
 	return (s);
 }
 
 /* A live context dies: its attachments go; its slot when ctx_reap says. */
 static void
-ctx_kill(int slot)
+ctx_kill(struct vgpu_dev *vg, int slot)
 {
 	uint32_t	i;
 
-	for (i = 0; i < vg.nblob; i++)
-		vg.blob[i].att[slot / 64] &= ~(1ULL << (slot % 64));
-	vg.ctx[slot].state = VGPU_CTX_DYING;
+	for (i = 0; i < vg->nblob; i++)
+		vg->blob[i].att[slot / 64] &= ~(1ULL << (slot % 64));
+	vg->ctx[slot].state = VGPU_CTX_DYING;
 }
 
 /* A dying context goes once no chain is held on its rings. */
 static void
-ctx_reap(int slot)
+ctx_reap(struct vgpu_dev *vg, int slot)
 {
 	int	i;
 
-	if (slot < 0 || vg.ctx[slot].state != VGPU_CTX_DYING)
+	if (slot < 0 || vg->ctx[slot].state != VGPU_CTX_DYING)
 		return;
 	for (i = 0; i < VQ_TAKE_MAX; i++)
-		if (vg.hold[i].on && vg.hold[i].slot == slot)
+		if (vg->hold[i].on && vg->hold[i].slot == slot)
 			return;
-	memset(&vg.ctx[slot], 0, sizeof(vg.ctx[slot]));
+	memset(&vg->ctx[slot], 0, sizeof(vg->ctx[slot]));
 }
 
 /*
@@ -500,33 +508,33 @@ blob_hash(uint32_t id)
 
 /* id's blob, and its slot in the index in *at; NULL none. */
 static struct vgpu_blob *
-blob_find(uint32_t id, uint32_t *at)
+blob_find(struct vgpu_dev *vg, uint32_t id, uint32_t *at)
 {
 	uint32_t	i, b;
 
-	if (id == 0 || vg.path == VGPU_PATH_NONE)
+	if (id == 0 || vg->path == VGPU_PATH_NONE)
 		return (NULL);
-	for (i = blob_hash(id); (b = vg.bidx[i]) != 0;
+	for (i = blob_hash(id); (b = vg->bidx[i]) != 0;
 	    i = (i + 1) & (VGPU_BLOB_HASH - 1))
-		if (vg.blob[b - 1].id == id) {
+		if (vg->blob[b - 1].id == id) {
 			if (at != NULL)
 				*at = i;
-			return (&vg.blob[b - 1]);
+			return (&vg->blob[b - 1]);
 		}
 	return (NULL);
 }
 
 /* A new blob of id, not live, in a table not full. */
 static struct vgpu_blob *
-blob_add(uint32_t id)
+blob_add(struct vgpu_dev *vg, uint32_t id)
 {
-	struct vgpu_blob	*b = &vg.blob[vg.nblob];
+	struct vgpu_blob	*b = &vg->blob[vg->nblob];
 	uint32_t		 i;
 
-	for (i = blob_hash(id); vg.bidx[i] != 0;
+	for (i = blob_hash(id); vg->bidx[i] != 0;
 	    i = (i + 1) & (VGPU_BLOB_HASH - 1))
 		;
-	vg.bidx[i] = ++vg.nblob;
+	vg->bidx[i] = ++vg->nblob;
 	memset(b, 0, sizeof(*b));
 	b->id = id;
 	return (b);
@@ -537,26 +545,26 @@ blob_add(uint32_t id)
  * the table, and the index closes the gap behind it (no tombstones).
  */
 static void
-blob_del(uint32_t at)
+blob_del(struct vgpu_dev *vg, uint32_t at)
 {
-	uint32_t	k = vg.bidx[at] - 1, i, j, h, last;
+	uint32_t	k = vg->bidx[at] - 1, i, j, h, last;
 
 	for (i = at, j = at;;) {
 		j = (j + 1) & (VGPU_BLOB_HASH - 1);
-		if (vg.bidx[j] == 0)
+		if (vg->bidx[j] == 0)
 			break;
-		h = blob_hash(vg.blob[vg.bidx[j] - 1].id);
+		h = blob_hash(vg->blob[vg->bidx[j] - 1].id);
 		if (vgw_bidx_fills(i, j, h)) {
-			vg.bidx[i] = vg.bidx[j];
+			vg->bidx[i] = vg->bidx[j];
 			i = j;
 		}
 	}
-	vg.bidx[i] = 0;
-	last = --vg.nblob;
+	vg->bidx[i] = 0;
+	last = --vg->nblob;
 	if (k != last) {
-		vg.blob[k] = vg.blob[last];
-		(void)blob_find(vg.blob[k].id, &i);
-		vg.bidx[i] = k + 1;
+		vg->blob[k] = vg->blob[last];
+		(void)blob_find(vg, vg->blob[k].id, &i);
+		vg->bidx[i] = k + 1;
 	}
 }
 
@@ -568,23 +576,23 @@ blob_del(uint32_t at)
  * KVM_RUN (Risk 5).
  */
 static void
-map_drop(uint32_t i)
+map_drop(struct vgpu_dev *vg, uint32_t i)
 {
 	struct kvm_userspace_memory_region	 r;
-	struct vgpu_map				*m = &vg.map[i];
+	struct vgpu_map				*m = &vg->map[i];
 	struct vgpu_blob			*b;
 
 	if (m->state == VGPU_MAP_LIVE) {
 		memset(&r, 0, sizeof(r));
-		r.slot = VGPU_MAP_SLOT + i;
-		r.guest_phys_addr = VGPU_HV_BASE + m->off;
-		r.userspace_addr = (uintptr_t)(vg.hv + m->off);
-		if (ioctl(vg.vm_fd, KVM_SET_USER_MEMORY_REGION, &r) != 0)
+		r.slot = VG_SLOT(vg, i);
+		r.guest_phys_addr = VG_HV(vg) + m->off;
+		r.userspace_addr = (uintptr_t)(vg->hv + m->off);
+		if (ioctl(vg->vm_fd, KVM_SET_USER_MEMORY_REGION, &r) != 0)
 			warn("vgpu: memslot %u not deleted",
-			    VGPU_MAP_SLOT + i);
-		(void)munmap(vg.hv + m->off, m->size);
+			    VG_SLOT(vg, i));
+		(void)munmap(vg->hv + m->off, m->size);
 	}
-	if (m->res != 0 && (b = blob_find(m->res, NULL)) != NULL)
+	if (m->res != 0 && (b = blob_find(vg, m->res, NULL)) != NULL)
 		b->map = 0;
 	memset(m, 0, sizeof(*m));
 }
@@ -594,26 +602,26 @@ map_drop(uint32_t i)
  * MAP_REPLY is still coming is left no blob, and maps nothing.
  */
 static void
-blob_unmap(struct vgpu_blob *b)
+blob_unmap(struct vgpu_dev *vg, struct vgpu_blob *b)
 {
 	if (b->map == 0)
 		return;
-	if (vg.map[b->map - 1].state == VGPU_MAP_LIVE)
-		map_drop(b->map - 1);
+	if (vg->map[b->map - 1].state == VGPU_MAP_LIVE)
+		map_drop(vg, b->map - 1);
 	else
-		vg.map[b->map - 1].res = 0;
+		vg->map[b->map - 1].res = 0;
 	b->map = 0;
 }
 
 /* Every mapping goes: a reset, the device's stop. */
 static void
-maps_drop(void)
+maps_drop(struct vgpu_dev *vg)
 {
 	uint32_t	i;
 
 	for (i = 0; i < VGPU_MAPS_MAX; i++)
-		if (vg.map[i].state != VGPU_MAP_FREE)
-			map_drop(i);
+		if (vg->map[i].state != VGPU_MAP_FREE)
+			map_drop(vg, i);
 }
 
 /*
@@ -622,42 +630,42 @@ maps_drop(void)
  * outlive the guest's memory of them, and the next driver's ids would
  * meet them there: a reset with any of them live ends the device.  Every
  * mapping goes with them.  An ended device's NEEDS_RESET is not in
- * vg.status, which keeps only the ring's lie (vq_wedge): mmio_read adds
+ * vg->status, which keeps only the ring's lie (vq_wedge): mmio_read adds
  * it, and it outlives a reset.
  */
 static void
-vgpu_reset(void)
+vgpu_reset(struct vgpu_dev *vg)
 {
 	size_t	i;
 
 	for (i = 0; i < VGPU_RES_MAX; i++)
-		if (vg.res[i].id != 0)
-			res_free(&vg.res[i]);
-	if (vg.path != VGPU_PATH_NONE) {
-		for (i = 0; i < VGPU_CTX_MAX && vg.ctx[i].state ==
+		if (vg->res[i].id != 0)
+			res_free(vg, &vg->res[i]);
+	if (vg->path != VGPU_PATH_NONE) {
+		for (i = 0; i < VGPU_CTX_MAX && vg->ctx[i].state ==
 		    VGPU_CTX_FREE; i++)
 			;
-		if ((i < VGPU_CTX_MAX || vg.nblob != 0 || vg.nhold != 0) &&
-		    !vg.dead) {
+		if ((i < VGPU_CTX_MAX || vg->nblob != 0 || vg->nhold != 0) &&
+		    !vg->dead) {
 			warnx("vgpu: reset with GPU state live; "
 			    "the device ends");
-			vg.dead = 1;
-			io_wake();
+			vg->dead = 1;
+			io_wake(vg);
 		}
-		maps_drop();
-		memset(vg.hold, 0, sizeof(vg.hold));
-		vg.nhold = 0;
-		memset(&vg.dtl, 0, sizeof(vg.dtl));
+		maps_drop(vg);
+		memset(vg->hold, 0, sizeof(vg->hold));
+		vg->nhold = 0;
+		memset(&vg->dtl, 0, sizeof(vg->dtl));
 	}
-	memset(vg.q, 0, sizeof(vg.q));
-	memset(vg.drv_feat, 0, sizeof(vg.drv_feat));
-	vg.scanout = 0;
-	vg.status = 0;
-	vg.isr = 0;
-	vg.dev_feat_sel = 0;
-	vg.drv_feat_sel = 0;
-	vg.queue_sel = 0;
-	vg.shm_sel = 0;
+	memset(vg->q, 0, sizeof(vg->q));
+	memset(vg->drv_feat, 0, sizeof(vg->drv_feat));
+	vg->scanout = 0;
+	vg->status = 0;
+	vg->isr = 0;
+	vg->dev_feat_sel = 0;
+	vg->drv_feat_sel = 0;
+	vg->queue_sel = 0;
+	vg->shm_sel = 0;
 }
 
 /* A rectangle not empty and inside w x h, in 64 bits. */
@@ -715,14 +723,14 @@ cmd_display_info(uint8_t *resp, uint32_t *rlen)
 }
 
 static uint32_t
-cmd_create_2d(const uint8_t *c)
+cmd_create_2d(struct vgpu_dev *vg, const uint8_t *c)
 {
 	struct vgpu_resource_create_2d	a0, *a = &a0;
 	struct vgpu_res			*r = NULL;
 	size_t				 i;
 
 	memcpy(&a0, c, sizeof(a0));
-	if (a->resource_id == 0 || res_find(a->resource_id) != NULL)
+	if (a->resource_id == 0 || res_find(vg, a->resource_id) != NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if ((a->format != VGPU_FORMAT_B8G8R8X8 &&
 	    a->format != VGPU_FORMAT_B8G8R8A8) || a->width == 0 ||
@@ -731,8 +739,8 @@ cmd_create_2d(const uint8_t *c)
 	    (uint64_t)a->width * 4 * a->height > VGPU_RES_BYTES_MAX)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	for (i = 0; i < VGPU_RES_MAX && r == NULL; i++)
-		if (vg.res[i].id == 0)
-			r = &vg.res[i];
+		if (vg->res[i].id == 0)
+			r = &vg->res[i];
 	if (r == NULL)
 		return (VGPU_RESP_ERR_OUT_OF_MEMORY);
 	r->id = a->resource_id;
@@ -743,15 +751,15 @@ cmd_create_2d(const uint8_t *c)
 }
 
 static uint32_t
-cmd_unref(const uint8_t *c)
+cmd_unref(struct vgpu_dev *vg, const uint8_t *c)
 {
 	struct vgpu_resource_unref	a0, *a = &a0;
 	struct vgpu_res			*r;
 
 	memcpy(&a0, c, sizeof(a0));
-	if ((r = res_find(a->resource_id)) == NULL)
+	if ((r = res_find(vg, a->resource_id)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
-	res_free(r);
+	res_free(vg, r);
 	return (VGPU_RESP_OK_NODATA);
 }
 
@@ -760,7 +768,8 @@ cmd_unref(const uint8_t *c)
  * this file's own table.  Each inside guest RAM, or the guest lied.
  */
 static uint32_t
-cmd_attach(struct vm *vm, const uint8_t *c, uint32_t clen, int *hostile)
+cmd_attach(struct vgpu_dev *vg, struct vm *vm, const uint8_t *c, uint32_t clen,
+    int *hostile)
 {
 	struct vgpu_resource_attach_backing	a0, *a = &a0;
 	struct vgpu_mem_entry			e;
@@ -770,7 +779,7 @@ cmd_attach(struct vm *vm, const uint8_t *c, uint32_t clen, int *hostile)
 	uint32_t				 i;
 
 	memcpy(&a0, c, sizeof(a0));
-	if ((r = res_find(a->resource_id)) == NULL)
+	if ((r = res_find(vg, a->resource_id)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	/* At most an entry a page of the image, and 16384. */
 	bytes = (uint64_t)r->width * 4 * r->height;
@@ -779,7 +788,7 @@ cmd_attach(struct vm *vm, const uint8_t *c, uint32_t clen, int *hostile)
 	    a->nr_entries > (bytes + 4095) / 4096 ||
 	    clen != sizeof(*a) + (uint64_t)a->nr_entries * sizeof(e))
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	if (vg.nent + a->nr_entries > VGPU_ENT_VM_MAX)
+	if (vg->nent + a->nr_entries > VGPU_ENT_VM_MAX)
 		return (VGPU_RESP_ERR_OUT_OF_MEMORY);
 	for (i = 0; i < a->nr_entries; i++) {
 		memcpy(&e, c + sizeof(*a) + (size_t)i * sizeof(e), sizeof(e));
@@ -804,37 +813,37 @@ cmd_attach(struct vm *vm, const uint8_t *c, uint32_t clen, int *hostile)
 	r->ent = t;
 	r->nent = a->nr_entries;
 	r->bytes = sum;
-	vg.nent += a->nr_entries;
+	vg->nent += a->nr_entries;
 	return (VGPU_RESP_OK_NODATA);
 }
 
 static uint32_t
-cmd_detach(const uint8_t *c)
+cmd_detach(struct vgpu_dev *vg, const uint8_t *c)
 {
 	struct vgpu_resource_detach_backing	a0, *a = &a0;
 	struct vgpu_res				*r;
 
 	memcpy(&a0, c, sizeof(a0));
-	if ((r = res_find(a->resource_id)) == NULL)
+	if ((r = res_find(vg, a->resource_id)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if (r->ent == NULL)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	if (vg.scanout == r->id)
-		vg.scanout = 0;
-	res_detach(r);
+	if (vg->scanout == r->id)
+		vg->scanout = 0;
+	res_detach(vg, r);
 	return (VGPU_RESP_OK_NODATA);
 }
 
 /* TRANSFER_TO_HOST_2D: checked; the copy is the flush's. */
 static uint32_t
-cmd_transfer(const uint8_t *c)
+cmd_transfer(struct vgpu_dev *vg, const uint8_t *c)
 {
 	struct vgpu_transfer_to_host_2d	a0, *a = &a0;
 	struct vgpu_res			*r;
 	uint64_t			 stride, need;
 
 	memcpy(&a0, c, sizeof(a0));
-	if ((r = res_find(a->resource_id)) == NULL)
+	if ((r = res_find(vg, a->resource_id)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if (r->ent == NULL || !rect_in(&a->r, r->width, r->height))
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
@@ -847,7 +856,7 @@ cmd_transfer(const uint8_t *c)
 }
 
 static uint32_t
-cmd_set_scanout(struct vm *vm, const uint8_t *c)
+cmd_set_scanout(struct vgpu_dev *vg, struct vm *vm, const uint8_t *c)
 {
 	struct vgpu_set_scanout	 a0, *a = &a0;
 	struct vgpu_res		*r;
@@ -856,16 +865,16 @@ cmd_set_scanout(struct vm *vm, const uint8_t *c)
 	if (a->scanout_id != 0)
 		return (VGPU_RESP_ERR_INVALID_SCANOUT_ID);
 	if (a->resource_id == 0) {
-		vg.scanout = 0;
+		vg->scanout = 0;
 		return (VGPU_RESP_OK_NODATA);
 	}
-	if ((r = res_find(a->resource_id)) == NULL)
+	if ((r = res_find(vg, a->resource_id)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if (r->ent == NULL || !rect_in(&a->r, r->width, r->height) ||
 	    (uint64_t)r->width * 4 * r->height > vm->fb_size)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	vg.scanout = r->id;
-	vg.sr = a->r;
+	vg->scanout = r->id;
+	vg->sr = a->r;
 	return (VGPU_RESP_OK_NODATA);
 }
 
@@ -876,18 +885,18 @@ cmd_set_scanout(struct vm *vm, const uint8_t *c)
  * nothing.
  */
 static uint32_t
-cmd_flush(struct vm *vm, const uint8_t *c, int *hostile)
+cmd_flush(struct vgpu_dev *vg, struct vm *vm, const uint8_t *c, int *hostile)
 {
 	struct vgpu_resource_flush	a0, *a = &a0;
 	struct vgpu_res			*r;
 	uint64_t			 stride, off, y;
 
 	memcpy(&a0, c, sizeof(a0));
-	if ((r = res_find(a->resource_id)) == NULL)
+	if ((r = res_find(vg, a->resource_id)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if (!rect_in(&a->r, r->width, r->height))
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	if (vg.scanout != r->id || r->ent == NULL)
+	if (vg->scanout != r->id || r->ent == NULL)
 		return (VGPU_RESP_OK_NODATA);
 	stride = (uint64_t)r->width * 4;
 	for (y = a->r.y; y < (uint64_t)a->r.y + a->r.height; y++) {
@@ -907,9 +916,9 @@ cmd_flush(struct vm *vm, const uint8_t *c, int *hostile)
  * for those an entry or a stream follows; 0: not one this path takes.
  */
 static uint32_t
-cmd_size(uint32_t t)
+cmd_size(struct vgpu_dev *vg, uint32_t t)
 {
-	if (vg.path != VGPU_PATH_NONE) {
+	if (vg->path != VGPU_PATH_NONE) {
 		switch (t) {
 		case VGPU_CMD_GET_CAPSET_INFO:
 			return (sizeof(struct vgpu_get_capset_info));
@@ -959,13 +968,13 @@ cmd_size(uint32_t t)
 }
 
 /*
- * One control command, already copied into vg.cmd (clen bytes): the
+ * One control command, already copied into vg->cmd (clen bytes): the
  * response type and its length into resp.  *hostile set when the guest
  * named memory not its own.
  */
 static uint32_t
-cmd_run(struct vm *vm, uint32_t clen, uint8_t *resp, uint32_t *rlen,
-    int *hostile)
+cmd_run(struct vgpu_dev *vg, struct vm *vm, uint32_t clen, uint8_t *resp,
+    uint32_t *rlen, int *hostile)
 {
 	struct vgpu_ctrl_hdr	h0, *h = &h0;
 	uint32_t		need;
@@ -973,14 +982,14 @@ cmd_run(struct vm *vm, uint32_t clen, uint8_t *resp, uint32_t *rlen,
 	*rlen = sizeof(struct vgpu_ctrl_hdr);
 	if (clen < sizeof(*h))
 		return (VGPU_RESP_ERR_UNSPEC);
-	memcpy(&h0, vg.cmd, sizeof(h0));
+	memcpy(&h0, vg->cmd, sizeof(h0));
 	if (h->type >= VGPU_CMD_CTX_CREATE &&
 	    h->type < VGPU_CMD_UPDATE_CURSOR) {
-		refuse(VGPU_SAID_3D, "a 3D command on the no-GPU path");
+		refuse(vg, VGPU_SAID_3D, "a 3D command on the no-GPU path");
 		return (VGPU_RESP_ERR_UNSPEC);
 	}
-	if ((need = cmd_size(h->type)) == 0) {
-		refuse(VGPU_SAID_CMD, "a command this path does not take");
+	if ((need = cmd_size(vg, h->type)) == 0) {
+		refuse(vg, VGPU_SAID_CMD, "a command this path does not take");
 		return (VGPU_RESP_ERR_UNSPEC);
 	}
 	/* Exactly the command; ATTACH_BACKING its entries after. */
@@ -991,19 +1000,19 @@ cmd_run(struct vm *vm, uint32_t clen, uint8_t *resp, uint32_t *rlen,
 	case VGPU_CMD_GET_DISPLAY_INFO:
 		return (cmd_display_info(resp, rlen));
 	case VGPU_CMD_RESOURCE_CREATE_2D:
-		return (cmd_create_2d(vg.cmd));
+		return (cmd_create_2d(vg, vg->cmd));
 	case VGPU_CMD_RESOURCE_UNREF:
-		return (cmd_unref(vg.cmd));
+		return (cmd_unref(vg, vg->cmd));
 	case VGPU_CMD_SET_SCANOUT:
-		return (cmd_set_scanout(vm, vg.cmd));
+		return (cmd_set_scanout(vg, vm, vg->cmd));
 	case VGPU_CMD_RESOURCE_FLUSH:
-		return (cmd_flush(vm, vg.cmd, hostile));
+		return (cmd_flush(vg, vm, vg->cmd, hostile));
 	case VGPU_CMD_TRANSFER_TO_HOST_2D:
-		return (cmd_transfer(vg.cmd));
+		return (cmd_transfer(vg, vg->cmd));
 	case VGPU_CMD_RESOURCE_ATTACH_BACKING:
-		return (cmd_attach(vm, vg.cmd, clen, hostile));
+		return (cmd_attach(vg, vm, vg->cmd, clen, hostile));
 	default:
-		return (cmd_detach(vg.cmd));
+		return (cmd_detach(vg, vg->cmd));
 	}
 }
 
@@ -1013,19 +1022,19 @@ cmd_run(struct vm *vm, uint32_t clen, uint8_t *resp, uint32_t *rlen,
  * (send_room) before it took the chain.
  */
 static uint64_t
-gfx_put(uint32_t type, void *msg, uint32_t mlen, const uint8_t *payload,
-    uint32_t plen)
+gfx_put(struct vgpu_dev *vg, uint32_t type, void *msg, uint32_t mlen,
+    const uint8_t *payload, uint32_t plen)
 {
 	struct vgw_hdr	h;
 
 	h.type = type;
 	h.len = mlen + plen;
-	h.seq = ++vg.seq;
+	h.seq = ++vg->seq;
 	memcpy(msg, &h, sizeof(h));
-	memcpy(vg.sbuf + vg.stail, msg, mlen);
+	memcpy(vg->sbuf + vg->stail, msg, mlen);
 	if (plen > 0)
-		memcpy(vg.sbuf + vg.stail + mlen, payload, plen);
-	vg.stail += h.len;
+		memcpy(vg->sbuf + vg->stail + mlen, payload, plen);
+	vg->stail += h.len;
 	return (h.seq);
 }
 
@@ -1034,19 +1043,19 @@ gfx_put(uint32_t type, void *msg, uint32_t mlen, const uint8_t *payload,
  * that makes it.  0: the buffer is too full; the chain waits on the ring.
  */
 static int
-send_room(void)
+send_room(struct vgpu_dev *vg)
 {
-	if (VGPU_SEND_MAX - vg.stail >= VGPU_CHAIN_SEND)
+	if (VGPU_SEND_MAX - vg->stail >= VGPU_CHAIN_SEND)
 		return (1);
-	if (vg.shead > 0) {
-		memmove(vg.sbuf, vg.sbuf + vg.shead, vg.stail - vg.shead);
-		vg.stail -= vg.shead;
-		vg.shead = 0;
+	if (vg->shead > 0) {
+		memmove(vg->sbuf, vg->sbuf + vg->shead, vg->stail - vg->shead);
+		vg->stail -= vg->shead;
+		vg->shead = 0;
 	}
-	return (VGPU_SEND_MAX - vg.stail >= VGPU_CHAIN_SEND);
+	return (VGPU_SEND_MAX - vg->stail >= VGPU_CHAIN_SEND);
 }
 
-static void	gfx_end(struct vm *, const char *);
+static void	gfx_end(struct vgpu_dev *, struct vm *, const char *);
 
 /*
  * The send buffer, in order, one message a write: SEQPACKET takes each
@@ -1054,27 +1063,27 @@ static void	gfx_end(struct vm *, const char *);
  * on POLLOUT; nothing is sent around it.
  */
 static void
-gfx_flush(struct vm *vm)
+gfx_flush(struct vgpu_dev *vg, struct vm *vm)
 {
 	struct vgw_hdr	h;
 	ssize_t		n;
 
-	while (!vg.dead && vg.shead < vg.stail) {
-		memcpy(&h, vg.sbuf + vg.shead, sizeof(h));
-		n = write(vg.fd, vg.sbuf + vg.shead, h.len);
+	while (!vg->dead && vg->shead < vg->stail) {
+		memcpy(&h, vg->sbuf + vg->shead, sizeof(h));
+		n = write(vg->fd, vg->sbuf + vg->shead, h.len);
 		if (n == (ssize_t)h.len) {
-			vg.shead += h.len;
+			vg->shead += h.len;
 			continue;
 		}
 		if (n == -1 && errno == EINTR)
 			continue;
 		if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
 			break;
-		gfx_end(vm, "a send failed");
+		gfx_end(vg, vm, "a send failed");
 		return;
 	}
-	if (vg.shead == vg.stail)
-		vg.shead = vg.stail = 0;
+	if (vg->shead == vg->stail)
+		vg->shead = vg->stail = 0;
 }
 
 /*
@@ -1082,9 +1091,9 @@ gfx_flush(struct vm *vm)
  * is owed.
  */
 static int
-hold_put(struct vm *vm, uint16_t head)
+hold_put(struct vgpu_dev *vg, struct vm *vm, uint16_t head)
 {
-	struct vgpu_hold		*h = &vg.hold[head];
+	struct vgpu_hold		*h = &vg->hold[head];
 	struct vgpu_resp_map_info	 rm;
 	uint32_t			 i, k, put = 0, end;
 	int				 rv;
@@ -1105,9 +1114,9 @@ hold_put(struct vm *vm, uint16_t head)
 		put += k;
 	}
 	h->on = 0;
-	vg.nhold--;
-	if ((rv = vq_put(vm, &vg.q[VGPU_CONTROL_VQ], head, h->rlen)) < 0) {
-		wedge(vm, "used ring");
+	vg->nhold--;
+	if ((rv = vq_put(vm, &vg->q[VGPU_CONTROL_VQ], head, h->rlen)) < 0) {
+		wedge(vg, vm, "used ring");
 		return (0);
 	}
 	return (rv);
@@ -1119,20 +1128,20 @@ hold_put(struct vm *vm, uint16_t head)
  * rest, so no fence is answered before an earlier one of its timeline.
  */
 static int
-tl_answer(struct vm *vm, struct vgpu_tl *tl)
+tl_answer(struct vgpu_dev *vg, struct vm *vm, struct vgpu_tl *tl)
 {
 	int	i, low, irq = 0;
 
 	for (;;) {
 		for (i = 0, low = -1; i < VQ_TAKE_MAX; i++)
-			if (vg.hold[i].on && vg.hold[i].tl == tl &&
+			if (vg->hold[i].on && vg->hold[i].tl == tl &&
 			    (low == -1 ||
-			    vg.hold[i].fence < vg.hold[low].fence))
+			    vg->hold[i].fence < vg->hold[low].fence))
 				low = i;
-		if (low == -1 || vg.hold[low].fence > tl->signaled ||
-		    vg.hold[low].wait != 0)
+		if (low == -1 || vg->hold[low].fence > tl->signaled ||
+		    vg->hold[low].wait != 0)
 			break;
-		irq |= hold_put(vm, (uint16_t)low);
+		irq |= hold_put(vg, vm, (uint16_t)low);
 	}
 	return (irq);
 }
@@ -1150,46 +1159,47 @@ tl_answer(struct vm *vm, struct vgpu_tl *tl)
  * Mutex held.
  */
 static void
-gfx_end(struct vm *vm, const char *what)
+gfx_end(struct vgpu_dev *vg, struct vm *vm, const char *what)
 {
 	int	i, irq = 0;
 
-	if (vg.dead)
+	if (vg->dead)
 		return;
-	vg.dead = 1;
+	vg->dead = 1;
 	warnx("vgpu: vmm-gfx broke protocol: %s", what);
 	for (i = 0; i < VQ_TAKE_MAX; i++)
-		if (vg.hold[i].on) {
-			vg.hold[i].type = VGPU_RESP_ERR_UNSPEC;
-			vg.hold[i].rlen = sizeof(struct vgpu_ctrl_hdr);
-			irq |= hold_put(vm, (uint16_t)i);
+		if (vg->hold[i].on) {
+			vg->hold[i].type = VGPU_RESP_ERR_UNSPEC;
+			vg->hold[i].rlen = sizeof(struct vgpu_ctrl_hdr);
+			irq |= hold_put(vg, vm, (uint16_t)i);
 		}
-	vg.shead = vg.stail = 0;
-	vg.isr |= INT_CONFIG;
+	vg->shead = vg->stail = 0;
+	vg->isr |= INT_CONFIG;
 	if (irq)
-		vg.isr |= INT_VRING;
-	vq_irq(vm, VGPU_IRQ, 1);
-	io_wake();
+		vg->isr |= INT_VRING;
+	vq_irq(vm, VG_IRQ(vg), 1);
+	io_wake(vg);
 }
 
 /* The timeline of a fenced command; NULL when it names none live. */
 static struct vgpu_tl *
-tl_of(const struct vgpu_ctrl_hdr *h, int *slot)
+tl_of(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h, int *slot)
 {
 	int	s;
 
 	*slot = -1;
 	if (!(h->flags & VGPU_FLAG_INFO_RING_IDX))
-		return (&vg.dtl);
-	if ((s = ctx_find(h->ctx_id)) < 0 || h->ring_idx >= VGPU_RINGS)
+		return (&vg->dtl);
+	if ((s = ctx_find(vg, h->ctx_id)) < 0 || h->ring_idx >= VGPU_RINGS)
 		return (NULL);
 	*slot = s;
-	return (&vg.ctx[s].ring[h->ring_idx]);
+	return (&vg->ctx[s].ring[h->ring_idx]);
 }
 
 /* GET_CAPSET_INFO: the one capset, at index 0. */
 static uint32_t
-cmd_capset_info(const uint8_t *c, uint8_t *resp, uint32_t *rlen)
+cmd_capset_info(struct vgpu_dev *vg, const uint8_t *c, uint8_t *resp,
+    uint32_t *rlen)
 {
 	struct vgpu_get_capset_info	a;
 	struct vgpu_resp_capset_info	r;
@@ -1198,9 +1208,9 @@ cmd_capset_info(const uint8_t *c, uint8_t *resp, uint32_t *rlen)
 	if (a.capset_index != 0)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	memset(&r, 0, sizeof(r));
-	r.capset_id = vg.cap_id;
-	r.capset_max_version = vg.cap_ver;
-	r.capset_max_size = vg.cap_size;
+	r.capset_id = vg->cap_id;
+	r.capset_max_version = vg->cap_ver;
+	r.capset_max_size = vg->cap_size;
 	memcpy(resp, &r, sizeof(r));
 	*rlen = sizeof(r);
 	return (VGPU_RESP_OK_CAPSET_INFO);
@@ -1208,17 +1218,17 @@ cmd_capset_info(const uint8_t *c, uint8_t *resp, uint32_t *rlen)
 
 /* GET_CAPSET: the cached block, of that id, at a version up to its own. */
 static uint32_t
-cmd_capset(const uint8_t *c, uint8_t *resp, uint32_t *rlen)
+cmd_capset(struct vgpu_dev *vg, const uint8_t *c, uint8_t *resp, uint32_t *rlen)
 {
 	struct vgpu_get_capset	a;
 
 	memcpy(&a, c, sizeof(a));
-	if (a.capset_id != vg.cap_id || a.capset_version > vg.cap_ver) {
-		refuse(VGPU_SAID_CAPSET, "a capset not the path's");
+	if (a.capset_id != vg->cap_id || a.capset_version > vg->cap_ver) {
+		refuse(vg, VGPU_SAID_CAPSET, "a capset not the path's");
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	}
-	memcpy(resp + sizeof(struct vgpu_ctrl_hdr), vg.cap, vg.cap_size);
-	*rlen = sizeof(struct vgpu_ctrl_hdr) + vg.cap_size;
+	memcpy(resp + sizeof(struct vgpu_ctrl_hdr), vg->cap, vg->cap_size);
+	*rlen = sizeof(struct vgpu_ctrl_hdr) + vg->cap_size;
 	return (VGPU_RESP_OK_CAPSET);
 }
 
@@ -1229,40 +1239,40 @@ cmd_capset(const uint8_t *c, uint8_t *resp, uint32_t *rlen)
  * into *obj.
  */
 static uint32_t
-cmd_ctx_create(const struct vgpu_ctrl_hdr *h, const uint8_t *c,
-    uint64_t *wait, uint32_t *obj)
+cmd_ctx_create(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h,
+    const uint8_t *c, uint64_t *wait, uint32_t *obj)
 {
 	struct vgpu_ctx_create	a;
 	struct vgw_ctx_create	m;
 	int			i;
 
 	memcpy(&a, c, sizeof(a));
-	if (h->ctx_id == 0 || ctx_find(h->ctx_id) >= 0)
+	if (h->ctx_id == 0 || ctx_find(vg, h->ctx_id) >= 0)
 		return (VGPU_RESP_ERR_INVALID_CONTEXT_ID);
-	if (a.context_init != vg.cap_id) {
-		refuse(VGPU_SAID_CTXCAP,
+	if (a.context_init != vg->cap_id) {
+		refuse(vg, VGPU_SAID_CTXCAP,
 		    "a context of a capset not the path's");
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	}
 	if (a.nlen > VGW_NAME_MAX)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	for (i = 0; i < VGPU_CTX_MAX && vg.ctx[i].state != VGPU_CTX_FREE; i++)
+	for (i = 0; i < VGPU_CTX_MAX && vg->ctx[i].state != VGPU_CTX_FREE; i++)
 		;
 	if (i == VGPU_CTX_MAX)
 		return (VGPU_RESP_ERR_OUT_OF_MEMORY);
 	/* Generations 1 to 2^24 - 1: the handle fits 32 bits, and is not 0. */
-	vg.ctx_gen = vg.ctx_gen % (UINT32_MAX / VGPU_CTX_MAX) + 1;
-	memset(&vg.ctx[i], 0, sizeof(vg.ctx[i]));
-	vg.ctx[i].id = h->ctx_id;
-	vg.ctx[i].handle = vg.ctx_gen * VGPU_CTX_MAX + (uint32_t)i;
-	vg.ctx[i].state = VGPU_CTX_LIVE;
+	vg->ctx_gen = vg->ctx_gen % (UINT32_MAX / VGPU_CTX_MAX) + 1;
+	memset(&vg->ctx[i], 0, sizeof(vg->ctx[i]));
+	vg->ctx[i].id = h->ctx_id;
+	vg->ctx[i].handle = vg->ctx_gen * VGPU_CTX_MAX + (uint32_t)i;
+	vg->ctx[i].state = VGPU_CTX_LIVE;
 	memset(&m, 0, sizeof(m));
-	m.ctx = vg.ctx[i].handle;
-	m.capset = vg.cap_id;
+	m.ctx = vg->ctx[i].handle;
+	m.capset = vg->cap_id;
 	m.nlen = a.nlen;
 	memcpy(m.name, a.debug_name, a.nlen);
-	*wait = gfx_put(VGW_CTX_CREATE, &m, sizeof(m), NULL, 0);
-	*obj = vg.ctx[i].handle;
+	*wait = gfx_put(vg, VGW_CTX_CREATE, &m, sizeof(m), NULL, 0);
+	*obj = vg->ctx[i].handle;
 	return (VGPU_RESP_OK_NODATA);
 }
 
@@ -1272,24 +1282,26 @@ cmd_ctx_create(const struct vgpu_ctrl_hdr *h, const uint8_t *c,
  * chain is answered or held.
  */
 static uint32_t
-cmd_ctx_destroy(const struct vgpu_ctrl_hdr *h, uint32_t *obj)
+cmd_ctx_destroy(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h,
+    uint32_t *obj)
 {
 	struct vgw_ctx_destroy	m;
 	int			s;
 
-	if ((s = ctx_find(h->ctx_id)) < 0)
+	if ((s = ctx_find(vg, h->ctx_id)) < 0)
 		return (VGPU_RESP_ERR_INVALID_CONTEXT_ID);
-	ctx_kill(s);
+	ctx_kill(vg, s);
 	memset(&m, 0, sizeof(m));
-	m.ctx = vg.ctx[s].handle;
-	(void)gfx_put(VGW_CTX_DESTROY, &m, sizeof(m), NULL, 0);
-	*obj = vg.ctx[s].handle;
+	m.ctx = vg->ctx[s].handle;
+	(void)gfx_put(vg, VGW_CTX_DESTROY, &m, sizeof(m), NULL, 0);
+	*obj = vg->ctx[s].handle;
 	return (VGPU_RESP_OK_NODATA);
 }
 
 /* CTX_ATTACH_RESOURCE, CTX_DETACH_RESOURCE: both live; each once. */
 static uint32_t
-cmd_ctx_res(const struct vgpu_ctrl_hdr *h, const uint8_t *c, int attach)
+cmd_ctx_res(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h,
+    const uint8_t *c, int attach)
 {
 	struct vgpu_ctx_resource	 a;
 	struct vgw_ctx_res		 m;
@@ -1298,19 +1310,19 @@ cmd_ctx_res(const struct vgpu_ctrl_hdr *h, const uint8_t *c, int attach)
 	int				 s;
 
 	memcpy(&a, c, sizeof(a));
-	if ((s = ctx_find(h->ctx_id)) < 0)
+	if ((s = ctx_find(vg, h->ctx_id)) < 0)
 		return (VGPU_RESP_ERR_INVALID_CONTEXT_ID);
-	if ((b = blob_find(a.resource_id, NULL)) == NULL)
+	if ((b = blob_find(vg, a.resource_id, NULL)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	bit = 1ULL << (s % 64);
 	if (((b->att[s / 64] & bit) != 0) == attach)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	b->att[s / 64] ^= bit;
 	memset(&m, 0, sizeof(m));
-	m.ctx = vg.ctx[s].handle;
+	m.ctx = vg->ctx[s].handle;
 	m.res = a.resource_id;
 	m.attach = attach;
-	(void)gfx_put(VGW_CTX_RES, &m, sizeof(m), NULL, 0);
+	(void)gfx_put(vg, VGW_CTX_RES, &m, sizeof(m), NULL, 0);
 	return (VGPU_RESP_OK_NODATA);
 }
 
@@ -1325,8 +1337,8 @@ cmd_ctx_res(const struct vgpu_ctrl_hdr *h, const uint8_t *c, int attach)
  * reply, the blob's id in *obj.
  */
 static uint32_t
-cmd_blob(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen,
-    uint64_t *wait, uint32_t *obj)
+cmd_blob(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h, const uint8_t *c,
+    uint32_t clen, uint64_t *wait, uint32_t *obj)
 {
 	struct vgpu_resource_create_blob	a;
 	struct vgw_blob_create			m;
@@ -1335,31 +1347,31 @@ cmd_blob(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen,
 
 	memcpy(&a, c, sizeof(a));
 	if (a.blob_mem != VGPU_BLOB_MEM_HOST3D || a.nr_entries != 0) {
-		refuse(VGPU_SAID_BLOBMEM, "a blob of guest memory");
+		refuse(vg, VGPU_SAID_BLOBMEM, "a blob of guest memory");
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	}
 	if (clen != sizeof(a))
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	if ((s = ctx_find(h->ctx_id)) < 0)
+	if ((s = ctx_find(vg, h->ctx_id)) < 0)
 		return (VGPU_RESP_ERR_INVALID_CONTEXT_ID);
-	if (a.resource_id == 0 || blob_find(a.resource_id, NULL) != NULL)
+	if (a.resource_id == 0 || blob_find(vg, a.resource_id, NULL) != NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if ((a.blob_flags & ~(VGPU_BLOB_FLAG_MAPPABLE |
 	    VGPU_BLOB_FLAG_SHAREABLE)) != 0 || a.size < VGPU_BLOB_PAGE ||
 	    a.size > VGW_BLOB_MAX || a.size % VGPU_BLOB_PAGE != 0)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	if (vg.nblob == VGPU_BLOB_MAX)
+	if (vg->nblob == VGPU_BLOB_MAX)
 		return (VGPU_RESP_ERR_OUT_OF_MEMORY);
-	b = blob_add(a.resource_id);
+	b = blob_add(vg, a.resource_id);
 	b->flags = a.blob_flags;
 	b->size = a.size;
 	memset(&m, 0, sizeof(m));
-	m.ctx = vg.ctx[s].handle;
+	m.ctx = vg->ctx[s].handle;
 	m.res = a.resource_id;
 	m.blob_id = a.blob_id;
 	m.size = a.size;
 	m.flags = a.blob_flags;
-	*wait = gfx_put(VGW_BLOB_CREATE, &m, sizeof(m), NULL, 0);
+	*wait = gfx_put(vg, VGW_BLOB_CREATE, &m, sizeof(m), NULL, 0);
 	*obj = a.resource_id;
 	return (VGPU_RESP_OK_NODATA);
 }
@@ -1370,7 +1382,8 @@ cmd_blob(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen,
  * cannot check; virglrenderer parses it, in vmm-gfx.
  */
 static uint32_t
-cmd_submit(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen)
+cmd_submit(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h, const uint8_t *c,
+    uint32_t clen)
 {
 	struct vgpu_cmd_submit	a;
 	struct vgw_submit	m;
@@ -1378,7 +1391,7 @@ cmd_submit(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen)
 	int			s;
 
 	memcpy(&a, c, sizeof(a));
-	if ((s = ctx_find(h->ctx_id)) < 0)
+	if ((s = ctx_find(vg, h->ctx_id)) < 0)
 		return (VGPU_RESP_ERR_INVALID_CONTEXT_ID);
 	if (((h->flags & VGPU_FLAG_INFO_RING_IDX) &&
 	    h->ring_idx >= VGPU_RINGS) || a.size == 0 ||
@@ -1387,12 +1400,12 @@ cmd_submit(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen)
 	for (off = 0; off < a.size; off += n) {
 		n = a.size - off < VGW_PIECE_MAX ? a.size - off : VGW_PIECE_MAX;
 		memset(&m, 0, sizeof(m));
-		m.ctx = vg.ctx[s].handle;
+		m.ctx = vg->ctx[s].handle;
 		m.total = a.size;
 		m.off = off;
 		m.size = n;
-		(void)gfx_put(VGW_SUBMIT, &m, sizeof(m), c + sizeof(a) + off,
-		    n);
+		(void)gfx_put(vg, VGW_SUBMIT, &m, sizeof(m),
+		    c + sizeof(a) + off, n);
 	}
 	return (VGPU_RESP_OK_NODATA);
 }
@@ -1404,7 +1417,7 @@ cmd_submit(const struct vgpu_ctrl_hdr *h, const uint8_t *c, uint32_t clen)
  * leaves that mapping no blob, and the MAP_REPLY maps nothing.
  */
 static uint32_t
-cmd_unref_blob(const uint8_t *c)
+cmd_unref_blob(struct vgpu_dev *vg, const uint8_t *c)
 {
 	struct vgpu_resource_unref	a;
 	struct vgw_res_unref		m;
@@ -1413,18 +1426,18 @@ cmd_unref_blob(const uint8_t *c)
 	int				i;
 
 	memcpy(&a, c, sizeof(a));
-	if ((b = blob_find(a.resource_id, &at)) == NULL)
+	if ((b = blob_find(vg, a.resource_id, &at)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
-	blob_unmap(b);
-	blob_del(at);
+	blob_unmap(vg, b);
+	blob_del(vg, at);
 	for (i = 0; i < VQ_TAKE_MAX; i++)
-		if (vg.hold[i].on &&
-		    vg.hold[i].made == VGPU_CMD_RESOURCE_CREATE_BLOB &&
-		    vg.hold[i].obj == a.resource_id)
-			vg.hold[i].made = 0;
+		if (vg->hold[i].on &&
+		    vg->hold[i].made == VGPU_CMD_RESOURCE_CREATE_BLOB &&
+		    vg->hold[i].obj == a.resource_id)
+			vg->hold[i].made = 0;
 	memset(&m, 0, sizeof(m));
 	m.res = a.resource_id;
-	(void)gfx_put(VGW_RES_UNREF, &m, sizeof(m), NULL, 0);
+	(void)gfx_put(vg, VGW_RES_UNREF, &m, sizeof(m), NULL, 0);
 	return (VGPU_RESP_OK_NODATA);
 }
 
@@ -1436,7 +1449,8 @@ cmd_unref_blob(const uint8_t *c)
  * on; the chain waits for the MAP_REPLY, the mapping's index in *obj.
  */
 static uint32_t
-cmd_map(const uint8_t *c, uint64_t room, uint64_t *wait, uint32_t *obj)
+cmd_map(struct vgpu_dev *vg, const uint8_t *c, uint64_t room, uint64_t *wait,
+    uint32_t *obj)
 {
 	struct vgpu_resource_map_blob	 a;
 	struct vgw_map			 m;
@@ -1444,35 +1458,35 @@ cmd_map(const uint8_t *c, uint64_t room, uint64_t *wait, uint32_t *obj)
 	uint32_t			 i, at = VGPU_MAPS_MAX;
 
 	memcpy(&a, c, sizeof(a));
-	if ((b = blob_find(a.resource_id, NULL)) == NULL)
+	if ((b = blob_find(vg, a.resource_id, NULL)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
 	if (!(b->flags & VGPU_BLOB_FLAG_MAPPABLE) || b->map != 0 ||
 	    a.offset % VGPU_BLOB_PAGE != 0 || a.offset > VGPU_HV_SIZE ||
 	    b->size > VGPU_HV_SIZE - a.offset)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	for (i = 0; i < VGPU_MAPS_MAX; i++) {
-		if (vg.map[i].state == VGPU_MAP_FREE) {
+		if (vg->map[i].state == VGPU_MAP_FREE) {
 			if (at == VGPU_MAPS_MAX)
 				at = i;
 			continue;
 		}
-		if (a.offset < vg.map[i].off + vg.map[i].size &&
-		    vg.map[i].off < a.offset + b->size)
+		if (a.offset < vg->map[i].off + vg->map[i].size &&
+		    vg->map[i].off < a.offset + b->size)
 			return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	}
-	if (room < sizeof(struct vgpu_resp_map_info) || vg.hv == NULL)
+	if (room < sizeof(struct vgpu_resp_map_info) || vg->hv == NULL)
 		return (VGPU_RESP_ERR_UNSPEC);
 	if (at == VGPU_MAPS_MAX)
 		return (VGPU_RESP_ERR_OUT_OF_MEMORY);
-	vg.map[at].state = VGPU_MAP_WAIT;
-	vg.map[at].res = a.resource_id;
-	vg.map[at].off = a.offset;
-	vg.map[at].size = b->size;
+	vg->map[at].state = VGPU_MAP_WAIT;
+	vg->map[at].res = a.resource_id;
+	vg->map[at].off = a.offset;
+	vg->map[at].size = b->size;
 	b->map = at + 1;
 	memset(&m, 0, sizeof(m));
 	m.res = a.resource_id;
 	m.size = b->size;
-	*wait = gfx_put(VGW_MAP, &m, sizeof(m), NULL, 0);
+	*wait = gfx_put(vg, VGW_MAP, &m, sizeof(m), NULL, 0);
 	*obj = at;
 	return (VGPU_RESP_OK_NODATA);
 }
@@ -1483,22 +1497,22 @@ cmd_map(const uint8_t *c, uint64_t room, uint64_t *wait, uint32_t *obj)
  * still waiting for its MAP_REPLY is the guest's error.
  */
 static uint32_t
-cmd_unmap(const uint8_t *c)
+cmd_unmap(struct vgpu_dev *vg, const uint8_t *c)
 {
 	struct vgpu_resource_unmap_blob	 a;
 	struct vgpu_blob		*b;
 
 	memcpy(&a, c, sizeof(a));
-	if ((b = blob_find(a.resource_id, NULL)) == NULL)
+	if ((b = blob_find(vg, a.resource_id, NULL)) == NULL)
 		return (VGPU_RESP_ERR_INVALID_RESOURCE_ID);
-	if (b->map == 0 || vg.map[b->map - 1].state != VGPU_MAP_LIVE)
+	if (b->map == 0 || vg->map[b->map - 1].state != VGPU_MAP_LIVE)
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
-	map_drop(b->map - 1);
+	map_drop(vg, b->map - 1);
 	return (VGPU_RESP_OK_NODATA);
 }
 
 /*
- * One control command of a 3D path, already copied into vg.cmd: the
+ * One control command of a 3D path, already copied into vg->cmd: the
  * response type and its length into resp; *wait the sequence number of
  * the REPLY or MAP_REPLY it waits for, when it sent CTX_CREATE,
  * BLOB_CREATE or MAP, and *obj what it made or destroyed: a context's
@@ -1506,19 +1520,19 @@ cmd_unmap(const uint8_t *c)
  * writable descriptors hold.
  */
 static uint32_t
-cmd_run3d(const struct vgpu_ctrl_hdr *h, uint32_t clen, uint64_t room,
-    uint8_t *resp, uint32_t *rlen, uint64_t *wait, uint32_t *obj)
+cmd_run3d(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h, uint32_t clen,
+    uint64_t room, uint8_t *resp, uint32_t *rlen, uint64_t *wait, uint32_t *obj)
 {
 	uint32_t	need;
 
 	if (h->type >= VGPU_CMD_GET_DISPLAY_INFO &&
 	    h->type <= VGPU_CMD_RESOURCE_DETACH_BACKING &&
 	    h->type != VGPU_CMD_RESOURCE_UNREF) {
-		refuse(VGPU_SAID_2D, "a 2D command on a 3D path");
+		refuse(vg, VGPU_SAID_2D, "a 2D command on a 3D path");
 		return (VGPU_RESP_ERR_UNSPEC);
 	}
-	if ((need = cmd_size(h->type)) == 0) {
-		refuse(VGPU_SAID_CMD, "a command this path does not take");
+	if ((need = cmd_size(vg, h->type)) == 0) {
+		refuse(vg, VGPU_SAID_CMD, "a command this path does not take");
 		return (VGPU_RESP_ERR_UNSPEC);
 	}
 	/* Exactly the command; CREATE_BLOB's entries, SUBMIT's bytes after. */
@@ -1527,55 +1541,56 @@ cmd_run3d(const struct vgpu_ctrl_hdr *h, uint32_t clen, uint64_t room,
 		return (VGPU_RESP_ERR_INVALID_PARAMETER);
 	switch (h->type) {
 	case VGPU_CMD_GET_CAPSET_INFO:
-		return (cmd_capset_info(vg.cmd, resp, rlen));
+		return (cmd_capset_info(vg, vg->cmd, resp, rlen));
 	case VGPU_CMD_GET_CAPSET:
-		return (cmd_capset(vg.cmd, resp, rlen));
+		return (cmd_capset(vg, vg->cmd, resp, rlen));
 	case VGPU_CMD_CTX_CREATE:
-		return (cmd_ctx_create(h, vg.cmd, wait, obj));
+		return (cmd_ctx_create(vg, h, vg->cmd, wait, obj));
 	case VGPU_CMD_CTX_DESTROY:
-		return (cmd_ctx_destroy(h, obj));
+		return (cmd_ctx_destroy(vg, h, obj));
 	case VGPU_CMD_CTX_ATTACH_RESOURCE:
 	case VGPU_CMD_CTX_DETACH_RESOURCE:
-		return (cmd_ctx_res(h, vg.cmd,
+		return (cmd_ctx_res(vg, h, vg->cmd,
 		    h->type == VGPU_CMD_CTX_ATTACH_RESOURCE));
 	case VGPU_CMD_RESOURCE_CREATE_BLOB:
-		return (cmd_blob(h, vg.cmd, clen, wait, obj));
+		return (cmd_blob(vg, h, vg->cmd, clen, wait, obj));
 	case VGPU_CMD_SUBMIT_3D:
-		return (cmd_submit(h, vg.cmd, clen));
+		return (cmd_submit(vg, h, vg->cmd, clen));
 	case VGPU_CMD_RESOURCE_UNREF:
-		return (cmd_unref_blob(vg.cmd));
+		return (cmd_unref_blob(vg, vg->cmd));
 	case VGPU_CMD_RESOURCE_MAP_BLOB:
-		return (cmd_map(vg.cmd, room, wait, obj));
+		return (cmd_map(vg, vg->cmd, room, wait, obj));
 	default:
-		return (cmd_unmap(vg.cmd));
+		return (cmd_unmap(vg, vg->cmd));
 	}
 }
 
 /*
  * A chain: its readable descriptors first, then its writable ones, as
- * the spec lays a request.  The readable bytes are copied into vg.cmd
+ * the spec lays a request.  The readable bytes are copied into vg->cmd
  * (at most VGPU_CMD_MAX, more is the guest's error); the response goes
  * into the writable ones.  0, or -1 when the chain's shape lies.
  */
 static int
-chain_split(uint32_t n, uint32_t *clen, uint32_t *wfirst, int *toolong)
+chain_split(struct vgpu_dev *vg, uint32_t n, uint32_t *clen, uint32_t *wfirst,
+    int *toolong)
 {
 	uint32_t	i, len = 0;
 
 	*toolong = 0;
-	for (i = 0; i < n && !vg.segs[i].write; i++) {
-		if (vg.segs[i].len > VGPU_CMD_MAX - len) {
+	for (i = 0; i < n && !vg->segs[i].write; i++) {
+		if (vg->segs[i].len > VGPU_CMD_MAX - len) {
 			*toolong = 1;
 			len = VGPU_CMD_MAX;
 			continue;
 		}
-		if (!*toolong && vg.segs[i].len > 0)
-			memcpy(vg.cmd + len, vg.segs[i].p, vg.segs[i].len);
-		len += vg.segs[i].len;
+		if (!*toolong && vg->segs[i].len > 0)
+			memcpy(vg->cmd + len, vg->segs[i].p, vg->segs[i].len);
+		len += vg->segs[i].len;
 	}
 	*wfirst = i;
 	for (; i < n; i++)
-		if (!vg.segs[i].write)
+		if (!vg->segs[i].write)
 			return (-1);
 	/* Too long: nothing of it is the request, not even its header. */
 	*clen = *toolong ? 0 : len;
@@ -1584,27 +1599,28 @@ chain_split(uint32_t n, uint32_t *clen, uint32_t *wfirst, int *toolong)
 
 /* The bytes the writable descriptors hold. */
 static uint64_t
-wbytes(uint32_t wfirst, uint32_t n)
+wbytes(struct vgpu_dev *vg, uint32_t wfirst, uint32_t n)
 {
 	uint64_t	b = 0;
 	uint32_t	i;
 
 	for (i = wfirst; i < n; i++)
-		b += vg.segs[i].len;
+		b += vg->segs[i].len;
 	return (b);
 }
 
 /* The response, header first, into the writable descriptors. */
 static uint32_t
-resp_put(uint32_t wfirst, uint32_t n, const uint8_t *resp, uint32_t rlen)
+resp_put(struct vgpu_dev *vg, uint32_t wfirst, uint32_t n, const uint8_t *resp,
+    uint32_t rlen)
 {
 	uint32_t	i, k, put = 0;
 
 	for (i = wfirst; i < n && put < rlen; i++) {
-		k = vg.segs[i].len < rlen - put ? vg.segs[i].len : rlen - put;
+		k = vg->segs[i].len < rlen - put ? vg->segs[i].len : rlen - put;
 		if (k == 0)
 			continue;
-		memcpy(vg.segs[i].p, resp + put, k);
+		memcpy(vg->segs[i].p, resp + put, k);
 		put += k;
 	}
 	return (put);
@@ -1617,8 +1633,9 @@ resp_put(uint32_t wfirst, uint32_t n, const uint8_t *resp, uint32_t rlen)
  * when an interrupt is owed, -1 when the used ring lied.
  */
 static int
-answer(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
-    uint32_t n, uint8_t *resp, uint32_t rlen, uint32_t type, int fence)
+answer(struct vgpu_dev *vg, struct vm *vm, struct vq *q, uint16_t head,
+    uint32_t wfirst, uint32_t n, uint8_t *resp, uint32_t rlen, uint32_t type,
+    int fence)
 {
 	struct vgpu_ctrl_hdr	req, rh;
 	uint32_t		put;
@@ -1627,16 +1644,16 @@ answer(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
 	memset(&rh, 0, sizeof(rh));
 	rh.type = type;
 	if (fence) {
-		memcpy(&req, vg.cmd, sizeof(req));
+		memcpy(&req, vg->cmd, sizeof(req));
 		rh.flags = req.flags & VGPU_FLAG_FENCE;
 		rh.fence_id = rh.flags ? req.fence_id : 0;
 	}
 	memcpy(resp, &rh, sizeof(rh));
-	put = resp_put(wfirst, n, resp, rlen);
-	rv = vg.path == VGPU_PATH_NONE ? vq_used(vm, q, head, put) :
+	put = resp_put(vg, wfirst, n, resp, rlen);
+	rv = vg->path == VGPU_PATH_NONE ? vq_used(vm, q, head, put) :
 	    vq_put(vm, q, head, put);
 	if (rv < 0)
-		wedge(vm, "used ring");
+		wedge(vg, vm, "used ring");
 	return (rv);
 }
 
@@ -1646,18 +1663,18 @@ answer(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
  * in guest RAM, which cannot shrink.
  */
 static void
-hold(uint16_t head, uint32_t wfirst, uint32_t n, const uint8_t *resp,
-    uint32_t type, uint32_t rlen)
+hold(struct vgpu_dev *vg, uint16_t head, uint32_t wfirst, uint32_t n,
+    const uint8_t *resp, uint32_t type, uint32_t rlen)
 {
-	struct vgpu_hold	*h = &vg.hold[head];
+	struct vgpu_hold	*h = &vg->hold[head];
 	uint32_t		 i, k, need = VGPU_HOLD_KEEP;
 
-	(void)resp_put(wfirst, n, resp, rlen);
+	(void)resp_put(vg, wfirst, n, resp, rlen);
 	h->npc = 0;
 	for (i = wfirst; i < n && need > 0; i++) {
-		if ((k = vg.segs[i].len < need ? vg.segs[i].len : need) == 0)
+		if ((k = vg->segs[i].len < need ? vg->segs[i].len : need) == 0)
 			continue;
-		h->pc[h->npc].p = vg.segs[i].p;
+		h->pc[h->npc].p = vg->segs[i].p;
 		h->pc[h->npc].len = k;
 		h->npc++;
 		need -= k;
@@ -1667,8 +1684,8 @@ hold(uint16_t head, uint32_t wfirst, uint32_t n, const uint8_t *resp,
 	h->rlen = rlen;
 	h->since = now_ms();
 	/* The io thread's timer starts with the first held chain. */
-	if (vg.nhold++ == 0)
-		io_wake();
+	if (vg->nhold++ == 0)
+		io_wake(vg);
 }
 
 /*
@@ -1685,11 +1702,11 @@ hold(uint16_t head, uint32_t wfirst, uint32_t n, const uint8_t *resp,
  * when the used ring lied.
  */
 static int
-chain_3d(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
-    uint32_t n, uint32_t clen, int toolong)
+chain_3d(struct vgpu_dev *vg, struct vm *vm, struct vq *q, uint16_t head,
+    uint32_t wfirst, uint32_t n, uint32_t clen, int toolong)
 {
 	struct vgpu_ctrl_hdr	 h;
-	struct vgpu_hold	*hd = &vg.hold[head];
+	struct vgpu_hold	*hd = &vg->hold[head];
 	struct vgpu_tl		*tl = NULL;
 	struct vgw_fence	 m;
 	uint8_t			 resp[VGPU_RESP_MAX];
@@ -1699,42 +1716,42 @@ chain_3d(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
 
 	memset(resp, 0, sizeof(resp));
 	if (toolong)
-		return (answer(vm, q, head, wfirst, n, resp, rlen,
+		return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 		    VGPU_RESP_ERR_INVALID_PARAMETER, 0));
 	if (clen < sizeof(h))
-		return (answer(vm, q, head, wfirst, n, resp, rlen,
+		return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 		    VGPU_RESP_ERR_UNSPEC, 0));
-	if (vg.dead)
-		return (answer(vm, q, head, wfirst, n, resp, rlen,
+	if (vg->dead)
+		return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 		    VGPU_RESP_ERR_UNSPEC, 1));
-	memcpy(&h, vg.cmd, sizeof(h));
+	memcpy(&h, vg->cmd, sizeof(h));
 	if (h.flags & VGPU_FLAG_FENCE) {
-		tl = tl_of(&h, &slot);
+		tl = tl_of(vg, &h, &slot);
 		if (tl == NULL && h.ring_idx < VGPU_RINGS) {
-			refuse(VGPU_SAID_FENCECTX,
+			refuse(vg, VGPU_SAID_FENCECTX,
 			    "a fence on a ring of a context not live");
-			return (answer(vm, q, head, wfirst, n, resp, rlen,
+			return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 			    VGPU_RESP_ERR_INVALID_CONTEXT_ID, 1));
 		}
 		if (tl == NULL || h.fence_id <= tl->accepted) {
-			refuse(VGPU_SAID_FENCE, "a fence on a ring past the "
-			    "last, or not above its timeline's last");
-			return (answer(vm, q, head, wfirst, n, resp, rlen,
+			refuse(vg, VGPU_SAID_FENCE, "a fence on a ring past "
+			    "the last, or not above its timeline's last");
+			return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 			    VGPU_RESP_ERR_INVALID_PARAMETER, 0));
 		}
 	}
-	type = cmd_run3d(&h, clen, wbytes(wfirst, n), resp, &rlen, &wait,
-	    &obj);
+	type = cmd_run3d(vg, &h, clen, wbytes(vg, wfirst, n), resp, &rlen,
+	    &wait, &obj);
 	/* The whole response, or only an error header: never a part. */
-	if (wbytes(wfirst, n) < rlen) {
+	if (wbytes(vg, wfirst, n) < rlen) {
 		type = VGPU_RESP_ERR_UNSPEC;
 		rlen = sizeof(h);
 	}
 	if (tl == NULL && wait == 0) {
-		rv = answer(vm, q, head, wfirst, n, resp, rlen, type, 0);
+		rv = answer(vg, vm, q, head, wfirst, n, resp, rlen, type, 0);
 		goto done;
 	}
-	hold(head, wfirst, n, resp, type, rlen);
+	hold(vg, head, wfirst, n, resp, type, rlen);
 	hd->tl = tl;
 	hd->slot = slot;
 	hd->wait = wait;
@@ -1747,15 +1764,15 @@ chain_3d(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
 		hd->fence = h.fence_id;
 		tl->accepted = tl->sent = h.fence_id;
 		memset(&m, 0, sizeof(m));
-		m.ctx = slot < 0 ? 0 : vg.ctx[slot].handle;
+		m.ctx = slot < 0 ? 0 : vg->ctx[slot].handle;
 		m.ring = slot < 0 ? VGW_RING_DEVICE : h.ring_idx;
 		m.fence = h.fence_id;
-		(void)gfx_put(VGW_FENCE, &m, sizeof(m), NULL, 0);
+		(void)gfx_put(vg, VGW_FENCE, &m, sizeof(m), NULL, 0);
 	}
 done:
 	/* A destroyed context goes once no chain is held on it. */
 	if (h.type == VGPU_CMD_CTX_DESTROY)
-		ctx_reap(ctx_of_handle(obj));
+		ctx_reap(vg, ctx_of_handle(vg, obj));
 	return (rv);
 }
 
@@ -1765,8 +1782,8 @@ done:
  * when an interrupt is owed, -1 when the guest lied.
  */
 static int
-chain_2d(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
-    uint32_t n, uint32_t clen, int toolong)
+chain_2d(struct vgpu_dev *vg, struct vm *vm, struct vq *q, uint16_t head,
+    uint32_t wfirst, uint32_t n, uint32_t clen, int toolong)
 {
 	uint8_t		resp[VGPU_RESP_MAX];
 	uint32_t	rlen = sizeof(struct vgpu_ctrl_hdr), type;
@@ -1776,17 +1793,17 @@ chain_2d(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
 	if (toolong)
 		type = VGPU_RESP_ERR_INVALID_PARAMETER;
 	else
-		type = cmd_run(vm, clen, resp, &rlen, &hostile);
+		type = cmd_run(vg, vm, clen, resp, &rlen, &hostile);
 	if (hostile) {
-		wedge(vm, "memory outside the guest's");
+		wedge(vg, vm, "memory outside the guest's");
 		return (-1);
 	}
 	/* The whole response, or only an error header: never a part. */
-	if (wbytes(wfirst, n) < rlen) {
+	if (wbytes(vg, wfirst, n) < rlen) {
 		type = VGPU_RESP_ERR_UNSPEC;
 		rlen = sizeof(struct vgpu_ctrl_hdr);
 	}
-	return (answer(vm, q, head, wfirst, n, resp, rlen, type,
+	return (answer(vg, vm, q, head, wfirst, n, resp, rlen, type,
 	    clen >= sizeof(struct vgpu_ctrl_hdr)));
 }
 
@@ -1806,34 +1823,34 @@ chain_2d(struct vm *vm, struct vq *q, uint16_t head, uint32_t wfirst,
  * runs again at once, until the ring is empty or the socket full.
  */
 static void
-queue_drain(struct vm *vm, int qi)
+queue_drain(struct vgpu_dev *vg, struct vm *vm, int qi)
 {
-	struct vq	*q = &vg.q[qi];
+	struct vq	*q = &vg->q[qi];
 	uint32_t	 k, n, clen, wfirst;
 	uint16_t	 head;
 	int		 rv, irq = 0, toolong, gfx, full;
 
-	gfx = qi == VGPU_CONTROL_VQ && vg.path != VGPU_PATH_NONE;
+	gfx = qi == VGPU_CONTROL_VQ && vg->path != VGPU_PATH_NONE;
 again:
 	full = 0;
-	for (k = 0; k < q->num && vq_live(q, vg.status) && !vm_stopping();
+	for (k = 0; k < q->num && vq_live(q, vg->status) && !vm_stopping();
 	    k++) {
 		/* No room: send what the socket takes first. */
-		if (gfx && !send_room()) {
-			gfx_flush(vm);
-			if (!send_room()) {
+		if (gfx && !send_room(vg)) {
+			gfx_flush(vg, vm);
+			if (!send_room(vg)) {
 				full = 1;
 				break;
 			}
 		}
 		rv = gfx ? vq_take(vm, q, &head) : vq_peek(vm, q, &head);
 		if (rv < 0)
-			wedge(vm, "avail ring");
+			wedge(vg, vm, "avail ring");
 		if (rv <= 0)
 			break;
-		if (vq_chain(vm, q, head, vg.segs, VGPU_NSEGS, &n) != 0 ||
-		    chain_split(n, &clen, &wfirst, &toolong) != 0) {
-			wedge(vm, "descriptor chain");
+		if (vq_chain(vm, q, head, vg->segs, VGPU_NSEGS, &n) != 0 ||
+		    chain_split(vg, n, &clen, &wfirst, &toolong) != 0) {
+			wedge(vg, vm, "descriptor chain");
 			break;
 		}
 		/*
@@ -1843,35 +1860,37 @@ again:
 		 */
 		if (qi == VGPU_CURSOR_VQ) {
 			if ((rv = vq_used(vm, q, head, 0)) < 0) {
-				wedge(vm, "used ring");
+				wedge(vg, vm, "used ring");
 				break;
 			}
 			irq |= rv;
 			continue;
 		}
 		/* A control command with no room for a response header lied. */
-		if (wbytes(wfirst, n) < sizeof(struct vgpu_ctrl_hdr)) {
-			wedge(vm, "no room for a response");
+		if (wbytes(vg, wfirst, n) < sizeof(struct vgpu_ctrl_hdr)) {
+			wedge(vg, vm, "no room for a response");
 			break;
 		}
 		if (gfx)
-			rv = chain_3d(vm, q, head, wfirst, n, clen, toolong);
+			rv = chain_3d(vg, vm, q, head, wfirst, n, clen,
+			    toolong);
 		else
-			rv = chain_2d(vm, q, head, wfirst, n, clen, toolong);
+			rv = chain_2d(vg, vm, q, head, wfirst, n, clen,
+			    toolong);
 		if (rv < 0)
 			break;
 		irq |= rv;
 	}
 	if (gfx) {
-		gfx_flush(vm);
-		if (full && send_room())
+		gfx_flush(vg, vm);
+		if (full && send_room(vg))
 			goto again;
 		/* A full socket: the io thread waits for POLLOUT. */
-		if (vg.shead < vg.stail)
-			io_wake();
+		if (vg->shead < vg->stail)
+			io_wake(vg);
 	}
 	if (irq)
-		raise_irq(vm);
+		raise_irq(vg, vm);
 }
 
 /*
@@ -1883,22 +1902,22 @@ again:
  * new handle, or a blob it unref'd (cmd_unref_blob).
  */
 static void
-unmake(const struct vgpu_hold *h)
+unmake(struct vgpu_dev *vg, const struct vgpu_hold *h)
 {
 	struct vgpu_blob	*b;
 	uint32_t		 at;
 	int			 s;
 
 	if (h->made == VGPU_CMD_CTX_CREATE) {
-		if ((s = ctx_of_handle(h->obj)) >= 0 &&
-		    vg.ctx[s].state == VGPU_CTX_LIVE) {
-			ctx_kill(s);
-			ctx_reap(s);
+		if ((s = ctx_of_handle(vg, h->obj)) >= 0 &&
+		    vg->ctx[s].state == VGPU_CTX_LIVE) {
+			ctx_kill(vg, s);
+			ctx_reap(vg, s);
 		}
 	} else if (h->made == VGPU_CMD_RESOURCE_CREATE_BLOB &&
-	    (b = blob_find(h->obj, &at)) != NULL) {
-		blob_unmap(b);
-		blob_del(at);
+	    (b = blob_find(vg, h->obj, &at)) != NULL) {
+		blob_unmap(vg, b);
+		blob_del(vg, at);
 	}
 }
 
@@ -1908,18 +1927,18 @@ unmake(const struct vgpu_hold *h)
  * owed.
  */
 static int
-hold_done(struct vm *vm, int i)
+hold_done(struct vgpu_dev *vg, struct vm *vm, int i)
 {
 	struct vgpu_tl	*tl;
 	int		 irq;
 
-	vg.hold[i].wait = 0;
-	vg.hold[i].made = 0;
-	if ((tl = vg.hold[i].tl) == NULL)
-		irq = hold_put(vm, (uint16_t)i);
+	vg->hold[i].wait = 0;
+	vg->hold[i].made = 0;
+	if ((tl = vg->hold[i].tl) == NULL)
+		irq = hold_put(vg, vm, (uint16_t)i);
 	else
-		irq = tl_answer(vm, tl);
-	ctx_reap(vg.hold[i].slot);
+		irq = tl_answer(vg, vm, tl);
+	ctx_reap(vg, vg->hold[i].slot);
 	return (irq);
 }
 
@@ -1958,21 +1977,21 @@ map_fd_ok(int fd, uint64_t size)
  * or -1 when the reply broke the protocol.
  */
 static int
-map_reply(struct vm *vm, int i, const struct vgw_map_reply *r, int fd,
-    int *irq)
+map_reply(struct vgpu_dev *vg, struct vm *vm, int i,
+    const struct vgw_map_reply *r, int fd, int *irq)
 {
 	struct kvm_userspace_memory_region	 kr;
 	struct vgpu_map				*m;
-	struct vgpu_hold			*h = &vg.hold[i];
+	struct vgpu_hold			*h = &vg->hold[i];
 	uint8_t					*p;
 	uint32_t				 k = h->obj;
 
-	m = &vg.map[k];
+	m = &vg->map[k];
 	if (r->code != VGPU_RESP_OK_NODATA) {
-		map_drop(k);
+		map_drop(vg, k);
 		h->type = r->code;
 		h->rlen = sizeof(struct vgpu_ctrl_hdr);
-		*irq = hold_done(vm, i);
+		*irq = hold_done(vg, vm, i);
 		return (0);
 	}
 	if (fd == -1 || r->cache < VGW_CACHE_CACHED ||
@@ -1981,23 +2000,23 @@ map_reply(struct vm *vm, int i, const struct vgw_map_reply *r, int fd,
 		goto fail;
 	if (m->res == 0) {
 		(void)close(fd);
-		map_drop(k);
+		map_drop(vg, k);
 		h->type = VGPU_RESP_ERR_UNSPEC;
 		h->rlen = sizeof(struct vgpu_ctrl_hdr);
-		*irq = hold_done(vm, i);
+		*irq = hold_done(vg, vm, i);
 		return (0);
 	}
-	p = mmap(vg.hv + m->off, m->size, PROT_READ | PROT_WRITE,
+	p = mmap(vg->hv + m->off, m->size, PROT_READ | PROT_WRITE,
 	    MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
 	if (p == MAP_FAILED)
 		goto fail;
 	memset(&kr, 0, sizeof(kr));
-	kr.slot = VGPU_MAP_SLOT + k;
-	kr.guest_phys_addr = VGPU_HV_BASE + m->off;
+	kr.slot = VG_SLOT(vg, k);
+	kr.guest_phys_addr = VG_HV(vg) + m->off;
 	kr.memory_size = m->size;
 	kr.userspace_addr = (uintptr_t)p;
-	if (ioctl(vg.vm_fd, KVM_SET_USER_MEMORY_REGION, &kr) != 0) {
-		warn("vgpu: memslot %u", VGPU_MAP_SLOT + k);
+	if (ioctl(vg->vm_fd, KVM_SET_USER_MEMORY_REGION, &kr) != 0) {
+		warn("vgpu: memslot %u", VG_SLOT(vg, k));
 		(void)munmap(p, m->size);
 		goto fail;
 	}
@@ -2006,7 +2025,7 @@ map_reply(struct vm *vm, int i, const struct vgw_map_reply *r, int fd,
 	h->type = VGPU_RESP_OK_MAP_INFO;
 	h->rlen = sizeof(struct vgpu_resp_map_info);
 	h->info = r->cache;
-	*irq = hold_done(vm, i);
+	*irq = hold_done(vg, vm, i);
 	return (0);
 fail:
 	if (fd != -1)
@@ -2025,7 +2044,8 @@ fail:
  * else ends the device, and the descriptor is closed.  Mutex held.
  */
 static void
-gfx_msg(struct vm *vm, const uint8_t *buf, size_t n, int fd)
+gfx_msg(struct vgpu_dev *vg, struct vm *vm, const uint8_t *buf, size_t n,
+    int fd)
 {
 	struct vgw_reply	 r;
 	struct vgw_map_reply	 mr;
@@ -2050,14 +2070,14 @@ gfx_msg(struct vm *vm, const uint8_t *buf, size_t n, int fd)
 		/* The two share their code's place: a reply's head. */
 		memcpy(&r, buf, sizeof(r));
 		for (i = 0; i < VQ_TAKE_MAX; i++)
-			if (vg.hold[i].on && vg.hold[i].wait != 0 &&
-			    vg.hold[i].wait == r.hdr.seq)
+			if (vg->hold[i].on && vg->hold[i].wait != 0 &&
+			    vg->hold[i].wait == r.hdr.seq)
 				break;
 		if (i == VQ_TAKE_MAX) {
 			what = "a reply to nothing asked";
 			goto end;
 		}
-		if ((vg.hold[i].made == VGPU_CMD_RESOURCE_MAP_BLOB) !=
+		if ((vg->hold[i].made == VGPU_CMD_RESOURCE_MAP_BLOB) !=
 		    (type == VGW_MAP_REPLY)) {
 			what = "a REPLY to a MAP, or a MAP_REPLY to a create";
 			goto end;
@@ -2075,7 +2095,7 @@ gfx_msg(struct vm *vm, const uint8_t *buf, size_t n, int fd)
 				what = "a descriptor with a MAP_REPLY not OK";
 				goto end;
 			}
-			if (map_reply(vm, i, &mr, fd, &irq) != 0) {
+			if (map_reply(vg, vm, i, &mr, fd, &irq) != 0) {
 				fd = -1;	/* closed there */
 				what = "a MAP_REPLY whose descriptor, cache "
 				    "type or size the VMM does not map";
@@ -2083,18 +2103,18 @@ gfx_msg(struct vm *vm, const uint8_t *buf, size_t n, int fd)
 			}
 			break;
 		}
-		vg.hold[i].type = r.code;
+		vg->hold[i].type = r.code;
 		if (r.code != VGPU_RESP_OK_NODATA)
-			unmake(&vg.hold[i]);
-		irq = hold_done(vm, i);
+			unmake(vg, &vg->hold[i]);
+		irq = hold_done(vg, vm, i);
 		break;
 	case VGW_FENCE_SIGNALED:
 		memcpy(&f, buf, sizeof(f));
 		if (f.ctx == 0 && f.ring == VGW_RING_DEVICE)
-			tl = &vg.dtl;
-		else if ((slot = ctx_of_handle(f.ctx)) >= 0 &&
+			tl = &vg->dtl;
+		else if ((slot = ctx_of_handle(vg, f.ctx)) >= 0 &&
 		    f.ring < VGPU_RINGS)
-			tl = &vg.ctx[slot].ring[f.ring];
+			tl = &vg->ctx[slot].ring[f.ring];
 		if (tl == NULL || tl->sent == 0) {
 			what = "a fence on a timeline never sent one";
 			goto end;
@@ -2108,8 +2128,8 @@ gfx_msg(struct vm *vm, const uint8_t *buf, size_t n, int fd)
 			goto end;
 		}
 		tl->signaled = f.fence;
-		irq = tl_answer(vm, tl);
-		ctx_reap(slot);
+		irq = tl_answer(vg, vm, tl);
+		ctx_reap(vg, slot);
 		break;
 	default:
 		what = "a message not its type's length, or not one the VMM "
@@ -2117,24 +2137,25 @@ gfx_msg(struct vm *vm, const uint8_t *buf, size_t n, int fd)
 		goto end;
 	}
 	if (irq)
-		raise_irq(vm);
+		raise_irq(vg, vm);
 	return;
 end:
 	if (fd != -1)
 		(void)close(fd);
-	gfx_end(vm, what);
+	gfx_end(vg, vm, what);
 }
 
 /* ms until the oldest held chain's 10 seconds; -1 when none is held. */
 static int
-hold_timeout(void)
+hold_timeout(struct vgpu_dev *vg)
 {
 	uint64_t	oldest = 0, now;
 	int		i;
 
 	for (i = 0; i < VQ_TAKE_MAX; i++)
-		if (vg.hold[i].on && (oldest == 0 || vg.hold[i].since < oldest))
-			oldest = vg.hold[i].since;
+		if (vg->hold[i].on &&
+		    (oldest == 0 || vg->hold[i].since < oldest))
+			oldest = vg->hold[i].since;
 	if (oldest == 0)
 		return (-1);
 	now = now_ms();
@@ -2161,13 +2182,14 @@ close_rights(const struct cmsghdr *cp)
  * on POLLOUT, then the chains a full buffer left on the ring; every
  * message waiting, read whole and one at a time into a buffer one byte
  * longer than the longest taken, with room for one descriptor beside it
- * -- recvmsg, as the filter's tail allows it on -R alone; a hang-up or
+ * -- recvmsg, as the filter's tail allows it, on -R alone in a client's
+ * VMM, on any socket in the gfx VM's (gfxvm_rules); a hang-up or
  * an error.  More than one descriptor, or control data of another kind,
  * ends the device, each descriptor that came closed.  The read is
  * non-blocking and under the mutex, so a message and its effect are one.
  */
 static void
-io_peer(struct vm *vm, short revents)
+io_peer(struct vgpu_dev *vg, struct vm *vm, short revents)
 {
 	uint8_t		 buf[VGW_READ_VMM];
 	struct msghdr	 mh;
@@ -2180,13 +2202,13 @@ io_peer(struct vm *vm, short revents)
 	ssize_t		 n;
 	int		 i, fd, bad;
 
-	if (!vg.dead && (revents & POLLOUT)) {
-		gfx_flush(vm);
-		queue_drain(vm, VGPU_CONTROL_VQ);
+	if (!vg->dead && (revents & POLLOUT)) {
+		gfx_flush(vg, vm);
+		queue_drain(vg, vm, VGPU_CONTROL_VQ);
 	}
-	if (vg.dead || !(revents & (POLLIN | POLLHUP | POLLERR)))
+	if (vg->dead || !(revents & (POLLIN | POLLHUP | POLLERR)))
 		return;
-	for (i = 0; i < VQ_TAKE_MAX && !vg.dead; i++) {
+	for (i = 0; i < VQ_TAKE_MAX && !vg->dead; i++) {
 		iov.iov_base = buf;
 		iov.iov_len = sizeof(buf);
 		memset(&mh, 0, sizeof(mh));
@@ -2194,7 +2216,7 @@ io_peer(struct vm *vm, short revents)
 		mh.msg_iovlen = 1;
 		mh.msg_control = cm.b;
 		mh.msg_controllen = sizeof(cm.b);
-		n = recvmsg(vg.fd, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+		n = recvmsg(vg->fd, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 		fd = -1;
 		bad = (mh.msg_flags & MSG_CTRUNC) != 0;
 		for (cp = n >= 0 ? CMSG_FIRSTHDR(&mh) : NULL; cp != NULL;
@@ -2212,12 +2234,12 @@ io_peer(struct vm *vm, short revents)
 		}
 		if (bad) {
 			close_fd(&fd);
-			gfx_end(vm, "more than one descriptor, or control "
+			gfx_end(vg, vm, "more than one descriptor, or control "
 			    "data of another kind");
 			break;
 		}
 		if (n > 0) {
-			gfx_msg(vm, buf, (size_t)n, fd);
+			gfx_msg(vg, vm, buf, (size_t)n, fd);
 			continue;
 		}
 		close_fd(&fd);
@@ -2225,7 +2247,7 @@ io_peer(struct vm *vm, short revents)
 			continue;
 		if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
 			break;
-		gfx_end(vm, n == 0 ? "hung up" : "a read failed");
+		gfx_end(vg, vm, n == 0 ? "hung up" : "a read failed");
 	}
 }
 
@@ -2238,41 +2260,43 @@ io_peer(struct vm *vm, short revents)
 static void *
 io_thread(void *arg)
 {
-	struct vm	*vm = arg;
+	struct vgpu_dev	*vg = arg;
+	struct vm	*vm = vg->vm;
 	struct pollfd	 pfd[2];
 	uint8_t		 b[64];
 	int		 tmo;
 
-	pfd[0].fd = vg.wake[0];
+	pfd[0].fd = vg->wake[0];
 	pfd[0].events = POLLIN;
 	for (;;) {
-		(void)pthread_mutex_lock(&vg.mtx);
+		(void)pthread_mutex_lock(&vg->mtx);
 		/* Ended: the socket, and the end pipe, which says so. */
-		if (vg.dead) {
-			close_fd(&vg.fd);
-			close_fd(&vg.efd);
+		if (vg->dead) {
+			close_fd(&vg->fd);
+			close_fd(&vg->efd);
+			close_fd(&vg->ffd);
 		}
-		if (vg.stop || vg.dead) {
-			(void)pthread_mutex_unlock(&vg.mtx);
+		if (vg->stop || vg->dead) {
+			(void)pthread_mutex_unlock(&vg->mtx);
 			break;
 		}
-		pfd[1].fd = vg.fd;
+		pfd[1].fd = vg->fd;
 		pfd[1].events = POLLIN;
-		if (vg.shead < vg.stail)
+		if (vg->shead < vg->stail)
 			pfd[1].events |= POLLOUT;
-		tmo = hold_timeout();
-		(void)pthread_mutex_unlock(&vg.mtx);
+		tmo = hold_timeout(vg);
+		(void)pthread_mutex_unlock(&vg->mtx);
 
 		pfd[0].revents = pfd[1].revents = 0;
 		(void)poll(pfd, 2, tmo);
 		if (pfd[0].revents & POLLIN)
-			while (read(vg.wake[0], b, sizeof(b)) > 0)
+			while (read(vg->wake[0], b, sizeof(b)) > 0)
 				continue;
-		(void)pthread_mutex_lock(&vg.mtx);
-		io_peer(vm, pfd[1].revents);
-		if (!vg.dead && hold_timeout() == 0)
-			gfx_end(vm, "a chain held 10 seconds");
-		(void)pthread_mutex_unlock(&vg.mtx);
+		(void)pthread_mutex_lock(&vg->mtx);
+		io_peer(vg, vm, pfd[1].revents);
+		if (!vg->dead && hold_timeout(vg) == 0)
+			gfx_end(vg, vm, "a chain held 10 seconds");
+		(void)pthread_mutex_unlock(&vg->mtx);
 	}
 	return (NULL);
 }
@@ -2286,21 +2310,18 @@ io_thread(void *arg)
  * its length; a Venus capset that holds any byte of use_guest_vram set
  * asks for guest VRAM, and is refused: vmm-gfx gets no guest RAM
  * (decision 5).  A vmm-gfx that fails here is 1: the device falls
- * through to the no-GPU path.  The CAPSET is read with
+ * through to the no-GPU path (decision 11); a gfx VM slot's is dead
+ * (doc/design-gfx-vm.md, decision 33).  The CAPSET is read with
  * read(2), which drops any descriptor beside it.  The capset is cached:
- * no guest query waits on vmm-gfx.
+ * no guest query waits on vmm-gfx.  In two halves, so the gfx VM's four
+ * devices send their HELLOs first and wait for the CAPSETs together, to
+ * one deadline end.
  */
 static int
-gfx_setup(int fd, uint32_t capset)
+gfx_hello(struct vgpu_dev *vg, int fd, uint32_t capset)
 {
 	struct vgw_hello	hello;
-	struct vgw_capset	c;
-	struct pollfd		pfd;
-	uint8_t			buf[VGW_READ_SETUP];
-	uint64_t		end;
-	uint32_t		i;
-	ssize_t			n;
-	int			fl, tmo;
+	int			fl;
 
 	if (!net_sock_ok(fd, 1)) {
 		warnx("vgpu: -R %d is not a connected SOCK_SEQPACKET socket "
@@ -2316,19 +2337,33 @@ gfx_setup(int fd, uint32_t capset)
 	memset(&hello, 0, sizeof(hello));
 	hello.hdr.type = VGW_HELLO;
 	hello.hdr.len = sizeof(hello);
-	hello.hdr.seq = ++vg.seq;
+	hello.hdr.seq = ++vg->seq;
 	hello.version = VGW_VERSION;
 	hello.capset = capset;
 	if (write(fd, &hello, sizeof(hello)) != (ssize_t)sizeof(hello)) {
 		warn("vgpu: HELLO to vmm-gfx");
 		return (1);
 	}
-	end = now_ms() + VGPU_SETUP_MS;
+	return (0);
+}
+
+static int
+gfx_capset(struct vgpu_dev *vg, int fd, uint32_t capset, uint64_t end)
+{
+	struct vgw_capset	c;
+	struct pollfd		pfd;
+	uint8_t			buf[VGW_READ_SETUP];
+	uint64_t		t;
+	uint32_t		i;
+	ssize_t			n;
+	int			tmo;
+
 	for (;;) {
 		pfd.fd = fd;
 		pfd.events = POLLIN;
 		pfd.revents = 0;
-		tmo = now_ms() >= end ? 0 : (int)(end - now_ms());
+		t = now_ms();
+		tmo = t >= end ? 0 : (int)(end - t);
 		if (poll(&pfd, 1, tmo) == 0) {
 			warnx("vgpu: vmm-gfx gave no capset in %d seconds",
 			    VGPU_SETUP_MS / 1000);
@@ -2359,28 +2394,29 @@ gfx_setup(int fd, uint32_t capset)
 			    "VRAM; vmm-gfx gets no guest RAM");
 			return (1);
 		}
-	vg.cap_id = c.id;
-	vg.cap_ver = c.version;
-	vg.cap_size = c.size;
-	memcpy(vg.cap, buf + sizeof(c), c.size);
+	vg->cap_id = c.id;
+	vg->cap_ver = c.version;
+	vg->cap_size = c.size;
+	memcpy(vg->cap, buf + sizeof(c), c.size);
 	return (0);
 }
 
 /* FEATURES_OK only for exactly what was offered. */
 static void
-status_write(uint32_t v)
+status_write(struct vgpu_dev *vg, uint32_t v)
 {
 	if (v == 0) {
-		vgpu_reset();
+		vgpu_reset(vg);
 		return;
 	}
 	v &= ~VIRTIO_S_NEEDS_RESET;
 	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (vg.drv_feat[0] != feat_lo() || vg.drv_feat[1] != VF_VERSION_1)) {
+	    (vg->drv_feat[0] != feat_lo(vg) ||
+	    vg->drv_feat[1] != VF_VERSION_1)) {
 		v &= ~VIRTIO_S_FEATURES_OK;
-		refuse(VGPU_SAID_FEAT, "features not offered");
+		refuse(vg, VGPU_SAID_FEAT, "features not offered");
 	}
-	vg.status = v | (vg.status & VIRTIO_S_NEEDS_RESET);
+	vg->status = v | (vg->status & VIRTIO_S_NEEDS_RESET);
 }
 
 /*
@@ -2388,14 +2424,14 @@ status_write(uint32_t v)
  * path, none and one on a 3D path.
  */
 static uint32_t
-mmio_read(uint64_t off)
+mmio_read(struct vgpu_dev *vg, uint64_t off)
 {
-	const struct vq	*q = vg.queue_sel < VGPU_NQUEUES ?
-	    &vg.q[vg.queue_sel] : NULL;
+	const struct vq	*q = vg->queue_sel < VGPU_NQUEUES ?
+	    &vg->q[vg->queue_sel] : NULL;
 	int		 hv;
 
 	/* The host-visible region, on a 3D path only, is region 1. */
-	hv = vg.path != VGPU_PATH_NONE && vg.shm_sel == VGPU_SHM_HOST_VISIBLE;
+	hv = vg->path != VGPU_PATH_NONE && vg->shm_sel == VGPU_SHM_HOST_VISIBLE;
 	switch (off) {
 	case R_MAGIC:
 		return (VMMIO_MAGIC);
@@ -2406,21 +2442,21 @@ mmio_read(uint64_t off)
 	case R_VENDOR_ID:
 		return (VGPU_VENDOR);
 	case R_DEV_FEAT:
-		if (vg.dev_feat_sel == 0)
-			return (feat_lo());
-		return (vg.dev_feat_sel == 1 ? VF_VERSION_1 : 0);
+		if (vg->dev_feat_sel == 0)
+			return (feat_lo(vg));
+		return (vg->dev_feat_sel == 1 ? VF_VERSION_1 : 0);
 	case R_QUEUE_NUM_MAX:
 		return (q != NULL ? VGPU_QUEUE_MAX : 0);
 	case R_QUEUE_READY:
 		return (q != NULL ? q->ready : 0);
 	case R_INT_STATUS:
-		return (vg.isr);
+		return (vg->isr);
 	case R_STATUS:
-		return (vg.status | (vg.dead ? VIRTIO_S_NEEDS_RESET : 0));
+		return (vg->status | (vg->dead ? VIRTIO_S_NEEDS_RESET : 0));
 	case R_CONFIG + VGPU_CFG_NUM_SCANOUTS:
-		return (vg.path == VGPU_PATH_NONE ? 1 : 0);
+		return (vg->path == VGPU_PATH_NONE ? 1 : 0);
 	case R_CONFIG + VGPU_CFG_NUM_CAPSETS:
-		return (vg.path == VGPU_PATH_NONE ? 0 : 1);
+		return (vg->path == VGPU_PATH_NONE ? 0 : 1);
 	/*
 	 * Any other region: ~0, as the spec says.  A length of 0 would be a
 	 * region of no bytes at address 0, which the guest's driver fails
@@ -2431,48 +2467,48 @@ mmio_read(uint64_t off)
 	case R_SHM_LEN_HI:
 		return (hv ? (uint32_t)(VGPU_HV_SIZE >> 32) : 0xffffffffU);
 	case R_SHM_BASE_LO:
-		return (hv ? (uint32_t)VGPU_HV_BASE : 0xffffffffU);
+		return (hv ? (uint32_t)VG_HV(vg) : 0xffffffffU);
 	case R_SHM_BASE_HI:
-		return (hv ? (uint32_t)(VGPU_HV_BASE >> 32) : 0xffffffffU);
+		return (hv ? (uint32_t)(VG_HV(vg) >> 32) : 0xffffffffU);
 	default:
 		return (0);
 	}
 }
 
 static void
-mmio_write(struct vm *vm, uint64_t off, uint32_t v)
+mmio_write(struct vgpu_dev *vg, struct vm *vm, uint64_t off, uint32_t v)
 {
-	struct vq	*q = vg.queue_sel < VGPU_NQUEUES ?
-	    &vg.q[vg.queue_sel] : NULL;
+	struct vq	*q = vg->queue_sel < VGPU_NQUEUES ?
+	    &vg->q[vg->queue_sel] : NULL;
 
 	switch (off) {
 	case R_DEV_FEAT_SEL:
-		vg.dev_feat_sel = v;
+		vg->dev_feat_sel = v;
 		break;
 	case R_DRV_FEAT_SEL:
-		vg.drv_feat_sel = v;
+		vg->drv_feat_sel = v;
 		break;
 	case R_DRV_FEAT:
-		if (vg.drv_feat_sel < VF_WORDS)
-			vg.drv_feat[vg.drv_feat_sel] = v;
+		if (vg->drv_feat_sel < VF_WORDS)
+			vg->drv_feat[vg->drv_feat_sel] = v;
 		break;
 	case R_QUEUE_SEL:
-		vg.queue_sel = v;
+		vg->queue_sel = v;
 		break;
 	case R_SHM_SEL:
-		vg.shm_sel = v;
+		vg->shm_sel = v;
 		break;
 	case R_QUEUE_NOTIFY:
 		if (v < VGPU_NQUEUES)
-			queue_drain(vm, (int)v);
+			queue_drain(vg, vm, (int)v);
 		break;
 	case R_INT_ACK:
-		vg.isr &= ~v;
-		if (vg.isr == 0)
-			vq_irq(vm, VGPU_IRQ, 0);
+		vg->isr &= ~v;
+		if (vg->isr == 0)
+			vq_irq(vm, VG_IRQ(vg), 0);
 		break;
 	case R_STATUS:
-		status_write(v);
+		status_write(vg, v);
 		break;
 	case R_QUEUE_NUM:
 	case R_QUEUE_READY:
@@ -2484,7 +2520,7 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 	case R_QUEUE_DEV_HI:
 		if (q != NULL)
 			vq_queue_write(vm, q, off, v, VGPU_QUEUE_MAX,
-			    &vg.status, "virtio-gpu");
+			    &vg->status, "virtio-gpu");
 		break;
 	default:
 		/* events_clear: no event is ever set. */
@@ -2492,33 +2528,123 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 	}
 }
 
-/* An MMIO exit: 1 inside the window and handled, 0 not ours. */
+/* Each instance's number, lock and descriptors, -1 none; once. */
+static void
+vgs_init(void)
+{
+	struct vgpu_dev	*vg;
+	int		 n;
+
+	if (vgs_set)
+		return;
+	for (n = 0; n < VGPU_DEVS; n++) {
+		vg = &vgs[n];
+		vg->n = n;
+		(void)pthread_mutex_init(&vg->mtx, NULL);
+		vg->fd = vg->efd = vg->ffd = vg->vm_fd = -1;
+		vg->wake[0] = vg->wake[1] = -1;
+	}
+	vgs_set = 1;
+}
+
+/*
+ * An MMIO exit: 1 inside an instance's window and handled, 0 not ours.
+ * The windows are back to back (decision 36): the address names the
+ * instance, and only its lock is taken.
+ */
 int
 vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
     int is_write)
 {
-	uint32_t	v;
+	struct vgpu_dev	*vg;
+	uint64_t	 off;
+	uint32_t	 v;
 
-	if (!vg.enabled || addr < VGPU_MMIO_BASE ||
-	    addr - VGPU_MMIO_BASE >= VGPU_MMIO_SIZE)
+	if (addr < VGPU_MMIO_BASE || addr >= VGPU_N_MMIO(VGPU_DEVS))
+		return (0);
+	off = addr - VGPU_MMIO_BASE;
+	vg = &vgs[off / VGPU_MMIO_SIZE];
+	off %= VGPU_MMIO_SIZE;
+	if (!vg->enabled)
 		return (0);
 	if (len > VMM_MMIO_DATA_MAX)
 		return (1);
-	(void)pthread_mutex_lock(&vg.mtx);
+	(void)pthread_mutex_lock(&vg->mtx);
 	if (is_write) {
 		if (len == sizeof(v)) {
 			memcpy(&v, data, sizeof(v));
-			mmio_write(vm, addr - VGPU_MMIO_BASE, v);
+			mmio_write(vg, vm, off, v);
 		}
 	} else {
 		memset(data, 0, len);
 		if (len == sizeof(v)) {
-			v = mmio_read(addr - VGPU_MMIO_BASE);
+			v = mmio_read(vg, off);
 			memcpy(data, &v, sizeof(v));
 		}
 	}
-	(void)pthread_mutex_unlock(&vg.mtx);
+	(void)pthread_mutex_unlock(&vg->mtx);
 	return (1);
+}
+
+/* An instance's state for path p, before its setup exchange. */
+static void
+dev_init(struct vgpu_dev *vg, struct vm *vm, int p)
+{
+	vg->vm = vm;
+	vg->path = p;
+	vg->dead = 0;
+	vg->stop = 0;
+	vg->seq = 0;
+	vg->shead = vg->stail = 0;
+	vg->said = 0;
+	vg->refused = 0;
+	vg->vm_fd = vm->vm_fd;
+	if (p != VGPU_PATH_NONE) {
+		memset(vg->ctx, 0, sizeof(vg->ctx));
+		vg->ctx_gen = 0;
+		memset(vg->bidx, 0, sizeof(vg->bidx));
+		memset(vg->hold, 0, sizeof(vg->hold));
+		memset(vg->map, 0, sizeof(vg->map));
+		vg->nhold = 0;
+		vg->nblob = 0;
+	}
+}
+
+/*
+ * An instance on a 3D path, its setup done: its wake pipe and io
+ * thread.  0, or -1 with -R and -E still the caller's.
+ */
+static int
+dev_io(struct vgpu_dev *vg)
+{
+	int	rv;
+
+	if (pipe2(vg->wake, O_CLOEXEC | O_NONBLOCK) != 0) {
+		warn("vgpu: pipe");
+		vg->wake[0] = vg->wake[1] = -1;
+		vg->fd = vg->efd = -1;
+		return (-1);
+	}
+	if ((rv = vm_io_thread(&vg->thread, io_thread, vg)) != 0) {
+		warnx("vgpu: pthread_create: %s", strerror(rv));
+		close_fd(&vg->wake[0]);
+		close_fd(&vg->wake[1]);
+		vg->fd = vg->efd = -1;
+		return (-1);
+	}
+	vg->io = 1;
+	return (0);
+}
+
+/*
+ * The seccomp filter refuses mmap: a scatter table grown later must
+ * come from the heap's brk arena, as the share pins it.
+ */
+static void
+heap_brk(void)
+{
+	(void)mallopt(M_MMAP_MAX, 0);
+	(void)mallopt(M_ARENA_MAX, 1);
 }
 
 /*
@@ -2530,12 +2656,13 @@ vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * thread come here, before the filter; the stop and kick signals belong
  * to the vcpu thread, so they are blocked around the create.  0, the
  * device on its path or fallen through, -R and -E then closed; -1, with
- * fd and efd still the caller's.
+ * fd and efd still the caller's.  A client's device is instance 0.
  */
 int
 vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 {
-	int		p, rv;
+	struct vgpu_dev	*vg = &vgs[0];
+	int		 p, rv;
 
 	if (strcmp(path, "none") == 0)
 		p = VGPU_PATH_NONE;
@@ -2557,146 +2684,205 @@ vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 		warnx("vgpu: no pixel window to flush into");
 		return (-1);
 	}
-	vgpu_stop();
-	/*
-	 * The seccomp filter refuses mmap: a scatter table grown later
-	 * must come from the heap's brk arena, as the share pins it.
-	 */
-	(void)mallopt(M_MMAP_MAX, 0);
-	(void)mallopt(M_ARENA_MAX, 1);
-	vg.path = p;
-	vg.dead = 0;
-	vg.stop = 0;
-	vg.seq = 0;
-	vg.shead = vg.stail = 0;
-	vg.said = 0;
-	vg.refused = 0;
-	vg.vm_fd = vm->vm_fd;
+	vgpu_stop();	/* and vgs_init */
+	heap_brk();
+	dev_init(vg, vm, p);
 	if (p != VGPU_PATH_NONE) {
-		memset(vg.ctx, 0, sizeof(vg.ctx));
-		vg.ctx_gen = 0;
-		memset(vg.bidx, 0, sizeof(vg.bidx));
-		memset(vg.hold, 0, sizeof(vg.hold));
-		memset(vg.map, 0, sizeof(vg.map));
-		vg.nhold = 0;
-		vg.nblob = 0;
-		rv = gfx_setup(fd, p == VGPU_PATH_NCTX ? VGPU_CAPSET_DRM :
-		    VGPU_CAPSET_VENUS);
-		if (rv < 0)
+		if (gfx_hello(vg, fd, p == VGPU_PATH_NCTX ? VGPU_CAPSET_DRM :
+		    VGPU_CAPSET_VENUS) < 0)
 			return (-1);
+		rv = gfx_capset(vg, fd, p == VGPU_PATH_NCTX ?
+		    VGPU_CAPSET_DRM : VGPU_CAPSET_VENUS,
+		    now_ms() + VGPU_SETUP_MS);
 		if (rv > 0) {
 			warnx("vgpu: vmm-gfx failed at setup; the GPU device "
 			    "offers no GPU");
 			(void)close(fd);
 			if (efd >= 0)
 				(void)close(efd);
-			vg.path = p = VGPU_PATH_NONE;
+			vg->path = p = VGPU_PATH_NONE;
 		} else {
-			vg.fd = fd;
-			vg.efd = efd;
+			vg->fd = fd;
+			vg->efd = efd;
 		}
 	}
-	vgpu_reset();
-	if (p != VGPU_PATH_NONE) {
-		if (pipe2(vg.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
-			warn("vgpu: pipe");
-			vg.wake[0] = vg.wake[1] = -1;
-			vg.fd = vg.efd = -1;
-			return (-1);
-		}
-		if ((rv = vm_io_thread(&vg.thread, io_thread, vm)) != 0) {
-			warnx("vgpu: pthread_create: %s", strerror(rv));
-			close_fd(&vg.wake[0]);
-			close_fd(&vg.wake[1]);
-			vg.fd = vg.efd = -1;
-			return (-1);
-		}
-		vg.io = 1;
-	}
-	vg.enabled = 1;
+	vgpu_reset(vg);
+	if (p != VGPU_PATH_NONE && dev_io(vg) != 0)
+		return (-1);
+	vg->enabled = 1;
 	return (0);
 }
 
 /*
- * The host-visible region's address space, last before the filter, once
- * a process: 8 GiB that nothing maps, between two PROT_NONE guard pages,
- * its base VGPU_HV_ALIGN-aligned as VGPU_HV_BASE is, so a memslot of a
- * mapping can take large pages.  Made from one PROT_NONE mapping with
- * room to align, whose middle and slack are unmapped, so the guards are
- * what is left; after the filter nothing else in the VMM maps memory, and
- * the heap's brk, which grows up until it meets a mapping, stops at the
- * low guard.  Last, so no thread's stack lands in it.  The -R number, for
- * the filter's tail, when a 3D path is served; -1 on the no-GPU path and
- * when the device has ended, which serves no 3D path; -2
- * when the address space is not there to have, said.
+ * -Y: the gfx VM's slots' devices (doc/design-gfx-vm.md, decisions 33
+ * and 35), instance n slot n + 1's, each on the native context path to
+ * its dom0 vmm-gfx: rfd[n] its socket, ffd[n] its frame channel, kept
+ * for the MAP leg, efd[n] its end pipe.  No scanout, no 2D, no pixel
+ * window.  Every HELLO goes first, then the CAPSETs are waited for to
+ * one deadline: four slow vmm-gfx cost 5 seconds, not 20.  A slot whose
+ * vmm-gfx fails there is dead, its descriptors closed: its guest driver
+ * finds NEEDS_RESET, and it never falls back to 2D.  0, every device on
+ * its path or dead, the descriptors then the devices'; -1, a socket the
+ * monitor never makes or no thread, said: the caller exits, the slots
+ * before the one that failed holding theirs.
  */
 int
-vgpu_region(void)
+vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
+    const int *efd)
 {
-	uint8_t		*p, *hv;
-	size_t		 pg, len, lo, hi;
-	int		 rv = -2;
+	struct vgpu_dev	*vg;
+	uint64_t	 end;
+	int		 n, rv[VGPU_DEVS];
 
-	(void)pthread_mutex_lock(&vg.mtx);
-	if (!vg.enabled || vg.path == VGPU_PATH_NONE || vg.dead ||
-	    vg.fd < 0) {
-		rv = -1;
-		goto out;
-	}
-	if (vg.hv == NULL) {
-		pg = (size_t)sysconf(_SC_PAGESIZE);
-		len = VGPU_HV_SIZE + 2 * pg + VGPU_HV_ALIGN;
-		p = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS |
-		    MAP_NORESERVE, -1, 0);
-		if (p == MAP_FAILED) {
-			warn("vgpu: the host-visible region's address space");
-			goto out;
+	vgpu_stop();	/* and vgs_init */
+	heap_brk();
+	for (n = 0; n < VGPU_DEVS; n++) {
+		vg = &vgs[n];
+		dev_init(vg, vm, VGPU_PATH_NCTX);
+		vg->slot = 1;
+		if (!net_sock_ok(ffd[n], 1)) {
+			warnx("vgpu: -Y %d: frame channel %d is not a "
+			    "connected SOCK_SEQPACKET socket that takes "
+			    "descriptors", n + 1, ffd[n]);
+			return (-1);
 		}
-		hv = (uint8_t *)(((uintptr_t)p + pg + VGPU_HV_ALIGN - 1) &
-		    ~(uintptr_t)(VGPU_HV_ALIGN - 1));
-		lo = (size_t)(hv - pg - p);
-		hi = len - lo - VGPU_HV_SIZE - 2 * pg;
-		if ((lo != 0 && munmap(p, lo) != 0) ||
-		    munmap(hv, VGPU_HV_SIZE) != 0 || (hi != 0 &&
-		    munmap(hv + VGPU_HV_SIZE + pg, hi) != 0)) {
-			warn("vgpu: the host-visible region's address space");
-			(void)munmap(p, len);
-			goto out;
-		}
-		vg.hv = hv;
+		if ((rv[n] = gfx_hello(vg, rfd[n], VGPU_CAPSET_DRM)) < 0)
+			return (-1);
 	}
-	rv = vg.fd;
-out:
-	(void)pthread_mutex_unlock(&vg.mtx);
-	return (rv);
+	end = now_ms() + VGPU_SETUP_MS;
+	for (n = 0; n < VGPU_DEVS; n++)
+		if (rv[n] == 0)
+			rv[n] = gfx_capset(&vgs[n], rfd[n], VGPU_CAPSET_DRM,
+			    end);
+	for (n = 0; n < VGPU_DEVS; n++) {
+		vg = &vgs[n];
+		vg->ffd = ffd[n];
+		vg->fd = rfd[n];
+		vg->efd = efd[n];
+		vgpu_reset(vg);
+		if (rv[n] != 0) {
+			warnx("vgpu: slot %d: vmm-gfx failed at setup; its "
+			    "device is dead", n + 1);
+			close_fd(&vg->fd);
+			close_fd(&vg->efd);
+			close_fd(&vg->ffd);
+			vg->dead = 1;
+		} else if (dev_io(vg) != 0) {
+			vg->ffd = -1;
+			return (-1);
+		}
+		vg->enabled = 1;
+	}
+	return (0);
 }
 
 /*
- * The io thread stopped and joined, every mapping dropped, the socket and
- * the end pipe closed, and how many commands were refused said, one line.
+ * The host-visible region's address space, for one instance, at *hvp:
+ * 8 GiB that nothing maps, between two PROT_NONE guard pages, its base
+ * VGPU_HV_ALIGN-aligned as VGPU_HV_BASE is, so a memslot of a mapping can
+ * take large pages.  Made from one PROT_NONE mapping with room to align,
+ * whose middle and slack are unmapped, so the guards are what is left.
+ * 0, or -1 said.
+ */
+static int
+hv_make(uint8_t **hvp)
+{
+	uint8_t		*p, *hv;
+	size_t		 pg, len, lo, hi;
+
+	pg = (size_t)sysconf(_SC_PAGESIZE);
+	len = VGPU_HV_SIZE + 2 * pg + VGPU_HV_ALIGN;
+	p = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS |
+	    MAP_NORESERVE, -1, 0);
+	if (p == MAP_FAILED) {
+		warn("vgpu: the host-visible region's address space");
+		return (-1);
+	}
+	hv = (uint8_t *)(((uintptr_t)p + pg + VGPU_HV_ALIGN - 1) &
+	    ~(uintptr_t)(VGPU_HV_ALIGN - 1));
+	lo = (size_t)(hv - pg - p);
+	hi = len - lo - VGPU_HV_SIZE - 2 * pg;
+	if ((lo != 0 && munmap(p, lo) != 0) ||
+	    munmap(hv, VGPU_HV_SIZE) != 0 || (hi != 0 &&
+	    munmap(hv + VGPU_HV_SIZE + pg, hi) != 0)) {
+		warn("vgpu: the host-visible region's address space");
+		(void)munmap(p, len);
+		return (-1);
+	}
+	*hvp = hv;
+	return (0);
+}
+
+/*
+ * Each served instance's region, last before the filter, once a process:
+ * after the filter nothing else in the VMM maps memory, and the heap's
+ * brk, which grows up until it meets a mapping, stops at a low guard.
+ * Last, so no thread's stack lands in one.  Each served instance's -R
+ * number into gfx[], for the filter's tail; an instance serves no 3D path
+ * on the no-GPU path and when it has ended (decision 7).  How many, or -1
+ * when an address space is not there to have, said.
+ */
+int
+vgpu_region(int *gfx)
+{
+	struct vgpu_dev	*vg;
+	int		 n, ng = 0, rv = 0;
+
+	vgs_init();
+	for (n = 0; n < VGPU_DEVS && rv == 0; n++) {
+		vg = &vgs[n];
+		(void)pthread_mutex_lock(&vg->mtx);
+		if (vg->enabled && vg->path != VGPU_PATH_NONE && !vg->dead &&
+		    vg->fd >= 0) {
+			if (vg->hv == NULL && hv_make(&vg->hv) != 0)
+				rv = -1;
+			else
+				gfx[ng++] = vg->fd;
+		}
+		(void)pthread_mutex_unlock(&vg->mtx);
+	}
+	return (rv != 0 ? -1 : ng);
+}
+
+/*
+ * Every instance: the io thread stopped and joined, every mapping
+ * dropped, the sockets and the end pipe closed, and how many commands
+ * were refused said, one line each.
  */
 void
 vgpu_stop(void)
 {
-	(void)pthread_mutex_lock(&vg.mtx);
-	if (vg.enabled && vg.refused != 0)
-		warnx("vgpu: %llu refused in all",
-		    (unsigned long long)vg.refused);
-	vg.refused = 0;
-	(void)pthread_mutex_unlock(&vg.mtx);
-	if (vg.io) {
-		(void)pthread_mutex_lock(&vg.mtx);
-		vg.stop = 1;
-		(void)pthread_mutex_unlock(&vg.mtx);
-		io_wake();
-		(void)pthread_join(vg.thread, NULL);
-		vg.io = 0;
+	struct vgpu_dev	*vg;
+	int		 n;
+
+	vgs_init();
+	for (n = 0; n < VGPU_DEVS; n++) {
+		vg = &vgs[n];
+		(void)pthread_mutex_lock(&vg->mtx);
+		if (vg->enabled && vg->refused != 0 && vg->slot)
+			warnx("vgpu: slot %d: %llu refused in all", n + 1,
+			    (unsigned long long)vg->refused);
+		else if (vg->enabled && vg->refused != 0)
+			warnx("vgpu: %llu refused in all",
+			    (unsigned long long)vg->refused);
+		vg->refused = 0;
+		(void)pthread_mutex_unlock(&vg->mtx);
+		if (vg->io) {
+			(void)pthread_mutex_lock(&vg->mtx);
+			vg->stop = 1;
+			(void)pthread_mutex_unlock(&vg->mtx);
+			io_wake(vg);
+			(void)pthread_join(vg->thread, NULL);
+			vg->io = 0;
+		}
+		if (vg->path != VGPU_PATH_NONE)
+			maps_drop(vg);
+		close_fd(&vg->fd);
+		close_fd(&vg->efd);
+		close_fd(&vg->ffd);
+		close_fd(&vg->wake[0]);
+		close_fd(&vg->wake[1]);
+		vg->enabled = 0;
+		vg->slot = 0;
 	}
-	if (vg.path != VGPU_PATH_NONE)
-		maps_drop();
-	close_fd(&vg.fd);
-	close_fd(&vg.efd);
-	close_fd(&vg.wake[0]);
-	close_fd(&vg.wake[1]);
-	vg.enabled = 0;
 }

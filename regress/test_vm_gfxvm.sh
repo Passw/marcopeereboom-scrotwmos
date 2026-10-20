@@ -37,22 +37,30 @@
 #      VMM sees its protocol broken.  A slot's next client gets its
 #      vmm-gfx, ADD to CAPSET, within 5 s; a client's hang-up and a
 #      client's bad message each close that port alone.
+#   7. With -Y (decisions 33 to 36), each slot's dom0 vmm-gfx a
+#      vgfx_fake -G nctx: the guest's virtio_gpu driver binds all four
+#      devices, VR06 to VR09, each with its own 8 GiB region, from
+#      0x800000000 on, and the native context capset, id 6, from the
+#      cache; each fake takes its HELLO and ends clean with its VMM; boot
+#      to ready stays under 5 s at p99 over 20 starts, the four setups
+#      made together.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
-# vgpu_client, vgfx_fake_static and vm_wire_test.  Measured on a quiet
-# box: the starts are timed.
+# vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
+# a quiet box: the starts are timed.
 #
 # usage: test_vm_gfxvm.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=21
+PLAN=28
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 FAKE="$ROOT/build/regress/vgfx_fake_static"
+YFAKE="$ROOT/build/regress/vgfx_fake"
 GBLOB=
 STARTS=20
 
@@ -167,6 +175,46 @@ if [ -x "$FAKE" ] && [ -x "$CLIENT" ] && [ -x "$WIRE" ] &&
 	verdict "$L" "clients: a client that sends a REPLY"
 else
 	skip_note "no vgfx_fake_static, vgpu_client, vm_wire_test or cpio" 12
+fi
+
+# 7. The four slots' GPU devices, each on a fake dom0 vmm-gfx.
+if [ -x "$YFAKE" ]; then
+	L="$WORK/slots.log"
+	timeout 900 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
+	    -y "$YFAKE" boot $STARTS < /dev/null > "$L" 2>&1
+	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+	grep '^trunk_bench: boot run' "$L" | sed 's/^/    /'
+	n=$(grep -c 'Initialized virtio_gpu 0.1.0 for LNRO0005' "$L")
+	if [ "$n" -eq $((4 * STARTS)) ]; then
+		pass "-Y: the guest's driver binds four GPU devices each boot"
+	else
+		fail "-Y: the guest's driver binds four GPU devices each boot" \
+		    "$n bound over $STARTS boots"
+	fi
+	n=$(grep -c 'cap set 0: id 6, max-version 0, max-size 48' "$L")
+	if [ "$n" -eq $((4 * STARTS)) ]; then
+		pass "-Y: each device offers the native context capset"
+	else
+		fail "-Y: each device offers the native context capset" \
+		    "$n over $STARTS boots"
+	fi
+	ok=1
+	for w in 0x800000000 0xa00000000 0xc00000000 0xe00000000; do
+		n=$(grep -c "Host memory window: $w +0x200000000" "$L")
+		[ "$n" -eq "$STARTS" ] || ok=0
+	done
+	if [ $ok -eq 1 ]; then
+		pass "-Y: each device its own 8 GiB region, from 32 GiB"
+	else
+		fail "-Y: each device its own 8 GiB region, from 32 GiB" \
+		    "$(grep 'Host memory window' "$L" | head -4)"
+	fi
+	verdict "$L" "boot: each client's first record"
+	verdict "$L" "boot: -Y, each slot's fake vmm-gfx"
+	verdict "$L" "boot: ready"
+	has "$L" "swm-vmm exit 0" "-Y: each VMM ends clean"
+else
+	skip_note "no vgfx_fake" 7
 fi
 
 tally_done

@@ -162,7 +162,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=132
+PLAN=133
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -540,6 +540,10 @@ has "$WORK/nctx.log" " last 0x00c0ffee" \
 has "$WORK/nctx.log" "vgpu_client: second map made" \
     "-G nctx: unmapped, a second blob mapped where it was"
 has "$WORK/nctx.log" " map 2 " "-G nctx: the fake gave two descriptors"
+F=$(grep -F "vgpu_client: nctx fence p50" "$WORK/nctx.log")
+echo "    ${F:-no fence line}"
+has "$WORK/nctx.log" "vgpu_client: nctx fence p50" \
+    "-G nctx: 5000 fenced requests, each timed, the guest's round trip said"
 
 # 6. The same with no GPU device: the compositor maps the window.
 timeout 180 "$WIRE" -s -W -K "$BLOBFILE" < /dev/null > "$WORK/win.log" 2>&1

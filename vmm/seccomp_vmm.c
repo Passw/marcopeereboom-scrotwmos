@@ -288,7 +288,8 @@ static const struct seccomp_rule trunk_rules[] = {
  * getsockopt is held by optname to ADD's checks; setsockopt is on no
  * list, so no socket option changes after the filter: no end that takes
  * none is made to take one.  A record goes to a port with send, sendto
- * with no address, in the base set.
+ * with no address, in the base set.  The slots' devices' calls are the
+ * GPU's tail, below.
  */
 static const struct seccomp_rule gfxvm_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT | MSG_CMSG_CLOEXEC),
@@ -301,16 +302,20 @@ static const struct seccomp_rule gfxvm_rules[] = {
 /*
  * The GPU's tail (doc/design-vmm-gfx.md, decision 10): a client VMM whose
  * device serves a 3D path when the filter goes in, and no other, maps the
- * host blobs vmm-gfx sends it.  recvmsg is held to -R's number and the
- * io thread's flags, both: no other socket's descriptor is ever taken,
- * and every other socket of the VMM takes none (main.c).  mmap is held
- * to read-write, shared, MAP_FIXED_NOREPLACE, both: never executable,
- * never anonymous, never over a mapping the VMM has.  The address, the
- * descriptor and the offset are not held: an escaped VMM can map any
- * descriptor it holds wherever nothing is mapped; the VMM itself maps
- * only into the region.  ioctl answers the memslot's request too.
- * munmap, the unmap, is in the base set.  -R's number goes into the
- * copy at install.
+ * host blobs vmm-gfx sends it.  In a client's VMM recvmsg is held to
+ * -R's number and the io thread's flags, both: no other socket's
+ * descriptor is ever taken, and every other socket of the VMM takes none
+ * (main.c).  In the gfx VM's, gfxvm_rules already let recvmsg through
+ * on any socket with those flags, and the -R rules add nothing there.
+ * mmap is held to read-write, shared, MAP_FIXED_NOREPLACE, both: never
+ * executable, never anonymous, never over a mapping the VMM has.  The
+ * address, the descriptor and the offset are not held: an escaped VMM
+ * can map any descriptor it holds wherever nothing is mapped; the VMM
+ * itself maps only into the region.  ioctl answers the memslot's
+ * request too.  munmap, the unmap, is in the base set.  -R's number
+ * goes into the copy at install; the gfx VM's devices' other -R
+ * numbers each get the recvmsg rule again (doc/design-gfx-vm.md,
+ * its devices).
  */
 #define GFX_RECVMSG	0	/* gfx_rules' entry with -R's number */
 static const struct seccomp_rule gfx_rules[] = {
@@ -395,7 +400,8 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
     sizeof(msix_rules) / sizeof(msix_rules[0]) +
     sizeof(balloon_rules) / sizeof(balloon_rules[0]) +
-    sizeof(vfio_rules) / sizeof(vfio_rules[0]) + VFIO_FN_MAX <=
+    sizeof(vfio_rules) / sizeof(vfio_rules[0]) + VFIO_FN_MAX +
+    VGPU_DEVS - 1 <=
     SECCOMP_MAX_RULES,
     "the VMM's rules exceed SECCOMP_MAX_RULES");
 
@@ -407,12 +413,13 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk, int gctl, int gfx, int msix, const int *vfio,
-    int nvfio)
+vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx, int msix,
+    const int *vfio, int nvfio)
 {
 	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
 				    NGFXVM_RULES + NGFX_RULES + NMSIX_RULES +
-				    NBALLOON_RULES + NVFIO_RULES + VFIO_FN_MAX];
+				    NBALLOON_RULES + NVFIO_RULES + VFIO_FN_MAX +
+				    VGPU_DEVS - 1];
 	const struct seccomp_rule set_irqs = VFIO_RULE;
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES, i;
@@ -437,10 +444,18 @@ vmm_seccomp_install(int trunk, int gctl, int gfx, int msix, const int *vfio,
 		memcpy(rules + n, share_rules, sizeof(share_rules));
 		n += NSHARE_RULES;
 	}
-	if (gfx >= 0) {
+	if (ngfx < 0 || ngfx > VGPU_DEVS) {
+		warnx("seccomp: %d GPU sockets", ngfx);
+		return (-1);
+	}
+	if (ngfx > 0) {
 		memcpy(rules + n, gfx_rules, sizeof(gfx_rules));
-		rules[n + GFX_RECVMSG].value = (uint64_t)gfx;
+		rules[n + GFX_RECVMSG].value = (uint64_t)gfx[0];
 		n += NGFX_RULES;
+		for (i = 1; i < ngfx; i++) {
+			rules[n] = gfx_rules[GFX_RECVMSG];
+			rules[n++].value = (uint64_t)gfx[i];
+		}
 	}
 	if (msix) {
 		/*

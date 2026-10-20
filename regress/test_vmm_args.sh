@@ -23,7 +23,11 @@
 # with any -G, none, nctx or venus (the copy-out's rule
 # 4), with -T, with -T and -L; a descriptor of stdio, two options on one
 # file, a container open read-only; -X without -V or -f, with -G, -n,
-# -s, -b, -T or -L (doc/design-gpu-scrub.md).  And no
+# -s, -b, -T or -L (doc/design-gpu-scrub.md); -Y, the gfx VM's
+# slots' devices, without -W, not
+# n:rfd:ffd:efd, a slot past 4 or twice, three slots of four, an end
+# that is not a pipe; the GPU devices' state in .bss, not the binary
+# (.data under 1 MiB).  And no
 # mlock, mlockall or MAP_LOCKED anywhere in vmm/: the map's pin is the
 # only one, so RLIMIT_MEMLOCK set to guest RAM is exact.  No KVM, no
 # VFIO and no kernel needed.
@@ -32,7 +36,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=24
+PLAN=31
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -106,6 +110,37 @@ if [ "$_rc" -eq 1 ] && grep -qF -- "-C 6: not read-write" "$WORK/err"; then
 	pass "-C open read-only"
 else
 	fail "-C open read-only" "exit $_rc: $(tail -1 "$WORK/err")"
+fi
+
+# The gfx VM's slots' devices: -Y with -W, each slot once, all four.
+Y4="-Y 1:7:7:7 -Y 2:7:7:7 -Y 3:7:7:7 -Y 4:7:7:7"
+refused "-Y without -W" "-Y needs -W" -Y 1:7:7:7 -Y 2:7:7:7 -Y 3:7:7:7 \
+    -Y 4:7:7:7
+refused "-Y not n:rfd:ffd:efd" "-Y 1:7:7:: not n:rfd:ffd:efd" -W 9 -Y 1:7:7:
+refused "-Y slot 5" "-Y 5:7:7:7: slot 5 of 4" -W 9 -Y 5:7:7:7
+refused "-Y slot 1 twice" "-Y 1:7:7:7: slot 1 twice" -W 9 -Y 1:7:7:7 \
+    -Y 1:7:7:7
+refused "-Y three slots" "-Y: 3 slots of 4; every slot or none" -W 9 \
+    -Y 1:7:7:7 -Y 2:7:7:7 -Y 3:7:7:7
+timeout 30 "$VMM" -W 9 $Y4 -t 1 7<> /dev/null 9<> "$WORK/c" \
+    < /dev/null > "$WORK/out" 2> "$WORK/err"
+_rc=$?
+if [ "$_rc" -eq 1 ] && grep -qF -- "-Y 7: not write-only" "$WORK/err"; then
+	pass "-Y's end pipe open read-write"
+else
+	fail "-Y's end pipe open read-write" "exit $_rc: $(tail -1 "$WORK/err")"
+fi
+
+# The GPU devices' state is zeroed, so the binary does not carry it.
+if command -v size > /dev/null 2>&1; then
+	D=$(size -A "$VMM" | awk '$1 == ".data" { print $2 }')
+	if [ -n "$D" ] && [ "$D" -lt 1048576 ]; then
+		pass "swm-vmm's .data under 1 MiB ($D bytes)"
+	else
+		fail "swm-vmm's .data under 1 MiB" "${D:-no .data} bytes"
+	fi
+else
+	skip_note "no size(1)" 1
 fi
 
 # The pin is the map's alone.

@@ -95,6 +95,8 @@ _Static_assert(PCI_BURST == 293, "the burst doc/design-vm-vfio.md states");
  * two on one line.
  */
 #define PCI_INTX_BASE	16
+_Static_assert(VGPU_N_IRQ(VGPU_DEVS) <= PCI_INTX_BASE,
+    "the gfx VM's GPU devices' lines reach the PCI functions'");
 #define PCI_INTX_MAX	8
 #define PCI_PIN_MAX	4		/* INTA to INTD, a slot */
 
@@ -118,6 +120,24 @@ _Static_assert(PCI_INTX_MAX <= ACPI_PRT_MAX, "an INTx line the _PRT drops");
 
 _Static_assert(PCI_SLOT_BASE + PCI_SLOT_FNS * PCI_SLOT_FN <= PCI_SLOT_END,
     "the BAR memslots run past 4353");
+
+/*
+ * Mapped host blobs a GPU device, at most, each a memslot (virtio_gpu.c):
+ * slots 0 and 1 are RAM and the window, so a client's device, instance 0,
+ * has 2 to 4097 (doc/design-vm-gpu.md, "Bounds"), and the gfx VM's slots'
+ * devices 1 to 3 have the 4096 each past the BARs' (doc/design-gfx-vm.md,
+ * decision 36), under the 32764 KVM gives a VM.
+ */
+#define VGPU_MAPS_MAX	4096
+#define VGPU_MAP_SLOT	2
+#define VGPU_N_SLOT(n)	((n) == 0 ? VGPU_MAP_SLOT : \
+			    PCI_SLOT_END + ((n) - 1) * VGPU_MAPS_MAX)
+#define KVM_SLOTS_MAX	32764
+
+_Static_assert(VGPU_MAP_SLOT + VGPU_MAPS_MAX <= PCI_SLOT_BASE,
+    "the GPU's memslots run into the BARs'");
+_Static_assert(VGPU_N_SLOT(VGPU_DEVS - 1) + VGPU_MAPS_MAX <= KVM_SLOTS_MAX,
+    "the GPU devices' memslots run past KVM's");
 
 struct pci_fn;
 

@@ -42,6 +42,7 @@
 #define ACPI_DEV_UPLINK		32	/* the net VM's second net device */
 #define ACPI_DEV_GPU		64	/* the GPU device (-G) */
 #define ACPI_DEV_PCI		128	/* the PCI bus: MCFG, PCI0, MRES */
+#define ACPI_DEV_GPU_SLOTS	256	/* the gfx VM's four (-Y) */
 
 /*
  * The sleep control and status registers the FADT names: one byte

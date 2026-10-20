@@ -316,6 +316,17 @@ int	vm_stopping(void);
  * (arch/x86/kvm/x86.c, kvm_alloc_memslot_metadata).
  */
 #define VGPU_HV_ALIGN	(2ULL << 20)
+/*
+ * The gfx VM's slots' GPU devices (-W -Y; doc/design-gfx-vm.md, decision
+ * 36): device n, 0 to VGPU_DEVS - 1, in the page after n - 1's, on the
+ * line after its, its region the 8 GiB after its.  A client VM has device
+ * 0 alone, where it always was.  VGPU_DEVS is vmm/vgpu_trunk.h's
+ * GFXVM_SLOTS (vmm/main.c asserts it).
+ */
+#define VGPU_DEVS	4
+#define VGPU_N_MMIO(n)	(VGPU_MMIO_BASE + (uint64_t)(n) * VGPU_MMIO_SIZE)
+#define VGPU_N_IRQ(n)	(VGPU_IRQ + (n))
+#define VGPU_N_HV(n)	(VGPU_HV_BASE + (uint64_t)(n) * VGPU_HV_SIZE)
 
 /*
  * KVM's TSS pages: the three pages KVM_SET_TSS_ADDR keeps in the
@@ -401,7 +412,7 @@ _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VUPL_MMIO_BASE,
     "the net window overlaps the uplink's");
 _Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= VGPU_MMIO_BASE,
     "the uplink window overlaps the GPU's");
-_Static_assert(VGPU_MMIO_BASE + VGPU_MMIO_SIZE <= VMM_FB_BASE,
+_Static_assert(VGPU_N_MMIO(VGPU_DEVS) <= VMM_FB_BASE,
     "the GPU window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
@@ -409,7 +420,7 @@ _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
     "the framebuffer wraps the address space");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE <= VGPU_HV_BASE,
     "the framebuffer overlaps the GPU's host-visible region");
-_Static_assert(VGPU_MMIO_BASE + VGPU_MMIO_SIZE <= PCI_ECAM_BASE,
+_Static_assert(VGPU_N_MMIO(VGPU_DEVS) <= PCI_ECAM_BASE,
     "the last virtio-mmio window overlaps the ECAM");
 _Static_assert(PCI_ECAM_SIZE <= PCI_ECAM_ROOM,
     "the declared ECAM outgrows its room");
@@ -419,7 +430,7 @@ _Static_assert(PCI_MEM32_BASE + PCI_MEM32_SIZE <= VMM_TSS_ADDR,
     "KVM's TSS pages lie in the 32-bit window");
 _Static_assert(VMM_TSS_ADDR + VMM_TSS_SIZE <= (1ULL << 32),
     "KVM's TSS pages lie above 4 GiB");
-_Static_assert(VGPU_HV_BASE + VGPU_HV_SIZE <= PCI_MEM64_BASE,
+_Static_assert(VGPU_N_HV(VGPU_DEVS) <= PCI_MEM64_BASE,
     "the GPU's host-visible region overlaps the 64-bit window");
 _Static_assert(PCI_MEM64_BASE < PCI_MEM64_END,
     "the 64-bit window is empty");
@@ -479,8 +490,8 @@ int	arch_handle_exit(struct vcpu *v);
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done
  * and before the guest runs; trunk adds the switch's calls (-T); gctl,
  * the gfx VM's control socket (-W), else -1, its trunk's (gfxvm_rules);
- * gfx, -R's number on a 3D path the device serves
- * (vgpu_region), the map's, else -1; msix, a PCI function has MSI-X
+ * gfx, ngfx of them, the -R numbers of the 3D paths the devices serve
+ * (vgpu_region), the map's; msix, a PCI function has MSI-X
  * (pci_msix), the route table's; vfio, nvfio of them, the device
  * descriptors of a GPU passed through (-V, vfio_fds): madvise held to
  * MADV_DONTNEED, the memslot request for its BARs, KVM_IRQFD,
@@ -488,8 +499,8 @@ int	arch_handle_exit(struct vcpu *v);
  * (pci.c); with none, any advice, the balloon's.  -1 with the reason
  * said.
  */
-int	vmm_seccomp_install(int trunk, int gctl, int gfx, int msix,
-	    const int *vfio, int nvfio);
+int	vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx,
+	    int msix, const int *vfio, int nvfio);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
@@ -550,12 +561,18 @@ int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * efd, -E, the end pipe, closed as the device ends).  The 3D paths'
  * setup exchange and io thread come here, before the filter; a vmm-gfx
  * that fails there leaves the no-GPU path, -R and -E closed.
- * vgpu_region, last before the filter: the host-visible region's
- * address space, and -R's number for the filter's tail when a 3D path
- * is served, -1 on the no-GPU path, -2 when it cannot be had.
+ * vgpu_slots_start, -W -Y: the gfx VM's VGPU_DEVS devices, each on the
+ * native context path to its slot's vmm-gfx, rfd, ffd and efd one each
+ * (doc/design-gfx-vm.md, decisions 33 and 35); a slot that fails setup
+ * is dead.  vgpu_region, last before the filter: each served device's
+ * host-visible region's address space, and its -R number into gfx for
+ * the filter's tail: how many, 0 with no 3D path served, -1 when one
+ * cannot be had.
  */
 int	vgpu_start(struct vm *vm, const char *path, int fd, int efd);
-int	vgpu_region(void);
+int	vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
+	    const int *efd);
+int	vgpu_region(int *gfx);
 void	vgpu_stop(void);
 int	vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

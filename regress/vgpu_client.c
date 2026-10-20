@@ -49,6 +49,11 @@
  *	vgpu_client: nctx shared page made, 40 requests fenced, map made
  *	vgpu_client: nctx responses seqno S: contexts C made R refused, ...
  *	vgpu_client: second map made
+ * Last, VC_FENCES fenced requests one at a time, each EXECBUFFER to its
+ * fence signalled timed: the guest's whole round trip, its notify's MMIO
+ * exit, the VMM, the fake vmm-gfx and the interrupt back (doc/design-gfx-
+ * vm.md, decision 32, the client's measure):
+ *	vgpu_client: nctx fence p50 A us p99 B us max C us over N
  *
  * On Venus's path (the device lists capset 4 alone) it is the other way
  * round: DRM refused, a Venus context made, and its ring blob, Venus's
@@ -82,6 +87,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -115,6 +121,7 @@
 #define VC_REQS		20		/* contexts, VMs: past 16 */
 #define VC_RSP		32		/* a response's room */
 #define VC_PATTERN	0x00c0ffeeu	/* the page's last word */
+#define VC_FENCES	5000		/* the fence measure's round trips */
 
 struct vc_simple {
 	uint32_t	cmd;	/* the header: ccmd, len, seqno, rsp_off */
@@ -554,6 +561,63 @@ vc_map(int fd, const struct drm_virtgpu_resource_create_blob *cb,
 	return (p == MAP_FAILED ? NULL : p);
 }
 
+static uint64_t
+now_ns(void)
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec);
+}
+
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t	x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+/* VC_FENCES round trips of one fenced request each, timed and said. */
+static void
+fences(int fd)
+{
+	static uint64_t			t[VC_FENCES];
+	struct drm_virtgpu_execbuffer	eb;
+	struct vc_simple		r;
+	struct pollfd			pfd;
+	uint64_t			t0;
+	int				i;
+
+	for (i = 0; i < VC_FENCES; i++) {
+		memset(&r, 0, sizeof(r));
+		r.cmd = VC_CCMD_SIMPLE;
+		r.len = sizeof(r);
+		r.seqno = (uint32_t)(2 * VC_REQS + i) + 1;
+		r.ioctl = DRM_IOCTL_I915_GEM_CONTEXT_CREATE;
+		memset(&eb, 0, sizeof(eb));
+		eb.flags = VIRTGPU_EXECBUF_FENCE_FD_OUT;
+		eb.size = sizeof(r);
+		eb.command = (uintptr_t)&r;
+		eb.fence_fd = -1;
+		t0 = now_ns();
+		if (xioctl(fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb) != 0)
+			fail("EXECBUFFER of a timed request");
+		pfd.fd = eb.fence_fd;
+		pfd.events = POLLIN;
+		if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+			fail("a timed request's fence");
+		t[i] = now_ns() - t0;
+		(void)close(eb.fence_fd);
+	}
+	qsort(t, VC_FENCES, sizeof(t[0]), cmp_u64);
+	printf("vgpu_client: nctx fence p50 %llu us p99 %llu us max %llu us "
+	    "over %d\n", (unsigned long long)(t[VC_FENCES / 2] / 1000),
+	    (unsigned long long)(t[VC_FENCES * 99 / 100] / 1000),
+	    (unsigned long long)(t[VC_FENCES - 1] / 1000), VC_FENCES);
+	fflush(stdout);
+}
+
 /*
  * Native context's shared page, a blob of the host's, and on it the
  * guest's requests: VC_REQS i915 contexts, then VC_REQS i915 VMs, on one
@@ -662,6 +726,7 @@ requests(int fd)
 	else
 		printf("vgpu_client: second map %s\n",
 		    vc_map(fd, &cb, VC_SHMEM) == NULL ? "refused" : "made");
+	fences(fd);
 }
 
 /*

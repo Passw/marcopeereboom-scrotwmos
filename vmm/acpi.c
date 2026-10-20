@@ -70,8 +70,10 @@ _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the net window");
 _Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the uplink window");
-_Static_assert(VGPU_MMIO_BASE + VGPU_MMIO_SIZE <= 0x100000000ULL,
-    "the GPU window must fit a Memory32Fixed descriptor");
+_Static_assert(VGPU_N_MMIO(VGPU_DEVS) <= 0x100000000ULL,
+    "the GPU windows must fit a Memory32Fixed descriptor");
+_Static_assert(6 + VGPU_DEVS <= 99,
+    "a GPU device's name, VR06 on, takes two digits");
 _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the balloon window");
 _Static_assert(PCI_ECAM_BASE + PCI_ECAM_SIZE <= 0x100000000ULL,
@@ -645,6 +647,7 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end,
 {
 	struct aml	a;
 	size_t		pkg;
+	int		n;
 
 	a.p = p;
 	a.n = 0;
@@ -674,9 +677,11 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end,
 	if (devs & ACPI_DEV_UPLINK)
 		device(&a, 5, (uint32_t)VUPL_MMIO_BASE,
 		    (uint32_t)VUPL_MMIO_SIZE, VUPL_IRQ);
-	if (devs & ACPI_DEV_GPU)
-		device(&a, 6, (uint32_t)VGPU_MMIO_BASE,
-		    (uint32_t)VGPU_MMIO_SIZE, VGPU_IRQ);
+	/* One GPU device, a client's; or the gfx VM's slots', VR06 on. */
+	for (n = 0; n < ((devs & ACPI_DEV_GPU_SLOTS) ? VGPU_DEVS :
+	    (devs & ACPI_DEV_GPU) ? 1 : 0); n++)
+		device(&a, (uint8_t)(6 + n), (uint32_t)VGPU_N_MMIO(n),
+		    (uint32_t)VGPU_MMIO_SIZE, (uint32_t)VGPU_N_IRQ(n));
 	if (devs & ACPI_DEV_PCI) {
 		pci0(&a, mem64_end, prt, nprt);
 		mres(&a);

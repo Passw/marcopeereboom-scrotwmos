@@ -64,6 +64,9 @@
  * (-f) only one that takes no descriptor, no framebuffer on it, and no
  * socket for stdio, as the net VM's; its timer slack is 1 ns, so its
  * vcpus' sleeps, vkr's ring waits inside the gfx VM, end on time.
+ * -Y n:rfd:ffd:efd, once for each slot n, 1 to VGPU_DEVS, or not at
+ * all, only with -W, gives slot n's GPU device (decisions 33 and 35):
+ * the socket to its dom0 vmm-gfx, its frame channel and its end pipe.
  *
  * -k boots the kernel open on a descriptor as it is — the host's own
  * vmlinuz, trusted as the host is, with -i the initramfs that carries
@@ -146,6 +149,8 @@ _Static_assert(GFXVM_CPU_MAX_PCT == SESSION_CPU_MAX_PCT,
     "must match");
 _Static_assert(GFXVM_SLOT_HV == VGPU_HV_SIZE,
     "vgpu_trunk.h GFXVM_SLOT_HV and vmm.h VGPU_HV_SIZE must match");
+_Static_assert(GFXVM_SLOTS == VGPU_DEVS,
+    "vgpu_trunk.h GFXVM_SLOTS and vmm.h VGPU_DEVS must match");
 #include "kernel/fb_cmdline.h"
 
 #include <sys/prctl.h>
@@ -195,6 +200,37 @@ parse_num(const char *s, int min, const char *what)
 		errx(VMM_EXIT_FAILURE, "-%s %s: not a number in [%d, %d]",
 		    what, s, min, INT_MAX);
 	return ((int)v);
+}
+
+/*
+ * -Y n:rfd:ffd:efd: slot n's GPU device, 1 to VGPU_DEVS, its three
+ * descriptors into rfd, ffd and efd at n - 1; each slot once.
+ */
+static void
+parse_slotdev(const char *s, int *rfd, int *ffd, int *efd)
+{
+	char	 b[64], *f[4], *p;
+	int	 i, n;
+
+	if (strlen(s) >= sizeof(b))
+		errx(VMM_EXIT_FAILURE, "-Y %s: not n:rfd:ffd:efd", s);
+	strcpy(b, s);
+	for (i = 0, p = b; i < 4; i++) {
+		f[i] = p;
+		if ((p = strchr(p, ':')) != NULL)
+			*p++ = '\0';
+		if ((p == NULL) != (i == 3) || *f[i] == '\0')
+			errx(VMM_EXIT_FAILURE, "-Y %s: not n:rfd:ffd:efd", s);
+	}
+	n = parse_num(f[0], 1, "Y");
+	if (n > VGPU_DEVS)
+		errx(VMM_EXIT_FAILURE, "-Y %s: slot %d of %d", s, n,
+		    VGPU_DEVS);
+	if (rfd[n - 1] >= 0)
+		errx(VMM_EXIT_FAILURE, "-Y %s: slot %d twice", s, n);
+	rfd[n - 1] = parse_num(f[1], 0, "Y");
+	ffd[n - 1] = parse_num(f[2], 0, "Y");
+	efd[n - 1] = parse_num(f[3], 0, "Y");
 }
 
 /* A byte count for -m: plain decimal, no unit (the launcher expands K/M/G). */
@@ -276,7 +312,8 @@ fd_option(struct fdopt *o, int fd, const char *opt, int mode)
 		err(VMM_EXIT_FAILURE, "-%s %d", opt, fd);
 	if (mode != -1 && (fl & O_ACCMODE) != mode)
 		errx(VMM_EXIT_FAILURE, "-%s %d: not %s", opt, fd,
-		    mode == O_RDONLY ? "read-only" : "read-write");
+		    mode == O_RDONLY ? "read-only" : mode == O_WRONLY ?
+		    "write-only" : "read-write");
 }
 
 /*
@@ -667,7 +704,8 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[11];	/* fbkiMRE, sn, TL or W, CV */
+	/* fbkiMRE, sn, TL or W, CV, and -Y's three a slot */
+	struct fdopt		 fds[11 + 3 * VGPU_DEVS];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -687,7 +725,11 @@ main(int argc, char **argv)
 	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
 	int			 efd = -1;	/* -E: the end pipe */
 	int			 g3d;		/* -G names a 3D path */
-	int			 g;		/* -R, a 3D path served */
+	int			 gs[VGPU_DEVS], ng;	/* -R's, 3D paths */
+	/* -Y: the gfx VM's slots' devices, ny of them */
+	int			 yrfd[VGPU_DEVS], yffd[VGPU_DEVS];
+	int			 yefd[VGPU_DEVS], ny = 0;
+	int			 i;
 	int			 vfc = -1;	/* -C: the VFIO container */
 	int			 vfg = -1;	/* -V: the GPU's group */
 	int			 scrub = 0;	/* -X: the scrub */
@@ -740,9 +782,11 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
+	for (i = 0; i < VGPU_DEVS; i++)
+		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:W:X")) !=
-	    -1) {
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:W:XY:"))
+	    != -1) {
 		switch (ch) {
 		case 'A':
 			if ((why = vfio_addrs(optarg)) != NULL)
@@ -855,6 +899,10 @@ main(int argc, char **argv)
 		case 'W':
 			wct = parse_num(optarg, 0, "W");
 			break;
+		case 'Y':
+			parse_slotdev(optarg, yrfd, yffd, yefd);
+			ny++;
+			break;
 		case 't':
 			tmo = parse_num(optarg, 0, "t");
 			break;
@@ -872,7 +920,7 @@ main(int argc, char **argv)
 			    " [-C fd -V fd -A addr[,addr...] [-X]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]] |"
-			    " -W fd]");
+			    " -W fd [-Y n:fd:fd:fd ...]]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -966,7 +1014,8 @@ main(int argc, char **argv)
 		    "-W takes no -T: the gfx VM is not the net VM");
 	if (wct >= 0 && (gpath != NULL || gfx >= 0 || efd >= 0))
 		errx(VMM_EXIT_FAILURE,
-		    "-W takes no -G, -R or -E: the gfx VM has no GPU device");
+		    "-W takes no -G, -R or -E: the gfx VM's GPU devices are "
+		    "-Y's");
 	if (wct >= 0 && (upl >= 0 || net >= 0 || netip != NULL ||
 	    share >= 0 || share_gid != 0 || peers != NULL))
 		errx(VMM_EXIT_FAILURE,
@@ -981,6 +1030,12 @@ main(int argc, char **argv)
 	if (wct >= 0 && user != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -u: the gfx VM runs no user's programs");
+	if (ny > 0 && wct < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-Y needs -W: the slots' devices are the gfx VM's");
+	if (ny > 0 && ny != VGPU_DEVS)
+		errx(VMM_EXIT_FAILURE,
+		    "-Y: %d slots of %d; every slot or none", ny, VGPU_DEVS);
 	if (ctl >= 0 || wct >= 0)
 		stdio_no_socket(ctl >= 0 ? "T" : "W");
 	if ((ctl >= 0 || wct >= 0 || scrub) && bus >= 0)
@@ -1031,6 +1086,16 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "-E %d: not a pipe", efd);
 		nfd++;
 	}
+	/* Each slot's: its socket, its frame channel, its end pipe. */
+	for (i = 0; i < ny; i++) {
+		fd_option(&fds[nfd++], yrfd[i], "Y", O_RDWR);
+		fd_option(&fds[nfd++], yffd[i], "Y", O_RDWR);
+		fd_option(&fds[nfd], yefd[i], "Y", O_WRONLY);
+		if (!S_ISFIFO(fds[nfd].st.st_mode))
+			errx(VMM_EXIT_FAILURE, "-Y %d: %d is not a pipe",
+			    i + 1, yefd[i]);
+		nfd++;
+	}
 	/*
 	 * /dev/kvm, opened by the launcher: under the monitor the VMM's root
 	 * has no /dev.  The kvm device and nothing else, read-write.
@@ -1067,7 +1132,7 @@ main(int argc, char **argv)
 			err(VMM_EXIT_FAILURE, "open %s", blob);
 		expect = hash;
 	}
-	if (vm_create(&vm, ram, kvm, ncpu, g3d) != 0)
+	if (vm_create(&vm, ram, kvm, ncpu, g3d || ny > 0) != 0)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */
@@ -1155,6 +1220,12 @@ main(int argc, char **argv)
 	 */
 	if (gpath != NULL && (!fb || vgpu_start(&vm, gpath, gfx, efd) != 0))
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
+	/*
+	 * The gfx VM's slots' devices, set up together, before the guest
+	 * exists; a slot whose vmm-gfx fails is dead, the rest go on.
+	 */
+	if (ny > 0 && vgpu_slots_start(&vm, yrfd, yffd, yefd) != 0)
+		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
 	    user, netip, ctl >= 0, wct >= 0, ntohl(dns.s_addr), ntp, nntp,
 	    !as_is || signed_blob);
@@ -1174,6 +1245,8 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_UPLINK;
 	if (gpath != NULL)
 		devs |= ACPI_DEV_GPU;
+	if (ny > 0)
+		devs |= ACPI_DEV_GPU_SLOTS;
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");
@@ -1226,13 +1299,14 @@ main(int argc, char **argv)
 	 * route table's with a PCI function that has MSI or MSI-X, and a
 	 * GPU's with its device descriptors.
 	 */
-	if ((g = vgpu_region()) == -2)
+	if ((ng = vgpu_region(gs)) < 0)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
-	if (g >= 0)
+	if (ng > 0)
 		sockets_take_none(bus, net);
 	if (vfg >= 0)
 		nvfd = vfio_fds(vfd, VFIO_FN_MAX);
-	if (vmm_seccomp_install(ctl >= 0, wct, g, pci_msix(), vfd, nvfd) != 0)
+	if (vmm_seccomp_install(ctl >= 0, wct, gs, ng, pci_msix(), vfd,
+	    nvfd) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();

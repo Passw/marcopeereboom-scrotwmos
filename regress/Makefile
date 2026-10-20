@@ -461,8 +461,8 @@ $(B)/test_gkms: test_gkms.c ../bin/scrotwmd/guest_kms.c ../bin/scrotwmd/guest_km
 # The held chain's timer is 1 second here, not 10: the test waits it out.
 # The VMM's filter too: a child installs it as the device leaves it.
 $(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
-    $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
-    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
+    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
     ../lib/libsession/net_switch.h \
     ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -DVGPU_HOLD_MS=1000 -o $@ \
@@ -587,7 +587,7 @@ $(TS)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fus
 # The GPU device's 3D path: four vcpu threads, its io thread and the fake
 # vmm-gfx on a thread of its own, at once (test_four).
 $(TS)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
-    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/vgpu_wire.h \
+    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/vgpu_wire.h \
     ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h | $(TS)
 	$(TSAN_CC) $(TSAN_FLAGS) -DVGPU_HOLD_MS=1000 -o $@ test_vgpu.c \
 		vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
@@ -801,8 +801,8 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
 # its corpus one good chain of each command.  An input may hold the
 # largest command the device takes (-max_len).
 $(B)/fuzz_vgpu: fuzz_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
-    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
-    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
+    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
     ../lib/libsession/net_switch.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
@@ -813,8 +813,8 @@ $(B)/fuzz_vgpu: fuzz_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
 # at setup and with chains held, to the VMM's reader.  Its corpus
 # one good answer of each kind and one of each refusal.
 $(B)/fuzz_vgfx: fuzz_vgfx.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
-    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
-    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
+    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
     ../lib/libsession/net_switch.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \

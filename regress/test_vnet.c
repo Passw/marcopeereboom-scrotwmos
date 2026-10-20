@@ -2148,7 +2148,7 @@ upl_flap_child(int ps, int rd, int wr)
 	q_off = 2;
 	driver_up();
 	slot = rx_post(RXBUF);
-	if (vmm_seccomp_install(1, -1, -1, 0, NULL, 0) != 0)
+	if (vmm_seccomp_install(1, -1, NULL, 0, 0, NULL, 0) != 0)
 		_exit(3);
 	if (write(wr, &c, 1) != 1 || read(rd, &c, 1) != 1 || c != 'G')
 		_exit(4);
@@ -2405,7 +2405,7 @@ real_uplink(void)
 	if (pid == 0) {
 		struct sockaddr_ll	to;
 
-		if (vmm_seccomp_install(1, -1, -1, 0, NULL, 0) != 0)
+		if (vmm_seccomp_install(1, -1, NULL, 0, 0, NULL, 0) != 0)
 			_exit(3);
 		upl_frame(f, 60, 50);
 		if (send(ps, f, 60, 0) != 60)

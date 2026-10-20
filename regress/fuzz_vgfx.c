@@ -353,6 +353,7 @@ device_up(int venus, const uint8_t *m, size_t n)
 	uint8_t		buf[VGW_READ_GFX];
 	uint32_t	id = venus ? VGPU_CAPSET_VENUS : VGPU_CAPSET_DRM;
 	int		sv[2], rv, good;
+	int		g[VGPU_DEVS];
 
 	if (vgfx_pair(sv) != 0)
 		abort();
@@ -371,7 +372,7 @@ device_up(int venus, const uint8_t *m, size_t n)
 	/* A CAPSET refused: the no-GPU path, -R closed (decision 11). */
 	if (vgpu_start(&vm, venus ? "venus" : "nctx", sv[0], -1) != 0)
 		abort();
-	if ((vgpu_region() >= 0) != good)
+	if ((vgpu_region(g) == 1) != good)
 		abort();
 	if (!good)
 		return (-1);

@@ -22,7 +22,7 @@
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 bench
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 clients \
  *	    cmd1 cmd2
- *	trunk_bench -v vmm -k blob -K sha256 boot runs
+ *	trunk_bench -v vmm -k blob -K sha256 [-y fake] boot runs
  *
  * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
  * each port a pair whose gfx VM end takes no descriptor and whose client
@@ -58,7 +58,10 @@
  * boot starts the blob as it is, the gfx VM's image, runs times:
  * boot to ready is the VMM's start to its first client's END, a port
  * closed, held to decision 8's 5 s at p99; the first start also ends a
- * second slot's client and a deleted slot's next one.
+ * second slot's client and a deleted slot's next one.  With -y, the gfx
+ * VM has its four slots' GPU devices (-Y): each slot's dom0
+ * vmm-gfx is fake, vgfx_fake -G nctx, its frame channel and end pipe
+ * ours; each fake must take its HELLO and end clean as its VMM does.
  */
 
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
@@ -103,6 +106,11 @@
 static int		ctl = -1;		/* the monitor's end of -W */
 static int		port[GFXVM_SLOTS + 1];	/* client ends, by slot */
 static pid_t		vmm = -1;
+static const char	*yfake;		/* -y: the slots' fake vmm-gfx */
+static pid_t		yfk[GFXVM_SLOTS];
+static int		yours[2 * GFXVM_SLOTS];	/* frame channels, end pipes */
+#define Y_FD		10		/* -Y's descriptors, from */
+#define Y_HIGH		100		/* ours, kept clear of them */
 static int		failed;
 static volatile int	flood_stop;
 static uint64_t		flood_bytes[GFXVM_SLOTS + 1];
@@ -125,13 +133,81 @@ verdict(int ok, const char *line)
 		failed = 1;
 }
 
+/* A descriptor moved to Y_HIGH or above, close-on-exec. */
+static int
+high(int fd)
+{
+	int	h;
+
+	if ((h = fcntl(fd, F_DUPFD_CLOEXEC, Y_HIGH)) == -1)
+		err(1, "F_DUPFD");
+	(void)close(fd);
+	return (h);
+}
+
+/*
+ * The slots' fakes (-y): slot n's socket pair, the fake on its end as
+ * fd 3; the VMM's end into vm[3n], its frame channel's into vm[3n + 1]
+ * and its end pipe's write end into vm[3n + 2], ours kept.
+ */
+static void
+fakes(int *vm)
+{
+	char	name[16];
+	int	n, rs[2], fs[2], ep[2];
+
+	for (n = 0; n < GFXVM_SLOTS; n++) {
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+		    rs) != 0 || socketpair(AF_UNIX, SOCK_SEQPACKET |
+		    SOCK_CLOEXEC, 0, fs) != 0 || pipe2(ep, O_CLOEXEC) != 0)
+			err(1, "socketpair");
+		(void)snprintf(name, sizeof(name), "slot%d", n + 1);
+		fflush(stdout);
+		if ((yfk[n] = fork()) == -1)
+			err(1, "fork");
+		if (yfk[n] == 0) {
+			if (dup2(rs[1], 3) == -1)
+				_exit(126);
+			execl(yfake, "vgfx_fake", "-G", "nctx", "-R", "3",
+			    "-n", name, (char *)NULL);
+			_exit(127);
+		}
+		(void)close(rs[1]);
+		vm[3 * n] = high(rs[0]);
+		vm[3 * n + 1] = high(fs[0]);
+		vm[3 * n + 2] = high(ep[1]);
+		yours[2 * n] = high(fs[1]);
+		yours[2 * n + 1] = high(ep[0]);
+	}
+}
+
+/* The slots' fakes' exits, each 0: HELLO taken, ended clean. */
+static int
+fakes_end(void)
+{
+	int	n, st, ok = 1;
+
+	for (n = 0; n < GFXVM_SLOTS; n++) {
+		if (waitpid(yfk[n], &st, 0) != yfk[n] || !WIFEXITED(st) ||
+		    WEXITSTATUS(st) != 0)
+			ok = 0;
+		(void)close(yours[2 * n]);
+		(void)close(yours[2 * n + 1]);
+	}
+	return (ok);
+}
+
 /* The gfx VM's VMM, -W on fd 3, the blob on 4, the cpio on 5. */
 static void
 start(const char *vpath, const char *blob, const char *ksum,
     const char *cpio, const char *isum)
 {
-	int	sv[2], b, c = -1;
+	char	yarg[GFXVM_SLOTS][32];
+	const char	*av[32];
+	int	sv[2], b, c = -1, ym[3 * GFXVM_SLOTS], n, a;
 
+	if (yfake != NULL)
+		fakes(ym);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	if ((b = open(blob, O_RDONLY | O_CLOEXEC)) == -1)
@@ -145,15 +221,42 @@ start(const char *vpath, const char *blob, const char *ksum,
 		if (dup2(sv[1], 3) == -1 || dup2(b, 4) == -1 ||
 		    (c != -1 && dup2(c, 5) == -1))
 			_exit(126);
-		if (c == -1)
-			execl(vpath, "swm-vmm", "-W", "3", "-k", "4", "-B",
-			    "-K", ksum, "-c", "2", "-t", "600", (char *)NULL);
-		else
-			execl(vpath, "swm-vmm", "-W", "3", "-k", "4", "-B",
-			    "-K", ksum, "-i", "5", "-I", isum, "-c", "2", "-t",
-			    "600", (char *)NULL);
+		a = 0;
+		av[a++] = "swm-vmm";
+		av[a++] = "-W";
+		av[a++] = "3";
+		av[a++] = "-k";
+		av[a++] = "4";
+		av[a++] = "-B";
+		av[a++] = "-K";
+		av[a++] = ksum;
+		if (c != -1) {
+			av[a++] = "-i";
+			av[a++] = "5";
+			av[a++] = "-I";
+			av[a++] = isum;
+		}
+		for (n = 0; yfake != NULL && n < GFXVM_SLOTS; n++) {
+			if (dup2(ym[3 * n], Y_FD + 3 * n) == -1 ||
+			    dup2(ym[3 * n + 1], Y_FD + 3 * n + 1) == -1 ||
+			    dup2(ym[3 * n + 2], Y_FD + 3 * n + 2) == -1)
+				_exit(126);
+			(void)snprintf(yarg[n], sizeof(yarg[n]),
+			    "%d:%d:%d:%d", n + 1, Y_FD + 3 * n,
+			    Y_FD + 3 * n + 1, Y_FD + 3 * n + 2);
+			av[a++] = "-Y";
+			av[a++] = yarg[n];
+		}
+		av[a++] = "-c";
+		av[a++] = "2";
+		av[a++] = "-t";
+		av[a++] = "600";
+		av[a] = NULL;
+		execv(vpath, (char *const *)av);
 		_exit(127);
 	}
+	for (n = 0; yfake != NULL && n < 3 * GFXVM_SLOTS; n++)
+		(void)close(ym[n]);
 	(void)close(sv[1]);
 	(void)close(b);
 	if (c != -1)
@@ -670,7 +773,7 @@ boot(const char *vpath, const char *blob, const char *ksum, int runs)
 {
 	uint64_t	t[BOOT_RUNS], t0;
 	char		line[192];
-	int		r, c, c2, ok = 1, more = 1, st;
+	int		r, c, c2, ok = 1, more = 1, st, fk = 1;
 
 	for (r = 0; r < runs; r++) {
 		t0 = now_ns();
@@ -698,6 +801,8 @@ boot(const char *vpath, const char *blob, const char *ksum, int runs)
 		}
 		del(1);
 		st = stop();
+		if (yfake != NULL)
+			fk = fakes_end() && fk;
 		printf("trunk_bench: boot run %d: ready in %llu ms, swm-vmm "
 		    "exit %d\n", r + 1, t[r] == UINT64_MAX ? 0ULL :
 		    (unsigned long long)(t[r] / 1000000), st);
@@ -708,6 +813,9 @@ boot(const char *vpath, const char *blob, const char *ksum, int runs)
 	    "VM's END, its port closed; each VMM ends clean");
 	verdict(more, "boot: a second slot, and a deleted slot's next tag, "
 	    "the same");
+	if (yfake != NULL)
+		verdict(fk, "boot: -Y, each slot's fake vmm-gfx took its HELLO "
+		    "and ended clean with its VMM");
 	qsort(t, (size_t)runs, sizeof(t[0]), cmp_u64);
 	(void)snprintf(line, sizeof(line), "boot: ready p50 %llu ms p99 "
 	    "%llu ms over %d starts, bar %d", (unsigned long long)
@@ -724,7 +832,7 @@ main(int argc, char **argv)
 	int		 ch, i, st;
 
 	(void)signal(SIGPIPE, SIG_IGN);
-	while ((ch = getopt(argc, argv, "I:i:K:k:v:")) != -1) {
+	while ((ch = getopt(argc, argv, "I:i:K:k:v:y:")) != -1) {
 		switch (ch) {
 		case 'I':
 			isum = optarg;
@@ -741,6 +849,9 @@ main(int argc, char **argv)
 		case 'v':
 			vpath = optarg;
 			break;
+		case 'y':
+			yfake = optarg;
+			break;
 		default:
 			errx(2, "usage");
 		}
@@ -755,6 +866,8 @@ main(int argc, char **argv)
 		boot(vpath, blob, ksum, ch);
 		return (failed);
 	}
+	if (yfake != NULL)
+		errx(2, "-y is boot's");
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||
 	    isum == NULL || argc < 1 ||
 	    (strcmp(argv[0], "bench") != 0 &&

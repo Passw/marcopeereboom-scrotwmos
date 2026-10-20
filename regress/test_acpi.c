@@ -689,6 +689,49 @@ main(void)
 		    sizeof(mres_dev)) != NULL &&
 		    sums_to_zero(dsdt, rd32(dsdt, 4)),
 		    "PCI: every device, the bus and 64 vcpus fit the 4K block");
+
+		/*
+		 * The gfx VM's slots' devices (-Y; doc/design-gfx-vm.md,
+		 * decision 36): VR06 to VR09, each its window and its line,
+		 * byte for byte, beside every other device, the bus and the
+		 * most vcpus, in the 4K; a client's GPU, VR06 alone.
+		 */
+		{
+			uint8_t		d[sizeof(console_dev)];
+			uint32_t	v;
+			int		n, ok;
+
+			used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
+			    ACPI_DEV_DISK | ACPI_DEV_FS | ACPI_DEV_BALLOON |
+			    ACPI_DEV_NET | ACPI_DEV_UPLINK |
+			    ACPI_DEV_GPU_SLOTS | ACPI_DEV_PCI, VMM_NVCPU_MAX,
+			    PCI_MEM64_END, NULL, 0);
+			dsdt = chain(buf, NULL, NULL);
+			ok = used > 0 && used <= LEN && dsdt != NULL &&
+			    sums_to_zero(dsdt, rd32(dsdt, 4));
+			for (n = 0; ok && n < VGPU_DEVS; n++) {
+				memcpy(d, console_dev, sizeof(d));
+				d[6] = (uint8_t)('6' + n);
+				d[28] = (uint8_t)(6 + n);
+				v = (uint32_t)VGPU_N_MMIO(n);
+				memcpy(d + 42, &v, 4);
+				v = (uint32_t)VGPU_N_IRQ(n);
+				memcpy(d + 55, &v, 4);
+				ok = find(dsdt + 36, rd32(dsdt, 4) - 36, d,
+				    sizeof(d)) != NULL;
+			}
+			CHECK(ok && find(dsdt, rd32(dsdt, 4), "VR10", 4) ==
+			    NULL, "gfx VM: VR06 to VR09 at 0xd0006000 to "
+			    "0xd0009000, lines 11 to 14, with every device in "
+			    "the 4K");
+			used = acpi_build(buf, LEN, BASE, ACPI_DEV_GPU, 1,
+			    PCI_MEM64_END, NULL, 0);
+			dsdt = chain(buf, NULL, NULL);
+			CHECK(used > 0 && dsdt != NULL &&
+			    find(dsdt, rd32(dsdt, 4), "VR06", 4) != NULL &&
+			    find(dsdt, rd32(dsdt, 4), "VR07", 4) == NULL,
+			    "a client's GPU: VR06 alone");
+		}
 	}
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
