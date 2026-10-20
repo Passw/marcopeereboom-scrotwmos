@@ -8942,16 +8942,19 @@ main(int argc, char **argv)
 				aw[6] = (char *)"marco";
 				aw[7] = (char *)"htop";
 				aw[8] = NULL;
+				/*
+				 * As root, no swmdata open: refused before
+				 * any password is read (store_on).
+				 */
 				puts_to(pf, "marcob cherry12\n", 0600);
 				ok = ok && run_log("ad3", NULL, NULL, aw) ==
 				    1 && logged("ad3", geteuid() != 0 ?
-				    "must run as root" : "not one line of the "
-				    "user's") && !logged_quiet("ad3", "marcob");
+				    "must run as root" : "swmdata is not open") &&
+				    !logged_quiet("ad3", "marcob");
 				puts_to(pf, "marco banana12\nmarco x\n", 0600);
 				ok = ok && run_log("ad4", NULL, NULL, aw) ==
 				    1 && logged("ad4", geteuid() != 0 ?
-				    "must run as root" : "not one line of the "
-				    "user's");
+				    "must run as root" : "swmdata is not open");
 				if (geteuid() != 0)
 					ok = ok && !logged_quiet("ad4",
 					    "--passwords");
@@ -8966,7 +8969,7 @@ main(int argc, char **argv)
 					err(1, "stdin");
 				ok = ok && run_log("ad5", NULL, NULL, aw) ==
 				    1 && logged("ad5", geteuid() != 0 ?
-				    "must run as root" : "no terminal to ask");
+				    "must run as root" : "swmdata is not open");
 				if (dup2(fd0, STDIN_FILENO) < 0 ||
 				    close(fd0) != 0)
 					err(1, "stdin back");
