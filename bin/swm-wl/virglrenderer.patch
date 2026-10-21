@@ -58,7 +58,12 @@ This tree's own:
   - the format table compiled once, in libgallium, not again in each
     target that uses gallium;
   - no Vulkan loader: the program defines vkGetInstanceProcAddr, so
-    vtest and the render server, programs that do not, are not built.
+    vtest and the render server, programs that do not, are not built;
+  - in the gfx VM's build alone (SWM_GFXVM), a shm blob, Venus's ring
+    or a reply stream, is host-visible, coherent memory of
+    one private VkDevice on the slot's device, mapped for vkr and
+    exported as a dma-buf, never a memfd (doc/design-gfx-vm.md,
+    decision 52).
 
 diff -ru a/virglrenderer-1.3.0/meson.build b/virglrenderer-1.3.0/meson.build
 --- a/meson.build
@@ -838,10 +843,260 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_common.h b/virglrenderer-1.3.0/src/
     }
     return NULL;
  }
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.c b/virglrenderer-1.3.0/src/venus/vkr_context.c
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -183,10 +183,181 @@
+    return true;
+ }
+ 
++#ifdef SWM_GFXVM
++/*
++ * scrotwmos, the gfx VM's vmm-gfx (doc/design-gfx-vm.md, decision 52): a
++ * shm blob, Venus's ring or a reply stream, is no memfd here.  It is
++ * host-visible, coherent memory of one private VkDevice on the slot's
++ * device, made at the first such blob and kept for the process's life,
++ * mapped for vkr and exported as a dma-buf; anv maps memory it exports
++ * write-combined, whatever its type.  Its pages are a GEM object of the
++ * slot's device, which dom0's slot vmm-gfx made and faults in, charged to
++ * that one's cgroup: a client of the gfx VM maps dom0's memory, never the
++ * gfx VM's RAM.  A device that cannot be made, or has no such memory
++ * type, refuses every shm blob.
++ */
++static struct {
++   bool ok;
++   VkDevice dev;
++   uint32_t type;
++   PFN_vkAllocateMemory AllocateMemory;
++   PFN_vkFreeMemory FreeMemory;
++   PFN_vkMapMemory MapMemory;
++   PFN_vkUnmapMemory UnmapMemory;
++   PFN_vkGetMemoryFdKHR GetMemoryFdKHR;
++} vkr_gfxvm;
++
++static void
++vkr_gfxvm_init_once(void)
++{
++   static const char *exts[] = {
++      "VK_KHR_external_memory_fd",
++      "VK_EXT_external_memory_dma_buf",
++   };
++   const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++   struct vulkan_library lib = { 0 };
++   VkPhysicalDeviceMemoryProperties props;
++   VkPhysicalDevice pdev;
++   VkInstance inst;
++   uint32_t i, n = 0;
++   float prio = 1.0f;
++
++   if (!vkr_library_load(&lib))
++      return;
++   PFN_vkGetInstanceProcAddr gipa = lib.GetInstanceProcAddr;
++   PFN_vkCreateInstance create_instance =
++      (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance");
++   const VkApplicationInfo app = {
++      .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
++      .apiVersion = VK_API_VERSION_1_1,
++   };
++   const VkInstanceCreateInfo ii = {
++      .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
++      .pApplicationInfo = &app,
++   };
++   if (!create_instance || create_instance(&ii, NULL, &inst) != VK_SUCCESS)
++      return;
++   PFN_vkDestroyInstance destroy_instance =
++      (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
++   PFN_vkEnumeratePhysicalDevices enum_devices =
++      (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
++   PFN_vkGetPhysicalDeviceMemoryProperties mem_props =
++      (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(
++         inst, "vkGetPhysicalDeviceMemoryProperties");
++   PFN_vkCreateDevice create_device =
++      (PFN_vkCreateDevice)gipa(inst, "vkCreateDevice");
++   PFN_vkGetDeviceProcAddr gdpa =
++      (PFN_vkGetDeviceProcAddr)gipa(inst, "vkGetDeviceProcAddr");
++   if (!destroy_instance)
++      return;
++   /* The jail holds the slot's node alone: exactly one device. */
++   if (!enum_devices || !mem_props || !create_device || !gdpa ||
++       enum_devices(inst, &n, NULL) != VK_SUCCESS || n != 1 ||
++       enum_devices(inst, &n, &pdev) != VK_SUCCESS || n != 1)
++      goto fail;
++   mem_props(pdev, &props);
++   for (i = 0; i < props.memoryTypeCount; i++) {
++      if ((props.memoryTypes[i].propertyFlags & want) == want)
++         break;
++   }
++   if (i == props.memoryTypeCount)
++      goto fail;
++   const VkDeviceQueueCreateInfo qi = {
++      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++      .queueFamilyIndex = 0,
++      .queueCount = 1,
++      .pQueuePriorities = &prio,
++   };
++   const VkDeviceCreateInfo di = {
++      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
++      .queueCreateInfoCount = 1,
++      .pQueueCreateInfos = &qi,
++      .enabledExtensionCount = ARRAY_SIZE(exts),
++      .ppEnabledExtensionNames = exts,
++   };
++   if (create_device(pdev, &di, NULL, &vkr_gfxvm.dev) != VK_SUCCESS)
++      goto fail;
++   PFN_vkDestroyDevice destroy_device =
++      (PFN_vkDestroyDevice)gdpa(vkr_gfxvm.dev, "vkDestroyDevice");
++   vkr_gfxvm.type = i;
++   vkr_gfxvm.AllocateMemory =
++      (PFN_vkAllocateMemory)gdpa(vkr_gfxvm.dev, "vkAllocateMemory");
++   vkr_gfxvm.FreeMemory = (PFN_vkFreeMemory)gdpa(vkr_gfxvm.dev, "vkFreeMemory");
++   vkr_gfxvm.MapMemory = (PFN_vkMapMemory)gdpa(vkr_gfxvm.dev, "vkMapMemory");
++   vkr_gfxvm.UnmapMemory = (PFN_vkUnmapMemory)gdpa(vkr_gfxvm.dev, "vkUnmapMemory");
++   vkr_gfxvm.GetMemoryFdKHR =
++      (PFN_vkGetMemoryFdKHR)gdpa(vkr_gfxvm.dev, "vkGetMemoryFdKHR");
++   vkr_gfxvm.ok = vkr_gfxvm.AllocateMemory && vkr_gfxvm.FreeMemory &&
++                  vkr_gfxvm.MapMemory && vkr_gfxvm.UnmapMemory &&
++                  vkr_gfxvm.GetMemoryFdKHR;
++   if (vkr_gfxvm.ok)
++      return;
++   if (destroy_device)
++      destroy_device(vkr_gfxvm.dev, NULL);
++   vkr_gfxvm.dev = VK_NULL_HANDLE;
++fail:
++   destroy_instance(inst, NULL);
++}
++
++static void
++vkr_gfxvm_free(VkDeviceMemory mem)
++{
++   vkr_gfxvm.UnmapMemory(vkr_gfxvm.dev, mem);
++   vkr_gfxvm.FreeMemory(vkr_gfxvm.dev, mem, NULL);
++}
++
++/* size bytes of it, mapped at *ptr, its dma-buf *fd; false, nothing made. */
++static bool
++vkr_gfxvm_alloc(uint64_t size, VkDeviceMemory *mem, void **ptr, int *fd)
++{
++   static once_flag once = ONCE_FLAG_INIT;
++
++   call_once(&once, vkr_gfxvm_init_once);
++   if (!vkr_gfxvm.ok)
++      return false;
++   const VkExportMemoryAllocateInfo ei = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   const VkMemoryAllocateInfo ai = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &ei,
++      .allocationSize = size,
++      .memoryTypeIndex = vkr_gfxvm.type,
++   };
++   if (vkr_gfxvm.AllocateMemory(vkr_gfxvm.dev, &ai, NULL, mem) != VK_SUCCESS)
++      return false;
++   const VkMemoryGetFdInfoKHR fi = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
++      .memory = *mem,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   *fd = -1;
++   if (vkr_gfxvm.MapMemory(vkr_gfxvm.dev, *mem, 0, VK_WHOLE_SIZE, 0, ptr) !=
++       VK_SUCCESS) {
++      vkr_gfxvm.FreeMemory(vkr_gfxvm.dev, *mem, NULL);
++      return false;
++   }
++   if (vkr_gfxvm.GetMemoryFdKHR(vkr_gfxvm.dev, &fi, fd) != VK_SUCCESS || *fd < 0) {
++      vkr_gfxvm_free(*mem);
++      return false;
++   }
++   return true;
++}
++#endif
++
+ static inline void
+ vkr_context_free_resource(struct hash_entry *entry)
+ {
+    struct vkr_resource *res = entry->data;
++#ifdef SWM_GFXVM
++   if (res->gfxvm_mem != VK_NULL_HANDLE) {
++      vkr_gfxvm_free(res->gfxvm_mem);
++      free(res);
++      return;
++   }
++#endif
+    if (res->fd_type == VIRGL_RESOURCE_FD_SHM)
+       munmap(res->u.data, res->size);
+    else if (res->u.fd >= 0)
+@@ -235,6 +406,9 @@
+    res->res_id = res_id;
+    res->fd_type = fd_type;
+    res->size = blob_size;
++#ifdef SWM_GFXVM
++   res->gfxvm_mem = VK_NULL_HANDLE;
++#endif
+ 
+    /* fd and mmap_ptr cannot be valid at the same time, but allowed to be -1 and NULL */
+    assert(fd < 0 || !mmap_ptr);
+@@ -280,6 +454,30 @@
+ {
+    assert(!vkr_context_get_resource(ctx, res_id));
+ 
++#ifdef SWM_GFXVM
++   VkDeviceMemory mem;
++   void *ptr;
++   int fd;
++
++   if (!vkr_gfxvm_alloc(blob_size, &mem, &ptr, &fd))
++      return false;
++   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size,
++                                             VIRGL_RESOURCE_FD_SHM, -1, ptr)) {
++      close(fd);
++      vkr_gfxvm_free(mem);
++      return false;
++   }
++   vkr_context_get_resource(ctx, res_id)->gfxvm_mem = mem;
++
++   *out_blob = (struct virgl_context_blob){
++      .type = VIRGL_RESOURCE_FD_DMABUF,
++      .u.fd = fd,
++      /* anv maps what it exports write-combined */
++      .map_info = VIRGL_RENDERER_MAP_CACHE_WC,
++   };
++
++   return true;
++#else
+    int fd = os_create_anonymous_file(blob_size, "vkr-shmem");
+    if (fd < 0)
+       return false;
+@@ -304,6 +502,7 @@
+    };
+ 
+    return true;
++#endif
+ }
+ 
+ static bool
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src/venus/vkr_context.h
 --- a/src/venus/vkr_context.h
 +++ b/src/venus/vkr_context.h
-@@ -167,17 +167,13 @@
+@@ -32,6 +32,15 @@
+    } u;
+ 
+    size_t size;
++
++#ifdef SWM_GFXVM
++   /*
++    * The gfx VM's build (scrotwmos, doc/design-gfx-vm.md, decision 52): a
++    * shm resource vkr made here is memory of its private device, mapped
++    * where u says, and freed with it; VK_NULL_HANDLE for any other.
++    */
++   VkDeviceMemory gfxvm_mem;
++#endif
+ };
+ 
+ enum vkr_context_validate_level {
+@@ -167,17 +176,13 @@
  }
  
  static inline bool
@@ -860,7 +1115,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
     return true;
  }
  
-@@ -188,9 +184,6 @@
+@@ -188,9 +193,6 @@
                           const void *id_handle)
  {
     const vkr_object_id id = vkr_cs_handle_load_id((const void **)id_handle, type);
@@ -870,7 +1125,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
     return vkr_object_alloc(size, type, id);
  }
  
-@@ -201,23 +194,24 @@
+@@ -201,23 +203,24 @@
  vkr_context_add_object(struct vkr_context *ctx, struct vkr_object *obj)
  {
     assert(vkr_is_recognized_object_type(obj->type));

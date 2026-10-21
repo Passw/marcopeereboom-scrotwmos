@@ -46,9 +46,12 @@
 #define VN_DESTROY_PIPELINE	67
 #define VN_CREATE_PIPELINE_LAYOUT 68
 #define VN_DESTROY_PIPELINE_LAYOUT 69
+#define VN_ENUM_VERSION		137	/* vkEnumerateInstanceVersion */
 #define VN_SET_REPLY_STREAM	178	/* vkSetReplyCommandStreamMESA */
+#define VN_SEEK_REPLY_STREAM	179	/* vkSeekReplyCommandStreamMESA */
 #define VN_CREATE_RING		188	/* vkCreateRingMESA */
 #define VN_DESTROY_RING		189	/* vkDestroyRingMESA */
+#define VN_NOTIFY_RING		190	/* vkNotifyRingMESA */
 #define VN_REPLY		1	/* VK_COMMAND_GENERATE_REPLY_BIT_EXT */
 
 /* sTypes */
@@ -68,6 +71,7 @@
 #define VN_RING_BUF		64	/* the ring's buffer, in the blob */
 #define VN_RING_BUF_SIZE	4096
 #define VN_RING_EXTRA		(VN_RING_BUF + VN_RING_BUF_SIZE)
+#define VN_RING_IDLE		1	/* VK_RING_STATUS_IDLE_BIT_MESA */
 
 struct vn_cs {
 	uint8_t	b[1024];
@@ -134,6 +138,35 @@ vn_destroy_ring(struct vn_cs *cs)
 {
 	vn_cmd(cs, VN_DESTROY_RING, 0);
 	vn_u64(cs, VN_RING_ID);
+}
+
+/* vkNotifyRingMESA: the ring's thread, idle, woken to read to seqno. */
+static inline void
+vn_notify_ring(struct vn_cs *cs, uint32_t seqno)
+{
+	vn_cmd(cs, VN_NOTIFY_RING, 0);
+	vn_u64(cs, VN_RING_ID);
+	vn_u32(cs, seqno);
+	vn_u32(cs, 0);			/* flags */
+}
+
+/* vkSeekReplyCommandStreamMESA: the next reply at position. */
+static inline void
+vn_seek_reply(struct vn_cs *cs, uint64_t position)
+{
+	vn_cmd(cs, VN_SEEK_REPLY_STREAM, 0);
+	vn_u64(cs, position);
+}
+
+/*
+ * vkEnumerateInstanceVersion, replied: the command's type, VK_SUCCESS,
+ * a pointer of 1 and the version, at the reply stream's offset.
+ */
+static inline void
+vn_enum_version(struct vn_cs *cs)
+{
+	vn_cmd(cs, VN_ENUM_VERSION, VN_REPLY);
+	vn_u64(cs, 1);			/* pApiVersion */
 }
 
 /*

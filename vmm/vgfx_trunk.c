@@ -49,8 +49,12 @@
  * descriptor that is not a dma-buf of the size, or no reply in
  * GFXVM_MAPX_MS closes the port; a dead slot closes it with no strike;
  * a reply of UNKNOWN, KIND or FAILED, an honest race with the gfx VM's
- * unref, is a MAP_REPLY not OK to the client, its port kept.  A reply
- * that answers no MAPX ends the slot's channel.
+ * unref, is a MAP_REPLY not OK to the client, its port kept.  So is an
+ * OK reply whose cache type is not the one of the gfx VM's own live map
+ * of G, when it has one (decision 52): the client maps the pages as the
+ * gfx VM does, so the two maps are coherent; anv maps the memory it
+ * exports write-combined, the host keeps an object's first type.  A
+ * reply that answers no MAPX ends the slot's channel.
  *
  * The control socket's records come from the monitor alone, and so are
  * trusted for what they name, but not for their shape: a record of
@@ -672,6 +676,7 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 	struct vgt_gem		 g;
 	struct vgf_mapx		 x;
 	uint64_t		 size;
+	uint32_t		 cache;
 	int			 rv;
 
 	if (t->ops == NULL || len != sizeof(g)) {
@@ -684,7 +689,7 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 		return;
 	}
 	rv = t->ops->gem(t->ops->ctx, (uint32_t)(p - t->port) + 1, g.res,
-	    size, p->mark);
+	    size, p->mark, &cache);
 	if (rv == -2 || f->fd == -1) {
 		port_close(t, p);
 		return;
@@ -710,6 +715,7 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 	f->res = g.res;
 	f->mapseq = g.hdr.seq;
 	f->size = size;
+	f->cache = cache;
 	f->deadline = now + GFXVM_MAPX_MS * NS_MS;
 }
 
@@ -1025,9 +1031,14 @@ frame_read(struct vgt_trunk *t, int s, uint64_t now)
 	if (r.code == VGF_OK) {
 		if (nfd != 1 || r.size != f->size ||
 		    r.cache < VGW_CACHE_CACHED || r.cache > VGW_CACHE_WC ||
-		    !dmabuf_ok(fds[0], f->size) ||
-		    map_reply_send(p, f->mapseq, VGPU_RESP_OK_NODATA, r.cache,
-		    f->size, fds[0]) != 0)
+		    !dmabuf_ok(fds[0], f->size))
+			port_close(t, p);
+		else if (f->cache != 0 && r.cache != f->cache) {
+			if (map_reply_send(p, f->mapseq, VGPU_RESP_ERR_UNSPEC,
+			    0, 0, -1) != 0)
+				port_close(t, p);
+		} else if (map_reply_send(p, f->mapseq, VGPU_RESP_OK_NODATA,
+		    r.cache, f->size, fds[0]) != 0)
 			port_close(t, p);
 		else
 			t->mapx_ns = now - (f->deadline -

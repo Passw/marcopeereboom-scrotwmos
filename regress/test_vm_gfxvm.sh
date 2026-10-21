@@ -57,21 +57,35 @@
 #      Venus on anv over the slot device.  The four devices get i915's
 #      native context capset; two client swm-vmm, -G venus, get Venus's
 #      through the trunk, make their contexts, their ring blobs and
-#      their fenced commands; their MAP is refused, as the gfx VM serves
-#      none; Venus's fence round trip said, then the same client on
-#      dom0's vmm-gfx -G venus directly, the baseline; no vmm-gfx in the
-#      gfx VM killed by its filter, no strike; each slot's vmm-gfx ends
-#      clean.  A given vmm-gfx and no Intel render node fails.
+#      their fenced commands.  Each maps its ring (decision 52): the
+#      gfx VM's vmm-gfx names G, the gfx VM's VMM holds it to
+#      the slot's device and asks the slot's dom0 vmm-gfx for its
+#      dma-buf, and the client's VMM maps that.  Each then drives a ring
+#      through its map, its reply stream a second map: the commands it
+#      writes are read by vkr in the gfx VM, vkr's reply is in its
+#      stream at the place it sought, and the ring's round trip is
+#      timed.  Venus's fence and
+#      ring round trips said, then the same client on dom0's vmm-gfx -G
+#      venus directly, the baseline; no vmm-gfx in the gfx VM killed by
+#      its filter, no strike; each slot's vmm-gfx ends clean.  A given
+#      vmm-gfx and no Intel render node fails.
+#   9. A hostile image: the same, with an initramfs appended
+#      that holds the swap agent (make agent-swap, GFXVM_SWAP) as /init,
+#      which names client a's G for client b's MAP.  dom0 refuses it:
+#      a strike, b's port closed and its device ended; client a's maps,
+#      ring and measure go on untouched.  It rests on virtio-gpu's ids being
+#      one count for every device (virglhack 1, which the gfx VM's PID 1
+#      reads back): a's G is then no blob of b's slot.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
 # a quiet box: the starts are timed.
 #
-# usage: test_vm_gfxvm.sh [vmm-gfx]
+# usage: test_vm_gfxvm.sh [vmm-gfx [swap-agent]]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=43
+PLAN=56
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -83,6 +97,7 @@ PROBE="$ROOT/build/regress/jail_probe"
 GBLOB=
 STARTS=20
 GFX=${1:-}
+SWAP=${2:-}
 
 echo "=== The gfx VM's image ==="
 
@@ -259,11 +274,11 @@ done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
     [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
 	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \
-	    vgfx_fake" 12
+	    vgfx_fake" 25
 elif [ -z "$NODE" ]; then
 	fail "the real stack: an Intel render node on i915" \
 	    "none, and a vmm-gfx given"
-	skip_note "no Intel render node" 11
+	skip_note "no Intel render node" 24
 else
 	# A slot's root: the render node alone, as test_vm_gpu.sh's leg 7.
 	: > "$WORK/node"
@@ -318,16 +333,34 @@ else
 		    "the real stack, client $c: its Venus context made"
 		T="the real stack, client $c: its ring, its commands fenced,"
 		has "$F" \
-		    "venus ring blob made, its commands fenced, map refused" \
-		    "$T its MAP refused"
+		    "venus ring blob made, its commands fenced, map made" \
+		    "$T its MAP served from the slot's GEM object"
 		V=$(grep -F 'vgpu_client: venus fence p50' "$F")
 		echo "    client $c: ${V:-no fence line}"
 		has "$F" "vgpu_client: venus fence p50" \
 		    "the real stack, client $c: Venus's fence round trip timed"
+		V=$(grep -F 'vgpu_client: venus ring through the map' "$F")
+		echo "    client $c: ${V:-no ring line}"
+		has "$F" "vgpu_client: venus ring through the map: reply at" \
+		    "the real stack, client $c: its ring read by vkr, replies in its map"
+		V=$(grep -F 'vgpu_client: venus ring p50' "$F")
+		echo "    client $c: ${V:-no ring timing}"
+		has "$F" "vgpu_client: venus ring p50" \
+		    "the real stack, client $c: the ring's round trip timed"
 	done
+	T="the real stack: each client's VMM took every MAP_REPLY"
+	if grep -qF 'broke protocol' "$WORK/vclient-a.log" \
+	    "$WORK/vclient-b.log"; then
+		fail "$T" "$(grep -hF 'broke protocol' "$WORK"/vclient-?.log)"
+	else
+		pass "$T"
+	fi
+	# A jail's first process says its child's signal as 128 + it: 159
+	# is SIGSYS, the filter's kill, which the kernel says too.
 	T="the real stack: no vmm-gfx killed by its filter, no strike"
-	if grep -qE 'a jail ended: signal 31|bad content, strike' "$L"; then
-		fail "$T" "$(grep -E 'signal 31|strike' "$L" | head -2)"
+	K='fatal signal 31|a jail ended: (signal 31|status 159)|bad content, strike'
+	if grep -qE "$K" "$L"; then
+		fail "$T" "$(grep -E "$K" "$L" | head -2)"
 	else
 		pass "$T"
 	fi
@@ -344,6 +377,54 @@ else
 	echo "    dom0's Venus: ${V:-no fence line}"
 	has "$L" "vgpu_client: venus fence p50" \
 	    "the baseline: Venus's fence round trip on dom0's vmm-gfx"
+	V=$(grep -F 'vgpu_client: venus ring p50' "$L")
+	echo "    dom0's Venus: ${V:-no ring timing}"
+	has "$L" "vgpu_client: venus ring p50" \
+	    "the baseline: the ring's round trip on dom0's vmm-gfx"
+
+	# 9. A hostile image: its agent names client a's G for client b.
+	if [ -z "$SWAP" ] || [ ! -x "$SWAP" ]; then
+		skip_note "no swap agent given (make agent-swap)" 7
+	else
+		mkdir "$WORK/swap"
+		cp "$SWAP" "$WORK/swap/init"
+		(cd "$WORK/swap" && echo init | cpio --quiet -o -H newc \
+		    -R 0:0) > "$WORK/swap.cpio"
+		WSUM=$(sha256sum "$WORK/swap.cpio" | cut -d' ' -f1)
+		L="$WORK/swap.log"
+		timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
+		    -i "$WORK/swap.cpio" -I "$WSUM" \
+		    -g "unshare -Urm sh $WORK/slot.sh \"\$1\" nctx slot" \
+		    venus "$(vclient sa)" "$(vclient sb)" < /dev/null \
+		    > "$L" 2>&1
+		for f in "$L" "$WORK/vclient-sa.log" "$WORK/vclient-sb.log"
+		do
+			tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
+		done
+		V=$(grep -F '(swap)' "$L" | head -1)
+		echo "    ${V:-no swap line}"
+		has "$L" "names tag 0's G" \
+		    "a hostile image: its agent names client a's G for b"
+		has "$L" "trunk: bad content, strike 1 of 3" \
+		    "a hostile image: dom0 refuses a's G on b's slot, a strike"
+		has "$WORK/vclient-sb.log" \
+		    "vgpu: vmm-gfx broke protocol: hung up" \
+		    "a hostile image: client b's port closed, its device ended"
+		has "$WORK/vclient-sa.log" \
+		    "vgpu_client: venus ring through the map: reply at" \
+		    "a hostile image: client a's maps and ring untouched"
+		has "$WORK/vclient-sa.log" "vgpu_client: venus ring p50" \
+		    "a hostile image: client a's ring measure runs through"
+		T="a hostile image: client a's VMM sees nothing broken"
+		if grep -qE 'broke protocol|vgpu_client: FAIL' \
+		    "$WORK/vclient-sa.log"; then
+			fail "$T" "$(grep -E 'broke protocol|FAIL' \
+			    "$WORK/vclient-sa.log" | head -2)"
+		else
+			pass "$T"
+		fi
+		verdict "$L" "-Y: each slot's vmm-gfx ended clean"
+	fi
 fi
 
 tally_done

@@ -76,8 +76,8 @@ own	src/drm/drm_context.h:44	uint8_t *rsp_mem;
 own	src/drm/drm_context.h:45	uint32_t rsp_mem_sz;
 own	src/drm_hw.h:91	* guest) minus rsp_mem_offset.
 own	src/drm_hw.h:100	uint32_t rsp_mem_offset;
-own	src/venus/vkr_context.c:191	munmap(res->u.data, res->size);
-own	src/venus/vkr_context.c:242	res->u.data = mmap_ptr;
+own	src/venus/vkr_context.c:362	munmap(res->u.data, res->size);
+own	src/venus/vkr_context.c:416	res->u.data = mmap_ptr;
 own	src/venus/vkr_ring.c:20	return res->u.data + offset;
 own	src/venus/vkr_ring.c:129	ring->cmd = malloc(ring->buffer.size);
 own	src/venus/vkr_ring.c:294	if (cmd_size > ring->buffer.size) {

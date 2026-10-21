@@ -62,6 +62,11 @@
  *	vgpu_client: 3d capset 6 EINVAL, capset 4 context made
  *	vgpu_client: venus ring blob made, its commands fenced, map made
  *
+ * and, the map made, the ring driven through the guest's own mappings,
+ * its round trips timed (ring_map, below):
+ *	vgpu_client: venus ring through the map: reply at P, version V
+ *	vgpu_client: venus ring p50 A ns p99 B ns max C ns over N
+ *
  * Bare ioctls, no libdrm: it is static and alone in its initramfs.
  */
 
@@ -790,10 +795,152 @@ vfences(int fd, uint32_t res)
 }
 
 /*
+ * The ring through the guest's own mappings (doc/design-gfx-vm.md, PR
+ * 3c-2), in a Venus context of its own (the first is fatal in vkr after
+ * the command it refused): a ring blob and a reply stream, both mapped.
+ * The guest writes Venus's commands into the ring's buffer through its
+ * map -- the ring's reply stream set, then sought to a place of the
+ * guest's choosing, and vkEnumerateInstanceVersion replied -- and moves
+ * the tail, waking the ring's thread if it idles.  vkr, wherever it
+ * runs, reads them from the same pages and answers through the other
+ * map: the head at the tail, the reply at that place.  Then VC_RINGS
+ * more replies one at a time, each at the next place, each tail to its
+ * head timed: the ring's round trip, the guest's writes to vkr's reads
+ * and back, with no exit (decision 52, against Venus in dom0):
+ *	vgpu_client: venus ring through the map: reply at P, version V
+ *	vgpu_client: venus ring p50 A ns p99 B ns max C ns over N
+ */
+#define VC_REPLY	(16 * 1024)	/* the reply stream's blob */
+#define VC_PLACE	32		/* a reply's place, its 20 bytes */
+#define VC_PLACES	(VC_REPLY / VC_PLACE)
+#define VC_RINGS	2000		/* the ring measure's round trips */
+
+static volatile uint32_t *
+ring_word(uint32_t *p, size_t off)
+{
+	return ((volatile uint32_t *)((uint8_t *)p + off));
+}
+
+/* vn's bytes at the tail, wrapped in the buffer, the tail moved on. */
+static uint32_t
+ring_put(int fd, uint32_t *p, uint32_t tail)
+{
+	uint8_t	*buf = (uint8_t *)p + VN_RING_BUF;
+	size_t	 i;
+
+	for (i = 0; i < vn.len; i++)
+		buf[(tail + i) & (VN_RING_BUF_SIZE - 1)] = vn.b[i];
+	tail += (uint32_t)vn.len;
+	vn.len = 0;
+	/*
+	 * seq_cst, as Mesa's vn_ring: the tail lands before the status is
+	 * read, or a ring going idle meanwhile is never woken.
+	 */
+	__atomic_store_n(ring_word(p, 4), tail, __ATOMIC_SEQ_CST);
+	if (__atomic_load_n(ring_word(p, 8), __ATOMIC_SEQ_CST) &
+	    VN_RING_IDLE) {
+		vn_notify_ring(&vn, tail);
+		(void)vn_exec(fd, 0);
+	}
+	return (tail);
+}
+
+/* The head at tail, within VC_WAIT_MS: 0, or -1. */
+static int
+ring_wait(uint32_t *p, uint32_t tail)
+{
+	uint64_t	t0 = now_ns();
+
+	while (__atomic_load_n(ring_word(p, 0), __ATOMIC_ACQUIRE) != tail)
+		if (now_ns() - t0 > (uint64_t)VC_WAIT_MS * 1000000)
+			return (-1);
+	return (0);
+}
+
+/*
+ * One reply through the ring: the reply stream sought to place, where
+ * vkEnumerateInstanceVersion's reply goes, the place cleared first; the
+ * commands written at the tail through the map, the head waited for, and
+ * the reply read at place through the stream's map.  Its version, or 0
+ * when the reply is not there.
+ */
+static uint32_t
+ring_reply(int fd, uint32_t *p, uint32_t *q, uint32_t place, uint32_t *tail)
+{
+	uint32_t	v[5];
+
+	memset((uint8_t *)q + place, 0, sizeof(v));
+	vn_seek_reply(&vn, place);
+	vn_enum_version(&vn);
+	*tail = ring_put(fd, p, *tail);
+	if (ring_wait(p, *tail) != 0) {
+		printf("vgpu_client: the ring's head 0x%x, its tail 0x%x, its "
+		    "status 0x%x\n", *ring_word(p, 0), *tail, *ring_word(p, 8));
+		fail("the ring's head at its tail");
+	}
+	memcpy(v, (uint8_t *)q + place, sizeof(v));
+	/* The type, VK_SUCCESS, the pointer's u64 of 1, the version. */
+	if (v[0] != VN_ENUM_VERSION || v[1] != 0 || v[2] != 1 || v[3] != 0)
+		return (0);
+	return (v[4]);
+}
+
+static void
+ring_map(void)
+{
+	static uint64_t				 t[VC_RINGS];
+	struct drm_virtgpu_resource_create_blob	 cb, rb;
+	uint32_t				*p, *q, place, tail = 0, ver;
+	int					 fd, i;
+
+	fd = open_card();
+	if (ctx_init(fd, VC_VENUS) != 0)
+		fail("CONTEXT_INIT of the ring's Venus context");
+	memset(&rb, 0, sizeof(rb));
+	rb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	rb.blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
+	rb.size = VC_RING;
+	cb = rb;
+	cb.size = VC_REPLY;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &rb) != 0 ||
+	    xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &cb) != 0)
+		fail("RESOURCE_CREATE_BLOB of the ring and the reply stream");
+	if ((p = vc_map(fd, &rb, VC_RING)) == NULL ||
+	    (q = vc_map(fd, &cb, VC_REPLY)) == NULL)
+		fail("the ring's and the reply stream's maps");
+	vn_create_ring(&vn, rb.res_handle, VC_RING);
+	(void)vn_exec(fd, 0);
+	/* The ring's own reply stream, set on the ring, then the place. */
+	vn_set_reply(&vn, cb.res_handle, VC_REPLY);
+	place = (uint32_t)(now_ns() % VC_PLACES) * VC_PLACE;
+	if ((ver = ring_reply(fd, p, q, place, &tail)) < VN_API_1_1)
+		fail("vkEnumerateInstanceVersion's reply at the place sought");
+	printf("vgpu_client: venus ring through the map: reply at 0x%04x, "
+	    "version 0x%x\n", place, ver);
+	fflush(stdout);
+	for (i = 0; i < VC_RINGS; i++) {
+		place = (place + VC_PLACE) % (VC_PLACES * VC_PLACE);
+		t[i] = now_ns();
+		if (ring_reply(fd, p, q, place, &tail) != ver)
+			fail("a timed reply through the ring");
+		t[i] = now_ns() - t[i];
+	}
+	qsort(t, VC_RINGS, sizeof(t[0]), cmp_u64);
+	printf("vgpu_client: venus ring p50 %llu ns p99 %llu ns max %llu ns "
+	    "over %d\n", (unsigned long long)t[VC_RINGS / 2],
+	    (unsigned long long)t[VC_RINGS * 99 / 100],
+	    (unsigned long long)t[VC_RINGS - 1], VC_RINGS);
+	fflush(stdout);
+	vn_destroy_ring(&vn);
+	(void)vn_exec(fd, 0);
+}
+
+/*
  * Venus: its ring blob (a blob of id 0, only MAPPABLE, which vkr makes a
- * memfd), a reply stream and a ring on it, the ring ended, a command vkr
- * refuses, fenced.  Then the blob mapped: RESOURCE_MAP_BLOB, the ring
- * vkr reads now in the guest's address space too.
+ * memfd, or memory of its own device in the gfx VM), a reply stream and
+ * a ring on it, the ring ended, a command vkr refuses, fenced.  Then the
+ * blob mapped: RESOURCE_MAP_BLOB, the ring vkr reads now in the guest's
+ * address space too; the fences timed; and the ring through the maps.
  */
 static void
 venus(int fd)
@@ -822,6 +969,8 @@ venus(int fd)
 	    "%s\n", p == NULL ? "refused" : "made");
 	fflush(stdout);
 	vfences(fd, cb.res_handle);
+	if (p != NULL)
+		ring_map();
 }
 
 /*

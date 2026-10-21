@@ -208,6 +208,27 @@ $(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) \
 	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
 	    echo "scrotwmd: the static link warns" >&2; exit 1; }
 
+# The hostile agent of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
+# 3c-2): the same objects, gfxvm_agent.c built again with GFXVM_SWAP, so
+# a later slot names slot 1's G as its own.  A test's alone: the image
+# never takes it (the top Makefile's AGENT_CHECKS refuses its name in
+# the shipped agent), and only check-vm's leg appends it.
+SWAP_OBJS = $(filter-out $(A)/obj/gfxvm_agent.o,$(AGENT_OBJS)) \
+	$(A)/obj/gfxvm_agent_swap.o
+static-swap: $(A)/scrotwmd-swap.full
+
+$(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c Makefile \
+    $(PREFIX_DONE) | $(A)/obj
+	$(CC) $(AGENT_CFLAGS) -DGFXVM_SWAP -MMD -MP -c -o $@ $<
+
+$(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) \
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
+	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
+	    -Wl,--gc-sections -o $@ $(SWAP_OBJS) $(VENUS) $(AGENT_LDLIBS) \
+	    2> $@.link || { cat $@.link >&2; exit 1; }
+	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	    echo "scrotwmd (swap): the static link warns" >&2; exit 1; }
+
 include ../../mk/part.mk
 
 $(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) Makefile \
@@ -233,7 +254,7 @@ $(A)/obj/%.o: ../../kernel/%.c | $(A)/obj
 $(A)/obj/%.o: ../../lib/libsession/%.c | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
 
--include $(AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d
+-include $(AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d $(A)/obj/gfxvm_agent_swap.d
 
 $(A)/obj:
 	mkdir -p $@
@@ -244,9 +265,10 @@ $(A)/obj:
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
 	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \
-	    $(A)/scrotwmd.full.map $(A)/test_vdrm $(VENUS)
+	    $(A)/scrotwmd.full.map $(A)/test_vdrm $(VENUS) \
+	    $(A)/scrotwmd-swap.full $(A)/scrotwmd-swap.full.link
 
-.PHONY: all clean static
+.PHONY: all clean static static-swap
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

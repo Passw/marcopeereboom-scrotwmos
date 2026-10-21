@@ -623,7 +623,7 @@ kernel-installer:
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
-check-vm: swm-wl scrotwmd libcompat vmm
+check-vm: swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS) \
 	    MUSLROOT="$(MUSLROOT)"
 
@@ -1591,6 +1591,9 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -qE ' [Tt] swm_iris_priority$$' || \
 	    { echo "scrotwmd defines swm_iris_priority: dom0's alone" >&2; \
 	    exit 1; }; } && \
+	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' gfxvm_agent_swap$$' || \
+	    { echo "scrotwmd is the swap agent, a test's (GFXVM_SWAP)" >&2; \
+	    exit 1; }; } && \
 	{ readelf -h $(MUSL_AGENT_FULL) | grep -q 'Type: *DYN' || \
 	    { echo "scrotwmd is not position independent" >&2; exit 1; }; } && \
 	n=$$(readelf -SW $(MUSL_AGENT_FULL) | awk '$$2 == ".init_array" \
@@ -1624,6 +1627,21 @@ $(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
 	    exit 1; }
 	@touch $@
 	@echo "agent: $@, $$(wc -c < $@) bytes, static; symbols in $@.debug"
+
+# The hostile agent of check-vm's gfx VM leg 9 (regress/test_vm_gfxvm.sh;
+# doc/design-gfx-vm.md): the agent's objects with gfxvm_agent.c
+# built again with GFXVM_SWAP, stripped.  A test's: no image takes it,
+# and the shipped agent is held to lack it (AGENT_CHECKS).
+MUSL_AGENT_SWAP = $(MUSLTREE)/agent/scrotwmd-swap.full
+AGENT_SWAP_BUILD = make -C bin/scrotwmd static-swap $(MUSL_DOM0)
+$(MUSL_AGENT_SWAP): $(MUSL_AGENT_FULL)
+	$(call musl_chroot,$(AGENT_SWAP_BUILD))
+	@nm $@ | grep -q ' gfxvm_agent_swap$$' || { sudo -n rm -f $@; \
+	    echo "agent-swap: $@ has no swap" >&2; exit 1; }
+$(BUILDDIR)/agent/scrotwmd-swap: $(MUSL_AGENT_SWAP)
+	mkdir -p $(@D)
+	objcopy --strip-all $< $@
+agent-swap: $(BUILDDIR)/agent/scrotwmd-swap
 
 # The static swm-wl and swm-vmm, from the sources the host kernel holds the
 # package to: the C, the Makefiles, the protocol XML the headers are made
@@ -2391,4 +2409,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: agent-swap check-tsan check-gpu-hold check-vfio check-scrub check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

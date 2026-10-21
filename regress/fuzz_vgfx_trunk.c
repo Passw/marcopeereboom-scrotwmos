@@ -63,10 +63,12 @@ fz_mark(void *ctx, uint32_t slot)
 }
 
 static int
-fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark)
+fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark,
+    uint32_t *cache)
 {
 	(void)ctx;
 	(void)mark;
+	*cache = res == 1 ? VGW_CACHE_WC : 0;
 	return (slot == 4 ? -2 : res == 1 && size == 4096 ? 0 : -1);
 }
 

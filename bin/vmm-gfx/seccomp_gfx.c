@@ -88,6 +88,26 @@
 #define GFX_IOC(r)	((uint64_t)(int64_t)(int32_t)(uint32_t)(r))
 #define GFX_IOCTL(r)	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, GFX_IOC(r))
 
+#ifdef GFXVM
+/*
+ * RESOURCE_CREATE_BLOB as Mesa sends it: its own copy of the uapi
+ * (include/drm-uapi/virtgpu_drm.h in Mesa 26.2.3) has blob_hints and a
+ * pad at the end, 8 bytes past the root's linux-headers, and the size is
+ * in the request's number.  anv's vdrm sends this one; the kernel takes
+ * either (drm_ioctl copies what the user's size and its own share).
+ */
+struct gfx_create_blob_mesa {
+	struct drm_virtgpu_resource_create_blob	b;
+	uint32_t				blob_hints;
+	uint32_t				pad2;
+};
+_Static_assert(sizeof(struct gfx_create_blob_mesa) == 56,
+    "Mesa's RESOURCE_CREATE_BLOB is 56 bytes");
+#define GFX_VIRTGPU_CREATE_BLOB	DRM_IOWR(DRM_COMMAND_BASE +		\
+				    DRM_VIRTGPU_RESOURCE_CREATE_BLOB,	\
+				    struct gfx_create_blob_mesa)
+#endif
+
 /*
  * musl's pthread_create, and C11's thrd_create over it, which
  * virglrenderer's fence threads use: a thread, nothing more.
@@ -304,15 +324,20 @@ static const struct seccomp_rule venus_rules[] = {
 	 * (src/virtio/vdrm/vdrm_virtgpu.c) makes for anv's device, its
 	 * memory and its submits; a census on a gfx VM (two Venus clients,
 	 * their contexts, rings and fenced commands) found
-	 * no call past the list.  RESOURCE_INFO, the map's, comes with the map.
+	 * no call past the list.  RESOURCE_INFO is vmm-gfx's own, at a MAP: G,
+	 * the resource of a blob it imported from vkr's dma-buf (decision 52).
+	 * A second census, its clients' maps and vkr's own device and memory
+	 * through them, found one more: RESOURCE_CREATE_BLOB of Mesa's size
+	 * (GFX_VIRTGPU_CREATE_BLOB), which no client of the first made.
 	 */
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_GETPARAM),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_GET_CAPS),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_CONTEXT_INIT),
-	GFX_IOCTL(DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB),
+	GFX_IOCTL(GFX_VIRTGPU_CREATE_BLOB),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_MAP),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_EXECBUFFER),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_WAIT),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_RESOURCE_INFO),
 #else
 	/* anv's i915 requests (i915/anv_*.c, intel_gem.c, the device info). */
 	GFX_IOCTL(DRM_IOCTL_I915_GETPARAM),

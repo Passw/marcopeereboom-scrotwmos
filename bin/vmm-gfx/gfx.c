@@ -59,7 +59,11 @@
  * makes is never sealed; it is sealed here, as the render server's proxy
  * seals it, before the BLOB_CREATE is answered.  The descriptors the
  * blobs hold, here and in vkr, are counted, and kept GFX_FD_SLACK short
- * of the table's limit (gfx.h).
+ * of the table's limit (gfx.h).  In the gfx VM's build every one is a
+ * dma-buf of the slot's device, its ring and streams too (vkr's own
+ * memory there is anv's), and MAP sends no copy: it sends G, the
+ * resource the blob is on that device, for dom0 to make the client's
+ * descriptor from (doc/design-gfx-vm.md, decisions 37 and 52).
  *
  * The frame channel (vmm/vgpu_frame.h, doc/design-vm-frames.md), when
  * -F gives one: the compositor's EXPORT of a guest's buffer by its
@@ -85,6 +89,7 @@
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"		/* VGPU_RESP_*, VGPU_BLOB_FLAG_* */
 
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -105,6 +110,11 @@
 
 #include <virglrenderer.h>
 #include <vulkan/vulkan_core.h>
+
+#ifdef GFXVM
+#include <drm/drm.h>
+#include <drm/virtgpu_drm.h>
+#endif
 
 #ifndef MADV_POPULATE_WRITE
 /* Linux 5.14, asm-generic/mman-common.h. */
@@ -184,6 +194,8 @@ struct gfx_blob {
 	uint32_t	flags;
 	/* Venus, not a memfd: the context slots it is imported into. */
 	uint64_t	imp[VGW_CTX_MAX / 64];
+	/* The gfx VM's: G, its resource on the slot's device; 0 not yet. */
+	uint32_t	gem;
 };
 
 /* One changed entry of the fence table, as the main loop takes it. */
@@ -197,6 +209,7 @@ struct gfx_fence {
 static struct {
 	int		 fd;
 	int		 ffd;		/* the frame channel; -1 none */
+	int		 node;		/* the gfx VM's: its slot's node; -1 */
 	int		 wake[2];
 	int		 ready;		/* HELLO done */
 	uint32_t	 capset;
@@ -799,7 +812,12 @@ hello(const uint8_t *buf)
 		(void)close(fd);
 		return (-1);
 	}
+#ifdef GFXVM
+	/* Kept: a MAP finds its blob's G on it (map). */
+	g.node = fd;
+#else
 	(void)close(fd);
+#endif
 	memset(out, 0, sizeof(out));
 	if (VENUS) {
 		if (venus_fds() != 0)
@@ -1268,7 +1286,7 @@ fence(const uint8_t *buf)
 	return (0);
 }
 
-#ifndef GFXVM		/* the gfx VM serves no MAP yet */
+#ifndef GFXVM		/* the gfx VM's MAP sends no descriptor */
 /*
  * The first size bytes of fd mapped and every page of them faulted in,
  * so each is charged to vmm-gfx's cgroup, never the session's: the first
@@ -1305,17 +1323,76 @@ fault_in(int fd, uint64_t size)
  */
 #ifdef GFXVM
 /*
- * The gfx VM's: no MAP is served until vkr's memory is anv's
- * (decision 46); the client is told its MAP failed, and goes on.
+ * The gfx VM's (doc/design-gfx-vm.md, decision 52): G, the blob's
+ * resource on the slot's device, found at its first MAP and kept.  vkr's
+ * dma-buf of it is imported into the slot's node (PRIME: the GEM object
+ * anv made, a handle of this file's), the handle's resource read
+ * (RESOURCE_INFO), and the handle closed: vkr's dma-buf keeps the object
+ * and its resource while the blob lives.  0, or -1: no G.
+ */
+static int
+blob_gem(struct gfx_blob *b)
+{
+	struct drm_prime_handle			ph;
+	struct drm_virtgpu_resource_info	ri;
+	struct drm_gem_close			gc;
+
+	if (b->gem != 0)
+		return (0);
+	memset(&ph, 0, sizeof(ph));
+	ph.fd = b->fd;
+	if (g.node == -1 ||
+	    ioctl(g.node, DRM_IOCTL_PRIME_FD_TO_HANDLE, &ph) != 0)
+		return (-1);
+	memset(&ri, 0, sizeof(ri));
+	ri.bo_handle = ph.handle;
+	if (ioctl(g.node, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &ri) == 0)
+		b->gem = ri.res_handle;
+	memset(&gc, 0, sizeof(gc));
+	gc.handle = ph.handle;
+	(void)ioctl(g.node, DRM_IOCTL_GEM_CLOSE, &gc);
+	return (b->gem != 0 ? 0 : -1);
+}
+
+/*
+ * The gfx VM's MAP: answered with MAP_GEM, G and the size, and no
+ * descriptor (decisions 34 and 39); dom0 makes the client's from G
+ * (decision 37).  Every blob vkr makes on this build is a dma-buf: one
+ * that is not, or whose G cannot be read, is a MAP_REPLY not OK.
  */
 static int
 map(const uint8_t *buf)
 {
-	struct vgw_map	m;
+	struct vgw_map		 m;
+	struct vgw_map_gem	 r;
+	struct gfx_blob		*b;
 
 	memcpy(&m, buf, sizeof(m));
-	g.st.refused++;
-	return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
+	if ((b = blob_find(m.res, NULL)) == NULL) {
+		gfx_log("MAP of a blob never named");
+		return (-1);
+	}
+	if (!b->live) {
+		g.st.dropped++;
+		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
+	}
+	if (m.size != b->size)
+		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER,
+		    0, 0, -1));
+	if (b->ftype != VIRGL_RESOURCE_FD_DMABUF || blob_gem(b) != 0) {
+		g.st.refused++;
+		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
+	}
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGW_MAP_GEM;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = m.hdr.seq;
+	r.res = b->gem;
+	r.size = b->size;
+	if (send_msg(&r, sizeof(r)) != 0)
+		return (-1);
+	g.st.maps++;
+	return (0);
 }
 #else
 static int
@@ -1367,6 +1444,8 @@ map(const uint8_t *buf)
 		(void)close(fd);
 		return (map_reply(m.hdr.seq, code, 0, 0, -1));
 	}
+	if (!VENUS)
+		b->cache = info & VIRGL_RENDERER_MAP_CACHE_MASK;
 	rv = map_reply(m.hdr.seq, VGPU_RESP_OK_NODATA,
 	    info & VIRGL_RENDERER_MAP_CACHE_MASK, b->size, fd);
 	(void)close(fd);
@@ -1456,8 +1535,21 @@ frame_mapx(const uint8_t *buf)
 			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
 			    -1));
 	} else {
-		if (virgl_renderer_resource_get_map_info(m.res, &info) != 0 ||
-		    virgl_renderer_resource_export_blob(m.res, &type, &fd) !=
+		/*
+		 * The type its VM's own MAP got, when it has one: the host
+		 * keeps an object's type only once virglrenderer maps it,
+		 * which this server never asks, so a mode the guest sets
+		 * after its MAP (Mesa's GEM_SET_MMAP_MODE comes async) would
+		 * give the client another type than the guest's own map has
+		 * for it.
+		 */
+		if (b->cache != 0)
+			info = b->cache;
+		else if (virgl_renderer_resource_get_map_info(m.res,
+		    &info) != 0)
+			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
+			    -1));
+		if (virgl_renderer_resource_export_blob(m.res, &type, &fd) !=
 		    0)
 			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
 			    -1));
@@ -1574,6 +1666,7 @@ gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 
 	g.fd = fd;
 	g.ffd = ffd;
+	g.node = -1;
 	g.capset = capset;
 	g.wake[0] = g.wake[1] = -1;
 	g.name = name;
@@ -1631,6 +1724,10 @@ gfx_stop(void)
 	if (g.ffd != -1) {
 		(void)close(g.ffd);
 		g.ffd = -1;
+	}
+	if (g.node != -1) {
+		(void)close(g.node);
+		g.node = -1;
 	}
 	if (g.wake[0] != -1) {
 		(void)close(g.wake[0]);

@@ -1545,6 +1545,7 @@ static void
 test_mapx(void)
 {
 	struct vgf_mapx_reply	r;
+	struct vgw_map_reply	mr;
 	uint32_t		n;
 	int			fd = -1, efd, sfd, wfd;
 
@@ -1582,6 +1583,23 @@ test_mapx(void)
 	    "its pages faulted in before the reply");
 	if (fd >= 0)
 		(void)close(fd);
+	fd = -1;
+	/*
+	 * Its VM's own MAP of it got cached; the guest's mode set after,
+	 * write-combined: MAPX still says the MAP's (decision 52).
+	 */
+	vf->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
+	CHECK(map(7, 1 << 20, &mr, &fd) && mr.code == VGPU_RESP_OK_NODATA &&
+	    mr.cache == VGW_CACHE_CACHED && fd >= 0,
+	    "its VM's own MAP of it: cached");
+	if (fd >= 0)
+		(void)close(fd);
+	fd = -1;
+	vf->map_info = VIRGL_RENDERER_MAP_CACHE_WC;
+	CHECK(mapx(7, 1 << 20, &r, &fd) == VGF_OK && r.cache == VGW_CACHE_CACHED,
+	    "the guest's mode changed after: MAPX says its own MAP's type");
+	if (fd >= 0)
+		(void)close(fd);
 	CHECK(mapx_is(7, 2 << 20, VGF_KIND),
 	    "of another size than the blob's: KIND");
 	CHECK(mapx_is(8, 1 << 20, VGF_KIND), "of a blob not MAPPABLE: KIND");
@@ -1597,7 +1615,7 @@ test_mapx(void)
 	CHECK(mapx_is(7, 1 << 20, VGF_FAILED), "an export that fails: FAILED");
 	CHECK(export_is(7, 0) && chan_closed() && sync_point(),
 	    "an EXPORT on a slot's channel: closed, the wire served on");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "1 mapxs, 6 mapxs "
+	CHECK(ended(stop(), 0) && strstr(log_text(), "2 mapxs, 6 mapxs "
 	    "refused") != NULL, "it ends 0; the MAPXs counted, said");
 	(void)close(logfd);
 

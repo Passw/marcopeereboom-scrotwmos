@@ -253,6 +253,7 @@ struct vgpu_map {
 	uint32_t	res;
 	uint64_t	off;
 	uint64_t	size;
+	uint32_t	cache;		/* live: its MAP_REPLY's cache type */
 };
 
 /*
@@ -2027,6 +2028,7 @@ map_reply(struct vgpu_dev *vg, struct vm *vm, int i,
 	}
 	(void)close(fd);
 	m->state = VGPU_MAP_LIVE;
+	m->cache = r->cache;
 	h->type = VGPU_RESP_OK_MAP_INFO;
 	h->rlen = sizeof(struct vgpu_resp_map_info);
 	h->info = r->cache;
@@ -2912,20 +2914,24 @@ slot_mark(void *ctx, uint32_t slot)
 
 static int
 slot_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
-    uint64_t mark)
+    uint64_t mark, uint32_t *cache)
 {
 	struct vgpu_dev		*vg = &vgs[slot - 1];
 	struct vgpu_blob	*b;
 	int			 rv = -1;
 
 	(void)ctx;
+	*cache = 0;
 	(void)pthread_mutex_lock(&vg->mtx);
 	if (!vg->enabled || !vg->slot || vg->dead)
 		rv = -2;
 	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
 	    b->cborn > mark && b->size == size &&
-	    (b->flags & VGPU_BLOB_FLAG_MAPPABLE) != 0)
+	    (b->flags & VGPU_BLOB_FLAG_MAPPABLE) != 0) {
 		rv = 0;
+		if (b->map != 0 && vg->map[b->map - 1].state == VGPU_MAP_LIVE)
+			*cache = vg->map[b->map - 1].cache;
+	}
 	(void)pthread_mutex_unlock(&vg->mtx);
 	return (rv);
 }

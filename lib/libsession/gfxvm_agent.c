@@ -241,6 +241,39 @@ gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g)
 	}
 }
 
+#ifdef GFXVM_SWAP
+/*
+ * A test's build alone, never the image's (the top Makefile's
+ * AGENT_CHECKS refuses gfxvm_agent_swap in the shipped agent): the
+ * hostile gfx VM of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
+ * 3c-2), an agent taken over (the threat model's attacker 4), which
+ * sees every client's G.  Slot 1's GEM records go as they are, and its
+ * last G is kept; a later slot's names that G instead of its own, once
+ * slot 1 named one.
+ */
+static uint32_t	gfxvm_agent_swap;
+
+static void
+swap(struct gfxvm_agent *a, uint32_t s, struct vgt_gem *g)
+{
+	char	line[128];
+
+	if (s == 0) {
+		gfxvm_agent_swap = g->res;
+		return;
+	}
+	if (gfxvm_agent_swap == 0)
+		return;
+	if (a->say != NULL) {
+		(void)snprintf(line, sizeof(line), "gfx: tag %u names tag "
+		    "%u's G %u for its own %u (swap)\n", a->slot[s].tag,
+		    a->slot[0].tag, gfxvm_agent_swap, g->res);
+		a->say(line);
+	}
+	g->res = gfxvm_agent_swap;
+}
+#endif
+
 int
 gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
     ssize_t n, const int *fds, int nfd, uint8_t *out, size_t room,
@@ -268,6 +301,10 @@ gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
 		    "ended");
 		return (0);
 	}
+#ifdef GFXVM_SWAP
+	if (rv == 1)
+		swap(a, s, &g);
+#endif
 	if (rv == 1)
 		*outn = put_rec(out, VGT_CHAN_TRUNK, a->slot[s].tag, &g,
 		    sizeof(g));

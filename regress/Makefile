@@ -2373,7 +2373,8 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@sh test_vm_trunk.sh
 	@echo ""
 	@echo "=== Running the gfx VM's image tests ==="
-	@sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
+	@sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx \
+	    $(BUILDDIR)/agent/scrotwmd-swap
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \

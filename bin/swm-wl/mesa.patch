@@ -992,15 +992,20 @@ diff -ru a/mesa-26.2.3/src/intel/isl/meson.build b/mesa-26.2.3/src/intel/isl/mes
 diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c
 --- a/src/intel/vulkan/i915/anv_device.c
 +++ b/src/intel/vulkan/i915/anv_device.c
-@@ -243,6 +243,15 @@
+@@ -243,6 +243,20 @@
     anv_gem_set_context_param(device->fd, context_id,
                               I915_CONTEXT_PARAM_RECOVERABLE, false);
- 
+
 +   /* No work of this context runs on once its DRM file is closed: the
 +    * process that owns it may be killed, and its work must go with it.
 +    * i915 makes a context persistent by default when hangcheck is on.
++    * On Intel's native context (a guest's anv, is_virtio) the host makes
++    * every context non-persistent itself (virglrenderer.patch), and the
++    * guest's protocol carries no such setparam (i915_virtio_ccmd.c):
++    * there is nothing to set.
 +    */
-+   if (anv_gem_set_context_param(device->fd, context_id,
++   if (!physical_device->info.is_virtio &&
++       anv_gem_set_context_param(device->fd, context_id,
 +                                 I915_CONTEXT_PARAM_PERSISTENCE, false))
 +      return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
 +                       "context persistence not cleared");
@@ -1011,11 +1016,12 @@ diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/inte
 diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_queue.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_queue.c
 --- a/src/intel/vulkan/i915/anv_queue.c
 +++ b/src/intel/vulkan/i915/anv_queue.c
-@@ -91,6 +91,14 @@
+@@ -91,6 +91,15 @@
                                                 context_id))
              return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
                               "companion RCS engine creation failed");
-+         if (anv_gem_set_context_param(device->fd, *context_id,
++         if (!physical->info.is_virtio &&
++             anv_gem_set_context_param(device->fd, *context_id,
 +                                       I915_CONTEXT_PARAM_PERSISTENCE,
 +                                       false)) {
 +            intel_gem_destroy_context(device->fd, queue->context_id);

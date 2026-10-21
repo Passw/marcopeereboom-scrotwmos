@@ -349,6 +349,7 @@ struct vgt_frame {
 	uint64_t	mapseq;
 	uint64_t	size;
 	uint64_t	deadline;
+	uint32_t	cache;		/* the gfx VM's own map of res; 0 none */
 };
 
 /*
@@ -356,7 +357,8 @@ struct vgt_frame {
  * mark, the count of contexts and blobs slot's device has made; gem,
  * whether res is a live HOST3D MAPPABLE blob of slot's device of exactly
  * size, it and its context made after mark: 0 it is, -1 it is not, -2
- * the device is dead.  Called with
+ * the device is dead; and in *cache the cache type of the gfx VM's own
+ * live map of it, 0 when it has none.  Called with
  * the trunk's lock held; they take the device's after it, never the
  * other way.  NULL with no -Y: a GEM record is then bad content.
  */
@@ -364,7 +366,7 @@ struct vgt_ops {
 	void		*ctx;
 	uint64_t	(*mark)(void *ctx, uint32_t slot);
 	int		(*gem)(void *ctx, uint32_t slot, uint32_t res,
-			    uint64_t size, uint64_t mark);
+			    uint64_t size, uint64_t mark, uint32_t *cache);
 };
 
 /* A trunk message the VMM owes the agent: ADD or DEL. */

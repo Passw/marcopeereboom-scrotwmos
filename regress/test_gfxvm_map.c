@@ -25,7 +25,8 @@
  * made before the ADD, another size, not MAPPABLE, of a MAP never made,
  * with no -Y -- and the dead slot's port closed with no strike; every
  * reply refused -- another size, a memfd, no descriptor, two, one that
- * answers no MAPX -- and UNKNOWN, an honest race, a MAP_REPLY not OK;
+ * answers no MAPX -- and UNKNOWN, an honest race, and a cache type not
+ * the gfx VM's own map's (decision 52), each a MAP_REPLY not OK;
  * the deadline and the late reply dropped; the tag's records held behind
  * its MAPX, in order, others not; the queue's bounds.  Then the good path
  * under the gfx VM's filter, and its latency through the fake, said.
@@ -96,6 +97,7 @@ static struct {
 	uint32_t	flags;
 	uint64_t	size;
 	uint64_t	born;
+	uint32_t	cache;		/* the gfx VM's own map; 0 none */
 } blob[BLOBS];
 static uint64_t	made[GFXVM_SLOTS + 1];
 static int	dead[GFXVM_SLOTS + 1];
@@ -109,18 +111,21 @@ fake_mark(void *ctx, uint32_t slot)
 
 static int
 fake_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
-    uint64_t mark)
+    uint64_t mark, uint32_t *cache)
 {
 	int	i;
 
 	(void)ctx;
+	*cache = 0;
 	if (dead[slot])
 		return (-2);
 	for (i = 0; i < BLOBS; i++)
 		if (blob[i].slot == slot && blob[i].res == res &&
 		    blob[i].born > mark && blob[i].size == size &&
-		    (blob[i].flags & VGPU_BLOB_FLAG_MAPPABLE))
+		    (blob[i].flags & VGPU_BLOB_FLAG_MAPPABLE)) {
+			*cache = blob[i].cache;
 			return (0);
+		}
 	return (-1);
 }
 
@@ -139,6 +144,7 @@ make(int i, uint32_t slot, uint32_t res, uint32_t flags, uint64_t size)
 	blob[i].flags = flags;
 	blob[i].size = size;
 	blob[i].born = ++made[slot];
+	blob[i].cache = 0;
 }
 
 /* A fresh trunk, its frame channels, and with ops the slots' devices. */
@@ -481,12 +487,12 @@ test_good(void)
 		return;
 	}
 	fd = dmabuf_of(SIZE);
-	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 	(void)close(fd);
 	frames();
 	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.hdr.seq == 5 && r.code == VGPU_RESP_OK_NODATA &&
-	    r.cache == VGW_CACHE_WC && r.size == SIZE && is_dmabuf(got) &&
+	    r.cache == VGW_CACHE_CACHED && r.size == SIZE && is_dmabuf(got) &&
 	    t.port[0].nopen == 0 && !t.fr[0].out && t.strikes == 0,
 	    "its reply's dma-buf goes to the client in a MAP_REPLY of the "
 	    "MAP's seq, the cache type and the size; the MAP closed");
@@ -593,7 +599,7 @@ test_replies(void)
 		(void)gem(0, 1, 7);
 		(void)mapx_got(1, &x);
 		fd = dmabuf_of(SIZE / 2);
-		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 		(void)close(fd);
 		frames();
 		CHECK(hung(c) && t.fr[0].fd != -1 && t.strikes == 0,
@@ -609,7 +615,7 @@ test_replies(void)
 	(void)gem(0, 1, 7);
 	(void)mapx_got(1, &x);
 	fd = mfd_of(SIZE);
-	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 	(void)close(fd);
 	frames();
 	CHECK(hung(c), "a memfd, not a dma-buf: the port closed");
@@ -622,7 +628,7 @@ test_replies(void)
 	map(c, 1, 0, SIZE);
 	(void)gem(0, 1, 7);
 	(void)mapx_got(1, &x);
-	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, -1, 0);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, -1, 0);
 	frames();
 	CHECK(hung(c), "OK with no descriptor: the port closed");
 	(void)close(c);
@@ -635,7 +641,7 @@ test_replies(void)
 	(void)gem(0, 1, 7);
 	(void)mapx_got(1, &x);
 	fd = mfd_of(SIZE);
-	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 2);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 2);
 	(void)close(fd);
 	frames();
 	CHECK(hung(c) && t.fr[0].fd == -1,
@@ -664,6 +670,52 @@ test_replies(void)
 	CHECK(gem(0, 5, 7) == 0 && hung(c) && t.strikes == 0,
 	    "and the slot's next GEM record closes its port, no strike");
 	(void)close(c);
+
+	/*
+	 * Decision 52: the reply's cache type the one of the gfx VM's own
+	 * map of G, when it has one: another a MAP_REPLY not OK; the same,
+	 * write-combined as anv maps what it exports, the client's map.
+	 */
+	if (!have_udmabuf)
+		fprintf(stderr, "  skip: no /dev/udmabuf: the cache types\n");
+	else {
+		fresh(1);
+		c = client(1);
+		up_all();
+		make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+		blob[0].cache = VGW_CACHE_CACHED;
+		map(c, 6, 0, SIZE);
+		(void)gem(0, 6, 7);
+		(void)mapx_got(1, &x);
+		fd = dmabuf_of(SIZE);
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+		(void)close(fd);
+		frames();
+		CHECK(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+		    got == -1 && r.hdr.seq == 6 &&
+		    r.code == VGPU_RESP_ERR_UNSPEC && !hung(c) &&
+		    t.strikes == 0 && t.fr[0].fd != -1,
+		    "a write-combined dma-buf of what the gfx VM maps cached: a "
+		    "MAP_REPLY not OK, no descriptor, the port and the channel "
+		    "kept, no strike");
+		make(1, 1, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+		blob[1].cache = VGW_CACHE_WC;
+		map(c, 7, 0, SIZE);
+		(void)gem(0, 7, 8);
+		(void)mapx_got(1, &x);
+		fd = dmabuf_of(SIZE);
+		answer(1, x.hdr.seq, VGF_OK, 8, VGW_CACHE_WC, SIZE, fd, 1);
+		(void)close(fd);
+		frames();
+		CHECK(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+		    r.hdr.seq == 7 && r.code == VGPU_RESP_OK_NODATA &&
+		    r.cache == VGW_CACHE_WC && is_dmabuf(got) && !hung(c),
+		    "a write-combined dma-buf of what the gfx VM maps so: the "
+		    "client's MAP_REPLY with it, write-combined");
+		if (got != -1)
+			(void)close(got);
+		(void)close(c);
+	}
 
 	/* The deadline, then the late reply dropped, the channel kept. */
 	fresh(1);
@@ -871,7 +923,7 @@ test_filter_latency(void)
 	(void)read(p[0], &st, 1);
 	(void)poll(NULL, 0, 50);
 	if (mapx_got(1, &x))
-		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0 &&
 	    reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
@@ -890,7 +942,7 @@ test_filter_latency(void)
 		(void)gem(0, 10 + (uint64_t)i, 7);
 		if (!mapx_got(1, &x))
 			break;
-		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 		frames();
 		if (reply(c, &r, sizeof(r), &got) != VGW_MAP_REPLY)
 			break;
