@@ -1233,6 +1233,12 @@ $(B)/pci_client: pci_client.c | $(B)
 $(B)/vfio_start: vfio_start.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vfio_start.c
 
+# M0 of the GPU hand-off on an Ada card (step 22): the probe's steps
+# 3 to 11 as root on the host (regress/gpu_rom_probe.sh).
+$(B)/gpu_rom_probe: gpu_rom_probe.c ../lib/libdigest/sha256.c \
+    ../lib/libdigest/sha256.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_rom_probe.c ../lib/libdigest/sha256.c
+
 # test_vm_panic.sh's /init: static, alone in its initramfs.
 $(B)/panic_client: panic_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ panic_client.c
