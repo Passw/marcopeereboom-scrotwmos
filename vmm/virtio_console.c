@@ -363,6 +363,7 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 	ssize_t		nw;
 	uint64_t	fseq;
 	int		strikes;
+	int		owed, i;
 	size_t	k;
 
 	if (port == VCON_CONS) {
@@ -379,8 +380,15 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 		if (vgt_down(&trk, p, n, now_ns()) != 0)
 			vc.trk_over = 1;
 		trk_said(strikes);
-		/* A MAPX sent: its deadline is the io thread's to keep. */
-		if (trk.fseq != fseq)
+		/*
+		 * A MAPX sent, or one owed till vmm-gfx has its G: its
+		 * deadline, and the look again, are the io thread's.
+		 */
+		owed = 0;
+		for (i = 0; i < GFXVM_SLOTS; i++)
+			if (trk.fr[i].out && !trk.fr[i].sent)
+				owed = 1;
+		if (trk.fseq != fseq || owed)
 			io_wake();
 		return (n);
 	}
@@ -1336,6 +1344,10 @@ io_thread(void *arg)
 			pthread_mutex_lock(&vc.mtx);
 			strikes = trk.strikes;
 			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, now_ns());
+			/* A strike here that ended the trunk: halted now. */
+			if (trk.ended && vc.trk_over == 0)
+				vc.trk_over = 1;
+			trk_halt(vm);
 			/* An EXPORT owed the agent goes now. */
 			if (vgt_pending(&trk))
 				trk_fill(vm, NULL);

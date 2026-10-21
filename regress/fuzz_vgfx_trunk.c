@@ -74,7 +74,8 @@ fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark,
 	(void)ctx;
 	(void)mark;
 	*cache = res == 1 ? VGW_CACHE_WC : 0;
-	return (slot == 4 ? -2 : res == 1 && size == 4096 ? 0 : -1);
+	return (slot == 4 ? -2 : res == 1 && size == 4096 ? 0 :
+	    res == 2 && size == 4096 ? 1 : -1);
 }
 
 static int
@@ -82,7 +83,7 @@ fz_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
 {
 	(void)ctx;
 	(void)mark;
-	return (slot == 4 ? -2 : res == 1 ? 0 : -1);
+	return (slot == 4 ? -2 : res == 1 ? 0 : res == 2 ? 1 : -1);
 }
 
 static const struct vgt_ops	fz_ops = { NULL, fz_mark, fz_gem, fz_exp };

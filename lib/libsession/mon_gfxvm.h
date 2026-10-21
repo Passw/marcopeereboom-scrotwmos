@@ -36,10 +36,14 @@
 struct session_config;
 
 /*
- * The gfx VM's size until the measure sets it (doc/design-gfx-vm.md,
- * "Bounds"): its RAM, at most VCON_MMIO_BASE's 3.25 GiB, and its
- * VMM's own over it; its vCPUs and its cpu.max, percent of one CPU; an
- * idle slot's vmm-gfx's memory.max, the share of no client.
+ * The gfx VM's size (doc/design-gfx-vm.md, "Bounds"): its RAM, at most
+ * VCON_MMIO_BASE's 3.25 GiB, and its VMM's own over it; its vCPUs and
+ * its cpu.max, percent of one CPU; an idle slot's vmm-gfx's memory.max,
+ * the share of no client.  The measure (doc/gpu.md, "The gfx VM against
+ * Venus in dom0") kept them: four clients at 4K ran in this RAM, its VMM
+ * at most 38 MiB over it; the role used at most 0.85 of its 4 CPUs; an
+ * idle slot at most 1.7 MiB, 4.8 MiB just after its DEL.  The gfx VM's
+ * own need of RAM is not measured: its VMM touches all of it.
  */
 #define GFXVM_RAM		(3ULL << 30)
 #define GFXVM_VMM_MEM		(64ULL << 20)

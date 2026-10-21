@@ -300,7 +300,9 @@ struct vgt_stats {
 
 /*
  * The GEM leg (doc/design-gfx-vm.md, decisions 37 to 45).  A slot's MAPX
- * is answered within GFXVM_MAPX_MS, else the port closes.  While one is
+ * is answered within GFXVM_MAPX_MS, else the port closes; one whose G
+ * vmm-gfx has not yet made (gem 1) waits to be sent within that time,
+ * looked at again each VGT_WAIT_MS.  While one is
  * out, its tag's later records wait in their port's queue, in order:
  * what vmm-gfx sends a client then is a REPLY, a FENCE_SIGNALED, a
  * MAP_REPLY or a GEM record, each at most VGT_HELD_LEN bytes, one for
@@ -308,6 +310,7 @@ struct vgt_stats {
  * A longer record, or one past the queue, is bad content.
  */
 #define GFXVM_MAPX_MS		1000
+#define VGT_WAIT_MS		1
 #define VGT_HELD_LEN		40
 #define VGT_HELD_MAX		(VGW_HOLD_MAX + 1)
 
@@ -387,6 +390,8 @@ struct vgt_frame {
 	uint32_t	cache;		/* the gfx VM's own map of res; 0 none */
 	int		exp;		/* an EXPORTX out: res G, mapseq
 					 * the EXPORT's */
+	int		sent;		/* 0: out but not sent, its G not
+					 * yet made in vmm-gfx; seq its own */
 };
 
 /*
@@ -394,8 +399,10 @@ struct vgt_frame {
  * mark, the count of contexts and blobs slot's device has made; gem,
  * whether res is a live HOST3D MAPPABLE blob of slot's device of exactly
  * size, it and its context made after mark: 0 it is, -1 it is not, -2
- * the device is dead; and in *cache the cache type of the gfx VM's own
- * live map of it, 0 when it has none.  Called with
+ * the device is dead, 1 it is but vmm-gfx has not yet answered its
+ * BLOB_CREATE, so a MAPX now could reach vmm-gfx before the blob; and
+ * in *cache the cache type of the gfx VM's own live map of it, 0 when
+ * it has none (decision 52).  Called with
  * the trunk's lock held; they take the device's after it, never the
  * other way.  NULL with no -Y: a GEM record is then bad content.
  */

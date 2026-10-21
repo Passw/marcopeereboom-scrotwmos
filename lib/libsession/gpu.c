@@ -374,7 +374,8 @@ const struct gpu_row	gpu_rows[] = {
 	    "one VM with dom0", NOSCRUB },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_UNMEASURED, "Intel Gen12 Rocket Lake, display GPU",
-	    "not measured", NOSCRUB },
+	    "one VM and up to four, rendering only: below the bar, so off "
+	    "(below)", NOSCRUB },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
 	    "one VM with dom0; three VMs; hang test", NOSCRUB },

@@ -235,6 +235,8 @@ struct vgpu_blob {
 	uint64_t	cborn;		/* its context's born */
 	uint64_t	att[VGPU_CTX_MAX / 64];	/* a bit a context slot */
 	uint32_t	map;		/* its mapping's index + 1; 0 none */
+	int		made;		/* vmm-gfx's REPLY to its BLOB_CREATE
+					 * came OK: vmm-gfx has it */
 };
 
 /*
@@ -2057,6 +2059,7 @@ gfx_msg(struct vgpu_dev *vg, struct vm *vm, const uint8_t *buf, size_t n,
 	struct vgw_reply	 r;
 	struct vgw_map_reply	 mr;
 	struct vgw_fence	 f;
+	struct vgpu_blob	*b;
 	struct vgpu_tl		*tl = NULL;
 	const char		*what;
 	uint32_t		 type;
@@ -2113,6 +2116,9 @@ gfx_msg(struct vgpu_dev *vg, struct vm *vm, const uint8_t *buf, size_t n,
 		vg->hold[i].type = r.code;
 		if (r.code != VGPU_RESP_OK_NODATA)
 			unmake(vg, &vg->hold[i]);
+		else if (vg->hold[i].made == VGPU_CMD_RESOURCE_CREATE_BLOB &&
+		    (b = blob_find(vg, vg->hold[i].obj, NULL)) != NULL)
+			b->made = 1;
 		irq = hold_done(vg, vm, i);
 		break;
 	case VGW_FENCE_SIGNALED:
@@ -2928,7 +2934,7 @@ slot_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
 	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
 	    b->cborn > mark && b->size == size &&
 	    (b->flags & VGPU_BLOB_FLAG_MAPPABLE) != 0) {
-		rv = 0;
+		rv = b->made ? 0 : 1;
 		if (b->map != 0 && vg->map[b->map - 1].state == VGPU_MAP_LIVE)
 			*cache = vg->map[b->map - 1].cache;
 	}
@@ -2950,7 +2956,7 @@ slot_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
 		rv = -2;
 	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
 	    b->cborn > mark && (b->flags & VGPU_BLOB_FLAG_SHAREABLE) != 0)
-		rv = 0;
+		rv = b->made ? 0 : 1;
 	(void)pthread_mutex_unlock(&vg->mtx);
 	return (rv);
 }

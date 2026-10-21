@@ -102,6 +102,7 @@ static struct {
 	uint64_t	size;
 	uint64_t	born;
 	uint32_t	cache;		/* the gfx VM's own map; 0 none */
+	int		unmade;		/* its BLOB_CREATE not yet answered */
 } blob[BLOBS];
 static uint64_t	made[GFXVM_SLOTS + 1];
 static int	dead[GFXVM_SLOTS + 1];
@@ -128,7 +129,7 @@ fake_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
 		    blob[i].born > mark && blob[i].size == size &&
 		    (blob[i].flags & VGPU_BLOB_FLAG_MAPPABLE)) {
 			*cache = blob[i].cache;
-			return (0);
+			return (blob[i].unmade ? 1 : 0);
 		}
 	return (-1);
 }
@@ -145,7 +146,7 @@ fake_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
 		if (blob[i].slot == slot && blob[i].res == res &&
 		    blob[i].born > mark &&
 		    (blob[i].flags & VGPU_BLOB_FLAG_SHAREABLE))
-			return (0);
+			return (blob[i].unmade ? 1 : 0);
 	return (-1);
 }
 
@@ -166,6 +167,7 @@ make(int i, uint32_t slot, uint32_t res, uint32_t flags, uint64_t size)
 	blob[i].size = size;
 	blob[i].born = ++made[slot];
 	blob[i].cache = 0;
+	blob[i].unmade = 0;
 }
 
 /* A fresh trunk, its frame channels, and with ops the slots' devices. */
@@ -685,11 +687,11 @@ test_replies(void)
 	    "kept, no strike");
 	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
 	frames();
-	CHECK(t.fr[0].fd == -1 && !hung(c),
-	    "a reply that answers no MAPX ends the slot's channel");
-	map(c, 5, 0, SIZE);
-	CHECK(gem(0, 5, 7) == 0 && hung(c) && t.strikes == 0,
-	    "and the slot's next GEM record closes its port, no strike");
+	CHECK(t.fr[0].fd == -1 && hung(c) && t.strikes == 0,
+	    "a reply that answers no MAPX ends the slot's channel, and its "
+	    "port with it, no strike: the slot has no GPU to give");
+	CHECK(gem(0, 5, 7) == 0 && t.strikes == 0,
+	    "and a late GEM record for its tag is dropped, no strike");
 	(void)close(c);
 
 	/*
@@ -1320,6 +1322,137 @@ test_export(void)
 	(void)close(comp1);
 }
 
+/*
+ * A G whose BLOB_CREATE vmm-gfx has not yet answered: its MAPX or
+ * EXPORTX owed, not sent, the port's records held, looked at again on
+ * the io thread's turns; sent once vmm-gfx has G; past the deadline
+ * still not, the port closed, no strike.
+ */
+static void
+test_not_made(void)
+{
+	uint8_t			junk[256];
+	struct pollfd	pfd[VGT_FRAME_FDS];
+	struct vgw_map_reply	r;
+	struct vgf_mapx	x;
+	uint64_t	seq;
+	uint32_t	code;
+	int		c1, c2, comp1, got, to;
+
+	fresh(1);
+	c1 = client_fr(1, &comp1);
+	c2 = client(2);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	blob[0].unmade = 1;
+	map(c1, 5, 70, SIZE);
+	CHECK(gem(0, 5, 7) == 0 && t.strikes == 0 && !mapx_got(1, &x) &&
+	    t.fr[0].out && !t.fr[0].sent && t.port[0].fd != -1,
+	    "not made: a GEM record of a G vmm-gfx has not yet made: its "
+	    "MAPX owed, not sent, no strike");
+	to = vgt_frame_poll(&t, pfd, now);
+	CHECK(to == VGT_WAIT_MS,
+	    "not made: the io thread looks again within VGT_WAIT_MS");
+	CHECK(signaled(0, 1) == 0 && t.port[0].nheld == 1,
+	    "not made: the port's next record held behind it");
+	now += 2 * MS;
+	frames();
+	CHECK(!mapx_got(1, &x) && t.fr[0].out && !t.fr[0].sent,
+	    "not made: still not made at the io thread's turn: still owed");
+	blob[0].unmade = 0;
+	now += 2 * MS;
+	frames();
+	CHECK(mapx_got(1, &x) && x.res == 7 && x.size == SIZE &&
+	    t.fr[0].sent && x.hdr.seq == t.fr[0].seq && t.strikes == 0,
+	    "not made: made: the MAPX goes at the io thread's next turn");
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.hdr.seq == 5 && r.code == VGPU_RESP_ERR_UNSPEC && got == -1 &&
+	    t.port[0].nheld == 0 && !t.fr[0].out,
+	    "not made: its reply answers the MAP; the held record goes");
+
+	/* An EXPORTX the same. */
+	make(1, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	blob[1].unmade = 1;
+	cexport(comp1, 3, 71);
+	(void)up_export(0, 3, 71);
+	CHECK(xgem(0, 3, VGF_OK, 71, 9) == 0 && exportx_got(1, 9) == 0 &&
+	    t.fr[0].out && t.fr[0].exp && !t.fr[0].sent && t.strikes == 0,
+	    "not made: an EXPORT's G not yet made: its EXPORTX owed");
+	blob[1].unmade = 0;
+	now += 2 * MS;
+	frames();
+	CHECK((seq = exportx_got(1, 9)) != 0 && t.fr[0].sent,
+	    "not made: made: the EXPORTX goes");
+	xanswer(1, seq, VGF_KIND, 9, -1);
+	frames();
+	CHECK(creply(comp1, 3, 71, &code, &got) && code == VGF_KIND,
+	    "not made: its reply to the compositor");
+
+	/*
+	 * Gone while owed -- its BLOB_CREATE refused, or the gfx VM's unref:
+	 * the honest race, no strike; the client a MAP_REPLY not OK, the
+	 * compositor an EXPORT_REPLY UNKNOWN; the port kept.
+	 */
+	CHECK(reply(c1, junk, sizeof(junk), &got) == VGW_FENCE_SIGNALED &&
+	    got == -1, "not made: the record held behind the MAPX reached its "
+	    "client");
+	make(3, 1, 11, VGPU_BLOB_FLAG_MAPPABLE | VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	blob[3].unmade = 1;
+	map(c1, 9, 73, SIZE);
+	(void)gem(0, 9, 11);
+	blob[3].res = 0;
+	now += 2 * MS;
+	frames();
+	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.hdr.seq == 9 && r.code == VGPU_RESP_ERR_UNSPEC && got == -1 &&
+	    !t.fr[0].out && !mapx_got(1, &x) && t.strikes == 0 && !hung(c1),
+	    "not made: gone while owed: a MAP_REPLY not OK, no MAPX, no "
+	    "strike, the port kept");
+	blob[3].res = 11;
+	cexport(comp1, 4, 74);
+	(void)up_export(0, 4, 74);
+	(void)xgem(0, 4, VGF_OK, 74, 11);
+	blob[3].res = 0;
+	now += 2 * MS;
+	frames();
+	CHECK(creply(comp1, 4, 74, &code, &got) && code == VGF_UNKNOWN &&
+	    got == -1 && exportx_got(1, 11) == 0 && !t.fr[0].out &&
+	    t.strikes == 0,
+	    "not made: an EXPORT's G gone while owed: EXPORT_REPLY UNKNOWN, "
+	    "no EXPORTX, no strike");
+
+	/* Never made in time: the port closed, no strike. */
+	make(2, 1, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	blob[2].unmade = 1;
+	map(c1, 6, 72, SIZE);
+	(void)gem(0, 6, 8);
+	now += (GFXVM_MAPX_MS + 1) * MS;
+	frames();
+	CHECK(!mapx_got(1, &x) && !t.fr[0].out && hung(c1) &&
+	    t.strikes == 0,
+	    "not made: still not made at its deadline: the port closed, no "
+	    "strike, nothing sent");
+	(void)close(c1);
+	(void)close(c2);
+	(void)close(comp1);
+
+	/* The slot's vmm-gfx gone, nothing out: its port closed at once. */
+	fresh(1);
+	c1 = client(1);
+	c2 = client(2);
+	up_all();
+	(void)close(peer[0]);
+	peer[0] = -1;
+	frames();
+	CHECK(t.fr[0].fd == -1 && hung(c1) && !hung(c2) && t.strikes == 0,
+	    "a slot's channel hung up with nothing out: its port closed at "
+	    "once, no strike; the other slots' kept");
+	(void)close(c1);
+	(void)close(c2);
+}
+
 int
 main(void)
 {
@@ -1336,6 +1469,7 @@ main(void)
 	test_replies();
 	test_queue();
 	test_export();
+	test_not_made();
 	test_filter_latency();
 	fprintf(stderr, "test_gfxvm_map: %d/%d passed\n", tests - failures,
 	    tests);

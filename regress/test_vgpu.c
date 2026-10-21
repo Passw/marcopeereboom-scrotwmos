@@ -56,6 +56,7 @@
 #define _GNU_SOURCE
 
 #include "vmm/vmm.h"
+#include "vmm/vgpu_trunk.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
 #include "vmm/vgpu_wire.h"
@@ -2940,6 +2941,53 @@ test_slot_setup(void)
 }
 
 /*
+ * A slot's blob, for the trunk (vgpu_slot_ops): known to the VMM at its
+ * BLOB_CREATE, but made (gem and exp 0) only once vmm-gfx's REPLY to it
+ * came OK; before that 1, so its MAPX or EXPORTX waits -- one sent then
+ * could reach vmm-gfx before the BLOB_CREATE.
+ */
+static void
+test_slot_made(void)
+{
+	const struct vgt_ops		*ops = vgpu_slot_ops();
+	struct vgpu_resource_create_blob b;
+	struct vgw_blob_create		 m;
+	uint64_t			 mark;
+	uint32_t			 cache, s = (uint32_t)inst + 1;
+	int				 before, beforex, after, afterx;
+
+	mark = ops->mark(NULL, s);
+	if (!ctx_make(1, 14))
+		errx(1, "slot made: no context");
+	memset(&b, 0, sizeof(b));
+	hdr3(&b.hdr, VGPU_CMD_RESOURCE_CREATE_BLOB, 14);
+	b.resource_id = 901;
+	b.blob_mem = VGPU_BLOB_MEM_HOST3D;
+	b.blob_flags = VGPU_BLOB_FLAG_MAPPABLE | VGPU_BLOB_FLAG_SHAREABLE;
+	b.blob_id = 77;
+	b.size = 8192;
+	post(2, &b, sizeof(b), 24);
+	notify();
+	reap();
+	if (next_msg(1000) != VGW_BLOB_CREATE)
+		errx(1, "slot made: no BLOB_CREATE");
+	memcpy(&m, rbuf, sizeof(m));
+	before = ops->gem(NULL, s, 901, 8192, mark, &cache);
+	beforex = ops->exp(NULL, s, 901, mark);
+	if (vgfx_reply(gfx, m.hdr.seq, OK) != 0 || !wait_got(2, 1000))
+		errx(1, "slot made: no answer");
+	after = ops->gem(NULL, s, 901, 8192, mark, &cache);
+	afterx = ops->exp(NULL, s, 901, mark);
+	CHECK(before == 1 && beforex == 1 && after == 0 && afterx == 0,
+	    "a slot's blob: 1 to the trunk while its BLOB_CREATE waits for "
+	    "vmm-gfx's REPLY, 0 once it came OK");
+	blob_unref(901);
+	CHECK(next_msg(1000) == VGW_RES_UNREF &&
+	    ops->gem(NULL, s, 901, 8192, mark, &cache) == -1,
+	    "and gone at its unref");
+}
+
+/*
  * The 3D tests again on each gfx VM slot's device, all four started
  * together (decision 35): its own window, line, region and memslots;
  * the setup and the region's brk test are instance 0's, above.
@@ -2973,6 +3021,7 @@ test_slots(void)
 		test_map_filter();
 		test_four();
 		test_drain_race();
+		test_slot_made();
 	}
 	vgpu_stop();
 	others_close();

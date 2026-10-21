@@ -682,11 +682,92 @@ mapx_out(const struct vgt_trunk *t, const struct vgt_port *p)
 	return (t->fr[p - t->port].out);
 }
 
+static int	map_reply_send(struct vgt_port *, uint64_t, uint32_t, uint32_t,
+		    uint64_t, int);
+static void	exportx_done(struct vgt_trunk *, struct vgt_port *,
+		    const struct vgt_frame *, uint32_t, int, int);
+
+/*
+ * The port's slot's request out (f->out), sent: G checked with the
+ * slot's device, then MAPX or EXPORTX on the slot's channel.  A G
+ * vmm-gfx has not yet made (1): left out unsent, its seq the next, tried
+ * again each VGT_WAIT_MS until its deadline -- a MAPX sent now could
+ * reach vmm-gfx before the BLOB_CREATE that makes G.  A G not the
+ * slot's at the first look (again 0): bad content.  At a later look G
+ * gone -- its BLOB_CREATE refused, or the gfx VM's unref -- is the
+ * honest race decision 43 answers with no strike: the client a
+ * MAP_REPLY not OK, the compositor an EXPORT_REPLY UNKNOWN.  A dead
+ * slot, or a channel gone: the port closed, no strike (decision 45).
+ */
+static void
+frame_send(struct vgt_trunk *t, struct vgt_port *p, int again)
+{
+	struct vgt_frame	*f = &t->fr[p - t->port];
+	struct vgf_mapx		 x;
+	struct vgf_exportx	 e;
+	uint32_t		 slot = (uint32_t)(p - t->port) + 1, cache = 0;
+	int			 rv;
+
+	if (f->exp)
+		rv = t->ops->exp(t->ops->ctx, slot, f->res, p->mark);
+	else
+		rv = t->ops->gem(t->ops->ctx, slot, f->res, f->size,
+		    p->mark, &cache);
+	f->sent = 0;
+	f->seq = t->fseq + 1;
+	if (rv == 1 && f->fd != -1)
+		return;
+	if (rv == -2 || f->fd == -1) {
+		f->out = 0;
+		port_close(t, p);
+		return;
+	}
+	if (rv != 0 && again) {
+		f->out = 0;
+		if (f->exp)
+			exportx_done(t, p, f, VGF_UNKNOWN, -1, 0);
+		else if (map_reply_send(p, f->mapseq, VGPU_RESP_ERR_UNSPEC,
+		    0, 0, -1) != 0)
+			port_close(t, p);
+		return;
+	}
+	if (rv != 0) {
+		f->out = 0;
+		strike(t, p);
+		return;
+	}
+	if (f->exp) {
+		memset(&e, 0, sizeof(e));
+		e.hdr.type = VGF_EXPORTX;
+		e.hdr.len = sizeof(e);
+		e.hdr.seq = ++t->fseq;
+		e.res = f->res;
+		rv = send(f->fd, &e, sizeof(e), MSG_DONTWAIT | MSG_NOSIGNAL) ==
+		    (ssize_t)sizeof(e) ? 0 : -1;
+	} else {
+		memset(&x, 0, sizeof(x));
+		x.hdr.type = VGF_MAPX;
+		x.hdr.len = sizeof(x);
+		x.hdr.seq = ++t->fseq;
+		x.res = f->res;
+		x.size = f->size;
+		rv = send(f->fd, &x, sizeof(x), MSG_DONTWAIT | MSG_NOSIGNAL) ==
+		    (ssize_t)sizeof(x) ? 0 : -1;
+	}
+	if (rv != 0) {
+		f->out = 0;
+		port_close(t, p);
+		return;
+	}
+	f->cache = cache;
+	f->sent = 1;
+}
+
 /*
  * A GEM record (decision 43): the MAP it answers kept, G a blob of the
  * slot's device, made after the ADD, MAPPABLE, of the kept size; then
- * MAPX on the slot's channel.  No -Y: bad content.  A dead slot, or a
- * channel gone: the port closed, no strike.
+ * MAPX on the slot's channel.  No -Y: bad content; the rest is
+ * frame_send's.
  */
 static void
 gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
@@ -694,10 +775,7 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 {
 	struct vgt_frame	*f = &t->fr[p - t->port];
 	struct vgt_gem		 g;
-	struct vgf_mapx		 x;
 	uint64_t		 size;
-	uint32_t		 cache;
-	int			 rv;
 
 	if (t->ops == NULL || len != sizeof(g)) {
 		strike(t, p);
@@ -708,36 +786,14 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 		strike(t, p);
 		return;
 	}
-	rv = t->ops->gem(t->ops->ctx, (uint32_t)(p - t->port) + 1, g.res,
-	    size, p->mark, &cache);
-	if (rv == -2 || f->fd == -1) {
-		port_close(t, p);
-		return;
-	}
-	if (rv != 0) {
-		strike(t, p);
-		return;
-	}
-	memset(&x, 0, sizeof(x));
-	x.hdr.type = VGF_MAPX;
-	x.hdr.len = sizeof(x);
-	x.hdr.seq = ++t->fseq;
-	x.res = g.res;
-	x.size = size;
-	if (send(f->fd, &x, sizeof(x), MSG_DONTWAIT | MSG_NOSIGNAL) !=
-	    (ssize_t)sizeof(x)) {
-		port_close(t, p);
-		return;
-	}
 	f->out = 1;
-	f->seq = x.hdr.seq;
+	f->exp = 0;
 	f->tag = p->tag;
 	f->res = g.res;
 	f->mapseq = g.hdr.seq;
 	f->size = size;
-	f->cache = cache;
-	f->exp = 0;
 	f->deadline = now + GFXVM_MAPX_MS * NS_MS;
+	frame_send(t, p, 0);
 }
 
 /*
@@ -797,8 +853,6 @@ xgem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 {
 	struct vgt_frame	*f = &t->fr[p - t->port];
 	struct vgt_xgem		 x;
-	struct vgf_exportx	 e;
-	int			 rv;
 
 	if (t->ops == NULL || t->ops->exp == NULL || len != sizeof(x)) {
 		strike(t, p);
@@ -823,35 +877,14 @@ xgem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 		export_reply_send(p, x.code, -1);
 		return;
 	}
-	rv = t->ops->exp(t->ops->ctx, (uint32_t)(p - t->port) + 1, x.gem,
-	    p->mark);
-	if (rv == -2 || f->fd == -1) {
-		port_close(t, p);
-		return;
-	}
-	if (rv != 0) {
-		strike(t, p);
-		return;
-	}
-	memset(&e, 0, sizeof(e));
-	e.hdr.type = VGF_EXPORTX;
-	e.hdr.len = sizeof(e);
-	e.hdr.seq = ++t->fseq;
-	e.res = x.gem;
-	if (send(f->fd, &e, sizeof(e), MSG_DONTWAIT | MSG_NOSIGNAL) !=
-	    (ssize_t)sizeof(e)) {
-		port_close(t, p);
-		return;
-	}
 	f->out = 1;
 	f->exp = 1;
-	f->seq = e.hdr.seq;
 	f->tag = p->tag;
 	f->res = x.gem;
 	f->mapseq = x.hdr.seq;
 	f->size = 0;
-	f->cache = 0;
 	f->deadline = now + GFXVM_MAPX_MS * NS_MS;
+	frame_send(t, p, 0);
 }
 
 /* A record of a live port: its trunk message, or its wire message sent. */
@@ -1008,6 +1041,8 @@ vgt_frame_poll(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now)
 		if (!t->fr[i].out)
 			continue;
 		wait = t->fr[i].deadline > now ? t->fr[i].deadline - now : 1;
+		if (!t->fr[i].sent && wait > VGT_WAIT_MS * NS_MS)
+			wait = VGT_WAIT_MS * NS_MS;
 		if (soonest == 0 || wait < soonest)
 			soonest = wait;
 	}
@@ -1037,7 +1072,12 @@ slot_drain(struct vgt_trunk *t, int s, uint64_t now)
 		drain(t, p, now);
 }
 
-/* The slot's channel is over: closed, and the port its MAPX was for. */
+/*
+ * The slot's channel is over: closed, and its port with it, a MAPX out
+ * or not.  Its vmm-gfx is gone or broke its channel, so the client has
+ * no GPU: its device ends now, not when the gfx VM's own vmm-gfx for
+ * it fails (decision 45: a dead slot, the port closed, no strike).
+ */
 static void
 frame_end(struct vgt_trunk *t, int s, uint64_t now)
 {
@@ -1047,7 +1087,8 @@ frame_end(struct vgt_trunk *t, int s, uint64_t now)
 	if (f->fd != -1)
 		(void)close(f->fd);
 	f->fd = -1;
-	if (f->out && (p = mapx_port(t, s)) != NULL)
+	p = &t->port[s];
+	if (p->live && p->fd != -1)
 		port_close(t, p);
 	f->out = 0;
 	slot_drain(t, s, now);
@@ -1191,7 +1232,7 @@ frame_read(struct vgt_trunk *t, int s, uint64_t now)
 	if (r.hdr.seq > f->answered && r.hdr.seq < (f->out ? f->seq :
 	    t->fseq + 1))
 		goto drop;
-	if (!f->out || r.hdr.seq != f->seq || r.res != f->res ||
+	if (!f->out || !f->sent || r.hdr.seq != f->seq || r.res != f->res ||
 	    type != (f->exp ? VGF_EXPORTX_REPLY : VGF_MAPX_REPLY))
 		goto broke;
 	f->out = 0;
@@ -1309,6 +1350,17 @@ vgt_frame(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now)
 		if (t->fr[s].fd != -1 && pfd != NULL &&
 		    pfd[s].fd == t->fr[s].fd && pfd[s].revents != 0)
 			frame_read(t, s, now);
+		if (t->fr[s].out && !t->fr[s].sent && now < t->fr[s].deadline) {
+			if ((p = mapx_port(t, s)) == NULL) {
+				t->fr[s].out = 0;	/* its port closed */
+				slot_drain(t, s, now);
+			} else {
+				frame_send(t, p, 1);
+				if (!t->fr[s].out)
+					slot_drain(t, s, now);
+			}
+			continue;
+		}
 		if (!t->fr[s].out || now < t->fr[s].deadline)
 			continue;
 		/* No reply in time: its port closed, a late one dropped. */

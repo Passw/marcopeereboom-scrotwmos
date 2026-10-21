@@ -27,6 +27,8 @@
  *	trunk_bench -v vmm -k blob -K sha256 [-i cpio -I sha256] [-y fake] \
  *	    boot runs
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 -g cmd fuzz
+ *	trunk_bench -v vmm -M vmm-gfx -N node venus cmd1 cmd2
+ *	trunk_bench -v vmm -M vmm-gfx -N node run cmd1 [... cmd4]
  *
  * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
  * each port a pair whose gfx VM end takes no descriptor and whose client
@@ -74,6 +76,12 @@
  * (regress/gfxvm_fuzz.c), with -g's real slots, and waits for the
  * VM to end by itself, as that /init powers it off: no ADD, no client.
  * Its exit said, and each slot's vmm-gfx held to end clean.
+ *
+ * -M starts the gfx VM as the monitor does, as root (start_mon): venus
+ * runs check-vm's leg 10 and the compositor's EXPORTs; run, the
+ * measure's (doc/design-gfx-vm.md), one to four client commands
+ * at once, each with its port on fd 9, nothing judged but the slots'
+ * ends and the cgroups'.
  */
 
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
@@ -487,6 +495,18 @@ stop_mon(void)
 	verdict(max_ok, "-M: each slot's memory.max its client's RAM and "
 	    "region at its ADD, the share of no client after its DEL");
 	verdict(ok, "-M: the role's cgroups removed at its end");
+}
+
+/*
+ * fd on CLIENT_FD in a child, kept across its exec: dup2 of a
+ * descriptor to itself is a no-op that keeps its close-on-exec.
+ */
+static int
+client_fd(int fd)
+{
+	if (fd == CLIENT_FD)
+		return (fcntl(fd, F_SETFD, 0) == -1 ? -1 : 0);
+	return (dup2(fd, CLIENT_FD) == -1 ? -1 : 0);
 }
 
 /* A port in slot: the pair, the send buffer, ADD; the client's end. */
@@ -937,7 +957,7 @@ clients(char **cmd)
 		if ((pid[i] = fork()) == -1)
 			err(1, "fork");
 		if (pid[i] == 0) {
-			if (dup2(port[i + 1], CLIENT_FD) == -1)
+			if (client_fd(port[i + 1]) != 0)
 				_exit(126);
 			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
 			_exit(127);
@@ -988,7 +1008,7 @@ venus(char **cmd)
 		if ((pid[i] = fork()) == -1)
 			err(1, "fork");
 		if (pid[i] == 0) {
-			if (dup2(port[i + 1], CLIENT_FD) == -1)
+			if (client_fd(port[i + 1]) != 0)
 				_exit(126);
 			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
 			_exit(127);
@@ -1103,7 +1123,7 @@ venus_exports(char **cmd)
 		if ((pid[i] = fork()) == -1)
 			err(1, "fork");
 		if (pid[i] == 0) {
-			if (dup2(port[i + 1], CLIENT_FD) == -1)
+			if (client_fd(port[i + 1]) != 0)
 				_exit(126);
 			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
 			_exit(127);
@@ -1152,6 +1172,37 @@ venus_exports(char **cmd)
 		if (i > 0 || found)
 			if (waitpid(pid[i], &st, 0) != pid[i])
 				err(1, "waitpid");
+		printf("trunk_bench: client %d exit %d\n", i + 1,
+		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	}
+}
+
+/*
+ * -M run (the measure, doc/design-gfx-vm.md): n client commands
+ * at once, each under sh with its port's client end on fd 9, as the
+ * monitor's clients would have theirs; their exits said.
+ */
+static void
+run(char **cmd, int n)
+{
+	pid_t	pid[GFXVM_SLOTS];
+	int	i, st;
+
+	for (i = 0; i < n; i++) {
+		fflush(stdout);
+		if ((pid[i] = fork()) == -1)
+			err(1, "fork");
+		if (pid[i] == 0) {
+			if (client_fd(port[i + 1]) != 0)
+				_exit(126);
+			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
+			_exit(127);
+		}
+		(void)close(port[i + 1]);
+	}
+	for (i = 0; i < n; i++) {
+		if (waitpid(pid[i], &st, 0) != pid[i])
+			err(1, "waitpid");
 		printf("trunk_bench: client %d exit %d\n", i + 1,
 		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 	}
@@ -1298,6 +1349,21 @@ main(int argc, char **argv)
 		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 		verdict(fakes_end(), "-Y: each slot's vmm-gfx ended clean "
 		    "with its VMM");
+		return (failed);
+	}
+	if (mpath != NULL && mnode != NULL && vpath != NULL && argc >= 2 &&
+	    argc <= GFXVM_SLOTS + 1 && strcmp(argv[0], "run") == 0) {
+		start_mon(vpath);
+		for (i = 1; i < argc; i++)
+			port[i] = add((uint32_t)i);
+		run(argv + 1, argc - 1);
+		for (i = 1; i < argc; i++)
+			del((uint32_t)i);
+		(void)poll(NULL, 0, 500);
+		printf("trunk_bench: swm-vmm exit %d\n", stop());
+		verdict(fakes_end(), "-M: each slot's vmm-gfx ended clean with "
+		    "its VMM");
+		stop_mon();
 		return (failed);
 	}
 	if (mpath != NULL && mnode != NULL && vpath != NULL && argc == 3 &&
