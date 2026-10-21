@@ -120,6 +120,7 @@ gates(const struct gpu_box *b, char rt[][32])
 		r = o->row[gpu_path_slot(GPU_VFIO)];
 		vm.gpu = b->fn[o->fi].addr;
 		vm.nctx = 0;
+		vm.gfxvm = 0;
 		gpu_tree(b, &vm, NULL, &pk);
 		runtime(b, g, now, sizeof(now));
 		printf("gpuhold: gpu %s row %s path %s first %u fails 0x%03x "

@@ -39,6 +39,7 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_gfx.h"
+#include "lib/libsession/mon_gfxvm.h"
 #include "lib/libsession/mon_hang.h"
 #include "lib/libsession/mon_log.h"
 #include "lib/libsession/mon_scrub.h"
@@ -278,6 +279,15 @@ static struct mon_scrub		monitor_scrub = { .phase = MON_SCRUB_IDLE,
 				    .child = -1, .ch = -1, .vmm_pid = -1,
 				    .bus = -1 };
 static struct mon_log		monitor_scrub_out;
+/*
+ * The gfx VM (mon_gfxvm.h, doc/design-gfx-vm.md): the monitor's own child,
+ * its display backend, its slots' vmm-gfx beside it; its VMM's stderr and
+ * each slot's vmm-gfx's.  mon_gfxvm_init at the loop's start, before any
+ * session.
+ */
+static struct mon_gfxvm		monitor_gfxvm;
+static struct mon_log		monitor_gfxvm_out;
+static struct mon_log		monitor_gfxvm_slot_out[GFXVM_SLOTS];
 /* /swmdata/gpu, the held GPUs' records and notes (gpu_rom.h); -1 none. */
 static int			monitor_gpu_dir = -1;
 static char			monitor_trunk_vmm[SESSION_PATH_MAX];
@@ -327,6 +337,9 @@ static long long		monitor_time_floor_ms;	/* last written */
 static struct mon_async		monitor_alerts = { .fd = -1 };
 
 static void	monitor_trunk_kill(const char *why);
+static int	monitor_gfxvm_reaped(pid_t pid, int status);
+static void	monitor_gfxvm_stop(void);
+static void	monitor_gfxvm_end(const char *why);
 static int	monitor_trunk_can_run(void);
 static void	monitor_gfx_find(void);
 static void	monitor_upl_alert(uint32_t code);
@@ -919,10 +932,20 @@ monitor_gfx_cgroup_ends(struct monitor_session *ms)
 static void
 monitor_session_release(struct monitor_session *ms)
 {
-	int	mapped = ms->have_dc || ms->have_dc_home;
+	int	mapped = ms->have_dc || ms->have_dc_home, slot;
 
 	/* Its last lines out, before its end's own. */
 	monitor_out_close(&ms->out);
+	/*
+	 * A client of the gfx VM: its slot's DEL owed, sent by the tick; the
+	 * slot is free once the gfx VM's VMM takes it.  Its end pipe closed.
+	 */
+	if ((slot = mon_gfxvm_release(&monitor_gfxvm,
+	    (int)(ms - msessions))) != 0) {
+		warnx("gfx VM: slot %d: %s ended; its DEL owed", slot,
+		    ms->name);
+		mon_gfx_kill(&ms->gfx);
+	}
 	if (ms->port != -1 && !ms->held) {
 		/*
 		 * If the net VM was told of the port, its DEL goes there and
@@ -3114,6 +3137,9 @@ reap_sessions(void)
 			monitor_held_free_all();
 			continue;	/* the tick starts the next */
 		}
+		/* The gfx VM's VMM or a slot's vmm-gfx (monitor_gfxvm_reaped). */
+		if (monitor_gfxvm_reaped(pid, status))
+			continue;
 		/*
 		 * A VM's vmm-gfx, judged after the pass.  Its cgroup goes only
 		 * once its VMM is reaped too: the blobs the VMM still maps stay
@@ -3203,6 +3229,8 @@ kill_all_sessions(void)
 		(void)session_cleanup(NET_TRUNK_NAME);
 	}
 	monitor_held_free_all();
+	/* The gfx VM and its slots' vmm-gfx, for good. */
+	monitor_gfxvm_stop();
 	/* The scrub's VMM, its child: killed, no hold after. */
 	if ((pid = monitor_scrub.vmm_pid) > 0) {
 		monitor_scrub.vmm_pid = -1;	/* reaped here */
@@ -3845,7 +3873,9 @@ monitor_launch(struct session_config *cfg)
 	int		trunk, err2 = -1, nullfd, lp[2] = { -1, -1 };
 	int		*keep;
 
-	trunk = cfg->net == SESSION_NET_TRUNK;
+	/* A trunk's stdio is no socket: the net VM's (-T), the gfx VM's (-W). */
+	trunk = cfg->net == SESSION_NET_TRUNK ||
+	    (cfg->gfxvm && cfg->kind == SESSION_KIND_VM);
 	/*
 	 * Its standard error a pipe of the monitor's (mon_log.h).  With no
 	 * pipe it keeps the monitor's, said.
@@ -4012,18 +4042,26 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
  * with a whole GPU (vfio_group) takes the GSP firmware instead
  * (session_gpufw_open), never the overlay.  A path not given: its line
  * into line, and its alert (gpu_vmm_path), said and raised once the VM
- * has started; else 0.
+ * has started; else 0.  The gfx VM's pick (doc/design-gfx-vm.md, decision
+ * 7), while a slot of it is free: its slot into *gfxvm, and the next path
+ * down into *fallback, for an ADD that fails; else *gfxvm 0.
  */
 static uint32_t
-monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
+monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
+    int *gfxvm, const char **fallback)
 {
 	struct gpu_vm	vm;
 	struct gpu_pick	pick;
 	char		root[SESSION_PATH_MAX], why[256];
+	char		fline[GPU_VMM_LINE_MAX];
 	uint32_t	code;
+	int		shared;
 
 	vm.gpu = NULL;
 	vm.nctx = 0;
+	vm.gfxvm = mon_gfxvm_free(&monitor_gfxvm) != 0;
+	*gfxvm = 0;
+	*fallback = "none";
 	why[0] = '\0';
 	if (cfg->kernel_path == NULL) {
 		if (session_launcher_tree(root, sizeof(root), NULL, line,
@@ -4047,11 +4085,21 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
 	 */
 	if (GPU_SHARED_ON && monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped &&
-	    (pick.path == GPU_NCTX || pick.path == GPU_VENUS))
+	    (pick.path == GPU_NCTX || pick.path == GPU_VENUS ||
+	    pick.path == GPU_GFXVM))
 		monitor_hang_gate();
-	code = gpu_vmm_path(&pick, cfg->name, gpu_shared(GPU_SHARED_ON,
-	    monitor_hang_gate_ok, monitor_hang_trip.tripped), &cfg->vm_gpu,
-	    line, len);
+	shared = gpu_shared(GPU_SHARED_ON, monitor_hang_gate_ok,
+	    monitor_hang_trip.tripped);
+	code = gpu_vmm_path(&pick, cfg->name, shared, &cfg->vm_gpu, line,
+	    len);
+	if (code == 0 && pick.path == GPU_GFXVM &&
+	    (*gfxvm = mon_gfxvm_free(&monitor_gfxvm)) != 0) {
+		vm.gfxvm = 0;
+		gpu_tree(device_gpu_box(), &vm, NULL, &pick);
+		pick.fell = 0;
+		(void)gpu_vmm_path(&pick, cfg->name, shared, fallback, fline,
+		    sizeof(fline));
+	}
 	if (code == ALERT_GPU_SHARED_OFF && GPU_SHARED_ON) {
 		if (monitor_hang_trip.tripped)
 			(void)snprintf(line, len, "gpu: %s: shared paths off "
@@ -4073,14 +4121,13 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
 }
 
 /*
- * Where a VM's vmm-gfx runs from (mon_gfx_launch), found at each start
- * on a 3D path: the binary of the monitor's own tree, and the display
- * GPU's render node, read from sysfs and held to be DRM's character
- * device of that minor.  For another path, nothing is looked for.
+ * Where a vmm-gfx runs from, a VM's (mon_gfx_launch) or a gfx VM slot's,
+ * found at each start: the binary of the monitor's own tree, and the
+ * display GPU's render node, read from sysfs and held to be DRM's
+ * character device of that minor.
  */
 static void
-monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
-    char *node, size_t len)
+monitor_gfx_node(struct mon_gfx_gpu *gpu, char *node, size_t len)
 {
 	const struct gpu_box	*box = device_gpu_box();
 	struct stat		 st;
@@ -4090,8 +4137,6 @@ monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
 	gpu->minor = -1;
 	gpu->sys = "/sys";
 	node[0] = '\0';
-	if (cfg->kind != SESSION_KIND_VM || !mon_gfx_path(cfg->vm_gpu))
-		return;
 	monitor_gfx_find();
 	if (monitor_gfx_bin[0] != '\0')
 		gpu->daemon = monitor_gfx_bin;
@@ -4102,6 +4147,99 @@ monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
 	    (int)len || stat(node, &st) != 0 || !S_ISCHR(st.st_mode) ||
 	    st.st_rdev != makedev(SYS_DRM_MAJOR, (unsigned)gpu->minor))
 		gpu->minor = -1;
+}
+
+/* A VM's, on a 3D path only: for another, nothing is looked for. */
+static void
+monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
+    char *node, size_t len)
+{
+	if (cfg->kind == SESSION_KIND_VM && mon_gfx_path(cfg->vm_gpu)) {
+		monitor_gfx_node(gpu, node, len);
+		return;
+	}
+	gpu->daemon = NULL;
+	gpu->node = node;
+	gpu->minor = -1;
+	gpu->sys = "/sys";
+	node[0] = '\0';
+}
+
+/*
+ * A client of the gfx VM (doc/design-gfx-vm.md, "A client's start"), in
+ * slot, the one free at its pick: its port's pair (mon_gfxvm_port) and its
+ * end pipe; ADD with end 0 on -W; then the
+ * client's VMM, -G venus, end 1 as -R and the pipe's write end as -E.
+ * The monitor keeps the pipe's read end alone.  A port, pipe or ADD that
+ * fails: the next path down (fallback), as for a VM not a client, with
+ * ALERT_GPU_NOT_GIVEN.  The VMM's pid, or -1.
+ */
+static pid_t
+monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
+    int slot, const char *fallback, const struct mon_gfx_gpu *gpu,
+    uint32_t *alert)
+{
+	const char	*why = NULL;
+	pid_t		 pid;
+	uint64_t	 max;
+	uint32_t	 lost;
+	int		 sv[2] = { -1, -1 }, ep[2] = { -1, -1 }, err = 0;
+	int		 idx = (int)(ms - msessions);
+
+	*alert = 0;
+	if (mon_gfxvm_port(sv) != 0)
+		why = "its port";
+	else if (pipe2(ep, O_CLOEXEC) != 0)
+		why = "its end pipe";
+	else if (mon_gfxvm_slot_mem(cfg->vm_ram, &max) != 0 ||
+	    mon_gfxvm_slot_max(slot, max) != 0)
+		why = "its slot's memory.max";
+	else if (mon_gfxvm_add(&monitor_gfxvm, slot, idx, sv[0], cfg->vm_ram,
+	    (uint32_t)cfg->cg_cpu_max) != 0)
+		why = "its ADD";
+	err = errno;
+	/* The gfx VM's VMM has the port's end, or nobody does. */
+	if (sv[0] >= 0)
+		(void)close(sv[0]);
+	if (why != NULL) {
+		warnx("gpu: %s: the gfx VM's slot %d: %s: %s; %s instead",
+		    ms->name, slot, why, strerror(err), fallback);
+		/* The slot back to the share of no client. */
+		if (mon_gfxvm_slot_max(slot, GFXVM_SLOT_IDLE) != 0)
+			warnx("gfx VM: slot %d's memory.max not written back",
+			    slot);
+		/*
+		 * An ADD the VMM's end refused for good (it hung up): no
+		 * client gets in again, so the gfx VM ends and restarts.
+		 */
+		if (strcmp(why, "its ADD") == 0 && err != EAGAIN &&
+		    err != ENOBUFS && err != EINVAL)
+			monitor_gfxvm_end("failed an ADD");
+		if (sv[1] >= 0)
+			(void)close(sv[1]);
+		if (ep[0] >= 0)
+			(void)close(ep[0]);
+		if (ep[1] >= 0)
+			(void)close(ep[1]);
+		cfg->vm_gpu = fallback;
+		pid = mon_gfx_launch(&ms->gfx, cfg, idx, gpu, monitor_launch,
+		    &lost);
+		*alert = lost != 0 ? lost : ALERT_GPU_NOT_GIVEN;
+		return (pid);
+	}
+	warnx("gpu: %s: the gfx VM's slot %d", ms->name, slot);
+	cfg->gfx_fd = sv[1];
+	cfg->gfx_end = ep[1];
+	pid = monitor_launch(cfg);
+	/* The VMM has its end and the pipe's write end, or nobody does. */
+	(void)close(sv[1]);
+	(void)close(ep[1]);
+	cfg->gfx_fd = cfg->gfx_end = 0;
+	if (pid < 0)
+		(void)close(ep[0]);
+	else
+		mon_gfx_client(&ms->gfx, ep[0]);
+	return (pid);
 }
 
 /*
@@ -4129,6 +4267,8 @@ handle_create(int ctl_fd)
 	pid_t			 child_pid;
 	int			 i, lock_fd = -1, ct;
 	uint32_t		 gpucode = 0, gfxcode = 0;
+	const char		*gfxvm_down = "none";
+	int			 gfxvm_slot = 0;
 
 	/* Read request header. */
 	strtab = NULL;
@@ -4346,7 +4486,8 @@ handle_create(int ctl_fd)
 	}
 	/* Never the net VM: no CREATE asks for the trunk (helper_validate). */
 	if (cfg.kind == SESSION_KIND_VM)
-		gpucode = monitor_vm_gpu(&cfg, gpuline, sizeof(gpuline));
+		gpucode = monitor_vm_gpu(&cfg, gpuline, sizeof(gpuline),
+		    &gfxvm_slot, &gfxvm_down);
 
 	/*
 	 * The share is opened and validated here, by the monitor, not the
@@ -4428,8 +4569,12 @@ handle_create(int ctl_fd)
 	 */
 	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
 	monitor_gfx_gpu(&cfg, &gfxgpu, gfxnode, sizeof(gfxnode));
-	child_pid = mon_gfx_launch(&ms->gfx, &cfg, (int)(ms - msessions),
-	    &gfxgpu, monitor_launch, &gfxcode);
+	if (gfxvm_slot != 0)
+		child_pid = monitor_gfxvm_client(ms, &cfg, gfxvm_slot,
+		    gfxvm_down, &gfxgpu, &gfxcode);
+	else
+		child_pid = mon_gfx_launch(&ms->gfx, &cfg,
+		    (int)(ms - msessions), &gfxgpu, monitor_launch, &gfxcode);
 	/*
 	 * Their standard error, the monitor's to read: the session's own and
 	 * its vmm-gfx's, if it got one.  A failed launch's slot release
@@ -5834,6 +5979,256 @@ monitor_trunk_tick(void)
 }
 
 /*
+ * The gfx VM's end, by the monitor (mon_gfxvm.h): its VMM and its slots'
+ * vmm-gfx killed, said.  The reaps do the rest: every client's device
+ * ends with its port, and its end pipe tells.
+ */
+static void
+monitor_gfxvm_end(const char *why)
+{
+	if (monitor_gfxvm.pid == -1 || monitor_gfxvm.killed)
+		return;
+	warnx("gfx VM: %s; ended", why);
+	mon_gfxvm_kill(&monitor_gfxvm);
+}
+
+/* Each slot's vmm-gfx, one not started, and the slot's pipes closed. */
+static void
+monitor_gfxvm_slots_kill(int y[GFXVM_SLOTS][3])
+{
+	int	i, k;
+
+	for (i = 0; i < GFXVM_SLOTS; i++) {
+		mon_gfx_kill(&monitor_gfxvm.s[i].gfx);
+		for (k = 0; k < 3; k++)
+			if (y[i][k] >= 0) {
+				(void)close(y[i][k]);
+				y[i][k] = -1;
+			}
+	}
+}
+
+/*
+ * The gfx VM's start (doc/design-gfx-vm.md, "Its start"): the role's
+ * parent cgroup and its memory.max; each slot's vmm-gfx in dom0, -G nctx
+ * -S on the display GPU's render node, its socket and frame channel of
+ * the kind a VM's are -- end 0 the gfx VM's VMM's, taking descriptors;
+ * end 1 vmm-gfx's, taking none --, and its end pipe; then the VMM, -W the
+ * control socket's end that takes descriptors, the monitor's end taking
+ * none, and the four slots as -Y.  The monitor keeps -W's other end and
+ * the end pipes' read ends.  Any failure: what started killed, the wait.
+ */
+static void
+monitor_gfxvm_start(uint64_t now)
+{
+	struct session_config	cfg;
+	struct mon_gfx_gpu	gpu;
+	char			node[64], errbuf[256], bad[SESSION_PATH_MAX];
+	int			y[GFXVM_SLOTS][3], sv[2] = { -1, -1 };
+	int			rs[2], fs[2], ep[2], i, k;
+	pid_t			pid = -1;
+
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		for (k = 0; k < 3; k++)
+			y[i][k] = -1;
+	bad[0] = '\0';
+	errbuf[0] = '\0';
+	if (monitor_trunk_vmm[0] == '\0' ||
+	    !monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
+		warnx("gfx VM: %s: %s is not trusted, or cannot be run",
+		    monitor_trunk_vmm, bad);
+		(void)strlcpy(errbuf, "no swm-vmm the monitor may run",
+		    sizeof(errbuf));
+		goto fail;
+	}
+	monitor_gfx_node(&gpu, node, sizeof(node));
+	if (gpu.daemon == NULL || gpu.minor < 0) {
+		(void)snprintf(errbuf, sizeof(errbuf), "%s",
+		    gpu.daemon == NULL ? "no vmm-gfx the monitor may run" :
+		    "no render node on the display GPU");
+		goto fail;
+	}
+	if (session_gfxvm_parent(mon_gfxvm_parent_max()) != 0) {
+		(void)snprintf(errbuf, sizeof(errbuf), "its parent cgroup: %s",
+		    strerror(errno));
+		goto fail;
+	}
+	for (i = 0; i < GFXVM_SLOTS; i++) {
+		mon_gfx_init(&monitor_gfxvm.s[i].gfx);
+		rs[0] = rs[1] = fs[0] = fs[1] = ep[0] = ep[1] = -1;
+		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, rs) != 0 ||
+		    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fs) != 0 ||
+		    pipe2(ep, O_CLOEXEC) != 0)
+			(void)snprintf(errbuf, sizeof(errbuf), "slot %d's "
+			    "socket, frame channel or end pipe: %s", i + 1,
+			    strerror(errno));
+		else if (mon_gfxvm_slot_config(&cfg, i + 1, &gpu, rs[1], fs[1],
+		    errbuf, sizeof(errbuf)) == 0) {
+			if ((pid = monitor_launch(&cfg)) < 0)
+				(void)snprintf(errbuf, sizeof(errbuf), "slot "
+				    "%d's vmm-gfx: the launch failed", i + 1);
+			else {
+				monitor_gfxvm.s[i].gfx.pid = pid;
+				monitor_gfxvm.s[i].gfx.cg = 1;
+				monitor_gfxvm.s[i].gfx.end = ep[0];
+				ep[0] = -1;
+				monitor_out_take(&monitor_gfxvm_slot_out[i],
+				    &monitor_out_gfx, cfg.name);
+			}
+		}
+		/* vmm-gfx has its ends, or nobody does. */
+		y[i][0] = rs[0];
+		y[i][1] = fs[0];
+		y[i][2] = ep[1];
+		if (rs[1] >= 0)
+			(void)close(rs[1]);
+		if (fs[1] >= 0)
+			(void)close(fs[1]);
+		if (ep[0] >= 0)
+			(void)close(ep[0]);
+		if (!mon_gfx_busy(&monitor_gfxvm.s[i].gfx))
+			goto fail;
+	}
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0) {
+		(void)snprintf(errbuf, sizeof(errbuf), "its control socket: %s",
+		    strerror(errno));
+		goto fail;
+	}
+	pid = -1;
+	if (mon_gfxvm_config(&cfg, monitor_trunk_vmm, sv[1], y, errbuf,
+	    sizeof(errbuf)) == 0 && session_vm_files_open(&cfg, errbuf,
+	    sizeof(errbuf)) == 0) {
+		if ((pid = monitor_launch(&cfg)) < 0)
+			(void)snprintf(errbuf, sizeof(errbuf), "the launch "
+			    "failed");
+		session_vm_files_close(&cfg);
+	}
+	/* The VMM has its ends, or nobody does. */
+	(void)close(sv[1]);
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		for (k = 0; k < 3; k++) {
+			(void)close(y[i][k]);
+			y[i][k] = -1;
+		}
+	if (pid < 0) {
+		(void)close(sv[0]);
+		(void)session_gfxvm_cleanup(GFXVM_NAME);
+		goto fail;
+	}
+	mon_gfxvm_started(&monitor_gfxvm, pid, sv[0], now);
+	monitor_out_take(&monitor_gfxvm_out, &monitor_out_main, "gfx VM");
+	warnx("gfx VM: started (pid %d), %d slots", (int)pid, GFXVM_SLOTS);
+	return;
+fail:
+	warnx("gfx VM: not started: %s", errbuf);
+	monitor_gfxvm_slots_kill(y);
+	mon_gfxvm_start_failed(&monitor_gfxvm, now);
+	if (mon_gfxvm_capped(&monitor_gfxvm))
+		warnx("gfx VM: its restarts at the longest wait");
+}
+
+/*
+ * The gfx VM, each pass of the loop (mon_gfxvm.h): the owed DELs; its end
+ * when no slot is left; its start when due -- its row allowed, the shared
+ * paths on, the monitor not ending.  The poll's wait: 1 s, sooner when a
+ * start comes due.
+ */
+static int
+monitor_gfxvm_tick(void)
+{
+	uint64_t	now = (uint64_t)monitor_now_ms(), due;
+	int		allowed, owed[GFXVM_SLOTS], i;
+
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		owed[i] = monitor_gfxvm.s[i].del;
+	if (mon_gfxvm_dels(&monitor_gfxvm) != 0)
+		monitor_gfxvm_end("failed a control DEL");
+	/* A DEL taken: its slot's vmm-gfx back to the share of no client. */
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		if (owed[i] && !monitor_gfxvm.s[i].del &&
+		    mon_gfx_busy(&monitor_gfxvm.s[i].gfx) &&
+		    mon_gfxvm_slot_max(i + 1, GFXVM_SLOT_IDLE) != 0)
+			warnx("gfx VM: slot %d's memory.max not written back",
+			    i + 1);
+	if (mon_gfxvm_end_due(&monitor_gfxvm))
+		monitor_gfxvm_end("no slot left in it");
+	allowed = !monitor_quit && GPU_SHARED_ON && monitor_hang_gate_ok &&
+	    !monitor_hang_trip.tripped && gpu_gfxvm_allowed(&gpu_box);
+	if (mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now) == 0)
+		monitor_gfxvm_start(now);
+	due = mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now);
+	return (due < 1000 ? (int)due : 1000);
+}
+
+/*
+ * A reaped pid, the gfx VM's: its VMM, every slot's vmm-gfx killed and
+ * its cgroup gone; or a slot's vmm-gfx, that slot out, its cgroup gone.
+ * 1 when it was one of them.
+ */
+static int
+monitor_gfxvm_reaped(pid_t pid, int status)
+{
+	uint64_t	now = (uint64_t)monitor_now_ms();
+	int		slot, c, i;
+
+	if (mon_gfxvm_reaped(&monitor_gfxvm, pid, now)) {
+		if (WIFSIGNALED(status))
+			warnx("gfx VM: killed by signal %d", WTERMSIG(status));
+		else
+			warnx("gfx VM: exited %d", WEXITSTATUS(status));
+		monitor_out_close(&monitor_gfxvm_out);
+		for (i = 0; i < GFXVM_SLOTS; i++)
+			mon_gfx_kill(&monitor_gfxvm.s[i].gfx);
+		(void)session_gfxvm_cleanup(GFXVM_NAME);
+		if (mon_gfxvm_capped(&monitor_gfxvm))
+			warnx("gfx VM: its restarts at the longest wait");
+		return (1);
+	}
+	c = -1;
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		if (monitor_gfxvm.s[i].gfx.pid == pid)
+			c = monitor_gfxvm.s[i].client;
+	if ((slot = mon_gfxvm_slot_reaped(&monitor_gfxvm, pid, now)) == 0)
+		return (0);
+	/* Its number its client's for a hang record after the reap. */
+	if (c >= 0)
+		mon_hang_grace_add(&monitor_hang_grace, (uint32_t)pid,
+		    msessions[c].name, now);
+	mon_hang_end_add(&monitor_hang_ends, now);
+	if (WIFSIGNALED(status))
+		warnx("gfx VM: slot %d's vmm-gfx killed by signal %d; the slot "
+		    "is out", slot, WTERMSIG(status));
+	else
+		warnx("gfx VM: slot %d's vmm-gfx exited %d; the slot is out",
+		    slot, WEXITSTATUS(status));
+	monitor_out_close(&monitor_gfxvm_slot_out[slot - 1]);
+	monitor_gfxvm.s[slot - 1].gfx.cg = 0;
+	if (session_gfxvm_cleanup(mon_gfxvm_slot_name(slot)) != 0)
+		warnx("gfx VM: slot %d's cgroup stays", slot);
+	return (1);
+}
+
+/* The gfx VM for good, the monitor ending: each killed and reaped here. */
+static void
+monitor_gfxvm_stop(void)
+{
+	pid_t	pid;
+	int	i;
+
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		if ((pid = monitor_gfxvm.s[i].gfx.pid) > 0) {
+			mon_gfx_kill(&monitor_gfxvm.s[i].gfx);
+			(void)session_kill(pid, 0, 5000, NULL);
+			(void)monitor_gfxvm_reaped(pid, 0);
+		}
+	if ((pid = monitor_gfxvm.pid) > 0) {
+		mon_gfxvm_kill(&monitor_gfxvm);
+		(void)session_kill(pid, 0, 5000, NULL);
+		(void)monitor_gfxvm_reaped(pid, 0);
+	}
+}
+
+/*
  * GPU hang blame's reader (doc/design-gpu-blame.md, "Where the records
  * come from"): /dev/kmsg for the monitor alone, read-only, non-blocking,
  * moved past the last record at the loop's start (decision 2): records
@@ -5929,6 +6324,8 @@ monitor_hang_trip_now(const char *why)
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 		if (mon_gfx_busy(&msessions[i].gfx))
 			mon_gfx_kill(&msessions[i].gfx);
+	/* The gfx VM's slots are dom0 vmm-gfx on the shared paths too. */
+	monitor_gfxvm_end("the shared paths are off");
 	mon_async_raise(&monitor_alerts, ALERT_GPU_HANGS_OFF, ALERT_OBJ_NONE,
 	    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
 }
@@ -5938,7 +6335,7 @@ static void
 monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
 {
 	unsigned	minute;
-	int		act;
+	int		act, slot;
 
 	act = mon_hang_count_vm(&ms->hangs, usec, &minute);
 	monitor_hang_book_add(HELPER_HANG_VM, ms->name, usec);
@@ -5950,8 +6347,18 @@ monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
 	if (act & MON_HANG_DO_TAKE) {
 		warnx("gpu: %s: too many GPU hangs; vmm-gfx killed, the VM "
 		    "runs on with no GPU", ms->name);
-		/* The monitor's own kill: mon_gfx_judge raises no loss. */
-		mon_gfx_kill(&ms->gfx);
+		/*
+		 * A client of the gfx VM: its slot taken, the slot's vmm-gfx
+		 * killed, the slot out until the next start (decision 9).
+		 * Else the monitor's own kill: mon_gfx_judge raises no loss.
+		 */
+		if ((slot = mon_gfxvm_slot_of(&monitor_gfxvm,
+		    (int)(ms - msessions))) != 0) {
+			mon_gfxvm_take(&monitor_gfxvm, slot);
+			/* Its device's end is the take's: no loss. */
+			ms->gfx.killed = 1;
+		} else
+			mon_gfx_kill(&ms->gfx);
 		mon_async_raise(&monitor_alerts, ALERT_GPU_TAKEN,
 		    monitor_slot_tag(ms), ms->name, (uint64_t)monitor_now_ms());
 	}
@@ -5989,6 +6396,11 @@ monitor_hang(const struct mon_hang_ev *ev)
 		s[i].gfx = mon_gfx_busy(&msessions[i].gfx) &&
 		    msessions[i].gfx.pid > 0 ? (uint32_t)msessions[i].gfx.pid :
 		    0;
+		/* A client of the gfx VM: its slot's vmm-gfx is its own. */
+		if ((s[i].gfxvm = mon_gfxvm_slot_of(&monitor_gfxvm, i)) != 0)
+			s[i].gfx = mon_gfx_busy(&monitor_gfxvm.s[s[i].gfxvm -
+			    1].gfx) ? (uint32_t)monitor_gfxvm.s[s[i].gfxvm -
+			    1].gfx.pid : 0;
 	}
 	mon_hang_owner("/proc", ev->pid, s, MONITOR_MAX_SESSIONS,
 	    &monitor_hang_grace, (uint64_t)monitor_now_ms(), &o);
@@ -6101,7 +6513,12 @@ monitor_hang_pass(void)
  * each slot's VM end pipe, its output pipe and its vmm-gfx's.
  */
 #define MONITOR_PFD_OWN	14
-#define MONITOR_PFD_N	(MONITOR_PFD_OWN + 3 * MONITOR_MAX_SESSIONS)
+/*
+ * Then the gfx VM's: its VMM's stderr, each slot's end pipe, each slot's
+ * vmm-gfx's stderr.
+ */
+#define MONITOR_PFD_GFXVM	(MONITOR_PFD_OWN + 3 * MONITOR_MAX_SESSIONS)
+#define MONITOR_PFD_N		(MONITOR_PFD_GFXVM + 1 + 2 * GFXVM_SLOTS)
 
 /*
  * One pass of the sessions' output (mon_log.h): each pipe the poll found
@@ -6124,6 +6541,15 @@ monitor_out_pass(const struct pollfd *pfd)
 	if (pfd[13].fd >= 0 && pfd[13].revents != 0)
 		(void)mon_log_read(&monitor_scrub_out, now, &pass,
 		    monitor_out_line, NULL);
+	k = MONITOR_PFD_GFXVM;
+	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+		(void)mon_log_read(&monitor_gfxvm_out, now, &pass,
+		    monitor_out_line, NULL);
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		if (pfd[k + 1 + GFXVM_SLOTS + i].fd >= 0 &&
+		    pfd[k + 1 + GFXVM_SLOTS + i].revents != 0)
+			(void)mon_log_read(&monitor_gfxvm_slot_out[i], now,
+			    &pass, monitor_out_line, NULL);
 	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
 		i = (next + j) % MONITOR_MAX_SESSIONS;
 		k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
@@ -6152,6 +6578,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	int			i, k;
 	int			child_gone;	/* broke on compositor EOF/HUP */
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
+	int			gfxvm_wait;	/* ms, monitor_gfxvm_tick */
 	int			scrub_wait;	/* ms, mon_scrub_tick */
 
 	/* Close unnecessary fds inherited from before fork. */
@@ -6177,6 +6604,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	}
 	monitor_gpu_gate();
 	monitor_gpu_dir_open();
+	mon_gfxvm_init(&monitor_gfxvm);
+	mon_log_init(&monitor_gfxvm_out);
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		mon_log_init(&monitor_gfxvm_slot_out[i]);
 	monitor_hang_open();
 	monitor_hang_gate();
 	seat_client = -1;
@@ -6367,6 +6798,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		    mon_scrub_tick(&monitor_scrub, &gpu_box, 0, 0);
 		if (scrub_wait < trunk_wait)
 			trunk_wait = scrub_wait;
+		/* The gfx VM: its DELs, its end, its start (mon_gfxvm.h). */
+		gfxvm_wait = monitor_gfxvm_tick();
+		if (gfxvm_wait < trunk_wait)
+			trunk_wait = gfxvm_wait;
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
@@ -6452,6 +6887,27 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			pfd[k + 1].revents = 0;
 		}
 
+		/*
+		 * The gfx VM's: its VMM's stderr, each slot's end pipe (any
+		 * event the slot's device's end, never read), each slot's
+		 * vmm-gfx's stderr.
+		 */
+		k = MONITOR_PFD_GFXVM;
+		pfd[k].fd = mon_log_wants(&monitor_gfxvm_out, lnow) ?
+		    monitor_gfxvm_out.fd : -1;
+		pfd[k].events = POLLIN;
+		pfd[k].revents = 0;
+		for (i = 0; i < GFXVM_SLOTS; i++) {
+			pfd[k + 1 + i].fd = monitor_gfxvm.s[i].gfx.end;
+			pfd[k + 1 + i].events = POLLIN;
+			pfd[k + 1 + i].revents = 0;
+			pfd[k + 1 + GFXVM_SLOTS + i].fd = mon_log_wants(
+			    &monitor_gfxvm_slot_out[i], lnow) ?
+			    monitor_gfxvm_slot_out[i].fd : -1;
+			pfd[k + 1 + GFXVM_SLOTS + i].events = POLLIN;
+			pfd[k + 1 + GFXVM_SLOTS + i].revents = 0;
+		}
+
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
 		nfds = poll(pfd, MONITOR_PFD_N,
 		    trunk_wait);
@@ -6470,9 +6926,25 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 			if (pfd[MONITOR_PFD_OWN + i].fd >= 0 &&
 			    pfd[MONITOR_PFD_OWN + i].revents != 0) {
+				/* A client of the gfx VM has no vmm-gfx. */
+				if (msessions[i].gfx.pid == -1) {
+					warnx("gpu: %s: the GPU device ended",
+					    msessions[i].name);
+					mon_gfx_client_end(&msessions[i].gfx,
+					    (uint64_t)monitor_now_ms());
+					continue;
+				}
 				warnx("gpu: %s: the GPU device ended; vmm-gfx "
 				    "killed", msessions[i].name);
 				mon_gfx_end_event(&msessions[i].gfx);
+			}
+		/* A gfx VM slot's device ended: its vmm-gfx killed. */
+		for (i = 0; i < GFXVM_SLOTS; i++)
+			if (pfd[MONITOR_PFD_GFXVM + 1 + i].fd >= 0 &&
+			    pfd[MONITOR_PFD_GFXVM + 1 + i].revents != 0) {
+				warnx("gfx VM: slot %d's device ended; its "
+				    "vmm-gfx killed", i + 1);
+				mon_gfx_end_event(&monitor_gfxvm.s[i].gfx);
 			}
 
 		/* Hang records before the pass's session lines (decision 2). */

@@ -172,6 +172,12 @@ struct mon_hang_sess {
 	int		 vm;		/* 1: a VM; 0: a container */
 	int		 live;		/* it runs */
 	uint32_t	 gfx;		/* its vmm-gfx not reaped; 0: none */
+	/*
+	 * A client of the gfx VM: its slot, 1 to GFXVM_GFX_UIDS, and gfx
+	 * that slot's vmm-gfx in dom0 (doc/design-gfx-vm.md, decision 9);
+	 * 0 none.
+	 */
+	int		 gfxvm;
 };
 
 /* Whose a hang is. */
@@ -195,6 +201,7 @@ struct mon_hang_owner {
  * vmm-gfx of s the monitor has not reaped, that VM; else the one line of
  * <proc>/<pid>/cgroup: "0::/scrotwm-gfx/<name>" that VM when its
  * vmm-gfx is live and <proc>/<pid>/status's Tgid: is its pid,
+ * "0::/scrotwm-gfxvm/gfxvm-slot<n>" the client in that slot the same way,
  * "0::/scrotwm/<name>" or a path below it that container when it is
  * live and a container, "0::/" dom0, all else no one; else, with no
  * <proc>/<pid> at all, a vmm-gfx reaped within MON_HANG_GRACE_MS of now

@@ -372,6 +372,9 @@ const struct gpu_row	gpu_rows[] = {
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one VM with dom0", NOSCRUB },
+	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
+	    GPU_UNMEASURED, "Intel Gen12 Rocket Lake, display GPU",
+	    "not measured", NOSCRUB },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
 	    "one VM with dom0; three VMs; hang test", NOSCRUB },
@@ -399,6 +402,9 @@ const struct gpu_row	gpu_rows[] = {
 	    "the display GPU", "rendering only and with dom0, 1080p and 4K; "
 	    "hang test on the 5060 Ti only; scrub: not measured",
 	    0, 0, 0, 1 },		/* the scrub's: M1 measures; BAR1 */
+	{ PCI_VENDOR_NVIDIA, IDS(ids_ada), GPU_SECOND, GPU_DRV_HELD, GPU_GFXVM,
+	    GPU_UNMEASURED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
+	    "the display GPU", "not measured", NOSCRUB },
 	{ PCI_VENDOR_NVIDIA, RANGE(GPU_NV_TURING_FIRST, 0xffff), GPU_SECOND,
 	    GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Other Nvidia Turing and later, discrete, PCIe",
@@ -436,6 +442,8 @@ gpu_path_slot(uint8_t path)
 		return (2);
 	case GPU_SRIOV:
 		return (3);
+	case GPU_GFXVM:
+		return (4);
 	}
 	return (-1);
 }
@@ -444,7 +452,7 @@ const char *
 gpu_path_words(size_t slot)
 {
 	static const char *const	w[GPU_PATHS] = {
-		"native context", "Venus", "VFIO", "SR-IOV"
+		"native context", "Venus", "VFIO", "SR-IOV", "gfx VM (Venus)"
 	};
 
 	return (slot < GPU_PATHS ? w[slot] : "?");
@@ -538,7 +546,7 @@ void
 gpu_box_rows(struct gpu_box *box)
 {
 	static const uint8_t	 path[GPU_PATHS] = {
-		GPU_NCTX, GPU_VENUS, GPU_VFIO, GPU_SRIOV
+		GPU_NCTX, GPU_VENUS, GPU_VFIO, GPU_SRIOV, GPU_GFXVM
 	};
 	struct gpu_one		*g;
 	const struct gpu_fn	*f;
@@ -656,10 +664,33 @@ gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 			disp = &box->g[i];
 	if (disp == NULL)
 		return;
-	if (vm->nctx && (pick->row = gpu_allowed(disp, GPU_NCTX)) != NULL)
+	if (vm->nctx && (pick->row = gpu_allowed(disp, GPU_NCTX)) != NULL) {
 		pick->path = GPU_NCTX;
-	else if ((pick->row = gpu_allowed(disp, GPU_VENUS)) != NULL)
+		return;
+	}
+	if ((pick->row = gpu_allowed(disp, GPU_GFXVM)) != NULL) {
+		if (vm->gfxvm) {
+			pick->path = GPU_GFXVM;
+			return;
+		}
+		if (pick->fell == 0)
+			pick->fell = GPU_FELL_GFXVM;
+	}
+	if ((pick->row = gpu_allowed(disp, GPU_VENUS)) != NULL)
 		pick->path = GPU_VENUS;
+}
+
+int
+gpu_gfxvm_allowed(const struct gpu_box *box)
+{
+	size_t	i;
+
+	if (box->box != GPU_BOX_READ)
+		return (0);
+	for (i = 0; i < box->ng; i++)
+		if ((int)box->g[i].fi == box->disp)
+			return (gpu_allowed(&box->g[i], GPU_GFXVM) != NULL);
+	return (0);
 }
 
 /*
@@ -1431,12 +1462,22 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, int shared,
 
 	*path = "none";
 	line[0] = '\0';
-	if (pick->path == GPU_NONE)
-		return (0);
-	if (pick->path == GPU_NCTX || pick->path == GPU_VENUS) {
+	if (pick->path == GPU_NONE) {
+		if (pick->fell != GPU_FELL_GFXVM)
+			return (0);
+		(void)snprintf(line, len, "gpu: %s: no slot in the gfx VM; "
+		    "no GPU given", vm);
+		return (ALERT_GPU_NOT_GIVEN);
+	}
+	if (pick->path == GPU_NCTX || pick->path == GPU_VENUS ||
+	    pick->path == GPU_GFXVM) {
 		if (shared) {
 			*path = pick->path == GPU_NCTX ? "nctx" : "venus";
-			return (0);
+			if (pick->fell != GPU_FELL_GFXVM)
+				return (0);
+			(void)snprintf(line, len, "gpu: %s: no slot in the "
+			    "gfx VM; Venus in dom0", vm);
+			return (ALERT_GPU_NOT_GIVEN);
 		}
 		(void)snprintf(line, len, "gpu: %s: %s stays off until hang "
 		    "blame; no GPU given", vm,
@@ -1466,6 +1507,7 @@ gpu_status_paths(const struct gpu_box *box, size_t g)
 	if ((int)box->g[g].fi == box->disp) {
 		vm.gpu = NULL;
 		vm.nctx = 1;
+		vm.gfxvm = 0;
 		gpu_tree(box, &vm, NULL, &pk);
 		paths |= pk.path;
 		vm.nctx = 0;
@@ -1474,6 +1516,7 @@ gpu_status_paths(const struct gpu_box *box, size_t g)
 	} else {
 		vm.gpu = box->fn[box->g[g].fi].addr;
 		vm.nctx = 0;
+		vm.gfxvm = 0;
 		gpu_tree(box, &vm, NULL, &pk);
 		if (pk.path == GPU_VFIO)
 			paths |= GPU_VFIO;

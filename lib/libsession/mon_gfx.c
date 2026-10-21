@@ -235,6 +235,25 @@ mon_gfx_end_event(struct mon_gfx *g)
 	mon_gfx_kill(g);
 }
 
+void
+mon_gfx_client(struct mon_gfx *g, int end)
+{
+	mon_gfx_init(g);
+	g->end = end;
+}
+
+void
+mon_gfx_client_end(struct mon_gfx *g, uint64_t now_ms)
+{
+	if (g->end < 0)
+		return;
+	close_if(&g->end);
+	/* After the monitor's take (killed), its own act: no loss judged. */
+	g->woke = !g->killed;
+	g->gone = 1;
+	g->gone_ms = now_ms;
+}
+
 int
 mon_gfx_reaped(struct mon_gfx *g, pid_t pid, uint64_t now_ms)
 {

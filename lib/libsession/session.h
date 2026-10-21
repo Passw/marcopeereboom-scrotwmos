@@ -60,6 +60,15 @@
 #define SCRUB_VMM_MEM		(64ULL << 20)	/* the VMM's own, over it */
 #define SCRUB_CPU_WEIGHT	50	/* dom0's compositor, 100, wins */
 #define SCRUB_VMM_S		600	/* -t: gpu_scrub.h SCRUB_MAX_MS */
+/*
+ * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's name,
+ * outside the wire's grammar as the trunk's; and its slots' vmm-gfx,
+ * "gfxvm-slot1" to "gfxvm-slot4", inside it, as vmm-gfx's -n takes only
+ * a session's name, and refused to any session (session_config_validate).
+ * Each a cgroup of the role's own parent.
+ */
+#define GFXVM_NAME		"gfx.vm"
+#define GFXVM_SLOT_NAME		"gfxvm-slot"
 
 /*
  * A VM's NIC modes, the monitor giving the VMM its -n (or the trunk's
@@ -347,15 +356,24 @@ int	session_store_stamp(int dirfd);
  * channel end (-F), and a VMM's own binary (child_exec).  -F is kept for
  * SESSION_KIND_GFX alone, which has no VM files, share or network; the
  * container and group for a plain VM alone, the uplink for the trunk
- * alone.  The bound is a plain VM's, eleven and its binary.
+ * alone, -W and -Y for the gfx VM alone.  The bound is the gfx VM's:
+ * its kernel, /dev/kvm, -W, three for each of four slots, and its
+ * binary, sixteen; a plain VM keeps eleven and its binary.
  */
-#define SESSION_KEEP_MAX	12
+#define SESSION_KEEP_MAX	16
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
 #define SESSION_CGROUP_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm"
 /* A VM's vmm-gfx's, beside the sessions', so its limits are its own. */
 #define SESSION_CGROUP_GFX_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm-gfx"
+/*
+ * The gfx VM's role: its VMM's and its slots' vmm-gfx's, under one parent
+ * that lives from the monitor's start to its end, so pages a client
+ * still maps after a gfx VM's end stay counted (doc/design-gfx-vm.md,
+ * decision 8).
+ */
+#define SESSION_CGROUP_GFXVM_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm-gfxvm"
 #define SESSION_CPU_WEIGHT_MAX	10000
 #define SESSION_CPU_MAX_PCT	10000	/* cpu.max ceiling: 100 CPUs */
 
@@ -511,6 +529,18 @@ struct session_config {
 	 * sets it.
 	 */
 	int			 scrub;
+	/*
+	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor"), the
+	 * monitor's alone (mon_gfxvm.c): 1 for its VMM and for each slot's
+	 * vmm-gfx, whose cgroups are under SESSION_CGROUP_GFXVM_ROOT.  Its
+	 * VMM's control socket (-W), and slot n's device (-Y n:r:f:e): the
+	 * socket to slot n's vmm-gfx, its frame channel and its end pipe's
+	 * write end.  A slot's vmm-gfx takes -S.  No config file, command
+	 * line or bus message sets them.  0 none.
+	 */
+	int			 gfxvm;
+	int			 gfxvm_ctl;
+	int			 gfxvm_y[GFXVM_GFX_UIDS][3];
 	/*
 	 * A vmm-gfx's root: the display GPU's render node, its path and its
 	 * minor, bound at /dev/dri/renderD<minor>; the sysfs its subset is
@@ -1041,5 +1071,17 @@ int	session_cleanup(const char *name);
 int	session_gfx_cleanup(const char *name);
 /* The cgroup root a session of kind is under: the sessions', or vmm-gfx's. */
 const char	*session_cgroup_root(int kind);
+/* The root cfg's cgroup is under: the gfx VM role's, or its kind's. */
+const char	*session_cfg_cgroup_root(const struct session_config *cfg);
+/* The same for one of the gfx VM's, under SESSION_CGROUP_GFXVM_ROOT. */
+int	session_gfxvm_cleanup(const char *name);
+/*
+ * The gfx VM role's parent cgroup, made when not there, its memory
+ * controller on for its children, and its memory.max bytes.  0 or -1.
+ */
+int	session_gfxvm_parent(uint64_t bytes);
+/* memory.max of the cgroup name under root, bytes.  0 or -1. */
+int	session_cgroup_mem_max(const char *root, const char *name,
+	    uint64_t bytes);
 
 #endif /* _SESSION_H_ */

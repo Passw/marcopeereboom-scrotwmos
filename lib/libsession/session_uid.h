@@ -71,6 +71,22 @@ _Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS <= SCRUB_UID,
     "vmm-gfx's uids are below the scrub's");
 
 /*
+ * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's uid, the
+ * monitor's alone as the trunk's and the scrub's are; and one uid for
+ * each of its slots' vmm-gfx in dom0, below the VMs' vmm-gfx uids, so no
+ * session's config names one and no slot shares one with a VM's vmm-gfx
+ * or with another slot's.  Slot 1 to GFXVM_GFX_UIDS (vmm/vgpu_trunk.h
+ * GFXVM_SLOTS, held equal in mon_gfxvm.c).
+ */
+#define GFXVM_VMM_UID		(SESSION_UID_FLOOR - 4U)
+#define GFXVM_GFX_UIDS		4U
+#define GFXVM_GFX_UID_BASE	(SESSION_GFX_UID_BASE - GFXVM_GFX_UIDS)
+#define GFXVM_GFX_UID(slot)	(GFXVM_GFX_UID_BASE + (unsigned)(slot) - 1U)
+_Static_assert(GFXVM_VMM_UID < SCRUB_UID &&
+    GFXVM_VMM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    "the gfx VM's uid is its own");
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

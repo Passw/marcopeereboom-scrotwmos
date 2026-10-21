@@ -515,6 +515,7 @@ owner_is(struct mon_hang_owner *o, enum mon_hang_who who,
 
 #define CG_GFX		"/scrotwm-gfx/"
 #define CG_SESS		"/scrotwm/"
+#define CG_GFXVM	"/scrotwm-gfxvm/" GFXVM_SLOT_NAME
 
 /* The one cgroup line's path, p to its end, into o. */
 static void
@@ -535,6 +536,24 @@ owner_cgroup(const char *proc, uint32_t pid, const char *p, size_t n,
 		/* The VM's vmm-gfx itself: its own cgroup, no deeper. */
 		if (memchr(name, '/', nl) != NULL ||
 		    (i = sess_of(s, ns, name, nl, 1)) < 0 || s[i].gfx == 0 ||
+		    proc_tgid(proc, pid) != s[i].gfx)
+			return;
+		owner_is(o, MON_HANG_VM, s, i);
+		return;
+	}
+	/*
+	 * A gfx VM slot's vmm-gfx, its own cgroup, no deeper: the hang is the
+	 * client's in that slot, by the monitor's own ADD (decision 9).
+	 */
+	if (starts(p, n, CG_GFXVM, LEN(CG_GFXVM))) {
+		if (n != LEN(CG_GFXVM) + 1 || p[n - 1] < '1' ||
+		    p[n - 1] > '0' + (int)GFXVM_GFX_UIDS)
+			return;
+		for (i = 0; i < (int)ns; i++)
+			if (s[i].name != NULL && s[i].vm &&
+			    s[i].gfxvm == p[n - 1] - '0')
+				break;
+		if (i == (int)ns || s[i].gfx == 0 ||
 		    proc_tgid(proc, pid) != s[i].gfx)
 			return;
 		owner_is(o, MON_HANG_VM, s, i);

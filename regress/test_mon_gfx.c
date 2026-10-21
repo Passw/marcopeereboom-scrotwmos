@@ -589,7 +589,7 @@ test_end_pipe(void)
 	struct session_config	vm;
 	struct mon_gfx		g;
 	pid_t			vpid, gpid;
-	int			st, copy, n = 0;
+	int			st, copy, n = 0, cp[2];
 
 	fprintf(stderr, "--- the end pipe ---\n");
 	/* The VMM's device ended: -E closed, the VMM lives on. */
@@ -641,6 +641,37 @@ test_end_pipe(void)
 	    "raised");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
+
+	/*
+	 * A client of the gfx VM: no vmm-gfx, its end pipe alone.  Its
+	 * device's end judged as a vmm-gfx's reap: the alert once, while its
+	 * VMM runs on, never at its own end; a second event nothing.
+	 */
+	CHECK(pipe2(cp, O_CLOEXEC) == 0, "client: its end pipe");
+	mon_gfx_client(&g, cp[0]);
+	CHECK(g.pid == -1 && g.end == cp[0] && !mon_gfx_busy(&g) &&
+	    !mon_gfx_holds(&g, 0), "client: no vmm-gfx, its end pipe kept");
+	(void)close(cp[1]);
+	mon_gfx_client_end(&g, T0);
+	mon_gfx_client_end(&g, T0 + 100);	/* closed: nothing */
+	CHECK(g.end == -1 && mon_gfx_judge(&g, 1, T0 + 1) == 0 &&
+	    mon_gfx_judge(&g, 1, LATER) == ALERT_GPU_LOST &&
+	    mon_gfx_judge(&g, 1, LATER) == 0, "client: its device's end, the "
+	    "alert once after the judge's wait");
+	CHECK(pipe2(cp, O_CLOEXEC) == 0, "client: a second end pipe");
+	mon_gfx_client(&g, cp[0]);
+	(void)close(cp[1]);
+	mon_gfx_client_end(&g, T0);
+	CHECK(mon_gfx_judge(&g, 0, LATER) == 0 && mon_gfx_judge(&g, 1,
+	    LATER) == 0, "client: its VMM ended first: no alert");
+	/* Its slot taken by the monitor: its device's end is no loss. */
+	CHECK(pipe2(cp, O_CLOEXEC) == 0, "client: a third end pipe");
+	mon_gfx_client(&g, cp[0]);
+	g.killed = 1;
+	(void)close(cp[1]);
+	mon_gfx_client_end(&g, T0);
+	CHECK(mon_gfx_judge(&g, 1, LATER) == 0, "client: its slot taken: "
+	    "the take's alert alone");
 }
 
 static void

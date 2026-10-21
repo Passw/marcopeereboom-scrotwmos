@@ -3068,7 +3068,7 @@ test_bus_argv(void)
 		    strcmp(argv[i], "-R") != 0 && strcmp(argv[i], "-E") != 0,
 		    "bus argv: a VM with a whole GPU is given no -G, -R or -E");
 	ASSERT(i == 37, "bus argv: a whole GPU's argv checked to its end");
-	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX - 3 &&
+	ASSERT(session_bus_fds(&cfg, keep) == 9 &&
 	    keep[5] == 16 && keep[6] == 17,
 	    "bus fds: the bus, three files, /dev/kvm, a container and a "
 	    "group, a share and a NIC, but no socket to vmm-gfx or end "
@@ -3151,6 +3151,9 @@ test_vm_gpu_path(void)
 		    "stays off until hang blame; no GPU given" },
 		{ GPU_NCTX, 1, "nctx", 0, "" },
 		{ GPU_VENUS, 1, "venus", 0, "" },
+		{ GPU_GFXVM, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: gfx VM "
+		    "(Venus) stays off until hang blame; no GPU given" },
+		{ GPU_GFXVM, 1, "venus", 0, "" },
 		{ GPU_VFIO, 0, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
 		    "whole GPU is not given to a VM; no GPU given" },
 		{ GPU_VFIO, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
@@ -3182,6 +3185,25 @@ test_vm_gpu_path(void)
 			ok = 0;
 		}
 	}
+	/* Fell from the gfx VM: the next path given, its line and alert. */
+	memset(&pick, 0, sizeof(pick));
+	pick.path = GPU_VENUS;
+	pick.fell = GPU_FELL_GFXVM;
+	code = gpu_vmm_path(&pick, "vm1", 1, &path, line, sizeof(line));
+	if (strcmp(path, "venus") != 0 || code != ALERT_GPU_NOT_GIVEN ||
+	    strcmp(line, "gpu: vm1: no slot in the gfx VM; Venus in dom0") !=
+	    0)
+		ok = 0;
+	pick.path = GPU_NONE;
+	code = gpu_vmm_path(&pick, "vm1", 1, &path, line, sizeof(line));
+	if (strcmp(path, "none") != 0 || code != ALERT_GPU_NOT_GIVEN ||
+	    strcmp(line, "gpu: vm1: no slot in the gfx VM; no GPU given") !=
+	    0)
+		ok = 0;
+	pick.path = GPU_VENUS;
+	code = gpu_vmm_path(&pick, "vm1", 0, &path, line, sizeof(line));
+	if (strcmp(path, "none") != 0 || code != ALERT_GPU_SHARED_OFF)
+		ok = 0;
 	ASSERT(ok, "vm gpu: a shared pick its path when on, else -G none and "
 	    "ALERT_GPU_SHARED_OFF; the whole GPU -G none and "
 	    "ALERT_GPU_NOT_GIVEN; none neither");

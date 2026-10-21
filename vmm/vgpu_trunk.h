@@ -76,6 +76,7 @@
 #include "vmm/vgpu_wire.h"
 
 #include <sys/types.h>
+#include <sys/socket.h>
 #include <sys/uio.h>
 
 #include <poll.h>
@@ -432,8 +433,42 @@ void	vgt_frame(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
  * spent.  A refused ADD's descriptors closed.
  */
 int	vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot);
-/* The monitor's: one record onto ctl, with up to two descriptors. */
-int	vgt_ctl_send(int ctl, const struct vgt_ctl *rec, int wire, int frame);
+/*
+ * The monitor's: one record onto ctl, with up to two descriptors (-1
+ * none), never waiting.  0, or -1 with sendmsg's errno.  Here, not in
+ * the VMM, so the monitor's library has it without the VMM's code.
+ */
+static inline int
+vgt_ctl_send(int ctl, const struct vgt_ctl *rec, int wire, int frame)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	struct msghdr	msg;
+	struct iovec	iov;
+	int		fds[2], nfd = 0;
+
+	if (wire != -1)
+		fds[nfd++] = wire;
+	if (frame != -1)
+		fds[nfd++] = frame;
+	iov.iov_base = (void *)(uintptr_t)rec;	/* sendmsg only reads it */
+	iov.iov_len = sizeof(*rec);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (nfd > 0) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN((size_t)nfd * sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), fds, (size_t)nfd * sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = CMSG_SPACE((size_t)nfd * sizeof(int));
+	}
+	return (sendmsg(ctl, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
+}
 /*
  * The ports to poll: each open port with tokens, when up_ready (the
  * trunk has room for VGT_REC_MAX), into pfd[GFXVM_SLOTS].  The poll's

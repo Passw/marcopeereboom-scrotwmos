@@ -117,6 +117,18 @@ void	mon_gfx_kill(struct mon_gfx *g);
 void	mon_gfx_end_event(struct mon_gfx *g);
 
 /*
+ * A client of the gfx VM (doc/design-gfx-vm.md, "The client's side"):
+ * no vmm-gfx of its own, its end pipe's read end alone, end.
+ */
+void	mon_gfx_client(struct mon_gfx *g, int end);
+/*
+ * Any event on such a client's end pipe at now_ms is its GPU device's
+ * end: the pipe closed unread, and judged as a vmm-gfx's reap is, so
+ * ALERT_GPU_LOST once while its VMM still runs MON_GFX_JUDGE_MS on.
+ */
+void	mon_gfx_client_end(struct mon_gfx *g, uint64_t now_ms);
+
+/*
  * Whether pid, reaped at now_ms, is g's vmm-gfx: then it is gone.  1 or
  * 0.
  */

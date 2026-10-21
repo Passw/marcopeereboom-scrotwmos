@@ -66,7 +66,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_log $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_log $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -320,6 +320,10 @@ $(B)/test_mon_log: test_mon_log.c ../lib/libsession/mon_log.c ../lib/libsession/
 
 $(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfx.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+
+$(B)/test_mon_gfxvm: test_mon_gfxvm.c ../lib/libsession/mon_gfxvm.c ../lib/libsession/mon_gfxvm.h ../vmm/vgpu_trunk.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfxvm.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_mon_async: test_mon_async.c fail_on.h ../lib/libsession/mon_async.c ../lib/libsession/mon_async.h ../lib/libsession/alert.c ../lib/libsession/alert.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -1241,8 +1245,9 @@ $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 $(B)/trunk_echo: trunk_echo.c trunk_answer.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ trunk_echo.c
 
-$(B)/trunk_bench: trunk_bench.c trunk_answer.h ../vmm/vgfx_trunk.c ../vmm/vgpu_trunk.h ../lib/libsession/net_switch.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ trunk_bench.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c
+$(B)/trunk_bench: trunk_bench.c trunk_answer.h ../vmm/vgfx_trunk.c ../vmm/vgpu_trunk.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ trunk_bench.c ../vmm/vgfx_trunk.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The guest's client in test_vm_gpu.sh's legs 11 and 12, at /bin/sh in
 # their initramfs: static, as the guest has no library to load.
@@ -1530,6 +1535,7 @@ SUITES = test_tally \
 	test_mon_sync \
 	test_mon_async \
 	test_mon_gfx \
+	test_mon_gfxvm \
 	test_mon_log \
 	test_net_dhcp \
 	test_dhcp_flags \
@@ -1930,6 +1936,12 @@ $(OK)/test_mon_sync: $(B)/test_mon_sync | $(OK)
 $(OK)/test_mon_gfx: $(B)/test_mon_gfx | $(OK)
 	@echo "=== Running vmm-gfx book tests (start, end pipe, reap) ==="
 	@$(B)/test_mon_gfx
+	@echo ""
+	@touch $@
+
+$(OK)/test_mon_gfxvm: $(B)/test_mon_gfxvm | $(OK)
+	@echo "=== Running the gfx VM book tests (the tree, the configs, slots, end) ==="
+	@$(B)/test_mon_gfxvm
 	@echo ""
 	@touch $@
 
@@ -2558,6 +2570,9 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 check-root: $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_e2elib
+	@echo ""
+	@echo "=== Running the gfx VM's book as root (its ports' send buffer) ==="
+	@sudo -n $(B)/test_mon_gfxvm
 	@echo ""
 	@echo "=== Running the gfx VM's jail of a vmm-gfx as root (decision 26) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_gfxvm_jail $(B)/jail_probe

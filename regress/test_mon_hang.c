@@ -564,11 +564,12 @@ static void
 test_owner(void)
 {
 	static const struct mon_hang_sess	s[] = {
-		{ "vm1", 1, 1, 1000 },		/* its vmm-gfx held */
-		{ "c1", 0, 1, 0 },		/* a live container */
-		{ "vm2", 1, 1, 0 },		/* its vmm-gfx not live */
-		{ NULL, 0, 0, 0 },		/* an empty slot */
-		{ "c2", 0, 0, 0 }		/* a container that ended */
+		{ "vm1", 1, 1, 1000, 0 },		/* its vmm-gfx held */
+		{ "c1", 0, 1, 0, 0 },		/* a live container */
+		{ "vm2", 1, 1, 0, 0 },		/* its vmm-gfx not live */
+		{ NULL, 0, 0, 0, 0 },		/* an empty slot */
+		{ "c2", 0, 0, 0, 0 },		/* a container that ended */
+		{ "vm3", 1, 1, 4000, 2 }	/* the gfx VM's client in slot 2 */
 	};
 	const size_t				ns = NL(s);
 	struct mon_hang_grace			g;
@@ -598,6 +599,26 @@ test_owner(void)
 	mkproc(1013, "0::/scrotwm-gfx/vm1/x\n", 1000);
 	CHECK(who(1013, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: a path below scrotwm-gfx/vm1: no one");
+	CHECK(who(4000, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 5 &&
+	    strcmp(o.name, "vm3") == 0,
+	    "owner: slot 2's vmm-gfx pid, no proc entry: its client vm3");
+	mkproc(1020, "0::/scrotwm-gfxvm/gfxvm-slot2\n", 4000);
+	CHECK(who(1020, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 5 &&
+	    strcmp(o.name, "vm3") == 0,
+	    "owner: scrotwm-gfxvm/gfxvm-slot2, Tgid: its vmm-gfx: its client "
+	    "vm3");
+	mkproc(1021, "0::/scrotwm-gfxvm/gfxvm-slot2\n", 1500);
+	mkproc(1022, "0::/scrotwm-gfxvm/gfxvm-slot3\n", 1022);
+	mkproc(1023, "0::/scrotwm-gfxvm/gfxvm-slot2/x\n", 4000);
+	mkproc(1024, "0::/scrotwm-gfxvm/gfx.vm\n", 1024);
+	mkproc(1025, "0::/scrotwm-gfxvm/gfxvm-slot5\n", 1025);
+	CHECK(who(1021, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1022, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1023, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1024, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(1025, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "owner: slot 2 with another Tgid, slot 3 with no client, below "
+	    "slot 2, the gfx VM's VMM, slot 5: no one");
 	mkproc(1004, "0::/scrotwm/c1\n", 0);
 	mkproc(1005, "0::/scrotwm/c1/sub\n", 0);
 	CHECK(who(1004, s, ns, &g, t, &o) == MON_HANG_CONTAINER &&

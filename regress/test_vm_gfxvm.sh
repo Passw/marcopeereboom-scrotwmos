@@ -78,6 +78,15 @@
 #      ring and measure go on untouched.  It rests on virtio-gpu's ids being
 #      one count for every device (virglhack 1, which the gfx VM's PID 1
 #      reads back): a's G is then no blob of b's slot.
+#  10. As the monitor starts it, as root: regress/trunk_bench -M
+#      runs the monitor's own book and configs (lib/libsession/
+#      mon_gfxvm.c) through the launcher.  Before the start a client
+#      falls to Venus in dom0, said; then the role's parent cgroup, each
+#      slot's vmm-gfx (-G nctx -S, its uid, its jail with the render
+#      node) and the VMM (-W, the four -Y, the signed gfxvm image), each
+#      in the role's cgroup; two clients' ports by mon_gfxvm_port and
+#      their ADDs; Venus, contexts, rings and maps as in 8; each DEL
+#      taken, each slot's vmm-gfx ended clean, the cgroups removed.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
@@ -87,7 +96,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=57
+PLAN=70
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -279,11 +288,11 @@ done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
     [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
 	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \
-	    vgfx_fake" 25
+	    vgfx_fake" 38
 elif [ -z "$NODE" ]; then
 	fail "the real stack: an Intel render node on i915" \
 	    "none, and a vmm-gfx given"
-	skip_note "no Intel render node" 24
+	skip_note "no Intel render node" 37
 else
 	# A slot's root: the render node alone, as test_vm_gpu.sh's leg 7.
 	: > "$WORK/node"
@@ -429,6 +438,52 @@ else
 			pass "$T"
 		fi
 		verdict "$L" "-Y: each slot's vmm-gfx ended clean"
+	fi
+
+	# 10. The gfx VM as the monitor starts it, as root.
+	if ! sudo -n true 2> /dev/null; then
+		skip_note "no passwordless sudo: the monitor's start" 13
+	else
+		cgroup_guard
+		L="$WORK/mon.log"
+		sudo -n timeout 600 "$BENCH" -v "$VMM" -M "$GFX" -N "$NODE" \
+		    venus "$(vclient ma)" "$(vclient mb)" < /dev/null \
+		    > "$L" 2>&1
+		for f in "$L" "$WORK/vclient-ma.log" "$WORK/vclient-mb.log"
+		do
+			sudo -n chown "$(id -u)" "$f"
+			tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
+		done
+		verdict "$L" "-M: before the gfx VM is ready"
+		verdict "$L" "-M: the gfx VM's VMM and its four slots' vmm-gfx"
+		n=$(grep -c '\[drm\] cap set 0: id 6, max-version 0, max-size 160' \
+		    "$L")
+		T="the monitor's start: the four slot devices get native context"
+		if [ "$n" -eq 4 ]; then
+			pass "$T"
+		else
+			fail "$T" "$n of 4"
+		fi
+		for c in ma mb; do
+			F="$WORK/vclient-$c.log"
+			has "$F" "[drm] cap set 0: id 4," \
+			    "the monitor's start, client $c: Venus's capset"
+			has "$F" \
+			    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
+			    "the monitor's start, client $c: its Venus context"
+			has "$F" \
+			    "venus ring blob made, its commands fenced, map made" \
+			    "the monitor's start, client $c: its ring and its map"
+		done
+		T="the monitor's start: no vmm-gfx killed by its filter, no strike"
+		if grep -qE "$K" "$L"; then
+			fail "$T" "$(grep -E "$K" "$L" | head -2)"
+		else
+			pass "$T"
+		fi
+		verdict "$L" "-M: each slot's vmm-gfx ended clean"
+		verdict "$L" "-M: each slot's memory.max"
+		verdict "$L" "-M: the role's cgroups removed"
 	fi
 fi
 

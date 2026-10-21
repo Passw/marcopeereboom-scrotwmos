@@ -1295,6 +1295,60 @@ session_share_peers(struct session_config *cfg, const struct session_pins *p,
 	return (0);
 }
 
+/*
+ * A gfx VM slot's name, GFXVM_SLOT_NAME and one digit, 1 to
+ * GFXVM_GFX_UIDS: the slot, or 0 for any other name.
+ */
+static int
+gfxvm_slot_of(const char *name)
+{
+	size_t	n = strlen(GFXVM_SLOT_NAME);
+
+	if (name == NULL || strncmp(name, GFXVM_SLOT_NAME, n) != 0 ||
+	    name[n] < '1' || name[n] > '0' + (int)GFXVM_GFX_UIDS ||
+	    name[n + 1] != '\0')
+		return (0);
+	return (name[n] - '0');
+}
+
+/* Whether cfg breaks the gfx VM role's rules (session_config_validate). */
+static int
+gfxvm_role_bad(const struct session_config *cfg)
+{
+	unsigned	s, k, ny = 0;
+	int		slot = gfxvm_slot_of(cfg->name);
+
+	for (s = 0; s < GFXVM_GFX_UIDS; s++) {
+		for (k = 0; k < 3; k++)
+			if (cfg->gfxvm_y[s][k] != 0 &&
+			    (cfg->gfxvm_y[s][k] <= STDERR_FILENO ||
+			    cfg->gfxvm_y[s][0] == 0))
+				return (1);
+		ny += cfg->gfxvm_y[s][0] != 0;
+	}
+	if (!cfg->gfxvm)
+		return (cfg->gfxvm_ctl != 0 || ny != 0 || slot != 0 ||
+		    strcmp(cfg->name, GFXVM_NAME) == 0 ||
+		    cfg->session_uid == GFXVM_VMM_UID ||
+		    (cfg->session_uid >= GFXVM_GFX_UID_BASE &&
+		    cfg->session_uid < GFXVM_GFX_UID_BASE + GFXVM_GFX_UIDS));
+	if (cfg->kind == SESSION_KIND_GFX)
+		return (slot == 0 || cfg->gfxvm_ctl != 0 || ny != 0 ||
+		    cfg->vm_gpu == NULL || strcmp(cfg->vm_gpu, "nctx") != 0 ||
+		    cfg->session_uid != GFXVM_GFX_UID(slot));
+	return (cfg->kind != SESSION_KIND_VM ||
+	    strcmp(cfg->name, GFXVM_NAME) != 0 ||
+	    cfg->session_uid != GFXVM_VMM_UID ||
+	    cfg->run_uid != GFXVM_VMM_UID || cfg->run_gid != GFXVM_VMM_UID ||
+	    cfg->gfxvm_ctl <= STDERR_FILENO ||
+	    (ny != 0 && ny != GFXVM_GFX_UIDS) ||
+	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
+	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
+	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group != 0 ||
+	    cfg->vfio_container != 0 || cfg->scrub || cfg->rescue);
+}
+
 int
 session_config_validate(const struct session_config *cfg,
     char *errbuf, size_t errlen)
@@ -1533,7 +1587,7 @@ session_config_validate(const struct session_config *cfg,
 	if ((cfg->kind == SESSION_KIND_VM ||
 	    cfg->kind == SESSION_KIND_CONTAINER) &&
 	    cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub) {
+	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub && !cfg->gfxvm) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "an isolated session needs session_uid at or "
@@ -1542,7 +1596,7 @@ session_config_validate(const struct session_config *cfg,
 	}
 	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR &&
 	    cfg->net != SESSION_NET_TRUNK && cfg->kind != SESSION_KIND_GFX &&
-	    !cfg->scrub) {
+	    !cfg->scrub && !cfg->gfxvm) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %u is below the floor %u",
@@ -1697,8 +1751,8 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->gfx_node[0] != '/' || cfg->gfx_sys == NULL ||
 	    cfg->gfx_sys[0] != '/' || cfg->gfx_minor < SYS_RENDER_MIN ||
 	    cfg->gfx_minor >= SYS_RENDER_MAX ||
-	    cfg->session_uid < SESSION_GFX_UID_BASE ||
-	    cfg->session_uid >= SESSION_GFX_UID_BASE + SESSION_GFX_UIDS ||
+	    (!cfg->gfxvm && (cfg->session_uid < SESSION_GFX_UID_BASE ||
+	    cfg->session_uid >= SESSION_GFX_UID_BASE + SESSION_GFX_UIDS)) ||
 	    cfg->run_uid != cfg->session_uid ||
 	    cfg->run_gid != cfg->session_uid || cfg->argv != NULL ||
 	    cfg->nenvp != 0 || cfg->share || cfg->image != NULL ||
@@ -1758,6 +1812,25 @@ session_config_validate(const struct session_config *cfg,
 			    "monitor's: a VM with a whole GPU and a bus, its "
 			    "own name and uid, the signed scrub image, and "
 			    "nothing else");
+		return (-1);
+	}
+
+	/*
+	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor") is the
+	 * monitor's own, as the scrub is.  Its VMM: a VM with its name and
+	 * uid, the tree's signed gfxvm image, -W and its slots' devices, all
+	 * four or none, and nothing a guest could reach besides -- no
+	 * network, share, disk, kernel or initramfs of its own, no GPU
+	 * device, no whole GPU.  A slot's vmm-gfx: native context, the
+	 * slot's name and uid.  Their names and uids, given without it, are
+	 * refused too.
+	 */
+	if (gfxvm_role_bad(cfg)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "the gfx VM is the "
+			    "monitor's: its VMM a VM with its name, uid, "
+			    "image, -W and slots, its slots' vmm-gfx on "
+			    "native context with theirs, and nothing else");
 		return (-1);
 	}
 
@@ -2259,13 +2332,13 @@ vm_archive_open(const char *root, struct session_config *cfg,
 /*
  * A VM that may take an archive: the tree's guest-std, a plain VM's, no
  * initramfs of its own yet.  A config's own kernel is not ours to vouch
- * for, and the net VM and the scrub boot other flavors.
+ * for, and the net VM, the scrub and the gfx VM boot other flavors.
  */
 static int
 vm_archive_may(const struct session_config *cfg)
 {
 	return (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL &&
-	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub &&
+	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub && !cfg->gfxvm &&
 	    cfg->kernel_fd > 0 && cfg->initrd_fd <= 0);
 }
 
@@ -2352,10 +2425,13 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * any kernel, which is why a flipped VM boots at all.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
-		/* The net VM and the scrub boot their own; each a literal. */
+		/*
+		 * The net VM, the scrub and the gfx VM boot their own; each
+		 * a literal.
+		 */
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
-		    "netvm" : cfg->scrub ? "scrub" : "guest-std", errbuf,
-		    errlen) != 0)
+		    "netvm" : cfg->scrub ? "scrub" : cfg->gfxvm ? "gfxvm" :
+		    "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
 	/*
@@ -3509,7 +3585,7 @@ archive_given(const struct session_config *cfg)
 int
 session_bus_fds(const struct session_config *cfg, int *keep)
 {
-	int	n = 0, whole;
+	int	n = 0, whole, s, k;
 
 	/* A whole GPU: -C and -V, and no -G, so no -R or -E. */
 	whole = cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
@@ -3542,6 +3618,12 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->net_fd;	/* tap, client end, trunk ctl */
 	if (cfg->net == SESSION_NET_TRUNK && cfg->net_uplink > 0)
 		keep[n++] = cfg->net_uplink;	/* the net VM's uplink */
+	if (cfg->gfxvm && cfg->kind == SESSION_KIND_VM) {
+		keep[n++] = cfg->gfxvm_ctl;	/* -W */
+		for (s = 0; s < (int)GFXVM_GFX_UIDS; s++)
+			for (k = 0; k < 3 && cfg->gfxvm_y[s][0] > 0; k++)
+				keep[n++] = cfg->gfxvm_y[s][k];	/* -Y */
+	}
 	return (n);
 }
 
@@ -3649,6 +3731,9 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			    &off)) == NULL)
 				return (-1);
 		}
+		/* A gfx VM slot's: MAPX on its frame channel (decision 40). */
+		if (cfg->gfxvm)
+			argv[ac++] = (char *)"-S";
 		argv[ac++] = (char *)"-n";
 		argv[ac++] = (char *)cfg->name;
 		argv[ac] = NULL;
@@ -3813,6 +3898,26 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 				return (-1);
 		}
 	}
+	/*
+	 * The gfx VM's control socket and its slots' devices, the monitor's
+	 * (doc/design-gfx-vm.md, decision 33): -W, and -Y n:r:f:e for each.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->gfxvm) {
+		int	s;
+
+		argv[ac++] = (char *)"-W";
+		if ((argv[ac++] = argnum(cfg->gfxvm_ctl, buf, len, &off)) ==
+		    NULL)
+			return (-1);
+		for (s = 0; s < (int)GFXVM_GFX_UIDS &&
+		    cfg->gfxvm_y[s][0] > 0; s++) {
+			argv[ac++] = (char *)"-Y";
+			if ((argv[ac++] = argfmt(buf, len, &off, "%d:%d:%d:%d",
+			    s + 1, cfg->gfxvm_y[s][0], cfg->gfxvm_y[s][1],
+			    cfg->gfxvm_y[s][2])) == NULL)
+				return (-1);
+		}
+	}
 	/* Guest RAM, when the session names it; else the VMM's default. */
 	if (cfg->kind == SESSION_KIND_VM && cfg->vm_ram != 0) {
 		argv[ac++] = (char *)"-m";
@@ -3823,10 +3928,10 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	/*
 	 * A VM's user: the session's own uid, gid the same, which the
 	 * VMM forwards to the guest verbatim.  The scrub's guest runs its
-	 * /init alone and has no user.
+	 * /init alone and has no user, nor has the gfx VM.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    !cfg->scrub) {
+	    !cfg->scrub && !cfg->gfxvm) {
 		argv[ac++] = (char *)"-u";
 		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
 		    cfg->name, (unsigned)cfg->session_uid,
@@ -5571,6 +5676,13 @@ session_cgroup_root(int kind)
 	    SESSION_CGROUP_ROOT);
 }
 
+const char *
+session_cfg_cgroup_root(const struct session_config *cfg)
+{
+	return (cfg->gfxvm ? SESSION_CGROUP_GFXVM_ROOT :
+	    session_cgroup_root(cfg->kind));
+}
+
 /* The cgroup name under root: its pids.peak said, its tasks killed, gone. */
 static int
 cgroup_remove(const char *root, const char *name)
@@ -5608,7 +5720,8 @@ cgroup_remove(const char *root, const char *name)
 			peak[strcspn(peak, "\n")] = '\0';
 			warnx("%s %s: pids.peak %s", strcmp(root,
 			    SESSION_CGROUP_GFX_ROOT) == 0 ? "vmm-gfx" :
-			    "session", name, peak);
+			    strcmp(root, SESSION_CGROUP_GFXVM_ROOT) == 0 ?
+			    "gfx VM" : "session", name, peak);
 		}
 	}
 
@@ -5656,7 +5769,7 @@ cgroup_remove(const char *root, const char *name)
 static int
 cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 {
-	const char	*root = session_cgroup_root(cfg->kind);
+	const char	*root = session_cfg_cgroup_root(cfg);
 	char		 path[SESSION_PATH_MAX];
 	char		 value[CGROUP_VALUE_MAX];
 
@@ -5916,10 +6029,12 @@ session_launch(struct session_config *cfg)
 	 * SOCK_CLOEXEC ensures the compositor's end does not leak
 	 * into subsequent sessions.  The child clears CLOEXEC on
 	 * its end before execve.  A vmm-gfx has no bus: it speaks only
-	 * to its VM, on -R.
+	 * to its VM, on -R.  Nor has the gfx VM: no one reads it, and its
+	 * ports and trunk are its own (doc/design-gfx-vm.md).
 	 */
 	sv[0] = sv[1] = -1;
-	if (cfg->kind != SESSION_KIND_GFX && session_bus_pair(cfg, sv) != 0) {
+	if (cfg->kind != SESSION_KIND_GFX && !cfg->gfxvm &&
+	    session_bus_pair(cfg, sv) != 0) {
 		if (root >= 0)
 			(void)close(root);
 		return (-1);
@@ -5994,7 +6109,7 @@ session_launch(struct session_config *cfg)
 		if (cgroup_setup(cfg, pid) != 0) {
 			(void)close(sync_fd[1]);
 			(void)waitpid(pid, NULL, 0);
-			(void)cgroup_remove(session_cgroup_root(cfg->kind),
+			(void)cgroup_remove(session_cfg_cgroup_root(cfg),
 			    cfg->name);
 			close_bus_pair(sv);
 			return (-1);
@@ -6035,7 +6150,7 @@ session_launch(struct session_config *cfg)
 				(void)close(sync_fd[1]);
 				(void)waitpid(pid, NULL, 0);
 				(void)cgroup_remove(
-				    session_cgroup_root(cfg->kind), cfg->name);
+				    session_cfg_cgroup_root(cfg), cfg->name);
 				close_bus_pair(sv);
 				return (-1);
 			}
@@ -6187,4 +6302,45 @@ int
 session_gfx_cleanup(const char *name)
 {
 	return (cgroup_remove(SESSION_CGROUP_GFX_ROOT, name));
+}
+
+int
+session_gfxvm_cleanup(const char *name)
+{
+	return (cgroup_remove(SESSION_CGROUP_GFXVM_ROOT, name));
+}
+
+int
+session_cgroup_mem_max(const char *root, const char *name, uint64_t bytes)
+{
+	char	path[SESSION_PATH_MAX], value[CGROUP_VALUE_MAX];
+
+	if (name != NULL && validate_session_name(name) != 0)
+		return (-1);
+	if ((name != NULL ? snprintf_safe(path, sizeof(path),
+	    "%s/%s/memory.max", root, name) : snprintf_safe(path,
+	    sizeof(path), "%s/memory.max", root)) != 0 ||
+	    snprintf_safe(value, sizeof(value), "%llu",
+	    (unsigned long long)bytes) != 0)
+		return (-1);
+	return (cgroup_write(path, value));
+}
+
+int
+session_gfxvm_parent(uint64_t bytes)
+{
+	/*
+	 * As cgroup_setup makes a root: 0755, and the memory controller on
+	 * at the top and here, so each child's use counts in the parent.
+	 */
+	if (mkdirp(SESSION_CGROUP_GFXVM_ROOT, 0755) != 0 ||
+	    chmod(SESSION_CGROUP_GFXVM_ROOT, 0755) != 0)
+		return (-1);
+	(void)cgroup_write(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+	    "+memory");
+	if (cgroup_write(SESSION_CGROUP_GFXVM_ROOT "/cgroup.subtree_control",
+	    "+memory") != 0)
+		return (-1);
+	return (session_cgroup_mem_max(SESSION_CGROUP_GFXVM_ROOT, NULL,
+	    bytes));
 }

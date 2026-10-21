@@ -80,7 +80,11 @@
 
 #include "vmm/vgpu_trunk.h"
 #include "regress/trunk_answer.h"
+#include "lib/libsession/alert.h"
+#include "lib/libsession/gpu.h"
+#include "lib/libsession/mon_gfxvm.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/session.h"
 
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -120,6 +124,8 @@ static int		port[GFXVM_SLOTS + 1];	/* client ends, by slot */
 static pid_t		vmm = -1;
 static const char	*yfake;		/* -y: the slots' fake vmm-gfx */
 static const char	*ycmd;		/* -g: a real one's command, sh's */
+static const char	*mpath;		/* -M: the slots' vmm-gfx */
+static const char	*mnode;		/* -N: their render node */
 static pid_t		yfk[GFXVM_SLOTS];
 static int		yours[2 * GFXVM_SLOTS];	/* frame channels, end pipes */
 #define Y_FD		10		/* -Y's descriptors, from */
@@ -328,6 +334,159 @@ stop(void)
 	    128 + WTERMSIG(vmm_st));
 }
 
+/*
+ * -M: the gfx VM started as the monitor starts it (lib/libsession/
+ * mon_gfxvm.c, doc/design-gfx-vm.md): the book, the role's parent
+ * cgroup, each slot's vmm-gfx (mpath, -G nctx -S on mnode) and the VMM
+ * from the monitor's configs through the launcher, the VMM booting the
+ * tree's signed gfxvm image; each port by mon_gfxvm_port and its ADD by
+ * mon_gfxvm_add, each DEL by mon_gfxvm_release and mon_gfxvm_dels.  As
+ * root.  Before the start no slot is free, so a client then falls to
+ * the next path, as the tree says.
+ */
+static struct mon_gfxvm	book;
+static int		max_ok = 1;	/* each slot's memory.max read back */
+
+/* Slot slot's memory.max, read back, is bytes. */
+static int
+max_is(int slot, uint64_t bytes)
+{
+	char		 path[128];
+	FILE		*f;
+	unsigned long long v = 0;
+	int		 ok;
+
+	(void)snprintf(path, sizeof(path), SESSION_CGROUP_GFXVM_ROOT
+	    "/%s/memory.max", mon_gfxvm_slot_name(slot));
+	if ((f = fopen(path, "r")) == NULL)
+		return (0);
+	ok = fscanf(f, "%llu", &v) == 1 && v == bytes;
+	(void)fclose(f);
+	return (ok);
+}
+
+/* pid's cgroup, its one line's path, holds want. */
+static int
+cgroup_is(pid_t pid, const char *want)
+{
+	char	path[64], line[256];
+	FILE	*f;
+	int	ok = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
+	if ((f = fopen(path, "r")) == NULL)
+		return (0);
+	if (fgets(line, sizeof(line), f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		ok = strcmp(line, want) == 0;
+	}
+	(void)fclose(f);
+	return (ok);
+}
+
+static void
+start_mon(const char *vpath)
+{
+	struct session_config	cfg;
+	struct mon_gfx_gpu	gpu;
+	struct gpu_box		b;
+	struct gpu_fn		fn;
+	struct gpu_row		on;
+	struct gpu_vm		vm;
+	struct gpu_pick		p;
+	const char		*path;
+	char			errbuf[256], line[GPU_VMM_LINE_MAX], want[96];
+	int			y[GFXVM_SLOTS][3], rs[2], fs[2], ep[2], sv[2];
+	int			n, k, ok;
+
+	mon_gfxvm_init(&book);
+	/* Before the start, a client on a box whose gfx VM row is on. */
+	memset(&b, 0, sizeof(b));
+	memset(&fn, 0, sizeof(fn));
+	memset(&on, 0, sizeof(on));
+	on.state = GPU_ALLOWED;
+	b.fn = &fn;
+	b.n = b.ng = 1;
+	b.box = GPU_BOX_READ;
+	b.g[0].row[gpu_path_slot(GPU_VENUS)] = &on;
+	b.g[0].row[gpu_path_slot(GPU_GFXVM)] = &on;
+	memset(&vm, 0, sizeof(vm));
+	vm.gfxvm = mon_gfxvm_free(&book) != 0;
+	gpu_tree(&b, &vm, NULL, &p);
+	verdict(!vm.gfxvm && p.path == GPU_VENUS && p.fell == GPU_FELL_GFXVM &&
+	    gpu_vmm_path(&p, "client", 1, &path, line, sizeof(line)) ==
+	    ALERT_GPU_NOT_GIVEN && strcmp(path, "venus") == 0, "-M: before "
+	    "the gfx VM is ready, a client falls to Venus in dom0, said");
+	if (session_gfxvm_parent(mon_gfxvm_parent_max()) != 0)
+		err(1, "the role's parent cgroup");
+	gpu.daemon = mpath;
+	gpu.node = mnode;
+	gpu.sys = "/sys";
+	if (sscanf(mnode, "/dev/dri/renderD%d", &gpu.minor) != 1)
+		errx(2, "-N %s: no render node", mnode);
+	for (n = 0; n < GFXVM_SLOTS; n++) {
+		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, rs) != 0 ||
+		    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fs) != 0 ||
+		    pipe2(ep, O_CLOEXEC) != 0)
+			err(1, "slot %d's pairs", n + 1);
+		if (mon_gfxvm_slot_config(&cfg, n + 1, &gpu, rs[1], fs[1],
+		    errbuf, sizeof(errbuf)) != 0)
+			errx(1, "slot %d: %s", n + 1, errbuf);
+		fflush(stdout);
+		if ((yfk[n] = session_launch(&cfg)) < 0)
+			errx(1, "slot %d's vmm-gfx: the launch failed", n + 1);
+		book.s[n].gfx.pid = yfk[n];
+		book.s[n].gfx.cg = 1;
+		(void)close(rs[1]);
+		(void)close(fs[1]);
+		y[n][0] = rs[0];
+		y[n][1] = fs[0];
+		y[n][2] = ep[1];
+		yours[2 * n] = -1;
+		yours[2 * n + 1] = ep[0];
+	}
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0)
+		err(1, "-W");
+	if (mon_gfxvm_config(&cfg, vpath, sv[1], y, errbuf,
+	    sizeof(errbuf)) != 0 || session_vm_files_open(&cfg, errbuf,
+	    sizeof(errbuf)) != 0)
+		errx(1, "the gfx VM: %s", errbuf);
+	fflush(stdout);
+	if ((vmm = session_launch(&cfg)) < 0)
+		errx(1, "the gfx VM: the launch failed");
+	session_vm_files_close(&cfg);
+	(void)close(sv[1]);
+	for (n = 0; n < GFXVM_SLOTS; n++)
+		for (k = 0; k < 3; k++)
+			(void)close(y[n][k]);
+	mon_gfxvm_started(&book, vmm, sv[0], now_ns() / 1000000);
+	ctl = sv[0];
+	ok = cgroup_is(vmm, "0::/scrotwm-gfxvm/" GFXVM_NAME);
+	for (n = 0; n < GFXVM_SLOTS; n++) {
+		(void)snprintf(want, sizeof(want), "0::/scrotwm-gfxvm/%s",
+		    mon_gfxvm_slot_name(n + 1));
+		ok = ok && cgroup_is(yfk[n], want);
+	}
+	verdict(ok && mon_gfxvm_ready(&book) && mon_gfxvm_free(&book) == 1,
+	    "-M: the gfx VM's VMM and its four slots' vmm-gfx launched from "
+	    "the monitor's configs, each in the role's parent cgroup");
+}
+
+/* -M's end: the role's cgroups gone, its parent too. */
+static void
+stop_mon(void)
+{
+	int	n, ok;
+
+	ok = session_gfxvm_cleanup(GFXVM_NAME) == 0;
+	for (n = 1; n <= GFXVM_SLOTS; n++)
+		ok = session_gfxvm_cleanup(mon_gfxvm_slot_name(n)) == 0 && ok;
+	ok = rmdir(SESSION_CGROUP_GFXVM_ROOT) == 0 && ok;
+	verdict(max_ok, "-M: each slot's memory.max its client's RAM and "
+	    "region at its ADD, the share of no client after its DEL");
+	verdict(ok, "-M: the role's cgroups removed at its end");
+}
+
 /* A port in slot: the pair, the send buffer, ADD; the client's end. */
 static int
 add(uint32_t slot)
@@ -335,6 +494,21 @@ add(uint32_t slot)
 	struct vgt_ctl	rec;
 	int		sv[2], sz = (int)GFXVM_PORT_SNDBUF;
 
+	if (mpath != NULL) {
+		uint64_t	m;
+
+		if (mon_gfxvm_slot_mem(1ULL << 30, &m) != 0 ||
+		    mon_gfxvm_slot_max((int)slot, m) != 0 ||
+		    !max_is((int)slot, m))
+			max_ok = 0;
+		if (mon_gfxvm_port(sv) != 0)
+			err(1, "mon_gfxvm_port");
+		if (mon_gfxvm_add(&book, (int)slot, (int)slot, sv[0],
+		    1ULL << 30, 0) != 0)
+			err(1, "mon_gfxvm_add");
+		(void)close(sv[0]);
+		return (sv[1]);
+	}
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0)
 		err(1, "net_rights_pair");
 	if (setsockopt(sv[0], SOL_SOCKET, SO_SNDBUFFORCE, &sz,
@@ -355,6 +529,15 @@ del(uint32_t slot)
 {
 	struct vgt_ctl	rec;
 
+	if (mpath != NULL) {
+		if (mon_gfxvm_release(&book, (int)slot) != (int)slot ||
+		    mon_gfxvm_dels(&book) != 0 || mon_gfxvm_free(&book) == 0)
+			errx(1, "DEL of slot %u: not taken", slot);
+		if (mon_gfxvm_slot_max((int)slot, GFXVM_SLOT_IDLE) != 0 ||
+		    !max_is((int)slot, GFXVM_SLOT_IDLE))
+			max_ok = 0;
+		return;
+	}
 	memset(&rec, 0, sizeof(rec));
 	rec.op = VGT_CTL_DEL;
 	rec.slot = slot;
@@ -900,7 +1083,7 @@ main(int argc, char **argv)
 	int		 ch, i, st;
 
 	(void)signal(SIGPIPE, SIG_IGN);
-	while ((ch = getopt(argc, argv, "g:I:i:K:k:v:y:")) != -1) {
+	while ((ch = getopt(argc, argv, "g:I:i:K:k:M:N:v:y:")) != -1) {
 		switch (ch) {
 		case 'g':
 			ycmd = optarg;
@@ -916,6 +1099,12 @@ main(int argc, char **argv)
 			break;
 		case 'k':
 			blob = optarg;
+			break;
+		case 'M':
+			mpath = optarg;
+			break;
+		case 'N':
+			mnode = optarg;
 			break;
 		case 'v':
 			vpath = optarg;
@@ -949,6 +1138,21 @@ main(int argc, char **argv)
 		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 		verdict(fakes_end(), "-Y: each slot's vmm-gfx ended clean "
 		    "with its VMM");
+		return (failed);
+	}
+	if (mpath != NULL && mnode != NULL && vpath != NULL && argc == 3 &&
+	    strcmp(argv[0], "venus") == 0) {
+		start_mon(vpath);
+		for (i = 1; i <= GFXVM_SLOTS; i++)
+			port[i] = add((uint32_t)i);
+		venus(argv + 1);
+		for (i = 1; i <= GFXVM_SLOTS; i++)
+			del((uint32_t)i);
+		(void)poll(NULL, 0, 500);
+		printf("trunk_bench: swm-vmm exit %d\n", stop());
+		verdict(fakes_end(), "-M: each slot's vmm-gfx ended clean with "
+		    "its VMM");
+		stop_mon();
 		return (failed);
 	}
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||

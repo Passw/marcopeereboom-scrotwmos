@@ -99,7 +99,8 @@ int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
 #define GPU_VENUS		0x02
 #define GPU_VFIO		0x04	/* the whole GPU */
 #define GPU_SRIOV		0x08	/* the tree never gives it */
-#define GPU_PATHS		4	/* a GPU's rows, one per path */
+#define GPU_GFXVM		0x10	/* Venus through the gfx VM */
+#define GPU_PATHS		5	/* a GPU's rows, one per path */
 
 /* A row's state (doc/gpu.md, "The GPU table"). */
 #define GPU_ALLOWED		1	/* measured, and on */
@@ -458,11 +459,18 @@ const char	*gpu_state_words(uint8_t state);
 #define GPU_FELL_NOT_HELD	0x22
 #define GPU_FELL_NO_ROW		0x23	/* no allowed VFIO row */
 #define GPU_FELL_NO_BOX		0x24	/* the box is not GPU_BOX_READ */
+/* The gfx VM's row is allowed, but no slot of a running one is free. */
+#define GPU_FELL_GFXVM		0x25
 
 /* A VM, from dom0's VM config, never from the guest. */
 struct gpu_vm {
 	const char	*gpu;		/* the held GPU named for it, or NULL */
 	int		 nctx;		/* its image has native-context Mesa */
+	/*
+	 * The monitor's, never the config's: a gfx VM runs and a slot of it
+	 * is free (doc/design-gfx-vm.md, "The monitor").
+	 */
+	int		 gfxvm;
 };
 struct gpu_pick {
 	uint8_t			 path;	/* GPU_VFIO, NCTX, VENUS, NONE */
@@ -470,11 +478,19 @@ struct gpu_pick {
 	const struct gpu_row	*row;
 };
 /*
- * doc/gpu.md's tree for one VM: the whole GPU, native context, Venus,
- * none.  No I/O.
+ * doc/gpu.md's tree for one VM: the whole GPU, native context, the gfx
+ * VM, Venus, none.  The gfx VM when the display GPU's row for it is
+ * allowed and vm->gfxvm; with that row allowed and no slot, the next
+ * path and pick->fell GPU_FELL_GFXVM.
+ * No I/O.
  */
 void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 	    const struct gpu_attach *at, struct gpu_pick *pick);
+/*
+ * Whether the display GPU's gfx VM row is allowed: the monitor starts a
+ * gfx VM, its display backend, only then.  1 or 0.  No I/O.
+ */
+int	gpu_gfxvm_allowed(const struct gpu_box *box);
 /*
  * Whether the shared paths, native context and Venus, are given: 0 until
  * a GPU hang can be blamed on the VM that caused it (doc/gpu.md, hang
@@ -529,10 +545,13 @@ int	gpu_hang_gate(const char *sysroot, const char *proc,
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
  * "nctx" or "venus" for those picks when shared is 1 (the monitor passes
  * GPU_SHARED_ON), served by the VM's vmm-gfx; else "none", as for every
- * other pick until a VM is given its whole GPU.  For a pick it
- * is not given, the line the monitor says into line, and the alert:
+ * other pick until a VM is given its whole GPU.  The gfx VM's
+ * pick is "venus" too, a shared path, served by the gfx VM.  For a pick
+ * it is not given, the line the monitor says into line, and the alert:
  * ALERT_GPU_SHARED_OFF for a shared path, ALERT_GPU_NOT_GIVEN for the
- * rest; else line is "" and 0.
+ * rest; and a pick that fell from the gfx VM (GPU_FELL_GFXVM) to
+ * Venus or none, given, its line and ALERT_GPU_NOT_GIVEN; else line is
+ * "" and 0.
  */
 /* The line: "gpu: ", a session name, the reason. */
 #define GPU_VMM_LINE_MAX	160

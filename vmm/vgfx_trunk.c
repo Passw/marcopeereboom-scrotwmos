@@ -416,38 +416,6 @@ vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot)
 }
 
 int
-vgt_ctl_send(int ctl, const struct vgt_ctl *rec, int wire, int frame)
-{
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(2 * sizeof(int))];
-	} cm;
-	struct msghdr	msg;
-	struct iovec	iov;
-	int		fds[2], nfd = 0;
-
-	if (wire != -1)
-		fds[nfd++] = wire;
-	if (frame != -1)
-		fds[nfd++] = frame;
-	iov.iov_base = (void *)(uintptr_t)rec;	/* sendmsg only reads it */
-	iov.iov_len = sizeof(*rec);
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	if (nfd > 0) {
-		memset(&cm, 0, sizeof(cm));
-		cm.h.cmsg_level = SOL_SOCKET;
-		cm.h.cmsg_type = SCM_RIGHTS;
-		cm.h.cmsg_len = CMSG_LEN((size_t)nfd * sizeof(int));
-		memcpy(CMSG_DATA(&cm.h), fds, (size_t)nfd * sizeof(int));
-		msg.msg_control = cm.b;
-		msg.msg_controllen = CMSG_SPACE((size_t)nfd * sizeof(int));
-	}
-	return (sendmsg(ctl, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
-}
-
-int
 vgt_poll(struct vgt_trunk *t, struct pollfd *pfd, int up_ready, uint64_t now)
 {
 	struct vgt_port	*p;

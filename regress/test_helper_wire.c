@@ -2851,6 +2851,7 @@ gpu_cases(void)
 	    "no display GPU: the kept box says so");
 	vm.gpu = "0000:01:00.0";
 	vm.nctx = 1;
+	vm.gfxvm = 0;
 	gpu_tree(device_gpu_box(), &vm, NULL, &pk);
 	ASSERT(pk.path == GPU_NONE && pk.fell == GPU_FELL_NO_BOX,
 	    "no display GPU: a named GPU gets none");
@@ -3077,7 +3078,7 @@ pick_of(const struct gpu_box *b, const char *name, int nctx,
     const struct gpu_attach *at)
 {
 	struct gpu_pick	pk;
-	struct gpu_vm	vm = { name, nctx };
+	struct gpu_vm	vm = { name, nctx, 0 };
 
 	gpu_tree(b, &vm, at, &pk);
 	return (pk);
@@ -3391,6 +3392,7 @@ row_paths(uint8_t paths)
 	case GPU_VENUS:
 	case GPU_VFIO:
 	case GPU_SRIOV:
+	case GPU_GFXVM:
 		return (gpu_path_words((size_t)gpu_path_slot(paths)));
 	}
 	return ("?");
@@ -3791,7 +3793,7 @@ gate_cases(void)
 	struct gpu_box	 b;
 	struct gpu_one	 o;
 	struct gpu_pick	 pk;
-	struct gpu_vm	 vm = { "0000:01:00.0", 1 };
+	struct gpu_vm	 vm = { "0000:01:00.0", 1, 0 };
 	char		 r[96], io[96], p[PATH_MAX], q[PATH_MAX];
 	uint16_t	 un;
 	uint8_t		 first;
@@ -4065,6 +4067,7 @@ gate_cases(void)
 	ASSERT(pk.path == GPU_NCTX && pk.fell == 2,
 	    "it falls through to native context, fell 2");
 	vm.nctx = 0;
+	vm.gfxvm = 0;
 	gpu_tree(&b, &vm, NULL, &pk);
 	ASSERT(pk.path == GPU_VENUS && pk.fell == 2, "then Venus, fell 2");
 	gpu_box_free(&b);
