@@ -267,10 +267,12 @@ test_real_device(void)
 
 /*
  * A client that connects to path and reads: 0 when the server spoke
- * a byte, 1 when it hung up (closed at accept).  Run as a child.
+ * a byte, 1 when it hung up (closed at accept).  Run as a child.  Once
+ * connected, in the listener's queue, it closes ready when that is not
+ * -1, so the parent knows its place in the queue.
  */
 static int
-peer_client(const char *path)
+peer_client(const char *path, int ready)
 {
 	struct sockaddr_un	sun;
 	char			b;
@@ -283,6 +285,8 @@ peer_client(const char *path)
 	(void)strlcpy(sun.sun_path, path, sizeof(sun.sun_path));
 	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
 		return (2);
+	if (ready != -1)
+		(void)close(ready);
 	return (read(fd, &b, 1) == 1 ? 0 : 1);
 }
 
@@ -299,7 +303,8 @@ test_accept_peer(void)
 	char			dir[] = "/tmp/seatpeer.XXXXXX";
 	char			path[sizeof(sun.sun_path)];
 	pid_t			stranger, comp, late;
-	int			lfd, fd, st;
+	int			lfd, fd, st, rp[2];
+	char			b;
 
 	if (mkdtemp(dir) == NULL) {
 		check(0, "accept: mkdtemp");
@@ -316,13 +321,26 @@ test_accept_peer(void)
 		goto out;
 	}
 
-	/* A stranger of the same uid connects first: closed. */
-	if ((stranger = fork()) == 0)
-		_exit(peer_client(path));
-	if ((comp = fork()) == 0) {
-		(void)usleep(200000);	/* after the stranger */
-		_exit(peer_client(path));
+	/*
+	 * A stranger of the same uid connects first: closed.  The
+	 * compositor connects once the stranger is in the queue, its end of
+	 * rp closed, so the stranger's is the first accepted.
+	 */
+	if (pipe(rp) != 0) {
+		check(0, "accept: a pipe");
+		(void)close(lfd);
+		goto out;
 	}
+	if ((stranger = fork()) == 0) {
+		(void)close(rp[0]);
+		_exit(peer_client(path, rp[1]));
+	}
+	(void)close(rp[1]);
+	while (read(rp[0], &b, 1) == -1 && errno == EINTR)
+		;
+	(void)close(rp[0]);
+	if ((comp = fork()) == 0)
+		_exit(peer_client(path, -1));
 	fd = seat_server_accept(lfd, comp);
 	check(fd == -1, "accept: a client not the compositor's pid is "
 	    "refused");
@@ -338,7 +356,7 @@ test_accept_peer(void)
 
 	/* The compositor reaped: peer -1, nothing matches. */
 	if ((late = fork()) == 0)
-		_exit(peer_client(path));
+		_exit(peer_client(path, -1));
 	check(seat_server_accept(lfd, -1) == -1 &&
 	    waitpid(late, &st, 0) == late && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 1, "accept: with no compositor, none served");
