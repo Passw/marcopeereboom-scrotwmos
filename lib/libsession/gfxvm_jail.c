@@ -266,8 +266,8 @@ jail_child(int slot, int exe, char *const argv[], int minor)
  * takes as its own.  Killed, it takes that child with it.
  */
 static void __attribute__((__noreturn__))
-jail_outer(const char *root, int slot, int exe, int fd, char *const argv[],
-    int minor)
+jail_outer(const char *root, int slot, int exe, int fd, int log,
+    char *const argv[], int minor)
 {
 	char		path[PATH_MAX], pid[16];
 	sigset_t	all;
@@ -280,15 +280,18 @@ jail_outer(const char *root, int slot, int exe, int fd, char *const argv[],
 	if (put(path, pid) != 0)
 		_exit(GFXVM_JAIL_EXIT_CGROUP);
 	/*
-	 * Its descriptors: the socket as 3, the binary, nothing else -- not
-	 * PID 1's console as its stdio.  The binary moved above 3 first,
-	 * which it may be.
+	 * Its descriptors: the socket as 3, the binary, its log as its
+	 * stderr when it has one, nothing else -- not PID 1's console as its
+	 * stdio.  The binary and the log moved above 3 first, which either
+	 * may be.
 	 */
 	if ((exe = fcntl(exe, F_DUPFD_CLOEXEC, 4)) < 0 ||
+	    (log >= 0 && (log = fcntl(log, F_DUPFD_CLOEXEC, 4)) < 0) ||
 	    (fd != 3 && (dup2(fd, 3) != 3 || close(fd) != 0)) ||
 	    fcntl(3, F_SETFD, 0) != 0 ||
 	    (null = open("/dev/null", O_RDWR | O_CLOEXEC)) < 0 ||
-	    dup2(null, 0) != 0 || dup2(null, 1) != 1 || dup2(null, 2) != 2 ||
+	    dup2(null, 0) != 0 || dup2(null, 1) != 1 ||
+	    dup2(log >= 0 ? log : null, 2) != 2 ||
 	    (null > 3 && null != exe && close(null) != 0) ||
 	    (exe > 4 && syscall(SYS_close_range, 4, exe - 1, 0) != 0))
 		_exit(GFXVM_JAIL_EXIT_NS);
@@ -313,7 +316,7 @@ jail_outer(const char *root, int slot, int exe, int fd, char *const argv[],
 
 pid_t
 gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
-    int exe, int fd, char *const argv[], int minor)
+    int exe, int fd, int log, char *const argv[], int minor)
 {
 	char	path[PATH_MAX];
 	pid_t	pid;
@@ -331,7 +334,7 @@ gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
 		return (-1);
 	}
 	if (pid == 0)
-		jail_outer(root, slot, exe, fd, argv, minor);
+		jail_outer(root, slot, exe, fd, log, argv, minor);
 	return (pid);
 }
 

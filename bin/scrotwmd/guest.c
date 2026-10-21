@@ -2559,6 +2559,64 @@ guest_gfx_agent(int fd, int pid1)
 static int	gfx_killed[GFXVM_SLOTS];
 
 /*
+ * Each slot's console (doc/design-gfx-vm.md): its vmm-gfx's stderr
+ * a pipe PID 1 reads, each line relayed as the compositor's are, under
+ * "[vmm-gfx N] ", within GFX_LOG_BUDGET bytes a slot for the gfx VM's
+ * life.  Four slots' budgets and PID 1's own lines stay well inside the
+ * VMM's SERIAL_BUDGET (vmm/vmm.h), past which every byte is dropped, PID
+ * 1's verdicts with them; and a client that makes its vmm-gfx talk
+ * spends only its own slot's.
+ */
+#define GFX_LOG_BUDGET		(128UL * 1024)
+#define GFX_LOG_PREFIX		"[vmm-gfx %u] "
+
+struct gfx_log {
+	int		fd;		/* the pipe's read end; -1 none */
+	size_t		have;		/* bytes of a line held */
+	unsigned long	budget;
+	char		buf[LOG_LINE_MAX];
+};
+static struct gfx_log	gfx_logs[GFXVM_SLOTS];
+
+/*
+ * Slot's log read, its whole lines relayed; at its end, the rest of a
+ * line relayed and the pipe closed.  last: nothing more will come, as
+ * its jail is gone, so a read that would wait is its end too.
+ */
+static void
+gfx_log_read(uint32_t slot, int last)
+{
+	struct gfx_log	*l = &gfx_logs[slot - 1];
+	ssize_t		 n;
+
+	if (l->fd == -1)
+		return;
+	(void)snprintf(log_prefix, sizeof(log_prefix), GFX_LOG_PREFIX, slot);
+	log_prefix_len = strlen(log_prefix);
+	n = read(l->fd, l->buf + l->have, sizeof(l->buf) - l->have);
+	if (n > 0) {
+		l->have += (size_t)n;
+		relay_lines(l->buf, &l->have, &l->budget);
+		return;
+	}
+	if (n < 0 && (errno == EINTR || (errno == EAGAIN && !last)))
+		return;
+	if (l->have > 0)
+		relay_line(l->buf, l->have, &l->budget);
+	l->have = 0;
+	(void)close(l->fd);
+	l->fd = -1;
+}
+
+/* Slot's log ended at its next vmm-gfx, its jail gone: what is left read. */
+static void
+gfx_log_end(uint32_t slot)
+{
+	while (gfx_logs[slot - 1].fd != -1)
+		gfx_log_read(slot, 1);
+}
+
+/*
  * Slot's render node (doc/design-gfx-vm.md, decision 48): the virtio-gpu
  * device whose ACPI _UID is the slot's (decision 36, VR06 to VR09), read
  * through sysfs, never by the order the kernel found them in.  virtio_gpu
@@ -2637,7 +2695,8 @@ gfx_serve(int s, int exe)
 	char			*argv[8];
 	uint8_t			b = 1;
 	pid_t			pid;
-	int			sv[2] = { -1, -1 }, off = 0, minor;
+	int			sv[2] = { -1, -1 }, lp[2] = { -1, -1 }, off = 0;
+	int			minor;
 	int			sndbuf = GFX_AGENT_SNDBUF;
 	ssize_t			n;
 
@@ -2670,17 +2729,27 @@ gfx_serve(int s, int exe)
 		argv[5] = (char *)(uintptr_t)"-n";
 		argv[6] = name;
 		argv[7] = NULL;
-		if (exe >= 0 && socketpair(AF_UNIX, SOCK_SEQPACKET |
+		/* The slot's last log read to its end; a pipe for the next. */
+		gfx_log_end(q.slot);
+		if (exe >= 0 && pipe2(lp, O_CLOEXEC) == 0 &&
+		    fcntl(lp[0], F_SETFL, O_NONBLOCK) == 0 &&
+		    socketpair(AF_UNIX, SOCK_SEQPACKET |
 		    SOCK_CLOEXEC, 0, sv) == 0 && setsockopt(sv[1], SOL_SOCKET,
 		    SO_PASSRIGHTS, &off, sizeof(off)) == 0 &&
 		    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf,
 		    sizeof(sndbuf)) == 0 &&
 		    gfx_node_own(minor, GFXVM_UID(q.slot)) == 0 &&
 		    (pid = gfxvm_jail_start(GFXVM_CG_ROOT, (int)q.slot, q.ram,
-		    q.cpu, exe, sv[1], argv, minor)) > 0)
+		    q.cpu, exe, sv[1], lp[1], argv, minor)) > 0)
 			b = 0;
 		if (sv[1] != -1)
 			(void)close(sv[1]);
+		if (lp[1] != -1)
+			(void)close(lp[1]);
+		if (b == 0)
+			gfx_logs[q.slot - 1].fd = lp[0];
+		else if (lp[0] != -1)
+			(void)close(lp[0]);
 		if (b != 0)
 			(void)gfx_node_own(minor, 0);
 	}
@@ -2712,7 +2781,8 @@ gfx_serve(int s, int exe)
  * then the cgroup of the jails, /vmm-gfx when the image has one, its
  * trunk, console port 2, which must come, then the agent, forked and
  * caged, which holds the trunk and asks PID 1 for each vmm-gfx.  PID 1
- * makes and ends their jails and reaps.  No user, no share, no
+ * makes and ends their jails, relays each one's stderr on its slot's
+ * console (gfx_log_read), and reaps.  No user, no share, no
  * compositor, no bus of its own.  PID 1 powers off when the agent ends,
  * or when anything before it fails.
  */
@@ -2720,9 +2790,10 @@ static void __attribute__((__noreturn__))
 guest_gfx_trunk(const char *cmdline)
 {
 	struct timespec	ts = { 0, 10 * 1000 * 1000 };
-	struct pollfd	p;
+	struct pollfd	p[1 + GFXVM_SLOTS];
 	char		line[64], hack[3];
 	pid_t		pid, r;
+	uint32_t	s;
 	int		fd = -1, i, st, exe, ag[2];
 
 	(void)cmdline;
@@ -2768,13 +2839,27 @@ guest_gfx_trunk(const char *cmdline)
 	}
 	(void)close(fd);
 	(void)close(ag[1]);
+	for (s = 0; s < GFXVM_SLOTS; s++) {
+		gfx_logs[s].fd = -1;
+		gfx_logs[s].budget = GFX_LOG_BUDGET;
+	}
 	st = -1;
 	for (;;) {
-		p.fd = ag[0];
-		p.events = POLLIN;
-		p.revents = 0;
-		(void)poll(&p, 1, GFX_REAP_MS);
-		if ((p.revents & POLLIN) != 0 && gfx_serve(ag[0], exe) != 0)
+		p[0].fd = ag[0];
+		p[0].events = POLLIN;
+		p[0].revents = 0;
+		/* A slot with no log is -1: poll passes over it. */
+		for (s = 0; s < GFXVM_SLOTS; s++) {
+			p[1 + s].fd = gfx_logs[s].fd;
+			p[1 + s].events = POLLIN;
+			p[1 + s].revents = 0;
+		}
+		(void)poll(p, 1 + GFXVM_SLOTS, GFX_REAP_MS);
+		for (s = 0; s < GFXVM_SLOTS; s++)
+			if (p[1 + s].revents != 0)
+				gfx_log_read(s + 1, 0);
+		if ((p[0].revents & POLLIN) != 0 &&
+		    gfx_serve(ag[0], exe) != 0)
 			break;
 		/*
 		 * Every child: the agent, and each jail's first process,
@@ -2796,9 +2881,11 @@ guest_gfx_trunk(const char *cmdline)
 			if (gfx_killed[r - 1] &&
 			    gfxvm_jail_reap(GFXVM_CG_ROOT, (int)r))
 				gfx_killed[r - 1] = 0;
-		if (st != -1 || (p.revents & (POLLHUP | POLLERR)) != 0)
+		if (st != -1 || (p[0].revents & (POLLHUP | POLLERR)) != 0)
 			break;
 	}
+	for (s = 1; s <= GFXVM_SLOTS; s++)
+		gfx_log_read(s, 1);
 	if (st == -1)
 		(void)waitpid(pid, &st, 0);
 	if (st != -1 && WIFSIGNALED(st))

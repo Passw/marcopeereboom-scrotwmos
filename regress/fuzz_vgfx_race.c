@@ -54,6 +54,15 @@
  * make the box allocate a gigabyte; an input past FUZZ_LEN_MAX is cut
  * there, so the table of memfd mappings below holds all it can make.
  *
+ * The gfx VM's build (GFXVM; doc/design-gfx-vm.md) runs inside
+ * the gfx VM, as its /init's child (regress/gfxvm_fuzz.c): gfx.c as the
+ * gfx VM's vmm-gfx has it, on virglrenderer as that one links it (vkr's
+ * own memory anv's), Venus alone, on a slot's virtio-gpu node, whose
+ * native context dom0's slot vmm-gfx serves.  A MAP is answered with
+ * MAP_GEM, no descriptor; the guest's mapping is then the blob's own
+ * dma-buf mapped (gfx_blob_dmabuf), the GEM object a client of the gfx
+ * VM maps, so the writer races vkr through the pages a client writes.
+ *
  * Whatever comes: no ASan or UBSan report; every message from the server
  * one vgw_check takes, a REPLY of a code a REPLY may give, a descriptor
  * with an OK MAP_REPLY alone, of the size the MAP named.  And every
@@ -79,7 +88,9 @@
 
 #include <linux/magic.h>
 
+#include <dirent.h>
 #include <err.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -124,6 +135,7 @@ int	 __real_munmap(void *, size_t);
 void	*__wrap_mmap(void *, size_t, int, int, int, off_t);
 int	 __wrap_munmap(void *, size_t);
 
+#ifndef GFXVM
 /* Mesa's list of Intel GPUs, by PCI id: the family's name first. */
 struct chip {
 	uint32_t	 id;
@@ -146,6 +158,33 @@ static const struct {
 	{ "RKL", "Intel Rocket Lake", P_NCTX | P_VENUS },
 	{ "MTL", "Intel Meteor Lake", 0 },
 };
+#else
+/*
+ * The gfx VM's: the first render node whose DRM driver is virtio_gpu
+ * (gfx_node_virtio), a slot's device, into node; 0, or -1 none.
+ */
+static int
+virtio_node(char *node, size_t size)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 fd;
+
+	node[0] = '\0';
+	if ((d = opendir("/dev/dri")) == NULL)
+		return (-1);
+	while (node[0] == '\0' && (de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "renderD", 7) != 0 ||
+		    (fd = openat(dirfd(d), de->d_name, O_RDWR | O_CLOEXEC)) < 0)
+			continue;
+		if (gfx_node_virtio(fd) == 1)
+			(void)snprintf(node, size, "/dev/dri/%s", de->d_name);
+		(void)close(fd);
+	}
+	(void)closedir(d);
+	return (node[0] != '\0' ? 0 : -1);
+}
+#endif
 
 struct map {
 	uint8_t		*p;
@@ -276,15 +315,20 @@ writer(void *arg)
 /*
  * Every message the server sent since the last drain, checked; an OK
  * MAP_REPLY's descriptor mapped as the VMM maps it, and the guest's first
- * writes made in it.  mapsize is the last MAP's size.
+ * writes made in it.  mapsize and mapres are the last MAP's size and
+ * blob.
  */
 static void
-drain(int fd, uint64_t mapsize)
+drain(int fd, uint64_t mapsize, uint32_t mapres)
 {
 	uint8_t			 buf[VGW_READ_SETUP];
 	struct vgw_hdr		 h;
 	struct vgw_reply	 r;
 	struct vgw_map_reply	 mr;
+#ifdef GFXVM
+	struct vgw_map_gem	 mg;
+	int			 bfd;
+#endif
 	struct msghdr		 mh;
 	struct iovec		 iov;
 	struct cmsghdr		*cp;
@@ -296,6 +340,9 @@ drain(int fd, uint64_t mapsize)
 	ssize_t			 n;
 	int			 nfd, got;
 
+#ifndef GFXVM
+	(void)mapres;
+#endif
 	for (;;) {
 		iov.iov_base = buf;
 		iov.iov_len = sizeof(buf);
@@ -338,6 +385,9 @@ drain(int fd, uint64_t mapsize)
 		case VGW_MAP_REPLY:
 			memcpy(&mr, buf, sizeof(mr));
 			if (nfd != (mr.code == VGPU_RESP_OK_NODATA) ||
+#ifdef GFXVM
+			    mr.code == VGPU_RESP_OK_NODATA ||
+#endif
 			    (nfd == 1 && (mr.size != mapsize ||
 			    mr.cache < VGW_CACHE_CACHED ||
 			    mr.cache > VGW_CACHE_WC)))
@@ -353,6 +403,25 @@ drain(int fd, uint64_t mapsize)
 				pthread_mutex_unlock(&mmtx);
 			}
 			break;
+#ifdef GFXVM
+		case VGW_MAP_GEM:
+			/* G, never a descriptor; the blob's own map instead. */
+			memcpy(&mg, buf, sizeof(mg));
+			if (nfd != 0 || mg.size != mapsize || mg.res == 0 ||
+			    mg.pad != 0)
+				BUG("a MAP_GEM with a descriptor, or of a size "
+				    "or G wrong");
+			if (nmaps < MAPS_MAX && (bfd = gfx_blob_dmabuf(mapres)) !=
+			    -1 && (m.p = mmap(NULL, mg.size, PROT_READ |
+			    PROT_WRITE, MAP_SHARED, bfd, 0)) != MAP_FAILED) {
+				m.size = mg.size;
+				script_run(&m, nmaps);
+				pthread_mutex_lock(&mmtx);
+				maps[nmaps++] = m;
+				pthread_mutex_unlock(&mmtx);
+			}
+			break;
+#endif
 		default:
 			BUG("a message vmm-gfx does not send");
 		}
@@ -378,6 +447,24 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	if ((errfd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup");
 	unsetenv("LD_PRELOAD");
+#ifdef GFXVM
+	(void)family;
+	(void)id;
+	(void)i;
+	if (virtio_node(node, sizeof(node)) != 0) {
+		printf("SKIP: fuzz_vgfx_race: no virtio-gpu render node: not "
+		    "in a gfx VM with its slots' devices\n");
+		exit(0);
+	}
+	paths = P_VENUS;
+	if (gfx_hw_root(node, 0, 1) != 0) {
+		printf("SKIP: fuzz_vgfx_race: vmm-gfx's root not made\n");
+		exit(0);
+	}
+	printf("fuzz_vgfx_race: %s, a slot device of the gfx VM: Venus\n",
+	    node);
+	return (0);
+#else
 	if (gfx_hw_find(node, sizeof(node), &id) != 0) {
 		printf("SKIP: fuzz_vgfx_race: no Intel display GPU on i915\n");
 		exit(0);
@@ -410,6 +497,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 	printf("fuzz_vgfx_race: %s, device 0x%04x, %s: native context%s\n",
 	    node, id, rows[i].name, (paths & P_VENUS) ? " and Venus" : "");
 	return (0);
+#endif
 }
 
 int
@@ -421,6 +509,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	struct vgw_map		 m;
 	pthread_t		 t;
 	uint64_t		 mapsize = 0;
+	uint32_t		 mapres = 0;
 	uint32_t		 type, capset;
 	size_t			 off, len, n;
 	int			 sv[2], i, venus, rv;
@@ -451,7 +540,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	h.capset = capset;
 	if (gfx_msg((const uint8_t *)&h, sizeof(h)) != 0)
 		BUG("HELLO refused on this GPU");
-	drain(sv[0], 0);
+	drain(sv[0], 0, 0);
 	atomic_store(&writing, 1);
 	if (pthread_create(&t, NULL, writer, NULL) != 0)
 		BUG("no writer");
@@ -478,11 +567,12 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				memcpy(buf, &m, sizeof(m));
 			}
 			mapsize = m.size;
+			mapres = m.res;
 		}
 		rv = gfx_msg(buf, n);
 		if (rv == 0 && gfx_wake() != 0)
 			BUG("the fences could not be sent");
-		drain(sv[0], mapsize);
+		drain(sv[0], mapsize, mapres);
 		if (rv != 0)
 			break;
 	}
@@ -490,7 +580,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	atomic_store(&writing, 0);
 	(void)pthread_join(t, NULL);
 	gfx_stop();
-	drain(sv[0], mapsize);
+	drain(sv[0], mapsize, mapres);
 	for (i = 0; i < nmaps; i++)
 		(void)munmap(maps[i].p, maps[i].size);
 	nmaps = 0;

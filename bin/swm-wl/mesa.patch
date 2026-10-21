@@ -989,6 +989,34 @@ diff -ru a/mesa-26.2.3/src/intel/isl/meson.build b/mesa-26.2.3/src/intel/isl/mes
    _gfx_ver = g[0]
    isl_per_hw_ver_libs += static_library(
      'isl_per_hw_ver@0@'.format(_gfx_ver),
+diff -ru a/mesa-26.2.3/src/intel/vulkan/anv_device.c b/mesa-26.2.3/src/intel/vulkan/anv_device.c
+--- a/src/intel/vulkan/anv_device.c
++++ b/src/intel/vulkan/anv_device.c
+@@ -1356,6 +1356,9 @@
+  fail_context_id:
+    anv_device_destroy_context_or_vm(device);
+  fail_fd:
++   /* Its unref finalizes the virtio device's sync provider, once. */
++   if (physical_device->info.is_virtio)
++      device->vk.sync = NULL;
+    intel_virtio_unref_fd(device->fd);
+    close(device->fd);
+  fail_device:
+@@ -1510,6 +1513,14 @@
+       }
+    }
+ 
++   /* On Intel's native context the sync provider is the virtio
++    * device's, finalized by its last unref: the device's reference is
++    * given back here, as at a failed create, and vk_device_finish must
++    * not finalize it again.
++    */
++   if (pdevice->info.is_virtio)
++      device->vk.sync = NULL;
++   intel_virtio_unref_fd(device->fd);
+    close(device->fd);
+ 
+    vk_device_finish(&device->vk);
 diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c
 --- a/src/intel/vulkan/i915/anv_device.c
 +++ b/src/intel/vulkan/i915/anv_device.c

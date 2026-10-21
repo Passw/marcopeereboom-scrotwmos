@@ -560,6 +560,12 @@ $(B)/test_gfxvm_jail: test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c \
 $(B)/jail_probe: jail_probe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ jail_probe.c
 
+# The gfx VM's /init for check-gfx-fuzz's gfx VM leg (test_gfxvm_fuzz.sh;
+# doc/design-gfx-vm.md), static: alone in an initramfs with the
+# fuzzer, its loader and libraries.
+$(B)/gfxvm_fuzz: gfxvm_fuzz.c Makefile | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm_fuzz.c
+
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
@@ -2328,6 +2334,13 @@ check-mon-flood: $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 # Makefile's MUSL_TBD).
 MUSL_ROOTDIR = $(abspath $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev))
 MUSLTREE = $(MUSL_ROOTDIR)/muslbuild/tree$(abspath $(CURDIR)/..)
+
+# fuzz_vgfx_race through the gfx VM (test_gfxvm_fuzz.sh; doc/design-gfx-
+# vm.md): the top Makefile's check-gfx-fuzz, after dom0's, its
+# fuzzer and dom0's vmm-gfx built in the musl root.  A test box's.
+check-gfxvm-fuzz: $(B)/gfxvm_fuzz $(B)/trunk_bench
+	@FAIL_ON_SKIP=1 sh test_gfxvm_fuzz.sh $(MUSL_ROOTDIR) \
+	    $(MUSLTREE)/bin/vmm-gfx $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
     $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test \
     $(B)/test_vm_switch
@@ -2663,7 +2676,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes nested-scrub nested-handoff swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes nested-scrub nested-handoff swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

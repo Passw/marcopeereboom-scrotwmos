@@ -35,11 +35,12 @@ int	gfx_hw_find(char *node, size_t size, uint32_t *device_id);
 
 /*
  * A user and mount namespace whose /dev/dri holds node alone, or, with
- * all, every render node of the host's.  In these as the monitor's root
- * for vmm-gfx is: its uid not 0 (this user's own, mapped to itself),
- * with node alone the subset of sysfs the monitor gives it at /sys
- * (sys_gfx_subset), read-only, and no /proc (an empty tmpfs over it)
- * unless proc.  It is not that root: the host's other files stay in
+ * all, every render node of the host's; as root, a mount namespace
+ * alone, as the gfx VM's kernel has no user namespaces.  In these as the
+ * monitor's root for vmm-gfx is: its uid this user's own, mapped to
+ * itself, with node alone the subset of sysfs the monitor gives it at
+ * /sys (sys_gfx_subset), read-only, and no /proc (an empty tmpfs over
+ * it) unless proc.  It is not that root: the host's other files stay in
  * view.  Nothing of it reaches the host's mounts.  0, or -1.
  */
 int	gfx_hw_root(const char *node, int all, int proc);

@@ -21,7 +21,9 @@
  * where vmm-gfx would be, says what it finds itself to be, and each row
  * of gfxvm_jail.h's table is held to it -- the slot's uid and no group,
  * no capability, NO_NEW_PRIVS, its parent-death signal, its limits, no
- * environment, its socket its one descriptor but stdio on /dev/null, an
+ * environment, its socket its one descriptor but stdio, stdin and stdout
+ * on /dev/null and stderr the log pipe given, whose line the probe
+ * says is read here, an
  * empty read-only root, its six namespaces, read from the host's /proc,
  * PID 1 of its own -- and
  * the cgroup's files to what was asked.  Then the slot's end: the
@@ -158,7 +160,7 @@ main(int argc, char **argv)
 	ssize_t			n;
 	pid_t			pid;
 	int			exe, sv[2], ngroups, mypid, ppid, nnp, ac, nfd;
-	int			ndent, nenv, st, fd, pdeath, mk, null;
+	int			ndent, nenv, st, fd, pdeath, mk, stdio, lp[2];
 
 	if (argc != 2)
 		errx(2, "usage: test_gfxvm_jail jail_probe");
@@ -179,11 +181,13 @@ main(int argc, char **argv)
 
 	CHECK(gfxvm_jail_init(root) == 0, "init: the jails' cgroup made, "
 	    "its controllers on");
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
-		err(1, "socketpair");
-	pid = gfxvm_jail_start(root, 1, 1ULL << 30, 150, exe, sv[1], jargv,
-	    -1);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    pipe2(lp, O_CLOEXEC) != 0)
+		err(1, "socketpair or pipe");
+	pid = gfxvm_jail_start(root, 1, 1ULL << 30, 150, exe, sv[1], lp[1],
+	    jargv, -1);
 	(void)close(sv[1]);
+	(void)close(lp[1]);
 	CHECK(pid > 0, "start: the jail's child forked");
 
 	p.fd = sv[0];
@@ -195,7 +199,7 @@ main(int argc, char **argv)
 	CHECK(n > 0 && sscanf(line, "%u %u %d %d %d %llu %llu %d %d %d %d %d "
 	    "%llx %llx %d %d %d", &uid, &gid, &ngroups, &mypid, &ppid, &nofile,
 	    &core, &nnp, &ac, &nfd, &ndent, &nenv, &eff, &bnd, &pdeath, &mk,
-	    &null) == 17,
+	    &stdio) == 17,
 	    "the probe ran as vmm-gfx and said what it is");
 	if (n <= 0) {
 		/* Said why, and nothing left behind in the host's tree. */
@@ -216,8 +220,17 @@ main(int argc, char **argv)
 	CHECK(mypid == 1 && ppid == 0,
 	    "PID 1 of its own PID namespace, its parent outside it");
 	CHECK(ac == 7 && nenv == 0, "vmm-gfx's arguments, no environment");
-	CHECK(nfd == 4 && null == 1,
-	    "its socket, 3, its one descriptor but stdio, all /dev/null");
+	CHECK(nfd == 4 && stdio == (1 | 2 | 8),
+	    "its socket, 3, its one descriptor but stdio: stdin and stdout "
+	    "/dev/null, stderr the log pipe");
+	p.fd = lp[0];
+	n = poll(&p, 1, 5000) == 1 ? read(lp[0], line, sizeof(line) - 1) : -1;
+	if (n > 0)
+		line[n] = '\0';
+	CHECK(n > 0 && strcmp(line, "jail_probe: its stderr\n") == 0,
+	    "its stderr's line read from the log pipe");
+	(void)close(lp[0]);
+	p.fd = sv[0];
 	CHECK(ndent == 0, "an empty root: nothing of the host's");
 	CHECK(mk == EROFS, "its root read-only");
 	CHECK(pdeath == SIGKILL, "its parent's death kills it");
@@ -245,7 +258,8 @@ main(int argc, char **argv)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	pid = gfxvm_jail_start(root, 2, 1ULL << 30, 0, exe, sv[1], jargv, -1);
+	pid = gfxvm_jail_start(root, 2, 1ULL << 30, 0, exe, sv[1], -1, jargv,
+	    -1);
 	(void)close(sv[1]);
 	CHECK(pid > 0 && file_is(2, "cpu.max", "max 100000"),
 	    "a cpu.max of 0: max, no limit");
@@ -253,14 +267,14 @@ main(int argc, char **argv)
 	    "and its slot ends the same");
 	(void)waitpid(pid, &st, 0);
 	(void)close(sv[0]);
-	CHECK(gfxvm_jail_start(root, 3, 1, 0, -1, 0, jargv, -1) == -1 &&
+	CHECK(gfxvm_jail_start(root, 3, 1, 0, -1, 0, -1, jargv, -1) == -1 &&
 	    slot_gone(3) && gfxvm_jail_start(root, GFXVM_SLOTS + 1, 1, 0,
-	    exe, 0, jargv, -1) == -1 && gfxvm_jail_start(root, 3, 1,
-	    GFXVM_CPU_MAX_PCT + 1, exe, 0, jargv, -1) == -1 && slot_gone(3),
+	    exe, 0, -1, jargv, -1) == -1 && gfxvm_jail_start(root, 3, 1,
+	    GFXVM_CPU_MAX_PCT + 1, exe, 0, -1, jargv, -1) == -1 && slot_gone(3),
 	    "refused: no binary, a slot past the slots, a cpu.max past its "
 	    "bound; no cgroup left");
-	CHECK(gfxvm_jail_start(root, 3, UINT64_MAX, 0, exe, 0, jargv,
-	    -1) == -1 &&
+	CHECK(gfxvm_jail_start(root, 3, UINT64_MAX, 0, exe, 0, -1,
+	    jargv, -1) == -1 &&
 	    slot_gone(3),
 	    "refused: a RAM whose sum with the region overflows, no cgroup");
 
@@ -270,7 +284,8 @@ main(int argc, char **argv)
 	 */
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	pid = gfxvm_jail_start(root, 3, 1ULL << 30, 0, exe, sv[1], jargv, 250);
+	pid = gfxvm_jail_start(root, 3, 1ULL << 30, 0, exe, sv[1], -1, jargv,
+	    250);
 	(void)close(sv[1]);
 	CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == GFXVM_JAIL_EXIT_ROOT,

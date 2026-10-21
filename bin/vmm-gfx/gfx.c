@@ -1394,6 +1394,17 @@ map(const uint8_t *buf)
 	g.st.maps++;
 	return (0);
 }
+
+int
+gfx_blob_dmabuf(uint32_t res)
+{
+	struct gfx_blob	*b;
+
+	if ((b = blob_find(res, NULL)) == NULL || !b->live ||
+	    b->ftype != VIRGL_RESOURCE_FD_DMABUF)
+		return (-1);
+	return (b->fd);
+}
 #else
 static int
 map(const uint8_t *buf)

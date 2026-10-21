@@ -1924,17 +1924,21 @@ check-gfx: $(MUSL_GFX)
 # fix it proves undone (9368c896's unmap, the patch's object removal).
 # check-gfx-fuzz runs them at a fixed seed and count where the GPU
 # table's row allows (regress/gfx_fuzz.sh), and says so and stops
-# elsewhere.  It hangs the GPU at times (the design's Risk 1): a test
-# box's, never in check-all.
+# elsewhere; then, on x86_64, fuzz_vgfx_race_gfxvm through the gfx VM
+# (regress/test_gfxvm_fuzz.sh; doc/design-gfx-vm.md), inside the
+# gfxvm blob on this box's Intel GPU.  It hangs the GPU at times (the
+# design's Risk 1): a test box's, never in check-all.
 MUSL_GFX_FUZZ = $(MUSLTREE)/bin/vmm-gfx/fuzz_vgfx_race
-GFX_FUZZ_BUILD = make -f mk/agent.mk BUILDDIR=$(MUSL_BD) fuzz-virgl && \
-	make -C bin/vmm-gfx fuzz $(MUSL_DOM0)
-$(MUSL_GFX_FUZZ): $(MUSL_GFX) regress/fuzz_vgfx_race.c regress/gfx_hw.c \
-    regress/gfx_hw.h mk/agent.mk
+GFX_FUZZ_BUILD = $(MUSL_AGENT) fuzz-virgl && \
+	make -C bin/vmm-gfx fuzz fuzz-gfxvm $(MUSL_DOM0)
+$(MUSL_GFX_FUZZ): $(MUSL_GFX) $(MUSL_GFXVM) regress/fuzz_vgfx_race.c \
+    regress/gfx_hw.c regress/gfx_hw.h mk/agent.mk
 	$(call musl_chroot,$(GFX_FUZZ_BUILD))
-check-gfx-fuzz: $(MUSL_GFX_FUZZ)
+check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm $(if $(KX86),kernel)
 	unset LD_PRELOAD; sh regress/gfx_fuzz.sh $(MUSLROOT) \
 	    $(MUSLTREE)/bin/vmm-gfx $(BUILDDIR)/gfx-fuzz
+	$(if $(KX86),unset LD_PRELOAD; cd regress && $(MAKE) \
+	    BUILDDIR=$(BUILDDIR) MUSLROOT=$(MUSLROOT) check-gfxvm-fuzz)
 
 # The scrotwmos package, in the local repo $(PKGREPO) (make kernel-host
 # extracts it as the dom0's root): no dependencies.  It carries the static

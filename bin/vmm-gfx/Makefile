@@ -194,7 +194,35 @@ $(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%): $(B)/fuzz_vgfx_race_%: \
 	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(FUZZ_OBJS) \
 	    $(B)/virgl-$*.o $(FUZZ_LDLIBS)
 
--include $(wildcard $(FB)/*.d)
+# The gfx VM's (doc/design-gfx-vm.md): the same harness and
+# server built with GFXVM, against fuzz-virgl's gfxvm, as the gfx VM's
+# vmm-gfx is against GFXVM_V; run inside a gfx VM by regress/gfxvm_fuzz.c
+# (the top Makefile's check-gfx-fuzz).  Linked as the others are, so the
+# gfx VM's initramfs carries the root's loader and its libraries.
+GFB =		$(FB)/gfxvm
+GFUZZ_OBJS =	$(FUZZ_OBJS:$(FB)/%=$(GFB)/%)
+GFUZZ =		$(B)/fuzz_vgfx_race_gfxvm
+fuzz-gfxvm: $(GFUZZ)
+
+$(GFB):
+	mkdir -p $@
+
+$(GFB)/%.o: %.c Makefile | $(GFB)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+
+$(GFB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(GFB)
+	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
+	    -o $@ $<
+
+$(GFB)/%.o: ../../regress/%.c Makefile | $(GFB)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+
+$(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES)
+	@$(call PARTS_CHECK,$(B)/virgl-gfxvm.o $(B)/anv.o)
+	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(GFUZZ_OBJS) \
+	    $(B)/virgl-gfxvm.o $(FUZZ_LDLIBS)
+
+-include $(wildcard $(FB)/*.d) $(wildcard $(GFB)/*.d)
 
 $(B):
 	mkdir -p $@
@@ -219,7 +247,7 @@ $(CENSUS_STAMP): | $(B)
 	rm -f $(B)/.census.on $(B)/.census.off
 	touch $@
 $(B)/seccomp_gfx.o $(GB)/seccomp_gfx.o: $(CENSUS_STAMP)
-$(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS): $(PREFIX_DONE)
+$(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS) $(GFUZZ_OBJS): $(PREFIX_DONE)
 
 -include $(wildcard $(B)/*.d)
 
@@ -273,7 +301,7 @@ $(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) | $(GB)
 clean:
 	rm -rf $(B)
 
-.PHONY: all clean fuzz gfxvm static test
+.PHONY: all clean fuzz fuzz-gfxvm gfxvm static test
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

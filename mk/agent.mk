@@ -282,8 +282,13 @@ VIRGL_LINES = \
 # left out.  The pin's digest, the lines' and the keys' are in
 # virglrenderer's want line, so an edit to any checks again.
 VIRGL_AUDIT = $(dir $(PINS))virglrenderer.audit
-VIRGL_AUDIT_RE = dctx->shmem|shmem->|rsp_mem|u\.data|$(VIRGL_AUDIT_RING)
+VIRGL_AUDIT_RE = $(VIRGL_AUDIT_MEM)|$(VIRGL_AUDIT_RING)|$(VIRGL_AUDIT_GFXVM)
+VIRGL_AUDIT_MEM = dctx->shmem|shmem->|rsp_mem|u\.data
 VIRGL_AUDIT_RING = ring->(control|buffer|extra)
+# The gfx VM's build's own memory for Venus's ring and streams, which a
+# client maps (doc/design-gfx-vm.md, decision 52): its handle, its make
+# and its free.
+VIRGL_AUDIT_GFXVM = gfxvm_mem|vkr_gfxvm_(alloc|free)
 VIRGL_AUDIT_SKIP = ^src/drm/(amdgpu|asahi|msm|panfrost)/
 VIRGL_AUDIT_KEYS := own $(shell sed -n \
 	's/^| \([a-z-]*\) | src\/.*/\1/p' \
@@ -917,8 +922,11 @@ endif
 # the page (9368c896); dupid, vkr_context_remove_object_locked freeing
 # what the table holds under an object's id, the live object when the one
 # removed is a duplicate the table refused (the patch's own).  Each is a
-# file, its line, and what the line becomes.  The recipe, those lines and
-# CFLAGS are the fuzz builds' want: a change to any builds them again.
+# file, its line, and what the line becomes.  And gfxvm, as the gfx VM's
+# vmm-gfx has it (GFXVM_V's options and SWM_GFXVM, nothing undone), for
+# the gfx VM's fuzz_vgfx_race (doc/design-gfx-vm.md).  The recipe,
+# those lines and CFLAGS are the fuzz builds' want: a change to any
+# builds them again.
 FUZZ_V = $(OUT)/fuzz
 FUZZ_SRC = $(SRC)/virglrenderer-$(VER_virglrenderer)
 FUZZ_WANT = $(FUZZ_V)/.want
@@ -930,10 +938,12 @@ FUZZ_TO_unmap = munmap(dctx->shmem, dctx->rsp_mem_sz + \
 FUZZ_FILE_dupid = src/venus/vkr_context.h
 FUZZ_FROM_dupid = if (likely(entry && entry->data == obj)) {
 FUZZ_TO_dupid = if (likely(entry)) {
+FUZZ_CFLAGS_gfxvm = -DSWM_GFXVM
+FUZZ_OPT_gfxvm = $(OPT_virglrenderer_gfxvm)
 define FUZZ_BUILD
 	rm -rf $(FUZZ_V)/$(1) $@
 	mkdir -p $(FUZZ_V)
-	if [ $(1) != asan ]; then \
+	if [ -n "$(FUZZ_FILE_$(1))" ]; then \
 		f=$(FUZZ_V)/src-$(1)/$(FUZZ_FILE_$(1)); \
 		rm -rf $(FUZZ_V)/src-$(1) && \
 		cp -a $(FUZZ_SRC) $(FUZZ_V)/src-$(1) && \
@@ -945,13 +955,14 @@ define FUZZ_BUILD
 		    >&2; exit 1; }; \
 	fi
 	@echo "agent: building virglrenderer for fuzz_vgfx_race ($(1))"
-	@CC=clang CFLAGS='$(CFLAGS) -g -fsanitize=fuzzer-no-link \
-	    -fno-sanitize-recover=undefined' \
-	    meson setup $(FUZZ_V)/$(1) $(if $(filter asan,$(1)),$(FUZZ_SRC), \
-	    $(FUZZ_V)/src-$(1)) --default-library=static \
+	@CC=clang CFLAGS='$(CFLAGS) $(FUZZ_CFLAGS_$(1)) -g \
+	    -fsanitize=fuzzer-no-link -fno-sanitize-recover=undefined' \
+	    meson setup $(FUZZ_V)/$(1) $(if $(FUZZ_FILE_$(1)), \
+	    $(FUZZ_V)/src-$(1),$(FUZZ_SRC)) --default-library=static \
 	    --buildtype=release --wrap-mode=nofallback -Dwerror=false \
 	    -Db_sanitize=address,undefined -Db_lundef=false \
-	    $(OPT_virglrenderer) > $(OUT)/fuzz-$(1).setup.log 2>&1 || \
+	    $(or $(FUZZ_OPT_$(1)),$(OPT_virglrenderer)) \
+	    > $(OUT)/fuzz-$(1).setup.log 2>&1 || \
 	    { echo "agent: meson setup of the fuzz build failed: see" \
 	    "$(OUT)/fuzz-$(1).setup.log" >&2; exit 1; }
 	@ninja -C $(FUZZ_V)/$(1) src/libvirglrenderer.a \
@@ -962,7 +973,8 @@ define FUZZ_BUILD
 endef
 FUZZ_SUM := $(shell printf '%s' '$(subst ','\'',$(value FUZZ_BUILD) \
 	$(foreach u,$(FUZZ_UNDO),$(FUZZ_FILE_$(u)) $(FUZZ_FROM_$(u)) \
-	$(FUZZ_TO_$(u))) $(CFLAGS))' | sha256sum | cut -c1-16)
+	$(FUZZ_TO_$(u))) $(FUZZ_CFLAGS_gfxvm) $(FUZZ_OPT_gfxvm) $(CFLAGS))' | \
+	sha256sum | cut -c1-16)
 
 $(FUZZ_WANT): agent-want
 	@mkdir -p $(@D)
@@ -975,7 +987,10 @@ $(FUZZ_V)/unmap.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,unmap)
 $(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,dupid)
-fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
+$(FUZZ_V)/gfxvm.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
+	$(call FUZZ_BUILD,gfxvm)
+fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp \
+    $(FUZZ_V)/gfxvm.stamp
 
 .PHONY: all agent-tools agent-want agent-gone fuzz-virgl gfxvm-virgl nctx-mesa \
     nctx-shaders clc-host

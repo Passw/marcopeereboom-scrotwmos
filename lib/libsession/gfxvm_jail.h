@@ -43,8 +43,10 @@
  *	RLIMIT_CORE		0			0
  *	RLIMIT_NOFILE		GFX_NOFILE		GFX_NOFILE
  *	environment		none			none
- *	descriptors		its own, stdio kept	its socket, stdio
- *							/dev/null
+ *	descriptors		its own, stdio kept	its socket; stdin and
+ *							stdout /dev/null,
+ *							stderr a pipe PID 1
+ *							relays
  *	exec			by descriptor		by descriptor
  *	seccomp			vmm-gfx's own		vmm-gfx's own
  *
@@ -93,14 +95,16 @@ int	gfxvm_jail_init(const char *root);
  * A jail for slot, its cgroup made new under root: memory.max ram and
  * the slot's host-visible region, pids.max, cpu.max cpu percent of one
  * CPU or max for 0, read back, memory.oom.group 1; then the child, which
- * keeps fd as its 3 and nothing else, and execs exe (a descriptor, as
+ * keeps fd as its 3, log as its stderr (-1: /dev/null, as stdin and
+ * stdout are), and nothing else, and execs exe (a descriptor, as
  * from O_PATH) with argv and no environment, in a root empty but for
  * render node minor and its sysfs subset (-1: none, as a test's fake
  * vmm-gfx has).  The child's pid, or -1 with nothing left running and
  * the cgroup gone.
  */
 pid_t	gfxvm_jail_start(const char *root, int slot, uint64_t ram,
-	    uint32_t cpu, int exe, int fd, char *const argv[], int minor);
+	    uint32_t cpu, int exe, int fd, int log, char *const argv[],
+	    int minor);
 
 /*
  * The slot's jail killed (cgroup.kill), not waited for: the agent's DEL

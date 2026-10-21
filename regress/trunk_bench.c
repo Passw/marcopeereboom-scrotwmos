@@ -26,6 +26,7 @@
  *	    venus cmd1 cmd2
  *	trunk_bench -v vmm -k blob -K sha256 [-i cpio -I sha256] [-y fake] \
  *	    boot runs
+ *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 -g cmd fuzz
  *
  * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
  * each port a pair whose gfx VM end takes no descriptor and whose client
@@ -68,6 +69,11 @@
  * With -g instead, each slot's real vmm-gfx: sh -c cmd sh slotN, its
  * socket on 3 and its frame channel on 4, e.g. a vmm-gfx -G
  * nctx -S in a root of the render node alone.
+ *
+ * fuzz starts the blob with an initramfs whose /init is not the agent
+ * (regress/gfxvm_fuzz.c), with -g's real slots, and waits for the
+ * VM to end by itself, as that /init powers it off: no ADD, no client.
+ * Its exit said, and each slot's vmm-gfx held to end clean.
  */
 
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
@@ -930,6 +936,19 @@ main(int argc, char **argv)
 		if (ch < 1 || ch > BOOT_RUNS)
 			errx(2, "boot: 1 to %d runs", BOOT_RUNS);
 		boot(vpath, blob, ksum, cpio, isum, ch);
+		return (failed);
+	}
+	if (vpath != NULL && blob != NULL && ksum != NULL && cpio != NULL &&
+	    isum != NULL && ycmd != NULL && argc == 1 &&
+	    strcmp(argv[0], "fuzz") == 0) {
+		start(vpath, blob, ksum, cpio, isum);
+		if (waitpid(vmm, &st, 0) != vmm)
+			err(1, "waitpid");
+		(void)close(ctl);
+		printf("trunk_bench: swm-vmm exit %d\n",
+		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+		verdict(fakes_end(), "-Y: each slot's vmm-gfx ended clean "
+		    "with its VMM");
 		return (failed);
 	}
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||

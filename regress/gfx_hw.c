@@ -93,17 +93,27 @@ gfx_hw_root(const char *node, int all, int proc)
 	gid_t	gid = getgid();
 	int	fd, minor;
 
-	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
-		return (-1);
-	(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)uid,
-	    (unsigned)uid);
-	if (write_file("/proc/self/setgroups", "deny") != 0 ||
-	    write_file("/proc/self/uid_map", map) != 0)
-		return (-1);
-	(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)gid,
-	    (unsigned)gid);
-	if (write_file("/proc/self/gid_map", map) != 0 ||
-	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+	/*
+	 * Root, as in the gfx VM, whose kernel has no user namespaces
+	 * (kernel/gfxvm.fragment): a mount namespace alone.
+	 */
+	if (uid == 0) {
+		if (unshare(CLONE_NEWNS) != 0)
+			return (-1);
+	} else {
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+			return (-1);
+		(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)uid,
+		    (unsigned)uid);
+		if (write_file("/proc/self/setgroups", "deny") != 0 ||
+		    write_file("/proc/self/uid_map", map) != 0)
+			return (-1);
+		(void)snprintf(map, sizeof(map), "%u %u 1", (unsigned)gid,
+		    (unsigned)gid);
+		if (write_file("/proc/self/gid_map", map) != 0)
+			return (-1);
+	}
+	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
 		return (-1);
 	if (!all) {
 		if (mount("none", "/tmp", "tmpfs", 0, NULL) != 0 ||

@@ -49,7 +49,9 @@
 #      to ready stays under 5 s at p99 over 20 starts, the four setups
 #      made together.  A fake slot serves no native context, so the
 #      image's vmm-gfx is replaced there by regress/jail_probe, static,
-#      which says a line no vmm-gfx says and so ends its tag at once.
+#      which says a line no vmm-gfx says and so ends its tag at once,
+#      and one on its stderr, which PID 1 relays on the slot's console
+#      under "[vmm-gfx 1] ".
 #   8. The real stack on this box's Intel GPU (decisions 46 to
 #      52), with vmm-gfx, dom0's static one, given: each slot's dom0
 #      vmm-gfx -G nctx -S in a root of the render node alone, the gfx
@@ -85,7 +87,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=56
+PLAN=57
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -259,8 +261,11 @@ if [ -x "$YFAKE" ] && [ -x "$PROBE" ] &&
 	verdict "$L" "boot: -Y, each slot's fake vmm-gfx"
 	verdict "$L" "boot: ready"
 	has "$L" "swm-vmm exit 0" "-Y: each VMM ends clean"
+	# A slot's vmm-gfx's stderr, the probe's line, on its console.
+	has "$L" "[vmm-gfx 1] jail_probe: its stderr" \
+	    "a slot's vmm-gfx's stderr relayed on its slot's console"
 else
-	skip_note "no vgfx_fake, jail_probe or cpio" 7
+	skip_note "no vgfx_fake, jail_probe or cpio" 8
 fi
 
 # 8. The real stack: dom0's slot vmm-gfx, the image's vmm-gfx, Venus.

@@ -84,3 +84,14 @@ own	src/venus/vkr_ring.c:294	if (cmd_size > ring->buffer.size) {
 own	src/venus/vkr_ring.c:295	vkr_log("%s: cmd_size(%u) > ring->buffer.size(%u)", __func__, cmd_size,
 own	src/venus/vkr_ring.c:296	ring->buffer.size);
 own	src/venus/vkr_ring.c:301	const uint32_t ring_head = ring->buffer.cur;
+
+gfxvm	src/venus/vkr_context.c:304	vkr_gfxvm_free(VkDeviceMemory mem)
+gfxvm	src/venus/vkr_context.c:312	vkr_gfxvm_alloc(uint64_t size, VkDeviceMemory *mem, void **ptr, int *fd)
+gfxvm	src/venus/vkr_context.c:343	vkr_gfxvm_free(*mem);
+gfxvm	src/venus/vkr_context.c:355	if (res->gfxvm_mem != VK_NULL_HANDLE) {
+gfxvm	src/venus/vkr_context.c:356	vkr_gfxvm_free(res->gfxvm_mem);
+gfxvm	src/venus/vkr_context.c:410	res->gfxvm_mem = VK_NULL_HANDLE;
+gfxvm	src/venus/vkr_context.c:462	if (!vkr_gfxvm_alloc(blob_size, &mem, &ptr, &fd))
+gfxvm	src/venus/vkr_context.c:467	vkr_gfxvm_free(mem);
+gfxvm	src/venus/vkr_context.c:470	vkr_context_get_resource(ctx, res_id)->gfxvm_mem = mem;
+gfxvm	src/venus/vkr_context.h:42	VkDeviceMemory gfxvm_mem;
