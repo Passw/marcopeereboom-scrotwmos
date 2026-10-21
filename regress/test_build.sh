@@ -1316,11 +1316,14 @@ frefused() {
 	! sh "$KV" -c "$1" gpu-fw > "$WORK/kvf.log" 2>&1 &&
 	    grep -qF "refused: $2" "$WORK/kvf.log"
 }
-{ fhead; newc lib/firmware/nvidia/ad107 040755 ""
+{ newc gpu-compositor 040755 ""
+    newc gpu-compositor/scrotwmd 0100755 "ELF"
+    fhead; newc lib/firmware/nvidia/ad107 040755 ""
     newc lib/firmware/nvidia/ad107/gsp.bin 0120777 "../1.0/gsp_ga10x.bin"
     ntrail; pad 512; } | zstd -q > "$WORK/fok.zst"
 if sh "$KV" -c "$WORK/fok.zst" gpu-fw > /dev/null 2>&1; then
-	pass "gpu-fw: the listing takes the firmware and a relative link in it"
+	pass "gpu-fw: the listing takes the compositor, the firmware and a" \
+	    "relative link in it"
 else
 	fail "gpu-fw: the listing refused a good firmware archive"
 fi
@@ -1336,6 +1339,13 @@ fi
 { fhead; newc lib/firmware/nvidia/su 0104755 "x"; ntrail; } |
     zstd -q > "$WORK/fsuid.zst"
 { newc nctx-mesa 040755 ""; ntrail; } | zstd -q > "$WORK/fnctx.zst"
+# The compositor: anything else beside it, it a link, lib a file.
+{ newc gpu-compositor 040755 ""; newc gpu-compositor/sh 0100755 "x"
+    fhead; ntrail; } | zstd -q > "$WORK/fcx.zst"
+{ newc gpu-compositor 040755 ""
+    newc gpu-compositor/scrotwmd 0120777 "../lib/firmware"
+    fhead; ntrail; } | zstd -q > "$WORK/fcl.zst"
+{ newc lib 0100644 "x"; ntrail; } | zstd -q > "$WORK/flib.zst"
 # Through a link: a name that runs into one, as the unpacker follows
 # it; a target whose text stays inside but whose path passes a link that
 # leads elsewhere (c to nvidia/w, then a three levels up from it).
@@ -1353,13 +1363,17 @@ if frefused "$WORK/fout.zst" "not under lib/firmware/: etc" &&
     frefused "$WORK/fesc.zst" "a link out of lib/firmware/nvidia/" &&
     frefused "$WORK/fdir.zst" "a link out of lib/firmware/nvidia/" &&
     frefused "$WORK/fsuid.zst" "setuid or setgid" &&
-    frefused "$WORK/fnctx.zst" "its first entry is not the directory lib" &&
+    frefused "$WORK/fnctx.zst" "not under lib/firmware/: nctx-mesa" &&
     frefused "$WORK/fthru.zst" "a name through a link" &&
-    frefused "$WORK/fchain.zst" "a link through a link"
+    frefused "$WORK/fchain.zst" "a link through a link" &&
+    frefused "$WORK/fcx.zst" "not under lib/firmware/: gpu-compositor/sh" &&
+    frefused "$WORK/fcl.zst" \
+    "a link out of lib/firmware/nvidia/: gpu-compositor/scrotwmd" &&
+    frefused "$WORK/flib.zst" "not a directory: lib"
 then
 	pass "gpu-fw: the listing refuses an entry outside, an init, an" \
 	    "absolute link, links out or through links, setuid, the" \
-	    "overlay's shape"
+	    "overlay's shape, aught else beside the compositor"
 else
 	sed 's/^/    /' "$WORK/kvf.log"
 	fail "gpu-fw: the listing took an archive it must refuse"

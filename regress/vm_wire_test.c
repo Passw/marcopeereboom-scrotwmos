@@ -34,6 +34,12 @@
  *                           and hashes as the launcher of a VM
  *                           session does; its record lands on stderr
  *                           and the VMM holds the bytes to it.
+ *   vm_wire_test -s -V addr [-D disk]
+ *                           the same with the whole GPU at addr, on
+ *                           vfio-pci, as the monitor will give it:
+ *                           /dev/vfio and its group opened here, so
+ *                           as root (regress/vfio_start.sh, WIRE=);
+ *                           -D the guest's disk, its root.
  *   vm_wire_test -s -W      the same with no GPU device: the guest's
  *                           compositor maps the pixel window.
  *   vm_wire_test -s -G path -R fd
@@ -87,6 +93,7 @@
 #include "lib/libsession/session_uid.h"
 
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -443,6 +450,24 @@ run_socket(const char *path)
 	return (0);
 }
 
+/* The IOMMU group of the PCI function addr, opened as /dev/vfio/<n>. */
+static int
+vfio_group_open(const char *addr)
+{
+	char	path[PATH_MAX], link[PATH_MAX], *p;
+	ssize_t	n;
+
+	(void)snprintf(path, sizeof(path),
+	    "/sys/bus/pci/devices/%s/iommu_group", addr);
+	if ((n = readlink(path, link, sizeof(link) - 1)) <= 0)
+		return (-1);
+	link[n] = '\0';
+	if ((p = strrchr(link, '/')) == NULL)
+		return (-1);
+	(void)snprintf(path, sizeof(path), "/dev/vfio/%s", p + 1);
+	return (open(path, O_RDWR | O_CLOEXEC));
+}
+
 /*
  * A VM is a session.  The none driver does what the monitor's recipe
  * will do without the cgroup and identity: socketpair, fork, exec
@@ -451,11 +476,13 @@ run_socket(const char *path)
  */
 static int
 run_session(int kill9, int hold, int window, const char *kpath,
-    const char *ipath, const char *gpu, int gfx)
+    const char *ipath, const char *gpu, int gfx, const char *vfio,
+    const char *disk)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
 	struct session_config		 cfg;
+	struct rlimit			 memlock;
 	struct bus_conn			 conn;
 	struct bus_msg			 msg;
 	struct timespec			 t0, t1;
@@ -473,6 +500,22 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	cfg.session_uid = SESSION_UID_FLOOR;	/* said, not folded */
 	cfg.kernel_path = kpath;
 	cfg.initrd_path = ipath;
+	cfg.disk_path = disk;
+	if (vfio != NULL) {
+		cfg.vfio_container = open("/dev/vfio/vfio", O_RDWR | O_CLOEXEC);
+		cfg.vfio_group = vfio_group_open(vfio);
+		cfg.vfio_fns = vfio;
+		/*
+		 * The pin of guest RAM for the device's DMA, as the
+		 * launcher's child sets it (session.c): the none driver
+		 * runs no such child, so this process, still root, does.
+		 */
+		memlock.rlim_cur = memlock.rlim_max = SESSION_VM_RAM_DEFAULT;
+		if (setrlimit(RLIMIT_MEMLOCK, &memlock) != 0)
+			err(1, "-V %s: RLIMIT_MEMLOCK", vfio);
+		if (cfg.vfio_container < 0 || cfg.vfio_group < 0)
+			err(1, "-V %s: /dev/vfio", vfio);
+	}
 	if (window)
 		cfg.vm_gpu = "";	/* no GPU device: the window */
 	else if (gpu != NULL) {
@@ -892,6 +935,7 @@ int
 main(int argc, char **argv)
 {
 	const char	*kpath = NULL, *ipath = NULL, *gpu = NULL;
+	const char	*vfio = NULL, *disk = NULL;
 	char		*end;
 	long		 n;
 	int		 ch, spawn = 0, kill9 = 0, hold = 0, window = 0;
@@ -912,8 +956,14 @@ main(int argc, char **argv)
 		return (run_bench(argv[2]));
 	if (argc > 2 && strcmp(argv[1], "-P") == 0)
 		return (run_pixels(argv + 2));
-	while ((ch = getopt(argc, argv, "G:HI:K:R:Wks")) != -1) {
+	while ((ch = getopt(argc, argv, "D:G:HI:K:R:V:Wks")) != -1) {
 		switch (ch) {
+		case 'D':
+			disk = optarg;
+			break;
+		case 'V':
+			vfio = optarg;
+			break;
 		case 'G':
 			gpu = optarg;
 			break;
@@ -946,7 +996,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-W | -G path -R fd] [-k] [-H] "
+			    "-s [-W | -G path -R fd | -V addr [-D disk]] [-k] [-H] "
 			    "[-K kernel [-I initrd]] | "
 			    "-B n | -0 fds cmd ... | -P vmm-args ...");
 		}
@@ -959,7 +1009,7 @@ main(int argc, char **argv)
 		errx(1, "-G and -R go together, and not with -W");
 	if (spawn && argc == 0)
 		return (run_session(kill9, hold, window, kpath, ipath, gpu,
-		    gfx));
+		    gfx, vfio, disk));
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "

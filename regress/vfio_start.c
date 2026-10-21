@@ -130,18 +130,19 @@ ms_of(const char *line)
  */
 static void
 one(int run, const char *addr, int grp, const char *kernel,
-    const char *initrd, unsigned long long ram, int vcpus, int guest_s,
-    const char *vmm, struct start *s)
+    const char *initrd, const char *disk, unsigned long long ram, int vcpus,
+    int guest_s, const char *vmm, struct start *s)
 {
 	struct pollfd	 pfd;
 	struct rlimit	 rl;
 	char		 a[16], b[16], c[16], d[16], e[16], m[32], v[16];
-	char		 t[16], path[64], buf[8192], line[1024];
+	char		 t[16], g[16], path[64], buf[8192], line[1024];
+	char		*av[32];
 	size_t		 off = 0, i, len;
 	ssize_t		 n;
 	long		 t0;
 	pid_t		 pid;
-	int		 cfd, gfd, kfd, kern, rd, p[2], st;
+	int		 cfd, gfd, kfd, kern, rd, dfd = -1, p[2], st, ac = 0;
 
 	memset(s, 0, sizeof(*s));
 	s->reset_ms = s->map_ms = s->boot_ms = s->first_ms = -1;
@@ -151,7 +152,8 @@ one(int run, const char *addr, int grp, const char *kernel,
 	    (gfd = open(path, O_RDWR)) < 0 ||
 	    (kfd = open("/dev/kvm", O_RDWR)) < 0 ||
 	    (kern = open(kernel, O_RDONLY)) < 0 ||
-	    (rd = open(initrd, O_RDONLY)) < 0 || pipe(p) != 0)
+	    (rd = open(initrd, O_RDONLY)) < 0 ||
+	    (disk != NULL && (dfd = open(disk, O_RDWR)) < 0) || pipe(p) != 0)
 		err(2, "open");
 	(void)snprintf(a, sizeof(a), "%d", cfd);
 	(void)snprintf(b, sizeof(b), "%d", gfd);
@@ -161,6 +163,31 @@ one(int run, const char *addr, int grp, const char *kernel,
 	(void)snprintf(m, sizeof(m), "%llu", ram);
 	(void)snprintf(v, sizeof(v), "%d", vcpus);
 	(void)snprintf(t, sizeof(t), "%d", guest_s);
+	(void)snprintf(g, sizeof(g), "%d", dfd);
+	av[ac++] = (char *)"swm-vmm";
+	av[ac++] = (char *)"-C";
+	av[ac++] = a;
+	av[ac++] = (char *)"-V";
+	av[ac++] = b;
+	av[ac++] = (char *)"-A";
+	av[ac++] = (char *)addr;
+	av[ac++] = (char *)"-M";
+	av[ac++] = c;
+	av[ac++] = (char *)"-k";
+	av[ac++] = d;
+	av[ac++] = (char *)"-i";
+	av[ac++] = e;
+	if (dfd >= 0) {
+		av[ac++] = (char *)"-b";
+		av[ac++] = g;
+	}
+	av[ac++] = (char *)"-m";
+	av[ac++] = m;
+	av[ac++] = (char *)"-c";
+	av[ac++] = v;
+	av[ac++] = (char *)"-t";
+	av[ac++] = t;
+	av[ac] = NULL;
 	t0 = now_ms();
 	if ((pid = fork()) == 0) {
 		rl.rlim_cur = rl.rlim_max = ram;
@@ -172,9 +199,7 @@ one(int run, const char *addr, int grp, const char *kernel,
 		(void)dup2(p[1], STDERR_FILENO);
 		(void)close(p[0]);
 		(void)close(p[1]);
-		execl(vmm, "swm-vmm", "-C", a, "-V", b, "-A", addr, "-M", c,
-		    "-k", d, "-i", e, "-m", m, "-c", v, "-t", t,
-		    (char *)NULL);
+		execv(vmm, av);
 		_exit(127);
 	}
 	if (pid < 0)
@@ -185,6 +210,8 @@ one(int run, const char *addr, int grp, const char *kernel,
 	(void)close(kfd);
 	(void)close(kern);
 	(void)close(rd);
+	if (dfd >= 0)
+		(void)close(dfd);
 	pfd.fd = p[0];
 	pfd.events = POLLIN;
 	for (;;) {
@@ -259,7 +286,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: vfio_start [-n runs] [-m bytes] [-c vcpus] "
-	    "[-t seconds] vmm addr kernel initrd\n");
+	    "[-t seconds] [-d disk] vmm addr kernel initrd\n");
 	exit(2);
 }
 
@@ -269,12 +296,16 @@ main(int argc, char *argv[])
 	struct start		 s[VS_RUNS_MAX];
 	unsigned long long	 ram = 3ULL << 30;
 	int			 ch, runs = 10, vcpus = 8, guest_s = VS_GUEST_S;
+	const char		*disk = NULL;
 	int			 grp, i, ok = 1;
 
-	while ((ch = getopt(argc, argv, "c:m:n:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "c:d:m:n:t:")) != -1) {
 		switch (ch) {
 		case 'c':
 			vcpus = atoi(optarg);
+			break;
+		case 'd':
+			disk = optarg;
 			break;
 		case 'm':
 			ram = strtoull(optarg, NULL, 10);
@@ -300,8 +331,8 @@ main(int argc, char *argv[])
 	printf("addr %s group %d ram %llu vcpus %d runs %d\n", argv[1], grp,
 	    ram, vcpus, runs);
 	for (i = 0; i < runs; i++) {
-		one(i, argv[1], grp, argv[2], argv[3], ram, vcpus, guest_s,
-		    argv[0], &s[i]);
+		one(i, argv[1], grp, argv[2], argv[3], disk, ram, vcpus,
+		    guest_s, argv[0], &s[i]);
 		ok = ok && s[i].ok;
 	}
 	printf("median reset_ms %ld\nmedian map_ms %ld\n"

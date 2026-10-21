@@ -27,7 +27,11 @@
  * (initramfs_delete); mounts what a userland needs to run
  * (runtime_mounts), makes the session's user its runtime directory and
  * its home (user_places), gives it the GPU device's render node, with
- * sysfs (gpu_node), and binds that Mesa over the root's (mesa_bind).
+ * sysfs (gpu_node), and binds that Mesa over the root's (mesa_bind);
+ * with a whole NVIDIA GPU it holds instead the firmware and the glibc
+ * compositor the VMM gave, binds the firmware over the root's
+ * (gfw_take, gfw_bind), and checks the root's NVIDIA libraries and
+ * makes the driver's device files (nv_ready).
  * The child execs this same program as the guest's compositor, with
  * the environment the host's launcher would have given a daemon and
  * its output on a pipe: still root, it maps the pixel window named on
@@ -46,6 +50,7 @@
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
 #include "bin/scrotwmd/guest_mesa.h"
+#include "bin/scrotwmd/guest_nv.h"
 #include "bin/swm-ntp/swm_ntp.h"
 
 #include "kernel/count.h"
@@ -962,6 +967,46 @@ mesa_bind(int mesa)
 }
 
 /*
+ * NVIDIA's stack (guest_nv.h), after the GPU's render node is the
+ * user's and before the fork: the root's NVIDIA libraries and the
+ * firmware the kernel driver's version, then the driver's device files
+ * the user's.  gnv, the archive's compositor, back when all of it holds;
+ * else closed, said, and -1: the agent draws, with pixman.
+ */
+static int
+nv_ready(int gnv, const struct guest_user *u)
+{
+	struct gnv_node	nodes[GNV_NODES_MAX];
+	char		ver[GNV_VERSION_MAX], line[GNV_LINE];
+	int		proc, root, dev, n = -1, ok = -1;
+
+	proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	dev = open("/dev", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (proc >= 0 && root >= 0 && dev >= 0 &&
+	    gnv_check(proc, root, ver, sizeof(ver)) == 0 &&
+	    (n = gnv_devices(proc, nodes, GNV_NODES_MAX)) > 0 &&
+	    gnv_nodes(dev, nodes, n, (uid_t)u->uid, (gid_t)u->gid) == 0)
+		ok = 0;
+	if (proc >= 0)
+		(void)close(proc);
+	if (root >= 0)
+		(void)close(root);
+	if (dev >= 0)
+		(void)close(dev);
+	if (ok != 0) {
+		guest_say("gpu: no compositor on NVIDIA's stack: the agent, "
+		    "with pixman\n");
+		(void)close(gnv);
+		return (-1);
+	}
+	(void)snprintf(line, sizeof(line), "gpu: NVIDIA's stack %s: %d "
+	    "device files, the compositor the archive's\n", ver, n);
+	guest_say(line);
+	return (gnv);
+}
+
+/*
  * The end: what is written is written, the root is left clean, then
  * the host's ACPI sleep, or its reset register.  A root that is the
  * disk cannot be unmounted by the process living on it, so it is
@@ -1396,10 +1441,13 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
  * would have given a daemon — the one place the guest's environment
  * is made, at an exec, as child_exec makes a daemon's.  /proc/self/exe
  * is the agent's own inode, which the deleted initramfs no longer
- * names and which is exec'd all the same.
+ * names and which is exec'd all the same.  On NVIDIA's stack (gnv, not
+ * -1) the compositor is the archive's glibc build instead, by its
+ * descriptor; its ld.so and libraries are the root's.  Should that exec
+ * fail, the agent all the same, said.
  */
 static void __attribute__((__noreturn__))
-child_exec(const struct guest_user *u, int logfd)
+child_exec(const struct guest_user *u, int logfd, int gnv)
 {
 	char		 path[sizeof("PATH=") + sizeof(GUEST_PATH)];
 	char		 rundir[sizeof("XDG_RUNTIME_DIR=") + sizeof(u->rundir)];
@@ -1460,6 +1508,11 @@ child_exec(const struct guest_user *u, int logfd)
 	}
 	(void)close(nullfd);
 	(void)close(logfd);
+	if (gnv >= 0) {
+		(void)fexecve(gnv, argv, envp);
+		say_err("compositor exec on NVIDIA's stack; the agent instead",
+		    errno);
+	}
 	(void)execve("/proc/self/exe", argv, envp);
 	/* Down the pipe now, and PID 1 relays it. */
 	say_err("compositor exec", errno);
@@ -2766,7 +2819,7 @@ guest_init(void)
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
-	int			fw, fwkept = 0, newroot;
+	int			fw, fwkept = 0, newroot, gnv;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -2825,6 +2878,8 @@ guest_init(void)
 	 * again after it.
 	 */
 	fw = oldroot >= 0 && mesa < 0 ? gfw_take(oldroot) : -1;
+	/* With it, the compositor on NVIDIA's stack, held as the firmware. */
+	gnv = fw >= 0 ? gnv_take(oldroot) : -1;
 	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
@@ -2881,6 +2936,8 @@ guest_init(void)
 	gpu_node(&u);
 	if (mesa >= 0)
 		mesa_bind(mesa);
+	if (gnv >= 0)
+		gnv = nv_ready(gnv, &u);
 
 	/* Lift the fd/process ceilings before the compositor and its apps
 	 * are forked, so they inherit an init's headroom, not PID 1's floor. */
@@ -2914,10 +2971,12 @@ guest_init(void)
 	}
 	if (pid == 0) {
 		(void)close(logp[0]);
-		child_exec(&u, logp[1]);
+		child_exec(&u, logp[1], gnv);
 		/* NOTREACHED */
 	}
 	(void)close(logp[1]);
+	if (gnv >= 0)
+		(void)close(gnv);
 	guest_serve(pid, logp[0], &u);
 }
 

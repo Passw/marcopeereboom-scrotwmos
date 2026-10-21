@@ -44,16 +44,16 @@
 # setgid, none a hard link, and neither the file nor the stream past its
 # bound.  nctx-mesa: its first entry the directory nctx-mesa and every
 # other under it, each a regular file or a directory, never a link,
-# within NCTX_MESA_MAX.  gpu-fw: its first entry the directory lib, then
-# lib/firmware, every other under lib/firmware/; a link only when it is
-# relative and, from its own directory, stays under lib/firmware/nvidia/,
-# as linux-firmware's links between chips are, and no name of the
-# archive, and no link's target, runs through a link on its way: the
-# kernel's unpacker follows a link in a name it writes, and a target
-# read through another link is not where its text says; within
-# GPU_FW_MAX.  -c
-# lists an archive alone, of the kind named (nctx-mesa when none), as
-# the build does before it signs one.
+# within NCTX_MESA_MAX.  gpu-fw: the directories gpu-compositor, lib and
+# lib/firmware, the compositor on NVIDIA's stack as the regular file
+# gpu-compositor/scrotwmd, every other entry under lib/firmware/; a link
+# only when it is relative and, from its own directory, stays under
+# lib/firmware/nvidia/, as linux-firmware's links between chips are, and
+# no name of the archive, and no link's target, runs through a link on
+# its way: the kernel's unpacker follows a link in a name it writes, and
+# a target read through another link is not where its text says; within
+# GPU_FW_MAX.  -c lists an archive alone, of the kind named (nctx-mesa
+# when none), as the build does before it signs one.
 #
 
 set -e
@@ -179,15 +179,15 @@ archive_why() {
 				    "nctx-mesa: " name)
 			else if (entries && index(name, "nctx-mesa/") != 1)
 				bad("not under nctx-mesa/: " name)
+		} else if (name == "gpu-compositor" || name == "lib" ||
+		    name == "lib/firmware") {
+			if (t != "d")
+				bad("not a directory: " name)
+		} else if (name == "gpu-compositor/scrotwmd") {
+			if (t != "-")
+				bad("the compositor not a file: " name)
 		} else {
-			if (!entries && (name != "lib" || t != "d"))
-				bad("its first entry is not the directory lib: " \
-				    name)
-			else if (entries == 1 && (name != "lib/firmware" || \
-			    t != "d"))
-				bad("its second entry is not the directory " \
-				    "lib/firmware: " name)
-			else if (entries > 1 && index(name, "lib/firmware/") != 1)
+			if (index(name, "lib/firmware/") != 1)
 				bad("not under lib/firmware/: " name)
 			else if (t == "l" && index(name, "lib/firmware/nvidia/") \
 			    != 1)

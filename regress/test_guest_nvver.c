@@ -1,0 +1,302 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+
+/*
+ * test_guest_nvver -- PID 1's part of NVIDIA's stack (guest_nv.c,
+ * doc/design-vfio-copyout.md) on fakes in a temporary directory:
+ * a proc with the driver's version, devices and GPUs; roots with and
+ * without NVIDIA's libraries and the firmware.  The compositor taken
+ * only as a regular file; the version found, the library of another
+ * version, the library behind a link, the firmware missing, no driver:
+ * each with its one line; the device files from the major in devices,
+ * one for each GPU beside the control and modeset nodes; and, as root,
+ * those made as character devices, 0600, the user's, one already there
+ * kept, another device refused.
+ */
+
+#include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/guest_nv.h"
+#include "lib/libcompat/strl.h"
+
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define VER	"595.104.02"
+
+static int	failures, tests, skips;
+static char	said[4096], top[64];
+
+static void
+check(int cond, const char *what)
+{
+	tests++;
+	if (cond)
+		printf("  PASS: %s\n", what);
+	else {
+		failures++;
+		printf("  FAIL: %s\n", what);
+		if (said[0] != '\0')
+			printf("    said: %s", said);
+	}
+}
+
+void
+guest_say(const char *s)
+{
+	(void)strlcat(said, s, sizeof(said));
+}
+
+static int
+lines(void)
+{
+	const char	*p;
+	int		 n = 0;
+
+	for (p = said; *p != '\0'; p++)
+		if (*p == '\n')
+			n++;
+	return (n);
+}
+
+/* A file under top, its directories made, holding text. */
+static void
+put(const char *rel, const char *text)
+{
+	char	path[256], *s;
+	FILE	*f;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", top, rel);
+	for (s = path + strlen(top) + 1; (s = strchr(s, '/')) != NULL; s++) {
+		*s = '\0';
+		(void)mkdir(path, 0755);
+		*s = '/';
+	}
+	if ((f = fopen(path, "w")) == NULL) {
+		printf("  FAIL: %s: %s\n", path, strerror(errno));
+		exit(1);
+	}
+	(void)fputs(text, f);
+	(void)fclose(f);
+}
+
+static void
+mk(const char *rel)
+{
+	char	path[256];
+
+	(void)snprintf(path, sizeof(path), "%s/%s", top, rel);
+	(void)mkdir(path, 0755);
+}
+
+static int
+dir(const char *rel)
+{
+	char	path[256];
+
+	(void)snprintf(path, sizeof(path), "%s/%s", top, rel);
+	return (open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+}
+
+static void
+take(void)
+{
+	char	p[256];
+	int	old, fd;
+
+	mk("old");
+	old = dir("old");
+	said[0] = '\0';
+	check(gnv_take(old) == -1 && said[0] == '\0',
+	    "take: no compositor: none, nothing said");
+	mk("old/gpu-compositor");
+	mk("old/gpu-compositor/scrotwmd");
+	said[0] = '\0';
+	check(gnv_take(old) == -1 && lines() == 1,
+	    "take: a directory in its place: none, one line");
+	(void)snprintf(p, sizeof(p), "%s/old/gpu-compositor/scrotwmd", top);
+	(void)rmdir(p);
+	put("old/gpu-compositor/scrotwmd", "ELF");
+	said[0] = '\0';
+	fd = gnv_take(old);
+	check(fd >= 0 && said[0] == '\0', "take: the compositor held");
+	if (fd >= 0)
+		(void)close(fd);
+	(void)close(old);
+}
+
+static void
+versions(void)
+{
+	char	ver[GNV_VERSION_MAX], p[256], q[256];
+	int	proc, root;
+
+	put("proc/driver/nvidia/version", "NVRM version: NVIDIA UNIX Open "
+	    "Kernel Module for x86_64  " VER "  Release Build  (swm@scrotwmos)"
+	    "  Thu Jan  1 00:00:00 UTC 1970\nGCC version:  gcc version "
+	    "14.2.1 20250405 (GCC)\n");
+	put("root/usr/lib/libEGL_nvidia.so." VER, "ELF");
+	mk("root/lib");
+	mk("root/lib/firmware");
+	mk("root/lib/firmware/nvidia");
+	mk("root/lib/firmware/nvidia/" VER);
+	proc = dir("proc");
+	root = dir("root");
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == 0 &&
+	    strcmp(ver, VER) == 0 && said[0] == '\0',
+	    "check: the driver, the libraries and the firmware one version");
+
+	(void)snprintf(p, sizeof(p), "%s/root/lib/firmware/nvidia/" VER, top);
+	(void)rmdir(p);
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	    strstr(said, "no firmware of the driver's version") != NULL,
+	    "check: the firmware missing: refused, one line");
+	mk("root/lib/firmware/nvidia/" VER);
+
+	(void)snprintf(p, sizeof(p), "%s/root/usr/lib/libEGL_nvidia.so." VER,
+	    top);
+	(void)unlink(p);
+	put("root/usr/lib/libEGL_nvidia.so.580.1.1", "ELF");
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	    strstr(said, "not the driver's") != NULL,
+	    "check: the libraries of another version: refused, one line");
+
+	/* The library a link: looked up by no link, refused. */
+	(void)symlink("libEGL_nvidia.so.580.1.1", p);
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	    strstr(said, "not the driver's") != NULL,
+	    "check: the library behind a link: refused, one line");
+	(void)unlink(p);
+	put("root/usr/lib/libEGL_nvidia.so." VER, "ELF");
+
+	/* usr a link to elsewhere in the root: by no link at all. */
+	(void)snprintf(p, sizeof(p), "%s/root/usr", top);
+	(void)snprintf(q, sizeof(q), "%s/root/realusr", top);
+	(void)rename(p, q);
+	(void)symlink("realusr", p);
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1,
+	    "check: a link on the library's path: refused, one line");
+	(void)unlink(p);
+	(void)rename(q, p);
+
+	(void)snprintf(p, sizeof(p), "%s/proc/driver/nvidia/version", top);
+	(void)unlink(p);
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	    strstr(said, "no NVIDIA driver") != NULL,
+	    "check: no driver: refused, one line");
+	put("proc/driver/nvidia/version", "NVRM version:\r\v\f 1.2.3x\r\n");
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1,
+	    "check: odd whitespace and no version: refused, no loop");
+	put("proc/driver/nvidia/version", "NVRM version: no number here\n");
+	said[0] = '\0';
+	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	    strstr(said, "version unreadable") != NULL,
+	    "check: a version line with no version: refused, one line");
+	(void)close(proc);
+	(void)close(root);
+}
+
+static void
+devices(void)
+{
+	struct gnv_node	nodes[GNV_NODES_MAX];
+	struct stat	st;
+	char		p[256];
+	int		proc, n, dev;
+
+	put("proc/devices", "Character devices:\n  1 mem\n195 nvidia-modeset\n"
+	    "195 nvidia\n195 nvidiactl\n235 nvidia-nvlink\n\nBlock devices:\n"
+	    "  7 nvidia\n");
+	mk("proc/driver/nvidia/gpus");
+	proc = dir("proc");
+	said[0] = '\0';
+	check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 && lines() == 1,
+	    "devices: no GPU listed: refused, one line");
+	mk("proc/driver/nvidia/gpus/0000:00:02.0");
+	said[0] = '\0';
+	n = gnv_devices(proc, nodes, GNV_NODES_MAX);
+	check(n == 3 && strcmp(nodes[0].name, "nvidiactl") == 0 &&
+	    nodes[0].major == 195 && nodes[0].minor == 255 &&
+	    strcmp(nodes[1].name, "nvidia-modeset") == 0 &&
+	    nodes[1].minor == 254 && strcmp(nodes[2].name, "nvidia0") == 0 &&
+	    nodes[2].major == 195 && nodes[2].minor == 0 && said[0] == '\0',
+	    "devices: the control, modeset and one GPU's, major 195");
+	put("proc/devices", "Character devices:\n  1 mem\n\nBlock devices:\n"
+	    "195 nvidia\n");
+	said[0] = '\0';
+	check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 && lines() == 1,
+	    "devices: nvidia only a block device's name: refused, one line");
+	(void)close(proc);
+
+	if (geteuid() != 0) {
+		printf("  SKIP: the nodes made: mknod needs root\n");
+		skips++;
+		return;
+	}
+	mk("dev");
+	dev = dir("dev");
+	said[0] = '\0';
+	check(gnv_nodes(dev, nodes, n, 1000, 1000) == 0 &&
+	    gnv_nodes(dev, nodes, n, 1000, 1000) == 0,
+	    "nodes: made, and kept when made again");
+	(void)snprintf(p, sizeof(p), "%s/dev/nvidia0", top);
+	check(stat(p, &st) == 0 && S_ISCHR(st.st_mode) &&
+	    st.st_rdev == makedev(195, 0) && (st.st_mode & 07777) == 0600 &&
+	    st.st_uid == 1000 && st.st_gid == 1000,
+	    "nodes: nvidia0 is 195,0, 0600, the user's");
+	(void)unlink(p);
+	(void)mknod(p, S_IFCHR | 0666, makedev(1, 3));
+	said[0] = '\0';
+	check(gnv_nodes(dev, nodes, n, 1000, 1000) == -1 && lines() == 1,
+	    "nodes: another device in the name's place: refused, one line");
+	(void)close(dev);
+}
+
+int
+main(void)
+{
+	char	cmd[128];
+
+	printf("=== test_guest_nvver ===\n");
+	(void)snprintf(top, sizeof(top), "%s/swmnv.XXXXXX",
+	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
+	if (mkdtemp(top) == NULL) {
+		printf("  FAIL: no temporary directory\n");
+		return (1);
+	}
+	take();
+	versions();
+	devices();
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", top);
+	(void)system(cmd);
+	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
+	    tests - failures, tests, failures, skips);
+	return (failures > 0);
+}

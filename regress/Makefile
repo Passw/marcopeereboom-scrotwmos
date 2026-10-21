@@ -59,6 +59,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_vm_frames \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
 	$(B)/test_guest_mesa \
+	$(B)/test_guest_nvver \
 	$(B)/test_guru_set $(B)/test_dom0_prio $(B)/test_dom0_record \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
@@ -175,6 +176,14 @@ $(B)/test_guest_mesa: test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c \
 	    -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ \
 	    test_guest_mesa.c ../bin/scrotwmd/guest_mesa.c \
 	    ../bin/scrotwmd/guest_gpu.c
+
+# PID 1's part of NVIDIA's stack (guest_nv.c), on a fake proc
+# and fake roots; its device files made only as root.
+$(B)/test_guest_nvver: test_guest_nvver.c ../bin/scrotwmd/guest_nv.c \
+    ../bin/scrotwmd/guest_nv.h $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. -fsanitize=undefined \
+	    -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_nvver.c \
+	    ../bin/scrotwmd/guest_nv.c $(COMPAT)
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
 $(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
@@ -1475,6 +1484,7 @@ SUITES = test_tally \
 	test_guest_gpu \
 	test_guest_fb \
 	test_guest_mesa \
+	test_guest_nvver \
 	test_guru_set \
 	test_dom0_prio \
 	test_dom0_record \
@@ -1657,6 +1667,12 @@ $(OK)/test_guest_gpu: $(B)/test_guest_gpu | $(OK)
 $(OK)/test_guest_mesa: $(B)/test_guest_mesa | $(OK)
 	@echo "=== Running the guest Mesa tests (scrotwmd's PID 1) ==="
 	@$(B)/test_guest_mesa
+	@echo ""
+	@touch $@
+
+$(OK)/test_guest_nvver: $(B)/test_guest_nvver | $(OK)
+	@echo "=== Running the NVIDIA stack tests (scrotwmd's PID 1) ==="
+	@$(B)/test_guest_nvver
 	@echo ""
 	@touch $@
 

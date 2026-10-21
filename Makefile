@@ -1192,13 +1192,17 @@ GLIBC_PIN = glibc-2.41_1
 # The pinned glibc, the toolchain, and what mk/agent.mk's tools check asks
 # for; Mesa's build tools (CLC_PKGS) and the Python modules its build
 # runs, as in the musl root; what the overlay's X11, Wayland and glvnd
-# platforms build against, and the archive's tools.
+# platforms build against, and the archive's tools; and what the
+# compositor on NVIDIA's stack, the tree's scrotwmd built dynamic for
+# glibc (gpu-fw), builds against: the libraries the guest root's
+# wlroots0.20 brings, which it loads there.
 GLIBC_PKGS = $(GLIBC_PIN) base-files base-devel bash bison coreutils curl \
 	dash diffutils findutils grep gzip meson ninja patch pkgconf python3 \
 	python3-Mako python3-packaging python3-yaml sed tar wayland-protocols \
 	which xz $(CLC_PKGS) libX11-devel libxcb-devel libXext-devel \
 	libXfixes-devel libXrandr-devel libXxf86vm-devel libxshmfence-devel \
-	wayland-devel libglvnd-devel cpio zstd
+	wayland-devel libglvnd-devel cpio zstd wlroots0.20-devel \
+	libxkbcommon-devel pixman-devel libdrm-devel
 # Refused when anything is mounted at or under $(1): a build running in
 # the root, or a bind a killed chroot left, which a removal of the root
 # would follow into the host.
@@ -1450,8 +1454,10 @@ nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 # 0644 and 0755, every time the epoch, in name order, uncompressed in a
 # newc archive that zstd packs; listed as kernel-verify.sh lists a
 # gpu-fw archive before it is signed, then put beside the kernel blobs
-# with its line in the signed index.  dom0 only carries it: the launcher
-# gives it to a VM with a whole GPU alone (lib/libsession, -i).
+# with its line in the signed index.  Beside it the compositor on
+# NVIDIA's stack, gpu-compositor/scrotwmd (below).  dom0 only carries
+# them: the launcher gives the archive to a VM with a whole GPU alone
+# (lib/libsession, -i).
 GPUFW_DIR = $(BUILDDIR)/gpu-fw
 GPUFW_XBPS = $(GPUFW_DIR)/nvidia-firmware-$(NVVER).xbps
 GPUFW_CPIO = gpu-fw-$(NVVER).cpio.zst
@@ -1474,7 +1480,25 @@ $(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
 	    "$$(ls $(GPUFW_DIR)/pkgs)" >&2; exit 1; }; mv "$$1" $@
 	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
 
-$(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) scripts/kernel-verify.sh \
+# The compositor on NVIDIA's stack: the tree's
+# scrotwmd, built dynamic for glibc in the glibc root, where the
+# libraries it builds against are the guest root's packages; its make
+# decides what to redo, so this runs each time.  The archive carries it
+# stripped, as gpu-compositor/scrotwmd; PID 1 runs it with fexecve
+# (bin/scrotwmd/guest_nv.h), its ld.so and libraries the root's.
+GPUCOMP_BD = $(GLIBC_BD)/compositor
+GPUCOMP = $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd
+gpu-compositor: $(GLIBC_ROOT_DONE)
+	$(call root_chroot,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) scrotwmd)
+	test -x $(GPUCOMP)
+	mkdir -p $(GPUFW_DIR)
+	cmp -s $(GPUCOMP) $(GPUFW_DIR)/scrotwmd || \
+	    cp $(GPUCOMP) $(GPUFW_DIR)/scrotwmd
+$(GPUFW_DIR)/scrotwmd: gpu-compositor ;
+.PHONY: gpu-compositor
+
+$(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
+    scripts/kernel-verify.sh \
     kernel/keys/kernel.pub
 	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
 	mkdir -p $(GPUFW_DIR)/x $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)
@@ -1488,10 +1512,13 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) scripts/kernel-verify.sh \
 	    exit 1; }
 	cp $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER)/gsp_*.bin \
 	    $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)/
+	install -D -m 0755 $(GPUFW_DIR)/scrotwmd \
+	    $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd
+	strip --strip-all $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd
 	find $(GPUFW_DIR)/tree -type d -exec chmod 0755 {} +
-	find $(GPUFW_DIR)/tree -type f -exec chmod 0644 {} +
+	find $(GPUFW_DIR)/tree/lib -type f -exec chmod 0644 {} +
 	find $(GPUFW_DIR)/tree -exec touch -h -d @0 {} +
-	cd $(GPUFW_DIR)/tree && find lib -print | LC_ALL=C sort | \
+	cd $(GPUFW_DIR)/tree && find gpu-compositor lib -print | LC_ALL=C sort | \
 	    cpio -o -H newc -R 0:0 --reproducible --quiet | zstd -19 -q -T1 \
 	    > $(GPUFW_DIR)/$(GPUFW_CPIO)
 	sh scripts/kernel-verify.sh -c $(GPUFW_DIR)/$(GPUFW_CPIO) gpu-fw

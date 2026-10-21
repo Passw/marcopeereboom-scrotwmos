@@ -28,12 +28,17 @@
 # usage: sudo sh regress/vfio_start.sh <pci address> <outdir>
 #   env: BUILDDIR (default <repo>/build), KVER (default 7.2.9_1), KERNEL
 #   (the guest's kernel, default /boot/vmlinuz-KVER), INITRD (its -i,
-#   default an initramfs of pci_client alone), RUNS (default 10).
+#   default an initramfs of pci_client alone), DISK (the guest's -b, a
+#   volume, default none), RUNS (default 10), GUEST_S (the guest's own
+#   end, -t, default the harness's), WIRE (a size, WxH: the guest held
+#   through vm_wire_test -s -H instead of the starts, its frames read for
+#   WIRE_S seconds, default 30, and WIRE_SPAWN, a command, spawned in the
+#   guest 5 s after the size, so something draws).
 set -u
 DEV=${1:?pci address}
 OUT=${2:?outdir}
 ME=vfio_start.sh
-NEED="vfio_start pci_client"
+NEED="vfio_start pci_client vm_wire_test"
 . "$(dirname "$0")/ada_hold.sh"
 KVER=${KVER:-7.2.9_1}
 KERNEL=${KERNEL:-/boot/vmlinuz-$KVER}
@@ -78,7 +83,20 @@ fi
 ada_vfio
 say "on vfio-pci: driver $(driver), reset_method" \
     "$(cat "$SYS/reset_method")"
-"$BUILD/regress/vfio_start" -n "${RUNS:-10}" "$VMM" $DEV \
+if [ -n "${WIRE:-}" ]; then
+	# The guest held through the wire, as dom0 would hold it: an output
+	# size of WIRE, its frames read for WIRE_S seconds, then let go.
+	{ echo "$WIRE"; if [ -n "${WIRE_SPAWN:-}" ]; then sleep 5;
+	    echo "spawn $WIRE_SPAWN"; fi; sleep "${WIRE_S:-30}"; echo; } |
+	    timeout $((${WIRE_S:-30} + 120)) "$BUILD/regress/vm_wire_test" \
+	    -s -H -K "$KERNEL" -I "$INITRD" -V $DEV ${DISK:+-D "$DISK"} \
+	    > "$OUT/wire.log" 2>&1
+	say "wire: exit $?, $(grep -c '^WIRE FRAME' "$OUT/wire.log") frames," \
+	    "$(grep '^WIRE LAST FRAME' "$OUT/wire.log")"
+	exit 0
+fi
+"$BUILD/regress/vfio_start" -n "${RUNS:-10}" ${GUEST_S:+-t "$GUEST_S"} \
+    ${DISK:+-d "$DISK"} "$VMM" $DEV \
     "$KERNEL" "$INITRD" > "$OUT/m6.log" 2>&1
 say "M6: exit $?, $(grep '^verdict' "$OUT/m6.log")"
 exit 0

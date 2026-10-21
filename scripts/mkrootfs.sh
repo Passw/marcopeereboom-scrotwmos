@@ -222,6 +222,15 @@ void_apps() {
 	# loader a distro guest's programs reach it through, and zink
 	# (mesa-libgallium, under mesa-dri) draws OpenGL on it in a VM on the
 	# Venus path (doc/design-vm-guest-gpu.md, "Distro guests on Venus").
+	# nvidia-libs is NVIDIA's user side for a VM given a whole NVIDIA
+	# GPU (doc/design-vfio-copyout.md, decision 1): EGL, GLES,
+	# GLX, Vulkan and the GBM backend, glvnd's vendor, which the
+	# compositor PID 1 runs on NVIDIA's stack and the browsers load;
+	# PID 1 checks it is the guest kernel's driver version.  Not the
+	# nvidia meta-package: that brings nvidia-dkms, dkms, a compiler and
+	# kernel headers, and the firmware, which the VM gets signed beside
+	# its kernel (gpu-fw).  It is in nonfree, which the host's
+	# repositories must name; on a VM with no NVIDIA GPU it is unused.
 	# golang is deliberately not here.
 	#
 	# Chromium runs with NO flags -- `chromium` bare.  It defaults to X11
@@ -254,7 +263,32 @@ void_apps() {
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
 	    chromium firefox gvim tmux mesa-dri mesa vulkan-loader \
 	    ca-certificates galculator mousepad \
-	    iputils curl vim binutils
+	    iputils curl vim binutils nvidia-libs
+	# NVIDIA's JSON files: glvnd's EGL vendor, EGL's GBM and Wayland
+	# external platforms, Vulkan's ICD and layer.  Void ships them only
+	# in the nvidia meta-package, beside nvidia-dkms (above), so that
+	# package is downloaded, not installed, at nvidia-libs' own version,
+	# and its JSON files alone extracted into the root.  Without them
+	# glvnd finds no NVIDIA EGL, GBM no NVIDIA backend, Vulkan no ICD.
+	_nvv=$(xbps-query -r "$TARGET" -p pkgver nvidia-libs) ||
+	    die "nvidia-libs not installed"
+	_nvv=${_nvv#nvidia-libs-}
+	_nvc="$TARGET/$CACHE_DIR/nvidia-json"
+	rm -rf "$_nvc"
+	# shellcheck disable=SC2086
+	xbps-install -S $HOST_REPOS -r "$TARGET" -c "$_nvc" -D -y \
+	    "nvidia-$_nvv" > /dev/null ||
+	    die "nvidia-$_nvv not downloaded for its JSON files"
+	_nvx="$_nvc/nvidia-$_nvv.$(xbps-uhelper -r "$TARGET" arch).xbps"
+	[ -f "$_nvx" ] || die "no $_nvx"
+	zstd -dcq "$_nvx" | tar -C "$TARGET" -xf - \
+	    ./usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+	    ./usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json \
+	    ./usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json \
+	    ./usr/share/vulkan/icd.d/nvidia_icd.json \
+	    ./usr/share/vulkan/implicit_layer.d/nvidia_layers.json ||
+	    die "nvidia-$_nvv: its JSON files not extracted"
+	rm -rf "$_nvc"
 }
 
 void_locale() {
@@ -727,11 +761,15 @@ echo "mkrootfs: installing workstation apps"
 # --- mount points ----------------------------------------------------------
 #
 # The launcher makes nothing in a root: pivot_root's .old_root, the fixed
-# names it mounts over, the share's mount point, and the two a session
-# config binds (the daemon at /opt/scrotwmd, a home at /home/work).
+# names it mounts over, the share's mount point, the two a session
+# config binds (the daemon at /opt/scrotwmd, a home at /home/work), and
+# /lib/firmware, which PID 1 of a VM with a whole GPU binds the signed
+# firmware over (doc/design-vfio-copyout.md): a root with no firmware
+# package has none, and PID 1 makes nothing in a root either.
 #
 echo "mkrootfs: making the mount points"
-for _d in .old_root proc sys run dev etc share opt/scrotwmd home/work; do
+for _d in .old_root proc sys run dev etc share opt/scrotwmd home/work \
+    lib/firmware; do
 	[ -d "$TARGET/$_d" ] || install -d -m 0755 "$TARGET/$_d"
 done
 [ -d "$TARGET/tmp" ] || install -d -m 1777 "$TARGET/tmp"

@@ -1,0 +1,274 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+
+/*
+ * guest_nv -- PID 1's part of NVIDIA's stack in a VM with a whole
+ * NVIDIA GPU (guest_nv.h): the glibc compositor held across the switch,
+ * the version check, the device files.
+ *
+ * The root is the guest's to write, so nothing of it is read to decide:
+ * each name is looked up under the root's own root, the library by no
+ * link at all, and what PID 1 trusts of the driver is the kernel's own
+ * word in proc.  NVIDIA's driver makes no device files in devtmpfs, and
+ * the root is mounted nosuid, so its setuid nvidia-modprobe could not;
+ * PID 1 makes them, the session user's alone, before it drops.
+ */
+
+#include "bin/scrotwmd/guest_nv.h"
+#include "bin/scrotwmd/guest.h"
+#include "lib/libcompat/strl.h"
+
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+
+#include <linux/openat2.h>
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static void
+gnv_say(const char *what, const char *why, int e)
+{
+	char	line[GNV_LINE];
+
+	if (e != 0)
+		(void)snprintf(line, sizeof(line), "gpu: %s: %s: errno %d\n",
+		    what, why, e);
+	else
+		(void)snprintf(line, sizeof(line), "gpu: %s: %s\n", what, why);
+	guest_say(line);
+}
+
+int
+gnv_take(int oldroot)
+{
+	struct stat	st;
+	int		fd;
+
+	fd = openat(oldroot, GNV_COMPOSITOR, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	if (fd == -1) {
+		if (errno != ENOENT)
+			gnv_say("no compositor on NVIDIA's stack",
+			    GNV_COMPOSITOR, errno);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		gnv_say("no compositor on NVIDIA's stack", GNV_COMPOSITOR
+		    " is not a file", 0);
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/* path under root, by openat2 in the root with how's resolve. */
+static int
+gnv_lookup(int root, const char *path, uint64_t flags, uint64_t resolve)
+{
+	struct open_how	how;
+
+	memset(&how, 0, sizeof(how));
+	how.flags = flags | O_CLOEXEC;
+	how.resolve = resolve | RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
+	return ((int)syscall(SYS_openat2, root, path, &how, sizeof(how)));
+}
+
+/*
+ * The version in proc's line: its first word of digits and dots, with a
+ * dot in it.  0, or -1.
+ */
+static int
+gnv_version(const char *line, char *ver, size_t len)
+{
+	const char	*p = line, *w;
+	size_t		 n, i;
+	int		 dot;
+
+	while (*p != '\0' && *p != '\n') {
+		while (*p != '\n' && isspace((unsigned char)*p))
+			p++;
+		for (w = p, n = 0; *p != '\0' && !isspace((unsigned char)*p);
+		    p++)
+			n++;
+		for (i = 0, dot = 0; i < n; i++) {
+			if (w[i] == '.')
+				dot = 1;
+			else if (!isdigit((unsigned char)w[i]))
+				break;
+		}
+		if (n > 0 && i == n && dot && isdigit((unsigned char)w[0]) &&
+		    n < len) {
+			memcpy(ver, w, n);
+			ver[n] = '\0';
+			return (0);
+		}
+	}
+	return (-1);
+}
+
+int
+gnv_check(int proc, int root, char *ver, size_t len)
+{
+	struct stat	st;
+	char		buf[512], path[GNV_LINE];
+	ssize_t		n;
+	int		fd;
+
+	if ((fd = openat(proc, GNV_VERSION, O_RDONLY | O_CLOEXEC)) == -1) {
+		gnv_say("no NVIDIA driver", "/proc/" GNV_VERSION, errno);
+		return (-1);
+	}
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n > 0)
+		buf[n] = '\0';
+	if (n <= 0 || gnv_version(buf, ver, len < GNV_VERSION_MAX ? len :
+	    GNV_VERSION_MAX) != 0) {
+		gnv_say("no NVIDIA driver", "its version unreadable", 0);
+		return (-1);
+	}
+	(void)snprintf(path, sizeof(path), "%s%s", GNV_EGL, ver);
+	fd = gnv_lookup(root, path, O_PATH, RESOLVE_NO_SYMLINKS);
+	if (fd == -1 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		gnv_say("the root's NVIDIA libraries are not the driver's",
+		    path, fd == -1 ? errno : 0);
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	(void)snprintf(path, sizeof(path), "%s%s", GNV_FIRMWARE, ver);
+	fd = gnv_lookup(root, path, O_PATH | O_DIRECTORY, 0);
+	if (fd == -1) {
+		gnv_say("no firmware of the driver's version", path, errno);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/* The major of the character device name in proc's GNV_DEVICES, or 0. */
+static unsigned int
+gnv_major(int proc, const char *name)
+{
+	FILE		*f;
+	char		 line[128], dev[64];
+	unsigned int	 major = 0, m;
+	int		 fd, chr = 0;
+
+	if ((fd = openat(proc, GNV_DEVICES, O_RDONLY | O_CLOEXEC)) == -1 ||
+	    (f = fdopen(fd, "r")) == NULL) {
+		if (fd != -1)
+			(void)close(fd);
+		return (0);
+	}
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (strcmp(line, "Character devices:\n") == 0)
+			chr = 1;
+		else if (line[0] == '\n')
+			chr = 0;
+		else if (chr && sscanf(line, "%u %63s", &m, dev) == 2 &&
+		    strcmp(dev, name) == 0) {
+			major = m;
+			break;
+		}
+	}
+	(void)fclose(f);
+	return (major);
+}
+
+int
+gnv_devices(int proc, struct gnv_node *nodes, size_t max)
+{
+	DIR		*d;
+	struct dirent	*e;
+	unsigned int	 major;
+	size_t		 n = 0, gpus = 0;
+	int		 fd;
+
+	if (max < 2 || (major = gnv_major(proc, "nvidia")) == 0) {
+		gnv_say("no NVIDIA device files", "no nvidia in /proc/"
+		    GNV_DEVICES, 0);
+		return (-1);
+	}
+	if ((fd = openat(proc, GNV_GPUS, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) == -1 || (d = fdopendir(fd)) == NULL) {
+		gnv_say("no NVIDIA device files", "/proc/" GNV_GPUS, errno);
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	while ((e = readdir(d)) != NULL)
+		if (e->d_name[0] != '.')
+			gpus++;
+	(void)closedir(d);
+	if (gpus == 0 || gpus > GNV_GPUS_MAX || gpus + 2 > max) {
+		gnv_say("no NVIDIA device files", gpus == 0 ? "no GPU in /proc/"
+		    GNV_GPUS : "more GPUs than GNV_GPUS_MAX", 0);
+		return (-1);
+	}
+	(void)strlcpy(nodes[n].name, "nvidiactl", sizeof(nodes[n].name));
+	nodes[n].major = major;
+	nodes[n++].minor = GNV_CTL_MINOR;
+	(void)strlcpy(nodes[n].name, "nvidia-modeset", sizeof(nodes[n].name));
+	nodes[n].major = major;
+	nodes[n++].minor = GNV_MODESET_MINOR;
+	for (; gpus > 0; gpus--, n++) {
+		(void)snprintf(nodes[n].name, sizeof(nodes[n].name), "nvidia%zu",
+		    n - 2);
+		nodes[n].major = major;
+		nodes[n].minor = (unsigned int)(n - 2);
+	}
+	return ((int)n);
+}
+
+int
+gnv_nodes(int dev, const struct gnv_node *nodes, int n, uid_t uid,
+    gid_t gid)
+{
+	struct stat	st;
+	dev_t		rdev;
+	int		i;
+
+	for (i = 0; i < n; i++) {
+		rdev = makedev(nodes[i].major, nodes[i].minor);
+		if (mknodat(dev, nodes[i].name, S_IFCHR | 0600, rdev) != 0 &&
+		    (errno != EEXIST || fstatat(dev, nodes[i].name, &st,
+		    AT_SYMLINK_NOFOLLOW) != 0 || !S_ISCHR(st.st_mode) ||
+		    st.st_rdev != rdev)) {
+			gnv_say("NVIDIA device file not made", nodes[i].name,
+			    errno);
+			return (-1);
+		}
+		if (fchownat(dev, nodes[i].name, uid, gid,
+		    AT_SYMLINK_NOFOLLOW) != 0 ||
+		    fchmodat(dev, nodes[i].name, 0600, 0) != 0) {
+			gnv_say("NVIDIA device file not given", nodes[i].name,
+			    errno);
+			return (-1);
+		}
+	}
+	return (0);
+}

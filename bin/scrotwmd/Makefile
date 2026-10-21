@@ -79,7 +79,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
 OBJS = $(B)/main.o $(B)/frame_copy.o $(B)/guest.o $(B)/guest_frame.o \
 	$(B)/guest_gpu.o \
-	$(B)/guest_kms.o $(B)/guest_mesa.o \
+	$(B)/guest_kms.o $(B)/guest_mesa.o $(B)/guest_nv.o \
 	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
@@ -112,6 +112,9 @@ $(B)/guest_kms.o: guest_kms.c Makefile | $(B)
 
 $(B)/guest_mesa.o: guest_mesa.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_mesa.c
+
+$(B)/guest_nv.o: guest_nv.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_nv.c
 
 $(B)/%.o: ../../kernel/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -178,6 +181,7 @@ MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/guest.o \
 	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
+	$(A)/obj/guest_nv.o \
 	$(A)/obj/guest_vk.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))

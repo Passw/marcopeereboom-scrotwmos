@@ -1239,7 +1239,8 @@ else
 		# usr/lib/firmware of its own.  PID 1 holds the firmware
 		# across the switch, binds it over the root's /lib/firmware
 		# and the delete keeps it; with no NVIDIA GPU the driver says
-		# so and the guest powers off.
+		# so, PID 1 keeps the agent in place of the archive's glibc
+		# compositor, and the guest powers off.
 		_fwl=$(grep '^gpu-fw ' "$OUT/index" | head -1 || true)
 		set -- $_fwl
 		if [ $# -ne 4 ] || [ ! -f "$OUT/$4" ]; then
@@ -1264,8 +1265,9 @@ else
 			if grep -q '| guest-std nobody firmware: bound over /lib/firmware$' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-fw.txt" && \
 			    grep -q 'NVRM: No NVIDIA GPU found' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody gpu: no compositor on NVIDIA'"'"'s stack: the agent, with pixman$' "$WORK/vmm-fw.txt" && \
 			    grep -q 'guest powered off' "$WORK/vmm-fw.txt"; then
-				pass "gpu-fw: the firmware held, bound over the root's /lib/firmware, kept by the delete"
+				pass "gpu-fw: the firmware held, bound over the root's /lib/firmware, kept by the delete; no NVIDIA driver, the agent draws"
 			else
 				grep -E 'guest-std|firmware|initrd|NVRM|panic' \
 				    "$WORK/vmm-fw.txt" | tail -8 | sed 's/^/    /'
