@@ -151,6 +151,8 @@ _Static_assert(GFXVM_SLOT_HV == VGPU_HV_SIZE,
     "vgpu_trunk.h GFXVM_SLOT_HV and vmm.h VGPU_HV_SIZE must match");
 _Static_assert(GFXVM_SLOTS == VGPU_DEVS,
     "vgpu_trunk.h GFXVM_SLOTS and vmm.h VGPU_DEVS must match");
+_Static_assert(GFXVM_SLOT_ACPI_UID(1) == 6,
+    "acpi.c names slot 1's GPU device VR06, _UID 6");
 #include "kernel/fb_cmdline.h"
 
 #include <sys/prctl.h>

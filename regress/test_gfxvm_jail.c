@@ -181,7 +181,8 @@ main(int argc, char **argv)
 	    "its controllers on");
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	pid = gfxvm_jail_start(root, 1, 1ULL << 30, 150, exe, sv[1], jargv);
+	pid = gfxvm_jail_start(root, 1, 1ULL << 30, 150, exe, sv[1], jargv,
+	    -1);
 	(void)close(sv[1]);
 	CHECK(pid > 0, "start: the jail's child forked");
 
@@ -244,7 +245,7 @@ main(int argc, char **argv)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	pid = gfxvm_jail_start(root, 2, 1ULL << 30, 0, exe, sv[1], jargv);
+	pid = gfxvm_jail_start(root, 2, 1ULL << 30, 0, exe, sv[1], jargv, -1);
 	(void)close(sv[1]);
 	CHECK(pid > 0 && file_is(2, "cpu.max", "max 100000"),
 	    "a cpu.max of 0: max, no limit");
@@ -252,15 +253,31 @@ main(int argc, char **argv)
 	    "and its slot ends the same");
 	(void)waitpid(pid, &st, 0);
 	(void)close(sv[0]);
-	CHECK(gfxvm_jail_start(root, 3, 1, 0, -1, 0, jargv) == -1 &&
+	CHECK(gfxvm_jail_start(root, 3, 1, 0, -1, 0, jargv, -1) == -1 &&
 	    slot_gone(3) && gfxvm_jail_start(root, GFXVM_SLOTS + 1, 1, 0,
-	    exe, 0, jargv) == -1 && gfxvm_jail_start(root, 3, 1,
-	    GFXVM_CPU_MAX_PCT + 1, exe, 0, jargv) == -1 && slot_gone(3),
+	    exe, 0, jargv, -1) == -1 && gfxvm_jail_start(root, 3, 1,
+	    GFXVM_CPU_MAX_PCT + 1, exe, 0, jargv, -1) == -1 && slot_gone(3),
 	    "refused: no binary, a slot past the slots, a cpu.max past its "
 	    "bound; no cgroup left");
-	CHECK(gfxvm_jail_start(root, 3, UINT64_MAX, 0, exe, 0, jargv) == -1 &&
+	CHECK(gfxvm_jail_start(root, 3, UINT64_MAX, 0, exe, 0, jargv,
+	    -1) == -1 &&
 	    slot_gone(3),
 	    "refused: a RAM whose sum with the region overflows, no cgroup");
+
+	/*
+	 * A slot's render node that is not there: the child's
+	 * root cannot be made, and it exits so, never running vmm-gfx.
+	 */
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	pid = gfxvm_jail_start(root, 3, 1ULL << 30, 0, exe, sv[1], jargv, 250);
+	(void)close(sv[1]);
+	CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == GFXVM_JAIL_EXIT_ROOT,
+	    "a render node not there: the root is not made, exit "
+	    "GFXVM_JAIL_EXIT_ROOT");
+	(void)close(sv[0]);
+	(void)gfxvm_jail_stop(root, 3);
 
 	(void)rmdir(root);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

@@ -130,6 +130,13 @@ OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
 OPT_virglrenderer = -Dvenus=true -Dvulkan-dload=false \
 	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false \
 	-Drender-server-worker=thread
+# The gfx VM's vmm-gfx's (doc/design-gfx-vm.md, decisions 38 and 47): Venus
+# alone, no native-context renderer, built again from the same patched
+# source (GFXVM_V, below); SWM_GFXVM, in its CFLAGS, the patch's gfx VM
+# lines.  -Dc_args would drop the exported CFLAGS, and their section gc.
+OPT_virglrenderer_gfxvm = -Dvenus=true -Dvulkan-dload=false \
+	-Ddrm-renderers=[] -Dplatforms= -Dtests=false \
+	-Drender-server-worker=thread
 $(foreach n,$(NAMES),$(if $(filter undefined,$(origin OPT_$(n))),$(error \
 	mk/agent.mk: no options for $(n))))
 
@@ -860,6 +867,45 @@ all: $(STACK)
 	    { echo "agent: no wayland-scanner in the prefix" >&2; exit 1; }
 	@echo "agent: dom0 static stack built at $(PREFIX)"
 
+# --- virglrenderer again, for the gfx VM's vmm-gfx ---------------------------
+
+# The patched source as the stack built it, built again with the gfx VM's
+# options, not installed: bin/vmm-gfx/Makefile links it into the gfx VM's
+# vmm-gfx, and dom0's vmm-gfx never
+# has its lines.  The recipe and the options are its want.
+GFXVM_V = $(OUT)/gfxvm-virgl
+GFXVM_WANT = $(GFXVM_V)/.want
+define GFXVM_VBUILD
+	rm -rf $(GFXVM_V)/build $@
+	mkdir -p $(GFXVM_V)
+	@echo "agent: building virglrenderer for the gfx VM's vmm-gfx"
+	@CFLAGS='$(CFLAGS) -DSWM_GFXVM' meson setup $(GFXVM_V)/build \
+	    $(SRC)/virglrenderer-$(VER_virglrenderer) $(COMMON) \
+	    $(OPT_virglrenderer_gfxvm) > $(GFXVM_V)/setup.log 2>&1 || \
+	    { echo "agent: meson setup of the gfx VM's virglrenderer failed:" \
+	    "see $(GFXVM_V)/setup.log" >&2; exit 1; }
+	@ninja -C $(GFXVM_V)/build src/libvirglrenderer.a \
+	    > $(GFXVM_V)/build.log 2>&1 || { echo "agent: the gfx VM's" \
+	    "virglrenderer failed: see $(GFXVM_V)/build.log" >&2; exit 1; }
+	cp $(GFXVM_WANT) $@
+endef
+GFXVM_VSUM := $(shell printf '%s' '$(subst ','\'',$(value GFXVM_VBUILD) \
+	$(OPT_virglrenderer_gfxvm) $(COMMON) $(CFLAGS))' | sha256sum | \
+	cut -c1-16)
+
+$(GFXVM_WANT): agent-want
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(GFXVM_VSUM)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(GFXVM_VSUM)' > $@
+
+$(GFXVM_V)/.stamp: $(OUT)/virglrenderer.stamp $(GFXVM_WANT)
+	$(GFXVM_VBUILD)
+gfxvm-virgl: $(GFXVM_V)/.stamp
+# The gfx VM is x86_64's (the top Makefile's KX86).
+ifeq ($(shell uname -m),x86_64)
+all: $(GFXVM_V)/.stamp
+endif
+
 # --- virglrenderer again, for fuzz_vgfx_race ---------------------------------
 
 # The patched source as the stack built it, built again with clang under
@@ -931,6 +977,6 @@ $(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 	$(call FUZZ_BUILD,dupid)
 fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp
 
-.PHONY: all agent-tools agent-want agent-gone fuzz-virgl nctx-mesa \
+.PHONY: all agent-tools agent-want agent-gone fuzz-virgl gfxvm-virgl nctx-mesa \
     nctx-shaders clc-host
 .DELETE_ON_ERROR:

@@ -26,6 +26,7 @@
 #include "lib/libsession/gfxvm_jail.h"
 #include "lib/libsession/mon_gfx.h"		/* GFX_PIDS_MAX */
 #include "lib/libsession/session_caps.h"
+#include "lib/libsession/sysfs.h"		/* sys_gfx_subset */
 #include "lib/libcompat/closefrom.h"
 #include "vmm/vgpu_wire.h"			/* GFX_NOFILE */
 
@@ -171,12 +172,50 @@ cg_make(const char *root, int slot, uint64_t ram, uint32_t cpu)
 }
 
 /*
- * The child's steps, as root in the new namespaces: its own empty root,
- * then the slot's identity with no capability, then the exec.  Each
- * failure its own exit code.
+ * The slot's render node in the new root (doc/design-gfx-vm.md, decision
+ * 48), as dom0's vmm-gfx root has its own (session.c, setup_gfx_root):
+ * the node bound over an empty file, read-only, nosuid and noexec but
+ * not nodev, on a root that stays nodev; and libdrm's sysfs subset for
+ * it (sys_gfx_subset) on a tmpfs of its own at /sys, read-only.  No
+ * /proc.  0, or -1.
+ */
+static int
+jail_node(int minor)
+{
+	char	src[64], dst[96], err[256];
+	int	fd, rv;
+
+	(void)snprintf(src, sizeof(src), "/dev/dri/renderD%d", minor);
+	(void)snprintf(dst, sizeof(dst), JAIL_TOP "%s", src);
+	if (mkdir(JAIL_TOP "/dev", 0755) != 0 ||
+	    mkdir(JAIL_TOP "/dev/dri", 0755) != 0 ||
+	    (fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) < 0 || close(fd) != 0 ||
+	    mount(src, dst, NULL, MS_BIND, NULL) != 0 ||
+	    mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY |
+	    MS_NOSUID | MS_NOEXEC, NULL) != 0 ||
+	    mkdir(JAIL_TOP "/sys", 0755) != 0 ||
+	    mount("tmpfs", JAIL_TOP "/sys", "tmpfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, "size=64k,mode=0755") != 0 ||
+	    (fd = open(JAIL_TOP "/sys", O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	rv = sys_gfx_subset("/sys", minor, fd, err, sizeof(err));
+	(void)close(fd);
+	if (rv != 0 || mount(NULL, JAIL_TOP "/sys", NULL, MS_REMOUNT |
+	    MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The child's steps, as root in the new namespaces: its own root, empty
+ * but for the slot's render node when it has one (minor, -1 none), then
+ * the slot's identity with no capability, then the exec.  Each failure
+ * its own exit code.
  */
 static void __attribute__((__noreturn__))
-jail_child(int slot, int exe, char *const argv[])
+jail_child(int slot, int exe, char *const argv[], int minor)
 {
 	static char *const	envp[] = { NULL };
 	struct rlimit		r;
@@ -190,6 +229,7 @@ jail_child(int slot, int exe, char *const argv[])
 	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
 	    mount("tmpfs", JAIL_TOP, "tmpfs", MS_NOSUID | MS_NODEV |
 	    MS_NOEXEC, "size=64k,mode=0755") != 0 ||
+	    (minor >= 0 && jail_node(minor) != 0) ||
 	    mkdir(JAIL_TOP "/old", 0700) != 0 ||
 	    syscall(SYS_pivot_root, JAIL_TOP, JAIL_TOP "/old") != 0 ||
 	    chdir("/") != 0 || umount2("/old", MNT_DETACH) != 0 ||
@@ -226,7 +266,8 @@ jail_child(int slot, int exe, char *const argv[])
  * takes as its own.  Killed, it takes that child with it.
  */
 static void __attribute__((__noreturn__))
-jail_outer(const char *root, int slot, int exe, int fd, char *const argv[])
+jail_outer(const char *root, int slot, int exe, int fd, char *const argv[],
+    int minor)
 {
 	char		path[PATH_MAX], pid[16];
 	sigset_t	all;
@@ -259,7 +300,7 @@ jail_outer(const char *root, int slot, int exe, int fd, char *const argv[])
 	if ((c = fork()) < 0)
 		_exit(GFXVM_JAIL_EXIT_NS);
 	if (c == 0)
-		jail_child(slot, exe, argv);
+		jail_child(slot, exe, argv, minor);
 	(void)close(exe);
 	(void)close(3);
 	(void)sigfillset(&all);
@@ -272,7 +313,7 @@ jail_outer(const char *root, int slot, int exe, int fd, char *const argv[])
 
 pid_t
 gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
-    int exe, int fd, char *const argv[])
+    int exe, int fd, char *const argv[], int minor)
 {
 	char	path[PATH_MAX];
 	pid_t	pid;
@@ -290,7 +331,7 @@ gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
 		return (-1);
 	}
 	if (pid == 0)
-		jail_outer(root, slot, exe, fd, argv);
+		jail_outer(root, slot, exe, fd, argv, minor);
 	return (pid);
 }
 

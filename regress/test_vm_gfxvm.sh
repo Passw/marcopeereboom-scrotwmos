@@ -22,8 +22,8 @@
 #   2. Its kernel zeroes memory at allocation and at free, as its boot
 #      line says (kernel/gfxvm.fragment, decision 24).
 #   3. The agent takes the trunk, and ends a client's first record with
-#      its END: the gfx VM has no vmm-gfx yet (decision 29), and the
-#      client's port closes.
+#      its END: with no slot devices (no -Y) the image's vmm-gfx finds
+#      no render node and ends, and the client's port closes.
 #   4. A second slot, and a deleted slot's next tag, the same.
 #   5. Boot to ready, the VMM's start to that END, under decision 8's 5 s
 #      at p99 over 20 starts; each VMM ends clean.
@@ -47,17 +47,31 @@
 #      0x800000000 on, and the native context capset, id 6, from the
 #      cache; each fake takes its HELLO and ends clean with its VMM; boot
 #      to ready stays under 5 s at p99 over 20 starts, the four setups
-#      made together.
+#      made together.  A fake slot serves no native context, so the
+#      image's vmm-gfx is replaced there by regress/jail_probe, static,
+#      which says a line no vmm-gfx says and so ends its tag at once.
+#   8. The real stack on this box's Intel GPU (decisions 46 to
+#      52), with vmm-gfx, dom0's static one, given: each slot's dom0
+#      vmm-gfx -G nctx -S in a root of the render node alone, the gfx
+#      VM's own vmm-gfx (the image's) in its jail with its slot's node,
+#      Venus on anv over the slot device.  The four devices get i915's
+#      native context capset; two client swm-vmm, -G venus, get Venus's
+#      through the trunk, make their contexts, their ring blobs and
+#      their fenced commands; their MAP is refused, as the gfx VM serves
+#      none; Venus's fence round trip said, then the same client on
+#      dom0's vmm-gfx -G venus directly, the baseline; no vmm-gfx in the
+#      gfx VM killed by its filter, no strike; each slot's vmm-gfx ends
+#      clean.  A given vmm-gfx and no Intel render node fails.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
 # a quiet box: the starts are timed.
 #
-# usage: test_vm_gfxvm.sh
+# usage: test_vm_gfxvm.sh [vmm-gfx]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=31
+PLAN=43
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -65,8 +79,10 @@ WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 FAKE="$ROOT/build/regress/vgfx_fake_static"
 YFAKE="$ROOT/build/regress/vgfx_fake"
+PROBE="$ROOT/build/regress/jail_probe"
 GBLOB=
 STARTS=20
+GFX=${1:-}
 
 echo "=== The gfx VM's image ==="
 
@@ -115,11 +131,11 @@ has "$L" " swm_gfx=trunk" "swm-vmm -W tells the guest its role"
 has "$L" "heap alloc:on, heap free:on" \
     "its kernel zeroes memory at allocation and at free"
 has "$L" "gfx: the agent reads the trunk" "the agent takes the trunk, caged"
-has "$L" "gfx: tag 0: no vmm-gfx: its END" \
+has "$L" "gfx: tag 0: its vmm-gfx hung up: ended" \
     "a client's first record is ended by its END"
-has "$L" "gfx: tag 1: no vmm-gfx: its END" \
+has "$L" "gfx: tag 1: its vmm-gfx hung up: ended" \
     "a second slot's client is ended the same"
-has "$L" "gfx: tag 4: no vmm-gfx: its END" \
+has "$L" "gfx: tag 4: its vmm-gfx hung up: ended" \
     "a deleted slot's next tag, 4, is ended the same"
 verdict "$L" "boot: each client's first record"
 verdict "$L" "boot: a second slot"
@@ -177,7 +193,7 @@ if [ -x "$FAKE" ] && [ -x "$YFAKE" ] && [ -x "$CLIENT" ] &&
 	done
 	has "$L" "trunk: bad content, strike 2 of 3" \
 	    "the gfx VM's VMM: each GEM record a strike, the trunk kept"
-	verdict "$L" "-Y: each slot's fake vmm-gfx ended clean"
+	verdict "$L" "-Y: each slot's vmm-gfx ended clean"
 	verdict "$L" "clients: a slot's next client"
 	verdict "$L" "clients: a client's hang-up"
 	verdict "$L" "clients: a client that sends a REPLY"
@@ -186,10 +202,17 @@ else
 fi
 
 # 7. The four slots' GPU devices, each on a fake dom0 vmm-gfx.
-if [ -x "$YFAKE" ]; then
+if [ -x "$YFAKE" ] && [ -x "$PROBE" ] &&
+    command -v cpio > /dev/null 2>&1; then
+	mkdir "$WORK/probe"
+	cp "$PROBE" "$WORK/probe/vmm-gfx"
+	(cd "$WORK/probe" && echo vmm-gfx | cpio --quiet -o -H newc -R 0:0) \
+	    > "$WORK/probe.cpio"
+	PSUM=$(sha256sum "$WORK/probe.cpio" | cut -d' ' -f1)
 	L="$WORK/slots.log"
 	timeout 900 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
-	    -y "$YFAKE" boot $STARTS < /dev/null > "$L" 2>&1
+	    -i "$WORK/probe.cpio" -I "$PSUM" -y "$YFAKE" boot $STARTS \
+	    < /dev/null > "$L" 2>&1
 	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
 	grep '^trunk_bench: boot run' "$L" | sed 's/^/    /'
 	n=$(grep -c 'Initialized virtio_gpu 0.1.0 for LNRO0005' "$L")
@@ -222,7 +245,105 @@ if [ -x "$YFAKE" ]; then
 	verdict "$L" "boot: ready"
 	has "$L" "swm-vmm exit 0" "-Y: each VMM ends clean"
 else
-	skip_note "no vgfx_fake" 7
+	skip_note "no vgfx_fake, jail_probe or cpio" 7
+fi
+
+# 8. The real stack: dom0's slot vmm-gfx, the image's vmm-gfx, Venus.
+NODE=
+for d in /sys/class/drm/renderD*; do
+	[ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)" \
+	    2>/dev/null)" = i915 ] || continue
+	NODE=/dev/dri/$(basename "$d")
+	break
+done
+if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
+    [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
+	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \
+	    vgfx_fake" 12
+elif [ -z "$NODE" ]; then
+	fail "the real stack: an Intel render node on i915" \
+	    "none, and a vmm-gfx given"
+	skip_note "no Intel render node" 11
+else
+	# A slot's root: the render node alone, as test_vm_gpu.sh's leg 7.
+	: > "$WORK/node"
+	cat > "$WORK/slot.sh" <<-EOF
+		set -e
+		mount --make-rprivate /
+		mount --bind "$NODE" "$WORK/node"
+		mount -t tmpfs none /dev/dri
+		: > "$NODE"
+		mount --bind "$WORK/node" "$NODE"
+		mount -t tmpfs -o ro none /proc
+		exec "$GFX" -G "\$2" -R 3 \${3:+-F 4 -S} -n "\$1"
+	EOF
+	mkdir -p "$WORK/vclient" "$WORK/empty"
+	cp "$CLIENT" "$WORK/vclient/init"
+	(cd "$WORK/vclient" && echo init | cpio --quiet -o -H newc -R 0:0) \
+	    > "$WORK/vclient.cpio"
+	(cd "$WORK/empty" && echo . | cpio --quiet -o -H newc -R 0:0) \
+	    > "$WORK/empty.cpio"
+	VSUM=$(sha256sum "$WORK/vclient.cpio" | cut -d' ' -f1)
+	ESUM=$(sha256sum "$WORK/empty.cpio" | cut -d' ' -f1)
+	SBLOB=$(awk '$1 == "guest-std" { print $4; exit }' \
+	    "$ROOT/build/kernel/index")
+	SSUM=$(sha256sum "$ROOT/build/kernel/$SBLOB" | cut -d' ' -f1)
+	vclient() {
+		echo "\"$WIRE\" -P -G venus -R 9 -k 8 -B -K $SSUM -i 7" \
+		    "-I $VSUM -t 60 8< \"$ROOT/build/kernel/$SBLOB\"" \
+		    "7< \"$WORK/vclient.cpio\" < /dev/null" \
+		    "> \"$WORK/vclient-$1.log\" 2>&1"
+	}
+	L="$WORK/real.log"
+	timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
+	    -i "$WORK/empty.cpio" -I "$ESUM" \
+	    -g "unshare -Urm sh $WORK/slot.sh \"\$1\" nctx slot" \
+	    venus "$(vclient a)" "$(vclient b)" < /dev/null > "$L" 2>&1
+	for f in "$L" "$WORK/vclient-a.log" "$WORK/vclient-b.log"; do
+		tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
+	done
+	n=$(grep -c '\[drm\] cap set 0: id 6, max-version 0, max-size 160' "$L")
+	T="the real stack: the four slot devices get i915's native context"
+	if [ "$n" -eq 4 ]; then
+		pass "$T"
+	else
+		fail "$T" "$n of 4"
+	fi
+	for c in a b; do
+		F="$WORK/vclient-$c.log"
+		has "$F" "[drm] cap set 0: id 4," \
+		    "the real stack, client $c: Venus's capset, from the gfx VM"
+		has "$F" \
+		    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
+		    "the real stack, client $c: its Venus context made"
+		T="the real stack, client $c: its ring, its commands fenced,"
+		has "$F" \
+		    "venus ring blob made, its commands fenced, map refused" \
+		    "$T its MAP refused"
+		V=$(grep -F 'vgpu_client: venus fence p50' "$F")
+		echo "    client $c: ${V:-no fence line}"
+		has "$F" "vgpu_client: venus fence p50" \
+		    "the real stack, client $c: Venus's fence round trip timed"
+	done
+	T="the real stack: no vmm-gfx killed by its filter, no strike"
+	if grep -qE 'a jail ended: signal 31|bad content, strike' "$L"; then
+		fail "$T" "$(grep -E 'signal 31|strike' "$L" | head -2)"
+	else
+		pass "$T"
+	fi
+	verdict "$L" "-Y: each slot's vmm-gfx ended clean"
+
+	# The baseline: the same client on dom0's vmm-gfx -G venus.
+	L="$WORK/dom0.log"
+	timeout 120 "$YFAKE" -g "unshare -Urm sh $WORK/slot.sh dom0 venus" \
+	    -R 9 "$WIRE" -P -G venus -R 9 -k 8 -B -K "$SSUM" -i 7 \
+	    -I "$VSUM" -t 60 8< "$ROOT/build/kernel/$SBLOB" \
+	    7< "$WORK/vclient.cpio" < /dev/null > "$L" 2>&1
+	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+	V=$(grep -F 'vgpu_client: venus fence p50' "$L")
+	echo "    dom0's Venus: ${V:-no fence line}"
+	has "$L" "vgpu_client: venus fence p50" \
+	    "the baseline: Venus's fence round trip on dom0's vmm-gfx"
 fi
 
 tally_done

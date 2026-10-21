@@ -22,7 +22,10 @@
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 bench
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 [-y fake] \
  *	    clients cmd1 cmd2
- *	trunk_bench -v vmm -k blob -K sha256 [-y fake] boot runs
+ *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 -g cmd \
+ *	    venus cmd1 cmd2
+ *	trunk_bench -v vmm -k blob -K sha256 [-i cpio -I sha256] [-y fake] \
+ *	    boot runs
  *
  * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
  * each port a pair whose gfx VM end takes no descriptor and whose client
@@ -62,6 +65,9 @@
  * VM has its four slots' GPU devices (-Y): each slot's dom0
  * vmm-gfx is fake, vgfx_fake -G nctx, its frame channel and end pipe
  * ours; each fake must take its HELLO and end clean as its VMM does.
+ * With -g instead, each slot's real vmm-gfx: sh -c cmd sh slotN, its
+ * socket on 3 and its frame channel on 4, e.g. a vmm-gfx -G
+ * nctx -S in a root of the render node alone.
  */
 
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
@@ -107,6 +113,7 @@ static int		ctl = -1;		/* the monitor's end of -W */
 static int		port[GFXVM_SLOTS + 1];	/* client ends, by slot */
 static pid_t		vmm = -1;
 static const char	*yfake;		/* -y: the slots' fake vmm-gfx */
+static const char	*ycmd;		/* -g: a real one's command, sh's */
 static pid_t		yfk[GFXVM_SLOTS];
 static int		yours[2 * GFXVM_SLOTS];	/* frame channels, end pipes */
 #define Y_FD		10		/* -Y's descriptors, from */
@@ -154,7 +161,7 @@ static void
 fakes(int *vm)
 {
 	char	name[16];
-	int	n, rs[2], fs[2], ep[2];
+	int	n, rs[2], fs[2], ep[2], off = 0;
 
 	for (n = 0; n < GFXVM_SLOTS; n++) {
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
@@ -162,21 +169,40 @@ fakes(int *vm)
 		    SOCK_CLOEXEC, 0, fs) != 0 || pipe2(ep, O_CLOEXEC) != 0)
 			err(1, "socketpair");
 		(void)snprintf(name, sizeof(name), "slot%d", n + 1);
+		/*
+		 * A real slot vmm-gfx (-g) takes the socket as 3 and
+		 * the frame channel as 4, each end taking no descriptor, as
+		 * the monitor gives them; the fake, the socket alone.
+		 */
+		if (ycmd != NULL && (setsockopt(rs[1], SOL_SOCKET,
+		    SO_PASSRIGHTS, &off, sizeof(off)) != 0 ||
+		    setsockopt(fs[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
+		    sizeof(off)) != 0))
+			err(1, "SO_PASSRIGHTS");
 		fflush(stdout);
 		if ((yfk[n] = fork()) == -1)
 			err(1, "fork");
 		if (yfk[n] == 0) {
-			if (dup2(rs[1], 3) == -1)
+			if (dup2(rs[1], 3) == -1 ||
+			    (ycmd != NULL && dup2(fs[1], 4) == -1))
 				_exit(126);
-			execl(yfake, "vgfx_fake", "-G", "nctx", "-R", "3", "-S",
-			    "-n", name, (char *)NULL);
+			if (ycmd != NULL)
+				execl("/bin/sh", "sh", "-c", ycmd, "sh", name,
+				    (char *)NULL);
+			else
+				execl(yfake, "vgfx_fake", "-G", "nctx", "-R",
+				    "3", "-S", "-n", name, (char *)NULL);
 			_exit(127);
 		}
 		(void)close(rs[1]);
 		vm[3 * n] = high(rs[0]);
 		vm[3 * n + 1] = high(fs[0]);
 		vm[3 * n + 2] = high(ep[1]);
-		yours[2 * n] = high(fs[1]);
+		if (ycmd != NULL) {
+			(void)close(fs[1]);
+			yours[2 * n] = -1;
+		} else
+			yours[2 * n] = high(fs[1]);
 		yours[2 * n + 1] = high(ep[0]);
 	}
 }
@@ -191,7 +217,8 @@ fakes_end(void)
 		if (waitpid(yfk[n], &st, 0) != yfk[n] || !WIFEXITED(st) ||
 		    WEXITSTATUS(st) != 0)
 			ok = 0;
-		(void)close(yours[2 * n]);
+		if (yours[2 * n] != -1)
+			(void)close(yours[2 * n]);
 		(void)close(yours[2 * n + 1]);
 	}
 	return (ok);
@@ -206,7 +233,7 @@ start(const char *vpath, const char *blob, const char *ksum,
 	const char	*av[32];
 	int	sv[2], b, c = -1, ym[3 * GFXVM_SLOTS], n, a;
 
-	if (yfake != NULL)
+	if (yfake != NULL || ycmd != NULL)
 		fakes(ym);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
@@ -236,7 +263,8 @@ start(const char *vpath, const char *blob, const char *ksum,
 			av[a++] = "-I";
 			av[a++] = isum;
 		}
-		for (n = 0; yfake != NULL && n < GFXVM_SLOTS; n++) {
+		for (n = 0; (yfake != NULL || ycmd != NULL) &&
+		    n < GFXVM_SLOTS; n++) {
 			if (dup2(ym[3 * n], Y_FD + 3 * n) == -1 ||
 			    dup2(ym[3 * n + 1], Y_FD + 3 * n + 1) == -1 ||
 			    dup2(ym[3 * n + 2], Y_FD + 3 * n + 2) == -1)
@@ -255,7 +283,8 @@ start(const char *vpath, const char *blob, const char *ksum,
 		execv(vpath, (char *const *)av);
 		_exit(127);
 	}
-	for (n = 0; yfake != NULL && n < 3 * GFXVM_SLOTS; n++)
+	for (n = 0; (yfake != NULL || ycmd != NULL) &&
+	    n < 3 * GFXVM_SLOTS; n++)
 		(void)close(ym[n]);
 	(void)close(sv[1]);
 	(void)close(b);
@@ -747,6 +776,38 @@ clients(char **cmd)
 	    "closed; slot 1, deleted, takes a new client, which is answered");
 }
 
+/*
+ * venus: each cmd under sh with its port's client end on fd 9,
+ * the two at once, slots 1 and 2, the gfx VM's own vmm-gfx serving them
+ * on its slots' devices; nothing of the bench's own on the ports, whose
+ * fakes' answers a real vmm-gfx would not give.  Each exit said.
+ */
+static void
+venus(char **cmd)
+{
+	pid_t	pid[2];
+	int	i, st;
+
+	for (i = 0; i < 2; i++) {
+		fflush(stdout);
+		if ((pid[i] = fork()) == -1)
+			err(1, "fork");
+		if (pid[i] == 0) {
+			if (dup2(port[i + 1], CLIENT_FD) == -1)
+				_exit(126);
+			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
+			_exit(127);
+		}
+		(void)close(port[i + 1]);
+	}
+	for (i = 0; i < 2; i++) {
+		if (waitpid(pid[i], &st, 0) != pid[i])
+			err(1, "waitpid");
+		printf("trunk_bench: client %d exit %d\n", i + 1,
+		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	}
+}
+
 /* A client's first message: a HELLO of the Venus capset. */
 static int
 hello(int fd)
@@ -769,7 +830,8 @@ hello(int fd)
  * 2's client too, and slot 1's next tag after a DEL.
  */
 static void
-boot(const char *vpath, const char *blob, const char *ksum, int runs)
+boot(const char *vpath, const char *blob, const char *ksum, const char *cpio,
+    const char *isum, int runs)
 {
 	uint64_t	t[BOOT_RUNS], t0;
 	char		line[192];
@@ -777,7 +839,7 @@ boot(const char *vpath, const char *blob, const char *ksum, int runs)
 
 	for (r = 0; r < runs; r++) {
 		t0 = now_ns();
-		start(vpath, blob, ksum, NULL, NULL);
+		start(vpath, blob, ksum, cpio, isum);
 		c = add(1);
 		if (hello(c) != 0 || !hung(c, BOOT_WAIT_MS)) {
 			ok = 0;
@@ -801,7 +863,7 @@ boot(const char *vpath, const char *blob, const char *ksum, int runs)
 		}
 		del(1);
 		st = stop();
-		if (yfake != NULL)
+		if (yfake != NULL || ycmd != NULL)
 			fk = fakes_end() && fk;
 		printf("trunk_bench: boot run %d: ready in %llu ms, swm-vmm "
 		    "exit %d\n", r + 1, t[r] == UINT64_MAX ? 0ULL :
@@ -813,7 +875,7 @@ boot(const char *vpath, const char *blob, const char *ksum, int runs)
 	    "VM's END, its port closed; each VMM ends clean");
 	verdict(more, "boot: a second slot, and a deleted slot's next tag, "
 	    "the same");
-	if (yfake != NULL)
+	if (yfake != NULL || ycmd != NULL)
 		verdict(fk, "boot: -Y, each slot's fake vmm-gfx took its HELLO "
 		    "and ended clean with its VMM");
 	qsort(t, (size_t)runs, sizeof(t[0]), cmp_u64);
@@ -832,8 +894,11 @@ main(int argc, char **argv)
 	int		 ch, i, st;
 
 	(void)signal(SIGPIPE, SIG_IGN);
-	while ((ch = getopt(argc, argv, "I:i:K:k:v:y:")) != -1) {
+	while ((ch = getopt(argc, argv, "g:I:i:K:k:v:y:")) != -1) {
 		switch (ch) {
+		case 'g':
+			ycmd = optarg;
+			break;
 		case 'I':
 			isum = optarg;
 			break;
@@ -858,26 +923,30 @@ main(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
-	if (vpath != NULL && blob != NULL && ksum != NULL && cpio == NULL &&
-	    argc == 2 && strcmp(argv[0], "boot") == 0) {
+	if (vpath != NULL && blob != NULL && ksum != NULL &&
+	    (cpio == NULL) == (isum == NULL) && argc == 2 &&
+	    strcmp(argv[0], "boot") == 0) {
 		ch = atoi(argv[1]);
 		if (ch < 1 || ch > BOOT_RUNS)
 			errx(2, "boot: 1 to %d runs", BOOT_RUNS);
-		boot(vpath, blob, ksum, ch);
+		boot(vpath, blob, ksum, cpio, isum, ch);
 		return (failed);
 	}
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||
 	    isum == NULL || argc < 1 ||
 	    (strcmp(argv[0], "bench") != 0 &&
-	    (strcmp(argv[0], "clients") != 0 || argc != 3)))
+	    ((strcmp(argv[0], "clients") != 0 &&
+	    strcmp(argv[0], "venus") != 0) || argc != 3)))
 		errx(2, "usage: trunk_bench -v vmm -k blob -K sha -i cpio "
-		    "-I sha bench | clients cmd1 cmd2 | -v vmm -k blob -K sha "
-		    "boot runs");
+		    "-I sha bench | clients|venus cmd1 cmd2 | -v vmm -k blob "
+		    "-K sha boot runs");
 	start(vpath, blob, ksum, cpio, isum);
 	for (i = 1; i <= GFXVM_SLOTS; i++)
 		port[i] = add((uint32_t)i);
 	if (strcmp(argv[0], "bench") == 0)
 		bench();
+	else if (strcmp(argv[0], "venus") == 0)
+		venus(argv + 1);
 	else
 		clients(argv + 1);	/* slots 1 and 2 the clients' */
 	for (i = 1; i <= GFXVM_SLOTS; i++)
@@ -888,8 +957,8 @@ main(int argc, char **argv)
 		err(1, "waitpid");
 	printf("trunk_bench: swm-vmm exit %d\n",
 	    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
-	if (yfake != NULL)
-		verdict(fakes_end(), "-Y: each slot's fake vmm-gfx ended clean "
-		    "with its VMM");
+	if (yfake != NULL || ycmd != NULL)
+		verdict(fakes_end(), "-Y: each slot's vmm-gfx ended clean with "
+		    "its VMM");
 	return (failed);
 }

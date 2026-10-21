@@ -235,10 +235,25 @@ sys_gfx_subset(const char *sysroot, int minor, int dir, char *errbuf,
 	if (subset_dirs(dir, node) != 0 || subset_dirs(dir, "dev/char") != 0 ||
 	    symlinkat(l, dir, ch) != 0)
 		goto fail;
-	for (i = 0; i < sizeof(subset_attrs) / sizeof(subset_attrs[0]); i++)
-		if (subset_copy(sysroot, dir, pci, subset_attrs[i]) != 0)
+	/*
+	 * A platform device's node, the gfx VM's slot device
+	 * (doc/design-gfx-vm.md, decision 48): virtio_gpu makes the
+	 * virtio-mmio platform device its parent,
+	 * "devices/platform/<name>/drm/renderDN".  libdrm reads its
+	 * subsystem link and its uevent for the bus name (xf86drm.c,
+	 * drmParseSubsystemType, drmParseOFBusInfo): those, and nothing of a
+	 * PCI device's.
+	 */
+	if (strncmp(pci, "devices/platform/", 17) == 0 &&
+	    strchr(pci + 17, '/') == NULL) {
+		if (subset_copy(sysroot, dir, pci, "uevent") != 0)
 			goto fail;
-	/* The node's device link names the PCI directory above it. */
+	} else
+		for (i = 0; i < sizeof(subset_attrs) / sizeof(subset_attrs[0]);
+		    i++)
+			if (subset_copy(sysroot, dir, pci, subset_attrs[i]) != 0)
+				goto fail;
+	/* The node's device link names its device's directory above it. */
 	if (subset_link(sysroot, dir, pci, "subsystem", NULL) != 0 ||
 	    subset_copy(sysroot, dir, node, "uevent") != 0 ||
 	    subset_link(sysroot, dir, node, "device", dev) != 0)

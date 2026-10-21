@@ -31,9 +31,12 @@
  *				cpu.max			memory.oom.group 1
  *	namespaces		mount, IPC, UTS, cgroup, the same, and PID
  *				net
- *	root			empty, pivoted		a tmpfs, pivot_root
+ *	root			the render node and	a tmpfs, pivot_root, the
+ *				a sysfs subset		slot's node and a sysfs
+ *							subset
  *	uid			SESSION_GFX_UID(slot)	GFXVM_UID(slot)
- *	groups			the render node's	none
+ *	groups			the render node's	none: the node is the
+ *							slot uid's, 0600
  *	capabilities		none			none
  *	NO_NEW_PRIVS		yes			yes
  *	parent-death signal	SIGKILL			SIGKILL
@@ -91,11 +94,13 @@ int	gfxvm_jail_init(const char *root);
  * the slot's host-visible region, pids.max, cpu.max cpu percent of one
  * CPU or max for 0, read back, memory.oom.group 1; then the child, which
  * keeps fd as its 3 and nothing else, and execs exe (a descriptor, as
- * from O_PATH) with argv and no environment.  The child's pid, or -1
- * with nothing left running and the cgroup gone.
+ * from O_PATH) with argv and no environment, in a root empty but for
+ * render node minor and its sysfs subset (-1: none, as a test's fake
+ * vmm-gfx has).  The child's pid, or -1 with nothing left running and
+ * the cgroup gone.
  */
 pid_t	gfxvm_jail_start(const char *root, int slot, uint64_t ram,
-	    uint32_t cpu, int exe, int fd, char *const argv[]);
+	    uint32_t cpu, int exe, int fd, char *const argv[], int minor);
 
 /*
  * The slot's jail killed (cgroup.kill), not waited for: the agent's DEL

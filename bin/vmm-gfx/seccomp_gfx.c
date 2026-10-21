@@ -65,6 +65,7 @@
 
 #include <drm/drm.h>
 #include <drm/i915_drm.h>
+#include <drm/virtgpu_drm.h>
 #include <linux/dma-buf.h>
 #include <linux/seccomp.h>
 #include <linux/sync_file.h>
@@ -164,6 +165,7 @@ static const struct seccomp_rule gfx_rules[] = {
 	SECCOMP_ALLOW(SYS_exit_group),
 };
 
+#ifndef GFXVM
 /* Native context's: the backend's i915 requests, for the guest. */
 static const struct seccomp_rule nctx_rules[] = {
 	/* Each guest program's DRM file: the render node, opened again. */
@@ -204,6 +206,7 @@ static const struct seccomp_rule nctx_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_I915_GEM_EXECBUFFER2_WR),
 	GFX_IOCTL(DRM_IOCTL_I915_GEM_BUSY),
 };
+#endif
 
 /*
  * Venus's: anv's, as vkr drives it for the guest.  Its census: the real
@@ -290,6 +293,27 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_GEM_CLOSE),
 	GFX_IOCTL(DRM_IOCTL_PRIME_HANDLE_TO_FD),
 	GFX_IOCTL(DRM_IOCTL_PRIME_FD_TO_HANDLE),
+#ifdef GFXVM
+	/*
+	 * The gfx VM's (doc/design-gfx-vm.md, decision 49): anv on its
+	 * slot's virtio-gpu node, Intel's native context (Mesa's vdrm,
+	 * intel_virtio): no i915 request reaches this node, each goes
+	 * through EXECBUFFER to dom0's slot vmm-gfx, which holds its own
+	 * list.  CONTEXT_INIT's capset is behind a pointer: the slot device
+	 * offers the native context's alone.  These are what Mesa's vdrm
+	 * (src/virtio/vdrm/vdrm_virtgpu.c) makes for anv's device, its
+	 * memory and its submits; a census on a gfx VM (two Venus clients,
+	 * their contexts, rings and fenced commands) found
+	 * no call past the list.  RESOURCE_INFO, the map's, comes with the map.
+	 */
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_GETPARAM),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_GET_CAPS),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_CONTEXT_INIT),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_MAP),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_EXECBUFFER),
+	GFX_IOCTL(DRM_IOCTL_VIRTGPU_WAIT),
+#else
 	/* anv's i915 requests (i915/anv_*.c, intel_gem.c, the device info). */
 	GFX_IOCTL(DRM_IOCTL_I915_GETPARAM),
 	GFX_IOCTL(DRM_IOCTL_I915_QUERY),
@@ -314,6 +338,7 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_I915_GEM_VM_CREATE),
 	GFX_IOCTL(DRM_IOCTL_I915_GEM_VM_DESTROY),
 	GFX_IOCTL(DRM_IOCTL_I915_GEM_EXECBUFFER2),
+#endif
 	/* Fences: DRM syncobjs, and a dma-buf's implicit ones as files. */
 	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_CREATE),
 	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_DESTROY),
@@ -333,10 +358,14 @@ static const struct seccomp_rule venus_rules[] = {
 };
 
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
+#ifdef GFXVM
+#define NNCTX_RULES	0
+#else
 #define NNCTX_RULES	(int)(sizeof(nctx_rules) / sizeof(nctx_rules[0]))
+#endif
 #define NVENUS_RULES	(int)(sizeof(venus_rules) / sizeof(venus_rules[0]))
 _Static_assert(sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
-    sizeof(nctx_rules) / sizeof(nctx_rules[0]) <= SECCOMP_MAX_RULES &&
+    NNCTX_RULES <= SECCOMP_MAX_RULES &&
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
     sizeof(venus_rules) / sizeof(venus_rules[0]) + 1 <= SECCOMP_MAX_RULES,
     "vmm-gfx's rules exceed SECCOMP_MAX_RULES");
@@ -356,10 +385,13 @@ gfx_seccomp_install(uint32_t capset)
 	deny = SECCOMP_RET_LOG;
 #endif
 	memcpy(rules, gfx_rules, sizeof(gfx_rules));
+#ifndef GFXVM
 	if (capset == VGPU_CAPSET_DRM) {
 		memcpy(rules + n, nctx_rules, sizeof(nctx_rules));
 		n += NNCTX_RULES;
-	} else if (capset == VGPU_CAPSET_VENUS) {
+	} else
+#endif
+	if (capset == VGPU_CAPSET_VENUS) {
 		memcpy(rules + n, venus_rules, sizeof(venus_rules));
 		n += NVENUS_RULES;
 		/* sched_getaffinity of its own pid (venus_rules). */

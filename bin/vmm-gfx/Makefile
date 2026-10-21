@@ -83,8 +83,9 @@ PARTS =		$(B)/virglrenderer.o $(B)/anv.o
 # as swm-wl does.
 GFX_THREAD_STACK = 2097152
 GFX_ARCHIVES =	$(L)/libepoxy.a $(L)/libdrm.a $(L)/libudev.a
-GFX_LDLIBS =	$(PARTS) $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
+GFX_LIBS =	$(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
 		-Wl,-z,stack-size=$(GFX_THREAD_STACK)
+GFX_LDLIBS =	$(PARTS) $(GFX_LIBS)
 
 # The calls vmm-gfx makes, and vkr's for its Venus path: the link fails
 # if one is missing, and section gc keeps each one and what it reaches.
@@ -108,6 +109,19 @@ GFX_LDFLAGS =	-static-pie -Wl,--gc-sections \
 
 all: static
 static: $(BIN)
+
+# The gfx VM's vmm-gfx (doc/design-gfx-vm.md, decisions 38 and 47): the
+# same sources built with GFXVM -- its probe of its slot's virtio-gpu
+# node, its Venus list, no frame channel, no native context -- against
+# mk/agent.mk's gfx VM virglrenderer, Venus alone, and dom0's anv part.
+# It goes into the gfx VM's image (the top Makefile's MUSL_GFXVM).
+GB =		$(B)/gfxvm
+GVIRGL =	$(DOM0)/gfxvm-virgl/build/src/libvirglrenderer.a
+GOBJS =		$(addprefix $(GB)/, $(SRCS:.c=.o)) $(B)/seccomp.o \
+		$(B)/net_switch.o
+GPARTS =	$(GB)/virglrenderer.o $(B)/anv.o
+GBIN =		$(GB)/vmm-gfx
+gfxvm: $(GBIN)
 
 # test_vgfx_hw (regress/), static beside vmm-gfx with the same
 # virglrenderer and anv, for the GPU's own tests (the top Makefile's
@@ -188,6 +202,14 @@ $(B):
 $(B)/%.o: %.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
+$(GB):
+	mkdir -p $@
+
+$(GB)/%.o: %.c Makefile | $(GB)
+	$(CC) $(CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+
+-include $(wildcard $(GB)/*.d)
+
 # Built as their own Makefile builds them, with no _GNU_SOURCE:
 # net_switch.c defines its own.
 $(B)/%.o: ../../lib/libsession/%.c Makefile | $(B)
@@ -196,8 +218,8 @@ $(B)/%.o: ../../lib/libsession/%.c Makefile | $(B)
 $(CENSUS_STAMP): | $(B)
 	rm -f $(B)/.census.on $(B)/.census.off
 	touch $@
-$(B)/seccomp_gfx.o: $(CENSUS_STAMP)
-$(OBJS) $(TEST_OBJS) $(FUZZ_OBJS): $(PREFIX_DONE)
+$(B)/seccomp_gfx.o $(GB)/seccomp_gfx.o: $(CENSUS_STAMP)
+$(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS): $(PREFIX_DONE)
 
 -include $(wildcard $(B)/*.d)
 
@@ -211,6 +233,10 @@ $(B)/virglrenderer.o: $(L)/libvirglrenderer.a $(PREFIX_DONE) Makefile \
 
 $(B)/anv.o: $(L)/libvulkan_intel.a $(PREFIX_DONE) Makefile \
     ../../mk/part.mk | $(B)
+	$(PART)
+
+$(GB)/virglrenderer.o: $(GVIRGL) $(PREFIX_DONE) Makefile ../../mk/part.mk | \
+    $(GB)
 	$(PART)
 
 # The parts kept apart.  A strong name defined twice in what the link
@@ -236,10 +262,18 @@ $(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 	@! grep -qi warning $@.link || { cat $@.link >&2; \
 	    echo "vmm-gfx: the static link warns" >&2; exit 1; }
 
+$(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) | $(GB)
+	@$(call PARTS_CHECK,$(GPARTS))
+	$(CC) $(GFX_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
+	    2> $@.link || \
+	    { cat $@.link >&2; exit 1; }
+	@! grep -qi warning $@.link || { cat $@.link >&2; \
+	    echo "vmm-gfx (gfx VM): the static link warns" >&2; exit 1; }
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all clean fuzz static test
+.PHONY: all clean fuzz gfxvm static test
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

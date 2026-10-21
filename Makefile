@@ -148,8 +148,9 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #               DRM, disk or share); the static swm-scrub alone as /init,
 #               the GPU scrub VM's (x86_64 only)
 #   gfxvm       guest-std's config and kernel/gfxvm.fragment (memcg and
-#               bandwidth, no IP, disk or share); guest-std's initramfs,
-#               the agent as /init, the gfx VM's (x86_64 only)
+#               bandwidth, no IP, disk or share); the agent as /init and
+#               the gfx VM's static vmm-gfx (MUSL_GFXVM), the gfx VM's
+#               (x86_64 only)
 #   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
 #               and the keymap SWM_KEYMAP_LAYOUT names (default us)
 #   installer   the host's config and kernel/installer.fragment; the live
@@ -183,8 +184,8 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # Its initramfs source and the uid kbuild maps it from: a cpio list for a
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
-kisrc = $(if $(filter guest-std gfxvm,$(1)),$(KOUT)/initramfs.list,$(if \
-	$(filter netvm scrub,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
+kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
+	$(filter netvm scrub gfxvm,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
 	$(KOUT)/installer.devnodes)))
 kiuid = $(if $(filter guest-std netvm scrub gfxvm,$(1)),0,$(shell id -u))
@@ -291,6 +292,10 @@ $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
 	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
 	    printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' > $@
+$(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx kernel-lists
+	@printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' | \
+	    cmp -s - $@ 2>/dev/null || \
+	    printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' > $@
 $(KOUT)/initramfs-scrub.list: $(KOUT)/swm-scrub kernel-lists
 	@printf '$(call klist,$(KOUT)/swm-scrub)' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(call klist,$(KOUT)/swm-scrub)' > $@
@@ -372,7 +377,7 @@ kernel-image:
 $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
 $(KOBJ)/scrub/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-scrub.list
-$(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
+$(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-gfxvm.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
 # The blob, only when its bytes change, so what carries it (the package)
@@ -424,16 +429,24 @@ endef
 # held to GUEST_STD_MAX first: its kernel and the agent, every VM's (the
 # scrub VM's, with no agent, far under it).
 # 22930432 bytes for guest-std with its Mesa in the agent, and a
-# tenth more; the net VM's and the gfx VM's, the same agent, are under
-# it too.  A growth past it is read before the number moves.
+# tenth more; the net VM's, the same agent, is under it too.  A growth
+# past it is read before the number moves.
 GUEST_STD_MAX = 25223475
+# The gfx VM's, its own (doc/design-gfx-vm.md, decisions 38 and 50): the
+# agent and the gfx VM's vmm-gfx (31337744 bytes unpacked), 27505664
+# bytes with Venus on anv, and a tenth more.  A growth past it is read before
+# the number moves.
+GFXVM_MAX = 30256230
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
-	@case $* in guest-std|netvm|scrub|gfxvm) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm|scrub) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
-	    "is new" >&2; exit 1; } ;; esac
+	    "is new" >&2; exit 1; } ;; gfxvm) n=$$(wc -c < $<); \
+	    [ "$$n" -le $(GFXVM_MAX) ] || { echo "kernel: $* is $$n" \
+	    "bytes, more than $(GFXVM_MAX) (GFXVM_MAX): read what is" \
+	    "new" >&2; exit 1; } ;; esac
 	$(call index_line,$*,$(KVER),$<)
 	sh scripts/kernel-verify.sh $* $(KOUT)
 	@echo "kernel: done -- $* $(KVER) $(KHOSTARCH)" \
@@ -448,9 +461,11 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 
 # Every VM's kernel: guest-std, the net VM's (the trunk, -T), and on x86_64
 # the GPU scrub VM's, whose program is x86_64's, and the gfx
-# VM's (-W; doc/design-gfx-vm.md, decision 23).
+# VM's (-W; doc/design-gfx-vm.md, decision 23), whose image
+# carries the gfx VM's static vmm-gfx: on x86_64 make kernel builds the
+# musl root's whole static Mesa prefix first, when it is not there.
 KX86 = $(if $(filter x86_64,$(KHOSTARCH)),scrub gfxvm)
-kernel: agent swm-ntp $(if $(KX86),swm-scrub)
+kernel: agent swm-ntp $(if $(KX86),swm-scrub musl-gfxvm)
 	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
 	    $(foreach f,$(KX86),$(call KDONE,$(f)))
 
@@ -657,6 +672,7 @@ MUSL_PREFIX_DONE = $(MUSLBUILD)/dom0/.prefix-done
 MUSL_WL = $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
 MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
+MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 
 # $(2), run as root in the build root $(1) (the musl root, or the glibc
 # root below), this tree at /scrotwmos and the kernel's /dev, /proc and
@@ -1479,29 +1495,36 @@ $(GFX_CENSUS):
 # libstdc++'s constructors, 76 with Mesa 26.2.3 and virglrenderer 1.3.0.
 # A new one is read before this number moves.
 GFX_INIT_MAX = 76
-GFX_CHECKS = $(call dom0_static,$(MUSL_GFX),vmm-gfx) && \
-	{ nm $(MUSL_GFX) | grep -q ' T main$$' || \
+# Each vmm-gfx's checks, $(1) the binary, $(2) its name, $(3) its
+# constructors' bound, $(4) that bound's name.
+gfx_checks = $(call dom0_static,$(1),$(2)) && \
+	{ nm $(1) | grep -q ' T main$$' || \
 	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
-	{ ! nm $(MUSL_GFX) | grep -qE ' [Tt] iris_screen_create$$' || \
-	    { echo "vmm-gfx has iris in it" >&2; exit 1; }; } && \
-	{ ! nm $(MUSL_GFX) | grep -qE ' [Tt] swm_iris_priority$$' || \
-	    { echo "vmm-gfx defines swm_iris_priority: dom0's alone" >&2; \
+	{ ! nm $(1) | grep -qE ' [Tt] iris_screen_create$$' || \
+	    { echo "$(2) has iris in it" >&2; exit 1; }; } && \
+	{ ! nm $(1) | grep -qE ' [Tt] swm_iris_priority$$' || \
+	    { echo "$(2) defines swm_iris_priority: dom0's alone" >&2; \
 	    exit 1; }; } && \
-	for f in init settype destroy; do nm $(MUSL_GFX) | \
+	for f in init settype destroy; do nm $(1) | \
 	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
-	    { echo "vmm-gfx: Mesa's weak pthread_mutexattr_$$f is null" >&2; \
+	    { echo "$(2): Mesa's weak pthread_mutexattr_$$f is null" >&2; \
 	    exit 1; }; done && \
-	{ ! nm $(MUSL_GFX) | grep -qiE 'llvm|clang' || \
-	    { echo "vmm-gfx has LLVM or clang in it" >&2; exit 1; }; } && \
-	{ readelf -h $(MUSL_GFX) | grep -q 'Type: *DYN' || \
-	    { echo "vmm-gfx is not position independent" >&2; exit 1; }; } && \
-	n=$$(readelf -SW $(MUSL_GFX) | awk '$$2 == ".init_array" \
+	{ ! nm $(1) | grep -qiE 'llvm|clang' || \
+	    { echo "$(2) has LLVM or clang in it" >&2; exit 1; }; } && \
+	{ readelf -h $(1) | grep -q 'Type: *DYN' || \
+	    { echo "$(2) is not position independent" >&2; exit 1; }; } && \
+	n=$$(readelf -SW $(1) | awk '$$2 == ".init_array" \
 	    { print int(strtonum("0x" $$6) / 8) }') && \
-	{ [ -n "$$n" ] && [ "$$n" -le $(GFX_INIT_MAX) ] || \
-	    { echo "vmm-gfx runs $$n constructors before main, more than" \
-	    "$(GFX_INIT_MAX) (GFX_INIT_MAX): read what is new" >&2; \
+	{ [ -n "$$n" ] && [ "$$n" -le $(3) ] || \
+	    { echo "$(2) runs $$n constructors before main, more than" \
+	    "$(3) ($(4)): read what is new" >&2; \
 	    exit 1; }; } && \
-	$(MESA_LINKS) vmm-gfx $(MUSL_GFX)
+	$(MESA_LINKS) vmm-gfx $(1)
+GFX_CHECKS = $(call gfx_checks,$(MUSL_GFX),vmm-gfx,$(GFX_INIT_MAX), \
+	GFX_INIT_MAX) \
+	&& { nm $(MUSL_GFX) | grep -qE ' [Tt] frame_mapx$$' || \
+	    { echo "vmm-gfx has no frame_mapx: is it the gfx VM's?" >&2; \
+	    exit 1; }; }
 $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
     $(GFX_CENSUS) scripts/mesa-links.sh
 	$(call musl_chroot,$(GFX_BUILD))
@@ -1512,6 +1535,44 @@ $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
 	    < $@) bytes, text $$t data $$d bss $$b"; }
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
+
+# The gfx VM's vmm-gfx (doc/design-gfx-vm.md, decisions 38 and 47), linked
+# in the root beside dom0's from the same sources with GFXVM, against
+# mk/agent.mk's gfx VM virglrenderer: dom0's checks, and the roles kept
+# apart -- no frame channel, no MAPX, no native-context renderer in it.
+# It goes into the gfx VM's image, not dom0's package.
+GFXVM_BUILD = make -C bin/vmm-gfx gfxvm $(MUSL_DOM0) \
+	$(if $(VMM_GFX_CENSUS),VMM_GFX_CENSUS=1)
+# Measured: 76, as dom0's; anv's and libstdc++'s are most of them.
+GFXVM_INIT_MAX = 76
+GFXVM_CHECKS = $(call gfx_checks,$(MUSL_GFXVM),vmm-gfx (gfx VM), \
+	$(GFXVM_INIT_MAX),GFXVM_INIT_MAX) && \
+	{ ! nm $(MUSL_GFXVM) | grep -qE ' [Tt] (frame_mapx|frame_export)$$' || \
+	    { echo "the gfx VM's vmm-gfx has a frame channel" >&2; \
+	    exit 1; }; } && \
+	{ ! nm $(MUSL_GFXVM) | grep -qE ' [Tt] i915_renderer_create$$' || \
+	    { echo "the gfx VM's vmm-gfx has the native-context renderer" \
+	    >&2; exit 1; }; }
+# After dom0's: the two builds share bin/vmm-gfx's objects and parts, and
+# a parallel make must not write them twice at once.
+$(MUSL_GFXVM): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
+    $(GFX_CENSUS) scripts/mesa-links.sh | $(MUSL_GFX)
+	$(call musl_chroot,$(GFXVM_BUILD))
+	@( $(GFXVM_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
+	sudo -n chmod 0755 $@
+	sudo -n touch $@
+	@size $@ | sed 1d | { read t d b rest; echo "vmm-gfx (gfx VM):" \
+	    "$$(wc -c < $@) bytes, text $$t data $$d bss $$b"; }
+
+musl-gfxvm: $(MUSL_GFXVM)
+
+# The gfx VM's image takes it (kernel's initramfs-gfxvm.list), copied only
+# when it changes, as the agent is.
+$(KOUT)/vmm-gfx: $(MUSL_GFXVM)
+	@! readelf -l $< | grep -q INTERP || \
+	    { echo "kernel: $< is not static" >&2; exit 1; }
+	mkdir -p $(@D)
+	cmp -s $< $@ || cp -p $< $@
 
 # vmm-gfx on this box's Intel display GPU, on i915 (regress/test_vgfx_hw.c,
 # built beside it): the real binary in a root of the render node alone,
@@ -2009,4 +2070,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-handoff check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-handoff check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

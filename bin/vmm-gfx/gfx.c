@@ -341,6 +341,7 @@ map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
 	return (send_fd(g.fd, &r, sizeof(r), fd));
 }
 
+#ifndef GFXVM		/* the frame channel: dom0's vmm-gfx alone */
 /* A slot's vmm-gfx: its channel takes MAPX, never EXPORT (-S). */
 static int	gfx_slot_role;
 
@@ -396,6 +397,7 @@ export_reply(uint64_t seq, uint32_t code, uint32_t res, int fd)
 		g.st.exports_refused++;
 	return (0);
 }
+#endif
 
 /* The slot of a context named by handle, live or a tombstone; NULL none. */
 static struct gfx_ctx *
@@ -776,6 +778,15 @@ hello(const uint8_t *buf)
 		gfx_log("the render node: %s", strerror(errno));
 		return (-1);
 	}
+#ifdef GFXVM
+	/* Its slot's native-context device; dom0's vmm-gfx checks i915. */
+	if ((lmem = gfx_node_virtio(fd)) != 1) {
+		gfx_log("the render node %s", lmem == 0 ? "is not "
+		    "virtio-gpu's" : "has no version");
+		(void)close(fd);
+		return (-1);
+	}
+#else
 	if ((lmem = gfx_node_lmem(fd)) != 0) {
 		gfx_log("%s", lmem > 0 ? "the GPU has memory of its own "
 		    "(LMEM): no 3D path on it" : "the GPU's memory regions "
@@ -783,6 +794,7 @@ hello(const uint8_t *buf)
 		(void)close(fd);
 		return (-1);
 	}
+#endif
 	if (VENUS && venus_probe(fd) != 0) {
 		(void)close(fd);
 		return (-1);
@@ -1256,6 +1268,7 @@ fence(const uint8_t *buf)
 	return (0);
 }
 
+#ifndef GFXVM		/* the gfx VM serves no MAP yet */
 /*
  * The first size bytes of fd mapped and every page of them faulted in,
  * so each is charged to vmm-gfx's cgroup, never the session's: the first
@@ -1281,6 +1294,7 @@ fault_in(int fd, uint64_t size)
 	(void)munmap(p, size);
 	return (0);
 }
+#endif
 
 /*
  * MAP: the blob's descriptor, a memfd or a dma-buf (on Venus, a copy of
@@ -1289,6 +1303,21 @@ fault_in(int fd, uint64_t size)
  * refused, one whose pages cannot be faulted in, or a size not the one
  * kept is answered with an error and no descriptor.
  */
+#ifdef GFXVM
+/*
+ * The gfx VM's: no MAP is served until vkr's memory is anv's
+ * (decision 46); the client is told its MAP failed, and goes on.
+ */
+static int
+map(const uint8_t *buf)
+{
+	struct vgw_map	m;
+
+	memcpy(&m, buf, sizeof(m));
+	g.st.refused++;
+	return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
+}
+#else
 static int
 map(const uint8_t *buf)
 {
@@ -1345,7 +1374,9 @@ map(const uint8_t *buf)
 		g.st.maps++;
 	return (rv);
 }
+#endif
 
+#ifndef GFXVM
 /*
  * EXPORT, the compositor's: the dma-buf of a live SHAREABLE blob, made as
  * MAP makes its descriptor, every page of it faulted in over its lseek
@@ -1446,6 +1477,7 @@ frame_mapx(const uint8_t *buf)
 	(void)close(fd);
 	return (rv);
 }
+#endif
 
 int
 gfx_msg(const uint8_t *buf, size_t n)
@@ -1502,6 +1534,13 @@ gfx_frame(const uint8_t *buf, size_t n)
 {
 	if (g.ffd == -1)
 		return (-1);
+#ifdef GFXVM
+	/* The gfx VM's vmm-gfx has no channel (vmm-gfx.c refuses -F). */
+	(void)buf;
+	(void)n;
+	frame_close("the gfx VM's vmm-gfx takes none");
+	return (-1);
+#else
 	if (gfx_slot_role) {
 		if (vgf_check(buf, n) != VGF_MAPX) {
 			frame_close("a message not a MAPX of its length");
@@ -1524,6 +1563,7 @@ gfx_frame(const uint8_t *buf, size_t n)
 		return (-1);
 	}
 	return (0);
+#endif
 }
 
 int

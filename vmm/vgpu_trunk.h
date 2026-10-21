@@ -166,6 +166,11 @@ struct vgt_ctl {
 #define GFXVM_CPU_MAX_PCT	10000
 /* A slot's host-visible region, as each client's (vmm/vmm.h VGPU_HV_SIZE). */
 #define GFXVM_SLOT_HV		(8ULL << 30)
+/*
+ * A slot's GPU device in the gfx VM, by its ACPI _UID (vmm/acpi.c:
+ * VR06 to VR09, decision 36): slot 1's is 6.
+ */
+#define GFXVM_SLOT_ACPI_UID(slot)	(5U + (slot))
 
 _Static_assert(sizeof(struct vgt_hdr) == 8 &&
     sizeof(struct vgt_add) == 32 &&

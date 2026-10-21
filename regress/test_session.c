@@ -7488,6 +7488,75 @@ test_gfx_subset(void)
 }
 
 /*
+ * The subset of a platform device's node, the gfx VM's slot device
+ * (doc/design-gfx-vm.md, decision 48): virtio_gpu's DRM device under the
+ * virtio-mmio platform device itself.  Its uevent and subsystem link,
+ * the node's uevent and device link, the dev/char link; none of a PCI
+ * device's attributes, though the fake has one.
+ */
+static void
+test_gfx_subset_platform(void)
+{
+	static const char *const	want[] = {
+		"dev/char/226:131",
+		"devices/platform/LNRO0005:02/uevent",
+		"devices/platform/LNRO0005:02/subsystem",
+		"devices/platform/LNRO0005:02/drm/renderD131/uevent",
+		"devices/platform/LNRO0005:02/drm/renderD131/device",
+	};
+	char		 tmp[] = "/tmp/gfxplat.XXXXXX", sys[64], out[64];
+	char		 p[PATH_MAX], err[256];
+	struct stat	 st;
+	size_t		 i, count = 0;
+	int		 dir, ok;
+	FILE		*f;
+
+	TEST(gfx_subset_platform);
+	if (mkdtemp(tmp) == NULL)
+		FAIL("mkdtemp");
+	(void)snprintf(sys, sizeof(sys), "%s/sys", tmp);
+	(void)snprintf(out, sizeof(out), "%s/out", tmp);
+	(void)snprintf(p, sizeof(p), "mkdir -p %s/dev/char %s/bus/platform "
+	    "%s/devices/platform/LNRO0005:02/drm/renderD131 && "
+	    "ln -s ../../devices/platform/LNRO0005:02/drm/renderD131 "
+	    "%s/dev/char/226:131 && ln -s ../../../bus/platform "
+	    "%s/devices/platform/LNRO0005:02/subsystem && "
+	    "ln -s ../../../LNRO0005:02 "
+	    "%s/devices/platform/LNRO0005:02/drm/renderD131/device && "
+	    "echo MODALIAS=acpi:LNRO0005: > "
+	    "%s/devices/platform/LNRO0005:02/uevent && "
+	    "echo 0x8086 > %s/devices/platform/LNRO0005:02/vendor && "
+	    "echo MINOR=131 > "
+	    "%s/devices/platform/LNRO0005:02/drm/renderD131/uevent",
+	    sys, sys, sys, sys, sys, sys, sys, sys, sys);
+	if (system(p) != 0 || mkdir(out, 0755) != 0 ||
+	    (dir = open(out, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		gfx_rmtree(tmp);
+		FAIL("the fake sysfs");
+	}
+	ok = sys_gfx_subset(sys, 131, dir, err, sizeof(err)) == 0;
+	if (!ok)
+		printf("(%s) ", err);
+	for (i = 0; ok && i < sizeof(want) / sizeof(want[0]); i++)
+		ok = fstatat(dir, want[i], &st, AT_SYMLINK_NOFOLLOW) == 0;
+	ok = ok && fstatat(dir, "devices/platform/LNRO0005:02/vendor", &st,
+	    AT_SYMLINK_NOFOLLOW) != 0;
+	/* Those, their directories, and nothing else. */
+	(void)snprintf(p, sizeof(p), "find %s | wc -l", out);
+	if (ok && (f = popen(p, "r")) != NULL) {
+		if (fscanf(f, "%zu", &count) != 1)
+			count = 0;
+		(void)pclose(f);
+	}
+	ok = ok && count == 13;
+	(void)close(dir);
+	gfx_rmtree(tmp);
+	ASSERT(ok, "a platform device's node: its uevent and links, no PCI "
+	    "attribute, nothing else");
+	PASS();
+}
+
+/*
  * A VM's vmm-gfx's config (mon_gfx_config): its argv -G, -R, -F when it
  * has a frame channel, and -n alone, no bus; its uid for each slot 0 to
  * 31, kept below the floor and the trunk's, gid the same, and none for a
@@ -9514,6 +9583,7 @@ main(int argc, char *argv[])
 	test_vfio_config();
 	test_gfx_cgroup_unwind();
 	test_gfx_subset();
+	test_gfx_subset_platform();
 	test_flip_helpers();
 	test_session_uid();
 	test_share();

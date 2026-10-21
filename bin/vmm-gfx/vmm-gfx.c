@@ -28,7 +28,9 @@
  * it a gfx VM slot's (doc/design-gfx-vm.md, decision 40), whose frame
  * channel goes to the gfx VM's VMM and takes MAPX, never EXPORT; -n the
  * session's name, for the log lines alone.  There is no other option:
- * every bound is a constant or the VM's own (decision 6).  The server
+ * every bound is a constant or the VM's own (decision 6).  The gfx VM's
+ * build (GFXVM; doc/design-gfx-vm.md, decision 47) runs one client's
+ * Venus on its slot's device, -G venus alone, with no -F or -S.  The server
  * is gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
  *
  * anv is found without a Vulkan loader: vkr asks for
@@ -109,6 +111,11 @@ main(int argc, char **argv)
 	}
 	if (path == NULL || fd == -1 || name == NULL || optind != argc)
 		errx(1, USAGE);
+#ifdef GFXVM
+	if (strcmp(path, "venus") != 0 || ffd != -1 || slot)
+		errx(1, "the gfx VM's vmm-gfx takes -G venus, and no -F or "
+		    "-S");
+#endif
 	if (slot && ffd == -1)
 		errx(1, "-S needs -F: a slot's MAPX comes on its frame "
 		    "channel");
@@ -154,6 +161,8 @@ main(int argc, char **argv)
 	 */
 	if (prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
 		err(1, "PR_SET_TIMERSLACK");
+#ifndef GFXVM
 	gfx_set_slot(slot);
+#endif
 	return (gfx_serve(fd, ffd, capset, name));
 }

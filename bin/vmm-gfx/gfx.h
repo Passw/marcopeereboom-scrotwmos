@@ -114,6 +114,7 @@ void	gfx_log(const char *, ...) __attribute__((format(printf, 1, 2)));
 int	gfx_node_find(void);
 int	gfx_node_open(void);
 int	gfx_node_lmem(int fd);
+int	gfx_node_virtio(int fd);
 
 /* The path's seccomp list, with TSYNC: 0 or -1 said. */
 int	gfx_seccomp_install(uint32_t capset);

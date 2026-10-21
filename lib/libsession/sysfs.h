@@ -62,9 +62,11 @@ int	sys_render_minor(const char *sysroot, const char *addr);
  * dev/char/226:minor, the node's directory under devices/ with its
  * uevent and its device link, and its PCI device's directory with copies
  * of uevent, vendor, device, subsystem_vendor, subsystem_device and
- * revision and its subsystem link.  Each link's text as sysroot has it;
- * nothing else of the device, so no metrics directory, no other node and
- * no card*.  Directories 0755, files 0444.  0, or -1 with why in errbuf.
+ * revision and its subsystem link; for a platform device's node, its
+ * uevent and subsystem link instead (the gfx VM's slot devices).  Each
+ * link's text as sysroot has it; nothing else of the device, so no
+ * metrics directory, no other node and no card*.  Directories 0755,
+ * files 0444.  0, or -1 with why in errbuf.
  */
 int	sys_gfx_subset(const char *sysroot, int minor, int dir, char *errbuf,
 	    size_t errlen);

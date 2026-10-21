@@ -757,6 +757,39 @@ vn_exec(int fd, int fenced)
 }
 
 /*
+ * VC_FENCES of Venus's commands one at a time, each a reply stream set
+ * on the ring blob res and fenced, each EXECBUFFER to its fence timed:
+ * the round trip through vkr, wherever vkr runs (doc/design-gfx-vm.md,
+ * decision 46, Venus's baseline before the maps):
+ *	vgpu_client: venus fence p50 A us p99 B us max C us over N
+ */
+static void
+vfences(int fd, uint32_t res)
+{
+	static uint64_t	t[VC_FENCES];
+	struct pollfd	pfd;
+	uint64_t	t0;
+	int		i;
+
+	for (i = 0; i < VC_FENCES; i++) {
+		vn_set_reply(&vn, res, VC_RING);
+		t0 = now_ns();
+		pfd.fd = vn_exec(fd, 1);
+		pfd.events = POLLIN;
+		if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+			fail("a timed Venus fence");
+		t[i] = now_ns() - t0;
+		(void)close(pfd.fd);
+	}
+	qsort(t, VC_FENCES, sizeof(t[0]), cmp_u64);
+	printf("vgpu_client: venus fence p50 %llu us p99 %llu us max %llu us "
+	    "over %d\n", (unsigned long long)(t[VC_FENCES / 2] / 1000),
+	    (unsigned long long)(t[VC_FENCES * 99 / 100] / 1000),
+	    (unsigned long long)(t[VC_FENCES - 1] / 1000), VC_FENCES);
+	fflush(stdout);
+}
+
+/*
  * Venus: its ring blob (a blob of id 0, only MAPPABLE, which vkr makes a
  * memfd), a reply stream and a ring on it, the ring ended, a command vkr
  * refuses, fenced.  Then the blob mapped: RESOURCE_MAP_BLOB, the ring
@@ -787,6 +820,8 @@ venus(int fd)
 	p = vc_map(fd, &cb, VC_RING);
 	printf("vgpu_client: venus ring blob made, its commands fenced, map "
 	    "%s\n", p == NULL ? "refused" : "made");
+	fflush(stdout);
+	vfences(fd, cb.res_handle);
 }
 
 /*

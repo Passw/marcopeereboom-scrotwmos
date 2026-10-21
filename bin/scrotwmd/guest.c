@@ -56,6 +56,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libsession/gfxvm_agent.h"
 #include "lib/libsession/gfxvm_jail.h"
+#include "lib/libsession/sysfs.h"		/* sys_line */
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_dhcp.h"
@@ -2238,7 +2239,8 @@ guest_net_trunk(const char *cmdline)
 #define GFX_TRUNK_WAIT_MS	10000
 #define GFX_TRUNK_READ		4096	/* a page: what one read gives */
 #define GFX_VIRGLHACK		"/sys/module/virtio_gpu/parameters/virglhack"
-#define GFX_VMM_GFX		"/vmm-gfx"
+#define GFX_VMM_GFX		"/vmm-gfx"	/* the gfx VM's build */
+#define GFX_DRM_CLASS		"/sys/class/drm"
 #define GFX_REAP_MS		1000	/* PID 1 looks for its children at least */
 /*
  * The agent's send buffer to a vmm-gfx: what a client may send ahead of
@@ -2504,6 +2506,62 @@ guest_gfx_agent(int fd, int pid1)
 static int	gfx_killed[GFXVM_SLOTS];
 
 /*
+ * Slot's render node (doc/design-gfx-vm.md, decision 48): the virtio-gpu
+ * device whose ACPI _UID is the slot's (decision 36, VR06 to VR09), read
+ * through sysfs, never by the order the kernel found them in.  virtio_gpu
+ * makes its DRM device a child of the virtio-mmio platform device, so
+ * the node's device is that one, with the firmware node beside it.  Its
+ * minor, or -1 when the gfx VM has none for the slot (no -Y).
+ */
+static int
+gfx_slot_node(uint32_t slot)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 dir[PATH_MAX], uid[16], *end;
+	int		 minor = -1;
+
+	if ((d = opendir(GFX_DRM_CLASS)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL && minor < 0) {
+		if (strncmp(de->d_name, "renderD", 7) != 0)
+			continue;
+		if (snprintf(dir, sizeof(dir), "%s/%s/device/firmware_node",
+		    GFX_DRM_CLASS, de->d_name) >= (int)sizeof(dir) ||
+		    sys_line(dir, "uid", uid, sizeof(uid)) != 0)
+			continue;
+		if (strtoul(uid, &end, 10) == GFXVM_SLOT_ACPI_UID(slot) &&
+		    end != uid && *end == '\0')
+			minor = atoi(de->d_name + 7);
+	}
+	(void)closedir(d);
+	return (minor);
+}
+
+/*
+ * The slot's node given to its uid, 0600, while its vmm-gfx lives, and
+ * back to root at its end (decision 48).  Back to root is no revoke: a
+ * killed vmm-gfx still alive keeps its open node, but every holder of a
+ * slot's node is that slot's one uid.  0, or -1 said.
+ */
+static int
+gfx_node_own(int minor, uid_t uid)
+{
+	char	path[64], line[160];
+
+	if (minor < 0)
+		return (0);
+	(void)snprintf(path, sizeof(path), "/dev/dri/renderD%d", minor);
+	if (chown(path, uid, uid) != 0 || chmod(path, 0600) != 0) {
+		(void)snprintf(line, sizeof(line), "gfx: %s: %s\n", path,
+		    strerror(errno));
+		guest_say(line);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * PID 1's answer to one request of the agent's (gfxvm_jail.h): a spawn
  * ends the slot's last jail first, then makes the vmm-gfx's socket pair
  * -- its end taking no descriptor, the agent's taking them -- and its
@@ -2526,7 +2584,7 @@ gfx_serve(int s, int exe)
 	char			*argv[8];
 	uint8_t			b = 1;
 	pid_t			pid;
-	int			sv[2] = { -1, -1 }, off = 0;
+	int			sv[2] = { -1, -1 }, off = 0, minor;
 	int			sndbuf = GFX_AGENT_SNDBUF;
 	ssize_t			n;
 
@@ -2545,6 +2603,8 @@ gfx_serve(int s, int exe)
 	if ((q.op == GFXVM_REQ_KILL ? gfxvm_jail_kill(GFXVM_CG_ROOT,
 	    (int)q.slot) : gfxvm_jail_stop(GFXVM_CG_ROOT, (int)q.slot)) == 0)
 		b = 0;
+	minor = gfx_slot_node(q.slot);
+	(void)gfx_node_own(minor, 0);
 	gfx_killed[q.slot - 1] = q.op == GFXVM_REQ_KILL;
 	if (q.op == GFXVM_REQ_SPAWN && b == 0) {
 		b = 1;
@@ -2562,11 +2622,14 @@ gfx_serve(int s, int exe)
 		    SO_PASSRIGHTS, &off, sizeof(off)) == 0 &&
 		    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf,
 		    sizeof(sndbuf)) == 0 &&
+		    gfx_node_own(minor, GFXVM_UID(q.slot)) == 0 &&
 		    (pid = gfxvm_jail_start(GFXVM_CG_ROOT, (int)q.slot, q.ram,
-		    q.cpu, exe, sv[1], argv)) > 0)
+		    q.cpu, exe, sv[1], argv, minor)) > 0)
 			b = 0;
 		if (sv[1] != -1)
 			(void)close(sv[1]);
+		if (b != 0)
+			(void)gfx_node_own(minor, 0);
 	}
 	iov.iov_base = &b;
 	iov.iov_len = 1;

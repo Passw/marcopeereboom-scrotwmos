@@ -79,7 +79,7 @@
  * with.
  */
 
-#define _GNU_SOURCE	/* MAP_FIXED_NOREPLACE */
+#define _GNU_SOURCE	/* MAP_FIXED_NOREPLACE, F_GET_SEALS */
 
 #include "vmm/vmm.h"
 #include "lib/libsession/net_switch.h"	/* SO_PASSRIGHTS */
@@ -96,6 +96,7 @@
 #include <sys/syscall.h>
 
 #include <err.h>
+#include <fcntl.h>
 #include <string.h>
 #include <time.h>
 
@@ -318,10 +319,12 @@ static const struct seccomp_rule gfxvm_rules[] = {
  * address, the descriptor and the offset are not held: an escaped VMM
  * can map any descriptor it holds wherever nothing is mapped; the VMM
  * itself maps only into the region.  ioctl answers the memslot's
- * request too.  munmap, the unmap, is in the base set.  -R's number
- * goes into the copy at install; the gfx VM's devices' other -R
- * numbers each get the recvmsg rule again (doc/design-gfx-vm.md,
- * its devices).
+ * request too.  The descriptor's check (virtio_gpu.c, map_fd_ok) takes
+ * fstatfs, and fcntl held to F_GET_SEALS for a memfd's seals: a VMM
+ * with a share had both from the share's tail, the gfx VM's has none.
+ * munmap, the unmap, is in the base set.  -R's number goes into the
+ * copy at install; the gfx VM's devices' other -R numbers each get
+ * the recvmsg rule again (doc/design-gfx-vm.md, decision 35).
  */
 #define GFX_RECVMSG	0	/* gfx_rules' entry with -R's number */
 static const struct seccomp_rule gfx_rules[] = {
@@ -330,6 +333,8 @@ static const struct seccomp_rule gfx_rules[] = {
 	SECCOMP_ALLOW_ARG2(SYS_mmap, 2, PROT_READ | PROT_WRITE, 3,
 	    MAP_SHARED | MAP_FIXED_NOREPLACE),
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_USER_MEMORY_REGION),
+	SECCOMP_ALLOW(SYS_fstatfs),
+	SECCOMP_ALLOW_ARG(SYS_fcntl, 1, F_GET_SEALS),
 };
 
 /*

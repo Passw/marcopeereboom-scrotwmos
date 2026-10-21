@@ -22,13 +22,17 @@
  * not vmm-gfx's: it is refused, not chosen from.
  *
  * The probe's check: the 3D paths run only where i915's dma-buf mmap is
- * the shmem path, a GPU with no memory of its own (LMEM).
+ * the shmem path, a GPU with no memory of its own (LMEM).  The gfx VM's
+ * build (GFXVM; doc/design-gfx-vm.md, decision 47) takes its slot's
+ * virtio-gpu node instead, the native-context device of dom0's slot
+ * vmm-gfx, whose i915 that one checks.
  */
 
 #include "bin/vmm-gfx/gfx.h"
 
 #include <sys/ioctl.h>
 
+#include <drm/drm.h>
 #include <drm/i915_drm.h>
 
 #include <dirent.h>
@@ -79,6 +83,23 @@ gfx_node_open(void)
 		return (-1);
 	}
 	return (open(node, O_RDWR | O_CLOEXEC | O_NOCTTY));
+}
+
+/* The node's driver, DRM_IOCTL_VERSION's name: 1 virtio_gpu, 0 another. */
+int
+gfx_node_virtio(int fd)
+{
+	struct drm_version	v;
+	char			name[16];
+
+	memset(&v, 0, sizeof(v));
+	memset(name, 0, sizeof(name));
+	v.name = name;
+	v.name_len = sizeof(name) - 1;
+	if (ioctl(fd, DRM_IOCTL_VERSION, &v) != 0)
+		return (-1);
+	return (v.name_len == strlen("virtio_gpu") &&
+	    strcmp(name, "virtio_gpu") == 0);
 }
 
 /* DRM_I915_QUERY_MEMORY_REGIONS: its length, then its regions. */

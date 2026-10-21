@@ -514,8 +514,12 @@ $(B)/test_gfxvm_agent: test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c ../lib
 
 # The gfx VM's jail of a vmm-gfx (doc/design-gfx-vm.md, decision 26), run
 # as root by check-root on jail_probe, static: the jail's root is empty.
-$(B)/test_gfxvm_jail: test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c ../lib/libsession/gfxvm_jail.h ../lib/libsession/session_caps.c | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c ../lib/libsession/session_caps.c
+$(B)/test_gfxvm_jail: test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c \
+    ../lib/libsession/gfxvm_jail.h ../lib/libsession/session_caps.c \
+    ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_gfxvm_jail.c \
+	    ../lib/libsession/gfxvm_jail.c ../lib/libsession/session_caps.c \
+	    ../lib/libsession/sysfs.c $(COMPAT)
 
 $(B)/jail_probe: jail_probe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ jail_probe.c
@@ -2289,7 +2293,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
     vmm-pcitest swm-wl-sharedtest $(B)/trunk_echo $(B)/trunk_bench \
-    $(B)/vgfx_fake_static
+    $(B)/vgfx_fake_static $(B)/jail_probe
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -2321,7 +2325,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@sh test_vm_trunk.sh
 	@echo ""
 	@echo "=== Running the gfx VM's image tests ==="
-	@sh test_vm_gfxvm.sh
+	@sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
