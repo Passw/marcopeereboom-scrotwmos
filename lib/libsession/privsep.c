@@ -4008,9 +4008,11 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
  * and the monitor holds the overlay to it (session_nctx_open): only a VM
  * on the tree's guest-std, never one on a kernel of its own; else, with
  * a line in F3, the tree picks Venus or none.  The overlay goes with the
- * VM only on native context, and is closed on any other path.  A path
- * not given: its line into line, and its alert (gpu_vmm_path), said and
- * raised once the VM has started; else 0.
+ * VM only on native context, and is closed on any other path.  A VM
+ * with a whole GPU (vfio_group) takes the GSP firmware instead
+ * (session_gpufw_open), never the overlay.  A path not given: its line
+ * into line, and its alert (gpu_vmm_path), said and raised once the VM
+ * has started; else 0.
  */
 static uint32_t
 monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
@@ -4025,12 +4027,15 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len)
 	why[0] = '\0';
 	if (cfg->kernel_path == NULL) {
 		if (session_launcher_tree(root, sizeof(root), NULL, line,
-		    len) == 0)
+		    len) != 0)
+			(void)snprintf(why, sizeof(why), "%s: %s",
+			    cfg->vfio_group > 0 ? "gpu: no firmware" :
+			    "mesa: no native context", line);
+		else if (cfg->vfio_group > 0)
+			(void)session_gpufw_open(root, cfg, why, sizeof(why));
+		else
 			vm.nctx = session_nctx_open(root, cfg, why,
 			    sizeof(why));
-		else
-			(void)snprintf(why, sizeof(why), "mesa: no native "
-			    "context: %s", line);
 	}
 	if (why[0] != '\0')
 		warnx("session %s: %s", cfg->name, why);

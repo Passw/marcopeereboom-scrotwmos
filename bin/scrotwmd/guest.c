@@ -2766,6 +2766,7 @@ guest_init(void)
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
+	int			fw, fwkept = 0, newroot;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -2817,11 +2818,27 @@ guest_init(void)
 		if (dri >= 0)
 			(void)close(dri);
 	}
+	/*
+	 * The GSP firmware, when the VMM gave it in place of the overlay:
+	 * held across the switch as the overlay is, and bound over the
+	 * root's own before the initramfs goes, for a driver that asks
+	 * again after it.
+	 */
+	fw = oldroot >= 0 && mesa < 0 ? gfw_take(oldroot) : -1;
 	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
+	if (switched > 0 && fw >= 0 && (newroot = open("/", O_PATH |
+	    O_DIRECTORY | O_CLOEXEC)) >= 0) {
+		/* Kept by the delete only when the bind holds it. */
+		fwkept = gfw_bind(fw, newroot) == 0;
+		(void)close(newroot);
+	} else if (fw >= 0) {
+		(void)close(fw);	/* served from the initramfs, in place */
+	}
 	if (switched > 0 && oldroot >= 0)
-		initramfs_delete(oldroot, mesa);
+		initramfs_delete(oldroot, mesa >= 0 ? GMESA_DIR : fwkept ?
+		    GFW_DIR : NULL);
 	if (oldroot >= 0)
 		(void)close(oldroot);
 

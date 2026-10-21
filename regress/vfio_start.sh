@@ -27,8 +27,8 @@
 #
 # usage: sudo sh regress/vfio_start.sh <outdir>
 #   env: BUILDDIR (default <repo>/build), KVER (default 7.2.9_1), KERNEL
-#   (the guest's kernel, default /boot/vmlinuz-KVER), RUNS (default
-#   10).
+#   (the guest's kernel, default /boot/vmlinuz-KVER), INITRD (its -i,
+#   default an initramfs of pci_client alone), RUNS (default 10).
 set -u
 OUT=${1:?outdir}
 ME=vfio_start.sh
@@ -67,14 +67,17 @@ port=$(basename "$(dirname "$(readlink -f "$SYS")")")
 say "M4: $(wc -l < "$OUT/m4.log") lines in m4.log"
 
 # M6.  pci_client as the guest's /init, alone.
-rm -rf "$OUT/initrd" && mkdir -p "$OUT/initrd"
-cp "$BUILD/regress/pci_client" "$OUT/initrd/init"
-(cd "$OUT/initrd" && echo init | cpio -o -H newc 2>/dev/null) \
-    > "$OUT/initrd.cpio"
+if [ -z "${INITRD:-}" ]; then
+	rm -rf "$OUT/initrd" && mkdir -p "$OUT/initrd"
+	cp "$BUILD/regress/pci_client" "$OUT/initrd/init"
+	(cd "$OUT/initrd" && echo init | cpio -o -H newc 2>/dev/null) \
+	    > "$OUT/initrd.cpio"
+	INITRD=$OUT/initrd.cpio
+fi
 ada_vfio
 say "on vfio-pci: driver $(driver), reset_method" \
     "$(cat "$SYS/reset_method")"
 "$BUILD/regress/vfio_start" -n "${RUNS:-10}" "$VMM" $DEV \
-    "$KERNEL" "$OUT/initrd.cpio" > "$OUT/m6.log" 2>&1
+    "$KERNEL" "$INITRD" > "$OUT/m6.log" 2>&1
 say "M6: exit $?, $(grep '^verdict' "$OUT/m6.log")"
 exit 0

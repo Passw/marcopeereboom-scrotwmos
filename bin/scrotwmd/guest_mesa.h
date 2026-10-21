@@ -50,11 +50,12 @@
 int	gmesa_take(int oldroot, int dri);
 
 /*
- * The initramfs, deleted through oldroot, all but the overlay's
- * directory when mesa holds it: a clone shares the files, and the
- * delete would empty it.
+ * The initramfs, deleted through oldroot, all but keep, a path from its
+ * root (or NULL): the overlay's directory when mesa holds it, or
+ * GFW_DIR, and the directories above it, when the firmware is held: a
+ * clone shares the files, and the delete would empty it.
  */
-void	initramfs_delete(int oldroot, int mesa);
+void	initramfs_delete(int oldroot, const char *keep);
 
 /*
  * After /run is mounted, before any program of the root runs: the
@@ -65,5 +66,32 @@ void	initramfs_delete(int oldroot, int mesa);
  * the root's is read.  Takes mesa.  0 bound, -1 not, said either way.
  */
 int	gmesa_bind(int mesa, int root);
+
+/*
+ * NVIDIA's GSP firmware for a VM with a whole GPU
+ * (doc/design-vfio-copyout.md): a second signed archive the VMM gives in
+ * place of the overlay, unpacked into the initramfs as GFW_DIR/nvidia/.
+ * The kernel finds it there until the switch; the driver may ask again
+ * later, after a recovery, and the loader then looks in the root.  So
+ * PID 1 holds the directory across the switch and binds it over the
+ * root's own, before the initramfs is deleted.
+ */
+#define GFW_DIR		"lib/firmware"
+
+/*
+ * Before the root switch: GFW_DIR in oldroot cloned and held when its
+ * nvidia/ is a directory, by no link.  -1 when there is none, said
+ * nothing; or when it is not a directory or not cloned, said.
+ */
+int	gfw_take(int oldroot);
+
+/*
+ * After the switch, before the initramfs is deleted and before any
+ * program of the root runs: fw bound over the root's own GFW_DIR, looked
+ * up in the root (its links followed there, never out of it or onto
+ * another mount), read-only, nosuid, nodev and noexec.  Takes fw.  0
+ * bound, -1 not, said either way.
+ */
+int	gfw_bind(int fw, int root);
 
 #endif /* _GUEST_MESA_H_ */

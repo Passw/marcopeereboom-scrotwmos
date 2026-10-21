@@ -93,7 +93,7 @@ VMM_OK=0
 # verifier) and eighty over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) and the PCI reference boots (two) need qemu;
 # the qemu wire leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((89 + (1 - VMM_OK) * 3))
+PLAN=$((90 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -1204,7 +1204,7 @@ else
 	fi
 
 	if ! command -v mkfs.xfs > /dev/null 2>&1; then
-		skip_note "mkfs.xfs not installed; the disk boots need a filesystem" 2
+		skip_note "mkfs.xfs not installed; the disk boots need a filesystem" 3
 	else
 		# Sparse: mkfs.xfs wants 300M and the guest touches a page.
 		truncate -s 512M "$WORK/disk.img"
@@ -1232,6 +1232,46 @@ else
 				fail "boot $_n: no disk count from the guest"
 			fi
 		done
+
+		# The GSP firmware (doc/design-vfio-copyout.md): the
+		# signed blob with the indexed gpu-fw archive as -i, on a
+		# root of Void's layout, /lib a link to usr/lib with a
+		# usr/lib/firmware of its own.  PID 1 holds the firmware
+		# across the switch, binds it over the root's /lib/firmware
+		# and the delete keeps it; with no NVIDIA GPU the driver says
+		# so and the guest powers off.
+		_fwl=$(grep '^gpu-fw ' "$OUT/index" | head -1 || true)
+		set -- $_fwl
+		if [ $# -ne 4 ] || [ ! -f "$OUT/$4" ]; then
+			skip_note "no gpu-fw line in the index (make gpu-fw MIRROR=...)" 1
+		else
+			_fwsha=$3
+			_fwblob=$4
+			printf '%s\n' /dummy '0 0' 'd--755 0 0' \
+			    'lib l--777 0 0 usr/lib' 'usr d--755 0 0' \
+			    'lib d--755 0 0' 'firmware d--755 0 0' '$' '$' '$' \
+			    > "$WORK/fwroot.proto"
+			truncate -s 512M "$WORK/fwdisk.img"
+			mkfs.xfs -q -p "$WORK/fwroot.proto" "$WORK/fwdisk.img" \
+			    > "$WORK/mkfs-fw.log" 2>&1 || \
+			    sed 's/^/    /' "$WORK/mkfs-fw.log"
+			timeout 120 "$VMM" -k 8 -B -K "$BLOB_SHA" -i 7 \
+			    -I "$_fwsha" -m 1073741824 -t 20 -b 9 \
+			    8< "$OUT/$BLOB" 7< "$OUT/$_fwblob" \
+			    9<> "$WORK/fwdisk.img" < /dev/null \
+			    > "$WORK/vmm-fw.log" 2>&1
+			tr -d '\r' < "$WORK/vmm-fw.log" > "$WORK/vmm-fw.txt"
+			if grep -q '| guest-std nobody firmware: bound over /lib/firmware$' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-fw.txt" && \
+			    grep -q 'NVRM: No NVIDIA GPU found' "$WORK/vmm-fw.txt" && \
+			    grep -q 'guest powered off' "$WORK/vmm-fw.txt"; then
+				pass "gpu-fw: the firmware held, bound over the root's /lib/firmware, kept by the delete"
+			else
+				grep -E 'guest-std|firmware|initrd|NVRM|panic' \
+				    "$WORK/vmm-fw.txt" | tail -8 | sed 's/^/    /'
+				fail "gpu-fw: the firmware was not bound over /lib/firmware"
+			fi
+		fi
 	fi
 
 	if [ ! -x "$WIRETEST" ]; then

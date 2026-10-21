@@ -313,6 +313,14 @@ int	session_store_stamp(int dirfd);
  */
 #define NCTX_MESA_MAX		(64ULL << 20)
 /*
+ * The most the GSP firmware archive may be (doc/design-vfio-copyout.md,
+ * "The guest image for a VM with a whole GPU"): scripts/kernel-verify.sh's
+ * GPU_FW_MAX, the same number, which test_session holds the two to; the
+ * same rule as NCTX_MESA_MAX's.  102914928 bytes of NVIDIA's two GSP
+ * files at 595.104.02, and a tenth more.
+ */
+#define GPU_FW_MAX		113206421ULL
+/*
  * The guest RAM a VM gets when session_ram names none: the VMM's own
  * default.  MUST equal vmm/vmm.h VMM_RAM_SIZE -- the launcher validates
  * against this, the VMM applies that, and they must agree.  A
@@ -748,6 +756,16 @@ void	session_vm_files_close(struct session_config *cfg);
  * the blob's, which has nothing to say), nothing left open.
  */
 int	session_nctx_open(const char *root, struct session_config *cfg,
+	    char *line, size_t len);
+/*
+ * The GSP firmware for a VM with a whole GPU (vfio_group) that boots the
+ * tree's signed guest-std, as session_nctx_open's overlay: the gpu-fw
+ * line, held to GPU_FW_MAX and read through against its digest.  1 with
+ * it in initrd_fd and initrd_hash, for the launch to give as -i and -I;
+ * 0 with why in line (empty for a VM with no whole GPU, or not the
+ * blob's), nothing left open.  A VM never gets both archives.
+ */
+int	session_gpufw_open(const char *root, struct session_config *cfg,
 	    char *line, size_t len);
 /*
  * The GPU scrub's config (doc/design-gpu-scrub.md, "How the monitor runs

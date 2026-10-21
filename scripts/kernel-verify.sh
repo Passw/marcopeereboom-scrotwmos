@@ -26,7 +26,7 @@
 #
 # Usage:
 #     ./kernel-verify.sh <flavor> [blobdir [index]]
-#     ./kernel-verify.sh -c <archive>
+#     ./kernel-verify.sh -c <archive> [nctx-mesa|gpu-fw]
 #
 # index defaults to blobdir/index.  "-" means the index arrives on
 # stdin: swm-vmm feeds the bytes it holds in memory, so what this
@@ -34,16 +34,26 @@
 # happens to the file afterwards.  (signify opens its message with
 # O_NOFOLLOW, so a /proc/self/fd name would not do.)
 #
-# The archive of the guest's native-context Mesa (the nctx-mesa line,
-# doc/design-vm-guest-gpu.md) is unpacked by the guest's kernel over
-# the blob's own initramfs, where an entry named init would be PID 1,
-# and through any link a name runs into.  So it is listed too, from its
-# zstd stream, and refused unless it is one newc archive and zeros, its
-# first entry the directory nctx-mesa and every other under it, none
-# named init, each a regular file or a directory, never a link, none
-# setuid or setgid, and neither the file nor the stream past
-# NCTX_MESA_MAX.  -c lists an archive alone, as the build does before
-# it signs one.
+# Two archives are unpacked by a guest's kernel over the blob's own
+# initramfs, where an entry named init would be PID 1, and through any
+# link a name runs into: the guest's native-context Mesa (the nctx-mesa
+# line, doc/design-vm-guest-gpu.md) and NVIDIA's GSP firmware for a VM
+# with a whole GPU (the gpu-fw line, doc/design-vfio-copyout.md).  So
+# each is listed too, from its zstd stream, and refused unless it is one
+# newc archive and zeros, none of its entries named init, none setuid or
+# setgid, none a hard link, and neither the file nor the stream past its
+# bound.  nctx-mesa: its first entry the directory nctx-mesa and every
+# other under it, each a regular file or a directory, never a link,
+# within NCTX_MESA_MAX.  gpu-fw: its first entry the directory lib, then
+# lib/firmware, every other under lib/firmware/; a link only when it is
+# relative and, from its own directory, stays under lib/firmware/nvidia/,
+# as linux-firmware's links between chips are, and no name of the
+# archive, and no link's target, runs through a link on its way: the
+# kernel's unpacker follows a link in a name it writes, and a target
+# read through another link is not where its text says; within
+# GPU_FW_MAX.  -c
+# lists an archive alone, of the kind named (nctx-mesa when none), as
+# the build does before it signs one.
 #
 
 set -e
@@ -53,34 +63,42 @@ die() {
 	exit 1
 }
 
-# What the archive may unpack to, and its file's own size: 64 MiB.
+# What each archive may unpack to, and its file's own size: 64 MiB for
+# the Mesa overlay; for the firmware, 102914928 bytes of NVIDIA's two
+# GSP files at 595.104.02, and a tenth more.
 NCTX_MESA_MAX=67108864
+GPU_FW_MAX=113206421
 
-# Why the archive $1 may not be unpacked over a guest's initramfs, or
-# nothing.  The guest's kernel unpacks every newc archive in the stream,
-# one after another, skipping the zeros between them; GNU cpio lists the
-# first alone.  So the stream is held to NCTX_MESA_MAX whole, and every
-# byte past the first archive's trailer must be a zero.  Where that
-# trailer ends is counted from the listing, as the kernel reads newc: a
-# header of 110 bytes and the name with its NUL, then the data, each
-# padded to 4.  A listing that does not add up to the stream leaves a
-# byte that is not a zero past that count, and is refused.  The
+# Why the archive $1, of kind $2, may not be unpacked over a guest's
+# initramfs, or nothing.  The guest's kernel unpacks every newc archive
+# in the stream, one after another, skipping the zeros between them;
+# GNU cpio lists the first alone.  So the stream is held to the bound
+# whole, and every byte past the first archive's trailer must be a zero.
+# Where that trailer ends is counted from the listing, as the kernel
+# reads newc: a header of 110 bytes and the name with its NUL, then the
+# data, each padded to 4.  A listing that does not add up to the stream
+# leaves a byte that is not a zero past that count, and is refused.  The
 # listing is GNU cpio's, numeric: mode, links, uid, gid, size, three of
-# date, the name; a name with a space in it is refused, as it would
-# split.
+# date, the name, and for a link "->" and its target; a name or a target
+# with a space in it is refused, as it would split.
 archive_why() {
+	case $2 in
+	nctx-mesa) _max=$NCTX_MESA_MAX; _maxn=NCTX_MESA_MAX ;;
+	gpu-fw) _max=$GPU_FW_MAX; _maxn=GPU_FW_MAX ;;
+	*) echo "no archive kind $2"; return ;;
+	esac
 	_n=$(wc -c < "$1" 2> /dev/null) || { echo "cannot read it"; return; }
-	[ "$_n" -le "$NCTX_MESA_MAX" ] || { echo "$_n bytes, past" \
-	    "NCTX_MESA_MAX ($NCTX_MESA_MAX)"; return; }
+	[ "$_n" -le "$_max" ] || { echo "$_n bytes, past" \
+	    "$_maxn ($_max)"; return; }
 	zstd -tq < "$1" 2> /dev/null || { echo "not a zstd stream"; return; }
-	_n=$(zstd -dcq < "$1" | head -c $((NCTX_MESA_MAX + 1)) | wc -c)
-	[ "$_n" -le "$NCTX_MESA_MAX" ] || { echo "unpacks past" \
-	    "NCTX_MESA_MAX ($NCTX_MESA_MAX)"; return; }
+	_n=$(zstd -dcq < "$1" | head -c $((_max + 1)) | wc -c)
+	[ "$_n" -le "$_max" ] || { echo "unpacks past" \
+	    "$_maxn ($_max)"; return; }
 	[ "$(zstd -dcq < "$1" | head -c 6)" = 070701 ] ||
 	    { echo "not a newc cpio archive"; return; }
 	_l=$(zstd -dcq < "$1" | cpio -itvn --quiet 2> /dev/null) ||
 	    { echo "not a cpio archive"; return; }
-	_e=$(printf '%s\n' "$_l" | LC_ALL=C awk '
+	_e=$(printf '%s\n' "$_l" | LC_ALL=C awk -v kind="$2" '
 	function bad(s) {
 		if (!why)
 			why = s
@@ -88,22 +106,102 @@ archive_why() {
 	function pad4(x) {
 		return (x + 3 - (x + 3) % 4)
 	}
+	# Where the link name, to target, leads from its own directory, or
+	# "" when it leaves the archive.
+	function leads(name, target,	c, n, p, i, k, out) {
+		n = split(name, c, "/")
+		k = 0
+		for (i = 1; i < n; i++)
+			p[++k] = c[i]
+		n = split(target, c, "/")
+		for (i = 1; i <= n; i++) {
+			if (c[i] == "" || c[i] == ".")
+				continue
+			if (c[i] == "..") {
+				if (k == 0)
+					return ("")
+				k--
+			} else
+				p[++k] = c[i]
+		}
+		out = ""
+		for (i = 1; i <= k; i++)
+			out = out (i > 1 ? "/" : "") p[i]
+		return (out)
+	}
+	# Whether the link name, to target, passes a link on its way: a
+	# directory of its path, before the last component, that is one.
+	function through(name, target,	c, n, p, i, j, k, path) {
+		n = split(name, c, "/")
+		k = 0
+		for (i = 1; i < n; i++)
+			p[++k] = c[i]
+		n = split(target, c, "/")
+		for (i = 1; i <= n; i++) {
+			if (c[i] == "" || c[i] == ".")
+				continue
+			if (c[i] == "..")
+				k--
+			else
+				p[++k] = c[i]
+			if (i == n || k < 1)
+				continue
+			path = p[1]
+			for (j = 2; j <= k; j++)
+				path = path "/" p[j]
+			if (path in link)
+				return (1)
+		}
+		return (0)
+	}
 	why { next }
 	NF == 0 { next }
 	{
 		t = substr($1, 1, 1)
 		name = $9
-		if (t != "-" && t != "d")
+		if (t == "l" && kind == "gpu-fw") {
+			if (NF != 11 || $10 != "->")
+				bad("a name or a target with a space: " $0)
+			else if (substr($11, 1, 1) == "/")
+				bad("an absolute link: " name)
+			else if (index(leads(name, $11), "lib/firmware/nvidia/") \
+			    != 1)
+				bad("a link out of lib/firmware/nvidia/: " name)
+		} else if (t != "-" && t != "d")
 			bad("not a file or a directory: " $0)
 		else if (NF != 9)
 			bad("a name with a space: " $0)
 		if (why)
 			next
-		if (!entries && (name != "nctx-mesa" || t != "d"))
-			bad("its first entry is not the directory nctx-mesa: " \
-			    name)
-		else if (entries && index(name, "nctx-mesa/") != 1)
-			bad("not under nctx-mesa/: " name)
+		if (kind == "nctx-mesa") {
+			if (!entries && (name != "nctx-mesa" || t != "d"))
+				bad("its first entry is not the directory " \
+				    "nctx-mesa: " name)
+			else if (entries && index(name, "nctx-mesa/") != 1)
+				bad("not under nctx-mesa/: " name)
+		} else {
+			if (!entries && (name != "lib" || t != "d"))
+				bad("its first entry is not the directory lib: " \
+				    name)
+			else if (entries == 1 && (name != "lib/firmware" || \
+			    t != "d"))
+				bad("its second entry is not the directory " \
+				    "lib/firmware: " name)
+			else if (entries > 1 && index(name, "lib/firmware/") != 1)
+				bad("not under lib/firmware/: " name)
+			else if (t == "l" && index(name, "lib/firmware/nvidia/") \
+			    != 1)
+				bad("a link out of lib/firmware/nvidia/: " name)
+		}
+		for (p = name; (i = match(p, /\/[^\/]*$/)) > 0; ) {
+			p = substr(p, 1, i - 1)
+			if (p in link)
+				bad("a name through a link: " name)
+		}
+		if (t == "l") {
+			link[name] = 1
+			target[name] = $11
+		}
 		if (t == "-" && $2 != 1)
 			bad("a hard link: " name)
 		if (substr($1, 4, 1) ~ /[sS]/ || substr($1, 7, 1) ~ /[sS]/)
@@ -118,6 +216,9 @@ archive_why() {
 		entries++
 	}
 	END {
+		for (l in target)
+			if (!why && through(l, target[l]))
+				bad("a link through a link: " l)
 		if (!why && !entries)
 			why = "no entry"
 		if (why)
@@ -137,10 +238,12 @@ archive_why() {
 }
 
 if [ "${1:-}" = -c ]; then
-	[ $# -eq 2 ] || die "usage: kernel-verify.sh -c <archive>"
-	WHY=$(archive_why "$2")
+	[ $# -eq 2 ] || [ $# -eq 3 ] ||
+	    die "usage: kernel-verify.sh -c <archive> [nctx-mesa|gpu-fw]"
+	KIND=${3:-nctx-mesa}
+	WHY=$(archive_why "$2" "$KIND")
 	[ -z "$WHY" ] || die "$2 refused: $WHY"
-	echo "kernel-verify: $2 ok (an archive for nctx-mesa)"
+	echo "kernel-verify: $2 ok (an archive for $KIND)"
 	exit 0
 fi
 
@@ -176,9 +279,11 @@ BLOB="$4"
 GOT=$(sha256sum "$OUT/$BLOB" | cut -d' ' -f1)
 [ "$GOT" = "$SHA" ] || die "blob $BLOB hash MISMATCH (tampered?)"
 
-if [ "$FLAVOR" = nctx-mesa ]; then
-	WHY=$(archive_why "$OUT/$BLOB")
+case $FLAVOR in
+nctx-mesa|gpu-fw)
+	WHY=$(archive_why "$OUT/$BLOB" "$FLAVOR")
 	[ -z "$WHY" ] || die "$BLOB refused: $WHY"
-fi
+	;;
+esac
 
 echo "kernel-verify: $FLAVOR $VER ok ($BLOB)"

@@ -31,7 +31,9 @@
  * one line each, the root's files as they were.  A good root: each of
  * the five read through the root's own names and links as the
  * overlay's, read-only, nosuid and nodev, /run/swm/mesa the overlay's
- * directory, read-only too; and no descriptor left.
+ * directory, read-only too; and no descriptor left.  Then the GSP
+ * firmware, held, kept by the delete and bound over a root of Void's
+ * layout (firmware()).
  */
 
 #include "bin/scrotwmd/guest.h"
@@ -363,7 +365,7 @@ take(int dri)
 	    "mesa: native context ignored: gpu: venus\n") == 0,
 	    "a Venus capset: the overlay ignored, one line");
 	said[0] = '\0';
-	initramfs_delete(old, fd);
+	initramfs_delete(old, fd >= 0 ? GMESA_DIR : NULL);
 	check(fstatat(old, "nctx-mesa", &st, AT_SYMLINK_NOFOLLOW) == -1 &&
 	    errno == ENOENT && fstatat(old, "init", &st, 0) == -1 &&
 	    strncmp(said, "initramfs deleted: ", 19) == 0,
@@ -397,7 +399,7 @@ take(int dri)
 	fd = gmesa_take(old, dri);
 	check(fd >= 0 && said[0] == '\0',
 	    "native context: the overlay taken, nothing said");
-	initramfs_delete(old, fd);
+	initramfs_delete(old, fd >= 0 ? GMESA_DIR : NULL);
 	(void)snprintf(p, sizeof(p), "%s/old/nctx-mesa/lib/libgbm.so.1.0.0",
 	    top);
 	check(strcmp(got(p), "overlay") == 0 &&
@@ -515,6 +517,94 @@ bind(int dri)
 }
 
 /* The namespace of our own, as root of it; 0, or -1 when there is none. */
+/*
+ * The GSP firmware (gfw_take, gfw_bind): an initramfs with
+ * lib/firmware/nvidia/<version>/ beside a module in lib/ and init; a root
+ * of Void's layout, /lib a link to usr/lib, with a firmware file of its
+ * own.  No nvidia/: nothing taken, nothing said.  Taken: the delete
+ * leaves lib/firmware and lib, and takes init, the module and all else.
+ * Bound: the root's /lib/firmware reads the archive's file, the root's
+ * own hidden, read-only, nosuid, nodev and noexec.  A root with no
+ * /lib/firmware: no bind, one line, the clone closed.
+ */
+static void
+firmware(void)
+{
+	struct statvfs	vfs;
+	struct stat	st;
+	char		d[128], p[192];
+	int		old, fw, r, n0 = nfds();
+
+	old = initramfs(0);
+	said[0] = '\0';
+	check(gfw_take(old) == -1 && said[0] == '\0',
+	    "firmware: no nvidia/: nothing taken, nothing said");
+	(void)close(old);
+
+	old = initramfs(0);
+	(void)snprintf(p, sizeof(p), "%s/old/lib/firmware", top);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/old/lib/firmware/nvidia", top);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/old/lib/firmware/nvidia/595", top);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p),
+	    "%s/old/lib/firmware/nvidia/595/gsp_ga10x.bin", top);
+	put(p, "gsp");
+	said[0] = '\0';
+	fw = gfw_take(old);
+	check(fw >= 0 && said[0] == '\0', "firmware: taken, nothing said");
+	initramfs_delete(old, GFW_DIR);
+	check(fstatat(old, "init", &st, 0) == -1 &&
+	    fstatat(old, "lib/mod.ko", &st, 0) == -1 &&
+	    strcmp(got(p), "gsp") == 0 &&
+	    strcmp(said, "initramfs deleted: 2 entries\n") == 0,
+	    "firmware: the delete leaves lib/firmware, takes init and the "
+	    "module");
+	(void)close(old);
+
+	/* Void's root: /lib a link to usr/lib, a firmware file of its own. */
+	r = root(ROOT_GOOD, d, sizeof(d));
+	(void)snprintf(p, sizeof(p), "%s/usr/lib/firmware", d);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/usr/lib/firmware/root.bin", d);
+	put(p, "root");
+	(void)snprintf(p, sizeof(p), "%s/lib", d);
+	(void)symlink("usr/lib", p);
+	said[0] = '\0';
+	check(gfw_bind(fw, r) == 0 &&
+	    strcmp(said, "firmware: bound over /lib/firmware\n") == 0,
+	    "firmware: bound, one line");
+	(void)snprintf(p, sizeof(p),
+	    "%s/lib/firmware/nvidia/595/gsp_ga10x.bin", d);
+	check(strcmp(got(p), "gsp") == 0, "firmware: the root's /lib/firmware "
+	    "reads the archive's file");
+	(void)snprintf(p, sizeof(p), "%s/usr/lib/firmware/root.bin", d);
+	check(got(p)[0] == '\0', "firmware: the root's own file hidden");
+	(void)snprintf(p, sizeof(p), "%s/usr/lib/firmware", d);
+	check(statvfs(p, &vfs) == 0 && (vfs.f_flag & ST_RDONLY) &&
+	    (vfs.f_flag & ST_NOSUID) && (vfs.f_flag & ST_NODEV) &&
+	    (vfs.f_flag & ST_NOEXEC),
+	    "firmware: read-only, nosuid, nodev and noexec");
+	(void)close(r);
+
+	/* A root with no /lib/firmware: no bind, one line. */
+	old = initramfs(0);
+	(void)snprintf(p, sizeof(p), "%s/old/lib/firmware", top);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/old/lib/firmware/nvidia", top);
+	(void)mkdir(p, 0755);
+	fw = gfw_take(old);
+	(void)close(old);
+	r = root(ROOT_GOOD, d, sizeof(d));
+	said[0] = '\0';
+	check(fw >= 0 && gfw_bind(fw, r) == -1 && lines() == 1 &&
+	    strncmp(said, "firmware: not bound: no /lib/firmware ", 38) == 0,
+	    "firmware: a root with no /lib/firmware: no bind, one line");
+	(void)close(r);
+	check(nfds() == n0, "firmware: no descriptor left");
+}
+
 static int
 ns(void)
 {
@@ -579,6 +669,7 @@ main(void)
 		dri = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		take(dri);
 		bind(dri);
+		firmware();
 		printf("\n--- %d/%d passed, %d failed ---\n",
 		    tests - failures, tests, failures);
 		(void)fflush(stdout);

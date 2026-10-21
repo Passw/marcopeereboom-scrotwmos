@@ -2,7 +2,7 @@ build: the core objects fit a kernel they are built into
 
 NVIDIA's two core objects, nv-kernel.o and nv-modeset-kernel.o, are
 made by NVIDIA's own makefiles, outside kbuild, and linked into
-vmlinux by the graft (scripts/nvidia-graft.sh).  Built in, they meet
+vmlinux by the graft (the tree's Makefile).  Built in, they meet
 two of the kernel's rules a module's link does not check.  Returns go
 through the return thunk the kernel's retbleed mitigation patches
 (MITIGATION_RETHUNK): objtool refuses every bare "ret" in vmlinux, and

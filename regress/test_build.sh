@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=81
+PLAN=86
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -533,10 +533,11 @@ fi
 # read back on; its initramfs one file, /init, the static swm-scrub as
 # it ships, with no test backend in it; and the package's three kernel
 # blobs.  The guest's Mesa overlay indexes and packs files of its own
-# (nctx-mesa), held by its own cases: these read the kernels' alone.
-# The make kernel above has made it.
-if [ "$(awk '$1 !~ /^nctx-mesa/ { print $1 }' "$OUT/index" | sort |
-    uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
+# (nctx-mesa), and so does the GSP firmware (gpu-fw), each held by its
+# own cases: these read the kernels' alone.  The make kernel above has
+# made it.
+if [ "$(awk '$1 !~ /^nctx-mesa/ && $1 != "gpu-fw" { print $1 }' \
+    "$OUT/index" | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
     "gfxvm:1 guest-std:1 netvm:1 scrub:1 " ]
 then
 	pass "make kernel indexes four flavors, guest-std, netvm, scrub, gfxvm"
@@ -1293,6 +1294,100 @@ nrefused() {
 	! sh "$KV" -c "$1" > "$WORK/kvc.log" 2>&1 &&
 	    grep -qF "refused: $2" "$WORK/kvc.log"
 }
+
+# ── The GSP firmware's archive (doc/design-vfio-copyout.md) ─────────────
+
+# What the listing takes and refuses of a gpu-fw archive, on archives
+# built to break it, as the overlay's are: lib, lib/firmware, then all
+# under lib/firmware/; a relative link that stays under
+# lib/firmware/nvidia/ taken, as linux-firmware's between chips are; an
+# entry outside, an init, an absolute link, a link out of
+# lib/firmware/nvidia/ (by its name or by where it leads), a setuid bit
+# and a total past GPU_FW_MAX each refused; and kernel-verify.sh lists
+# the archive its signed gpu-fw line names.
+fhead() {
+	newc lib 040755 ""
+	newc lib/firmware 040755 ""
+	newc lib/firmware/nvidia 040755 ""
+	newc lib/firmware/nvidia/1.0 040755 ""
+	newc lib/firmware/nvidia/1.0/gsp_ga10x.bin 0100644 "GSP"
+}
+frefused() {
+	! sh "$KV" -c "$1" gpu-fw > "$WORK/kvf.log" 2>&1 &&
+	    grep -qF "refused: $2" "$WORK/kvf.log"
+}
+{ fhead; newc lib/firmware/nvidia/ad107 040755 ""
+    newc lib/firmware/nvidia/ad107/gsp.bin 0120777 "../1.0/gsp_ga10x.bin"
+    ntrail; pad 512; } | zstd -q > "$WORK/fok.zst"
+if sh "$KV" -c "$WORK/fok.zst" gpu-fw > /dev/null 2>&1; then
+	pass "gpu-fw: the listing takes the firmware and a relative link in it"
+else
+	fail "gpu-fw: the listing refused a good firmware archive"
+fi
+{ fhead; newc etc 040755 ""; ntrail; } | zstd -q > "$WORK/fout.zst"
+{ fhead; newc lib/firmware/nvidia/init 0100755 "x"; ntrail; } |
+    zstd -q > "$WORK/finit.zst"
+{ fhead; newc lib/firmware/nvidia/a 0120777 "/etc/passwd"; ntrail; } |
+    zstd -q > "$WORK/fabs.zst"
+{ fhead; newc lib/firmware/nvidia/b 0120777 "../../../init"; ntrail; } |
+    zstd -q > "$WORK/fesc.zst"
+{ fhead; newc lib/firmware/c 0120777 "nvidia/1.0"; ntrail; } |
+    zstd -q > "$WORK/fdir.zst"
+{ fhead; newc lib/firmware/nvidia/su 0104755 "x"; ntrail; } |
+    zstd -q > "$WORK/fsuid.zst"
+{ newc nctx-mesa 040755 ""; ntrail; } | zstd -q > "$WORK/fnctx.zst"
+# Through a link: a name that runs into one, as the unpacker follows
+# it; a target whose text stays inside but whose path passes a link that
+# leads elsewhere (c to nvidia/w, then a three levels up from it).
+{ fhead; newc lib/firmware/nvidia/l 0120777 "1.0"
+    newc lib/firmware/nvidia/l/x.bin 0100644 "x"; ntrail; } |
+    zstd -q > "$WORK/fthru.zst"
+{ fhead; newc lib/firmware/nvidia/p 040755 ""
+    newc lib/firmware/nvidia/p/q 040755 ""
+    newc lib/firmware/nvidia/p/q/c 0120777 "../../w"
+    newc lib/firmware/nvidia/p/q/a 0120777 "c/../../../x"; ntrail; } |
+    zstd -q > "$WORK/fchain.zst"
+if frefused "$WORK/fout.zst" "not under lib/firmware/: etc" &&
+    frefused "$WORK/finit.zst" "an entry named init" &&
+    frefused "$WORK/fabs.zst" "an absolute link" &&
+    frefused "$WORK/fesc.zst" "a link out of lib/firmware/nvidia/" &&
+    frefused "$WORK/fdir.zst" "a link out of lib/firmware/nvidia/" &&
+    frefused "$WORK/fsuid.zst" "setuid or setgid" &&
+    frefused "$WORK/fnctx.zst" "its first entry is not the directory lib" &&
+    frefused "$WORK/fthru.zst" "a name through a link" &&
+    frefused "$WORK/fchain.zst" "a link through a link"
+then
+	pass "gpu-fw: the listing refuses an entry outside, an init, an" \
+	    "absolute link, links out or through links, setuid, the" \
+	    "overlay's shape"
+else
+	sed 's/^/    /' "$WORK/kvf.log"
+	fail "gpu-fw: the listing took an archive it must refuse"
+fi
+_max=$(sed -n 's/^GPU_FW_MAX=//p' "$KV")
+mkdir -p "$WORK/fbig/lib/firmware/nvidia" && truncate -s $((_max + 1)) \
+    "$WORK/fbig/lib/firmware/nvidia/big" && (cd "$WORK/fbig" &&
+    printf 'lib\nlib/firmware\nlib/firmware/nvidia\nlib/firmware/nvidia/big\n' |
+    cpio -o -H newc --quiet | zstd -q -T1) > "$WORK/fbig.zst"
+if frefused "$WORK/fbig.zst" "unpacks past GPU_FW_MAX"; then
+	pass "gpu-fw: the listing refuses a total past GPU_FW_MAX"
+else
+	fail "gpu-fw: an archive past GPU_FW_MAX was taken"
+fi
+rm -rf "$WORK/fbig"
+if [ ! -f "$KEYDIR/kernel.sec" ]; then
+	skip_note "no kernel key at $KEYDIR to sign an index" 1
+elif mkdir "$WORK/fi" && cp "$WORK/finit.zst" "$WORK/fi/gpu-fw-1.0.cpio.zst" &&
+    printf 'gpu-fw 1.0 %s gpu-fw-1.0.cpio.zst\n' \
+    "$(sha256sum < "$WORK/fi/gpu-fw-1.0.cpio.zst" | cut -c1-64)" \
+    > "$WORK/fi/index" && signify -S -s "$KEYDIR/kernel.sec" \
+    -m "$WORK/fi/index" -x "$WORK/fi/index.sig" &&
+    ! sh "$KV" gpu-fw "$WORK/fi" > "$WORK/fi.log" 2>&1 &&
+    grep -q "refused: an entry named init" "$WORK/fi.log"; then
+	pass "gpu-fw: kernel-verify.sh lists the archive its signed line names"
+else
+	fail "gpu-fw: kernel-verify.sh took a signed archive with an init"
+fi
 # A line of the index (the Makefile's index_line) moved forward and then
 # back to bytes already in it goes on top again, as the first line of a
 # name is the one taken; one already the first of its name, beside
@@ -1602,6 +1697,19 @@ else
 		pass "the package carries the overlay and its manifest"
 	else
 		fail "the package does not carry the overlay and its manifest"
+	fi
+	# The GSP firmware too, its gpu-fw line verified from the packed
+	# tree, its files NVIDIA's at the graft's version.
+	_fv=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
+	_fw=gpu-fw-$_fv.cpio.zst
+	if [ -n "$_pkg" ] && zstd -dcq "$_pkg" | tar -tf - |
+	    grep -qx "./usr/local/build/kernel/$_fw" &&
+	    sh "$KV" gpu-fw "$OUT" > /dev/null 2>&1 &&
+	    zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
+	    grep -qx "lib/firmware/nvidia/$_fv/gsp_ga10x\.bin"; then
+		pass "gpu-fw: the package carries the firmware, verified"
+	else
+		fail "gpu-fw: the package does not carry the verified firmware"
 	fi
 	_img=$OUT/dom0root/usr/local/build/kernel
 	if [ -n "$_pkg" ] && (cd "$ROOT" && make "$OUT/dom0root.done") \

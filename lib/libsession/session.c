@@ -2204,9 +2204,17 @@ session_blob_open(struct session_config *cfg, const char *name,
 	return (0);
 }
 
-int
-session_nctx_open(const char *root, struct session_config *cfg, char *line,
-    size_t len)
+/*
+ * An archive the signed index names beside the blob, for a VM on the
+ * tree's guest-std alone: its flavor's line resolved, the file held to
+ * max by its size before it is read, then read through against the
+ * line's digest.  "what" names the archive in a refusal's line.  1 with
+ * it in initrd_fd and initrd_hash; 0 with why in line, nothing open.
+ */
+static int
+vm_archive_open(const char *root, struct session_config *cfg,
+    const char *flavor, unsigned long long max, const char *maxname,
+    const char *what, char *line, size_t len)
 {
 	struct stat	 st;
 	char		 blob[SESSION_PATH_MAX], want[SESSION_HASH_MAX];
@@ -2214,44 +2222,73 @@ session_nctx_open(const char *root, struct session_config *cfg, char *line,
 	off_t		 n;
 	int		 fd;
 
-	line[0] = '\0';
-	/*
-	 * Only the tree's guest-std: a config's own kernel is not ours to
-	 * vouch for, and the net VM boots another flavor.
-	 */
-	if (cfg->kind != SESSION_KIND_VM || cfg->kernel_path != NULL ||
-	    cfg->net == SESSION_NET_TRUNK || cfg->scrub ||
-	    cfg->kernel_fd <= 0 || cfg->initrd_fd > 0)
-		return (0);
-	if (kernel_blob_resolve(root, NULL, "nctx-mesa", blob, sizeof(blob),
+	if (kernel_blob_resolve(root, NULL, flavor, blob, sizeof(blob),
 	    want, sizeof(want), why, sizeof(why)) != 0) {
-		(void)snprintf(line, len, "mesa: no native context: %s", why);
+		(void)snprintf(line, len, "%s: %s", what, why);
 		return (0);
 	}
 	/* Its size first: a file past the bound is not read at all. */
-	if (stat(blob, &st) == 0 && st.st_size > (off_t)NCTX_MESA_MAX) {
-		(void)snprintf(line, len, "mesa: no native context: %s: %lld "
-		    "bytes, past NCTX_MESA_MAX", blob, (long long)st.st_size);
+	if (stat(blob, &st) == 0 && st.st_size > (off_t)max) {
+		(void)snprintf(line, len, "%s: %s: %lld bytes, past %s", what,
+		    blob, (long long)st.st_size, maxname);
 		return (0);
 	}
-	if ((fd = vm_file_open("nctx-mesa", blob, O_RDONLY, cfg->initrd_hash,
+	if ((fd = vm_file_open(flavor, blob, O_RDONLY, cfg->initrd_hash,
 	    &n, why, sizeof(why))) < 0) {
-		(void)snprintf(line, len, "mesa: no native context: %s", why);
+		(void)snprintf(line, len, "%s: %s", what, why);
 		return (0);
 	}
-	if (n > (off_t)NCTX_MESA_MAX || strcmp(cfg->initrd_hash, want) != 0) {
-		(void)snprintf(line, len, "mesa: no native context: %s: %s",
-		    blob, n > (off_t)NCTX_MESA_MAX ? "past NCTX_MESA_MAX" :
-		    "not the digest the signed index names");
+	if (n > (off_t)max || strcmp(cfg->initrd_hash, want) != 0) {
+		if (n > (off_t)max)
+			(void)snprintf(line, len, "%s: %s: past %s", what, blob,
+			    maxname);
+		else
+			(void)snprintf(line, len, "%s: %s: not the digest the "
+			    "signed index names", what, blob);
 		(void)close(fd);
 		cfg->initrd_hash[0] = '\0';
 		return (0);
 	}
 	cfg->initrd_fd = fd;
-	warnx("session %s: nctx-mesa %s %lld bytes sha256=%s (signed index)",
-	    cfg->name != NULL ? cfg->name : "-", blob, (long long)n,
+	warnx("session %s: %s %s %lld bytes sha256=%s (signed index)",
+	    cfg->name != NULL ? cfg->name : "-", flavor, blob, (long long)n,
 	    cfg->initrd_hash);
 	return (1);
+}
+
+/*
+ * A VM that may take an archive: the tree's guest-std, a plain VM's, no
+ * initramfs of its own yet.  A config's own kernel is not ours to vouch
+ * for, and the net VM and the scrub boot other flavors.
+ */
+static int
+vm_archive_may(const struct session_config *cfg)
+{
+	return (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL &&
+	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub &&
+	    cfg->kernel_fd > 0 && cfg->initrd_fd <= 0);
+}
+
+int
+session_nctx_open(const char *root, struct session_config *cfg, char *line,
+    size_t len)
+{
+	line[0] = '\0';
+	if (!vm_archive_may(cfg) || cfg->vfio_group > 0)
+		return (0);
+	return (vm_archive_open(root, cfg, "nctx-mesa", NCTX_MESA_MAX,
+	    "NCTX_MESA_MAX", "mesa: no native context", line, len));
+}
+
+int
+session_gpufw_open(const char *root, struct session_config *cfg, char *line,
+    size_t len)
+{
+	line[0] = '\0';
+	if (!vm_archive_may(cfg) || cfg->vfio_group <= 0)
+		return (0);
+	return (vm_archive_open(root, cfg, "gpu-fw", GPU_FW_MAX,
+	    "GPU_FW_MAX", "gpu: no firmware", line, len));
 }
 
 int
@@ -3447,19 +3484,25 @@ session_rootfs_ok(int pin, const struct session_config *cfg, char *errbuf,
 }
 
 /*
- * Whether the blob's initramfs, the native-context overlay, goes to the
- * VMM: only on native context, and only while the file is within
- * NCTX_MESA_MAX, read again here with fstat: the guest's kernel unpacks
- * it into the guest's RAM before PID 1 could refuse it.  Venus and no
- * GPU never get it.
+ * Whether the blob's initramfs, one of the tree's two archives, goes to
+ * the VMM, read again here with fstat while the file is within its
+ * bound: the guest's kernel unpacks it into the guest's RAM before PID
+ * 1 could refuse it.  The native-context overlay only on native context,
+ * within NCTX_MESA_MAX; the GSP firmware only to a VM with a whole GPU
+ * (vfio_group, which has no -G), within GPU_FW_MAX.  Venus and no GPU
+ * get neither.
  */
 static int
-nctx_given(const struct session_config *cfg)
+archive_given(const struct session_config *cfg)
 {
 	struct stat	st;
 
+	if (fstat(cfg->initrd_fd, &st) != 0 || !S_ISREG(st.st_mode))
+		return (0);
+	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0 &&
+	    !cfg->scrub)
+		return (st.st_size <= (off_t)GPU_FW_MAX);
 	return (cfg->vm_gpu != NULL && strcmp(cfg->vm_gpu, "nctx") == 0 &&
-	    fstat(cfg->initrd_fd, &st) == 0 && S_ISREG(st.st_mode) &&
 	    st.st_size <= (off_t)NCTX_MESA_MAX);
 }
 
@@ -3477,7 +3520,7 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 	if (cfg->kernel_fd > 0)
 		keep[n++] = cfg->kernel_fd;
 	if (cfg->initrd_fd > 0 && (cfg->kernel_path != NULL ||
-	    nctx_given(cfg)))
+	    archive_given(cfg)))
 		keep[n++] = cfg->initrd_fd;	/* -i, as session_bus_argv */
 	if (cfg->disk_fd > 0)
 		keep[n++] = cfg->disk_fd;
@@ -3628,7 +3671,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		 * signed index; the VMM gives it hvc0 for its console, and
 		 * a config's own kernel ttyS0.  The descriptor does not say
 		 * which, so we do.  The blob's one initramfs is the
-		 * native-context overlay (session_nctx_open), below.
+		 * native-context overlay or the GSP firmware (session_nctx_open,
+		 * session_gpufw_open), below.
 		 */
 		if (cfg->kernel_path == NULL)
 			argv[ac++] = (char *)"-B";
@@ -3636,7 +3680,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		argv[ac++] = (char *)cfg->kernel_hash;
 	}
 	if (cfg->initrd_fd > 0 && (cfg->kernel_path != NULL ||
-	    nctx_given(cfg))) {
+	    archive_given(cfg))) {
 		argv[ac++] = (char *)"-i";
 		if ((argv[ac++] = argnum(cfg->initrd_fd, buf, len, &off)) ==
 		    NULL)

@@ -21,7 +21,7 @@
 # tree, each with the line the build checks in the patched source, a line
 # the patch itself adds; the blame patch's three other lines too; so are
 # the patches to NVIDIA's source, kernel/nvidia/patches, as the graft
-# checks them (scripts/nvidia-graft.sh), and its pin's form.  The
+# checks them (the Makefile's graft), and its pin's form.  The
 # patches are one series, numbered in the order they apply, applied to
 # the one pinned source every kernel is built from (the host's, guest-std
 # and netvm).  A
@@ -62,7 +62,7 @@ PRIO_DRM=0008-drm-priority-by-the-master-s-file.patch
 PRIO_I915=0009-i915-priority-by-the-master-s-file.patch
 PRIO_XE=0010-xe-priority-by-the-master-s-file.patch
 # What it gives a guest with a whole NVIDIA GPU: NVIDIA's open driver,
-# grafted at drivers/gpu/nvidia-open (scripts/nvidia-graft.sh), built
+# grafted at drivers/gpu/nvidia-open by the Makefile, built
 # in after drm/ (doc/design-vfio-copyout.md, decision 1).
 NVHOOK=0011-gpu-NVIDIA-s-open-driver-built-in-after-drm.patch
 NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
@@ -202,26 +202,14 @@ else
 fi
 
 # The source a kernel was built from, when it is this tree's pin and
-# patches (build/kernel/src/.pin, as the Makefile writes it): every
-# checked line is in it.
-# As the Makefile makes it: the pin's words, then the patches in C
-# order, each name and digest, one space between words.
-set -- $(cat "$ROOT/kernel/upstream")
-_pin="$*"
-for _p in "$ROOT"/kernel/patches/*.patch; do
-	[ -f "$_p" ] || continue
-	_pin="$_pin $(basename "$_p") $(sha256sum < "$_p" | cut -c1-64)"
-done
-# On x86_64 the graft's pin, patches and script follow, as the
-# Makefile's KPIN_LINE has them.
+# patches (build/kernel/src/.pin): every checked line is in it.  The pin
+# is the Makefile's own KPIN_LINE, read from make: the source's pin, the
+# patches' digests, the patch loop's and the graft's recipe text, and on
+# x86_64 NVIDIA's pin and patches.
+_pin=$(make -s -C "$ROOT" BUILDDIR="$BUILDDIR" \
+    --eval 'tkp_kpin: ; @echo "tkp-pin $(KPIN_LINE)"' tkp_kpin 2>/dev/null |
+    sed -n 's/^tkp-pin //p')
 _nvver=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
-if [ "$(uname -m)" = x86_64 ]; then
-	_pin="$_pin nvidia $(cat "$ROOT/kernel/nvidia/upstream")"
-	for _p in "$ROOT"/kernel/nvidia/patches/*.patch \
-	    "$ROOT/scripts/nvidia-graft.sh"; do
-		_pin="$_pin $(basename "$_p") $(sha256sum < "$_p" | cut -c1-64)"
-	done
-fi
 _ver=$(cut -d' ' -f1 "$ROOT/kernel/upstream")
 _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||

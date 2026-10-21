@@ -221,7 +221,7 @@ $(KTAR):
 KPATCHES := $(sort $(wildcard kernel/patches/*.patch))
 
 # NVIDIA's open GPU kernel driver, grafted into the source on x86_64
-# (scripts/nvidia-graft.sh, kernel/patches/0011): its source pinned in
+# (kernel/patches/0011; the graft below): its source pinned in
 # kernel/nvidia/upstream, fetched once and held to its sha256 as the
 # kernel's is, and its patches, kernel/nvidia/patches.  The version is
 # the guest root's nvidia package's (doc/design-vfio-copyout.md, "One
@@ -233,9 +233,15 @@ NVSHA = $(word 2,$(NVUPSTREAM))
 NVTAR = $(KOUT)/dl/open-gpu-kernel-modules-$(NVVER).tar.gz
 NVPATCHES := $(sort $(wildcard kernel/nvidia/patches/*.patch))
 NVGRAFT = $(filter x86_64,$(KHOSTARCH))
+# The patch loop's and the graft's own text (patches_apply, nv_graft,
+# below), by digest: a change to either is a new source, as a patch's.
+KRECIPE_SUM := $(shell sed -n -e '/^patches_apply = /,/^done$$/p' \
+	-e '/^define nv_graft$$/,/^endef$$/p' Makefile | sha256sum | \
+	cut -c1-64)
+
 KPIN_LINE := $(strip $(KUPSTREAM) $(foreach p,$(KPATCHES),$(notdir $(p)) \
-	$(shell sha256sum < $(p) | cut -c1-64)) $(if $(NVGRAFT),nvidia \
-	$(NVUPSTREAM) $(foreach p,$(NVPATCHES) scripts/nvidia-graft.sh, \
+	$(shell sha256sum < $(p) | cut -c1-64)) recipe $(KRECIPE_SUM) \
+	$(if $(NVGRAFT),nvidia $(NVUPSTREAM) $(foreach p,$(NVPATCHES), \
 	$(notdir $(p)) $(shell sha256sum < $(p) | cut -c1-64))))
 
 $(NVTAR):
@@ -275,6 +281,81 @@ kernel-pin:
 # mtime, and a file a removed patch had changed would otherwise go back
 # to an old time and keep its patched object.
 KTMP = $(KOUT)/src/.extract
+
+# A patch series applied to a source: $(1) the patches, $(2) the tree,
+# $(3) its name.  Each in name order, with no fuzz, and exactly one
+# "Check: <file> <text>" line, whose text must then be in the file.
+patches_apply = @for p in $(1); do \
+	patch -p1 -N -s -F0 --no-backup-if-mismatch -d $(2) < $$p || \
+	    { echo "kernel: $$p does not apply to $(3)" >&2; exit 1; }; \
+	[ "$$(grep -c '^Check: ' $$p)" = 1 ] || \
+	    { echo "kernel: $$p has not one Check line" >&2; exit 1; }; \
+	f=$$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' $$p); \
+	t=$$(sed -n 's/^Check: [^ ]* //p' $$p); \
+	[ -n "$$t" ] && grep -qF -- "$$t" "$(2)/$$f" || \
+	    { echo "kernel: $$p: its Check line is not in $$f" >&2; \
+	    exit 1; }; \
+	echo "kernel: patched with $$(basename $$p)"; \
+done
+
+# NVIDIA's driver grafted into the extracted source, before it takes
+# its name (kernel/patches/0011's DRM_NVIDIA_OPEN), in a directory of its
+# own: its patches, its version.mk held to the pin; its two core objects
+# built by NVIDIA's own makefiles, stamped as the kernel is (no user,
+# host or clock), so two grafts are byte for byte one; kernel-open copied
+# to drivers/gpu/nvidia-open with every link resolved, without its module
+# makefile, dkms.conf, nvidia-uvm (CUDA's unified memory) or
+# nvidia-peermem (InfiniBand).  In nv-modeset-kernel.o the globals it
+# shares with nv-kernel.o, and its own xz decoder (lib/xz's names), are
+# made local: linked once into vmlinux they would be defined twice.
+# Module.symvers beside it: every EXPORT_SYMBOL* of the source, for
+# conftest.sh's export checks, as there is none without modules
+# (kernel/nvidia/patches/0002).
+NVG = $(KOUT)/src/.nvgraft
+NVSRC = $(NVG)/open-gpu-kernel-modules-$(NVVER)
+NVKSRC = $(KTMP)/linux-$(KVER)
+NVDST = $(NVKSRC)/drivers/gpu/nvidia-open
+NVSTAMPS = NV_BUILD_USER=swm NV_BUILD_HOST=scrotwmos \
+	DATE='echo Thu Jan  1 00:00:00 UTC 1970'
+nv_defined = LC_ALL=C awk '$$2 ~ /^[TDRB]$$/ { print $$3 }' | LC_ALL=C sort -u
+define nv_graft
+	rm -rf $(NVG) && mkdir -p $(NVG)
+	tar -C $(NVG) -xmzf $(NVTAR)
+	$(call patches_apply,$(NVPATCHES),$(NVSRC),open-gpu-kernel-modules-$(NVVER))
+	@v=$$(sed -n 's/^NVIDIA_VERSION = //p' $(NVSRC)/version.mk); \
+	    [ "$$v" = "$(NVVER)" ] || { echo "kernel: NVIDIA's version.mk" \
+	    "says '$$v', the pin $(NVVER)" >&2; exit 1; }
+	env -u MAKEFLAGS -u MAKELEVEL make -C $(NVSRC) -j$$(nproc) \
+	    $(NVSTAMPS) kernel-open/nvidia/nv-kernel.o_binary \
+	    kernel-open/nvidia-modeset/nv-modeset-kernel.o_binary \
+	    > $(NVG)/core.log 2>&1 || { tail -20 $(NVG)/core.log >&2; \
+	    echo "kernel: NVIDIA's core objects did not build" >&2; exit 1; }
+	cp -RL $(NVSRC)/kernel-open $(NVDST)
+	rm -rf $(addprefix $(NVDST)/,Makefile dkms.conf nvidia-uvm \
+	    nvidia-peermem)
+	nm $(NVDST)/nvidia/nv-kernel.o_binary | $(nv_defined) > $(NVG)/k.syms
+	nm $(NVDST)/nvidia-modeset/nv-modeset-kernel.o_binary | \
+	    $(nv_defined) > $(NVG)/m.syms
+	{ comm -12 $(NVG)/k.syms $(NVG)/m.syms; grep '^xz_' $(NVG)/m.syms || \
+	    :; } | LC_ALL=C sort -u > $(NVG)/local.syms
+	test -s $(NVG)/local.syms
+	objcopy --localize-symbols=$(NVG)/local.syms \
+	    $(NVDST)/nvidia-modeset/nv-modeset-kernel.o_binary
+	@echo "kernel: $$(wc -l < $(NVG)/local.syms) of" \
+	    "nv-modeset-kernel.o's globals made local"
+	cd $(NVKSRC) && LC_ALL=C grep -rhoE --include='*.c' \
+	    --include='*.h' \
+	    'EXPORT_SYMBOL(_GPL|_NS|_NS_GPL)?\( *[A-Za-z_][A-Za-z0-9_]*' . | \
+	    LC_ALL=C awk -F'(' '{ gsub(/ /, "", $$2); t = $$1; \
+	    sub(/_NS/, "", t); print $$2 "\t" t }' | LC_ALL=C sort -u | \
+	    LC_ALL=C awk -F'\t' \
+	    '{ printf "0x00000000\t%s\tvmlinux\t%s\t\n", $$1, $$2 }' \
+	    > $(NVDST)/Module.symvers
+	echo $(NVVER) > $(NVDST)/VERSION
+	@echo "kernel: NVIDIA's $(NVVER) at drivers/gpu/nvidia-open" \
+	    "($$(wc -l < $(NVDST)/Module.symvers) exported symbols listed)"
+	rm -rf $(NVG)
+endef
 $(KSRC)/Makefile: $(KTAR) $(KPIN) $(if $(NVGRAFT),$(NVTAR))
 	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
 	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
@@ -287,21 +368,9 @@ ifneq ($(NVGRAFT),)
 endif
 	rm -rf $(KSRC) $(KTMP) && mkdir -p $(KTMP)
 	tar -C $(KTMP) -xmf $(KTAR)
-	@d=$(KTMP)/linux-$(KVER); for p in $(KPATCHES); do \
-		patch -p1 -N -s -F0 --no-backup-if-mismatch -d $$d < $$p || \
-		    { echo "kernel: $$p does not apply to linux-$(KVER)" >&2; \
-		    exit 1; }; \
-		[ "$$(grep -c '^Check: ' $$p)" = 1 ] || \
-		    { echo "kernel: $$p has not one Check line" >&2; exit 1; }; \
-		f=$$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' $$p); \
-		t=$$(sed -n 's/^Check: [^ ]* //p' $$p); \
-		[ -n "$$t" ] && grep -qF -- "$$t" "$$d/$$f" || \
-		    { echo "kernel: $$p: its Check line is not in $$f" >&2; \
-		    exit 1; }; \
-		echo "kernel: patched with $$(basename $$p)"; \
-	done
+	$(call patches_apply,$(KPATCHES),$(KTMP)/linux-$(KVER),linux-$(KVER))
 ifneq ($(NVGRAFT),)
-	sh scripts/nvidia-graft.sh $(NVTAR) $(NVVER) $(KTMP)/linux-$(KVER)
+	$(nv_graft)
 endif
 	mv $(KTMP)/linux-$(KVER) $(KSRC) && rmdir $(KTMP)
 	touch $@
@@ -609,6 +678,33 @@ check-gpu-ids: $(KSRC)/Makefile libsession libcompat
 # The device models under ThreadSanitizer: needs clang (regress/Makefile).
 check-tsan:
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-tsan
+
+# The graft twice, from the pinned sources, each into a kernel source of
+# its own, and the two compared byte for byte: the stamps hold no user,
+# host or clock, and nothing else of the build may differ (x86_64 only).
+CHECK_GRAFT = $(KOUT)/check-graft
+check-graft: $(KSRC)/Makefile
+	@[ -n "$(NVGRAFT)" ] || { echo "check-graft: x86_64 only" >&2; exit 1; }
+	rm -rf $(CHECK_GRAFT)
+	for i in 1 2; do \
+		mkdir -p $(CHECK_GRAFT)/$$i && \
+		cp -a $(KSRC) $(CHECK_GRAFT)/$$i/linux && \
+		rm -rf $(CHECK_GRAFT)/$$i/linux/drivers/gpu/nvidia-open && \
+		$(MAKE) --no-print-directory nv-graft \
+		    NVG=$(CHECK_GRAFT)/$$i/nvg \
+		    NVKSRC=$(CHECK_GRAFT)/$$i/linux || exit 1; \
+	done
+	diff -r $(CHECK_GRAFT)/1/linux/drivers/gpu/nvidia-open \
+	    $(CHECK_GRAFT)/2/linux/drivers/gpu/nvidia-open
+	cmp -s $(CHECK_GRAFT)/1/linux/drivers/gpu/nvidia-open/VERSION \
+	    $(KSRC)/drivers/gpu/nvidia-open/VERSION
+	diff -r $(CHECK_GRAFT)/1/linux/drivers/gpu/nvidia-open \
+	    $(KSRC)/drivers/gpu/nvidia-open
+	@echo "check-graft: two grafts and the source's are byte for byte one"
+	rm -rf $(CHECK_GRAFT)
+nv-graft: $(if $(NVGRAFT),$(NVTAR))
+	$(nv_graft)
+.PHONY: check-graft nv-graft
 
 check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
@@ -1256,6 +1352,76 @@ $(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) scripts/kernel-verify.sh \
 nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 .PHONY: nctx-mesa
 
+# --- the GSP firmware (doc/design-vfio-copyout.md) --------------------------
+#
+# NVIDIA's GSP firmware for a VM with a whole GPU, the files of Void's
+# nonfree nvidia-firmware at the graft's version (kernel/nvidia/upstream),
+# never another: the package is fetched from MIRROR's nonfree (the
+# mirror is the builder's to name, and xbps checks its signature with
+# the host's keys, as the bar font is), and refused unless its version
+# is the graft's.  Its gsp_*.bin files are packed as
+# lib/firmware/nvidia/<version>/, the directories above them first, root's,
+# 0644 and 0755, every time the epoch, in name order, uncompressed in a
+# newc archive that zstd packs; listed as kernel-verify.sh lists a
+# gpu-fw archive before it is signed, then put beside the kernel blobs
+# with its line in the signed index.  dom0 only carries it: the launcher
+# gives it to a VM with a whole GPU alone (lib/libsession, -i).
+GPUFW_DIR = $(BUILDDIR)/gpu-fw
+GPUFW_XBPS = $(GPUFW_DIR)/nvidia-firmware-$(NVVER).xbps
+GPUFW_CPIO = gpu-fw-$(NVVER).cpio.zst
+$(GPUFW_DIR)/mirror: gpu-fw-stamp
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(MIRROR)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(MIRROR)' > $@
+gpu-fw-stamp:
+$(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
+	$(call mirror_given,gpu-fw)
+	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
+	install -d $(GPUFW_DIR)/root/var/db/xbps/keys
+	cp /var/db/xbps/keys/*.plist $(GPUFW_DIR)/root/var/db/xbps/keys/
+	XBPS_ARCH=x86_64 xbps-install -y -S -i -r $(GPUFW_DIR)/root \
+	    -c $(GPUFW_DIR)/pkgs -D -R $(MIRROR)/nonfree nvidia-firmware \
+	    >/dev/null
+	@set -- $(GPUFW_DIR)/pkgs/nvidia-firmware-$(NVVER)_*.x86_64.xbps; \
+	    [ $$# -eq 1 ] && [ -f "$$1" ] || { echo "gpu-fw: $(MIRROR)/nonfree" \
+	    "has no nvidia-firmware $(NVVER) (kernel/nvidia/upstream):" \
+	    "$$(ls $(GPUFW_DIR)/pkgs)" >&2; exit 1; }; mv "$$1" $@
+	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
+
+$(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) scripts/kernel-verify.sh \
+    kernel/keys/kernel.pub
+	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
+	mkdir -p $(GPUFW_DIR)/x $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)
+	zstd -dcq $(GPUFW_XBPS) | tar -C $(GPUFW_DIR)/x -xf - \
+	    ./usr/lib/firmware/nvidia/$(NVVER)
+	@cd $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER) && \
+	    [ -z "$$(find . ! -type d ! -name 'gsp_*.bin')" ] && \
+	    [ -z "$$(find . -name 'gsp_*.bin' ! -type f)" ] && \
+	    [ -n "$$(find . -name 'gsp_*.bin')" ] || { echo "gpu-fw:" \
+	    "nvidia-firmware $(NVVER) is not gsp_*.bin files alone" >&2; \
+	    exit 1; }
+	cp $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER)/gsp_*.bin \
+	    $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)/
+	find $(GPUFW_DIR)/tree -type d -exec chmod 0755 {} +
+	find $(GPUFW_DIR)/tree -type f -exec chmod 0644 {} +
+	find $(GPUFW_DIR)/tree -exec touch -h -d @0 {} +
+	cd $(GPUFW_DIR)/tree && find lib -print | LC_ALL=C sort | \
+	    cpio -o -H newc -R 0:0 --reproducible --quiet | zstd -19 -q -T1 \
+	    > $(GPUFW_DIR)/$(GPUFW_CPIO)
+	sh scripts/kernel-verify.sh -c $(GPUFW_DIR)/$(GPUFW_CPIO) gpu-fw
+	mkdir -p $(KOUT)
+	cmp -s $(GPUFW_DIR)/$(GPUFW_CPIO) $(KOUT)/$(GPUFW_CPIO) || \
+	    cp $(GPUFW_DIR)/$(GPUFW_CPIO) $(KOUT)/$(GPUFW_CPIO)
+	$(call index_line,gpu-fw,$(NVVER),$(KOUT)/$(GPUFW_CPIO))
+	sh scripts/kernel-verify.sh gpu-fw $(KOUT)
+	@echo "gpu-fw: $(GPUFW_CPIO) $$(wc -c < $(KOUT)/$(GPUFW_CPIO))" \
+	    "bytes, sha256 $$(sha256sum < $(KOUT)/$(GPUFW_CPIO) | cut -c1-64)"
+	rm -rf $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
+	touch $@
+
+gpu-fw: $(KOUT)/.indexed-gpu-fw
+.PHONY: gpu-fw gpu-fw-stamp
+
 # What each static binary of the one Mesa build links: the agent iris,
 # zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
 # driver; none a vtest socket client, RenderDoc or a Vulkan loader
@@ -1680,7 +1846,8 @@ PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
 	'($$1 == "guest-std" || $$1 == "netvm" || $$1 == "scrub" || \
-	$$1 == "nctx-mesa" || $$1 == "nctx-mesa-manifest") && \
+	$$1 == "nctx-mesa" || $$1 == "nctx-mesa-manifest" || \
+	$$1 == "gpu-fw") && \
 	!s[$$1]++ { print $$4 }' \
 	$(BUILDDIR)/kernel/index 2>/dev/null))
 PKG_KT = $(PKG_STAGE)/usr/local
@@ -1710,13 +1877,15 @@ PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 
 $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
     $(call KDONE,netvm) $(call KDONE,scrub) $(KOUT)/.indexed-nctx-mesa \
+    $(KOUT)/.indexed-gpu-fw \
     $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
-	@[ $(words $(PKG_BLOBS)) -eq 5 ] || { echo "pkg: no guest-std, netvm" \
-	    "and scrub blobs, and no nctx-mesa and its manifest, in" \
-	    "$(BUILDDIR)/kernel (make kernel nctx-mesa)" >&2; exit 1; }
+	@[ $(words $(PKG_BLOBS)) -eq 6 ] || { echo "pkg: no guest-std, netvm" \
+	    "and scrub blobs, no nctx-mesa and its manifest, or no gpu-fw," \
+	    "in $(BUILDDIR)/kernel (make kernel nctx-mesa gpu-fw)" >&2; \
+	    exit 1; }
 	rm -rf $(PKG_STAGE)
 	install -D -m 0755 $(MUSL_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
@@ -1732,7 +1901,7 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
 		install -D -m 0644 $(BUILDDIR)/kernel/$$f \
 		    $(PKG_KT)/build/kernel/$$f || exit 1; \
 	done
-	for f in guest-std netvm scrub nctx-mesa nctx-mesa-manifest; do \
+	for f in guest-std netvm scrub nctx-mesa nctx-mesa-manifest gpu-fw; do \
 		sh $(PKG_KT)/scripts/kernel-verify.sh $$f \
 		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
 		    "packed $$f tree does not verify" >&2; exit 1; }; \

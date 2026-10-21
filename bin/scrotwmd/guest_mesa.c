@@ -55,6 +55,7 @@
 
 #define GMESA_ATTR		(MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | \
 				    MOUNT_ATTR_NODEV)
+#define GFW_ATTR		(GMESA_ATTR | MOUNT_ATTR_NOEXEC)
 
 /* The files bound over the root's: its real files, not their links. */
 static const char *const	gmesa_bound[] = {
@@ -128,9 +129,11 @@ gmesa_take(int oldroot, int dri)
  * into it — the modules above all — are freed, while our own text
  * stays resident for the life of the guest, as any running program's
  * does (the archive itself the kernel freed after unpacking it).  The
- * one entry it keeps, keep at the top, is the overlay PID 1 holds: its
- * files stay in the guest's memory for the VM's life.  Counts what it
- * unlinked; returns 0 when every unlink succeeded.
+ * one tree it keeps, keep, a path from the top, is the archive PID 1
+ * holds: the overlay, or the firmware with the directories above it,
+ * entered and emptied of all else but never unlinked; its files stay in
+ * the guest's memory for the VM's life.  Counts what it unlinked;
+ * returns 0 when every unlink succeeded.
  */
 static int
 delete_tree(int dfd, dev_t dev, const char *keep, unsigned long *gone)
@@ -138,8 +141,12 @@ delete_tree(int dfd, dev_t dev, const char *keep, unsigned long *gone)
 	DIR		*d;
 	struct dirent	*e;
 	struct stat	 st;
+	const char	*rest;
+	size_t		 len = 0;
 	int		 sub, rv = 0;
 
+	if (keep != NULL)
+		len = strcspn(keep, "/");
 	d = fdopendir(dfd);
 	if (d == NULL) {
 		(void)close(dfd);
@@ -148,8 +155,13 @@ delete_tree(int dfd, dev_t dev, const char *keep, unsigned long *gone)
 	while ((e = readdir(d)) != NULL) {
 		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
 			continue;
-		if (keep != NULL && strcmp(e->d_name, keep) == 0)
-			continue;
+		rest = NULL;
+		if (keep != NULL && strlen(e->d_name) == len &&
+		    strncmp(e->d_name, keep, len) == 0) {
+			if (keep[len] == '\0')
+				continue;
+			rest = keep + len + 1;
+		}
 		if (fstatat(dirfd(d), e->d_name, &st,
 		    AT_SYMLINK_NOFOLLOW) != 0) {
 			rv = -1;
@@ -160,8 +172,10 @@ delete_tree(int dfd, dev_t dev, const char *keep, unsigned long *gone)
 		if (S_ISDIR(st.st_mode)) {
 			sub = openat(dirfd(d), e->d_name,
 			    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-			if (sub < 0 || delete_tree(sub, dev, NULL, gone) != 0)
+			if (sub < 0 || delete_tree(sub, dev, rest, gone) != 0)
 				rv = -1;
+			if (rest != NULL)
+				continue;
 			if (unlinkat(dirfd(d), e->d_name, AT_REMOVEDIR) != 0)
 				rv = -1;
 			else
@@ -176,7 +190,7 @@ delete_tree(int dfd, dev_t dev, const char *keep, unsigned long *gone)
 }
 
 void
-initramfs_delete(int oldroot, int mesa)
+initramfs_delete(int oldroot, const char *keep)
 {
 	struct stat	st;
 	char		line[80];
@@ -196,8 +210,7 @@ initramfs_delete(int oldroot, int mesa)
 		guest_say(line);
 		return;
 	}
-	if (delete_tree(fd, st.st_dev, mesa >= 0 ? GMESA_DIR : NULL,
-	    &gone) == 0)
+	if (delete_tree(fd, st.st_dev, keep, &gone) == 0)
 		(void)snprintf(line, sizeof(line),
 		    "initramfs deleted: %lu entries\n", gone);
 	else
@@ -328,14 +341,14 @@ gmesa_rundir(int root)
 	return (fd);
 }
 
-/* fd, a mount not yet placed, made read-only, nosuid and nodev. */
+/* fd, a mount not yet placed, given set (GMESA_ATTR or GFW_ATTR). */
 static int
-gmesa_seal(int fd, unsigned int flags)
+gmesa_seal(int fd, unsigned int flags, uint64_t set)
 {
 	struct mount_attr	attr;
 
 	memset(&attr, 0, sizeof(attr));
-	attr.attr_set = GMESA_ATTR;
+	attr.attr_set = set;
 	return ((int)syscall(SYS_mount_setattr, fd, "", AT_EMPTY_PATH | flags,
 	    &attr, sizeof(attr)));
 }
@@ -383,7 +396,7 @@ gmesa_bind(int mesa, int root)
 	}
 	if ((run = gmesa_rundir(root)) == -1)
 		goto out;
-	if (gmesa_seal(mesa, AT_RECURSIVE) != 0 ||
+	if (gmesa_seal(mesa, AT_RECURSIVE, GMESA_ATTR) != 0 ||
 	    gmesa_place(mesa, run) != 0) {
 		gmesa_say("native context not bound", "not placed on /"
 		    GMESA_RUN, errno);
@@ -395,7 +408,7 @@ gmesa_bind(int mesa, int root)
 		    gmesa_bound[i]);
 		from[i] = (int)syscall(SYS_open_tree, mesa, path,
 		    OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW);
-		if (from[i] == -1 || gmesa_seal(from[i], 0) != 0) {
+		if (from[i] == -1 || gmesa_seal(from[i], 0, GMESA_ATTR) != 0) {
 			gmesa_say("native context not bound", "no clone of a "
 			    "file of the five", errno);
 			goto out;
@@ -420,5 +433,70 @@ out:
 	if (run != -1)
 		(void)close(run);
 	(void)close(mesa);
+	return (rv);
+}
+
+int
+gfw_take(int oldroot)
+{
+	struct stat	st;
+	char		line[GMESA_LINE];
+	int		fd;
+
+	if (fstatat(oldroot, GFW_DIR "/nvidia", &st, AT_SYMLINK_NOFOLLOW) !=
+	    0) {
+		if (errno != ENOENT) {
+			(void)snprintf(line, sizeof(line), "firmware: no "
+			    GFW_DIR "/nvidia: errno %d\n", errno);
+			guest_say(line);
+		}
+		return (-1);
+	}
+	if (!S_ISDIR(st.st_mode)) {
+		guest_say("firmware: " GFW_DIR "/nvidia is not a directory\n");
+		return (-1);
+	}
+	fd = (int)syscall(SYS_open_tree, oldroot, GFW_DIR, OPEN_TREE_CLONE |
+	    OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW | AT_RECURSIVE);
+	if (fd == -1) {
+		(void)snprintf(line, sizeof(line), "firmware: no clone of "
+		    GFW_DIR ": errno %d\n", errno);
+		guest_say(line);
+	}
+	return (fd);
+}
+
+int
+gfw_bind(int fw, int root)
+{
+	struct open_how	how;
+	char		line[GMESA_LINE];
+	int		to, rv = -1;
+
+	/*
+	 * The root's own firmware directory, its links followed in it but
+	 * never onto another mount: a /lib/firmware that leads to /dev or
+	 * /proc would bind the firmware over them.
+	 */
+	memset(&how, 0, sizeof(how));
+	how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+	to = (int)syscall(SYS_openat2, root, GFW_DIR, &how, sizeof(how));
+	if (to == -1) {
+		(void)snprintf(line, sizeof(line), "firmware: not bound: no "
+		    "/" GFW_DIR " directory: errno %d\n", errno);
+		guest_say(line);
+	} else if (gmesa_seal(fw, AT_RECURSIVE, GFW_ATTR) != 0 ||
+	    gmesa_place(fw, to) != 0) {
+		(void)snprintf(line, sizeof(line), "firmware: not bound over "
+		    "/" GFW_DIR ": errno %d\n", errno);
+		guest_say(line);
+	} else {
+		guest_say("firmware: bound over /" GFW_DIR "\n");
+		rv = 0;
+	}
+	if (to != -1)
+		(void)close(to);
+	(void)close(fw);
 	return (rv);
 }

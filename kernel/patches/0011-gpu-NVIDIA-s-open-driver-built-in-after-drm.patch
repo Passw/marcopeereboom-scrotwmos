@@ -3,7 +3,7 @@ gpu: NVIDIA's open driver, built in, after drm
 A guest given a whole NVIDIA GPU runs NVIDIA's own driver
 (doc/design-vfio-copyout.md, decision 1): its open kernel driver,
 grafted at drivers/gpu/nvidia-open from the source kernel/nvidia/
-upstream pins and kernel/nvidia/patches (scripts/nvidia-graft.sh),
+upstream pins and kernel/nvidia/patches (the tree's Makefile),
 built into the kernel, which has no modules.  DRM_NVIDIA_OPEN builds
 it; it links after drm/, so its initcalls run after drm_core_init's,
 in the order nvidia, nvidia-modeset, nvidia-drm.
@@ -25,7 +25,7 @@ Check: drivers/gpu/Makefile obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
 +	help
 +	  NVIDIA's open-gpu-kernel-modules at the version
 +	  kernel/nvidia/upstream pins, grafted at nvidia-open/ by
-+	  scripts/nvidia-graft.sh and built into the kernel: nvidia,
++	  the tree's Makefile and built into the kernel: nvidia,
 +	  nvidia-modeset and nvidia-drm, linked in that order after drm/.
 --- a/drivers/gpu/Makefile
 +++ b/drivers/gpu/Makefile

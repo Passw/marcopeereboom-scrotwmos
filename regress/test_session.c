@@ -682,6 +682,128 @@ test_nctx_open(void)
 }
 
 /*
+ * session_gpufw_open, as session_nctx_open's cases: the GSP firmware
+ * given only to a VM with a whole GPU (vfio_group) on the tree's
+ * guest-std, whose signed index names it on its gpu-fw line and whose
+ * file holds to that digest within GPU_FW_MAX.  Such a VM never gets the
+ * overlay, nor any other VM the firmware; the scrub neither.
+ * GPU_FW_MAX is kernel-verify.sh's.
+ */
+static void
+test_gpufw_open(void)
+{
+	struct session_config	cfg;
+	char			tree[] = "/tmp/gpufw-XXXXXX", p[PATH_MAX];
+	char			cmd[2 * PATH_MAX + 64], line[512];
+	char			rroot[PATH_MAX], dg[SESSION_HASH_MAX];
+	char			text[512];
+	unsigned long long	max = 0;
+	FILE			*fp;
+	int			before, fd;
+
+	tests_run++;
+	if (system("command -v signify >/dev/null 2>&1") != 0)
+		SKIP("gpufw: no signify");
+	if (repo_root(rroot, sizeof(rroot)) != 0)
+		FAIL("gpufw: repo root");
+	if (snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", rroot) >=
+	    (int)sizeof(p))
+		FAIL("gpufw: path too long");
+	if ((fp = fopen(p, "r")) != NULL) {
+		while (fgets(line, sizeof(line), fp) != NULL)
+			if (sscanf(line, "GPU_FW_MAX=%llu", &max) == 1)
+				break;
+		(void)fclose(fp);
+	}
+	ASSERT(max == GPU_FW_MAX, "gpufw: GPU_FW_MAX is kernel-verify.sh's");
+
+	if (mkdtemp(tree) == NULL)
+		FAIL("gpufw: mkdtemp");
+	(void)snprintf(cmd, sizeof(cmd), "mkdir -p %s/kernel/keys "
+	    "%s/build/kernel && signify -G -n -p %s/kernel/keys/kernel.pub "
+	    "-s %s/kernel/keys/kernel.sec", tree, tree, tree, tree);
+	if (system(cmd) != 0)
+		FAIL("gpufw: the tree's key");
+	(void)snprintf(p, sizeof(p), "%s/build/kernel/gpu-fw-595.104.02."
+	    "cpio.zst", tree);
+	if (write_file(p, "a firmware\n", 0644) != 0)
+		FAIL("gpufw: the archive");
+	(void)snprintf(cmd, sizeof(cmd), "sha256sum %s | cut -c1-64 > "
+	    "%s/dg", p, tree);
+	if (system(cmd) != 0)
+		FAIL("gpufw: sha256sum");
+	(void)snprintf(cmd, sizeof(cmd), "%s/dg", tree);
+	if ((fp = fopen(cmd, "r")) == NULL ||
+	    fgets(dg, sizeof(dg), fp) == NULL)
+		FAIL("gpufw: read the digest");
+	(void)fclose(fp);
+	dg[strcspn(dg, "\n")] = '\0';
+	(void)snprintf(text, sizeof(text), "guest-std 7.2.9 %064d "
+	    "Image-guest-std-7.2.9\ngpu-fw 595.104.02 %s "
+	    "gpu-fw-595.104.02.cpio.zst\n", 0, dg);
+	(void)snprintf(cmd, sizeof(cmd), "%s/build/kernel/index", tree);
+	if (write_file(cmd, text, 0644) != 0 || nctx_sign(tree) != 0)
+		FAIL("gpufw: the index");
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = NULL;
+	cfg.kernel_fd = 7;
+	cfg.initrd_fd = 0;
+	before = open_fds();
+
+	/* No whole GPU: neither asked, nothing said. */
+	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    line[0] == '\0' && cfg.initrd_fd == 0,
+	    "gpufw: no whole GPU: none, nothing said");
+
+	/* A whole GPU: the firmware given, the overlay never. */
+	cfg.vfio_group = 17;
+	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    line[0] == '\0' && cfg.initrd_fd == 0,
+	    "gpufw: a whole GPU is never given the overlay");
+	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 1 &&
+	    cfg.initrd_fd > 2 && strcmp(cfg.initrd_hash, dg) == 0 &&
+	    line[0] == '\0', "gpufw: a whole GPU: the signed firmware given");
+	(void)close(cfg.initrd_fd);
+	cfg.initrd_fd = 0;
+
+	/* The scrub, and a config's own kernel: not asked. */
+	cfg.scrub = 1;
+	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    line[0] == '\0' && cfg.initrd_fd == 0, "gpufw: the scrub: none");
+	cfg.scrub = 0;
+	cfg.kernel_path = "/boot/vmlinuz";
+	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    line[0] == '\0' && cfg.initrd_fd == 0,
+	    "gpufw: a config's own kernel: none");
+	cfg.kernel_path = NULL;
+
+	/* Off its digest: none, said. */
+	if (write_file(p, "another firmware\n", 0644) != 0)
+		FAIL("gpufw: tamper");
+	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "gpu: no firmware") != NULL &&
+	    strstr(line, "not the digest the signed index names") != NULL &&
+	    cfg.initrd_fd == 0, "gpufw: a file off the index's digest: none, "
+	    "said");
+
+	/* Past GPU_FW_MAX: refused by its size, before a byte is read. */
+	fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	ASSERT(fd >= 0 && ftruncate(fd, (off_t)GPU_FW_MAX + 1) == 0,
+	    "gpufw: a sparse firmware past the bound");
+	(void)close(fd);
+	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	    strstr(line, "past GPU_FW_MAX") != NULL && cfg.initrd_fd == 0,
+	    "gpufw: a firmware past GPU_FW_MAX: none, said");
+	ASSERT(open_fds() == before, "gpufw: nothing left open");
+
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", tree);
+	(void)system(cmd);
+	PASS();
+}
+
+/*
  * The GPU scrub's config (doc/design-gpu-scrub.md): fixed in code,
  * valid as it is; its argv the blob (-B), -X after the GPU's -C -V -A,
  * -f, its RAM and one vCPU, no -u; and the refusals: scrub on another
@@ -2688,6 +2810,41 @@ test_bus_argv(void)
 		    strcmp(argv[8], "-b") == 0 &&
 		    session_bus_fds(&cfg, keep) == 3,
 		    "bus argv: an overlay past NCTX_MESA_MAX: no -i");
+		/*
+		 * A VM with a whole GPU: the GSP firmware as -i, within
+		 * GPU_FW_MAX, whatever vm_gpu says; none past it.
+		 */
+		{
+			char	huge_f[] = "/tmp/gpufwbig-XXXXXX";
+			int	hfd, gi;
+
+			hfd = mkstemp(huge_f);
+			ASSERT(hfd > 2 && ftruncate(hfd, (off_t)GPU_FW_MAX +
+			    1) == 0, "bus argv: a firmware past GPU_FW_MAX");
+			(void)unlink(huge_f);
+			cfg.vfio_container = 16;
+			cfg.vfio_group = 17;
+			cfg.vfio_fns = "0000:01:00.0";
+			cfg.vm_gpu = NULL;
+			cfg.initrd_fd = bfd;
+			ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) ==
+			    0, "bus argv: a whole GPU's");
+			for (gi = 0; argv[gi] != NULL; gi++)
+				if (strcmp(argv[gi], "-i") == 0)
+					break;
+			ASSERT(argv[gi] != NULL && atoi(argv[gi + 1]) == bfd &&
+			    strcmp(argv[gi + 2], "-I") == 0,
+			    "bus argv: a whole GPU's firmware: -i -I");
+			cfg.initrd_fd = hfd;
+			ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) ==
+			    0, "bus argv: a whole GPU's, firmware too big");
+			for (gi = 0; argv[gi] != NULL; gi++)
+				ASSERT(strcmp(argv[gi], "-i") != 0,
+				    "bus argv: a firmware past GPU_FW_MAX: no -i");
+			(void)close(hfd);
+			cfg.vfio_container = cfg.vfio_group = 0;
+			cfg.vfio_fns = NULL;
+		}
 		(void)close(sfd);
 		(void)close(bfd);
 		cfg.vm_gpu = NULL;
@@ -9592,6 +9749,7 @@ main(int argc, char *argv[])
 	test_vm_vcpus();
 	test_blob();
 	test_nctx_open();
+	test_gpufw_open();
 	test_scrub_config();
 	test_launcher_tree();
 	test_tree_file_ok();

@@ -4,8 +4,8 @@
 # net VM's and the scrub VM's overlays (netvm.fragment, scrub.fragment)
 # state each line here off again.
 #
-# NVIDIA's open driver, built in (kernel/patches/0011,
-# scripts/nvidia-graft.sh): a guest given a whole NVIDIA GPU runs
+# NVIDIA's open driver, built in (kernel/patches/0011, grafted by the
+# Makefile): a guest given a whole NVIDIA GPU runs
 # NVIDIA's own driver.  Every
 # VM's kernel carries it, the gfx VM's too; with no NVIDIA GPU each of
 # its three parts says so in one line and stops.  x86_64 only: the graft
