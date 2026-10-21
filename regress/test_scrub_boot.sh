@@ -23,7 +23,11 @@
 # the scrub flavor's kernel with swm-scrub's test build as /init (its
 # ivshmem backend, BAR2 the "VRAM"), one a mode, indexed and signed with
 # a key this suite makes, never the tree's.  L1 holds the device as PID 1
-# does and runs the monitor's routine (regress/scrub_drive) once a leg:
+# does and runs the monitor's routine (regress/scrub_drive) once a leg.
+# The device's ROM record is the test world's: a first leg, record, on
+# the report image's index, finds none and records what the probe read
+# (the owner's approval, sealed with a test master); the legs after read
+# it, the ROM approved, and go on to the scrub:
 #
 #   signature: the index signed with another key: "signature", the
 #      index refused, vfio-pci never bound;
@@ -126,6 +130,7 @@ index() {
 	signify -S -s "$3/kernel.sec" -m "$K/index.$1" -x "$K/index.$1.sig" ||
 	    die "signing index.$1"
 }
+index record blob-report "$OUT/key"
 index clean blob-report "$OUT/key"
 index silent blob-silent "$OUT/key"
 index panic blob-panic "$OUT/key"
@@ -191,9 +196,16 @@ hasnt() {
 	fi
 }
 
-for _l in signature digest silent panic stale clean; do
+for _l in record signature digest silent panic stale clean; do
 	leg $_l
 done
+
+# The record leg holds no assert of its own: every leg after needs its
+# record, so its lines are shown when it wrote none.
+if ! grep -q "^scrub_drive: record written " "$OUT/record.leg"; then
+	echo "the record leg wrote no record:"
+	tail -8 "$OUT/record.leg" | sed 's/^/    /'
+fi
 
 has signature "scrubinit: signature exit 1" "signature: not clean"
 has signature "scrub: signature; " "signature: \"signature\""

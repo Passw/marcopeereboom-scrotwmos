@@ -23,8 +23,15 @@
  * children.  Its gpu: lines on stderr; the verdict's words on stdout.
  * Exit 0 clean, 1 not clean, 2 a bad command line.
  *
- * usage: scrub_drive [-n] [-B bridge] -g group -w bar -s size -l left
- *            -r regs vmm fn[,fn...]
+ * The card's ROM record lives in the directory -d, sealed with a test
+ * master, never a real world's; the monitor's reader opens it, as
+ * monitor_keys_gpu does /swmdata/gpu.  No directory: no record, and the
+ * cycle holds the card "no recorded ROM" before any scrub.  With -a the
+ * test world approves what the probe read when it found no record, as
+ * the approval does: sealed, into the directory; the card held.
+ *
+ * usage: scrub_drive [-an] [-B bridge] [-d dir] -g group -w bar -s size
+ *            -l left -r regs vmm fn[,fn...]
  */
 
 #define _GNU_SOURCE
@@ -35,13 +42,65 @@
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
+#include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/sysfs.h"
 #include "lib/libcompat/strl.h"
+
+/* The test world's master: the suite's, never a real world's. */
+static uint8_t	master[KEYS_MASTER_LEN];
+static int	dirfd = -1;
+
+static int
+drive_rom(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
+    struct gpu_rom_note *note, int *has_note)
+{
+	(void)note;
+	*has_note = 0;
+	if (dirfd < 0)
+		return (1);
+	return (gpu_rom_rec_read(dirfd, master, id, rec));
+}
+
+/* The test world's record of what the probe read, into the directory. */
+static void
+record_out(const struct mon_scrub *s)
+{
+	struct gpu_rom_rec	rec;
+	uint8_t			buf[512];
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	size_t			len;
+	int			fd;
+
+	rec = s->probe.read;
+	rec.id = s->job.id;
+	rec.when = (uint64_t)time(NULL);
+	if ((len = gpu_rom_rec_seal(master, &rec, name, buf,
+	    sizeof(buf))) == 0) {
+		warnx("the record: not sealed");
+		return;
+	}
+	if ((fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0 ||
+	    write(fd, buf, len) != (ssize_t)len || fsync(fd) != 0) {
+		warn("the record %s", name);
+		if (fd >= 0)
+			(void)close(fd);
+		return;
+	}
+	(void)close(fd);
+	fprintf(stderr, "scrub_drive: record written %s src %s len %llu "
+	    "watched %llu\n", name, gpu_rom_src_words(rec.src),
+	    (unsigned long long)rec.len, (unsigned long long)rec.watched);
+}
 
 static void
 drive_say(const char *line)
@@ -68,13 +127,30 @@ static const struct mon_scrub_ops	drive_ops = {
 	.cleanup = drive_cleanup,
 	.alert = drive_alert,
 	.say = drive_say,
+	.rom_read = drive_rom,
 };
+
+/* The card's address, vendor and device, from sysfs, into job->id. */
+static void
+ids(struct mon_scrub_job *job)
+{
+	char	dir[PATH_MAX], v[32];
+
+	(void)strlcpy(job->id.addr, job->fn[0], sizeof(job->id.addr));
+	if (snprintf(dir, sizeof(dir), "/sys/bus/pci/devices/%s",
+	    job->fn[0]) >= (int)sizeof(dir))
+		errx(2, "%s: path too long", job->fn[0]);
+	if (sys_line(dir, "vendor", v, sizeof(v)) == 0)
+		job->id.vendor = (uint32_t)strtoul(v, NULL, 16);
+	if (sys_line(dir, "device", v, sizeof(v)) == 0)
+		job->id.device = (uint32_t)strtoul(v, NULL, 16);
+}
 
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: scrub_drive [-n] [-B bridge] -g group -w bar "
-	    "-s size -l left -r regs vmm fn[,fn...]\n");
+	fprintf(stderr, "usage: scrub_drive [-an] [-B bridge] [-d dir] "
+	    "-g group -w bar -s size -l left -r regs vmm fn[,fn...]\n");
 	exit(2);
 }
 
@@ -100,18 +176,26 @@ main(int argc, char *argv[])
 	struct pollfd		 pfd[2];
 	char			*fns, *f, *sv;
 	pid_t			 pid;
-	int			 c, st, wait_ms;
+	int			 c, st, wait_ms, approve = 0, wrote = 0;
 
 	memset(&job, 0, sizeof(job));
 	job.flr = 1;
 	job.group = -1;
 	job.win = -1;
-	while ((c = getopt(argc, argv, "B:g:l:nr:s:w:")) != -1) {
+	while ((c = getopt(argc, argv, "aB:d:g:l:nr:s:w:")) != -1) {
 		switch (c) {
+		case 'a':
+			approve = 1;
+			break;
 		case 'B':
 			if (strlcpy(job.bridge, optarg, sizeof(job.bridge)) >=
 			    sizeof(job.bridge))
 				usage();
+			break;
+		case 'd':
+			if ((dirfd = open(optarg, O_RDONLY | O_DIRECTORY |
+			    O_NOFOLLOW | O_CLOEXEC)) < 0)
+				err(2, "-d %s", optarg);
 			break;
 		case 'g':
 			job.group = (int)num(optarg, "-g");
@@ -137,7 +221,8 @@ main(int argc, char *argv[])
 	}
 	argc -= optind;
 	argv += optind;
-	if (argc != 2 || job.group < 0 || job.win < 0 || job.win > 5)
+	if (argc != 2 || job.group < 0 || job.win < 0 || job.win > 5 ||
+	    (approve && dirfd < 0))
 		usage();
 	if ((fns = strdup(argv[1])) == NULL)
 		err(1, "strdup");
@@ -151,7 +236,13 @@ main(int argc, char *argv[])
 	free(fns);
 	if (job.nfn == 0)
 		usage();
+	/*
+	 * The record's identity, as the monitor's job takes it from the
+	 * box (mon_scrub_job_of): the card's address and its ids.
+	 */
+	ids(&job);
 
+	memset(master, 0x7e, sizeof(master));
 	memset(&one, 0, sizeof(one));
 	mon_scrub_init(&s, &drive_ops, "/sys", "/dev", argv[0]);
 	if (mon_scrub_start(&s, &job, &one, 0) != 0)
@@ -170,6 +261,15 @@ main(int argc, char *argv[])
 		wait_ms = mon_scrub_step(&s, pfd[0].fd >= 0 &&
 		    pfd[0].revents != 0, pfd[1].fd >= 0 &&
 		    pfd[1].revents != 0);
+		/* The test world approves what the probe read. */
+		if (approve && !wrote && s.phase != MON_SCRUB_IDLE &&
+		    s.o != NULL && s.o->hand == GPU_HAND_HOLDING &&
+		    s.held == GPU_HELD_NO_RECORD &&
+		    s.probe.code == MON_PROBE_DONE &&
+		    s.probe.rom != MON_ROM_UNREAD) {
+			record_out(&s);
+			wrote = 1;
+		}
 	}
 	printf("%s\n", one.scrub == GPU_SCRUB_CLEAN ? "clean" :
 	    scrub_why_words(one.scrub_why, one.scrub_guest));

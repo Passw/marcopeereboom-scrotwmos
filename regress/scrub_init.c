@@ -23,7 +23,10 @@
  * the suite's tree in /tree, whose index each leg puts in place: the
  * index of that leg's test image, signed with the suite's key; for
  * "signature" another key's, and for "digest" the suite's over a blob
- * one byte off.  Each leg says
+ * one byte off.  The card's ROM record is the test world's, in /tmp/gpu:
+ * a first leg, "record", finds none, and the routine (scrub_drive -a)
+ * records what its probe read, as the owner's approval does; every leg
+ * after reads it and is approved, so the scrub runs.  Each leg says
  *
  *	scrubinit: <leg> begin
  *	scrubinit: <leg> exit <code>
@@ -54,6 +57,7 @@
 #define SI_SIZE		"67108864"	/* its memory, 64 MiB: the row's */
 #define SI_TREE		"/tree"
 #define SI_KDIR		SI_TREE "/build/kernel"
+#define SI_GPU		"/tmp/gpu"	/* the ROM record's, the test world's */
 
 static void
 off(void)
@@ -226,12 +230,17 @@ copy(const char *src, const char *dst)
 	return (rc);
 }
 
-/* One leg: its index in place, the routine run, the card read back. */
+/*
+ * One leg: its index in place, the routine run on the record in SI_GPU
+ * (approve: the test world records what the probe reads), the card read
+ * back.
+ */
 static void
-leg(const char *name, const char *addr, const char *rp, int group)
+leg(const char *name, const char *addr, const char *rp, int group,
+    int approve)
 {
 	char	src[256], g[16], ov[64], p[512], link[512], *drv;
-	char	*argv[17];
+	char	*argv[20];
 	pid_t	pid;
 	ssize_t	n;
 	int	st, i = 0;
@@ -249,6 +258,10 @@ leg(const char *name, const char *addr, const char *rp, int group)
 	(void)snprintf(g, sizeof(g), "%d", group);
 	argv[i++] = (char *)SI_TREE "/bin/scrub_drive";
 	argv[i++] = (char *)"-n";
+	if (approve)
+		argv[i++] = (char *)"-a";
+	argv[i++] = (char *)"-d";
+	argv[i++] = (char *)SI_GPU;
 	argv[i++] = (char *)"-B";
 	argv[i++] = (char *)rp;
 	argv[i++] = (char *)"-g";
@@ -312,8 +325,13 @@ main(void)
 	}
 	printf("scrubinit: device %s root port %s group %d\n", addr, rp,
 	    group);
+	if (mkdir(SI_GPU, 0700) != 0) {
+		printf("scrubinit: FAIL %s: %s\n", SI_GPU, strerror(errno));
+		off();
+	}
+	leg("record", addr, rp, group, 1);
 	for (i = 0; i < sizeof(legs) / sizeof(legs[0]); i++)
-		leg(legs[i], addr, rp, group);
+		leg(legs[i], addr, rp, group, 0);
 	printf("scrubinit: done\n");
 	off();
 	return (0);
