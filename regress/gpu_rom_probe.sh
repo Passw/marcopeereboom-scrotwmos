@@ -24,10 +24,11 @@
 # this box is not rebooted by a test.  The card goes back to nvidia on
 # every exit (regress/ada_hold.sh).
 #
-# usage: sudo sh regress/gpu_rom_probe.sh <outdir>
+# usage: sudo sh regress/gpu_rom_probe.sh <pci address> <outdir>
 #   env: BUILDDIR (default <repo>/build).
 set -u
-OUT=${1:?outdir}
+DEV=${1:?pci address}
+OUT=${2:?outdir}
 ME=gpu_rom_probe.sh
 NEED="gpu_rom_probe"
 . "$(dirname "$0")/ada_hold.sh"

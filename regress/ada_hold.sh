@@ -15,16 +15,21 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # ada_hold.sh -- an Ada card taken from nvidia for a root test, and
-# given back, sourced by regress/scrub_probe.sh and regress/vfio_start.sh.
-# The caller sets ME (its name, for its lines), OUT (its directory) and
-# NEED (the regress programs it runs), then calls ada_take, which
+# given back, sourced by regress/scrub_probe.sh, regress/vfio_start.sh
+# and regress/gpu_rom_probe.sh.  The caller sets ME (its name, for its
+# lines), DEV (the card's PCI address, its argument), OUT (its directory)
+# and NEED (the regress programs it runs), then calls ada_take, which
 # refuses unless only nvidia-powerd holds the card, stops it, keeps the
 # power control and reset_method as found, and sets the trap: on every
 # exit ada_give_back kills VMPG's process group if set (a VM holding the
 # card on vfio-pci), gives the card back to nvidia, puts both back and
 # starts nvidia-powerd again if it was stopped.
 
-DEV=0000:01:00.0
+case $DEV in
+[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]) ;;
+*)	echo "$ME: '$DEV' is not a PCI address (dddd:bb:dd.f)" >&2
+	exit 2 ;;
+esac
 SYS=/sys/bus/pci/devices/$DEV
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILDDIR:-$REPO/build}
@@ -81,7 +86,8 @@ ada_take() {
 	    { say "$DEV is on '$(driver)', not nvidia"; exit 2; }
 	for t in $NEED; do
 		[ -x "$BUILD/regress/$t" ] ||
-		    { say "no $BUILD/regress/$t (make -C regress)"; exit 2; }
+		    { say "no $BUILD/regress/$t (make -C regress ada-probes)"
+		    exit 2; }
 	done
 	apps=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader \
 	    2>/dev/null)

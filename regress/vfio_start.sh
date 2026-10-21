@@ -25,12 +25,13 @@
 # guest's bus and powers off.  The card goes back to nvidia on every
 # exit (regress/ada_hold.sh).
 #
-# usage: sudo sh regress/vfio_start.sh <outdir>
+# usage: sudo sh regress/vfio_start.sh <pci address> <outdir>
 #   env: BUILDDIR (default <repo>/build), KVER (default 7.2.9_1), KERNEL
 #   (the guest's kernel, default /boot/vmlinuz-KVER), INITRD (its -i,
 #   default an initramfs of pci_client alone), RUNS (default 10).
 set -u
-OUT=${1:?outdir}
+DEV=${1:?pci address}
+OUT=${2:?outdir}
 ME=vfio_start.sh
 NEED="vfio_start pci_client"
 . "$(dirname "$0")/ada_hold.sh"

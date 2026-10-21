@@ -716,8 +716,8 @@ $(B)/scrub_probe: $(SCRUB_PROBE_SRCS) ../bin/swm-scrub/scrub.h \
 	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ $(SCRUB_PROBE_SRCS)
 
 # The probe's VM A program: BAR1's rates from a guest through NVIDIA's Vulkan,
-# run by scrub_probe.sh in the bench guest, which loads it from the host's
-# root (doc/design-vm-vfio.md, "The measure").
+# in VM A's guest, whose initramfs scrub_probe.sh is given (it holds
+# NVIDIA's driver and Vulkan; doc/design-gpu-scrub.md, "The measure").
 $(B)/scrub_probe_vk: scrub_probe_vk.c | $(B)
 	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ scrub_probe_vk.c \
 	    -lvulkan
@@ -1242,6 +1242,11 @@ $(B)/vfio_start: vfio_start.c | $(B)
 $(B)/gpu_rom_probe: gpu_rom_probe.c ../lib/libdigest/sha256.c \
     ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_rom_probe.c ../lib/libdigest/sha256.c
+
+# What the card probes run as root on the host (regress/ada_hold.sh and
+# its callers), and what VM A's guest runs (scrub_probe_vk, Vulkan).
+ada-probes: $(B)/scrub_probe $(B)/scrub_probe_vk $(B)/vfio_start \
+    $(B)/pci_client $(B)/gpu_rom_probe
 
 # test_vm_panic.sh's /init: static, alone in its initramfs.
 $(B)/panic_client: panic_client.c | $(B)
@@ -2614,7 +2619,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

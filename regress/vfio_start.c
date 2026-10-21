@@ -23,8 +23,11 @@
  * -A, -M, a kernel and initramfs on -k and -i, -m and -c.  Its lines are
  * stamped from the exec, and from them: the reset's call and time, the
  * DMA map's size and time, DMA's coherence, the VMM's "booting" line and
- * the guest's first line; VmLck at "booting".  The function is on
- * vfio-pci already (regress/vfio_start.sh).  One "name value" line each,
+ * the guest's first line; VmLck at "booting".  -t sets the guest's own
+ * end, 30 s by default.  The function is on vfio-pci already
+ * (regress/vfio_start.sh; regress/scrub_probe.sh runs its VM A as one
+ * start with its own guest, every line of it kept).  One "name value"
+ * line each,
  * then the medians.  The exit is 0 when every start reached the guest's
  * first line with VmLck equal to its RAM.
  */
@@ -51,8 +54,8 @@
 
 #define VS_UID		1000		/* the VMM's user */
 #define VS_RUNS_MAX	32
-#define VS_RUN_S	120		/* a start's whole run, at most */
-#define VS_GUEST_S	30		/* the guest's own end (-t) */
+#define VS_RUN_PAD_S	90		/* a start's whole run past the guest's end */
+#define VS_GUEST_S	30		/* the guest's own end (-t), by default */
 
 struct start {
 	long	reset_ms;	/* the VMM's own count */
@@ -122,12 +125,12 @@ ms_of(const char *line)
 
 /*
  * One start: the VMM's lines read and stamped until it ends or
- * VS_RUN_S passes.  The guest's first line is the first that is not the
- * VMM's own ("swm-vmm:" prefix).
+ * VS_RUN_PAD_S past the guest's own end, guest_s, passes.  The guest's
+ * first line is the first that is not the VMM's own ("swm-vmm:" prefix).
  */
 static void
 one(int run, const char *addr, int grp, const char *kernel,
-    const char *initrd, unsigned long long ram, int vcpus,
+    const char *initrd, unsigned long long ram, int vcpus, int guest_s,
     const char *vmm, struct start *s)
 {
 	struct pollfd	 pfd;
@@ -157,7 +160,7 @@ one(int run, const char *addr, int grp, const char *kernel,
 	(void)snprintf(e, sizeof(e), "%d", rd);
 	(void)snprintf(m, sizeof(m), "%llu", ram);
 	(void)snprintf(v, sizeof(v), "%d", vcpus);
-	(void)snprintf(t, sizeof(t), "%d", VS_GUEST_S);
+	(void)snprintf(t, sizeof(t), "%d", guest_s);
 	t0 = now_ms();
 	if ((pid = fork()) == 0) {
 		rl.rlim_cur = rl.rlim_max = ram;
@@ -185,8 +188,9 @@ one(int run, const char *addr, int grp, const char *kernel,
 	pfd.fd = p[0];
 	pfd.events = POLLIN;
 	for (;;) {
-		if (now_ms() - t0 > VS_RUN_S * 1000L) {
-			printf("run %d: past %d s, ended\n", run, VS_RUN_S);
+		if (now_ms() - t0 > (guest_s + VS_RUN_PAD_S) * 1000L) {
+			printf("run %d: past %d s, ended\n", run,
+			    guest_s + VS_RUN_PAD_S);
 			(void)kill(pid, SIGKILL);
 			break;
 		}
@@ -255,7 +259,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: vfio_start [-n runs] [-m bytes] [-c vcpus] "
-	    "vmm addr kernel initrd\n");
+	    "[-t seconds] vmm addr kernel initrd\n");
 	exit(2);
 }
 
@@ -264,9 +268,10 @@ main(int argc, char *argv[])
 {
 	struct start		 s[VS_RUNS_MAX];
 	unsigned long long	 ram = 3ULL << 30;
-	int			 ch, runs = 10, vcpus = 8, grp, i, ok = 1;
+	int			 ch, runs = 10, vcpus = 8, guest_s = VS_GUEST_S;
+	int			 grp, i, ok = 1;
 
-	while ((ch = getopt(argc, argv, "c:m:n:")) != -1) {
+	while ((ch = getopt(argc, argv, "c:m:n:t:")) != -1) {
 		switch (ch) {
 		case 'c':
 			vcpus = atoi(optarg);
@@ -277,13 +282,17 @@ main(int argc, char *argv[])
 		case 'n':
 			runs = atoi(optarg);
 			break;
+		case 't':
+			guest_s = atoi(optarg);
+			break;
 		default:
 			usage();
 		}
 	}
 	argc -= optind;
 	argv += optind;
-	if (argc != 4 || runs < 1 || runs > VS_RUNS_MAX || vcpus < 1)
+	if (argc != 4 || runs < 1 || runs > VS_RUNS_MAX || vcpus < 1 ||
+	    guest_s < 1)
 		usage();
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if ((grp = group_of(argv[1])) < 0)
@@ -291,8 +300,8 @@ main(int argc, char *argv[])
 	printf("addr %s group %d ram %llu vcpus %d runs %d\n", argv[1], grp,
 	    ram, vcpus, runs);
 	for (i = 0; i < runs; i++) {
-		one(i, argv[1], grp, argv[2], argv[3], ram, vcpus, argv[0],
-		    &s[i]);
+		one(i, argv[1], grp, argv[2], argv[3], ram, vcpus, guest_s,
+		    argv[0], &s[i]);
 		ok = ok && s[i].ok;
 	}
 	printf("median reset_ms %ld\nmedian map_ms %ld\n"
