@@ -239,7 +239,7 @@ down(uint32_t chan, uint32_t tag, const void *m, uint32_t len)
 	h.len = len;
 	memcpy(buf, &h, sizeof(h));
 	memcpy(buf + sizeof(h), m, len);
-	return (vgt_down(&t, buf, sizeof(h) + len));
+	return (vgt_down(&t, buf, sizeof(h) + len, 0));
 }
 
 static void
@@ -469,7 +469,7 @@ test_records(void)
 		memcpy(buf, &h, sizeof(h));
 		memcpy(buf + sizeof(h), &f, sizeof(f));
 		for (i = 0; i < sizeof(buf); i++)
-			(void)vgt_down(&t, buf + i, 1);
+			(void)vgt_down(&t, buf + i, 1, 0);
 		CHECK(recv(c1, &g, sizeof(g), MSG_DONTWAIT) == sizeof(g) &&
 		    memcmp(&f, &g, sizeof(f)) == 0,
 		    "down: a record a byte at a time reaches its client");
@@ -504,7 +504,7 @@ test_header(void)
 	fence_msg(&f, VGW_FENCE_SIGNALED, 1);
 	h.word = VGT_WORD(VGT_CHAN_WIRE, 0);
 	h.len = 0;
-	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h)) == -1 && t.ended,
+	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == -1 && t.ended,
 	    "header: a length of 0 ends the trunk at once");
 	CHECK(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == -1 && queued(c) == 0,
 	    "header: past it nothing is read");
@@ -512,16 +512,17 @@ test_header(void)
 
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	h.len = VGT_MSG_MAX + 1;
-	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h)) == -1 && t.ended,
+	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == -1 && t.ended,
 	    "header: a length over the longest message ends the trunk");
 
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	h.len = sizeof(f);
-	CHECK(vgt_down(&t, (uint8_t *)&h, 5) == 0 && vgt_down_reset(&t) == -1,
+	CHECK(vgt_down(&t, (uint8_t *)&h, 5, 0) == 0 &&
+	    vgt_down_reset(&t) == -1,
 	    "header: one cut short by a reset ends the trunk");
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
-	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h)) == 0 &&
-	    vgt_down(&t, (uint8_t *)&f, 3) == 0 && vgt_down_reset(&t) == -1,
+	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == 0 &&
+	    vgt_down(&t, (uint8_t *)&f, 3, 0) == 0 && vgt_down_reset(&t) == -1,
 	    "header: a message cut short by a reset ends the trunk");
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	CHECK(vgt_down_reset(&t) == 0 && !t.ended,
@@ -569,10 +570,10 @@ test_content(void)
 	if (send(c2, &m, sizeof(m), 0) != sizeof(m))
 		err(1, "send");
 	(void)turn(1, NULL);
-	CHECK(t.port[1].maps == 1 &&
+	CHECK(t.port[1].nopen == 1 &&
 	    down(VGT_CHAN_WIRE, 1, &r, sizeof(r)) == 0 &&
 	    recv(c2, &r, sizeof(r), MSG_DONTWAIT) == sizeof(r) &&
-	    t.port[1].maps == 0 && t.strikes == 2,
+	    t.port[1].nopen == 0 && t.strikes == 2,
 	    "content: a MAP_REPLY not OK to an open MAP reaches its client");
 	if (send(c2, &m, sizeof(m), 0) != sizeof(m))
 		err(1, "send");

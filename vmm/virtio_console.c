@@ -184,7 +184,9 @@ static struct {
 	int			trk_ctl;	/* -1 once the monitor left */
 	int			trk_open;
 	int			trk_over;	/* the trunk ended: halt */
-	struct vgt_trunk	trk;
+	/* -Y's: the slots' frame channels and devices (vcon_frames). */
+	int			trk_ffd[GFXVM_SLOTS];
+	const struct vgt_ops	*trk_ops;
 	uint32_t		trk_nheld;
 	uint32_t		trk_nseg;
 	uint64_t		trk_room;	/* free past trk_off */
@@ -202,6 +204,13 @@ static struct {
 	.trk_ctl = -1,
 	.wake = { -1, -1 },
 };
+
+/*
+ * The trunk's state, vc.mtx's like the rest, apart: vc has an
+ * initializer, which would put the ports' tables and queues into the
+ * binary.  Zeroed here; vcon_start sets it up (vgt_init).
+ */
+static struct vgt_trunk	trk;
 
 /* The queues and ports this guest sees: port 2's only with -W. */
 static uint32_t
@@ -317,6 +326,25 @@ static const uint32_t	tx_queue[VCON_NPORTS] = {
 	VCON_TXQ, VCON_CONS_TXQ, VCON_TRK_TXQ
 };
 
+/* Each strike since the count was strikes, said: no gfx VM may. */
+static void
+trk_said(int strikes)
+{
+	while (strikes < trk.strikes)
+		warnx("virtio-console: trunk: bad content, strike %d of %d",
+		    ++strikes, GFXVM_STRIKES);
+}
+
+/* The clock, for the ports' buckets and the MAPX deadlines. */
+static uint64_t
+now_ns(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
+}
+
 /*
  * Push guest bytes out of a port without blocking.  Returns the count
  * taken; 0 means the peer is full and the chain parks until POLLOUT.
@@ -332,7 +360,9 @@ static const uint32_t	tx_queue[VCON_NPORTS] = {
 static size_t
 tx_send(uint32_t port, const uint8_t *p, size_t n)
 {
-	ssize_t	nw;
+	ssize_t		nw;
+	uint64_t	fseq;
+	int		strikes;
 	size_t	k;
 
 	if (port == VCON_CONS) {
@@ -344,8 +374,14 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 		return (n);
 	}
 	if (port == VCON_TRUNK) {
-		if (vgt_down(&vc.trk, p, n) != 0)
+		strikes = trk.strikes;
+		fseq = trk.fseq;
+		if (vgt_down(&trk, p, n, now_ns()) != 0)
 			vc.trk_over = 1;
+		trk_said(strikes);
+		/* A MAPX sent: its deadline is the io thread's to keep. */
+		if (trk.fseq != fseq)
+			io_wake();
 		return (n);
 	}
 	if (vc.client_fd == -1)
@@ -497,7 +533,7 @@ vcon_reset(void)
 	vc.trk_nseg = 0;
 	vc.trk_room = 0;
 	vc.trk_off = 0;
-	if (vgt_down_reset(&vc.trk) != 0 && vc.trk_over == 0)
+	if (vgt_down_reset(&trk) != 0 && vc.trk_over == 0)
 		vc.trk_over = 1;	/* a record cut: the trunk is over */
 	io_wake();
 }
@@ -791,7 +827,7 @@ trk_halt(struct vm *vm)
 static void
 trk_notify(struct vm *vm)
 {
-	unsigned	closed = vc.trk.closed;
+	unsigned	closed = trk.closed;
 
 	tx_drain(vm, VCON_TRUNK);
 	trk_halt(vm);
@@ -800,18 +836,8 @@ trk_notify(struct vm *vm)
 	 * holds its file: the client sees its hang-up only once that poll
 	 * is done.  So it is woken then, and only then.
 	 */
-	if (vc.trk.closed != closed)
+	if (trk.closed != closed)
 		io_wake();
-}
-
-/* The io thread's clock, for the ports' buckets. */
-static uint64_t
-now_ns(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
 }
 
 /*
@@ -967,7 +993,7 @@ trk_fill(struct vm *vm, struct pollfd *pfd)
 			skip = 0;
 			cnt++;
 		}
-		n = vgt_up(&vc.trk, pfd, iov, (int)cnt, now_ns());
+		n = vgt_up(&trk, pfd, iov, (int)cnt, now_ns());
 		if (n <= 0)
 			break;
 		irq |= trk_wrote(vm, (uint64_t)n);
@@ -993,7 +1019,7 @@ trk_ctl_take(struct vm *vm)
 {
 	uint32_t	slot;
 
-	if (vgt_ctl(&vc.trk, vc.trk_ctl, now_ns(), &slot) == 0)
+	if (vgt_ctl(&trk, vc.trk_ctl, now_ns(), &slot) == 0)
 		return;
 	switch (errno) {
 	case EAGAIN:
@@ -1263,9 +1289,9 @@ static void *
 io_thread(void *arg)
 {
 	struct vm	*vm = arg;
-	struct pollfd	 pfd[3 + GFXVM_SLOTS];
+	struct pollfd	 pfd[3 + 2 * GFXVM_SLOTS];
 	nfds_t		 i;
-	int		 to, ready;
+	int		 to, fto, ready, strikes;
 
 	pfd[0].fd = vc.wake[0];
 	pfd[0].events = POLLIN;
@@ -1286,20 +1312,33 @@ io_thread(void *arg)
 		pfd[2].fd = vc.trk_ctl;
 		pfd[2].events = POLLIN;
 		to = -1;
-		for (i = 3; i < 3 + GFXVM_SLOTS; i++)
+		for (i = 3; i < 3 + 2 * GFXVM_SLOTS; i++)
 			pfd[i].fd = -1;
 		if (vc.trunk) {
-			if (vgt_pending(&vc.trk))
+			if (vgt_pending(&trk))
 				trk_fill(vm, NULL);
 			ready = trk_ready(vm);
-			to = vgt_poll(&vc.trk, pfd + 3, ready, now_ns());
+			to = vgt_poll(&trk, pfd + 3, ready, now_ns());
+			/* The slots' channels; the first MAPX's deadline. */
+			fto = vgt_frame_poll(&trk, pfd + 3 + GFXVM_SLOTS,
+			    now_ns());
+			if (fto != -1 && (to == -1 || fto < to))
+				to = fto;
 		}
 		pthread_mutex_unlock(&vc.mtx);
 
-		for (i = 0; i < 3 + GFXVM_SLOTS; i++)
+		for (i = 0; i < 3 + 2 * GFXVM_SLOTS; i++)
 			pfd[i].revents = 0;
-		if (poll(pfd, 3 + GFXVM_SLOTS, to) <= 0)
+		if (poll(pfd, 3 + 2 * GFXVM_SLOTS, to) < 0)
 			continue;
+		if (vc.trunk) {
+			/* Each MAPX_REPLY, and each MAPX past its deadline. */
+			pthread_mutex_lock(&vc.mtx);
+			strikes = trk.strikes;
+			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, now_ns());
+			trk_said(strikes);
+			pthread_mutex_unlock(&vc.mtx);
+		}
 		if (pfd[0].revents & POLLIN)
 			io_drain_wake();
 		if (pfd[1].revents != 0 && io_client(vm, &pfd[1]))
@@ -1377,7 +1416,9 @@ vcon_start(struct vm *vm, int fd, int trunk)
 	vc.bus = fd != -1;
 	vc.trunk = trunk != -1;
 	vc.trk_over = 0;
-	vgt_init(&vc.trk, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
+	vgt_init(&trk, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
+	if (vc.trunk && vc.trk_ops != NULL)
+		vgt_frames(&trk, vc.trk_ffd, vc.trk_ops);
 	vcon_reset();
 	/*
 	 * vcon_reset() preserves pending bytes across a driver reset
@@ -1412,6 +1453,20 @@ vcon_start(struct vm *vm, int fd, int trunk)
 }
 
 /*
+ * -Y's, before vcon_start: each slot's frame channel, the trunk's from
+ * then on, and the slots' devices (vmm/vgpu_trunk.h, vgt_ops).
+ */
+void
+vcon_frames(const int *ffd, const struct vgt_ops *ops)
+{
+	int	i;
+
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		vc.trk_ffd[i] = ffd[i];
+	vc.trk_ops = ops;
+}
+
+/*
  * Tear the device down once the guest is gone: with a bus or a trunk,
  * stop the io thread and drop the peer, the control socket and the
  * ports.
@@ -1429,7 +1484,7 @@ vcon_stop(void)
 		(void)pthread_join(vc.thread, NULL);
 		close_fd(&vc.client_fd);
 		close_fd(&vc.trk_ctl);
-		vgt_close(&vc.trk);
+		vgt_close(&trk);
 		close_fd(&vc.wake[0]);
 		close_fd(&vc.wake[1]);
 	}

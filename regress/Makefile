@@ -80,7 +80,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_gfxvm_agent $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_gfxvm_agent $(B)/test_gfxvm_map $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -499,6 +499,16 @@ $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsess
 $(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
+# The GEM leg of the gfx VM's trunk, on fakes (doc/design-gfx-vm.md,
+# decisions 37 to 45), its good path under the gfx VM's filter.
+$(B)/test_gfxvm_map: test_gfxvm_map.c ../vmm/vgfx_trunk.c \
+    ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+    ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h \
+    ../vmm/vgpu_frame.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_gfxvm_map.c ../vmm/vgfx_trunk.c \
+	    ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+	    ../lib/libsession/seccomp.c
+
 $(B)/test_gfxvm_agent: test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c
 
@@ -867,9 +877,11 @@ $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
 		../vmm/virtio_pci.c ../vmm/virtqueue.c ../vmm/vfio.c
 
 # The gfx VM's trunk on the VMM's side (doc/design-gfx-vm.md): the
-# gfx VM's stream down, or clients' messages up, to four real ports.
+# gfx VM's stream down, or clients' messages up, to four real ports;
+# or the GEM leg's stream and the slots' frame channels' replies.
 $(B)/fuzz_vgfx_trunk: fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
-    ../lib/libsession/net_switch.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h | $(B)
+    ../lib/libsession/net_switch.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h \
+    ../vmm/vgpu_frame.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
 		-o $@ fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
@@ -1461,6 +1473,7 @@ SUITES = test_tally \
 	test_vnet \
 	test_vgfx_trunk \
 	test_gfxvm_agent \
+	test_gfxvm_map \
 	test_vfs_fuse \
 	test_virtio_fs \
 	test_acpi \
@@ -1964,6 +1977,12 @@ $(OK)/test_vnet: $(B)/test_vnet | $(OK)
 $(OK)/test_vgfx_trunk: $(B)/test_vgfx_trunk | $(OK)
 	@echo "=== Running test_vgfx_trunk ==="
 	@$(B)/test_vgfx_trunk
+	@echo ""
+	@touch $@
+
+$(OK)/test_gfxvm_map: $(B)/test_gfxvm_map | $(OK)
+	@echo "=== Running test_gfxvm_map ==="
+	@$(B)/test_gfxvm_map
 	@echo ""
 	@touch $@
 

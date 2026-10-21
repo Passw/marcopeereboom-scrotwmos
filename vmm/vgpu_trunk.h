@@ -48,8 +48,14 @@
  * their own.  ADD and DEL are the VMM's, to the agent: ADD before any
  * record of its tag, DEL after the VMM closed the port (decision 14).
  * END is the agent's: that tag's vmm-gfx ended, and the VMM closes the
- * port.  MAP_REPLY and EXPORT_REPLY of a kind name a client's memory;
- * this code knows no kind, so each is bad content.
+ * port.  MAP_REPLY and EXPORT_REPLY of a kind name a client's memory
+ * (decision 16).  The one kind known is GEM, of a MAP_REPLY (decisions
+ * 34 and 37): G, the blob's resource on the slot's device in the gfx
+ * VM.  The VMM holds G to that device's blobs, then asks the slot's
+ * vmm-gfx in dom0 for its dma-buf on the slot's frame channel (MAPX,
+ * vmm/vgpu_frame.h), one at a time a slot, and sends the client a
+ * MAP_REPLY with it; the tag's later records wait behind it.  An
+ * EXPORT_REPLY of any kind is bad content.
  *
  * The control socket, -W: the monitor's records to the VMM, one a
  * SEQPACKET message, as the net VM's trunk's (lib/libsession/
@@ -127,12 +133,21 @@ struct vgt_end {
 
 /*
  * MAP_REPLY and EXPORT_REPLY begin with the kind of what they name;
- * each kind's fields follow.  None is known yet.
+ * each kind's fields follow (GEM, RUNS).
  */
 struct vgt_kind {
 	struct vgw_hdr	hdr;
 	uint32_t	kind;
 	uint32_t	pad;
+};
+
+#define VGT_KIND_GEM		1
+
+/* GEM: the MAP's sequence number in the header, and G. */
+struct vgt_gem {
+	struct vgw_hdr	hdr;
+	uint32_t	kind;
+	uint32_t	res;
 };
 
 /* The control socket's record, -W. */
@@ -156,6 +171,7 @@ _Static_assert(sizeof(struct vgt_hdr) == 8 &&
     sizeof(struct vgt_add) == 32 &&
     sizeof(struct vgt_end) == 16 &&
     sizeof(struct vgt_kind) == 24 &&
+    sizeof(struct vgt_gem) == 24 &&
     sizeof(struct vgt_ctl) == 24,
     "a vgpu_trunk record is not its documented length");
 
@@ -258,17 +274,92 @@ struct vgt_stats {
 	uint64_t	dropped;	/* honest races: an older tag, closed */
 };
 
+/*
+ * The GEM leg (doc/design-gfx-vm.md, decisions 37 to 45).  A slot's MAPX
+ * is answered within GFXVM_MAPX_MS, else the port closes.  While one is
+ * out, its tag's later records wait in their port's queue, in order:
+ * what vmm-gfx sends a client then is a REPLY, a FENCE_SIGNALED, a
+ * MAP_REPLY or a GEM record, each at most VGT_HELD_LEN bytes, one for
+ * each chain the client holds (VGW_HOLD_MAX) and the one being mapped.
+ * A longer record, or one past the queue, is bad content.
+ */
+#define GFXVM_MAPX_MS		1000
+#define VGT_HELD_LEN		40
+#define VGT_HELD_MAX		(VGW_HOLD_MAX + 1)
+
+_Static_assert(VGT_HELD_LEN >= sizeof(struct vgw_fence) &&
+    VGT_HELD_LEN >= sizeof(struct vgw_map_reply) &&
+    VGT_HELD_LEN >= sizeof(struct vgw_reply) &&
+    VGT_HELD_LEN >= sizeof(struct vgt_gem) &&
+    VGT_HELD_LEN >= sizeof(struct vgt_end),
+    "a held record's room is short of a message the queue keeps");
+
+/* A client's MAP that waits for its MAP_REPLY: the size it kept. */
+struct vgt_open {
+	uint64_t	seq;
+	uint64_t	size;
+};
+
+/* A record that waits behind its slot's MAPX. */
+struct vgt_held {
+	uint32_t	word;
+	uint32_t	len;
+	uint8_t		msg[VGT_HELD_LEN];
+};
+
 struct vgt_port {
 	int			fd;	/* -1: closed, or no client */
 	int			live;	/* added, not deleted: tag is current */
 	int			polled;
 	uint32_t		tag;
 	uint32_t		gen;	/* the slot's next generation */
-	uint32_t		maps;	/* MAPs that wait for a MAP_REPLY */
 	uint64_t		cookie;
 	int64_t			tokens;
 	uint64_t		stamp;
+	uint64_t		mark;	/* the slot's blobs made by its ADD */
 	struct vgt_stats	st;
+	uint32_t		nopen;	/* MAPs that wait for a MAP_REPLY */
+	struct vgt_open		open[VGW_HOLD_MAX];
+	uint32_t		hhead;	/* the queue: its first, its count */
+	uint32_t		nheld;
+	struct vgt_held		held[VGT_HELD_MAX];
+};
+
+/*
+ * A slot's frame channel to its vmm-gfx in dom0 (-Y), the trunk's
+ * (decision 41), and the MAPX out on it: its sequence number, the tag
+ * and MAP it answers, G and the size, and its deadline.  The slot is busy
+ * while it is out, whatever port it was for: a port closed, or deleted
+ * and added again, waits for it too.  answered: the last MAPX a reply
+ * came for; one between it and the next, which timed out, is dropped
+ * when its reply comes late.
+ */
+struct vgt_frame {
+	int		fd;		/* -1: none, or closed */
+	int		out;
+	uint64_t	seq;
+	uint64_t	answered;
+	uint32_t	tag;
+	uint32_t	res;
+	uint64_t	mapseq;
+	uint64_t	size;
+	uint64_t	deadline;
+};
+
+/*
+ * The slots' devices in the gfx VM, vmm/virtio_gpu.c's (decision 43):
+ * mark, the count of contexts and blobs slot's device has made; gem,
+ * whether res is a live HOST3D MAPPABLE blob of slot's device of exactly
+ * size, it and its context made after mark: 0 it is, -1 it is not, -2
+ * the device is dead.  Called with
+ * the trunk's lock held; they take the device's after it, never the
+ * other way.  NULL with no -Y: a GEM record is then bad content.
+ */
+struct vgt_ops {
+	void		*ctx;
+	uint64_t	(*mark)(void *ctx, uint32_t slot);
+	int		(*gem)(void *ctx, uint32_t slot, uint32_t res,
+			    uint64_t size, uint64_t mark);
 };
 
 /* A trunk message the VMM owes the agent: ADD or DEL. */
@@ -295,10 +386,33 @@ struct vgt_trunk {
 	uint32_t	got;
 	struct vgt_hdr	hdr;
 	uint8_t		msg[VGT_MSG_MAX];
+	/* The GEM leg: the slots' devices, their frame channels. */
+	const struct vgt_ops *ops;
+	struct vgt_frame fr[GFXVM_SLOTS];
+	uint64_t	fseq;		/* the last MAPX's */
+	uint64_t	mapx_ns;	/* the last good MAPX, out to reply */
 };
 
 void	vgt_init(struct vgt_trunk *t, uint64_t rate, uint64_t burst);
 void	vgt_close(struct vgt_trunk *t);
+/*
+ * -Y's: each slot's frame channel, ffd[GFXVM_SLOTS], now the trunk's,
+ * and the slots' devices.  Without it the trunk has neither.
+ */
+void	vgt_frames(struct vgt_trunk *t, const int *ffd,
+	    const struct vgt_ops *ops);
+/*
+ * The frame channels to poll, into pfd[GFXVM_SLOTS], each open one for
+ * POLLIN; the poll's timeout: -1, or the ms to the first MAPX's
+ * deadline.
+ */
+int	vgt_frame_poll(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
+/*
+ * What poll said of each frame channel: a MAPX_REPLY read and answered,
+ * the port's queue then served; a channel that broke closed, with the
+ * port its MAPX was for; each MAPX past its deadline ends its port.
+ */
+void	vgt_frame(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
 /*
  * One record from the monitor on ctl.  0 when it was taken, *slot the
  * slot it named; -1 with errno: EAGAIN none waiting; ENOTCONN the
@@ -334,7 +448,8 @@ ssize_t	vgt_up(struct vgt_trunk *t, struct pollfd *pfd,
  * The gfx VM's bytes, as they come: each record whole is checked and
  * sent to its port, or dropped.  0, or -1 once the trunk is over.
  */
-int	vgt_down(struct vgt_trunk *t, const uint8_t *p, size_t n);
+int	vgt_down(struct vgt_trunk *t, const uint8_t *p, size_t n,
+	    uint64_t now);
 /*
  * The gfx VM's driver reset its device: the stream starts again.  A
  * record it had begun is a header or a message that cannot be read

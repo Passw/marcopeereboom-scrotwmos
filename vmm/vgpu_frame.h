@@ -26,6 +26,13 @@
  * vmm-gfx's end takes none (SO_PASSRIGHTS off).  The reply carries the
  * EXPORT's sequence number and its res.
  *
+ * MAPX and MAPX_REPLY are a gfx VM slot's alone (doc/design-gfx-vm.md,
+ * decisions 37 and 40): the gfx VM's VMM asks slot N's vmm-gfx in dom0,
+ * started with -S, for a MAPPABLE blob's dma-buf of exactly size, for
+ * client N's MAP; the reply carries the cache type and the dma-buf when
+ * OK.  A slot's channel carries MAPX alone, any other channel EXPORT
+ * alone.
+ *
  * Little-endian, uint32_t and uint64_t only, each message vgw_hdr first,
  * every length exact.  A SOCK_SEQPACKET reader cuts a message longer
  * than its buffer to it, and read(2) says nothing of the rest, so each
@@ -44,6 +51,8 @@
 
 #define VGF_EXPORT		1	/* compositor: a resource id */
 #define VGF_EXPORT_REPLY	2	/* vmm-gfx: its code, a dma-buf if OK */
+#define VGF_MAPX		3	/* a slot's VMM: a blob to map */
+#define VGF_MAPX_REPLY		4	/* vmm-gfx -S: code, cache, a dma-buf */
 
 /* EXPORT_REPLY's codes. */
 #define VGF_OK			1
@@ -64,15 +73,36 @@ struct vgf_export_reply {
 	uint32_t	res;
 };
 
+/* MAPX: the blob and the size the client's MAP kept. */
+struct vgf_mapx {
+	struct vgw_hdr	hdr;
+	uint32_t	res;
+	uint32_t	pad;
+	uint64_t	size;
+};
+
+/* MAPX_REPLY: its code, the MAPX's res, the cache type, the size. */
+struct vgf_mapx_reply {
+	struct vgw_hdr	hdr;
+	uint32_t	code;
+	uint32_t	res;
+	uint32_t	cache;
+	uint32_t	pad;
+	uint64_t	size;
+};
+
 _Static_assert(sizeof(struct vgf_export) == 24 &&
-    sizeof(struct vgf_export_reply) == 24,
+    sizeof(struct vgf_export_reply) == 24 &&
+    sizeof(struct vgf_mapx) == 32 &&
+    sizeof(struct vgf_mapx_reply) == 40,
     "a vgpu_frame message is not its documented length");
 
 /* The read buffer, both ends': larger than every message. */
 #define VGF_READ	64
 
 _Static_assert(VGF_READ > sizeof(struct vgf_export) &&
-    VGF_READ > sizeof(struct vgf_export_reply),
+    VGF_READ > sizeof(struct vgf_export_reply) &&
+    VGF_READ > sizeof(struct vgf_mapx_reply),
     "the frame channel's read buffer is not past every message");
 
 /* A type's exact length; 0 for no type. */
@@ -84,6 +114,10 @@ vgf_len(uint32_t type)
 		return (sizeof(struct vgf_export));
 	case VGF_EXPORT_REPLY:
 		return (sizeof(struct vgf_export_reply));
+	case VGF_MAPX:
+		return (sizeof(struct vgf_mapx));
+	case VGF_MAPX_REPLY:
+		return (sizeof(struct vgf_mapx_reply));
 	default:
 		return (0);
 	}

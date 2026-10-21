@@ -202,28 +202,39 @@ gfxvm_agent_feed(struct gfxvm_agent *a, const uint8_t *p, size_t n,
 }
 
 /*
- * A vmm-gfx's message, held to what vmm-gfx sends: 0 to frame it as it
- * is, 1 to frame the MAP_REPLY not OK put in *r in its place, -1 to end
- * that vmm-gfx.
+ * A vmm-gfx's message, held to what the gfx VM's vmm-gfx sends, never
+ * with a descriptor: 0 to frame it as it is, 1 to frame the GEM record
+ * put in *g in its place (doc/design-gfx-vm.md, decisions 34 and 39), -1
+ * to end that vmm-gfx.  A MAP_REPLY OK is dom0's shape, with a
+ * descriptor: here it is broken, as is a MAP_GEM of another length.
  */
 static int
-gfx_check(const uint8_t *m, size_t n, int nfd, struct vgw_map_reply *r)
+gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g)
 {
+	struct vgw_map_reply	r;
+	struct vgw_map_gem	mg;
+
+	if (nfd != 0)
+		return (-1);
 	switch (vgw_check(m, n)) {
 	case VGW_CAPSET:
 	case VGW_REPLY:
 	case VGW_FENCE_SIGNALED:
-		return (nfd == 0 ? 0 : -1);
+		return (0);
 	case VGW_MAP_REPLY:
-		memcpy(r, m, sizeof(*r));
-		if (r->code != VGPU_RESP_OK_NODATA)
-			return (nfd == 0 ? 0 : -1);
-		if (nfd != 1)
+		memcpy(&r, m, sizeof(r));
+		return (r.code != VGPU_RESP_OK_NODATA ? 0 : -1);
+	case VGW_MAP_GEM:
+		/* Its size is not passed on: the VMM holds G to the MAP's. */
+		memcpy(&mg, m, sizeof(mg));
+		if (mg.pad != 0)
 			return (-1);
-		/* Its memory has no way to the client. */
-		r->code = VGPU_RESP_ERR_UNSPEC;
-		r->cache = 0;
-		r->size = 0;
+		memset(g, 0, sizeof(*g));
+		g->hdr.type = VGT_MAP_REPLY;
+		g->hdr.len = sizeof(*g);
+		g->hdr.seq = mg.hdr.seq;
+		g->kind = VGT_KIND_GEM;
+		g->res = mg.res;
 		return (1);
 	default:
 		return (-1);
@@ -235,7 +246,7 @@ gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
     ssize_t n, const int *fds, int nfd, uint8_t *out, size_t room,
     size_t *outn)
 {
-	struct vgw_map_reply	r;
+	struct vgt_gem		g;
 	uint32_t		s = slot - 1;
 	int			i, rv;
 
@@ -251,18 +262,16 @@ gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
 		*outn = end_slot(a, s, out, "its vmm-gfx hung up: ended");
 		return (0);
 	}
-	rv = gfx_check(m, (size_t)n, nfd, &r);
+	rv = gfx_check(m, (size_t)n, nfd, &g);
 	if (rv < 0) {
 		*outn = end_slot(a, s, out, "its vmm-gfx broke the wire: "
 		    "ended");
 		return (0);
 	}
-	if (rv == 1) {
-		say_tag(a, "a MAP's descriptor closed, MAP_REPLY not OK",
-		    a->slot[s].tag);
-		*outn = put_rec(out, VGT_CHAN_WIRE, a->slot[s].tag, &r,
-		    sizeof(r));
-	} else
+	if (rv == 1)
+		*outn = put_rec(out, VGT_CHAN_TRUNK, a->slot[s].tag, &g,
+		    sizeof(g));
+	else
 		*outn = put_rec(out, VGT_CHAN_WIRE, a->slot[s].tag, m,
 		    (uint32_t)n);
 	return (0);

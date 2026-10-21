@@ -288,10 +288,16 @@ static const struct seccomp_rule trunk_rules[] = {
  * getsockopt is held by optname to ADD's checks; setsockopt is on no
  * list, so no socket option changes after the filter: no end that takes
  * none is made to take one.  A record goes to a port with send, sendto
- * with no address, in the base set.  The slots' devices' calls are the
- * GPU's tail, below.
+ * with no address, in the base set; a MAP_REPLY with its dma-buf with
+ * sendmsg, held to MSG_DONTWAIT | MSG_NOSIGNAL, and that dma-buf checked
+ * first with fstatfs (decision 37).  sendmsg can pass any descriptor the
+ * VMM holds to any port: an escaped VMM could give one client another's
+ * port, but it speaks to every client already.  The slots' devices'
+ * calls are the GPU's tail, below.
  */
 static const struct seccomp_rule gfxvm_rules[] = {
+	SECCOMP_ALLOW_ARG(SYS_sendmsg, 2, MSG_DONTWAIT | MSG_NOSIGNAL),
+	SECCOMP_ALLOW(SYS_fstatfs),
 	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT | MSG_CMSG_CLOEXEC),
 	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_TYPE),
 	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_PASSRIGHTS),

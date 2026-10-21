@@ -85,6 +85,12 @@ int	vgfx_signal(int fd, uint32_t ctx, uint32_t ring, uint64_t fence);
  * A MAP_REPLY of seq: code, cache, size, and mfd beside it when mfd is
  * not -1, else no descriptor.  0 or -1.
  */
+/*
+ * MAP_GEM, the gfx VM's vmm-gfx's answer to a MAP; vgfx_gem set, the
+ * serve loop answers each MAP of a blob it holds so.
+ */
+extern int	vgfx_gem;
+int	vgfx_map_gem(int fd, uint64_t seq, uint32_t res, uint64_t size);
 int	vgfx_map_reply(int fd, uint64_t seq, uint32_t code, uint32_t cache,
 	    uint64_t size, int mfd);
 /*

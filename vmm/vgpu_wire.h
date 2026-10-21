@@ -59,6 +59,11 @@
  * size bounded below.  A reader reads one message into a buffer one byte
  * longer than the longest it takes there, so a read that fills it was too
  * long, and calls vgw_check before it reads any field past the type.
+ *
+ * MAP_GEM is the gfx VM's alone (doc/design-gfx-vm.md, decision 39): its
+ * vmm-gfx answers a MAP with the blob's resource on its slot's device,
+ * G, and no descriptor, and the agent turns it into the trunk's GEM
+ * record.  No client's VMM takes it: one that gets it ends its device.
  */
 
 #ifndef _VGPU_WIRE_H_
@@ -83,6 +88,7 @@
 #define VGW_FENCE_SIGNALED	11	/* vmm-gfx */
 #define VGW_MAP			12	/* VMM: RESOURCE_MAP_BLOB's blob */
 #define VGW_MAP_REPLY		13	/* vmm-gfx: its descriptor, if OK */
+#define VGW_MAP_GEM		14	/* the gfx VM's vmm-gfx: G, no fd */
 
 /* The bounds of the two messages of a variable length. */
 #define VGW_CAPSET_MAX		4096
@@ -227,6 +233,17 @@ struct vgw_map_reply {
 	uint64_t	size;
 };
 
+/*
+ * MAP_GEM: the MAP's sequence number in the header, G, the blob's
+ * resource on the gfx VM's slot device, and the size of the MAP.
+ */
+struct vgw_map_gem {
+	struct vgw_hdr	hdr;
+	uint32_t	res;
+	uint32_t	pad;
+	uint64_t	size;
+};
+
 _Static_assert(sizeof(struct vgw_hdr) == 16 &&
     sizeof(struct vgw_hello) == 24 &&
     sizeof(struct vgw_capset) == 32 &&
@@ -239,7 +256,8 @@ _Static_assert(sizeof(struct vgw_hdr) == 16 &&
     sizeof(struct vgw_fence) == 32 &&
     sizeof(struct vgw_reply) == 24 &&
     sizeof(struct vgw_map) == 32 &&
-    sizeof(struct vgw_map_reply) == 32,
+    sizeof(struct vgw_map_reply) == 32 &&
+    sizeof(struct vgw_map_gem) == 32,
     "a vgpu_wire message is not its documented length");
 
 /* The read buffers: one byte past the longest message taken there. */
@@ -273,6 +291,8 @@ vgw_len(uint32_t type)
 		return (sizeof(struct vgw_map));
 	case VGW_MAP_REPLY:
 		return (sizeof(struct vgw_map_reply));
+	case VGW_MAP_GEM:
+		return (sizeof(struct vgw_map_gem));
 	default:
 		return (0);
 	}

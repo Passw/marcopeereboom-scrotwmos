@@ -1268,6 +1268,9 @@ main(int argc, char **argv)
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    sigaction(SIGALRM, &sa, NULL) != 0)
 		err(VMM_EXIT_FAILURE, "sigaction");
+	/* -Y's frame channels go to the trunk, with the slots' devices. */
+	if (ny > 0)
+		vcon_frames(yffd, vgpu_slot_ops());
 	if (vcon_start(&vm, bus, wct) != 0)
 		errx(VMM_EXIT_FAILURE, "wire setup failed");
 	if (tmo > 0)

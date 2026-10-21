@@ -92,6 +92,7 @@
 #include "vmm/virtqueue.h"
 #include "vmm/pci.h"		/* VGPU_N_SLOT */
 #include "vmm/vgpu_wire.h"
+#include "vmm/vgpu_trunk.h"	/* vgt_ops */
 #include "lib/libsession/net_switch.h"	/* net_sock_ok */
 
 #include <linux/magic.h>
@@ -221,6 +222,7 @@ struct vgpu_ctx {
 	uint32_t	id;		/* the guest's */
 	uint32_t	handle;		/* the wire's */
 	int		state;
+	uint64_t	born;		/* its device's count of things made */
 	struct vgpu_tl	ring[VGPU_RINGS];
 };
 
@@ -229,6 +231,8 @@ struct vgpu_blob {
 	uint32_t	id;
 	uint32_t	flags;
 	uint64_t	size;
+	uint64_t	born;		/* its device's count of things made */
+	uint64_t	cborn;		/* its context's born */
 	uint64_t	att[VGPU_CTX_MAX / 64];	/* a bit a context slot */
 	uint32_t	map;		/* its mapping's index + 1; 0 none */
 };
@@ -284,9 +288,7 @@ struct vgpu_dev {
 	int		 n;		/* the instance: 0 a client's */
 	int		 slot;		/* a gfx VM slot's: no scanout, no 2D */
 	struct vm	*vm;
-	int		 ffd;		/* -Y's frame channel; -1 none, or the
-				   slot dead: a dead slot holds none of its
-				   three */
+	uint64_t	 made;		/* contexts and blobs made, ever: born */
 	int		 enabled;
 	int		 path;		/* VGPU_PATH_* */
 	uint32_t	 status;
@@ -1266,6 +1268,7 @@ cmd_ctx_create(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h,
 	vg->ctx[i].id = h->ctx_id;
 	vg->ctx[i].handle = vg->ctx_gen * VGPU_CTX_MAX + (uint32_t)i;
 	vg->ctx[i].state = VGPU_CTX_LIVE;
+	vg->ctx[i].born = ++vg->made;
 	memset(&m, 0, sizeof(m));
 	m.ctx = vg->ctx[i].handle;
 	m.capset = vg->cap_id;
@@ -1365,6 +1368,8 @@ cmd_blob(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h, const uint8_t *c,
 	b = blob_add(vg, a.resource_id);
 	b->flags = a.blob_flags;
 	b->size = a.size;
+	b->born = ++vg->made;
+	b->cborn = vg->ctx[s].born;
 	memset(&m, 0, sizeof(m));
 	m.ctx = vg->ctx[s].handle;
 	m.res = a.resource_id;
@@ -2274,7 +2279,6 @@ io_thread(void *arg)
 		if (vg->dead) {
 			close_fd(&vg->fd);
 			close_fd(&vg->efd);
-			close_fd(&vg->ffd);
 		}
 		if (vg->stop || vg->dead) {
 			(void)pthread_mutex_unlock(&vg->mtx);
@@ -2541,7 +2545,7 @@ vgs_init(void)
 		vg = &vgs[n];
 		vg->n = n;
 		(void)pthread_mutex_init(&vg->mtx, NULL);
-		vg->fd = vg->efd = vg->ffd = vg->vm_fd = -1;
+		vg->fd = vg->efd = vg->vm_fd = -1;
 		vg->wake[0] = vg->wake[1] = -1;
 	}
 	vgs_set = 1;
@@ -2716,8 +2720,9 @@ vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 /*
  * -Y: the gfx VM's slots' devices (doc/design-gfx-vm.md, decisions 33
  * and 35), instance n slot n + 1's, each on the native context path to
- * its dom0 vmm-gfx: rfd[n] its socket, ffd[n] its frame channel, kept
- * for the MAP leg, efd[n] its end pipe.  No scanout, no 2D, no pixel
+ * its dom0 vmm-gfx: rfd[n] its socket, efd[n] its end pipe; ffd[n], its
+ * frame channel, checked here and then the trunk's (vcon_frames,
+ * decision 41).  No scanout, no 2D, no pixel
  * window.  Every HELLO goes first, then the CAPSETs are waited for to
  * one deadline: four slow vmm-gfx cost 5 seconds, not 20.  A slot whose
  * vmm-gfx fails there is dead, its descriptors closed: its guest driver
@@ -2756,7 +2761,6 @@ vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
 			    end);
 	for (n = 0; n < VGPU_DEVS; n++) {
 		vg = &vgs[n];
-		vg->ffd = ffd[n];
 		vg->fd = rfd[n];
 		vg->efd = efd[n];
 		vgpu_reset(vg);
@@ -2765,12 +2769,9 @@ vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
 			    "device is dead", n + 1);
 			close_fd(&vg->fd);
 			close_fd(&vg->efd);
-			close_fd(&vg->ffd);
 			vg->dead = 1;
-		} else if (dev_io(vg) != 0) {
-			vg->ffd = -1;
+		} else if (dev_io(vg) != 0)
 			return (-1);
-		}
 		vg->enabled = 1;
 	}
 	return (0);
@@ -2879,10 +2880,64 @@ vgpu_stop(void)
 			maps_drop(vg);
 		close_fd(&vg->fd);
 		close_fd(&vg->efd);
-		close_fd(&vg->ffd);
 		close_fd(&vg->wake[0]);
 		close_fd(&vg->wake[1]);
 		vg->enabled = 0;
 		vg->slot = 0;
 	}
+}
+
+/*
+ * The trunk's look at the slots' devices (vmm/vgpu_trunk.h, vgt_ops;
+ * doc/design-gfx-vm.md, decision 43), on the console's thread with the
+ * trunk's lock held, each device's taken after it.  slot is 1 to
+ * VGPU_DEVS, instance slot - 1.  A blob of the table is HOST3D: cmd_blob
+ * refuses every other kind.  Both the blob and the context it was made
+ * in must be made after the ADD's mark: a blob id names an object of its
+ * context in vmm-gfx, so a new resource in a context older than the
+ * client could name memory a client before it had.
+ */
+static uint64_t
+slot_mark(void *ctx, uint32_t slot)
+{
+	struct vgpu_dev	*vg = &vgs[slot - 1];
+	uint64_t	 made;
+
+	(void)ctx;
+	(void)pthread_mutex_lock(&vg->mtx);
+	made = vg->made;
+	(void)pthread_mutex_unlock(&vg->mtx);
+	return (made);
+}
+
+static int
+slot_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
+    uint64_t mark)
+{
+	struct vgpu_dev		*vg = &vgs[slot - 1];
+	struct vgpu_blob	*b;
+	int			 rv = -1;
+
+	(void)ctx;
+	(void)pthread_mutex_lock(&vg->mtx);
+	if (!vg->enabled || !vg->slot || vg->dead)
+		rv = -2;
+	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
+	    b->cborn > mark && b->size == size &&
+	    (b->flags & VGPU_BLOB_FLAG_MAPPABLE) != 0)
+		rv = 0;
+	(void)pthread_mutex_unlock(&vg->mtx);
+	return (rv);
+}
+
+static const struct vgt_ops	slot_ops = {
+	.ctx = NULL,
+	.mark = slot_mark,
+	.gem = slot_gem,
+};
+
+const struct vgt_ops *
+vgpu_slot_ops(void)
+{
+	return (&slot_ops);
 }

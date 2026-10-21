@@ -20,8 +20,8 @@
  * trunk_echo, and the clients of its ports.
  *
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 bench
- *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 clients \
- *	    cmd1 cmd2
+ *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 [-y fake] \
+ *	    clients cmd1 cmd2
  *	trunk_bench -v vmm -k blob -K sha256 [-y fake] boot runs
  *
  * It starts swm-vmm -W as the monitor will: the control socket on fd 3,
@@ -53,7 +53,7 @@
  * client swm-vmm, -G path -R 9), the two at once, and then, beside them
  * on ports 3 and 4: a client that sends what vmm-gfx sends has its port
  * closed and no other; a client that hangs up closes its own alone.
- * Each check is said PASS or FAIL.
+ * Each check is said PASS or FAIL.  With -y, as boot's, below.
  *
  * boot starts the blob as it is, the gfx VM's image, runs times:
  * boot to ready is the VMM's start to its first client's END, a port
@@ -168,7 +168,7 @@ fakes(int *vm)
 		if (yfk[n] == 0) {
 			if (dup2(rs[1], 3) == -1)
 				_exit(126);
-			execl(yfake, "vgfx_fake", "-G", "nctx", "-R", "3",
+			execl(yfake, "vgfx_fake", "-G", "nctx", "-R", "3", "-S",
 			    "-n", name, (char *)NULL);
 			_exit(127);
 		}
@@ -866,8 +866,6 @@ main(int argc, char **argv)
 		boot(vpath, blob, ksum, ch);
 		return (failed);
 	}
-	if (yfake != NULL)
-		errx(2, "-y is boot's");
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||
 	    isum == NULL || argc < 1 ||
 	    (strcmp(argv[0], "bench") != 0 &&
@@ -890,5 +888,8 @@ main(int argc, char **argv)
 		err(1, "waitpid");
 	printf("trunk_bench: swm-vmm exit %d\n",
 	    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	if (yfake != NULL)
+		verdict(fakes_end(), "-Y: each slot's fake vmm-gfx ended clean "
+		    "with its VMM");
 	return (failed);
 }

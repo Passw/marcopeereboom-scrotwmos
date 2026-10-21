@@ -24,8 +24,9 @@
  * next answers, modelled as given or not (bit 2 set: spawn gives no
  * socket; bit 3 set: a vmm-gfx takes nothing it is sent).  It must never
  * read out of bounds, never crash, and keep its promises: what it puts
- * is within its room; each record a trunk message END or a wire message
- * of what vmm-gfx sends, never a MAP_REPLY OK; no tag's END twice; each
+ * is within its room; each record a trunk message, END or a GEM record
+ * of its exact shape, or a wire message of what vmm-gfx sends,
+ * never a MAP_REPLY OK; no tag's END twice; each
  * descriptor given closed once, and none it was not given.  A promise
  * broken is abort(); a refusal of the trunk ends the input, as it ends
  * the agent.  PID 1's side (gfx_serve, gfx_ask) is not run here; check-vm
@@ -98,6 +99,7 @@ static void
 check_out(size_t nout)
 {
 	struct vgw_map_reply	r;
+	struct vgt_gem		g;
 	struct vgt_hdr		h;
 	size_t			off, i;
 	uint32_t		tag;
@@ -111,6 +113,14 @@ check_out(size_t nout)
 		tag = h.word & VGT_TAG_MASK;
 		switch (h.word >> VGT_CHAN_SHIFT) {
 		case VGT_CHAN_TRUNK:
+			if (vgt_check(out + off + sizeof(h), h.len) ==
+			    VGT_MAP_REPLY) {
+				memcpy(&g, out + off + sizeof(h), sizeof(g));
+				if (h.len != sizeof(g) ||
+				    g.kind != VGT_KIND_GEM)
+					abort();
+				break;
+			}
 			if (vgt_check(out + off + sizeof(h), h.len) != VGT_END)
 				abort();
 			for (i = 0; i < nended; i++)

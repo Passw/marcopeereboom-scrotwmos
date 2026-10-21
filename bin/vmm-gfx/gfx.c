@@ -71,6 +71,13 @@
  * on.  Only a live SHAREABLE blob whose descriptor is a dma-buf is
  * exported, its pages faulted in first, as MAP's are, so they are
  * charged to vmm-gfx; no record of an export is kept.
+ *
+ * A gfx VM slot's vmm-gfx (-S, gfx_set_slot; doc/design-gfx-vm.md,
+ * decision 40) takes MAPX on that channel instead, from the gfx VM's
+ * VMM, and never EXPORT: a live MAPPABLE blob of exactly the size, its
+ * dma-buf made as MAP makes it, its pages faulted in, with its cache
+ * type, for a client of the gfx VM to map.  A channel that is not a
+ * slot's closes at a MAPX, as a slot's does at an EXPORT.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -148,6 +155,8 @@ struct gfx_stats {
 	uint64_t	imports_failed;	/* Venus: an attach vkr refused */
 	uint64_t	exports;	/* EXPORT_REPLY with a descriptor */
 	uint64_t	exports_refused;	/* EXPORT_REPLY not OK */
+	uint64_t	mapxs;		/* MAPX_REPLY OK */
+	uint64_t	mapxs_refused;	/* MAPX_REPLY not OK */
 };
 
 struct gfx_ctx {
@@ -330,6 +339,41 @@ map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
 	r.cache = cache;
 	r.size = size;
 	return (send_fd(g.fd, &r, sizeof(r), fd));
+}
+
+/* A slot's vmm-gfx: its channel takes MAPX, never EXPORT (-S). */
+static int	gfx_slot_role;
+
+void
+gfx_set_slot(int on)
+{
+	gfx_slot_role = on;
+}
+
+/* A MAPX_REPLY on the frame channel, fd beside it when OK, else -1. */
+static int
+mapx_reply(uint64_t seq, uint32_t code, uint32_t res, uint32_t cache,
+    uint64_t size, int fd)
+{
+	struct vgf_mapx_reply	r;
+
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_MAPX_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = code;
+	r.res = res;
+	if (code == VGF_OK) {
+		r.cache = cache;
+		r.size = size;
+	}
+	if (send_fd(g.ffd, &r, sizeof(r), code == VGF_OK ? fd : -1) != 0)
+		return (-1);
+	if (code == VGF_OK)
+		g.st.mapxs++;
+	else
+		g.st.mapxs_refused++;
+	return (0);
 }
 
 /* An EXPORT_REPLY on the frame channel, fd beside it when OK, else -1. */
@@ -1351,6 +1395,58 @@ frame_export(const uint8_t *buf)
 	return (rv);
 }
 
+/*
+ * MAPX, a gfx VM slot's VMM's (decision 40): the dma-buf of a live
+ * MAPPABLE blob of exactly the size, with its cache type, made as MAP
+ * makes its descriptor, its pages faulted in.  An id never named or a
+ * blob gone: UNKNOWN; not MAPPABLE, another size, or no dma-buf: KIND;
+ * the export or the fault-in failed: FAILED.
+ */
+static int
+frame_mapx(const uint8_t *buf)
+{
+	struct vgf_mapx	 m;
+	struct gfx_blob	*b;
+	uint32_t	 type = 0, info = 0;
+	int		 fd = -1, rv;
+
+	memcpy(&m, buf, sizeof(m));
+	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
+		return (mapx_reply(m.hdr.seq, VGF_UNKNOWN, m.res, 0, 0, -1));
+	if (!(b->flags & VGPU_BLOB_FLAG_MAPPABLE) || m.size != b->size ||
+	    m.pad != 0)
+		return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0, -1));
+	if (VENUS) {
+		info = b->cache;
+		if (b->ftype != VIRGL_RESOURCE_FD_DMABUF)
+			return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0,
+			    -1));
+		if ((fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
+			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
+			    -1));
+	} else {
+		if (virgl_renderer_resource_get_map_info(m.res, &info) != 0 ||
+		    virgl_renderer_resource_export_blob(m.res, &type, &fd) !=
+		    0)
+			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
+			    -1));
+		if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
+			(void)close(fd);
+			return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0,
+			    -1));
+		}
+	}
+	info &= VIRGL_RENDERER_MAP_CACHE_MASK;
+	if (info < VGW_CACHE_CACHED || info > VGW_CACHE_WC ||
+	    fault_in(fd, b->size) != 0) {
+		(void)close(fd);
+		return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0, -1));
+	}
+	rv = mapx_reply(m.hdr.seq, VGF_OK, m.res, info, b->size, fd);
+	(void)close(fd);
+	return (rv);
+}
+
 int
 gfx_msg(const uint8_t *buf, size_t n)
 {
@@ -1406,6 +1502,18 @@ gfx_frame(const uint8_t *buf, size_t n)
 {
 	if (g.ffd == -1)
 		return (-1);
+	if (gfx_slot_role) {
+		if (vgf_check(buf, n) != VGF_MAPX) {
+			frame_close("a message not a MAPX of its length");
+			return (-1);
+		}
+		if (frame_mapx(buf) != 0) {
+			gfx_log("a MAPX_REPLY not sent: %s", strerror(errno));
+			frame_close("its reply not sent");
+			return (-1);
+		}
+		return (0);
+	}
 	if (vgf_check(buf, n) != VGF_EXPORT) {
 		frame_close("a message not an EXPORT of its length");
 		return (-1);
@@ -1555,7 +1663,8 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 	}
 	gfx_log("ended: %s; %llu messages, %llu refused, %llu dropped, %llu "
 	    "submits dropped, %llu submits failed, %llu fences failed, %llu "
-	    "maps, %llu imports failed, %llu exports, %llu exports refused",
+	    "maps, %llu imports failed, %llu exports, %llu exports refused, "
+	    "%llu mapxs, %llu mapxs refused",
 	    why, (unsigned long long)g.st.msgs,
 	    (unsigned long long)g.st.refused, (unsigned long long)g.st.dropped,
 	    (unsigned long long)g.st.submit_dropped,
@@ -1564,7 +1673,9 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 	    (unsigned long long)g.st.maps,
 	    (unsigned long long)g.st.imports_failed,
 	    (unsigned long long)g.st.exports,
-	    (unsigned long long)g.st.exports_refused);
+	    (unsigned long long)g.st.exports_refused,
+	    (unsigned long long)g.st.mapxs,
+	    (unsigned long long)g.st.mapxs_refused);
 	gfx_stop();
 	return (rv);
 }

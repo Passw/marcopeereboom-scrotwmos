@@ -21,8 +21,9 @@
  * vmm-gfx a number and what it was sent kept.  ADD and DEL kept; a tag
  * that gets no vmm-gfx ended by its END at once; a client's message to
  * its tag's vmm-gfx and none other; each vmm-gfx message held to what
- * vmm-gfx sends, a MAP_REPLY OK's descriptor closed and a not-OK one
- * sent; every bad one, a hang-up or a full socket ends
+ * vmm-gfx sends, a MAP_GEM made the trunk's GEM record and a MAP_REPLY
+ * not OK sent, no descriptor ever (decisions 34 and 39, which replace
+ * decision 30's answer); every bad one, a hang-up or a full socket ends
  * that vmm-gfx alone; every record the VMM never writes refused.
  */
 
@@ -242,6 +243,8 @@ static void
 test_relay(void)
 {
 	struct vgw_map_reply	r;
+	struct vgw_map_gem	mg;
+	struct vgt_gem		g;
 	struct vgw_fence	f;
 	struct vgt_hdr		h;
 	uint8_t			b[512], capset[sizeof(struct vgw_capset) + 8];
@@ -275,32 +278,61 @@ test_relay(void)
 	    memcmp(out + sizeof(h), capset, sizeof(capset)) == 0,
 	    "a vmm-gfx's CAPSET goes on the trunk whole, under its tag");
 
-	/* MAP_REPLY: OK with one descriptor, closed, not OK sent. */
+	/* MAP_GEM: the trunk's GEM record, under the tag, G kept. */
+	memset(&mg, 0, sizeof(mg));
+	mg.hdr.type = VGW_MAP_GEM;
+	mg.hdr.len = sizeof(mg);
+	mg.hdr.seq = 9;
+	mg.res = 7;
+	mg.size = 4096;
+	CHECK(gfx(2, &mg, sizeof(mg), 0) == 0 && fk.closes == 0 &&
+	    nout == sizeof(h) + sizeof(g) &&
+	    (memcpy(&h, out, sizeof(h)),
+	    h.word == VGT_WORD(VGT_CHAN_TRUNK, 1) && h.len == sizeof(g)) &&
+	    (memcpy(&g, out + sizeof(h), sizeof(g)),
+	    g.hdr.type == VGT_MAP_REPLY && g.hdr.len == sizeof(g) &&
+	    g.hdr.seq == 9 && g.kind == VGT_KIND_GEM && g.res == 7) &&
+	    vgt_check(out + sizeof(h), sizeof(g)) == VGT_MAP_REPLY &&
+	    a.slot[1].fd == 102,
+	    "a MAP_GEM: the trunk's GEM record, the MAP's seq and G, the "
+	    "vmm-gfx kept");
 	memset(&r, 0, sizeof(r));
 	r.hdr.type = VGW_MAP_REPLY;
 	r.hdr.len = sizeof(r);
 	r.hdr.seq = 9;
-	r.code = VGPU_RESP_OK_NODATA;
-	r.cache = VGW_CACHE_CACHED;
-	r.size = 4096;
-	CHECK(gfx(2, &r, sizeof(r), 1) == 0 && fk.closes == 1 &&
-	    nout == sizeof(h) + sizeof(r) &&
-	    (memcpy(&r, out + sizeof(h), sizeof(r)),
-	    r.code == VGPU_RESP_ERR_UNSPEC && r.size == 0 && r.hdr.seq == 9) &&
-	    a.slot[1].fd == 102,
-	    "a MAP_REPLY OK: its descriptor closed, the client's is not OK, "
-	    "the vmm-gfx kept");
 	r.code = VGPU_RESP_ERR_UNSPEC;
-	CHECK(gfx(2, &r, sizeof(r), 0) == 0 && nout == sizeof(h) + sizeof(r),
+	CHECK(gfx(2, &r, sizeof(r), 0) == 0 && nout == sizeof(h) + sizeof(r) &&
+	    (memcpy(&h, out, sizeof(h)), h.word == VGT_WORD(VGT_CHAN_WIRE, 1)),
 	    "a MAP_REPLY not OK, with no descriptor, goes as it is");
 
 	/* What ends a vmm-gfx: each its own, that slot alone. */
 	r.code = VGPU_RESP_OK_NODATA;
-	CHECK(gfx(2, &r, sizeof(r), 0) == 0 && is_end(0, 1) &&
-	    a.slot[1].fd == -1 && fk.kills == 1 && a.slot[0].fd == 101,
-	    "a MAP_REPLY OK with no descriptor ends that vmm-gfx alone");
+	r.cache = VGW_CACHE_CACHED;
+	r.size = 4096;
+	CHECK(gfx(2, &r, sizeof(r), 1) == 0 && is_end(0, 1) &&
+	    fk.closes == 2 && a.slot[1].fd == -1 && fk.kills == 1 &&
+	    a.slot[0].fd == 101,
+	    "a MAP_REPLY OK with a descriptor, dom0's shape: closed, that "
+	    "vmm-gfx alone ended (decision 30's answer is gone)");
 	fresh(1);
 	n = add(b, 0, 1);
+	(void)feed(b, n);
+	CHECK(gfx(1, &r, sizeof(r), 0) == 0 && is_end(0, 0),
+	    "a MAP_REPLY OK with no descriptor ends it");
+	fresh(1);
+	(void)feed(b, n);
+	CHECK(gfx(1, &mg, sizeof(mg), 1) == 0 && is_end(0, 0) &&
+	    fk.closes == 2, "a MAP_GEM with a descriptor: closed, ended");
+	fresh(1);
+	(void)feed(b, n);
+	mg.pad = 1;
+	CHECK(gfx(1, &mg, sizeof(mg), 0) == 0 && is_end(0, 0),
+	    "a MAP_GEM whose pad is not 0 ends it");
+	fresh(1);
+	(void)feed(b, n);
+	CHECK(gfx(1, &mg, sizeof(mg) - 8, 0) == 0 && is_end(0, 0),
+	    "a MAP_GEM cut short ends it");
+	fresh(1);
 	(void)feed(b, n);
 	CHECK(gfx(1, &r, sizeof(r), 2) == 0 && is_end(0, 0) &&
 	    fk.closes == 3, "two descriptors: both closed, the vmm-gfx ended");

@@ -201,6 +201,22 @@ vgfx_signal(int fd, uint32_t ctx, uint32_t ring, uint64_t fence)
 	return (send_all(fd, &f, sizeof(f)));
 }
 
+int	vgfx_gem;
+
+int
+vgfx_map_gem(int fd, uint64_t seq, uint32_t res, uint64_t size)
+{
+	struct vgw_map_gem	g;
+
+	memset(&g, 0, sizeof(g));
+	g.hdr.type = VGW_MAP_GEM;
+	g.hdr.len = sizeof(g);
+	g.hdr.seq = seq;
+	g.res = res;
+	g.size = size;
+	return (send_all(fd, &g, sizeof(g)));
+}
+
 int
 vgfx_map_reply(int fd, uint64_t seq, uint32_t code, uint32_t cache,
     uint64_t size, int mfd)
@@ -376,6 +392,11 @@ serve_one(int fd, const uint8_t *buf, struct vgfx_stats *st,
 		if ((i = fake_blob(fk, m.res)) == -1 || m.res == 0)
 			return (vgfx_map_reply(fd, h.seq, VGPU_RESP_ERR_UNSPEC,
 			    0, 0, -1) != 0);
+		/* The gfx VM's vmm-gfx: G, the blob's own id, no descriptor. */
+		if (vgfx_gem) {
+			st->map++;
+			return (vgfx_map_gem(fd, h.seq, m.res, m.size) != 0);
+		}
 		if (fk->blob[i].mfd == -1) {
 			if ((fk->blob[i].mfd = vgfx_memfd(m.size, 1)) == -1)
 				return (vgfx_map_reply(fd, h.seq,
@@ -478,7 +499,7 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose,
 #ifdef VGFX_FAKE_MAIN
 #define SETUP_MS	10000	/* the VMM's HELLO, at most */
 #define USAGE		"usage: vgfx_fake [-x n] [-c capset] [-g gfxcmd] " \
-			    "-R fd cmd ... | -G path -R fd -n name"
+			    "-R fd cmd ... | -G path -R fd [-S] -n name"
 #define GFX_FD		3	/* the real vmm-gfx's -R, under -g */
 
 /*
@@ -487,11 +508,15 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose,
  * test initramfs holds it as /vmm-gfx: its jail gives it its socket as
  * 3 and nothing else.  It takes the VMM's HELLO of the path's capset,
  * answers the capset, and serves as the fake does until its peer hangs
- * up; a HELLO of another capset, or none, is its exit, 1.
+ * up; a HELLO of another capset, or none, is its exit, 1.  As the gfx
+ * VM's vmm-gfx it answers a MAP with MAP_GEM, G the blob's own id, and
+ * no descriptor (doc/design-gfx-vm.md, decision 39); with -S, as a gfx
+ * VM slot's vmm-gfx in dom0, with a memfd as ever.
  */
 static int
 as_vmm_gfx(const char *path, int fd, const char *name, int extra,
-    const uint32_t *vcap, size_t vlen, const uint32_t *cap, size_t clen)
+    int slot, const uint32_t *vcap, size_t vlen, const uint32_t *cap,
+    size_t clen)
 {
 	struct vgfx_stats	st;
 	struct vgw_hello	hello;
@@ -514,6 +539,7 @@ as_vmm_gfx(const char *path, int fd, const char *name, int extra,
 	if (hello.hdr.type != VGW_HELLO || hello.version != VGW_VERSION ||
 	    hello.capset != capset)
 		return (1);
+	vgfx_gem = !slot;
 	if (vgfx_capset(fd, capset, 0, capset == VGPU_CAPSET_VENUS ?
 	    (const void *)vcap : (const void *)cap, (uint32_t)(capset ==
 	    VGPU_CAPSET_VENUS ? vlen : clen)) != 0)
@@ -563,9 +589,10 @@ main(int argc, char **argv)
 	ssize_t			n;
 	int			ch, sv[2], rfd = -1, ws, gws, off = 0;
 	int			capset = VGPU_CAPSET_DRM, end_submit = 0;
+	int			slot = 0;
 	const char		*gfx = NULL, *path = NULL, *name = NULL;
 
-	while ((ch = getopt(argc, argv, "+c:G:g:n:R:x:")) != -1) {
+	while ((ch = getopt(argc, argv, "+c:G:g:n:R:Sx:")) != -1) {
 		switch (ch) {
 		case 'G':
 			path = optarg;
@@ -582,6 +609,9 @@ main(int argc, char **argv)
 		case 'R':
 			rfd = num(optarg, 3, INT_MAX);
 			break;
+		case 'S':
+			slot = 1;
+			break;
 		case 'x':
 			end_submit = num(optarg, 1, INT_MAX);
 			break;
@@ -590,7 +620,7 @@ main(int argc, char **argv)
 		}
 	}
 	if (path != NULL)
-		return (as_vmm_gfx(path, rfd, name, argc - optind, vcap,
+		return (as_vmm_gfx(path, rfd, name, argc - optind, slot, vcap,
 		    sizeof(vcap), cap, sizeof(cap)));
 	if (rfd < 3 || rfd == GFX_FD || optind >= argc)
 		errx(2, USAGE);

@@ -1,0 +1,934 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_gfxvm_map -- the GEM leg of the gfx VM's trunk (vmm/vgfx_trunk.c;
+ * doc/design-gfx-vm.md, decisions 37 to 45), on fakes: the slots'
+ * devices a table of blobs behind vgt_ops, each slot's vmm-gfx in dom0
+ * the other end of its frame channel, answered here.  A client's MAP,
+ * the gfx VM's GEM record for it, the MAPX on that slot's channel alone,
+ * and the client's MAP_REPLY with the dma-buf (a udmabuf, where
+ * /dev/udmabuf opens) and the cache type; every G refused -- not held,
+ * made before the ADD, another size, not MAPPABLE, of a MAP never made,
+ * with no -Y -- and the dead slot's port closed with no strike; every
+ * reply refused -- another size, a memfd, no descriptor, two, one that
+ * answers no MAPX -- and UNKNOWN, an honest race, a MAP_REPLY not OK;
+ * the deadline and the late reply dropped; the tag's records held behind
+ * its MAPX, in order, others not; the queue's bounds.  Then the good path
+ * under the gfx VM's filter, and its latency through the fake, said.
+ */
+
+#define _GNU_SOURCE
+
+#include "vmm/vgpu_trunk.h"
+#include "vmm/vgpu_frame.h"
+#include "vmm/virtio_mmio.h"
+#include "vmm/vmm.h"
+#include "lib/libsession/net_switch.h"
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/statfs.h>
+#include <sys/wait.h>
+
+#include <linux/udmabuf.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SEG		16384
+#define NS		1000000000ULL
+#define MS		1000000ULL
+#define SIZE		8192		/* the blobs' */
+#define BLOBS		8
+#define ROUNDS		2000		/* the latency's */
+
+static int	failures;
+static int	tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else {							\
+		fprintf(stderr, "  ok: %s\n", (name));			\
+	}								\
+} while (0)
+
+/* vm_halt is the VMM's; the filter's file needs none of it here. */
+int	vmm_halt;
+
+static struct vgt_trunk	t;
+static int		mon = -1, ctl = -1;	/* -W: monitor's, VMM's */
+static int		peer[GFXVM_SLOTS];	/* each slot's dom0 end */
+static uint8_t		rx[3 * SEG];
+static struct iovec	dst[3];
+static uint64_t		now = 1000 * NS;
+static int		have_udmabuf;
+
+/* The slots' devices: blobs, and whether each device is dead. */
+static struct {
+	uint32_t	slot;
+	uint32_t	res;
+	uint32_t	flags;
+	uint64_t	size;
+	uint64_t	born;
+} blob[BLOBS];
+static uint64_t	made[GFXVM_SLOTS + 1];
+static int	dead[GFXVM_SLOTS + 1];
+
+static uint64_t
+fake_mark(void *ctx, uint32_t slot)
+{
+	(void)ctx;
+	return (made[slot]);
+}
+
+static int
+fake_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
+    uint64_t mark)
+{
+	int	i;
+
+	(void)ctx;
+	if (dead[slot])
+		return (-2);
+	for (i = 0; i < BLOBS; i++)
+		if (blob[i].slot == slot && blob[i].res == res &&
+		    blob[i].born > mark && blob[i].size == size &&
+		    (blob[i].flags & VGPU_BLOB_FLAG_MAPPABLE))
+			return (0);
+	return (-1);
+}
+
+static const struct vgt_ops	fake_ops = {
+	.ctx = NULL,
+	.mark = fake_mark,
+	.gem = fake_gem,
+};
+
+/* A blob made on slot's device now. */
+static void
+make(int i, uint32_t slot, uint32_t res, uint32_t flags, uint64_t size)
+{
+	blob[i].slot = slot;
+	blob[i].res = res;
+	blob[i].flags = flags;
+	blob[i].size = size;
+	blob[i].born = ++made[slot];
+}
+
+/* A fresh trunk, its frame channels, and with ops the slots' devices. */
+static void
+fresh(int with_ops)
+{
+	int	sv[2], ffd[GFXVM_SLOTS], i;
+
+	if (ctl != -1) {
+		vgt_close(&t);
+		(void)close(mon);
+		(void)close(ctl);
+		for (i = 0; i < GFXVM_SLOTS; i++)
+			(void)close(peer[i]);
+	}
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	mon = sv[0];
+	ctl = sv[1];
+	vgt_init(&t, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
+	/* vmm-gfx's end takes none, as -F's; the VMM's takes the dma-buf. */
+	for (i = 0; i < GFXVM_SLOTS; i++) {
+		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0)
+			err(1, "net_rights_pair");
+		ffd[i] = sv[0];
+		peer[i] = sv[1];
+	}
+	vgt_frames(&t, ffd, with_ops ? &fake_ops : NULL);
+	memset(blob, 0, sizeof(blob));
+	memset(made, 0, sizeof(made));
+	memset(dead, 0, sizeof(dead));
+	dst[0].iov_base = rx;
+	dst[0].iov_len = SEG;
+	dst[1].iov_base = rx + SEG;
+	dst[1].iov_len = SEG;
+	dst[2].iov_base = rx + 2 * SEG;
+	dst[2].iov_len = SEG;
+}
+
+/* A client in slot: the client's end, which takes descriptors. */
+static int
+client(uint32_t slot)
+{
+	struct vgt_ctl	rec;
+	uint32_t	got;
+	int		sv[2];
+
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0)
+		err(1, "net_rights_pair");
+	memset(&rec, 0, sizeof(rec));
+	rec.op = VGT_CTL_ADD;
+	rec.slot = slot;
+	rec.ram = 1ULL << 30;
+	if (vgt_ctl_send(mon, &rec, sv[0], -1) != 0)
+		err(1, "vgt_ctl_send");
+	(void)close(sv[0]);
+	if (vgt_ctl(&t, ctl, now, &got) != 0)
+		err(1, "vgt_ctl");
+	return (sv[1]);
+}
+
+/* The monitor's DEL of slot: vgt_ctl's answer, errno in *e. */
+static int
+del_slot(uint32_t slot, int *e)
+{
+	struct vgt_ctl	rec;
+	uint32_t	got;
+	int		rv;
+
+	memset(&rec, 0, sizeof(rec));
+	rec.op = VGT_CTL_DEL;
+	rec.slot = slot;
+	if (vgt_ctl_send(mon, &rec, -1, -1) != 0)
+		err(1, "vgt_ctl_send");
+	errno = 0;
+	rv = vgt_ctl(&t, ctl, now, &got);
+	*e = errno;
+	return (rv);
+}
+
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t	x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+/* The trunk's records out, as the io thread takes them, all of them. */
+static void
+up_all(void)
+{
+	struct pollfd	pfd[GFXVM_SLOTS];
+
+	for (;;) {
+		if (vgt_pending(&t)) {
+			(void)vgt_up(&t, pfd, dst, 3, now);
+			continue;
+		}
+		(void)vgt_poll(&t, pfd, 1, now);
+		(void)poll(pfd, GFXVM_SLOTS, 0);
+		if (vgt_up(&t, pfd, dst, 3, now) <= 0)
+			return;
+	}
+}
+
+/* The client's MAP of res, seq, size, taken up by the trunk. */
+static void
+map(int c, uint64_t seq, uint32_t res, uint64_t size)
+{
+	struct vgw_map	m;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGW_MAP;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = seq;
+	m.res = res;
+	m.size = size;
+	if (send(c, &m, sizeof(m), 0) != sizeof(m))
+		err(1, "send");
+	up_all();
+}
+
+/* The gfx VM writes one record: chan, tag, the message. */
+static int
+down(uint32_t chan, uint32_t tag, const void *m, uint32_t len)
+{
+	uint8_t		buf[sizeof(struct vgt_hdr) + VGT_MSG_MAX];
+	struct vgt_hdr	h;
+
+	h.word = VGT_WORD(chan, tag);
+	h.len = len;
+	memcpy(buf, &h, sizeof(h));
+	memcpy(buf + sizeof(h), m, len);
+	return (vgt_down(&t, buf, sizeof(h) + len, now));
+}
+
+/* The gfx VM's GEM record for tag's MAP seq: G res. */
+static int
+gem(uint32_t tag, uint64_t seq, uint32_t res)
+{
+	struct vgt_gem	g;
+
+	memset(&g, 0, sizeof(g));
+	g.hdr.type = VGT_MAP_REPLY;
+	g.hdr.len = sizeof(g);
+	g.hdr.seq = seq;
+	g.kind = VGT_KIND_GEM;
+	g.res = res;
+	return (down(VGT_CHAN_TRUNK, tag, &g, sizeof(g)));
+}
+
+static int
+signaled(uint32_t tag, uint64_t fence)
+{
+	struct vgw_fence	f;
+
+	memset(&f, 0, sizeof(f));
+	f.hdr.type = VGW_FENCE_SIGNALED;
+	f.hdr.len = sizeof(f);
+	f.hdr.seq = fence;
+	f.fence = fence;
+	return (down(VGT_CHAN_WIRE, tag, &f, sizeof(f)));
+}
+
+/* The MAPX slot's vmm-gfx got, or 0 for none. */
+static int
+mapx_got(uint32_t slot, struct vgf_mapx *x)
+{
+	struct pollfd	p;
+
+	p.fd = peer[slot - 1];
+	p.events = POLLIN;
+	if (poll(&p, 1, 0) != 1)
+		return (0);
+	return (recv(peer[slot - 1], x, sizeof(*x), 0) == sizeof(*x) &&
+	    vgf_check((uint8_t *)x, sizeof(*x)) == VGF_MAPX);
+}
+
+/* Slot's vmm-gfx answers: code, res, cache, size and nfd copies of fd. */
+static void
+answer(uint32_t slot, uint64_t seq, uint32_t code, uint32_t res,
+    uint32_t cache, uint64_t size, int fd, int nfd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	struct vgf_mapx_reply	r;
+	struct msghdr		msg;
+	struct iovec		iov;
+	int			fds[2] = { fd, fd };
+
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_MAPX_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = code;
+	r.res = res;
+	r.cache = cache;
+	r.size = size;
+	iov.iov_base = &r;
+	iov.iov_len = sizeof(r);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (nfd > 0) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN((size_t)nfd * sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), fds, (size_t)nfd * sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = CMSG_SPACE((size_t)nfd * sizeof(int));
+	}
+	if (sendmsg(peer[slot - 1], &msg, 0) != (ssize_t)sizeof(r))
+		err(1, "sendmsg");
+}
+
+/* The io thread's turn at the frame channels. */
+static void
+frames(void)
+{
+	struct pollfd	pfd[GFXVM_SLOTS];
+
+	(void)vgt_frame_poll(&t, pfd, now);
+	(void)poll(pfd, GFXVM_SLOTS, 0);
+	vgt_frame(&t, pfd, now);
+}
+
+/* A sealed memfd of size. */
+static int
+mfd_of(uint64_t size)
+{
+	int	fd;
+
+	if ((fd = memfd_create("gem", MFD_CLOEXEC | MFD_ALLOW_SEALING)) == -1 ||
+	    ftruncate(fd, (off_t)size) != 0 ||
+	    fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0)
+		err(1, "memfd");
+	return (fd);
+}
+
+/* A dma-buf of size, as i915's would be: a udmabuf, or -1. */
+static int
+dmabuf_of(uint64_t size)
+{
+	struct udmabuf_create	c;
+	int			dev, mfd, fd;
+
+	if ((dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC)) == -1)
+		return (-1);
+	mfd = mfd_of(size);
+	memset(&c, 0, sizeof(c));
+	c.memfd = (uint32_t)mfd;
+	c.flags = UDMABUF_FLAGS_CLOEXEC;
+	c.size = size;
+	fd = ioctl(dev, UDMABUF_CREATE, &c);
+	(void)close(mfd);
+	(void)close(dev);
+	return (fd);
+}
+
+/*
+ * The client's next message: a MAP_REPLY into r, its descriptor into
+ * *fd (-1 none); the type, 0 none.
+ */
+static uint32_t
+reply(int c, void *m, size_t len, int *fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct cmsghdr	*cp;
+	struct msghdr	 msg;
+	struct iovec	 iov;
+	ssize_t		 n;
+	uint8_t		 buf[64];
+
+	*fd = -1;
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	if ((n = recvmsg(c, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC)) <= 0)
+		return (0);
+	if ((cp = CMSG_FIRSTHDR(&msg)) != NULL &&
+	    cp->cmsg_type == SCM_RIGHTS)
+		memcpy(fd, CMSG_DATA(cp), sizeof(int));
+	memcpy(m, buf, (size_t)n < len ? (size_t)n : len);
+	return (vgw_check(buf, (size_t)n));
+}
+
+static int
+is_dmabuf(int fd)
+{
+	struct statfs	s;
+
+	return (fd != -1 && fstatfs(fd, &s) == 0 &&
+	    (unsigned long)s.f_type == 0x444d4142);
+}
+
+static int
+hung(int fd)
+{
+	struct pollfd	p;
+
+	p.fd = fd;
+	p.events = POLLIN;
+	p.revents = 0;
+	return (poll(&p, 1, 0) == 1 && (p.revents & POLLHUP) != 0);
+}
+
+/* The good path: G held, MAPX, the dma-buf, the client's MAP_REPLY. */
+static void
+test_good(void)
+{
+	struct vgw_map_reply	r;
+	struct vgf_mapx		x;
+	int			c1, c2, fd = -1, got = -1;
+
+	fresh(1);
+	c1 = client(1);
+	c2 = client(2);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c1, 5, 70, SIZE);
+	CHECK(gem(0, 5, 7) == 0 && t.strikes == 0 && mapx_got(1, &x) &&
+	    x.res == 7 && x.size == SIZE && x.pad == 0 && !mapx_got(2, &x),
+	    "a GEM record of a held G: MAPX on slot 1's channel alone, G and "
+	    "the size the client's MAP kept");
+	if (!have_udmabuf) {
+		fprintf(stderr, "  skip: no /dev/udmabuf: the dma-buf legs\n");
+		(void)close(c1);
+		(void)close(c2);
+		return;
+	}
+	fd = dmabuf_of(SIZE);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+	(void)close(fd);
+	frames();
+	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.hdr.seq == 5 && r.code == VGPU_RESP_OK_NODATA &&
+	    r.cache == VGW_CACHE_WC && r.size == SIZE && is_dmabuf(got) &&
+	    t.port[0].nopen == 0 && !t.fr[0].out && t.strikes == 0,
+	    "its reply's dma-buf goes to the client in a MAP_REPLY of the "
+	    "MAP's seq, the cache type and the size; the MAP closed");
+	if (got != -1)
+		(void)close(got);
+	(void)close(c1);
+	(void)close(c2);
+}
+
+/* Each G refused: not held, too old, another size, not MAPPABLE. */
+static void
+test_refused_g(void)
+{
+	struct vgf_mapx	x;
+	int		c, c2, e;
+
+	fresh(1);
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);	/* before the ADD */
+	c = client(1);
+	c2 = client(2);
+	up_all();
+	make(1, 2, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);	/* slot 2's */
+	make(2, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, 2 * SIZE);
+	map(c, 1, 0, SIZE);
+	CHECK(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 1 &&
+	    !mapx_got(1, &x) && !hung(c2),
+	    "a G made before the port's ADD: a strike, its port closed, no "
+	    "MAPX, the others open");
+	(void)close(c);
+	(void)del_slot(1, &e);
+	c = client(1);
+	up_all();
+	map(c, 1, 0, SIZE);
+	CHECK(gem(4, 1, 8) == 0 && hung(c) && t.strikes == 2 &&
+	    !mapx_got(1, &x), "another slot's G: a strike, closed");
+	(void)close(c);
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(2, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	CHECK(gem(0, 1, 9) == 0 && hung(c) && t.strikes == 1,
+	    "a G not MAPPABLE: a strike, closed");
+	(void)close(c);
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, 2 * SIZE);
+	map(c, 1, 0, SIZE);
+	CHECK(gem(0, 1, 10) == 0 && hung(c) && t.strikes == 1,
+	    "a G of another size than the MAP kept: a strike, closed");
+	(void)close(c);
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	CHECK(gem(0, 2, 7) == 0 && hung(c) && t.strikes == 1,
+	    "a GEM record of a MAP never made: a strike, closed");
+	(void)close(c);
+	fresh(1);
+	c = client(1);
+	up_all();
+	CHECK(gem(0, 1, 77) == 0 && hung(c) && t.strikes == 1,
+	    "a G never held: a strike, closed");
+	(void)close(c);
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	dead[1] = 1;
+	CHECK(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 0 &&
+	    !mapx_got(1, &x),
+	    "a dead slot's GEM record: its port closed, no strike");
+	(void)close(c);
+	fresh(0);
+	c = client(1);
+	up_all();
+	map(c, 1, 0, SIZE);
+	CHECK(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 1,
+	    "a GEM record with no -Y: a strike, closed");
+	(void)close(c);
+}
+
+/* Each reply refused, UNKNOWN answered, the deadline, a late reply. */
+static void
+test_replies(void)
+{
+	struct vgw_map_reply	r;
+	struct vgf_mapx		x, x2;
+	int			c, c2, e, fd, got, ok;
+
+	if (!have_udmabuf)
+		fprintf(stderr, "  skip: no /dev/udmabuf: a dma-buf of "
+		    "another size\n");
+	else {
+		fresh(1);
+		c = client(1);
+		up_all();
+		make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+		map(c, 1, 0, SIZE);
+		(void)gem(0, 1, 7);
+		(void)mapx_got(1, &x);
+		fd = dmabuf_of(SIZE / 2);
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+		(void)close(fd);
+		frames();
+		CHECK(hung(c) && t.fr[0].fd != -1 && t.strikes == 0,
+		    "a dma-buf smaller than the MAP: the port closed, the "
+		    "channel kept");
+		(void)close(c);
+	}
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)mapx_got(1, &x);
+	fd = mfd_of(SIZE);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+	(void)close(fd);
+	frames();
+	CHECK(hung(c), "a memfd, not a dma-buf: the port closed");
+	(void)close(c);
+
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)mapx_got(1, &x);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, -1, 0);
+	frames();
+	CHECK(hung(c), "OK with no descriptor: the port closed");
+	(void)close(c);
+
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)mapx_got(1, &x);
+	fd = mfd_of(SIZE);
+	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 2);
+	(void)close(fd);
+	frames();
+	CHECK(hung(c) && t.fr[0].fd == -1,
+	    "two descriptors: the channel ends, and the port its MAPX was for");
+	(void)close(c);
+
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 4, 0, SIZE);
+	(void)gem(0, 4, 7);
+	(void)mapx_got(1, &x);
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	CHECK(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY && got == -1 &&
+	    r.hdr.seq == 4 && r.code == VGPU_RESP_ERR_UNSPEC && !hung(c) &&
+	    t.strikes == 0 && t.fr[0].fd != -1,
+	    "UNKNOWN, the gfx VM's unref racing: a MAP_REPLY not OK, the port "
+	    "kept, no strike");
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	CHECK(t.fr[0].fd == -1 && !hung(c),
+	    "a reply that answers no MAPX ends the slot's channel");
+	map(c, 5, 0, SIZE);
+	CHECK(gem(0, 5, 7) == 0 && hung(c) && t.strikes == 0,
+	    "and the slot's next GEM record closes its port, no strike");
+	(void)close(c);
+
+	/* The deadline, then the late reply dropped, the channel kept. */
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)mapx_got(1, &x);
+	now += GFXVM_MAPX_MS * MS - 1;
+	frames();
+	CHECK(!hung(c) && t.fr[0].out, "a MAPX just inside its deadline: "
+	    "the port open");
+	now += 1;
+	frames();
+	CHECK(hung(c) && !t.fr[0].out && t.strikes == 0,
+	    "a MAPX not answered in GFXVM_MAPX_MS: its port closed");
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	CHECK(t.fr[0].fd != -1, "its late reply dropped, the channel kept");
+	(void)close(c);
+
+	/* A late reply after the slot's next MAPX went: dropped too. */
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)mapx_got(1, &x);
+	now += GFXVM_MAPX_MS * MS;
+	frames();
+	(void)close(c);
+	(void)del_slot(1, &e);
+	c2 = client(1);
+	up_all();
+	make(1, 1, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c2, 2, 0, SIZE);
+	(void)gem(4, 2, 8);
+	ok = mapx_got(1, &x2) && x2.res == 8;
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	answer(1, x2.hdr.seq, VGF_UNKNOWN, 8, 0, 0, -1, 0);
+	frames();
+	CHECK(ok && t.fr[0].fd != -1 &&
+	    reply(c2, &r, sizeof(r), &got) == VGW_MAP_REPLY && r.hdr.seq == 2,
+	    "a late reply that comes after the slot's next MAPX: dropped, "
+	    "the channel kept, the next answered");
+	(void)close(c2);
+
+	/*
+	 * A port closed and its slot added again while its MAPX is out:
+	 * the new client's GEM record waits for the slot, its reply drops,
+	 * then the new MAPX goes, the channel kept.
+	 */
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)mapx_got(1, &x);
+	(void)del_slot(1, &e);
+	(void)close(c);
+	c2 = client(1);
+	up_all();
+	make(1, 1, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c2, 2, 0, SIZE);
+	CHECK(gem(4, 2, 8) == 0 && !mapx_got(1, &x2) &&
+	    t.port[0].nheld == 1 && t.strikes == 0,
+	    "a deleted port's MAPX still out: the slot's next client's GEM "
+	    "record waits for it");
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	ok = mapx_got(1, &x2) && x2.res == 8 && t.fr[0].fd != -1;
+	answer(1, x2.hdr.seq, VGF_UNKNOWN, 8, 0, 0, -1, 0);
+	frames();
+	CHECK(ok && reply(c2, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.hdr.seq == 2 && t.fr[0].fd != -1,
+	    "its reply dropped, then the new MAPX out and answered, the "
+	    "channel kept");
+	(void)close(c2);
+}
+
+/* The tag's records behind its MAPX, in order; another tag's not. */
+static void
+test_queue(void)
+{
+	struct vgw_map_reply	r;
+	struct vgw_fence	f;
+	struct vgf_mapx		x, x2;
+	struct vgw_capset	cs;
+	uint8_t			capset[sizeof(struct vgw_capset) + 64];
+	int			c1, c2, got, i, ok;
+
+	fresh(1);
+	c1 = client(1);
+	c2 = client(2);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	make(1, 1, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c1, 1, 0, SIZE);
+	map(c1, 2, 0, SIZE);
+	(void)gem(0, 1, 7);
+	(void)signaled(0, 11);
+	(void)gem(0, 2, 8);
+	(void)signaled(0, 12);
+	(void)signaled(1, 21);
+	CHECK(mapx_got(1, &x) && !mapx_got(1, &x2) &&
+	    reply(c1, &r, sizeof(r), &got) == 0 &&
+	    reply(c2, &f, sizeof(f), &got) == VGW_FENCE_SIGNALED &&
+	    f.fence == 21 && t.port[0].nheld == 3,
+	    "behind a MAPX its tag's records wait, a second GEM record too; "
+	    "another tag's go on");
+	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
+	frames();
+	ok = reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.hdr.seq == 1 && reply(c1, &f, sizeof(f), &got) ==
+	    VGW_FENCE_SIGNALED && f.fence == 11 && mapx_got(1, &x2) &&
+	    x2.res == 8 && reply(c1, &f, sizeof(f), &got) == 0 &&
+	    t.port[0].nheld == 1;
+	CHECK(ok, "the reply: its MAP_REPLY first, then the queue in order "
+	    "up to the next GEM record, whose MAPX goes out");
+	answer(1, x2.hdr.seq, VGF_UNKNOWN, 8, 0, 0, -1, 0);
+	frames();
+	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.hdr.seq == 2 && reply(c1, &f, sizeof(f), &got) ==
+	    VGW_FENCE_SIGNALED && f.fence == 12 && t.port[0].nheld == 0 &&
+	    t.strikes == 0, "and its reply, then the rest");
+
+	/* The queue's bounds: VGT_HELD_MAX records, VGT_HELD_LEN each. */
+	map(c1, 3, 0, SIZE);
+	(void)gem(0, 3, 7);
+	for (i = 0; i < VGT_HELD_MAX; i++)
+		(void)signaled(0, 100 + (uint64_t)i);
+	CHECK(!hung(c1) && t.port[0].nheld == VGT_HELD_MAX,
+	    "the queue holds VGT_HELD_MAX records");
+	(void)signaled(0, 99);
+	CHECK(hung(c1) && t.strikes == 1 && t.port[0].nheld == 0,
+	    "one past it: a strike, the port closed, its queue dropped");
+	(void)close(c1);
+	(void)close(c2);
+
+	fresh(1);
+	c1 = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c1, 1, 0, SIZE);
+	(void)gem(0, 1, 7);
+	memset(&cs, 0, sizeof(cs));
+	cs.hdr.type = VGW_CAPSET;
+	cs.hdr.len = sizeof(capset);
+	cs.size = 64;
+	memset(capset, 0, sizeof(capset));
+	memcpy(capset, &cs, sizeof(cs));
+	(void)down(VGT_CHAN_WIRE, 0, capset, sizeof(capset));
+	CHECK(hung(c1) && t.strikes == 1,
+	    "a record past VGT_HELD_LEN behind a MAPX: a strike, closed");
+	(void)close(c1);
+}
+
+/*
+ * The good path in a child under the gfx VM's filter, as the VMM runs
+ * it: MAPX sent, the reply's dma-buf checked (fstatfs) and sent on
+ * (sendmsg).  Then ROUNDS of it timed: the GEM record down to the
+ * client's MAP_REPLY, the fake answering at once.
+ */
+static void
+test_filter_latency(void)
+{
+	struct vgw_map_reply	r;
+	struct vgf_mapx		x;
+	uint64_t		lat[ROUNDS], t0;
+	struct timespec		ts;
+	pid_t			pid;
+	int			c, fd, got, st, i, p[2];
+
+	if (!have_udmabuf) {
+		fprintf(stderr, "  skip: no /dev/udmabuf: the filter's leg "
+		    "and the latency\n");
+		return;
+	}
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	fd = dmabuf_of(SIZE);
+	if (pipe(p) != 0)
+		err(1, "pipe");
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		if (vmm_seccomp_install(0, ctl, NULL, 0, 0, NULL, 0) != 0)
+			_exit(3);
+		/* The child is the VMM: its turn waits for the reply. */
+		map(c, 1, 0, SIZE);
+		(void)gem(0, 1, 7);
+		(void)write(p[1], "g", 1);
+		for (i = 0; i < 2000 && t.fr[0].out; i++) {
+			(void)poll(NULL, 0, 1);
+			frames();
+		}
+		_exit(t.fr[0].out ? 4 : 0);
+	}
+	(void)read(p[0], &st, 1);
+	(void)poll(NULL, 0, 50);
+	if (mapx_got(1, &x))
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 &&
+	    reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    r.code == VGPU_RESP_OK_NODATA && is_dmabuf(got),
+	    "under the gfx VM's filter: MAPX out, the dma-buf checked and "
+	    "sent on, nothing killed");
+	if (got != -1)
+		(void)close(got);
+	(void)close(p[0]);
+	(void)close(p[1]);
+
+	for (i = 0; i < ROUNDS; i++) {
+		map(c, 10 + (uint64_t)i, 0, SIZE);
+		(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+		t0 = (uint64_t)ts.tv_sec * NS + (uint64_t)ts.tv_nsec;
+		(void)gem(0, 10 + (uint64_t)i, 7);
+		if (!mapx_got(1, &x))
+			break;
+		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
+		frames();
+		if (reply(c, &r, sizeof(r), &got) != VGW_MAP_REPLY)
+			break;
+		(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+		lat[i] = (uint64_t)ts.tv_sec * NS + (uint64_t)ts.tv_nsec - t0;
+		(void)close(got);
+	}
+	CHECK(i == ROUNDS, "a GEM record to its MAP_REPLY, ROUNDS times");
+	if (i == ROUNDS) {
+		qsort(lat, ROUNDS, sizeof(lat[0]), cmp_u64);
+		fprintf(stderr, "test_gfxvm_map: a good MAP through the fake, "
+		    "GEM record to the client's MAP_REPLY: p50 %llu us "
+		    "p99 %llu us max %llu us over %d\n",
+		    (unsigned long long)(lat[ROUNDS / 2] / 1000),
+		    (unsigned long long)(lat[ROUNDS * 99 / 100] / 1000),
+		    (unsigned long long)(lat[ROUNDS - 1] / 1000), ROUNDS);
+	}
+	(void)close(fd);
+	(void)close(c);
+}
+
+int
+main(void)
+{
+	int	fd;
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	(void)alarm(120);
+	if ((fd = dmabuf_of(SIZE)) != -1) {
+		have_udmabuf = 1;
+		(void)close(fd);
+	}
+	test_good();
+	test_refused_g();
+	test_replies();
+	test_queue();
+	test_filter_latency();
+	fprintf(stderr, "test_gfxvm_map: %d/%d passed\n", tests - failures,
+	    tests);
+	return (failures != 0);
+}

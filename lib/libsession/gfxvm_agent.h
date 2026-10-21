@@ -30,12 +30,13 @@
  * with no vmm-gfx in the image (decision 29), is ended by its END at
  * once.  Each client message goes to its tag's vmm-gfx.  Each message of
  * a vmm-gfx is held to what vmm-gfx sends -- vgw_check, CAPSET, REPLY,
- * FENCE_SIGNALED, MAP_REPLY -- and to its descriptors: one, with a
- * MAP_REPLY that is OK and no other.  That descriptor is closed and the
- * client told its MAP failed (decision 30).
- * Anything else ends that vmm-gfx: killed, its socket closed,
- * its END written.  A vmm-gfx that hangs up, or will not take a
- * message, ends the same way.  At a DEL its vmm-gfx is killed.
+ * FENCE_SIGNALED, a MAP_REPLY not OK, MAP_GEM -- and to none: the gfx
+ * VM's vmm-gfx sends no descriptor.  A MAP_GEM becomes the trunk's GEM
+ * record, G for the gfx VM's VMM to check (decisions 34 and 39; it
+ * replaces decision 30's answer).  Anything else ends that vmm-gfx:
+ * killed, its socket closed, its END written.  A vmm-gfx that hangs up,
+ * or will not take a message, ends the same way.  At a DEL its vmm-gfx
+ * is killed.
  *
  * The records come from the gfx VM's VMM, which checked each one, so
  * one of another shape is the VMM's or a broken release's: the agent

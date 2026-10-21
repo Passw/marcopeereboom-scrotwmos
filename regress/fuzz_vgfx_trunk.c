@@ -25,11 +25,18 @@
  * never OK, and once the trunk ends nothing more.  Up, the rest is
  * clients' messages, each a length of two bytes, a port, then its bytes:
  * each record on the trunk is a wire message of a type a VMM sends,
- * whole, under its own port's tag.  It must never read out of bounds,
+ * whole, under its own port's tag.  GEM: the slots' devices
+ * hold G 1 of 4096 bytes, each client has a MAP of it open (seq 1),
+ * and the input is the gfx VM's stream, then the dom0 vmm-gfx's frame
+ * channel messages, each a length byte, a slot, then its bytes, then
+ * the deadline: no client ever gets a MAP_REPLY OK, as no dma-buf is
+ * ever sent, and every MAPX is G 1 of 4096 bytes.  It must never read
+ * out of bounds,
  * never crash, and keep those promises; a promise broken is abort().
  */
 
 #include "vmm/vgpu_trunk.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/virtio_mmio.h"
 #include "lib/libsession/net_switch.h"
 
@@ -45,6 +52,25 @@
 
 static uint8_t	rx[3 * SEG];
 static uint8_t	msg[VGT_MSG_MAX + 1];
+static int	peer[GFXVM_SLOTS];	/* the dom0 vmm-gfx's channel ends */
+
+static uint64_t
+fz_mark(void *ctx, uint32_t slot)
+{
+	(void)ctx;
+	(void)slot;
+	return (0);
+}
+
+static int
+fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark)
+{
+	(void)ctx;
+	(void)mark;
+	return (slot == 4 ? -2 : res == 1 && size == 4096 ? 0 : -1);
+}
+
+static const struct vgt_ops	fz_ops = { NULL, fz_mark, fz_gem };
 
 /* The four clients added by the monitor's records; their ends in c. */
 static void
@@ -73,6 +99,55 @@ setup(struct vgt_trunk *t, int *c)
 	}
 	(void)close(ctl[0]);
 	(void)close(ctl[1]);
+}
+
+/* The GEM leg's: the frame channels, the ops, a MAP open each port. */
+static void
+setup_gem(struct vgt_trunk *t, const int *c)
+{
+	struct pollfd	pfd[GFXVM_SLOTS];
+	struct iovec	dst = { rx, sizeof(rx) };
+	struct vgw_map	m;
+	int		ffd[GFXVM_SLOTS], sv[2], i, k;
+
+	for (i = 0; i < GFXVM_SLOTS; i++) {
+		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0)
+			abort();
+		ffd[i] = sv[0];
+		peer[i] = sv[1];
+	}
+	vgt_frames(t, ffd, &fz_ops);
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGW_MAP;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = 1;
+	m.res = 1;
+	m.size = 4096;
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		if (send(c[i], &m, sizeof(m), 0) != sizeof(m))
+			abort();
+	for (k = 0; k < 16; k++) {
+		(void)vgt_poll(t, pfd, 1, 1);
+		(void)poll(pfd, GFXVM_SLOTS, 0);
+		if (vgt_up(t, pfd, &dst, 1, 1) < 0)
+			abort();
+	}
+}
+
+/* Every MAPX a slot's vmm-gfx got: G 1, 4096 bytes. */
+static void
+mapx_check(int fd)
+{
+	struct vgf_mapx	x;
+	ssize_t		n;
+
+	while ((n = recv(fd, msg, sizeof(msg), MSG_DONTWAIT)) > 0) {
+		if (vgf_check(msg, (size_t)n) != VGF_MAPX)
+			abort();
+		memcpy(&x, msg, sizeof(x));
+		if (x.res != 1 || x.size != 4096)
+			abort();
+	}
 }
 
 /* What a client got: each a message vmm-gfx sends, never an OK map. */
@@ -108,7 +183,7 @@ fuzz_down(struct vgt_trunk *t, const int *c, const uint8_t *p, size_t n,
 
 	while (n > 0) {
 		k = n < chunk ? n : chunk;
-		if (vgt_down(t, p, k) != 0)
+		if (vgt_down(t, p, k, 0) != 0)
 			ended = 1;
 		else if (ended)
 			abort();	/* an ended trunk came back */
@@ -119,6 +194,46 @@ fuzz_down(struct vgt_trunk *t, const int *c, const uint8_t *p, size_t n,
 		abort();
 	for (i = 0; i < GFXVM_SLOTS; i++)
 		client_check(c[i]);
+}
+
+/*
+ * The gfx VM's stream, then the slots' vmm-gfx's replies, then each
+ * MAPX's deadline.
+ */
+static void
+fuzz_gem(struct vgt_trunk *t, const int *c, const uint8_t *p, size_t n,
+    size_t chunk)
+{
+	struct pollfd	pfd[GFXVM_SLOTS];
+	size_t		half = n / 2, k;
+	uint8_t		len;
+	int		i;
+
+	fuzz_down(t, c, p, half, chunk);
+	p += half;
+	n -= half;
+	for (i = 0; i < GFXVM_SLOTS; i++)
+		mapx_check(peer[i]);
+	while (n >= 2) {
+		len = p[0];
+		i = p[1] % GFXVM_SLOTS;
+		p += 2;
+		n -= 2;
+		k = len > n ? n : len;
+		(void)send(peer[i], p, k, MSG_DONTWAIT);
+		p += k;
+		n -= k;
+		(void)vgt_frame_poll(t, pfd, 0);
+		(void)poll(pfd, GFXVM_SLOTS, 0);
+		vgt_frame(t, pfd, 0);
+	}
+	vgt_frame(t, NULL, (uint64_t)GFXVM_MAPX_MS * 1000000ULL);
+	for (i = 0; i < GFXVM_SLOTS; i++) {
+		client_check(c[i]);
+		mapx_check(peer[i]);
+	}
+	if (t->strikes > GFXVM_STRIKES)
+		abort();
 }
 
 /* A record on the trunk: a client's message, whole, under its tag. */
@@ -207,8 +322,13 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 	if (data[0] & 1)
 		fuzz_up(t, c, data + 1, size - 1);
-	else
-		fuzz_down(t, c, data + 1, size - 1, (size_t)(data[0] >> 1) + 1);
+	else if (data[0] & 2) {
+		setup_gem(t, c);
+		fuzz_gem(t, c, data + 1, size - 1, (size_t)(data[0] >> 2) + 1);
+		for (i = 0; i < GFXVM_SLOTS; i++)
+			(void)close(peer[i]);
+	} else
+		fuzz_down(t, c, data + 1, size - 1, (size_t)(data[0] >> 2) + 1);
 	vgt_close(t);
 	for (i = 0; i < GFXVM_SLOTS; i++)
 		(void)close(c[i]);

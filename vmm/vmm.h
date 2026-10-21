@@ -533,6 +533,12 @@ void	serial_end(void);
 /* Refuses a bus fd that is not a socket; the only check on it. */
 int	vcon_check_fd(int fd);
 int	vcon_start(struct vm *vm, int fd, int trunk);
+/*
+ * -Y's, before vcon_start: the slots' frame channels, ffd[GFXVM_SLOTS],
+ * the trunk's, and the slots' devices (vgpu_slot_ops).
+ */
+struct vgt_ops;
+void	vcon_frames(const int *ffd, const struct vgt_ops *ops);
 void	vcon_stop(void);
 /* Returns 1 = ours (data filled or consumed), 0 = not our window. */
 int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
@@ -573,6 +579,8 @@ int	vgpu_start(struct vm *vm, const char *path, int fd, int efd);
 int	vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
 	    const int *efd);
 int	vgpu_region(int *gfx);
+/* The slots' devices, as the trunk asks after them (-Y; vgt_ops). */
+const struct vgt_ops *vgpu_slot_ops(void);
 void	vgpu_stop(void);
 int	vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

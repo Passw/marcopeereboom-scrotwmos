@@ -32,9 +32,13 @@
 #      venus, -R on slots 1 and 2, booting vgpu_client.  The agent asks
 #      PID 1 for each tag's vmm-gfx, jailed; HELLO and CAPSET cross the
 #      trunk both ways, so each guest gets the Venus capset and makes
-#      its context, within the client's 5 s setup; the fake's MAP_REPLY
-#      with its memfd is turned into one not OK (decision 30); neither
-#      VMM sees its protocol broken.  A slot's next client gets its
+#      its context, within the client's 5 s setup.  The gfx VM has its
+#      four slots' devices on fake dom0 vmm-gfx (-y): the fake /vmm-gfx
+#      answers a MAP with MAP_GEM, G the client's own id, which no slot
+#      device holds; the gfx VM's VMM counts a strike and closes that
+#      port (decision 43; decision 30's answer is gone), and the
+#      client's VMM sees its vmm-gfx hang up, nothing else broken.  A
+#      slot's next client gets its
 #      vmm-gfx, ADD to CAPSET, within 5 s; a client's hang-up and a
 #      client's bad message each close that port alone.
 #   7. With -Y (decisions 33 to 36), each slot's dom0 vmm-gfx a
@@ -53,7 +57,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=31
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -122,8 +126,8 @@ verdict "$L" "boot: a second slot"
 verdict "$L" "boot: ready"
 
 # 6. Two clients on vmm-gfx, the fake, inside the gfx VM.
-if [ -x "$FAKE" ] && [ -x "$CLIENT" ] && [ -x "$WIRE" ] &&
-    command -v cpio > /dev/null 2>&1; then
+if [ -x "$FAKE" ] && [ -x "$YFAKE" ] && [ -x "$CLIENT" ] &&
+    [ -x "$WIRE" ] && command -v cpio > /dev/null 2>&1; then
 	mkdir "$WORK/fake" "$WORK/client"
 	cp "$FAKE" "$WORK/fake/vmm-gfx"
 	(cd "$WORK/fake" && echo vmm-gfx | cpio --quiet -o -H newc -R 0:0) \
@@ -146,8 +150,8 @@ if [ -x "$FAKE" ] && [ -x "$CLIENT" ] && [ -x "$WIRE" ] &&
 	}
 	L="$WORK/clients.log"
 	timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
-	    -i "$WORK/fake.cpio" -I "$FSUM" clients "$(client a)" \
-	    "$(client b)" < /dev/null > "$L" 2>&1
+	    -i "$WORK/fake.cpio" -I "$FSUM" -y "$YFAKE" clients \
+	    "$(client a)" "$(client b)" < /dev/null > "$L" 2>&1
 	for f in "$L" "$WORK/client-a.log" "$WORK/client-b.log"; do
 		tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
 	done
@@ -161,20 +165,24 @@ if [ -x "$FAKE" ] && [ -x "$CLIENT" ] && [ -x "$WIRE" ] &&
 		has "$WORK/client-$c.log" \
 		    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
 		    "client $c: its guest makes its Venus context"
-		if grep -qF "broke protocol" "$WORK/client-$c.log"; then
+		has "$WORK/client-$c.log" "vgpu: vmm-gfx broke protocol: hung up" \
+		    "client $c: a G no slot device holds: its port closed"
+		if grep -F "broke protocol" "$WORK/client-$c.log" |
+		    grep -qvF "broke protocol: hung up"; then
 			fail "client $c: its VMM sees only its own replies" \
 			    "$(grep -F 'broke protocol' "$WORK/client-$c.log")"
 		else
 			pass "client $c: its VMM sees only its own replies"
 		fi
 	done
-	has "$L" "a MAP's descriptor closed, MAP_REPLY not OK" \
-	    "a vmm-gfx's MAP_REPLY OK: its memfd closed, not OK sent"
+	has "$L" "trunk: bad content, strike 2 of 3" \
+	    "the gfx VM's VMM: each GEM record a strike, the trunk kept"
+	verdict "$L" "-Y: each slot's fake vmm-gfx ended clean"
 	verdict "$L" "clients: a slot's next client"
 	verdict "$L" "clients: a client's hang-up"
 	verdict "$L" "clients: a client that sends a REPLY"
 else
-	skip_note "no vgfx_fake_static, vgpu_client, vm_wire_test or cpio" 12
+	skip_note "no vgfx_fake(_static), vgpu_client, vm_wire_test or cpio" 14
 fi
 
 # 7. The four slots' GPU devices, each on a fake dom0 vmm-gfx.

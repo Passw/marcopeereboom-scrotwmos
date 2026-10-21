@@ -98,6 +98,8 @@ int	gfx_serve(int fd, int ffd, uint32_t capset, const char *name);
  * each to send the fences signaled, gfx_stop to destroy what is left.
  */
 int	gfx_start(int fd, int ffd, uint32_t capset, const char *name);
+/* A gfx VM slot's vmm-gfx (-S): its frame channel takes MAPX, not EXPORT. */
+void	gfx_set_slot(int on);
 int	gfx_msg(const uint8_t *buf, size_t n);
 int	gfx_frame(const uint8_t *buf, size_t n);
 int	gfx_wake(void);

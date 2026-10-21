@@ -1483,6 +1483,142 @@ test_export(void)
 	(void)close(wfd);
 }
 
+/* A MAPX of res and size sent, its reply into r; 0 none whole, of res. */
+static uint32_t
+mapx(uint32_t res, uint64_t size, struct vgf_mapx_reply *r, int *fd)
+{
+	struct vgf_mapx	m;
+	uint8_t		b[VGF_READ];
+	ssize_t		n;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_MAPX;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++fseq;
+	m.res = res;
+	m.size = size;
+	*fd = -1;
+	if (write(chan, &m, sizeof(m)) != (ssize_t)sizeof(m))
+		return (0);
+	n = recv_on(chan, b, sizeof(b), 2000, fd);
+	if (n != (ssize_t)sizeof(*r) || vgf_check(b, (size_t)n) !=
+	    VGF_MAPX_REPLY) {
+		if (*fd >= 0)
+			(void)close(*fd);
+		*fd = -1;
+		return (0);
+	}
+	memcpy(r, b, sizeof(*r));
+	if (r->hdr.seq != fseq || r->res != res || (r->code == VGF_OK) !=
+	    (*fd >= 0)) {
+		if (*fd >= 0)
+			(void)close(*fd);
+		*fd = -1;
+		return (0);
+	}
+	return (r->code);
+}
+
+static int
+mapx_is(uint32_t res, uint64_t size, uint32_t code)
+{
+	struct vgf_mapx_reply	r;
+	int			fd;
+
+	return (mapx(res, size, &r, &fd) == code && fd == -1);
+}
+
+static void
+slot_on(void)
+{
+	gfx_set_slot(1);
+}
+
+/*
+ * A gfx VM slot's vmm-gfx (-S; doc/design-gfx-vm.md, decision 40), on
+ * native context: MAPX answered with a MAPPABLE blob's dma-buf of exactly
+ * the size, its pages faulted in, and its cache type; every other blob
+ * refused; an EXPORT on its channel closes it.  And MAPX on a channel
+ * that is not a slot's closes it too.
+ */
+static void
+test_mapx(void)
+{
+	struct vgf_mapx_reply	r;
+	uint32_t		n;
+	int			fd = -1, efd, sfd, wfd;
+
+	printf("--- the frame channel: a slot's MAPX ---\n");
+	fake_reset();
+	efd = memfd_of(1 << 20, 0);
+	sfd = memfd_of(1 << 20, 0);
+	wfd = memfd_of(1 << 20, F_SEAL_WRITE);
+	frames = 1;
+	if (efd == -1 || sfd == -1 || wfd == -1 || start(slot_on, 0) != 0 ||
+	    !hello(VGPU_CAPSET_DRM, NULL) || ctx_create(H0, VGPU_CAPSET_DRM,
+	    "s") != VGPU_RESP_OK_NODATA) {
+		frames = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	CHECK(mapx_is(7, 1 << 20, VGF_UNKNOWN) && sync_point(),
+	    "MAPX of an id whose BLOB_CREATE has not come: UNKNOWN");
+	CHECK(blob_create(H0, 7, 7, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE) ==
+	    VGPU_RESP_OK_NODATA && blob_create(H0, 8, 8, 1 << 20,
+	    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA,
+	    "a MAPPABLE blob and one not");
+	vf->export_fd = efd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+	vf->map_info = VIRGL_RENDERER_MAP_CACHE_WC;
+	n = vf->ncalls;
+	CHECK(resident(efd) == 0 && mapx(7, 1 << 20, &r, &fd) == VGF_OK &&
+	    fd >= 0 && r.cache == VGW_CACHE_WC && r.size == 1 << 20 &&
+	    calls_of(n, VF_EXPORT) == 1,
+	    "MAPX of a live MAPPABLE dma-buf blob of its size: OK, its "
+	    "cache type and size, one descriptor");
+	CHECK(fd >= 0 && resident(fd) == 1 << 20,
+	    "its pages faulted in before the reply");
+	if (fd >= 0)
+		(void)close(fd);
+	CHECK(mapx_is(7, 2 << 20, VGF_KIND),
+	    "of another size than the blob's: KIND");
+	CHECK(mapx_is(8, 1 << 20, VGF_KIND), "of a blob not MAPPABLE: KIND");
+	vf->export_fd = sfd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
+	CHECK(mapx_is(7, 1 << 20, VGF_KIND),
+	    "of native context's shared page, a memfd: KIND");
+	vf->export_fd = wfd;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+	CHECK(mapx_is(7, 1 << 20, VGF_FAILED),
+	    "a fault-in that fails: FAILED");
+	vf->export_fd = -1;
+	CHECK(mapx_is(7, 1 << 20, VGF_FAILED), "an export that fails: FAILED");
+	CHECK(export_is(7, 0) && chan_closed() && sync_point(),
+	    "an EXPORT on a slot's channel: closed, the wire served on");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "1 mapxs, 6 mapxs "
+	    "refused") != NULL, "it ends 0; the MAPXs counted, said");
+	(void)close(logfd);
+
+	fake_reset();
+	frames = 1;
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		frames = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	CHECK(mapx_is(7, 1 << 20, 0) && chan_closed() && sync_point(),
+	    "a MAPX on a channel not a slot's: closed, the wire served on");
+	CHECK(ended(stop(), 0), "it ends 0");
+	(void)close(logfd);
+	(void)close(efd);
+	(void)close(sfd);
+	(void)close(wfd);
+}
+
 /*
  * Venus: vkr's kept descriptor, a copy of it, only of its dma-buf kind;
  * anv's driconf option in the environment before vkr starts.
@@ -1939,6 +2075,7 @@ main(void)
 	test_venus_fds();
 	test_venus_probe();
 	test_export();
+	test_mapx();
 	test_export_venus();
 	test_export_bad();
 	test_export_order();

@@ -1047,6 +1047,10 @@ test_broken(void)
 	CHECK(vgfx_reply(gfx, 9999, OK) == 0 && ended(all, 3),
 	    "vmm-gfx: a REPLY never asked: the device ends, every held chain "
 	    "ERR_UNSPEC, the socket closed, the VM runs");
+	(void)arm();
+	CHECK(vgfx_map_gem(gfx, 1, 23, 8192) == 0 && ended(all, 3),
+	    "vmm-gfx: a MAP_GEM, the gfx VM's alone (decision 39): the device "
+	    "ends");
 	seq = arm();
 	CHECK(vgfx_reply(gfx, seq, VGPU_RESP_OK_DISPLAY_INFO) == 0 &&
 	    ended(all, 3), "vmm-gfx: a REPLY with a code it may not give: "

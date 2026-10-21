@@ -19,12 +19,14 @@
  * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
  * path, one process a VM, in a jail of its own.
  *
- *	vmm-gfx -G nctx|venus -R fd [-F fd] -n name
+ *	vmm-gfx -G nctx|venus -R fd [-F fd [-S]] -n name
  *
  * -G is the one path, the word the VMM gets; -R the socket to the VMM,
  * a connected SOCK_SEQPACKET end that takes no descriptor; -F the frame
  * channel to the compositor (vmm/vgpu_frame.h), an end of the same kind
- * on another socket, without which the wire is served alone; -n the
+ * on another socket, without which the wire is served alone; -S makes
+ * it a gfx VM slot's (doc/design-gfx-vm.md, decision 40), whose frame
+ * channel goes to the gfx VM's VMM and takes MAPX, never EXPORT; -n the
  * session's name, for the log lines alone.  There is no other option:
  * every bound is a constant or the VM's own (decision 6).  The server
  * is gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
@@ -53,7 +55,7 @@
 #include <vulkan/vulkan_core.h>
 #include <vulkan/vk_icd.h>
 
-#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd] -n name"
+#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd [-S]] -n name"
 
 PFN_vkVoidFunction
 vkGetInstanceProcAddr(VkInstance instance, const char *name)
@@ -82,9 +84,9 @@ main(int argc, char **argv)
 	uint64_t	 cookie[2];
 	socklen_t	 len;
 	uint32_t	 capset;
-	int		 ch, fd = -1, ffd = -1;
+	int		 ch, fd = -1, ffd = -1, slot = 0;
 
-	while ((ch = getopt(argc, argv, "F:G:R:n:")) != -1) {
+	while ((ch = getopt(argc, argv, "F:G:R:Sn:")) != -1) {
 		switch (ch) {
 		case 'F':
 			ffd = fd_arg(ch, optarg);
@@ -95,6 +97,9 @@ main(int argc, char **argv)
 		case 'R':
 			fd = fd_arg(ch, optarg);
 			break;
+		case 'S':
+			slot = 1;
+			break;
 		case 'n':
 			name = optarg;
 			break;
@@ -104,6 +109,9 @@ main(int argc, char **argv)
 	}
 	if (path == NULL || fd == -1 || name == NULL || optind != argc)
 		errx(1, USAGE);
+	if (slot && ffd == -1)
+		errx(1, "-S needs -F: a slot's MAPX comes on its frame "
+		    "channel");
 	if (!session_name_valid(name))
 		errx(1, "-n: not a session's name; %s", USAGE);
 	/* The two 3D paths, by the word the VMM gets for each. */
@@ -146,5 +154,6 @@ main(int argc, char **argv)
 	 */
 	if (prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
 		err(1, "PR_SET_TIMERSLACK");
+	gfx_set_slot(slot);
 	return (gfx_serve(fd, ffd, capset, name));
 }
