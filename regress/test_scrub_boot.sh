@@ -43,24 +43,28 @@
 #
 # After each, driver_override reads pci-stub and no driver is bound.
 #
-# Needs QEMU, nested KVM, cpio, signify, a static libc, swm-vmm (make
-# vmm) and libsession.  Compiles two kernels (minutes); not in
+# Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-scrub
+# builds first what it boots (the top Makefile's nested builds): L1's
+# kernel, the scrub images, L1's programs; two kernels, minutes.  Not in
 # check-all.  Runs on a test box, with the owner told first.
 #
-# usage: sh regress/test_scrub_boot.sh <kernel source> <out dir> <build dir>
-#     <kernel source> is -: boot the kernels <out dir> holds, built before.
+# usage: sh regress/test_scrub_boot.sh <nested dir> <out dir> <build dir>
+#     <nested dir> holds L1's kernel (l1/) and the images (blob-<mode>).
 #
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=24
 
-[ $# -eq 3 ] || { echo "usage: test_scrub_boot.sh <kernel source> <out dir>" \
+[ $# -eq 3 ] || { echo "usage: test_scrub_boot.sh <nested dir> <out dir>" \
     "<build dir>" >&2; exit 1; }
+NEST=$(cd "$1" && pwd) || { echo "test_scrub_boot.sh: no nested dir $1" \
+    >&2; exit 1; }
 OUT=$2
 BUILD=$(cd "$3" && pwd) || { echo "test_scrub_boot.sh: no build dir $3" >&2;
     exit 1; }
 VMM=$BUILD/vmm/swm-vmm
+NB=$BUILD/regress/nested
 MODES="report silent panic stale"
 MARKER=5ca1ab1edeadbeef
 SIZE=67108864
@@ -74,78 +78,23 @@ command -v signify > /dev/null 2>&1 || skip "no signify"
 [ "$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null)" = Y ] ||
     skip "no nested KVM (kvm_intel nested=Y)"
 [ -x "$VMM" ] || skip "no $VMM (make vmm)"
-[ -f "$BUILD/lib/libsession/libsession.a" ] || skip "no libsession"
-mkdir -p "$OUT/obj" "$OUT/l2scrub"
+mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-KERNEL=$OUT/obj/arch/x86/boot/bzImage
-L2KERNEL=$OUT/l2scrub/arch/x86/boot/bzImage
+KERNEL=$NEST/l1/arch/x86/boot/bzImage
 KVER=$(awk '{ print $1; exit }' "$ROOT/kernel/upstream")
 
-# kbuild <obj> <check overlay or -> <initramfs> <fragment>...: a config
-# merged over the base, its initramfs the list named (or none), read
-# back.
-kbuild() {
-	_obj=$1
-	_over=$2
-	_rd=$3
-	shift 3
-	printf 'CONFIG_INITRAMFS_SOURCE="%s"\nCONFIG_INITRAMFS_ROOT_UID=0\n' \
-	    "$_rd" > "$_obj/local.fragment"
-	printf 'CONFIG_INITRAMFS_ROOT_GID=0\n' >> "$_obj/local.fragment"
-	cp "$ROOT/kernel/config.base.x86_64" "$_obj/.config"
-	(cd "$KSRC" && ./scripts/kconfig/merge_config.sh -m -O "$_obj" \
-	    "$_obj/.config" "$@" "$_obj/local.fragment" > /dev/null) ||
-	    { echo "FAIL: merging the config in $_obj"; exit 1; }
-	make -C "$KSRC" O="$_obj" ARCH=x86_64 olddefconfig > /dev/null
-	if [ "$_over" = - ]; then
-		(cd "$ROOT" && sh scripts/kconfig-check.sh "$_obj/.config" "$@")
-	else
-		(cd "$ROOT" && sh scripts/kconfig-check.sh -o "$_over" \
-		    "$_obj/.config" "$@")
-	fi || { echo "FAIL: the config in $_obj"; exit 1; }
-}
-
-# kimage <obj>: the image, as the config says.
-kimage() {
-	make -C "$KSRC" O="$1" ARCH=x86_64 -j"$(nproc)" bzImage \
-	    > "$1/build.log" 2>&1 || { tail -20 "$1/build.log"; exit 1; }
-}
-
-# The scrub's test builds, one a mode, static, apart from the shipped one.
-for _m in $MODES; do
-	(cd "$ROOT/bin/swm-scrub" && make -s BUILDDIR="$OUT/scrub" \
-	    SCRUB_TEST=$_m) > "$OUT/scrub-$_m.log" 2>&1 ||
-	    { cat "$OUT/scrub-$_m.log"; exit 1; }
-done
-
-# L1's kernel is the host's config; L2's the scrub flavor's (guest-std's
-# config and kernel/scrub.fragment), built once a mode over its list.
-if [ "$1" != - ]; then
-	KSRC=$(cd "$1" && pwd)
-	kbuild "$OUT/obj" - "" "$ROOT/kernel/host.fragment" \
-	    "$ROOT/kernel/host.fragment.x86_64"
-	kimage "$OUT/obj"
-	printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\n' \
-	    > "$OUT/l2.list"
-	kbuild "$OUT/l2scrub" "$ROOT/kernel/scrub.fragment" "$OUT/l2.list" \
-	    "$ROOT/kernel/guest-std.fragment" "$ROOT/kernel/scrub.fragment"
-	for _m in $MODES; do
-		printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\n%s\n%s\n' \
-		    'dir /proc 0755 0 0' "file /init \
-$OUT/scrub/bin/swm-scrub-test-$_m/swm-scrub 0755 0 0" > "$OUT/l2.list"
-		kimage "$OUT/l2scrub"
-		cp "$L2KERNEL" "$OUT/blob-$_m"
-	done
-fi
 # die <why>: a broken run past the tools' checks fails, never skips.
 die() {
 	echo "FAIL: $*"
 	exit 1
 }
 
-[ -f "$KERNEL" ] || die "no $KERNEL"
+[ -f "$KERNEL" ] || die "no $KERNEL (make check-scrub builds it)"
 for _m in $MODES; do
-	[ -f "$OUT/blob-$_m" ] || die "no $OUT/blob-$_m"
+	[ -f "$NEST/blob-$_m" ] || die "no $NEST/blob-$_m"
+done
+for _p in scrub_init scrub_pattern scrub_drive; do
+	[ -x "$NB/$_p" ] || die "no $NB/$_p (make -C regress nested-scrub)"
 done
 
 # L1's tree: the marker kernel-verify.sh, the suite's key, the images and
@@ -162,14 +111,14 @@ cp "$ROOT/scripts/kernel-verify.sh" "$OUT/rd/tree/scripts/"
 cp "$OUT/key/kernel.pub" "$OUT/rd/tree/kernel/keys/kernel.pub"
 K=$OUT/rd/tree/build/kernel
 for _m in $MODES; do
-	cp "$OUT/blob-$_m" "$K/blob-$_m"
+	cp "$NEST/blob-$_m" "$K/blob-$_m"
 done
 # One byte of the report image's, its low bit flipped.
-cp "$OUT/blob-report" "$K/blob-flipped"
+cp "$NEST/blob-report" "$K/blob-flipped"
 _b=$(od -An -tu1 -j4096 -N1 "$K/blob-flipped" | tr -d ' ')
 printf "\\$(printf %o $((_b ^ 1)))" | dd of="$K/blob-flipped" bs=1 \
     seek=4096 conv=notrunc 2> /dev/null
-! cmp -s "$K/blob-flipped" "$OUT/blob-report" || die "the flip did not take"
+! cmp -s "$K/blob-flipped" "$NEST/blob-report" || die "the flip did not take"
 # index <leg> <blob> <key dir>
 index() {
 	printf 'scrub %s %s %s\n' "$KVER" \
@@ -185,27 +134,18 @@ index signature blob-report "$OUT/other"
 # The flipped blob under the suite's key, its line of the true image's
 # digest: the index holds, the blob does not.
 printf 'scrub %s %s %s\n' "$KVER" \
-    "$(sha256sum "$OUT/blob-report" | cut -d' ' -f1)" blob-flipped \
+    "$(sha256sum "$NEST/blob-report" | cut -d' ' -f1)" blob-flipped \
     > "$K/index.digest"
 signify -S -s "$OUT/key/kernel.sec" -m "$K/index.digest" \
     -x "$K/index.digest.sig" || die "signing index.digest"
 rm -f "$OUT/key/kernel.sec" "$OUT/other/kernel.sec"
-for p in scrub_init scrub_pattern; do
-	cc -static -O2 -Wall -Wextra -Werror -I"$ROOT" -o "$OUT/$p" \
-	    "$ROOT/regress/$p.c" 2> "$OUT/$p.log" ||
-	    { cat "$OUT/$p.log"; exit 1; }
-done
-cc -static -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT" \
-    -o "$OUT/rd/tree/bin/scrub_drive" "$ROOT/regress/scrub_drive.c" \
-    "$BUILD/lib/libsession/libsession.a" "$BUILD/lib/libkeys/libkeys.a" \
-    "$BUILD/lib/libcompat/libcompat.a" > "$OUT/scrub_drive.log" 2>&1 ||
-    { cat "$OUT/scrub_drive.log"; exit 1; }
+cp "$NB/scrub_drive" "$OUT/rd/tree/bin/scrub_drive"
 cp "$VMM" "$OUT/rd/tree/bin/swm-vmm"
-cp "$OUT/scrub_init" "$OUT/rd/init"
+cp "$NB/scrub_init" "$OUT/rd/init"
 chmod -R go-w "$OUT/rd"
 
 # The device's memory, the marker at every word.
-"$OUT/scrub_pattern" -f "$OUT/vram" "$MARKER" "$SIZE" ||
+"$NB/scrub_pattern" -f "$OUT/vram" "$MARKER" "$SIZE" ||
     die "no memory file"
 
 (cd "$OUT/rd" && find . -mindepth 1 | sed 's|^\./||' |
@@ -293,7 +233,7 @@ has clean "scrubinit: clean override pci-stub driver none" \
 
 SEED=$(sed -n 's/.* scrub: clean; .* seed \([0-9a-f]\{64\}\);.*/\1/p' \
     "$OUT/clean.leg" | head -1)
-if [ -n "$SEED" ] && R=$("$OUT/scrub_pattern" "$OUT/vram" "$SEED" \
+if [ -n "$SEED" ] && R=$("$NB/scrub_pattern" "$OUT/vram" "$SEED" \
     "$MARKER") && printf '%s\n' "$R" | grep -q ' marker 0$'; then
 	pass "boot: the file holds the run's pattern at every word, no marker"
 else

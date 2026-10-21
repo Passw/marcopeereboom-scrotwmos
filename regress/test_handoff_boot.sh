@@ -44,25 +44,31 @@
 #   unsafe: allow_unsafe_interrupts written Y after boot: check 3 fails
 #      at the gate before the take.
 #
-# Needs QEMU, nested KVM, cpio, signify, a static libc, swm-vmm (make
-# vmm) and libsession.  Compiles two kernels (minutes); not in
-# check-all.  Runs on a test box, with the owner told first.
+# Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-handoff
+# builds first what it boots (the top Makefile's nested builds): L1's
+# kernel, the scrub image, handoff_drive and mkrom; two kernels,
+# minutes.  Not in check-all.  Runs on a test box, with the owner
+# told first.
 #
-# usage: sh regress/test_handoff_boot.sh <kernel source> <out dir>
+# usage: sh regress/test_handoff_boot.sh <nested dir> <out dir>
 #     <build dir>
-#     <kernel source> is -: boot the kernels <out dir> holds, built before.
+#     <nested dir> holds L1's kernel (l1/) and the scrub image
+#     (blob-report).
 #
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=28
 
-[ $# -eq 3 ] || { echo "usage: test_handoff_boot.sh <kernel source>" \
+[ $# -eq 3 ] || { echo "usage: test_handoff_boot.sh <nested dir>" \
     "<out dir> <build dir>" >&2; exit 1; }
+NEST=$(cd "$1" && pwd) || { echo "test_handoff_boot.sh: no nested dir $1" \
+    >&2; exit 1; }
 OUT=$2
 BUILD=$(cd "$3" && pwd) || { echo "test_handoff_boot.sh: no build dir $3" \
     >&2; exit 1; }
 VMM=$BUILD/vmm/swm-vmm
+NB=$BUILD/regress/nested
 GPU=0000:01:00.0		# the bochs-display, behind rp1
 ATSRP=0000:00:05.0		# the virtio-gpu-pci's root port
 
@@ -75,11 +81,10 @@ command -v signify > /dev/null 2>&1 || skip "no signify"
 [ "$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null)" = Y ] ||
     skip "no nested KVM (kvm_intel nested=Y)"
 [ -x "$VMM" ] || skip "no $VMM (make vmm)"
-[ -f "$BUILD/lib/libsession/libsession.a" ] || skip "no libsession"
-mkdir -p "$OUT/obj" "$OUT/scrubl2"
+mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-KERNEL=$OUT/obj/arch/x86/boot/bzImage
-L2KERNEL=$OUT/scrubl2/arch/x86/boot/bzImage
+KERNEL=$NEST/l1/arch/x86/boot/bzImage
+L2KERNEL=$NEST/blob-report
 KVER=$(awk '{ print $1; exit }' "$ROOT/kernel/upstream")
 
 # die <why>: a broken run past the tools' checks fails, never skips.
@@ -88,50 +93,11 @@ die() {
 	exit 1
 }
 
-# kbuild <obj> <check overlay or -> <initramfs> <fragment>...: a config
-# merged over the base, its initramfs the list named (or none), read
-# back.
-kbuild() {
-	_obj=$1
-	_over=$2
-	_rd=$3
-	shift 3
-	printf 'CONFIG_INITRAMFS_SOURCE="%s"\nCONFIG_INITRAMFS_ROOT_UID=0\n' \
-	    "$_rd" > "$_obj/local.fragment"
-	printf 'CONFIG_INITRAMFS_ROOT_GID=0\n' >> "$_obj/local.fragment"
-	cp "$ROOT/kernel/config.base.x86_64" "$_obj/.config"
-	(cd "$KSRC" && ./scripts/kconfig/merge_config.sh -m -O "$_obj" \
-	    "$_obj/.config" "$@" "$_obj/local.fragment" > /dev/null) ||
-	    die "merging the config in $_obj"
-	make -C "$KSRC" O="$_obj" ARCH=x86_64 olddefconfig > /dev/null
-	if [ "$_over" = - ]; then
-		(cd "$ROOT" && sh scripts/kconfig-check.sh "$_obj/.config" "$@")
-	else
-		(cd "$ROOT" && sh scripts/kconfig-check.sh -o "$_over" \
-		    "$_obj/.config" "$@")
-	fi || die "the config in $_obj"
-	make -C "$KSRC" O="$_obj" ARCH=x86_64 -j"$(nproc)" bzImage \
-	    > "$_obj/build.log" 2>&1 || { tail -20 "$_obj/build.log"; exit 1; }
-}
-
-# The scrub's test build, its ordinary mode: the shipped program with
-# the test backends (ivshmem's, the bochs-display's).
-(cd "$ROOT/bin/swm-scrub" && make -s BUILDDIR="$OUT/scrub" \
-    SCRUB_TEST=report) > "$OUT/scrub.log" 2>&1 ||
-    { cat "$OUT/scrub.log"; exit 1; }
-
-if [ "$1" != - ]; then
-	KSRC=$(cd "$1" && pwd)
-	kbuild "$OUT/obj" - "" "$ROOT/kernel/host.fragment" \
-	    "$ROOT/kernel/host.fragment.x86_64"
-	printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\n%s\n%s\n' \
-	    'dir /proc 0755 0 0' "file /init \
-$OUT/scrub/bin/swm-scrub-test-report/swm-scrub 0755 0 0" > "$OUT/l2.list"
-	kbuild "$OUT/scrubl2" "$ROOT/kernel/scrub.fragment" "$OUT/l2.list" \
-	    "$ROOT/kernel/guest-std.fragment" "$ROOT/kernel/scrub.fragment"
-fi
-[ -f "$KERNEL" ] || die "no $KERNEL"
+[ -f "$KERNEL" ] || die "no $KERNEL (make check-handoff builds it)"
 [ -f "$L2KERNEL" ] || die "no $L2KERNEL"
+for _p in handoff_drive mkrom; do
+	[ -x "$NB/$_p" ] || die "no $NB/$_p (make -C regress nested-handoff)"
+done
 
 # L1's tree: the marker, the suite's key, the scrub image indexed and
 # signed, the VMM, and handoff_drive, which /init names.
@@ -149,17 +115,9 @@ printf 'scrub %s %s blob-scrub\n' "$KVER" \
 signify -S -s "$OUT/key/kernel.sec" -m "$K/index" -x "$K/index.sig" ||
     die "signing the index"
 rm -f "$OUT/key/kernel.sec"
-# The init, with the test rows: gpu.c built again with them, ahead of
-# libsession's own.
-cc -static -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT" \
-    -DGPU_TEST_ROWS -DSWM_TEST_BUILD -o "$OUT/rd/tree/bin/handoff_drive" \
-    "$ROOT/regress/handoff_drive.c" "$ROOT/lib/libsession/gpu.c" \
-    "$BUILD/lib/libsession/libsession.a" "$BUILD/lib/libkeys/libkeys.a" \
-    "$BUILD/lib/libcompat/libcompat.a" > "$OUT/drive.log" 2>&1 ||
-    { cat "$OUT/drive.log"; exit 1; }
-cc -O2 -Wall -Wextra -Werror -o "$OUT/mkrom" "$ROOT/regress/mkrom.c" \
-    2> "$OUT/mkrom.log" || { cat "$OUT/mkrom.log"; exit 1; }
-"$OUT/mkrom" "$OUT/test.rom" 0x1234 0x1111 || die "no test ROM"
+# The init, built with the test rows (make -C regress nested-handoff).
+cp "$NB/handoff_drive" "$OUT/rd/tree/bin/handoff_drive"
+"$NB/mkrom" "$OUT/test.rom" 0x1234 0x1111 || die "no test ROM"
 cp "$VMM" "$OUT/rd/tree/bin/swm-vmm"
 ln -sf tree/bin/handoff_drive "$OUT/rd/init"
 chmod -R go-w "$OUT/rd"

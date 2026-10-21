@@ -653,22 +653,85 @@ check-vfio: $(KSRC)/Makefile vmm
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)/vfiocensus VMM_CENSUS=1
 	sh regress/test_vfio_boot.sh $(KSRC) $(KOUT)/vfio $(BUILDDIR)
 
+# The nested suites' builds (check-scrub, check-handoff), made here so
+# the suites only boot them: L1's kernel, the host's config with no
+# initramfs; L2's, the scrub flavor's fragments (guest-std's and
+# kernel/scrub.fragment, not the per-arch one) with a test build of
+# swm-scrub as /init (bin/swm-scrub/Makefile, SCRUB_TEST), built once a
+# mode in one tree, each kept as $(NEST)/blob-<mode>; and the suites'
+# own programs, static for L1's initramfs (regress/Makefile, nested-*).
+# Each config is the base, its fragments merged over it, its initramfs
+# lines last, olddefconfig, every fragment's line read back.  x86_64
+# only: L1 is QEMU q35 with an Intel IOMMU.
+NEST = $(KOUT)/nested
+NEST_IMAGE = arch/x86/boot/bzImage
+NEST_L1 = $(NEST)/l1/$(NEST_IMAGE)
+NEST_BASE = kernel/config.base.x86_64
+NEST_L1_FRAGS = kernel/host.fragment kernel/host.fragment.x86_64
+NEST_L2_FRAGS = kernel/guest-std.fragment kernel/scrub.fragment
+NEST_MODES = report silent panic stale
+NEST_L2_MODES = $(NEST_MODES)
+# nest_config <obj> <check overlay or none> <initramfs list or none>
+# <fragments>
+nest_config = mkdir -p $(1) && \
+	printf 'CONFIG_INITRAMFS_SOURCE="%s"\nCONFIG_INITRAMFS_ROOT_UID=0\nCONFIG_INITRAMFS_ROOT_GID=0\n' \
+	    '$(3)' > $(1)/local.fragment && \
+	cp $(NEST_BASE) $(1)/.config && \
+	(cd $(KSRC) && ./scripts/kconfig/merge_config.sh -m -O $(1) \
+	    $(1)/.config $(abspath $(4)) $(1)/local.fragment > /dev/null) && \
+	make -C $(KSRC) O=$(1) ARCH=x86_64 olddefconfig > /dev/null && \
+	{ sh scripts/kconfig-check.sh $(if $(2),-o $(2)) $(1)/.config $(4) || \
+	    { rm -f $(1)/.config; exit 1; }; }
+# nest_image <obj>: kbuild, which finds nothing to do when nothing changed.
+nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
+	-j$$(nproc) bzImage > $(1)/build.log 2>&1 || \
+	{ tail -20 $(1)/build.log >&2; echo "nested: build failed (full" \
+	"log: $(1)/build.log)" >&2; exit 1; }
+$(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) scripts/kconfig-check.sh \
+    $(KSRC)/Makefile
+	$(call nest_config,$(@D),,,$(NEST_L1_FRAGS))
+$(NEST_L1): $(NEST)/l1/.config kernel-image
+	@echo "nested: L1's kernel"
+	@$(call nest_image,$(NEST)/l1)
+$(NEST)/l2/.config: $(NEST_BASE) $(NEST_L2_FRAGS) scripts/kconfig-check.sh \
+    $(KSRC)/Makefile
+	$(call nest_config,$(@D),kernel/scrub.fragment,$(NEST)/l2.list,$(NEST_L2_FRAGS))
+# L2 once a mode, its list naming that mode's swm-scrub: one tree, so
+# after the first only the initramfs and the link are made again.
+nest-l2: $(NEST)/l2/.config
+	@for m in $(NEST_L2_MODES); do \
+		(cd bin/swm-scrub && $(MAKE) BUILDDIR=$(BUILDDIR) \
+		    SCRUB_TEST=$$m) || exit 1; \
+	done
+	@for m in $(NEST_L2_MODES); do \
+		printf '$(kdevs)file /init %s 0755 0 0\n' \
+		    $(BUILDDIR)/bin/swm-scrub-test-$$m/swm-scrub \
+		    > $(NEST)/l2.list || exit 1; \
+		echo "nested: L2's kernel, swm-scrub's $$m mode"; \
+		$(call nest_image,$(NEST)/l2); \
+		cp $(NEST)/l2/$(NEST_IMAGE) $(NEST)/blob-$$m || exit 1; \
+	done
+
 # The GPU scrub (doc/design-gpu-scrub.md, "check-scrub") in nested qemu:
 # the host config under an emulated IOMMU, an ivshmem device as the GPU,
 # a test /init that holds it and runs the monitor's scrub routine once a
 # leg on swm-scrub's test builds, signed with a key of the suite's own.
-# Compiles a kernel of its own and needs nested KVM: not in check-all.
-check-scrub: $(KSRC)/Makefile vmm libsession libkeys libcompat
-	sh regress/test_scrub_boot.sh $(KSRC) $(KOUT)/scrub-check $(BUILDDIR)
+# Builds two kernels (above) and needs nested KVM: not in check-all.
+check-scrub: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) nested-scrub
+	sh regress/test_scrub_boot.sh $(NEST) $(KOUT)/scrub-check $(BUILDDIR)
 
 # The GPU hand-off's probe (doc/design-gpu-handoff.md, "Tests") in
 # nested qemu: the host config under an emulated IOMMU, a bochs-display
 # as the held card with a ROM the suite makes, the test build's GPU rows,
 # a test init that holds it and runs the monitor's cycle, the scrub on
 # swm-scrub's test build signed with the suite's own key; six boots.
-# Compiles two kernels and needs nested KVM: not in check-all.
-check-handoff: $(KSRC)/Makefile vmm libsession libkeys libcompat
-	sh regress/test_handoff_boot.sh $(KSRC) $(KOUT)/handoff-check $(BUILDDIR)
+# Builds two kernels (above), L2 for the report mode alone, and needs
+# nested KVM: not in check-all.
+check-handoff: NEST_L2_MODES = report
+check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) nested-handoff
+	sh regress/test_handoff_boot.sh $(NEST) $(KOUT)/handoff-check $(BUILDDIR)
 
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
 # kernel's source only, no kernel build.
@@ -2298,4 +2361,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-handoff check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: check-tsan check-gpu-hold check-vfio check-scrub check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

@@ -349,6 +349,33 @@ $(B)/scrub_drive: scrub_drive.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ scrub_drive.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
+# check-scrub's and check-handoff's own programs (the top Makefile's
+# nested builds): L1's /init and what it runs, static, as L1's initramfs
+# has no library to load, and scrub_pattern, which L0 runs on the file
+# that is the device's memory; mkrom makes the bochs-display's ROM on
+# L0.  handoff_drive has gpu.c built again with the test rows
+# (GPU_TEST_ROWS), linked ahead of libsession's own.
+NB = $(B)/nested
+NESTED_LIBS = $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
+$(NB):
+	mkdir -p $@
+$(NB)/scrub_init: scrub_init.c | $(NB)
+	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ scrub_init.c
+$(NB)/scrub_pattern: scrub_pattern.c | $(NB)
+	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ scrub_pattern.c
+$(NB)/scrub_drive: scrub_drive.c $(NESTED_LIBS) | $(NB)
+	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ scrub_drive.c \
+	    $(NESTED_LIBS)
+$(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
+    | $(NB)
+	$(CC) $(CFLAGS) -O2 -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
+	    -static -o $@ handoff_drive.c ../lib/libsession/gpu.c \
+	    $(NESTED_LIBS)
+$(NB)/mkrom: mkrom.c | $(NB)
+	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -o $@ mkrom.c
+nested-scrub: $(NB)/scrub_init $(NB)/scrub_pattern $(NB)/scrub_drive
+nested-handoff: $(NB)/handoff_drive $(NB)/mkrom
+
 $(B)/handoff_scan: handoff_scan.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
 
@@ -2619,7 +2646,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes nested-scrub nested-handoff swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
