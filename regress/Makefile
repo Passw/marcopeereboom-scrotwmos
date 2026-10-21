@@ -1228,6 +1228,11 @@ $(B)/gl_probe: gl_probe.c | $(B)
 $(B)/pci_client: pci_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ pci_client.c
 
+# M6 of VFIO on an Ada card (step 19): swm-vmm's start with a whole
+# GPU, as root on the host (regress/vfio_start.sh).
+$(B)/vfio_start: vfio_start.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vfio_start.c
+
 # test_vm_panic.sh's /init: static, alone in its initramfs.
 $(B)/panic_client: panic_client.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ panic_client.c
