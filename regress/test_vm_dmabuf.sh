@@ -24,8 +24,10 @@
 # vmm-gfx the musl one the monitor finds in the tree
 # (build/vmm-gfx/vmm-gfx); the guest the agent's own, its root a volume
 # of the rootfs.  The monitor gives a VM a GPU only once it has read the
-# box's GPUs (lib/libsession/gpu.h, GPU_BOX_READ): a VM it gives none
-# (-G none), or a vmm-gfx it may not run, the script says and skips.
+# box's GPUs (lib/libsession/gpu.h, GPU_BOX_READ), which it does only
+# as PID 1 on a kernel with pci-stub: a VM it gives none (-G none), or a
+# vmm-gfx it may not run, the script says and skips.  make
+# check-vm-dmabuf runs it with FAIL_ON_SKIP=1, so there a skip fails.
 #
 #   1. The VM launched through the monitor, its vmm-gfx given -F, the
 #      frame channel's end.
@@ -249,8 +251,15 @@ key -M logo -k 2 -m logo
 wait_lines_above "$LOG" 'workspace 2 shown' "$_n" 100
 key -M logo -M shift -k f -m shift -m logo
 wait_lines_above "$LOG" 'session vm1: surface 1 created' 0 300
-sleep 3
-if shot vm; then
+# The terminal's first frames take a moment to reach dom0: captured
+# until its pixels are there, 10 s at most.
+_ok=0
+_t0=$(now_cs)
+while [ $(($(now_cs) - _t0)) -lt 1000 ]; do
+	shot vm && { _ok=1; break; }
+	sleep 0.1
+done
+if [ "$_ok" = 1 ]; then
 	pass "the guest's terminal is on dom0's output"
 else
 	sed 's/^/    /' "$WORKDIR/vm.out" | tail -3
@@ -282,8 +291,16 @@ fi
 _n=$(lines_matching "$LOG" 'workspace 1 shown')
 key -M logo -k 1 -m logo
 wait_lines_above "$LOG" 'workspace 1 shown' "$_n" 100
-sleep 1
+# The work the VM sent before it was hidden drained first: vmm-gfx's GPU
+# time the same over 0.1 s, 2 s at most.
+_t0=$(now_cs)
 _a=$(gfx_ns "$GFXPID")
+while [ $(($(now_cs) - _t0)) -lt 200 ]; do
+	sleep 0.1
+	_p=$_a
+	_a=$(gfx_ns "$GFXPID")
+	[ "$_a" = "$_p" ] && break
+done
 _up=0
 alive "$GFXPID" && _up=1
 sleep 10
@@ -328,10 +345,19 @@ fi
 # 8. The VMM stopped, so the guest can send nothing, and vmm-gfx killed:
 # the VM's GPU lost, its last good frame kept.  What the guest does
 # then is the full Mesa's: its GPU renderer is lost, and a copied frame, if
-# one comes, replaces the kept one.
-sleep 1
-_n=$(wc -l < "$LOG")
+# one comes, replaces the kept one.  The count of first frames read once
+# it holds for 0.5 s, 2 s at most: a frame of the switch still on its
+# way would count after the kill as a copied frame.
+_t0=$(now_cs)
 _f=$(lines_matching "$LOG" 'session vm1: first frame')
+_s=$_t0
+while [ $(($(now_cs) - _t0)) -lt 200 ] && [ $(($(now_cs) - _s)) -lt 50 ]; do
+	sleep 0.1
+	_p=$_f
+	_f=$(lines_matching "$LOG" 'session vm1: first frame')
+	[ "$_f" = "$_p" ] || _s=$(now_cs)
+done
+_n=$(wc -l < "$LOG")
 ENDED=0
 if alive "$VMMPID" && alive "$GFXPID" &&
     sudo -n kill -STOP "$VMMPID" && sudo -n kill -9 "$GFXPID" &&

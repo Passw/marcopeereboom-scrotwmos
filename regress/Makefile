@@ -2292,7 +2292,7 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
-    vmm-pcitest swm-wl-sharedtest $(B)/trunk_echo $(B)/trunk_bench \
+    vmm-pcitest $(B)/trunk_echo $(B)/trunk_bench \
     $(B)/vgfx_fake_static $(B)/jail_probe
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
@@ -2338,13 +2338,21 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
+
+# A VM's frames as dma-bufs (doc/design-vm-frames.md), on the
+# measure's test build.  The monitor gives a VM a GPU only once it has
+# read the box's GPUs, which it does only as PID 1 on a kernel with
+# pci-stub (lib/libsession/gpu.h, GPU_BOX_READ): from a checkout the VM
+# gets -G none.  So not in check-vm, where it could only skip, and run
+# here with FAIL_ON_SKIP=1: a run that cannot reach the path fails.
+check-vm-dmabuf: $(B)/ppm_region swm-wl-sharedtest
 	@echo "=== Running a VM's frames as dma-bufs ==="
 	@# vmm-gfx where the monitor finds it in a checkout (privsep.c,
 	@# monitor_gfx_find): the musl one, when built.
-	@[ ! -x $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx ] || install -D -m 0755 \
-	    $(MUSLBUILD)/bin/vmm-gfx/vmm-gfx $(BUILDDIR)/vmm-gfx/vmm-gfx
-	@ROOTFS=$(ROOTFS) sh test_vm_dmabuf.sh $(SHAREDTEST)/bin/swm-wl/swm-wl \
-	    $(B)/ppm_region
+	@[ ! -x $(MUSLTREE)/bin/vmm-gfx/vmm-gfx ] || install -D -m 0755 \
+	    $(MUSLTREE)/bin/vmm-gfx/vmm-gfx $(BUILDDIR)/vmm-gfx/vmm-gfx
+	@FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) sh test_vm_dmabuf.sh \
+	    $(SHAREDTEST)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo ""
 
 # swmtool install, end to end against a loop-mounted image.  Needs root,
@@ -2606,7 +2614,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-mon-flood check-tsan vmm-brk vmm-pcitest swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
