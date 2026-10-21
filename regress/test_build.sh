@@ -526,7 +526,8 @@ fi
 
 # ── The GPU scrub VM's image (doc/design-gpu-scrub.md) ───────────────
 
-# make kernel's third flavor: one line of each flavor in the index, the
+# make kernel's flavors on x86_64: one line each of guest-std, netvm,
+# scrub and the gfx VM's gfxvm (doc/design-gfx-vm.md) in the index, the
 # scrub's checked from it as the launcher will; its config with what
 # kernel/scrub.fragment turns off read back off, beside what it rests on
 # read back on; its initramfs one file, /init, the static swm-scrub as
@@ -536,12 +537,12 @@ fi
 # The make kernel above has made it.
 if [ "$(awk '$1 !~ /^nctx-mesa/ { print $1 }' "$OUT/index" | sort |
     uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
-    "guest-std:1 netvm:1 scrub:1 " ]
+    "gfxvm:1 guest-std:1 netvm:1 scrub:1 " ]
 then
-	pass "make kernel indexes three flavors, guest-std, netvm and scrub"
+	pass "make kernel indexes four flavors, guest-std, netvm, scrub, gfxvm"
 else
 	sed 's/^/    /' "$OUT/index"
-	fail "the index is not one line each of guest-std, netvm and scrub"
+	fail "the index is not one line each of guest-std, netvm, scrub, gfxvm"
 fi
 if sh "$ROOT/scripts/kernel-verify.sh" scrub "$OUT" > "$WORK/kv.out" 2>&1
 then
