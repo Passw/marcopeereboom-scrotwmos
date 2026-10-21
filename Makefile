@@ -1,4 +1,9 @@
 BUILDDIR := $(CURDIR)/build
+# Every core by default: this level stays serial (.NOTPARALLEL below), its
+# sub-makes share the jobs.  A -j on the command line wins.
+ifeq ($(filter -j%,$(MAKEFLAGS)),)
+MAKEFLAGS += -j$(shell nproc)
+endif
 # The measure's test build (lib/libsession/gpu.h GPU_SHARED_ON) never
 # lands in build/: the dev swm-wl keeps the shared paths off.  The
 # BUILDDIR compared is resolved, so build/, ./build or a link to it is
