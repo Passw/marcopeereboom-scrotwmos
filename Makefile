@@ -214,8 +214,44 @@ $(KTAR):
 # source.  A patch that no longer applies, or that a new kernel already
 # carries, fails at patch.
 KPATCHES := $(sort $(wildcard kernel/patches/*.patch))
+
+# NVIDIA's open GPU kernel driver, grafted into the source on x86_64
+# (scripts/nvidia-graft.sh, kernel/patches/0011): its source pinned in
+# kernel/nvidia/upstream, fetched once and held to its sha256 as the
+# kernel's is, and its patches, kernel/nvidia/patches.  The version is
+# the guest root's nvidia package's (doc/design-vfio-copyout.md, "One
+# version"): with MIRROR given the graft refuses a mirror whose nvidia
+# is another; without it, it says so and goes on.
+NVUPSTREAM := $(shell cat kernel/nvidia/upstream 2>/dev/null)
+NVVER = $(word 1,$(NVUPSTREAM))
+NVSHA = $(word 2,$(NVUPSTREAM))
+NVTAR = $(KOUT)/dl/open-gpu-kernel-modules-$(NVVER).tar.gz
+NVPATCHES := $(sort $(wildcard kernel/nvidia/patches/*.patch))
+NVGRAFT = $(filter x86_64,$(KHOSTARCH))
 KPIN_LINE := $(strip $(KUPSTREAM) $(foreach p,$(KPATCHES),$(notdir $(p)) \
-	$(shell sha256sum < $(p) | cut -c1-64)))
+	$(shell sha256sum < $(p) | cut -c1-64)) $(if $(NVGRAFT),nvidia \
+	$(NVUPSTREAM) $(foreach p,$(NVPATCHES) scripts/nvidia-graft.sh, \
+	$(notdir $(p)) $(shell sha256sum < $(p) | cut -c1-64))))
+
+$(NVTAR):
+	@[ -n "$(NVVER)" ] && [ -n "$(NVSHA)" ] || \
+	    { echo "kernel: kernel/nvidia/upstream malformed" >&2; exit 1; }
+	mkdir -p $(@D)
+	curl -fsSL --proto '=https' --max-time 1800 -o $@.tmp \
+	    https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/$(NVVER).tar.gz || \
+	    { rm -f $@.tmp; echo "kernel: fetching open-gpu-kernel-modules" \
+	    "$(NVVER) failed" >&2; exit 1; }
+	mv $@.tmp $@
+
+# The mirror's nvidia, when MIRROR is given: the graft's version, or the
+# build stops.  Its line either way.
+nvidia_pin_said = @if [ '$(origin MIRROR)' = file ]; then echo "kernel:" \
+	"nvidia $(NVVER) not held to a mirror (no MIRROR given)"; else \
+	v=$$(xbps-query -R --repository=$(MIRROR)/nonfree -p pkgver nvidia \
+	2>/dev/null); [ "$$v" = "nvidia-$(NVVER)_$${v\#\#*_}" ] && \
+	[ -n "$${v\#\#*_}" ] || { echo "kernel: $(MIRROR)/nonfree has" \
+	"'$$v', the graft is nvidia $(NVVER) (kernel/nvidia/upstream)" >&2; \
+	exit 1; }; echo "kernel: nvidia $(NVVER) is $(MIRROR)'s ($$v)"; fi
 
 # The pin by content, the patches' digests in it: a checkout's new mtime
 # on kernel/upstream is not a new kernel, and a cached source tree stays.
@@ -234,10 +270,16 @@ kernel-pin:
 # mtime, and a file a removed patch had changed would otherwise go back
 # to an old time and keep its patched object.
 KTMP = $(KOUT)/src/.extract
-$(KSRC)/Makefile: $(KTAR) $(KPIN)
+$(KSRC)/Makefile: $(KTAR) $(KPIN) $(if $(NVGRAFT),$(NVTAR))
 	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
 	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
 	    "mismatch: $$got" >&2; exit 1; }
+ifneq ($(NVGRAFT),)
+	@got=$$(sha256sum $(NVTAR) | cut -d' ' -f1); [ "$$got" = "$(NVSHA)" ] \
+	    || { rm -f $(NVTAR); echo "kernel: open-gpu-kernel-modules" \
+	    "$(NVVER) hash mismatch: $$got" >&2; exit 1; }
+	$(nvidia_pin_said)
+endif
 	rm -rf $(KSRC) $(KTMP) && mkdir -p $(KTMP)
 	tar -C $(KTMP) -xmf $(KTAR)
 	@d=$(KTMP)/linux-$(KVER); for p in $(KPATCHES); do \
@@ -253,6 +295,9 @@ $(KSRC)/Makefile: $(KTAR) $(KPIN)
 		    exit 1; }; \
 		echo "kernel: patched with $$(basename $$p)"; \
 	done
+ifneq ($(NVGRAFT),)
+	sh scripts/nvidia-graft.sh $(NVTAR) $(NVVER) $(KTMP)/linux-$(KVER)
+endif
 	mv $(KTMP)/linux-$(KVER) $(KSRC) && rmdir $(KTMP)
 	touch $@
 
@@ -428,15 +473,17 @@ endef
 # not change: the suites hold their sources to it.  A guest's blob is
 # held to GUEST_STD_MAX first: its kernel and the agent, every VM's (the
 # scrub VM's, with no agent, far under it).
-# 22930432 bytes for guest-std with its Mesa in the agent, and a
-# tenth more; the net VM's, the same agent, is under it too.  A growth
-# past it is read before the number moves.
-GUEST_STD_MAX = 25223475
+# 33817600 bytes for guest-std with its Mesa in the agent and
+# NVIDIA's open driver built in (10887168 bytes of it,
+# from 22930432), and a tenth more; the net VM's, the same agent, is
+# under it too.  A growth past it is read before the number moves.
+GUEST_STD_MAX = 37199360
 # The gfx VM's, its own (doc/design-gfx-vm.md, decisions 38 and 50): the
 # agent and the gfx VM's vmm-gfx (31337744 bytes unpacked), 27505664
-# bytes with Venus on anv, and a tenth more.  A growth past it is read before
-# the number moves.
-GFXVM_MAX = 30256230
+# bytes with Venus on anv, 38388736 with NVIDIA's open driver built in
+# (10883072 bytes of it), and a tenth more.  A growth past it
+# is read before the number moves.
+GFXVM_MAX = 42227609
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@

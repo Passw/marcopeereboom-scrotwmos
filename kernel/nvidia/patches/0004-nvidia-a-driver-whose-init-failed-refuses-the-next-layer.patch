@@ -1,0 +1,131 @@
+nvidia: a driver whose init failed refuses the next layer
+
+Built into the kernel, nvidia, nvidia-modeset and nvidia-drm
+initialize in link order whatever the one before did.  As modules,
+nvidia-modeset cannot be linked against an nvidia.ko whose init failed
+(no GPU: the module is gone), nor nvidia-drm against such an
+nvidia-modeset.  Built in, nvidia-modeset's init called into the
+uninitialized RM and the kernel took a NULL pointer at boot in every VM
+with no NVIDIA GPU.  Each layer now keeps whether its init succeeded,
+and refuses the next when it did not: nvidia_get_rm_ops says
+NV_ERR_NOT_READY, nvKmsKapiGetFunctionsTable says false with the
+version unchanged, and each next layer says why in one line and fails
+its init with -ENODEV.
+
+Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
+
+--- a/kernel-open/nvidia/nv.c
++++ b/kernel-open/nvidia/nv.c
+@@ -860,6 +860,14 @@
+     unregister_chrdev_region(MKDEV(NV_MAJOR_DEVICE_NUMBER, minor), count);
+ }
+ 
++/*
++ * Set once nvidia_init_module has succeeded.  Built into the kernel,
++ * nvidia-modeset initializes after a failed nvidia init too (no GPU):
++ * nvidia_get_rm_ops refuses it, as a failed nvidia.ko could not be
++ * linked against.
++ */
++NvBool nv_module_ready = NV_FALSE;
++
+ static int __init nvidia_init_module(void)
+ {
+     int rc;
+@@ -1016,6 +1024,8 @@
+ 
+     __nv_init_sp = sp;
+ 
++    nv_module_ready = NV_TRUE;
++
+     return 0;
+ 
+ partial_chrdev_exit:
+--- a/kernel-open/common/inc/nv-linux.h
++++ b/kernel-open/common/inc/nv-linux.h
+@@ -1453,6 +1453,9 @@
+ 
+ extern nv_linux_state_t *nv_linux_devices;
+ 
++/* nvidia_init_module succeeded (nv.c). */
++extern NvBool nv_module_ready;
++
+ /*
+  * Macros to protect operations on nv_linux_devices list
+  * Lock acquisition order while using the nv_linux_devices list
+--- a/kernel-open/nvidia/nv-modeset-interface.c
++++ b/kernel-open/nvidia/nv-modeset-interface.c
+@@ -159,6 +159,11 @@
+         .set_callbacks  = nvidia_modeset_set_callbacks,
+     };
+ 
++    if (!nv_module_ready)
++    {
++        return NV_ERR_NOT_READY;
++    }
++
+     if (strcmp(rm_ops->version_string, NV_VERSION_STRING) != 0)
+     {
+         rm_ops->version_string = NV_VERSION_STRING;
+--- a/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
++++ b/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
+@@ -847,6 +847,12 @@
+ 
+     nvstatus = nvidia_get_rm_ops(&__rm_ops);
+ 
++    if (nvstatus == NV_ERR_NOT_READY) {
++        printk(KERN_INFO NVKMS_LOG_PREFIX "nvidia did not initialize: "
++               "no NVIDIA GPU\n");
++        return -ENODEV;
++    }
++
+     if (nvstatus != NV_OK) {
+         printk(KERN_ERR NVKMS_LOG_PREFIX "Version mismatch: "
+                "nvidia.ko(%s) nvidia-modeset.ko(%s)\n",
+@@ -1837,6 +1843,13 @@
+ }
+ #endif
+ 
++/*
++ * Set once nvkms_init has succeeded.  Built into the kernel, nvidia-drm
++ * initializes after a failed nvidia-modeset init too (no GPU):
++ * nvKmsKapiGetFunctionsTable refuses it.
++ */
++static NvBool nvkms_ready = NV_FALSE;
++
+ /*************************************************************************
+  * NVKMS KAPI functions
+  ************************************************************************/
+@@ -1846,6 +1859,10 @@
+     struct NvKmsKapiFunctionsTable *funcsTable
+ )
+ {
++    if (!nvkms_ready) {
++        return NV_FALSE;
++    }
++
+     return nvKmsKapiGetFunctionsTableInternal(funcsTable);
+ }
+ EXPORT_SYMBOL(nvKmsKapiGetFunctionsTable);
+@@ -2132,6 +2149,8 @@
+ 
+     nvkms_proc_init();
+ 
++    nvkms_ready = NV_TRUE;
++
+     return 0;
+ 
+ fail_module_load:
+--- a/kernel-open/nvidia-drm/nvidia-drm.c
++++ b/kernel-open/nvidia-drm/nvidia-drm.c
+@@ -45,6 +45,11 @@
+ {
+ #if defined(NV_DRM_AVAILABLE)
+     if (!nvKmsKapiGetFunctionsTable(&nvKmsFuncsTable)) {
++        /* The same version: nvidia-modeset did not load (no GPU). */
++        if (strcmp(nvKmsFuncsTable.versionString, NV_VERSION_STRING) == 0) {
++            NV_DRM_LOG_INFO("nvidia-modeset did not load: no NVIDIA GPU");
++            return -ENODEV;
++        }
+         NV_DRM_LOG_ERR(
+             "Version mismatch: nvidia-modeset.ko(%s) nvidia-drm.ko(%s)",
+             nvKmsFuncsTable.versionString, NV_VERSION_STRING);

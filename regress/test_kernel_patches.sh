@@ -17,11 +17,14 @@
 # test_kernel_patches.sh -- the kernel patches a session's GPU buffers in
 # dom0 depend on, those the guests' console on hvc0 depends on, the one
 # the monitor's hang blame depends on, and those dom0's GPU priority
-# depends on, are in the tree, each with the line the build checks in the
-# patched source, a line the patch itself adds; the blame patch's three
-# other lines too.  The patches are one series,
-# numbered in the order they apply, applied to the one pinned source
-# every kernel is built from (the host's, guest-std and netvm).  A
+# depends on, and the one that hooks NVIDIA's open driver in, are in the
+# tree, each with the line the build checks in the patched source, a line
+# the patch itself adds; the blame patch's three other lines too; so are
+# the patches to NVIDIA's source, kernel/nvidia/patches, as the graft
+# checks them (scripts/nvidia-graft.sh), and its pin's form.  The
+# patches are one series, numbered in the order they apply, applied to
+# the one pinned source every kernel is built from (the host's, guest-std
+# and netvm).  A
 # kernel bump that drops one fails here; one that no longer applies
 # fails the build.  The constant dom0 reads before it offers modifiers
 # on a part with no LLC is 1 exactly when the ASYNC patch is here.  The
@@ -35,7 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=26
+PLAN=35
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -58,8 +61,12 @@ BLAME=0007-i915-a-GPU-hang-names-the-live-process.patch
 PRIO_DRM=0008-drm-priority-by-the-master-s-file.patch
 PRIO_I915=0009-i915-priority-by-the-master-s-file.patch
 PRIO_XE=0010-xe-priority-by-the-master-s-file.patch
+# What it gives a guest with a whole NVIDIA GPU: NVIDIA's open driver,
+# grafted at drivers/gpu/nvidia-open (scripts/nvidia-graft.sh), built
+# in after drm/ (doc/design-vfio-copyout.md, decision 1).
+NVHOOK=0011-gpu-NVIDIA-s-open-driver-built-in-after-drm.patch
 NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
-    $PRIO_I915 $PRIO_XE"
+    $PRIO_I915 $PRIO_XE $NVHOOK"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,
@@ -116,6 +123,50 @@ done
 [ $_n = 0 ] && pass "every kernel patch checks a line it adds" ||
     fail "$_n kernel patches do not check a line they add"
 
+# NVIDIA's driver's pin: its version and the sha256 of its source.
+if grep -qxE '[0-9]+.[0-9]+.[0-9]+ [0-9a-f]{64}' \
+    "$ROOT/kernel/nvidia/upstream"; then
+	pass "kernel/nvidia/upstream is a version and a sha256"
+else
+	fail "kernel/nvidia/upstream is not a version and a sha256"
+fi
+
+# Every patch to NVIDIA's source has such a line, as the graft checks.
+_n=0
+for _p in "$ROOT"/kernel/nvidia/patches/*.patch; do
+	[ -f "$_p" ] || { _n=$((_n + 1)); echo "  no NVIDIA patch"; continue; }
+	_why=$(check_line "$_p")
+	[ -z "$_why" ] || { _n=$((_n + 1)); echo "  $(basename "$_p"): $_why"; }
+done
+[ $_n = 0 ] && pass "every NVIDIA patch checks a line it adds" ||
+    fail "$_n NVIDIA patches do not check a line they add"
+
+# The build's version check (the Makefile's nvidia_pin_said), on an
+# xbps-query of our own first in PATH, so no mirror is read: the
+# mirror's nvidia at the pin's version passes, another refuses, and with
+# no MIRROR given the line says it was not checked.
+_w=$(mktemp -d "${TMPDIR:-/tmp}/tkp.XXXXXX")
+_v=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
+pin_said() {
+	printf '#!/bin/sh\necho %s\n' "$1" > "$_w/xbps-query"
+	chmod 0755 "$_w/xbps-query"
+	PATH="$_w:$PATH" make -s -C "$ROOT" BUILDDIR="$_w/b" MUSLROOT="$_w/m" \
+	    $2 --eval 'tkp_pin: ; $(nvidia_pin_said)' tkp_pin 2>&1 | grep '^kernel:'
+}
+pin_said "nvidia-${_v}_1" MIRROR=http://mirror.test/current |
+    grep -q "nvidia $_v is http://mirror.test/current's (nvidia-${_v}_1)" &&
+    pass "the version check passes the mirror's nvidia $_v" ||
+    fail "the version check refused the mirror's nvidia $_v"
+pin_said "nvidia-0.0.1_1" MIRROR=http://mirror.test/current |
+    grep -q "has 'nvidia-0.0.1_1', the graft is nvidia $_v" &&
+    pass "the version check refuses another nvidia" ||
+    fail "the version check passed another nvidia"
+pin_said "nvidia-${_v}_1" "" |
+    grep -q "nvidia $_v not held to a mirror (no MIRROR given)" &&
+    pass "with no MIRROR the version check says it did not check" ||
+    fail "with no MIRROR the version check said nothing"
+rm -rf "$_w"
+
 # dom0 offers modifiers on a part with no LLC only with the ASYNC patch.
 _k=$(sed -n 's/^#define BUS_ASYNC_NO_LLC[[:space:]]*\([01]\)$/\1/p' \
     "$ROOT/bin/swm-wl/wl_session.c")
@@ -161,12 +212,22 @@ for _p in "$ROOT"/kernel/patches/*.patch; do
 	[ -f "$_p" ] || continue
 	_pin="$_pin $(basename "$_p") $(sha256sum < "$_p" | cut -c1-64)"
 done
+# On x86_64 the graft's pin, patches and script follow, as the
+# Makefile's KPIN_LINE has them.
+_nvver=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
+if [ "$(uname -m)" = x86_64 ]; then
+	_pin="$_pin nvidia $(cat "$ROOT/kernel/nvidia/upstream")"
+	for _p in "$ROOT"/kernel/nvidia/patches/*.patch \
+	    "$ROOT/scripts/nvidia-graft.sh"; do
+		_pin="$_pin $(basename "$_p") $(sha256sum < "$_p" | cut -c1-64)"
+	done
+fi
 _ver=$(cut -d' ' -f1 "$ROOT/kernel/upstream")
 _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||
     [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
-	skip_note "$_why" 11
+	skip_note "$_why" 14
 else
 	for _n in $NAMED; do
 		_f=$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' "$ROOT/kernel/patches/$_n")
@@ -185,6 +246,22 @@ EOF
 	[ $_n = 0 ] &&
 	    pass "the extracted source carries $BLAME's three other lines" ||
 	    fail "the extracted source lacks $_n of $BLAME's other lines"
+	# The graft: its version the pin's, and the line each NVIDIA patch
+	# checks under kernel-open in the copy at drivers/gpu/nvidia-open.
+	_g="$_src/drivers/gpu/nvidia-open"
+	[ "$(cat "$_g/VERSION" 2>/dev/null)" = "$_nvver" ] &&
+	    pass "the graft is NVIDIA's $_nvver" ||
+	    fail "the graft is not NVIDIA's $_nvver ($_g/VERSION)"
+	_n=0
+	for _p in "$ROOT"/kernel/nvidia/patches/*.patch; do
+		_f=$(sed -n 's/^Check: kernel-open\/\([^ ]*\) .*/\1/p' "$_p")
+		[ -n "$_f" ] || continue
+		_t=$(sed -n 's/^Check: [^ ]* //p' "$_p")
+		grep -qF -- "$_t" "$_g/$_f" ||
+		    { _n=$((_n + 1)); echo "  $_g/$_f lacks: $_t"; }
+	done
+	[ $_n = 0 ] && pass "the graft carries each NVIDIA patch's line" ||
+	    fail "the graft lacks $_n NVIDIA patches' lines"
 fi
 
 tally_done

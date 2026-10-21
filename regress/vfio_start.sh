@@ -26,14 +26,16 @@
 # exit (regress/ada_hold.sh).
 #
 # usage: sudo sh regress/vfio_start.sh <outdir>
-#   env: BUILDDIR (default <repo>/build), KVER (default 7.2.9_1), RUNS
-#   (default 10).
+#   env: BUILDDIR (default <repo>/build), KVER (default 7.2.9_1), KERNEL
+#   (the guest's kernel, default /boot/vmlinuz-KVER), RUNS (default
+#   10).
 set -u
 OUT=${1:?outdir}
 ME=vfio_start.sh
 NEED="vfio_start pci_client"
 . "$(dirname "$0")/ada_hold.sh"
 KVER=${KVER:-7.2.9_1}
+KERNEL=${KERNEL:-/boot/vmlinuz-$KVER}
 VMM=$BUILD/vmm/swm-vmm
 [ -x "$VMM" ] || { echo "$ME: no $VMM (make vmm)" >&2; exit 2; }
 
@@ -73,6 +75,6 @@ ada_vfio
 say "on vfio-pci: driver $(driver), reset_method" \
     "$(cat "$SYS/reset_method")"
 "$BUILD/regress/vfio_start" -n "${RUNS:-10}" "$VMM" $DEV \
-    "/boot/vmlinuz-$KVER" "$OUT/initrd.cpio" > "$OUT/m6.log" 2>&1
+    "$KERNEL" "$OUT/initrd.cpio" > "$OUT/m6.log" 2>&1
 say "M6: exit $?, $(grep '^verdict' "$OUT/m6.log")"
 exit 0

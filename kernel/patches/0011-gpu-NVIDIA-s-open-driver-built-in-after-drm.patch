@@ -1,0 +1,39 @@
+gpu: NVIDIA's open driver, built in, after drm
+
+A guest given a whole NVIDIA GPU runs NVIDIA's own driver
+(doc/design-vfio-copyout.md, decision 1): its open kernel driver,
+grafted at drivers/gpu/nvidia-open from the source kernel/nvidia/
+upstream pins and kernel/nvidia/patches (scripts/nvidia-graft.sh),
+built into the kernel, which has no modules.  DRM_NVIDIA_OPEN builds
+it; it links after drm/, so its initcalls run after drm_core_init's,
+in the order nvidia, nvidia-modeset, nvidia-drm.
+
+Check: drivers/gpu/Makefile obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
+
+--- a/drivers/gpu/Kconfig
++++ b/drivers/gpu/Kconfig
+@@ -11,3 +11,14 @@
+        default KUNIT_ALL_TESTS
+        help
+          KUnit tests for the GPU buddy allocator.
++
++config DRM_NVIDIA_OPEN
++	bool "NVIDIA's open GPU kernel driver, built in (Turing and newer)"
++	depends on X86_64 && PCI && DRM && !MODULES
++	select DRM_KMS_HELPER
++	select DRM_TTM_HELPER
++	help
++	  NVIDIA's open-gpu-kernel-modules at the version
++	  kernel/nvidia/upstream pins, grafted at nvidia-open/ by
++	  scripts/nvidia-graft.sh and built into the kernel: nvidia,
++	  nvidia-modeset and nvidia-drm, linked in that order after drm/.
+--- a/drivers/gpu/Makefile
++++ b/drivers/gpu/Makefile
+@@ -5,6 +5,7 @@
+ # Similarly, buddy must come first since it is used by other drivers.
+ obj-$(CONFIG_GPU_BUDDY)	+= buddy.o
+ obj-y			+= host1x/ drm/ vga/ tests/
++obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
+ obj-$(CONFIG_IMX_IPUV3_CORE)	+= ipu-v3/
+ obj-$(CONFIG_TRACE_GPU_MEM)		+= trace/
+ obj-$(CONFIG_NOVA_CORE)		+= nova-core/

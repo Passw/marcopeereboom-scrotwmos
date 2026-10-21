@@ -1,0 +1,13 @@
+# guest-std, x86_64 -- the per-arch half of guest-std.fragment.  make
+# merges it after the shared fragment and reads every line back, as it
+# does the shared one: a line that did not take stops the build.  The
+# net VM's and the scrub VM's overlays (netvm.fragment, scrub.fragment)
+# state each line here off again.
+#
+# NVIDIA's open driver, built in (kernel/patches/0011,
+# scripts/nvidia-graft.sh): a guest given a whole NVIDIA GPU runs
+# NVIDIA's own driver.  Every
+# VM's kernel carries it, the gfx VM's too; with no NVIDIA GPU each of
+# its three parts says so in one line and stops.  x86_64 only: the graft
+# is made there alone.
+CONFIG_DRM_NVIDIA_OPEN=y

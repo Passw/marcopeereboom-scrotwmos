@@ -1,0 +1,36 @@
+build: the core objects fit a kernel they are built into
+
+NVIDIA's two core objects, nv-kernel.o and nv-modeset-kernel.o, are
+made by NVIDIA's own makefiles, outside kbuild, and linked into
+vmlinux by the graft (scripts/nvidia-graft.sh).  Built in, they meet
+two of the kernel's rules a module's link does not check.  Returns go
+through the return thunk the kernel's retbleed mitigation patches
+(MITIGATION_RETHUNK): objtool refuses every bare "ret" in vmlinux, and
+without -mfunction-return=thunk-extern each of the two objects has
+thousands.  nv-modeset-kernel.o carries .eh_frame, which the kernel's
+linker script places nowhere ("unplaced orphan section"): it is built
+without asynchronous unwind tables, as nv-kernel.o already is.
+
+Check: src/nvidia-modeset/Makefile   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -fno-asynchronous-unwind-tables)
+
+--- a/src/nvidia/Makefile
++++ b/src/nvidia/Makefile
+@@ -182,6 +182,7 @@
+     CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -fcf-protection=branch)
+   endif
+   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -fno-jump-tables)
++  CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mfunction-return=thunk-extern)
+   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mindirect-branch-register)
+     CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mindirect-branch=thunk-extern)
+ endif
+--- a/src/nvidia-modeset/Makefile
++++ b/src/nvidia-modeset/Makefile
+@@ -153,6 +153,8 @@
+     CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -fcf-protection=branch)
+   endif
+   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -fno-jump-tables)
++  CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mfunction-return=thunk-extern)
++  CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -fno-asynchronous-unwind-tables)
+   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mindirect-branch=thunk-extern)
+   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mindirect-branch-register)
+ endif

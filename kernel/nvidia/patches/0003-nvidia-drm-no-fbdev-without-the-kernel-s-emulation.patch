@@ -1,0 +1,32 @@
+nvidia-drm: no fbdev without the kernel's fbdev emulation
+
+nvidia-drm takes the kernel's fbdev helpers whenever conftest finds
+the DRM client setup and the aperture's conflict removal, which a
+kernel has with DRM_FBDEV_EMULATION off too; such a kernel's
+drm_fb_helper.h declares none of the helpers, and nvidia-drm-drv.c
+fails to build (drm_fb_helper_set_suspend_unlocked).  Our guests'
+kernel has the emulation off (kernel/guest-std.fragment): with it off,
+nvidia-drm has no fbdev.
+
+Check: kernel-open/nvidia-drm/nvidia-drm-conftest.h #if !IS_ENABLED(CONFIG_DRM_FBDEV_EMULATION)
+
+--- a/kernel-open/nvidia-drm/nvidia-drm-conftest.h
++++ b/kernel-open/nvidia-drm/nvidia-drm-conftest.h
+@@ -88,6 +88,17 @@
+ #endif
+ 
+ /*
++ * No fbdev without the kernel's fbdev emulation: a kernel built with
++ * DRM_FBDEV_EMULATION off declares none of its helpers.
++ */
++#if !IS_ENABLED(CONFIG_DRM_FBDEV_EMULATION)
++#undef NV_DRM_FBDEV_AVAILABLE
++#undef NV_DRM_FBDEV_GENERIC_AVAILABLE
++#undef NV_DRM_FBDEV_TTM_AVAILABLE
++#undef NV_DRM_CLIENT_AVAILABLE
++#endif
++
++/*
+  * Adapt to quirks in FreeBSD's Linux kernel compatibility layer.
+  */
+ #if defined(NV_BSD)

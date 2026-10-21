@@ -27,6 +27,7 @@ CONFIG_VLAN_8021Q=y
 # CONFIG_DRM is not set
 # CONFIG_DRM_VIRTIO_GPU is not set
 # CONFIG_DRM_VIRTIO_GPU_KMS is not set
+# CONFIG_DRM_NVIDIA_OPEN is not set
 
 # The net VM's clock beside dom0's: ptp_kvm's /dev/ptp0, read with
 # PTP_SYS_OFFSET_PRECISE (bin/swm-ntp), its cross-timestamp on the
