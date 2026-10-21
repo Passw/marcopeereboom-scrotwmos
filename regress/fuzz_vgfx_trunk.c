@@ -30,8 +30,12 @@
  * and the input is the gfx VM's stream, then the dom0 vmm-gfx's frame
  * channel messages, each a length byte, a slot, then its bytes, then
  * the deadline: no client ever gets a MAP_REPLY OK, as no dma-buf is
- * ever sent, and every MAPX is G 1 of 4096 bytes.  It must never read
- * out of bounds,
+ * ever sent, and every MAPX is G 1 of 4096 bytes.  The EXPORT relay:
+ * each client has its compositor's frame channel, whose bytes
+ * the frame-channel half sends too, the gfx VM's stream cut in two
+ * around it: each record up of the frame channel an EXPORT, every
+ * EXPORTX G 1, and no compositor ever gets an EXPORT_REPLY OK or a
+ * descriptor.  It must never read out of bounds,
  * never crash, and keep those promises; a promise broken is abort().
  */
 
@@ -53,6 +57,7 @@
 static uint8_t	rx[3 * SEG];
 static uint8_t	msg[VGT_MSG_MAX + 1];
 static int	peer[GFXVM_SLOTS];	/* the dom0 vmm-gfx's channel ends */
+static int	comp[GFXVM_SLOTS];	/* the compositors' channel ends */
 
 static uint64_t
 fz_mark(void *ctx, uint32_t slot)
@@ -72,7 +77,15 @@ fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark,
 	return (slot == 4 ? -2 : res == 1 && size == 4096 ? 0 : -1);
 }
 
-static const struct vgt_ops	fz_ops = { NULL, fz_mark, fz_gem };
+static int
+fz_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
+{
+	(void)ctx;
+	(void)mark;
+	return (slot == 4 ? -2 : res == 1 ? 0 : -1);
+}
+
+static const struct vgt_ops	fz_ops = { NULL, fz_mark, fz_gem, fz_exp };
 
 /* The four clients added by the monitor's records; their ends in c. */
 static void
@@ -80,23 +93,26 @@ setup(struct vgt_trunk *t, int *c)
 {
 	struct vgt_ctl	rec;
 	uint32_t	slot;
-	int		ctl[2], sv[2], i;
+	int		ctl[2], sv[2], fp[2], i;
 
 	vgt_init(t, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ctl) != 0)
 		abort();
 	for (i = 0; i < GFXVM_SLOTS; i++) {
 		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_BOTH,
-		    sv) != 0)
+		    sv) != 0 || net_rights_pair(SOCK_SEQPACKET,
+		    NET_RIGHTS_OFF_1, fp) != 0)
 			abort();
 		memset(&rec, 0, sizeof(rec));
 		rec.op = VGT_CTL_ADD;
 		rec.slot = (uint32_t)i + 1;
 		rec.ram = 1ULL << 30;
-		if (vgt_ctl_send(ctl[0], &rec, sv[0], -1) != 0 ||
+		if (vgt_ctl_send(ctl[0], &rec, sv[0], fp[1]) != 0 ||
 		    vgt_ctl(t, ctl[1], 1, &slot) != 0)
 			abort();
 		(void)close(sv[0]);
+		(void)close(fp[1]);
+		comp[i] = fp[0];
 		c[i] = sv[1];
 	}
 	(void)close(ctl[0]);
@@ -144,10 +160,65 @@ mapx_check(int fd)
 	ssize_t		n;
 
 	while ((n = recv(fd, msg, sizeof(msg), MSG_DONTWAIT)) > 0) {
+		if (vgf_check(msg, (size_t)n) == VGF_EXPORTX) {
+			memcpy(&x, msg, sizeof(struct vgf_exportx));
+			if (x.res != 1)
+				abort();
+			continue;
+		}
 		if (vgf_check(msg, (size_t)n) != VGF_MAPX)
 			abort();
 		memcpy(&x, msg, sizeof(x));
 		if (x.res != 1 || x.size != 4096)
+			abort();
+	}
+}
+
+/* What a compositor got: EXPORT_REPLYs, never OK, never a descriptor. */
+static void
+comp_check(int fd)
+{
+	struct vgf_export_reply	r;
+	struct msghdr		m;
+	struct iovec		iov;
+	char			cb[CMSG_SPACE(sizeof(int))];
+	ssize_t			n;
+
+	for (;;) {
+		iov.iov_base = msg;
+		iov.iov_len = sizeof(msg);
+		memset(&m, 0, sizeof(m));
+		m.msg_iov = &iov;
+		m.msg_iovlen = 1;
+		m.msg_control = cb;
+		m.msg_controllen = sizeof(cb);
+		if ((n = recvmsg(fd, &m, MSG_DONTWAIT)) <= 0)
+			return;
+		if (m.msg_controllen != 0 ||
+		    vgf_check(msg, (size_t)n) != VGF_EXPORT_REPLY)
+			abort();
+		memcpy(&r, msg, sizeof(r));
+		if (r.code == VGF_OK)
+			abort();
+	}
+}
+
+/* The records owed up, each of the frame channel an EXPORT. */
+static void
+from_frames(struct vgt_trunk *t)
+{
+	struct pollfd	pfd[GFXVM_SLOTS];
+	struct iovec	dst = { rx, sizeof(rx) };
+	struct vgt_hdr	h;
+	ssize_t		r;
+
+	memset(pfd, 0, sizeof(pfd));
+	while (vgt_pending(t)) {
+		if ((r = vgt_up(t, pfd, &dst, 1, 1)) <= 0)
+			abort();
+		memcpy(&h, rx, sizeof(h));
+		if (h.word >> VGT_CHAN_SHIFT == VGT_CHAN_FRAME &&
+		    vgf_check(rx + sizeof(h), h.len) != VGF_EXPORT)
 			abort();
 	}
 }
@@ -206,33 +277,39 @@ static void
 fuzz_gem(struct vgt_trunk *t, const int *c, const uint8_t *p, size_t n,
     size_t chunk)
 {
-	struct pollfd	pfd[GFXVM_SLOTS];
-	size_t		half = n / 2, k;
+	struct pollfd	pfd[VGT_FRAME_FDS];
+	size_t		third = n / 3, k;
 	uint8_t		len;
-	int		i;
+	int		i, s;
 
-	fuzz_down(t, c, p, half, chunk);
-	p += half;
-	n -= half;
+	fuzz_down(t, c, p, third, chunk);
+	p += third;
+	n -= 2 * third;
 	for (i = 0; i < GFXVM_SLOTS; i++)
 		mapx_check(peer[i]);
 	while (n >= 2) {
 		len = p[0];
-		i = p[1] % GFXVM_SLOTS;
+		s = p[1] % (2 * GFXVM_SLOTS);
 		p += 2;
 		n -= 2;
 		k = len > n ? n : len;
-		(void)send(peer[i], p, k, MSG_DONTWAIT);
+		(void)send(s < GFXVM_SLOTS ? peer[s] : comp[s - GFXVM_SLOTS],
+		    p, k, MSG_DONTWAIT);
 		p += k;
 		n -= k;
 		(void)vgt_frame_poll(t, pfd, 0);
-		(void)poll(pfd, GFXVM_SLOTS, 0);
+		(void)poll(pfd, VGT_FRAME_FDS, 0);
 		vgt_frame(t, pfd, 0);
+		from_frames(t);
 	}
+	/* The stream's second half, with EXPORTs out. */
+	if (!t->ended)
+		fuzz_down(t, c, p, third, chunk);
 	vgt_frame(t, NULL, (uint64_t)GFXVM_MAPX_MS * 1000000ULL);
 	for (i = 0; i < GFXVM_SLOTS; i++) {
 		client_check(c[i]);
 		mapx_check(peer[i]);
+		comp_check(comp[i]);
 	}
 	if (t->strikes > GFXVM_STRIKES)
 		abort();
@@ -332,8 +409,10 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	} else
 		fuzz_down(t, c, data + 1, size - 1, (size_t)(data[0] >> 2) + 1);
 	vgt_close(t);
-	for (i = 0; i < GFXVM_SLOTS; i++)
+	for (i = 0; i < GFXVM_SLOTS; i++) {
 		(void)close(c[i]);
+		(void)close(comp[i]);
+	}
 	free(t);
 	return (0);
 }

@@ -4167,12 +4167,16 @@ monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
 
 /*
  * A client of the gfx VM (doc/design-gfx-vm.md, "A client's start"), in
- * slot, the one free at its pick: its port's pair (mon_gfxvm_port) and its
- * end pipe; ADD with end 0 on -W; then the
- * client's VMM, -G venus, end 1 as -R and the pipe's write end as -E.
- * The monitor keeps the pipe's read end alone.  A port, pipe or ADD that
- * fails: the next path down (fallback), as for a VM not a client, with
- * ALERT_GPU_NOT_GIVEN.  The VMM's pid, or -1.
+ * slot, the one free at its pick: its port's pair (mon_gfxvm_port), its
+ * end pipe and its frame channel's pair (end 0 the compositor's, taking
+ * descriptors; end 1 the gfx VM's VMM's, taking none); ADD with the
+ * port's end 0 and the frame channel's end 1 on -W; then the client's
+ * VMM, -G venus, the port's end 1 as -R and the pipe's write end as -E.
+ * The monitor keeps the pipe's read end, and the compositor's end only
+ * until the CREATE answer carries it (doc/design-gfx-vm.md, "Frames to
+ * dom0").  A frame channel that cannot be made: frames copied, a line.
+ * A port, pipe or ADD that fails: the next path down (fallback), as for
+ * a VM not a client, with ALERT_GPU_NOT_GIVEN.  The VMM's pid, or -1.
  */
 static pid_t
 monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
@@ -4184,9 +4188,12 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 	uint64_t	 max;
 	uint32_t	 lost;
 	int		 sv[2] = { -1, -1 }, ep[2] = { -1, -1 }, err = 0;
-	int		 idx = (int)(ms - msessions);
+	int		 fp[2] = { -1, -1 }, idx = (int)(ms - msessions);
 
 	*alert = 0;
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0)
+		warnx("gpu: %s: the gfx VM: its frame channel: %s; its frames "
+		    "copied", ms->name, strerror(errno));
 	if (mon_gfxvm_port(sv) != 0)
 		why = "its port";
 	else if (pipe2(ep, O_CLOEXEC) != 0)
@@ -4194,13 +4201,15 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 	else if (mon_gfxvm_slot_mem(cfg->vm_ram, &max) != 0 ||
 	    mon_gfxvm_slot_max(slot, max) != 0)
 		why = "its slot's memory.max";
-	else if (mon_gfxvm_add(&monitor_gfxvm, slot, idx, sv[0], cfg->vm_ram,
-	    (uint32_t)cfg->cg_cpu_max) != 0)
+	else if (mon_gfxvm_add(&monitor_gfxvm, slot, idx, sv[0], fp[1],
+	    cfg->vm_ram, (uint32_t)cfg->cg_cpu_max) != 0)
 		why = "its ADD";
 	err = errno;
-	/* The gfx VM's VMM has the port's end, or nobody does. */
+	/* The gfx VM's VMM has the port's and the channel's ends, or nobody. */
 	if (sv[0] >= 0)
 		(void)close(sv[0]);
+	if (fp[1] >= 0)
+		(void)close(fp[1]);
 	if (why != NULL) {
 		warnx("gpu: %s: the gfx VM's slot %d: %s: %s; %s instead",
 		    ms->name, slot, why, strerror(err), fallback);
@@ -4221,6 +4230,8 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 			(void)close(ep[0]);
 		if (ep[1] >= 0)
 			(void)close(ep[1]);
+		if (fp[0] >= 0)
+			(void)close(fp[0]);
 		cfg->vm_gpu = fallback;
 		pid = mon_gfx_launch(&ms->gfx, cfg, idx, gpu, monitor_launch,
 		    &lost);
@@ -4235,10 +4246,14 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 	(void)close(sv[1]);
 	(void)close(ep[1]);
 	cfg->gfx_fd = cfg->gfx_end = 0;
-	if (pid < 0)
+	if (pid < 0) {
 		(void)close(ep[0]);
-	else
+		if (fp[0] >= 0)
+			(void)close(fp[0]);
+	} else
 		mon_gfx_client(&ms->gfx, ep[0]);
+	/* The compositor's end, for the CREATE answer, which closes it. */
+	cfg->gfx_frame = pid >= 0 && fp[0] >= 0 ? fp[0] : 0;
 	return (pid);
 }
 

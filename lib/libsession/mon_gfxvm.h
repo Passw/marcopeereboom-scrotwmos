@@ -150,12 +150,13 @@ int	mon_gfxvm_free(const struct mon_gfxvm *v);
 
 /*
  * The ADD of client (the monitor's session index) into slot, with its
- * guest RAM, its cpu.max (percent, 0 none) and wire, its port's end,
- * sent on ctl.  0: the slot is client's; -1 with errno: not sent, the
+ * guest RAM, its cpu.max (percent, 0 none), wire, its port's end, and
+ * frame, the VMM's end of its compositor's frame channel or -1, sent on
+ * ctl.  0: the slot is client's; -1 with errno: not sent, the
  * slot still free.
  */
 int	mon_gfxvm_add(struct mon_gfxvm *v, int slot, int client, int wire,
-	    uint64_t ram, uint32_t cpu);
+	    int frame, uint64_t ram, uint32_t cpu);
 
 /*
  * A client's port pair into sv, close-on-exec: sv[0] the gfx VM's VMM's,

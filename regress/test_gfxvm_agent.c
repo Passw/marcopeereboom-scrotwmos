@@ -28,6 +28,7 @@
  */
 
 #include "lib/libsession/gfxvm_agent.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/virtio_mmio.h"
 
 #include <stdio.h>
@@ -458,12 +459,127 @@ test_refused(void)
 	    &nout) == -1, "refused: no room for the END");
 }
 
+/*
+ * The EXPORT relay (doc/design-gfx-vm.md, decision 54): the VMM's
+ * frame-channel EXPORT to its tag's vmm-gfx as the wire's EXPORT; its
+ * EXPORT_GEM back as the trunk's EXPORT_REPLY of kind GEM; what breaks
+ * either.
+ */
+static void
+test_export(void)
+{
+	struct vgf_export	x;
+	struct vgw_export	w;
+	struct vgw_export_gem	xg;
+	struct vgt_xgem		r;
+	struct vgt_hdr		h;
+	uint8_t			b[256], ab[64];
+	size_t			n, k;
+
+	fresh(1);
+	n = add(ab, 0, 1);
+	(void)feed(ab, n);
+	memset(&x, 0, sizeof(x));
+	x.hdr.type = VGF_EXPORT;
+	x.hdr.len = sizeof(x);
+	x.hdr.seq = 3;
+	x.res = 70;
+	k = rec(b, VGT_CHAN_FRAME, 0, &x, sizeof(x));
+	CHECK(feed(b, k) == 0 && nout == 0 && fk.sent_fd == 101 &&
+	    fk.sent_len == sizeof(w) &&
+	    (memcpy(&w, fk.sent, sizeof(w)), vgw_check(fk.sent, sizeof(w)) ==
+	    VGW_EXPORT && w.hdr.seq == 3 && w.res == 70 && w.pad == 0),
+	    "export: the VMM's EXPORT to its tag's vmm-gfx as the wire's "
+	    "EXPORT, its seq and R");
+	memset(&xg, 0, sizeof(xg));
+	xg.hdr.type = VGW_EXPORT_GEM;
+	xg.hdr.len = sizeof(xg);
+	xg.hdr.seq = 3;
+	xg.code = VGF_OK;
+	xg.res = 70;
+	xg.gem = 9;
+	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 &&
+	    nout == sizeof(h) + sizeof(r) &&
+	    (memcpy(&h, out, sizeof(h)), h.word ==
+	    VGT_WORD(VGT_CHAN_TRUNK, 0)) &&
+	    (memcpy(&r, out + sizeof(h), sizeof(r)),
+	    vgt_check(out + sizeof(h), sizeof(r)) == VGT_EXPORT_REPLY &&
+	    r.hdr.seq == 3 && r.kind == VGT_KIND_GEM && r.code == VGF_OK &&
+	    r.res == 70 && r.gem == 9) && a.slot[0].fd == 101,
+	    "export: its EXPORT_GEM: the trunk's EXPORT_REPLY of kind GEM, "
+	    "seq, code, R and G");
+	xg.code = VGF_UNKNOWN;
+	xg.gem = 0;
+	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 &&
+	    (memcpy(&r, out + sizeof(h), sizeof(r)), r.code == VGF_UNKNOWN &&
+	    r.gem == 0), "export: a code not OK, with no G, passed on");
+
+	/* What breaks it: that vmm-gfx ended. */
+	xg.code = VGF_OK;
+	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	    "export: OK with no G ends the vmm-gfx");
+	fresh(1);
+	(void)feed(ab, n);
+	xg.code = VGF_KIND;
+	xg.gem = 9;
+	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	    "export: a G with a code not OK ends it");
+	fresh(1);
+	(void)feed(ab, n);
+	xg.code = 77;
+	xg.gem = 0;
+	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	    "export: a code that is none of EXPORT_REPLY's ends it");
+	fresh(1);
+	(void)feed(ab, n);
+	xg.code = VGF_OK;
+	xg.gem = 9;
+	CHECK(gfx(1, &xg, sizeof(xg), 1) == 0 && is_end(0, 0) &&
+	    fk.closes == 2, "export: an EXPORT_GEM with a descriptor: closed, "
+	    "ended");
+	fresh(1);
+	(void)feed(ab, n);
+	xg.pad = 1;
+	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	    "export: an EXPORT_GEM whose pad is not 0 ends it");
+
+	/* The VMM's frame record broken: the trunk is. */
+	fresh(1);
+	(void)feed(ab, n);
+	x.pad = 1;
+	k = rec(b, VGT_CHAN_FRAME, 0, &x, sizeof(x));
+	CHECK(feed(b, k) == -1, "export: an EXPORT whose pad is not 0: the "
+	    "stream refused");
+	fresh(1);
+	n = add(ab, 0, 1);
+	(void)feed(ab, n);
+	x.pad = 0;
+	x.hdr.type = VGF_MAPX;
+	k = rec(b, VGT_CHAN_FRAME, 0, &x, sizeof(x));
+	CHECK(feed(b, k) == -1, "export: a frame record not an EXPORT: the "
+	    "stream refused");
+	fresh(1);
+	n = add(ab, 0, 1);
+	(void)feed(ab, n);
+	x.hdr.type = VGF_EXPORT;
+	k = rec(b, VGT_CHAN_FRAME, 4, &x, sizeof(x));
+	CHECK(feed(b, k) == -1, "export: an EXPORT of a tag not live: the "
+	    "stream refused");
+	fresh(1);
+	n = add(ab, 0, 1);
+	(void)feed(ab, n);
+	k = rec(b, VGT_CHAN_WIRE, 0, &w, sizeof(w));
+	CHECK(feed(b, k) == -1, "export: the wire's EXPORT from the VMM, a "
+	    "client's type it is not: the stream refused");
+}
+
 int
 main(void)
 {
 	test_none();
 	test_relay();
 	test_refused();
+	test_export();
 	fprintf(stderr, "test_gfxvm_agent: %d/%d passed\n", tests - failures,
 	    tests);
 	return (failures != 0);

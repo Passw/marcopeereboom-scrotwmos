@@ -20,6 +20,7 @@
  */
 
 #include "lib/libsession/gfxvm_agent.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/virtio_mmio.h"			/* VGPU_RESP_* */
 
 #include <stdio.h>
@@ -138,6 +139,37 @@ trunk_msg(struct gfxvm_agent *a, uint32_t tag, uint8_t *out, size_t *k)
 	}
 }
 
+/*
+ * The compositor's EXPORT of tag, relayed by the VMM: to its vmm-gfx on
+ * the wire, as EXPORT (doc/design-gfx-vm.md, decision 54), the EXPORT's
+ * sequence number and R.  Any other frame-channel message is not the
+ * VMM's.  0, or -1; *k put at out.
+ */
+static int
+frame_msg(struct gfxvm_agent *a, uint32_t tag, uint8_t *out, size_t *k)
+{
+	struct vgf_export	x;
+	struct vgw_export	w;
+	uint32_t		s = tag % GFXVM_SLOTS;
+
+	if (vgf_check(a->msg, a->hdr.len) != VGF_EXPORT || !a->slot[s].live ||
+	    a->slot[s].tag != tag)
+		return (-1);
+	memcpy(&x, a->msg, sizeof(x));
+	if (x.pad != 0)
+		return (-1);
+	if (a->slot[s].fd == -1)
+		return (0);	/* ended: its END went */
+	memset(&w, 0, sizeof(w));
+	w.hdr.type = VGW_EXPORT;
+	w.hdr.len = sizeof(w);
+	w.hdr.seq = x.hdr.seq;
+	w.res = x.res;
+	if (a->ops->send(a->ops->ctx, a->slot[s].fd, &w, sizeof(w)) != 0)
+		*k = end_slot(a, s, out, "its vmm-gfx took no message: ended");
+	return (0);
+}
+
 /* One whole record.  0, or -1; *k the bytes put at out. */
 static int
 record(struct gfxvm_agent *a, uint8_t *out, size_t room, size_t *k)
@@ -152,6 +184,8 @@ record(struct gfxvm_agent *a, uint8_t *out, size_t room, size_t *k)
 	s = tag % GFXVM_SLOTS;
 	if (chan == VGT_CHAN_TRUNK)
 		return (trunk_msg(a, tag, out, k));
+	if (chan == VGT_CHAN_FRAME)
+		return (frame_msg(a, tag, out, k));
 	if (chan != VGT_CHAN_WIRE || !a->slot[s].live ||
 	    a->slot[s].tag != tag ||
 	    !vgt_client_type(vgw_check(a->msg, a->hdr.len)))
@@ -204,15 +238,19 @@ gfxvm_agent_feed(struct gfxvm_agent *a, const uint8_t *p, size_t n,
 /*
  * A vmm-gfx's message, held to what the gfx VM's vmm-gfx sends, never
  * with a descriptor: 0 to frame it as it is, 1 to frame the GEM record
- * put in *g in its place (doc/design-gfx-vm.md, decisions 34 and 39), -1
- * to end that vmm-gfx.  A MAP_REPLY OK is dom0's shape, with a
- * descriptor: here it is broken, as is a MAP_GEM of another length.
+ * put in *g in its place (doc/design-gfx-vm.md, decisions 34 and 39), 2
+ * the EXPORT_REPLY of kind GEM put in *x (decision 54), -1 to end that
+ * vmm-gfx.  A MAP_REPLY OK is dom0's shape, with a descriptor: here it
+ * is broken, as is a MAP_GEM of another length, and an EXPORT_GEM whose
+ * code is not one of EXPORT_REPLY's, with G when OK and none else.
  */
 static int
-gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g)
+gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g,
+    struct vgt_xgem *x)
 {
 	struct vgw_map_reply	r;
 	struct vgw_map_gem	mg;
+	struct vgw_export_gem	xg;
 
 	if (nfd != 0)
 		return (-1);
@@ -236,6 +274,21 @@ gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g)
 		g->kind = VGT_KIND_GEM;
 		g->res = mg.res;
 		return (1);
+	case VGW_EXPORT_GEM:
+		memcpy(&xg, m, sizeof(xg));
+		if (xg.pad != 0 || (xg.code == VGF_OK) != (xg.gem != 0) ||
+		    (xg.code != VGF_OK && xg.code != VGF_UNKNOWN &&
+		    xg.code != VGF_KIND && xg.code != VGF_FAILED))
+			return (-1);
+		memset(x, 0, sizeof(*x));
+		x->hdr.type = VGT_EXPORT_REPLY;
+		x->hdr.len = sizeof(*x);
+		x->hdr.seq = xg.hdr.seq;
+		x->kind = VGT_KIND_GEM;
+		x->code = xg.code;
+		x->res = xg.res;
+		x->gem = xg.gem;
+		return (2);
 	default:
 		return (-1);
 	}
@@ -280,6 +333,7 @@ gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
     size_t *outn)
 {
 	struct vgt_gem		g;
+	struct vgt_xgem		x;
 	uint32_t		s = slot - 1;
 	int			i, rv;
 
@@ -295,7 +349,7 @@ gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
 		*outn = end_slot(a, s, out, "its vmm-gfx hung up: ended");
 		return (0);
 	}
-	rv = gfx_check(m, (size_t)n, nfd, &g);
+	rv = gfx_check(m, (size_t)n, nfd, &g, &x);
 	if (rv < 0) {
 		*outn = end_slot(a, s, out, "its vmm-gfx broke the wire: "
 		    "ended");
@@ -308,6 +362,9 @@ gfxvm_agent_gfx(struct gfxvm_agent *a, uint32_t slot, const uint8_t *m,
 	if (rv == 1)
 		*outn = put_rec(out, VGT_CHAN_TRUNK, a->slot[s].tag, &g,
 		    sizeof(g));
+	else if (rv == 2)
+		*outn = put_rec(out, VGT_CHAN_TRUNK, a->slot[s].tag, &x,
+		    sizeof(x));
 	else
 		*outn = put_rec(out, VGT_CHAN_WIRE, a->slot[s].tag, m,
 		    (uint32_t)n);

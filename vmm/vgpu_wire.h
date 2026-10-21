@@ -64,6 +64,12 @@
  * vmm-gfx answers a MAP with the blob's resource on its slot's device,
  * G, and no descriptor, and the agent turns it into the trunk's GEM
  * record.  No client's VMM takes it: one that gets it ends its device.
+ *
+ * EXPORT and EXPORT_GEM are the gfx VM's alone too (decision 54): its
+ * agent asks the vmm-gfx of a client for a frame buffer the compositor
+ * named, R, and the vmm-gfx answers with its code and G, R's resource on
+ * its slot's device, and no descriptor.  No client's VMM sends or takes
+ * either, and dom0's vmm-gfx refuses EXPORT.
  */
 
 #ifndef _VGPU_WIRE_H_
@@ -89,6 +95,8 @@
 #define VGW_MAP			12	/* VMM: RESOURCE_MAP_BLOB's blob */
 #define VGW_MAP_REPLY		13	/* vmm-gfx: its descriptor, if OK */
 #define VGW_MAP_GEM		14	/* the gfx VM's vmm-gfx: G, no fd */
+#define VGW_EXPORT		15	/* the gfx VM's agent: a frame */
+#define VGW_EXPORT_GEM		16	/* its vmm-gfx: code, G */
 
 /* The bounds of the two messages of a variable length. */
 #define VGW_CAPSET_MAX		4096
@@ -244,6 +252,25 @@ struct vgw_map_gem {
 	uint64_t	size;
 };
 
+/* EXPORT: the compositor's EXPORT's sequence number in the header, R. */
+struct vgw_export {
+	struct vgw_hdr	hdr;
+	uint32_t	res;
+	uint32_t	pad;
+};
+
+/*
+ * EXPORT_GEM: the EXPORT's sequence number, its code (vmm/vgpu_frame.h's
+ * EXPORT_REPLY codes), R, and with OK G; else G is 0.
+ */
+struct vgw_export_gem {
+	struct vgw_hdr	hdr;
+	uint32_t	code;
+	uint32_t	res;
+	uint32_t	gem;
+	uint32_t	pad;
+};
+
 _Static_assert(sizeof(struct vgw_hdr) == 16 &&
     sizeof(struct vgw_hello) == 24 &&
     sizeof(struct vgw_capset) == 32 &&
@@ -257,7 +284,9 @@ _Static_assert(sizeof(struct vgw_hdr) == 16 &&
     sizeof(struct vgw_reply) == 24 &&
     sizeof(struct vgw_map) == 32 &&
     sizeof(struct vgw_map_reply) == 32 &&
-    sizeof(struct vgw_map_gem) == 32,
+    sizeof(struct vgw_map_gem) == 32 &&
+    sizeof(struct vgw_export) == 24 &&
+    sizeof(struct vgw_export_gem) == 32,
     "a vgpu_wire message is not its documented length");
 
 /* The read buffers: one byte past the longest message taken there. */
@@ -293,6 +322,10 @@ vgw_len(uint32_t type)
 		return (sizeof(struct vgw_map_reply));
 	case VGW_MAP_GEM:
 		return (sizeof(struct vgw_map_gem));
+	case VGW_EXPORT:
+		return (sizeof(struct vgw_export));
+	case VGW_EXPORT_GEM:
+		return (sizeof(struct vgw_export_gem));
 	default:
 		return (0);
 	}

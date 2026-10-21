@@ -85,8 +85,12 @@
 #      slot's vmm-gfx (-G nctx -S, its uid, its jail with the render
 #      node) and the VMM (-W, the four -Y, the signed gfxvm image), each
 #      in the role's cgroup; two clients' ports by mon_gfxvm_port and
-#      their ADDs; Venus, contexts, rings and maps as in 8; each DEL
-#      taken, each slot's vmm-gfx ended clean, the cgroups removed.
+#      their ADDs; Venus, contexts, rings and maps as in 8; trunk_bench
+#      as the compositor on client 1's frame channel: its
+#      SHAREABLE frame blob EXPORTed through the gfx VM, one dma-buf of
+#      i915 a reply, the relay's p99 under a tenth of BUS_EXPORT_MS;
+#      each DEL taken, each slot's vmm-gfx ended clean, the cgroups
+#      removed.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
@@ -96,7 +100,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=70
+PLAN=72
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -288,11 +292,11 @@ done
 if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
     [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
 	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \
-	    vgfx_fake" 38
+	    vgfx_fake" 40
 elif [ -z "$NODE" ]; then
 	fail "the real stack: an Intel render node on i915" \
 	    "none, and a vmm-gfx given"
-	skip_note "no Intel render node" 37
+	skip_note "no Intel render node" 39
 else
 	# A slot's root: the render node alone, as test_vm_gpu.sh's leg 7.
 	: > "$WORK/node"
@@ -442,7 +446,7 @@ else
 
 	# 10. The gfx VM as the monitor starts it, as root.
 	if ! sudo -n true 2> /dev/null; then
-		skip_note "no passwordless sudo: the monitor's start" 13
+		skip_note "no passwordless sudo: the monitor's start" 15
 	else
 		cgroup_guard
 		L="$WORK/mon.log"
@@ -481,6 +485,10 @@ else
 		else
 			pass "$T"
 		fi
+		verdict "$L" "-M: a client's SHAREABLE frame blob EXPORTed"
+		V=$(grep -F "trunk_bench: -M: EXPORT relayed" "$L")
+		echo "    ${V:-no EXPORT line}"
+		verdict "$L" "-M: EXPORT relayed"
 		verdict "$L" "-M: each slot's vmm-gfx ended clean"
 		verdict "$L" "-M: each slot's memory.max"
 		verdict "$L" "-M: the role's cgroups removed"

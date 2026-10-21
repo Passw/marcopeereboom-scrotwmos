@@ -54,14 +54,18 @@
  * VM.  The VMM holds G to that device's blobs, then asks the slot's
  * vmm-gfx in dom0 for its dma-buf on the slot's frame channel (MAPX,
  * vmm/vgpu_frame.h), one at a time a slot, and sends the client a
- * MAP_REPLY with it; the tag's later records wait behind it.  An
- * EXPORT_REPLY of any kind is bad content.
+ * MAP_REPLY with it; the tag's later records wait behind it.  The
+ * compositor's EXPORT on a client's frame channel goes up as a record
+ * of the frame channel; the agent's EXPORT_REPLY of kind GEM names G
+ * (decision 54), which the VMM holds to the slot's device and asks the
+ * slot's vmm-gfx for with EXPORTX (decision 55), behind any MAPX, and
+ * sends the compositor its EXPORT_REPLY with the dma-buf.
  *
  * The control socket, -W: the monitor's records to the VMM, one a
  * SEQPACKET message, as the net VM's trunk's (lib/libsession/
  * net_switch.h).  ADD names the slot and the client's guest RAM, with
  * its cpu.max (decision 28), with the port's descriptor, and the
- * client's frame channel end or none;
+ * client's frame channel end or none, the VMM's end of the compositor's;
  * DEL names the slot.  There is no reply: an ADD the VMM refuses is
  * known from its log.  The two ends ship in one release, so the record
  * has no version.
@@ -151,6 +155,19 @@ struct vgt_gem {
 	uint32_t	res;
 };
 
+/*
+ * EXPORT_REPLY of kind GEM (decision 54): the EXPORT's sequence number
+ * in the header, its code (vmm/vgpu_frame.h's EXPORT_REPLY codes), R,
+ * and with OK G, else 0.
+ */
+struct vgt_xgem {
+	struct vgw_hdr	hdr;
+	uint32_t	kind;
+	uint32_t	code;
+	uint32_t	res;
+	uint32_t	gem;
+};
+
 /* The control socket's record, -W. */
 #define VGT_CTL_ADD		1	/* wire end, frame end or none */
 #define VGT_CTL_DEL		2	/* no descriptor */
@@ -178,6 +195,7 @@ _Static_assert(sizeof(struct vgt_hdr) == 8 &&
     sizeof(struct vgt_end) == 16 &&
     sizeof(struct vgt_kind) == 24 &&
     sizeof(struct vgt_gem) == 24 &&
+    sizeof(struct vgt_xgem) == 32 &&
     sizeof(struct vgt_ctl) == 24,
     "a vgpu_trunk record is not its documented length");
 
@@ -297,6 +315,7 @@ _Static_assert(VGT_HELD_LEN >= sizeof(struct vgw_fence) &&
     VGT_HELD_LEN >= sizeof(struct vgw_map_reply) &&
     VGT_HELD_LEN >= sizeof(struct vgw_reply) &&
     VGT_HELD_LEN >= sizeof(struct vgt_gem) &&
+    VGT_HELD_LEN >= sizeof(struct vgt_xgem) &&
     VGT_HELD_LEN >= sizeof(struct vgt_end),
     "a held record's room is short of a message the queue keeps");
 
@@ -329,7 +348,22 @@ struct vgt_port {
 	uint32_t		hhead;	/* the queue: its first, its count */
 	uint32_t		nheld;
 	struct vgt_held		held[VGT_HELD_MAX];
+	/*
+	 * The compositor's frame channel, the VMM's end, -1 none; its one
+	 * EXPORT out: its sequence number, R, its deadline; the
+	 * last EXPORT's number, so a reply after its deadline is dropped.
+	 */
+	int			cfd;
+	uint64_t		ccookie;
+	int			xout;
+	uint64_t		xseq;
+	uint64_t		xlast;
+	uint32_t		xres;
+	uint64_t		xdeadline;
 };
+
+/* The compositor's EXPORT out, at most: its own wait (BUS_EXPORT_MS). */
+#define GFXVM_EXPORT_MS		1000
 
 /*
  * A slot's frame channel to its vmm-gfx in dom0 (-Y), the trunk's
@@ -351,6 +385,8 @@ struct vgt_frame {
 	uint64_t	size;
 	uint64_t	deadline;
 	uint32_t	cache;		/* the gfx VM's own map of res; 0 none */
+	int		exp;		/* an EXPORTX out: res G, mapseq
+					 * the EXPORT's */
 };
 
 /*
@@ -368,9 +404,21 @@ struct vgt_ops {
 	uint64_t	(*mark)(void *ctx, uint32_t slot);
 	int		(*gem)(void *ctx, uint32_t slot, uint32_t res,
 			    uint64_t size, uint64_t mark, uint32_t *cache);
+	/*
+	 * The same for an EXPORT's G (decision 55): a live HOST3D
+	 * SHAREABLE blob of slot's device, it and its context made after
+	 * mark, any size.
+	 */
+	int		(*exp)(void *ctx, uint32_t slot, uint32_t res,
+			    uint64_t mark);
 };
 
-/* A trunk message the VMM owes the agent: ADD or DEL. */
+/*
+ * A message the VMM owes the agent: ADD or DEL, or a compositor's
+ * EXPORT (type VGF_EXPORT + VGT_OUT_FRAME, its seq and R in ram and
+ * slot).
+ */
+#define VGT_OUT_FRAME		0x100
 struct vgt_out {
 	uint32_t	type;
 	uint32_t	tag;
@@ -387,8 +435,11 @@ struct vgt_trunk {
 	int		strikes;
 	int		ended;		/* the trunk is over: the gfx VM ends */
 	unsigned	closed;		/* ports closed: a poll may still hold one */
-	/* At most a DEL and an ADD a slot: DEL cancels its own ADD. */
-	struct vgt_out	out[2 * GFXVM_SLOTS];
+	/*
+	 * At most a DEL, an ADD and an EXPORT a slot: DEL cancels its own
+	 * ADD and EXPORT.
+	 */
+	struct vgt_out	out[3 * GFXVM_SLOTS];
 	unsigned	nout;
 	/* The gfx VM's stream: the record being read. */
 	uint32_t	got;
@@ -410,15 +461,21 @@ void	vgt_close(struct vgt_trunk *t);
 void	vgt_frames(struct vgt_trunk *t, const int *ffd,
 	    const struct vgt_ops *ops);
 /*
- * The frame channels to poll, into pfd[GFXVM_SLOTS], each open one for
- * POLLIN; the poll's timeout: -1, or the ms to the first MAPX's
- * deadline.
+ * The frame channels to poll, into pfd[VGT_FRAME_FDS], each open one
+ * for POLLIN: the slots' first, then the clients' compositors'; the
+ * poll's timeout: -1, or the ms to the first MAPX's, EXPORTX's or
+ * EXPORT's deadline.
  */
+#define VGT_FRAME_FDS		(2 * GFXVM_SLOTS)
 int	vgt_frame_poll(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
 /*
- * What poll said of each frame channel: a MAPX_REPLY read and answered,
- * the port's queue then served; a channel that broke closed, with the
- * port its MAPX was for; each MAPX past its deadline ends its port.
+ * What poll said of each frame channel.  A slot's: a MAPX_REPLY or
+ * EXPORTX_REPLY read and answered, the port's queue then served; a
+ * channel that broke closed, with the port its request was for; each
+ * request past its deadline ends its port.  A compositor's: its EXPORT
+ * owed the agent, one out at a time, a new one replacing one out;
+ * anything else, or its hang-up, closes that channel alone; an EXPORT
+ * past its deadline forgotten, its late reply dropped.
  */
 void	vgt_frame(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
 /*
@@ -428,9 +485,8 @@ void	vgt_frame(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
  * disagree); EINVAL a slot out of range, a RAM of 0, a cpu.max past
  * GFXVM_CPU_MAX_PCT, a descriptor not a connected SOCK_SEQPACKET that
  * takes none, two copies of one socket, or one already a port; EEXIST
- * a slot in use; ENOENT a DEL of a slot not in use; EOPNOTSUPP a frame
- * channel end (decision 15); EOVERFLOW the slot's tags
- * spent.  A refused ADD's descriptors closed.
+ * a slot in use; ENOENT a DEL of a slot not in use; EOVERFLOW the
+ * slot's tags spent.  A refused ADD's descriptors closed.
  */
 int	vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot);
 /*

@@ -437,21 +437,23 @@ test_book(void)
 	for (i = 0; i < GFXVM_SLOTS; i++) {
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
 		    sv) != 0 || mon_gfxvm_add(&v, mon_gfxvm_free(&v), 10 + i,
-		    sv[0], i == 0 ? 0 : 1ULL << 30, 800) != 0 ||
+		    sv[0], i == 1 ? sv[1] : -1, i == 0 ? 0 : 1ULL << 30, 800) !=
+		    0 ||
 		    ctl_read(peer, &rec, &n) != 0 || rec.op != VGT_CTL_ADD ||
 		    rec.slot != (uint32_t)i + 1 || rec.cpu != 800 ||
 		    rec.ram != (i == 0 ? SESSION_VM_RAM_DEFAULT : 1ULL << 30) ||
-		    n != 1 || mon_gfxvm_slot_of(&v, 10 + i) != i + 1)
+		    n != (i == 1 ? 2 : 1) || mon_gfxvm_slot_of(&v, 10 + i) !=
+		    i + 1)
 			ok = 0;
 		(void)close(sv[0]);
 		(void)close(sv[1]);
 	}
-	CHECK(ok, "book: four ADDs, each its slot, RAM, cpu.max and one "
-	    "descriptor");
+	CHECK(ok, "book: four ADDs, each its slot, RAM, cpu.max, its port and "
+	    "a frame channel end when it has one");
 	CHECK(mon_gfxvm_free(&v) == 0, "book: a fifth client: no slot");
-	CHECK(mon_gfxvm_add(&v, 2, 99, 0, 0, 0) == -1 && errno == EINVAL &&
-	    mon_gfxvm_add(&v, 0, 99, 0, 0, 0) == -1 &&
-	    mon_gfxvm_add(&v, GFXVM_SLOTS + 1, 99, 0, 0, 0) == -1,
+	CHECK(mon_gfxvm_add(&v, 2, 99, 0, -1, 0, 0) == -1 && errno == EINVAL &&
+	    mon_gfxvm_add(&v, 0, 99, 0, -1, 0, 0) == -1 &&
+	    mon_gfxvm_add(&v, GFXVM_SLOTS + 1, 99, 0, -1, 0, 0) == -1,
 	    "book: an ADD into a slot in use or out of range: refused");
 
 	/* A client's end: its DEL owed, the slot held until it is taken. */
@@ -478,7 +480,7 @@ test_book(void)
 	CHECK(mon_gfxvm_dels(&v) == 0 && !v.s[2].del &&
 	    mon_gfxvm_free(&v) == 2 && v.s[2].client == -1,
 	    "book: room again: the DEL sent, slot 3 free");
-	(void)mon_gfxvm_add(&v, 3, 12, -1, 0, 0);
+	(void)mon_gfxvm_add(&v, 3, 12, -1, -1, 0, 0);
 	(void)mon_gfxvm_release(&v, 12);
 	(void)close(peer);
 	CHECK(mon_gfxvm_dels(&v) == -1, "book: a DEL to a VMM gone: the "
@@ -524,7 +526,7 @@ test_book(void)
 	/* Every slot out, its clients live: the end too. */
 	book_start(&v, &peer, t);
 	for (i = 0; i < GFXVM_SLOTS; i++) {
-		(void)mon_gfxvm_add(&v, i + 1, 20 + i, -1, 0, 0);
+		(void)mon_gfxvm_add(&v, i + 1, 20 + i, -1, -1, 0, 0);
 		(void)ctl_read(peer, &rec, &n);
 	}
 	for (i = 1; i <= GFXVM_SLOTS; i++) {

@@ -294,14 +294,20 @@ test_add(void)
 	    "add: two copies of one socket are refused, both closed");
 	(void)close(sv[1]);
 
-	/* A frame channel end: every check, then refused. */
+	/*
+	 * A frame channel end, the compositor's channel: taken with the
+	 * port, and closed with it at the DEL.
+	 */
 	port_pair(sv);
 	port_pair(sv2);
-	CHECK(add(2, 1, sv[0], sv2[0], &e) == -1 && e == EOPNOTSUPP &&
-	    hung(sv[1]) && hung(sv2[1]) && !t.port[1].live,
-	    "add: a frame channel end refuses the ADD");
+	CHECK(add(2, 1, sv[0], sv2[0], &e) == 0 && t.port[1].live &&
+	    t.port[1].cfd != -1 && del(2, &e) == 0 && t.port[1].cfd == -1 &&
+	    hung(sv[1]) && hung(sv2[1]),
+	    "add: a frame channel end taken with its port, closed at its DEL");
 	(void)close(sv[1]);
 	(void)close(sv2[1]);
+	while (vgt_pending(&t))
+		(void)turn(0, NULL);
 
 	/* A socket that is a port already, by another descriptor. */
 	port_pair(sv);

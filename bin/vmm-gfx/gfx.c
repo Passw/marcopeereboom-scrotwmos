@@ -390,14 +390,18 @@ mapx_reply(uint64_t seq, uint32_t code, uint32_t res, uint32_t cache,
 	return (0);
 }
 
-/* An EXPORT_REPLY on the frame channel, fd beside it when OK, else -1. */
+/*
+ * An EXPORT_REPLY, or a slot's EXPORTX_REPLY (type), on the frame
+ * channel, fd beside it when OK, else -1.  The two have one shape.
+ */
 static int
-export_reply(uint64_t seq, uint32_t code, uint32_t res, int fd)
+export_reply(uint32_t type, uint64_t seq, uint32_t code, uint32_t res,
+    int fd)
 {
 	struct vgf_export_reply	r;
 
 	memset(&r, 0, sizeof(r));
-	r.hdr.type = VGF_EXPORT_REPLY;
+	r.hdr.type = type;
 	r.hdr.len = sizeof(r);
 	r.hdr.seq = seq;
 	r.code = code;
@@ -1395,6 +1399,47 @@ map(const uint8_t *buf)
 	return (0);
 }
 
+/*
+ * The gfx VM's EXPORT, its agent's (decision 54): a frame buffer the
+ * compositor named, R, answered with EXPORT_GEM, its code and G, and no
+ * descriptor, as MAP is with MAP_GEM; dom0 makes the compositor's
+ * dma-buf from G (decision 55).  As dom0's EXPORT: an id never named,
+ * a tombstone or a blob gone, UNKNOWN; not SHAREABLE, or not a dma-buf,
+ * KIND; G not read, FAILED.  Only the reply's send can fail this.
+ */
+static int
+export(const uint8_t *buf)
+{
+	struct vgw_export	 m;
+	struct vgw_export_gem	 r;
+	struct gfx_blob		*b;
+
+	memcpy(&m, buf, sizeof(m));
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGW_EXPORT_GEM;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = m.hdr.seq;
+	r.res = m.res;
+	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
+		r.code = VGF_UNKNOWN;
+	else if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE) ||
+	    b->ftype != VIRGL_RESOURCE_FD_DMABUF)
+		r.code = VGF_KIND;
+	else if (blob_gem(b) != 0)
+		r.code = VGF_FAILED;
+	else {
+		r.code = VGF_OK;
+		r.gem = b->gem;
+	}
+	if (send_msg(&r, sizeof(r)) != 0)
+		return (-1);
+	if (r.code == VGF_OK)
+		g.st.exports++;
+	else
+		g.st.exports_refused++;
+	return (0);
+}
+
 int
 gfx_blob_dmabuf(uint32_t res)
 {
@@ -1474,11 +1519,12 @@ map(const uint8_t *buf)
  * tombstone or a blob gone: UNKNOWN.  Not SHAREABLE, or a descriptor
  * not a dma-buf (a memfd, as native context's shared page is; a Venus
  * memfd or opaque descriptor): KIND.  An export or a fault-in that
- * fails: FAILED.
+ * fails: FAILED.  A gfx VM slot's EXPORTX the same (decision 55), its
+ * reply EXPORTX_REPLY (type), the two of one shape.
  * Only the reply's send can fail this: -1, errno says why.
  */
 static int
-frame_export(const uint8_t *buf)
+frame_export(const uint8_t *buf, uint32_t rtype)
 {
 	struct vgf_export	 m;
 	struct gfx_blob		*b;
@@ -1488,30 +1534,35 @@ frame_export(const uint8_t *buf)
 
 	memcpy(&m, buf, sizeof(m));
 	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
-		return (export_reply(m.hdr.seq, VGF_UNKNOWN, m.res, -1));
+		return (export_reply(rtype, m.hdr.seq, VGF_UNKNOWN, m.res,
+		    -1));
 	if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE))
-		return (export_reply(m.hdr.seq, VGF_KIND, m.res, -1));
+		return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
+		    -1));
 	if (VENUS) {
 		if (b->ftype != VIRGL_RESOURCE_FD_DMABUF)
-			return (export_reply(m.hdr.seq, VGF_KIND, m.res, -1));
-		if ((fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
-			return (export_reply(m.hdr.seq, VGF_FAILED, m.res,
+			return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
 			    -1));
+		if ((fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
+			return (export_reply(rtype, m.hdr.seq, VGF_FAILED,
+			    m.res, -1));
 	} else {
 		if (virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
-			return (export_reply(m.hdr.seq, VGF_FAILED, m.res,
-			    -1));
+			return (export_reply(rtype, m.hdr.seq, VGF_FAILED,
+			    m.res, -1));
 		if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
 			(void)close(fd);
-			return (export_reply(m.hdr.seq, VGF_KIND, m.res, -1));
+			return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
+			    -1));
 		}
 	}
 	if ((size = lseek(fd, 0, SEEK_END)) <= 0 ||
 	    fault_in(fd, (uint64_t)size) != 0) {
 		(void)close(fd);
-		return (export_reply(m.hdr.seq, VGF_FAILED, m.res, -1));
+		return (export_reply(rtype, m.hdr.seq, VGF_FAILED, m.res,
+		    -1));
 	}
-	rv = export_reply(m.hdr.seq, VGF_OK, m.res, fd);
+	rv = export_reply(rtype, m.hdr.seq, VGF_OK, m.res, fd);
 	(void)close(fd);
 	return (rv);
 }
@@ -1595,6 +1646,15 @@ gfx_msg(const uint8_t *buf, size_t n)
 	if (!g.ready) {
 		if (type == VGW_HELLO)
 			return (hello(buf));
+#ifdef GFXVM
+		/*
+		 * An EXPORT the compositor sent before the guest's first
+		 * message: no blob is named yet, UNKNOWN, as dom0's frame
+		 * channel answers it.
+		 */
+		if (type == VGW_EXPORT)
+			return (export(buf));
+#endif
 		gfx_log("a message before HELLO");
 		return (-1);
 	}
@@ -1615,6 +1675,10 @@ gfx_msg(const uint8_t *buf, size_t n)
 		return (fence(buf));
 	case VGW_MAP:
 		return (map(buf));
+#ifdef GFXVM
+	case VGW_EXPORT:
+		return (export(buf));
+#endif
 	default:
 		gfx_log("a message the VMM does not send (type %u)", type);
 		return (-1);
@@ -1635,6 +1699,10 @@ frame_close(const char *why)
 int
 gfx_frame(const uint8_t *buf, size_t n)
 {
+#ifndef GFXVM
+	int	rv;
+
+#endif
 	if (g.ffd == -1)
 		return (-1);
 #ifdef GFXVM
@@ -1645,12 +1713,20 @@ gfx_frame(const uint8_t *buf, size_t n)
 	return (-1);
 #else
 	if (gfx_slot_role) {
-		if (vgf_check(buf, n) != VGF_MAPX) {
-			frame_close("a message not a MAPX of its length");
+		switch (vgf_check(buf, n)) {
+		case VGF_MAPX:
+			rv = frame_mapx(buf);
+			break;
+		case VGF_EXPORTX:
+			rv = frame_export(buf, VGF_EXPORTX_REPLY);
+			break;
+		default:
+			frame_close("a message not a MAPX or EXPORTX of its "
+			    "length");
 			return (-1);
 		}
-		if (frame_mapx(buf) != 0) {
-			gfx_log("a MAPX_REPLY not sent: %s", strerror(errno));
+		if (rv != 0) {
+			gfx_log("a slot's reply not sent: %s", strerror(errno));
 			frame_close("its reply not sent");
 			return (-1);
 		}
@@ -1660,7 +1736,7 @@ gfx_frame(const uint8_t *buf, size_t n)
 		frame_close("a message not an EXPORT of its length");
 		return (-1);
 	}
-	if (frame_export(buf) != 0) {
+	if (frame_export(buf, VGF_EXPORT_REPLY) != 0) {
 		gfx_log("an EXPORT_REPLY not sent: %s", strerror(errno));
 		frame_close("its reply not sent");
 		return (-1);

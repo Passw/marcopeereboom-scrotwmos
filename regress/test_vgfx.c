@@ -1519,6 +1519,37 @@ mapx(uint32_t res, uint64_t size, struct vgf_mapx_reply *r, int *fd)
 	return (r->code);
 }
 
+/* An EXPORTX of res sent (decision 55): its reply's code, 0 none whole. */
+static uint32_t
+exportx(uint32_t res, int *fd)
+{
+	struct vgf_exportx		m;
+	struct vgf_exportx_reply	r;
+	uint8_t				b[VGF_READ];
+	ssize_t				n;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_EXPORTX;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++fseq;
+	m.res = res;
+	*fd = -1;
+	if (write(chan, &m, sizeof(m)) != (ssize_t)sizeof(m))
+		return (0);
+	n = recv_on(chan, b, sizeof(b), 2000, fd);
+	if (n == (ssize_t)sizeof(r) && vgf_check(b, (size_t)n) ==
+	    VGF_EXPORTX_REPLY) {
+		memcpy(&r, b, sizeof(r));
+		if (r.hdr.seq == fseq && r.res == res &&
+		    (r.code == VGF_OK) == (*fd >= 0))
+			return (r.code);
+	}
+	if (*fd >= 0)
+		(void)close(*fd);
+	*fd = -1;
+	return (0);
+}
+
 static int
 mapx_is(uint32_t res, uint64_t size, uint32_t code)
 {
@@ -1538,8 +1569,9 @@ slot_on(void)
  * A gfx VM slot's vmm-gfx (-S; doc/design-gfx-vm.md, decision 40), on
  * native context: MAPX answered with a MAPPABLE blob's dma-buf of exactly
  * the size, its pages faulted in, and its cache type; every other blob
- * refused; an EXPORT on its channel closes it.  And MAPX on a channel
- * that is not a slot's closes it too.
+ * refused; EXPORTX answered with a SHAREABLE blob's dma-buf, as EXPORT
+ * is (decision 55); an EXPORT on its channel closes it.  And MAPX or
+ * EXPORTX on a channel that is not a slot's closes it too.
  */
 static void
 test_mapx(void)
@@ -1613,6 +1645,18 @@ test_mapx(void)
 	    "a fault-in that fails: FAILED");
 	vf->export_fd = -1;
 	CHECK(mapx_is(7, 1 << 20, VGF_FAILED), "an export that fails: FAILED");
+	/* EXPORTX, a slot's EXPORT (decision 55): a SHAREABLE blob's. */
+	vf->export_fd = efd;
+	CHECK(exportx(8, &fd) == VGF_OK && fd >= 0 && resident(fd) == 1 << 20,
+	    "EXPORTX of a live SHAREABLE dma-buf blob: OK, its pages faulted "
+	    "in, one descriptor");
+	if (fd >= 0)
+		(void)close(fd);
+	CHECK(exportx(7, &fd) == VGF_KIND && fd == -1 &&
+	    exportx(9, &fd) == VGF_UNKNOWN && fd == -1,
+	    "EXPORTX of a blob not SHAREABLE: KIND; of an id never named: "
+	    "UNKNOWN");
+	vf->export_fd = -1;
 	CHECK(export_is(7, 0) && chan_closed() && sync_point(),
 	    "an EXPORT on a slot's channel: closed, the wire served on");
 	CHECK(ended(stop(), 0) && strstr(log_text(), "2 mapxs, 6 mapxs "
@@ -1630,6 +1674,20 @@ test_mapx(void)
 	frames = 0;
 	CHECK(mapx_is(7, 1 << 20, 0) && chan_closed() && sync_point(),
 	    "a MAPX on a channel not a slot's: closed, the wire served on");
+	CHECK(ended(stop(), 0), "it ends 0");
+	(void)close(logfd);
+	fake_reset();
+	frames = 1;
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		frames = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = 0;
+	CHECK(exportx(7, &fd) == 0 && chan_closed() && sync_point(),
+	    "an EXPORTX on a channel not a slot's: closed, the wire served "
+	    "on");
 	CHECK(ended(stop(), 0), "it ends 0");
 	(void)close(logfd);
 	(void)close(efd);

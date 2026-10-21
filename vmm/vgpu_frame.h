@@ -30,8 +30,10 @@
  * decisions 37 and 40): the gfx VM's VMM asks slot N's vmm-gfx in dom0,
  * started with -S, for a MAPPABLE blob's dma-buf of exactly size, for
  * client N's MAP; the reply carries the cache type and the dma-buf when
- * OK.  A slot's channel carries MAPX alone, any other channel EXPORT
- * alone.
+ * OK.  EXPORTX and EXPORTX_REPLY are a slot's too (decision 55): the
+ * same VMM asks for the dma-buf of a live SHAREABLE blob, as EXPORT
+ * does, for a frame client N's compositor named.  A slot's channel
+ * carries MAPX and EXPORTX alone, any other channel EXPORT alone.
  *
  * Little-endian, uint32_t and uint64_t only, each message vgw_hdr first,
  * every length exact.  A SOCK_SEQPACKET reader cuts a message longer
@@ -53,6 +55,8 @@
 #define VGF_EXPORT_REPLY	2	/* vmm-gfx: its code, a dma-buf if OK */
 #define VGF_MAPX		3	/* a slot's VMM: a blob to map */
 #define VGF_MAPX_REPLY		4	/* vmm-gfx -S: code, cache, a dma-buf */
+#define VGF_EXPORTX		5	/* a slot's VMM: a frame's G */
+#define VGF_EXPORTX_REPLY	6	/* vmm-gfx -S: code, a dma-buf */
 
 /* EXPORT_REPLY's codes. */
 #define VGF_OK			1
@@ -91,7 +95,22 @@ struct vgf_mapx_reply {
 	uint64_t	size;
 };
 
+/* EXPORTX and its reply: EXPORT's and EXPORT_REPLY's shapes, G for R. */
+struct vgf_exportx {
+	struct vgw_hdr	hdr;
+	uint32_t	res;
+	uint32_t	pad;
+};
+
+struct vgf_exportx_reply {
+	struct vgw_hdr	hdr;
+	uint32_t	code;
+	uint32_t	res;
+};
+
 _Static_assert(sizeof(struct vgf_export) == 24 &&
+    sizeof(struct vgf_exportx) == 24 &&
+    sizeof(struct vgf_exportx_reply) == 24 &&
     sizeof(struct vgf_export_reply) == 24 &&
     sizeof(struct vgf_mapx) == 32 &&
     sizeof(struct vgf_mapx_reply) == 40,
@@ -118,6 +137,10 @@ vgf_len(uint32_t type)
 		return (sizeof(struct vgf_mapx));
 	case VGF_MAPX_REPLY:
 		return (sizeof(struct vgf_mapx_reply));
+	case VGF_EXPORTX:
+		return (sizeof(struct vgf_exportx));
+	case VGF_EXPORTX_REPLY:
+		return (sizeof(struct vgf_exportx_reply));
 	default:
 		return (0);
 	}

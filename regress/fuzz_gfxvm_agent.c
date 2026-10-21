@@ -24,9 +24,11 @@
  * next answers, modelled as given or not (bit 2 set: spawn gives no
  * socket; bit 3 set: a vmm-gfx takes nothing it is sent).  It must never
  * read out of bounds, never crash, and keep its promises: what it puts
- * is within its room; each record a trunk message, END or a GEM record
- * of its exact shape, or a wire message of what vmm-gfx sends,
- * never a MAP_REPLY OK; no tag's END twice; each
+ * is within its room; each record a trunk message, END, a GEM record
+ * of its exact shape or an EXPORT_REPLY of kind GEM of its
+ * exact shape, G with OK alone, or a wire message of what vmm-gfx
+ * sends, never a MAP_REPLY OK; what it sends a vmm-gfx a client's type
+ * or the wire's EXPORT; no tag's END twice; each
  * descriptor given closed once, and none it was not given.  A promise
  * broken is abort(); a refusal of the trunk ends the input, as it ends
  * the agent.  PID 1's side (gfx_serve, gfx_ask) is not run here; check-vm
@@ -34,6 +36,7 @@
  */
 
 #include "lib/libsession/gfxvm_agent.h"
+#include "vmm/vgpu_frame.h"
 #include "vmm/virtio_mmio.h"
 
 #include <stdint.h>
@@ -76,7 +79,8 @@ f_send(void *ctx, int fd, const void *msg, size_t len)
 {
 	(void)ctx;
 	if (fd < FD_BASE || fd >= FD_BASE + next_fd || closed[fd - FD_BASE] ||
-	    !vgt_client_type(vgw_check(msg, len)))
+	    (!vgt_client_type(vgw_check(msg, len)) &&
+	    vgw_check(msg, len) != VGW_EXPORT))
 		abort();
 	return (send_ok ? 0 : -1);
 }
@@ -100,6 +104,7 @@ check_out(size_t nout)
 {
 	struct vgw_map_reply	r;
 	struct vgt_gem		g;
+	struct vgt_xgem		x;
 	struct vgt_hdr		h;
 	size_t			off, i;
 	uint32_t		tag;
@@ -118,6 +123,15 @@ check_out(size_t nout)
 				memcpy(&g, out + off + sizeof(h), sizeof(g));
 				if (h.len != sizeof(g) ||
 				    g.kind != VGT_KIND_GEM)
+					abort();
+				break;
+			}
+			if (vgt_check(out + off + sizeof(h), h.len) ==
+			    VGT_EXPORT_REPLY) {
+				memcpy(&x, out + off + sizeof(h), sizeof(x));
+				if (h.len != sizeof(x) ||
+				    x.kind != VGT_KIND_GEM ||
+				    (x.code == VGF_OK) != (x.gem != 0))
 					abort();
 				break;
 			}

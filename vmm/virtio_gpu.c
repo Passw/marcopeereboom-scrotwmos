@@ -2936,10 +2936,30 @@ slot_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
 	return (rv);
 }
 
+/* An EXPORT's G (decision 55): SHAREABLE, of any size. */
+static int
+slot_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
+{
+	struct vgpu_dev		*vg = &vgs[slot - 1];
+	struct vgpu_blob	*b;
+	int			 rv = -1;
+
+	(void)ctx;
+	(void)pthread_mutex_lock(&vg->mtx);
+	if (!vg->enabled || !vg->slot || vg->dead)
+		rv = -2;
+	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
+	    b->cborn > mark && (b->flags & VGPU_BLOB_FLAG_SHAREABLE) != 0)
+		rv = 0;
+	(void)pthread_mutex_unlock(&vg->mtx);
+	return (rv);
+}
+
 static const struct vgt_ops	slot_ops = {
 	.ctx = NULL,
 	.mark = slot_mark,
 	.gem = slot_gem,
+	.exp = slot_exp,
 };
 
 const struct vgt_ops *

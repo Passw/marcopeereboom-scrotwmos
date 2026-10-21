@@ -1289,7 +1289,7 @@ static void *
 io_thread(void *arg)
 {
 	struct vm	*vm = arg;
-	struct pollfd	 pfd[3 + 2 * GFXVM_SLOTS];
+	struct pollfd	 pfd[3 + GFXVM_SLOTS + VGT_FRAME_FDS];
 	nfds_t		 i;
 	int		 to, fto, ready, strikes;
 
@@ -1312,14 +1312,14 @@ io_thread(void *arg)
 		pfd[2].fd = vc.trk_ctl;
 		pfd[2].events = POLLIN;
 		to = -1;
-		for (i = 3; i < 3 + 2 * GFXVM_SLOTS; i++)
+		for (i = 3; i < 3 + GFXVM_SLOTS + VGT_FRAME_FDS; i++)
 			pfd[i].fd = -1;
 		if (vc.trunk) {
 			if (vgt_pending(&trk))
 				trk_fill(vm, NULL);
 			ready = trk_ready(vm);
 			to = vgt_poll(&trk, pfd + 3, ready, now_ns());
-			/* The slots' channels; the first MAPX's deadline. */
+			/* The frame channels; the first request's deadline. */
 			fto = vgt_frame_poll(&trk, pfd + 3 + GFXVM_SLOTS,
 			    now_ns());
 			if (fto != -1 && (to == -1 || fto < to))
@@ -1327,15 +1327,18 @@ io_thread(void *arg)
 		}
 		pthread_mutex_unlock(&vc.mtx);
 
-		for (i = 0; i < 3 + 2 * GFXVM_SLOTS; i++)
+		for (i = 0; i < 3 + GFXVM_SLOTS + VGT_FRAME_FDS; i++)
 			pfd[i].revents = 0;
-		if (poll(pfd, 3 + 2 * GFXVM_SLOTS, to) < 0)
+		if (poll(pfd, 3 + GFXVM_SLOTS + VGT_FRAME_FDS, to) < 0)
 			continue;
 		if (vc.trunk) {
-			/* Each MAPX_REPLY, and each MAPX past its deadline. */
+			/* Each reply and EXPORT; each request's deadline. */
 			pthread_mutex_lock(&vc.mtx);
 			strikes = trk.strikes;
 			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, now_ns());
+			/* An EXPORT owed the agent goes now. */
+			if (vgt_pending(&trk))
+				trk_fill(vm, NULL);
 			trk_said(strikes);
 			pthread_mutex_unlock(&vc.mtx);
 		}

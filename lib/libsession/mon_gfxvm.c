@@ -274,7 +274,7 @@ mon_gfxvm_free(const struct mon_gfxvm *v)
 
 int
 mon_gfxvm_add(struct mon_gfxvm *v, int slot, int client, int wire,
-    uint64_t ram, uint32_t cpu)
+    int frame, uint64_t ram, uint32_t cpu)
 {
 	struct vgt_ctl	rec;
 
@@ -289,7 +289,7 @@ mon_gfxvm_add(struct mon_gfxvm *v, int slot, int client, int wire,
 	rec.slot = (uint32_t)slot;
 	rec.ram = ram != 0 ? ram : SESSION_VM_RAM_DEFAULT;
 	rec.cpu = cpu;
-	if (vgt_ctl_send(v->ctl, &rec, wire, -1) != 0)
+	if (vgt_ctl_send(v->ctl, &rec, wire, frame) != 0)
 		return (-1);
 	v->s[slot - 1].client = client;
 	return (0);

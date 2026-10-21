@@ -152,7 +152,20 @@ iov_in(const struct iovec *v, int cnt, uint64_t off, const void *buf,
 	}
 }
 
-/* The port's client end closed: its tag stays the slot's until DEL. */
+/* The compositor's frame channel closed: its EXPORT, if out, forgotten. */
+static void
+cfd_close(struct vgt_port *p)
+{
+	if (p->cfd != -1)
+		(void)close(p->cfd);
+	p->cfd = -1;
+	p->xout = 0;
+}
+
+/*
+ * The port's client end closed, and its compositor's channel with it:
+ * its tag stays the slot's until DEL.
+ */
 static void
 port_close(struct vgt_trunk *t, struct vgt_port *p)
 {
@@ -160,6 +173,7 @@ port_close(struct vgt_trunk *t, struct vgt_port *p)
 		(void)close(p->fd);
 		t->closed++;
 	}
+	cfd_close(p);
 	p->fd = -1;
 	p->polled = 0;
 	p->nheld = 0;
@@ -179,8 +193,10 @@ strike(struct vgt_trunk *t, struct vgt_port *p)
 /*
  * A trunk message owed the agent.  A DEL whose ADD has not gone yet
  * takes that ADD back: the agent never hears of the tag, and no record
- * of it went, since every record waits for the messages owed.  So the
- * owed are at most a DEL and an ADD a slot.
+ * of it went, since every record waits for the messages owed; and its
+ * EXPORT owed, which the agent would take for a tag gone; and a new
+ * EXPORT owed replaces its tag's older one.  So the owed are at most a
+ * DEL, an ADD and an EXPORT a slot.
  */
 static void
 out_add(struct vgt_trunk *t, uint32_t type, uint32_t tag, uint32_t slot,
@@ -188,12 +204,29 @@ out_add(struct vgt_trunk *t, uint32_t type, uint32_t tag, uint32_t slot,
 {
 	unsigned	i;
 
-	if (type == VGT_DEL)
+	if (type == VGT_DEL) {
+		for (i = 0; i < t->nout; i++)
+			if (t->out[i].type == (VGT_OUT_FRAME | VGF_EXPORT) &&
+			    t->out[i].tag == tag) {
+				t->nout--;
+				memmove(&t->out[i], &t->out[i + 1],
+				    (t->nout - i) * sizeof(t->out[0]));
+				break;
+			}
 		for (i = 0; i < t->nout; i++)
 			if (t->out[i].type == VGT_ADD && t->out[i].tag == tag) {
 				t->nout--;
 				memmove(&t->out[i], &t->out[i + 1],
 				    (t->nout - i) * sizeof(t->out[0]));
+				return;
+			}
+	}
+	/* A new EXPORT owed takes the place of its tag's older one. */
+	if (type == (VGT_OUT_FRAME | VGF_EXPORT))
+		for (i = 0; i < t->nout; i++)
+			if (t->out[i].type == type && t->out[i].tag == tag) {
+				t->out[i].slot = slot;
+				t->out[i].ram = ram;
 				return;
 			}
 	if (t->nout >= sizeof(t->out) / sizeof(t->out[0]))
@@ -214,6 +247,7 @@ vgt_init(struct vgt_trunk *t, uint64_t rate, uint64_t burst)
 	memset(t, 0, sizeof(*t));
 	for (i = 0; i < GFXVM_SLOTS; i++) {
 		t->port[i].fd = -1;
+		t->port[i].cfd = -1;
 		t->fr[i].fd = -1;
 	}
 	t->rate = rate;
@@ -333,18 +367,16 @@ ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
 			return (-1);
 		}
 		for (j = 0; j < GFXVM_SLOTS; j++)
-			if (t->port[j].fd != -1 && t->port[j].cookie == ck[i]) {
+			if ((t->port[j].fd != -1 &&
+			    t->port[j].cookie == ck[i]) ||
+			    (t->port[j].cfd != -1 &&
+			    t->port[j].ccookie == ck[i])) {
 				errno = EINVAL;
 				return (-1);
 			}
 	}
 	if (nfd == 2 && ck[0] == ck[1]) {
 		errno = EINVAL;
-		return (-1);
-	}
-	/* No relay for the frame channel yet (decision 15). */
-	if (nfd == 2) {
-		errno = EOPNOTSUPP;
 		return (-1);
 	}
 	tag = (uint64_t)p->gen * GFXVM_SLOTS + rec->slot - 1;
@@ -362,6 +394,11 @@ ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
 	p->hhead = 0;
 	p->mark = t->ops != NULL ? t->ops->mark(t->ops->ctx, rec->slot) : 0;
 	p->cookie = ck[0];
+	/* The compositor's frame channel, the VMM's end: it takes none. */
+	p->cfd = nfd == 2 ? fds[1] : -1;
+	p->ccookie = nfd == 2 ? ck[1] : 0;
+	p->xout = 0;
+	p->xlast = 0;
 	p->tokens = (int64_t)t->burst;
 	p->stamp = now;
 	memset(&p->st, 0, sizeof(p->st));
@@ -465,6 +502,20 @@ up_out(struct vgt_trunk *t, const struct iovec *dst, int dstcnt)
 	size_t			 len;
 
 	memset(&r, 0, sizeof(r));
+	if (o->type == (VGT_OUT_FRAME | VGF_EXPORT)) {
+		struct vgf_export	x;
+
+		memset(&x, 0, sizeof(x));
+		x.hdr.type = VGF_EXPORT;
+		x.hdr.len = sizeof(x);
+		x.hdr.seq = o->ram;
+		x.res = o->slot;
+		r.h.word = VGT_WORD(VGT_CHAN_FRAME, o->tag);
+		r.h.len = sizeof(x);
+		memcpy(&r.m, &x, sizeof(x));
+		len = sizeof(x);
+		goto put;
+	}
 	len = o->type == VGT_ADD ? sizeof(struct vgt_add) :
 	    sizeof(struct vgt_end);
 	r.h.word = VGT_WORD(VGT_CHAN_TRUNK, o->tag);
@@ -476,6 +527,7 @@ up_out(struct vgt_trunk *t, const struct iovec *dst, int dstcnt)
 		r.m.cpu = o->cpu;
 		r.m.ram = o->ram;
 	}
+put:
 	iov_in(dst, dstcnt, 0, &r, sizeof(r.h) + len);
 	t->nout--;
 	memmove(&t->out[0], &t->out[1], t->nout * sizeof(t->out[0]));
@@ -684,6 +736,121 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 	f->mapseq = g.hdr.seq;
 	f->size = size;
 	f->cache = cache;
+	f->exp = 0;
+	f->deadline = now + GFXVM_MAPX_MS * NS_MS;
+}
+
+/*
+ * The compositor's EXPORT_REPLY on the port's frame channel: code, and
+ * with OK the dma-buf beside it.  A channel that cannot take it closed.
+ */
+static void
+export_reply_send(struct vgt_port *p, uint32_t code, int fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct vgf_export_reply	r;
+	struct msghdr		msg;
+	struct iovec		iov;
+
+	p->xout = 0;
+	if (p->cfd == -1)
+		return;
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_EXPORT_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = p->xseq;
+	r.code = code;
+	r.res = p->xres;
+	iov.iov_base = &r;
+	iov.iov_len = sizeof(r);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (fd != -1) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), &fd, sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = CMSG_SPACE(sizeof(int));
+	}
+	if (sendmsg(p->cfd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) !=
+	    (ssize_t)sizeof(r))
+		cfd_close(p);
+}
+
+/*
+ * An EXPORT_REPLY of kind GEM (decisions 54 and 55): the EXPORT out on
+ * the port, or one past its deadline (dropped, no strike); a code not OK
+ * to the compositor as it is; OK, G a blob of the slot's device, made
+ * after the ADD, SHAREABLE, then EXPORTX on the slot's channel.  No -Y,
+ * a reply to no EXPORT, or a G not the slot's: bad content.  A dead
+ * slot, or a channel gone: the port closed, no strike (decision 45).
+ */
+static void
+xgem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
+    uint64_t now)
+{
+	struct vgt_frame	*f = &t->fr[p - t->port];
+	struct vgt_xgem		 x;
+	struct vgf_exportx	 e;
+	int			 rv;
+
+	if (t->ops == NULL || t->ops->exp == NULL || len != sizeof(x)) {
+		strike(t, p);
+		return;
+	}
+	memcpy(&x, m, sizeof(x));
+	if (x.kind != VGT_KIND_GEM || (x.code == VGF_OK) != (x.gem != 0) ||
+	    (x.code != VGF_OK && x.code != VGF_UNKNOWN &&
+	    x.code != VGF_KIND && x.code != VGF_FAILED)) {
+		strike(t, p);
+		return;
+	}
+	if (!p->xout || x.hdr.seq != p->xseq || x.res != p->xres) {
+		if (x.hdr.seq != 0 && x.hdr.seq <= p->xlast &&
+		    (!p->xout || x.hdr.seq != p->xseq))
+			p->st.dropped++;	/* past its deadline */
+		else
+			strike(t, p);
+		return;
+	}
+	if (x.code != VGF_OK) {
+		export_reply_send(p, x.code, -1);
+		return;
+	}
+	rv = t->ops->exp(t->ops->ctx, (uint32_t)(p - t->port) + 1, x.gem,
+	    p->mark);
+	if (rv == -2 || f->fd == -1) {
+		port_close(t, p);
+		return;
+	}
+	if (rv != 0) {
+		strike(t, p);
+		return;
+	}
+	memset(&e, 0, sizeof(e));
+	e.hdr.type = VGF_EXPORTX;
+	e.hdr.len = sizeof(e);
+	e.hdr.seq = ++t->fseq;
+	e.res = x.gem;
+	if (send(f->fd, &e, sizeof(e), MSG_DONTWAIT | MSG_NOSIGNAL) !=
+	    (ssize_t)sizeof(e)) {
+		port_close(t, p);
+		return;
+	}
+	f->out = 1;
+	f->exp = 1;
+	f->seq = e.hdr.seq;
+	f->tag = p->tag;
+	f->res = x.gem;
+	f->mapseq = x.hdr.seq;
+	f->size = 0;
+	f->cache = 0;
 	f->deadline = now + GFXVM_MAPX_MS * NS_MS;
 }
 
@@ -702,15 +869,18 @@ rec_do(struct vgt_trunk *t, struct vgt_port *p, uint32_t word,
 		case VGT_MAP_REPLY:
 			gem(t, p, m, len, now);
 			break;
+		case VGT_EXPORT_REPLY:
+			xgem(t, p, m, len, now);
+			break;
 		default:
-			strike(t, p);	/* the VMM's, or EXPORT_REPLY */
+			strike(t, p);	/* the VMM's */
 			break;
 		}
 		return;
 	}
 	if (word >> VGT_CHAN_SHIFT != VGT_CHAN_WIRE ||
 	    down_wire(p, m, len) != 0) {
-		strike(t, p);		/* no frame channel yet */
+		strike(t, p);	/* a frame channel's is the VMM's */
 		return;
 	}
 	n = send(p->fd, m, len, MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -826,6 +996,15 @@ vgt_frame_poll(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now)
 		pfd[i].fd = t->fr[i].fd;
 		pfd[i].events = POLLIN;
 		pfd[i].revents = 0;
+		pfd[GFXVM_SLOTS + i].fd = t->port[i].cfd;
+		pfd[GFXVM_SLOTS + i].events = POLLIN;
+		pfd[GFXVM_SLOTS + i].revents = 0;
+		if (t->port[i].cfd != -1 && t->port[i].xout) {
+			wait = t->port[i].xdeadline > now ?
+			    t->port[i].xdeadline - now : 1;
+			if (soonest == 0 || wait < soonest)
+				soonest = wait;
+		}
 		if (!t->fr[i].out)
 			continue;
 		wait = t->fr[i].deadline > now ? t->fr[i].deadline - now : 1;
@@ -931,9 +1110,31 @@ map_reply_send(struct vgt_port *p, uint64_t seq, uint32_t code,
 }
 
 /*
- * One message on slot s's channel: the MAPX_REPLY its MAPX waits for,
- * with one dma-buf when OK; else the channel is over.  The port's queue
- * then served.
+ * The EXPORTX's reply, for port p: to the compositor, its EXPORT still
+ * out, as EXPORT_REPLY -- OK with the one dma-buf, or the code not OK
+ * with none; a reply of another shape closes the port, as a MAPX's
+ * does.  The compositor's EXPORT past its deadline: nothing sent.
+ */
+static void
+exportx_done(struct vgt_trunk *t, struct vgt_port *p,
+    const struct vgt_frame *f, uint32_t code, int fd, int nfd)
+{
+	if (code == VGF_OK ? nfd != 1 || !dmabuf_ok(fd, 1) :
+	    (code != VGF_UNKNOWN && code != VGF_KIND && code != VGF_FAILED) ||
+	    nfd != 0) {
+		port_close(t, p);
+		return;
+	}
+	if (!p->xout || p->xseq != f->mapseq)
+		return;
+	export_reply_send(p, code, code == VGF_OK ? fd : -1);
+}
+
+/*
+ * One message on slot s's channel: the MAPX_REPLY or EXPORTX_REPLY its
+ * request waits for, with one dma-buf when OK; else the channel is over.
+ * The port's queue then served.  The two replies keep their code and
+ * res at one place.
  */
 static void
 frame_read(struct vgt_trunk *t, int s, uint64_t now)
@@ -950,6 +1151,7 @@ frame_read(struct vgt_trunk *t, int s, uint64_t now)
 	struct iovec		 iov;
 	uint8_t			 buf[VGF_READ];
 	ssize_t			 n;
+	uint32_t		 type;
 	int			 fds[2], nfd = 0, i, bad = 0;
 
 	iov.iov_base = buf;
@@ -978,15 +1180,19 @@ frame_read(struct vgt_trunk *t, int s, uint64_t now)
 		}
 	}
 	if (n <= 0 || bad || nfd > 1 ||
-	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
-	    vgf_check(buf, (size_t)n) != VGF_MAPX_REPLY)
+	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)))
 		goto broke;
-	memcpy(&r, buf, sizeof(r));
+	type = vgf_check(buf, (size_t)n);
+	if (type != VGF_MAPX_REPLY && type != VGF_EXPORTX_REPLY)
+		goto broke;
+	memset(&r, 0, sizeof(r));
+	memcpy(&r, buf, (size_t)n);
 	/* The reply to a MAPX that timed out: one after the last answered. */
 	if (r.hdr.seq > f->answered && r.hdr.seq < (f->out ? f->seq :
 	    t->fseq + 1))
 		goto drop;
-	if (!f->out || r.hdr.seq != f->seq || r.res != f->res)
+	if (!f->out || r.hdr.seq != f->seq || r.res != f->res ||
+	    type != (f->exp ? VGF_EXPORTX_REPLY : VGF_MAPX_REPLY))
 		goto broke;
 	f->out = 0;
 	f->answered = f->seq;
@@ -994,6 +1200,13 @@ frame_read(struct vgt_trunk *t, int s, uint64_t now)
 		for (i = 0; i < nfd; i++)
 			(void)close(fds[i]);
 		slot_drain(t, s, now);	/* its port closed meanwhile */
+		return;
+	}
+	if (f->exp) {
+		exportx_done(t, p, f, r.code, nfd == 1 ? fds[0] : -1, nfd);
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
+		slot_drain(t, s, now);
 		return;
 	}
 	if (r.code == VGF_OK) {
@@ -1032,12 +1245,66 @@ drop:
 		(void)close(fds[i]);
 }
 
+/*
+ * One message on the compositor's frame channel of port p: an EXPORT,
+ * owed the agent as a record of the frame channel.  The compositor
+ * sends one at a time and drops it after its own wait, so a new one
+ * replaces one still out, whose late reply is then dropped: the two can
+ * meet here while the gfx VM boots, both queued.  Anything else, an
+ * EXPORT not past the last, or a hang-up, the channel closed.  The channel
+ * takes no descriptor (SO_PASSRIGHTS off), read with no room for one,
+ * as a port is, so the call is the filter's.
+ */
+static void
+cfd_read(struct vgt_trunk *t, struct vgt_port *p, uint64_t now)
+{
+	struct vgf_export	x;
+	struct msghdr		msg;
+	struct iovec		iov;
+	uint8_t			buf[VGF_READ];
+	ssize_t			n;
+
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	n = recvmsg(p->cfd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n == -1 && (errno == EAGAIN || errno == EINTR))
+		return;
+	if (n <= 0 || vgf_check(buf, (size_t)n) != VGF_EXPORT || !p->live) {
+		cfd_close(p);
+		return;
+	}
+	memcpy(&x, buf, sizeof(x));
+	if (x.pad != 0 || x.hdr.seq <= p->xlast) {
+		cfd_close(p);
+		return;
+	}
+	p->xout = 1;
+	p->xseq = x.hdr.seq;
+	p->xlast = x.hdr.seq;
+	p->xres = x.res;
+	p->xdeadline = now + GFXVM_EXPORT_MS * NS_MS;
+	out_add(t, VGT_OUT_FRAME | VGF_EXPORT, p->tag, x.res, x.hdr.seq, 0);
+}
+
 void
 vgt_frame(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now)
 {
 	struct vgt_port	*p;
 	int		 s;
 
+	for (s = 0; s < GFXVM_SLOTS; s++) {
+		p = &t->port[s];
+		if (p->cfd != -1 && pfd != NULL &&
+		    pfd[GFXVM_SLOTS + s].fd == p->cfd &&
+		    pfd[GFXVM_SLOTS + s].revents != 0)
+			cfd_read(t, p, now);
+		/* The compositor has dropped it: a late reply dropped too. */
+		if (p->xout && now >= p->xdeadline)
+			p->xout = 0;
+	}
 	for (s = 0; s < GFXVM_SLOTS; s++) {
 		if (t->fr[s].fd != -1 && pfd != NULL &&
 		    pfd[s].fd == t->fr[s].fd && pfd[s].revents != 0)

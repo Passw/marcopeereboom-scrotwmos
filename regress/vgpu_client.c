@@ -936,11 +936,87 @@ ring_map(void)
 }
 
 /*
+ * A frame buffer, as a guest's compositor makes one on Venus: a device,
+ * VkDeviceMemory of the first host-visible type (vkr makes it a dma-buf
+ * it can export), and a SHAREABLE host blob of it.  Then held for
+ * VC_FRAME_HOLD_MS, so dom0, or a test as dom0, can EXPORT it on the
+ * frame channel (doc/design-gfx-vm.md, "Frames to dom0"):
+ *	vgpu_client: venus frame blob res R, memory type T
+ */
+#define VC_FRAME	(1024 * 1024)
+#define VC_FRAME_HOLD_MS 3000
+#define VC_HOST_VISIBLE	0x2		/* VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT */
+static void
+frame_blob(void)
+{
+	struct drm_virtgpu_resource_create_blob	 cb, fb;
+	struct pollfd				 pfd;
+	struct timespec				 ts;
+	uint32_t				*q, n, flags, type;
+	int					 fd;
+
+	fd = open_card();
+	if (ctx_init(fd, VC_VENUS) != 0)
+		fail("CONTEXT_INIT of the frame's Venus context");
+	memset(&cb, 0, sizeof(cb));
+	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	cb.blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
+	cb.size = VC_REPLY;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &cb) != 0 ||
+	    (q = vc_map(fd, &cb, VC_REPLY)) == NULL)
+		fail("the frame's reply stream");
+	vn_set_reply(&vn, cb.res_handle, VC_REPLY);
+	vn_create_instance(&vn, 1);
+	vn_enum_devices(&vn, 1, 2);
+	vn_create_device(&vn, 2, 3);
+	pfd.fd = vn_exec(fd, 1);
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+		fail("the frame's device");
+	(void)close(pfd.fd);
+	vn_set_reply(&vn, cb.res_handle, VC_REPLY);
+	vn_memory_properties(&vn, 2);
+	pfd.fd = vn_exec(fd, 1);
+	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+		fail("the memory properties");
+	(void)close(pfd.fd);
+	memcpy(&n, (uint8_t *)q + VN_MEMPROPS_COUNT, sizeof(n));
+	for (type = 0; type < n && type < 32; type++) {
+		memcpy(&flags, (uint8_t *)q + VN_MEMPROPS_TYPES + 8 * type,
+		    sizeof(flags));
+		if (flags & VC_HOST_VISIBLE)
+			break;
+	}
+	if (type >= n || type >= 32)
+		fail("no host-visible memory type");
+	vn_alloc_memory(&vn, 3, VC_FRAME, type, 4);
+	pfd.fd = vn_exec(fd, 1);
+	if (poll(&pfd, 1, VC_WAIT_MS) != 1)
+		fail("the frame's memory");
+	(void)close(pfd.fd);
+	memset(&fb, 0, sizeof(fb));
+	fb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	fb.blob_flags = VIRTGPU_BLOB_FLAG_USE_SHAREABLE;
+	fb.blob_id = 4;
+	fb.size = VC_FRAME;
+	if (xioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &fb) != 0)
+		fail("RESOURCE_CREATE_BLOB of the frame");
+	printf("vgpu_client: venus frame blob res %u, memory type %u\n",
+	    fb.res_handle, type);
+	fflush(stdout);
+	ts.tv_sec = VC_FRAME_HOLD_MS / 1000;
+	ts.tv_nsec = 0;
+	(void)nanosleep(&ts, NULL);
+}
+
+/*
  * Venus: its ring blob (a blob of id 0, only MAPPABLE, which vkr makes a
  * memfd, or memory of its own device in the gfx VM), a reply stream and
  * a ring on it, the ring ended, a command vkr refuses, fenced.  Then the
  * blob mapped: RESOURCE_MAP_BLOB, the ring vkr reads now in the guest's
- * address space too; the fences timed; and the ring through the maps.
+ * address space too; the fences timed; the ring through the maps; and
+ * a frame buffer, a SHAREABLE blob of exportable memory, held for an
+ * EXPORT (frame_blob).
  */
 static void
 venus(int fd)
@@ -969,8 +1045,10 @@ venus(int fd)
 	    "%s\n", p == NULL ? "refused" : "made");
 	fflush(stdout);
 	vfences(fd, cb.res_handle);
-	if (p != NULL)
+	if (p != NULL) {
 		ring_map();
+		frame_blob();
+	}
 }
 
 /*

@@ -28,7 +28,11 @@
  * answers no MAPX -- and UNKNOWN, an honest race, and a cache type not
  * the gfx VM's own map's (decision 52), each a MAP_REPLY not OK;
  * the deadline and the late reply dropped; the tag's records held behind
- * its MAPX, in order, others not; the queue's bounds.  Then the good path
+ * its MAPX, in order, others not; the queue's bounds.  The EXPORT
+ * relay: the compositor's EXPORT up, G held and EXPORTX on the slot's
+ * channel alone, the dma-buf back in its EXPORT_REPLY; a code not OK
+ * passed on; a new one replacing one out; the deadline; behind a MAPX; every G
+ * and reply refused; a DEL taking back its EXPORT.  Then the good path
  * under the gfx VM's filter, and its latency through the fake, said.
  */
 
@@ -129,10 +133,27 @@ fake_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
 	return (-1);
 }
 
+static int
+fake_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
+{
+	int	i;
+
+	(void)ctx;
+	if (dead[slot])
+		return (-2);
+	for (i = 0; i < BLOBS; i++)
+		if (blob[i].slot == slot && blob[i].res == res &&
+		    blob[i].born > mark &&
+		    (blob[i].flags & VGPU_BLOB_FLAG_SHAREABLE))
+			return (0);
+	return (-1);
+}
+
 static const struct vgt_ops	fake_ops = {
 	.ctx = NULL,
 	.mark = fake_mark,
 	.gem = fake_gem,
+	.exp = fake_exp,
 };
 
 /* A blob made on slot's device now. */
@@ -368,10 +389,10 @@ answer(uint32_t slot, uint64_t seq, uint32_t code, uint32_t res,
 static void
 frames(void)
 {
-	struct pollfd	pfd[GFXVM_SLOTS];
+	struct pollfd	pfd[VGT_FRAME_FDS];
 
 	(void)vgt_frame_poll(&t, pfd, now);
-	(void)poll(pfd, GFXVM_SLOTS, 0);
+	(void)poll(pfd, VGT_FRAME_FDS, 0);
 	vgt_frame(&t, pfd, now);
 }
 
@@ -964,6 +985,341 @@ test_filter_latency(void)
 	(void)close(c);
 }
 
+/*
+ * The EXPORT relay (decisions 54 and 55): a client with its
+ * compositor's frame channel; that compositor's EXPORT up as a record of
+ * the frame channel; the gfx VM's EXPORT_REPLY of kind GEM, G held to
+ * the slot's device and asked for with EXPORTX on that slot's channel
+ * alone; the dma-buf to the compositor in its EXPORT_REPLY.
+ */
+static int
+client_fr(uint32_t slot, int *comp)
+{
+	struct vgt_ctl	rec;
+	uint32_t	got;
+	int		sv[2], fp[2];
+
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0 ||
+	    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0)
+		err(1, "net_rights_pair");
+	memset(&rec, 0, sizeof(rec));
+	rec.op = VGT_CTL_ADD;
+	rec.slot = slot;
+	rec.ram = 1ULL << 30;
+	if (vgt_ctl_send(mon, &rec, sv[0], fp[1]) != 0)
+		err(1, "vgt_ctl_send");
+	(void)close(sv[0]);
+	(void)close(fp[1]);
+	if (vgt_ctl(&t, ctl, now, &got) != 0)
+		err(1, "vgt_ctl");
+	*comp = fp[0];
+	return (sv[1]);
+}
+
+/* The compositor's EXPORT of res, seq, taken by the io thread. */
+static void
+cexport(int comp, uint64_t seq, uint32_t res)
+{
+	struct vgf_export	x;
+
+	memset(&x, 0, sizeof(x));
+	x.hdr.type = VGF_EXPORT;
+	x.hdr.len = sizeof(x);
+	x.hdr.seq = seq;
+	x.res = res;
+	if (send(comp, &x, sizeof(x), 0) != sizeof(x))
+		err(1, "send");
+	frames();
+}
+
+/* The record the trunk sent up last: an EXPORT of tag, seq, res. */
+static int
+up_export(uint32_t tag, uint64_t seq, uint32_t res)
+{
+	struct pollfd		pfd[GFXVM_SLOTS];
+	struct vgt_hdr		h;
+	struct vgf_export	x;
+
+	if (!vgt_pending(&t) || vgt_up(&t, pfd, dst, 3, now) !=
+	    (ssize_t)(sizeof(h) + sizeof(x)))
+		return (0);
+	memcpy(&h, rx, sizeof(h));
+	memcpy(&x, rx + sizeof(h), sizeof(x));
+	return (h.word == VGT_WORD(VGT_CHAN_FRAME, tag) &&
+	    vgf_check((uint8_t *)&x, sizeof(x)) == VGF_EXPORT &&
+	    x.hdr.seq == seq && x.res == res);
+}
+
+/* The gfx VM's EXPORT_REPLY of kind GEM for tag. */
+static int
+xgem(uint32_t tag, uint64_t seq, uint32_t code, uint32_t res, uint32_t g)
+{
+	struct vgt_xgem	x;
+
+	memset(&x, 0, sizeof(x));
+	x.hdr.type = VGT_EXPORT_REPLY;
+	x.hdr.len = sizeof(x);
+	x.hdr.seq = seq;
+	x.kind = VGT_KIND_GEM;
+	x.code = code;
+	x.res = res;
+	x.gem = g;
+	return (down(VGT_CHAN_TRUNK, tag, &x, sizeof(x)));
+}
+
+/* The EXPORTX slot's vmm-gfx got: its seq, or 0 for none. */
+static uint64_t
+exportx_got(uint32_t slot, uint32_t res)
+{
+	struct vgf_exportx	x;
+	struct pollfd		p;
+
+	p.fd = peer[slot - 1];
+	p.events = POLLIN;
+	if (poll(&p, 1, 0) != 1 || recv(peer[slot - 1], &x, sizeof(x), 0) !=
+	    sizeof(x) || vgf_check((uint8_t *)&x, sizeof(x)) != VGF_EXPORTX ||
+	    x.res != res || x.pad != 0)
+		return (0);
+	return (x.hdr.seq);
+}
+
+/* Slot's vmm-gfx's EXPORTX_REPLY: code, res, with fd when not -1. */
+static void
+xanswer(uint32_t slot, uint64_t seq, uint32_t code, uint32_t res, int fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct vgf_exportx_reply	r;
+	struct msghdr			msg;
+	struct iovec			iov;
+
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_EXPORTX_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = code;
+	r.res = res;
+	iov.iov_base = &r;
+	iov.iov_len = sizeof(r);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (fd != -1) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), &fd, sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = CMSG_SPACE(sizeof(int));
+	}
+	if (sendmsg(peer[slot - 1], &msg, 0) != (ssize_t)sizeof(r))
+		err(1, "sendmsg");
+}
+
+/* The compositor's EXPORT_REPLY: its code into *code, its fd into *fd. */
+static int
+creply(int comp, uint64_t seq, uint32_t res, uint32_t *code, int *fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct vgf_export_reply	 r;
+	struct cmsghdr		*cp;
+	struct msghdr		 msg;
+	struct iovec		 iov;
+
+	*fd = -1;
+	iov.iov_base = &r;
+	iov.iov_len = sizeof(r);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	if (recvmsg(comp, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) !=
+	    (ssize_t)sizeof(r))
+		return (0);
+	if ((cp = CMSG_FIRSTHDR(&msg)) != NULL && cp->cmsg_type == SCM_RIGHTS)
+		memcpy(fd, CMSG_DATA(cp), sizeof(int));
+	*code = r.code;
+	return (vgf_check((uint8_t *)&r, sizeof(r)) == VGF_EXPORT_REPLY &&
+	    r.hdr.seq == seq && r.res == res);
+}
+
+static void
+test_export(void)
+{
+	struct vgf_mapx	mx;
+	uint64_t	seq;
+	uint32_t	code;
+	int		c1, c2, comp1, comp2, fd, got;
+
+	fresh(1);
+	c1 = client_fr(1, &comp1);
+	c2 = client_fr(2, &comp2);
+	up_all();
+	make(0, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	make(1, 2, 11, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	cexport(comp1, 3, 70);
+	CHECK(t.port[0].xout && up_export(0, 3, 70),
+	    "export: the compositor's EXPORT up as a frame-channel record "
+	    "of its tag, its seq and R");
+	CHECK(xgem(0, 3, VGF_OK, 70, 9) == 0 && t.strikes == 0 &&
+	    (seq = exportx_got(1, 9)) != 0 && exportx_got(2, 9) == 0 &&
+	    t.fr[0].out && t.fr[0].exp,
+	    "export: a G held to slot 1's device: EXPORTX on its channel "
+	    "alone");
+	if (have_udmabuf) {
+		fd = dmabuf_of(SIZE);
+		xanswer(1, seq, VGF_OK, 9, fd);
+		(void)close(fd);
+		frames();
+		CHECK(creply(comp1, 3, 70, &code, &got) && code == VGF_OK &&
+		    is_dmabuf(got) && !t.port[0].xout && !t.fr[0].out,
+		    "export: its dma-buf to the compositor in EXPORT_REPLY "
+		    "OK of its seq and R");
+		if (got != -1)
+			(void)close(got);
+	} else
+		fprintf(stderr, "  skip: no /dev/udmabuf: the dma-buf leg\n");
+
+	/* A code not OK goes as it is: no EXPORTX. */
+	cexport(comp1, 4, 71);
+	(void)up_export(0, 4, 71);
+	CHECK(xgem(0, 4, VGF_KIND, 71, 0) == 0 && exportx_got(1, 0) == 0 &&
+	    creply(comp1, 4, 71, &code, &got) && code == VGF_KIND &&
+	    got == -1 && t.strikes == 0,
+	    "export: KIND from the gfx VM: the compositor's EXPORT_REPLY "
+	    "KIND, no descriptor, no EXPORTX");
+
+	/*
+	 * A new EXPORT replaces one out (the compositor dropped it): the
+	 * first's reply dropped, the second's sent.  One not past the last
+	 * closes the compositor's channel alone.
+	 */
+	cexport(comp2, 5, 80);
+	(void)up_export(1, 5, 80);
+	cexport(comp2, 6, 81);
+	CHECK(t.port[1].cfd != -1 && t.port[1].xseq == 6 && up_export(1, 6,
+	    81) && xgem(1, 5, VGF_KIND, 80, 0) == 0 && t.strikes == 0 &&
+	    !creply(comp2, 5, 80, &code, &got) && xgem(1, 6, VGF_KIND, 81,
+	    0) == 0 && creply(comp2, 6, 81, &code, &got) && code == VGF_KIND,
+	    "export: a new EXPORT replaces one out: the first's reply "
+	    "dropped, the second's sent");
+	cexport(comp2, 6, 82);
+	CHECK(t.port[1].cfd == -1 && hung(comp2) && t.port[1].fd != -1,
+	    "export: an EXPORT not past the last closes the compositor's "
+	    "channel alone");
+	(void)close(comp2);
+
+	/* The deadline: forgotten; a late reply dropped, no strike. */
+	cexport(comp1, 7, 72);
+	(void)up_export(0, 7, 72);
+	now += (GFXVM_EXPORT_MS + 1) * MS;
+	frames();
+	CHECK(!t.port[0].xout && xgem(0, 7, VGF_OK, 72, 9) == 0 &&
+	    t.strikes == 0 && exportx_got(1, 9) == 0 && t.port[0].fd != -1,
+	    "export: past its deadline forgotten, its late reply dropped");
+
+	/* An EXPORTX waits behind the slot's MAPX, in order. */
+	make(2, 1, 12, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	map(c1, 20, 73, SIZE);
+	CHECK(gem(0, 20, 12) == 0 && mapx_got(1, &mx), "export: a MAPX out");
+	cexport(comp1, 8, 74);
+	(void)up_export(0, 8, 74);
+	CHECK(xgem(0, 8, VGF_OK, 74, 9) == 0 && exportx_got(1, 9) == 0 &&
+	    t.port[0].nheld == 1,
+	    "export: its EXPORT_REPLY held behind the MAPX");
+	answer(1, mx.hdr.seq, VGF_UNKNOWN, 12, 0, 0, -1, 0);
+	frames();
+	CHECK((seq = exportx_got(1, 9)) != 0 && t.port[0].nheld == 0,
+	    "export: the MAPX answered: the EXPORTX goes");
+	/* A memfd for a dma-buf: the port closed, as for a MAPX. */
+	fd = mfd_of(SIZE);
+	xanswer(1, seq, VGF_OK, 9, fd);
+	(void)close(fd);
+	frames();
+	CHECK(t.port[0].fd == -1 && t.port[0].cfd == -1 && hung(c1),
+	    "export: an EXPORTX_REPLY with a memfd closes the port and its "
+	    "channel");
+	(void)close(c1);
+	(void)close(comp1);
+
+	/* G not the slot's, not SHAREABLE, no EXPORT out: bad content. */
+	fresh(1);
+	c1 = client_fr(1, &comp1);
+	c2 = client_fr(2, &comp2);
+	got = client_fr(3, &fd);
+	up_all();
+	make(0, 2, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
+	make(1, 2, 10, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
+	cexport(comp1, 1, 70);
+	(void)up_export(0, 1, 70);
+	CHECK(xgem(0, 1, VGF_OK, 70, 9) == 0 && t.strikes == 1 &&
+	    hung(c1) && exportx_got(1, 9) == 0 && exportx_got(2, 9) == 0,
+	    "export: another slot's G: a strike, the port closed");
+	cexport(comp2, 1, 70);
+	(void)up_export(1, 1, 70);
+	CHECK(xgem(1, 1, VGF_OK, 70, 10) == 0 && t.strikes == 2 && hung(c2),
+	    "export: a G not SHAREABLE: a strike");
+	CHECK(xgem(2, 1, VGF_OK, 70, 9) == -1 && t.strikes == 3 && t.ended,
+	    "export: a reply to no EXPORT: a strike, the third ends the "
+	    "trunk");
+	(void)close(c1);
+	(void)close(comp1);
+	(void)close(c2);
+	(void)close(comp2);
+	(void)close(got);
+	(void)close(fd);
+
+	/* No -Y: an EXPORT_REPLY is bad content. */
+	fresh(0);
+	c1 = client_fr(1, &comp1);
+	up_all();
+	cexport(comp1, 1, 70);
+	(void)up_export(0, 1, 70);
+	CHECK(xgem(0, 1, VGF_OK, 70, 9) == 0 && t.strikes == 1,
+	    "export: with no -Y, an EXPORT_REPLY is a strike");
+	(void)close(c1);
+	(void)close(comp1);
+
+	/* A DEL takes back the EXPORT it owes, and closes the channel. */
+	fresh(1);
+	c1 = client_fr(1, &comp1);
+	up_all();
+	cexport(comp1, 1, 70);
+	CHECK(vgt_pending(&t) && del_slot(1, &fd) == 0 && hung(comp1) &&
+	    t.nout == 1 && t.out[0].type == VGT_DEL,
+	    "export: a DEL takes back its EXPORT owed; the compositor's "
+	    "channel closed");
+	(void)close(c1);
+	(void)close(comp1);
+
+	/*
+	 * While the trunk takes nothing, EXPORTs one after another (a
+	 * compositor's retries, or a flood): one owed, the newest, so the
+	 * owed stay within their bound; a DEL takes it back.
+	 */
+	fresh(1);
+	c1 = client_fr(1, &comp1);
+	up_all();
+	for (seq = 1; seq <= 40; seq++)
+		cexport(comp1, seq, 100 + (uint32_t)seq);
+	CHECK(t.nout == 1 && t.port[0].xseq == 40 && up_export(0, 40, 140),
+	    "export: 40 EXPORTs with none taken up: one owed, the newest");
+	cexport(comp1, 41, 141);
+	CHECK(t.nout == 1 && del_slot(1, &fd) == 0 && t.nout == 1 &&
+	    t.out[0].type == VGT_DEL,
+	    "export: its DEL takes back the one owed, no EXPORT of a tag gone "
+	    "left");
+	(void)close(c1);
+	(void)close(comp1);
+}
+
 int
 main(void)
 {
@@ -979,6 +1335,7 @@ main(void)
 	test_refused_g();
 	test_replies();
 	test_queue();
+	test_export();
 	test_filter_latency();
 	fprintf(stderr, "test_gfxvm_map: %d/%d passed\n", tests - failures,
 	    tests);

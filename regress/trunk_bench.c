@@ -79,6 +79,7 @@
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
 
 #include "vmm/vgpu_trunk.h"
+#include "vmm/vgpu_frame.h"
 #include "regress/trunk_answer.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
@@ -121,6 +122,7 @@
 
 static int		ctl = -1;		/* the monitor's end of -W */
 static int		port[GFXVM_SLOTS + 1];	/* client ends, by slot */
+static int		comp[GFXVM_SLOTS + 1];	/* -M: compositors' ends */
 static pid_t		vmm = -1;
 static const char	*yfake;		/* -y: the slots' fake vmm-gfx */
 static const char	*ycmd;		/* -g: a real one's command, sh's */
@@ -496,17 +498,21 @@ add(uint32_t slot)
 
 	if (mpath != NULL) {
 		uint64_t	m;
+		int		fp[2];
 
 		if (mon_gfxvm_slot_mem(1ULL << 30, &m) != 0 ||
 		    mon_gfxvm_slot_max((int)slot, m) != 0 ||
 		    !max_is((int)slot, m))
 			max_ok = 0;
-		if (mon_gfxvm_port(sv) != 0)
+		if (mon_gfxvm_port(sv) != 0 || net_rights_pair(SOCK_SEQPACKET,
+		    NET_RIGHTS_OFF_1, fp) != 0)
 			err(1, "mon_gfxvm_port");
-		if (mon_gfxvm_add(&book, (int)slot, (int)slot, sv[0],
+		if (mon_gfxvm_add(&book, (int)slot, (int)slot, sv[0], fp[1],
 		    1ULL << 30, 0) != 0)
 			err(1, "mon_gfxvm_add");
 		(void)close(sv[0]);
+		(void)close(fp[1]);
+		comp[slot] = fp[0];
 		return (sv[1]);
 	}
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, sv) != 0)
@@ -997,6 +1003,160 @@ venus(char **cmd)
 	}
 }
 
+/*
+ * -M's compositor: EXPORTs on client 1's frame channel as dom0's
+ * compositor sends them, one at a time, each answered within the
+ * compositor's 1 s.  While client 1 runs, each resource id from 1 is
+ * asked until one comes back OK: its frame blob (vgpu_client), the
+ * others UNKNOWN or KIND.  That one then EXPORT_ROUNDS times, timed.
+ * Each OK reply holds one dma-buf whose exporter is i915, dom0's
+ * driver: the slot's GEM object, no frame copied.
+ */
+#define EXPORT_IDS	16
+#define EXPORT_ROUNDS	200
+#define EXPORT_WAIT_MS	1200		/* past the compositor's 1 s */
+#define BAR_EXPORT_NS	100000000ULL	/* a tenth of BUS_EXPORT_MS */
+static uint64_t		cseq;
+
+/* fd's exporter, from fdinfo, is name. */
+static int
+exp_is(int fd, const char *name)
+{
+	char	path[64], line[128];
+	FILE	*f;
+	int	ok = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+	if ((f = fopen(path, "r")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strncmp(line, "exp_name:", 9) == 0) {
+			line[strcspn(line, "\n")] = '\0';
+			ok = strcmp(line + 9 + strspn(line + 9, " \t"),
+			    name) == 0;
+		}
+	(void)fclose(f);
+	return (ok);
+}
+
+/* One EXPORT of res on c: its code, 0 none; the dma-buf into *fd. */
+static uint32_t
+cexport(int c, uint32_t res, int *fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct vgf_export	 x;
+	struct vgf_export_reply	 r;
+	struct cmsghdr		*cp;
+	struct msghdr		 msg;
+	struct iovec		 iov;
+	struct pollfd		 p;
+
+	*fd = -1;
+	memset(&x, 0, sizeof(x));
+	x.hdr.type = VGF_EXPORT;
+	x.hdr.len = sizeof(x);
+	x.hdr.seq = ++cseq;
+	x.res = res;
+	if (send(c, &x, sizeof(x), MSG_NOSIGNAL) != sizeof(x))
+		return (0);
+	p.fd = c;
+	p.events = POLLIN;
+	if (poll(&p, 1, EXPORT_WAIT_MS) != 1)
+		return (0);
+	iov.iov_base = &r;
+	iov.iov_len = sizeof(r);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	if (recvmsg(c, &msg, MSG_CMSG_CLOEXEC) != (ssize_t)sizeof(r))
+		return (0);
+	if ((cp = CMSG_FIRSTHDR(&msg)) != NULL && cp->cmsg_type == SCM_RIGHTS)
+		memcpy(fd, CMSG_DATA(cp), sizeof(int));
+	if (vgf_check((uint8_t *)&r, sizeof(r)) != VGF_EXPORT_REPLY ||
+	    r.hdr.seq != cseq || r.res != res || (r.code == VGF_OK) !=
+	    (*fd != -1)) {
+		if (*fd != -1)
+			(void)close(*fd);
+		*fd = -1;
+		return (0);
+	}
+	return (r.code);
+}
+
+static void
+venus_exports(char **cmd)
+{
+	static uint64_t	t[EXPORT_ROUNDS];
+	char		line[160];
+	pid_t		pid[2];
+	uint64_t	t0;
+	uint32_t	res = 0, r, code;
+	int		i, st, fd, found = 0, all = 1, n = 0;
+
+	for (i = 0; i < 2; i++) {
+		fflush(stdout);
+		if ((pid[i] = fork()) == -1)
+			err(1, "fork");
+		if (pid[i] == 0) {
+			if (dup2(port[i + 1], CLIENT_FD) == -1)
+				_exit(126);
+			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
+			_exit(127);
+		}
+		(void)close(port[i + 1]);
+	}
+	/* Its frame blob, while client 1 runs. */
+	while (!found && waitpid(pid[0], &st, WNOHANG) == 0) {
+		for (r = 1; r <= EXPORT_IDS && !found; r++) {
+			code = cexport(comp[1], r, &fd);
+			if (code == VGF_OK) {
+				found = exp_is(fd, "i915");
+				res = r;
+				(void)close(fd);
+			} else if (code == 0)
+				break;	/* the channel is over */
+		}
+		(void)poll(NULL, 0, 20);
+	}
+	verdict(found, "-M: a client's SHAREABLE frame blob EXPORTed through "
+	    "the gfx VM: one dma-buf of i915, the slot's own, no copy");
+	for (i = 0; found && i < EXPORT_ROUNDS; i++) {
+		t0 = now_ns();
+		code = cexport(comp[1], res, &fd);
+		t[n] = now_ns() - t0;
+		if (code != VGF_OK || !exp_is(fd, "i915"))
+			all = 0;
+		else
+			n++;
+		if (fd != -1)
+			(void)close(fd);
+	}
+	if (found) {
+		qsort(t, (size_t)n, sizeof(t[0]), cmp_u64);
+		(void)snprintf(line, sizeof(line), "-M: EXPORT relayed p50 %llu "
+		    "us p99 %llu us max %llu us over %d, bar %llu ms",
+		    n ? (unsigned long long)(t[n / 2] / 1000) : 0ULL,
+		    n ? (unsigned long long)(t[n * 99 / 100] / 1000) : 0ULL,
+		    n ? (unsigned long long)(t[n - 1] / 1000) : 0ULL, n,
+		    (unsigned long long)(BAR_EXPORT_NS / 1000000));
+		verdict(all && n == EXPORT_ROUNDS &&
+		    t[n * 99 / 100] < BAR_EXPORT_NS, line);
+	} else
+		verdict(0, "-M: EXPORT relayed: no frame blob to time");
+	for (i = 0; i < 2; i++) {
+		if (i > 0 || found)
+			if (waitpid(pid[i], &st, 0) != pid[i])
+				err(1, "waitpid");
+		printf("trunk_bench: client %d exit %d\n", i + 1,
+		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	}
+}
+
 /* A client's first message: a HELLO of the Venus capset. */
 static int
 hello(int fd)
@@ -1145,7 +1305,7 @@ main(int argc, char **argv)
 		start_mon(vpath);
 		for (i = 1; i <= GFXVM_SLOTS; i++)
 			port[i] = add((uint32_t)i);
-		venus(argv + 1);
+		venus_exports(argv + 1);
 		for (i = 1; i <= GFXVM_SLOTS; i++)
 			del((uint32_t)i);
 		(void)poll(NULL, 0, 500);

@@ -38,6 +38,8 @@
 #define VN_CREATE_INSTANCE	0	/* vkCreateInstance */
 #define VN_DESTROY_INSTANCE	1
 #define VN_ENUM_DEVICES		2	/* vkEnumeratePhysicalDevices */
+#define VN_MEMORY_PROPERTIES	8	/* vkGetPhysicalDeviceMemoryProperties */
+#define VN_ALLOC_MEMORY		21	/* vkAllocateMemory */
 #define VN_CREATE_DEVICE	11
 #define VN_DESTROY_DEVICE	12
 #define VN_CREATE_SHADER_MODULE	59
@@ -59,6 +61,7 @@
 #define VN_INSTANCE_INFO	1
 #define VN_QUEUE_INFO		2
 #define VN_DEVICE_INFO		3
+#define VN_MEMORY_ALLOCATE_INFO	5
 #define VN_SHADER_MODULE_INFO	16
 #define VN_SHADER_STAGE_INFO	18
 #define VN_COMPUTE_PIPELINE_INFO 29
@@ -244,6 +247,40 @@ vn_create_device(struct vn_cs *cs, uint64_t pd, uint64_t dev)
 	vn_u64(cs, 0);			/* no pAllocator */
 	vn_u64(cs, 1);			/* pDevice */
 	vn_u64(cs, dev);
+}
+
+/*
+ * vkGetPhysicalDeviceMemoryProperties of pd, replied: the command's
+ * type, a pointer of 1, memoryTypeCount, an array size of 32 and each
+ * type's flags and heap, at the reply stream's offset.
+ */
+#define VN_MEMPROPS_COUNT	12	/* the reply's memoryTypeCount */
+#define VN_MEMPROPS_TYPES	24	/* its first type's flags */
+static inline void
+vn_memory_properties(struct vn_cs *cs, uint64_t pd)
+{
+	vn_cmd(cs, VN_MEMORY_PROPERTIES, VN_REPLY);
+	vn_u64(cs, pd);
+	vn_u64(cs, 1);			/* pMemoryProperties */
+	vn_u64(cs, 32);			/* VK_MAX_MEMORY_TYPES */
+	vn_u64(cs, 16);			/* VK_MAX_MEMORY_HEAPS */
+}
+
+/* vkAllocateMemory on device dev: size bytes of type, its id mem. */
+static inline void
+vn_alloc_memory(struct vn_cs *cs, uint64_t dev, uint64_t size, uint32_t type,
+    uint64_t mem)
+{
+	vn_cmd(cs, VN_ALLOC_MEMORY, 0);
+	vn_u64(cs, dev);
+	vn_u64(cs, 1);			/* pAllocateInfo */
+	vn_u32(cs, VN_MEMORY_ALLOCATE_INFO);
+	vn_u64(cs, 0);			/* no pNext */
+	vn_u64(cs, size);
+	vn_u32(cs, type);
+	vn_u64(cs, 0);			/* no pAllocator */
+	vn_u64(cs, 1);			/* pMemory */
+	vn_u64(cs, mem);
 }
 
 static inline void
