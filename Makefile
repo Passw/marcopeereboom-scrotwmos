@@ -4,15 +4,31 @@ BUILDDIR := $(CURDIR)/build
 ifeq ($(filter -j%,$(MAKEFLAGS)),)
 MAKEFLAGS += -j$(shell nproc)
 endif
-# The measure's test build (lib/libsession/gpu.h GPU_SHARED_ON) never
-# lands in build/: the dev swm-wl keeps the shared paths off.  The
-# BUILDDIR compared is resolved, so build/, ./build or a link to it is
-# build/ too.
+# The measure's test build (lib/libsession/gpu.h GPU_SHARED_ON) is
+# swm-wl and its libraries alone, in a BUILDDIR of its own (make -C
+# regress swm-wl-sharedtest): any other goal, the default one too, is
+# refused whatever the BUILDDIR, so no release, package, media, kernel
+# or dom0 build carries it, and it never lands in build/, so the dev
+# swm-wl keeps the shared paths off.  The BUILDDIR compared is resolved,
+# so build/, ./build or a link to it is build/ too.  lib/libsession's
+# Makefile holds the same line when it is built alone.
 BUILDDIR_REAL = $(or $(realpath $(1)),$(abspath $(1)))
-ifeq ($(GPU_SHARED_TEST)$(call BUILDDIR_REAL,$(BUILDDIR)),\
-    1$(call BUILDDIR_REAL,$(CURDIR)/build))
+SHARED_TEST_GOALS = swm-wl libcompat libswm libbus libsession libkeys
+SHARED_TEST_HOW = make -C regress swm-wl-sharedtest
+ifneq ($(filter-out 0,$(GPU_SHARED_TEST)),)
+ifneq ($(GPU_SHARED_TEST),1)
+$(error GPU_SHARED_TEST is 1 or unset, not '$(GPU_SHARED_TEST)')
+endif
+ifneq ($(or $(if $(MAKECMDGOALS),,all),$(filter-out \
+    $(SHARED_TEST_GOALS),$(MAKECMDGOALS))),)
+$(error GPU_SHARED_TEST=1 builds swm-wl alone, never \
+    '$(or $(filter-out $(SHARED_TEST_GOALS),$(MAKECMDGOALS)),all)': \
+    $(SHARED_TEST_HOW))
+endif
+ifeq ($(call BUILDDIR_REAL,$(BUILDDIR)),$(call BUILDDIR_REAL,$(CURDIR)/build))
 $(error GPU_SHARED_TEST=1 builds into a BUILDDIR of its own only: \
-    make -C regress swm-wl-sharedtest)
+    $(SHARED_TEST_HOW))
+endif
 endif
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
@@ -1706,6 +1722,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qiE 'llvm|clang' || \
 	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
+	{ ! grep -qa 'GPU_SHARED_TEST build' $(MUSL_WL) || \
+	    { echo "swm-wl is the measure's test build: the shared GPU" \
+	    "paths on (GPU_SHARED_TEST)" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qE ' [TtWw] _*dlopen$$' && \
 	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' $(MUSL_WL) || \
 	    { echo "swm-wl can load a library" >&2; exit 1; }; } && \

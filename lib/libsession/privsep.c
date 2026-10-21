@@ -6787,6 +6787,10 @@ privsep_init(void)
 	pid_t		 pid;
 	int		 sv[2], nv[2], av[2];
 
+#if GPU_SHARED_ON
+	warnx("privsep: WARNING: the GPU_SHARED_TEST build, the measure's: "
+	    "VMs get the shared GPU paths; never ship this build");
+#endif
 	euid = geteuid();
 
 	/* Not root — no privsep, no monitor. */

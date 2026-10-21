@@ -483,9 +483,13 @@ void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
  * trip has turned them off (gpu_shared; doc/design-gpu-blame.md,
  * "Turning the shared paths on").  The measure's test build (make
  * GPU_SHARED_TEST=1, the frame measure's "between step 16 and step
- * 17") sets it to 1, in a tree of its own; that build never ships.
+ * 17") sets it to 1, in a tree of its own; that build never ships: the
+ * Makefiles refuse it for any build but swm-wl's in a BUILDDIR of its
+ * own, the dom0's build checks its swm-wl has not the words below, and
+ * it says what it is here and at every start (privsep_init).
  */
 #ifdef SWM_GPU_SHARED_TEST
+#warning "GPU_SHARED_TEST: the shared GPU paths on; never ship this build"
 #define GPU_SHARED_ON		1
 #else
 #define GPU_SHARED_ON		0

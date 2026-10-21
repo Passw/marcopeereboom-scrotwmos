@@ -24,13 +24,17 @@
 # key it had; so does swminstall.  One key per purpose: one key given as
 # both, however spelled (0X, short hex, decimal, octal), refuses to build;
 # a test key passed by value, or in the other's role, still says TEST; a
-# key changed under the same name rebuilds.
+# key changed under the same name rebuilds.  GPU_SHARED_TEST, the
+# measure's test build, is refused for any goal but swm-wl's in a tree
+# of its own, into build/, and in libsession built alone into build/ or
+# with the dom0's flags; built, it warns at compile time and its
+# privsep.o carries the warning it says at every start.
 #
 # usage: test_release_stamp.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=27
 # The rows read the compile lines: a caller's make -s must not hide them.
 unset MAKEFLAGS MFLAGS
 
@@ -112,6 +116,62 @@ build "" "$W/m5" RELEASE_PK="$OTHER_PK" INSTALLER_PK="$OTHER2_PK" &&
 ! grep -q "mnt\.probe" "$W/swmtool" &&
     pass "a real key's swmtool carries no probe" ||
     fail "a real key's swmtool carries the probes"
+
+# GPU_SHARED_TEST, the measure's test build (lib/libsession/gpu.h): swm-wl
+# alone, in a tree of its own.  Every other goal is refused whatever the
+# tree, and so is build/; libsession built alone refuses build/ and the
+# dom0's flags.  Dry runs: a refusal is make's parse, before any build.
+SHARED_NO='GPU_SHARED_TEST.*\(alone\|own only\|unset\|refused\)'
+# <log> <make args...>: make -n, refused with the test build's words.
+shared_refused() {
+	_l=$1
+	shift
+	! env -u BUILDDIR make -n "$@" > "$_l" 2>&1 && grep -q "$SHARED_NO" "$_l"
+}
+_bad=
+for _g in release pkg media install-media musl-dom0 kernel kernel-host ""; do
+	shared_refused "$W/g1" -C "$ROOT" GPU_SHARED_TEST=1 BUILDDIR="$W/g" \
+	    $_g || _bad="$_bad ${_g:-all}"
+done
+_w="a release, package, media, kernel, dom0 or default build"
+[ -z "$_bad" ] && pass "GPU_SHARED_TEST=1 refused for $_w" ||
+    fail "GPU_SHARED_TEST=1 taken for:$_bad"
+shared_refused "$W/g2" -C "$ROOT" GPU_SHARED_TEST=1 swm-wl &&
+    grep -q "BUILDDIR of its own" "$W/g2" &&
+    pass "GPU_SHARED_TEST=1 refused into build/" ||
+    { tail -3 "$W/g2"; fail "GPU_SHARED_TEST=1 taken into build/"; }
+shared_refused "$W/g3" -C "$ROOT" GPU_SHARED_TEST=yes BUILDDIR="$W/g" \
+    swm-wl && pass "GPU_SHARED_TEST other than 1 or unset refused" ||
+    fail "GPU_SHARED_TEST=yes taken"
+# Its dry run stops in swm-wl's own make (a header -n does not make): the
+# top's parse took it if it went down to swm-wl, refusing nothing.
+make -n -C "$ROOT" GPU_SHARED_TEST=1 BUILDDIR="$W/g" swm-wl > "$W/g4" 2>&1
+grep -q "cd bin/swm-wl" "$W/g4" && ! grep -q "$SHARED_NO" "$W/g4" &&
+    pass "GPU_SHARED_TEST=1 swm-wl in a tree of its own: taken" ||
+    { tail -3 "$W/g4"; fail "the measure's own build refused"; }
+_w="libsession alone: GPU_SHARED_TEST=1"
+shared_refused "$W/g5" -C "$ROOT/lib/libsession" GPU_SHARED_TEST=1 &&
+    pass "$_w refused into build/" ||
+    { tail -3 "$W/g5"; fail "$_w taken into build/"; }
+shared_refused "$W/g6" -C "$ROOT/lib/libsession" GPU_SHARED_TEST=1 \
+    BUILDDIR="$W/g" HOST_ROOTFS=0 &&
+    shared_refused "$W/g7" -C "$ROOT/lib/libsession" GPU_SHARED_TEST=1 \
+    BUILDDIR="$W/g" DOM0_DHCP=1 &&
+    pass "$_w refused with the dom0's flags" ||
+    fail "$_w taken with the dom0's flags"
+# Built: the compile says it, and the object carries the start's warning;
+# the same object built without the flag has not its words.
+make -C "$ROOT/lib/libsession" GPU_SHARED_TEST=1 BUILDDIR="$W/g" \
+    "$W/g/lib/libsession/privsep.o" > "$W/g8" 2>&1 &&
+    grep -q "warning: .*GPU_SHARED_TEST: the shared GPU paths on" "$W/g8" &&
+    grep -qa 'GPU_SHARED_TEST build' "$W/g/lib/libsession/privsep.o" &&
+    pass "the test build warns when built and carries the start's warning" ||
+    { tail -5 "$W/g8"; fail "the test build is silent"; }
+make -C "$ROOT/lib/libsession" BUILDDIR="$W/n" \
+    "$W/n/lib/libsession/privsep.o" > "$W/g9" 2>&1 &&
+    ! grep -qa 'GPU_SHARED_TEST build' "$W/n/lib/libsession/privsep.o" &&
+    pass "without the flag privsep.o has not the test build's words" ||
+    { tail -5 "$W/g9"; fail "the dev privsep.o has the test build's words"; }
 
 # The stub is x86_64 EFI, built with x86 flags: its 11 rows need that host.
 if [ "$(uname -m)" != x86_64 ]; then
