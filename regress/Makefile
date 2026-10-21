@@ -697,10 +697,26 @@ $(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
 # Optimized: the fake takes every word of 32 MiB through a call.
 SCRUB_SRCS = test_scrub.c ../bin/swm-scrub/ada.c ../bin/swm-scrub/scrub.c \
     ../bin/swm-scrub/pattern.c ../bin/swm-scrub/ivshmem.c
-$(B)/test_scrub: $(SCRUB_SRCS) ../bin/swm-scrub/scrub.h ../vmm/scrub_wire.h \
-    $(RO)/tally.o | $(B)
+$(B)/test_scrub: $(SCRUB_SRCS) ../bin/swm-scrub/scrub.h \
+    ../bin/swm-scrub/ada_regs.h ../vmm/scrub_wire.h $(RO)/tally.o | $(B)
 	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ $(SCRUB_SRCS) \
 	    $(RO)/tally.o
+
+# M0, the scrub's probe on the Ada: root, on the host,
+# through swm-scrub's own io.c and pattern.c (regress/scrub_probe.sh).
+SCRUB_PROBE_SRCS = scrub_probe.c ../bin/swm-scrub/io.c \
+    ../bin/swm-scrub/pattern.c ../bin/swm-scrub/scrub.c \
+    ../bin/swm-scrub/ada.c
+$(B)/scrub_probe: $(SCRUB_PROBE_SRCS) ../bin/swm-scrub/scrub.h \
+    ../bin/swm-scrub/ada_regs.h ../vmm/scrub_wire.h | $(B)
+	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ $(SCRUB_PROBE_SRCS)
+
+# The probe's VM A program: BAR1's rates from a guest through NVIDIA's Vulkan,
+# run by scrub_probe.sh in the bench guest, which loads it from the host's
+# root (doc/design-vm-vfio.md, "The measure").
+$(B)/scrub_probe_vk: scrub_probe_vk.c | $(B)
+	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ scrub_probe_vk.c \
+	    -lvulkan
 
 # The GPU table against swm-scrub's backends and doc/gpu.md: each
 # allowed VFIO row's backend and scrub fields.
@@ -709,7 +725,7 @@ GPU_TABLE_SRCS = test_gpu_table.c ../lib/libsession/gpu.c \
     ../bin/swm-scrub/ada.c ../bin/swm-scrub/scrub.c \
     ../bin/swm-scrub/pattern.c
 $(B)/test_gpu_table: $(GPU_TABLE_SRCS) ../lib/libsession/gpu.h \
-    ../bin/swm-scrub/scrub.h $(LIBCOMPAT) | $(B)
+    ../bin/swm-scrub/scrub.h ../bin/swm-scrub/ada_regs.h $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -I.. -D_GNU_SOURCE $(LDFLAGS) -o $@ \
 	    $(GPU_TABLE_SRCS) $(COMPAT)
 
