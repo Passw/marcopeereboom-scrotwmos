@@ -656,16 +656,14 @@ gman_ok() {
 	    [ "$(grep -cE '^[^ ]+ [0-9a-f]{64}$' "$2")" -eq "$_n" ] &&
 	    gman "$1" | cmp -s - "$2" && cmp -s "$2" "${2}s/$_s"
 }
-# MIRROR as make has it here: "file" when it was given neither on the
-# command line nor in the environment, the default.  A changed list
-# makes a root only from a MIRROR given, so these cases need one.
+# MIRROR as make has it here, given or the default; and the default,
+# MIRROR as a make given none has it.
 _mir=$(mkvar MIRROR)
-_mor=$(mkvar 'origin MIRROR')
+_def=$(printf 'swm-var:\n\t@echo $(MIRROR)\n' | (cd "$ROOT" &&
+    env -u MAKEFLAGS -u MFLAGS -u MIRROR make -s -f Makefile -f - swm-var) \
+    2> /dev/null)
 if ! sudo -n true 2> /dev/null; then
 	skip_note "no sudo -n to make the glibc root" 12
-elif [ "$_mor" = file ]; then
-	fail "check-build needs MIRROR (doc/building.md)"
-	skip_note "no MIRROR given to make the glibc root from" 11
 elif [ -z "$GMAN" ] || [ -z "$GCACHE" ] || [ -z "$MMAN" ]; then
 	fail "the Makefile names no manifest or cache"
 	skip_note "no manifest's place for the build roots' cases" 11
@@ -805,27 +803,32 @@ else
 		fail "the glibc root holds a repository that is not MIRROR"
 	fi
 	# A make given no MIRROR, on its command line or in its
-	# environment, stops before the root's install: the default is the
-	# internet.  The old root and its stamp stay, nothing half made
-	# beside them; the list as it was, MIRROR given, makes it again.
-	_r2=$(mt "$GDONE")
-	if (cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make \
+	# environment, makes the root from the default: a changed list
+	# makes it from empty, each package's repository the default.
+	# Only when the run's MIRROR is the default, as the musl root's
+	# mirror must be the glibc root's.  The list as it was makes the
+	# root again.
+	if [ "$_mir" != "$_def" ]; then
+		skip_note "MIRROR ($_mir) is not the default ($_def)" 1
+	elif ! (cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make \
 	    glibc-root MUSLROOT="$MROOT" GLIBC_PKGS="$_rev") \
 	    > "$WORK/glibc9.log" 2>&1; then
-		fail "a changed package list with no MIRROR given made the root"
-	elif ! grep -qF 'glibc-root: no MIRROR given: make glibc-root MIRROR=' \
-	    "$WORK/glibc9.log" || grep -q 'xbps-install' "$WORK/glibc9.log"
-	then
 		tail -3 "$WORK/glibc9.log" | sed 's/^/    /'
-		fail "no MIRROR given failed, but not before the install"
-	elif [ "$(mt "$GDONE")" != "$_r2" ] || [ -e "$GROOT.new" ] ||
-	    [ "$(xbps-query -r "$GROOT" -p pkgver glibc)" != "$_pin" ]; then
-		fail "no MIRROR given moved the root, or left a root beside it"
+		fail "a changed package list with no MIRROR given failed"
+	elif _n=$(xbps-query -r "$GROOT" -l 2> /dev/null | wc -l)
+	    _rep=$(xbps-query -r "$GROOT" -l 2> /dev/null |
+	    awk '{ print $2 }' | while read -r _v; do
+		xbps-query -r "$GROOT" -p repository "$_v"
+	    done | LC_ALL=C sort | uniq -c)
+	    [ "$_n" -eq 0 ] || [ "$(cat "$GPKGS")" = "$_list" ] ||
+	    [ "$_rep" != "$(printf '%7d %s' "$_n" "$_def")" ]; then
+		printf '%s\n' "$_rep" | head -3 | sed 's/^/    /'
+		fail "no MIRROR given: the root is not the default mirror's"
 	elif ! gmake glibc10.log || [ "$(cat "$GPKGS")" != "$_list" ] ||
 	    ! gman_ok "$GROOT" "$GMAN"; then
 		fail "the list as it was did not make the root again"
 	else
-		pass "no MIRROR given: the root is not made from the default"
+		pass "no MIRROR given: the root is made from the default"
 	fi
 	# The root made again from its cache alone, no mirror: a manifest
 	# that names a digest no file of the cache has is refused, naming
@@ -977,7 +980,7 @@ mcnf() {
 	cat "$1"/etc/xbps.d/*.conf "$1"/usr/share/xbps.d/*.conf 2> /dev/null |
 	    sed -n 's/^[[:space:]]*repository[[:space:]]*=[[:space:]]*//p'
 }
-# make $2... with MUSLROOT=$1 and no MIRROR, so nothing could install.
+# make $2... with MUSLROOT=$1 and no MIRROR given: the default's.
 rmake() {
 	_r=$1
 	shift
@@ -993,8 +996,6 @@ rcopy() {
 }
 if [ ! -e "$MROOT/.root-done" ] || [ ! -e "$GROOT/.root-done" ]; then
 	skip_note "no musl and glibc roots made at $MROOT" 6
-elif [ "$_mor" = file ]; then
-	skip_note "no MIRROR given to hold the roots to" 6
 else
 	_n=$(xbps-query -r "$MROOT" -l 2> /dev/null | wc -l)
 	_bad=$(mrepos "$MROOT" | awk -v m="$_mir" -v d="$_mrd" '
@@ -1100,7 +1101,7 @@ else
 	[ -z "$_mkd" ] || sudo -n rmdir "$_xd"
 	! xbps-query -r "$MROOT" "$_dp" > /dev/null 2>&1 ||
 	    sudo -n xbps-remove -y -r "$MROOT" "$_dp" > /dev/null 2>&1
-	# The list as it was, MIRROR given, makes the root again.
+	# The list as it was makes the root again.
 	if (cd "$ROOT" && make musl-root MUSLROOT="$MROOT") \
 	    > "$WORK/decoy2.log" 2>&1 && rmake "$MROOT" musl-root-mirror &&
 	    [ "$(cat "$MROOT/.root-pkgs")" = "$(mkvar MUSL_ROOT_PKGS)" ]; then
@@ -1152,8 +1153,8 @@ fi
 # serve and the glibc root's what MIRROR serves for glibc, read here
 # from the mirror apart from the Makefile: the advice names the musl
 # root as not MIRROR's, and not the glibc root.  With no MIRROR given
-# it asks no mirror, the default being the internet, and says so; nor
-# does this case when its make was given none.
+# it asks the default mirror and names the musl root as not the
+# default's, and, when MIRROR is the default, not the glibc root.
 clc_which() {
 	printf 'swm-cw:\n\t@m="%s"; g="%s"; $(CLC_CHECK)\n' "$1" "$2" |
 	    (cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make -s \
@@ -1161,15 +1162,12 @@ clc_which() {
 }
 _gs=
 for _p in $(mkvar CLC_PKGS); do
-	[ "$_mor" != file ] || break
 	_v=$(XBPS_ARCH=x86_64 xbps-query -i -M --repository="$_mir" -R \
 	    -p pkgver "$_p" 2> /dev/null) && [ -n "$_v" ] || { _gs=; break; }
 	_gs=$_gs${_gs:+,}$_v
 done
 _ms=$(printf '%s' "$_gs" | sed 's/_[0-9]*,/_999,/')
-if [ "$_mor" = file ]; then
-	skip_note "no MIRROR given to ask for the CLC advice's case" 1
-elif [ -z "$_gs" ] || [ "$_ms" = "$_gs" ]; then
+if [ -z "$_gs" ] || [ "$_ms" = "$_gs" ]; then
 	echo "    MIRROR '$_mir' serves no CLC_PKGS line for glibc"
 	fail "no CLC packages read from MIRROR for the advice's case"
 elif clc_which "pkgs=$_ms" "pkgs=$_gs" "$_mir" ||
@@ -1179,10 +1177,11 @@ elif clc_which "pkgs=$_ms" "pkgs=$_gs" "$_mir" ||
 	sed 's/^/    /' "$WORK/cw.log" | tail -4
 	fail "the CLC advice did not name the root that is not MIRROR's"
 elif clc_which "pkgs=$_ms" "pkgs=$_gs" ||
-    ! grep -qF 'no MIRROR given, so no root can be held to it' \
-    "$WORK/cw.log" || grep -qF 'are not MIRROR' "$WORK/cw.log"; then
+    ! grep -qF "the musl root's CLC packages are not MIRROR's ($_def:" \
+    "$WORK/cw.log" || { [ "$_mir" = "$_def" ] && grep -qF \
+    "the glibc root's CLC packages are not" "$WORK/cw.log"; }; then
 	sed 's/^/    /' "$WORK/cw.log" | tail -4
-	fail "the CLC advice with no MIRROR given asked a mirror"
+	fail "the CLC advice with no MIRROR given did not ask the default"
 else
 	pass "the CLC advice names the root that is not MIRROR's"
 fi
@@ -1201,9 +1200,7 @@ for _p in $(mkvar CLC_PKGS); do
 	    2> /dev/null) && [ -n "$_v" ] || { _msr=; break; }
 	_msr=$_msr${_msr:+,}$_v
 done
-if [ "$_mor" = file ]; then
-	skip_note "no MIRROR given to ask for the CLC tools' case" 1
-elif [ -z "$_gs" ] || [ -z "$_msr" ]; then
+if [ -z "$_gs" ] || [ -z "$_msr" ]; then
 	echo "    MIRROR '$_mir' serves no CLC_PKGS line for an arch"
 	fail "no CLC packages read from MIRROR for the tools' case"
 elif clc_which "llvm=1 pkgs=$_msr" "llvm=2 pkgs=$_gs" "$_mir" ||
@@ -1432,10 +1429,10 @@ else
 	fi
 fi
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no sudo -n to build the overlay in the glibc root" 23
+	skip_note "no sudo -n to build the overlay in the glibc root" 24
 elif ! nmake nctx1.log; then
 	fail "make nctx-mesa failed"
-	skip_note "no overlay for its cases" 22
+	skip_note "no overlay for its cases" 23
 else
 	_l=$(grep '^nctx-mesa ' "$OUT/index" | head -1)
 	set -- $_l

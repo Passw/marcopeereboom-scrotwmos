@@ -241,8 +241,7 @@ KPATCHES := $(sort $(wildcard kernel/patches/*.patch))
 # kernel/nvidia/upstream, fetched once and held to its sha256 as the
 # kernel's is, and its patches, kernel/nvidia/patches.  The version is
 # the guest root's nvidia package's (doc/design-vfio-copyout.md, "One
-# version"): with MIRROR given the graft refuses a mirror whose nvidia
-# is another; without it, it says so and goes on.
+# version"): the graft refuses a MIRROR whose nvidia is another.
 NVUPSTREAM := $(shell cat kernel/nvidia/upstream 2>/dev/null)
 NVVER = $(word 1,$(NVUPSTREAM))
 NVSHA = $(word 2,$(NVUPSTREAM))
@@ -270,15 +269,13 @@ $(NVTAR):
 	    "$(NVVER) failed" >&2; exit 1; }
 	mv $@.tmp $@
 
-# The mirror's nvidia, when MIRROR is given: the graft's version, or the
-# build stops.  Its line either way.
-nvidia_pin_said = @if [ '$(origin MIRROR)' = file ]; then echo "kernel:" \
-	"nvidia $(NVVER) not held to a mirror (no MIRROR given)"; else \
-	v=$$(xbps-query -R --repository=$(MIRROR)/nonfree -p pkgver nvidia \
-	2>/dev/null); [ "$$v" = "nvidia-$(NVVER)_$${v\#\#*_}" ] && \
-	[ -n "$${v\#\#*_}" ] || { echo "kernel: $(MIRROR)/nonfree has" \
+# MIRROR's nvidia, given or the default: the graft's version, or the
+# build stops.  Its line when it is.
+nvidia_pin_said = @v=$$(xbps-query -R --repository=$(MIRROR)/nonfree -p \
+	pkgver nvidia 2>/dev/null); [ "$$v" = "nvidia-$(NVVER)_$${v\#\#*_}" ] \
+	&& [ -n "$${v\#\#*_}" ] || { echo "kernel: $(MIRROR)/nonfree has" \
 	"'$$v', the graft is nvidia $(NVVER) (kernel/nvidia/upstream)" >&2; \
-	exit 1; }; echo "kernel: nvidia $(NVVER) is $(MIRROR)'s ($$v)"; fi
+	exit 1; }; echo "kernel: nvidia $(NVVER) is $(MIRROR)'s ($$v)"
 
 # The pin by content, the patches' digests in it: a checkout's new mtime
 # on kernel/upstream is not a new kernel, and a cached source tree stays.
@@ -838,8 +835,9 @@ check-hostboot: libkeys
 # run under sudo -n.  MIRROR is where Void's packages come from, and
 # the only repository each xbps call names (-i: none of a root's xbps.d,
 # as a package of the root may drop one there); the host's repo keys
-# are the only ones trusted.  A root is made only from a MIRROR given
-# to make (mirror_given), never from the default.
+# are the only ones trusted.  A root is made from the MIRROR given to
+# make, on its command line or in its environment, or from the default
+# below when none is.
 MUSLROOT ?= $(HOME)/musl-dev
 # An empty MUSLROOT, as regress/Makefile passes it on when none is given,
 # is the default too: never a build root in the host's /.
@@ -856,13 +854,6 @@ MUSL_ARCH = x86_64-musl
 # root's is the mirror itself.
 MUSL_REPO_DIRS = /musl /musl/nonfree
 MUSL_REPOS = $(foreach d,$(MUSL_REPO_DIRS),-R $(MIRROR)$(d))
-# A build root's install, or what it reads of the mirror, stops before
-# it fetches when MIRROR is not given to make, on its command line or in
-# its environment: the default above is the internet, and the roots are
-# made from the one mirror their builder names.  $(1) is the target.
-mirror_given = @[ '$(origin MIRROR)' != file ] || { echo "$(1): no MIRROR" \
-	"given: make $(1) MIRROR=<the Void mirror to make it from>" >&2; \
-	exit 1; }
 # The one mirror the build root $(1) is from, printed: the repository
 # of each package in its database, and each one a file of its xbps.d
 # names, with its arch's suffix, one of $(2) (none when $(2) is empty),
@@ -1084,7 +1075,6 @@ $(MUSL_PKGS_STAMP): musl-pkgs-stamp
 musl-pkgs-stamp:
 
 $(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
-	$(call mirror_given,musl-root)
 	$(call void_root,$(MUSLROOT),$(MUSL_ARCH),$(MUSL_REPOS), \
 	    $(MUSL_ROOT_PKGS),$(MUSL_CACHE),$(MUSL_MANIFEST))
 	sudo -n touch $@
@@ -1100,13 +1090,12 @@ musl-root-again: $(MUSL_MANIFEST)
 
 # Each root is from one mirror (root_base), and the glibc root from the
 # musl root's, held on every make before anything is built in either: a
-# root installed over from another mirror, or made before a root needed
-# MIRROR given, holds packages of two.  The musl root is installed over
-# when its list changes, which leaves each package it has, so only one
-# made from empty is from one mirror again.  A MIRROR given that is not
-# the roots' is said, not refused: a changed MIRROR alone makes no root
-# again.
-mirror_other = [ '$(origin MIRROR)' = file ] || [ "$$b" = '$(MIRROR)' ] || \
+# root installed over from another mirror holds packages of two.  The
+# musl root is installed over when its list changes, which leaves each
+# package it has, so only one made from empty is from one mirror again.
+# A MIRROR, given or the default, that is not the roots' is said, not
+# refused: a changed MIRROR alone makes no root again.
+mirror_other = [ "$$b" = '$(MIRROR)' ] || \
 	echo "$(1): made from $$b, not MIRROR ($(MIRROR)), which makes no" \
 	"root again alone" >&2
 musl-root-mirror: | $(MUSL_ROOT_DONE)
@@ -1226,7 +1215,6 @@ glibc-pkgs-stamp:
 # root it made; a root refused after its install takes that manifest
 # with it, and its copy in the kept manifests stays.
 $(GLIBC_ROOT_DONE): $(GLIBC_PKGS_STAMP)
-	$(call mirror_given,glibc-root)
 	sudo -n rm -f $@
 	$(call no_mounts,$(GLIBCROOT))
 	$(call no_mounts,$(GLIBC_NEW))
@@ -1327,19 +1315,16 @@ clc_served = l=; for p in $(CLC_PKGS); do v=$$(env XBPS_ARCH=$(1) \
 # MIRROR; or, both roots' pkgs MIRROR's, that MIRROR serves the two
 # arches other packages, or, when it serves both the same, that the
 # tools differ in the fields CLC_CMP named, packages the same; or, when
-# MIRROR serves none of them or is not given to make (the default is
-# never asked), that no root can be held to it.
+# MIRROR, given or the default, serves none of them, that no root can be
+# held to it.
 CLC_WHICH = ms= gs= n=; mp=$${m\#\#*pkgs=}; mp=$${mp%% *}; \
 	gp=$${g\#\#*pkgs=}; gp=$${gp%% *}; \
-	if [ '$(origin MIRROR)' = file ]; then echo "glibc-root: no" \
-	    "MIRROR given, so no root can be held to it (make" \
-	    "glibc-root MIRROR=...)" >&2; else \
 	ms=$$($(call clc_served,$(MUSL_ARCH),$(foreach d,$(MUSL_REPO_DIRS), \
 	    --repository=$(MIRROR)$(d)))); \
 	gs=$$($(call clc_served,$(GLIBC_ARCH),--repository=$(MIRROR))); \
 	[ -n "$$ms" ] && [ -n "$$gs" ] || echo "glibc-root: MIRROR" \
 	    "($(MIRROR)) does not serve each of CLC_PKGS for both arches:" \
-	    "no root can be held to it" >&2; fi; \
+	    "no root can be held to it" >&2; \
 	[ -z "$$ms" ] || [ "$$mp" = "$$ms" ] || { n=1; echo "glibc-root:" \
 	    "the musl root's CLC packages are not MIRROR's ($(MIRROR):" \
 	    "$$ms): make it again from empty, from MIRROR (remove" \
@@ -1467,7 +1452,6 @@ $(GPUFW_DIR)/mirror: gpu-fw-stamp
 	    printf '%s\n' '$(MIRROR)' > $@
 gpu-fw-stamp:
 $(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
-	$(call mirror_given,gpu-fw)
 	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
 	install -d $(GPUFW_DIR)/root/var/db/xbps/keys
 	cp /var/db/xbps/keys/*.plist $(GPUFW_DIR)/root/var/db/xbps/keys/

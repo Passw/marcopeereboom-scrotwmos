@@ -144,14 +144,17 @@ done
 # The build's version check (the Makefile's nvidia_pin_said), on an
 # xbps-query of our own first in PATH, so no mirror is read: the
 # mirror's nvidia at the pin's version passes, another refuses, and with
-# no MIRROR given the line says it was not checked.
+# no MIRROR given the default mirror is the one asked.
 _w=$(mktemp -d "${TMPDIR:-/tmp}/tkp.XXXXXX")
 _v=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
+_def=$(sed -n 's/^MIRROR ?= //p' "$ROOT/Makefile")
 pin_said() {
-	printf '#!/bin/sh\necho %s\n' "$1" > "$_w/xbps-query"
+	printf '#!/bin/sh\necho "$*" > %s/args\necho %s\n' "$_w" "$1" \
+	    > "$_w/xbps-query"
 	chmod 0755 "$_w/xbps-query"
-	PATH="$_w:$PATH" make -s -C "$ROOT" BUILDDIR="$_w/b" MUSLROOT="$_w/m" \
-	    $2 --eval 'tkp_pin: ; $(nvidia_pin_said)' tkp_pin 2>&1 | grep '^kernel:'
+	env -u MAKEFLAGS -u MFLAGS -u MIRROR PATH="$_w:$PATH" make -s \
+	    -C "$ROOT" BUILDDIR="$_w/b" MUSLROOT="$_w/m" $2 \
+	    --eval 'tkp_pin: ; $(nvidia_pin_said)' tkp_pin 2>&1 | grep '^kernel:'
 }
 pin_said "nvidia-${_v}_1" MIRROR=http://mirror.test/current |
     grep -q "nvidia $_v is http://mirror.test/current's (nvidia-${_v}_1)" &&
@@ -161,10 +164,11 @@ pin_said "nvidia-0.0.1_1" MIRROR=http://mirror.test/current |
     grep -q "has 'nvidia-0.0.1_1', the graft is nvidia $_v" &&
     pass "the version check refuses another nvidia" ||
     fail "the version check passed another nvidia"
-pin_said "nvidia-${_v}_1" "" |
-    grep -q "nvidia $_v not held to a mirror (no MIRROR given)" &&
-    pass "with no MIRROR the version check says it did not check" ||
-    fail "with no MIRROR the version check said nothing"
+[ -n "$_def" ] && pin_said "nvidia-${_v}_1" "" |
+    grep -qF "nvidia $_v is $_def's (nvidia-${_v}_1)" &&
+    grep -qF -- "--repository=$_def/nonfree" "$_w/args" &&
+    pass "with no MIRROR the version check asks the default mirror" ||
+    fail "with no MIRROR the version check did not ask the default"
 rm -rf "$_w"
 
 # dom0 offers modifiers on a part with no LLC only with the ASYNC patch.
