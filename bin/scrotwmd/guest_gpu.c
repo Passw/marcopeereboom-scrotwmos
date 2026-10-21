@@ -132,13 +132,19 @@ node_say(const char *name, const char *what, int e)
 	guest_say(line);
 }
 
-int
-ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid)
+/*
+ * Each name in dri that starts with prefix and is a character device of
+ * DRM's major and a minor lo to hi - 1, given to uid and gid, 0600;
+ * kind names the nodes in what it says (ggpu_nodes, ggpu_cards).
+ */
+static int
+give_nodes(int dri, int sys, const char *prefix, unsigned int lo,
+    unsigned int hi, const char *kind, uint32_t uid, uint32_t gid)
 {
 	struct dirent	*e;
 	struct stat	 st;
 	DIR		*d;
-	char		 to[GGPU_LINE];
+	char		 to[GGPU_LINE], no[GGPU_LINE];
 	unsigned int	 mn;
 	int		 dfd, fd, n = 0, err;
 
@@ -151,7 +157,7 @@ ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid)
 		return (0);
 	}
 	while ((e = readdir(d)) != NULL) {
-		if (strncmp(e->d_name, GGPU_RENDER, strlen(GGPU_RENDER)) != 0)
+		if (strncmp(e->d_name, prefix, strlen(prefix)) != 0)
 			continue;
 		/* A link is opened as itself, and refused below. */
 		fd = openat(dri, e->d_name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
@@ -167,8 +173,10 @@ ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid)
 		mn = minor(st.st_rdev);
 		if (!S_ISCHR(st.st_mode) ||
 		    major(st.st_rdev) != GGPU_DRM_MAJOR ||
-		    mn < GGPU_RENDER_MIN || mn >= GGPU_RENDER_MAX) {
-			node_say(e->d_name, "left alone: not a render node", 0);
+		    mn < lo || mn >= hi) {
+			(void)snprintf(no, sizeof(no), "left alone: not a %s",
+			    kind);
+			node_say(e->d_name, no, 0);
 			(void)close(fd);
 			continue;
 		}
@@ -192,6 +200,20 @@ ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid)
 	}
 	(void)closedir(d);
 	return (n);
+}
+
+int
+ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid)
+{
+	return (give_nodes(dri, sys, GGPU_RENDER, GGPU_RENDER_MIN,
+	    GGPU_RENDER_MAX, "render node", uid, gid));
+}
+
+int
+ggpu_cards(int dri, int sys, uint32_t uid, uint32_t gid)
+{
+	return (give_nodes(dri, sys, GGPU_CARD, 0, GGPU_CARD_MAX,
+	    "primary node", uid, gid));
 }
 
 int

@@ -970,15 +970,17 @@ mesa_bind(int mesa)
  * NVIDIA's stack (guest_nv.h), after the GPU's render node is the
  * user's and before the fork: the root's NVIDIA libraries and the
  * firmware the kernel driver's version, then the driver's device files
- * the user's.  gnv, the archive's compositor, back when all of it holds;
- * else closed, said, and -1: the agent draws, with pixman.
+ * the user's, and the GPU's primary node, which NVIDIA's EGL opens for a
+ * Wayland client (ggpu_cards).  gnv, the archive's compositor, back when
+ * all of it holds; else closed, said, and -1: the agent draws, with
+ * pixman.
  */
 static int
 nv_ready(int gnv, const struct guest_user *u)
 {
 	struct gnv_node	nodes[GNV_NODES_MAX];
 	char		ver[GNV_VERSION_MAX], line[GNV_LINE];
-	int		proc, root, dev, n = -1, ok = -1;
+	int		proc, root, dev, dri, sys, n = -1, ok = -1;
 
 	proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
@@ -988,6 +990,19 @@ nv_ready(int gnv, const struct guest_user *u)
 	    (n = gnv_devices(proc, nodes, GNV_NODES_MAX)) > 0 &&
 	    gnv_nodes(dev, nodes, n, (uid_t)u->uid, (gid_t)u->gid) == 0)
 		ok = 0;
+	if (ok == 0 && (dri = open("/dev/dri", O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) == -1)
+		say_err("gpu: /dev/dri", errno);
+	else if (ok == 0) {
+		sys = open("/sys/class/drm", O_RDONLY | O_DIRECTORY |
+		    O_CLOEXEC);
+		if (ggpu_cards(dri, sys, u->uid, u->gid) == 0)
+			guest_say("gpu: no primary node given: NVIDIA's EGL "
+			    "finds no Wayland display\n");
+		if (sys >= 0)
+			(void)close(sys);
+		(void)close(dri);
+	}
 	if (proc >= 0)
 		(void)close(proc);
 	if (root >= 0)

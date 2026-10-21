@@ -36,10 +36,12 @@
 /* The longest line ggpu_path or ggpu_nodes says, with its NUL. */
 #define GGPU_LINE	128
 
-/* A render node's name in /dev/dri, and its minors. */
+/* A render node's and a primary node's names in /dev/dri, and their minors. */
 #define GGPU_RENDER		"renderD"
 #define GGPU_RENDER_MIN		128	/* drivers/gpu/drm/drm_drv.c */
 #define GGPU_RENDER_MAX		192
+#define GGPU_CARD		"card"
+#define GGPU_CARD_MAX		64	/* a primary node's minors: 0 to 63 */
 
 /*
  * The driver Mesa's loader takes in place of the kernel's name: "zink"
@@ -73,6 +75,14 @@ int	ggpu_render(int dri);
  * -1, as the GPU stack finds it there, and said.  The nodes given.
  */
 int	ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid);
+
+/*
+ * The same for each card* in dri, a primary node (a minor under
+ * GGPU_CARD_MAX), under NVIDIA's stack alone (guest_nv.h): its EGL on a
+ * Wayland display opens the GPU's primary node to match the device the
+ * compositor names (egl-wayland).  The nodes given.
+ */
+int	ggpu_cards(int dri, int sys, uint32_t uid, uint32_t gid);
 
 /*
  * Whether card0, open as card, takes PID 1's frames (fb_open;

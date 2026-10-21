@@ -431,6 +431,8 @@ owner(void)
 	}
 	ok &= mknode(d, "renderD128", 0666, makedev(226, 128)) == 0;
 	ok &= mknode(d, "card0", 0666, makedev(226, 0)) == 0;
+	ok &= mknode(d, "card1", 0666, makedev(226, 128)) == 0;
+	ok &= mknode(d, "card2", 0666, makedev(226, 64)) == 0;
 	ok &= mknode(d, "target", 0666, makedev(226, 129)) == 0;
 	ok &= symlinkat("target", d, "renderD129") == 0;
 	ok &= mknode(d, "renderD130", 0644, 0) == 0;
@@ -442,7 +444,8 @@ owner(void)
 	ino = st.st_ino;
 	check(ok, "a fake /dev/dri: renderD128, card0, a link, a file, a "
 	    "device of major 1, one of a card minor, one past the render "
-	    "minors; renderD128 in a fake /sys/class/drm");
+	    "minors; renderD128 in a fake /sys/class/drm; card1 of a render "
+	    "minor, card2 of minor 64");
 
 	/* Ids not the test's own: only what PID 1 asks can name them. */
 	said[0] = '\0';
@@ -503,8 +506,28 @@ owner(void)
 	    "fchownat refused: nothing given, said");
 	check(nfds() == start, "every descriptor closed, refused too");
 
+	/* NVIDIA's stack: the primary node too, card0 alone. */
+	said[0] = '\0';
+	ch_reset();
+	n = ggpu_cards(d, sys, 4242, 4243);
+	check(n == 1 && (mode_of(d, "card0") & 07777) == 0600 &&
+	    ch.chowns == 1 && ch.uid == 4242 && ch.gid == 4243 &&
+	    strstr(said, "gpu: card0 given to uid 4242, 0600\n") != NULL,
+	    "ggpu_cards: card0 the user's, 0600, said");
+	check((mode_of(d, "card1") & 07777) == 0666 &&
+	    strstr(said, "gpu: card1 left alone: not a primary node\n") != NULL,
+	    "ggpu_cards: a card of a render minor left alone, said");
+	check((mode_of(d, "card2") & 07777) == 0666 &&
+	    strstr(said, "gpu: card2 left alone: not a primary node\n") != NULL,
+	    "ggpu_cards: minor 64, past the primary ones, left alone");
+	check(strstr(said, "renderD") == NULL,
+	    "ggpu_cards: nothing said of a renderD*");
+	check(nfds() == start, "ggpu_cards: every descriptor closed");
+
 	(void)unlinkat(d, "renderD128", 0);
 	(void)unlinkat(d, "card0", 0);
+	(void)unlinkat(d, "card1", 0);
+	(void)unlinkat(d, "card2", 0);
 	(void)unlinkat(d, "target", 0);
 	(void)unlinkat(d, "renderD129", 0);
 	(void)unlinkat(d, "renderD130", 0);
