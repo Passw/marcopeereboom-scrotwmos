@@ -133,7 +133,7 @@ struct gpu_row {
 	 * each from its measure, 0 until then: the VRAM size the scrub
 	 * takes, the most bytes the card may keep, and its backend's
 	 * scratch registers, and the BAR its backend reaches VRAM through.  A
- * size of 0 is never clean.
+	 * size of 0 is never clean.
 	 */
 	uint64_t		 scrub_size;
 	uint64_t		 scrub_left;

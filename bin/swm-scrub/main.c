@@ -29,6 +29,8 @@
 #include <sys/stat.h>
 
 #include <dirent.h>
+#include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -83,14 +85,18 @@ main(void)
 
 	/*
 	 * devtmpfs, for the port's node: the kernel mounts it on its own
-	 * only over a root it mounted, never over an initramfs, ours.
+	 * only over a root it mounted, never over an initramfs, ours.  With
+	 * either mount failed there is no port or no device: said on the
+	 * console, then the power off, which the host reads as no report.
 	 */
-	(void)mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC,
-	    NULL);
-	(void)mkdir("/sys", 0555);
-	(void)mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
-	    NULL);
-	if ((fd = port_open()) >= 0) {
+	if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0)
+		warn("devtmpfs");
+	else if ((mkdir("/sys", 0555) != 0 && errno != EEXIST) ||
+	    mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+	    NULL) != 0)
+		warn("sysfs");
+	else if ((fd = port_open()) >= 0) {
 		scrub_serve(fd, "", scrub_io_open, SCRUB_SEED_REST_MS);
 		(void)fsync(fd);
 	}
