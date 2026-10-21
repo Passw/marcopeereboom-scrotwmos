@@ -1,0 +1,250 @@
+<!doctype html>
+<!--
+ Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+
+ Permission to use, copy, modify, and distribute this software for any
+ purpose with or without fee is hereby granted, provided that the above
+ copyright notice and this permission notice appear in all copies.
+
+ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+ vm_d0.html -- the browser bench's page for the browser measure,
+ loaded from the guest's
+ root as a file.  Its phases, as the bench's: webgl, a shader over the
+ whole canvas; canvas2d, 1500 circles; scroll, a long document; and
+ heavy, a shader whose frames take long on the GPU (M4).  Each phase
+ warms 2 s, then counts its animation frames for run ms.  The hash
+ picks them: #phases=webgl,canvas2d,scroll&run=8000&heavy=400&tag=ff1.
+
+ Each animation frame bumps a counter and draws it in a strip at the top
+ and one at the bottom of the page, for the stand-in for dom0
+ (regress/vm_d0.c) to read from the pixel window: 24 cells, red, blue,
+ then 22 bits, least first, white for one, black for zero.
+
+ It says on the console, one line each, which the browser writes to its
+ stdout or stderr and the guest's compositor logs:
+
+	BENCH tag start WxH
+	BENCH tag renderer <the WebGL renderer>
+	BENCH tag phase name fps F p50 A p99 B over20 N c0 X c1 Y span S
+	BENCH tag done
+
+ where c0 and c1 are the counters of the phase's first and last counted
+ frames and span their distance in ms.  Then it closes its window.
+-->
+<html><head><meta charset="utf-8"><title>vm_d0</title>
+<style>
+html,body{margin:0;padding:0;background:#fff;font:16px sans-serif}
+canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;display:none}
+#doc p{margin:0 0 8px 0;padding:8px}
+#doc .b{height:120px;margin:8px}
+.strip{position:fixed;left:0;width:100vw;height:12px;z-index:10;
+  display:grid;grid-template-columns:repeat(24,1fr)}
+.strip div{background:#000}
+#top{top:0}
+#bot{bottom:0}
+</style></head>
+<body>
+<canvas id="gl"></canvas><canvas id="c2"></canvas>
+<div id="doc"></div>
+<div class="strip" id="top"></div><div class="strip" id="bot"></div>
+<script>
+"use strict";
+const WARM = 2000;
+const arg = {};
+location.hash.slice(1).split("&").forEach(kv => {
+  const i = kv.indexOf("=");
+  if (i > 0) arg[kv.slice(0, i)] = kv.slice(i + 1);
+});
+const RUN = +(arg.run || 8000), TAG = arg.tag || "run";
+const HEAVY = +(arg.heavy || 400);
+const NBITS = 22;
+
+function say(s) { console.log("BENCH " + TAG + " " + s); }
+
+/* The strips: cells 0 and 1 red and blue, then the counter's bits. */
+const cells = [];
+let count = 0, shownbits = -1;
+["top", "bot"].forEach(id => {
+  const s = document.getElementById(id);
+  for (let i = 0; i < 24; i++) {
+    const c = document.createElement("div");
+    if (i === 0) c.style.background = "#f00";
+    if (i === 1) c.style.background = "#00f";
+    s.appendChild(c);
+    if (i >= 2) cells.push([id, i - 2, c]);
+  }
+});
+function show(n) {
+  const diff = shownbits < 0 ? ~0 : (n ^ shownbits);
+  for (const [, b, c] of cells)
+    if (diff & (1 << b))
+      c.style.background = (n >> b) & 1 ? "#fff" : "#000";
+  shownbits = n;
+}
+
+/* One animation loop: the counter, then the phase's step. */
+let step = null;
+function frame(ts) {
+  count = (count + 1) & ((1 << NBITS) - 1);
+  show(count);
+  if (step) step(ts, count);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function run(name, f) {
+  return new Promise(done => {
+    const t = [], c = []; let t0 = null;
+    step = (ts, n) => {
+      f(ts);
+      if (t0 === null) t0 = ts;
+      if (ts - t0 > WARM) { t.push(ts); c.push(n); }
+      if (ts - t0 > WARM + RUN) {
+        step = null;
+        const d = [];
+        for (let i = 1; i < t.length; i++) d.push(t[i] - t[i - 1]);
+        d.sort((a, b) => a - b);
+        const span = t[t.length - 1] - t[0];
+        say("phase " + name +
+          " fps " + ((t.length - 1) / (span / 1000)).toFixed(1) +
+          " p50 " + d[Math.floor(d.length * 0.5)].toFixed(2) +
+          " p99 " + d[Math.floor(d.length * 0.99)].toFixed(2) +
+          " over20 " + d.filter(x => x > 20).length +
+          " c0 " + c[0] + " c1 " + c[c.length - 1] +
+          " span " + span.toFixed(0) +
+          " size " + innerWidth + "x" + innerHeight);
+        done();
+      }
+    };
+  });
+}
+
+function shaderpage(fs, name) {
+  const cv = document.getElementById("gl");
+  cv.style.display = "block";
+  cv.width = innerWidth * devicePixelRatio;
+  cv.height = innerHeight * devicePixelRatio;
+  const g = cv.getContext("webgl", { antialias: false });
+  if (!g) { say("renderer none"); return Promise.resolve(); }
+  const ext = g.getExtension("WEBGL_debug_renderer_info");
+  say("renderer " + (ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) :
+    g.getParameter(g.RENDERER)));
+  const vs = "attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
+  function sh(type, src) {
+    const s = g.createShader(type); g.shaderSource(s, src);
+    g.compileShader(s);
+    if (!g.getShaderParameter(s, g.COMPILE_STATUS))
+      say("shader " + name + ": " + g.getShaderInfoLog(s));
+    return s;
+  }
+  const pr = g.createProgram();
+  g.attachShader(pr, sh(g.VERTEX_SHADER, vs));
+  g.attachShader(pr, sh(g.FRAGMENT_SHADER, fs));
+  g.linkProgram(pr); g.useProgram(pr);
+  const b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b);
+  g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]),
+    g.STATIC_DRAW);
+  g.enableVertexAttribArray(0);
+  g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+  const ut = g.getUniformLocation(pr, "t"), ur = g.getUniformLocation(pr, "r");
+  const un = g.getUniformLocation(pr, "n");
+  g.viewport(0, 0, cv.width, cv.height);
+  return run(name, ts => {
+    g.uniform1f(ut, ts / 1000); g.uniform2f(ur, cv.width, cv.height);
+    if (un) g.uniform1i(un, HEAVY);
+    g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+  }).then(() => { cv.style.display = "none"; });
+}
+
+function webgl() {
+  return shaderpage("precision mediump float;uniform float t;uniform vec2 r;" +
+    "void main(){vec2 u=gl_FragCoord.xy/r;float v=0.;" +
+    "for(int i=0;i<8;i++){float k=float(i);" +
+    "v+=sin(u.x*(10.+k)+t*(1.+k*.1))+cos(u.y*(12.+k)-t*.7);}" +
+    "gl_FragColor=vec4(.5+.5*sin(v),.5+.5*sin(v+2.),.5+.5*sin(v+4.),1.);}",
+    "webgl");
+}
+
+/* M4's slow client: the same shader, n times a pixel. */
+function heavy() {
+  return shaderpage("precision highp float;uniform float t;uniform vec2 r;" +
+    "uniform int n;" +
+    "void main(){vec2 u=gl_FragCoord.xy/r;float v=0.;" +
+    "for(int i=0;i<65536;i++){if(i>=n)break;float k=mod(float(i),8.);" +
+    "v+=sin(u.x*(10.+k)+t*(1.+k*.1)+v*.001)+cos(u.y*(12.+k)-t*.7);}" +
+    "gl_FragColor=vec4(.5+.5*sin(v),.5+.5*sin(v+2.),.5+.5*sin(v+4.),1.);}",
+    "heavy");
+}
+
+function canvas2d() {
+  const cv = document.getElementById("c2");
+  cv.style.display = "block";
+  cv.width = innerWidth * devicePixelRatio;
+  cv.height = innerHeight * devicePixelRatio;
+  const c = cv.getContext("2d");
+  const n = 1500, o = [];
+  for (let i = 0; i < n; i++)
+    o.push({ x: Math.random() * cv.width, y: Math.random() * cv.height,
+      vx: Math.random() * 6 - 3, vy: Math.random() * 6 - 3,
+      r: 4 + Math.random() * 20, h: Math.floor(Math.random() * 360) });
+  return run("canvas2d", () => {
+    c.fillStyle = "#fff"; c.fillRect(0, 0, cv.width, cv.height);
+    for (const p of o) {
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < 0 || p.x > cv.width) p.vx = -p.vx;
+      if (p.y < 0 || p.y > cv.height) p.vy = -p.vy;
+      c.fillStyle = "hsl(" + p.h + ",70%,50%)";
+      c.beginPath(); c.arc(p.x, p.y, p.r, 0, 6.283); c.fill();
+    }
+  }).then(() => { cv.style.display = "none"; });
+}
+
+function scroll() {
+  const d = document.getElementById("doc");
+  const words = "lorem ipsum dolor sit amet consectetur adipiscing elit sed " +
+    "do eiusmod tempor incididunt ut labore et dolore magna aliqua";
+  for (let i = 0; i < 600; i++) {
+    if (i % 5 === 0) {
+      const b = document.createElement("div");
+      b.className = "b";
+      b.style.background = "linear-gradient(90deg,hsl(" + (i * 37 % 360) +
+        ",60%,60%),hsl(" + (i * 53 % 360) + ",60%,40%))";
+      d.appendChild(b);
+    }
+    const p = document.createElement("p");
+    p.textContent = i + " " + words + " " + words + " " + words;
+    d.appendChild(p);
+  }
+  window.scrollTo(0, 0);
+  return run("scroll", () => {
+    if (window.scrollY + innerHeight >= document.body.scrollHeight - 50)
+      window.scrollTo(0, 0);
+    else
+      window.scrollBy(0, 12);
+  }).then(() => { d.textContent = ""; });
+}
+
+async function main() {
+  for (let i = 0; i < 50 && innerWidth < screen.width * 0.95; i++)
+    await new Promise(r => setTimeout(r, 100));
+  await new Promise(r => setTimeout(r, 1000));
+  say("start " + innerWidth + "x" + innerHeight + " screen " +
+    screen.width + "x" + screen.height);
+  const want = (arg.phases || "webgl,canvas2d,scroll").split(",");
+  const phases = { webgl: webgl, canvas2d: canvas2d, scroll: scroll,
+    heavy: heavy };
+  for (const p of want)
+    if (phases[p])
+      await phases[p]();
+  say("done");
+  setTimeout(() => window.close(), 500);
+}
+main();
+</script></body></html>

@@ -55,6 +55,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy \
+	$(B)/test_vm_d0 \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
@@ -159,6 +160,11 @@ $(B)/test_guest_frame: test_guest_frame.c ../bin/scrotwmd/guest_frame.c ../bin/s
 # a device, and of fchmodat2 and fchownat, which record what PID 1 asks
 # of a node an unprivileged test cannot give away: libdrm's calls and
 # guest_say are the test's own.
+$(B)/test_vm_d0: test_vm_d0.c vm_d0_strip.c vm_d0.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined \
+	    $(LDFLAGS) -o $@ test_vm_d0.c \
+	    vm_d0_strip.c
+
 $(B)/test_guest_gpu: test_guest_gpu.c ../bin/scrotwmd/guest_gpu.c ../bin/scrotwmd/guest_gpu.h | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=fstat,--wrap=syscall,--wrap=fchownat test_guest_gpu.c ../bin/scrotwmd/guest_gpu.c
 
@@ -1290,10 +1296,46 @@ $(B)/gpu_rom_probe: gpu_rom_probe.c ../lib/libdigest/sha256.c \
     ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_rom_probe.c ../lib/libdigest/sha256.c
 
+# The stand-in for dom0 in the measure (doc/design-vfio-copyout.md,
+# "The measure", decision 11): vm_wire_test's hold mode with vm_d0.c,
+# which shows the window on the host's Intel GPU.  Built on demand, not
+# by all: it needs the host's EGL, GLES2 and GBM.
+$(B)/vm_d0: vm_wire_test.c vm_d0.c vm_d0_strip.c vm_d0.h $(LIBBUS) \
+    $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -DVM_D0 $(LDFLAGS) -o $@ vm_wire_test.c vm_d0.c \
+		vm_d0_strip.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT) \
+		$$(pkg-config --cflags --libs egl glesv2 gbm)
+
+# The measure's page and settings for a session on the host
+# (regress/vfio_start.sh none, M5), as the guest volume has them.
+measure-files:
+	install -D -m 0644 vm_d0.html $(B)/vm_d0.files/vm_d0.html
+	install -D -m 0644 vm_d0.user.js $(B)/vm_d0.files/ff/user.js
+	install -D -m 0644 vm_d0.chromium $(B)/vm_d0.files/chromium
+
+# The measure's guest volume: the test page (vm_d0.html), the browsers'
+# settings beside it, vm_color_client and gl_probe in the root ROOT, then its
+# volume VOL made again from it (scripts/mkvolume.sh), as root.
+measure-volume: $(B)/vm_color_client $(B)/gl_probe
+	@[ -n "$(ROOT)" ] && [ -n "$(VOL)" ] && [ -f "$(ROOT)/etc/os-release" ] || \
+	    { echo "measure-volume: ROOT=<a guest root> VOL=<its volume>" >&2; \
+	    exit 1; }
+	sudo -n install -D -m 0644 vm_d0.html $(ROOT)/usr/share/vm_d0/vm_d0.html
+	sudo -n install -D -m 0644 vm_d0.user.js $(ROOT)/usr/share/vm_d0/ff/user.js
+	sudo -n install -D -m 0644 vm_d0.chromium $(ROOT)/usr/share/vm_d0/chromium
+	sudo -n install -D -m 0755 $(B)/vm_color_client \
+	    $(ROOT)/usr/local/bin/vm_color_client
+	sudo -n install -D -m 0755 $(B)/gl_probe $(ROOT)/usr/local/bin/gl_probe
+	sudo -n env MKVOLUME_REBUILD=1 sh ../scripts/mkvolume.sh $(ROOT) \
+	    $(VOL) $${VOLSIZE:-8G}
+
 # What the card probes run as root on the host (regress/ada_hold.sh and
 # its callers), and what VM A's guest runs (scrub_probe_vk, Vulkan).
 ada-probes: $(B)/scrub_probe $(B)/scrub_probe_vk $(B)/vfio_start \
-    $(B)/pci_client $(B)/gpu_rom_probe
+    $(B)/pci_client $(B)/gpu_rom_probe $(B)/vm_wire_test $(B)/vm_d0 \
+    $(B)/win_copy
 
 # test_vm_panic.sh's /init: static, alone in its initramfs.
 $(B)/panic_client: panic_client.c | $(B)
@@ -1488,6 +1530,7 @@ SUITES = test_tally \
 	test_mon_scrub \
 	test_gpu_rom \
 	test_frame_copy \
+	test_vm_d0 \
 	test_gpu_cfg \
 	test_fbuf \
 	test_vm_frames \
@@ -1667,6 +1710,12 @@ $(OK)/test_guest_frame: $(B)/test_guest_frame | $(OK)
 $(OK)/test_guest_fb: $(B)/test_guest_fb | $(OK)
 	@echo "=== Running which card0 takes PID 1's frames (fake DRM) ==="
 	@$(B)/test_guest_fb
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_d0: $(B)/test_vm_d0 | $(OK)
+	@echo "=== Running the stand-in for dom0: strips and counts ==="
+	@$(B)/test_vm_d0
 	@echo ""
 	@touch $@
 
@@ -2691,7 +2740,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes nested-scrub nested-handoff swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-scrub nested-handoff swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

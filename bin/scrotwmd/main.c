@@ -3632,6 +3632,18 @@ fcopy_damage(const struct wlr_output_state *state)
 }
 
 /*
+ * A test build (SWD_COPY_NO_READ) issues no read and sends no frame: the
+ * measure's rendering only (doc/design-vfio-copyout.md, "The measure").
+ * The waiting read, where GLES 3.0 or BGRA reads are missing, is not
+ * this path and still reads.
+ */
+#ifdef SWD_COPY_NO_READ
+#define FCOPY_READS	0
+#else
+#define FCOPY_READS	1
+#endif
+
+/*
  * The frame just committed: its read issued, never waited on.  A
  * renderer's first read says which fence its reads wait on.
  */
@@ -3640,6 +3652,8 @@ fcopy_issue(struct wlr_buffer *b)
 {
 	static int	said;
 
+	if (!FCOPY_READS)
+		return;
 	/* Larger than the window: not read, its damage kept, said once. */
 	if ((uint64_t)b->width * FC_BPP * (uint64_t)b->height > shm_size &&
 	    !said) {

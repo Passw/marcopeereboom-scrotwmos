@@ -1,0 +1,13 @@
+--ozone-platform=wayland
+--kiosk
+--no-first-run
+--no-default-browser-check
+--disable-background-networking
+--disable-component-update
+--disable-sync
+--no-pings
+--disable-domain-reliability
+--password-store=basic
+--ignore-gpu-blocklist
+--enable-logging=stderr
+--v=0

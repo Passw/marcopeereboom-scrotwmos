@@ -48,7 +48,12 @@ PROG = $(B)/scrotwmd
 GLSYNC = $(B)/scrotwmd-glsync
 GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
 
-all: $(PROG) $(GLSYNC)
+# A test build that reads no frame (main.c SWD_COPY_NO_READ), for the
+# rendering-only runs of the browser measure.  Never shipped.
+NOREAD = $(B)/scrotwmd-noread
+NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
+
+all: $(PROG) $(GLSYNC) $(NOREAD)
 
 $(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
@@ -94,6 +99,12 @@ $(B)/main-glsync.o: main.c $(PROTO_HDR) Makefile | $(B)
 
 $(GLSYNC): $(GLSYNC_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(GLSYNC_OBJS) $(LDLIBS)
+
+$(B)/main-noread.o: main.c $(PROTO_HDR) Makefile | $(B)
+	$(CC) $(CFLAGS) -DSWD_COPY_NO_READ -MMD -MP -c -o $@ main.c
+
+$(NOREAD): $(NOREAD_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
+	$(CC) $(LDFLAGS) -o $@ $(NOREAD_OBJS) $(LDLIBS)
 
 $(B)/frame_copy.o: frame_copy.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_copy.c

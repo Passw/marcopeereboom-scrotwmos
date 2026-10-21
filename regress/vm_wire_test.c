@@ -42,6 +42,11 @@
  *                           -D the guest's disk, its root.
  *   vm_wire_test -s -W      the same with no GPU device: the guest's
  *                           compositor maps the pixel window.
+ *   vm_wire_test -s -C path the same with no VM: the compositor at path
+ *                           (scrotwmd) run on the host through the none
+ *                           driver, its bus spoken to as a container's:
+ *                           HELLO, then its SHM_CREATE, the window it
+ *                           made (regress/vfio_start.sh).
  *   vm_wire_test -s -G path -R fd
  *                           the same on a 3D path, its socket to
  *                           vmm-gfx on fd: the fake vmm-gfx runs this
@@ -111,6 +116,17 @@
 #include <time.h>
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
+
+#ifdef VM_D0
+#include "vm_d0.h"
+#else
+/* vm_wire_test alone shows nothing: the stand-in is vm_d0's (vm_d0.c). */
+static int d0_open(void) { return (-1); }
+static void d0_frame(void) { }
+static void d0_tick(const uint8_t *win, size_t winlen, uint64_t w,
+    uint64_t h, uint64_t stride) { }
+static int d0_line(const char *line) { return (0); }
+#endif
 
 #define EOF_WAIT_MS	10000	/* a dead VMM's socket closes at once */
 #define DESTROY_MS	10000	/* TERM, then this, then KILL */
@@ -194,20 +210,32 @@ take_fb_prologue(int fd)
 	return (fbfd);
 }
 
-/* Window id configured to the whole output, ow x oh at 0,0. */
+/*
+ * The n windows in sid tiled as a tiling dom0 tiles them: side by side,
+ * each the output's height and an n-th of its width, tiled and active as
+ * swm-wl says (wl_session.c); one window, the whole output at 0,0.
+ */
 static void
-hold_configure(struct bus_conn *conn, uint64_t id, uint32_t ow, uint32_t oh)
+hold_configure(struct bus_conn *conn, const uint64_t *sid, int n,
+    uint32_t ow, uint32_t oh)
 {
 	struct bus_msg	msg;
+	int		i;
 
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
-	msg.hdr.len = sizeof(msg.u.surface_configure);
-	msg.u.surface_configure.surface_id = id;
-	msg.u.surface_configure.width = ow;
-	msg.u.surface_configure.height = oh;
-	if (bus_conn_send(conn, &msg) != 0)
-		errx(1, "send SURFACE_CONFIGURE failed");
+	for (i = 0; i < n; i++) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+		msg.hdr.len = sizeof(msg.u.surface_configure);
+		msg.u.surface_configure.surface_id = sid[i];
+		msg.u.surface_configure.x = (uint64_t)ow * i / n;
+		msg.u.surface_configure.width = (uint64_t)ow * (i + 1) / n -
+		    (uint64_t)ow * i / n;
+		msg.u.surface_configure.height = oh;
+		msg.u.surface_configure.states = BUS_STATE_TILED |
+		    BUS_STATE_ACTIVATED;
+		if (bus_conn_send(conn, &msg) != 0)
+			errx(1, "send SURFACE_CONFIGURE failed");
+	}
 }
 
 /* A SPAWN of cmd, said. */
@@ -252,8 +280,8 @@ hold_center(const uint8_t *win, size_t winlen, uint64_t w, uint64_t h,
  * time: "WxH" is the session's OUTPUT_SIZE, sent, and each window the
  * guest made configured to it; "spawn cmd" is a SPAWN of cmd in the
  * session; an empty line, or stdin's end, lets go.  Meanwhile the bus is
- * read as dom0 reads it: each window the guest makes is configured to
- * the whole output at 0,0, as a tiling dom0 with one window does, and
+ * read as dom0 reads it: the windows the guest makes are tiled across
+ * the output (hold_configure), one window the whole output at 0,0, and
  * each FRAME_DAMAGE's frame is in the pixel window; its size and center
  * pixel are said when either changes,
  *
@@ -264,13 +292,16 @@ hold_center(const uint8_t *win, size_t winlen, uint64_t w, uint64_t h,
  *
  *	WIRE LAST FRAME WxH center 0xRRGGBB, N frames
  *
- * A bus that ends is said once, WIRE BUS EOF, and not read again.
+ * A bus that ends is said once, WIRE BUS EOF, and not read again.  Built
+ * as vm_d0, the stand-in for dom0 (vm_d0.c) also shows the window at its
+ * own output frames, and takes its own lines from stdin ("mark",
+ * "count ...").
  */
 static void
 hold_session(struct bus_conn *conn, int fbfd)
 {
 	struct bus_msg	 msg;
-	struct pollfd	 pfd[2];
+	struct pollfd	 pfd[3];
 	struct stat	 st;
 	uint64_t	 sid[HOLD_SURFACES], frames = 0;
 	uint64_t	 w = 0, h = 0, stride = 0;
@@ -278,7 +309,7 @@ hold_session(struct bus_conn *conn, int fbfd)
 	uint8_t		*win = NULL;
 	size_t		 winlen = 0, n = 0;
 	char		 line[BUS_SPAWN_CMD_MAX + 8], b;
-	int		 i, nsid = 0, bus = 1, rc;
+	int		 i, nsid = 0, bus = 1, rc, d0;
 
 	if (fbfd >= 0 && fstat(fbfd, &st) == 0 && st.st_size > 0) {
 		winlen = (size_t)st.st_size;
@@ -288,6 +319,7 @@ hold_session(struct bus_conn *conn, int fbfd)
 	}
 	if (bus_conn_set_nonblock(conn) != 0)
 		err(1, "hold: the bus nonblocking");
+	d0 = d0_open();
 	printf("WIRE HOLDING\n");
 	(void)fflush(stdout);
 	for (;;) {
@@ -295,7 +327,9 @@ hold_session(struct bus_conn *conn, int fbfd)
 		pfd[0].events = POLLIN;
 		pfd[1].fd = bus ? conn->fd : -1;
 		pfd[1].events = POLLIN;
-		if (poll(pfd, 2, -1) == -1) {
+		pfd[2].fd = d0;
+		pfd[2].events = POLLIN;
+		if (poll(pfd, 3, -1) == -1) {
 			if (errno == EINTR)
 				continue;
 			err(1, "hold: poll");
@@ -312,18 +346,20 @@ hold_session(struct bus_conn *conn, int fbfd)
 			if (msg.hdr.type == BUS_MSG_SURFACE_CREATE &&
 			    nsid < HOLD_SURFACES) {
 				sid[nsid++] = msg.u.surface_create.surface_id;
-				hold_configure(conn, sid[nsid - 1], ow, oh);
+				hold_configure(conn, sid, nsid, ow, oh);
 			} else if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY) {
 				for (i = 0; i < nsid; i++)
 					if (sid[i] ==
 					    msg.u.surface_destroy.surface_id)
 						sid[i] = sid[--nsid];
+				hold_configure(conn, sid, nsid, ow, oh);
 			} else if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE &&
 			    win != NULL) {
 				w = msg.u.frame_damage.width;
 				h = msg.u.frame_damage.height;
 				stride = msg.u.frame_damage.stride;
 				frames++;
+				d0_frame();
 				if (!hold_center(win, winlen, w, h, stride,
 				    &px) || px == last)
 					continue;
@@ -334,6 +370,9 @@ hold_session(struct bus_conn *conn, int fbfd)
 				(void)fflush(stdout);
 			}
 		}
+		/* After the bus: a frame in the window has its FRAME_DAMAGE read. */
+		if (pfd[2].revents & POLLIN)
+			d0_tick(frames ? win : NULL, winlen, w, h, stride);
 		if (!(pfd[0].revents & (POLLIN | POLLHUP)))
 			continue;
 		if (read(STDIN_FILENO, &b, 1) != 1 || (b == '\n' && n == 0))
@@ -345,6 +384,8 @@ hold_session(struct bus_conn *conn, int fbfd)
 		}
 		line[n] = '\0';
 		n = 0;
+		if (d0_line(line))
+			continue;
 		if (strncmp(line, "spawn ", 6) == 0) {
 			hold_spawn(conn, line + 6);
 			continue;
@@ -360,8 +401,7 @@ hold_session(struct bus_conn *conn, int fbfd)
 			errx(1, "send OUTPUT_SIZE failed");
 		printf("WIRE OUTPUT_SIZE %ux%u\n", ow, oh);
 		(void)fflush(stdout);
-		for (i = 0; i < nsid; i++)
-			hold_configure(conn, sid[i], ow, oh);
+		hold_configure(conn, sid, nsid, ow, oh);
 	}
 	if (win != NULL && frames != 0 &&
 	    hold_center(win, winlen, w, h, stride, &px)) {
@@ -375,19 +415,29 @@ hold_session(struct bus_conn *conn, int fbfd)
 }
 
 /*
- * The bus, client side: the fb prologue, then HELLO, then PING.  The
- * pixel window the prologue gave, or -1: the caller's to close.
+ * The bus, client side: the fb prologue, then HELLO, then PING.  A
+ * session that is no VM (daemon) has no prologue: its compositor makes
+ * the pixel window and sends its SHM_CREATE after HELLO.  The pixel
+ * window, or -1: the caller's to close.
  */
 static int
-speak(struct bus_conn *conn)
+speak(struct bus_conn *conn, int daemon)
 {
-	int	fbfd;
+	struct bus_msg	msg;
+	int		fbfd = -1;
 
-	fbfd = take_fb_prologue(conn->fd);
-	if (fbfd >= 0)
+	if (!daemon && (fbfd = take_fb_prologue(conn->fd)) >= 0)
 		printf("WIRE FB-WINDOW-OK\n");
 	if (bus_conn_handshake_client(conn) != 0)
 		errx(1, "handshake failed");
+	if (daemon && bus_conn_recv_fd(conn, &msg, &fbfd) == 0) {
+		if (msg.hdr.type == BUS_MSG_SHM_CREATE && fbfd >= 0)
+			printf("WIRE FB-WINDOW-OK\n");
+		else if (fbfd >= 0) {
+			(void)close(fbfd);
+			fbfd = -1;
+		}
+	}
 	printf("WIRE HANDSHAKE-OK (peer v%u.%u)\n",
 	    (unsigned)conn->peer_major, (unsigned)conn->peer_minor);
 	if (bus_conn_ping(conn) != 0)
@@ -444,7 +494,7 @@ run_socket(const char *path)
 	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
 		err(1, "connect %s", path);
 	bus_conn_init(&conn, fd, BUS_ROLE_COMPOSITOR);
-	if ((fbfd = speak(&conn)) >= 0)
+	if ((fbfd = speak(&conn, 0)) >= 0)
 		(void)close(fbfd);
 	(void)close(fd);
 	return (0);
@@ -477,7 +527,7 @@ vfio_group_open(const char *addr)
 static int
 run_session(int kill9, int hold, int window, const char *kpath,
     const char *ipath, const char *gpu, int gfx, const char *vfio,
-    const char *disk)
+    const char *disk, const char *daemon)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
@@ -501,6 +551,11 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	cfg.kernel_path = kpath;
 	cfg.initrd_path = ipath;
 	cfg.disk_path = disk;
+	if (daemon != NULL) {
+		/* No VM: the session's compositor itself, on the host. */
+		cfg.kind = SESSION_KIND_DAEMON;
+		cfg.daemon_path = daemon;
+	}
 	if (vfio != NULL) {
 		cfg.vfio_container = open("/dev/vfio/vfio", O_RDWR | O_CLOEXEC);
 		cfg.vfio_group = vfio_group_open(vfio);
@@ -537,7 +592,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	(void)fflush(stdout);
 
 	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
-	fbfd = speak(&conn);
+	fbfd = speak(&conn, daemon != NULL);
 	if (hold)
 		hold_session(&conn, fbfd);
 	if (fbfd >= 0)
@@ -935,7 +990,7 @@ int
 main(int argc, char **argv)
 {
 	const char	*kpath = NULL, *ipath = NULL, *gpu = NULL;
-	const char	*vfio = NULL, *disk = NULL;
+	const char	*vfio = NULL, *disk = NULL, *daemon = NULL;
 	char		*end;
 	long		 n;
 	int		 ch, spawn = 0, kill9 = 0, hold = 0, window = 0;
@@ -956,8 +1011,11 @@ main(int argc, char **argv)
 		return (run_bench(argv[2]));
 	if (argc > 2 && strcmp(argv[1], "-P") == 0)
 		return (run_pixels(argv + 2));
-	while ((ch = getopt(argc, argv, "D:G:HI:K:R:V:Wks")) != -1) {
+	while ((ch = getopt(argc, argv, "C:D:G:HI:K:R:V:Wks")) != -1) {
 		switch (ch) {
+		case 'C':
+			daemon = optarg;
+			break;
 		case 'D':
 			disk = optarg;
 			break;
@@ -996,7 +1054,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-W | -G path -R fd | -V addr [-D disk]] [-k] [-H] "
+			    "-s [-W | -G path -R fd | -V addr [-D disk] | -C path] [-k] [-H] "
 			    "[-K kernel [-I initrd]] | "
 			    "-B n | -0 fds cmd ... | -P vmm-args ...");
 		}
@@ -1007,9 +1065,12 @@ main(int argc, char **argv)
 		errx(1, "-I needs -K: an initramfs rides on a kernel");
 	if ((gpu == NULL) != (gfx == 0) || (gpu != NULL && window))
 		errx(1, "-G and -R go together, and not with -W");
+	if (daemon != NULL && (kpath != NULL || gpu != NULL || window ||
+	    vfio != NULL || disk != NULL))
+		errx(1, "-C is no VM: no -K, -G, -W, -V or -D");
 	if (spawn && argc == 0)
 		return (run_session(kill9, hold, window, kpath, ipath, gpu,
-		    gfx, vfio, disk));
+		    gfx, vfio, disk, daemon));
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "

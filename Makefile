@@ -1519,6 +1519,26 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 gpu-fw: $(KOUT)/.indexed-gpu-fw
 .PHONY: gpu-fw gpu-fw-stamp
 
+# The rendering-only archive of the measure (doc/design-vfio-copyout.md,
+# "The measure"): the gpu-fw archive with the compositor's test build that
+# reads no frame (scrotwmd-noread) as gpu-compositor/scrotwmd, given as -i
+# by regress/vfio_start.sh's INITRD.  A test build: never indexed, signed
+# or shipped.
+GPUFW_NOREAD = $(GPUFW_DIR)/gpu-fw-noread-$(NVVER).cpio.zst
+$(GPUFW_NOREAD): $(KOUT)/.indexed-gpu-fw gpu-compositor
+	rm -rf $(GPUFW_DIR)/noread
+	mkdir -p $(GPUFW_DIR)/noread
+	cd $(GPUFW_DIR)/noread && zstd -dcq $(KOUT)/$(GPUFW_CPIO) | \
+	    cpio -id --quiet
+	install -m 0755 $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd-noread \
+	    $(GPUFW_DIR)/noread/gpu-compositor/scrotwmd
+	strip --strip-all $(GPUFW_DIR)/noread/gpu-compositor/scrotwmd
+	cd $(GPUFW_DIR)/noread && find gpu-compositor lib -print | \
+	    LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet | zstd -3 -q > $@
+	rm -rf $(GPUFW_DIR)/noread
+gpu-fw-noread: $(GPUFW_NOREAD)
+.PHONY: gpu-fw-noread
+
 # What each static binary of the one Mesa build links: the agent iris,
 # zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
 # driver; none a vtest socket client, RenderDoc or a Vulkan loader

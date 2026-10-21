@@ -31,6 +31,14 @@
  * and ends when the compositor closes it, hangs up or errs.  It speaks
  * the wire itself, with no libwayland: it is static, and the guest has
  * no library to load.
+ *
+ * With -i as its first argument (M4, doc/design-vfio-copyout.md,
+ * "The measure"; installed in the guest root by regress/Makefile's
+ * measure-volume), it writes every pixel of its buffer with the CPU
+ * before each commit, and times the frame callbacks: every
+ * IVAL_EVERY of them it says the intervals between them,
+ *
+ *	vm_color_client: 600 callbacks, interval p50 A ms p99 B ms max C ms
  */
 
 #define _GNU_SOURCE	/* memfd_create(2) */
@@ -45,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define COLOR		0x00336699U	/* test_vm_gpu.sh's COLOR */
@@ -52,6 +61,7 @@
 #define DEF_W		256		/* a configure of 0x0: ours */
 #define DEF_H		256
 #define MSG_MAX		4096		/* libwayland's own bound */
+#define IVAL_EVERY	600		/* -i: callbacks a line */
 
 /*
  * The objects: the display, the registry, the sync; then each new one
@@ -75,6 +85,10 @@ static uint32_t	 conf_w, conf_h;	/* the toplevel's, to come */
 static uint32_t	 buf_id, buf_w, buf_h;	/* the buffer drawn */
 static uint32_t	 frame_id;		/* the callback waited on */
 static int	 configured;
+static int	 ival;			/* -i */
+static uint32_t	*pix;			/* -i: the buffer, mapped */
+static uint32_t	 ivs[IVAL_EVERY], nivs;
+static uint64_t	 last_us;
 
 /* What is queued, sent; with fd beside it when fd >= 0. */
 static void
@@ -204,7 +218,12 @@ buffer_make(uint32_t w, uint32_t h)
 		err(1, "vm_color_client: mmap");
 	for (i = 0; i < w * h; i++)
 		px[i] = COLOR;
-	(void)munmap(px, size);
+	if (ival) {
+		if (pix != NULL)
+			(void)munmap(pix, (size_t)buf_w * buf_h * 4);
+		pix = px;	/* kept: each frame writes it */
+	} else
+		(void)munmap(px, size);
 	/* create_pool: its fd argument rides beside the bytes, not in them. */
 	flush_out(-1);
 	pool = next_id++;
@@ -224,11 +243,15 @@ buffer_make(uint32_t w, uint32_t h)
 	return (id);
 }
 
-/* The buffer, at the configured size, attached, damaged and committed. */
+/*
+ * The buffer, at the configured size, attached, damaged and committed;
+ * with -i, every pixel of it written first.
+ */
 static void
 draw(void)
 {
-	uint32_t	w, h, old = 0;
+	static uint32_t	shade;
+	uint32_t	w, h, old = 0, c, i;
 
 	w = conf_w != 0 ? conf_w : DEF_W;
 	h = conf_h != 0 ? conf_h : DEF_H;
@@ -240,6 +263,11 @@ draw(void)
 		printf("vm_color_client: drawing %ux%u\n", w, h);
 		(void)fflush(stdout);
 	}
+	if (ival) {
+		c = COLOR ^ (++shade & 0x3f);
+		for (i = 0; i < w * h; i++)
+			pix[i] = c;
+	}
 	req(surface, 1, 3, buf_id, 0, 0, 0);		/* attach */
 	req(surface, 2, 4, 0, 0, w, h);		/* damage */
 	frame_id = next_id++;
@@ -248,6 +276,35 @@ draw(void)
 	if (old != 0)
 		req(old, 0, 0, 0, 0, 0, 0);		/* buffer destroy */
 	flush_out(-1);
+}
+
+/* -i: the time since the last frame callback kept; at IVAL_EVERY, said. */
+static void
+interval(void)
+{
+	struct timespec	ts;
+	uint32_t	v[IVAL_EVERY], t, i, j;
+	uint64_t	now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	now = (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+	if (last_us != 0)
+		ivs[nivs++] = (uint32_t)(now - last_us);
+	last_us = now;
+	if (nivs < IVAL_EVERY)
+		return;
+	/* An insertion sort: 600 numbers once every 10 seconds. */
+	for (i = 0; i < IVAL_EVERY; i++) {
+		t = ivs[i];
+		for (j = i; j > 0 && v[j - 1] > t; j--)
+			v[j] = v[j - 1];
+		v[j] = t;
+	}
+	printf("vm_color_client: %u callbacks, interval p50 %.1f ms p99 %.1f "
+	    "ms max %.1f ms\n", IVAL_EVERY, v[IVAL_EVERY / 2] / 1000.0,
+	    v[IVAL_EVERY * 99 / 100 - 1] / 1000.0, v[IVAL_EVERY - 1] / 1000.0);
+	(void)fflush(stdout);
+	nivs = 0;
 }
 
 /* An event's string argument at *p, n bytes left: 0 when it does not fit. */
@@ -312,8 +369,11 @@ event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n)
 		req(xdg_surface, 4, 1, w[0], 0, 0, 0);	/* ack */
 		configured = 1;
 		draw();
-	} else if (obj == frame_id && op == 0 && configured)
+	} else if (obj == frame_id && op == 0 && configured) {
+		if (ival)
+			interval();
 		draw();
+	}
 }
 
 /* What the socket has, read; each whole event in it handled. */
@@ -350,13 +410,14 @@ events(void)
 }
 
 int
-main(void)
+main(int argc, char *argv[])
 {
 	struct sockaddr_un	 sun;
 	const char		*dir, *name;
 	size_t			 at;
 	int			 r;
 
+	ival = argc > 1 && strcmp(argv[1], "-i") == 0;
 	if ((name = getenv("WAYLAND_DISPLAY")) == NULL)
 		name = "wayland-0";
 	dir = getenv("XDG_RUNTIME_DIR");
