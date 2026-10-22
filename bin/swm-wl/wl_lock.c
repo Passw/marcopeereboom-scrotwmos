@@ -376,32 +376,27 @@ lock_create_fallback(struct lock_output *lo, uint32_t w, uint32_t h)
 }
 
 /*
- * Create fallback-covered lock_outputs for all connected outputs.
- * Called from new_lock_handler before send_locked to ensure all
- * outputs are covered by solid black before the client is told
- * the session is locked.
+ * Create fallback-covered lock_outputs for every output in the layout,
+ * one with no region too (manual regions may leave one out): each is
+ * covered by solid black before the client is told the session is
+ * locked, or the native lock draws.
  */
 static void
 lock_cover_all_outputs(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r;
-	struct wl_region	*wr;
+	struct wlr_output_layout_output	*l;
 
-	TAILQ_FOREACH(r, &s->rl, entry) {
+	wl_list_for_each(l, &output_layout->outputs, link) {
 		struct lock_output	*lo;
 		struct wlr_box		 box;
+		struct wlr_output	*out = l->output;
 		int			 w, h;
 
-		wr = WL_REGION(r);
-		if (wr->output == NULL)
-			continue;
-
 		/* Skip if already covered. */
-		if (lock_output_find(wr->output) != NULL)
+		if (lock_output_find(out) != NULL)
 			continue;
 
-		lo = lock_output_new(wr->output);
+		lo = lock_output_new(out);
 		lo->scene_tree = wlr_scene_tree_create(lock_tree);
 		if (lo->scene_tree == NULL) {
 			warnx("lock_cover_all_outputs: "
@@ -410,18 +405,19 @@ lock_cover_all_outputs(void)
 			continue;
 		}
 
-		wlr_output_layout_get_box(output_layout, wr->output, &box);
+		wlr_output_layout_get_box(output_layout, out, &box);
 		wlr_scene_node_set_position(&lo->scene_tree->node,
 		    box.x, box.y);
 
-		wlr_output_effective_resolution(wr->output, &w, &h);
+		wlr_output_effective_resolution(out, &w, &h);
 		lock_create_fallback(lo, (uint32_t)w, (uint32_t)h);
 
 		lo->output_destroy.notify = lock_output_destroy_handler;
-		wl_signal_add(&wr->output->events.destroy,
+		wl_signal_add(&out->events.destroy,
 		    &lo->output_destroy);
 
 		wl_list_insert(&lock_outputs, &lo->link);
+		warnx("lock: output %s covered", out->name);
 	}
 }
 

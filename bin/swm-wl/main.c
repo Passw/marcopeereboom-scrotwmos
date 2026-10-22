@@ -6983,8 +6983,9 @@ output_scanout_buffer(struct wlr_scene_buffer *sb, int sx, int sy,
 
 /*
  * Direct scanout's gate (doc/design-dom0-scanout.md), before the frame
- * is built: open only while every buffer on the output, a hidden one
- * too, is one dom0 gave a session (an allow list: anything else is
+ * is built: open only while every buffer on the output, one covered by
+ * another too (a disabled one, a workspace not shown, is not walked),
+ * is one dom0 gave a session (an allow list: anything else is
  * drawn), never on a second GPU's output (wlroots copies to it and
  * lets the buffer go at the commit, not the flip), never after a
  * failed commit on the plane.  Closed by wlroots' public lock that

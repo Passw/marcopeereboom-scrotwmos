@@ -37,6 +37,11 @@
 # injector's own success and a compositor still answering afterwards
 # prove the one under the lock was, and killed nothing.
 #
+# Then two outputs with the regions on one alone: the lock covers the
+# other too (a floating window can reach an output with no region).
+# Headless, an output with nothing on it is black either way, so the
+# witness is the lock's own line for each output it covers.
+#
 # Usage: sh test_dom0_lock.sh <path/to/wl_testapp>
 # Unlocking needs the root monitor (privsep_screen_verify), so this
 # leg stops locked; it runs unprivileged, as test_dom0_autorun.sh does.
@@ -46,7 +51,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/musl_dom0.sh"
 
-PLAN=9
+PLAN=10
 TESTAPP=${1:?usage: test_dom0_lock.sh <wl_testapp>}
 WLRCTL="$(command -v wlrctl 2>/dev/null || true)"
 WTYPE="$(command -v wtype 2>/dev/null || true)"
@@ -262,4 +267,51 @@ stays_off "a click under the dom0 lock stays off the window" \
 stays_off "a scroll under the dom0 lock stays off the window" \
     '^AXIS ' "$WLRCTL" pointer scroll 5 0
 
+
+# Two outputs, one region: both lock, the prompt on each.
+for _p in $APP_PID $WM_PID; do
+	kill "$_p" 2> /dev/null
+	wait "$_p" 2> /dev/null
+done
+APP_PID=""
+WM_PID=""
+cat > "$WORK/c2.conf" <<EOF
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+region			= screen[1]:1280x800+0+0
+EOF
+env -i PATH=/usr/bin:/bin HOME="$WORK" WLR_BACKENDS=headless \
+    WLR_HEADLESS_OUTPUTS=2 XDG_RUNTIME_DIR="$WORK" \
+    "$MUSL_DOM0_WL" -f "$WORK/c2.conf" > "$WORK/wm.log" 2>&1 &
+WM_PID=$!
+SOCK=""
+_i=0
+while [ $_i -lt 100 ]; do
+	SOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$WORK/wm.log" | head -1)
+	[ -n "$SOCK" ] && [ -S "$WORK/$SOCK" ] && break
+	SOCK=""
+	sleep 0.1
+	_i=$((_i + 1))
+done
+_cov=0
+if [ -n "$SOCK" ]; then
+	wenv "$WTYPE" -M alt -M shift -k Delete -m shift -m alt || true
+	_i=0
+	while [ $_i -lt 30 ] && [ $_cov -lt 2 ]; do
+		sleep 0.1
+		_cov=$(grep -c 'lock: output HEADLESS-[12] covered' \
+		    "$WORK/wm.log")
+		_i=$((_i + 1))
+	done
+fi
+if [ "$_cov" -eq 2 ]; then
+	pass "two outputs, one region: the lock covers both"
+else
+	grep 'lock:' "$WORK/wm.log" | sed 's/^/    /'
+	fail "two outputs, one region: the lock covers both"
+fi
 tally_done
