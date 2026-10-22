@@ -1177,6 +1177,7 @@ struct bus_frame_buffer {
 	int				 fd;
 	struct wl_event_source		*watch;	/* while pending */
 	struct wl_listener		 release;	/* till the state table frees it */
+	bool				 given;	/* dom0 made it: it may take a plane */
 };
 
 /* Refusals in a session's life, then BUF_FORMATS n 0 and an alert. */
@@ -1429,7 +1430,23 @@ bus_fb_freed(void *h)
 	/* Owed nothing now: a plane that still holds it never reaches bs. */
 	wl_list_remove(&fb->release.link);
 	wl_list_init(&fb->release.link);
+	fb->bs = NULL;
 	wlr_buffer_drop(&fb->base);
+}
+
+/*
+ * Scanout's allow list (doc/design-dom0-scanout.md): a buffer dom0 made
+ * and gave a session it still holds, and nothing else.
+ */
+const struct bus_session *
+bus_buffer_given(struct wlr_buffer *b)
+{
+	struct bus_frame_buffer	*fb;
+
+	if (b == NULL || b->impl != &bus_fb_impl)
+		return (NULL);
+	fb = wl_container_of(b, fb, base);
+	return (fb->given ? fb->bs : NULL);
 }
 
 /* Held by anything: the scene, its texture, the display's plane. */
@@ -1762,6 +1779,7 @@ bus_buf_give_one(struct bus_session *bs)
 		close(keep);
 		return (-1);
 	}
+	fb->given = true;
 	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0) {
 		wlr_buffer_drop(&fb->base);
 		close(keep);

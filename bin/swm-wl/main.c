@@ -29,6 +29,7 @@
 #include "dom0_record.h"
 #include "lib/libbus/bus_msg.h"
 
+#include <wlr/backend/drm.h>
 #include <wlr/backend/libinput.h>
 #include <wlr/backend/session.h>
 #include <wlr/types/wlr_buffer.h>
@@ -6967,6 +6968,83 @@ output_rec_frame(struct wl_output *wlo, bool need)
 }
 #endif
 
+/* A buffer on the output that may not take a plane closes the gate. */
+static void
+output_scanout_buffer(struct wlr_scene_buffer *sb, int sx, int sy,
+    void *data)
+{
+	bool	*ok = data;
+
+	(void)sx;
+	(void)sy;
+	if (sb->buffer != NULL && bus_buffer_given(sb->buffer) == NULL)
+		*ok = false;
+}
+
+/*
+ * Direct scanout's gate (doc/design-dom0-scanout.md), before the frame
+ * is built: open only while every buffer on the output, a hidden one
+ * too, is one dom0 gave a session (an allow list: anything else is
+ * drawn), never on a second GPU's output (wlroots copies to it and
+ * lets the buffer go at the commit, not the flip), never after a
+ * failed commit on the plane.  Closed by wlroots' public lock that
+ * forces a draw; the lock is a counter screen capture shares, so dom0
+ * moves its own only when its flag changes.
+ */
+static void
+output_scanout_gate(struct wl_output *wlo, struct wlr_scene_output *so)
+{
+	bool	ok = !wlo->scanout_off;
+
+	if (ok && wlr_output_is_drm(wlo->wlr_output) &&
+	    wlr_drm_backend_get_parent(wlo->wlr_output->backend) != NULL)
+		ok = false;
+	if (ok)
+		wlr_scene_output_for_each_buffer(so, output_scanout_buffer,
+		    &ok);
+	if (ok != wlo->scanout_locked)
+		return;
+	wlo->scanout_locked = !ok;
+	wlr_output_lock_attach_render(wlo->wlr_output, !ok);
+}
+
+/* A commit with the gate open failed: the output is drawn from now on. */
+static void
+output_scanout_failed(struct wl_output *wlo)
+{
+	if (wlo->scanout_locked || wlo->scanout_off)
+		return;
+	wlo->scanout_off = true;
+	warnx("output %s: a commit failed with direct scanout allowed; "
+	    "drawn from now on", wlo->wlr_output->name);
+}
+
+/*
+ * What each commit put on the screen: a session's given buffer, on the
+ * plane, or dom0's own, drawn.  Said when it changes: dom0 logs
+ * wlroots at error level, where its own scanout line is not.
+ */
+static void
+output_commit_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_output_event_commit	*ev = data;
+	struct wl_output		*wlo;
+	const struct bus_session	*on;
+
+	wlo = wl_container_of(listener, wlo, commit);
+	if (!(ev->state->committed & WLR_OUTPUT_STATE_BUFFER))
+		return;
+	on = bus_buffer_given(ev->state->buffer);
+	if (on == wlo->on_plane)
+		return;
+	wlo->on_plane = on;
+	if (on != NULL)
+		warnx("output %s: session %s's frames on the plane",
+		    wlo->wlr_output->name, bus_session_name(on));
+	else
+		warnx("output %s: drawn", wlo->wlr_output->name);
+}
+
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
@@ -6984,6 +7062,7 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	scene_output = wlr_scene_get_scene_output(scene, wlo->wlr_output);
 	if (scene_output == NULL)
 		return;
+	output_scanout_gate(wlo, scene_output);
 
 	/*
 	 * Query the tearing control hint for the focused surface.
@@ -7021,8 +7100,10 @@ output_frame_handler(struct wl_listener *listener, void *data)
 				 */
 				state.tearing_page_flip = false;
 				if (!wlr_output_commit_state(wlo->wlr_output,
-				    &state))
+				    &state)) {
 					warnx("frame: vsync fallback commit failed");
+					output_scanout_failed(wlo);
+				}
 			}
 		}
 		wlr_output_state_finish(&state);
@@ -7036,10 +7117,13 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		if ((ro.timer = output_rec_frame(wlo, need)) != NULL)
 			rop = &ro;
 #endif
-		if (wlr_scene_output_commit(scene_output, rop) && need)
+		if (!wlr_scene_output_commit(scene_output, rop))
+			output_scanout_failed(wlo);
+		else if (need)
 			dom0_first_frame();
 #else
-		wlr_scene_output_commit(scene_output, NULL);
+		if (!wlr_scene_output_commit(scene_output, NULL))
+			output_scanout_failed(wlo);
 #endif
 	}
 
@@ -7121,6 +7205,7 @@ output_cleanup(void)
 		wl_list_remove(&wlo->frame.link);
 		wl_list_remove(&wlo->request_state.link);
 		wl_list_remove(&wlo->destroy.link);
+		wl_list_remove(&wlo->commit.link);
 		if (wlo->region != NULL) {
 			TAILQ_REMOVE(&wscr.base.rl, &wlo->region->base, entry);
 			kill_refs_region(&wlo->region->base);
@@ -7207,6 +7292,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 		wl_list_remove(&wlo->frame.link);
 		wl_list_remove(&wlo->request_state.link);
 		wl_list_remove(&wlo->destroy.link);
+		wl_list_remove(&wlo->commit.link);
 		free(wlo);
 		return;
 	}
@@ -7275,6 +7361,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlo->frame.link);
 	wl_list_remove(&wlo->request_state.link);
 	wl_list_remove(&wlo->destroy.link);
+	wl_list_remove(&wlo->commit.link);
 	free(wlo);
 }
 
@@ -7446,6 +7533,9 @@ again:
 	wlo->destroy.notify = output_destroy_handler;
 	wl_signal_add(&output->events.destroy, &wlo->destroy);
 
+	wlo->commit.notify = output_commit_handler;
+	wl_signal_add(&output->events.commit, &wlo->commit);
+
 	/* Add to layout, create scene output.  Both return NULL on allocation
 	 * failure; wlr_scene_output_layout_add_output() asserts non-NULL and
 	 * would abort (a reboot on the PID-1 appliance).  Drop this output
@@ -7462,6 +7552,7 @@ again:
 		wl_list_remove(&wlo->frame.link);
 		wl_list_remove(&wlo->request_state.link);
 		wl_list_remove(&wlo->destroy.link);
+		wl_list_remove(&wlo->commit.link);
 		free(wlo);
 		return;
 	}
@@ -7537,6 +7628,7 @@ again:
 			wl_list_remove(&wlo->frame.link);
 			wl_list_remove(&wlo->request_state.link);
 			wl_list_remove(&wlo->destroy.link);
+			wl_list_remove(&wlo->commit.link);
 			free(wlo);
 			free(wr);
 			return;
@@ -9734,12 +9826,6 @@ dom0_pid1_bringup(void)
 	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
 	(void)setenv("WLR_DRM_NO_MODIFIERS", "1", 1);
-	/*
-	 * No direct scanout: a fullscreen container window offers its
-	 * session's memory as a dma-buf, and KMS would show what the
-	 * session is writing, unflushed.  Composited, it is drawn as sampled.
-	 */
-	(void)setenv("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1", 1);
 	dom0_display_gpu(pw->pw_gid);
 	dom0_udmabuf(pw->pw_gid);
 	/* libinput's device-quirks data: the static build's compiled default

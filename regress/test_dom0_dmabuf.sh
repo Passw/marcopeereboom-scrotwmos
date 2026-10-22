@@ -22,14 +22,21 @@
 # scrotwmd takes them, and a window's pixels reach dom0's output through
 # the session's dma-bufs: no frame copied, no buffer refused.  Both at bus
 # minor 7, dom0 makes the buffers and the session renders into them
-# (doc/design-dom0-buffers.md).
+# (doc/design-dom0-buffers.md).  The window covers the output with no
+# border.  Then dom0 again on pixman: it offers no modifier, the session
+# copies, and its window is never on the plane.  Then on GLES2 with two
+# outputs: the window full screen on the second, the pointer (headless,
+# a software cursor, which keeps scanout off) on the first, and dom0
+# puts the window on the plane (doc/design-dom0-scanout.md), as its log
+# says.  The headless output takes any buffer, so this proves dom0's
+# gate, not a display's.
 #
 # usage: test_dom0_dmabuf.sh <swm-wl> <scrotwmd> <wl_test_client> <ppm_region>
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=6
+PLAN=10
 U="usage: test_dom0_dmabuf.sh <swm-wl> <scrotwmd> <wl_test_client> <ppm_region>"
 SWM_WL="${1:?$U}"
 SCROTWMD="${2:?$U}"
@@ -71,6 +78,7 @@ trap 'exit 1' INT TERM HUP
 
 cat > "$WORK/swm.conf" <<EOF2
 bar_enabled = 0
+border_width = 0
 session_isolation[test] = none
 session_daemon[test] = $SCROTWMD
 session_default = test
@@ -144,5 +152,62 @@ if grep -q 'buffer refused\|buffer closed\|frame not ready' "$WORK/wm.log"; then
 	fail "a buffer was refused or a frame stalled"
 else
 	pass "no buffer refused, no frame stalled"
+fi
+
+# Again on pixman: copy mode, never on the plane.
+kill "$WM_PID" 2> /dev/null
+wait "$WM_PID" 2> /dev/null
+WM_PID=""
+rm -f "$WORK/wayland-0" "$WORK/wayland-0.lock"
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" HOME="$WORK" WLR_BACKENDS=headless \
+    WLR_RENDERER=pixman \
+    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/wm.out" 2> "$WORK/wm.log" &
+WM_PID=$!
+_i=0
+while [ $_i -lt 100 ] && [ ! -S "$WORK/wayland-0" ]; do sleep 0.1; _i=$((_i + 1)); done
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY=wayland-0 \
+    wtype -M alt -M shift -P Return -p Return -m shift -m alt \
+    2>> "$WORK/wtype.err"
+if wait_log 'session test: surface 1 created' 50 &&
+    wait_log 'session test: first frame' 50; then
+	pass "on pixman: a window in the session, its frames copied"
+else
+	fail "on pixman: no copied window"
+fi
+sleep 2
+if grep -q "frames on the plane" "$WORK/wm.log"; then
+	grep "frames on the plane" "$WORK/wm.log" | sed 's/^/    /'
+	fail "on pixman: the copied window went on the plane"
+else
+	pass "on pixman: the copied window is drawn, never on the plane"
+fi
+
+# Two outputs, GLES2: the window on the right one, on the plane.
+# Workspace 1's region on the right output: the pointer starts at the
+# left one's 100,100, and stays there.
+printf 'region = screen[1]:1920x1080+1920+0\nregion = screen[1]:1920x1080+0+0\n' \
+    >> "$WORK/swm.conf"
+kill "$WM_PID" 2> /dev/null
+wait "$WM_PID" 2> /dev/null
+WM_PID=""
+rm -f "$WORK/wayland-0" "$WORK/wayland-0.lock"
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" HOME="$WORK" WLR_BACKENDS=headless \
+    WLR_HEADLESS_OUTPUTS=2 WLR_RENDERER=gles2 WLR_RENDER_DRM_DEVICE="$NODE" \
+    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/wm.out" 2> "$WORK/wm.log" &
+WM_PID=$!
+_i=0
+while [ $_i -lt 100 ] && [ ! -S "$WORK/wayland-0" ]; do sleep 0.1; _i=$((_i + 1)); done
+sleep 1
+env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY=wayland-0 \
+    wtype -M alt -M shift -P Return -p Return -m shift -m alt \
+    2>> "$WORK/wtype.err"
+wait_log "session test: surface 1 created" 50 &&
+    pass "two outputs: a window on the right one" ||
+    fail "two outputs: no window"
+if wait_log "output [^ ]*: session test's frames on the plane" 50; then
+	pass "the full-screen window of dom0's buffer is on the plane"
+else
+	grep 'output \|renders into' "$WORK/wm.log" | sed 's/^/    /'
+	fail "the full-screen window is drawn, not on the plane"
 fi
 tally_done

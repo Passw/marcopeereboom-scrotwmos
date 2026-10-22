@@ -205,6 +205,16 @@ struct wl_output {
 	struct wl_listener	request_state;
 	struct wl_listener	destroy;
 	struct wl_list		link;
+	/*
+	 * Scanout (doc/design-dom0-scanout.md): dom0's own lock forcing a
+	 * draw, held while a buffer on the output may not take a plane; off
+	 * for good after a failed commit on the plane; the session whose
+	 * buffer the last commit put on the plane, NULL: drawn.
+	 */
+	bool			scanout_locked;
+	bool			scanout_off;
+	const struct bus_session *on_plane;
+	struct wl_listener	commit;
 #ifdef SWM_TEST_CRASH
 	/* A TEST release's record of its frames (dom0_record.h). */
 	struct dom0_rec		*rec;
@@ -557,6 +567,8 @@ bool	ws_accepts_session(struct swm_workspace *, struct bus_session *);
 int	bus_session_is_vm(const struct bus_session *);
 void	session_bus_renderer_changed(void);
 const char *bus_session_name(const struct bus_session *);
+/* The session a buffer was given to by dom0 (minor 7), or NULL: any other. */
+const struct bus_session *bus_buffer_given(struct wlr_buffer *);
 int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */
