@@ -28,8 +28,15 @@
  * dom0.conf: the names of the images the slot opens, random since
  * they are made, so a verifier learns them here.
  *
+ * With -s it opens the world's sealed share blob in swmdata's image store
+ * (<imagesdir>, swmdata mounted), the monitor's way (monitor_keys_share),
+ * and writes the share image's key and its name: the host can then open
+ * the share to put a test's files in it.
+ *
  * usage: SWM_WPASS=... keys_open_disk <espdir> <username> <out.key> [home.key]
  *        SWM_WPASS=... keys_open_disk -c <espdir> <username> <out.conf>
+ *        SWM_WPASS=... keys_open_disk -s <espdir> <username> <imagesdir>
+ *            <out.key> <out.label>
  */
 
 #include <err.h>
@@ -100,13 +107,74 @@ out:
 	return (rc);
 }
 
+/* Write len bytes of buf to out, a new 0600 file.  0, or 1. */
+static int
+put(const char *out, const void *buf, size_t len)
+{
+	int	fd;
+
+	fd = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	if (fd < 0 || write(fd, buf, len) != (ssize_t)len) {
+		warn("%s", out);
+		if (fd >= 0)
+			(void)close(fd);
+		return (1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/*
+ * -s: open the world's sealed share blob in the image store under master,
+ * as monitor_keys_share does, and write the share image's key to key and
+ * its name, a line, to label.  0, or 1 (none, or the blob does not open).
+ */
+static int
+share_out(const uint8_t master[KEYS_MASTER_LEN], const char *images,
+    const char *keyout, const char *labelout)
+{
+	uint8_t	 blob[KEYS_BLOB_OVERHEAD + KEYS_SHARE_BLOB_LEN + 1], *pt;
+	char	 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	char	 label[KEYS_SHARE_BLOB_LEN - KEYS_SHARE_KEY_LEN + 2];
+	size_t	 len, n;
+	ssize_t	 r;
+	int	 rc = 1;
+
+	if (keys_blob_name(master, KEYS_BLOB_SHARE, NULL, name) != 0) {
+		warnx("share blob name");
+		return (1);
+	}
+	(void)snprintf(path, sizeof(path), "%s/%s", images, name);
+	r = slurp(path, blob, sizeof(blob));
+	if (r <= 0 || keys_blob_open(master, name, blob, (size_t)r, &pt,
+	    &len) != 0 || len != KEYS_SHARE_BLOB_LEN) {
+		warnx("share blob failed (no share for this world?)");
+		goto out;
+	}
+	n = strnlen((char *)pt + KEYS_SHARE_KEY_LEN,
+	    KEYS_SHARE_BLOB_LEN - KEYS_SHARE_KEY_LEN);
+	if (n == 0 || memchr(pt + KEYS_SHARE_KEY_LEN, '/', n) != NULL) {
+		warnx("the world shares nothing");
+		goto out;
+	}
+	memcpy(label, pt + KEYS_SHARE_KEY_LEN, n);
+	label[n++] = '\n';
+	rc = put(keyout, pt, KEYS_SHARE_KEY_LEN) ||
+	    put(labelout, label, n);
+out:
+	explicit_bzero(blob, sizeof(blob));
+	return (rc);
+}
+
 static void __attribute__((noreturn))
 usage(void)
 {
 	errx(2, "usage: SWM_WPASS=... keys_open_disk <espdir> <username> "
 	    "<out.key> [home.key]\n"
 	    "       SWM_WPASS=... keys_open_disk -c <espdir> <username> "
-	    "<out.conf>");
+	    "<out.conf>" "\n"
+	    "       SWM_WPASS=... keys_open_disk -s <espdir> <username> "
+	    "<imagesdir> <out.key> <out.label>");
 }
 
 int
@@ -121,19 +189,24 @@ main(int argc, char *argv[])
 	char			*pass;
 	size_t			 klen;
 	ssize_t			 n;
-	int			 fd, rc = 1, conf = 0, ch;
+	int			 fd, rc = 1, conf = 0, share = 0, ch;
 
-	while ((ch = getopt(argc, argv, "c")) != -1)
+	while ((ch = getopt(argc, argv, "cs")) != -1)
 		switch (ch) {
 		case 'c':
 			conf = 1;
+			break;
+		case 's':
+			share = 1;
 			break;
 		default:
 			usage();
 		}
 	argc -= optind;
 	argv += optind;
-	if (argc != 3 && (conf || argc != 4))
+	if (conf && share)
+		usage();
+	if (share ? argc != 5 : argc != 3 && (conf || argc != 4))
 		usage();
 	if ((pass = getenv("SWM_WPASS")) == NULL || pass[0] == '\0')
 		errx(2, "SWM_WPASS must be set");
@@ -148,6 +221,10 @@ main(int argc, char *argv[])
 	}
 	if (conf) {
 		rc = conf_out(master, argv[0], argv[1], argv[2]);
+		goto out;
+	}
+	if (share) {
+		rc = share_out(master, argv[2], argv[3], argv[4]);
 		goto out;
 	}
 	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0) {
