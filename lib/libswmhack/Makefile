@@ -25,6 +25,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
+include ../../mk/jobs.mk
 CC ?= cc
 # spectrwm's own flags for this file (linux/Makefile), not the tree's.
 CFLAGS += -std=c99 -Wmissing-prototypes -Wall -Wextra -Wshadow -g

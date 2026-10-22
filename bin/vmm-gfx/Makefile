@@ -19,6 +19,7 @@
 # mk/agent.mk builds (virglrenderer, anv, libepoxy, libdrm); the top
 # Makefile's musl-dom0 makes it, beside swm-wl and swm-vmm.
 
+include ../../mk/jobs.mk
 CC ?=		cc
 LD ?=		ld
 OBJCOPY ?=	objcopy

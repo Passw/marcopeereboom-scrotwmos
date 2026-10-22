@@ -15,6 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
+include ../../mk/jobs.mk
 CC ?= cc
 
 # Absolute, as the top Makefile passes it: a dependency file (-MMD)

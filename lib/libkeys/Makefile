@@ -2,6 +2,7 @@
 # are NaCl (TweetNaCl); the password KDF is OpenBSD (bcrypt_pbkdf).
 # ISC License (Marco Peereboom).
 
+include ../../mk/jobs.mk
 CC ?= cc
 AR ?= ar
 

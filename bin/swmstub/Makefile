@@ -38,6 +38,7 @@
 # when provisioning) sits unreferenced in the image -- a few hundred bytes
 # of pure symmetric crypto, not worth its own TU.
 
+include ../../mk/jobs.mk
 CC ?= cc
 LD ?= ld
 

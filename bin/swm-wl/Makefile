@@ -1,3 +1,4 @@
+include ../../mk/jobs.mk
 SCANNER	= wayland-scanner
 # The build's version (scripts/version.sh): VERSION on a release, else
 # VERSION+g<commit>; a tag that disagrees with VERSION stops the build.

@@ -25,6 +25,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
+include ../../mk/jobs.mk
 CC ?= cc
 AR ?= ar
 CFLAGS += -Wall -Wextra -Werror

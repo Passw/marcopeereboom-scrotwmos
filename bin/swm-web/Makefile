@@ -1,3 +1,4 @@
+include ../../mk/jobs.mk
 CC ?=		cc
 CFLAGS +=	-Wall -Wextra -Werror
 CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes

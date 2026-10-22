@@ -1,9 +1,7 @@
 BUILDDIR := $(CURDIR)/build
-# Every core by default: this level stays serial (.NOTPARALLEL below), its
-# sub-makes share the jobs.  A -j on the command line wins.
-ifeq ($(filter -j%,$(MAKEFLAGS)),)
-MAKEFLAGS += -j$(shell nproc)
-endif
+# Every core by default (mk/jobs.mk): this level stays serial (.NOTPARALLEL
+# below), its sub-makes share the jobs.
+include mk/jobs.mk
 # The measure's test build (lib/libsession/gpu.h GPU_SHARED_ON) is
 # swm-wl and its libraries alone, in a BUILDDIR of its own (make -C
 # regress swm-wl-sharedtest): any other goal, the default one too, is
