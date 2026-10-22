@@ -97,7 +97,7 @@ test_bus_mode_minimal(void)
 	in.rootfs = "/var/rootfs/test";
 	in.image = "/srv/enc/test.img";
 	in.daemon_path = "/usr/bin/scrotwmd";
-	in.net = SESSION_NET_NONE;
+	in.reach = SESSION_REACH_NONE;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
@@ -113,7 +113,8 @@ test_bus_mode_minimal(void)
 	ASSERT_STR(out.rootfs, "/var/rootfs/test", "rootfs mismatch");
 	ASSERT_STR(out.image, "/srv/enc/test.img", "image mismatch");
 	ASSERT_STR(out.daemon_path, "/usr/bin/scrotwmd", "daemon_path mismatch");
-	ASSERT(out.net == SESSION_NET_NONE, "net mismatch");
+	ASSERT(out.reach == SESSION_REACH_NONE && out.net == SESSION_NET_NONE,
+	    "reach none crosses, net none from it");
 	ASSERT(out.gpu == 0, "gpu should be 0");
 	ASSERT(out.nmounts == 0, "nmounts should be 0");
 	ASSERT(out.nenvp == 0, "nenvp should be 0");
@@ -124,13 +125,15 @@ test_bus_mode_minimal(void)
 }
 
 /*
- * A switch VM crosses as its mode; its descriptors never do.  The
- * monitor makes the port itself, so a compositor that fills net_fd or
- * net_port puts nothing on the wire.  A guard, not new behavior: the
- * deserializer zeroes the config, so this held before the mode existed.
+ * A VM crosses as its reach, never its path: a
+ * compositor that fills net with switch puts nat on the wire's far end,
+ * the monitor's to place; and its descriptors never cross.  The monitor
+ * makes the port itself, so a compositor that fills net_fd or net_port
+ * puts nothing on the wire.  A reach past the ladder is no net at all,
+ * which the validator refuses.
  */
 static void
-test_switch_vm(void)
+test_reach_vm(void)
 {
 	struct session_config	in, out;
 	struct helper_req	hdr;
@@ -143,6 +146,7 @@ test_switch_vm(void)
 	in.daemon_path = "/usr/bin/swm-vmm";
 	in.kind = SESSION_KIND_VM;
 	in.net = SESSION_NET_SWITCH;
+	in.reach = SESSION_REACH_LAN;
 	in.net_fd = 13;
 	in.net_port = 14;
 
@@ -150,13 +154,21 @@ test_switch_vm(void)
 	    "serialize failed");
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
-	ASSERT(out.kind == SESSION_KIND_VM && out.net == SESSION_NET_SWITCH,
-	    "a switch vm crosses as a switch vm");
+	ASSERT(out.kind == SESSION_KIND_VM && out.net == SESSION_NET_NAT &&
+	    out.reach == SESSION_REACH_LAN,
+	    "a vm crosses as its reach, lan, and asks nat, not the switch");
 	ASSERT(out.net_fd == 0 && out.net_port == 0,
 	    "no NIC descriptor crosses the wire");
-
 	free(strtab);
-	PASS("test_switch_vm");
+
+	in.reach = SESSION_REACH_FULL + 1;
+	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
+	    "serialize failed");
+	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+	    &out, errbuf, sizeof(errbuf)) == 0 && out.net == -1,
+	    "a reach past full is no net, which the validator refuses");
+	free(strtab);
+	PASS("test_reach_vm");
 }
 
 /* --- full config with mounts, envp, cgroups ------------------------------ */
@@ -175,7 +187,7 @@ test_full_config(void)
 	in.rootfs = "/var/scrotwm/rootfs/banking";
 	in.daemon_path = "/usr/bin/scrotwmd";
 	in.gpu = 1;
-	in.net = SESSION_NET_LOOPBACK;
+	in.reach = SESSION_REACH_FULL;
 	in.seccomp = SESSION_SECCOMP_BASIC;
 	in.run_uid = 65001;
 	in.run_gid = 65001;
@@ -223,7 +235,8 @@ test_full_config(void)
 	ASSERT(out.image == NULL, "image should be NULL when unset");
 	ASSERT_STR(out.daemon_path, "/usr/bin/scrotwmd", "daemon_path");
 	ASSERT(out.gpu == 1, "gpu");
-	ASSERT(out.net == SESSION_NET_LOOPBACK, "net");
+	ASSERT(out.reach == SESSION_REACH_FULL && out.net == SESSION_NET_NAT,
+	    "reach full crosses; the net asked is nat");
 	ASSERT(out.seccomp == SESSION_SECCOMP_BASIC, "seccomp");
 	ASSERT(out.run_uid == 65001, "run_uid");
 	ASSERT(out.run_gid == 65001, "run_gid");
@@ -277,7 +290,8 @@ test_custom_mode(void)
 	in.name = "custom";
 	in.rootfs = "/var/rootfs/custom";
 	in.daemon_path = "/usr/bin/foot";
-	in.net = SESSION_NET_HOST;
+	in.net = SESSION_NET_HOST;	/* never crosses */
+	in.reach = SESSION_REACH_NONE;
 	in.argv = argv;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
@@ -288,6 +302,8 @@ test_custom_mode(void)
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
 
+	ASSERT(out.net == SESSION_NET_NONE,
+	    "host never crosses: the net is the reach's, none");
 	ASSERT(out.argv != NULL, "argv should be non-NULL in custom mode");
 	ASSERT_STR(out.argv[0], "foot", "argv[0]");
 	ASSERT_STR(out.argv[1], "--title", "argv[1]");
@@ -314,7 +330,7 @@ test_empty_strings(void)
 	in.name = "";
 	in.rootfs = "";
 	in.daemon_path = "";
-	in.net = SESSION_NET_NONE;
+	in.reach = SESSION_REACH_NONE;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
@@ -353,7 +369,7 @@ test_null_strings(void)
 	in.name = NULL;
 	in.rootfs = NULL;
 	in.daemon_path = NULL;
-	in.net = SESSION_NET_NONE;
+	in.reach = SESSION_REACH_NONE;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
@@ -434,7 +450,7 @@ test_max_mounts(void)
 	in.name = "maxmounts";
 	in.rootfs = "/rootfs";
 	in.daemon_path = "/bin/sh";
-	in.net = SESSION_NET_NONE;
+	in.reach = SESSION_REACH_NONE;
 	in.nmounts = SESSION_MOUNTS_MAX;
 
 	for (i = 0; i < SESSION_MOUNTS_MAX; i++) {
@@ -601,7 +617,7 @@ test_truncated_strtab(void)
 	in.name = "test";
 	in.rootfs = "/rootfs";
 	in.daemon_path = "/bin/sh";
-	in.net = SESSION_NET_NONE;
+	in.reach = SESSION_REACH_NONE;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
@@ -630,7 +646,7 @@ test_nstrings_mismatch(void)
 	in.name = "test";
 	in.rootfs = "/rootfs";
 	in.daemon_path = "/bin/sh";
-	in.net = SESSION_NET_NONE;
+	in.reach = SESSION_REACH_NONE;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
@@ -1824,7 +1840,7 @@ main(void)
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
-	test_switch_vm();
+	test_reach_vm();
 	test_full_config();
 	test_custom_mode();
 	test_empty_strings();

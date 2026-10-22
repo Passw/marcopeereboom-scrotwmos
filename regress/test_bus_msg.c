@@ -676,6 +676,7 @@ port_add(uint64_t tag, uint64_t addr)
 
 	pa.tag = tag;
 	pa.addr = addr;
+	pa.reach = BUS_NET_REACH_GUEST;
 	return (bus_msg_validate_net_port_add(&pa, BUS_NET_TAG_MAX));
 }
 
@@ -757,8 +758,11 @@ test_net_port_records(void)
 	int		valid = -1;
 
 	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_ADD, &valid) ==
-	    2 * sizeof(uint64_t) && valid == 1,
-	    "net port: ADD is two fields, tag and addr");
+	    3 * sizeof(uint64_t) && valid == 1,
+	    "net port: ADD is three fields, tag, addr and reach");
+	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_NET_REACH &&
+	    BUS_MINOR_NET_REACH == 8,
+	    "net port: the ADD's reach is minor 8, and the minor says so");
 	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_DEL, NULL) ==
 	    sizeof(uint64_t) && bus_msg_payload_len(BUS_MSG_NET_PORT_DROPPED,
 	    NULL) == sizeof(uint64_t), "net port: DEL and DROPPED, one field");
@@ -776,7 +780,7 @@ test_net_port_records(void)
 	    "net port: DROPPED is minor 2, and the minor says so");
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.type = BUS_MSG_NET_PORT_ADD;
-	hdr.len = 2 * sizeof(uint64_t);
+	hdr.len = 3 * sizeof(uint64_t);
 	CHECK(bus_msg_validate(&hdr, 4096) == 0, "net port: ADD header");
 	hdr.len -= 8;
 	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD short");
@@ -790,6 +794,28 @@ test_net_port_records(void)
 	    "net port: 100.127.255.254, its last");
 	CHECK(bus_msg_validate_net_port_add(NULL, BUS_NET_TAG_MAX) == -1,
 	    "net port: NULL");
+	{
+		struct bus_net_port_add	pa;
+		uint64_t		r, ok = 0, bad = 0;
+
+		pa.tag = 1;
+		pa.addr = IP(100, 64, 0, 2);
+		for (r = 0; r <= BUS_NET_REACH_FULL + 1; r++) {
+			pa.reach = r;
+			if (bus_msg_validate_net_port_add(&pa,
+			    BUS_NET_TAG_MAX) == 0)
+				ok |= 1ULL << r;
+			else
+				bad |= 1ULL << r;
+		}
+		pa.reach = UINT64_MAX;
+		CHECK(ok == (1ULL << BUS_NET_REACH_GUEST |
+		    1ULL << BUS_NET_REACH_LAN | 1ULL << BUS_NET_REACH_FULL) &&
+		    bad == (1ULL << 0 | 1ULL << 1 | 1ULL << 5) &&
+		    bus_msg_validate_net_port_add(&pa, BUS_NET_TAG_MAX) == -1,
+		    "net port: ADD's reach guest, lan or full; 0, none (1), "
+		    "past full refused");
+	}
 
 	CHECK(port_add(0, IP(100, 64, 0, 2)) == -1, "net port: tag 0");
 	CHECK(port_add(BUS_NET_TAG_MIN, IP(100, 64, 0, 2)) == 0 &&
@@ -842,6 +868,7 @@ test_net_port_records(void)
 
 		pa.tag = 33;
 		pa.addr = IP(100, 64, 0, 134);
+		pa.reach = BUS_NET_REACH_FULL;
 		CHECK(bus_msg_validate_net_port_add(&pa, 32) == -1 &&
 		    (pa.tag = 32, bus_msg_validate_net_port_add(&pa, 32)) == 0,
 		    "net port: ADD, bound 32: tag 33 refused, 32 taken");

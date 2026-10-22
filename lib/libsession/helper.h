@@ -50,7 +50,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		29	/* v29: CREATE's answer, a VM's frame
+#define HELPER_VERSION		30	/* v30: CREATE's reach, not its net;
+					 * v29: CREATE's answer, a VM's frame
 					 * channel after the bus;
 					 * v28: GPU_STATUS's ats, each GPU's;
 					 * v27: GPU_STATUS, the gate's, F9's;
@@ -116,7 +117,7 @@ struct helper_req {
 	uint32_t	magic;		/* HELPER_MAGIC_REQ */
 	uint32_t	version;	/* HELPER_VERSION */
 	uint32_t	gpu;
-	uint32_t	net;		/* SESSION_NET_* */
+	uint32_t	reach;		/* SESSION_REACH_*, never the net */
 	uint32_t	seccomp;	/* SESSION_SECCOMP_* */
 	uint32_t	nmounts;
 	uint32_t	nenvp;

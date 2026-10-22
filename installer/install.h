@@ -91,7 +91,7 @@ struct install_session {
 	char	*name;
 	char	*world;		/* its world's name			*/
 	char	*ws;		/* its workspaces, "3-5" or "4,6"	*/
-	char	*net;		/* a VM's nat or none; a container's	*/
+	char	*net;		/* what it reaches: guest, lan, full, none */
 	char	*kind;		/* "vm" (default) or "container"	*/
 	char	*packages;	/* its sets; default its world's	*/
 	char	*apps;		/* its other packages; its world's	*/
@@ -166,17 +166,19 @@ int	plan_world(FILE *f, const char *repo);
 void	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
 /*
  * A world's session field: its answer key, the
- * wizard's question, and a container's menu or a VM's, and that menu in
- * an A/B world beside the switch (net_uplink); a kind with no row for a
- * key takes none.
+ * wizard's question and the line said before it (NULL for none), and a
+ * container's menu or a VM's, and that menu when the dom0 has no
+ * network; a kind with no row for a key takes none.
  */
 struct world_menu {
 	const char		*key;
 	const char		*ask;
+	const char		*say;
 	int			 vm;
-	const char		*def;	/* nat: with a net; else none, host */
+	const char		*def;	/* with a network */
 	const char *const	*v;	/* NULL-terminated */
-	const char *const	*sw;	/* v beside the switch: no host */
+	const char *const	*nonet;	/* v with no network: def, else the
+					 * first */
 };
 /* The i'th menu, NULL past the last: the answer file's and the wizard's. */
 const struct world_menu	*world_menu(size_t i);

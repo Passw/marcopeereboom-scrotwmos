@@ -159,7 +159,7 @@ helper_req_serialize(const struct session_config *cfg,
 	hdr->magic = HELPER_MAGIC_REQ;
 	hdr->version = HELPER_VERSION;
 	hdr->gpu = (uint32_t)cfg->gpu;
-	hdr->net = (uint32_t)cfg->net;
+	hdr->reach = (uint32_t)cfg->reach;
 	hdr->seccomp = (uint32_t)cfg->seccomp;
 	hdr->nmounts = (uint32_t)cfg->nmounts;
 	hdr->nenvp = (uint32_t)cfg->nenvp;
@@ -282,7 +282,8 @@ helper_req_deserialize(const struct helper_req *hdr,
 
 	/* Unpack scalar fields. */
 	cfg->gpu = (int)hdr->gpu;
-	cfg->net = (int)hdr->net;
+	cfg->reach = (int)hdr->reach;
+	cfg->net = session_reach_net(cfg->reach);
 	cfg->seccomp = (int)hdr->seccomp;
 	cfg->nmounts = (int)hdr->nmounts;
 	cfg->nenvp = (int)hdr->nenvp;

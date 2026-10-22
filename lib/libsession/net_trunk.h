@@ -148,11 +148,13 @@ int	net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r,
 
 /*
  * Send on the sync channel what is owed, once READY: a DEL for every tag
- * whose DEL waits, then an ADD, at the tag's plan, for every live port the
- * trunk took and the channel was not sent.  0 when all went or one waits
- * for room (net_trunk_chan_wants_write); -1 when a send failed otherwise.
+ * whose DEL waits, then an ADD, at the tag's plan and with its reach
+ * (reach[tag - 1], SESSION_REACH_*), for every live port the trunk took
+ * and the channel was not sent.  0 when all went or one waits for room
+ * (net_trunk_chan_wants_write); -1 when a send failed otherwise.
  */
-int	net_trunk_chan_owed(struct net_trunk *t, const int *ports);
+int	net_trunk_chan_owed(struct net_trunk *t, const int *ports,
+	    const int *reach);
 
 /*
  * Send an ADD for every live port the trunk was not sent: ports[tag - 1]
@@ -214,13 +216,15 @@ void	net_trunk_killed(struct net_trunk *t, int ours);
  * Stage 5: where a nat session's network goes.  A VM: the switch when a
  * trunk can run and an uplink is held; else the dom0's tap when the dom0
  * holds a lease (a dev run always); else none.  A container: the switch
- * on the same terms, its tap its port; else none, never the dom0's tap
- * at all; none too as uid 0, which could turn its netns's
- * IPv6 back on through /proc/sys/net.  SESSION_NET_SWITCH,
- * SESSION_NET_NAT (the dom0's tap) or SESSION_NET_NONE.
+ * on the same terms, its tap its port; else, with the monitor not PID 1
+ * (BYOL, a dev run), the host's network; else none,
+ * never the dom0's tap; none too as uid 0, which
+ * could turn its netns's IPv6 back on through /proc/sys/net.
+ * SESSION_NET_SWITCH, SESSION_NET_NAT (the dom0's tap),
+ * SESSION_NET_HOST or SESSION_NET_NONE.
  */
 int	net_trunk_nat_path(int container, int can_run, int uplink,
-	    int dom0_lease, uid_t run_uid);
+	    int dom0_lease, int pid1, uid_t run_uid);
 
 /*
  * Whether a /proc/<pid>/stat line says the task is exiting: its flags

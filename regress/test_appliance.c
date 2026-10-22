@@ -274,7 +274,7 @@ static int	tests_run, tests_passed, tests_skipped;
 #define SHARE_EXTRA	EXTRA_DEFAULT "world[work] = ab\n" \
 			"world_users[work] = ann,annb\n" \
 			"world_share[ab] = yes\nworld_share[work] = yes\n"
-/* Two VM sessions of ab: vm1 nat, vm2 none. */
+/* Two VM sessions of ab (#open-world-sessions): vm1 guest, vm2 none. */
 #define VMS		"world_session[vm1] = ab\n" \
 			"world_session_ws[vm1] = 3-5,9\n" \
 			"world_session[vm2] = ab\n" \
@@ -5547,16 +5547,16 @@ session_change(char *espdev, const char *efi, const char *store,
 		    b0[s]) == 0;
 	rc = session_run("lss0", "done\n", sv);
 	ok = ok && rc == 0 && logged("lss0", "nothing changed");
-	rc = session_run("lss", "vm1\nyes\nvm2\nno\nnat\nab\nhost\n"
+	rc = session_run("lss", "vm1\nyes\nvm2\nno\nguest\nab\nhost\n"
 	    "none\nen_US.UTF-8\n16384\ndone\n", sv);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
-	    logged("lss", "please answer one of: nat/none");
+	    logged("lss", "please answer one of: guest/lan/full/none");
 	for (s = 0; ok && s < 2; s++) {
 		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
 		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
 		    strstr(c1[s], "[vm1]") == NULL &&
 		    strstr(c1[s], "= vm1\n") == NULL &&
-		    strstr(c1[s], "session_net[vm2]\t= nat\n") != NULL &&
+		    strstr(c1[s], "session_net[vm2]\t= guest\n") != NULL &&
 		    strstr(c1[s], "session_net[ab]\t= none\n") != NULL &&
 		    strstr(c1[s], "session_env[ab]\t= LANG=en_US.UTF-8\n") !=
 		    NULL && strstr(c1[s], "session_env[ab]\t= TERM=foot\n") !=
@@ -6074,9 +6074,9 @@ main(int argc, char **argv)
 
 		c = upgrade_conf_retire(strdup("modkey\t\t= Mod4\n"
 		    "session_gpu[ab]\t= 0\nsession_gpus[ab]\t= 1\n"
-		    "session_gpu\t= 1\nsession_net[ab]\t= nat"));
+		    "session_gpu\t= 1\nsession_net[ab]\t= guest"));
 		if (c != NULL && strcmp(c, "modkey\t\t= Mod4\n"
-		    "session_gpus[ab]\t= 1\nsession_net[ab]\t= nat") == 0)
+		    "session_gpus[ab]\t= 1\nsession_net[ab]\t= guest") == 0)
 			PASS();
 		else
 			FAILM(c != NULL ? c : "no memory");
@@ -6438,8 +6438,9 @@ main(int argc, char **argv)
 	/*
 	 * A world's session fields, by default and as
 	 * answered: a container's network, LANG beside TERM and process
-	 * limit, the resolver bind with host alone; rescue's the defaults; a
-	 * VM's network alone, nat with DHCP, none without, no session_ram.
+	 * limit, no resolver bind; rescue's the defaults, no net line and
+	 * the resolver bind; a VM's network alone, guest
+	 * with DHCP, none without, no session_ram.
 	 */
 	TEST("each world's session fields, by default and as answered");
 	{
@@ -6447,8 +6448,8 @@ main(int argc, char **argv)
 			const char	*extra, *ab[3], *vm;
 			size_t		 mount;
 		} leg[] = {
-			{ EXTRA_DEFAULT, { "nat", "C.UTF-8", "8192" }, "nat",
-			    0 },
+			{ EXTRA_DEFAULT, { "guest", "C.UTF-8", "8192" },
+			    "guest", 0 },
 			{ "network = static\naddress = 192.168.1.20/24\n"
 			    "gateway = 192.168.1.1\ndns = 192.168.1.1\n"
 			    "world_net[ab] = none\n"
@@ -6489,7 +6490,9 @@ main(int argc, char **argv)
 				    "\t= /etc/resolv.conf /etc/resolv.conf "
 				    "ro\n") == leg[k].mount;
 			ok = ok && strstr(nb.app.conf[2],
-			    "session_net[rescue]\t= host\n") != NULL &&
+			    "session_net[rescue]") == NULL &&
+			    count_of(nb.app.conf[2], "session_mount[rescue]\t= "
+			    "/etc/resolv.conf /etc/resolv.conf ro\n") == 1 &&
 			    strstr(nb.app.conf[2], "session_env[rescue]\t= "
 			    "LANG=C.UTF-8\n") != NULL &&
 			    strstr(nb.app.conf[2], "session_pids_max[rescue]"
@@ -6569,7 +6572,8 @@ main(int argc, char **argv)
 			    "/usr/local/bin/swm-vmm\n") == 1 &&
 			    count_of(conf, "session_uid[") == 3 &&
 			    count_of(conf, "session_daemon[ab]") == 1 &&
-			    count_of(conf, "session_net[vm1]\t= nat\n") == 1 &&
+			    count_of(conf, "session_net[vm1]\t= guest\n") ==
+			    1 &&
 			    count_of(conf, "session_net[vm2]\t= none\n") == 1 &&
 			    strstr(conf, "session_home[vm") == NULL &&
 			    strstr(conf, "session_share") == NULL &&
@@ -6669,7 +6673,8 @@ main(int argc, char **argv)
 			    "session_uid[box]\t= 500002\n") == 1 &&
 			    count_of(conf, "session_daemon[box]\t= "
 			    SESSION_AGENT_PATH "\n") == 1 &&
-			    count_of(conf, "session_net[box]\t= nat\n") == 1 &&
+			    count_of(conf, "session_net[box]\t= guest\n") ==
+			    1 &&
 			    count_of(conf, "workspace_session[8]\t= box\n") ==
 			    1 && conf_label(conf, "session_home", "box", h[s],
 			    sizeof(h[s])) == 0 && conf_label(conf,

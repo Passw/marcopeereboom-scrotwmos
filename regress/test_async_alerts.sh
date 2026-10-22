@@ -144,7 +144,7 @@ chmod 755 "$WORK/bin" "$WORK/bin/scrotwmd" "$WORK/bin/exit2" \
 		printf 'session_uid[%s]\t= %s\n' "$_n" "${_r%%:*}"
 		printf 'session_daemon[%s]\t= %s/bin/%s\n' "$_n" "$WORK" \
 		    "${_r#*:}"
-		printf 'session_net[%s]\t= host\n' "$_n"
+		printf 'session_net[%s]\t= guest\n' "$_n"
 		printf 'session_env[%s]\t= HOME=/\n' "$_n"
 	done
 	printf 'workspace_session[1]\t= %s\n' "$KILL"

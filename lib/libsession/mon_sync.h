@@ -49,7 +49,7 @@
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 
 #define MON_SYNC_TRUNK		1	/* M->C: the trunk's bus end, SCM_RIGHTS */
-#define MON_SYNC_ADD		2	/* M->C: tag, addr (host order) */
+#define MON_SYNC_ADD		2	/* M->C: tag, addr (host order), reach */
 #define MON_SYNC_DEL		3	/* M->C: tag */
 #define MON_SYNC_READY		4	/* C->M: the trunk's handshake done */
 #define MON_SYNC_DROPPED	5	/* C->M: tag, as the agent answered */
@@ -84,12 +84,15 @@ struct mon_sync_rec {
 	uint64_t	tag;
 	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end;
 				 * TIME: d, int64_t two's complement */
+	uint64_t	reach;	/* ADD: the port's SESSION_REACH_*, guest,
+				 * lan or full */
 };
-_Static_assert(sizeof(struct mon_sync_rec) == 32 &&
+_Static_assert(sizeof(struct mon_sync_rec) == 40 &&
     offsetof(struct mon_sync_rec, op) == 0 &&
     offsetof(struct mon_sync_rec, gen) == 8 &&
     offsetof(struct mon_sync_rec, tag) == 16 &&
-    offsetof(struct mon_sync_rec, addr) == 24,
+    offsetof(struct mon_sync_rec, addr) == 24 &&
+    offsetof(struct mon_sync_rec, reach) == 32,
     "the sync channel's record, both ends");
 
 /*
@@ -103,8 +106,9 @@ int	mon_sync_pair(int sv[2]);
 
 /*
  * Whether a record, with fd as it came (-1 for none), is one the
- * compositor takes: TRUNK with a descriptor, ADD at the tag's plan, DEL,
- * each with a trunk's gen (neither 0 nor MON_SYNC_GEN_NONE); DEADEND with
+ * compositor takes: TRUNK with a descriptor, ADD at the tag's plan with a
+ * reach of guest, lan or full, DEL, each with a trunk's gen (neither 0
+ * nor MON_SYNC_GEN_NONE); DEADEND with
  * gen MON_SYNC_GEN_NONE and a tag that is a dead end's code the table
  * has (alert.h), never above 32 bits; a tag 1..NET_SWITCH_PORTS where a
  * port is named; every field an op does not use 0.  And one the monitor

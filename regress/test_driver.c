@@ -587,17 +587,19 @@ test_none_create_bad_path(void)
 
 /*
  * A VM's NIC is the monitor's to give: the none driver refuses nat and
- * switch by name, before it forks, and says why on stderr.
+ * switch, before it forks, and says why on stderr, by its reach.
  */
 static void
 test_none_vm_nic_refused(void)
 {
 	static const struct {
-		int		 net;
+		int		 net, reach;
 		const char	*say;
 	} t[] = {
-		{ SESSION_NET_NAT, "net nat needs the privsep monitor" },
-		{ SESSION_NET_SWITCH, "net switch needs the privsep monitor" },
+		{ SESSION_NET_NAT, SESSION_REACH_LAN,
+		    "net lan needs the privsep monitor" },
+		{ SESSION_NET_SWITCH, SESSION_REACH_FULL,
+		    "net full needs the privsep monitor" },
 	};
 	const struct session_driver	*d;
 	struct session_config		 cfg;
@@ -617,6 +619,7 @@ test_none_vm_nic_refused(void)
 		cfg.kind = SESSION_KIND_VM;
 		cfg.session_uid = SESSION_UID_FLOOR;
 		cfg.net = t[i].net;
+		cfg.reach = t[i].reach;
 
 		ASSERT(pipe(p) == 0, "pipe");
 		(void)fflush(stderr);

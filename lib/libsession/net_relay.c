@@ -20,9 +20,13 @@
 
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_time.h"
+#include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 _Static_assert(BUS_NET_TIME_OFFSET == NET_TIME_OFFSET &&
     BUS_NET_TIME_STEP == NET_TIME_STEP, "the time ops, bus and channel");
+_Static_assert(BUS_NET_REACH_GUEST == SESSION_REACH_GUEST &&
+    BUS_NET_REACH_LAN == SESSION_REACH_LAN &&
+    BUS_NET_REACH_FULL == SESSION_REACH_FULL, "the reach, bus and channel");
 
 void
 net_relay_trunk(struct net_relay *r, uint64_t gen)
@@ -62,6 +66,7 @@ net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 		out->hdr.len = sizeof(out->u.net_port_add);
 		out->u.net_port_add.tag = in->tag;
 		out->u.net_port_add.addr = in->addr;
+		out->u.net_port_add.reach = in->reach;
 		return (1);
 	}
 	if (in->op != MON_SYNC_DEL)
@@ -83,15 +88,14 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	out->gen = r->gen;
 	if (!r->ready) {
 		if (bus_conn_hello_take(c, m) != 0 ||
-		    c->peer_minor < BUS_MINOR_NET_PORT)
+		    c->peer_minor < BUS_MINOR_NET_REACH)
 			return (-1);
 		r->ready = 1;
 		out->op = MON_SYNC_READY;
 		return (1);
 	}
 	if (m->hdr.type == BUS_MSG_NET_TIME) {
-		if (c->peer_minor < BUS_MINOR_NET_TIME ||
-		    bus_msg_validate_net_time(&m->u.net_time) != 0)
+		if (bus_msg_validate_net_time(&m->u.net_time) != 0)
 			return (-1);
 		if (r->timed && now - r->time_ms < NET_RELAY_TIME_MS) {
 			r->drops++;

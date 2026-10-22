@@ -314,9 +314,10 @@ int	cmd_world(int argc, char **argv);
 /*
  * A session's lines in a slot's dom0.conf, the install's and rescue's: its
  * isolation, root image, uid (APPLIANCE_SESSION_UID + u, u its place in
- * its world), slot's color c, its network, a VM's daemon, and its share
- * line when share; then a container's own (its agent, language, process
- * limit, home, the resolver bind for host).
+ * its world), slot's color c, its network (none for NULL: rescue's, the
+ * dom0's, the monitor pins), a VM's daemon, and its share line when
+ * share; then a container's own (its agent, language, process limit,
+ * home, the resolver bind when resolv: rescue's).
  */
 void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *root, int slot, const char *net, int u, int c,
@@ -324,7 +325,7 @@ void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 /* Slot's color c, c below 1 + INSTALL_SESSIONS_MAX. */
 const char	*appliance_color(int slot, int c);
 void	appliance_container_lines(FILE *f, const char *s, const char *lang,
-	    const char *pids, const char *home, const char *net);
+	    const char *pids, const char *home, int resolv);
 /*
  * av in a jail around the image mounted at mnt: a tmpfs root of rescue's
  * tools, read-only, the image at /target, a fresh /dev and a pid-only

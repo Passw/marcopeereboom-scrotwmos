@@ -3710,27 +3710,26 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.sclass = SESSION_CLASS_NONE;
 	bs->cfg.resume = ss->resume;
 	/*
-	 * Translate net constants explicitly.  SWM_SESSION_NET_* and
-	 * SESSION_NET_* agree numerically today, but so did the mount
-	 * flags until they didn't.  Unknown values fail closed.
+	 * Translate the reach explicitly.  SWM_SESSION_NET_* and
+	 * SESSION_REACH_* agree numerically today, but so did the mount
+	 * flags until they didn't.  Unknown values fail closed.  The
+	 * monitor picks the path; the net asked is none or nat.
 	 */
 	switch (ss->net) {
-	case SWM_SESSION_NET_HOST:
-		bs->cfg.net = SESSION_NET_HOST;
+	case SWM_SESSION_NET_GUEST:
+		bs->cfg.reach = SESSION_REACH_GUEST;
 		break;
-	case SWM_SESSION_NET_LOOPBACK:
-		bs->cfg.net = SESSION_NET_LOOPBACK;
+	case SWM_SESSION_NET_LAN:
+		bs->cfg.reach = SESSION_REACH_LAN;
 		break;
-	case SWM_SESSION_NET_NAT:
-		bs->cfg.net = SESSION_NET_NAT;
-		break;
-	case SWM_SESSION_NET_SWITCH:
-		bs->cfg.net = SESSION_NET_SWITCH;
+	case SWM_SESSION_NET_FULL:
+		bs->cfg.reach = SESSION_REACH_FULL;
 		break;
 	default:
-		bs->cfg.net = SESSION_NET_NONE;
+		bs->cfg.reach = SESSION_REACH_NONE;
 		break;
 	}
+	bs->cfg.net = session_reach_net(bs->cfg.reach);
 	/*
 	 * The kind carries the isolation across the wire so the monitor,
 	 * not just the compositor, can tell a container from a bare

@@ -23,7 +23,8 @@
  * router, not a private or link-local range, and cannot spoof its source
  * -- not even from its own /30's other addresses; that an invalid packet
  * is dropped; and that nothing goes to the client block out a device
- * that is no port.
+ * that is no port.  And what a client reaches (net_nat_reach): full the
+ * LAN and the internet, lan the LAN alone, guest the internet alone.
  *
  * Then the uplink closed as a router closes it (net_nat_uplink_close):
  * the internet opens nothing into the router or through it to a client,
@@ -48,6 +49,7 @@
 #define _GNU_SOURCE	/* setns */
 
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 #include "e2e.h"
 #include "net_world.h"
@@ -63,8 +65,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PLAN		53
-#define LEG_VLAN	33		/* the vlan run's rows */
+#define PLAN		61
+#define LEG_VLAN	37		/* the vlan run's rows */
 
 #define RESOLVER	A4(192, 168, 0, 53)
 #define RESOLVER2	A4(172, 16, 0, 53)
@@ -192,6 +194,90 @@ ensure(const char *ports, const char *oif)
 		rv = 0;
 	home();
 	return (rv);
+}
+
+/* What the client of plan index reaches (net_nat_reach), in R: 0, or -1. */
+static int
+set_reach(uint32_t index, uint32_t r)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(nw_r) == 0 && net_nat_reach(index, r) == 0)
+		rv = 0;
+	home();
+	return (rv);
+}
+
+/* The lease's subnet net/mask (0: none), in R: 0, or -1. */
+static int
+lease(const char *ports, const char *oif, uint32_t net, uint32_t mask)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(nw_r) == 0 && net_nat_lease(ports, oif, net, mask,
+	    0, 0) == 0)
+		rv = 0;
+	home();
+	return (rv);
+}
+
+/* How many of the NLAN private and link-local hosts ns reaches; -1. */
+static int
+lan_reached(int ns)
+{
+	size_t	i;
+	int	n = 0, r;
+
+	for (i = 0; i < NLAN; i++) {
+		if ((r = reach(ns, held[i])) == -1)
+			return (-1);
+		n += r;
+	}
+	return (n);
+}
+
+/*
+ * What a client reaches: b, the second client, full
+ * reaches each LAN range and the internet while a, guest, reaches no
+ * LAN; b lan the LAN and not the internet; the lease's subnet, here the
+ * internet host's /24, a guest's LAN too and a lan client's; b guest
+ * again reaches no LAN -- its address out of both sets.
+ */
+static void
+reach_rows(const char *m, const char *ports, const char *oif)
+{
+	int	a, b, c, d;
+
+	a = set_reach(1, SESSION_REACH_FULL);
+	b = lan_reached(nw_b);
+	c = reach(nw_b, ADDR_I);
+	d = lan_reached(nw_a);
+	if (!tally_check(a == 0 && b == NLAN && c == 1 && d == 0 &&
+	    reach(nw_a, ADDR_I) == 1, "%s: full: a client reaches each LAN "
+	    "range and the internet; a guest beside it still no LAN", m))
+		tally_detail("set %d, b's LAN %d, b's internet %d, a's LAN %d",
+		    a, b, c, d);
+	a = set_reach(1, SESSION_REACH_LAN);
+	b = lan_reached(nw_b);
+	c = reach(nw_b, ADDR_I);
+	if (!tally_check(a == 0 && b == NLAN && c == 0 &&
+	    reach(nw_a, ADDR_I) == 1, "%s: lan: a client reaches each LAN "
+	    "range, not the internet", m))
+		tally_detail("set %d, b's LAN %d, b's internet %d", a, b, c);
+	a = lease(ports, oif, ADDR_I & MASK24, MASK24);
+	b = reach(nw_a, ADDR_I);
+	c = reach(nw_b, ADDR_I);
+	d = lease(ports, oif, 0, 0);
+	if (!tally_check(a == 0 && b == 0 && c == 1 && d == 0,
+	    "%s: the lease's subnet: a guest's LAN, dropped; a lan client's, "
+	    "reached", m))
+		tally_detail("lease %d, a %d, b %d, back %d", a, b, c, d);
+	a = set_reach(1, SESSION_REACH_GUEST);
+	b = lan_reached(nw_b);
+	c = reach(nw_b, ADDR_I);
+	if (!tally_check(a == 0 && b == 0 && c == 1, "%s: guest again: no "
+	    "LAN, the internet", m))
+		tally_detail("set %d, b's LAN %d, b's internet %d", a, b, c);
 }
 
 /* The ports' DNS to addr (0: none) out oif, in R: 0, or -1. */
@@ -471,6 +557,7 @@ run(int vlan)
 	}
 	tally_check(a, "%s: a client reaches no private or link-local range",
 	    m);
+	reach_rows(m, ports, oif);
 	/*
 	 * The second device, the second network routing the block back:
 	 * dom0 masquerades out any device, so a client reaches it; the net

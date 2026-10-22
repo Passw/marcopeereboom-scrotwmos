@@ -323,22 +323,36 @@ test_world_fields(void)
 
 #define ST	"network = static\naddress = 192.168.1.20/24\n" \
 		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
-	check(parse(D W4, &ans) == 0 && streq(ans.world[0].net, "nat") &&
+	check(parse(D W4, &ans) == 0 && streq(ans.world[0].net, "guest") &&
 	    streq(ans.world[0].lang, "C.UTF-8") &&
 	    streq(ans.world[0].pids_max, "8192") &&
-	    streq(ans.world[1].net, "host") &&
-	    streq(ans.world[2].net, "nat") && ans.world[2].lang == NULL &&
+	    streq(ans.world[1].net, "none") &&
+	    streq(ans.world[2].net, "guest") && ans.world[2].lang == NULL &&
 	    ans.world[2].pids_max == NULL,
-	    "fields: none given, its kind's defaults; a vm's net alone");
+	    "fields: none given, its kind's defaults; a vm's net alone; a "
+	    "decoy guest; rescue's none, never laid");
 	answer_free(&ans);
-	check(parse(D ST W4, &ans) == 0 && streq(ans.world[0].net, "host") &&
-	    streq(ans.world[1].net, "host") && streq(ans.world[2].net, "none"),
-	    "fields: no network: a container's host, a vm's none");
+	check(parse(D ST W4, &ans) == 0 && streq(ans.world[0].net, "none") &&
+	    streq(ans.world[1].net, "none") && streq(ans.world[2].net, "none"),
+	    "fields: no network: none, every kind");
 	answer_free(&ans);
+	check(parse(D W4 "world_net[ab] = lan\n", &ans) == 0 &&
+	    streq(ans.world[0].net, "lan"), "fields: lan with a network");
+	answer_free(&ans);
+	check(parse(D W4 "world_net[ab] = full\n", &ans) == 0 &&
+	    streq(ans.world[0].net, "full"), "fields: full with a network");
+	answer_free(&ans);
+	check(!parses(D ST W4 "world_net[ab] = guest\n") &&
+	    !parses(D ST W4 "world_net[ab] = lan\n") &&
+	    !parses(D ST W4 "world_net[ab] = full\n"),
+	    "refused: guest, lan, full on a dom0 with no network");
 	check(!parses(D W4 "world_net[ab] = host\n") &&
-	    parses(D ST W4 "world_net[ab] = host\n") &&
-	    answer_valid("world_net", "host"),
-	    "refused: host beside the switch; with no network, on its menu");
+	    !parses(D ST W4 "world_net[ab] = host\n") &&
+	    !answer_valid("world_net", "host") &&
+	    !answer_valid("world_net", "nat") &&
+	    !answer_valid("world_net", "loopback") &&
+	    !answer_valid("world_net", "switch"),
+	    "refused: host, nat, loopback, switch: on no menu at all");
 	check(parse(D ST W4 "world_net[ab] = none\n"
 	    "world_lang[ab] = en_US.UTF-8\nworld_pids_max[ab] = 4096\n",
 	    &ans) == 0 && streq(ans.world[0].net, "none") &&
@@ -350,20 +364,16 @@ test_world_fields(void)
 	check(!answer_valid("world_lang", "de_DE.UTF-8") &&
 	    answer_valid("world_pids_max", "16384") &&
 	    !parses(D W4 "world_pids_max[ab] = 512\n") &&
-	    !parses(D W4 "world_net[ab] = switch\n") &&
-	    !parses(D W4 "world_lang[ab] = host\n") &&
-	    !parses(D W4 "world_net[decoy] = host\n"),
+	    !parses(D W4 "world_lang[ab] = guest\n"),
 	    "refused: a value on no menu, or not on its kind's");
 	check(!parses(D W4 "world_lang[decoy] = C.UTF-8\n") &&
 	    !parses(D W4 "world_pids_max[decoy] = 8192\n"),
 	    "refused: a language or a process limit on a vm");
-	check(!parses(D W4 "world_net[rescue] = host\n"),
+	check(!parses(D W4 "world_net[rescue] = none\n"),
 	    "refused: a session field on rescue, its default even");
-	check(parses(D W4 "world_net[decoy] = nat\n") &&
-	    !parses(D ST W4 "world_net[decoy] = nat\n") &&
-	    parses(D W4 "world_net[ab] = nat\n") &&
-	    !parses(D ST W4 "world_net[ab] = nat\n"),
-	    "refused: nat on a dom0 with no network");
+	check(!parses(D W4 "world_net[decoy] = guest\n") &&
+	    !parses(D W4 "world_net[decoy] = none\n"),
+	    "refused: a decoy's network, always guest, its default even");
 #undef ST
 }
 
@@ -386,20 +396,20 @@ test_world_sessions(void)
 	check(parse(D W4 V1 V2 "world_session_net[vm2] = none\n", &ans) ==
 	    0 && ans.nvm == 2 && streq(ans.vm[0].name, "vm1") &&
 	    streq(ans.vm[0].world, "ab") && streq(ans.vm[0].ws, "3-5") &&
-	    streq(ans.vm[0].net, "nat") && streq(ans.vm[1].name, "vm2") &&
+	    streq(ans.vm[0].net, "guest") && streq(ans.vm[1].name, "vm2") &&
 	    streq(ans.vm[1].ws, "1,6") && streq(ans.vm[1].net, "none"),
-	    "sessions: taken, nat by default on a dhcp dom0");
+	    "sessions: taken, guest by default on a dhcp dom0");
 	answer_free(&ans);
 	check(parse(D ST W4 V1, &ans) == 0 && streq(ans.vm[0].net, "none"),
 	    "sessions: none by default on a dom0 with no network");
 	answer_free(&ans);
 	check(parse(D W4 V1 "world_session_kind[vm1] = container\n",
-	    &ans) == 0 && streq(ans.vm[0].net, "nat"),
-	    "sessions: a container's nat by default with a network");
+	    &ans) == 0 && streq(ans.vm[0].net, "guest"),
+	    "sessions: a container's guest by default with a network");
 	answer_free(&ans);
 	check(parse(D ST W4 V1 "world_session_kind[vm1] = container\n",
-	    &ans) == 0 && streq(ans.vm[0].net, "host"),
-	    "sessions: a container's host by default with no network");
+	    &ans) == 0 && streq(ans.vm[0].net, "none"),
+	    "sessions: a container's none by default with no network");
 	answer_free(&ans);
 	check(parse(D W4 "world_apps[ab] = htop\n" V1 V2
 	    "world_session_packages[vm2] = shell\n"
@@ -472,13 +482,17 @@ test_world_sessions(void)
 	check(!parses(D W4 V1 "world_session_net[vm1] = host\n") &&
 	    !parses(D W4 V1 "world_session_kind[vm1] = container\n"
 	    "world_session_net[vm1] = host\n") &&
-	    parses(D ST W4 V1 "world_session_kind[vm1] = container\n"
+	    !parses(D ST W4 V1 "world_session_kind[vm1] = container\n"
 	    "world_session_net[vm1] = host\n") &&
 	    !parses(D W4 V1 "world_session_net[vm1] = switch\n") &&
-	    !parses(D ST W4 V1 "world_session_net[vm1] = nat\n") &&
-	    parses(D ST W4 V1 "world_session_net[vm1] = none\n"),
-	    "refused: a network not a VM's, nat on a dom0 with no network, "
-	    "host beside the switch");
+	    !parses(D W4 V1 "world_session_net[vm1] = nat\n") &&
+	    !parses(D ST W4 V1 "world_session_net[vm1] = guest\n") &&
+	    parses(D ST W4 V1 "world_session_net[vm1] = none\n") &&
+	    parses(D W4 V1 "world_session_net[vm1] = lan\n") &&
+	    parses(D W4 V1 "world_session_kind[vm1] = container\n"
+	    "world_session_net[vm1] = full\n"),
+	    "refused: host, switch, nat on no menu; guest on a dom0 with no "
+	    "network; lan and full taken with one");
 	check(!parses(D V1) &&
 	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n" V1),

@@ -687,28 +687,21 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			    (uint32_t)(color.b >> 8);
 			break;
 		case SWM_S_SESSION_NET:
+			/*
+			 * What it reaches; where its
+			 * network comes from is the monitor's.
+			 */
 			if (strcasecmp(value, "none") == 0)
 				ss->net = SWM_SESSION_NET_NONE;
-			else if (strcasecmp(value, "loopback") == 0)
-				ss->net = SWM_SESSION_NET_LOOPBACK;
-			else if (strcasecmp(value, "host") == 0)
-				ss->net = SWM_SESSION_NET_HOST;
-			else if (strcasecmp(value, "nat") == 0)
-				ss->net = SWM_SESSION_NET_NAT;
-			else if (strcasecmp(value, "switch") == 0) {
-				/*
-				 * Nat is the port whenever a net
-				 * VM routes; switch, its old name, is the
-				 * port always, until an announced removal.
-				 */
-				warnx("session %s: net = switch is nat's old "
-				    "name; nat takes the switch when the net "
-				    "VM routes", ss->name);
-				ss->net = SWM_SESSION_NET_SWITCH;
-			}
+			else if (strcasecmp(value, "guest") == 0)
+				ss->net = SWM_SESSION_NET_GUEST;
+			else if (strcasecmp(value, "lan") == 0)
+				ss->net = SWM_SESSION_NET_LAN;
+			else if (strcasecmp(value, "full") == 0)
+				ss->net = SWM_SESSION_NET_FULL;
 			else {
 				ALLOCSTR(emsg, "invalid net: %s "
-				    "(none|loopback|host|nat|switch)", value);
+				    "(none|guest|lan|full)", value);
 				return (1);
 			}
 			break;

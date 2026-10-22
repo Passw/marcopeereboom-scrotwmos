@@ -579,9 +579,10 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 
 /*
  * One world: its name, its users (two for A/B), its isolation (a decoy
- * is a vm, a rescue a container), its session fields (the menus beside
- * the switch: nat their default, host off them), its packages, and an
- * A/B world's sessions, each with its own, written to f as world keys.
+ * is a vm, a rescue a container), its session fields (the menus, the
+ * reach guest by default; none of a decoy's or rescue's), its packages,
+ * and an A/B world's sessions, each with its own, written to f as world
+ * keys.
  */
 static void
 ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
@@ -625,13 +626,20 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
 	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
 	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
-	/* Its session fields, rescue's pinned. */
+	/*
+	 * Its session fields, rescue's pinned (the dom0's network), and a
+	 * decoy's: it reaches the internet only.
+	 */
+	if (decoy)
+		printf("A decoy reaches the internet only (guest).\n");
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
 		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
-		if (m->vm != (strcmp(iso, "vm") == 0))
+		if (decoy || m->vm != (strcmp(iso, "vm") == 0))
 			continue;
-		v = ask_choice(m->ask, m->sw, m->def);
+		if (m->say != NULL)
+			printf("%s\n", m->say);
+		v = ask_choice(m->ask, m->v, m->def);
 		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
 		free(v);
 	}
@@ -673,7 +681,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		used |= answer_ws(v);
 		sk = ask_choice("Isolation", isos, "vm");
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
-		cp = ask_choice(m->ask, m->sw, m->def);
+		printf("%s\n", m->say);
+		cp = ask_choice(m->ask, m->v, m->def);
 		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
 		(void)snprintf(sq, sizeof(sq), "Join %s to the share", vs);
 		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");

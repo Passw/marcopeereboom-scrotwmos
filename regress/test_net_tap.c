@@ -94,6 +94,7 @@ plan_is_a_port(uint32_t index)
 		return (0);
 	pa.tag = BUS_NET_TAG_MIN;
 	pa.addr = nt.guest_addr;
+	pa.reach = BUS_NET_REACH_GUEST;
 	return (bus_msg_validate_net_port_add(&pa, BUS_NET_TAG_MAX) == 0);
 }
 
@@ -151,11 +152,38 @@ stub_flush(uint32_t tag)
 	return (flush_fails ? -1 : 0);
 }
 
-/* One record from the agent, played by the test on sv[0]. */
+static uint32_t	reached;	/* the tag stub_reach was given; 0 none */
+static uint32_t	reached_as;	/* its reach */
+static int	reach_fails;
+static char	reach_dev[IFNAMSIZ];	/* the tag's device, not up yet */
+static int	reach_saw_dev;		/* it was there at the reach */
+
+static int
+stub_reach(uint32_t tag, uint32_t reach)
+{
+	reached = tag;
+	reached_as = reach;
+	reach_saw_dev = reach_dev[0] != '\0' && if_nametoindex(reach_dev) != 0;
+	return (reach_fails ? -1 : 0);
+}
+
+/* PID 1's serve, with the stubs. */
+static int
+serve(int fd, int s, const char *lower, uint32_t *op, uint32_t *tag)
+{
+	return (net_agent_port_serve(fd, s, lower, stub_flush, stub_reach, op,
+	    tag));
+}
+
+/*
+ * One record from the agent, played by the test on sv[0]: an ADD's reach
+ * guest, a DEL's 0, as the agent sends them.
+ */
 static int
 port_ask(int sv[2], uint32_t op, uint32_t tag)
 {
-	uint32_t	rec[2] = { op, tag };
+	uint32_t	rec[3] = { op, tag,
+	    op == NET_AGENT_ADD ? BUS_NET_REACH_GUEST : 0 };
 
 	return (write(sv[0], rec, sizeof(rec)) == (ssize_t)sizeof(rec) ? 0 :
 	    -1);
@@ -171,9 +199,9 @@ no_answer(int sv[2])
 }
 
 /*
- * Whether a bad record from the agent is refused: -1 EINVAL, no flush,
- * no answer.  On no socket, s -1: a record let through to an ioctl
- * would be EBADF.
+ * Whether a bad record from the agent is refused: -1 EINVAL, no reach,
+ * no flush, no answer.  On no socket, s -1: a record let through to an
+ * ioctl would be EBADF.
  */
 static int
 refused(int sv[2], const void *rec, size_t len)
@@ -181,38 +209,41 @@ refused(int sv[2], const void *rec, size_t len)
 	uint32_t	op, tag;
 
 	flushed = 0;
+	reached = 0;
 	errno = 0;
 	return (write(sv[0], rec, len) == (ssize_t)len &&
-	    net_agent_port_serve(sv[1], -1, "swmnone", stub_flush, &op,
-	    &tag) == -1 && errno == EINVAL && flushed == 0 && no_answer(sv));
+	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && errno == EINVAL &&
+	    flushed == 0 && reached == 0 && no_answer(sv));
 }
 
 /*
  * The records PID 1 refuses, and a port it cannot do, on no socket.
- * Nothing to read: 0.  A record of 4 or 12 bytes, op 0 or 3, tag 0 or
- * one past the ports: refused.  A DEL whose device does not go: -1, no
- * flush, no answer -- the flush is after the device.  An ADD that does
- * not come up: -1, no answer.  The agent gone: 0.
+ * Nothing to read: 0.  A record of 4 or 16 bytes, op 0 or 3, tag 0 or
+ * one past the ports, an ADD's reach 0, none or past full, a DEL's not
+ * 0: refused.  A DEL whose device does not go: -1, no flush, no answer
+ * -- the flush is after the device.  An ADD whose reach is not set: -1,
+ * no answer, never up.  An ADD that does not come up: its reach set
+ * first, -1, no answer.  The agent gone: 0.
  */
 static void
 test_port_serve_refused(void)
 {
-	uint32_t	big[3] = { NET_AGENT_DEL, 3, 3 };
-	uint32_t	op, tag, t = NET_AGENT_DEL, rec[2];
+	uint32_t	big[4] = { NET_AGENT_DEL, 3, 0, 3 };
+	uint32_t	op, tag, t = NET_AGENT_DEL, rec[3];
 	int		sv[2];
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	flushed = 0;
-	CHECK(net_agent_port_serve(sv[1], -1, "swmnone", stub_flush, &op,
-	    &tag) == 0 && flushed == 0,
+	CHECK(serve(sv[1], -1, "swmnone", &op, &tag) == 0 && flushed == 0,
 	    "port serve: nothing to read: 0, no flush");
 	CHECK(refused(sv, &t, sizeof(t)),
 	    "port serve: a 4-byte record: refused");
 	CHECK(refused(sv, big, sizeof(big)),
-	    "port serve: a 12-byte record: refused, not cut to its 8");
+	    "port serve: a 16-byte record: refused, not cut to its 12");
 	rec[0] = 0;
 	rec[1] = 3;
+	rec[2] = 0;
 	CHECK(refused(sv, rec, sizeof(rec)), "port serve: op 0: refused");
 	rec[0] = NET_AGENT_DEL + 1;
 	CHECK(refused(sv, rec, sizeof(rec)), "port serve: op 3: refused");
@@ -222,18 +253,44 @@ test_port_serve_refused(void)
 	rec[1] = NET_SWITCH_PORTS + 1;
 	CHECK(refused(sv, rec, sizeof(rec)),
 	    "port serve: a tag past the ports: refused");
+	rec[1] = 3;
+	rec[2] = BUS_NET_REACH_GUEST;
+	CHECK(refused(sv, rec, sizeof(rec)),
+	    "port serve: a DEL with a reach: refused");
+	rec[0] = NET_AGENT_ADD;
+	rec[2] = 0;
+	CHECK(refused(sv, rec, sizeof(rec)),
+	    "port serve: an ADD of reach 0: refused");
+	rec[2] = BUS_NET_REACH_GUEST - 1;
+	CHECK(refused(sv, rec, sizeof(rec)),
+	    "port serve: an ADD of reach none: refused, a port reaches some");
+	rec[2] = BUS_NET_REACH_FULL + 1;
+	CHECK(refused(sv, rec, sizeof(rec)),
+	    "port serve: an ADD of a reach past full: refused");
 	flushed = 0;
 	CHECK(port_ask(sv, NET_AGENT_DEL, 3) == 0 &&
-	    net_agent_port_serve(sv[1], -1, "swmnone", stub_flush, &op,
-	    &tag) == -1 && errno == EBADF && flushed == 0 && no_answer(sv),
+	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && errno == EBADF &&
+	    flushed == 0 && no_answer(sv),
 	    "port serve: a DEL whose device does not go: -1, no flush, no "
 	    "answer");
+	reach_fails = 1;
+	reached = 0;
+	errno = 0;
 	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
-	    net_agent_port_serve(sv[1], -1, "swmnone", stub_flush, &op,
-	    &tag) == -1 && flushed == 0 && no_answer(sv),
-	    "port serve: an ADD that does not come up: -1, no answer");
+	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && reached == 3 &&
+	    errno != EBADF && no_answer(sv),
+	    "port serve: an ADD whose reach is not set: -1, no answer, never "
+	    "up");
+	reach_fails = 0;
+	reached = 0;
+	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
+	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && reached == 3 &&
+	    reached_as == BUS_NET_REACH_GUEST && flushed == 0 &&
+	    no_answer(sv),
+	    "port serve: an ADD that does not come up: its reach set first, "
+	    "-1, no answer");
 	(void)close(sv[0]);
-	CHECK(net_agent_port_serve(sv[1], -1, "swmnone", stub_flush, &op,
+	CHECK(serve(sv[1], -1, "swmnone", &op,
 	    &tag) == 0, "port serve: the agent gone (EOF): 0");
 	(void)close(sv[1]);
 }
@@ -501,20 +558,25 @@ agent(struct net_agent *a, uint64_t type, uint64_t tag, uint64_t addr,
 	if (type == BUS_MSG_NET_PORT_ADD) {
 		in.u.net_port_add.tag = tag;
 		in.u.net_port_add.addr = addr;
+		in.u.net_port_add.reach = BUS_NET_REACH_LAN;
 	} else
 		in.u.net_port_del.tag = tag;
 	said[0] = '\0';
 	return (net_agent_msg(a, &in, reply));
 }
 
-/* Whether PID 1's end, sv[0], holds the record { op, tag }. */
+/*
+ * Whether PID 1's end, sv[0], holds the record { op, tag, reach }: an
+ * ADD's reach the one agent() sends, lan; a DEL's 0.
+ */
 static int
 asked(int sv[2], uint32_t op, uint32_t tag)
 {
-	uint32_t	rec[2];
+	uint32_t	rec[3];
 
 	return (read(sv[0], rec, sizeof(rec)) == (ssize_t)sizeof(rec) &&
-	    rec[0] == op && rec[1] == tag);
+	    rec[0] == op && rec[1] == tag && rec[2] ==
+	    (op == NET_AGENT_ADD ? BUS_NET_REACH_LAN : 0));
 }
 
 /*
@@ -531,7 +593,7 @@ test_agent_pid1(void)
 	struct net_agent	a;
 	struct bus_msg		r;
 	struct net_tap		p4;
-	uint32_t		rec[2];
+	uint32_t		rec[3];
 	uint8_t			b;
 	pid_t			pid;
 	int			sv[2], st;
@@ -590,7 +652,7 @@ test_agent_pid1(void)
 
 /*
  * PID 1 played by a child on the tap: each record served on s and lower
- * (net_agent_port_serve, stub_flush) until the agent's end goes; exit 0
+ * (serve) until the agent's end goes; exit 0
  * then, 1 on a serve that failed.  The agent's end in *fd.
  */
 static pid_t
@@ -612,8 +674,7 @@ pid1_start(int s, const char *lower, int *fd)
 		for (;;) {
 			if (poll(&p, 1, -1) < 0 && errno != EINTR)
 				_exit(1);
-			if ((r = net_agent_port_serve(sv[1], s, lower,
-			    stub_flush, &op, &tag)) < 0)
+			if ((r = serve(sv[1], s, lower, &op, &tag)) < 0)
 				_exit(1);
 			if (r == 0 && (p.revents & POLLHUP))
 				_exit(0);
@@ -659,15 +720,20 @@ test_port_serve(int s, const char *lower)
 	(void)net_tap_plan(3, &p);
 	(void)snprintf(name, sizeof(name), "%s.3", lower);
 	flushed = 0;
+	reached = 0;
+	(void)strlcpy(reach_dev, name, sizeof(reach_dev));
+	reach_saw_dev = 1;
 	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
-	    net_agent_port_serve(sv[1], s, lower, stub_flush, &op,
-	    &tag) == 1 && op == NET_AGENT_ADD && tag == 3 &&
-	    vlan_is(name, 3, lower) && if_addr(name) == p.host_addr &&
-	    if_is_up(name) && flushed == 0 && read(sv[0], &b, 1) == 1 &&
-	    b == 0, "port serve: ADD 3: lower.3 at its plan, up, no flush, "
-	    "0 sent");
+	    serve(sv[1], s, lower, &op, &tag) == 1 && op == NET_AGENT_ADD &&
+	    tag == 3 && reached == 3 && reached_as == BUS_NET_REACH_GUEST &&
+	    !reach_saw_dev && vlan_is(name, 3, lower) &&
+	    if_addr(name) == p.host_addr && if_is_up(name) && flushed == 0 &&
+	    read(sv[0], &b, 1) == 1 && b == 0,
+	    "port serve: ADD 3: its reach set before lower.3 is there, then "
+	    "lower.3 at its plan, up, no flush, 0 sent");
+	reach_dev[0] = '\0';
 	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
-	    net_agent_port_serve(sv[1], s, lower, stub_flush, &op,
+	    serve(sv[1], s, lower, &op,
 	    &tag) == -1 && errno == EEXIST && no_answer(sv) &&
 	    vlan_is(name, 3, lower),
 	    "port serve: ADD 3 again: -1 (EEXIST), no answer, kept");
@@ -675,7 +741,7 @@ test_port_serve(int s, const char *lower)
 	flush_saw_dev = 1;
 	b = 1;
 	CHECK(port_ask(sv, NET_AGENT_DEL, 3) == 0 &&
-	    net_agent_port_serve(sv[1], s, lower, stub_flush, &op,
+	    serve(sv[1], s, lower, &op,
 	    &tag) == 1 && op == NET_AGENT_DEL && tag == 3 &&
 	    if_nametoindex(name) == 0 && flushed == 3 && !flush_saw_dev &&
 	    read(sv[0], &b, 1) == 1 && b == 0,
@@ -684,27 +750,26 @@ test_port_serve(int s, const char *lower)
 	flushed = 0;
 	b = 1;
 	CHECK(port_ask(sv, NET_AGENT_DEL, 5) == 0 &&
-	    net_agent_port_serve(sv[1], s, lower, stub_flush, &op,
+	    serve(sv[1], s, lower, &op,
 	    &tag) == 1 && flushed == 5 && read(sv[0], &b, 1) == 1 && b == 0,
 	    "port serve: DEL 5, never up (ENODEV): flushed all the same");
 	flush_fails = 1;
 	CHECK(port_ask(sv, NET_AGENT_DEL, 5) == 0 &&
-	    net_agent_port_serve(sv[1], s, lower, stub_flush, &op,
+	    serve(sv[1], s, lower, &op,
 	    &tag) == -1 && no_answer(sv),
 	    "port serve: a failed flush: -1, no answer");
 	flush_fails = 0;
 	for (i = 0; i < 100000; i++) {
 		if (port_ask(sv, NET_AGENT_DEL, 5) != 0)
 			break;
-		if ((r = net_agent_port_serve(sv[1], s, lower, stub_flush,
-		    &op, &tag)) != 1)
+		if ((r = serve(sv[1], s, lower, &op, &tag)) != 1)
 			break;
 	}
 	CHECK(r == -1 && errno == EAGAIN && i > 0 && i < 100000,
 	    "port serve: an agent that reads no answer: EAGAIN, no wait");
 	/* Gone with answers unread, the agent leaves ECONNRESET: -1. */
 	(void)close(sv[0]);
-	CHECK(net_agent_port_serve(sv[1], s, lower, stub_flush, &op,
+	CHECK(serve(sv[1], s, lower, &op,
 	    &tag) == -1 && errno == ECONNRESET,
 	    "port serve: the agent gone, answers unread: -1");
 	(void)close(sv[1]);
@@ -815,6 +880,7 @@ caged(int what, int s, const char *lower, int rd, int wr)
 		in.hdr.type = BUS_MSG_NET_PORT_ADD;
 		in.u.net_port_add.tag = 6;
 		in.u.net_port_add.addr = p.guest_addr;
+		in.u.net_port_add.reach = BUS_NET_REACH_GUEST;
 		if (net_agent_msg(&a, &in, &reply) != 0 ||
 		    a.held != 1ULL << (6 - 1))
 			_exit(1);

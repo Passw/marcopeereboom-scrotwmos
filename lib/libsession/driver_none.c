@@ -96,7 +96,7 @@ none_create(struct session_config *cfg)
 	if (session_net_vm_nic(cfg->net)) {
 		warnx("session %s: net %s needs the privsep monitor",
 		    cfg->name != NULL ? cfg->name : "-",
-		    session_net_nic_name(cfg->net));
+		    session_reach_name(cfg->reach));
 		errno = EINVAL;
 		return (-1);
 	}

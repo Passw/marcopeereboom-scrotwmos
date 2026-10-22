@@ -2000,14 +2000,11 @@ conf_networked(const char *conf)
 	    strstr(conf, "\nnet_uplink\t\t= ") != NULL);
 }
 
-/*
- * Menu m in a world whose config is conf: beside the switch (an A/B
- * world's net VM's uplink), host is off it, the dom0 having no network.
- */
+/* Menu m in a world whose config is conf: its own with no network. */
 static const char *const *
 conf_menu(const char *conf, const struct world_menu *m)
 {
-	return (strstr(conf, "\nnet_uplink\t\t= ") != NULL ? m->sw : m->v);
+	return (conf_networked(conf) ? m->v : m->nonet);
 }
 
 /* The menus' keys in a config: world_X answers, session lines. */
@@ -2019,7 +2016,7 @@ static const char *const	sess_key[][3] = {
 
 /* Session s's fields asked, and set in both slots' conf.  -1 on memory. */
 static int
-sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
+sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm)
 {
 	const struct world_menu	*m;
 	const char *const	*menu;
@@ -2036,14 +2033,9 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm, int dhcp)
 		menu = conf_menu(conf[UPGRADE_A], m);
 		cur = conf_get(conf[UPGRADE_A], sess_key[j][1], s,
 		    sess_key[j][2], m->def, buf, sizeof(buf));
-		for (;;) {
-			v = ask_choice(m->ask, menu, cur);
-			if (strcmp(v, "nat") != 0 || dhcp)
-				break;
-			warnx("nat needs a network (net_uplink or dom0_net "
-			    "= dhcp)");
-			free(v);
-		}
+		if (m->say != NULL)
+			printf("%s\n", m->say);
+		v = ask_choice(m->ask, menu, cur);
 		for (t = 0; t < UPGRADE_SLOTS; t++)
 			if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
 			    sess_key[j][1], s, sess_key[j][2], v)) == NULL) {
@@ -2144,7 +2136,7 @@ uid_top_set(char *conf, int top)
  */
 static int
 sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
-    char *conf[UPGRADE_SLOTS], int dhcp, char **made, size_t *nmade)
+    char *conf[UPGRADE_SLOTS], char **made, size_t *nmade)
 {
 	static const char *const	 isos[] = { "container", "vm", NULL };
 	static const char *const	 yesno[] = { "no", "yes", NULL };
@@ -2155,6 +2147,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l, *sh;
 	const char			*def;
+	const char *const		*menu;
 	char				*v[3] = { NULL, NULL, NULL };
 	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
 	char				 probe[96], uid[16];
@@ -2212,14 +2205,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			continue;
 		for (x = 0; strcmp(sess_key[x][0], m->key) != 0; x++)
 			;
-		def = strcmp(m->def, "nat") != 0 || dhcp ? m->def :
-		    vm ? "none" : "host";
-		while ((v[x] = ask_choice(m->ask, conf_menu(conf[UPGRADE_A],
-		    m), def)) != NULL && strcmp(v[x], "nat") == 0 && !dhcp) {
-			warnx("nat needs a network (net_uplink or dom0_net "
-			    "= dhcp)");
-			free(v[x]);
-		}
+		/* The menu with no network: its first, none, if not v. */
+		menu = conf_menu(conf[UPGRADE_A], m);
+		def = menu == m->v ? m->def : menu[0];
+		if (m->say != NULL)
+			printf("%s\n", m->say);
+		v[x] = ask_choice(m->ask, menu, def);
 	}
 	plan_pkgs("shell", in->repo, &pk, &ap);
 	/* In the world's share only as asked; swmtool share join, later. */
@@ -2282,7 +2273,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		    color_free(conf[t], t), share);
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
-			    lab[UPGRADE_SLOTS], v[0]);
+			    lab[UPGRADE_SLOTS], 0);
 		for (w = 1; w <= INSTALL_WS_MAX; w++)
 			if (mask & 1U << (w - 1))
 				fprintf(f, "workspace_session[%u]\t= %s\n", w,
@@ -2365,7 +2356,7 @@ session_on(int espfd, void *arg)
 	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
 	char			 own_b[64], img[PATH_MAX], *pick, *y, *l;
 	size_t			 n, ngone = 0, nmade = 0, i, len[UPGRADE_SLOTS];
-	int			 s, vm, dhcp, wrote = 0, rc = -1, sfd = -1;
+	int			 s, vm, wrote = 0, rc = -1, sfd = -1;
 
 	memset(cfg, 0, sizeof(cfg));
 	memset(gone, 0, sizeof(gone));
@@ -2400,7 +2391,6 @@ session_on(int espfd, void *arg)
 		goto out;
 	}
 	y = NULL;
-	dhcp = conf_networked(conf[UPGRADE_A]);
 	/* The world's own session, which stays; then each named. */
 	if ((own = strstr(conf[UPGRADE_A], "session_default")) == NULL ||
 	    strchr(own, '=') == NULL ||
@@ -2442,7 +2432,7 @@ session_on(int espfd, void *arg)
 				continue;
 			}
 			if (sess_add(in, espfd, sfd, k->master[UPGRADE_A], conf,
-			    dhcp, made, &nmade) < 0)
+			    made, &nmade) < 0)
 				goto out;
 			continue;
 		}
@@ -2471,7 +2461,7 @@ session_on(int espfd, void *arg)
 					goto out;
 			}
 			ngone++;
-		} else if (sess_ask(conf, nm[i], vm, dhcp) != 0)
+		} else if (sess_ask(conf, nm[i], vm) != 0)
 			goto out;
 		free(y);
 	}

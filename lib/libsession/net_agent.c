@@ -44,14 +44,15 @@ say(struct net_agent *a, const char *what, uint64_t tag)
 }
 
 /*
- * A port asked of PID 1 (net_agent.h): { op, tag } written, one byte
- * read, 0.  A write or read (read and write alone are in the cage) that
- * fails or comes up short, EOF -- PID 1 gone -- or another byte is -1.
+ * A port asked of PID 1 (net_agent.h): { op, tag, reach } written, one
+ * byte read, 0.  A write or read (read and write alone are in the cage)
+ * that fails or comes up short, EOF -- PID 1 gone -- or another byte is
+ * -1.
  */
 static int
-ask(const struct net_agent *a, uint32_t op, uint32_t tag)
+ask(const struct net_agent *a, uint32_t op, uint32_t tag, uint32_t reach)
 {
-	uint32_t	rec[2] = { op, tag };
+	uint32_t	rec[3] = { op, tag, reach };
 	uint8_t		ok = 1;
 
 	if (write(a->pid1, rec, sizeof(rec)) != (ssize_t)sizeof(rec) ||
@@ -92,13 +93,14 @@ net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
 
 int
 net_agent_port_serve(int fd, int s, const char *lower,
-    int (*flush)(uint32_t), uint32_t *op, uint32_t *tag)
+    int (*flush)(uint32_t), int (*reach)(uint32_t, uint32_t), uint32_t *op,
+    uint32_t *tag)
 {
-	uint32_t	rec[2];
+	uint32_t	rec[3];
 	uint8_t		ok = 0;
 	ssize_t		n;
 
-	/* MSG_TRUNC: a longer record's length, not the 8 bytes taken. */
+	/* MSG_TRUNC: a longer record's length, not the 12 bytes taken. */
 	n = recv(fd, rec, sizeof(rec), MSG_DONTWAIT | MSG_TRUNC);
 	if (n == 0 || (n < 0 && (errno == EAGAIN || errno == EINTR)))
 		return (0);
@@ -106,14 +108,18 @@ net_agent_port_serve(int fd, int s, const char *lower,
 		return (-1);
 	if (n != (ssize_t)sizeof(rec) || (rec[0] != NET_AGENT_ADD &&
 	    rec[0] != NET_AGENT_DEL) || rec[1] < 1 ||
-	    rec[1] > NET_SWITCH_PORTS) {
+	    rec[1] > NET_SWITCH_PORTS || (rec[0] == NET_AGENT_ADD ?
+	    rec[2] < BUS_NET_REACH_GUEST || rec[2] > BUS_NET_REACH_FULL :
+	    rec[2] != 0)) {
 		errno = EINVAL;
 		return (-1);
 	}
 	*op = rec[0];
 	*tag = rec[1];
 	if (*op == NET_AGENT_ADD) {
-		if (net_port_up(s, lower, *tag) != 0)
+		/* What it reaches, before it carries a packet. */
+		if (reach(*tag, rec[2]) != 0 ||
+		    net_port_up(s, lower, *tag) != 0)
 			return (-1);
 	} else {
 		/* A tag never up has no device: nothing is left of it. */
@@ -172,7 +178,8 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 			    "tag's plan", tag);
 			return (0);
 		}
-		if (ask(a, NET_AGENT_ADD, (uint32_t)tag) != 0) {
+		if (ask(a, NET_AGENT_ADD, (uint32_t)tag,
+		    (uint32_t)in->u.net_port_add.reach) != 0) {
 			say(a, "failed to come up", tag);
 			return (-1);
 		}
@@ -187,7 +194,7 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 			return (0);
 		}
 		/* Its device and its conntrack: until PID 1 says, no DROPPED. */
-		if (ask(a, NET_AGENT_DEL, (uint32_t)tag) != 0) {
+		if (ask(a, NET_AGENT_DEL, (uint32_t)tag, 0) != 0) {
 			say(a, "failed to come down or was not flushed", tag);
 			return (-1);
 		}

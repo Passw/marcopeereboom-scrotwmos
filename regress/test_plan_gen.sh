@@ -134,7 +134,7 @@ printf '%s\n' \
     ab host vm1 11 3-5 "" "" "" "" "" \
     vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes "" \
     "" "" rescue "" "" \
-    decoy "" orchid guest "" "" mpv "" \
+    decoy "" orchid guest "" mpv "" \
     "" > "$W/dom0.in"
 _ls0=$(ls -d /tmp/swmrepo.* 2>/dev/null)
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
@@ -188,22 +188,23 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     grep -q "Rescue is root in a container." "$W/dom0.out" &&
     pass "dom0: A/B and rescue, with their defaults; rescue is not asked its isolation" ||
     { show "$W/dom0.plan"; fail "dom0: the worlds are wrong"; }
-# A container asked its network (host, off the menu beside the switch,
-# asked again), nat by default, language and process limit; a decoy VM
-# its network alone, nat by default; rescue none.
-grep -q "Network (nat/none) \[nat\]" "$W/dom0.out" &&
-    grep -q "please answer one of: nat/none" "$W/dom0.out" &&
+# A container asked its network (host, on no menu, asked again), the
+# ladder said first, guest by default, language and process limit; a
+# decoy VM nothing, guest said; rescue none.
+_say="guest: the internet only; lan: the LAN only; full: both; none: no"
+_say="$_say network."
+grep -q "Network (guest/lan/full/none) \[guest\]" "$W/dom0.out" &&
+    grep -qF "$_say" "$W/dom0.out" &&
+    grep -q "please answer one of: guest/lan/full/none" "$W/dom0.out" &&
     grep -qx "world_net\[ab\]	= none" "$W/dom0.plan" &&
     grep -qx "world_lang\[ab\]	= C.UTF-8" "$W/dom0.plan" &&
     grep -qx "world_pids_max\[ab\]	= 16384" "$W/dom0.plan" &&
     pass "dom0: an A/B container is asked its session fields from menus" ||
     { show "$W/dom0.out"; fail "dom0: the A/B session fields are wrong"; }
-grep -q "Network (nat/none) \[nat\]" "$W/dom0.out" &&
-    grep -qx "world_net\[orchid\]	= nat" "$W/dom0.plan" &&
-    ! grep -q "^world_lang\[orchid\]\|^world_pids_max\[orchid\]" \
-    "$W/dom0.plan" &&
+grep -q "A decoy reaches the internet only (guest)." "$W/dom0.out" &&
+    ! grep -q "^world_\(net\|lang\|pids_max\)\[orchid\]" "$W/dom0.plan" &&
     ! grep -q "^world_\(net\|lang\|pids_max\)\[rescue\]" "$W/dom0.plan" &&
-    pass "dom0: a decoy VM is asked its network alone; rescue nothing" ||
+    pass "dom0: a decoy VM is asked nothing, guest said; rescue nothing" ||
     { show "$W/dom0.plan"; fail "dom0: the decoy's or rescue's fields"; }
 # An A/B world's VM sessions: a world's name, host
 # or a session's name asked again, bad or taken workspaces, or the
@@ -218,7 +219,7 @@ grep -q "Add a session to ab, or Enter for none: " "$W/dom0.out" &&
     "$W/dom0.out" && grep -q "leaves ab none" "$W/dom0.out" &&
     grep -qx "world_session\[vm1\]	= ab" "$W/dom0.plan" &&
     grep -qx "world_session_ws\[vm1\]	= 3-5" "$W/dom0.plan" &&
-    grep -qx "world_session_net\[vm1\]	= nat" "$W/dom0.plan" &&
+    grep -qx "world_session_net\[vm1\]	= guest" "$W/dom0.plan" &&
     grep -qx "world_session\[vm2\]	= ab" "$W/dom0.plan" &&
     grep -qx "world_session_ws\[vm2\]	= 6-7" "$W/dom0.plan" &&
     grep -qx "world_session_kind\[vm1\]	= vm" "$W/dom0.plan" &&
@@ -282,14 +283,14 @@ else
 	    pass "install refuses a static address (not yet laid down)" ||
 	    { show "$W/inst.out"; fail "install refused it for another reason"; }
 fi
-printf 'world_net[orchid]\t= nat\n' >> "$W/static.plan"
+printf 'world_session_net[vm1]\t= guest\n' >> "$W/static.plan"
 if "$SWMTOOL" install --dry-run "$W/static.plan" > "$W/inst.out" 2>&1; then
-	fail "install took nat for a VM on a dom0 with no network"
+	fail "install took guest for a VM on a dom0 with no network"
 else
-	grep -q "world orchid: world_net = nat: not on a vm world's menu" \
+	grep -q "session vm1: .*a network only with the dom0's" \
 	    "$W/inst.out" &&
-	    pass "a VM's nat on a dom0 with no network is refused, said" ||
-	    { show "$W/inst.out"; fail "nat refused for another reason"; }
+	    pass "a VM's guest on a dom0 with no network is refused, said" ||
+	    { show "$W/inst.out"; fail "guest refused for another reason"; }
 fi
 ls -a "$W" | grep -q '^\.swmplan' &&
     fail "a temp plan was left beside the plan" ||

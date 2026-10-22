@@ -253,10 +253,11 @@ appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    "session_isolation[%s]\t= %s\n"
 	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"
 	    "session_uid[%s]\t= %d\n"
-	    "session_color[%s]\t= %s\n"
-	    "session_net[%s]\t= %s\n",
+	    "session_color[%s]\t= %s\n",
 	    s, iso, s, root, s, APPLIANCE_SESSION_UID + u, s,
-	    session_colors[slot][c], s, net);
+	    session_colors[slot][c]);
+	if (net != NULL)
+		fprintf(f, "session_net[%s]\t= %s\n", s, net);
 	if (strcmp(iso, "vm") == 0)
 		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
 	if (share)
@@ -265,12 +266,13 @@ appliance_session_lines(FILE *f, const char *s, const char *iso,
 
 void
 appliance_container_lines(FILE *f, const char *s, const char *lang,
-    const char *pids, const char *home, const char *net)
+    const char *pids, const char *home, int resolv)
 {
 	/*
-	 * The container's network, language and process limit; a host
-	 * network reads the resolver file the dom0's DHCP client writes,
-	 * bound read-only.  Its home is read-write at /home/<session>.
+	 * The container's language and process limit; rescue, on the
+	 * dom0's network, reads the resolver file the dom0's DHCP client
+	 * writes, bound read-only.  Its home is read-write at
+	 * /home/<session>.
 	 */
 	fprintf(f,
 	    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
@@ -280,7 +282,7 @@ appliance_container_lines(FILE *f, const char *s, const char *lang,
 	    "session_mem_max[%s]\t= 4G\n"
 	    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
 	    s, s, s, lang, s, pids, s, s, home);
-	if (strcmp(net, "host") == 0)
+	if (resolv)
 		fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
 		    SESSION_RESOLV_PATH " ro\n", s);
 }
@@ -312,6 +314,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	size_t	 len = 0, i, k = 0, n;
 	FILE	*f;
 	int	 container = strcmp(w->isolation, "container") == 0, share;
+	int	 rescue;
 
 	if ((f = open_memstream(&buf, &len)) == NULL) {
 		warn("open_memstream");
@@ -406,15 +409,20 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	if (strcmp(ans->network, "dhcp") == 0)
 		fputs(strcmp(w->kind, "ab") == 0 ?
 		    "net_uplink\t\t= auto\n" : "dom0_net\t\t= dhcp\n", f);
-	/* The rescue world's session is root, and runs alone (privsep.h). */
-	if (strcmp(w->kind, "rescue") == 0)
+	/*
+	 * The rescue world's session is root, and runs alone (privsep.h), on
+	 * the dom0's network, which the monitor pins: no net line of its
+	 * own.
+	 */
+	rescue = strcmp(w->kind, "rescue") == 0;
+	if (rescue)
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
 	/* Each session in the share only as asked: none by default. */
-	appliance_session_lines(f, w->name, w->isolation, root, slot, w->net,
-	    0, 0, strcmp(w->share, "yes") == 0);
+	appliance_session_lines(f, w->name, w->isolation, root, slot,
+	    rescue ? NULL : w->net, 0, 0, strcmp(w->share, "yes") == 0);
 	if (container)
 		appliance_container_lines(f, w->name, w->lang, w->pids_max,
-		    home, w->net);
+		    home, rescue);
 	for (i = 0; i < ans->nvm; i++) {
 		if (strcmp(ans->vm[i].world, w->name) != 0)
 			continue;
@@ -424,7 +432,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		    strcmp(ans->vm[i].share, "yes") == 0);
 		if (strcmp(ans->vm[i].kind, "container") == 0)
 			appliance_container_lines(f, ans->vm[i].name, w->lang,
-			    w->pids_max, shome[k - 1], ans->vm[i].net);
+			    w->pids_max, shome[k - 1], 0);
 		for (n = 1; n <= INSTALL_WS_MAX; n++)
 			if (answer_ws(ans->vm[i].ws) & 1U << (n - 1))
 				fprintf(f, "workspace_session[%zu]\t= %s\n", n,

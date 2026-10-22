@@ -145,7 +145,7 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 /* One record of this generation on the sync channel; net_rec_send's. */
 static int
 chan_send(struct net_trunk *t, uint64_t op, uint64_t tag, uint64_t addr,
-    int fd)
+    uint64_t reach, int fd)
 {
 	struct mon_sync_rec	r;
 
@@ -153,6 +153,7 @@ chan_send(struct net_trunk *t, uint64_t op, uint64_t tag, uint64_t addr,
 	r.gen = t->gen;
 	r.tag = tag;
 	r.addr = addr;
+	r.reach = reach;
 	return (net_rec_send(t->chan, &r, sizeof(r), fd));
 }
 
@@ -161,13 +162,13 @@ net_trunk_bus(struct net_trunk *t, int fd)
 {
 	int	rc;
 
-	rc = t->chan == -1 ? -1 : chan_send(t, MON_SYNC_TRUNK, 0, 0, fd);
+	rc = t->chan == -1 ? -1 : chan_send(t, MON_SYNC_TRUNK, 0, 0, 0, fd);
 	(void)close(fd);
 	return (rc == 0 ? 0 : -1);
 }
 
 int
-net_trunk_chan_owed(struct net_trunk *t, const int *ports)
+net_trunk_chan_owed(struct net_trunk *t, const int *ports, const int *reach)
 {
 	struct net_tap	nt;
 	uint32_t	tag;
@@ -178,7 +179,7 @@ net_trunk_chan_owed(struct net_trunk *t, const int *ports)
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
 		if ((t->del_owed & TAG_BIT(tag)) == 0)
 			continue;
-		if (chan_send(t, MON_SYNC_DEL, tag, 0, -1) != 0)
+		if (chan_send(t, MON_SYNC_DEL, tag, 0, 0, -1) != 0)
 			goto pending;
 		t->del_owed &= ~TAG_BIT(tag);
 	}
@@ -187,7 +188,8 @@ net_trunk_chan_owed(struct net_trunk *t, const int *ports)
 		    ((t->chan_sent | t->dropping) & TAG_BIT(tag)) != 0)
 			continue;
 		(void)net_tap_plan(tag, &nt);
-		if (chan_send(t, MON_SYNC_ADD, tag, nt.guest_addr, -1) != 0)
+		if (chan_send(t, MON_SYNC_ADD, tag, nt.guest_addr,
+		    (uint64_t)reach[tag - 1], -1) != 0)
 			goto pending;
 		t->chan_sent |= TAG_BIT(tag);
 	}
@@ -359,7 +361,7 @@ net_trunk_killed(struct net_trunk *t, int ours)
 
 int
 net_trunk_nat_path(int container, int can_run, int uplink, int dom0_lease,
-    uid_t run_uid)
+    int pid1, uid_t run_uid)
 {
 	if (container && run_uid == 0)
 		return (SESSION_NET_NONE);
@@ -367,6 +369,8 @@ net_trunk_nat_path(int container, int can_run, int uplink, int dom0_lease,
 		return (SESSION_NET_SWITCH);
 	if (!container && dom0_lease)
 		return (SESSION_NET_NAT);
+	if (container && !pid1)
+		return (SESSION_NET_HOST);
 	return (SESSION_NET_NONE);
 }
 

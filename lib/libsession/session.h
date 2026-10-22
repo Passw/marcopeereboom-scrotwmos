@@ -40,13 +40,17 @@
 
 #include "lib/libsession/session_uid.h"	/* SESSION_SHARE_PEERS_MAX */
 
-/* Network policy for a session.  0 is invalid (catches uninitialized). */
+/*
+ * Where a session's network comes from, the monitor's to pick.  0 is
+ * invalid (catches uninitialized).  The compositor asks only none or
+ * nat, from its reach (session_reach_net); the monitor turns nat into
+ * a path (net_trunk_nat_path).
+ */
 #define SESSION_NET_NONE	1	/* new net namespace, 127.0.0.1 alone */
-#define SESSION_NET_LOOPBACK	2	/* loopback only */
-#define SESSION_NET_HOST	3	/* share host network (no CLONE_NEWNET) */
-#define SESSION_NET_NAT		4	/* routed tap, isolated + NAT'd (VM) */
-#define SESSION_NET_SWITCH	5	/* switch port; net VM routes (VM) */
-#define SESSION_NET_TRUNK	6	/* the net VM's trunk (-T): the monitor's
+#define SESSION_NET_HOST	2	/* share host network (no CLONE_NEWNET) */
+#define SESSION_NET_NAT		3	/* routed tap, isolated + NAT'd (VM) */
+#define SESSION_NET_SWITCH	4	/* switch port; net VM routes (VM) */
+#define SESSION_NET_TRUNK	5	/* the net VM's trunk (-T): the monitor's
 					 * own, never a config's */
 
 /*
@@ -95,6 +99,47 @@ static inline int
 session_net_vm_nic(int net)
 {
 	return (session_net_nic_name(net) != NULL);
+}
+
+/*
+ * What a session reaches:
+ * session_net's word, the compositor's to send.  The LAN is 10/8,
+ * 172.16/12, 192.168/16, 169.254/16 and the uplink's own subnet.  0 is
+ * invalid.
+ */
+#define SESSION_REACH_NONE	1	/* no network */
+#define SESSION_REACH_GUEST	2	/* the internet, not the LAN */
+#define SESSION_REACH_LAN	3	/* the LAN, not the internet */
+#define SESSION_REACH_FULL	4	/* both */
+
+/* A reach's config word, for a message; NULL for no reach. */
+static inline const char *
+session_reach_name(int reach)
+{
+	switch (reach) {
+	case SESSION_REACH_NONE:
+		return ("none");
+	case SESSION_REACH_GUEST:
+		return ("guest");
+	case SESSION_REACH_LAN:
+		return ("lan");
+	case SESSION_REACH_FULL:
+		return ("full");
+	default:
+		return (NULL);
+	}
+}
+
+/* The net a reach asks of the monitor: none, or nat; -1 for no reach. */
+static inline int
+session_reach_net(int reach)
+{
+	if (reach == SESSION_REACH_NONE)
+		return (SESSION_NET_NONE);
+	if (reach == SESSION_REACH_GUEST || reach == SESSION_REACH_LAN ||
+	    reach == SESSION_REACH_FULL)
+		return (SESSION_NET_NAT);
+	return (-1);
 }
 
 /* Seccomp-BPF syscall filter policy.  0 = no filtering. */
@@ -554,6 +599,8 @@ struct session_config {
 	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
+	int			 reach;		/* SESSION_REACH_*: a nat,
+						 * switch or host path's */
 	int			 net_fd;	/* VM NIC: tap, client end, or
 						 * the trunk's control end */
 	int			 net_port;	/* switch: the switch end;

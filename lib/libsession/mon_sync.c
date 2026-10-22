@@ -24,6 +24,7 @@
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS, SO_PASSRIGHTS */
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_time.h"
+#include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 int
 mon_sync_pair(int sv[2])
@@ -55,8 +56,10 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 	if (r->op == MON_SYNC_DEADEND)
 		return (fd == -1 && r->gen == MON_SYNC_GEN_NONE &&
 		    r->tag <= UINT32_MAX && alert_dead((uint32_t)r->tag) &&
-		    alert_words((uint32_t)r->tag) != NULL && r->addr == 0);
-	if (!chan_gen(r->gen))
+		    alert_words((uint32_t)r->tag) != NULL && r->addr == 0 &&
+		    r->reach == 0);
+	/* The reach is the ADD's alone. */
+	if (!chan_gen(r->gen) || (r->op != MON_SYNC_ADD && r->reach != 0))
 		return (0);
 	switch (r->op) {
 	case MON_SYNC_TRUNK:
@@ -65,7 +68,9 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 		if (fd != -1 || !chan_tag(r->tag))
 			return (0);
 		(void)net_tap_plan((uint32_t)r->tag, &nt);	/* in range */
-		return (r->addr == nt.guest_addr);
+		return (r->addr == nt.guest_addr &&
+		    r->reach >= SESSION_REACH_GUEST &&
+		    r->reach <= SESSION_REACH_FULL);
 	case MON_SYNC_DEL:
 		return (fd == -1 && chan_tag(r->tag) && r->addr == 0);
 	default:
@@ -76,7 +81,7 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 int
 mon_sync_mon_valid(const struct mon_sync_rec *r, int fd)
 {
-	if (!chan_gen(r->gen) || fd != -1)
+	if (!chan_gen(r->gen) || fd != -1 || r->reach != 0)
 		return (0);
 	if (r->op == MON_SYNC_TIME)
 		return (r->tag == NET_TIME_OFFSET || r->tag == NET_TIME_STEP);

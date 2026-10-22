@@ -28,7 +28,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NLBUF_MAX	8192		/* a batch is well under this */
+#define NLBUF_MAX	16384		/* above ensure's batch, the largest */
 
 /*
  * A message under construction: a byte buffer, the running length, and

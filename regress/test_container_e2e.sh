@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=77
+PLAN=78
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -224,7 +224,7 @@ session_isolation[test]	= container
 session_uid[test]	= 500001
 session_rootfs[test]	= $E2E_ROOT
 session_daemon[test]	= $SCROTWMD_IN
-session_net[test]	= host
+session_net[test]	= guest
 # The session daemon lives under the user's home (0700); reach it through
 # a mount at /opt/scrotwmd, the tree's own mount point (made above),
 # not through the user's home, which the session uid cannot traverse.
@@ -308,7 +308,7 @@ session_isolation[lo]	= container
 session_uid[lo]		= 500003
 session_rootfs[lo]	= $E2E_ROOT
 session_daemon[lo]	= $SCROTWMD_IN
-session_net[lo]		= loopback
+session_net[lo]		= none
 session_mount[lo]	= $SCROTWMD_DIR /opt/scrotwmd ro
 session_mount[lo]	= $WORKDIR/probe /probe ro
 session_mount[lo]	= $WORKDIR/home/lo /home/lo rw
@@ -1072,7 +1072,15 @@ echo "--- test 7b: session shape truth ---"
 # inherit whatever workspace the previous block ended on.
 key 5 alt
 
-# net=host: name resolution and TCP work from inside the session.
+# net=guest with no net VM, a dev run: the host's
+# network, said; name resolution and TCP work from inside the session.
+if grep -q 'session test: guest, but no net VM routes it: the host.s network' \
+    "$LOG"; then
+	pass "guest, no net VM: the monitor gives the host's network, said"
+else
+	grep 'session test' "$LOG" | tail -5 | sed 's/^/    /'
+	fail "guest, no net VM: the host's network not said"
+fi
 if [ "$NET_GATE" = 1 ]; then
 	key F10 alt
 	wait_marker "] NETPROBE hostnet DNS-OK$" "host net: DNS resolves in-session"
@@ -1127,7 +1135,7 @@ wait_marker "] SECPROBE-UID 500002 500002$" \
 wait_marker "] SECPROBE-XDG 500002 500002 700$" \
     "run_uid flip: XDG_RUNTIME_DIR is owned by the session, mode 0700"
 
-# loopback: lo round-trips, external is dead.
+# none: lo round-trips, external is dead.
 key 7 alt
 key F5 alt
 wait_marker "] NETPROBE lo SELF-OK$" "loopback: lo round-trip works"

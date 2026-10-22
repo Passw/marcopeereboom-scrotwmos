@@ -1505,10 +1505,22 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
+	 * A nat or a switch path reaches what its reach says
+	 * it may: guest, lan or full, never none.
+	 */
+	if ((cfg->net == SESSION_NET_NAT || cfg->net == SESSION_NET_SWITCH) &&
+	    (cfg->reach < SESSION_REACH_GUEST ||
+	    cfg->reach > SESSION_REACH_FULL)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "invalid reach: %d",
+			    cfg->reach);
+		return (-1);
+	}
+	/*
 	 * A tap or a port is a VM's guest network; it means nothing for a
 	 * process session, whose isolation is namespaces, not a virtio NIC --
-	 * but a container's nat, or switch, its old name: its tap
-	 * in its netns, the switch's port, where the monitor puts it there
+	 * but a container's nat (stage 5), or its switch: its tap in its
+	 * netns, the switch's port, where the monitor puts it there
 	 * (net_trunk_nat_path); never the dom0's tap.
 	 */
 	if (session_net_vm_nic(cfg->net) && cfg->kind != SESSION_KIND_VM &&
@@ -2851,10 +2863,15 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		 * un-NATed; a nat launch as PID 1 happens only with the
 		 * monitor's DHCP on (monitor_nat_nic), which set them first.
 		 */
+		/*
+		 * Its reach before its guest runs, so
+		 * before the tap carries a packet.
+		 */
 		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
 		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
-		    0, 0, 0) != 0) || net_ip_forward(1) != 0) {
+		    0, 0, 0) != 0) || net_nat_reach(cfg->session_uid,
+		    (uint32_t)cfg->reach) != 0 || net_ip_forward(1) != 0) {
 			net_tap_close(&nt);
 			snprintf(errbuf, errlen,
 			    "net: cannot set up routing and NAT");
@@ -5485,8 +5502,6 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 			_exit(SESSION_EXIT_UNSHARE);
 		if (setup_vmm_root(cfg) != 0)
 			_exit(SESSION_EXIT_ROOTFS);
-		if (cfg->net == SESSION_NET_LOOPBACK && setup_loopback() != 0)
-			_exit(SESSION_EXIT_NET);
 		child_exec(cfg, launcher, exefd);
 		/* NOTREACHED */
 	}
@@ -5531,11 +5546,10 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	}
 
 	/*
-	 * A fresh netns has lo DOWN; none and loopback have 127.0.0.1
-	 * only if someone raises it.  Done here while still privileged.
+	 * A fresh netns has lo DOWN; none has 127.0.0.1 only if someone
+	 * raises it.  Done here while still privileged.
 	 */
-	if ((cfg->net == SESSION_NET_NONE || cfg->net ==
-	    SESSION_NET_LOOPBACK) && setup_loopback() != 0)
+	if (cfg->net == SESSION_NET_NONE && setup_loopback() != 0)
 		_exit(SESSION_EXIT_NET);
 
 	/*

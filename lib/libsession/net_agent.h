@@ -42,8 +42,9 @@ struct net_agent {
 };
 
 /*
- * A port asked of PID 1 on the agent's socket: a record of two uint32_t,
- * { op, tag }, then one byte back, 0 when it is done.  No op is 0.
+ * A port asked of PID 1 on the agent's socket: a record of three
+ * uint32_t, { op, tag, reach }, then one byte back, 0 when it is done.
+ * No op is 0.  reach is an ADD's BUS_NET_REACH_*, a DEL's 0.
  */
 #define NET_AGENT_ADD	1
 #define NET_AGENT_DEL	2
@@ -66,8 +67,9 @@ int	net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 /*
  * PID 1's side of a port: one record from the agent's socket on fd,
  * taken without a wait -- a record of another length, an op not ADD or
- * DEL, or a tag past the switch's ports is the agent's failure.  ADD:
- * net_port_up on lower, the trunk PID 1 found, with the tag's plan.
+ * DEL, a tag past the switch's ports, or a reach not the op's is the
+ * agent's failure.  ADD: the tag's reach set by reach (net_nat_reach),
+ * then net_port_up on lower, the trunk PID 1 found, with the tag's plan.
  * DEL: net_port_down, ENODEV too -- a tag never up has no device --
  * then the tag flushed by flush (net_nat_ct_flush) all the same.  The
  * device, the address and the conntrack are PID 1's, never the agent's
@@ -78,7 +80,8 @@ int	net_agent_msg(struct net_agent *a, const struct bus_msg *in,
  * an answer not sent, and no answer goes.
  */
 int	net_agent_port_serve(int fd, int s, const char *lower,
-	    int (*flush)(uint32_t), uint32_t *op, uint32_t *tag);
+	    int (*flush)(uint32_t), int (*reach)(uint32_t, uint32_t),
+	    uint32_t *op, uint32_t *tag);
 
 /*
  * A record from the time socket (3d: swm-ntp's, n bytes of buf as read):

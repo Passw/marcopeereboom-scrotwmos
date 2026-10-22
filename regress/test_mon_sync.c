@@ -116,6 +116,7 @@ rec(uint64_t op, uint64_t gen, uint64_t tag, uint64_t addr)
 	r.gen = gen;
 	r.tag = tag;
 	r.addr = addr;
+	r.reach = op == MON_SYNC_ADD ? SESSION_REACH_GUEST : 0;
 	return (r);
 }
 
@@ -173,7 +174,7 @@ static void
 test_transport(void)
 {
 	struct mon_sync_rec	r = rec(MON_SYNC_ADD, 1, 3, plan(3)), in;
-	char			big[40];
+	char			big[48];
 	int			sv[2], pv[2], qv[2], two[2], fd;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
@@ -229,6 +230,27 @@ test_checks(void)
 	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD at another's plan");
 	r = rec(MON_SYNC_ADD, 1, 33, plan(33));
 	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD tag 33, past the ports");
+	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
+	r.reach = SESSION_REACH_LAN;
+	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD of reach lan");
+	r.reach = SESSION_REACH_FULL;
+	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD of reach full");
+	r.reach = 0;
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD of reach 0");
+	r.reach = SESSION_REACH_NONE;
+	CHECK(!mon_sync_comp_valid(&r, -1),
+	    "comp: ADD of reach none: a port reaches something");
+	r.reach = SESSION_REACH_FULL + 1;
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD of a reach past full");
+	r = rec(MON_SYNC_DEL, 1, 3, 0);
+	r.reach = SESSION_REACH_GUEST;
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: DEL with a stray reach");
+	r = rec(MON_SYNC_TRUNK, 1, 0, 0);
+	r.reach = SESSION_REACH_GUEST;
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: TRUNK with a stray reach");
+	r = rec(MON_SYNC_DROPPED, 1, 3, 0);
+	r.reach = SESSION_REACH_GUEST;
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED with a stray reach");
 	r = rec(MON_SYNC_DEL, 1, 32, 0);
 	CHECK(mon_sync_comp_valid(&r, -1), "comp: DEL tag 32");
 	r = rec(MON_SYNC_DEL, 1, 0, 0);
@@ -294,55 +316,63 @@ test_deadend(void)
 		int			 fd, ok;
 		const char		*what;
 	} t[] = {
-		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0,
+		    0 },
 		    -1, 1, "deadend: swmdata twice" },
 		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE,
-		    ALERT_SWMDATA_OPEN, 0 },
+		    ALERT_SWMDATA_OPEN, 0, 0 },
 		    -1, 1, "deadend: swmdata not opened" },
-		{ { MON_SYNC_DEADEND, 0, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, 0, ALERT_SWMDATA_TWO, 0, 0 },
 		    -1, 0, "deadend: gen 0" },
-		{ { MON_SYNC_DEADEND, 1, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, 1, ALERT_SWMDATA_TWO, 0, 0 },
 		    -1, 0, "deadend: gen 1, the first trunk's" },
-		{ { MON_SYNC_DEADEND, 7, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, 7, ALERT_SWMDATA_TWO, 0, 0 },
 		    -1, 0, "deadend: a later trunk's gen" },
-		{ { 0, 0, 0, 0 },
+		{ { 0, 0, 0, 0, 0 },
 		    -1, 0, "a zeroed record" },
-		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, 0, 0 },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, 0, 0, 0 },
 		    -1, 0, "deadend: code 0" },
-		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_DISK_LINE, 0 },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_DISK_LINE, 0,
+		    0 },
 		    -1, 0, "deadend: a recoverable code" },
 		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE,
-		    ALERT_CODE(1, ALERT_S_DISK, 1, 0x99), 0 },
+		    ALERT_CODE(1, ALERT_S_DISK, 1, 0x99), 0, 0 },
 		    -1, 0, "deadend: a dead end the table does not have" },
 		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE,
-		    (1ULL << 32) | ALERT_SWMDATA_TWO, 0 },
+		    (1ULL << 32) | ALERT_SWMDATA_TWO, 0, 0 },
 		    -1, 0, "deadend: a code above 32 bits" },
-		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 1 },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 1,
+		    0 },
 		    -1, 0, "deadend: a stray addr" },
-		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0,
+		    SESSION_REACH_GUEST },
+		    -1, 0, "deadend: a stray reach" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0,
+		    0 },
 		    5, 0, "deadend: a descriptor" },
-		{ { MON_SYNC_TRUNK, MON_SYNC_GEN_NONE, 0, 0 },
+		{ { MON_SYNC_TRUNK, MON_SYNC_GEN_NONE, 0, 0, 0 },
 		    5, 0, "TRUNK at MON_SYNC_GEN_NONE" },
-		{ { MON_SYNC_DEL, MON_SYNC_GEN_NONE, 3, 0 },
+		{ { MON_SYNC_DEL, MON_SYNC_GEN_NONE, 3, 0, 0 },
 		    -1, 0, "DEL at MON_SYNC_GEN_NONE" },
 	};
 	static const struct {
 		struct mon_sync_rec	 r;
 		const char		*what;
 	} m[] = {
-		{ { MON_SYNC_READY, MON_SYNC_GEN_NONE, 0, 0 },
+		{ { MON_SYNC_READY, MON_SYNC_GEN_NONE, 0, 0, 0 },
 		    "mon: READY at MON_SYNC_GEN_NONE" },
-		{ { MON_SYNC_DROPPED, MON_SYNC_GEN_NONE, 3, 0 },
+		{ { MON_SYNC_DROPPED, MON_SYNC_GEN_NONE, 3, 0, 0 },
 		    "mon: DROPPED at MON_SYNC_GEN_NONE" },
-		{ { MON_SYNC_LOST, MON_SYNC_GEN_NONE, 0, 0 },
+		{ { MON_SYNC_LOST, MON_SYNC_GEN_NONE, 0, 0, 0 },
 		    "mon: LOST at MON_SYNC_GEN_NONE" },
-		{ { MON_SYNC_TIME, MON_SYNC_GEN_NONE, NET_TIME_OFFSET, 0 },
+		{ { MON_SYNC_TIME, MON_SYNC_GEN_NONE, NET_TIME_OFFSET, 0, 0 },
 		    "mon: TIME at MON_SYNC_GEN_NONE" },
-		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0,
+		    0 },
 		    "mon: a dead end, as sent" },
-		{ { MON_SYNC_DEADEND, 1, ALERT_SWMDATA_TWO, 0 },
+		{ { MON_SYNC_DEADEND, 1, ALERT_SWMDATA_TWO, 0, 0 },
 		    "mon: a dead end with a trunk's gen" },
-		{ { MON_SYNC_DEADEND, 1, 0, 0 },
+		{ { MON_SYNC_DEADEND, 1, 0, 0, 0 },
 		    "mon: a dead end with a trunk's gen and no code" },
 	};
 	struct mon_sync_rec	r;
@@ -431,7 +461,7 @@ static void
 ready(struct net_relay *r, struct bus_conn *c)
 {
 	struct mon_sync_rec	out;
-	struct bus_msg		a = ack(2);
+	struct bus_msg		a = ack(BUS_MINOR_NET_REACH);
 
 	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(r, 3);
@@ -439,7 +469,7 @@ ready(struct net_relay *r, struct bus_conn *c)
 }
 
 /*
- * The relay's table: before READY only the ACK of a minor-2 peer, which
+ * The relay's table: before READY only the ACK of a minor-7 peer, which
  * gives READY; records of the monitor only after READY and only of its
  * generation; a DEL remembered, and one DROPPED for it relayed, once;
  * everything else from the trunk closes its bus, and LOST names the
@@ -463,6 +493,11 @@ test_relay(void)
 	    "relay: a minor 1 peer: close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
+	m = ack(BUS_MINOR_NET_REACH - 1);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
+	    "relay: a minor 7 peer, whose ADD has no reach: close, no READY");
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
 	m = dropped(2);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED before the ACK: close");
@@ -472,17 +507,25 @@ test_relay(void)
 	    "relay: a surface before the ACK: close");
 
 	ready(&r, &c);
-	CHECK(r.ready && c.handshake_done && c.peer_minor == 2,
-	    "relay: the ACK of a minor 2 peer: ready");
-	m = ack(2);
+	CHECK(r.ready && c.handshake_done &&
+	    c.peer_minor == BUS_MINOR_NET_REACH,
+	    "relay: the ACK of a minor 8 peer: ready");
+	m = ack(BUS_MINOR_NET_REACH);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
 	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
 	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.hdr.type == BUS_MSG_NET_PORT_ADD &&
 	    b.hdr.len == sizeof(b.u.net_port_add) &&
-	    b.u.net_port_add.tag == 2 && b.u.net_port_add.addr == plan(2),
+	    b.u.net_port_add.tag == 2 && b.u.net_port_add.addr == plan(2) &&
+	    b.u.net_port_add.reach == BUS_NET_REACH_GUEST,
 	    "relay: an ADD after READY: NET_PORT_ADD, as it is");
+	in.reach = SESSION_REACH_LAN;
+	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
+	    b.u.net_port_add.reach == BUS_NET_REACH_LAN &&
+	    bus_msg_validate_net_port_add(&b.u.net_port_add,
+	    NET_SWITCH_PORTS) == 0,
+	    "relay: an ADD of reach lan: its reach as it is, valid");
 	in = rec(MON_SYNC_ADD, 2, 2, plan(2));
 	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
 	    "relay: a record of another generation is dropped");
@@ -570,15 +613,12 @@ test_relay_time(void)
 	m = ntime(NET_TIME_OFFSET, 1);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
 	    "relay time: before READY: close");
-	ready(&r, &c);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
-	    "relay time: from a minor 2 peer: close");
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(3);
+	m = ack(BUS_MINOR_NET_REACH);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
-	    !r.timed, "relay time: a minor 3 peer is ready, nothing timed");
+	    !r.timed, "relay time: a minor 8 peer is ready, nothing timed");
 	m = ntime(0, 1);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
 	    "relay time: op 0: close");

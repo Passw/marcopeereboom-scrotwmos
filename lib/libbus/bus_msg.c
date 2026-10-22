@@ -291,6 +291,9 @@ bus_msg_validate_net_port_add(const struct bus_net_port_add *pa,
 		return (-1);
 	if ((pa->addr & 3) != 2)
 		return (-1);
+	if (pa->reach != BUS_NET_REACH_GUEST &&
+	    pa->reach != BUS_NET_REACH_LAN && pa->reach != BUS_NET_REACH_FULL)
+		return (-1);
 	return (0);
 }
 

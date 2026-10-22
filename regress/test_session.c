@@ -146,6 +146,7 @@ default_config(struct session_config *cfg)
 	cfg->daemon_path = "/bin/true";
 	cfg->gpu = 0;
 	cfg->net = SESSION_NET_NONE;
+	cfg->reach = SESSION_REACH_GUEST;	/* a nat or switch path's */
 	cfg->nmounts = 0;
 	cfg->session_uid = SESSION_UID_FLOOR;	/* a valid, said identity */
 	/* No mounts — memset zeroed the array. */
@@ -4449,12 +4450,45 @@ test_validate_all_net_policies(void)
 	cfg.net = SESSION_NET_NONE;
 	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
 	    "NET_NONE should pass");
-	cfg.net = SESSION_NET_LOOPBACK;
-	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
-	    "NET_LOOPBACK should pass");
 	cfg.net = SESSION_NET_HOST;
 	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
 	    "NET_HOST should pass");
+	PASS();
+}
+
+/*
+ * A nat or a switch path carries its reach: guest,
+ * lan or full; none, 0 or past full is refused.  Other paths take any.
+ */
+static void
+test_validate_reach(void)
+{
+	struct session_config	cfg;
+	int			r, ok = 1;
+
+	TEST(validate_reach);
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.net = SESSION_NET_NAT;
+	for (r = 0; r <= SESSION_REACH_FULL + 1; r++) {
+		cfg.reach = r;
+		ok = ok && (session_config_validate(&cfg, NULL, 0) == 0) ==
+		    (r >= SESSION_REACH_GUEST && r <= SESSION_REACH_FULL);
+	}
+	ASSERT(ok, "nat: guest, lan and full pass; 0, none and 5 refused");
+	cfg.net = SESSION_NET_NONE;
+	cfg.reach = 0;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "none: no reach asked");
+	ASSERT(session_reach_net(SESSION_REACH_NONE) == SESSION_NET_NONE &&
+	    session_reach_net(SESSION_REACH_GUEST) == SESSION_NET_NAT &&
+	    session_reach_net(SESSION_REACH_LAN) == SESSION_NET_NAT &&
+	    session_reach_net(SESSION_REACH_FULL) == SESSION_NET_NAT &&
+	    session_reach_net(0) == -1 &&
+	    session_reach_net(SESSION_REACH_FULL + 1) == -1,
+	    "reach to net: none none, the rest nat, no other");
+	ASSERT(strcmp(session_reach_name(SESSION_REACH_LAN), "lan") == 0 &&
+	    session_reach_name(0) == NULL, "reach names");
 	PASS();
 }
 
@@ -7842,7 +7876,7 @@ test_gfx_config(void)
 		b.gfx_fd = 0;
 		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
 		b = g;
-		b.net = SESSION_NET_LOOPBACK;
+		b.net = SESSION_NET_HOST;
 		ok = ok && session_config_validate(&b, err, sizeof(err)) == -1;
 		b = vm;
 		b.gfx_end = 9;
@@ -9666,6 +9700,7 @@ main(int argc, char *argv[])
 	test_validate_valid_with_mounts();
 	test_validate_max_mounts();
 	test_validate_all_net_policies();
+	test_validate_reach();
 	test_validate_errbuf_null_safe();
 	test_kind_gpu();
 	test_validate_errbuf_zero_len();

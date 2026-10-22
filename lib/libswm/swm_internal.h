@@ -345,12 +345,11 @@ struct swm_color {
 #define SWM_SESSION_CLASS_NONE		0
 #define SWM_SESSION_CLASS_TEMPLATE	1
 
-/* Session network modes (match SESSION_NET_* values in session.h). */
+/* What a session reaches, session_net (match SESSION_REACH_* in session.h). */
 #define SWM_SESSION_NET_NONE		1
-#define SWM_SESSION_NET_LOOPBACK	2
-#define SWM_SESSION_NET_HOST		3
-#define SWM_SESSION_NET_NAT		4
-#define SWM_SESSION_NET_SWITCH		5
+#define SWM_SESSION_NET_GUEST		2
+#define SWM_SESSION_NET_LAN		3
+#define SWM_SESSION_NET_FULL		4
 
 #define SWM_SESSION_NAME_MAX	64
 

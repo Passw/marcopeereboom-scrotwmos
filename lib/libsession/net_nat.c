@@ -19,6 +19,7 @@
 #include "net_tap.h"
 #include "net_ntp.h"		/* NET_NTP_UID */
 #include "net_dhcp.h"		/* a lease, for its rules */
+#include "session.h"		/* SESSION_REACH_* */
 
 #include <sys/socket.h>
 
@@ -56,10 +57,16 @@
 #define NAT_SET_CAP_ID	1		/* its id in a batch */
 #define NAT_SET_RATE	"rate"		/* a client source's new flows */
 #define NAT_SET_RATE_ID	2
+#define NAT_SET_LAN	"lan"		/* a source that reaches the LAN */
+#define NAT_SET_LAN_ID	3
+#define NAT_SET_NOWAN	"nowan"		/* one that reaches nothing else */
+#define NAT_SET_NOWAN_ID 4
+#define NAT_CHAIN_NOWAN	"nowan"		/* net_nat_ensure: a nowan source */
+#define NAT_CHAIN_NOWANL "nowan-lease"	/* net_nat_lease: its lease's subnet */
 #define NAT_TYPE_NAT	"nat"
 #define NAT_TYPE_FILTER	"filter"
 
-/* The private and link-local ranges a client must not reach (net_nat.h). */
+/* The private and link-local ranges, the LAN a guest must not reach. */
 #define LAN10_NET	0x0A000000U	/* 10.0.0.0/8 */
 #define LAN10_MASK	0xFF000000U
 #define LAN172_NET	0xAC100000U	/* 172.16.0.0/12 */
@@ -675,23 +682,128 @@ source_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *ports,
 }
 
 /*
- * A per-source set, name, id in a batch: an IPv4 source a key, each
- * element's expression its count or its rate.  Evaluated from a rule
- * (NFT_SET_EVAL); no timeout, which a connlimit's own collection
+ * A per-source set, name, id in a batch: an IPv4 source a key.  flags
+ * NFT_SET_EVAL: each element's expression its count or its rate,
+ * evaluated from a rule; no timeout, which a connlimit's own collection
  * forbids, and no size given -- the kernel's 65535, far past one source
- * a port: a full set would let its rule pass.  Created if absent.
+ * a port: a full set would let its rule pass.  flags 0: a reach's
+ * (net_nat_reach), a source looked up.  Created if absent.
  */
 static void
 nat_set(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
-    uint32_t id)
+    uint32_t id, uint32_t flags)
 {
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWSET,
 	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
 	nl_attr_str(b, NFTA_SET_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_SET_NAME, name);
-	nl_attr_be32(b, NFTA_SET_FLAGS, NFT_SET_EVAL);
+	nl_attr_be32(b, NFTA_SET_FLAGS, flags);
 	nl_attr_be32(b, NFTA_SET_KEY_LEN, 4);
 	nl_attr_be32(b, NFTA_SET_ID, id);
+	nl_msg_end(b);
+}
+
+/*
+ * lookup: whether reg1 (an address, loaded) is in the set name (id), or
+ * with NFT_LOOKUP_F_INV in flags is not; the rule breaks when it does
+ * not hold.
+ */
+static void
+expr_lookup(struct nlbuf *b, const char *name, uint32_t id, uint32_t flags)
+{
+	size_t	e = expr_begin(b, "lookup");
+	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr_str(b, NFTA_LOOKUP_SET, name);
+	nl_attr_be32(b, NFTA_LOOKUP_SET_ID, id);
+	nl_attr_be32(b, NFTA_LOOKUP_SREG, NFT_REG_1);
+	nl_attr_be32(b, NFTA_LOOKUP_FLAGS, flags);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+}
+
+/*
+ * A LAN drop of chain (forward, or lease): from a port (the prefix iif),
+ * a source not in lan -- a guest's -- to dnet/dmask (host order).  Its
+ * source is the port's own: the source chain and the forward chain
+ * dropped any other first.
+ */
+static void
+lan_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *iif, uint32_t dnet, uint32_t dmask)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 12,
+	    4);						/* ip saddr */
+	expr_lookup(b, NAT_SET_LAN, NAT_SET_LAN_ID, NFT_LOOKUP_F_INV);
+	match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/* forward's last: from a port (the prefix iif), a nowan source to nowan. */
+static void
+nowan_jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 12,
+	    4);						/* ip saddr */
+	expr_lookup(b, NAT_SET_NOWAN, NAT_SET_NOWAN_ID, 0);
+	expr_verdict(b, NFT_JUMP, NAT_CHAIN_NOWAN);
+	rule_end(b, exprs);
+}
+
+/* An accept of chain (nowan, nowan-lease): to dnet/dmask (host order). */
+static void
+accept_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    uint32_t dnet, uint32_t dmask)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+}
+
+/* A rule of chain with no match: its verdict code, to (a jump's) or NULL. */
+static void
+verdict_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    int code, const char *to)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	expr_verdict(b, code, to);
+	rule_end(b, exprs);
+}
+
+/*
+ * One element of the set name: the address a (host order), added
+ * (NFT_MSG_NEWSETELEM, kept if there) or destroyed
+ * (NFT_MSG_DESTROYSETELEM, nothing if not there).
+ */
+static void
+nat_elem(struct nlbuf *b, uint16_t req, uint32_t seq, uint16_t type,
+    const char *name, uint32_t a)
+{
+	uint32_t	a_be = htonl(a);
+	size_t		l, e, k;
+
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | type, req |
+	    (type == NFT_MSG_NEWSETELEM ? NLM_F_CREATE : 0), seq,
+	    NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_SET_ELEM_LIST_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_SET_ELEM_LIST_SET, name);
+	l = nl_nest(b, NFTA_SET_ELEM_LIST_ELEMENTS);
+	e = nl_nest(b, NFTA_LIST_ELEM);
+	k = nl_nest(b, NFTA_SET_ELEM_KEY);
+	nl_attr(b, NFTA_DATA_VALUE, &a_be, sizeof(a_be));
+	nl_nest_end(b, k);
+	nl_nest_end(b, e);
+	nl_nest_end(b, l);
 	nl_msg_end(b);
 }
 
@@ -817,18 +929,22 @@ net_nat_ensure(const char *ports, const char *oif)
 	nat_flush(&b, req, seq++, NAT_CHAIN_SRC);
 	source_rule(&b, req, seq++, ports, NFT_CMP_EQ);
 	source_rule(&b, req, seq++, ports, NFT_CMP_NEQ);
-	nat_set(&b, req, seq++, NAT_SET_RATE, NAT_SET_RATE_ID);
-	nat_set(&b, req, seq++, NAT_SET_CAP, NAT_SET_CAP_ID);
+	nat_set(&b, req, seq++, NAT_SET_RATE, NAT_SET_RATE_ID, NFT_SET_EVAL);
+	nat_set(&b, req, seq++, NAT_SET_CAP, NAT_SET_CAP_ID, NFT_SET_EVAL);
+	nat_set(&b, req, seq++, NAT_SET_LAN, NAT_SET_LAN_ID, 0);
+	nat_set(&b, req, seq++, NAT_SET_NOWAN, NAT_SET_NOWAN_ID, 0);
 
 	/*
 	 * The lease's chains, made here and never flushed here, so a launch
 	 * keeps what net_nat_lease last put there: masq, which
 	 * postrouting jumps to -- the masquerade, out the lease's NIC -- and
-	 * lease, which forward does.  Postrouting is flushed first, so its
-	 * one jump is idempotent across launches.
+	 * lease, which forward does, and nowan-lease, which nowan does.
+	 * Postrouting is flushed first, so its one jump is idempotent across
+	 * launches.
 	 */
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_MASQ);
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_LEASE);
+	nat_chain_jump(&b, req, seq++, NAT_CHAIN_NOWANL);
 	nat_chain(&b, req, seq++, NAT_CHAIN_POST, NAT_TYPE_NAT,
 	    NF_INET_POST_ROUTING, SRCNAT_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_POST);
@@ -862,16 +978,29 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * net_nat_lease fills: a client's packet out any device but the
 	 * lease's -- a route the agent's ioctls could make
 	 * (an address on a port) leads nowhere -- and to the lease's own
-	 * subnet, a LAN outside the ranges next, dropped; client to client,
-	 * and client to 10/8, 172.16/12, 192.168/16 and 169.254/16, dropped;
-	 * and from anywhere, to the client block out anything but a port: a
-	 * reply de-NATed after its port went, before its flush, is not routed
-	 * out by default.  Everything else from a port falls through and is
-	 * masqueraded.  The chain policy stays accept, so what does not come
-	 * from a port is the uplink chains' to judge.  dns-fwd is made here,
-	 * never flushed here, so a second call keeps it.
+	 * subnet, a LAN outside the ranges next, dropped but from a source
+	 * in lan; client to client, every source; client to 10/8, 172.16/12,
+	 * 192.168/16 and 169.254/16, dropped but from a source in lan
+	 * alone; from anywhere, to the client block out
+	 * anything but a port: a reply de-NATed after its port went, before
+	 * its flush, is not routed out by default; and last, a source in
+	 * nowan, the jump to nowan: to the LAN ranges accepted, then to
+	 * nowan-lease, which net_nat_lease fills -- to its subnet accepted
+	 * -- and the rest dropped.  Everything else from a port falls through
+	 * and is masqueraded.  The chain policy stays accept, so what does
+	 * not come from a port is the uplink chains' to judge.  dns-fwd is
+	 * made here, never flushed here, so a second call keeps it.
 	 */
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
+	nat_chain_jump(&b, req, seq++, NAT_CHAIN_NOWAN);
+	nat_flush(&b, req, seq++, NAT_CHAIN_NOWAN);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN10_NET, LAN10_MASK);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN172_NET, LAN172_MASK);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN192_NET, LAN192_MASK);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN169_NET, LAN169_MASK);
+	verdict_rule(&b, req, seq++, NAT_CHAIN_NOWAN, NFT_JUMP,
+	    NAT_CHAIN_NOWANL);
+	verdict_rule(&b, req, seq++, NAT_CHAIN_NOWAN, NF_DROP, NULL);
 	nat_chain(&b, req, seq++, NAT_CHAIN_FWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_FWD);
@@ -890,16 +1019,17 @@ net_nat_ensure(const char *ports, const char *oif)
 	jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NAT_CHAIN_LEASE);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK);
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
-	    0, 0, 0, LAN10_NET, LAN10_MASK);		/* -> 10.0.0.0/8 */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
-	    0, 0, 0, LAN172_NET, LAN172_MASK);		/* -> 172.16.0.0/12 */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
-	    0, 0, 0, LAN192_NET, LAN192_MASK);		/* -> 192.168.0.0/16 */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
-	    0, 0, 0, LAN169_NET, LAN169_MASK);		/* -> 169.254.0.0/16 */
+	lan_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    LAN10_NET, LAN10_MASK);			/* -> 10.0.0.0/8 */
+	lan_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    LAN172_NET, LAN172_MASK);			/* -> 172.16.0.0/12 */
+	lan_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    LAN192_NET, LAN192_MASK);			/* -> 192.168.0.0/16 */
+	lan_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    LAN169_NET, LAN169_MASK);			/* -> 169.254.0.0/16 */
 	out_rule(&b, req, seq++, NAT_CHAIN_FWD, NULL, NET_TAP_BASE,
 	    NET_TAP_BLOCK_MASK, ports, (uint16_t)strlen(ports));
+	nowan_jump_rule(&b, req, seq++, ports);
 
 	/*
 	 * With an uplink, the net VM's own output: its ntpd's is dropped
@@ -913,11 +1043,11 @@ net_nat_ensure(const char *ports, const char *oif)
 	}
 
 	/*
-	 * The acked messages: the table, seven chains, four flushes, two
-	 * sets and eighteen rules; with an uplink, ntp-out, its flush and its
-	 * drop -- an NLMSG_ERROR each to collect.
+	 * The acked messages: the table, nine chains, five flushes, four
+	 * sets and twenty-five rules; with an uplink, ntp-out, its flush and
+	 * its drop -- an NLMSG_ERROR each to collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 35 : 32));
+	return (nat_commit(&b, seq, oif != NULL ? 47 : 44));
 }
 
 int
@@ -927,11 +1057,12 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 	struct nlbuf	b;
 	uint32_t	seq = 1;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
-	int		want = 2;	/* the two flushes */
+	int		want = 3;	/* the three flushes */
 
 	nat_begin(&b, seq++);
 	nat_flush(&b, req, seq++, NAT_CHAIN_MASQ);
 	nat_flush(&b, req, seq++, NAT_CHAIN_LEASE);
+	nat_flush(&b, req, seq++, NAT_CHAIN_NOWANL);
 	/* The masquerade: out oif, any device (NULL), or none (""). */
 	if (oif == NULL || oif[0] != '\0') {
 		nat_masq(&b, req, seq++, oif);
@@ -943,15 +1074,54 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 		    (uint16_t)(strlen(oif) + 1));
 		want++;
 	}
-	/* To the lease's own subnet, and to the one in force till now. */
+	/*
+	 * To the lease's own subnet, and to the one in force till now: a
+	 * guest's dropped.  A nowan source's accepted to
+	 * the lease's alone: the old one's route may already be gone, and
+	 * an accept there would go out the default route, the internet.
+	 */
 	if (mask != 0) {
-		nat_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, 0, 0, 0,
-		    net & mask, mask);
-		want++;
+		lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, net & mask,
+		    mask);
+		accept_rule(&b, req, seq++, NAT_CHAIN_NOWANL, net & mask,
+		    mask);
+		want += 2;
 	}
 	if (omask != 0 && ((onet & omask) != (net & mask) || omask != mask)) {
-		nat_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, 0, 0, 0,
-		    onet & omask, omask);
+		lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, onet & omask,
+		    omask);
+		want++;
+	}
+	return (nat_commit(&b, seq, want));
+}
+
+int
+net_nat_reach(uint32_t index, uint32_t reach)
+{
+	struct net_tap	nt;
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		want = 2;	/* the two destroys */
+
+	if (net_tap_plan(index, &nt) != 0 || reach < SESSION_REACH_GUEST ||
+	    reach > SESSION_REACH_FULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	nat_begin(&b, seq++);
+	nat_elem(&b, req, seq++, NFT_MSG_DESTROYSETELEM, NAT_SET_LAN,
+	    nt.guest_addr);
+	nat_elem(&b, req, seq++, NFT_MSG_DESTROYSETELEM, NAT_SET_NOWAN,
+	    nt.guest_addr);
+	if (reach != SESSION_REACH_GUEST) {
+		nat_elem(&b, req, seq++, NFT_MSG_NEWSETELEM, NAT_SET_LAN,
+		    nt.guest_addr);
+		want++;
+	}
+	if (reach == SESSION_REACH_LAN) {
+		nat_elem(&b, req, seq++, NFT_MSG_NEWSETELEM, NAT_SET_NOWAN,
+		    nt.guest_addr);
 		want++;
 	}
 	return (nat_commit(&b, seq, want));

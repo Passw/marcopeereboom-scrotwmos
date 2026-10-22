@@ -28,21 +28,30 @@
  * does not know fails the receive, and the connection ends.  So a new
  * type is a new BUS_VERSION_MINOR, and a sender sends it only to a peer
  * whose minor is at least the one that brought it.  A minor can also
- * bring no type, only a promise of what the peer does with one.
+ * bring no type, only a promise of what the peer does with one, or a
+ * type's new size, which the sender then requires of its peer
+ * (BUS_MINOR_NET_REACH).
  */
 
 #include <stdint.h>
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	7	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	8	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
 					 * as BUF_*; 7: BUF_PICK,
-					 * BUF_GIVE */
+					 * BUF_GIVE; 8: NET_PORT_ADD's
+					 * reach */
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
+/*
+ * The minor whose NET_PORT_ADD carries the port's reach: the relay takes
+ * no net VM below it, as an ADD of 8 is longer than one of 2.  The net
+ * VM and the compositor are one release; no session takes an ADD.
+ */
+#define BUS_MINOR_NET_REACH	8
 /* The minor NET_TIME needs from the net VM (see below). */
 #define BUS_MINOR_NET_TIME	3
 /* The minor CLIP_SYNC needs from a session (see below). */
@@ -164,7 +173,7 @@
 /*
  * The net VM's ports -- between the compositor and the net VM's agent
  * alone, and only with a peer
- * at minor 2 or more.  The net VM routes for its clients; each client is
+ * at minor 8 or more.  The net VM routes for its clients; each client is
  * a switch port the net VM sees as an 802.1Q VLAN, named by the port's
  * tag.  ADD and DEL give the net VM's router a port as it comes and goes;
  * DROPPED answers a DEL.  The monitor plans the port -- the tag is its
@@ -176,8 +185,9 @@
  *
  * The receiver, the net VM's agent: an ADD whose tag is past the ports,
  * or one it holds (the sender sends DEL first, so a lost DEL shows), or
- * whose address is not its tag's plan, is refused and logged, with no
- * reply; XXX refuse an address the uplink's lease meets.
+ * whose address is not its tag's plan, or whose reach is none of the
+ * three, is refused and logged, with no reply; refusing an address the
+ * uplink's lease meets is stage 3's.
  * Every valid DEL -- a tag within the switch's ports -- held or not, is
  * answered with one DROPPED once no
  * state keyed on the tag or its /30 remains -- its device, address,
@@ -188,7 +198,7 @@
  * own.  Every other session's agent, and the compositor from every other
  * session, ends the connection on these types.
  */
-#define BUS_MSG_NET_PORT_ADD	0x0600	/* a client's port: tag, address */
+#define BUS_MSG_NET_PORT_ADD	0x0600	/* a port: tag, address, reach */
 #define BUS_MSG_NET_PORT_DEL	0x0601	/* the port is gone: forget its tag */
 #define BUS_MSG_NET_PORT_DROPPED 0x0602	/* session -> compositor: forgotten */
 
@@ -547,9 +557,13 @@ struct bus_spawn {
 #define BUS_NET_TAG_MAX		4094
 #define BUS_NET_BLOCK		0x64400000U	/* 100.64.0.0 */
 #define BUS_NET_BLOCK_BITS	10
+#define BUS_NET_REACH_GUEST	2	/* the internet, not the LAN */
+#define BUS_NET_REACH_LAN	3	/* the LAN, not the internet */
+#define BUS_NET_REACH_FULL	4	/* both */
 struct bus_net_port_add {
 	uint64_t	tag;	/* the port, BUS_NET_TAG_MIN..MAX */
 	uint64_t	addr;	/* the client's address, a /30's .2 */
+	uint64_t	reach;	/* BUS_NET_REACH_* (#open-net-ladder) */
 };
 
 /* BUS_MSG_NET_PORT_DEL — the port is gone. */
@@ -743,9 +757,9 @@ int		bus_msg_validate_clip_sync(const struct bus_clip_sync *cs);
 /*
  * Validate a NET_PORT_ADD payload: tag in BUS_NET_TAG_MIN..maxtag (at
  * most BUS_NET_TAG_MAX, or nothing passes); addr inside the client block
- * (so within 32 bits), a /30's .2.  A stateless check: that addr is the
- * tag's plan, and what the receiver holds, are the receiver's.  Returns 0
- * if valid, -1 otherwise.
+ * (so within 32 bits), a /30's .2; reach BUS_NET_REACH_GUEST, _LAN or
+ * _FULL.  A stateless check: that addr is the tag's plan, and what the
+ * receiver holds, are the receiver's.  Returns 0 if valid, -1 otherwise.
  */
 int		bus_msg_validate_net_port_add(
 		    const struct bus_net_port_add *pa, uint64_t maxtag);

@@ -40,12 +40,16 @@
  * source's (connlimit in the set cap), what the lease chain drops (out
  * any device but the lease's, to its subnet), client to client, and
  * client to 10/8, 172.16/12, 192.168/16 and 169.254/16; and from
- * anywhere, to the block out anything but a port.  Everything else from
- * a port falls through and is masqueraded.  Each base chain is flushed
- * then rebuilt, so a call per launch always leaves the same rules; masq,
- * lease, dns-fwd and the sets are made, never flushed, so what
- * net_nat_lease and net_nat_dns put there and the counts are kept.  The
- * table is our own.
+ * anywhere, to the block out anything but a port.  What a client
+ * reaches is its source's (net_nat_reach): one in the
+ * set lan skips the LAN drops, the lease's subnet's among them, and one
+ * in the set nowan jumps last to the chain nowan, which accepts the LAN
+ * and drops the rest.  Everything else from a port falls through and is
+ * masqueraded.  Each base chain, and nowan, is flushed then rebuilt, so
+ * a call per launch always leaves the same rules; masq, lease,
+ * nowan-lease, dns-fwd and the sets are made, never flushed, so what
+ * net_nat_lease, net_nat_dns and net_nat_reach put there and the counts
+ * are kept.  The table is our own.
  *
  * Needs CAP_NET_ADMIN.
  */
@@ -93,14 +97,30 @@ int	net_nat_ensure(const char *ports, const char *oif);
  * (its whole name), or out any device (NULL: a dev run's dom0, which
  * holds no lease), or out none (""); a port's packet out any device but
  * oif dropped (all of them for ""); and with mask, a port's packet to
- * net/mask, the lease's on-link subnet, dropped -- and to onet/omask,
- * the one in force till now, whose route lives until the new address
- * replaces it (it only blocks too much, and goes at the next change).
+ * net/mask, the lease's on-link subnet, dropped from a source not in
+ * lan, and accepted in nowan-lease -- and to onet/omask dropped the same,
+ * never accepted, the one in force till now, whose route lives until the
+ * new address replaces it (it only blocks too much, and goes at the next
+ * change).
  * Host order.  Before each lease is applied (net_dhcp's apply); ""
  * before the first.  0, or -1.
  */
 int	net_nat_lease(const char *ports, const char *oif, uint32_t net,
 	    uint32_t mask, uint32_t onet, uint32_t omask);
+
+/*
+ * What the client of index's plan (net_tap_plan: a port's tag, a dom0
+ * tap's uid) reaches, in one transaction: its address
+ * taken out of both sets, then put in lan for SESSION_REACH_LAN or
+ * _FULL, and in nowan for _LAN; _GUEST in neither.  Before the port or
+ * the tap carries a packet: the net VM's PID 1 at a port's ADD, dom0 at
+ * a nat VM's launch.  An address left in a set by a client gone carries
+ * nothing -- the source chain drops a source with no route back out its
+ * port -- and the next client of that index sets it anew.  Needs
+ * net_nat_ensure first, and a kernel of 6.3 or later (DESTROYSETELEM).
+ * 0, or -1 (errno EINVAL for an index or a reach out of range).
+ */
+int	net_nat_reach(uint32_t index, uint32_t reach);
 
 struct net_dhcp;
 struct net_dhcp_lease;

@@ -36,6 +36,7 @@
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 #include <sys/socket.h>
 
@@ -186,6 +187,8 @@ struct seen {
 	uint64_t	rate, unit;	/* the rate's limit */
 	uint32_t	burst, rate_flags, rate_type;
 	uint32_t	mask[SEEN_RULES + 1];	/* a bitwise's mask, as sent */
+	int		lookup[SEEN_RULES + 1];	/* 1 "lan", 2 "nowan" */
+	uint32_t	lookup_flags[SEEN_RULES + 1];
 };
 
 /* The big-endian u32 of attribute type in nest; 0 if none. */
@@ -272,6 +275,14 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 		    NLA_LEN(d), NFTA_DATA_VALUE)) != NULL && NLA_LEN(v) == 4)
 			memcpy(&s->mask[rule], NLA_DATA(v), 4);
 		return;
+	}
+	if (rule <= SEEN_RULES && strcmp(name, "lookup") == 0 &&
+	    data != NULL && (v = nla_find(NLA_DATA(data), NLA_LEN(data),
+	    NFTA_LOOKUP_SET)) != NULL) {
+		s->lookup[rule] = strcmp((const char *)NLA_DATA(v), "lan") ==
+		    0 ? 1 : strcmp((const char *)NLA_DATA(v), "nowan") == 0 ?
+		    2 : -1;
+		s->lookup_flags[rule] = nla_be32(data, NFTA_LOOKUP_FLAGS);
 	}
 	if (rule <= SEEN_RULES && strcmp(name, "fib") == 0) {
 		s->fib[rule] = nla_be32(data, NFTA_FIB_FLAGS);
@@ -648,24 +659,31 @@ test_lease(void)
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("lease", &s) == 2 && strcmp(s.oif, "eth0") == 0 &&
 	    s.daddr[2] == 0x0A090000U && s.verdict[1] == NF_DROP &&
-	    s.verdict[2] == NF_DROP,
+	    s.verdict[2] == NF_DROP && s.lookup[1] == 0 &&
+	    s.lookup[2] == 1 && s.lookup_flags[2] == NFT_LOOKUP_F_INV,
 	    "lease: a port's packet out any other device, and to the lease's "
-	    "subnet, dropped");
+	    "subnet from a source not in lan, dropped");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("nowan-lease", &s) == 1 &&
+	    s.daddr[1] == 0x0A090000U && s.verdict[1] == NF_ACCEPT,
+	    "lease: nowan-lease accepts the lease's subnet");
 	memset(&s, 0, sizeof(s));
 	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
 	    0xFFFFFF00U, 0x0A090000U, 0xFFFFFF00U) == 0 &&
 	    rule_walk("lease", &s) == 3 && s.daddr[2] == 0xC0000200U &&
-	    s.daddr[3] == 0x0A090000U,
-	    "lease: a new subnet dropped, and the old one till the next");
+	    s.daddr[3] == 0x0A090000U && rule_count("nowan-lease") == 1,
+	    "lease: a new subnet dropped, and the old one till the next; "
+	    "nowan-lease accepts the new alone");
 	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
 	    0xFFFFFF00U, 0xC0000200U, 0xFFFFFF00U) == 0 &&
-	    rule_count("lease") == 2,
-	    "lease: the same subnet again, dropped once");
+	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
+	    "lease: the same subnet again, dropped once, accepted once");
 	memset(&s, 0, sizeof(s));
 	CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0 &&
 	    rule_walk("masq", &s) == 1 && strcmp(s.oif, "eth0") == 0 &&
-	    rule_count("lease") == 2,
-	    "lease: a launch's ensure leaves masq and lease as they were");
+	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
+	    "lease: a launch's ensure leaves masq, lease and nowan-lease as "
+	    "they were");
 }
 
 /*
@@ -734,15 +752,27 @@ main(void)
 	CHECK(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("forward", &s) == 14 && s.ct[1] && !s.ct[2] &&
+	CHECK(rule_walk("forward", &s) == 15 && s.ct[1] && !s.ct[2] &&
 	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
 	    NF_CT_STATE_UNTRACKED_BIT) &&
 	    strcmp(s.first[14], "payload") == 0 && s.verdict[7] == NFT_JUMP &&
 	    strcmp(s.chain[7], "dns-fwd") == 0 && s.verdict[8] == NFT_JUMP &&
 	    strcmp(s.chain[8], "lease") == 0,
-	    "ensure: fourteen forward rules, in the order written: invalid or "
+	    "ensure: fifteen forward rules, in the order written: invalid or "
 	    "untracked first; after the cap the jump to dns-fwd, uplink or "
 	    "none -- dom0's lease fills it too -- then to lease");
+	CHECK(s.lookup[9] == 0 && s.daddr[10] == 0x0A000000U &&
+	    s.daddr[11] == 0xAC100000U && s.daddr[12] == 0xC0A80000U &&
+	    s.daddr[13] == 0xA9FE0000U && s.lookup[10] == 1 &&
+	    s.lookup[11] == 1 && s.lookup[12] == 1 && s.lookup[13] == 1 &&
+	    s.lookup_flags[10] == NFT_LOOKUP_F_INV &&
+	    s.lookup_flags[13] == NFT_LOOKUP_F_INV &&
+	    s.verdict[10] == NF_DROP && s.verdict[13] == NF_DROP,
+	    "ensure: client to client dropped, every source; the four LAN "
+	    "ranges dropped from a source not in lan");
+	CHECK(s.lookup[15] == 2 && s.lookup_flags[15] == 0 &&
+	    s.verdict[15] == NFT_JUMP && strcmp(s.chain[15], "nowan") == 0,
+	    "ensure: last, a source in nowan jumps to nowan");
 	CHECK(s.ct[4] && s.mask[4] == NF_CT_STATE_BIT(IP_CT_RELATED) &&
 	    s.proto[4] == IPPROTO_ICMP && s.verdict[4] == NF_DROP &&
 	    !s.dynset[4],
@@ -760,6 +790,26 @@ main(void)
 	    s.cap_flags == NFT_CONNLIMIT_F_INV && !s.dynset[7],
 	    "ensure: the cap sixth, a new flow's source added to cap, dropped "
 	    "over NET_NAT_CAP");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("nowan", &s) == 6 && s.daddr[1] == 0x0A000000U &&
+	    s.daddr[2] == 0xAC100000U && s.daddr[3] == 0xC0A80000U &&
+	    s.daddr[4] == 0xA9FE0000U && s.verdict[1] == NF_ACCEPT &&
+	    s.verdict[4] == NF_ACCEPT && s.verdict[5] == NFT_JUMP &&
+	    strcmp(s.chain[5], "nowan-lease") == 0 &&
+	    s.verdict[6] == NF_DROP && rule_count("nowan-lease") == 0,
+	    "ensure: nowan accepts the four LAN ranges, then jumps to "
+	    "nowan-lease, empty till net_nat_lease, and drops the rest");
+	CHECK(net_nat_reach(3, SESSION_REACH_LAN) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_FULL) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_GUEST) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_GUEST) == 0,
+	    "reach: each set, again and again, commits (a guest's twice: "
+	    "out of a set it is not in)");
+	errno = 0;
+	CHECK(net_nat_reach(3, SESSION_REACH_NONE) == -1 && errno == EINVAL &&
+	    net_nat_reach(3, SESSION_REACH_FULL + 1) == -1 &&
+	    net_nat_reach(NET_TAP_MAX_INDEX, SESSION_REACH_LAN) == -1,
+	    "reach: none, past full, an index past the plan: EINVAL");
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("source", &s) == 2 &&
 	    strcmp(s.first[1], "meta") == 0 &&
@@ -780,13 +830,13 @@ main(void)
 	    s.verdict[1] == NFT_JUMP,
 	    "ensure: with an uplink too, postrouting only jumps to masq");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 14 &&
+	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 15 &&
 	    s.ct[1] && s.proto[4] == IPPROTO_ICMP && s.dynset[5] == 2 &&
 	    s.dynset[6] == 1 &&
 	    s.verdict[7] == NFT_JUMP && strcmp(s.chain[7], "dns-fwd") == 0 &&
 	    s.verdict[8] == NFT_JUMP && strcmp(s.chain[8], "lease") == 0 &&
 	    strcmp(s.first[14], "payload") == 0,
-	    "ensure: one input; fourteen forward: after the source drops the "
+	    "ensure: one input; fifteen forward: after the source drops the "
 	    "quote's drop, the rate and the cap, then the jump to dns-fwd -- "
 	    "DNS flows counted -- and then to lease");
 	CHECK(rule_count("source") == 2,

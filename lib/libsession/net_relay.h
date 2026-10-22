@@ -38,7 +38,7 @@
 struct net_relay {
 	uint64_t	gen;	/* the trunk's, from its TRUNK record */
 	uint32_t	dels;	/* bit tag - 1: a DEL relayed, not answered */
-	int		ready;	/* the handshake taken, minor 2 or more */
+	int		ready;	/* the handshake taken, minor 8 or more */
 	int		timed;	/* a NET_TIME relayed, at time_ms */
 	uint64_t	time_ms;
 	uint64_t	drops;	/* NET_TIMEs dropped since, for the log */
@@ -69,11 +69,11 @@ int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 /*
  * A message the trunk's bus received (bus_conn_recv_nb on c): before
  * READY, only a HELLO_ACK that bus_conn_hello_take takes, from a peer at
- * minor 2 or more, which gives READY; after, only a NET_PORT_DROPPED of
- * a tag in dels, which is cleared and gives DROPPED; or, from a peer at
- * minor 3 or more, a NET_TIME that bus_msg_validate_net_time takes,
- * which gives TIME -- one per NET_RELAY_TIME_MS by now (ms of
- * CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
+ * minor 8 (BUS_MINOR_NET_REACH) or more, which gives READY; after, only
+ * a NET_PORT_DROPPED of a tag in dels, which is cleared and gives
+ * DROPPED; or a NET_TIME that bus_msg_validate_net_time takes (minor 3,
+ * which 8 holds), which gives TIME -- one per NET_RELAY_TIME_MS by now
+ * (ms of CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
  * counted in drops, never queued, so no flood of them fills the sync
  * channel ahead of READY and DROPPED, and a burst after the compositor
  * was away costs nothing but the record.  1 with *out that

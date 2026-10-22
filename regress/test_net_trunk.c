@@ -80,13 +80,18 @@ pair(int *m, int *t)
 	*t = sv[1];
 }
 
+/* Each tag's reach, the monitor's: tag 2's lan, every other's guest. */
+static int	reaches[NET_SWITCH_PORTS];
+
 static void
 noports(int *ports)
 {
 	int	i;
 
-	for (i = 0; i < NET_SWITCH_PORTS; i++)
+	for (i = 0; i < NET_SWITCH_PORTS; i++) {
 		ports[i] = -1;
+		reaches[i] = i == 1 ? SESSION_REACH_LAN : SESSION_REACH_GUEST;
+	}
 }
 
 /* A port pair: the switch end into ports[tag - 1], the client end out. */
@@ -373,19 +378,27 @@ test_reap_backoff(void)
  * the cap reached by starts that failed; and a trunk killed before its
  * READY -- overdue, every time -- never resets the backoff.
  */
-/* The cells where a container would get the dom0's tap, or uid 0 a path. */
+/*
+ * The cells where a container would get the dom0's tap, or uid 0 a path,
+ * or the host's network as PID 1 (the appliance) or on the switch.
+ */
 static int
 nat_path_container_cells(void)
 {
-	int	r, u, l, bad = 0;
+	int	r, u, l, p, n, bad = 0;
 
 	for (r = 0; r < 2; r++)
 		for (u = 0; u < 2; u++)
 			for (l = 0; l < 2; l++)
-				bad += net_trunk_nat_path(1, r, u, l, 1000) ==
-				    SESSION_NET_NAT ||
-				    net_trunk_nat_path(1, r, u, l, 0) !=
-				    SESSION_NET_NONE;
+				for (p = 0; p < 2; p++) {
+					n = net_trunk_nat_path(1, r, u, l, p,
+					    1000);
+					bad += n == SESSION_NET_NAT ||
+					    (n == SESSION_NET_HOST &&
+					    (p || (r && u))) ||
+					    net_trunk_nat_path(1, r, u, l, p,
+					    0) != SESSION_NET_NONE;
+				}
 	return (bad);
 }
 
@@ -424,22 +437,32 @@ test_reap_end(void)
 	    "alert what killed it");
 
 	/* Stage 5: a nat session's path, a VM's and a container's. */
-	CHECK(net_trunk_nat_path(0, 1, 1, 0, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(0, 1, 1, 1, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(0, 1, 0, 1, 1000) == SESSION_NET_NAT &&
-	    net_trunk_nat_path(0, 0, 1, 1, 1000) == SESSION_NET_NAT &&
-	    net_trunk_nat_path(0, 0, 0, 0, 1000) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(0, 1, 1, 0, 0) == SESSION_NET_SWITCH,
+	CHECK(net_trunk_nat_path(0, 1, 1, 0, 1, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(0, 1, 1, 1, 1, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(0, 1, 0, 1, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 1, 1, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 0, 0, 1, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(0, 1, 1, 0, 1, 0) == SESSION_NET_SWITCH,
 	    "nat path: a VM on the switch with a trunk and an uplink; else "
 	    "the dom0's tap with a lease; else none");
-	CHECK(net_trunk_nat_path(1, 1, 1, 0, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(1, 1, 0, 1, 1000) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(1, 0, 1, 1, 1000) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(1, 1, 1, 1, 0) == SESSION_NET_NONE,
+	CHECK(net_trunk_nat_path(1, 1, 1, 0, 1, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(1, 1, 0, 1, 1, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 0, 1, 1, 1, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 1, 1, 1, 1, 0) == SESSION_NET_NONE,
 	    "nat path: a container on the switch with a trunk and an uplink; "
 	    "else none; as uid 0 none");
+	CHECK(net_trunk_nat_path(1, 1, 1, 0, 0, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(1, 0, 0, 0, 0, 1000) == SESSION_NET_HOST &&
+	    net_trunk_nat_path(1, 1, 0, 1, 0, 1000) == SESSION_NET_HOST &&
+	    net_trunk_nat_path(1, 0, 0, 0, 0, 0) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(0, 0, 0, 1, 0, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 0, 0, 0, 1000) == SESSION_NET_NONE,
+	    "nat path, BYOL: a container on the switch "
+	    "when there is one, else the host's network, as uid 0 none; a VM "
+	    "as on the appliance, never the host's");
 	CHECK(nat_path_container_cells() == 0, "nat path: a container never "
-	    "the dom0's tap, and as uid 0 never any path, in every cell");
+	    "the dom0's tap, as uid 0 never any path, and never the host's "
+	    "network as PID 1 or with the switch, in every cell");
 
 	/* The exiting flag read from a stat line, parsed by its last paren. */
 	CHECK(net_trunk_exiting("123 (swm-vmm) S 1 123 123 0 -1 4210756 5 "
@@ -590,6 +613,7 @@ got(struct net_trunk *t, uint64_t op, uint64_t gen, uint64_t tag)
 	r.gen = gen;
 	r.tag = tag;
 	r.addr = 0;
+	r.reach = 0;
 	return (net_trunk_chan_rec(t, &r, -1));
 }
 
@@ -649,7 +673,8 @@ test_chan_ready(void)
 	noports(ports);
 	ports[1] = 5;
 	tr.sent = BIT(2);
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0 &&
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    tr.chan_sent == 0 &&
 	    chan_rec(c, &fd).op == 0, "chan: before READY: nothing sent");
 	CHECK(got(&tr, MON_SYNC_READY, 2, 0) == NET_TRUNK_REC_NONE && !tr.ready,
 	    "chan: a READY of another generation: stale, nothing");
@@ -716,14 +741,17 @@ test_chan_ports(void)
 	    take(&sw, t, &tag) == 0,
 	    "ports: the trunk took tag 2's control ADD");
 	(void)got(&tr, MON_SYNC_READY, 1, 0);
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == BIT(2),
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    tr.chan_sent == BIT(2),
 	    "ports: once READY, tag 2 on the channel");
 	r = chan_rec(c, &fd);
 	(void)net_tap_plan(2, &nt);
 	CHECK(r.op == MON_SYNC_ADD && r.gen == 1 && r.tag == 2 &&
-	    r.addr == nt.guest_addr && fd == -1,
-	    "ports: ADD of generation 1, tag 2, its plan");
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && chan_rec(c, &fd).op == 0,
+	    r.addr == nt.guest_addr && r.reach == SESSION_REACH_LAN &&
+	    fd == -1 && mon_sync_comp_valid(&r, fd),
+	    "ports: ADD of generation 1, tag 2, its plan, its reach, lan");
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    chan_rec(c, &fd).op == 0,
 	    "ports: sent once");
 
 	CHECK(net_trunk_release(&tr, 2, T0 + 5) == 1 &&
@@ -733,7 +761,8 @@ test_chan_ports(void)
 	CHECK(got(&tr, MON_SYNC_DROPPED, 1, 2) == NET_TRUNK_REC_BAD &&
 	    tr.dropping == BIT(2),
 	    "ports: a DROPPED before its DEL went: refused");
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.del_owed == 0,
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    tr.del_owed == 0,
 	    "ports: the owed DEL goes");
 	r = chan_rec(c, &fd);
 	CHECK(r.op == MON_SYNC_DEL && r.tag == 2 && r.gen == 1,
@@ -769,7 +798,7 @@ test_chan_ports(void)
 	cl = port(ports, 3);
 	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)take(&sw, t, &tag);
-	(void)net_trunk_chan_owed(&tr, ports);
+	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	(void)chan_rec(c, &fd);
 	CHECK(net_trunk_release(&tr, 3, T0) == 1, "ports: tag 3 held");
 	(void)close(ports[2]);
@@ -778,7 +807,7 @@ test_chan_ports(void)
 	cl = port(ports, 4);
 	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)take(&sw, t, &tag);
-	(void)net_trunk_chan_owed(&tr, ports);
+	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	CHECK(chan_rec(c, &fd).op == MON_SYNC_DEL &&
 	    chan_rec(c, &fd).op == MON_SYNC_ADD,
 	    "ports: the owed DEL first, then the ADD");
@@ -819,7 +848,7 @@ test_chan_full(void)
 			continue;
 	}
 	(void)got(&tr, MON_SYNC_READY, 1, 0);
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 &&
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
 	    net_trunk_chan_wants_write(&tr) &&
 	    tr.chan_sent != (1ULL << NET_SWITCH_PORTS) - 1,
 	    "full: the channel full: some ADDs wait, and room is asked for");
@@ -830,7 +859,7 @@ test_chan_full(void)
 	for (n = 0, i = 0; i < 100 && net_trunk_chan_wants_write(&tr); i++) {
 		while (chan_rec(c, &fd).op != 0)
 			n++;
-		(void)net_trunk_chan_owed(&tr, ports);
+		(void)net_trunk_chan_owed(&tr, ports, reaches);
 	}
 	while (chan_rec(c, &fd).op != 0)
 		n++;
@@ -839,7 +868,7 @@ test_chan_full(void)
 	    "full: as the compositor reads, the rest go, each once");
 	(void)net_trunk_release(&tr, 7, T0);
 	(void)close(c);
-	CHECK(net_trunk_chan_owed(&tr, ports) == -1,
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == -1,
 	    "full: the compositor gone: -1, kill the trunk");
 	for (i = 0; i < NET_SWITCH_PORTS; i++) {
 		(void)close(ports[i]);
@@ -886,18 +915,19 @@ test_chan_recs(void)
 	noports(ports);
 	cl = port(ports, 4);
 	(void)got(&tr, MON_SYNC_READY, 2, 0);
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0 &&
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    tr.chan_sent == 0 &&
 	    chan_rec(c, &fd).op == 0,
 	    "recs: a live port the switch has not taken: not on the channel");
 	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)take(&sw, t, &tag);
-	(void)net_trunk_chan_owed(&tr, ports);
+	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	(void)chan_rec(c, &fd);
 	CHECK(tr.chan_sent == BIT(4), "recs: taken, it goes");
 
 	/* The control DEL fails after the DROPPED: free, and kill. */
 	(void)net_trunk_release(&tr, 4, T0);
-	(void)net_trunk_chan_owed(&tr, ports);
+	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	(void)chan_rec(c, &fd);
 	(void)close(t);
 	CHECK(got(&tr, MON_SYNC_DROPPED, 2, 4) == NET_TRUNK_REC_FREE_KILL &&
@@ -942,7 +972,8 @@ test_nobufs(void)
 		    !net_trunk_wants_write(&tr))
 			exit(1);
 		tr.sent = BIT(2);
-		if (net_trunk_chan_owed(&tr, ports) != 0 || tr.chan_sent != 0 ||
+		if (net_trunk_chan_owed(&tr, ports, reaches) != 0 ||
+		    tr.chan_sent != 0 ||
 		    !net_trunk_chan_wants_write(&tr))
 			exit(2);
 		if (net_trunk_link(&tr, 1) != 0 || tr.link_sent != -1)
@@ -1377,11 +1408,13 @@ test_guards(void)
 	(void)got(&tr, MON_SYNC_READY, 1, 0);
 	tr.sent = BIT(2);
 	tr.chan = -1;
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0,
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    tr.chan_sent == 0,
 	    "guards: no channel: nothing sent on it");
 	tr.chan = ch;
 	net_trunk_killed(&tr, 1);
-	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0 &&
+	CHECK(net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
+	    tr.chan_sent == 0 &&
 	    !net_trunk_wants_write(&tr) && !net_trunk_chan_wants_write(&tr) &&
 	    !net_trunk_overdue(&tr, UINT64_MAX),
 	    "guards: killed: nothing sent, nothing waited for, nothing due");
@@ -1397,7 +1430,7 @@ test_guards(void)
 	(void)net_trunk_reaped(&tr, 102, 0, T0);
 	tr.chan_sent = BIT(4);
 	CHECK(net_trunk_release(&tr, 4, T0) == 0 && tr.dropping == 0 &&
-	    net_trunk_chan_owed(&tr, ports) == 0 &&
+	    net_trunk_chan_owed(&tr, ports, reaches) == 0 &&
 	    got(&tr, MON_SYNC_READY, tr.gen, 0) == NET_TRUNK_REC_NONE &&
 	    !net_trunk_overdue(&tr, UINT64_MAX) &&
 	    !net_trunk_chan_wants_write(&tr) && !net_trunk_wants_write(&tr),

@@ -1749,18 +1749,34 @@ flush_said(uint32_t tag)
 	return (0);
 }
 
+/* A port's reach, before it comes up (net_nat_reach), said. */
+static int
+reach_said(uint32_t tag, uint32_t reach)
+{
+	char	line[64];
+
+	if (net_nat_reach(tag, reach) != 0)
+		return (-1);
+	(void)snprintf(line, sizeof(line), "net: tag %u: reaches %s\n", tag,
+	    session_reach_name((int)reach));
+	guest_say(line);
+	return (0);
+}
+
 /*
  * A port asked by the agent (net_agent_port_serve), on s and trunk,
- * PID 1's: an ADD up, a DEL down and its conntrack flushed (flush_said).
- * 0, or -1: a bad record, a port not up or down, a failed flush or an
- * answer that did not go, and the net VM stops.
+ * PID 1's: an ADD's reach set (reach_said) and the port up, a DEL down
+ * and its conntrack flushed (flush_said).  0, or -1: a bad record, a
+ * reach not set, a port not up or down, a failed flush or an answer
+ * that did not go, and the net VM stops.
  */
 static int
 port_serve(int fd, int s, const char *trunk)
 {
 	uint32_t	op, tag;
 
-	if (net_agent_port_serve(fd, s, trunk, flush_said, &op, &tag) >= 0)
+	if (net_agent_port_serve(fd, s, trunk, flush_said, reach_said, &op,
+	    &tag) >= 0)
 		return (0);
 	say_err("net: a port the agent asked", errno);
 	return (-1);

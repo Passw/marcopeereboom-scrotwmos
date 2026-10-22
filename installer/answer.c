@@ -424,24 +424,25 @@ v_pkgsets(const char *s)
  * menu, never free text: a config the compositor refuses costs both
  * slots.  A container's network, language and process limit (512 is too
  * few for firefox); a VM's network alone, its locale in its image.
- * nat, the default with a network, is the switch the net VM routes for
- * an A/B world (net_uplink = auto); host is off that world's menu, the
- * dom0 having no network of its own beside the switch.  Rescue (the
- * dom0's lease) and a dom0 with no network keep it.  none is a network
- * of its own with 127.0.0.1 alone (none only, no
- * loopback beside it).
+ * The network is what the session reaches: guest,
+ * the default, the internet alone; lan, the LAN alone; full, both;
+ * none, 127.0.0.1 alone.  Where it comes from is the kind's: the switch
+ * the net VM routes for an A/B world (net_uplink = auto).  A dom0 with
+ * no network has none alone on its menu.
  */
 const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8", NULL };
-static const char *const	net_ct[] = { "nat", "host", "none", NULL };
-static const char *const	net_sw[] = { "nat", "none", NULL };
-static const char *const	net_vm[] = { "nat", "none", NULL };
+static const char *const	net_menu[] = { "guest", "lan", "full", "none",
+    NULL };
+static const char *const	net_none[] = { "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
+#define NET_SAY	"guest: the internet only; lan: the LAN only; full: both; " \
+		"none: no network."
 static const struct world_menu	menus[] = {
-	{ "world_net", "Network", 0, "nat", net_ct, net_sw },
-	{ "world_net", "Network", 1, "nat", net_vm, net_vm },
-	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs,
+	{ "world_net", "Network", NET_SAY, 0, "guest", net_menu, net_none },
+	{ "world_net", "Network", NET_SAY, 1, "guest", net_menu, net_none },
+	{ "world_lang", "Language", NULL, 0, "C.UTF-8", answer_langs,
 	    answer_langs },
-	{ "world_pids_max", "Process limit", 0, "8192", pids, pids },
+	{ "world_pids_max", "Process limit", NULL, 0, "8192", pids, pids },
 };
 
 #define NMENUS	(sizeof(menus) / sizeof(menus[0]))
@@ -852,13 +853,12 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 		return (-1);
 	}
 	/*
-	 * Each session field on its kind's menu, none on rescue, whose
-	 * session is pinned (session_rescue_ok), nat alone on a dom0 with
-	 * a network (without one, it has no NIC), and host off the menu
-	 * beside the switch, which a dom0 with a network gives an A/B
-	 * world (net_uplink = auto).  Not given: the default; for nat with
-	 * no network, or on rescue, whose root session nat gives none, a
-	 * VM's none and a container's host.
+	 * Each session field on its kind's menu, the one with no network on
+	 * a dom0 with none (3c-1: a VM has no NIC); none on rescue, whose
+	 * session is pinned (session_rescue_ok: the dom0's network), nor on
+	 * a decoy, always guest, "something that seemingly works"
+	 * to an onlooker.  Not given: the default; with no network, or
+	 * on rescue, the no-network menu's.
 	 */
 	vm = strcmp(w->isolation, "vm") == 0;
 	for (j = 0; j < NWORLD_FIELDS; j++) {
@@ -869,24 +869,18 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 			if (strcmp(m->key, world_fields[j].name) == 0 &&
 			    m->vm == vm)
 				break;
-		if (*s != NULL && (rescue || m == menus + NMENUS ||
-		    !on_menu(m->v, *s) || (!dhcp && strcmp(*s, "nat") == 0))) {
-			warnx("%s: world %s: %s = %s: not on a %s world's menu",
-			    path, w->name, world_fields[j].name, *s, rescue ?
-			    "rescue" : vm ? "vm" : "container");
-			return (-1);
-		}
-		if (*s != NULL && dhcp && !on_menu(m->sw, *s)) {
-			warnx("%s: world %s: %s = %s: not beside the switch "
-			    "(net_uplink), the dom0 having no network of its "
-			    "own; nat or none", path, w->name,
-			    world_fields[j].name, *s);
+		if (*s != NULL && (rescue || decoy || m == menus + NMENUS ||
+		    !on_menu(dhcp ? m->v : m->nonet, *s))) {
+			warnx("%s: world %s: %s = %s: not on a %s world's "
+			    "menu%s", path, w->name, world_fields[j].name, *s,
+			    rescue ? "rescue" : decoy ? "decoy" : vm ? "vm" :
+			    "container", dhcp ? "" : " (a dom0 with no "
+			    "network)");
 			return (-1);
 		}
 		if (m < menus + NMENUS) {
-			net_def = strcmp(m->def, "nat") != 0 ||
-			    (dhcp && !rescue) ? m->def :
-			    vm ? "none" : "host";
+			net_def = (dhcp && !rescue) ||
+			    on_menu(m->nonet, m->def) ? m->def : m->nonet[0];
 			answer_default(s, net_def);
 		}
 	}
@@ -904,22 +898,13 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 	struct install_session	*s;
 	unsigned int		 used[INSTALL_WORLDS_MAX] = { 0 }, m = 0;
 	size_t			 n[INSTALL_WORLDS_MAX] = { 0 }, j, w;
-	int			 bad, vm;
+	int			 bad;
 
 	for (s = ans->vm; s < ans->vm + ans->nvm; s++) {
 		/* A container session: its own root and home, a world's net. */
 		answer_default(&s->kind, "vm");
-		vm = strcmp(s->kind, "vm") == 0;
-		if (s->net != NULL && dhcp && !vm && strcmp(s->net, "host") ==
-		    0) {
-			warnx("%s: session %s: host is not beside the switch "
-			    "(net_uplink), the dom0 having no network of its "
-			    "own; nat or none", path, s->name);
-			return (-1);
-		}
 		bad = s->world == NULL || s->ws == NULL || (s->net != NULL &&
-		    (!on_menu(vm ? net_vm : net_ct, s->net) || (!dhcp &&
-		    strcmp(s->net, "nat") == 0)));
+		    !on_menu(dhcp ? net_menu : net_none, s->net));
 		for (j = 0, w = ans->nworld; !bad && j < ans->nworld; j++) {
 			bad = strcmp(ans->world[j].name, s->name) == 0;
 			if (strcmp(ans->world[j].name, s->world) == 0)
@@ -932,12 +917,12 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		    ++n[w] > INSTALL_SESSIONS_MAX) {
 			warnx("%s: session %s: of an A/B world, workspaces "
 			    "its own, one left to it, %d a world, named as no "
-			    "world, nat with a network", path, s->name,
-			    INSTALL_SESSIONS_MAX);
+			    "world, a network only with the dom0's", path,
+			    s->name, INSTALL_SESSIONS_MAX);
 			return (-1);
 		}
 		used[w] |= m;
-		answer_default(&s->net, dhcp ? "nat" : vm ? "none" : "host");
+		answer_default(&s->net, dhcp ? "guest" : "none");
 		/* Its packages: not given, its world's. */
 		answer_default(&s->packages, ans->world[w].packages);
 		answer_default(&s->apps, ans->world[w].apps);

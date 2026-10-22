@@ -123,6 +123,7 @@ struct monitor_session {
 	int		port;
 	int		tap;
 	int		tap_moved;
+	int		reach;		/* the port's SESSION_REACH_* */
 	/*
 	 * Released, but its port's tag not yet dropped by the net VM:
 	 * the slot is not free, and port stays open, until the DROPPED, or
@@ -4468,18 +4469,6 @@ handle_create(int ctl_fd)
 	 * session does.  The monitor decides, whatever the wire says.
 	 */
 	cfg.gpu = session_kind_gpu(cfg.kind);
-	/*
-	 * A VM is never in the host's netns: there its VMM would see the
-	 * host's sockets in /proc/self/net and reach its abstract unix
-	 * sockets, which no mount namespace hides.  Said here, before
-	 * anything is opened for it; the
-	 * launcher refuses it too.  Only the none driver, unprivileged, runs
-	 * one so.
-	 */
-	if (cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_HOST) {
-		send_error(ctl_fd, "a vm session may not have net=host");
-		goto out_free;
-	}
 	if (cfg.image != NULL &&
 	    monitor_image_setup(ms, &cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
@@ -4528,24 +4517,29 @@ handle_create(int ctl_fd)
 	 * With a trunk that can run and an uplink for it, a nat VM or
 	 * container takes the switch and the net VM routes it; without (no
 	 * net VM, as in a rescue world, or no uplink), a VM the dom0's tap
-	 * and NAT below, as before, or none -- a container none, never the
-	 * dom0's tap (net_trunk_nat_path).  A container's switch, nat's old
-	 * name, is chosen the same: the monitor decides where it goes.
+	 * and NAT below, as before, or none; a container the host's network
+	 * on BYOL, else none, never the dom0's tap
+	 * (net_trunk_nat_path).  The reach goes with it.
 	 */
-	if (cfg.net == SESSION_NET_NAT || (cfg.net == SESSION_NET_SWITCH &&
-	    cfg.kind == SESSION_KIND_CONTAINER)) {
+	if (cfg.net == SESSION_NET_NAT) {
 		ct = cfg.kind == SESSION_KIND_CONTAINER;
 		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
-		    monitor_uplink != -1, monitor_nat_nic, cfg.run_uid);
+		    monitor_uplink != -1, monitor_nat_nic, getpid() == 1,
+		    cfg.run_uid);
 		if (cfg.net == SESSION_NET_SWITCH)
-			warnx("session %s: nat, on the switch: the net VM "
-			    "routes it", cfg.name != NULL ? cfg.name : "-");
+			warnx("session %s: %s, on the switch: the net VM "
+			    "routes it", cfg.name != NULL ? cfg.name : "-",
+			    session_reach_name(cfg.reach));
+		else if (cfg.net == SESSION_NET_HOST)
+			warnx("session %s: %s, but no net VM routes it: the "
+			    "host's network", cfg.name != NULL ? cfg.name :
+			    "-", session_reach_name(cfg.reach));
 		else if (cfg.net == SESSION_NET_NONE)
-			warnx("session %s: nat, %s", cfg.name != NULL ?
-			    cfg.name : "-", !ct ? "but the dom0 takes no "
-			    "lease; no NIC" : cfg.run_uid == 0 ? "as uid 0: "
-			    "no network" : "but no net VM routes it: no "
-			    "network");
+			warnx("session %s: %s, %s", cfg.name != NULL ?
+			    cfg.name : "-", session_reach_name(cfg.reach),
+			    !ct ? "but the dom0 takes no lease; no NIC" :
+			    cfg.run_uid == 0 ? "as uid 0: no network" :
+			    "but no net VM routes it: no network");
 	}
 	/* dom0's lease DNATs a nat client's gateway 53 (monitor_lease_apply). */
 	cfg.net_gw_dns = monitor_dhcp_on;
@@ -4609,6 +4603,7 @@ handle_create(int ctl_fd)
 	if (cfg.net_port > 0) {
 		ms->port = cfg.net_port;
 		ms->tap = cfg.kind == SESSION_KIND_CONTAINER;
+		ms->reach = cfg.reach;
 		cfg.net_port = 0;
 	}
 	/* The child has them, or nobody does. */
@@ -5909,7 +5904,9 @@ monitor_trunk_tick(void)
 	char			errbuf[256], bad[SESSION_PATH_MAX] = "";
 	uint64_t		now, due;
 	pid_t			pid;
-	int			ports[MONITOR_MAX_SESSIONS], i, ctl, live = 0;
+	int			ports[MONITOR_MAX_SESSIONS];
+	int			reach[MONITOR_MAX_SESSIONS];
+	int			i, ctl, live = 0;
 	int			startable;
 	uint64_t		taps = 0;
 
@@ -5923,6 +5920,7 @@ monitor_trunk_tick(void)
 	monitor_uplink_tick(now);
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port : -1;
+		reach[i] = msessions[i].reach;
 		if (ports[i] >= 0 && msessions[i].tap) {
 			taps |= NET_TRUNK_TAG_BIT(i + 1);
 			if ((monitor_trunk.sent & NET_TRUNK_TAG_BIT(i + 1)) ==
@@ -5984,7 +5982,7 @@ monitor_trunk_tick(void)
 	}
 	if (net_trunk_ctl_owed(&monitor_trunk, ports, taps, now) != 0)
 		monitor_trunk_kill("stopped taking ports");
-	if (net_trunk_chan_owed(&monitor_trunk, ports) != 0)
+	if (net_trunk_chan_owed(&monitor_trunk, ports, reach) != 0)
 		monitor_trunk_kill("could not be sent its ports on the sync "
 		    "channel");
 	monitor_link();
