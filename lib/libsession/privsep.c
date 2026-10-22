@@ -1294,8 +1294,8 @@ kmsg_user_text(char *rec)
  * and the older rotated out, so a metal box
  * with no serial console leaves its record behind.  At the loop's start,
  * with swmdata mounted (monitor_time_dir open), the boots before are
- * rotated, boot-0.log is opened O_APPEND | O_SYNC, the kernel log so far
- * is written to it, and each record after as the loop hears it: a
+ * rotated, the kernel log so far is written to boot-0.log in one sync,
+ * and, O_APPEND | O_SYNC, each record after as the loop hears it: a
  * crash or a power loss keeps every line but the one being written.  At
  * the end the rest, then both closed, before swmdata is unmounted.  A
  * dev run's monitor never writes the host.  Best effort: a failure only
@@ -1319,7 +1319,7 @@ int
 monitor_boot_log_open(const char *dir, const char *kmsg)
 {
 	char	from[PATH_MAX], to[PATH_MAX];
-	int	i;
+	int	fd, i;
 
 	if (mkdir(dir, 0700) != 0 && errno != EEXIST)
 		return (-1);
@@ -1330,16 +1330,31 @@ monitor_boot_log_open(const char *dir, const char *kmsg)
 		(void)rename(from, to);
 	}
 	(void)snprintf(to, sizeof(to), "%s/boot-0.log", dir);
-	if ((monitor_log_fd = open(to, O_WRONLY | O_CREAT | O_TRUNC |
-	    O_APPEND | O_SYNC | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
+	if ((fd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND |
+	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
 		return (-1);
 	if ((monitor_kmsg_fd = open(kmsg, O_RDONLY | O_NONBLOCK |
 	    O_CLOEXEC)) < 0) {
-		(void)close(monitor_log_fd);
-		monitor_log_fd = -1;
+		(void)close(fd);
 		return (-1);
 	}
-	monitor_boot_log_more(0);
+	/*
+	 * The backlog in one sync, not one a record: O_SYNC wrote each
+	 * of a boot's 840 in about 35 ms on a spinning disk, 30 s before
+	 * the compositor drew.  Then O_SYNC again,
+	 * for each record after.
+	 */
+	monitor_kmsg_read(monitor_kmsg_fd, monitor_boot_log_write, &fd);
+	if (fd >= 0 && fsync(fd) == 0)
+		monitor_log_fd = open(to, O_WRONLY | O_APPEND | O_SYNC |
+		    O_NOFOLLOW | O_CLOEXEC);
+	if (fd >= 0)
+		(void)close(fd);
+	if (monitor_log_fd < 0) {
+		(void)close(monitor_kmsg_fd);
+		monitor_kmsg_fd = -1;
+		return (-1);
+	}
 	return (0);
 }
 
