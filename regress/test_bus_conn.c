@@ -38,6 +38,7 @@
 #include <pty.h>
 #include <termios.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 static int	failures;
@@ -1979,18 +1980,18 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	m.hdr.type = BUS_MSG_PING;
 	(void)snprintf(name, sizeof(name), "buf queue, %s: a blocking fd "
 	    "never queues", what);
-	CHECK(bus_conn_queue(&c, &m) == -1, name);
+	CHECK(bus_conn_queue(&c, &m, -1) == -1, name);
 	(void)bus_conn_set_nonblock(&c);
 
 	m.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
 	m.hdr.len = sizeof(m.u.surface_configure);
 	m.u.surface_configure.surface_id = 1;
-	if (bus_conn_queue(&c, &m) == 0)
+	if (bus_conn_queue(&c, &m, -1) == 0)
 		queued++;
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_FORMATS;
 	m.hdr.len = sizeof(m.u.buf_formats);
-	if (bus_conn_queue(&c, &m) == 0)
+	if (bus_conn_queue(&c, &m, -1) == 0)
 		queued++;
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_RELEASE;
@@ -1998,7 +1999,7 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	for (i = 0; i < 1000 || (dropped == 0 && i < 10000); i++) {
 		m.u.buf_release.n = 1;
 		m.u.buf_release.serial[0] = (uint64_t)i + 1;
-		if ((rc = bus_conn_queue(&c, &m)) == 0)
+		if ((rc = bus_conn_queue(&c, &m, -1)) == 0)
 			queued++;
 		else if (rc == 1)
 			dropped++;
@@ -2022,8 +2023,8 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	m.hdr.type = BUS_MSG_SHM_CREATE;
 	m.hdr.len = sizeof(m.u.shm_create);
 	(void)snprintf(name, sizeof(name), "buf queue, %s: an fd's message "
-	    "never queues", what);
-	CHECK(bus_conn_queue(&c, &m) == -1, name);
+	    "without its fd refused", what);
+	CHECK(bus_conn_queue(&c, &m, -1) == -1, name);
 
 	/* The peer drains; dom0 flushes as it can. */
 	for (i = 0; i < 100000 && got < queued; i++) {
@@ -2065,6 +2066,156 @@ test_buf_queue(void)
 	buf_queue_run(pv[1], pv[0], "byte stream");
 	(void)close(pv[0]);
 	(void)close(pv[1]);
+}
+
+/* The pipe an fd is an end of, by its inode; 0 if none. */
+static ino_t
+pipe_ino(int fd)
+{
+	struct stat	st;
+
+	return (fstat(fd, &st) == 0 ? st.st_ino : 0);
+}
+
+/* Queue n releases, serials 1 to n: the count queued. */
+static int
+queue_releases(struct bus_conn *c, int n)
+{
+	struct bus_msg	m;
+	int		i, q = 0;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_BUF_RELEASE;
+	m.hdr.len = sizeof(m.u.buf_release);
+	m.u.buf_release.n = 1;
+	for (i = 0; i < n; i++) {
+		m.u.buf_release.serial[0] = (uint64_t)i + 1;
+		if (bus_conn_queue(c, &m, -1) == 0)
+			q++;
+	}
+	return (q);
+}
+
+/*
+ * BUF_GIVE through the queue (dom0 to a session, never waiting): each
+ * fd goes with its own message, in order, behind a peer that does not
+ * read; past BUS_OUT_FDS waiting, one is dropped whole; the queue's
+ * dups outlive the caller's fds and go at bus_conn_close; an fd where
+ * none goes, none where one does, and an fd on a byte stream refused.
+ */
+static void
+test_buf_give_queue(void)
+{
+	struct bus_conn	c, s;
+	struct bus_msg	m, out;
+	ino_t		ino[BUS_OUT_FDS];
+	int		sv[2], pv[BUS_OUT_FDS][2], xv[2], small = 4096;
+	int		i, k, rc, fd, queued, got, gives, inorder, strays;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small,
+	    sizeof(small)) != 0 || setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF,
+	    &small, sizeof(small)) != 0 || nb_pipe(xv) != 0) {
+		CHECK(0, "give queue: setup");
+		return;
+	}
+	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&s, sv[1], BUS_ROLE_SESSION);
+	c.handshake_done = s.handshake_done = 1;
+	(void)bus_conn_set_nonblock(&c);
+	(void)bus_conn_set_nonblock(&s);
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_BUF_GIVE;
+	m.hdr.len = sizeof(m.u.buf_give);
+	CHECK(bus_conn_queue(&c, &m, -1) == -1, "give queue: BUF_GIVE "
+	    "without its fd refused");
+	m.hdr.type = BUS_MSG_PING;
+	m.hdr.len = 0;
+	CHECK(bus_conn_queue(&c, &m, xv[1]) == -1, "give queue: an fd "
+	    "beside PING refused");
+
+	/* The socket full, then eight gives, releases between them. */
+	queued = queue_releases(&c, 400);
+	CHECK(bus_conn_queued(&c) > 0, "give queue: the peer's socket full");
+	m.hdr.type = BUS_MSG_BUF_GIVE;
+	m.hdr.len = sizeof(m.u.buf_give);
+	for (k = 0; k < BUS_OUT_FDS; k++) {
+		if (nb_pipe(pv[k]) != 0) {
+			CHECK(0, "give queue: pipes");
+			return;
+		}
+		ino[k] = pipe_ino(pv[k][0]);
+		m.u.buf_give.serial = (uint64_t)k + 1;
+		if (bus_conn_queue(&c, &m, pv[k][1]) == 0)
+			queued++;
+		(void)close(pv[k][1]);
+		queued += queue_releases(&c, 50);
+	}
+	CHECK(queued == 400 + BUS_OUT_FDS * 51 && c.out_nfd == BUS_OUT_FDS,
+	    "give queue: eight gives wait, each fd the queue's own");
+	CHECK(bus_conn_queue(&c, &m, xv[1]) == 1 && c.out_dropped == 1 &&
+	    c.out_nfd == BUS_OUT_FDS, "give queue: a ninth dropped whole");
+
+	/* The peer drains: each give with its own fd, nothing else one. */
+	got = gives = strays = 0;
+	inorder = 1;
+	for (i = 0; i < 100000 && got < queued; i++) {
+		(void)bus_conn_flush(&c);
+		while ((rc = bus_conn_recv_nb(&s, &out)) == 0) {
+			got++;
+			fd = bus_conn_take_fd(&s);
+			if (out.hdr.type != BUS_MSG_BUF_GIVE) {
+				strays += fd >= 0;
+			} else if (fd < 0 || gives >= BUS_OUT_FDS ||
+			    out.u.buf_give.serial != (uint64_t)gives + 1 ||
+			    pipe_ino(fd) != ino[gives])
+				inorder = 0;
+			else
+				gives++;
+			if (fd >= 0)
+				(void)close(fd);
+		}
+		if (rc == -1)
+			break;
+	}
+	CHECK(got == queued && gives == BUS_OUT_FDS && inorder &&
+	    strays == 0 && c.out_nfd == 0 && bus_conn_queued(&c) == 0,
+	    "give queue: drained, each give with its fd, in order");
+	for (k = 0; k < BUS_OUT_FDS; k++) {
+		CHECK(pipe_eof(pv[k][0]), "give queue: no copy of a given "
+		    "fd left");
+		(void)close(pv[k][0]);
+	}
+
+	/* A give still queued at close: its dup goes with the queue. */
+	(void)queue_releases(&c, 400);
+	CHECK(bus_conn_queue(&c, &m, xv[1]) == 0 && c.out_nfd == 1,
+	    "give queue: one waits at close");
+	(void)close(xv[1]);
+	bus_conn_close(&c);
+	CHECK(c.out_nfd == 0 && pipe_eof(xv[0]), "give queue: its dup "
+	    "closed at bus_conn_close");
+	(void)close(xv[0]);
+	bus_conn_close(&s);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	/* A byte stream carries no fd. */
+	if (pipe(sv) != 0 || nb_pipe(xv) != 0) {
+		CHECK(0, "give queue: stream setup");
+		return;
+	}
+	bus_conn_init(&c, sv[1], BUS_ROLE_COMPOSITOR);
+	c.handshake_done = 1;
+	(void)bus_conn_set_nonblock(&c);
+	CHECK(c.stream && bus_conn_queue(&c, &m, xv[1]) == -1 &&
+	    c.out_nfd == 0, "give queue: no fd on a byte stream");
+	bus_conn_close(&c);
+	(void)close(xv[0]);
+	(void)close(xv[1]);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
 }
 
 int
@@ -2180,6 +2331,7 @@ main(void)
 	test_fd_extra();
 	test_buf_fds();
 	test_buf_queue();
+	test_buf_give_queue();
 	test_fd_pending_on_error();
 	test_conn_close();
 	test_recv_fd_fail_closes();

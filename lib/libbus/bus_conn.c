@@ -456,17 +456,41 @@ bus_conn_fd(const struct bus_conn *conn)
 	return (conn->fd);
 }
 
-int
-bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
+/*
+ * One sendmsg of iov with fd beside it (SCM_RIGHTS): the bytes sent, or
+ * -1.  The fd goes with the first of them, however few are sent.
+ */
+static ssize_t
+send_rights(int sock, struct iovec *iov, int iovcnt, int fd, int flags)
 {
-	struct bus_hdr	hdr;
-	struct iovec	iov[2];
 	struct msghdr	mh;
 	union {
 		struct cmsghdr	align;
 		uint8_t		buf[CMSG_SPACE(sizeof(int))];
 	} cmsg_buf;
 	struct cmsghdr	*cp;
+
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = iov;
+	mh.msg_iovlen = iovcnt;
+
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	cp = &cmsg_buf.align;
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = CMSG_SPACE(sizeof(int));
+
+	return (sendmsg(sock, &mh, MSG_NOSIGNAL | flags));
+}
+
+int
+bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
+{
+	struct bus_hdr	hdr;
+	struct iovec	iov[2];
 	ssize_t		total, n;
 	int		iovcnt;
 
@@ -502,21 +526,8 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 		total += (ssize_t)hdr.len;
 	}
 
-	memset(&mh, 0, sizeof(mh));
-	mh.msg_iov = iov;
-	mh.msg_iovlen = iovcnt;
-
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	cp = &cmsg_buf.align;
-	cp->cmsg_level = SOL_SOCKET;
-	cp->cmsg_type = SCM_RIGHTS;
-	cp->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = CMSG_SPACE(sizeof(int));
-
 	for (;;) {
-		n = sendmsg(conn->fd, &mh, MSG_NOSIGNAL);
+		n = send_rights(conn->fd, iov, iovcnt, fd, 0);
 		if (n >= 0)
 			break;
 		if (errno == EINTR)
@@ -974,12 +985,26 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 	return (rc);
 }
 
+/* The first queued fd went with its message's first byte, or never will. */
+static void
+out_fd_sent(struct bus_conn *conn)
+{
+	(void)close(conn->out_fd[0]);
+	conn->out_nfd--;
+	memmove(conn->out_fd, conn->out_fd + 1,
+	    conn->out_nfd * sizeof(conn->out_fd[0]));
+	memmove(conn->out_at, conn->out_at + 1,
+	    conn->out_nfd * sizeof(conn->out_at[0]));
+}
+
 void
 bus_conn_close(struct bus_conn *conn)
 {
 	if (conn->recv_fd >= 0)
 		(void)close(conn->recv_fd);
 	conn->recv_fd = -1;
+	while (conn->out_nfd > 0)
+		out_fd_sent(conn);
 	free(conn->out);
 	conn->out = NULL;
 	conn->out_len = conn->out_off = 0;
@@ -1012,11 +1037,25 @@ bus_conn_take_keymap(struct bus_conn *conn, size_t *len)
 int
 bus_conn_flush(struct bus_conn *conn)
 {
-	ssize_t	n;
-	size_t	left;
+	struct iovec	iov;
+	ssize_t		n;
+	size_t		left, rights;
 
 	while ((left = conn->out_len - conn->out_off) > 0) {
-		if (conn->stream)
+		/*
+		 * A queued fd goes with the first byte of its message and
+		 * no earlier one: each send stops at the next fd's message.
+		 */
+		rights = conn->out_nfd > 0 &&
+		    conn->out_at[0] == conn->out_off ? 1 : 0;
+		if (conn->out_nfd > rights)
+			left = conn->out_at[rights] - conn->out_off;
+		iov.iov_base = conn->out + conn->out_off;
+		iov.iov_len = left;
+		if (rights)
+			n = send_rights(conn->fd, &iov, 1, conn->out_fd[0],
+			    MSG_DONTWAIT);
+		else if (conn->stream)
 			n = write(conn->fd, conn->out + conn->out_off, left);
 		else
 			n = send(conn->fd, conn->out + conn->out_off, left,
@@ -1028,19 +1067,22 @@ bus_conn_flush(struct bus_conn *conn)
 		if (n <= 0)
 			return (-1);
 		conn->out_off += (size_t)n;
+		if (rights)
+			out_fd_sent(conn);
 	}
 	conn->out_len = conn->out_off = 0;
 	return (0);
 }
 
 int
-bus_conn_queue(struct bus_conn *conn, const struct bus_msg *msg)
+bus_conn_queue(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 {
 	struct bus_hdr	hdr;
-	size_t		total;
+	size_t		total, i;
 
 	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0 ||
-	    bus_msg_carries_fd(msg->hdr.type) ||
+	    bus_msg_carries_fd(msg->hdr.type) != (fd >= 0) ||
+	    (fd >= 0 && conn->stream) ||
 	    msg->hdr.type == BUS_MSG_KEYMAP ||
 	    !(fcntl(conn->fd, F_GETFL) & O_NONBLOCK))
 		return (-1);
@@ -1053,11 +1095,20 @@ bus_conn_queue(struct bus_conn *conn, const struct bus_msg *msg)
 		memmove(conn->out, conn->out + conn->out_off,
 		    conn->out_len - conn->out_off);
 		conn->out_len -= conn->out_off;
+		for (i = 0; i < conn->out_nfd; i++)
+			conn->out_at[i] -= conn->out_off;
 		conn->out_off = 0;
 	}
-	if (conn->out_len + total > BUS_OUT_MAX) {
+	if (conn->out_len + total > BUS_OUT_MAX ||
+	    (fd >= 0 && conn->out_nfd == BUS_OUT_FDS)) {
 		conn->out_dropped++;
 		return (1);
+	}
+	if (fd >= 0) {
+		if ((fd = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0)
+			return (-1);
+		conn->out_fd[conn->out_nfd] = fd;
+		conn->out_at[conn->out_nfd++] = conn->out_len;
 	}
 	hdr = msg->hdr;
 	hdr.seq = conn->send_seq++;

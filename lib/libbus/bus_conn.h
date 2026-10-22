@@ -39,6 +39,8 @@
 #define BUS_MAX_PAYLOAD		(64 * 1024)
 /* The most bytes a connection's outbound queue holds (bus_conn_queue). */
 #define BUS_OUT_MAX		(64 * 1024)
+/* The most fds it holds: two epochs' BUF_GIVEs. */
+#define BUS_OUT_FDS		8
 
 /*
  * Connection role — set at init, immutable.  Determines which
@@ -110,6 +112,15 @@ struct bus_conn {
 	uint8_t		*out;
 	size_t		 out_len, out_off;
 	uint64_t	 out_dropped;
+
+	/*
+	 * The fds queued with it: out_fd[i] goes with the first byte of
+	 * the message at out_at[i] (an offset into out), each the queue's
+	 * own dup, closed once sent or at bus_conn_close.
+	 */
+	int		 out_fd[BUS_OUT_FDS];
+	size_t		 out_at[BUS_OUT_FDS];
+	size_t		 out_nfd;
 };
 
 /*
@@ -247,16 +258,21 @@ char		*bus_conn_take_keymap(struct bus_conn *conn, size_t *len);
  * then sends what it can without waiting; a message that does not fit
  * in BUS_OUT_MAX is dropped whole and counted (out_dropped), its
  * sequence number never used, so the stream stays whole.  The fd must
- * be nonblocking (bus_conn_set_nonblock).  No message that carries an
- * fd queues, nor a KEYMAP (its text is out of line).  0 queued, 1
- * dropped, -1 error (a validate failure, a blocking fd, or the peer
- * gone).  bus_conn_flush sends more when the fd is
+ * be nonblocking (bus_conn_set_nonblock).  fd is the descriptor a
+ * message that carries one (bus_msg_carries_fd) sends beside it, -1 for
+ * any other; the queue keeps a dup of it, so the caller's stays its
+ * own, and sends it with the message's first byte.  Past BUS_OUT_FDS
+ * waiting, a message with an fd is dropped whole as above.  No KEYMAP
+ * queues (its text is out of line), nor an fd on a byte stream.  0
+ * queued, 1 dropped, -1 error (a validate failure, an fd where none
+ * goes or none where one does, a blocking fd, or the peer gone).
+ * bus_conn_flush sends more when the fd is
  * writable: 0 all sent, 1 bytes remain (poll for POLLOUT), -1 error.
  * bus_conn_queued is the bytes waiting.  While any wait, bus_conn_send
  * fails with EBUSY: it would pass them.
  */
 int		bus_conn_queue(struct bus_conn *conn,
-		    const struct bus_msg *msg);
+		    const struct bus_msg *msg, int fd);
 int		bus_conn_flush(struct bus_conn *conn);
 size_t		bus_conn_queued(const struct bus_conn *conn);
 

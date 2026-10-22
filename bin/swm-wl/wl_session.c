@@ -283,7 +283,7 @@ bus_session_out(struct bus_session *bs, const struct bus_msg *msg)
 {
 	int	rv;
 
-	rv = bus_conn_queue(&bs->conn, msg);
+	rv = bus_conn_queue(&bs->conn, msg, -1);
 	if (rv == 1 && !bs->said_dropped) {
 		bs->said_dropped = true;
 		warnx("session %s: it does not read its bus; a %s dropped",

@@ -219,6 +219,16 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		if (bus_msg_validate_buf_release(&msg.u.buf_release) == 0)
 			buf_release_again(&msg.u.buf_release);
 		break;
+	case BUS_MSG_BUF_PICK:
+		if (bus_msg_validate_buf_pick(&msg.u.buf_pick) == 0 &&
+		    (msg.u.buf_pick.epoch == 0 || msg.u.buf_pick.n > 1 ||
+		    (msg.u.buf_pick.n == 0 && msg.u.buf_pick.modifier != 0)))
+			abort();
+		break;
+	case BUS_MSG_BUF_GIVE:
+		if (bus_msg_validate_buf_add(&msg.u.buf_give) == 0)
+			buf_add_again(&msg.u.buf_give);
+		break;
 	case BUS_MSG_NET_TIME:
 		if (bus_msg_validate_net_time(&msg.u.net_time) == 0 &&
 		    msg.u.net_time.op != BUS_NET_TIME_OFFSET &&

@@ -85,6 +85,10 @@ static const struct msg_info msg_table[] = {
 	    "BUF_REMOVE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_BUF_RELEASE,		sizeof(struct bus_buf_release),
 	    "BUF_RELEASE",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_BUF_PICK,		sizeof(struct bus_buf_pick),
+	    "BUF_PICK",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_BUF_GIVE,		sizeof(struct bus_buf_add),
+	    "BUF_GIVE",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
 	    "SPAWN",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
@@ -424,7 +428,17 @@ bus_msg_validate_buf_release(const struct bus_buf_release *rl)
 }
 
 int
+bus_msg_validate_buf_pick(const struct bus_buf_pick *bp)
+{
+	if (bp == NULL || bp->epoch == 0 || bp->n > 1 ||
+	    (bp->n == 0 && bp->modifier != 0))
+		return (-1);
+	return (0);
+}
+
+int
 bus_msg_carries_fd(uint64_t type)
 {
-	return (type == BUS_MSG_SHM_CREATE || type == BUS_MSG_BUF_ADD);
+	return (type == BUS_MSG_SHM_CREATE || type == BUS_MSG_BUF_ADD ||
+	    type == BUS_MSG_BUF_GIVE);
 }

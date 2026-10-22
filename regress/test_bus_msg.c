@@ -1237,6 +1237,48 @@ test_buf_records(void)
 	CHECK(bus_msg_validate_buf_release(&rl) == -1, "release: n 5");
 }
 
+/* Minor 7: BUF_PICK to dom0, BUF_GIVE to the session with its fd. */
+static void
+test_buf_give_records(void)
+{
+	struct bus_buf_pick	bp;
+
+	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_GPU_GIVE &&
+	    BUS_MINOR_GPU_GIVE == 7, "give: minor 7");
+	CHECK(bus_msg_payload_len(BUS_MSG_BUF_PICK, NULL) == sizeof(bp) &&
+	    bus_msg_payload_len(BUS_MSG_BUF_GIVE, NULL) ==
+	    sizeof(struct bus_buf_add), "give: each payload's length");
+	CHECK(bus_msg_direction(BUS_MSG_BUF_PICK) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_BUF_GIVE) == BUS_DIR_TO_SESSION,
+	    "give: each direction");
+	CHECK(bus_msg_carries_fd(BUS_MSG_BUF_GIVE) &&
+	    !bus_msg_carries_fd(BUS_MSG_BUF_PICK), "give: BUF_GIVE carries "
+	    "an fd, BUF_PICK none");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_BUF_PICK), "BUF_PICK") == 0 &&
+	    strcmp(bus_msg_type_name(BUS_MSG_BUF_GIVE), "BUF_GIVE") == 0,
+	    "give: names");
+
+	CHECK(bus_msg_validate_buf_pick(NULL) == -1, "pick: NULL refused");
+	memset(&bp, 0, sizeof(bp));
+	bp.epoch = 1;
+	bp.n = 1;
+	CHECK(bus_msg_validate_buf_pick(&bp) == 0, "pick: LINEAR, 0, taken");
+	bp.modifier = 0x0100000000000006ULL;
+	CHECK(bus_msg_validate_buf_pick(&bp) == 0, "pick: a tiled one");
+	bp.n = 0;
+	CHECK(bus_msg_validate_buf_pick(&bp) == -1,
+	    "pick: a modifier with n 0 refused");
+	bp.modifier = 0;
+	CHECK(bus_msg_validate_buf_pick(&bp) == 0, "pick: none, n 0");
+	bp.n = 2;
+	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: n 2 refused");
+	bp.n = UINT64_MAX;
+	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: n 2^64-1 refused");
+	bp.n = 1;
+	bp.epoch = 0;
+	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: epoch 0 refused");
+}
+
 /* Each bound of the GPU buffer messages alone, NULL included. */
 static void
 test_buf_bounds(void)
@@ -1354,6 +1396,7 @@ main(void)
 	test_net_port_records();
 	test_net_time_record();
 	test_buf_records();
+	test_buf_give_records();
 	test_buf_bounds();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
