@@ -60,6 +60,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_frame_give \
+	$(B)/test_swm_make \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
 	$(B)/test_guest_mesa \
 	$(B)/test_guest_nvver \
@@ -150,6 +151,14 @@ $(B)/test_fbuf: test_fbuf.c ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h | $(
 # swm_frame_clip from libswm.
 $(B)/test_vm_frames: test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h ../vmm/vgpu_frame.h $(LIBSWM) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM)
+
+# The maker of a session's given buffers (decision 16), run on
+# this box's render node: wl_fbuf.c for the count.
+$(B)/test_swm_make: test_swm_make.c ../bin/swm-wl/wl_fbuf.c \
+    ../bin/swm-wl/wl_fbuf.h $(LIBBUS) $(LIBCOMPAT) \
+    $(BUILDDIR)/bin/scrotwmd/swm-make | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(LDFLAGS) -o $@ test_swm_make.c \
+	    ../bin/swm-wl/wl_fbuf.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 # What a container's scrotwmd keeps of the buffers dom0 gives
 # (frame_give.c), each buffer a pipe.
@@ -1544,6 +1553,7 @@ SUITES = test_tally \
 	test_fbuf \
 	test_vm_frames \
 	test_frame_give \
+	test_swm_make \
 	test_guest_frame \
 	test_guest_gpu \
 	test_guest_fb \
@@ -1708,6 +1718,12 @@ $(OK)/test_fbuf: $(B)/test_fbuf | $(OK)
 $(OK)/test_vm_frames: $(B)/test_vm_frames | $(OK)
 	@echo "=== Running dom0's end of a VM's frame channel tests ==="
 	@$(B)/test_vm_frames
+	@echo ""
+	@touch $@
+
+$(OK)/test_swm_make: $(B)/test_swm_make $(BUILDDIR)/bin/scrotwmd/swm-make | $(OK)
+	@echo "=== Running the maker of given buffers (swm-make) ==="
+	@$(B)/test_swm_make $(BUILDDIR)/bin/scrotwmd/swm-make
 	@echo ""
 	@touch $@
 

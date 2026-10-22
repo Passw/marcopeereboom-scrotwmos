@@ -54,7 +54,17 @@ GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
 NOREAD = $(B)/scrotwmd-noread
 NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
 
-all: $(PROG) $(GLSYNC) $(NOREAD)
+# The maker of a session's given buffers once swm-wl has no GBM:
+# GBM alone, its own binary.
+MAKER = $(B)/swm-make
+
+all: $(PROG) $(GLSYNC) $(NOREAD) $(MAKER)
+
+$(MAKER): make.c Makefile $(BUILDDIR)/lib/libbus/libbus.a \
+    $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
+	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) -o $@ make.c \
+	    -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -lbus \
+	    -lcompat $$(pkg-config --libs gbm)
 
 $(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
@@ -205,7 +215,22 @@ AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/frame_give.o \
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
 AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 
-static: $(A)/scrotwmd.full $(A)/test_vdrm
+static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/swm-make.full
+
+# swm-make, static: GBM and its gallium driver alone, nothing of EGL,
+# GLES or Wayland, which the link's symbols prove.
+$(A)/swm-make.full: $(A)/obj/make.o $(PREFIX_DONE) \
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
+	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
+	    -Wl,--gc-sections -o $@ $(A)/obj/make.o -lbus -lcompat \
+	    $(shell $(AGENT_PKG) --static --libs gbm) -lstdc++ -lm \
+	    -Wl,-z,stack-size=$(AGENT_THREAD_STACK) 2> $@.link || \
+	    { cat $@.link >&2; exit 1; }
+	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	    echo "swm-make: the static link warns" >&2; exit 1; }
+	@! nm $@ | grep -qE ' T (egl[A-Z]|gl[A-Z]|wl_display_|wlr_)' || \
+	    { rm -f $@; echo "swm-make: links EGL, GL or Wayland" >&2; \
+	    exit 1; }
 
 # test_vdrm (regress/), static beside the agent and linked with the same
 # Mesa archive, libvdrm's: given no device file, no device and no vtest
