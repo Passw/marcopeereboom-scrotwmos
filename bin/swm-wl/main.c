@@ -7022,28 +7022,40 @@ output_scanout_failed(struct wl_output *wlo)
 
 /*
  * What each commit put on the screen: a session's given buffer, on the
- * plane, or dom0's own, drawn.  Said when it changes: dom0 logs
- * wlroots at error level, where its own scanout line is not.
+ * plane, or dom0's own, drawn, and the modifier of dom0's own (wlroots
+ * makes them with the plane's modifiers, or with none after a failed
+ * test: doc/design-dom0-scanout.md, 3).  Said when it changes: dom0
+ * logs wlroots at error level, where its own lines are not.
  */
 static void
 output_commit_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_event_commit	*ev = data;
+	struct wlr_dmabuf_attributes	 a;
 	struct wl_output		*wlo;
 	const struct bus_session	*on;
+	uint64_t			 mod = DRM_FORMAT_MOD_INVALID;
 
 	wlo = wl_container_of(listener, wlo, commit);
 	if (!(ev->state->committed & WLR_OUTPUT_STATE_BUFFER))
 		return;
 	on = bus_buffer_given(ev->state->buffer);
-	if (on == wlo->on_plane)
+	if (on == NULL && ev->state->buffer != NULL &&
+	    wlr_buffer_get_dmabuf(ev->state->buffer, &a))
+		mod = a.modifier;
+	if (on == wlo->on_plane && (on != NULL ||
+	    (wlo->drawn_said && mod == wlo->drawn_mod)))
 		return;
 	wlo->on_plane = on;
-	if (on != NULL)
+	if (on != NULL) {
 		warnx("output %s: session %s's frames on the plane",
 		    wlo->wlr_output->name, bus_session_name(on));
-	else
-		warnx("output %s: drawn", wlo->wlr_output->name);
+		return;
+	}
+	wlo->drawn_said = true;
+	wlo->drawn_mod = mod;
+	warnx("output %s: drawn, its buffers on modifier %#llx",
+	    wlo->wlr_output->name, (unsigned long long)mod);
 }
 
 static void
@@ -9826,7 +9838,6 @@ dom0_pid1_bringup(void)
 	(void)setenv("XDG_RUNTIME_DIR", "/run/swm", 1);
 	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
-	(void)setenv("WLR_DRM_NO_MODIFIERS", "1", 1);
 	dom0_display_gpu(pw->pw_gid);
 	dom0_udmabuf(pw->pw_gid);
 	/* libinput's device-quirks data: the static build's compiled default

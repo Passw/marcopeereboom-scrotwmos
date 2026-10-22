@@ -214,6 +214,8 @@ struct wl_output {
 	bool			scanout_locked;
 	bool			scanout_off;
 	const struct bus_session *on_plane;
+	bool			drawn_said;	/* dom0's modifier said */
+	uint64_t		drawn_mod;
 	struct wl_listener	commit;
 #ifdef SWM_TEST_CRASH
 	/* A TEST release's record of its frames (dom0_record.h). */
