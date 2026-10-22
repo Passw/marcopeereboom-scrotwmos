@@ -61,6 +61,8 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_vm_frames \
 	$(B)/test_frame_give \
 	$(B)/test_swm_make \
+	$(B)/test_screen_draw \
+	$(B)/test_screen \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
 	$(B)/test_guest_mesa \
 	$(B)/test_guest_nvver \
@@ -262,6 +264,21 @@ $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 WLR_CFLAGS = $(shell pkg-config --cflags wlroots-0.20 2>/dev/null) -D_GNU_SOURCE \
 	-DWLR_USE_UNSTABLE
 WLR_LIBS = $(shell pkg-config --libs wlroots-0.20 2>/dev/null)
+# The screen itself, run on this box's render node as dom0
+# drives it; GBM for its dma-buf source.
+$(B)/test_screen: test_screen.c $(LIBBUS) $(LIBCOMPAT) \
+    $(BUILDDIR)/bin/scrotwmd/swm-screen | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $$(pkg-config --cflags gbm) $(LDFLAGS) \
+	    -o $@ test_screen.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT) \
+	    $$(pkg-config --libs gbm)
+
+# The screen's scene executor on wlroots' pixman renderer.
+$(B)/test_screen_draw: test_screen_draw.c ../bin/scrotwmd/screen_draw.c \
+    ../bin/scrotwmd/screen_draw.h $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(WLR_CFLAGS) $(LDFLAGS) -o $@ test_screen_draw.c \
+		../bin/scrotwmd/screen_draw.c -L$(BUILDDIR)/lib/libbus -lbus \
+		$(WLR_LIBS) $$(pkg-config --libs wayland-server pixman-1)
+
 $(B)/test_wl_log: test_wl_log.c ../bin/swm-wl/wl_log.c ../bin/swm-wl/wl_log.h | $(B)
 	$(CC) $(CFLAGS) $(WLR_CFLAGS) $(LDFLAGS) -o $@ test_wl_log.c \
 		../bin/swm-wl/wl_log.c $(WLR_LIBS)
@@ -1554,6 +1571,8 @@ SUITES = test_tally \
 	test_vm_frames \
 	test_frame_give \
 	test_swm_make \
+	test_screen_draw \
+	test_screen \
 	test_guest_frame \
 	test_guest_gpu \
 	test_guest_fb \
@@ -1915,6 +1934,18 @@ $(OK)/test_vmm_args: test_vmm_args.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_vfio_l2: test_vfio_l2.sh $(SRC_TREE) | $(OK)
 	@echo "=== Running check-vfio's inner kernel, never shipped ==="
 	@sh test_vfio_l2.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_screen: $(B)/test_screen $(BUILDDIR)/bin/scrotwmd/swm-screen | $(OK)
+	@echo "=== Running the screen (swm-screen) ==="
+	@$(B)/test_screen $(BUILDDIR)/bin/scrotwmd/swm-screen
+	@echo ""
+	@touch $@
+
+$(OK)/test_screen_draw: $(B)/test_screen_draw | $(OK)
+	@echo "=== Running the screen's scene executor (pixman) ==="
+	@$(B)/test_screen_draw
 	@echo ""
 	@touch $@
 
