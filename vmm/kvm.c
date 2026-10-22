@@ -207,6 +207,31 @@ fail:
 }
 
 /*
+ * No halt-poll: KVM would spin a halted vcpu up to 200 us (its default)
+ * before it sleeps, on this VMM's CPU and inside its cgroup's cpu.max.
+ * A gfx VM halts at each of vkr's ring sleeps: with the poll, the gfx VM
+ * and its client took 37.7 CPU-seconds over the measure's 30 s of
+ * Chromium at 1080p and missed its frames; without, 16.6 and the
+ * frames of Venus in dom0 (doc/gpu.md, "The gfx VM against Venus in
+ * dom0").  A kernel without the cap keeps its poll, said.
+ */
+static void
+halt_poll_off(struct vm *vm)
+{
+	struct kvm_enable_cap	cap;
+
+	if (ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_HALT_POLL) <= 0) {
+		warnx("vm: KVM has no per-VM halt-poll; the host's stays");
+		return;
+	}
+	memset(&cap, 0, sizeof(cap));
+	cap.cap = KVM_CAP_HALT_POLL;
+	cap.args[0] = 0;
+	if (ioctl(vm->vm_fd, KVM_ENABLE_CAP, &cap) != 0)
+		warn("vm: KVM_CAP_HALT_POLL; the host's halt-poll stays");
+}
+
+/*
  * Guest RAM: one memfd, memslot 0 at guest physical 0.  It stays in this
  * process: vmm-gfx never gets it, as the 3D paths take host blobs only
  * (doc/design-vm-gpu.md, decision 5).  It is a memfd, made as
@@ -323,6 +348,7 @@ vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu, int gfx)
 		warnx("%d vcpus: kvm takes %d", nvcpu, max);
 		return (-1);
 	}
+	halt_poll_off(vm);
 
 	if (vm_ram(vm, ram_size) != 0)
 		return (-1);
