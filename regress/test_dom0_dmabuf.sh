@@ -20,14 +20,16 @@
 # with GLES2 on the first render node, an i915; a scrotwmd session (no
 # isolation) draws with GLES2 on the same node.  dom0 offers modifiers,
 # scrotwmd takes them, and a window's pixels reach dom0's output through
-# the session's dma-bufs: no frame copied, no buffer refused.
+# the session's dma-bufs: no frame copied, no buffer refused.  Both at bus
+# minor 7, dom0 makes the buffers and the session renders into them
+# (doc/design-dom0-buffers.md).
 #
 # usage: test_dom0_dmabuf.sh <swm-wl> <scrotwmd> <wl_test_client> <ppm_region>
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=5
+PLAN=6
 U="usage: test_dom0_dmabuf.sh <swm-wl> <scrotwmd> <wl_test_client> <ppm_region>"
 SWM_WL="${1:?$U}"
 SCROTWMD="${2:?$U}"
@@ -109,6 +111,9 @@ else
 	grep 'dma-buf\|copied\|renderer' "$WORK/wm.log" | sed 's/^/    /'
 	fail "no dma-buf mode on both sides"
 fi
+wait_log "session test: renders into dom0's buffers" 50 &&
+    pass "the session renders into the buffers dom0 gives it" ||
+    fail "dom0 gives the session no buffers"
 
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
     wtype -M alt -M shift -P Return -p Return -m shift -m alt \

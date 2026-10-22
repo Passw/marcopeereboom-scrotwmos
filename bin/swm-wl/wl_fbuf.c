@@ -21,13 +21,16 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #define FBUF_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
 #define FBUF_FDINFO_MAX		4096		/* the bytes of fdinfo read */
 #define FBUF_EXP_NAME		"exp_name:\t"
+#define FBUF_COUNT		"count:\t"
 #define FBUF_ROUND		(2ULL << 20)	/* anv's large page, 2 MiB */
 
 /*
@@ -61,6 +64,40 @@ fbuf_exporter(int fd, const char *driver, const char *fdinfo)
 		break;
 	}
 	return (ok);
+}
+
+/*
+ * The first line of fd's info that begins "count:\t": the dma-buf's file
+ * count, every fd and import of it in any process (a holder's name
+ * comes after it, drivers/dma-buf/dma-buf.c).  -1: none read.
+ */
+int
+fbuf_count(int fd, const char *fdinfo)
+{
+	char	 path[64], buf[FBUF_FDINFO_MAX + 1], *p, *e;
+	ssize_t	 n;
+	long	 v;
+	int	 f;
+
+	if (snprintf(path, sizeof(path), "%s/%d", fdinfo, fd) >=
+	    (int)sizeof(path) || (f = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	n = read(f, buf, FBUF_FDINFO_MAX);
+	(void)close(f);
+	if (n <= 0)
+		return (-1);
+	buf[n] = '\0';
+	for (p = buf; p != NULL && *p != '\0'; p = e != NULL ? e + 1 : NULL) {
+		e = strchr(p, '\n');
+		if (strncmp(p, FBUF_COUNT, sizeof(FBUF_COUNT) - 1) != 0)
+			continue;
+		errno = 0;
+		v = strtol(p + sizeof(FBUF_COUNT) - 1, &p, 10);
+		if (errno != 0 || p != e || v < 1 || v > INT_MAX)
+			return (-1);
+		return ((int)v);
+	}
+	return (-1);
 }
 
 int
@@ -460,6 +497,9 @@ fbuf_gone(struct fbuf_sess *fs)
 		if (fs->s[i].serial != 0)
 			fbuf_free(fs, &fs->s[i]);
 	fs->nowed = 0;
+	for (i = 0; i < fs->ngiven; i++)
+		(void)close(fs->given[i].fd);
+	fs->ngiven = 0;
 }
 
 int
@@ -475,4 +515,33 @@ fbuf_take_owed(struct fbuf_sess *fs, struct bus_buf_release *rl)
 		rl->serial[i] = fs->owed[i];
 	fs->nowed = 0;
 	return (1);
+}
+
+int
+fbuf_give(struct fbuf_sess *fs, uint64_t serial, int fd)
+{
+	if (fs->ngiven == FBUF_GIVEN)
+		return (-1);
+	fs->given[fs->ngiven].serial = serial;
+	fs->given[fs->ngiven++].fd = fd;
+	return (0);
+}
+
+size_t
+fbuf_live(struct fbuf_sess *fs, const char *fdinfo)
+{
+	size_t	i = 0, live = 0;
+
+	while (i < fs->ngiven) {
+		/* dom0 holds it, or the session does: fd and import its own. */
+		if (fbuf_find(fs, fs->given[i].serial) != NULL ||
+		    fbuf_count(fs->given[i].fd, fdinfo) != 1) {
+			live++;
+			i++;
+			continue;
+		}
+		(void)close(fs->given[i].fd);
+		fs->given[i] = fs->given[--fs->ngiven];
+	}
+	return (live);
 }

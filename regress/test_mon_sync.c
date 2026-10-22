@@ -644,12 +644,21 @@ test_bus_pair(void)
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	cfg.net = SESSION_NET_SWITCH;
+	cfg.kind = SESSION_KIND_VM;
 	CHECK(session_bus_pair(&cfg, sv) == 0 &&
 	    send_fds(sv[1], &c, 1, &pv[1], 1) == 0,
-	    "bus pair: a client's: the compositor's end takes a descriptor");
+	    "bus pair: a VM's: the compositor's end takes a descriptor");
 	errno = 0;
 	CHECK(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
-	    "bus pair: a client's: the client's end takes none");
+	    "bus pair: a VM's: the VMM's end takes none");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	CHECK(session_bus_pair(&cfg, sv) == 0 &&
+	    send_fds(sv[0], &c, 1, &pv[1], 1) == 0 &&
+	    send_fds(sv[1], &c, 1, &pv[1], 1) == 0,
+	    "bus pair: a container's: both ends take a descriptor (dom0 "
+	    "gives its buffers)");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	(void)close(pv[1]);

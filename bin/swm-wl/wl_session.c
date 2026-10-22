@@ -217,6 +217,11 @@ struct bus_session {
 	struct fbuf_sess	 fbuf;
 	struct fbuf_bucket	 buf_rate;
 	int			 buf_refused;	/* never reset */
+	/* Minor 7: dom0 makes them (doc/design-dom0-buffers.md). */
+	uint64_t		 buf_picked;	/* the epoch its BUF_PICK named */
+	uint64_t		 buf_pick;	/* the modifier picked */
+	int			 gives_owed;	/* buffers still to give */
+	bool			 buf_nomem;	/* one could not be made */
 	struct wl_event_source	*buf_late;	/* a frame not ready */
 
 	/*
@@ -246,6 +251,7 @@ static int			 destroy_ms = BUS_DESTROY_TIMEOUT_MS;
 
 static void	bus_session_send_buf_formats(struct bus_session *);
 static void	bus_session_releases(struct bus_session *);
+static void	bus_session_gives(struct bus_session *);
 
 /* --- what dom0 sends a session -------------------------------------------- */
 
@@ -254,8 +260,8 @@ static void	bus_session_releases(struct bus_session *);
  * queue (bus_conn_queue): dom0's loop never waits on a session.  While
  * bytes wait, the session's source also watches WRITABLE, and its
  * writable event sends them; a message past the queue's 64 KiB is
- * dropped whole, said once; BUF_FORMATS and BUF_RELEASE are never dropped,
- * they wait for room.  A keymap cannot queue (its text is out of line):
+ * dropped whole, said once; BUF_FORMATS, BUF_RELEASE and BUF_GIVE are
+ * never dropped, they wait for room (BUF_GIVE's fd too).  A keymap cannot queue (its text is out of line):
  * one that comes while bytes wait is sent when they are gone, with the
  * old blocking send, which waits up to 1 s for the socket; a key queued
  * meanwhile reaches the session before it.  While a VM's EXPORT is out
@@ -270,7 +276,8 @@ bus_session_watch_out(struct bus_session *bs)
 	if (!bs->fchan.out)
 		mask |= WL_EVENT_READABLE;
 	if (bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
-	    bs->formats_owed || bs->fbuf.nowed > 0)
+	    bs->formats_owed || bs->fbuf.nowed > 0 ||
+	    bs->gives_owed > 0)
 		mask |= WL_EVENT_WRITABLE;
 	if (bs->bus_source == NULL || mask == bs->bus_mask)
 		return;
@@ -279,11 +286,11 @@ bus_session_watch_out(struct bus_session *bs)
 }
 
 static int
-bus_session_out(struct bus_session *bs, const struct bus_msg *msg)
+bus_session_out(struct bus_session *bs, const struct bus_msg *msg, int fd)
 {
 	int	rv;
 
-	rv = bus_conn_queue(&bs->conn, msg, -1);
+	rv = bus_conn_queue(&bs->conn, msg, fd);
 	if (rv == 1 && !bs->said_dropped) {
 		bs->said_dropped = true;
 		warnx("session %s: it does not read its bus; a %s dropped",
@@ -293,7 +300,10 @@ bus_session_out(struct bus_session *bs, const struct bus_msg *msg)
 	return (rv == 0 ? 0 : -1);
 }
 
-/* The session's bus is writable: what waits, then a keymap, releases. */
+/*
+ * The session's bus is writable: what waits, then a keymap, an epoch,
+ * the buffers owed, releases.
+ */
 static int
 bus_session_drain(struct bus_session *bs)
 {
@@ -305,6 +315,7 @@ bus_session_drain(struct bus_session *bs)
 	}
 	if (bs->formats_owed)
 		bus_session_send_buf_formats(bs);
+	bus_session_gives(bs);
 	bus_session_releases(bs);
 	bus_session_watch_out(bs);
 	return (0);
@@ -659,7 +670,7 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 	if (ww->scene_tree != NULL && !ww->scene_tree->node.enabled)
 		msg.u.surface_configure.states |= BUS_STATE_HIDDEN;
 
-	if (bus_session_out(bs, &msg) != 0)
+	if (bus_session_out(bs, &msg, -1) != 0)
 		warnx("session %s: send configure failed for surface %llu",
 		    bs->name,
 		    (unsigned long long)ww->bus_surface_id);
@@ -1587,6 +1598,207 @@ bus_buf_take(struct bus_session *bs, const struct bus_buf_add *ba, int fd)
 		wlr_buffer_drop(&fb->base);
 }
 
+/* --- buffers dom0 makes (minor 7, doc/design-dom0-buffers.md) ------------- */
+
+/*
+ * dom0 makes a container session's buffers at minor 7 and gives them
+ * (BUF_GIVE); a VM's stays at minor 6's rules whatever its hello says:
+ * its bus carries no fd.
+ */
+static int
+bus_buf_gives(struct bus_session *bs)
+{
+	return (!bus_session_is_vm(bs) &&
+	    bs->conn.peer_minor >= BUS_MINOR_GPU_GIVE);
+}
+
+/*
+ * The given buffers a session may keep live: dom0's fdinfo count of
+ * each (fbuf_live), FBUF_GIVEN a session, BUS_GIVEN_ALL across dom0
+ * (bound 3).  An epoch that would pass a session's demotes it, as three
+ * refusals do: n 0 from now on, and the alert.  One that would pass
+ * dom0's demotes the session that holds the most, this one on a tie;
+ * when that is another, this epoch goes ahead, and the other's buffers
+ * go as it lets them go.  0: bs may be given an epoch's buffers.
+ */
+#define BUS_GIVEN_ALL	64
+static int
+bus_buf_capped(struct bus_session *bs)
+{
+	struct bus_session	*o, *most = bs;
+	size_t			 live, all = 0, n, mostn;
+
+	live = mostn = fbuf_live(&bs->fbuf, "/proc/self/fdinfo");
+	if (live + BUS_BUF_LIVE > FBUF_GIVEN) {
+		bs->buf_refused = BUS_BUF_REFUSALS - 1;
+		bus_buf_refuse(bs, "it keeps the buffers dom0 gave it");
+		return (-1);
+	}
+	wl_list_for_each(o, &bus_sessions, link) {
+		n = o == bs ? live : fbuf_live(&o->fbuf, "/proc/self/fdinfo");
+		all += n;
+		if (n > mostn) {
+			most = o;
+			mostn = n;
+		}
+	}
+	if (all + BUS_BUF_LIVE <= BUS_GIVEN_ALL)
+		return (0);
+	most->buf_refused = BUS_BUF_REFUSALS - 1;
+	bus_buf_refuse(most, "it holds the most of dom0's given buffers");
+	return (most == bs ? -1 : 0);
+}
+
+/*
+ * One buffer of the epoch at the size and the modifier picked, made by
+ * dom0's allocator (a new GEM object, exported as it is made), held as
+ * a serial above every one before (fbuf_admit, fbuf_add), its fd kept
+ * to count (fbuf_give) and given (BUF_GIVE); the GBM buffer itself goes
+ * at once, the dma-buf holds the object.  0, or -1: none made.
+ */
+static int
+bus_buf_give_one(struct bus_session *bs)
+{
+	struct wlr_drm_format		 one;
+	struct wlr_dmabuf_attributes	 a;
+	struct wlr_buffer		*b;
+	struct bus_frame_buffer		*fb;
+	struct bus_msg			 msg;
+	struct bus_buf_add		*ba = &msg.u.buf_give;
+	uint64_t			 m = bs->buf_pick;
+	int				 fd = -1, keep, i;
+
+	memset(&one, 0, sizeof(one));
+	one.format = DRM_FORMAT_XRGB8888;
+	one.len = one.capacity = 1;
+	one.modifiers = &m;
+	b = wlr_allocator_create_buffer(allocator, (int)bs->buf_ep.width,
+	    (int)bs->buf_ep.height, &one);
+	if (b == NULL)
+		return (-1);
+	memset(&msg, 0, sizeof(msg));
+	if (wlr_buffer_get_dmabuf(b, &a) && a.modifier == m &&
+	    a.n_planes >= 1 && a.n_planes <= BUS_BUF_PLANES)
+		fd = fcntl(a.fd[0], F_DUPFD_CLOEXEC, 0);
+	if (fd >= 0) {
+		msg.hdr.type = BUS_MSG_BUF_GIVE;
+		msg.hdr.len = sizeof(*ba);
+		ba->epoch = bs->buf_ep.epoch;
+		ba->serial = bs->fbuf.last + 1;
+		ba->width = bs->buf_ep.width;
+		ba->height = bs->buf_ep.height;
+		ba->format = BUS_BUF_XRGB8888;
+		ba->modifier = m;
+		ba->planes = (uint64_t)a.n_planes;
+		for (i = 0; i < a.n_planes; i++) {
+			ba->offset[i] = a.offset[i];
+			ba->stride[i] = a.stride[i];
+		}
+	}
+	wlr_buffer_drop(b);
+	if (fd < 0)
+		return (-1);
+	if ((keep = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0) {
+		close(fd);
+		return (-1);
+	}
+	if (fbuf_admit(&bs->fbuf, ba->serial) != 0) {
+		close(fd);
+		close(keep);
+		return (-1);
+	}
+	/* fd is the buffer's, or closed. */
+	if ((fb = bus_fb_create(bs, fd, ba)) == NULL) {
+		close(keep);
+		return (-1);
+	}
+	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0) {
+		wlr_buffer_drop(&fb->base);
+		close(keep);
+		return (-1);
+	}
+	if (fbuf_give(&bs->fbuf, ba->serial, keep) != 0)
+		close(keep);
+	(void)bus_session_out(bs, &msg, fb->fd);
+	return (0);
+}
+
+/*
+ * The buffers owed of the epoch, each when the queue has room for it
+ * and its fd: else they wait for the queue to drain, as BUF_FORMATS
+ * does.  One dom0 cannot make: the epoch's buffers stop, and a new
+ * epoch with no modifiers follows, the alert raised; the next epoch
+ * offers them again.
+ */
+static void
+bus_session_gives(struct bus_session *bs)
+{
+	while (bs->gives_owed > 0) {
+		if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
+		    sizeof(struct bus_buf_add) > BUS_OUT_MAX ||
+		    bs->conn.out_nfd == BUS_OUT_FDS) {
+			bus_session_watch_out(bs);
+			return;
+		}
+		if (bus_buf_give_one(bs) != 0) {
+			warnx("session %s: dom0 could not make its buffers; "
+			    "its frames are copied this epoch", bs->name);
+			guru_raise(ALERT_BUF_NOMEM, ALERT_OBJ_NONE, bs->name,
+			    1);
+			guru_refresh();
+			bs->gives_owed = 0;
+			bs->buf_nomem = true;
+			bs->epoch_owed = true;
+			bus_session_send_buf_formats(bs);
+			return;
+		}
+		bs->gives_owed--;
+	}
+	bus_session_watch_out(bs);
+}
+
+/*
+ * BUF_PICK: the session's one answer to the epoch.  One of an old epoch
+ * was in flight: dropped.  A malformed one, one of an epoch dom0 did
+ * not send, a second, or a modifier not offered is a refusal.  n 0:
+ * the session copies, nothing made; else the epoch's buffers are owed.
+ */
+static void
+handle_buf_pick(struct bus_session *bs, struct bus_msg *msg)
+{
+	const struct bus_buf_pick	*bp = &msg->u.buf_pick;
+	uint64_t			 i;
+
+	if (!bus_buf_gives(bs) || bus_msg_validate_buf_pick(bp) != 0) {
+		bus_buf_refuse(bs, "a malformed BUF_PICK");
+		return;
+	}
+	if (bp->epoch < bs->buf_ep.epoch)
+		return;
+	if (bp->epoch > bs->buf_ep.epoch || bs->buf_picked == bp->epoch) {
+		bus_buf_refuse(bs, bp->epoch > bs->buf_ep.epoch ?
+		    "an epoch dom0 did not send" : "a second BUF_PICK");
+		return;
+	}
+	bs->buf_picked = bp->epoch;
+	if (bp->n == 0)
+		return;
+	for (i = 0; i < bs->buf_ep.n && i < BUS_BUF_MODIFIERS; i++)
+		if (bs->buf_ep.l[i].modifier == bp->modifier)
+			break;
+	if (i == bs->buf_ep.n || i == BUS_BUF_MODIFIERS) {
+		bus_buf_refuse(bs, "a modifier dom0 did not offer");
+		return;
+	}
+	bs->buf_pick = bp->modifier;
+	bs->gives_owed = BUS_BUF_LIVE;
+	warnx("session %s: renders into dom0's buffers, modifier %#llx at "
+	    "%llux%llu", bs->name, (unsigned long long)bp->modifier,
+	    (unsigned long long)bs->buf_ep.width,
+	    (unsigned long long)bs->buf_ep.height);
+	bus_session_gives(bs);
+}
+
 /*
  * BUF_ADD, its fd taken here.  Its source first: a container's comes with
  * its descriptor and res 0; a VM's names a resource, with no descriptor
@@ -1612,6 +1824,13 @@ handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
 		if (fd >= 0)
 			close(fd);
 		bus_buf_refuse(bs, "a buffer's source not its session's");
+		return (0);
+	}
+	/* dom0 makes this session's buffers: it has none to add. */
+	if (bus_buf_gives(bs)) {
+		if (fd >= 0)
+			close(fd);
+		bus_buf_refuse(bs, "a BUF_ADD from a session dom0 gives to");
 		return (0);
 	}
 	if (ba->epoch < bs->buf_ep.epoch || (vm && bs->gfx_ended)) {
@@ -2211,6 +2430,9 @@ bus_session_handle_msg(struct bus_session *bs, struct bus_msg *msg)
 	case BUS_MSG_BUF_REMOVE:
 		handle_buf_remove(bs, msg);
 		break;
+	case BUS_MSG_BUF_PICK:
+		handle_buf_pick(bs, msg);
+		break;
 	case BUS_MSG_SURFACE_META:
 		handle_surface_meta(bs, msg);
 		break;
@@ -2723,7 +2945,7 @@ bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
 	    (state == WL_KEYBOARD_KEY_STATE_PRESSED) ? "press" : "release",
 	    mods);
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_key failed", bs->name);
 	return (rv);
@@ -2751,7 +2973,7 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	    bs->name, (unsigned long long)surface_id, x, y, button,
 	    (state == WL_POINTER_BUTTON_STATE_PRESSED) ? "press" : "release");
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_pointer failed", bs->name);
 	return (rv);
@@ -2777,7 +2999,7 @@ bus_session_send_enter(struct bus_session *bs, uint64_t surface_id)
 	warnx("session %s: surface %llu has the seat", bs->name,
 	    (unsigned long long)surface_id);
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_enter failed", bs->name);
 	return (rv);
@@ -2802,7 +3024,7 @@ bus_session_send_leave(struct bus_session *bs, uint64_t surface_id)
 	warnx("session %s: surface %llu gave up the seat", bs->name,
 	    (unsigned long long)surface_id);
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_leave failed", bs->name);
 	return (rv);
@@ -2832,7 +3054,7 @@ bus_session_send_scroll(struct bus_session *bs, uint64_t surface_id,
 	    (unsigned long long)delta,
 	    (unsigned long long)delta_discrete);
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_scroll failed", bs->name);
 	return (rv);
@@ -2855,7 +3077,7 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 	wlr_log(WLR_INFO, "bus tx SURFACE_CLOSE session=%s surface=%llu",
 	    bs->name, (unsigned long long)surface_id);
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_close failed", bs->name);
 	return (rv);
@@ -3036,7 +3258,7 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 	wlr_log(WLR_INFO, "bus tx SPAWN session=%s cmd='%s'",
 	    bs->name, cmd);
 
-	rv = bus_session_out(bs, &msg);
+	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_spawn failed", bs->name);
 	return (rv);
@@ -3053,7 +3275,10 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
  * has no node of dom0's, its device stands for dom0's GPU.  The
  * epoch's buffers go as the state table says (wl_fbuf.h): with n 0 all
  * of them, else all but the shown; a VM whose vmm-gfx ended keeps its
- * shown one too, on GLES2, which can show it.
+ * shown one too, on GLES2, which can show it.  To a session dom0 gives
+ * to (minor 7), no modifiers when it keeps too many of them
+ * (bus_buf_capped) or the epoch before could not be made (buf_nomem);
+ * the buffers owed of the old epoch are owed no more.
  */
 static void
 bus_session_send_buf_formats(struct bus_session *bs)
@@ -3072,7 +3297,7 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	ep.height = h;
 	if (bs->conn.peer_minor >= BUS_MINOR_GPU_FRAME &&
 	    (!bus_session_is_vm(bs) || bs->fchan.fd >= 0) &&
-	    bs->buf_refused < BUS_BUF_REFUSALS) {
+	    bs->buf_refused < BUS_BUF_REFUSALS && !bs->buf_nomem) {
 		bus_buf_offer(w, h);
 		rdev = bus_session_is_vm(bs) ? 0 : buf_offer.rdev;
 		ep.n = buf_offer.ep.n;
@@ -3082,6 +3307,9 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	    bs->buf_ep.width == w && bs->buf_ep.height == h &&
 	    bs->buf_rdev == rdev && bs->buf_ep.n == ep.n &&
 	    memcmp(bs->buf_ep.l, ep.l, sizeof(ep.l)) == 0)
+		return;
+	/* Demoted: the refusal sent the epoch with no modifiers. */
+	if (ep.n > 0 && bus_buf_gives(bs) && bus_buf_capped(bs) != 0)
 		return;
 	/* Not dropped as the queue drops: sent when it has room. */
 	if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
@@ -3097,6 +3325,8 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	bs->buf_ep = ep;
 	bs->buf_rdev = rdev;
 	bs->epoch_owed = false;
+	bs->gives_owed = 0;
+	bs->buf_nomem = false;
 	fbuf_epoch(&bs->fbuf, ep.epoch, ep.n > 0 || (bs->gfx_ended &&
 	    wlr_renderer_is_gles2(renderer)) ? 1 : 0);
 
@@ -3111,7 +3341,7 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	msg.u.buf_formats.n = ep.n;
 	for (i = 0; i < ep.n; i++)
 		msg.u.buf_formats.modifier[i] = ep.l[i].modifier;
-	(void)bus_session_out(bs, &msg);
+	(void)bus_session_out(bs, &msg, -1);
 }
 
 /*
@@ -3134,7 +3364,7 @@ bus_session_releases(struct bus_session *bs)
 	msg.hdr.type = BUS_MSG_BUF_RELEASE;
 	msg.hdr.len = sizeof(msg.u.buf_release);
 	(void)fbuf_take_owed(&bs->fbuf, &msg.u.buf_release);
-	(void)bus_session_out(bs, &msg);
+	(void)bus_session_out(bs, &msg, -1);
 }
 
 /*
@@ -3159,7 +3389,7 @@ bus_session_send_output_size(struct bus_session *bs)
 	msg.hdr.len = sizeof(msg.u.output_size);
 	msg.u.output_size.width = w;
 	msg.u.output_size.height = h;
-	if (bus_session_out(bs, &msg) != 0)
+	if (bus_session_out(bs, &msg, -1) != 0)
 		warnx("session %s: send_output_size failed", bs->name);
 }
 
@@ -3194,7 +3424,7 @@ bus_session_send_clip_sync(struct bus_session *bs)
 	msg.hdr.type = BUS_MSG_CLIP_SYNC;
 	msg.hdr.len = sizeof(msg.u.clip_sync);
 	msg.u.clip_sync.on = wayland_clipboard_sync != 0;
-	if (bus_session_out(bs, &msg) != 0)
+	if (bus_session_out(bs, &msg, -1) != 0)
 		warnx("session %s: send_clip_sync failed", bs->name);
 }
 
@@ -3217,7 +3447,7 @@ bus_session_send_shutdown(struct bus_session *bs)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SHUTDOWN;
 	msg.hdr.len = 0;
-	(void)bus_session_out(bs, &msg);
+	(void)bus_session_out(bs, &msg, -1);
 }
 
 static void

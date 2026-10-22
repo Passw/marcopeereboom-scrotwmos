@@ -72,10 +72,17 @@
 /*
  * A session sent three frame buffers dom0 refused (one of the checks at
  * BUF_ADD, doc/design-containers-gpu.md), a container or a VM, whose
- * vmm-gfx's replies count too (doc/design-vm-frames.md): it copies its
- * frames from then on.  An honest session never sends one.
+ * vmm-gfx's replies count too (doc/design-vm-frames.md), or kept more of
+ * the buffers dom0 gave it than it may (doc/design-dom0-buffers.md): it
+ * copies its frames from then on.  An honest session never does.
  */
 #define ALERT_BUF_REFUSED	ALERT_CODE(0, ALERT_S_SESSION, 4, 1)
+/*
+ * dom0 could not make a session's frame buffers (out of GPU memory,
+ * doc/design-dom0-buffers.md): that session copies until the screen
+ * changes.
+ */
+#define ALERT_BUF_NOMEM		ALERT_CODE(0, ALERT_S_SESSION, 4, 2)
 /* A spawn the compositor refused. */
 #define ALERT_SPAWN_NOSESSION	ALERT_CODE(0, ALERT_S_SPAWN, 1, 1)
 #define ALERT_SPAWN_NODAEMON	ALERT_CODE(0, ALERT_S_SPAWN, 1, 2)

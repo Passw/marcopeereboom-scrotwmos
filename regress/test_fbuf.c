@@ -575,6 +575,113 @@ copied(void)
 	    "free");
 }
 
+/* fd's info in dir, as the kernel prints a dma-buf's: count c, or none. */
+static void
+info(const char *dir, int fd, const char *count)
+{
+	char	 path[256];
+	FILE	*f;
+
+	(void)snprintf(path, sizeof(path), "%s/%d", dir, fd);
+	if ((f = fopen(path, "w")) == NULL)
+		return;
+	/* A name holding a count line of its own, after the kernel's. */
+	fprintf(f, "pos:\t0\nflags:\t02\nsize:\t8192\n%sexp_name:\ti915\n"
+	    "name:\tx\n%s", count, count[0] != '\0' ? "count:\t1\n" : "");
+	(void)fclose(f);
+}
+
+static void
+unfile(const char *dir, int fd)
+{
+	char	path[256];
+
+	(void)snprintf(path, sizeof(path), "%s/%d", dir, fd);
+	(void)unlink(path);
+}
+
+/*
+ * The buffers dom0 gave (minor 7, bound 3): the file count read from a
+ * dma-buf's info, the first count line only, a name's never; a buffer
+ * live while dom0 holds its serial or another holds the dma-buf, a count
+ * not read counting live; the rest closed and forgotten; at most
+ * FBUF_GIVEN kept; every one closed when the session goes.
+ */
+static void
+given(void)
+{
+	struct fbuf_sess	fs;
+	struct buf		b[8];
+	char			dir[] = "/tmp/test_fbuf.XXXXXX";
+	int			p[FBUF_GIVEN + 4][2], i, ok;
+
+	printf("\n--- the buffers dom0 gave ---\n");
+	if (mkdtemp(dir) == NULL) {
+		check(0, "a forged fdinfo's directory");
+		return;
+	}
+	for (i = 0; i < FBUF_GIVEN + 4; i++)
+		if (pipe(p[i]) != 0 ||
+		    fcntl(p[i][0], F_SETFL, O_NONBLOCK) != 0) {
+			check(0, "pipes");
+			return;
+		}
+	info(dir, p[0][1], "count:\t3\n");
+	info(dir, p[1][1], "");
+	info(dir, p[2][1], "count:\tx\n");
+	info(dir, p[3][1], "count:\t0\n");
+	check(fbuf_count(p[0][1], dir) == 3, "count: 3 read, the name's 1 "
+	    "not");
+	check(fbuf_count(p[1][1], dir) == -1 &&
+	    fbuf_count(p[2][1], dir) == -1 &&
+	    fbuf_count(p[3][1], dir) == -1 &&
+	    fbuf_count(p[4][1], dir) == -1,
+	    "no count, a word, 0, no info: none read");
+	check(fbuf_count(p[0][1], "/proc/self/fdinfo") == -1,
+	    "a pipe's own info has no count");
+
+	memset(b, 0, sizeof(b));
+	bad = 0;
+	fbuf_init(&fs, &ops, 1);
+	ok = addb(&fs, 1, W, H, &b[1]) == 0 && addb(&fs, 2, W, H, &b[2]) == 0;
+	for (i = 0; i < 5; i++)
+		ok &= fbuf_give(&fs, (uint64_t)i + 1, p[i][1]) == 0;
+	/* 1, 2: dom0's; 3: the session too; 4: dom0's fd alone; 5: no info. */
+	info(dir, p[0][1], "count:\t9\n");
+	info(dir, p[2][1], "count:\t2\n");
+	info(dir, p[3][1], "count:\t1\n");
+	unfile(dir, p[4][1]);
+	info(dir, p[1][1], "count:\t1\n");
+	check(ok && fbuf_live(&fs, dir) == 4 && fs.ngiven == 4,
+	    "held by dom0, by the session, or unread: live; dom0's fd "
+	    "alone: forgotten");
+	check(read(p[3][0], b, 1) == 0, "the forgotten one's fd closed");
+	check(read(p[0][0], b, 1) == -1 && errno == EAGAIN,
+	    "the live ones' fds open");
+
+	/* dom0 lets go of 1 and 2: their counts decide. */
+	info(dir, p[0][1], "count:\t1\n");
+	fbuf_epoch(&fs, 2, 0);
+	check(fbuf_live(&fs, dir) == 2 && fs.ngiven == 2,
+	    "out of dom0's hands, 1 and 2 by their counts: 2 forgotten");
+	for (i = 5, ok = 1; i < 11; i++)
+		ok &= fbuf_give(&fs, (uint64_t)i + 1, p[i][1]) == 0;
+	check(ok && fs.ngiven == FBUF_GIVEN, "eight kept");
+	check(fbuf_give(&fs, 99, p[11][1]) == -1,
+	    "a ninth: not taken");
+	fbuf_gone(&fs);
+	check(fs.ngiven == 0 && read(p[2][0], b, 1) == 0 &&
+	    read(p[10][0], b, 1) == 0, "the session gone: "
+	    "every one closed");
+	check(bad == 0, "no lock below 0 or above 1, none on a freed buffer");
+	for (i = 0; i < FBUF_GIVEN + 4; i++) {
+		unfile(dir, p[i][1]);
+		(void)close(p[i][0]);
+	}
+	(void)close(p[11][1]);
+	(void)rmdir(dir);
+}
+
 int
 main(void)
 {
@@ -584,6 +691,7 @@ main(void)
 	states();
 	more();
 	copied();
+	given();
 	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
 	    tests - failures, tests, failures, skipped);
 	return (failures > 0);

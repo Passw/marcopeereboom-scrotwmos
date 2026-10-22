@@ -109,6 +109,12 @@ struct fbuf_ops {
 	void	(*freed)(void *h);
 };
 
+/*
+ * The buffers dom0 gave a session and has not forgotten (minor 7,
+ * doc/design-dom0-buffers.md, bound 3): at most two epochs' worth.
+ */
+#define FBUF_GIVEN	(2 * BUS_BUF_LIVE)
+
 /* One session's serials, the releases it is owed, the damage since. */
 struct fbuf_sess {
 	const struct fbuf_ops	*ops;
@@ -121,6 +127,11 @@ struct fbuf_sess {
 	struct bus_buf_rect	 dmg[BUS_BUF_DAMAGE];
 	size_t			 ndmg;		/* 0 with whole: the frame */
 	int			 whole;
+	struct {
+		uint64_t	 serial;
+		int		 fd;	/* dom0's own */
+	}			 given[FBUF_GIVEN];	/* fbuf_give */
+	size_t			 ngiven;
 };
 
 /* An empty session at epoch, its ops ops. */
@@ -181,6 +192,27 @@ void	*fbuf_get(struct fbuf_sess *fs, uint64_t serial);
 
 /* The session is gone: every buffer freed, nothing owed. */
 void	fbuf_gone(struct fbuf_sess *fs);
+
+/*
+ * The dma-buf's file count from fd's info in the directory fdinfo: every
+ * fd of it and every import of it, in any process; -1, none read.
+ */
+int	fbuf_count(int fd, const char *fdinfo);
+
+/*
+ * dom0 gave the session serial, and keeps fd, its own descriptor of the
+ * buffer, to see whether the session still holds it.  0, or -1: full,
+ * fd not taken.
+ */
+int	fbuf_give(struct fbuf_sess *fs, uint64_t serial, int fd);
+
+/*
+ * The buffers dom0 gave the session that are live: one dom0 still holds
+ * as a serial, or one whose count says another holder than dom0's fd (a
+ * count not read counts as live).  The rest are closed and forgotten.
+ * The session's buffers are gone too in fbuf_gone.
+ */
+size_t	fbuf_live(struct fbuf_sess *fs, const char *fdinfo);
 
 /*
  * The owed releases into rl, then forgotten: 0 when none is owed (no

@@ -5972,13 +5972,17 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * checks the receiver's flag, so the compositor's end stops a port
 	 * leaving the process that holds them all, and the VMM's end, which
 	 * -T checks, stops a descriptor queueing in it; the GPU scrub's the
-	 * same, its VMM's -X checks it.  Both, before the fork.  A client's
+	 * same, its VMM's -X checks it.  Both, before the fork.  A VM's
 	 * carries its framebuffer's descriptor to the compositor, whose end
-	 * takes it; the client's end takes none, which a VMM on a 3D GPU
-	 * path checks.
+	 * takes it; the VMM's end takes none, which a VMM on a 3D GPU path
+	 * checks (doc/design-vmm-gfx.md, decision 1).  A container's or a
+	 * daemon's end takes the frame buffers dom0 gives it, each beside
+	 * its BUF_GIVE (doc/design-dom0-buffers.md); dom0 sends no other.
 	 */
-	return (net_rights_pair(SOCK_STREAM, cfg->net == SESSION_NET_TRUNK ||
-	    cfg->scrub ? NET_RIGHTS_OFF_BOTH : NET_RIGHTS_OFF_1, sv));
+	if (cfg->net == SESSION_NET_TRUNK || cfg->scrub)
+		return (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, sv));
+	return (net_rights_pair(SOCK_STREAM, cfg->kind == SESSION_KIND_VM ?
+	    NET_RIGHTS_OFF_1 : 0, sv));
 }
 
 pid_t
