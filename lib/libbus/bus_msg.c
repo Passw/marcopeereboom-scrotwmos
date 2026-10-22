@@ -89,6 +89,18 @@ static const struct msg_info msg_table[] = {
 	    "BUF_PICK",		BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_BUF_GIVE,		sizeof(struct bus_buf_add),
 	    "BUF_GIVE",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SCREEN_OUTPUT,	sizeof(struct bus_screen_output),
+	    "SCREEN_OUTPUT",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SRC_ADD,		sizeof(struct bus_src_add),
+	    "SRC_ADD",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SRC_DROP,		sizeof(struct bus_src_drop),
+	    "SRC_DROP",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SCENE_ITEMS,		sizeof(struct bus_scene_items),
+	    "SCENE_ITEMS",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SCENE,		sizeof(struct bus_scene),
+	    "SCENE",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_MAKE,			sizeof(struct bus_make),
+	    "MAKE",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
 	    "SPAWN",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
@@ -439,9 +451,140 @@ bus_msg_validate_buf_pick(const struct bus_buf_pick *bp)
 	return (0);
 }
 
+/* A box w by h at x, y: not empty, and inside a frame fw by fh. */
+static int
+box_in(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint64_t fw,
+    uint64_t fh)
+{
+	return (w != 0 && h != 0 && x < fw && y < fh && w <= fw - x &&
+	    h <= fh - y);
+}
+
+/* An id of the screen's sources: 1 to 2^32 - 1. */
+static int
+src_id(uint64_t id)
+{
+	return (id != 0 && id < BUS_SCENE_SRC_MAX);
+}
+
+int
+bus_msg_validate_screen_output(const struct bus_screen_output *so)
+{
+	uint64_t	i;
+
+	if (so == NULL || so->output < 1 || so->output > BUS_SCENE_OUTPUTS ||
+	    so->epoch == 0 || !buf_size_ok(so->width, so->height) ||
+	    so->transform > 7 || so->scale < 1 ||
+	    so->scale > BUS_SCENE_SCALE_MAX ||
+	    so->format != BUS_BUF_XRGB8888 || so->n > BUS_BUF_MODIFIERS)
+		return (-1);
+	for (i = so->n; i < BUS_BUF_MODIFIERS; i++)
+		if (so->modifier[i] != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_src_add(const struct bus_src_add *sa)
+{
+	uint64_t	i;
+
+	if (sa == NULL || !src_id(sa->id) || (sa->kind != BUS_SRC_DMABUF &&
+	    sa->kind != BUS_SRC_SHM) || !buf_size_ok(sa->width, sa->height) ||
+	    (sa->format != BUS_BUF_XRGB8888 &&
+	    sa->format != BUS_BUF_ARGB8888) || sa->planes < 1 ||
+	    sa->planes > BUS_BUF_PLANES)
+		return (-1);
+	if (sa->kind == BUS_SRC_SHM && (sa->planes != 1 ||
+	    sa->modifier != 0 || sa->stride[0] < sa->width * 4))
+		return (-1);
+	for (i = 0; i < sa->planes; i++)
+		if (sa->stride[i] == 0)
+			return (-1);
+	for (; i < BUS_BUF_PLANES; i++)
+		if (sa->offset[i] != 0 || sa->stride[i] != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_src_drop(const struct bus_src_drop *sd)
+{
+	if (sd == NULL || !src_id(sd->id))
+		return (-1);
+	return (0);
+}
+
+/* One item, against a frame of fw by fh. */
+static int
+scene_item_ok(const struct bus_scene_item *it, uint64_t fw, uint64_t fh)
+{
+	if (!box_in(it->x, it->y, it->w, it->h, fw, fh) ||
+	    it->alpha > 0xffff || it->filter > 1 || it->opaque > 1)
+		return (0);
+	if (it->kind == BUS_ITEM_SRC)
+		return (src_id(it->id) && it->sw != 0 && it->sh != 0 &&
+		    it->sx <= UINT32_MAX && it->sy <= UINT32_MAX &&
+		    it->sw <= UINT32_MAX - it->sx &&
+		    it->sh <= UINT32_MAX - it->sy && it->transform <= 7 &&
+		    it->color == 0);
+	return (it->kind == BUS_ITEM_RECT && it->id == 0 && (it->sx |
+	    it->sy | it->sw | it->sh | it->transform | it->filter) == 0);
+}
+
+int
+bus_msg_validate_scene_items(const struct bus_scene_items *si,
+    uint64_t width, uint64_t height)
+{
+	static const struct bus_scene_item	zero;
+	uint64_t				i;
+
+	if (si == NULL || si->output < 1 || si->output > BUS_SCENE_OUTPUTS ||
+	    si->seq == 0 || si->n < 1 || si->n > BUS_SCENE_CHUNK ||
+	    si->first > BUS_SCENE_ITEMS_MAX - si->n ||
+	    !buf_size_ok(width, height))
+		return (-1);
+	for (i = 0; i < BUS_SCENE_CHUNK; i++)
+		if (i < si->n ? !scene_item_ok(&si->item[i], width, height) :
+		    memcmp(&si->item[i], &zero, sizeof(zero)) != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_scene(const struct bus_scene *sc, uint64_t width,
+    uint64_t height)
+{
+	const struct bus_buf_rect	*r;
+	uint64_t			 i;
+
+	if (sc == NULL || sc->output < 1 || sc->output > BUS_SCENE_OUTPUTS ||
+	    sc->seq == 0 || sc->items > BUS_SCENE_ITEMS_MAX ||
+	    sc->n > BUS_SCENE_DAMAGE || !buf_size_ok(width, height))
+		return (-1);
+	for (i = 0; i < BUS_SCENE_DAMAGE; i++) {
+		r = &sc->damage[i];
+		if (i < sc->n ? !box_in(r->x, r->y, r->w, r->h, width, height) :
+		    (r->x | r->y | r->w | r->h) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+int
+bus_msg_validate_make(const struct bus_make *mk)
+{
+	if (mk == NULL || mk->epoch == 0 || !buf_size_ok(mk->width,
+	    mk->height) || mk->format != BUS_BUF_XRGB8888 || mk->n < 1 ||
+	    mk->n > BUS_BUF_LIVE)
+		return (-1);
+	return (0);
+}
+
 int
 bus_msg_carries_fd(uint64_t type)
 {
 	return (type == BUS_MSG_SHM_CREATE || type == BUS_MSG_BUF_ADD ||
-	    type == BUS_MSG_BUF_GIVE);
+	    type == BUS_MSG_BUF_GIVE ||
+	    type == BUS_MSG_SRC_ADD);
 }

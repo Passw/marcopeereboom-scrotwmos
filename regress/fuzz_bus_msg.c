@@ -129,6 +129,43 @@ buf_release_again(const struct bus_buf_release *rl)
 			abort();
 }
 
+/* A scene's box the validator took: inside the frame w by h. */
+static void
+box_again(uint64_t x, uint64_t y, uint64_t bw, uint64_t bh, uint64_t w,
+    uint64_t h)
+{
+	if (bw == 0 || bh == 0 || (__uint128_t)x + bw > w ||
+	    (__uint128_t)y + bh > h)
+		abort();
+}
+
+/* SCENE_ITEMS the validator took against w by h, checked again. */
+static void
+scene_items_again(const struct bus_scene_items *si, uint64_t w, uint64_t h)
+{
+	const struct bus_scene_item	*it;
+	uint64_t			 i;
+
+	if (si->n == 0 || si->n > BUS_SCENE_CHUNK ||
+	    si->first + si->n > BUS_SCENE_ITEMS_MAX || si->seq == 0 ||
+	    si->output == 0 || si->output > BUS_SCENE_OUTPUTS)
+		abort();
+	for (i = 0; i < si->n; i++) {
+		it = &si->item[i];
+		box_again(it->x, it->y, it->w, it->h, w, h);
+		if (it->alpha > 0xffff || it->filter > 1 || it->opaque > 1 ||
+		    it->transform > 7)
+			abort();
+		if (it->kind == BUS_ITEM_SRC && (it->id == 0 ||
+		    it->id > UINT32_MAX || it->sw == 0 || it->sh == 0 ||
+		    it->sx + it->sw > UINT32_MAX || it->sy + it->sh > UINT32_MAX))
+			abort();
+		if (it->kind != BUS_ITEM_SRC && (it->kind != BUS_ITEM_RECT ||
+		    it->id != 0))
+			abort();
+	}
+}
+
 /*
  * Exercise union field access for alignment and layout coverage.
  */
@@ -136,7 +173,7 @@ static void
 fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 {
 	struct bus_msg	msg;
-	uint64_t	w, h;
+	uint64_t	w, h, i;
 
 	if (bus_msg_validate(hdr, 64 * 1024) != 0 ||
 	    size < sizeof(*hdr) + hdr->len)
@@ -228,6 +265,47 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 	case BUS_MSG_BUF_GIVE:
 		if (bus_msg_validate_buf_add(&msg.u.buf_give) == 0)
 			buf_add_again(&msg.u.buf_give);
+		break;
+	case BUS_MSG_SCREEN_OUTPUT:
+		if (bus_msg_validate_screen_output(&msg.u.screen_output) == 0 &&
+		    (msg.u.screen_output.transform > 7 ||
+		    msg.u.screen_output.scale == 0 ||
+		    msg.u.screen_output.n > BUS_BUF_MODIFIERS))
+			abort();
+		break;
+	case BUS_MSG_SRC_ADD:
+		if (bus_msg_validate_src_add(&msg.u.src_add) == 0 &&
+		    (msg.u.src_add.id == 0 || msg.u.src_add.planes == 0 ||
+		    msg.u.src_add.planes > BUS_BUF_PLANES ||
+		    (msg.u.src_add.kind == BUS_SRC_SHM &&
+		    msg.u.src_add.stride[0] < msg.u.src_add.width * 4)))
+			abort();
+		break;
+	case BUS_MSG_SCENE_ITEMS:
+		/* The frame's size from the input too: its seq. */
+		w = (msg.hdr.seq & 0x7fff) + 1;
+		h = ((msg.hdr.seq >> 15) & 0x7fff) + 1;
+		if (bus_msg_validate_scene_items(&msg.u.scene_items, w, h) == 0)
+			scene_items_again(&msg.u.scene_items, w, h);
+		break;
+	case BUS_MSG_SCENE:
+		w = (msg.hdr.seq & 0x7fff) + 1;
+		h = ((msg.hdr.seq >> 15) & 0x7fff) + 1;
+		if (bus_msg_validate_scene(&msg.u.scene, w, h) == 0) {
+			if (msg.u.scene.items > BUS_SCENE_ITEMS_MAX ||
+			    msg.u.scene.n > BUS_SCENE_DAMAGE)
+				abort();
+			for (i = 0; i < msg.u.scene.n; i++)
+				box_again(msg.u.scene.damage[i].x,
+				    msg.u.scene.damage[i].y, msg.u.scene.damage[i].w,
+				    msg.u.scene.damage[i].h, w, h);
+		}
+		break;
+	case BUS_MSG_MAKE:
+		if (bus_msg_validate_make(&msg.u.make) == 0 &&
+		    (msg.u.make.n == 0 || msg.u.make.n > BUS_BUF_LIVE ||
+		    msg.u.make.epoch == 0))
+			abort();
 		break;
 	case BUS_MSG_NET_TIME:
 		if (bus_msg_validate_net_time(&msg.u.net_time) == 0 &&

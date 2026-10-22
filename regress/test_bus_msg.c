@@ -1306,6 +1306,362 @@ test_buf_give_records(void)
 	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: epoch 0 refused");
 }
 
+/* A source item of id at x, y, w by h, its whole source of w by h. */
+static struct bus_scene_item
+scene_src(uint64_t id, uint64_t x, uint64_t y, uint64_t w, uint64_t h)
+{
+	struct bus_scene_item	it;
+
+	memset(&it, 0, sizeof(it));
+	it.kind = BUS_ITEM_SRC;
+	it.id = id;
+	it.sw = w;
+	it.sh = h;
+	it.x = x;
+	it.y = y;
+	it.w = w;
+	it.h = h;
+	it.alpha = 0xffff;
+	it.opaque = 1;
+	return (it);
+}
+
+/* Minor 8, the scene: each message's length, direction and bounds. */
+static void
+test_scene(void)
+{
+	struct bus_screen_output	so;
+	struct bus_src_add		sa;
+	struct bus_src_drop		sd = { 1 };
+	struct bus_scene_items		si;
+	struct bus_scene		sc;
+	struct bus_make			mk;
+	int				ok;
+
+	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_SCENE && BUS_MINOR_SCENE == 9,
+	    "scene: minor 9");
+	CHECK(bus_msg_payload_len(BUS_MSG_SCREEN_OUTPUT, NULL) == sizeof(so) &&
+	    bus_msg_payload_len(BUS_MSG_SRC_ADD, NULL) == sizeof(sa) &&
+	    bus_msg_payload_len(BUS_MSG_SRC_DROP, NULL) == sizeof(sd) &&
+	    bus_msg_payload_len(BUS_MSG_SCENE_ITEMS, NULL) == sizeof(si) &&
+	    bus_msg_payload_len(BUS_MSG_SCENE, NULL) == sizeof(sc) &&
+	    bus_msg_payload_len(BUS_MSG_MAKE, NULL) == sizeof(mk),
+	    "scene: each payload's length");
+	CHECK(bus_msg_direction(BUS_MSG_SCREEN_OUTPUT) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SRC_ADD) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SRC_DROP) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SCENE_ITEMS) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SCENE) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_MAKE) == BUS_DIR_TO_SESSION,
+	    "scene: every one dom0's to send");
+	CHECK(bus_msg_carries_fd(BUS_MSG_SRC_ADD) &&
+	    !bus_msg_carries_fd(BUS_MSG_SCENE) &&
+	    !bus_msg_carries_fd(BUS_MSG_MAKE), "scene: SRC_ADD alone of them "
+	    "carries an fd");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SCENE_ITEMS), "SCENE_ITEMS") ==
+	    0 && strcmp(bus_msg_type_name(BUS_MSG_MAKE), "MAKE") == 0,
+	    "scene: names");
+	CHECK(bus_msg_validate_screen_output(NULL) == -1 &&
+	    bus_msg_validate_src_add(NULL) == -1 &&
+	    bus_msg_validate_src_drop(NULL) == -1 &&
+	    bus_msg_validate_scene_items(NULL, 1, 1) == -1 &&
+	    bus_msg_validate_scene(NULL, 1, 1) == -1 &&
+	    bus_msg_validate_make(NULL) == -1, "scene: NULL refused");
+
+	memset(&so, 0, sizeof(so));
+	so.output = 1;
+	so.epoch = 1;
+	so.width = 3840;
+	so.height = 2160;
+	so.scale = 1000;
+	so.format = BUS_BUF_XRGB8888;
+	so.n = 1;
+	ok = bus_msg_validate_screen_output(&so) == 0;
+	so.output = 0;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	so.output = BUS_SCENE_OUTPUTS + 1;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	so.output = 1;
+	so.transform = 8;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	so.transform = 7;
+	so.scale = 0;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	so.scale = BUS_SCENE_SCALE_MAX + 1;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	so.scale = 2000;
+	so.modifier[1] = 6;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	so.modifier[1] = 0;
+	so.epoch = 0;
+	ok &= bus_msg_validate_screen_output(&so) == -1;
+	CHECK(ok, "screen output: good; output 0 and 17, transform 8, scale 0 "
+	    "and past 8000, a modifier past n, epoch 0 refused");
+
+	memset(&sa, 0, sizeof(sa));
+	sa.id = 1;
+	sa.kind = BUS_SRC_SHM;
+	sa.width = 100;
+	sa.height = 20;
+	sa.format = BUS_BUF_ARGB8888;
+	sa.planes = 1;
+	sa.stride[0] = 400;
+	ok = bus_msg_validate_src_add(&sa) == 0;
+	sa.stride[0] = 399;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.stride[0] = 400;
+	sa.modifier = 1;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.kind = BUS_SRC_DMABUF;
+	sa.planes = 2;
+	sa.stride[1] = 64;
+	ok &= bus_msg_validate_src_add(&sa) == 0;
+	sa.stride[1] = 0;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.planes = 1;
+	sa.offset[3] = 8;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.offset[3] = 0;
+	sa.kind = 3;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.kind = BUS_SRC_DMABUF;
+	sa.id = BUS_SCENE_SRC_MAX;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.id = BUS_SCENE_SRC_MAX - 1;
+	sa.format = 0x36314752;		/* RG16 */
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	CHECK(ok, "src add: shared memory and dma-buf; a short stride, a "
+	    "modifier of shared memory, a plane's stride 0, an offset past "
+	    "planes, kind 3, id 2^32, another format refused");
+	sd.id = 0;
+	ok = bus_msg_validate_src_drop(&sd) == -1;
+	sd.id = BUS_SCENE_SRC_MAX;
+	ok &= bus_msg_validate_src_drop(&sd) == -1;
+	sd.id = 7;
+	CHECK(ok && bus_msg_validate_src_drop(&sd) == 0, "src drop: 0 and "
+	    "2^32 refused");
+
+	memset(&si, 0, sizeof(si));
+	si.output = 1;
+	si.seq = 1;
+	si.n = 2;
+	si.item[0] = scene_src(1, 0, 0, 1920, 1080);
+	si.item[1].kind = BUS_ITEM_RECT;
+	si.item[1].x = 10;
+	si.item[1].y = 10;
+	si.item[1].w = 4;
+	si.item[1].h = 1070;
+	si.item[1].alpha = 0xffff;
+	si.item[1].color = 0x3366ffffULL;
+	ok = bus_msg_validate_scene_items(&si, 1920, 1080) == 0;
+	ok &= bus_msg_validate_scene_items(&si, 1919, 1080) == -1;
+	si.item[1].x = UINT64_MAX - 1;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.item[1].x = 10;
+	si.item[1].transform = 1;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.item[1].transform = 0;
+	si.item[0].sx = UINT32_MAX;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.item[0].sx = 0;
+	si.item[0].color = 1;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.item[0].color = 0;
+	si.item[0].kind = 3;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.item[0].kind = BUS_ITEM_SRC;
+	si.item[2].alpha = 1;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.item[2].alpha = 0;
+	si.first = BUS_SCENE_ITEMS_MAX - 2;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == 0;
+	si.first = BUS_SCENE_ITEMS_MAX - 1;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	si.first = 0;
+	si.n = BUS_SCENE_CHUNK + 1;
+	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
+	CHECK(ok, "scene items: a source and a rectangle; a box past the "
+	    "frame, an x that wraps, a rectangle's transform, a source box "
+	    "past 32 bits, a source's color, kind 3, an item past n, past "
+	    "256 items, past 16 a chunk refused");
+
+	memset(&sc, 0, sizeof(sc));
+	sc.output = 1;
+	sc.seq = 1;
+	sc.items = BUS_SCENE_ITEMS_MAX;
+	sc.n = 1;
+	sc.damage[0].w = 1920;
+	sc.damage[0].h = 1080;
+	ok = bus_msg_validate_scene(&sc, 1920, 1080) == 0;
+	sc.items = BUS_SCENE_ITEMS_MAX + 1;
+	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
+	sc.items = 2;
+	sc.damage[0].x = 1;
+	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
+	sc.damage[0].x = 0;
+	sc.n = BUS_SCENE_DAMAGE + 1;
+	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
+	sc.n = 0;
+	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
+	sc.damage[0].w = sc.damage[0].h = 0;
+	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == 0;
+	sc.seq = 0;
+	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
+	CHECK(ok, "scene: 256 items; 257, damage past the frame, past 32 "
+	    "boxes, a box past n, seq 0 refused");
+
+	memset(&mk, 0, sizeof(mk));
+	mk.epoch = 3;
+	mk.width = 1280;
+	mk.height = 720;
+	mk.format = BUS_BUF_XRGB8888;
+	mk.n = BUS_BUF_LIVE;
+	ok = bus_msg_validate_make(&mk) == 0;
+	mk.n = 0;
+	ok &= bus_msg_validate_make(&mk) == -1;
+	mk.n = BUS_BUF_LIVE + 1;
+	ok &= bus_msg_validate_make(&mk) == -1;
+	mk.n = 1;
+	mk.format = BUS_BUF_ARGB8888;
+	ok &= bus_msg_validate_make(&mk) == -1;
+	CHECK(ok, "make: four; none, five, ARGB8888 refused");
+}
+
+/*
+ * Each bound of the scene's messages alone: a good message, then each
+ * field broken by itself and refused.  BAD(validator call, change) runs
+ * the change on a fresh copy of the good one.
+ */
+static void
+test_scene_bounds(void)
+{
+	struct bus_screen_output	so0, so;
+	struct bus_src_add		sa0, sa;
+	struct bus_scene_items		si0, si;
+	struct bus_scene		sc0, sc;
+	struct bus_make			mk0, mk;
+	int				ok = 1, n = 0;
+
+#define BAD(cp, call, change) do {					\
+	cp;								\
+	change;								\
+	n++;								\
+	if ((call) != -1) {						\
+		printf("    not refused: %s\n", #change);		\
+		ok = 0;							\
+	}								\
+} while (0)
+
+	memset(&so0, 0, sizeof(so0));
+	so0.output = 1;
+	so0.epoch = 1;
+	so0.width = 640;
+	so0.height = 480;
+	so0.scale = 1000;
+	so0.format = BUS_BUF_XRGB8888;
+	so0.n = 1;
+#define SO(change) BAD(so = so0, bus_msg_validate_screen_output(&so), change)
+	SO(so.width = 0);
+	SO(so.format = BUS_BUF_ARGB8888);
+	SO(so.n = BUS_BUF_MODIFIERS + 1);
+	SO(so.output = BUS_SCENE_OUTPUTS + 1);
+
+	memset(&sa0, 0, sizeof(sa0));
+	sa0.id = 2;
+	sa0.kind = BUS_SRC_DMABUF;
+	sa0.width = 64;
+	sa0.height = 64;
+	sa0.format = BUS_BUF_XRGB8888;
+	sa0.planes = 1;
+	sa0.stride[0] = 256;
+#define SA(change) BAD(sa = sa0, bus_msg_validate_src_add(&sa), change)
+	SA(sa.height = 0);
+	SA(sa.planes = 0);
+	SA(sa.planes = BUS_BUF_PLANES + 1);
+	SA(sa.stride[3] = 4);
+	SA((sa.kind = BUS_SRC_SHM, sa.planes = 2, sa.stride[1] = 4));
+	SA(sa.id = 0);
+
+	memset(&si0, 0, sizeof(si0));
+	si0.output = 1;
+	si0.seq = 9;
+	si0.n = 1;
+	si0.item[0] = scene_src(4, 10, 10, 100, 100);
+#define SI(change) BAD(si = si0, bus_msg_validate_scene_items(&si, 640, \
+	480), change)
+	SI(si.output = 0);
+	SI(si.output = BUS_SCENE_OUTPUTS + 1);
+	SI(si.seq = 0);
+	SI(si.n = 0);
+	SI(si.item[0].w = 0);
+	SI(si.item[0].h = 0);
+	SI(si.item[0].x = 640);
+	SI(si.item[0].y = 480);
+	SI(si.item[0].w = 631);
+	SI(si.item[0].h = 471);
+	SI(si.item[0].alpha = 0x10000);
+	SI(si.item[0].filter = 2);
+	SI(si.item[0].opaque = 2);
+	SI(si.item[0].id = 0);
+	SI(si.item[0].sw = 0);
+	SI(si.item[0].sh = 0);
+	SI(si.item[0].sx = (uint64_t)UINT32_MAX + 1);
+	SI(si.item[0].sy = (uint64_t)UINT32_MAX + 1);
+	SI((si.item[0].sx = 1, si.item[0].sw = UINT32_MAX));
+	SI((si.item[0].sy = 1, si.item[0].sh = UINT32_MAX));
+	SI(si.item[0].transform = 8);
+	SI((si.item[0].kind = BUS_ITEM_RECT, si.item[0].sx = 0,
+	    si.item[0].sw = 0, si.item[0].sh = 0));
+	SI((si.item[0].kind = BUS_ITEM_RECT, si.item[0].id = 0,
+	    si.item[0].sw = 0, si.item[0].sh = 1));
+	BAD(si = si0, bus_msg_validate_scene_items(&si, 0, 480), (void)0);
+
+	memset(&sc0, 0, sizeof(sc0));
+	sc0.output = 1;
+	sc0.seq = 9;
+	sc0.items = 1;
+	sc0.n = 1;
+	sc0.damage[0].x = 1;
+	sc0.damage[0].y = 1;
+	sc0.damage[0].w = 2;
+	sc0.damage[0].h = 2;
+#define SC(change) BAD(sc = sc0, bus_msg_validate_scene(&sc, 640, 480), \
+	change)
+	SC(sc.output = 0);
+	SC(sc.output = BUS_SCENE_OUTPUTS + 1);
+	SC(sc.damage[0].h = 0);
+	SC(sc.damage[0].y = 480);
+	SC(sc.damage[0].h = 480);
+	SC(sc.damage[1].y = 1);
+	SC(sc.damage[1].w = 1);
+	SC(sc.damage[1].h = 1);
+	BAD(sc = sc0, bus_msg_validate_scene(&sc, 640, 0), (void)0);
+
+	memset(&mk0, 0, sizeof(mk0));
+	mk0.epoch = 1;
+	mk0.width = 64;
+	mk0.height = 64;
+	mk0.format = BUS_BUF_XRGB8888;
+	mk0.n = 1;
+#define MK(change) BAD(mk = mk0, bus_msg_validate_make(&mk), change)
+	MK(mk.epoch = 0);
+	MK(mk.width = 0);
+
+	CHECK(ok && bus_msg_validate_screen_output(&so0) == 0 &&
+	    bus_msg_validate_src_add(&sa0) == 0 &&
+	    bus_msg_validate_scene_items(&si0, 640, 480) == 0 &&
+	    bus_msg_validate_scene(&sc0, 640, 480) == 0 &&
+	    bus_msg_validate_make(&mk0) == 0, "scene bounds: each good one "
+	    "taken, each field broken alone refused");
+	printf("    %d fields broken\n", n);
+#undef BAD
+#undef SO
+#undef SA
+#undef SI
+#undef SC
+#undef MK
+}
+
 /* Each bound of the GPU buffer messages alone, NULL included. */
 static void
 test_buf_bounds(void)
@@ -1424,6 +1780,8 @@ main(void)
 	test_net_time_record();
 	test_buf_records();
 	test_buf_give_records();
+	test_scene();
+	test_scene_bounds();
 	test_buf_bounds();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);

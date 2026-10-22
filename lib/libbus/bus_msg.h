@@ -37,13 +37,13 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	8	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	9	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
 					 * as BUF_*; 7: BUF_PICK,
 					 * BUF_GIVE; 8: NET_PORT_ADD's
-					 * reach */
+					 * reach; 9: the scene */
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /*
@@ -70,6 +70,13 @@
  * (doc/design-dom0-buffers.md).
  */
 #define BUS_MINOR_GPU_GIVE	7
+/*
+ * The minor of the scene (doc/design-gfx-all-vm.md): dom0
+ * sends the screen what to draw (SCREEN_OUTPUT, SRC_ADD, SRC_DROP,
+ * SCENE_ITEMS, SCENE) and a maker what to make (MAKE).  Only to the
+ * screen and the maker, never to a session.
+ */
+#define BUS_MINOR_SCENE		9
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -166,6 +173,27 @@
 #define BUS_MSG_BUF_RELEASE	0x0414	/* dom0 -> session */
 #define BUS_MSG_BUF_PICK	0x0415	/* session -> dom0 */
 #define BUS_MSG_BUF_GIVE	0x0416	/* dom0 -> session, a dma-buf fd */
+
+/*
+ * The scene (doc/design-gfx-all-vm.md, "The scene"), between
+ * dom0 and the screen, which composites every output's frame:
+ * SCREEN_OUTPUT opens an output's epoch, as BUF_FORMATS a session's (its
+ * size and the modifiers dom0 shows; epochs are unique across outputs,
+ * so a BUF_ADD's epoch names its output); SRC_ADD gives the screen a
+ * source to draw by id, its dma-buf or a read-only memfd beside it;
+ * SRC_DROP takes it back; a frame is SCENE_ITEMS, up to
+ * BUS_SCENE_CHUNK items each, in order, then SCENE, its count and its
+ * damage.  The screen answers with BUF_ADD and BUF_FRAME, as a session.
+ * MAKE asks the maker for a session's given buffers; it answers each
+ * with BUF_ADD, the dma-buf beside it.  Fixed sizes, every field
+ * bounded: the validators below.
+ */
+#define BUS_MSG_SCREEN_OUTPUT	0x0700	/* dom0 -> screen */
+#define BUS_MSG_SRC_ADD		0x0701	/* dom0 -> screen, a dma-buf or memfd */
+#define BUS_MSG_SRC_DROP	0x0702	/* dom0 -> screen */
+#define BUS_MSG_SCENE_ITEMS	0x0703	/* dom0 -> screen */
+#define BUS_MSG_SCENE		0x0704	/* dom0 -> screen */
+#define BUS_MSG_MAKE		0x0705	/* dom0 -> maker */
 
 /* Process control — compositor → session */
 #define BUS_MSG_SPAWN		0x0500	/* launch a program in the session */
@@ -532,6 +560,96 @@ struct bus_buf_release {
 	uint64_t	serial[BUS_BUF_LIVE];	/* past n: 0 */
 };
 
+#define BUS_SCENE_ITEMS_MAX	256	/* items in a frame */
+#define BUS_SCENE_CHUNK		16	/* items in one SCENE_ITEMS */
+#define BUS_SCENE_DAMAGE	32	/* damage boxes in a SCENE */
+#define BUS_SCENE_OUTPUTS	16	/* outputs, 1 to 16 */
+#define BUS_SCENE_SRC_MAX	(1ULL << 32)	/* ids 1 to 2^32 - 1 */
+#define BUS_SCENE_SCALE_MAX	8000	/* scale in thousandths */
+#define BUS_BUF_ARGB8888	0x34325241	/* DRM_FORMAT_ARGB8888 */
+#define BUS_SRC_DMABUF		1
+#define BUS_SRC_SHM		2
+#define BUS_ITEM_SRC		1
+#define BUS_ITEM_RECT		2
+
+/* BUS_MSG_SCREEN_OUTPUT: an output's epoch for the screen */
+struct bus_screen_output {
+	uint64_t	output;		/* 1 to BUS_SCENE_OUTPUTS */
+	uint64_t	epoch;		/* never 0, unique across outputs */
+	uint64_t	width;		/* the mode's, the frame's */
+	uint64_t	height;
+	uint64_t	transform;	/* WL_OUTPUT_TRANSFORM_*, 0 to 7 */
+	uint64_t	scale;		/* thousandths, 1 to 8000 */
+	uint64_t	rdev;		/* dom0's render node, st_rdev */
+	uint64_t	format;		/* BUS_BUF_XRGB8888 */
+	uint64_t	n;		/* 0 to 16; 0: the screen copies */
+	uint64_t	modifier[BUS_BUF_MODIFIERS];	/* past n: 0 */
+};
+
+/* BUS_MSG_SRC_ADD: a source by id, its descriptor beside it */
+struct bus_src_add {
+	uint64_t	id;		/* 1 to 2^32 - 1, not one held */
+	uint64_t	kind;		/* BUS_SRC_DMABUF or BUS_SRC_SHM */
+	uint64_t	width;
+	uint64_t	height;
+	uint64_t	format;		/* XRGB8888 or ARGB8888 */
+	uint64_t	modifier;	/* shared memory: 0, linear */
+	uint64_t	planes;		/* 1 to 4; shared memory: 1 */
+	uint64_t	offset[BUS_BUF_PLANES];	/* past planes: 0 */
+	uint64_t	stride[BUS_BUF_PLANES];	/* past planes: 0 */
+};
+
+/* BUS_MSG_SRC_DROP */
+struct bus_src_drop {
+	uint64_t	id;
+};
+
+/*
+ * One item of a frame, drawn in order: a source's box, or a solid
+ * rectangle.  Every box is in the frame's own pixels, after the
+ * output's scale and transform; transform is the one the screen
+ * draws the source with, the source's and the output's together.
+ */
+struct bus_scene_item {
+	uint64_t	kind;		/* BUS_ITEM_SRC or BUS_ITEM_RECT */
+	uint64_t	id;		/* the source's; a rectangle's 0 */
+	uint64_t	sx, sy, sw, sh;	/* in the source; a rectangle's 0 */
+	uint64_t	x, y, w, h;	/* in the frame */
+	uint64_t	transform;	/* 0 to 7; a rectangle's 0 */
+	uint64_t	alpha;		/* 0 to 65535 */
+	uint64_t	filter;		/* 0 bilinear, 1 nearest */
+	uint64_t	opaque;		/* 0 or 1 */
+	uint64_t	color;		/* a rectangle's RGBA, 16 bits each */
+};
+
+/* BUS_MSG_SCENE_ITEMS: items first to first + n - 1 of a frame */
+struct bus_scene_items {
+	uint64_t		output;
+	uint64_t		seq;	/* the frame's, never 0 */
+	uint64_t		first;
+	uint64_t		n;	/* 1 to BUS_SCENE_CHUNK */
+	struct bus_scene_item	item[BUS_SCENE_CHUNK];	/* past n: 0 */
+};
+
+/* BUS_MSG_SCENE: a frame's end, its item count and damage */
+struct bus_scene {
+	uint64_t		output;
+	uint64_t		seq;
+	uint64_t		items;	/* 0 to BUS_SCENE_ITEMS_MAX */
+	uint64_t		n;	/* damage boxes, 0 to 32; 0: whole */
+	struct bus_buf_rect	damage[BUS_SCENE_DAMAGE];	/* past n: 0 */
+};
+
+/* BUS_MSG_MAKE: a session's given buffers, to the maker */
+struct bus_make {
+	uint64_t	epoch;		/* the session's, never 0 */
+	uint64_t	width;
+	uint64_t	height;
+	uint64_t	format;		/* BUS_BUF_XRGB8888 */
+	uint64_t	modifier;	/* the one the session picked */
+	uint64_t	n;		/* 1 to BUS_BUF_LIVE */
+};
+
 /*
  * BUS_MSG_SPAWN — compositor tells session to launch a program.
  * Command is a NUL-terminated string packed into uint64_t slots.
@@ -619,6 +737,12 @@ struct bus_msg {
 		struct bus_buf_release		buf_release;
 		struct bus_buf_pick		buf_pick;
 		struct bus_buf_add		buf_give;
+		struct bus_screen_output	screen_output;
+		struct bus_src_add		src_add;
+		struct bus_src_drop		src_drop;
+		struct bus_scene_items		scene_items;
+		struct bus_scene		scene;
+		struct bus_make			make;
 		struct bus_spawn		spawn;
 		struct bus_net_port_add		net_port_add;
 		struct bus_net_port_del		net_port_del;
@@ -644,6 +768,13 @@ _Static_assert(sizeof(struct bus_buf_frame) == (2 + 4 * BUS_BUF_DAMAGE) * 8 &&
     sizeof(struct bus_buf_pick) == 3 * 8 &&
     sizeof(struct bus_buf_formats) == (6 + BUS_BUF_MODIFIERS) * 8,
     "the GPU buffer messages are packed");
+_Static_assert(sizeof(struct bus_scene_item) == 15 * 8 &&
+    sizeof(struct bus_scene_items) == 4 * 8 + BUS_SCENE_CHUNK * 15 * 8 &&
+    sizeof(struct bus_scene) == 4 * 8 + BUS_SCENE_DAMAGE * 4 * 8 &&
+    sizeof(struct bus_screen_output) == (9 + BUS_BUF_MODIFIERS) * 8 &&
+    sizeof(struct bus_src_add) == (7 + 2 * BUS_BUF_PLANES) * 8 &&
+    sizeof(struct bus_src_drop) == 8 && sizeof(struct bus_make) == 6 * 8,
+    "the scene's messages are packed");
 
 /* --- Message direction --------------------------------------------------- */
 
@@ -807,8 +938,38 @@ int		bus_msg_validate_buf_release(
 int		bus_msg_validate_buf_pick(const struct bus_buf_pick *bp);
 
 /*
+ * Validate the scene's messages, each field's bounds alone (what the
+ * receiver holds -- the epoch, the ids, the frame so far -- is its own
+ * check).  SCREEN_OUTPUT: output 1..16, epoch not 0, size as
+ * BUF_FORMATS, transform 0..7, scale 1..8000, format XRGB8888, n
+ * 0..16 and the modifiers past n 0.  SRC_ADD: id 1..2^32-1, kind
+ * dma-buf or shared memory, size as BUF_FORMATS, XRGB8888 or
+ * ARGB8888, planes 1..4 (shared memory: 1, modifier 0, its stride at
+ * least width * 4), each plane's stride not 0 and past planes 0.
+ * SRC_DROP: id 1..2^32-1.  SCENE_ITEMS, against the output's frame of
+ * width by height: output 1..16, seq not 0, n 1..16, first + n at most
+ * BUS_SCENE_ITEMS_MAX; each item of n a source (id 1..2^32-1, its
+ * source box not empty and inside 32 bits, transform 0..7, color 0)
+ * or a rectangle (id, source box, transform and filter 0), its box not
+ * empty and inside the frame, alpha 0..65535, filter and opaque 0 or
+ * 1; the items past n 0.  SCENE, against the frame: output 1..16, seq
+ * not 0, items 0..256, n 0..32, each damage box of n not empty and
+ * inside, past n 0.  MAKE: epoch not 0, size as BUF_FORMATS,
+ * XRGB8888, n 1..4.  Each 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_screen_output(
+		    const struct bus_screen_output *so);
+int		bus_msg_validate_src_add(const struct bus_src_add *sa);
+int		bus_msg_validate_src_drop(const struct bus_src_drop *sd);
+int		bus_msg_validate_scene_items(const struct bus_scene_items *si,
+		    uint64_t width, uint64_t height);
+int		bus_msg_validate_scene(const struct bus_scene *sc,
+		    uint64_t width, uint64_t height);
+int		bus_msg_validate_make(const struct bus_make *mk);
+
+/*
  * Whether a message of type carries a descriptor: SHM_CREATE, BUF_ADD,
- * BUF_GIVE.
+ * BUF_GIVE, SRC_ADD.
  */
 int		bus_msg_carries_fd(uint64_t type);
 
