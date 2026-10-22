@@ -39,6 +39,7 @@
 
 #include <linux/dma-buf.h>
 #include <linux/magic.h>
+#include <gbm.h>
 #include <dirent.h>
 #include <ftw.h>
 #include <errno.h>
@@ -4205,6 +4206,26 @@ send_buf_release(const uint64_t *serial, uint64_t n)
 	(void)bus_conn_send(&bus, &msg);
 }
 
+/*
+ * The handshake as a dom0 of minor: the minor legs play one of minor
+ * 6, whose sessions make their own buffers.
+ */
+static int
+handshake_minor(uint64_t minor)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_HELLO;
+	msg.hdr.len = sizeof(msg.u.hello);
+	msg.u.hello.endian = BUS_ENDIAN_MAGIC;
+	msg.u.hello.version_major = BUS_VERSION_MAJOR;
+	msg.u.hello.version_minor = minor;
+	if (bus_conn_send(&bus, &msg) != 0 || bus_conn_recv(&bus, &msg) != 0)
+		return (-1);
+	return (bus_conn_hello_take(&bus, &msg));
+}
+
 /* The pixel at x, y of a LINEAR dma-buf, read between its syncs. */
 static uint32_t
 dmabuf_pixel(int fd, uint64_t stride, uint64_t x, uint64_t y)
@@ -4258,7 +4279,7 @@ test_dmabuf_frames(void)
 	scrotwmd_pid = launch_scrotwmd(&bus_fd);
 	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
 	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
+	rv = handshake_minor(BUS_MINOR_GPU_FRAME);
 	ASSERT(rv == 0 && bus.peer_minor >= BUS_MINOR_GPU_FRAME,
 	    "handshake, scrotwmd of minor 6");
 	shm_fd = -1;
@@ -4407,6 +4428,294 @@ test_dmabuf_frames(void)
 	pass_count++;
 }
 
+/* A buffer the test, as dom0, made and gave. */
+struct given {
+	struct gbm_bo	*bo;
+	int		 fd;
+	uint64_t	 serial, stride;
+};
+
+/*
+ * dom0's part at minor 7: n buffers of the epoch made with GBM, LINEAR,
+ * 1280x720, given (BUF_GIVE, the dma-buf beside it) from serial on.  0,
+ * or -1.
+ */
+static int
+give_bufs(struct gbm_device *dev, uint64_t epoch, uint64_t serial,
+    struct given *g, int n)
+{
+	struct bus_msg	msg;
+	uint64_t	mod = 0;
+	int		i;
+
+	for (i = 0; i < n; i++) {
+		g[i].fd = -1;
+		g[i].bo = gbm_bo_create_with_modifiers2(dev, 1280, 720,
+		    GBM_FORMAT_XRGB8888, &mod, 1, GBM_BO_USE_RENDERING);
+		if (g[i].bo == NULL || (g[i].fd = gbm_bo_get_fd(g[i].bo)) < 0)
+			return (-1);
+		g[i].serial = serial + (uint64_t)i;
+		g[i].stride = gbm_bo_get_stride(g[i].bo);
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_BUF_GIVE;
+		msg.hdr.len = sizeof(msg.u.buf_give);
+		msg.u.buf_give.epoch = epoch;
+		msg.u.buf_give.serial = g[i].serial;
+		msg.u.buf_give.width = 1280;
+		msg.u.buf_give.height = 720;
+		msg.u.buf_give.format = BUS_BUF_XRGB8888;
+		msg.u.buf_give.planes = 1;
+		msg.u.buf_give.offset[0] = gbm_bo_get_offset(g[i].bo, 0);
+		msg.u.buf_give.stride[0] = g[i].stride;
+		if (bus_conn_send_fd(&bus, &msg, g[i].fd) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+static void
+given_free(struct given *g, int n)
+{
+	int	i;
+
+	for (i = 0; i < n; i++) {
+		if (g[i].fd >= 0)
+			(void)close(g[i].fd);
+		if (g[i].bo != NULL)
+			gbm_bo_destroy(g[i].bo);
+		g[i].fd = -1;
+		g[i].bo = NULL;
+	}
+}
+
+/*
+ * The next ms of messages: the BUF_PICK in *bp (type 0 if none), and
+ * the BUF_FRAMEs (released at once), BUF_ADDs, BUF_REMOVEs, copied
+ * frames and fds from the session counted.
+ */
+struct seen {
+	struct bus_buf_pick	pick;
+	int			picks, frames, adds, removes, copied, fds;
+	uint64_t		last;	/* the last BUF_FRAME's serial */
+	uint64_t		serial[8];	/* the first frames' */
+};
+
+static void
+watch_given(int ms, struct seen *s, int release)
+{
+	struct bus_msg	msg;
+	long long	t0;
+	int		fd;
+
+	memset(s, 0, sizeof(*s));
+	t0 = mono_ms();
+	while (mono_ms() - t0 < ms) {
+		fd = -1;
+		if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+			continue;
+		if (fd >= 0) {
+			s->fds++;
+			(void)close(fd);
+		}
+		switch (msg.hdr.type) {
+		case BUS_MSG_BUF_PICK:
+			s->pick = msg.u.buf_pick;
+			s->picks++;
+			break;
+		case BUS_MSG_BUF_FRAME:
+			if (s->frames < 8)
+				s->serial[s->frames] = msg.u.buf_frame.serial;
+			s->frames++;
+			s->last = msg.u.buf_frame.serial;
+			if (release)
+				send_buf_release(&msg.u.buf_frame.serial, 1);
+			break;
+		case BUS_MSG_BUF_ADD:
+			s->adds++;
+			break;
+		case BUS_MSG_BUF_REMOVE:
+			s->removes++;
+			break;
+		case BUS_MSG_FRAME_DAMAGE:
+			s->copied++;
+			break;
+		}
+	}
+}
+
+/*
+ * The buffers dom0 gives (minor 7, doc/design-dom0-buffers.md): the test
+ * plays dom0 and makes them with GBM.  Each BUF_FORMATS is answered with
+ * one BUF_PICK, LINEAR here; no frame before a give, and none copied;
+ * then each frame names a serial dom0 gave, the window's pixels in its
+ * buffer, and the session sends no BUF_ADD and no fd.  Held, four
+ * frames, then a release lets one out.  A new epoch: a pick again, no
+ * BUF_REMOVE; a give of the old epoch is dropped, the new ones framed.
+ * n 0: a pick of none, and frames copied.
+ */
+static void
+test_dmabuf_given(void)
+{
+	struct gbm_device	*dev = NULL;
+	struct given		 g[4], g2[4], late;
+	struct bus_msg		 msg;
+	struct seen		 s;
+	struct stat		 st;
+	uint64_t		 id = 0, rdev, held[8], last = 0;
+	uint32_t		 px = 0;
+	char			 node[32];
+	long long		 t0;
+	int			 rv, i, j, flags, nheld, dri = -1, framed;
+
+	if ((rdev = render_rdev()) == 0) {
+		printf("  SKIP  dmabuf_given (no render node)\n");
+		skip_count++;
+		return;
+	}
+	for (i = 128; i < 192 && dri < 0; i++) {
+		(void)snprintf(node, sizeof(node), "/dev/dri/renderD%d", i);
+		if (stat(node, &st) == 0 && st.st_rdev == rdev)
+			dri = open(node, O_RDWR | O_CLOEXEC);
+	}
+	if (dri < 0 || (dev = gbm_create_device(dri)) == NULL) {
+		printf("  SKIP  dmabuf_given (no GBM on %s)\n", node);
+		skip_count++;
+		if (dri >= 0)
+			(void)close(dri);
+		return;
+	}
+	memset(g, 0, sizeof(g));
+	memset(g2, 0, sizeof(g2));
+	memset(&s, 0, sizeof(s));
+	memset(&late, 0, sizeof(late));
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0 && bus.peer_minor >= BUS_MINOR_GPU_GIVE,
+	    "handshake, scrotwmd of minor 7");
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	send_buf_formats(1, rdev, 1);
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client");
+	for (i = 0; i < 30 && id == 0; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_BUF_PICK)
+			s.pick = msg.u.buf_pick;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			id = msg.u.surface_create.surface_id;
+	}
+	ASSERT(id > 0, "SURFACE_CREATE");
+	ASSERT(s.pick.epoch == 1 && s.pick.n == 1 && s.pick.modifier == 0,
+	    "BUF_PICK: epoch 1, LINEAR");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id;
+	msg.u.surface_configure.width = 640;
+	msg.u.surface_configure.height = 480;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure");
+	watch_given(300, &s, 1);
+	ASSERT(s.frames == 0 && s.copied == 0 && s.picks == 0,
+	    "nothing given: no frame, none copied, no second pick");
+
+	ASSERT(give_bufs(dev, 1, 101, g, 4) == 0, "four buffers given");
+	t0 = mono_ms();
+	framed = 0;
+	while (mono_ms() - t0 < 2000 && (framed == 0 || px == 0)) {
+		watch_given(100, &s, 1);
+		framed += s.frames;
+		if (s.frames > 0)
+			last = s.last;
+		ASSERT(s.adds == 0 && s.fds == 0 && s.copied == 0,
+		    "no BUF_ADD, no fd, none copied");
+		for (j = 0; s.frames > 0 && j < 4; j++)
+			if (g[j].serial == s.last)
+				px = dmabuf_pixel(g[j].fd, g[j].stride, 10, 10) &
+				    0xffffff;
+	}
+	printf("    %d frames on dom0's buffers, pixel 0x%06x\n", framed, px);
+	ASSERT(framed >= 1 && last >= 101 && last <= 104,
+	    "BUF_FRAME names a serial dom0 gave");
+	ASSERT(px == 0x003366, "the window's pixels in dom0's buffer");
+
+	/* Held: at most four framed, then a release lets one out. */
+	nheld = 0;
+	for (i = 0; i < 12; i++) {
+		msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+		msg.hdr.len = sizeof(msg.u.surface_configure);
+		msg.u.surface_configure.surface_id = id;
+		msg.u.surface_configure.width = (uint64_t)(600 - 20 * i);
+		msg.u.surface_configure.height = 480;
+		(void)bus_conn_send(&bus, &msg);
+		watch_given(100, &s, 0);
+		for (j = 0; j < s.frames && j < 8 && nheld < 8; j++)
+			held[nheld++] = s.serial[j];
+	}
+	printf("    held: %d frames while no release came\n", nheld);
+	ASSERT(nheld == 4, "four buffers framed and held, then frames wait");
+	send_buf_release(held, 4);
+	watch_given(500, &s, 1);
+	ASSERT(s.frames > 0, "a release lets the owed frame out");
+
+	/* A new epoch: a pick again, nothing removed; a late give dropped. */
+	send_buf_formats(2, rdev, 1);
+	ASSERT(give_bufs(dev, 1, 105, &late, 1) == 0, "a give of epoch 1, "
+	    "late");
+	watch_given(300, &s, 1);
+	ASSERT(s.picks == 1 && s.pick.epoch == 2 && s.pick.n == 1 &&
+	    s.removes == 0 && s.frames == 0 && s.copied == 0,
+	    "epoch 2: one pick, nothing removed, no frame till a give");
+	ASSERT(give_bufs(dev, 2, 201, g2, 4) == 0, "epoch 2's given");
+	msg.u.surface_configure.width = 500;
+	(void)bus_conn_send(&bus, &msg);
+	watch_given(500, &s, 1);
+	ASSERT(s.frames > 0 && s.last >= 201 && s.last <= 204,
+	    "epoch 2's frames on its own buffers");
+
+	/* n 0: none picked, frames copied. */
+	send_buf_formats(3, rdev, 0);
+	watch_given(1000, &s, 1);
+	printf("    n 0: pick n %llu, %d copied\n",
+	    (unsigned long long)s.pick.n, s.copied);
+	ASSERT(s.picks == 1 && s.pick.epoch == 3 && s.pick.n == 0 &&
+	    s.pick.modifier == 0, "n 0: a pick of none");
+	ASSERT(s.copied > 0 && s.frames == 0, "n 0: frames copied");
+
+	given_free(g, 4);
+	given_free(g2, 4);
+	given_free(&late, 1);
+	gbm_device_destroy(dev);
+	(void)close(dri);
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+	printf("  PASS  dmabuf_given\n");
+	pass_count++;
+}
+
 /* The messages in the next ms, *frames BUF_FRAMEs, each released at once. */
 static int
 count_dmabuf_msgs(int ms, int *frames)
@@ -4458,7 +4767,7 @@ test_dmabuf_hidden(void)
 	scrotwmd_pid = launch_scrotwmd(&bus_fd);
 	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
 	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
+	rv = handshake_minor(BUS_MINOR_GPU_FRAME);
 	ASSERT(rv == 0, "handshake");
 	shm_fd = -1;
 	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
@@ -4702,6 +5011,7 @@ main(void)
 	test_spawn_chromium();
 	test_dmabuf_frames();
 	test_dmabuf_hidden();
+	test_dmabuf_given();
 	test_copy_read();
 	test_firefox_frames();
 

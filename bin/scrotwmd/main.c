@@ -35,6 +35,7 @@
  */
 
 #include "bin/scrotwmd/frame_copy.h"
+#include "bin/scrotwmd/frame_give.h"
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_frame.h"
 #include "bin/scrotwmd/guest_gpu.h"
@@ -76,6 +77,7 @@
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
+#include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/interfaces/wlr_output.h>
 #include <wlr/render/allocator.h>
@@ -223,6 +225,14 @@ static struct {
 } dbs;
 static void	bus_handle_buf_formats(struct bus_msg *);
 static void	bus_handle_buf_release(struct bus_msg *);
+static void	bus_handle_buf_give(struct bus_msg *);
+/*
+ * At minor 7 dom0 gives the buffers (frame_give.h), and the swapchain is
+ * made on gv_alloc, which wraps them.
+ */
+static struct fgv		 gv;
+static struct wlr_allocator	 gv_alloc;
+static const struct wlr_allocator_interface gv_alloc_impl;
 /* Copy mode's reads out dropped, the next whole (frame_copy.h). */
 static void	fcopy_drop(int);
 
@@ -2248,6 +2258,9 @@ bus_handle_msg(struct bus_msg *msg)
 	case BUS_MSG_BUF_RELEASE:
 		bus_handle_buf_release(msg);
 		break;
+	case BUS_MSG_BUF_GIVE:
+		bus_handle_buf_give(msg);
+		break;
 	case BUS_MSG_KEYMAP:
 		bus_handle_keymap();
 		break;
@@ -2690,7 +2703,103 @@ swd_renderer_lost(struct wl_listener *listener, void *data)
  * own fence before it is named (dbuf_wait), its buffer locked
  * meanwhile, and a buffer's BUF_ADD goes with its first frame, after a
  * fence past its create.
+ *
+ * A dom0 of minor 7 makes the buffers (doc/design-dom0-buffers.md): at
+ * each BUF_FORMATS the session answers BUF_PICK, the one modifier its
+ * own allocator takes of dom0's, or none and it copies; dom0 gives the
+ * epoch's buffers (BUF_GIVE), and the swapchain is made on gv_alloc,
+ * which wraps them.  No BUF_ADD, no BUF_REMOVE: the serials are dom0's.
+ * A guest stays as above: its bus carries no fd.
  */
+
+/* dom0 gives the buffers: minor 7, and not a guest. */
+static int
+dbuf_given(void)
+{
+	return (!guest && bus.peer_minor >= BUS_MINOR_GPU_GIVE);
+}
+
+/* A buffer dom0 gave, wrapped: its fd a copy of the store's. */
+struct gv_buffer {
+	struct wlr_buffer		 base;
+	struct wlr_dmabuf_attributes	 a;	/* every plane on fd[0] */
+	uint64_t			 serial;
+};
+
+static void
+gv_buffer_destroy(struct wlr_buffer *wb)
+{
+	struct gv_buffer	*b = wl_container_of(wb, b, base);
+
+	wlr_buffer_finish(wb);
+	fgv_unwrapped(&gv, b->serial);
+	(void)close(b->a.fd[0]);
+	free(b);
+}
+
+static bool
+gv_buffer_get_dmabuf(struct wlr_buffer *wb, struct wlr_dmabuf_attributes *a)
+{
+	struct gv_buffer	*b = wl_container_of(wb, b, base);
+
+	*a = b->a;
+	return (true);
+}
+
+static const struct wlr_buffer_impl gv_buffer_impl = {
+	.destroy = gv_buffer_destroy,
+	.get_dmabuf = gv_buffer_get_dmabuf,
+};
+
+/*
+ * The swapchain's next buffer: one dom0 gave this epoch, of the size and
+ * the modifier picked, not wrapped now and not held by dom0; NULL, none
+ * yet (fgv_next).
+ */
+static struct wlr_buffer *
+gv_alloc_create(struct wlr_allocator *alloc, int w, int h,
+    const struct wlr_drm_format *fmt)
+{
+	struct fgv_buf		*g;
+	struct gv_buffer	*b;
+	int			 fd, p;
+
+	(void)alloc;
+	if (fmt->format != DRM_FORMAT_XRGB8888 || fmt->len != 1 ||
+	    (g = fgv_next(&gv, w, h, fmt->modifiers[0])) == NULL)
+		return (NULL);
+	if ((b = calloc(1, sizeof(*b))) == NULL ||
+	    (fd = fcntl(g->fd, F_DUPFD_CLOEXEC, 0)) < 0) {
+		free(b);
+		fgv_unwrapped(&gv, g->ba.serial);
+		return (NULL);
+	}
+	wlr_buffer_init(&b->base, &gv_buffer_impl, w, h);
+	b->serial = g->ba.serial;
+	b->a.width = w;
+	b->a.height = h;
+	b->a.format = DRM_FORMAT_XRGB8888;
+	b->a.modifier = g->ba.modifier;
+	b->a.n_planes = (int)g->ba.planes;
+	for (p = 0; p < b->a.n_planes; p++) {
+		b->a.offset[p] = (uint32_t)g->ba.offset[p];
+		b->a.stride[p] = (uint32_t)g->ba.stride[p];
+		b->a.fd[p] = fd;
+	}
+	return (&b->base);
+}
+
+/* Static, made once in main and never destroyed. */
+static void
+gv_alloc_destroy(struct wlr_allocator *alloc)
+{
+	(void)alloc;
+}
+
+static const struct wlr_allocator_interface gv_alloc_impl = {
+	.create_buffer = gv_alloc_create,
+	.destroy = gv_alloc_destroy,
+};
 /* 0 sent, -1 not: said. */
 static int
 dbuf_send(struct bus_msg *msg, int fd)
@@ -2729,6 +2838,9 @@ dbuf_why(void)
 		return (gfr_why(&renderer_fences, dbs.bf.rdev));
 	if (dbs.bf.rdev != renderer_rdev)
 		return ("dom0's render node is not this one");
+	/* After a renderer loss: the epoch's answer stands. */
+	if (dbuf_given() && gv.answered && !gv.picked)
+		return ("it picked none this epoch");
 	return (NULL);
 }
 
@@ -2758,11 +2870,17 @@ dbuf_drop(void)
 	for (i = 0; i < SWD_BUF_SLOTS; i++) {
 		if (dbs.s[i].b == NULL)
 			continue;
-		memset(&msg, 0, sizeof(msg));
-		msg.hdr.type = BUS_MSG_BUF_REMOVE;
-		msg.hdr.len = sizeof(msg.u.buf_remove);
-		msg.u.buf_remove.serial = dbs.s[i].serial;
-		(void)dbuf_send(&msg, -1);
+		/*
+		 * A buffer dom0 gave is its own, never removed: what it
+		 * holds stays held in gv till its release.
+		 */
+		if (!dbuf_given()) {
+			memset(&msg, 0, sizeof(msg));
+			msg.hdr.type = BUS_MSG_BUF_REMOVE;
+			msg.hdr.len = sizeof(msg.u.buf_remove);
+			msg.u.buf_remove.serial = dbs.s[i].serial;
+			(void)dbuf_send(&msg, -1);
+		}
 		if (dbs.s[i].held)
 			wlr_buffer_unlock(dbs.s[i].b);
 		memset(&dbs.s[i], 0, sizeof(dbs.s[i]));
@@ -2772,6 +2890,27 @@ dbuf_drop(void)
 		dbs.sc = NULL;
 	}
 	dbs.owed = 0;
+}
+
+/*
+ * The modifier of fmt's this session's allocator takes at w by h, as
+ * dom0's bus_buf_probe asks its own: of a buffer never rendered, so
+ * with no pages.  0, or -1.
+ */
+static int
+dbuf_probe(int w, int h, const struct wlr_drm_format *fmt, uint64_t *mod)
+{
+	struct wlr_dmabuf_attributes	 a;
+	struct wlr_buffer		*b;
+	int				 ok;
+
+	if ((b = wlr_allocator_create_buffer(wl_allocator, w, h, fmt)) ==
+	    NULL)
+		return (-1);
+	if ((ok = wlr_buffer_get_dmabuf(b, &a)))
+		*mod = a.modifier;
+	wlr_buffer_drop(b);
+	return (ok ? 0 : -1);
 }
 
 /*
@@ -2810,8 +2949,22 @@ dbuf_start(void)
 	fmt.format = DRM_FORMAT_XRGB8888;
 	fmt.len = fmt.capacity = (size_t)dbs.bf.n;
 	fmt.modifiers = mods;
-	if ((dbs.sc = wlr_swapchain_create(wl_allocator, w, h, &fmt)) ==
-	    NULL) {
+	/*
+	 * dom0 gives: the one modifier of its this session's allocator
+	 * takes, picked once an epoch, and the swapchain on it alone.
+	 */
+	if (dbuf_given()) {
+		if (!gv.answered &&
+		    dbuf_probe(w, h, &fmt, &gv.modifier) != 0) {
+			wlr_log(WLR_ERROR, "frames copied (no buffer of this "
+			    "GPU's on dom0's modifiers)");
+			return (-1);
+		}
+		mods[0] = gv.modifier;
+		fmt.len = 1;
+	}
+	if ((dbs.sc = wlr_swapchain_create(dbuf_given() ? &gv_alloc :
+	    wl_allocator, w, h, &fmt)) == NULL) {
 		wlr_log(WLR_ERROR, "frames copied (no swapchain on dom0's "
 		    "modifiers)");
 		return (-1);
@@ -2819,6 +2972,31 @@ dbuf_start(void)
 	dbs.whole = 1;
 	wlr_output_update_needs_frame(headless_output);
 	return (0);
+}
+
+/*
+ * To a dom0 that gives, the epoch's one BUF_PICK: in dma-buf mode the
+ * modifier picked, n 1; else n 0, and the session copies.  The answer
+ * stands for the epoch, past a renderer loss (dbuf_why).
+ */
+static void
+dbuf_pick(void)
+{
+	struct bus_msg	msg;
+
+	if (!dbuf_given())
+		return;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_BUF_PICK;
+	msg.hdr.len = sizeof(msg.u.buf_pick);
+	msg.u.buf_pick.epoch = gv.bf.epoch;
+	if (dbs.sc != NULL) {
+		msg.u.buf_pick.n = 1;
+		msg.u.buf_pick.modifier = gv.modifier;
+	}
+	gv.answered = 1;
+	gv.picked = dbs.sc != NULL;
+	(void)dbuf_send(&msg, -1);
 }
 
 /*
@@ -2836,13 +3014,18 @@ bus_handle_buf_formats(struct bus_msg *msg)
 		wlr_log(WLR_ERROR, "BUF_FORMATS: invalid payload");
 		return;
 	}
-	if (headless_output == NULL)
+	/* dom0's buffers of the old epoch go as their wraps do. */
+	fgv_epoch(&gv, &msg->u.buf_formats);
+	if (headless_output == NULL) {
+		dbuf_pick();
 		return;
+	}
 	/* A copy built before is of the old epoch: never sent after. */
 	copy_drop();
 	dbuf_drop();
 	dbs.bf = msg->u.buf_formats;
 	if ((why = dbuf_why()) == NULL && dbuf_start() == 0) {
+		dbuf_pick();
 		if (!was)
 			wlr_log(WLR_INFO, "frames as dma-bufs, %llu modifiers "
 			    "at %llux%llu", (unsigned long long)dbs.bf.n,
@@ -2850,6 +3033,7 @@ bus_handle_buf_formats(struct bus_msg *msg)
 			    (unsigned long long)dbs.bf.height);
 		return;
 	}
+	dbuf_pick();
 	if (why != NULL && (was || !dbs.said)) {
 		dbs.said = 1;
 		wlr_log(WLR_INFO, "frames copied (%s)", why);
@@ -2870,13 +3054,44 @@ bus_handle_buf_release(struct bus_msg *msg)
 		wlr_log(WLR_ERROR, "BUF_RELEASE: invalid payload");
 		return;
 	}
-	for (i = 0; i < msg->u.buf_release.n; i++)
+	for (i = 0; i < msg->u.buf_release.n; i++) {
+		fgv_released(&gv, msg->u.buf_release.serial[i]);
 		for (j = 0; j < SWD_BUF_SLOTS; j++)
 			if (dbs.s[j].held && dbs.s[j].serial ==
 			    msg->u.buf_release.serial[i]) {
 				dbs.s[j].held = 0;
 				wlr_buffer_unlock(dbs.s[j].b);
 			}
+	}
+	if (dbs.owed) {
+		dbs.owed = 0;
+		wlr_output_schedule_frame(headless_output);
+	}
+}
+
+/*
+ * BUF_GIVE: a buffer dom0 made for the epoch, its fd beside it, kept in
+ * gv (fgv_take); a frame owed is built.  One of an epoch gone is late,
+ * not wrong.  Anything else is dom0's bug, and stops here.
+ */
+static void
+bus_handle_buf_give(struct bus_msg *msg)
+{
+	const char	*why;
+	int		 fd = bus_conn_take_fd(&bus);
+
+	if (!dbuf_given() || msg->u.buf_give.epoch != gv.bf.epoch) {
+		if (fd >= 0)
+			(void)close(fd);
+		wlr_log(dbuf_given() ? WLR_DEBUG : WLR_ERROR, "BUF_GIVE: %s",
+		    dbuf_given() ? "of an epoch gone" : "from a dom0 that "
+		    "does not give");
+		return;
+	}
+	if ((why = fgv_take(&gv, &msg->u.buf_give, fd)) != NULL) {
+		wlr_log(WLR_ERROR, "BUF_GIVE: %s", why);
+		return;
+	}
 	if (dbs.owed) {
 		dbs.owed = 0;
 		wlr_output_schedule_frame(headless_output);
@@ -2891,6 +3106,7 @@ static uint64_t
 dbuf_serial(struct wlr_buffer *b)
 {
 	struct wlr_dmabuf_attributes	 a;
+	struct gv_buffer		*gb;
 	struct bus_msg			 msg;
 	size_t				 i, slot = SWD_BUF_SLOTS;
 	uint32_t			 res = 0;
@@ -2901,6 +3117,17 @@ dbuf_serial(struct wlr_buffer *b)
 			return (dbs.s[i].serial);
 		if (dbs.s[i].b == NULL && slot == SWD_BUF_SLOTS)
 			slot = i;
+	}
+	/* dom0 gave it: its serial is dom0's, and dom0 has it. */
+	if (dbuf_given()) {
+		if (slot == SWD_BUF_SLOTS || b->impl != &gv_buffer_impl) {
+			wlr_log(WLR_ERROR, "a frame buffer dom0 did not give");
+			return (0);
+		}
+		gb = wl_container_of(b, gb, base);
+		dbs.s[slot].b = b;
+		dbs.s[slot].serial = gb->serial;
+		return (dbs.s[slot].serial);
 	}
 	if (slot == SWD_BUF_SLOTS || !wlr_buffer_get_dmabuf(b, &a) ||
 	    a.n_planes < 1 || a.n_planes > BUS_BUF_PLANES) {
@@ -2971,6 +3198,7 @@ dbuf_send_frame(struct wlr_buffer *b, const struct bus_buf_frame *bf)
 			dbs.s[i].held = 1;
 			wlr_buffer_lock(b);
 		}
+	fgv_framed(&gv, serial);
 	dbs.whole = 0;
 }
 
@@ -3848,11 +4076,13 @@ output_frame_handler(struct wl_listener *listener, void *data)
 			wlr_output_state_finish(&state);
 			/*
 			 * In dma-buf mode: every buffer dom0's, built at a
-			 * release; none held, the swapchain cannot draw on
-			 * dom0's modifiers (no memory, a modifier this GPU
-			 * cannot render): copy from now on.
+			 * release, or one dom0 is still to give; none held,
+			 * the swapchain cannot draw on dom0's modifiers (no
+			 * memory, a modifier this GPU cannot render): copy
+			 * from now on.
 			 */
-			if (dbs.sc != NULL && dbuf_held() > 0)
+			if (dbs.sc != NULL && (dbuf_held() > 0 ||
+			    (dbuf_given() && fgv_waiting(&gv))))
 				dbs.owed = 1;
 			else if (dbs.sc != NULL) {
 				wlr_log(WLR_ERROR, "frames copied (no frame "
@@ -4517,6 +4747,9 @@ main(int argc, char *argv[])
 	 * client's buffer is only ever read here.
 	 */
 	swd_renderer_pair();
+	/* The allocator of dom0's buffers: one for the life, as gv. */
+	fgv_init(&gv);
+	wlr_allocator_init(&gv_alloc, &gv_alloc_impl, WLR_BUFFER_CAP_DMABUF);
 	{
 		static const uint32_t	shm_formats[] = {
 			DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888,

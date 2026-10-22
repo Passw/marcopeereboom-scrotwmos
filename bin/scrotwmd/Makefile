@@ -83,7 +83,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
-OBJS = $(B)/main.o $(B)/frame_copy.o $(B)/guest.o $(B)/guest_frame.o \
+OBJS = $(B)/main.o $(B)/frame_copy.o $(B)/frame_give.o $(B)/guest.o \
+	$(B)/guest_frame.o \
 	$(B)/guest_gpu.o \
 	$(B)/guest_kms.o $(B)/guest_mesa.o $(B)/guest_nv.o \
 	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
@@ -109,6 +110,9 @@ $(NOREAD): $(NOREAD_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcom
 
 $(B)/frame_copy.o: frame_copy.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_copy.c
+
+$(B)/frame_give.o: frame_give.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_give.c
 
 $(B)/guest.o: guest.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
@@ -190,7 +194,8 @@ VENUS = $(A)/venus.o
 # guest_vk.c: Mesa installs none (as bin/vmm-gfx/Makefile's MESA_INC).
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
-AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/guest.o \
+AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/frame_give.o \
+	$(A)/obj/guest.o \
 	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
 	$(A)/obj/guest_nv.o \

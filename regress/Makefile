@@ -59,6 +59,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_vm_d0 \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
+	$(B)/test_frame_give \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
 	$(B)/test_guest_mesa \
 	$(B)/test_guest_nvver \
@@ -149,6 +150,11 @@ $(B)/test_fbuf: test_fbuf.c ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h | $(
 # swm_frame_clip from libswm.
 $(B)/test_vm_frames: test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h ../vmm/vgpu_frame.h $(LIBSWM) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM)
+
+# What a container's scrotwmd keeps of the buffers dom0 gives
+# (frame_give.c), each buffer a pipe.
+$(B)/test_frame_give: test_frame_give.c ../bin/scrotwmd/frame_give.c ../bin/scrotwmd/frame_give.h $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_frame_give.c ../bin/scrotwmd/frame_give.c -L$(BUILDDIR)/lib/libbus -lbus
 
 # A VM's scrotwmd sending its frames as dma-bufs (guest_frame.c), on
 # fakes of the guest's DRM: libdrm's calls are the test's own, so no
@@ -1378,8 +1384,10 @@ $(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
+# GBM: the test plays a dom0 that gives its buffers (dmabuf_given).
 $(B)/test_e2e: test_e2e.c $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) $(LDFLAGS) -o $@ test_e2e.c \
+	    -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT) $$(pkg-config --libs gbm)
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 WP_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
@@ -1535,6 +1543,7 @@ SUITES = test_tally \
 	test_gpu_cfg \
 	test_fbuf \
 	test_vm_frames \
+	test_frame_give \
 	test_guest_frame \
 	test_guest_gpu \
 	test_guest_fb \
@@ -1699,6 +1708,12 @@ $(OK)/test_fbuf: $(B)/test_fbuf | $(OK)
 $(OK)/test_vm_frames: $(B)/test_vm_frames | $(OK)
 	@echo "=== Running dom0's end of a VM's frame channel tests ==="
 	@$(B)/test_vm_frames
+	@echo ""
+	@touch $@
+
+$(OK)/test_frame_give: $(B)/test_frame_give | $(OK)
+	@echo "=== Running the buffers dom0 gives tests (scrotwmd's store) ==="
+	@$(B)/test_frame_give
 	@echo ""
 	@touch $@
 
