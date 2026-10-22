@@ -60,6 +60,7 @@
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
+#include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/sysfs.h"	/* sys_uevent: the ESP's PARTUUID */
@@ -2636,6 +2637,7 @@ out:
  */
 struct world_in {
 	const char	*store, *fill, *repo, *own, *efi, *newfile;
+	const char	*swmdata;		/* its gpu: the held GPUs' records */
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
@@ -2801,9 +2803,70 @@ unlink_said(int dirfd, const char *name, const char *what)
 }
 
 /*
+ * The records and notes of master's held GPUs in swmdata's gpu
+ * (doc/design-gpu-handoff.md, "The record"), removed.  Each is named by a
+ * GPU's identity and the master, and a GPU may have left the box, so no
+ * name is made: each file there that opens under master is the
+ * world's.  swmdata not open (the world removed from a stick): said,
+ * and they stay, sealed under a master no slot holds now; its gpu not
+ * read: said, -1; no gpu there: none.  0, or -1.
+ */
+static int
+gpu_recs_del(const char *swmdata, const uint8_t master[KEYS_MASTER_LEN])
+{
+	struct dirent	*de;
+	DIR		*d;
+	uint8_t		*buf, *pt;
+	size_t		 len, ptlen;
+	int		 dfd, fd, rc = 0;
+
+	if (!swmdata_open(swmdata)) {
+		warnx("world: swmdata is not open: its GPU records stay, "
+		    "opened by nothing");
+		return (0);
+	}
+	if ((fd = open(swmdata, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || (dfd = openat(fd, "gpu", O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		if (fd >= 0 && errno == ENOENT) {
+			(void)close(fd);
+			return (0);
+		}
+		warn("world: %s/gpu: its GPU records stay", swmdata);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	if ((d = fdopendir(dfd)) == NULL) {
+		warn("world: %s/gpu: its GPU records stay", swmdata);
+		(void)close(dfd);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if ((de->d_type != DT_REG && de->d_type != DT_UNKNOWN) ||
+		    strlen(de->d_name) != KEYS_BLOB_NAME_LEN)
+			continue;
+		if ((buf = provision_read(dirfd(d), de->d_name, "a GPU record",
+		    KEYS_BLOB_OVERHEAD, GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD,
+		    &len)) == NULL)
+			continue;	/* another's, or not a record */
+		if (keys_blob_open(master, de->d_name, buf, len, &pt,
+		    &ptlen) == 0 && unlink_said(dirfd(d), de->d_name,
+		    "a GPU record of the world") != 0)
+			rc = -1;
+		explicit_bzero(buf, len);
+		free(buf);
+	}
+	(void)closedir(d);
+	return (rc);
+}
+
+/*
  * A world removed by its slots' credentials (from in->newfile or asked),
  * never the opener's: its slots out of keys.wrap first, the commit (*wrote
- * set); then its blobs on the ESP and each image its configs name.  Its
+ * set); then its blobs on the ESP, each image its configs name, and its
+ * held GPUs' records and notes in swmdata (gpu_recs_del).  Its
  * share, the image and the blob naming it, stays (share data
  * is never deleted) -- and is opened by nothing: its key, sealed under
  * the world's master, goes with the world's slots.  0, 1 refused (said),
@@ -2926,6 +2989,8 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	for (j = 0; j < nlab; j++)
 		if (unlink_said(sfd, lab[j], "an image of the world") != 0)
 			rc = -1;
+	if (gpu_recs_del(in->swmdata, k->master[1]) != 0)
+		rc = -1;
 	printf("world: removed%s\n", rc == 0 ? "" : "; some of its files stay");
 out:
 	blob_free(&cfg);
@@ -3064,6 +3129,8 @@ cmd_world(int argc, char **argv)
 		goto out;
 	in.efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	in.swmdata = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
+	    "swmdata mounts at");
 	if ((self = exe_near(NULL)) == NULL || (in.own = own_repo(esp,
 	    &ownp)) == NULL)
 		goto out;

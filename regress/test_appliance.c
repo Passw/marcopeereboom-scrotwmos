@@ -199,6 +199,7 @@
 #include "installer/appliance.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
+#include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 
@@ -5127,11 +5128,40 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 }
 
 /*
+ * A held GPU's record or note of kind under master, in smnt's gpu, as
+ * the monitor reads them (gpu_rom.h): sealed to its name, its plaintext
+ * the size of a note; the name into name.  0, or -1.
+ */
+static int
+gpu_rec_plant(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    int kind, char name[KEYS_BLOB_NAME_LEN + 1])
+{
+	uint8_t	pt[GPU_ROM_NOTE_LEN], out[GPU_ROM_NOTE_LEN +
+	    KEYS_BLOB_OVERHEAD];
+	char	p[700];
+	size_t	n;
+	int	fd, rc = -1;
+
+	memset(pt, 0x5a, sizeof(pt));
+	if (keys_blob_name(master, kind, "0000:01:00.0 10de:28b8 1458:4108",
+	    name) != 0 || (n = keys_blob_seal(master, name, pt, sizeof(pt),
+	    out, sizeof(out))) == 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/gpu/%s", smnt, name);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	if (write(fd, out, n) == (ssize_t)n)
+		rc = 0;
+	(void)close(fd);
+	return (rc);
+}
+
+/*
  * swmtool world on the install session_add_legs left: w2, an A/B world,
  * added -- both slots open, each with its config and root, one home --
  * the install's worlds still open; a credential that opens a world
  * already refused; the world that opened not removed; w2 removed, its
- * slots and images gone.
+ * slots and images gone, and its held GPUs' records in swmdata.
  */
 static void
 world_legs(char *espdev, const char *efi, const char *store)
@@ -5139,7 +5169,9 @@ world_legs(char *espdev, const char *efi, const char *store)
 	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
 	    "\n\n\n\n\nyes\nyes\n\n";
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
+	char			 sd[600], g[3][KEYS_BLOB_NAME_LEN + 1];
 	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
+	uint8_t			 m2[KEYS_MASTER_LEN];
 	char			 sname[KEYS_BLOB_NAME_LEN + 1];
 	size_t			 wlen = 0, ilen = 0;
 	char			 p[700], *wv[9];
@@ -5383,6 +5415,29 @@ world_legs(char *espdev, const char *efi, const char *store)
 	    logged("lwh", "says two slots: give each") &&
 	    slots_of(espdev, efi) == n0 + 2;
 	puts_to(nf, "w2a grape123\nw2b lemon123\n", 0600);
+	/*
+	 * Held GPUs' records in swmdata's gpu, a tmpfs here: w2's record and
+	 * note go with it, the opener's record stays (gpu_recs_del).
+	 */
+	at("swmd", sd, sizeof(sd));
+	(void)mkdir(sd, 0700);
+	ok = ok && mount("none", sd, "tmpfs", 0, "mode=0700") == 0;
+	if (ok) {
+		(void)snprintf(p, sizeof(p), "%s/gpu", sd);
+		ok = mkdir(p, 0700) == 0 &&
+		    mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0;
+	}
+	if (ok) {
+		ok = unwrap(efi, "w2a", "grape123", m2) == 0 &&
+		    unwrap(efi, "marco", "banana12", m0) == 0;
+		(void)umount(efi);
+		ok = ok && gpu_rec_plant(sd, m2, KEYS_BLOB_GPU, g[0]) == 0 &&
+		    gpu_rec_plant(sd, m2, KEYS_BLOB_GPU_NOTE, g[1]) == 0 &&
+		    gpu_rec_plant(sd, m0, KEYS_BLOB_GPU, g[2]) == 0;
+		explicit_bzero(m2, sizeof(m2));
+		explicit_bzero(m0, sizeof(m0));
+		(void)setenv("SWM_SWMDATA", sd, 1);
+	}
 	ok = ok && session_run("lwd", "remove\n", wv) == 0 &&
 	    logged("lwd", "world: removed\n") && conf_as(espdev, efi, "w2a",
 	    "grape123", c[0], sizeof(c[0]), b) != 0 && conf_as(espdev, efi,
@@ -5396,6 +5451,14 @@ world_legs(char *espdev, const char *efi, const char *store)
 	/* Its share stays: share data is never deleted. */
 	(void)snprintf(p, sizeof(p), "%s/%s", store, lab[3]);
 	ok = ok && lstat(p, &sb) == 0;
+	(void)unsetenv("SWM_SWMDATA");
+	for (s = 0; s < 3; s++) {
+		(void)snprintf(p, sizeof(p), "%s/gpu/%s", sd, g[s]);
+		ok = ok && (s < 2 ? lstat(p, &sb) != 0 && errno == ENOENT :
+		    lstat(p, &sb) == 0);
+	}
+	(void)umount(sd);
+	(void)rmdir(sd);
 	if (ok && !mounted_under(efi))
 		PASS();
 	else
