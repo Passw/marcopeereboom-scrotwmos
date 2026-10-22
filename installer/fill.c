@@ -1095,7 +1095,7 @@ cmd_fill(int argc, char **argv)
 		return (upgrade_fill_jail(argv[9], av) != 0);
 	}
 	if (argc == 4 && strcmp(argv[1], "kernels") == 0)
-		return (fill_kernels(argv[2], argv[3]));
+		return (fill_kernels(argv[2], argv[3], -1));
 	if (argc >= 2 && (strcmp(argv[1], "home") == 0 ||
 	    strcmp(argv[1], "share") == 0))
 		return (fill_home(argc - 1, argv + 1,

@@ -62,6 +62,7 @@ struct kernels_ent {
 struct kernels_lay {
 	const char		*src;
 	const char		*old;
+	int			 host;	/* the store's image, its room; -1 none */
 	const uint8_t		*pub;
 	size_t			 publen;
 	uint8_t			*index, *sig;
@@ -147,16 +148,35 @@ index_parse(struct kernels_lay *l)
 	return (0);
 }
 
+/* Whether the file system under fd has need bytes free; said if not. */
+static int
+room(int fd, const char *what, uint64_t need)
+{
+	struct statvfs	sv;
+
+	if (fstatvfs(fd, &sv) != 0) {
+		warn("kernels: %s: statvfs", what);
+		return (-1);
+	}
+	if ((uint64_t)sv.f_bavail * sv.f_frsize < need) {
+		warnx("kernels: %s has %llu KiB free, the kernels need %llu",
+		    what, (unsigned long long)sv.f_bavail * sv.f_frsize >> 10,
+		    (unsigned long long)need >> 10);
+		return (-1);
+	}
+	return (0);
+}
+
 /*
  * Each blob kept from the old store (its bytes hash to its name) or
  * unpacked from the release: the size its zstd frame says it unpacks to,
- * within KERNELS_BLOB_MAX.  The sum of those against the room in next.
+ * within KERNELS_BLOB_MAX.  The sum of those against the room in next
+ * and, when l->host is open, in the file system under the store's image.
  * 0, or -1 said.
  */
 static int
 plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 {
-	struct statvfs		 sv;
 	struct stat		 st;
 	unsigned long long	 n;
 	uint64_t		 need;
@@ -199,16 +219,10 @@ plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 		e->size = n;
 		need += n;
 	}
-	if (fstatvfs(newfd, &sv) != 0) {
-		warn("kernels: statvfs");
+	/* The store's image is sparse: swmdata gives it its blocks. */
+	if (room(newfd, "the store", need) != 0 ||
+	    (l->host >= 0 && room(l->host, "swmdata", need) != 0))
 		return (-1);
-	}
-	if ((uint64_t)sv.f_bavail * sv.f_frsize < need) {
-		warnx("kernels: the store has %llu KiB free, the kernels need "
-		    "%llu", (unsigned long long)sv.f_bavail * sv.f_frsize >> 10,
-		    (unsigned long long)need >> 10);
-		return (-1);
-	}
 	return (0);
 }
 
@@ -457,7 +471,7 @@ out:
 }
 
 int
-kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
+kernels_lay(const char *src, const char *mnt, int host, const uint8_t *pub,
     size_t publen)
 {
 	struct kernels_lay	 l;
@@ -477,6 +491,7 @@ kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
 	}
 	l.src = src;
 	l.old = path;
+	l.host = host;
 	l.pub = pub;
 	l.publen = publen;
 	/* The index and its signature read once; these bytes are laid. */
@@ -513,7 +528,7 @@ out:
 }
 
 int
-fill_kernels(const char *src, const char *mnt)
+fill_kernels(const char *src, const char *mnt, int host)
 {
 	const uint8_t	*pub;
 	size_t		 publen;
@@ -524,7 +539,7 @@ fill_kernels(const char *src, const char *mnt)
 	}
 	if ((pub = appliance_kernel_key(&publen)) == NULL)
 		return (1);
-	return (kernels_lay(src, mnt, pub, publen) != 0);
+	return (kernels_lay(src, mnt, host, pub, publen) != 0);
 }
 
 /* url/name fetched by curl (argv, no shell) to dir/name, at most max. */

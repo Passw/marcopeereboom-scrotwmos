@@ -408,16 +408,17 @@ int	fill_dir_gone(const char *path);
  * bytes, a signify public key's body) before anything is written; each
  * blob the index names kept from the store there when its bytes hash to
  * its name, else unpacked from src's <sha256>.zst (one zstd frame, its
- * size within KERNELS_BLOB_MAX, the room checked first) as
+ * size within KERNELS_BLOB_MAX, the room checked first: the store's, and
+ * when host is open, the file system under the store's image, host) as
  * <sha256>.partial, hashed as written, synced and renamed; the index and
  * its signature last; synced, every blob read back against its digest,
  * then swapped in whole (fill_dir_replace).  0, or -1 said, the store as
  * it was.  fill_kernels: swmtool fill kernels, under the kernel key
  * built in.
  */
-int	kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
-	    size_t publen);
-int	fill_kernels(const char *src, const char *mnt);
+int	kernels_lay(const char *src, const char *mnt, int host,
+	    const uint8_t *pub, size_t publen);
+int	fill_kernels(const char *src, const char *mnt, int host);
 /*
  * The release's VM kernels at url, http or https, fetched by curl into
  * dir, a private directory: the index and its signature, checked under

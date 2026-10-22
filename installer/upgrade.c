@@ -4230,7 +4230,7 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 	/* update's VM kernels before its packages: each stands alone. */
 	if (rc == 0 && in->update) {
 		printf("swmtool: the VM kernels\n");
-		rc = fill_kernels(in->kernels, in->kr.mnt) != 0;
+		rc = fill_kernels(in->kernels, in->kr.mnt, in->kr.fd) != 0;
 	}
 	for (n = 0; rc == 0 && n < in->nr; n++) {
 		if (in->nr > 1) {

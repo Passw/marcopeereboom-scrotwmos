@@ -1220,9 +1220,13 @@ dir_of(const char *name)
 	return (p);
 }
 
-/* kernels_lay of dir/<src> into dir/<mnt>, its stderr caught. */
+/*
+ * kernels_lay of dir/<src> into dir/<mnt>, host the store image's file
+ * (-1 none), its stderr caught.
+ */
 struct lay_args {
 	const char	*src, *mnt;
+	int		 host;
 };
 
 static int
@@ -1237,13 +1241,13 @@ lay_in(void *arg)
 	at(l->mnt, m, sizeof(m));
 	if ((pub = appliance_kernel_key(&len)) == NULL)
 		return (-1);
-	return (kernels_lay(s, m, pub, len));
+	return (kernels_lay(s, m, l->host, pub, len));
 }
 
 static int
-lay(const char *src, const char *mnt, char *buf, size_t cap)
+lay(const char *src, const char *mnt, int host, char *buf, size_t cap)
 {
-	struct lay_args	l = { src, mnt };
+	struct lay_args	l = { src, mnt, host };
 
 	return (caught(lay_in, &l, buf, cap));
 }
@@ -8059,7 +8063,7 @@ main(int argc, char **argv)
 		at("km/" KERNELS_DIR ".new/half.partial", p, sizeof(p));
 		if (ok)
 			puts_to(p, "half\n", 0644);
-		ok = ok && lay("kl", "km", buf, sizeof(buf)) == 0 &&
+		ok = ok && lay("kl", "km", -1, buf, sizeof(buf)) == 0 &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
 		if (ok)
@@ -8078,7 +8082,7 @@ main(int argc, char **argv)
 		    "cp '%s/index' '%s/index.sig' '%s'", dir_of("ki"),
 		    dir_of("ki"), dir_of("kl"), dir_of("kl"), dir_of("ki"));
 		ok = ok && system(cmd) == 0 &&
-		    lay("ki", "km", buf, sizeof(buf)) == 0 &&
+		    lay("ki", "km", -1, buf, sizeof(buf)) == 0 &&
 		    store_is("km", "kl", ks, 3);
 		for (i = 0; ok && i < 3; i++)
 			ok = ino_of("km", ks[i]) == ino[i];
@@ -8089,7 +8093,7 @@ main(int argc, char **argv)
 
 		/* A new release: two blobs shared, one new, one gone. */
 		TEST("kernels: a new release, the shared kept, the old gone");
-		ok = lay("kn", "km", buf, sizeof(buf)) == 0 &&
+		ok = lay("kn", "km", -1, buf, sizeof(buf)) == 0 &&
 		    store_is("km", "kn", kn, 3) &&
 		    ino_of("km", kn[0]) == ino[1] &&
 		    ino_of("km", kn[1]) == ino[2] && ino_of("km", ks[0]) == 0;
@@ -8104,13 +8108,13 @@ main(int argc, char **argv)
 		 * zstd frame, a blob that unpacks to bytes not its name.
 		 */
 		TEST("kernels: refused, the store kept: sig, frame, digest");
-		ok = lay("kl", "km", buf, sizeof(buf)) == 0 &&
+		ok = lay("kl", "km", -1, buf, sizeof(buf)) == 0 &&
 		    store_is("km", "kl", ks, 3);
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && cp -R '%s' "
 		    "'%s' && echo 'kf9 1 x x' >> '%s/index'", dir_of("kb1"),
 		    dir_of("kn"), dir_of("kb1"), dir_of("kb1"));
 		ok = ok && system(cmd) == 0 &&
-		    lay("kb1", "km", buf, sizeof(buf)) != 0 &&
+		    lay("kb1", "km", -1, buf, sizeof(buf)) != 0 &&
 		    strstr(buf, "signature does not verify") != NULL &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
@@ -8118,7 +8122,7 @@ main(int argc, char **argv)
 		    "'%s' && echo garbage > '%s/%s.zst'", dir_of("kb2"),
 		    dir_of("kn"), dir_of("kb2"), dir_of("kb2"), kn[2]);
 		ok = ok && system(cmd) == 0 &&
-		    lay("kb2", "km", buf, sizeof(buf)) != 0 &&
+		    lay("kb2", "km", -1, buf, sizeof(buf)) != 0 &&
 		    strstr(buf, "not a zstd frame") != NULL &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
@@ -8127,7 +8131,7 @@ main(int argc, char **argv)
 		    dir_of("kn"), dir_of("kb3"), dir_of("kl"), ks[0],
 		    dir_of("kb3"), kn[2]);
 		ok = ok && system(cmd) == 0 &&
-		    lay("kb3", "km", buf, sizeof(buf)) != 0 &&
+		    lay("kb3", "km", -1, buf, sizeof(buf)) != 0 &&
 		    strstr(buf, "does not unpack to the digest") != NULL &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
@@ -8150,11 +8154,46 @@ main(int argc, char **argv)
 				    NULL) != 0 || mount("tmpfs", p, "tmpfs", 0,
 				    "size=512k") != 0)
 					_exit(2);
-				_exit(lay("kbig", "ksmall", buf,
+				_exit(lay("kbig", "ksmall", -1, buf,
 				    sizeof(buf)) != 0 &&
 				    strstr(buf, "KiB free") != NULL &&
 				    absent("ksmall/" KERNELS_DIR) &&
 				    absent("ksmall/" KERNELS_DIR ".new") ?
+				    0 : 1);
+			}
+			ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid &&
+			    WIFEXITED(st) && WEXITSTATUS(st) == 0;
+			if (ok)
+				PASS();
+			else
+				FAILM("taken, or a store was left");
+		}
+
+		/*
+		 * The store has room, the file system under its image not
+		 * (a sparse image on a full swmdata): refused the same.
+		 */
+		TEST("kernels: swmdata without room, refused first; no store");
+		at("khost", p, sizeof(p));
+		ok = mkdir(dir_of("kroom"), 0755) == 0 && mkdir(p, 0755) == 0;
+		if (geteuid() != 0)
+			SKIPM("needs root (a small tmpfs)");
+		else {
+			if (ok && (pid = fork()) == 0) {
+				int	img;
+
+				if (unshare(CLONE_NEWNS) != 0 ||
+				    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE,
+				    NULL) != 0 || mount("tmpfs", p, "tmpfs", 0,
+				    "size=512k") != 0 ||
+				    (img = open(dir_of("khost/img"), O_RDWR |
+				    O_CREAT | O_CLOEXEC, 0600)) < 0)
+					_exit(2);
+				_exit(lay("kbig", "kroom", img, buf,
+				    sizeof(buf)) != 0 &&
+				    strstr(buf, "swmdata has") != NULL &&
+				    absent("kroom/" KERNELS_DIR) &&
+				    absent("kroom/" KERNELS_DIR ".new") ?
 				    0 : 1);
 			}
 			ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid &&
