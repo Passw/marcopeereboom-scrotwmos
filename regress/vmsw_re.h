@@ -156,9 +156,9 @@
 			"100\\.64\\.0\\.13$"
 #define RE_F_PROBE0	"gw=R nat=T124$"
 /* A container on the switch (stage 5; runs 4 and 5). */
-#define RE_CT_SWITCH_F	RE_DOM0 "session %s: nat, on the switch: the net VM " \
+#define RE_CT_SWITCH_F	RE_DOM0 "session %s: guest, on the switch: the net VM " \
 			"routes it$"
-#define RE_CT_NONE_F	RE_DOM0 "session %s: nat, but no net VM routes it: " \
+#define RE_CT_NONE_F	RE_DOM0 "session %s: guest, but no net VM routes it: " \
 			"no network$"
 #define RE_PORT_F	RE_DOM0 "session %s: net port tag [0-9]+, guest "
 /*
@@ -427,11 +427,11 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_F_DNS2, NULL, "swmdns 198.51.100.1 nameserver 100.64.0.13",
 	    "swmdns 198.51.100.1 nameserver 100.64.0.9" },
 	{ RE_F_PROBE0, NULL, "swmprob0 gw=R nat=T124", "swmprob0 gw=R nat=R" },
-	{ RE_CT_SWITCH_F, "ctsw", "swm-wl: session ctsw: nat, on the switch: "
-	    "the net VM routes it", "swm-wl: session ctsw: nat, but no net VM "
+	{ RE_CT_SWITCH_F, "ctsw", "swm-wl: session ctsw: guest, on the switch: "
+	    "the net VM routes it", "swm-wl: session ctsw: guest, but no net VM "
 	    "routes it: no network" },
-	{ RE_CT_NONE_F, "ctsw", "swm-wl: session ctsw: nat, but no net VM "
-	    "routes it: no network", "swm-wl: session ctsw: nat, as uid 0: no "
+	{ RE_CT_NONE_F, "ctsw", "swm-wl: session ctsw: guest, but no net VM "
+	    "routes it: no network", "swm-wl: session ctsw: guest, as uid 0: no "
 	    "network" },
 	{ RE_PORT_F, "ctsw", "swm-wl: session ctsw: net port tag 2, guest "
 	    "100.64.0.10", "swm-wl: session ctswx: net port tag 2, guest "

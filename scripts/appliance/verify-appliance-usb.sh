@@ -570,7 +570,7 @@ boot_world() {
 		_net="the uplink in its own netns, the session on the switch"
 		set -- --want "monitor: uplink auto is " \
 		    --want ", in a netns of its own" \
-		    --want "session ab: nat, on the switch: the net VM routes it" \
+		    --want "session ab: guest, on the switch: the net VM routes it" \
 		    --nogo "uplink auto: no wired NIC" \
 		    --until "session vm3: launched"
 		# The compositor launches ab, vm1, vm2, vm3 in turn, each VM

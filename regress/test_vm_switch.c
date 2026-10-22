@@ -2304,7 +2304,7 @@ run2(void)
 		return (0);
 	}
 	conf_head(f);
-	conf_session(f, SW, "switch", SW_UID);
+	conf_session(f, SW, "guest", SW_UID);
 	fprintf(f, "workspace_session[1]\t= %s\n", SW);
 	fprintf(f, "session_default\t\t= %s\n", SW);
 	conf_prog(f, "probe0", PROBE0_BODY, "p");
@@ -2603,7 +2603,7 @@ run3(void)
 	    (f = conf_open("swm-s4.conf")) != NULL;
 	if (ok) {
 		conf_head(f);
-		conf_session(f, SW, "switch", SW_UID);
+		conf_session(f, SW, "guest", SW_UID);
 		fprintf(f, "workspace_session[1]\t= %s\n", SW);
 		fprintf(f, "session_default\t\t= %s\n", SW);
 		conf_prog(f, "probe3", PROBE3_BODY, "p");
@@ -3082,7 +3082,7 @@ conf_ct(FILE *f, const char *home, const char *root)
 	fprintf(f, "session_uid[%s]\t= %u\n", CT, (unsigned)CT_UID);
 	fprintf(f, "session_rootfs[%s]\t= %s\n", CT, root);
 	fprintf(f, "session_daemon[%s]\t= /tmp/scrotwmd/scrotwmd\n", CT);
-	fprintf(f, "session_net[%s]\t= nat\n", CT);
+	fprintf(f, "session_net[%s]\t= guest\n", CT);
 	fprintf(f, "session_mount[%s]\t= %s /tmp/scrotwmd ro\n", CT, d);
 	fprintf(f, "session_mount[%s]\t= %s /tmp/ct-home rw\n", CT, home);
 	fprintf(f, "session_env[%s]\t= HOME=/tmp/ct-home\n", CT);
@@ -3145,7 +3145,7 @@ run4(void)
 	    (f = conf_open("swm-s5.conf")) != NULL;
 	if (ok) {
 		conf_head(f);
-		conf_session(f, SW, "switch", SW_UID);
+		conf_session(f, SW, "guest", SW_UID);
 		conf_ct(f, home, root);
 		fprintf(f, "workspace_session[1]\t= %s\n", SW);
 		fprintf(f, "session_default\t\t= %s\n", SW);
@@ -3627,9 +3627,9 @@ run(void *arg)
 	}
 	conf_head(f);
 	conf_session(f, NO, "none", NO_UID);
-	conf_session(f, SW, "switch", SW_UID);
-	/* SW2 is nat: with a net VM and an uplink it takes the switch. */
-	conf_session(f, SW2, "nat", SW2_UID);
+	conf_session(f, SW, "guest", SW_UID);
+	/* SW2 is guest too: with a net VM and an uplink it takes the switch (5). */
+	conf_session(f, SW2, "guest", SW2_UID);
 	fprintf(f, "workspace_session[1]\t= %s\n", SW);
 	fprintf(f, "workspace_session[2]\t= %s\n", NO);
 	fprintf(f, "workspace_session[3]\t= %s\n", SW2);
