@@ -98,7 +98,10 @@ struct fbuf_slot {
  * lock a state, taken on entering pending or shown, dropped on leaving
  * them.  watch and unwatch: the poll on a pending buffer.  show: set the
  * buffer on the session's windows with the damage (n 0: whole).  freed:
- * the buffer goes, its fd closed; it holds no lock then.
+ * the buffer goes, its fd closed; it holds no lock then.  busy: the
+ * buffer is still held by anything of the caller's (a plane the display
+ * reads till its next flip, doc/design-dom0-scanout.md): its release
+ * stays owed till it is not.
  */
 struct fbuf_ops {
 	void	(*lock)(void *h);
@@ -107,6 +110,7 @@ struct fbuf_ops {
 	void	(*unwatch)(void *h);
 	void	(*show)(void *h, const struct bus_buf_rect *r, size_t n);
 	void	(*freed)(void *h);
+	int	(*busy)(void *h);
 };
 
 /*
@@ -215,9 +219,11 @@ int	fbuf_give(struct fbuf_sess *fs, uint64_t serial, int fd);
 size_t	fbuf_live(struct fbuf_sess *fs, const char *fdinfo);
 
 /*
- * The owed releases into rl, then forgotten: 0 when none is owed (no
- * BUF_RELEASE to send), else 1.
+ * The owed releases whose buffers are not busy into rl, then forgotten;
+ * a busy one stays owed: 0 when none is taken (no BUF_RELEASE to send),
+ * else 1.  fbuf_owed_ready: how many it would take.
  */
 int	fbuf_take_owed(struct fbuf_sess *fs, struct bus_buf_release *rl);
+size_t	fbuf_owed_ready(struct fbuf_sess *fs);
 
 #endif /* WL_FBUF_H */

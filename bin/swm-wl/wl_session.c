@@ -223,6 +223,7 @@ struct bus_session {
 	int			 gives_owed;	/* buffers still to give */
 	bool			 buf_nomem;	/* one could not be made */
 	struct wl_event_source	*buf_late;	/* a frame not ready */
+	struct wl_event_source	*releases_idle;	/* a buffer let go */
 
 	/*
 	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md):
@@ -276,7 +277,7 @@ bus_session_watch_out(struct bus_session *bs)
 	if (!bs->fchan.out)
 		mask |= WL_EVENT_READABLE;
 	if (bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
-	    bs->formats_owed || bs->fbuf.nowed > 0 ||
+	    bs->formats_owed || fbuf_owed_ready(&bs->fbuf) > 0 ||
 	    bs->gives_owed > 0)
 		mask |= WL_EVENT_WRITABLE;
 	if (bs->bus_source == NULL || mask == bs->bus_mask)
@@ -1175,6 +1176,7 @@ struct bus_frame_buffer {
 	struct wlr_dmabuf_attributes	 attr;
 	int				 fd;
 	struct wl_event_source		*watch;	/* while pending */
+	struct wl_listener		 release;	/* till the state table frees it */
 };
 
 /* Refusals in a session's life, then BUF_FORMATS n 0 and an alert. */
@@ -1200,6 +1202,7 @@ bus_fb_destroy(struct wlr_buffer *buffer)
 	fb = wl_container_of(buffer, fb, base);
 	if (fb->watch != NULL)
 		wl_event_source_remove(fb->watch);
+	wl_list_remove(&fb->release.link);
 	wlr_buffer_finish(buffer);
 	close(fb->fd);
 	free(fb);
@@ -1220,6 +1223,38 @@ static const struct wlr_buffer_impl bus_fb_impl = {
 	.destroy = bus_fb_destroy,
 	.get_dmabuf = bus_fb_get_dmabuf,
 };
+
+/*
+ * The owed releases, from the loop: a buffer's last lock went (the
+ * display's flip past it, or the scene's draw), and its serial may be
+ * released now (doc/design-dom0-scanout.md).
+ */
+static void
+bus_fb_releases_idle(void *data)
+{
+	struct bus_session	*bs = data;
+
+	bs->releases_idle = NULL;
+	bus_session_releases(bs);
+}
+
+/*
+ * The buffer's last lock went.  It may run inside the state table's
+ * loops or the DRM backend's flip handler: it changes nothing and sends
+ * nothing, it schedules one idle send.
+ */
+static void
+bus_fb_released(struct wl_listener *listener, void *data)
+{
+	struct bus_frame_buffer	*fb = wl_container_of(listener, fb, release);
+	struct bus_session	*bs = fb->bs;
+
+	(void)data;
+	if (bs->releases_idle == NULL)
+		bs->releases_idle = wl_event_loop_add_idle(
+		    wl_display_get_event_loop(session_dpy),
+		    bus_fb_releases_idle, bs);
+}
 
 /* fd is taken: the buffer's, or closed. */
 static struct bus_frame_buffer *
@@ -1246,6 +1281,8 @@ bus_fb_create(struct bus_session *bs, int fd, const struct bus_buf_add *ba)
 	}
 	wlr_buffer_init(&fb->base, &bus_fb_impl, (int)ba->width,
 	    (int)ba->height);
+	fb->release.notify = bus_fb_released;
+	wl_signal_add(&fb->base.events.release, &fb->release);
 	return (fb);
 }
 
@@ -1389,7 +1426,19 @@ bus_fb_freed(void *h)
 {
 	struct bus_frame_buffer	*fb = h;
 
+	/* Owed nothing now: a plane that still holds it never reaches bs. */
+	wl_list_remove(&fb->release.link);
+	wl_list_init(&fb->release.link);
 	wlr_buffer_drop(&fb->base);
+}
+
+/* Held by anything: the scene, its texture, the display's plane. */
+static int
+bus_fb_busy(void *h)
+{
+	struct bus_frame_buffer	*fb = h;
+
+	return (fb->base.n_locks > 0);
 }
 
 static const struct fbuf_ops bus_fb_ops = {
@@ -1399,6 +1448,7 @@ static const struct fbuf_ops bus_fb_ops = {
 	.unwatch = bus_fb_unwatch,
 	.show = bus_fb_show,
 	.freed = bus_fb_freed,
+	.busy = bus_fb_busy,
 };
 
 /*
@@ -3347,13 +3397,15 @@ bus_session_send_buf_formats(struct bus_session *bs)
 /*
  * The releases owed, one BUF_RELEASE, when the queue has room for it:
  * else they wait in the owed set (at most four) for the queue to drain.
+ * One whose buffer something still holds (a plane) waits for its
+ * release event (bus_fb_released).
  */
 static void
 bus_session_releases(struct bus_session *bs)
 {
 	struct bus_msg	msg;
 
-	if (bs->fbuf.nowed == 0)
+	if (fbuf_owed_ready(&bs->fbuf) == 0)
 		return;
 	if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
 	    sizeof(struct bus_buf_release) > BUS_OUT_MAX) {
@@ -3486,6 +3538,10 @@ bus_session_destroy(struct bus_session *bs)
 	/* Its frame channel, then its buffers; the scene may keep one. */
 	bus_fchan_close(bs);
 	fbuf_gone(&bs->fbuf);
+	if (bs->releases_idle != NULL) {
+		wl_event_source_remove(bs->releases_idle);
+		bs->releases_idle = NULL;
+	}
 	if (bs->buf_late != NULL) {
 		wl_event_source_remove(bs->buf_late);
 		bs->buf_late = NULL;

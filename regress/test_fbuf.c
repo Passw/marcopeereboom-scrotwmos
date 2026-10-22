@@ -264,6 +264,7 @@ rate(void)
 
 struct buf {
 	int	locks, watched, freed, shown;
+	int	held;		/* by another holder: a plane */
 	size_t	ndmg;
 	int	whole;
 	struct bus_buf_rect dmg[BUS_BUF_DAMAGE];
@@ -331,8 +332,18 @@ op_freed(void *h)
 	b->freed = 1;
 }
 
+static int
+op_busy(void *h)
+{
+	struct buf	*b = h;
+
+	if (b->freed)
+		bad++;
+	return (b->held);
+}
+
 static const struct fbuf_ops	ops = {
-	op_lock, op_unlock, op_watch, op_unwatch, op_show, op_freed
+	op_lock, op_unlock, op_watch, op_unwatch, op_show, op_freed, op_busy
 };
 
 static int
@@ -682,6 +693,48 @@ given(void)
 	(void)rmdir(dir);
 }
 
+/*
+ * A release waits for the plane (doc/design-dom0-scanout.md): a buffer
+ * something still holds once dom0 has left it stays owed, the others
+ * go; let go, it goes at the next take; freed while owed, owed nothing;
+ * the session gone, nothing owed, and no busy asked of a freed buffer.
+ */
+static void
+plane(void)
+{
+	struct fbuf_sess	fs;
+	struct bus_buf_release	rl;
+	struct buf		b[8];
+
+	printf("\n--- a release waits for the plane ---\n");
+	memset(b, 0, sizeof(b));
+	bad = 0;
+	fbuf_init(&fs, &ops, 1);
+	check(addb(&fs, 1, W, H, &b[1]) == 0 && addb(&fs, 2, W, H, &b[2]) == 0 &&
+	    addb(&fs, 3, W, H, &b[3]) == 0, "three added");
+	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
+	b[1].held = 1;		/* on the plane */
+	(void)fbuf_frame(&fs, 2, NULL, 0, 1);
+	check(fs.nowed == 1 && fbuf_owed_ready(&fs) == 0 &&
+	    !fbuf_take_owed(&fs, &rl) && fs.nowed == 1,
+	    "1 left, but on the plane: owed, not taken");
+	b[2].held = 1;
+	(void)fbuf_frame(&fs, 3, NULL, 0, 1);
+	b[1].held = 0;		/* the flip past it */
+	check(fbuf_owed_ready(&fs) == 1 && fbuf_take_owed(&fs, &rl) &&
+	    rl.n == 1 && rl.serial[0] == 1 && fs.nowed == 1,
+	    "1 let go: taken; 2, on the plane, still owed");
+	check(fbuf_remove(&fs, 2) == 0 && fs.nowed == 0 && b[2].freed,
+	    "2 removed while owed: freed, owed nothing");
+	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
+	b[3].held = 1;
+	fbuf_gone(&fs);
+	check(fs.nowed == 0 && !fbuf_take_owed(&fs, &rl) && b[1].freed &&
+	    b[3].freed, "the session gone: every buffer freed, nothing owed");
+	check(bad == 0, "no lock below 0 or above 1, no busy of a freed "
+	    "buffer");
+}
+
 int
 main(void)
 {
@@ -692,6 +745,7 @@ main(void)
 	more();
 	copied();
 	given();
+	plane();
 	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
 	    tests - failures, tests, failures, skipped);
 	return (failures > 0);

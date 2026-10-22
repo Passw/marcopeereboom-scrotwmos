@@ -502,19 +502,40 @@ fbuf_gone(struct fbuf_sess *fs)
 	fs->ngiven = 0;
 }
 
+/* An owed serial whose buffer something still holds: kept owed. */
+static int
+fbuf_owed_busy(struct fbuf_sess *fs, uint64_t serial)
+{
+	struct fbuf_slot	*s = fbuf_find(fs, serial);
+
+	return (s != NULL && fs->ops->busy(s->h));
+}
+
+size_t
+fbuf_owed_ready(struct fbuf_sess *fs)
+{
+	size_t	i, n = 0;
+
+	for (i = 0; i < fs->nowed; i++)
+		n += !fbuf_owed_busy(fs, fs->owed[i]);
+	return (n);
+}
+
 int
 fbuf_take_owed(struct fbuf_sess *fs, struct bus_buf_release *rl)
 {
-	size_t	i;
+	size_t	i = 0;
 
-	if (fs->nowed == 0)
-		return (0);
 	memset(rl, 0, sizeof(*rl));
-	rl->n = fs->nowed;
-	for (i = 0; i < fs->nowed; i++)
-		rl->serial[i] = fs->owed[i];
-	fs->nowed = 0;
-	return (1);
+	while (i < fs->nowed) {
+		if (fbuf_owed_busy(fs, fs->owed[i])) {
+			i++;
+			continue;
+		}
+		rl->serial[rl->n++] = fs->owed[i];
+		fs->owed[i] = fs->owed[--fs->nowed];
+	}
+	return (rl->n > 0);
 }
 
 int
