@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "drm_context.h"
+#include "drm_renderer.h"
 #include "drm_fence.h"
 #include "drm_util.h"
 #include "i915_ccmd.h"
@@ -171,6 +172,11 @@ struct virgl_resource *
 virgl_resource_lookup(uint32_t res_id)
 {
 	(void)res_id;
+	abort();
+}
+
+int (*drm_renderer_screen_take(void))(uint32_t id)
+{
 	abort();
 }
 

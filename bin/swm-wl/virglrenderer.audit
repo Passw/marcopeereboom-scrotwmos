@@ -24,12 +24,12 @@ rsp-offset	src/drm/drm_context.c:424	dctx->shmem->rsp_mem_offset = shmem_size;
 
 seqno	src/drm/drm_context.c:162	p_atomic_xchg(&dctx->shmem->seqno, hdr->seqno);
 
-ban	src/drm/i915/i915_ccmd.c:159	struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
-ban	src/drm/i915/i915_ccmd.c:221	p_atomic_set(&shmem->banned_ctx_mask,
-ban	src/drm/i915/i915_ccmd.c:222	shmem->banned_ctx_mask & ~(1ULL << ctx_id));
-ban	src/drm/i915/i915_ccmd.c:685	struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
-ban	src/drm/i915/i915_ccmd.c:815	p_atomic_set(&shmem->banned_ctx_mask,
-ban	src/drm/i915/i915_ccmd.c:816	shmem->banned_ctx_mask | (1ULL << req->context_id));
+ban	src/drm/i915/i915_ccmd.c:160	struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
+ban	src/drm/i915/i915_ccmd.c:222	p_atomic_set(&shmem->banned_ctx_mask,
+ban	src/drm/i915/i915_ccmd.c:223	shmem->banned_ctx_mask & ~(1ULL << ctx_id));
+ban	src/drm/i915/i915_ccmd.c:688	struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
+ban	src/drm/i915/i915_ccmd.c:818	p_atomic_set(&shmem->banned_ctx_mask,
+ban	src/drm/i915/i915_ccmd.c:819	shmem->banned_ctx_mask | (1ULL << req->context_id));
 
 guest	src/drm_hw.h:104	(_shmem->rsp_mem_offset > offsetof(__typeof__(*(shmem)), field));   \
 

@@ -19,18 +19,21 @@
  * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
  * path, one process a VM, in a jail of its own.
  *
- *	vmm-gfx -G nctx|venus -R fd [-F fd [-S]] -n name
+ *	vmm-gfx -G nctx|venus -R fd [-F fd [-S | -I fd]] -n name
  *
  * -G is the one path, the word the VMM gets; -R the socket to the VMM,
  * a connected SOCK_SEQPACKET end that takes no descriptor; -F the frame
  * channel to the compositor (vmm/vgpu_frame.h), an end of the same kind
  * on another socket, without which the wire is served alone; -S makes
  * it a gfx VM slot's (doc/design-gfx-vm.md, decision 40), whose frame
- * channel goes to the gfx VM's VMM and takes MAPX, never EXPORT; -n the
- * session's name, for the log lines alone.  There is no other option:
+ * channel goes to the gfx VM's VMM and takes MAPX, never EXPORT; -I
+ * makes it the screen's (doc/design-gfx-all-vm.md, decisions 5 and 11),
+ * with the import channel from swm-wl, an end of the same kind on a
+ * third socket that alone takes descriptors; -n the session's name, for
+ * the log lines alone.  There is no other option:
  * every bound is a constant or the VM's own (decision 6).  The gfx VM's
  * build (GFXVM; doc/design-gfx-vm.md, decision 47) runs one client's
- * Venus on its slot's device, -G venus alone, with no -F or -S.  The server
+ * Venus on its slot's device, -G venus alone, with no -F, -S or -I.  The server
  * is gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
  *
  * anv is found without a Vulkan loader: vkr asks for
@@ -57,7 +60,7 @@
 #include <vulkan/vulkan_core.h>
 #include <vulkan/vk_icd.h>
 
-#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd [-S]] -n name"
+#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd [-S | -I fd]] -n name"
 
 PFN_vkVoidFunction
 vkGetInstanceProcAddr(VkInstance instance, const char *name)
@@ -83,18 +86,21 @@ int
 main(int argc, char **argv)
 {
 	const char	*name = NULL, *path = NULL;
-	uint64_t	 cookie[2];
+	uint64_t	 cookie[3];
 	socklen_t	 len;
 	uint32_t	 capset;
-	int		 ch, fd = -1, ffd = -1, slot = 0;
+	int		 ch, fd = -1, ffd = -1, ifd = -1, slot = 0;
 
-	while ((ch = getopt(argc, argv, "F:G:R:Sn:")) != -1) {
+	while ((ch = getopt(argc, argv, "F:G:I:R:Sn:")) != -1) {
 		switch (ch) {
 		case 'F':
 			ffd = fd_arg(ch, optarg);
 			break;
 		case 'G':
 			path = optarg;
+			break;
+		case 'I':
+			ifd = fd_arg(ch, optarg);
 			break;
 		case 'R':
 			fd = fd_arg(ch, optarg);
@@ -112,13 +118,19 @@ main(int argc, char **argv)
 	if (path == NULL || fd == -1 || name == NULL || optind != argc)
 		errx(1, USAGE);
 #ifdef GFXVM
-	if (strcmp(path, "venus") != 0 || ffd != -1 || slot)
-		errx(1, "the gfx VM's vmm-gfx takes -G venus, and no -F or "
-		    "-S");
+	if (strcmp(path, "venus") != 0 || ffd != -1 || slot || ifd != -1)
+		errx(1, "the gfx VM's vmm-gfx takes -G venus, and no -F, -S "
+		    "or -I");
 #endif
 	if (slot && ffd == -1)
 		errx(1, "-S needs -F: a slot's MAPX comes on its frame "
 		    "channel");
+	/*
+	 * -I: the screen's vmm-gfx (doc/design-gfx-all-vm.md, decision 5),
+	 * native context, its composited frames on -F, never a slot's.
+	 */
+	if (ifd != -1 && (ffd == -1 || slot || strcmp(path, "nctx") != 0))
+		errx(1, "-I needs -G nctx and -F, and no -S");
 	if (!session_name_valid(name))
 		errx(1, "-n: not a session's name; %s", USAGE);
 	/* The two 3D paths, by the word the VMM gets for each. */
@@ -136,6 +148,10 @@ main(int argc, char **argv)
 	if (ffd != -1 && !net_sock_ok(ffd, 0))
 		errx(1, "-F %d: not a connected SOCK_SEQPACKET end that takes "
 		    "no descriptor", ffd);
+	/* The import channel's end alone takes them, from swm-wl. */
+	if (ifd != -1 && !net_sock_ok(ifd, 1))
+		errx(1, "-I %d: not a connected SOCK_SEQPACKET end that takes "
+		    "descriptors", ifd);
 	/*
 	 * Two sockets, not two numbers: on a copy of -R an EXPORT_REPLY
 	 * would hand the VMM the guest's buffer.  The cookie names the
@@ -147,6 +163,9 @@ main(int argc, char **argv)
 	    &len) != 0 || getsockopt(ffd, SOL_SOCKET, SO_COOKIE, &cookie[1],
 	    &len) != 0 || cookie[0] == cookie[1]))
 		errx(1, "-F %d: the socket of -R %d", ffd, fd);
+	if (ifd != -1 && (getsockopt(ifd, SOL_SOCKET, SO_COOKIE, &cookie[2],
+	    &len) != 0 || cookie[2] == cookie[0] || cookie[2] == cookie[1]))
+		errx(1, "-I %d: the socket of -R %d or -F %d", ifd, fd, ffd);
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(1, "PR_SET_DUMPABLE");
 	/*
@@ -163,6 +182,7 @@ main(int argc, char **argv)
 		err(1, "PR_SET_TIMERSLACK");
 #ifndef GFXVM
 	gfx_set_slot(slot);
+	gfx_set_screen(ifd);
 #endif
 	return (gfx_serve(fd, ffd, capset, name));
 }

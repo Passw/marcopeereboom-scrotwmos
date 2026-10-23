@@ -82,6 +82,23 @@
  * dma-buf made as MAP makes it, its pages faulted in, with its cache
  * type, for a client of the gfx VM to map.  A channel that is not a
  * slot's closes at a MAPX, as a slot's does at an EXPORT.
+ *
+ * The screen's vmm-gfx (-I, gfx_set_screen; doc/design-gfx-all-vm.md,
+ * decisions 5 and 11) has a third socket, the import channel, whose end
+ * alone takes descriptors: swm-wl's IMPORT of a dma-buf it checked, by
+ * an id of its own, and its DROP.  Each IMPORT is checked here again,
+ * by itself: exactly one descriptor and no control data cut, a dma-buf
+ * by fstatfs, its lseek size IMPORT's; its exporter is swm-wl's check
+ * alone.  Anything else, or a DROP of an id not held, closes the import
+ * channel alone, as the frame channel closes.  The table of
+ * imports keeps the dma-buf's descriptor by id, at most VGF_IMPORTS_MAX.
+ * virglrenderer takes one, once (imp_take), when the guest makes a blob
+ * of blob id id | VGF_IMPORT_BLOB, and imports it into the context's
+ * i915 file (virglrenderer.patch).  DROP unreferences that blob, so the
+ * guest's resource id is dead to it and a later SUBMIT naming it is
+ * refused, keeps it as a tombstone for the guest's own RES_UNREF, and
+ * closes the descriptor.  EXPORT and MAP refuse an import.  The screen
+ * serves one guest context: a second CTX_CREATE is refused.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -96,6 +113,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/uio.h>
+#include <sys/vfs.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -145,6 +163,9 @@
  */
 #define GFX_IMPLICIT_SYNC	"anv_external_memory_implicit_sync"
 
+/* An import's check (decision 5): a dma-buf. */
+#define GFX_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
+
 #define VENUS		(g.capset == VGPU_CAPSET_VENUS)
 
 _Static_assert((GFX_BLOB_HASH & (GFX_BLOB_HASH - 1)) == 0,
@@ -167,6 +188,17 @@ struct gfx_stats {
 	uint64_t	exports_refused;	/* EXPORT_REPLY not OK */
 	uint64_t	mapxs;		/* MAPX_REPLY OK */
 	uint64_t	mapxs_refused;	/* MAPX_REPLY not OK */
+	uint64_t	imports;	/* IMPORT_REPLY OK */
+	uint64_t	imports_refused;	/* IMPORT_REPLY not OK */
+	uint64_t	drops;		/* DROP */
+};
+
+/* The screen's: one dma-buf swm-wl gave, by its id; 0 a free slot. */
+struct gfx_imp {
+	uint32_t	id;
+	int		fd;
+	int		taken;		/* virglrenderer took it (imp_take) */
+	uint32_t	res;		/* the blob made of it; 0 none */
 };
 
 struct gfx_ctx {
@@ -196,6 +228,8 @@ struct gfx_blob {
 	uint64_t	imp[VGW_CTX_MAX / 64];
 	/* The gfx VM's: G, its resource on the slot's device; 0 not yet. */
 	uint32_t	gem;
+	/* The screen's: the import it is made of; 0 none. */
+	uint32_t	import;
 };
 
 /* One changed entry of the fence table, as the main loop takes it. */
@@ -209,6 +243,8 @@ struct gfx_fence {
 static struct {
 	int		 fd;
 	int		 ffd;		/* the frame channel; -1 none */
+	int		 ifd;		/* the screen's import channel; -1 */
+	int		 screen;	/* the screen's vmm-gfx (-I) */
 	int		 node;		/* the gfx VM's: its slot's node; -1 */
 	int		 wake[2];
 	int		 ready;		/* HELLO done */
@@ -224,6 +260,10 @@ static struct {
 	uint32_t	 nfds;
 	uint32_t	 fds_max;
 	uint64_t	 creates;	/* every CTX_CREATE and BLOB_CREATE */
+
+	/* The screen's imports. */
+	struct gfx_imp	 imp[VGF_IMPORTS_MAX];
+	uint32_t	 nimps;
 
 	/* SUBMIT's pieces: one put together at a time. */
 	uint32_t	 s_ctx;
@@ -354,6 +394,10 @@ map_reply(uint64_t seq, uint32_t code, uint32_t cache, uint64_t size,
 	return (send_fd(g.fd, &r, sizeof(r), fd));
 }
 
+static struct gfx_blob	*blob_find(uint32_t, uint32_t *);
+static void		 blob_del(uint32_t);
+static struct gfx_blob	*blob_add(uint32_t, int);
+
 #ifndef GFXVM		/* the frame channel: dom0's vmm-gfx alone */
 /* A slot's vmm-gfx: its channel takes MAPX, never EXPORT (-S). */
 static int	gfx_slot_role;
@@ -413,6 +457,244 @@ export_reply(uint32_t type, uint64_t seq, uint32_t code, uint32_t res,
 	else
 		g.st.exports_refused++;
 	return (0);
+}
+
+/* The screen's import channel (-I), before gfx_serve; -1 none. */
+static int	gfx_screen_ifd = -1;
+
+void
+gfx_set_screen(int ifd)
+{
+	gfx_screen_ifd = ifd;
+}
+
+/* The import held under id, or NULL. */
+static struct gfx_imp *
+imp_find(uint32_t id)
+{
+	uint32_t	i;
+
+	for (i = 0; i < VGF_IMPORTS_MAX; i++)
+		if (g.imp[i].id != 0 && g.imp[i].id == id)
+			return (&g.imp[i]);
+	return (NULL);
+}
+
+/*
+ * virglrenderer's take (virgl_renderer_screen_role), from get_blob, on
+ * the main thread inside BLOB_CREATE: a copy of id's dma-buf, the
+ * caller's to close, once; -1 for an id not held or taken before.
+ */
+static int
+imp_take(uint32_t id)
+{
+	struct gfx_imp	*e;
+
+	if ((e = imp_find(id)) == NULL || e->taken) {
+		errno = ENOENT;
+		return (-1);
+	}
+	e->taken = 1;
+	return (fcntl(e->fd, F_DUPFD_CLOEXEC, 0));
+}
+
+/* The import channel closed, why said: the wire is served on. */
+static void
+imp_close(const char *why)
+{
+	if (g.ifd == -1)
+		return;
+	gfx_log("the import channel closed: %s", why);
+	(void)close(g.ifd);
+	g.ifd = -1;
+}
+
+static int
+import_reply(uint64_t seq, uint32_t code, uint32_t id)
+{
+	struct vgf_import_reply	r;
+	ssize_t			n;
+
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_IMPORT_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = code;
+	r.id = id;
+	do {
+		n = write(g.ifd, &r, sizeof(r));
+	} while (n == -1 && errno == EINTR);
+	if (n != (ssize_t)sizeof(r))
+		return (-1);
+	if (code == VGF_OK)
+		g.st.imports++;
+	else
+		g.st.imports_refused++;
+	return (0);
+}
+
+/*
+ * IMPORT's descriptor, checked by itself (decision 5): a dma-buf whose
+ * lseek size is size.  Its exporter is swm-wl's check alone: its name is
+ * in /proc, which this root has none of.  0, or -1.
+ */
+static int
+imp_check(int fd, uint64_t size)
+{
+	struct statfs	sf;
+	off_t		end;
+
+	if (fstatfs(fd, &sf) != 0 || (uint64_t)sf.f_type != GFX_DMA_BUF_MAGIC)
+		return (-1);
+	if ((end = lseek(fd, 0, SEEK_END)) <= 0 || (uint64_t)end != size)
+		return (-1);
+	return (0);
+}
+
+/*
+ * IMPORT, its descriptor fd checked: held under its id, IMPORT_REPLY OK;
+ * an id held already INUSE, a full table FULL, the descriptor closed.
+ * Only the reply's send can fail this: -1.
+ */
+static int
+imp_import(const uint8_t *buf, int fd)
+{
+	struct vgf_import	m;
+	uint32_t		i;
+
+	memcpy(&m, buf, sizeof(m));
+	if (imp_find(m.id) != NULL || g.nimps == VGF_IMPORTS_MAX) {
+		(void)close(fd);
+		return (import_reply(m.hdr.seq, g.nimps == VGF_IMPORTS_MAX &&
+		    imp_find(m.id) == NULL ? VGF_FULL : VGF_INUSE, m.id));
+	}
+	for (i = 0; g.imp[i].id != 0; i++)
+		;
+	g.imp[i].id = m.id;
+	g.imp[i].fd = fd;
+	g.imp[i].taken = 0;
+	g.imp[i].res = 0;
+	g.nimps++;
+	return (import_reply(m.hdr.seq, VGF_OK, m.id));
+}
+
+/*
+ * DROP: the blob made of the import, if live, unreferenced -- its
+ * object goes from the guest's context, so a SUBMIT that names it is
+ * refused -- and kept as a tombstone for the guest's RES_UNREF; the
+ * descriptor closed.  0, or -1 for an id not held.
+ */
+static int
+imp_drop(const uint8_t *buf)
+{
+	struct vgf_drop	 m;
+	struct gfx_imp	*e;
+	struct gfx_blob	*b;
+	uint32_t	 at;
+
+	memcpy(&m, buf, sizeof(m));
+	if ((e = imp_find(m.id)) == NULL)
+		return (-1);
+	if (e->res != 0 && (b = blob_find(e->res, &at)) != NULL &&
+	    b->live && b->import == m.id) {
+		virgl_renderer_resource_unref(e->res);
+		blob_del(at);
+		(void)blob_add(e->res, 0);
+	}
+	(void)close(e->fd);
+	memset(e, 0, sizeof(*e));
+	g.nimps--;
+	g.st.drops++;
+	return (0);
+}
+
+/*
+ * One message on the import channel, read with what came beside it:
+ * IMPORT with exactly one descriptor, which passes imp_check; DROP with
+ * none, of an id held.  Anything else closes the channel: -1, as when
+ * it is closed already; else 0.
+ */
+int
+gfx_import(void)
+{
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	uint8_t		 buf[VGF_READ];
+	int		 fds[2], nfd = 0, i, k;
+	uint32_t	 type;
+	ssize_t		 n;
+	const char	*why = NULL;
+
+	if (g.ifd == -1)
+		return (-1);
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = sizeof(cm.b);
+	do {
+		n = recvmsg(g.ifd, &mh, MSG_CMSG_CLOEXEC);
+	} while (n == -1 && errno == EINTR);
+	if (n <= 0) {
+		imp_close("swm-wl hung up");
+		return (-1);
+	}
+	/* Every descriptor that came, kept to be closed or held. */
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
+		if (cp->cmsg_level != SOL_SOCKET ||
+		    cp->cmsg_type != SCM_RIGHTS) {
+			why = "control data not a descriptor";
+			continue;
+		}
+		k = (int)((cp->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+		for (i = 0; i < k; i++) {
+			if (nfd < 2)
+				memcpy(&fds[nfd], CMSG_DATA(cp) + i *
+				    sizeof(int), sizeof(int));
+			nfd++;
+		}
+	}
+	type = vgf_check(buf, (size_t)n);
+	if (why == NULL && (mh.msg_flags & MSG_CTRUNC))
+		why = "control data cut";
+	else if (why == NULL && type != VGF_IMPORT && type != VGF_DROP)
+		why = "a message not an IMPORT or DROP of its length";
+	else if (why == NULL && nfd != (type == VGF_IMPORT ? 1 : 0))
+		why = "not one descriptor with an IMPORT, or one with a DROP";
+	if (why == NULL && type == VGF_IMPORT) {
+		struct vgf_import	m;
+
+		memcpy(&m, buf, sizeof(m));
+		if (m.id == 0 || m.id > VGF_IMPORT_ID_MAX || m.pad != 0)
+			why = "an IMPORT's id or pad";
+		else if (imp_check(fds[0], m.size) != 0)
+			why = "an IMPORT's descriptor not a dma-buf of its "
+			    "size";
+		else if (imp_import(buf, fds[0]) != 0) {
+			imp_close("its reply not sent");
+			return (-1);
+		} else
+			return (0);
+	} else if (why == NULL) {
+		struct vgf_drop	m;
+
+		memcpy(&m, buf, sizeof(m));
+		if (m.pad != 0 || imp_drop(buf) != 0)
+			why = "a DROP of an id not held";
+		else
+			return (0);
+	}
+	for (i = 0; i < nfd && i < 2; i++)
+		(void)close(fds[i]);
+	imp_close(why);
+	return (-1);
 }
 #endif
 
@@ -849,6 +1131,11 @@ hello(const uint8_t *buf)
 			(void)vkr_get_capset(out + sizeof(c), 0);
 	} else {
 		virgl_set_log_callback(virgl_log_cb, NULL, NULL);
+#ifndef GFXVM
+		/* The screen role, before the first context (decision 5). */
+		if (g.screen)
+			virgl_renderer_screen_role(imp_take);
+#endif
 		if (virgl_renderer_init(NULL, VIRGL_RENDERER_NO_VIRGL |
 		    VIRGL_RENDERER_DRM | VIRGL_RENDERER_ASYNC_FENCE_CB,
 		    &gfx_cbs) != 0) {
@@ -865,7 +1152,7 @@ hello(const uint8_t *buf)
 		gfx_log("capset %u of %u bytes", g.capset, size);
 		return (-1);
 	}
-	if (gfx_seccomp_install(g.capset) != 0)
+	if (gfx_seccomp_install(g.capset, g.screen) != 0)
 		return (-1);
 	memset(&c, 0, sizeof(c));
 	c.hdr.type = VGW_CAPSET;
@@ -876,6 +1163,18 @@ hello(const uint8_t *buf)
 	memcpy(out, &c, sizeof(c));
 	g.ready = 1;
 	return (send_msg(out, sizeof(c) + size));
+}
+
+/* Live contexts. */
+static uint32_t
+ctx_live(void)
+{
+	uint32_t	i, n = 0;
+
+	for (i = 0; i < VGW_CTX_MAX; i++)
+		if (g.ctx[i].live)
+			n++;
+	return (n);
 }
 
 static int
@@ -899,6 +1198,11 @@ ctx_create(const uint8_t *buf)
 	if (m.capset != g.capset || m.nlen > VGW_NAME_MAX) {
 		g.st.refused++;
 		return (reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER));
+	}
+	/* The screen serves one guest context (decision 3). */
+	if (g.screen && ctx_live() != 0) {
+		g.st.refused++;
+		return (reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC));
 	}
 	if (VENUS)
 		rv = vkr_renderer_create_context(m.ctx, m.capset, m.nlen,
@@ -1138,6 +1442,14 @@ blob_create(const uint8_t *buf)
 		b->ctx = m.ctx;
 		if (VENUS)
 			g.nfds += ftype == VIRGL_RESOURCE_FD_SHM ? 1 : 2;
+#ifndef GFXVM
+		/* Made of an import (imp_take): DROP takes it back. */
+		else if ((m.blob_id & VGF_IMPORT_BLOB) && imp_find((uint32_t)
+		    m.blob_id & ~VGF_IMPORT_BLOB) != NULL) {
+			b->import = (uint32_t)m.blob_id & ~VGF_IMPORT_BLOB;
+			imp_find(b->import)->res = m.res;
+		}
+#endif
 	}
 	return (reply(m.hdr.seq, code));
 }
@@ -1180,9 +1492,13 @@ res_unref(const uint8_t *buf)
 	}
 	if (b->live && VENUS)
 		venus_unref(b);
-	else if (b->live)
+	else if (b->live) {
 		virgl_renderer_resource_unref(m.res);
-	else
+#ifndef GFXVM
+		if (b->import != 0 && imp_find(b->import) != NULL)
+			imp_find(b->import)->res = 0;
+#endif
+	} else
 		g.st.dropped++;
 	blob_del(at);
 	return (0);
@@ -1471,6 +1787,9 @@ map(const uint8_t *buf)
 	if (m.size != b->size)
 		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER,
 		    0, 0, -1));
+	/* An import is never mapped (decision 5). */
+	if (b->import != 0)
+		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
 	if (VENUS) {
 		/* The descriptor kept at BLOB_CREATE, a copy of it. */
 		info = b->cache;
@@ -1536,7 +1855,8 @@ frame_export(const uint8_t *buf, uint32_t rtype)
 	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
 		return (export_reply(rtype, m.hdr.seq, VGF_UNKNOWN, m.res,
 		    -1));
-	if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE))
+	/* An import never goes back to dom0 (decision 5). */
+	if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE) || b->import != 0)
 		return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
 		    -1));
 	if (VENUS) {
@@ -1753,6 +2073,15 @@ gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 
 	g.fd = fd;
 	g.ffd = ffd;
+#ifndef GFXVM
+	g.ifd = gfx_screen_ifd;
+	g.screen = gfx_screen_ifd != -1;
+#else
+	g.ifd = -1;
+	g.screen = 0;
+#endif
+	memset(g.imp, 0, sizeof(g.imp));
+	g.nimps = 0;
 	g.node = -1;
 	g.capset = capset;
 	g.wake[0] = g.wake[1] = -1;
@@ -1770,6 +2099,9 @@ gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 	    pipe2(g.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		gfx_log("the wake pipe: %s", strerror(errno));
 		frame_close("the server did not start");
+#ifndef GFXVM
+		imp_close("the server did not start");
+#endif
 		return (-1);
 	}
 	return (0);
@@ -1812,6 +2144,16 @@ gfx_stop(void)
 		(void)close(g.ffd);
 		g.ffd = -1;
 	}
+	/* The imports: their blobs went above, their descriptors here. */
+	for (i = 0; i < VGF_IMPORTS_MAX; i++)
+		if (g.imp[i].id != 0)
+			(void)close(g.imp[i].fd);
+	memset(g.imp, 0, sizeof(g.imp));
+	g.nimps = 0;
+	if (g.ifd != -1) {
+		(void)close(g.ifd);
+		g.ifd = -1;
+	}
 	if (g.node != -1) {
 		(void)close(g.node);
 		g.node = -1;
@@ -1828,7 +2170,7 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 {
 	static uint8_t	 buf[VGW_READ_GFX];
 	uint8_t		 fbuf[VGF_READ];
-	struct pollfd	 pfd[3];
+	struct pollfd	 pfd[4];
 	const char	*why = NULL;
 	ssize_t		 n;
 	int		 rv = 1;
@@ -1843,8 +2185,11 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 		/* None once closed: poll passes over a negative descriptor. */
 		pfd[2].fd = g.ffd;
 		pfd[2].events = POLLIN;
+		pfd[3].fd = g.ifd;
+		pfd[3].events = POLLIN;
 		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
-		if (poll(pfd, 3, -1) == -1) {
+		pfd[3].revents = 0;
+		if (poll(pfd, 4, -1) == -1) {
 			if (errno == EINTR)
 				continue;
 			why = "poll";
@@ -1884,11 +2229,19 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 				(void)gfx_frame(fbuf, (size_t)n);
 		} else if (pfd[2].revents & (POLLHUP | POLLERR))
 			frame_close("the compositor hung up");
+#ifndef GFXVM
+		/* The import channel: one IMPORT or DROP, between the wire's. */
+		if (pfd[3].revents & POLLIN)
+			(void)gfx_import();
+		else if (pfd[3].revents & (POLLHUP | POLLERR))
+			imp_close("swm-wl hung up");
+#endif
 	}
 	gfx_log("ended: %s; %llu messages, %llu refused, %llu dropped, %llu "
 	    "submits dropped, %llu submits failed, %llu fences failed, %llu "
 	    "maps, %llu imports failed, %llu exports, %llu exports refused, "
-	    "%llu mapxs, %llu mapxs refused",
+	    "%llu mapxs, %llu mapxs refused, %llu imports, %llu imports "
+	    "refused, %llu drops",
 	    why, (unsigned long long)g.st.msgs,
 	    (unsigned long long)g.st.refused, (unsigned long long)g.st.dropped,
 	    (unsigned long long)g.st.submit_dropped,
@@ -1899,7 +2252,10 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 	    (unsigned long long)g.st.exports,
 	    (unsigned long long)g.st.exports_refused,
 	    (unsigned long long)g.st.mapxs,
-	    (unsigned long long)g.st.mapxs_refused);
+	    (unsigned long long)g.st.mapxs_refused,
+	    (unsigned long long)g.st.imports,
+	    (unsigned long long)g.st.imports_refused,
+	    (unsigned long long)g.st.drops);
 	gfx_stop();
 	return (rv);
 }

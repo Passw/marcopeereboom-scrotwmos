@@ -55,7 +55,7 @@
 enum {
 	VF_INIT = 1, VF_CAPSET, VF_FILL, VF_CTX_CREATE, VF_CTX_DESTROY,
 	VF_SUBMIT, VF_ATTACH, VF_DETACH, VF_UNREF, VF_BLOB, VF_MAP_INFO,
-	VF_EXPORT, VF_FENCE,
+	VF_EXPORT, VF_FENCE, VF_SCREEN,
 	/* vkr's, and anv's instance (Venus's probe) */
 	VF_VK_INSTANCE, VKR_INIT, VKR_CTX_CREATE, VKR_CTX_DESTROY, VKR_SUBMIT,
 	VKR_FENCE, VKR_CREATE, VKR_IMPORT, VKR_DESTROY
@@ -86,6 +86,9 @@ struct vfake {
 	uint32_t	fd_type;	/* export: VIRGL_..._FD_TYPE_* */
 	int		export_fd;	/* duplicated at each export */
 	uint32_t	map_info;
+	/* The screen role: its takes, and the last one's lseek size. */
+	uint32_t	takes;
+	int64_t		take_size;
 
 	/* Venus: anv's devices and vkr's blobs. */
 	int		vk_nodev;	/* anv finds no device */

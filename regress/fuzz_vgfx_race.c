@@ -207,9 +207,10 @@ static pthread_mutex_t	 tmtx = PTHREAD_MUTEX_INITIALIZER;
 static struct map	 tracked[TRACK_MAX];
 
 int
-gfx_seccomp_install(uint32_t capset)
+gfx_seccomp_install(uint32_t capset, int screen)
 {
 	(void)capset;
+	(void)screen;
 	return (0);
 }
 

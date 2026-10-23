@@ -117,6 +117,13 @@ int	virgl_renderer_resource_get_map_info(uint32_t res_handle,
 int	virgl_renderer_resource_export_blob(uint32_t res_id,
 	    uint32_t *fd_type, int *fd);
 
+/* virglrenderer.patch's screen role. */
+#define VIRGL_RENDERER_SCREEN_IMPORT	(1u << 31)
+
+typedef int	(*virgl_renderer_import_take)(uint32_t id);
+
+void	virgl_renderer_screen_role(virgl_renderer_import_take take);
+
 #define VIRGL_RENDERER_FENCE_FLAG_MERGEABLE	(1 << 0)
 
 int	virgl_renderer_context_create_fence(uint32_t ctx_id, uint32_t flags,

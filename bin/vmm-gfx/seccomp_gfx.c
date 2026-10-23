@@ -382,6 +382,21 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(SYNC_IOC_FILE_INFO),
 };
 
+#ifndef GFXVM
+/*
+ * The screen's vmm-gfx's more (-I, doc/design-gfx-all-vm.md, decision 5):
+ * its import channel read with the descriptor beside it, and each
+ * import's check, the dma-buf's filesystem.
+ */
+static const struct seccomp_rule screen_rules[] = {
+	SECCOMP_ALLOW(SYS_recvmsg),
+	SECCOMP_ALLOW(SYS_fstatfs),
+};
+#define NSCREEN_RULES	(int)(sizeof(screen_rules) / sizeof(screen_rules[0]))
+#else
+#define NSCREEN_RULES	0
+#endif
+
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
 #ifdef GFXVM
 #define NNCTX_RULES	0
@@ -390,17 +405,18 @@ static const struct seccomp_rule venus_rules[] = {
 #endif
 #define NVENUS_RULES	(int)(sizeof(venus_rules) / sizeof(venus_rules[0]))
 _Static_assert(sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
-    NNCTX_RULES <= SECCOMP_MAX_RULES &&
+    NNCTX_RULES + NSCREEN_RULES <= SECCOMP_MAX_RULES &&
     sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
     sizeof(venus_rules) / sizeof(venus_rules[0]) + 1 <= SECCOMP_MAX_RULES,
     "vmm-gfx's rules exceed SECCOMP_MAX_RULES");
 
 int
-gfx_seccomp_install(uint32_t capset)
+gfx_seccomp_install(uint32_t capset, int screen)
 {
 	struct seccomp_rule	rules[NGFX_RULES +
-				    (NNCTX_RULES > NVENUS_RULES + 1 ?
-				    NNCTX_RULES : NVENUS_RULES + 1)];
+				    (NNCTX_RULES + NSCREEN_RULES >
+				    NVENUS_RULES + 1 ? NNCTX_RULES +
+				    NSCREEN_RULES : NVENUS_RULES + 1)];
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NGFX_RULES;
 
@@ -414,6 +430,10 @@ gfx_seccomp_install(uint32_t capset)
 	if (capset == VGPU_CAPSET_DRM) {
 		memcpy(rules + n, nctx_rules, sizeof(nctx_rules));
 		n += NNCTX_RULES;
+		if (screen) {
+			memcpy(rules + n, screen_rules, sizeof(screen_rules));
+			n += NSCREEN_RULES;
+		}
 	} else
 #endif
 	if (capset == VGPU_CAPSET_VENUS) {
@@ -424,6 +444,10 @@ gfx_seccomp_install(uint32_t capset)
 		    SYS_sched_getaffinity, 0, (uint64_t)getpid());
 	} else {
 		gfx_log("seccomp: no list for capset %u", capset);
+		return (-1);
+	}
+	if (screen && capset != VGPU_CAPSET_DRM) {
+		gfx_log("seccomp: the screen's list is native context's");
 		return (-1);
 	}
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {

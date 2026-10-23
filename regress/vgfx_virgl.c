@@ -221,6 +221,36 @@ virgl_renderer_resource_unref(uint32_t res_handle)
 	rec(VF_UNREF, res_handle, 0, 0, 0, 0);
 }
 
+static virgl_renderer_import_take	take;
+
+void
+virgl_renderer_screen_role(virgl_renderer_import_take t)
+{
+	rec(VF_SCREEN, 0, 0, 0, 0, 0);
+	take = t;
+}
+
+/*
+ * A blob of the import half, as virglrenderer.patch's get_blob takes it:
+ * refused with no screen role or with a flag, ENOENT when the take
+ * gives nothing, refused when its size is not the blob's.
+ */
+static int
+blob_import(const struct virgl_renderer_resource_create_blob_args *args)
+{
+	int	fd;
+
+	if (take == NULL || args->blob_flags != 0)
+		return (-EINVAL);
+	if ((fd = take((uint32_t)args->blob_id &
+	    ~VIRGL_RENDERER_SCREEN_IMPORT)) < 0)
+		return (-ENOENT);
+	vfake->takes++;
+	vfake->take_size = lseek(fd, 0, SEEK_END);
+	(void)close(fd);
+	return (vfake->take_size != (int64_t)args->size ? -EINVAL : 0);
+}
+
 int
 virgl_renderer_resource_create_blob(
     const struct virgl_renderer_resource_create_blob_args *args)
@@ -231,7 +261,11 @@ virgl_renderer_resource_create_blob(
 	    args->blob_flags << 16 | args->num_iovs << 24, args->blob_id,
 	    args->size);
 	vfake->blob_err = 0;
-	return (args->iovecs != NULL ? -EINVAL : rv);
+	if (args->iovecs != NULL)
+		return (-EINVAL);
+	if (rv == 0 && (args->blob_id & VIRGL_RENDERER_SCREEN_IMPORT))
+		return (blob_import(args));
+	return (rv);
 }
 
 int

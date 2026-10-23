@@ -121,6 +121,9 @@ static uint32_t		 gpath = VGPU_CAPSET_DRM;	/* -G, as a capset */
 static int		 frames;	/* start gives the server -F too */
 static int		 chan = -1;	/* the compositor's end of it */
 static uint64_t		 fseq;
+static int		 imports;	/* start gives the server -I too */
+static int		 ichan = -1;	/* swm-wl's end of it */
+static uint64_t		 iseq;
 
 /* The fake as each case starts it. */
 static void
@@ -139,7 +142,7 @@ fake_reset(void)
 static int
 start(void (*pre)(void), int sndbuf)
 {
-	int	sv[2], fv[2] = { -1, -1 }, off = 0, rv;
+	int	sv[2], fv[2] = { -1, -1 }, iv[2] = { -1, -1 }, off = 0, rv;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
@@ -148,6 +151,10 @@ start(void (*pre)(void), int sndbuf)
 	if (frames && (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
 	    fv) != 0 || setsockopt(fv[1], SOL_SOCKET, SO_PASSRIGHTS, &off,
 	    sizeof(off)) != 0))
+		return (-1);
+	/* The import channel: the server's end takes descriptors. */
+	if (imports && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+	    iv) != 0)
 		return (-1);
 	if (sndbuf != 0)
 		(void)setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &sndbuf,
@@ -161,6 +168,9 @@ start(void (*pre)(void), int sndbuf)
 		(void)close(sv[0]);
 		if (fv[0] != -1)
 			(void)close(fv[0]);
+		if (iv[0] != -1)
+			(void)close(iv[0]);
+		gfx_set_screen(iv[1]);
 		vfake = vf;
 		if (dup2(logfd, STDERR_FILENO) == -1)
 			_exit(126);
@@ -172,9 +182,12 @@ start(void (*pre)(void), int sndbuf)
 	(void)close(sv[1]);
 	if (fv[1] != -1)
 		(void)close(fv[1]);
+	if (iv[1] != -1)
+		(void)close(iv[1]);
 	vmm = sv[0];
 	chan = fv[0];
-	seq = fseq = 0;
+	ichan = iv[0];
+	seq = fseq = iseq = 0;
 	return (0);
 }
 
@@ -191,6 +204,9 @@ stop(void)
 	if (chan != -1)
 		(void)close(chan);
 	chan = -1;
+	if (ichan != -1)
+		(void)close(ichan);
+	ichan = -1;
 	for (i = 0; i < 500; i++) {
 		if (waitpid(srv, &ws, WNOHANG) == srv)
 			return (ws);
@@ -1925,6 +1941,343 @@ test_export_order(void)
 	(void)close(efd);
 }
 
+/*
+ * One message on the import channel, with the n descriptors of fds
+ * beside it (none for 0): 0 sent, -1 not.
+ */
+static int
+imp_send(void *m, size_t len, const int *fds, int n)
+{
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+
+	iov.iov_base = m;
+	iov.iov_len = len;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (n > 0) {
+		mh.msg_control = cm.b;
+		mh.msg_controllen = CMSG_SPACE((size_t)n * sizeof(int));
+		cp = CMSG_FIRSTHDR(&mh);
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		cp->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+		memcpy(CMSG_DATA(cp), fds, (size_t)n * sizeof(int));
+	}
+	return (sendmsg(ichan, &mh, MSG_NOSIGNAL) == (ssize_t)len ? 0 : -1);
+}
+
+/* An IMPORT of id and size with fds beside it: its reply's code, 0 none. */
+static uint32_t
+import_n(uint32_t id, uint64_t size, const int *fds, int n)
+{
+	struct vgf_import	m;
+	struct vgf_import_reply	r;
+	uint8_t			b[VGF_READ];
+	ssize_t			k;
+	int			fd;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_IMPORT;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++iseq;
+	m.id = id;
+	m.size = size;
+	if (imp_send(&m, sizeof(m), fds, n) != 0)
+		return (0);
+	k = recv_on(ichan, b, sizeof(b), 2000, &fd);
+	if (fd >= 0)
+		(void)close(fd);
+	if (k != (ssize_t)sizeof(r) || fd != -1 ||
+	    vgf_check(b, (size_t)k) != VGF_IMPORT_REPLY)
+		return (0);
+	memcpy(&r, b, sizeof(r));
+	return (r.hdr.seq == iseq && r.id == id ? r.code : 0);
+}
+
+static uint32_t
+import(uint32_t id, uint64_t size, int fd)
+{
+	return (import_n(id, size, &fd, 1));
+}
+
+static void
+drop(uint32_t id)
+{
+	struct vgf_drop	m;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = VGF_DROP;
+	m.hdr.len = sizeof(m);
+	m.hdr.seq = ++iseq;
+	m.id = id;
+	(void)imp_send(&m, sizeof(m), NULL, 0);
+}
+
+/* The server closed the import channel: its end reads a hang-up. */
+static int
+ichan_closed(void)
+{
+	uint8_t	b[VGF_READ];
+	int	fd;
+
+	return (recv_on(ichan, b, sizeof(b), 2000, &fd) == 0 && fd == -1);
+}
+
+/* A udmabuf of size over a memfd of its own, -1 none. */
+static int
+udmabuf_of(uint64_t size)
+{
+	struct udmabuf_create	uc;
+	int			mfd, ufd, dfd = -1;
+
+	if ((mfd = memfd_of(size, F_SEAL_SHRINK)) == -1)
+		return (-1);
+	if ((ufd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC)) != -1) {
+		memset(&uc, 0, sizeof(uc));
+		uc.memfd = (uint32_t)mfd;
+		uc.size = size;
+		uc.flags = UDMABUF_FLAGS_CLOEXEC;
+		dfd = ioctl(ufd, UDMABUF_CREATE, &uc);
+		(void)close(ufd);
+	}
+	(void)close(mfd);
+	return (dfd);
+}
+
+/* A server with the import channel, HELLO and one context done; 0 or -1. */
+static int
+start_screen(void)
+{
+	fake_reset();
+	frames = imports = 1;
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
+	    ctx_create(H0, VGPU_CAPSET_DRM, "screen") != VGPU_RESP_OK_NODATA) {
+		frames = imports = 0;
+		return (-1);
+	}
+	frames = imports = 0;
+	return (0);
+}
+
+/*
+ * The screen's vmm-gfx (-I; doc/design-gfx-all-vm.md, decision 5): an
+ * IMPORT of a dma-buf held by id and taken by the guest's blob of that
+ * id's half once; DROP takes it back; EXPORT and MAP refuse it; every
+ * malformed IMPORT closes the import channel alone; the screen serves
+ * one context; the bound.
+ */
+static void
+test_import(void)
+{
+	struct vgw_map_reply	mr;
+	uint32_t		n, i, code;
+	int			d, d2, mfd, two[2], before, fd;
+	const uint32_t		B = VGF_IMPORT_BLOB;
+
+	printf("--- the screen's import channel ---\n");
+	if ((d = udmabuf_of(1 << 20)) == -1) {
+		printf("SKIP: no /dev/udmabuf here: the import tests\n");
+		return;
+	}
+	if (start_screen() != 0) {
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		(void)close(d);
+		return;
+	}
+	CHECK(call_is(1, VF_SCREEN, 0, 0) || calls_of(0, VF_SCREEN) == 1,
+	    "the screen role set in virglrenderer before its init");
+	CHECK(seccomp_mode() == 2, "its list installed, the screen's more "
+	    "in it");
+	before = srv_fds();
+	CHECK(import(5, 1 << 20, d) == VGF_OK && srv_fds() == before + 1,
+	    "IMPORT of a udmabuf of its size: OK, its descriptor held");
+	CHECK(import(5, 1 << 20, d) == VGF_INUSE && srv_fds() == before + 1,
+	    "the same id again: INUSE, the second descriptor closed");
+	CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "second") ==
+	    VGPU_RESP_ERR_UNSPEC, "a second guest context: refused");
+	n = vf->ncalls;
+	CHECK(blob_create(H0, 40, B | 5, 1 << 20, 0) == VGPU_RESP_OK_NODATA &&
+	    vf->takes == 1 && vf->take_size == 1 << 20,
+	    "a blob of id 5's half: made, the dma-buf taken once, its size "
+	    "the blob's");
+	CHECK(blob_create(H0, 41, B | 5, 1 << 20, 0) == VGPU_RESP_ERR_UNSPEC &&
+	    vf->takes == 1, "a second blob of the same id: refused, nothing "
+	    "taken");
+	CHECK(blob_create(H0, 42, B | 6, 1 << 20, 0) == VGPU_RESP_ERR_UNSPEC,
+	    "a blob of an id not imported: refused (ENOENT)");
+	vf->export_fd = d;
+	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
+	frames = 0;
+	CHECK(export_is(40, VGF_KIND), "EXPORT of the import: KIND, no "
+	    "descriptor");
+	CHECK(map(40, 1 << 20, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
+	    fd == -1, "MAP of the import: refused, no descriptor");
+	vf->export_fd = -1;
+	n = vf->ncalls;
+	before = srv_fds();
+	drop(5);
+	CHECK(sync_point() && calls_of(n, VF_UNREF) == 1 &&
+	    call_is(n, VF_UNREF, 40, 0) && srv_fds() == before - 1,
+	    "DROP: the blob unreferenced, its object gone from the guest's "
+	    "context, the descriptor closed");
+	n = vf->ncalls;
+	res_unref(40);
+	CHECK(sync_point() && calls_of(n, VF_UNREF) == 0,
+	    "the guest's RES_UNREF after DROP: a tombstone's, no call");
+	CHECK(import(5, 1 << 20, d) == VGF_OK, "the id free again after DROP");
+	drop(5);
+	CHECK(sync_point(), "a DROP of an import no blob took");
+
+	/* The bound: VGF_IMPORTS_MAX, then FULL. */
+	for (i = 1, code = VGF_OK; i <= VGF_IMPORTS_MAX && code == VGF_OK; i++)
+		code = import(100 + i, 1 << 20, d);
+	CHECK(code == VGF_OK && import(99, 1 << 20, d) == VGF_FULL,
+	    "VGF_IMPORTS_MAX imports held, one more: FULL");
+	for (i = 1; i <= VGF_IMPORTS_MAX; i++)
+		drop(100 + i);
+	CHECK(sync_point() && import(99, 1 << 20, d) == VGF_OK,
+	    "all dropped: room again");
+
+	/* Each malformed IMPORT closes the channel alone. */
+	CHECK(import(7, 4096, d) == 0 && ichan_closed() && sync_point(),
+	    "a size other than lseek's: the import channel closed, the wire "
+	    "served on");
+	CHECK(ended(stop(), 0) && strstr(log_text(), "the import channel "
+	    "closed") != NULL, "it ends 0, the close said");
+	(void)close(logfd);
+
+	mfd = memfd_of(1 << 20, 0);
+	d2 = udmabuf_of(1 << 20);
+	two[0] = d;
+	two[1] = d2;
+	if (start_screen() == 0) {
+		CHECK(import_n(7, 1 << 20, two, 2) == 0 && ichan_closed() &&
+		    sync_point(), "two descriptors: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		CHECK(import_n(7, 1 << 20, NULL, 0) == 0 && ichan_closed(),
+		    "no descriptor: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		CHECK(import(7, 1 << 20, mfd) == 0 && ichan_closed(),
+		    "a memfd: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		int	p[2];
+
+		if (pipe2(p, O_CLOEXEC) == 0) {
+			CHECK(import(7, 1 << 20, p[0]) == 0 && ichan_closed(),
+			    "a pipe: closed");
+			(void)close(p[0]);
+			(void)close(p[1]);
+		}
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		CHECK(import(0, 1 << 20, d) == 0 && ichan_closed(),
+		    "id 0: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		CHECK(import(B, 1 << 20, d) == 0 && ichan_closed(),
+		    "an id with bit 31: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		drop(9);
+		CHECK(ichan_closed() && sync_point(),
+		    "a DROP of an id not held: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (start_screen() == 0) {
+		struct vgf_export	m;
+
+		memset(&m, 0, sizeof(m));
+		m.hdr.type = VGF_EXPORT;
+		m.hdr.len = sizeof(m);
+		CHECK(imp_send(&m, sizeof(m), NULL, 0) == 0 &&
+		    ichan_closed(), "an EXPORT on it: closed");
+		(void)stop();
+		(void)close(logfd);
+	}
+	/*
+	 * MSG_CTRUNC: a descriptor the server's buffer has no room for.
+	 * Its control buffer holds two; three are sent.
+	 */
+	if (start_screen() == 0) {
+		struct vgf_import	m;
+		struct msghdr		mh;
+		struct iovec		iov;
+		struct cmsghdr		*cp;
+		union {
+			struct cmsghdr	align;
+			uint8_t		b[CMSG_SPACE(8 * sizeof(int))];
+		} cm;
+		int			many[8] = { d, d, d, d, d, d, d, d };
+
+		memset(&m, 0, sizeof(m));
+		m.hdr.type = VGF_IMPORT;
+		m.hdr.len = sizeof(m);
+		m.id = 7;
+		m.size = 1 << 20;
+		iov.iov_base = &m;
+		iov.iov_len = sizeof(m);
+		memset(&mh, 0, sizeof(mh));
+		memset(&cm, 0, sizeof(cm));
+		mh.msg_iov = &iov;
+		mh.msg_iovlen = 1;
+		mh.msg_control = cm.b;
+		mh.msg_controllen = sizeof(cm.b);
+		cp = CMSG_FIRSTHDR(&mh);
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		cp->cmsg_len = CMSG_LEN(sizeof(many));
+		memcpy(CMSG_DATA(cp), many, sizeof(many));
+		before = srv_fds();
+		CHECK(sendmsg(ichan, &mh, 0) == (ssize_t)sizeof(m) &&
+		    ichan_closed() && sync_point() && srv_fds() == before - 1,
+		    "control data cut (MSG_CTRUNC): closed, nothing held");
+		(void)stop();
+		(void)close(logfd);
+	}
+	/* A server with no -I: a blob of the half refused, no take. */
+	fake_reset();
+	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL) &&
+	    ctx_create(H0, VGPU_CAPSET_DRM, "x") == VGPU_RESP_OK_NODATA) {
+		CHECK(calls_of(0, VF_SCREEN) == 0 && blob_create(H0, 1, B | 1,
+		    1 << 20, 0) == VGPU_RESP_ERR_UNSPEC && vf->takes == 0,
+		    "no -I: no screen role, a blob of the half refused");
+		CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "y") ==
+		    VGPU_RESP_OK_NODATA, "no -I: a second context taken");
+		(void)stop();
+		(void)close(logfd);
+	}
+	if (mfd != -1)
+		(void)close(mfd);
+	if (d2 != -1)
+		(void)close(d2);
+	(void)close(d);
+}
+
 /* A descriptor sent to vmm-gfx's end fails at the sender. */
 static void
 test_rights(void)
@@ -2055,7 +2408,7 @@ under_list(uint64_t ioc, int thread, uint32_t capset)
 		if (thread && pthread_create(&t, NULL, off_list_thread,
 		    NULL) != 0)
 			_exit(124);
-		if (gfx_seccomp_install(capset) != 0)
+		if (gfx_seccomp_install(capset, 0) != 0)
 			_exit(125);
 		if (thread) {
 			(void)write(waker[1], &b, 1);
@@ -2155,6 +2508,7 @@ main(void)
 	test_export_venus();
 	test_export_bad();
 	test_export_order();
+	test_import();
 	test_rights();
 	test_probe();
 	test_list_first();

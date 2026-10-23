@@ -100,8 +100,10 @@ int	gfx_serve(int fd, int ffd, uint32_t capset, const char *name);
 int	gfx_start(int fd, int ffd, uint32_t capset, const char *name);
 /* A gfx VM slot's vmm-gfx (-S): its frame channel takes MAPX, not EXPORT. */
 void	gfx_set_slot(int on);
+void	gfx_set_screen(int ifd);
 int	gfx_msg(const uint8_t *buf, size_t n);
 int	gfx_frame(const uint8_t *buf, size_t n);
+int	gfx_import(void);
 int	gfx_wake(void);
 void	gfx_stop(void);
 #ifdef GFXVM
@@ -125,6 +127,6 @@ int	gfx_node_lmem(int fd);
 int	gfx_node_virtio(int fd);
 
 /* The path's seccomp list, with TSYNC: 0 or -1 said. */
-int	gfx_seccomp_install(uint32_t capset);
+int	gfx_seccomp_install(uint32_t capset, int screen);
 
 #endif

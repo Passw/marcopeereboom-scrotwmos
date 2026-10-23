@@ -262,6 +262,15 @@ VIRGL_LINES = \
 	stream:src/venus/vkr_cs.h:define@VKR_CS_COPY_BASE@ \
 	shift:src/venus/venus-protocol/vn_protocol_renderer_info.h:|=@1u@<< \
 	blobleak:src/drm/i915/i915_resource.c:Looked@up,@not@taken \
+	screen:src/virglrenderer.h:virgl_renderer_screen_role(virgl_renderer_import_take@take); \
+	screen:src/drm/drm_renderer.c:screen_take@=@take; \
+	screen:src/drm/drm_context.c:(blob_id@&@VIRGL_RENDERER_SCREEN_IMPORT)) \
+	screen:src/drm/i915/i915_resource.c:return@i915_get_import(dctx,@res_id, \
+	screen:src/drm/i915/i915_resource.c:if@(i915_holds(dctx,@handle))@{ \
+	screen:src/drm/i915/i915_resource.c:(dobj->blob_id@&@VIRGL_RENDERER_SCREEN_IMPORT)@{ \
+	screen:src/drm/i915/i915_ccmd.c:!drm_renderer_screen_take())@{ \
+	leak:src/drm/i915/i915_resource.c:size,@strerror(errno));^@@@@@@@@@@@@gem_close(dctx->fd,@handle); \
+	leak:src/drm/i915/i915_resource.c:if@(!obj)@{^@@@@@@@@@@@@gem_close(dctx->fd,@handle); \
 	head:src/venus/vkr_ring.c:(&ring->control.own_head,@ring_head, \
 	head:src/venus/vkr_ring.h:load_explicit(&ring->control.own_head, \
 	memfd:src/venus/vkr_renderer.c:fd_type@!=@VIRGL_RESOURCE_FD_SHM) \

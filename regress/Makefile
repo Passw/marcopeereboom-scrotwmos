@@ -951,6 +951,19 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
 		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
 
+# The screen's import channel (doc/design-gfx-all-vm.md): swm-wl's
+# IMPORT and DROP and raw bytes with descriptors, between the guest's
+# blobs of the import half, on the same fakes.  Its corpus one good
+# IMPORT, blob, EXPORT and DROP, and one message of each kind the
+# channel closes on.
+$(B)/fuzz_vgfx_import: fuzz_vgfx_import.c vgfx_virgl.c vgfx_virgl.h \
+    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
+    ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
+		-Ivirgl -o $@ fuzz_vgfx_import.c vgfx_virgl.c \
+		../bin/vmm-gfx/gfx.c
+
 # The PCI bus's config space and BARs (doc/design-vm-pci.md):
 # pci.c built in from source, on two fake functions and the virtio-pci
 # transport (virtio_pci.c, with virtqueue.c, from source too), against
@@ -1068,10 +1081,11 @@ $(B)/test_vgfx_i915: test_vgfx_i915.c $(B)/i915_ccmd.o | $(B)
 		test_vgfx_i915.c $(B)/i915_ccmd.o
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
-		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vkr_cs.corpus \
+		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vgfx_import.corpus \
+		$(B)/fuzz_vkr_cs.corpus \
 		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus \
 		$(B)/fuzz_vgfx_trunk.corpus $(B)/fuzz_gfxvm_agent.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
@@ -1086,6 +1100,9 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_vgfx_frame -max_total_time=60 -max_len=4096 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vgfx_frame.corpus \
 		fuzz_vgfx_frame.corpus
+	$(B)/fuzz_vgfx_import -max_total_time=60 -max_len=4096 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_vgfx_import.corpus fuzz_vgfx_import.corpus
 	$(B)/fuzz_vkr_cs -max_total_time=60 -max_len=8192 -close_fd_mask=2 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_vkr_cs.corpus \
 		fuzz_vkr_cs.corpus
@@ -1106,13 +1123,14 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 # its first input with the variable's value: the run must fail and the
 # reason must be in its log.
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk \
+    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import \
+    $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk \
     $(B)/fuzz_gfxvm_agent
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
-		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vkr_cs \
+		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vgfx_import \
+		$(B)/fuzz_check/vkr_cs \
 		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang \
 		$(B)/fuzz_check/vgfx_trunk $(B)/fuzz_check/gfxvm_agent
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
@@ -1129,6 +1147,9 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_vgfx_frame -seed=1 -runs=20000 -max_len=4096 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/vgfx_frame fuzz_vgfx_frame.corpus
+	$(B)/fuzz_vgfx_import -seed=1 -runs=20000 -max_len=4096 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_check/vgfx_import fuzz_vgfx_import.corpus
 	$(B)/fuzz_vkr_cs -seed=1 -runs=20000 -max_len=8192 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ $(B)/fuzz_check/vkr_cs \
 		fuzz_vkr_cs.corpus
@@ -1144,7 +1165,8 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 		-artifact_prefix=$(B)/ $(B)/fuzz_check/gfxvm_agent \
 		fuzz_gfxvm_agent.corpus
 	@mkdir -p $(B)/fuzz_check/bug
-	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vkr_cs fuzz_pci; do \
+	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vgfx_import fuzz_vkr_cs \
+	    fuzz_pci; do \
 		if SWM_FUZZ_BUG="forced by fuzz-check" $(B)/$$f -runs=1 \
 		    -close_fd_mask=2 -artifact_prefix=$(B)/fuzz_check/bug/ \
 		    > $(B)/fuzz_check/bug/$$f.log 2>&1; then \

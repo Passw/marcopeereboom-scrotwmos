@@ -52,6 +52,17 @@ This tree's own:
   - a vkr object whose id 795d2475 refused at its add, so not in the
     table, freed alone at its removal, never the object the table holds
     under that id;
+  - an i915 import's handle closed on the context's own file on its
+    error paths: it was closed on the dma-buf's descriptor, which it had
+    just closed, and leaked;
+  - the screen role (virgl_renderer_screen_role; doc/design-gfx-all-vm.md,
+    decisions 5 and 11), set by the screen's vmm-gfx alone: a blob id
+    with bit 31 names a dma-buf that program imported, taken from it
+    once, never MAPPABLE or SHAREABLE, of exactly its size, refused when
+    the context's file holds the object already, and never exported
+    again; a guest's GEM_NEW in that half refused in every process; and
+    a context priority above normal passed to the kernel, which checks
+    CAP_SYS_NICE;
   - vkr's API (vkr_renderer.h) as visible as virglrenderer's own, so a
     program that links the library with every other symbol hidden can
     call it;
@@ -242,6 +253,19 @@ diff -ru a/virglrenderer-1.3.0/src/drm/drm_context.c b/virglrenderer-1.3.0/src/d
  
     blob->u.fd = fd;
     blob->type = VIRGL_RESOURCE_FD_SHM;
+@@ -406,8 +438,10 @@
+ bool
+ drm_context_blob_id_valid(struct drm_context *dctx, uint32_t blob_id)
+ {
+-   /* must be non-zero: */
+-   if (blob_id == 0)
++   /* must be non-zero, and not in the half the screen's imports are
++    * named in (virgl_renderer_screen_role), in any process:
++    */
++   if (blob_id == 0 || (blob_id & VIRGL_RENDERER_SCREEN_IMPORT))
+       return false;
+ 
+    /* must not already be in-use: */
 diff -ru a/virglrenderer-1.3.0/src/drm/drm_context.h b/virglrenderer-1.3.0/src/drm/drm_context.h
 --- a/src/drm/drm_context.h
 +++ b/src/drm/drm_context.h
@@ -253,10 +277,68 @@ diff -ru a/virglrenderer-1.3.0/src/drm/drm_context.h b/virglrenderer-1.3.0/src/d
  
     struct vdrm_ccmd_rsp *current_rsp;
  
+diff -ru a/virglrenderer-1.3.0/src/drm/drm_renderer.c b/virglrenderer-1.3.0/src/drm/drm_renderer.c
+--- a/src/drm/drm_renderer.c
++++ b/src/drm/drm_renderer.c
+@@ -140,6 +140,19 @@
+    return -ENODEV;
+ }
+ 
++static int (*screen_take)(uint32_t id);
++
++void
++drm_renderer_screen_role(int (*take)(uint32_t id))
++{
++   screen_take = take;
++}
++
++int (*drm_renderer_screen_take(void))(uint32_t id)
++{
++   return screen_take;
++}
++
+ void
+ drm_renderer_fini(void)
+ {
+diff -ru a/virglrenderer-1.3.0/src/drm/drm_renderer.h b/virglrenderer-1.3.0/src/drm/drm_renderer.h
+--- a/src/drm/drm_renderer.h
++++ b/src/drm/drm_renderer.h
+@@ -26,6 +26,11 @@
+ 
+ struct virgl_context *drm_renderer_create(size_t debug_len, const char *debug_name, int drm_fd);
+ 
++/* The screen role's take, NULL in any other process (virglrenderer.h). */
++void drm_renderer_screen_role(int (*take)(uint32_t id));
++
++int (*drm_renderer_screen_take(void))(uint32_t id);
++
+ #else /* ENABLE_DRM */
+ 
+ static inline int
+@@ -57,6 +62,11 @@
+    return NULL;
+ }
+ 
++static inline void
++drm_renderer_screen_role(UNUSED int (*take)(uint32_t id))
++{
++}
++
+ #endif /* ENABLE_DRM */
+ 
+ #endif /* DRM_RENDERER_H_ */
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c
 --- a/src/drm/i915/i915_ccmd.c
 +++ b/src/drm/i915/i915_ccmd.c
-@@ -25,9 +25,136 @@
+@@ -8,6 +8,7 @@
+ #include "util/libsync.h"
+ #include "util/u_atomic.h"
+ 
++#include "drm_renderer.h"
+ #include "i915_ccmd.h"
+ #include "i915_object.h"
+ 
+@@ -25,9 +26,136 @@
     return err;
  }
  
@@ -393,7 +475,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     struct i915_ccmd_ioctl_simple_req *req = to_i915_ccmd_ioctl_simple_req(hdr);
     struct i915_shmem *shmem = to_i915_shmem(dctx->shmem);
     uint32_t payload_len = _IOC_SIZE(req->cmd);
-@@ -77,8 +204,16 @@
+@@ -77,8 +205,16 @@
        break;
     }
     case DRM_IOCTL_I915_GET_RESET_STATS:
@@ -411,7 +493,16 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     case DRM_IOCTL_I915_GEM_CONTEXT_DESTROY: {
        uint32_t ctx_id = *(uint32_t *)req->payload;
  
-@@ -101,7 +236,14 @@
+@@ -94,14 +230,22 @@
+       /* size of these parameters is fixed, param->size is unused for them */
+       switch (param->param) {
+       case I915_CONTEXT_PARAM_PRIORITY:
+-         if (param->value > I915_CONTEXT_DEFAULT_PRIORITY) {
++         if (param->value > I915_CONTEXT_DEFAULT_PRIORITY &&
++             !drm_renderer_screen_take()) {
+             rsp->ret = EPERM;
+             return 0;
+          }
           break;
        case I915_CONTEXT_PARAM_RECOVERABLE:
        case I915_CONTEXT_PARAM_GTT_SIZE:
@@ -426,7 +517,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
           break;
  
        default:
-@@ -111,8 +253,25 @@
+@@ -111,8 +255,25 @@
        break;
     }
     case DRM_IOCTL_I915_GEM_VM_CREATE:
@@ -453,7 +544,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     default:
        drm_err("invalid ioctl: %08x (0x%x)", req->cmd, iocnr);
        return -EINVAL;
-@@ -120,6 +279,34 @@
+@@ -120,6 +281,34 @@
  
     rsp->ret = intel_ioctl(dctx->fd, req->cmd, req->payload);
  
@@ -488,7 +579,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     if (req->cmd & IOC_OUT)
        memcpy(rsp->payload, req->payload, payload_len);
  
-@@ -278,9 +465,9 @@
+@@ -278,9 +467,9 @@
        }
  
        case I915_GEM_CREATE_EXT_PROTECTED_CONTENT:
@@ -501,7 +592,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
  
        case I915_GEM_CREATE_EXT_SET_PAT: {
           struct drm_i915_gem_create_ext_set_pat *pat = (void*)ptr;
-@@ -354,7 +541,6 @@
+@@ -354,7 +543,6 @@
  i915_ccmd_gem_context_create(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
  {
     struct i915_ccmd_gem_context_create_req *req = to_i915_ccmd_gem_context_create_req(hdr);
@@ -509,7 +600,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     uintptr_t ptr = (uintptr_t)req->payload;
     int64_t params_size = req->params_size;
     size_t req_len;
-@@ -374,18 +560,42 @@
+@@ -374,18 +562,43 @@
  
     struct drm_i915_gem_context_create_ext create = {
        .flags = req->flags,
@@ -554,11 +645,12 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +      switch (setparam->p.param.param) {
        case I915_CONTEXT_PARAM_PRIORITY:
 -         if (setparam->param.value > I915_CONTEXT_DEFAULT_PRIORITY) {
-+         if (setparam->p.param.value > I915_CONTEXT_DEFAULT_PRIORITY) {
++         if (setparam->p.param.value > I915_CONTEXT_DEFAULT_PRIORITY &&
++             !drm_renderer_screen_take()) {
              rsp->ret = EPERM;
              return 0;
           }
-@@ -395,45 +605,75 @@
+@@ -395,45 +608,75 @@
        case I915_CONTEXT_PARAM_SSEU:
        case I915_CONTEXT_PARAM_RECOVERABLE:
        case I915_CONTEXT_PARAM_VM:
@@ -652,7 +744,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
  
     return 0;
  }
-@@ -483,6 +723,14 @@
+@@ -483,6 +726,14 @@
        return -ENOMEM;
     }
  
@@ -667,7 +759,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
     unsigned relocs_count = 0;
  
     for (unsigned i = 0; i < req->buffer_count; i++) {
-@@ -495,6 +743,12 @@
+@@ -495,6 +746,12 @@
        }
  
        buffers[i].handle = dobj->handle;
@@ -735,11 +827,137 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_renderer.h b/virglrenderer-1.3.
 diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_resource.c b/virglrenderer-1.3.0/src/drm/i915/i915_resource.c
 --- a/src/drm/i915/i915_resource.c
 +++ b/src/drm/i915/i915_resource.c
-@@ -121,7 +121,11 @@
+@@ -5,6 +5,7 @@
+ 
+ #include "util/anon_file.h"
+ 
++#include "drm_renderer.h"
+ #include "i915_ccmd.h"
+ #include "i915_object.h"
+ #include "i915_resource.h"
+@@ -48,13 +49,13 @@
+          close(fd);
+          if (size < 0) {
+             drm_err("lseek failed: %" PRId64 " (%s)", size, strerror(errno));
+-            gem_close(fd, handle);
++            gem_close(dctx->fd, handle);
+             return;
+          }
+ 
+          struct i915_object *obj = i915_object_create(handle, size);
+          if (!obj) {
+-            gem_close(fd, handle);
++            gem_close(dctx->fd, handle);
+             return;
+          }
+ 
+@@ -90,6 +91,12 @@
+       return VIRGL_RESOURCE_FD_INVALID;
+    }
+ 
++   /* An import is never handed out again: */
++   if (dobj->blob_id & VIRGL_RENDERER_SCREEN_IMPORT) {
++      drm_err("res_id %u is an import", res->res_id);
++      return VIRGL_RESOURCE_FD_INVALID;
++   }
++
+    ret = drmPrimeHandleToFD(dctx->fd, dobj->handle, DRM_CLOEXEC | DRM_RDWR, out_fd);
+    if (ret) {
+       drm_err("failed to get dmabuf fd: %s", strerror(errno));
+@@ -99,6 +106,85 @@
+    return VIRGL_RESOURCE_FD_DMABUF;
+ }
+ 
++/* This context's file holds the handle's object already: */
++static bool
++i915_holds(struct drm_context *dctx, uint32_t handle)
++{
++   hash_table_foreach(dctx->resource_table, e) {
++      if (((struct drm_object *)e->data)->handle == handle)
++         return true;
++   }
++   hash_table_foreach(dctx->blob_table, e) {
++      if (((struct drm_object *)e->data)->handle == handle)
++         return true;
++   }
++   return false;
++}
++
++/* A blob of the screen's import half (virgl_renderer_screen_role): the
++ * dma-buf the program took from swm-wl, given once, imported into this
++ * context's file.  Never MAPPABLE or SHAREABLE, of exactly its size, and
++ * refused when the file holds the object already, since PRIME gives an
++ * object one handle in each file: two blobs on one handle would close it
++ * under the other.  It keeps its blob id, so its export is refused.
++ */
++static int
++i915_get_import(struct drm_context *dctx, uint32_t res_id, uint64_t blob_id,
++                uint64_t blob_size, uint32_t blob_flags,
++                struct virgl_context_blob *blob)
++{
++   int (*take)(uint32_t id) = drm_renderer_screen_take();
++   uint32_t handle;
++   off_t size;
++   int fd, ret;
++
++   if (!take || blob_flags != 0) {
++      drm_err("import blob_id %" PRIu64 " refused (flags 0x%x)", blob_id, blob_flags);
++      return -EINVAL;
++   }
++
++   fd = take((uint32_t)blob_id & ~VIRGL_RENDERER_SCREEN_IMPORT);
++   if (fd < 0) {
++      drm_err("no import %" PRIu64, blob_id & ~VIRGL_RENDERER_SCREEN_IMPORT);
++      return -ENOENT;
++   }
++
++   size = lseek(fd, 0, SEEK_END);
++   if (size < 0 || (uint64_t)size != blob_size) {
++      drm_err("import size %" PRId64 " is not the blob's", (int64_t)size);
++      close(fd);
++      return -EINVAL;
++   }
++
++   ret = drmPrimeFDToHandle(dctx->fd, fd, &handle);
++   close(fd);
++   if (ret) {
++      drm_err("Could not import: %s", strerror(errno));
++      return -EINVAL;
++   }
++
++   /* Not ours to close: it is the other blob's. */
++   if (i915_holds(dctx, handle)) {
++      drm_err("import %" PRIu64 " is held already", blob_id);
++      return -EINVAL;
++   }
++
++   struct i915_object *obj = i915_object_create(handle, blob_size);
++   if (!obj) {
++      gem_close(dctx->fd, handle);
++      return -ENOMEM;
++   }
++
++   obj->base.blob_id = (uint32_t)blob_id;
++   drm_context_object_set_res_id(dctx, &obj->base, res_id);
++
++   blob->type = VIRGL_RESOURCE_OPAQUE_HANDLE;
++   blob->u.opaque_handle = handle;
++   blob->map_info = obj->map_info;
++
++   return 0;
++}
++
+ int
+ i915_renderer_get_blob(struct virgl_context *vctx, uint32_t res_id, uint64_t blob_id,
+                         uint64_t blob_size, uint32_t blob_flags,
+@@ -121,7 +207,14 @@
        return -EINVAL;
     }
  
 -   struct drm_object *dobj = drm_context_retrieve_object_from_blob_id(dctx, blob_id);
++   if (blob_id & VIRGL_RENDERER_SCREEN_IMPORT)
++      return i915_get_import(dctx, res_id, blob_id, blob_size, blob_flags, blob);
++
 +   /* Looked up, not taken: the table keeps it until the blob is made, so
 +    * a refused blob leaves it there, freed with the context.
 +    */
@@ -748,7 +966,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_resource.c b/virglrenderer-1.3.
  
     /* If GEM_NEW fails, we can end up here without a backing obj: */
     if (!dobj) {
-@@ -155,6 +159,7 @@
+@@ -155,6 +248,7 @@
     /* may be changed by i915_ccmd_gem_set_mmap_mode() */
     blob->map_info = obj->map_info;
  
@@ -1509,3 +1727,40 @@ diff -ru a/virglrenderer-1.3.0/src/virglrenderer.c b/virglrenderer-1.3.0/src/vir
     if (fd_type == VIRGL_RESOURCE_OPAQUE_HANDLE) {
        ctx = virgl_context_lookup(res->opaque_handle_context_id);
        if (!ctx)
+@@ -1396,6 +1397,12 @@
+    return 0;
+ }
+ 
++void
++virgl_renderer_screen_role(virgl_renderer_import_take take)
++{
++   drm_renderer_screen_role(take);
++}
++
+ int
+ virgl_renderer_resource_export_blob(uint32_t res_id, uint32_t *fd_type, int *fd)
+ {
+diff -ru a/virglrenderer-1.3.0/src/virglrenderer.h b/virglrenderer-1.3.0/src/virglrenderer.h
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -439,6 +439,20 @@
+ VIRGL_EXPORT int
+ virgl_renderer_resource_export_blob(uint32_t res_id, uint32_t *fd_type, int *fd);
+ 
++/* The screen role (scrotwmos, doc/design-gfx-all-vm.md, decisions 5 and
++ * 11), set before the first context: a native-context blob id with
++ * VIRGL_RENDERER_SCREEN_IMPORT set names a dma-buf the program imported,
++ * which take gives once, as a descriptor the caller then owns, by the
++ * id's other bits; -1 for one it does not hold.  And a context priority
++ * above normal is passed to the kernel, which checks CAP_SYS_NICE.
++ */
++#define VIRGL_RENDERER_SCREEN_IMPORT (1u << 31)
++
++typedef int (*virgl_renderer_import_take)(uint32_t id);
++
++VIRGL_EXPORT void
++virgl_renderer_screen_role(virgl_renderer_import_take take);
++
+ struct virgl_renderer_resource_import_blob_args
+ {
+    uint32_t res_handle;

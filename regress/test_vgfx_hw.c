@@ -45,7 +45,10 @@
  * either socket that takes descriptors.
  *
  * In this process, with the same virglrenderer: every i915 context the
- * guest makes is non-persistent, its DRM file's default one too.  The
+ * guest makes is non-persistent, its DRM file's default one too; and
+ * the screen role's import (doc/design-gfx-all-vm.md), a buffer
+ * of i915's own taken as a blob, its refusals, and a priority above
+ * normal passed to i915.  The
  * guest cannot read that (the backend refuses a GETPARAM of it), so this
  * process gives virglrenderer a DRM file it holds itself, and asks i915.
  *
@@ -1623,7 +1626,7 @@ anv_run(void)
 	    fstat(dfd2, &st) != 0)
 		return (10);
 	(void)close(dfd2);
-	if (gfx_seccomp_install(VGPU_CAPSET_VENUS) != 0)
+	if (gfx_seccomp_install(VGPU_CAPSET_VENUS, 0) != 0)
 		return (11);
 	memset(&app, 0, sizeof(app));
 	app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -1834,6 +1837,163 @@ test_persistence(void)
 	(void)close(dfd);
 }
 
+/* The screen role's take (virgl_renderer_screen_role): ids 5, 6 and 9. */
+static int	imp_fd = -1;
+
+static int
+imp_take(uint32_t id)
+{
+	if (id != 5 && id != 6 && id != 9) {
+		errno = ENOENT;
+		return (-1);
+	}
+	return (fcntl(imp_fd, F_DUPFD_CLOEXEC, 3));
+}
+
+/* A blob of res in context 2 of blob id and flags: virglrenderer's rv. */
+static int
+imp_blob(uint32_t res, uint64_t id, uint64_t size, uint32_t flags)
+{
+	struct virgl_renderer_resource_create_blob_args	a;
+
+	memset(&a, 0, sizeof(a));
+	a.res_handle = res;
+	a.ctx_id = 2;
+	a.blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D;
+	a.blob_flags = flags;
+	a.blob_id = id;
+	a.size = size;
+	return (virgl_renderer_resource_create_blob(&a));
+}
+
+/* A guest's GEM_NEW of blob id alone in a SUBMIT: virglrenderer's rv. */
+static int
+imp_gem_new(uint32_t id)
+{
+	struct {
+		struct ccmd_req	hdr;
+		uint64_t	size;
+		uint32_t	blob_id;
+		uint32_t	pad;
+	} *gc;
+
+	gc = ccmd(CCMD_GEM_CREATE, sizeof(*gc), 0, 0);
+	gc->size = GEM_SIZE;
+	gc->blob_id = id;
+	clen = 0;
+	return (virgl_renderer_submit_cmd(cbuf, 2, (int)(sizeof(*gc) / 4)));
+}
+
+/*
+ * virglrenderer.patch's screen role on this GPU (doc/design-gfx-all-vm.md,
+ * decision 5), in this process, after test_persistence's init: a
+ * buffer of i915's own, exported, taken as a blob of the import half; its
+ * export refused; the same object under a second id refused while the
+ * file holds it, taken once it is gone; a flag or another size refused;
+ * an id the take does not give ENOENT; a guest's GEM_NEW in the half
+ * refused; and a priority above normal passed to i915, which answers
+ * EINVAL for one past its range where the backend's own refusal is EPERM.
+ */
+static void
+test_import(void)
+{
+	struct drm_i915_gem_create	 gc;
+	struct drm_prime_handle		 ph;
+	struct virgl_renderer_resource_create_blob_args	a;
+	struct ctx_rsp			*cr;
+	uint32_t			 type;
+	const uint64_t			 B = 1u << 31;
+	int				 own, fd, rv;
+
+	printf("--- the screen role: an import on this GPU ---\n");
+	if ((dfd = open(node, O_RDWR | O_CLOEXEC)) == -1 ||
+	    (own = open(node, O_RDWR | O_CLOEXEC)) == -1) {
+		printf("  FAIL: %s: %s\n", node, strerror(errno));
+		tests_run++;
+		return;
+	}
+	memset(&gc, 0, sizeof(gc));
+	gc.size = GEM_SIZE;
+	memset(&ph, 0, sizeof(ph));
+	if (ioctl(own, DRM_IOCTL_I915_GEM_CREATE, &gc) == 0) {
+		ph.handle = gc.handle;
+		ph.flags = DRM_CLOEXEC | DRM_RDWR;
+	}
+	if (ph.handle == 0 ||
+	    ioctl(own, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph) != 0 ||
+	    (imp_fd = ph.fd) < 0) {
+		printf("  FAIL: a buffer of i915's own: %s\n",
+		    strerror(errno));
+		tests_run++;
+		return;
+	}
+	CHECK(virgl_renderer_context_create_with_flags(2, VGPU_CAPSET_DRM, 6,
+	    "screen") == 0, "a context on this process's DRM file");
+	/* Resource 1 is test_persistence's shared page, still held. */
+	memset(&a, 0, sizeof(a));
+	a.res_handle = 20;
+	a.ctx_id = 2;
+	a.blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D;
+	a.blob_flags = VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE;
+	a.size = SHMEM_SIZE;
+	fd = -1;
+	if (virgl_renderer_resource_create_blob(&a) != 0 ||
+	    virgl_renderer_resource_export_blob(20, &type, &fd) != 0 ||
+	    (shm = mmap(NULL, SHMEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    fd, 0)) == MAP_FAILED) {
+		printf("  FAIL: the shared page\n");
+		tests_run++;
+		return;
+	}
+	(void)close(fd);
+	ccmd_seqno = 0;
+
+	CHECK(imp_blob(10, B | 5, GEM_SIZE, 0) != 0,
+	    "no screen role: a blob of the import half refused");
+	cr = ctx_create(I915_CONTEXT_PARAM_PRIORITY, 2000, 0, NULL, 64);
+	rv = virgl_renderer_submit_cmd(cbuf, 2, (int)(clen / 4));
+	clen = 0;
+	CHECK(rv == 0 && cr->ret == EPERM,
+	    "no screen role: a priority above normal refused by the backend "
+	    "(EPERM)");
+
+	virgl_renderer_screen_role(imp_take);
+	CHECK(imp_blob(10, B | 5, GEM_SIZE, 0) == 0,
+	    "the screen role: i915's buffer taken as a blob of id 5's half");
+	fd = -1;
+	CHECK(virgl_renderer_resource_export_blob(10, &type, &fd) != 0 &&
+	    fd == -1, "its export refused: an import is never handed out");
+	CHECK(imp_blob(11, B | 6, GEM_SIZE, 0) != 0,
+	    "the same object under id 6, while the file holds it: refused");
+	CHECK(imp_blob(12, B | 9, GEM_SIZE,
+	    VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) != 0 && imp_blob(12, B | 9,
+	    GEM_SIZE,
+	    VIRGL_RENDERER_BLOB_FLAG_USE_SHAREABLE) != 0,
+	    "MAPPABLE or SHAREABLE: refused");
+	CHECK(imp_blob(12, B | 9, GEM_SIZE * 2, 0) != 0,
+	    "a size not the dma-buf's: refused");
+	CHECK(imp_blob(12, B | 7, GEM_SIZE, 0) != 0,
+	    "an id the take does not give: refused (ENOENT)");
+	CHECK(imp_gem_new(B | 8) != 0 && imp_gem_new(8) == 0,
+	    "a guest's GEM_NEW in the half refused, one below it made");
+	virgl_renderer_resource_unref(10);
+	CHECK(imp_blob(11, B | 6, GEM_SIZE, 0) == 0,
+	    "once its blob is gone, the object is taken under id 6");
+	virgl_renderer_resource_unref(11);
+	cr = ctx_create(I915_CONTEXT_PARAM_PRIORITY, 2000, 0, NULL, 64);
+	rv = virgl_renderer_submit_cmd(cbuf, 2, (int)(clen / 4));
+	clen = 0;
+	CHECK(rv == 0 && cr->ret == EINVAL,
+	    "the screen role: a priority above normal passed to i915, which "
+	    "refuses one past its range (EINVAL)");
+	virgl_renderer_screen_role(NULL);
+	(void)munmap(shm, SHMEM_SIZE);
+	virgl_renderer_context_destroy(2);
+	(void)close(imp_fd);
+	(void)close(own);
+	(void)close(dfd);
+}
+
 static int	thread_ran;
 
 static void *
@@ -1870,7 +2030,7 @@ test_thread(void)
 	int		ws, r;
 
 	if ((pid = fork()) == 0) {
-		if (gfx_seccomp_install(VGPU_CAPSET_DRM) != 0)
+		if (gfx_seccomp_install(VGPU_CAPSET_DRM, 0) != 0)
 			_exit(2);
 		if (pthread_create(&t, NULL, thread_fn, NULL) != 0 ||
 		    pthread_join(t, NULL) != 0 || !thread_ran)
@@ -1919,6 +2079,7 @@ main(int argc, char **argv)
 	test_anv();
 	test_thread();
 	test_persistence();
+	test_import();
 
 	printf("\n--- %d/%d passed ---\n", tests_passed, tests_run);
 	return (tests_passed != tests_run);

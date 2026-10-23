@@ -100,9 +100,10 @@ static int	errfd = STDERR_FILENO;	/* stderr, kept open */
 static const char *forcebug;	/* SWM_FUZZ_BUG: BUG on each input */
 
 int
-gfx_seccomp_install(uint32_t capset)
+gfx_seccomp_install(uint32_t capset, int screen)
 {
 	(void)capset;
+	(void)screen;
 	return (0);
 }
 
@@ -202,17 +203,22 @@ wire(void *m, uint32_t type, size_t len)
 		BUG("the wire ended the server");
 }
 
-/* What the reference rule says of n bytes: the type, or 0. */
+/*
+ * What the reference rule says of n bytes: the type, or 0.  Each type's
+ * length as the header documents it, written out here, not taken from it.
+ */
 static uint32_t
 rule(const uint8_t *buf, size_t n)
 {
-	struct vgw_hdr	h;
+	static const uint32_t	len[] = { 0, 24, 24, 32, 40, 24, 24, 32, 24,
+				    24 };
+	struct vgw_hdr		h;
 
 	if (n < sizeof(h))
 		return (0);
 	memcpy(&h, buf, sizeof(h));
-	if (h.len != n || n != 24 || (h.type != VGF_EXPORT &&
-	    h.type != VGF_EXPORT_REPLY))
+	if (h.type == 0 || h.type >= sizeof(len) / sizeof(len[0]) ||
+	    h.len != n || n != len[h.type])
 		return (0);
 	return (h.type);
 }

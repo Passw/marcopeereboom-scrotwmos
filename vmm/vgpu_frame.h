@@ -35,6 +35,15 @@
  * does, for a frame client N's compositor named.  A slot's channel
  * carries MAPX and EXPORTX alone, any other channel EXPORT alone.
  *
+ * IMPORT, IMPORT_REPLY and DROP are the screen's vmm-gfx's alone, on its
+ * import channel, a pair of their own (doc/design-gfx-all-vm.md, decision
+ * 5): swm-wl gives a dma-buf it checked, by an id of its own, 1 to
+ * VGF_IMPORT_ID_MAX, never given twice in that screen VM's life, with
+ * the size lseek gives it, the dma-buf beside the IMPORT; vmm-gfx
+ * answers IMPORT_REPLY with the id.  The screen's guest names it as the
+ * blob id id | VGF_IMPORT_BLOB.  DROP takes it back, unanswered.  The
+ * import channel's vmm-gfx end alone takes descriptors.
+ *
  * Little-endian, uint32_t and uint64_t only, each message vgw_hdr first,
  * every length exact.  A SOCK_SEQPACKET reader cuts a message longer
  * than its buffer to it, and read(2) says nothing of the rest, so each
@@ -57,12 +66,22 @@
 #define VGF_MAPX_REPLY		4	/* vmm-gfx -S: code, cache, a dma-buf */
 #define VGF_EXPORTX		5	/* a slot's VMM: a frame's G */
 #define VGF_EXPORTX_REPLY	6	/* vmm-gfx -S: code, a dma-buf */
+#define VGF_IMPORT		7	/* swm-wl: an id, a size, a dma-buf */
+#define VGF_IMPORT_REPLY	8	/* the screen's vmm-gfx: its code */
+#define VGF_DROP		9	/* swm-wl: an id taken back */
 
 /* EXPORT_REPLY's codes. */
 #define VGF_OK			1
 #define VGF_UNKNOWN		2	/* no live blob of that id */
 #define VGF_KIND		3	/* not SHAREABLE, or not a dma-buf */
 #define VGF_FAILED		4	/* the export or the fault-in failed */
+#define VGF_INUSE		5	/* IMPORT: the id is held */
+#define VGF_FULL		6	/* IMPORT: VGF_IMPORTS_MAX held */
+
+/* The screen's imports: ids, and the blob id's half they are named in. */
+#define VGF_IMPORT_BLOB		(1U << 31)
+#define VGF_IMPORT_ID_MAX	(VGF_IMPORT_BLOB - 1)
+#define VGF_IMPORTS_MAX		256	/* SCENE_SRC_MAX */
 
 /* EXPORT: the guest's resource id, and a word that is 0. */
 struct vgf_export {
@@ -108,12 +127,36 @@ struct vgf_exportx_reply {
 	uint32_t	res;
 };
 
+/* IMPORT: swm-wl's id, a word that is 0, the dma-buf's size. */
+struct vgf_import {
+	struct vgw_hdr	hdr;
+	uint32_t	id;
+	uint32_t	pad;
+	uint64_t	size;
+};
+
+struct vgf_import_reply {
+	struct vgw_hdr	hdr;
+	uint32_t	code;
+	uint32_t	id;
+};
+
+/* DROP: the id, a word that is 0. */
+struct vgf_drop {
+	struct vgw_hdr	hdr;
+	uint32_t	id;
+	uint32_t	pad;
+};
+
 _Static_assert(sizeof(struct vgf_export) == 24 &&
     sizeof(struct vgf_exportx) == 24 &&
     sizeof(struct vgf_exportx_reply) == 24 &&
     sizeof(struct vgf_export_reply) == 24 &&
     sizeof(struct vgf_mapx) == 32 &&
-    sizeof(struct vgf_mapx_reply) == 40,
+    sizeof(struct vgf_mapx_reply) == 40 &&
+    sizeof(struct vgf_import) == 32 &&
+    sizeof(struct vgf_import_reply) == 24 &&
+    sizeof(struct vgf_drop) == 24,
     "a vgpu_frame message is not its documented length");
 
 /* The read buffer, both ends': larger than every message. */
@@ -121,7 +164,8 @@ _Static_assert(sizeof(struct vgf_export) == 24 &&
 
 _Static_assert(VGF_READ > sizeof(struct vgf_export) &&
     VGF_READ > sizeof(struct vgf_export_reply) &&
-    VGF_READ > sizeof(struct vgf_mapx_reply),
+    VGF_READ > sizeof(struct vgf_mapx_reply) &&
+    VGF_READ > sizeof(struct vgf_import),
     "the frame channel's read buffer is not past every message");
 
 /* A type's exact length; 0 for no type. */
@@ -141,6 +185,12 @@ vgf_len(uint32_t type)
 		return (sizeof(struct vgf_exportx));
 	case VGF_EXPORTX_REPLY:
 		return (sizeof(struct vgf_exportx_reply));
+	case VGF_IMPORT:
+		return (sizeof(struct vgf_import));
+	case VGF_IMPORT_REPLY:
+		return (sizeof(struct vgf_import_reply));
+	case VGF_DROP:
+		return (sizeof(struct vgf_drop));
 	default:
 		return (0);
 	}

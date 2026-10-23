@@ -100,9 +100,10 @@ static int		errfd = STDERR_FILENO;	/* stderr, kept open */
 static const char	*forcebug;	/* SWM_FUZZ_BUG: BUG on each input */
 
 int
-gfx_seccomp_install(uint32_t capset)
+gfx_seccomp_install(uint32_t capset, int screen)
 {
 	(void)capset;
+	(void)screen;
 	return (0);
 }
 
