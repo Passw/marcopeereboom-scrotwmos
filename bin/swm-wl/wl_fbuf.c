@@ -16,6 +16,7 @@
 
 #include "bin/swm-wl/wl_fbuf.h"
 
+#include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/vfs.h>
 
@@ -27,11 +28,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <drm_fourcc.h>
+#include <i915_drm.h>
+
 #define FBUF_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
 #define FBUF_FDINFO_MAX		4096		/* the bytes of fdinfo read */
 #define FBUF_EXP_NAME		"exp_name:\t"
 #define FBUF_COUNT		"count:\t"
 #define FBUF_ROUND		(2ULL << 20)	/* anv's large page, 2 MiB */
+#define FBUF_PAGE		4096ULL		/* GEM_CREATE rounds up to it */
 
 /*
  * Check 2: the first line of fd's info that begins "exp_name:\t", its
@@ -136,12 +141,13 @@ fbuf_check(int fd, const struct bus_buf_add *ba,
 	}
 	/*
 	 * 5: dom0's own layout for the modifier, and the dma-buf as large
-	 * as dom0's own buffer, so every plane lies inside it: what dom0's
+	 * as the layout's size, so every plane lies inside it: what dom0's
 	 * sampler reads is bounded here, not by iris.  And no larger than
-	 * that buffer and a third, rounded up to 2 MiB, the most the
-	 * allocators round up (iris a quarter, anv to 2 MiB when that adds
-	 * at most a third): dom0 binds all of an import in its own address
-	 * space, and a VM could name a 1 GiB blob for a frame of 8 MiB.
+	 * that size and a third, rounded up to 2 MiB, the most the
+	 * allocators round up (iris a quarter, then to 2 MiB; anv to 2 MiB
+	 * when that adds at most a third): dom0 binds all of an import in
+	 * its own address space, and a VM could name a 1 GiB blob for a
+	 * frame of 8 MiB.
 	 */
 	if (ba->planes != l->planes) {
 		*why = "not dom0's layout";
@@ -165,6 +171,75 @@ fbuf_check(int fd, const struct bus_buf_add *ba,
 		return (-1);
 	}
 	return (0);
+}
+
+/* A modifier's tile: its width in bytes and its height in rows. */
+static const struct {
+	uint64_t	modifier;
+	uint64_t	width, height;
+} fbuf_tiles[] = {
+	{ DRM_FORMAT_MOD_LINEAR,	256,	1 },
+	{ I915_FORMAT_MOD_X_TILED,	512,	8 },
+	{ I915_FORMAT_MOD_Y_TILED,	128,	32 },
+	{ I915_FORMAT_MOD_4_TILED,	128,	32 },
+};
+
+int
+fbuf_layout_of(uint64_t w, uint64_t h, uint64_t m, struct fbuf_layout *l)
+{
+	uint64_t	tw, th;
+	size_t		i;
+
+	for (i = 0; i < sizeof(fbuf_tiles) / sizeof(fbuf_tiles[0]); i++)
+		if (fbuf_tiles[i].modifier == m)
+			break;
+	if (i == sizeof(fbuf_tiles) / sizeof(fbuf_tiles[0]) || w == 0 ||
+	    h == 0 || w > FBUF_SIDE || h > FBUF_SIDE)
+		return (-1);
+	tw = fbuf_tiles[i].width;
+	th = fbuf_tiles[i].height;
+	memset(l, 0, sizeof(*l));
+	l->modifier = m;
+	l->planes = 1;
+	l->stride[0] = (w * 4 + tw - 1) / tw * tw;
+	l->size = l->stride[0] * ((h + th - 1) / th * th);
+	l->size = (l->size + FBUF_PAGE - 1) & ~(FBUF_PAGE - 1);
+	return (0);
+}
+
+/* An ioctl again while a signal or the GPU's own wait cut it short. */
+static int
+fbuf_ioctl(int fd, unsigned long req, void *arg)
+{
+	int	rv;
+
+	do
+		rv = ioctl(fd, req, arg);
+	while (rv == -1 && (errno == EINTR || errno == EAGAIN));
+	return (rv);
+}
+
+int
+fbuf_make(int fd, const struct fbuf_layout *l)
+{
+	struct drm_i915_gem_create	c;
+	struct drm_prime_handle		p;
+	struct drm_gem_close		g;
+
+	memset(&c, 0, sizeof(c));
+	c.size = l->size;
+	if (l->size == 0 || fbuf_ioctl(fd, DRM_IOCTL_I915_GEM_CREATE, &c) != 0)
+		return (-1);
+	memset(&p, 0, sizeof(p));
+	p.handle = c.handle;
+	p.flags = DRM_CLOEXEC | DRM_RDWR;
+	if (fbuf_ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p) != 0)
+		p.fd = -1;
+	/* The dma-buf holds the object; the handle is not needed. */
+	memset(&g, 0, sizeof(g));
+	g.handle = c.handle;
+	(void)fbuf_ioctl(fd, DRM_IOCTL_GEM_CLOSE, &g);
+	return (p.fd);
 }
 
 int

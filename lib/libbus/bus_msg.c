@@ -99,8 +99,6 @@ static const struct msg_info msg_table[] = {
 	    "SCENE_ITEMS",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SCENE,		sizeof(struct bus_scene),
 	    "SCENE",		BUS_DIR_TO_SESSION },
-	{ BUS_MSG_MAKE,			sizeof(struct bus_make),
-	    "MAKE",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
 	    "SPAWN",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
@@ -568,16 +566,6 @@ bus_msg_validate_scene(const struct bus_scene *sc, uint64_t width,
 		    (r->x | r->y | r->w | r->h) != 0)
 			return (-1);
 	}
-	return (0);
-}
-
-int
-bus_msg_validate_make(const struct bus_make *mk)
-{
-	if (mk == NULL || mk->epoch == 0 || !buf_size_ok(mk->width,
-	    mk->height) || mk->format != BUS_BUF_XRGB8888 || mk->n < 1 ||
-	    mk->n > BUS_BUF_LIVE)
-		return (-1);
 	return (0);
 }
 

@@ -1335,7 +1335,6 @@ test_scene(void)
 	struct bus_src_drop		sd = { 1 };
 	struct bus_scene_items		si;
 	struct bus_scene		sc;
-	struct bus_make			mk;
 	int				ok;
 
 	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_SCENE && BUS_MINOR_SCENE == 9,
@@ -1344,29 +1343,25 @@ test_scene(void)
 	    bus_msg_payload_len(BUS_MSG_SRC_ADD, NULL) == sizeof(sa) &&
 	    bus_msg_payload_len(BUS_MSG_SRC_DROP, NULL) == sizeof(sd) &&
 	    bus_msg_payload_len(BUS_MSG_SCENE_ITEMS, NULL) == sizeof(si) &&
-	    bus_msg_payload_len(BUS_MSG_SCENE, NULL) == sizeof(sc) &&
-	    bus_msg_payload_len(BUS_MSG_MAKE, NULL) == sizeof(mk),
+	    bus_msg_payload_len(BUS_MSG_SCENE, NULL) == sizeof(sc),
 	    "scene: each payload's length");
 	CHECK(bus_msg_direction(BUS_MSG_SCREEN_OUTPUT) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SRC_ADD) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SRC_DROP) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SCENE_ITEMS) == BUS_DIR_TO_SESSION &&
-	    bus_msg_direction(BUS_MSG_SCENE) == BUS_DIR_TO_SESSION &&
-	    bus_msg_direction(BUS_MSG_MAKE) == BUS_DIR_TO_SESSION,
+	    bus_msg_direction(BUS_MSG_SCENE) == BUS_DIR_TO_SESSION,
 	    "scene: every one dom0's to send");
 	CHECK(bus_msg_carries_fd(BUS_MSG_SRC_ADD) &&
-	    !bus_msg_carries_fd(BUS_MSG_SCENE) &&
-	    !bus_msg_carries_fd(BUS_MSG_MAKE), "scene: SRC_ADD alone of them "
+	    !bus_msg_carries_fd(BUS_MSG_SCENE), "scene: SRC_ADD alone of them "
 	    "carries an fd");
 	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SCENE_ITEMS), "SCENE_ITEMS") ==
-	    0 && strcmp(bus_msg_type_name(BUS_MSG_MAKE), "MAKE") == 0,
+	    0 && strcmp(bus_msg_type_name(BUS_MSG_SCENE), "SCENE") == 0,
 	    "scene: names");
 	CHECK(bus_msg_validate_screen_output(NULL) == -1 &&
 	    bus_msg_validate_src_add(NULL) == -1 &&
 	    bus_msg_validate_src_drop(NULL) == -1 &&
 	    bus_msg_validate_scene_items(NULL, 1, 1) == -1 &&
-	    bus_msg_validate_scene(NULL, 1, 1) == -1 &&
-	    bus_msg_validate_make(NULL) == -1, "scene: NULL refused");
+	    bus_msg_validate_scene(NULL, 1, 1) == -1, "scene: NULL refused");
 
 	memset(&so, 0, sizeof(so));
 	so.output = 1;
@@ -1509,22 +1504,6 @@ test_scene(void)
 	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
 	CHECK(ok, "scene: 256 items; 257, damage past the frame, past 32 "
 	    "boxes, a box past n, seq 0 refused");
-
-	memset(&mk, 0, sizeof(mk));
-	mk.epoch = 3;
-	mk.width = 1280;
-	mk.height = 720;
-	mk.format = BUS_BUF_XRGB8888;
-	mk.n = BUS_BUF_LIVE;
-	ok = bus_msg_validate_make(&mk) == 0;
-	mk.n = 0;
-	ok &= bus_msg_validate_make(&mk) == -1;
-	mk.n = BUS_BUF_LIVE + 1;
-	ok &= bus_msg_validate_make(&mk) == -1;
-	mk.n = 1;
-	mk.format = BUS_BUF_ARGB8888;
-	ok &= bus_msg_validate_make(&mk) == -1;
-	CHECK(ok, "make: four; none, five, ARGB8888 refused");
 }
 
 /*
@@ -1539,7 +1518,6 @@ test_scene_bounds(void)
 	struct bus_src_add		sa0, sa;
 	struct bus_scene_items		si0, si;
 	struct bus_scene		sc0, sc;
-	struct bus_make			mk0, mk;
 	int				ok = 1, n = 0;
 
 #define BAD(cp, call, change) do {					\
@@ -1637,29 +1615,18 @@ test_scene_bounds(void)
 	SC(sc.damage[1].h = 1);
 	BAD(sc = sc0, bus_msg_validate_scene(&sc, 640, 0), (void)0);
 
-	memset(&mk0, 0, sizeof(mk0));
-	mk0.epoch = 1;
-	mk0.width = 64;
-	mk0.height = 64;
-	mk0.format = BUS_BUF_XRGB8888;
-	mk0.n = 1;
-#define MK(change) BAD(mk = mk0, bus_msg_validate_make(&mk), change)
-	MK(mk.epoch = 0);
-	MK(mk.width = 0);
-
 	CHECK(ok && bus_msg_validate_screen_output(&so0) == 0 &&
 	    bus_msg_validate_src_add(&sa0) == 0 &&
 	    bus_msg_validate_scene_items(&si0, 640, 480) == 0 &&
-	    bus_msg_validate_scene(&sc0, 640, 480) == 0 &&
-	    bus_msg_validate_make(&mk0) == 0, "scene bounds: each good one "
-	    "taken, each field broken alone refused");
+	    bus_msg_validate_scene(&sc0, 640, 480) == 0,
+	    "scene bounds: each good one taken, each field broken alone "
+	    "refused");
 	printf("    %d fields broken\n", n);
 #undef BAD
 #undef SO
 #undef SA
 #undef SI
 #undef SC
-#undef MK
 }
 
 /* Each bound of the GPU buffer messages alone, NULL included. */

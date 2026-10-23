@@ -1470,11 +1470,12 @@ static const struct fbuf_ops bus_fb_ops = {
 
 /*
  * What dom0 offers a session of minor 6 at a size: the modifiers its
- * renderer imports XRGB8888 with and its allocator makes, each with the
- * layout of one buffer it made (check 5), or none and why.  Made once a
- * size and renderer, for every session; each probe buffer is freed
- * before the next.  Only i915: xe and amdgpu name every dma-buf "drm"
- * (check 2).  Only the uncompressed modifiers.
+ * renderer imports XRGB8888 with and its own layout knows
+ * (fbuf_layout_of), each with that layout (check 5), or none and why.
+ * Made once a size and renderer, for every session.  Only i915: xe and
+ * amdgpu name every dma-buf "drm" (check 2), and dom0 makes its given
+ * buffers with i915's own call.  Only the uncompressed modifiers
+ * (decision 4).
  */
 static struct {
 	int			 valid;
@@ -1482,49 +1483,6 @@ static struct {
 	uint64_t		 rdev;		/* the render node; 0: none */
 	struct fbuf_epoch	 ep;		/* its n and layouts */
 } buf_offer;
-
-static int
-bus_buf_modifier_ok(uint64_t m)
-{
-	return (m == DRM_FORMAT_MOD_LINEAR || m == I915_FORMAT_MOD_X_TILED ||
-	    m == I915_FORMAT_MOD_Y_TILED || m == I915_FORMAT_MOD_Yf_TILED ||
-	    m == I915_FORMAT_MOD_4_TILED);
-}
-
-/* One buffer of dom0's own for m: its layout into l, 0; else -1. */
-static int
-bus_buf_probe(uint64_t w, uint64_t h, uint64_t m, struct fbuf_layout *l)
-{
-	struct wlr_drm_format		 one;
-	struct wlr_dmabuf_attributes	 a;
-	struct wlr_buffer		*b;
-	off_t				 end;
-	int				 i, rv = -1;
-
-	memset(&one, 0, sizeof(one));
-	one.format = DRM_FORMAT_XRGB8888;
-	one.len = one.capacity = 1;
-	one.modifiers = &m;
-	b = wlr_allocator_create_buffer(allocator, (int)w, (int)h, &one);
-	if (b == NULL)
-		return (-1);
-	if (wlr_buffer_get_dmabuf(b, &a) && a.modifier == m &&
-	    a.n_planes >= 1 && a.n_planes <= BUS_BUF_PLANES &&
-	    (end = lseek(a.fd[0], 0, SEEK_END)) > 0) {
-		memset(l, 0, sizeof(*l));
-		l->modifier = m;
-		l->planes = (uint64_t)a.n_planes;
-		for (i = 0; i < a.n_planes; i++) {
-			l->offset[i] = a.offset[i];
-			l->stride[i] = a.stride[i];
-		}
-		l->size = (uint64_t)end;
-		(void)lseek(a.fd[0], 0, SEEK_SET);
-		rv = 0;
-	}
-	wlr_buffer_drop(b);
-	return (rv);
-}
 
 static const char *
 bus_buf_offer_make(void)
@@ -1560,8 +1518,7 @@ bus_buf_offer_make(void)
 	    (f = wlr_drm_format_set_get(set, DRM_FORMAT_XRGB8888)) == NULL)
 		return ("no XRGB8888 import");
 	for (i = 0; i < f->len && buf_offer.ep.n < BUS_BUF_MODIFIERS; i++)
-		if (bus_buf_modifier_ok(f->modifiers[i]) &&
-		    bus_buf_probe(buf_offer.width, buf_offer.height,
+		if (fbuf_layout_of(buf_offer.width, buf_offer.height,
 		    f->modifiers[i], &buf_offer.ep.l[buf_offer.ep.n]) == 0)
 			buf_offer.ep.n++;
 	if (buf_offer.ep.n == 0)
@@ -1718,53 +1675,42 @@ bus_buf_capped(struct bus_session *bs)
 
 /*
  * One buffer of the epoch at the size and the modifier picked, made by
- * dom0's allocator (a new GEM object, exported as it is made), held as
- * a serial above every one before (fbuf_admit, fbuf_add), its fd kept
- * to count (fbuf_give) and given (BUF_GIVE); the GBM buffer itself goes
- * at once, the dma-buf holds the object.  0, or -1: none made.
+ * dom0 itself in that modifier's layout (fbuf_make: a new GEM object on
+ * the renderer's DRM file, exported as it is made), held as a serial
+ * above every one before (fbuf_admit, fbuf_add), its fd kept to count
+ * (fbuf_give) and given (BUF_GIVE).  0, or -1: none made.
  */
 static int
 bus_buf_give_one(struct bus_session *bs)
 {
-	struct wlr_drm_format		 one;
-	struct wlr_dmabuf_attributes	 a;
-	struct wlr_buffer		*b;
+	const struct fbuf_layout	*l = NULL;
 	struct bus_frame_buffer		*fb;
 	struct bus_msg			 msg;
 	struct bus_buf_add		*ba = &msg.u.buf_give;
-	uint64_t			 m = bs->buf_pick;
-	int				 fd = -1, keep, i;
+	uint64_t			 i;
+	int				 fd, keep;
 
-	memset(&one, 0, sizeof(one));
-	one.format = DRM_FORMAT_XRGB8888;
-	one.len = one.capacity = 1;
-	one.modifiers = &m;
-	b = wlr_allocator_create_buffer(allocator, (int)bs->buf_ep.width,
-	    (int)bs->buf_ep.height, &one);
-	if (b == NULL)
+	for (i = 0; i < bs->buf_ep.n && i < BUS_BUF_MODIFIERS && l == NULL;
+	    i++)
+		if (bs->buf_ep.l[i].modifier == bs->buf_pick)
+			l = &bs->buf_ep.l[i];
+	if (l == NULL ||
+	    (fd = fbuf_make(wlr_renderer_get_drm_fd(renderer), l)) < 0)
 		return (-1);
 	memset(&msg, 0, sizeof(msg));
-	if (wlr_buffer_get_dmabuf(b, &a) && a.modifier == m &&
-	    a.n_planes >= 1 && a.n_planes <= BUS_BUF_PLANES)
-		fd = fcntl(a.fd[0], F_DUPFD_CLOEXEC, 0);
-	if (fd >= 0) {
-		msg.hdr.type = BUS_MSG_BUF_GIVE;
-		msg.hdr.len = sizeof(*ba);
-		ba->epoch = bs->buf_ep.epoch;
-		ba->serial = bs->fbuf.last + 1;
-		ba->width = bs->buf_ep.width;
-		ba->height = bs->buf_ep.height;
-		ba->format = BUS_BUF_XRGB8888;
-		ba->modifier = m;
-		ba->planes = (uint64_t)a.n_planes;
-		for (i = 0; i < a.n_planes; i++) {
-			ba->offset[i] = a.offset[i];
-			ba->stride[i] = a.stride[i];
-		}
+	msg.hdr.type = BUS_MSG_BUF_GIVE;
+	msg.hdr.len = sizeof(*ba);
+	ba->epoch = bs->buf_ep.epoch;
+	ba->serial = bs->fbuf.last + 1;
+	ba->width = bs->buf_ep.width;
+	ba->height = bs->buf_ep.height;
+	ba->format = BUS_BUF_XRGB8888;
+	ba->modifier = l->modifier;
+	ba->planes = l->planes;
+	for (i = 0; i < l->planes && i < BUS_BUF_PLANES; i++) {
+		ba->offset[i] = l->offset[i];
+		ba->stride[i] = l->stride[i];
 	}
-	wlr_buffer_drop(b);
-	if (fd < 0)
-		return (-1);
 	if ((keep = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0) {
 		close(fd);
 		return (-1);

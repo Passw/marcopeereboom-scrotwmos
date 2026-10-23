@@ -54,22 +54,12 @@ GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
 NOREAD = $(B)/scrotwmd-noread
 NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
 
-# The maker of a session's given buffers once swm-wl has no GBM:
-# GBM alone, its own binary.
-MAKER = $(B)/swm-make
-
 # The screen: scrotwmd's screen role, a link of
 # its own with no input code, the scene executor on GLES2.
 SCREEN = $(B)/swm-screen
 SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o
 
-all: $(PROG) $(GLSYNC) $(NOREAD) $(MAKER) $(SCREEN)
-
-$(MAKER): make.c Makefile $(BUILDDIR)/lib/libbus/libbus.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
-	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) -o $@ make.c \
-	    -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -lbus \
-	    -lcompat $$(pkg-config --libs gbm)
+all: $(PROG) $(GLSYNC) $(NOREAD) $(SCREEN)
 
 $(SCREEN): $(SCREEN_OBJS) $(BUILDDIR)/lib/libbus/libbus.a \
     $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
@@ -233,8 +223,7 @@ AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/frame_give.o \
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
 AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 
-static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/swm-make.full \
-    $(A)/swm-screen.full
+static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/swm-screen.full
 
 # swm-screen, static: the agent's Mesa and wlroots, linked again with
 # the screen's objects alone.  Its symbols prove the role: Mesa's iris
@@ -263,21 +252,6 @@ $(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) \
 	@! nm $@ | grep -qE ' [TtWw] _*dlopen$$' && \
 	    ! strings -a $@ | grep -qE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' || \
 	    { rm -f $@; echo "swm-screen can load a library" >&2; exit 1; }
-
-# swm-make, static: GBM and its gallium driver alone, nothing of EGL,
-# GLES or Wayland, which the link's symbols prove.
-$(A)/swm-make.full: $(A)/obj/make.o $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
-	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
-	    -Wl,--gc-sections -o $@ $(A)/obj/make.o -lbus -lcompat \
-	    $(shell $(AGENT_PKG) --static --libs gbm) -lstdc++ -lm \
-	    -Wl,-z,stack-size=$(AGENT_THREAD_STACK) 2> $@.link || \
-	    { cat $@.link >&2; exit 1; }
-	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	    echo "swm-make: the static link warns" >&2; exit 1; }
-	@! nm $@ | grep -qE ' T (egl[A-Z]|gl[A-Z]|wl_display_|wlr_)' || \
-	    { rm -f $@; echo "swm-make: links EGL, GL or Wayland" >&2; \
-	    exit 1; }
 
 # test_vdrm (regress/), static beside the agent and linked with the same
 # Mesa archive, libvdrm's: given no device file, no device and no vtest
@@ -353,11 +327,10 @@ $(A)/obj:
 # and stays.
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
-	rm -f $(SCREEN) $(SCREEN_OBJS) $(SCREEN_OBJS:.o=.d) $(MAKER)
+	rm -f $(SCREEN) $(SCREEN_OBJS) $(SCREEN_OBJS:.o=.d)
 	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \
 	    $(A)/scrotwmd.full.map $(A)/test_vdrm $(VENUS) \
 	    $(A)/scrotwmd-swap.full $(A)/scrotwmd-swap.full.link \
-	    $(A)/swm-make.full $(A)/swm-make.full.link \
 	    $(A)/swm-screen.full $(A)/swm-screen.full.link
 
 .PHONY: all clean static static-swap

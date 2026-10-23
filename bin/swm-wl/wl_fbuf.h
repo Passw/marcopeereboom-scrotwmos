@@ -32,13 +32,13 @@
 
 #include "lib/libbus/bus_msg.h"
 
-/* One layout of dom0's own allocator, for a modifier: check 5's. */
+/* dom0's own layout for a modifier (fbuf_layout_of): check 5's. */
 struct fbuf_layout {
 	uint64_t	modifier;
 	uint64_t	planes;
 	uint64_t	offset[BUS_BUF_PLANES];
 	uint64_t	stride[BUS_BUF_PLANES];
-	uint64_t	size;		/* the whole object, lseek's end */
+	uint64_t	size;		/* the least the object holds */
 };
 
 /* What dom0's last BUF_FORMATS said to a session, and its layouts. */
@@ -58,12 +58,31 @@ struct fbuf_bucket {
 };
 
 /*
+ * dom0's own layout of an XRGB8888 buffer w by h for modifier m into l
+ * (decision 16): the stride, the width's bytes rounded up to the tile
+ * width; the size, the stride times the height rounded up to the tile
+ * height, then to the page.  The same as iris's: LINEAR 256 bytes by a
+ * row, X 512 by 8, Y and Tile4 128 by 32.  0, or -1: a modifier this
+ * does not know, or a size of 0 or past FBUF_SIDE.
+ */
+#define FBUF_SIDE	16384	/* the widest and tallest buffer */
+int	fbuf_layout_of(uint64_t w, uint64_t h, uint64_t m,
+	    struct fbuf_layout *l);
+
+/*
+ * A new GEM object of l's size on fd, an i915 DRM file, exported as a
+ * dma-buf (PRIME) and its handle closed: the dma-buf's fd, or -1.  It
+ * runs no GPU work; the object reads all zero.
+ */
+int	fbuf_make(int fd, const struct fbuf_layout *l);
+
+/*
  * Checks 1 to 5 on a BUF_ADD that passed bus_msg_validate_buf_add, and
  * whose epoch is ep's.  fd is the descriptor that came with it, -1 for
  * none; driver is the exporter dom0's renderer runs on ("i915");
  * fdinfo is the directory of fd's info ("/proc/self/fdinfo").  0 for a
  * buffer dom0 may import, else -1 and *why the failed check, in words.
- * A layout with no size (its probe failed) refuses every buffer.
+ * A layout with no size refuses every buffer.
  */
 int	fbuf_check(int fd, const struct bus_buf_add *ba,
 	    const struct fbuf_epoch *ep, const char *driver,

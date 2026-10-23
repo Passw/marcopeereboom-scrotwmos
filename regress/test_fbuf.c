@@ -20,6 +20,9 @@
  * udmabuf's dma-buf when /dev/udmabuf opens, a forged fdinfo), the rate
  * bucket, and every transition of the state table with each buffer's
  * locks counted: never below 0, never above 1, none on a freed buffer.
+ * dom0's own layout for each modifier, and on this box's i915: iris's
+ * buffers pass the check against it, and so do dom0's, made with
+ * GEM_CREATE, which iris takes.
  */
 
 #include "bin/swm-wl/wl_fbuf.h"
@@ -31,10 +34,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/udmabuf.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <drm_fourcc.h>
+#include <gbm.h>
+#include <i915_drm.h>
 
 static int	failures, tests, skipped;
 
@@ -83,6 +91,7 @@ udmabuf(size_t pages)
 	return (fd);
 }
 
+/* The epoch dom0 offers at W by H, LINEAR and X: fbuf_layout_of's. */
 static void
 epoch_new(struct fbuf_epoch *ep)
 {
@@ -91,14 +100,10 @@ epoch_new(struct fbuf_epoch *ep)
 	ep->width = W;
 	ep->height = H;
 	ep->n = 2;
-	ep->l[0].modifier = 0;			/* linear */
-	ep->l[0].planes = 1;
-	ep->l[0].stride[0] = W * 4;
-	ep->l[0].size = 2 * PAGE;		/* W * 4 * H */
-	ep->l[1].modifier = 0x0100000000000001ULL;	/* X-tiled */
-	ep->l[1].planes = 1;
-	ep->l[1].stride[0] = 512;
-	ep->l[1].size = 4 * PAGE;
+	/* LINEAR: W * 4 a row, 2 pages; X: 512 a row, 4 pages. */
+	if (fbuf_layout_of(W, H, DRM_FORMAT_MOD_LINEAR, &ep->l[0]) != 0 ||
+	    fbuf_layout_of(W, H, I915_FORMAT_MOD_X_TILED, &ep->l[1]) != 0)
+		ep->n = 0;
 }
 
 static void
@@ -735,6 +740,235 @@ plane(void)
 	    "buffer");
 }
 
+/* --- dom0's layout and its make (decision 16) ------------------------- */
+
+static void
+layout(void)
+{
+	static const struct {
+		uint64_t	w, h, m, stride, size;
+	} t[] = {
+		/* As iris lays them out on Rocket Lake and Meteor Lake. */
+		{ 1, 1, DRM_FORMAT_MOD_LINEAR, 256, PAGE },
+		{ 1366, 768, DRM_FORMAT_MOD_LINEAR, 5632, 4325376 },
+		{ 1920, 1080, DRM_FORMAT_MOD_LINEAR, 7680, 8294400 },
+		{ 4097, 17, DRM_FORMAT_MOD_LINEAR, 16640, 70 * PAGE },
+		{ 33, 9, I915_FORMAT_MOD_X_TILED, 512, 2 * PAGE },
+		{ 4097, 17, I915_FORMAT_MOD_X_TILED, 16896, 16896 * 24 },
+		{ 33, 9, I915_FORMAT_MOD_Y_TILED, 256, 2 * PAGE },
+		{ 1366, 768, I915_FORMAT_MOD_Y_TILED, 5504, 5504 * 768 },
+		{ 4097, 17, I915_FORMAT_MOD_4_TILED, 16512, 16512 * 32 },
+		{ FBUF_SIDE, FBUF_SIDE, I915_FORMAT_MOD_4_TILED, 65536,
+		    65536ULL * FBUF_SIDE },
+	};
+	static const uint64_t	no[] = { I915_FORMAT_MOD_Yf_TILED,
+	    I915_FORMAT_MOD_Y_TILED_CCS, I915_FORMAT_MOD_Y_TILED_GEN12_RC_CCS,
+	    DRM_FORMAT_MOD_INVALID };
+	struct fbuf_layout	l;
+	size_t			i;
+	int			ok = 1;
+
+	printf("\n--- dom0's layout ---\n");
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		memset(&l, 0xff, sizeof(l));
+		if (fbuf_layout_of(t[i].w, t[i].h, t[i].m, &l) != 0 ||
+		    l.modifier != t[i].m || l.planes != 1 ||
+		    l.offset[0] != 0 || l.stride[0] != t[i].stride ||
+		    l.size != t[i].size || l.stride[1] != 0) {
+			printf("    %llux%llu %#llx: stride %llu size %llu\n",
+			    (unsigned long long)t[i].w,
+			    (unsigned long long)t[i].h,
+			    (unsigned long long)t[i].m,
+			    (unsigned long long)l.stride[0],
+			    (unsigned long long)l.size);
+			ok = 0;
+		}
+	}
+	check(ok, "LINEAR 256 bytes by a row, X 512 by 8, Y and Tile4 128 by "
+	    "32, the size to the page: iris's stride and least size");
+	ok = 1;
+	for (i = 0; i < sizeof(no) / sizeof(no[0]); i++)
+		ok &= fbuf_layout_of(W, H, no[i], &l) == -1;
+	check(ok, "Yf, CCS and INVALID: no layout, so never offered");
+	check(fbuf_layout_of(0, H, 0, &l) == -1 &&
+	    fbuf_layout_of(W, 0, 0, &l) == -1 &&
+	    fbuf_layout_of(FBUF_SIDE + 1, H, 0, &l) == -1 &&
+	    fbuf_layout_of(W, FBUF_SIDE + 1, 0, &l) == -1,
+	    "a side of 0 or past FBUF_SIDE: no layout");
+}
+
+/* This box's first i915 render node, open, or -1. */
+static int
+i915_node(void)
+{
+	struct drm_version	v;
+	char			node[32], name[16];
+	int			i, fd;
+
+	for (i = 128; i < 192; i++) {
+		(void)snprintf(node, sizeof(node), "/dev/dri/renderD%d", i);
+		if ((fd = open(node, O_RDWR | O_CLOEXEC)) < 0)
+			continue;
+		memset(&v, 0, sizeof(v));
+		memset(name, 0, sizeof(name));
+		v.name = name;
+		v.name_len = sizeof(name) - 1;
+		if (ioctl(fd, DRM_IOCTL_VERSION, &v) == 0 &&
+		    strcmp(name, "i915") == 0)
+			return (fd);
+		(void)close(fd);
+	}
+	return (-1);
+}
+
+/* Every byte of fd's first len reads 0. */
+static int
+zero(int fd, uint64_t len)
+{
+	const uint8_t	*p;
+	uint64_t	 i;
+	int		 ok = 1;
+
+	if ((p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0)) == MAP_FAILED)
+		return (0);
+	for (i = 0; i < len && ok; i++)
+		ok = p[i] == 0;
+	(void)munmap((void *)(uintptr_t)p, len);
+	return (ok);
+}
+
+/* l's layout as a BUF_ADD of epoch ep. */
+static void
+add_of(struct bus_buf_add *ba, const struct fbuf_epoch *ep,
+    const struct fbuf_layout *l)
+{
+	memset(ba, 0, sizeof(*ba));
+	ba->epoch = ep->epoch;
+	ba->serial = 1;
+	ba->width = ep->width;
+	ba->height = ep->height;
+	ba->format = BUS_BUF_XRGB8888;
+	ba->modifier = l->modifier;
+	ba->planes = l->planes;
+	ba->offset[0] = l->offset[0];
+	ba->stride[0] = l->stride[0];
+}
+
+/*
+ * On this box's i915, each modifier its iris makes, at each size:
+ * iris's own buffer passes fbuf_check against dom0's layout (a
+ * session's buffer at minor 6 is taken), and dom0's buffer, made with
+ * GEM_CREATE, passes it too, its count 1, every byte 0, and iris takes
+ * it (a session renders into it at minor 7).
+ */
+static void
+iris(void)
+{
+	static const uint64_t	mods[] = { DRM_FORMAT_MOD_LINEAR,
+	    I915_FORMAT_MOD_X_TILED, I915_FORMAT_MOD_Y_TILED,
+	    I915_FORMAT_MOD_4_TILED };
+	static const char	*names[] = { "LINEAR", "X", "Y", "Tile4" };
+	static const uint64_t	sizes[][2] = { { 1, 1 }, { 33, 9 },
+	    { 640, 480 }, { 1366, 768 }, { 1920, 1080 }, { 3840, 2160 },
+	    { 4097, 17 } };
+	struct gbm_import_fd_modifier_data	im;
+	struct gbm_device	*g;
+	struct gbm_bo		*bo;
+	struct fbuf_epoch	 ep;
+	struct bus_buf_add	 ba;
+	const char		*why;
+	char			 what[160];
+	size_t			 i, j;
+	int			 fd, bfd, dfd, made, ours, taken, made_n = 0;
+
+	printf("\n--- iris's layout and dom0's make, on i915 ---\n");
+	if ((fd = i915_node()) < 0 || (g = gbm_create_device(fd)) == NULL) {
+		printf("  SKIP: no i915 render node: 4 modifiers\n");
+		skipped += 4;
+		if (fd >= 0)
+			(void)close(fd);
+		return;
+	}
+	for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+		made = ours = taken = 0;
+		for (j = 0; j < sizeof(sizes) / sizeof(sizes[0]); j++) {
+			memset(&ep, 0, sizeof(ep));
+			ep.epoch = 9;
+			ep.width = sizes[j][0];
+			ep.height = sizes[j][1];
+			ep.n = 1;
+			if (fbuf_layout_of(ep.width, ep.height, mods[i],
+			    &ep.l[0]) != 0)
+				break;
+			bo = gbm_bo_create_with_modifiers(g,
+			    (uint32_t)ep.width, (uint32_t)ep.height,
+			    DRM_FORMAT_XRGB8888, &mods[i], 1);
+			if (bo == NULL)
+				break;
+			memset(&ba, 0, sizeof(ba));
+			ba.epoch = ep.epoch;
+			ba.serial = 1;
+			ba.width = ep.width;
+			ba.height = ep.height;
+			ba.format = BUS_BUF_XRGB8888;
+			ba.modifier = gbm_bo_get_modifier(bo);
+			ba.planes = (uint64_t)gbm_bo_get_plane_count(bo);
+			ba.offset[0] = gbm_bo_get_offset(bo, 0);
+			ba.stride[0] = gbm_bo_get_stride_for_plane(bo, 0);
+			bfd = gbm_bo_get_fd(bo);
+			why = NULL;
+			if (fbuf_check(bfd, &ba, &ep, "i915", fdinfo, &why) == 0)
+				made++;
+			else
+				printf("    iris %s %llux%llu: %s (stride %llu)\n",
+				    names[i], (unsigned long long)ep.width,
+				    (unsigned long long)ep.height, why,
+				    (unsigned long long)ba.stride[0]);
+			if (bfd >= 0)
+				(void)close(bfd);
+			gbm_bo_destroy(bo);
+
+			add_of(&ba, &ep, &ep.l[0]);
+			if ((dfd = fbuf_make(fd, &ep.l[0])) < 0)
+				continue;
+			if (fbuf_check(dfd, &ba, &ep, "i915", fdinfo,
+			    &why) == 0 && fbuf_count(dfd, fdinfo) == 1 &&
+			    zero(dfd, ep.l[0].size))
+				ours++;
+			memset(&im, 0, sizeof(im));
+			im.width = (uint32_t)ep.width;
+			im.height = (uint32_t)ep.height;
+			im.format = DRM_FORMAT_XRGB8888;
+			im.num_fds = 1;
+			im.fds[0] = dfd;
+			im.strides[0] = (int)ep.l[0].stride[0];
+			im.offsets[0] = 0;
+			im.modifier = mods[i];
+			if ((bo = gbm_bo_import(g, GBM_BO_IMPORT_FD_MODIFIER,
+			    &im, GBM_BO_USE_RENDERING)) != NULL) {
+				taken++;
+				gbm_bo_destroy(bo);
+			}
+			(void)close(dfd);
+		}
+		if (j == 0) {
+			printf("  SKIP: iris makes no %s here\n", names[i]);
+			skipped++;
+			continue;
+		}
+		made_n++;
+		(void)snprintf(what, sizeof(what), "%s, %zu sizes: iris's "
+		    "own buffer passes dom0's check; dom0's, from GEM_CREATE, "
+		    "passes it, count 1, all 0, iris takes it", names[i],
+		    sizeof(sizes) / sizeof(sizes[0]));
+		check(j == sizeof(sizes) / sizeof(sizes[0]) &&
+		    made == (int)j && ours == (int)j && taken == (int)j, what);
+	}
+	check(made_n >= 3, "LINEAR, X and one of Y and Tile4 made here");
+	gbm_device_destroy(g);
+	(void)close(fd);
+}
+
 int
 main(void)
 {
@@ -746,6 +980,8 @@ main(void)
 	copied();
 	given();
 	plane();
+	layout();
+	iris();
 	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
 	    tests - failures, tests, failures, skipped);
 	return (failures > 0);

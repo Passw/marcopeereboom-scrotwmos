@@ -73,8 +73,7 @@
 /*
  * The minor of the scene (doc/design-gfx-all-vm.md): dom0
  * sends the screen what to draw (SCREEN_OUTPUT, SRC_ADD, SRC_DROP,
- * SCENE_ITEMS, SCENE) and a maker what to make (MAKE).  Only to the
- * screen and the maker, never to a session.
+ * SCENE_ITEMS, SCENE).  Only to the screen, never to a session.
  */
 #define BUS_MINOR_SCENE		9
 
@@ -184,16 +183,13 @@
  * SRC_DROP takes it back; a frame is SCENE_ITEMS, up to
  * BUS_SCENE_CHUNK items each, in order, then SCENE, its count and its
  * damage.  The screen answers with BUF_ADD and BUF_FRAME, as a session.
- * MAKE asks the maker for a session's given buffers; it answers each
- * with BUF_ADD, the dma-buf beside it.  Fixed sizes, every field
- * bounded: the validators below.
+ * Fixed sizes, every field bounded: the validators below.
  */
 #define BUS_MSG_SCREEN_OUTPUT	0x0700	/* dom0 -> screen */
 #define BUS_MSG_SRC_ADD		0x0701	/* dom0 -> screen, a dma-buf or memfd */
 #define BUS_MSG_SRC_DROP	0x0702	/* dom0 -> screen */
 #define BUS_MSG_SCENE_ITEMS	0x0703	/* dom0 -> screen */
 #define BUS_MSG_SCENE		0x0704	/* dom0 -> screen */
-#define BUS_MSG_MAKE		0x0705	/* dom0 -> maker */
 
 /* Process control — compositor → session */
 #define BUS_MSG_SPAWN		0x0500	/* launch a program in the session */
@@ -640,16 +636,6 @@ struct bus_scene {
 	struct bus_buf_rect	damage[BUS_SCENE_DAMAGE];	/* past n: 0 */
 };
 
-/* BUS_MSG_MAKE: a session's given buffers, to the maker */
-struct bus_make {
-	uint64_t	epoch;		/* the session's, never 0 */
-	uint64_t	width;
-	uint64_t	height;
-	uint64_t	format;		/* BUS_BUF_XRGB8888 */
-	uint64_t	modifier;	/* the one the session picked */
-	uint64_t	n;		/* 1 to BUS_BUF_LIVE */
-};
-
 /*
  * BUS_MSG_SPAWN — compositor tells session to launch a program.
  * Command is a NUL-terminated string packed into uint64_t slots.
@@ -742,7 +728,6 @@ struct bus_msg {
 		struct bus_src_drop		src_drop;
 		struct bus_scene_items		scene_items;
 		struct bus_scene		scene;
-		struct bus_make			make;
 		struct bus_spawn		spawn;
 		struct bus_net_port_add		net_port_add;
 		struct bus_net_port_del		net_port_del;
@@ -773,7 +758,7 @@ _Static_assert(sizeof(struct bus_scene_item) == 15 * 8 &&
     sizeof(struct bus_scene) == 4 * 8 + BUS_SCENE_DAMAGE * 4 * 8 &&
     sizeof(struct bus_screen_output) == (9 + BUS_BUF_MODIFIERS) * 8 &&
     sizeof(struct bus_src_add) == (7 + 2 * BUS_BUF_PLANES) * 8 &&
-    sizeof(struct bus_src_drop) == 8 && sizeof(struct bus_make) == 6 * 8,
+    sizeof(struct bus_src_drop) == 8,
     "the scene's messages are packed");
 
 /* --- Message direction --------------------------------------------------- */
@@ -954,8 +939,7 @@ int		bus_msg_validate_buf_pick(const struct bus_buf_pick *bp);
  * empty and inside the frame, alpha 0..65535, filter and opaque 0 or
  * 1; the items past n 0.  SCENE, against the frame: output 1..16, seq
  * not 0, items 0..256, n 0..32, each damage box of n not empty and
- * inside, past n 0.  MAKE: epoch not 0, size as BUF_FORMATS,
- * XRGB8888, n 1..4.  Each 0 if valid, -1 otherwise.
+ * inside, past n 0.  Each 0 if valid, -1 otherwise.
  */
 int		bus_msg_validate_screen_output(
 		    const struct bus_screen_output *so);
@@ -965,7 +949,6 @@ int		bus_msg_validate_scene_items(const struct bus_scene_items *si,
 		    uint64_t width, uint64_t height);
 int		bus_msg_validate_scene(const struct bus_scene *sc,
 		    uint64_t width, uint64_t height);
-int		bus_msg_validate_make(const struct bus_make *mk);
 
 /*
  * Whether a message of type carries a descriptor: SHM_CREATE, BUF_ADD,

@@ -301,12 +301,6 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 				    msg.u.scene.damage[i].h, w, h);
 		}
 		break;
-	case BUS_MSG_MAKE:
-		if (bus_msg_validate_make(&msg.u.make) == 0 &&
-		    (msg.u.make.n == 0 || msg.u.make.n > BUS_BUF_LIVE ||
-		    msg.u.make.epoch == 0))
-			abort();
-		break;
 	case BUS_MSG_NET_TIME:
 		if (bus_msg_validate_net_time(&msg.u.net_time) == 0 &&
 		    msg.u.net_time.op != BUS_NET_TIME_OFFSET &&
