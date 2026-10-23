@@ -19,12 +19,13 @@
  * QEMU (doc/open-questions.html #open-destroy).  An installed appliance
  * disk boots on OVMF, the decoy world's user logs in -- its session is a
  * VM -- and once its guest answers the bus handshake QMP presses the
- * power button.  The compositor destroys the session: its SHUTDOWN, then
- * the monitor's grace.  Then the log must show, in this order:
+ * power button.  The end tells every session to stop (its SHUTDOWN); the
+ * guest powers itself off and its bus closing destroys the session.  The
+ * log must show:
  *
  *   A  the session destroyed;
- *   B  then its guest powered itself off, and no VMM stopped its guest
- *      on a signal;
+ *   B  after the end told it to stop, its guest powered itself off, and
+ *      no VMM stopped its guest on a signal;
  *   C  qemu_console's exit 0: the box powered off.
  *
  * D, the log on swmdata as it comes, E, F3 on the boot before, and F, a
@@ -63,6 +64,7 @@
 #define RUN_MS		(600 * 1000)
 #define STOP_MS		10000
 
+#define RE_END		"the end: [0-9]+ session\\(s\\) told to stop"
 #define RE_DESTROY	"session decoy: destroying"
 #define RE_OFF		"swm-vmm: guest powered off"
 #define RE_SIGNAL	"swm-vmm: signal [0-9]+, stopping guest"
@@ -314,7 +316,7 @@ main(int argc, char *argv[])
 	char		 lc[64], lcrash[64], lnext[64];
 	char		*a0 = NULL, *b1 = NULL, *b2 = NULL, *after = NULL;
 	char		*c;
-	long		 d, o, s, shown, saved;
+	long		 d, e, o, s, shown, saved;
 	int		 rc, ok;
 
 	tally_plan(PLAN);
@@ -370,13 +372,14 @@ main(int argc, char *argv[])
 	if (!tally_check(d >= 0, "A: the decoy's session is destroyed"))
 		tally_detail("no \"%s\"", RE_DESTROY);
 
-	/* B: its guest's own end, no signal's. */
-	o = d < 0 ? -1 : e2e_log_find(&l, RE_OFF, (size_t)d);
-	s = d < 0 ? -1 : e2e_log_find(&l, RE_SIGNAL, (size_t)d);
-	if (!tally_check(o >= 0 && s < 0, "B: then its guest powered itself "
-	    "off, stopped by no signal"))
-		e2e_log_show(&l, "destroying|stopping guest|powered off", 0,
-		    10);
+	/* B: its guest's own end after the end's SHUTDOWN, no signal's. */
+	e = e2e_log_find(&l, RE_END, 0);
+	o = e < 0 ? -1 : e2e_log_find(&l, RE_OFF, (size_t)e);
+	s = e < 0 ? -1 : e2e_log_find(&l, RE_SIGNAL, (size_t)e);
+	if (!tally_check(o >= 0 && s < 0, "B: told to stop, its guest powered "
+	    "itself off, stopped by no signal"))
+		e2e_log_show(&l, "the end|destroying|stopping guest|"
+		    "powered off", 0, 10);
 
 	/* C: qemu_console's verdict: the box powered off. */
 	if (!tally_check(rc == 0, "C: qemu_console exits 0 (%d)", rc))
