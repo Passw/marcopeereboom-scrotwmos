@@ -32,7 +32,7 @@ BUILDDIR ?= ../../build
 override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libbus
 
-SRCS = bus_msg.c bus_conn.c
+SRCS = bus_msg.c bus_conn.c bus_port.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libbus.a
 

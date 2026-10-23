@@ -48,7 +48,9 @@ CFLAGS += -D_GNU_SOURCE -I../.. $(TEST_CFLAGS)
 CFLAGS += -MMD -MP
 LDFLAGS += -static -Wl,--gc-sections
 
-SRCS = main.c scrub.c ada.c pattern.c io.c $(TEST_SRCS)
+# The bus's port, the agent's and swm-screen's scan (lib/libbus/bus_port.c).
+vpath bus_port.c ../../lib/libbus
+SRCS = main.c scrub.c ada.c pattern.c io.c bus_port.c $(TEST_SRCS)
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 
 PROG = $(B)/swm-scrub

@@ -152,6 +152,10 @@
 #      its cgroup's shmem falls under 1 MiB: the process's exit dropped
 #      every mapping, and the GEM objects are freed.  Without sudo, said
 #      and skipped.
+#  14. The screen VM's image (doc/design-gfx-all-vm.md) on the
+#      fake: swm-screen, PID 1, answers dom0 on minor 9, opens its render
+#      node, finds no host, says so, and powers the VM off within 30 s.
+#      It needs the screen blob (make kernel, x86_64).
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
 # needs qemu-system-x86_64 and skips its 4 asserts without it; 7, 8, 11,
@@ -162,7 +166,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=133
+PLAN=138
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -883,5 +887,36 @@ else
 		sudo -n rmdir "$CG-vmmkill-$p"
 	done
 fi
+
+# The screen VM's image (doc/design-gfx-all-vm.md), the fake
+# vmm-gfx its GPU: swm-screen, PID 1 and alone in it, mounts what it
+# needs, finds its bus and its render node and answers dom0 on minor 9
+# (BUS_MINOR_SCENE); the fake answers no request, so Mesa finds no host,
+# swm-screen says so and exits, and PID 1's exit powers the VM off,
+# clean and within 30 s.  The ping vm_wire_test sends after it is not a
+# message the screen takes.
+SBLOB=$(awk '$1 == "screen" { print $4; exit }' "$ROOT/build/kernel/index")
+L="$WORK/screen.log"
+if [ -n "$SBLOB" ] && [ -f "$ROOT/build/kernel/$SBLOB" ]; then
+	timeout 120 "$VGFX" -c 6 -R 9 "$WIRE" -s -G nctx -R 9 \
+	    -K "$ROOT/build/kernel/$SBLOB" < /dev/null > "$L" 2>&1
+	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+else
+	echo "no screen blob in the index" > "$L"
+fi
+has "$L" "WIRE HANDSHAKE-OK (peer v3.9)" \
+    "the screen VM: swm-screen, PID 1, answers dom0 on minor 9"
+has "$L" "VGFX CTX_CREATE ctx 256 capset 6 name init" \
+    "the screen VM: it opened its render node, native context's"
+has "$L" "init: no GLES2 on the render node" \
+    "the screen VM: no host behind the fake: said, and it exits"
+S=$(sed -n 's/^.*\[ *\([0-9]*\)\.[0-9]*\] reboot: Power down.*$/\1/p' "$L")
+if [ -n "$S" ] && [ "$S" -lt 30 ]; then
+	pass "the screen VM: PID 1's exit powers it off within 30 s"
+else
+	fail "the screen VM: PID 1's exit powers it off within 30 s" \
+	    "power off at ${S:-none} s"
+fi
+has "$L" " bad 0" "the screen VM: nothing that broke the fake's protocol"
 
 tally_done

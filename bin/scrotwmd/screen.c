@@ -34,15 +34,30 @@
  *
  * usage: swm-screen	(fd 3: its bus to dom0, fd 4: a render node file)
  * Exit: 0 dom0's SHUTDOWN; 1 the bus; 2 a message it does not take;
- * 3 no GLES2 on the node; 4 the GPU lost.
+ * 3 no GLES2 on the node; 4 the GPU lost; 5 as PID 1, no bus or node.
+ *
+ * As PID 1 of the screen VM it has neither yet: it mounts
+ * devtmpfs, sysfs and proc, opens its bus, the VM's lowest console port
+ * (lib/libbus/bus_port.h), and its virtio-gpu's render node, the one the
+ * VM has, puts them at 3 and 4, and powers the VM off at its exit.
  */
 
 #include "bin/scrotwmd/screen_draw.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "lib/libbus/bus_port.h"
 
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+
+#include <dirent.h>
 #include <err.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <gbm.h>
+#include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -516,6 +531,95 @@ scr_msg(struct bus_msg *m, int fd)
 		    (unsigned long long)m->hdr.type, why);
 }
 
+/* PID 1's end, any exit: the VM powered off, which its VMM reads. */
+static void
+scr_power_off(void)
+{
+	sync();
+	(void)reboot(RB_POWER_OFF);
+}
+
+/* fs mounted on where, made first; 0 or -1, said. */
+static int
+scr_mount(const char *fs, const char *where)
+{
+	if ((mkdir(where, 0555) != 0 && errno != EEXIST) ||
+	    mount(fs, where, fs, MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0) {
+		warn("%s", where);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The VM's one render node, its virtio-gpu's, which shows a moment after
+ * the device probes: /dev/dri scanned BUS_PORT_TRIES times.  The node
+ * open, or -1.
+ */
+static int
+scr_node_open(void)
+{
+	struct dirent	*e;
+	DIR		*d;
+	char		 path[300];
+	int		 t, fd = -1;
+
+	for (t = 0; fd < 0 && t < BUS_PORT_TRIES; t++) {
+		if (t > 0)
+			(void)poll(NULL, 0, BUS_PORT_PACE_MS);
+		if ((d = opendir("/dev/dri")) == NULL)
+			continue;
+		while (fd < 0 && (e = readdir(d)) != NULL)
+			if (strncmp(e->d_name, "renderD", 7) == 0 &&
+			    snprintf(path, sizeof(path), "/dev/dri/%s",
+			    e->d_name) < (int)sizeof(path))
+				fd = open(path, O_RDWR | O_CLOEXEC);
+		(void)closedir(d);
+	}
+	return (fd);
+}
+
+/* fd moved to to, close-on-exec off as an inherited one's would be. */
+static void
+scr_fd_at(int fd, int to)
+{
+	if (fd != to && (dup2(fd, to) != to || close(fd) != 0))
+		errx(5, "fd %d", to);
+}
+
+/*
+ * As PID 1 (usage above): the mounts, the bus and the node at 3 and 4,
+ * each first above them so neither lands on the other's place.
+ */
+static void
+scr_pid1(void)
+{
+	int	b, n, t;
+
+	if (atexit(scr_power_off) != 0)
+		scr_power_off();
+	if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0)
+		err(5, "devtmpfs");
+	if (scr_mount("sysfs", "/sys") != 0 || scr_mount("proc", "/proc") != 0)
+		exit(5);
+	if ((b = bus_port_open("/dev", BUS_PORT_TRIES, BUS_PORT_PACE_MS)) < 0)
+		errx(5, "no bus port");
+	bus_port_wait(b, BUS_PORT_TRIES, BUS_PORT_PACE_MS);
+	if ((n = scr_node_open()) < 0)
+		errx(5, "no render node");
+	if ((t = fcntl(b, F_DUPFD_CLOEXEC, SCREEN_NODE + 1)) < 0 ||
+	    close(b) != 0)
+		err(5, "fcntl");
+	b = t;
+	if ((t = fcntl(n, F_DUPFD_CLOEXEC, SCREEN_NODE + 1)) < 0 ||
+	    close(n) != 0)
+		err(5, "fcntl");
+	n = t;
+	scr_fd_at(b, SCREEN_BUS);
+	scr_fd_at(n, SCREEN_NODE);
+}
+
 int
 main(void)
 {
@@ -523,6 +627,8 @@ main(void)
 	struct bus_msg		 m;
 	int			 fd;
 
+	if (getpid() == 1)
+		scr_pid1();
 	wlr_log_init(WLR_ERROR, NULL);
 	bus_conn_init(&bus, SCREEN_BUS, BUS_ROLE_SESSION);
 	if (bus_conn_handshake_server(&bus) != 0 ||

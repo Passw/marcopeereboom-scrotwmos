@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=88
+PLAN=90
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -548,7 +548,8 @@ fi
 # ── The GPU scrub VM's image (doc/design-gpu-scrub.md) ───────────────
 
 # make kernel's flavors on x86_64: one line each of guest-std, netvm,
-# scrub and the gfx VM's gfxvm (doc/design-gfx-vm.md) in the index, the
+# scrub, the gfx VM's gfxvm (doc/design-gfx-vm.md) and the screen VM's
+# screen (doc/design-gfx-all-vm.md) in the index, the
 # scrub's checked from it as the launcher will; its config with what
 # kernel/scrub.fragment turns off read back off, beside what it rests on
 # read back on; its initramfs one file, /init, the static swm-scrub as
@@ -559,12 +560,14 @@ fi
 # made it.
 if [ "$(awk '$1 !~ /^nctx-mesa/ && $1 != "gpu-fw" { print $1 }' \
     "$OUT/index" | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
-    "gfxvm:1 guest-std:1 netvm:1 scrub:1 " ]
+    "gfxvm:1 guest-std:1 netvm:1 screen:1 scrub:1 " ]
 then
-	pass "make kernel indexes four flavors, guest-std, netvm, scrub, gfxvm"
+	pass "make kernel indexes five flavors, guest-std, netvm, scrub," \
+	    "gfxvm, screen"
 else
 	sed 's/^/    /' "$OUT/index"
-	fail "the index is not one line each of guest-std, netvm, scrub, gfxvm"
+	fail "the index is not one line each of guest-std, netvm, scrub," \
+	    "gfxvm, screen"
 fi
 if sh "$ROOT/scripts/kernel-verify.sh" scrub "$OUT" > "$WORK/kv.out" 2>&1
 then
@@ -603,6 +606,41 @@ if [ "$_files" = "init " ] && [ -f "$WORK/scrubrd/init" ] &&
 else
 	echo "    files: $_files"
 	fail "the scrub initramfs is not the static swm-scrub alone"
+fi
+# The screen VM's image (doc/design-gfx-all-vm.md): its config
+# what kernel/screen.fragment states, virtio-gpu with no KMS beside no
+# network, user namespace, /dev/mem or module; its initramfs one file,
+# /init, the static swm-screen as the agent build made it.
+_scfg="$OUT/obj/screen/.config"
+_on=0
+for _s in DRM DRM_VIRTIO_GPU VIRTIO_PCI VIRTIO_CONSOLE SYSFS DEVTMPFS_MOUNT
+do
+	grep -q "^CONFIG_$_s=y" "$_scfg" 2> /dev/null || _on=1
+done
+_off=$(grep -E \
+    '^CONFIG_(NET|DRM_VIRTIO_GPU_KMS|USER_NS|DEVMEM|MODULES|VIRTIO_BLK)=' \
+    "$_scfg" 2> /dev/null)
+if [ "$_on" -eq 0 ] && [ -z "$_off" ]; then
+	pass "the screen config: what screen.fragment turns off is off"
+else
+	echo "$_off" | sed 's/^/    /'
+	fail "the screen config is not what kernel/screen.fragment states"
+fi
+mkdir -p "$WORK/screenrd"
+_cpio=$OUT/obj/screen/usr/initramfs_data.cpio
+_files=$(cpio -it < "$_cpio" 2> /dev/null |
+    while read -r _f; do
+	[ "$_f" = dev ] || [ "$_f" = proc ] || [ "$_f" = dev/console ] ||
+	    printf '%s ' "$_f"
+done)
+(cd "$WORK/screenrd" && cpio -id init < "$_cpio") 2> /dev/null
+if [ "$_files" = "init " ] && [ -f "$WORK/screenrd/init" ] &&
+    ! readelf -l "$WORK/screenrd/init" | grep -q INTERP &&
+    cmp -s "$WORK/screenrd/init" "$ROOT/build/agent/swm-screen"; then
+	pass "the screen initramfs: /init alone, the static swm-screen"
+else
+	echo "    files: $_files"
+	fail "the screen initramfs is not the static swm-screen alone"
 fi
 _pb=$(mkvar PKG_BLOBS)
 if [ "$(for _b in $_pb; do basename "$_b"; done | grep '^Image-' | sort |

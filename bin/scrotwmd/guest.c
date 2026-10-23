@@ -59,6 +59,7 @@
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
 #include "lib/libbus/bus_conn.h"
+#include "lib/libbus/bus_port.h"
 #include "lib/libsession/gfxvm_agent.h"
 #include "lib/libsession/gfxvm_jail.h"
 #include "lib/libsession/sysfs.h"		/* sys_line */
@@ -626,50 +627,13 @@ fb_open(const char *cmdline, struct guest_wire *gw)
 }
 
 /*
- * The wire port: the lowest-numbered vport the guest has.  Its name
- * encodes the virtio device index and the port number, and both vary
- * by machine — 0p0 under swm-vmm, 1p1 under qemu-aarch64's virt,
- * port 0 being reserved for consoles there — so scan, never guess.
- * Under swm-vmm the console, hvc0, is a port too, 0p1: it is added
- * after the bus, and until the driver has made it the console it opens
- * as a plain port (the tree's kernels make it the console before
- * /init runs, kernel/patches/0006; a host kernel's module, later), so
- * the bus is the lowest port, not the first a directory lists.  The
- * port shows up a moment after the device probes, so the scan is
+ * The wire port: the lowest-numbered vport the guest has (bus_port.h),
  * tried VPORT_TRIES times, TICK_MS apart, by both its callers.
  */
 static int
 open_wire(void)
 {
-	char		 path[280];
-	DIR		*d;
-	struct dirent	*e;
-	unsigned	 dev, port, bdev, bport;
-	char		 tail;
-	int		 fd, i;
-
-	fd = -1;
-	for (i = 0; fd < 0 && i < VPORT_TRIES; i++) {
-		if (i > 0)
-			(void)poll(NULL, 0, TICK_MS);
-		if ((d = opendir("/dev")) == NULL)
-			continue;
-		path[0] = '\0';
-		bdev = bport = UINT_MAX;
-		while ((e = readdir(d)) != NULL)
-			if (sscanf(e->d_name, "vport%up%u%c", &dev, &port,
-			    &tail) == 2 && (dev < bdev ||
-			    (dev == bdev && port < bport)) &&
-			    snprintf(path, sizeof(path), "/dev/%s",
-			    e->d_name) < (int)sizeof(path)) {
-				bdev = dev;
-				bport = port;
-			}
-		(void)closedir(d);
-		if (path[0] != '\0')
-			fd = open(path, O_RDWR | O_CLOEXEC);
-	}
-	return (fd);
+	return (bus_port_open("/dev", VPORT_TRIES, TICK_MS));
 }
 
 /* Say what the guest actually has; grep-able evidence. */
@@ -706,27 +670,6 @@ wire_report(void)
 	guest_say(line);
 }
 
-/*
- * Our open(2) told the host we are listening; wait for its side of the
- * handshake — the port reads EOF until the host says it is connected.
- * Bounded: the compositor's handshake then copes either way.
- */
-static void
-wire_wait(int fd)
-{
-	struct pollfd	pfd;
-	int		i;
-
-	for (i = 0; i < VPORT_TRIES; i++) {
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		if (poll(&pfd, 1, 100) >= 0 && (pfd.revents & POLLHUP) == 0)
-			break;
-		/* HUP is answered at once, not after the timeout: pace it. */
-		(void)poll(NULL, 0, TICK_MS);
-	}
-}
 
 /*
  * What a userland needs mounted, on the volume or on the initramfs
@@ -1641,7 +1584,7 @@ guest_net_agent(const char *lower, int pid1, int tfd)
 		wire_report();
 		_exit(1);
 	}
-	wire_wait(fd);
+	bus_port_wait(fd, VPORT_TRIES, TICK_MS);
 	/* Judged by fstat, which the cage does not let through. */
 	bus_conn_init(&bus, fd, BUS_ROLE_SESSION);
 	if (shutdown(tfd, SHUT_WR) != 0) {
@@ -3190,7 +3133,7 @@ guest_compositor(struct guest_wire *gw)
 		_exit(1);
 	}
 
-	wire_wait(fd);
+	bus_port_wait(fd, VPORT_TRIES, TICK_MS);
 	guest_say("wire ready\n");
 	gw->fd = fd;
 }

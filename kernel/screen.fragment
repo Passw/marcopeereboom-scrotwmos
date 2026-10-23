@@ -1,0 +1,50 @@
+# The screen VM (doc/design-gfx-all-vm.md, "The screen VM"):
+# guest-std (guest-std.fragment, merged first) less what the screen does
+# not need.  A symbol stated here wins over guest-std's (kconfig-check.sh
+# checks this line, not guest-std's).  Its initramfs is one program, the
+# static swm-screen as /init: no agent, no shell.  Its devices are two:
+# virtio-gpu on native context, and the console port that carries its
+# bus to dom0.
+
+# No network: the VMM gives it no network device, and it talks to no one
+# but dom0, on the bus.  The guest's network lines go with it.
+# CONFIG_NET is not set
+# CONFIG_VIRTIO_NET is not set
+# CONFIG_IP_PNP is not set
+
+# Its native-context device is virtio-gpu, rendered to and never shown:
+# dom0 scans out the frames it draws, so no KMS, no modeset parser.
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+# CONFIG_DRM_VIRTIO_GPU_KMS is not set
+# CONFIG_DRM_NVIDIA_OPEN is not set
+
+# No disk and no share: it reads no file but its initramfs and sysfs.
+# CONFIG_VIRTIO_BLK is not set
+# CONFIG_FUSE_FS is not set
+# CONFIG_VIRTIO_FS is not set
+# CONFIG_XFS_FS is not set
+
+# It runs no user program but its own, so no user namespaces (guest-std
+# has them for a browser's sandbox).
+# CONFIG_USER_NS is not set
+
+# No /dev/mem: nothing here maps physical memory; the two checks under
+# it go with it.
+# CONFIG_DEVMEM is not set
+# CONFIG_STRICT_DEVMEM is not set
+# CONFIG_IO_STRICT_DEVMEM is not set
+
+# No modules, as guest-std: the kernel is the signed blob, whole.
+# CONFIG_MODULES is not set
+
+# What it rests on, stated so a base or guest-std change cannot drop it:
+# the virtio console for the bus and the kernel's console; devtmpfs,
+# which swm-screen mounts (the kernel's own mount skips an initramfs),
+# for the port and the render node; sysfs, which Mesa reads the node's
+# device from.
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_SYSFS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y

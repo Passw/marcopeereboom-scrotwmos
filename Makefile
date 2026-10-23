@@ -170,6 +170,10 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #               bandwidth, no IP, disk or share); the agent as /init and
 #               the gfx VM's static vmm-gfx (MUSL_GFXVM), the gfx VM's
 #               (x86_64 only)
+#   screen      guest-std's config and kernel/screen.fragment (no
+#               network, disk or share; virtio-gpu with no KMS); the
+#               static swm-screen alone as /init, the screen VM's
+#               (doc/design-gfx-all-vm.md; x86_64 only)
 #   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
 #               and the keymap SWM_KEYMAP_LAYOUT names (default us)
 #   installer   the host's config and kernel/installer.fragment; the live
@@ -196,7 +200,7 @@ SWM_KEYMAP_LAYOUT ?= us
 
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
 kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
-	scrub gfxvm,$(1)),guest-std,$(1)))
+	scrub gfxvm screen,$(1)),guest-std,$(1)))
 kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
 kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
@@ -204,11 +208,11 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
 kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
-	$(filter netvm scrub gfxvm,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
+	$(filter netvm scrub gfxvm screen,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
 	$(KOUT)/installer.devnodes)))
-kiuid = $(if $(filter guest-std netvm scrub gfxvm,$(1)),0,$(shell id -u))
-kigid = $(if $(filter guest-std netvm scrub gfxvm,$(1)),0,$(shell id -g))
+kiuid = $(if $(filter guest-std netvm scrub gfxvm screen,$(1)),0,$(shell id -u))
+kigid = $(if $(filter guest-std netvm scrub gfxvm screen,$(1)),0,$(shell id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
 
@@ -412,6 +416,13 @@ $(KOUT)/swm-scrub: $(BUILDDIR)/bin/swm-scrub/swm-scrub
 	    { echo "kernel: $< is not static" >&2; exit 1; }
 	mkdir -p $(@D)
 	cmp -s $< $@ || cp -p $< $@
+# The screen VM's /init: the agent build's swm-screen, its checks passed
+# there (bin/scrotwmd/Makefile).
+$(KOUT)/swm-screen: $(BUILDDIR)/agent/swm-screen
+	@! readelf -l $< | grep -q INTERP || \
+	    { echo "kernel: $< is not static" >&2; exit 1; }
+	mkdir -p $(@D)
+	cmp -s $< $@ || cp -p $< $@
 # A guest's list, with $(1) as its /init after /dev, its console and /proc.
 kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
@@ -429,6 +440,9 @@ $(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx kernel-lists
 $(KOUT)/initramfs-scrub.list: $(KOUT)/swm-scrub kernel-lists
 	@printf '$(call klist,$(KOUT)/swm-scrub)' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(call klist,$(KOUT)/swm-scrub)' > $@
+$(KOUT)/initramfs-screen.list: $(KOUT)/swm-screen kernel-lists
+	@printf '$(call klist,$(KOUT)/swm-screen)' | cmp -s - $@ 2>/dev/null || \
+	    printf '$(call klist,$(KOUT)/swm-screen)' > $@
 $(KOUT)/%.devnodes:
 	mkdir -p $(@D)
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
@@ -508,6 +522,7 @@ $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
 $(KOBJ)/scrub/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-scrub.list
 $(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-gfxvm.list
+$(KOBJ)/screen/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-screen.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
 # The blob, only when its bytes change, so what carries it (the package)
@@ -569,6 +584,11 @@ GUEST_STD_MAX = 37199360
 # (10883072 bytes of it), and a tenth more.  A growth past it
 # is read before the number moves.
 GFXVM_MAX = 42227609
+# The screen VM's, its own: guest-std's kernel with no network, disk or
+# share, and swm-screen, the agent's Mesa and wlroots with no input code
+# (35484056 bytes unpacked), 17269760 bytes, and a tenth more.
+# A growth past it is read before the number moves.
+SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
@@ -578,6 +598,9 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 	    "is new" >&2; exit 1; } ;; gfxvm) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GFXVM_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GFXVM_MAX) (GFXVM_MAX): read what is" \
+	    "new" >&2; exit 1; } ;; screen) n=$$(wc -c < $<); \
+	    [ "$$n" -le $(SCREEN_MAX) ] || { echo "kernel: $* is $$n" \
+	    "bytes, more than $(SCREEN_MAX) (SCREEN_MAX): read what is" \
 	    "new" >&2; exit 1; } ;; esac
 	$(call index_line,$*,$(KVER),$<)
 	sh scripts/kernel-verify.sh $* $(KOUT)
@@ -595,8 +618,10 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 # the GPU scrub VM's, whose program is x86_64's, and the gfx
 # VM's (-W; doc/design-gfx-vm.md, decision 23), whose image
 # carries the gfx VM's static vmm-gfx: on x86_64 make kernel builds the
-# musl root's whole static Mesa prefix first, when it is not there.
-KX86 = $(if $(filter x86_64,$(KHOSTARCH)),scrub gfxvm)
+# musl root's whole static Mesa prefix first, when it is not there.  And
+# the screen VM's, whose swm-screen draws on the display GPU
+# through native context, Intel's alone.
+KX86 = $(if $(filter x86_64,$(KHOSTARCH)),scrub gfxvm screen)
 kernel: agent swm-ntp $(if $(KX86),swm-scrub musl-gfxvm)
 	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
 	    $(foreach f,$(KX86),$(call KDONE,$(f)))
@@ -1575,6 +1600,8 @@ MESA_LINKS = sh scripts/mesa-links.sh \
 # (guest_mesa.c), each whole, which it names to bind, never to load.
 AGENT_BOUND = gbm/dri_gbm\.so|dri/libdril_dri\.so
 MUSL_AGENT_FULL = $(MUSLTREE)/agent/scrotwmd.full
+# swm-screen, the screen role's link, made and checked by the same build.
+MUSL_SCREEN_FULL = $(MUSLTREE)/agent/swm-screen.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
 	regress/test_vdrm.c \
 	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
@@ -1640,6 +1667,13 @@ $(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) scripts/mesa-links.sh
 	sudo -n chmod 0755 $@
 	@size $@ | sed 1d | { read t d b rest; echo "scrotwmd: $$(wc -c \
 	    < $@) bytes, text $$t data $$d bss $$b"; }
+$(MUSL_SCREEN_FULL): $(MUSL_AGENT_FULL)
+	@[ -s $@ ] || { echo "agent: no $@ beside the agent" >&2; exit 1; }
+# swm-screen stripped, as the agent is: the screen image's /init.
+$(BUILDDIR)/agent/swm-screen: $(MUSL_SCREEN_FULL)
+	mkdir -p $(@D)
+	objcopy --strip-all $< $@.tmp
+	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 $(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
 	mkdir -p $(@D)
 	objcopy --only-keep-debug $< $@.debug.tmp
