@@ -488,7 +488,8 @@ bus_msg_validate_src_add(const struct bus_src_add *sa)
 	uint64_t	i;
 
 	if (sa == NULL || !src_id(sa->id) || (sa->kind != BUS_SRC_DMABUF &&
-	    sa->kind != BUS_SRC_SHM) || !buf_size_ok(sa->width, sa->height) ||
+	    sa->kind != BUS_SRC_SHM && sa->kind != BUS_SRC_IMPORT) ||
+	    !buf_size_ok(sa->width, sa->height) ||
 	    (sa->format != BUS_BUF_XRGB8888 &&
 	    sa->format != BUS_BUF_ARGB8888) || sa->planes < 1 ||
 	    sa->planes > BUS_BUF_PLANES)
@@ -502,6 +503,17 @@ bus_msg_validate_src_add(const struct bus_src_add *sa)
 	for (; i < BUS_BUF_PLANES; i++)
 		if (sa->offset[i] != 0 || sa->stride[i] != 0)
 			return (-1);
+	/*
+	 * An import's size holds its first plane's rows, a page multiple;
+	 * the host holds it to the dma-buf's own (lseek).
+	 */
+	if (sa->kind != BUS_SRC_IMPORT)
+		return (sa->size == 0 ? 0 : -1);
+	if (sa->id >= BUS_SRC_IMPORT_MAX || sa->size == 0 ||
+	    sa->size % BUS_SRC_PAGE != 0 ||
+	    sa->stride[0] > (UINT64_MAX - sa->offset[0]) / sa->height ||
+	    sa->offset[0] + sa->stride[0] * sa->height > sa->size)
+		return (-1);
 	return (0);
 }
 

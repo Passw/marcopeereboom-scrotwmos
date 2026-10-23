@@ -565,6 +565,14 @@ struct bus_buf_release {
 #define BUS_BUF_ARGB8888	0x34325241	/* DRM_FORMAT_ARGB8888 */
 #define BUS_SRC_DMABUF		1
 #define BUS_SRC_SHM		2
+/*
+ * An import (doc/design-gfx-all-vm.md, decision 5): no descriptor, the id
+ * one dom0 imported into the screen's vmm-gfx, 1 to 2^31 - 1, and size
+ * the dma-buf's, IMPORT's, a multiple of the page.
+ */
+#define BUS_SRC_IMPORT		3
+#define BUS_SRC_IMPORT_MAX	(1ULL << 31)	/* ids 1 to 2^31 - 1 */
+#define BUS_SRC_PAGE		4096
 #define BUS_ITEM_SRC		1
 #define BUS_ITEM_RECT		2
 
@@ -582,10 +590,13 @@ struct bus_screen_output {
 	uint64_t	modifier[BUS_BUF_MODIFIERS];	/* past n: 0 */
 };
 
-/* BUS_MSG_SRC_ADD: a source by id, its descriptor beside it */
+/*
+ * BUS_MSG_SRC_ADD: a source by id, its descriptor beside it; an import's
+ * with none
+ */
 struct bus_src_add {
 	uint64_t	id;		/* 1 to 2^32 - 1, not one held */
-	uint64_t	kind;		/* BUS_SRC_DMABUF or BUS_SRC_SHM */
+	uint64_t	kind;		/* BUS_SRC_DMABUF, _SHM or _IMPORT */
 	uint64_t	width;
 	uint64_t	height;
 	uint64_t	format;		/* XRGB8888 or ARGB8888 */
@@ -593,6 +604,7 @@ struct bus_src_add {
 	uint64_t	planes;		/* 1 to 4; shared memory: 1 */
 	uint64_t	offset[BUS_BUF_PLANES];	/* past planes: 0 */
 	uint64_t	stride[BUS_BUF_PLANES];	/* past planes: 0 */
+	uint64_t	size;		/* an import's bytes; else 0 */
 };
 
 /* BUS_MSG_SRC_DROP */
@@ -757,7 +769,7 @@ _Static_assert(sizeof(struct bus_scene_item) == 15 * 8 &&
     sizeof(struct bus_scene_items) == 4 * 8 + BUS_SCENE_CHUNK * 15 * 8 &&
     sizeof(struct bus_scene) == 4 * 8 + BUS_SCENE_DAMAGE * 4 * 8 &&
     sizeof(struct bus_screen_output) == (9 + BUS_BUF_MODIFIERS) * 8 &&
-    sizeof(struct bus_src_add) == (7 + 2 * BUS_BUF_PLANES) * 8 &&
+    sizeof(struct bus_src_add) == (8 + 2 * BUS_BUF_PLANES) * 8 &&
     sizeof(struct bus_src_drop) == 8,
     "the scene's messages are packed");
 

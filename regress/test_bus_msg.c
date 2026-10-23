@@ -1417,8 +1417,12 @@ test_scene(void)
 	sa.offset[3] = 8;
 	ok &= bus_msg_validate_src_add(&sa) == -1;
 	sa.offset[3] = 0;
-	sa.kind = 3;
+	sa.kind = 4;
 	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.kind = BUS_SRC_DMABUF;
+	sa.size = 4096;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.size = 0;
 	sa.kind = BUS_SRC_DMABUF;
 	sa.id = BUS_SCENE_SRC_MAX;
 	ok &= bus_msg_validate_src_add(&sa) == -1;
@@ -1427,7 +1431,34 @@ test_scene(void)
 	ok &= bus_msg_validate_src_add(&sa) == -1;
 	CHECK(ok, "src add: shared memory and dma-buf; a short stride, a "
 	    "modifier of shared memory, a plane's stride 0, an offset past "
-	    "planes, kind 3, id 2^32, another format refused");
+	    "planes, kind 4, a size beside a descriptor, id 2^32, another "
+	    "format refused");
+	/* An import (decision 5): its id below 2^31, its size its rows'. */
+	memset(&sa, 0, sizeof(sa));
+	sa.id = BUS_SRC_IMPORT_MAX - 1;
+	sa.kind = BUS_SRC_IMPORT;
+	sa.width = 100;
+	sa.height = 20;
+	sa.format = BUS_BUF_XRGB8888;
+	sa.planes = 1;
+	sa.stride[0] = 512;
+	sa.size = 3 * 4096;
+	ok = bus_msg_validate_src_add(&sa) == 0;
+	sa.id = BUS_SRC_IMPORT_MAX;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.id = 7;
+	sa.size = 0;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.size = 3 * 4096 - 1;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.size = 2 * 4096;		/* 512 x 20 rows is 10240 */
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	sa.size = 3 * 4096;
+	sa.offset[0] = UINT64_MAX - 100;
+	ok &= bus_msg_validate_src_add(&sa) == -1;
+	CHECK(ok, "src add: an import, id 2^31 - 1, its rows in its size; id "
+	    "2^31, no size, a size off the page, short of its rows, an offset "
+	    "that overflows refused");
 	sd.id = 0;
 	ok = bus_msg_validate_src_drop(&sd) == -1;
 	sd.id = BUS_SCENE_SRC_MAX;

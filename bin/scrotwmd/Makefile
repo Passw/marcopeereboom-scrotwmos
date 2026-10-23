@@ -64,7 +64,7 @@ all: $(PROG) $(GLSYNC) $(NOREAD) $(SCREEN)
 $(SCREEN): $(SCREEN_OBJS) $(BUILDDIR)/lib/libbus/libbus.a \
     $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(SCREEN_OBJS) -lbus -lcompat \
-	    $$(pkg-config --libs wlroots-0.20 wayland-server egl gbm pixman-1)
+	    $$(pkg-config --libs wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
 
 $(B)/screen.o: screen.c Makefile | $(B)
 	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) -MMD -MP -c -o $@ screen.c
@@ -236,7 +236,7 @@ $(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
 	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
 	    -Wl,--gc-sections -o $@ $(SCREEN_AGENT_OBJS) -lbus -lcompat \
-	    $(shell $(AGENT_PKG) --static --libs wlroots-0.20 egl gbm) \
+	    $(shell $(AGENT_PKG) --static --libs wlroots-0.20 egl gbm libdrm) \
 	    -lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK) \
 	    2> $@.link || { cat $@.link >&2; exit 1; }
 	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \

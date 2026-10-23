@@ -63,6 +63,8 @@
 #include <unistd.h>
 
 #include <drm_fourcc.h>
+#include <virtgpu_drm.h>
+#include <xf86drm.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/egl.h>
@@ -103,6 +105,12 @@ static struct wlr_allocator	 alloc;
 static struct scr		 scr;
 static struct scr_out		 outs[BUS_SCENE_OUTPUTS];
 static uint64_t			 serial;	/* the last one used */
+/*
+ * Its node is virtio-gpu's, the screen VM's: a frame goes by resource id,
+ * a VM's form of BUF_ADD.  Else a host's node, as test_screen runs it: its
+ * dma-buf beside it, a container's form.
+ */
+static int			 in_vm;
 
 /* A frame buffer, made on the node's GBM device. */
 struct scr_bo {
@@ -292,13 +300,92 @@ scr_out_drop(struct scr_out *o)
 	o->owed = 0;
 }
 
-/* The buffer's serial, BUF_ADD sent the first time it is framed; 0. */
+/*
+ * A frame buffer's virtio-gpu resource, which dom0 asks the screen's
+ * vmm-gfx to EXPORT: its GBM object's own handle, Mesa's on
+ * this file, asked and never closed.  0 when it has none.
+ */
+static uint32_t
+scr_res(struct wlr_buffer *wb)
+{
+	struct scr_bo				*b;
+	struct drm_virtgpu_resource_info	 ri;
+
+	if (wb->impl != &scr_bo_impl)
+		return (0);
+	b = wl_container_of(wb, b, base);
+	memset(&ri, 0, sizeof(ri));
+	ri.bo_handle = gbm_bo_get_handle(b->bo).u32;
+	if (drmIoctl(SCREEN_NODE, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &ri) != 0)
+		return (0);
+	return (ri.res_handle);
+}
+
+/*
+ * An import's dma-buf in this VM (doc/design-gfx-all-vm.md, decision 5):
+ * a blob of blob id id | 1 << 31, size its size, neither MAPPABLE nor
+ * SHAREABLE, on this file's context, which the screen's vmm-gfx fills
+ * from its table of imports, once; its GEM object exported here and its
+ * handle closed, so the import's dma-buf is the one owner.  The dma-buf,
+ * or -1.
+ */
+static int
+scr_import(const struct bus_src_add *sa)
+{
+	struct drm_virtgpu_resource_create_blob	cb;
+	int					fd = -1;
+
+	memset(&cb, 0, sizeof(cb));
+	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
+	cb.size = sa->size;
+	cb.blob_id = sa->id | BUS_SRC_IMPORT_MAX;
+	if (drmIoctl(SCREEN_NODE, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB,
+	    &cb) != 0)
+		return (-1);
+	if (drmPrimeHandleToFD(SCREEN_NODE, cb.bo_handle, DRM_CLOEXEC,
+	    &fd) != 0)
+		fd = -1;
+	(void)drmCloseBufferHandle(SCREEN_NODE, cb.bo_handle);
+	return (fd);
+}
+
+/*
+ * SRC_ADD: an import made a dma-buf here, then taken as dma-buf's are;
+ * an import with a descriptor beside it refused.
+ */
+static const char *
+scr_src(const struct bus_src_add *sa, int fd)
+{
+	struct bus_src_add	d;
+
+	if (sa->kind != BUS_SRC_IMPORT)
+		return (scr_src_add(&scr, sa, fd));
+	if (fd >= 0) {
+		(void)close(fd);
+		return ("a descriptor beside an import");
+	}
+	if (bus_msg_validate_src_add(sa) != 0)
+		return ("invalid");
+	if (!in_vm || (fd = scr_import(sa)) < 0)
+		return ("its import is not this VM's");
+	d = *sa;
+	d.kind = BUS_SRC_DMABUF;
+	d.size = 0;
+	return (scr_src_add(&scr, &d, fd));
+}
+
+/*
+ * The buffer's serial, BUF_ADD sent the first time it is framed: in the
+ * VM by its resource id and no descriptor, as a dma-buf does not cross
+ * it; else its dma-buf beside it; 0.
+ */
 static uint64_t
 scr_serial(struct scr_out *o, struct wlr_buffer *b)
 {
 	struct wlr_dmabuf_attributes	 a;
 	struct bus_msg			 m;
 	size_t				 i, slot = WLR_SWAPCHAIN_CAP;
+	uint32_t			 res;
 	int				 p;
 
 	for (i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
@@ -307,7 +394,9 @@ scr_serial(struct scr_out *o, struct wlr_buffer *b)
 		if (o->s[i].b == NULL && slot == WLR_SWAPCHAIN_CAP)
 			slot = i;
 	}
-	if (slot == WLR_SWAPCHAIN_CAP || !wlr_buffer_get_dmabuf(b, &a))
+	res = 0;
+	if (slot == WLR_SWAPCHAIN_CAP || !wlr_buffer_get_dmabuf(b, &a) ||
+	    (in_vm && (res = scr_res(b)) == 0))
 		return (0);
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_ADD;
@@ -324,8 +413,9 @@ scr_serial(struct scr_out *o, struct wlr_buffer *b)
 		m.u.buf_add.offset[p] = a.offset[p];
 		m.u.buf_add.stride[p] = a.stride[p];
 	}
+	m.u.buf_add.res = res;
 	if (bus_msg_validate_buf_add(&m.u.buf_add) != 0 ||
-	    scr_send(&m, a.fd[0]) != 0)
+	    scr_send(&m, in_vm ? -1 : a.fd[0]) != 0)
 		return (0);
 	o->s[slot].b = b;
 	o->s[slot].serial = ++serial;
@@ -496,7 +586,7 @@ scr_msg(struct bus_msg *m, int fd)
 		why = scr_screen_output(&m->u.screen_output);
 		break;
 	case BUS_MSG_SRC_ADD:
-		why = scr_src_add(&scr, &m->u.src_add, fd);
+		why = scr_src(&m->u.src_add, fd);
 		fd = -1;
 		break;
 	case BUS_MSG_SRC_DROP:
@@ -625,6 +715,7 @@ main(void)
 {
 	struct wlr_renderer	*r;
 	struct bus_msg		 m;
+	drmVersionPtr		 v;
 	int			 fd;
 
 	if (getpid() == 1)
@@ -637,6 +728,10 @@ main(void)
 	if ((gbm = gbm_create_device(SCREEN_NODE)) == NULL ||
 	    (r = scr_gles2()) == NULL)
 		errx(3, "no GLES2 on the render node");
+	if ((v = drmGetVersion(SCREEN_NODE)) != NULL) {
+		in_vm = v->name != NULL && strcmp(v->name, "virtio_gpu") == 0;
+		drmFreeVersion(v);
+	}
 	wl_signal_add(&r->events.lost, &scr_lost_l);
 	wlr_allocator_init(&alloc, &scr_alloc_impl, WLR_BUFFER_CAP_DMABUF);
 	scr_init(&scr, r);
