@@ -68,6 +68,7 @@ static const char fw_name_label[] = "swm-fw-blob-name";
 static const char gpu_name_label[] = "swm-gpu-blob-name";
 static const char gpu_note_label[] = "swm-gpu-note-name";
 static const char kernels_name_label[] = "swm-kernel-blob-name";
+static const char point_name_label[] = "swm-point-name";
 static const char fw_master_label[] = "swm-firmware-master";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
@@ -79,7 +80,8 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(fw_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_note_label) <= NAME_LABEL_MAX &&
-    sizeof(kernels_name_label) <= NAME_LABEL_MAX,
+    sizeof(kernels_name_label) <= NAME_LABEL_MAX &&
+    sizeof(point_name_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
@@ -176,16 +178,75 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	return (rv == 0 ? 0 : -1);
 }
 
+/*
+ * Zero the stack crypto_hash ran on.  TweetNaCl (vendored, byte-identical)
+ * leaves the last block in its locals: for a short message that is the
+ * master itself, and the monitor names points all its life, so the copy
+ * would stay.  Called right after, from the same frame, its array lies on
+ * crypto_hash's freed frames (bin/swmstub/rt.c stack_wipe, for bcrypt).
+ */
+#define HASH_WIPE_SPAN	4096
+
+static void __attribute__((noinline))
+hash_stack_wipe(void)
+{
+	uint8_t	buf[HASH_WIPE_SPAN];
+
+	explicit_bzero(buf, sizeof(buf));
+}
+
+/*
+ * SHA-512(master || label), or with a user SHA-512(master || label ||
+ * le64(ulen) || user), into dg.  The le64 frames the user as in
+ * keys_blob_key.  0, or -1 when the user is longer than
+ * KEYS_WORLD_USER_MAX.
+ */
+static int
+name_hash(const uint8_t master[KEYS_MASTER_LEN], const char *label,
+    const char *user, uint8_t dg[KEYS_HASH_LEN])
+{
+	uint8_t	buf[KEYS_MASTER_LEN + NAME_LABEL_MAX + 8 +
+		    KEYS_WORLD_USER_MAX];
+	size_t	llen = strlen(label), ulen = 0, n = 0;
+
+	if (user != NULL && (ulen = strlen(user)) > KEYS_WORLD_USER_MAX)
+		return (-1);
+	memcpy(buf + n, master, KEYS_MASTER_LEN);
+	n += KEYS_MASTER_LEN;
+	memcpy(buf + n, label, llen);
+	n += llen;
+	if (user != NULL) {
+		store_le64(buf + n, (uint64_t)ulen);
+		n += 8;
+		memcpy(buf + n, user, ulen);
+		n += ulen;
+	}
+	crypto_hash(dg, buf, (unsigned long long)n);
+	hash_stack_wipe();
+	explicit_bzero(buf, sizeof(buf));	/* held the master */
+	return (0);
+}
+
+/* The first len / 2 bytes of dg in hex, NUL-terminated, into out. */
+static void
+name_hex(const uint8_t *dg, size_t len, char *out)
+{
+	static const char	hex[] = "0123456789abcdef";
+	size_t			i;
+
+	for (i = 0; i < len / 2; i++) {
+		out[2 * i] = hex[dg[i] >> 4];
+		out[2 * i + 1] = hex[dg[i] & 0x0f];
+	}
+	out[len] = '\0';
+}
+
 int
 keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
     const char *user, char out[KEYS_BLOB_NAME_LEN + 1])
 {
-	static const char	hex[] = "0123456789abcdef";
-	uint8_t			buf[KEYS_MASTER_LEN + NAME_LABEL_MAX + 8 +
-				    KEYS_WORLD_USER_MAX];
 	uint8_t			dg[KEYS_HASH_LEN];
-	size_t			llen, ulen, n = 0;
-	int			i;
+	const char		*label;
 
 	out[0] = '\0';
 	/*
@@ -201,8 +262,6 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
 	    kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_FIRMWARE ||
 	    kind == KEYS_BLOB_SWAP || kind == KEYS_BLOB_KERNELS) {
-		const char	*label;
-
 		if (kind == KEYS_BLOB_DISK)
 			label = disk_name_label;
 		else if (kind == KEYS_BLOB_HOME)
@@ -217,39 +276,53 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 			label = fw_name_label;
 		if (user != NULL)
 			return (-1);
-		llen = strlen(label);
-		memcpy(buf + n, master, KEYS_MASTER_LEN);
-		n += KEYS_MASTER_LEN;
-		memcpy(buf + n, label, llen);
-		n += llen;
 	} else if (kind == KEYS_BLOB_BOOT || kind == KEYS_BLOB_CONFIG ||
 	    kind == KEYS_BLOB_GPU || kind == KEYS_BLOB_GPU_NOTE) {
-		const char	*label = kind == KEYS_BLOB_BOOT ?
-				    blob_name_label : kind == KEYS_BLOB_CONFIG ?
-				    config_name_label : kind == KEYS_BLOB_GPU ?
-				    gpu_name_label : gpu_note_label;
-
-		if (user == NULL || (ulen = strlen(user)) > KEYS_WORLD_USER_MAX)
+		label = kind == KEYS_BLOB_BOOT ? blob_name_label :
+		    kind == KEYS_BLOB_CONFIG ? config_name_label :
+		    kind == KEYS_BLOB_GPU ? gpu_name_label : gpu_note_label;
+		if (user == NULL)
 			return (-1);
-		llen = strlen(label);
-		memcpy(buf + n, master, KEYS_MASTER_LEN);
-		n += KEYS_MASTER_LEN;
-		memcpy(buf + n, label, llen);
-		n += llen;
-		store_le64(buf + n, (uint64_t)ulen);
-		n += 8;
-		memcpy(buf + n, user, ulen);
-		n += ulen;
 	} else {
 		return (-1);
 	}
-	crypto_hash(dg, buf, (unsigned long long)n);
-	for (i = 0; i < KEYS_BLOB_NAME_LEN / 2; i++) {
-		out[2 * i] = hex[dg[i] >> 4];
-		out[2 * i + 1] = hex[dg[i] & 0x0f];
-	}
-	out[KEYS_BLOB_NAME_LEN] = '\0';
-	explicit_bzero(buf, sizeof(buf));	/* held the master */
+	if (name_hash(master, label, user, dg) != 0)
+		return (-1);
+	name_hex(dg, KEYS_BLOB_NAME_LEN, out);
+	explicit_bzero(dg, sizeof(dg));		/* derived from the master */
+	return (0);
+}
+
+int
+keys_point_name(const uint8_t master[KEYS_MASTER_LEN], const char *label,
+    const char *hour, char out[KEYS_POINT_NAME_LEN + 1])
+{
+	char	user[KEYS_WORLD_USER_MAX + 1];
+	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	llen, hlen, i;
+	int	rv;
+
+	out[0] = '\0';
+	/*
+	 * name = SHA-512(master || label || le64(ulen) || "<label> <hour>")
+	 * [:16]: an image's length, so a point's name looks like one.  The
+	 * space cannot be in a label (session_image_label_valid), so no two
+	 * label and hour pairs make one user.
+	 */
+	if (label == NULL || hour == NULL || (llen = strlen(label)) == 0 ||
+	    (hlen = strlen(hour)) == 0 || llen + 1 + hlen > KEYS_WORLD_USER_MAX)
+		return (-1);
+	for (i = 0; i < llen; i++)
+		if (label[i] == ' ')
+			return (-1);
+	memcpy(user, label, llen);
+	user[llen] = ' ';
+	memcpy(user + llen + 1, hour, hlen + 1);
+	rv = name_hash(master, point_name_label, user, dg);
+	explicit_bzero(user, sizeof(user));
+	if (rv != 0)
+		return (-1);
+	name_hex(dg, KEYS_POINT_NAME_LEN, out);
 	explicit_bzero(dg, sizeof(dg));		/* derived from the master */
 	return (0);
 }

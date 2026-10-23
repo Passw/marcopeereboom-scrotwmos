@@ -1,0 +1,145 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_points -- a home's local points, the pure rules
+ * (lib/libsession/mon_points.c; doc/design-timemachine.md, build order
+ * 2): the hour's text and its strict parse; the store's room at 5% and
+ * 1%; the thinning's keep set over hours, days and weeks, and a clock
+ * set back.
+ */
+
+#include "lib/libsession/mon_points.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int	tests, failures;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+}
+
+#define HOUR	3600
+#define DAY	(24 * HOUR)
+/* 2026-10-23T14:00:00Z, a Friday. */
+#define NOW	((time_t)1792764000)
+
+static void
+test_hour(void)
+{
+	char	h[POINTS_HOUR_LEN + 1];
+	time_t	t;
+
+	check(points_hour(NOW, h) == 0 && strcmp(h, "20261023T14Z") == 0,
+	    "hour: 2026-10-23 14:00 UTC is 20261023T14Z");
+	check(points_hour(NOW + HOUR - 1, h) == 0 &&
+	    strcmp(h, "20261023T14Z") == 0, "hour: 14:59:59 is still 14");
+	check(points_hour_parse("20261023T14Z", &t) == 0 && t == NOW,
+	    "parse: back to the hour's start");
+	check(points_hour_parse("20261023T24Z", &t) == -1 &&
+	    points_hour_parse("20261032T14Z", &t) == -1 &&
+	    points_hour_parse("20260229T00Z", &t) == -1 &&
+	    points_hour_parse("20280229T00Z", &t) == 0,
+	    "parse: hour 24, day 32 and a 29 February not leap refused");
+	check(points_hour_parse("20261023T14", &t) == -1 &&
+	    points_hour_parse("20261023T14Z ", &t) == -1 &&
+	    points_hour_parse("2026102XT14Z", &t) == -1 &&
+	    points_hour_parse("20261023 14Z", &t) == -1 &&
+	    points_hour_parse("+2026102T14Z", &t) == -1 &&
+	    points_hour_parse(NULL, &t) == -1,
+	    "parse: short, long, a letter, no T, a sign, NULL refused");
+}
+
+static void
+test_room(void)
+{
+	check(points_room(50, 1000) == POINTS_ROOM_OK,
+	    "room: 5% free takes a point");
+	check(points_room(49, 1000) == POINTS_ROOM_LOW,
+	    "room: under 5% takes none");
+	check(points_room(10, 1000) == POINTS_ROOM_LOW &&
+	    points_room(9, 1000) == POINTS_ROOM_FULL,
+	    "room: under 1% every point goes");
+	check(points_room(0, 0) == POINTS_ROOM_FULL,
+	    "room: a store of no size is full");
+	check(points_room(UINT64_MAX / 2, UINT64_MAX) == POINTS_ROOM_OK,
+	    "room: no overflow at the top");
+}
+
+static void
+test_keep(void)
+{
+	time_t	t[64];
+	int	keep[64];
+	size_t	n = 0, i, kept;
+	int	ok;
+
+	/* Every hour of the last 24: all kept. */
+	for (i = 0; i < 24; i++)
+		t[n++] = NOW - (time_t)i * HOUR;
+	kept = points_keep(t, n, NOW, keep);
+	check(kept == 24, "keep: every point of the last 24 hours");
+
+	/* Three a day for the six days before: one a day, the newest. */
+	for (i = 1; i <= 6; i++) {
+		t[n++] = NOW - (time_t)i * DAY - 2 * HOUR;	/* 12:00 */
+		t[n++] = NOW - (time_t)i * DAY - 6 * HOUR;	/* 08:00 */
+		t[n++] = NOW - (time_t)i * DAY - 10 * HOUR;	/* 04:00 */
+	}
+	kept = points_keep(t, n, NOW, keep);
+	ok = kept == 24 + 6;
+	for (i = 24; i < n; i++)
+		ok = ok && keep[i] == ((i - 24) % 3 == 0);
+	check(ok, "keep: the newest of each of the days before, no other");
+
+	/*
+	 * Weeks before, Monday to Sunday: 10-12 alone in its week; 10-10
+	 * and 10-05 in one, the Saturday newer; 10-03 and 10-01 in one.
+	 */
+	t[n++] = NOW - 11 * DAY;	/* Monday 2026-10-12 */
+	t[n++] = NOW - 13 * DAY + HOUR;	/* Saturday 2026-10-10 */
+	t[n++] = NOW - 18 * DAY;	/* Monday 2026-10-05 */
+	t[n++] = NOW - 20 * DAY;	/* Saturday 2026-10-03 */
+	t[n++] = NOW - 22 * DAY;	/* Thursday 2026-10-01 */
+	kept = points_keep(t, n, NOW, keep);
+	check(kept == 24 + 6 + 3 && keep[n - 5] == 1 && keep[n - 4] == 1 &&
+	    keep[n - 3] == 0 && keep[n - 2] == 1 && keep[n - 1] == 0,
+	    "keep: the newest of each week before, Monday to Sunday");
+
+	/* A clock set back: a point after now is kept. */
+	t[0] = NOW + 5 * HOUR;
+	(void)points_keep(t, n, NOW, keep);
+	check(keep[0] == 1, "keep: a point after now (clock set back) kept");
+
+	check(points_keep(t, 0, NOW, keep) == 0, "keep: no points, none kept");
+}
+
+int
+main(void)
+{
+	printf("a home's local points:\n");
+	test_hour();
+	test_room();
+	test_keep();
+	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures > 0);
+}

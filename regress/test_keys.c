@@ -919,6 +919,53 @@ test_config(void)
 		    "refused");
 	}
 
+	/* A home's point: an image's length, by home and hour, no other's. */
+	{
+		static const char	lab[] =
+					    "0123456789abcdef0123456789abcdef";
+		uint8_t			other[KEYS_MASTER_LEN];
+		char			pa[KEYS_POINT_NAME_LEN + 1];
+		char			pb[KEYS_POINT_NAME_LEN + 1];
+		char			bn[KEYS_BLOB_NAME_LEN + 1];
+		char			lng[KEYS_WORLD_USER_MAX];
+		size_t			k;
+		int			hex = 1;
+
+		memset(other, 0x22, sizeof(other));
+		check(keys_point_name(master, lab, "20261023T14Z", pa) == 0 &&
+		    strlen(pa) == KEYS_POINT_NAME_LEN &&
+		    keys_point_name(master, lab, "20261023T14Z", pb) == 0 &&
+		    strcmp(pa, pb) == 0, "point: 32 hex, the same again");
+		for (k = 0; k < strlen(pa); k++)
+			hex = hex && strchr("0123456789abcdef", pa[k]) != NULL;
+		check(hex, "point: the name is lower-case hex");
+		check(keys_point_name(master, lab, "20261023T15Z", pb) == 0 &&
+		    strcmp(pa, pb) != 0, "point: two hours, two names");
+		check(keys_point_name(master,
+		    "0123456789abcdef0123456789abcdee", "20261023T14Z", pb) ==
+		    0 && strcmp(pa, pb) != 0,
+		    "point: two homes, two names");
+		check(keys_point_name(other, lab, "20261023T14Z", pb) == 0 &&
+		    strcmp(pa, pb) != 0, "point: two worlds, two names");
+		check(keys_blob_name(master, KEYS_BLOB_CONFIG, lab, bn) == 0 &&
+		    strncmp(pa, bn, KEYS_BLOB_NAME_LEN) != 0,
+		    "point: not a blob's name of the same input");
+		/* 51, a space and 12: 64.  Then 50: 63, the most. */
+		memset(lng, 'a', sizeof(lng) - 1);
+		lng[KEYS_WORLD_USER_MAX - 12] = '\0';
+		check(keys_point_name(master, lng, "20261023T14Z", pb) == -1 &&
+		    pb[0] == '\0', "point: a label and hour past 63 refused");
+		lng[KEYS_WORLD_USER_MAX - 13] = '\0';
+		check(keys_point_name(master, lng, "20261023T14Z", pb) == 0,
+		    "point: a label and hour of 63 taken");
+		check(keys_point_name(master, "a b", "20261023T14Z", pb) ==
+		    -1 &&
+		    keys_point_name(master, "", "20261023T14Z", pb) == -1 &&
+		    keys_point_name(master, lab, "", pb) == -1 &&
+		    keys_point_name(master, NULL, "20261023T14Z", pb) == -1,
+		    "point: a space, an empty or a missing part refused");
+	}
+
 	if ((pt = malloc(KEYS_CONFIG_MAX + 1)) == NULL ||
 	    (big = calloc(1, KEYS_CONFIG_CONF_MAX + 1)) == NULL ||
 	    (arc = malloc(KEYS_CONFIG_CPIO_MAX + 1)) == NULL ||

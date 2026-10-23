@@ -296,6 +296,21 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	    const char *user, char out[KEYS_BLOB_NAME_LEN + 1]);
 
+/*
+ * The name of a home's point (doc/design-timemachine.md) into out:
+ * KEYS_POINT_NAME_LEN hex chars, an image name's length, plus a NUL.
+ * label is the home image's (no space in it), hour the point's
+ * ("YYYYMMDDTHHZ"); the two, joined by a space, are framed by their
+ * length under a label of the points' own, so a point's name is no other
+ * blob's.  The world recreates it; to anyone else it is random.  0, or -1
+ * on a missing part or a label and hour longer than KEYS_WORLD_USER_MAX,
+ * with out set to "".
+ */
+#define KEYS_POINT_NAME_LEN	32	/* hex: the first 16 digest bytes */
+int	keys_point_name(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *label, const char *hour,
+	    char out[KEYS_POINT_NAME_LEN + 1]);
+
 /* Derive the per-blob AEAD key from the master, the blob filename, and its
  * per-write salt.  0 on success, -1 if the inputs do not fit. */
 int	keys_blob_key(const uint8_t master[KEYS_MASTER_LEN],
