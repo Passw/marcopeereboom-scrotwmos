@@ -44,6 +44,7 @@
 #include "lib/libsession/mon_screen.h"
 #include "lib/libsession/mon_hang.h"
 #include "lib/libsession/mon_log.h"
+#include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -87,6 +88,7 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/swap.h>
 #include <sys/sysmacros.h>	/* makedev: a render node */
 #include <sys/syscall.h>
@@ -146,6 +148,8 @@ struct monitor_session {
 	/* The world's home image, mapped the same way (session_home). */
 	int		have_dc_home;
 	struct dmcrypt	dc_home;
+	/* The hour a point of its home was last tried (monitor_points_tick). */
+	time_t		pt_hour;
 	/*
 	 * A VM's vmm-gfx on a 3D path (mon_gfx.h): its pid, its end pipe's
 	 * read end, whether the monitor killed it, and whether for the pipe's
@@ -247,6 +251,9 @@ int				privsep_dhcp;
 _Static_assert(PRIVSEP_RESCUE_MAX == SESSION_NAME_MAX,
     "the rescue session's name is a session name");
 char				privsep_rescue[PRIVSEP_RESCUE_MAX];
+
+/* points in dom0.conf; see privsep.h.  Default on. */
+int				privsep_points = 1;
 
 /* The sessions' pins; see privsep.h.  Unarmed by default. */
 _Static_assert(SESSION_PINS_MAX == MONITOR_MAX_SESSIONS,
@@ -953,6 +960,376 @@ monitor_store_stamp(void)
 }
 
 /*
+ * The store's one time, taken as swmdata mounts: the oldest modify time in
+ * it, the directory's and its files'.  A power cut during a point leaves
+ * the directory at that hour, and the images no world had open still hold
+ * the one time (doc/design-timemachine.md, "The store's one time, kept").
+ * A point's .part a power cut left is unlinked.  The directory is given
+ * the one time; monitor_store_stamp gives it to every file after.
+ */
+static struct timespec		monitor_store_one;
+static int			monitor_store_timed;
+
+static void
+monitor_store_time_init(void)
+{
+	struct timespec	 ts[2];
+	struct dirent	*de;
+	struct stat	 st;
+	DIR		*d;
+	size_t		 len;
+	int		 fd, dfd;
+
+	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	if (fstat(fd, &st) != 0 || (dfd = fcntl(fd, F_DUPFD_CLOEXEC, 3)) < 0) {
+		(void)close(fd);
+		return;
+	}
+	if ((d = fdopendir(dfd)) == NULL) {
+		(void)close(dfd);
+		(void)close(fd);
+		return;
+	}
+	monitor_store_one = st.st_mtim;
+	while ((de = readdir(d)) != NULL) {
+		if (fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    !S_ISREG(st.st_mode))
+			continue;
+		len = strlen(de->d_name);
+		if (len > 5 && strcmp(de->d_name + len - 5, ".part") == 0) {
+			if (unlinkat(fd, de->d_name, 0) == 0)
+				warnx("monitor: points: a point a power "
+				    "cut left, removed");
+			continue;
+		}
+		if (st.st_mtim.tv_sec < monitor_store_one.tv_sec ||
+		    (st.st_mtim.tv_sec == monitor_store_one.tv_sec &&
+		    st.st_mtim.tv_nsec < monitor_store_one.tv_nsec))
+			monitor_store_one = st.st_mtim;
+	}
+	(void)closedir(d);
+	ts[0] = ts[1] = monitor_store_one;
+	if (futimens(fd, ts) != 0)
+		warn("monitor: the image store's one time");
+	else
+		monitor_store_timed = 1;
+	(void)close(fd);
+}
+
+/* The store and every file in it given the one time back. */
+static void
+monitor_store_time_put(void)
+{
+	struct timespec	ts[2];
+	int		fd;
+
+	if (!monitor_store_timed)
+		return;
+	ts[0] = ts[1] = monitor_store_one;
+	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || futimens(fd, ts) != 0)
+		warn("monitor: the image store's one time");
+	if (fd >= 0)
+		(void)close(fd);
+	monitor_store_stamp();
+}
+
+/*
+ * A home's points (doc/design-timemachine.md): one point child at a
+ * time, never waited for.  reap_sessions reaps it; the tick then resumes
+ * the home's device (0 unless the child was killed in its suspend),
+ * closes a home its session released meanwhile, unlinks a .part left,
+ * gives the store its one time back and says what came of it.  No log
+ * line names a home, a point or an hour: the log is on swmdata.
+ */
+#define MONITOR_POINT_MS	60000	/* five times the worst freeze */
+#define MONITOR_POINT_ROOM_MS	60000	/* the 1% rule's check */
+static struct {
+	pid_t		pid;		/* -1: none */
+	int		status;
+	int		reaped;
+	int		killed;
+	uint64_t	by_ms;
+	int		slot;		/* its home's session; -1 */
+	char		dm[128];	/* struct dmcrypt's name */
+	char		name[POINTS_NAME_LEN + 1];
+	struct dmcrypt	held;		/* released during the point */
+	int		have_held;
+} monitor_point = { -1, 0, 0, 0, 0, -1, "", "", { "", -1, -1, -1, 0, "" },
+    0 };
+static struct points_job	monitor_point_job;
+static struct points_found	monitor_point_found[POINTS_MAX];
+static uint64_t			monitor_point_room_ms;
+static int			monitor_points_noreflink;
+static int			monitor_points_dropped;
+_Static_assert(POINTS_NAME_LEN == KEYS_POINT_NAME_LEN,
+    "a point's name is keys_point_name's");
+
+static int
+monitor_points_name(const char *label, const char *hour,
+    char out[POINTS_NAME_LEN + 1])
+{
+	return (monitor_keys_point_name(label, hour, out));
+}
+
+/* The home of the session named name, as its label; NULL if none. */
+static const char *
+monitor_points_label(const char *name)
+{
+	size_t	i, rl = strlen(SESSION_IMAGE_ROOT);
+
+	for (i = 0; i < privsep_pins.n; i++)
+		if (strcmp(privsep_pins.pin[i].name, name) == 0 &&
+		    strncmp(privsep_pins.pin[i].home, SESSION_IMAGE_ROOT "/",
+		    rl + 1) == 0 && privsep_pins.pin[i].home[rl + 1] != '\0')
+			return (privsep_pins.pin[i].home + rl + 1);
+	return (NULL);
+}
+
+/*
+ * The point child: monitor_point_job, with the store at 3 and the image
+ * at 4, nothing else of the monitor's past stdio: another image's flock
+ * must not live on in it.
+ */
+#define POINT_FD_STORE	3
+#define POINT_FD_IMG	4
+static int
+monitor_points_fork(void)
+{
+	struct points_job	*j = &monitor_point_job;
+	pid_t			 pid;
+	int			 hs, hi = -1;
+
+	if ((pid = fork()) != 0)
+		return (pid < 0 ? -1 : (int)pid);
+	if ((hs = fcntl(j->store_fd, F_DUPFD_CLOEXEC, 10)) < 0 ||
+	    (j->img_fd >= 0 && (hi = fcntl(j->img_fd, F_DUPFD_CLOEXEC, 10)) <
+	    0) || dup3(hs, POINT_FD_STORE, O_CLOEXEC) != POINT_FD_STORE ||
+	    (hi >= 0 && dup3(hi, POINT_FD_IMG, O_CLOEXEC) != POINT_FD_IMG))
+		_exit(POINTS_FAILED);
+	closefrom(POINT_FD_IMG + 1);
+	j->store_fd = POINT_FD_STORE;
+	j->img_fd = hi >= 0 ? POINT_FD_IMG : -1;
+	_exit(points_run(j));
+}
+
+/* The child started on the job: its state, and the store fd closed. */
+static void
+monitor_points_start(int slot, const char *dm, const char *name)
+{
+	int	pid = monitor_points_fork();
+
+	(void)close(monitor_point_job.store_fd);
+	if (pid < 0) {
+		warn("monitor: points: fork");
+		return;
+	}
+	monitor_point.pid = (pid_t)pid;
+	monitor_point.reaped = monitor_point.killed = 0;
+	monitor_point.by_ms = (uint64_t)monitor_now_ms() + MONITOR_POINT_MS;
+	monitor_point.slot = slot;
+	(void)strlcpy(monitor_point.dm, dm, sizeof(monitor_point.dm));
+	(void)strlcpy(monitor_point.name, name, sizeof(monitor_point.name));
+}
+
+/* Every point of the world's homes deleted, in a point child. */
+static void
+monitor_points_drop(const char *why)
+{
+	struct points_job	*j = &monitor_point_job;
+	size_t			 i, k;
+	long			 n;
+	time_t			 now = time(NULL);
+	int			 sfd;
+
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	memset(j, 0, sizeof(*j));
+	j->img_fd = -1;
+	j->store_fd = sfd;
+	for (i = 0; i < privsep_pins.n && j->nthin < POINTS_MAX; i++) {
+		const char	*l = monitor_points_label(
+				    privsep_pins.pin[i].name);
+
+		if (l == NULL || (n = points_find(sfd, monitor_points_name, l,
+		    monitor_store_one.tv_sec, now + POINTS_HOURLY,
+		    monitor_point_found, POINTS_MAX - j->nthin)) <= 0)
+			continue;
+		for (k = 0; k < (size_t)n; k++)
+			memcpy(j->thin[j->nthin++], monitor_point_found[k].name,
+			    POINTS_NAME_LEN + 1);
+	}
+	if (j->nthin == 0) {
+		(void)close(sfd);
+		return;
+	}
+	warnx("monitor: points: %s: every point goes", why);
+	monitor_points_start(-1, "", "");
+}
+
+/*
+ * A point of ms's home for the hour: none when one is there, or the store
+ * is under 5% free; else the child, with the thinning's list.
+ */
+static void
+monitor_points_take(struct monitor_session *ms, time_t hour)
+{
+	struct points_job	*j = &monitor_point_job;
+	struct points_found	*f = monitor_point_found;
+	struct statvfs		 sv;
+	char			 h[POINTS_HOUR_LEN + 1];
+	time_t			 t[POINTS_MAX + 1], now = time(NULL);
+	int			 keep[POINTS_MAX + 1], sfd;
+	const char		*label;
+	long			 n, i;
+
+	if ((label = monitor_points_label(ms->name)) == NULL)
+		return;
+	if (statvfs(SESSION_IMAGE_ROOT, &sv) != 0)
+		return;
+	if (points_room(sv.f_bavail, sv.f_blocks) != POINTS_ROOM_OK) {
+		warnx("monitor: points: the store is under %d%% free: "
+		    "no point", POINTS_LOW_PCT);
+		return;
+	}
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	if ((n = points_find(sfd, monitor_points_name, label,
+	    monitor_store_one.tv_sec, hour + POINTS_HOURLY, f,
+	    POINTS_MAX)) < 0 || points_hour(hour, h) != 0) {
+		warnx("monitor: points: the points' names");
+		(void)close(sfd);
+		return;
+	}
+	for (i = 0; i < n; i++)
+		if (f[i].hour == hour) {	/* an earlier boot's */
+			warnx("monitor: points: this hour's is there");
+			(void)close(sfd);
+			return;
+		}
+	memset(j, 0, sizeof(*j));
+	j->img_fd = ms->dc_home.img_fd;
+	j->store_fd = sfd;
+	(void)strlcpy(j->dm, ms->dc_home.name, sizeof(j->dm));
+	if (monitor_points_name(label, h, j->name) != 0) {
+		(void)close(sfd);
+		return;
+	}
+	if (n > 0)
+		memcpy(j->newest, f[0].name, sizeof(j->newest));
+	/* Thinned as if this hour's is taken: it is kept, alone in its band. */
+	for (i = 0; i < n; i++)
+		t[i] = f[i].hour;
+	t[n] = hour;
+	(void)points_keep(t, (size_t)n + 1, now, keep);
+	for (i = 0; i < n; i++)
+		if (!keep[i])
+			memcpy(j->thin[j->nthin++], f[i].name,
+			    POINTS_NAME_LEN + 1);
+	monitor_points_start((int)(ms - msessions), j->dm, j->name);
+}
+
+/* The child reaped: the device resumed, what it held closed, said. */
+static void
+monitor_points_finish(void)
+{
+	static const char *const	 what[] = { "a point taken",
+					    "unchanged: no point",
+					    "this hour's is there",
+					    "the store has no reflink: no points",
+					    "points thinned", "a point failed" };
+	char				 part[POINTS_NAME_LEN + sizeof(".part")];
+	int				 code = -1, fd;
+
+	if (monitor_point.dm[0] != '\0')
+		(void)dmcrypt_resume(monitor_point.dm);
+	if (monitor_point.have_held) {
+		(void)dmcrypt_close(&monitor_point.held);
+		monitor_point.have_held = 0;
+	}
+	if (monitor_point.name[0] != '\0' && (fd = open(SESSION_IMAGE_ROOT,
+	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		(void)snprintf(part, sizeof(part), "%s.part",
+		    monitor_point.name);
+		(void)unlinkat(fd, part, 0);
+		(void)close(fd);
+	}
+	if (WIFEXITED(monitor_point.status))
+		code = WEXITSTATUS(monitor_point.status);
+	if (code == POINTS_NOREFLINK)
+		monitor_points_noreflink = 1;
+	if (monitor_point.killed)
+		warnx("monitor: points: the point child, past %d s, killed",
+		    MONITOR_POINT_MS / 1000);
+	else if (code < POINTS_TAKEN || code > POINTS_FAILED)
+		warnx("monitor: points: the point child died");
+	else
+		warnx("monitor: points: %s", what[code]);
+	monitor_store_time_put();
+	monitor_point.pid = -1;
+	monitor_point.slot = -1;
+	monitor_point.dm[0] = monitor_point.name[0] = '\0';
+}
+
+/*
+ * Each pass: a live child finished or, past its time, killed; each
+ * minute the 1% rule; points = 0 drops the points once; each hour, the
+ * first mapped home with no try this hour gets its point.  One at a time.
+ */
+static void
+monitor_points_tick(void)
+{
+	struct monitor_session	*ms;
+	struct statvfs		 sv;
+	uint64_t		 now = (uint64_t)monitor_now_ms();
+	time_t			 t, hour;
+	size_t			 i;
+
+	if (monitor_point.pid != -1) {
+		if (monitor_point.reaped)
+			monitor_points_finish();
+		else if (!monitor_point.killed && now >= monitor_point.by_ms) {
+			(void)kill(monitor_point.pid, SIGKILL);
+			monitor_point.killed = 1;
+		}
+		return;
+	}
+	if (!monitor_store_timed || monitor_quit)
+		return;
+	if (now >= monitor_point_room_ms) {
+		monitor_point_room_ms = now + MONITOR_POINT_ROOM_MS;
+		if (statvfs(SESSION_IMAGE_ROOT, &sv) == 0 &&
+		    points_room(sv.f_bavail, sv.f_blocks) == POINTS_ROOM_FULL) {
+			monitor_points_drop("the store is under 1% free");
+			return;
+		}
+	}
+	if (!privsep_points) {
+		if (!monitor_points_dropped) {
+			monitor_points_dropped = 1;
+			monitor_points_drop("points = 0");
+		}
+		return;
+	}
+	if (monitor_points_noreflink)
+		return;
+	t = time(NULL);
+	hour = t - t % 3600;
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		ms = &msessions[i];
+		if (!ms->have_dc_home || ms->pt_hour == hour)
+			continue;
+		ms->pt_hour = hour;
+		monitor_points_take(ms, hour);
+		return;
+	}
+}
+
+/*
  * vmm-gfx's cgroup, once vmm-gfx and its VMM are both reaped: the blobs
  * the VMM still maps stay charged to it until then.  Its removal is
  * tried once, so one that fails is said.
@@ -1021,6 +1398,21 @@ monitor_session_release(struct monitor_session *ms)
 			warn("session %s: flush its conntrack entries",
 			    ms->name);
 		ms->nat = 0;
+	}
+	/*
+	 * Its home's point child may hold the device suspended: the home is
+	 * closed after the child's reap and the resume (monitor_points_tick),
+	 * never while suspended.
+	 */
+	if (ms->have_dc_home && monitor_point.pid != -1 &&
+	    monitor_point.slot == (int)(ms - msessions)) {
+		monitor_point.held = ms->dc_home;
+		monitor_point.have_held = 1;
+		ms->have_dc_home = 0;
+		if (!monitor_point.killed) {
+			(void)kill(monitor_point.pid, SIGKILL);
+			monitor_point.killed = 1;
+		}
 	}
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
@@ -3202,6 +3594,11 @@ reap_sessions(void)
 			monitor_take.pid = -1;	/* its answer's end says */
 			continue;
 		}
+		if (pid == monitor_point.pid) {	/* the tick finishes it */
+			monitor_point.status = status;
+			monitor_point.reaped = 1;
+			continue;
+		}
 		/* The hand-off's take, probe or hold child. */
 		if (mon_scrub_reaped(&monitor_scrub, pid, status))
 			continue;
@@ -3650,6 +4047,7 @@ monitor_disks_open(int sync_fd)
 	explicit_bzero(key, sizeof(key));
 	(void)fclose(ff);
 	if (monitor_ndisks > 0) {
+		monitor_store_time_init();
 		monitor_store_stamp();
 		(void)monitor_share_open();
 		(void)monitor_kernels_open();
@@ -7447,6 +7845,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 */
 		monitor_hang_pass();
 		reap_sessions();
+		monitor_points_tick();
 		/*
 		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);
 		 * the async end is never polled.

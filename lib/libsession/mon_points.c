@@ -20,9 +20,27 @@
  * name.
  */
 
-#include "lib/libsession/mon_points.h"
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE		/* syncfs */
+#endif
 
+#include "lib/libsession/mon_points.h"
+#include "lib/libsession/dmcrypt.h"
+
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <linux/fiemap.h>
+#include <linux/fs.h>		/* FICLONE, FS_IOC_FIEMAP, RENAME_NOREPLACE */
 
 /* 1970-01-05, the first Monday: weeks are counted from it. */
 #define POINTS_MONDAY0		(4 * 24 * 3600)
@@ -143,4 +161,206 @@ points_keep(const time_t *t, size_t n, time_t now, int *keep)
 		kept += (size_t)keep[i];
 	}
 	return (kept);
+}
+
+long
+points_find(int store_fd, points_name_fn name, const char *label,
+    time_t from, time_t to, struct points_found *found, size_t max)
+{
+	struct stat	st;
+	char		hour[POINTS_HOUR_LEN + 1];
+	size_t		n = 0;
+	time_t		t;
+
+	from -= from % 3600;
+	for (t = to - to % 3600; t >= from && n < max; t -= 3600) {
+		if (points_hour(t, hour) != 0 ||
+		    name(label, hour, found[n].name) != 0)
+			return (-1);
+		if (fstatat(store_fd, found[n].name, &st,
+		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode))
+			found[n++].hour = t;
+	}
+	return ((long)n);
+}
+
+/*
+ * One file's map as segments over [0, size): a hole (or unwritten,
+ * read as zeros) or data at physical - logical, delta.  The extents are
+ * fetched POINTS_FIEMAP_N at a time.
+ */
+#define POINTS_FIEMAP_N		256
+struct points_map {
+	int			 fd;
+	uint64_t		 size, off;	/* the next segment's start */
+	struct fiemap		*fm;
+	uint32_t		 i;		/* the next extent in fm */
+	int			 last, synced;
+};
+
+static int
+points_map_fetch(struct points_map *m)
+{
+	memset(m->fm, 0, sizeof(*m->fm));
+	m->fm->fm_start = m->off;
+	m->fm->fm_length = m->size - m->off;
+	m->fm->fm_flags = m->synced ? 0 : FIEMAP_FLAG_SYNC;
+	m->fm->fm_extent_count = POINTS_FIEMAP_N;
+	if (ioctl(m->fd, FS_IOC_FIEMAP, m->fm) != 0)
+		return (-1);
+	m->synced = 1;
+	m->i = 0;
+	if (m->fm->fm_mapped_extents == 0)
+		m->last = 1;
+	return (0);
+}
+
+/* The segment at m->off into *end, *data and *delta; 0, or -1. */
+static int
+points_map_seg(struct points_map *m, uint64_t *end, int *data,
+    int64_t *delta)
+{
+	struct fiemap_extent	*e;
+
+	for (;;) {
+		if (m->i >= m->fm->fm_mapped_extents) {
+			if (m->last) {
+				*end = m->size;		/* a hole to the end */
+				*data = 0;
+				return (0);
+			}
+			if (points_map_fetch(m) != 0)
+				return (-1);
+			continue;
+		}
+		e = &m->fm->fm_extents[m->i];
+		if (e->fe_logical + e->fe_length <= m->off) {
+			if (e->fe_flags & FIEMAP_EXTENT_LAST)
+				m->last = 1;
+			m->i++;
+			continue;
+		}
+		/* Not where it is, or not yet: count it as changed. */
+		if (e->fe_flags & (FIEMAP_EXTENT_UNKNOWN |
+		    FIEMAP_EXTENT_DELALLOC))
+			return (-1);
+		if (e->fe_logical > m->off) {
+			*end = e->fe_logical;
+			*data = 0;
+		} else {
+			*end = e->fe_logical + e->fe_length;
+			*data = !(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN);
+			*delta = (int64_t)(e->fe_physical - e->fe_logical);
+		}
+		if (*end > m->size)
+			*end = m->size;
+		return (0);
+	}
+}
+
+int
+points_same(int a, int b)
+{
+	struct points_map	m[2];
+	struct stat		st[2];
+	uint64_t		end[2];
+	int64_t			delta[2] = { 0, 0 };
+	int			data[2], k, rv = -1;
+
+	if (fstat(a, &st[0]) != 0 || fstat(b, &st[1]) != 0)
+		return (-1);
+	if (st[0].st_size != st[1].st_size)
+		return (0);
+	memset(m, 0, sizeof(m));
+	for (k = 0; k < 2; k++) {
+		m[k].fd = k == 0 ? a : b;
+		m[k].size = (uint64_t)st[k].st_size;
+		if ((m[k].fm = calloc(1, sizeof(struct fiemap) +
+		    POINTS_FIEMAP_N * sizeof(struct fiemap_extent))) == NULL)
+			goto out;
+		if (points_map_fetch(&m[k]) != 0)
+			goto out;
+	}
+	rv = 1;
+	while (rv == 1 && m[0].off < m[0].size) {
+		for (k = 0; k < 2; k++)
+			if (points_map_seg(&m[k], &end[k], &data[k],
+			    &delta[k]) != 0) {
+				rv = 0;		/* not known: changed */
+				goto out;
+			}
+		if (data[0] != data[1] || (data[0] && delta[0] != delta[1]))
+			rv = 0;
+		m[0].off = m[1].off = end[0] < end[1] ? end[0] : end[1];
+	}
+out:
+	free(m[0].fm);
+	free(m[1].fm);
+	return (rv);
+}
+
+int
+points_run(const struct points_job *j)
+{
+	char	part[POINTS_NAME_LEN + sizeof(".part")];
+	size_t	i;
+	int	rc = POINTS_THINNED, fd, same, e = 0;
+
+	if (j->name[0] != '\0' && j->dm[0] != '\0') {
+		same = 0;
+		if (j->newest[0] != '\0' && (fd = openat(j->store_fd,
+		    j->newest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+			same = points_same(j->img_fd, fd);
+			(void)close(fd);
+		}
+		if (same == 1)
+			rc = POINTS_UNCHANGED;
+		else
+			rc = POINTS_FAILED;
+	}
+	if (rc == POINTS_FAILED) {
+		(void)snprintf(part, sizeof(part), "%s.part", j->name);
+		if ((fd = openat(j->store_fd, part, O_WRONLY | O_CREAT |
+		    O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) {
+			warn("points: %s", part);
+			return (POINTS_FAILED);
+		}
+		if (dmcrypt_suspend(j->dm) != 0) {
+			(void)close(fd);
+			(void)unlinkat(j->store_fd, part, 0);
+			return (POINTS_FAILED);
+		}
+		if (ioctl(fd, FICLONE, j->img_fd) != 0)
+			e = errno;
+		/* Always: the home's writes wait on this. */
+		if (dmcrypt_resume(j->dm) != 0 && e == 0)
+			e = EIO;
+		if (e == 0 && fsync(fd) != 0)
+			e = errno;
+		(void)close(fd);
+		if (e == 0 && syscall(SYS_renameat2, j->store_fd, part,
+		    j->store_fd, j->name, RENAME_NOREPLACE) != 0)
+			e = errno;
+		if (e != 0) {
+			(void)unlinkat(j->store_fd, part, 0);
+			errno = e;
+			if (e == EEXIST)
+				rc = POINTS_EXISTS;
+			else if (e == EOPNOTSUPP || e == EXDEV || e == EINVAL)
+				rc = POINTS_NOREFLINK;
+			else
+				warn("points: %s", j->name);
+		} else if (fsync(j->store_fd) != 0)
+			warn("points: the store's fsync");
+		else
+			rc = POINTS_TAKEN;
+	}
+	for (i = 0; i < j->nthin && i < POINTS_MAX; i++)
+		if (unlinkat(j->store_fd, j->thin[i], 0) != 0 &&
+		    errno != ENOENT)
+			warn("points: thin %s", j->thin[i]);
+	/* XFS frees in the background: the room read next counts it. */
+	if (j->nthin > 0 && syncfs(j->store_fd) != 0)
+		warn("points: the store's syncfs");
+	return (rc);
 }

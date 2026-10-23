@@ -54,7 +54,8 @@ lib/libsession/net_dhcp.c|net_dhcp_start|1|engine_exec|closefrom|
 lib/libsession/session.c|reaper_exec|1|-|-|the session's program, forked by its PID 1 after the relay's sweep
 lib/libsession/session.c|child_setup|1|child_setup|close_all_but|
 lib/libsession/session.c|session_launch|1|child_exec|close_all_but|
-lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design"
+lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design
+lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
 sites() {

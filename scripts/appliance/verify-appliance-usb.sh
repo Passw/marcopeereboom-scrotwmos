@@ -47,6 +47,10 @@
 #     decoy a VM whose disk is the mapped image, booted on the packaged
 #     guest-std blob the launcher verified, its guest answering the bus;
 #     foot + gvim spawn;
+#   a home's points: the monitor takes one as the home maps (the first
+#     slot, on a store with none); every points line is a point taken or
+#     an unchanged home, and the decoy, its home in its VM's image, has
+#     none (points_why);
 #   the lock screen: lock, a wrong password is denied, the slot password
 #     is granted, and the screen changes each time (shots compared);
 #   the IOMMU: each boot runs behind an Intel vIOMMU (qemu_console
@@ -394,6 +398,29 @@ stale_why() {
 	done
 }
 
+# <log> <first>: a home's points (doc/design-timemachine.md).  The monitor
+# takes one as a home maps; a later boot this same hour finds it there and
+# says nothing.  Every points line is a point taken or an unchanged home;
+# the first boot, on a store with none, takes one; a world with no home of
+# the monitor's (the decoy: its home is in its VM's image) has none.  Why
+# not, or nothing.
+points_why() {
+	tr -d '\r' < "$1" > "$W/pt.log"
+	_ph=$(grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ' \
+	    "$W/pt.log")
+	_pb=$(grep -a 'monitor: points: ' "$W/pt.log" |
+	    grep -avE 'monitor: points: (a point taken|unchanged: no point)$')
+	if [ -n "$_pb" ]; then
+		echo "$_pb" | sed 's/^/    points: /' >&2
+		echo "a points line not a point taken"
+	elif [ "$_ph" = 0 ] && grep -aq 'monitor: points: ' "$W/pt.log"; then
+		echo "points with no home of the monitor's"
+	elif [ "$_ph" != 0 ] && [ -n "$2" ] &&
+	    ! grep -aq 'monitor: points: a point taken$' "$W/pt.log"; then
+		echo "no point taken of the home"
+	fi
+}
+
 # <share probe>: ab's three sessions in its share -- its own, a container
 # with /share bound in (uid 500001), and vm1 and vm2 (500002, 500003),
 # /share over virtio-fs (FUSE) -- each in /share by MOD+Shift+F8 (ab, vm1,
@@ -692,6 +719,7 @@ boot_world() {
 	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
+	[ -n "$_why" ] || _why=$(points_why "$_log" "$_pd")
 	[ -n "$_why" ] || _why=$(fw_why "$_log")
 	# QEMU's display GPU has no native context: the screen VM's band,
 	# alone, which the Esc after the boot continued (a band has the
@@ -871,7 +899,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

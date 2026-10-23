@@ -91,6 +91,13 @@ int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
  * home image) / bad args.  Caller wipes out at last use.
  */
 int	monitor_keys_home_key(uint8_t *out, size_t outlen);
+/*
+ * A home's point name (keys_point_name) under the held master, into out
+ * (KEYS_POINT_NAME_LEN hex and a NUL): the master never leaves.  0, or -1
+ * with no master held or the label and hour refused.
+ */
+int	monitor_keys_point_name(const char *label, const char *hour,
+	    char *out);
 
 struct gpu_rom_id;
 struct gpu_rom_rec;

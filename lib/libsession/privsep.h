@@ -176,6 +176,12 @@ extern int	privsep_dhcp;
  */
 #define PRIVSEP_RESCUE_MAX	64	/* SESSION_NAME_MAX */
 extern char	privsep_rescue[PRIVSEP_RESCUE_MAX];
+/*
+ * points in dom0.conf: whether the monitor keeps a home's points
+ * (doc/design-timemachine.md).  Set before privsep_init(), like
+ * privsep_allow_hotplug; on unless an explicit 0.
+ */
+extern int	privsep_points;
 
 /* And each session's pin, the same way (session.h).  Fail closed. */
 extern struct session_pins	privsep_pins;

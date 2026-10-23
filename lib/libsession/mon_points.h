@@ -63,4 +63,56 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
 #define POINTS_DAILY		(7 * 24 * 3600)
 size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep);
 
+/*
+ * The points of one home in the store: each hour from `from` to `to`
+ * named by name() (the monitor's: keys_point_name under the world's
+ * master, so the master stays in the monitor) and looked up, the ones
+ * there into found[], newest first, at most max.  How many, or -1 when
+ * name() refused one.
+ */
+#define POINTS_NAME_LEN		32	/* keys_point_name's: an image's */
+#define POINTS_MAX		512
+struct points_found {
+	time_t	hour;
+	char	name[POINTS_NAME_LEN + 1];
+};
+typedef int	(*points_name_fn)(const char *label, const char *hour,
+		    char out[POINTS_NAME_LEN + 1]);
+long	points_find(int store_fd, points_name_fn name, const char *label,
+	    time_t from, time_t to, struct points_found *found, size_t max);
+
+/*
+ * 1 when the files a and b have every block in the same place (a clone
+ * not written since), 0 when not, -1 on an error.  FIEMAP with
+ * FIEMAP_FLAG_SYNC, so pending writes are in; read in chunks and stopped
+ * at the first difference.
+ */
+int	points_same(int a, int b);
+
+/*
+ * A point child's work (doc/design-timemachine.md, "Taking a point"), in
+ * the store store_fd: with a name, skip it when newest is the same as the
+ * image (UNCHANGED), else suspend the home's device dm with lockfs, clone
+ * the image into <name>.part, resume, fsync, rename it to name with no
+ * replace (EXISTS when there is one), fsync the store.  Then unlink each
+ * name in thin and syncfs the store.  dm "": no device, no point.  The
+ * code is the child's exit status.
+ */
+#define POINTS_TAKEN		0
+#define POINTS_UNCHANGED	1
+#define POINTS_EXISTS		2
+#define POINTS_NOREFLINK	3
+#define POINTS_THINNED		4
+#define POINTS_FAILED		5
+struct points_job {
+	int		img_fd;
+	int		store_fd;
+	char		dm[128];
+	char		name[POINTS_NAME_LEN + 1];	/* "": thin only */
+	char		newest[POINTS_NAME_LEN + 1];	/* "": none */
+	size_t		nthin;
+	char		thin[POINTS_MAX][POINTS_NAME_LEN + 1];
+};
+int	points_run(const struct points_job *j);
+
 #endif /* _MON_POINTS_H_ */

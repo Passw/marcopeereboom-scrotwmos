@@ -10151,6 +10151,7 @@ main(int argc, char **argv)
 		struct dom0_net_early	 dn;
 		extern int		 privsep_allow_hotplug;
 		extern int		 privsep_dhcp;
+		char			 pts[16];
 		int			 kfd;
 
 		swm_is_pid1 = 1;
@@ -10178,6 +10179,9 @@ main(int argc, char **argv)
 		    "allow_hotplug");
 		/* Whether to take a wired address itself (net_dhcp). */
 		privsep_dhcp = dn.dhcp;
+		/* Whether to keep points of the homes: on but for 0. */
+		privsep_points = conf_early(conf_file, "points", pts,
+		    sizeof(pts), NULL) != 1 || strcmp(pts, "0") != 0;
 		/* And whether this is a rescue world: its session's name. */
 		if (conf_early(conf_file, "rescue", privsep_rescue,
 		    sizeof(privsep_rescue), NULL) != 1)

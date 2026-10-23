@@ -24,8 +24,15 @@
 
 #include "lib/libsession/mon_points.h"
 
+#include <sys/stat.h>
+
+#include <fcntl.h>
+#include <libgen.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int	tests, failures;
 
@@ -133,13 +140,64 @@ test_keep(void)
 	check(points_keep(t, 0, NOW, keep) == 0, "keep: no points, none kept");
 }
 
-int
-main(void)
+/* A stand-in for keys_point_name: the label and the hour, readable. */
+static int
+fake_name(const char *label, const char *hour, char out[POINTS_NAME_LEN + 1])
 {
+	if (strcmp(label, "bad") == 0)
+		return (-1);
+	(void)snprintf(out, POINTS_NAME_LEN + 1, "%s-%s", label, hour);
+	return (0);
+}
+
+static void
+test_find(const char *self)
+{
+	struct points_found	f[8];
+	char			d[PATH_MAX], b[PATH_MAX];
+	int			sfd, fd;
+	long			n;
+
+	(void)snprintf(b, sizeof(b), "%s", self);
+	(void)snprintf(d, sizeof(d), "%s/points-find.XXXXXX", dirname(b));
+	if (mkdtemp(d) == NULL || (sfd = open(d, O_RDONLY | O_DIRECTORY)) <
+	    0) {
+		check(0, "find: a scratch store");
+		return;
+	}
+	/* Points at 14:00 and 11:00; another home's at 13:00; a dir. */
+	fd = openat(sfd, "h-20261023T14Z", O_CREAT | O_WRONLY, 0600);
+	(void)close(fd);
+	fd = openat(sfd, "h-20261023T11Z", O_CREAT | O_WRONLY, 0600);
+	(void)close(fd);
+	fd = openat(sfd, "o-20261023T13Z", O_CREAT | O_WRONLY, 0600);
+	(void)close(fd);
+	(void)mkdirat(sfd, "h-20261023T12Z", 0700);
+	n = points_find(sfd, fake_name, "h", NOW - 5 * HOUR, NOW + 1800, f, 8);
+	check(n == 2 && f[0].hour == NOW && f[1].hour == NOW - 3 * HOUR &&
+	    strcmp(f[0].name, "h-20261023T14Z") == 0,
+	    "find: its home's points, newest first, not a dir, no other's");
+	check(points_find(sfd, fake_name, "h", NOW - 5 * HOUR, NOW, f, 1) ==
+	    1 && f[0].hour == NOW, "find: at most max");
+	check(points_find(sfd, fake_name, "bad", NOW - HOUR, NOW, f, 8) == -1,
+	    "find: a name refused, -1");
+	(void)unlinkat(sfd, "h-20261023T14Z", 0);
+	(void)unlinkat(sfd, "h-20261023T11Z", 0);
+	(void)unlinkat(sfd, "o-20261023T13Z", 0);
+	(void)unlinkat(sfd, "h-20261023T12Z", AT_REMOVEDIR);
+	(void)close(sfd);
+	(void)rmdir(d);
+}
+
+int
+main(int argc, char **argv)
+{
+	(void)argc;
 	printf("a home's local points:\n");
 	test_hour();
 	test_room();
 	test_keep();
+	test_find(argv[0]);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0);
 }

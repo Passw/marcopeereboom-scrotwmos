@@ -278,6 +278,15 @@ monitor_keys_home_key(uint8_t *out, size_t outlen)
 }
 
 int
+monitor_keys_point_name(const char *label, const char *hour, char *out)
+{
+	out[0] = '\0';
+	if (!monitor_keys_have())
+		return (-1);
+	return (keys_point_name(ms->master, label, hour, out));
+}
+
+int
 monitor_keys_take_disk_key(uint8_t *out, size_t outlen)
 {
 	if (ms == NULL || !ms->disk_present || out == NULL ||

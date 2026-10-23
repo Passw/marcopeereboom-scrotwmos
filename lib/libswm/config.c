@@ -690,6 +690,7 @@ enum {
 	SWM_S_NET_UPLINK,
 	SWM_S_NET_DNS,
 	SWM_S_NET_NTP,
+	SWM_S_POINTS,
 	SWM_S_RESCUE,
 	SWM_S_BYOL,
 	SWM_S_BAR_ACTION,
@@ -943,7 +944,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	if (selector != NULL && (flags == SWM_S_ALLOW_HOTPLUG ||
 	    flags == SWM_S_BOOT_LOG || flags == SWM_S_DOM0_NET ||
 	    flags == SWM_S_NET_UPLINK || flags == SWM_S_NET_DNS ||
-	    flags == SWM_S_NET_NTP || flags == SWM_S_BYOL)) {
+	    flags == SWM_S_NET_NTP || flags == SWM_S_BYOL ||
+	    flags == SWM_S_POINTS)) {
 		ALLOCSTR(emsg, "this option takes no selector");
 		return (1);
 	}
@@ -977,6 +979,7 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	case SWM_S_NET_DNS:
 	case SWM_S_NET_NTP:
 		break;	/* the monitor's, read before the fork (privsep.h) */
+	case SWM_S_POINTS:
 	case SWM_S_RESCUE:
 		break;	/* the monitor's, read by PID 1 before the fork */
 	case SWM_S_BYOL:
@@ -1786,6 +1789,7 @@ struct config_option configopt[] = {
 	{ "net_uplink",				setconfvalue,		SWM_S_NET_UPLINK },
 	{ "net_dns",				setconfvalue,		SWM_S_NET_DNS },
 	{ "net_ntp",				setconfvalue,		SWM_S_NET_NTP },
+	{ "points",				setconfvalue,		SWM_S_POINTS },
 	{ "rescue",				setconfvalue,		SWM_S_RESCUE },
 	{ "byol",				setconfvalue,		SWM_S_BYOL },
 	{ "autorun",				setautorun,		0 },
