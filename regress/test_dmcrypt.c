@@ -24,7 +24,10 @@
  *   (4) a data_offset>0 open of a non-LUKS image is refused,
  *   (5) the dm name is opaque ("swm-...") and unique per open,
  *   (6) a BLOCK DEVICE (the layer-1 swmdata shape) maps directly, with no
- *       loop of dmcrypt's own, and round-trips through its own key.
+ *       loop of dmcrypt's own, and round-trips through its own key,
+ *   (7) an O_RDONLY fd maps read-only: it reads, it is not written,
+ *   (8) a suspend holds a write until the resume, and a resume of a device
+ *       not suspended is 0 (a home's point, doc/design-timemachine.md).
  * All of it needs root + the kernel dm-crypt target, so `make check` (no root)
  * SKIPs; `make check-root` runs it for real under FAIL_ON_SKIP=1.  No cryptsetup
  * anywhere -- same ioctl path the dom0 uses.
@@ -36,10 +39,13 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>	/* major, minor */
+#include <sys/wait.h>
 
 #include <linux/loop.h>
 
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -446,6 +452,105 @@ main(void)
 			FAILM("taken the other, or left its own");
 	} else
 		FAILM("the open under the prefix failed");
+
+	/*
+	 * A point is mapped from an O_RDONLY fd: it must read as the image
+	 * does, and neither an open for write nor a write may reach the file.
+	 */
+	TEST("an O_RDONLY fd maps read-only and is not written");
+	{
+		unsigned char	raw[PAT_LEN], raw2[PAT_LEN];
+		int		ok = 0, rfd, wfd;
+
+		if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0,
+		    node, NULL, &dc) == 0) {
+			ok = write_pattern(0x22) == 0;
+			(void)dmcrypt_close(&dc);
+		}
+		rfd = open(img, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		ok = ok && read_head(img, raw) == 0 && rfd >= 0;
+		if (ok && dmcrypt_open(rfd, key_a, sizeof(key_a), 0, node,
+		    NULL, &dc) == 0) {
+			char	sys[300], ro[2] = "";
+			int	sfd;
+
+			ok = read_head(node, back) == 0 && all_val(back, 0x22);
+			/* The kernel's own word: the device is read-only. */
+			(void)snprintf(sys, sizeof(sys),
+			    "/sys/dev/block/%u:%u/ro", major(dc.dev),
+			    minor(dc.dev));
+			if ((sfd = open(sys, O_RDONLY | O_CLOEXEC)) < 0 ||
+			    read(sfd, ro, 1) != 1 || ro[0] != '1')
+				ok = 0;
+			if (sfd >= 0)
+				(void)close(sfd);
+			wfd = open(node, O_RDWR | O_CLOEXEC);
+			if (wfd >= 0) {
+				unsigned char	w[PAT_LEN];
+
+				memset(w, 0x44, sizeof(w));
+				if (pwrite(wfd, w, sizeof(w), 0) ==
+				    (ssize_t)sizeof(w) && fsync(wfd) == 0)
+					ok = 0;
+				(void)close(wfd);
+			}
+			(void)dmcrypt_close(&dc);
+			ok = ok && read_head(img, raw2) == 0 &&
+			    memcmp(raw, raw2, sizeof(raw)) == 0;
+		} else
+			ok = 0;
+		if (ok)
+			PASS();
+		else
+			FAILM("a read-only mapping read wrong or was written");
+	}
+
+	/*
+	 * The suspend a point takes: a write through the device (its fsync)
+	 * does not finish while the device is suspended, and finishes after
+	 * the resume.  A second resume, of a device not suspended, is 0.
+	 */
+	TEST("a suspend holds a write until the resume");
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node, NULL,
+	    &dc) == 0) {
+		int	ok, st = 0, i;
+		pid_t	pid, w = 0;
+
+		ok = dmcrypt_suspend(dc.name) == 0;
+		pid = ok ? fork() : -1;
+		if (pid == 0)
+			_exit(write_pattern(0x55) == 0 ? 0 : 1);
+		ok = ok && pid > 0;
+		(void)usleep(300000);
+		/* Still held. */
+		ok = ok && waitpid(pid, &st, WNOHANG) == 0;
+		ok = dmcrypt_resume(dc.name) == 0 && ok;
+		for (i = 0; pid > 0 && w == 0 && i < 50; i++) {
+			if ((w = waitpid(pid, &st, WNOHANG)) == 0)
+				(void)usleep(100000);
+		}
+		if (pid > 0 && w == 0) {
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, &st, 0);
+			ok = 0;
+		}
+		ok = ok && w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
+		    read_head(node, back) == 0 && all_val(back, 0x55) &&
+		    dmcrypt_resume(dc.name) == 0;
+		(void)dmcrypt_close(&dc);
+		if (ok)
+			PASS();
+		else
+			FAILM("a write passed the suspend, or not the resume");
+	} else
+		FAILM("open for the suspend test failed");
+
+	TEST("a suspend or resume of no mapping is refused");
+	if (dmcrypt_suspend("") == -1 && dmcrypt_resume("") == -1 &&
+	    dmcrypt_resume("swm-0000000000000000") == -1)
+		PASS();
+	else
+		FAILM("no mapping was taken as one");
 
 cleanup:
 	(void)unlink(img);

@@ -133,9 +133,9 @@ dmcrypt_name(struct dmcrypt *dc, const char *prefix)
 
 /* Attach an already-open image fd to a free loop device (single fd -- the
  * caller opened and validated it, so there is no path to re-resolve).  Fills
- * *nr and *fd; the caller keeps ownership of ifd. */
+ * *nr and *fd; the caller keeps ownership of ifd.  ro: the loop read-only. */
 static int
-loop_attach(int ifd, int *nr_out, int *fd_out)
+loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
 {
 	struct loop_config	lc;
 	char			path[DMCRYPT_DEVPATH_MAX];
@@ -175,7 +175,7 @@ loop_attach(int ifd, int *nr_out, int *fd_out)
 	 * monitor's job via dmcrypt_close.  It is a backstop for the
 	 * narrow window where the loop is attached but the dm map not yet made.
 	 */
-	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR;
+	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR | (ro ? LO_FLAGS_READ_ONLY : 0);
 	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
 		warn("dmcrypt: LOOP_CONFIGURE %s", path);
 		(void)close(lfd);
@@ -203,7 +203,7 @@ dm_create(int cfd, const char *name, dev_t *dev_out)
 
 static int
 dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
-    const char *loopdev, const uint8_t *key, size_t keylen)
+    const char *loopdev, const uint8_t *key, size_t keylen, int ro)
 {
 	char			 keyhex[2 * DMCRYPT_KEY_MAX + 1];
 	char			 params[DMCRYPT_TABLE_FIXED + sizeof(keyhex)];
@@ -245,7 +245,9 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 		return (-1);
 	}
 	di = (struct dm_ioctl *)buf;
-	dm_hdr(di, (uint32_t)total, DM_SECURE_DATA_FLAG, name);
+	/* The table's mode is the load's: read-only opens the loop so. */
+	dm_hdr(di, (uint32_t)total, DM_SECURE_DATA_FLAG |
+	    (ro ? DM_READONLY_FLAG : 0), name);
 	di->target_count = 1;
 	ts = (struct dm_target_spec *)(buf + tsoff);
 	ts->sector_start = 0;
@@ -264,18 +266,30 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 	return (rc);
 }
 
+/*
+ * DM_DEV_SUSPEND: flags 0 resumes (a device not suspended is left be,
+ * and that is 0); DM_SUSPEND_FLAG suspends, and without
+ * DM_SKIP_LOCKFS_FLAG it freezes the filesystem on the device first.
+ */
 static int
-dm_resume(int cfd, const char *name)
+dm_suspend_flags(int cfd, const char *name, uint32_t flags)
 {
 	struct dm_ioctl	di;
 
 	memset(&di, 0, sizeof(di));
-	dm_hdr(&di, (uint32_t)sizeof(di), 0, name);
-	if (ioctl(cfd, DM_DEV_SUSPEND, &di) != 0) {	/* no flag => resume */
-		warn("dmcrypt: DM_DEV_SUSPEND(resume) %s", name);
+	dm_hdr(&di, (uint32_t)sizeof(di), flags, name);
+	if (ioctl(cfd, DM_DEV_SUSPEND, &di) != 0) {
+		warn("dmcrypt: DM_DEV_SUSPEND(%s) %s", flags != 0 ? "suspend" :
+		    "resume", name);
 		return (-1);
 	}
 	return (0);
+}
+
+static int
+dm_resume(int cfd, const char *name)
+{
+	return (dm_suspend_flags(cfd, name, 0));
 }
 
 static int
@@ -391,7 +405,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	char		loopdev[DMCRYPT_DEVPATH_MAX];
 	uint64_t	sectors;
 	dev_t		blkdev;
-	int		cfd;
+	int		cfd, fl, ro;
 
 	memset(dc, 0, sizeof(*dc));
 	dc->img_fd = -1;
@@ -411,6 +425,13 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	 * also the loop's backing; we keep it open past loop_attach so the
 	 * flock lives -- the loop's own ref is separate.
 	 */
+	/* An fd opened read-only maps read-only: the loop and the table. */
+	if ((fl = fcntl(ifd, F_GETFL)) < 0) {
+		warn("dmcrypt: F_GETFL image");
+		(void)close(ifd);
+		return (-1);
+	}
+	ro = (fl & O_ACCMODE) == O_RDONLY;
 	if (image_lock(ifd) != 0) {
 		warn("dmcrypt: image is already mapped (flock)");
 		(void)close(ifd);
@@ -430,7 +451,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)snprintf(loopdev, sizeof(loopdev), "%u:%u",
 		    major(blkdev), minor(blkdev));
 	} else {
-		if (loop_attach(ifd, &dc->loop_nr, &dc->loop_fd) != 0) {
+		if (loop_attach(ifd, ro, &dc->loop_nr, &dc->loop_fd) != 0) {
 			(void)close(ifd);
 			return (-1);
 		}
@@ -447,7 +468,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	if (dm_create(cfd, dc->name, &dc->dev) != 0)
 		goto fail_cfd;
 	if (dm_load(cfd, dc->name, sectors, data_offset, loopdev, key,
-	    keylen) != 0)
+	    keylen, ro) != 0)
 		goto fail_dm;
 	if (dm_resume(cfd, dc->name) != 0)
 		goto fail_dm;
@@ -533,6 +554,37 @@ dmcrypt_close(struct dmcrypt *dc)
 		dc->img_fd = -1;
 	}
 	return (rc);
+}
+
+static int
+dmcrypt_suspend_flags(const char *name, uint32_t flags)
+{
+	int	cfd, rc;
+
+	if (name[0] == '\0') {
+		warnx("dmcrypt: no mapping to %s", flags != 0 ? "suspend" :
+		    "resume");
+		return (-1);
+	}
+	if ((cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) < 0) {
+		warn("dmcrypt: open /dev/mapper/control");
+		return (-1);
+	}
+	rc = dm_suspend_flags(cfd, name, flags);
+	(void)close(cfd);
+	return (rc);
+}
+
+int
+dmcrypt_suspend(const char *name)
+{
+	return (dmcrypt_suspend_flags(name, DM_SUSPEND_FLAG));
+}
+
+int
+dmcrypt_resume(const char *name)
+{
+	return (dmcrypt_suspend_flags(name, 0));
 }
 
 int

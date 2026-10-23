@@ -53,10 +53,11 @@ struct dmcrypt {
 /*
  * Map the already-open image `ifd` as a dm-crypt device, and mknod its block
  * node at `node_path` (the daemonless dom0 has no udev to create
- * /dev/mapper/<name>).  `ifd` is the caller's O_RDWR descriptor for the backing
- * file: passing the fd (not a path) is what makes this TOCTOU-proof -- the very
- * inode the monitor validated (S_ISREG, root-owned, no-symlink openat2) is the
- * one mapped; nothing re-resolves a path a swap could redirect.  dmcrypt_open
+ * /dev/mapper/<name>).  `ifd` is the caller's O_RDWR (or O_RDONLY, below)
+ * descriptor for the backing file: passing the fd (not a path) is what makes
+ * this TOCTOU-proof -- the very inode the monitor validated (S_ISREG,
+ * root-owned, no-symlink openat2) is the one mapped; nothing re-resolves a
+ * path a swap could redirect.  dmcrypt_open
  * TAKES OWNERSHIP of ifd on both success and failure: on success it is stored
  * in dc->img_fd and closed by dmcrypt_close; on failure it is closed before
  * return.  The dm device name is generated here -- random and opaque
@@ -68,6 +69,10 @@ struct dmcrypt {
  * dmcrypt_open of the same backing inode -- two sessions naming one image --
  * fails here instead of standing up a second loop+crypt over the same bytes and
  * corrupting them.
+ *
+ * An `ifd` opened O_RDONLY maps read-only: the loop with LO_FLAGS_READ_ONLY,
+ * the table loaded with DM_READONLY_FLAG, so no write reaches the file (a
+ * home's point, doc/design-timemachine.md).
  *
  * `key` is `keylen` raw bytes (64 for aes-256-xts); for a LUKS2 image it is the
  * VOLUME key.  `data_offset` is the device start sector of the plaintext data:
@@ -104,6 +109,17 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
  */
 #define DMCRYPT_OPEN_PREFIX	"swo-"
 int	dmcrypt_reap(const char *prefix);
+
+/*
+ * Suspend the mapping named `name` (dc->name) with lockfs: the filesystem
+ * on it is frozen, in every mount namespace, and its writes wait until the
+ * resume.  The call returns once the freeze has written everything back.
+ * Resume a device not suspended and it is left be: 0.  By name, not the
+ * handle, so a process that forked off the handle's owner (or the owner
+ * after that process died) resumes it.  0, or -1 said.
+ */
+int	dmcrypt_suspend(const char *name);
+int	dmcrypt_resume(const char *name);
 
 /*
  * Tear a mapping down: remove the dm device, detach + close the loop, unlink
