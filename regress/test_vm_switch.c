@@ -174,12 +174,12 @@
 #include "vmsw_re.h"
 #include "root_store.h"
 
-#define PLAN		90
+#define PLAN		89
 #define PLAN_RUN1	50		/* rows 1-50 */
-#define PLAN_RUN2	6		/* rows 51-56 */
-#define PLAN_S4		20		/* rows 59-78 */
-#define PLAN_RUN4	9		/* rows 79-87 */
-#define PLAN_RUN5	3		/* rows 88-90 */
+#define PLAN_RUN2	5		/* rows 51-55 */
+#define PLAN_S4		20		/* rows 58-77 */
+#define PLAN_RUN4	9		/* rows 78-86 */
+#define PLAN_RUN5	3		/* rows 87-89 */
 
 #define NO		"vmnone"
 #define NO_UID		500002
@@ -236,9 +236,6 @@ static const uint8_t	other_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x02 };
 			"echo swmbulk $(wc -c <&3)"
 #define DNS_BODY	"getent ahostsv4 x.test|{ read a b;echo swmdns $a " \
 			"$(head -1 /etc/resolv.conf);}"
-#define PROBE0_BODY	R_FN ";for i in 1 2 3;do g=$(r 100.64.0.5 5);" \
-			"[ $g = R ]&&break;done;echo swmprob0 gw=$g " \
-			"nat=$(r 198.51.100.1 5)"
 #define RTT_BODY	"for i in {1..1000};do t=$EPOCHREALTIME;" \
 			"{ : 3<>/dev/tcp/198.51.100.1/9;} 2>/dev/null;" \
 			"echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|" \
@@ -2282,22 +2279,38 @@ run1(void)
  * Run 2: a monitor whose stdio is a socket, as under a journal: the trunk
  * it starts has /dev/null there, as its VMM refuses a socket; a client VM
  * is lent the socket.  One switch client, under vm_wire_test -0, which
- * relays the socket to this run's log: rows 51-56.
+ * relays the socket to this run's log; the first run's uplink, so a
+ * guest takes the switch: rows 51-55.
  */
 static int
 run2(void)
 {
-	char		 line[1024], re[256], pidbuf[32], fds[3][64], vfd[64];
+	char		 re[256], pidbuf[32], fds[3][64], vfd[64];
 	char		 path[64];
+	char		 upl[IFNAMSIZ], ups[IFNAMSIZ];
 	FILE		*f;
 	pid_t		 kids[16], vpid = 0, tpid3 = 0, mon;
 	unsigned long	 peer3 = 0;
 	long long	 until;
-	int		 vpfd = -1, tpfd = -1, cfd = -1, i, n, ok;
+	int		 vpfd = -1, tpfd = -1, cfd = -1, i, n, ok, uns, uns2;
 	ssize_t		 r;
 
-	if ((f = conf_open("swm-sock.conf")) == NULL) {
-		tally_fail("the socket run's config");
+	/*
+	 * An uplink of its own: the first run's veth went with its net VM.
+	 * The far end in a netns of its own, so the first run's servers,
+	 * the time server the row below reads among them, stay as they are.
+	 */
+	lname(upl, 'l');
+	lname(ups, 'm');
+	uns = V.uns;
+	V.uns = e2e_ns_new();
+	ok = V.uns != -1 && uplink_wire(upl, ups, 0) == 0;
+	uns2 = V.uns;
+	V.uns = uns;
+	if (!ok || (f = conf_open("swm-sock.conf")) == NULL) {
+		if (uns2 != -1)
+			(void)close(uns2);
+		tally_fail("the socket run's uplink or config");
 		tally_skip_note(PLAN_RUN2 - 1 + 1, "no socket run; nor 4a's "
 		    "second");
 		V.row += PLAN_RUN2;
@@ -2307,11 +2320,12 @@ run2(void)
 	conf_session(f, SW, "guest", SW_UID);
 	fprintf(f, "workspace_session[1]\t= %s\n", SW);
 	fprintf(f, "session_default\t\t= %s\n", SW);
-	conf_prog(f, "probe0", PROBE0_BODY, "p");
+	fprintf(f, "net_uplink\t\t= %s\n", upl);
 	(void)fclose(f);
 	(void)wait_released(SW);
 	if (wm_start(&V.r2, "wm-sock.log", 1) != 0) {
 		tally_fail("the relay did not start");
+		(void)close(uns2);
 		tally_skip_note(PLAN_RUN2 - 1 + 1, "no socket run; nor 4a's "
 		    "second");
 		V.row += PLAN_RUN2;
@@ -2372,20 +2386,9 @@ run2(void)
 	    "the trunk's stdio is /dev/null; a client VM is lent the socket"))
 		tally_detail("trunk fds 0-2: %s %s %s client fd 1: %s", fds[0],
 		    fds[1], fds[2], vfd);
-	/*
-	 * No uplink in this run: PID 1 commits no rules and leaves
-	 * forwarding off -- the client's gateway answers it, and nothing
-	 * goes past the net VM (T124).
-	 */
 	if (wait_re(RE_READY, 0, 90000) == -1)
 		printf("    no trunk said ready: the rows below may fail for "
 		    "it\n");
-	row();
-	ok = run_in_client("1", "p", RE_PROBE0_F, SW, line, sizeof(line)) ==
-	    0 && e2e_match(RE_F_PROBE0, line);
-	if (!tally_check(ok, "no uplink: no rules, no forwarding -- the "
-	    "gateway, nothing past"))
-		tally_detail("%s", line);
 	/*
 	 * The relay's deadline: the trunk stopped, the client released.  Its
 	 * slot is held, its switch end still the monitor's and the trunk's,
@@ -2437,6 +2440,7 @@ run2(void)
 		(void)close(tpfd);
 	if (vpfd != -1)
 		(void)close(vpfd);
+	(void)close(uns2);
 	return (1);
 }
 
@@ -2555,7 +2559,7 @@ taken_as(const char *line, const char *name)
  * Run 3, the uplink's own: one switch client, a new uplink and its servers,
  * every limiter fresh -- the carrier's lines, the net VM's edges
  * and INIT-REBOOT, the uplink gone and taken again by its pin, and
- * another NIC under its name: rows 59-78.  Each leg's evidence is
+ * another NIC under its name: rows 58-77.  Each leg's evidence is
  * read from an offset taken at its start.
  */
 static void
@@ -3107,7 +3111,7 @@ port_tag(const char *name)
  * Run 4, stage 5's container on the switch: one switch VM, the control,
  * and a nat container, its tap its port -- the monitor's fd, the trunk's
  * the same open file; out through the NAT and nothing else; what it is;
- * a trunk restart; its end; the lease's time server: rows 79-87.
+ * a trunk restart; its end; the lease's time server: rows 78-86.
  */
 static void
 run4(void)
@@ -3293,7 +3297,7 @@ out:
 
 /*
  * Run 5: no net_uplink, a nat container alone.  No net VM routes it, so
- * it has no network, said -- never the dom0's tap: rows 88-90.
+ * it has no network, said -- never the dom0's tap: rows 87-89.
  */
 static void
 run5(void)
@@ -3648,7 +3652,7 @@ run(void *arg)
 	stop_check();
 	if (access(V.wiretest, X_OK) != 0) {
 		tally_skip_note(PLAN_RUN2 + 1, "vm_wire_test not built (make "
-		    "check-kernel builds it): rows 51-56 and 4a's second");
+		    "check-kernel builds it): rows 51-55 and 4a's second");
 		V.row += PLAN_RUN2;
 		rows4a(0);
 		V.row++;		/* 4a's second, skipped */

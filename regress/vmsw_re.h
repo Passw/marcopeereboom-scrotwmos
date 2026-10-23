@@ -139,7 +139,6 @@
 /* The probes' lines, and what each field must read. */
 #define RE_PROBE_F	RE_GUEST "\\[compositor %s\\] .*swmprobe nat=[RT]"
 #define RE_PROBE2_F	RE_GUEST "\\[compositor %s\\] .*swmprob2 nat=[RT]"
-#define RE_PROBE0_F	RE_GUEST "\\[compositor %s\\] .*swmprob0 gw=[RT]"
 #define RE_PROBE3_F	RE_GUEST "\\[compositor %s\\] .*swmprob3 nat=[RT]"
 #define RE_RTT_F	RE_GUEST "\\[compositor %s\\] .*swmrtt [0-9]"
 #define RE_BULK_F	RE_GUEST "\\[compositor %s\\] .*swmbulk [0-9]"
@@ -154,7 +153,6 @@
 #define RE_F_DNS1	"swmdns 198\\.51\\.100\\.1 nameserver 100\\.64\\.0\\.9$"
 #define RE_F_DNS2	"swmdns 198\\.51\\.100\\.1 nameserver " \
 			"100\\.64\\.0\\.13$"
-#define RE_F_PROBE0	"gw=R nat=T124$"
 /* A container on the switch (stage 5; runs 4 and 5). */
 #define RE_CT_SWITCH_F	RE_DOM0 "session %s: guest, on the switch: the net VM " \
 			"routes it$"
@@ -400,9 +398,6 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_PROBE2_F, "vmsw2", "vmm 7| [compositor vmsw2] swmprob2 nat=R "
 	    "gw=T124 x=T124",
 	    "vmm 7| [compositor vmsw2] swmprobe nat=R" },
-	{ RE_PROBE0_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob0 gw=R "
-	    "nat=T124",
-	    "vmm 7| [compositor vmsw1] swmprob0 gw=" },
 	{ RE_PROBE3_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob3 nat=R",
 	    "vmm 7| [compositor vmsw1] swmprobe nat=R" },
 	{ RE_F_NAT3, NULL, "swmprob3 nat=R", "swmprob3 nat=RR" },
@@ -426,7 +421,6 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "swmdns 198.51.100.1 nameserver 100.64.0.99" },
 	{ RE_F_DNS2, NULL, "swmdns 198.51.100.1 nameserver 100.64.0.13",
 	    "swmdns 198.51.100.1 nameserver 100.64.0.9" },
-	{ RE_F_PROBE0, NULL, "swmprob0 gw=R nat=T124", "swmprob0 gw=R nat=R" },
 	{ RE_CT_SWITCH_F, "ctsw", "swm-wl: session ctsw: guest, on the switch: "
 	    "the net VM routes it", "swm-wl: session ctsw: guest, but no net VM "
 	    "routes it: no network" },
