@@ -185,7 +185,8 @@ enum mon_hang_who {
 	MON_HANG_NOONE = 0,
 	MON_HANG_VM,
 	MON_HANG_CONTAINER,
-	MON_HANG_DOM0
+	MON_HANG_DOM0,
+	MON_HANG_SCREEN		/* the screen VM's vmm-gfx */
 };
 
 struct mon_hang_owner {
@@ -206,10 +207,13 @@ struct mon_hang_owner {
  * live and a container, "0::/" dom0, all else no one; else, with no
  * <proc>/<pid> at all, a vmm-gfx reaped within MON_HANG_GRACE_MS of now
  * its VM; else no one.  pid 0 is no one.  Never the comm, never a uid.
- * At most two reads, each bounded.
+ * At most two reads, each bounded.  The screen VM's vmm-gfx, screen (0:
+ * none; doc/design-gfx-all-vm.md, "Hangs"), is MON_HANG_SCREEN the same
+ * three ways: its pid, "0::/scrotwm-gfx/screen-gfx" with its Tgid:, and
+ * the grace table's SCREEN_NAME.
  */
 void	mon_hang_owner(const char *proc, uint32_t pid,
-	    const struct mon_hang_sess *s, size_t ns,
+	    const struct mon_hang_sess *s, size_t ns, uint32_t screen,
 	    const struct mon_hang_grace *g, uint64_t now_ms,
 	    struct mon_hang_owner *o);
 

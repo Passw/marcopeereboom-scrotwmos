@@ -551,12 +551,15 @@ mkproc(uint32_t pid, const char *cgroup, uint32_t tgid)
 	}
 }
 
+/* The screen's vmm-gfx's pid for who's calls; 0 none. */
+static uint32_t	screen_gfx;
+
 /* The owner of pid at now_ms. */
 static enum mon_hang_who
 who(uint32_t pid, const struct mon_hang_sess *s, size_t ns,
     const struct mon_hang_grace *g, uint64_t now, struct mon_hang_owner *o)
 {
-	mon_hang_owner(proc_root, pid, s, ns, g, now, o);
+	mon_hang_owner(proc_root, pid, s, ns, screen_gfx, g, now, o);
 	return (o->who);
 }
 
@@ -675,6 +678,31 @@ test_owner(void)
 	    who(3001, s, ns, &g, t + 1, &o) == MON_HANG_VM &&
 	    who(3064, s, ns, &g, t + 1, &o) == MON_HANG_VM,
 	    "grace: 65 reaps, the oldest gone");
+
+	/*
+	 * The screen VM's vmm-gfx (doc/design-gfx-all-vm.md, "Hangs"): its
+	 * pid, its cgroup with its Tgid:, the grace table's SCREEN_NAME.
+	 */
+	memset(&g, 0, sizeof(g));
+	screen_gfx = 5000;
+	CHECK(who(5000, s, ns, &g, t, &o) == MON_HANG_SCREEN &&
+	    o.slot == -1 && strcmp(o.name, SCREEN_NAME) == 0 && !o.grace,
+	    "screen: its vmm-gfx's pid, no proc entry: the screen");
+	mkproc(5001, "0::/scrotwm-gfx/" SCREEN_GFX_NAME "\n", 5000);
+	mkproc(5002, "0::/scrotwm-gfx/" SCREEN_GFX_NAME "\n", 1500);
+	mkproc(5003, "0::/scrotwm-gfx/" SCREEN_GFX_NAME "/x\n", 5000);
+	CHECK(who(5001, s, ns, &g, t, &o) == MON_HANG_SCREEN &&
+	    who(5002, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(5003, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "screen: scrotwm-gfx/screen-gfx with its Tgid: the screen; "
+	    "another Tgid, or below it: no one");
+	screen_gfx = 0;
+	CHECK(who(5000, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    who(5001, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	    "screen: none running: its pid and its cgroup are no one's");
+	mon_hang_grace_add(&g, 5004, SCREEN_NAME, t);
+	CHECK(who(5004, s, ns, &g, t + 100, &o) == MON_HANG_SCREEN && o.grace,
+	    "screen: its reaped vmm-gfx's pid in the grace: the screen");
 
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", proc_root);
 	if (system(cmd) != 0)

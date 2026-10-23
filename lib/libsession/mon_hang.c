@@ -517,10 +517,19 @@ owner_is(struct mon_hang_owner *o, enum mon_hang_who who,
 #define CG_SESS		"/scrotwm/"
 #define CG_GFXVM	"/scrotwm-gfxvm/" GFXVM_SLOT_NAME
 
+/* o names the screen VM. */
+static void
+owner_screen(struct mon_hang_owner *o)
+{
+	o->who = MON_HANG_SCREEN;
+	(void)snprintf(o->name, sizeof(o->name), "%s", SCREEN_NAME);
+}
+
 /* The one cgroup line's path, p to its end, into o. */
 static void
 owner_cgroup(const char *proc, uint32_t pid, const char *p, size_t n,
-    const struct mon_hang_sess *s, size_t ns, struct mon_hang_owner *o)
+    const struct mon_hang_sess *s, size_t ns, uint32_t screen,
+    struct mon_hang_owner *o)
 {
 	const char	*name;
 	size_t		 nl;
@@ -533,6 +542,13 @@ owner_cgroup(const char *proc, uint32_t pid, const char *p, size_t n,
 	if (starts(p, n, CG_GFX, LEN(CG_GFX))) {
 		name = p + LEN(CG_GFX);
 		nl = n - LEN(CG_GFX);
+		/* The screen's vmm-gfx, its own cgroup, no deeper. */
+		if (nl == LEN(SCREEN_GFX_NAME) &&
+		    memcmp(name, SCREEN_GFX_NAME, nl) == 0) {
+			if (screen != 0 && proc_tgid(proc, pid) == screen)
+				owner_screen(o);
+			return;
+		}
 		/* The VM's vmm-gfx itself: its own cgroup, no deeper. */
 		if (memchr(name, '/', nl) != NULL ||
 		    (i = sess_of(s, ns, name, nl, 1)) < 0 || s[i].gfx == 0 ||
@@ -573,8 +589,8 @@ owner_cgroup(const char *proc, uint32_t pid, const char *p, size_t n,
 
 void
 mon_hang_owner(const char *proc, uint32_t pid, const struct mon_hang_sess *s,
-    size_t ns, const struct mon_hang_grace *g, uint64_t now_ms,
-    struct mon_hang_owner *o)
+    size_t ns, uint32_t screen, const struct mon_hang_grace *g,
+    uint64_t now_ms, struct mon_hang_owner *o)
 {
 	char	buf[4096];
 	size_t	i, n;
@@ -585,6 +601,10 @@ mon_hang_owner(const char *proc, uint32_t pid, const struct mon_hang_sess *s,
 	if (pid == 0)
 		return;
 	/* 1. A vmm-gfx the monitor holds: its pid is no other process's. */
+	if (screen != 0 && pid == screen) {
+		owner_screen(o);
+		return;
+	}
 	for (i = 0; i < ns; i++)
 		if (s[i].name != NULL && s[i].vm && s[i].gfx == pid) {
 			owner_is(o, MON_HANG_VM, s, (int)i);
@@ -606,7 +626,7 @@ mon_hang_owner(const char *proc, uint32_t pid, const struct mon_hang_sess *s,
 		if (n < 5 || buf[n - 1] != '\n' ||
 		    memchr(buf, '\n', n - 1) != NULL)
 			return;
-		owner_cgroup(proc, pid, buf + 3, n - 4, s, ns, o);
+		owner_cgroup(proc, pid, buf + 3, n - 4, s, ns, screen, o);
 		return;
 	}
 grace:
@@ -614,7 +634,8 @@ grace:
 	for (i = 0; g != NULL && i < MON_HANG_GRACE_MAX; i++)
 		if (g->r[i].pid == pid && now_ms >= g->r[i].ms &&
 		    now_ms - g->r[i].ms <= MON_HANG_GRACE_MS) {
-			o->who = MON_HANG_VM;
+			o->who = strcmp(g->r[i].name, SCREEN_NAME) == 0 ?
+			    MON_HANG_SCREEN : MON_HANG_VM;
 			o->grace = 1;
 			(void)snprintf(o->name, sizeof(o->name), "%s",
 			    g->r[i].name);

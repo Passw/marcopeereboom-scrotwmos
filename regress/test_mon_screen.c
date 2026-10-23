@@ -30,16 +30,25 @@
  *     of SCREEN_STABLE_MS, not after a take; its vmm-gfx's end ends it
  *   the named: a session's sources in the last SCENE at three ends in a
  *     row, named once; an end without them starts it over
+ *   the ends: its bus, frame channel and import channel to the
+ *     compositor, three SCREEN records of the start's gen in order, each
+ *     with its descriptor, all closed here; a channel gone, -1 and all
+ *     closed still; each start a new gen
  */
 
 #define _GNU_SOURCE
 
 #include "lib/libsession/mon_screen.h"
+#include "lib/libsession/mon_sync.h"
+#include "lib/libsession/net_switch.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
 
 #include <sys/wait.h>
 
+#include <sys/stat.h>
+
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -327,12 +336,64 @@ test_named(void)
 	    "named: the last index counts; out of range forgets nothing");
 }
 
+static void
+test_ends(void)
+{
+	struct mon_screen	s;
+	struct mon_sync_rec	r;
+	struct stat		st[3], got;
+	int			ch[2], fd[3], i, rfd, ok = 1;
+	uint64_t		gen;
+
+	fprintf(stderr, "--- the ends ---\n");
+	mon_screen_init(&s);
+	mon_screen_started(&s, 4242, 1000);
+	gen = s.gen;
+	mon_screen_started(&s, 4243, 2000);
+	CHECK(gen != 0 && s.gen == gen + 1, "ends: each start a new gen");
+	if (mon_sync_pair(ch) != 0) {
+		perror("mon_sync_pair");
+		exit(1);
+	}
+	for (i = 0; i < 3; i++)
+		if ((fd[i] = open("/dev/null", O_RDONLY | O_CLOEXEC)) < 0 ||
+		    fstat(fd[i], &st[i]) != 0)
+			exit(1);
+	CHECK(mon_screen_ends(&s, ch[0], fd) == 0 && fd[0] == -1 &&
+	    fd[1] == -1 && fd[2] == -1, "ends: sent, each closed here");
+	for (i = 0; i < 3; i++) {
+		rfd = -1;
+		if (net_rec_recv(ch[1], &r, sizeof(r), &rfd) != 0 ||
+		    r.op != MON_SYNC_SCREEN || r.gen != s.gen ||
+		    r.tag != (uint64_t)MON_SYNC_SCREEN_BUS + (uint64_t)i ||
+		    !mon_sync_comp_valid(&r, rfd) || fstat(rfd, &got) != 0 ||
+		    got.st_ino != st[i].st_ino)
+			ok = 0;
+		if (rfd >= 0)
+			(void)close(rfd);
+	}
+	CHECK(ok, "ends: three SCREEN records, bus, frame, import, in order, "
+	    "each with its descriptor, each one the compositor takes");
+	for (i = 0; i < 3; i++)
+		fd[i] = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	(void)close(ch[1]);
+	CHECK(mon_screen_ends(&s, ch[0], fd) == -1 && fd[0] == -1 &&
+	    fd[1] == -1 && fd[2] == -1, "ends: the compositor's end gone: "
+	    "-1, each closed still");
+	for (i = 0; i < 3; i++)
+		fd[i] = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	CHECK(mon_screen_ends(&s, -1, fd) == -1 && fd[2] == -1,
+	    "ends: no channel: -1, each closed");
+	(void)close(ch[0]);
+}
+
 int
 main(void)
 {
 	test_config();
 	test_book();
 	test_named();
+	test_ends();
 	fprintf(stderr, "%d of %d passed\n", tests - failures, tests);
 	return (failures != 0);
 }

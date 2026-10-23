@@ -59,6 +59,7 @@ struct session_config;
 
 struct mon_screen {
 	pid_t		pid;		/* its VMM; -1 none */
+	uint64_t	gen;		/* + 1 at each start, never 0 */
 	int		killed;		/* killed, not reaped */
 	uint64_t	start_ms;
 	uint64_t	next_ms;	/* no start before */
@@ -98,6 +99,14 @@ uint64_t	mon_screen_due_ms(const struct mon_screen *s, int on,
  */
 int	mon_screen_config(struct session_config *cfg, const char *daemon,
 	    char *errbuf, size_t errlen);
+
+/*
+ * Its three ends for the compositor (mon_sync.h, MON_SYNC_SCREEN) of this
+ * start's gen on chan, each closed here, sent or not: fd[0] its bus,
+ * fd[1] its vmm-gfx's frame channel, fd[2] its import channel.  0, or
+ * -1 when one did not go (EAGAIN too): the monitor ends the screen.
+ */
+int	mon_screen_ends(const struct mon_screen *s, int chan, int fd[3]);
 
 /* The screen started, pid, at now.  Or its start failed: wait. */
 void	mon_screen_started(struct mon_screen *s, pid_t pid, uint64_t now);

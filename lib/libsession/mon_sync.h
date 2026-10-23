@@ -56,6 +56,17 @@
 #define MON_SYNC_LOST		6	/* C->M: the trunk's bus closed */
 #define MON_SYNC_TIME		7	/* C->M: tag the op, addr d (net_time.h) */
 #define MON_SYNC_DEADEND	8	/* M->C: tag the dead end's code */
+#define MON_SYNC_SCREEN		9	/* M->C: tag the end, SCM_RIGHTS */
+
+/*
+ * The screen VM's three ends for the compositor (doc/design-gfx-all-vm.md,
+ * "The screen VM"), a SCREEN record each, in this order, its gen the
+ * screen's start (mon_screen.h): its bus; its vmm-gfx's frame channel;
+ * its import channel, whose end takes no descriptor.
+ */
+#define MON_SYNC_SCREEN_BUS	1
+#define MON_SYNC_SCREEN_FRAME	2
+#define MON_SYNC_SCREEN_IMPORT	3
 
 /*
  * A record about no trunk: a dead end's gen.  Never 0, which a record
@@ -108,7 +119,8 @@ int	mon_sync_pair(int sv[2]);
  * Whether a record, with fd as it came (-1 for none), is one the
  * compositor takes: TRUNK with a descriptor, ADD at the tag's plan with a
  * reach of guest, lan or full, DEL, each with a trunk's gen (neither 0
- * nor MON_SYNC_GEN_NONE); DEADEND with
+ * nor MON_SYNC_GEN_NONE); SCREEN with a descriptor, a screen's gen of the
+ * same rule and a tag of MON_SYNC_SCREEN_BUS to _IMPORT; DEADEND with
  * gen MON_SYNC_GEN_NONE and a tag that is a dead end's code the table
  * has (alert.h), never above 32 bits; a tag 1..NET_SWITCH_PORTS where a
  * port is named; every field an op does not use 0.  And one the monitor

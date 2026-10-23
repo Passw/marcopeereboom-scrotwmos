@@ -64,6 +64,9 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 	switch (r->op) {
 	case MON_SYNC_TRUNK:
 		return (fd != -1 && r->tag == 0 && r->addr == 0);
+	case MON_SYNC_SCREEN:
+		return (fd != -1 && r->tag >= MON_SYNC_SCREEN_BUS &&
+		    r->tag <= MON_SYNC_SCREEN_IMPORT && r->addr == 0);
 	case MON_SYNC_ADD:
 		if (fd != -1 || !chan_tag(r->tag))
 			return (0);

@@ -33,6 +33,8 @@
  */
 
 #include "lib/libsession/mon_screen.h"
+#include "lib/libsession/mon_sync.h"
+#include "lib/libsession/net_switch.h"	/* net_rec_send */
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
 #include "vmm/vmm.h"			/* VCON_MMIO_BASE */
@@ -40,6 +42,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 _Static_assert(SCREEN_VM_RAM <= VCON_MMIO_BASE,
     "the screen VM's RAM ends below its first device window");
@@ -93,10 +96,33 @@ mon_screen_config(struct session_config *cfg, const char *daemon,
 	return (session_config_validate(cfg, errbuf, errlen));
 }
 
+int
+mon_screen_ends(const struct mon_screen *s, int chan, int fd[3])
+{
+	struct mon_sync_rec	r;
+	int			i, rc = 0;
+
+	for (i = 0; i < 3; i++) {
+		memset(&r, 0, sizeof(r));
+		r.op = MON_SYNC_SCREEN;
+		r.gen = s->gen;
+		r.tag = MON_SYNC_SCREEN_BUS + (uint64_t)i;
+		if (rc == 0 && (chan < 0 || fd[i] < 0 ||
+		    net_rec_send(chan, &r, sizeof(r), fd[i]) != 0))
+			rc = -1;
+		if (fd[i] >= 0)
+			(void)close(fd[i]);
+		fd[i] = -1;
+	}
+	return (rc);
+}
+
 void
 mon_screen_started(struct mon_screen *s, pid_t pid, uint64_t now)
 {
 	s->pid = pid;
+	if (++s->gen == 0 || s->gen == MON_SYNC_GEN_NONE)
+		s->gen = 1;
 	s->killed = 0;
 	s->took = 0;
 	s->start_ms = now;

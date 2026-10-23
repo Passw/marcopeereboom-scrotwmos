@@ -265,6 +265,27 @@ test_checks(void)
 	CHECK(!mon_sync_comp_valid(&r, 5), "comp: DEL with a descriptor");
 	r = rec(MON_SYNC_TRUNK, 0, 0, 0);
 	CHECK(!mon_sync_comp_valid(&r, 5), "comp: generation 0");
+	/* The screen's three ends (doc/design-gfx-all-vm.md). */
+	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_BUS, 0);
+	CHECK(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r, -1) &&
+	    !mon_sync_mon_valid(&r, 5),
+	    "comp: SCREEN with a descriptor, not without; never the monitor's");
+	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_IMPORT, 0);
+	CHECK(mon_sync_comp_valid(&r, 5), "comp: SCREEN, its import end");
+	r = rec(MON_SYNC_SCREEN, 1, 0, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN of no end");
+	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_IMPORT + 1, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN past its three ends");
+	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_FRAME, 9);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN with a stray addr");
+	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_FRAME, 0);
+	r.reach = SESSION_REACH_GUEST;
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN with a stray reach");
+	r = rec(MON_SYNC_SCREEN, 0, MON_SYNC_SCREEN_BUS, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN of generation 0");
+	r = rec(MON_SYNC_SCREEN, MON_SYNC_GEN_NONE, MON_SYNC_SCREEN_BUS, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5),
+	    "comp: SCREEN at MON_SYNC_GEN_NONE");
 	r = rec(0, 1, 0, 0);
 	CHECK(!mon_sync_comp_valid(&r, -1) && !mon_sync_mon_valid(&r, -1),
 	    "both: op 0");

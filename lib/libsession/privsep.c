@@ -40,6 +40,7 @@
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/mon_gfxvm.h"
+#include "lib/libsession/mon_screen.h"
 #include "lib/libsession/mon_hang.h"
 #include "lib/libsession/mon_log.h"
 #include "lib/libsession/mon_scrub.h"
@@ -290,6 +291,16 @@ static struct mon_log		monitor_scrub_out;
 static struct mon_gfxvm		monitor_gfxvm;
 static struct mon_log		monitor_gfxvm_out;
 static struct mon_log		monitor_gfxvm_slot_out[GFXVM_SLOTS];
+/*
+ * The screen VM (mon_screen.h, doc/design-gfx-all-vm.md): the monitor's
+ * own child, its vmm-gfx beside it; its VMM's stderr and its vmm-gfx's;
+ * its vmm-gfx's hangs, counted as a VM's.  mon_screen_init at the loop's
+ * start.
+ */
+static struct mon_screen	monitor_screen;
+static struct mon_log		monitor_screen_out;
+static struct mon_log		monitor_screen_gfx_out;
+static struct mon_hang_tally	monitor_screen_hangs;
 /* /swmdata/gpu, the held GPUs' records and notes (gpu_rom.h); -1 none. */
 static int			monitor_gpu_dir = -1;
 static char			monitor_trunk_vmm[SESSION_PATH_MAX];
@@ -341,6 +352,8 @@ static struct mon_async		monitor_alerts = { .fd = -1 };
 static void	monitor_trunk_kill(const char *why);
 static int	monitor_gfxvm_reaped(pid_t pid, int status);
 static void	monitor_gfxvm_stop(void);
+static int	monitor_screen_reaped(pid_t pid, int status);
+static void	monitor_screen_stop(void);
 static void	monitor_gfxvm_end(const char *why);
 static int	monitor_trunk_can_run(void);
 static void	monitor_gfx_find(void);
@@ -3157,6 +3170,9 @@ reap_sessions(void)
 		/* The gfx VM's VMM or a slot's vmm-gfx (monitor_gfxvm_reaped). */
 		if (monitor_gfxvm_reaped(pid, status))
 			continue;
+		/* The screen's VMM or its vmm-gfx (monitor_screen_reaped). */
+		if (monitor_screen_reaped(pid, status))
+			continue;
 		/*
 		 * A VM's vmm-gfx, judged after the pass.  Its cgroup goes only
 		 * once its VMM is reaped too: the blobs the VMM still maps stay
@@ -3248,6 +3264,8 @@ kill_all_sessions(void)
 	monitor_held_free_all();
 	/* The gfx VM and its slots' vmm-gfx, for good. */
 	monitor_gfxvm_stop();
+	/* The screen VM and its vmm-gfx, for good. */
+	monitor_screen_stop();
 	/* The scrub's VMM, its child: killed, no hold after. */
 	if ((pid = monitor_scrub.vmm_pid) > 0) {
 		monitor_scrub.vmm_pid = -1;	/* reaped here */
@@ -6258,6 +6276,162 @@ monitor_gfxvm_stop(void)
 }
 
 /*
+ * The screen's end, by the monitor (mon_screen.h): its VMM and its vmm-gfx
+ * killed, said.  The reaps do the rest; swm-wl reads the end on its bus.
+ */
+static void
+monitor_screen_end(const char *why)
+{
+	if (!mon_screen_running(&monitor_screen))
+		return;
+	warnx("screen: %s; ended", why);
+	mon_screen_kill(&monitor_screen);
+}
+
+/*
+ * The screen VM's start (doc/design-gfx-all-vm.md, "The screen VM"): its
+ * VMM from the monitor's own tree on the signed screen image, its vmm-gfx
+ * first on the display GPU's render node, with its frame and import
+ * channels (mon_gfx_launch); then its three ends to the compositor on the
+ * sync channel.  Any failure: what started killed, the wait.
+ */
+static void
+monitor_screen_start(uint64_t now)
+{
+	struct session_config	cfg;
+	struct mon_gfx_gpu	gpu;
+	char			node[64], errbuf[256], bad[SESSION_PATH_MAX];
+	uint32_t		alert;
+	pid_t			pid = -1;
+	int			fd[3];
+
+	errbuf[0] = bad[0] = '\0';
+	if (monitor_trunk_vmm[0] == '\0' ||
+	    !monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
+		warnx("screen: %s: %s is not trusted, or cannot be run",
+		    monitor_trunk_vmm, bad);
+		(void)strlcpy(errbuf, "no swm-vmm the monitor may run",
+		    sizeof(errbuf));
+		goto fail;
+	}
+	monitor_gfx_node(&gpu, node, sizeof(node));
+	mon_gfx_init(&monitor_screen.gfx);
+	if (mon_screen_config(&cfg, monitor_trunk_vmm, errbuf,
+	    sizeof(errbuf)) != 0 || session_vm_files_open(&cfg, errbuf,
+	    sizeof(errbuf)) != 0)
+		goto fail;
+	pid = mon_gfx_launch(&monitor_screen.gfx, &cfg, 0, &gpu,
+	    monitor_launch, &alert);
+	session_vm_files_close(&cfg);
+	if (mon_gfx_busy(&monitor_screen.gfx))
+		monitor_out_take(&monitor_screen_gfx_out, &monitor_out_gfx,
+		    SCREEN_GFX_NAME);
+	if (pid < 0) {
+		(void)strlcpy(errbuf, "the launch failed", sizeof(errbuf));
+		goto fail;
+	}
+	mon_screen_started(&monitor_screen, pid, now);
+	monitor_out_take(&monitor_screen_out, &monitor_out_main, "screen");
+	fd[0] = cfg.bus_fd;
+	fd[1] = cfg.gfx_frame;
+	fd[2] = cfg.gfx_import;
+	if (mon_screen_ends(&monitor_screen, monitor_trunk.chan, fd) != 0) {
+		monitor_screen_end("its ends did not reach the compositor");
+		return;
+	}
+	warnx("screen: started (pid %d, vmm-gfx %d)", (int)pid,
+	    (int)monitor_screen.gfx.pid);
+	return;
+fail:
+	warnx("screen: not started: %s", errbuf);
+	mon_gfx_kill(&monitor_screen.gfx);
+	mon_screen_start_failed(&monitor_screen, now);
+	if (mon_screen_capped(&monitor_screen))
+		mon_async_raise(&monitor_alerts, ALERT_SCREEN_BACKOFF,
+		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
+}
+
+/*
+ * The screen, each pass of the loop: its start when due -- the shared
+ * paths on (GPU_SHARED_ON, the gate, no trip), the monitor not ending.
+ * The poll's wait: 1 s, sooner when a start comes due.
+ */
+static int
+monitor_screen_tick(void)
+{
+	uint64_t	now = (uint64_t)monitor_now_ms(), due;
+	int		on;
+
+	on = !monitor_quit && GPU_SHARED_ON && monitor_hang_gate_ok &&
+	    !monitor_hang_trip.tripped;
+	if (mon_screen_due_ms(&monitor_screen, on, now) == 0)
+		monitor_screen_start(now);
+	due = mon_screen_due_ms(&monitor_screen, on, now);
+	return (due < 1000 ? (int)due : 1000);
+}
+
+/*
+ * A reaped pid, the screen's: its VMM, its vmm-gfx killed; or its
+ * vmm-gfx, its VMM killed, its number the screen's for a hang record
+ * after the reap.  Each end said and banded, once a start; each cgroup
+ * gone.  1 when it was one of them.
+ */
+static int
+monitor_screen_reaped(pid_t pid, int status)
+{
+	uint64_t	now = (uint64_t)monitor_now_ms();
+	int		vmm, ran;
+
+	ran = mon_screen_running(&monitor_screen);
+	if ((vmm = mon_screen_reaped(&monitor_screen, pid, now)) == 0 &&
+	    !mon_screen_gfx_reaped(&monitor_screen, pid, now))
+		return (0);
+	if (WIFSIGNALED(status))
+		warnx("screen: %s killed by signal %d", vmm ? "its VMM" :
+		    "its vmm-gfx", WTERMSIG(status));
+	else
+		warnx("screen: %s exited %d", vmm ? "its VMM" : "its vmm-gfx",
+		    WEXITSTATUS(status));
+	if (vmm) {
+		monitor_out_close(&monitor_screen_out);
+		(void)session_cleanup(SCREEN_NAME);
+		if (mon_screen_capped(&monitor_screen))
+			mon_async_raise(&monitor_alerts, ALERT_SCREEN_BACKOFF,
+			    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
+	} else {
+		mon_hang_grace_add(&monitor_hang_grace, (uint32_t)pid,
+		    SCREEN_NAME, now);
+		mon_hang_end_add(&monitor_hang_ends, now);
+		monitor_out_close(&monitor_screen_gfx_out);
+		monitor_screen.gfx.cg = 0;
+		(void)session_gfx_cleanup(SCREEN_GFX_NAME);
+	}
+	if (ran && !monitor_quit)
+		mon_async_raise(&monitor_alerts, ALERT_SCREEN_ENDED,
+		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
+	return (1);
+}
+
+/* The screen for good, the monitor ending: each killed and reaped here. */
+static void
+monitor_screen_stop(void)
+{
+	pid_t	pid;
+
+	if ((pid = monitor_screen.gfx.pid) > 0 &&
+	    mon_gfx_busy(&monitor_screen.gfx)) {
+		mon_gfx_kill(&monitor_screen.gfx);
+		(void)session_kill(pid, 0, 5000, NULL);
+		(void)monitor_screen_reaped(pid, 0);
+	}
+	if ((pid = monitor_screen.pid) > 0) {
+		mon_screen_kill(&monitor_screen);
+		(void)session_kill(pid, 0, 5000, NULL);
+		(void)monitor_screen_reaped(pid, 0);
+	}
+}
+
+/*
  * GPU hang blame's reader (doc/design-gpu-blame.md, "Where the records
  * come from"): /dev/kmsg for the monitor alone, read-only, non-blocking,
  * moved past the last record at the loop's start (decision 2): records
@@ -6355,6 +6529,8 @@ monitor_hang_trip_now(const char *why)
 			mon_gfx_kill(&msessions[i].gfx);
 	/* The gfx VM's slots are dom0 vmm-gfx on the shared paths too. */
 	monitor_gfxvm_end("the shared paths are off");
+	/* So is the screen's: dom0 draws with pixman (decision 12). */
+	monitor_screen_end("the shared paths are off");
 	mon_async_raise(&monitor_alerts, ALERT_GPU_HANGS_OFF, ALERT_OBJ_NONE,
 	    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
 }
@@ -6390,6 +6566,31 @@ monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
 			mon_gfx_kill(&ms->gfx);
 		mon_async_raise(&monitor_alerts, ALERT_GPU_TAKEN,
 		    monitor_slot_tag(ms), ms->name, (uint64_t)monitor_now_ms());
+	}
+}
+
+/*
+ * The screen's hang (doc/design-gfx-all-vm.md, "Hangs"): counted as a
+ * VM's, its line; a take ends the screen, which restarts with its wait
+ * not reset (mon_screen.h).  One after its vmm-gfx's reap: its line.
+ */
+static void
+monitor_hang_screen(uint64_t usec, int grace)
+{
+	unsigned	minute;
+	int		act;
+
+	monitor_hang_book_add(HELPER_HANG_VM, SCREEN_NAME, usec);
+	if (grace) {
+		warnx("gpu: screen: GPU hang after its vmm-gfx ended");
+		return;
+	}
+	act = mon_hang_count_vm(&monitor_screen_hangs, usec, &minute);
+	warnx("gpu: screen: GPU hang, %u in the last minute", minute);
+	if (act & MON_HANG_DO_TAKE) {
+		warnx("gpu: screen: too many GPU hangs; ended, restarted after "
+		    "its wait");
+		mon_screen_take(&monitor_screen);
 	}
 }
 
@@ -6432,7 +6633,9 @@ monitor_hang(const struct mon_hang_ev *ev)
 			    1].gfx.pid : 0;
 	}
 	mon_hang_owner("/proc", ev->pid, s, MONITOR_MAX_SESSIONS,
-	    &monitor_hang_grace, (uint64_t)monitor_now_ms(), &o);
+	    mon_gfx_busy(&monitor_screen.gfx) && monitor_screen.gfx.pid > 0 ?
+	    (uint32_t)monitor_screen.gfx.pid : 0, &monitor_hang_grace,
+	    (uint64_t)monitor_now_ms(), &o);
 	if (ev->kind == MON_HANG_F)
 		monitor_hang_book.full++;
 	if (ev->pid != 0)
@@ -6440,6 +6643,9 @@ monitor_hang(const struct mon_hang_ev *ev)
 	else
 		(void)strlcpy(pid, "no pid", sizeof(pid));
 	switch (o.who) {
+	case MON_HANG_SCREEN:
+		monitor_hang_screen(ev->usec, o.grace);
+		return;
 	case MON_HANG_VM:
 		if (o.grace) {
 			monitor_hang_book_add(HELPER_HANG_VM, o.name, ev->usec);
@@ -6547,7 +6753,12 @@ monitor_hang_pass(void)
  * vmm-gfx's stderr.
  */
 #define MONITOR_PFD_GFXVM	(MONITOR_PFD_OWN + 3 * MONITOR_MAX_SESSIONS)
-#define MONITOR_PFD_N		(MONITOR_PFD_GFXVM + 1 + 2 * GFXVM_SLOTS)
+/*
+ * Then the screen's: its VMM's stderr, its vmm-gfx's end pipe and its
+ * vmm-gfx's stderr.
+ */
+#define MONITOR_PFD_SCREEN	(MONITOR_PFD_GFXVM + 1 + 2 * GFXVM_SLOTS)
+#define MONITOR_PFD_N		(MONITOR_PFD_SCREEN + 3)
 
 /*
  * One pass of the sessions' output (mon_log.h): each pipe the poll found
@@ -6579,6 +6790,13 @@ monitor_out_pass(const struct pollfd *pfd)
 		    pfd[k + 1 + GFXVM_SLOTS + i].revents != 0)
 			(void)mon_log_read(&monitor_gfxvm_slot_out[i], now,
 			    &pass, monitor_out_line, NULL);
+	k = MONITOR_PFD_SCREEN;
+	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+		(void)mon_log_read(&monitor_screen_out, now, &pass,
+		    monitor_out_line, NULL);
+	if (pfd[k + 2].fd >= 0 && pfd[k + 2].revents != 0)
+		(void)mon_log_read(&monitor_screen_gfx_out, now, &pass,
+		    monitor_out_line, NULL);
 	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
 		i = (next + j) % MONITOR_MAX_SESSIONS;
 		k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
@@ -6632,6 +6850,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	monitor_gpu_dir_open();
 	mon_gfxvm_init(&monitor_gfxvm);
 	mon_log_init(&monitor_gfxvm_out);
+	mon_screen_init(&monitor_screen);
+	mon_log_init(&monitor_screen_out);
+	mon_log_init(&monitor_screen_gfx_out);
+	memset(&monitor_screen_hangs, 0, sizeof(monitor_screen_hangs));
 	for (i = 0; i < GFXVM_SLOTS; i++)
 		mon_log_init(&monitor_gfxvm_slot_out[i]);
 	monitor_hang_open();
@@ -6828,6 +7050,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		gfxvm_wait = monitor_gfxvm_tick();
 		if (gfxvm_wait < trunk_wait)
 			trunk_wait = gfxvm_wait;
+		/* The screen VM: its start (mon_screen.h). */
+		gfxvm_wait = monitor_screen_tick();
+		if (gfxvm_wait < trunk_wait)
+			trunk_wait = gfxvm_wait;
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
@@ -6933,6 +7159,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			pfd[k + 1 + GFXVM_SLOTS + i].events = POLLIN;
 			pfd[k + 1 + GFXVM_SLOTS + i].revents = 0;
 		}
+		k = MONITOR_PFD_SCREEN;
+		pfd[k].fd = mon_log_wants(&monitor_screen_out, lnow) ?
+		    monitor_screen_out.fd : -1;
+		pfd[k + 1].fd = monitor_screen.gfx.end;
+		pfd[k + 2].fd = mon_log_wants(&monitor_screen_gfx_out, lnow) ?
+		    monitor_screen_gfx_out.fd : -1;
+		for (i = 0; i < 3; i++) {
+			pfd[k + i].events = POLLIN;
+			pfd[k + i].revents = 0;
+		}
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
 		nfds = poll(pfd, MONITOR_PFD_N,
@@ -6972,6 +7208,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				    "vmm-gfx killed", i + 1);
 				mon_gfx_end_event(&monitor_gfxvm.s[i].gfx);
 			}
+		/* The screen's device ended: its vmm-gfx killed. */
+		if (pfd[MONITOR_PFD_SCREEN + 1].fd >= 0 &&
+		    pfd[MONITOR_PFD_SCREEN + 1].revents != 0) {
+			warnx("screen: its device ended; its vmm-gfx killed");
+			mon_gfx_end_event(&monitor_screen.gfx);
+		}
 
 		/* Hang records before the pass's session lines (decision 2). */
 		monitor_hang_pass();
