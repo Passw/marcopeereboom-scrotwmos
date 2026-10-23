@@ -876,22 +876,26 @@ root_base = r=$$(xbps-query -r $(1) -l 2>/dev/null | awk '{ print $$2 }' | \
 	n ? ":" : " (no package)" > "/dev/stderr"; for (i = 1; i <= n; i++) \
 	printf "    %d %s\n", c[o[i]], o[i] > "/dev/stderr"; exit 1 }'
 MUSL_BD = /muslbuild
-MUSLBUILD = $(MUSLROOT)$(MUSL_BD)
-# The prefix, the pins', in the root's MUSL_BD/dom0; each tree's objects
-# and binaries in a directory named by the tree's path, MUSL_TBD, so two
-# trees that build in one root, one after the other, never link or take
-# each other's (a stick, #274's kernel and
-# main's swm-wl; a stamp naming the tree that built last kept only the
-# trees that took turns).  A tree moved or removed leaves its directory:
-# remove it by hand, as root.
+# Everything a tree builds in the root -- its prefix, the pins' with its
+# own patches, and its objects and binaries -- in a directory named by
+# the tree's path, MUSL_TBD, so two trees that build in one root, one
+# after the other, never link or take each other's.
+# A new tree builds its prefix once.  A tree moved
+# or removed leaves its directory: remove it by hand, as root.
 MUSL_TBD = $(MUSL_BD)/tree$(CURDIR)
 MUSLTREE = $(MUSLROOT)$(MUSL_TBD)
-MUSL_DOM0 = BUILDDIR=$(MUSL_TBD) DOM0=$(MUSL_BD)/dom0
+# The tree's prefix, the pins' built with the tree's own patches, in its
+# own directory too: a prefix of every tree's links one tree's patch into
+# another's binaries (virglrenderer.patch).  mk/agent.mk's
+# BUILDDIR, so its dom0 prefix and its downloads are the tree's alone.
+MUSL_PBD = $(MUSL_TBD)/prefix
+MUSLPREFIX = $(MUSLROOT)$(MUSL_PBD)/dom0
+MUSL_DOM0 = BUILDDIR=$(MUSL_TBD) DOM0=$(MUSL_PBD)/dom0
 # Each step's stamp is its last act: a step that fails part way leaves
 # none, and is made again.
 MUSL_ROOT_DONE = $(MUSLROOT)/.root-done
 MUSL_PKGS_STAMP = $(MUSLROOT)/.root-pkgs
-MUSL_PREFIX_DONE = $(MUSLBUILD)/dom0/.prefix-done
+MUSL_PREFIX_DONE = $(MUSLPREFIX)/.prefix-done
 MUSL_WL = $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
 MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
@@ -1112,16 +1116,16 @@ musl-root-mirror: | $(MUSL_ROOT_DONE)
 # stamps and the lists of what each library installed are the root's.
 # The CLC packages' pkgvers are read from the root's database here
 # (clc_pkgver).
-MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_BD) \
+MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_PBD) \
 	CLC_PKGVER=$(call clc_pkgver,$(MUSLROOT))
 MUSL_PREFIX_GONE := $(if $(wildcard $(MUSL_PREFIX_DONE)),$(shell sh \
-	scripts/prefix-gone.sh $(MUSLBUILD)/dom0 $(shell awk \
+	scripts/prefix-gone.sh $(MUSLPREFIX) $(shell awk \
 	'$$1 ~ /^[a-z]/ { print $$1 }' bin/swm-wl/upstream)))
 # What mesa_clc, vtn_bindgen2 and glslangValidator made for iris and anv,
 # checked again here, out of the root, with the host's sha256sum: the
 # root built it as root, and its own tools are its word.  That no output
 # is missing from the list, mk/agent.mk checks.
-MESA_BUILD = $(MUSLBUILD)/dom0/src/mesa-$(shell awk '$$1 == "mesa" \
+MESA_BUILD = $(MUSLPREFIX)/src/mesa-$(shell awk '$$1 == "mesa" \
 	{ print $$2 }' bin/swm-wl/upstream)/build-static
 MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	sudo -n sh -c 'cd $(MESA_BUILD) && sha256sum -c --quiet --strict' \
@@ -1138,7 +1142,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
 	$(call musl_chroot,$(MUSL_AGENT))
-	test -x $(MUSLBUILD)/dom0/prefix/bin/wayland-scanner
+	test -x $(MUSLPREFIX)/prefix/bin/wayland-scanner
 	@$(MESA_SHADERS_HOST)
 	sudo -n touch $@
 
@@ -1163,16 +1167,20 @@ musl-prefix-gone:
 # outside it, so they outlive it when it is made again.  What is built in
 # it depends on its package database, and is built again when that
 # changes.  In it, mk/agent.mk builds libdrm alone from its pin, static,
-# into GLIBCBUILD's prefix.
+# into the tree's prefix there, GLIBCPREFIX.
 GLIBCROOT = $(MUSLROOT)/glibc-root
 GLIBC_NEW = $(GLIBCROOT).new
 GLIBC_ARCH = x86_64
 GLIBC_REPOS = -R $(MIRROR)
 GLIBC_BD = /glibcbuild
-GLIBCBUILD = $(GLIBCROOT)$(GLIBC_BD)
+# The tree's own there, as in the musl root (MUSL_TBD, MUSL_PBD): its
+# libdrm, its overlay and its compositor, never another tree's.
+GLIBC_TBD = $(GLIBC_BD)/tree$(CURDIR)
+GLIBC_PBD = $(GLIBC_TBD)/prefix
+GLIBCPREFIX = $(GLIBCROOT)$(GLIBC_PBD)/dom0
 GLIBC_ROOT_DONE = $(GLIBCROOT)/.root-done
 GLIBC_PKGS_STAMP = $(GLIBCROOT)/.root-pkgs
-GLIBC_DRM = $(GLIBCBUILD)/dom0/libdrm.stamp
+GLIBC_DRM = $(GLIBCPREFIX)/libdrm.stamp
 GLIBC_MANIFEST = $(GLIBCROOT).manifest
 GLIBC_CACHE = $(GLIBCROOT).cache
 GLIBC_PIN = glibc-2.41_1
@@ -1349,10 +1357,10 @@ CLC_CHECK = $(CLC_CMP) || { $(CLC_WHICH); exit 1; }
 CLC_SAME = $(GLIBCROOT).clc-host
 $(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) \
     glibc-root-mirror
-	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_BD))) || { echo \
+	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_PBD))) || { echo \
 	    "glibc-root: the musl root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
-	g=$$($(call clc_host,$(GLIBCROOT),$(GLIBC_BD))) || { echo \
+	g=$$($(call clc_host,$(GLIBCROOT),$(GLIBC_PBD))) || { echo \
 	    "glibc-root: the glibc root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
 	$(CLC_CHECK); \
@@ -1362,14 +1370,14 @@ clc-same-stamp:
 
 # libdrm's stamp is removed first: mk/agent.mk keeps it while its pin and
 # options hold, and a changed root must build it again.
-GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_BD) ONLY_PINS=libdrm \
-	$(GLIBC_BD)/dom0/libdrm.stamp
+GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) ONLY_PINS=libdrm \
+	$(GLIBC_PBD)/dom0/libdrm.stamp
 $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
     bin/swm-wl/upstream | $(CLC_SAME)
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
 	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT))
-	test -s $(GLIBCBUILD)/dom0/prefix/lib/libdrm.a
+	test -s $(GLIBCPREFIX)/prefix/lib/libdrm.a
 
 glibc-root: $(GLIBC_DRM)
 
@@ -1384,11 +1392,11 @@ glibc-root: $(GLIBC_DRM)
 # kernel-verify.sh checks both from the index.  dom0 only carries them:
 # it never loads or runs the overlay (decision 4).
 NCTX_VER = $(shell awk '$$1 == "mesa" { print $$2 }' bin/swm-wl/upstream)
-NCTX_OUT = $(GLIBCBUILD)/dom0/nctx-mesa
+NCTX_OUT = $(GLIBCPREFIX)/nctx-mesa
 NCTX_DONE = $(NCTX_OUT)/.stamp
 NCTX_CPIO = nctx-mesa-$(NCTX_VER).cpio.zst
 NCTX_MAN = nctx-mesa-$(NCTX_VER).manifest
-NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_BD) \
+NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) \
 	ONLY_PINS="libdrm mesa" \
 	CLC_PKGVER=$(call clc_pkgver,$(GLIBCROOT)) nctx-mesa
 $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
@@ -1397,7 +1405,7 @@ $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
     bin/swm-wl/nctx-mesa.shaders
 	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
 	sudo -n install -m 0644 $(GLIBC_MANIFEST) \
-	    $(GLIBCBUILD)/dom0/glibc-root.manifest
+	    $(GLIBCPREFIX)/glibc-root.manifest
 	$(call root_chroot,$(GLIBCROOT),$(NCTX_AGENT))
 	test -s $(NCTX_OUT)/$(NCTX_CPIO)
 	cmp -s $(GLIBC_MANIFEST) $(NCTX_OUT)/$(NCTX_MAN)
@@ -1468,7 +1476,7 @@ $(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
 # decides what to redo, so this runs each time.  The archive carries it
 # stripped, as gpu-compositor/scrotwmd; PID 1 runs it with fexecve
 # (bin/scrotwmd/guest_nv.h), its ld.so and libraries the root's.
-GPUCOMP_BD = $(GLIBC_BD)/compositor
+GPUCOMP_BD = $(GLIBC_TBD)/compositor
 GPUCOMP = $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd
 gpu-compositor: $(GLIBC_ROOT_DONE)
 	$(call root_chroot,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) scrotwmd)
@@ -1545,7 +1553,7 @@ gpu-fw-noread: $(GPUFW_NOREAD)
 MESA_LINKS = sh scripts/mesa-links.sh \
 	-z $(MESA_BUILD)/src/gallium/drivers/zink/libzink.a \
 	-z $(MESA_BUILD)/src/gallium/winsys/zink/drm/libzinkwinsys.a \
-	-v $(MUSLBUILD)/dom0/prefix/lib/libvulkan_virtio.a
+	-v $(MUSLPREFIX)/prefix/lib/libvulkan_virtio.a
 
 # The guest agent, in the root against the dom0 prefix: the same wlroots,
 # Mesa and pins as swm-wl, one static Mesa build for both.  Its checks
@@ -1693,7 +1701,7 @@ DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
 		    HOST_ROOTFS=0; \
 	done; \
 	make -C bin/swm-wl static $(MUSL_DOM0) \
-	    SCANNER=$(MUSL_BD)/dom0/prefix/bin/wayland-scanner \
+	    SCANNER=$(MUSL_PBD)/dom0/prefix/bin/wayland-scanner \
 	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE) \
 	    TEST_CRASH=$(DOM0_TEST); \
 	make -C vmm BUILDDIR=$(MUSL_TBD)
@@ -2055,7 +2063,7 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
 	    tar -C $(PKG_STAGE) -xf - ./usr/share/fonts/terminus
 	test -e $(PKG_STAGE)/usr/share/fonts/terminus/ter-u16n.otb
 	install -d -m 0755 $(PKG_STAGE)/usr/share/libinput
-	cp $(MUSLBUILD)/dom0/prefix/share/libinput/*.quirks \
+	cp $(MUSLPREFIX)/prefix/share/libinput/*.quirks \
 	    $(PKG_STAGE)/usr/share/libinput/
 	install -D -m 0644 scripts/appliance/dom0.conf \
 	    $(PKG_STAGE)/etc/scrotwmos/dom0.conf

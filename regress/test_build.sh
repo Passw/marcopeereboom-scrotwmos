@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=86
+PLAN=88
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -270,13 +270,13 @@ fi
 # The prefix built or installed again links the agent again.  Its
 # archives keep the times of their build (meson's install copies them),
 # older than an agent linked before the install, so the link takes the
-# prefix's stamp, the prefix build's last act.  The stamp is the root's,
-# every tree's: moved, it would build every tree in the root again, and
+# prefix's stamp, the prefix build's last act.  The stamp is the tree's
+# own prefix's: moved, it would build the tree's prefix again, and
 # written where it is missing, it would call a prefix built that is not.
 # So it is only read, and this tree's agent, its objects and its link,
 # all in this tree's directory, are put a second before it, as a prefix
 # built after them leaves them.
-MDONE=$MROOT/muslbuild/dom0/.prefix-done
+MDONE=$(mkvar MUSL_PREFIX_DONE)
 _done=$(stat -c %Y "$MDONE" 2> /dev/null)
 if [ -z "$_done" ]; then
 	fail "no prefix stamp in the musl root: $MDONE"
@@ -322,26 +322,41 @@ else
 fi
 
 # Two trees in one root: each builds in a directory of its own there,
-# and neither links, takes or removes the other's.  A second tree, a
-# copy of this one whose agent carries a mark, builds its agent: this
-# tree's link is the same file after, and its agent has no mark.  Its
-# make is given its own BUILDDIR: run under check-build, this tree's
-# rides in MAKEFLAGS, and the second tree's agent would be stripped
-# into this tree's build/agent.
+# its prefix too, and neither links, takes or removes the other's.  The
+# second tree's prefix is named in its own directory, as this tree's is
+# in this one's.  A second tree, a copy of this one whose agent carries
+# a mark, builds its agent: this tree's prefix stamp and link are the
+# same files after, and this tree's agent has no mark.  Its prefix
+# would be hours of Mesa, so its make is given this tree's, MUSL_PBD on
+# its command line, the same pins and patches, which it then only
+# reads.  Its make is given its own BUILDDIR too: run under
+# check-build, this tree's rides in MAKEFLAGS, and the second tree's
+# agent would be stripped into this tree's build/agent.
 T2=$WORK/tree2
 MARK=swm-second-tree-$$
 _t2full=$MROOT/muslbuild/tree$T2/agent/scrotwmd.full
 _sum=$(sha256sum < "$AFULL" 2> /dev/null)
 _was=$(stat -c %Y.%y "$AFULL" 2> /dev/null)
+_mpfx=$(mkvar MUSLPREFIX)
+_mdone=$(stat -c %Y.%y "$MDONE" 2> /dev/null)
 mkdir -p "$T2" && (cd "$ROOT" && tar cf - --exclude=./build \
     --exclude=./.git .) | (cd "$T2" && tar xf -) &&
     printf '__asm__(".section .comment\\n.string \\"%s\\"\\n.previous");\n' \
     "$MARK" >> "$T2/bin/scrotwmd/main.c"
 T2_OK=$?
+_t2pfx=$(printf 'swm-var:\n\t@echo $(MUSLPREFIX)\n' |
+    (cd "$T2" && make -s -f Makefile -f - swm-var) 2> /dev/null)
+if [ "$_t2pfx" = "$MROOT/muslbuild/tree$T2/prefix/dom0" ] &&
+    [ "$_mpfx" = "$MTREE/prefix/dom0" ]; then
+	pass "each tree's prefix is in its own directory in the root"
+else
+	echo "    this tree's: $_mpfx; the second's: $_t2pfx"
+	fail "a tree's prefix is not in its own directory"
+fi
 if [ "$T2_OK" -ne 0 ]; then
 	fail "the second tree could not be made"
-elif ! (cd "$T2" && make BUILDDIR="$T2/build" agent) > "$WORK/tree2.log" \
-    2>&1; then
+elif ! (cd "$T2" && make BUILDDIR="$T2/build" \
+    MUSL_PBD="$(mkvar MUSL_PBD)" agent) > "$WORK/tree2.log" 2>&1; then
 	tail -3 "$WORK/tree2.log" | sed 's/^/    /'
 	fail "the second tree's make agent failed"
 elif ! grep -qaF "$MARK" "$_t2full"; then
@@ -351,6 +366,12 @@ elif [ "$(sha256sum < "$AFULL")" = "$_sum" ] &&
 	pass "a second tree's agent leaves this tree's link as it was"
 else
 	fail "a second tree's agent build changed this tree's link"
+fi
+if [ "$T2_OK" -eq 0 ] &&
+    [ "$(stat -c %Y.%y "$MDONE" 2> /dev/null)" = "$_mdone" ]; then
+	pass "a second tree's build leaves this tree's prefix"
+else
+	fail "a second tree's build touched this tree's prefix"
 fi
 if [ "$T2_OK" -ne 0 ]; then
 	fail "no second tree: its agent cannot be told apart"
@@ -618,7 +639,8 @@ fi
 GROOT=$MROOT/glibc-root
 GPKGS=$GROOT/.root-pkgs
 GDONE=$GROOT/.root-done
-GDRM=$GROOT/glibcbuild/dom0/libdrm.stamp
+GDRM=$(mkvar GLIBC_DRM)
+GPFX=$(mkvar GLIBCPREFIX)
 mt() {
 	stat -c %y "$1" 2> /dev/null
 }
@@ -674,7 +696,7 @@ else
 	_pin=$(mkvar GLIBC_PIN)
 	_ver=$(xbps-query -r "$GROOT" -p pkgver glibc 2> /dev/null)
 	_repo=$(xbps-query -r "$GROOT" -p repository glibc 2> /dev/null)
-	_stamps=$(cd "$GROOT/glibcbuild/dom0" 2> /dev/null && echo *.stamp)
+	_stamps=$(cd "$GPFX" 2> /dev/null && echo *.stamp)
 	case $_repo in
 	http://*/current | https://*/current) _rok=1 ;;
 	*) _rok= ;;
@@ -682,7 +704,7 @@ else
 	if [ -n "$_pin" ] && [ "$_ver" = "$_pin" ] && [ -n "$_rok" ] &&
 	    [ -e "$GROOT/usr/lib/libc.so.6" ] &&
 	    [ "$_stamps" = libdrm.stamp ] &&
-	    [ -s "$GROOT/glibcbuild/dom0/prefix/lib/libdrm.a" ]; then
+	    [ -s "$GPFX/prefix/lib/libdrm.a" ]; then
 		pass "make glibc-root: the pinned glibc, libdrm alone in it"
 	else
 		echo "    glibc '$_ver' from '$_repo', pin '$_pin';" \
@@ -1239,7 +1261,7 @@ fi
 NVER=$(awk '$1 == "mesa" { print $2 }' "$ROOT/bin/swm-wl/upstream")
 NCPIO=nctx-mesa-$NVER.cpio.zst
 NMAN=nctx-mesa-$NVER.manifest
-NSTAMP=$GROOT/glibcbuild/dom0/nctx-mesa/.stamp
+NSTAMP=$GPFX/nctx-mesa/.stamp
 NIDX=$OUT/.indexed-nctx-mesa
 KV="$ROOT/scripts/kernel-verify.sh"
 KEYDIR=${SCROTWMOS_KEYDIR:-$HOME/.scrotwmos/signify}
@@ -1488,7 +1510,7 @@ else
 	# nctx-mesa.shaders names.  A build that makes one of them fewer,
 	# and a copy of the sum file with one byte of an iris line
 	# changed, are refused.
-	_nb=$GROOT/glibcbuild/dom0/nctx-mesa/build
+	_nb=$GPFX/nctx-mesa/build
 	_sb=$WORK/sb/dom0/nctx-mesa/build
 	_spv=src/intel/shaders/intel_gfx125_shaders.spv
 	# Each output build.ninja gives the three tools, as the check reads
