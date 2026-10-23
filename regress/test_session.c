@@ -66,6 +66,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include <linux/capability.h>
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -8388,6 +8389,126 @@ out:
 	PASS();
 }
 
+/*
+ * The screen's vmm-gfx (doc/design-gfx-all-vm.md, decision 11), the probe
+ * in its place: its uid, its import channel's end kept, and CAP_SYS_NICE
+ * alone in each of its five sets through the identity change and the
+ * exec, the ambient one too; nothing else open.
+ */
+static void
+test_gfx_jail_screen(void)
+{
+	struct session_config	 vm, cfg;
+	struct mon_gfx_gpu	 gpu;
+	char			 tmp[] = "/tmp/gfxjail.XXXXXX";
+	char			 helper[PATH_MAX];
+	char			 sys[64], node[96], pub[96];
+	char			 err[256], buf[8192], want[256];
+	const char		*why = NULL;
+	struct pollfd		 pfd;
+	size_t			 off;
+	ssize_t			 n;
+	pid_t			 pid = -1;
+	int			 sv[2] = { -1, -1 }, fp[2] = { -1, -1 };
+	int			 ip[2] = { -1, -1 }, i, status;
+	unsigned long long	 nice = 1ULL << CAP_SYS_NICE;
+
+	TEST(gfx_jail_screen);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	if (gfx_probe_path(helper, sizeof(helper)) != 0)
+		SKIP("gfxjail_probe not built");
+	if (mkdtemp(tmp) == NULL || chmod(tmp, 0755) != 0)
+		FAIL("mkdtemp");
+	(void)session_gfx_cleanup(SCREEN_GFX_NAME);
+	if ((why = gfx_probe_root(helper, tmp, &gpu, node, sizeof(node), sys,
+	    sizeof(sys), pub, sizeof(pub))) != NULL)
+		goto out;
+
+	default_config(&vm);
+	vm.name = SCREEN_NAME;
+	vm.kind = SESSION_KIND_VM;
+	vm.vm_gpu = "nctx";
+	vm.vm_ram = 512ULL << 20;
+	vm.screen = 1;
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
+	    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0 ||
+	    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, ip) != 0) {
+		why = "the pairs";
+		goto out;
+	}
+	vm.gfx_import = ip[1];
+	if (mon_gfx_config(&cfg, &vm, 0, &gpu, sv[1], fp[1], err,
+	    sizeof(err)) != 0) {
+		printf("\n    %s", err);
+		why = "the config";
+		goto out;
+	}
+	pid = session_launch(&cfg);
+	for (i = 0; i < 3; i++) {
+		int	*e = i == 0 ? &sv[1] : i == 1 ? &fp[1] : &ip[1];
+
+		(void)close(*e);
+		*e = -1;
+	}
+	if (pid <= 0) {
+		why = "launch the probe as the screen's vmm-gfx";
+		goto out;
+	}
+	buf[0] = '\n';
+	off = 1;
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	while (off < sizeof(buf) - 1 && poll(&pfd, 1, 10000) == 1 &&
+	    (n = read(sv[0], buf + off, sizeof(buf) - 1 - off)) > 0) {
+		off += (size_t)n;
+		buf[off] = '\0';
+		if (strstr(buf, "\nend\n") != NULL)
+			break;
+	}
+	buf[off] = '\0';
+	if (strstr(buf, "\nend\n") == NULL) {
+		why = "the probe ran in its jail and reported";
+		goto out;
+	}
+	(void)snprintf(want, sizeof(want), "uid %u %u gid %u %u\n",
+	    (unsigned)SCREEN_GFX_UID, (unsigned)SCREEN_GFX_UID,
+	    (unsigned)SCREEN_GFX_UID, (unsigned)SCREEN_GFX_UID);
+	if (strstr(buf, want) == NULL)
+		why = "the screen's vmm-gfx's uid and gid";
+	else if (strstr(buf, "\nframe 1\n") == NULL ||
+	    strstr(buf, "\nimport 1\n") == NULL)
+		why = "its frame and import channels' ends, -F and -I, kept";
+	else if ((snprintf(want, sizeof(want), "\ncaps %llx %llx %llx %llx "
+	    "%llx\n", nice, nice, nice, nice, nice),
+	    strstr(buf, want) == NULL)) {
+		printf("\n%s", buf);
+		why = "CAP_SYS_NICE alone, effective, permitted, inheritable, "
+		    "ambient and bounding";
+	} else if (strstr(buf, "\nfds 0\n") == NULL)
+		why = "nothing open but stdio, -R, -F and -I";
+out:
+	for (i = 0; i < 2; i++) {
+		if (sv[i] != -1)
+			(void)close(sv[i]);
+		if (fp[i] != -1)
+			(void)close(fp[i]);
+		if (ip[i] != -1)
+			(void)close(ip[i]);
+	}
+	if (pid > 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &status, 0);
+	}
+	(void)session_gfx_cleanup(SCREEN_GFX_NAME);
+	gfx_rmtree(tmp);
+	if (why != NULL)
+		FAIL(why);
+	PASS();
+}
+
 /* The fake VMM's word: the size of the blob it mapped. */
 static int	gfx_keep_ready = -1;
 
@@ -9839,6 +9960,7 @@ main(int argc, char *argv[])
 	test_vm_pdeathsig();
 	test_vm_jail();
 	test_gfx_jail();
+	test_gfx_jail_screen();
 	test_gfx_cgroup_kept();
 
 	/* Environment passthrough — needs root. */

@@ -206,6 +206,15 @@
 /* A VM hung the GPU too often; its vmm-gfx is killed ("The take"). */
 #define ALERT_GPU_TAKEN		ALERT_CODE(0, ALERT_S_GPU, 3, 3)
 /*
+ * The screen VM (doc/design-gfx-all-vm.md, "When the screen ends"): it
+ * ended, and restarts by itself, no object; it keeps ending, and its
+ * starts wait the longest, no object; a session's sources were in its
+ * last SCENE at three of its ends in a row, the session's slot.
+ */
+#define ALERT_SCREEN_ENDED	ALERT_CODE(0, ALERT_S_GPU, 3, 4)
+#define ALERT_SCREEN_BACKOFF	ALERT_CODE(0, ALERT_S_GPU, 3, 5)
+#define ALERT_SCREEN_NAMED	ALERT_CODE(0, ALERT_S_GPU, 3, 6)
+/*
  * A GPU as an alert's object: its address packed, domain << 16 | bus << 8
  * | devfn, for a domain up to 0xfffe; else this | its index in the
  * monitor's box + 1, the order F9 lists them in.  Never 0 (0000:00:00.0

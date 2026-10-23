@@ -37,6 +37,7 @@
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 #define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
 #define LOG_GPU		"Log: MOD+F3, 'gpu:' lines."
+#define LOG_SCREEN	"Log: MOD+F3, 'screen:' and 'gpu:' lines."
 #define LOG_VGPU							\
 	"Log: MOD+F3, 'vmm-gfx <name>:', 'gpu:' and 'vgpu:' lines."
 #define GPU_FIX							\
@@ -218,6 +219,18 @@ static const struct alert_words	table[] = {
 	    "A VM hung the GPU too often; its GPU is off.",
 	    "It runs on, drawn by its CPU; start it again for its GPU.",
 	    LOG_GPU },
+	{ ALERT_SCREEN_ENDED,
+	    "The screen VM ended; dom0 draws the desktop by its CPU.",
+	    "Nothing: it starts again by itself, and draws once it is up.",
+	    LOG_SCREEN },
+	{ ALERT_SCREEN_BACKOFF,
+	    "The screen VM keeps ending; its starts now wait the longest.",
+	    "Read the log: dom0 draws by its CPU until it stays up.",
+	    LOG_SCREEN },
+	{ ALERT_SCREEN_NAMED,
+	    "This session's windows were up at three screen VM ends in a row.",
+	    "Close it if the screen keeps ending: it may feed it bad pixels.",
+	    LOG_SCREEN },
 	{ ALERT_GPU_SCRUB(SCRUB_W_SIGNATURE),
 	    "A held GPU was not wiped: the scrub image is not signed.",
 	    GPU_SCRUB_FIX, LOG_GPU },

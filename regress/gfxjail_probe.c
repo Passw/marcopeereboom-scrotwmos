@@ -16,13 +16,15 @@
 
 /*
  * gfxjail_probe -- a vmm-gfx's jail seen from inside (test_session's
- * gfx_jail): run as a VM's vmm-gfx, -G path -R fd -F fd -n name, in the
- * root the monitor makes it.  It writes on -R every name in its root, one
- * line each, "<type> <path>" (d, f, l with " -> <target>", c, o), then
- * what it is: its environment's size, uid and gid, its groups, its
- * descriptor limits, whether / and /sys take a write, whether the render
- * node's mount is read-only, nosuid and noexec, whether -F is open, and
- * any descriptor but stdio, -R and -F; then "end".  Then it waits on -R
+ * gfx_jail and gfx_jail_screen): run as a VM's vmm-gfx, -G path -R fd
+ * -F fd -n name, or the screen's with -I fd too, in the root the monitor
+ * makes it.  It writes on -R every name in its root, one line each,
+ * "<type> <path>" (d, f, l with " -> <target>", c, o), then what it is:
+ * its environment's size, uid and gid, its groups, its descriptor limits,
+ * whether / and /sys take a write, whether the render node's mount is
+ * read-only, nosuid and noexec, whether -F and -I are open, its
+ * capability sets (effective, permitted, inheritable, ambient, bounding,
+ * each a mask), and any descriptor but stdio, -R, -F and -I; then "end".  Then it waits on -R
  * until it hangs up.  Asked "m" there, it gives a blob as vmm-gfx's
  * MAP_REPLY does: a memfd of PROBE_BLOB bytes, every page written, so
  * charged to its cgroup, sent with SCM_RIGHTS and closed (test_session's
@@ -32,7 +34,9 @@
 #define _GNU_SOURCE	/* ST_NOEXEC */
 
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -41,6 +45,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/capability.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,6 +90,37 @@ walk(const char *dir)
 			    S_ISCHR(st.st_mode) ? 'c' : 'o', p);
 	}
 	(void)closedir(d);
+}
+
+/*
+ * Its five capability sets, each a mask: capget's three; the ambient and
+ * bounding sets asked for each capability, as its root has no /proc.
+ */
+static void
+caps(void)
+{
+	struct __user_cap_header_struct	hdr;
+	struct __user_cap_data_struct	d[2];
+	unsigned long long		eff, prm, inh, amb = 0, bnd = 0;
+	int				c;
+
+	memset(&hdr, 0, sizeof(hdr));
+	memset(d, 0, sizeof(d));
+	hdr.version = _LINUX_CAPABILITY_VERSION_3;
+	if (syscall(SYS_capget, &hdr, d) != 0)
+		return;
+	eff = d[0].effective | (unsigned long long)d[1].effective << 32;
+	prm = d[0].permitted | (unsigned long long)d[1].permitted << 32;
+	inh = d[0].inheritable | (unsigned long long)d[1].inheritable << 32;
+	for (c = 0; c < 64; c++) {
+		if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET,
+		    (unsigned long)c, 0, 0) == 1)
+			amb |= 1ULL << c;
+		if (prctl(PR_CAPBSET_READ, (unsigned long)c, 0, 0, 0) == 1)
+			bnd |= 1ULL << c;
+	}
+	fprintf(out, "caps %llx %llx %llx %llx %llx\n", eff, prm, inh, amb,
+	    bnd);
 }
 
 /* A blob, every page written, sent on r once; then closed. */
@@ -137,13 +173,15 @@ main(int argc, char *argv[])
 	gid_t		gs[16];
 	char		p[PATH_MAX];
 	char		c;
-	int		ch, fd, r = -1, f = -1, n, i, open_fds = 0;
+	int		ch, fd, r = -1, f = -1, im = -1, n, i, open_fds = 0;
 
-	while ((ch = getopt(argc, argv, "F:G:R:n:")) != -1)
+	while ((ch = getopt(argc, argv, "F:G:I:R:n:")) != -1)
 		if (ch == 'R')
 			r = atoi(optarg);
 		else if (ch == 'F')
 			f = atoi(optarg);
+		else if (ch == 'I')
+			im = atoi(optarg);
 	if (r < 3 || (out = fdopen(dup(r), "w")) == NULL)
 		return (1);
 	walk("/");
@@ -180,8 +218,10 @@ main(int argc, char *argv[])
 	}
 	fprintf(out, "rofs node %d\n", n);
 	fprintf(out, "frame %d\n", f >= 3 && fcntl(f, F_GETFD) != -1);
+	fprintf(out, "import %d\n", im >= 3 && fcntl(im, F_GETFD) != -1);
+	caps();
 	for (fd = 3; fd < 1024; fd++)
-		if (fd != r && fd != f && fd != fileno(out) &&
+		if (fd != r && fd != f && fd != im && fd != fileno(out) &&
 		    fcntl(fd, F_GETFD) != -1)
 			open_fds++;
 	fprintf(out, "fds %d\n", open_fds);

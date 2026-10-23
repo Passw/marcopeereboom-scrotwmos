@@ -72,12 +72,15 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	uint64_t	 ram;
 	uid_t		 uid;
 
-	if (slot < 0 || (unsigned)slot >= SESSION_GFX_UIDS) {
+	/* The screen's is the monitor's own, of no slot (mon_screen.h). */
+	if (vm->screen)
+		uid = SCREEN_GFX_UID;
+	else if (slot < 0 || (unsigned)slot >= SESSION_GFX_UIDS) {
 		(void)snprintf(errbuf, errlen, "slot %d has no vmm-gfx uid",
 		    slot);
 		return (-1);
-	}
-	uid = SESSION_GFX_UID(slot);
+	} else
+		uid = SESSION_GFX_UID(slot);
 	/*
 	 * The uid is the monitor's own for this slot's vmm-gfx: a passwd or
 	 * group entry on it would give some other process its identity.
@@ -100,7 +103,8 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 		return (-1);
 	}
 	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = vm->name;		/* its cgroup: scrotwm-gfx/<name> */
+	/* Its cgroup: scrotwm-gfx/<name>. */
+	cfg->name = vm->screen ? SCREEN_GFX_NAME : vm->name;
 	cfg->rootfs = "/";		/* never pivots to it */
 	cfg->daemon_path = gpu->daemon;
 	cfg->kind = SESSION_KIND_GFX;
@@ -122,6 +126,9 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	cfg->cg_cpu_max = vm->cg_cpu_max;
 	cfg->cg_cpu_weight = vm->cg_cpu_weight;
 	cfg->bus_fd = -1;
+	/* The screen's: its import channel's end (mon_gfx_launch). */
+	cfg->screen = vm->screen;
+	cfg->gfx_import = vm->screen ? vm->gfx_import : 0;
 	return (session_config_validate(cfg, errbuf, errlen));
 }
 
@@ -149,7 +156,7 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 	char			errbuf[256];
 	pid_t			pid, gpid;
 	int			sv[2] = { -1, -1 }, ep[2] = { -1, -1 };
-	int			fp[2] = { -1, -1 };
+	int			fp[2] = { -1, -1 }, ip[2] = { -1, -1 };
 
 	*alert = 0;
 	if (!mon_gfx_path(vm->vm_gpu))
@@ -172,7 +179,21 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0)
 			warnx("gpu: %s: vmm-gfx: its frame channel: %s; its "
 			    "frames copied", vm->name, strerror(errno));
-		if (mon_gfx_config(&gcfg, vm, slot, gpu, sv[1],
+		/*
+		 * The screen's import channel (doc/design-gfx-all-vm.md,
+		 * decision 5): end 0 the compositor's, taking none; end 1
+		 * vmm-gfx's, which alone takes descriptors.  The screen has
+		 * no use without it, nor without its frame channel.
+		 */
+		if (vm->screen && fp[1] >= 0 && net_rights_pair(SOCK_SEQPACKET,
+		    NET_RIGHTS_OFF_0, ip) != 0)
+			warnx("gpu: %s: vmm-gfx: its import channel: %s",
+			    vm->name, strerror(errno));
+		vm->gfx_import = ip[1] >= 0 ? ip[1] : 0;
+		if (vm->screen && ip[1] < 0)
+			(void)snprintf(errbuf, sizeof(errbuf), "no frame "
+			    "channel or no import channel");
+		else if (mon_gfx_config(&gcfg, vm, slot, gpu, sv[1],
 		    fp[1] >= 0 ? fp[1] : 0, errbuf, sizeof(errbuf)) == 0) {
 			if ((gpid = launch(&gcfg)) < 0)
 				(void)snprintf(errbuf, sizeof(errbuf), "the "
@@ -188,13 +209,23 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 	/* vmm-gfx has its ends, or nobody does. */
 	close_if(&sv[1]);
 	close_if(&fp[1]);
+	close_if(&ip[1]);
+	vm->gfx_import = 0;
 	if (g->pid == -1) {
-		/* The next path down, with an alert (decision 11). */
-		warnx("gpu: %s: vmm-gfx: %s; no GPU given", vm->name, errbuf);
 		close_if(&sv[0]);
 		close_if(&fp[0]);
+		close_if(&ip[0]);
 		close_if(&ep[0]);
 		close_if(&ep[1]);
+		/* The screen with no GPU draws nothing: not started. */
+		if (vm->screen) {
+			warnx("gpu: %s: vmm-gfx: %s; not started", vm->name,
+			    errbuf);
+			*alert = ALERT_GPU_LOST;
+			return (-1);
+		}
+		/* The next path down, with an alert (decision 11). */
+		warnx("gpu: %s: vmm-gfx: %s; no GPU given", vm->name, errbuf);
 		vm->vm_gpu = "none";
 		*alert = ALERT_GPU_LOST;
 		return (launch(vm));
@@ -212,9 +243,11 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 	 */
 	if (pid < 0) {
 		close_if(&fp[0]);
+		close_if(&ip[0]);
 		mon_gfx_kill(g);
 	}
 	vm->gfx_frame = fp[0] >= 0 ? fp[0] : 0;
+	vm->gfx_import = ip[0] >= 0 ? ip[0] : 0;
 	return (pid);
 }
 

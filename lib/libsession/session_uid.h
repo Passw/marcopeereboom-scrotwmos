@@ -87,6 +87,18 @@ _Static_assert(GFXVM_VMM_UID < SCRUB_UID &&
     "the gfx VM's uid is its own");
 
 /*
+ * The screen VM's (doc/design-gfx-all-vm.md, "The screen VM"): its VMM's
+ * uid, and its vmm-gfx's in dom0, outside SESSION_GFX_UID(slot), each the
+ * monitor's alone as the gfx VM's are, so no session's config names one
+ * and the screen shares no uid with a VM, a slot or the gfx VM.
+ */
+#define SCREEN_UID		(SESSION_UID_FLOOR - 5U)
+#define SCREEN_GFX_UID		(SESSION_UID_FLOOR - 6U)
+_Static_assert(SCREEN_GFX_UID < SCREEN_UID && SCREEN_UID < GFXVM_VMM_UID &&
+    SCREEN_GFX_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    "the screen's uids are their own");
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

@@ -1296,6 +1296,18 @@ session_share_peers(struct session_config *cfg, const struct session_pins *p,
 }
 
 /*
+ * A VM the monitor makes for itself: the trunk, the scrub, the gfx VM, the
+ * screen VM.  Its uid is below the floor, kept for it; it boots its own
+ * signed image; its guest has no user.  1 or 0.
+ */
+static int
+monitor_vm(const struct session_config *cfg)
+{
+	return (cfg->net == SESSION_NET_TRUNK || cfg->scrub || cfg->gfxvm ||
+	    (cfg->screen && cfg->kind == SESSION_KIND_VM));
+}
+
+/*
  * A gfx VM slot's name, GFXVM_SLOT_NAME and one digit, 1 to
  * GFXVM_GFX_UIDS: the slot, or 0 for any other name.
  */
@@ -1347,6 +1359,40 @@ gfxvm_role_bad(const struct session_config *cfg)
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group != 0 ||
 	    cfg->vfio_container != 0 || cfg->scrub || cfg->rescue);
+}
+
+/* Whether cfg breaks the screen VM role's rules (session_config_validate). */
+static int
+screen_role_bad(const struct session_config *cfg)
+{
+	if (!cfg->screen)
+		return (cfg->gfx_import != 0 ||
+		    strcmp(cfg->name, SCREEN_NAME) == 0 ||
+		    strcmp(cfg->name, SCREEN_GFX_NAME) == 0 ||
+		    cfg->session_uid == SCREEN_UID ||
+		    cfg->session_uid == SCREEN_GFX_UID);
+	if (cfg->gfxvm || cfg->scrub || cfg->rescue)
+		return (1);
+	if (cfg->kind == SESSION_KIND_GFX)
+		return (strcmp(cfg->name, SCREEN_GFX_NAME) != 0 ||
+		    cfg->session_uid != SCREEN_GFX_UID ||
+		    cfg->vm_gpu == NULL || strcmp(cfg->vm_gpu, "nctx") != 0 ||
+		    cfg->gfx_frame == 0 || cfg->gfx_import <= STDERR_FILENO ||
+		    cfg->gfx_import == cfg->gfx_fd ||
+		    cfg->gfx_import == cfg->gfx_frame);
+	/*
+	 * Its VMM.  Its gfx_import, once launched, is the compositor's end,
+	 * which the VMM is never given (session_bus_fds).
+	 */
+	return (cfg->kind != SESSION_KIND_VM ||
+	    strcmp(cfg->name, SCREEN_NAME) != 0 ||
+	    cfg->session_uid != SCREEN_UID || cfg->run_uid != SCREEN_UID ||
+	    cfg->run_gid != SCREEN_UID || cfg->vm_gpu == NULL ||
+	    strcmp(cfg->vm_gpu, "nctx") != 0 ||
+	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
+	    cfg->image != NULL || cfg->share || cfg->vfio_group != 0 ||
+	    cfg->vfio_container != 0);
 }
 
 int
@@ -1598,8 +1644,7 @@ session_config_validate(const struct session_config *cfg,
 	 */
 	if ((cfg->kind == SESSION_KIND_VM ||
 	    cfg->kind == SESSION_KIND_CONTAINER) &&
-	    cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub && !cfg->gfxvm) {
+	    cfg->session_uid < SESSION_UID_FLOOR && !monitor_vm(cfg)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "an isolated session needs session_uid at or "
@@ -1607,8 +1652,7 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->net != SESSION_NET_TRUNK && cfg->kind != SESSION_KIND_GFX &&
-	    !cfg->scrub && !cfg->gfxvm) {
+	    cfg->kind != SESSION_KIND_GFX && !monitor_vm(cfg)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %u is below the floor %u",
@@ -1763,7 +1807,8 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->gfx_node[0] != '/' || cfg->gfx_sys == NULL ||
 	    cfg->gfx_sys[0] != '/' || cfg->gfx_minor < SYS_RENDER_MIN ||
 	    cfg->gfx_minor >= SYS_RENDER_MAX ||
-	    (!cfg->gfxvm && (cfg->session_uid < SESSION_GFX_UID_BASE ||
+	    (!cfg->gfxvm && !cfg->screen &&
+	    (cfg->session_uid < SESSION_GFX_UID_BASE ||
 	    cfg->session_uid >= SESSION_GFX_UID_BASE + SESSION_GFX_UIDS)) ||
 	    cfg->run_uid != cfg->session_uid ||
 	    cfg->run_gid != cfg->session_uid || cfg->argv != NULL ||
@@ -1843,6 +1888,23 @@ session_config_validate(const struct session_config *cfg,
 			    "monitor's: its VMM a VM with its name, uid, "
 			    "image, -W and slots, its slots' vmm-gfx on "
 			    "native context with theirs, and nothing else");
+		return (-1);
+	}
+	/*
+	 * The screen VM's role (doc/design-gfx-all-vm.md, "The screen VM")
+	 * is the monitor's own too.  Its VMM: a VM with its name and uid,
+	 * the tree's signed screen image, native context, and no network,
+	 * share, disk, kernel, initramfs or whole GPU.  Its vmm-gfx: native
+	 * context with its frame channel and its import channel, its name
+	 * and uid.  Their names and uids, and an import channel, given
+	 * without it, are refused too.
+	 */
+	if (screen_role_bad(cfg)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "the screen VM is the "
+			    "monitor's: its VMM a VM with its name, uid and "
+			    "image on native context, its vmm-gfx with its "
+			    "frame and import channels, and nothing else");
 		return (-1);
 	}
 
@@ -2350,8 +2412,7 @@ static int
 vm_archive_may(const struct session_config *cfg)
 {
 	return (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL &&
-	    cfg->net != SESSION_NET_TRUNK && !cfg->scrub && !cfg->gfxvm &&
-	    cfg->kernel_fd > 0 && cfg->initrd_fd <= 0);
+	    !monitor_vm(cfg) && cfg->kernel_fd > 0 && cfg->initrd_fd <= 0);
 }
 
 int
@@ -2438,12 +2499,12 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
 		/*
-		 * The net VM, the scrub and the gfx VM boot their own; each
-		 * a literal.
+		 * The net VM, the scrub, the gfx VM and the screen VM boot
+		 * their own; each a literal.
 		 */
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
 		    "netvm" : cfg->scrub ? "scrub" : cfg->gfxvm ? "gfxvm" :
-		    "guest-std", errbuf, errlen) != 0)
+		    cfg->screen ? "screen" : "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
 	/*
@@ -3623,6 +3684,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->gfx_fd;	/* -R, the 3D path's socket */
 	if (cfg->gfx_frame > 0 && cfg->kind == SESSION_KIND_GFX)
 		keep[n++] = cfg->gfx_frame;	/* -F, the frame channel */
+	if (cfg->gfx_import > 0 && cfg->kind == SESSION_KIND_GFX)
+		keep[n++] = cfg->gfx_import;	/* -I, the import channel */
 	if (cfg->gfx_end > 0 && !whole)
 		keep[n++] = cfg->gfx_end;	/* -E: the end pipe */
 	if (whole) {
@@ -3751,6 +3814,13 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		/* A gfx VM slot's: MAPX on its frame channel (decision 40). */
 		if (cfg->gfxvm)
 			argv[ac++] = (char *)"-S";
+		/* The screen's: its import channel (decision 5). */
+		if (cfg->gfx_import > 0) {
+			argv[ac++] = (char *)"-I";
+			if ((argv[ac++] = argnum(cfg->gfx_import, buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
 		argv[ac++] = (char *)"-n";
 		argv[ac++] = (char *)cfg->name;
 		argv[ac] = NULL;
@@ -3945,10 +4015,9 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	/*
 	 * A VM's user: the session's own uid, gid the same, which the
 	 * VMM forwards to the guest verbatim.  The scrub's guest runs its
-	 * /init alone and has no user, nor has the gfx VM.
+	 * /init alone and has no user, nor have the gfx VM and the screen.
 	 */
-	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    !cfg->scrub && !cfg->gfxvm) {
+	if (cfg->kind == SESSION_KIND_VM && !monitor_vm(cfg)) {
 		argv[ac++] = (char *)"-u";
 		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
 		    cfg->name, (unsigned)cfg->session_uid,
@@ -5297,7 +5366,19 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	 * set.  The explicit capset in phase 2 zeroes all three.
 	 */
 	if (cfg->run_uid != 0) {
-		if (session_caps_drop_phase1(0) != 0)
+		/*
+		 * The screen's vmm-gfx keeps CAP_SYS_NICE, for its context's
+		 * priority, and no other (design decision
+		 * 11): through the setuid by PR_SET_KEEPCAPS, through its exec
+		 * by the ambient set.  Its seccomp list refuses every other
+		 * use of it.
+		 */
+		uint64_t	ckeep = cfg->screen &&
+				    cfg->kind == SESSION_KIND_GFX ?
+				    1ULL << CAP_SYS_NICE : 0;
+
+		if (session_caps_drop_phase1(ckeep) != 0 || (ckeep != 0 &&
+		    prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0))
 			_exit(SESSION_EXIT_CAPS);
 		/*
 		 * A sharing session keeps the sharers' group, so the setgid
@@ -5320,7 +5401,8 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		if (setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
-		if (session_caps_drop_phase2(0) != 0)
+		if (session_caps_drop_phase2(ckeep) != 0 || (ckeep != 0 &&
+		    session_caps_ambient(ckeep) != 0))
 			_exit(SESSION_EXIT_CAPS);
 	} else if (!cfg->rescue) {
 		/* A rescue session keeps every capability: its power. */

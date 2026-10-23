@@ -97,6 +97,7 @@ struct launched {
 	int	fdup;		/* a copy of that end, the test's; -1 */
 	int	dash_f;		/* its argv has -F, that end */
 	int	end_pipe;	/* -E is a pipe's write end */
+	int	irights;	/* its -I end takes descriptors; -2 none */
 	char	gpu[16];
 	char	node[32];	/* its root's one render node */
 	int	minor;
@@ -171,6 +172,8 @@ fake_launch(struct session_config *cfg)
 				l->dash_f |= strcmp(argv[i], "-F") == 0 &&
 				    strcmp(argv[i + 1], num) == 0;
 	}
+	l->irights = cfg->gfx_import > 0 ? net_sock_rights(cfg->gfx_import) :
+	    -2;
 	l->end_pipe = cfg->gfx_end > 0 && fstat(cfg->gfx_end, &st) == 0 &&
 	    S_ISFIFO(st.st_mode) &&
 	    (fcntl(cfg->gfx_end, F_GETFL) & O_ACCMODE) == O_WRONLY;
@@ -880,6 +883,140 @@ own_ns(void)
 	return (bad ? -1 : 0);
 }
 
+/* The screen VM's config, as mon_screen_config makes it. */
+static void
+screen_config(struct session_config *vm)
+{
+	vm_config(vm, "nctx");
+	vm->name = SCREEN_NAME;
+	vm->session_uid = vm->run_uid = vm->run_gid = SCREEN_UID;
+	vm->screen = 1;
+}
+
+/*
+ * In a child whose descriptor table has free slots alone: the screen's
+ * launch fails before any launch, with ALERT_GPU_LOST, nothing open.  Five
+ * leave no frame channel's pair, six no import channel's.  The child's
+ * exit, 0 or 1.
+ */
+static int
+screen_fd_fails(int free_slots)
+{
+	struct session_config	vm;
+	struct mon_gfx		g;
+	struct rlimit		rl;
+	uint32_t		alert;
+	pid_t			pid;
+	int			st = -1, fd, top = STDERR_FILENO, before;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open("/dev/null", O_WRONLY)) == -1 ||
+		    dup2(fd, STDERR_FILENO) == -1)
+			_exit(2);
+		(void)close(fd);
+		for (fd = 3; fd < 1024; fd++)
+			if (fcntl(fd, F_GETFD) != -1)
+				top = fd;
+		while ((fd = open("/dev/null", O_RDONLY | O_CLOEXEC)) != -1 &&
+		    fd < top)
+			;
+		if (fd == -1 || getrlimit(RLIMIT_NOFILE, &rl) != 0)
+			_exit(2);
+		(void)close(fd);
+		before = open_fds();
+		rl.rlim_cur = (rlim_t)top + 1 + (rlim_t)free_slots;
+		if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+			_exit(2);
+		nseen = 0;
+		mon_gfx_init(&g);
+		screen_config(&vm);
+		/* exit, not _exit: a coverage build writes its counts. */
+		exit(mon_gfx_launch(&g, &vm, 0, &gpu, record_launch,
+		    &alert) == -1 && nseen == 0 && alert == ALERT_GPU_LOST &&
+		    vm.gfx_import == 0 && vm.gfx_frame == 0 &&
+		    open_fds() == before ? 0 : 1);
+	}
+	(void)waitpid(pid, &st, 0);
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+/*
+ * The screen VM's vmm-gfx (doc/design-gfx-all-vm.md, "The screen VM"):
+ * its uid and name, its import channel, vmm-gfx's end taking descriptors
+ * and the compositor's none; no screen on -G none.
+ */
+static void
+test_screen(void)
+{
+	struct session_config	vm, g;
+	struct mon_gfx		b;
+	char			err[256];
+	uint32_t		alert;
+	pid_t			pid;
+	int			before;
+
+	fprintf(stderr, "--- the screen ---\n");
+	screen_config(&vm);
+	vm.gfx_import = 9;
+	CHECK(mon_gfx_config(&g, &vm, 0, &gpu, 7, 8, err, sizeof(err)) == 0 &&
+	    g.session_uid == SCREEN_GFX_UID && g.screen &&
+	    g.gfx_import == 9 && strcmp(g.name, SCREEN_GFX_NAME) == 0,
+	    "screen: its vmm-gfx's uid, name and -I, of no slot");
+
+	before = open_fds();
+	nseen = 0;
+	mon_gfx_init(&b);
+	screen_config(&vm);
+	pid = mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch, &alert);
+	CHECK(pid > 0 && alert == 0 && nseen == 2 &&
+	    seen[0].kind == SESSION_KIND_GFX && seen[0].irights == 1 &&
+	    seen[1].kind == SESSION_KIND_VM && seen[1].irights == -2 &&
+	    strcmp(seen[1].gpu, "nctx") == 0,
+	    "screen: vmm-gfx first, its -I taking descriptors; the VMM with "
+	    "none");
+	CHECK(vm.gfx_import > 2 && net_sock_ok(vm.gfx_import, 0) &&
+	    vm.gfx_frame > 2 && open_fds() == before + 3 + (seen[0].fdup >= 0),
+	    "screen: the compositor's import end, taking none, and its frame "
+	    "channel's end, kept with the end pipe");
+	(void)close(vm.gfx_import);
+	(void)close(vm.gfx_frame);
+	if (seen[0].fdup >= 0)
+		(void)close(seen[0].fdup);
+	(void)kill(pid, SIGKILL);
+	(void)reap(pid);
+	mon_gfx_kill(&b);
+	(void)reap(b.pid);
+
+	/* Its vmm-gfx cannot launch: no screen, never -G none. */
+	before = open_fds();
+	nseen = 0;
+	fail_kind = SESSION_KIND_GFX;
+	mon_gfx_init(&b);
+	screen_config(&vm);
+	CHECK(mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch, &alert) == -1 &&
+	    nseen == 1 && alert == ALERT_GPU_LOST &&
+	    strcmp(vm.vm_gpu, "nctx") == 0 && vm.gfx_import == 0 &&
+	    open_fds() == before, "screen: no vmm-gfx, no screen, nothing "
+	    "open");
+	/* Its VMM cannot launch: its vmm-gfx killed, nothing open. */
+	nseen = 0;
+	fail_kind = SESSION_KIND_VM;
+	mon_gfx_init(&b);
+	screen_config(&vm);
+	CHECK(mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch, &alert) == -1 &&
+	    nseen == 2 && b.killed && vm.gfx_import == 0 &&
+	    vm.gfx_frame == 0, "screen: no VMM: its vmm-gfx killed");
+	fail_kind = -1;
+	(void)reap(b.pid);
+	mon_gfx_kill(&b);
+	if (seen[0].fdup >= 0)
+		(void)close(seen[0].fdup);
+	CHECK(open_fds() == before, "screen: and nothing open");
+	CHECK(screen_fd_fails(5) == 0 && screen_fd_fails(6) == 0,
+	    "screen: no frame channel's pair, or no import channel's: not "
+	    "started");
+}
+
 static void
 test_config(void)
 {
@@ -984,6 +1121,7 @@ main(void)
 	test_end_pipe();
 	test_fails();
 	test_config();
+	test_screen();
 	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
 	return (failures != 0);
 }

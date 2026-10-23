@@ -73,6 +73,15 @@
  */
 #define GFXVM_NAME		"gfx.vm"
 #define GFXVM_SLOT_NAME		"gfxvm-slot"
+/*
+ * The screen VM's (doc/design-gfx-all-vm.md, "The screen VM"): its VMM's
+ * name, outside the wire's grammar as the trunk's; and its vmm-gfx's,
+ * inside it, as vmm-gfx's -n takes only a session's name, and refused to
+ * any session (session_config_validate).  Each a cgroup of its kind's
+ * root, as a VM's and its vmm-gfx's are.
+ */
+#define SCREEN_NAME		"screen.vm"
+#define SCREEN_GFX_NAME		"screen-gfx"
 
 /*
  * A VM's NIC modes, the monitor giving the VMM its -n (or the trunk's
@@ -586,6 +595,16 @@ struct session_config {
 	int			 gfxvm;
 	int			 gfxvm_ctl;
 	int			 gfxvm_y[GFXVM_GFX_UIDS][3];
+	/*
+	 * The screen VM's role (doc/design-gfx-all-vm.md, "The screen VM"),
+	 * the monitor's alone (mon_screen.c): 1 for its VMM and for its
+	 * vmm-gfx, which keeps one capability through its exec,
+	 * CAP_SYS_NICE (decision 11).  Its vmm-gfx's import channel's end
+	 * (-I), taking descriptors.  No config file, command line or bus
+	 * message sets them.  0 none.
+	 */
+	int			 screen;
+	int			 gfx_import;
 	/*
 	 * A vmm-gfx's root: the display GPU's render node, its path and its
 	 * minor, bound at /dev/dri/renderD<minor>; the sysfs its subset is

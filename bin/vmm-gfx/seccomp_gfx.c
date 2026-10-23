@@ -384,15 +384,53 @@ static const struct seccomp_rule venus_rules[] = {
 
 #ifndef GFXVM
 /*
+ * The screen's vmm-gfx's refusals (doc/design-gfx-all-vm.md, decision
+ * 11): it keeps CAP_SYS_NICE for its context's priority, and outside the
+ * GPU drivers this kernel tests that capability only in these calls.
+ * Each fails EPERM, not a kill: a second filter answers them, stacked on
+ * the list, which lets them through to it (screen_rules), and the kernel
+ * takes the stricter answer.  No nice below 0, no real-time policy, no
+ * other process's priority, memory policy or pages; io_setup and
+ * io_uring_setup, whose requests carry an I/O priority; pidfd_open.
+ */
+static const int screen_refused[] = {
+	SYS_setpriority,
+	SYS_sched_setscheduler,
+	SYS_sched_setparam,
+	SYS_sched_setattr,
+	SYS_sched_setaffinity,
+	SYS_ioprio_set,
+	SYS_mbind,
+	SYS_set_mempolicy,
+#if defined(SYS_set_mempolicy_home_node)
+	SYS_set_mempolicy_home_node,
+#elif defined(__x86_64__)
+	450,			/* x86_64's, before musl names it */
+#else
+#error "set_mempolicy_home_node's number"
+#endif
+	SYS_migrate_pages,
+	SYS_move_pages,
+	SYS_process_madvise,
+	SYS_io_setup,
+	SYS_io_uring_setup,
+	SYS_pidfd_open,
+};
+#define NSCREEN_REFUSED	\
+	(int)(sizeof(screen_refused) / sizeof(screen_refused[0]))
+
+/*
  * The screen's vmm-gfx's more (-I, doc/design-gfx-all-vm.md, decision 5):
  * its import channel read with the descriptor beside it, and each
- * import's check, the dma-buf's filesystem.
+ * import's check, the dma-buf's filesystem; then screen_refused, let
+ * through to the filter that refuses them.
  */
 static const struct seccomp_rule screen_rules[] = {
 	SECCOMP_ALLOW(SYS_recvmsg),
 	SECCOMP_ALLOW(SYS_fstatfs),
 };
-#define NSCREEN_RULES	(int)(sizeof(screen_rules) / sizeof(screen_rules[0]))
+#define NSCREEN_RULES	((int)(sizeof(screen_rules) /			\
+			    sizeof(screen_rules[0])) + NSCREEN_REFUSED)
 #else
 #define NSCREEN_RULES	0
 #endif
@@ -431,8 +469,14 @@ gfx_seccomp_install(uint32_t capset, int screen)
 		memcpy(rules + n, nctx_rules, sizeof(nctx_rules));
 		n += NNCTX_RULES;
 		if (screen) {
+			int	i;
+
 			memcpy(rules + n, screen_rules, sizeof(screen_rules));
-			n += NSCREEN_RULES;
+			n += (int)(sizeof(screen_rules) /
+			    sizeof(screen_rules[0]));
+			for (i = 0; i < NSCREEN_REFUSED; i++)
+				rules[n++] = (struct seccomp_rule)SECCOMP_ALLOW(
+				    screen_refused[i]);
 		}
 	} else
 #endif
@@ -454,6 +498,13 @@ gfx_seccomp_install(uint32_t capset, int screen)
 		gfx_log("PR_SET_NO_NEW_PRIVS: %s", strerror(errno));
 		return (-1);
 	}
+#ifndef GFXVM
+	if (screen && seccomp_install_deny(screen_refused, NSCREEN_REFUSED,
+	    SECCOMP_RET_ERRNO | EPERM) != 0) {
+		gfx_log("seccomp refusals: %s", strerror(errno));
+		return (-1);
+	}
+#endif
 	if (seccomp_install_rules(rules, n, deny) != 0) {
 		gfx_log("seccomp filter: %s", strerror(errno));
 		return (-1);

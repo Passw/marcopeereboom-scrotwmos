@@ -1,0 +1,338 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_screen -- the monitor's book for the screen VM
+ * (lib/libsession/mon_screen.c; doc/design-gfx-all-vm.md, "The screen
+ * VM", "When the screen ends"), with no monitor.  Its vmm-gfx's launch is
+ * mon_gfx.c's, tested in test_mon_gfx.
+ *
+ *   the configs: the VMM's -- its name, uid, signed image, RAM, vCPUs,
+ *     memory.max, -G nctx, a bus, no user, no network, share or disk --
+ *     and its vmm-gfx's -- SCREEN_GFX_UID, its name, -F and -I --; the
+ *     role's rules refuse what is not its own, and its names, uids and
+ *     an import channel without it
+ *   the book: due only when on, after the last vmm-gfx's reap; the
+ *     restart's wait doubling, capped and said once, reset after a run
+ *     of SCREEN_STABLE_MS, not after a take; its vmm-gfx's end ends it
+ *   the named: a session's sources in the last SCENE at three ends in a
+ *     row, named once; an end without them starts it over
+ */
+
+#define _GNU_SOURCE
+
+#include "lib/libsession/mon_screen.h"
+#include "lib/libsession/session.h"
+#include "lib/libsession/session_uid.h"
+
+#include <sys/wait.h>
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	failures, tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else								\
+		fprintf(stderr, "ok: %s\n", (name));			\
+} while (0)
+
+/* argv as one string, each word after a space. */
+static void
+joined(char *const *av, char *all, size_t len)
+{
+	int	i;
+
+	all[0] = '\0';
+	for (i = 0; av[i] != NULL; i++) {
+		(void)strlcat(all, " ", len);
+		(void)strlcat(all, av[i], len);
+	}
+}
+
+static void
+test_config(void)
+{
+	struct session_config	cfg, vm, gcfg;
+	struct mon_gfx_gpu	gpu = { "/bin/true", "/dev/dri/renderD128",
+				    128, "/sys" };
+	char			err[256], buf[SESSION_ARGBUF_MAX];
+	char			*av[SESSION_ARGV_MAX], all[1024];
+	int			keep[SESSION_KEEP_MAX], n;
+
+	fprintf(stderr, "--- the configs ---\n");
+	CHECK(mon_screen_config(&cfg, "/bin/true", err, sizeof(err)) == 0 &&
+	    strcmp(cfg.name, SCREEN_NAME) == 0 && cfg.screen &&
+	    cfg.session_uid == SCREEN_UID && cfg.run_uid == SCREEN_UID &&
+	    cfg.run_gid == SCREEN_UID && cfg.kind == SESSION_KIND_VM &&
+	    cfg.vm_ram == SCREEN_VM_RAM && cfg.vm_vcpus == SCREEN_VM_VCPUS &&
+	    cfg.cg_mem_max == SCREEN_VM_RAM + SCREEN_VMM_MEM &&
+	    strcmp(cfg.vm_gpu, "nctx") == 0 && cfg.net == SESSION_NET_NONE &&
+	    cfg.kernel_path == NULL && cfg.disk_path == NULL &&
+	    cfg.image == NULL && !cfg.share &&
+	    strcmp(session_cfg_cgroup_root(&cfg), SESSION_CGROUP_ROOT) == 0,
+	    "config: the VMM: its name, uid, RAM, vCPUs, memory.max, native "
+	    "context, no network, disk or share");
+	cfg.gfx_fd = 5;
+	cfg.gfx_end = 6;
+	cfg.bus_fd = 4;
+	CHECK(session_bus_argv(&cfg, av, buf, sizeof(buf)) == 0,
+	    "config: its argv");
+	joined(av, all, sizeof(all));
+	CHECK(strstr(all, " -f 4") != NULL &&
+	    strstr(all, " -G nctx -R 5 -E 6") != NULL &&
+	    strstr(all, " -m 536870912") != NULL &&
+	    strstr(all, " -c 2") != NULL && strstr(all, " -u ") == NULL &&
+	    strstr(all, " -n ") == NULL && strstr(all, " -T ") == NULL &&
+	    strstr(all, " -W ") == NULL, "config: its bus, -G nctx with its "
+	    "socket and end pipe, its RAM and vCPUs; no user, no network, no "
+	    "gfx VM");
+	n = session_bus_fds(&cfg, keep);
+	CHECK(n == 3 && keep[0] == 4 && keep[1] == 5 && keep[2] == 6,
+	    "config: it keeps its bus, -R and -E, no more");
+	cfg.gfx_import = 9;
+	CHECK(session_bus_fds(&cfg, keep) == 3,
+	    "config: the compositor's import end, kept in its config after "
+	    "the launch, is never the VMM's");
+
+	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
+	cfg.vm_gpu = "venus";
+	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	    "config: the screen on Venus: refused");
+	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
+	cfg.net = SESSION_NET_NAT;
+	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	    "config: the screen with a network: refused");
+	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
+	cfg.disk_path = "/x.img";
+	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	    "config: the screen with a disk: refused");
+	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
+	cfg.screen = 0;
+	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	    "config: its name and uid without the role: refused");
+	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
+	cfg.session_uid = cfg.run_uid = cfg.run_gid = SCREEN_GFX_UID;
+	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	    "config: the VMM with its vmm-gfx's uid: refused");
+	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
+	cfg.gfxvm = 1;
+	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	    "config: the screen and the gfx VM's role at once: refused");
+
+	/* Its vmm-gfx, in dom0. */
+	(void)mon_screen_config(&vm, "/bin/true", err, sizeof(err));
+	vm.gfx_import = 9;
+	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	    sizeof(err)) == 0 && strcmp(gcfg.name, SCREEN_GFX_NAME) == 0 &&
+	    gcfg.screen && gcfg.session_uid == SCREEN_GFX_UID &&
+	    gcfg.run_uid == SCREEN_GFX_UID && gcfg.kind == SESSION_KIND_GFX &&
+	    strcmp(gcfg.vm_gpu, "nctx") == 0 && gcfg.gfx_import == 9 &&
+	    gcfg.cg_pids_max == GFX_PIDS_MAX &&
+	    strcmp(session_cfg_cgroup_root(&gcfg),
+	    SESSION_CGROUP_GFX_ROOT) == 0 &&
+	    session_name_valid(SCREEN_GFX_NAME),
+	    "config: its vmm-gfx: its name and uid, native context, its "
+	    "import channel's end, the vmm-gfx cgroups, a name -n takes");
+	CHECK(session_bus_argv(&gcfg, av, buf, sizeof(buf)) == 0,
+	    "config: its vmm-gfx's argv");
+	joined(av, all, sizeof(all));
+	CHECK(strcmp(all, " /bin/true -G nctx -R 5 -F 6 -I 9 -n screen-gfx") ==
+	    0, "config: -G nctx, its socket, frame channel and import "
+	    "channel");
+	n = session_bus_fds(&gcfg, keep);
+	CHECK(n == 3 && keep[0] == 5 && keep[1] == 6 && keep[2] == 9,
+	    "config: its vmm-gfx keeps -R, -F and -I");
+	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 0, err,
+	    sizeof(err)) == -1, "config: its vmm-gfx with no frame channel: "
+	    "refused");
+	vm.gfx_import = 2;
+	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	    sizeof(err)) == -1, "config: -I on stdio: refused");
+	vm.gfx_import = 6;
+	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	    sizeof(err)) == -1, "config: -I the frame channel's: refused");
+	vm.gfx_import = 0;
+	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	    sizeof(err)) == -1, "config: its vmm-gfx with no import channel: "
+	    "refused");
+	vm.gfx_import = 9;
+	vm.vm_gpu = "venus";
+	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	    sizeof(err)) == -1, "config: its vmm-gfx on Venus: refused");
+
+	/* A VM's vmm-gfx: no -I, no screen's name or uid. */
+	memset(&vm, 0, sizeof(vm));
+	vm.name = "w1";
+	vm.kind = SESSION_KIND_VM;
+	vm.vm_gpu = "nctx";
+	CHECK(mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err,
+	    sizeof(err)) == 0 && gcfg.gfx_import == 0 && !gcfg.screen,
+	    "config: a VM's vmm-gfx has no import channel");
+	gcfg.gfx_import = 9;
+	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	    "config: a VM's vmm-gfx with -I: refused");
+	(void)mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err, sizeof(err));
+	gcfg.name = SCREEN_GFX_NAME;
+	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	    "config: a VM's vmm-gfx named the screen's: refused");
+	(void)mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err, sizeof(err));
+	gcfg.session_uid = gcfg.run_uid = gcfg.run_gid = SCREEN_GFX_UID;
+	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	    "config: a VM's vmm-gfx with the screen's uid: refused");
+	CHECK(SCREEN_UID < SESSION_UID_FLOOR && SCREEN_GFX_UID != SCREEN_UID &&
+	    SCREEN_UID != GFXVM_VMM_UID && SCREEN_UID != SCRUB_UID &&
+	    SCREEN_UID != NET_TRUNK_UID,
+	    "config: the screen's uids below the floor, each its own");
+}
+
+static void
+test_book(void)
+{
+	struct mon_screen	s;
+	uint64_t		now = 1000000, w;
+	pid_t			gfx;
+	int			i;
+
+	fprintf(stderr, "--- the book ---\n");
+	mon_screen_init(&s);
+	CHECK(mon_screen_due_ms(&s, 0, now) == MON_SCREEN_NOT_DUE &&
+	    mon_screen_due_ms(&s, 1, now) == 0 && !mon_screen_running(&s),
+	    "book: due at once when on, never when off");
+	mon_screen_started(&s, 4242, now);
+	CHECK(mon_screen_running(&s) &&
+	    mon_screen_due_ms(&s, 1, now) == MON_SCREEN_NOT_DUE,
+	    "book: running, not due again");
+	CHECK(mon_screen_reaped(&s, 4243, now) == 0 && mon_screen_running(&s),
+	    "book: another pid is not its");
+	CHECK(mon_screen_reaped(&s, 4242, now + 10) == 1 &&
+	    !mon_screen_running(&s) &&
+	    mon_screen_due_ms(&s, 1, now + 10) == SCREEN_RETRY_MS,
+	    "book: an end waits SCREEN_RETRY_MS");
+	for (i = 0, w = SCREEN_RETRY_MS; i < 8; i++) {
+		now += 100000;
+		mon_screen_started(&s, 4242, now);
+		(void)mon_screen_reaped(&s, 4242, now + 10);
+		w = w * 2 > SCREEN_BACKOFF_MS ? SCREEN_BACKOFF_MS : w * 2;
+		if (mon_screen_due_ms(&s, 1, now + 10) != w)
+			break;
+	}
+	CHECK(i == 8 && w == SCREEN_BACKOFF_MS,
+	    "book: each end in a row doubles the wait, up to "
+	    "SCREEN_BACKOFF_MS");
+	CHECK(mon_screen_capped(&s) == 1 && mon_screen_capped(&s) == 0,
+	    "book: the longest wait said once");
+	now += 100000;
+	mon_screen_started(&s, 4242, now);
+	(void)mon_screen_reaped(&s, 4242, now + SCREEN_STABLE_MS);
+	CHECK(mon_screen_due_ms(&s, 1, now + SCREEN_STABLE_MS) ==
+	    SCREEN_RETRY_MS && mon_screen_capped(&s) == 0,
+	    "book: a run of SCREEN_STABLE_MS resets the wait");
+
+	/* A take is an end that resets nothing. */
+	mon_screen_init(&s);
+	s.fails = 3;
+	gfx = fork();
+	if (gfx == 0) {
+		for (;;)
+			(void)pause();
+	}
+	mon_screen_started(&s, gfx, now);
+	mon_screen_take(&s);
+	CHECK(s.killed && !mon_screen_running(&s) &&
+	    waitpid(gfx, &i, 0) == gfx && WIFSIGNALED(i) &&
+	    WTERMSIG(i) == SIGKILL, "book: a take kills its VMM");
+	(void)mon_screen_reaped(&s, gfx, now + 2 * SCREEN_STABLE_MS);
+	CHECK(mon_screen_due_ms(&s, 1, now + 2 * SCREEN_STABLE_MS) ==
+	    8 * SCREEN_RETRY_MS, "book: a take's end after a long run "
+	    "resets nothing; the wait doubles on");
+
+	/* Its vmm-gfx's end is the screen's. */
+	mon_screen_init(&s);
+	if ((gfx = fork()) == 0) {
+		for (;;)
+			(void)pause();
+	}
+	s.gfx.pid = gfx;
+	mon_screen_started(&s, getpid() + 1000000, now);
+	s.pid = fork();
+	if (s.pid == 0) {
+		for (;;)
+			(void)pause();
+	}
+	(void)kill(gfx, SIGKILL);
+	(void)waitpid(gfx, NULL, 0);
+	CHECK(mon_screen_gfx_reaped(&s, gfx, now) == 1 && s.killed &&
+	    waitpid(s.pid, &i, 0) == s.pid && WIFSIGNALED(i),
+	    "book: its vmm-gfx's end kills its VMM");
+	CHECK(mon_screen_gfx_reaped(&s, gfx + 1, now) == 0,
+	    "book: another pid is not its vmm-gfx");
+	CHECK(mon_screen_reaped(&s, s.pid, now) == 1 &&
+	    mon_screen_due_ms(&s, 1, now) == SCREEN_RETRY_MS,
+	    "book: then its VMM's reap, and the wait");
+	s.gfx.gone = 0;
+	s.gfx.pid = 77;
+	CHECK(mon_screen_due_ms(&s, 1, now + SCREEN_BACKOFF_MS) ==
+	    MON_SCREEN_NOT_DUE, "book: not due while the last vmm-gfx is "
+	    "still to reap");
+}
+
+static void
+test_named(void)
+{
+	struct mon_screen	s;
+	uint64_t		a = 1ULL << 3, b = 1ULL << 7;
+
+	fprintf(stderr, "--- the named ---\n");
+	mon_screen_init(&s);
+	CHECK(mon_screen_ended(&s, a | b) == 0 &&
+	    mon_screen_ended(&s, a | b) == 0,
+	    "named: two ends with its sources up: no one yet");
+	CHECK(mon_screen_ended(&s, a | b) == (a | b),
+	    "named: the third in a row names each");
+	CHECK(mon_screen_ended(&s, a) == 0 && mon_screen_ended(&s, a) == 0 &&
+	    mon_screen_ended(&s, a) == a, "named: named again only after "
+	    "three more");
+	(void)mon_screen_ended(&s, a | b);
+	(void)mon_screen_ended(&s, a | b);
+	CHECK(mon_screen_ended(&s, 0) == 0 && mon_screen_ended(&s, a | b) == 0,
+	    "named: an end without its sources starts its count over");
+	(void)mon_screen_ended(&s, a);
+	mon_screen_forget(&s, 3);
+	CHECK(mon_screen_ended(&s, a) == 0, "named: a session's end forgets "
+	    "its count");
+	mon_screen_forget(&s, -1);
+	mon_screen_forget(&s, MONITOR_MAX_SESSIONS);
+	CHECK(mon_screen_ended(&s, 1ULL << (MONITOR_MAX_SESSIONS - 1)) == 0,
+	    "named: the last index counts; out of range forgets nothing");
+}
+
+int
+main(void)
+{
+	test_config();
+	test_book();
+	test_named();
+	fprintf(stderr, "%d of %d passed\n", tests - failures, tests);
+	return (failures != 0);
+}

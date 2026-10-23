@@ -44,6 +44,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sched.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -2431,6 +2432,32 @@ killed(int ws)
 {
 	return (ws != -1 && WIFSIGNALED(ws) && WTERMSIG(ws) == SIGSYS);
 }
+
+/*
+ * A child under the screen's list (screen 1) or a VM's makes one call,
+ * nr with arguments a and b: 0 when it failed EPERM and the child lives
+ * on to say so, 1 when it did not, or how it ended.
+ */
+static int
+under_screen(long nr, long a, long b, int screen)
+{
+	pid_t	pid;
+	int	ws;
+
+	fflush(stdout);
+	if ((pid = fork()) == -1)
+		return (-1);
+	if (pid == 0) {
+		if (gfx_seccomp_install(VGPU_CAPSET_DRM, screen) != 0)
+			_exit(125);
+		errno = 0;
+		_exit(syscall(nr, a, b, 0, 0, 0, 0) == -1 && errno == EPERM ?
+		    0 : 1);
+	}
+	if (waitpid(pid, &ws, 0) != pid)
+		return (-1);
+	return (ws);
+}
 #endif
 
 /* The list: a call off it kills the process, from any thread. */
@@ -2478,6 +2505,61 @@ test_list(void)
 #endif
 }
 
+/*
+ * The screen's refusals (doc/design-gfx-all-vm.md, decision 11): its
+ * vmm-gfx keeps CAP_SYS_NICE, so every call outside the GPU drivers that
+ * tests it fails EPERM under its list, aimed at itself or at another
+ * process, and the process lives; a VM's vmm-gfx is killed for the same.
+ */
+static void
+test_screen_refused(void)
+{
+	static const struct {
+		long		 nr;
+		long		 a, b;
+		const char	*name;
+	} calls[] = {
+		{ SYS_setpriority, PRIO_PROCESS, 0, "setpriority, itself" },
+		{ SYS_setpriority, PRIO_PROCESS, 1, "setpriority, another" },
+		{ SYS_sched_setscheduler, 0, SCHED_FIFO, "SCHED_FIFO" },
+		{ SYS_sched_setparam, 1, 0, "sched_setparam" },
+		{ SYS_sched_setattr, 0, 0, "sched_setattr" },
+		{ SYS_sched_setaffinity, 1, 8, "sched_setaffinity" },
+		{ SYS_ioprio_set, 1, 0, "ioprio_set" },
+		{ SYS_mbind, 0, 0, "mbind" },
+		{ SYS_set_mempolicy, 0, 0, "set_mempolicy" },
+		{ 450, 0, 0, "set_mempolicy_home_node" },
+		{ SYS_migrate_pages, 1, 0, "migrate_pages" },
+		{ SYS_move_pages, 1, 0, "move_pages" },
+		{ SYS_process_madvise, 0, 0, "process_madvise" },
+		{ SYS_io_setup, 1, 0, "io_setup" },
+		{ SYS_io_uring_setup, 1, 0, "io_uring_setup" },
+		{ SYS_pidfd_open, 1, 0, "pidfd_open" },
+	};
+	char	name[128];
+	size_t	i;
+
+	printf("--- the screen's refusals ---\n");
+#ifdef SWM_GFX_CENSUS
+	printf("SKIP: the census build logs, it does not refuse\n");
+	(void)calls;
+	(void)name;
+	(void)i;
+#else
+	for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+		(void)snprintf(name, sizeof(name), "%s: EPERM, the screen's "
+		    "vmm-gfx alive", calls[i].name);
+		CHECK(ended(under_screen(calls[i].nr, calls[i].a, calls[i].b,
+		    1), 0), name);
+	}
+	CHECK(killed(under_screen(SYS_setpriority, PRIO_PROCESS, 0, 0)) &&
+	    killed(under_screen(SYS_pidfd_open, 1, 0, 0)),
+	    "a VM's vmm-gfx: the same calls kill it");
+	CHECK(killed(under_screen(SYS_getppid, 0, 0, 1)),
+	    "the screen's list: a call off it still kills");
+#endif
+}
+
 int
 main(void)
 {
@@ -2513,6 +2595,7 @@ main(void)
 	test_probe();
 	test_list_first();
 	test_list();
+	test_screen_refused();
 	printf("\n--- %d/%d passed ---\n", tests_passed, tests_run);
 	return (tests_passed != tests_run);
 }

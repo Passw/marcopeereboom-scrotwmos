@@ -66,3 +66,27 @@ session_caps_drop_phase2(uint64_t keep)
 
 	return (0);
 }
+
+int
+session_caps_ambient(uint64_t keep)
+{
+	struct __user_cap_header_struct	hdr;
+	struct __user_cap_data_struct	data[2];
+	int				cap;
+
+	memset(&hdr, 0, sizeof(hdr));
+	memset(data, 0, sizeof(data));
+	data[0].permitted = data[0].effective = data[0].inheritable =
+	    (uint32_t)keep;
+	data[1].permitted = data[1].effective = data[1].inheritable =
+	    (uint32_t)(keep >> 32);
+	hdr.version = _LINUX_CAPABILITY_VERSION_3;
+	hdr.pid = 0;	/* this process */
+	if (syscall(SYS_capset, &hdr, data) != 0)
+		return (-1);
+	for (cap = 0; cap <= CAPS_BOUND_LAST; cap++)
+		if ((keep & 1ULL << cap) != 0 && prctl(PR_CAP_AMBIENT,
+		    PR_CAP_AMBIENT_RAISE, (unsigned long)cap, 0, 0) != 0)
+			return (-1);
+	return (0);
+}
