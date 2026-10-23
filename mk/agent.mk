@@ -779,11 +779,12 @@ define LIB_BUILD
 		( cd $$d && { [ -x ./configure ] || ./autogen.sh; } && \
 		  ./configure --prefix=$(PREFIX) --libdir=$(PREFIX)/lib \
 		      --enable-static --disable-shared $(OPTS) && \
-		  make && make install ) > $(OUT)/$(NAME).build.log 2>&1 || \
+		  make -j$$(nproc) && make install ) > $(OUT)/$(NAME).build.log \
+		  2>&1 || \
 		    { echo "agent: autotools build of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
 	elif [ -f $$d/Makefile ]; then \
-		( cd $$d && make install-static PREFIX=$(PREFIX) \
+		( cd $$d && make -j$$(nproc) install-static PREFIX=$(PREFIX) \
 		  LIBDIR=$(PREFIX)/lib ) > $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: make build of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
