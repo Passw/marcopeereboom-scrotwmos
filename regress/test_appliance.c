@@ -7934,7 +7934,7 @@ main(int argc, char **argv)
 		at("fb/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,
-		    "session_default\t\t= host\n") != NULL;
+		    "session_default\t\t= host\nbyol\t\t\t= 1\n") != NULL;
 		free(got);
 		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;

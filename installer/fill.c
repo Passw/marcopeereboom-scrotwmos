@@ -674,6 +674,7 @@ static const char	byol_conf[] =
     "# scrotwmos byol -- written by swmtool install.\n"
     "modkey\t\t\t= Mod4\n"
     "session_default\t\t= host\n"
+    "byol\t\t\t= 1\n"
     "bar_enabled\t\t= 1\n"
     "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
     "program[term]\t\t= foot\n"

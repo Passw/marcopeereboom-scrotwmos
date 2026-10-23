@@ -361,7 +361,7 @@ net_trunk_killed(struct net_trunk *t, int ours)
 
 int
 net_trunk_nat_path(int container, int can_run, int uplink, int dom0_lease,
-    int pid1, uid_t run_uid)
+    int byol, uid_t run_uid)
 {
 	if (container && run_uid == 0)
 		return (SESSION_NET_NONE);
@@ -369,7 +369,7 @@ net_trunk_nat_path(int container, int can_run, int uplink, int dom0_lease,
 		return (SESSION_NET_SWITCH);
 	if (!container && dom0_lease)
 		return (SESSION_NET_NAT);
-	if (container && !pid1)
+	if (container && byol)
 		return (SESSION_NET_HOST);
 	return (SESSION_NET_NONE);
 }

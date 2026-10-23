@@ -181,6 +181,7 @@ static struct timespec		screen_notbefore;
  * the uevent relay below.  Fail closed: anything but an explicit 1 leaves it 0.
  */
 int				privsep_allow_hotplug;
+int				privsep_byol;
 
 
 /*
@@ -4539,7 +4540,7 @@ handle_create(int ctl_fd)
 	if (cfg.net == SESSION_NET_NAT) {
 		ct = cfg.kind == SESSION_KIND_CONTAINER;
 		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
-		    monitor_uplink != -1, monitor_nat_nic, getpid() == 1,
+		    monitor_uplink != -1, monitor_nat_nic, privsep_byol,
 		    cfg.run_uid);
 		if (cfg.net == SESSION_NET_SWITCH)
 			warnx("session %s: %s, on the switch: the net VM "

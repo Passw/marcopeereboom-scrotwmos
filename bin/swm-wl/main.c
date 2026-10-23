@@ -10272,6 +10272,9 @@ main(int argc, char **argv)
 	 */
 	net_dns_early(&upst);
 	net_ntp_early(&upst);
+	/* byol = 1: a container no net VM routes, the host's (privsep.h). */
+	if (getpid() != 1)
+		privsep_byol = conf_early_bool(conf_file, "byol");
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.

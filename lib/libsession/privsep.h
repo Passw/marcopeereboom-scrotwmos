@@ -112,6 +112,15 @@ extern int	privsep_async_fd;
 extern int	privsep_allow_hotplug;
 
 /*
+ * byol = 1 in swm.conf, which the byol install writes: a container no
+ * net VM routes gets the host's network (net_trunk_nat_path,
+ * see there).  Read off PID 1 only, before privsep_init(); the
+ * monitor inherits it across the fork.  Fail closed: 0, none, as a dev
+ * run.
+ */
+extern int	privsep_byol;
+
+/*
  * A /dev/kmsg record's text when userspace wrote it, NULL for the
  * kernel's (privsep.c): the F3 panel's filter, and its unit test's.
  */

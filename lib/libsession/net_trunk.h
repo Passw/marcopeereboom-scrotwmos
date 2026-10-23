@@ -216,15 +216,15 @@ void	net_trunk_killed(struct net_trunk *t, int ours);
  * Stage 5: where a nat session's network goes.  A VM: the switch when a
  * trunk can run and an uplink is held; else the dom0's tap when the dom0
  * holds a lease (a dev run always); else none.  A container: the switch
- * on the same terms, its tap its port; else, with the monitor not PID 1
- * (BYOL, a dev run), the host's network; else none,
+ * on the same terms, its tap its port; else, on BYOL (byol = 1, privsep.h),
+ * the host's network; else none, a dev run too,
  * never the dom0's tap; none too as uid 0, which
  * could turn its netns's IPv6 back on through /proc/sys/net.
  * SESSION_NET_SWITCH, SESSION_NET_NAT (the dom0's tap),
  * SESSION_NET_HOST or SESSION_NET_NONE.
  */
 int	net_trunk_nat_path(int container, int can_run, int uplink,
-	    int dom0_lease, int pid1, uid_t run_uid);
+	    int dom0_lease, int byol, uid_t run_uid);
 
 /*
  * Whether a /proc/<pid>/stat line says the task is exiting: its flags

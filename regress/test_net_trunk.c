@@ -380,7 +380,8 @@ test_reap_backoff(void)
  */
 /*
  * The cells where a container would get the dom0's tap, or uid 0 a path,
- * or the host's network as PID 1 (the appliance) or on the switch.
+ * or the host's network off BYOL (the appliance, a dev run) or on the
+ * switch.
  */
 static int
 nat_path_container_cells(void)
@@ -395,7 +396,7 @@ nat_path_container_cells(void)
 					    1000);
 					bad += n == SESSION_NET_NAT ||
 					    (n == SESSION_NET_HOST &&
-					    (p || (r && u))) ||
+					    (!p || (r && u))) ||
 					    net_trunk_nat_path(1, r, u, l, p,
 					    0) != SESSION_NET_NONE;
 				}
@@ -437,32 +438,32 @@ test_reap_end(void)
 	    "alert what killed it");
 
 	/* Stage 5: a nat session's path, a VM's and a container's. */
-	CHECK(net_trunk_nat_path(0, 1, 1, 0, 1, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(0, 1, 1, 1, 1, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(0, 1, 0, 1, 1, 1000) == SESSION_NET_NAT &&
-	    net_trunk_nat_path(0, 0, 1, 1, 1, 1000) == SESSION_NET_NAT &&
-	    net_trunk_nat_path(0, 0, 0, 0, 1, 1000) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(0, 1, 1, 0, 1, 0) == SESSION_NET_SWITCH,
+	CHECK(net_trunk_nat_path(0, 1, 1, 0, 0, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(0, 1, 1, 1, 0, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(0, 1, 0, 1, 0, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 1, 1, 0, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 0, 0, 0, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(0, 1, 1, 0, 0, 0) == SESSION_NET_SWITCH,
 	    "nat path: a VM on the switch with a trunk and an uplink; else "
 	    "the dom0's tap with a lease; else none");
-	CHECK(net_trunk_nat_path(1, 1, 1, 0, 1, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(1, 1, 0, 1, 1, 1000) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(1, 0, 1, 1, 1, 1000) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(1, 1, 1, 1, 1, 0) == SESSION_NET_NONE,
+	CHECK(net_trunk_nat_path(1, 1, 1, 0, 0, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(1, 1, 0, 1, 0, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 0, 1, 1, 0, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 1, 1, 1, 0, 0) == SESSION_NET_NONE,
 	    "nat path: a container on the switch with a trunk and an uplink; "
 	    "else none; as uid 0 none");
-	CHECK(net_trunk_nat_path(1, 1, 1, 0, 0, 1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(1, 0, 0, 0, 0, 1000) == SESSION_NET_HOST &&
-	    net_trunk_nat_path(1, 1, 0, 1, 0, 1000) == SESSION_NET_HOST &&
-	    net_trunk_nat_path(1, 0, 0, 0, 0, 0) == SESSION_NET_NONE &&
-	    net_trunk_nat_path(0, 0, 0, 1, 0, 1000) == SESSION_NET_NAT &&
-	    net_trunk_nat_path(0, 0, 0, 0, 0, 1000) == SESSION_NET_NONE,
+	CHECK(net_trunk_nat_path(1, 1, 1, 0, 1, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(1, 0, 0, 0, 1, 1000) == SESSION_NET_HOST &&
+	    net_trunk_nat_path(1, 1, 0, 1, 1, 1000) == SESSION_NET_HOST &&
+	    net_trunk_nat_path(1, 0, 0, 0, 1, 0) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(0, 0, 0, 1, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 0, 0, 1, 1000) == SESSION_NET_NONE,
 	    "nat path, BYOL: a container on the switch "
 	    "when there is one, else the host's network, as uid 0 none; a VM "
 	    "as on the appliance, never the host's");
 	CHECK(nat_path_container_cells() == 0, "nat path: a container never "
 	    "the dom0's tap, as uid 0 never any path, and never the host's "
-	    "network as PID 1 or with the switch, in every cell");
+	    "network off BYOL or with the switch, in every cell");
 
 	/* The exiting flag read from a stat line, parsed by its last paren. */
 	CHECK(net_trunk_exiting("123 (swm-vmm) S 1 123 123 0 -1 4210756 5 "
