@@ -4428,6 +4428,176 @@ test_dmabuf_frames(void)
 	pass_count++;
 }
 
+/*
+ * A capture in a session reads no pixel the screen wrote (doc/design-gfx-
+ * all-vm.md, decision 18): the test plays dom0 in dma-buf mode and a
+ * hostile screen, which fills every buffer framed to it with magenta
+ * before it releases it.  In the world, grim captures the output 200
+ * times and its region 20 times; the window is 0x003366 on black, so a
+ * byte of a capture that is none of 00, 33 and 66 is the screen's.  None
+ * is, and dom0's frames go on while the captures run.
+ */
+static void
+test_dmabuf_capture(void)
+{
+	static const char	 script[] =
+	    "bad=0\n"
+	    "for i in $(seq 220); do\n"
+	    "  if [ $i -le 200 ]; then grim -t ppm \"$HOME/c.ppm\"\n"
+	    "  c=$(tail -c 2764800 \"$HOME/c.ppm\" |"
+	    " tr -d '\\000\\063\\146' | wc -c)\n"
+	    "  w=$(tail -c 2764800 \"$HOME/c.ppm\" | tr -d '\\000' | wc -c)\n"
+	    "  [ \"$w\" -gt 0 ] || bad=$((bad + 1))\n"
+	    "  else c=$(grim -g '10,10 64x48' -t ppm - | tail -c 9216 |\n"
+	    "  tr -d '\\000\\063\\146' | wc -c); fi\n"
+	    "  [ \"$c\" -eq 0 ] || bad=$((bad + 1))\n"
+	    "done\n"
+	    "echo $bad > \"$HOME/capbad.tmp\" && "
+	    "mv \"$HOME/capbad.tmp\" \"$HOME/capbad\"\n";
+	static const char	 shot[] = "'sh' '-c' 'sh \"$HOME/cap.sh\"'";
+	struct bus_msg	 msg;
+	uint64_t	 id = 0, rdev, serial[8], stride[8], last = 0;
+	uint8_t		*map[8];
+	char		 path[512], line[32];
+	FILE		*f;
+	long long	 t0, rt;
+	size_t		 len;
+	int		 fds[8], rv, i, fd, flags, nadd = 0, frames = 0;
+	int		 bad = -1, wide = 1;
+
+	if ((rdev = render_rdev()) == 0 || access("/usr/bin/grim", X_OK) != 0) {
+		printf("  SKIP  dmabuf_capture (no render node or no grim)\n");
+		skip_count++;
+		return;
+	}
+	for (i = 0; i < 8; i++) {
+		fds[i] = -1;
+		map[i] = MAP_FAILED;
+	}
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+	(void)snprintf(path, sizeof(path), "%s/cap.sh", tmpdir);
+	f = fopen(path, "w");
+	ASSERT(f != NULL && fputs(script, f) >= 0 && fclose(f) == 0,
+	    "write the capture script");
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = handshake_minor(BUS_MINOR_GPU_FRAME);
+	ASSERT(rv == 0 && bus.peer_minor >= BUS_MINOR_GPU_FRAME,
+	    "handshake, scrotwmd of minor 6");
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	send_buf_formats(1, rdev, 1);
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client");
+	for (i = 0; i < 30 && id == 0; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			id = msg.u.surface_create.surface_id;
+	}
+	ASSERT(id > 0, "SURFACE_CREATE");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id;
+	msg.u.surface_configure.width = 640;
+	msg.u.surface_configure.height = 480;
+	ASSERT(bus_conn_send(&bus, &msg) == 0, "configure");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	ASSERT(strlcpy((char *)msg.u.spawn.cmd, shot,
+	    sizeof(msg.u.spawn.cmd)) < sizeof(msg.u.spawn.cmd) &&
+	    bus_conn_send(&bus, &msg) == 0, "send the captures' SPAWN");
+
+	/*
+	 * The hostile screen: each framed buffer filled with magenta.  The
+	 * window resized every 50 ms, blue on black still, so dom0 gets
+	 * frames while the captures run.
+	 */
+	(void)snprintf(path, sizeof(path), "%s/capbad", tmpdir);
+	t0 = rt = mono_ms();
+	while (mono_ms() - t0 < 120000 && access(path, R_OK) != 0) {
+		if (mono_ms() - rt >= 50) {
+			rt = mono_ms();
+			memset(&msg, 0, sizeof(msg));
+			msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+			msg.hdr.len = sizeof(msg.u.surface_configure);
+			msg.u.surface_configure.surface_id = id;
+			msg.u.surface_configure.width = (wide = !wide) ? 640 :
+			    600;
+			msg.u.surface_configure.height = 480;
+			(void)bus_conn_send(&bus, &msg);
+		}
+		fd = -1;
+		if (recv_timeout_fd(&bus, &msg, POLL_STEP_MS, &fd) != 0)
+			continue;
+		if (msg.hdr.type == BUS_MSG_BUF_ADD && nadd < 8 && fd >= 0 &&
+		    msg.u.buf_add.modifier == 0 &&
+		    msg.u.buf_add.serial > last) {
+			last = msg.u.buf_add.serial;
+			serial[nadd] = last;
+			stride[nadd] = msg.u.buf_add.stride[0];
+			map[nadd] = mmap(NULL, (size_t)stride[nadd] * 720,
+			    PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+			fds[nadd++] = fd;
+			continue;
+		}
+		if (fd >= 0)
+			(void)close(fd);
+		if (msg.hdr.type != BUS_MSG_BUF_FRAME)
+			continue;
+		frames++;
+		for (i = 0; i < nadd; i++)
+			if (serial[i] == msg.u.buf_frame.serial &&
+			    map[i] != MAP_FAILED)
+				memset(map[i], 0xff, (size_t)stride[i] * 720);
+		send_buf_release(&msg.u.buf_frame.serial, 1);
+	}
+	if ((f = fopen(path, "r")) != NULL) {
+		if (fgets(line, sizeof(line), f) != NULL)
+			bad = atoi(line);
+		(void)fclose(f);
+	}
+	printf("    %d buffers mapped for writing, %d frames to dom0, %d of "
+	    "220 captures with the screen's pixels\n", nadd, frames, bad);
+	ASSERT(nadd >= 1 && map[0] != MAP_FAILED,
+	    "a framed buffer mapped for writing, as the screen could");
+	ASSERT(bad == 0, "no capture holds a pixel the screen wrote");
+	ASSERT(frames >= 20, "dom0's frames go on while captures run");
+
+	for (i = 0; i < nadd; i++) {
+		len = (size_t)stride[i] * 720;
+		if (map[i] != MAP_FAILED)
+			(void)munmap(map[i], len);
+		(void)close(fds[i]);
+	}
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+	printf("  PASS  dmabuf_capture\n");
+	pass_count++;
+}
+
 /* A buffer the test, as dom0, made and gave. */
 struct given {
 	struct gbm_bo	*bo;
@@ -5010,6 +5180,7 @@ main(void)
 	test_spawn_foot();
 	test_spawn_chromium();
 	test_dmabuf_frames();
+	test_dmabuf_capture();
 	test_dmabuf_hidden();
 	test_dmabuf_given();
 	test_copy_read();

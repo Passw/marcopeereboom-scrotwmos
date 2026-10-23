@@ -220,6 +220,7 @@ static struct {
 	int			 whole;	/* the next frame is whole */
 	int			 owed;	/* a frame found no free buffer */
 	int			 said;
+	int			 capture;	/* the last frame a capture's */
 	struct gfr_queue	 wait;	/* a guest's, on their fences */
 	struct wl_event_source	*wait_src;	/* the oldest one's */
 } dbs;
@@ -4033,6 +4034,40 @@ frame_readback(struct wlr_output_state *state)
 	wlr_buffer_end_data_ptr_access(state->buffer);
 }
 
+/*
+ * A capture of the output in dma-buf mode (doc/design-gfx-all-vm.md,
+ * decision 18): wlroots' screencopy and output capture source copy the
+ * buffer the commit shows, and hold the output's render lock while they
+ * wait (wlr_output_lock_attach_render).  A buffer of dbs.sc is dom0's
+ * too, and the screen can write it at any time, so the frame a capture
+ * reads is built into the output's own swapchain, which dom0 never
+ * has, and dom0's is built apart into dbs.sc and sent, never committed.
+ * Both whole: the two swapchains share the scene output's one damage
+ * ring.  0, or -1: no buffer of dom0's free, the frame owed.
+ */
+static int
+dbuf_capture_frame(void)
+{
+	struct wlr_output_state			state;
+	struct wlr_scene_output_state_options	opts;
+	int					rc = 0;
+
+	wlr_damage_ring_add_whole(&scene_output->damage_ring);
+	wlr_output_state_init(&state);
+	memset(&opts, 0, sizeof(opts));
+	opts.swapchain = dbs.sc;
+	if (!wlr_scene_output_build_state(scene_output, &state, &opts)) {
+		dbs.owed = 1;
+		rc = -1;
+	} else if (has_mapped_surfaces() && state.buffer != NULL) {
+		dbs.whole = 1;
+		dbuf_frame(&state);
+	}
+	wlr_output_state_finish(&state);
+	wlr_damage_ring_add_whole(&scene_output->damage_ring);
+	return (rc);
+}
+
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
@@ -4040,7 +4075,7 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	struct wlr_buffer	*built = NULL;
 	struct wlr_scene_output_state_options	opts;
 	struct timespec		 now;
-	int			 nowait = 0;
+	int			 nowait = 0, capture;
 
 	(void)listener;
 	(void)data;
@@ -4068,12 +4103,23 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		 * fails leaves needs_frame set: no frame callback then, or
 		 * a client drawing at every callback would spin with it.
 		 */
+		capture = dbs.sc != NULL &&
+		    headless_output->attach_render_locks > 0;
+		if (capture != dbs.capture) {
+			dbs.capture = capture;
+			dbs.whole = 1;
+		}
+		if (capture)
+			(void)dbuf_capture_frame();
 		wlr_output_state_init(&state);
 		memset(&opts, 0, sizeof(opts));
-		opts.swapchain = dbs.sc;	/* NULL: the output's own */
+		/* NULL: the output's own, which a capture reads. */
+		opts.swapchain = capture ? NULL : dbs.sc;
 		if (!wlr_scene_output_build_state(scene_output, &state,
 		    &opts)) {
 			wlr_output_state_finish(&state);
+			if (capture)
+				return;
 			/*
 			 * In dma-buf mode: every buffer dom0's, built at a
 			 * release, or one dom0 is still to give; none held,
@@ -4109,7 +4155,13 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		    state.buffer != NULL && fcopy_ask() == 1;
 		if (nowait)
 			fcopy_damage(&state);
-		if (has_mapped_surfaces() && state.buffer != NULL) {
+		/* A capture's frame is never one of dom0's buffers. */
+		if (capture && state.buffer != NULL &&
+		    wlr_swapchain_has_buffer(dbs.sc, state.buffer))
+			errx(1, "frames: a capture would read a buffer of "
+			    "dom0's");
+		/* A capture's frame: dom0's was sent apart. */
+		if (has_mapped_surfaces() && state.buffer != NULL && !capture) {
 			if (dbs.sc != NULL)
 				dbuf_frame(&state);
 			else if (renderer_is_gles2)
@@ -4139,6 +4191,15 @@ output_frame_handler(struct wl_listener *listener, void *data)
 			built = NULL;
 		}
 		wlr_output_state_finish(&state);
+		/*
+		 * A capture over: the output's own buffers go again, as
+		 * at a dma-buf epoch's start (dbuf_start).
+		 */
+		if (!capture && dbs.sc != NULL &&
+		    headless_output->swapchain != NULL) {
+			wlr_swapchain_destroy(headless_output->swapchain);
+			headless_output->swapchain = NULL;
+		}
 	}
 
 	/*

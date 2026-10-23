@@ -1609,6 +1609,10 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -qE ' [Tt] swm_iris_priority$$' || \
 	    { echo "scrotwmd defines swm_iris_priority: dom0's alone" >&2; \
 	    exit 1; }; } && \
+	{ ! nm $(MUSL_AGENT_FULL) | \
+	    grep -qE ' [Tt] wlr_export_dmabuf_manager_v1_create$$' || \
+	    { echo "scrotwmd offers export-dmabuf: a capture would read a" \
+	    "buffer the screen holds (decision 18)" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' gfxvm_agent_swap$$' || \
 	    { echo "scrotwmd is the swap agent, a test's (GFXVM_SWAP)" >&2; \
 	    exit 1; }; } && \
