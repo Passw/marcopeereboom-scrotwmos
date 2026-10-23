@@ -37,12 +37,19 @@
  * and writes the share image's key and its name: the host can then open
  * the share to put a test's files in it.
  *
+ * With -p it finds the points of the home image <label> in <imagesdir>
+ * (doc/design-timemachine.md), the monitor's way (points_find, from the
+ * store's one time): a line each, newest first, its hour and its name,
+ * so a verifier can open one with the home key.
+ *
  * usage: SWM_WPASS=... keys_open_disk <espdir> <username> <out.key> [home.key]
  *        SWM_WPASS=... keys_open_disk -c <espdir> <username> <out.conf>
  *        SWM_WPASS=... keys_open_disk -k <espdir> <username> <out.key>
  *            <out.name>
  *        SWM_WPASS=... keys_open_disk -s <espdir> <username> <imagesdir>
  *            <out.key> <out.label>
+ *        SWM_WPASS=... keys_open_disk -p <espdir> <username> <imagesdir>
+ *            <label>
  */
 
 #include <err.h>
@@ -50,9 +57,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/mon_points.h"
 
 /* Read the whole of a small file into buf; its length, or -1. */
 static ssize_t
@@ -196,6 +205,38 @@ kernels_out(const uint8_t master[KEYS_MASTER_LEN], const char *keyout,
 	return (rc);
 }
 
+static int
+point_name(const void *master, const char *label, const char *hour,
+    char out[POINTS_NAME_LEN + 1])
+{
+	return (keys_point_name(master, label, hour, out));
+}
+
+/* -p: the points of the home label in images under master.  0, or 1. */
+static int
+points_out(const uint8_t master[KEYS_MASTER_LEN], const char *images,
+    const char *label)
+{
+	static struct points_found	 f[POINTS_MAX];
+	struct timespec			 one;
+	char				 h[POINTS_HOUR_LEN + 1];
+	long				 n, i;
+	int				 sfd;
+
+	if ((sfd = open(images, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    points_oldest(sfd, &one) != 0 || (n = points_find(sfd,
+	    point_name, master, label, one.tv_sec, time(NULL) + POINTS_HOURLY,
+	    f, POINTS_MAX)) < 0) {
+		warnx("%s: its points not found", images);
+		return (1);
+	}
+	(void)close(sfd);
+	for (i = 0; i < n; i++)
+		if (points_hour(f[i].hour, h) == 0)
+			printf("%s %s\n", h, f[i].name);
+	return (0);
+}
+
 static void __attribute__((noreturn))
 usage(void)
 {
@@ -206,7 +247,9 @@ usage(void)
 	    "       SWM_WPASS=... keys_open_disk -k <espdir> <username> "
 	    "<out.key> <out.name>\n"
 	    "       SWM_WPASS=... keys_open_disk -s <espdir> <username> "
-	    "<imagesdir> <out.key> <out.label>");
+	    "<imagesdir> <out.key> <out.label>\n"
+	    "       SWM_WPASS=... keys_open_disk -p <espdir> <username> "
+	    "<imagesdir> <label>");
 }
 
 int
@@ -221,9 +264,10 @@ main(int argc, char *argv[])
 	char			*pass;
 	size_t			 klen;
 	ssize_t			 n;
-	int			 fd, rc = 1, conf = 0, share = 0, kern = 0, ch;
+	int			 fd, rc = 1, conf = 0, share = 0, kern = 0, pts = 0;
+	int			 ch;
 
-	while ((ch = getopt(argc, argv, "cks")) != -1)
+	while ((ch = getopt(argc, argv, "ckps")) != -1)
 		switch (ch) {
 		case 'c':
 			conf = 1;
@@ -234,14 +278,17 @@ main(int argc, char *argv[])
 		case 's':
 			share = 1;
 			break;
+		case 'p':
+			pts = 1;
+			break;
 		default:
 			usage();
 		}
 	argc -= optind;
 	argv += optind;
-	if (conf + share + kern > 1)
+	if (conf + share + kern + pts > 1)
 		usage();
-	if (share ? argc != 5 : kern ? argc != 4 :
+	if (share ? argc != 5 : kern || pts ? argc != 4 :
 	    argc != 3 && (conf || argc != 4))
 		usage();
 	if ((pass = getenv("SWM_WPASS")) == NULL || pass[0] == '\0')
@@ -265,6 +312,10 @@ main(int argc, char *argv[])
 	}
 	if (kern) {
 		rc = kernels_out(master, argv[2], argv[3]);
+		goto out;
+	}
+	if (pts) {
+		rc = points_out(master, argv[2], argv[3]);
 		goto out;
 	}
 	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0) {

@@ -421,8 +421,8 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
 
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
-$(B)/keys_open_disk: keys_open_disk.c $(LIBKEYS) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c $(LIBKEYS)
+$(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(LIBKEYS) $(COMPAT)
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
 # boot test and verify-appliance-usb.sh).

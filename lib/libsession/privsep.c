@@ -983,7 +983,7 @@ monitor_store_time_init(void)
 	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
-	if (fstat(fd, &st) != 0 || (dfd = fcntl(fd, F_DUPFD_CLOEXEC, 3)) < 0) {
+	if ((dfd = fcntl(fd, F_DUPFD_CLOEXEC, 3)) < 0) {
 		(void)close(fd);
 		return;
 	}
@@ -992,24 +992,19 @@ monitor_store_time_init(void)
 		(void)close(fd);
 		return;
 	}
-	monitor_store_one = st.st_mtim;
 	while ((de = readdir(d)) != NULL) {
-		if (fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
-		    !S_ISREG(st.st_mode))
-			continue;
 		len = strlen(de->d_name);
-		if (len > 5 && strcmp(de->d_name + len - 5, ".part") == 0) {
-			if (unlinkat(fd, de->d_name, 0) == 0)
-				warnx("monitor: points: a point a power "
-				    "cut left, removed");
-			continue;
-		}
-		if (st.st_mtim.tv_sec < monitor_store_one.tv_sec ||
-		    (st.st_mtim.tv_sec == monitor_store_one.tv_sec &&
-		    st.st_mtim.tv_nsec < monitor_store_one.tv_nsec))
-			monitor_store_one = st.st_mtim;
+		if (len > 5 && strcmp(de->d_name + len - 5, ".part") == 0 &&
+		    fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+		    S_ISREG(st.st_mode) && unlinkat(fd, de->d_name, 0) == 0)
+			warnx("monitor: points: a point a power cut left, "
+			    "removed");
 	}
 	(void)closedir(d);
+	if (points_oldest(fd, &monitor_store_one) != 0) {
+		(void)close(fd);
+		return;
+	}
 	ts[0] = ts[1] = monitor_store_one;
 	if (futimens(fd, ts) != 0)
 		warn("monitor: the image store's one time");
@@ -1068,7 +1063,7 @@ _Static_assert(POINTS_NAME_LEN == KEYS_POINT_NAME_LEN,
     "a point's name is keys_point_name's");
 
 static int
-monitor_points_name(const char *label, const char *hour,
+monitor_points_name(const void *arg, const char *label, const char *hour,
     char out[POINTS_NAME_LEN + 1])
 {
 	return (monitor_keys_point_name(label, hour, out));
@@ -1154,8 +1149,8 @@ monitor_points_drop(const char *why)
 		const char	*l = monitor_points_label(
 				    privsep_pins.pin[i].name);
 
-		if (l == NULL || (n = points_find(sfd, monitor_points_name, l,
-		    monitor_store_one.tv_sec, now + POINTS_HOURLY,
+		if (l == NULL || (n = points_find(sfd, monitor_points_name,
+		    NULL, l, monitor_store_one.tv_sec, now + POINTS_HOURLY,
 		    monitor_point_found, POINTS_MAX - j->nthin)) <= 0)
 			continue;
 		for (k = 0; k < (size_t)n; k++)
@@ -1198,7 +1193,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour)
 	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
-	if ((n = points_find(sfd, monitor_points_name, label,
+	if ((n = points_find(sfd, monitor_points_name, NULL, label,
 	    monitor_store_one.tv_sec, hour + POINTS_HOURLY, f,
 	    POINTS_MAX)) < 0 || points_hour(hour, h) != 0) {
 		warnx("monitor: points: the points' names");
@@ -1215,7 +1210,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour)
 	j->img_fd = ms->dc_home.img_fd;
 	j->store_fd = sfd;
 	(void)strlcpy(j->dm, ms->dc_home.name, sizeof(j->dm));
-	if (monitor_points_name(label, h, j->name) != 0) {
+	if (monitor_points_name(NULL, label, h, j->name) != 0) {
 		(void)close(sfd);
 		return;
 	}

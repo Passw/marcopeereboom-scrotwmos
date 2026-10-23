@@ -754,9 +754,11 @@ usage(void)
 	    "       swmtool update-root [--passwords <file>] [--esp <dev>]\n"
 	    "                           [--repo <url>] [--kernels <dir|url>]\n"
 	    "                           <user>\n"
-	    "       swmtool open [--rw] [--passwords <file>] [--esp <dev>]\n"
-	    "                    <user>\n"
+	    "       swmtool open [--rw] [--point <hour>] "
+	    "[--passwords <file>]\n"
+	    "                    [--esp <dev>] <user>\n"
 	    "       swmtool close <user>\n"
+	    "       swmtool points [--passwords <file>] [--esp <dev>] <user>\n"
 	    "       swmtool unlock [--passwords <file>] [--esp <dev>] <user>\n"
 	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
 	    "       swmtool firmware scan [--repo <url>]\n"
@@ -792,6 +794,7 @@ help(void)
 	    "  add USER PKG...           install packages into USER's world\n"
 	    "  open [--rw] USER          mount USER's world at /mnt/USER\n"
 	    "  close USER                unmount it, locked again\n"
+	    "  points USER               USER's home's points, by the hour\n"
 	    "  passwd                    change a world's password\n"
 	    "  session [list|dump]       a world's sessions: list, add, "
 	    "change, remove\n"
@@ -868,7 +871,7 @@ main(int argc, char **argv)
 		return (cmd_release(argc - 1, argv + 1));
 	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||
 	    strcmp(argv[1], "close") == 0 || strcmp(argv[1], "share") == 0 ||
-	    strcmp(argv[1], "unlock") == 0 ||
+	    strcmp(argv[1], "unlock") == 0 || strcmp(argv[1], "points") == 0 ||
 	    strcmp(argv[1], "update-root") == 0)
 		return (cmd_add(argc - 1, argv + 1));
 	if (strcmp(argv[1], "session") == 0)

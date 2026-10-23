@@ -600,6 +600,7 @@ static const struct field fields[] = {
 	{ "gateway",		offsetof(struct install_answer, gateway),	0, v_host },
 	{ "dns",		offsetof(struct install_answer, dns),		0, v_dns },
 	{ "allow_hotplug",	offsetof(struct install_answer, allow_hotplug),	0, v_yesno },
+	{ "points",		offsetof(struct install_answer, points),	0, v_yesno },
 	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
 	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
@@ -1109,6 +1110,14 @@ answer_parse(const char *path, struct install_answer *ans)
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
 	answer_default(&ans->allow_hotplug, "no");
+	/* A home's points: the monitor's, a dom0's (byol's home is a dir). */
+	if (ans->points != NULL && !dom0) {
+		warnx("%s: points are for a dom0 with worlds", path);
+		answer_free(ans);
+		return (-1);
+	}
+	if (dom0)
+		answer_default(&ans->points, "yes");
 	/*
 	 * Swap is the appliance's: partition 2 of its disk, or none; filled
 	 * or left as the disk had it.
@@ -1157,6 +1166,7 @@ answer_free(struct install_answer *ans)
 	free(ans->gateway);
 	free(ans->dns);
 	free(ans->allow_hotplug);
+	free(ans->points);
 	free(ans->swap);
 	free(ans->swap_fill);
 	free(ans->packages);

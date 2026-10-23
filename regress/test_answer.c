@@ -131,7 +131,8 @@ test_worlds(void)
 	    streq(ans.world[1].packages, "shell,rescue") &&
 	    streq(ans.world[1].isolation, "container") &&
 	    streq(ans.world[2].isolation, "vm") &&
-	    streq(ans.network, "dhcp") && streq(ans.allow_hotplug, "no"),
+	    streq(ans.network, "dhcp") && streq(ans.allow_hotplug, "no") &&
+	    streq(ans.points, "yes"),
 	    "worlds: A/B, rescue and decoy parse, with their defaults");
 	answer_free(&ans);
 	check(parse(D W4, &ans) == 0 && streq(ans.swap, "auto"),
@@ -168,6 +169,11 @@ test_worlds(void)
 	    !parses(D W4 "swap_fill = no\nswap_fill = no\n"),
 	    "swap_fill: empty, 1, YES and a second one are refused");
 	check(!parses(B "swap_fill = yes\n"), "swap_fill: refused for a byol");
+	check(parse(D W4 "points = no\n", &ans) == 0 &&
+	    streq(ans.points, "no"), "points = no is taken");
+	answer_free(&ans);
+	check(!parses(D W4 "points = 0\n") && !parses(B "points = yes\n"),
+	    "points: 0 refused, and refused for a byol");
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
 	/*
 	 * Each world's own share, each session in it

@@ -447,6 +447,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 #endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
+	/* A home's points, each hour (doc/design-timemachine.md): off. */
+	if (strcmp(ans->points, "no") == 0)
+		fprintf(f, "points\t\t\t= 0\n");
 	/*
 	 * A network: an A/B world's net VM takes the wired NIC the monitor
 	 * picks (net_uplink = auto), and the dom0 takes no lease; the rescue

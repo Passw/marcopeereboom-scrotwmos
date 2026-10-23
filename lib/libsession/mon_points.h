@@ -65,10 +65,10 @@ size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep);
 
 /*
  * The points of one home in the store: each hour from `from` to `to`
- * named by name() (the monitor's: keys_point_name under the world's
- * master, so the master stays in the monitor) and looked up, the ones
- * there into found[], newest first, at most max.  How many, or -1 when
- * name() refused one.
+ * named by name(arg, ...) (keys_point_name under the world's master: the
+ * monitor's own, which keeps the master in the monitor; swmtool's, arg
+ * the master it opened) and looked up, the ones there into found[],
+ * newest first, at most max.  How many, or -1 when name() refused one.
  */
 #define POINTS_NAME_LEN		32	/* keys_point_name's: an image's */
 #define POINTS_MAX		512
@@ -76,10 +76,19 @@ struct points_found {
 	time_t	hour;
 	char	name[POINTS_NAME_LEN + 1];
 };
-typedef int	(*points_name_fn)(const char *label, const char *hour,
-		    char out[POINTS_NAME_LEN + 1]);
-long	points_find(int store_fd, points_name_fn name, const char *label,
-	    time_t from, time_t to, struct points_found *found, size_t max);
+typedef int	(*points_name_fn)(const void *arg, const char *label,
+		    const char *hour, char out[POINTS_NAME_LEN + 1]);
+long	points_find(int store_fd, points_name_fn name, const void *arg,
+	    const char *label, time_t from, time_t to,
+	    struct points_found *found, size_t max);
+
+/*
+ * The store's one time (doc/design-timemachine.md, "The store's one
+ * time, kept"): the oldest modify time of the store and its files, a
+ * point's .part passed over.  The first hour a point can have.  0, or
+ * -1 (the store not read).
+ */
+int	points_oldest(int store_fd, struct timespec *ts);
 
 /*
  * 1 when the files a and b have every block in the same place (a clone

@@ -203,6 +203,7 @@
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 
@@ -1404,7 +1405,8 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_passwd[] = "passwd",
 		w_add[] = "add", w_update[] = "update-root",
 		w_repo[] = "--repo",
-		w_rw[] = "--rw",
+		w_rw[] = "--rw", w_open[] = "open", w_point[] = "--point",
+		w_points[] = "points",
 		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
 		w_unlock[] = "unlock", w_firmware[] = "firmware",
 		w_refresh[] = "refresh";
@@ -3385,7 +3387,7 @@ open_run(const char *log, const char *espdev, const char *pf,
 }
 
 /* The swmtool open and close legs, by bit; each set is a leg that failed. */
-#define OPEN_LEGS	8
+#define OPEN_LEGS	9
 static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open: read-only, the root's mark, the home; no write",
 	"swmtool open refused: open twice; add refused while open",
@@ -3395,17 +3397,110 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open refused: a wrong password, a root in use",
 	"swmtool open: a VM world, its one image at root",
 	"swmtool close: a node not open's removed alone, its mapping kept",
+	"swmtool points, open --point: the hour's point, read-only, closed",
 };
+
+/*
+ * swmtool open --point at hour h (NULL: none) of user, its output to
+ * dir/<log>; its exit status.
+ */
+static int
+point_run(const char *log, const char *espdev, const char *pf,
+    const char *h, const char *user, int rw)
+{
+	char	*av[12];
+	int	 n = 0;
+
+	av[n++] = swmtool;
+	av[n++] = h != NULL ? w_open : w_points;
+	if (rw)
+		av[n++] = w_rw;
+	if (h != NULL) {
+		av[n++] = w_point;
+		av[n++] = (char *)h;
+	}
+	av[n++] = w_esp;
+	av[n++] = (char *)espdev;
+	av[n++] = w_passwords;
+	av[n++] = (char *)pf;
+	av[n++] = (char *)user;
+	av[n] = NULL;
+	return (run_log(log, NULL, NULL, av));
+}
+
+/*
+ * A point of marco's home, as the monitor takes one: the image copied
+ * into the store under this hour's name; then a file into the home, so
+ * the point holds the home before it.  swmtool points lists the hour;
+ * open --point mounts the point read-only at /mnt/marco/point without
+ * the file, the home with it, and a write to the point is refused; close
+ * takes it down with the rest.  An hour with no point opens nothing; a
+ * word not an hour is refused.  The point removed after.  0, or -1.
+ */
+static int
+point_legs(const char *espdev, const char *store, const char *pf,
+    const uint8_t master[KEYS_MASTER_LEN], const char *home, int maps)
+{
+	struct stat	sb;
+	char		h[POINTS_HOUR_LEN + 1], pn[KEYS_POINT_NAME_LEN + 1];
+	char		want[64];
+	off_t		left;
+	ssize_t		n;
+	int		in = -1, out = -1, fd, ok;
+
+	ok = points_hour(time(NULL), h) == 0 && keys_point_name(master,
+	    home, h, pn) == 0 && (in = openat(AT_FDCWD, store, O_RDONLY |
+	    O_DIRECTORY)) >= 0;
+	if (ok) {
+		fd = openat(in, home, O_RDONLY | O_CLOEXEC);
+		out = openat(in, pn, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+		    0600);
+		ok = fd >= 0 && out >= 0 && fstat(fd, &sb) == 0;
+		for (left = ok ? sb.st_size : 0; ok && left > 0; left -= n)
+			ok = (n = copy_file_range(fd, NULL, out, NULL,
+			    (size_t)left, 0)) > 0;
+		if (fd >= 0)
+			(void)close(fd);
+		if (out >= 0)
+			ok = close(out) == 0 && ok;
+	}
+	ok = ok && open_run("lp0", espdev, pf, "open", users[0], passes[0],
+	    1) == 0 && (fd = open("/mnt/marco/home/after-point", O_WRONLY |
+	    O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
+	    open_run("lp1", espdev, pf, "close", users[0], "", 0) == 0;
+	(void)snprintf(want, sizeof(want), "%s  ", h);
+	ok = ok && point_run("lp2", espdev, pf, NULL, users[0], 0) == 0 &&
+	    logged("lp2", want) && logged("lp2", "the newest is 0 h old");
+	ok = ok && point_run("lp3", espdev, pf, h, users[0], 0) == 0 &&
+	    logged("lp3", "its point of") &&
+	    stat("/mnt/marco/point", &sb) == 0 &&
+	    stat("/mnt/marco/home/after-point", &sb) == 0 &&
+	    stat("/mnt/marco/point/after-point", &sb) != 0 &&
+	    open("/mnt/marco/point/x", O_WRONLY | O_CREAT | O_CLOEXEC,
+	    0644) < 0 && errno == EROFS &&
+	    open_run("lp4", espdev, pf, "close", users[0], "", 0) == 0 &&
+	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
+	ok = ok && point_run("lp5", espdev, pf, "20000101T00Z", users[0],
+	    0) == 1 && stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
+	ok = ok && point_run("lp6", espdev, pf, "today", users[0], 0) == 2 &&
+	    logged("lp6", "not an hour");
+	if (in >= 0) {
+		(void)unlinkat(in, pn, 0);
+		(void)close(in);
+	}
+	return (ok && store_one_time(store) ? 0 : -1);
+}
 
 /*
  * The open legs, in a child in a mount namespace of its own with a tmpfs
  * on /mnt (what they open never reaches this host's): the store at
  * store under swmdata at smnt, the ESP espdev (SWM_EFI and SWM_STORE
- * set).  The failed legs' bits.
+ * set), marco's home image home.  The failed legs' bits.
  */
 static int
 open_legs(const char *espdev, const char *smnt, const char *store,
-    const uint8_t master[KEYS_MASTER_LEN], char roots[4][64])
+    const uint8_t master[KEYS_MASTER_LEN], char roots[4][64],
+    const char *home)
 {
 	struct stat	sb;
 	char		pf[600], got[600], img[600];
@@ -3493,6 +3588,8 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    access("/mnt/f2/.root", F_OK) == 0 || count_maps() != maps ||
 	    stat(store, &sb) != 0)
 		bad |= 1 << 7;
+	if (point_legs(espdev, store, pf, master, home, maps) != 0)
+		bad |= 1 << 8;
 	return (bad);
 }
 
@@ -3504,13 +3601,14 @@ open_legs(const char *espdev, const char *smnt, const char *store,
  * the packages in marco's root and not in marcob's, the root unmapped,
  * the store one time, the ESP's bytes as they were; swmtool update, xbps
  * first then every package, in A's, rescue's and the decoy's (a VM's,
- * by its world's master in wm); then each refusal.
+ * by its world's master in wm); then each refusal; open's legs, marco's
+ * home image home among them.
  */
 static void
 add_on_install(const char *espdev, const char *efi, const char *dev,
     const uint8_t disk[KEYS_DISK_KEY_LEN],
     const uint8_t master[KEYS_MASTER_LEN], char roots[4][64],
-    uint8_t wm[3][KEYS_MASTER_LEN])
+    const char *home, uint8_t wm[3][KEYS_MASTER_LEN])
 {
 	struct dmcrypt		 dcs;
 	uint64_t		 h0;
@@ -3882,7 +3980,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 
 		(void)fflush(stdout);
 		if ((op = fork()) == 0) {
-			st = open_legs(espdev, smnt, store, master, roots);
+			st = open_legs(espdev, smnt, store, master, roots,
+			    home);
 			(void)fflush(stdout);
 			_exit(st);
 		}
@@ -7760,6 +7859,23 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
+	TEST("points: on by default, no line; points = no, each slot's 0");
+	answer_at("np.conf", "us", FAKE_DISK, "UTC", REPO, "points = no\n");
+	b.answer = "np.conf";
+	ok = caught(build, &b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b.app.nslot; i++)
+		ok = strstr(b.app.conf[i], "\npoints\t\t\t= 0\n") != NULL;
+	unbuild(&b);
+	b.answer = "a.conf";
+	ok = ok && caught(build, &b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b.app.nslot; i++)
+		ok = strstr(b.app.conf[i], "\npoints") == NULL;
+	unbuild(&b);
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
 	/* install.c's machine_firmware: the firmware after the passwords. */
 	TEST("the firmware fetched last: the disk laid out again, the ESP its");
 	ok = caught(build, &b, buf, sizeof(buf)) == 0;
@@ -10307,7 +10423,7 @@ main(int argc, char **argv)
 			passwd_on_install(espdev, efi, mnt);
 			if (named)
 				add_on_install(espdev, efi, dev, disk,
-				    master[0], roots, master);
+				    master[0], roots, homes[0], master);
 
 			/* The hook, off a loop device: not honoured. */
 			TEST("swmtool update-boot off a loop device: no hook");

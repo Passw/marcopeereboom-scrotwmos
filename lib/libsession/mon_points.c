@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -164,8 +165,9 @@ points_keep(const time_t *t, size_t n, time_t now, int *keep)
 }
 
 long
-points_find(int store_fd, points_name_fn name, const char *label,
-    time_t from, time_t to, struct points_found *found, size_t max)
+points_find(int store_fd, points_name_fn name, const void *arg,
+    const char *label, time_t from, time_t to, struct points_found *found,
+    size_t max)
 {
 	struct stat	st;
 	char		hour[POINTS_HOUR_LEN + 1];
@@ -175,13 +177,47 @@ points_find(int store_fd, points_name_fn name, const char *label,
 	from -= from % 3600;
 	for (t = to - to % 3600; t >= from && n < max; t -= 3600) {
 		if (points_hour(t, hour) != 0 ||
-		    name(label, hour, found[n].name) != 0)
+		    name(arg, label, hour, found[n].name) != 0)
 			return (-1);
 		if (fstatat(store_fd, found[n].name, &st,
 		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode))
 			found[n++].hour = t;
 	}
 	return ((long)n);
+}
+
+int
+points_oldest(int store_fd, struct timespec *ts)
+{
+	struct dirent	*de;
+	struct stat	 st;
+	DIR		*d;
+	size_t		 len;
+	int		 dfd;
+
+	if (fstat(store_fd, &st) != 0 ||
+	    (dfd = fcntl(store_fd, F_DUPFD_CLOEXEC, 3)) < 0)
+		return (-1);
+	if ((d = fdopendir(dfd)) == NULL) {
+		(void)close(dfd);
+		return (-1);
+	}
+	/* The dup shares the offset: an earlier scan left it at the end. */
+	rewinddir(d);
+	*ts = st.st_mtim;
+	while ((de = readdir(d)) != NULL) {
+		len = strlen(de->d_name);
+		if ((len > 5 && strcmp(de->d_name + len - 5, ".part") == 0) ||
+		    fstatat(store_fd, de->d_name, &st,
+		    AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode))
+			continue;
+		if (st.st_mtim.tv_sec < ts->tv_sec ||
+		    (st.st_mtim.tv_sec == ts->tv_sec &&
+		    st.st_mtim.tv_nsec < ts->tv_nsec))
+			*ts = st.st_mtim;
+	}
+	(void)closedir(d);
+	return (0);
 }
 
 /*

@@ -61,6 +61,7 @@
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
+#include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/sysfs.h"	/* sys_uevent: the ESP's PARTUUID */
@@ -2730,9 +2731,10 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		goto out;
 	fprintf(f, "base = dom0\nkeyboard = us\ndisk = only\ntimezone = UTC\n"
 	    "network = dhcp\nrepo = %s\nhostname = %.*s\n"
-	    "allow_hotplug = %s\n", in->repo, (int)c->len[KEYS_CONFIG_HOST],
-	    (const char *)c->f[KEYS_CONFIG_HOST], strstr(conf,
-	    "\nallow_hotplug\t\t= 1\n") != NULL ? "yes" : "no");
+	    "allow_hotplug = %s\npoints = %s\n", in->repo,
+	    (int)c->len[KEYS_CONFIG_HOST], (const char *)c->f[KEYS_CONFIG_HOST],
+	    strstr(conf, "\nallow_hotplug\t\t= 1\n") != NULL ? "yes" : "no",
+	    strstr(conf, "\npoints\t\t\t= 0\n") != NULL ? "no" : "yes");
 	(void)plan_world(f, in->repo);
 	if (fclose(f) != 0)
 		goto out;
@@ -2906,15 +2908,48 @@ gpu_recs_del(const char *swmdata, const uint8_t master[KEYS_MASTER_LEN])
 	return (rc);
 }
 
+/* points_find's names: keys_point_name under the master swmtool opened. */
+static int
+add_point_name(const void *master, const char *label, const char *hour,
+    char out[POINTS_NAME_LEN + 1])
+{
+	return (keys_point_name(master, label, hour, out));
+}
+
+/*
+ * The points of the home label under master (doc/design-timemachine.md),
+ * removed: each hour's name made from the store's one time on, as the
+ * monitor makes it, and unlinked.  0, or -1 said.
+ */
+static int
+world_points_del(int sfd, const uint8_t *master, const char *label)
+{
+	static struct points_found	 f[POINTS_MAX];
+	struct timespec			 one;
+	long				 n, i;
+	int				 rc = 0;
+
+	if (points_oldest(sfd, &one) != 0 || (n = points_find(sfd,
+	    add_point_name, master, label, one.tv_sec, time(NULL) +
+	    POINTS_HOURLY, f, POINTS_MAX)) < 0) {
+		warnx("world: its points not found: they stay");
+		return (-1);
+	}
+	for (i = 0; i < n; i++)
+		if (unlink_said(sfd, f[i].name, "a point of the world") != 0)
+			rc = -1;
+	return (rc);
+}
+
 /*
  * A world removed by its slots' credentials (from in->newfile or asked),
  * never the opener's: its slots out of keys.wrap first, the commit (*wrote
  * set); then its blobs on the ESP, each image its configs name, its
- * kernel store, and its held GPUs' records and notes in swmdata
- * (gpu_recs_del).  Its share, the image and the blob naming it, stays
- * (share data is never deleted) -- and is opened by nothing:
- * its key, sealed under the world's master, goes with the world's slots.
- * 0, 1 refused (said), or -1.
+ * kernel store, its homes' points, and its held GPUs' records and notes
+ * in swmdata (gpu_recs_del).  Its share, the image and the blob naming
+ * it, stays (share data is never deleted) -- and is opened by
+ * nothing: its key, sealed under the world's master, goes with the
+ * world's slots.  0, 1 refused (said), or -1.
  */
 static int
 world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
@@ -2932,6 +2967,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	const char		*v;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, nlab = 0, vl, j;
+	int			 home[4 * SESSION_MAX];
 	int			 n, s, idx[UPGRADE_SLOTS], renamed = 0, late = 0;
 	int			 rc = 1;
 
@@ -2993,9 +3029,11 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 				memcpy(img, v, vl);
 				img[vl] = '\0';
 				if ((b = strrchr(img, '/')) != NULL &&
-				    session_image_label_valid(b + 1))
+				    session_image_label_valid(b + 1)) {
+					home[nlab] = l[8] == 'h';
 					(void)strlcpy(lab[nlab++], b + 1,
 					    sizeof(lab[0]));
+				}
 			}
 		explicit_bzero(conf, strlen(conf));
 		free(conf);
@@ -3032,7 +3070,9 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 			    name, "a blob of the world") != 0)
 				rc = -1;
 	for (j = 0; j < nlab; j++)
-		if (unlink_said(sfd, lab[j], "an image of the world") != 0)
+		if (unlink_said(sfd, lab[j], "an image of the world") != 0 ||
+		    (home[j] && world_points_del(sfd, k->master[1],
+		    lab[j]) != 0))
 			rc = -1;
 	if (gpu_recs_del(in->swmdata, k->master[1]) != 0)
 		rc = -1;
@@ -3223,6 +3263,9 @@ struct add_in {
 	size_t		 npkg;
 	int		 lex, sfd;	/* the store */
 	int		 open, rw;	/* swmtool open, --rw */
+	int		 points;	/* swmtool points: the list */
+	const char	*pt;		/* open --point's hour */
+	char		 ptname[POINTS_NAME_LEN + 1];	/* its point */
 	int		 update;	/* swmtool update: every package */
 	int		 unlock;	/* swmtool unlock: swmdata */
 	char		 fstab[KEYS_CONFIG_FSTAB_MAX + 1];	/* unlock's */
@@ -3319,6 +3362,56 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 }
 
 /*
+ * swmtool points: the world's home's points, newest first, each its hour
+ * in UTC (open --point's word) and in local time; the newest's age.  From
+ * the store's one time on: no point is older.  0, or -1 said.
+ */
+static int
+add_points(struct add_in *in, const uint8_t *master)
+{
+	static struct points_found	 f[POINTS_MAX];
+	struct timespec			 one;
+	struct tm			 tm;
+	char				 h[POINTS_HOUR_LEN + 1], loc[64];
+	time_t				 now = time(NULL);
+	long				 n, i;
+	int				 sfd;
+
+	if (in->home[0] == '\0') {
+		warnx("points: the world has no home, so no points");
+		return (-1);
+	}
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || points_oldest(sfd, &one) != 0) {
+		warn("points: the store");
+		if (sfd >= 0)
+			(void)close(sfd);
+		return (-1);
+	}
+	n = points_find(sfd, add_point_name, master, in->home +
+	    sizeof(SESSION_IMAGE_ROOT), one.tv_sec, now + POINTS_HOURLY, f,
+	    POINTS_MAX);
+	(void)close(sfd);
+	if (n < 0) {
+		warnx("points: the points' names");
+		return (-1);
+	}
+	if (n == 0)
+		printf("no points\n");
+	for (i = 0; i < n; i++) {
+		if (points_hour(f[i].hour, h) != 0 || localtime_r(&f[i].hour,
+		    &tm) == NULL || strftime(loc, sizeof(loc),
+		    "%Y-%m-%d %H:%M %Z", &tm) == 0)
+			return (-1);
+		printf("%s  %s\n", h, loc);
+	}
+	if (n > 0 && now >= f[0].hour)
+		printf("the newest is %lld h old\n",
+		    (long long)(now - f[0].hour) / 3600);
+	return (0);
+}
+
+/*
  * On the ESP, which it only reads: the world opened, its config read and
  * wiped, the username wiped; the root flocked (as a session maps it),
  * mapped and mounted into in, the master wiped.  0, or -1 said.
@@ -3394,8 +3487,18 @@ add_on(int espfd, void *arg)
 		warnx("no root: refused");
 		goto out;
 	}
+	if (in->points) {
+		rc = add_points(in, master);
+		goto out;
+	}
 	/* open's keys: the root's from the master, the home's sealed. */
 	if (in->open) {
+		if (in->pt != NULL && (in->home[0] == '\0' ||
+		    keys_point_name(master, in->home +
+		    sizeof(SESSION_IMAGE_ROOT), in->pt, in->ptname) != 0)) {
+			warnx("open: the world has no home, so no points");
+			goto out;
+		}
 		if (keys_data_key(master, label, in->keys) != 0 ||
 		    (in->home[0] != '\0' && (blob_open(espfd, master,
 		    KEYS_BLOB_HOME, NULL, UPGRADE_SLOTS, KEYS_HOME_KEY_LEN +
@@ -3687,8 +3790,13 @@ upgrade_fill_jail(const char *mnt, const char *const *av)
 	return (rc);
 }
 
-/* An open world's two images: top/<part>, its node top/.<part>. */
-static const char *const	add_part[] = { "root", "home" };
+/*
+ * An open world's images: top/<part>, its node top/.<part>; the point,
+ * open --point's, the home's at an hour, read-only.
+ */
+#define ADD_PARTS	3
+static const char *const	add_part[ADD_PARTS] = { "root", "home",
+    "point" };
 
 /*
  * The world open at top closed: each image unmounted, never lazily (one
@@ -3704,7 +3812,7 @@ add_close(const char *top)
 	ssize_t		 n = -1;
 	int		 k, fd, rc = 0;
 
-	for (k = 0; k < 2; k++, n = -1) {
+	for (k = 0; k < ADD_PARTS; k++, n = -1) {
 		memset(&dc, 0, sizeof(dc));
 		dc.img_fd = dc.loop_fd = -1;
 		(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
@@ -3750,15 +3858,19 @@ add_close(const char *top)
 /*
  * swmtool open: in's world at top/{root,home}, read-only unless in->rw,
  * in rescue's namespace; mapped by dmcrypt_open, the loop holds the flock
- * while the mapping lives.  top/.store names the store.  0, or 1 said.
+ * while the mapping lives.  --point's at top/point under the home's key,
+ * always read-only: the file opened so, so mapped read-only, and mounted
+ * with no log replay and beside the home's UUID.  top/.store names the
+ * store.  0, or 1 said.
  */
 static int
 add_open(struct add_in *in, const char *esp, const char *efi,
     const char *top)
 {
 	struct dmcrypt	 dc;
+	const char	*img;
 	char		 d[PATH_MAX], n[PATH_MAX];
-	int		 k, fd, ns, made, rc;
+	int		 k, pt, fd, ns, made, rc;
 
 	if ((in->keys = provision_pages(2 * KEYS_DATA_KEY_LEN, "the keys")) ==
 	    NULL || (ns = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC)) < 0)
@@ -3773,16 +3885,22 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 	if (!made || (in->sfd = open(in->store, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		rc = 1;
-	for (k = 0; rc == 0 && k < 2 && (k == 0 || in->home[0] != '\0'); k++) {
+	for (k = 0; rc == 0 && k < ADD_PARTS; k++) {
+		pt = k == 2;
+		if ((k == 1 && in->home[0] == '\0') ||
+		    (pt && in->ptname[0] == '\0'))
+			continue;
+		img = pt ? in->ptname : (k ? in->home : in->img) +
+		    sizeof(SESSION_IMAGE_ROOT);
 		(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
 		(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[k]);
-		if (mkdir(d, 0755) != 0 || (fd = openat(in->sfd, (k ? in->home :
-		    in->img) + sizeof(SESSION_IMAGE_ROOT), O_RDWR | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0 || dmcrypt_open(fd, in->keys + k *
-		    KEYS_DATA_KEY_LEN, KEYS_DATA_KEY_LEN,
-		    DMCRYPT_LUKS2_OFFSET_SECTORS, n, DMCRYPT_OPEN_PREFIX,
-		    &dc) != 0 || mount(n, d, "xfs", (in->rw ? 0 : MS_RDONLY) |
-		    MS_NOSUID | MS_NODEV, NULL) != 0) {
+		if (mkdir(d, 0755) != 0 || (fd = openat(in->sfd, img, (pt ?
+		    O_RDONLY : O_RDWR) | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+		    dmcrypt_open(fd, in->keys + (k ? KEYS_DATA_KEY_LEN : 0),
+		    KEYS_DATA_KEY_LEN, DMCRYPT_LUKS2_OFFSET_SECTORS, n,
+		    DMCRYPT_OPEN_PREFIX, &dc) != 0 || mount(n, d, "xfs",
+		    (in->rw && !pt ? 0 : MS_RDONLY) | MS_NOSUID | MS_NODEV, pt ?
+		    "norecovery,nouuid" : NULL) != 0) {
 			warn("open: the %s: in use, or does not open",
 			    add_part[k]);
 			rc = 1;
@@ -3795,8 +3913,9 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 	if (made && rc != 0)
 		(void)add_close(top);
 	else if (rc == 0)
-		printf("the world is open, read-%s, at %s\n", in->rw ? "write" :
-		    "only", top);
+		printf("the world is open, read-%s, at %s%s%s\n", in->rw ?
+		    "write" : "only", top, in->pt != NULL ? "; its point of " :
+		    "", in->pt != NULL ? in->pt : "");
 	return (rc);
 }
 
@@ -4299,6 +4418,7 @@ cmd_add(int argc, char **argv)
 {
 	struct add_in	 in;
 	struct prov_sig	 sig;
+	time_t		 t;
 	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
 	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
 	char		*kernp = NULL, ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
@@ -4315,9 +4435,21 @@ cmd_add(int argc, char **argv)
 	in.open = strcmp(argv[0], "open") == 0;
 	in.update = strcmp(argv[0], "update-root") == 0;
 	in.unlock = strcmp(argv[0], "unlock") == 0;
+	in.points = strcmp(argv[0], "points") == 0;
 	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
 		argc--;
 		argv++;
+	}
+	/* open --point's hour, as swmtool points says it: a point read-only. */
+	if (in.open && argc > 3 && strcmp(argv[1], "--point") == 0) {
+		if (points_hour_parse(argv[2], &t) != 0) {
+			warnx("open: --point %s: not an hour as swmtool points "
+			    "says one", argv[2]);
+			return (2);
+		}
+		in.pt = argv[2];
+		argc -= 2;
+		argv += 2;
 	}
 	for (i = 1; i + 2 < argc && argv[i][0] == '-'; i++)
 		if (strcmp(argv[i], "--passwords") == 0)
@@ -4338,13 +4470,14 @@ cmd_add(int argc, char **argv)
 	    answer_valid_world_name(argv[i + 2]) ? 3 : 0;
 	/* open's and close's world, at /mnt/<user>: a name, not a path. */
 	if (i >= argc || argv[i][0] == '-' || (sh ? n == 0 || i + n != argc :
-	    in.open || shut || in.unlock || in.update ? i + 1 != argc ||
+	    in.open || shut || in.unlock || in.update || in.points ?
+	    i + 1 != argc ||
 	    argv[i][0] == '.' || argv[i][0] == '\0' ||
 	    strchr(argv[i], '/') != NULL :
 	    i + 2 > argc) || (in.repo != NULL && (in.open || shut || sh ||
-	    in.unlock ||
+	    in.unlock || in.points ||
 	    !answer_valid("repo", in.repo))) || (in.sess != NULL &&
-	    (in.open || shut || sh || in.unlock || in.update ||
+	    (in.open || shut || sh || in.unlock || in.update || in.points ||
 	    !answer_valid_world_name(in.sess)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] [--session <name>] <user> "
@@ -4352,8 +4485,12 @@ cmd_add(int argc, char **argv)
 		    "       swmtool update-root [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] [--kernels <dir|url>] "
 		    "<user>\n"
-		    "       swmtool open [--rw] [--passwords <file>] "
-		    "[--esp <dev>] <user>\n       swmtool close <user>\n"
+		    "       swmtool open [--rw] [--point <hour>] "
+		    "[--passwords <file>]\n"
+		    "                    [--esp <dev>] <user>\n"
+		    "       swmtool close <user>\n"
+		    "       swmtool points [--passwords <file>] [--esp <dev>] "
+		    "<user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
 		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "
@@ -4392,8 +4529,8 @@ cmd_add(int argc, char **argv)
 	if (sh)
 		return (share_run(argv + i, passfile, esp, efi, in.store));
 	/* add's and update's: the worlds' repo, bound into the jail. */
-	if (!in.open && !in.unlock && (in.own = own_repo(esp, 0, &ownp)) ==
-	    NULL) {
+	if (!in.open && !in.unlock && !in.points && (in.own = own_repo(esp,
+	    0, &ownp)) == NULL) {
 		free(ownp);
 		return (1);
 	}
@@ -4402,8 +4539,8 @@ cmd_add(int argc, char **argv)
 	    ktmp)) == NULL)
 		goto out;
 	/* No --repo, and the password asked, not read: the repo asked too. */
-	if (!in.open && !in.unlock && passfile == NULL && in.repo == NULL &&
-	    (asked = repo_ask()) != NULL)
+	if (!in.open && !in.unlock && !in.points && passfile == NULL &&
+	    in.repo == NULL && (asked = repo_ask()) != NULL)
 		in.repo = asked;
 	/* The password: passfile's one line, the user's, or asked. */
 	if ((in.user = cred_keep(argv[i], &ulen)) == NULL)
@@ -4423,7 +4560,9 @@ cmd_add(int argc, char **argv)
 		}
 		appliance_passfile_free(buf);
 	}
-	if ((in.open || in.unlock) && in.pass != NULL &&
+	if (in.points && in.pass != NULL)
+		rc = upgrade_mounted(esp, efi, add_on, &in) != 0;
+	else if ((in.open || in.unlock) && in.pass != NULL &&
 	    provision_hold(&sig) == 0) {
 		rc = in.unlock ? add_unlock(&in, esp, efi) : add_open(&in, esp,
 		    efi, top);
@@ -4432,7 +4571,7 @@ cmd_add(int argc, char **argv)
 		rc = add_roots(&in, esp, efi);
 	if (rc == 0 && in.update)
 		printf("swmtool: package update complete\n");
-	else if (rc == 0 && !in.open && !in.unlock)
+	else if (rc == 0 && !in.open && !in.unlock && !in.points)
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf("%s: ok\n", in.pkg[i]);
 out:

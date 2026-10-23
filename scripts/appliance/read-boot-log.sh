@@ -30,7 +30,10 @@
 #   env: READ_HOME=1  also open the world's home -- the image the slot's own
 #        sealed config names (keys_open_disk -c), its name random --
 #        read-only with the home key, and list the home into
-#        <outdir>/home.ls: what the session wrote there.
+#        <outdir>/home.ls: what the session wrote there; the home's
+#        points (keys_open_disk -p) into <outdir>/points.list, the newest
+#        opened read-only under the home key and listed into
+#        <outdir>/point.ls.
 #   env: READ_KERNELS=1  also open the world's kernel store -- the image
 #        its master names (keys_open_disk -k) -- read-only with its key,
 #        and copy its kernel/index to <outdir>/kernels.index and its
@@ -62,6 +65,7 @@ W=$(mktemp -d /var/tmp/swm-bootlog.XXXXXX)
 MAP="swm-bootlog-$$"
 HMAP="swm-bootlog-home-$$"
 KMAP="swm-bootlog-kern-$$"
+PMAP="swm-bootlog-point-$$"
 LOOP=""
 # A mapping closed, waiting out udev's probe of it: a close while udev
 # still holds it says busy, and the image under it would stay open.
@@ -79,6 +83,8 @@ close_map() {
 cleanup() {
 	umount "$W/kern" 2>/dev/null || true
 	cryptsetup close "$KMAP" 2>/dev/null || true
+	umount "$W/point" 2>/dev/null || true
+	cryptsetup close "$PMAP" 2>/dev/null || true
 	umount "$W/home" 2>/dev/null || true
 	close_map "$HMAP"
 	umount "$W/swm" 2>/dev/null || true
@@ -91,7 +97,7 @@ cleanup() {
 	rm -rf "$W"
 }
 trap cleanup EXIT INT TERM HUP
-mkdir -p "$W/esp" "$W/swm" "$W/home" "$W/kern"
+mkdir -p "$W/esp" "$W/swm" "$W/home" "$W/kern" "$W/point"
 
 # swmdata by its GPT name, not its number: partition 2 on the stick, 3 on a
 # disk the installer laid down with swap.  The ESP is partition 1 on both.
@@ -168,6 +174,20 @@ fi
 if [ -n "${READ_HOME:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \
 	    "$W/swm/images/$HOME_IMG" "$HMAP"
+	# The home's points, the monitor's (doc/design-timemachine.md): a
+	# line each, newest first, "<hour> <name>"; the newest opened under
+	# the home key as the home is, read-only, its log not replayed.
+	"$TOOL" -p "$W/esp" "$USER_" "$W/swm/images" "$HOME_IMG" \
+	    > "$OUTDIR/points.list"
+	_pt=$(sed -n '1s/^[^ ]* //p' "$OUTDIR/points.list")
+	if [ -n "$_pt" ]; then
+		cryptsetup open --readonly --type luks2 \
+		    --volume-key-file "$W/home.key" "$W/swm/images/$_pt" "$PMAP"
+		mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
+		    "/dev/mapper/$PMAP" "$W/point"
+		(cd "$W/point" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
+		    sort) > "$OUTDIR/point.ls"
+	fi
 	shred -u "$W/home.key" 2>/dev/null || rm -f "$W/home.key"
 	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
 	    "/dev/mapper/$HMAP" "$W/home"
@@ -183,6 +203,9 @@ if [ -n "${READ_HOME:-}" ]; then
 		[ -f "$W/home/$_p" ] && [ ! -L "$W/home/$_p" ] || continue
 		cp -p "$W/home/$_p" "$OUTDIR/$_p"
 	done
+	chown "${SUDO_USER:-root}" "$OUTDIR/points.list" "$OUTDIR/point.ls" \
+	    2>/dev/null || true
+	chmod 0644 "$OUTDIR/points.list" "$OUTDIR/point.ls" 2>/dev/null || true
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
 	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" "$OUTDIR/share.probe" \
 	    "$OUTDIR/cg.probe" 2>/dev/null || true

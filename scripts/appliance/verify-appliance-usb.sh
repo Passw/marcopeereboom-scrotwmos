@@ -47,10 +47,13 @@
 #     decoy a VM whose disk is the mapped image, booted on the packaged
 #     guest-std blob the launcher verified, its guest answering the bus;
 #     foot + gvim spawn;
-#   a home's points: the monitor takes one as the home maps (the first
-#     slot, on a store with none); every points line is a point taken or
-#     an unchanged home, and the decoy, its home in its VM's image, has
-#     none (points_why);
+#   a home's points: the monitor takes one as the home maps, or finds
+#     this hour's there (the first slot); every points line is a point
+#     taken, an unchanged home or this hour's there, and the decoy, its
+#     home in its VM's image, has none (points_why); after the power
+#     button, the point read back off the store opens under the home key,
+#     read-only, and holds the home before the session's probes
+#     (point_open_why);
 #   the lock screen: lock, a wrong password is denied, the slot password
 #     is granted, and the screen changes each time (shots compared);
 #   the IOMMU: each boot runs behind an Intel vIOMMU (qemu_console
@@ -400,24 +403,46 @@ stale_why() {
 
 # <log> <first>: a home's points (doc/design-timemachine.md).  The monitor
 # takes one as a home maps; a later boot this same hour finds it there and
-# says nothing.  Every points line is a point taken or an unchanged home;
-# the first boot, on a store with none, takes one; a world with no home of
+# says so.  Every points line is a point taken, an unchanged home or this
+# hour's there; the first slot has one of this hour, taken or found (the
+# second pass runs on the first's store); a world with no home of
 # the monitor's (the decoy: its home is in its VM's image) has none.  Why
 # not, or nothing.
 points_why() {
 	tr -d '\r' < "$1" > "$W/pt.log"
 	_ph=$(grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ' \
 	    "$W/pt.log")
+	_here="this hour's is there"
+	_ok="a point taken|unchanged: no point|$_here"
 	_pb=$(grep -a 'monitor: points: ' "$W/pt.log" |
-	    grep -avE 'monitor: points: (a point taken|unchanged: no point)$')
+	    grep -avE "monitor: points: ($_ok)\$")
 	if [ -n "$_pb" ]; then
 		echo "$_pb" | sed 's/^/    points: /' >&2
 		echo "a points line not a point taken"
 	elif [ "$_ph" = 0 ] && grep -aq 'monitor: points: ' "$W/pt.log"; then
 		echo "points with no home of the monitor's"
 	elif [ "$_ph" != 0 ] && [ -n "$2" ] &&
-	    ! grep -aq 'monitor: points: a point taken$' "$W/pt.log"; then
+	    ! grep -aqE "monitor: points: (a point taken|$_here)\$" \
+	    "$W/pt.log"; then
 		echo "no point taken of the home"
+	fi
+}
+
+# <bootlog dir>: the point the monitor took as the home mapped, read back
+# (read-boot-log.sh): one at least; the newest opens under the home key
+# and mounts read-only, its log not replayed; it is the home -- its root
+# the session's, 0700 -- before the session wrote its probes, so the
+# home's mnt.probe is not in it.  Why not, or nothing.
+point_open_why() {
+	if [ ! -s "$1/points.list" ]; then
+		echo "no point of the home in the store"
+	elif [ ! -s "$1/point.ls" ] ||
+	    ! grep -Eq '^500001 500001 700 \.$' "$1/point.ls"; then
+		echo "the newest point does not open as the home"
+	elif ! grep -q ' \./mnt\.probe$' "$1/home.ls"; then
+		echo "no mnt.probe in the home to tell the point by"
+	elif grep -q ' \./mnt\.probe$' "$1/point.ls"; then
+		echo "the point holds this boot's mnt.probe: not taken at the map"
 	fi
 }
 
@@ -868,6 +893,10 @@ boot_world() {
 			sed 's/^/    times: /' "$W/bootlog/images.times" \
 			    2>/dev/null
 			_why="the image store's times are not one"
+		elif _pw=$(point_open_why "$W/bootlog") && [ -n "$_pw" ]; then
+			sed 's/^/    points: /' "$W/bootlog/points.list" \
+			    2>/dev/null
+			_why=$_pw
 		elif _pw=$(stale_why "$_t0" "$W/bootlog/mnt.probe" \
 		    "$W/bootlog/net.probe" "$W/bootlog/share.probe" \
 		    "$W/bootlog/cg.probe") &&
@@ -899,7 +928,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken and read back, the home before the probes, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

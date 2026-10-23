@@ -142,9 +142,11 @@ test_keep(void)
 
 /* A stand-in for keys_point_name: the label and the hour, readable. */
 static int
-fake_name(const char *label, const char *hour, char out[POINTS_NAME_LEN + 1])
+fake_name(const void *arg, const char *label, const char *hour,
+    char out[POINTS_NAME_LEN + 1])
 {
-	if (strcmp(label, "bad") == 0)
+	if (strcmp(label, "bad") == 0 || (arg != NULL && strcmp(arg,
+	    "key") != 0))
 		return (-1);
 	(void)snprintf(out, POINTS_NAME_LEN + 1, "%s-%s", label, hour);
 	return (0);
@@ -173,18 +175,59 @@ test_find(const char *self)
 	fd = openat(sfd, "o-20261023T13Z", O_CREAT | O_WRONLY, 0600);
 	(void)close(fd);
 	(void)mkdirat(sfd, "h-20261023T12Z", 0700);
-	n = points_find(sfd, fake_name, "h", NOW - 5 * HOUR, NOW + 1800, f, 8);
+	n = points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR, NOW + 1800,
+	    f, 8);
 	check(n == 2 && f[0].hour == NOW && f[1].hour == NOW - 3 * HOUR &&
 	    strcmp(f[0].name, "h-20261023T14Z") == 0,
 	    "find: its home's points, newest first, not a dir, no other's");
-	check(points_find(sfd, fake_name, "h", NOW - 5 * HOUR, NOW, f, 1) ==
-	    1 && f[0].hour == NOW, "find: at most max");
-	check(points_find(sfd, fake_name, "bad", NOW - HOUR, NOW, f, 8) == -1,
-	    "find: a name refused, -1");
+	check(points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR, NOW, f,
+	    1) == 1 && f[0].hour == NOW, "find: at most max");
+	check(points_find(sfd, fake_name, NULL, "bad", NOW - HOUR, NOW, f,
+	    8) == -1, "find: a name refused, -1");
+	check(points_find(sfd, fake_name, "key", "h", NOW - 5 * HOUR, NOW, f,
+	    8) == 2 && points_find(sfd, fake_name, "other", "h", NOW - HOUR,
+	    NOW, f, 8) == -1, "find: the caller's arg given to its name");
 	(void)unlinkat(sfd, "h-20261023T14Z", 0);
 	(void)unlinkat(sfd, "h-20261023T11Z", 0);
 	(void)unlinkat(sfd, "o-20261023T13Z", 0);
 	(void)unlinkat(sfd, "h-20261023T12Z", AT_REMOVEDIR);
+	(void)close(sfd);
+	(void)rmdir(d);
+}
+
+/* The oldest modify time of the store and its files; a .part not one. */
+static void
+test_oldest(const char *self)
+{
+	struct timespec	ts[2], got;
+	char		d[PATH_MAX], b[PATH_MAX];
+	int		sfd, fd, ok;
+
+	(void)snprintf(b, sizeof(b), "%s", self);
+	(void)snprintf(d, sizeof(d), "%s/points-oldest.XXXXXX", dirname(b));
+	if (mkdtemp(d) == NULL || (sfd = open(d, O_RDONLY | O_DIRECTORY)) <
+	    0) {
+		check(0, "oldest: a scratch store");
+		return;
+	}
+	fd = openat(sfd, "a", O_CREAT | O_WRONLY, 0600);
+	(void)close(fd);
+	fd = openat(sfd, "b.part", O_CREAT | O_WRONLY, 0600);
+	(void)close(fd);
+	ts[0].tv_nsec = ts[1].tv_nsec = 0;
+	ts[0].tv_sec = ts[1].tv_sec = NOW - HOUR;
+	(void)utimensat(sfd, "a", ts, 0);
+	ts[0].tv_sec = ts[1].tv_sec = NOW - 9 * HOUR;
+	(void)utimensat(sfd, "b.part", ts, 0);
+	ts[0].tv_sec = ts[1].tv_sec = NOW;
+	(void)futimens(sfd, ts);
+	ok = points_oldest(sfd, &got) == 0 && got.tv_sec == NOW - HOUR;
+	ts[0].tv_sec = ts[1].tv_sec = NOW - 2 * HOUR;
+	(void)futimens(sfd, ts);
+	check(ok && points_oldest(sfd, &got) == 0 && got.tv_sec ==
+	    NOW - 2 * HOUR, "oldest: a file's or the store's, a .part not");
+	(void)unlinkat(sfd, "a", 0);
+	(void)unlinkat(sfd, "b.part", 0);
 	(void)close(sfd);
 	(void)rmdir(d);
 }
@@ -198,6 +241,7 @@ main(int argc, char **argv)
 	test_room();
 	test_keep();
 	test_find(argv[0]);
+	test_oldest(argv[0]);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0);
 }

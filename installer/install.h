@@ -120,6 +120,8 @@ struct install_answer {
 	char	*dns;		/* static: "192.168.1.1" or "a,b"	*/
 	char	*allow_hotplug;	/* "yes"/"no" (default no): devices after
 				   boot, input and NICs alike		*/
+	char	*points;	/* "yes"/"no" (default yes): a home's
+				   points, each hour			*/
 	char	*swap;		/* dom0 with worlds: "auto" (default), "none",
 				   or a size, "8G"/"512M"		*/
 	char	*swap_fill;	/* dom0 with worlds: "yes" (default) fills
