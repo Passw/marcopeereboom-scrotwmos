@@ -6609,11 +6609,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	int			gfxvm_wait;	/* ms, monitor_gfxvm_tick */
 	int			scrub_wait;	/* ms, mon_scrub_tick */
 
-	/* Close unnecessary fds inherited from before fork. */
-	monitor_close_fds(ctl_fd, seat_fd, chan_fd, async_fd);
 	/*
-	 * The floor, before any record: after the sweep, which would close
-	 * the directory it keeps, and after monitor_disks_open mounted a
+	 * The floor, before any record: after monitor_disks_open mounted a
 	 * crypt swmdata.
 	 */
 	monitor_time_boot();
@@ -7229,6 +7226,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	if (monitor_time_dir != -1)
 		(void)close(monitor_time_dir);	/* else swmdata stays busy */
 	monitor_time_dir = -1;
+	if (monitor_gpu_dir != -1)
+		(void)close(monitor_gpu_dir);	/* on swmdata too */
+	monitor_gpu_dir = -1;
 	monitor_boot_log_more(1);
 
 	/*
@@ -7459,6 +7459,13 @@ privsep_init(void)
 		(void)close(sv[0]);
 		(void)close(nv[1]);
 		(void)close(av[1]);
+		/*
+		 * The sweep before monitor_disks_open: the mappings it
+		 * makes keep their fds (struct dmcrypt), and a sweep after
+		 * would close them, so a mapping's close at the end would
+		 * close whatever had their numbers since.
+		 */
+		monitor_close_fds(sv[1], seat_fd, nv[0], av[0]);
 		/*
 		 * Die when the launcher dies.  The monitor is root and
 		 * holds the sessions; orphaned, it would keep them and
