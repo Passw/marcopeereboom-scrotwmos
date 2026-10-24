@@ -99,6 +99,20 @@ int	points_oldest(int store_fd, struct timespec *ts);
 int	points_same(int a, int b);
 
 /*
+ * What a copy of b writes (doc/design-timemachine-place.md, "Copying"),
+ * to fn in order, adjacent runs of one kind merged: with a an earlier
+ * clone of b (the anchor), each run of b not where a has it -- data b
+ * holds elsewhere or a does not (data 1: read and write it), or a hole
+ * where a has data (data 0: punch it).  a -1: a whole copy into an empty
+ * file, b's data only.  Up to b's size; past it the caller truncates.
+ * 0; 1 when an extent's place is not known (fn may have had some runs:
+ * the caller starts again whole); -1 on an error or fn's nonzero.
+ */
+typedef int	(*points_range_fn)(void *arg, uint64_t off, uint64_t len,
+		    int data);
+int	points_ranges(int a, int b, points_range_fn fn, void *arg);
+
+/*
  * A point child's work (doc/design-timemachine.md, "Taking a point"), in
  * the store store_fd: with a name, skip it when newest is the same as the
  * image (UNCHANGED), else suspend the home's device dm with lockfs, clone

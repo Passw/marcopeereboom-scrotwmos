@@ -21,7 +21,7 @@
  */
 
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE		/* syncfs */
+#define _GNU_SOURCE		/* syncfs, SEEK_DATA */
 #endif
 
 #include "lib/libsession/mon_points.h"
@@ -251,7 +251,10 @@ points_map_fetch(struct points_map *m)
 	return (0);
 }
 
-/* The segment at m->off into *end, *data and *delta; 0, or -1. */
+/*
+ * The segment at m->off into *end, *data and *delta; 0, 1 when its place
+ * is not known, or -1.
+ */
 static int
 points_map_seg(struct points_map *m, uint64_t *end, int *data,
     int64_t *delta)
@@ -276,10 +279,10 @@ points_map_seg(struct points_map *m, uint64_t *end, int *data,
 			m->i++;
 			continue;
 		}
-		/* Not where it is, or not yet: count it as changed. */
+		/* Not where it is, or not yet: not known. */
 		if (e->fe_flags & (FIEMAP_EXTENT_UNKNOWN |
 		    FIEMAP_EXTENT_DELALLOC))
-			return (-1);
+			return (1);
 		if (e->fe_logical > m->off) {
 			*end = e->fe_logical;
 			*data = 0;
@@ -329,6 +332,116 @@ points_same(int a, int b)
 			rv = 0;
 		m[0].off = m[1].off = end[0] < end[1] ? end[0] : end[1];
 	}
+out:
+	free(m[0].fm);
+	free(m[1].fm);
+	return (rv);
+}
+
+/* A copy's run, held while the next segment continues it. */
+struct points_span {
+	points_range_fn	 fn;
+	void		*arg;
+	uint64_t	 off, len;
+	int		 data;
+};
+
+static int
+points_span_flush(struct points_span *s)
+{
+	if (s->len != 0 && s->fn(s->arg, s->off, s->len, s->data) != 0)
+		return (-1);
+	s->len = 0;
+	return (0);
+}
+
+static int
+points_span_add(struct points_span *s, uint64_t off, uint64_t len, int data)
+{
+	if (s->len != 0 && s->data == data && s->off + s->len == off) {
+		s->len += len;
+		return (0);
+	}
+	if (points_span_flush(s) != 0)
+		return (-1);
+	s->off = off;
+	s->len = len;
+	s->data = data;
+	return (0);
+}
+
+/* A whole copy: b's data, by SEEK_DATA and SEEK_HOLE. */
+static int
+points_ranges_whole(int b, uint64_t size, struct points_span *s)
+{
+	off_t	d, h;
+
+	for (h = 0; (uint64_t)h < size; ) {
+		if ((d = lseek(b, h, SEEK_DATA)) < 0)
+			return (errno == ENXIO ? 0 : -1);
+		if ((h = lseek(b, d, SEEK_HOLE)) < 0)
+			return (-1);
+		if ((uint64_t)h > size)
+			h = (off_t)size;
+		if (points_span_add(s, (uint64_t)d, (uint64_t)(h - d), 1) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+int
+points_ranges(int a, int b, points_range_fn fn, void *arg)
+{
+	struct points_map	m[2];
+	struct points_span	s;
+	struct stat		st[2];
+	uint64_t		end[2], e;
+	int64_t			delta[2] = { 0, 0 };
+	int			data[2], k, r, rv = -1;
+
+	memset(&s, 0, sizeof(s));
+	s.fn = fn;
+	s.arg = arg;
+	if (fstat(b, &st[1]) != 0 || (a >= 0 && fstat(a, &st[0]) != 0))
+		return (-1);
+	if (a < 0)
+		return (points_ranges_whole(b, (uint64_t)st[1].st_size,
+		    &s) != 0 ? -1 : points_span_flush(&s));
+	memset(m, 0, sizeof(m));
+	for (k = 0; k < 2; k++) {
+		m[k].fd = k == 0 ? a : b;
+		m[k].size = (uint64_t)st[k].st_size;
+		if ((m[k].fm = calloc(1, sizeof(struct fiemap) +
+		    POINTS_FIEMAP_N * sizeof(struct fiemap_extent))) == NULL)
+			goto out;
+		if (m[k].size == 0)
+			m[k].last = 1;		/* FIEMAP takes no empty range */
+		else if (points_map_fetch(&m[k]) != 0)
+			goto out;
+	}
+	while (m[1].off < m[1].size) {
+		if (m[0].off >= m[0].size) {
+			end[0] = m[1].size;	/* past a's end: a hole */
+			data[0] = 0;
+		} else if ((r = points_map_seg(&m[0], &end[0], &data[0],
+		    &delta[0])) != 0) {
+			rv = r;
+			goto out;
+		}
+		if ((r = points_map_seg(&m[1], &end[1], &data[1],
+		    &delta[1])) != 0) {
+			rv = r;
+			goto out;
+		}
+		e = end[0] < end[1] ? end[0] : end[1];
+		if ((data[1] && (!data[0] || delta[0] != delta[1])) ||
+		    (!data[1] && data[0]))
+			if (points_span_add(&s, m[1].off, e - m[1].off,
+			    data[1]) != 0)
+				goto out;
+		m[0].off = m[1].off = e;
+	}
+	rv = points_span_flush(&s);
 out:
 	free(m[0].fm);
 	free(m[1].fm);

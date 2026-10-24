@@ -19,12 +19,23 @@
  * (lib/libsession/mon_points.c; doc/design-timemachine.md, build order
  * 2): the hour's text and its strict parse; the store's room at 5% and
  * 1%; the thinning's keep set over hours, days and weeks, and a clock
- * set back.
+ * set back; the ranges a copy writes (doc/design-timemachine-place.md):
+ * a whole copy's data, a clone unchanged, one block written, a hole
+ * punched, a grown size, a file not a clone.  The clones need reflink
+ * where this binary is; without it they say SKIP.
  */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE		/* fallocate */
+#endif
 
 #include "lib/libsession/mon_points.h"
 
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+
+#include <linux/falloc.h>	/* FALLOC_FL_PUNCH_HOLE */
+#include <linux/fs.h>		/* FICLONE */
 
 #include <fcntl.h>
 #include <libgen.h>
@@ -232,6 +243,118 @@ test_oldest(const char *self)
 	(void)rmdir(d);
 }
 
+/* The runs points_ranges reports, in order. */
+#define RANGES_MAX	8
+struct ranges {
+	size_t		n;
+	uint64_t	off[RANGES_MAX], len[RANGES_MAX];
+	int		data[RANGES_MAX];
+};
+
+static int
+ranges_add(void *arg, uint64_t off, uint64_t len, int data)
+{
+	struct ranges	*r = arg;
+
+	if (r->n == RANGES_MAX)
+		return (-1);
+	r->off[r->n] = off;
+	r->len[r->n] = len;
+	r->data[r->n++] = data;
+	return (0);
+}
+
+static int
+ranges(int a, int b, struct ranges *r)
+{
+	memset(r, 0, sizeof(*r));
+	return (points_ranges(a, b, ranges_add, r));
+}
+
+#define BLK	4096
+#define MIB	(1024 * 1024)
+
+/* len bytes of c at off in fd, synced. */
+static int
+fill(int fd, off_t off, size_t len, int c)
+{
+	static char	buf[BLK];
+	size_t		n;
+
+	memset(buf, c, sizeof(buf));
+	for (n = 0; n < len; n += BLK)
+		if (pwrite(fd, buf, BLK, off + (off_t)n) != BLK)
+			return (-1);
+	return (fdatasync(fd));
+}
+
+static void
+test_ranges(const char *self)
+{
+	struct ranges	r;
+	char		d[PATH_MAX], b[PATH_MAX];
+	int		dfd, f, c, n;
+
+	(void)snprintf(b, sizeof(b), "%s", self);
+	(void)snprintf(d, sizeof(d), "%s/points-ranges.XXXXXX", dirname(b));
+	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <
+	    0) {
+		check(0, "ranges: a scratch dir");
+		return;
+	}
+	/* 4 MiB: data at 0 and at 2 MiB, a hole between and after. */
+	f = openat(dfd, "f", O_CREAT | O_RDWR, 0600);
+	check(f >= 0 && ftruncate(f, 4 * MIB) == 0 && fill(f, 0, 64 * 1024,
+	    'a') == 0 && fill(f, 2 * MIB, BLK, 'b') == 0, "ranges: the rig");
+	check(ranges(-1, f, &r) == 0 && r.n == 2 && r.off[0] == 0 &&
+	    r.len[0] == 64 * 1024 && r.off[1] == 2 * MIB && r.len[1] == BLK &&
+	    r.data[0] && r.data[1], "ranges: a whole copy is the data only");
+	check(ranges(f, f, &r) == 0 && r.n == 0, "ranges: a file and itself");
+
+	/* Not a clone: every byte of data is elsewhere. */
+	c = openat(dfd, "copy", O_CREAT | O_RDWR, 0600);
+	check(c >= 0 && ftruncate(c, 4 * MIB) == 0 && fill(c, 0, 64 * 1024,
+	    'a') == 0 && fill(c, 2 * MIB, BLK, 'b') == 0 && ranges(c, f, &r) ==
+	    0 && r.n == 2 && r.data[0] && r.data[1],
+	    "ranges: a file not a clone, all its data");
+	/* a's data where b has a hole: punched. */
+	check(c >= 0 && fill(c, 3 * MIB, BLK, 'c') == 0 && ranges(c, f, &r) ==
+	    0 && r.n == 3 && !r.data[2] && r.off[2] == 3 * MIB &&
+	    r.len[2] == BLK, "ranges: the anchor's data in a hole, punched");
+	if (c >= 0)
+		(void)close(c);
+	(void)unlinkat(dfd, "copy", 0);
+
+	c = openat(dfd, "clone", O_CREAT | O_RDWR, 0600);
+	if (c < 0 || ioctl(c, FICLONE, f) != 0) {
+		printf("  SKIP: ranges of a clone: no reflink here\n");
+		goto out;
+	}
+	check(ranges(f, c, &r) == 0 && r.n == 0,
+	    "ranges: a clone unchanged, nothing");
+	check(fill(c, 32 * 1024, BLK, 'x') == 0 && ranges(f, c, &r) == 0 &&
+	    r.n == 1 && r.data[0] && r.off[0] <= 32 * 1024 &&
+	    r.off[0] + r.len[0] >= 32 * 1024 + BLK && r.len[0] <= 64 * 1024,
+	    "ranges: one block written, one run over it");
+	check(fallocate(c, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+	    2 * MIB, BLK) == 0 && ranges(f, c, &r) == 0 && r.n == 2 &&
+	    !r.data[1] && r.off[1] == 2 * MIB && r.len[1] == BLK,
+	    "ranges: a hole punched, a punch");
+	n = ftruncate(c, 6 * MIB) == 0 && fill(c, 5 * MIB, BLK, 'y') == 0;
+	check(n && ranges(f, c, &r) == 0 && r.n == 3 && r.data[2] &&
+	    r.off[2] == 5 * MIB && r.len[2] == BLK,
+	    "ranges: grown, the new data past the anchor's end");
+out:
+	if (c >= 0)
+		(void)close(c);
+	if (f >= 0)
+		(void)close(f);
+	(void)unlinkat(dfd, "clone", 0);
+	(void)unlinkat(dfd, "f", 0);
+	(void)close(dfd);
+	(void)rmdir(d);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -242,6 +365,7 @@ main(int argc, char **argv)
 	test_keep();
 	test_find(argv[0]);
 	test_oldest(argv[0]);
+	test_ranges(argv[0]);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0);
 }
