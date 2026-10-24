@@ -92,6 +92,7 @@
 #include <sys/wait.h>
 
 #include <linux/filter.h>
+#include <linux/fs.h>		/* FICLONE */
 #include <linux/loop.h>
 #include <linux/magic.h>
 #include <linux/seccomp.h>
@@ -2135,6 +2136,39 @@ main(void)
 		FAILM("swmdata's xfs, label or store is wrong");
 	if (!swm_mounted)
 		goto cleanup;
+
+	/*
+	 * A home's points are clones: the store's xfs has reflink on.  The
+	 * store's times put back after, for the one time's leg below.
+	 */
+	TEST("swmdata's xfs takes a reflink clone");
+	{
+		struct timespec	ts[2];
+		struct stat	sd;
+		char		a[sizeof(store) + 16], c[sizeof(store) + 16];
+		int		src, dst;
+
+		ok = stat(store, &sd) == 0;
+		(void)snprintf(a, sizeof(a), "%s/.reflink-a", store);
+		(void)snprintf(c, sizeof(c), "%s/.reflink-b", store);
+		src = open(a, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		dst = open(c, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		ok = ok && src >= 0 && dst >= 0 && write(src, "point", 5) ==
+		    5 && ioctl(dst, FICLONE, src) == 0;
+		if (src >= 0)
+			(void)close(src);
+		if (dst >= 0)
+			(void)close(dst);
+		(void)unlink(a);
+		(void)unlink(c);
+		ts[0] = sd.st_atim;
+		ts[1] = sd.st_mtim;
+		ok = utimensat(AT_FDCWD, store, ts, 0) == 0 && ok;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("no reflink: mkfs.xfs -m reflink=1 not given or taken");
 
 	/* Before anything reads them: a read under relatime moves atime. */
 	TEST("the eight images and the store carry the install's one time");

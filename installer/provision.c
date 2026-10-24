@@ -732,12 +732,15 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 	/* The passphrase's last use was the open. */
 	explicit_bzero(k->slot_hex, sizeof(k->slot_hex));
 	{
-		const char	*av[8];
+		const char	*av[10];
 		size_t		 n = 0;
 
 		av[n++] = "mkfs.xfs";
 		av[n++] = "-q";
 		av[n++] = "-f";
+		/* A home's points are reflink clones in the store. */
+		av[n++] = "-m";
+		av[n++] = "reflink=1";
 		if (label != NULL) {
 			av[n++] = "-L";
 			av[n++] = label;
