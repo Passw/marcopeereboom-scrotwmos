@@ -37,6 +37,10 @@
 #define _GNU_SOURCE	/* unshare, ST_NODEV */
 
 #include "lib/libsession/monitor_keys.h"
+#include "lib/libsession/world_mark.h"
+
+/* The words' FNV-1a (test_mark): a word moved changes every mark. */
+#define WORDS_FNV	0x08be272au
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"
@@ -268,6 +272,87 @@ load_left_alone(struct fx *f)
 	check(mkfifo(f->path, 0600) == 0, "make a fifo at the name");
 	check(refused(f->path) && !gone(f->path), "fifo: refused, untouched");
 	(void)unlink(f->path);
+}
+
+/*
+ * The world's mark (world_mark.h): none with no master; from the master
+ * by its own label, the same each time, another's from another master;
+ * its 256 words lowercase, short and each once, in an order that never
+ * moves (their FNV-1a, joined by spaces); its eight colors opaque, apart,
+ * none the lock's green; its tag packed and unpacked whole.
+ */
+static void
+test_mark(const uint8_t blob[KEYS_HANDOFF_LEN])
+{
+	uint8_t			 other[KEYS_HANDOFF_LEN], master[KEYS_MASTER_LEN];
+	uint8_t			 screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t			 disk[KEYS_DISK_KEY_LEN], key[KEYS_DATA_KEY_LEN];
+	struct world_mark	 m, m2, u, want;
+	uint32_t		 h = 2166136261u;
+	const char		*w, *p;
+	int			 i, j, ok;
+
+	check(monitor_keys_mark(&m) == -1, "mark: none with no master");
+	check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	    monitor_keys_mark(&m) == 0 && monitor_keys_mark(&m2) == 0 &&
+	    memcmp(&m, &m2, sizeof(m)) == 0, "mark: the same each time");
+	memset(master, 0x33, sizeof(master));
+	check(keys_data_key(master, MONITOR_KEYS_MARK_ID, key) == 0, "mark key");
+	world_mark_from(key, &want);
+	check(memcmp(&m, &want, sizeof(m)) == 0 && m.colour == key[2] % 8,
+	    "mark: the master's, by its own label");
+	monitor_keys_clear();
+
+	memset(master, 0x44, sizeof(master));
+	memset(disk, 0x5a, sizeof(disk));
+	check(keys_screen_hash(master, "hunter2", screen) == 0 &&
+	    keys_handoff_build(master, screen, disk, NULL, other) == 0 &&
+	    monitor_keys_ingest(other, sizeof(other)) == 0 &&
+	    monitor_keys_mark(&m2) == 0 && memcmp(&m, &m2, sizeof(m)) != 0,
+	    "mark: another world's is another");
+	monitor_keys_clear();
+	explicit_bzero(other, sizeof(other));
+	explicit_bzero(key, sizeof(key));
+
+	ok = 1;
+	for (i = 0; i < WORLD_MARK_WORDS; i++) {
+		w = world_mark_word((uint8_t)i);
+		if (strlen(w) < 3 || strlen(w) > WORLD_MARK_WORD_MAX)
+			ok = 0;
+		for (p = w; *p != '\0'; p++)
+			if (*p < 'a' || *p > 'z')
+				ok = 0;
+		for (j = 0; j < i; j++)
+			if (strcmp(w, world_mark_word((uint8_t)j)) == 0)
+				ok = 0;
+		for (p = w; *p != '\0'; p++)
+			h = (h ^ (uint8_t)*p) * 16777619u;
+		h = (h ^ ' ') * 16777619u;
+	}
+	check(ok, "mark: 256 words, lowercase, 3 to 7 letters, each once");
+	check(h == WORDS_FNV, "mark: the words never move");
+
+	ok = 1;
+	for (i = 0; i < WORLD_MARK_COLOURS; i++) {
+		if (world_mark_argb((uint8_t)i) >> 24 != 0xff ||
+		    world_mark_argb((uint8_t)i) == 0xff33ff33u)
+			ok = 0;
+		for (j = 0; j < i; j++)
+			if (world_mark_argb((uint8_t)i) ==
+			    world_mark_argb((uint8_t)j))
+				ok = 0;
+	}
+	check(ok, "mark: eight opaque colors, apart, none the lock's green");
+
+	m.word[0] = 0xff;
+	m.word[1] = 0x01;
+	m.colour = 7;
+	check(world_mark_pack(&m) == 0x0701ff &&
+	    world_mark_unpack(world_mark_pack(&m), &u) == 0 &&
+	    memcmp(&m, &u, sizeof(m)) == 0, "mark: packed and unpacked whole");
+	check(world_mark_unpack(0x080000, &u) == -1 &&
+	    world_mark_unpack(1ULL << 63, &u) == -1,
+	    "mark: no color past eight unpacks");
 }
 
 static void
@@ -690,6 +775,7 @@ main(void)
 	monitor_keys_clear();
 	explicit_bzero(nohome, sizeof(nohome));
 
+	test_mark(blob);
 	test_load_file(blob);
 	test_share_blob(blob, master);
 	test_share_mount(blob, master);

@@ -29,6 +29,7 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_LABEL_MAX */
+#include "lib/libsession/world_mark.h"
 
 _Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
     "an image label is a keys_data_key id");
@@ -243,6 +244,19 @@ monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen)
 	if (!monitor_keys_have() || out == NULL || outlen != KEYS_DATA_KEY_LEN)
 		return (-1);
 	return (keys_data_key(ms->master, id, out));
+}
+
+int
+monitor_keys_mark(struct world_mark *m)
+{
+	uint8_t	key[KEYS_DATA_KEY_LEN];
+
+	if (!monitor_keys_have() ||
+	    keys_data_key(ms->master, MONITOR_KEYS_MARK_ID, key) != 0)
+		return (-1);
+	world_mark_from(key, m);
+	explicit_bzero(key, sizeof(key));
+	return (0);
 }
 
 int

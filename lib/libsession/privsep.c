@@ -56,6 +56,7 @@
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/swap_part.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libsession/world_mark.h"
 #include "lib/libkeys/keys.h"
 #include "lib/libdigest/sha256.h"
 
@@ -3459,6 +3460,34 @@ monitor_disk_alert(int sync_fd, uint32_t code)
 	}
 	sent = 1;
 	warnx("monitor: dead end %s sent: %s", id, alert_words(code)->what);
+}
+
+/*
+ * The world's mark (world_mark.h, doc/design-gfx-all-vm.md, "The trusted
+ * path"), derived from the master now held, to the compositor, which draws
+ * it on the lock: once, before the loop, into the pair made moments
+ * before, as a dead end goes (monitor_disk_alert).  No master, no world
+ * open: no mark, and the lock shows none.  One that cannot be sent means
+ * the compositor is gone, which the helper wire's hang-up ends.
+ */
+static void
+monitor_mark(int sync_fd)
+{
+	struct mon_sync_rec	r;
+	struct world_mark	m;
+
+	if (monitor_keys_mark(&m) != 0)
+		return;
+	memset(&r, 0, sizeof(r));
+	r.op = MON_SYNC_MARK;
+	r.gen = MON_SYNC_GEN_NONE;
+	r.tag = world_mark_pack(&m);
+	explicit_bzero(&m, sizeof(m));
+	if (net_rec_send(sync_fd, &r, sizeof(r), -1) != 0)
+		warn("monitor: the world's mark not sent");
+	else
+		warnx("monitor: the world's mark sent");
+	explicit_bzero(&r, sizeof(r));
 }
 
 /*
@@ -7755,6 +7784,7 @@ privsep_init(void)
 		 */
 		if (getpid() == 1)
 			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
+		monitor_mark(nv[0]);
 		/*
 		 * The alerts' end first: a disk line monitor_disks_open
 		 * cannot open is raised on it (monitor_disk_alert).

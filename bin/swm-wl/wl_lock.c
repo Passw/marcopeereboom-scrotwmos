@@ -38,11 +38,13 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"	/* HELPER_ERR_MAX */
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/world_mark.h"
 #include "lib/libswm/safe_text.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
 #include <sys/mman.h>
 
+#include <ctype.h>
 #include <err.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -86,6 +88,9 @@ static bool			 dom0_fail;	/* last attempt was denied */
  * on the desktop cannot take that key, so it brings the real one.
  */
 static bool			 dom0_armed;
+/* The world's mark, from the monitor (MON_SYNC_MARK); none before. */
+static struct world_mark	 dom0_mark;
+static bool			 dom0_have_mark;
 static bool			 dom0_drop_said;	/* a key dropped, said once */
 static bool			 dom0_cursor_on;	/* blink phase */
 static struct wl_event_source	*dom0_blink;	/* cursor-blink timer */
@@ -119,6 +124,7 @@ static struct wl_listener		 lock_destroy_listener;
  */
 enum {
 	DOM0_LINE_TITLE,		/* welcome / host banner */
+	DOM0_LINE_MARK,			/* the world's mark, in its color */
 	DOM0_LINE_STATUS,		/* READY. or the failure */
 	DOM0_LINE_PASS,			/* the masked password + cursor */
 	DOM0_LINE_ALERTS,		/* how many alerts wait, never what */
@@ -950,6 +956,25 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 	case DOM0_LINE_TITLE:
 		snprintf(buf, buflen, "* * *  %s  * * *", dom0_hostname());
 		break;
+	case DOM0_LINE_MARK: {
+		char	w[2][WORLD_MARK_WORD_MAX + 1];
+		int	i, j;
+
+		/* No world open, no mark: an empty line, the lock the same. */
+		if (!dom0_have_mark) {
+			buf[0] = '\0';
+			break;
+		}
+		for (i = 0; i < 2; i++) {
+			strlcpy(w[i], world_mark_word(dom0_mark.word[i]),
+			    sizeof(w[i]));
+			for (j = 0; w[i][j] != '\0'; j++)
+				w[i][j] = (char)toupper((unsigned char)w[i][j]);
+		}
+		snprintf(buf, buflen, "WORLD: %s %s", w[0], w[1]);
+		*fg = world_mark_argb(dom0_mark.colour);
+		break;
+	}
 	case DOM0_LINE_PASS: {
 		char	mask[DOM0_MASK_MAX + 1];
 		int	i, shown;
@@ -1235,6 +1260,7 @@ dom0_lock_deactivate(void)
 	dom0_active = false;
 	dom0_armed = false;
 	locked = false;
+	warnx("lock: the screen is unlocked");
 	explicit_bzero(dom0_pass, sizeof(dom0_pass));
 	dom0_pass_len = 0;
 	dom0_nchars = 0;
@@ -1272,6 +1298,7 @@ dom0_lock_submit(void)
 	}
 
 	/* Denied: clear the field, flag the failure, stay locked. */
+	warnx("lock: the password was refused");
 	dom0_status(true);
 	dom0_cursor_on = true;
 	dom0_lock_update();
@@ -1347,6 +1374,20 @@ dom0_lock_activate(void)
 	}
 	if (dom0_blink != NULL)
 		wl_event_source_timer_update(dom0_blink, DOM0_BLINK_MS);
+}
+
+/*
+ * The world's mark, from the monitor: drawn on the lock from now, in dom0's
+ * frame alone (doc/design-gfx-all-vm.md, "The trusted path").
+ */
+void
+dom0_lock_mark(const struct world_mark *m)
+{
+	dom0_mark = *m;
+	dom0_have_mark = true;
+	warnx("lock: the world's mark came");
+	if (dom0_active)
+		dom0_lock_update();
 }
 
 /*

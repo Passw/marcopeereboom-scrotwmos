@@ -80,7 +80,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=25
+PLAN=29
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -200,6 +200,10 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --key "alt shift ret" --wait 2 --key "alt shift slash" --wait 2 \
     --key "alt f9" --wait 2 --keyshot "$WORK/f9.ppm" \
     --memdump "$RAM/ram.elf" \
+    --key esc --wait 1 --key "alt f10" --wait 2 --key ret --wait 2 \
+    --type-env SWM_TEST_PASS --key ret --wait 2 \
+    --key "alt shift delete" --wait 2 --keyshot "$WORK/lock.ppm" \
+    --type-env SWM_TEST_PASS --key ret --wait 3 \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
 
@@ -333,6 +337,38 @@ f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
     "$PPM" "$WORK/f9.ppm" 624 "$_y" 672 $((_y + 32)) 1 100 >/dev/null 2>&1 \
 	&& pass "F9 under VT-d: the IOMMU and its unit, a shared group marked" \
 	|| fail "F9 under VT-d: not the IOMMU line or no shared mark (f9.ppm)"
+
+# The trusted path (doc/design-gfx-all-vm.md, decision 8), on qemu's
+# keyboard, a real one: F10's lock takes no key before the lock key, so
+# the world's password typed at it goes nowhere and Enter submits
+# nothing; the lock key under that lock arms its field; the lock shows
+# the world's mark, which the monitor derived from the master it holds,
+# in one of the mark's eight colors (lib/libsession/world_mark.c), a
+# color the lock has nowhere else; the password typed after the key
+# unlocks.
+has() {
+	grep -aqF "$1" "$LOG" 2>/dev/null
+}
+has "panel 10: locking the screen" &&
+    has "lock: a key before the lock key, dropped" &&
+    ! has "lock: the password was refused" \
+	&& pass "F10's lock takes no key before the lock key" \
+	|| fail "F10's lock: a key before the lock key was taken, or no lock"
+has "lock: the lock key: the field takes keys" \
+	&& pass "the lock key under the lock arms its field" \
+	|| fail "the lock key under the lock did not arm its field"
+_mark=
+for _c in ff4040 ff9933 ffee44 44eeff 5588ff bb66ff ff66cc ffffff; do
+	[ "$("$PPM" -f -c "$_c" "$WORK/lock.ppm" 2>/dev/null)" != "-1 -1" ] &&
+	    [ -f "$WORK/lock.ppm" ] && _mark=$_c
+done
+has "monitor: the world's mark sent" && has "lock: the world's mark came" &&
+    [ -n "$_mark" ] \
+	&& pass "the lock shows the world's mark, from the monitor" \
+	|| fail "the lock shows no world's mark (lock.ppm)"
+has "lock: the screen is unlocked" \
+	&& pass "the world's password after the lock key unlocks" \
+	|| fail "the world's password after the lock key did not unlock"
 
 # The password must never appear on the console, on any path.
 if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then

@@ -354,6 +354,9 @@ void	dom0_lock_activate(void);
  * which it takes no key before (doc/design-gfx-all-vm.md, decision 8).
  */
 void	dom0_lock_key(void);
+/* The world's mark (world_mark.h), drawn on the lock from now. */
+struct world_mark;
+void	dom0_lock_mark(const struct world_mark *);
 /* The lock, then the machine to sleep once the lock is shown (F10, lid). */
 void	dom0_sleep(const char *why);
 /* The power key does nothing while a sleep is entered or just woke. */

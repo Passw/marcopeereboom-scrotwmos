@@ -25,6 +25,7 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */
+#include "lib/libsession/world_mark.h"
 
 int
 mon_sync_pair(int sv[2])
@@ -58,6 +59,13 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 		    r->tag <= UINT32_MAX && alert_dead((uint32_t)r->tag) &&
 		    alert_words((uint32_t)r->tag) != NULL && r->addr == 0 &&
 		    r->reach == 0);
+	if (r->op == MON_SYNC_MARK) {
+		struct world_mark	m;
+
+		return (fd == -1 && r->gen == MON_SYNC_GEN_NONE &&
+		    world_mark_unpack(r->tag, &m) == 0 && r->addr == 0 &&
+		    r->reach == 0);
+	}
 	/* The reach is the ADD's alone. */
 	if (!chan_gen(r->gen) || (r->op != MON_SYNC_ADD && r->reach != 0))
 		return (0);

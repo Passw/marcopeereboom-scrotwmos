@@ -61,6 +61,15 @@ int	monitor_keys_have(void);
 int	monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen);
 
 /*
+ * The world's mark (world_mark.h) from the held master, by the label
+ * MONITOR_KEYS_MARK_ID, which no image's label can be: its grammar
+ * (session_image_path_valid) has no space.  0, or -1 with no master held.
+ */
+#define MONITOR_KEYS_MARK_ID	"world mark"
+struct world_mark;
+int	monitor_keys_mark(struct world_mark *m);
+
+/*
  * Verify a lock-screen password against the held screen hash.  0 iff it matches
  * (constant-time), -1 otherwise (including no master held).
  */

@@ -57,6 +57,7 @@
 #define MON_SYNC_TIME		7	/* C->M: tag the op, addr d (net_time.h) */
 #define MON_SYNC_DEADEND	8	/* M->C: tag the dead end's code */
 #define MON_SYNC_SCREEN		9	/* M->C: tag the end, SCM_RIGHTS */
+#define MON_SYNC_MARK		10	/* M->C: tag the world's mark */
 
 /*
  * The screen VM's three ends for the compositor (doc/design-gfx-all-vm.md,
@@ -85,12 +86,12 @@ struct mon_sync_rec {
 	uint64_t	op;	/* MON_SYNC_*, never 0 */
 	/*
 	 * The net's ops: the trunk's generation, never 0 and never
-	 * MON_SYNC_GEN_NONE.  DEADEND: exactly MON_SYNC_GEN_NONE.
+	 * MON_SYNC_GEN_NONE.  DEADEND, MARK: exactly MON_SYNC_GEN_NONE.
 	 */
 	uint64_t	gen;
 	/*
 	 * ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS; TIME: NET_TIME_OFFSET or
-	 * _STEP; DEADEND: its code.
+	 * _STEP; DEADEND: its code; MARK: world_mark_pack's.
 	 */
 	uint64_t	tag;
 	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end;
@@ -122,7 +123,8 @@ int	mon_sync_pair(int sv[2]);
  * nor MON_SYNC_GEN_NONE); SCREEN with a descriptor, a screen's gen of the
  * same rule and a tag of MON_SYNC_SCREEN_BUS to _IMPORT; DEADEND with
  * gen MON_SYNC_GEN_NONE and a tag that is a dead end's code the table
- * has (alert.h), never above 32 bits; a tag 1..NET_SWITCH_PORTS where a
+ * has (alert.h), never above 32 bits; MARK with gen MON_SYNC_GEN_NONE,
+ * no descriptor, and a tag a mark packs to; a tag 1..NET_SWITCH_PORTS where a
  * port is named; every field an op does not use 0.  And one the monitor
  * takes: READY, DROPPED, LOST, TIME of either op and any d, the net's
  * rules, never a descriptor, never a DEADEND.  1 or 0.

@@ -375,6 +375,24 @@ test_deadend(void)
 		    5, 0, "TRUNK at MON_SYNC_GEN_NONE" },
 		{ { MON_SYNC_DEL, MON_SYNC_GEN_NONE, 3, 0, 0 },
 		    -1, 0, "DEL at MON_SYNC_GEN_NONE" },
+		/* The world's mark (world_mark.h), about no trunk too. */
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0701ff, 0, 0 },
+		    -1, 1, "mark: the last color, two words" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0, 0, 0 },
+		    -1, 1, "mark: the first words, the first color" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x080000, 0, 0 },
+		    -1, 0, "mark: a color past the eight" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 1ULL << 40, 0, 0 },
+		    -1, 0, "mark: a tag above 24 bits" },
+		{ { MON_SYNC_MARK, 1, 0x0102, 0, 0 },
+		    -1, 0, "mark: a trunk's gen" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0102, 0, 0 },
+		    5, 0, "mark: a descriptor" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0102, 1, 0 },
+		    -1, 0, "mark: a stray addr" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0102, 0,
+		    SESSION_REACH_GUEST },
+		    -1, 0, "mark: a stray reach" },
 	};
 	static const struct {
 		struct mon_sync_rec	 r;
@@ -395,6 +413,8 @@ test_deadend(void)
 		    "mon: a dead end with a trunk's gen" },
 		{ { MON_SYNC_DEADEND, 1, 0, 0, 0 },
 		    "mon: a dead end with a trunk's gen and no code" },
+		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0102, 0, 0 },
+		    "mon: a mark, as sent" },
 	};
 	struct mon_sync_rec	r;
 	size_t			i;

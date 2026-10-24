@@ -37,6 +37,7 @@
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/world_mark.h"
 
 #include <err.h>
 #include <errno.h>
@@ -2936,6 +2937,13 @@ mon_sync_readable(int fd, uint32_t mask, void *data)
 		if (r.op == MON_SYNC_DEADEND) {
 			guru_raise((uint32_t)r.tag, ALERT_OBJ_NONE, NULL, 1);
 			dead = 1;
+			continue;
+		}
+		if (r.op == MON_SYNC_MARK) {
+			struct world_mark	m;
+
+			(void)world_mark_unpack(r.tag, &m);	/* valid */
+			dom0_lock_mark(&m);
 			continue;
 		}
 		if (r.op == MON_SYNC_TRUNK) {
