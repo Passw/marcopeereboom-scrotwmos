@@ -1676,7 +1676,7 @@ begin_interactive_move(void)
 	grab_y = cursor->y;
 	grab_geo = ww->w.g;
 
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "fleur");
+	cursor_shape("fleur");
 }
 
 /*
@@ -1733,19 +1733,15 @@ begin_interactive_resize(bool centered)
 	/* Set cursor to match resize direction. */
 	if ((resize_edges & (RESIZE_TOP | RESIZE_LEFT)) ==
 	    (RESIZE_TOP | RESIZE_LEFT))
-		wlr_cursor_set_xcursor(cursor, cursor_mgr,
-		    "top_left_corner");
+		cursor_shape("top_left_corner");
 	else if ((resize_edges & (RESIZE_TOP | RESIZE_RIGHT)) ==
 	    (RESIZE_TOP | RESIZE_RIGHT))
-		wlr_cursor_set_xcursor(cursor, cursor_mgr,
-		    "top_right_corner");
+		cursor_shape("top_right_corner");
 	else if ((resize_edges & (RESIZE_BOTTOM | RESIZE_LEFT)) ==
 	    (RESIZE_BOTTOM | RESIZE_LEFT))
-		wlr_cursor_set_xcursor(cursor, cursor_mgr,
-		    "bottom_left_corner");
+		cursor_shape("bottom_left_corner");
 	else
-		wlr_cursor_set_xcursor(cursor, cursor_mgr,
-		    "bottom_right_corner");
+		cursor_shape("bottom_right_corner");
 }
 
 /*
@@ -1872,7 +1868,7 @@ end_interactive(void)
 {
 	grab_mode = CURSOR_NORMAL;
 	grab_win = NULL;
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	cursor_shape("default");
 }
 
 /* --- Actions ------------------------------------------------------------- */
@@ -5957,7 +5953,7 @@ recheck_pointer_focus(void)
 	if (surface != NULL)
 		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
 	else {
-		wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+		cursor_shape("default");
 		wlr_seat_pointer_notify_clear_focus(seat);
 	}
 }
@@ -5972,12 +5968,15 @@ process_cursor_motion(uint32_t time)
 	struct wl_win		*ww;
 	double			 sx, sy;
 
+	/* The pointer onto another output: its cursor plane (wl_cursor.c). */
+	cursor_tag_refresh();
+
 	/* Find the surface under the cursor. */
 	node = wlr_scene_node_at(&scene->tree.node,
 	    cursor->x, cursor->y, &sx, &sy);
 
 	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
-		wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+		cursor_shape("default");
 		wlr_seat_pointer_notify_clear_focus(seat);
 		return;
 	}
@@ -6340,6 +6339,7 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 
 	/* Only allow the focused client to set the cursor. */
 	if (seat->pointer_state.focused_client == event->seat_client) {
+		cursor_client();
 		wlr_cursor_set_surface(cursor, event->surface,
 		    event->hotspot_x, event->hotspot_y);
 	}
@@ -7090,6 +7090,12 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	if (scene_output == NULL)
 		return;
 	output_scanout_gate(wlo, scene_output);
+	/*
+	 * The cursor's tag, if the session that has the keyboard changed
+	 * (wl_cursor.c): a focus or dom0's input taken or given back each
+	 * damage a frame, so none goes by unseen.
+	 */
+	cursor_tag_refresh();
 
 	/*
 	 * Query the tearing control hint for the focused surface.
@@ -7522,6 +7528,7 @@ again:
 
 	/* Load cursor theme at this output's scale before commit. */
 	wlr_xcursor_manager_load(cursor_mgr, oscale);
+	cursor_scale(oscale);
 
 	if (!wlr_output_commit_state(output, &state)) {
 		/*
@@ -8219,7 +8226,7 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	 * custom cursor surface via request_set_cursor; that surface is
 	 * destroyed with the client, leaving the cursor invisible.
 	 */
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	cursor_shape("default");
 
 	/* Focus the next window if this was focused. */
 	if (s->focus == &ww->w) {
@@ -10062,7 +10069,7 @@ dom0_renderer_replace(const char *force)
 	session_bus_renderer_changed();
 	/* The cursor's texture went with the old renderer. */
 	wlr_cursor_unset_image(cursor);
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	cursor_shape("default");
 	bar_update();
 	panel_refresh();
 	guru_refresh();
@@ -10970,7 +10977,7 @@ main(int argc, char **argv)
 	capture_diagnostics();
 
 	/* Set initial cursor image now that outputs are configured. */
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	cursor_shape("default");
 
 	warnx("Welcome to " SWM_NAME " Wayland backend V" SWM_VERSION);
 	warnx("Running on Wayland display %s", socket);

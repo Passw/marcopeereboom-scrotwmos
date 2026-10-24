@@ -119,10 +119,15 @@ table_legs(void)
 	    alert_rank(ALERT_NET_UPLINK_NOTTAKEN) == 1 &&
 	    alert_rank(ALERT_SLEEP_REFUSED) == 1 &&
 	    alert_rank(ALERT_DOM0_CRASH) == 1 &&
+	    alert_rank(ALERT_CURSOR_PLANE) == 1 &&
 	    alert_rank(ALERT_END_CRASH) == 1 && alert_rank(ALERT_LOST) == 1 &&
 	    alert_rank(0) == 0 && alert_rank(0x05010001) == 0,
 	    "rank: a dead end, then a hostile or filtered VM, then the rest; "
 	    "none for no code");
+	check(strcmp(alert_name_kind(ALERT_CURSOR_PLANE), "Output") == 0 &&
+	    strcmp(alert_name_kind(ALERT_BUF_REFUSED), "Session") == 0 &&
+	    strcmp(alert_name_kind(ALERT_SCREEN_NAMED), "Session") == 0,
+	    "a name: an output's for the cursor plane, else a session's");
 	check(fields, "each code's D is 0 or 8, and S, CC and EEEE none 0");
 	check(alert_words(0) == NULL && alert_words(0xffffffffU) == NULL,
 	    "a code the table does not have has no words");
@@ -151,7 +156,7 @@ defined_legs(void)
 		ALERT_NET_UPLINK_GONE, ALERT_NET_UPLINK_REFUSED,
 		ALERT_NET_UPLINK_ABSENT, ALERT_NET_UPLINK_NOTTAKEN,
 		ALERT_SLEEP_REFUSED, ALERT_BATTERY_LOW, ALERT_BATTERY_OFF,
-		ALERT_DOM0_CRASH,
+		ALERT_DOM0_CRASH, ALERT_CURSOR_PLANE,
 		ALERT_GPU_HELD, ALERT_GPU_TRANSLATE, ALERT_GPU_IRQ,
 		ALERT_GPU_DIRECT, ALERT_GPU_RESET, ALERT_GPU_FIXED,
 		ALERT_GPU_GROUP, ALERT_GPU_ATS,

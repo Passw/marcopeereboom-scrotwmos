@@ -136,6 +136,14 @@
 #define ALERT_DOM0_CRASH	ALERT_CODE(0, ALERT_S_DOM0, 1, 1)
 
 /*
+ * The compositor: the kernel refused the cursor plane on an output, named,
+ * so the cursor is drawn into the frame there and its tag, which names
+ * the session that has the keyboard, is lost (doc/design-gfx-all-vm.md,
+ * "The trusted path").  Once an output a boot.
+ */
+#define ALERT_CURSOR_PLANE	ALERT_CODE(0, ALERT_S_DOM0, 2, 1)
+
+/*
  * A held GPU that an allowed row would give a VM failed the gate's check
  * N (doc/gpu.md, the gate), its first: it is given to no VM.  Raised at
  * boot, once each.  Its object is the GPU (alert_gpu_obj), its name ".".
@@ -240,6 +248,11 @@ struct alert_words {
 
 /* The table, n entries, in code order. */
 const struct alert_words	*alert_table(size_t *n);
+/*
+ * What an alert's name names, as the band labels it: "Output" for an
+ * output's (ALERT_CURSOR_PLANE), else "Session".
+ */
+const char	*alert_name_kind(uint32_t code);
 /* A code's words; NULL for a code the table does not have, 0 included. */
 const struct alert_words	*alert_words(uint32_t code);
 /* 1 if the code is a dead end. */

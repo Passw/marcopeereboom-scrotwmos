@@ -36,6 +36,7 @@
 #define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 #define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
+#define LOG_CURSOR	"Log: MOD+F3, 'cursor:' lines."
 #define LOG_GPU		"Log: MOD+F3, 'gpu:' lines."
 #define LOG_SCREEN	"Log: MOD+F3, 'screen:' and 'gpu:' lines."
 #define LOG_VGPU							\
@@ -171,6 +172,10 @@ static const struct alert_words	table[] = {
 	    "The window manager crashed; the machine restarted.",
 	    "Every world was stopped: work not saved in them is lost.",
 	    LOG_CRASH },
+	{ ALERT_CURSOR_PLANE,
+	    "A screen will not show the pointer on its own: no tag there.",
+	    "Check who has the keys with the pointer on another screen.",
+	    LOG_CURSOR },
 	{ ALERT_GPU_HELD,
 	    "A held GPU is no longer held: no VM gets it.",
 	    GPU_FIX, LOG_GPU },
@@ -351,6 +356,12 @@ alert_words(uint32_t code)
 		if (table[i].code == code)
 			return (&table[i]);
 	return (NULL);
+}
+
+const char *
+alert_name_kind(uint32_t code)
+{
+	return (code == ALERT_CURSOR_PLANE ? "Output" : "Session");
 }
 
 int

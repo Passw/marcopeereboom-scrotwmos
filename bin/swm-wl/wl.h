@@ -354,6 +354,18 @@ void	dom0_lock_activate(void);
  * which it takes no key before (doc/design-gfx-all-vm.md, decision 8).
  */
 void	dom0_lock_key(void);
+
+/*
+ * The pointer (wl_cursor.c): its shape, an xcursor name, with the tag of
+ * the session that has the keyboard beside it, in the cursor plane's one
+ * buffer (doc/design-gfx-all-vm.md, decision 8); a client's surface set
+ * instead, untagged; the largest output scale loaded; the tag again if
+ * that session changed, and the plane checked on another output.
+ */
+void	cursor_shape(const char *);
+void	cursor_client(void);
+void	cursor_scale(float);
+void	cursor_tag_refresh(void);
 /* The world's mark (world_mark.h), drawn on the lock from now. */
 struct world_mark;
 void	dom0_lock_mark(const struct world_mark *);

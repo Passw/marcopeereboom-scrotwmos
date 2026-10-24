@@ -532,7 +532,7 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	 * custom cursor surface via request_set_cursor; that surface is
 	 * destroyed with the client, leaving the cursor invisible.
 	 */
-	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	cursor_shape("default");
 
 	/*
 	 * Override-redirect: not in any lists.

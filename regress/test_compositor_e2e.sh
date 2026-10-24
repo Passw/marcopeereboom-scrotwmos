@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=83
+PLAN=84
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -368,6 +368,15 @@ if wait_for_log "$WORKDIR/wm.log" "surface.*mapped" 30; then
 	pass "scrotwmd mapped client surface"
 else
 	fail "scrotwmd did not map client surface"
+fi
+
+# The cursor's tag (doc/design-gfx-all-vm.md, "The trusted path"): the
+# window with the keyboard is session test's, the first configured, so
+# the tag beside the arrow names it: its first letters, slot 0.
+if wait_for_log "$WORKDIR/wm.log" "cursor: tag TE, slot 0" 30; then
+	pass "the cursor's tag names the session with the keyboard"
+else
+	fail "the cursor's tag does not name session test"
 fi
 
 # ── Test 3: rendered output — single client fills the screen ────────
