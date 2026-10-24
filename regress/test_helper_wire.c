@@ -3209,11 +3209,14 @@ display_cases(void)
 	    GPU_PARENT_ROOT, 0);
 	mem_box(&b, fn, 1, 0);
 	r = row_of(&b, 0, GPU_NCTX);
-	ASSERT(r != NULL && r->state == GPU_EXCLUDED &&
-	    strcmp(r->why, "GPU hangs (below)") == 0,
-	    "Meteor Lake: native context excluded, and why");
+	ASSERT(r != NULL && r->state == GPU_ALLOWED,
+	    "Meteor Lake: native context allowed (P0)");
 	pk = pick_of(&b, NULL, 1, NULL);
-	ASSERT(pk.path == GPU_VENUS, "Meteor Lake on i915: Venus");
+	ASSERT(pk.path == GPU_NCTX && pk.fell == 0,
+	    "Meteor Lake on i915, a guest with native context: native "
+	    "context");
+	pk = pick_of(&b, NULL, 0, NULL);
+	ASSERT(pk.path == GPU_VENUS, "Meteor Lake, no overlay held: Venus");
 
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x7d55, "xe", GPU_PARENT_ROOT,
 	    0);
@@ -4475,11 +4478,11 @@ test_gpu_status(void)
 			    "16 GPUs arrive whole");
 			ASSERT(s.g[0].where == GPU_DISPLAY &&
 			    (s.g[0].paths & GPU_VENUS) &&
-			    !(s.g[0].paths & GPU_NCTX) &&
+			    (s.g[0].paths & GPU_NCTX) &&
 			    s.g[0].row[0] != GPU_ROW_NONE &&
-			    gpu_rows[s.g[0].row[0]].state == GPU_EXCLUDED,
-			    "Meteor Lake: Venus given, its native context row "
-			    "excluded, both carried");
+			    gpu_rows[s.g[0].row[0]].state == GPU_ALLOWED,
+			    "Meteor Lake: Venus and native context given, "
+			    "both rows carried");
 			ASSERT(s.g[1].paths == GPU_VFIO &&
 			    s.g[2].paths == 0 && s.g[2].first == 3 &&
 			    s.g[3].paths == 0 && s.g[3].unproven == 1U << 8 &&

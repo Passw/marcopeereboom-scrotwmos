@@ -380,8 +380,8 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
 	    "one VM with dom0; three VMs; hang test", NOSCRUB },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_NCTX,
-	    GPU_EXCLUDED, "Intel Meteor Lake, display GPU",
-	    "GPU hangs (below)", NOSCRUB },
+	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
+	    "one VM, rendering only, 30 min a browser (below)", NOSCRUB },
 	{ PCI_VENDOR_INTEL, ANYID, GPU_DISPLAY, drv_intel, GPU_SRIOV,
 	    GPU_IMPOSSIBLE, "Any Intel, SR-IOV",
 	    "`PCI_IOV` is off in the kernel; on Tiger Lake it also failed "
