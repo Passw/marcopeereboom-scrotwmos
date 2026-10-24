@@ -329,6 +329,7 @@ int	cmd_firmware(int argc, char **argv);
  * share, swmdata on the install stick.
  */
 int	cmd_add(int argc, char **argv);
+int	cmd_place(int argc, char **argv);
 /* `swmtool session ...': a world's sessions changed, in rescue. */
 int	cmd_session(int argc, char **argv);
 /* `swmtool world ...': a world added or removed, in rescue. */

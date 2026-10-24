@@ -475,8 +475,9 @@ root_desktop(int rootfd)
  * .old_root, the share's (SESSION_SHARE_ROOT: a session in its world's
  * share, now or after swmtool share join, binds it there), and, for a
  * world with a home image, the home's (a VM world's home is its guest's
- * own, made by it), and a rescue root's swmdata (the
- * launcher binds it) and efi (its tools mount it); a rescue root's copy
+ * own, made by it), and a rescue root's swmdata and dom0's tree
+ * (SESSION_TREE_ROOT; the launcher binds both) and efi (its tools mount
+ * it); a rescue root's copy
  * of own, the worlds' repo, beside its swmtool (APPLIANCE_REPO), for the
  * roots it makes, and its motd, which bash's bashrc.d prints each
  * interactive shell.  The agent and rescue's swmtool are packages.
@@ -492,6 +493,10 @@ static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
     "  swmtool open [--rw] USER              unlock USER's world: "
     "/mnt/USER/{root,home}\n"
     "  swmtool close USER                    lock it again\n"
+    "  swmtool place init USER DISK PATH     back USER's home up to a "
+    "USB disk\n"
+    "  swmtool place open HOUR DISK PATH USER  a copy: "
+    "/mnt/USER/place\n"
     "  swmtool passwd                        change a world's password\n"
     "  swmtool session [list|dump]           a world's sessions: list, show,\n"
     "                                        add, change, remove\n"
@@ -542,7 +547,8 @@ root_session(int rootfd, const char *mnt, const char *own,
 	    dirs_in(rootfd, SESSION_SHARE_ROOT + 1) != 0 ||
 	    (home && dirs_in(rootfd, rel) != 0) ||
 	    (rescue && (dirs_in(rootfd, "swmdata") != 0 ||
-	    dirs_in(rootfd, "efi") != 0 || dirs_in(rootfd, "mnt") != 0)))
+	    dirs_in(rootfd, "efi") != 0 || dirs_in(rootfd, "mnt") != 0 ||
+	    dirs_in(rootfd, SESSION_TREE_ROOT + 1) != 0)))
 		return (-1);
 	return (0);
 }

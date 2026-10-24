@@ -240,6 +240,12 @@ session_name_valid(const char *name)
  * makes the store there (installer/provision.c).
  */
 #define SESSION_SWMDATA_ROOT	"/swmdata"
+/*
+ * Where a rescue session sees dom0's tree, read-only (setup_rescue): its
+ * swm-vmm and the signed blobs, which swmtool's place commands boot the
+ * backup VM from (doc/design-timemachine-place.md, "Reading back").
+ */
+#define SESSION_TREE_ROOT	"/scrotwmos"
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*

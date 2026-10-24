@@ -3387,7 +3387,7 @@ open_run(const char *log, const char *espdev, const char *pf,
 }
 
 /* The swmtool open and close legs, by bit; each set is a leg that failed. */
-#define OPEN_LEGS	9
+#define OPEN_LEGS	10
 static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open: read-only, the root's mark, the home; no write",
 	"swmtool open refused: open twice; add refused while open",
@@ -3398,6 +3398,7 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open: a VM world, its one image at root",
 	"swmtool close: a node not open's removed alone, its mapping kept",
 	"swmtool points, open --point: the hour's point, read-only, closed",
+	"swmtool place: none; made on a disk, shown; again refused; adopted",
 };
 
 /*
@@ -3489,6 +3490,78 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		(void)close(in);
 	}
 	return (ok && store_one_time(store) ? 0 : -1);
+}
+
+/*
+ * swmtool place init and show (doc/design-timemachine-place.md), the
+ * backup VM booted from this tree (SWM_TREE) on an XFS image standing
+ * for a USB disk, a backups directory on it: the world has none, the
+ * installer's; init makes it there and show says where; init again is
+ * refused, the world has one; with the world's record gone (a
+ * reinstall), init adopts the place's header, its copies kept.  The
+ * place is a file, so not the boot disk.  No /dev/kvm: said, passed
+ * over.  0, or -1.
+ */
+static int
+place_legs(const char *espdev, const char *pf,
+    const uint8_t master[KEYS_MASTER_LEN], const char *store)
+{
+	char	img[600], proto[600], vlog[600], rec[1200];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	char	*mk[] = { (char *)"mkfs.xfs", (char *)"-q", (char *)"-m",
+	    (char *)"reflink=1", (char *)"-p", proto, img, NULL };
+	char	*av[12];
+	int	fd, ok;
+
+	if (access("/dev/kvm", R_OK | W_OK) != 0) {
+		printf("  (place legs: no /dev/kvm here, passed over)\n");
+		return (0);
+	}
+	at("place.img", img, sizeof(img));
+	at("place.proto", proto, sizeof(proto));
+	at("place.vm", vlog, sizeof(vlog));
+	puts_to(proto, "/\n0 0\nd--755 0 0\nbackups d--755 0 0\n$\n$\n",
+	    0644);
+	if ((fd = open(img, O_CREAT | O_TRUNC | O_RDWR, 0600)) < 0 ||
+	    ftruncate(fd, 512LL << 20) != 0 || close(fd) != 0 ||
+	    run_log("lpm", NULL, NULL, mk) != 0 ||
+	    setenv("SWM_TREE", REGRESS_DIR "/..", 1) != 0 ||
+	    setenv("SWM_VMLOG", vlog, 1) != 0)
+		return (-1);
+	av[0] = swmtool;
+	av[1] = (char *)"place";
+	av[2] = (char *)"show";
+	av[3] = w_esp;
+	av[4] = (char *)espdev;
+	av[5] = w_passwords;
+	av[6] = (char *)pf;
+	av[7] = (char *)users[0];
+	av[8] = NULL;
+	ok = run_log("lp10", NULL, NULL, av) == 0 &&
+	    logged("lp10", "no place");
+	av[2] = (char *)"init";
+	av[8] = img;
+	av[9] = (char *)"backups";
+	av[10] = NULL;
+	ok = ok && run_log("lp11", NULL, NULL, av) == 0 &&
+	    logged("lp11", "place: made at usb:");
+	av[2] = (char *)"show";
+	av[8] = NULL;
+	ok = ok && run_log("lp12", NULL, NULL, av) == 0 &&
+	    logged("lp12", "usb:") && logged("lp12", "/backups");
+	av[2] = (char *)"init";
+	av[8] = img;
+	ok = ok && run_log("lp13", NULL, NULL, av) == 1 &&
+	    logged("lp13", "the world has a place");
+	/* A reinstall: the record gone, the place's header there. */
+	(void)snprintf(rec, sizeof(rec), "%s/", store);
+	ok = ok && keys_blob_name(master, KEYS_BLOB_PLACE, NULL, name) == 0 &&
+	    unlink(strcat(rec, name)) == 0 &&
+	    run_log("lp14", NULL, NULL, av) == 0 &&
+	    logged("lp14", "adopted, its copies kept");
+	(void)unlink(img);
+	(void)unlink(proto);
+	return (ok ? 0 : -1);
 }
 
 /*
@@ -3590,6 +3663,8 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 		bad |= 1 << 7;
 	if (point_legs(espdev, store, pf, master, home, maps) != 0)
 		bad |= 1 << 8;
+	if (place_legs(espdev, pf, master, store) != 0)
+		bad |= 1 << 9;
 	return (bad);
 }
 
@@ -4242,39 +4317,24 @@ store_blobs_of(const char *store, size_t namelen, off_t size)
 }
 
 /*
- * The share blobs in store (names of KEYS_BLOB_NAME_LEN): how many, all
- * regular files of one size; -1 if not.  A kernel store, an image of a
- * name that long, is no blob.
+ * The share blobs in store (names of KEYS_BLOB_NAME_LEN, a share blob's
+ * size sealed): how many; -1 if the store does not open.  Beside them
+ * each world's place record, one size too (store_places); a kernel
+ * store, an image of a name that long, is neither size.
  */
 static int
 store_blobs(const char *store)
 {
-	struct dirent	*de;
-	struct stat	 sb;
-	char		 p[700];
-	off_t		 size = -1;
-	DIR		*d;
-	int		 n = 0;
+	return (store_blobs_of(store, KEYS_BLOB_NAME_LEN,
+	    KEYS_SHARE_BLOB_LEN + KEYS_BLOB_OVERHEAD));
+}
 
-	if ((d = opendir(store)) == NULL)
-		return (-1);
-	while (n >= 0 && (de = readdir(d)) != NULL) {
-		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN)
-			continue;
-		(void)snprintf(p, sizeof(p), "%s/%s", store, de->d_name);
-		if (lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
-			n = -1;
-		else if ((uint64_t)sb.st_size >= PROVISION_IMAGE_MIN_BYTES)
-			continue;
-		else if (size != -1 && sb.st_size != size)
-			n = -1;
-		else {
-			size = sb.st_size;
-			n++;
-		}
-	}
-	(void)closedir(d);
-	return (n);
+/* The place records in store, one a world, all of one size: how many. */
+static int
+store_places(const char *store)
+{
+	return (store_blobs_of(store, KEYS_BLOB_NAME_LEN,
+	    KEYS_PLACE_REC_LEN + KEYS_BLOB_OVERHEAD));
 }
 
 /*
@@ -4283,6 +4343,7 @@ store_blobs(const char *store)
  * share keys only in a sharing world; the store holds one share blob a
  * world, one size, each opening under its master: work's to its own
  * key and label, ab's to another, rescue's and the decoy's to none;
+ * beside them one place record a world, one size, and no other blob;
  * ab's does not open under rescue's master; the blobs
  * keep the images' one modify time (reading them moves their access
  * time); the share image opens with the key, its top root's, the share
@@ -4376,7 +4437,8 @@ share_legs(void)
 		    SESSION_IMAGE_LABEL_MAX) == 2 * APPLIANCE_LABEL_BYTES &&
 		    memcmp(pt[4], none, sizeof(none)) == 0 &&
 		    memcmp(pt[5], none, sizeof(none)) == 0 &&
-		    store_blobs(p) == 4;
+		    store_blobs(p) == 4 && store_places(p) == 4 &&
+		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 8;
 		/* ab's blob, read by rescue's master: it does not open. */
 		ok = ok && keys_blob_name(m[2], KEYS_BLOB_SHARE, NULL, name) ==
 		    0 && snprintf(p, sizeof(p), "%s/images/%s", smnt,

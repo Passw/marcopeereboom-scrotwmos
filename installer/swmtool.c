@@ -767,6 +767,14 @@ usage(void)
 	    "                        [--esp <dev>]\n"
 	    "       swmtool session [--passwords <file>] [--esp <dev>]\n"
 	    "                       [--repo <url>] [list | dump]\n"
+	    "       swmtool place init [--passwords <file>] [--esp <dev>] "
+	    "<user> <disk> <path>\n"
+	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
+	    "<user>\n"
+	    "       swmtool place list [--passwords <file>] <disk> <path> "
+	    "<user>\n"
+	    "       swmtool place open [--passwords <file>] [--store <dir>]\n"
+	    "                          <hour> <disk> <path> <user>\n"
 	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
 	    "                     join|part <user> <session>\n"
 	    "       swmtool world [--passwords <file>] [--new <file>] "
@@ -795,6 +803,9 @@ help(void)
 	    "  open [--rw] USER          mount USER's world at /mnt/USER\n"
 	    "  close USER                unmount it, locked again\n"
 	    "  points USER               USER's home's points, by the hour\n"
+	    "  place init USER DISK PATH a backup place for USER's home\n"
+	    "  place list DISK PATH USER the place's copies, by the hour\n"
+	    "  place open HOUR DISK PATH USER  a copy at /mnt/USER/place\n"
 	    "  passwd                    change a world's password\n"
 	    "  session [list|dump]       a world's sessions: list, add, "
 	    "change, remove\n"
@@ -874,6 +885,8 @@ main(int argc, char **argv)
 	    strcmp(argv[1], "unlock") == 0 || strcmp(argv[1], "points") == 0 ||
 	    strcmp(argv[1], "update-root") == 0)
 		return (cmd_add(argc - 1, argv + 1));
+	if (strcmp(argv[1], "place") == 0)
+		return (cmd_place(argc - 1, argv + 1));
 	if (strcmp(argv[1], "session") == 0)
 		return (cmd_session(argc - 1, argv + 1));
 	if (strcmp(argv[1], "world") == 0)

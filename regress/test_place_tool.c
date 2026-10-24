@@ -1,0 +1,482 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_place_tool -- swmtool place list and place open, for real (make
+ * check-backup-vm; doc/design-timemachine-place.md, "Reading back"): a
+ * place on an XFS image, its header and one copy of a real home image
+ * (the LUKS magic, then XFS under the home key at the LUKS data offset,
+ * a file in it) written as the copy child will write one, through the
+ * backup VM; then swmtool, with the place and the password alone, in a
+ * mount namespace of its own with /mnt its own:
+ *
+ *   list     the copy's hour listed
+ *   open     the copy restored into the store, checked chunk by chunk,
+ *            mapped and mounted read-only at /mnt/marco/place, the
+ *            home's file there and the mount refusing a write
+ *   close    the mount and the mapping gone, and the restored copy
+ *   damaged  one byte of the copy changed on the place: refused, the
+ *            chunk named, nothing left in the store or /mnt
+ *   refused  a wrong password; an hour with no copy
+ *
+ * Root, KVM, device-mapper and mkfs.xfs, or SKIP.  In a scratch directory
+ * beside this binary.
+ *
+ * usage: test_place_tool tree (its swm-vmm, backup blob and swmtool)
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "lib/libkeys/keys.h"
+#include "lib/libsession/backup_vm.h"
+#include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/mon_points.h"
+
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <limits.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	tests, failures, skipped;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+	fflush(stdout);
+}
+
+#define MIB		(1024 * 1024)
+#define HOME_SIZE	(320LL * MIB)
+#define PLACE_SIZE	(1024LL * MIB)
+#define HOUR		"20261025T09Z"
+#define RMAX		256
+
+static const char	*tree;
+static char	dir[PATH_MAX], place[2 * PATH_MAX], home[2 * PATH_MAX];
+static char	store[2 * PATH_MAX], pf[2 * PATH_MAX], badpf[2 * PATH_MAX];
+static char	vmlog[2 * PATH_MAX], mnt[2 * PATH_MAX], out[2 * PATH_MAX];
+static char	swmtool[2 * PATH_MAX];
+static uint8_t	homekey[KEYS_HOME_KEY_LEN];
+
+static int
+run(const char *const argv[], const char *log)
+{
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open(log != NULL ? log : "/dev/null", O_WRONLY |
+		    O_CREAT | O_TRUNC, 0644)) >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execvp(argv[0], (char *const *)(uintptr_t)argv);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
+}
+
+/* 1 when the file at path holds want. */
+static int
+logged(const char *path, const char *want)
+{
+	char	b[8192];
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = open(path, O_RDONLY)) < 0)
+		return (0);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	b[n > 0 ? n : 0] = '\0';
+	return (strstr(b, want) != NULL);
+}
+
+static int
+put(const char *path, const char *text, mode_t mode)
+{
+	int	fd, ok;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode)) < 0)
+		return (-1);
+	ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/* An XFS image of size at path holding the directory "backups". */
+static int
+make_place(void)
+{
+	char	proto[3 * PATH_MAX];
+	int	fd, ok;
+
+	(void)snprintf(proto, sizeof(proto), "%s/proto", dir);
+	ok = put(proto, "/\n0 0\nd--755 0 0\nbackups d--755 0 0\n$\n$\n",
+	    0644) == 0 && (fd = open(place, O_CREAT | O_TRUNC | O_RDWR,
+	    0600)) >= 0 && ftruncate(fd, PLACE_SIZE) == 0 && close(fd) == 0 &&
+	    run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
+	    "-p", proto, place, NULL }, NULL) == 0;
+	(void)unlink(proto);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * A home image as the store has one: the LUKS magic at 0, XFS under the
+ * home key past the LUKS data offset, its file "hello" saying text.
+ */
+static int
+make_home(const char *text)
+{
+	struct dmcrypt	dc;
+	char		node[64], hm[3 * PATH_MAX], f[4 * PATH_MAX];
+	int		fd, ok = 0;
+
+	(void)snprintf(node, sizeof(node), "/dev/ttpl-home-%d", (int)getpid());
+	(void)snprintf(hm, sizeof(hm), "%s/hm", dir);
+	if ((fd = open(home, O_CREAT | O_TRUNC | O_RDWR, 0600)) < 0 ||
+	    ftruncate(fd, HOME_SIZE) != 0 ||
+	    pwrite(fd, "LUKS\xba\xbe", 6, 0) != 6 || fsync(fd) != 0 ||
+	    dmcrypt_open(fd, homekey, sizeof(homekey),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0)
+		return (-1);
+	(void)snprintf(f, sizeof(f), "%s/hello", hm);
+	if (run((const char *[]){ "mkfs.xfs", "-q", "-f", node, NULL },
+	    NULL) == 0 && (mkdir(hm, 0700) == 0 || errno == EEXIST) &&
+	    mount(node, hm, "xfs", 0, NULL) == 0) {
+		ok = put(f, text, 0644) == 0;
+		ok = umount(hm) == 0 && ok;
+	}
+	(void)dmcrypt_close(&dc);
+	(void)rmdir(hm);
+	(void)unlink(node);
+	return (ok ? 0 : -1);
+}
+
+/* points_ranges' runs, in the wire's form. */
+struct runs {
+	size_t			n;
+	struct backup_range	r[RMAX];
+};
+
+static int
+runs_add(void *arg, uint64_t off, uint64_t len, int data)
+{
+	struct runs	*s = arg;
+
+	if (s->n == RMAX)
+		return (-1);
+	memset(&s->r[s->n], 0, sizeof(s->r[s->n]));
+	s->r[s->n].off = off;
+	s->r[s->n].len = len;
+	s->r[s->n++].data = (uint32_t)data;
+	return (0);
+}
+
+/*
+ * The home image copied to the place as the copy child copies a point:
+ * a whole copy, its runs from points_ranges, its manifest one hash a
+ * chunk the runs touch (zeros for one they do not), sealed under the
+ * place's manifest key for the copy's name; after the header, under pw.
+ */
+static int
+copy_home(void)
+{
+	static uint8_t		 chunk[KEYS_CHUNK];
+	static uint8_t		 hdr[KEYS_PLACE_HDR_LEN];
+	struct backup_vm	 vm;
+	struct backup_reply	 r;
+	struct backup_copy	 c;
+	struct keys_place	 p;
+	struct keys_manifest	 m;
+	struct runs		 ru;
+	uint64_t		*rw = NULL, w, nch, i, k, lo, hi, n;
+	uint8_t			*hashes = NULL, *pt = NULL, *sealed = NULL;
+	char			 uuid[BACKUP_UUID_TEXT], err[256];
+	char			 name[KEYS_COPY_NAME_LEN + 1];
+	char			 part[BACKUP_PART_LEN];
+	size_t			 len, slen;
+	int			 hfd, pfd, lfd, st, rc = -1;
+
+	memset(&ru, 0, sizeof(ru));
+	if (keys_place_new(&p, homekey, "homelabel") != 0 ||
+	    keys_place_header(&p, "pw", hdr, sizeof(hdr)) != sizeof(hdr) ||
+	    keys_copy_name(p.names, HOUR, name) != 0 ||
+	    (hfd = open(home, O_RDONLY | O_CLOEXEC)) < 0) {
+		printf("    the keys\n");
+		return (-1);
+	}
+	if (points_ranges(-1, hfd, runs_add, &ru) != 0) {
+		printf("    the home's runs, %zu of %d\n", ru.n, RMAX);
+		(void)close(hfd);
+		return (-1);
+	}
+	nch = (HOME_SIZE + KEYS_CHUNK - 1) / KEYS_CHUNK;
+	if ((hashes = calloc(nch, KEYS_CHUNK_HASH_LEN)) == NULL ||
+	    (rw = calloc(2 * ru.n, sizeof(*rw))) == NULL)
+		goto out;
+	for (i = 0; i < ru.n; i++) {
+		rw[2 * i] = ru.r[i].off;
+		rw[2 * i + 1] = ru.r[i].len;
+		lo = ru.r[i].off / KEYS_CHUNK;
+		hi = (ru.r[i].off + ru.r[i].len - 1) / KEYS_CHUNK;
+		for (k = lo; k <= hi; k++) {
+			n = (k + 1) * KEYS_CHUNK <= HOME_SIZE ? KEYS_CHUNK :
+			    HOME_SIZE - k * KEYS_CHUNK;
+			if (pread(hfd, chunk, n, (off_t)(k * KEYS_CHUNK)) !=
+			    (ssize_t)n)
+				goto out;
+			keys_chunk_hash(chunk, n, hashes + k *
+			    KEYS_CHUNK_HASH_LEN);
+		}
+	}
+	memset(&m, 0, sizeof(m));
+	(void)snprintf(m.hour, sizeof(m.hour), "%s", HOUR);
+	m.seq = 1;
+	m.size = HOME_SIZE;
+	m.nruns = (uint32_t)ru.n;
+	len = keys_manifest_len(m.nruns, m.size);
+	if ((pt = malloc(len)) == NULL || (sealed = malloc(len +
+	    KEYS_BLOB_OVERHEAD)) == NULL || keys_manifest_build(&m, rw, hashes,
+	    pt, len) != len) {
+		printf("    the manifest: %zu runs, %zu bytes\n", ru.n, len);
+		goto out;
+	}
+	if ((slen = keys_blob_seal(p.manifest, name, pt, len, sealed,
+	    len + KEYS_BLOB_OVERHEAD)) == 0) {
+		printf("    the manifest's seal\n");
+		goto out;
+	}
+	if ((pfd = open(place, O_RDWR | O_CLOEXEC)) < 0 ||
+	    (lfd = open(vmlog, O_WRONLY | O_CREAT | O_APPEND, 0600)) < 0 ||
+	    backup_vm_start_tree(&vm, tree, pfd, hfd, lfd, err,
+	    sizeof(err)) != 0) {
+		printf("    %s\n", err);
+		goto out;
+	}
+	(void)close(pfd);
+	(void)close(lfd);
+	memset(&c, 0, sizeof(c));
+	(void)snprintf(c.name, sizeof(c.name), "%s", name);
+	c.size = HOME_SIZE;
+	c.nranges = (uint32_t)ru.n;
+	c.manlen = (uint32_t)slen;
+	if ((st = backup_vm_mount_usb(&vm, "", "backups", &r, uuid)) !=
+	    BACKUP_OK)
+		printf("    the place's mount: %d\n", st);
+	else if (backup_vm_put(&vm, "h1", hdr, sizeof(hdr)) != BACKUP_OK ||
+	    backup_vm_put(&vm, "h0", hdr, sizeof(hdr)) != BACKUP_OK)
+		printf("    the header\n");
+	else if ((st = backup_vm_copy(&vm, &c, ru.r, sealed, part, &w)) !=
+	    BACKUP_OK)
+		printf("    the copy: %d\n", st);
+	else if ((st = backup_vm_publish(&vm, name, part)) != BACKUP_OK)
+		printf("    its publish: %d\n", st);
+	else if (backup_vm_done(&vm) != 0)
+		printf("    the VM's end\n");
+	else
+		rc = 0;
+	if (rc != 0)
+		backup_vm_kill(&vm);
+out:
+	(void)close(hfd);
+	free(hashes);
+	free(rw);
+	free(pt);
+	free(sealed);
+	explicit_bzero(&p, sizeof(p));
+	return (rc);
+}
+
+/*
+ * One byte of the copy, in its data, changed on the place: the place
+ * mounted here, the copy the one file of 32 hex digits in backups.
+ */
+static int
+spoil(void)
+{
+	char	pm[3 * PATH_MAX], cmd[8 * PATH_MAX];
+	int	ok;
+
+	(void)snprintf(pm, sizeof(pm), "%s/pm", dir);
+	if ((mkdir(pm, 0700) != 0 && errno != EEXIST) ||
+	    run((const char *[]){ "mount", "-o", "loop", place, pm, NULL },
+	    NULL) != 0)
+		return (-1);
+	(void)snprintf(cmd, sizeof(cmd), "f=$(ls %s/backups | grep -E "
+	    "'^[0-9a-f]{32}$') && printf X | dd of=%s/backups/$f bs=1 "
+	    "seek=%lld conv=notrunc status=none", pm, pm,
+	    (long long)(DMCRYPT_LUKS2_OFFSET_SECTORS * 512LL + 4096));
+	ok = run((const char *[]){ "sh", "-c", cmd, NULL }, NULL) == 0;
+	ok = run((const char *[]){ "umount", pm, NULL }, NULL) == 0 && ok;
+	(void)rmdir(pm);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * swmtool's legs in a mount namespace of their own, /mnt a tmpfs of its
+ * own (as rescue has it): the failed legs' bits.
+ */
+static int
+legs(void)
+{
+	struct stat	 sb;
+	int		 bad = 0, fd;
+
+	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
+	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/mnt", "tmpfs",
+	    MS_NOSUID, "mode=0755") != 0)
+		return (0xff);
+	if (run((const char *[]){ swmtool, "place", "list", "--passwords", pf,
+	    place, "backups", "marco", NULL }, out) != 0 ||
+	    !logged(out, HOUR))
+		bad |= 1 << 0;
+	if (run((const char *[]){ swmtool, "place", "open", "--passwords", pf,
+	    "--store", store, HOUR, place, "backups", "marco", NULL }, out) !=
+	    0 || !logged("/mnt/marco/place/hello", "the home at nine") ||
+	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||
+	    errno != EROFS)
+		bad |= 1 << 1;
+	if (run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
+	    0 || stat("/mnt/marco", &sb) == 0 ||
+	    run((const char *[]){ "sh", "-c", "ls \"$0\" | grep -q .", store,
+	    NULL }, NULL) == 0)
+		bad |= 1 << 2;
+	if (spoil() != 0 || run((const char *[]){ swmtool, "place", "open",
+	    "--passwords", pf, "--store", store, HOUR, place, "backups",
+	    "marco", NULL }, out) != 1 || !logged(out, "damaged: its chunk") ||
+	    stat("/mnt/marco", &sb) == 0 || run((const char *[]){ "sh", "-c",
+	    "ls \"$0\" | grep -q .", store, NULL }, NULL) == 0)
+		bad |= 1 << 3;
+	if (run((const char *[]){ swmtool, "place", "list", "--passwords",
+	    badpf, place, "backups", "marco", NULL }, out) != 1 ||
+	    !logged(out, "does not open with this password") ||
+	    run((const char *[]){ swmtool, "place", "open", "--passwords", pf,
+	    "--store", store, "20261025T10Z", place, "backups", "marco",
+	    NULL }, out) != 1 ||
+	    !logged(out, "no copy of") || stat("/mnt/marco", &sb) == 0)
+		bad |= 1 << 4;
+	return (bad);
+}
+
+int
+main(int argc, char **argv)
+{
+	static const char *const	what[] = {
+		"list: the copy's hour, from the place and the password alone",
+		"open: restored, checked, the home's file at /mnt/marco/place, "
+		"read-only",
+		"close: unmounted, unmapped, the restored copy gone",
+		"damaged: a byte changed on the place, refused, the chunk "
+		"named, nothing left",
+		"refused: a wrong password; an hour with no copy",
+	};
+	char		 self[PATH_MAX];
+	const char	*strict;
+	pid_t		 pid;
+	size_t		 i;
+	int		 st;
+
+	printf("swmtool place list and open, for real:\n");
+	if (argc != 2) {
+		fprintf(stderr, "usage: test_place_tool tree\n");
+		return (1);
+	}
+	tree = argv[1];
+	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
+	    access("/dev/mapper/control", F_OK) != 0 ||
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }, NULL) != 0) {
+		printf("  SKIP: needs root, /dev/kvm, device-mapper and "
+		    "mkfs.xfs\n");
+		skipped++;
+		goto done;
+	}
+	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
+	    tree);
+	(void)snprintf(self, sizeof(self), "%s", argv[0]);
+	(void)snprintf(dir, sizeof(dir), "%s/place-tool.XXXXXX",
+	    dirname(self));
+	if (mkdtemp(dir) == NULL) {
+		perror("mkdtemp");
+		return (1);
+	}
+	(void)snprintf(place, sizeof(place), "%s/place.img", dir);
+	(void)snprintf(home, sizeof(home), "%s/home.img", dir);
+	(void)snprintf(store, sizeof(store), "%s/store", dir);
+	(void)snprintf(pf, sizeof(pf), "%s/pw", dir);
+	(void)snprintf(badpf, sizeof(badpf), "%s/badpw", dir);
+	(void)snprintf(vmlog, sizeof(vmlog), "%s/vm.log", dir);
+	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", dir);
+	(void)snprintf(out, sizeof(out), "%s/out", dir);
+	memset(homekey, 0x6b, sizeof(homekey));
+	if (setenv("SWM_TREE", tree, 1) != 0 ||
+	    setenv("SWM_VMLOG", vmlog, 1) != 0 || mkdir(store, 0700) != 0 ||
+	    put(pf, "marco pw\n", 0600) != 0 ||
+	    put(badpf, "marco nope\n", 0600) != 0 || make_place() != 0 ||
+	    make_home("the home at nine\n") != 0) {
+		check(0, "rig: the place, the home image, the passwords");
+		goto clean;
+	}
+	check(copy_home() == 0, "rig: the home copied to the place, its "
+	    "header, its manifest");
+	if (failures > 0)
+		goto clean;
+	if ((pid = fork()) == 0)
+		_exit(legs());
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		st = 0xff << 8;
+	for (i = 0; i < sizeof(what) / sizeof(what[0]); i++)
+		check((WEXITSTATUS(st) & (1 << i)) == 0, what[i]);
+	if (failures > 0)
+		printf("  (swmtool's last output: %s; the VMs' log: %s)\n", out,
+		    vmlog);
+clean:
+	if (failures == 0) {
+		(void)unlink(place);
+		(void)unlink(home);
+		(void)unlink(pf);
+		(void)unlink(badpf);
+		(void)unlink(vmlog);
+		(void)unlink(out);
+		(void)rmdir(store);
+		(void)rmdir(dir);
+	}
+done:
+	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
+	    skipped);
+	if (failures > 0)
+		return (1);
+	strict = getenv("FAIL_ON_SKIP");
+	return (skipped > 0 && strict != NULL && strcmp(strict, "1") == 0);
+}

@@ -630,7 +630,7 @@ vmm:
 
 # The backup VM on its signed image: a place's copies over its bus
 # (regress/test_backup_vm.c).  KVM, as the build user.
-check-backup-vm: libcompat vmm swm-backup
+check-backup-vm: libcompat libsession libkeys vmm swm-backup swmtool
 	$(MAKE) $(call KDONE,backup)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-backup-vm
 
@@ -2017,8 +2017,8 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm $(if $(KX86),kernel)
 # default is the build tree, not there on the appliance); and the tree a
 # VM's kernel is found and verified in, as the launcher walks up to it
 # from swm-wl (kernel-verify.sh, the marker; kernel.pub; the signed index
-# and the guest-std, netvm, screen and gfxvm blobs), verified here as the launcher
-# will; and beside the blobs the guest's native-context Mesa and the
+# and the guest-std, netvm, backup, screen and gfxvm blobs), verified here
+# as the launcher will; and beside the blobs the guest's native-context Mesa and the
 # manifest of the glibc root that built it (make nctx-mesa), verified the
 # same way: dom0 only carries them, for a VM.  Its version is the commit
 # count, so a newer build wins xbps' compare (that is what makes
@@ -2038,9 +2038,9 @@ PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 # release's kernels/ ($(REL)/kernels), which swmtool lays in each world's
 # kernel store; the package carries none.  VM_LINES prints the first line
 # of each, as the launcher takes it.
-VM_FLAVORS = guest-std netvm screen gfxvm nctx-mesa nctx-mesa-manifest \
-	gpu-fw
-VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) \
+VM_FLAVORS = guest-std netvm backup screen gfxvm nctx-mesa \
+	nctx-mesa-manifest gpu-fw
+VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,backup) \
 	$(call KDONE,screen) $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
 	$(KOUT)/.indexed-gpu-fw
 VM_LINES = awk -v f='$(VM_FLAVORS)' 'BEGIN { n = split(f, a, " "); \
