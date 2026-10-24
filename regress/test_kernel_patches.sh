@@ -181,13 +181,15 @@ _w=0; [ -f "$ROOT/kernel/patches/$ASYNC" ] && _w=1
 
 # Hang blame's gate reads its forms only on the release the tree pins
 # (gpu.h GPU_KERNEL_RELEASE): the pin, the patch and the gate move
-# together.
+# together.  The release is uname's: a pin with no sublevel (7.3) runs
+# as its ".0" (7.3.0).
 _r=$(sed -n 's/^#define GPU_KERNEL_RELEASE[[:space:]]*"\(.*\)"$/\1/p' \
     "$ROOT/lib/libsession/gpu.h")
 _k=$(cut -d' ' -f1 "$ROOT/kernel/upstream")
+case $_k in *.*.*) ;; *) _k=$_k.0 ;; esac
 [ -n "$_r" ] && [ "$_r" = "$_k" ] &&
-    pass "GPU_KERNEL_RELEASE is the pin's release, $_k" ||
-    fail "GPU_KERNEL_RELEASE is '$_r', the pin's release $_k"
+    pass "GPU_KERNEL_RELEASE is the pin's release as uname says it, $_k" ||
+    fail "GPU_KERNEL_RELEASE is '$_r', the pin's release as uname says it $_k"
 
 # The SHUTDOWN patch leaves a console's device as it is at power-off and
 # restart, and resets it only under a kexec, whose next kernel must find
