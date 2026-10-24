@@ -1519,6 +1519,72 @@ test_device_wire(void)
 	PASS("test_device_wire");
 }
 
+/* --- SCREEN_SCENE (when the screen ends) ------------------ */
+
+static void
+test_screen_scene_wire(void)
+{
+	static struct helper_screen_scene	 body;
+	struct helper_resp	 resp;
+	struct helper_cmd	 cmd;
+	const char		*two[2] = { "work", "live" };
+	const char		*many[HELPER_SCENE_NAMES + 1];
+	char			 big[SESSION_NAME_MAX + 8];
+	pid_t			 pid;
+	int			 sv[2], status, rv[2], i;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		/* Two names, said yes; then none, said no. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.magic != HELPER_MAGIC_REQ ||
+		    cmd.version != HELPER_VERSION ||
+		    cmd.op != HELPER_OP_SCREEN_SCENE ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+		    body.n != 2 || strcmp(body.name[0], "work") != 0 ||
+		    strcmp(body.name[1], "live") != 0 || body.name[2][0] != 0)
+			_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_SCREEN_SCENE ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0 || body.n != 0)
+			_exit(1);
+		resp.status = 1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	for (i = 0; i <= HELPER_SCENE_NAMES; i++)
+		many[i] = "work";
+	memset(big, 'w', sizeof(big) - 1);
+	big[sizeof(big) - 1] = '\0';
+	ASSERT(privsep_screen_scene(many, HELPER_SCENE_NAMES + 1) == -1,
+	    "more names than the body holds: refused, unsent");
+	many[0] = big;
+	ASSERT(privsep_screen_scene(many, 1) == -1,
+	    "a name past its slot: refused, unsent");
+	rv[0] = privsep_screen_scene(two, 2);
+	rv[1] = privsep_screen_scene(NULL, 0);
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "the requests on the wire were malformed");
+	ASSERT(rv[0] == 0, "status 0 is taken");
+	ASSERT(rv[1] == -1, "status 1 is no");
+	ASSERT(privsep_screen_scene(two, 2) == -1, "no monitor: no");
+	PASS("test_screen_scene_wire");
+}
+
 /* A fake sysfs: one file, its directories made. */
 static int
 fake_sys(const char *root, const char *rel, const char *val)
@@ -1875,6 +1941,7 @@ main(void)
 	test_crash_mark();
 	test_sleep();
 	test_device_wire();
+	test_screen_scene_wire();
 	test_device();
 	test_gpu_hold();
 

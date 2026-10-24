@@ -888,6 +888,49 @@ privsep_device(const char *name, uint32_t mode, uint32_t id)
 	return (resp.status == 0 ? 0 : -1);
 }
 
+/*
+ * SCREEN_SCENE: names[n], the sessions whose sources the screen's last
+ * SCENEs held, sent; the reply a status.
+ */
+int
+privsep_screen_scene(const char *const *names, size_t n)
+{
+	struct helper_cmd		 cmd;
+	struct helper_screen_scene	*body;
+	struct helper_resp		 resp;
+	size_t				 i;
+	int				 fd, rv = -1;
+
+	if (privsep_monitor_fd < 0 || n > HELPER_SCENE_NAMES ||
+	    (body = calloc(1, sizeof(*body))) == NULL)
+		return (-1);
+	body->n = (uint32_t)n;
+	for (i = 0; i < n; i++)
+		if (strlcpy(body->name[i], names[i], sizeof(body->name[i])) >=
+		    sizeof(body->name[i]))
+			goto out;
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_SCREEN_SCENE;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, body, sizeof(*body)) != 0 ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
+		warnx("driver-privsep: SCREEN_SCENE: no answer");
+		goto out;
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0) {
+		warnx("driver-privsep: bad SCREEN_SCENE response");
+		goto out;
+	}
+	rv = resp.status == 0 ? 0 : -1;
+out:
+	free(body);
+	return (rv);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

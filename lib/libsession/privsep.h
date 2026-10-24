@@ -283,6 +283,12 @@ int	privsep_sleep(char *err, size_t errlen);
 int	privsep_device(const char *name, uint32_t mode, uint32_t id);
 
 /*
+ * SCREEN_SCENE: the n sessions, by name, whose sources the screen's last
+ * SCENEs held.  0, or -1 for no monitor or no answer.
+ */
+int	privsep_screen_scene(const char *const *names, size_t n);
+
+/*
  * The monitor's side of DEVICE (privsep.c), and its unit test's, under
  * sysroot (/sys): the stamp of the device name names taken and kept,
  * dropped, or checked; USB authorization off and every USB device

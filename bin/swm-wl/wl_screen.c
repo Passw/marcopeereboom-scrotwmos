@@ -63,7 +63,10 @@
  * it is (decision 17): dom0 commits it itself, with the same test and
  * wait as a composited frame, and sends no SCENE for that output while
  * it does; the display's lock keeps its release till the flip past it.
- * A modifier the plane refuses is never tried that way
+ *
+ * The sessions whose sources the last SCENEs held are told the monitor
+ * when they change (SCREEN_SCENE): at each end of the screen it counts
+ * them, and names one at its third end in a row (decision 12).  A modifier the plane refuses is never tried that way
  * again on the output; the screen draws it.
  */
 
@@ -100,6 +103,8 @@
 #include <wlr/util/box.h>
 
 #include "lib/libbus/bus_conn.h"
+#include "lib/libsession/helper.h"	/* HELPER_SCENE_NAMES */
+#include "lib/libsession/privsep.h"
 
 /* A source's state: its IMPORT out; held and named; gone while out. */
 #define SRC_OUT		1
@@ -195,6 +200,9 @@ static struct {
 	struct fbuf_bucket	 bucket;
 	struct wlr_drm_syncobj_timeline *tl;
 	uint64_t		 point;
+	/* The sessions the monitor was last told the SCENEs held. */
+	char			 told[HELPER_SCENE_NAMES][SESSION_NAME_MAX];
+	size_t			 ntold;
 } screen = { .fd = { -1, -1, -1 }, .conn = { .fd = -1, .recv_fd = -1 },
     .imp = { .fd = -1 }, .fc = { .fd = -1 } };
 
@@ -1224,6 +1232,52 @@ out_direct(struct screen_out *so, const struct bus_scene_item *it,
 	return (b);
 }
 
+static int
+name_in(char (*set)[SESSION_NAME_MAX], size_t n, const char *name)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (strcmp(set[i], name) == 0)
+			return (1);
+	return (0);
+}
+
+/*
+ * The sessions whose sources the outputs' last SCENEs held: told the
+ * monitor when they are not those it was told last (SCREEN_SCENE).
+ */
+static void
+scene_told(void)
+{
+	char		 set[HELPER_SCENE_NAMES][SESSION_NAME_MAX];
+	const char	*names[HELPER_SCENE_NAMES], *nm;
+	size_t		 i, k, n = 0;
+	int		 same;
+
+	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
+		for (k = 0; screen.out[i].o != NULL && screen.out[i].sent &&
+		    k < screen.out[i].n; k++) {
+			if (screen.out[i].item[k].kind != BUS_ITEM_SRC ||
+			    (nm = screen_node_session((struct wlr_scene_buffer *)
+			    screen.out[i].who[k])) == NULL ||
+			    name_in(set, n, nm) || n == HELPER_SCENE_NAMES)
+				continue;
+			(void)strlcpy(set[n++], nm, sizeof(set[0]));
+		}
+	same = n == screen.ntold;
+	for (i = 0; same && i < n; i++)
+		same = name_in(screen.told, screen.ntold, set[i]);
+	if (same)
+		return;
+	for (i = 0; i < n; i++)
+		names[i] = set[i];
+	if (privsep_screen_scene(names, n) != 0)
+		return;
+	memcpy(screen.told, set, sizeof(set));
+	screen.ntold = n;
+}
+
 void
 screen_frame(struct wlr_output *o)
 {
@@ -1264,6 +1318,7 @@ screen_frame(struct wlr_output *o)
 	so->n = n;
 	so->sent = 1;
 	so->inflight = 1;
+	scene_told();
 }
 
 /* --- The screen's messages ---------------------------------------------- */
@@ -1515,11 +1570,18 @@ screen_close(const char *why)
 		wlr_addon_finish(&n->addon);
 		node_free(n);
 	}
+	/*
+	 * Its last frame stays on each output till the scene draws it
+	 * there, whole, at the output's next frame (decision 12).
+	 */
 	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
-		if (screen.out[i].o != NULL)
+		if (screen.out[i].o != NULL) {
+			wlr_output_schedule_frame(screen.out[i].o);
 			out_destroy(&screen.out[i].destroy, NULL);
+		}
 	screen.next_id = 0;
 	screen.ids_said = 0;
+	screen.ntold = 0;
 	memset(&screen.bucket, 0, sizeof(screen.bucket));
 	screen.up = 0;
 }

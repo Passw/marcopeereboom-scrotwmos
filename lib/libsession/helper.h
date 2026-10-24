@@ -50,7 +50,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		30	/* v30: CREATE's reach, not its net;
+#define HELPER_VERSION		31	/* v31: SCREEN_SCENE, whose sources
+					 * the screen's last SCENEs held;
+					 * v30: CREATE's reach, not its net;
 					 * v29: CREATE's answer, a VM's frame
 					 * channel after the bus;
 					 * v28: GPU_STATUS's ats, each GPU's;
@@ -91,6 +93,7 @@
 #define HELPER_OP_FAN_STATUS	9	/* the fans, as the monitor read them */
 #define HELPER_OP_FW_STATUS	10	/* the firmware's versions */
 #define HELPER_OP_GPU_STATUS	11	/* the GPUs, their rows and gate */
+#define HELPER_OP_SCREEN_SCENE	12	/* whose sources the screen draws */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -348,6 +351,22 @@ _Static_assert(sizeof(struct helper_disk_status) ==
 #define HELPER_DEVICE_END	6
 #define HELPER_DEVICE_REMOVE	7
 #define HELPER_DEVICE_NAME	32
+
+/*
+ * SCREEN_SCENE (doc/design-gfx-all-vm.md, "When the screen ends"): the
+ * sessions whose sources the screen's last SCENEs held, by name, sent
+ * when they change.  At each end of the screen the monitor counts them
+ * (mon_screen_ended).  The reply is a status alone.
+ */
+#define HELPER_SCENE_NAMES	32	/* MONITOR_MAX_SESSIONS */
+struct helper_screen_scene {
+	uint32_t	n;		/* 0 to HELPER_SCENE_NAMES */
+	uint32_t	pad;
+	char		name[HELPER_SCENE_NAMES][SESSION_NAME_MAX];
+};
+_Static_assert(sizeof(struct helper_screen_scene) ==
+    8 + HELPER_SCENE_NAMES * SESSION_NAME_MAX,
+    "helper_screen_scene is packed");
 
 struct helper_device {
 	uint32_t	mode;		/* HELPER_DEVICE_* */

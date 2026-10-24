@@ -45,6 +45,8 @@ bool	dom0_frame_up(struct wlr_output *);
 struct bus_session;
 struct wlr_buffer;
 const struct bus_session *bus_buffer_given(struct wlr_buffer *);
+/* The session whose window a scene buffer is, by name (wl_session.c). */
+const char	*screen_node_session(struct wlr_scene_buffer *);
 
 /* An end of start gen, from the monitor's SCREEN record (tag 1 to 3). */
 void	screen_end(uint64_t gen, uint64_t tag, int fd);

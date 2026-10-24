@@ -195,6 +195,11 @@ static uid_t			monitor_compositor_uid;
 static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
+/*
+ * The sessions, a bit by their slot, whose sources the screen's last
+ * SCENEs held (SCREEN_SCENE): counted at each end of the screen.
+ */
+static uint64_t			monitor_screen_in_scene;
 
 /*
  * GPU hang blame (doc/design-gpu-blame.md; mon_hang.h): the monitor's own
@@ -893,6 +898,9 @@ monitor_alloc_session(void)
 			monitor_out_close(&msessions[i].out);
 			monitor_out_close(&msessions[i].gfx_out);
 			memset(&msessions[i], 0, sizeof(msessions[i]));
+			/* A new session in the slot: no screen end counted. */
+			mon_screen_forget(&monitor_screen, i);
+			monitor_screen_in_scene &= ~(1ULL << i);
 			msessions[i].lock_fd = -1;
 			msessions[i].port = -1;
 			mon_gfx_init(&msessions[i].gfx);
@@ -2056,6 +2064,44 @@ uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
  * removed").  TAKE and SHUT are the monitor's own now, refused.  A bad
  * body is a no; the stream stays in step.
  */
+/*
+ * SCREEN_SCENE: the sessions, by name, whose sources the screen's last
+ * SCENEs held, kept as a bit by slot; a name of no live session counts
+ * nothing.
+ */
+static int
+handle_screen_scene(int ctl_fd)
+{
+	struct helper_screen_scene	*body;
+	struct helper_resp		 resp;
+	uint64_t			 in = 0;
+	uint32_t			 k;
+	int				 i, rv = -1;
+
+	if ((body = calloc(1, sizeof(*body))) == NULL)
+		return (-1);
+	if (readn(ctl_fd, body, sizeof(*body)) != 0) {
+		warnx("monitor: failed to read SCREEN_SCENE body");
+		goto out;	/* stream dead */
+	}
+	for (k = 0; k < body->n && k < HELPER_SCENE_NAMES; k++) {
+		body->name[k][sizeof(body->name[k]) - 1] = '\0';
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+			if (msessions[i].active &&
+			    strcmp(msessions[i].name, body->name[k]) == 0)
+				in |= 1ULL << i;
+	}
+	monitor_screen_in_scene = in;
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = body->n <= HELPER_SCENE_NAMES ? 0 : 1;
+	resp.pid = -1;
+	rv = send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0;
+out:
+	free(body);
+	return (rv);
+}
+
 static int
 handle_device(int ctl_fd)
 {
@@ -6405,6 +6451,30 @@ monitor_screen_tick(void)
  * after the reap.  Each end said and banded, once a start; each cgroup
  * gone.  1 when it was one of them.
  */
+/*
+ * An end of the screen: the sessions whose sources its last SCENEs held
+ * counted (mon_screen_ended), each at its third end in a row named in a
+ * band.  The next screen's SCENEs are its own.
+ */
+static void
+monitor_screen_named(uint64_t now)
+{
+	uint64_t	named;
+	int		i;
+
+	named = mon_screen_ended(&monitor_screen, monitor_screen_in_scene);
+	monitor_screen_in_scene = 0;
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if ((named & 1ULL << i) && msessions[i].active) {
+			warnx("screen: session %s's windows were up at %d "
+			    "ends in a row", msessions[i].name,
+			    SCREEN_ENDS_NAMED);
+			mon_async_raise(&monitor_alerts, ALERT_SCREEN_NAMED,
+			    monitor_slot_tag(&msessions[i]), msessions[i].name,
+			    now);
+		}
+}
+
 static int
 monitor_screen_reaped(pid_t pid, int status)
 {
@@ -6435,6 +6505,8 @@ monitor_screen_reaped(pid_t pid, int status)
 		monitor_screen.gfx.cg = 0;
 		(void)session_gfx_cleanup(SCREEN_GFX_NAME);
 	}
+	if (vmm && ran && !monitor_quit)
+		monitor_screen_named(now);
 	if (ran && !monitor_quit)
 		mon_async_raise(&monitor_alerts, ALERT_SCREEN_ENDED,
 		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
@@ -7405,6 +7477,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_DEVICE:
 				if (handle_device(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_SCREEN_SCENE:
+				if (handle_screen_scene(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SLEEP:

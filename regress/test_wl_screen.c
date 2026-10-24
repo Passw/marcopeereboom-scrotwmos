@@ -87,6 +87,7 @@
 
 #include "bin/swm-wl/wl_fbuf.h"
 #include "bin/swm-wl/wl_screen.h"
+#include "lib/libsession/privsep.h"
 #include "lib/libbus/bus_conn.h"
 #include "vmm/vgpu_frame.h"
 
@@ -102,6 +103,29 @@ dom0_frame_up(struct wlr_output *o)
 {
 	(void)o;
 	return (dom0_up != 0);
+}
+
+/* The session a buffer node is: the test's one named node. */
+static struct wlr_scene_buffer	*named_sb;
+
+const char *
+screen_node_session(struct wlr_scene_buffer *sb)
+{
+	return (sb != NULL && sb == named_sb ? "work" : NULL);
+}
+
+/* The monitor told: the last names, how many times. */
+static int	told_n = -1, told_calls;
+static char	told_name[64];
+
+int
+privsep_screen_scene(const char *const *names, size_t n)
+{
+	told_calls++;
+	told_n = (int)n;
+	(void)snprintf(told_name, sizeof(told_name), "%s", n > 0 ? names[0] :
+	    "");
+	return (0);
 }
 
 /* Step 2's allow list: the one buffer the test says dom0 gave. */
@@ -732,22 +756,30 @@ test_sources(int card)
 	    last.u.src_add.id == 1 && last.u.src_add.kind == BUS_SRC_IMPORT &&
 	    last.u.src_add.width == 64 && last.u.src_add.size == size,
 	    "held: SRC_ADD by id, an import, no descriptor");
+	named_sb = sb;
+	told_calls = 0;
 	frame();
 	n = scr_drain(t, 64, &last);
 	check(n == 2 && last.u.scene.items == 2 && last.u.scene.n == 1 &&
 	    last.u.scene.damage[0].x == 100 && last.u.scene.damage[0].w == 64,
 	    "then in the SCENE, its box the damage");
+	check(told_calls == 1 && told_n == 1 && strcmp(told_name, "work") == 0,
+	    "the monitor told the session whose source the SCENE holds");
 	settle();
 	frame();
-	check(scr_drain(t, 64, NULL) == 0, "nothing changed: no SCENE");
+	check(scr_drain(t, 64, NULL) == 0 && told_calls == 1,
+	    "nothing changed: no SCENE, the monitor not told again");
 
 	wlr_scene_node_destroy(&sb->node);
 	n = scr_drain(t, 64, NULL);
 	type = imp_recv(&id2, &seq2, &nfd, NULL);
 	check(has(t, n, BUS_MSG_SRC_DROP) == 1 && type == VGF_DROP &&
 	    id2 == 1 && nfd == 0, "a buffer gone: SRC_DROP and DROP");
+	named_sb = NULL;
 
 	frame();
+	check(told_calls == 2 && told_n == 0,
+	    "its SCENE without it: the monitor told no session");
 	settle();
 	db2 = dbuf_new(32, 32);
 	sb2 = wlr_scene_buffer_create(desktop_tree, &db2->base);

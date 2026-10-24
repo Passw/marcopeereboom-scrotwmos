@@ -3259,6 +3259,19 @@ bus_session_name(const struct bus_session *bs)
 	return (bs->name);
 }
 
+/* The session whose window a scene buffer is, by name; NULL, none. */
+const char *
+screen_node_session(struct wlr_scene_buffer *sb)
+{
+	struct wl_win	*ww;
+
+	if (sb->node.parent == NULL ||
+	    (ww = sb->node.parent->node.data) == NULL ||
+	    ww->bus_scene_buf != sb || ww->bus_session == NULL)
+		return (NULL);
+	return (ww->bus_session->name);
+}
+
 int
 bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 {
