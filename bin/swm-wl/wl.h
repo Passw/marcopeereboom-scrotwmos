@@ -217,6 +217,7 @@ struct wl_output {
 	bool			drawn_said;	/* dom0's modifier said */
 	uint64_t		drawn_mod;
 	bool			composited;	/* the screen's frame shown */
+	struct wlr_output_state	*modeset;	/* held for dom0's frame */
 	struct wl_listener	commit;
 #ifdef SWM_TEST_CRASH
 	/* A TEST release's record of its frames (dom0_record.h). */

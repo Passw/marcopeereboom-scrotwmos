@@ -6794,16 +6794,90 @@ update_output_config(void)
 	wlr_output_manager_v1_set_configuration(output_mgr, config);
 }
 
+static bool		 output_modeset(struct wl_output *,
+			    const struct wlr_output_state *);
+static struct wl_output	*output_of(struct wlr_output *);
+
 /*
- * A client requested to apply a new output configuration.
+ * A configuration held while an output in it shows the screen's frame
+ * (doc/design-gfx-all-vm.md, decision 7): applied once dom0's frame has
+ * flipped on each of them.
+ */
+static struct {
+	struct wlr_output_configuration_v1	*config;
+	struct wlr_backend_output_state		*states;
+	size_t					 n;
+} held_cfg;
+
+/* Every output of states free to modeset; each held starts its wait. */
+static bool
+output_config_free(struct wlr_backend_output_state *states, size_t n)
+{
+	size_t	i;
+	bool	free_all = true;
+
+	for (i = 0; i < n; i++)
+		if (screen_hold_modeset(states[i].output))
+			free_all = false;
+	return (free_all);
+}
+
+static void
+output_config_apply(struct wlr_output_configuration_v1 *config,
+    struct wlr_backend_output_state *states, size_t n)
+{
+	size_t	i;
+
+	if (wlr_backend_commit(backend, states, n)) {
+		wlr_output_configuration_v1_send_succeeded(config);
+		update_output_config();
+	} else
+		wlr_output_configuration_v1_send_failed(config);
+	for (i = 0; i < n; i++)
+		wlr_output_state_finish(&states[i].base);
+	free(states);
+	wlr_output_configuration_v1_destroy(config);
+}
+
+/* A held configuration that names o, which goes: failed. */
+static void
+output_config_drop(struct wlr_output *o)
+{
+	size_t	i, k;
+
+	for (i = 0, k = 0; held_cfg.config != NULL && i < held_cfg.n; i++)
+		k += held_cfg.states[i].output == o;
+	if (k == 0)
+		return;
+	wlr_output_configuration_v1_send_failed(held_cfg.config);
+	for (i = 0; i < held_cfg.n; i++)
+		wlr_output_state_finish(&held_cfg.states[i].base);
+	free(held_cfg.states);
+	wlr_output_configuration_v1_destroy(held_cfg.config);
+	memset(&held_cfg, 0, sizeof(held_cfg));
+}
+
+/* A held configuration, once dom0's frame has flipped on its outputs. */
+static void
+output_config_due(void)
+{
+	if (held_cfg.config == NULL ||
+	    !output_config_free(held_cfg.states, held_cfg.n))
+		return;
+	output_config_apply(held_cfg.config, held_cfg.states, held_cfg.n);
+	memset(&held_cfg, 0, sizeof(held_cfg));
+}
+
+/*
+ * A client requested to apply a new output configuration: at once, or
+ * held as above.  A held one a newer replaces fails.
  */
 static void
 output_mgr_apply_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_configuration_v1	*config = data;
 	struct wlr_backend_output_state		*states;
-	size_t					 states_len;
-	size_t					 i;
+	size_t					 states_len, i;
 
 	(void)listener;
 
@@ -6813,17 +6887,21 @@ output_mgr_apply_handler(struct wl_listener *listener, void *data)
 		wlr_output_configuration_v1_destroy(config);
 		return;
 	}
-
-	if (wlr_backend_commit(backend, states, states_len)) {
-		wlr_output_configuration_v1_send_succeeded(config);
-		update_output_config();
-	} else
-		wlr_output_configuration_v1_send_failed(config);
-
-	for (i = 0; i < states_len; i++)
-		wlr_output_state_finish(&states[i].base);
-	free(states);
-	wlr_output_configuration_v1_destroy(config);
+	if (held_cfg.config != NULL) {
+		wlr_output_configuration_v1_send_failed(held_cfg.config);
+		for (i = 0; i < held_cfg.n; i++)
+			wlr_output_state_finish(&held_cfg.states[i].base);
+		free(held_cfg.states);
+		wlr_output_configuration_v1_destroy(held_cfg.config);
+		memset(&held_cfg, 0, sizeof(held_cfg));
+	}
+	if (output_config_free(states, states_len)) {
+		output_config_apply(config, states, states_len);
+		return;
+	}
+	held_cfg.config = config;
+	held_cfg.states = states;
+	held_cfg.n = states_len;
 }
 
 /*
@@ -6867,13 +6945,15 @@ output_power_set_mode_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_power_v1_set_mode_event *event = data;
 	struct wlr_output_state	 state;
+	struct wl_output	*wlo;
 
 	(void)listener;
 
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state,
 	    event->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
-	if (!wlr_output_commit_state(event->output, &state))
+	if ((wlo = output_of(event->output)) == NULL ||
+	    !output_modeset(wlo, &state))
 		warnx("output power: commit failed for %s",
 		    event->output->name);
 	wlr_output_state_finish(&state);
@@ -7087,6 +7167,58 @@ output_scene_back(struct wl_output *wlo, struct wlr_scene_output *so)
 	wlr_damage_ring_add_whole(&so->damage_ring);
 }
 
+/*
+ * A modeset of wlo (doc/design-gfx-all-vm.md, decision 7): at once, or,
+ * while the screen's frame is on it, held till the scene's frame has
+ * flipped there, as i915 waits for the old buffer's write fences on a
+ * modeset.  The newest held wins.  false: it failed at once.
+ */
+static bool
+output_modeset(struct wl_output *wlo, const struct wlr_output_state *st)
+{
+	if (wlo->modeset != NULL) {
+		wlr_output_state_finish(wlo->modeset);
+		free(wlo->modeset);
+		wlo->modeset = NULL;
+	}
+	if (!screen_hold_modeset(wlo->wlr_output))
+		return (wlr_output_commit_state(wlo->wlr_output, st));
+	if ((wlo->modeset = calloc(1, sizeof(*wlo->modeset))) == NULL)
+		return (false);
+	wlr_output_state_init(wlo->modeset);
+	if (!wlr_output_state_copy(wlo->modeset, st)) {
+		free(wlo->modeset);
+		wlo->modeset = NULL;
+		return (false);
+	}
+	return (true);
+}
+
+/* A held modeset, once dom0's frame has flipped: now. */
+static void
+output_modeset_due(struct wl_output *wlo)
+{
+	if (wlo->modeset == NULL || screen_hold_modeset(wlo->wlr_output))
+		return;
+	if (!wlr_output_commit_state(wlo->wlr_output, wlo->modeset))
+		warnx("output %s: a modeset held for dom0's frame failed",
+		    wlo->wlr_output->name);
+	wlr_output_state_finish(wlo->modeset);
+	free(wlo->modeset);
+	wlo->modeset = NULL;
+}
+
+static struct wl_output *
+output_of(struct wlr_output *o)
+{
+	struct wl_output	*wlo;
+
+	wl_list_for_each(wlo, &outputs, link)
+		if (wlo->wlr_output == o)
+			return (wlo);
+	return (NULL);
+}
+
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
@@ -7104,6 +7236,9 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	scene_output = wlr_scene_get_scene_output(scene, wlo->wlr_output);
 	if (scene_output == NULL)
 		return;
+	/* A modeset held for dom0's frame: its flip has landed, or not. */
+	output_modeset_due(wlo);
+	output_config_due();
 	output_scanout_gate(wlo, scene_output);
 	/* The screen VM's SCENE of this output, when it is up (wl_screen.c). */
 	screen_frame(wlo->wlr_output);
@@ -7182,11 +7317,16 @@ output_frame_handler(struct wl_listener *listener, void *data)
 #endif
 		if (!wlr_scene_output_commit(scene_output, rop))
 			output_scanout_failed(wlo);
-		else if (need)
-			dom0_first_frame();
+		else {
+			screen_scene_drew(wlo->wlr_output);
+			if (need)
+				dom0_first_frame();
+		}
 #else
 		if (!wlr_scene_output_commit(scene_output, NULL))
 			output_scanout_failed(wlo);
+		else
+			screen_scene_drew(wlo->wlr_output);
 #endif
 	}
 
@@ -7255,10 +7395,12 @@ output_commit_all(const char *why)
 	ok = n > 0 && wlr_backend_commit(backend, st, n);
 	if (ok) {
 		clock_gettime(CLOCK_MONOTONIC, &now);
-		for (i = 0; i < n; i++)
+		for (i = 0; i < n; i++) {
+			screen_scene_drew(st[i].output);
 			if ((sout = wlr_scene_get_scene_output(scene,
 			    st[i].output)) != NULL)
 				wlr_scene_output_send_frame_done(sout, &now);
+		}
 	}
 	warnx("%s: %s %zu output%s in one commit", why,
 	    ok ? "committed to" : "could not commit to", n, n == 1 ? "" : "s");
@@ -7381,7 +7523,7 @@ output_request_state_handler(struct wl_listener *listener, void *data)
 	 * its change signal once it has: output_layout_change_handler
 	 * does the geometry.
 	 */
-	(void)wlr_output_commit_state(wlo->wlr_output, event->state);
+	(void)output_modeset(wlo, event->state);
 }
 
 static void
@@ -7395,6 +7537,14 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 
 	(void)data;
 	wlo = wl_container_of(listener, wlo, destroy);
+
+	/* A modeset or a configuration held for dom0's frame goes with it. */
+	if (wlo->modeset != NULL) {
+		wlr_output_state_finish(wlo->modeset);
+		free(wlo->modeset);
+		wlo->modeset = NULL;
+	}
+	output_config_drop(wlo->wlr_output);
 
 	/* Close layer surfaces bound to this output before teardown. */
 	layer_close_for_output(wlo->wlr_output);

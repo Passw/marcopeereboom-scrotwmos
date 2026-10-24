@@ -39,7 +39,13 @@
  * pending waits for the flip; the buffer the flip left is released; no
  * SCENE while dom0's frame is up, and the last frame committed again
  * after; a modifier the plane refuses is left out of a new epoch, and
- * with LINEAR refused the screen has ended for the output.  A frame
+ * with LINEAR refused the screen has ended for the output.
+ *
+ * The modesets: with the screen's frame on the output a
+ * modeset is held, the scene draws it, and it goes once that frame has
+ * flipped; another mode is a new epoch, the last one's frames not
+ * shown, and with no frame in a second the scene draws the output.  A
+ * frame
  * that fails fbuf_check, a BUF_FRAME with no SCENE in flight and a
  * reply to no IMPORT each close the link; a BUF_FRAME of no buffer held
  * is dropped; a new start's ids start over.  A buffer of pixels is
@@ -909,6 +915,84 @@ test_frames(void)
 	(void)close(k2);
 }
 
+/* The fake output to w by h, at once. */
+static void
+fo_mode(int w, int h)
+{
+	struct wlr_output_state	st;
+
+	wlr_output_state_init(&st);
+	wlr_output_state_set_custom_mode(&st, w, h, 60000);
+	if (!wlr_output_commit_state(&fo, &st))
+		errx(1, "the fake output's mode");
+	wlr_output_state_finish(&st);
+}
+
+/*
+ * Before a modeset, dom0's frame first; an epoch of another mode
+ * drops the frames of the last; its first frame within a second, or the
+ * scene draws the output.
+ */
+static void
+test_modeset(void)
+{
+	struct wlr_scene_rect	*r;
+	struct dbuf		*db;
+	struct wlr_output_state	 st;
+	uint64_t		 t[64], s1;
+	int			 n, i, held1, held2;
+	float			 red[4] = { 1, 0, 0, 1 };
+
+	if (render < 0 || (db = dbuf_new(200, 160)) == NULL) {
+		printf("  SKIP: no i915 render node or udmabuf: the modeset "
+		    "legs\n");
+		return;
+	}
+	check(link_up(6) == 0, "a new start");
+	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	if (fo.frame_pending)
+		fo_flip();
+	s1 = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
+	scr_frame(s1);
+	fo_flip();
+	check(screen_shows(&fo) && screen_hold_modeset(&fo),
+	    "the screen's frame on the output: a modeset is held");
+	check(!screen_shows(&fo), "held: the scene draws the output");
+	/* The scene's frame, as main.c commits it. */
+	wlr_output_state_init(&st);
+	wlr_output_state_set_buffer(&st, &db->base);
+	(void)wlr_output_commit_state(&fo, &st);
+	wlr_output_state_finish(&st);
+	screen_scene_drew(&fo);
+	held1 = screen_hold_modeset(&fo);
+	fo_flip();
+	held2 = screen_hold_modeset(&fo);
+	check(held1 && !held2,
+	    "dom0's frame committed: held till its flip, then the modeset");
+	wlr_buffer_drop(&db->base);
+	check(!screen_hold_modeset(&fo),
+	    "the scene's frame on the output: a modeset at once");
+
+	/* A mode change: a new epoch, the last epoch's frames dropped. */
+	fo_mode(240, 160);
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(has(t, n, BUS_MSG_SCREEN_OUTPUT) == 1 && !screen_shows(&fo),
+	    "another mode: a new epoch, its last frames not shown");
+	/* No frame within a second: the scene draws it, no more SCENEs. */
+	for (i = 0; i < 40; i++)
+		pump();
+	wlr_scene_rect_set_size(r, 60, 40);
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
+	    "no frame in a second of its epoch: the scene draws the output");
+	fo_mode(200, 160);
+	wlr_scene_node_destroy(&r->node);
+}
+
 static void
 test_ends(void)
 {
@@ -1030,6 +1114,7 @@ main(int argc, char **argv)
 	desktop_tree = wlr_scene_tree_create(&sc->tree);
 	test_sources(card);
 	test_frames();
+	test_modeset();
 	test_ends();
 	screen_close(NULL);
 	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,

@@ -50,6 +50,14 @@
  * output (the lock, a band, a panel there: dom0_frame_up), the scene
  * draws it and no SCENE is sent for it; the last composited frame is
  * committed again after.
+ *
+ * Before any modeset of an output the screen's frame is on, dom0's
+ * frame goes first (decision 7): on a modeset i915 waits for the old
+ * buffer's write fences.  screen_hold_modeset holds the modeset while
+ * the scene draws the output and its flip lands.  An epoch whose mode,
+ * scale or transform changed drops the frames of the one before, and
+ * the scene draws the output till the new epoch's first frame; none in
+ * SCREEN_FIRST_MS and the screen has ended for that output.
  */
 
 #include "wl_screen.h"
@@ -150,6 +158,11 @@ struct screen_out {
 	uint64_t		 tested[BUS_BUF_MODIFIERS];	/* this epoch */
 	size_t			 ntested;
 	int			 ended;		/* LINEAR failed too */
+	int			 on;		/* the display shows its frame */
+	struct wl_event_source	*first;		/* SCREEN_FIRST_MS */
+	/* A modeset held: dom0's frame first, its commit's number. */
+	int			 hold, drew;
+	uint32_t		 drew_seq;
 };
 
 static struct {
@@ -176,6 +189,8 @@ static struct {
 
 /* A VM's EXPORT waits this for vmm-gfx's reply, the screen's bus not read. */
 #define SCREEN_EXPORT_MS	1000
+/* An epoch's first frame comes within this, or the screen ended there. */
+#define SCREEN_FIRST_MS		1000
 
 static int	screen_owner;	/* the addons' owner */
 
@@ -849,7 +864,7 @@ out_flip(struct screen_out *so, int again)
 
 	fb = so->latched != NULL ? so->latched : again ? so->shown : NULL;
 	if (fb == NULL || !screen.up || so->ended || so->o->frame_pending ||
-	    dom0_frame_up(so->o))
+	    so->hold || dom0_frame_up(so->o))
 		return;
 	if (out_commit(so, fb) != 0) {
 		/* Not shown, not tried again: the last flip stays. */
@@ -859,6 +874,8 @@ out_flip(struct screen_out *so, int again)
 	}
 	so->shown = fb;
 	so->latched = NULL;
+	so->on = 1;
+	wl_event_source_timer_update(so->first, 0);
 }
 
 static struct screen_out *
@@ -878,7 +895,8 @@ screen_shows(struct wlr_output *o)
 	struct screen_out	*so;
 
 	return (screen.up && (so = out_find(o)) != NULL && !so->ended &&
-	    (so->latched != NULL || so->shown != NULL) && !dom0_frame_up(o));
+	    !so->hold && (so->latched != NULL || so->shown != NULL) &&
+	    !dom0_frame_up(o));
 }
 
 void
@@ -888,6 +906,46 @@ screen_flip(struct wlr_output *o, bool again)
 
 	if ((so = out_find(o)) != NULL)
 		out_flip(so, again);
+}
+
+void
+screen_scene_drew(struct wlr_output *o)
+{
+	struct screen_out	*so;
+
+	if ((so = out_find(o)) == NULL)
+		return;
+	so->on = 0;
+	if (so->hold) {
+		so->drew = 1;
+		so->drew_seq = o->commit_seq;
+	}
+}
+
+bool
+screen_hold_modeset(struct wlr_output *o)
+{
+	struct screen_out	*so;
+
+	if ((so = out_find(o)) == NULL)
+		return (false);
+	if (!so->hold) {
+		if (!so->on)
+			return (false);
+		/* The scene draws the output now, whole; then the modeset. */
+		so->hold = 1;
+		so->drew = 0;
+		warnx("screen: output %s: dom0's frame first, then the modeset",
+		    o->name);
+		wlr_output_schedule_frame(o);
+		return (true);
+	}
+	if (!so->drew || o->frame_pending ||
+	    (int32_t)(o->commit_seq - so->drew_seq) < 0)
+		return (true);
+	so->hold = 0;
+	so->drew = 0;
+	return (false);
 }
 
 /* --- Outputs and SCENE -------------------------------------------------- */
@@ -910,6 +968,8 @@ out_destroy(struct wl_listener *l, void *data)
 
 	(void)data;
 	wl_list_remove(&so->destroy.link);
+	if (so->first != NULL)
+		wl_event_source_remove(so->first);
 	if (so->fs.ops != NULL)
 		fbuf_gone(&so->fs);
 	memset(so, 0, sizeof(*so));
@@ -963,6 +1023,21 @@ render_rdev(void)
 	return (rdev);
 }
 
+/* An epoch's first frame did not come: the screen ended for the output. */
+static int
+out_first_late(void *data)
+{
+	struct screen_out	*so = data;
+
+	if (so->o == NULL || so->on || so->ended)
+		return (0);
+	warnx("screen: output %s: no frame in %d ms of its epoch: the scene "
+	    "draws it", so->o->name, SCREEN_FIRST_MS);
+	so->ended = 1;
+	wlr_output_schedule_frame(so->o);
+	return (0);
+}
+
 /* o's slot, a new epoch sent when its view changed: NULL, none. */
 static struct screen_out *
 out_get(struct wlr_output *o)
@@ -992,6 +1067,9 @@ out_get(struct wlr_output *o)
 			so->destroy.notify = out_destroy;
 			wl_signal_add(&o->events.destroy, &so->destroy);
 			fbuf_init(&so->fs, &scr_fb_ops, 0);
+			so->first = wl_event_loop_add_timer(
+			    wl_display_get_event_loop(wl_dpy), out_first_late,
+			    so);
 		}
 	if (so == NULL)
 		return (NULL);
@@ -1032,7 +1110,11 @@ out_get(struct wlr_output *o)
 	so->inflight = 0;
 	so->n = 0;
 	so->ntested = 0;
+	/* The last epoch's frames are not this mode's: the scene draws. */
+	so->shown = so->latched = NULL;
 	fbuf_epoch(&so->fs, so->epoch, so->ep.n);
+	if (so->first != NULL && !so->ended)
+		wl_event_source_timer_update(so->first, SCREEN_FIRST_MS);
 	warnx("screen: output %s, epoch %llu, %dx%d, %llu modifiers",
 	    o->name, (unsigned long long)so->epoch, v.width, v.height,
 	    (unsigned long long)m.u.screen_output.n);

@@ -58,5 +58,12 @@ void	screen_damage(struct wlr_scene_buffer *, const pixman_region32_t *);
  */
 bool	screen_shows(struct wlr_output *);
 void	screen_flip(struct wlr_output *, bool again);
+/*
+ * Before a modeset of the output (decision 7): true while it must wait,
+ * the screen's frame on it till the scene's frame has flipped there;
+ * screen_scene_drew says the scene committed the output.
+ */
+bool	screen_hold_modeset(struct wlr_output *);
+void	screen_scene_drew(struct wlr_output *);
 
 #endif
