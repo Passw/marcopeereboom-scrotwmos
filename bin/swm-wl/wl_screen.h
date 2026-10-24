@@ -41,6 +41,10 @@ extern struct wlr_output_layout	*output_layout;
 extern struct wlr_scene_tree	*desktop_tree;
 /* dom0's frame is up on the output: the lock, a band, a panel there. */
 bool	dom0_frame_up(struct wlr_output *);
+/* A session's buffer dom0 gave it (the allow list); NULL, not one. */
+struct bus_session;
+struct wlr_buffer;
+const struct bus_session *bus_buffer_given(struct wlr_buffer *);
 
 /* An end of start gen, from the monitor's SCREEN record (tag 1 to 3). */
 void	screen_end(uint64_t gen, uint64_t tag, int fd);

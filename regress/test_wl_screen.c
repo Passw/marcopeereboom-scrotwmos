@@ -44,7 +44,11 @@
  * The modesets: with the screen's frame on the output a
  * modeset is held, the scene draws it, and it goes once that frame has
  * flipped; another mode is a new epoch, the last one's frames not
- * shown, and with no frame in a second the scene draws the output.  A
+ * shown, and with no frame in a second the scene draws the output.
+ *
+ * Decision 17: a given buffer over the output whole, alone, is
+ * committed by dom0 with no SCENE; one moved, or not given, is in the
+ * SCENE; one whose modifier the plane refuses, from then on too.  A
  * frame
  * that fails fbuf_check, a BUF_FRAME with no SCENE in flight and a
  * reply to no IMPORT each close the link; a BUF_FRAME of no buffer held
@@ -98,6 +102,16 @@ dom0_frame_up(struct wlr_output *o)
 {
 	(void)o;
 	return (dom0_up != 0);
+}
+
+/* Step 2's allow list: the one buffer the test says dom0 gave. */
+static struct wlr_buffer	*given;
+
+const struct bus_session *
+bus_buffer_given(struct wlr_buffer *b)
+{
+	return (b != NULL && b == given ? (const struct bus_session *)1 :
+	    NULL);
 }
 
 static int	failures, tests;
@@ -993,6 +1007,105 @@ test_modeset(void)
 	wlr_scene_node_destroy(&r->node);
 }
 
+/* A session's buffer of the output's size, i915's, in m's layout. */
+static struct dbuf *
+gbuf_new(uint64_t m)
+{
+	struct bus_buf_add	 ba;
+	struct dbuf		*b;
+	int			 fd;
+
+	if ((fd = frame_buf(m, &ba)) < 0 || (b = calloc(1, sizeof(*b))) ==
+	    NULL)
+		return (NULL);
+	b->fd = fd;
+	wlr_buffer_init(&b->base, &dbuf_impl, 200, 160);
+	return (b);
+}
+
+/*
+ * Decision 17: a given buffer that covers the output whole, alone,
+ * is committed by dom0 itself and no SCENE goes; one not given, or not
+ * whole, goes in the SCENE; a modifier the plane refuses is the screen's
+ * to draw from then on.
+ */
+static void
+test_direct(void)
+{
+	struct wlr_scene_buffer	*sb;
+	struct dbuf		*gb;
+	uint64_t		 t[64], seq, s1;
+	uint32_t		 id;
+	int			 n, nfd, c0;
+
+	(void)c0;
+	if (render < 0 || (gb = gbuf_new(DRM_FORMAT_MOD_LINEAR)) == NULL) {
+		printf("  SKIP: no i915 render node: the given buffer legs\n");
+		return;
+	}
+	check(link_up(7) == 0, "a new start");
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	held = s1 = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
+	settle();
+	given = &gb->base;
+	sb = wlr_scene_buffer_create(desktop_tree, &gb->base);
+	frame();
+	if (imp_recv(&id, &seq, &nfd, NULL) == VGF_IMPORT)
+		imp_answer(seq, id, VGF_OK);
+	(void)scr_drain(t, 64, NULL);
+	if (fo.frame_pending)
+		fo_flip();
+	c0 = fo_commits;
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(has(t, n, BUS_MSG_SCENE) == 0 && fo_commits == c0 + 1 &&
+	    buf_ino(fo_committed) == fd_ino(gb->fd) && screen_shows(&fo),
+	    "a given buffer over the output whole: committed by dom0, no "
+	    "SCENE");
+	fo_flip();
+
+	/* Not whole: the screen draws it. */
+	wlr_scene_node_set_position(&sb->node, 10, 0);
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(has(t, n, BUS_MSG_SCENE) == 1,
+	    "moved off the output's corner: in the SCENE again");
+	settle();
+
+	/* Not given: the screen draws it. */
+	wlr_scene_node_set_position(&sb->node, 0, 0);
+	given = NULL;
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(has(t, n, BUS_MSG_SCENE) == 1,
+	    "a buffer dom0 did not give: in the SCENE");
+	settle();
+
+	/* Its modifier refused: the screen draws it from then on. */
+	given = &gb->base;
+	fo_refuse[0] = DRM_FORMAT_MOD_LINEAR;
+	c0 = fo_commits;
+	screen_damage(sb, NULL);	/* the session drew it anew */
+	frame();
+	if (fo.frame_pending)
+		fo_flip();
+	n = scr_drain(t, 64, NULL);
+	settle();
+	screen_damage(sb, NULL);
+	frame();
+	n += scr_drain(t + n, 64 - n, NULL);
+	check(buf_ino(fo_committed) != fd_ino(gb->fd) &&
+	    has(t, n, BUS_MSG_SCENE) >= 1,
+	    "its modifier refused by the plane: in the SCENE from then on");
+	fo_refuse[0] = DRM_FORMAT_MOD_INVALID;
+	settle();
+	given = NULL;
+	wlr_scene_node_destroy(&sb->node);
+	wlr_buffer_drop(&gb->base);
+	(void)s1;
+}
+
 static void
 test_ends(void)
 {
@@ -1115,6 +1228,7 @@ main(int argc, char **argv)
 	test_sources(card);
 	test_frames();
 	test_modeset();
+	test_direct();
 	test_ends();
 	screen_close(NULL);
 	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,

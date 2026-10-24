@@ -58,6 +58,13 @@
  * scale or transform changed drops the frames of the one before, and
  * the scene draws the output till the new epoch's first frame; none in
  * SCREEN_FIRST_MS and the screen has ended for that output.
+ *
+ * A session's given buffer that covers an output whole, alone, drawn as
+ * it is (decision 17): dom0 commits it itself, with the same test and
+ * wait as a composited frame, and sends no SCENE for that output while
+ * it does; the display's lock keeps its release till the flip past it.
+ * A modifier the plane refuses is never tried that way
+ * again on the output; the screen draws it.
  */
 
 #include "wl_screen.h"
@@ -163,6 +170,10 @@ struct screen_out {
 	/* A modeset held: dom0's frame first, its commit's number. */
 	int			 hold, drew;
 	uint32_t		 drew_seq;
+	/* A given buffer dom0 commits itself (decision 17); its refusals. */
+	struct wlr_buffer	*direct, *direct_on;
+	uint64_t		 dbad[BUS_BUF_MODIFIERS];
+	size_t			 ndbad;
 };
 
 static struct {
@@ -816,15 +827,19 @@ mod_failed(struct screen_out *so, uint64_t mod)
  * the modifier's (mod_failed).  0 committed; -1 not.
  */
 static int
-out_commit(struct screen_out *so, struct scr_fb *fb)
+out_commit(struct screen_out *so, struct wlr_buffer *b, int given)
 {
+	struct wlr_dmabuf_attributes	 a;
 	struct wlr_output_state	 st;
 	struct wlr_output	*o = so->o;
-	uint64_t		 mod = fb->attr.modifier;
+	uint64_t		 mod;
 	int			 fd, ok;
 
+	if (!wlr_buffer_get_dmabuf(b, &a))
+		return (-1);
+	mod = a.modifier;
 	wlr_output_state_init(&st);
-	wlr_output_state_set_buffer(&st, &fb->base);
+	wlr_output_state_set_buffer(&st, b);
 	if (o->backend->features.timeline) {
 		fd = wlr_backend_get_drm_fd(backend);
 		if (screen.tl == NULL && fd >= 0)
@@ -839,17 +854,28 @@ out_commit(struct screen_out *so, struct scr_fb *fb)
 	if (!mod_in(so->tested, so->ntested, mod)) {
 		if (!wlr_output_test_state(o, &st)) {
 			wlr_output_state_finish(&st);
-			mod_failed(so, mod);
-			return (-1);
+			goto failed;
 		}
 		if (so->ntested < BUS_BUF_MODIFIERS)
 			so->tested[so->ntested++] = mod;
 	}
 	ok = wlr_output_commit_state(o, &st);
 	wlr_output_state_finish(&st);
-	if (!ok)
+	if (ok)
+		return (0);
+failed:
+	/* A given buffer's modifier refused: the screen draws it then. */
+	if (given) {
+		if (so->ndbad < BUS_BUF_MODIFIERS)
+			so->dbad[so->ndbad++] = mod;
+		warnx("screen: output %s refused a session's buffer of "
+		    "modifier %#llx: the screen draws it", o->name,
+		    (unsigned long long)mod);
+		so->direct = NULL;
+		wlr_output_schedule_frame(o);
+	} else
 		mod_failed(so, mod);
-	return (ok ? 0 : -1);
+	return (-1);
 }
 
 /*
@@ -862,11 +888,24 @@ out_flip(struct screen_out *so, int again)
 {
 	struct scr_fb	*fb;
 
-	fb = so->latched != NULL ? so->latched : again ? so->shown : NULL;
-	if (fb == NULL || !screen.up || so->ended || so->o->frame_pending ||
-	    so->hold || dom0_frame_up(so->o))
+	if (!screen.up || so->ended || so->o->frame_pending || so->hold ||
+	    dom0_frame_up(so->o))
 		return;
-	if (out_commit(so, fb) != 0) {
+	/* A given buffer of the session's, while it covers the output. */
+	if (so->direct != NULL) {
+		if ((so->direct != so->direct_on || again) &&
+		    out_commit(so, so->direct, 1) == 0) {
+			so->direct_on = so->direct;
+			so->on = 1;
+			wl_event_source_timer_update(so->first, 0);
+		}
+		return;
+	}
+	/* The given buffer stays on till the screen's next frame. */
+	fb = so->latched != NULL ? so->latched : again ? so->shown : NULL;
+	if (fb == NULL)
+		return;
+	if (out_commit(so, &fb->base, 0) != 0) {
 		/* Not shown, not tried again: the last flip stays. */
 		if (so->latched == fb)
 			so->latched = NULL;
@@ -874,6 +913,7 @@ out_flip(struct screen_out *so, int again)
 	}
 	so->shown = fb;
 	so->latched = NULL;
+	so->direct_on = NULL;
 	so->on = 1;
 	wl_event_source_timer_update(so->first, 0);
 }
@@ -895,8 +935,8 @@ screen_shows(struct wlr_output *o)
 	struct screen_out	*so;
 
 	return (screen.up && (so = out_find(o)) != NULL && !so->ended &&
-	    !so->hold && (so->latched != NULL || so->shown != NULL) &&
-	    !dom0_frame_up(o));
+	    !so->hold && (so->latched != NULL || so->shown != NULL ||
+	    so->direct != NULL) && !dom0_frame_up(o));
 }
 
 void
@@ -1155,6 +1195,35 @@ send_scene(struct screen_out *so, const struct bus_scene_item *it, size_t n,
 	return (send_msg(&m));
 }
 
+/*
+ * Decision 17: the frame's one item a session's given buffer (the
+ * allow list, bus_buffer_given) that covers the output whole as it is:
+ * not cropped, scaled, turned or blended, a modifier the output has not
+ * refused it.  The buffer, or NULL.
+ */
+static struct wlr_buffer *
+out_direct(struct screen_out *so, const struct bus_scene_item *it,
+    const void **who, size_t n)
+{
+	struct wlr_dmabuf_attributes	 a;
+	struct wlr_buffer		*b;
+
+	if (n != 1 || it[0].kind != BUS_ITEM_SRC || it[0].x != 0 ||
+	    it[0].y != 0 || it[0].w != (uint64_t)so->v.width ||
+	    it[0].h != (uint64_t)so->v.height || it[0].sx != 0 ||
+	    it[0].sy != 0 || it[0].sw != it[0].w || it[0].sh != it[0].h ||
+	    it[0].transform != WL_OUTPUT_TRANSFORM_NORMAL ||
+	    it[0].alpha != 65535)
+		return (NULL);
+	b = ((const struct wlr_scene_buffer *)who[0])->buffer;
+	if (b == NULL || b->width != so->v.width ||
+	    b->height != so->v.height || bus_buffer_given(b) == NULL ||
+	    !wlr_buffer_get_dmabuf(b, &a) ||
+	    mod_in(so->dbad, so->ndbad, a.modifier))
+		return (NULL);
+	return (b);
+}
+
 void
 screen_frame(struct wlr_output *o)
 {
@@ -1176,6 +1245,11 @@ screen_frame(struct wlr_output *o)
 	if (over && !so->over_said++)
 		warnx("screen: output %s: more than %d items; the topmost "
 		    "left out", o->name, BUS_SCENE_ITEMS_MAX);
+	/* A given buffer covers the output alone: dom0 commits it. */
+	if ((so->direct = out_direct(so, it, who, n)) != NULL) {
+		pixman_region32_fini(&sd);
+		return;
+	}
 	nd = scene_damage(so->sent ? so->item : NULL, so->who, so->n, it, who,
 	    n, &sd, &so->v, d);
 	pixman_region32_fini(&sd);
