@@ -272,9 +272,16 @@ $(NVTAR):
 	mv $@.tmp $@
 
 # MIRROR's nvidia, given or the default: the graft's version, or the
-# build stops.  Its line when it is.
-nvidia_pin_said = @v=$$(xbps-query -R --repository=$(MIRROR)/nonfree -p \
-	pkgver nvidia 2>/dev/null); [ "$$v" = "nvidia-$(NVVER)_$${v\#\#*_}" ] \
+# build stops.  Its line when it is.  MIRROR's index is synced into a
+# root of its own, checked with the host's keys, as gpu-fw's is: the
+# host's own sync names other mirrors.
+nvidia_pin_said = @r=$(KOUT)/nvpin; rm -rf $$r && install -d \
+	$$r/var/db/xbps/keys && cp /var/db/xbps/keys/*.plist \
+	$$r/var/db/xbps/keys/ && XBPS_ARCH=x86_64 xbps-install -S -i -r $$r \
+	-R $(MIRROR)/nonfree >/dev/null 2>&1; v=$$(XBPS_ARCH=x86_64 \
+	xbps-query -i -r $$r -R --repository=$(MIRROR)/nonfree -p pkgver \
+	nvidia 2>/dev/null); rm -rf $$r; \
+	[ "$$v" = "nvidia-$(NVVER)_$${v\#\#*_}" ] \
 	&& [ -n "$${v\#\#*_}" ] || { echo "kernel: $(MIRROR)/nonfree has" \
 	"'$$v', the graft is nvidia $(NVVER) (kernel/nvidia/upstream)" >&2; \
 	exit 1; }; echo "kernel: nvidia $(NVVER) is $(MIRROR)'s ($$v)"

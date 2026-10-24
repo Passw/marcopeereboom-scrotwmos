@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=35
+PLAN=36
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -142,16 +142,18 @@ done
     fail "$_n NVIDIA patches do not check a line they add"
 
 # The build's version check (the Makefile's nvidia_pin_said), on an
-# xbps-query of our own first in PATH, so no mirror is read: the
-# mirror's nvidia at the pin's version passes, another refuses, and with
+# xbps-install and xbps-query of our own first in PATH, so no mirror is
+# read: MIRROR's index synced into the check's own root and read from it;
+# the mirror's nvidia at the pin's version passes, another refuses, and with
 # no MIRROR given the default mirror is the one asked.
 _w=$(mktemp -d "${TMPDIR:-/tmp}/tkp.XXXXXX")
 _v=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
 _def=$(sed -n 's/^MIRROR ?= //p' "$ROOT/Makefile")
 pin_said() {
+	printf '#!/bin/sh\necho "$*" > %s/sync\n' "$_w" > "$_w/xbps-install"
 	printf '#!/bin/sh\necho "$*" > %s/args\necho %s\n' "$_w" "$1" \
 	    > "$_w/xbps-query"
-	chmod 0755 "$_w/xbps-query"
+	chmod 0755 "$_w/xbps-install" "$_w/xbps-query"
 	env -u MAKEFLAGS -u MFLAGS -u MIRROR PATH="$_w:$PATH" make -s \
 	    -C "$ROOT" BUILDDIR="$_w/b" MUSLROOT="$_w/m" $2 \
 	    --eval 'tkp_pin: ; $(nvidia_pin_said)' tkp_pin 2>&1 | grep '^kernel:'
@@ -160,6 +162,11 @@ pin_said "nvidia-${_v}_1" MIRROR=http://mirror.test/current |
     grep -q "nvidia $_v is http://mirror.test/current's (nvidia-${_v}_1)" &&
     pass "the version check passes the mirror's nvidia $_v" ||
     fail "the version check refused the mirror's nvidia $_v"
+grep -qxF -- "-S -i -r $_w/b/kernel/nvpin -R http://mirror.test/current/nonfree" \
+    "$_w/sync" &&
+    grep -qF -- "-i -r $_w/b/kernel/nvpin -R" "$_w/args" &&
+    pass "the version check syncs MIRROR's index into its own root, reads it" ||
+    fail "the version check read an index it did not sync from MIRROR"
 pin_said "nvidia-0.0.1_1" MIRROR=http://mirror.test/current |
     grep -q "has 'nvidia-0.0.1_1', the graft is nvidia $_v" &&
     pass "the version check refuses another nvidia" ||
