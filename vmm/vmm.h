@@ -314,6 +314,13 @@ int	vm_stopping(void);
 #define VGPU_IRQ	11
 #define VGPU_QUEUE_MAX	256
 /*
+ * The read-only disk (-r; doc/design-timemachine-place.md, "The backup
+ * VM"): the page after the GPU devices' last, the line after theirs.
+ * Present only when the launcher passes one.
+ */
+#define VBRO_MMIO_BASE	VGPU_N_MMIO(VGPU_DEVS)
+#define VBRO_IRQ	VGPU_N_IRQ(VGPU_DEVS)
+/*
  * The 3D paths' host-visible region: guest physical addresses where host
  * GPU memory is mapped, far above RAM and the window, declared
  * only through the device's shared memory registers, never in the memory
@@ -423,15 +430,15 @@ _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VUPL_MMIO_BASE,
     "the net window overlaps the uplink's");
 _Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= VGPU_MMIO_BASE,
     "the uplink window overlaps the GPU's");
-_Static_assert(VGPU_N_MMIO(VGPU_DEVS) <= VMM_FB_BASE,
-    "the GPU window overlaps the framebuffer");
+_Static_assert(VBRO_MMIO_BASE + VBLK_MMIO_SIZE <= VMM_FB_BASE,
+    "the read-only disk's window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
     "the framebuffer wraps the address space");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE <= VGPU_HV_BASE,
     "the framebuffer overlaps the GPU's host-visible region");
-_Static_assert(VGPU_N_MMIO(VGPU_DEVS) <= PCI_ECAM_BASE,
+_Static_assert(VBRO_MMIO_BASE + VBLK_MMIO_SIZE <= PCI_ECAM_BASE,
     "the last virtio-mmio window overlaps the ECAM");
 _Static_assert(PCI_ECAM_SIZE <= PCI_ECAM_ROOM,
     "the declared ECAM outgrows its room");
@@ -556,10 +563,14 @@ void	vcon_stop(void);
 int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
-/* virtio_blk.c — the disk; fd is the launcher's open, read-write file. */
-/* Refuses a disk fd that is not a regular read-write file of sectors. */
-int	vblk_check_fd(int fd);
-int	vblk_start(struct vm *vm, int fd);
+/*
+ * virtio_blk.c — the disks: fd is the launcher's open file, read-write
+ * (-b), or with ro read-only (-r), each its own device.
+ */
+/* Refuses a disk fd that is not a file or block device of sectors, open
+ * read-write (ro: read-only). */
+int	vblk_check_fd(int fd, int ro);
+int	vblk_start(struct vm *vm, int fd, int ro);
 void	vblk_stop(void);
 int	vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

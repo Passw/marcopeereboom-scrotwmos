@@ -123,6 +123,8 @@ vm_stopping(void)
 static int	line;		/* the line, as the device last set it */
 static int	line_sets;	/* KVM_IRQ_LINE calls */
 static int	syncs;		/* fdatasync(2) calls */
+/* The device's window: the disk's, or the read-only disk's. */
+static uint64_t	dev_base = VBLK_MMIO_BASE;
 
 int
 ioctl(int fd, unsigned long req, ...)
@@ -135,7 +137,7 @@ ioctl(int fd, unsigned long req, ...)
 	va_start(ap, req);
 	il = va_arg(ap, struct kvm_irq_level *);
 	va_end(ap);
-	if (il->irq != VBLK_IRQ)
+	if (il->irq != (dev_base == VBLK_MMIO_BASE ? VBLK_IRQ : VBRO_IRQ))
 		errx(1, "unexpected irq %u", il->irq);
 	line = (int)il->level;
 	line_sets++;
@@ -168,7 +170,7 @@ reg_read_len(uint64_t off, uint32_t len)
 	uint32_t	v;
 
 	memset(data, 0x5a, sizeof(data));
-	if (vblk_mmio(&vm, VBLK_MMIO_BASE + off, len, data, 0) != 1)
+	if (vblk_mmio(&vm, dev_base + off, len, data, 0) != 1)
 		errx(1, "read 0x%llx not ours", (unsigned long long)off);
 	v = 0;
 	memcpy(&v, data, len);	/* only the bytes the access covered */
@@ -188,7 +190,7 @@ reg_write_len(uint64_t off, uint32_t v, uint32_t len)
 
 	memset(data, 0, sizeof(data));
 	memcpy(data, &v, sizeof(v));
-	if (vblk_mmio(&vm, VBLK_MMIO_BASE + off, len, data, 1) != 1)
+	if (vblk_mmio(&vm, dev_base + off, len, data, 1) != 1)
 		errx(1, "write 0x%llx not ours", (unsigned long long)off);
 }
 
@@ -462,44 +464,46 @@ test_fd(void)
 	int		fd, other, sv[2];
 
 	fd = open("/dev/null", O_RDWR);
-	CHECK(fd >= 0 && vblk_check_fd(fd) == -1,
+	CHECK(fd >= 0 && vblk_check_fd(fd, 0) == -1,
 	    "fd: a character device is refused");
 	close(fd);
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vblk_check_fd(sv[0]) == -1, "fd: a socket is refused");
+	CHECK(vblk_check_fd(sv[0], 0) == -1, "fd: a socket is refused");
 	close(sv[0]);
 	close(sv[1]);
-	CHECK(vblk_check_fd(-1) == -1, "fd: -1 is refused");
+	CHECK(vblk_check_fd(-1, 0) == -1, "fd: -1 is refused");
 
 	fd = scratch(path, VBLK_SECTOR);
 	other = open(path, O_RDONLY);
-	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	CHECK(other >= 0 && vblk_check_fd(other, 0) == -1,
 	    "fd: a read-only regular file is refused");
 	close(other);
 	other = open(path, O_WRONLY);
-	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	CHECK(other >= 0 && vblk_check_fd(other, 0) == -1,
 	    "fd: a write-only regular file is refused");
 	close(other);
 	other = open(path, O_RDWR | O_APPEND);
-	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	CHECK(other >= 0 && vblk_check_fd(other, 0) == -1,
 	    "fd: O_APPEND is refused, the kernel would ignore every offset");
 	close(other);
 	other = open(path, O_PATH);
-	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	CHECK(other >= 0 && vblk_check_fd(other, 0) == -1,
 	    "fd: O_PATH is refused, it is not open");
 	close(other);
 	other = open(path, O_RDWR | O_DIRECT);
-	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	CHECK(other >= 0 && vblk_check_fd(other, 0) == -1,
 	    "fd: O_DIRECT is refused, every unaligned buffer would fail");
 	close(other);
-	CHECK(vblk_check_fd(fd) == 0, "fd: the same file read-write is accepted");
+	CHECK(vblk_check_fd(fd, 0) == 0,
+	    "fd: the same file read-write is accepted");
 	if (ftruncate(fd, 1000) != 0)
 		err(1, "ftruncate");
-	CHECK(vblk_check_fd(fd) == -1, "fd: a file of partial sectors is refused");
+	CHECK(vblk_check_fd(fd, 0) == -1,
+	    "fd: a file of partial sectors is refused");
 	if (ftruncate(fd, 0) != 0)
 		err(1, "ftruncate");
-	CHECK(vblk_check_fd(fd) == -1, "fd: an empty file is refused");
+	CHECK(vblk_check_fd(fd, 0) == -1, "fd: an empty file is refused");
 
 	/* The lease: another VMM's lock on the same file refuses us. */
 	if (ftruncate(fd, VBLK_SECTOR) != 0)
@@ -512,10 +516,10 @@ test_fd(void)
 	fl.l_whence = SEEK_SET;
 	if (fcntl(other, F_OFD_SETLK, &fl) != 0)
 		err(1, "F_OFD_SETLK");
-	CHECK(vblk_start(&vm, fd) == -1,
+	CHECK(vblk_start(&vm, fd, 0) == -1,
 	    "lease: a file another description holds locked is refused");
 	close(other);
-	CHECK(vblk_start(&vm, fd) == 0,
+	CHECK(vblk_start(&vm, fd, 0) == 0,
 	    "lease: the same file is taken once the other lock is gone");
 	other = open(path, O_RDWR);
 	CHECK(other >= 0 && fcntl(other, F_OFD_SETLK, &fl) == -1,
@@ -523,7 +527,7 @@ test_fd(void)
 	close(other);
 	vblk_stop();
 	unlink(path);
-	CHECK(vblk_check_fd(disk) == 0, "fd: the disk is accepted");
+	CHECK(vblk_check_fd(disk, 0) == 0, "fd: the disk is accepted");
 }
 
 static void
@@ -917,7 +921,7 @@ test_big(void)
 
 	fd = scratch(path, (off_t)((1ULL << 32) + 1) * VBLK_SECTOR);
 	unlink(path);
-	CHECK(vblk_start(&vm, fd) == 0, "big: a two-tebibyte disk is taken");
+	CHECK(vblk_start(&vm, fd, 0) == 0, "big: a two-tebibyte disk is taken");
 	driver_up();
 	CHECK(reg_read(R_CONFIG + VBLK_CFG_CAPACITY) == 1 &&
 	    reg_read(R_CONFIG + VBLK_CFG_CAPACITY + 4) == 1,
@@ -987,6 +991,49 @@ test_two_vcpus(void)
 	next_used = used_idx();
 }
 
+/*
+ * The read-only disk (-r): its own window, VIRTIO_BLK_F_RO and no flush
+ * offered, a read served, a write and a flush refused before the file,
+ * and only a descriptor open read-only taken.
+ */
+static void
+test_ro(void)
+{
+	char		path[] = "/tmp/vblk-ro-XXXXXX";
+	uint8_t		data[4];
+	uint32_t	ul;
+	int		ro;
+
+	/* The disk's own fd went with its vblk_stop: a new file, the same. */
+	disk = scratch(path, (off_t)(FILE_SECTORS * VBLK_SECTOR));
+	fill_file();
+	ro = open(path, O_RDONLY);
+	unlink(path);
+	CHECK(ro >= 0 && vblk_check_fd(ro, 1) == 0 &&
+	    vblk_check_fd(ro, 0) == -1 && vblk_check_fd(disk, 1) == -1,
+	    "ro: only a read-only descriptor is a read-only disk");
+	CHECK(vblk_start(&vm, ro, 1) == 0, "ro: the device takes it");
+	dev_base = VBRO_MMIO_BASE;
+	CHECK((dev_feat(0) & VBLK_F_RO) != 0 &&
+	    (dev_feat(0) & VBLK_F_FLUSH) == 0,
+	    "ro: VIRTIO_BLK_F_RO offered, no flush");
+	driver_up();
+	CHECK(submit(VIRTIO_BLK_T_IN, 3, 1, VBLK_SECTOR, DESC_F_WRITE, &ul) ==
+	    VIRTIO_BLK_S_OK && data_is(0, VBLK_SECTOR, 3),
+	    "ro: a read is served");
+	memset(gpa(DATA_BUF), 0xee, VBLK_SECTOR);
+	CHECK(submit(VIRTIO_BLK_T_OUT, 3, 1, VBLK_SECTOR, 0, &ul) ==
+	    VIRTIO_BLK_S_IOERR && file_is(3, 3),
+	    "ro: a write is IOERR and the file is as it was");
+	CHECK(submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &ul) ==
+	    VIRTIO_BLK_S_IOERR, "ro: a flush is IOERR");
+	CHECK(vblk_mmio(&vm, VBLK_MMIO_BASE, 4, data, 0) == 0,
+	    "ro: the disk's window is not served without -b");
+	vblk_stop();
+	close(disk);
+	dev_base = VBLK_MMIO_BASE;
+}
+
 int
 main(void)
 {
@@ -1022,7 +1069,8 @@ main(void)
 	fprintf(stderr, "--- test_vblk ---\n");
 	test_fd();
 	test_big();
-	CHECK(vblk_start(&vm, disk) == 0, "start: the device takes the disk");
+	CHECK(vblk_start(&vm, disk, 0) == 0,
+	    "start: the device takes the disk");
 	test_probe();
 	test_io();
 	test_two_vcpus();
@@ -1033,6 +1081,7 @@ main(void)
 	test_stop();
 	CHECK(halts == 10, "halt: one halt per hostile chain or layout, ten");
 	vblk_stop();
+	test_ro();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

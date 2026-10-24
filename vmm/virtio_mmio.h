@@ -122,6 +122,7 @@ struct vcon_ctl {
  */
 #define VBLK_F_SIZE_MAX		(1U << 1)	/* config size_max holds */
 #define VBLK_F_SEG_MAX		(1U << 2)	/* config seg_max holds */
+#define VBLK_F_RO		(1U << 5)	/* the disk is read-only */
 #define VBLK_F_FLUSH		(1U << 9)	/* T_FLUSH is served */
 #define VBLK_CFG_CAPACITY	0	/* u64 sectors, from R_CONFIG */
 #define VBLK_CFG_SIZE_MAX	8	/* u32 bytes per data buffer */

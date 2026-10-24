@@ -64,6 +64,8 @@ _Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the console window");
 _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the disk window");
+_Static_assert(VBRO_MMIO_BASE + VBLK_MMIO_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the read-only disk's window");
 _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the share window");
 _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= 0x100000000ULL,
@@ -682,6 +684,9 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end,
 	    (devs & ACPI_DEV_GPU) ? 1 : 0); n++)
 		device(&a, (uint8_t)(6 + n), (uint32_t)VGPU_N_MMIO(n),
 		    (uint32_t)VGPU_MMIO_SIZE, (uint32_t)VGPU_N_IRQ(n));
+	if (devs & ACPI_DEV_RODISK)
+		device(&a, (uint8_t)(6 + VGPU_DEVS), (uint32_t)VBRO_MMIO_BASE,
+		    (uint32_t)VBLK_MMIO_SIZE, (uint32_t)VBRO_IRQ);
 	if (devs & ACPI_DEV_PCI) {
 		pci0(&a, mem64_end, prt, nprt);
 		mres(&a);

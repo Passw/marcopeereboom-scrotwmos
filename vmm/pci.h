@@ -95,8 +95,8 @@ _Static_assert(PCI_BURST == 293, "the burst doc/design-vm-vfio.md states");
  * two on one line.
  */
 #define PCI_INTX_BASE	16
-_Static_assert(VGPU_N_IRQ(VGPU_DEVS) <= PCI_INTX_BASE,
-    "the gfx VM's GPU devices' lines reach the PCI functions'");
+_Static_assert(VBRO_IRQ < PCI_INTX_BASE,
+    "the read-only disk's line reaches the PCI functions'");
 #define PCI_INTX_MAX	8
 #define PCI_PIN_MAX	4		/* INTA to INTD, a slot */
 

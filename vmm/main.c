@@ -43,6 +43,9 @@
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
+ * -r is a second disk, open read-only, its own device that offers
+ * VIRTIO_BLK_F_RO and refuses every write (doc/design-timemachine-
+ * place.md, "The backup VM": a point the backup VM copies from).
  *
  * -T makes the net device the trunk, the net VM's: <fd> is the control
  * socket the monitor sends the switch's ports on (virtio_net.c,
@@ -108,7 +111,8 @@
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-B] [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
+ *                [-t seconds] [-b fd] [-r fd] [-M fd] [-m bytes]
+ *                [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [-C fd -V fd -A addr[,addr...]]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
@@ -700,7 +704,7 @@ main(int argc, char **argv)
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
 	/* fbkiMRE, sn, TL or W, CV, and -Y's three a slot */
-	struct fdopt		 fds[11 + 3 * VGPU_DEVS];
+	struct fdopt		 fds[12 + 3 * VGPU_DEVS];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -709,7 +713,8 @@ main(int argc, char **argv)
 	unsigned		 devs;
 	uint32_t		 share_gid = 0;
 	const char		*peers = NULL;
-	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
+	int			 ch, rv, tmo = 0, bus = -1, disk = -1, rodisk = -1;
+	int			 fb, nfd;
 	int			 kvm = -1, ncpu = 1;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 signed_blob = 0; /* -B: -k is the tree's */
@@ -779,7 +784,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:r:S:s:T:t:u:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -818,6 +823,9 @@ main(int argc, char **argv)
 			break;
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
+			break;
+		case 'r':
+			rodisk = parse_num(optarg, 0, "r");
 			break;
 		case 'M':
 			kvm = parse_num(optarg, 0, "M");
@@ -905,7 +913,7 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-B] [-K sha256]"
 			    " [-i fd [-I sha256]]]"
-			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
+			    " [-t seconds] [-b fd] [-r fd] [-M fd] [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
 			    " [-C fd -V fd -A addr[,addr...]]"
@@ -1002,9 +1010,10 @@ main(int argc, char **argv)
 	if (wct >= 0 && (vfc >= 0 || vfg >= 0 || vfa != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -V, -C or -A: the gfx VM has no whole GPU");
-	if (wct >= 0 && disk >= 0)
+	if (wct >= 0 && (disk >= 0 || rodisk >= 0))
 		errx(VMM_EXIT_FAILURE,
-		    "-W takes no -b: the gfx VM's image is signed and fixed");
+		    "-W takes no -b or -r: the gfx VM's image is signed and "
+		    "fixed");
 	if (wct >= 0 && user != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -u: the gfx VM runs no user's programs");
@@ -1036,6 +1045,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], bus, "f", -1);
 	if (disk >= 0)
 		fd_option(&fds[nfd++], disk, "b", -1);
+	if (rodisk >= 0)
+		fd_option(&fds[nfd++], rodisk, "r", O_RDONLY);
 	if (kernel >= 0)
 		fd_option(&fds[nfd++], kernel, "k", O_RDONLY);
 	if (initrd >= 0)
@@ -1113,8 +1124,10 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */
-	if (disk >= 0 && vblk_start(&vm, disk) != 0)
+	if (disk >= 0 && vblk_start(&vm, disk, 0) != 0)
 		errx(VMM_EXIT_FAILURE, "disk setup failed");
+	if (rodisk >= 0 && vblk_start(&vm, rodisk, 1) != 0)
+		errx(VMM_EXIT_FAILURE, "read-only disk setup failed");
 
 	/* A share that is not a directory is refused the same way. */
 	if (share >= 0 && viofs_start(&vm, share, share_gid) != 0)
@@ -1211,6 +1224,8 @@ main(int argc, char **argv)
 	devs = ACPI_DEV_CONSOLE;	/* hvc0; port 0 is the bus, if any */
 	if (disk >= 0)
 		devs |= ACPI_DEV_DISK;
+	if (rodisk >= 0)
+		devs |= ACPI_DEV_RODISK;
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
 	if (vfg < 0)
