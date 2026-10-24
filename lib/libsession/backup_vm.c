@@ -1,0 +1,471 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * backup_vm.c -- dom0's end of the backup VM's bus (backup_vm.h).  The
+ * VM is untrusted: a reply is read whole, its header checked, its length
+ * held to what the command allows, before a field of it is used; a VM
+ * that answers otherwise, or not within vm->ms, is said to and killed.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "lib/libsession/backup_vm.h"
+#include "lib/libsession/kernel_blob.h"
+#include "lib/libcompat/closefrom.h"
+#include "lib/libdigest/sha256.h"
+
+#define BACKUP_VM_MS	120000		/* a reply's limit: 120 s */
+#define BACKUP_VM_RAM	"536870912"	/* 512 MiB */
+#define BACKUP_VM_FD	20		/* the fds' floor before the exec */
+
+static int
+io_full(struct backup_vm *vm, void *p, size_t len, int wr)
+{
+	char		*c = p;
+	struct pollfd	 pf;
+	ssize_t		 n;
+	int		 rv;
+
+	while (len > 0) {
+		pf.fd = vm->bus;
+		pf.events = wr ? POLLOUT : POLLIN;
+		if ((rv = poll(&pf, 1, vm->ms)) < 0 && errno == EINTR)
+			continue;
+		if (rv != 1)
+			return (-1);
+		n = wr ? send(vm->bus, c, len, MSG_NOSIGNAL) :
+		    read(vm->bus, c, len);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			return (-1);
+		c += n;
+		len -= (size_t)n;
+	}
+	return (0);
+}
+
+int
+backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
+    size_t l1, const void *p2, size_t l2, struct backup_reply *r,
+    size_t *extra, uint32_t max)
+{
+	struct backup_hdr	h;
+
+	*extra = 0;
+	memset(r, 0, sizeof(*r));
+	if (vm->bus < 0 || l1 + l2 > BACKUP_PAYLOAD_MAX)
+		return (-1);
+	backup_hdr_set(&h, type, (uint32_t)(l1 + l2));
+	if (io_full(vm, &h, sizeof(h), 1) != 0 ||
+	    (l1 > 0 && io_full(vm, (void *)(uintptr_t)p1, l1, 1) != 0) ||
+	    (l2 > 0 && io_full(vm, (void *)(uintptr_t)p2, l2, 1) != 0))
+		return (-1);
+	if (max > BACKUP_PAYLOAD_MAX - sizeof(*r))
+		max = BACKUP_PAYLOAD_MAX - sizeof(*r);
+	/* Each PROGRESS restarts the limit; anything else is the reply. */
+	for (;;) {
+		if (io_full(vm, &h, sizeof(h), 0) != 0)
+			return (-1);
+		if (type != BACKUP_COPY || !backup_hdr_ok(&h, BACKUP_PROGRESS) ||
+		    h.len != sizeof(vm->written))
+			break;
+		if (io_full(vm, &vm->written, sizeof(vm->written), 0) != 0)
+			return (-1);
+		vm->written = le64toh(vm->written);
+	}
+	if (!backup_reply_ok(&h, max) || io_full(vm, r, sizeof(*r), 0) != 0)
+		return (-1);
+	*extra = h.len - sizeof(*r);
+	if (*extra > 0 && io_full(vm, vm->buf, *extra, 0) != 0)
+		return (-1);
+	return (r->code > BACKUP_OTHER ? -1 : (int)r->code);
+}
+
+/* fd above BACKUP_VM_FD, close-on-exec, the first kept: the caller's. */
+static int
+high(int fd)
+{
+	int	h;
+
+	if (fd < 0)
+		return (-1);
+	h = fcntl(fd, F_DUPFD_CLOEXEC, BACKUP_VM_FD);
+	return (h);
+}
+
+int
+backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
+    const char *hash, int place_fd, int point_fd, int log)
+{
+	char	*argv[20];
+	int	 sv[2], pf = -1, rf = -1, lf = -1, bf = -1, kf = -1, i = 0;
+
+	memset(vm, 0, sizeof(*vm));
+	vm->pid = -1;
+	vm->bus = -1;
+	vm->ms = BACKUP_VM_MS;
+	if ((vm->buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	/* Out of the way of 5 to 8 first, so no dup2 lands on another. */
+	if ((place_fd >= 0 && (pf = high(place_fd)) < 0) ||
+	    (point_fd >= 0 && (rf = high(point_fd)) < 0) ||
+	    (log >= 0 && (lf = high(log)) < 0) || (bf = high(sv[1])) < 0 ||
+	    (kf = high(kernel)) < 0)
+		goto fail;
+	/* The tree's signed blob, resolved and held to its digest. */
+	argv[i++] = (char *)vmm;
+	argv[i++] = (char *)"-k";
+	argv[i++] = (char *)"8";
+	argv[i++] = (char *)"-B";
+	argv[i++] = (char *)"-K";
+	argv[i++] = (char *)hash;
+	argv[i++] = (char *)"-p";
+	argv[i++] = (char *)"-m";
+	argv[i++] = (char *)BACKUP_VM_RAM;
+	argv[i++] = (char *)"-f";
+	argv[i++] = (char *)"7";
+	if (pf >= 0) {
+		argv[i++] = (char *)"-b";
+		argv[i++] = (char *)"5";
+	}
+	if (rf >= 0) {
+		argv[i++] = (char *)"-r";
+		argv[i++] = (char *)"6";
+	}
+	argv[i] = NULL;
+	if ((vm->pid = fork()) == -1)
+		goto fail;
+	if (vm->pid == 0) {
+		/*
+		 * The child holds only stdio, the disks and the bus before it
+		 * runs swm-vmm: a monitor's GPU files and every other, swept
+		 * (doc/design-dom0-priority.md, Rule 3).
+		 */
+		if ((pf >= 0 && dup2(pf, 5) < 0) ||
+		    (rf >= 0 && dup2(rf, 6) < 0) || dup2(bf, 7) < 0 ||
+		    dup2(kf, 8) < 0 ||
+		    (lf >= 0 && (dup2(lf, 1) < 0 || dup2(lf, 2) < 0)))
+			_exit(127);
+		(void)close(3);
+		(void)close(4);
+		if (pf < 0)
+			(void)close(5);
+		if (rf < 0)
+			(void)close(6);
+		closefrom(9);
+		(void)setpgid(0, 0);
+		execv(vmm, argv);
+		_exit(127);
+	}
+	(void)close(sv[1]);
+	vm->bus = sv[0];
+	sv[0] = sv[1] = -1;
+	i = 0;
+fail:
+	if (pf >= 0)
+		(void)close(pf);
+	if (rf >= 0)
+		(void)close(rf);
+	if (lf >= 0)
+		(void)close(lf);
+	if (bf >= 0)
+		(void)close(bf);
+	if (kf >= 0)
+		(void)close(kf);
+	if (sv[0] >= 0) {
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		free(vm->buf);
+		vm->buf = NULL;
+		return (-1);
+	}
+	return (0);
+}
+
+int
+backup_vm_start_tree(struct backup_vm *vm, const char *root, int place_fd,
+    int point_fd, int log, char *err, size_t errlen)
+{
+	static const char *const	 cand[] = { "bin/swm-vmm",
+	    "build/vmm/swm-vmm" };
+	char				 vmm[PATH_MAX], blob[PATH_MAX];
+	char				 hash[SHA256_HEX];
+	size_t				 k;
+	int				 kfd, rv;
+
+	for (k = 0; k < sizeof(cand) / sizeof(cand[0]); k++)
+		if (snprintf(vmm, sizeof(vmm), "%s/%s", root, cand[k]) <
+		    (int)sizeof(vmm) && access(vmm, X_OK) == 0)
+			break;
+	if (k == sizeof(cand) / sizeof(cand[0])) {
+		(void)snprintf(err, errlen, "no swm-vmm in %s", root);
+		return (-1);
+	}
+	if (kernel_blob_resolve(root, NULL, "backup", blob, sizeof(blob),
+	    hash, sizeof(hash), err, errlen) != 0)
+		return (-1);
+	if ((kfd = open(blob, O_RDONLY | O_CLOEXEC | O_NOCTTY)) < 0) {
+		(void)snprintf(err, errlen, "%s: %s", blob, strerror(errno));
+		return (-1);
+	}
+	rv = backup_vm_start(vm, vmm, kfd, hash, place_fd, point_fd, log);
+	(void)close(kfd);
+	if (rv != 0)
+		(void)snprintf(err, errlen, "swm-vmm did not start");
+	return (rv);
+}
+
+int
+backup_vm_attach(struct backup_vm *vm, int bus)
+{
+	memset(vm, 0, sizeof(*vm));
+	vm->pid = -1;
+	vm->bus = bus;
+	vm->ms = BACKUP_VM_MS;
+	return ((vm->buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL ? -1 : 0);
+}
+
+/* The VM reaped within ms: 1 when it powered off of itself. */
+static int
+reaped(struct backup_vm *vm, int ms)
+{
+	int	st, i;
+
+	if (vm->pid == -1)
+		return (1);
+	for (i = 0; i < ms / 100; i++) {
+		if (waitpid(vm->pid, &st, WNOHANG) == vm->pid) {
+			vm->pid = -1;
+			return (WIFEXITED(st) && WEXITSTATUS(st) == 0);
+		}
+		(void)poll(NULL, 0, 100);
+	}
+	return (0);
+}
+
+void
+backup_vm_kill(struct backup_vm *vm)
+{
+	int	st;
+
+	if (vm->pid > 0) {
+		(void)kill(vm->pid, SIGKILL);
+		(void)waitpid(vm->pid, &st, 0);
+		vm->pid = -1;
+	}
+	if (vm->bus >= 0)
+		(void)close(vm->bus);
+	vm->bus = -1;
+	free(vm->buf);
+	vm->buf = NULL;
+}
+
+int
+backup_vm_done(struct backup_vm *vm)
+{
+	struct backup_reply	r;
+	size_t			extra;
+	int			ok;
+
+	ok = backup_vm_cmd(vm, BACKUP_DONE, NULL, 0, NULL, 0, &r, &extra,
+	    0) == BACKUP_OK && reaped(vm, vm->ms);
+	backup_vm_kill(vm);
+	return (ok ? 0 : -1);
+}
+
+int
+backup_vm_mount_usb(struct backup_vm *vm, const char *uuid, const char *path,
+    struct backup_reply *r, char *uuid_out)
+{
+	struct backup_mount	m;
+	size_t			extra;
+	int			rc;
+
+	memset(&m, 0, sizeof(m));
+	m.kind = BACKUP_USB;
+	if (snprintf(m.uuid, sizeof(m.uuid), "%s", uuid) >=
+	    (int)sizeof(m.uuid) || snprintf(m.path, sizeof(m.path), "%s",
+	    path) >= (int)sizeof(m.path))
+		return (BACKUP_BAD);
+	rc = backup_vm_cmd(vm, BACKUP_MOUNT, &m, sizeof(m), NULL, 0, r, &extra,
+	    BACKUP_UUID_TEXT);
+	if (rc == BACKUP_OK && uuid_out != NULL) {
+		if (extra != BACKUP_UUID_TEXT ||
+		    memchr(vm->buf, '\0', BACKUP_UUID_TEXT) == NULL)
+			return (-1);
+		memcpy(uuid_out, vm->buf, BACKUP_UUID_TEXT);
+	}
+	return (rc);
+}
+
+/* A name in its wire field, NUL-padded; -1 when it does not fit. */
+static int
+wire_name(char n[BACKUP_NAME_MAX], const char *name)
+{
+	memset(n, 0, BACKUP_NAME_MAX);
+	return (snprintf(n, BACKUP_NAME_MAX, "%s", name) >= BACKUP_NAME_MAX ?
+	    -1 : 0);
+}
+
+int
+backup_vm_get(struct backup_vm *vm, const char *name, void *out, size_t max,
+    size_t *len)
+{
+	struct backup_reply	r;
+	char			n[BACKUP_NAME_MAX];
+	int			rc;
+
+	*len = 0;
+	if (wire_name(n, name) != 0)
+		return (BACKUP_BAD);
+	rc = backup_vm_cmd(vm, BACKUP_GET, n, sizeof(n), NULL, 0, &r, len,
+	    (uint32_t)max);
+	if (rc == BACKUP_OK)
+		memcpy(out, vm->buf, *len);
+	return (rc);
+}
+
+int
+backup_vm_put(struct backup_vm *vm, const char *name, const void *p,
+    size_t len)
+{
+	struct backup_reply	r;
+	char			n[BACKUP_NAME_MAX];
+	size_t			extra;
+
+	if (wire_name(n, name) != 0)
+		return (BACKUP_BAD);
+	return (backup_vm_cmd(vm, BACKUP_PUT, n, sizeof(n), p, len, &r,
+	    &extra, 0));
+}
+
+int
+backup_vm_unlink(struct backup_vm *vm, const char *name)
+{
+	struct backup_reply	r;
+	char			n[BACKUP_NAME_MAX];
+	size_t			extra;
+
+	if (wire_name(n, name) != 0)
+		return (BACKUP_BAD);
+	return (backup_vm_cmd(vm, BACKUP_UNLINK, n, sizeof(n), NULL, 0, &r,
+	    &extra, 0));
+}
+
+int
+backup_vm_list(struct backup_vm *vm, size_t *len)
+{
+	struct backup_reply	r;
+	int			rc;
+
+	rc = backup_vm_cmd(vm, BACKUP_LIST, NULL, 0, NULL, 0, &r, len,
+	    BACKUP_PAYLOAD_MAX);
+	/* Each name NUL-ended: the last byte, when there are any. */
+	if (rc == BACKUP_OK && *len > 0 && vm->buf[*len - 1] != '\0')
+		return (-1);
+	return (rc);
+}
+
+int
+backup_vm_read(struct backup_vm *vm, const char *name, uint64_t off,
+    uint32_t len, void *out, uint32_t *got)
+{
+	struct backup_read	rd;
+	struct backup_reply	r;
+	size_t			extra;
+	int			rc;
+
+	*got = 0;
+	memset(&rd, 0, sizeof(rd));
+	if (snprintf(rd.name, sizeof(rd.name), "%s", name) >=
+	    (int)sizeof(rd.name) || len > BACKUP_READ_MAX)
+		return (BACKUP_BAD);
+	rd.off = off;
+	rd.len = len;
+	rd.flags = off % 512 == 0 && len % 512 == 0 ? BACKUP_READ_DIRECT : 0;
+	rc = backup_vm_cmd(vm, BACKUP_READ, &rd, sizeof(rd), NULL, 0, &r,
+	    &extra, len);
+	if (rc == BACKUP_OK) {
+		memcpy(out, vm->buf, extra);
+		*got = (uint32_t)extra;
+	}
+	return (rc);
+}
+
+int
+backup_vm_copy(struct backup_vm *vm, const struct backup_copy *c,
+    const struct backup_range *r, const void *man, char part[BACKUP_PART_LEN],
+    uint64_t *written)
+{
+	struct backup_reply	 rp;
+	size_t			 extra, rl = (size_t)c->nranges * sizeof(*r);
+	char			*p;
+	int			 rc;
+
+	*written = 0;
+	memset(part, 0, BACKUP_PART_LEN);
+	if (rl + c->manlen > BACKUP_PAYLOAD_MAX - sizeof(*c) ||
+	    (p = malloc(rl + c->manlen + 1)) == NULL)
+		return (BACKUP_BAD);
+	memcpy(p, r, rl);
+	memcpy(p + rl, man, c->manlen);
+	rc = backup_vm_cmd(vm, BACKUP_COPY, c, sizeof(*c), p, rl + c->manlen,
+	    &rp, &extra, BACKUP_PART_LEN);
+	free(p);
+	if (rc == BACKUP_OK) {
+		if (extra != BACKUP_PART_LEN ||
+		    memchr(vm->buf, '\0', BACKUP_PART_LEN) == NULL)
+			return (-1);
+		memcpy(part, vm->buf, BACKUP_PART_LEN);
+		*written = rp.a;
+	}
+	return (rc);
+}
+
+int
+backup_vm_publish(struct backup_vm *vm, const char *name, const char *part)
+{
+	struct backup_publish	p;
+	struct backup_reply	r;
+	size_t			extra;
+
+	memset(&p, 0, sizeof(p));
+	if (snprintf(p.name, sizeof(p.name), "%s", name) >=
+	    (int)sizeof(p.name) || snprintf(p.part, sizeof(p.part), "%s",
+	    part) >= (int)sizeof(p.part))
+		return (BACKUP_BAD);
+	return (backup_vm_cmd(vm, BACKUP_PUBLISH, &p, sizeof(p), NULL, 0, &r,
+	    &extra, 0));
+}

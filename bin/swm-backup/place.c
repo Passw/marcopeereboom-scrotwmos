@@ -1,0 +1,610 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * place.c -- a backup place's work (place.h).  Nothing here trusts the
+ * place more than a file system is trusted: a name is checked before it
+ * is opened, no link is followed, and a file is read only up to the
+ * length the caller can take.
+ */
+
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <linux/falloc.h>	/* FALLOC_FL_PUNCH_HOLE */
+#include <linux/fs.h>		/* FICLONE, RENAME_NOREPLACE */
+
+#include "place.h"
+
+#define PROBE_SIZE	(2 << 20)
+#define PROBE_BLK	4096
+#define COPY_BUF	(1 << 20)
+#define COPY_BEHIND	(32ULL << 20)	/* write-behind's window */
+#define RESERVE_MAX	(64ULL << 30)
+#define RESERVE_PCT	5
+
+static int
+code_of(int e)
+{
+	return (e == ENOSPC || e == EDQUOT ? BACKUP_FULL : BACKUP_IO);
+}
+
+/* name with sfx, into out; 0, or -1 when it is not a place name. */
+static int
+name_sfx(const char *name, const char *sfx, char *out, size_t len)
+{
+	if (!backup_name_ok(name) ||
+	    snprintf(out, len, "%s%s", name, sfx) >= (int)len)
+		return (-1);
+	return (0);
+}
+
+static int	close_checked(int *, int);
+
+/* A new file name, a stale one of the same name removed first. */
+static int
+create(int dfd, const char *name)
+{
+	int	fd;
+
+	(void)unlinkat(dfd, name, 0);
+	fd = openat(dfd, name, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
+	    O_CLOEXEC, 0600);
+	return (fd);
+}
+
+static int
+write_all(int fd, const void *buf, size_t len, off_t off)
+{
+	const char	*p = buf;
+	ssize_t		 n;
+
+	while (len > 0) {
+		if ((n = pwrite(fd, p, len, off)) < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		p += n;
+		len -= (size_t)n;
+		off += n;
+	}
+	return (0);
+}
+
+unsigned int
+place_probe(int dfd)
+{
+	static char	blk[PROBE_BLK];
+	struct stat	st;
+	unsigned int	p = 0;
+	off_t		d;
+	int		fd, c;
+
+	memset(blk, 'p', sizeof(blk));
+	if ((fd = create(dfd, "probe.part")) < 0)
+		return (0);
+	if (ftruncate(fd, PROBE_SIZE) == 0 &&
+	    write_all(fd, blk, sizeof(blk), PROBE_SIZE / 2) == 0 &&
+	    fsync(fd) == 0 && fstat(fd, &st) == 0 &&
+	    st.st_blocks * 512 < PROBE_SIZE)
+		p |= BACKUP_P_SPARSE;
+	if (fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+	    PROBE_SIZE / 2, PROBE_BLK) == 0)
+		p |= BACKUP_P_PUNCH;
+	/* A file system with no SEEK_DATA says data at 0, for the size. */
+	if (write_all(fd, blk, sizeof(blk), 64 * 1024) == 0 &&
+	    fsync(fd) == 0 && (d = lseek(fd, 0, SEEK_DATA)) > 0 &&
+	    d <= 64 * 1024)
+		p |= BACKUP_P_SEEK;
+	if (linkat(dfd, "probe.part", dfd, "probe2.part", 0) == 0) {
+		p |= BACKUP_P_LINK;
+		(void)unlinkat(dfd, "probe2.part", 0);
+	}
+	if ((c = create(dfd, "probe3.part")) >= 0) {
+		if (ioctl(c, FICLONE, fd) == 0)
+			p |= BACKUP_P_CLONE;
+		(void)close(c);
+		(void)unlinkat(dfd, "probe3.part", 0);
+	}
+	(void)close(fd);
+	(void)unlinkat(dfd, "probe.part", 0);
+	return (p);
+}
+
+int
+place_lock(int dfd)
+{
+	int	fd;
+
+	if ((fd = openat(dfd, "lock", O_CREAT | O_RDWR | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/* 1 when name is there, a regular file, no link followed. */
+static int
+there(int dfd, const char *name)
+{
+	struct stat	st;
+
+	return (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    S_ISREG(st.st_mode));
+}
+
+/* name as a copy's data (base) or manifest (base and ".m"); else -1. */
+static int
+copy_of(const char *name, char base[BACKUP_COPY_NAME + 1], int *man)
+{
+	size_t	n = strlen(name);
+
+	*man = n == BACKUP_COPY_NAME + 2 &&
+	    strcmp(name + BACKUP_COPY_NAME, ".m") == 0;
+	if (n != BACKUP_COPY_NAME && !*man)
+		return (-1);
+	memcpy(base, name, BACKUP_COPY_NAME);
+	base[BACKUP_COPY_NAME] = '\0';
+	return (backup_copy_name_ok(base) ? 0 : -1);
+}
+
+void
+place_sweep(int dfd)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 base[BACKUP_COPY_NAME + 1], other[BACKUP_NAME_MAX];
+	size_t		 n;
+	int		 fd, man;
+
+	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return;
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return;
+	}
+	while ((de = readdir(d)) != NULL) {
+		n = strlen(de->d_name);
+		if (de->d_name[0] == '.')
+			continue;
+		if (n > 5 && strcmp(de->d_name + n - 5, ".part") == 0) {
+			(void)unlinkat(dfd, de->d_name, 0);
+			continue;
+		}
+		/* An orphan: the other half of its copy not there. */
+		if (copy_of(de->d_name, base, &man) != 0)
+			continue;
+		(void)snprintf(other, sizeof(other), "%s%s", base,
+		    man ? "" : ".m");
+		if (!there(dfd, other))
+			(void)unlinkat(dfd, de->d_name, 0);
+	}
+	(void)closedir(d);
+	(void)fsync(dfd);
+}
+
+int
+place_copies(int dfd, char *buf, size_t max, size_t *len)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 base[BACKUP_COPY_NAME + 1], m[BACKUP_COPY_NAME + 3];
+	int		 fd, man, rv = BACKUP_OK;
+
+	*len = 0;
+	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (BACKUP_IO);
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return (BACKUP_IO);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (copy_of(de->d_name, base, &man) != 0 || man ||
+		    !there(dfd, de->d_name))
+			continue;
+		(void)snprintf(m, sizeof(m), "%s.m", base);
+		if (!there(dfd, m))
+			continue;
+		if (*len + sizeof(base) > max) {
+			rv = BACKUP_IO;
+			break;
+		}
+		memcpy(buf + *len, base, sizeof(base));
+		*len += sizeof(base);
+	}
+	(void)closedir(d);
+	return (rv);
+}
+
+int
+place_room(int dfd, uint64_t *free, uint64_t *size)
+{
+	struct statvfs	sv;
+
+	if (fstatvfs(dfd, &sv) != 0)
+		return (BACKUP_IO);
+	*free = (uint64_t)sv.f_bavail * sv.f_frsize;
+	*size = (uint64_t)sv.f_blocks * sv.f_frsize;
+	return (BACKUP_OK);
+}
+
+int
+place_fits(uint64_t need, uint64_t free, uint64_t size)
+{
+	uint64_t	reserve = size / 100 * RESERVE_PCT;
+
+	if (reserve > RESERVE_MAX)
+		reserve = RESERVE_MAX;
+	return (need <= free && free - need >= reserve);
+}
+
+int
+place_get(int dfd, const char *name, void *buf, size_t max, size_t *len)
+{
+	struct stat	st;
+	ssize_t		n;
+	size_t		got = 0;
+	int		fd, rv = BACKUP_IO;
+
+	*len = 0;
+	if (!backup_name_ok(name))
+		return (BACKUP_BAD);
+	if ((fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO);
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    (uint64_t)st.st_size > max)
+		goto out;
+	while (got < (size_t)st.st_size) {
+		n = pread(fd, (char *)buf + got, (size_t)st.st_size - got,
+		    (off_t)got);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			goto out;
+		got += (size_t)n;
+	}
+	*len = got;
+	rv = BACKUP_OK;
+out:
+	(void)close(fd);
+	return (rv);
+}
+
+int
+place_put(int dfd, const char *name, const void *buf, size_t len)
+{
+	char	part[BACKUP_NAME_MAX + 8];
+	int	fd, rv;
+
+	if (name_sfx(name, ".part", part, sizeof(part)) != 0)
+		return (BACKUP_BAD);
+	if ((fd = create(dfd, part)) < 0)
+		return (code_of(errno));
+	rv = write_all(fd, buf, len, 0) == 0 && fsync(fd) == 0 ? BACKUP_OK :
+	    code_of(errno);
+	/* A close can report a write the server lost: the file's error. */
+	if ((rv = close_checked(&fd, rv)) != BACKUP_OK) {
+		(void)unlinkat(dfd, part, 0);
+		return (rv);
+	}
+	if (renameat(dfd, part, dfd, name) != 0) {
+		rv = code_of(errno);
+		(void)unlinkat(dfd, part, 0);
+		return (rv);
+	}
+	return (fsync(dfd) == 0 ? BACKUP_OK : BACKUP_IO);
+}
+
+int
+place_list(int dfd, char *buf, size_t max, size_t *len)
+{
+	struct dirent	*de;
+	DIR		*d;
+	size_t		 n;
+	int		 fd, rv = BACKUP_OK;
+
+	*len = 0;
+	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (BACKUP_IO);
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return (BACKUP_IO);
+	}
+	while ((de = readdir(d)) != NULL) {
+		n = strlen(de->d_name) + 1;
+		if (n > BACKUP_NAME_MAX || !backup_name_ok(de->d_name))
+			continue;
+		if (*len + n > max) {
+			rv = BACKUP_IO;		/* more than the reply holds */
+			break;
+		}
+		memcpy(buf + *len, de->d_name, n);
+		*len += n;
+	}
+	(void)closedir(d);
+	return (rv);
+}
+
+int
+place_unlink(int dfd, const char *name)
+{
+	if (!backup_name_ok(name))
+		return (BACKUP_BAD);
+	if (unlinkat(dfd, name, 0) != 0)
+		return (errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO);
+	return (BACKUP_OK);
+}
+
+/* part published as name: no replace, by rename or by link and unlink. */
+static int
+publish(int dfd, const char *part, const char *name, int linkpub)
+{
+	if (linkpub) {
+		if (linkat(dfd, part, dfd, name, 0) != 0)
+			return (errno == EEXIST ? BACKUP_EXISTS :
+			    code_of(errno));
+		(void)unlinkat(dfd, part, 0);
+		return (BACKUP_OK);
+	}
+	if (syscall(SYS_renameat2, dfd, part, dfd, name, RENAME_NOREPLACE) != 0)
+		return (errno == EEXIST ? BACKUP_EXISTS : code_of(errno));
+	return (BACKUP_OK);
+}
+
+/*
+ * Write-behind: each COPY_BEHIND written, an fdatasync, so the disk's
+ * flush (the VMM's, of the host's cache too) is never more than a
+ * window's bytes and a PROGRESS goes between them.  One fsync at the end
+ * of the whole copy is a silence that grows with the dirty pages and the
+ * place's speed, past the reply's limit.
+ */
+static uint64_t	behind;
+
+static int
+write_behind(int dst, uint64_t written)
+{
+	if (written - behind < COPY_BEHIND)
+		return (0);
+	behind = written;
+	return (fdatasync(dst));
+}
+
+/* One run of the point into the copy: its bytes, or a punch. */
+static int
+run(int src, int dst, const struct backup_range *r, uint64_t *written)
+{
+	static char	buf[COPY_BUF];
+	uint64_t	off = r->off, end = r->off + r->len;
+	size_t		want;
+	ssize_t		n;
+
+	if (!r->data)
+		return (fallocate(dst, FALLOC_FL_PUNCH_HOLE |
+		    FALLOC_FL_KEEP_SIZE, (off_t)r->off, (off_t)r->len) == 0 ?
+		    BACKUP_OK : code_of(errno));
+	while (off < end) {
+		want = end - off < sizeof(buf) ? (size_t)(end - off) :
+		    sizeof(buf);
+		if ((n = pread(src, buf, want, (off_t)off)) < 0 &&
+		    errno == EINTR)
+			continue;
+		if (n <= 0)
+			return (BACKUP_IO);
+		if (write_all(dst, buf, (size_t)n, (off_t)off) != 0)
+			return (code_of(errno));
+		off += (uint64_t)n;
+		*written += (uint64_t)n;
+		if (write_behind(dst, *written) != 0)
+			return (code_of(errno));
+		if (place_tick != NULL)
+			place_tick(*written);
+	}
+	return (BACKUP_OK);
+}
+
+void	(*place_tick)(uint64_t);
+
+/* The .part names of name and part: its data's and its manifest's. */
+static int
+part_names(const char *name, const char *part, char d[BACKUP_NAME_MAX],
+    char m[BACKUP_NAME_MAX])
+{
+	size_t	i;
+
+	if (!backup_copy_name_ok(name) || strlen(part) != 8)
+		return (-1);
+	for (i = 0; i < 8; i++)
+		if (!((part[i] >= '0' && part[i] <= '9') ||
+		    (part[i] >= 'a' && part[i] <= 'f')))
+			return (-1);
+	(void)snprintf(d, BACKUP_NAME_MAX, "%s.%s.part", name, part);
+	(void)snprintf(m, BACKUP_NAME_MAX, "%s.%s.m.part", name, part);
+	return (0);
+}
+
+/* The fd closed, its error the copy's: a close can report a lost write. */
+static int
+close_checked(int *fd, int rv)
+{
+	int	c;
+
+	if (*fd < 0)
+		return (rv);
+	c = close(*fd);
+	*fd = -1;
+	return (rv == BACKUP_OK && c != 0 ? code_of(errno) : rv);
+}
+
+int
+place_write(int dfd, int src, const struct backup_copy *c,
+    const struct backup_range *r, const void *man,
+    char part[BACKUP_PART_LEN], uint64_t *written)
+{
+	char		dp[BACKUP_NAME_MAX], mp[BACKUP_NAME_MAX];
+	uint8_t		rnd[4];
+	off_t		srcsize;
+	uint32_t	i;
+	int		fd = -1, mfd = -1, bfd, rv;
+
+	*written = 0;
+	behind = 0;
+	memset(part, 0, BACKUP_PART_LEN);
+	if (getentropy(rnd, sizeof(rnd)) != 0)
+		return (BACKUP_IO);
+	(void)snprintf(part, BACKUP_PART_LEN, "%02x%02x%02x%02x", rnd[0],
+	    rnd[1], rnd[2], rnd[3]);
+	if (part_names(c->name, part, dp, mp) != 0 ||
+	    (c->base[0] != '\0' && !backup_copy_name_ok(c->base)))
+		return (BACKUP_BAD);
+	/* The point's disk is the point: its size, whole sectors. */
+	if ((srcsize = lseek(src, 0, SEEK_END)) < 0 ||
+	    (uint64_t)srcsize != c->size)
+		return (BACKUP_BAD);
+	for (i = 0; i < c->nranges; i++)
+		if (r[i].len == 0 || r[i].off > c->size ||
+		    r[i].len > c->size - r[i].off || r[i].zero != 0 ||
+		    r[i].data > 1)
+			return (BACKUP_BAD);
+	if ((fd = create(dfd, dp)) < 0)
+		return (code_of(errno));
+	if (c->base[0] != '\0') {
+		if ((bfd = openat(dfd, c->base, O_RDONLY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0) {
+			rv = errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO;
+			goto fail;
+		}
+		rv = ioctl(fd, FICLONE, bfd) == 0 ? BACKUP_OK : BACKUP_IO;
+		(void)close(bfd);
+		if (rv != BACKUP_OK)
+			goto fail;
+	}
+	if (ftruncate(fd, (off_t)c->size) != 0) {
+		rv = code_of(errno);
+		goto fail;
+	}
+	for (i = 0; i < c->nranges; i++)
+		if ((rv = run(src, fd, &r[i], written)) != BACKUP_OK)
+			goto fail;
+	/* One fsync: after a failed one Linux has cleared the error. */
+	rv = fsync(fd) == 0 ? BACKUP_OK : code_of(errno);
+	if ((rv = close_checked(&fd, rv)) != BACKUP_OK)
+		goto fail;
+	if ((mfd = create(dfd, mp)) < 0) {
+		rv = code_of(errno);
+		goto fail;
+	}
+	rv = write_all(mfd, man, c->manlen, 0) == 0 && fsync(mfd) == 0 ?
+	    BACKUP_OK : code_of(errno);
+	if ((rv = close_checked(&mfd, rv)) != BACKUP_OK)
+		goto fail;
+	return (BACKUP_OK);
+fail:
+	if (fd >= 0)
+		(void)close(fd);
+	if (mfd >= 0)
+		(void)close(mfd);
+	(void)unlinkat(dfd, dp, 0);
+	(void)unlinkat(dfd, mp, 0);
+	return (rv);
+}
+
+int
+place_publish(int dfd, const char *name, const char *part, int linkpub)
+{
+	char	dp[BACKUP_NAME_MAX], mp[BACKUP_NAME_MAX];
+	char	mname[BACKUP_NAME_MAX];
+	int	rv;
+
+	if (part_names(name, part, dp, mp) != 0)
+		return (BACKUP_BAD);
+	(void)snprintf(mname, sizeof(mname), "%s.m", name);
+	if (!there(dfd, dp) || !there(dfd, mp))
+		return (BACKUP_ENOENT);
+	if ((rv = publish(dfd, dp, name, linkpub)) != BACKUP_OK)
+		goto fail;
+	if ((rv = publish(dfd, mp, mname, linkpub)) != BACKUP_OK) {
+		/* The data published alone is an orphan: gone now. */
+		(void)unlinkat(dfd, name, 0);
+		goto fail;
+	}
+	return (fsync(dfd) == 0 ? BACKUP_OK : BACKUP_IO);
+fail:
+	(void)unlinkat(dfd, dp, 0);
+	(void)unlinkat(dfd, mp, 0);
+	return (rv);
+}
+
+void
+place_abort(int dfd, const char *name, const char *part)
+{
+	char	dp[BACKUP_NAME_MAX], mp[BACKUP_NAME_MAX];
+
+	if (part_names(name, part, dp, mp) != 0)
+		return;
+	(void)unlinkat(dfd, dp, 0);
+	(void)unlinkat(dfd, mp, 0);
+}
+
+int
+place_read(int dfd, const char *name, uint64_t off, uint32_t len,
+    int direct, void *buf, uint32_t *got)
+{
+	ssize_t	n;
+	int	fd = -1, rv = BACKUP_IO;
+
+	*got = 0;
+	if (!backup_name_ok(name) || len > BACKUP_READ_MAX ||
+	    (direct && (off % 512 != 0 || len % 512 != 0)))
+		return (BACKUP_BAD);
+	if (direct)
+		fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC |
+		    O_DIRECT);
+	if (fd < 0 && (fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO);
+	/* Nothing of it from the cache: what is on the place, read now. */
+	(void)posix_fadvise(fd, (off_t)off, (off_t)len, POSIX_FADV_DONTNEED);
+	while (*got < len) {
+		n = pread(fd, (char *)buf + *got, len - *got,
+		    (off_t)(off + *got));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0)
+			goto out;
+		if (n == 0)
+			break;		/* the end of the file */
+		*got += (uint32_t)n;
+	}
+	rv = BACKUP_OK;
+out:
+	(void)close(fd);
+	return (rv);
+}

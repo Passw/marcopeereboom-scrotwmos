@@ -1,0 +1,47 @@
+# The backup VM (doc/design-timemachine-place.md, "The backup VM"):
+# guest-std (guest-std.fragment, merged first) with the file systems a
+# backup place may have, less what the backup does not need.  A symbol
+# stated here wins over guest-std's (kconfig-check.sh checks this line,
+# not guest-std's).  Its initramfs is one program, the static swm-backup
+# as /init: no agent, no shell.  It mounts the place, a file system
+# someone else made, so its parsers run here and never in dom0.
+
+# The place's file systems: the ones that keep holes, a punch and a link
+# (the probe's), XFS and btrfs with reflink; and the partition tables a
+# USB disk has.  vfat and exFAT are refused by the probe, so not built.
+CONFIG_XFS_FS=y
+CONFIG_EXT4_FS=y
+CONFIG_BTRFS_FS=y
+CONFIG_MSDOS_PARTITION=y
+CONFIG_EFI_PARTITION=y
+# CONFIG_VFAT_FS is not set
+# CONFIG_EXFAT_FS is not set
+
+# The disks: the place's (-b) and the point read-only (-r), virtio both.
+CONFIG_VIRTIO_BLK=y
+
+# No GPU driver: the VMM gives it no virtio-gpu.  What DRM selects for
+# guest-std goes with it.
+# CONFIG_DRM is not set
+# CONFIG_DRM_VIRTIO_GPU is not set
+# CONFIG_DRM_VIRTIO_GPU_KMS is not set
+# CONFIG_DRM_NVIDIA_OPEN is not set
+
+# No share: the point is a disk, and the place is mounted here.
+# CONFIG_FUSE_FS is not set
+# CONFIG_VIRTIO_FS is not set
+
+# It runs no user program but its own, so no user namespaces (guest-std
+# has them for a browser's sandbox).
+# CONFIG_USER_NS is not set
+
+# What it rests on, stated so a base or guest-std change cannot drop it:
+# the virtio console for the bus and the kernel's console; sysfs, which
+# tells the disks apart; devtmpfs, which swm-backup mounts (the kernel's
+# own mount skips an initramfs), for the port's and the disks' nodes;
+# flock, for the place's lock file.
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_SYSFS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_FILE_LOCKING=y

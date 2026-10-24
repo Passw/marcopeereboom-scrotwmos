@@ -55,7 +55,8 @@ lib/libsession/session.c|reaper_exec|1|-|-|the session's program, forked by its 
 lib/libsession/session.c|child_setup|1|child_setup|close_all_but|
 lib/libsession/session.c|session_launch|1|child_exec|close_all_but|
 lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design
-lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|"
+lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|
+lib/libsession/backup_vm.c|backup_vm_start|1|backup_vm_start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
 sites() {

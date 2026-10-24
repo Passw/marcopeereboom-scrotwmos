@@ -1,0 +1,90 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _PLACE_H_
+#define _PLACE_H_
+
+/*
+ * place -- what swm-backup does in a backup place
+ * (doc/design-timemachine-place.md, "Copying"), on the place's directory
+ * dfd, the point read from src.  No mount and no wire: main.c has those,
+ * so a host test runs these on any directory.  Each returns a
+ * BACKUP_* code (vmm/backup_wire.h).
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "vmm/backup_wire.h"
+
+/* The probe: BACKUP_P_* for what the place's filesystem does. */
+unsigned int	place_probe(int dfd);
+/* The lock file, held (flock) on the fd it returns; -1 when taken. */
+int	place_lock(int dfd);
+/*
+ * Every *.part removed, and every orphan: a copy's data with no manifest
+ * or a manifest with no data (backup_copy_name_ok); .nfs* (a file open
+ * when unlinked) left.
+ */
+void	place_sweep(int dfd);
+/* The copies there, those with both files, each name NUL-ended. */
+int	place_copies(int dfd, char *buf, size_t max, size_t *len);
+/* free and size, bytes, of the place's filesystem. */
+int	place_room(int dfd, uint64_t *free, uint64_t *size);
+/* 1 when need bytes leave the smaller of 5% and 64 GiB free. */
+int	place_fits(uint64_t need, uint64_t free, uint64_t size);
+
+/* A file of the place into buf, at most max bytes, its length in *len. */
+int	place_get(int dfd, const char *name, void *buf, size_t max,
+	    size_t *len);
+/* A small file written whole: name.part, fsync, renamed over name. */
+int	place_put(int dfd, const char *name, const void *buf, size_t len);
+/* The place's names (backup_name_ok ones), each NUL-ended, into buf. */
+int	place_list(int dfd, char *buf, size_t max, size_t *len);
+int	place_unlink(int dfd, const char *name);
+
+/*
+ * A copy written, not published: c's runs r from src (the point) into
+ * name.<part>.part, reflinked from c->base first unless that is "", and
+ * its manifest into name.<part>.m.part, each fsynced; part a new random
+ * suffix (so a write an NFS server applies late lands only in an
+ * orphan).  Any error from a write, an fsync or a close removes both;
+ * no fsync is tried twice.  *written the bytes written.
+ */
+/* Called with the bytes written so far after each piece; NULL none. */
+extern void	(*place_tick)(uint64_t written);
+int	place_write(int dfd, int src, const struct backup_copy *c,
+	    const struct backup_range *r, const void *man,
+	    char part[BACKUP_PART_LEN], uint64_t *written);
+/*
+ * The copy place_write wrote, published: its data as name, then its
+ * manifest as name.m, by RENAME_NOREPLACE, or with linkpub by link then
+ * unlink (NFS and SMB), then the directory fsynced.  EXISTS when a name
+ * is taken; the .part files removed on any failure.
+ */
+int	place_publish(int dfd, const char *name, const char *part,
+	    int linkpub);
+/* The .part files place_write left for name and part, removed. */
+void	place_abort(int dfd, const char *name, const char *part);
+/*
+ * len bytes of name from off into buf, nothing of it cached: the file's
+ * cache dropped first, and with direct O_DIRECT (falling back when the
+ * file system has none).  A hole reads as zeros.  *got the bytes.
+ */
+int	place_read(int dfd, const char *name, uint64_t off, uint32_t len,
+	    int direct, void *buf, uint32_t *got);
+
+#endif /* _PLACE_H_ */

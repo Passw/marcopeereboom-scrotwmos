@@ -73,7 +73,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_points_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_backup_place $(B)/test_points_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -379,6 +379,16 @@ $(B)/test_mon_log: test_mon_log.c ../lib/libsession/mon_log.c ../lib/libsession/
 $(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_points.c \
 		../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(COMPAT)
+
+# The backup VM's place work, on the host (bin/swm-backup/place.c).
+$(B)/test_backup_place: test_backup_place.c ../bin/swm-backup/place.c ../bin/swm-backup/place.h ../vmm/backup_wire.h ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_backup_place.c \
+		../bin/swm-backup/place.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(COMPAT)
+
+# The backup VM booted (make check-backup-vm): dom0's end of its bus.
+$(B)/test_backup_vm: test_backup_vm.c ../vmm/backup_wire.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_backup_vm.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfx.c \
@@ -1677,6 +1687,7 @@ SUITES = test_tally \
 	test_mon_screen \
 	test_mon_log \
 	test_mon_points \
+	test_backup_place \
 	test_net_dhcp \
 	test_dhcp_flags \
 	test_dmcrypt \
@@ -2131,6 +2142,12 @@ $(OK)/test_mon_points: $(B)/test_mon_points | $(OK)
 	@echo ""
 	@touch $@
 
+$(OK)/test_backup_place: $(B)/test_backup_place | $(OK)
+	@echo "=== Running test_backup_place ==="
+	@$(B)/test_backup_place
+	@echo ""
+	@touch $@
+
 $(OK)/test_mon_async: $(B)/test_mon_async | $(OK)
 	@echo "=== Running async channel tests (the pair, the record, drops) ==="
 	@$(B)/test_mon_async
@@ -2558,6 +2575,16 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
 	    $(MUSLTREE)/bin/swm-wl/dom0/swm-wl $(MUSLTREE)/vmm/swm-vmm
 
+# The backup VM booted on its signed image, and the corners that can
+# lose or corrupt a copy (doc/design-timemachine-place.md, "Tests"):
+# KVM, mkfs.xfs and device-mapper, as root (sudo -n: the place mounted
+# and put under dm-error).  The top Makefile's check-backup-vm builds the
+# VMM, swm-backup and the image.
+check-backup-vm: $(B)/test_backup_vm
+	@echo "=== Running test_backup_vm ==="
+	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
+	    $(abspath ..)
+
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
@@ -2892,7 +2919,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

@@ -43,9 +43,12 @@
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
- * -r is a second disk, open read-only, its own device that offers
- * VIRTIO_BLK_F_RO and refuses every write (doc/design-timemachine-
- * place.md, "The backup VM": a point the backup VM copies from).
+ * -p makes the guest the backup VM (doc/design-timemachine-place.md,
+ * "The backup VM"): headless, its bus vmm/backup_wire.h's records and no
+ * pixel window, standalone its flavor "backup"; it needs -f and takes no
+ * -G, -T, -W, -X, -s, -V, -C, -A or -u.  -r, only with -p, is a second
+ * disk, open read-only, its own device that offers VIRTIO_BLK_F_RO and
+ * refuses every write: the point the backup VM copies from.
  *
  * -T makes the net device the trunk, the net VM's: <fd> is the control
  * socket the monitor sends the switch's ports on (virtio_net.c,
@@ -111,7 +114,7 @@
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-B] [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-b fd] [-r fd] [-M fd] [-m bytes]
+ *                [-t seconds] [-b fd] [-p [-r fd]] [-M fd] [-m bytes]
  *                [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [-C fd -V fd -A addr[,addr...]]
@@ -713,8 +716,8 @@ main(int argc, char **argv)
 	unsigned		 devs;
 	uint32_t		 share_gid = 0;
 	const char		*peers = NULL;
-	int			 ch, rv, tmo = 0, bus = -1, disk = -1, rodisk = -1;
-	int			 fb, nfd;
+	int			 ch, rv, tmo = 0, bus = -1, disk = -1;
+	int			 rodisk = -1, fb, nfd;
 	int			 kvm = -1, ncpu = 1;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 signed_blob = 0; /* -B: -k is the tree's */
@@ -732,6 +735,7 @@ main(int argc, char **argv)
 	int			 i;
 	int			 vfc = -1;	/* -C: the VFIO container */
 	int			 vfg = -1;	/* -V: the GPU's group */
+	int			 place = 0;	/* -p: the backup VM */
 	const char		*vfa = NULL;	/* -A: its functions */
 	int			 vfd[VFIO_FN_MAX], nvfd = 0;
 	const char		*why;
@@ -784,7 +788,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:r:S:s:T:t:u:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:pR:r:S:s:T:t:u:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -823,6 +827,9 @@ main(int argc, char **argv)
 			break;
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
+			break;
+		case 'p':
+			place = 1;
 			break;
 		case 'r':
 			rodisk = parse_num(optarg, 0, "r");
@@ -913,7 +920,8 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-B] [-K sha256]"
 			    " [-i fd [-I sha256]]]"
-			    " [-t seconds] [-b fd] [-r fd] [-M fd] [-m bytes]"
+			    " [-t seconds] [-b fd] [-p [-r fd]] [-M fd]"
+			    " [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
 			    " [-C fd -V fd -A addr[,addr...]]"
@@ -994,6 +1002,22 @@ main(int argc, char **argv)
 	if (vfg >= 0 && (ctl >= 0 || upl >= 0))
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -T or -L: the net VM has no GPU");
+	/*
+	 * The backup VM (doc/design-timemachine-place.md, "The backup VM"):
+	 * a bus, the place's disk or network, and the point read-only;
+	 * nothing of a screen, a share, a GPU or a user.  The read-only disk
+	 * is its alone.
+	 */
+	if (rodisk >= 0 && !place)
+		errx(VMM_EXIT_FAILURE,
+		    "-r needs -p: the read-only disk is the backup VM's");
+	if (place && bus < 0)
+		errx(VMM_EXIT_FAILURE, "-p needs -f: the backup VM's bus");
+	if (place && (gpath != NULL || ctl >= 0 || wct >= 0 || share >= 0 ||
+	    vfg >= 0 || vfc >= 0 || vfa != NULL || user != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-p takes no -G, -T, -W, -s, -V, -C, -A or -u: the backup "
+		    "VM has no screen, share, GPU or user");
 	/* The gfx VM's: one refusal a group, each with its line. */
 	if (wct >= 0 && ctl >= 0)
 		errx(VMM_EXIT_FAILURE,
@@ -1010,10 +1034,9 @@ main(int argc, char **argv)
 	if (wct >= 0 && (vfc >= 0 || vfg >= 0 || vfa != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -V, -C or -A: the gfx VM has no whole GPU");
-	if (wct >= 0 && (disk >= 0 || rodisk >= 0))
+	if (wct >= 0 && disk >= 0)
 		errx(VMM_EXIT_FAILURE,
-		    "-W takes no -b or -r: the gfx VM's image is signed and "
-		    "fixed");
+		    "-W takes no -b: the gfx VM's image is signed and fixed");
 	if (wct >= 0 && user != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -u: the gfx VM runs no user's programs");
@@ -1036,7 +1059,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "PR_SET_TIMERSLACK");
 	if (flavor == NULL)
 		flavor = ctl >= 0 ? "netvm" : wct >= 0 ? "gfxvm" :
-		    "guest-std";
+		    place ? "backup" : "guest-std";
 	as_is = kernel >= 0;
 
 	/* Every descriptor option, before anything is opened. */
@@ -1189,7 +1212,8 @@ main(int argc, char **argv)
 	 */
 	/*
 	 * The trunk's guest, the net VM, is headless: its bus carries the
-	 * port plan and no window.  So is the gfx VM.
+	 * port plan and no window.  So is the gfx VM, and the backup VM
+	 * (-r), whose bus carries vmm/backup_wire.h's records.
 	 */
 	fb = 0;
 	if (bus >= 0) {
@@ -1197,7 +1221,7 @@ main(int argc, char **argv)
 		if (vcon_check_fd(bus) != 0)
 			errx(VMM_EXIT_FAILURE, "wire setup failed");
 	}
-	if (bus >= 0 && ctl < 0 && wct < 0) {
+	if (bus >= 0 && ctl < 0 && wct < 0 && !place) {
 		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
 			errx(VMM_EXIT_FAILURE,
 			    "pixel window: refusing to boot a blind guest");

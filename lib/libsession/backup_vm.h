@@ -1,0 +1,107 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _BACKUP_VM_H_
+#define _BACKUP_VM_H_
+
+/*
+ * backup_vm -- dom0's end of the backup VM's bus (vmm/backup_wire.h;
+ * doc/design-timemachine-place.md, "The backup VM"): its commands, each
+ * one record out and one REPLY back, every byte of a reply held to what
+ * the command allows; and, for rescue and the tests, the VM started by
+ * swm-vmm in its backup VM mode (-p), standalone, from the tree's signed
+ * index.  The monitor launches its own as it launches any VM and drives
+ * it with the same calls.
+ *
+ * Each call returns a BACKUP_* code, or -1 when the VM sent no reply or
+ * one out of shape: the caller kills it then.
+ */
+
+#include <sys/types.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "vmm/backup_wire.h"
+
+struct backup_vm {
+	pid_t	pid;		/* -1 when not ours to reap */
+	int	bus;		/* dom0's end */
+	int	ms;		/* a reply's limit */
+	char	*buf;		/* a reply's payload, BACKUP_PAYLOAD_MAX */
+	uint64_t written;	/* a COPY's last PROGRESS */
+};
+
+/*
+ * swm-vmm (vmm) as the backup VM, booting kernel, the tree's signed blob
+ * held to hash (-k -B -K, as the monitor launches a VM): place_fd its
+ * place disk (-1 none: a network place), point_fd its point (-1 none),
+ * log its console's file (-1 dom0's stderr).  The fds are the caller's,
+ * still open after: swm-vmm's lease on a disk is its open file's, so it
+ * lasts until the caller closes it too.  0, or -1.
+ */
+int	backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
+	    const char *hash, int place_fd, int point_fd, int log);
+/*
+ * The same from the tree at root: its swm-vmm (bin/, or a build's
+ * build/vmm/), the backup blob its signed index names (kernel_blob.h).
+ * 0, or -1 with why in err.
+ */
+int	backup_vm_start_tree(struct backup_vm *vm, const char *root,
+	    int place_fd, int point_fd, int log, char *err, size_t errlen);
+/* DONE, then the VM gone of itself within the reply's limit.  0, or -1. */
+int	backup_vm_done(struct backup_vm *vm);
+/* The VM killed and reaped, its bus closed. */
+void	backup_vm_kill(struct backup_vm *vm);
+/* The bus of a VM the caller launched: for the monitor's. */
+int	backup_vm_attach(struct backup_vm *vm, int bus);
+
+/*
+ * One command: p1 and p2 its payload; the reply's fixed part into *r,
+ * at most max bytes after it into vm->buf, their count *extra.
+ */
+int	backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
+	    size_t l1, const void *p2, size_t l2, struct backup_reply *r,
+	    size_t *extra, uint32_t max);
+
+/*
+ * MOUNT a USB place: uuid "" for the one file system on the disk, whose
+ * UUID then lands in uuid_out (BACKUP_UUID_TEXT).  r's flags the probe's.
+ */
+int	backup_vm_mount_usb(struct backup_vm *vm, const char *uuid,
+	    const char *path, struct backup_reply *r, char *uuid_out);
+/* GET name into out, at most max bytes, *len its length. */
+int	backup_vm_get(struct backup_vm *vm, const char *name, void *out,
+	    size_t max, size_t *len);
+int	backup_vm_put(struct backup_vm *vm, const char *name, const void *p,
+	    size_t len);
+int	backup_vm_unlink(struct backup_vm *vm, const char *name);
+/* LIST: the names into vm->buf, each NUL-ended, *len in all. */
+int	backup_vm_list(struct backup_vm *vm, size_t *len);
+/* READ len bytes of name at off, nothing cached, into out; *got. */
+int	backup_vm_read(struct backup_vm *vm, const char *name, uint64_t off,
+	    uint32_t len, void *out, uint32_t *got);
+/*
+ * COPY: c and its runs and manifest (c->nranges, c->manlen), written as
+ * .part files, part their suffix; *written the bytes.
+ */
+int	backup_vm_copy(struct backup_vm *vm, const struct backup_copy *c,
+	    const struct backup_range *r, const void *man,
+	    char part[BACKUP_PART_LEN], uint64_t *written);
+int	backup_vm_publish(struct backup_vm *vm, const char *name,
+	    const char *part);
+
+#endif /* _BACKUP_VM_H_ */

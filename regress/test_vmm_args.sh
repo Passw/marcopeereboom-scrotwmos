@@ -22,9 +22,10 @@
 # alone; -A with nine functions, on two slots, or not 0000:bb:dd.f; -V
 # with any -G, none, nctx or venus (the copy-out's rule
 # 4), with -T, with -T and -L; a descriptor of stdio, two options on one
-# file, a container open read-only; -r, the read-only disk
-# (doc/design-timemachine-place.md), open read-write, or with -W; -X,
-# not an option; -Y, the gfx VM's
+# file, a container open read-only; -p, the backup VM
+# (doc/design-timemachine-place.md), without -f or with -G, and -r, its
+# read-only disk, without -p (with -W too) or open read-write; -X, not an
+# option; -Y, the gfx VM's
 # slots' devices, without -W, not
 # n:rfd:ffd:efd, a slot past 4 or twice, three slots of four, an end
 # that is not a pipe; the GPU devices' state in .bss, not the binary
@@ -37,7 +38,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=26
+PLAN=28
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -94,9 +95,13 @@ refused "-C and -V one descriptor" "-C 7 and -V 7 name the same file" \
 # error, as any option the VMM does not take.
 refused "-X: not an option" "usage: swm-vmm" -X -C 7 -V 8 -A "$FN" -f 9
 
-# The read-only disk: a descriptor open read-only, and no gfx VM's.
-refused "-r open read-write" "-r 9: not read-only" -r 9
-refused "-W with -r" "-W takes no -b or -r" -W 9 -r 8
+# The backup VM: a bus, nothing of a screen; its read-only disk its own,
+# a descriptor open read-only.
+RNO="-r needs -p: the read-only disk is the backup VM's"
+refused "-p without -f" "-p needs -f" -p
+refused "-p with -G" "-p takes no -G" -p -f 9 -G none
+refused "-r open read-write" "-r 8: not read-only" -p -f 9 -r 8
+refused "-W with -r" "$RNO" -W 9 -r 8
 
 # A container open for reading alone is not one the VMM can use.
 timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \

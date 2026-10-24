@@ -42,6 +42,11 @@ scrotwmd: libbus libcompat
 swm-ntp: libsession libcompat
 	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
 
+# The backup VM's /init (doc/design-timemachine-place.md): static, for
+# its initramfs.
+swm-backup:
+	cd bin/swm-backup && $(MAKE) BUILDDIR=$(BUILDDIR)
+
 scrotwmctl: libbus libcompat
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 
@@ -131,6 +136,9 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #   guest-std   a guest's: the static agent as /init
 #   netvm       guest-std's config and kernel/netvm.fragment (802.1Q, no
 #               IPv6); the agent and the static swm-ntp
+#   backup      guest-std's config and kernel/backup.fragment (the place's
+#               file systems, no DRM or share); the static swm-backup
+#               alone as /init, the backup VM's
 #   gfxvm       guest-std's config and kernel/gfxvm.fragment (memcg and
 #               bandwidth, no IP, disk or share); the agent as /init and
 #               the gfx VM's static vmm-gfx (MUSL_GFXVM), the gfx VM's
@@ -165,7 +173,7 @@ SWM_KEYMAP_LAYOUT ?= us
 
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
 kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
-	gfxvm screen,$(1)),guest-std,$(1)))
+	gfxvm screen backup,$(1)),guest-std,$(1)))
 kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
 kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
@@ -173,11 +181,13 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
 kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
-	$(filter netvm gfxvm screen,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
+	$(filter netvm gfxvm screen backup,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
 	$(KOUT)/installer.devnodes)))
-kiuid = $(if $(filter guest-std netvm gfxvm screen,$(1)),0,$(shell id -u))
-kigid = $(if $(filter guest-std netvm gfxvm screen,$(1)),0,$(shell id -g))
+kiuid = $(if $(filter guest-std netvm gfxvm screen backup,$(1)),0,$(shell \
+	id -u))
+kigid = $(if $(filter guest-std netvm gfxvm screen backup,$(1)),0,$(shell \
+	id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
 
@@ -391,6 +401,11 @@ $(KOUT)/swm-screen: $(BUILDDIR)/agent/swm-screen
 	    { echo "kernel: $< is not static" >&2; exit 1; }
 	mkdir -p $(@D)
 	cmp -s $< $@ || cp -p $< $@
+$(KOUT)/swm-backup: $(BUILDDIR)/bin/swm-backup/swm-backup
+	@! readelf -l $< | grep -q INTERP || \
+	    { echo "kernel: $< is not static" >&2; exit 1; }
+	mkdir -p $(@D)
+	cmp -s $< $@ || cp -p $< $@
 # A guest's list, with $(1) as its /init after /dev, its console and /proc.
 kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
@@ -408,6 +423,9 @@ $(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx kernel-lists
 $(KOUT)/initramfs-screen.list: $(KOUT)/swm-screen kernel-lists
 	@printf '$(call klist,$(KOUT)/swm-screen)' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(call klist,$(KOUT)/swm-screen)' > $@
+$(KOUT)/initramfs-backup.list: $(KOUT)/swm-backup kernel-lists
+	@printf '$(call klist,$(KOUT)/swm-backup)' | cmp -s - $@ 2>/dev/null || \
+	    printf '$(call klist,$(KOUT)/swm-backup)' > $@
 $(KOUT)/%.devnodes:
 	mkdir -p $(@D)
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
@@ -487,6 +505,7 @@ $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
 $(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-gfxvm.list
 $(KOBJ)/screen/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-screen.list
+$(KOBJ)/backup/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-backup.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
 # The blob, only when its bytes change, so what carries it (the package)
@@ -555,7 +574,7 @@ SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
-	@case $* in guest-std|netvm) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm|backup) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; gfxvm) n=$$(wc -c < $<); \
@@ -577,16 +596,17 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE) $(KOUT)/Image-%-$(KVER) \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
-# Every VM's kernel: guest-std, the net VM's (the trunk, -T), and on x86_64
-# the gfx VM's (-W; doc/design-gfx-vm.md, decision 23), whose image
+# Every VM's kernel: guest-std, the net VM's (the trunk, -T), the backup
+# VM's (doc/design-timemachine-place.md), and on x86_64 the gfx VM's
+# (-W; doc/design-gfx-vm.md, decision 23), whose image
 # carries the gfx VM's static vmm-gfx: on x86_64 make kernel builds the
 # musl root's whole static Mesa prefix first, when it is not there.  And
 # the screen VM's, whose swm-screen draws on the display GPU
 # through native context, Intel's alone.
 KX86 = $(if $(filter x86_64,$(KHOSTARCH)),gfxvm screen)
-kernel: agent swm-ntp $(if $(KX86),musl-gfxvm)
+kernel: agent swm-ntp swm-backup $(if $(KX86),musl-gfxvm)
 	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
-	    $(foreach f,$(KX86),$(call KDONE,$(f)))
+	    $(call KDONE,backup) $(foreach f,$(KX86),$(call KDONE,$(f)))
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
@@ -607,6 +627,12 @@ kernel-installer:
 
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
+
+# The backup VM on its signed image: a place's copies over its bus
+# (regress/test_backup_vm.c).  KVM, as the build user.
+check-backup-vm: libcompat vmm swm-backup
+	$(MAKE) $(call KDONE,backup)
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-backup-vm
 
 check-vm: swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS) \
@@ -2474,7 +2500,7 @@ check-appliance: media
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-switch check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+check-all: all vmm test check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-vm-switch check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
@@ -2491,4 +2517,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
