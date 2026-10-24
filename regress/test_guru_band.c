@@ -1594,6 +1594,22 @@ lock_legs(void)
 	    seen(log, "spawn_custom: lock: the dom0's own lock", 0) &&
 	    seen(log, "lock: the screen is locked", 0),
 	    "MOD+Shift+Delete locks the screen, and the log says so");
+	/*
+	 * The lock the lock key raised takes keys: Enter submits what was
+	 * typed to the verifier, which is not here.  The key again under
+	 * the lock reaches dom0, not the field.  A lock raised another way
+	 * (F10, the lid) takes none before it: a real keyboard's.
+	 */
+	check(seen(log, "lock: the lock key: the field takes keys", 0) &&
+	    run((const char *[]){ "wtype", "x", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "driver-privsep: no screen verifier", 0) &&
+	    lines(log, "lock: a key before the lock key") == 0,
+	    "the lock the lock key raised takes keys");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Delete", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "spawn_custom: lock: the dom0.s own lock", 1) &&
+	    lines(log, "lock: the lock key: the field takes keys") == 1 &&
+	    alive(), "the lock key under the lock reaches dom0, not the field");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
 	    green("klock10") == 1 && rows("klock10r", F10_FOURTH) == 0 &&
 	    rows("klock10s", F10_THIRD) == 1,

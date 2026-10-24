@@ -349,6 +349,11 @@ void			lock_end_seat_grabs(const char *);
  * shutdown.
  */
 void	dom0_lock_activate(void);
+/*
+ * The lock key: the lock raised if none is up, and its field takes keys,
+ * which it takes no key before (doc/design-gfx-all-vm.md, decision 8).
+ */
+void	dom0_lock_key(void);
 /* The lock, then the machine to sleep once the lock is shown (F10, lid). */
 void	dom0_sleep(const char *why);
 /* The power key does nothing while a sleep is entered or just woke. */

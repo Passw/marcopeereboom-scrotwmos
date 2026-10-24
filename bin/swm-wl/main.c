@@ -3781,7 +3781,7 @@ action_spawn_custom(const char *name)
 	 */
 	if (name != NULL && strcmp(name, "lock") == 0) {
 		warnx("spawn_custom: lock: the dom0's own lock");
-		dom0_lock_activate();
+		dom0_lock_key();
 		return;
 	}
 #endif
@@ -5580,6 +5580,20 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			panel_toggle(bp->num,
 			    wlr_input_device_get_virtual_keyboard(&kb->base) ==
 			    NULL);
+			return;
+		}
+		/*
+		 * The lock key always reaches dom0 (doc/design-gfx-all-vm.md,
+		 * "The trusted path"): ahead of the lock's field, which takes
+		 * keys only after it, and of a shortcut inhibitor.  An open
+		 * panel or a band has the keys first, as for any binding.
+		 */
+		if (bp != NULL && bp->action == FN_SPAWN_CUSTOM &&
+		    bp->spawn_name != NULL &&
+		    strcmp(bp->spawn_name, "lock") == 0 &&
+		    !panel_shown() && !guru_has_keyboard()) {
+			key_set_pressed(wlkb, event->keycode, true);
+			action_spawn_custom(bp->spawn_name);
 			return;
 		}
 	}

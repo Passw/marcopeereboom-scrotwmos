@@ -80,6 +80,13 @@ static size_t			 dom0_pass_len;	/* bytes held in dom0_pass */
 static bool			 dom0_pinned;	/* mlock/madvise done once */
 static int			 dom0_nchars;	/* codepoints, for the mask */
 static bool			 dom0_fail;	/* last attempt was denied */
+/*
+ * The lock key was pressed while the lock is up, or raised it: the field
+ * takes keys (doc/design-gfx-all-vm.md, "The trusted path").  A false lock
+ * on the desktop cannot take that key, so it brings the real one.
+ */
+static bool			 dom0_armed;
+static bool			 dom0_drop_said;	/* a key dropped, said once */
 static bool			 dom0_cursor_on;	/* blink phase */
 static struct wl_event_source	*dom0_blink;	/* cursor-blink timer */
 static struct wl_event_source	*dom0_tty;	/* teletype timer */
@@ -970,7 +977,9 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 	}
 	case DOM0_LINE_STATUS:
 	default:
-		if (dom0_fail)
+		if (!dom0_armed)
+			strlcpy(buf, "PRESS THE LOCK KEY.", buflen);
+		else if (dom0_fail)
 			strlcpy(buf, "?ACCESS DENIED", buflen);
 		else
 			strlcpy(buf, "READY.", buflen);
@@ -1224,6 +1233,7 @@ dom0_lock_deactivate(void)
 		wl_event_source_timer_update(dom0_tty, 0);
 
 	dom0_active = false;
+	dom0_armed = false;
 	locked = false;
 	explicit_bzero(dom0_pass, sizeof(dom0_pass));
 	dom0_pass_len = 0;
@@ -1317,6 +1327,8 @@ dom0_lock_activate(void)
 	dom0_pass_len = 0;
 	dom0_nchars = 0;
 	dom0_fail = false;
+	dom0_armed = false;
+	dom0_drop_said = false;
 	dom0_cursor_on = true;
 	memset(dom0_typed, 0, sizeof(dom0_typed));
 
@@ -1338,6 +1350,22 @@ dom0_lock_activate(void)
 }
 
 /*
+ * The lock key (MOD+Shift+Delete, "lock"): it raises the lock if none is up,
+ * and the dom0 lock's field then takes keys.  A third-party ext-session-lock
+ * client's lock has no field of ours: nothing more.
+ */
+void
+dom0_lock_key(void)
+{
+	dom0_lock_activate();
+	if (!dom0_active || dom0_armed)
+		return;
+	dom0_armed = true;
+	warnx("lock: the lock key: the field takes keys");
+	dom0_lock_update();
+}
+
+/*
  * Feed one key press to the locker: printable characters build the password,
  * Backspace deletes one (UTF-8-aware), Escape clears it, Enter submits.  The
  * caller (keyboard_handle_key) supplies the composed UTF-8 and the keysym; the
@@ -1350,6 +1378,13 @@ dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
 
 	if (!dom0_active)
 		return;
+	/* Before the lock key, no key: it could be meant for a false lock. */
+	if (!dom0_armed) {
+		if (!dom0_drop_said)
+			warnx("lock: a key before the lock key, dropped");
+		dom0_drop_said = true;
+		return;
+	}
 
 	switch (keysym) {
 	case XKB_KEY_Return:
