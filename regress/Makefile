@@ -285,15 +285,19 @@ $(B)/test_wl_scene: test_wl_scene.c ../bin/swm-wl/wl_scene.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(WLR_LIBS) \
 		$$(pkg-config --libs wayland-server pixman-1 libdrm) -lm
 
-# dom0's link to the screen VM: wl_screen.c alone, a
-# fake screen and a fake vmm-gfx, on a headless output.
+# dom0's link to the screen VM: wl_screen.c with
+# its frame state (wl_fbuf.c, wl_fchan.c), a fake screen, a fake
+# vmm-gfx and a fake output; the frames on this box's i915 render node.
 $(B)/test_wl_screen: test_wl_screen.c ../bin/swm-wl/wl_screen.c \
     ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.c \
     ../bin/swm-wl/wl_scene.h ../bin/swm-wl/wl_import.c \
-    ../bin/swm-wl/wl_import.h ../vmm/vgpu_frame.h $(LIBBUS) | $(B)
+    ../bin/swm-wl/wl_import.h ../bin/swm-wl/wl_fbuf.c \
+    ../bin/swm-wl/wl_fbuf.h ../bin/swm-wl/wl_fchan.c \
+    ../bin/swm-wl/wl_fchan.h ../vmm/vgpu_frame.h $(LIBBUS) | $(B)
 	$(CC) $(CFLAGS) $(WLR_CFLAGS) $$(pkg-config --cflags libdrm) \
 		$(LDFLAGS) -o $@ test_wl_screen.c ../bin/swm-wl/wl_screen.c \
 		../bin/swm-wl/wl_scene.c ../bin/swm-wl/wl_import.c \
+		../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fchan.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(WLR_LIBS) \
 		$$(pkg-config --libs wayland-server pixman-1 libdrm) -lm
 

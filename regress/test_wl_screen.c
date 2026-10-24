@@ -16,25 +16,41 @@
 
 /*
  * test_wl_screen -- dom0's link to the screen VM (bin/swm-wl/wl_screen.c,
- * and its import channel), the real code against a
- * fake screen on its bus and a fake vmm-gfx on its import channel, on a
- * headless output.  The three ends make the link, the handshake brings
- * it up; an output's epoch comes first; a session's dma-buf (a udmabuf
- * here) is imported, IMPORT with the buffer and its size, and named by
- * SRC_ADD only once vmm-gfx holds it, its item left out of the SCENE
- * until then; one SCENE in flight, the next only after its BUF_FRAME,
- * which is released at once; nothing changed, no SCENE; a buffer gone,
- * its SRC_DROP and DROP; a buffer gone while its IMPORT is out, its DROP
- * only at the reply; a refused IMPORT keeps its item out.  What the
- * screen may not do closes the link: a BUF_FRAME with no SCENE in
- * flight, a reply to no IMPORT.  A new start closes the old, and its ids
- * start over.  A buffer of pixels is copied into a dumb buffer of
- * dom0's: on an i915 card, only with -c, which opens it.
+ * doc/design-gfx-all-vm.md, decisions 4, 5, 7 and 10), the real code
+ * against a fake screen on its bus, a fake vmm-gfx on its import and
+ * frame channels, and a fake output whose primary plane offers LINEAR
+ * and X tiling, whose tests the test refuses at will, and whose flips
+ * the test makes.  The screen's frames are i915 buffers dom0's own
+ * fbuf_make makes on this box's render node; with none, those legs
+ * skip.
+ *
+ * The sources: the three ends and the handshake make the link;
+ * an output's epoch comes first, with the plane's modifiers; a session's
+ * dma-buf (a udmabuf) is imported, IMPORT with the buffer and its size,
+ * and named by SRC_ADD only once vmm-gfx holds it; one SCENE in flight;
+ * nothing changed, no SCENE; a buffer gone, SRC_DROP and DROP; gone
+ * while its IMPORT is out, its DROP at the reply; a refused IMPORT keeps
+ * its item out.
+ *
+ * The frames: a BUF_ADD with its buffer, or by resource id
+ * EXPORTed by vmm-gfx, passes fbuf_check; its BUF_FRAME, ready, is
+ * committed at once, its modifier's first commit tested, the wait a
+ * timeline point already signaled; a frame shown while a flip is
+ * pending waits for the flip; the buffer the flip left is released; no
+ * SCENE while dom0's frame is up, and the last frame committed again
+ * after; a modifier the plane refuses is left out of a new epoch, and
+ * with LINEAR refused the screen has ended for the output.  A frame
+ * that fails fbuf_check, a BUF_FRAME with no SCENE in flight and a
+ * reply to no IMPORT each close the link; a BUF_FRAME of no buffer held
+ * is dropped; a new start's ids start over.  A buffer of pixels is
+ * copied into a dumb buffer of dom0's: on the host's i915 card only
+ * with -c, which opens it.
  */
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 #include <err.h>
 #include <fcntl.h>
@@ -49,16 +65,17 @@
 #include <xf86drm.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
-#include <wlr/backend/headless.h>
 #include <wlr/backend/interface.h>
 #include <wlr/interfaces/wlr_buffer.h>
-#include <wlr/render/allocator.h>
-#include <wlr/render/pixman.h>
+#include <wlr/interfaces/wlr_output.h>
+#include <wlr/render/drm_format_set.h>
+#include <wlr/render/drm_syncobj.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/log.h>
 
+#include "bin/swm-wl/wl_fbuf.h"
 #include "bin/swm-wl/wl_screen.h"
 #include "lib/libbus/bus_conn.h"
 #include "vmm/vgpu_frame.h"
@@ -68,6 +85,14 @@ struct wl_display	*wl_dpy;
 struct wlr_backend	*backend;
 struct wlr_output_layout *output_layout;
 struct wlr_scene_tree	*desktop_tree;
+static int		 dom0_up;	/* the lock, a band, a panel */
+
+bool
+dom0_frame_up(struct wlr_output *o)
+{
+	(void)o;
+	return (dom0_up != 0);
+}
 
 static int	failures, tests;
 
@@ -83,7 +108,7 @@ check(int cond, const char *what)
 	}
 }
 
-/* --- A backend that is only a KMS device's descriptor ------------------- */
+/* --- A backend that is only a DRM device's descriptor -------------------- */
 
 static int	kms_fd = -1;
 
@@ -98,7 +123,106 @@ static const struct wlr_backend_impl fake_backend_impl = {
 	.get_drm_fd = fb_get_drm_fd,
 };
 
-/* --- Buffers: a udmabuf's, and one of pixels ---------------------------- */
+static struct wlr_backend	fake;
+
+/* --- An output whose plane, tests and flips are the test's --------------- */
+
+static struct wlr_output	 fo;
+static struct wlr_drm_format_set fo_formats;
+static uint64_t			 fo_refuse[2] = { DRM_FORMAT_MOD_INVALID,
+    DRM_FORMAT_MOD_INVALID };	/* modifiers its test fails */
+static int			 fo_tests, fo_commits, fo_waited;
+static struct wlr_buffer	*fo_committed, *fo_shown;
+
+static int
+fo_refused(const struct wlr_output_state *st)
+{
+	struct wlr_dmabuf_attributes	a;
+
+	return ((st->committed & WLR_OUTPUT_STATE_BUFFER) &&
+	    st->buffer != NULL && wlr_buffer_get_dmabuf(st->buffer, &a) &&
+	    (a.modifier == fo_refuse[0] || a.modifier == fo_refuse[1]));
+}
+
+static bool
+fo_test(struct wlr_output *o, const struct wlr_output_state *st)
+{
+	(void)o;
+	if (st->committed & WLR_OUTPUT_STATE_BUFFER)
+		fo_tests++;
+	return (!fo_refused(st));
+}
+
+static bool
+fo_commit(struct wlr_output *o, const struct wlr_output_state *st)
+{
+	bool	signaled = false;
+
+	(void)o;
+	if (fo_refused(st))
+		return (false);
+	if (!(st->committed & WLR_OUTPUT_STATE_BUFFER) || st->buffer == NULL)
+		return (true);
+	fo_commits++;
+	/* The wait: a point of dom0's own, signaled before the commit. */
+	if (st->wait_timeline != NULL &&
+	    wlr_drm_syncobj_timeline_check(st->wait_timeline, st->wait_point,
+	    0, &signaled) && signaled)
+		fo_waited++;
+	if (fo_committed != NULL)
+		wlr_buffer_unlock(fo_committed);
+	fo_committed = wlr_buffer_lock(st->buffer);
+	return (true);
+}
+
+static const struct wlr_drm_format_set *
+fo_primary(struct wlr_output *o, uint32_t caps)
+{
+	(void)o;
+	return ((caps & WLR_BUFFER_CAP_DMABUF) ? &fo_formats : NULL);
+}
+
+static const struct wlr_output_impl fo_impl = {
+	.test = fo_test,
+	.commit = fo_commit,
+	.get_primary_formats = fo_primary,
+};
+
+/* The flip: what was committed is shown, what was shown let go. */
+static void
+fo_flip(void)
+{
+	if (fo_shown != NULL && fo_shown != fo_committed) {
+		wlr_buffer_unlock(fo_shown);
+		fo_shown = NULL;
+	}
+	if (fo_shown == NULL && fo_committed != NULL)
+		fo_shown = wlr_buffer_lock(fo_committed);
+	wlr_output_send_frame(&fo);
+}
+
+/* The dma-buf a buffer is, by its inode; 0 none. */
+static ino_t
+buf_ino(struct wlr_buffer *b)
+{
+	struct wlr_dmabuf_attributes	a;
+	struct stat			st;
+
+	if (b == NULL || !wlr_buffer_get_dmabuf(b, &a) ||
+	    fstat(a.fd[0], &st) != 0)
+		return (0);
+	return (st.st_ino);
+}
+
+static ino_t
+fd_ino(int fd)
+{
+	struct stat	st;
+
+	return (fstat(fd, &st) == 0 ? st.st_ino : 0);
+}
+
+/* --- Session buffers: a udmabuf's, and one of pixels --------------------- */
 
 struct dbuf {
 	struct wlr_buffer	base;
@@ -136,18 +260,16 @@ static const struct wlr_buffer_impl dbuf_impl = {
 	.get_dmabuf = dbuf_get_dmabuf,
 };
 
-/* A w by h udmabuf as a session's dma-buf; NULL with no /dev/udmabuf. */
-static struct dbuf *
-dbuf_new(int w, int h)
+/* A udmabuf of len bytes: its fd, or -1 with no /dev/udmabuf. */
+static int
+udmabuf(size_t len)
 {
-	struct udmabuf_create	 uc;
-	struct dbuf		*b;
-	size_t			 len = ((size_t)w * (size_t)h * 4 + 4095) &
-	    ~(size_t)4095;
-	int			 dev, mfd, fd;
+	struct udmabuf_create	uc;
+	int			dev, mfd, fd;
 
+	len = (len + 4095) & ~(size_t)4095;
 	if ((dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC)) < 0)
-		return (NULL);
+		return (-1);
 	if ((mfd = memfd_create("dbuf", MFD_ALLOW_SEALING | MFD_CLOEXEC)) < 0 ||
 	    ftruncate(mfd, (off_t)len) != 0 ||
 	    fcntl(mfd, F_ADD_SEALS, F_SEAL_SHRINK) != 0)
@@ -159,7 +281,17 @@ dbuf_new(int w, int h)
 	fd = ioctl(dev, UDMABUF_CREATE, &uc);
 	(void)close(mfd);
 	(void)close(dev);
-	if (fd < 0 || (b = calloc(1, sizeof(*b))) == NULL)
+	return (fd);
+}
+
+static struct dbuf *
+dbuf_new(int w, int h)
+{
+	struct dbuf	*b;
+	int		 fd;
+
+	if ((fd = udmabuf((size_t)w * (size_t)h * 4)) < 0 ||
+	    (b = calloc(1, sizeof(*b))) == NULL)
 		return (NULL);
 	b->fd = fd;
 	wlr_buffer_init(&b->base, &dbuf_impl, w, h);
@@ -223,12 +355,15 @@ pbuf_new(int w, int h, uint32_t fill)
 
 /* --- The rig: swm-wl's end, the screen's, vmm-gfx's ---------------------- */
 
-static struct wlr_output	*out;
 static struct bus_conn		 scr;		/* the fake screen */
-static int			 imp_fd = -1;	/* the fake vmm-gfx */
+static int			 imp_fd = -1;	/* the fake vmm-gfx's */
 static int			 frame_fd = -1;
 static struct wl_event_loop	*loop;
 static int			 inflight;	/* a SCENE not framed */
+static uint64_t			 epoch;		/* the output's last */
+static uint64_t			 nmods;		/* its modifiers' count */
+static uint64_t			 serial;	/* the screen's last */
+static int			 render = -1;	/* i915's render node */
 
 static void
 pump(void)
@@ -239,28 +374,10 @@ pump(void)
 		(void)wl_event_loop_dispatch(loop, 10);
 }
 
-/* The screen's next message within a second: 0, -1 none. */
-static int
-scr_recv(struct bus_msg *m, int *fd)
-{
-	struct pollfd	p = { .fd = scr.fd, .events = POLLIN };
-	int		rv, i;
-
-	*fd = -1;
-	for (i = 0; i < 100; i++) {
-		if ((rv = bus_conn_recv_nb(&scr, m)) == 0) {
-			*fd = bus_conn_take_fd(&scr);
-			return (0);
-		}
-		if (rv == -1)
-			return (-1);
-		pump();
-		(void)poll(&p, 1, 10);
-	}
-	return (-1);
-}
-
-/* Every message waiting, the types in t, the count; their fds closed. */
+/*
+ * Every message waiting: the types in t, the count, their fds closed; a
+ * SCREEN_OUTPUT's epoch kept, a SCENE marks one in flight.
+ */
 static int
 scr_drain(uint64_t *t, int max, struct bus_msg *last)
 {
@@ -276,6 +393,11 @@ scr_drain(uint64_t *t, int max, struct bus_msg *last)
 		n++;
 		if (m.hdr.type == BUS_MSG_SCENE)
 			inflight = 1;
+		if (m.hdr.type == BUS_MSG_SCREEN_OUTPUT) {
+			epoch = m.u.screen_output.epoch;
+			nmods = m.u.screen_output.n;
+			inflight = 0;
+		}
 		if (last != NULL)
 			*last = m;
 		pump();
@@ -283,38 +405,101 @@ scr_drain(uint64_t *t, int max, struct bus_msg *last)
 	return (n);
 }
 
-static void
-scr_send(struct bus_msg *m)
+static int
+has(const uint64_t *t, int n, uint64_t type)
 {
-	if (bus_conn_send(&scr, m) != 0)
+	int	i, k = 0;
+
+	for (i = 0; i < n; i++)
+		k += t[i] == type;
+	return (k);
+}
+
+static void
+scr_send(struct bus_msg *m, int fd)
+{
+	if (bus_conn_send_fd(&scr, m, fd) != 0)
 		errx(1, "the fake screen's send");
 	pump();
 }
 
-/* The screen frames the SCENE in flight, if one is, on serial 1. */
+/* An i915 buffer of the output's size in m's layout: its fd, or -1. */
+static int
+frame_buf(uint64_t m, struct bus_buf_add *ba)
+{
+	struct fbuf_layout	l;
+	int			fd;
+
+	if (render < 0 || fbuf_layout_of(200, 160, m, &l) != 0 ||
+	    (fd = fbuf_make(render, &l)) < 0)
+		return (-1);
+	memset(ba, 0, sizeof(*ba));
+	ba->epoch = epoch;
+	ba->serial = ++serial;
+	ba->width = 200;
+	ba->height = 160;
+	ba->format = BUS_BUF_XRGB8888;
+	ba->modifier = m;
+	ba->planes = 1;
+	ba->stride[0] = l.stride[0];
+	return (fd);
+}
+
+/* BUF_ADD of an i915 buffer in m's layout, beside it: its serial. */
+static uint64_t
+scr_add(uint64_t m, int *keep)
+{
+	struct bus_msg	msg;
+	int		fd;
+
+	memset(&msg, 0, sizeof(msg));
+	if ((fd = frame_buf(m, &msg.u.buf_add)) < 0)
+		return (0);
+	msg.hdr.type = BUS_MSG_BUF_ADD;
+	msg.hdr.len = sizeof(msg.u.buf_add);
+	scr_send(&msg, fd);
+	if (keep != NULL)
+		*keep = fd;
+	else
+		(void)close(fd);
+	return (msg.u.buf_add.serial);
+}
+
 static void
-settle(void)
+scr_frame(uint64_t s)
 {
 	struct bus_msg	m;
-	uint64_t	t[8];
 
-	(void)scr_drain(t, 8, NULL);
-	if (!inflight)
-		return;
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_FRAME;
 	m.hdr.len = sizeof(m.u.buf_frame);
-	m.u.buf_frame.serial = 1;
+	m.u.buf_frame.serial = s;
 	inflight = 0;
-	scr_send(&m);
+	scr_send(&m, -1);
+}
+
+static uint64_t	held;	/* a serial of the epoch the screen frames on */
+
+/* The screen frames the SCENE in flight, if one is, on a held serial. */
+static void
+settle(void)
+{
+	uint64_t	t[8];
+
+	(void)scr_drain(t, 8, NULL);
+	if (!inflight || held == 0)
+		return;
+	scr_frame(held);
+	if (fo.frame_pending)
+		fo_flip();
 	(void)scr_drain(t, 8, NULL);
 }
 
 static int	imp_keep = -1;	/* the last IMPORT's buffer, kept */
 
-/* vmm-gfx's next message: its type, *id, *seq, *nfd; 0 none. */
+/* vmm-gfx's next message on fd: its type, *id, *seq, *nfd; 0 none. */
 static uint32_t
-imp_recv(uint32_t *id, uint64_t *seq, int *nfd, uint64_t *size)
+vg_recv(int fd, uint32_t *id, uint64_t *seq, int *nfd, uint64_t *size)
 {
 	struct msghdr	 mh;
 	struct iovec	 iov;
@@ -326,9 +511,10 @@ imp_recv(uint32_t *id, uint64_t *seq, int *nfd, uint64_t *size)
 	}		 cm;
 	struct vgf_import im;
 	struct vgf_drop	 dr;
+	struct vgf_export ex;
 	ssize_t		 n;
 	uint32_t	 type;
-	int		 fd, k;
+	int		 rfd, k;
 
 	pump();
 	memset(&mh, 0, sizeof(mh));
@@ -339,21 +525,21 @@ imp_recv(uint32_t *id, uint64_t *seq, int *nfd, uint64_t *size)
 	mh.msg_control = cm.b;
 	mh.msg_controllen = sizeof(cm.b);
 	*nfd = 0;
-	if ((n = recvmsg(imp_fd, &mh, MSG_DONTWAIT)) <= 0)
+	if ((n = recvmsg(fd, &mh, MSG_DONTWAIT)) <= 0)
 		return (0);
 	for (c = CMSG_FIRSTHDR(&mh); c != NULL; c = CMSG_NXTHDR(&mh, c))
 		for (k = 0; (size_t)k < (c->cmsg_len - CMSG_LEN(0)) /
 		    sizeof(int); k++) {
-			memcpy(&fd, CMSG_DATA(c) + k * sizeof(int),
+			memcpy(&rfd, CMSG_DATA(c) + k * sizeof(int),
 			    sizeof(int));
 			if (size != NULL && *nfd == 0)
-				*size = (uint64_t)lseek(fd, 0, SEEK_END);
+				*size = (uint64_t)lseek(rfd, 0, SEEK_END);
 			if (*nfd == 0) {
 				if (imp_keep >= 0)
 					(void)close(imp_keep);
-				imp_keep = fd;
+				imp_keep = rfd;
 			} else
-				(void)close(fd);
+				(void)close(rfd);
 			(*nfd)++;
 		}
 	type = vgf_check(buf, (size_t)n);
@@ -367,8 +553,18 @@ imp_recv(uint32_t *id, uint64_t *seq, int *nfd, uint64_t *size)
 		memcpy(&dr, buf, sizeof(dr));
 		*id = dr.id;
 		*seq = dr.hdr.seq;
+	} else if (type == VGF_EXPORT) {
+		memcpy(&ex, buf, sizeof(ex));
+		*id = ex.res;
+		*seq = ex.hdr.seq;
 	}
 	return (type);
+}
+
+static uint32_t
+imp_recv(uint32_t *id, uint64_t *seq, int *nfd, uint64_t *size)
+{
+	return (vg_recv(imp_fd, id, seq, nfd, size));
 }
 
 static void
@@ -384,6 +580,43 @@ imp_answer(uint64_t seq, uint32_t id, uint32_t code)
 	r.code = code;
 	if (write(imp_fd, &r, sizeof(r)) != (ssize_t)sizeof(r))
 		err(1, "the fake vmm-gfx's reply");
+	pump();
+}
+
+/* EXPORT_REPLY OK with buf beside it. */
+static void
+export_answer(uint64_t seq, uint32_t res, int buf)
+{
+	struct vgf_export_reply	 r;
+	struct msghdr		 mh;
+	struct iovec		 iov;
+	struct cmsghdr		*c;
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	}			 cm;
+
+	memset(&r, 0, sizeof(r));
+	r.hdr.type = VGF_EXPORT_REPLY;
+	r.hdr.len = sizeof(r);
+	r.hdr.seq = seq;
+	r.code = VGF_OK;
+	r.res = res;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	iov.iov_base = &r;
+	iov.iov_len = sizeof(r);
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.b;
+	mh.msg_controllen = sizeof(cm.b);
+	c = CMSG_FIRSTHDR(&mh);
+	c->cmsg_level = SOL_SOCKET;
+	c->cmsg_type = SCM_RIGHTS;
+	c->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(c), &buf, sizeof(int));
+	if (sendmsg(frame_fd, &mh, 0) != (ssize_t)sizeof(r))
+		err(1, "the fake vmm-gfx's export reply");
 	pump();
 }
 
@@ -405,6 +638,8 @@ link_up(uint64_t gen)
 		(void)close(frame_fd);
 	imp_fd = imp[1];
 	frame_fd = frm[1];
+	inflight = 0;
+	held = 0;
 	screen_end(gen, 1, bus[0]);
 	screen_end(gen, 2, frm[0]);
 	screen_end(gen, 3, imp[0]);
@@ -415,54 +650,43 @@ link_up(uint64_t gen)
 	return (bus_conn_set_nonblock(&scr));
 }
 
-/* The output's next frame: wlroots' frame event, as main.c's handler. */
+/* The output's next frame, as main.c's handler takes it. */
 static void
 frame(void)
 {
-	screen_frame(out);
+	screen_frame(&fo);
+	if (screen_shows(&fo))
+		screen_flip(&fo, false);
 	pump();
 }
 
-static int
-has(const uint64_t *t, int n, uint64_t type)
-{
-	int	i, k = 0;
-
-	for (i = 0; i < n; i++)
-		k += t[i] == type;
-	return (k);
-}
-
 static void
-test_link(int card)
+test_sources(int card)
 {
 	struct wlr_scene_rect	*r;
 	struct wlr_scene_buffer	*sb, *sb2;
 	struct dbuf		*db, *db2;
-	struct bus_msg		 m, last;
-	uint64_t		 t[64], seq, seq2, size, epoch;
+	struct bus_msg		 last;
+	uint64_t		 t[64], seq, seq2, size;
 	uint32_t		 id, id2, type;
-	int			 n, nfd, fd;
+	int			 n, nfd;
 	float			 red[4] = { 1, 0, 0, 1 };
 
 	check(link_up(1) == 0, "the three ends and the handshake: the link");
 	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
 	frame();
-	check(scr_recv(&m, &fd) == 0 && m.hdr.type == BUS_MSG_SCREEN_OUTPUT &&
-	    m.u.screen_output.output == 1 && m.u.screen_output.width == 200 &&
-	    m.u.screen_output.height == 160 &&
-	    m.u.screen_output.scale == 1000 && m.u.screen_output.n == 0,
-	    "the output's epoch first: its mode, its scale, no modifier "
-	    "where the plane offers none");
-	epoch = m.u.screen_output.epoch;
 	n = scr_drain(t, 64, &last);
-	check(n == 2 && t[0] == BUS_MSG_SCENE_ITEMS && t[1] == BUS_MSG_SCENE &&
-	    last.u.scene.items == 1 && last.u.scene.n == 0 &&
-	    last.u.scene.seq == 1, "then its first SCENE, whole: the "
-	    "rectangle");
-
+	check(n == 3 && t[0] == BUS_MSG_SCREEN_OUTPUT && nmods == 2 &&
+	    t[1] == BUS_MSG_SCENE_ITEMS && t[2] == BUS_MSG_SCENE &&
+	    last.u.scene.items == 1 && last.u.scene.n == 0,
+	    "the output's epoch first, the plane's two modifiers; then its "
+	    "first SCENE, whole");
+	held = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
+	if (held == 0)
+		printf("  SKIP: no i915 render node: frames are not drawn\n");
 	if ((db = dbuf_new(64, 48)) == NULL) {
-		printf("  SKIP: no /dev/udmabuf here: the dma-buf legs\n");
+		printf("  SKIP: no /dev/udmabuf here: the source legs\n");
+		wlr_scene_node_destroy(&r->node);
 		return;
 	}
 	sb = wlr_scene_buffer_create(desktop_tree, &db->base);
@@ -471,28 +695,9 @@ test_link(int card)
 	frame();
 	check(scr_drain(t, 64, NULL) == 0,
 	    "one SCENE in flight: the next waits for its BUF_FRAME");
-	/* The screen frames the first. */
-	memset(&m, 0, sizeof(m));
-	m.hdr.type = BUS_MSG_BUF_ADD;
-	m.hdr.len = sizeof(m.u.buf_add);
-	m.u.buf_add.epoch = epoch;
-	m.u.buf_add.serial = 1;
-	m.u.buf_add.width = 200;
-	m.u.buf_add.height = 160;
-	m.u.buf_add.format = BUS_BUF_XRGB8888;
-	m.u.buf_add.planes = 1;
-	m.u.buf_add.stride[0] = 800;
-	m.u.buf_add.res = 9;
-	scr_send(&m);
-	memset(&m, 0, sizeof(m));
-	m.hdr.type = BUS_MSG_BUF_FRAME;
-	m.hdr.len = sizeof(m.u.buf_frame);
-	m.u.buf_frame.serial = 1;
-	inflight = 0;
-	scr_send(&m);
-	n = scr_drain(t, 64, NULL);
-	check(n >= 1 && t[0] == BUS_MSG_BUF_RELEASE,
-	    "its BUF_FRAME released at once");
+	if (held == 0)
+		goto out;
+	settle();
 	frame();
 	type = imp_recv(&id, &seq, &nfd, &size);
 	check(type == VGF_IMPORT && id == 1 && nfd == 1 && size >= 64 * 48 * 4,
@@ -507,29 +712,21 @@ test_link(int card)
 	    last.u.src_add.id == 1 && last.u.src_add.kind == BUS_SRC_IMPORT &&
 	    last.u.src_add.width == 64 && last.u.src_add.size == size,
 	    "held: SRC_ADD by id, an import, no descriptor");
-	/* The next SCENE names the source; the screen frames it. */
 	frame();
 	n = scr_drain(t, 64, &last);
 	check(n == 2 && last.u.scene.items == 2 && last.u.scene.n == 1 &&
 	    last.u.scene.damage[0].x == 100 && last.u.scene.damage[0].w == 64,
 	    "then in the SCENE, its box the damage");
-	memset(&m, 0, sizeof(m));
-	m.hdr.type = BUS_MSG_BUF_FRAME;
-	m.hdr.len = sizeof(m.u.buf_frame);
-	m.u.buf_frame.serial = 1;
 	settle();
 	frame();
 	check(scr_drain(t, 64, NULL) == 0, "nothing changed: no SCENE");
 
-	/* The buffer gone: its SRC_DROP and DROP. */
 	wlr_scene_node_destroy(&sb->node);
 	n = scr_drain(t, 64, NULL);
 	type = imp_recv(&id2, &seq2, &nfd, NULL);
 	check(has(t, n, BUS_MSG_SRC_DROP) == 1 && type == VGF_DROP &&
 	    id2 == 1 && nfd == 0, "a buffer gone: SRC_DROP and DROP");
 
-	/* Gone while its IMPORT is out: the DROP waits for the reply. */
-	(void)r;
 	frame();
 	settle();
 	db2 = dbuf_new(32, 32);
@@ -547,7 +744,6 @@ test_link(int card)
 	check(type == VGF_DROP && id == 2 && has(t, n, BUS_MSG_SRC_ADD) == 0,
 	    "its DROP at the reply, and no SRC_ADD");
 
-	/* A refused IMPORT: its item stays out, nothing more asked. */
 	settle();
 	db2 = dbuf_new(32, 32);
 	sb2 = wlr_scene_buffer_create(desktop_tree, &db2->base);
@@ -567,9 +763,10 @@ test_link(int card)
 	wlr_scene_node_destroy(&sb2->node);
 	(void)imp_recv(&id, &seq, &nfd, NULL);
 
-	/* A buffer of pixels: its dumb copy, imported. */
 	if (card) {
 		struct pbuf	*pb = pbuf_new(40, 20, 0xff00ff00);
+		uint32_t	*px;
+		uint64_t	 pitch;
 
 		settle();
 		sb2 = wlr_scene_buffer_create(desktop_tree, &pb->base);
@@ -578,33 +775,194 @@ test_link(int card)
 		type = imp_recv(&id2, &seq2, &nfd, &size);
 		imp_answer(seq2, id2, VGF_OK);
 		n = scr_drain(t, 64, &last);
-		{
-			uint32_t	*px;
-			uint64_t	 pitch = last.u.src_add.stride[0];
-
-			px = type == VGF_IMPORT && last.hdr.type ==
-			    BUS_MSG_SRC_ADD ? mmap(NULL, (size_t)size,
-			    PROT_READ, MAP_SHARED, imp_keep, 0) : MAP_FAILED;
-			check(type == VGF_IMPORT && nfd == 1 &&
-			    size >= 40 * 20 * 4 && px != MAP_FAILED &&
-			    pitch >= 160 && px[0] == 0xff00ff00 &&
-			    px[(19 * pitch + 39 * 4) / 4] == 0xff00ff00 &&
-			    last.u.src_add.format == BUS_BUF_ARGB8888,
-			    "a buffer of pixels: its dumb copy, its pixels "
-			    "at its pitch, imported and named");
-			if (px != MAP_FAILED)
-				(void)munmap(px, (size_t)size);
-		}
+		pitch = last.u.src_add.stride[0];
+		px = type == VGF_IMPORT && last.hdr.type == BUS_MSG_SRC_ADD ?
+		    mmap(NULL, (size_t)size, PROT_READ, MAP_SHARED, imp_keep,
+		    0) : MAP_FAILED;
+		check(type == VGF_IMPORT && nfd == 1 && size >= 40 * 20 * 4 &&
+		    px != MAP_FAILED && pitch >= 160 && px[0] == 0xff00ff00 &&
+		    px[(19 * pitch + 39 * 4) / 4] == 0xff00ff00 &&
+		    last.u.src_add.format == BUS_BUF_ARGB8888,
+		    "a buffer of pixels: its dumb copy, its pixels at its "
+		    "pitch, imported and named");
+		if (px != MAP_FAILED)
+			(void)munmap(px, (size_t)size);
 		wlr_scene_node_destroy(&sb2->node);
-		(void)imp_recv(&id, &seq, &nfd, NULL);
+	}
+out:
+	wlr_scene_node_destroy(&r->node);
+	settle();
+}
+
+static void
+test_frames(void)
+{
+	struct wlr_scene_rect	*r;
+	struct bus_msg		 m, last;
+	uint64_t		 t[64], s1, s2, s3, seq;
+	uint32_t		 res, type;
+	int			 n, nfd, k1 = -1, k2 = -1, buf;
+	float			 red[4] = { 1, 0, 0, 1 };
+
+	if (render < 0) {
+		printf("  SKIP: no i915 render node: the frame legs\n");
+		return;
+	}
+	check(link_up(2) == 0, "a new start: the link again");
+	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	if (fo.frame_pending)
+		fo_flip();
+	fo_tests = fo_commits = fo_waited = 0;
+
+	/* The first frame: tested, committed at once, its wait signaled. */
+	s1 = scr_add(DRM_FORMAT_MOD_LINEAR, &k1);
+	scr_frame(s1);
+	check(fo_tests == 1 && fo_commits == 1 &&
+	    buf_ino(fo_committed) == fd_ino(k1) && screen_shows(&fo),
+	    "a frame, ready, committed at once, its modifier's first "
+	    "commit tested");
+	check(fo_waited == 1, "its wait: a point of dom0's own timeline, "
+	    "signaled before the commit");
+
+	/* Shown while the flip is pending: latched, committed at the flip. */
+	wlr_scene_rect_set_size(r, 60, 40);
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	s2 = scr_add(DRM_FORMAT_MOD_LINEAR, &k2);
+	scr_frame(s2);
+	check(fo_commits == 1, "a frame shown while a flip is pending waits");
+	fo_flip();
+	screen_flip(&fo, false);
+	pump();
+	check(fo_commits == 2 && fo_tests == 1 &&
+	    buf_ino(fo_committed) == fd_ino(k2),
+	    "at the flip it is committed, the modifier not tested again");
+	fo_flip();
+	n = scr_drain(t, 64, &last);
+	check(has(t, n, BUS_MSG_BUF_RELEASE) == 1 &&
+	    last.u.buf_release.serial[0] == s1,
+	    "the buffer the flip left is released");
+
+	/* dom0's frame up: no SCENE; down: the last frame again. */
+	dom0_up = 1;
+	wlr_scene_rect_set_size(r, 70, 40);
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(n == 0 && !screen_shows(&fo),
+	    "dom0's frame up: no SCENE, the screen's frame not shown");
+	dom0_up = 0;
+	screen_flip(&fo, true);
+	check(fo_commits == 3 && buf_ino(fo_committed) == fd_ino(k2),
+	    "dom0's frame down: the last frame committed again");
+	fo_flip();
+	frame();
+	(void)scr_drain(t, 64, NULL);
+
+	/* A modifier the plane refuses: a new epoch without it. */
+	fo_refuse[0] = I915_FORMAT_MOD_X_TILED;
+	s3 = scr_add(I915_FORMAT_MOD_X_TILED, NULL);
+	scr_frame(s3);
+	check(fo_commits == 3 && fo_tests == 2,
+	    "a modifier whose test fails: not committed");
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(has(t, n, BUS_MSG_SCREEN_OUTPUT) == 1 && nmods == 1,
+	    "a new epoch, without it: LINEAR alone");
+
+	/* A frame by resource id: EXPORTed by vmm-gfx. */
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_BUF_ADD;
+	m.hdr.len = sizeof(m.u.buf_add);
+	if ((buf = frame_buf(DRM_FORMAT_MOD_LINEAR, &m.u.buf_add)) < 0)
+		errx(1, "a frame buffer");
+	m.u.buf_add.res = 77;
+	scr_send(&m, -1);
+	type = vg_recv(frame_fd, &res, &seq, &nfd, NULL);
+	check(type == VGF_EXPORT && res == 77,
+	    "a BUF_ADD by resource id: its EXPORT");
+	export_answer(seq, res, buf);
+	(void)close(buf);
+	scr_frame(m.u.buf_add.serial);
+	if (fo.frame_pending)
+		fo_flip();
+	screen_flip(&fo, false);
+	check(fo_commits == 4, "its buffer, from vmm-gfx, committed");
+	fo_flip();
+
+	/* LINEAR refused too: the screen has ended for the output. */
+	fo_refuse[1] = DRM_FORMAT_MOD_LINEAR;
+	wlr_scene_rect_set_size(r, 75, 40);
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	s3 = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
+	scr_frame(s3);
+	wlr_scene_rect_set_size(r, 80, 40);
+	frame();
+	n = scr_drain(t, 64, NULL);
+	check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
+	    "LINEAR refused too: the scene draws the output, no SCENE");
+	fo_refuse[0] = fo_refuse[1] = DRM_FORMAT_MOD_INVALID;
+	wlr_scene_node_destroy(&r->node);
+	(void)close(k1);
+	(void)close(k2);
+}
+
+static void
+test_ends(void)
+{
+	struct wlr_scene_buffer	*sb;
+	struct dbuf		*db;
+	struct bus_msg		 m;
+	uint64_t		 t[64], seq, s;
+	uint32_t		 id, type;
+	int			 nfd, fd;
+	float			 red[4] = { 1, 0, 0, 1 };
+
+	/* A frame that fails fbuf_check: a udmabuf is not i915's. */
+	check(link_up(3) == 0, "a new start");
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	if ((fd = udmabuf(200 * 160 * 4)) >= 0) {
+		memset(&m, 0, sizeof(m));
+		m.hdr.type = BUS_MSG_BUF_ADD;
+		m.hdr.len = sizeof(m.u.buf_add);
+		m.u.buf_add.epoch = epoch;
+		m.u.buf_add.serial = 1;
+		m.u.buf_add.width = 200;
+		m.u.buf_add.height = 160;
+		m.u.buf_add.format = BUS_BUF_XRGB8888;
+		m.u.buf_add.planes = 1;
+		m.u.buf_add.stride[0] = 1024;
+		scr_send(&m, fd);
+		(void)close(fd);
+		check(bus_conn_recv_nb(&scr, &m) == -1,
+		    "a frame that is not i915's closes the link");
 	}
 
-	/* What the screen may not send: a BUF_FRAME with none in flight. */
-	settle();
-	scr_send(&m);
-	check(link_up(2) == 0, "a BUF_FRAME with no SCENE in flight closes "
-	    "the link; a new start brings it up again");
-	db = dbuf_new(16, 16);
+	/* A BUF_FRAME of no buffer held: dropped, the link stays. */
+	check(link_up(4) == 0, "a new start");
+	(void)wlr_scene_rect_create(desktop_tree, 10, 10, red);
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	scr_frame(9999);
+	check(bus_conn_recv_nb(&scr, &m) == 1,
+	    "a BUF_FRAME of no buffer held is dropped");
+	/* One with no SCENE in flight: closed. */
+	if ((s = scr_add(DRM_FORMAT_MOD_LINEAR, NULL)) != 0) {
+		scr_frame(s);
+		if (fo.frame_pending)
+			fo_flip();
+		scr_frame(s);
+		(void)scr_drain(t, 64, NULL);
+		check(bus_conn_recv_nb(&scr, &m) == -1,
+		    "a BUF_FRAME with no SCENE in flight closes the link");
+	}
+
+	check(link_up(5) == 0, "a new start");
+	if ((db = dbuf_new(16, 16)) == NULL)
+		return;
 	sb = wlr_scene_buffer_create(desktop_tree, &db->base);
 	wlr_buffer_drop(&db->base);
 	frame();
@@ -612,59 +970,67 @@ test_link(int card)
 	check(type == VGF_IMPORT && id == 1,
 	    "a new start's ids start over at 1");
 	imp_answer(seq + 7, id, VGF_OK);
-	n = scr_drain(t, 64, NULL);
-	check(scr.fd >= 0 && bus_conn_recv_nb(&scr, &m) == -1,
+	(void)scr_drain(t, 64, NULL);
+	check(bus_conn_recv_nb(&scr, &m) == -1,
 	    "a reply to no IMPORT closes the link");
 	wlr_scene_node_destroy(&sb->node);
-	wlr_scene_node_destroy(&r->node);
 }
 
 int
 main(int argc, char **argv)
 {
-	struct wlr_backend	*hb;
-	struct wlr_renderer	*rd;
-	struct wlr_allocator	*al;
 	struct wlr_output_state	 st;
 	struct wlr_scene	*sc;
-	struct wlr_backend	 fake;
+	drmVersionPtr		 v;
 	int			 card = argc > 1 && strcmp(argv[1], "-c") == 0;
 
 	wlr_log_init(WLR_SILENT, NULL);
 	memset(&scr, 0, sizeof(scr));
 	scr.fd = -1;
-	if ((wl_dpy = wl_display_create()) == NULL ||
-	    (hb = wlr_headless_backend_create(
-	    wl_display_get_event_loop(wl_dpy))) == NULL ||
-	    (rd = wlr_pixman_renderer_create()) == NULL ||
-	    (al = wlr_allocator_autocreate(hb, rd)) == NULL ||
-	    (out = wlr_headless_add_output(hb, 200, 160)) == NULL ||
-	    !wlr_output_init_render(out, al, rd) || !wlr_backend_start(hb)) {
-		printf("no headless output here\n");
-		return (1);
-	}
+	if ((wl_dpy = wl_display_create()) == NULL)
+		errx(1, "no display");
 	loop = wl_display_get_event_loop(wl_dpy);
-	wlr_output_state_init(&st);
-	wlr_output_state_set_enabled(&st, true);
-	if (!wlr_output_commit_state(out, &st))
-		errx(1, "the output");
-	wlr_output_state_finish(&st);
-	output_layout = wlr_output_layout_create(wl_dpy);
-	(void)wlr_output_layout_add_auto(output_layout, out);
-	sc = wlr_scene_create();
-	desktop_tree = wlr_scene_tree_create(&sc->tree);
+	/* i915's render node: dom0's buffers for the screen's frames. */
+	if ((render = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC)) >= 0) {
+		v = drmGetVersion(render);
+		if (v == NULL || v->name == NULL || strcmp(v->name, "i915")) {
+			(void)close(render);
+			render = -1;
+		}
+		if (v != NULL)
+			drmFreeVersion(v);
+	}
+	kms_fd = render;
 	/* The KMS device: the host's i915 card, opened only with -c. */
 	if (card && ((kms_fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) <
 	    0 || drmIsMaster(kms_fd))) {
 		printf("  SKIP: card0 not open, or this would be its master\n");
 		if (kms_fd >= 0)
 			(void)close(kms_fd);
-		kms_fd = -1;
+		kms_fd = render;
 		card = 0;
 	}
 	wlr_backend_init(&fake, &fake_backend_impl);
+	fake.features.timeline = kms_fd >= 0;
+	fake.buffer_caps = WLR_BUFFER_CAP_DMABUF;
 	backend = &fake;
-	test_link(card);
+	wlr_drm_format_set_add(&fo_formats, DRM_FORMAT_XRGB8888,
+	    DRM_FORMAT_MOD_LINEAR);
+	wlr_drm_format_set_add(&fo_formats, DRM_FORMAT_XRGB8888,
+	    I915_FORMAT_MOD_X_TILED);
+	wlr_output_state_init(&st);
+	wlr_output_state_set_enabled(&st, true);
+	wlr_output_state_set_custom_mode(&st, 200, 160, 60000);
+	wlr_output_init(&fo, &fake, &fo_impl, loop, &st);
+	wlr_output_state_finish(&st);
+	wlr_output_set_name(&fo, "FAKE-1");
+	output_layout = wlr_output_layout_create(wl_dpy);
+	(void)wlr_output_layout_add_auto(output_layout, &fo);
+	sc = wlr_scene_create();
+	desktop_tree = wlr_scene_tree_create(&sc->tree);
+	test_sources(card);
+	test_frames();
+	test_ends();
 	screen_close(NULL);
 	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
 	    failures);

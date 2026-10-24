@@ -216,6 +216,7 @@ struct wl_output {
 	const struct bus_session *on_plane;
 	bool			drawn_said;	/* dom0's modifier said */
 	uint64_t		drawn_mod;
+	bool			composited;	/* the screen's frame shown */
 	struct wl_listener	commit;
 #ifdef SWM_TEST_CRASH
 	/* A TEST release's record of its frames (dom0_record.h). */
@@ -408,6 +409,7 @@ void	guru_raise(uint32_t code, uint32_t object, const char *name,
 	    uint32_t count);
 void	guru_refresh(void);
 bool	guru_has_keyboard(void);
+bool	guru_shown(void);
 void	guru_key(xkb_keysym_t);
 bool	guru_button(double lx, double ly, uint32_t button, bool pressed,
 	    bool real);
@@ -428,6 +430,7 @@ bool	dom0_owns_input(void);
 void	panel_setup(struct wlr_scene_tree *);
 void	panel_cleanup(void);
 bool	panel_shown(void);
+bool	panel_on(struct wlr_output *);
 void	panel_toggle(int n, bool real);
 void	panel_key(xkb_keysym_t sym, bool real);
 void	panel_refresh(void);

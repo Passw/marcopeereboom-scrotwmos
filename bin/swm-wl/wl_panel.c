@@ -4141,6 +4141,13 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
+/* A panel is open, drawn over o. */
+bool
+panel_on(struct wlr_output *o)
+{
+	return (panel_open != PANEL_NONE && panel_output == o);
+}
+
 /*
  * The graphs' rings are filled from the start on the dom0 build, so a
  * panel opened has its last minute; elsewhere only while one is open.

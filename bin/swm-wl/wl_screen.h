@@ -22,6 +22,7 @@
 #ifndef WL_SCREEN_H
 #define WL_SCREEN_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <pixman.h>
@@ -38,6 +39,8 @@ extern struct wl_display	*wl_dpy;
 extern struct wlr_backend	*backend;
 extern struct wlr_output_layout	*output_layout;
 extern struct wlr_scene_tree	*desktop_tree;
+/* dom0's frame is up on the output: the lock, a band, a panel there. */
+bool	dom0_frame_up(struct wlr_output *);
 
 /* An end of start gen, from the monitor's SCREEN record (tag 1 to 3). */
 void	screen_end(uint64_t gen, uint64_t tag, int fd);
@@ -47,5 +50,13 @@ void	screen_close(const char *why);
 void	screen_frame(struct wlr_output *);
 /* A buffer node's damage, as wlroots' scene is given it; NULL, whole. */
 void	screen_damage(struct wlr_scene_buffer *, const pixman_region32_t *);
+/*
+ * The output shows the screen's composited frame: dom0 commits it, the
+ * scene draws nothing there.  screen_flip commits the latched frame, at
+ * the output's frame; again, after the scene drew the output, the last
+ * one too.
+ */
+bool	screen_shows(struct wlr_output *);
+void	screen_flip(struct wlr_output *, bool again);
 
 #endif

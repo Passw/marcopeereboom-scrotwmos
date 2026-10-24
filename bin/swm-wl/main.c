@@ -7074,6 +7074,19 @@ output_commit_handler(struct wl_listener *listener, void *data)
 	    wlo->wlr_output->name, (unsigned long long)mod);
 }
 
+/*
+ * The scene draws the output again, after the screen's frames were on
+ * it: what it drew last is not on screen, so it draws it whole.
+ */
+static void
+output_scene_back(struct wl_output *wlo, struct wlr_scene_output *so)
+{
+	if (!wlo->composited)
+		return;
+	wlo->composited = false;
+	wlr_damage_ring_add_whole(&so->damage_ring);
+}
+
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
@@ -7094,6 +7107,19 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	output_scanout_gate(wlo, scene_output);
 	/* The screen VM's SCENE of this output, when it is up (wl_screen.c). */
 	screen_frame(wlo->wlr_output);
+	/*
+	 * Its composited frame shown: dom0 commits it, and the scene draws
+	 * nothing here (doc/design-gfx-all-vm.md, decision 7).  The frame
+	 * event follows the flip, so the sessions' frames are done at it.
+	 */
+	if (screen_shows(wlo->wlr_output)) {
+		screen_flip(wlo->wlr_output, !wlo->composited);
+		wlo->composited = true;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		wlr_scene_output_send_frame_done(scene_output, &now);
+		return;
+	}
+	output_scene_back(wlo, scene_output);
 	/*
 	 * The cursor's tag, if the session that has the keyboard changed
 	 * (wl_cursor.c): a focus or dom0's input taken or given back each
@@ -7169,6 +7195,17 @@ output_frame_handler(struct wl_listener *listener, void *data)
 }
 
 /*
+ * dom0's frame is up on o (doc/design-gfx-all-vm.md, decision 7): the
+ * lock, a band, or a panel there.  The scene draws o then, never the
+ * screen.
+ */
+bool
+dom0_frame_up(struct wlr_output *o)
+{
+	return (session_locked() || guru_shown() || panel_on(o));
+}
+
+/*
  * dom0's frame on every output in one commit (doc/design-gfx-all-vm.md,
  * decision 7), so the lock comes up on every screen at one flip.  Only
  * when no output has a flip pending, which the DRM backend refuses;
@@ -7204,6 +7241,7 @@ output_commit_all(const char *why)
 		    wlo->wlr_output)) == NULL)
 			continue;
 		output_scanout_gate(wlo, sout);
+		output_scene_back(wlo, sout);
 		st[n].output = wlo->wlr_output;
 		wlr_output_state_init(&st[n].base);
 		if (!wlr_scene_output_build_state(sout, &st[n].base, NULL)) {

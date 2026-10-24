@@ -446,6 +446,13 @@ guru_has_keyboard(void)
 	return (shown && guru_grab);
 }
 
+/* A band is up, amber or red, whether it has the keyboard or not. */
+bool
+guru_shown(void)
+{
+	return (shown);
+}
+
 bool
 dom0_owns_input(void)
 {
