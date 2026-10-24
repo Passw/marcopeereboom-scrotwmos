@@ -17,7 +17,7 @@
 /*
  * test_mon_hang -- GPU hang blame's parser and join
  * (lib/libsession/mon_hang.c; doc/design-gpu-blame.md, "Tests").
- * The fixture records in regress/mon_hang/ are built from Linux 7.2.9's
+ * The fixture records in regress/mon_hang/ are built from Linux 7.3's
  * printk formats with kernel/patches/0007, each headed with the source
  * lines it comes from; the records the hardware legs copy from real boxes
  * replace them.  Each form parses from the

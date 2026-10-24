@@ -545,8 +545,8 @@ nctx_index(const char *tree, const char *dg, int with)
 {
 	char	p[PATH_MAX], text[512];
 
-	(void)snprintf(text, sizeof(text), "guest-std 7.2.9 %064d "
-	    "Image-guest-std-7.2.9\n%s%s%s", 0, with ? "nctx-mesa 26.2.3 " : "",
+	(void)snprintf(text, sizeof(text), "guest-std 7.3 %064d "
+	    "Image-guest-std-7.3\n%s%s%s", 0, with ? "nctx-mesa 26.2.3 " : "",
 	    with ? dg : "", with ? " nctx-mesa-26.2.3.cpio.zst\n" : "");
 	(void)snprintf(p, sizeof(p), "%s/build/kernel/index", tree);
 	return (write_file(p, text, 0644) != 0 ? -1 : nctx_sign(tree));
@@ -648,7 +648,7 @@ test_nctx_open(void)
 
 	/* A bad signature: none, said. */
 	(void)snprintf(cmd, sizeof(cmd), "%s/build/kernel/index", tree);
-	if (write_file(cmd, "guest-std 7.2.9 x y\n", 0644) != 0)
+	if (write_file(cmd, "guest-std 7.3 x y\n", 0644) != 0)
 		FAIL("nctx: tamper");
 	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
 	    strstr(line, "refusing to boot") != NULL && cfg.initrd_fd == 0,
@@ -739,8 +739,8 @@ test_gpufw_open(void)
 		FAIL("gpufw: read the digest");
 	(void)fclose(fp);
 	dg[strcspn(dg, "\n")] = '\0';
-	(void)snprintf(text, sizeof(text), "guest-std 7.2.9 %064d "
-	    "Image-guest-std-7.2.9\ngpu-fw 595.104.02 %s "
+	(void)snprintf(text, sizeof(text), "guest-std 7.3 %064d "
+	    "Image-guest-std-7.3\ngpu-fw 595.104.02 %s "
 	    "gpu-fw-595.104.02.cpio.zst\n", 0, dg);
 	(void)snprintf(cmd, sizeof(cmd), "%s/build/kernel/index", tree);
 	if (write_file(cmd, text, 0644) != 0 || nctx_sign(tree) != 0)
@@ -3303,9 +3303,9 @@ test_vm_gpu_gate(void)
 	box.box = GPU_BOX_READ;
 	for (k = 0; k < sizeof(good) / sizeof(good[0]); k++)
 		gate_put(dir, good[k][0], good[k][1]);
-	ASSERT(gpu_hang_gate(sys, proc, "7.2.9", &box, why, sizeof(why)) ==
+	ASSERT(gpu_hang_gate(sys, proc, "7.3", &box, why, sizeof(why)) ==
 	    1 && why[0] == '\0', "gate: every engine at 100, heartbeat 2500, "
-	    "timeslice 1, Y, Y, 2, pid_max 32768, 7.2.9: passes");
+	    "timeslice 1, Y, Y, 2, pid_max 32768, 7.3: passes");
 
 	/* Each failure alone, the reason naming it; then put back. */
 	for (i = 0; i < sizeof(one) / sizeof(one[0]); i++) {
@@ -3315,7 +3315,7 @@ test_vm_gpu_gate(void)
 			(void)mkdir(path, 0755);
 		else if (one[i].v != NULL)
 			gate_put(dir, one[i].file, one[i].v);
-		if (gpu_hang_gate(sys, proc, "7.2.9", &box, why,
+		if (gpu_hang_gate(sys, proc, "7.3", &box, why,
 		    sizeof(why)) != 0 || strstr(why, one[i].why) == NULL) {
 			printf("  %s = %s: \"%s\"\n", one[i].file,
 			    one[i].v != NULL ? one[i].v : "(none)", why);
@@ -3328,18 +3328,18 @@ test_vm_gpu_gate(void)
 				gate_put(dir, good[k][0], good[k][1]);
 	}
 	ASSERT(ok, "gate: each failure alone fails it, its line naming why");
-	ASSERT(gpu_hang_gate(sys, proc, "7.2.10", &box, why, sizeof(why)) ==
-	    0 && strstr(why, "7.2.10") != NULL, "gate: the release 7.2.10");
-	(void)strlcpy(fn.drv, "xe", sizeof(fn.drv));
 	ASSERT(gpu_hang_gate(sys, proc, "7.2.9", &box, why, sizeof(why)) ==
+	    0 && strstr(why, "7.2.9") != NULL, "gate: the release 7.2.9");
+	(void)strlcpy(fn.drv, "xe", sizeof(fn.drv));
+	ASSERT(gpu_hang_gate(sys, proc, "7.3", &box, why, sizeof(why)) ==
 	    0 && strstr(why, "xe, not i915") != NULL, "gate: a driver xe");
 	(void)strlcpy(fn.drv, "i915", sizeof(fn.drv));
 	(void)snprintf(cmd, sizeof(cmd), "mv %s/class/drm/card0/engine "
 	    "%s/class/drm/card0/engine.x", sys, sys);
-	ASSERT(system(cmd) == 0 && gpu_hang_gate(sys, proc, "7.2.9", &box, why,
+	ASSERT(system(cmd) == 0 && gpu_hang_gate(sys, proc, "7.3", &box, why,
 	    sizeof(why)) == 0 && strstr(why, "no engine directory") != NULL,
 	    "gate: no engine directory");
-	ASSERT(gpu_hang_gate(sys, proc, "7.2.9", &box, why, sizeof(why)) == 0,
+	ASSERT(gpu_hang_gate(sys, proc, "7.3", &box, why, sizeof(why)) == 0,
 	    "gate: still fails, nothing put back");
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	(void)system(cmd);

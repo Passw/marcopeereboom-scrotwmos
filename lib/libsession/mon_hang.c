@@ -16,7 +16,7 @@
 
 /*
  * GPU hang blame's parser and join (mon_hang.h).  The forms are Linux
- * 7.2.9's i915 with kernel/patches/0007: the error state's line
+ * 7.3's i915 with kernel/patches/0007: the error state's line
  * (i915_gpu_error.c, error_msg), the guilty notice
  * (i915_gem_context_hang_notice), the full reset's line (intel_reset.c,
  * gt_notice "Resetting chip for") and the wedge's (drm_drv.c,

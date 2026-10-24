@@ -36,4 +36,4 @@ Check: drivers/gpu/Makefile obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
 +obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
  obj-$(CONFIG_IMX_IPUV3_CORE)	+= ipu-v3/
  obj-$(CONFIG_TRACE_GPU_MEM)		+= trace/
- obj-$(CONFIG_NOVA_CORE)		+= nova-core/
+ 

@@ -516,7 +516,7 @@ int	gpu_gfxvm_allowed(const struct gpu_box *box);
  * kernel/upstream's (test_kernel_patches.sh holds the two together).  A
  * kernel of another release keeps the shared paths off.
  */
-#define GPU_KERNEL_RELEASE	"7.2.9"
+#define GPU_KERNEL_RELEASE	"7.3"
 
 /* Whether a VM's shared pick is given: on, the gate passed, no trip. */
 int	gpu_shared(int on, int gate, int tripped);

@@ -1,4 +1,4 @@
-# A /dev/kmsg record built from Linux 7.2.9's printk formats with
+# A /dev/kmsg record built from Linux 7.3's printk formats with
 # kernel/patches/0001-0007, not captured: the records the hardware legs
 # copy from real hardware replace it.
 # The record: kernel/printk/printk.c:657-676, <pri>,<seq>,<usec>,<flags>;

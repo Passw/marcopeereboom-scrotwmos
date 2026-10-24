@@ -130,9 +130,9 @@ Check: drivers/char/virtio_console.c 		return put_chars_panic(vtermno, buf, coun
   * The put_chars() callback is pretty straightforward.
   *
   * We turn the characters into a scatter-gather list, add it to the
-@@ -1111,6 +1186,16 @@
- 	void *data;
- 	int ret;
+@@ -1220,6 +1295,16 @@
+ 	struct port_buffer *pbuf;
+ 	struct ports_device *portdev;
  
 +	/*
 +	 * In a panic the panicking CPU alone prints: another lets go of
