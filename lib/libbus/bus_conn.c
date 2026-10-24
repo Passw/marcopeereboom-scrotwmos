@@ -1074,6 +1074,20 @@ bus_conn_flush(struct bus_conn *conn)
 	return (0);
 }
 
+/*
+ * The descriptor a queued message takes: one where its type carries
+ * one, but an import's SRC_ADD, which names its source by id alone
+ * (doc/design-gfx-all-vm.md, decision 5); none elsewhere.
+ */
+static int
+queue_fd_ok(const struct bus_msg *msg, int fd)
+{
+	if (msg->hdr.type == BUS_MSG_SRC_ADD &&
+	    msg->u.src_add.kind == BUS_SRC_IMPORT)
+		return (fd < 0);
+	return (bus_msg_carries_fd(msg->hdr.type) == (fd >= 0));
+}
+
 int
 bus_conn_queue(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 {
@@ -1081,7 +1095,7 @@ bus_conn_queue(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 	size_t		total, i;
 
 	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0 ||
-	    bus_msg_carries_fd(msg->hdr.type) != (fd >= 0) ||
+	    !queue_fd_ok(msg, fd) ||
 	    (fd >= 0 && conn->stream) ||
 	    msg->hdr.type == BUS_MSG_KEYMAP ||
 	    !(fcntl(conn->fd, F_GETFL) & O_NONBLOCK))

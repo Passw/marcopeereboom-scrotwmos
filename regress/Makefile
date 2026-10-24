@@ -61,6 +61,8 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_vm_frames \
 	$(B)/test_frame_give \
 	$(B)/test_screen_draw \
+	$(B)/test_wl_scene \
+	$(B)/test_wl_screen \
 	$(B)/test_screen \
 	$(B)/test_guest_frame $(B)/test_guest_gpu $(B)/test_guest_fb \
 	$(B)/test_guest_mesa \
@@ -272,6 +274,28 @@ $(B)/test_screen_draw: test_screen_draw.c ../bin/scrotwmd/screen_draw.c \
 	$(CC) $(CFLAGS) $(WLR_CFLAGS) $(LDFLAGS) -o $@ test_screen_draw.c \
 		../bin/scrotwmd/screen_draw.c -L$(BUILDDIR)/lib/libbus -lbus \
 		$(WLR_LIBS) $$(pkg-config --libs wayland-server pixman-1)
+
+# The desktop tree walked into SCENE , against wlroots'
+# own scene on a headless output, drawn by the screen's executor.
+$(B)/test_wl_scene: test_wl_scene.c ../bin/swm-wl/wl_scene.c \
+    ../bin/swm-wl/wl_scene.h ../bin/scrotwmd/screen_draw.c \
+    ../bin/scrotwmd/screen_draw.h $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(WLR_CFLAGS) $(LDFLAGS) -o $@ test_wl_scene.c \
+		../bin/swm-wl/wl_scene.c ../bin/scrotwmd/screen_draw.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(WLR_LIBS) \
+		$$(pkg-config --libs wayland-server pixman-1 libdrm) -lm
+
+# dom0's link to the screen VM: wl_screen.c alone, a
+# fake screen and a fake vmm-gfx, on a headless output.
+$(B)/test_wl_screen: test_wl_screen.c ../bin/swm-wl/wl_screen.c \
+    ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.c \
+    ../bin/swm-wl/wl_scene.h ../bin/swm-wl/wl_import.c \
+    ../bin/swm-wl/wl_import.h ../vmm/vgpu_frame.h $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(WLR_CFLAGS) $$(pkg-config --cflags libdrm) \
+		$(LDFLAGS) -o $@ test_wl_screen.c ../bin/swm-wl/wl_screen.c \
+		../bin/swm-wl/wl_scene.c ../bin/swm-wl/wl_import.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(WLR_LIBS) \
+		$$(pkg-config --libs wayland-server pixman-1 libdrm) -lm
 
 $(B)/test_wl_log: test_wl_log.c ../bin/swm-wl/wl_log.c ../bin/swm-wl/wl_log.h | $(B)
 	$(CC) $(CFLAGS) $(WLR_CFLAGS) $(LDFLAGS) -o $@ test_wl_log.c \
@@ -1591,6 +1615,8 @@ SUITES = test_tally \
 	test_vm_frames \
 	test_frame_give \
 	test_screen_draw \
+	test_wl_scene \
+	test_wl_screen \
 	test_screen \
 	test_guest_frame \
 	test_guest_gpu \
@@ -1960,6 +1986,18 @@ $(OK)/test_screen: $(B)/test_screen $(BUILDDIR)/bin/scrotwmd/swm-screen | $(OK)
 $(OK)/test_screen_draw: $(B)/test_screen_draw | $(OK)
 	@echo "=== Running the screen's scene executor (pixman) ==="
 	@$(B)/test_screen_draw
+	@echo ""
+	@touch $@
+
+$(OK)/test_wl_scene: $(B)/test_wl_scene | $(OK)
+	@echo "=== Running the desktop tree walked into SCENE ==="
+	@$(B)/test_wl_scene
+	@echo ""
+	@touch $@
+
+$(OK)/test_wl_screen: $(B)/test_wl_screen | $(OK)
+	@echo "=== Running dom0's link to the screen VM ==="
+	@$(B)/test_wl_screen
 	@echo ""
 	@touch $@
 

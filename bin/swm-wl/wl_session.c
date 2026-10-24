@@ -1062,6 +1062,7 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
 	pixman_region32_init_rect(&damage, (int)dx, (int)dy, dw, dh);
 	wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
 	    &pb->base, &damage);
+	screen_damage(ww->bus_scene_buf, &damage);
 	pixman_region32_fini(&damage);
 
 	wlr_log(WLR_DEBUG, "bus rx SURFACE_DAMAGE session=%s id=%llu "
@@ -1419,6 +1420,7 @@ bus_fb_show(void *h, const struct bus_buf_rect *r, size_t n)
 		wlr_scene_buffer_set_dest_size(ww->bus_scene_buf, gw, gh);
 		wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
 		    &fb->base, n > 0 ? &dmg : NULL);
+		screen_damage(ww->bus_scene_buf, n > 0 ? &dmg : NULL);
 	}
 	pixman_region32_fini(&dmg);
 }
@@ -2790,106 +2792,6 @@ trunk_open(uint64_t gen, int fd)
 	    trunk_readable, NULL);
 	if (trunk.source == NULL)
 		trunk_close("its bus could not be watched");
-}
-
-/*
- * The screen VM (doc/design-gfx-all-vm.md, "The screen VM"): its three
- * ends from the monitor, each a SCREEN record of one start's gen -- its
- * bus, its vmm-gfx's frame channel, its import channel -- and the bus's
- * handshake, minor 9 at least.  The screen draws nothing yet:
- * swm-wl holds the ends and composites as before.  An end of
- * a new start replaces the old ones whole; a hang-up, or anything but
- * the handshake's answer, closes all three.
- */
-static struct {
-	uint64_t		 gen;
-	int			 fd[3];	/* bus, frame, import; -1 */
-	struct bus_conn		 conn;
-	struct wl_event_source	*source;
-	int			 up;	/* the handshake done */
-} screen = { .fd = { -1, -1, -1 }, .conn = { .fd = -1, .recv_fd = -1 } };
-
-static void
-screen_close(const char *why)
-{
-	int	i;
-
-	if (why != NULL && screen.fd[0] != -1)
-		warnx("screen: %s; its ends closed", why);
-	if (screen.source != NULL)
-		wl_event_source_remove(screen.source);
-	screen.source = NULL;
-	/* The connection's buffers; its descriptor is fd[0], below. */
-	if (screen.conn.fd != -1)
-		bus_conn_close(&screen.conn);
-	screen.conn.fd = -1;
-	for (i = 0; i < 3; i++) {
-		if (screen.fd[i] != -1)
-			(void)close(screen.fd[i]);
-		screen.fd[i] = -1;
-	}
-	screen.up = 0;
-}
-
-static int
-screen_readable(int fd, uint32_t mask, void *data)
-{
-	struct bus_msg	msg;
-	int		rv;
-
-	(void)fd;
-	(void)data;
-	while ((rv = bus_conn_recv_nb(&screen.conn, &msg)) == 0) {
-		if (screen.up) {
-			screen_close("it sent before dom0 asked");
-			return (0);
-		}
-		if (bus_conn_hello_take(&screen.conn, &msg) != 0 ||
-		    screen.conn.peer_minor < BUS_MINOR_SCENE) {
-			screen_close("its handshake failed, or is older than "
-			    "the scene's minor");
-			return (0);
-		}
-		screen.up = 1;
-		warnx("screen: up, gen %llu, bus minor %llu",
-		    (unsigned long long)screen.gen,
-		    (unsigned long long)screen.conn.peer_minor);
-	}
-	if (rv == -1 || (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
-		screen_close(gone_why(mask));
-	return (0);
-}
-
-/*
- * A SCREEN record: end tag of start gen.  The bus opened, HELLO sent
- * without a wait, once the three are in.
- */
-static void
-screen_end(uint64_t gen, uint64_t tag, int fd)
-{
-	if (gen != screen.gen) {
-		screen_close(screen.fd[0] != -1 ? "a new start" : NULL);
-		screen.gen = gen;
-	}
-	if (screen.fd[tag - 1] != -1) {
-		(void)close(fd);
-		screen_close("an end sent twice");
-		return;
-	}
-	screen.fd[tag - 1] = fd;
-	if (screen.fd[0] == -1 || screen.fd[1] == -1 || screen.fd[2] == -1)
-		return;
-	bus_conn_init(&screen.conn, screen.fd[0], BUS_ROLE_COMPOSITOR);
-	if (bus_conn_set_nonblock(&screen.conn) != 0 ||
-	    bus_conn_hello_send(&screen.conn) != 0) {
-		screen_close("its handshake could not start");
-		return;
-	}
-	screen.source = wl_event_loop_add_fd(
-	    wl_display_get_event_loop(session_dpy), screen.conn.fd,
-	    WL_EVENT_READABLE, screen_readable, NULL);
-	if (screen.source == NULL)
-		screen_close("its bus could not be watched");
 }
 
 /*

@@ -35,7 +35,7 @@ CFLAGS +=	-I$(B)
 LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LIBS	=	-lswm -lbus -lsession -lkeys -lcompat $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 
-SRCS	= main.c stubs.c keysym.c guru_set.c dom0_prio.c wl_bar.c wl_clip.c wl_cursor.c wl_fbuf.c wl_fchan.c wl_guru.c wl_layer.c wl_log.c wl_lock.c wl_panel.c wl_session.c wl_xwayland.c
+SRCS	= main.c stubs.c keysym.c guru_set.c dom0_prio.c wl_bar.c wl_clip.c wl_cursor.c wl_fbuf.c wl_fchan.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
 BIN	= $(B)/swm-wl
 
@@ -124,7 +124,7 @@ DOM0_CFLAGS +=	-DSWM_TEST_CRASH
 endif
 DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c dom0_prio.c dom0_record.c \
 		wl_bar.c wl_clip.c wl_cursor.c wl_guru.c wl_fbuf.c wl_fchan.c \
-		wl_layer.c \
+		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
 		wl_log.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
 # Mesa is static too (mk/agent.mk, mesa.patch), pulled in by wlroots'

@@ -371,6 +371,8 @@ void	cursor_tag_refresh(void);
 
 /* dom0's frame on every output in one commit (main.c); 1 when done. */
 int	output_commit_all(const char *);
+
+#include "bin/swm-wl/wl_screen.h"
 /* The world's mark (world_mark.h), drawn on the lock from now. */
 struct world_mark;
 void	dom0_lock_mark(const struct world_mark *);

@@ -260,7 +260,7 @@ char		*bus_conn_take_keymap(struct bus_conn *conn, size_t *len);
  * sequence number never used, so the stream stays whole.  The fd must
  * be nonblocking (bus_conn_set_nonblock).  fd is the descriptor a
  * message that carries one (bus_msg_carries_fd) sends beside it, -1 for
- * any other; the queue keeps a dup of it, so the caller's stays its
+ * any other and for an import's SRC_ADD; the queue keeps a dup of it, so the caller's stays its
  * own, and sends it with the message's first byte.  Past BUS_OUT_FDS
  * waiting, a message with an fd is dropped whole as above.  No KEYMAP
  * queues (its text is out of line), nor an fd on a byte stream.  0

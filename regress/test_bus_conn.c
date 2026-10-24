@@ -2068,6 +2068,53 @@ test_buf_queue(void)
 	(void)close(pv[1]);
 }
 
+/*
+ * SRC_ADD through the queue, dom0 to the screen: an import's
+ * names its source by id and queues with no descriptor, and refuses
+ * one; a dma-buf's still needs its own.
+ */
+static void
+test_src_add_queue(void)
+{
+	struct bus_conn	c;
+	struct bus_msg	m;
+	int		sv[2], pv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    pipe(pv) != 0) {
+		CHECK(0, "src_add queue: setup");
+		return;
+	}
+	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+	if (bus_conn_set_nonblock(&c) != 0) {
+		CHECK(0, "src_add queue: nonblock");
+		return;
+	}
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_SRC_ADD;
+	m.hdr.len = sizeof(m.u.src_add);
+	m.u.src_add.id = 1;
+	m.u.src_add.kind = BUS_SRC_IMPORT;
+	m.u.src_add.width = 64;
+	m.u.src_add.height = 64;
+	m.u.src_add.format = BUS_BUF_XRGB8888;
+	m.u.src_add.planes = 1;
+	m.u.src_add.stride[0] = 256;
+	m.u.src_add.size = 16384;
+	CHECK(bus_conn_queue(&c, &m, -1) == 0,
+	    "src_add queue: an import's queues with no descriptor");
+	CHECK(bus_conn_queue(&c, &m, pv[0]) == -1,
+	    "src_add queue: an import's with a descriptor refused");
+	m.u.src_add.kind = BUS_SRC_DMABUF;
+	m.u.src_add.size = 0;
+	CHECK(bus_conn_queue(&c, &m, -1) == -1,
+	    "src_add queue: a dma-buf's without its descriptor refused");
+	bus_conn_close(&c);
+	(void)close(sv[1]);
+	(void)close(pv[0]);
+	(void)close(pv[1]);
+}
+
 /* The pipe an fd is an end of, by its inode; 0 if none. */
 static ino_t
 pipe_ino(int fd)
@@ -2331,6 +2378,7 @@ main(void)
 	test_fd_extra();
 	test_buf_fds();
 	test_buf_queue();
+	test_src_add_queue();
 	test_buf_give_queue();
 	test_fd_pending_on_error();
 	test_conn_close();

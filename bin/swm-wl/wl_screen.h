@@ -1,0 +1,51 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * wl_screen -- dom0's link to the screen VM (wl_screen.c).  It needs of
+ * swm-wl only what is below, so test_wl_screen links it alone.
+ */
+
+#ifndef WL_SCREEN_H
+#define WL_SCREEN_H
+
+#include <stdint.h>
+
+#include <pixman.h>
+
+struct wl_display;
+struct wlr_backend;
+struct wlr_output;
+struct wlr_output_layout;
+struct wlr_scene_buffer;
+struct wlr_scene_tree;
+
+/* swm-wl's (main.c): the loop, the KMS device, the layout, the desktop. */
+extern struct wl_display	*wl_dpy;
+extern struct wlr_backend	*backend;
+extern struct wlr_output_layout	*output_layout;
+extern struct wlr_scene_tree	*desktop_tree;
+
+/* An end of start gen, from the monitor's SCREEN record (tag 1 to 3). */
+void	screen_end(uint64_t gen, uint64_t tag, int fd);
+/* The link closed, its sources and frames gone; why said, if not NULL. */
+void	screen_close(const char *why);
+/* An output's frame as a SCENE, when the screen is up and it changed. */
+void	screen_frame(struct wlr_output *);
+/* A buffer node's damage, as wlroots' scene is given it; NULL, whole. */
+void	screen_damage(struct wlr_scene_buffer *, const pixman_region32_t *);
+
+#endif

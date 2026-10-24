@@ -7092,6 +7092,8 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	if (scene_output == NULL)
 		return;
 	output_scanout_gate(wlo, scene_output);
+	/* The screen VM's SCENE of this output, when it is up (wl_screen.c). */
+	screen_frame(wlo->wlr_output);
 	/*
 	 * The cursor's tag, if the session that has the keyboard changed
 	 * (wl_cursor.c): a focus or dom0's input taken or given back each
