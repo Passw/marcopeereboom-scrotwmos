@@ -397,7 +397,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * the session sees mounted and whether its root takes a write;
 	 * MOD+Shift+F10 its resolver file, routes, a ping of the gateway and
 	 * the proof's qemu page; MOD+Shift+F11 a real name and page over TLS;
-	 * MOD+Shift+F12 that page in firefox.  Each into its home.  A sharing
+	 * MOD+Shift+F12 that page in firefox; MOD+Shift+F6 the hour by the
+	 * session's clock, a line added to travel.log, the file the time
+	 * travel leg reads back off each point.  Each into its home.  A sharing
 	 * world's MOD+Shift+F8: the session in /share, named by its uid --
 	 * its groups; the share's and every file's owner, group and mode,
 	 * by number and by name; a file of its own the group may write
@@ -426,7 +428,10 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "bind[webprobe]\t\t= MOD+Shift+F11\n"
 	    "program[wiki]\t\t= firefox https://en.wikipedia.org/wiki/"
 	    "Main_Page\n"
-	    "bind[wiki]\t\t= MOD+Shift+F12\n");
+	    "bind[wiki]\t\t= MOD+Shift+F12\n"
+	    "program[travel]\t\t= sh -c 'date -u +%%Y%%m%%dT%%HZ >> "
+	    "\"$HOME/travel.log\"'\n"
+	    "bind[travel]\t\t= MOD+Shift+F6\n");
 	/* Short: a spawn's quoted argv is at most BUS_SPAWN_CMD_MAX. */
 	if (share)
 		fprintf(f,

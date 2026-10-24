@@ -84,6 +84,18 @@
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
+# TRAVEL=1 runs the time travel leg alone, on a disk the caller copied
+# for it (run-install-proof.sh's phase 2c): its boots' clocks run hours
+# ahead, and the floor they leave on swmdata would carry every later boot
+# of that disk ahead too.  Four boots of the first slot, each an hour
+# after the last by the guest's clock (qemu_console --rtc: no kvmclock,
+# the CMOS clock set) and none on a network, so no NTP steps it back;
+# each takes a point of its hour as the home maps, before the session
+# launches, then MOD+Shift+F6 adds that hour to ~/travel.log.  Read back
+# (read-boot-log.sh): the point of each hour after the first holds
+# travel.log as the boot before left it -- the hours before its own, in
+# order, none of its own or after -- and the home holds all four.
+#
 # The first slot ends with the power button, and the boot log (boot_log = 1)
 # is read back off the image's swmdata (read-boot-log.sh, via sudo -n).
 # Before that, after the lock leg, all its guest RAM is dumped to /var/tmp
@@ -99,6 +111,7 @@
 #                       [a-z0-9] only (the lock leg types them), 1+ chars
 #        DISK_BUS       usb (default: the stick) or nvme (a disk the
 #                       installer laid down, booted as it is on metal)
+#        TRAVEL         1: the time travel leg alone (on a copy)
 #        OTHER_DISK     another install's disk, attached from power-on
 #                       beside the stick (a virtio disk, there before
 #                       USB is): each boot must take the stick's
@@ -930,6 +943,80 @@ boot_world() {
 	fi
 	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken and read back, the home before the probes, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
 }
+
+# <first hour, s> <outdir>: the time travel leg's four boots, read back.
+# Why not, or nothing.
+travel_why() {
+	_hrs=""
+	for _k in 0 1 2 3; do
+		_h=$(( $1 + _k * 3600 ))
+		_hrs="$_hrs $(date -u -d "@$_h" +%Y%m%dT%HZ)"
+		cp "$OVMF_VARS" "$W/vars.fd"
+		# A point of each hour but the first: its home is the boot
+		# before's, changed by its MOD+Shift+F6.
+		set --
+		[ "$_k" = 0 ] || set -- --want "monitor: points: a point taken"
+		SWM_TEST_PASS="$SWM_WPASS1" timeout 600 "$DRIVER" --img "$IMG" \
+		    --$DISK_BUS-disk --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
+		    --mem 6144 --rtc "$(date -u -d "@$(( _h + 300 ))" \
+		    +%Y-%m-%dT%H:%M:%S)" \
+		    --expect "username: " --send marco \
+		    --expect "password: " --send-env SWM_TEST_PASS \
+		    --done "session ab: launched" --nogo "launch failed" \
+		    --nogo "monitor: points: this hour's is there" "$@" \
+		    --timeout 300 --settle 12 --until "session vm3: launched" \
+		    --key "meta_l shift f6" --wait 5 --powerdown \
+		    > "$2/travel-$_k.log" 2>&1 ||
+		    { echo "boot $_k at hour ${_hrs##* } rc $? (see $2/travel-$_k.log)"
+		      return; }
+	done
+	rm -rf "$W/travel"
+	SWM_WPASS="$SWM_WPASS1" READ_HOME=1 \
+	    sudo -n --preserve-env=SWM_WPASS,READ_HOME sh \
+	    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" marco \
+	    "$W/travel" > "$2/travel-read.out" 2>&1 ||
+	    { echo "read-boot-log failed (see $2/travel-read.out)"; return; }
+	cp "$W/travel/points.list" "$2/" 2>/dev/null
+	_want=""
+	_k=0
+	for _hr in $_hrs; do
+		_f="$W/travel/travel.$_hr"
+		if [ "$_k" != 0 ] && [ ! -f "$_f" ]; then
+			echo "no point of hour $_hr"
+			return
+		fi
+		# The first hour's point, when there is one, holds no line of
+		# its own hour: it was taken before the key.
+		if [ -f "$_f" ] && [ "$_k" = 0 ] && grep -qx "$_hr" "$_f"; then
+			echo "the point of $_hr holds its own hour"
+			return
+		fi
+		if [ "$_k" != 0 ] && [ "$(cat "$_f")" != "$_want" ]; then
+			sed "s/^/    point $_hr: /" "$_f"
+			echo "the point of $_hr is not the home as the boot before left it"
+			return
+		fi
+		_want=$(printf '%s%s%s' "$_want" "${_want:+
+}" "$_hr")
+		_k=$(( _k + 1 ))
+	done
+	if [ "$(cat "$W/travel/travel.log" 2>/dev/null)" != "$_want" ]; then
+		sed 's/^/    home: /' "$W/travel/travel.log" 2>/dev/null
+		echo "the home does not hold the four hours"
+	fi
+}
+
+if [ "${TRAVEL:-0}" = 1 ]; then
+	# Two hours past now: the copy's points and floor are now's.
+	_t0=$(( ($(date -u +%s) / 3600 + 2) * 3600 ))
+	_why=$(travel_why "$_t0" "$OUTDIR")
+	if [ -n "$_why" ]; then
+		echo "verify-appliance-usb[travel]: FAIL ($_why)"
+		exit 1
+	fi
+	echo "verify-appliance-usb[travel]: PASS -- four boots an hour apart, each point the home as the boot before left it: travel.log's hours before its own, in order, and the home all four"
+	exit 0
+fi
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
 _why=$(home_keys_why)

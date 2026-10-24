@@ -175,19 +175,36 @@ if [ -n "${READ_HOME:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \
 	    "$W/swm/images/$HOME_IMG" "$HMAP"
 	# The home's points, the monitor's (doc/design-timemachine.md): a
-	# line each, newest first, "<hour> <name>"; the newest opened under
-	# the home key as the home is, read-only, its log not replayed.
+	# line each, newest first, "<hour> <name>"; each opened under the
+	# home key as the home is, read-only, its log not replayed: the
+	# newest listed (point.ls), and each one's travel.log, the time
+	# travel leg's file, kept as travel.<hour> ("none" when it has none).
 	"$TOOL" -p "$W/esp" "$USER_" "$W/swm/images" "$HOME_IMG" \
 	    > "$OUTDIR/points.list"
-	_pt=$(sed -n '1s/^[^ ]* //p' "$OUTDIR/points.list")
-	if [ -n "$_pt" ]; then
+	_first=1
+	while read -r _hour _pt; do
+		[ -n "$_pt" ] || continue
 		cryptsetup open --readonly --type luks2 \
 		    --volume-key-file "$W/home.key" "$W/swm/images/$_pt" "$PMAP"
 		mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
 		    "/dev/mapper/$PMAP" "$W/point"
-		(cd "$W/point" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
-		    sort) > "$OUTDIR/point.ls"
-	fi
+		if [ "$_first" = 1 ]; then
+			(cd "$W/point" && find . -maxdepth 4 \
+			    -printf '%U %G %m %p\n' | sort) > "$OUTDIR/point.ls"
+			_first=0
+		fi
+		if [ -f "$W/point/travel.log" ] && [ ! -L "$W/point/travel.log" ]
+		then
+			cp "$W/point/travel.log" "$OUTDIR/travel.$_hour"
+		else
+			echo none > "$OUTDIR/travel.$_hour"
+		fi
+		chown "${SUDO_USER:-root}" "$OUTDIR/travel.$_hour" 2>/dev/null ||
+		    true
+		chmod 0644 "$OUTDIR/travel.$_hour"
+		umount "$W/point"
+		cryptsetup close "$PMAP"
+	done < "$OUTDIR/points.list"
 	shred -u "$W/home.key" 2>/dev/null || rm -f "$W/home.key"
 	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
 	    "/dev/mapper/$HMAP" "$W/home"
@@ -199,7 +216,8 @@ if [ -n "${READ_HOME:-}" ]; then
 	# mounts, the network, the internet, the share, its chmod and chgrp.
 	# Their mtimes kept: the caller tells this boot's from an earlier
 	# one's.
-	for _p in mnt.probe net.probe web.probe share.probe cg.probe; do
+	for _p in mnt.probe net.probe web.probe share.probe cg.probe \
+	    travel.log; do
 		[ -f "$W/home/$_p" ] && [ ! -L "$W/home/$_p" ] || continue
 		cp -p "$W/home/$_p" "$OUTDIR/$_p"
 	done
@@ -208,10 +226,10 @@ if [ -n "${READ_HOME:-}" ]; then
 	chmod 0644 "$OUTDIR/points.list" "$OUTDIR/point.ls" 2>/dev/null || true
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
 	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" "$OUTDIR/share.probe" \
-	    "$OUTDIR/cg.probe" 2>/dev/null || true
+	    "$OUTDIR/cg.probe" "$OUTDIR/travel.log" 2>/dev/null || true
 	chmod 0644 "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" "$OUTDIR/net.probe" \
 	    "$OUTDIR/web.probe" "$OUTDIR/share.probe" "$OUTDIR/cg.probe" \
-	    2>/dev/null || true
+	    "$OUTDIR/travel.log" 2>/dev/null || true
 	echo "read-boot-log: the home ($HOME_IMG) listed in $OUTDIR/home.ls"
 fi
 if [ -n "${READ_KERNELS:-}" ]; then

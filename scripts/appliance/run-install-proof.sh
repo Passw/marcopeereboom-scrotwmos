@@ -359,6 +359,20 @@ DISK_BUS=usb OTHER_DISK=$OTHER sh \
     "$OUTDIR/stick" ||
     die "phase 2: the stick beside another install failed (see $OUTDIR/stick)"
 rm -f "$OTHER"
+
+# Time travel (doc/design-timemachine.md): the home's points over four
+# boots an hour apart by the guest's clock, on a copy of the disk -- its
+# clock runs ahead, and the floor it leaves would carry the disk's later
+# boots ahead too.  The copy is a reflink where the disk's file system
+# has them.
+echo "run-install-proof: phase 2 -- time travel, on a copy of the disk"
+cp --reflink=auto --sparse=always "$DISK" "$W/travel.img" ||
+    die "phase 2: could not copy the disk for the time travel leg"
+mkdir -p "$OUTDIR/travel"
+DISK_BUS=nvme TRAVEL=1 sh "$REPO/scripts/appliance/verify-appliance-usb.sh" \
+    "$W/travel.img" "$OUTDIR/travel" ||
+    die "phase 2: time travel failed (see $OUTDIR/travel)"
+rm -f "$W/travel.img"
 [ "${UPDATE:-0}" = 1 ] ||
     { echo "run-install-proof: PASS -- the media installs, and every world opens"
       exit 0; }

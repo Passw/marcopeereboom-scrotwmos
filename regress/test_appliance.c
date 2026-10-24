@@ -7059,6 +7059,10 @@ main(int argc, char **argv)
 		    != NULL &&
 		    strstr(b.app.conf[i], "bind[wiki]\t\t= MOD+Shift+F12\n") !=
 		    NULL &&
+		    strstr(b.app.conf[i], "date -u +%Y%m%dT%HZ >> "
+		    "\"$HOME/travel.log\"") != NULL &&
+		    strstr(b.app.conf[i], "bind[travel]\t\t= MOD+Shift+F6\n")
+		    != NULL &&
 		    strstr(b.app.conf[i], "> \"$HOME/mnt.probe\"; if touch "
 		    "/.probe") != NULL &&
 		    strstr(b.app.conf[i], "curl -s -m 3 http://10.0.2.100/") !=

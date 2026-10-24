@@ -49,12 +49,18 @@
  *                     [--expect PAT (--send V | --send-env VAR)]...
  *                     --done MARKER [--nogo MARKER]... [--want PAT]...
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
- *                     [--max-answers N] [--viommu]
+ *                     [--max-answers N] [--viommu] [--rtc BASE]
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --move | --memdump F | --wait N | --until LINE |
  *                      --sleep-wake N | --powerdown | --powershot F]...
+ *
+ * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
+ * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
+ * wall clock is the host's and would win; the kernel then reads the CMOS
+ * clock at boot.  So boots of one disk can each start hours after the
+ * last (the time travel leg, doc/design-timemachine.md).
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
  * controller), not virtio, as the appliance's stick is on metal: the
@@ -701,8 +707,8 @@ main(int argc, char **argv)
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
-	static char	 nicarg[64];
-	const char	*nic = "virtio-net-pci";
+	static char	 nicarg[64], rtcarg[64];
+	const char	*nic = "virtio-net-pci", *rtc = NULL;
 	static char	 diskbuf[8][600];
 	int		 nrules = 0, nwants = 0, nnogos = 0, timeout = 180;
 	int		 settle = 1, mem = 0;
@@ -877,6 +883,8 @@ main(int argc, char **argv)
 			no_kvm = 1;
 		else if (strcmp(argv[i], "--viommu") == 0)
 			viommu = 1;
+		else if (strcmp(argv[i], "--rtc") == 0)
+			rtc = arg_after(argc, argv, &i, "--rtc");
 		else
 			errx(2, "unknown argument: %s", argv[i]);
 	}
@@ -886,6 +894,7 @@ main(int argc, char **argv)
 		    "--done MARKER [--nogo MARKER]... [--want PAT]... "
 		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
+		    "[--rtc BASE] "
 		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL] "
 		    "[--s3] [--vga-std] [--gpu2] [--key CHORD | --keyshot F | "
 		    "--type-env VAR | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
@@ -913,7 +922,15 @@ main(int argc, char **argv)
 	if (!no_kvm) {
 		qadd(qargv, &qn, (char *)"-enable-kvm");
 		qadd(qargv, &qn, (char *)"-cpu");
-		qadd(qargv, &qn, (char *)"host");
+		qadd(qargv, &qn, rtc != NULL ? (char *)"host,-kvmclock" :
+		    (char *)"host");
+	}
+	if (rtc != NULL) {
+		if (snprintf(rtcarg, sizeof(rtcarg), "base=%s", rtc) >=
+		    (int)sizeof(rtcarg))
+			errx(2, "--rtc too long");
+		qadd(qargv, &qn, (char *)"-rtc");
+		qadd(qargv, &qn, rtcarg);
 	}
 	if (s3) {
 		qadd(qargv, &qn, (char *)"-global");
