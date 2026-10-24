@@ -70,7 +70,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_backup_place $(B)/test_points_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -247,6 +247,9 @@ $(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: test_keys.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_keys.c $(LIBKEYS)
+
+$(B)/test_keys_place: test_keys_place.c $(LIBKEYS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_keys_place.c $(LIBKEYS)
 
 $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -1660,6 +1663,7 @@ SUITES = test_tally \
 	test_release_stamp \
 	test_dep_names \
 	test_keys \
+	test_keys_place \
 	test_firmware \
 	test_home_keys \
 	test_ping_range \
@@ -1942,6 +1946,12 @@ $(OK)/test_release_stamp: test_release_stamp.sh $(BUILD_TREE) $(SRC_TREE) | $(OK
 $(OK)/test_keys: $(B)/test_keys $(wildcard signify/*) | $(OK)
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
+	@echo ""
+	@touch $@
+
+$(OK)/test_keys_place: $(B)/test_keys_place | $(OK)
+	@echo "=== Running test_keys_place ==="
+	@$(B)/test_keys_place
 	@echo ""
 	@touch $@
 

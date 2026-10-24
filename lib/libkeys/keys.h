@@ -258,6 +258,11 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   under keys_data_key(master, that name): the VM
  *                   kernels the world's VMs boot, their signed index
  *                   with them (doc/open-questions.html, open-vm-kernels).
+ *   KEYS_BLOB_PLACE  a world's backup place, one per master, every
+ *                   world's, as the share's: KEYS_PLACE_REC_LEN bytes
+ *                   (keys_place_rec_build), all zeros for none (the decoy
+ *                   always), in the store (doc/design-timemachine-place.md,
+ *                   "The place record").
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -271,6 +276,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_GPU		7
 #define KEYS_BLOB_GPU_NOTE	8
 #define KEYS_BLOB_KERNELS	9
+#define KEYS_BLOB_PLACE		10
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
@@ -310,6 +316,27 @@ int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 int	keys_point_name(const uint8_t master[KEYS_MASTER_LEN],
 	    const char *label, const char *hour,
 	    char out[KEYS_POINT_NAME_LEN + 1]);
+
+/*
+ * The name of a home's anchor (doc/design-timemachine-place.md, "The
+ * anchor"), the clone of the point last copied to its place, into out:
+ * a point's length, so in the store it is one more point to anyone
+ * without the master, under a label of its own.  label is the home
+ * image's.  0, or -1 as keys_point_name.
+ */
+int	keys_anchor_name(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *label, char out[KEYS_POINT_NAME_LEN + 1]);
+
+/*
+ * The name of a copy at a backup place (doc/design-timemachine-place.md)
+ * into out: KEYS_COPY_NAME_LEN hex chars plus a NUL, from the place's
+ * names key and the copy's hour ("YYYYMMDDTHHZ"), under a label of its
+ * own.  0, or -1 on no hour or one longer than KEYS_WORLD_USER_MAX, with
+ * out set to "".
+ */
+#define KEYS_COPY_NAME_LEN	32	/* hex: the first 16 digest bytes */
+int	keys_copy_name(const uint8_t names[KEYS_MASTER_LEN], const char *hour,
+	    char out[KEYS_COPY_NAME_LEN + 1]);
 
 /* Derive the per-blob AEAD key from the master, the blob filename, and its
  * per-write salt.  0 on success, -1 if the inputs do not fit. */
@@ -825,5 +852,152 @@ size_t	keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
 int	keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	    const uint8_t *signed_img, size_t signed_len,
 	    struct keys_image_hdr *h);
+
+/*
+ * A backup place (keys_place.c; doc/design-timemachine-place.md): its own
+ * secret, the place master, and two keys made with it, the manifest key
+ * (seals each copy's manifest) and the names key (keys_copy_name), none
+ * derived from the world's master, so the place outlives the box.  The
+ * generation goes up at each password change (keys_place_rekey: a new
+ * place master; the manifest and names keys never change, so no
+ * manifest is written at a change).  Generations rank headers only.
+ *
+ * The header, a file on the place, KEYS_PLACE_HDR_LEN bytes:
+ *   0 magic "SWMPLACE"  8 version u32  12 zero u32
+ *  16 a container (KEYS_WRAP_WIRE_LEN): one slot, the username empty (A
+ *     and B share a place), KEYS_PLACE_ROUNDS, over the place master
+ *  then a blob sealed under the place master: the manifest key, the
+ *     names key, the generation, the home key, the home's label
+ * keys_place_open takes the password (rescue), refusing a container of
+ * another slot count or rounds before any bcrypt_pbkdf, or the place
+ * master (the monitor, from the record).
+ */
+#define KEYS_PLACE_MAGIC	"SWMPLACE"
+#define KEYS_PLACE_VERSION	1
+#define KEYS_PLACE_KEY_LEN	32
+#define KEYS_PLACE_ROUNDS	64
+#define KEYS_PLACE_HDR_LEN	1138
+struct keys_place {
+	uint8_t		master[KEYS_PLACE_KEY_LEN];
+	uint8_t		manifest[KEYS_PLACE_KEY_LEN];
+	uint8_t		names[KEYS_PLACE_KEY_LEN];
+	uint64_t	gen;
+	uint8_t		home[KEYS_HOME_KEY_LEN];
+	char		label[KEYS_DATA_ID_MAX + 1];
+};
+/* A new place for the home: random keys, generation 1.  0, or -1. */
+int	keys_place_new(struct keys_place *p,
+	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label);
+/* A password change: a new place master, gen + 1. */
+int	keys_place_rekey(struct keys_place *p);
+/* The header under pass into out; its length, or 0. */
+size_t	keys_place_header(const struct keys_place *p, const char *pass,
+	    uint8_t *out, size_t cap);
+/* A header opened by pass, or with pass NULL by master.  0, or -1. */
+int	keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
+	    const uint8_t master[KEYS_PLACE_KEY_LEN], struct keys_place *p);
+
+/*
+ * The place record (KEYS_BLOB_PLACE): the place's kind and address, an
+ * SMB user and password, the place's keys and generation, and the screen
+ * hash its header was last wrapped under.  KEYS_PLACE_PENDING: a password
+ * change under way (doc/design-timemachine-place.md, "A password
+ * change"): place.master and gen the new ones, old the master before, so
+ * a header of either opens and a redo has every key, and hdr the new
+ * header itself, made at the change under the new password (the place
+ * may not be there then), written to the place as h1 then h0 at its next
+ * job; zeros when not pending.  KEYS_PLACE_UNCLEAN:
+ * a copy ended uncleanly (the disk pulled, the VM killed, the power cut),
+ * so the next copy scrubs its base before it builds on it.
+ * KEYS_PLACE_TM_SET: F11 set the points' switch (doc/design-timemachine.md,
+ * "F11"), on with KEYS_PLACE_TM_ON; neither, dom0.conf's `points' decides;
+ * TM_ON alone is no record.  A world with no place keeps them too: kind
+ * NONE, the version and the flags, the rest zeros.  The anchor
+ * (doc/design-timemachine-place.md, D21): the copy the home's anchor was
+ * last copied as, its hour and sequence, the SHA-512 of its sealed
+ * manifest as the place holds it, and the anchor's inode, birth time and
+ * size in the store; copy "" before the first.  KEYS_PLACE_REC_LEN
+ * bytes, all zeros for none with no switch set.  Parse: 0 (kind NONE
+ * for none, its TM flags kept), or -1 with r zeroed.
+ */
+#define KEYS_PLACE_NONE		0
+#define KEYS_PLACE_USB		1
+#define KEYS_PLACE_NFS		2
+#define KEYS_PLACE_SMB		3
+#define KEYS_PLACE_ADDR_MAX	256
+#define KEYS_PLACE_USER_MAX	64
+#define KEYS_PLACE_PASS_MAX	128
+#define KEYS_PLACE_PENDING	0x1
+#define KEYS_PLACE_UNCLEAN	0x2	/* a copy ended uncleanly: scrub first */
+#define KEYS_PLACE_TM_SET	0x4	/* F11 set the points' switch */
+#define KEYS_PLACE_TM_ON	0x8	/* and set it on */
+#define KEYS_PLACE_TM		(KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON)
+#define KEYS_PLACE_FLAGS	(KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN | \
+				    KEYS_PLACE_TM)
+#define KEYS_PLACE_MAN_HASH_LEN	64	/* SHA-512 */
+#define KEYS_PLACE_ANCHOR_LEN	(KEYS_COPY_NAME_LEN + 16 + 8 + \
+				    KEYS_PLACE_MAN_HASH_LEN + 8 + 8 + 8 + 8)
+#define KEYS_PLACE_REC_LEN	(16 + KEYS_PLACE_ADDR_MAX + \
+				    KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX + \
+				    4 * KEYS_PLACE_KEY_LEN + 8 + \
+				    KEYS_SCREEN_HASH_LEN + KEYS_PLACE_ANCHOR_LEN + \
+				    KEYS_PLACE_HDR_LEN)
+struct keys_place_anchor {
+	char		copy[KEYS_COPY_NAME_LEN + 1];	/* "": none yet */
+	char		hour[16];
+	uint64_t	seq;
+	uint8_t		man[KEYS_PLACE_MAN_HASH_LEN];
+	uint64_t	ino;
+	uint64_t	size;
+	int64_t		btime;		/* its birth, s */
+	uint32_t	btime_ns;
+};
+struct keys_place_rec {
+	uint32_t		kind;
+	uint32_t		flags;
+	uint8_t			old[KEYS_PLACE_KEY_LEN];	/* pending */
+	char			addr[KEYS_PLACE_ADDR_MAX];
+	char			user[KEYS_PLACE_USER_MAX];
+	char			pass[KEYS_PLACE_PASS_MAX];
+	struct keys_place	place;	/* master, manifest, names, gen */
+	uint8_t			screen[KEYS_SCREEN_HASH_LEN];
+	struct keys_place_anchor anchor;
+	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* pending */
+};
+int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
+int	keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r);
+
+/*
+ * A copy's manifest, sealed with keys_blob_seal under the manifest key
+ * and named for its copy (so a copy renamed does not open): its hour,
+ * sequence and size, the copy's data runs, and one hash per
+ * KEYS_CHUNK of it (keys_chunk_hash, the first KEYS_CHUNK_HASH_LEN bytes
+ * of SHA-512; all zeros for a chunk all hole).  keys_manifest_len: its
+ * plaintext's length, or 0 past the limits.  Parse: 0 with the runs (off
+ * and len, le64 each) and the hashes pointed into pt, or -1.
+ */
+#define KEYS_MANIFEST_MAGIC	"SWMMANI1"
+#define KEYS_CHUNK		(1U << 20)
+#define KEYS_CHUNK_HASH_LEN	32
+#define KEYS_MANIFEST_RUNS_MAX	(1U << 20)
+#define KEYS_MANIFEST_CHUNKS_MAX (1U << 20)	/* 1 TiB of home */
+struct keys_manifest {
+	char		hour[16];
+	uint64_t	seq;
+	uint64_t	size;
+	uint32_t	nruns;
+};
+void	keys_chunk_hash(const void *buf, size_t len,
+	    uint8_t out[KEYS_CHUNK_HASH_LEN]);
+/* A sealed manifest's SHA-512, as the place holds it: the anchor's man. */
+void	keys_place_man_hash(const void *sealed, size_t len,
+	    uint8_t out[KEYS_PLACE_MAN_HASH_LEN]);
+size_t	keys_manifest_len(uint32_t nruns, uint64_t size);
+size_t	keys_manifest_build(const struct keys_manifest *m,
+	    const uint64_t *runs, const uint8_t *chunks, uint8_t *out,
+	    size_t cap);
+int	keys_manifest_parse(const uint8_t *pt, size_t len,
+	    struct keys_manifest *m, const uint8_t **runs,
+	    const uint8_t **chunks);
 
 #endif /* LIBKEYS_KEYS_H */

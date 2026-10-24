@@ -69,6 +69,9 @@ static const char gpu_name_label[] = "swm-gpu-blob-name";
 static const char gpu_note_label[] = "swm-gpu-note-name";
 static const char kernels_name_label[] = "swm-kernel-blob-name";
 static const char point_name_label[] = "swm-point-name";
+static const char place_name_label[] = "swm-place-blob-name";
+static const char copy_name_label[] = "swm-copy-name";
+static const char anchor_name_label[] = "swm-anchor-name";
 static const char fw_master_label[] = "swm-firmware-master";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
@@ -81,7 +84,10 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_note_label) <= NAME_LABEL_MAX &&
     sizeof(kernels_name_label) <= NAME_LABEL_MAX &&
-    sizeof(point_name_label) <= NAME_LABEL_MAX,
+    sizeof(point_name_label) <= NAME_LABEL_MAX &&
+    sizeof(place_name_label) <= NAME_LABEL_MAX &&
+    sizeof(copy_name_label) <= NAME_LABEL_MAX &&
+    sizeof(anchor_name_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
@@ -261,7 +267,8 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
 	    kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_FIRMWARE ||
-	    kind == KEYS_BLOB_SWAP || kind == KEYS_BLOB_KERNELS) {
+	    kind == KEYS_BLOB_SWAP || kind == KEYS_BLOB_KERNELS ||
+	    kind == KEYS_BLOB_PLACE) {
 		if (kind == KEYS_BLOB_DISK)
 			label = disk_name_label;
 		else if (kind == KEYS_BLOB_HOME)
@@ -272,6 +279,8 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 			label = swap_name_label;
 		else if (kind == KEYS_BLOB_KERNELS)
 			label = kernels_name_label;
+		else if (kind == KEYS_BLOB_PLACE)
+			label = place_name_label;
 		else
 			label = fw_name_label;
 		if (user != NULL)
@@ -328,11 +337,57 @@ keys_point_name(const uint8_t master[KEYS_MASTER_LEN], const char *label,
 }
 
 int
+keys_anchor_name(const uint8_t master[KEYS_MASTER_LEN], const char *label,
+    char out[KEYS_POINT_NAME_LEN + 1])
+{
+	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	i, llen;
+
+	/* name = SHA-512(master || label || le64(llen) || label)[:16]. */
+	out[0] = '\0';
+	if (label == NULL || (llen = strlen(label)) == 0 ||
+	    llen > KEYS_WORLD_USER_MAX)
+		return (-1);
+	for (i = 0; i < llen; i++)
+		if (label[i] == ' ')
+			return (-1);
+	if (name_hash(master, anchor_name_label, label, dg) != 0)
+		return (-1);
+	name_hex(dg, KEYS_POINT_NAME_LEN, out);
+	explicit_bzero(dg, sizeof(dg));		/* derived from the master */
+	return (0);
+}
+
+int
+keys_copy_name(const uint8_t names[KEYS_MASTER_LEN], const char *hour,
+    char out[KEYS_COPY_NAME_LEN + 1])
+{
+	uint8_t	dg[KEYS_HASH_LEN];
+
+	/* name = SHA-512(names || label || le64(hlen) || hour)[:16]. */
+	out[0] = '\0';
+	if (hour == NULL || hour[0] == '\0' ||
+	    name_hash(names, copy_name_label, hour, dg) != 0)
+		return (-1);
+	name_hex(dg, KEYS_COPY_NAME_LEN, out);
+	explicit_bzero(dg, sizeof(dg));		/* derived from the key */
+	return (0);
+}
+
+/*
+ * The longest name a blob is sealed for: a blob's, or a copy's manifest
+ * (keys_copy_name), the longer.
+ */
+#define BLOB_KEY_NAME_MAX	KEYS_COPY_NAME_LEN
+_Static_assert(BLOB_KEY_NAME_MAX >= KEYS_BLOB_NAME_LEN,
+    "a blob's name does not fit its key's hash");
+
+int
 keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
     const uint8_t *salt, size_t saltlen, uint8_t key_out[KEYS_KEK_LEN])
 {
 	uint8_t	buf[KEYS_MASTER_LEN + sizeof(blob_key_label) + 8 +
-		    KEYS_BLOB_NAME_LEN + KEYS_SALT_LEN];
+		    BLOB_KEY_NAME_MAX + KEYS_SALT_LEN];
 	uint8_t	dg[KEYS_HASH_LEN];
 	size_t	llen = sizeof(blob_key_label) - 1;
 	size_t	flen = strlen(filename);

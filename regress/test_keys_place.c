@@ -1,0 +1,391 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_keys_place -- a backup place's keys (lib/libkeys/keys_place.c,
+ * doc/design-timemachine-place.md, "Tests"): the header made, opened by
+ * the password and by the record's place master, and refused for a
+ * wrong password, a wrong master, a second slot, other rounds and a
+ * byte changed; a new place master at a password change, the old header
+ * still the old one's; the record in the store, none all zeros, and its
+ * refusals; a manifest built, sealed under its copy's name, refused under
+ * another, and its parse's refusals; the copies' names and the record's
+ * blob name.  Links libkeys.
+ */
+
+#include "lib/libkeys/keys.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define WATCHDOG_S	60
+
+static int	tests, failures;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+}
+
+static uint8_t	home[KEYS_HOME_KEY_LEN];
+
+static int
+same_place(const struct keys_place *a, const struct keys_place *b)
+{
+	return (memcmp(a->master, b->master, KEYS_PLACE_KEY_LEN) == 0 &&
+	    memcmp(a->manifest, b->manifest, KEYS_PLACE_KEY_LEN) == 0 &&
+	    memcmp(a->names, b->names, KEYS_PLACE_KEY_LEN) == 0 &&
+	    a->gen == b->gen && memcmp(a->home, b->home,
+	    KEYS_HOME_KEY_LEN) == 0 && strcmp(a->label, b->label) == 0);
+}
+
+static int
+is_zero(const void *p, size_t len)
+{
+	const uint8_t	*c = p;
+	size_t		 i;
+
+	for (i = 0; i < len; i++)
+		if (c[i] != 0)
+			return (0);
+	return (1);
+}
+
+static void
+test_header(void)
+{
+	static uint8_t		hdr[KEYS_PLACE_HDR_LEN];
+	static uint8_t		old[KEYS_PLACE_HDR_LEN];
+	static uint8_t		bad[KEYS_PLACE_HDR_LEN];
+	struct keys_place	p, q;
+	struct keys_wrap	kw;
+	uint8_t			master[KEYS_PLACE_KEY_LEN];
+	uint8_t			mkey[KEYS_PLACE_KEY_LEN];
+
+	memset(home, 0x5a, sizeof(home));
+	check(keys_place_new(&p, home, "home-marco") == 0 && p.gen == 1,
+	    "header: a new place, generation 1");
+	check(keys_place_header(&p, "pw", hdr, sizeof(hdr)) ==
+	    KEYS_PLACE_HDR_LEN, "header: made");
+	check(keys_place_open(hdr, sizeof(hdr), "pw", NULL, &q) == 0 &&
+	    same_place(&p, &q), "header: opened by the password, all of it");
+	check(keys_place_open(hdr, sizeof(hdr), "nope", NULL, &q) == -1 &&
+	    is_zero(&q, sizeof(q)), "header: a wrong password, nothing out");
+	check(keys_place_open(hdr, sizeof(hdr), NULL, p.master, &q) == 0 &&
+	    same_place(&p, &q), "header: opened by the record's place master");
+	memset(master, 1, sizeof(master));
+	check(keys_place_open(hdr, sizeof(hdr), NULL, master, &q) == -1,
+	    "header: a wrong place master, refused");
+	check(keys_place_open(hdr, sizeof(hdr) - 1, "pw", NULL, &q) == -1,
+	    "header: short, refused");
+
+	/* A header the place shaped: a second slot, other rounds. */
+	memcpy(bad, hdr, sizeof(bad));
+	check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
+	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p.master, "", "x", 8) == 1 &&
+	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
+	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
+	    &q) == -1, "header: two slots, refused");
+	memcpy(bad, hdr, sizeof(bad));
+	check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
+	    keys_rewrap(&kw, 0, p.master, "", "pw", 8) == 0 &&
+	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
+	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
+	    &q) == -1, "header: 8 rounds, not the place's, refused");
+	memcpy(bad, hdr, sizeof(bad));
+	bad[sizeof(bad) - 20] ^= 1;
+	check(keys_place_open(bad, sizeof(bad), "pw", NULL, &q) == -1,
+	    "header: a byte of its sealed part changed, refused");
+
+	/* A password change: a new place master, one more generation. */
+	memcpy(old, hdr, sizeof(old));
+	memcpy(master, p.master, sizeof(master));
+	memcpy(mkey, p.manifest, sizeof(mkey));
+	check(keys_place_rekey(&p) == 0 && p.gen == 2 &&
+	    memcmp(master, p.master, sizeof(master)) != 0 &&
+	    memcmp(mkey, p.manifest, sizeof(mkey)) == 0 &&
+	    keys_place_header(&p, "new", hdr, sizeof(hdr)) ==
+	    KEYS_PLACE_HDR_LEN && keys_place_open(hdr, sizeof(hdr), "new",
+	    NULL, &q) == 0 && same_place(&p, &q),
+	    "rekey: a new master and generation, the manifest key kept, the "
+	    "new header opens");
+	check(keys_place_open(old, sizeof(old), "pw", NULL, &q) == 0 &&
+	    q.gen == 1 && keys_place_open(old, sizeof(old), NULL, p.master,
+	    &q) == -1, "rekey: the old header the old one's, generation 1");
+	explicit_bzero(&p, sizeof(p));
+	explicit_bzero(&q, sizeof(q));
+}
+
+static void
+test_record(void)
+{
+	static uint8_t		buf[KEYS_PLACE_REC_LEN];
+	struct keys_place_rec	r, s;
+
+	memset(&r, 0, sizeof(r));
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    is_zero(buf, sizeof(buf)) && keys_place_rec_parse(buf, &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE, "record: none, all zeros");
+	r.flags = KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON;
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    !is_zero(buf, sizeof(buf)) && keys_place_rec_parse(buf, &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE && s.flags == r.flags,
+	    "record: none, the switch set on, back as it was");
+	r.flags = KEYS_PLACE_TM_ON;
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: none, the switch on but not set, refused");
+	r.flags = KEYS_PLACE_UNCLEAN;
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: none, a flag of a place's, refused");
+	r.flags = KEYS_PLACE_TM_SET;
+	(void)keys_place_rec_build(&r, buf);
+	buf[100] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1 && s.flags == 0,
+	    "record: none, a byte past its flags not zero, refused");
+	memset(buf, 0, sizeof(buf));
+	buf[0] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "record: none, a version and no flag, refused");
+	r.flags = 0;
+	r.kind = KEYS_PLACE_SMB;
+	(void)snprintf(r.addr, sizeof(r.addr), "smb://nas/backup/marco");
+	(void)snprintf(r.user, sizeof(r.user), "marco");
+	(void)snprintf(r.pass, sizeof(r.pass), "secret");
+	(void)keys_place_new(&r.place, home, "home-marco");
+	memset(r.screen, 7, sizeof(r.screen));
+	r.flags = KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN;
+	memset(r.old, 4, sizeof(r.old));
+	memset(r.hdr, 0x33, sizeof(r.hdr));
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && s.kind == r.kind &&
+	    strcmp(s.addr, r.addr) == 0 && strcmp(s.pass, r.pass) == 0 &&
+	    memcmp(s.place.master, r.place.master, KEYS_PLACE_KEY_LEN) == 0 &&
+	    memcmp(s.place.names, r.place.names, KEYS_PLACE_KEY_LEN) == 0 &&
+	    s.place.gen == 1 && memcmp(s.screen, r.screen,
+	    sizeof(r.screen)) == 0 &&
+	    s.flags == (KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN) &&
+	    memcmp(s.old, r.old, sizeof(r.old)) == 0 &&
+	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
+	    "record: an SMB place, a change pending, unclean, back as it was");
+	memset(r.hdr, 0, sizeof(r.hdr));
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: pending with no header, refused");
+	r.flags = 0;
+	memset(r.hdr, 0x33, sizeof(r.hdr));
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: a header not pending, refused");
+	r.flags = KEYS_PLACE_PENDING;
+	(void)keys_place_rec_build(&r, buf);
+	memset(buf + KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN, 0,
+	    KEYS_PLACE_HDR_LEN);
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "record: pending, its header gone, refused");
+	r.flags = 0;
+	memset(r.hdr, 0, sizeof(r.hdr));
+	r.flags = 0x10;
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: a flag not one, refused");
+	r.flags = KEYS_PLACE_TM_ON;
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: the switch on but not set, refused");
+	r.flags = KEYS_PLACE_TM_SET;
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 &&
+	    s.flags == KEYS_PLACE_TM_SET && s.kind == KEYS_PLACE_SMB,
+	    "record: a place with the switch set off, back as it was");
+	r.flags = 0;
+	(void)keys_place_rec_build(&r, buf);
+	buf[4] = 9;
+	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
+	    "record: a kind not one, refused, nothing out");
+	(void)keys_place_rec_build(&r, buf);
+	memset(buf + 8, 'a', KEYS_PLACE_ADDR_MAX);
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "record: an address with no NUL, refused");
+	memset(r.addr, 'a', sizeof(r.addr) - 1);
+	r.addr[sizeof(r.addr) - 1] = '\0';
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && strcmp(s.addr, r.addr) == 0,
+	    "record: the longest address, back whole");
+
+	/* The anchor's fields (D21). */
+	(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/backups");
+	memset(r.anchor.copy, 'a', KEYS_COPY_NAME_LEN);
+	r.anchor.copy[KEYS_COPY_NAME_LEN] = '\0';
+	(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour), "20261025T09Z");
+	r.anchor.seq = 7;
+	memset(r.anchor.man, 0x5a, sizeof(r.anchor.man));
+	r.anchor.ino = 131;
+	r.anchor.size = 1ULL << 34;
+	r.anchor.btime = 1792900000;
+	r.anchor.btime_ns = 999999999;
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 &&
+	    memcmp(&s.anchor, &r.anchor, sizeof(r.anchor)) == 0,
+	    "record: the anchor's fields, back as they were");
+	r.anchor.copy[3] = 'G';
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: an anchor's copy name not hex, refused");
+	r.anchor.copy[3] = 'a';
+	r.anchor.seq = 0;
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: an anchor of sequence 0, refused");
+	r.anchor.seq = 7;
+	(void)keys_place_rec_build(&r, buf);
+	buf[KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN - 1] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "record: the anchor's zero word not zero, refused");
+	memset(&r.anchor, 0, sizeof(r.anchor));
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && s.anchor.copy[0] == '\0',
+	    "record: no anchor yet, back none");
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&s, sizeof(s));
+}
+
+/* The anchor's name: a point's length, no point's, no other home's. */
+static void
+test_anchor_name(void)
+{
+	uint8_t	m[KEYS_MASTER_LEN], o[KEYS_MASTER_LEN];
+	char	a[KEYS_POINT_NAME_LEN + 1], b[KEYS_POINT_NAME_LEN + 1];
+	char	c[KEYS_POINT_NAME_LEN + 1], d[KEYS_POINT_NAME_LEN + 1];
+
+	memset(m, 1, sizeof(m));
+	memset(o, 2, sizeof(o));
+	check(keys_anchor_name(m, "home-marco", a) == 0 &&
+	    strlen(a) == KEYS_POINT_NAME_LEN &&
+	    keys_anchor_name(m, "home-marco", b) == 0 && strcmp(a, b) == 0 &&
+	    keys_anchor_name(m, "home-ab", c) == 0 && strcmp(a, c) != 0 &&
+	    keys_anchor_name(o, "home-marco", d) == 0 && strcmp(a, d) != 0 &&
+	    keys_point_name(m, "home-marco", "anchor", b) == 0 &&
+	    strcmp(a, b) != 0,
+	    "anchor name: a point's length, its own, per home and master");
+	check(keys_anchor_name(m, "", a) == -1 && a[0] == '\0' &&
+	    keys_anchor_name(m, "a b", a) == -1,
+	    "anchor name: no label, or one with a space, refused");
+}
+
+static void
+test_manifest(void)
+{
+	struct keys_manifest	 m, n;
+	uint64_t		 runs[4] = { 0, 4096, 3 << 20, 8192 };
+	uint8_t			*pt, *sealed, *open, *got;
+	uint8_t			 chunks[4 * KEYS_CHUNK_HASH_LEN];
+	uint8_t			 key[KEYS_PLACE_KEY_LEN];
+	char			 cname[KEYS_COPY_NAME_LEN + 1];
+	const uint8_t		*r, *c;
+	size_t			 len, slen, olen;
+
+	memset(&m, 0, sizeof(m));
+	(void)snprintf(m.hour, sizeof(m.hour), "20261024T20Z");
+	m.seq = 3;
+	m.size = 3 * KEYS_CHUNK + 8192;		/* four chunks, one short */
+	m.nruns = 2;
+	memset(chunks, 0, sizeof(chunks));
+	keys_chunk_hash("abc", 3, chunks);
+	len = keys_manifest_len(m.nruns, m.size);
+	check(len == 64 + 2 * 16 + 4 * KEYS_CHUNK_HASH_LEN,
+	    "manifest: its length, the runs and a hash a chunk");
+	pt = malloc(len);
+	sealed = malloc(len + KEYS_BLOB_OVERHEAD);
+	check(pt != NULL && sealed != NULL &&
+	    keys_manifest_build(&m, runs, chunks, pt, len) == len &&
+	    keys_manifest_parse(pt, len, &n, &r, &c) == 0 && n.seq == 3 &&
+	    n.size == m.size && n.nruns == 2 &&
+	    strcmp(n.hour, m.hour) == 0 && memcmp(c, chunks,
+	    sizeof(chunks)) == 0, "manifest: built and parsed back");
+	/* Sealed for its copy's name, as keys_copy_name makes one. */
+	memset(key, 3, sizeof(key));
+	(void)keys_copy_name(key, "20261024T20Z", cname);
+	slen = keys_blob_seal(key, cname, pt, len, sealed,
+	    len + KEYS_BLOB_OVERHEAD);
+	check(slen == len + KEYS_BLOB_OVERHEAD,
+	    "manifest: sealed for its copy");
+	open = malloc(slen);
+	memcpy(open, sealed, slen);
+	check(keys_blob_open(key, "beef", open, slen, &got, &olen) == -1,
+	    "manifest: under another copy's name, refused");
+	memcpy(open, sealed, slen);
+	check(keys_blob_open(key, cname, open, slen, &got, &olen) == 0 &&
+	    olen == len, "manifest: under its own, opened");
+	runs[2] = 2048;			/* the second before the first ends */
+	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
+	    keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	    "manifest: runs out of order, refused");
+	runs[2] = 3 << 20;
+	runs[3] = m.size;		/* past the size */
+	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
+	    keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	    "manifest: a run past the size, refused");
+	runs[3] = 8192;
+	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
+	    keys_manifest_parse(pt, len - 1, &n, &r, &c) == -1,
+	    "manifest: a length not its own, refused");
+	free(pt);
+	free(open);
+	free(sealed);
+}
+
+static void
+test_names(void)
+{
+	uint8_t	k1[KEYS_PLACE_KEY_LEN], k2[KEYS_PLACE_KEY_LEN];
+	uint8_t	master[KEYS_MASTER_LEN];
+	char	a[KEYS_COPY_NAME_LEN + 1], b[KEYS_COPY_NAME_LEN + 1];
+	char	c[KEYS_COPY_NAME_LEN + 1], d[KEYS_BLOB_NAME_LEN + 1];
+	char	e[KEYS_BLOB_NAME_LEN + 1];
+
+	memset(k1, 1, sizeof(k1));
+	memset(k2, 2, sizeof(k2));
+	check(keys_copy_name(k1, "20261024T20Z", a) == 0 &&
+	    strlen(a) == KEYS_COPY_NAME_LEN && keys_copy_name(k1,
+	    "20261024T20Z", b) == 0 && strcmp(a, b) == 0,
+	    "names: a copy's name, the same each time");
+	check(keys_copy_name(k1, "20261024T21Z", b) == 0 && strcmp(a, b) != 0 &&
+	    keys_copy_name(k2, "20261024T20Z", c) == 0 && strcmp(a, c) != 0,
+	    "names: another hour's, another key's, not it");
+	check(keys_copy_name(k1, "", b) == -1 && b[0] == '\0',
+	    "names: no hour, refused");
+	memset(master, 9, sizeof(master));
+	check(keys_blob_name(master, KEYS_BLOB_PLACE, NULL, d) == 0 &&
+	    keys_blob_name(master, KEYS_BLOB_SHARE, NULL, e) == 0 &&
+	    strcmp(d, e) != 0 && keys_blob_name(master, KEYS_BLOB_PLACE, "u",
+	    e) == -1, "names: the record's blob, one per master, its own");
+}
+
+int
+main(void)
+{
+	(void)signal(SIGALRM, SIG_DFL);
+	(void)alarm(WATCHDOG_S);
+	printf("a backup place's keys:\n");
+	test_header();
+	test_record();
+	test_manifest();
+	test_names();
+	test_anchor_name();
+	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures > 0);
+}

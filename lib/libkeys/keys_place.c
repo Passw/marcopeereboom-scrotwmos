@@ -1,0 +1,542 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * keys_place.c -- a backup place's keys (keys.h, "A backup place";
+ * doc/design-timemachine-place.md): its header, the record a world keeps
+ * of it in the store, and a copy's manifest.  Built on the container and
+ * the sealed blob as they are: a header is a container of one slot, the
+ * username empty, over the place master, and a blob sealed under it; a
+ * manifest is a blob sealed under the manifest key, named for its copy.
+ * Every buffer that held a key is wiped before it is let go.
+ */
+
+#include <sys/types.h>		/* sha2.h's u_int types */
+
+#include <string.h>
+
+#include "lib/libkeys/keys.h"
+#include "lib/libkeys/VENDOR/tweetnacl.h"
+#include "sha2.h"	/* OpenBSD's SHA-512: a copy's chunks, at disk speed */
+
+/* The header's sealed part: the blob's name, and its plaintext's layout. */
+#define HDR_BLOB	"swm-place-header"
+#define HDR_PT_LEN	(2 * KEYS_PLACE_KEY_LEN + 8 + KEYS_HOME_KEY_LEN + \
+			    KEYS_DATA_ID_MAX + 1)
+#define HDR_SEALED	(HDR_PT_LEN + KEYS_BLOB_OVERHEAD)
+#define HDR_OFF_WRAP	16
+#define HDR_OFF_SEALED	(HDR_OFF_WRAP + KEYS_WRAP_WIRE_LEN)
+_Static_assert(HDR_OFF_SEALED + HDR_SEALED == KEYS_PLACE_HDR_LEN,
+    "the header is not its documented length");
+
+#define MAN_HDR_LEN	64
+
+static void
+le32(uint8_t *p, uint32_t v)
+{
+	int	i;
+
+	for (i = 0; i < 4; i++)
+		p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void
+le64(uint8_t *p, uint64_t v)
+{
+	int	i;
+
+	for (i = 0; i < 8; i++)
+		p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static uint32_t
+get32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
+	    (uint32_t)p[3] << 24);
+}
+
+static uint64_t
+get64(const uint8_t *p)
+{
+	return ((uint64_t)get32(p) | (uint64_t)get32(p + 4) << 32);
+}
+
+/* A string field: s, NUL-padded to len; -1 when it does not fit. */
+static int
+put_str(uint8_t *p, size_t len, const char *s)
+{
+	size_t	n = strlen(s);
+
+	if (n >= len)
+		return (-1);
+	memset(p, 0, len);
+	memcpy(p, s, n);
+	return (0);
+}
+
+/* A string field back: NUL inside its len, or -1. */
+static int
+get_str(const uint8_t *p, size_t len, char *out)
+{
+	if (memchr(p, '\0', len) == NULL)
+		return (-1);
+	memcpy(out, p, len);
+	return (0);
+}
+
+int
+keys_place_new(struct keys_place *p, const uint8_t home[KEYS_HOME_KEY_LEN],
+    const char *label)
+{
+	memset(p, 0, sizeof(*p));
+	if (label == NULL || label[0] == '\0' ||
+	    strlen(label) > KEYS_DATA_ID_MAX ||
+	    keys_random(p->master, sizeof(p->master)) != 0 ||
+	    keys_random(p->manifest, sizeof(p->manifest)) != 0 ||
+	    keys_random(p->names, sizeof(p->names)) != 0) {
+		explicit_bzero(p, sizeof(*p));
+		return (-1);
+	}
+	p->gen = 1;
+	memcpy(p->home, home, KEYS_HOME_KEY_LEN);
+	memcpy(p->label, label, strlen(label) + 1);
+	return (0);
+}
+
+int
+keys_place_rekey(struct keys_place *p)
+{
+	if (keys_random(p->master, sizeof(p->master)) != 0)
+		return (-1);
+	p->gen++;
+	return (0);
+}
+
+size_t
+keys_place_header(const struct keys_place *p, const char *pass,
+    uint8_t *out, size_t cap)
+{
+	struct keys_wrap	kw;
+	uint8_t			id[KEYS_ID_LEN], pt[HDR_PT_LEN];
+	size_t			n, rv = 0;
+
+	if (cap < KEYS_PLACE_HDR_LEN || pass == NULL || pass[0] == '\0')
+		return (0);
+	memset(out, 0, KEYS_PLACE_HDR_LEN);
+	memcpy(out, KEYS_PLACE_MAGIC, 8);
+	le32(out + 8, KEYS_PLACE_VERSION);
+	/* One slot, the username empty: A and B share one place. */
+	keys_init(&kw);
+	if (keys_random(id, sizeof(id)) != 0 ||
+	    keys_set_id(&kw, id, sizeof(id)) != 0 ||
+	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p->master, "", pass,
+	    KEYS_PLACE_ROUNDS) != 0 ||
+	    keys_serialize(&kw, out + HDR_OFF_WRAP, KEYS_WRAP_WIRE_LEN) !=
+	    KEYS_WRAP_WIRE_LEN)
+		goto out;
+	n = 0;
+	memcpy(pt + n, p->manifest, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(pt + n, p->names, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	le64(pt + n, p->gen);
+	n += 8;
+	memcpy(pt + n, p->home, KEYS_HOME_KEY_LEN);
+	n += KEYS_HOME_KEY_LEN;
+	if (put_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) != 0 ||
+	    keys_blob_seal(p->master, HDR_BLOB, pt, sizeof(pt),
+	    out + HDR_OFF_SEALED, HDR_SEALED) != HDR_SEALED)
+		goto out;
+	rv = KEYS_PLACE_HDR_LEN;
+out:
+	explicit_bzero(&kw, sizeof(kw));
+	explicit_bzero(pt, sizeof(pt));
+	if (rv == 0)
+		explicit_bzero(out, KEYS_PLACE_HDR_LEN);
+	return (rv);
+}
+
+int
+keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
+    const uint8_t master[KEYS_PLACE_KEY_LEN], struct keys_place *p)
+{
+	struct keys_wrap	 kw;
+	uint8_t			 sealed[HDR_SEALED], *pt;
+	size_t			 ptlen, n;
+	int			 rv = -1;
+
+	memset(p, 0, sizeof(*p));
+	memset(&kw, 0, sizeof(kw));
+	if (len != KEYS_PLACE_HDR_LEN ||
+	    memcmp(hdr, KEYS_PLACE_MAGIC, 8) != 0 ||
+	    get32(hdr + 8) != KEYS_PLACE_VERSION || get32(hdr + 12) != 0)
+		return (-1);
+	if (pass != NULL) {
+		/*
+		 * The place's own: one slot at the place's rounds, refused
+		 * before any bcrypt_pbkdf otherwise, so a header the place
+		 * shaped cannot make the box hash eight times or at 8 rounds.
+		 */
+		if (keys_deserialize(&kw, hdr + HDR_OFF_WRAP,
+		    KEYS_WRAP_WIRE_LEN) != 0 || kw.nslots != 1 ||
+		    kw.slot[0].type != KEYS_SLOT_PASSWORD ||
+		    kw.slot[0].rounds != KEYS_PLACE_ROUNDS ||
+		    keys_unwrap(&kw, "", pass, p->master) != 0)
+			goto out;
+	} else
+		memcpy(p->master, master, KEYS_PLACE_KEY_LEN);
+	memcpy(sealed, hdr + HDR_OFF_SEALED, sizeof(sealed));
+	if (keys_blob_open(p->master, HDR_BLOB, sealed, sizeof(sealed), &pt,
+	    &ptlen) != 0 || ptlen != HDR_PT_LEN)
+		goto out;
+	n = 0;
+	memcpy(p->manifest, pt + n, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(p->names, pt + n, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	p->gen = get64(pt + n);
+	n += 8;
+	memcpy(p->home, pt + n, KEYS_HOME_KEY_LEN);
+	n += KEYS_HOME_KEY_LEN;
+	if (get_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) != 0 ||
+	    p->label[0] == '\0' || p->gen == 0)
+		goto out;
+	rv = 0;
+out:
+	explicit_bzero(&kw, sizeof(kw));
+	explicit_bzero(sealed, sizeof(sealed));
+	if (rv != 0)
+		explicit_bzero(p, sizeof(*p));
+	return (rv);
+}
+
+/* A copy's name: KEYS_COPY_NAME_LEN lowercase hex digits. */
+static int
+copy_name_ok(const char *s, size_t len)
+{
+	size_t	i;
+
+	for (i = 0; i < len; i++)
+		if (!((s[i] >= '0' && s[i] <= '9') ||
+		    (s[i] >= 'a' && s[i] <= 'f')))
+			return (0);
+	return (1);
+}
+
+/* 1 when a pending header's bytes are all zeros: none. */
+static int
+hdr_zero(const uint8_t h[KEYS_PLACE_HDR_LEN])
+{
+	size_t	i;
+	uint8_t	o = 0;
+
+	for (i = 0; i < KEYS_PLACE_HDR_LEN; i++)
+		o |= h[i];
+	return (o == 0);
+}
+
+/* The record's anchor, KEYS_PLACE_ANCHOR_LEN bytes at out; none: zeros. */
+static int
+anchor_build(const struct keys_place_anchor *a, uint8_t *out)
+{
+	uint8_t	*p = out;
+
+	memset(out, 0, KEYS_PLACE_ANCHOR_LEN);
+	if (a->copy[0] == '\0')
+		return (0);
+	if (strlen(a->copy) != KEYS_COPY_NAME_LEN ||
+	    !copy_name_ok(a->copy, KEYS_COPY_NAME_LEN) || a->seq == 0 ||
+	    a->btime_ns >= 1000000000U)
+		return (-1);
+	memcpy(p, a->copy, KEYS_COPY_NAME_LEN);
+	p += KEYS_COPY_NAME_LEN;
+	if (put_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
+		return (-1);
+	p += 16;
+	le64(p, a->seq);
+	p += 8;
+	memcpy(p, a->man, KEYS_PLACE_MAN_HASH_LEN);
+	p += KEYS_PLACE_MAN_HASH_LEN;
+	le64(p, a->ino);
+	le64(p + 8, a->size);
+	le64(p + 16, (uint64_t)a->btime);
+	le32(p + 24, a->btime_ns);
+	return (0);
+}
+
+static int
+anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
+{
+	static const uint8_t	zero[KEYS_PLACE_ANCHOR_LEN];
+	const uint8_t		*p = in;
+
+	memset(a, 0, sizeof(*a));
+	if (memcmp(in, zero, sizeof(zero)) == 0)
+		return (0);
+	if (!copy_name_ok((const char *)p, KEYS_COPY_NAME_LEN))
+		return (-1);
+	memcpy(a->copy, p, KEYS_COPY_NAME_LEN);
+	p += KEYS_COPY_NAME_LEN;
+	if (get_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
+		return (-1);
+	p += 16;
+	if ((a->seq = get64(p)) == 0)
+		return (-1);
+	p += 8;
+	memcpy(a->man, p, KEYS_PLACE_MAN_HASH_LEN);
+	p += KEYS_PLACE_MAN_HASH_LEN;
+	a->ino = get64(p);
+	a->size = get64(p + 8);
+	a->btime = (int64_t)get64(p + 16);
+	a->btime_ns = get32(p + 24);
+	if (a->btime_ns >= 1000000000U || get32(p + 28) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The record, KEYS_PLACE_REC_LEN bytes:
+ *   0 version u32   4 kind u32   8 flags u32   12 zero u32
+ *  16 addr[KEYS_PLACE_ADDR_MAX]  user[KEYS_PLACE_USER_MAX]
+ *     pass[KEYS_PLACE_PASS_MAX]
+ *     master, old, manifest, names [KEYS_PLACE_KEY_LEN each]  gen u64
+ *     screen[KEYS_SCREEN_HASH_LEN]
+ *     the anchor: copy[KEYS_COPY_NAME_LEN] (hex, or zeros)  hour[16]
+ *     seq u64  man[KEYS_PLACE_MAN_HASH_LEN]  ino u64  size u64
+ *     btime s64  btime_ns u32  zero u32
+ *     hdr[KEYS_PLACE_HDR_LEN]: pending's, else zeros
+ * All zeros: none.  None with F11's switch set: version, kind 0, the TM
+ * flags, the rest zeros.
+ */
+
+/* The TM flags as a record holds them: TM_ON only with TM_SET. */
+static int
+tm_ok(uint32_t flags)
+{
+	return ((flags & KEYS_PLACE_TM) != KEYS_PLACE_TM_ON);
+}
+
+int
+keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
+{
+	size_t	n = 0;
+
+	memset(out, 0, KEYS_PLACE_REC_LEN);
+	if ((r->flags & ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags))
+		return (-1);
+	if (r->kind == KEYS_PLACE_NONE) {
+		if ((r->flags & ~KEYS_PLACE_TM) != 0)
+			return (-1);
+		if (r->flags != 0) {
+			le32(out, KEYS_PLACE_VERSION);
+			le32(out + 8, r->flags);
+		}
+		return (0);
+	}
+	if (r->kind > KEYS_PLACE_SMB)
+		return (-1);
+	le32(out, KEYS_PLACE_VERSION);
+	le32(out + 4, r->kind);
+	le32(out + 8, r->flags);
+	n = 16;
+	if (put_str(out + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
+	    put_str(out + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
+	    r->user) != 0 || put_str(out + n + KEYS_PLACE_ADDR_MAX +
+	    KEYS_PLACE_USER_MAX, KEYS_PLACE_PASS_MAX, r->pass) != 0) {
+		explicit_bzero(out, KEYS_PLACE_REC_LEN);
+		return (-1);
+	}
+	n += KEYS_PLACE_ADDR_MAX + KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX;
+	memcpy(out + n, r->place.master, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(out + n, r->old, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(out + n, r->place.manifest, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(out + n, r->place.names, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	le64(out + n, r->place.gen);
+	n += 8;
+	memcpy(out + n, r->screen, KEYS_SCREEN_HASH_LEN);
+	n += KEYS_SCREEN_HASH_LEN;
+	if (anchor_build(&r->anchor, out + n) != 0 ||
+	    hdr_zero(r->hdr) == ((r->flags & KEYS_PLACE_PENDING) != 0)) {
+		explicit_bzero(out, KEYS_PLACE_REC_LEN);
+		return (-1);
+	}
+	n += KEYS_PLACE_ANCHOR_LEN;
+	memcpy(out + n, r->hdr, KEYS_PLACE_HDR_LEN);
+	return (0);
+}
+
+int
+keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r)
+{
+	static const uint8_t	zero[KEYS_PLACE_REC_LEN];
+	size_t			n;
+
+	memset(r, 0, sizeof(*r));
+	if (memcmp(in, zero, sizeof(zero)) == 0)
+		return (0);		/* none */
+	if (get32(in) != KEYS_PLACE_VERSION || (r->kind = get32(in + 4)) >
+	    KEYS_PLACE_SMB || ((r->flags = get32(in + 8)) &
+	    ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags) || get32(in + 12) != 0)
+		goto bad;
+	/* None, F11's switch set: its TM flags and nothing else. */
+	if (r->kind == KEYS_PLACE_NONE) {
+		if ((r->flags & ~KEYS_PLACE_TM) != 0 || r->flags == 0 ||
+		    memcmp(in + 16, zero, sizeof(zero) - 16) != 0)
+			goto bad;
+		return (0);
+	}
+	n = 16;
+	if (get_str(in + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
+	    get_str(in + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
+	    r->user) != 0 || get_str(in + n + KEYS_PLACE_ADDR_MAX +
+	    KEYS_PLACE_USER_MAX, KEYS_PLACE_PASS_MAX, r->pass) != 0 ||
+	    r->addr[0] == '\0')
+		goto bad;
+	n += KEYS_PLACE_ADDR_MAX + KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX;
+	memcpy(r->place.master, in + n, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(r->old, in + n, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(r->place.manifest, in + n, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	memcpy(r->place.names, in + n, KEYS_PLACE_KEY_LEN);
+	n += KEYS_PLACE_KEY_LEN;
+	if ((r->place.gen = get64(in + n)) == 0)
+		goto bad;
+	n += 8;
+	memcpy(r->screen, in + n, KEYS_SCREEN_HASH_LEN);
+	n += KEYS_SCREEN_HASH_LEN;
+	if (anchor_parse(in + n, &r->anchor) != 0)
+		goto bad;
+	n += KEYS_PLACE_ANCHOR_LEN;
+	memcpy(r->hdr, in + n, KEYS_PLACE_HDR_LEN);
+	/* A header only while pending, and always then. */
+	if (hdr_zero(r->hdr) == ((r->flags & KEYS_PLACE_PENDING) != 0))
+		goto bad;
+	return (0);
+bad:
+	explicit_bzero(r, sizeof(*r));
+	return (-1);
+}
+
+/* SHA-512 of len bytes at p, the signify one (sha2.h). */
+static void
+sha512(const void *p, size_t len, uint8_t out[SHA512_DIGEST_LENGTH])
+{
+	SHA2_CTX	c;
+
+	SHA512Init(&c);
+	SHA512Update(&c, p, len);
+	SHA512Final(out, &c);
+}
+
+void
+keys_chunk_hash(const void *buf, size_t len, uint8_t out[KEYS_CHUNK_HASH_LEN])
+{
+	uint8_t	dg[SHA512_DIGEST_LENGTH];
+
+	sha512(buf, len, dg);
+	memcpy(out, dg, KEYS_CHUNK_HASH_LEN);
+}
+
+void
+keys_place_man_hash(const void *sealed, size_t len,
+    uint8_t out[KEYS_PLACE_MAN_HASH_LEN])
+{
+	sha512(sealed, len, out);
+}
+
+size_t
+keys_manifest_len(uint32_t nruns, uint64_t size)
+{
+	uint64_t	nchunks = (size + KEYS_CHUNK - 1) / KEYS_CHUNK;
+
+	if (nruns > KEYS_MANIFEST_RUNS_MAX ||
+	    nchunks > KEYS_MANIFEST_CHUNKS_MAX)
+		return (0);
+	return (MAN_HDR_LEN + (size_t)nruns * 16 +
+	    (size_t)nchunks * KEYS_CHUNK_HASH_LEN);
+}
+
+/*
+ * The manifest's plaintext:
+ *   0 magic "SWMMANI1"  8 version u32  12 nruns u32  16 hour[16]
+ *  32 seq u64  40 size u64  48 zero[16]
+ *  64 runs (off u64, len u64) ...  then one hash per chunk, KEYS_CHUNK
+ *  bytes each, the last one short; an all-hole chunk's all zeros.
+ */
+size_t
+keys_manifest_build(const struct keys_manifest *m, const uint64_t *runs,
+    const uint8_t *chunks, uint8_t *out, size_t cap)
+{
+	size_t		len, nchunks, i;
+
+	if ((len = keys_manifest_len(m->nruns, m->size)) == 0 || cap < len ||
+	    strlen(m->hour) >= sizeof(m->hour))
+		return (0);
+	nchunks = (size_t)((m->size + KEYS_CHUNK - 1) / KEYS_CHUNK);
+	memset(out, 0, MAN_HDR_LEN);
+	memcpy(out, KEYS_MANIFEST_MAGIC, 8);
+	le32(out + 8, KEYS_PLACE_VERSION);
+	le32(out + 12, m->nruns);
+	memcpy(out + 16, m->hour, strlen(m->hour));
+	le64(out + 32, m->seq);
+	le64(out + 40, m->size);
+	for (i = 0; i < 2 * (size_t)m->nruns; i++)
+		le64(out + MAN_HDR_LEN + 8 * i, runs[i]);
+	memcpy(out + MAN_HDR_LEN + 16 * (size_t)m->nruns, chunks,
+	    nchunks * KEYS_CHUNK_HASH_LEN);
+	return (len);
+}
+
+int
+keys_manifest_parse(const uint8_t *pt, size_t len, struct keys_manifest *m,
+    const uint8_t **runs, const uint8_t **chunks)
+{
+	static const uint8_t	zero[16];
+	uint64_t		end = 0, off, rl;
+	uint32_t		i;
+
+	memset(m, 0, sizeof(*m));
+	if (len < MAN_HDR_LEN || memcmp(pt, KEYS_MANIFEST_MAGIC, 8) != 0 ||
+	    get32(pt + 8) != KEYS_PLACE_VERSION ||
+	    memcmp(pt + 48, zero, sizeof(zero)) != 0 ||
+	    memchr(pt + 16, '\0', sizeof(m->hour)) == NULL)
+		return (-1);
+	m->nruns = get32(pt + 12);
+	memcpy(m->hour, pt + 16, sizeof(m->hour));
+	m->seq = get64(pt + 32);
+	m->size = get64(pt + 40);
+	if (keys_manifest_len(m->nruns, m->size) != len)
+		return (-1);
+	/* The runs in order, apart, inside the size. */
+	for (i = 0; i < m->nruns; i++) {
+		off = get64(pt + MAN_HDR_LEN + 16 * (size_t)i);
+		rl = get64(pt + MAN_HDR_LEN + 16 * (size_t)i + 8);
+		if (rl == 0 || off < end || off > m->size ||
+		    rl > m->size - off)
+			return (-1);
+		end = off + rl;
+	}
+	*runs = pt + MAN_HDR_LEN;
+	*chunks = pt + MAN_HDR_LEN + 16 * (size_t)m->nruns;
+	return (0);
+}

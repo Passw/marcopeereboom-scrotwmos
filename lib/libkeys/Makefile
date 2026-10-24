@@ -36,8 +36,10 @@ LIB = $(B)/libkeys.a
 # vendored in VENDOR); only the password KDF stays OpenBSD (bcrypt_pbkdf +
 # blowfish -- NaCl has no bcrypt).  bcrypt's crypto_hash_sha512 is routed to
 # TweetNaCl's crypto_hash_sha512_tweet, so no OpenBSD SHA-512 is needed.
-OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/aead.o $(B)/sigfile.o
-VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
+OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/aead.o \
+	$(B)/sigfile.o
+VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
+	$(B)/sha512.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
 
 all: $(LIB)
@@ -56,6 +58,9 @@ $(B)/keys.o: keys.c keys.h keys_internal.h aead.h VENDOR/tweetnacl.h | $(B)
 $(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h \
     VENDOR/tweetnacl.h ../libsignify/file.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
+$(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h \
+    ../libsignify/sha2.h | $(B)
+	$(CC) $(OWN_CFLAGS) $(SHA512_OWN) -c -o $@ keys_place.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 # The signify file format keys_admin.c reads the release keys in.
@@ -74,6 +79,18 @@ $(B)/blowfish.o: VENDOR/blowfish.c | $(B)
 	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/blowfish.c
 $(B)/tweetnacl.o: VENDOR/tweetnacl.c VENDOR/tweetnacl.h | $(B)
 	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/tweetnacl.c
+# A copy's chunks and manifest (keys_place.c): OpenBSD's SHA-512, the
+# signify one, at some 490 MB/s where TweetNaCl's is 31 -- slower than
+# the USB disk, twice over a copy.  -O2: unoptimised it is 57 MB/s, again
+# under the disk; the rest of libkeys stays as it is.  Its names its own
+# (SHA512_OWN), so libsession's unoptimised verifier copy, which a link
+# may pull first, never stands in for it.  The stub never links
+# keys_place.o, so not this either.
+SHA512_OWN = -DSHA512Init=keys_sha512_init -DSHA512Update=keys_sha512_update \
+	-DSHA512Final=keys_sha512_final -D__sha512_block=keys_sha512_block
+$(B)/sha512.o: ../libsignify/sha512.c ../libsignify/sha2.h | $(B)
+	$(CC) $(VEND_CFLAGS) -O2 -DSHA512_SMALL $(SHA512_OWN) -c -o $@ \
+	    ../libsignify/sha512.c
 
 $(B):
 	mkdir -p $@
