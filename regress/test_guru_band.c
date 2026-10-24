@@ -30,8 +30,8 @@
  *
  * As a user: a refused spawn raises its alert; the band is amber on both
  * outputs, its border blinks between amber and black, and the bar under
- * it never shows; a click below the band reaches the window there, and a
- * click on the band reaches no window and continues nothing; the band has
+ * it never shows; below the band the output is black, and a click there or
+ * on the band reaches no window and continues nothing; the band has
  * the keyboard, so the window loses it and a client's keys reach nothing;
  * nothing of the band shows over a client's lock, the count of what
  * waits is said, and the band is back when the lock goes; a reload
@@ -45,8 +45,8 @@
  * channel, and a mounted one not raised.  The band is red over a black
  * output; a window that maps under it is not given the seat, and a
  * client's keys and click reach nothing.  Each channel's burst draws by
- * itself; the amber band has the keyboard as the dead end does, its
- * control the bar showing below; with no band, a window is focused and
+ * itself; the amber band is over black too, and has the keyboard as the
+ * dead end does; with no band, a window is focused and
  * a client's click, key and binding reach it: the controls of the rest.
  *
  * With -p, the dom0 build's panels (panel_legs), run as a user.
@@ -505,7 +505,7 @@ user_legs(void)
 	char	out[PATH_MAX + 16], win[PATH_MAX + 16];
 	char	more[sizeof(user_conf) + sizeof(WORK)];
 	pid_t	lk, cw, mh;
-	int	i, on = 0, off = 0, bleed = 0, text = 0, b, c, e, k, l, w;
+	int	i, on = 0, off = 0, bleed = 0, text = 0, b, c, k, l, w;
 
 	(void)snprintf(conf, sizeof(conf), "%s/a.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/a.log", work);
@@ -591,74 +591,67 @@ user_legs(void)
 	    any(p, AMBER, STRIP), "the second output has its band too");
 
 	/*
-	 * Below the band a click is the window's: the desktop is usable.
-	 * wlrctl's round trip fences the click: the shot is after it.
-	 */
-	check(point(640, 600) == 0 && click() == 0 &&
-	    seen(win, "^PTR button 272 pressed$", 0) &&
-	    shot("HEADLESS-1", "below", p, sizeof(p)) == 0 &&
-	    any(p, AMBER, STRIP) && lines(log, "dismissed") == 0,
-	    "a click below the band reaches the window, and leaves the band");
-
-	/*
-	 * One move straight up onto the band: the window loses the
-	 * pointer to it, so the click lands on the band.  Back down, the
-	 * window's enter fences what came before it.
+	 * The band is dom0's frame (doc/design-gfx-all-vm.md, decision
+	 * 7): below its strip the output is black, the window under it not
+	 * drawn, and a click there is the band's.  wlrctl's round trip
+	 * fences the click: the shot is after it.  What reached the window
+	 * is read once its CLOSED fences it, below.
 	 */
 	b = lines(win, "^PTR button ");
-	e = lines(win, "^PTR enter ");
-	l = lines(win, "^PTR leave$");
-	check(run((const char *[]){ "wlrctl", "pointer", "move", "0", "-540",
-	    NULL }) == 0 && seen(win, "^PTR leave$", l) && click() == 0 &&
-	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "540",
-	    NULL }) == 0 &&
-	    seen(win, "^PTR enter ", e) && lines(win, "^PTR button ") == b &&
+	c = lines(win, "^CONFIGURED ");
+	k = lines(win, "^(KEY|MODS) ");
+	check(point(640, 600) == 0 && click() == 0 &&
+	    shot("HEADLESS-1", "below", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP) && none(p, NULL, 0, 300, 1280, 800) &&
+	    lines(log, "dismissed") == 0,
+	    "below the band the output is black, and a click there leaves "
+	    "the band");
+
+	check(point(640, 60) == 0 && click() == 0 &&
 	    lines(log, "dismissed") == 0 &&
 	    shot("HEADLESS-1", "on", p, sizeof(p)) == 0 &&
 	    any(p, AMBER, STRIP),
-	    "a client's click on the band reaches no window, and does not "
-	    "continue it");
+	    "a client's click on the band does not continue it");
 
 	/*
 	 * The band has the keyboard, as a dead end does: the window lost
 	 * it when the band came, and a client's keys reach neither the
 	 * window nor a binding, and continue nothing -- its Esc included;
-	 * a real keyboard's Esc continues it (not reached headless).  The
-	 * pointer below the band stays the window's (above).
+	 * a real keyboard's Esc continues it (not reached headless).
 	 */
 	check(seen(win, "^FOCUS_OUT$", w), "the band takes the keyboard from "
 	    "the window");
-	k = lines(win, "^(KEY|MODS) ");
 	check(run((const char *[]){ "wtype", "-k", "Escape", "-M", "alt",
-	    "-k", "q", "-m", "alt", NULL }) == 0, "a client types Esc and Mod+q");
-	/* The window hears a motion after the keys: what they sent is in. */
-	e = lines(win, "^PTR motion ");
-	check(run((const char *[]){ "wlrctl", "pointer", "move", "0", "1",
-	    NULL }) == 0 && seen(win, "^PTR motion ", e) &&
-	    lines(win, "^(KEY|MODS) ") == k &&
+	    "-k", "q", "-m", "alt", NULL }) == 0 &&
 	    lines(log, "dismissed") == 0 &&
 	    lines(log, "reloading config") == 1 &&
 	    shot("HEADLESS-1", "keys", p, sizeof(p)) == 0 &&
 	    any(p, AMBER, STRIP),
-	    "a client's Esc and Mod+q reach no window and no binding, and do "
-	    "not continue the band");
+	    "a client's Esc and Mod+q run no binding, and do not continue "
+	    "the band");
 
 	/*
 	 * Nor a button binding: Mod+Button1 is move, which floats the
-	 * focused window, and a window floated is configured anew.  Mod
-	 * held by a client's keyboard, a click below the band reaches the
-	 * window and floats nothing; the window's button line fences it.
+	 * focused window, and a window floated is configured anew.
 	 */
-	c = lines(win, "^CONFIGURED ");
-	b = lines(win, "^PTR button 272 pressed$");
 	mh = spawn((const char *[]){ "wtype", "-M", "alt", "-s", "3000", "-m",
 	    "alt", NULL }, NULL);
 	check(point(640, 600) == 0 && click() == 0 &&
-	    seen(win, "^PTR button 272 pressed$", b) &&
-	    lines(win, "^CONFIGURED ") == c,
-	    "Mod held and a click below the band: the click reaches the "
-	    "window, no binding runs");
+	    lines(log, "dismissed") == 0,
+	    "Mod held and a click below the band: the band stays");
 	reap(mh);
+
+	/*
+	 * The close comes after all of the above on the window's own
+	 * socket: once it says CLOSED, nothing sent before is left.
+	 */
+	check(run((const char *[]){ "wlrctl", "toplevel", "close",
+	    "title:guruwin", NULL }) == 0 && seen(win, "^CLOSED$", 0) &&
+	    lines(win, "^PTR button ") == b &&
+	    lines(win, "^(KEY|MODS) ") == k &&
+	    lines(win, "^CONFIGURED ") == c,
+	    "no click, key or binding under the band reached the window");
+	reap(cw);
 
 	/*
 	 * The lock: its covers hide whatever is under them, so the pixels
@@ -683,7 +676,6 @@ user_legs(void)
 	    shot("HEADLESS-1", "reload", p, sizeof(p)) == 0 &&
 	    any(p, AMBER, STRIP) && lines(log, "dismissed") == 0,
 	    "a reload keeps the alert that waits");
-	reap(cw);
 	stop();
 	layer_legs();
 }
@@ -947,17 +939,17 @@ root_legs(void)
 	reap(cp);
 
 	/*
-	 * Each channel's burst draws by itself.  Amber, the bar shows below
-	 * the band (the black output's control), and the band has the
-	 * keyboard as the dead end does: a window that maps is not focused,
-	 * a client's click below the band reaches it, its key and binding
-	 * do not.
+	 * Each channel's burst draws by itself.  Amber, the band is over a
+	 * black output too, and has the keyboard as the dead end does: a
+	 * window that maps is not focused, and a client's click below the
+	 * band, its key and its binding reach nothing.  The window's CLOSED
+	 * fences what was sent to it.
 	 */
 	check(root_start(SRV_LINE, root_conf, "srv", log, sizeof(log)) == 0 &&
 	    seen(log, "alert " DISK " \\.: .* raised", 0) &&
 	    shot("HEADLESS-1", "srv", p, sizeof(p)) == 0 &&
-	    some(p, AMBER, IN) && any(p, NULL, 0, 300, 1280, 800),
-	    "the async channel alone: the band drawn, amber, the bar below");
+	    some(p, AMBER, IN) && none(p, NULL, 0, 300, 1280, 800),
+	    "the async channel alone: the band drawn, amber, over black");
 	(void)snprintf(win, sizeof(win), "%s/rwin2.out", work);
 	cp = spawn((const char *[]){ tc, "-t", "guruwin", "-d", "30000",
 	    NULL }, win);
@@ -969,14 +961,14 @@ root_legs(void)
 	    lines(win, "^(FOCUS_IN|ACTIVATED)$") == 0,
 	    "a window that maps under the amber band is not focused");
 	check(point(640, 600) == 0 && click() == 0 &&
-	    seen(win, "^PTR button 272 pressed$", 0) &&
 	    run((const char *[]){ "wtype", "-k", "Return", "-M", "alt", "-k",
 	    "q", "-m", "alt", NULL }) == 0 &&
-	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "1",
-	    NULL }) == 0 && seen(win, "^PTR motion ", 0) &&
-	    lines(win, "^KEY ") == 0 && lines(log, "reloading config") == 0,
-	    "a client's click below it reaches the window; its key and "
-	    "binding do not");
+	    run((const char *[]){ "wlrctl", "toplevel", "close",
+	    "title:guruwin", NULL }) == 0 && seen(win, "^CLOSED$", 0) &&
+	    lines(win, "^(PTR button|KEY) ") == 0 &&
+	    lines(log, "reloading config") == 0,
+	    "a client's click below it, its key and its binding reach "
+	    "nothing");
 	reap(cp);
 
 	/* With no band: the controls of every leg above. */
@@ -1594,6 +1586,9 @@ lock_legs(void)
 	    seen(log, "spawn_custom: lock: the dom0's own lock", 0) &&
 	    seen(log, "lock: the screen is locked", 0),
 	    "MOD+Shift+Delete locks the screen, and the log says so");
+	/* No flip is pending on an idle desktop: both outputs at once. */
+	check(seen(log, "lock: committed to 2 outputs in one commit", 0),
+	    "the lock is committed to both outputs in one call");
 	/*
 	 * The lock the lock key raised takes keys: Enter submits what was
 	 * typed to the verifier, which is not here.  The key again under

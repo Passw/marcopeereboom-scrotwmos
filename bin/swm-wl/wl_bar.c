@@ -1377,12 +1377,12 @@ bar_update(void)
 		return;
 
 	/* Don't render the bar while locked or while a menu is active;
-	 * bar_lock_hide()/bar_blank() disabled bar_root, re-enabling
-	 * here would fight that. */
+	 * bar_blank() disabled bar_root, re-enabling here would fight
+	 * that.  The lock hides the whole desktop tree, the bar too. */
 	if (session_locked() || bar_blanked)
 		return;
 
-	/* Re-enable after bar_blank()/bar_lock_hide(). */
+	/* Re-enable after bar_blank(). */
 	wlr_scene_node_set_enabled(&bar_root->node, true);
 
 	/* Drop bars for removed regions, then draw one per region. */
@@ -1457,24 +1457,6 @@ bar_toggle_ws(void)
 
 	bar_update();
 	do_stack();
-}
-
-void
-bar_lock_hide(void)
-{
-	if (bar_root != NULL)
-		wlr_scene_node_set_enabled(&bar_root->node, false);
-}
-
-void
-bar_lock_show(void)
-{
-	extern bool	bar_enabled;
-
-	/* Re-enable only if the bar is globally enabled;
-	 * bar_update() handles per-workspace bar_enabled. */
-	if (bar_root != NULL && bar_enabled)
-		wlr_scene_node_set_enabled(&bar_root->node, true);
 }
 
 void

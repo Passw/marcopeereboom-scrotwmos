@@ -179,22 +179,13 @@ session_locked(void)
 }
 
 /*
- * Hide normal compositor trees; show lock layer.
- * Must hide ALL scene layers below lock_tree: tile, fullscreen,
- * all four layer-shell trees, and the bar (via bar_toggle or
- * direct node disable).
+ * Hide the desktop tree, every session's surface and the bar in it;
+ * show the lock in dom0's tree, on every output.
  */
 static void
 lock_hide_normal(void)
 {
-	int	i;
-
-	wlr_scene_node_set_enabled(&tile_tree->node, false);
-	wlr_scene_node_set_enabled(&fullscreen_tree->node, false);
-	wlr_scene_node_set_enabled(&or_tree->node, false);
-	for (i = 0; i < 4; i++)
-		wlr_scene_node_set_enabled(&layer_trees[i]->node, false);
-	bar_lock_hide();
+	wlr_scene_node_set_enabled(&desktop_tree->node, false);
 	wlr_scene_node_set_enabled(&lock_tree->node, true);
 
 	/*
@@ -274,15 +265,8 @@ lock_end_seat_grabs(const char *site)
 static void
 lock_show_normal(void)
 {
-	int	i;
-
 	sleep_stop();		/* the unlock ends a sleep not yet asked */
-	wlr_scene_node_set_enabled(&tile_tree->node, true);
-	wlr_scene_node_set_enabled(&fullscreen_tree->node, true);
-	wlr_scene_node_set_enabled(&or_tree->node, true);
-	for (i = 0; i < 4; i++)
-		wlr_scene_node_set_enabled(&layer_trees[i]->node, true);
-	bar_lock_show();
+	wlr_scene_node_set_enabled(&desktop_tree->node, true);
 	wlr_scene_node_set_enabled(&lock_tree->node, false);
 	guru_refresh();		/* the alerts that waited */
 }
@@ -1364,6 +1348,8 @@ dom0_lock_activate(void)
 	lock_cover_all_outputs();
 	dom0_tty_arm();
 	dom0_lock_update();
+	/* Every output shows the lock at one flip, when it can. */
+	(void)output_commit_all("lock");
 
 	/* Cursor blink, best effort: a static cursor is fine. */
 	if (dom0_blink == NULL && wl_dpy != NULL) {

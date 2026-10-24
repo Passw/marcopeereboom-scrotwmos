@@ -262,6 +262,8 @@ extern struct wlr_cursor	*cursor;
 extern struct wlr_xcursor_manager *cursor_mgr;
 extern struct wlr_seat		*seat;
 
+extern struct wlr_scene_tree	*desktop_tree;
+extern struct wlr_scene_tree	*dom0_tree;
 extern struct wlr_scene_tree	*tile_tree;
 extern struct wlr_scene_tree	*fullscreen_tree;
 extern struct wlr_scene_tree	*or_tree;	/* override-redirect */
@@ -366,6 +368,9 @@ void	cursor_shape(const char *);
 void	cursor_client(void);
 void	cursor_scale(float);
 void	cursor_tag_refresh(void);
+
+/* dom0's frame on every output in one commit (main.c); 1 when done. */
+int	output_commit_all(const char *);
 /* The world's mark (world_mark.h), drawn on the lock from now. */
 struct world_mark;
 void	dom0_lock_mark(const struct world_mark *);
@@ -485,8 +490,6 @@ void	bar_blank(void);
 void	bar_unblank(void);
 void	bar_toggle(void);
 void	bar_toggle_ws(void);
-void	bar_lock_hide(void);
-void	bar_lock_show(void);
 void	bar_cleanup(void);
 
 /* --- stubs.c ------------------------------------------------------------- */

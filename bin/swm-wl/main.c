@@ -119,6 +119,8 @@ struct wlr_cursor	*cursor;
 struct wlr_xcursor_manager *cursor_mgr;
 struct wlr_seat		*seat;
 
+struct wlr_scene_tree	*desktop_tree;	/* the sessions', the bar: below dom0's */
+struct wlr_scene_tree	*dom0_tree;	/* the band, the lock, the panels */
 struct wlr_scene_tree	*tile_tree;	/* scene subtree for tiled windows */
 struct wlr_scene_tree	*fullscreen_tree; /* above bar, for fullscreen windows */
 struct wlr_scene_tree	*or_tree;	/* XWayland override-redirect windows */
@@ -7165,6 +7167,69 @@ output_frame_handler(struct wl_listener *listener, void *data)
 }
 
 /*
+ * dom0's frame on every output in one commit (doc/design-gfx-all-vm.md,
+ * decision 7), so the lock comes up on every screen at one flip.  Only
+ * when no output has a flip pending, which the DRM backend refuses;
+ * else, or when the commit fails, each output takes the frame at its
+ * own, as the scene's damage already asks.  Returns 1 when committed
+ * in one call.
+ */
+int
+output_commit_all(const char *why)
+{
+	struct wlr_backend_output_state	*st;
+	struct wlr_scene_output		*sout;
+	struct wl_output		*wlo;
+	struct timespec			 now;
+	size_t				 i, n = 0, max = 0;
+	int				 ok = 0;
+
+	wl_list_for_each(wlo, &outputs, link) {
+		if (!wlo->wlr_output->enabled)
+			continue;
+		if (wlo->wlr_output->frame_pending) {
+			warnx("%s: output %s has a flip pending: each output "
+			    "at its own flip", why, wlo->wlr_output->name);
+			return (0);
+		}
+		max++;
+	}
+	if (max == 0 || (st = calloc(max, sizeof(*st))) == NULL)
+		return (0);
+	wl_list_for_each(wlo, &outputs, link) {
+		if (!wlo->wlr_output->enabled || n == max ||
+		    (sout = wlr_scene_get_scene_output(scene,
+		    wlo->wlr_output)) == NULL)
+			continue;
+		output_scanout_gate(wlo, sout);
+		st[n].output = wlo->wlr_output;
+		wlr_output_state_init(&st[n].base);
+		if (!wlr_scene_output_build_state(sout, &st[n].base, NULL)) {
+			wlr_output_state_finish(&st[n].base);
+			warnx("%s: output %s's frame not built: each output "
+			    "at its own flip", why, wlo->wlr_output->name);
+			goto out;
+		}
+		n++;
+	}
+	ok = n > 0 && wlr_backend_commit(backend, st, n);
+	if (ok) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		for (i = 0; i < n; i++)
+			if ((sout = wlr_scene_get_scene_output(scene,
+			    st[i].output)) != NULL)
+				wlr_scene_output_send_frame_done(sout, &now);
+	}
+	warnx("%s: %s %zu output%s in one commit", why,
+	    ok ? "committed to" : "could not commit to", n, n == 1 ? "" : "s");
+out:
+	for (i = 0; i < n; i++)
+		wlr_output_state_finish(&st[i].base);
+	free(st);
+	return (ok);
+}
+
+/*
  * Every region's geometry, worked out from the layout as it is now.
  *
  * wlroots repacks auto-laid-out outputs whenever one is added,
@@ -10540,48 +10605,56 @@ main(int argc, char **argv)
 		errx(1, "wlr_data_control_manager_v1_create failed");
 #endif
 
-	/* Scene graph — layers ordered bottom to top:
-	 * background -> bottom -> tile_tree -> bar -> top ->
-	 * fullscreen -> or_tree -> overlay -> lock.
-	 * LAYER_BOTTOM must be below tiled windows per the
-	 * zwlr-layer-shell-v1 protocol specification. */
+	/*
+	 * Scene graph: two sibling trees (doc/design-gfx-all-vm.md,
+	 * decision 7).  The desktop tree, bottom to top: background ->
+	 * bottom -> tile_tree -> bar -> top -> fullscreen -> or_tree ->
+	 * overlay.  LAYER_BOTTOM must be below tiled windows per the
+	 * zwlr-layer-shell-v1 protocol specification.  dom0's tree above
+	 * it: the band, the lock, the panels.  Only dom0 draws in dom0's
+	 * tree.
+	 */
 	scene = wlr_scene_create();
 	if (scene == NULL)
 		errx(1, "wlr_scene_create failed");
+	desktop_tree = wlr_scene_tree_create(&scene->tree);
+	dom0_tree = wlr_scene_tree_create(&scene->tree);
+	if (desktop_tree == NULL || dom0_tree == NULL)
+		errx(1, "wlr_scene_tree_create desktop or dom0 failed");
 
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] =
-	    wlr_scene_tree_create(&scene->tree);
+	    wlr_scene_tree_create(desktop_tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] == NULL)
 		errx(1, "wlr_scene_tree_create background failed");
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] =
-	    wlr_scene_tree_create(&scene->tree);
+	    wlr_scene_tree_create(desktop_tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] == NULL)
 		errx(1, "wlr_scene_tree_create bottom failed");
-	tile_tree = wlr_scene_tree_create(&scene->tree);
+	tile_tree = wlr_scene_tree_create(desktop_tree);
 	if (tile_tree == NULL)
 		errx(1, "wlr_scene_tree_create tile_tree failed");
-	bar_setup(&scene->tree);
+	bar_setup(desktop_tree);
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_TOP] =
-	    wlr_scene_tree_create(&scene->tree);
+	    wlr_scene_tree_create(desktop_tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_TOP] == NULL)
 		errx(1, "wlr_scene_tree_create top failed");
-	fullscreen_tree = wlr_scene_tree_create(&scene->tree);
+	fullscreen_tree = wlr_scene_tree_create(desktop_tree);
 	if (fullscreen_tree == NULL)
 		errx(1, "wlr_scene_tree_create fullscreen_tree failed");
-	or_tree = wlr_scene_tree_create(&scene->tree);
+	or_tree = wlr_scene_tree_create(desktop_tree);
 	if (or_tree == NULL)
 		errx(1, "wlr_scene_tree_create or_tree failed");
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] =
-	    wlr_scene_tree_create(&scene->tree);
+	    wlr_scene_tree_create(desktop_tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] == NULL)
 		errx(1, "wlr_scene_tree_create overlay failed");
 	/* The guru's band: above every client's surface, below the lock. */
-	guru_setup(&scene->tree);
-	lock_tree = wlr_scene_tree_create(&scene->tree);
+	guru_setup(dom0_tree);
+	lock_tree = wlr_scene_tree_create(dom0_tree);
 	if (lock_tree == NULL)
 		errx(1, "wlr_scene_tree_create lock_tree failed");
 	wlr_scene_node_set_enabled(&lock_tree->node, false);
-	panel_setup(&scene->tree);	/* above the lock: F9 and F10 open there */
+	panel_setup(dom0_tree);	/* above the lock: F9 and F10 open there */
 
 	/* Output layout. */
 	output_layout = wlr_output_layout_create(wl_dpy);
