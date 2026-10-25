@@ -1,0 +1,810 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_place -- the copy child's work for real (make check-backup-vm;
+ * doc/design-timemachine-place.md, "Copying", "The scrub", "Tests"):
+ * mon_place's place_run over the backup VM booted from the tree's signed
+ * image, a home image in a store beside this binary (XFS, reflink), its
+ * points cloned off it hour by hour, a place on an XFS image (and one on
+ * ext4, which cannot reflink).  Each copy is read back off the place,
+ * whole, and compared with its point.
+ *
+ *   first      the first copy whole, the anchor its point's clone
+ *   delta      the home changed: only what changed written, the copy
+ *              its point byte for byte, the sequence one up
+ *   behind     the clock behind the last copy: refused, nothing written
+ *   exists     this hour's copy there: refused, nothing replaced
+ *   anchor     the anchor not the record's: the next copy whole
+ *   gone       the base's manifest garbled on the place: not a copy, no
+ *              base, the next copy whole
+ *   unclean    a copy cut short, the base rotted since: read back, found,
+ *              the copy whole, the record clean after
+ *   scrub      the newest copy read whole; a block of it rotted: damaged,
+ *              its hour named
+ *   pre-move   killed after the publish, before the anchor moved: the old
+ *              pair still matches, the next copy a delta, its sequence
+ *              past the one published
+ *   post-move  killed after the anchor moved, before the record: the next
+ *              copy whole
+ *   renamed    the base and its manifest renamed to another hour's name:
+ *              its manifest does not open there, no base, the copy whole
+ *   thin       the keep set over the copies' hours: a month later, the
+ *              old hours unlinked with their manifests
+ *   progress   a reply limit (2.5 s) shorter than the copy (some 4 s):
+ *              PROGRESS keeps it
+ *   rewrap     a password change pending: the next job writes h1 then
+ *              h0; cut after h1, each opens with its own password
+ *   noreflink  an ext4 place: whole copies, one a day
+ *
+ * Root (the loop mounts that rot a copy), KVM, mkfs.xfs and mkfs.ext4,
+ * reflink where this binary is, or SKIP.
+ *
+ * usage: test_mon_place tree (its swm-vmm and signed backup blob)
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "lib/libsession/backup_vm.h"
+#include "lib/libsession/mon_place.h"
+#include "lib/libsession/mon_points.h"
+
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <linux/fs.h>		/* FICLONE */
+#include <linux/loop.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define MIB		(1024 * 1024)
+#define HOME_SIZE	(64 * MIB)
+#define BIG_SIZE	(1536LL * MIB)
+#define PLACE_SIZE	(2048LL * MIB)
+#define BIGPLACE_SIZE	(4096LL * MIB)
+#define LABEL		"home-marco"
+#define T0		1792900800	/* 2026-10-25T08Z, a whole hour */
+
+static int		 tests, failures, skipped;
+static const char	*tree;
+static char		 dir[PATH_MAX], place[2 * PATH_MAX], home[2 * PATH_MAX];
+static char		 vmlog[2 * PATH_MAX], mnt[2 * PATH_MAX];
+static char		 bigplace[2 * PATH_MAX], extplace[2 * PATH_MAX];
+static char		 big[2 * PATH_MAX];
+static char		 anchor[KEYS_POINT_NAME_LEN + 1];
+static struct keys_place_rec	rec;
+static int		 store = -1;
+static uint8_t		*rbuf, *pbuf;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+	fflush(stdout);
+}
+
+static int
+run(const char *const argv[])
+{
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execvp(argv[0], (char *const *)(uintptr_t)argv);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
+}
+
+/* len bytes of c at off in path. */
+static int
+fill(const char *path, off_t off, size_t len, int c)
+{
+	static char	b[MIB];
+	size_t		n;
+	int		fd, ok = 1;
+
+	memset(b, c, sizeof(b));
+	if ((fd = open(path, O_WRONLY)) < 0)
+		return (-1);
+	for (; len > 0 && ok; len -= n, off += (off_t)n) {
+		n = len < sizeof(b) ? len : sizeof(b);
+		ok = pwrite(fd, b, n, off) == (ssize_t)n;
+	}
+	ok = ok && fsync(fd) == 0;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/* The hour k hours after T0, as a point names it. */
+static void
+hour(int k, char out[16])
+{
+	memset(out, 0, 16);
+	(void)points_hour(T0 + (time_t)k * 3600, out);
+}
+
+/* The home cloned to the point for hour k: point.<k>, open read-only. */
+static int
+point_of(const char *img, int k)
+{
+	char	p[3 * PATH_MAX];
+	int	src, dst, fd;
+
+	(void)snprintf(p, sizeof(p), "%s/point.%d", dir, k);
+	(void)unlink(p);
+	if ((src = open(img, O_RDONLY)) < 0)
+		return (-1);
+	if ((dst = open(p, O_CREAT | O_EXCL | O_WRONLY, 0600)) < 0) {
+		(void)close(src);
+		return (-1);
+	}
+	fd = ioctl(dst, FICLONE, src) == 0 && fsync(dst) == 0 ? 0 : -1;
+	(void)close(src);
+	(void)close(dst);
+	return (fd == 0 ? open(p, O_RDONLY | O_CLOEXEC) : -1);
+}
+
+/* An XFS (or ext4) image of size at path, empty. */
+static int
+make_fs(const char *path, long long size, int ext4)
+{
+	int	fd;
+
+	if ((fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600)) < 0 ||
+	    ftruncate(fd, size) != 0 || close(fd) != 0)
+		return (-1);
+	if (ext4)
+		return (run((const char *[]){ "mkfs.ext4", "-q", "-F", path,
+		    NULL }) == 0 ? 0 : -1);
+	return (run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m",
+	    "reflink=1", path, NULL }) == 0 ? 0 : -1);
+}
+
+/* The file system UUID of img, by blkid. */
+static int
+fs_uuid(const char *img, char *out, size_t len)
+{
+	char	cmd[3 * PATH_MAX];
+	FILE	*f;
+	int	ok;
+
+	(void)snprintf(cmd, sizeof(cmd), "blkid -o value -s UUID %s", img);
+	if ((f = popen(cmd, "r")) == NULL)
+		return (-1);
+	ok = fgets(out, (int)len, f) != NULL;
+	(void)pclose(f);
+	if (!ok)
+		return (-1);
+	out[strcspn(out, "\n")] = '\0';
+	return (out[0] != '\0' ? 0 : -1);
+}
+
+/* The record for the place at img: a new place's keys, no anchor yet. */
+static int
+rec_for(struct keys_place_rec *r, const char *img)
+{
+	uint8_t	hk[KEYS_HOME_KEY_LEN];
+	char	uuid[64];
+
+	memset(r, 0, sizeof(*r));
+	memset(hk, 0x42, sizeof(hk));
+	r->kind = KEYS_PLACE_USB;
+	if (fs_uuid(img, uuid, sizeof(uuid)) != 0 ||
+	    keys_place_new(&r->place, hk, LABEL) != 0)
+		return (-1);
+	(void)snprintf(r->addr, sizeof(r->addr), "usb:%s/", uuid);
+	return (0);
+}
+
+/*
+ * One job on the place at img: the VM booted with img and the point
+ * (pfd, -1 for a scrub), place_run, the VM gone after.  ms 0: the limit
+ * as it is.
+ */
+static int
+job(const char *img, int mode, int pfd, int k, int ms,
+    struct place_out *o)
+{
+	struct backup_vm	vm;
+	struct place_job	j;
+	char			err[256];
+	int			dfd, lfd, afd, rc;
+
+	memset(o, 0, sizeof(*o));
+	if ((dfd = open(img, O_RDWR | O_CLOEXEC)) < 0 ||
+	    (lfd = open(vmlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	rc = backup_vm_start_tree(&vm, tree, dfd, pfd, lfd, err,
+	    sizeof(err));
+	(void)close(dfd);
+	(void)close(lfd);
+	if (rc != 0) {
+		printf("    %s\n", err);
+		return (-1);
+	}
+	if (ms > 0)
+		vm.ms = ms;
+	memset(&j, 0, sizeof(j));
+	j.mode = mode;
+	j.rec = rec;
+	j.point_fd = pfd;
+	hour(k, j.hour);
+	afd = openat(store, anchor, O_RDONLY | O_CLOEXEC);
+	j.anchor_fd = afd;
+	j.store_fd = store;
+	memcpy(j.anchor, anchor, sizeof(anchor));
+	j.now = T0 + (time_t)k * 3600 + 60;
+	rc = place_run(&vm, &j, o);
+	if (afd >= 0)
+		(void)close(afd);
+	backup_vm_kill(&vm);
+	return (rc);
+}
+
+/* What the monitor does with a result: the anchor's fields merged. */
+static void
+merge(const struct place_out *o)
+{
+	if (o->code == PLACE_COPIED)
+		rec.anchor = o->anchor;
+	if (o->clean)
+		rec.flags &= ~KEYS_PLACE_UNCLEAN;
+}
+
+/* A copy job for hour k, its point the home now; the record merged. */
+static int
+copy_at(const char *img, int k, struct place_out *o)
+{
+	int	pfd, rc;
+
+	if ((pfd = point_of(home, k)) < 0)
+		return (-1);
+	rc = job(img, PLACE_JOB_COPY, pfd, k, 0, o);
+	(void)close(pfd);
+	merge(o);
+	return (rc);
+}
+
+/*
+ * The copy of hour k at the place, read back whole off it, nothing
+ * cached, is the point of hour k byte for byte.
+ */
+static int
+copy_is(const char *img, int k)
+{
+	struct backup_vm	vm;
+	struct backup_reply	r;
+	char			h[16], name[KEYS_COPY_NAME_LEN + 1], p[3 *
+				    PATH_MAX], err[256];
+	char			uuid[64], got[BACKUP_UUID_TEXT];
+	uint32_t		g, n;
+	off_t			off, size;
+	int			dfd, lfd, pfd, ok;
+
+	hour(k, h);
+	(void)snprintf(p, sizeof(p), "%s/point.%d", dir, k);
+	if (keys_copy_name(rec.place.names, h, name) != 0 ||
+	    fs_uuid(img, uuid, sizeof(uuid)) != 0 ||
+	    (pfd = open(p, O_RDONLY)) < 0)
+		return (0);
+	size = lseek(pfd, 0, SEEK_END);
+	if ((dfd = open(img, O_RDWR | O_CLOEXEC)) < 0 ||
+	    (lfd = open(vmlog, O_WRONLY | O_APPEND | O_CLOEXEC)) < 0) {
+		(void)close(pfd);
+		return (0);
+	}
+	ok = backup_vm_start_tree(&vm, tree, dfd, -1, lfd, err,
+	    sizeof(err)) == 0;
+	(void)close(dfd);
+	(void)close(lfd);
+	ok = ok && backup_vm_mount_usb(&vm, uuid, "", &r, got) == BACKUP_OK;
+	for (off = 0; ok && off < size; off += n) {
+		n = size - off < (off_t)BACKUP_READ_MAX ? (uint32_t)(size -
+		    off) : BACKUP_READ_MAX;
+		ok = backup_vm_read(&vm, name, (uint64_t)off, n, rbuf, &g) ==
+		    BACKUP_OK && g == n && pread(pfd, pbuf, n, off) ==
+		    (ssize_t)n && memcmp(rbuf, pbuf, n) == 0;
+	}
+	if (ok)
+		(void)backup_vm_done(&vm);
+	backup_vm_kill(&vm);
+	(void)close(pfd);
+	return (ok);
+}
+
+/* The place at img loop-mounted at mnt, fn on the copy of hour k. */
+static int
+on_place(const char *img, int k, int (*fn)(int, const char *))
+{
+	struct loop_config	lc;
+	char			dev[64], h[16], name[KEYS_COPY_NAME_LEN + 1];
+	int			cfd, nr, lfd, ffd, dfd, ok = 0;
+
+	hour(k, h);
+	if (keys_copy_name(rec.place.names, h, name) != 0 ||
+	    (cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
+	(void)close(cfd);
+	(void)snprintf(dev, sizeof(dev), "/dev/loop%d", nr);
+	if (nr < 0 || (lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((ffd = open(img, O_RDWR | O_CLOEXEC)) < 0) {
+		(void)close(lfd);
+		return (-1);
+	}
+	memset(&lc, 0, sizeof(lc));
+	lc.fd = (unsigned int)ffd;
+	if (ioctl(lfd, LOOP_CONFIGURE, &lc) == 0) {
+		if (mount(dev, mnt, "xfs", 0, NULL) == 0) {
+			if ((dfd = open(mnt, O_RDONLY | O_DIRECTORY)) >= 0) {
+				ok = fn(dfd, name) == 0 && syncfs(dfd) == 0;
+				(void)close(dfd);
+			}
+			(void)umount(mnt);
+		}
+		(void)ioctl(lfd, LOOP_CLR_FD, 0);
+	}
+	(void)close(ffd);
+	(void)close(lfd);
+	return (ok ? 0 : -1);
+}
+
+/* A byte of the copy's data, in its first chunk, changed. */
+static int
+rot(int dfd, const char *name)
+{
+	int	fd, ok;
+
+	if ((fd = openat(dfd, name, O_WRONLY)) < 0)
+		return (-1);
+	ok = pwrite(fd, "rot!", 4, 4096) == 4 && fsync(fd) == 0;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/* The copy's manifest garbled: it no longer opens. */
+static int
+garble(int dfd, const char *name)
+{
+	char	mn[64];
+	int	fd, ok;
+
+	(void)snprintf(mn, sizeof(mn), "%s.m", name);
+	if ((fd = openat(dfd, mn, O_WRONLY)) < 0)
+		return (-1);
+	ok = pwrite(fd, "x", 1, 100) == 1 && fsync(fd) == 0;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/* The copy and its manifest renamed to hour 600's name. */
+static int
+rename_away(int dfd, const char *name)
+{
+	char	h[16], to[KEYS_COPY_NAME_LEN + 1], a[64], b[64];
+
+	hour(600, h);
+	if (keys_copy_name(rec.place.names, h, to) != 0)
+		return (-1);
+	(void)snprintf(a, sizeof(a), "%s.m", name);
+	(void)snprintf(b, sizeof(b), "%s.m", to);
+	return (renameat(dfd, name, dfd, to) == 0 &&
+	    renameat(dfd, a, dfd, b) == 0 ? 0 : -1);
+}
+
+/* How many copies (manifests) the place at img holds. */
+static int	ncopies;
+static int
+count(int dfd, const char *name)
+{
+	char	p[64];
+	int	k;
+
+	(void)name;
+	ncopies = 0;
+	for (k = -2; k < 24 * 40; k++) {
+		char	h[16], n[KEYS_COPY_NAME_LEN + 1];
+
+		hour(k, h);
+		if (keys_copy_name(rec.place.names, h, n) != 0)
+			return (-1);
+		(void)snprintf(p, sizeof(p), "%s.m", n);
+		if (faccessat(dfd, p, F_OK, 0) == 0)
+			ncopies++;
+	}
+	return (0);
+}
+
+static void
+legs_copies(void)
+{
+	struct place_out	o;
+	struct keys_place_anchor a;
+	char			keep[KEYS_POINT_NAME_LEN + 8];
+	int			rc;
+
+	rc = copy_at(place, 0, &o);
+	check(rc == PLACE_COPIED && o.whole && rec.anchor.seq == 1 &&
+	    faccessat(store, anchor, F_OK, 0) == 0 && copy_is(place, 0),
+	    "first: copied whole, the anchor set, the copy its point");
+
+	/* Two chunks of the home changed, one of them past its data. */
+	rc = fill(home, 3 * MIB + 100, 9000, 'q') == 0 &&
+	    fill(home, 40 * MIB, MIB, 'r') == 0 ? copy_at(place, 1, &o) : -1;
+	check(rc == PLACE_COPIED && !o.whole && o.written > 0 &&
+	    o.written <= 2 * MIB + 9000 && rec.anchor.seq == 2 &&
+	    copy_is(place, 1) && copy_is(place, 0),
+	    "delta: only what changed written, the copy its point, the "
+	    "first as it was");
+
+	rc = copy_at(place, -1, &o);
+	check(rc == PLACE_BEHIND && rec.anchor.seq == 2,
+	    "behind: the clock behind the last copy, refused");
+	rc = copy_at(place, 1, &o);
+	check(rc == PLACE_EXISTS && copy_is(place, 1),
+	    "exists: this hour's copy there, refused, kept");
+
+	rec.anchor.ino ^= 1;
+	rc = fill(home, 5 * MIB, 4096, 's') == 0 ? copy_at(place, 2, &o) :
+	    -1;
+	check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+	    "the anchor is not the record's") != NULL && copy_is(place, 2),
+	    "anchor: not the record's, the copy whole");
+
+	rc = on_place(place, 2, garble) == 0 && fill(home, 6 * MIB, 4096,
+	    't') == 0 ? copy_at(place, 3, &o) : -1;
+	check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+	    "the last copy is gone") != NULL && copy_is(place, 3),
+	    "gone: the base's manifest garbled, no base, the copy whole");
+
+	rec.flags |= KEYS_PLACE_UNCLEAN;
+	rc = on_place(place, 3, rot) == 0 && fill(home, 7 * MIB, 4096,
+	    'u') == 0 ? copy_at(place, 4, &o) : -1;
+	{
+		char	h3[16];
+
+		hour(3, h3);
+		check(rc == PLACE_COPIED && o.whole &&
+		    strcmp(o.bad, h3) == 0 &&
+		    (rec.flags & KEYS_PLACE_UNCLEAN) == 0 &&
+		    copy_is(place, 4),
+		    "unclean: the rotted base found, the copy whole, the "
+		    "record clean");
+	}
+
+	rc = job(place, PLACE_JOB_SCRUB, -1, 4, 0, &o);
+	check(rc == PLACE_SCRUBBED && o.clean,
+	    "scrub: the newest copy read back whole");
+	rc = on_place(place, 4, rot) == 0 ?
+	    job(place, PLACE_JOB_SCRUB, -1, 4, 0, &o) : -1;
+	{
+		char	h4[16];
+
+		hour(4, h4);
+		check(rc == PLACE_DAMAGED && strcmp(o.bad, h4) == 0,
+		    "scrub: a rotted block found, its copy's hour named");
+	}
+	/* The newest is damaged: the next copy whole (the monitor's rule). */
+	memset(&rec.anchor, 0, sizeof(rec.anchor));
+	rc = fill(home, 8 * MIB, 4096, 'v') == 0 ? copy_at(place, 5, &o) :
+	    -1;
+	check(rc == PLACE_COPIED && o.whole && copy_is(place, 5),
+	    "scrub: the copy after a damaged one whole");
+
+	/* Killed after the publish, before the anchor moved. */
+	a = rec.anchor;
+	(void)snprintf(keep, sizeof(keep), "%s.keep", anchor);
+	rc = linkat(store, anchor, store, keep, 0) == 0 &&
+	    fill(home, 9 * MIB, 4096, 'w') == 0 ? copy_at(place, 6, &o) : -1;
+	rc = rc == PLACE_COPIED && renameat(store, keep, store, anchor) == 0;
+	rec.anchor = a;
+	{
+		uint64_t	pub = o.anchor.seq;
+
+		rc = rc && fill(home, 10 * MIB, 4096, 'x') == 0 ?
+		    copy_at(place, 7, &o) : -1;
+		check(rc == PLACE_COPIED && !o.whole && rec.anchor.seq > pub &&
+		    copy_is(place, 7) && copy_is(place, 6),
+		    "pre-move: the old pair still matches, a delta, its "
+		    "sequence past the one published");
+	}
+
+	/* Killed after the anchor moved, before the record was written. */
+	a = rec.anchor;
+	rc = fill(home, 11 * MIB, 4096, 'y') == 0 ? copy_at(place, 8, &o) :
+	    -1;
+	rec.anchor = a;
+	rc = rc == PLACE_COPIED && fill(home, 12 * MIB, 4096, 'z') == 0 ?
+	    copy_at(place, 9, &o) : -1;
+	check(rc == PLACE_COPIED && o.whole && copy_is(place, 9),
+	    "post-move: the anchor not the record's, the next copy whole");
+
+	/* The base renamed to another hour: no copy, no base. */
+	rc = on_place(place, 9, rename_away) == 0 && fill(home, 14 * MIB,
+	    4096, '2') == 0 ? copy_at(place, 10, &o) : -1;
+	check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+	    "the last copy is gone") != NULL && copy_is(place, 10),
+	    "renamed: the base renamed to another hour, not a copy, the "
+	    "copy whole");
+
+	/* A month on: the hourly copies of day one thinned. */
+	rc = fill(home, 13 * MIB, 4096, '1') == 0 ?
+	    copy_at(place, 24 * 30, &o) : -1;
+	check(rc == PLACE_COPIED && o.thinned >= 5 &&
+	    on_place(place, 0, count) == 0 && ncopies >= 1 &&
+	    ncopies <= 4 && copy_is(place, 24 * 30),
+	    "thin: the keep set's, a month on, the old hours unlinked");
+}
+
+/*
+ * A password change (D19): the record pending, the new header in it; the
+ * next job writes h1 then h0, each the record's, the new password opens
+ * both and the old one neither; a job cut after h1 leaves h0 the old,
+ * each opening with its own password, and the next finishes it.
+ */
+static int
+hdr_opens(const char *img, const char *name, const char *pass, uint64_t gen)
+{
+	struct backup_vm	vm;
+	struct backup_reply	r;
+	struct keys_place	p;
+	uint8_t			h[KEYS_PLACE_HDR_LEN];
+	char			uuid[64], got[BACKUP_UUID_TEXT], err[256];
+	size_t			len;
+	int			dfd, lfd, ok;
+
+	if (fs_uuid(img, uuid, sizeof(uuid)) != 0 ||
+	    (dfd = open(img, O_RDWR | O_CLOEXEC)) < 0 ||
+	    (lfd = open(vmlog, O_WRONLY | O_APPEND | O_CLOEXEC)) < 0)
+		return (0);
+	ok = backup_vm_start_tree(&vm, tree, dfd, -1, lfd, err,
+	    sizeof(err)) == 0;
+	(void)close(dfd);
+	(void)close(lfd);
+	ok = ok && backup_vm_mount_usb(&vm, uuid, "", &r, got) == BACKUP_OK &&
+	    backup_vm_get(&vm, name, h, sizeof(h), &len) == BACKUP_OK &&
+	    len == sizeof(h) && keys_place_open(h, len, pass, NULL, &p) == 0 &&
+	    p.gen == gen;
+	if (ok)
+		(void)backup_vm_done(&vm);
+	backup_vm_kill(&vm);
+	explicit_bzero(&p, sizeof(p));
+	return (ok);
+}
+
+/* The header under pass for p, into the place as name (the job's PUT). */
+static int
+hdr_put(const char *img, const char *name, const uint8_t *h)
+{
+	struct backup_vm	vm;
+	struct backup_reply	r;
+	char			uuid[64], got[BACKUP_UUID_TEXT], err[256];
+	int			dfd, lfd, ok;
+
+	if (fs_uuid(img, uuid, sizeof(uuid)) != 0 ||
+	    (dfd = open(img, O_RDWR | O_CLOEXEC)) < 0 ||
+	    (lfd = open(vmlog, O_WRONLY | O_APPEND | O_CLOEXEC)) < 0)
+		return (0);
+	ok = backup_vm_start_tree(&vm, tree, dfd, -1, lfd, err,
+	    sizeof(err)) == 0;
+	(void)close(dfd);
+	(void)close(lfd);
+	ok = ok && backup_vm_mount_usb(&vm, uuid, "", &r, got) == BACKUP_OK &&
+	    backup_vm_put(&vm, name, h, KEYS_PLACE_HDR_LEN) == BACKUP_OK;
+	if (ok)
+		(void)backup_vm_done(&vm);
+	backup_vm_kill(&vm);
+	return (ok);
+}
+
+static void
+leg_rewrap(void)
+{
+	struct keys_place	p;
+	struct place_out	o;
+	uint8_t			h[KEYS_PLACE_HDR_LEN];
+	uint64_t		g0, g1;
+	int			rc, ok;
+
+	/* The place's headers as place init left them: the old password. */
+	p = rec.place;
+	memset(p.home, 0x42, sizeof(p.home));
+	(void)snprintf(p.label, sizeof(p.label), "%s", LABEL);
+	g0 = p.gen;
+	ok = keys_place_header(&p, "old-pass", h, sizeof(h)) == sizeof(h) &&
+	    hdr_put(place, "h1", h) && hdr_put(place, "h0", h);
+	/* The change: the record pending, the new header in it. */
+	memcpy(rec.old, rec.place.master, sizeof(rec.old));
+	ok = ok && keys_place_rekey(&p) == 0 &&
+	    keys_place_header(&p, "new-pass", rec.hdr, sizeof(rec.hdr)) ==
+	    sizeof(rec.hdr);
+	g1 = p.gen;
+	memcpy(rec.place.master, p.master, sizeof(p.master));
+	rec.place.gen = g1;
+	rec.flags |= KEYS_PLACE_PENDING;
+	check(ok && g1 == g0 + 1, "rewrap: the record pending, the new "
+	    "header in it");
+
+	/* Cut after h1: h1 the new, h0 the old, each its own password's. */
+	ok = hdr_put(place, "h1", rec.hdr);
+	check(ok && hdr_opens(place, "h1", "new-pass", g1) &&
+	    hdr_opens(place, "h0", "old-pass", g0) &&
+	    !hdr_opens(place, "h0", "new-pass", g1),
+	    "rewrap: cut after h1, each header opens with its own password");
+
+	rc = job(place, PLACE_JOB_SCRUB, -1, 24 * 30, 0, &o);
+	check((rc == PLACE_SCRUBBED || rc == PLACE_DAMAGED) &&
+	    o.rewrapped == g1 && hdr_opens(place, "h1", "new-pass", g1) &&
+	    hdr_opens(place, "h0", "new-pass", g1) &&
+	    !hdr_opens(place, "h0", "old-pass", g0),
+	    "rewrap: the next job writes h1 and h0, the new password's");
+	rec.flags &= ~KEYS_PLACE_PENDING;
+	memset(rec.old, 0, sizeof(rec.old));
+	memset(rec.hdr, 0, sizeof(rec.hdr));
+	explicit_bzero(&p, sizeof(p));
+	explicit_bzero(h, sizeof(h));
+}
+
+static void
+leg_progress(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	int			pfd, rc = -1;
+
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "b1g0b1g0b1g0b1g0"
+	    "b1g0b1g0b1g0b1g0");
+	if (rec_for(&rec, bigplace) == 0 && (pfd = point_of(big, 0)) >= 0) {
+		rc = job(bigplace, PLACE_JOB_COPY, pfd, 0, 2500, &o);
+		(void)close(pfd);
+	}
+	check(rc == PLACE_COPIED && o.whole && o.written >= BIG_SIZE / 2,
+	    "progress: a copy longer than the reply limit, kept alive");
+	if (rc != PLACE_COPIED)
+		printf("    %d: %s\n", rc, o.why);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
+static void
+leg_noreflink(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	int			rc = -1, rc2 = -1;
+
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "e4e4e4e4e4e4e4e4"
+	    "e4e4e4e4e4e4e4e4");
+	if (rec_for(&rec, extplace) == 0) {
+		rc = copy_at(extplace, 0, &o);
+		rc2 = rc == PLACE_COPIED && o.noreflink && o.whole ?
+		    copy_at(extplace, 1, &o) : -1;
+	}
+	check(rc == PLACE_COPIED && rc2 == PLACE_SKIPPED,
+	    "noreflink: an ext4 place, a whole copy, the next that day "
+	    "skipped");
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
+int
+main(int argc, char **argv)
+{
+	char		 self[PATH_MAX];
+	const char	*strict;
+	int		 fd, k;
+
+	printf("the copy child's work, for real:\n");
+	(void)signal(SIGPIPE, SIG_IGN);
+	if (argc != 2) {
+		fprintf(stderr, "usage: test_mon_place tree\n");
+		return (1);
+	}
+	tree = argv[1];
+	(void)snprintf(self, sizeof(self), "%s", argv[0]);
+	(void)snprintf(dir, sizeof(dir), "%s/mon-place.XXXXXX", dirname(self));
+	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
+	    run((const char *[]){ "mkfs.ext4", "-V", NULL }) != 0 ||
+	    mkdtemp(dir) == NULL) {
+		printf("  SKIP: needs root, /dev/kvm, mkfs.xfs and mkfs.ext4\n");
+		skipped++;
+		goto done;
+	}
+	(void)snprintf(place, sizeof(place), "%s/place.img", dir);
+	(void)snprintf(bigplace, sizeof(bigplace), "%s/bigplace.img", dir);
+	(void)snprintf(extplace, sizeof(extplace), "%s/ext4.img", dir);
+	(void)snprintf(home, sizeof(home), "%s/home", dir);
+	(void)snprintf(big, sizeof(big), "%s/big", dir);
+	(void)snprintf(vmlog, sizeof(vmlog), "%s/vm.log", dir);
+	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", dir);
+	(void)snprintf(anchor, sizeof(anchor), "%s",
+	    "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0");
+	if ((rbuf = malloc(BACKUP_READ_MAX)) == NULL ||
+	    (pbuf = malloc(BACKUP_READ_MAX)) == NULL)
+		return (1);
+	/* The store is this directory: a clone must work here. */
+	if ((store = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    mkdir(mnt, 0700) != 0 ||
+	    (fd = open(home, O_CREAT | O_RDWR, 0600)) < 0 ||
+	    ftruncate(fd, HOME_SIZE) != 0 || close(fd) != 0 ||
+	    fill(home, 0, 4 * MIB, 'a') == -1 ||
+	    fill(home, 20 * MIB, 4096, 'b') == -1 ||
+	    (fd = open(big, O_CREAT | O_RDWR, 0600)) < 0 ||
+	    ftruncate(fd, BIG_SIZE) != 0 || close(fd) != 0 ||
+	    fill(big, 0, BIG_SIZE, 'g') == -1 ||
+	    (k = point_of(home, -99)) < 0) {
+		printf("  SKIP: no reflink where this binary is\n");
+		skipped++;
+		goto clean;
+	}
+	(void)close(k);
+	if (make_fs(place, PLACE_SIZE, 0) != 0 ||
+	    make_fs(bigplace, BIGPLACE_SIZE, 0) != 0 ||
+	    make_fs(extplace, PLACE_SIZE, 1) != 0 || rec_for(&rec, place) != 0) {
+		check(0, "rig: the places' file systems, the record");
+		goto clean;
+	}
+	legs_copies();
+	leg_rewrap();
+	leg_progress();
+	leg_noreflink();
+	if (failures > 0)
+		printf("  (the VMs' log: %s)\n", vmlog);
+clean:
+	if (failures == 0) {
+		char	cmd[3 * PATH_MAX];
+
+		(void)snprintf(cmd, sizeof(cmd), "%s", dir);
+		(void)run((const char *[]){ "rm", "-rf", "--one-file-system",
+		    cmd, NULL });
+	}
+done:
+	explicit_bzero(&rec, sizeof(rec));
+	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
+	    skipped);
+	if (failures > 0)
+		return (1);
+	strict = getenv("FAIL_ON_SKIP");
+	return (skipped > 0 && strict != NULL && strcmp(strict, "1") == 0);
+}

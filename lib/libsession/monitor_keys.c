@@ -40,6 +40,7 @@ _Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -423,6 +424,79 @@ monitor_keys_kernels(char *name, uint8_t *key, size_t keylen)
 	    keys_data_key(ms->master, name, key) != 0)
 		return (-1);
 	return (0);
+}
+
+int
+monitor_keys_place(int storefd, struct keys_place_rec *r)
+{
+	uint8_t	 blob[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN + 1], *pt;
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	 ptlen;
+	ssize_t	 n;
+	int	 fd, rv = -1;
+
+	memset(r, 0, sizeof(*r));
+	if (!monitor_keys_have())
+		return (1);
+	if (keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0)
+		return (-1);
+	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
+	if ((fd = openat(storefd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 1 : -1);
+	n = read(fd, blob, sizeof(blob));
+	(void)close(fd);
+	if (n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) &&
+	    keys_blob_open(ms->master, name, blob, (size_t)n, &pt, &ptlen) ==
+	    0 && ptlen == KEYS_PLACE_REC_LEN &&
+	    keys_place_rec_parse(pt, r) == 0)
+		rv = r->kind == KEYS_PLACE_NONE ? 1 : 0;
+	explicit_bzero(blob, sizeof(blob));	/* held the place's keys */
+	if (rv != 0)
+		explicit_bzero(r, sizeof(*r));
+	return (rv);
+}
+
+int
+monitor_keys_place_write(int storefd, const struct keys_place_rec *r)
+{
+	uint8_t	 pt[KEYS_PLACE_REC_LEN];
+	uint8_t	 env[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN];
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	char	 tmp[KEYS_BLOB_NAME_LEN + sizeof(".new")];
+	size_t	 len = 0;
+	int	 fd = -1, rv = -1;
+
+	if (!monitor_keys_have() ||
+	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0)
+		return (-1);
+	(void)snprintf(tmp, sizeof(tmp), "%s.new", name);
+	if (keys_place_rec_build(r, pt) == 0)
+		len = keys_blob_seal(ms->master, name, pt, sizeof(pt), env,
+		    sizeof(env));
+	explicit_bzero(pt, sizeof(pt));
+	if (len != sizeof(env))
+		goto out;
+	(void)unlinkat(storefd, tmp, 0);
+	if ((fd = openat(storefd, tmp, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0 ||
+	    write(fd, env, len) != (ssize_t)len || fsync(fd) != 0)
+		goto out;
+	if (close(fd) != 0) {
+		fd = -1;
+		goto out;
+	}
+	fd = -1;
+	if (renameat(storefd, tmp, storefd, name) != 0 || fsync(storefd) != 0)
+		goto out;
+	rv = 0;
+out:
+	if (fd >= 0)
+		(void)close(fd);
+	if (rv != 0)
+		(void)unlinkat(storefd, tmp, 0);
+	explicit_bzero(env, sizeof(env));
+	return (rv);
 }
 
 void

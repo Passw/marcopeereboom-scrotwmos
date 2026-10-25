@@ -152,6 +152,22 @@ int	monitor_keys_swap(int storefd, uint8_t *key, size_t keylen);
  */
 int	monitor_keys_kernels(char *name, uint8_t *key, size_t keylen);
 
+struct keys_place_rec;
+/*
+ * The world's backup place record (KEYS_BLOB_PLACE; doc/design-timemachine-
+ * place.md, "The place record"), named by the held master, in the image
+ * store open as storefd, into *r.  0 with r's kind not KEYS_PLACE_NONE; 1
+ * for "none", no blob, or no master held (no world); -1 for a blob that
+ * does not open or is not KEYS_PLACE_REC_LEN.  r zeroed unless 0.  Caller
+ * wipes r.
+ */
+int	monitor_keys_place(int storefd, struct keys_place_rec *r);
+/*
+ * r sealed under the held master into the store: a new file, fsynced,
+ * renamed over the record, the store fsynced; its one size.  The caller
+ * gives the store its one time back.  0, or -1.
+ */
+int	monitor_keys_place_write(int storefd, const struct keys_place_rec *r);
 /* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 

@@ -398,6 +398,11 @@ $(B)/test_place_tool: test_place_tool.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | 
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_place_tool.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
+# The copy child's work on the backup VM (make check-backup-vm).
+$(B)/test_mon_place: test_mon_place.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_mon_place.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+
 $(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfx.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
@@ -2595,12 +2600,15 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 # KVM, mkfs.xfs and device-mapper, as root (sudo -n: the place mounted
 # and put under dm-error).  The top Makefile's check-backup-vm builds the
 # VMM, swm-backup and the image.
-check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool
+check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place
 	@echo "=== Running test_backup_vm ==="
 	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
 	    $(abspath ..)
 	@echo "=== Running test_place_tool ==="
 	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_place_tool \
+	    $(abspath ..)
+	@echo "=== Running test_mon_place ==="
+	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_mon_place \
 	    $(abspath ..)
 
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \

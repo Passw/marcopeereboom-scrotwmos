@@ -1,0 +1,774 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * mon_place.c -- the copy child's work (mon_place.h).  The steps are the
+ * design's ("Copying"): the anchor's pair checked; the place mounted;
+ * its copies listed by their manifests; the base the record names, its
+ * sealed manifest held to the record's hash; the runs a copy writes;
+ * the new manifest, its chunks hashed off the point; COPY; every chunk
+ * the copy wrote read back off the place and checked; PUBLISH; the
+ * anchor moved; the copies thinned by the keep set.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+
+#include <linux/fs.h>
+
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "lib/libsession/mon_place.h"
+#include "lib/libsession/mon_points.h"
+
+_Static_assert(BACKUP_COPY_NAME == KEYS_COPY_NAME_LEN,
+    "the wire's copy name is keys_copy_name's");
+_Static_assert(BACKUP_READ_MAX % KEYS_CHUNK == 0,
+    "a READ holds whole chunks");
+
+/* The most copies one place lists: a points' keep set's worth, and room. */
+#define PLACE_COPIES_MAX	POINTS_MAX
+
+/* A copy on the place, as its manifest says. */
+struct copy {
+	char		name[KEYS_COPY_NAME_LEN + 1];
+	char		hour[16];
+	time_t		t;
+	uint64_t	seq;
+};
+
+/* A job's working state. */
+struct work {
+	struct backup_vm	*vm;
+	const struct place_job	*j;
+	struct place_out	*o;
+	uint8_t			*man;		/* a GET's, BACKUP_PAYLOAD_MAX */
+	struct copy		 c[PLACE_COPIES_MAX];
+	size_t			 nc;
+	/* The base: its manifest's plaintext, kept (in base_buf). */
+	uint8_t			*base_buf;
+	struct keys_manifest	 bm;
+	const uint8_t		*bruns, *bchunks;
+	int			 have_base;
+	/* What the copy writes, and the new manifest. */
+	struct backup_range	*r;
+	size_t			 nr, rcap;
+	uint64_t		*runs;		/* off, len pairs */
+	size_t			 nruns, runcap;
+	uint8_t			*chunks;	/* the new hashes */
+	uint8_t			*touched;	/* a chunk the copy rewrote */
+	uint64_t		 size, nchunks;
+	uint8_t			*buf;		/* BACKUP_READ_MAX */
+	const char		*stage;		/* the command a reply is for */
+};
+
+static const char *const	code_names[PLACE_CODES] = {
+	"copied", "scrubbed", "today's copy is there (no reflink)",
+	"absent", "refused", "locked by another box", "full",
+	"another writer", "the clock is behind the last copy",
+	"this hour's copy is there", "a copy damaged", "unreachable",
+	"failed"
+};
+
+const char *
+place_code_name(int code)
+{
+	return (code >= 0 && code < PLACE_CODES ? code_names[code] : "?");
+}
+
+/* The job's end: code, and its words. */
+static int
+end(struct work *w, int code, const char *why)
+{
+	w->o->code = code;
+	if (why == NULL && code == PLACE_UNREACHABLE && w->stage != NULL)
+		(void)snprintf(w->o->why, sizeof(w->o->why),
+		    "unreachable: no reply to %s", w->stage);
+	else if (why != NULL)
+		(void)snprintf(w->o->why, sizeof(w->o->why), "%s", why);
+	else
+		(void)snprintf(w->o->why, sizeof(w->o->why), "%s",
+		    place_code_name(code));
+	return (code);
+}
+
+/* A VM reply's code as the job's. */
+static int
+code_of(int rc)
+{
+	switch (rc) {
+	case BACKUP_OK:
+		return (PLACE_COPIED);
+	case BACKUP_EXISTS:
+		return (PLACE_EXISTS);
+	case BACKUP_FULL:
+		return (PLACE_FULL);
+	case BACKUP_REFUSED:
+		return (PLACE_REFUSED);
+	case BACKUP_ABSENT:
+		return (PLACE_ABSENT);
+	case BACKUP_LOCKED:
+		return (PLACE_LOCKED);
+	case BACKUP_OTHER:
+		return (PLACE_WRITER);
+	case -1:
+		return (PLACE_UNREACHABLE);
+	default:
+		return (PLACE_FAILED);
+	}
+}
+
+static uint64_t
+get64le(const uint8_t *p)
+{
+	uint64_t	v;
+
+	memcpy(&v, p, sizeof(v));
+	return (le64toh(v));
+}
+
+/*
+ * MOUNT the place the record names: "usb:<UUID>/<path>".  The probe's
+ * flags say whether it can reflink.
+ */
+static int
+mount_place(struct work *w)
+{
+	struct backup_reply	 r;
+	const char		*a = w->j->rec.addr, *slash;
+	char			 uuid[BACKUP_UUID_TEXT], got[BACKUP_UUID_TEXT];
+	int			 rc;
+
+	if (w->j->rec.kind != KEYS_PLACE_USB || strncmp(a, "usb:", 4) != 0 ||
+	    (slash = strchr(a + 4, '/')) == NULL ||
+	    (size_t)(slash - (a + 4)) >= sizeof(uuid) || slash == a + 4)
+		return (end(w, PLACE_FAILED, "the record's address is not a "
+		    "USB place's"));
+	memcpy(uuid, a + 4, (size_t)(slash - (a + 4)));
+	uuid[slash - (a + 4)] = '\0';
+	w->stage = "MOUNT";
+	rc = backup_vm_mount_usb(w->vm, uuid, slash + 1, &r, got);
+	if (rc != BACKUP_OK)
+		return (end(w, code_of(rc), NULL));
+	w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
+	w->o->free = r.a;
+	return (PLACE_COPIED);
+}
+
+/*
+ * GET a copy's manifest and open it under the manifest key, bound to its
+ * name: into w->man, m and its runs and chunks pointing there.  sha the
+ * sealed bytes' SHA-512, as the place holds them, before the open
+ * rewrites them.  0, or -1: not a copy.
+ */
+static int
+manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
+    struct keys_manifest *m, const uint8_t **runs, const uint8_t **chunks,
+    uint8_t sha[KEYS_PLACE_MAN_HASH_LEN])
+{
+	char	 mn[BACKUP_NAME_MAX];
+	uint8_t	*pt;
+	size_t	 len, ptlen;
+
+	(void)snprintf(mn, sizeof(mn), "%s.m", name);
+	w->stage = "GET";
+	if (backup_vm_get(w->vm, mn, into, cap, &len) != BACKUP_OK)
+		return (-1);
+	if (sha != NULL)
+		keys_place_man_hash(into, len, sha);
+	if (keys_blob_open(w->j->rec.place.manifest, name, into, len, &pt,
+	    &ptlen) != 0 || keys_manifest_parse(pt, ptlen, m, runs, chunks) !=
+	    0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The place's copies: each name LIST gives whose manifest opens, by its
+ * manifest's hour and sequence.  The newest's hour into o->last.
+ */
+static int
+list_copies(struct work *w)
+{
+	struct keys_manifest	 m;
+	const uint8_t		*runs, *chunks;
+	char			*names;
+	size_t			 len, i, n;
+	uint64_t		 best = 0;
+	int			 rc;
+
+	w->stage = "LIST";
+	if ((rc = backup_vm_list(w->vm, &len)) != BACKUP_OK)
+		return (end(w, code_of(rc), NULL));
+	if ((names = malloc(len + 1)) == NULL)
+		return (end(w, PLACE_FAILED, "no memory"));
+	memcpy(names, w->vm->buf, len);
+	names[len] = '\0';
+	w->nc = 0;
+	for (i = 0; i < len; i += n + 1) {
+		n = strnlen(names + i, len - i);
+		if (!backup_copy_name_ok(names + i) ||
+		    w->nc == PLACE_COPIES_MAX)
+			continue;
+		if (manifest_get(w, names + i, w->man, BACKUP_PAYLOAD_MAX, &m,
+		    &runs, &chunks, NULL) != 0 ||
+		    points_hour_parse(m.hour, &w->c[w->nc].t) != 0 ||
+		    m.seq == 0)
+			continue;	/* not a copy: never a base, never kept */
+		memcpy(w->c[w->nc].name, names + i, KEYS_COPY_NAME_LEN + 1);
+		memcpy(w->c[w->nc].hour, m.hour, sizeof(m.hour));
+		w->c[w->nc].seq = m.seq;
+		if (m.seq > best) {
+			best = m.seq;
+			memcpy(w->o->last, m.hour, sizeof(w->o->last));
+		}
+		w->nc++;
+	}
+	free(names);
+	return (PLACE_COPIED);
+}
+
+/* The highest sequence of the place's copies, 0 for none. */
+static uint64_t
+seq_max(const struct work *w)
+{
+	uint64_t	s = 0;
+	size_t		i;
+
+	for (i = 0; i < w->nc; i++)
+		if (w->c[i].seq > s)
+			s = w->c[i].seq;
+	return (s);
+}
+
+/*
+ * Read every chunk of copy name that its manifest's runs touch back off
+ * the place, nothing cached, and check it: 0, or the first bad chunk's
+ * index plus one.  -1 when the VM did not answer.
+ */
+static long long
+check_chunks(struct work *w, const char *name, uint64_t size,
+    const uint8_t *runs, uint32_t nruns, const uint8_t *chunks,
+    const uint8_t *only)
+{
+	uint8_t		h[KEYS_CHUNK_HASH_LEN];
+	uint64_t	off, end_, c, last = UINT64_MAX, cs, ce;
+	uint32_t	i, got;
+	int		rc;
+
+	for (i = 0; i < nruns; i++) {
+		off = get64le(runs + 16 * (size_t)i);
+		end_ = off + get64le(runs + 16 * (size_t)i + 8);
+		for (c = off / KEYS_CHUNK; c * KEYS_CHUNK < end_; c++) {
+			if (c == last || (only != NULL && !only[c]))
+				continue;
+			last = c;
+			w->stage = "READ";
+			cs = c * KEYS_CHUNK;
+			ce = cs + KEYS_CHUNK < size ? cs + KEYS_CHUNK : size;
+			rc = backup_vm_read(w->vm, name, cs, (uint32_t)(ce -
+			    cs), w->buf, &got);
+			if (rc == -1)
+				return (-1);
+			if (rc != BACKUP_OK || got != ce - cs)
+				return ((long long)c + 1);
+			keys_chunk_hash(w->buf, (size_t)(ce - cs), h);
+			if (memcmp(h, chunks + c * KEYS_CHUNK_HASH_LEN,
+			    sizeof(h)) != 0)
+				return ((long long)c + 1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * The base: the copy the record's anchor names, there, its sealed
+ * manifest the record's.  0 with w's base set; 1, none (a whole copy,
+ * said in o->why); -1, the VM gone.
+ */
+static int
+find_base(struct work *w, const char **whole)
+{
+	const struct keys_place_anchor	*a = &w->j->rec.anchor;
+	uint8_t				 sha[KEYS_PLACE_MAN_HASH_LEN];
+	struct statx			 sx;
+	size_t				 i;
+	long long			 bad;
+
+	*whole = NULL;
+	if (a->copy[0] == '\0') {
+		*whole = "the first copy";
+		return (1);
+	}
+	if (w->j->anchor_fd < 0 || statx(w->j->anchor_fd, "", AT_EMPTY_PATH,
+	    STATX_INO | STATX_SIZE | STATX_BTIME, &sx) != 0 ||
+	    (sx.stx_mask & STATX_BTIME) == 0 || sx.stx_ino != a->ino ||
+	    sx.stx_size != a->size || sx.stx_btime.tv_sec != a->btime ||
+	    sx.stx_btime.tv_nsec != a->btime_ns) {
+		*whole = "the anchor is not the record's";
+		return (1);
+	}
+	for (i = 0; i < w->nc; i++)
+		if (strcmp(w->c[i].name, a->copy) == 0)
+			break;
+	if (i == w->nc) {
+		*whole = "the last copy is gone";
+		return (1);
+	}
+	if (manifest_get(w, a->copy, w->base_buf, BACKUP_PAYLOAD_MAX, &w->bm,
+	    &w->bruns, &w->bchunks, sha) != 0 ||
+	    memcmp(sha, a->man, sizeof(sha)) != 0 ||
+	    w->bm.seq != a->seq || strcmp(w->bm.hour, a->hour) != 0) {
+		*whole = "the last copy differs";
+		return (1);
+	}
+	/* Cut short last time: the base read back whole before it is used. */
+	if (w->j->rec.flags & KEYS_PLACE_UNCLEAN) {
+		if ((bad = check_chunks(w, a->copy, w->bm.size, w->bruns,
+		    w->bm.nruns, w->bchunks, NULL)) < 0)
+			return (-1);
+		if (bad > 0) {
+			memcpy(w->o->bad, a->hour, sizeof(w->o->bad));
+			*whole = "the last copy is damaged";
+			return (1);
+		}
+	}
+	w->have_base = 1;
+	return (0);
+}
+
+/* points_ranges' callback: a run the copy writes. */
+static int
+range_add(void *arg, uint64_t off, uint64_t len, int data)
+{
+	struct work		*w = arg;
+	struct backup_range	*n;
+
+	if (w->nr == w->rcap) {
+		if (w->rcap >= (BACKUP_PAYLOAD_MAX / 2) / sizeof(*n) ||
+		    (n = reallocarray(w->r, w->rcap ? w->rcap * 2 : 1024,
+		    sizeof(*n))) == NULL)
+			return (-1);
+		w->r = n;
+		w->rcap = w->rcap ? w->rcap * 2 : 1024;
+	}
+	memset(&w->r[w->nr], 0, sizeof(w->r[w->nr]));
+	w->r[w->nr].off = off;
+	w->r[w->nr].len = len;
+	w->r[w->nr].data = data ? 1 : 0;
+	w->nr++;
+	return (0);
+}
+
+/* The point's data runs (where it is not a hole), the manifest's. */
+static int
+data_runs(struct work *w)
+{
+	off_t		d, h = 0;
+	uint64_t	*n;
+	int		fd = w->j->point_fd;
+
+	w->nruns = 0;
+	while ((uint64_t)h < w->size) {
+		if ((d = lseek(fd, h, SEEK_DATA)) < 0) {
+			if (errno == ENXIO)
+				break;
+			return (-1);
+		}
+		if ((h = lseek(fd, d, SEEK_HOLE)) < 0)
+			return (-1);
+		if (w->nruns == KEYS_MANIFEST_RUNS_MAX)
+			return (-1);
+		if (w->nruns == w->runcap) {
+			if ((n = reallocarray(w->runs, w->runcap ? w->runcap *
+			    2 : 1024, 2 * sizeof(*n))) == NULL)
+				return (-1);
+			w->runs = n;
+			w->runcap = w->runcap ? w->runcap * 2 : 1024;
+		}
+		w->runs[2 * w->nruns] = (uint64_t)d;
+		w->runs[2 * w->nruns + 1] = (uint64_t)(h - d);
+		w->nruns++;
+	}
+	return (0);
+}
+
+/*
+ * The new manifest's hashes: a chunk the point's data does not touch is
+ * a hole, all zeros; one the copy rewrote (any run, or the size moved
+ * under it), or with no base, hashed off the point; any other carried
+ * from the base's manifest, which the record's hash held.
+ */
+static int
+hash_chunks(struct work *w)
+{
+	uint8_t		*data;
+	uint64_t	 c, off, end_, bsize = w->have_base ? w->bm.size : 0;
+	size_t		 i;
+	ssize_t		 n;
+
+	if ((data = calloc((size_t)w->nchunks + 1, 1)) == NULL)
+		return (-1);
+	for (i = 0; i < w->nruns; i++) {
+		off = w->runs[2 * i];
+		end_ = off + w->runs[2 * i + 1];
+		for (c = off / KEYS_CHUNK; c * KEYS_CHUNK < end_; c++)
+			data[c] = 1;
+	}
+	for (i = 0; i < w->nr; i++) {
+		off = w->r[i].off;
+		end_ = off + w->r[i].len;
+		for (c = off / KEYS_CHUNK; c * KEYS_CHUNK < end_; c++)
+			w->touched[c] = 1;
+	}
+	if (bsize != w->size) {		/* the chunks at either end moved */
+		for (c = (bsize < w->size ? bsize : w->size) / KEYS_CHUNK;
+		    c < w->nchunks; c++)
+			w->touched[c] = 1;
+	}
+	for (c = 0; c < w->nchunks; c++) {
+		uint8_t	*h = w->chunks + c * KEYS_CHUNK_HASH_LEN;
+		size_t	 len = (size_t)((c + 1) * KEYS_CHUNK < w->size ?
+			    KEYS_CHUNK : w->size - c * KEYS_CHUNK);
+
+		if (!data[c]) {
+			memset(h, 0, KEYS_CHUNK_HASH_LEN);
+			w->touched[c] = 0;	/* nothing on the place to read */
+			continue;
+		}
+		if (w->have_base && !w->touched[c] &&
+		    c * KEYS_CHUNK < bsize) {
+			memcpy(h, w->bchunks + c * KEYS_CHUNK_HASH_LEN,
+			    KEYS_CHUNK_HASH_LEN);
+			continue;
+		}
+		w->touched[c] = 1;
+		n = pread(w->j->point_fd, w->buf, len,
+		    (off_t)(c * KEYS_CHUNK));
+		if (n != (ssize_t)len) {
+			free(data);
+			return (-1);
+		}
+		keys_chunk_hash(w->buf, len, h);
+	}
+	free(data);
+	return (0);
+}
+
+/*
+ * The anchor moved: the point cloned to <anchor>.new, fsynced, renamed
+ * over the anchor, the store fsynced; its inode, birth and size the new
+ * anchor's.  0, or -1.
+ */
+static int
+anchor_move(struct work *w, struct keys_place_anchor *a)
+{
+	char		tmp[KEYS_POINT_NAME_LEN + sizeof(".new")];
+	struct statx	sx;
+	int		fd, rv = -1;
+
+	(void)snprintf(tmp, sizeof(tmp), "%s.new", w->j->anchor);
+	(void)unlinkat(w->j->store_fd, tmp, 0);
+	if ((fd = openat(w->j->store_fd, tmp, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	if (ioctl(fd, FICLONE, w->j->point_fd) == 0 && fsync(fd) == 0 &&
+	    statx(fd, "", AT_EMPTY_PATH, STATX_INO | STATX_SIZE |
+	    STATX_BTIME, &sx) == 0 && (sx.stx_mask & STATX_BTIME) != 0)
+		rv = 0;
+	if (close(fd) != 0)
+		rv = -1;
+	if (rv == 0 && (renameat(w->j->store_fd, tmp, w->j->store_fd,
+	    w->j->anchor) != 0 || fsync(w->j->store_fd) != 0))
+		rv = -1;
+	if (rv != 0) {
+		(void)unlinkat(w->j->store_fd, tmp, 0);
+		return (-1);
+	}
+	a->ino = sx.stx_ino;
+	a->size = sx.stx_size;
+	a->btime = sx.stx_btime.tv_sec;
+	a->btime_ns = sx.stx_btime.tv_nsec;
+	return (0);
+}
+
+/* The copies the keep set lets go, the new one counted: unlinked. */
+static void
+thin(struct work *w, const char *keep_name, time_t keep_t)
+{
+	time_t		t[PLACE_COPIES_MAX + 1];
+	int		keep[PLACE_COPIES_MAX + 1];
+	char		mn[BACKUP_NAME_MAX];
+	size_t		i;
+
+	for (i = 0; i < w->nc; i++)
+		t[i] = w->c[i].t;
+	t[w->nc] = keep_t;
+	(void)points_keep(t, w->nc + 1, w->j->now, keep);
+	for (i = 0; i < w->nc; i++) {
+		if (keep[i] || strcmp(w->c[i].name, keep_name) == 0)
+			continue;
+		/* The manifest first: the data alone is an orphan, swept. */
+		(void)snprintf(mn, sizeof(mn), "%s.m", w->c[i].name);
+		if (backup_vm_unlink(w->vm, mn) == BACKUP_OK &&
+		    backup_vm_unlink(w->vm, w->c[i].name) == BACKUP_OK)
+			w->o->thinned++;
+	}
+}
+
+/*
+ * A password change's header: the record's, made at the change,
+ * written as h1 then h0, each read back.  The record's own write, the
+ * old master gone, is the monitor's after the reap.
+ */
+static int
+rewrap(struct work *w)
+{
+	static const char *const	hn[2] = { "h1", "h0" };
+	uint8_t				back[KEYS_PLACE_HDR_LEN];
+	size_t				len;
+	int				i, rc;
+
+	for (i = 0; i < 2; i++) {
+		w->stage = "PUT";
+		if ((rc = backup_vm_put(w->vm, hn[i], w->j->rec.hdr,
+		    sizeof(w->j->rec.hdr))) != BACKUP_OK)
+			return (end(w, code_of(rc), NULL));
+		w->stage = "GET";
+		if ((rc = backup_vm_get(w->vm, hn[i], back, sizeof(back),
+		    &len)) != BACKUP_OK || len != sizeof(back) ||
+		    memcmp(back, w->j->rec.hdr, sizeof(back)) != 0)
+			return (end(w, rc == -1 ? PLACE_UNREACHABLE :
+			    PLACE_FAILED, "the new header did not read back"));
+	}
+	w->o->rewrapped = w->j->rec.place.gen;
+	return (PLACE_COPIED);
+}
+
+/* One copy (mon_place.h): the steps of "Copying". */
+static int
+copy(struct work *w)
+{
+	const struct place_job	*j = w->j;
+	struct keys_manifest	 m;
+	struct backup_copy	 bc;
+	struct keys_place_anchor na;
+	char			 name[KEYS_COPY_NAME_LEN + 1];
+	char			 part[BACKUP_PART_LEN], pn[BACKUP_NAME_MAX];
+	const char		*why;
+	uint8_t			*pt = NULL, *sealed = NULL;
+	size_t			 i, ptlen, slen = 0;
+	time_t			 pt_t, day;
+	long long		 bad;
+	off_t			 size;
+	int			 rc;
+
+	if (points_hour_parse(j->hour, &pt_t) != 0 ||
+	    (size = lseek(j->point_fd, 0, SEEK_END)) <= 0 ||
+	    size % 512 != 0)
+		return (end(w, PLACE_FAILED, "the point is not one"));
+	w->size = (uint64_t)size;
+	w->nchunks = (w->size + KEYS_CHUNK - 1) / KEYS_CHUNK;
+	if (keys_copy_name(j->rec.place.names, j->hour, name) != 0)
+		return (end(w, PLACE_FAILED, "the copy's name"));
+	if ((rc = list_copies(w)) != PLACE_COPIED)
+		return (rc);
+	for (i = 0; i < w->nc; i++) {
+		if (strcmp(w->c[i].name, name) == 0)
+			return (end(w, PLACE_EXISTS, NULL));
+		if (w->c[i].t >= pt_t)
+			return (end(w, PLACE_BEHIND, NULL));
+	}
+	/* No reflink: whole copies, one a day, the first point of it. */
+	if (w->o->noreflink) {
+		day = pt_t - pt_t % 86400;
+		for (i = 0; i < w->nc; i++)
+			if (w->c[i].t >= day)
+				return (end(w, PLACE_SKIPPED, NULL));
+		why = "no reflink: a whole copy a day";
+	} else if ((rc = find_base(w, &why)) < 0)
+		return (end(w, PLACE_UNREACHABLE, NULL));
+	/* The runs: a delta's off the anchor, else the point's data. */
+	w->nr = 0;
+	if (w->have_base &&
+	    (rc = points_ranges(j->anchor_fd, j->point_fd, range_add, w)) != 0) {
+		if (rc < 0)
+			return (end(w, PLACE_FAILED, "the point's ranges"));
+		w->have_base = 0;
+		w->nr = 0;
+		why = "an extent not known: a whole copy";
+	}
+	if (!w->have_base &&
+	    points_ranges(-1, j->point_fd, range_add, w) != 0)
+		return (end(w, PLACE_FAILED, "the point's ranges"));
+	w->o->whole = !w->have_base;
+	if ((w->chunks = calloc((size_t)w->nchunks, KEYS_CHUNK_HASH_LEN)) ==
+	    NULL || (w->touched = calloc((size_t)w->nchunks + 1, 1)) == NULL ||
+	    data_runs(w) != 0 || hash_chunks(w) != 0)
+		return (end(w, PLACE_FAILED, "the point's chunks"));
+	memset(&m, 0, sizeof(m));
+	memcpy(m.hour, j->hour, sizeof(m.hour));
+	m.seq = seq_max(w) + 1;
+	m.size = w->size;
+	m.nruns = (uint32_t)w->nruns;
+	if ((ptlen = keys_manifest_len(m.nruns, m.size)) == 0 ||
+	    (pt = malloc(ptlen)) == NULL ||
+	    (sealed = malloc(ptlen + KEYS_BLOB_OVERHEAD)) == NULL ||
+	    keys_manifest_build(&m, w->runs, w->chunks, pt, ptlen) != ptlen ||
+	    (slen = keys_blob_seal(j->rec.place.manifest, name, pt, ptlen,
+	    sealed, ptlen + KEYS_BLOB_OVERHEAD)) == 0 ||
+	    (uint64_t)w->nr * sizeof(*w->r) + slen + sizeof(bc) >
+	    BACKUP_PAYLOAD_MAX) {
+		free(pt);
+		free(sealed);
+		return (end(w, PLACE_FAILED, "the manifest"));
+	}
+	free(pt);
+	memset(&bc, 0, sizeof(bc));
+	memcpy(bc.name, name, sizeof(name));
+	if (w->have_base)
+		memcpy(bc.base, j->rec.anchor.copy, KEYS_COPY_NAME_LEN + 1);
+	bc.size = w->size;
+	bc.nranges = (uint32_t)w->nr;
+	bc.manlen = (uint32_t)slen;
+	w->stage = "COPY";
+	rc = backup_vm_copy(w->vm, &bc, w->r, sealed, part, &w->o->written);
+	if (rc != BACKUP_OK) {
+		free(sealed);
+		return (end(w, code_of(rc), NULL));
+	}
+	/*
+	 * What it wrote, off the place, nothing cached: each chunk it
+	 * rewrote, against the new manifest (its runs as the manifest has
+	 * them, in pt's place).
+	 */
+	(void)snprintf(pn, sizeof(pn), "%s.%s.part", name, part);
+	for (i = 0; i < 2 * w->nruns; i++)
+		w->runs[i] = htole64(w->runs[i]);
+	bad = check_chunks(w, pn, w->size, (const uint8_t *)w->runs,
+	    (uint32_t)w->nruns, w->chunks, w->touched);
+	if (bad != 0) {
+		free(sealed);
+		return (end(w, bad < 0 ? PLACE_UNREACHABLE : PLACE_DAMAGED,
+		    bad < 0 ? NULL : "the copy did not read back as written"));
+	}
+	w->stage = "PUBLISH";
+	if ((rc = backup_vm_publish(w->vm, name, part)) != BACKUP_OK) {
+		free(sealed);
+		return (end(w, code_of(rc), NULL));
+	}
+	/* Published: the anchor moves, its fields the record's next. */
+	memset(&na, 0, sizeof(na));
+	memcpy(na.copy, name, sizeof(name));
+	memcpy(na.hour, j->hour, sizeof(na.hour));
+	na.seq = m.seq;
+	keys_place_man_hash(sealed, slen, na.man);
+	free(sealed);
+	memcpy(w->o->last, j->hour, sizeof(w->o->last));
+	if (anchor_move(w, &na) != 0)
+		return (end(w, PLACE_FAILED, "copied; the anchor did not move: "
+		    "the next copy whole"));
+	w->o->anchor = na;
+	w->o->clean = 1;
+	thin(w, name, pt_t);
+	(void)snprintf(w->o->why, sizeof(w->o->why), "copied%s%s%s",
+	    w->o->whole ? ", whole" : "", why != NULL ? ": " : "",
+	    why != NULL ? why : "");
+	w->o->code = PLACE_COPIED;
+	return (PLACE_COPIED);
+}
+
+/* The place's newest copy, every chunk, off the place. */
+static int
+scrub(struct work *w)
+{
+	struct keys_manifest	 m;
+	const uint8_t		*runs, *chunks;
+	uint64_t		 best = 0;
+	size_t			 i, b = 0;
+	long long		 bad;
+	int			 rc;
+
+	if ((rc = list_copies(w)) != PLACE_COPIED)
+		return (rc);
+	for (i = 0; i < w->nc; i++)
+		if (w->c[i].seq > best) {
+			best = w->c[i].seq;
+			b = i;
+		}
+	if (w->nc == 0)
+		return (end(w, PLACE_SCRUBBED, "no copy to scrub"));
+	if (manifest_get(w, w->c[b].name, w->base_buf, BACKUP_PAYLOAD_MAX, &m,
+	    &runs, &chunks, NULL) != 0)
+		return (end(w, PLACE_UNREACHABLE, NULL));
+	if ((bad = check_chunks(w, w->c[b].name, m.size, runs, m.nruns,
+	    chunks, NULL)) < 0)
+		return (end(w, PLACE_UNREACHABLE, NULL));
+	if (bad > 0) {
+		memcpy(w->o->bad, w->c[b].hour, sizeof(w->o->bad));
+		(void)snprintf(w->o->why, sizeof(w->o->why),
+		    "copy %s damaged: chunk %lld", w->c[b].hour, bad - 1);
+		w->o->code = PLACE_DAMAGED;
+		return (PLACE_DAMAGED);
+	}
+	w->o->clean = 1;
+	return (end(w, PLACE_SCRUBBED, NULL));
+}
+
+int
+place_run(struct backup_vm *vm, const struct place_job *j,
+    struct place_out *o)
+{
+	struct work	*w;
+	int		 rc;
+
+	memset(o, 0, sizeof(*o));
+	if ((w = calloc(1, sizeof(*w))) == NULL)
+		return (o->code = PLACE_FAILED);
+	w->vm = vm;
+	w->j = j;
+	w->o = o;
+	if ((w->man = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
+	    (w->base_buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
+	    (w->buf = malloc(BACKUP_READ_MAX)) == NULL)
+		rc = end(w, PLACE_FAILED, "no memory");
+	else if ((rc = mount_place(w)) == PLACE_COPIED &&
+	    (!(j->rec.flags & KEYS_PLACE_PENDING) ||
+	    (rc = rewrap(w)) == PLACE_COPIED))
+		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
+	/* The VM syncs, unmounts and powers off; a copy is already whole. */
+	if (rc != PLACE_UNREACHABLE)
+		(void)backup_vm_done(vm);
+	free(w->man);
+	free(w->base_buf);
+	free(w->buf);
+	free(w->r);
+	free(w->runs);
+	free(w->chunks);
+	free(w->touched);
+	free(w);
+	return (o->code);
+}
