@@ -1480,8 +1480,8 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, int shared,
 			    "gfx VM; Venus in dom0", vm);
 			return (ALERT_GPU_NOT_GIVEN);
 		}
-		(void)snprintf(line, len, "gpu: %s: %s stays off until hang "
-		    "blame; no GPU given", vm,
+		(void)snprintf(line, len, "gpu: %s: %s is off, the shared "
+		    "paths off; no GPU given", vm,
 		    gpu_path_words((size_t)gpu_path_slot(pick->path)));
 		return (ALERT_GPU_SHARED_OFF);
 	}
@@ -1770,15 +1770,15 @@ gpu_status_check(struct helper_gpu_status *s)
 }
 
 int
-gpu_shared(int on, int gate, int tripped)
+gpu_shared(int gate, int tripped)
 {
-	return (on && gate && !tripped);
+	return (gate && !tripped);
 }
 
 uint32_t
-gpu_shared_alert(int on, int tripped, uint32_t code)
+gpu_shared_alert(int tripped, uint32_t code)
 {
-	if (code == ALERT_GPU_SHARED_OFF && on && tripped)
+	if (code == ALERT_GPU_SHARED_OFF && tripped)
 		return (ALERT_GPU_HANGS_OFF);
 	return (code);
 }
@@ -1940,7 +1940,7 @@ gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf, size_t len)
 		"no one", "VM", "container", "dom0"
 	};
 	static const char *const	state[] = {
-		"on", "off (build)", "off (box)",
+		"on", "off (box)",
 		"off (three GPU hangs in a minute named no VM)",
 		"off (the GPU is wedged)"
 	};

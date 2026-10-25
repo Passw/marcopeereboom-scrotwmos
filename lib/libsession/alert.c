@@ -205,7 +205,7 @@ static const struct alert_words	table[] = {
 	    "It runs, drawn by its CPU; F9 shows the path it would get.",
 	    LOG_GPU },
 	{ ALERT_GPU_SHARED_OFF,
-	    "A VM has no GPU: shared paths stay off until hangs are blamed.",
+	    "A VM has no GPU: this box fails the GPU sharing gate.",
 	    "It runs, drawn by its CPU; F9 shows the path it would get.",
 	    LOG_GPU },
 	{ ALERT_GPU_HANGS_OFF,

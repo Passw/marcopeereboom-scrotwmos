@@ -3142,8 +3142,8 @@ test_bus_argv(void)
 }
 
 /*
- * A VM's GPU device path, for each pick of the tree and either word of
- * GPU_SHARED_ON: native context and Venus their path and no alert when
+ * A VM's GPU device path, for each pick of the tree, the shared paths on
+ * or off: native context and Venus their path and no alert when
  * the shared paths are on, else -G none, the monitor's line and
  * ALERT_GPU_SHARED_OFF; the whole GPU and anything else -G none and
  * ALERT_GPU_NOT_GIVEN; none neither.
@@ -3161,13 +3161,13 @@ test_vm_gpu_path(void)
 		{ GPU_NONE, 0, "none", 0, "" },
 		{ GPU_NONE, 1, "none", 0, "" },
 		{ GPU_NCTX, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: native "
-		    "context stays off until hang blame; no GPU given" },
+		    "context is off, the shared paths off; no GPU given" },
 		{ GPU_VENUS, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: Venus "
-		    "stays off until hang blame; no GPU given" },
+		    "is off, the shared paths off; no GPU given" },
 		{ GPU_NCTX, 1, "nctx", 0, "" },
 		{ GPU_VENUS, 1, "venus", 0, "" },
 		{ GPU_GFXVM, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: gfx VM "
-		    "(Venus) stays off until hang blame; no GPU given" },
+		    "(Venus) is off, the shared paths off; no GPU given" },
 		{ GPU_GFXVM, 1, "venus", 0, "" },
 		{ GPU_VFIO, 0, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
 		    "whole GPU is not given to a VM; no GPU given" },
@@ -3222,8 +3222,6 @@ test_vm_gpu_path(void)
 	ASSERT(ok, "vm gpu: a shared pick its path when on, else -G none and "
 	    "ALERT_GPU_SHARED_OFF; the whole GPU -G none and "
 	    "ALERT_GPU_NOT_GIVEN; none neither");
-	ASSERT(GPU_SHARED_ON == 0, "vm gpu: the shared paths are off until "
-	    "hang blame");
 	tests_passed++;
 	printf("PASS: a VM's GPU device path for each pick\n");
 }
@@ -3247,8 +3245,8 @@ gate_put(const char *root, const char *file, const char *v)
 /*
  * Hang blame's run-time gate (gpu_hang_gate; doc/design-gpu-blame.md,
  * "Turning the shared paths on") on a fake sysfs and proc, and the rule
- * that gives a VM a shared path: GPU_SHARED_ON && gate && !tripped, for
- * each of the eight cases, and the trip's alert in place of
+ * that gives a VM a shared path: gate && !tripped, for each of the four
+ * cases, and the trip's alert in place of
  * ALERT_GPU_SHARED_OFF.
  */
 static void
@@ -3300,7 +3298,7 @@ test_vm_gpu_gate(void)
 	char			proc[64], why[GPU_VMM_LINE_MAX];
 	char			path[PATH_MAX], cmd[PATH_MAX + 32];
 	size_t			i, k;
-	int			ok = 1, on, gate, trip, sh;
+	int			ok = 1, gate, trip, sh;
 
 	tests_run++;
 	if (mkdtemp(dir) == NULL)
@@ -3361,21 +3359,20 @@ test_vm_gpu_gate(void)
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	(void)system(cmd);
 
-	/* The eight cases, and the alert each shared pick not given gets. */
-	for (ok = 1, i = 0; i < 8; i++) {
-		on = (i & 4) != 0;
+	/* The four cases, and the alert each shared pick not given gets. */
+	for (ok = 1, i = 0; i < 4; i++) {
 		gate = (i & 2) != 0;
 		trip = (i & 1) != 0;
-		sh = gpu_shared(on, gate, trip);
-		if (sh != (on && gate && !trip) ||
-		    gpu_shared_alert(on, trip, ALERT_GPU_SHARED_OFF) !=
-		    (on && trip ? ALERT_GPU_HANGS_OFF : ALERT_GPU_SHARED_OFF) ||
-		    gpu_shared_alert(on, trip, ALERT_GPU_NOT_GIVEN) !=
-		    ALERT_GPU_NOT_GIVEN || gpu_shared_alert(on, trip, 0) != 0)
+		sh = gpu_shared(gate, trip);
+		if (sh != (gate && !trip) ||
+		    gpu_shared_alert(trip, ALERT_GPU_SHARED_OFF) !=
+		    (trip ? ALERT_GPU_HANGS_OFF : ALERT_GPU_SHARED_OFF) ||
+		    gpu_shared_alert(trip, ALERT_GPU_NOT_GIVEN) !=
+		    ALERT_GPU_NOT_GIVEN || gpu_shared_alert(trip, 0) != 0)
 			ok = 0;
 	}
-	ASSERT(ok, "gate: shared is GPU_SHARED_ON && gate && !tripped, eight "
-	    "cases; a trip's #08020003 in place of #08020002");
+	ASSERT(ok, "gate: shared is gate && !tripped, four cases; a trip's "
+	    "#08020003 in place of #08020002");
 	tests_passed++;
 	printf("PASS: hang blame's gate and the shared paths' rule\n");
 }

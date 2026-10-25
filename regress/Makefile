@@ -1363,6 +1363,13 @@ $(B)/gl_probe: gl_probe.c | $(B)
 	    $$(pkg-config --cflags --libs wayland-client wayland-egl egl \
 	    glesv2) -ldl
 
+# Hang blame's guest program (doc/design-gpu-blame.md): dynamic,
+# against the root's glibc, so it draws with the Mesa the root's loader
+# finds.  Built on demand, not by all: it needs the host's EGL headers.
+$(B)/gpu_hang: gpu_hang.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_hang.c \
+	    $$(pkg-config --cflags --libs egl glesv2)
+
 # The guest's half of test_vm_pci.sh, its /init: static, alone in its
 # initramfs.
 $(B)/pci_client: pci_client.c | $(B)
@@ -1433,14 +1440,6 @@ PCICENSUS = $(abspath $(B))/pcicensus
 vmm-pcitest:
 	cd ../vmm && $(MAKE) BUILDDIR=$(PCITEST) VMM_PCI_TEST=1
 	cd ../vmm && $(MAKE) BUILDDIR=$(PCICENSUS) VMM_PCI_TEST=1 VMM_CENSUS=1
-
-# The measure's test build (doc/design-vm-frames.md): swm-wl with
-# GPU_SHARED_ON 1 (lib/libsession/gpu.h), in a tree of its own, so
-# $(BUILDDIR)/bin/swm-wl/swm-wl stays the dev one.  Its make is the judge
-# of what is stale, so it always runs.
-SHAREDTEST = $(abspath $(B))/sharedtest
-swm-wl-sharedtest:
-	cd .. && $(MAKE) BUILDDIR=$(SHAREDTEST) GPU_SHARED_TEST=1 swm-wl
 
 # The fake vmm-gfx as a host process (test_vm_gpu.sh, -G nctx): the VMM's
 # -R peer, its capset queued, every message read and answered.
@@ -2595,14 +2594,14 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 # pci-stub (lib/libsession/gpu.h, GPU_BOX_READ): from a checkout the VM
 # gets -G none.  So not in check-vm, where it could only skip, and run
 # here with FAIL_ON_SKIP=1: a run that cannot reach the path fails.
-check-vm-dmabuf: $(B)/ppm_region swm-wl-sharedtest
+check-vm-dmabuf: $(B)/ppm_region
 	@echo "=== Running a VM's frames as dma-bufs ==="
 	@# vmm-gfx where the monitor finds it in a checkout (privsep.c,
 	@# monitor_gfx_find): the musl one, when built.
 	@[ ! -x $(MUSLTREE)/bin/vmm-gfx/vmm-gfx ] || install -D -m 0755 \
 	    $(MUSLTREE)/bin/vmm-gfx/vmm-gfx $(BUILDDIR)/vmm-gfx/vmm-gfx
 	@FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) sh test_vm_dmabuf.sh \
-	    $(SHAREDTEST)/bin/swm-wl/swm-wl $(B)/ppm_region
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo ""
 
 # swmtool install, end to end against a loop-mounted image.  Needs root,
@@ -2867,7 +2866,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-scrub nested-handoff swm-wl-sharedtest check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-scrub nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

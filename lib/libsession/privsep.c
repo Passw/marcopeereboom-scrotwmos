@@ -3026,8 +3026,6 @@ handle_gpu_status(int ctl_fd)
 	if (monitor_hang_trip.tripped)
 		s.hangs.shared = monitor_hang_wedged ? HELPER_SHARED_WEDGE :
 		    HELPER_SHARED_TRIP;
-	else if (!GPU_SHARED_ON)
-		s.hangs.shared = HELPER_SHARED_BUILD;
 	else if (!monitor_hang_gate_ok)
 		s.hangs.shared = HELPER_SHARED_BOX;
 	else
@@ -4184,17 +4182,16 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 		warnx("session %s: %s", cfg->name, why);
 	gpu_tree(device_gpu_box(), &vm, NULL, &pick);
 	/*
-	 * The shared paths only with the build's word, the gate and no trip
+	 * The shared paths only with the gate and no trip
 	 * (doc/design-gpu-blame.md, "Turning the shared paths on"): the
 	 * gate read again at each VM start on a shared path while it holds.
 	 */
-	if (GPU_SHARED_ON && monitor_hang_gate_ok &&
+	if (monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped &&
 	    (pick.path == GPU_NCTX || pick.path == GPU_VENUS ||
 	    pick.path == GPU_GFXVM))
 		monitor_hang_gate();
-	shared = gpu_shared(GPU_SHARED_ON, monitor_hang_gate_ok,
-	    monitor_hang_trip.tripped);
+	shared = gpu_shared(monitor_hang_gate_ok, monitor_hang_trip.tripped);
 	code = gpu_vmm_path(&pick, cfg->name, shared, &cfg->vm_gpu, line,
 	    len);
 	if (code == 0 && pick.path == GPU_GFXVM &&
@@ -4205,7 +4202,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 		(void)gpu_vmm_path(&pick, cfg->name, shared, fallback, fline,
 		    sizeof(fline));
 	}
-	if (code == ALERT_GPU_SHARED_OFF && GPU_SHARED_ON) {
+	if (code == ALERT_GPU_SHARED_OFF) {
 		if (monitor_hang_trip.tripped)
 			(void)snprintf(line, len, "gpu: %s: shared paths off "
 			    "until reboot: GPU hangs no VM was named for; no "
@@ -4215,8 +4212,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 			    "%s; no GPU given", cfg->name,
 			    monitor_hang_book.why);
 	}
-	code = gpu_shared_alert(GPU_SHARED_ON, monitor_hang_trip.tripped,
-	    code);
+	code = gpu_shared_alert(monitor_hang_trip.tripped, code);
 	if (vm.nctx && strcmp(cfg->vm_gpu, "nctx") != 0) {
 		(void)close(cfg->initrd_fd);
 		cfg->initrd_fd = 0;
@@ -6269,7 +6265,7 @@ monitor_gfxvm_tick(void)
 			    i + 1);
 	if (mon_gfxvm_end_due(&monitor_gfxvm))
 		monitor_gfxvm_end("no slot left in it");
-	allowed = !monitor_quit && GPU_SHARED_ON && monitor_hang_gate_ok &&
+	allowed = !monitor_quit && monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped && gpu_gfxvm_allowed(&gpu_box);
 	if (mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now) == 0)
 		monitor_gfxvm_start(now);
@@ -6422,8 +6418,9 @@ fail:
 }
 
 /*
- * The screen, each pass of the loop: its start when due -- the shared
- * paths on (GPU_SHARED_ON, the gate, no trip), the monitor not ending.
+ * The screen, each pass of the loop: its start when due -- the screen
+ * VM built to run (SCREEN_VM_ON), the shared paths on (the gate, no
+ * trip), the monitor not ending.
  * The poll's wait: 1 s, sooner when a start comes due.
  */
 static int
@@ -6432,7 +6429,7 @@ monitor_screen_tick(void)
 	uint64_t	now = (uint64_t)monitor_now_ms(), due;
 	int		on;
 
-	on = !monitor_quit && GPU_SHARED_ON && monitor_hang_gate_ok &&
+	on = !monitor_quit && SCREEN_VM_ON && monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped;
 	if (mon_screen_due_ms(&monitor_screen, on, now) == 0)
 		monitor_screen_start(now);
@@ -7630,10 +7627,6 @@ privsep_init(void)
 	pid_t		 pid;
 	int		 sv[2], nv[2], av[2];
 
-#if GPU_SHARED_ON
-	warnx("privsep: WARNING: the GPU_SHARED_TEST build, the measure's: "
-	    "VMs get the shared GPU paths; never ship this build");
-#endif
 	euid = geteuid();
 
 	/* Not root — no privsep, no monitor. */

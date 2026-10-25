@@ -56,28 +56,6 @@ BUILDDIR ?= ../../build
 override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libsession
 
-# The measure's test build (gpu.h GPU_SHARED_ON): GPU_SHARED_TEST=1 gives
-# VMs the shared paths, in a BUILDDIR of its own (regress's
-# swm-wl-sharedtest), so the shipped and the dev build never have them.
-# Built alone too, it is refused into the tree's build/ and into the
-# dom0's build (HOST_ROOTFS=0, DOM0_DHCP=1, as make musl-dom0 passes);
-# gpu.h says it at compile time (#warning, kept a warning here) and
-# privsep_init at every start.
-ifneq ($(filter-out 0,$(GPU_SHARED_TEST)),)
-ifneq ($(GPU_SHARED_TEST),1)
-$(error GPU_SHARED_TEST is 1 or unset, not '$(GPU_SHARED_TEST)')
-endif
-ifneq ($(HOST_ROOTFS)$(filter 1,$(DOM0_DHCP)),1)
-$(error GPU_SHARED_TEST=1 is refused in the dom0's build \
-    (HOST_ROOTFS=$(HOST_ROOTFS) DOM0_DHCP=$(DOM0_DHCP)))
-endif
-SHARED_REAL = $(or $(realpath $(1)),$(abspath $(1)))
-ifeq ($(call SHARED_REAL,$(BUILDDIR)),$(call SHARED_REAL,$(CURDIR)/../../build))
-$(error GPU_SHARED_TEST=1 builds into a BUILDDIR of its own only: \
-    make -C regress swm-wl-sharedtest)
-endif
-CFLAGS += -DSWM_GPU_SHARED_TEST -Wno-error=cpp
-endif
 
 SRCS = alert.c session.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_scrub.c gpu_rom.c mon_probe.c mon_scrub.c mon_log.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c swap_part.c sysfs.c net_dhcp.c net_dns.c net_ntp.c net_time.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
@@ -142,13 +120,6 @@ $(EPOCH_STAMP): epoch-stamp | $(B)
 epoch-stamp:
 $(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): $(EPOCH_STAMP)
 
-# GPU_SHARED_TEST too, as vmm/Makefile's VMM_PCI_TEST: a stamp whose name
-# says it, so a flip remakes what reads GPU_SHARED_ON.
-SHARED_STAMP = $(B)/.gpu-shared.$(if $(filter 1,$(GPU_SHARED_TEST)),on,off)
-$(SHARED_STAMP): | $(B)
-	rm -f $(B)/.gpu-shared.on $(B)/.gpu-shared.off
-	touch $@
-$(B)/privsep.o: $(SHARED_STAMP)
 
 $(B):
 	mkdir -p $@

@@ -18,8 +18,7 @@
 
 #
 # test_vm_dmabuf.sh -- a VM's frames as dma-bufs, end to end
-# (doc/design-vm-frames.md): the measure's test build of swm-wl
-# (GPU_SHARED_ON 1), headless, GLES2 on the box's Intel display GPU, its
+# (doc/design-vm-frames.md): the tree's swm-wl, headless, GLES2 on the box's Intel display GPU, its
 # monitor root (sudo -n); one VM on the path the monitor picks, its
 # vmm-gfx the musl one the monitor finds in the tree
 # (build/vmm-gfx/vmm-gfx); the guest the agent's own, its root a volume
@@ -57,7 +56,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=14
-U="usage: test_vm_dmabuf.sh <swm-wl test build> <ppm_region>"
+U="usage: test_vm_dmabuf.sh <swm-wl> <ppm_region>"
 SWM_WL="${1:?$U}"
 PPM="${2:?$U}"
 VMM="$ROOT/build/vmm/swm-vmm"
@@ -69,7 +68,7 @@ echo "=== VM frames as dma-bufs ==="
 
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
-[ -x "$SWM_WL" ] || skip "no $SWM_WL (make -C regress swm-wl-sharedtest)"
+[ -x "$SWM_WL" ] || skip "no $SWM_WL (make)"
 [ -x "$GFX" ] ||
     skip "no $GFX (make musl-dom0, then check-vm installs it)"
 [ -x "$PPM" ] || skip "no $PPM (make -C regress)"

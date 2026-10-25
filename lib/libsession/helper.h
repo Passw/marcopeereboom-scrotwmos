@@ -495,10 +495,9 @@ struct helper_gpu {
 #define HELPER_HANG_WHY		96
 /* shared: the shared paths are ... */
 #define HELPER_SHARED_ON	0	/* on */
-#define HELPER_SHARED_BUILD	1	/* off by the build, GPU_SHARED_ON 0 */
-#define HELPER_SHARED_BOX	2	/* off by the box's gate: why */
-#define HELPER_SHARED_TRIP	3	/* off by three hangs of no VM */
-#define HELPER_SHARED_WEDGE	4	/* off by a wedge */
+#define HELPER_SHARED_BOX	1	/* off by the box's gate: why */
+#define HELPER_SHARED_TRIP	2	/* off by three hangs of no VM */
+#define HELPER_SHARED_WEDGE	3	/* off by a wedge */
 /* kind: whose a hang was, mon_hang.h's enum mon_hang_who. */
 #define HELPER_HANG_NOONE	0
 #define HELPER_HANG_VM		1

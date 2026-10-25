@@ -232,8 +232,6 @@ test_tree(void)
 	gpu_tree(&b, &vm, NULL, &p);
 	CHECK(p.path == GPU_GFXVM && p.fell == GPU_FELL_ABSENT,
 	    "tree: a named GPU not there: its fall kept, the display's path");
-	CHECK(GPU_SHARED_ON == 0, "tree: the shared paths off: the display "
-	    "backend gives nothing, whatever its row");
 }
 
 static void

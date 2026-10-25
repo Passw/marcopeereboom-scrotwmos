@@ -196,7 +196,8 @@
 #define ALERT_GPU_NOT_GIVEN	ALERT_CODE(0, ALERT_S_GPU, 2, 1)
 /*
  * A VM started with no GPU: the tree picked native context or Venus, and
- * the shared paths stay off until hangs are blamed (gpu.h GPU_SHARED_ON).
+ * the shared paths are off: the box fails hang blame's gate (gpu.h
+ * gpu_hang_gate).
  * The session's slot, as ALERT_GPU_NOT_GIVEN's.
  */
 #define ALERT_GPU_SHARED_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 2)

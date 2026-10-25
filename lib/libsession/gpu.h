@@ -496,26 +496,6 @@ void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
  */
 int	gpu_gfxvm_allowed(const struct gpu_box *box);
 /*
- * Whether the shared paths, native context and Venus, are given: 0 until
- * a GPU hang can be blamed on the VM that caused it (doc/gpu.md, hang
- * blame), which sets it to 1.  A constant in the code, not a setting.
- * Even at 1 a box gives them only while the run-time gate holds and no
- * trip has turned them off (gpu_shared; doc/design-gpu-blame.md,
- * "Turning the shared paths on").  The measure's test build (make
- * GPU_SHARED_TEST=1, the frame measure's "between step 16 and step
- * 17") sets it to 1, in a tree of its own; that build never ships: the
- * Makefiles refuse it for any build but swm-wl's in a BUILDDIR of its
- * own, the dom0's build checks its swm-wl has not the words below, and
- * it says what it is here and at every start (privsep_init).
- */
-#ifdef SWM_GPU_SHARED_TEST
-#warning "GPU_SHARED_TEST: the shared GPU paths on; never ship this build"
-#define GPU_SHARED_ON		1
-#else
-#define GPU_SHARED_ON		0
-#endif
-
-/*
  * The kernel release hang blame's forms are read for: the tree's pin,
  * kernel/upstream's, as uname says it, a release with no sublevel
  * ending ".0" (test_kernel_patches.sh holds the two together).  A
@@ -523,14 +503,18 @@ int	gpu_gfxvm_allowed(const struct gpu_box *box);
  */
 #define GPU_KERNEL_RELEASE	"7.3.0"
 
-/* Whether a VM's shared pick is given: on, the gate passed, no trip. */
-int	gpu_shared(int on, int gate, int tripped);
+/*
+ * Whether a VM's shared pick (native context, Venus, the gfx VM) is
+ * given: the run-time gate passed and no trip (doc/design-gpu-blame.md,
+ * "Turning the shared paths on").
+ */
+int	gpu_shared(int gate, int tripped);
 /*
  * The alert for a shared pick not given (gpu_vmm_path's code): a trip's,
- * ALERT_GPU_HANGS_OFF, in place of ALERT_GPU_SHARED_OFF when the build
- * has the paths on and a trip took them off; else code as it is.
+ * ALERT_GPU_HANGS_OFF, in place of ALERT_GPU_SHARED_OFF when a trip took
+ * the paths off; else code as it is.
  */
-uint32_t	gpu_shared_alert(int on, int tripped, uint32_t code);
+uint32_t	gpu_shared_alert(int tripped, uint32_t code);
 
 /*
  * The run-time gate ("Turning the shared paths on"), checks 2 to 6: the
@@ -549,7 +533,7 @@ int	gpu_hang_gate(const char *sysroot, const char *proc,
 /*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
  * "nctx" or "venus" for those picks when shared is 1 (the monitor passes
- * GPU_SHARED_ON), served by the VM's vmm-gfx; else "none", as for every
+ * gpu_shared's), served by the VM's vmm-gfx; else "none", as for every
  * other pick until a VM is given its whole GPU.  The gfx VM's
  * pick is "venus" too, a shared path, served by the gfx VM.  For a pick
  * it is not given, the line the monitor says into line, and the alert:

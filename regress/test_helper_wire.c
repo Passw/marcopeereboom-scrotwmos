@@ -4330,7 +4330,7 @@ gpu_status_box(struct helper_gpu_status *s)
 	s->hangs.count[HELPER_HANG_NOONE] = 1;
 	s->hangs.lost = 1;
 	s->hangs.full = 2;
-	s->hangs.shared = HELPER_SHARED_BUILD;
+	s->hangs.shared = HELPER_SHARED_ON;
 	s->hangs.nlast = 2;
 	s->hangs.last[0].usec = 41200345;
 	s->hangs.last[0].kind = HELPER_HANG_VM;
@@ -4518,7 +4518,7 @@ test_gpu_hang_lines(void)
 {
 	static struct helper_gpu_status	s;
 	static const char *const	want[] = {
-		"shared paths: off (build)",
+		"shared paths: on",
 		"hangs: VM 3, container 0, dom0 0, no one 1",
 		"records lost 1, full resets 2",
 		"41.200 s  VM work",

@@ -37,6 +37,13 @@
 struct session_config;
 
 /*
+ * Whether the monitor starts the screen VM: 0 until it draws the
+ * desktop; swm-wl hands it
+ * the scanout once it is up, so it starts only when it can draw.
+ */
+#define SCREEN_VM_ON		0
+
+/*
  * The screen VM's size: guest-std's kernel and swm-screen with its Mesa,
  * no user session; the buffers it draws are the GPU's, outside its RAM.
  * The measure (M1 to M4) sets them; its VMM's own memory over its
