@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=36
+PLAN=38
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -65,8 +65,11 @@ PRIO_XE=0010-xe-priority-by-the-master-s-file.patch
 # grafted at drivers/gpu/nvidia-open by the Makefile, built
 # in after drm/ (doc/design-vfio-copyout.md, decision 1).
 NVHOOK=0011-gpu-NVIDIA-s-open-driver-built-in-after-drm.patch
+# What it gives every kernel on a CPU with ITS: its thunk pages
+# read-only once written, with no modules (no W+X pages).
+ITS_ROX=0012-x86-ITS-thunk-pages-read-only-with-no-modules.patch
 NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
-    $PRIO_I915 $PRIO_XE $NVHOOK"
+    $PRIO_I915 $PRIO_XE $NVHOOK $ITS_ROX"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,
@@ -228,7 +231,7 @@ _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||
     [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
-	skip_note "$_why" 14
+	skip_note "$_why" 15
 else
 	for _n in $NAMED; do
 		_f=$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' "$ROOT/kernel/patches/$_n")

@@ -1,0 +1,31 @@
+x86: the ITS thunk pages read-only in a kernel with no modules
+
+On a CPU with Indirect Target Selection (a Rocket Lake), the
+kernel writes its ITS thunks into execmem pages it maps writable and
+executable, and its_fini_core() means to make them read-only and
+executable with execmem_restore_rox().  That function is an empty stub
+unless ARCH_HAS_EXECMEM_ROX is set, which x86 selects only with
+STRICT_MODULE_RWX, which needs MODULES.  Every kernel of the tree has
+no modules: the thunk pages stay W+X for the box's life, and DEBUG_WX
+says "Checked W+X mappings: FAILED, 14 to 26 W+X pages found" on each
+boot of dom0 and of every guest on such a CPU.
+
+The ROX cache is selected with STRICT_KERNEL_RWX too, so the thunks'
+pages are made read-only and executable as on a kernel with modules.
+Mike Rapoport's patch, posted 2025-07-16 ("x86/Kconfig: enable ROX
+cache in execmem when STRICT_KERNEL_RWX is set") and not applied
+upstream as of 7.3.
+
+Check: arch/x86/Kconfig 	select ARCH_HAS_EXECMEM_ROX		if X86_64 && (STRICT_KERNEL_RWX || STRICT_MODULE_RWX)
+
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -84,7 +84,7 @@
+ 	select ARCH_HAS_DMA_OPS			if GART_IOMMU || XEN
+ 	select ARCH_HAS_EARLY_DEBUG		if KGDB
+ 	select ARCH_HAS_ELF_RANDOMIZE
+-	select ARCH_HAS_EXECMEM_ROX		if X86_64 && STRICT_MODULE_RWX
++	select ARCH_HAS_EXECMEM_ROX		if X86_64 && (STRICT_KERNEL_RWX || STRICT_MODULE_RWX)
+ 	select ARCH_HAS_FAST_MULTIPLIER
+ 	select ARCH_HAS_FORTIFY_SOURCE
+ 	select ARCH_HAS_GCOV_PROFILE_ALL
