@@ -51,20 +51,6 @@
 
 #define JAIL_TOP	"/run"	/* the new root mounted over it, the child's ns */
 
-/* path's whole content as value, one write.  0 or -1. */
-static int
-put(const char *path, const char *value)
-{
-	size_t	n = strlen(value);
-	int	fd, rv;
-
-	if ((fd = open(path, O_WRONLY | O_CLOEXEC)) < 0)
-		return (-1);
-	rv = write(fd, value, n) == (ssize_t)n ? 0 : -1;
-	(void)close(fd);
-	return (rv);
-}
-
 /* Up to len - 1 bytes of path into buf.  Its length, or -1. */
 static ssize_t
 get(const char *path, char *buf, size_t len)
@@ -123,13 +109,13 @@ gfxvm_jail_init(const char *root)
 	n = snprintf(path, sizeof(path), "%.*s/cgroup.subtree_control",
 	    (int)(slash - root), root);
 	if (n < 0 || (size_t)n >= sizeof(path) ||
-	    (!has_controllers(path) && put(path, "+memory +pids +cpu") != 0))
+	    (!has_controllers(path) && sys_put(path, "+memory +pids +cpu") != 0))
 		return (-1);
 	if (mkdir(root, 0700) != 0 && errno != EEXIST)
 		return (-1);
 	n = snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
 	if (n < 0 || (size_t)n >= sizeof(path) ||
-	    put(path, "+memory +pids +cpu") != 0)
+	    sys_put(path, "+memory +pids +cpu") != 0)
 		return (-1);
 	return (0);
 }
@@ -149,11 +135,11 @@ cg_make(const char *root, int slot, uint64_t ram, uint32_t cpu)
 	(void)snprintf(value, sizeof(value), "%llu",
 	    (unsigned long long)mem);
 	if (cg_path(path, sizeof(path), root, slot, "memory.max") != 0 ||
-	    put(path, value) != 0)
+	    sys_put(path, value) != 0)
 		return (-1);
 	(void)snprintf(value, sizeof(value), "%d", GFX_PIDS_MAX);
 	if (cg_path(path, sizeof(path), root, slot, "pids.max") != 0 ||
-	    put(path, value) != 0)
+	    sys_put(path, value) != 0)
 		return (-1);
 	/* As dom0's: percent of one CPU out of a 100 ms period. */
 	if (cpu == 0)
@@ -162,11 +148,11 @@ cg_make(const char *root, int slot, uint64_t ram, uint32_t cpu)
 		(void)snprintf(value, sizeof(value), "%llu 100000",
 		    (unsigned long long)cpu * 1000);
 	if (cg_path(path, sizeof(path), root, slot, "cpu.max") != 0 ||
-	    put(path, value) != 0 || get(path, back, sizeof(back)) < 0 ||
+	    sys_put(path, value) != 0 || get(path, back, sizeof(back)) < 0 ||
 	    strncmp(back, value, strlen(value)) != 0)
 		return (-1);
 	if (cg_path(path, sizeof(path), root, slot, "memory.oom.group") != 0 ||
-	    put(path, "1") != 0)
+	    sys_put(path, "1") != 0)
 		return (-1);
 	return (0);
 }
@@ -277,7 +263,7 @@ jail_outer(const char *root, int slot, int exe, int fd, int log,
 	if (cg_path(path, sizeof(path), root, slot, "cgroup.procs") != 0)
 		_exit(GFXVM_JAIL_EXIT_CGROUP);
 	(void)snprintf(pid, sizeof(pid), "%d", (int)getpid());
-	if (put(path, pid) != 0)
+	if (sys_put(path, pid) != 0)
 		_exit(GFXVM_JAIL_EXIT_CGROUP);
 	/*
 	 * Its descriptors: the socket as 3, the binary, its log as its
@@ -357,7 +343,7 @@ gfxvm_jail_kill(const char *root, int slot)
 	if (access(path, F_OK) != 0)
 		return (errno == ENOENT ? 0 : -1);
 	if (cg_path(path, sizeof(path), root, slot, "cgroup.kill") != 0 ||
-	    put(path, "1") != 0)
+	    sys_put(path, "1") != 0)
 		return (-1);
 	return (0);
 }
@@ -390,7 +376,7 @@ gfxvm_jail_stop(const char *root, int slot)
 	if (access(path, F_OK) != 0)
 		return (errno == ENOENT ? 0 : -1);
 	if (cg_path(path, sizeof(path), root, slot, "cgroup.kill") != 0 ||
-	    put(path, "1") != 0)
+	    sys_put(path, "1") != 0)
 		return (-1);
 	if (cg_path(path, sizeof(path), root, slot, "cgroup.events") != 0)
 		return (-1);

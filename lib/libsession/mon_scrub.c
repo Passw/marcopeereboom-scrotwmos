@@ -75,18 +75,11 @@ static int
 real_write(const char *sysroot, const char *rel, const char *val)
 {
 	char	path[PATH_MAX];
-	size_t	len = strlen(val);
-	ssize_t	n;
-	int	fd;
 
 	if (snprintf(path, sizeof(path), "%s/%s", sysroot, rel) >=
-	    (int)sizeof(path) ||
-	    (fd = open(path, O_WRONLY | O_CLOEXEC | O_NOCTTY)) == -1)
+	    (int)sizeof(path))
 		return (-1);
-	while ((n = write(fd, val, len)) == -1 && errno == EINTR)
-		continue;
-	(void)close(fd);
-	return (n == (ssize_t)len ? 0 : -1);
+	return (sys_put(path, val));
 }
 
 static uint64_t

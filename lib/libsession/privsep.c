@@ -1899,19 +1899,14 @@ static int
 device_write(const char *sysroot, const char *rel, const char *val)
 {
 	char	path[PATH_MAX];
-	int	fd, r;
+	int	r;
 
 	r = snprintf(path, sizeof(path), "%s/%s", sysroot, rel);
-	if (r < 0 || (size_t)r >= sizeof(path) ||
-	    (fd = open(path, O_WRONLY | O_CLOEXEC)) < 0) {
+	if (r < 0 || (size_t)r >= sizeof(path) || sys_put(path, val) != 0) {
 		warn("monitor: %s", rel);
 		return (-1);
 	}
-	r = write(fd, val, strlen(val)) == (ssize_t)strlen(val) ? 0 : -1;
-	if (r != 0)
-		warn("monitor: %s", rel);
-	(void)close(fd);
-	return (r);
+	return (0);
 }
 
 /*

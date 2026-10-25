@@ -32,6 +32,12 @@
 int	sys_line(const char *dir, const char *file, char *buf, size_t len);
 
 /*
+ * value written whole to path, a control file (sysfs, procfs, cgroupfs),
+ * in one write: 0, or -1 with errno (ENOENT: no such file).
+ */
+int	sys_put(const char *path, const char *value);
+
+/*
  * The value of key in dir/uevent, one KEY=value a line, into buf: 0, or
  * -1 (no file, no such key, or a value longer than len - 1).
  */

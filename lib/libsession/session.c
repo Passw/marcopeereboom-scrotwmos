@@ -202,30 +202,6 @@ mkdirp(const char *path, mode_t mode)
 }
 
 /*
- * Write a string value to a cgroup control file.
- * Returns 0 on success, -1 on error.
- */
-static int
-cgroup_write(const char *path, const char *value)
-{
-	ssize_t	 n;
-	size_t	 len;
-	int	 fd;
-
-	fd = open(path, O_WRONLY);
-	if (fd < 0)
-		return (-1);
-
-	len = strlen(value);
-	n = write(fd, value, len);
-	(void)close(fd);
-
-	if (n < 0 || (size_t)n != len)
-		return (-1);
-	return (0);
-}
-
-/*
  * pivot_root is not wrapped by glibc on all versions.
  */
 static int
@@ -5867,7 +5843,7 @@ cgroup_remove(const char *root, const char *name)
 	if (snprintf_safe(kpath, sizeof(kpath),
 	    "%s/%s/cgroup.kill", root, name) != 0)
 		return (-1);
-	(void)cgroup_write(kpath, "1");
+	(void)sys_put(kpath, "1");
 
 	/*
 	 * Remove the per-session cgroup directory.  The kill above is
@@ -5922,12 +5898,12 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 * the right thing" is a claim, not a property.  Accounting
 	 * without limits costs next to nothing.
 	 */
-	(void)cgroup_write(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+	(void)sys_put(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 	    "+memory");
 	if (snprintf_safe(path, sizeof(path), "%s/cgroup.subtree_control",
 	    root) != 0)
 		return (-1);
-	(void)cgroup_write(path, "+memory");
+	(void)sys_put(path, "+memory");
 
 	/*
 	 * Enable controllers at each level of the hierarchy.
@@ -5938,24 +5914,24 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 */
 	if (cfg->cg_mem_max != 0 || cfg->cg_mem_high != 0 ||
 	    cfg->cg_swap_max != 0) {
-		(void)cgroup_write(
+		(void)sys_put(
 		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 		    "+memory");
-		if (cgroup_write(path, "+memory") != 0)
+		if (sys_put(path, "+memory") != 0)
 			return (-1);
 	}
 	if (cfg->cg_pids_max != 0) {
-		(void)cgroup_write(
+		(void)sys_put(
 		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 		    "+pids");
-		if (cgroup_write(path, "+pids") != 0)
+		if (sys_put(path, "+pids") != 0)
 			return (-1);
 	}
 	if (cfg->cg_cpu_weight != 0 || cfg->cg_cpu_max != 0) {
-		(void)cgroup_write(
+		(void)sys_put(
 		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 		    "+cpu");
-		if (cgroup_write(path, "+cpu") != 0)
+		if (sys_put(path, "+cpu") != 0)
 			return (-1);
 	}
 
@@ -5982,7 +5958,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (snprintf_safe(value, sizeof(value), "%llu",
 		    (unsigned long long)cfg->cg_mem_max) != 0)
 			return (-1);
-		if (cgroup_write(path, value) != 0)
+		if (sys_put(path, value) != 0)
 			return (-1);
 	}
 
@@ -5994,7 +5970,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (snprintf_safe(value, sizeof(value), "%llu",
 		    (unsigned long long)cfg->cg_mem_high) != 0)
 			return (-1);
-		if (cgroup_write(path, value) != 0)
+		if (sys_put(path, value) != 0)
 			return (-1);
 	}
 
@@ -6006,7 +5982,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (snprintf_safe(value, sizeof(value), "%llu",
 		    (unsigned long long)cfg->cg_swap_max) != 0)
 			return (-1);
-		if (cgroup_write(path, value) != 0)
+		if (sys_put(path, value) != 0)
 			return (-1);
 	}
 
@@ -6018,7 +5994,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (snprintf_safe(value, sizeof(value), "%u",
 		    cfg->cg_pids_max) != 0)
 			return (-1);
-		if (cgroup_write(path, value) != 0)
+		if (sys_put(path, value) != 0)
 			return (-1);
 	}
 
@@ -6030,7 +6006,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (snprintf_safe(value, sizeof(value), "%u",
 		    cfg->cg_cpu_weight) != 0)
 			return (-1);
-		if (cgroup_write(path, value) != 0)
+		if (sys_put(path, value) != 0)
 			return (-1);
 	}
 
@@ -6047,7 +6023,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (snprintf_safe(value, sizeof(value), "%llu 100000",
 		    (unsigned long long)cfg->cg_cpu_max * 1000) != 0)
 			return (-1);
-		if (cgroup_write(path, value) != 0)
+		if (sys_put(path, value) != 0)
 			return (-1);
 	}
 
@@ -6060,13 +6036,13 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 */
 	if (cfg->kind == SESSION_KIND_GFX) {
 		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.oom.group",
-		    root, cfg->name) != 0 || cgroup_write(path, "1") != 0)
+		    root, cfg->name) != 0 || sys_put(path, "1") != 0)
 			return (-1);
 		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.swap.max",
-		    root, cfg->name) != 0 || cgroup_write(path, "0") != 0)
+		    root, cfg->name) != 0 || sys_put(path, "0") != 0)
 			return (-1);
 		if (snprintf_safe(path, sizeof(path), "/proc/%d/oom_score_adj",
-		    (int)child_pid) != 0 || cgroup_write(path, "1000") != 0)
+		    (int)child_pid) != 0 || sys_put(path, "1000") != 0)
 			return (-1);
 	}
 
@@ -6077,7 +6053,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	if (snprintf_safe(value, sizeof(value), "%d",
 	    (int)child_pid) != 0)
 		return (-1);
-	if (cgroup_write(path, value) != 0)
+	if (sys_put(path, value) != 0)
 		return (-1);
 
 	return (0);
@@ -6457,7 +6433,7 @@ session_cgroup_mem_max(const char *root, const char *name, uint64_t bytes)
 	    snprintf_safe(value, sizeof(value), "%llu",
 	    (unsigned long long)bytes) != 0)
 		return (-1);
-	return (cgroup_write(path, value));
+	return (sys_put(path, value));
 }
 
 int
@@ -6470,9 +6446,9 @@ session_gfxvm_parent(uint64_t bytes)
 	if (mkdirp(SESSION_CGROUP_GFXVM_ROOT, 0755) != 0 ||
 	    chmod(SESSION_CGROUP_GFXVM_ROOT, 0755) != 0)
 		return (-1);
-	(void)cgroup_write(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+	(void)sys_put(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 	    "+memory");
-	if (cgroup_write(SESSION_CGROUP_GFXVM_ROOT "/cgroup.subtree_control",
+	if (sys_put(SESSION_CGROUP_GFXVM_ROOT "/cgroup.subtree_control",
 	    "+memory") != 0)
 		return (-1);
 	return (session_cgroup_mem_max(SESSION_CGROUP_GFXVM_ROOT, NULL,

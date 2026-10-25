@@ -15,6 +15,7 @@
  */
 
 #include "net_tap.h"
+#include "lib/libsession/sysfs.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -80,20 +81,14 @@ int
 net_sysctl(const char *dir, const char *rest, const char *val, int absent_ok)
 {
 	char	path[160];
-	int	fd, r;
-	ssize_t	n;
-	size_t	len;
+	int	r;
 
 	r = snprintf(path, sizeof(path), "/proc/sys/net/%s/%s", dir, rest);
 	if (r < 0 || (size_t)r >= sizeof(path))
 		return (-1);
-	fd = open(path, O_WRONLY | O_CLOEXEC);
-	if (fd == -1)
+	if (sys_put(path, val) != 0)
 		return (absent_ok && errno == ENOENT ? 0 : -1);
-	len = strlen(val);
-	n = write(fd, val, len);
-	(void)close(fd);
-	return (n == (ssize_t)len ? 0 : -1);
+	return (0);
 }
 
 /* Write val to a per-interface sysctl (net_tap.h). */

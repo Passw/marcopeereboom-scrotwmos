@@ -48,6 +48,26 @@ sys_line(const char *dir, const char *file, char *buf, size_t len)
 }
 
 int
+sys_put(const char *path, const char *value)
+{
+	size_t	len = strlen(value);
+	ssize_t	n;
+	int	fd, saved;
+
+	if ((fd = open(path, O_WRONLY | O_CLOEXEC | O_NOCTTY)) == -1)
+		return (-1);
+	while ((n = write(fd, value, len)) == -1 && errno == EINTR)
+		continue;
+	saved = errno;
+	(void)close(fd);
+	if (n != (ssize_t)len) {
+		errno = n == -1 ? saved : EIO;
+		return (-1);
+	}
+	return (0);
+}
+
+int
 sys_uevent(const char *dir, const char *key, char *buf, size_t len)
 {
 	char	path[PATH_MAX], text[4096], want[64], *p;
