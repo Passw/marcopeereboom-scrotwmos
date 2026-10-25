@@ -396,26 +396,37 @@ bus_msg_validate_buf_add(const struct bus_buf_add *ba)
 	return (0);
 }
 
+/* A box w by h at x, y: not empty, and inside a frame fw by fh. */
+static int
+box_in(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint64_t fw,
+    uint64_t fh)
+{
+	return (w != 0 && h != 0 && x < fw && y < fh && w <= fw - x &&
+	    h <= fh - y);
+}
+
+/* max rects: the first n boxes inside a frame w by h, the rest 0. */
+static int
+damage_ok(const struct bus_buf_rect *d, uint64_t max, uint64_t n, uint64_t w,
+    uint64_t h)
+{
+	uint64_t	i;
+
+	for (i = 0; i < max; i++)
+		if (i < n ? !box_in(d[i].x, d[i].y, d[i].w, d[i].h, w, h) :
+		    (d[i].x | d[i].y | d[i].w | d[i].h) != 0)
+			return (0);
+	return (1);
+}
+
 int
 bus_msg_validate_buf_frame(const struct bus_buf_frame *fr, uint64_t width,
     uint64_t height)
 {
-	const struct bus_buf_rect	*r;
-	uint64_t			 i;
-
 	if (fr == NULL || fr->serial == 0 || fr->n > BUS_BUF_DAMAGE ||
-	    !buf_size_ok(width, height))
+	    !buf_size_ok(width, height) ||
+	    !damage_ok(fr->damage, BUS_BUF_DAMAGE, fr->n, width, height))
 		return (-1);
-	for (i = 0; i < BUS_BUF_DAMAGE; i++) {
-		r = &fr->damage[i];
-		if (i >= fr->n) {
-			if (r->x != 0 || r->y != 0 || r->w != 0 || r->h != 0)
-				return (-1);
-		} else if (r->w == 0 || r->h == 0 || r->x >= width ||
-		    r->y >= height || r->w > width - r->x ||
-		    r->h > height - r->y)
-			return (-1);
-	}
 	return (0);
 }
 
@@ -447,15 +458,6 @@ bus_msg_validate_buf_pick(const struct bus_buf_pick *bp)
 	    (bp->n == 0 && bp->modifier != 0))
 		return (-1);
 	return (0);
-}
-
-/* A box w by h at x, y: not empty, and inside a frame fw by fh. */
-static int
-box_in(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint64_t fw,
-    uint64_t fh)
-{
-	return (w != 0 && h != 0 && x < fw && y < fh && w <= fw - x &&
-	    h <= fh - y);
 }
 
 /* An id of the screen's sources: 1 to 2^32 - 1. */
@@ -565,19 +567,11 @@ int
 bus_msg_validate_scene(const struct bus_scene *sc, uint64_t width,
     uint64_t height)
 {
-	const struct bus_buf_rect	*r;
-	uint64_t			 i;
-
 	if (sc == NULL || sc->output < 1 || sc->output > BUS_SCENE_OUTPUTS ||
 	    sc->seq == 0 || sc->items > BUS_SCENE_ITEMS_MAX ||
-	    sc->n > BUS_SCENE_DAMAGE || !buf_size_ok(width, height))
+	    sc->n > BUS_SCENE_DAMAGE || !buf_size_ok(width, height) ||
+	    !damage_ok(sc->damage, BUS_SCENE_DAMAGE, sc->n, width, height))
 		return (-1);
-	for (i = 0; i < BUS_SCENE_DAMAGE; i++) {
-		r = &sc->damage[i];
-		if (i < sc->n ? !box_in(r->x, r->y, r->w, r->h, width, height) :
-		    (r->x | r->y | r->w | r->h) != 0)
-			return (-1);
-	}
 	return (0);
 }
 
