@@ -177,11 +177,25 @@ mount_place(struct work *w)
 	char			 uuid[BACKUP_UUID_TEXT], got[BACKUP_UUID_TEXT];
 	int			 rc;
 
+	/* A network target: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...". */
+	if ((w->j->rec.kind == KEYS_PLACE_NFS && strncmp(a, "nfs:", 4) == 0) ||
+	    (w->j->rec.kind == KEYS_PLACE_SMB && strncmp(a, "smb://", 6) ==
+	    0)) {
+		w->stage = "MOUNT";
+		rc = backup_vm_mount_net(w->vm, w->j->rec.kind ==
+		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, a + 4,
+		    w->j->rec.user, w->j->rec.pass, &r);
+		if (rc != BACKUP_OK)
+			return (end(w, code_of(rc), NULL));
+		w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
+		w->o->free = r.a;
+		return (PLACE_COPIED);
+	}
 	if (w->j->rec.kind != KEYS_PLACE_USB || strncmp(a, "usb:", 4) != 0 ||
 	    (slash = strchr(a + 4, '/')) == NULL ||
 	    (size_t)(slash - (a + 4)) >= sizeof(uuid) || slash == a + 4)
 		return (end(w, PLACE_FAILED, "the record's address is not a "
-		    "USB place's"));
+		    "place's"));
 	memcpy(uuid, a + 4, (size_t)(slash - (a + 4)));
 	uuid[slash - (a + 4)] = '\0';
 	w->stage = "MOUNT";

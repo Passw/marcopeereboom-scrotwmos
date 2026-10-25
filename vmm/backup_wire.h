@@ -112,7 +112,10 @@ struct backup_hdr {
 /*
  * MOUNT's payload.  usb: the filesystem's UUID as text on the place disk
  * ("" the one file system the disk holds; none, or two, refused), path
- * below its root.  nfs and smb (XXX): addr, user, pass.
+ * below its root.  nfs: addr the export, "<IP>:/<export>" (an address,
+ * not a name: the agent has no resolver), NFS 4.2.  smb: addr the share,
+ * "//<IP>/<share>", user and pass its account's, SMB 3.1.1.  Either way
+ * path below the target's root, the VM's network the one it was given.
  */
 struct backup_mount {
 	uint32_t	kind;

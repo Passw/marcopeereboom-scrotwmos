@@ -58,7 +58,7 @@ lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's fil
 lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|
 lib/libsession/privsep.c|monitor_place_fork|1|monitor_place_fork|closefrom|
 lib/libsession/privsep.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
-lib/libsession/backup_vm.c|backup_vm_start|1|backup_vm_start|closefrom|"
+lib/libsession/backup_vm.c|start|1|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
 sites() {

@@ -20,6 +20,19 @@ CONFIG_EFI_PARTITION=y
 # The disks: the place's (-b) and the point read-only (-r), virtio both.
 CONFIG_VIRTIO_BLK=y
 
+# An NFS or SMB target (doc/design-timemachine-place.md, "The backup
+# VM"): the kernel's own clients, mounted by mount(2), no helper.  NFS
+# 4.2 has the probe's holes, punch, SEEK_DATA and clone; SMB 3.1.1 its
+# own.  The NIC is guest-std's virtio-net, its address the kernel's ip=.
+CONFIG_NETWORK_FILESYSTEMS=y
+CONFIG_NFS_FS=y
+CONFIG_NFS_V4=y
+CONFIG_NFS_V4_2=y
+# CONFIG_NFS_V2 is not set
+# CONFIG_NFS_V3 is not set
+CONFIG_CIFS=y
+# CONFIG_CIFS_ALLOW_INSECURE_LEGACY is not set
+
 # No GPU driver: the VMM gives it no virtio-gpu.  What DRM selects for
 # guest-std goes with it.
 # CONFIG_DRM is not set
@@ -39,9 +52,11 @@ CONFIG_VIRTIO_BLK=y
 # the virtio console for the bus and the kernel's console; sysfs, which
 # tells the disks apart; devtmpfs, which swm-backup mounts (the kernel's
 # own mount skips an initramfs), for the port's and the disks' nodes;
-# flock, for the place's lock file.
+# flock, for the place's lock file; the network a network target needs.
 CONFIG_VIRTIO_CONSOLE=y
 CONFIG_SYSFS=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 CONFIG_FILE_LOCKING=y
+CONFIG_VIRTIO_NET=y
+CONFIG_IP_PNP=y

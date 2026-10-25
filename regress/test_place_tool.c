@@ -32,6 +32,11 @@
  *            chunk named, nothing left in the store or /mnt
  *   refused  a wrong password; an hour with no copy
  *
+ * Then the same copy on an NFS and an SMB target (regress/netplace.h's
+ * server on this test's own network; make -C regress netplace-vm), and
+ * swmtool through tap1: list, open, close; the SMB share's account with a
+ * wrong password refused.
+ *
  * Root, KVM, device-mapper and mkfs.xfs, or SKIP.  In a scratch directory
  * beside this binary.
  *
@@ -46,6 +51,7 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/mon_points.h"
+#include "regress/netplace.h"
 
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -85,7 +91,8 @@ static const char	*tree;
 static char	dir[PATH_MAX], place[2 * PATH_MAX], home[2 * PATH_MAX];
 static char	store[2 * PATH_MAX], pf[2 * PATH_MAX], badpf[2 * PATH_MAX];
 static char	vmlog[2 * PATH_MAX], mnt[2 * PATH_MAX], out[2 * PATH_MAX];
-static char	swmtool[2 * PATH_MAX];
+static char	swmtool[2 * PATH_MAX], acctf[2 * PATH_MAX];
+static char	badacctf[2 * PATH_MAX];
 static uint8_t	homekey[KEYS_HOME_KEY_LEN];
 
 static int
@@ -209,9 +216,10 @@ runs_add(void *arg, uint64_t off, uint64_t len, int data)
  * a whole copy, its runs from points_ranges, its manifest one hash a
  * chunk the runs touch (zeros for one they do not), sealed under the
  * place's manifest key for the copy's name; after the header, under pw.
+ * The place: the USB image, or the NFS or SMB target (kind) on tap1.
  */
 static int
-copy_home(void)
+copy_home(int kind)
 {
 	static uint8_t		 chunk[KEYS_CHUNK];
 	static uint8_t		 hdr[KEYS_PLACE_HDR_LEN];
@@ -227,7 +235,7 @@ copy_home(void)
 	char			 name[KEYS_COPY_NAME_LEN + 1];
 	char			 part[BACKUP_PART_LEN];
 	size_t			 len, slen;
-	int			 hfd, pfd, lfd, st, rc = -1;
+	int			 hfd, pfd = -1, nfd = -1, lfd, st, rc = -1;
 
 	memset(&ru, 0, sizeof(ru));
 	if (keys_place_new(&p, homekey, "homelabel") != 0 ||
@@ -278,22 +286,30 @@ copy_home(void)
 		printf("    the manifest's seal\n");
 		goto out;
 	}
-	if ((pfd = open(place, O_RDWR | O_CLOEXEC)) < 0 ||
+	err[0] = '\0';
+	if ((kind == KEYS_PLACE_USB ? (pfd = open(place, O_RDWR |
+	    O_CLOEXEC)) : (nfd = netplace_tap(NETPLACE_TAP1))) < 0 ||
 	    (lfd = open(vmlog, O_WRONLY | O_CREAT | O_APPEND, 0600)) < 0 ||
-	    backup_vm_start_tree(&vm, tree, pfd, hfd, lfd, err,
-	    sizeof(err)) != 0) {
+	    backup_vm_start_tree_net(&vm, tree, pfd, hfd, lfd, nfd,
+	    nfd >= 0 ? NETPLACE_IP1 : NULL, err, sizeof(err)) != 0) {
 		printf("    %s\n", err);
 		goto out;
 	}
-	(void)close(pfd);
+	if (pfd >= 0)
+		(void)close(pfd);
+	if (nfd >= 0)
+		(void)close(nfd);
 	(void)close(lfd);
 	memset(&c, 0, sizeof(c));
 	(void)snprintf(c.name, sizeof(c.name), "%s", name);
 	c.size = HOME_SIZE;
 	c.nranges = (uint32_t)ru.n;
 	c.manlen = (uint32_t)slen;
-	if ((st = backup_vm_mount_usb(&vm, "", "backups", &r, uuid)) !=
-	    BACKUP_OK)
+	if ((st = kind == KEYS_PLACE_USB ? backup_vm_mount_usb(&vm, "",
+	    "backups", &r, uuid) : backup_vm_mount_net(&vm, kind ==
+	    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, kind == KEYS_PLACE_NFS ?
+	    NETPLACE_NFS + 4 : NETPLACE_SMB + 4, NETPLACE_SMB_USER,
+	    NETPLACE_SMB_PASS, &r)) != BACKUP_OK)
 		printf("    the place's mount: %d\n", st);
 	else if (backup_vm_put(&vm, "h1", hdr, sizeof(hdr)) != BACKUP_OK ||
 	    backup_vm_put(&vm, "h0", hdr, sizeof(hdr)) != BACKUP_OK)
@@ -390,6 +406,80 @@ legs(void)
 	return (bad);
 }
 
+/*
+ * swmtool place verb (list, or open of HOUR) on a network target, its
+ * NIC tap1, an SMB share's account from account; into av.
+ */
+static const char *const *
+net_argv(const char **av, const char *verb, int kind, const char *account,
+    const char *where, const char *path)
+{
+	int	n = 0;
+
+	av[n++] = swmtool;
+	av[n++] = "place";
+	av[n++] = verb;
+	av[n++] = "--passwords";
+	av[n++] = pf;
+	if (strcmp(verb, "open") == 0) {
+		av[n++] = "--store";
+		av[n++] = store;
+	}
+	av[n++] = "--tap";
+	av[n++] = NETPLACE_TAP1;
+	av[n++] = "--ip";
+	av[n++] = NETPLACE_IP1;
+	if (kind == KEYS_PLACE_SMB) {
+		av[n++] = "--account";
+		av[n++] = account;
+	}
+	if (strcmp(verb, "open") == 0)
+		av[n++] = HOUR;
+	av[n++] = where;
+	av[n++] = path;
+	av[n++] = "marco";
+	av[n] = NULL;
+	return (av);
+}
+
+/*
+ * The same over a network target (kind), through tap1, in a mount
+ * namespace of its own: list, open, close; SMB's with its account's
+ * password from --account, and refused with a wrong one.
+ */
+static int
+legs_net(int kind)
+{
+	struct stat	 sb;
+	const char	*av[24], *where, *path;
+	int		 bad = 0, fd;
+
+	where = kind == KEYS_PLACE_NFS ? "nfs:" NETPLACE_SRV ":/" :
+	    "smb://" NETPLACE_SMB_USER "@" NETPLACE_SRV "/place";
+	path = kind == KEYS_PLACE_NFS ? "n" : "s";
+	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
+	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/mnt", "tmpfs",
+	    MS_NOSUID, "mode=0755") != 0)
+		return (0xff);
+	if (run(net_argv(av, "list", kind, acctf, where, path), out) != 0 ||
+	    !logged(out, HOUR))
+		bad |= 1 << 0;
+	if (run(net_argv(av, "open", kind, acctf, where, path), out) != 0 ||
+	    !logged("/mnt/marco/place/hello", "the home at nine") ||
+	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||
+	    errno != EROFS)
+		bad |= 1 << 1;
+	if (run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
+	    0 || stat("/mnt/marco", &sb) == 0 ||
+	    run((const char *[]){ "sh", "-c", "ls \"$0\" | grep -q .", store,
+	    NULL }, NULL) == 0)
+		bad |= 1 << 2;
+	if (kind == KEYS_PLACE_SMB && (run(net_argv(av, "list", kind,
+	    badacctf, where, path), out) != 1 || logged(out, HOUR)))
+		bad |= 1 << 3;
+	return (bad);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -402,6 +492,15 @@ main(int argc, char **argv)
 		"named, nothing left",
 		"refused: a wrong password; an hour with no copy",
 	};
+	static const char *const	net[] = {
+		"list: the copy's hour, off the network target",
+		"open: restored off it, checked, the home's file at "
+		"/mnt/marco/place, read-only",
+		"close: unmounted, unmapped, the restored copy gone",
+		"refused: the share's account with a wrong password",
+	};
+	struct netplace	 np = { .pid = -1 };
+	int		 kind, k;
 	char		 self[PATH_MAX];
 	const char	*strict;
 	pid_t		 pid;
@@ -439,16 +538,21 @@ main(int argc, char **argv)
 	(void)snprintf(vmlog, sizeof(vmlog), "%s/vm.log", dir);
 	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", dir);
 	(void)snprintf(out, sizeof(out), "%s/out", dir);
+	(void)snprintf(acctf, sizeof(acctf), "%s/acctf", dir);
+	(void)snprintf(badacctf, sizeof(badacctf), "%s/badacctf", dir);
 	memset(homekey, 0x6b, sizeof(homekey));
 	if (setenv("SWM_TREE", tree, 1) != 0 ||
 	    setenv("SWM_VMLOG", vmlog, 1) != 0 || mkdir(store, 0700) != 0 ||
 	    put(pf, "marco pw\n", 0600) != 0 ||
-	    put(badpf, "marco nope\n", 0600) != 0 || make_place() != 0 ||
+	    put(badpf, "marco nope\n", 0600) != 0 ||
+	    put(acctf, NETPLACE_SMB_USER " " NETPLACE_SMB_PASS "\n", 0600) !=
+	    0 || put(badacctf, NETPLACE_SMB_USER " nope\n", 0600) != 0 ||
+	    make_place() != 0 ||
 	    make_home("the home at nine\n") != 0) {
 		check(0, "rig: the place, the home image, the passwords");
 		goto clean;
 	}
-	check(copy_home() == 0, "rig: the home copied to the place, its "
+	check(copy_home(KEYS_PLACE_USB) == 0, "rig: the home copied to the place, its "
 	    "header, its manifest");
 	if (failures > 0)
 		goto clean;
@@ -458,6 +562,34 @@ main(int argc, char **argv)
 		st = 0xff << 8;
 	for (i = 0; i < sizeof(what) / sizeof(what[0]); i++)
 		check((WEXITSTATUS(st) & (1 << i)) == 0, what[i]);
+	/* The network targets: the server VM made once (netplace-vm). */
+	if ((k = netplace_up(&np, dir, tree)) > 0) {
+		printf("  SKIP: no NFS and Samba server VM (make -C regress "
+		    "netplace-vm)\n");
+		skipped++;
+	} else if (k < 0)
+		check(0, "net: the test's network and its server up");
+	for (kind = KEYS_PLACE_NFS; k == 0 && kind <= KEYS_PLACE_SMB;
+	    kind++) {
+		char	w[160];
+		const char *t = kind == KEYS_PLACE_NFS ? "nfs" : "smb";
+
+		(void)snprintf(w, sizeof(w), "%s: rig: the home copied to the "
+		    "target, its header, its manifest", t);
+		check(copy_home(kind) == 0, w);
+		if (failures > 0)
+			break;
+		if ((pid = fork()) == 0)
+			_exit(legs_net(kind));
+		if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+			st = 0xff << 8;
+		for (i = 0; i < sizeof(net) / sizeof(net[0]) - (kind ==
+		    KEYS_PLACE_NFS); i++) {
+			(void)snprintf(w, sizeof(w), "%s: %s", t, net[i]);
+			check((WEXITSTATUS(st) & (1 << i)) == 0, w);
+		}
+	}
+	netplace_stop(&np, 0);
 	if (failures > 0)
 		printf("  (swmtool's last output: %s; the VMs' log: %s)\n", out,
 		    vmlog);
@@ -467,6 +599,11 @@ clean:
 		(void)unlink(home);
 		(void)unlink(pf);
 		(void)unlink(badpf);
+		(void)unlink(acctf);
+		(void)unlink(badacctf);
+		(void)unlink(np.img);
+		(void)unlink(np.log);
+		(void)unlink(np.exp);
 		(void)unlink(vmlog);
 		(void)unlink(out);
 		(void)rmdir(store);

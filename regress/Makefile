@@ -394,14 +394,16 @@ $(B)/test_backup_vm: test_backup_vm.c ../vmm/backup_wire.h $(LIBSESSION) $(LIBKE
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # swmtool place list and open on the backup VM (make check-backup-vm).
-$(B)/test_place_tool: test_place_tool.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_place_tool: test_place_tool.c netplace.c netplace.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_place_tool.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+		netplace.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
+		$(COMPAT)
 
 # The copy child's work on the backup VM (make check-backup-vm).
-$(B)/test_mon_place: test_mon_place.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_mon_place: test_mon_place.c netplace.c netplace.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_mon_place.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+		netplace.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
+		$(COMPAT)
 
 $(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_gfx.c \
@@ -2600,7 +2602,41 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 # KVM, mkfs.xfs and device-mapper, as root (sudo -n: the place mounted
 # and put under dm-error).  The top Makefile's check-backup-vm builds the
 # VMM, swm-backup and the image.
-check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place
+# The NFS and Samba server of the network place's test (netplace.user-data):
+# Alpine's cloud image, its digest pinned, made once with its packages on
+# qemu's own network into $(B)/netplace/base.qcow2, then booted offline on
+# the test's private bridge, an overlay each run.  The one step that needs
+# the internet; its marker, "netplace: made", on the serial.
+NETPLACE_IMG = generic_alpine-3.24.1-x86_64-bios-cloudinit-r0.qcow2
+NETPLACE_URL = https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/$(NETPLACE_IMG)
+NETPLACE_SHA512 = 8d756f6fc7653daa4fb4e2e213d8a66007bcb1e5a846e28891af62c47b90685c694486c2746099ad99e9e8f5278db76b69d11dfe1e9361aa4c8406df16929a9c
+NP = $(B)/netplace
+$(NP)/alpine.qcow2:
+	mkdir -p $(@D)
+	curl -fsSL --max-time 900 -o $@.part $(NETPLACE_URL)
+	echo "$(NETPLACE_SHA512)  $@.part" | sha512sum -c --quiet -
+	mv $@.part $@
+$(NP)/base.qcow2: $(NP)/alpine.qcow2 netplace.user-data
+	rm -rf $(NP)/seed $@.part
+	mkdir -p $(NP)/seed
+	cp netplace.user-data $(NP)/seed/user-data
+	printf 'instance-id: netplace\nlocal-hostname: netplace\n' > \
+	    $(NP)/seed/meta-data
+	mkisofs -quiet -o $(NP)/seed.iso -V cidata -J -r $(NP)/seed
+	cp $(NP)/alpine.qcow2 $@.part
+	qemu-img resize -q $@.part 2G
+	timeout 900 qemu-system-x86_64 -machine accel=kvm -cpu host -m 1024 \
+	    -nographic -no-reboot -serial file:$(NP)/made.log -monitor none \
+	    -drive file=$@.part,if=virtio,format=qcow2 \
+	    -drive file=$(NP)/seed.iso,if=virtio,format=raw,readonly=on \
+	    -netdev user,id=n0 -device virtio-net-pci,netdev=n0
+	grep -q 'netplace: made' $(NP)/made.log || \
+	    { tail -40 $(NP)/made.log >&2; rm -f $@.part; exit 1; }
+	mv $@.part $@
+netplace-vm: $(NP)/base.qcow2
+
+check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
+    $(NP)/base.qcow2
 	@echo "=== Running test_backup_vm ==="
 	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
 	    $(abspath ..)
@@ -2954,7 +2990,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: netplace-vm check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

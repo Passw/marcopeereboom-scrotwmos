@@ -62,6 +62,14 @@ int	backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
  */
 int	backup_vm_start_tree(struct backup_vm *vm, const char *root,
 	    int place_fd, int point_fd, int log, char *err, size_t errlen);
+/*
+ * The same with a NIC for an NFS or SMB target: net_fd its tap (the
+ * caller's, open after), netip the kernel's ip= value ("<client>::<gw>:
+ * <mask>:::off"): the VM's network as the caller gives it.
+ */
+int	backup_vm_start_tree_net(struct backup_vm *vm, const char *root,
+	    int place_fd, int point_fd, int log, int net_fd, const char *netip,
+	    char *err, size_t errlen);
 /* DONE, then the VM gone of itself within the reply's limit.  0, or -1. */
 int	backup_vm_done(struct backup_vm *vm);
 /* The VM killed and reaped, its bus closed. */
@@ -83,6 +91,13 @@ int	backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
  */
 int	backup_vm_mount_usb(struct backup_vm *vm, const char *uuid,
 	    const char *path, struct backup_reply *r, char *uuid_out);
+/*
+ * MOUNT an NFS target ("<IP>:/<export>[/<dir>]") or an SMB one
+ * ("//<IP>/<share>[/<dir>]", user and pass its account's).
+ */
+int	backup_vm_mount_net(struct backup_vm *vm, unsigned kind,
+	    const char *addr, const char *user, const char *pass,
+	    struct backup_reply *r);
 /* GET name into out, at most max bytes, *len its length. */
 int	backup_vm_get(struct backup_vm *vm, const char *name, void *out,
 	    size_t max, size_t *len);

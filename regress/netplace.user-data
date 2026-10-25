@@ -1,0 +1,64 @@
+#cloud-config
+# The NFS and Samba server test_net_place copies to (make -C regress
+# netplace-vm; doc/design-timemachine-place.md), made once
+# on Alpine's cloud image with qemu's own network, then booted offline on
+# the test's private bridge: eth0 100.127.250.2/24 there.  Its export is the
+# second disk, an XFS the test makes (reflink, so NFS 4.2 clones), at
+# /srv/place, shared both ways: NFS 4.2 to the test's net, SMB 3.1.1 as
+# the share "place" for the user backup.  At each boot it says
+# "netplace: up" on its serial once both serve.
+output:
+  all: '>> /dev/ttyS0'
+bootcmd:
+  - 'echo "netplace: seed read" > /dev/ttyS0'
+package_update: true
+packages:
+  - nfs-utils
+  - samba
+  - xfsprogs
+write_files:
+  - path: /etc/exports
+    content: |
+      /srv/place 100.127.250.0/24(rw,sync,no_root_squash,no_subtree_check,fsid=0)
+  - path: /etc/samba/smb.conf
+    content: |
+      [global]
+        server role = standalone server
+        server min protocol = SMB3_11
+        server max protocol = SMB3_11
+        map to guest = never
+        disable netbios = yes
+        smb ports = 445
+        log file = /var/log/samba/%m.log
+      [place]
+        path = /srv/place
+        read only = no
+        valid users = backup
+        force user = root
+        strict sync = yes
+        sync always = yes
+  - path: /etc/network/interfaces.netplace
+    content: |
+      auto lo
+      iface lo inet loopback
+      auto eth0
+      iface eth0 inet static
+        address 100.127.250.2/24
+  - path: /etc/local.d/netplace.start
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      echo "netplace: up" > /dev/ttyS0
+runcmd:
+  - 'mkdir -p /srv/place'
+  - 'echo ''/dev/vdb /srv/place xfs defaults,nofail 0 0'' >> /etc/fstab'
+  - 'adduser -D -H backup'
+  - 'printf ''netplace12\nnetplace12\n'' | smbpasswd -a -s backup'
+  - 'rc-update add rpcbind default'
+  - 'rc-update add nfs default'
+  - 'rc-update add samba default'
+  - 'rc-update add local default'
+  - 'cp /etc/network/interfaces.netplace /etc/network/interfaces'
+  - 'touch /etc/cloud/cloud-init.disabled'
+  - 'apk info -e nfs-utils samba xfsprogs > /dev/null && echo "netplace: made" > /dev/ttyS0'
+  - 'poweroff'

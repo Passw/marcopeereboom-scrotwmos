@@ -49,6 +49,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
 #include <linux/openat2.h>
 
 #include "place.h"
@@ -64,6 +65,7 @@ static int	place_fd = -1;		/* the place's directory */
 static int	lock_fd = -1;
 static int	src_fd = -1;		/* the point */
 static unsigned	probe;
+static int	netpub;		/* NFS and SMB: no RENAME_NOREPLACE there */
 /* The copies at MOUNT, and those published since: any other is a writer's. */
 static char	*known;
 static size_t	 nknown, known_max;
@@ -267,6 +269,107 @@ fs_ident(const char *dev, const char **type, char uuid[UUID_TEXT])
 	return (-1);
 }
 
+/* The place's directory below the mount, no symlink, no other mount. */
+static unsigned
+place_dir(const char *path)
+{
+	struct open_how	how;
+	int		mnt;
+
+	if ((mnt = open(PLACE_MNT, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (BACKUP_IO);
+	memset(&how, 0, sizeof(how));
+	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+	    RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+	place_fd = (int)syscall(SYS_openat2, mnt, path[0] != '\0' ? path :
+	    ".", &how, sizeof(how));
+	(void)close(mnt);
+	return (place_fd >= 0 ? BACKUP_OK : BACKUP_ABSENT);
+}
+
+/*
+ * An NFS or SMB target: its address (an IP, v4 or v6) out of addr, held
+ * to what an address is, the kernel's own mount(2), nothing between: NFS
+ * 4.2 (holes, a punch, SEEK_DATA and a clone are 4.2's), soft so a gone
+ * server is an error, not a hang; SMB 3.1.1, the password wiped by the
+ * caller after.  ABSENT when the server does not answer.
+ */
+static unsigned
+mount_net(const struct backup_mount *m)
+{
+	struct in6_addr	 a6;
+	char		 ip[INET6_ADDRSTRLEN + 1], opts[640], src[300];
+	const char	*p, *e, *type, *sub = "";
+	size_t		 n;
+	int		 rc;
+
+	if (memchr(m->addr, '\0', sizeof(m->addr)) == NULL ||
+	    memchr(m->path, '\0', sizeof(m->path)) == NULL ||
+	    memchr(m->user, '\0', sizeof(m->user)) == NULL ||
+	    memchr(m->pass, '\0', sizeof(m->pass)) == NULL)
+		return (BACKUP_BAD);
+	if (m->kind == BACKUP_NFS) {
+		/* "<IP>:/<export>"; a v6 address in brackets. */
+		p = m->addr[0] == '[' ? m->addr + 1 : m->addr;
+		e = m->addr[0] == '[' ? strchr(p, ']') : strchr(p, ':');
+		if (e == NULL || (m->addr[0] == '[' && e[1] != ':') ||
+		    (m->addr[0] == '[' ? e[2] : e[1]) != '/')
+			return (BACKUP_BAD);
+	} else {
+		/* "//<IP>/<share>[/<dir>]": the share, and below it. */
+		if (strncmp(m->addr, "//", 2) != 0)
+			return (BACKUP_BAD);
+		p = m->addr + 2;
+		if ((e = strchr(p, '/')) == NULL || e[1] == '\0' ||
+		    e[1] == '/')
+			return (BACKUP_BAD);
+		if ((sub = strchr(e + 1, '/')) == NULL)
+			sub = "";
+	}
+	if ((n = (size_t)(e - p)) == 0 || n >= sizeof(ip))
+		return (BACKUP_BAD);
+	memcpy(ip, p, n);
+	ip[n] = '\0';
+	if (inet_pton(AF_INET, ip, &a6) != 1 && inet_pton(AF_INET6, ip,
+	    &a6) != 1)
+		return (BACKUP_BAD);
+	if (m->kind == BACKUP_NFS) {
+		type = "nfs4";
+		(void)snprintf(src, sizeof(src), "%s", m->addr);
+		rc = snprintf(opts, sizeof(opts), "vers=4.2,addr=%s,soft,"
+		    "timeo=100,retrans=3", ip);
+	} else {
+		type = "cifs";
+		(void)snprintf(src, sizeof(src), "%.*s",
+		    (int)(sub[0] != '\0' ? (size_t)(sub - m->addr) :
+		    strlen(m->addr)), m->addr);
+		/* No comma in a field: it would be another option. */
+		if (strchr(m->user, ',') != NULL ||
+		    strchr(m->pass, ',') != NULL || strchr(sub, ',') != NULL)
+			return (BACKUP_BAD);
+		rc = snprintf(opts, sizeof(opts), "ip=%s,unc=%s,username=%s,"
+		    "password=%s,vers=3.1.1,cache=none,actimeo=0%s%s", ip,
+		    src, m->user, m->pass, sub[0] != '\0' ? ",prefixpath=" :
+		    "", sub[0] != '\0' ? sub + 1 : "");
+	}
+	if (rc < 0 || (size_t)rc >= sizeof(opts))
+		return (BACKUP_BAD);
+	if ((mkdir(PLACE_MNT, 0700) != 0 && errno != EEXIST) ||
+	    mount(src, PLACE_MNT, type, MS_NOSUID | MS_NODEV | MS_NOEXEC,
+	    opts) != 0) {
+		rc = errno;
+		explicit_bzero(opts, sizeof(opts));
+		warnx("mount %s: %s", type, strerror(rc));
+		return (rc == ETIMEDOUT || rc == EHOSTUNREACH ||
+		    rc == ECONNREFUSED || rc == ENETUNREACH ||
+		    rc == ENOENT ? BACKUP_ABSENT : BACKUP_IO);
+	}
+	explicit_bzero(opts, sizeof(opts));
+	netpub = 1;
+	return (place_dir(m->path));
+}
+
 /*
  * The USB place: its file system by UUID, or with uuid "" the one file
  * system the place disk holds (none or two: ABSENT), mounted; its
@@ -275,13 +378,12 @@ fs_ident(const char *dev, const char **type, char uuid[UUID_TEXT])
 static unsigned
 mount_usb(const struct backup_mount *m, char got[UUID_TEXT])
 {
-	struct open_how	 how;
 	struct dirent	*de;
 	const char	*type, *ft = NULL;
 	char		 disk[32], dev[PATH_MAX], p[PATH_MAX], fdev[PATH_MAX];
 	char		 uuid[UUID_TEXT];
 	DIR		*d = NULL;
-	int		 mnt, n = 0, first = 1;
+	int		 n = 0, first = 1;
 
 	if (memchr(m->uuid, '\0', sizeof(m->uuid)) == NULL ||
 	    memchr(m->path, '\0', sizeof(m->path)) == NULL ||
@@ -321,16 +423,7 @@ mount_usb(const struct backup_mount *m, char got[UUID_TEXT])
 		warn("mount %s", fdev);
 		return (BACKUP_IO);
 	}
-	if ((mnt = open(PLACE_MNT, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
-		return (BACKUP_IO);
-	memset(&how, 0, sizeof(how));
-	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
-	place_fd = (int)syscall(SYS_openat2, mnt, m->path[0] != '\0' ?
-	    m->path : ".", &how, sizeof(how));
-	(void)close(mnt);
-	return (place_fd >= 0 ? BACKUP_OK : BACKUP_ABSENT);
+	return (place_dir(m->path));
 }
 
 static void
@@ -348,7 +441,9 @@ do_mount(const void *pl, uint32_t len)
 	}
 	memcpy(&m, pl, sizeof(m));
 	memset(uuid, 0, sizeof(uuid));
-	code = m.kind == BACKUP_USB ? mount_usb(&m, uuid) : BACKUP_BAD;
+	code = m.kind == BACKUP_USB ? mount_usb(&m, uuid) :
+	    m.kind == BACKUP_NFS || m.kind == BACKUP_SMB ? mount_net(&m) :
+	    BACKUP_BAD;
 	explicit_bzero(&m, sizeof(m));
 	/*
 	 * The point, when the VM has one: a copy's source.  The disks probed
@@ -528,7 +623,7 @@ do_publish(const char *pl, uint32_t len)
 		(void)reply(BACKUP_BAD, 0, 0, 0, NULL, 0);
 		return;
 	}
-	if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0 ||
+	if (!place_held(lock_fd) ||
 	    place_copies(place_fd, now, known_max, &n) != BACKUP_OK)
 		code = BACKUP_OTHER;
 	for (i = 0; code == BACKUP_OK && i < n; i += BACKUP_COPY_NAME + 1)
@@ -536,7 +631,7 @@ do_publish(const char *pl, uint32_t len)
 			code = BACKUP_OTHER;
 	free(now);
 	if (code == BACKUP_OK)
-		code = place_publish(place_fd, p.name, p.part, 0);
+		code = place_publish(place_fd, p.name, p.part, netpub);
 	else
 		place_abort(place_fd, p.name, p.part);
 	if (code == BACKUP_OK && nknown + BACKUP_COPY_NAME + 1 <= known_max) {

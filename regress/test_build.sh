@@ -654,12 +654,13 @@ else
 	fail "the screen initramfs is not the static swm-screen alone"
 fi
 # The backup VM's image (doc/design-timemachine-place.md): its config
-# with the place's file systems and what it rests on, what backup.fragment
-# turns off off; its initramfs /init alone, the static swm-backup.
+# with the place's file systems, NFS's and SMB's clients and what it
+# rests on, what backup.fragment turns off off; its initramfs /init alone,
+# the static swm-backup.
 _bcfg="$OUT/obj/backup/.config"
 _on=0
 for _s in XFS_FS EXT4_FS BTRFS_FS VIRTIO_BLK VIRTIO_CONSOLE SYSFS \
-    DEVTMPFS_MOUNT FILE_LOCKING; do
+    DEVTMPFS_MOUNT FILE_LOCKING NFS_FS NFS_V4_2 CIFS VIRTIO_NET IP_PNP; do
 	grep -q "^CONFIG_$_s=y" "$_bcfg" 2> /dev/null || _on=1
 done
 _off=$(grep -E '^CONFIG_(DRM|USER_NS|FUSE_FS|VFAT_FS|EXFAT_FS)=' \

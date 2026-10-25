@@ -50,6 +50,11 @@
  *   rewrap     a password change pending: the next job writes h1 then
  *              h0; cut after h1, each opens with its own password
  *   noreflink  an ext4 place: whole copies, one a day
+ *   nfs, smb   a temporary NFS and Samba server VM on this test's own
+ *              network (100.127.250.2; make -C regress netplace-vm): a first
+ *              copy and the next hour's, a scrub; NFS too: two writers,
+ *              the second locked out; the server killed mid-copy,
+ *              nothing published, the newest copy whole after
  *
  * Root (the loop mounts that rot a copy), KVM, mkfs.xfs and mkfs.ext4,
  * reflink where this binary is, or SKIP.
@@ -64,6 +69,7 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
+#include "regress/netplace.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -232,6 +238,55 @@ rec_for(struct keys_place_rec *r, const char *img)
 }
 
 /*
+ * A network target's VM (img NULL): its NIC a tap on the test's bridge,
+ * tap1 or tap (netplace.h); a USB place's: img its disk.  0, -1.
+ */
+static int
+vm_up(struct backup_vm *vm, const char *img, int pfd, const char *tap)
+{
+	char	err[256];
+	int	dfd = -1, lfd, nfd = -1, rc;
+
+	if ((lfd = open(vmlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	if (img != NULL)
+		dfd = open(img, O_RDWR | O_CLOEXEC);
+	else
+		nfd = netplace_tap(tap != NULL ? tap : NETPLACE_TAP1);
+	if ((img != NULL && dfd < 0) || (img == NULL && nfd < 0)) {
+		(void)close(lfd);
+		return (-1);
+	}
+	rc = backup_vm_start_tree_net(vm, tree, dfd, pfd, lfd, nfd,
+	    img == NULL ? (tap != NULL && strcmp(tap, NETPLACE_TAP2) == 0 ?
+	    NETPLACE_IP2 : NETPLACE_IP1) : NULL, err, sizeof(err));
+	if (dfd >= 0)
+		(void)close(dfd);
+	if (nfd >= 0)
+		(void)close(nfd);
+	(void)close(lfd);
+	if (rc != 0)
+		printf("    %s\n", err);
+	return (rc);
+}
+
+/* The place mounted: a USB one by its UUID, a network one by the record. */
+static int
+mount_any(struct backup_vm *vm, const char *img, struct backup_reply *r)
+{
+	char	uuid[64], got[BACKUP_UUID_TEXT];
+
+	if (img == NULL)
+		return (backup_vm_mount_net(vm, rec.kind == KEYS_PLACE_NFS ?
+		    BACKUP_NFS : BACKUP_SMB, rec.addr + 4, rec.user, rec.pass,
+		    r));
+	if (fs_uuid(img, uuid, sizeof(uuid)) != 0)
+		return (-1);
+	return (backup_vm_mount_usb(vm, uuid, "", r, got));
+}
+
+/*
  * One job on the place at img: the VM booted with img and the point
  * (pfd, -1 for a scrub), place_run, the VM gone after.  ms 0: the limit
  * as it is.
@@ -242,22 +297,11 @@ job(const char *img, int mode, int pfd, int k, int ms,
 {
 	struct backup_vm	vm;
 	struct place_job	j;
-	char			err[256];
-	int			dfd, lfd, afd, rc;
+	int			afd, rc;
 
 	memset(o, 0, sizeof(*o));
-	if ((dfd = open(img, O_RDWR | O_CLOEXEC)) < 0 ||
-	    (lfd = open(vmlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
-	    0600)) < 0)
+	if (vm_up(&vm, img, pfd, NULL) != 0)
 		return (-1);
-	rc = backup_vm_start_tree(&vm, tree, dfd, pfd, lfd, err,
-	    sizeof(err));
-	(void)close(dfd);
-	(void)close(lfd);
-	if (rc != 0) {
-		printf("    %s\n", err);
-		return (-1);
-	}
 	if (ms > 0)
 		vm.ms = ms;
 	memset(&j, 0, sizeof(j));
@@ -311,29 +355,19 @@ copy_is(const char *img, int k)
 	struct backup_vm	vm;
 	struct backup_reply	r;
 	char			h[16], name[KEYS_COPY_NAME_LEN + 1], p[3 *
-				    PATH_MAX], err[256];
-	char			uuid[64], got[BACKUP_UUID_TEXT];
+				    PATH_MAX];
 	uint32_t		g, n;
 	off_t			off, size;
-	int			dfd, lfd, pfd, ok;
+	int			pfd, ok;
 
 	hour(k, h);
 	(void)snprintf(p, sizeof(p), "%s/point.%d", dir, k);
 	if (keys_copy_name(rec.place.names, h, name) != 0 ||
-	    fs_uuid(img, uuid, sizeof(uuid)) != 0 ||
 	    (pfd = open(p, O_RDONLY)) < 0)
 		return (0);
 	size = lseek(pfd, 0, SEEK_END);
-	if ((dfd = open(img, O_RDWR | O_CLOEXEC)) < 0 ||
-	    (lfd = open(vmlog, O_WRONLY | O_APPEND | O_CLOEXEC)) < 0) {
-		(void)close(pfd);
-		return (0);
-	}
-	ok = backup_vm_start_tree(&vm, tree, dfd, -1, lfd, err,
-	    sizeof(err)) == 0;
-	(void)close(dfd);
-	(void)close(lfd);
-	ok = ok && backup_vm_mount_usb(&vm, uuid, "", &r, got) == BACKUP_OK;
+	ok = vm_up(&vm, img, -1, NULL) == 0;
+	ok = ok && mount_any(&vm, img, &r) == BACKUP_OK;
 	for (off = 0; ok && off < size; off += n) {
 		n = size - off < (off_t)BACKUP_READ_MAX ? (uint32_t)(size -
 		    off) : BACKUP_READ_MAX;
@@ -689,6 +723,125 @@ leg_rewrap(void)
 	explicit_bzero(h, sizeof(h));
 }
 
+/* The network targets: regress/netplace.h's server. */
+static struct netplace	np = { .pid = -1 };
+
+/* The record of a network target: NFS's directory n, or SMB's s. */
+static int
+rec_net(struct keys_place_rec *r, int kind)
+{
+	uint8_t	hk[KEYS_HOME_KEY_LEN];
+
+	memset(r, 0, sizeof(*r));
+	memset(hk, 0x42, sizeof(hk));
+	r->kind = (uint32_t)kind;
+	if (keys_place_new(&r->place, hk, LABEL) != 0)
+		return (-1);
+	if (kind == KEYS_PLACE_NFS)
+		(void)snprintf(r->addr, sizeof(r->addr), "%s", NETPLACE_NFS);
+	else {
+		(void)snprintf(r->addr, sizeof(r->addr), "%s", NETPLACE_SMB);
+		(void)snprintf(r->user, sizeof(r->user), "%s",
+		    NETPLACE_SMB_USER);
+		(void)snprintf(r->pass, sizeof(r->pass), "%s",
+		    NETPLACE_SMB_PASS);
+	}
+	return (0);
+}
+
+/* The server gone 3 s into what pid does: killed hard, as a power cut. */
+static pid_t
+srv_kill_in(int secs)
+{
+	pid_t	k, s = np.pid;
+
+	if ((k = fork()) == 0) {
+		(void)sleep((unsigned)secs);
+		(void)kill(s, SIGKILL);
+		_exit(0);
+	}
+	return (k);
+}
+
+static void
+legs_net(int kind)
+{
+	struct keys_place_rec	saved = rec;
+	struct backup_vm	a, b;
+	struct backup_reply	r;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	const char		*t = kind == KEYS_PLACE_NFS ? "nfs" : "smb";
+	char			what[160];
+	int			rc, rc2, pfd, st;
+	pid_t			k;
+
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s",
+	    kind == KEYS_PLACE_NFS ? "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f" :
+	    "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b");
+	if (rec_net(&rec, kind) != 0) {
+		check(0, "net: the record");
+		goto out;
+	}
+	rc = copy_at(NULL, 100, &o);
+	(void)snprintf(what, sizeof(what), "%s: the first copy whole over "
+	    "the network, read back its point", t);
+	check(rc == PLACE_COPIED && o.whole && copy_is(NULL, 100), what);
+	if (rc != PLACE_COPIED)
+		printf("    %d: %s\n", rc, o.why);
+
+	/* The next hour: a delta where it clones, else none that day. */
+	rc = fill(home, 15 * MIB, 4096, '3') == 0 ? copy_at(NULL, 101, &o) :
+	    -1;
+	(void)snprintf(what, sizeof(what), "%s: the next hour's, %s", t,
+	    o.noreflink ? "no reflink there: none that day" :
+	    "a delta, its point");
+	check(o.noreflink ? rc == PLACE_SKIPPED : rc == PLACE_COPIED &&
+	    !o.whole && copy_is(NULL, 101), what);
+
+	rc = job(NULL, PLACE_JOB_SCRUB, -1, 101, 0, &o);
+	(void)snprintf(what, sizeof(what), "%s: the scrub reads the newest "
+	    "copy whole", t);
+	check(rc == PLACE_SCRUBBED, what);
+
+	if (kind != KEYS_PLACE_NFS)
+		goto out;
+	/* Two VMs on one place: the second locked out, nothing written. */
+	rc = rc2 = -1;
+	if (vm_up(&a, NULL, -1, NETPLACE_TAP1) == 0) {
+		rc = mount_any(&a, NULL, &r);
+		if (vm_up(&b, NULL, -1, NETPLACE_TAP2) == 0) {
+			rc2 = mount_any(&b, NULL, &r);
+			backup_vm_kill(&b);
+		}
+		backup_vm_kill(&a);
+	}
+	check(rc == BACKUP_OK && rc2 == BACKUP_LOCKED,
+	    "nfs: two writers on one place, the second locked out");
+
+	/* The server gone mid-copy: nothing published, the rest whole. */
+	rc = -1;
+	if ((pfd = point_of(big, 102)) >= 0) {
+		k = srv_kill_in(3);
+		rc = job(NULL, PLACE_JOB_COPY, pfd, 102, 0, &o);
+		(void)waitpid(k, &st, 0);
+		(void)close(pfd);
+		np.pid = -1;
+		(void)waitpid(-1, &st, WNOHANG);
+	}
+	rc2 = netplace_start(&np) == 0 ? job(NULL, PLACE_JOB_SCRUB, -1, 102, 0, &o) :
+	    -1;
+	check(rc != PLACE_COPIED && rc2 == PLACE_SCRUBBED &&
+	    strcmp(o.last, (hour(101, what), what)) == 0,
+	    "nfs: the server gone mid-copy: nothing published, the newest "
+	    "copy whole after");
+out:
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
 static void
 leg_progress(void)
 {
@@ -796,6 +949,18 @@ main(int argc, char **argv)
 		goto clean;
 	}
 	legs_copies();
+	/* The network targets: the server VM made once (netplace-vm). */
+	if ((k = netplace_up(&np, dir, tree)) > 0) {
+		printf("  SKIP: no NFS and Samba server VM (make -C regress "
+		    "netplace-vm)\n");
+		skipped++;
+	} else if (k < 0)
+		check(0, "net: the test's network and its server up");
+	else {
+		legs_net(KEYS_PLACE_NFS);
+		legs_net(KEYS_PLACE_SMB);
+	}
+	netplace_stop(&np, 0);
 	leg_rewrap();
 	leg_progress();
 	leg_noreflink();

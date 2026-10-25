@@ -137,6 +137,17 @@ place_probe(int dfd)
 }
 
 int
+place_held(int fd)
+{
+	struct flock	fl;
+
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;		/* the whole file */
+	return (fcntl(fd, F_OFD_SETLK, &fl) == 0);
+}
+
+int
 place_lock(int dfd)
 {
 	int	fd;
@@ -144,7 +155,7 @@ place_lock(int dfd)
 	if ((fd = openat(dfd, "lock", O_CREAT | O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC, 0600)) < 0)
 		return (-1);
-	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+	if (!place_held(fd)) {
 		(void)close(fd);
 		return (-1);
 	}

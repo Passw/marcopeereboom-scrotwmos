@@ -32,7 +32,13 @@
 
 /* The probe: BACKUP_P_* for what the place's filesystem does. */
 unsigned int	place_probe(int dfd);
-/* The lock file, held (flock) on the fd it returns; -1 when taken. */
+/*
+ * The lock file, held on the fd it returns (an OFD write lock on the
+ * whole file: NFS and SMB carry it to the server, and taking it again on
+ * its own fd is a no-op, so place_held tells whether it still holds);
+ * -1 when another holds it.
+ */
+int	place_held(int fd);
 int	place_lock(int dfd);
 /*
  * Every *.part removed, and every orphan: a copy's data with no manifest

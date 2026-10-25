@@ -124,12 +124,17 @@ high(int fd)
 	return (h);
 }
 
-int
-backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
-    const char *hash, int place_fd, int point_fd, int log)
+/*
+ * backup_vm_start's, with a NIC (-n, its tap at 9) and the kernel's ip=
+ * (-N) for an NFS or SMB target; net_fd -1 none.
+ */
+static int
+start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
+    int place_fd, int point_fd, int log, int net_fd, const char *netip)
 {
-	char	*argv[20];
-	int	 sv[2], pf = -1, rf = -1, lf = -1, bf = -1, kf = -1, i = 0;
+	char	*argv[24];
+	int	 sv[2], pf = -1, rf = -1, lf = -1, bf = -1, kf = -1, nf = -1;
+	int	 i = 0;
 
 	memset(vm, 0, sizeof(*vm));
 	vm->pid = -1;
@@ -142,7 +147,8 @@ backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
 	if ((place_fd >= 0 && (pf = high(place_fd)) < 0) ||
 	    (point_fd >= 0 && (rf = high(point_fd)) < 0) ||
 	    (log >= 0 && (lf = high(log)) < 0) || (bf = high(sv[1])) < 0 ||
-	    (kf = high(kernel)) < 0)
+	    (kf = high(kernel)) < 0 || (net_fd >= 0 && (nf = high(net_fd)) <
+	    0) || (net_fd >= 0 && netip == NULL))
 		goto fail;
 	/* The tree's signed blob, resolved and held to its digest. */
 	argv[i++] = (char *)vmm;
@@ -164,6 +170,12 @@ backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
 		argv[i++] = (char *)"-r";
 		argv[i++] = (char *)"6";
 	}
+	if (nf >= 0) {
+		argv[i++] = (char *)"-n";
+		argv[i++] = (char *)"9";
+		argv[i++] = (char *)"-N";
+		argv[i++] = (char *)(uintptr_t)netip;
+	}
 	argv[i] = NULL;
 	if ((vm->pid = fork()) == -1)
 		goto fail;
@@ -175,7 +187,7 @@ backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
 		 */
 		if ((pf >= 0 && dup2(pf, 5) < 0) ||
 		    (rf >= 0 && dup2(rf, 6) < 0) || dup2(bf, 7) < 0 ||
-		    dup2(kf, 8) < 0 ||
+		    dup2(kf, 8) < 0 || (nf >= 0 && dup2(nf, 9) < 0) ||
 		    (lf >= 0 && (dup2(lf, 1) < 0 || dup2(lf, 2) < 0)))
 			_exit(127);
 		(void)close(3);
@@ -184,7 +196,9 @@ backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
 			(void)close(5);
 		if (rf < 0)
 			(void)close(6);
-		closefrom(9);
+		if (nf < 0)
+			(void)close(9);
+		closefrom(10);
 		(void)setpgid(0, 0);
 		execv(vmm, argv);
 		_exit(127);
@@ -204,6 +218,8 @@ fail:
 		(void)close(bf);
 	if (kf >= 0)
 		(void)close(kf);
+	if (nf >= 0)
+		(void)close(nf);
 	if (sv[0] >= 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
@@ -215,8 +231,25 @@ fail:
 }
 
 int
+backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
+    const char *hash, int place_fd, int point_fd, int log)
+{
+	return (start(vm, vmm, kernel, hash, place_fd, point_fd, log, -1,
+	    NULL));
+}
+
+int
 backup_vm_start_tree(struct backup_vm *vm, const char *root, int place_fd,
     int point_fd, int log, char *err, size_t errlen)
+{
+	return (backup_vm_start_tree_net(vm, root, place_fd, point_fd, log, -1,
+	    NULL, err, errlen));
+}
+
+int
+backup_vm_start_tree_net(struct backup_vm *vm, const char *root,
+    int place_fd, int point_fd, int log, int net_fd, const char *netip,
+    char *err, size_t errlen)
 {
 	static const char *const	 cand[] = { "bin/swm-vmm",
 	    "build/vmm/swm-vmm" };
@@ -240,7 +273,7 @@ backup_vm_start_tree(struct backup_vm *vm, const char *root, int place_fd,
 		(void)snprintf(err, errlen, "%s: %s", blob, strerror(errno));
 		return (-1);
 	}
-	rv = backup_vm_start(vm, vmm, kfd, hash, place_fd, point_fd, log);
+	rv = start(vm, vmm, kfd, hash, place_fd, point_fd, log, net_fd, netip);
 	(void)close(kfd);
 	if (rv != 0)
 		(void)snprintf(err, errlen, "swm-vmm did not start");
@@ -327,6 +360,31 @@ backup_vm_mount_usb(struct backup_vm *vm, const char *uuid, const char *path,
 			return (-1);
 		memcpy(uuid_out, vm->buf, BACKUP_UUID_TEXT);
 	}
+	return (rc);
+}
+
+int
+backup_vm_mount_net(struct backup_vm *vm, unsigned kind, const char *addr,
+    const char *user, const char *pass, struct backup_reply *r)
+{
+	struct backup_mount	m;
+	size_t			extra;
+	int			rc;
+
+	memset(&m, 0, sizeof(m));
+	m.kind = kind;
+	if ((kind != BACKUP_NFS && kind != BACKUP_SMB) ||
+	    snprintf(m.addr, sizeof(m.addr), "%s", addr) >=
+	    (int)sizeof(m.addr) || snprintf(m.user, sizeof(m.user), "%s",
+	    user != NULL ? user : "") >= (int)sizeof(m.user) ||
+	    snprintf(m.pass, sizeof(m.pass), "%s", pass != NULL ? pass : "") >=
+	    (int)sizeof(m.pass)) {
+		explicit_bzero(&m, sizeof(m));
+		return (BACKUP_BAD);
+	}
+	rc = backup_vm_cmd(vm, BACKUP_MOUNT, &m, sizeof(m), NULL, 0, r, &extra,
+	    BACKUP_UUID_TEXT);
+	explicit_bzero(&m, sizeof(m));		/* held the SMB password */
 	return (rc);
 }
 
