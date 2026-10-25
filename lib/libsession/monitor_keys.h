@@ -168,6 +168,19 @@ int	monitor_keys_place(int storefd, struct keys_place_rec *r);
  * gives the store its one time back.  0, or -1.
  */
 int	monitor_keys_place_write(int storefd, const struct keys_place_rec *r);
+/*
+ * The world's record sealed again as it is, a new salt: every world's
+ * at each point, the decoy's "none" too, so the store shows no world's
+ * record changing and another's not.  0; 1 when there is none to
+ * seal (no blob, no master); -1.
+ */
+int	monitor_keys_place_reseal(int storefd);
+/* The anchor's name in the store for the home of label (keys_anchor_name). */
+int	monitor_keys_anchor_name(const char *label, char *out);
+
+/* The held screen hash into out (KEYS_SCREEN_HASH_LEN).  0, or -1. */
+int	monitor_keys_screen_hash(uint8_t *out, size_t outlen);
+
 /* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 

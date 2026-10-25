@@ -499,6 +499,44 @@ out:
 	return (rv);
 }
 
+int
+monitor_keys_screen_hash(uint8_t *out, size_t outlen)
+{
+	if (out == NULL || outlen != KEYS_SCREEN_HASH_LEN ||
+	    !monitor_keys_have())
+		return (-1);
+	memcpy(out, ms->screen, KEYS_SCREEN_HASH_LEN);
+	return (0);
+}
+
+int
+monitor_keys_place_reseal(int storefd)
+{
+	struct keys_place_rec	r;
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	int			rc;
+
+	if (!monitor_keys_have() ||
+	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
+	    faccessat(storefd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+		return (1);
+	/* "none" (1) is resealed as none: all zeros, as it was. */
+	if ((rc = monitor_keys_place(storefd, &r)) < 0)
+		return (-1);
+	rc = monitor_keys_place_write(storefd, &r);
+	explicit_bzero(&r, sizeof(r));
+	return (rc);
+}
+
+int
+monitor_keys_anchor_name(const char *label, char *out)
+{
+	out[0] = '\0';
+	if (!monitor_keys_have())
+		return (-1);
+	return (keys_anchor_name(ms->master, label, out));
+}
+
 void
 monitor_keys_clear(void)
 {

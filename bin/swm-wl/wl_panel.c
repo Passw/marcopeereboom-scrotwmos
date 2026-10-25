@@ -34,6 +34,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/mon_place.h"	/* place_*_name: F6 */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
@@ -580,7 +581,7 @@ f2_detail_line(char *raw, size_t len, int idx)
 #define F6_MROWS	4	/* the mounts the list has room for */
 #define F6_PARTS	8
 #define F6_IMAGES	10	/* the images the list has room for */
-#define F6_LINES	(17 + F6_IMAGES + 1)
+#define F6_LINES	(17 + F6_IMAGES + 2)	/* the place's last */
 #define F6_DLINES	(6 + F6_PARTS + 1)
 #define F6_GRAPH_COL	63	/* the list's graph: col 3, 58 of words, 2 */
 #define F6_DGRAPH_COL	26	/* an opened disk's two, past 21 of words */
@@ -1019,6 +1020,35 @@ f6_rate(char *buf, size_t len, int kib)
 }
 
 /*
+ * The backup place's line (doc/design-timemachine-place.md, "What the
+ * world sees"): its state, the newest copy's hour, its free space.
+ */
+static void
+f6_place(char *raw, size_t len, const struct helper_disk_place *p)
+{
+	char	g[32];
+
+	if (p->flags & HELPER_PLACE_F_OLDHDR)
+		(void)snprintf(raw, len, "  place: header under an old "
+		    "password, until the place is reached");
+	else if (p->state == HELPER_PLACE_NONE)
+		(void)snprintf(raw, len, "  place: none");
+	else if (p->state == HELPER_PLACE_ABSENT)
+		(void)snprintf(raw, len, "  place: %s not there, last copy %s",
+		    place_kind_name(p->kind), p->last[0] != '\0' ? p->last :
+		    "none");
+	else if (p->state == HELPER_PLACE_RUNNING)
+		(void)snprintf(raw, len, "  place: copying");
+	else
+		(void)snprintf(raw, len, "  place: %s, last copy %s, %s free%s",
+		    place_code_name((int)p->code), p->last[0] != '\0' ?
+		    p->last : "none", f6_gib(g, sizeof(g),
+		    (long long)(p->free >> 20)),
+		    p->flags & HELPER_PLACE_F_NOREFLINK ?
+		    ", no reflink: daily whole copies" : "");
+}
+
+/*
  * Line idx of F6's list into raw, one row apart: the disks from line 2,
  * the mounts from line 10, the sessions' images from line 17.
  */
@@ -1084,6 +1114,8 @@ f6_line(char *raw, size_t len, int idx)
 		    f6_rate(c, sizeof(c), im->kib[1]));
 	} else if (idx == 17 + F6_IMAGES && f6i_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6i_more);
+	else if (idx == 18 + F6_IMAGES && f6i_ok)
+		f6_place(raw, len, &f6ds.place);
 }
 
 /*

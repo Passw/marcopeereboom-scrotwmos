@@ -324,16 +324,42 @@ struct helper_disk_session {
 	uint32_t		 nimg;		/* <= HELPER_DISK_IMAGES */
 	struct helper_disk_image img[HELPER_DISK_IMAGES];
 };
+/*
+ * The world's backup place (doc/design-timemachine-place.md, "What the
+ * world sees"): none, a world whose record says none; absent, a record
+ * whose place no job reached this boot, with the newest copy's hour the
+ * record keeps from any boot before; then running, or the last job's code
+ * (mon_place.h PLACE_*), the newest copy's hour, the place's free bytes,
+ * and whether it cannot reflink (daily whole copies).  kind is the
+ * record's KEYS_PLACE_*, 0 none.
+ */
+#define HELPER_PLACE_NONE	0
+#define HELPER_PLACE_DONE	1
+#define HELPER_PLACE_RUNNING	2
+#define HELPER_PLACE_ABSENT	3
+#define HELPER_PLACE_F_NOREFLINK 0x1
+#define HELPER_PLACE_F_OLDHDR	0x2	/* its header under an old password */
+struct helper_disk_place {
+	uint32_t	state;		/* HELPER_PLACE_* */
+	uint32_t	code;		/* DONE's: PLACE_* */
+	uint32_t	flags;		/* HELPER_PLACE_F_* */
+	uint32_t	kind;		/* KEYS_PLACE_*, 0 none */
+	char		last[16];	/* "YYYYMMDDTHHZ", "" none */
+	uint64_t	free;		/* bytes */
+};
 struct helper_disk_status {
 	uint32_t			n;	/* <= HELPER_DISK_SESSIONS */
 	uint32_t			nimg;	/* the sessions' together */
 	struct helper_disk_session	s[HELPER_DISK_SESSIONS];
+	struct helper_disk_place	place;
 };
 _Static_assert(sizeof(struct helper_disk_session) ==
     SESSION_NAME_MAX + 8 + 16 * HELPER_DISK_IMAGES,
     "helper_disk_session is packed");
+_Static_assert(sizeof(struct helper_disk_place) == 40,
+    "helper_disk_place is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
-    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),
+    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session) + 40,
     "helper_disk_status is packed");
 
 /*

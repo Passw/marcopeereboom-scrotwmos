@@ -32,7 +32,8 @@
  *   gone       the base's manifest garbled on the place: not a copy, no
  *              base, the next copy whole
  *   unclean    a copy cut short, the base rotted since: read back, found,
- *              the copy whole, the record clean after
+ *              the copy whole, the record clean after; the base whole:
+ *              read back first, then a delta
  *   scrub      the newest copy read whole; a block of it rotted: damaged,
  *              its hour named
  *   pre-move   killed after the publish, before the anchor moved: the old
@@ -560,6 +561,15 @@ legs_copies(void)
 	    "the last copy is gone") != NULL && copy_is(place, 10),
 	    "renamed: the base renamed to another hour, not a copy, the "
 	    "copy whole");
+
+	/* Cut short last time, the base whole: read back first, a delta. */
+	rec.flags |= KEYS_PLACE_UNCLEAN;
+	rc = fill(home, 15 * MIB, 4096, '3') == 0 ? copy_at(place, 11, &o) :
+	    -1;
+	check(rc == PLACE_COPIED && !o.whole && o.checked &&
+	    (rec.flags & KEYS_PLACE_UNCLEAN) == 0 && copy_is(place, 11),
+	    "unclean: the base read back whole first, then a delta, the "
+	    "record clean");
 
 	/* A month on: the hourly copies of day one thinned. */
 	rc = fill(home, 13 * MIB, 4096, '1') == 0 ?

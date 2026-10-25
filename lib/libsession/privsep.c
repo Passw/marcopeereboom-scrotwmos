@@ -45,6 +45,7 @@
 #include "lib/libsession/mon_hang.h"
 #include "lib/libsession/mon_log.h"
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -81,6 +82,7 @@
 #include <string.h>
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/strl.h"
+#include "lib/libcompat/timingsafe.h"
 #include <unistd.h>
 
 #include <sys/ioctl.h>
@@ -1031,6 +1033,65 @@ monitor_store_time_put(void)
 	monitor_store_stamp();
 }
 
+/* A home's backup place's job (monitor_place_start, below). */
+#define MONITOR_PLACE_RETRY_MS	(15 * 60 * 1000)	/* after a failure */
+#define MONITOR_PLACE_SCRUB_S	(24 * 3600)		/* a scrub a day */
+#define MONITOR_PLACE_DISKS	8
+struct monitor_place_disk {
+	dev_t	dev;
+	char	name[32];		/* /dev/<name>, a whole disk's */
+};
+static struct {
+	pid_t		child;		/* -1: none */
+	pid_t		vmm;		/* -1: none, or reaped */
+	int		ch;		/* the child's answer */
+	int		child_done;
+	int		status;
+	int		killed;
+	int		mode;		/* PLACE_JOB_COPY, _SCRUB */
+	dev_t		disk;		/* the disk the job has */
+	uint32_t	was;		/* the record's unclean flag before */
+	int		poke;		/* a point taken, a disk come, a boot */
+	int		scrub_due;
+	uint64_t	not_before;	/* ms: after a failure */
+	time_t		scrubbed;	/* CLOCK_MONOTONIC s of the last; 0 */
+	dev_t		found;		/* the place's disk last time */
+	dev_t		tried[MONITOR_PLACE_DISKS];
+	size_t		ntried;		/* this round's */
+	struct place_out last;		/* F6's */
+	int		have_last;
+	int		running;	/* F6: a job under way */
+	int		pending;	/* F6: a header under an old password */
+	uint32_t	kind;		/* F6: the record's KEYS_PLACE_*, 0 none */
+	char		newest[16];	/* F6: the record's newest copy's hour */
+} monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, { 0 },
+    0, { 0 }, 0, 0, 0, 0, { 0 } };
+
+/*
+ * The re-wrap child (doc/design-timemachine-place.md, "A password
+ * change"): at an unlock whose password is not the one the place's
+ * header was last wrapped under, a new place master and the new header
+ * under that password, made in a child (bcrypt_pbkdf, never in the
+ * loop), the password wiped here once it is forked.  Its answer: the new
+ * master, the generation and the header, which the monitor puts in the
+ * record, pending; the place's next job writes h1 then h0, and its end
+ * clears the pending.
+ */
+struct monitor_rewrap_out {
+	uint8_t		master[KEYS_PLACE_KEY_LEN];
+	uint64_t	gen;
+	uint8_t		hdr[KEYS_PLACE_HDR_LEN];
+};
+static struct {
+	pid_t		pid;		/* -1: none */
+	int		ch;
+	int		done;
+	uint64_t	from;		/* the gen it rekeyed */
+} monitor_rewrap = { -1, -1, 0, 0 };
+static struct mon_log		monitor_place_out;
+static pid_t	monitor_launch(struct session_config *cfg);
+static void	monitor_place_kill(const char *why);
+
 /*
  * A home's points (doc/design-timemachine.md): one point child at a
  * time, never waited for.  reap_sessions reaps it; the tick then resumes
@@ -1149,7 +1210,15 @@ monitor_points_drop(const char *why)
 		const char	*l = monitor_points_label(
 				    privsep_pins.pin[i].name);
 
-		if (l == NULL || (n = points_find(sfd, monitor_points_name,
+		if (l == NULL)
+			continue;
+		/* The anchor goes with the points: the next copy whole. */
+		if (j->nthin < POINTS_MAX &&
+		    monitor_keys_anchor_name(l, j->thin[j->nthin]) == 0 &&
+		    faccessat(sfd, j->thin[j->nthin], F_OK,
+		    AT_SYMLINK_NOFOLLOW) == 0)
+			j->nthin++;
+		if ((n = points_find(sfd, monitor_points_name,
 		    NULL, l, monitor_store_one.tv_sec, now + POINTS_HOURLY,
 		    monitor_point_found, POINTS_MAX - j->nthin)) <= 0)
 			continue;
@@ -1265,6 +1334,22 @@ monitor_points_finish(void)
 	else
 		warnx("monitor: points: %s", what[code]);
 	monitor_store_time_put();
+	/*
+	 * Every world's place record sealed again at each point, the
+	 * decoy's none too; a new point, its copy to the place.
+	 */
+	if (monitor_place.child == -1 &&
+	    (fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		if (monitor_keys_place_reseal(fd) < 0)
+			warnx("monitor: place: the record is not sealed again");
+		(void)close(fd);
+		monitor_store_time_put();
+	}
+	if (code == POINTS_TAKEN) {
+		monitor_place.poke = 1;
+		monitor_place.ntried = 0;
+	}
 	monitor_point.pid = -1;
 	monitor_point.slot = -1;
 	monitor_point.dm[0] = monitor_point.name[0] = '\0';
@@ -1299,6 +1384,13 @@ monitor_points_tick(void)
 		monitor_point_room_ms = now + MONITOR_POINT_ROOM_MS;
 		if (statvfs(SESSION_IMAGE_ROOT, &sv) == 0 &&
 		    points_room(sv.f_bavail, sv.f_blocks) == POINTS_ROOM_FULL) {
+			/* A copy holds a point and the anchor: it goes first. */
+			if (monitor_place.child != -1) {
+				monitor_place_kill("the store is under 1% "
+				    "free");
+				monitor_point_room_ms = 0;
+				return;
+			}
 			monitor_points_drop("the store is under 1% free");
 			return;
 		}
@@ -1321,6 +1413,595 @@ monitor_points_tick(void)
 		ms->pt_hour = hour;
 		monitor_points_take(ms, hour);
 		return;
+	}
+}
+
+/*
+ * A home's backup place (doc/design-timemachine-place.md, "Copying", "The
+ * scrub", "The place gone"): one copy child at a time, never waited for,
+ * never during a point; its VM the monitor's own (session_backup_config,
+ * alone), launched here, its bus given to the child.  After each point, at
+ * the boot's first pass and when a USB disk comes, the record is read: a
+ * world whose record says none starts no VM.  The candidates are the USB
+ * disks the box authorized, opened O_EXCL (the boot disk, swmdata's,
+ * refuses that), the one the place was last found on first; one that
+ * says absent, the next.  Both reaped, the child's result: only the
+ * anchor's fields and the unclean flag merged into the record as it is
+ * then, the store its one time back.  A copy is marked unclean in
+ * the record before it starts, so a power cut leaves it so; a job that
+ * wrote nothing puts the flag back.  No log line names a home or an hour.
+ */
+
+/* CLOCK_MONOTONIC seconds: the scrub's day is not the wall clock's. */
+static time_t
+monitor_mono_s(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (ts.tv_sec);
+}
+
+/*
+ * The USB disks the box authorized: /sys/block's whole disks under a USB
+ * device whose authorized is 1, the place's last first.  How many.
+ */
+static size_t
+monitor_place_disks(struct monitor_place_disk *d, size_t max)
+{
+	struct dirent	*de;
+	struct stat	 st;
+	char		 p[PATH_MAX + 32], real[PATH_MAX], *slash;
+	size_t		 n = 0, i;
+	DIR		*dir;
+	int		 fd, ok;
+
+	if ((dir = opendir("/sys/block")) == NULL)
+		return (0);
+	while (n < max && (de = readdir(dir)) != NULL) {
+		if (strncmp(de->d_name, "sd", 2) != 0 ||
+		    strlen(de->d_name) >= sizeof(d[n].name))
+			continue;
+		(void)snprintf(p, sizeof(p), "/sys/block/%s/device",
+		    de->d_name);
+		if (realpath(p, real) == NULL || strstr(real, "/usb") == NULL)
+			continue;
+		/* Up to the USB device: the directory with authorized. */
+		ok = 0;
+		while ((slash = strrchr(real, '/')) != NULL && slash != real) {
+			*slash = '\0';
+			(void)snprintf(p, sizeof(p), "%s/idVendor", real);
+			if (access(p, F_OK) != 0)
+				continue;
+			(void)snprintf(p, sizeof(p), "%s/authorized", real);
+			if ((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0) {
+				char	c = '0';
+
+				ok = read(fd, &c, 1) == 1 && c == '1';
+				(void)close(fd);
+			}
+			break;
+		}
+		(void)snprintf(p, sizeof(p), "/dev/%s", de->d_name);
+		if (!ok || stat(p, &st) != 0 || !S_ISBLK(st.st_mode))
+			continue;
+		d[n].dev = st.st_rdev;
+		(void)strlcpy(d[n].name, de->d_name, sizeof(d[n].name));
+		n++;
+	}
+	(void)closedir(dir);
+	for (i = 1; i < n; i++)
+		if (d[i].dev == monitor_place.found) {
+			struct monitor_place_disk	t = d[0];
+
+			d[0] = d[i];
+			d[i] = t;
+			break;
+		}
+	return (n);
+}
+
+/* The first home's session: its label, or NULL. */
+static struct monitor_session *
+monitor_place_home(const char **label)
+{
+	size_t	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if (msessions[i].active && msessions[i].have_dc_home &&
+		    (*label = monitor_points_label(msessions[i].name)) != NULL)
+			return (&msessions[i]);
+	return (NULL);
+}
+
+/*
+ * The copy child: the job, its fds at 3 (the answer), 4 (the bus), 5 (the
+ * store), 6 (the point) and 7 (the anchor), nothing else of the
+ * monitor's past stdio; the result written to 3.
+ */
+#define PLACE_FD_CH	3
+#define PLACE_FD_BUS	4
+#define PLACE_FD_STORE	5
+#define PLACE_FD_POINT	6
+#define PLACE_FD_ANCHOR	7
+static pid_t
+monitor_place_fork(struct place_job *j, int ch, int bus)
+{
+	struct backup_vm	vm;
+	struct place_out	o;
+	int			src[5], dst[5] = { PLACE_FD_CH, PLACE_FD_BUS,
+				    PLACE_FD_STORE, PLACE_FD_POINT,
+				    PLACE_FD_ANCHOR }, h[5], i;
+	pid_t			pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	src[0] = ch;
+	src[1] = bus;
+	src[2] = j->store_fd;
+	src[3] = j->point_fd;
+	src[4] = j->anchor_fd;
+	/* Out of the way first, so no dup lands on another. */
+	for (i = 0; i < 5; i++)
+		if ((h[i] = src[i] < 0 ? -1 : fcntl(src[i], F_DUPFD_CLOEXEC,
+		    10)) < 0 && src[i] >= 0)
+			_exit(PLACE_FAILED);
+	for (i = 0; i < 5; i++)
+		if (h[i] >= 0 && dup3(h[i], dst[i], O_CLOEXEC) != dst[i])
+			_exit(PLACE_FAILED);
+	closefrom(PLACE_FD_ANCHOR + 1);
+	if (h[4] < 0)
+		(void)close(PLACE_FD_ANCHOR);
+	if (h[3] < 0)
+		(void)close(PLACE_FD_POINT);
+	j->store_fd = PLACE_FD_STORE;
+	j->point_fd = h[3] >= 0 ? PLACE_FD_POINT : -1;
+	j->anchor_fd = h[4] >= 0 ? PLACE_FD_ANCHOR : -1;
+	if (backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
+		_exit(PLACE_FAILED);
+	(void)place_run(&vm, j, &o);
+	explicit_bzero(j, sizeof(*j));
+	(void)writen(PLACE_FD_CH, &o, sizeof(o));
+	_exit(o.code);
+}
+
+/* Every point and the anchor kept; the place's job killed, its VM too. */
+static void
+monitor_place_kill(const char *why)
+{
+	if (monitor_place.child == -1 || monitor_place.killed)
+		return;
+	warnx("monitor: place: %s: the copy killed", why);
+	(void)kill(monitor_place.child, SIGKILL);
+	if (monitor_place.vmm > 0)
+		(void)kill(monitor_place.vmm, SIGKILL);
+	monitor_place.killed = 1;
+}
+
+/*
+ * A job on the place: the record read (none: nothing), a candidate disk
+ * not tried this round, the record marked unclean, the VM launched, the
+ * child forked.  0 when one runs, -1 when none could.
+ */
+static int
+monitor_place_start(int mode)
+{
+	struct monitor_place_disk	 d[MONITOR_PLACE_DISKS];
+	struct monitor_session		*ms;
+	struct session_config		 cfg;
+	struct points_found		*f = monitor_point_found;
+	struct place_job		 j;
+	char				 errbuf[256], dev[64];
+	const char			*label;
+	size_t				 n, i, k;
+	long				 np;
+	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
+	int				 cv[2] = { -1, -1 }, rc = -1, r;
+	pid_t				 pid;
+
+	memset(&j, 0, sizeof(j));
+	if ((ms = monitor_place_home(&label)) == NULL ||
+	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((r = monitor_keys_place(sfd, &j.rec)) != 0) {
+		if (r < 0)
+			warnx("monitor: place: the record does not open");
+		goto out;			/* none: no VM, ever */
+	}
+	/* F6's absent: the place the record names, and its newest copy. */
+	monitor_place.kind = j.rec.kind;
+	memcpy(monitor_place.newest, j.rec.anchor.hour,
+	    sizeof(monitor_place.newest));
+	monitor_place.newest[sizeof(monitor_place.newest) - 1] = '\0';
+	monitor_place.pending = (j.rec.flags & KEYS_PLACE_PENDING) != 0;
+	/*
+	 * A network place is reached through the VM's NIC, which the world's
+	 * network setting gives; until it does, the place is not there, as
+	 * a USB place with no disk in.
+	 */
+	if (j.rec.kind != KEYS_PLACE_USB)
+		goto absent;
+	if (mode == PLACE_JOB_COPY) {
+		if ((np = points_find(sfd, monitor_points_name, NULL, label,
+		    monitor_store_one.tv_sec, time(NULL) + POINTS_HOURLY, f,
+		    POINTS_MAX)) <= 0 || points_hour(f[0].hour, j.hour) != 0 ||
+		    (pfd = openat(sfd, f[0].name, O_RDONLY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0)
+			goto out;		/* no point yet: nothing to copy */
+	}
+	n = monitor_place_disks(d, MONITOR_PLACE_DISKS);
+	for (i = 0; i < n && dfd < 0; i++) {
+		for (k = 0; k < monitor_place.ntried; k++)
+			if (monitor_place.tried[k] == d[i].dev)
+				break;
+		if (k < monitor_place.ntried)
+			continue;
+		if (monitor_place.ntried < MONITOR_PLACE_DISKS)
+			monitor_place.tried[monitor_place.ntried++] = d[i].dev;
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", d[i].name);
+		if ((dfd = open(dev, O_RDWR | O_EXCL | O_CLOEXEC |
+		    O_NOCTTY)) >= 0)
+			monitor_place.disk = d[i].dev;
+	}
+	if (dfd < 0)
+		goto absent;			/* no disk to try: the round ends */
+	if (monitor_keys_anchor_name(label, j.anchor) != 0)
+		goto out;
+	afd = openat(sfd, j.anchor, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	/* Unclean until it ends: a power cut leaves it so. */
+	monitor_place.was = j.rec.flags & KEYS_PLACE_UNCLEAN;
+	j.rec.flags |= KEYS_PLACE_UNCLEAN;
+	if (monitor_keys_place_write(sfd, &j.rec) != 0) {
+		warnx("monitor: place: the record is not written");
+		goto out;
+	}
+	monitor_store_time_put();
+	if (!monitor_tree_bin_ok(monitor_trunk_vmm, errbuf, sizeof(errbuf)) ||
+	    session_backup_config(&cfg, monitor_trunk_vmm, dfd, pfd, errbuf,
+	    sizeof(errbuf)) != 0 ||
+	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("monitor: place: no backup VM: %s", errbuf);
+		goto out;
+	}
+	pid = monitor_launch(&cfg);
+	session_vm_files_close(&cfg);
+	if (pid < 0) {
+		warnx("monitor: place: the backup VM did not start");
+		(void)session_cleanup(BACKUP_NAME);
+		goto out;
+	}
+	monitor_out_take(&monitor_place_out, &monitor_out_main, "place");
+	monitor_place.vmm = pid;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0) {
+		monitor_place_kill("no answer for its child");
+		(void)close(cfg.bus_fd);
+		goto out;
+	}
+	j.mode = mode;
+	j.point_fd = pfd;
+	j.anchor_fd = afd;
+	j.store_fd = sfd;
+	j.now = time(NULL);
+	pid = monitor_place_fork(&j, cv[1], cfg.bus_fd);
+	(void)close(cfg.bus_fd);	/* the child's now */
+	if (pid < 0) {
+		warn("monitor: place: fork");
+		(void)kill(monitor_place.vmm, SIGKILL);
+		monitor_place.killed = 1;
+		goto out;
+	}
+	monitor_place.child = pid;
+	monitor_place.ch = cv[0];
+	cv[0] = -1;
+	monitor_place.child_done = monitor_place.killed = 0;
+	monitor_place.mode = mode;
+	monitor_place.running = 1;
+	rc = 0;
+	goto out;
+absent:
+	if (!monitor_place.have_last)
+		warnx("monitor: place: %s not there, newest copy %s",
+		    place_kind_name(j.rec.kind), monitor_place.newest[0] !=
+		    '\0' ? monitor_place.newest : "none");
+out:
+	explicit_bzero(&j, sizeof(j));
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	if (dfd >= 0)
+		(void)close(dfd);	/* the VMM's open holds O_EXCL */
+	if (pfd >= 0)
+		(void)close(pfd);
+	if (afd >= 0)
+		(void)close(afd);
+	if (sfd >= 0)
+		(void)close(sfd);
+	return (rc);
+}
+
+/* The child and the VM reaped: the result merged into the record. */
+static void
+monitor_place_finish(void)
+{
+	struct keys_place_rec	 r;
+	struct place_out	 o;
+	ssize_t			 got;
+	int			 sfd, wrote_nothing;
+
+	memset(&o, 0, sizeof(o));
+	got = read(monitor_place.ch, &o, sizeof(o));
+	(void)close(monitor_place.ch);
+	monitor_place.ch = -1;
+	if (got != (ssize_t)sizeof(o)) {
+		memset(&o, 0, sizeof(o));
+		o.code = monitor_place.killed ? PLACE_UNREACHABLE :
+		    PLACE_FAILED;
+		(void)snprintf(o.why, sizeof(o.why), "%s",
+		    monitor_place.killed ? "the copy killed" :
+		    "the copy child died");
+	}
+	monitor_out_close(&monitor_place_out);
+	(void)session_cleanup(BACKUP_NAME);
+	monitor_place.child = -1;
+	monitor_place.running = 0;
+	monitor_place.last = o;
+	monitor_place.have_last = 1;
+	warnx("monitor: place: %s%s%s", place_code_name(o.code),
+	    o.code == PLACE_COPIED && o.whole ? ", whole" : "",
+	    o.checked ? ", its base read back whole first (cut short last "
+	    "time)" : "");
+	wrote_nothing = !monitor_place.killed && (o.code == PLACE_ABSENT ||
+	    o.code == PLACE_REFUSED || o.code == PLACE_LOCKED ||
+	    o.code == PLACE_FULL || o.code == PLACE_BEHIND ||
+	    o.code == PLACE_EXISTS || o.code == PLACE_SKIPPED);
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	/* The record as it is now: a password change may have moved it. */
+	if (monitor_keys_place(sfd, &r) == 0) {
+		if (o.code == PLACE_COPIED)
+			r.anchor = o.anchor;
+		/* A damaged newest copy: the next copy whole, no base. */
+		if (o.code == PLACE_DAMAGED && monitor_place.mode ==
+		    PLACE_JOB_SCRUB)
+			memset(&r.anchor, 0, sizeof(r.anchor));
+		if (o.clean)
+			r.flags &= ~KEYS_PLACE_UNCLEAN;
+		else if (wrote_nothing)
+			r.flags = (r.flags & ~KEYS_PLACE_UNCLEAN) |
+			    monitor_place.was;
+		/* The new header on the place: the old master goes. */
+		if (o.rewrapped != 0 && (r.flags & KEYS_PLACE_PENDING) &&
+		    r.place.gen == o.rewrapped) {
+			r.flags &= ~KEYS_PLACE_PENDING;
+			explicit_bzero(r.old, sizeof(r.old));
+			explicit_bzero(r.hdr, sizeof(r.hdr));
+		}
+		monitor_place.pending = (r.flags & KEYS_PLACE_PENDING) != 0;
+		if (monitor_keys_place_write(sfd, &r) != 0)
+			warnx("monitor: place: the record is not written");
+		monitor_store_time_put();
+	}
+	explicit_bzero(&r, sizeof(r));
+	(void)close(sfd);
+	if (o.code == PLACE_DAMAGED || o.bad[0] != '\0')
+		warnx("monitor: place: a copy is damaged: the next copy whole");
+	if (o.code == PLACE_ABSENT) {
+		monitor_place.poke = 1;		/* the round's next disk */
+		return;
+	}
+	if (o.code == PLACE_COPIED || o.code == PLACE_SCRUBBED ||
+	    o.code == PLACE_DAMAGED)
+		monitor_place.found = monitor_place.disk;
+	if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED) {
+		monitor_place.scrubbed = monitor_mono_s();
+		monitor_place.scrub_due = 0;
+	} else if (o.code == PLACE_COPIED && (monitor_place.scrubbed == 0 ||
+	    monitor_mono_s() - monitor_place.scrubbed >=
+	    MONITOR_PLACE_SCRUB_S))
+		monitor_place.scrub_due = 1;
+	if (!wrote_nothing && o.code != PLACE_COPIED &&
+	    o.code != PLACE_SCRUBBED)
+		monitor_place.not_before = (uint64_t)monitor_now_ms() +
+		    MONITOR_PLACE_RETRY_MS;
+}
+
+/*
+ * The re-wrap child: the job's keys, home key, label and password, its
+ * answer at 3, nothing else of the monitor's.
+ */
+static pid_t
+monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
+{
+	struct monitor_rewrap_out	o;
+	pid_t				pid;
+	int				h;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	if ((h = fcntl(ch, F_DUPFD_CLOEXEC, 10)) < 0 ||
+	    dup3(h, PLACE_FD_CH, O_CLOEXEC) != PLACE_FD_CH)
+		_exit(1);
+	closefrom(PLACE_FD_CH + 1);
+	memset(&o, 0, sizeof(o));
+	if (keys_place_rekey(p) != 0 ||
+	    keys_place_header(p, pass, o.hdr, sizeof(o.hdr)) != sizeof(o.hdr))
+		_exit(1);
+	memcpy(o.master, p->master, sizeof(o.master));
+	o.gen = p->gen;
+	explicit_bzero(p, sizeof(*p));
+	(void)writen(PLACE_FD_CH, &o, sizeof(o));
+	explicit_bzero(&o, sizeof(o));
+	_exit(0);
+}
+
+/*
+ * An unlock granted with pass: when the world's place's header was
+ * wrapped under another password (the record's screen hash not the
+ * boot's), the re-wrap child.  One at a time; the next unlock tries
+ * again.
+ */
+static void
+monitor_place_rewrap(const char *pass)
+{
+	struct keys_place_rec	 r;
+	struct keys_place	 p;
+	struct monitor_session	*ms;
+	uint8_t			 sh[KEYS_SCREEN_HASH_LEN];
+	const char		*label;
+	int			 sfd, cv[2] = { -1, -1 };
+	pid_t			 pid;
+
+	if (monitor_rewrap.pid != -1 ||
+	    (ms = monitor_place_home(&label)) == NULL ||
+	    monitor_keys_screen_hash(sh, sizeof(sh)) != 0 ||
+	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	memset(&p, 0, sizeof(p));
+	if (monitor_keys_place(sfd, &r) != 0 ||
+	    timingsafe_bcmp(r.screen, sh, sizeof(sh)) == 0)
+		goto out;		/* none, or wrapped under this one */
+	p = r.place;
+	(void)strlcpy(p.label, label, sizeof(p.label));
+	if (monitor_keys_home_key(p.home, sizeof(p.home)) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
+		goto out;
+	if ((pid = monitor_rewrap_fork(&p, pass, cv[1])) < 0) {
+		warn("monitor: place: the re-wrap's fork");
+		goto out;
+	}
+	warnx("monitor: place: a new password: the header re-wrapped");
+	monitor_rewrap.pid = pid;
+	monitor_rewrap.ch = cv[0];
+	monitor_rewrap.done = 0;
+	monitor_rewrap.from = r.place.gen;
+	cv[0] = -1;
+out:
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	explicit_bzero(&p, sizeof(p));
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(sh, sizeof(sh));
+	(void)close(sfd);
+}
+
+/*
+ * The re-wrap child reaped: the record, if its generation is still the
+ * one rekeyed, pending: the old master kept (the place's headers' until
+ * the next job writes the new ones), the new master, generation and
+ * header, the boot's screen hash.
+ */
+static void
+monitor_rewrap_finish(void)
+{
+	struct monitor_rewrap_out	o;
+	struct keys_place_rec		r;
+	ssize_t				got;
+	int				sfd;
+
+	got = read(monitor_rewrap.ch, &o, sizeof(o));
+	(void)close(monitor_rewrap.ch);
+	monitor_rewrap.ch = -1;
+	monitor_rewrap.pid = -1;
+	if (got != (ssize_t)sizeof(o)) {
+		warnx("monitor: place: the re-wrap child died");
+		explicit_bzero(&o, sizeof(o));
+		return;
+	}
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		explicit_bzero(&o, sizeof(o));
+		return;
+	}
+	if (monitor_keys_place(sfd, &r) == 0 &&
+	    r.place.gen == monitor_rewrap.from && o.gen == r.place.gen + 1 &&
+	    monitor_keys_screen_hash(r.screen, sizeof(r.screen)) == 0) {
+		if (!(r.flags & KEYS_PLACE_PENDING))
+			memcpy(r.old, r.place.master, sizeof(r.old));
+		memcpy(r.place.master, o.master, sizeof(o.master));
+		r.place.gen = o.gen;
+		memcpy(r.hdr, o.hdr, sizeof(r.hdr));
+		r.flags |= KEYS_PLACE_PENDING;
+		if (monitor_keys_place_write(sfd, &r) != 0)
+			warnx("monitor: place: the record is not written");
+		else {
+			monitor_place.pending = 1;
+			monitor_place.poke = 1;	/* the headers to the place */
+		}
+		monitor_store_time_put();
+	}
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&o, sizeof(o));
+	(void)close(sfd);
+}
+
+/*
+ * Each pass: a job's end merged once both are reaped; else, poked or a
+ * scrub due, the next job.  Never during a point: the point's child
+ * holds the store's device suspended.
+ */
+static void
+monitor_place_tick(void)
+{
+	int	mode;
+
+	if (monitor_rewrap.pid != -1 && monitor_rewrap.done)
+		monitor_rewrap_finish();
+	if (monitor_place.child != -1) {
+		if (monitor_place.child_done && monitor_place.vmm == -1)
+			monitor_place_finish();
+		return;
+	}
+	if (monitor_quit || !monitor_store_timed || monitor_point.pid != -1 ||
+	    (!monitor_place.poke && !monitor_place.scrub_due) ||
+	    (uint64_t)monitor_now_ms() < monitor_place.not_before)
+		return;
+	mode = monitor_place.scrub_due ? PLACE_JOB_SCRUB : PLACE_JOB_COPY;
+	monitor_place.poke = 0;
+	if (monitor_place_start(mode) != 0) {
+		monitor_place.ntried = 0;	/* the round is over */
+		monitor_place.scrub_due = 0;
+	}
+}
+
+/*
+ * A block device's uevent: a whole disk's add starts a round; the
+ * place's disk's remove said, and its job killed (the place unclean: its
+ * flag stays).
+ */
+static void
+monitor_place_uevent(const char *buf, size_t n)
+{
+	const char	*p, *end = buf + n;
+	unsigned	 maj = 0, mi = 0;
+	int		 have = 0;
+
+	if (memmem(buf, n, "SUBSYSTEM=block", 16) == NULL ||
+	    memmem(buf, n, "DEVTYPE=disk", 13) == NULL)
+		return;
+	for (p = buf; p < end; p += strnlen(p, (size_t)(end - p)) + 1) {
+		if (strncmp(p, "MAJOR=", 6) == 0)
+			have |= sscanf(p + 6, "%u", &maj) == 1;
+		else if (strncmp(p, "MINOR=", 6) == 0)
+			have |= (sscanf(p + 6, "%u", &mi) == 1) << 1;
+	}
+	if (strncmp(buf, "add@", 4) == 0) {
+		monitor_place.poke = 1;
+		monitor_place.ntried = 0;
+	} else if (strncmp(buf, "remove@", 7) == 0 && have == 3 &&
+	    makedev(maj, mi) == monitor_place.disk) {
+		/* Said with no copy too: one may have failed on it first. */
+		if (monitor_place.child != -1)
+			monitor_place_kill("the place's disk was pulled");
+		else
+			warnx("monitor: place: the place's disk was pulled");
 	}
 }
 
@@ -3485,6 +4166,26 @@ handle_disk_status(int ctl_fd)
 		}
 		out.nimg += s->nimg;
 	}
+	/* The place: running, or the last job's end; a header pending. */
+	if (monitor_place.pending)
+		out.place.flags |= HELPER_PLACE_F_OLDHDR;
+	out.place.kind = monitor_place.kind;
+	if (monitor_place.running)
+		out.place.state = HELPER_PLACE_RUNNING;
+	else if (!monitor_place.have_last && monitor_place.kind != 0) {
+		out.place.state = HELPER_PLACE_ABSENT;
+		memcpy(out.place.last, monitor_place.newest,
+		    sizeof(out.place.last));
+	} else if (monitor_place.have_last) {
+		out.place.state = HELPER_PLACE_DONE;
+		out.place.code = (uint32_t)monitor_place.last.code;
+		out.place.free = monitor_place.last.free;
+		out.place.flags |= monitor_place.last.noreflink ?
+		    HELPER_PLACE_F_NOREFLINK : 0;
+		memcpy(out.place.last, monitor_place.last.last,
+		    sizeof(out.place.last));
+		out.place.last[sizeof(out.place.last) - 1] = '\0';
+	}
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
@@ -3592,6 +4293,20 @@ reap_sessions(void)
 		if (pid == monitor_point.pid) {	/* the tick finishes it */
 			monitor_point.status = status;
 			monitor_point.reaped = 1;
+			continue;
+		}
+		/* The copy child and its VM: the tick merges the result. */
+		if (pid == monitor_place.child) {
+			monitor_place.status = status;
+			monitor_place.child_done = 1;
+			continue;
+		}
+		if (pid == monitor_place.vmm) {
+			monitor_place.vmm = -1;
+			continue;
+		}
+		if (pid == monitor_rewrap.pid) {
+			monitor_rewrap.done = 1;
 			continue;
 		}
 		/* The hand-off's take, probe or hold child. */
@@ -3732,6 +4447,21 @@ kill_all_sessions(void)
 	monitor_screen_stop();
 	/* The hand-off's child: killed, no hold after. */
 	mon_scrub_stop(&monitor_scrub);
+	/* A re-wrap: killed, reaped; the record stays as it was. */
+	if (monitor_rewrap.pid != -1) {
+		(void)session_kill(monitor_rewrap.pid, 0, 5000, NULL);
+		monitor_rewrap.pid = -1;
+	}
+	/* A copy, its child and VM: killed, reaped here, the place unclean. */
+	if (monitor_place.child != -1) {
+		monitor_place_kill("the monitor ends");
+		(void)session_kill(monitor_place.child, 0, 5000, NULL);
+		if (monitor_place.vmm > 0)
+			(void)session_kill(monitor_place.vmm, 0, 5000, NULL);
+		monitor_place.child = monitor_place.vmm = -1;
+		monitor_out_close(&monitor_place_out);
+		(void)session_cleanup(BACKUP_NAME);
+	}
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		/* Each vmm-gfx with its VMM, reaped here: none is judged. */
@@ -5669,6 +6399,9 @@ handle_screen_verify(int ctl_fd)
 			noverif = 1;	/* no handoff: nothing to verify */
 		else
 			match = (monitor_keys_screen_verify(body.pass) == 0);
+		/* A new password: the place's header re-wrapped under it. */
+		if (match)
+			monitor_place_rewrap(body.pass);
 	}
 	explicit_bzero(&body, sizeof(body));	/* held the password */
 
@@ -5856,6 +6589,8 @@ uevent_relay_pump(void)
 			    MONITOR_BAT_EVENT_MS < monitor_bat_next ?
 			    monitor_bat_polled + MONITOR_BAT_EVENT_MS :
 			    monitor_bat_next;
+		/* A disk come or gone: the backup place's (privsep.c). */
+		monitor_place_uevent(buf, (size_t)n);
 		/* A started boot: a USB device's add holds it open. */
 		if (monitor_boot_until != 0 &&
 		    monitor_boot_until != MONITOR_BOOT_WAIT &&
@@ -7595,7 +8330,8 @@ monitor_hang_pass(void)
  * vmm-gfx's stderr.
  */
 #define MONITOR_PFD_SCREEN	(MONITOR_PFD_GFXVM + 1 + 2 * GFXVM_SLOTS)
-#define MONITOR_PFD_N		(MONITOR_PFD_SCREEN + 3)
+#define MONITOR_PFD_PLACE	(MONITOR_PFD_SCREEN + 3)	/* its VMM's */
+#define MONITOR_PFD_N		(MONITOR_PFD_PLACE + 1)
 
 /*
  * One pass of the sessions' output (mon_log.h): each pipe the poll found
@@ -7630,6 +8366,10 @@ monitor_out_pass(const struct pollfd *pfd)
 		    monitor_out_line, NULL);
 	if (pfd[k + 2].fd >= 0 && pfd[k + 2].revents != 0)
 		(void)mon_log_read(&monitor_screen_gfx_out, now, &pass,
+		    monitor_out_line, NULL);
+	k = MONITOR_PFD_PLACE;
+	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+		(void)mon_log_read(&monitor_place_out, now, &pass,
 		    monitor_out_line, NULL);
 	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
 		i = (next + j) % MONITOR_MAX_SESSIONS;
@@ -7769,6 +8509,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	mon_log_init(&monitor_trunk_out);
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
+	mon_log_init(&monitor_place_out);
 	monitor_uplink_open();
 	net_carrier_line_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -7841,6 +8582,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_hang_pass();
 		reap_sessions();
 		monitor_points_tick();
+		monitor_place_tick();	/* their copies to its place */
 		/*
 		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);
 		 * the async end is never polled.
@@ -7999,6 +8741,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			pfd[k + i].events = POLLIN;
 			pfd[k + i].revents = 0;
 		}
+		/* The backup VM's VMM's stderr. */
+		k = MONITOR_PFD_PLACE;
+		pfd[k].fd = mon_log_wants(&monitor_place_out, lnow) ?
+		    monitor_place_out.fd : -1;
+		pfd[k].events = POLLIN;
+		pfd[k].revents = 0;
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
 		nfds = poll(pfd, MONITOR_PFD_N,

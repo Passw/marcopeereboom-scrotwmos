@@ -99,6 +99,21 @@ place_code_name(int code)
 	return (code >= 0 && code < PLACE_CODES ? code_names[code] : "?");
 }
 
+const char *
+place_kind_name(uint32_t kind)
+{
+	switch (kind) {
+	case KEYS_PLACE_USB:
+		return ("usb");
+	case KEYS_PLACE_NFS:
+		return ("nfs");
+	case KEYS_PLACE_SMB:
+		return ("smb");
+	default:
+		return ("?");
+	}
+}
+
 /* The job's end: code, and its words. */
 static int
 end(struct work *w, int code, const char *why)
@@ -355,6 +370,7 @@ find_base(struct work *w, const char **whole)
 			*whole = "the last copy is damaged";
 			return (1);
 		}
+		w->o->checked = 1;
 	}
 	w->have_base = 1;
 	return (0);

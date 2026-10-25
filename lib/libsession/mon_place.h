@@ -77,6 +77,7 @@ struct place_out {
 	int			whole;		/* the copy written whole */
 	int			noreflink;	/* the place cannot reflink */
 	int			clean;		/* clear KEYS_PLACE_UNCLEAN */
+	int			checked;	/* the base read back first */
 	struct keys_place_anchor anchor;	/* PLACE_COPIED's: the new one */
 	char			last[16];	/* the newest copy's hour, "" */
 	char			bad[16];	/* PLACE_DAMAGED's copy's hour */
@@ -98,5 +99,7 @@ int	place_run(struct backup_vm *vm, const struct place_job *j,
 
 /* A code's words for the log and F6: "copied", "full", ... */
 const char	*place_code_name(int code);
+/* A record's KEYS_PLACE_* as a word: usb, nfs, smb; "?" any other. */
+const char	*place_kind_name(uint32_t kind);
 
 #endif /* _MON_PLACE_H_ */
