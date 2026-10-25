@@ -183,7 +183,7 @@ static struct {
 	int			trunk;
 	int			trk_ctl;	/* -1 once the monitor left */
 	int			trk_open;
-	int			trk_over;	/* the trunk ended: halt */
+	int			trk_halted;	/* its end said, the VM halted */
 	/* -Y's: the slots' frame channels and devices (vcon_frames). */
 	int			trk_ffd[GFXVM_SLOTS];
 	const struct vgt_ops	*trk_ops;
@@ -377,8 +377,7 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 	if (port == VCON_TRUNK) {
 		strikes = trk.strikes;
 		fseq = trk.fseq;
-		if (vgt_down(&trk, p, n, now_ns()) != 0)
-			vc.trk_over = 1;
+		(void)vgt_down(&trk, p, n, now_ns());
 		trk_said(strikes);
 		/*
 		 * A MAPX sent, or one owed till vmm-gfx has its G: its
@@ -541,8 +540,7 @@ vcon_reset(void)
 	vc.trk_nseg = 0;
 	vc.trk_room = 0;
 	vc.trk_off = 0;
-	if (vgt_down_reset(&trk) != 0 && vc.trk_over == 0)
-		vc.trk_over = 1;	/* a record cut: the trunk is over */
+	(void)vgt_down_reset(&trk);	/* a record cut: the trunk is over */
 	io_wake();
 }
 
@@ -825,8 +823,8 @@ queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
 static void
 trk_halt(struct vm *vm)
 {
-	if (vc.trk_over == 1) {
-		vc.trk_over = 2;	/* said once */
+	if (trk.ended && !vc.trk_halted) {
+		vc.trk_halted = 1;
 		warnx("virtio-console: trunk: the gfx VM broke it, ended");
 		vm_halt(vm, VMM_HALT_HOSTILE);
 	}
@@ -1345,8 +1343,6 @@ io_thread(void *arg)
 			strikes = trk.strikes;
 			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, now_ns());
 			/* A strike here that ended the trunk: halted now. */
-			if (trk.ended && vc.trk_over == 0)
-				vc.trk_over = 1;
 			trk_halt(vm);
 			/* An EXPORT owed the agent goes now. */
 			if (vgt_pending(&trk))
@@ -1430,7 +1426,7 @@ vcon_start(struct vm *vm, int fd, int trunk)
 	vc.stop = 0;
 	vc.bus = fd != -1;
 	vc.trunk = trunk != -1;
-	vc.trk_over = 0;
+	vc.trk_halted = 0;
 	vgt_init(&trk, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	if (vc.trunk && vc.trk_ops != NULL)
 		vgt_frames(&trk, vc.trk_ffd, vc.trk_ops);
