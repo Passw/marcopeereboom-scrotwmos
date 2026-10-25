@@ -303,7 +303,7 @@ ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
 	p->nopen = 0;
 	p->nheld = 0;
 	p->hhead = 0;
-	p->mark = t->ops != NULL ? t->ops->mark(t->ops->ctx, rec->slot) : 0;
+	p->mark = t->ops != NULL ? t->ops->mark(rec->slot) : 0;
 	p->cookie = ck[0];
 	/* The compositor's frame channel, the VMM's end: it takes none. */
 	p->cfd = nfd == 2 ? fds[1] : -1;
@@ -620,9 +620,9 @@ frame_send(struct vgt_trunk *t, struct vgt_port *p, int again)
 	int			 rv;
 
 	if (f->exp)
-		rv = t->ops->exp(t->ops->ctx, slot, f->res, p->mark);
+		rv = t->ops->exp(slot, f->res, p->mark);
 	else
-		rv = t->ops->gem(t->ops->ctx, slot, f->res, f->size,
+		rv = t->ops->gem(slot, f->res, f->size,
 		    p->mark, &cache);
 	f->sent = 0;
 	f->seq = t->fseq + 1;

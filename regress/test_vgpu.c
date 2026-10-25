@@ -2956,7 +2956,7 @@ test_slot_made(void)
 	uint32_t			 cache, s = (uint32_t)inst + 1;
 	int				 before, beforex, after, afterx;
 
-	mark = ops->mark(NULL, s);
+	mark = ops->mark(s);
 	if (!ctx_make(1, 14))
 		errx(1, "slot made: no context");
 	memset(&b, 0, sizeof(b));
@@ -2972,18 +2972,18 @@ test_slot_made(void)
 	if (next_msg(1000) != VGW_BLOB_CREATE)
 		errx(1, "slot made: no BLOB_CREATE");
 	memcpy(&m, rbuf, sizeof(m));
-	before = ops->gem(NULL, s, 901, 8192, mark, &cache);
-	beforex = ops->exp(NULL, s, 901, mark);
+	before = ops->gem(s, 901, 8192, mark, &cache);
+	beforex = ops->exp(s, 901, mark);
 	if (vgfx_reply(gfx, m.hdr.seq, OK) != 0 || !wait_got(2, 1000))
 		errx(1, "slot made: no answer");
-	after = ops->gem(NULL, s, 901, 8192, mark, &cache);
-	afterx = ops->exp(NULL, s, 901, mark);
+	after = ops->gem(s, 901, 8192, mark, &cache);
+	afterx = ops->exp(s, 901, mark);
 	CHECK(before == 1 && beforex == 1 && after == 0 && afterx == 0,
 	    "a slot's blob: 1 to the trunk while its BLOB_CREATE waits for "
 	    "vmm-gfx's REPLY, 0 once it came OK");
 	blob_unref(901);
 	CHECK(next_msg(1000) == VGW_RES_UNREF &&
-	    ops->gem(NULL, s, 901, 8192, mark, &cache) == -1,
+	    ops->gem(s, 901, 8192, mark, &cache) == -1,
 	    "and gone at its unref");
 }
 

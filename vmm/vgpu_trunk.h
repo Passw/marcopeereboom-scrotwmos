@@ -408,17 +408,15 @@ struct vgt_frame {
  * other way.  NULL with no -Y: a GEM record is then bad content.
  */
 struct vgt_ops {
-	void		*ctx;
-	uint64_t	(*mark)(void *ctx, uint32_t slot);
-	int		(*gem)(void *ctx, uint32_t slot, uint32_t res,
-			    uint64_t size, uint64_t mark, uint32_t *cache);
+	uint64_t	(*mark)(uint32_t slot);
+	int		(*gem)(uint32_t slot, uint32_t res, uint64_t size,
+			    uint64_t mark, uint32_t *cache);
 	/*
 	 * The same for an EXPORT's G (decision 55): a live HOST3D
 	 * SHAREABLE blob of slot's device, it and its context made after
 	 * mark, any size.
 	 */
-	int		(*exp)(void *ctx, uint32_t slot, uint32_t res,
-			    uint64_t mark);
+	int		(*exp)(uint32_t slot, uint32_t res, uint64_t mark);
 };
 
 /*

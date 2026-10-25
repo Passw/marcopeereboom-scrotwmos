@@ -60,18 +60,16 @@ static int	peer[GFXVM_SLOTS];	/* the dom0 vmm-gfx's channel ends */
 static int	comp[GFXVM_SLOTS];	/* the compositors' channel ends */
 
 static uint64_t
-fz_mark(void *ctx, uint32_t slot)
+fz_mark(uint32_t slot)
 {
-	(void)ctx;
 	(void)slot;
 	return (0);
 }
 
 static int
-fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark,
+fz_gem(uint32_t slot, uint32_t res, uint64_t size, uint64_t mark,
     uint32_t *cache)
 {
-	(void)ctx;
 	(void)mark;
 	*cache = res == 1 ? VGW_CACHE_WC : 0;
 	return (slot == 4 ? -2 : res == 1 && size == 4096 ? 0 :
@@ -79,14 +77,13 @@ fz_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size, uint64_t mark,
 }
 
 static int
-fz_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
+fz_exp(uint32_t slot, uint32_t res, uint64_t mark)
 {
-	(void)ctx;
 	(void)mark;
 	return (slot == 4 ? -2 : res == 1 ? 0 : res == 2 ? 1 : -1);
 }
 
-static const struct vgt_ops	fz_ops = { NULL, fz_mark, fz_gem, fz_exp };
+static const struct vgt_ops	fz_ops = { fz_mark, fz_gem, fz_exp };
 
 /* The four clients added by the monitor's records; their ends in c. */
 static void

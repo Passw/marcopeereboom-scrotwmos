@@ -2903,12 +2903,11 @@ vgpu_stop(void)
  * client could name memory a client before it had.
  */
 static uint64_t
-slot_mark(void *ctx, uint32_t slot)
+slot_mark(uint32_t slot)
 {
 	struct vgpu_dev	*vg = &vgs[slot - 1];
 	uint64_t	 made;
 
-	(void)ctx;
 	(void)pthread_mutex_lock(&vg->mtx);
 	made = vg->made;
 	(void)pthread_mutex_unlock(&vg->mtx);
@@ -2916,14 +2915,13 @@ slot_mark(void *ctx, uint32_t slot)
 }
 
 static int
-slot_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
+slot_gem(uint32_t slot, uint32_t res, uint64_t size,
     uint64_t mark, uint32_t *cache)
 {
 	struct vgpu_dev		*vg = &vgs[slot - 1];
 	struct vgpu_blob	*b;
 	int			 rv = -1;
 
-	(void)ctx;
 	*cache = 0;
 	(void)pthread_mutex_lock(&vg->mtx);
 	if (!vg->enabled || !vg->slot || vg->dead)
@@ -2941,13 +2939,12 @@ slot_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
 
 /* An EXPORT's G (decision 55): SHAREABLE, of any size. */
 static int
-slot_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
+slot_exp(uint32_t slot, uint32_t res, uint64_t mark)
 {
 	struct vgpu_dev		*vg = &vgs[slot - 1];
 	struct vgpu_blob	*b;
 	int			 rv = -1;
 
-	(void)ctx;
 	(void)pthread_mutex_lock(&vg->mtx);
 	if (!vg->enabled || !vg->slot || vg->dead)
 		rv = -2;
@@ -2959,7 +2956,6 @@ slot_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
 }
 
 static const struct vgt_ops	slot_ops = {
-	.ctx = NULL,
 	.mark = slot_mark,
 	.gem = slot_gem,
 	.exp = slot_exp,

@@ -108,19 +108,17 @@ static uint64_t	made[GFXVM_SLOTS + 1];
 static int	dead[GFXVM_SLOTS + 1];
 
 static uint64_t
-fake_mark(void *ctx, uint32_t slot)
+fake_mark(uint32_t slot)
 {
-	(void)ctx;
 	return (made[slot]);
 }
 
 static int
-fake_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
+fake_gem(uint32_t slot, uint32_t res, uint64_t size,
     uint64_t mark, uint32_t *cache)
 {
 	int	i;
 
-	(void)ctx;
 	*cache = 0;
 	if (dead[slot])
 		return (-2);
@@ -135,11 +133,10 @@ fake_gem(void *ctx, uint32_t slot, uint32_t res, uint64_t size,
 }
 
 static int
-fake_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
+fake_exp(uint32_t slot, uint32_t res, uint64_t mark)
 {
 	int	i;
 
-	(void)ctx;
 	if (dead[slot])
 		return (-2);
 	for (i = 0; i < BLOBS; i++)
@@ -151,7 +148,6 @@ fake_exp(void *ctx, uint32_t slot, uint32_t res, uint64_t mark)
 }
 
 static const struct vgt_ops	fake_ops = {
-	.ctx = NULL,
 	.mark = fake_mark,
 	.gem = fake_gem,
 	.exp = fake_exp,
