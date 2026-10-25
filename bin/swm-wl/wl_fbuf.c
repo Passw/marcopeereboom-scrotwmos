@@ -16,7 +16,6 @@
 
 #include "bin/swm-wl/wl_fbuf.h"
 
-#include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/vfs.h>
 
@@ -29,6 +28,7 @@
 #include <unistd.h>
 
 #include <drm_fourcc.h>
+#include <xf86drm.h>
 #include <i915_drm.h>
 
 #define FBUF_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
@@ -207,39 +207,22 @@ fbuf_layout_of(uint64_t w, uint64_t h, uint64_t m, struct fbuf_layout *l)
 	return (0);
 }
 
-/* An ioctl again while a signal or the GPU's own wait cut it short. */
-static int
-fbuf_ioctl(int fd, unsigned long req, void *arg)
-{
-	int	rv;
-
-	do
-		rv = ioctl(fd, req, arg);
-	while (rv == -1 && (errno == EINTR || errno == EAGAIN));
-	return (rv);
-}
-
 int
 fbuf_make(int fd, const struct fbuf_layout *l)
 {
 	struct drm_i915_gem_create	c;
-	struct drm_prime_handle		p;
-	struct drm_gem_close		g;
+	int				dfd;
 
 	memset(&c, 0, sizeof(c));
 	c.size = l->size;
-	if (l->size == 0 || fbuf_ioctl(fd, DRM_IOCTL_I915_GEM_CREATE, &c) != 0)
+	if (l->size == 0 || drmIoctl(fd, DRM_IOCTL_I915_GEM_CREATE, &c) != 0)
 		return (-1);
-	memset(&p, 0, sizeof(p));
-	p.handle = c.handle;
-	p.flags = DRM_CLOEXEC | DRM_RDWR;
-	if (fbuf_ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p) != 0)
-		p.fd = -1;
+	if (drmPrimeHandleToFD(fd, c.handle, DRM_CLOEXEC | DRM_RDWR,
+	    &dfd) != 0)
+		dfd = -1;
 	/* The dma-buf holds the object; the handle is not needed. */
-	memset(&g, 0, sizeof(g));
-	g.handle = c.handle;
-	(void)fbuf_ioctl(fd, DRM_IOCTL_GEM_CLOSE, &g);
-	return (p.fd);
+	(void)drmCloseBufferHandle(fd, c.handle);
+	return (dfd);
 }
 
 int

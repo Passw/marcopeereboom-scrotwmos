@@ -151,12 +151,12 @@ $(B)/test_mon_hang: test_mon_hang.c ../lib/libsession/mon_hang.c \
 $(B)/test_fbuf: test_fbuf.c ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm gbm) \
 	    -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ \
-	    test_fbuf.c ../bin/swm-wl/wl_fbuf.c $$(pkg-config --libs gbm)
+	    test_fbuf.c ../bin/swm-wl/wl_fbuf.c $$(pkg-config --libs gbm libdrm)
 
 # dom0's end of a VM's frame channel (wl_fchan.c), on a fake channel;
 # swm_frame_clip from libswm.
 $(B)/test_vm_frames: test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h ../vmm/vgpu_frame.h $(LIBSWM) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM) $$(pkg-config --libs libdrm)
 
 # What a container's scrotwmd keeps of the buffers dom0 gives
 # (frame_give.c), each buffer a pipe.
