@@ -50,11 +50,14 @@
  *                     --done MARKER [--nogo MARKER]... [--want PAT]...
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu] [--rtc BASE]
- *                     [--usb-disk | --nvme-disk] [--net] [--lan]
+ *                     [--usb-disk | --nvme-disk] [--place IMG [--place-out]]
+ *                     [--net]
+ *                     [--lan]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --move | --memdump F | --wait N | --until LINE |
- *                      --sleep-wake N | --powerdown | --powershot F]...
+ *                      --sleep-wake N | --powerdown | --powershot F |
+ *                      --plug | --unplug | --cut]...
  *
  * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
  * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
@@ -66,6 +69,16 @@
  * controller), not virtio, as the appliance's stick is on metal: the
  * kernel finds it only after USB enumeration and usb-storage's settle
  * delay, where a virtio disk is there at once.
+ *
+ * --place IMG: a USB disk beside the boot disk, removable, on an xHCI
+ * controller of its own: a backup place (doc/design-timemachine-place.md),
+ * there from the boot, so the box authorizes it in its boot window.
+ * --place-out: its controller there, the disk not in until a --plug.
+ *
+ * --plug, --unplug: the place's disk put in (QMP device_add) or pulled
+ * (device_del) as a hand does on metal, the kernel told by a hot-plug.
+ * --cut: the power cut (QMP quit): qemu gone at once, nothing flushed
+ * or told, as a cord pulled.
  *
  * --nvme-disk: the --img disk is an NVMe disk, as the installer lays the
  * appliance down on metal (disk = /dev/nvme0n1), not virtio.
@@ -149,8 +162,8 @@
 
 #define READ_CHUNK	4096
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
- * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + NULL */
-#define QARGV_MAX	76
+ * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + 6 place + NULL */
+#define QARGV_MAX	82
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
@@ -159,7 +172,8 @@
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR, --move,
  * --memdump PATH, --wait SECONDS, --sleep-wake SECONDS, or --powerdown. */
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_MOVE, STEP_DUMP,
-    STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP };
+    STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG, STEP_UNPLUG,
+    STEP_CUT };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -675,6 +689,30 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		    s->arg);
 		log_append(cmd, strlen(cmd));
 		break;
+	case STEP_PLUG:
+		if (qmp_command(qmpsock, "{\"execute\":\"device_add\","
+		    "\"arguments\":{\"driver\":\"usb-storage\","
+		    "\"id\":\"placedev\",\"bus\":\"xhciplace.0\","
+		    "\"drive\":\"place\",\"removable\":true}}\n", "device_add",
+		    NULL, 0) != 0)
+			fprintf(stderr, "qemu_console: --plug failed\n");
+		log_append("\nqemu_console: the place plugged\n",
+		    sizeof("\nqemu_console: the place plugged\n") - 1);
+		break;
+	case STEP_UNPLUG:
+		if (qmp_command(qmpsock, "{\"execute\":\"device_del\","
+		    "\"arguments\":{\"id\":\"placedev\"}}\n", "device_del",
+		    NULL, 0) != 0)
+			fprintf(stderr, "qemu_console: --unplug failed\n");
+		log_append("\nqemu_console: the place pulled\n",
+		    sizeof("\nqemu_console: the place pulled\n") - 1);
+		break;
+	case STEP_CUT:
+		log_append("\nqemu_console: the power cut\n",
+		    sizeof("\nqemu_console: the power cut\n") - 1);
+		(void)qmp_command(qmpsock, "{\"execute\":\"quit\"}\n", "quit",
+		    NULL, 0);
+		break;
 	case STEP_SLEEP:
 		if (sleep_wake(qmpsock, s->secs, serial_fd) != 0) {
 			*failed = 1;
@@ -690,7 +728,8 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	 * than the dom0 gives its sessions to stop (19 s); a wait for as long
 	 * as it says (a page loading, say).
 	 */
-	return (drain_serial(serial_fd, s->kind == STEP_POWER ? 40 :
+	return (drain_serial(serial_fd, s->kind == STEP_POWER ||
+	    s->kind == STEP_CUT ? 40 :
 	    s->kind == STEP_WAIT || s->kind == STEP_UNTIL ? s->secs : 3,
 	    s->kind == STEP_UNTIL ? s->arg : NULL));
 }
@@ -709,11 +748,13 @@ main(int argc, char **argv)
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
 	static char	 nicarg[64], rtcarg[64];
 	const char	*nic = "virtio-net-pci", *rtc = NULL;
-	static char	 diskbuf[8][600];
+	static char	 diskbuf[8][600], placebuf[600];
+	const char	*place = NULL;
 	int		 nrules = 0, nwants = 0, nnogos = 0, timeout = 180;
 	int		 settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
+	int		 place_out = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
 	int		 vga_std = 0, gpu2 = 0;
 	int		 inpipe[2], outpipe[2];
@@ -814,6 +855,19 @@ main(int argc, char **argv)
 			usb_disk = 1;
 		else if (strcmp(argv[i], "--nvme-disk") == 0)
 			nvme_disk = 1;
+		else if (strcmp(argv[i], "--place") == 0)
+			place = arg_after(argc, argv, &i, "--place");
+		else if (strcmp(argv[i], "--place-out") == 0)
+			place_out = 1;
+		else if (strcmp(argv[i], "--plug") == 0 ||
+		    strcmp(argv[i], "--unplug") == 0 ||
+		    strcmp(argv[i], "--cut") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = argv[i][2] == 'p' ? STEP_PLUG :
+			    argv[i][2] == 'u' ? STEP_UNPLUG : STEP_CUT;
+			steps[nsteps++].arg = NULL;
+		}
 		else if (strcmp(argv[i], "--net") == 0)
 			net = 1;
 		else if (strcmp(argv[i], "--lan") == 0)
@@ -895,10 +949,12 @@ main(int argc, char **argv)
 		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--rtc BASE] "
-		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL] "
+		    "[--usb-disk | --nvme-disk] [--place IMG [--place-out]] "
+		    "[--net] [--lan] "
+		    "[--nic MODEL] "
 		    "[--s3] [--vga-std] [--gpu2] [--key CHORD | --keyshot F | "
 		    "--type-env VAR | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
-		    "--powerdown]...");
+		    "--powerdown | --plug | --unplug | --cut]...");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
 	    strcmp(nic, "igb") != 0 && strcmp(nic, "e1000") != 0 &&
 	    strcmp(nic, "rtl8139") != 0)
@@ -910,6 +966,11 @@ main(int argc, char **argv)
 	for (i = 0; i < nsteps; i++)
 		if (steps[i].kind == STEP_SLEEP && !s3)
 			errx(2, "--sleep-wake needs --s3");
+		else if ((steps[i].kind == STEP_PLUG ||
+		    steps[i].kind == STEP_UNPLUG) && place == NULL)
+			errx(2, "--plug and --unplug need --place");
+	if (place_out && place == NULL)
+		errx(2, "--place-out needs --place");
 	if (mem == 0)
 		mem = (img != NULL) ? 2048 : 256;
 
@@ -1011,6 +1072,21 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn,
 		    (char *)"nvme,drive=stick,serial=swmtarget,bootindex=0");
+	}
+	if (place != NULL) {
+		if (snprintf(placebuf, sizeof(placebuf),
+		    "file=%s,format=raw,if=none,id=place", place) >=
+		    (int)sizeof(placebuf))
+			errx(2, "place path too long");
+		qadd(qargv, &qn, (char *)"-drive");
+		qadd(qargv, &qn, placebuf);
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhciplace");
+		if (!place_out) {
+			qadd(qargv, &qn, (char *)"-device");
+			qadd(qargv, &qn, (char *)"usb-storage,bus=xhciplace.0,"
+			    "drive=place,removable=on,id=placedev");
+		}
 	}
 	/* Extra data disks (--disk): appended after the boot disk, so they
 	 * enumerate vdb, vdc, ... in the given order -- a world's container

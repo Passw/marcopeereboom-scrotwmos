@@ -2491,7 +2491,9 @@ release-stamps:
 # The media proven in qemu: its screens, an install onto a disk and every
 # world booted off it (verify-appliance-usb), then the installs that must
 # fail and write no loader.
-check-appliance: media
+# swmtool and swm-vmm on the host: the time travel leg makes its backup
+# place there, as rescue does, and reads each hour back off it.
+check-appliance: media swmtool vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools
 	timeout 1200 sh scripts/appliance/shot-install-media.sh
 	env -u DISPLAY MIRROR="$(MIRROR)" sh scripts/appliance/run-install-proof.sh

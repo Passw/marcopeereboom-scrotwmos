@@ -1,0 +1,1117 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_travel -- time travel on the installed box, end to end, through
+ * its home's points and a USB backup place (doc/design-timemachine.md,
+ * doc/design-timemachine-place.md, "Tests"): ten boots of a copy of a
+ * disk the install proof laid down, each an hour after the last by the
+ * guest's clock (qemu_console --rtc: no kvmclock, the CMOS clock set) and
+ * none on a network, so no NTP steps it back.  Each boot of the first
+ * world takes a point of its hour as the home maps, before the session
+ * launches; then MOD+Shift+F6 adds that hour to ~/travel.log.  The place,
+ * a USB disk with an XFS, is made the world's on the host first as rescue
+ * makes one (swmtool place init, its backup VM booted from this tree).
+ *
+ *   travel    boots 0-3, the place in from power-on: each point after
+ *             the first holds travel.log as the boot before left it (the
+ *             hours pressed before its own, in order); each copied to the
+ *             place ("monitor: place: copied") and read back off it, the
+ *             password alone (swmtool place open), its point's travel.log
+ *   hotplug   boot 4 with the place out; then plugged (QMP device_add)
+ *             past the boot's window, taken as the install's answer says
+ *             (allow_hotplug=1), copied, read back
+ *   pulled    boot 5: the disk pulled (QMP device_del) while the job
+ *             runs: "the place's disk was pulled", no copy of that hour;
+ *             boot 6 with it in: a delta copy (the unclean record's base
+ *             read whole first, never "whole"), read back, and every copy
+ *             before it still reads back
+ *   powercut  boot 7: the power cut (QMP quit) while the job runs,
+ *             before its MOD+Shift+F6; boot 8: the home unchanged since,
+ *             so no point, and the hour cut short copied then, a delta,
+ *             read back, every copy before it still reads back
+ *   decoy     boot 9, the decoy world, the place in: no backup VM, and
+ *             the place's bytes the same after as before
+ *   f11 off   after the read back, boot 10: F11 (MOD+F11), Enter, y:
+ *             points off, set in F11; boot 11: still off, read from the
+ *             record, no point taken; F11's Delete, y: every point goes
+ *   f11 on    boot 11 again: F11's Enter, y: on; boot 12: on from the
+ *             record, a point taken, and its copy whole, the anchor gone
+ *             with the points
+ *
+ * Every boot is checked by its exit, its log's wanted lines and its
+ * forbidden ones; a leg not reached is a failure (tally's fixed plan),
+ * never a pass.  The reads back are done here, in a mount namespace of
+ * this run's own with /mnt its own: the disk's ESP and swmdata opened
+ * read-only the stub's way (keys_open_disk, cryptsetup), the points and
+ * the home under the home key, read-only, their logs not replayed.
+ *
+ * Root (losetup, cryptsetup, mounts) and KVM.  The disk is the caller's
+ * copy, written by the boots; the scratch is in /var/tmp.
+ *
+ * usage: test_travel IMG OUTDIR
+ *   env: SWM_WPASS1  the first world's (marco's) password
+ *        SWM_WPASS3  the decoy's
+ *        OVMF, OVMF_VARS  the firmware and its vars template
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "regress/e2e.h"
+#include "regress/tally.h"
+
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define PLAN		7
+#define BOOTS		13
+#define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
+#define CMD_S		600	/* a host tool's: a restore reads the copy */
+#define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
+#define WORLD		"marco"
+#define DECOY		"decoy"
+
+static const char	*img, *outdir, *pass1, *pass3, *ovmf, *ovmf_vars;
+static char		 w[PATH_MAX], place[PATH_MAX + 32], pwf[PATH_MAX + 32];
+static char		 driver[PATH_MAX + 32], keys_open[PATH_MAX + 32];
+static char		 swmtool[PATH_MAX + 32], tree[PATH_MAX];
+static char		 hours[BOOTS][16];
+static time_t		 t0;
+static int		 nokvm;
+
+/* What a boot leaves: its log's path and whether it ran clean. */
+struct boot {
+	char	log[PATH_MAX + 32];
+	int	ok;
+	char	why[256];
+};
+static struct boot	 boots[BOOTS];
+
+/* The points read back: an hour and its travel.log ("none": none). */
+struct point {
+	char	 hour[16];
+	char	*text;
+};
+static struct point	 pts[64];
+static int		 npts;
+static char		*home_text;
+
+static void
+say(struct boot *b, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+static void
+say(struct boot *b, const char *fmt, ...)
+{
+	va_list	ap;
+
+	if (b->why[0] != '\0')
+		return;		/* the first reason is the one */
+	va_start(ap, fmt);
+	(void)vsnprintf(b->why, sizeof(b->why), fmt, ap);
+	va_end(ap);
+	b->ok = 0;
+}
+
+/* path's bytes, NUL-ended, in a buffer the caller frees; NULL none. */
+static char *
+slurp(const char *path)
+{
+	struct stat	 sb;
+	char		*b;
+	ssize_t		 n;
+	int		 fd;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (NULL);
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    (b = malloc((size_t)sb.st_size + 1)) == NULL) {
+		(void)close(fd);
+		return (NULL);
+	}
+	n = read(fd, b, (size_t)sb.st_size);
+	(void)close(fd);
+	if (n != sb.st_size) {
+		free(b);
+		return (NULL);
+	}
+	b[n] = '\0';
+	return (b);
+}
+
+static int
+has(const char *path, const char *s)
+{
+	char	*b;
+	int	 r;
+
+	if ((b = slurp(path)) == NULL)
+		return (0);
+	r = strstr(b, s) != NULL;
+	free(b);
+	return (r);
+}
+
+/* The file's owner the operator's, so the caller reads it. */
+static void
+give(const char *path)
+{
+	const char	*u = getenv("SUDO_UID"), *g = getenv("SUDO_GID");
+
+	if (u != NULL && g != NULL)
+		(void)chown(path, (uid_t)atoi(u), (gid_t)atoi(g));
+}
+
+/* name on PATH (e2e_spawn execs a path), into out: 0, or -1. */
+static int
+on_path(const char *name, char *out, size_t len)
+{
+	const char	*p = getenv("PATH"), *e;
+	size_t		 n;
+
+	if (strchr(name, '/') != NULL) {
+		(void)snprintf(out, len, "%s", name);
+		return (0);
+	}
+	if (p == NULL)
+		p = "/usr/sbin:/usr/bin:/sbin:/bin";
+	for (; *p != '\0'; p = *e != '\0' ? e + 1 : e) {
+		e = p + strcspn(p, ":");
+		n = (size_t)(e - p);
+		if ((size_t)snprintf(out, len, "%.*s/%s", (int)n, p, name) <
+		    len && access(out, X_OK) == 0)
+			return (0);
+	}
+	return (-1);
+}
+
+/*
+ * argv run, its stdout and stderr into out (truncated; NULL /dev/null),
+ * PATH and the extra env lines its environment, within secs: its exit
+ * status, 1000 past the deadline or killed, -1 not started.
+ */
+static int
+cmd(const char *const *argv, const char *const *env, const char *out,
+    int secs)
+{
+	struct e2e_child	 c;
+	char			 path[512], *envp[16], exe[PATH_MAX];
+	const char		*av[96];
+	pid_t			 pid;
+	int			 fd = -1, pfd, st, n = 0;
+
+	for (st = 0; argv[st] != NULL && st < 95; st++)
+		av[st] = argv[st];
+	av[st] = NULL;
+	if (on_path(argv[0], exe, sizeof(exe)) != 0)
+		return (-1);
+	av[0] = exe;
+
+	(void)snprintf(path, sizeof(path), "PATH=%s", getenv("PATH") != NULL ?
+	    getenv("PATH") : "/usr/sbin:/usr/bin:/sbin:/bin");
+	envp[n++] = path;
+	for (; env != NULL && *env != NULL && n < 15; env++)
+		envp[n++] = (char *)(uintptr_t)*env;
+	envp[n] = NULL;
+	if (out != NULL && (fd = open(out, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	memset(&c, 0, sizeof(c));
+	c.argv = (char *const *)(uintptr_t)av;
+	c.envp = envp;
+	c.netns = -1;
+	c.out = fd;
+	c.in = -1;
+	pid = e2e_spawn(&c, &pfd);
+	if (fd >= 0) {
+		(void)close(fd);
+		give(out);
+	}
+	if (pid == -1)
+		return (-1);
+	if (pfd == -1) {
+		(void)kill(pid, SIGKILL);
+		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+			;
+		return (1000);
+	}
+	if (e2e_pidfd_wait(pfd, secs * 1000) != 0) {
+		(void)e2e_stop(pid, pfd, 5000);
+		(void)close(pfd);
+		return (1000);
+	}
+	(void)close(pfd);
+	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+		;
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : 1000);
+}
+
+/* A command's first line of output into buf: 0, or -1. */
+static int
+line_of(const char *const *argv, char *buf, size_t len)
+{
+	char	o[PATH_MAX + 32], *b;
+
+	(void)snprintf(o, sizeof(o), "%s/line.out", w);
+	if (cmd(argv, NULL, o, CMD_S) != 0 || (b = slurp(o)) == NULL)
+		return (-1);
+	b[strcspn(b, "\n")] = '\0';
+	(void)snprintf(buf, len, "%s", b);
+	free(b);
+	return (buf[0] != '\0' ? 0 : -1);
+}
+
+/* A loop device on file, its partitions scanned: into dev.  0, -1. */
+static int
+attach(const char *file, int ro, char *dev, size_t len)
+{
+	return (line_of(ro ? (const char *[]){ "losetup", "-f", "--show",
+	    "-P", "-r", file, NULL } : (const char *[]){ "losetup", "-f",
+	    "--show", "-P", file, NULL }, dev, len));
+}
+
+static void
+detach(const char *dev)
+{
+	(void)cmd((const char *[]){ "losetup", "-d", dev, NULL }, NULL, NULL,
+	    CMD_S);
+}
+
+/*
+ * The partition of loop dev named name (GPT), read off the device
+ * (blkid -p), waited for: into out.  0, or -1.
+ */
+static int
+part_named(const char *dev, const char *name, char *out, size_t len)
+{
+	char	p[PATH_MAX], got[64];
+	int	i, n;
+
+	for (n = 0; n < 50; n++) {
+		for (i = 1; i <= 8; i++) {
+			(void)snprintf(p, sizeof(p), "%sp%d", dev, i);
+			if (access(p, F_OK) != 0)
+				continue;
+			if (line_of((const char *[]){ "blkid", "-p", "-o",
+			    "value", "-s", "PART_ENTRY_NAME", p, NULL }, got,
+			    sizeof(got)) == 0 && strcmp(got, name) == 0) {
+				(void)snprintf(out, len, "%s", p);
+				return (0);
+			}
+		}
+		e2e_sleep(100);
+	}
+	return (-1);
+}
+
+/*
+ * The disk opened as the stub opens it: its loop, the ESP at w/esp
+ * (read-only), the disk key (and the home key) off it with the world's
+ * password, swmdata mapped and mounted at w/sd, read-only unless rw.
+ */
+struct disk {
+	char	loop[64], esp[80], sd[80], map[64];
+	int	esp_on, map_on, sd_on;
+};
+
+static void
+disk_close(struct disk *d)
+{
+	char	p[PATH_MAX + 32];
+
+	(void)snprintf(p, sizeof(p), "%s/sd", w);
+	if (d->sd_on)
+		(void)umount(p);
+	if (d->map_on)
+		(void)cmd((const char *[]){ "cryptsetup", "close", d->map,
+		    NULL }, NULL, NULL, CMD_S);
+	(void)snprintf(p, sizeof(p), "%s/esp", w);
+	if (d->esp_on)
+		(void)umount(p);
+	if (d->loop[0] != '\0')
+		detach(d->loop);
+	(void)snprintf(p, sizeof(p), "%s/disk.key", w);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/home.key", w);
+	(void)unlink(p);
+	memset(d, 0, sizeof(*d));
+}
+
+static int
+disk_open(struct disk *d, int rw, int home, const char *out)
+{
+	char	esp[PATH_MAX + 32], sd[PATH_MAX + 32], key[PATH_MAX + 32];
+	char	hkey[PATH_MAX + 32], dm[128], penv[160];
+
+	memset(d, 0, sizeof(*d));
+	(void)snprintf(esp, sizeof(esp), "%s/esp", w);
+	(void)snprintf(sd, sizeof(sd), "%s/sd", w);
+	(void)snprintf(key, sizeof(key), "%s/disk.key", w);
+	(void)snprintf(hkey, sizeof(hkey), "%s/home.key", w);
+	(void)snprintf(d->map, sizeof(d->map), "swm-travel-%d", (int)getpid());
+	(void)snprintf(penv, sizeof(penv), "SWM_WPASS=%s", pass1);
+	if (attach(img, !rw, d->loop, sizeof(d->loop)) != 0 ||
+	    part_named(d->loop, "swmdata", d->sd, sizeof(d->sd)) != 0) {
+		printf("    the disk: no loop, or no swmdata on it\n");
+		disk_close(d);
+		return (-1);
+	}
+	(void)snprintf(d->esp, sizeof(d->esp), "%sp1", d->loop);
+	if (mount(d->esp, esp, "vfat", MS_RDONLY | MS_NODEV | MS_NOSUID |
+	    MS_NOEXEC, NULL) != 0) {
+		printf("    the ESP %s: %s\n", d->esp, strerror(errno));
+		goto fail;
+	}
+	d->esp_on = 1;
+	if (cmd((const char *[]){ keys_open, esp, WORLD, key, home ? hkey :
+	    NULL, NULL }, (const char *[]){ penv, NULL }, out, CMD_S) != 0) {
+		printf("    keys_open_disk failed (see %s)\n", out);
+		goto fail;
+	}
+	if (rw) {
+		/* swmtool mounts the ESP itself. */
+		(void)umount(esp);
+		d->esp_on = 0;
+	}
+	if (cmd(rw ? (const char *[]){ "cryptsetup", "open", "--type",
+	    "luks2", "--volume-key-file", key, d->sd, d->map, NULL } :
+	    (const char *[]){ "cryptsetup", "open", "--readonly", "--type",
+	    "luks2", "--volume-key-file", key, d->sd, d->map, NULL }, NULL,
+	    out, CMD_S) != 0) {
+		printf("    cryptsetup open %s failed (see %s)\n", d->sd, out);
+		goto fail;
+	}
+	d->map_on = 1;
+	(void)unlink(key);
+	(void)snprintf(dm, sizeof(dm), "/dev/mapper/%s", d->map);
+	if (mount(dm, sd, "xfs", (rw ? 0 : MS_RDONLY) | MS_NODEV | MS_NOSUID |
+	    MS_NOEXEC | MS_NOSYMFOLLOW, rw ? NULL : "norecovery") != 0) {
+		printf("    swmdata's mount: %s\n", strerror(errno));
+		goto fail;
+	}
+	d->sd_on = 1;
+	explicit_bzero(penv, sizeof(penv));
+	return (0);
+fail:
+	explicit_bzero(penv, sizeof(penv));
+	disk_close(d);
+	return (-1);
+}
+
+/*
+ * The place: an XFS image with a directory backups, made the world's
+ * by swmtool place init on the disk's store (its ESP the disk's, its
+ * store and ESP mounts the hooks'), its backup VM this tree's.
+ */
+static int
+place_init(void)
+{
+	static const char	 proto[] = "/\n0 0\nd--755 0 0\n"
+				    "backups d--755 0 0\n$\n$\n";
+	struct disk		 d;
+	char			 pr[PATH_MAX + 32], out[PATH_MAX + 32];
+	char			 pl[64], st[PATH_MAX + 64], efi[PATH_MAX + 64];
+	char			 tr[PATH_MAX + 32], vl[PATH_MAX + 64];
+	int			 fd, rc = -1;
+
+	(void)snprintf(pr, sizeof(pr), "%s/place.proto", w);
+	(void)snprintf(out, sizeof(out), "%s/place-init.out", outdir);
+	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
+	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
+	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
+	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	if ((fd = open(pr, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0 ||
+	    write(fd, proto, sizeof(proto) - 1) != sizeof(proto) - 1 ||
+	    close(fd) != 0 ||
+	    (fd = open(place, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 ||
+	    ftruncate(fd, PLACE_SIZE) != 0 || close(fd) != 0 ||
+	    cmd((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
+	    "-p", pr, place, NULL }, NULL, out, CMD_S) != 0) {
+		printf("    the place's file system (see %s)\n", out);
+		return (-1);
+	}
+	if (disk_open(&d, 1, 0, out) != 0)
+		return (-1);
+	if (attach(place, 0, pl, sizeof(pl)) == 0) {
+		rc = cmd((const char *[]){ swmtool, "place", "init",
+		    "--passwords", pwf, "--esp", d.esp, WORLD, pl, "backups",
+		    NULL }, (const char *[]){ st, efi, tr, vl, NULL }, out,
+		    CMD_S) == 0 && has(out, "place: made at usb:") ? 0 : -1;
+		detach(pl);
+	}
+	disk_close(&d);
+	return (rc);
+}
+
+/* A point's or the home's travel.log, the image under the home key. */
+static char *
+travel_of(const char *image, const char *map)
+{
+	char	hkey[PATH_MAX + 32], pt[PATH_MAX + 32], f[PATH_MAX + 64];
+	char	dm[128], *t;
+
+	(void)snprintf(hkey, sizeof(hkey), "%s/home.key", w);
+	(void)snprintf(pt, sizeof(pt), "%s/pt", w);
+	(void)snprintf(dm, sizeof(dm), "/dev/mapper/%s", map);
+	if (cmd((const char *[]){ "cryptsetup", "open", "--readonly",
+	    "--type", "luks2", "--volume-key-file", hkey, image, map, NULL },
+	    NULL, NULL, CMD_S) != 0)
+		return (NULL);
+	t = NULL;
+	if (mount(dm, pt, "xfs", MS_RDONLY | MS_NODEV | MS_NOSUID |
+	    MS_NOEXEC | MS_NOSYMFOLLOW, "norecovery,nouuid") == 0) {
+		(void)snprintf(f, sizeof(f), "%s/travel.log", pt);
+		if ((t = slurp(f)) == NULL)
+			t = strdup("none\n");
+		(void)umount(pt);
+	}
+	(void)cmd((const char *[]){ "cryptsetup", "close", map, NULL }, NULL,
+	    NULL, CMD_S);
+	return (t);
+}
+
+/*
+ * The disk read back: the world's home (its config names it), its
+ * points (keys_open_disk -p), each's travel.log and the home's.  0, -1.
+ */
+static int
+read_back(void)
+{
+	struct disk	 d;
+	char		 out[PATH_MAX + 32], conf[PATH_MAX + 32];
+	char		 esp[PATH_MAX + 32], imgs[PATH_MAX + 32];
+	char		 list[PATH_MAX + 32], im[PATH_MAX + 128], penv[160];
+	char		 hm[64], dflt[64], key[128], *c, *l, *e, *n;
+	int		 rc = -1;
+
+	(void)snprintf(out, sizeof(out), "%s/read.out", outdir);
+	(void)snprintf(conf, sizeof(conf), "%s/dom0.conf", w);
+	(void)snprintf(esp, sizeof(esp), "%s/esp", w);
+	(void)snprintf(imgs, sizeof(imgs), "%s/sd/images", w);
+	(void)snprintf(list, sizeof(list), "%s/points.list", outdir);
+	(void)snprintf(penv, sizeof(penv), "SWM_WPASS=%s", pass1);
+	if (disk_open(&d, 0, 1, out) != 0)
+		return (-1);
+	hm[0] = dflt[0] = '\0';
+	if (cmd((const char *[]){ keys_open, "-c", esp, WORLD, conf, NULL },
+	    (const char *[]){ penv, NULL }, out, CMD_S) != 0 ||
+	    (c = slurp(conf)) == NULL)
+		goto out;
+	/* The world's own session's home: session_default's. */
+	for (l = c; l != NULL && *l != '\0'; l = e != NULL ? e + 1 : NULL) {
+		e = strchr(l, '\n');
+		if (e != NULL)
+			*e = '\0';
+		if (sscanf(l, "session_default = %63[a-z0-9]", dflt) == 1)
+			continue;
+	}
+	free(c);
+	if (dflt[0] == '\0' || (c = slurp(conf)) == NULL)
+		goto out;
+	(void)snprintf(key, sizeof(key), "session_home[%s]", dflt);
+	for (l = c; l != NULL && *l != '\0'; l = e != NULL ? e + 1 : NULL) {
+		e = strchr(l, '\n');
+		if (e != NULL)
+			*e = '\0';
+		if (strncmp(l, key, strlen(key)) == 0 &&
+		    (n = strstr(l, "/swmdata/images/")) != NULL &&
+		    strlen(n + 16) == 32 && strspn(n + 16,
+		    "0123456789abcdef") == 32)
+			(void)snprintf(hm, sizeof(hm), "%s", n + 16);
+	}
+	free(c);
+	(void)unlink(conf);
+	if (hm[0] == '\0' || cmd((const char *[]){ keys_open, "-p", esp,
+	    WORLD, imgs, hm, NULL }, (const char *[]){ penv, NULL }, list,
+	    CMD_S) != 0 || (c = slurp(list)) == NULL)
+		goto out;
+	for (l = c; l != NULL && *l != '\0' && npts < (int)(sizeof(pts) /
+	    sizeof(pts[0])); l = e != NULL ? e + 1 : NULL) {
+		e = strchr(l, '\n');
+		if (e != NULL)
+			*e = '\0';
+		if (strlen(l) != 12 + 1 + 32 || l[12] != ' ')
+			continue;
+		(void)snprintf(pts[npts].hour, sizeof(pts[npts].hour), "%.12s",
+		    l);
+		(void)snprintf(im, sizeof(im), "%s/%s", imgs, l + 13);
+		if ((pts[npts].text = travel_of(im, "swm-travel-pt")) == NULL)
+			pts[npts].text = strdup("(does not open)\n");
+		npts++;
+	}
+	free(c);
+	(void)snprintf(im, sizeof(im), "%s/%s", imgs, hm);
+	if ((home_text = travel_of(im, "swm-travel-home")) != NULL)
+		rc = 0;
+out:
+	explicit_bzero(penv, sizeof(penv));
+	disk_close(&d);
+	return (rc);
+}
+
+/* Hour h's point's travel.log, or NULL: no point of it. */
+static const char *
+point_text(const char *h)
+{
+	int	i;
+
+	for (i = 0; i < npts; i++)
+		if (strcmp(pts[i].hour, h) == 0)
+			return (pts[i].text);
+	return (NULL);
+}
+
+/*
+ * Hour h's copy off the place with the password alone (swmtool place
+ * open, at /mnt/marco/place, then close): its travel.log into *text.
+ * 0 read, 1 no copy of h ("no copy of"), -1 failed.
+ */
+static int
+place_read(const char *h, char **text)
+{
+	char	pl[64], out[PATH_MAX + 32], st[PATH_MAX + 32];
+	char	tr[PATH_MAX + 32], vl[PATH_MAX + 64];
+	int	rc;
+
+	*text = NULL;
+	(void)snprintf(out, sizeof(out), "%s/place-read-%s.out", outdir, h);
+	(void)snprintf(st, sizeof(st), "%s/store", w);
+	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
+	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	if (attach(place, 0, pl, sizeof(pl)) != 0)
+		return (-1);
+	rc = cmd((const char *[]){ swmtool, "place", "open", "--passwords",
+	    pwf, "--store", st, h, pl, "backups", WORLD, NULL },
+	    (const char *[]){ tr, vl, NULL }, out, CMD_S);
+	if (rc == 0) {
+		if ((*text = slurp("/mnt/" WORLD "/place/travel.log")) == NULL)
+			*text = strdup("none\n");
+		(void)cmd((const char *[]){ swmtool, "close", WORLD, NULL },
+		    (const char *[]){ tr, NULL }, NULL, CMD_S);
+		rc = *text != NULL ? 0 : -1;
+	} else
+		rc = has(out, "no copy of") ? 1 : -1;
+	detach(pl);
+	return (rc);
+}
+
+/*
+ * Boot k of user (pass), to done, the place in (out: its controller
+ * alone), the extra options and steps after; its log boots[k].log.
+ * want: lines the log must hold; never: lines it must not.
+ */
+static void
+boot(int k, const char *user, const char *pass, const char *done,
+    int place_out, const char *const *extra, const char *const *want,
+    const char *const *never)
+{
+	struct boot	*b = &boots[k];
+	const char	*av[96];
+	char		 vars[PATH_MAX + 32], rtc[32], penv[160], *t;
+	time_t		 h = t0 + (time_t)k * 3600 + 300;
+	struct tm	 tm;
+	int		 n = 0, rc, fd, vfd;
+	ssize_t		 r;
+	char		 buf[65536];
+
+	(void)snprintf(b->log, sizeof(b->log), "%s/boot-%d.log", outdir, k);
+	b->ok = 1;
+	b->why[0] = '\0';
+	if (e2e_stop_flag) {
+		say(b, "the run was stopped (signal %d)", (int)e2e_stop_flag);
+		return;
+	}
+	(void)snprintf(vars, sizeof(vars), "%s/vars.fd", w);
+	if ((fd = open(ovmf_vars, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    (vfd = open(vars, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0600)) < 0) {
+		say(b, "no OVMF vars");
+		if (fd >= 0)
+			(void)close(fd);
+		return;
+	}
+	while ((r = read(fd, buf, sizeof(buf))) > 0)
+		if (write(vfd, buf, (size_t)r) != r)
+			break;
+	(void)close(fd);
+	if (close(vfd) != 0 || r != 0) {
+		say(b, "the OVMF vars not copied");
+		return;
+	}
+	(void)gmtime_r(&h, &tm);
+	(void)strftime(rtc, sizeof(rtc), "%Y-%m-%dT%H:%M:%S", &tm);
+	av[n++] = driver;
+	av[n++] = "--img";
+	av[n++] = img;
+	av[n++] = "--nvme-disk";
+	av[n++] = "--place";
+	av[n++] = place;
+	if (place_out)
+		av[n++] = "--place-out";
+	av[n++] = "--ovmf";
+	av[n++] = ovmf;
+	av[n++] = "--vars";
+	av[n++] = vars;
+	if (nokvm)
+		av[n++] = "--no-kvm";
+	av[n++] = "--mem";
+	av[n++] = "6144";
+	av[n++] = "--rtc";
+	av[n++] = rtc;
+	av[n++] = "--expect";
+	av[n++] = "username: ";
+	av[n++] = "--send";
+	av[n++] = user;
+	av[n++] = "--expect";
+	av[n++] = "password: ";
+	av[n++] = "--send-env";
+	av[n++] = "SWM_TEST_PASS";
+	av[n++] = "--done";
+	av[n++] = done;
+	av[n++] = "--nogo";
+	av[n++] = "launch failed";
+	av[n++] = "--timeout";
+	av[n++] = "300";
+	av[n++] = "--settle";
+	av[n++] = "12";
+	for (; *extra != NULL && n < 94; extra++)
+		av[n++] = *extra;
+	av[n] = NULL;
+	(void)snprintf(penv, sizeof(penv), "SWM_TEST_PASS=%s", pass);
+	printf("  boot %d: %s at %s\n", k, user, hours[k]);
+	fflush(stdout);
+	rc = cmd(av, (const char *[]){ penv, NULL }, b->log, BOOT_S);
+	explicit_bzero(penv, sizeof(penv));
+	if ((t = slurp(b->log)) == NULL) {
+		say(b, "no log (exit %d)", rc);
+		return;
+	}
+	if (rc != 0)
+		say(b, "qemu_console exit %d", rc);
+	if (strstr(t, "not seen in") != NULL)
+		say(b, "a step's line never came (--until)");
+	for (; want != NULL && *want != NULL; want++)
+		if (strstr(t, *want) == NULL)
+			say(b, "never \"%s\"", *want);
+	for (; never != NULL && *never != NULL; never++)
+		if (strstr(t, *never) != NULL)
+			say(b, "\"%s\"", *never);
+	free(t);
+	if (!b->ok)
+		printf("    boot %d: %s (see %s)\n", k, b->why, b->log);
+}
+
+/*
+ * The travel.log a boot k's point must hold: the hours pressed before
+ * its own, in order, a line each.
+ */
+static void
+want_text(int k, const int *pressed, char *out, size_t len)
+{
+	size_t	o = 0;
+	int	i;
+
+	out[0] = '\0';
+	for (i = 0; i < k && o < len; i++)
+		if (pressed[i])
+			o += (size_t)snprintf(out + o, len - o, "%s\n",
+			    hours[i]);
+}
+
+/* boot k's point holds the hours pressed before it.  Why not, or "". */
+static void
+point_why(int k, const int *pressed, char *why, size_t len)
+{
+	const char	*t;
+	char		 wt[BOOTS * 16];
+
+	if ((t = point_text(hours[k])) == NULL) {
+		(void)snprintf(why, len, "no point of %s", hours[k]);
+		return;
+	}
+	want_text(k, pressed, wt, sizeof(wt));
+	if (strcmp(t, wt) != 0)
+		(void)snprintf(why, len, "the point of %s is not the home as "
+		    "the boot before left it", hours[k]);
+}
+
+/* hour k's copy off the place is its point.  Why not, or "". */
+static void
+copy_why(int k, char *why, size_t len)
+{
+	const char	*t;
+	char		*c;
+	int		 rc;
+
+	if ((t = point_text(hours[k])) == NULL) {
+		(void)snprintf(why, len, "no point of %s to hold its copy to",
+		    hours[k]);
+		return;
+	}
+	if ((rc = place_read(hours[k], &c)) != 0) {
+		(void)snprintf(why, len, "no copy of %s at the place (%s)",
+		    hours[k], rc > 0 ? "none" : "the open failed");
+		return;
+	}
+	if (strcmp(c, t) != 0)
+		(void)snprintf(why, len, "the place's copy of %s is not its "
+		    "point", hours[k]);
+	free(c);
+}
+
+/* hour k has no copy at the place.  Why not, or "". */
+static void
+nocopy_why(int k, char *why, size_t len)
+{
+	char	*c;
+
+	if (place_read(hours[k], &c) != 1)
+		(void)snprintf(why, len, "a copy of %s, the hour cut short, "
+		    "at the place", hours[k]);
+	free(c);
+}
+
+/* The place image's SHA-256, by sha256sum, into out. */
+static int
+place_sum(char *out, size_t len)
+{
+	return (line_of((const char *[]){ "sha256sum", place, NULL }, out,
+	    len));
+}
+
+/* Why boot b failed, or "": a boot never run failed too. */
+static const char *
+boot_why(int b)
+{
+	if (boots[b].ok)
+		return ("");
+	return (boots[b].why[0] != '\0' ? boots[b].why : "the boot did not "
+	    "run");
+}
+
+int
+main(int argc, char *argv[])
+{
+	/* MOD+Shift+F6 adds the hour to ~/travel.log; boot 7's power cut is
+	 * before it, boot 9 is the decoy's. */
+	static const int	 pressed[BOOTS] = { 1, 1, 1, 1, 1, 1, 1, 0, 1,
+				    0, 0, 0, 0 };
+	struct tm		 tm;
+	char			 why[512], s0[160], s1[160];
+	char			 vlog[PATH_MAX + 32];
+	const char		*e;
+	int			 k, fd;
+
+	tally_plan(PLAN);
+	e2e_signals();
+	if (argc != 3) {
+		fprintf(stderr, "usage: test_travel IMG OUTDIR\n");
+		return (2);
+	}
+	img = argv[1];
+	outdir = argv[2];
+	printf("time travel on the installed box, through its points and a "
+	    "USB place:\n");
+	pass1 = getenv("SWM_WPASS1");
+	pass3 = getenv("SWM_WPASS3");
+	ovmf = (e = getenv("OVMF")) != NULL ? e :
+	    "/usr/share/qemu/edk2-x86_64-code.fd";
+	ovmf_vars = (e = getenv("OVMF_VARS")) != NULL ? e :
+	    "/usr/share/qemu/edk2-i386-vars.fd";
+	if (realpath(REGRESS_DIR "/..", tree) == NULL)
+		tally_skip("no tree at %s/..", REGRESS_DIR);
+	(void)snprintf(driver, sizeof(driver), "%s/build/regress/qemu_console",
+	    tree);
+	(void)snprintf(keys_open, sizeof(keys_open),
+	    "%s/build/regress/keys_open_disk", tree);
+	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
+	    tree);
+	if (geteuid() != 0 || pass1 == NULL || pass3 == NULL ||
+	    access(img, R_OK | W_OK) != 0 || access(driver, X_OK) != 0 ||
+	    access(keys_open, X_OK) != 0 || access(swmtool, X_OK) != 0 ||
+	    access(ovmf, R_OK) != 0 || access(ovmf_vars, R_OK) != 0)
+		tally_skip("needs root, SWM_WPASS1 and 3, the disk, OVMF, "
+		    "qemu_console, keys_open_disk and swmtool");
+	nokvm = access("/dev/kvm", R_OK | W_OK) != 0;
+	/* The mounts this run makes are its own, /mnt too. */
+	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
+	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/mnt", "tmpfs",
+	    MS_NOSUID, "mode=0755") != 0) {
+		tally_fail("a mount namespace of this run's own: %s",
+		    strerror(errno));
+		return (tally_done());
+	}
+	(void)snprintf(w, sizeof(w), "/var/tmp/swm-travel.XXXXXX");
+	if (mkdtemp(w) == NULL) {
+		tally_fail("no scratch in /var/tmp: %s", strerror(errno));
+		return (tally_done());
+	}
+	(void)snprintf(place, sizeof(place), "%s/place.img", w);
+	(void)snprintf(pwf, sizeof(pwf), "%s/pw", w);
+	(void)snprintf(vlog, sizeof(vlog), "%s/esp", w);
+	(void)mkdir(vlog, 0700);
+	(void)snprintf(vlog, sizeof(vlog), "%s/sd", w);
+	(void)mkdir(vlog, 0700);
+	(void)snprintf(vlog, sizeof(vlog), "%s/pt", w);
+	(void)mkdir(vlog, 0700);
+	(void)snprintf(vlog, sizeof(vlog), "%s/efi", w);
+	(void)mkdir(vlog, 0700);
+	(void)snprintf(vlog, sizeof(vlog), "%s/store", w);
+	(void)mkdir(vlog, 0700);
+	/* swmtool takes a passwords file of root's, 0600. */
+	if ((fd = open(pwf, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0 ||
+	    dprintf(fd, "%s %s\n", WORLD, pass1) < 0 || close(fd) != 0) {
+		tally_fail("the passwords file");
+		return (tally_done());
+	}
+	/* Two hours past now: the copy's points and floor are now's. */
+	t0 = (time(NULL) / 3600 + 2) * 3600;
+	for (k = 0; k < BOOTS; k++) {
+		time_t	h = t0 + (time_t)k * 3600;
+
+		(void)gmtime_r(&h, &tm);
+		(void)strftime(hours[k], sizeof(hours[k]), "%Y%m%dT%HZ", &tm);
+	}
+
+	if (place_init() != 0) {
+		tally_fail("the place made the world's (see %s/place-init.out)",
+		    outdir);
+		for (k = 1; k < PLAN; k++)
+			tally_fail("not reached: no place");
+		goto done;
+	}
+
+	/* travel: boots 0-3, each after the first copied to the place. */
+	for (k = 0; k < 4; k++)
+		boot(k, WORLD, pass1, "session ab: launched", 0,
+		    k == 0 ? (const char *[]){ "--until",
+		    "session vm3: launched", "--key", "meta_l shift f6",
+		    "--wait", "5", "--powerdown", NULL } :
+		    (const char *[]){ "--until", "session vm3: launched",
+		    "--key", "meta_l shift f6", "--wait", "5", "--until",
+		    "monitor: place: copied", "--powerdown", NULL },
+		    k == 0 ? NULL : (const char *[]){
+		    "monitor: points: a point taken",
+		    "monitor: place: copied", NULL },
+		    (const char *[]){ "monitor: points: this hour's is there",
+		    "the copy child died", NULL });
+	/*
+	 * hotplug: out at the boot, then in, after the boot's window.  The
+	 * install proof's box takes a device then (allow_hotplug=1, its
+	 * answer); F7's scan is the way in on a box that does not.
+	 */
+	boot(4, WORLD, pass1, "session ab: launched", 1, (const char *[]){
+	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
+	    "--wait", "10", "--plug", "--until", "monitor: place: copied",
+	    "--powerdown", NULL }, (const char *[]){
+	    "monitor: points: a point taken",
+	    "runtime hotplug allowed (allow_hotplug=1)",
+	    "qemu_console: the place plugged", "monitor: place: copied",
+	    NULL }, (const char *[]){ "monitor: points: this hour's is there",
+	    "the copy child died", NULL });
+	/* pulled: while the job runs; the next boot's copy a delta. */
+	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session place.backup: kernel", "--wait", "2",
+	    "--unplug", "--until", "the place's disk was pulled", "--until",
+	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
+	    "--powerdown", NULL }, (const char *[]){
+	    "monitor: points: a point taken", "qemu_console: the place pulled",
+	    "the place's disk was pulled", NULL },
+	    (const char *[]){ "monitor: place: copied", NULL });
+	boot(6, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
+	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
+	    NULL }, (const char *[]){ "monitor: points: a point taken",
+	    "monitor: place: copied, its base read back whole first",
+	    NULL }, (const char *[]){ "monitor: place: copied, whole",
+	    "the copy child died", NULL });
+	/* powercut: while the job runs; the next boot the same. */
+	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session place.backup: kernel", "--wait", "2", "--cut",
+	    NULL }, (const char *[]){ "monitor: points: a point taken",
+	    "qemu_console: the power cut", NULL }, (const char *[]){
+	    "monitor: place: copied", NULL });
+	/* qemu_console after a cut: qemu gone under it, its exit no reason. */
+	if (!boots[7].ok && strncmp(boots[7].why, "qemu_console exit", 17) ==
+	    0 && has(boots[7].log, "qemu_console: the power cut")) {
+		boots[7].ok = 1;
+		boots[7].why[0] = '\0';
+	}
+	boot(8, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
+	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
+	    NULL }, (const char *[]){ "monitor: points: unchanged: no point",
+	    "monitor: place: copied, its base read back whole first",
+	    NULL }, (const char *[]){
+	    "monitor: place: copied, whole", "the copy child died", NULL });
+	/* decoy: the place in, no backup VM, its bytes the same. */
+	s0[0] = s1[0] = '\0';
+	if (place_sum(s0, sizeof(s0)) != 0)
+		say(&boots[9], "the place's sum before");
+	else {
+		boot(9, DECOY, pass3, "session decoy: handshake ok", 0,
+		    (const char *[]){ "--wait", "30", "--powerdown", NULL },
+		    NULL, (const char *[]){ "session place.backup",
+		    "monitor: place:", NULL });
+		if (place_sum(s1, sizeof(s1)) != 0 || strcmp(s0, s1) != 0)
+			say(&boots[9], "the place's bytes changed under the "
+			    "decoy");
+	}
+
+	if (read_back() != 0) {
+		tally_fail("the disk read back (see %s/read.out)", outdir);
+		for (k = 1; k < PLAN; k++)
+			tally_fail("not reached: the disk not read back");
+		goto done;
+	}
+
+	/* travel */
+	why[0] = '\0';
+	for (k = 0; k < 4 && why[0] == '\0'; k++)
+		(void)snprintf(why, sizeof(why), "%s", boot_why(k));
+	if (why[0] == '\0' && point_text(hours[0]) != NULL &&
+	    strstr(point_text(hours[0]), hours[0]) != NULL)
+		(void)snprintf(why, sizeof(why), "the point of %s holds its "
+		    "own hour", hours[0]);
+	for (k = 1; k < 4 && why[0] == '\0'; k++)
+		point_why(k, pressed, why, sizeof(why));
+	for (k = 1; k < 4 && why[0] == '\0'; k++)
+		copy_why(k, why, sizeof(why));
+	tally_check(why[0] == '\0', "travel: four boots an hour apart, each "
+	    "point the home as the boot before left it, each copied to the "
+	    "USB place and read back off it, the password alone the same%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/* hotplug */
+	(void)snprintf(why, sizeof(why), "%s", boot_why(4));
+	if (why[0] == '\0')
+		point_why(4, pressed, why, sizeof(why));
+	if (why[0] == '\0')
+		copy_why(4, why, sizeof(why));
+	tally_check(why[0] == '\0', "hotplug: the place out at the boot, "
+	    "plugged past its window, copied, read back the same%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/* pulled */
+	(void)snprintf(why, sizeof(why), "%s", boot_why(5));
+	if (why[0] == '\0')
+		(void)snprintf(why, sizeof(why), "%s", boot_why(6));
+	for (k = 5; k <= 6 && why[0] == '\0'; k++)
+		point_why(k, pressed, why, sizeof(why));
+	if (why[0] == '\0')
+		nocopy_why(5, why, sizeof(why));
+	for (k = 1; k <= 6 && why[0] == '\0'; k++)
+		if (k != 5)
+			copy_why(k, why, sizeof(why));
+	tally_check(why[0] == '\0', "pulled: the disk pulled while the job "
+	    "ran, no copy of that hour; the next boot's a delta off the "
+	    "unclean record's base, and every copy before reads back%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/* powercut */
+	(void)snprintf(why, sizeof(why), "%s", boot_why(7));
+	if (why[0] == '\0')
+		(void)snprintf(why, sizeof(why), "%s", boot_why(8));
+	if (why[0] == '\0')
+		point_why(7, pressed, why, sizeof(why));
+	if (why[0] == '\0' && point_text(hours[8]) != NULL)
+		(void)snprintf(why, sizeof(why), "a point of %s, the home "
+		    "unchanged since %s", hours[8], hours[7]);
+	for (k = 1; k <= 7 && why[0] == '\0'; k++)
+		if (k != 5)
+			copy_why(k, why, sizeof(why));
+	if (why[0] == '\0') {
+		want_text(BOOTS, pressed, s0, sizeof(s0));
+		if (home_text == NULL || strcmp(home_text, s0) != 0)
+			(void)snprintf(why, sizeof(why), "the home does not "
+			    "hold the hours pressed");
+	}
+	tally_check(why[0] == '\0', "powercut: the power cut while the job "
+	    "ran; the next boot copies that hour then, a delta, and every copy "
+	    "before reads back, the home every hour pressed%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/* decoy */
+	(void)snprintf(why, sizeof(why), "%s", boot_why(9));
+	tally_check(why[0] == '\0', "decoy: booted with the place in, no "
+	    "backup VM, the place's bytes the same%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/* f11 off: F11 turns points off; a boot keeps it; Delete. */
+	/* After the boot's point and copy: TM_SET is refused while one runs. */
+	boot(10, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session vm3: launched", "--until",
+	    "monitor: place: copied", "--key", "meta_l f11",
+	    "--wait", "3", "--key", "ret", "--wait", "2", "--key", "y",
+	    "--until", "monitor: points: off, set in F11", "--key", "esc",
+	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
+	    "panel 11: open", "panel 11: asking",
+	    "monitor: points: off, set in F11", NULL }, (const char *[]){
+	    "F11 refused", "the copy child died", NULL });
+	boot(11, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session vm3: launched", "--wait", "10", "--key",
+	    "meta_l f11", "--wait", "3", "--key", "delete", "--wait", "2",
+	    "--key", "y", "--until", "deleted in F11: every point goes",
+	    "--until", "monitor: points: points thinned", "--key", "ret",
+	    "--wait", "2", "--key", "y",
+	    "--until", "monitor: points: on, set in F11", "--key", "esc",
+	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
+	    "monitor: points: off, set in F11",
+	    "deleted in F11: every point goes",
+	    "monitor: points: on, set in F11", NULL }, (const char *[]){
+	    "monitor: points: a point taken", "F11 refused", NULL });
+	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
+	    "--until", "session vm3: launched", "--until",
+	    "monitor: place: copied", "--powerdown", NULL }, (const char *[]){
+	    "monitor: points: on, set in F11",
+	    "monitor: points: a point taken",
+	    "monitor: place: copied, whole", NULL }, (const char *[]){
+	    "the copy child died", NULL });
+	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
+	if (why[0] == '\0')
+		(void)snprintf(why, sizeof(why), "%s", boot_why(11));
+	tally_check(why[0] == '\0', "f11 off: F11 turned points off, a boot "
+	    "kept it from the record and took none, F11's Delete took every "
+	    "point%s%s", why[0] != '\0' ? ": " : "", why);
+	(void)snprintf(why, sizeof(why), "%s", boot_why(12));
+	tally_check(why[0] == '\0', "f11 on: F11 turned points on, the next "
+	    "boot took a point and copied it whole, the anchor gone with the "
+	    "points%s%s", why[0] != '\0' ? ": " : "", why);
+done:
+	(void)unlink(pwf);
+	(void)snprintf(vlog, sizeof(vlog), "%s/vm.log", w);
+	(void)snprintf(why, sizeof(why), "%s/vm.log", outdir);
+	if (rename(vlog, why) == 0)
+		give(why);
+	if (tally_done() == 0) {
+		(void)cmd((const char *[]){ "rm", "-rf", "--one-file-system",
+		    w, NULL }, NULL, NULL, CMD_S);
+		return (0);
+	}
+	printf("  (the scratch kept: %s)\n", w);
+	return (1);
+}

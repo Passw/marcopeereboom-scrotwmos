@@ -360,17 +360,20 @@ DISK_BUS=usb OTHER_DISK=$OTHER sh \
     die "phase 2: the stick beside another install failed (see $OUTDIR/stick)"
 rm -f "$OTHER"
 
-# Time travel (doc/design-timemachine.md): the home's points over four
-# boots an hour apart by the guest's clock, on a copy of the disk -- its
+# Time travel (doc/design-timemachine.md, doc/design-timemachine-place.md):
+# the home's points and a USB backup place over ten boots an hour apart
+# by the guest's clock (regress/test_travel.c: the place plugged in, cut
+# off mid-copy, and booted by the decoy), on a copy of the disk -- its
 # clock runs ahead, and the floor it leaves would carry the disk's later
 # boots ahead too.  The copy is a reflink where the disk's file system
-# has them.
+# has them.  The passwords go by the environment, never sudo's argv.
 echo "run-install-proof: phase 2 -- time travel, on a copy of the disk"
 cp --reflink=auto --sparse=always "$DISK" "$W/travel.img" ||
     die "phase 2: could not copy the disk for the time travel leg"
 mkdir -p "$OUTDIR/travel"
-DISK_BUS=nvme TRAVEL=1 sh "$REPO/scripts/appliance/verify-appliance-usb.sh" \
-    "$W/travel.img" "$OUTDIR/travel" ||
+OVMF=$OVMF OVMF_VARS=$OVMF_VARS sudo -n \
+    --preserve-env=SWM_WPASS1,SWM_WPASS3,OVMF,OVMF_VARS \
+    "$BUILD/regress/test_travel" "$W/travel.img" "$OUTDIR/travel" ||
     die "phase 2: time travel failed (see $OUTDIR/travel)"
 rm -f "$W/travel.img"
 [ "${UPDATE:-0}" = 1 ] ||

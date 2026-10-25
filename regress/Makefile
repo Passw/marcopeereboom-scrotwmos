@@ -2710,9 +2710,18 @@ $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../install
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
 
 # The host tools the appliance proof drives (make check-appliance): the
-# serial console driver, the RAM scan, and the stub-way key reader.
+# serial console driver, the RAM scan, the stub-way key reader, and the
+# time travel suite.
 appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
-    $(B)/ppm_region
+    $(B)/ppm_region $(B)/test_travel
+
+# Time travel on the installed box, through its points and a USB backup
+# place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy
+# of the disk the install proof laid down, run by run-install-proof.sh
+# (make check-appliance) as root.
+$(B)/test_travel: test_travel.c $(RO)/e2e.o $(RO)/tally.o $(LIBCOMPAT) | $(B) $(B)/qemu_console $(B)/keys_open_disk
+	$(CC) $(CFLAGS) -DREGRESS_DIR=\"$(CURDIR)\" $(LDFLAGS) -o $@ \
+		test_travel.c $(RO)/e2e.o $(RO)/tally.o $(COMPAT)
 
 # F10's sleep and the switch's resume under QEMU (S3, then a QMP wake),
 # on a disk the install proof kept.  KVM box only: /dev/kvm with nested
