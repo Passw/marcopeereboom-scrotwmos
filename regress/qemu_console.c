@@ -53,7 +53,7 @@
  *                     [--usb-disk | --nvme-disk] [--net] [--lan]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
- *                      --memdump F | --wait N | --until LINE |
+ *                      --move | --memdump F | --wait N | --until LINE |
  *                      --sleep-wake N | --powerdown | --powershot F]...
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
@@ -98,9 +98,10 @@
  * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
  * "suspended".
  *
- * After the marker, the --key/--keyshot/--type-env/--memdump/--wait/--until/
- * --sleep-wake steps run in argv order (a chord, a screendump, an env var
- * typed then Enter, a dump of all guest RAM, a wait, a wait of at most 120 s
+ * After the marker, the --key/--keyshot/--type-env/--move/--memdump/--wait/
+ * --until/--sleep-wake steps run in argv order (a chord, a screendump, an env
+ * var typed then Enter, the mouse moved a little (relative, the PS/2 mouse's
+ * events), a dump of all guest RAM, a wait, a wait of at most 120 s
  * for a line on the serial, or a sleep and a wake), then --shot.  The
  * serial keeps draining into the log meanwhile, so a caller can grep the
  * dumped log for what the session printed in reply (e.g. a lock verdict).
@@ -149,10 +150,10 @@
 #define MAX_NOGOS	4
 #define MAX_STEPS	64
 
-/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
+/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR, --move,
  * --memdump PATH, --wait SECONDS, --sleep-wake SECONDS, or --powerdown. */
-enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_DUMP, STEP_POWER,
-    STEP_WAIT, STEP_UNTIL, STEP_SLEEP };
+enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_MOVE, STEP_DUMP,
+    STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -617,6 +618,15 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 			fprintf(stderr, "qemu_console: screendump to %s "
 			    "failed\n", s->arg);
 		break;
+	case STEP_MOVE:
+		if (qmp_command(qmpsock, "{\"execute\":\"input-send-event\","
+		    "\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":"
+		    "{\"axis\":\"x\",\"value\":20}},{\"type\":\"rel\","
+		    "\"data\":{\"axis\":\"y\",\"value\":20}}]}}\n",
+		    "input-send-event", NULL, 0) != 0)
+			fprintf(stderr, "qemu_console: the mouse move "
+			    "failed\n");
+		break;
 	case STEP_DUMP:
 		if (snprintf(cmd, sizeof(cmd), "{\"execute\":"
 		    "\"dump-guest-memory\",\"arguments\":{\"paging\":false,"
@@ -754,6 +764,12 @@ main(int argc, char **argv)
 			steps[nsteps++].secs = parse_pos(arg_after(argc, argv,
 			    &i, "--sleep-wake"), "--sleep-wake");
 		}
+		else if (strcmp(argv[i], "--move") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = STEP_MOVE;
+			steps[nsteps++].arg = NULL;
+		}
 		else if (strcmp(argv[i], "--s3") == 0)
 			s3 = 1;
 		else if (strcmp(argv[i], "--key") == 0 ||
@@ -872,7 +888,7 @@ main(int argc, char **argv)
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--usb-disk | --nvme-disk] [--net] [--lan] [--nic MODEL] "
 		    "[--s3] [--vga-std] [--gpu2] [--key CHORD | --keyshot F | "
-		    "--type-env VAR | --memdump F | --wait N | --until LINE | --sleep-wake N | "
+		    "--type-env VAR | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
 		    "--powerdown]...");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
 	    strcmp(nic, "igb") != 0 && strcmp(nic, "e1000") != 0 &&

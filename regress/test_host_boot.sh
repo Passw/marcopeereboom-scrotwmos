@@ -80,7 +80,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=29
+PLAN=31
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -197,6 +197,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "$HOTPLUG_MARK" --timeout "$BOOT_SECS" \
+    --move --wait 2 \
     --key "alt shift ret" --wait 2 --key "alt shift slash" --wait 2 \
     --key "alt f9" --wait 2 --keyshot "$WORK/f9.ppm" \
     --memdump "$RAM/ram.elf" \
@@ -357,6 +358,12 @@ has "panel 10: locking the screen" &&
 has "lock: the lock key: the field takes keys" \
 	&& pass "the lock key under the lock arms its field" \
 	|| fail "the lock key under the lock did not arm its field"
+# The cursor's tag goes on the cursor plane (wl_cursor.c): virtio-gpu
+# has one, and once the mouse moved the arrow is on it, with no band.
+has "cursor: output Virtual-1 takes the cursor plane" &&
+    ! has "refused the cursor plane" \
+	&& pass "virtio-gpu: the cursor on its cursor plane, no band" \
+	|| fail "virtio-gpu: the cursor not on its plane, or a band"
 _mark=
 for _c in ff4040 ff9933 ffee44 44eeff 5588ff bb66ff ff66cc ffffff; do
 	[ "$("$PPM" -f -c "$_c" "$WORK/lock.ppm" 2>/dev/null)" != "-1 -1" ] &&
@@ -390,6 +397,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "$INIT_MARK" --timeout "$BOOT_SECS" \
+    --move --wait 2 \
     --key "alt f9" --wait 2 --keyshot "$WORK/vf9.ppm" \
     > "$VLOG" 2>"$WORK/vdrv.log"
 RC=$?
@@ -406,6 +414,14 @@ grep -aqF "dom0: renderer pixman (no GLES2 on the display GPU)" "$VLOG" &&
 	&& pass "simpledrm: the renderer pair took pixman and drew a frame" \
 	|| { grep -a 'dom0:' "$VLOG" | tail -8 | sed 's/^/    /'; \
 	     fail "simpledrm: no pixman pair or no first frame"; }
+
+# simpledrm has no cursor plane: no tag, said in the log, and no band,
+# which would take the keys F9 needs below (doc/design-gfx-all-vm.md,
+# "The cursor tag").
+grep -aqE "cursor: output [^ ]+ has no cursor plane" "$VLOG" &&
+    ! grep -aqF "#07020001" "$VLOG" \
+	&& pass "simpledrm: no cursor plane, said in the log, no band" \
+	|| fail "simpledrm: no cursor plane line, or a band"
 
 # F9 with no IOMMU: "none: every device can reach all memory", lit to x
 # 424 and dark past it, and none of the seven devices' rows marked

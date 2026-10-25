@@ -7682,14 +7682,6 @@ new_output_handler(struct wl_listener *listener, void *data)
 		err(1, "calloc output");
 	wlo->wlr_output = output;
 
-	/*
-	 * Force software cursor rendering.  Hardware cursor planes
-	 * are unreliable on virtual GPUs (VMware, VirtualBox, QEMU)
-	 * and some physical drivers.  Software cursors are composited
-	 * into the scene output and always work.
-	 */
-	wlr_output_lock_software_cursors(output, true);
-
 	/* Initialize rendering for this output.  Returns false when the
 	 * allocator's buffer caps do not match the backend (e.g. a gbm/DMABUF
 	 * allocator handed to the pixman path) -- report that, not a bogus

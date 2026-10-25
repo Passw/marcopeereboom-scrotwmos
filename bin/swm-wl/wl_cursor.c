@@ -28,13 +28,16 @@
  * The buffer fits the smallest cursor plane, CURSOR_PLANE_MAX square.  If
  * the kernel still refuses the plane on the output under the pointer, the
  * cursor is drawn into the frame there and the tag is lost: one band
- * names that output (ALERT_CURSOR_PLANE), once a boot.
+ * names that output (ALERT_CURSOR_PLANE), once a boot.  An output with no
+ * cursor plane at all (simpledrm) never has a tag: said in the log, no
+ * band.
  */
 
 #include "wl.h"
 #include "lib/libsession/alert.h"
 
 #include <wlr/backend/drm.h>
+#include <wlr/interfaces/wlr_output.h>
 
 #include <ctype.h>
 #include <err.h>
@@ -58,9 +61,14 @@ static char		 tag[CURSOR_TAG_LETTERS + 1];	/* shown; "" none */
 static int		 tag_slot = -1;
 static float		 scale = 1;
 static struct wlr_output *checked;	/* under the pointer, last check */
-/* The outputs whose refusal was said this boot, by name. */
+/* What each output's plane did, last said this boot, by name. */
 #define CURSOR_SAID_MAX		16
-static char		 said[CURSOR_SAID_MAX][32];
+enum plane_said { PLANE_TAKES = 1, PLANE_NONE, PLANE_REFUSED };
+static struct {
+	char		 name[32];
+	enum plane_said	 last;
+	bool		 band;	/* its refusal's band, raised */
+}			 said[CURSOR_SAID_MAX];
 static int		 nsaid;
 
 /*
@@ -97,28 +105,67 @@ tag_now(char buf[CURSOR_TAG_LETTERS + 1])
 }
 
 /*
- * Whether the kernel refused the cursor plane on the output under the
- * pointer: a KMS output showing our shape with no hardware cursor.  Said
- * by one band an output, once a boot (the guru merges the rest).
+ * What the cursor plane of the KMS output under the pointer did with our
+ * shape, said in the log when it changed.  The kernel refused it: no
+ * hardware cursor, and one band an output, once a boot (the guru merges
+ * the rest).  An output with no cursor plane (the backend has no cursor
+ * size for it) refused nothing: the log alone.
  */
 static void
 plane_check(void)
 {
 	struct wlr_output	*o;
+	struct wlr_output_cursor *oc;
+	enum plane_said		 now;
+	size_t			 nsizes = 0;
 	int			 i;
 
 	o = wlr_output_layout_output_at(output_layout, cursor->x, cursor->y);
 	checked = o;
-	if (o == NULL || !o->enabled || !wlr_output_is_drm(o) ||
-	    o->hardware_cursor != NULL)
+	if (o == NULL || !o->enabled || !wlr_output_is_drm(o))
 		return;
+	/* No shape on it yet (the first frame): nothing was tried. */
+	wl_list_for_each(oc, &o->cursors, link)
+		if (oc->enabled)
+			break;
+	if (&oc->link == &o->cursors) {
+		checked = NULL;
+		return;
+	}
+	if (o->hardware_cursor != NULL)
+		now = PLANE_TAKES;
+	else if (o->impl->get_cursor_sizes != NULL &&
+	    o->impl->get_cursor_sizes(o, &nsizes) == NULL && nsizes == 0)
+		now = PLANE_NONE;
+	else
+		now = PLANE_REFUSED;
 	for (i = 0; i < nsaid; i++)
-		if (strcmp(said[i], o->name) == 0)
+		if (strcmp(said[i].name, o->name) == 0)
+			break;
+	if (i == nsaid) {
+		if (nsaid == CURSOR_SAID_MAX)
 			return;
-	if (nsaid < CURSOR_SAID_MAX)
-		strlcpy(said[nsaid++], o->name, sizeof(said[0]));
+		strlcpy(said[nsaid++].name, o->name, sizeof(said[0].name));
+	}
+	if (said[i].last == now)
+		return;
+	said[i].last = now;
+	switch (now) {
+	case PLANE_TAKES:
+		warnx("cursor: output %s takes the cursor plane", o->name);
+		return;
+	case PLANE_NONE:
+		warnx("cursor: output %s has no cursor plane; no tag there",
+		    o->name);
+		return;
+	case PLANE_REFUSED:
+		break;
+	}
 	warnx("cursor: output %s refused the cursor plane; no tag there",
 	    o->name);
+	if (said[i].band)
+		return;
+	said[i].band = true;
 	guru_raise(ALERT_CURSOR_PLANE, ALERT_OBJ_NONE, o->name, 1);
 	guru_refresh();
 }
