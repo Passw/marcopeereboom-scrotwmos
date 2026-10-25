@@ -92,6 +92,14 @@ done
 BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
 BLOBFILE="$ROOT/build/kernel/$BLOB"
 [ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob (make kernel)"
+# The monitor opens the blob as the session's user: each directory above
+# it one others may enter, the blob one others may read.
+_d=$(dirname "$BLOBFILE")
+while [ "$_d" != / ] && [ -n "$(find "$_d" -maxdepth 0 -perm -o+x)" ]; do
+	_d=$(dirname "$_d")
+done
+[ "$_d" = / ] && [ -n "$(find "$BLOBFILE" -perm -o+r)" ] || skip \
+    "the session's user cannot reach $BLOBFILE ($_d: $(stat -c %A "$_d"))"
 
 WORKDIR=$(mktemp -d /tmp/swm-vmdb.XXXXXX)
 [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] || exit 1
