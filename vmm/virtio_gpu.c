@@ -144,9 +144,6 @@
 #define VGPU_HOLD_MS		10000		/* a held chain, at most */
 #endif
 #define VGPU_SETUP_MS		5000		/* vmm-gfx's CAPSET, at most */
-#ifndef DMA_BUF_MAGIC
-#define DMA_BUF_MAGIC		0x444d4142	/* linux/magic.h, 3.19 */
-#endif
 /* The largest command: SUBMIT_3D's 1 MiB, past ATTACH_BACKING's entries. */
 #define VGPU_CMD_MAX	(sizeof(struct vgpu_cmd_submit) + VGW_SUBMIT_MAX)
 /* The longest response: GET_CAPSET's, the header and the capset. */

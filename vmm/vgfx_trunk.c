@@ -79,6 +79,8 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 
+#include <linux/magic.h>
+
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
@@ -89,9 +91,6 @@
 #define HEAD		32	/* a message's bytes that vgw_check reads */
 #define UP_SEGS		(UIO_MAXIOV - 1)	/* dst's segments, at most */
 #define IN_MAX		(sizeof(struct vgt_hdr) + sizeof(struct vgt_add))
-#ifndef DMA_BUF_MAGIC
-#define DMA_BUF_MAGIC	0x444d4142	/* linux/magic.h, 3.19 */
-#endif
 
 _Static_assert(HEAD >= sizeof(struct vgw_capset) &&
     HEAD >= sizeof(struct vgw_submit),

@@ -102,9 +102,6 @@
 #ifndef SO_PASSRIGHTS
 #define SO_PASSRIGHTS	83
 #endif
-#ifndef DMA_BUF_MAGIC
-#define DMA_BUF_MAGIC	0x444d4142
-#endif
 
 /* vkr_ring_thread names its thread this and the context's id. */
 #define RING_PREFIX	"vkr-ring-"

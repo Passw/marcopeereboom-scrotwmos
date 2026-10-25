@@ -77,9 +77,6 @@
 #ifndef SO_PASSRIGHTS
 #define SO_PASSRIGHTS	83
 #endif
-#ifndef DMA_BUF_MAGIC
-#define DMA_BUF_MAGIC	0x444d4142
-#endif
 #ifndef SECCOMP_RET_ERRNO
 #define SECCOMP_RET_ERRNO	0x00050000U
 #endif

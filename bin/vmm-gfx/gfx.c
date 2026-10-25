@@ -115,6 +115,8 @@
 #include <sys/uio.h>
 #include <sys/vfs.h>
 
+#include <linux/magic.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -164,7 +166,6 @@
 #define GFX_IMPLICIT_SYNC	"anv_external_memory_implicit_sync"
 
 /* An import's check (decision 5): a dma-buf. */
-#define GFX_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
 
 #define VENUS		(g.capset == VGPU_CAPSET_VENUS)
 
@@ -544,7 +545,7 @@ imp_check(int fd, uint64_t size)
 	struct statfs	sf;
 	off_t		end;
 
-	if (fstatfs(fd, &sf) != 0 || (uint64_t)sf.f_type != GFX_DMA_BUF_MAGIC)
+	if (fstatfs(fd, &sf) != 0 || (uint64_t)sf.f_type != DMA_BUF_MAGIC)
 		return (-1);
 	if ((end = lseek(fd, 0, SEEK_END)) <= 0 || (uint64_t)end != size)
 		return (-1);

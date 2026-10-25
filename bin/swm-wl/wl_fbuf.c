@@ -19,6 +19,8 @@
 #include <sys/types.h>
 #include <sys/vfs.h>
 
+#include <linux/magic.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -31,7 +33,6 @@
 #include <xf86drm.h>
 #include <i915_drm.h>
 
-#define FBUF_DMA_BUF_MAGIC	0x444d4142	/* include/uapi/linux/magic.h */
 #define FBUF_FDINFO_MAX		4096		/* the bytes of fdinfo read */
 #define FBUF_EXP_NAME		"exp_name:\t"
 #define FBUF_COUNT		"count:\t"
@@ -117,7 +118,7 @@ fbuf_check(int fd, const struct bus_buf_add *ba,
 
 	/* 1: a dma-buf. */
 	if (fd < 0 || fstatfs(fd, &sf) != 0 ||
-	    (uint64_t)sf.f_type != FBUF_DMA_BUF_MAGIC) {
+	    (uint64_t)sf.f_type != DMA_BUF_MAGIC) {
 		*why = "not a dma-buf";
 		return (-1);
 	}
