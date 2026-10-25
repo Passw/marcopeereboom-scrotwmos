@@ -3417,7 +3417,11 @@ static int			 fcopy_watch_fd = -1;
 static uint64_t		 fcopy_watch_at;	/* its slot's issue */
 static struct wl_event_source	*fcopy_timer;
 
-/* The context before ours, put back by fcopy_leave. */
+/*
+ * The context before ours, put back by fcopy_leave; none before is left
+ * at the renderer's, current: NVIDIA's release of a context waits for
+ * its work, the read too (doc/design-vfio-copyout.md, "The measure").
+ */
 struct fcopy_ctx {
 	EGLDisplay	dpy;
 	EGLContext	ctx;
@@ -3441,17 +3445,11 @@ fcopy_enter(struct fcopy_ctx *c)
 static void
 fcopy_leave(const struct fcopy_ctx *c)
 {
-	EGLDisplay	dpy;
-
-	dpy = wlr_egl_get_display(wlr_gles2_renderer_get_egl(wl_renderer));
 	if (gl.BindBuffer != NULL)
 		gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 	if (gl.BindFramebuffer != NULL)
 		gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-	if (c->dpy == EGL_NO_DISPLAY)
-		(void)eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
-		    EGL_NO_CONTEXT);
-	else
+	if (c->dpy != EGL_NO_DISPLAY)
 		(void)eglMakeCurrent(c->dpy, c->draw, c->read, c->ctx);
 }
 
