@@ -35,6 +35,10 @@
 #define GPU_PARENT_ROOT		-1	/* on a host bridge's root bus */
 #define GPU_PARENT_UNKNOWN	-2	/* no bridge found in the scan */
 
+/* A GPU's PCI base class: a display, or a processing accelerator. */
+#define GPU_CLASS_DISPLAY	0x03
+#define GPU_CLASS_ACCEL		0x12
+
 /* A PCI function. */
 struct gpu_fn {
 	char		addr[16];	/* dddd:bb:dd.f */

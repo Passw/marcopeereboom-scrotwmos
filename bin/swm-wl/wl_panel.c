@@ -2800,8 +2800,8 @@ f9_gpu_one(const struct helper_gpu *h)
 	for (p = HELPER_GPU_PATHS; r == NULL && p-- > 0;)
 		if (h->row[p] != GPU_ROW_NONE)
 			r = &gpu_rows[h->row[p]];
-	f9_gpu_add("  %-8s %s %04x:%04x %s, %s, %s, %s%s%s", "gpu",
-	    h->addr, h->vendor, h->device, h->where == GPU_DISPLAY ? "display" :
+	f9_gpu_add("  %-8s %s %04x:%04x %s, %s, %s, %s%s%s",
+	    h->cls == GPU_CLASS_ACCEL ? "accel" : "gpu", h->addr, h->vendor, h->device, h->where == GPU_DISPLAY ? "display" :
 	    h->held ? "held" : "released", h->drv[0] != '\0' ? h->drv :
 	    "no driver", h->ats & HELPER_ATS_UNREAD ? "ATS not read" :
 	    h->ats & HELPER_ATS_ON ? "ATS on" : h->ats & HELPER_ATS_CAP ?

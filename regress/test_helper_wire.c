@@ -4323,6 +4323,7 @@ gpu_status_box(struct helper_gpu_status *s)
 	b.g[2].fails = 1U << 3 | 1U << 6;
 	b.g[3].first = 0;
 	b.g[3].unproven = 1U << 8;
+	fn[5].cls = 0x120000;	/* an NPU: F9 says "accel" */
 	gpu_status_pack(&b, s);
 	/* This boot's hangs: a VM's, then no one's, the newest first. */
 	s->hangs.count[HELPER_HANG_VM] = 3;
@@ -4351,7 +4352,7 @@ test_gpu_status(void)
 	struct helper_cmd		cmd;
 	pid_t				pid;
 	int				sv[2], i, status, rv;
-	const int			cases = 28;
+	const int			cases = 29;
 
 	for (i = 0; i < cases; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
@@ -4452,6 +4453,9 @@ test_gpu_status(void)
 				memset(sent.hangs.last[0].name, 'n',
 				    HELPER_HANG_NAME);
 				break;
+			case 28:
+				sent.g[1].cls = 0x04;
+				break;
 			default:
 				break;
 			}
@@ -4489,6 +4493,10 @@ test_gpu_status(void)
 			    s.g[4].first == GPU_GATE_NOT_RUN,
 			    "the Ada passed: VFIO; failed, unproven, not run: "
 			    "none");
+			ASSERT(s.g[0].cls == GPU_CLASS_DISPLAY &&
+			    s.g[5].cls == GPU_CLASS_ACCEL,
+			    "each GPU's class carried: F9's \"gpu\", an "
+			    "NPU's \"accel\"");
 		} else if (i == 1) {
 			ASSERT(rv == 0 && strlen(s.g[1].drv) ==
 			    HELPER_GPU_DRV - 1, "an unterminated drv is cut");

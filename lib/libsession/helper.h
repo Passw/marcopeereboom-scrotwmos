@@ -50,7 +50,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		31	/* v31: SCREEN_SCENE, whose sources
+#define HELPER_VERSION		32	/* v32: GPU_STATUS's cls, each GPU's;
+					 * v31: SCREEN_SCENE, whose sources
 					 * the screen's last SCENEs held;
 					 * v30: CREATE's reach, not its net;
 					 * v29: CREATE's answer, a VM's frame
@@ -481,7 +482,7 @@ struct helper_gpu {
 	uint8_t		scrub;
 	uint8_t		scrub_why;
 	uint8_t		scrub_guest;
-	uint8_t		pad;		/* 0 */
+	uint8_t		cls;		/* gpu.h GPU_CLASS_*, F9's word */
 	uint32_t	scrub_ms;
 };
 /*

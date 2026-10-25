@@ -43,8 +43,6 @@ _Static_assert(GPU_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 
 #include <sys/stat.h>
 
-#define PCI_CLASS_DISPLAY	0x03		/* base classes */
-#define PCI_CLASS_ACCEL		0x12
 #define PCI_CLASS_BRIDGE_PCI	0x0604		/* base and subclass */
 #define PCI_SUBCLASS_HDA	0x0403		/* base and subclass */
 #define PCI_CLASS_XHCI		0x0c0330	/* the whole class */
@@ -55,8 +53,8 @@ _Static_assert(GPU_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 int
 gpu_is_gpu(const struct gpu_fn *f)
 {
-	return ((f->cls >> 16) == PCI_CLASS_DISPLAY ||
-	    (f->cls >> 16) == PCI_CLASS_ACCEL);
+	return ((f->cls >> 16) == GPU_CLASS_DISPLAY ||
+	    (f->cls >> 16) == GPU_CLASS_ACCEL);
 }
 
 int
@@ -1547,6 +1545,7 @@ gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
 		(void)strlcpy(h->addr, f->addr, sizeof(h->addr));
 		h->vendor = (uint16_t)f->vendor;
 		h->device = (uint16_t)f->device;
+		h->cls = (uint8_t)(f->cls >> 16);
 		h->where = o->where;
 		h->held = f->held ? 1 : 0;
 		h->first = o->first;
@@ -1607,12 +1606,12 @@ gpu_addr_ok(const char *a)
 /*
  * A GPU's scrub as the compositor takes it: a state; a reason only when
  * not clean, and "left on vfio-pci" only when left; the REPORT's own
- * only with the guest's reason; the pad 0.  0, or -1.
+ * only with the guest's reason.  0, or -1.
  */
 static int
 gpu_scrub_check(const struct helper_gpu *h)
 {
-	if (h->scrub > GPU_SCRUB_LEFT || h->pad != 0 ||
+	if (h->scrub > GPU_SCRUB_LEFT ||
 	    (h->scrub == GPU_SCRUB_DIRTY) != (h->scrub_why != SCRUB_W_CLEAN &&
 	    h->scrub_why < SCRUB_W_LEFT) ||
 	    (h->scrub == GPU_SCRUB_LEFT) != (h->scrub_why == SCRUB_W_LEFT) ||
@@ -1748,7 +1747,8 @@ gpu_status_check(struct helper_gpu_status *s)
 		h = &s->g[i];
 		h->drv[sizeof(h->drv) - 1] = '\0';
 		if (memchr(h->addr, '\0', sizeof(h->addr)) == NULL ||
-		    !gpu_addr_ok(h->addr) || h->where < GPU_EXTERNAL ||
+		    !gpu_addr_ok(h->addr) || (h->cls != GPU_CLASS_DISPLAY &&
+		    h->cls != GPU_CLASS_ACCEL) || h->where < GPU_EXTERNAL ||
 		    h->where > GPU_SECOND || h->held > 1 ||
 		    (h->first > GPU_GATE_ATS && h->first != GPU_GATE_NOT_RUN) ||
 		    (h->paths & ~(GPU_NCTX | GPU_VENUS | GPU_VFIO)) != 0 ||

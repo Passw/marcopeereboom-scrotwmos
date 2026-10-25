@@ -1842,7 +1842,7 @@ test_f9(void)
 	check(sizeof(struct helper_gpu) == 60 &&
 	    offsetof(struct helper_gpu, scrub) == 52 &&
 	    offsetof(struct helper_gpu, scrub_ms) == 56,
-	    "helper_gpu: the scrub's four bytes and its time");
+	    "helper_gpu: the scrub's three bytes, the class and its time");
 	for (r = 0; r < gpu_nrows; r++)
 		if ((gpu_rows[r].paths & GPU_VFIO) &&
 		    gpu_rows[r].state == GPU_ALLOWED)
@@ -1857,6 +1857,7 @@ test_f9(void)
 	h->paths = GPU_VFIO;
 	h->row[0] = h->row[1] = GPU_ROW_NONE;
 	h->row[2] = (uint16_t)r;
+	h->cls = GPU_CLASS_DISPLAY;
 	gpu_scrub_line(h, b, sizeof(b));
 	check(strcmp(b, "not scrubbed") == 0 && gpu_status_check(&st) == 0,
 	    "a GPU the scrub takes: \"not scrubbed\"");
@@ -1895,8 +1896,8 @@ test_f9(void)
 	h->scrub = 5;
 	check(gpu_status_check(&st) != 0, "a state out of range: refused");
 	h->scrub = 0;
-	h->pad = 1;
-	check(gpu_status_check(&st) != 0, "the pad set: refused");
+	h->cls = 0x04;
+	check(gpu_status_check(&st) != 0, "a class not a GPU's: refused");
 	check(alert_obj_is_gpu(ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT)) &&
 	    alert_obj_is_gpu(ALERT_GPU_CHECK(1)) &&
 	    !alert_obj_is_gpu(ALERT_GPU_LOST), "alert_obj_is_gpu: the gate's "
