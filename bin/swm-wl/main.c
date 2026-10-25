@@ -6839,15 +6839,13 @@ output_config_apply(struct wlr_output_configuration_v1 *config,
 	wlr_output_configuration_v1_destroy(config);
 }
 
-/* A held configuration that names o, which goes: failed. */
+/* The held configuration, if any: failed, and forgotten. */
 static void
-output_config_drop(struct wlr_output *o)
+output_config_fail(void)
 {
-	size_t	i, k;
+	size_t	i;
 
-	for (i = 0, k = 0; held_cfg.config != NULL && i < held_cfg.n; i++)
-		k += held_cfg.states[i].output == o;
-	if (k == 0)
+	if (held_cfg.config == NULL)
 		return;
 	wlr_output_configuration_v1_send_failed(held_cfg.config);
 	for (i = 0; i < held_cfg.n; i++)
@@ -6855,6 +6853,19 @@ output_config_drop(struct wlr_output *o)
 	free(held_cfg.states);
 	wlr_output_configuration_v1_destroy(held_cfg.config);
 	memset(&held_cfg, 0, sizeof(held_cfg));
+}
+
+/* A held configuration that names o, which goes: failed. */
+static void
+output_config_drop(struct wlr_output *o)
+{
+	size_t	i;
+
+	for (i = 0; held_cfg.config != NULL && i < held_cfg.n; i++)
+		if (held_cfg.states[i].output == o) {
+			output_config_fail();
+			return;
+		}
 }
 
 /* A held configuration, once dom0's frame has flipped on its outputs. */
@@ -6877,7 +6888,7 @@ output_mgr_apply_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_configuration_v1	*config = data;
 	struct wlr_backend_output_state		*states;
-	size_t					 states_len, i;
+	size_t					 states_len;
 
 	(void)listener;
 
@@ -6887,14 +6898,7 @@ output_mgr_apply_handler(struct wl_listener *listener, void *data)
 		wlr_output_configuration_v1_destroy(config);
 		return;
 	}
-	if (held_cfg.config != NULL) {
-		wlr_output_configuration_v1_send_failed(held_cfg.config);
-		for (i = 0; i < held_cfg.n; i++)
-			wlr_output_state_finish(&held_cfg.states[i].base);
-		free(held_cfg.states);
-		wlr_output_configuration_v1_destroy(held_cfg.config);
-		memset(&held_cfg, 0, sizeof(held_cfg));
-	}
+	output_config_fail();
 	if (output_config_free(states, states_len)) {
 		output_config_apply(config, states, states_len);
 		return;
