@@ -808,7 +808,7 @@ else
 	# console is chosen by provenance, never by -k or the file.
 	if grep -q '^swm-vmm: cmdline: console=ttyS0 ' "$WORK/vmm-kblob.err" && \
 	    tr -d '\r' < "$WORK/vmm-kblob.out" | \
-	    grep -q 'printk: legacy console \[ttyS0\] enabled'; then
+	    grep -q 'printk: console \[ttyS0\] enabled'; then
 		pass "swm-vmm -k with no -B: a kernel not said to be the blob boots on ttyS0"
 	else
 		grep -h 'cmdline\|console \[' "$WORK/vmm-kblob.err" "$WORK/vmm-kblob.out" | \
