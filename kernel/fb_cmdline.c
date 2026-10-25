@@ -237,6 +237,25 @@ share_cmdline_present(const char *line)
 }
 
 /*
+ * The token key + word in line, whole and once: 1; absent: 0; another
+ * word, or the key twice: -1.
+ */
+static int
+role_word(const char *line, const char *key, const char *word)
+{
+	const size_t	 n = strlen(word);
+	const char	*p;
+
+	if (line == NULL || (p = cmdline_token(line, key)) == NULL)
+		return (0);
+	if (strncmp(p, word, n) != 0 ||
+	    (p[n] != '\0' && p[n] != ' ' && p[n] != '\n') ||
+	    cmdline_token(p, key) != NULL)
+		return (-1);
+	return (1);
+}
+
+/*
  * The machine's net role: the token "swm_net=<role>", which only the
  * trunk's VMM writes (-T).  The set of roles is closed: "trunk", whole,
  * then a separator.  Absent is NET_ROLE_NONE, a client or a machine with
@@ -247,16 +266,14 @@ share_cmdline_present(const char *line)
 int
 net_role_cmdline(const char *line)
 {
-	const size_t	 n = sizeof(NET_ROLE_TRUNK_WORD) - 1;
-	const char	*p;
-
-	if (line == NULL || (p = cmdline_token(line, NET_ROLE_KEY)) == NULL)
+	switch (role_word(line, NET_ROLE_KEY, NET_ROLE_TRUNK_WORD)) {
+	case 0:
 		return (NET_ROLE_NONE);
-	if (strncmp(p, NET_ROLE_TRUNK_WORD, n) != 0 ||
-	    (p[n] != '\0' && p[n] != ' ' && p[n] != '\n') ||
-	    cmdline_token(p, NET_ROLE_KEY) != NULL)
+	case 1:
+		return (NET_ROLE_TRUNK);
+	default:
 		return (-1);
-	return (NET_ROLE_TRUNK);
+	}
 }
 
 /*
@@ -271,16 +288,11 @@ gfx_role_cmdline(const char *line)
 		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, "swm_share=",
 		"swm_user=", "swm_fb="
 	};
-	const size_t			 n = sizeof(GFX_ROLE_TRUNK_WORD) - 1;
-	const char			*p;
 	size_t				 i;
+	int				 r;
 
-	if (line == NULL || (p = cmdline_token(line, GFX_ROLE_KEY)) == NULL)
-		return (GFX_ROLE_NONE);
-	if (strncmp(p, GFX_ROLE_TRUNK_WORD, n) != 0 ||
-	    (p[n] != '\0' && p[n] != ' ' && p[n] != '\n') ||
-	    cmdline_token(p, GFX_ROLE_KEY) != NULL)
-		return (-1);
+	if ((r = role_word(line, GFX_ROLE_KEY, GFX_ROLE_TRUNK_WORD)) <= 0)
+		return (r == 0 ? GFX_ROLE_NONE : -1);
 	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
 		if (cmdline_token(line, other[i]) != NULL)
 			return (-1);
