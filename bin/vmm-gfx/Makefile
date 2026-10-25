@@ -157,8 +157,11 @@ FUZZ_V =	$(DOM0)/fuzz
 FB =		$(B)/fuzz
 FUZZ_CC =	clang
 FUZZ_SAN =	-fsanitize=address,undefined -fno-sanitize-recover=undefined
-# VGFX_FUZZ: what the harness alone reaches (gfx_blob_dmabuf).
-FUZZ_CFLAGS =	$(CFLAGS) -O1 $(FUZZ_SAN) -fsanitize=fuzzer-no-link -DVGFX_FUZZ
+# VGFX_FUZZ: what the harness alone reaches (gfx_blob_dmabuf).  clang
+# finds a sign compare inside musl's CMSG_NXTHDR (gfx_import's loop),
+# which gcc, the shipped build's compiler, does not.
+FUZZ_CFLAGS =	$(CFLAGS) -O1 $(FUZZ_SAN) -fsanitize=fuzzer-no-link -DVGFX_FUZZ \
+		-Wno-sign-compare
 FUZZ_OBJS =	$(FB)/gfx.o $(FB)/gfx_node.o $(FB)/sysfs.o $(FB)/gfx_hw.o \
 		$(FB)/fuzz_vgfx_race.o
 FUZZ_LDLIBS =	$(B)/anv.o $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
