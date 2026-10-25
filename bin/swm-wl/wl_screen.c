@@ -72,6 +72,7 @@
 
 #include "wl_screen.h"
 #include "wl_fbuf.h"
+#include "wl_dmabuf.h"
 #include "wl_fchan.h"
 #include "wl_import.h"
 #include "wl_scene.h"
@@ -140,12 +141,8 @@ struct screen_out;
 
 /* One of the screen's composited frames: its dma-buf, as dom0 holds it. */
 struct scr_fb {
-	struct wlr_buffer		 base;
+	struct wl_dmabuf		 d;	/* first: its destroy frees */
 	struct screen_out		*so;	/* NULL: freed by its fbuf */
-	struct wlr_dmabuf_attributes	 attr;
-	int				 fd;
-	struct wl_event_source		*watch;	/* while pending */
-	struct wl_listener		 release;
 };
 
 /* An output's frames: the epoch's view and the last SCENE sent. */
@@ -206,8 +203,6 @@ static struct {
 } screen = { .fd = { -1, -1, -1 }, .conn = { .fd = -1, .recv_fd = -1 },
     .imp = { .fd = -1 }, .fc = { .fd = -1 } };
 
-/* A VM's EXPORT waits this for vmm-gfx's reply, the screen's bus not read. */
-#define SCREEN_EXPORT_MS	1000
 /* An epoch's first frame comes within this, or the screen ended there. */
 #define SCREEN_FIRST_MS		1000
 
@@ -592,31 +587,9 @@ node_src(struct wlr_scene_buffer *sb, pixman_region32_t *damage, void *arg)
 static void	screen_releases(void);
 static int	send_msg(struct bus_msg *);
 
-static void
-scr_fb_destroy(struct wlr_buffer *wb)
-{
-	struct scr_fb	*fb = wl_container_of(wb, fb, base);
-
-	if (fb->watch != NULL)
-		wl_event_source_remove(fb->watch);
-	wl_list_remove(&fb->release.link);
-	wlr_buffer_finish(wb);
-	(void)close(fb->fd);
-	free(fb);
-}
-
-static bool
-scr_fb_get_dmabuf(struct wlr_buffer *wb, struct wlr_dmabuf_attributes *a)
-{
-	struct scr_fb	*fb = wl_container_of(wb, fb, base);
-
-	*a = fb->attr;
-	return (true);
-}
-
 static const struct wlr_buffer_impl scr_fb_impl = {
-	.destroy = scr_fb_destroy,
-	.get_dmabuf = scr_fb_get_dmabuf,
+	.destroy = wl_dmabuf_destroy,
+	.get_dmabuf = wl_dmabuf_get_dmabuf,
 };
 
 static void
@@ -646,48 +619,14 @@ static struct scr_fb *
 scr_fb_new(struct screen_out *so, int fd, const struct bus_buf_add *ba)
 {
 	struct scr_fb	*fb;
-	uint64_t	 i;
 
-	if ((fb = calloc(1, sizeof(*fb))) == NULL) {
-		(void)close(fd);
-		return (NULL);
-	}
-	fb->so = so;
-	fb->fd = fd;
-	fb->attr.width = (int)ba->width;
-	fb->attr.height = (int)ba->height;
-	fb->attr.format = DRM_FORMAT_XRGB8888;
-	fb->attr.modifier = ba->modifier;
-	fb->attr.n_planes = (int)ba->planes;
-	for (i = 0; i < ba->planes; i++) {
-		fb->attr.offset[i] = (uint32_t)ba->offset[i];
-		fb->attr.stride[i] = (uint32_t)ba->stride[i];
-		fb->attr.fd[i] = fd;
-	}
-	wlr_buffer_init(&fb->base, &scr_fb_impl, (int)ba->width,
-	    (int)ba->height);
-	fb->release.notify = scr_fb_released;
-	wl_signal_add(&fb->base.events.release, &fb->release);
+	if ((fb = wl_dmabuf_new(sizeof(*fb), fd, ba, DRM_FORMAT_XRGB8888,
+	    &scr_fb_impl, scr_fb_released)) != NULL)
+		fb->so = so;
 	return (fb);
 }
 
 static void	out_flip(struct screen_out *, int);
-
-static void
-scr_fb_lock(void *h)
-{
-	struct scr_fb	*fb = h;
-
-	wlr_buffer_lock(&fb->base);
-}
-
-static void
-scr_fb_unlock(void *h)
-{
-	struct scr_fb	*fb = h;
-
-	wlr_buffer_unlock(&fb->base);
-}
 
 static int
 scr_fb_readable(int fd, uint32_t mask, void *data)
@@ -707,9 +646,8 @@ scr_fb_watch(void *h)
 {
 	struct scr_fb	*fb = h;
 
-	fb->watch = wl_event_loop_add_fd(wl_display_get_event_loop(wl_dpy),
-	    fb->fd, WL_EVENT_READABLE, scr_fb_readable, fb);
-	if (fb->watch == NULL)
+	if (wl_dmabuf_watch(&fb->d, wl_display_get_event_loop(wl_dpy),
+	    scr_fb_readable, fb) != 0)
 		warnx("screen: a frame cannot be waited on; not shown");
 }
 
@@ -718,10 +656,7 @@ scr_fb_unwatch(void *h)
 {
 	struct scr_fb	*fb = h;
 
-	if (fb->watch != NULL) {
-		wl_event_source_remove(fb->watch);
-		fb->watch = NULL;
-	}
+	wl_dmabuf_unwatch(&fb->d);
 }
 
 /* Shown: latched, the newest ready frame, committed when it can be. */
@@ -751,26 +686,18 @@ scr_fb_freed(void *h)
 			so->shown = NULL;
 	}
 	fb->so = NULL;
-	wlr_buffer_drop(&fb->base);
+	wlr_buffer_drop(&fb->d.base);
 }
 
-/* Held by anything: the display's plane till its next flip. */
-static int
-scr_fb_busy(void *h)
-{
-	struct scr_fb	*fb = h;
-
-	return (fb->base.n_locks > 0);
-}
-
+/* Held by anything (wl_dmabuf_busy): the display's plane till its flip. */
 static const struct fbuf_ops scr_fb_ops = {
-	.lock = scr_fb_lock,
-	.unlock = scr_fb_unlock,
+	.lock = wl_dmabuf_lock,
+	.unlock = wl_dmabuf_unlock,
 	.watch = scr_fb_watch,
 	.unwatch = scr_fb_unwatch,
 	.show = scr_fb_show,
 	.freed = scr_fb_freed,
-	.busy = scr_fb_busy,
+	.busy = wl_dmabuf_busy,
 };
 
 /* The releases owed on every output, one BUF_RELEASE each. */
@@ -913,7 +840,7 @@ out_flip(struct screen_out *so, int again)
 	fb = so->latched != NULL ? so->latched : again ? so->shown : NULL;
 	if (fb == NULL)
 		return;
-	if (out_commit(so, &fb->base, 0) != 0) {
+	if (out_commit(so, &fb->d.base, 0) != 0) {
 		/* Not shown, not tried again: the last flip stays. */
 		if (so->latched == fb)
 			so->latched = NULL;
@@ -1346,15 +1273,6 @@ out_of_serial(uint64_t serial)
 	return (NULL);
 }
 
-static uint64_t
-now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /*
  * ba's dma-buf fd, from the bus or the EXPORT: fbuf_check's checks
  * against so's epoch, then held.  A frame that fails is the screen's
@@ -1377,7 +1295,7 @@ frame_take(struct screen_out *so, const struct bus_buf_add *ba, int fd)
 	if ((fb = scr_fb_new(so, fd, ba)) == NULL)
 		return (0);
 	if (fbuf_add(&so->fs, ba->serial, ba->width, ba->height, fb) != 0)
-		wlr_buffer_drop(&fb->base);
+		wlr_buffer_drop(&fb->d.base);
 	return (0);
 }
 
@@ -1419,7 +1337,7 @@ screen_msg(struct bus_msg *m, int fd)
 				goto bad;
 			break;
 		}
-		if (!fbuf_rate(&screen.bucket, now_ms()) ||
+		if (!fbuf_rate(&screen.bucket, fbuf_now_ms()) ||
 		    fbuf_admit(&so->fs, m->u.buf_add.serial) != 0)
 			goto bad;
 		if (fd >= 0)
@@ -1428,7 +1346,7 @@ screen_msg(struct bus_msg *m, int fd)
 		    fchan_export(&screen.fc, &m->u.buf_add) != 0)
 			return (-1);
 		wl_event_source_fd_update(screen.source, 0);
-		wl_event_source_timer_update(screen.ftimer, SCREEN_EXPORT_MS);
+		wl_event_source_timer_update(screen.ftimer, FCHAN_EXPORT_MS);
 		return (1);
 	case BUS_MSG_BUF_FRAME:
 		if ((so = out_of_serial(m->u.buf_frame.serial)) == NULL)
@@ -1439,7 +1357,7 @@ screen_msg(struct bus_msg *m, int fd)
 			goto bad;
 		so->inflight = 0;
 		fb = fbuf_get(&so->fs, m->u.buf_frame.serial);
-		pfd.fd = fb->fd;
+		pfd.fd = fb->d.fd;
 		pfd.events = POLLIN;
 		pfd.revents = 0;
 		(void)fbuf_frame(&so->fs, m->u.buf_frame.serial,

@@ -24,6 +24,7 @@
  */
 
 #include "wl.h"
+#include "wl_dmabuf.h"
 #include "wl_fbuf.h"
 #include "wl_fchan.h"
 
@@ -232,7 +233,7 @@ struct bus_session {
 	 */
 	struct fchan		 fchan;		/* fd -1: none */
 	struct wl_event_source	*fchan_source;
-	struct wl_event_source	*fchan_timer;	/* BUS_EXPORT_MS */
+	struct wl_event_source	*fchan_timer;	/* FCHAN_EXPORT_MS */
 	bool			 gfx_ended;	/* hung up: the shown kept */
 
 	/* The outbound queue (bus_session_out). */
@@ -1173,12 +1174,8 @@ bus_pbuf_offer_dmabuf(struct bus_session *bs, struct bus_pixel_buffer *pb,
  * session: its destroy touches nothing of the session's.
  */
 struct bus_frame_buffer {
-	struct wlr_buffer		 base;
-	struct bus_session		*bs;
-	struct wlr_dmabuf_attributes	 attr;
-	int				 fd;
-	struct wl_event_source		*watch;	/* while pending */
-	struct wl_listener		 release;	/* till the state table frees it */
+	struct wl_dmabuf		 d;	/* first: its destroy frees */
+	struct bus_session		*bs;	/* till the state table frees it */
 	bool				 given;	/* dom0 made it: it may take a plane */
 };
 
@@ -1186,8 +1183,6 @@ struct bus_frame_buffer {
 #define BUS_BUF_REFUSALS	3
 /* A pending frame not ready by then is said, once. */
 #define BUS_BUF_LATE_MS		1000
-/* A VM's EXPORT waits this for vmm-gfx's reply, its bus not read. */
-#define BUS_EXPORT_MS		1000
 /* A bus handler's answer: its burst ends there, the session goes on. */
 #define BUS_MSG_PAUSE		1
 
@@ -1197,34 +1192,9 @@ static void	bus_fchan_close(struct bus_session *);
 static void	bus_fchan_end(struct bus_session *);
 static void	bus_fchan_paused(struct bus_session *);
 
-static void
-bus_fb_destroy(struct wlr_buffer *buffer)
-{
-	struct bus_frame_buffer	*fb;
-
-	fb = wl_container_of(buffer, fb, base);
-	if (fb->watch != NULL)
-		wl_event_source_remove(fb->watch);
-	wl_list_remove(&fb->release.link);
-	wlr_buffer_finish(buffer);
-	close(fb->fd);
-	free(fb);
-}
-
-static bool
-bus_fb_get_dmabuf(struct wlr_buffer *buffer,
-    struct wlr_dmabuf_attributes *attribs)
-{
-	struct bus_frame_buffer	*fb;
-
-	fb = wl_container_of(buffer, fb, base);
-	*attribs = fb->attr;
-	return (true);
-}
-
 static const struct wlr_buffer_impl bus_fb_impl = {
-	.destroy = bus_fb_destroy,
-	.get_dmabuf = bus_fb_get_dmabuf,
+	.destroy = wl_dmabuf_destroy,
+	.get_dmabuf = wl_dmabuf_get_dmabuf,
 };
 
 /*
@@ -1249,7 +1219,7 @@ bus_fb_releases_idle(void *data)
 static void
 bus_fb_released(struct wl_listener *listener, void *data)
 {
-	struct bus_frame_buffer	*fb = wl_container_of(listener, fb, release);
+	struct bus_frame_buffer	*fb = wl_container_of(listener, fb, d.release);
 	struct bus_session	*bs = fb->bs;
 
 	(void)data;
@@ -1264,38 +1234,11 @@ static struct bus_frame_buffer *
 bus_fb_create(struct bus_session *bs, int fd, const struct bus_buf_add *ba)
 {
 	struct bus_frame_buffer	*fb;
-	uint64_t		 i;
 
-	if ((fb = calloc(1, sizeof(*fb))) == NULL) {
-		close(fd);
-		return (NULL);
-	}
-	fb->bs = bs;
-	fb->fd = fd;
-	fb->attr.width = (int)ba->width;
-	fb->attr.height = (int)ba->height;
-	fb->attr.format = (uint32_t)ba->format;
-	fb->attr.modifier = ba->modifier;
-	fb->attr.n_planes = (int)ba->planes;
-	for (i = 0; i < ba->planes; i++) {
-		fb->attr.offset[i] = (uint32_t)ba->offset[i];
-		fb->attr.stride[i] = (uint32_t)ba->stride[i];
-		fb->attr.fd[i] = fd;
-	}
-	wlr_buffer_init(&fb->base, &bus_fb_impl, (int)ba->width,
-	    (int)ba->height);
-	fb->release.notify = bus_fb_released;
-	wl_signal_add(&fb->base.events.release, &fb->release);
+	if ((fb = wl_dmabuf_new(sizeof(*fb), fd, ba, (uint32_t)ba->format,
+	    &bus_fb_impl, bus_fb_released)) != NULL)
+		fb->bs = bs;
 	return (fb);
-}
-
-static uint64_t
-bus_now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
 }
 
 /* The pending buffer's dma-buf is readable: its writer is done. */
@@ -1323,22 +1266,6 @@ bus_fb_late(void *data)
 }
 
 static void
-bus_fb_lock(void *h)
-{
-	struct bus_frame_buffer	*fb = h;
-
-	wlr_buffer_lock(&fb->base);
-}
-
-static void
-bus_fb_unlock(void *h)
-{
-	struct bus_frame_buffer	*fb = h;
-
-	wlr_buffer_unlock(&fb->base);
-}
-
-static void
 bus_fb_watch(void *h)
 {
 	struct bus_frame_buffer	*fb = h;
@@ -1346,9 +1273,7 @@ bus_fb_watch(void *h)
 	struct wl_event_loop	*loop;
 
 	loop = wl_display_get_event_loop(session_dpy);
-	fb->watch = wl_event_loop_add_fd(loop, fb->fd, WL_EVENT_READABLE,
-	    bus_fb_readable, fb);
-	if (fb->watch == NULL)
+	if (wl_dmabuf_watch(&fb->d, loop, bus_fb_readable, fb) != 0)
 		warnx("session %s: a frame cannot be waited on; not shown",
 		    bs->name);
 	if (bs->buf_late == NULL)
@@ -1362,10 +1287,7 @@ bus_fb_unwatch(void *h)
 {
 	struct bus_frame_buffer	*fb = h;
 
-	if (fb->watch != NULL) {
-		wl_event_source_remove(fb->watch);
-		fb->watch = NULL;
-	}
+	wl_dmabuf_unwatch(&fb->d);
 	if (fb->bs->buf_late != NULL)
 		wl_event_source_timer_update(fb->bs->buf_late, 0);
 }
@@ -1400,8 +1322,8 @@ bus_fb_show(void *h, const struct bus_buf_rect *r, size_t n)
 		gy = ww->w.g.y;
 		gw = ww->w.g.w;
 		gh = ww->w.g.h;
-		if (!swm_frame_clip(&gx, &gy, &gw, &gh, fb->base.width,
-		    fb->base.height)) {
+		if (!swm_frame_clip(&gx, &gy, &gw, &gh, fb->d.base.width,
+		    fb->d.base.height)) {
 			/* Its last buffer's serial may be released: none. */
 			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
 			continue;
@@ -1419,7 +1341,7 @@ bus_fb_show(void *h, const struct bus_buf_rect *r, size_t n)
 		wlr_scene_buffer_set_source_box(ww->bus_scene_buf, &box);
 		wlr_scene_buffer_set_dest_size(ww->bus_scene_buf, gw, gh);
 		wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
-		    &fb->base, n > 0 ? &dmg : NULL);
+		    &fb->d.base, n > 0 ? &dmg : NULL);
 		screen_damage(ww->bus_scene_buf, n > 0 ? &dmg : NULL);
 	}
 	pixman_region32_fini(&dmg);
@@ -1431,10 +1353,10 @@ bus_fb_freed(void *h)
 	struct bus_frame_buffer	*fb = h;
 
 	/* Owed nothing now: a plane that still holds it never reaches bs. */
-	wl_list_remove(&fb->release.link);
-	wl_list_init(&fb->release.link);
+	wl_list_remove(&fb->d.release.link);
+	wl_list_init(&fb->d.release.link);
 	fb->bs = NULL;
-	wlr_buffer_drop(&fb->base);
+	wlr_buffer_drop(&fb->d.base);
 }
 
 /*
@@ -1448,27 +1370,22 @@ bus_buffer_given(struct wlr_buffer *b)
 
 	if (b == NULL || b->impl != &bus_fb_impl)
 		return (NULL);
-	fb = wl_container_of(b, fb, base);
+	fb = wl_container_of(b, fb, d.base);
 	return (fb->given ? fb->bs : NULL);
 }
 
-/* Held by anything: the scene, its texture, the display's plane. */
-static int
-bus_fb_busy(void *h)
-{
-	struct bus_frame_buffer	*fb = h;
-
-	return (fb->base.n_locks > 0);
-}
-
+/*
+ * Held by anything (wl_dmabuf_busy): the scene, its texture, the
+ * display's plane.
+ */
 static const struct fbuf_ops bus_fb_ops = {
-	.lock = bus_fb_lock,
-	.unlock = bus_fb_unlock,
+	.lock = wl_dmabuf_lock,
+	.unlock = wl_dmabuf_unlock,
 	.watch = bus_fb_watch,
 	.unwatch = bus_fb_unwatch,
 	.show = bus_fb_show,
 	.freed = bus_fb_freed,
-	.busy = bus_fb_busy,
+	.busy = wl_dmabuf_busy,
 };
 
 /*
@@ -1615,14 +1532,14 @@ bus_buf_take(struct bus_session *bs, const struct bus_buf_add *ba, int fd)
 		return;
 	}
 	/* 6: it imports.  The import stays on the buffer for its frames. */
-	if ((t = wlr_texture_from_buffer(renderer, &fb->base)) == NULL) {
-		wlr_buffer_drop(&fb->base);
+	if ((t = wlr_texture_from_buffer(renderer, &fb->d.base)) == NULL) {
+		wlr_buffer_drop(&fb->d.base);
 		bus_buf_refuse(bs, "not imported");
 		return;
 	}
 	wlr_texture_destroy(t);
 	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0)
-		wlr_buffer_drop(&fb->base);
+		wlr_buffer_drop(&fb->d.base);
 }
 
 /* --- buffers dom0 makes (minor 7, doc/design-dom0-buffers.md) ------------- */
@@ -1730,13 +1647,13 @@ bus_buf_give_one(struct bus_session *bs)
 	}
 	fb->given = true;
 	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0) {
-		wlr_buffer_drop(&fb->base);
+		wlr_buffer_drop(&fb->d.base);
 		close(keep);
 		return (-1);
 	}
 	if (fbuf_give(&bs->fbuf, ba->serial, keep) != 0)
 		close(keep);
-	(void)bus_session_out(bs, &msg, fb->fd);
+	(void)bus_session_out(bs, &msg, fb->d.fd);
 	return (0);
 }
 
@@ -1866,7 +1783,7 @@ handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
 	}
 	/* Check 0: closed, not counted. */
 	if (fbuf_admit(&bs->fbuf, ba->serial) != 0 ||
-	    !fbuf_rate(&bs->buf_rate, bus_now_ms())) {
+	    !fbuf_rate(&bs->buf_rate, fbuf_now_ms())) {
 		if (fd >= 0)
 			close(fd);
 		warnx("session %s: a buffer closed: an old serial, past %d "
@@ -1899,7 +1816,7 @@ bus_fchan_paused(struct bus_session *bs)
 {
 	if (bs->fchan_timer != NULL)
 		wl_event_source_timer_update(bs->fchan_timer,
-		    bs->fchan.out ? BUS_EXPORT_MS : 0);
+		    bs->fchan.out ? FCHAN_EXPORT_MS : 0);
 	bus_session_watch_out(bs);
 }
 
@@ -1940,7 +1857,7 @@ bus_fchan_end(struct bus_session *bs)
 }
 
 /*
- * No reply in BUS_EXPORT_MS: the export and its BUF_ADD dropped, one
+ * No reply in FCHAN_EXPORT_MS: the export and its BUF_ADD dropped, one
  * refusal, and a new epoch with the same offer, so the guest adds its
  * buffers again and sends no frame of a serial dom0 never held.
  */
@@ -2028,7 +1945,7 @@ handle_buf_frame(struct bus_session *bs, struct bus_msg *msg)
 	    bs->buf_ep.height) != 0 ||
 	    (fb = fbuf_get(&bs->fbuf, fr->serial)) == NULL)
 		return;
-	pfd.fd = fb->fd;
+	pfd.fd = fb->d.fd;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
 	(void)fbuf_frame(&bs->fbuf, fr->serial, fr->damage, (size_t)fr->n,

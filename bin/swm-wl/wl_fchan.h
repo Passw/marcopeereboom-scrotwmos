@@ -33,6 +33,8 @@
 
 /* Timed-out EXPORTs whose late reply is still known by its number. */
 #define FCHAN_LATE	2
+/* An EXPORT waits this for vmm-gfx's reply, the bus it came on not read. */
+#define FCHAN_EXPORT_MS	1000
 
 struct fchan {
 	int			 fd;		/* -1: none, or closed */

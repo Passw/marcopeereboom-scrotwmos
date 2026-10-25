@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <drm_fourcc.h>
@@ -224,6 +225,15 @@ fbuf_make(int fd, const struct fbuf_layout *l)
 	/* The dma-buf holds the object; the handle is not needed. */
 	(void)drmCloseBufferHandle(fd, c.handle);
 	return (dfd);
+}
+
+uint64_t
+fbuf_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
 }
 
 int
