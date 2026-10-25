@@ -802,6 +802,106 @@ test_gpufw_open(void)
 	PASS();
 }
 
+/*
+ * The backup VM's config: fixed
+ * in code, valid as it is; its argv the blob, -p, the place's disk on
+ * -b and the point on -r, its RAM and one vCPU, no -u; the idle I/O
+ * class; and the refusals: on another kind, with a NIC, a share, a
+ * kernel, a disk path or a GPU, under another name or uid; its name, uid
+ * or disks without it.
+ */
+static void
+test_backup_config(void)
+{
+	struct session_config	cfg, c;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			errbuf[256];
+	int			i, p = -1, b = -1, r = -1, u = -1;
+	int			keep[SESSION_KEEP_MAX];
+
+	tests_run++;
+	ASSERT(session_backup_config(&cfg, "/usr/bin/swm-vmm", 11, 12,
+	    errbuf, sizeof(errbuf)) == 0, "backup: the config");
+	ASSERT(strcmp(cfg.name, BACKUP_NAME) == 0 && cfg.backup &&
+	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_NONE &&
+	    cfg.session_uid == BACKUP_UID && cfg.run_uid == BACKUP_UID &&
+	    cfg.run_gid == BACKUP_UID && cfg.vm_ram == BACKUP_RAM &&
+	    cfg.vm_vcpus == 1 &&
+	    cfg.cg_mem_max == BACKUP_RAM + BACKUP_VMM_MEM &&
+	    cfg.cg_cpu_weight == BACKUP_CPU_WEIGHT && cfg.cg_io_idle &&
+	    cfg.bus_fd == -1 && cfg.backup_place == 11 &&
+	    cfg.backup_point == 12, "backup: its fields as fixed");
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+
+	c = cfg;
+	c.bus_fd = 5;
+	c.kernel_fd = 6;
+	memset(c.kernel_hash, 'a', 64);
+	c.kvm_fd = 9;
+	ASSERT(session_bus_argv(&c, argv, buf, sizeof(buf)) == 0,
+	    "backup: the argv fits");
+	for (i = 0; argv[i] != NULL; i++) {
+		if (strcmp(argv[i], "-p") == 0)
+			p = i;
+		else if (strcmp(argv[i], "-b") == 0)
+			b = i;
+		else if (strcmp(argv[i], "-r") == 0)
+			r = i;
+		else if (strcmp(argv[i], "-u") == 0)
+			u = i;
+	}
+	ASSERT(strcmp(argv[1], "-f") == 0 && strcmp(argv[2], "5") == 0 &&
+	    strcmp(argv[3], "-k") == 0 && strcmp(argv[5], "-B") == 0,
+	    "backup: -f, then the signed blob");
+	ASSERT(p > 0 && b == p + 1 && strcmp(argv[b + 1], "11") == 0 &&
+	    r == b + 2 && strcmp(argv[r + 1], "12") == 0,
+	    "backup: -p, the place on -b, the point on -r");
+	ASSERT(u == -1, "backup: no -u, its guest has no user");
+	ASSERT(strcmp(argv[i - 2], "-c") == 0 && strcmp(argv[i - 1], "1") == 0,
+	    "backup: one vCPU");
+	ASSERT(session_bus_fds(&c, keep) == 5 && keep[0] == 5 &&
+	    keep[1] == 6 && keep[2] == 11 && keep[3] == 12 && keep[4] == 9,
+	    "backup: it keeps the bus, the blob, its disks and /dev/kvm");
+	/* A scrub's: no point; a network place's: no disk. */
+	c.backup_point = 0;
+	ASSERT(session_bus_argv(&c, argv, buf, sizeof(buf)) == 0,
+	    "backup: a scrub's argv fits");
+	for (i = 0, r = -1; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-r") == 0)
+			r = i;
+	ASSERT(r == -1, "backup: a scrub's VM has no point");
+
+#define BACKUP_REFUSED(what, mut) do {					\
+		c = cfg;						\
+		mut;							\
+		ASSERT(session_config_validate(&c, errbuf,		\
+		    sizeof(errbuf)) != 0, "backup: refused " what);	\
+	} while (0)
+	BACKUP_REFUSED("on a container", c.kind = SESSION_KIND_CONTAINER);
+	BACKUP_REFUSED("with a NIC", c.net = SESSION_NET_NAT);
+	BACKUP_REFUSED("as the net VM", c.net = SESSION_NET_TRUNK);
+	BACKUP_REFUSED("with a share", (c.share = 1, c.share_dir = "/srv"));
+	BACKUP_REFUSED("with its own kernel", c.kernel_path = "/boot/k");
+	BACKUP_REFUSED("with a disk path", c.disk_path = "/srv/d");
+	BACKUP_REFUSED("with a GPU device", c.vm_gpu = "none");
+	BACKUP_REFUSED("with a whole GPU", c.vfio_group = 8);
+	BACKUP_REFUSED("with its place on stdio", c.backup_place = 2);
+	BACKUP_REFUSED("under another name", c.name = "backup");
+	BACKUP_REFUSED("under another uid",
+	    c.session_uid = c.run_uid = c.run_gid = 500100);
+	BACKUP_REFUSED("its uid without it",
+	    (c.backup = 0, c.backup_place = c.backup_point = 0));
+	BACKUP_REFUSED("its name without it",
+	    (c.backup = 0, c.backup_place = c.backup_point = 0,
+	    c.session_uid = c.run_uid = c.run_gid = 500100));
+	BACKUP_REFUSED("its disks without it",
+	    (c.backup = 0, c.name = "v1",
+	    c.session_uid = c.run_uid = c.run_gid = 500100));
+#undef BACKUP_REFUSED
+	PASS();
+}
+
 static void
 test_blob(void)
 {
@@ -9863,6 +9963,7 @@ main(int argc, char *argv[])
 	test_blob();
 	test_nctx_open();
 	test_gpufw_open();
+	test_backup_config();
 	test_launcher_tree();
 	test_tree_file_ok();
 	test_launcher_tree_self();

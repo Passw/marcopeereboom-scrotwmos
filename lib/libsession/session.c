@@ -1321,7 +1321,7 @@ session_share_peers(struct session_config *cfg, const struct session_pins *p,
 static int
 monitor_vm(const struct session_config *cfg)
 {
-	return (cfg->net == SESSION_NET_TRUNK || cfg->gfxvm ||
+	return (cfg->net == SESSION_NET_TRUNK || cfg->gfxvm || cfg->backup ||
 	    (cfg->screen && cfg->kind == SESSION_KIND_VM));
 }
 
@@ -1376,7 +1376,7 @@ gfxvm_role_bad(const struct session_config *cfg)
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group != 0 ||
-	    cfg->vfio_container != 0 || cfg->rescue);
+	    cfg->vfio_container != 0 || cfg->backup || cfg->rescue);
 }
 
 /* Whether cfg breaks the screen VM role's rules (session_config_validate). */
@@ -1389,7 +1389,7 @@ screen_role_bad(const struct session_config *cfg)
 		    strcmp(cfg->name, SCREEN_GFX_NAME) == 0 ||
 		    cfg->session_uid == SCREEN_UID ||
 		    cfg->session_uid == SCREEN_GFX_UID);
-	if (cfg->gfxvm || cfg->rescue)
+	if (cfg->gfxvm || cfg->backup || cfg->rescue)
 		return (1);
 	if (cfg->kind == SESSION_KIND_GFX)
 		return (strcmp(cfg->name, SCREEN_GFX_NAME) != 0 ||
@@ -1863,6 +1863,37 @@ session_config_validate(const struct session_config *cfg,
 			snprintf(errbuf, errlen, "a whole GPU (a VFIO "
 			    "container, group and functions) is a plain "
 			    "VM's, all three");
+		return (-1);
+	}
+
+	/*
+	 * The backup VM is the
+	 * monitor's own, as the trunk is: a VM with its name and uid, the
+	 * tree's signed backup image, its place's disk or point (the
+	 * monitor's fds), and nothing else a guest could reach -- no
+	 * network (XXX a network place needs one), share, disk path,
+	 * image, kernel or initramfs of its own, no GPU.  Its name and uid,
+	 * and its disks, given without it, are refused too.
+	 */
+	if ((cfg->backup && (cfg->kind != SESSION_KIND_VM ||
+	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
+	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
+	    cfg->vfio_group != 0 || cfg->vfio_container != 0 ||
+	    cfg->rescue || cfg->backup_place < 0 || cfg->backup_point < 0 ||
+	    (cfg->backup_place > 0 && cfg->backup_place <= STDERR_FILENO) ||
+	    (cfg->backup_point > 0 && cfg->backup_point <= STDERR_FILENO) ||
+	    strcmp(cfg->name, BACKUP_NAME) != 0 ||
+	    cfg->session_uid != BACKUP_UID || cfg->run_uid != BACKUP_UID ||
+	    cfg->run_gid != BACKUP_UID)) ||
+	    (!cfg->backup && (cfg->session_uid == BACKUP_UID ||
+	    strcmp(cfg->name, BACKUP_NAME) == 0 || cfg->backup_place != 0 ||
+	    cfg->backup_point != 0))) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "the backup VM is the "
+			    "monitor's: a VM with its own name and uid, the "
+			    "signed backup image, its place and point, and "
+			    "nothing else");
 		return (-1);
 	}
 
@@ -2357,6 +2388,39 @@ session_gpufw_open(const char *root, struct session_config *cfg, char *line,
 }
 
 int
+session_backup_config(struct session_config *cfg, const char *daemon,
+    int place, int point, char *errbuf, size_t errlen)
+{
+	const char	*real;
+
+	if ((real = session_id_real(BACKUP_UID)) != NULL) {
+		(void)snprintf(errbuf, errlen, "the backup VM's uid %u is a "
+		    "real %s", (unsigned)BACKUP_UID, real);
+		return (-1);
+	}
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = BACKUP_NAME;
+	cfg->rootfs = "/";		/* a VM never pivots */
+	cfg->daemon_path = daemon;
+	cfg->kind = SESSION_KIND_VM;
+	cfg->net = SESSION_NET_NONE;
+	cfg->seccomp = SESSION_SECCOMP_BASIC;
+	cfg->session_uid = BACKUP_UID;
+	cfg->run_uid = BACKUP_UID;
+	cfg->run_gid = BACKUP_UID;
+	cfg->vm_ram = BACKUP_RAM;
+	cfg->vm_vcpus = 1;
+	cfg->cg_mem_max = BACKUP_RAM + BACKUP_VMM_MEM;
+	cfg->cg_cpu_weight = BACKUP_CPU_WEIGHT;
+	cfg->cg_io_idle = 1;
+	cfg->bus_fd = -1;		/* the launch makes it, rights off */
+	cfg->backup = 1;
+	cfg->backup_place = place > 0 ? place : 0;
+	cfg->backup_point = point > 0 ? point : 0;
+	return (0);
+}
+
+int
 session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct as_session	 as;
@@ -2389,7 +2453,8 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		 */
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
 		    "netvm" : cfg->gfxvm ? "gfxvm" :
-		    cfg->screen ? "screen" : "guest-std", errbuf, errlen) != 0)
+		    cfg->screen ? "screen" : cfg->backup ? "backup" :
+		    "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
 	/*
@@ -3562,6 +3627,10 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->initrd_fd;	/* -i, as session_bus_argv */
 	if (cfg->disk_fd > 0)
 		keep[n++] = cfg->disk_fd;
+	if (cfg->backup && cfg->backup_place > 0)
+		keep[n++] = cfg->backup_place;	/* -b, the place's disk */
+	if (cfg->backup && cfg->backup_point > 0)
+		keep[n++] = cfg->backup_point;	/* -r, the point */
 	if (cfg->kvm_fd > 0)
 		keep[n++] = cfg->kvm_fd;
 	if (cfg->gfx_fd > 0 && !whole)
@@ -3748,6 +3817,22 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		argv[ac++] = (char *)"-b";
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
 			return (-1);
+	}
+	/* The backup VM: headless, its place's disk, its point read-only. */
+	if (cfg->backup) {
+		argv[ac++] = (char *)"-p";
+		if (cfg->backup_place > 0) {
+			argv[ac++] = (char *)"-b";
+			if ((argv[ac++] = argnum(cfg->backup_place, buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
+		if (cfg->backup_point > 0) {
+			argv[ac++] = (char *)"-r";
+			if ((argv[ac++] = argnum(cfg->backup_point, buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
 	}
 	if (cfg->kvm_fd > 0) {
 		argv[ac++] = (char *)"-M";
@@ -5867,6 +5952,12 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (sys_put(path, "+cpu") != 0)
 			return (-1);
 	}
+	if (cfg->cg_io_idle) {
+		(void)sys_put(
+		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control", "+io");
+		if (sys_put(path, "+io") != 0)
+			return (-1);
+	}
 
 	/* Create per-session cgroup. */
 	if (snprintf_safe(path, sizeof(path), "%s/%s", root, cfg->name) != 0)
@@ -5940,6 +6031,19 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		    cfg->cg_cpu_weight) != 0)
 			return (-1);
 		if (sys_put(path, value) != 0)
+			return (-1);
+	}
+
+	/*
+	 * The idle I/O class (BLK_CGROUP_IOPRIO): the backup VM reads a
+	 * whole home off the store and its I/O waits on every other's,
+	 * which mq-deadline honours (io.weight needs iocost, off here).
+	 */
+	if (cfg->cg_io_idle) {
+		if (snprintf_safe(path, sizeof(path), "%s/%s/io.prio.class",
+		    root, cfg->name) != 0)
+			return (-1);
+		if (sys_put(path, "idle") != 0)
 			return (-1);
 	}
 
@@ -6018,7 +6122,7 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * daemon's end takes the frame buffers dom0 gives it, each beside
 	 * its BUF_GIVE (doc/design-dom0-buffers.md); dom0 sends no other.
 	 */
-	if (cfg->net == SESSION_NET_TRUNK)
+	if (cfg->net == SESSION_NET_TRUNK || cfg->backup)
 		return (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, sv));
 	return (net_rights_pair(SOCK_STREAM, cfg->kind == SESSION_KIND_VM ?
 	    NET_RIGHTS_OFF_1 : 0, sv));

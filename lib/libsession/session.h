@@ -59,6 +59,15 @@
  */
 #define NET_TRUNK_NAME		"net.trunk"
 /*
+ * The backup VM: its name, outside
+ * the wire's grammar as the trunk's, its RAM, its VMM's own over it, and
+ * its weight: a copy waits on the worlds.
+ */
+#define BACKUP_NAME		"place.backup"
+#define BACKUP_RAM		(512ULL << 20)
+#define BACKUP_VMM_MEM		(64ULL << 20)
+#define BACKUP_CPU_WEIGHT	50
+/*
  * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's name,
  * outside the wire's grammar as the trunk's; and its slots' vmm-gfx,
  * "gfxvm-slot1" to "gfxvm-slot4", inside it, as vmm-gfx's -n takes only
@@ -577,6 +586,17 @@ struct session_config {
 	int			 vfio_group;
 	const char		*vfio_fns;
 	/*
+	 * The backup VM: the
+	 * monitor's own VM, made by session_backup_config alone: the signed
+	 * "backup" image, -p, the place's disk (-b; 0 for a network place)
+	 * and the point (-r; 0 for a scrub), both opened by the monitor and
+	 * still its own after the launch, and the idle I/O class.  No config
+	 * file, command line or bus message sets them.
+	 */
+	int			 backup;
+	int			 backup_place;
+	int			 backup_point;
+	/*
 	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor"), the
 	 * monitor's alone (mon_gfxvm.c): 1 for its VMM and for each slot's
 	 * vmm-gfx, whose cgroups are under SESSION_CGROUP_GFXVM_ROOT.  Its
@@ -729,6 +749,7 @@ struct session_config {
 	uint32_t		 cg_cpu_max;	/* cpu.max, percent of one
 						 * CPU (100 = one core);
 						 * 0 = no ceiling */
+	int			 cg_io_idle;	/* io.prio.class idle */
 };
 
 /*
@@ -856,6 +877,18 @@ int	session_nctx_open(const char *root, struct session_config *cfg,
  */
 int	session_gpufw_open(const char *root, struct session_config *cfg,
 	    char *line, size_t len);
+
+/*
+ * The backup VM's config, fixed in
+ * code as the trunk's: BACKUP_NAME, a VM, uid and gid BACKUP_UID,
+ * BACKUP_RAM, one vCPU, memory.max BACKUP_RAM + BACKUP_VMM_MEM,
+ * cpu.weight BACKUP_CPU_WEIGHT, the idle I/O class, no network or share,
+ * the "backup" blob and -p, place its place's disk (0 none) and point
+ * its point (0 none), and a bus that takes no descriptor either way.  0,
+ * or -1 with errbuf: the uid is a real user's or group's.
+ */
+int	session_backup_config(struct session_config *cfg, const char *daemon,
+	    int place, int point, char *errbuf, size_t errlen);
 
 /*
  * Bring up a VM's NIC as the monitor, before the launch fork, on the
