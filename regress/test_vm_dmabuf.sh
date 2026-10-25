@@ -56,7 +56,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=14
+PLAN=15
 U="usage: test_vm_dmabuf.sh <swm-wl test build> <ppm_region>"
 SWM_WL="${1:?$U}"
 PPM="${2:?$U}"
@@ -205,6 +205,16 @@ wait_lines_above "$LOG" 'session vm1: handshake ok' 0 1200
 VMMPID=$(cg_pid "$CG")
 _vargv=$(sudo -n cat "/proc/$VMMPID/cmdline" 2> /dev/null | tr '\0' ' ')
 GFXPID=$(cg_pid "$CGGFX")
+# The test build says the hang gate, and a box no gate passes goes on.
+if ! grep -q 'gpu: shared paths off:' "$LOG" && { ! grep -q \
+    'gpu: the gate fails:' "$LOG" || grep -q \
+    'gpu: the gate fails: .*; the GPU_SHARED_TEST build goes on' "$LOG"; }
+then
+	pass "the test build says the hang gate and keeps its paths"
+else
+	grep 'gpu: ' "$LOG" | head -2 | sed 's/^/    /'
+	fail "the test build held the hang gate"
+fi
 if grep -q 'monitor: no vmm-gfx:' "$LOG"; then
 	grep 'monitor: no vmm-gfx:' "$LOG" | head -1 | sed 's/^/    /'
 	skip "the monitor may run no vmm-gfx from this tree"

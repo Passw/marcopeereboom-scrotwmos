@@ -519,7 +519,10 @@ int	gpu_gfxvm_allowed(const struct gpu_box *box);
  */
 #define GPU_KERNEL_RELEASE	"7.3.0"
 
-/* Whether a VM's shared pick is given: on, the gate passed, no trip. */
+/*
+ * Whether a VM's shared pick is given: on, the gate passed, no trip.  The
+ * test build (SWM_GPU_SHARED_TEST) does not hold the gate.
+ */
 int	gpu_shared(int on, int gate, int tripped);
 /*
  * The alert for a shared pick not given (gpu_vmm_path's code): a trip's,

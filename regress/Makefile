@@ -57,7 +57,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy \
 	$(B)/test_vm_d0 \
-	$(B)/test_gpu_cfg $(B)/test_fbuf \
+	$(B)/test_gpu_cfg $(B)/test_gpu_cfg_shared $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_frame_give \
 	$(B)/test_screen_draw \
@@ -208,6 +208,9 @@ $(B)/test_guest_nvver: test_guest_nvver.c ../bin/scrotwmd/guest_nv.c \
 # The gate's config reader under UBSan, trapping: no read past its buffer.
 $(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c $(COMPAT)
+# The same as the measure's test build (gpu.h's SWM_GPU_SHARED_TEST).
+$(B)/test_gpu_cfg_shared: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. -DSWM_GPU_SHARED_TEST -Wno-error=cpp -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c $(COMPAT)
 
 
 # The guru's set: what waits to be shown, what goes when it is full.
@@ -1617,6 +1620,7 @@ SUITES = test_tally \
 	test_frame_copy \
 	test_vm_d0 \
 	test_gpu_cfg \
+	test_gpu_cfg_shared \
 	test_fbuf \
 	test_vm_frames \
 	test_frame_give \
@@ -1837,6 +1841,12 @@ $(OK)/test_guest_nvver: $(B)/test_guest_nvver | $(OK)
 $(OK)/test_gpu_cfg: $(B)/test_gpu_cfg | $(OK)
 	@echo "=== Running the gate's config reader tests ==="
 	@$(B)/test_gpu_cfg
+	@echo ""
+	@touch $@
+
+$(OK)/test_gpu_cfg_shared: $(B)/test_gpu_cfg_shared | $(OK)
+	@echo "=== Running the test build's shared paths' rule ==="
+	@$(B)/test_gpu_cfg_shared
 	@echo ""
 	@touch $@
 

@@ -1771,6 +1771,16 @@ gpu_status_check(struct helper_gpu_status *s)
 int
 gpu_shared(int on, int gate, int tripped)
 {
+#ifdef SWM_GPU_SHARED_TEST
+	/*
+	 * The measure's test build, which never ships, runs on boxes no
+	 * gate passes (a distribution's kernel, its engines' timeouts):
+	 * the monitor says the gate, and it does not hold here.  A trip
+	 * still does (doc/design-gpu-blame.md, "Turning the shared paths
+	 * on").
+	 */
+	gate = 1;
+#endif
 	return (on && gate && !tripped);
 }
 
