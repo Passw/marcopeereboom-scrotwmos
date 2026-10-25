@@ -1012,11 +1012,12 @@ frame_blob(void)
 /*
  * Venus: its ring blob (a blob of id 0, only MAPPABLE, which vkr makes a
  * memfd, or memory of its own device in the gfx VM), a reply stream and
- * a ring on it, the ring ended, a command vkr refuses, fenced.  Then the
- * blob mapped: RESOURCE_MAP_BLOB, the ring vkr reads now in the guest's
- * address space too; the fences timed; the ring through the maps; and
- * a frame buffer, a SHAREABLE blob of exportable memory, held for an
- * EXPORT (frame_blob).
+ * a ring on it, the ring ended; the fences timed while vkr still takes
+ * the context's commands; then a command vkr refuses, fenced, which
+ * ends the context in vkr.  Then the blob mapped: RESOURCE_MAP_BLOB, the
+ * ring vkr reads now in the guest's address space too; the ring through
+ * the maps; and a frame buffer, a SHAREABLE blob of exportable memory,
+ * held for an EXPORT (frame_blob).
  */
 static void
 venus(int fd)
@@ -1035,6 +1036,8 @@ venus(int fd)
 	vn_create_ring(&vn, cb.res_handle, VC_RING);
 	(void)vn_exec(fd, 0);
 	vn_destroy_ring(&vn);
+	(void)vn_exec(fd, 0);
+	vfences(fd, cb.res_handle);
 	vn_set_reply(&vn, cb.res_handle + 1000, VC_RING);
 	pfd.fd = vn_exec(fd, 1);
 	pfd.events = POLLIN;
@@ -1044,7 +1047,6 @@ venus(int fd)
 	printf("vgpu_client: venus ring blob made, its commands fenced, map "
 	    "%s\n", p == NULL ? "refused" : "made");
 	fflush(stdout);
-	vfences(fd, cb.res_handle);
 	if (p != NULL) {
 		ring_map();
 		frame_blob();
