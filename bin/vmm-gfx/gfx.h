@@ -106,11 +106,12 @@ int	gfx_frame(const uint8_t *buf, size_t n);
 int	gfx_import(void);
 int	gfx_wake(void);
 void	gfx_stop(void);
-#ifdef GFXVM
+#if defined(GFXVM) && defined(VGFX_FUZZ)
 /*
- * The gfx VM's, for its fuzzer: the descriptor vkr gave for live blob
- * res, a dma-buf of the slot's device, the server's (not to be closed),
- * which a guest's writes reach through a map of it; or -1.
+ * The gfx VM's fuzzer's, in its build alone: the descriptor vkr gave
+ * for live blob res, a dma-buf of the slot's device, the server's (not
+ * to be closed), which a guest's writes reach through a map of it; or
+ * -1.
  */
 int	gfx_blob_dmabuf(uint32_t res);
 #endif

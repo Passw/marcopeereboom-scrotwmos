@@ -1756,6 +1756,7 @@ export(const uint8_t *buf)
 	return (0);
 }
 
+#ifdef VGFX_FUZZ
 int
 gfx_blob_dmabuf(uint32_t res)
 {
@@ -1766,6 +1767,7 @@ gfx_blob_dmabuf(uint32_t res)
 		return (-1);
 	return (b->fd);
 }
+#endif
 #else
 static int
 map(const uint8_t *buf)
