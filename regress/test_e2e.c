@@ -66,6 +66,8 @@
 #define MSG_TIMEOUT_MS		8000
 #define DESTROY_TIMEOUT_MS	5000
 #define POLL_STEP_MS		50
+/* dmabuf_capture's 220 captures, and its client's life. */
+#define CAPTURE_MS		120000
 
 /* --- test harness -------------------------------------------------------- */
 
@@ -334,11 +336,14 @@ wait_for_file(const char *dir, const char *name, int timeout_ms)
 }
 
 /*
- * Launch wl_test_client against scrotwmd's wayland socket.
+ * Launch wl_test_client against scrotwmd's wayland socket, for ms, then
+ * it exits.
  */
 static pid_t
-launch_client(void)
+launch_client(int ms)
 {
+	char	d[16];
+
 	pid_t	pid;
 
 	pid = fork();
@@ -352,9 +357,9 @@ launch_client(void)
 		/* Unset LD_PRELOAD — spectrwm sets it to libswmhack. */
 		unsetenv("LD_PRELOAD");
 
-		/* Run for 5 seconds, then exit. */
+		(void)snprintf(d, sizeof(d), "%d", ms);
 		execl(client_path, client_path,
-		    "-t", "e2e_test", "-d", "5000", (char *)NULL);
+		    "-t", "e2e_test", "-d", d, (char *)NULL);
 		_exit(127);
 	}
 	return (pid);
@@ -509,7 +514,7 @@ test_surface_lifecycle(void)
 	ASSERT(rv == 0, "wayland-0 socket appeared");
 
 	/* Step 6: launch wl_test_client. */
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch wl_test_client");
 
 	/*
@@ -686,7 +691,7 @@ test_input_forwarding(void)
 	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
 	ASSERT(rv == 0, "wayland socket");
 
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
 
 	/* Wait for surface. */
@@ -820,7 +825,7 @@ test_multiple_surfaces(void)
 	 * in wlroots headless and cause the second client to exit
 	 * before its event loop starts.
 	 */
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client 1");
 
 	/* Wait for client 1's SURFACE_CREATE. */
@@ -844,7 +849,7 @@ test_multiple_surfaces(void)
 			break;
 	}
 
-	client2_pid = launch_client();
+	client2_pid = launch_client(5000);
 	ASSERT(client2_pid > 0, "launch client 2");
 
 	/* Wait for client 2's SURFACE_CREATE. */
@@ -1358,7 +1363,7 @@ test_rapid_create_destroy(void)
 	 * then immediately kill each.
 	 */
 	for (j = 0; j < 3; j++) {
-		pids[j] = launch_client();
+		pids[j] = launch_client(5000);
 		ASSERT(pids[j] > 0, "launch rapid client");
 
 		/* Wait for SURFACE_CREATE. */
@@ -2029,7 +2034,7 @@ test_configure_zero_dimensions(void)
 	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
 	ASSERT(rv == 0, "wayland socket");
 
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
 
 	got_create = 0;
@@ -3216,7 +3221,7 @@ test_idle_sends_nothing(void)
 	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
 	ASSERT(rv == 0, "wayland socket");
 
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
 	for (i = 0; i < 30 && id == 0; i++) {
 		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
@@ -3322,7 +3327,7 @@ test_close_clears_frame(void)
 	ASSERT(rv == 0, "wayland socket");
 
 	/* Client 1, tiled left half. */
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client 1");
 	got = 0;
 	for (i = 0; i < 30 && !got; i++) {
@@ -3347,7 +3352,7 @@ test_close_clears_frame(void)
 	ASSERT(rv == 0, "configure client 1");
 
 	/* Client 2, tiled right half. */
-	client2_pid = launch_client();
+	client2_pid = launch_client(5000);
 	ASSERT(client2_pid > 0, "launch client 2");
 	got = 0;
 	for (i = 0; i < 30 && !got; i++) {
@@ -3520,7 +3525,7 @@ test_configure_offset_resize(void)
 	ASSERT(rv == 0, "wayland socket");
 
 	/* Launch wl_test_client. */
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch wl_test_client");
 
 	/* Wait for SURFACE_CREATE. */
@@ -3689,7 +3694,7 @@ test_hidden_surface(void)
 	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
 	ASSERT(rv == 0, "wayland socket");
 
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch wl_test_client");
 
 	/* Wait for SURFACE_CREATE + initial FRAME_DAMAGE. */
@@ -4292,7 +4297,7 @@ test_dmabuf_frames(void)
 	ASSERT(rv == 0, "wayland socket");
 
 	send_buf_formats(1, rdev, 1);
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
 	for (i = 0; i < 30 && id == 0; i++) {
 		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
@@ -4441,18 +4446,18 @@ static void
 test_dmabuf_capture(void)
 {
 	static const char	 script[] =
-	    "bad=0\n"
+	    "bad=0 blank=0\n"
 	    "for i in $(seq 220); do\n"
 	    "  if [ $i -le 200 ]; then grim -t ppm \"$HOME/c.ppm\"\n"
 	    "  c=$(tail -c 2764800 \"$HOME/c.ppm\" |"
 	    " tr -d '\\000\\063\\146' | wc -c)\n"
 	    "  w=$(tail -c 2764800 \"$HOME/c.ppm\" | tr -d '\\000' | wc -c)\n"
-	    "  [ \"$w\" -gt 0 ] || bad=$((bad + 1))\n"
+	    "  [ \"$w\" -gt 0 ] || blank=$((blank + 1))\n"
 	    "  else c=$(grim -g '10,10 64x48' -t ppm - | tail -c 9216 |\n"
 	    "  tr -d '\\000\\063\\146' | wc -c); fi\n"
 	    "  [ \"$c\" -eq 0 ] || bad=$((bad + 1))\n"
 	    "done\n"
-	    "echo $bad > \"$HOME/capbad.tmp\" && "
+	    "echo $bad $blank > \"$HOME/capbad.tmp\" && "
 	    "mv \"$HOME/capbad.tmp\" \"$HOME/capbad\"\n";
 	static const char	 shot[] = "'sh' '-c' 'sh \"$HOME/cap.sh\"'";
 	struct bus_msg	 msg;
@@ -4463,7 +4468,7 @@ test_dmabuf_capture(void)
 	long long	 t0, rt;
 	size_t		 len;
 	int		 fds[8], rv, i, fd, flags, nadd = 0, frames = 0;
-	int		 bad = -1, wide = 1;
+	int		 bad = -1, blank = -1, wide = 1;
 
 	if ((rdev = render_rdev()) == 0 || access("/usr/bin/grim", X_OK) != 0) {
 		printf("  SKIP  dmabuf_capture (no render node or no grim)\n");
@@ -4496,7 +4501,8 @@ test_dmabuf_capture(void)
 	ASSERT(rv == 0, "wayland socket");
 
 	send_buf_formats(1, rdev, 1);
-	client_pid = launch_client();
+	/* Alive past the captures: a whole capture holds its window. */
+	client_pid = launch_client(CAPTURE_MS);
 	ASSERT(client_pid > 0, "launch client");
 	for (i = 0; i < 30 && id == 0; i++) {
 		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
@@ -4526,7 +4532,7 @@ test_dmabuf_capture(void)
 	 */
 	(void)snprintf(path, sizeof(path), "%s/capbad", tmpdir);
 	t0 = rt = mono_ms();
-	while (mono_ms() - t0 < 120000 && access(path, R_OK) != 0) {
+	while (mono_ms() - t0 < CAPTURE_MS && access(path, R_OK) != 0) {
 		if (mono_ms() - rt >= 50) {
 			rt = mono_ms();
 			memset(&msg, 0, sizeof(msg));
@@ -4564,15 +4570,18 @@ test_dmabuf_capture(void)
 		send_buf_release(&msg.u.buf_frame.serial, 1);
 	}
 	if ((f = fopen(path, "r")) != NULL) {
-		if (fgets(line, sizeof(line), f) != NULL)
-			bad = atoi(line);
+		if (fgets(line, sizeof(line), f) == NULL ||
+		    sscanf(line, "%d %d", &bad, &blank) != 2)
+			bad = blank = -1;
 		(void)fclose(f);
 	}
 	printf("    %d buffers mapped for writing, %d frames to dom0, %d of "
-	    "220 captures with the screen's pixels\n", nadd, frames, bad);
+	    "220 captures with the screen's pixels, %d of 200 whole ones "
+	    "with no window\n", nadd, frames, bad, blank);
 	ASSERT(nadd >= 1 && map[0] != MAP_FAILED,
 	    "a framed buffer mapped for writing, as the screen could");
 	ASSERT(bad == 0, "no capture holds a pixel the screen wrote");
+	ASSERT(blank == 0, "each whole capture holds the window");
 	ASSERT(frames >= 20, "dom0's frames go on while captures run");
 
 	for (i = 0; i < nadd; i++) {
@@ -4776,7 +4785,7 @@ test_dmabuf_given(void)
 	ASSERT(rv == 0, "wayland socket");
 
 	send_buf_formats(1, rdev, 1);
-	client_pid = launch_client();
+	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
 	for (i = 0; i < 30 && id == 0; i++) {
 		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
