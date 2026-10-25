@@ -51,6 +51,10 @@
  *   f11 on    boot 11 again: F11's Enter, y: on; boot 12: on from the
  *             record, a point taken, and its copy whole, the anchor gone
  *             with the points
+ *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
+ *             record: F11's Tab, the disk, Enter, the password: the place
+ *             made, the hour's point copied to it whole, and read back
+ *             off it with rescue's password alone
  *
  * Every boot is checked by its exit, its log's wanted lines and its
  * forbidden ones; a leg not reached is a failure (tally's fixed plan),
@@ -65,6 +69,7 @@
  * usage: test_travel IMG OUTDIR
  *   env: SWM_WPASS1  the first world's (marco's) password
  *        SWM_WPASS3  the decoy's
+ *        SWM_WPASS4  rescue's
  *        OVMF, OVMF_VARS  the firmware and its vars template
  */
 
@@ -92,16 +97,19 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		7
-#define BOOTS		13
+#define PLAN		8
+#define BOOTS		14
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
 #define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
 #define WORLD		"marco"
 #define DECOY		"decoy"
+#define RESCUE		"rescue"
 
-static const char	*img, *outdir, *pass1, *pass3, *ovmf, *ovmf_vars;
+static const char	*img, *outdir, *pass1, *pass3, *pass4, *ovmf;
+static const char	*ovmf_vars, *bplace;	/* bplace: the boot's place */
 static char		 w[PATH_MAX], place[PATH_MAX + 32], pwf[PATH_MAX + 32];
+static char		 place2[PATH_MAX + 32], pwf4[PATH_MAX + 32];
 static char		 driver[PATH_MAX + 32], keys_open[PATH_MAX + 32];
 static char		 swmtool[PATH_MAX + 32], tree[PATH_MAX];
 static char		 hours[BOOTS][16];
@@ -472,6 +480,27 @@ place_init(void)
 	return (rc);
 }
 
+/*
+ * A disk with an XFS and nothing on it, at path: what F11 makes a place
+ * of, as a user plugs one in.
+ */
+static int
+place_blank(const char *path)
+{
+	char	out[PATH_MAX + 32];
+	int	fd;
+
+	(void)snprintf(out, sizeof(out), "%s/place-blank.out", outdir);
+	if ((fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 ||
+	    ftruncate(fd, PLACE_SIZE) != 0 || close(fd) != 0 ||
+	    cmd((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
+	    path, NULL }, NULL, out, CMD_S) != 0) {
+		printf("    the blank place's file system (see %s)\n", out);
+		return (-1);
+	}
+	return (0);
+}
+
 /* A point's or the home's travel.log, the image under the home key. */
 static char *
 travel_of(const char *image, const char *map)
@@ -591,15 +620,17 @@ point_text(const char *h)
 }
 
 /*
- * Hour h's copy off the place with the password alone (swmtool place
- * open, at /mnt/marco/place, then close): its travel.log into *text.
- * 0 read, 1 no copy of h ("no copy of"), -1 failed.
+ * Hour h's copy off the place image at path, user's, with the password
+ * alone (pw, swmtool place open, at /mnt/USER/place, then close): its
+ * travel.log into *text ("none": none).  0 read, 1 no copy of h ("no
+ * copy of"), -1 failed.
  */
 static int
-place_read(const char *h, char **text)
+place_read_at(const char *image, const char *path, const char *user,
+    const char *pw, const char *h, char **text)
 {
 	char	pl[64], out[PATH_MAX + 32], st[PATH_MAX + 32];
-	char	tr[PATH_MAX + 32], vl[PATH_MAX + 64];
+	char	tr[PATH_MAX + 32], vl[PATH_MAX + 64], tl[PATH_MAX];
 	int	rc;
 
 	*text = NULL;
@@ -607,21 +638,29 @@ place_read(const char *h, char **text)
 	(void)snprintf(st, sizeof(st), "%s/store", w);
 	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
 	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
-	if (attach(place, 0, pl, sizeof(pl)) != 0)
+	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", user);
+	if (attach(image, 0, pl, sizeof(pl)) != 0)
 		return (-1);
 	rc = cmd((const char *[]){ swmtool, "place", "open", "--passwords",
-	    pwf, "--store", st, h, pl, "backups", WORLD, NULL },
+	    pw, "--store", st, h, pl, path, user, NULL },
 	    (const char *[]){ tr, vl, NULL }, out, CMD_S);
 	if (rc == 0) {
-		if ((*text = slurp("/mnt/" WORLD "/place/travel.log")) == NULL)
+		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
-		(void)cmd((const char *[]){ swmtool, "close", WORLD, NULL },
+		(void)cmd((const char *[]){ swmtool, "close", user, NULL },
 		    (const char *[]){ tr, NULL }, NULL, CMD_S);
 		rc = *text != NULL ? 0 : -1;
 	} else
 		rc = has(out, "no copy of") ? 1 : -1;
 	detach(pl);
 	return (rc);
+}
+
+/* Hour h's copy off the world's place. */
+static int
+place_read(const char *h, char **text)
+{
+	return (place_read_at(place, "backups", WORLD, pwf, h, text));
 }
 
 /*
@@ -674,7 +713,7 @@ boot(int k, const char *user, const char *pass, const char *done,
 	av[n++] = img;
 	av[n++] = "--nvme-disk";
 	av[n++] = "--place";
-	av[n++] = place;
+	av[n++] = bplace;
 	if (place_out)
 		av[n++] = "--place-out";
 	av[n++] = "--ovmf";
@@ -843,6 +882,7 @@ main(int argc, char *argv[])
 	    "USB place:\n");
 	pass1 = getenv("SWM_WPASS1");
 	pass3 = getenv("SWM_WPASS3");
+	pass4 = getenv("SWM_WPASS4");
 	ovmf = (e = getenv("OVMF")) != NULL ? e :
 	    "/usr/share/qemu/edk2-x86_64-code.fd";
 	ovmf_vars = (e = getenv("OVMF_VARS")) != NULL ? e :
@@ -856,10 +896,11 @@ main(int argc, char *argv[])
 	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
 	    tree);
 	if (geteuid() != 0 || pass1 == NULL || pass3 == NULL ||
-	    access(img, R_OK | W_OK) != 0 || access(driver, X_OK) != 0 ||
-	    access(keys_open, X_OK) != 0 || access(swmtool, X_OK) != 0 ||
+	    pass4 == NULL || access(img, R_OK | W_OK) != 0 ||
+	    access(driver, X_OK) != 0 || access(keys_open, X_OK) != 0 ||
+	    access(swmtool, X_OK) != 0 ||
 	    access(ovmf, R_OK) != 0 || access(ovmf_vars, R_OK) != 0)
-		tally_skip("needs root, SWM_WPASS1 and 3, the disk, OVMF, "
+		tally_skip("needs root, SWM_WPASS1, 3 and 4, the disk, OVMF, "
 		    "qemu_console, keys_open_disk and swmtool");
 	nokvm = access("/dev/kvm", R_OK | W_OK) != 0;
 	/* The mounts this run makes are its own, /mnt too. */
@@ -876,7 +917,10 @@ main(int argc, char *argv[])
 		return (tally_done());
 	}
 	(void)snprintf(place, sizeof(place), "%s/place.img", w);
+	(void)snprintf(place2, sizeof(place2), "%s/place2.img", w);
+	bplace = place;
 	(void)snprintf(pwf, sizeof(pwf), "%s/pw", w);
+	(void)snprintf(pwf4, sizeof(pwf4), "%s/pw4", w);
 	(void)snprintf(vlog, sizeof(vlog), "%s/esp", w);
 	(void)mkdir(vlog, 0700);
 	(void)snprintf(vlog, sizeof(vlog), "%s/sd", w);
@@ -887,9 +931,11 @@ main(int argc, char *argv[])
 	(void)mkdir(vlog, 0700);
 	(void)snprintf(vlog, sizeof(vlog), "%s/store", w);
 	(void)mkdir(vlog, 0700);
-	/* swmtool takes a passwords file of root's, 0600. */
+	/* swmtool takes a passwords file of root's, 0600, the user's line. */
 	if ((fd = open(pwf, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0 ||
-	    dprintf(fd, "%s %s\n", WORLD, pass1) < 0 || close(fd) != 0) {
+	    dprintf(fd, "%s %s\n", WORLD, pass1) < 0 || close(fd) != 0 ||
+	    (fd = open(pwf4, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0 ||
+	    dprintf(fd, "%s %s\n", RESCUE, pass4) < 0 || close(fd) != 0) {
 		tally_fail("the passwords file");
 		return (tally_done());
 	}
@@ -1101,8 +1147,43 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "f11 on: F11 turned points on, the next "
 	    "boot took a point and copied it whole, the anchor gone with the "
 	    "points%s%s", why[0] != '\0' ? ": " : "", why);
+	/* f11 place: rescue's F11 makes a blank disk its place. */
+	if (place_blank(place2) != 0)
+		say(&boots[13], "the blank place's file system");
+	else {
+		bplace = place2;
+		boot(13, RESCUE, pass4, "session rescue: launched", 0,
+		    (const char *[]){ "--wait", "10", "--key", "meta_l f11",
+		    "--wait", "3", "--key", "tab", "--wait", "2", "--key",
+		    "ret", "--wait", "2", "--type-env", "SWM_TEST_PASS",
+		    "--until", "monitor: place: F11: the place is made",
+		    "--until",
+		    "monitor: place: copied", "--key", "esc", "--wait", "2",
+		    "--powerdown", NULL }, (const char *[]){
+		    "panel 11: asking for a place",
+		    "monitor: place: F11: the place is made",
+		    "monitor: place: copied, whole", NULL }, (const char *[]){
+		    "F11 refused", "the copy child died", "panel 11: asking\r",
+		    NULL });
+		bplace = place;
+	}
+	(void)snprintf(why, sizeof(why), "%s", boot_why(13));
+	if (why[0] == '\0') {
+		char	*c = NULL;
+
+		if ((k = place_read_at(place2, "", RESCUE, pwf4, hours[13],
+		    &c)) != 0)
+			(void)snprintf(why, sizeof(why), "%s", k > 0 ?
+			    "no copy of the hour at the made place" :
+			    "the made place does not read back");
+		free(c);
+	}
+	tally_check(why[0] == '\0', "f11 place: rescue's F11 made a blank "
+	    "disk its place, the hour's point copied whole and read back off "
+	    "it, the password alone%s%s", why[0] != '\0' ? ": " : "", why);
 done:
 	(void)unlink(pwf);
+	(void)unlink(pwf4);
 	(void)snprintf(vlog, sizeof(vlog), "%s/vm.log", w);
 	(void)snprintf(why, sizeof(why), "%s/vm.log", outdir);
 	if (rename(vlog, why) == 0)

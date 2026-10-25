@@ -90,13 +90,21 @@ static const char *const	code_names[PLACE_CODES] = {
 	"absent", "refused", "locked by another box", "full",
 	"another writer", "the clock is behind the last copy",
 	"this hour's copy is there", "a copy damaged", "unreachable",
-	"failed"
+	"failed", "made", "adopted, its copies kept"
 };
 
 const char *
 place_code_name(int code)
 {
 	return (code >= 0 && code < PLACE_CODES ? code_names[code] : "?");
+}
+
+const char *
+place_probe_lack(uint32_t flags)
+{
+	return (!(flags & BACKUP_P_SPARSE) ? "holes" :
+	    !(flags & BACKUP_P_PUNCH) ? "punched holes" :
+	    !(flags & BACKUP_P_SEEK) ? "SEEK_DATA" : "hard links");
 }
 
 const char *
@@ -577,25 +585,135 @@ thin(struct work *w, const char *keep_name, time_t keep_t)
 static int
 rewrap(struct work *w)
 {
+	int	rc;
+
+	w->stage = "PUT";
+	if ((rc = place_hdr_put(w->vm, w->j->rec.hdr)) == BACKUP_IO)
+		return (end(w, PLACE_FAILED, "the new header did not read "
+		    "back"));
+	if (rc != BACKUP_OK)
+		return (end(w, code_of(rc), NULL));
+	w->o->rewrapped = w->j->rec.place.gen;
+	return (PLACE_COPIED);
+}
+
+int
+place_hdr_put(struct backup_vm *vm, const uint8_t hdr[KEYS_PLACE_HDR_LEN])
+{
 	static const char *const	hn[2] = { "h1", "h0" };
 	uint8_t				back[KEYS_PLACE_HDR_LEN];
 	size_t				len;
 	int				i, rc;
 
 	for (i = 0; i < 2; i++) {
-		w->stage = "PUT";
-		if ((rc = backup_vm_put(w->vm, hn[i], w->j->rec.hdr,
-		    sizeof(w->j->rec.hdr))) != BACKUP_OK)
-			return (end(w, code_of(rc), NULL));
-		w->stage = "GET";
-		if ((rc = backup_vm_get(w->vm, hn[i], back, sizeof(back),
-		    &len)) != BACKUP_OK || len != sizeof(back) ||
-		    memcmp(back, w->j->rec.hdr, sizeof(back)) != 0)
-			return (end(w, rc == -1 ? PLACE_UNREACHABLE :
-			    PLACE_FAILED, "the new header did not read back"));
+		if ((rc = backup_vm_put(vm, hn[i], hdr, KEYS_PLACE_HDR_LEN)) !=
+		    BACKUP_OK)
+			return (rc);
+		if ((rc = backup_vm_get(vm, hn[i], back, sizeof(back),
+		    &len)) != BACKUP_OK)
+			return (rc);
+		if (len != sizeof(back) || memcmp(back, hdr, len) != 0)
+			return (BACKUP_IO);
 	}
-	w->o->rewrapped = w->j->rec.place.gen;
-	return (PLACE_COPIED);
+	return (BACKUP_OK);
+}
+
+int
+place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p)
+{
+	static const char *const	hn[2] = { "h0", "h1" };
+	static uint8_t			h[KEYS_PLACE_HDR_LEN];
+	struct keys_place		q;
+	size_t				len;
+	int				k, rc, there = 0, got = 0;
+
+	memset(p, 0, sizeof(*p));
+	for (k = 0; k < 2; k++) {
+		if ((rc = backup_vm_get(vm, hn[k], h, sizeof(h), &len)) ==
+		    BACKUP_ENOENT)
+			continue;
+		if (rc < 0)
+			return (-2);
+		there = 1;
+		if (rc == BACKUP_OK && len == sizeof(h) && keys_place_open(h,
+		    len, pass, NULL, &q) == 0 && (!got || q.gen > p->gen)) {
+			*p = q;
+			got = 1;
+		}
+		explicit_bzero(&q, sizeof(q));
+	}
+	explicit_bzero(h, sizeof(h));
+	return (got ? 1 : there ? -1 : 0);
+}
+
+int
+place_make(struct backup_vm *vm, const char *pass,
+    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+    struct keys_place *p, char *why, size_t whylen)
+{
+	static uint8_t	hdr[KEYS_PLACE_HDR_LEN];
+	int		h, rc;
+
+	why[0] = '\0';
+	if ((h = place_hdr_open(vm, pass, p)) == -2) {
+		(void)snprintf(why, whylen, "the backup VM did not answer");
+		return (-1);
+	}
+	if (h < 0) {
+		(void)snprintf(why, whylen, "its header does not open with "
+		    "this password: another world's place, or this world's "
+		    "under an older password");
+		return (-1);
+	}
+	if (h > 0 && strcmp(p->label, label) != 0) {
+		explicit_bzero(p, sizeof(*p));
+		(void)snprintf(why, whylen, "the place is another home's");
+		return (-1);
+	}
+	if (h > 0)
+		return (1);		/* adopted: its copies kept */
+	if (keys_place_new(p, home, label) != 0 ||
+	    keys_place_header(p, pass, hdr, sizeof(hdr)) != sizeof(hdr))
+		rc = -1;
+	else
+		rc = place_hdr_put(vm, hdr) == BACKUP_OK ? 0 : -1;
+	explicit_bzero(hdr, sizeof(hdr));
+	if (rc != 0) {
+		explicit_bzero(p, sizeof(*p));
+		(void)snprintf(why, whylen, "the place's header is not "
+		    "written");
+	}
+	return (rc);
+}
+
+/* A make (F11): the disk's one file system, then place_make. */
+static int
+make(struct work *w)
+{
+	struct backup_reply	r;
+	int			rc;
+
+	w->stage = "MOUNT";
+	if ((rc = backup_vm_mount_usb(w->vm, "", "", &r, w->o->uuid)) ==
+	    BACKUP_REFUSED) {
+		(void)snprintf(w->o->why, sizeof(w->o->why), "its file system "
+		    "keeps no %s: use XFS, btrfs or ext4",
+		    place_probe_lack(r.flags));
+		w->o->code = PLACE_REFUSED;
+		return (PLACE_REFUSED);
+	}
+	if (rc != BACKUP_OK)
+		return (end(w, code_of(rc), rc == BACKUP_ABSENT ? "no one file "
+		    "system on this disk: make one in rescue" : NULL));
+	w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
+	w->o->free = r.a;
+	w->stage = "the header";
+	if ((rc = place_make(w->vm, w->j->pass, w->j->home, w->j->label,
+	    &w->o->made, w->o->why, sizeof(w->o->why))) < 0) {
+		w->o->code = PLACE_REFUSED;
+		return (PLACE_REFUSED);
+	}
+	return (end(w, rc > 0 ? PLACE_ADOPTED : PLACE_MADE, NULL));
 }
 
 /* One copy (mon_place.h): the steps of "Copying". */
@@ -785,6 +903,8 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	    (w->base_buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
 	    (w->buf = malloc(BACKUP_READ_MAX)) == NULL)
 		rc = end(w, PLACE_FAILED, "no memory");
+	else if (j->mode == PLACE_JOB_MAKE)
+		rc = make(w);
 	else if ((rc = mount_place(w)) == PLACE_COPIED &&
 	    (!(j->rec.flags & KEYS_PLACE_PENDING) ||
 	    (rc = rewrap(w)) == PLACE_COPIED))

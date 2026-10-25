@@ -283,6 +283,21 @@ int	privsep_fw_status(struct helper_fw_status *);
 /* The GPUs for F9, GPU_STATUS (helper.h), checked; 0 or -1. */
 struct helper_gpu_status;
 int	privsep_gpu_status(struct helper_gpu_status *);
+/* F11's state, TM_STATUS (helper.h), checked; 0 or -1. */
+struct helper_tm_status;
+int	privsep_tm_status(struct helper_tm_status *);
+/*
+ * TM_SET: points on, off or deleted (HELPER_TM_*, count DELETE's).  0, or
+ * -1 with the monitor's reason in err.
+ */
+int	privsep_tm_set(uint32_t mode, uint32_t count, char *err,
+	    size_t errlen);
+/*
+ * TM_SET's PLACE: the USB disk dev made the place under pass.  0 the job
+ * started, its end in TM_STATUS; or -1 with the reason in err.
+ */
+int	privsep_tm_place(uint64_t dev, const char *pass, char *err,
+	    size_t errlen);
 /*
  * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
  * monitor's reason (or why it could not be asked) in err.

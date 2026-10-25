@@ -24,7 +24,8 @@
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F10 opens, above the lock, and the lock keeps its seat.
  * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
- * devices, F8 machine, F9 iommu, F10 power; F11 and F12 reserved.
+ * devices, F8 machine, F9 iommu, F10 power, F11 the Time Machine; F12
+ * reserved.
  * Its words are ours but the world's, the sessions', the disks' and the
  * links' names, the cpu's model and the log's lines, which are escaped.
  */
@@ -35,10 +36,12 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/mon_place.h"	/* place_*_name: F6 */
+#include "lib/libsession/mon_points.h"	/* POINTS_*: F11 */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
@@ -3779,6 +3782,487 @@ f1_key(xkb_keysym_t sym, bool real)
 	panel_draw();
 }
 
+/*
+ * F11 the Time Machine (doc/design-timemachine.md, "F11"): the booted
+ * world's points and its backup place, from the monitor's TM_STATUS,
+ * asked on open and each second; points turned on or off, or every point
+ * deleted, by TM_SET.  Enter asks to turn them on or off, Delete to
+ * delete them (with their count); y acts, any other key keeps them as
+ * they are, the question and its answer a real keyboard's on a drawn F11
+ * a real keyboard opened, as F2's end of a session.  Before "on", the
+ * space cost: this store's numbers, the last 24 hours' fall in its free
+ * space, the worst case.  The first line is the state, the last the keys.
+ */
+#define F11_HEAD	9	/* the points' rows from here */
+#define F11_COST	6	/* the space cost's lines, asking "on" */
+#define F11_ROWS	12	/* the points shown */
+#define F11_LINES	(F11_HEAD + F11_ROWS)
+static struct helper_tm_status	 f11;
+static bool			 f11_ok;
+static int			 f11_sel, f11_top;
+static uint32_t			 f11_ask;	/* HELPER_TM_*, 0 none */
+static uint32_t			 f11_count;	/* DELETE's, as asked */
+static char			 f11_msg[HELPER_ERR_MAX + 32];
+static bool			 f11_disks;	/* the focus: the disks */
+static int			 f11_dsel;
+static uint64_t			 f11_dev;	/* PLACE's, as asked */
+static char			 f11_pass[KEYS_SCREEN_PASS_MAX + 1];
+static size_t			 f11_plen, f11_pchars;
+static bool			 f11_pinned;
+
+/* The password typed for a place, wiped. */
+static void
+f11_pass_clear(void)
+{
+	explicit_bzero(f11_pass, sizeof(f11_pass));
+	f11_plen = f11_pchars = 0;
+}
+
+static void
+f11_sample(void)
+{
+	f11_ok = privsep_tm_status(&f11) == 0;
+	if (f11_sel >= (int)f11.npoints)
+		f11_sel = f11.npoints > 0 ? (int)f11.npoints - 1 : 0;
+}
+
+/* t's distance back from now, as F11's rows say it. */
+static void
+f11_ago(char *buf, size_t len, time_t t, time_t now)
+{
+	time_t	d = now > t ? now - t : 0;
+
+	if (d < 3600)
+		(void)snprintf(buf, len, "under 1 h ago");
+	else if (d < 48 * 3600)
+		(void)snprintf(buf, len, "%lld h ago", (long long)(d / 3600));
+	else
+		(void)snprintf(buf, len, "%lld days ago",
+		    (long long)(d / 86400));
+}
+
+/* Bytes as GiB, one decimal. */
+static const char *
+f11_gib(char *buf, size_t len, uint64_t b)
+{
+	return (f6_gib(buf, len, (long long)(b >> 20)));
+}
+
+/* The name of the admitted disk dev, or "the disk". */
+static const char *
+f11_disk_name(uint64_t dev)
+{
+	uint32_t	i;
+
+	for (i = 0; i < f11.ndisks; i++)
+		if (f11.disks[i].dev == dev)
+			return (f11.disks[i].name);
+	return ("the disk");
+}
+
+/* The first line: the state in one sentence, a question, or an answer. */
+static void
+f11_state(char *raw, size_t len)
+{
+	char	a[32], b[32];
+	time_t	now = time(NULL);
+
+	if (f11_ask == HELPER_TM_PLACE) {
+		(void)snprintf(raw, len, "Make %s the place: the world's "
+		    "password, then Enter: %.*s", f11_disk_name(f11_dev),
+		    (int)(f11_pchars < 64 ? f11_pchars : 64),
+		    "****************************************************"
+		    "************");
+		return;
+	}
+	if (f11.make == HELPER_TM_MAKE_RUNNING) {
+		(void)snprintf(raw, len, "working: the place is being made");
+		return;
+	}
+	if (f11_msg[0] != '\0') {
+		(void)snprintf(raw, len, "%s", f11_msg);
+		return;
+	}
+	if (f11_ask == HELPER_TM_ON)
+		(void)snprintf(raw, len, "Turn points on?  y turns them on, "
+		    "any other key keeps them off");
+	else if (f11_ask == HELPER_TM_OFF)
+		(void)snprintf(raw, len, "Turn points off?  y turns them off "
+		    "(the %u kept stay), any other key keeps them on",
+		    f11.npoints);
+	else if (f11_ask == HELPER_TM_DELETE)
+		(void)snprintf(raw, len, "Delete all %u points?  y deletes "
+		    "them, any other key keeps them", f11_count);
+	else if (!f11_ok)
+		(void)snprintf(raw, len, "No answer from the monitor");
+	else if (!f11.home)
+		(void)snprintf(raw, len, "This world has no home image: no "
+		    "points");
+	else {
+		a[0] = b[0] = '\0';
+		if (f11.npoints > 0)
+			f11_ago(a, sizeof(a), (time_t)f11.hours[0], now);
+		if (f11.place.kind != 0 && f11.place.last[0] != '\0')
+			(void)snprintf(b, sizeof(b), ", newest copy %s",
+			    f11.place.last);
+		(void)snprintf(raw, len, "Points %s: %s%s, place: %s%s",
+		    f11.on ? "on" : "off", f11.npoints > 0 ? "last point " :
+		    "no points yet", a, f11.place.kind != 0 ?
+		    place_kind_name(f11.place.kind) : "none", b);
+	}
+}
+
+/* The keys that work now, and only those. */
+static void
+f11_keys(char *raw, size_t len)
+{
+	if (f11_ask == HELPER_TM_PLACE)
+		(void)snprintf(raw, len, "Enter: make it the place    "
+		    "Esc: no");
+	else if (f11_ask != 0)
+		(void)snprintf(raw, len, "y: yes    any other key: no");
+	else if (!f11_ok || !f11.home)
+		(void)snprintf(raw, len, "Esc: close");
+	else if (f11_disks)
+		(void)snprintf(raw, len, "%sTab: points    Esc: close",
+		    f11.ndisks > 0 ? "Up/Down: disks    Enter: make this disk "
+		    "the place    " : "");
+	else if (f11.place.kind == 0 && f11.npoints > 0)
+		(void)snprintf(raw, len, "Up/Down: points    Enter: turn %s    "
+		    "Delete: delete the %u points    Tab: place    Esc: close",
+		    f11.on ? "off" : "on", f11.npoints);
+	else if (f11.place.kind == 0)
+		(void)snprintf(raw, len, "Enter: turn %s    Tab: place    "
+		    "Esc: close", f11.on ? "off" : "on");
+	else if (f11.npoints > 0)
+		(void)snprintf(raw, len, "Up/Down: points    Enter: turn %s    "
+		    "Delete: delete the %u points    Esc: close",
+		    f11.on ? "off" : "on", f11.npoints);
+	else
+		(void)snprintf(raw, len, "Enter: turn %s    Esc: close",
+		    f11.on ? "off" : "on");
+}
+
+/* The space cost before "on", line k of F11_COST. */
+static void
+f11_cost(char *raw, size_t len, int k)
+{
+	char		 a[32], b[32];
+	uint64_t	 low, full, fell;
+
+	low = f11.store_size / 100 * POINTS_LOW_PCT;
+	full = f11.store_size / 100 * POINTS_FULL_PCT;
+	switch (k) {
+	case 0:
+		(void)snprintf(raw, len, "  room      %s to the %d%% level "
+		    "(no new point), %s to the %d%% level (every point "
+		    "deleted)", f11_gib(a, sizeof(a), f11.store_free > low ?
+		    f11.store_free - low : 0), POINTS_LOW_PCT, f11_gib(b,
+		    sizeof(b), f11.store_free > full ? f11.store_free - full :
+		    0), POINTS_FULL_PCT);
+		break;
+	case 1:
+		if (f11.nfree < 2)
+			(void)snprintf(raw, len, "  24 hours  no readings since "
+			    "this boot");
+		else if (f11.frees[0] >= f11.frees[f11.nfree - 1]) {
+			fell = f11.frees[0] - f11.frees[f11.nfree - 1];
+			(void)snprintf(raw, len, "  %u hours  free space fell by "
+			    "%s (the home's own growth counts too)",
+			    f11.nfree - 1, f11_gib(a, sizeof(a), fell));
+		} else
+			(void)snprintf(raw, len, "  %u hours  free space grew by "
+			    "%s: no cost from it", f11.nfree - 1, f11_gib(a,
+			    sizeof(a), f11.frees[f11.nfree - 1] - f11.frees[0]));
+		break;
+	case 2:
+		(void)snprintf(raw, len, "  worst     about %u x the home's "
+		    "size, %s, if it is written over in full each hour",
+		    f11.keep_week, f11_gib(a, sizeof(a),
+		    (uint64_t)f11.keep_week * f11.home_bytes));
+		break;
+	case 3:
+		(void)snprintf(raw, len, "  Points keep what your home "
+		    "changes, on this disk.");
+		break;
+	case 4:
+		(void)snprintf(raw, len, "  They use the free space that "
+		    "other images need.");
+		break;
+	case 5:
+		(void)snprintf(raw, len, "  Under %d%% free no new point is "
+		    "taken.  Under %d%% free every point is deleted.",
+		    POINTS_LOW_PCT, POINTS_FULL_PCT);
+		break;
+	default:
+		break;
+	}
+}
+
+/* The last point child's end, as F11 says it. */
+static const char *
+f11_last(uint32_t last)
+{
+	static const char *const	w[] = { "none this boot",
+					    "a point taken",
+					    "the hour had no change",
+					    "this hour's was there",
+					    "no reflink: no points",
+					    "points thinned",
+					    "a point failed" };
+
+	return (last < sizeof(w) / sizeof(w[0]) ? w[last] : "?");
+}
+
+/* Line idx of F11 into raw: 0 the keys, 1 the state, then the rest. */
+static void
+f11_line(char *raw, size_t len, int idx)
+{
+	char		 a[32], b[32], c[64];
+	struct tm	 tm;
+	time_t		 t, now = time(NULL);
+	int		 k;
+
+	if (idx == 0) {
+		f11_keys(raw, len);
+		return;
+	}
+	if (idx == 1) {
+		f11_state(raw, len);
+		return;
+	}
+	if (!f11_ok || !f11.home)
+		return;
+	switch (idx) {
+	case 2:
+		(void)snprintf(raw, len, "  points    %s, %s", f11.on ? "on" :
+		    "off", f11.src == HELPER_TM_SRC_F11 ? "set in F11" :
+		    "the install's default");
+		return;
+	case 3:
+		(void)snprintf(raw, len, "  store     %s, %s free: %s",
+		    f11_gib(a, sizeof(a), f11.store_size), f11_gib(b,
+		    sizeof(b), f11.store_free), f11.room == POINTS_ROOM_OK ?
+		    "ok" : f11.room == POINTS_ROOM_LOW ? "under 5%: no new "
+		    "points" : "under 1%: every point was deleted");
+		return;
+	case 4:
+		(void)snprintf(raw, len, "  home      %s on the disk",
+		    f11_gib(a, sizeof(a), f11.home_bytes));
+		return;
+	case 5:
+		(void)snprintf(raw, len, "  last      %s", f11_last(f11.last));
+		return;
+	case 6:
+		if (f11.place.kind == 0)
+			(void)snprintf(raw, len, "  place     none%s",
+			    f11.make == HELPER_TM_MAKE_REFUSED ? "" :
+			    ": Tab lists the USB disks to make one");
+		else
+			f6_place(raw, len, &f11.place);
+		return;
+	case 8:
+		if (f11.place.kind == 0 && f11.make ==
+		    HELPER_TM_MAKE_REFUSED)
+			(void)snprintf(raw, len, "  not made: %s",
+			    f11.make_why);
+		else if (f11.make == HELPER_TM_MAKE_DONE)
+			(void)snprintf(raw, len, "  %s", f11.make_why);
+		return;
+	case 7:
+		if (!f11.on && f11.npoints > 0 && f11_ask != HELPER_TM_ON)
+			(void)snprintf(raw, len, "  the kept points still use "
+			    "space as your home changes; Delete frees it");
+		return;
+	default:
+		break;
+	}
+	k = idx - F11_HEAD;
+	if (f11_disks) {
+		if (k == 0 && f11.ndisks == 0)
+			(void)snprintf(raw, len, "  no USB disk: plug one in "
+			    "that has a file system, and accept it in F7");
+		else if (k >= 0 && k < (int)f11.ndisks)
+			(void)snprintf(raw, len, "%c %-10s %s", k == f11_dsel ?
+			    '>' : ' ', f11.disks[k].name, f11_gib(a,
+			    sizeof(a), f11.disks[k].bytes));
+		return;
+	}
+	if (f11_ask == HELPER_TM_ON) {
+		if (k >= 0 && k < F11_COST)
+			f11_cost(raw, len, k);
+		return;
+	}
+	if (k == 0 && f11.npoints == 0) {
+		(void)snprintf(raw, len, "  %s", f11.on ? "no points yet: the "
+		    "first is taken at the next hour" : "points are off: "
+		    "Enter turns them on");
+		return;
+	}
+	k += f11_top;
+	if (k < 0 || k >= (int)f11.npoints)
+		return;
+	t = (time_t)f11.hours[k];
+	f11_ago(a, sizeof(a), t, now);
+	c[0] = '\0';
+	if (localtime_r(&t, &tm) != NULL)
+		(void)strftime(c, sizeof(c), "%a %d %b %H:%M", &tm);
+	b[0] = '\0';
+	if (k == f11_sel)
+		(void)points_hour(t, b);
+	(void)snprintf(raw, len, "%c %-14s %-18s %s", k == f11_sel ? '>' :
+	    ' ', a, c, b);
+}
+
+/*
+ * A key on F11: Up and Down move through the points; Enter asks to turn
+ * them on or off, Delete to delete them; y acts, any other key keeps
+ * them.  Asking and acting take a real keyboard on an F11 a real
+ * keyboard opened and drew, as F2's.
+ */
+static void
+f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
+{
+	char		err[HELPER_ERR_MAX + 1];
+	uint32_t	mode;
+
+	if (panel_real && !real) {
+		warnx("panel 11: a client's keyboard cannot use F11");
+		return;
+	}
+	/* The password for a place: a real keyboard's, never shown. */
+	if (f11_ask == HELPER_TM_PLACE) {
+		if (!real) {
+			f11_pass_clear();
+			f11_ask = 0;
+		} else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+			f11_ask = 0;
+			if (!panel_drawn || f11_plen == 0) {
+				f11_pass_clear();
+				panel_draw();
+				return;
+			}
+			if (privsep_tm_place(f11_dev, f11_pass, err,
+			    sizeof(err)) != 0)
+				(void)snprintf(f11_msg, sizeof(f11_msg),
+				    "Refused: %s", err);
+			f11_pass_clear();
+			warnx("panel 11: %s", f11_msg[0] != '\0' ? f11_msg :
+			    "a place asked");
+			f11_disks = false;
+			f11_sample();
+		} else if (sym == XKB_KEY_BackSpace) {
+			while (f11_plen > 0) {
+				f11_plen--;
+				if (((unsigned char)f11_pass[f11_plen] &
+				    0xc0) != 0x80)
+					break;
+			}
+			explicit_bzero(f11_pass + f11_plen, sizeof(f11_pass) -
+			    f11_plen);
+			if (f11_pchars > 0)
+				f11_pchars--;
+		} else if (utf8 != NULL && utf8_len > 0 &&
+		    (unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f &&
+		    f11_plen + utf8_len <= KEYS_SCREEN_PASS_MAX) {
+			memcpy(f11_pass + f11_plen, utf8, utf8_len);
+			f11_plen += utf8_len;
+			f11_pchars++;
+		}
+		panel_draw();
+		return;
+	}
+	f11_msg[0] = '\0';
+	if (f11_ask != 0) {
+		mode = f11_ask;
+		f11_ask = 0;
+		if (sym != XKB_KEY_y || !real || !panel_real ||
+		    !panel_drawn) {
+			warnx("panel 11: kept as it is");
+			panel_draw();
+			return;
+		}
+		(void)snprintf(f11_msg, sizeof(f11_msg), "working...");
+		panel_draw();
+		if (privsep_tm_set(mode, mode == HELPER_TM_DELETE ? f11_count :
+		    0, err, sizeof(err)) != 0)
+			(void)snprintf(f11_msg, sizeof(f11_msg), "Refused: %s",
+			    err);
+		else
+			(void)snprintf(f11_msg, sizeof(f11_msg), "%s",
+			    mode == HELPER_TM_ON ? "Points on" : mode ==
+			    HELPER_TM_OFF ? "Points off: the kept points stay" :
+			    "The points are being deleted");
+		warnx("panel 11: %s", f11_msg);
+		f11_sample();
+		panel_draw();
+		return;
+	}
+	if (!f11_ok || !f11.home)
+		return;
+	if (sym == XKB_KEY_Tab && f11.place.kind == 0) {
+		f11_disks = !f11_disks;
+		f11_dsel = 0;
+		panel_draw();
+		return;
+	}
+	if (f11_disks) {
+		if (sym == XKB_KEY_Up && f11_dsel > 0)
+			f11_dsel--;
+		else if (sym == XKB_KEY_Down && f11_dsel < (int)f11.ndisks - 1)
+			f11_dsel++;
+		else if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
+		    f11_dsel < (int)f11.ndisks) {
+			if (!real || !panel_real || !panel_drawn) {
+				warnx("panel 11: a client's keyboard cannot "
+				    "ask");
+				return;
+			}
+			f11_dev = f11.disks[f11_dsel].dev;
+			f11_pass_clear();
+			f11_ask = HELPER_TM_PLACE;
+			warnx("panel 11: asking for a place");
+		} else
+			return;
+		panel_draw();
+		return;
+	}
+	switch (sym) {
+	case XKB_KEY_Up:
+		if (f11_sel > 0)
+			f11_sel--;
+		break;
+	case XKB_KEY_Down:
+		if (f11_sel < (int)f11.npoints - 1)
+			f11_sel++;
+		break;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+	case XKB_KEY_Delete:
+	case XKB_KEY_KP_Delete:
+		if (!real || !panel_real || !panel_drawn) {
+			warnx("panel 11: a client's keyboard cannot ask");
+			return;
+		}
+		if (sym == XKB_KEY_Delete || sym == XKB_KEY_KP_Delete) {
+			if (f11.npoints == 0)
+				return;
+			f11_ask = HELPER_TM_DELETE;
+			f11_count = f11.npoints;
+		} else
+			f11_ask = f11.on ? HELPER_TM_OFF : HELPER_TM_ON;
+		warnx("panel 11: asking");
+		break;
+	default:
+		return;
+	}
+	if (f11_sel < f11_top)
+		f11_top = f11_sel;
+	else if (f11_sel >= f11_top + F11_ROWS)
+		f11_top = f11_sel - F11_ROWS + 1;
+	panel_draw();
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
@@ -3817,6 +4301,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 10:
 		f10_line(raw, len, idx);
+		break;
+	case 11:
+		f11_line(raw, len, idx);
 		break;
 	case 9:
 		f9_line(raw, len, idx);
@@ -4201,10 +4688,11 @@ panel_draw(void)
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
-	    PANEL_LINES;
+	    panel_open == 11 ? F11_LINES : PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
-	    panel_open == 6 || panel_open == 7 || panel_open == 9 ? 1 : 2;
+	    panel_open == 6 || panel_open == 7 || panel_open == 9 ||
+	    panel_open == 11 ? 1 : 2;
 	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
 	for (i = 0; i < nl - skip; i++) {
 		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
@@ -4276,6 +4764,8 @@ f2_tick(void *data)
 		f7_sample();	/* the scan's devices, as they come */
 	else if (panel_open == 8)
 		f8_sample();
+	else if (panel_open == 11 && f11_ask == 0)
+		f11_sample();	/* a question's count held */
 	if (panel_open != PANEL_NONE)
 		panel_draw();
 	if (f2_timer != NULL && (panel_open != PANEL_NONE || PANEL_RINGS))
@@ -4521,6 +5011,10 @@ panel_close(void)
 	f2_ask[0] = '\0';	/* a question dies with its panel */
 	f2_open[0] = '\0';	/* and a session opened, the list next */
 	f6_open[0] = '\0';	/* a disk too */
+	f11_ask = 0;		/* and F11's question, its password */
+	f11_msg[0] = '\0';
+	f11_pass_clear();
+	f11_disks = false;
 	f7_scan_end();		/* and a scan, the monitor's window with it */
 	panel_open = PANEL_NONE;
 	panel_draw();
@@ -4698,6 +5192,11 @@ panel_toggle(int n, bool real)
 			f6_sel = 0;
 			f6_open[0] = '\0';
 		}
+		/* And F11's: a client's question never meets a real y. */
+		if (n == 11 && real && !panel_real) {
+			f11_ask = 0;
+			f11_pass_clear();
+		}
 		/* And F10's: a client's selection never meets a real Enter. */
 		if (n == 10 && real && !panel_real)
 			f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
@@ -4715,7 +5214,7 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n < 1 || n > 10) {
+	if (n < 1 || n > 11) {
 		warnx("panel %d: reserved", n);
 		return;
 	}
@@ -4769,6 +5268,20 @@ panel_toggle(int n, bool real)
 	case 5:
 		f5_sample();
 		break;
+	case 11:
+		/* Its password's buffer pinned once, as the lock's. */
+		if (!f11_pinned) {
+			if (mlock(f11_pass, sizeof(f11_pass)) != 0)
+				warn("panel 11: mlock the password's buffer");
+			f11_pinned = true;
+		}
+		f11_sel = f11_top = f11_dsel = 0;
+		f11_ask = 0;
+		f11_disks = false;
+		f11_msg[0] = '\0';
+		f11_pass_clear();
+		f11_sample();
+		break;
 	default:
 		break;
 	}
@@ -4794,7 +5307,7 @@ panel_toggle(int n, bool real)
  * nobody could read.
  */
 void
-panel_key(xkb_keysym_t sym, bool real)
+panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 {
 	if (sym == XKB_KEY_Escape) {
 		if (panel_real && !real) {
@@ -4827,6 +5340,13 @@ panel_key(xkb_keysym_t sym, bool real)
 			panel_draw();
 			return;
 		}
+		if (panel_open == 11 && f11_ask == HELPER_TM_PLACE) {
+			warnx("panel 11: no place made");
+			f11_pass_clear();
+			f11_ask = 0;
+			panel_draw();
+			return;
+		}
 		panel_close();
 		return;
 	}
@@ -4856,6 +5376,10 @@ panel_key(xkb_keysym_t sym, bool real)
 	}
 	if (panel_open == 3) {
 		f3_key(sym, real);
+		return;
+	}
+	if (panel_open == 11) {
+		f11_key(sym, utf8, utf8_len, real);
 		return;
 	}
 	if (panel_open == 10)

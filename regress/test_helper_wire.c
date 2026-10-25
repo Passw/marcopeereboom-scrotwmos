@@ -1381,6 +1381,179 @@ test_disk_status(void)
 }
 
 /*
+ * TM_STATUS against a fake monitor: the bare command, a good reply
+ * whole; a count of readings or points past its bound, a source or a
+ * place state out of range: refused, zeroed.  TM_SET: the body sent as
+ * given, its zeros zero; done, or refused with the monitor's reason.
+ */
+static void
+test_tm(void)
+{
+	static struct helper_tm_status	s, sent;
+	struct helper_tm_set		b;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	char				err[HELPER_ERR_MAX + 1];
+	static const char		why[] = "busy: a point or a copy is "
+					    "running; try again in a minute";
+	pid_t				pid;
+	int				sv[2], i, status, rv;
+
+	for (i = 0; i < 7; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_TM_STATUS)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			sent.home = sent.on = 1;
+			sent.src = HELPER_TM_SRC_F11;
+			sent.store_size = 100ULL << 30;
+			sent.nfree = 2;
+			sent.frees[1] = 7;
+			sent.npoints = 3;
+			sent.hours[2] = 1792900800;
+			sent.place.state = HELPER_PLACE_ABSENT;
+			memset(sent.place.last, '9', sizeof(sent.place.last));
+			sent.ndisks = 1;
+			memset(sent.disks[0].name, 'd', sizeof(sent.disks[0].name));
+			switch (i) {
+			case 1:
+				sent.nfree = HELPER_TM_FREES + 1;
+				break;
+			case 2:
+				sent.npoints = HELPER_TM_POINTS + 1;
+				break;
+			case 3:
+				sent.src = HELPER_TM_SRC_F11 + 1;
+				break;
+			case 4:
+				sent.place.state = HELPER_PLACE_ABSENT + 1;
+				break;
+			case 5:
+				sent.ndisks = HELPER_TM_DISKS + 1;
+				break;
+			case 6:
+				sent.make = HELPER_TM_MAKE_REFUSED + 1;
+				break;
+			default:
+				break;
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_tm_status(&s);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the TM_STATUS request on the wire was malformed");
+		if (i == 0)
+			ASSERT(rv == 0 && s.on == 1 && s.frees[1] == 7 &&
+			    s.npoints == 3 && s.hours[2] == 1792900800 &&
+			    strlen(s.place.last) == sizeof(s.place.last) - 1 &&
+			    strlen(s.disks[0].name) ==
+			    sizeof(s.disks[0].name) - 1,
+			    "TM_STATUS: the reply whole, the hour and name cut");
+		else
+			ASSERT(rv == -1 && s.on == 0 && s.npoints == 0,
+			    "TM_STATUS: a count past its bound, a source or "
+			    "a state out of range: refused, zeroed");
+	}
+	for (i = 0; i < 2; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.op != HELPER_OP_TM_SET ||
+			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+			    b.mode != HELPER_TM_DELETE || b.count != 31 ||
+			    b.zero != 0 || b.dev != 0 || b.passlen != 0)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			resp.status = i;
+			resp.errlen = i ? (uint32_t)strlen(why) : 0;
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) || (i && write(sv[1], why,
+			    strlen(why)) != (ssize_t)strlen(why)))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_tm_set(HELPER_TM_DELETE, 31, err, sizeof(err));
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the TM_SET request on the wire was malformed");
+		if (i == 0)
+			ASSERT(rv == 0, "TM_SET: done");
+		else {
+			ASSERT(rv == -1, "TM_SET: refused");
+			ASSERT_STR(err, why, "TM_SET: the monitor's reason");
+		}
+	}
+	/* PLACE: the disk, the password's length and bytes, zeros after. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		size_t	k;
+
+		(void)close(sv[0]);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_TM_SET ||
+		    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+		    b.mode != HELPER_TM_PLACE || b.count != 0 ||
+		    b.dev != 0x810 || b.passlen != 6 ||
+		    memcmp(b.pass, "hunter", 6) != 0 || b.zero != 0)
+			_exit(1);
+		for (k = 6; k < sizeof(b.pass); k++)
+			if (b.pass[k] != '\0')
+				_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	rv = privsep_tm_place(0x810, "hunter", err, sizeof(err));
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
+	    "TM_SET PLACE: the disk and the password, zeros after it");
+	ASSERT(privsep_tm_place(0x810, "", err, sizeof(err)) == -1,
+	    "TM_SET PLACE: no password, not sent");
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_tm_status(&s) == -1 && privsep_tm_set(HELPER_TM_ON,
+	    0, err, sizeof(err)) == -1, "no monitor: -1 and nothing");
+	PASS("test_tm");
+}
+
+/*
  * SLEEP against a fake monitor: the request is the bare command; a wake
  * is 0; a refusal is -1 with its words, read whole, so a second request
  * on the same stream finds its own answer; an errlen past the bound is
@@ -1932,6 +2105,7 @@ main(void)
 	test_log_tail_saved();
 	test_net_status();
 	test_disk_status();
+	test_tm();
 	test_battery();
 	test_fans();
 	test_fan_status();

@@ -50,7 +50,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		36	/* v36: GPU_STATUS's middle path the
+#define HELPER_VERSION		37	/* v37: TM_STATUS and TM_SET, F11's;
+					 * v36: GPU_STATUS's middle path the
 					 * gfx VM's, no Venus in dom0;
 					 * v35: GPU_STATUS without a scrub;
 					 * v34: GPU_APPROVE, F9's approval;
@@ -102,6 +103,8 @@
 #define HELPER_OP_GPU_STATUS	11	/* the GPUs, their rows and gate */
 #define HELPER_OP_SCREEN_SCENE	12	/* whose sources the screen draws */
 #define HELPER_OP_GPU_APPROVE	13	/* a held GPU's ROM approved in F9 */
+#define HELPER_OP_TM_STATUS	14	/* F11: the points and the place */
+#define HELPER_OP_TM_SET	15	/* F11: points on, off, deleted */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -401,6 +404,84 @@ struct helper_screen_scene {
 _Static_assert(sizeof(struct helper_screen_scene) ==
     8 + HELPER_SCENE_NAMES * SESSION_NAME_MAX,
     "helper_screen_scene is packed");
+
+/*
+ * TM_STATUS (doc/design-timemachine.md, "F11"): no body; the reply a
+ * status, then this.  home 0: the booted world has no home image, and
+ * nothing else is filled.  on and its source, the store's size and free
+ * bytes and its room (mon_points.h POINTS_ROOM_*), the bytes the home
+ * image takes, the free bytes read an hour apart (nfree of them, oldest
+ * first, since this boot), the last point child's result (POINTS_* + 1;
+ * 0 none this boot), the place as DISK_STATUS has it, the keep set's
+ * count after a week (the worst case's K), and the points' hours, newest
+ * first, as the monitor last found them.  Then a place made in F11: the
+ * job's state and its words; and the USB disks the box admitted, each
+ * its device number, size and name, which F11 offers when there is no
+ * place.
+ */
+#define HELPER_TM_SRC_CONF	0	/* dom0.conf's points line */
+#define HELPER_TM_SRC_F11	1	/* set in F11 */
+#define HELPER_TM_FREES		24
+#define HELPER_TM_POINTS	512	/* POINTS_MAX */
+#define HELPER_TM_DISKS		8	/* MONITOR_PLACE_DISKS */
+#define HELPER_TM_MAKE_NONE	0
+#define HELPER_TM_MAKE_RUNNING	1
+#define HELPER_TM_MAKE_DONE	2
+#define HELPER_TM_MAKE_REFUSED	3
+struct helper_tm_disk {
+	uint64_t	dev;
+	uint64_t	bytes;
+	char		name[16];	/* sd*, NUL-terminated */
+};
+struct helper_tm_status {
+	uint32_t			home;
+	uint32_t			on;
+	uint32_t			src;	/* HELPER_TM_SRC_* */
+	uint32_t			room;	/* POINTS_ROOM_* */
+	uint64_t			store_size;
+	uint64_t			store_free;
+	uint64_t			home_bytes;
+	uint32_t			nfree;	/* <= HELPER_TM_FREES */
+	uint32_t			last;	/* POINTS_* + 1, 0 none */
+	uint64_t			frees[HELPER_TM_FREES];
+	struct helper_disk_place	place;
+	uint32_t			keep_week;
+	uint32_t			npoints; /* <= HELPER_TM_POINTS */
+	int64_t				hours[HELPER_TM_POINTS];
+	uint32_t			make;	/* HELPER_TM_MAKE_* */
+	uint32_t			ndisks;	/* <= HELPER_TM_DISKS */
+	char				make_why[160];
+	struct helper_tm_disk		disks[HELPER_TM_DISKS];
+};
+_Static_assert(sizeof(struct helper_tm_status) ==
+    48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
+    32 * HELPER_TM_DISKS, "helper_tm_status is packed");
+
+/*
+ * TM_SET: points on, off, every point deleted (count the points the
+ * question showed: the delete only while that is still the count), or a
+ * USB disk made the place (dev its device number, pass the world's
+ * password, passlen its length, every byte after it zero).  Every field
+ * the mode does not use zero.  The reply a status, an error string the
+ * reason when refused ("busy", the count moved, the password wrong); a
+ * place's job then runs, its end in TM_STATUS.  Both sides wipe pass.
+ */
+#define HELPER_TM_ON		1
+#define HELPER_TM_OFF		2
+#define HELPER_TM_DELETE	3
+#define HELPER_TM_PLACE		4
+/* The password's field: its NUL, whole words. */
+#define HELPER_TM_PASS		(KEYS_SCREEN_PASS_MAX + 8)
+struct helper_tm_set {
+	uint32_t	mode;		/* HELPER_TM_* */
+	uint32_t	count;		/* DELETE's */
+	uint64_t	dev;		/* PLACE's */
+	uint32_t	passlen;	/* PLACE's, 1 to KEYS_SCREEN_PASS_MAX */
+	uint32_t	zero;
+	char		pass[HELPER_TM_PASS];
+};
+_Static_assert(sizeof(struct helper_tm_set) == 24 + HELPER_TM_PASS,
+    "helper_tm_set is packed");
 
 struct helper_device {
 	uint32_t	mode;		/* HELPER_DEVICE_* */

@@ -1145,6 +1145,109 @@ monitor_points_label(const char *name)
 }
 
 /*
+ * F11's switch (doc/design-timemachine.md, "F11"): the record's TM flags,
+ * read at the first pass before the points' first act, set by TM_SET.
+ * Set, it wins; not set, dom0.conf's points line decides.
+ */
+static struct {
+	int		read;
+	uint32_t	tm;		/* KEYS_PLACE_TM_* */
+	/* F11's status: what TM_STATUS sends, kept, not found each ask. */
+	long		npoints;	/* the booted home's; -1 not found */
+	int		homed;		/* listed with the home mapped */
+	time_t		hours[POINTS_MAX];	/* newest first */
+	uint64_t	frees[HELPER_TM_FREES];	/* an hour apart */
+	uint32_t	nfree;
+	time_t		free_hour;	/* the last reading's */
+	uint32_t	last;		/* the last child's POINTS_* + 1 */
+	uint32_t	make;		/* HELPER_TM_MAKE_*: F11's place */
+	char		make_why[160];
+} monitor_tm = { .npoints = -1 };
+_Static_assert(POINTS_MAX == HELPER_TM_POINTS, "F11's points are POINTS_MAX");
+
+/* The store's free bytes, one reading an hour, the last HELPER_TM_FREES. */
+static void
+monitor_tm_free(uint64_t free)
+{
+	time_t	h = time(NULL) / 3600;
+
+	if (monitor_tm.nfree > 0 && h == monitor_tm.free_hour)
+		return;
+	monitor_tm.free_hour = h;
+	if (monitor_tm.nfree == HELPER_TM_FREES) {
+		memmove(monitor_tm.frees, monitor_tm.frees + 1,
+		    (HELPER_TM_FREES - 1) * sizeof(monitor_tm.frees[0]));
+		monitor_tm.nfree--;
+	}
+	monitor_tm.frees[monitor_tm.nfree++] = free;
+}
+
+static int
+monitor_points_on(void)
+{
+	return ((monitor_tm.tm & KEYS_PLACE_TM_SET) ?
+	    (monitor_tm.tm & KEYS_PLACE_TM_ON) != 0 : privsep_points);
+}
+
+static struct monitor_session *monitor_place_home(const char **label);
+static int	screen_check(const char *pass, int *throttled, int *noverif);
+struct place_out;
+static void	monitor_place_made(struct place_out *o);
+
+/*
+ * The booted home's points into monitor_tm, newest first: at the first
+ * pass and after each point child, never each ask (points_find makes the
+ * name of every hour back to the store's one time).
+ */
+static void
+monitor_tm_list(void)
+{
+	struct points_found	*f = monitor_point_found;
+	const char		*label;
+	long			 n, i;
+	int			 sfd;
+
+	monitor_tm.npoints = -1;
+	if (monitor_place_home(&label) == NULL)
+		return;
+	monitor_tm.homed = 1;
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	n = points_find(sfd, monitor_points_name, NULL, label,
+	    monitor_store_one.tv_sec, time(NULL) + POINTS_HOURLY, f,
+	    POINTS_MAX);
+	(void)close(sfd);
+	for (i = 0; i < n; i++)
+		monitor_tm.hours[i] = f[i].hour;
+	monitor_tm.npoints = n;
+}
+
+/* The record's switch into monitor_tm; one that does not open, none. */
+static void
+monitor_tm_read(void)
+{
+	struct keys_place_rec	r;
+	int			sfd, rc;
+
+	monitor_tm.read = 1;
+	monitor_tm.tm = 0;
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	if ((rc = monitor_keys_place(sfd, &r)) < 0)
+		warnx("monitor: points: the record does not open: dom0.conf "
+		    "decides");
+	else
+		monitor_tm.tm = r.flags & KEYS_PLACE_TM;
+	if (monitor_tm.tm & KEYS_PLACE_TM_SET)
+		warnx("monitor: points: %s, set in F11",
+		    monitor_tm.tm & KEYS_PLACE_TM_ON ? "on" : "off");
+	explicit_bzero(&r, sizeof(r));
+	(void)close(sfd);
+}
+
+/*
  * The point child: monitor_point_job, with the store at 3 and the image
  * at 4, nothing else of the monitor's past stdio: another image's flock
  * must not live on in it.
@@ -1236,10 +1339,12 @@ monitor_points_drop(const char *why)
 
 /*
  * A point of ms's home for the hour: none when one is there, or the store
- * is under 5% free; else the child, with the thinning's list.
+ * is under 5% free; else the child, with the thinning's list.  take 0
+ * (points off in F11): no point, the kept ones thinned as the keep set
+ * says, the child only when one goes.
  */
 static void
-monitor_points_take(struct monitor_session *ms, time_t hour)
+monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 {
 	struct points_job	*j = &monitor_point_job;
 	struct points_found	*f = monitor_point_found;
@@ -1254,7 +1359,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour)
 		return;
 	if (statvfs(SESSION_IMAGE_ROOT, &sv) != 0)
 		return;
-	if (points_room(sv.f_bavail, sv.f_blocks) != POINTS_ROOM_OK) {
+	if (take && points_room(sv.f_bavail, sv.f_blocks) != POINTS_ROOM_OK) {
 		warnx("monitor: points: the store is under %d%% free: "
 		    "no point", POINTS_LOW_PCT);
 		return;
@@ -1269,13 +1374,30 @@ monitor_points_take(struct monitor_session *ms, time_t hour)
 		(void)close(sfd);
 		return;
 	}
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n && take; i++)
 		if (f[i].hour == hour) {	/* an earlier boot's */
 			warnx("monitor: points: this hour's is there");
 			(void)close(sfd);
 			return;
 		}
 	memset(j, 0, sizeof(*j));
+	if (!take) {
+		j->img_fd = -1;
+		j->store_fd = sfd;
+		for (i = 0; i < n; i++)
+			t[i] = f[i].hour;
+		(void)points_keep(t, (size_t)n, now, keep);
+		for (i = 0; i < n; i++)
+			if (!keep[i])
+				memcpy(j->thin[j->nthin++], f[i].name,
+				    POINTS_NAME_LEN + 1);
+		if (j->nthin == 0) {
+			(void)close(sfd);
+			return;
+		}
+		monitor_points_start(-1, "", "");
+		return;
+	}
 	j->img_fd = ms->dc_home.img_fd;
 	j->store_fd = sfd;
 	(void)strlcpy(j->dm, ms->dc_home.name, sizeof(j->dm));
@@ -1353,6 +1475,9 @@ monitor_points_finish(void)
 	monitor_point.pid = -1;
 	monitor_point.slot = -1;
 	monitor_point.dm[0] = monitor_point.name[0] = '\0';
+	monitor_tm.last = code >= POINTS_TAKEN && code <= POINTS_FAILED &&
+	    !monitor_point.killed ? (uint32_t)code + 1 : POINTS_FAILED + 1;
+	monitor_tm_list();
 }
 
 /*
@@ -1382,7 +1507,11 @@ monitor_points_tick(void)
 		return;
 	if (now >= monitor_point_room_ms) {
 		monitor_point_room_ms = now + MONITOR_POINT_ROOM_MS;
-		if (statvfs(SESSION_IMAGE_ROOT, &sv) == 0 &&
+		if (statvfs(SESSION_IMAGE_ROOT, &sv) != 0)
+			sv.f_blocks = 0;
+		else
+			monitor_tm_free((uint64_t)sv.f_bavail * sv.f_frsize);
+		if (sv.f_blocks != 0 &&
 		    points_room(sv.f_bavail, sv.f_blocks) == POINTS_ROOM_FULL) {
 			/* A copy holds a point and the anchor: it goes first. */
 			if (monitor_place.child != -1) {
@@ -1395,7 +1524,16 @@ monitor_points_tick(void)
 			return;
 		}
 	}
-	if (!privsep_points) {
+	/* The master held first: a world's record is its. */
+	if (!monitor_tm.read && monitor_keys_have()) {
+		monitor_tm_read();
+		monitor_tm_list();
+	}
+	/* The home mapped after that pass: F11's list once more, its. */
+	if (monitor_tm.read && !monitor_tm.homed)
+		monitor_tm_list();
+	/* Off by dom0.conf, F11 not set: every point goes, once. */
+	if (!monitor_points_on() && !(monitor_tm.tm & KEYS_PLACE_TM_SET)) {
 		if (!monitor_points_dropped) {
 			monitor_points_dropped = 1;
 			monitor_points_drop("points = 0");
@@ -1411,7 +1549,7 @@ monitor_points_tick(void)
 		if (!ms->have_dc_home || ms->pt_hour == hour)
 			continue;
 		ms->pt_hour = hour;
-		monitor_points_take(ms, hour);
+		monitor_points_take(ms, hour, monitor_points_on());
 		return;
 	}
 }
@@ -1579,6 +1717,64 @@ monitor_place_kill(const char *why)
 }
 
 /*
+ * The backup VM launched on dfd (the place's disk, -1 none; the VMM's
+ * open is this one, so its O_EXCL holds) and j's point, and the child
+ * forked on j: the job runs.  0, or -1 said.  The caller closes its fds.
+ */
+static int
+monitor_place_launch(struct place_job *j, int dfd)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+	int			cv[2] = { -1, -1 }, rc = -1;
+	pid_t			pid;
+
+	if (!monitor_tree_bin_ok(monitor_trunk_vmm, errbuf, sizeof(errbuf)) ||
+	    session_backup_config(&cfg, monitor_trunk_vmm, dfd, j->point_fd,
+	    errbuf, sizeof(errbuf)) != 0 ||
+	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("monitor: place: no backup VM: %s", errbuf);
+		return (-1);
+	}
+	pid = monitor_launch(&cfg);
+	session_vm_files_close(&cfg);
+	if (pid < 0) {
+		warnx("monitor: place: the backup VM did not start");
+		(void)session_cleanup(BACKUP_NAME);
+		return (-1);
+	}
+	monitor_out_take(&monitor_place_out, &monitor_out_main, "place");
+	monitor_place.vmm = pid;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0) {
+		monitor_place_kill("no answer for its child");
+		(void)close(cfg.bus_fd);
+		goto out;
+	}
+	pid = monitor_place_fork(j, cv[1], cfg.bus_fd);
+	(void)close(cfg.bus_fd);	/* the child's now */
+	if (pid < 0) {
+		warn("monitor: place: fork");
+		(void)kill(monitor_place.vmm, SIGKILL);
+		monitor_place.killed = 1;
+		goto out;
+	}
+	monitor_place.child = pid;
+	monitor_place.ch = cv[0];
+	cv[0] = -1;
+	monitor_place.child_done = monitor_place.killed = 0;
+	monitor_place.mode = j->mode;
+	monitor_place.running = 1;
+	rc = 0;
+out:
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	return (rc);
+}
+
+/*
  * A job on the place: the record read (none: nothing), a candidate disk
  * not tried this round, the record marked unclean, the VM launched, the
  * child forked.  0 when one runs, -1 when none could.
@@ -1588,16 +1784,14 @@ monitor_place_start(int mode)
 {
 	struct monitor_place_disk	 d[MONITOR_PLACE_DISKS];
 	struct monitor_session		*ms;
-	struct session_config		 cfg;
 	struct points_found		*f = monitor_point_found;
 	struct place_job		 j;
-	char				 errbuf[256], dev[64];
+	char				 dev[64];
 	const char			*label;
 	size_t				 n, i, k;
 	long				 np;
 	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
-	int				 cv[2] = { -1, -1 }, rc = -1, r;
-	pid_t				 pid;
+	int				 rc = -1, r;
 
 	memset(&j, 0, sizeof(j));
 	if ((ms = monitor_place_home(&label)) == NULL ||
@@ -1657,48 +1851,12 @@ monitor_place_start(int mode)
 		goto out;
 	}
 	monitor_store_time_put();
-	if (!monitor_tree_bin_ok(monitor_trunk_vmm, errbuf, sizeof(errbuf)) ||
-	    session_backup_config(&cfg, monitor_trunk_vmm, dfd, pfd, errbuf,
-	    sizeof(errbuf)) != 0 ||
-	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
-		warnx("monitor: place: no backup VM: %s", errbuf);
-		goto out;
-	}
-	pid = monitor_launch(&cfg);
-	session_vm_files_close(&cfg);
-	if (pid < 0) {
-		warnx("monitor: place: the backup VM did not start");
-		(void)session_cleanup(BACKUP_NAME);
-		goto out;
-	}
-	monitor_out_take(&monitor_place_out, &monitor_out_main, "place");
-	monitor_place.vmm = pid;
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
-	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0) {
-		monitor_place_kill("no answer for its child");
-		(void)close(cfg.bus_fd);
-		goto out;
-	}
 	j.mode = mode;
 	j.point_fd = pfd;
 	j.anchor_fd = afd;
 	j.store_fd = sfd;
 	j.now = time(NULL);
-	pid = monitor_place_fork(&j, cv[1], cfg.bus_fd);
-	(void)close(cfg.bus_fd);	/* the child's now */
-	if (pid < 0) {
-		warn("monitor: place: fork");
-		(void)kill(monitor_place.vmm, SIGKILL);
-		monitor_place.killed = 1;
-		goto out;
-	}
-	monitor_place.child = pid;
-	monitor_place.ch = cv[0];
-	cv[0] = -1;
-	monitor_place.child_done = monitor_place.killed = 0;
-	monitor_place.mode = mode;
-	monitor_place.running = 1;
-	rc = 0;
+	rc = monitor_place_launch(&j, dfd);
 	goto out;
 absent:
 	if (!monitor_place.have_last)
@@ -1707,10 +1865,6 @@ absent:
 		    '\0' ? monitor_place.newest : "none");
 out:
 	explicit_bzero(&j, sizeof(j));
-	if (cv[0] >= 0)
-		(void)close(cv[0]);
-	if (cv[1] >= 0)
-		(void)close(cv[1]);
 	if (dfd >= 0)
 		(void)close(dfd);	/* the VMM's open holds O_EXCL */
 	if (pfd >= 0)
@@ -1747,6 +1901,11 @@ monitor_place_finish(void)
 	(void)session_cleanup(BACKUP_NAME);
 	monitor_place.child = -1;
 	monitor_place.running = 0;
+	if (monitor_place.mode == PLACE_JOB_MAKE) {
+		monitor_place_made(&o);
+		explicit_bzero(&o, sizeof(o));	/* the place's keys */
+		return;
+	}
 	monitor_place.last = o;
 	monitor_place.have_last = 1;
 	warnx("monitor: place: %s%s%s", place_code_name(o.code),
@@ -4133,6 +4292,354 @@ handle_gpu_status(int ctl_fd)
 	return (0);
 }
 
+/* The place, for F6 and F11: running, or the last job's end; a header
+ * pending; a record's place no job reached, its newest copy. */
+static void
+monitor_place_status(struct helper_disk_place *p)
+{
+	memset(p, 0, sizeof(*p));
+	if (monitor_place.pending)
+		p->flags |= HELPER_PLACE_F_OLDHDR;
+	p->kind = monitor_place.kind;
+	if (monitor_place.running)
+		p->state = HELPER_PLACE_RUNNING;
+	else if (!monitor_place.have_last && monitor_place.kind != 0) {
+		p->state = HELPER_PLACE_ABSENT;
+		memcpy(p->last, monitor_place.newest, sizeof(p->last));
+	} else if (monitor_place.have_last) {
+		p->state = HELPER_PLACE_DONE;
+		p->code = (uint32_t)monitor_place.last.code;
+		p->free = monitor_place.last.free;
+		p->flags |= monitor_place.last.noreflink ?
+		    HELPER_PLACE_F_NOREFLINK : 0;
+		memcpy(p->last, monitor_place.last.last, sizeof(p->last));
+	}
+	p->last[sizeof(p->last) - 1] = '\0';
+}
+
+/* The USB disks the box admitted, each its device, size and name. */
+static void
+monitor_tm_disks(struct helper_tm_status *out)
+{
+	struct monitor_place_disk	d[MONITOR_PLACE_DISKS];
+	char				p[64], b[32];
+	size_t				n, i;
+	ssize_t				k;
+	int				fd;
+
+	_Static_assert(MONITOR_PLACE_DISKS == HELPER_TM_DISKS,
+	    "F11's disks are the place's candidates");
+	n = monitor_place_disks(d, MONITOR_PLACE_DISKS);
+	for (i = 0; i < n; i++) {
+		out->disks[i].dev = (uint64_t)d[i].dev;
+		(void)strlcpy(out->disks[i].name, d[i].name,
+		    sizeof(out->disks[i].name));
+		(void)snprintf(p, sizeof(p), "/sys/block/%s/size", d[i].name);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0) {
+			k = read(fd, b, sizeof(b) - 1);
+			(void)close(fd);
+			b[k > 0 ? k : 0] = '\0';
+			out->disks[i].bytes = strtoull(b, NULL, 10) * 512;
+		}
+	}
+	out->ndisks = (uint32_t)n;
+}
+
+/*
+ * TM_STATUS (doc/design-timemachine.md, "F11"): the switch, the store's
+ * room, the home's size, the hourly free readings, the last point's end,
+ * the place, the keep set's week and the points as last found.  No body.
+ */
+static int
+handle_tm_status(int ctl_fd)
+{
+	static struct helper_tm_status	 out;
+	static time_t			 wk[7 * 24];
+	static int			 keep[7 * 24];
+	struct monitor_session		*ms;
+	struct helper_resp		 resp;
+	struct statvfs			 sv;
+	struct stat			 st;
+	const char			*label;
+	time_t				 now = time(NULL);
+	long				 i;
+
+	memset(&out, 0, sizeof(out));
+	if ((ms = monitor_place_home(&label)) != NULL) {
+		out.home = 1;
+		out.on = (uint32_t)monitor_points_on();
+		out.src = monitor_tm.tm & KEYS_PLACE_TM_SET ?
+		    HELPER_TM_SRC_F11 : HELPER_TM_SRC_CONF;
+		if (statvfs(SESSION_IMAGE_ROOT, &sv) == 0) {
+			out.store_size = (uint64_t)sv.f_blocks * sv.f_frsize;
+			out.store_free = (uint64_t)sv.f_bavail * sv.f_frsize;
+			out.room = (uint32_t)points_room(sv.f_bavail,
+			    sv.f_blocks);
+		}
+		if (fstat(ms->dc_home.img_fd, &st) == 0)
+			out.home_bytes = (uint64_t)st.st_blocks * 512;
+		out.nfree = monitor_tm.nfree;
+		memcpy(out.frees, monitor_tm.frees, sizeof(out.frees));
+		out.last = monitor_tm.last;
+		monitor_place_status(&out.place);
+		/* The worst case's K: a point an hour for a week, kept. */
+		for (i = 0; i < 7 * 24; i++)
+			wk[i] = now - now % 3600 - (time_t)i * 3600;
+		out.keep_week = (uint32_t)points_keep(wk, 7 * 24, now, keep);
+		for (i = 0; i < monitor_tm.npoints; i++)
+			out.hours[i] = (int64_t)monitor_tm.hours[i];
+		out.npoints = monitor_tm.npoints > 0 ?
+		    (uint32_t)monitor_tm.npoints : 0;
+		out.make = monitor_tm.make;
+		memcpy(out.make_why, monitor_tm.make_why,
+		    sizeof(out.make_why));
+		/* No place: the disks F11 offers. */
+		if (monitor_place.kind == 0)
+			monitor_tm_disks(&out);
+	}
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
+	    writen(ctl_fd, &out, sizeof(out)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
+}
+
+/* The record's switch set to tm (KEYS_PLACE_TM_*), sealed.  0, -1. */
+static int
+monitor_tm_write(uint32_t tm)
+{
+	struct keys_place_rec	r;
+	int			sfd, rc = -1;
+
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if (monitor_keys_place(sfd, &r) >= 0) {
+		r.flags = (r.flags & ~KEYS_PLACE_TM) | tm;
+		rc = monitor_keys_place_write(sfd, &r);
+		monitor_store_time_put();
+	}
+	explicit_bzero(&r, sizeof(r));
+	(void)close(sfd);
+	return (rc);
+}
+
+/*
+ * F11's make (doc/design-timemachine.md, "A USB disk made the place at
+ * run time"): dev one of the USB disks the box admitted, opened O_EXCL
+ * (the boot disk and a mounted one refuse it) and checked to be dev, that
+ * open the backup VM's; the job a make, under the world's password, home
+ * key and label.  0 started, or -1 with the reason in *why.
+ */
+static int
+monitor_place_make(dev_t dev, const char *pass, const char **why)
+{
+	struct monitor_place_disk	 d[MONITOR_PLACE_DISKS];
+	struct place_job		 j;
+	struct stat			 st;
+	char				 path[64];
+	const char			*label;
+	size_t				 n, i;
+	int				 dfd = -1, rc = -1;
+
+	memset(&j, 0, sizeof(j));
+	j.point_fd = j.anchor_fd = j.store_fd = -1;
+	*why = "the backup VM did not start";
+	if (monitor_place_home(&label) == NULL) {
+		*why = "this world has no home image";
+		return (-1);
+	}
+	n = monitor_place_disks(d, MONITOR_PLACE_DISKS);
+	for (i = 0; i < n && d[i].dev != dev; i++)
+		;
+	if (i == n) {
+		*why = "not a USB disk the box admitted: accept it in F7";
+		return (-1);
+	}
+	(void)snprintf(path, sizeof(path), "/dev/%s", d[i].name);
+	if ((dfd = open(path, O_RDWR | O_EXCL | O_CLOEXEC | O_NOCTTY)) < 0) {
+		*why = errno == EBUSY ? "this disk is in use: the boot disk, "
+		    "or mounted" : "the disk does not open";
+		return (-1);
+	}
+	if (fstat(dfd, &st) != 0 || !S_ISBLK(st.st_mode) || st.st_rdev !=
+	    dev) {
+		*why = "the disk changed: look again";
+		goto out;
+	}
+	j.mode = PLACE_JOB_MAKE;
+	if (strlcpy(j.pass, pass, sizeof(j.pass)) >= sizeof(j.pass) ||
+	    strlcpy(j.label, label, sizeof(j.label)) >= sizeof(j.label) ||
+	    monitor_keys_home_key(j.home, sizeof(j.home)) != 0) {
+		*why = "the home's key is not held";
+		goto out;
+	}
+	j.now = time(NULL);
+	if ((rc = monitor_place_launch(&j, dfd)) == 0) {
+		*why = NULL;
+		monitor_place.disk = dev;
+		monitor_tm.make = HELPER_TM_MAKE_RUNNING;
+		monitor_tm.make_why[0] = '\0';
+		warnx("monitor: place: F11 makes one");
+	}
+out:
+	explicit_bzero(&j, sizeof(j));
+	(void)close(dfd);	/* the VMM's open holds O_EXCL */
+	return (rc);
+}
+
+/*
+ * F11's make reaped: a place made or adopted written into the record (the
+ * world's must still have none), its address the disk's file system by
+ * UUID, its screen hash the one the password matched; the next copy
+ * poked.  Its words for TM_STATUS.
+ */
+static void
+monitor_place_made(struct place_out *o)
+{
+	struct keys_place_rec	r;
+	uint32_t		tm;
+	int			sfd = -1, ok = 0;
+
+	monitor_tm.make = HELPER_TM_MAKE_REFUSED;
+	(void)snprintf(monitor_tm.make_why, sizeof(monitor_tm.make_why),
+	    "%s", o->why[0] != '\0' ? o->why : place_code_name(o->code));
+	if ((o->code == PLACE_MADE || o->code == PLACE_ADOPTED) &&
+	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		if (monitor_keys_place(sfd, &r) != 1)
+			(void)snprintf(monitor_tm.make_why,
+			    sizeof(monitor_tm.make_why), "the world has a "
+			    "place already");
+		else {
+			tm = r.flags & KEYS_PLACE_TM;
+			memset(&r, 0, sizeof(r));
+			r.kind = KEYS_PLACE_USB;
+			r.flags = tm;
+			r.place = o->made;
+			ok = snprintf(r.addr, sizeof(r.addr), "usb:%s/",
+			    o->uuid) < (int)sizeof(r.addr) &&
+			    monitor_keys_screen_hash(r.screen,
+			    sizeof(r.screen)) == 0 &&
+			    monitor_keys_place_write(sfd, &r) == 0;
+			monitor_store_time_put();
+			if (!ok)
+				(void)snprintf(monitor_tm.make_why,
+				    sizeof(monitor_tm.make_why), "the world's "
+				    "record of it is not written");
+		}
+		explicit_bzero(&r, sizeof(r));
+		(void)close(sfd);
+	}
+	if (ok) {
+		monitor_tm.make = HELPER_TM_MAKE_DONE;
+		(void)snprintf(monitor_tm.make_why,
+		    sizeof(monitor_tm.make_why), "%s",
+		    o->code == PLACE_MADE ? "the place is made" :
+		    "the place is adopted, its copies kept");
+		monitor_place.kind = KEYS_PLACE_USB;
+		monitor_place.newest[0] = '\0';
+		monitor_place.found = monitor_place.disk;
+		monitor_place.poke = 1;
+		monitor_place.ntried = 0;
+	}
+	warnx("monitor: place: F11: %s", monitor_tm.make_why);
+}
+
+/*
+ * TM_SET: points on, off, every point deleted, or a USB disk made the
+ * place, each checked: the body whole (every field the mode does not use
+ * zero, a password's bytes past its length zero, none NUL within it), a
+ * home, no point child, copy or re-wrap running, a delete's count still
+ * the count; a place's: none yet, the password the screen hash's under
+ * the lock screen's backoff, the disk as monitor_place_make takes it.
+ * The switch is written to the record before the answer: its rename the
+ * commit.
+ */
+static int
+handle_tm_set(int ctl_fd)
+{
+	struct keys_place_rec	 r;
+	struct helper_tm_set	 b;
+	struct helper_resp	 resp;
+	const char		*label, *why = NULL;
+	char			 msg[96];
+	size_t			 i;
+	int			 sfd, throttled, noverif, zeros = 1;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
+		explicit_bzero(&b, sizeof(b));
+		return (-1);	/* the stream is dead */
+	}
+	for (i = b.mode == HELPER_TM_PLACE && b.passlen < sizeof(b.pass) ?
+	    b.passlen : 0; i < sizeof(b.pass); i++)
+		zeros = zeros && b.pass[i] == '\0';
+	if (b.mode < HELPER_TM_ON || b.mode > HELPER_TM_PLACE ||
+	    b.zero != 0 || !zeros ||
+	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
+	    (b.mode != HELPER_TM_PLACE && (b.dev != 0 || b.passlen != 0)) ||
+	    (b.mode == HELPER_TM_PLACE && (b.passlen == 0 || b.passlen >
+	    KEYS_SCREEN_PASS_MAX || memchr(b.pass, '\0', b.passlen) != NULL)))
+		why = "a request F11 does not make";
+	else if (monitor_place_home(&label) == NULL)
+		why = "this world has no home image: no points";
+	else if (monitor_point.pid != -1 || monitor_place.child != -1 ||
+	    monitor_rewrap.pid != -1 || !monitor_tm.read)
+		why = "busy: a point or a copy is running; try again in a "
+		    "minute";
+	else if (b.mode == HELPER_TM_DELETE) {
+		monitor_tm_list();
+		if (monitor_tm.npoints <= 0)
+			why = "no points to delete";
+		else if ((uint32_t)monitor_tm.npoints != b.count)
+			why = "the points changed: look again";
+	} else if (b.mode == HELPER_TM_PLACE) {
+		if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+		    monitor_keys_place(sfd, &r) != 1)
+			why = "the world has a place already";
+		explicit_bzero(&r, sizeof(r));
+		if (sfd >= 0)
+			(void)close(sfd);
+		if (why == NULL && !screen_check(b.pass, &throttled,
+		    &noverif))
+			why = throttled ? "the password was wrong: wait, then "
+			    "try again" : "the password is wrong";
+		if (why == NULL && monitor_place_make((dev_t)b.dev, b.pass,
+		    &why) != 0 && why == NULL)
+			why = "the backup VM did not start";
+	}
+	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
+	if (why == NULL && (b.mode == HELPER_TM_ON || b.mode ==
+	    HELPER_TM_OFF) && monitor_tm_write(KEYS_PLACE_TM_SET |
+	    (b.mode == HELPER_TM_ON ? KEYS_PLACE_TM_ON : 0)) != 0)
+		why = "the switch is not written";
+	if (why != NULL) {
+		warnx("monitor: points: F11 refused: %s", why);
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	if (b.mode == HELPER_TM_DELETE) {
+		(void)snprintf(msg, sizeof(msg), "points: %u deleted in F11",
+		    b.count);
+		monitor_points_drop(msg);
+	} else if (b.mode != HELPER_TM_PLACE) {
+		monitor_tm.tm = KEYS_PLACE_TM_SET | (b.mode == HELPER_TM_ON ?
+		    KEYS_PLACE_TM_ON : 0);
+		if (b.mode == HELPER_TM_ON)
+			warnx("monitor: points: on, set in F11");
+		else
+			warnx("monitor: points: off, set in F11, %ld kept",
+			    monitor_tm.npoints > 0 ? monitor_tm.npoints : 0);
+	}
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
+}
+
 /*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
@@ -4166,26 +4673,7 @@ handle_disk_status(int ctl_fd)
 		}
 		out.nimg += s->nimg;
 	}
-	/* The place: running, or the last job's end; a header pending. */
-	if (monitor_place.pending)
-		out.place.flags |= HELPER_PLACE_F_OLDHDR;
-	out.place.kind = monitor_place.kind;
-	if (monitor_place.running)
-		out.place.state = HELPER_PLACE_RUNNING;
-	else if (!monitor_place.have_last && monitor_place.kind != 0) {
-		out.place.state = HELPER_PLACE_ABSENT;
-		memcpy(out.place.last, monitor_place.newest,
-		    sizeof(out.place.last));
-	} else if (monitor_place.have_last) {
-		out.place.state = HELPER_PLACE_DONE;
-		out.place.code = (uint32_t)monitor_place.last.code;
-		out.place.free = monitor_place.last.free;
-		out.place.flags |= monitor_place.last.noreflink ?
-		    HELPER_PLACE_F_NOREFLINK : 0;
-		memcpy(out.place.last, monitor_place.last.last,
-		    sizeof(out.place.last));
-		out.place.last[sizeof(out.place.last) - 1] = '\0';
-	}
+	monitor_place_status(&out.place);
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
@@ -6367,15 +6855,65 @@ answer:
  * Returns 0 on a handled request (stream stays synced), -1 only if the wire
  * is dead (caller tears the monitor down).
  */
+/*
+ * pass against the screen hash, the lock screen's backoff around it (F11's
+ * TM_SET shares it): inside the window a deny opened, a deny without
+ * bcrypt, *throttled set; a clock that cannot be read fails closed the
+ * same way.  *noverif: no handoff, nothing to verify.  1 a match.
+ */
+static int
+screen_check(const char *pass, int *throttled, int *noverif)
+{
+	struct timespec	now, t;
+	time_t		delay;
+	unsigned int	i;
+	int		match = 0;
+
+	*noverif = 0;
+	*throttled = clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+	    now.tv_sec < screen_notbefore.tv_sec ||
+	    (now.tv_sec == screen_notbefore.tv_sec &&
+	    now.tv_nsec < screen_notbefore.tv_nsec);
+	if (*throttled)
+		return (0);
+	if (!monitor_keys_have())
+		*noverif = 1;	/* no handoff: nothing to verify */
+	else
+		match = (monitor_keys_screen_verify(pass) == 0);
+	/*
+	 * A deny that ran the check opens the next window: the first is
+	 * SCREEN_THROTTLE_FIRST_S, each consecutive deny doubles it up to
+	 * SCREEN_THROTTLE_MAX_S; a grant resets it.  A throttled deny does
+	 * not extend it.  The window starts when the verdict is known.
+	 */
+	if (match) {
+		screen_fails = 0;
+		screen_notbefore.tv_sec = 0;
+		screen_notbefore.tv_nsec = 0;
+	} else {
+		if (screen_fails < UINT_MAX)
+			screen_fails++;
+		delay = SCREEN_THROTTLE_FIRST_S;
+		for (i = 1; i < screen_fails &&
+		    delay < SCREEN_THROTTLE_MAX_S; i++)
+			delay *= 2;
+		if (delay > SCREEN_THROTTLE_MAX_S)
+			delay = SCREEN_THROTTLE_MAX_S;
+		/* On a clock error keep the request's time. */
+		if (clock_gettime(CLOCK_MONOTONIC, &t) == 0)
+			now = t;
+		screen_notbefore.tv_sec = now.tv_sec + delay;
+		screen_notbefore.tv_nsec = now.tv_nsec;
+	}
+	return (match);
+}
+
 static int
 handle_screen_verify(int ctl_fd)
 {
 	struct helper_screen_verify	body;
 	struct helper_resp		resp;
-	struct timespec			now, t;
-	int				match = 0, throttled, noverif = 0;
-	time_t				delay;
-	unsigned int			i;
+	int				match, throttled, noverif;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
 		explicit_bzero(&body, sizeof(body));	/* partial password */
@@ -6385,53 +6923,11 @@ handle_screen_verify(int ctl_fd)
 
 	/* NUL-terminate defensively: an untrusted compositor fills this. */
 	body.pass[sizeof(body.pass) - 1] = '\0';
-
-	/*
-	 * Inside the window a deny opened, deny without running bcrypt.  A
-	 * clock that cannot be read fails closed the same way.
-	 */
-	throttled = clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
-	    now.tv_sec < screen_notbefore.tv_sec ||
-	    (now.tv_sec == screen_notbefore.tv_sec &&
-	    now.tv_nsec < screen_notbefore.tv_nsec);
-	if (!throttled) {
-		if (!monitor_keys_have())
-			noverif = 1;	/* no handoff: nothing to verify */
-		else
-			match = (monitor_keys_screen_verify(body.pass) == 0);
-		/* A new password: the place's header re-wrapped under it. */
-		if (match)
-			monitor_place_rewrap(body.pass);
-	}
+	match = screen_check(body.pass, &throttled, &noverif);
+	/* A new password: the place's header re-wrapped under it. */
+	if (match)
+		monitor_place_rewrap(body.pass);
 	explicit_bzero(&body, sizeof(body));	/* held the password */
-
-	/*
-	 * A deny that ran the check opens the next window: the first is
-	 * SCREEN_THROTTLE_FIRST_S, each consecutive deny doubles it up to
-	 * SCREEN_THROTTLE_MAX_S; a grant resets it.  A throttled deny does
-	 * not extend it.  The window starts when the verdict is known.
-	 */
-	if (!throttled) {
-		if (match) {
-			screen_fails = 0;
-			screen_notbefore.tv_sec = 0;
-			screen_notbefore.tv_nsec = 0;
-		} else {
-			if (screen_fails < UINT_MAX)
-				screen_fails++;
-			delay = SCREEN_THROTTLE_FIRST_S;
-			for (i = 1; i < screen_fails &&
-			    delay < SCREEN_THROTTLE_MAX_S; i++)
-				delay *= 2;
-			if (delay > SCREEN_THROTTLE_MAX_S)
-				delay = SCREEN_THROTTLE_MAX_S;
-			/* On a clock error keep the request's time. */
-			if (clock_gettime(CLOCK_MONOTONIC, &t) == 0)
-				now = t;
-			screen_notbefore.tv_sec = now.tv_sec + delay;
-			screen_notbefore.tv_nsec = now.tv_nsec;
-		}
-	}
 
 	/* The auth outcome only, as sshd logs one: never the attempt. */
 	warnx("monitor: screen unlock %s%s", match ? "granted" : "denied",
@@ -8959,6 +9455,14 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_GPU_APPROVE:
 				if (handle_gpu_approve(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_TM_STATUS:
+				if (handle_tm_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_TM_SET:
+				if (handle_tm_set(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SLEEP:

@@ -452,7 +452,7 @@ monitor_keys_place(int storefd, struct keys_place_rec *r)
 	    keys_place_rec_parse(pt, r) == 0)
 		rv = r->kind == KEYS_PLACE_NONE ? 1 : 0;
 	explicit_bzero(blob, sizeof(blob));	/* held the place's keys */
-	if (rv != 0)
+	if (rv < 0)
 		explicit_bzero(r, sizeof(*r));
 	return (rv);
 }
@@ -520,7 +520,7 @@ monitor_keys_place_reseal(int storefd)
 	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
 	    faccessat(storefd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
 		return (1);
-	/* "none" (1) is resealed as none: all zeros, as it was. */
+	/* "none" (1) is resealed as none, F11's switch with it. */
 	if ((rc = monitor_keys_place(storefd, &r)) < 0)
 		return (-1);
 	rc = monitor_keys_place_write(storefd, &r);

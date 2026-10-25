@@ -423,7 +423,8 @@ void	panel_cleanup(void);
 bool	panel_shown(void);
 bool	panel_on(struct wlr_output *);
 void	panel_toggle(int n, bool real);
-void	panel_key(xkb_keysym_t sym, bool real);
+void	panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
+	    bool real);
 void	panel_refresh(void);
 
 /*

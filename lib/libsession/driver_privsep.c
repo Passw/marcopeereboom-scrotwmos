@@ -849,6 +849,132 @@ privsep_sleep(char *err, size_t errlen)
 }
 
 /*
+ * F11's state: TM_STATUS, into *s.  0, or -1 with *s zeroed (no monitor,
+ * a broken reply, a count past its bound, a place state out of range).
+ */
+int
+privsep_tm_status(struct helper_tm_status *s)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	uint32_t		i;
+	int			fd;
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_TM_STATUS;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
+		warnx("driver-privsep: TM_STATUS: no answer");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
+	    s->nfree > HELPER_TM_FREES || s->npoints > HELPER_TM_POINTS ||
+	    s->src > HELPER_TM_SRC_F11 || s->place.state >
+	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
+	    s->ndisks > HELPER_TM_DISKS) {
+		warnx("driver-privsep: bad TM_STATUS response");
+		memset(s, 0, sizeof(*s));
+		return (-1);
+	}
+	s->place.last[sizeof(s->place.last) - 1] = '\0';
+	s->make_why[sizeof(s->make_why) - 1] = '\0';
+	for (i = 0; i < s->ndisks; i++)
+		s->disks[i].name[sizeof(s->disks[i].name) - 1] = '\0';
+	return (0);
+}
+
+/* TM_SET's body b sent and answered: 0 done, or -1 the reason in err. */
+static int
+tm_send(const struct helper_tm_set *b, char *err, size_t errlen)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	char			msg[HELPER_ERR_MAX + 1];
+	int			fd;
+
+	(void)snprintf(err, errlen, "no monitor to ask");
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_TM_SET;
+	(void)snprintf(err, errlen, "the monitor did not answer");
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, b, sizeof(*b)) != 0 ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0)
+		return (-1);
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	if (resp.status == 0 && resp.errlen == 0)
+		return (0);
+	msg[0] = '\0';
+	if (resp.errlen > 0 &&
+	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) {
+		(void)snprintf(err, errlen, "the monitor did not answer");
+		return (-1);
+	}
+	msg[resp.errlen] = '\0';
+	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
+	    "the monitor refused");
+	return (-1);
+}
+
+/*
+ * TM_SET: mode a HELPER_TM_*, count DELETE's.  0 done, or -1 with the
+ * monitor's reason (or why it could not be asked) in err.
+ */
+int
+privsep_tm_set(uint32_t mode, uint32_t count, char *err, size_t errlen)
+{
+	struct helper_tm_set	b;
+
+	memset(&b, 0, sizeof(b));
+	b.mode = mode;
+	b.count = count;
+	return (tm_send(&b, err, errlen));
+}
+
+/*
+ * TM_SET's PLACE: the USB disk dev made the place, under the world's
+ * password pass, wiped here once sent.  0 the job started (its end in
+ * TM_STATUS), or -1 with the reason in err.
+ */
+int
+privsep_tm_place(uint64_t dev, const char *pass, char *err, size_t errlen)
+{
+	struct helper_tm_set	b;
+	size_t			len = strlen(pass);
+	int			rv;
+
+	if (len == 0 || len > KEYS_SCREEN_PASS_MAX) {
+		(void)snprintf(err, errlen, "no password, or one too long");
+		return (-1);
+	}
+	memset(&b, 0, sizeof(b));
+	b.mode = HELPER_TM_PLACE;
+	b.dev = dev;
+	b.passlen = (uint32_t)len;
+	memcpy(b.pass, pass, len);
+	rv = tm_send(&b, err, errlen);
+	explicit_bzero(&b, sizeof(b));
+	return (rv);
+}
+
+/*
  * DEVICE: name (a sysname, a
  * port, or ""), its mode and ACCEPT's id, sent.  The reply carries no fd
  * and no error, just the status: 0 for done, -1 for no or no answer.

@@ -5606,11 +5606,23 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 * the panel says what that may do (panel_key).
 	 */
 	if (panel_shown()) {
-		if (!key_is_pressed(wlkb, event->keycode))
+		if (!key_is_pressed(wlkb, event->keycode)) {
+			char	utf8[8];
+			int	n;
+
+			/* F11's password: the composed text, as the lock's. */
+			n = xkb_state_key_get_utf8(kb->xkb_state,
+			    event->keycode + EVDEV_XKB_OFFSET, utf8,
+			    sizeof(utf8));
+			if (n < 0 || (size_t)n >= sizeof(utf8))
+				n = 0;	/* non-printable / oversized */
 			panel_key(xkb_state_key_get_one_sym(kb->xkb_state,
-			    event->keycode + EVDEV_XKB_OFFSET),
+			    event->keycode + EVDEV_XKB_OFFSET), utf8,
+			    (size_t)n,
 			    wlr_input_device_get_virtual_keyboard(&kb->base) ==
 			    NULL);
+			explicit_bzero(utf8, sizeof(utf8));
+		}
 		key_set_pressed(wlkb, event->keycode, true);
 		return;
 	}

@@ -157,9 +157,10 @@ struct keys_place_rec;
  * The world's backup place record (KEYS_BLOB_PLACE; doc/design-timemachine-
  * place.md, "The place record"), named by the held master, in the image
  * store open as storefd, into *r.  0 with r's kind not KEYS_PLACE_NONE; 1
- * for "none", no blob, or no master held (no world); -1 for a blob that
- * does not open or is not KEYS_PLACE_REC_LEN.  r zeroed unless 0.  Caller
- * wipes r.
+ * for "none", no blob, or no master held (no world), r's flags then F11's
+ * switch (KEYS_PLACE_TM_*) a none record keeps, r zeroed but for them; -1
+ * for a blob that does not open or is not KEYS_PLACE_REC_LEN, r zeroed.
+ * Caller wipes r.
  */
 int	monitor_keys_place(int storefd, struct keys_place_rec *r);
 /*

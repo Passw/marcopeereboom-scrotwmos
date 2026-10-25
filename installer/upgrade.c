@@ -62,6 +62,7 @@
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
+#include "lib/libsession/mon_place.h"	/* a place's header */
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
@@ -4504,9 +4505,6 @@ update_roots(const char *esp, const char *efi, const char *own,
  * the backup VM, booted from dom0's tree (rescue's SESSION_TREE_ROOT);
  * dom0 parses nothing of it.
  */
-#define PLACE_HDRS	2
-static const char *const	place_hdr[PLACE_HDRS] = { "h0", "h1" };
-
 /*
  * The world's place record from the store sfd under master into r: 1 one
  * there, 0 none (no blob, or all zeros), -1 said.
@@ -4648,9 +4646,7 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		warnx("place: the backup VM gave no answer to its mount");
 	else if (rc == BACKUP_REFUSED)
 		warnx("place: its file system keeps no %s: refused (XFS, "
-		    "btrfs or ext4)", !(r.flags & BACKUP_P_SPARSE) ? "holes" :
-		    !(r.flags & BACKUP_P_PUNCH) ? "punched holes" :
-		    !(r.flags & BACKUP_P_SEEK) ? "SEEK_DATA" : "hard links");
+		    "btrfs or ext4)", place_probe_lack(r.flags));
 	else if (rc == BACKUP_LOCKED)
 		warnx("place: another writer holds it");
 	else
@@ -4681,58 +4677,20 @@ place_vm_done(struct backup_vm *vm, int *dfd)
 }
 
 /*
- * The place's header, h0 or h1, the higher generation pass opens, into
- * p.  1 opened, 0 none there, -1 there and not opened, said.
+ * The place's header that pass opens, into p (mon_place.h's): 1, or 0
+ * none there, or -1 said.
  */
 static int
-place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p)
+place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p)
 {
-	static uint8_t		h[KEYS_PLACE_HDR_LEN];
-	struct keys_place	q;
-	size_t			len;
-	int			k, rc, there = 0, got = 0;
+	int	h;
 
-	memset(p, 0, sizeof(*p));
-	for (k = 0; k < PLACE_HDRS; k++) {
-		if ((rc = backup_vm_get(vm, place_hdr[k], h, sizeof(h),
-		    &len)) == BACKUP_ENOENT)
-			continue;
-		there = 1;
-		if (rc == BACKUP_OK && len == sizeof(h) && keys_place_open(h,
-		    len, pass, NULL, &q) == 0 && (!got || q.gen > p->gen)) {
-			*p = q;
-			got = 1;
-		}
-		explicit_bzero(&q, sizeof(q));
-	}
-	explicit_bzero(h, sizeof(h));
-	if (got)
-		return (1);
-	if (there)
+	if ((h = place_hdr_open(vm, pass, p)) == -1)
 		warnx("place: its header does not open with this password: "
 		    "another world's place, or another password");
-	return (there ? -1 : 0);
-}
-
-/* p's header under pass, written as h1 then h0, each read back.  0, -1. */
-static int
-place_hdr_write(struct backup_vm *vm, const struct keys_place *p,
-    const char *pass)
-{
-	static uint8_t	h[KEYS_PLACE_HDR_LEN], back[KEYS_PLACE_HDR_LEN];
-	size_t		len;
-	int		k, rc = 0;
-
-	if (keys_place_header(p, pass, h, sizeof(h)) != sizeof(h))
-		rc = -1;
-	for (k = PLACE_HDRS - 1; rc == 0 && k >= 0; k--)
-		if (backup_vm_put(vm, place_hdr[k], h, sizeof(h)) !=
-		    BACKUP_OK || backup_vm_get(vm, place_hdr[k], back,
-		    sizeof(back), &len) != BACKUP_OK || len != sizeof(h) ||
-		    memcmp(h, back, len) != 0)
-			rc = -1;
-	explicit_bzero(h, sizeof(h));
-	return (rc);
+	else if (h == -2)
+		warnx("place: the backup VM did not answer");
+	return (h < 0 ? -1 : h);
 }
 
 /*
@@ -4747,7 +4705,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	struct backup_vm	 vm;
 	struct upgrade_blob	 hk;
 	static uint8_t		 buf[KEYS_PLACE_REC_LEN];
-	char			 uuid[BACKUP_UUID_TEXT];
+	char			 uuid[BACKUP_UUID_TEXT], why[160];
 	const char		*label;
 	uint32_t		 tm;
 	int			 sfd, dfd = -1, h, rc = -1, adopted = 0;
@@ -4793,18 +4751,12 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	if (place_vm(&vm, in->tree, in->at, "", uuid, &dfd) != 0)
 		goto out;
 	/* A place with this home's header already: adopted, never written. */
-	if ((h = place_hdr_open(&vm, in->pass, &p)) < 0)
-		goto vm;
-	if (h > 0 && strcmp(p.label, label) != 0) {
-		warnx("place init: the place is another home's: refused");
+	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, why,
+	    sizeof(why))) < 0) {
+		warnx("place init: %s: refused", why);
 		goto vm;
 	}
 	adopted = h > 0;
-	if (!adopted && (keys_place_new(&p, hk.pt, label) != 0 ||
-	    place_hdr_write(&vm, &p, in->pass) != 0)) {
-		warnx("place init: the place's header is not written");
-		goto vm;
-	}
 	/* F11's switch, which a none record keeps, kept. */
 	tm = rec.flags & KEYS_PLACE_TM;
 	memset(&rec, 0, sizeof(rec));
@@ -4901,7 +4853,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 	vm.pid = vm.bus = -1;
 	if (place_vm(&vm, tree, at, "", uuid, &dfd) != 0)
 		return (1);
-	if (place_hdr_open(&vm, pass, &p) <= 0 ||
+	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
 	    backup_vm_list(&vm, &len) != BACKUP_OK ||
 	    (names = malloc(len + 1)) == NULL ||
 	    (c = calloc(len / (KEYS_COPY_NAME_LEN + 1) + 1, sizeof(*c))) ==
@@ -5067,7 +5019,7 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	made = 1;
 	if (place_vm(&vm, tree, at, "", uuid, &dfd) != 0)
 		goto out;
-	if (place_hdr_open(&vm, pass, &p) <= 0 ||
+	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
 	    keys_copy_name(p.names, hour, name) != 0 ||
 	    (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		goto out;

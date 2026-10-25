@@ -361,7 +361,7 @@ DISK_BUS=usb OTHER_DISK=$OTHER sh \
 rm -f "$OTHER"
 
 # Time travel (doc/design-timemachine.md, doc/design-timemachine-place.md):
-# the home's points and a USB backup place over ten boots an hour apart
+# the home's points and a USB backup place over fourteen boots an hour apart
 # by the guest's clock (regress/test_travel.c: the place plugged in, cut
 # off mid-copy, and booted by the decoy), on a copy of the disk -- its
 # clock runs ahead, and the floor it leaves would carry the disk's later
@@ -372,7 +372,7 @@ cp --reflink=auto --sparse=always "$DISK" "$W/travel.img" ||
     die "phase 2: could not copy the disk for the time travel leg"
 mkdir -p "$OUTDIR/travel"
 OVMF=$OVMF OVMF_VARS=$OVMF_VARS sudo -n \
-    --preserve-env=SWM_WPASS1,SWM_WPASS3,OVMF,OVMF_VARS \
+    --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS \
     "$BUILD/regress/test_travel" "$W/travel.img" "$OUTDIR/travel" ||
     die "phase 2: time travel failed (see $OUTDIR/travel)"
 rm -f "$W/travel.img"
