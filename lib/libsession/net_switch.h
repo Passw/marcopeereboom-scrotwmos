@@ -392,6 +392,16 @@ int	net_rec_send(int s, const void *rec, size_t len, int fd);
 int	net_rec_recv(int s, void *rec, size_t len, int *fd);
 
 /*
+ * The same with up to two descriptors, the gfx VM's control socket's
+ * (vmm/vgpu_trunk.h): fds[0] to fds[nfd - 1] sent; taken into fds, *nfd
+ * of them.  A third the kernel closes, and the record, its descriptors
+ * closed, is EINVAL; the rest as net_rec_recv's.
+ */
+int	net_rec_send_fds(int s, const void *rec, size_t len, const int *fds,
+	    int nfd);
+int	net_rec_recv_fds(int s, void *rec, size_t len, int fds[2], int *nfd);
+
+/*
  * The monitor's sender: one record, and fd (or -1 for none) in
  * SCM_RIGHTS.  Never blocks, and all or nothing: 0 when sent; else -1,
  * nothing sent, and errno in one of three classes:

@@ -241,58 +241,6 @@ vgt_frames(struct vgt_trunk *t, const int *ffd, const struct vgt_ops *ops)
 	t->ops = ops;
 }
 
-/*
- * One record from the monitor, with room for two descriptors: a third
- * comes as MSG_CTRUNC, the kernel closing it, and the record is refused.
- * 0, *nfd descriptors in fds; -1 with errno, none left open.
- */
-static int
-ctl_recv(int ctl, struct vgt_ctl *rec, int *fds, int *nfd)
-{
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(2 * sizeof(int))];
-	} cm;
-	struct cmsghdr		*c;
-	struct msghdr		 msg;
-	struct iovec		 iov;
-	ssize_t			 n;
-	int			 i;
-
-	*nfd = 0;
-	memset(rec, 0, sizeof(*rec));
-	iov.iov_base = rec;
-	iov.iov_len = sizeof(*rec);
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = cm.b;
-	msg.msg_controllen = sizeof(cm.b);
-	n = recvmsg(ctl, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-	if (n == -1)
-		return (-1);
-	c = CMSG_FIRSTHDR(&msg);
-	if (c != NULL && c->cmsg_level == SOL_SOCKET &&
-	    c->cmsg_type == SCM_RIGHTS) {
-		*nfd = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-		memcpy(fds, CMSG_DATA(c), (size_t)*nfd * sizeof(int));
-	}
-	if (n == 0 && c == NULL) {
-		errno = ENOTCONN;	/* the monitor closed its end */
-		return (-1);
-	}
-	if ((msg.msg_flags & MSG_CTRUNC) != 0 || n != (ssize_t)sizeof(*rec) ||
-	    (msg.msg_flags & MSG_TRUNC) != 0 ||
-	    (c != NULL && c->cmsg_type != SCM_RIGHTS)) {
-		for (i = 0; i < *nfd; i++)
-			(void)close(fds[i]);
-		*nfd = 0;
-		errno = (msg.msg_flags & MSG_CTRUNC) != 0 ? EINVAL : EPROTO;
-		return (-1);
-	}
-	return (0);
-}
-
 /* A socket's cookie, the socket itself however dup'd; 0 when none. */
 static uint64_t
 sock_cookie(int fd)
@@ -377,7 +325,7 @@ vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot)
 	int		 fds[2], nfd, i, saved;
 
 	*slot = 0;
-	if (ctl_recv(ctl, &rec, fds, &nfd) != 0)
+	if (net_rec_recv_fds(ctl, &rec, sizeof(rec), fds, &nfd) != 0)
 		return (-1);
 	*slot = rec.slot;
 	if ((rec.op == VGT_CTL_ADD && (nfd < 1 || nfd > 2)) ||

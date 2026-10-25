@@ -439,30 +439,40 @@ net_switch_ctl_ok(int ctl)
 }
 
 int
-net_rec_send(int s, const void *rec, size_t len, int fd)
+net_rec_send_fds(int s, const void *rec, size_t len, const int *fds, int nfd)
 {
 	union {
 		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
+		char		b[CMSG_SPACE(2 * sizeof(int))];
 	} cm;
 	struct msghdr	msg;
 	struct iovec	iov;
 
+	if (nfd < 0 || nfd > 2) {
+		errno = EINVAL;
+		return (-1);
+	}
 	iov.iov_base = (void *)(uintptr_t)rec;	/* sendmsg only reads it */
 	iov.iov_len = len;
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
-	if (fd != -1) {
+	if (nfd > 0) {
 		memset(&cm, 0, sizeof(cm));
 		cm.h.cmsg_level = SOL_SOCKET;
 		cm.h.cmsg_type = SCM_RIGHTS;
-		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(&cm.h), &fd, sizeof(int));
+		cm.h.cmsg_len = CMSG_LEN((size_t)nfd * sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), fds, (size_t)nfd * sizeof(int));
 		msg.msg_control = cm.b;
-		msg.msg_controllen = sizeof(cm.b);
+		msg.msg_controllen = CMSG_SPACE((size_t)nfd * sizeof(int));
 	}
 	return (sendmsg(s, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
+}
+
+int
+net_rec_send(int s, const void *rec, size_t len, int fd)
+{
+	return (net_rec_send_fds(s, rec, len, &fd, fd != -1));
 }
 
 int
@@ -472,7 +482,7 @@ net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
 }
 
 int
-net_rec_recv(int s, void *rec, size_t len, int *fd)
+net_rec_recv_fds(int s, void *rec, size_t len, int fds[2], int *nfd)
 {
 	union {
 		struct cmsghdr	h;
@@ -482,9 +492,9 @@ net_rec_recv(int s, void *rec, size_t len, int *fd)
 	struct msghdr		 msg;
 	struct iovec		 iov;
 	ssize_t			 n;
-	int			 fds[2], nfd = 0, i;
+	int			 i;
 
-	*fd = -1;
+	*nfd = 0;
 	memset(rec, 0, len);
 	iov.iov_base = rec;
 	iov.iov_len = len;
@@ -503,7 +513,7 @@ net_rec_recv(int s, void *rec, size_t len, int *fd)
 	 * exact size; a larger buffer would install descriptors behind a
 	 * message nobody reads.  AF_UNIX (net_sock_ok) sends SOL_SOCKET
 	 * messages alone, and cmsg_len is the kernel's, inside this buffer,
-	 * so nfd is at most 2.
+	 * so *nfd is at most 2.
 	 */
 	n = recvmsg(s, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 	if (n == -1)
@@ -512,8 +522,8 @@ net_rec_recv(int s, void *rec, size_t len, int *fd)
 	c = CMSG_FIRSTHDR(&msg);
 	if (c != NULL && (c->cmsg_type == SCM_RIGHTS ||
 	    c->cmsg_type == SCM_PIDFD)) {
-		nfd = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-		memcpy(fds, CMSG_DATA(c), (size_t)nfd * sizeof(int));
+		*nfd = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+		memcpy(fds, CMSG_DATA(c), (size_t)*nfd * sizeof(int));
 	}
 	/* An empty record reads as EOF does; the socket tells them apart. */
 	if (n == 0 && c == NULL && peer_gone(s)) {
@@ -522,7 +532,28 @@ net_rec_recv(int s, void *rec, size_t len, int *fd)
 	}
 	if (n != (ssize_t)len ||
 	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ||
-	    (c != NULL && c->cmsg_type != SCM_RIGHTS) || nfd > 1) {
+	    (c != NULL && c->cmsg_type != SCM_RIGHTS)) {
+		for (i = 0; i < *nfd; i++)
+			(void)close(fds[i]);
+		errno = (msg.msg_flags & MSG_CTRUNC) != 0 ? EINVAL : EPROTO;
+		*nfd = 0;
+		return (-1);
+	}
+	return (0);
+}
+
+int
+net_rec_recv(int s, void *rec, size_t len, int *fd)
+{
+	int	fds[2], nfd, i;
+
+	*fd = -1;
+	if (net_rec_recv_fds(s, rec, len, fds, &nfd) != 0) {
+		if (errno == EINVAL)
+			errno = EPROTO;
+		return (-1);
+	}
+	if (nfd > 1) {
 		for (i = 0; i < nfd; i++)
 			(void)close(fds[i]);
 		errno = EPROTO;
@@ -532,6 +563,7 @@ net_rec_recv(int s, void *rec, size_t len, int *fd)
 		*fd = fds[0];
 	return (0);
 }
+
 
 int
 net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, int *link,
