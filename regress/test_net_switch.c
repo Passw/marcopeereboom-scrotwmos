@@ -1976,7 +1976,7 @@ test_ctl_send(void)
 {
 	struct net_switch_ctl	r;
 	struct sigaction	sa, old;
-	int			m, t, n;
+	int			m, t, n, fds[3];
 
 	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
 	if (ctl_pair(&m, &t) != 0) {
@@ -2005,6 +2005,13 @@ test_ctl_send(void)
 	    "ctl_send: a gone trunk: EPIPE, no SIGPIPE");
 	(void)sigaction(SIGPIPE, &old, NULL);
 	close(m);
+	/* More descriptors than a record's control space holds: none sent. */
+	fds[0] = fds[1] = fds[2] = 0;
+	errno = 0;
+	CHECK(net_rec_send_fds(-1, &r, sizeof(r), fds, 3) == -1 &&
+	    errno == EINVAL && net_rec_send_fds(-1, &r, sizeof(r), fds, -1) ==
+	    -1 && errno == EINVAL,
+	    "rec_send_fds: three descriptors, or fewer than none: EINVAL");
 }
 
 
