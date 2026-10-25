@@ -304,16 +304,6 @@ io_wake(struct vnet *d)
 		(void)write(d->wake[1], &b, sizeof(b));
 }
 
-/* The switch's clock: CLOCK_MONOTONIC, nanoseconds. */
-static uint64_t
-now_ns(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
-}
-
 /* The ring lied; vq_wedge() says what that means.  Ours is the net. */
 static void
 wedge(struct vm *vm, struct vnet *d, const char *what)
@@ -432,7 +422,7 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 			    iov);
 			if (d->kind == VNET_TRUNK) {
 				nr = net_switch_up(&d->sw, ports, iov,
-				    (int)cnt, now_ns());
+				    (int)cnt, vmm_now_ns());
 				if (nr == 0)
 					break;	/* the chain stays posted */
 			} else {
@@ -863,7 +853,7 @@ ctl_take(struct vm *vm, struct vnet *d)
 	uint32_t	tag;
 	int		link;
 
-	if (net_switch_ctl(&d->sw, d->tap_fd, now_ns(), &link, &tag) == 0) {
+	if (net_switch_ctl(&d->sw, d->tap_fd, vmm_now_ns(), &link, &tag) == 0) {
 		/* The uplink's carrier: to its own thread, which applies it. */
 		if (link != -1 && vnets[1].enabled) {
 			__atomic_store_n(&vnets[1].link_want,
@@ -992,7 +982,7 @@ io_thread(void *arg)
 		to = -1;
 		if (d->kind == VNET_TRUNK)
 			to = net_switch_poll(&d->sw, pfd + 2, d->rx_armed,
-			    now_ns());
+			    vmm_now_ns());
 		pthread_mutex_unlock(&d->mtx);
 
 		pfd[0].revents = pfd[1].revents = 0;

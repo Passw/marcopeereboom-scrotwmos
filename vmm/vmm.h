@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -89,6 +90,16 @@ struct vm {
 };
 
 extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
+
+/* CLOCK_MONOTONIC in ns: the devices' buckets and deadlines. */
+static inline uint64_t
+vmm_now_ns(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
+}
 
 /*
  * Translate a guest physical range.  NULL means the guest lied: this

@@ -335,16 +335,6 @@ trk_said(int strikes)
 		    ++strikes, GFXVM_STRIKES);
 }
 
-/* The clock, for the ports' buckets and the MAPX deadlines. */
-static uint64_t
-now_ns(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
-}
-
 /*
  * Push guest bytes out of a port without blocking.  Returns the count
  * taken; 0 means the peer is full and the chain parks until POLLOUT.
@@ -377,7 +367,7 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 	if (port == VCON_TRUNK) {
 		strikes = trk.strikes;
 		fseq = trk.fseq;
-		(void)vgt_down(&trk, p, n, now_ns());
+		(void)vgt_down(&trk, p, n, vmm_now_ns());
 		trk_said(strikes);
 		/*
 		 * A MAPX sent, or one owed till vmm-gfx has its G: its
@@ -999,7 +989,7 @@ trk_fill(struct vm *vm, struct pollfd *pfd)
 			skip = 0;
 			cnt++;
 		}
-		n = vgt_up(&trk, pfd, iov, (int)cnt, now_ns());
+		n = vgt_up(&trk, pfd, iov, (int)cnt, vmm_now_ns());
 		if (n <= 0)
 			break;
 		irq |= trk_wrote(vm, (uint64_t)n);
@@ -1025,7 +1015,7 @@ trk_ctl_take(struct vm *vm)
 {
 	uint32_t	slot;
 
-	if (vgt_ctl(&trk, vc.trk_ctl, now_ns(), &slot) == 0)
+	if (vgt_ctl(&trk, vc.trk_ctl, vmm_now_ns(), &slot) == 0)
 		return;
 	switch (errno) {
 	case EAGAIN:
@@ -1324,10 +1314,10 @@ io_thread(void *arg)
 			if (vgt_pending(&trk))
 				trk_fill(vm, NULL);
 			ready = trk_ready(vm);
-			to = vgt_poll(&trk, pfd + 3, ready, now_ns());
+			to = vgt_poll(&trk, pfd + 3, ready, vmm_now_ns());
 			/* The frame channels; the first request's deadline. */
 			fto = vgt_frame_poll(&trk, pfd + 3 + GFXVM_SLOTS,
-			    now_ns());
+			    vmm_now_ns());
 			if (fto != -1 && (to == -1 || fto < to))
 				to = fto;
 		}
@@ -1341,7 +1331,7 @@ io_thread(void *arg)
 			/* Each reply and EXPORT; each request's deadline. */
 			pthread_mutex_lock(&vc.mtx);
 			strikes = trk.strikes;
-			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, now_ns());
+			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, vmm_now_ns());
 			/* A strike here that ended the trunk: halted now. */
 			trk_halt(vm);
 			/* An EXPORT owed the agent goes now. */
