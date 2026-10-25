@@ -175,9 +175,13 @@ for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
 done
 # And the blob must carry the agent that is on disk: a rebuilt agent
 # that never reached the blob boots a previous-era guest, and every
-# assert about the guest then fails for the wrong reason.
-if [ "$ROOT/build/agent/scrotwmd" -nt "$ROOT/build/kernel/.indexed-guest-std" ]; then
-	skip "the blob is older than the agent (make kernel)"
+# assert about the guest then fails for the wrong reason.  By bytes:
+# the agent rule touches an agent it found unchanged, and the blob's
+# /init is copied only when its bytes change, mtime kept (Makefile).
+cmp -s "$ROOT/build/agent/scrotwmd" "$ROOT/build/kernel/init" ||
+    skip "the blob's /init is not the agent (make kernel)"
+if [ "$ROOT/build/kernel/init" -nt "$ROOT/build/kernel/.indexed-guest-std" ]; then
+	skip "the blob is older than its /init (make kernel)"
 fi
 [ -x "$SWM_WL" ] || skip "no swm-wl"
 
