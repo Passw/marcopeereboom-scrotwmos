@@ -1281,7 +1281,7 @@ glibc-root-mirror: musl-root-mirror | $(GLIBC_ROOT_DONE)
 	    b=$$($(call root_base,$(GLIBCROOT),)) && [ "$$b" = "$$m" ] || { \
 	    [ -z "$$b" ] || echo "glibc-root: made from $$b, the musl root" \
 	    "from $$m" >&2; echo "glibc-root: make it again from empty," \
-	    "from the musl root's mirror: remove $(GLIBC_ROOT_DONE), then" \
+	    "from the musl root's mirror: sudo rm $(GLIBC_ROOT_DONE), then" \
 	    "make glibc-root MIRROR=$${m:-<the musl root's>}" >&2; exit 1; }; \
 	$(call mirror_other,glibc-root)
 
@@ -1353,7 +1353,7 @@ CLC_WHICH = ms= gs= n=; mp=$${m\#\#*pkgs=}; mp=$${mp%% *}; \
 	    "musl-root MIRROR=$(MIRROR))" >&2; }; \
 	[ -z "$$gs" ] || [ "$$gp" = "$$gs" ] || { n=1; echo "glibc-root:" \
 	    "the glibc root's CLC packages are not MIRROR's ($(MIRROR):" \
-	    "$$gs): make it from MIRROR again (remove $(GLIBC_ROOT_DONE)," \
+	    "$$gs): make it from MIRROR again (sudo rm $(GLIBC_ROOT_DONE)," \
 	    "then make glibc-root MIRROR=$(MIRROR))" >&2; }; \
 	if [ -n "$$n" ] || [ -z "$$ms" ] || [ -z "$$gs" ]; then :; \
 	elif [ "$$ms" != "$$gs" ]; then echo "glibc-root: both roots are" \
@@ -2141,9 +2141,13 @@ $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
 # (make pkg, after the kernels it carries), the signed release, then the
 # install media.  sudo -n: the media build loop-mounts.  RELEASE_KEY,
 # RELEASE_SEC and INSTALLER_SEC as make release and make install-media
-# take them; the TEST keys when RELEASE_KEY is not given.
+# take them; the TEST keys when RELEASE_KEY is not given.  The build
+# roots are held first, before any kernel (.WAIT): each from one mirror,
+# the glibc root from the musl root's, their CLC tools the same, each
+# refusal naming the command that mends it (CLC_SAME).  The package
+# needs both, and a stale or mixed pair failed only after the kernels.
 MEDIA_KEY = $(or $(RELEASE_KEY),test)
-media: all vmm swmtool kernel
+media: $(CLC_SAME) .WAIT all vmm swmtool kernel
 	$(MAKE) pkg
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) release
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) install-media
