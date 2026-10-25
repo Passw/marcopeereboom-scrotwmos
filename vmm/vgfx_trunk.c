@@ -73,7 +73,7 @@
 #include "vmm/vgpu_trunk.h"
 #include "vmm/vgpu_frame.h"
 #include "vmm/virtio_mmio.h"			/* VGPU_RESP_OK_NODATA */
-#include "lib/libsession/net_switch.h"	/* net_sock_ok, net_bucket_* */
+#include "lib/libsession/net_switch.h"	/* net_sock_ok, net_bucket_*, net_iov_* */
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -97,42 +97,6 @@ _Static_assert(HEAD >= sizeof(struct vgw_capset) &&
     HEAD >= sizeof(struct vgw_submit),
     "vgw_check reads past the head");
 
-static uint64_t
-iov_total(const struct iovec *v, int cnt)
-{
-	uint64_t	n = 0;
-	int		i;
-
-	for (i = 0; i < cnt; i++)
-		n += v[i].iov_len;
-	return (n);
-}
-
-/* The pieces of v from off, len bytes at most, into out: their count. */
-static int
-iov_slice(const struct iovec *v, int cnt, uint64_t off, uint64_t len,
-    struct iovec *out)
-{
-	uint64_t	k;
-	int		i, n = 0;
-
-	for (i = 0; i < cnt && len > 0; i++) {
-		if (off >= v[i].iov_len) {
-			off -= v[i].iov_len;
-			continue;
-		}
-		k = v[i].iov_len - off;
-		if (k > len)
-			k = len;
-		out[n].iov_base = (uint8_t *)v[i].iov_base + off;
-		out[n].iov_len = (size_t)k;
-		n++;
-		len -= k;
-		off = 0;
-	}
-	return (n);
-}
-
 /*
  * len bytes of buf, at most IN_MAX, into v at off, wherever the segments
  * cut them: each piece a byte at least.
@@ -145,7 +109,7 @@ iov_in(const struct iovec *v, int cnt, uint64_t off, const void *buf,
 	const uint8_t	*b = buf;
 	int		n, i;
 
-	n = iov_slice(v, cnt, off, len, piece);
+	n = net_iov_slice(v, cnt, off, len, piece);
 	for (i = 0; i < n; i++) {
 		memcpy(piece[i].iov_base, b, piece[i].iov_len);
 		b += piece[i].iov_len;
@@ -561,7 +525,7 @@ up_port(struct vgt_trunk *t, struct vgt_port *p, struct pollfd *pfd,
 		return (0);	/* spent since the poll */
 	iov[0].iov_base = head;
 	iov[0].iov_len = sizeof(head);
-	cnt = 1 + iov_slice(dst, dstcnt, sizeof(h) + HEAD, VGT_MSG_MAX - HEAD,
+	cnt = 1 + net_iov_slice(dst, dstcnt, sizeof(h) + HEAD, VGT_MSG_MAX - HEAD,
 	    iov + 1);
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = iov;
@@ -615,7 +579,7 @@ vgt_up(struct vgt_trunk *t, struct pollfd *pfd, const struct iovec *dst,
 	ssize_t		n;
 	unsigned	k, i;
 
-	if (dstcnt > UP_SEGS || iov_total(dst, dstcnt) < VGT_REC_MAX) {
+	if (dstcnt > UP_SEGS || net_iov_total(dst, dstcnt) < VGT_REC_MAX) {
 		errno = EINVAL;
 		return (-1);
 	}

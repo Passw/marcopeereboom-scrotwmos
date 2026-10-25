@@ -278,6 +278,16 @@ int	net_sock_take_none(int fd);
 int	net_frame_tagged(const struct iovec *v, int cnt, uint64_t off);
 
 /*
+ * A chain's bytes, summed in 64 bits; and the pieces of v that cover
+ * [off, off + len) into out, each a byte at least and from a segment of
+ * its own, so at most min(cnt, len): their count.  The caller has proved
+ * v holds off + len bytes.
+ */
+uint64_t net_iov_total(const struct iovec *v, int cnt);
+int	net_iov_slice(const struct iovec *v, int cnt, uint64_t off,
+	    uint64_t len, struct iovec *out);
+
+/*
  * A byte bucket, the switch's ports' and the gfx VM's trunk's
  * (vmm/vgpu_trunk.h): tokens topped up at rate bytes a second to burst,
  * for the time since *stamp, which the refill moves; debt is the most a

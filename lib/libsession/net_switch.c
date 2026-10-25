@@ -52,8 +52,8 @@ _Static_assert((ETH_FRAME_LEN + 1ULL) * 1000 <= INT_MAX,
     "the longest token wait must fit the poll timeout");
 
 /* The bytes of a chain, summed in 64 bits: a segment may be huge. */
-static uint64_t
-iov_total(const struct iovec *v, int cnt)
+uint64_t
+net_iov_total(const struct iovec *v, int cnt)
 {
 	uint64_t	total = 0;
 	int		i;
@@ -69,8 +69,8 @@ iov_total(const struct iovec *v, int cnt)
  * and comes from its own segment, so there are at most min(cnt, len).
  * Returns the count.
  */
-static int
-iov_slice(const struct iovec *v, int cnt, uint64_t off, uint64_t len,
+int
+net_iov_slice(const struct iovec *v, int cnt, uint64_t off, uint64_t len,
     struct iovec *out)
 {
 	uint64_t	take;
@@ -101,7 +101,7 @@ iov_out(const struct iovec *v, int cnt, uint64_t off, uint8_t *buf,
 	struct iovec	piece[HDR_LEN];
 	int		i, n;
 
-	n = iov_slice(v, cnt, off, len, piece);
+	n = net_iov_slice(v, cnt, off, len, piece);
 	for (i = 0; i < n; i++) {
 		memcpy(buf, piece[i].iov_base, piece[i].iov_len);
 		buf += piece[i].iov_len;
@@ -115,7 +115,7 @@ tag_in(const struct iovec *v, int cnt, const uint8_t tag[NET_SWITCH_TAGLEN])
 	struct iovec	piece[NET_SWITCH_TAGLEN];
 	int		i, n;
 
-	n = iov_slice(v, cnt, NET_SWITCH_MACS, NET_SWITCH_TAGLEN, piece);
+	n = net_iov_slice(v, cnt, NET_SWITCH_MACS, NET_SWITCH_TAGLEN, piece);
 	for (i = 0; i < n; i++) {
 		memcpy(piece[i].iov_base, tag, piece[i].iov_len);
 		tag += piece[i].iov_len;
@@ -723,7 +723,7 @@ net_switch_up(struct net_switch *sw, struct pollfd *pfd,
 	int		cnt;
 
 	if (dstcnt > NET_SWITCH_SEGS ||
-	    iov_total(dst, dstcnt) < NET_SWITCH_TRUNK_MAX) {
+	    net_iov_total(dst, dstcnt) < NET_SWITCH_TRUNK_MAX) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -732,8 +732,8 @@ net_switch_up(struct net_switch *sw, struct pollfd *pfd,
 	 * a larger message truncates and says so.  The segment the gap cuts
 	 * yields a piece on each side: cnt + 1 at most.
 	 */
-	cnt = iov_slice(dst, dstcnt, 0, NET_SWITCH_MACS, iov);
-	cnt += iov_slice(dst, dstcnt, HDR_LEN,
+	cnt = net_iov_slice(dst, dstcnt, 0, NET_SWITCH_MACS, iov);
+	cnt += net_iov_slice(dst, dstcnt, HDR_LEN,
 	    ETH_FRAME_LEN - NET_SWITCH_MACS, iov + cnt);
 
 	for (k = 0; k < NET_SWITCH_PORTS; k++) {
@@ -765,7 +765,7 @@ net_switch_down(struct net_switch *sw, const struct iovec *src, int srccnt)
 		sw->trunk_bad++;
 		return;
 	}
-	len = iov_total(src, srccnt);
+	len = net_iov_total(src, srccnt);
 	if (len < ETH_HLEN + NET_SWITCH_TAGLEN || len > NET_SWITCH_TRUNK_MAX) {
 		sw->trunk_bad++;
 		return;
@@ -789,7 +789,7 @@ net_switch_down(struct net_switch *sw, const struct iovec *src, int srccnt)
 	}
 	iov[0].iov_base = hdr;
 	iov[0].iov_len = NET_SWITCH_MACS;
-	cnt = 1 + iov_slice(src, srccnt, HDR_LEN, len - HDR_LEN, iov + 1);
+	cnt = 1 + net_iov_slice(src, srccnt, HDR_LEN, len - HDR_LEN, iov + 1);
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = iov;
 	msg.msg_iovlen = (size_t)cnt;
