@@ -7240,6 +7240,12 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	output_modeset_due(wlo);
 	output_config_due();
 	output_scanout_gate(wlo, scene_output);
+	/*
+	 * The cursor's tag, if the session that has the keyboard changed
+	 * (wl_cursor.c): a focus or dom0's input taken or given back each
+	 * damage a frame, so none goes by unseen, the screen's frames too.
+	 */
+	cursor_tag_refresh();
 	/* The screen VM's SCENE of this output, when it is up (wl_screen.c). */
 	screen_frame(wlo->wlr_output);
 	/*
@@ -7255,12 +7261,6 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		return;
 	}
 	output_scene_back(wlo, scene_output);
-	/*
-	 * The cursor's tag, if the session that has the keyboard changed
-	 * (wl_cursor.c): a focus or dom0's input taken or given back each
-	 * damage a frame, so none goes by unseen.
-	 */
-	cursor_tag_refresh();
 
 	/*
 	 * Query the tearing control hint for the focused surface.
