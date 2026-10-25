@@ -933,17 +933,21 @@ MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
 MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 
-# $(2), run as root in the build root $(1) (the musl root, or the glibc
-# root below), this tree at /scrotwmos and the kernel's /dev, /proc and
-# /sys bound in, as the build has always had them.  Each bind is made
+# $(2), run in the build root $(1) (the musl root, or the glibc root
+# below), this tree at /scrotwmos and the kernel's /dev, /proc and /sys
+# bound in, as the build has always had them.  Each bind is made
 # private, so nothing mounted under it reaches the host.  The trap is
 # armed before the first bind and each bind noted as it is made, so a
-# failure part way unbinds them all: a bind of the live tree left behind
-# would let the next root operation write through it into the checkout.
-# A bind already there is another build's, running in the same root, or
-# a crashed run's: refused, never built against.  One build in a root at
-# a time.
+# failure part way unbinds them all.  A bind already there is another
+# build's, running in the same root, or a crashed run's: refused, never
+# built against.  One build in a root at a time.
+# The build is upstream's code, every pin's build files and tools, so it
+# runs as BUILD_UID, a uid of no one's on the host, never root, and the
+# tree is bound read-only: one hostile package or tarball cannot rewrite
+# the pins, the checks or the checkout.  It writes only $(3), the tree's
+# own directory in the root, made its own first.
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
+BUILD_UID = 400000
 root_chroot = sudo -n sh -euc ' \
 	mounted=; \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
@@ -960,9 +964,14 @@ root_chroot = sudo -n sh -euc ' \
 		mounted="$$d $$mounted"; \
 		mount --make-private "$$d"; \
 	done; \
-	chroot "$$1" /bin/sh -euc "unset LD_PRELOAD; cd /scrotwmos; $$3"' \
-	sh $(1) $(CURDIR) '$(2)'
-musl_chroot = $(call root_chroot,$(MUSLROOT),$(1))
+	mount -o remount,bind,ro "$$1/scrotwmos"; \
+	install -d "$$1$$4"; \
+	chown -R -h $(BUILD_UID):$(BUILD_UID) "$$1$$4"; \
+	chroot --userspec=$(BUILD_UID):$(BUILD_UID) \
+	    --groups=$(BUILD_UID) "$$1" /bin/sh -euc "unset LD_PRELOAD; \
+	    export HOME=/tmp; cd /scrotwmos; $$3"' \
+	sh $(1) $(CURDIR) '$(2)' $(3)
+musl_chroot = $(call root_chroot,$(MUSLROOT),$(1),$(MUSL_TBD))
 
 # The root: the toolchain, and the build deps of mk/agent.mk's musl stack (the
 # stack itself is built from source into the prefix).  base-files lays the
@@ -980,7 +989,7 @@ MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 # what turns OpenCL C into SPIR-V; and glslang, which turns the GLSL of
 # the Vulkan runtime anv links into SPIR-V.  None of it is linked into
 # dom0, but what it makes is (iris's and anv's shaders, pinned and
-# checked), and it runs as root in this root, as every build here does.
+# checked), and it runs in this root as BUILD_UID, as every build here does.
 # The glibc root has them too, for the overlay's iris (below).  The
 # translator's major must be LLVM's.
 CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
@@ -1155,7 +1164,7 @@ MUSL_PREFIX_GONE := $(if $(wildcard $(MUSL_PREFIX_DONE)),$(shell sh \
 	'$$1 ~ /^[a-z]/ { print $$1 }' bin/swm-wl/upstream)))
 # What mesa_clc, vtn_bindgen2 and glslangValidator made for iris and anv,
 # checked again here, out of the root, with the host's sha256sum: the
-# root built it as root, and its own tools are its word.  That no output
+# root's build made it, and its own tools are its word.  That no output
 # is missing from the list, mk/agent.mk checks.
 MESA_BUILD = $(MUSLPREFIX)/src/mesa-$(shell awk '$$1 == "mesa" \
 	{ print $$2 }' bin/swm-wl/upstream)/build-static
@@ -1320,7 +1329,7 @@ clc_pkgver = $(shell l=; for p in $(CLC_PKGS); do \
 	[ -n "$$v" ] || exit 0; l=$$l$${l:+,}$$v; done; printf '%s' "$$l")
 clc_host = $(call root_chroot,$(1),make -s -f mk/agent.mk \
 	BUILDDIR=$(2) ONLY_PINS=mesa CLC_PKGVER=$(call clc_pkgver,$(1)) \
-	clc-host)
+	clc-host,$(3))
 # The two lines, $$m the musl root's and $$g the glibc root's, written
 # out; then a field with no value in either is refused, naming it, and
 # so is each field whose value is not the other root's, with both
@@ -1389,10 +1398,10 @@ CLC_CHECK = $(CLC_CMP) || { $(CLC_WHICH); exit 1; }
 CLC_SAME = $(GLIBCROOT).clc-host
 $(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) \
     glibc-root-mirror
-	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_PBD))) || { echo \
+	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_PBD),$(MUSL_TBD))) || { echo \
 	    "glibc-root: the musl root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
-	g=$$($(call clc_host,$(GLIBCROOT),$(GLIBC_PBD))) || { echo \
+	g=$$($(call clc_host,$(GLIBCROOT),$(GLIBC_PBD),$(GLIBC_TBD))) || { echo \
 	    "glibc-root: the glibc root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
 	$(CLC_CHECK); \
@@ -1408,7 +1417,7 @@ $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
     bin/swm-wl/upstream | $(CLC_SAME)
 	sudo -n rm -f $@
 	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
-	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT))
+	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT),$(GLIBC_TBD))
 	test -s $(GLIBCPREFIX)/prefix/lib/libdrm.a
 
 glibc-root: $(GLIBC_DRM)
@@ -1438,7 +1447,7 @@ $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
 	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
 	sudo -n install -m 0644 $(GLIBC_MANIFEST) \
 	    $(GLIBCPREFIX)/glibc-root.manifest
-	$(call root_chroot,$(GLIBCROOT),$(NCTX_AGENT))
+	$(call root_chroot,$(GLIBCROOT),$(NCTX_AGENT),$(GLIBC_TBD))
 	test -s $(NCTX_OUT)/$(NCTX_CPIO)
 	cmp -s $(GLIBC_MANIFEST) $(NCTX_OUT)/$(NCTX_MAN)
 	sudo -n touch $@
@@ -1511,7 +1520,8 @@ $(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
 GPUCOMP_BD = $(GLIBC_TBD)/compositor
 GPUCOMP = $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd
 gpu-compositor: $(GLIBC_ROOT_DONE)
-	$(call root_chroot,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) scrotwmd)
+	$(call root_chroot,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) \
+	    scrotwmd,$(GLIBC_TBD))
 	test -x $(GPUCOMP)
 	mkdir -p $(GPUFW_DIR)
 	cmp -s $(GPUCOMP) $(GPUFW_DIR)/scrotwmd || \
@@ -1858,7 +1868,7 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # (mesa-links.sh); the native-context backend comes with iris, and runs
 # only on a virtio_gpu device, which dom0 never renders on.  The VMM's
 # filter kills it on mmap: its heap is the brk heap, and musl's
-# allocator, which maps, is not in it at all.  Built as root in the
+# allocator, which maps, is not in it at all.  Built as BUILD_UID in the
 # chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
     $(DOM0_VER_STAMP) scripts/mesa-links.sh

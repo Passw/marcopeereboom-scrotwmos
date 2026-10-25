@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=90
+PLAN=91
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -973,6 +973,24 @@ else
 			pass "a bind under the root refuses its removal"
 		fi
 	fi
+	# A build in the root runs as BUILD_UID, never root: the tree
+	# bound read-only, the tree's own directory in the root its own.
+	_ro=$(cd "$ROOT" && make -s --eval 'rc-probe: ; @$(call \
+	    root_chroot,$(GLIBCROOT),id -u; ! touch .rc-probe 2>/dev/null \
+	    && touch $(GLIBC_TBD)/.rc-probe && echo ro,$(GLIBC_TBD))' \
+	    rc-probe 2> "$WORK/rc-probe.err")
+	_rt=$(mkvar GLIBC_TBD)
+	if [ "$_ro" = "$(printf '%s\nro' "$(mkvar BUILD_UID)")" ] &&
+	    [ ! -e "$ROOT/.rc-probe" ] &&
+	    [ "$(sudo -n stat -c %u "$GROOT$_rt/.rc-probe")" = \
+	    "$(mkvar BUILD_UID)" ]; then
+		pass "a build in the root runs as BUILD_UID, the tree read-only"
+	else
+		echo "    $_ro" | sed 's/^/    /'
+		sed 's/^/    /' "$WORK/rc-probe.err"
+		fail "a build in the root runs as root, or writes the tree"
+	fi
+	sudo -n rm -f "$GROOT$_rt/.rc-probe"
 	# A pin no mirror serves: make fails and names the glibc the mirror
 	# serves, the root's stamp is gone, the old root is there with glibc
 	# the pin and no half-made root beside it; then the pin as it was
