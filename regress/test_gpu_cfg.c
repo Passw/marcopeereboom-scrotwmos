@@ -17,9 +17,7 @@
 /*
  * test_gpu_cfg: the gate's config-space reader (gpu_cfg_bridge) on fake
  * config files, and check 8's command line word.  Built with UBSan
- * trapping, so a read past the reader's buffer stops the test.  Built
- * again as the measure's test build (test_gpu_cfg_shared): its shared
- * paths' rule.
+ * trapping, so a read past the reader's buffer stops the test.
  */
 
 #include "lib/libsession/gpu.h"
@@ -247,26 +245,6 @@ cmdline_legs(void)
 	check(gpu_cmdline_noats(NULL) == 0, "no command line");
 }
 
-/*
- * The shared paths' rule as this build has it (gpu_shared): a failed gate
- * holds them off; the test build says the gate and goes on, a trip still
- * taking them off.  Every case of the shipped rule: test_session.
- */
-static void
-shared_legs(void)
-{
-#ifdef SWM_GPU_SHARED_TEST
-	check(gpu_shared(1, 0, 0) == 1 && gpu_shared(1, 1, 0) == 1,
-	    "test build: a failed gate does not hold the paths off");
-	check(gpu_shared(1, 0, 1) == 0 && gpu_shared(1, 1, 1) == 0,
-	    "test build: a trip takes them off");
-	check(gpu_shared(0, 1, 0) == 0, "test build: off in the code, off");
-#else
-	check(gpu_shared(1, 0, 0) == 0 && gpu_shared(1, 1, 0) == 1,
-	    "a failed gate holds the paths off");
-#endif
-}
-
 int
 main(void)
 {
@@ -281,7 +259,6 @@ main(void)
 	printf("the gate's config reader and check 8's word:\n");
 	reader_legs();
 	cmdline_legs();
-	shared_legs();
 	(void)snprintf(path, sizeof(path), "%s/config", dir);
 	(void)unlink(path);
 	(void)snprintf(path, sizeof(path), "%s/cmdline", dir);

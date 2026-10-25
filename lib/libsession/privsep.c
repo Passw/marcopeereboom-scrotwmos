@@ -6570,12 +6570,7 @@ monitor_hang_gate(void)
 		monitor_hang_gate_ok = 1;
 		return;
 	}
-#ifdef SWM_GPU_SHARED_TEST
-	warnx("gpu: the gate fails: %s; the GPU_SHARED_TEST build goes on",
-	    monitor_hang_book.why);
-#else
 	warnx("gpu: shared paths off: %s", monitor_hang_book.why);
-#endif
 	monitor_hang_gate_ok = 0;
 }
 
