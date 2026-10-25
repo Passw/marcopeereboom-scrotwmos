@@ -60,6 +60,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1826,19 +1827,27 @@ test_rescue_ok(void)
  * that runs both, back to back, keeping CAP_NET_ADMIN -- the net VM's
  * agent -- ends with it alone in its permitted, effective and bounding
  * sets, nothing inheritable, no_new_privs set; kept nothing, it ends
- * with none.  Read from /proc/self/status in the child, which reports
- * by its exit status.
+ * with none.  Kept through an exec by a child that is not root, as the
+ * screen's vmm-gfx keeps CAP_SYS_NICE (session_caps_ambient, in place of
+ * phase 2 after the uid change): it inheritable and ambient as well.
+ * Read from /proc/self/status in the child, which reports by its exit
+ * status.
  */
 static int
-caps_child(uint64_t keep)
+caps_child(uint64_t keep, int amb)
 {
 	char		 line[128];
 	FILE		*f;
 	unsigned long long v;
 	int		 bad = 0, seen = 0;
 
-	if (session_caps_drop_phase1(keep) != 0 ||
-	    session_caps_drop_phase2(keep) != 0)
+	if (session_caps_drop_phase1(keep) != 0)
+		return (2);
+	if (amb && (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 ||
+	    setgid(65534) != 0 || setuid(65534) != 0 ||
+	    session_caps_ambient(keep) != 0))
+		return (2);
+	if (!amb && session_caps_drop_phase2(keep) != 0)
 		return (2);
 	if ((f = fopen("/proc/self/status", "re")) == NULL)
 		return (3);
@@ -1850,7 +1859,7 @@ caps_child(uint64_t keep)
 			seen++;
 		} else if (sscanf(line, "CapInh: %llx", &v) == 1 ||
 		    sscanf(line, "CapAmb: %llx", &v) == 1) {
-			bad |= v != 0;
+			bad |= v != (amb ? keep : 0);
 			seen++;
 		} else if (sscanf(line, "NoNewPrivs: %llu", &v) == 1) {
 			bad |= v != 1;
@@ -1864,7 +1873,8 @@ caps_child(uint64_t keep)
 static void
 test_caps_keep(void)
 {
-	static const uint64_t	keeps[] = { 1ULL << 12, 0 };	/* NET_ADMIN */
+	/* NET_ADMIN; none; SYS_NICE through an exec, not root. */
+	static const uint64_t	keeps[] = { 1ULL << 12, 0, 1ULL << 23 };
 	pid_t			pid;
 	size_t			i;
 	int			st;
@@ -1876,14 +1886,17 @@ test_caps_keep(void)
 		if ((pid = fork()) == -1)
 			FAIL("caps keep: fork");
 		if (pid == 0)
-			exit(caps_child(keeps[i]));
+			exit(caps_child(keeps[i], i == 2));
 		ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 		    WEXITSTATUS(st) == 0, i == 0 ? "caps keep: CAP_NET_ADMIN "
 		    "alone, permitted, effective, bounding; none inheritable" :
-		    "caps keep: nothing kept, nothing left");
+		    i == 1 ? "caps keep: nothing kept, nothing left" :
+		    "caps keep: CAP_SYS_NICE alone, not root, inheritable "
+		    "and ambient too");
 	}
 	tests_passed++;
-	printf("PASS: caps keep: one capability kept, or none\n");
+	printf("PASS: caps keep: one capability kept, or none, or through "
+	    "an exec\n");
 }
 
 /*

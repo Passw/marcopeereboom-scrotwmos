@@ -59,9 +59,10 @@ int	session_caps_drop_phase2(uint64_t keep);
 /*
  * A process that is not root keeps a capability through an exec only in
  * its ambient set, which takes one that is both permitted and
- * inheritable.  After phase 2, run with keep and PR_SET_KEEPCAPS set
- * before the identity change, so permitted still holds keep: inheritable
- * set to keep, then each kept one raised in the ambient set.  The screen's
+ * inheritable.  In place of phase 2, with PR_SET_KEEPCAPS set before
+ * the identity change, so permitted still holds keep: phase 2's sets
+ * with inheritable set to keep too, then each kept one raised in the
+ * ambient set.  The screen's
  * vmm-gfx and its CAP_SYS_NICE (doc/design-gfx-all-vm.md, decision 11).
  * 0, or -1 with errno set.
  */

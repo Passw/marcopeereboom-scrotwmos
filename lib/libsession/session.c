@@ -5401,8 +5401,8 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		if (setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
-		if (session_caps_drop_phase2(ckeep) != 0 || (ckeep != 0 &&
-		    session_caps_ambient(ckeep) != 0))
+		if ((ckeep != 0 ? session_caps_ambient(ckeep) :
+		    session_caps_drop_phase2(0)) != 0)
 			_exit(SESSION_EXIT_CAPS);
 	} else if (!cfg->rescue) {
 		/* A rescue session keeps every capability: its power. */
