@@ -4546,10 +4546,15 @@ run_file_put(const char *path, const char *line)
  * A container on the switch has its gateway as its resolver (a rule
  * of the net design): "nameserver <gateway>" in a file of its own /run
  * (a tmpfs of its mount namespace: nothing in dom0), bound read-only at
- * /etc/resolv.conf.  A resolv.conf that is a link into /run --
- * systemd-resolved's -- gets the file made where it points, in that same
- * tmpfs, as a VM's PID 1 does (resolv_bind); a link anywhere else, or no
- * resolv.conf, is refused.  Called after pivot_root, on the fresh /run and
+ * /etc/resolv.conf.  A container on the host's network, BYOL's
+ * (net_trunk_nat_path), has the host's resolver: the
+ * host's /etc/resolv.conf, found through OLD_ROOT as the host finds it (a
+ * link resolved in the host's root, not the session's), cloned and bound
+ * read-only in the same place; the host's changes made in place show.  A
+ * resolv.conf that is a link into /run -- systemd-resolved's -- gets the
+ * file made where it points, in that same tmpfs, as a VM's PID 1 does
+ * (resolv_bind); a link anywhere else, or no resolv.conf, is refused.
+ * Called after pivot_root, OLD_ROOT still there, on the fresh /run and
  * before any mount of the compositor's: nothing on either path is its,
  * and a nat container's mounts never reach /run or /etc/resolv.conf
  * (session_config_validate).  0, or -1.
@@ -4557,19 +4562,27 @@ run_file_put(const char *path, const char *line)
 static int
 container_resolver(const struct session_config *cfg)
 {
-	struct net_tap	nt;
-	struct stat	st;
-	char		line[64], link[SESSION_PATH_MAX];
-	char		path[SESSION_PATH_MAX];
-	char		*p;
-	ssize_t		n;
+	struct mount_attr	attr;
+	struct open_how		how;
+	struct net_tap		nt;
+	struct stat		st;
+	const char		*place = "/etc/resolv.conf";
+	char			line[64], link[SESSION_PATH_MAX];
+	char			path[SESSION_PATH_MAX];
+	char			*p;
+	ssize_t			n;
+	int			rfd, hfd, cfd = -1, dfd = -1, rv = -1;
 
-	if (net_tap_plan(cfg->net_tag, &nt) != 0 ||
-	    lstat("/etc/resolv.conf", &st) != 0)
+	if (lstat("/etc/resolv.conf", &st) != 0)
 		return (-1);
-	(void)snprintf(line, sizeof(line), "nameserver %u.%u.%u.%u\n",
-	    nt.host_addr >> 24 & 0xff, nt.host_addr >> 16 & 0xff,
-	    nt.host_addr >> 8 & 0xff, nt.host_addr & 0xff);
+	line[0] = '\0';
+	if (cfg->net == SESSION_NET_SWITCH) {
+		if (net_tap_plan(cfg->net_tag, &nt) != 0)
+			return (-1);
+		(void)snprintf(line, sizeof(line), "nameserver %u.%u.%u.%u\n",
+		    nt.host_addr >> 24 & 0xff, nt.host_addr >> 16 & 0xff,
+		    nt.host_addr >> 8 & 0xff, nt.host_addr & 0xff);
+	}
 	if (S_ISLNK(st.st_mode)) {
 		if ((n = readlink("/etc/resolv.conf", link,
 		    sizeof(link))) <= 0 || (size_t)n == sizeof(link))
@@ -4589,17 +4602,54 @@ container_resolver(const struct session_config *cfg)
 				return (-1);
 			*p = '/';
 		}
-		return (run_file_put(path, line));
-	}
-	if (!S_ISREG(st.st_mode) ||
-	    (mkdir("/run/swm", 0755) != 0 && errno != EEXIST) ||
-	    run_file_put("/run/swm/resolv.conf", line) != 0 ||
-	    mount("/run/swm/resolv.conf", "/etc/resolv.conf", NULL, MS_BIND,
-	    NULL) != 0 ||
-	    mount(NULL, "/etc/resolv.conf", NULL, MS_BIND | MS_REMOUNT |
-	    MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
+		/* The gateway's line, or the place the host's goes on. */
+		if (run_file_put(path, line) != 0)
+			return (-1);
+		if (cfg->net == SESSION_NET_SWITCH)
+			return (0);
+		place = path;
+	} else if (!S_ISREG(st.st_mode))
 		return (-1);
-	return (0);
+	else if (cfg->net == SESSION_NET_SWITCH) {
+		if ((mkdir("/run/swm", 0755) != 0 && errno != EEXIST) ||
+		    run_file_put("/run/swm/resolv.conf", line) != 0 ||
+		    mount("/run/swm/resolv.conf", "/etc/resolv.conf", NULL,
+		    MS_BIND, NULL) != 0 ||
+		    mount(NULL, "/etc/resolv.conf", NULL, MS_BIND | MS_REMOUNT |
+		    MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
+			return (-1);
+		return (0);
+	}
+
+	/* The host's, a regular file in the host's root, onto place. */
+	if ((rfd = open(OLD_ROOT, O_PATH | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) == -1)
+		return (-1);
+	memset(&how, 0, sizeof(how));
+	how.flags = O_PATH | O_CLOEXEC;
+	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
+	hfd = (int)syscall(SYS_openat2, rfd, "etc/resolv.conf", &how,
+	    sizeof(how));
+	(void)close(rfd);
+	if (hfd == -1)
+		return (-1);
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID |
+	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC;
+	if (fstat(hfd, &st) == 0 && S_ISREG(st.st_mode) &&
+	    (cfd = open_tree(hfd, "", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
+	    AT_EMPTY_PATH)) != -1 &&
+	    mount_setattr(cfd, "", AT_EMPTY_PATH, &attr, sizeof(attr)) == 0 &&
+	    (dfd = mount_dst_open(place, 0)) != -1 &&
+	    move_mount(cfd, "", dfd, "", MOVE_MOUNT_F_EMPTY_PATH |
+	    MOVE_MOUNT_T_EMPTY_PATH) == 0)
+		rv = 0;
+	(void)close(hfd);
+	if (cfd != -1)
+		(void)close(cfd);
+	if (dfd != -1)
+		(void)close(dfd);
+	return (rv);
 }
 
 /*
@@ -4652,9 +4702,13 @@ setup_rootfs_inner(const struct session_config *cfg)
 	    MS_NOSUID | MS_NODEV, "mode=0755,size=16m") != 0)
 		return (-1);
 
-	/* A container on the switch: its gateway, its resolver. */
-	if (cfg->kind == SESSION_KIND_CONTAINER &&
-	    cfg->net == SESSION_NET_SWITCH && container_resolver(cfg) != 0)
+	/*
+	 * A container on the switch: its gateway, its resolver; on the
+	 * host's network, the host's.  A rescue session's is its own image's.
+	 */
+	if (cfg->kind == SESSION_KIND_CONTAINER && !cfg->rescue &&
+	    (cfg->net == SESSION_NET_SWITCH || cfg->net == SESSION_NET_HOST) &&
+	    container_resolver(cfg) != 0)
 		return (-1);
 
 	/*

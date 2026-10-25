@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=78
+PLAN=79
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -190,6 +190,8 @@ root_mkdirs "$ROOTFS" .old_root share opt/scrotwmd home/test home/vault \
 NETPROBE_TARGET="${NETPROBE_TARGET:-example.com:443}"
 NT_HOST="${NETPROBE_TARGET%:*}"
 NT_PORT="${NETPROBE_TARGET#*:}"
+# The host's resolver, which a container on the host's network sees.
+HOSTRES=$(sha256sum < /etc/resolv.conf | cut -c1-64)
 NT_IP=$(getent ahostsv4 "$NT_HOST" 2>/dev/null | awk '{print $1; exit}')
 NET_GATE=1
 [ -n "$NT_IP" ] || { NET_GATE=0; NT_IP="192.0.2.1"; }
@@ -393,6 +395,8 @@ program[ntcp]		= /probe/netprobe hosttcp tcp $NT_IP $NT_PORT
 bind[ntcp]		= MOD+F11
 program[emnt]		= /probe/netprobe eph mounts
 bind[emnt]		= MOD+F12
+program[hres]		= sh -c 'grep -q " /etc/resolv.conf ro," /proc/self/mountinfo && [ "\$(sha256sum < /etc/resolv.conf | cut -c1-64)" = $HOSTRES ] && echo HOSTRES-OK || echo HOSTRES-BAD'
+bind[hres]		= MOD+Shift+r
 EOF
 
 unset LD_PRELOAD
@@ -1092,6 +1096,10 @@ if [ "$NET_GATE" = 1 ]; then
 else
 	skip_note "$NETPROBE_TARGET unreachable from host; host-net asserts skipped" 2
 fi
+# Its resolver the host's, bound read-only: the
+# root's own file differs.
+key r alt shift
+wait_marker "] HOSTRES-OK$" "host net: /etc/resolv.conf the host's, read-only"
 
 # Ephemerality by construction: /tmp is a tmpfs.
 key F12 alt
