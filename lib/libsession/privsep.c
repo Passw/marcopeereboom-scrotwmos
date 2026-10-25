@@ -1641,7 +1641,7 @@ handle_net_status(int ctl_fd)
 			out.without++;
 	}
 	out.gen = monitor_trunk.gen;
-	out.fails = monitor_trunk.fails;
+	out.fails = monitor_trunk.rs.fails;
 	if (monitor_trunk.pid != -1) {
 		out.trunk = monitor_trunk.killed ? HELPER_NET_TRUNK_STOP :
 		    monitor_trunk.ready ? HELPER_NET_TRUNK_READY :
@@ -3200,7 +3200,7 @@ reap_sessions(void)
 			 * and its restarts come to the longest wait.
 			 */
 			if (!(quiet && code == ALERT_NET_KILL) &&
-			    (!monitor_trunk.cap_said ||
+			    (!monitor_trunk.rs.cap_said ||
 			    alert_rank(code) >= 2))
 				mon_async_raise(&monitor_alerts, code,
 				    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,

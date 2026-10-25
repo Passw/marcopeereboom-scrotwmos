@@ -63,7 +63,7 @@ mon_screen_due_ms(const struct mon_screen *s, int on, uint64_t now)
 	/* The last start's vmm-gfx reaped first: its name and uid are its. */
 	if (s->pid != -1 || !on || mon_gfx_busy(&s->gfx))
 		return (MON_SCREEN_NOT_DUE);
-	return (now >= s->next_ms ? 0 : s->next_ms - now);
+	return (session_restart_due_ms(&s->rs, now));
 }
 
 int
@@ -132,11 +132,7 @@ mon_screen_started(struct mon_screen *s, pid_t pid, uint64_t now)
 static void
 backoff(struct mon_screen *s, uint64_t now)
 {
-	uint64_t	wait;
-
-	wait = session_backoff(&s->fails, SCREEN_RETRY_MS, SCREEN_BACKOFF_MS);
-	s->next_ms = now + wait;
-	s->at_cap = wait >= SCREEN_BACKOFF_MS;
+	session_restart_end(&s->rs, now, SCREEN_RETRY_MS, SCREEN_BACKOFF_MS);
 }
 
 void
@@ -178,9 +174,7 @@ mon_screen_reaped(struct mon_screen *s, pid_t pid, uint64_t now)
 	/* A screen with no VMM has no use for its GPU. */
 	mon_gfx_kill(&s->gfx);
 	if (!s->took && now - s->start_ms >= SCREEN_STABLE_MS) {
-		s->fails = 0;
-		s->at_cap = 0;
-		s->cap_said = 0;
+		session_restart_lived(&s->rs);
 	}
 	s->pid = -1;
 	s->killed = 0;
@@ -203,10 +197,7 @@ mon_screen_gfx_reaped(struct mon_screen *s, pid_t pid, uint64_t now)
 int
 mon_screen_capped(struct mon_screen *s)
 {
-	if (!s->at_cap || s->cap_said)
-		return (0);
-	s->cap_said = 1;
-	return (1);
+	return (session_restart_capped(&s->rs));
 }
 
 uint64_t

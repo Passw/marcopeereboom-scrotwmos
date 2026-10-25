@@ -336,34 +336,34 @@ test_reap_backoff(void)
 	CHECK(net_trunk_capped(&tr) == 0,
 	    "capped: the first end is not at the longest wait");
 	for (i = 0, said = 0; i < 20; i++) {
-		now = tr.next_ms;
+		now = tr.rs.next_ms;
 		net_trunk_started(&tr, 200, -1, now);
 		(void)net_trunk_reaped(&tr, 200, 0, now + 1);
 		said += net_trunk_capped(&tr);
 	}
-	CHECK(tr.next_ms - (now + 1) == NET_TRUNK_BACKOFF_MS,
+	CHECK(tr.rs.next_ms - (now + 1) == NET_TRUNK_BACKOFF_MS,
 	    "backoff: doubling, capped at NET_TRUNK_BACKOFF_MS");
 	CHECK(said == 1, "capped: said once for twenty ends at the cap");
-	now = tr.next_ms;
+	now = tr.rs.next_ms;
 	net_trunk_started(&tr, 300, -1, now);
 	tr.lived = 1;				/* its READY taken */
 	(void)net_trunk_reaped(&tr, 300, 0, now + NET_TRUNK_STABLE_MS);
-	CHECK(tr.next_ms == now + NET_TRUNK_STABLE_MS + NET_TRUNK_RETRY_MS &&
+	CHECK(tr.rs.next_ms == now + NET_TRUNK_STABLE_MS + NET_TRUNK_RETRY_MS &&
 	    net_trunk_capped(&tr) == 0,
 	    "backoff: a trunk that lived NET_TRUNK_STABLE_MS resets it");
 	for (i = 0, said = 0; i < 20; i++) {
-		now = tr.next_ms;
+		now = tr.rs.next_ms;
 		net_trunk_started(&tr, 400, -1, now);
 		(void)net_trunk_reaped(&tr, 400, 0, now + 1);
 		said += net_trunk_capped(&tr);
 	}
 	CHECK(said == 1, "capped: after a reset, said once again at the cap");
-	now = tr.next_ms;
+	now = tr.rs.next_ms;
 	net_trunk_started(&tr, 500, -1, now);
 	tr.lived = 1;
 	tr.quiet = 1;				/* a take's restart */
 	(void)net_trunk_reaped(&tr, 500, 0, now + NET_TRUNK_STABLE_MS);
-	CHECK(tr.at_cap == 0 && net_trunk_capped(&tr) == 0,
+	CHECK(tr.rs.at_cap == 0 && net_trunk_capped(&tr) == 0,
 	    "backoff: a lived trunk's quiet restart leaves the cap");
 	(void)close(t);
 }
@@ -486,7 +486,7 @@ test_reap_end(void)
 	for (i = 0, said = 0; i < 20; i++) {
 		net_trunk_start_failed(&tr, now);
 		said += net_trunk_capped(&tr);
-		now = tr.next_ms;
+		now = tr.rs.next_ms;
 	}
 	CHECK(said == 1, "capped: starts that failed reach the cap, said once");
 
@@ -497,9 +497,9 @@ test_reap_end(void)
 		now += 2 * NET_TRUNK_STABLE_MS;	/* overdue, well past */
 		(void)net_trunk_reaped(&tr, 600, SIGNALED(SIGKILL), now);
 		said += net_trunk_capped(&tr);
-		now = tr.next_ms;
+		now = tr.rs.next_ms;
 	}
-	CHECK(said == 1 && tr.fails > 0,
+	CHECK(said == 1 && tr.rs.fails > 0,
 	    "backoff: killed before its READY, long lived or not, no reset: "
 	    "the cap comes");
 }
@@ -1380,17 +1380,17 @@ test_quiet(void)
 	uint64_t		now = T0 + 5000;
 
 	net_trunk_init(&tr);
-	tr.fails = 3;
+	tr.rs.fails = 3;
 	net_trunk_started(&tr, 100, -1, T0);
 	tr.quiet = 1;
 	net_trunk_killed(&tr, 1);
 	CHECK(net_trunk_reaped(&tr, 100, SIGNALED(SIGKILL), now) ==
-	    ALERT_NET_KILL && tr.fails == 3 && tr.next_ms == now &&
+	    ALERT_NET_KILL && tr.rs.fails == 3 && tr.rs.next_ms == now &&
 	    tr.quiet == 0, "quiet: a take's restart: no wait, no failure");
 	net_trunk_started(&tr, 101, -1, now);
 	net_trunk_killed(&tr, 1);
 	(void)net_trunk_reaped(&tr, 101, SIGNALED(SIGKILL), now);
-	CHECK(tr.fails == 4 && tr.next_ms > now,
+	CHECK(tr.rs.fails == 4 && tr.rs.next_ms > now,
 	    "quiet: any other kill: a failure, and the wait");
 }
 

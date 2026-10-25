@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/libsession/session.h"	/* struct session_restart */
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
 
@@ -62,10 +63,7 @@ struct mon_screen {
 	uint64_t	gen;		/* + 1 at each start, never 0 */
 	int		killed;		/* killed, not reaped */
 	uint64_t	start_ms;
-	uint64_t	next_ms;	/* no start before */
-	unsigned	fails;		/* ends in a row: the backoff */
-	int		at_cap;		/* the last wait the longest */
-	int		cap_said;	/* said once, until a reset */
+	struct session_restart rs;	/* its wait, said once at the cap */
 	int		took;		/* taken this start: its end resets
 					 * nothing */
 	struct mon_gfx	gfx;		/* its vmm-gfx: pid, end pipe, cg */

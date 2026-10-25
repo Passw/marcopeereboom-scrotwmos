@@ -29,6 +29,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "lib/libsession/session.h"	/* struct session_restart */
 #include "lib/libsession/net_nl.h"		/* struct nl_link */
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 
@@ -80,10 +81,7 @@ struct net_trunk {
 	uint64_t	pend_ms;	/* since the last ADD taken, one
 					 * waits; 0 none */
 	uint64_t	start_ms;	/* when this trunk started */
-	uint64_t	next_ms;	/* no start before */
-	unsigned	fails;		/* ends in a row, for the backoff */
-	int		at_cap;		/* the last wait was the longest */
-	int		cap_said;	/* BACKOFF said; until a reset */
+	struct session_restart rs;	/* its wait; BACKOFF said once */
 	int		lived;		/* READY this start: it may reset */
 	int		link_sent;	/* the carrier this start was sent;
 					 * -1 none */

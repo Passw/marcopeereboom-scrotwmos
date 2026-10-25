@@ -1135,6 +1135,40 @@ session_backoff(unsigned *fails, uint64_t base, uint64_t max)
 	return (wait > max ? max : wait);
 }
 
+void
+session_restart_end(struct session_restart *r, uint64_t now, uint64_t base,
+    uint64_t max)
+{
+	uint64_t	wait;
+
+	wait = session_backoff(&r->fails, base, max);
+	r->next_ms = now + wait;
+	r->at_cap = wait >= max;
+}
+
+void
+session_restart_lived(struct session_restart *r)
+{
+	r->fails = 0;
+	r->at_cap = 0;
+	r->cap_said = 0;
+}
+
+int
+session_restart_capped(struct session_restart *r)
+{
+	if (!r->at_cap || r->cap_said)
+		return (0);
+	r->cap_said = 1;
+	return (1);
+}
+
+uint64_t
+session_restart_due_ms(const struct session_restart *r, uint64_t now)
+{
+	return (now >= r->next_ms ? 0 : r->next_ms - now);
+}
+
 int
 session_runs_as_own_uid(int kind, uid_t session_uid)
 {

@@ -260,7 +260,7 @@ test_book(void)
 
 	/* A take is an end that resets nothing. */
 	mon_screen_init(&s);
-	s.fails = 3;
+	s.rs.fails = 3;
 	gfx = fork();
 	if (gfx == 0) {
 		for (;;)

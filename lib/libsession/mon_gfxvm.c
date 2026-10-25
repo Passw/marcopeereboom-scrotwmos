@@ -108,7 +108,7 @@ mon_gfxvm_due_ms(const struct mon_gfxvm *v, int allowed, uint64_t now)
 	for (i = 0; i < GFXVM_SLOTS; i++)
 		if (mon_gfx_busy(&v->s[i].gfx))
 			return (MON_GFXVM_NOT_DUE);
-	return (now >= v->next_ms ? 0 : v->next_ms - now);
+	return (session_restart_due_ms(&v->rs, now));
 }
 
 /* A uid the monitor keeps: no user or group may have it. */
@@ -239,11 +239,7 @@ mon_gfxvm_started(struct mon_gfxvm *v, pid_t pid, int ctl, uint64_t now)
 static void
 backoff(struct mon_gfxvm *v, uint64_t now)
 {
-	uint64_t	wait;
-
-	wait = session_backoff(&v->fails, GFXVM_RETRY_MS, GFXVM_BACKOFF_MS);
-	v->next_ms = now + wait;
-	v->at_cap = wait >= GFXVM_BACKOFF_MS;
+	session_restart_end(&v->rs, now, GFXVM_RETRY_MS, GFXVM_BACKOFF_MS);
 }
 
 void
@@ -414,9 +410,7 @@ mon_gfxvm_reaped(struct mon_gfxvm *v, pid_t pid, uint64_t now)
 		v->ctl = -1;
 	}
 	if (!v->took && now - v->start_ms >= GFXVM_STABLE_MS) {
-		v->fails = 0;
-		v->at_cap = 0;
-		v->cap_said = 0;
+		session_restart_lived(&v->rs);
 	}
 	v->pid = -1;
 	v->killed = 0;
@@ -447,8 +441,5 @@ mon_gfxvm_slot_reaped(struct mon_gfxvm *v, pid_t pid, uint64_t now)
 int
 mon_gfxvm_capped(struct mon_gfxvm *v)
 {
-	if (!v->at_cap || v->cap_said)
-		return (0);
-	v->cap_said = 1;
-	return (1);
+	return (session_restart_capped(&v->rs));
 }

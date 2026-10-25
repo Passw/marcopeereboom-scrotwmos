@@ -520,7 +520,7 @@ test_book(void)
 	book_end(&v, peer, t + GFXVM_STABLE_MS);
 	CHECK(v.pid == -1 && v.ctl == -1 && !mon_gfxvm_ready(&v) &&
 	    mon_gfxvm_due_ms(&v, 1, t + GFXVM_STABLE_MS) == GFXVM_RETRY_MS &&
-	    v.fails == 1, "book: an end after a take, though it lived a "
+	    v.rs.fails == 1, "book: an end after a take, though it lived a "
 	    "minute: the wait, not reset");
 
 	/* Every slot out, its clients live: the end too. */
@@ -562,12 +562,12 @@ test_book(void)
 	CHECK(!v.took && mon_gfxvm_ready(&v), "book: slots' vmm-gfx "
 	    "killed at their devices' end, the VMM still to reap: no take");
 	book_end(&v, peer, t + GFXVM_STABLE_MS);
-	CHECK(v.fails == 1, "book: a crash after a minute: the wait reset");
+	CHECK(v.rs.fails == 1, "book: a crash after a minute: the wait reset");
 
 	/* A run of a minute with no slot out resets the wait. */
 	book_start(&v, &peer, t);
 	book_end(&v, peer, t + GFXVM_STABLE_MS);
-	CHECK(v.fails == 1 && mon_gfxvm_due_ms(&v, 1, t + GFXVM_STABLE_MS) ==
+	CHECK(v.rs.fails == 1 && mon_gfxvm_due_ms(&v, 1, t + GFXVM_STABLE_MS) ==
 	    GFXVM_RETRY_MS, "book: a minute's run, no slot out: the wait "
 	    "reset");
 	/* Ends in a row: the wait doubles to its longest, said once. */
@@ -575,10 +575,10 @@ test_book(void)
 		book_start(&v, &peer, t);
 		book_end(&v, peer, t + 1);
 	}
-	CHECK(v.next_ms == t + 1 + GFXVM_BACKOFF_MS && mon_gfxvm_capped(&v) &&
+	CHECK(v.rs.next_ms == t + 1 + GFXVM_BACKOFF_MS && mon_gfxvm_capped(&v) &&
 	    !mon_gfxvm_capped(&v), "book: the wait capped at 64 s, said once");
 	mon_gfxvm_start_failed(&v, t);
-	CHECK(v.next_ms == t + GFXVM_BACKOFF_MS, "book: a failed start "
+	CHECK(v.rs.next_ms == t + GFXVM_BACKOFF_MS, "book: a failed start "
 	    "waits as an end does");
 	/* A release with no gfx VM: the slot free at once. */
 	v.s[0].client = 5;

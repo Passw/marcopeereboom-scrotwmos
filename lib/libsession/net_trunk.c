@@ -96,28 +96,21 @@ net_trunk_due_ms(const struct net_trunk *t, int live, uint64_t now)
 {
 	if (t->pid != -1 || live <= 0)
 		return (NET_TRUNK_NOT_DUE);
-	return (now >= t->next_ms ? 0 : t->next_ms - now);
+	return (session_restart_due_ms(&t->rs, now));
 }
 
 /* The next start waits: RETRY, doubled for each end in a row, capped. */
 static void
 backoff(struct net_trunk *t, uint64_t now)
 {
-	uint64_t	wait;
-
-	wait = session_backoff(&t->fails, NET_TRUNK_RETRY_MS,
+	session_restart_end(&t->rs, now, NET_TRUNK_RETRY_MS,
 	    NET_TRUNK_BACKOFF_MS);
-	t->next_ms = now + wait;
-	t->at_cap = wait >= NET_TRUNK_BACKOFF_MS;
 }
 
 int
 net_trunk_capped(struct net_trunk *t)
 {
-	if (!t->at_cap || t->cap_said)
-		return (0);
-	t->cap_said = 1;
-	return (1);
+	return (session_restart_capped(&t->rs));
 }
 
 void
@@ -411,15 +404,13 @@ net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 		(void)close(t->ctl);
 	/* Lived: it came up (READY) and stayed -- not killed at its due. */
 	if (t->lived && now - t->start_ms >= NET_TRUNK_STABLE_MS) {
-		t->fails = 0;
-		t->at_cap = 0;
-		t->cap_said = 0;
+		session_restart_lived(&t->rs);
 	}
 	quiet = t->quiet;
 	net_trunk_started(t, -1, -1, 0);
 	/* A restart for a take: no failure; the next starts at once. */
 	if (quiet)
-		t->next_ms = now;
+		t->rs.next_ms = now;
 	else
 		backoff(t, now);
 	return (code);

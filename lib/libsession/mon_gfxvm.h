@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/libsession/session.h"	/* struct session_restart */
 #include "lib/libsession/mon_gfx.h"
 #include "vmm/vgpu_trunk.h"		/* GFXVM_SLOTS */
 
@@ -70,10 +71,7 @@ struct mon_gfxvm {
 	int			ctl;	/* -W, the monitor's end; -1 none */
 	int			killed;	/* killed, not reaped: send nothing */
 	uint64_t		start_ms;
-	uint64_t		next_ms;	/* no start before */
-	unsigned		fails;		/* ends in a row: the backoff */
-	int			at_cap;		/* the last wait the longest */
-	int			cap_said;	/* said once, until a reset */
+	struct session_restart	rs;		/* its wait, said once at the cap */
 	int			took;		/* a slot went out this start:
 						 * its end resets nothing */
 	struct mon_gfxvm_slot	s[GFXVM_SLOTS];	/* slot n at n - 1 */

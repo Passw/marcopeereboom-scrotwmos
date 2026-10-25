@@ -951,6 +951,28 @@ const char	*session_id_real(uid_t id);
 uint64_t	session_backoff(unsigned *fails, uint64_t base, uint64_t max);
 
 /*
+ * A child the monitor starts again when it ends: the trunk, the gfx VM,
+ * the screen VM.  Each end waits session_backoff's wait; a run that
+ * lived resets it; the wait at its cap is said once until then.
+ */
+struct session_restart {
+	uint64_t	next_ms;	/* no start before */
+	unsigned	fails;		/* ends in a row: the backoff */
+	int		at_cap;		/* the last wait the longest */
+	int		cap_said;	/* said once, until a reset */
+};
+/* One more end in a row at now: the next start base to max later. */
+void	session_restart_end(struct session_restart *r, uint64_t now,
+	    uint64_t base, uint64_t max);
+/* A run that lived: the next end waits base again. */
+void	session_restart_lived(struct session_restart *r);
+/* The wait at its cap and not yet said: 1, once.  Else 0. */
+int	session_restart_capped(struct session_restart *r);
+/* Its wait from now: 0 when a start is due. */
+uint64_t session_restart_due_ms(const struct session_restart *r,
+	    uint64_t now);
+
+/*
  * The session daemon at path, opened O_PATH|O_NOFOLLOW|O_CLOEXEC and
  * checked on that descriptor: a regular file with no setuid/setgid bit
  * (a symlink is refused by O_NOFOLLOW).  Returns the descriptor, or -1.
