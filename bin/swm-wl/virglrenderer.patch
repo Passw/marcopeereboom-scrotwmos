@@ -74,7 +74,9 @@ This tree's own:
     or a reply stream, is host-visible, coherent memory of
     one private VkDevice on the slot's device, mapped for vkr and
     exported as a dma-buf, never a memfd (doc/design-gfx-vm.md,
-    decision 52).
+    decision 52);
+  - in the gfx VM's build alone, the guest's ring idle timeout held to
+    200 us to 2 ms, clamped and logged, never refused (decision 12).
 
 diff -ru a/virglrenderer-1.3.0/meson.build b/virglrenderer-1.3.0/meson.build
 --- a/meson.build
@@ -1674,7 +1676,19 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_renderer.h b/virglrenderer-1.3.0/sr
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_ring.c b/virglrenderer-1.3.0/src/venus/vkr_ring.c
 --- a/src/venus/vkr_ring.c
 +++ b/src/venus/vkr_ring.c
-@@ -63,6 +63,7 @@
+@@ -13,6 +13,11 @@
+ 
+ #include "vkr_context.h"
+ 
++#ifdef SWM_GFXVM
++#define VKR_RING_IDLE_MIN_NS 200000u
++#define VKR_RING_IDLE_MAX_NS 2000000u
++#endif
++
+ static inline void *
+ get_resource_pointer(const struct vkr_resource *res, size_t offset)
+ {
+@@ -63,6 +68,7 @@
     /* the renderer is expected to load the head with memory_order_acquire,
      * forming a release-acquire ordering
      */
@@ -1682,6 +1696,26 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_ring.c b/virglrenderer-1.3.0/src/ve
     atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
  }
  
+@@ -137,6 +143,19 @@
+ 
+    vkr_ring_init_dispatch(ring, ctx);
+ 
++#ifdef SWM_GFXVM
++   /* The guest's idle timeout is how long a thread of the gfx VM, shared
++    * by every VM, waits on its ring before it idles: held to 200 us to
++    * 2 ms (Mesa's is 1 ms), clamped and said, never refused
++    * (doc/design-gfx-vm.md, decision 12).
++    */
++   if (idle_timeout < VKR_RING_IDLE_MIN_NS || idle_timeout > VKR_RING_IDLE_MAX_NS) {
++      vkr_log("ring: idle timeout %" PRIu64 " ns clamped to %u..%u ns", idle_timeout,
++              VKR_RING_IDLE_MIN_NS, VKR_RING_IDLE_MAX_NS);
++      idle_timeout = idle_timeout < VKR_RING_IDLE_MIN_NS ? VKR_RING_IDLE_MIN_NS
++                                                         : VKR_RING_IDLE_MAX_NS;
++   }
++#endif
+    ring->idle_timeout = idle_timeout;
+ 
+    if (mtx_init(&ring->mutex, mtx_plain) != thrd_success)
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_ring.h b/virglrenderer-1.3.0/src/venus/vkr_ring.h
 --- a/src/venus/vkr_ring.h
 +++ b/src/venus/vkr_ring.h

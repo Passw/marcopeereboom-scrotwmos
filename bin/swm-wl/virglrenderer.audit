@@ -33,24 +33,24 @@ ban	src/drm/i915/i915_ccmd.c:819	shmem->banned_ctx_mask | (1ULL << req->context_
 
 guest	src/drm_hw.h:104	(_shmem->rsp_mem_offset > offsetof(__typeof__(*(shmem)), field));   \
 
-ring-start	src/venus/vkr_ring.c:47	struct vkr_ring_control *ctrl = &ring->control;
+ring-start	src/venus/vkr_ring.c:52	struct vkr_ring_control *ctrl = &ring->control;
 
-head	src/venus/vkr_ring.c:66	atomic_store_explicit(&ring->control.own_head, ring_head, memory_order_release);
-head	src/venus/vkr_ring.c:67	atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
+head	src/venus/vkr_ring.c:71	atomic_store_explicit(&ring->control.own_head, ring_head, memory_order_release);
+head	src/venus/vkr_ring.c:72	atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
 head	src/venus/vkr_ring.h:141	return atomic_load_explicit(&ring->control.own_head, memory_order_acquire);
 
-status	src/venus/vkr_ring.c:82	atomic_fetch_and_explicit(ring->control.status, ~mask, memory_order_seq_cst);
+status	src/venus/vkr_ring.c:87	atomic_fetch_and_explicit(ring->control.status, ~mask, memory_order_seq_cst);
 status	src/venus/vkr_ring.h:147	atomic_fetch_or_explicit(ring->control.status, mask, memory_order_seq_cst);
 
-tail	src/venus/vkr_ring.c:76	return atomic_load_explicit(ring->control.tail, memory_order_acquire);
-tail	src/venus/vkr_ring.c:271	wait = ring->buffer.cur == vkr_ring_load_tail(ring);
-tail	src/venus/vkr_ring.c:292	const uint32_t cmd_size = vkr_ring_load_tail(ring) - ring->buffer.cur;
+tail	src/venus/vkr_ring.c:81	return atomic_load_explicit(ring->control.tail, memory_order_acquire);
+tail	src/venus/vkr_ring.c:289	wait = ring->buffer.cur == vkr_ring_load_tail(ring);
+tail	src/venus/vkr_ring.c:310	const uint32_t cmd_size = vkr_ring_load_tail(ring) - ring->buffer.cur;
 
-ring-buffer	src/venus/vkr_ring.c:35	struct vkr_ring_buffer *buf = &ring->buffer;
-ring-buffer	src/venus/vkr_ring.c:88	struct vkr_ring_buffer *buf = &ring->buffer;
+ring-buffer	src/venus/vkr_ring.c:40	struct vkr_ring_buffer *buf = &ring->buffer;
+ring-buffer	src/venus/vkr_ring.c:93	struct vkr_ring_buffer *buf = &ring->buffer;
 
-extra	src/venus/vkr_ring.c:26	struct vkr_ring_extra *extra = &ring->extra;
-extra	src/venus/vkr_ring.c:386	struct vkr_ring_extra *extra = &ring->extra;
+extra	src/venus/vkr_ring.c:31	struct vkr_ring_extra *extra = &ring->extra;
+extra	src/venus/vkr_ring.c:404	struct vkr_ring_extra *extra = &ring->extra;
 
 stream	src/venus/vkr_cs.c:106	memcpy(dec->stream_copy, res->u.data + offset, size);
 
@@ -78,12 +78,12 @@ own	src/drm_hw.h:91	* guest) minus rsp_mem_offset.
 own	src/drm_hw.h:100	uint32_t rsp_mem_offset;
 own	src/venus/vkr_context.c:362	munmap(res->u.data, res->size);
 own	src/venus/vkr_context.c:416	res->u.data = mmap_ptr;
-own	src/venus/vkr_ring.c:20	return res->u.data + offset;
-own	src/venus/vkr_ring.c:129	ring->cmd = malloc(ring->buffer.size);
-own	src/venus/vkr_ring.c:294	if (cmd_size > ring->buffer.size) {
-own	src/venus/vkr_ring.c:295	vkr_log("%s: cmd_size(%u) > ring->buffer.size(%u)", __func__, cmd_size,
-own	src/venus/vkr_ring.c:296	ring->buffer.size);
-own	src/venus/vkr_ring.c:301	const uint32_t ring_head = ring->buffer.cur;
+own	src/venus/vkr_ring.c:25	return res->u.data + offset;
+own	src/venus/vkr_ring.c:134	ring->cmd = malloc(ring->buffer.size);
+own	src/venus/vkr_ring.c:312	if (cmd_size > ring->buffer.size) {
+own	src/venus/vkr_ring.c:313	vkr_log("%s: cmd_size(%u) > ring->buffer.size(%u)", __func__, cmd_size,
+own	src/venus/vkr_ring.c:314	ring->buffer.size);
+own	src/venus/vkr_ring.c:319	const uint32_t ring_head = ring->buffer.cur;
 
 gfxvm	src/venus/vkr_context.c:304	vkr_gfxvm_free(VkDeviceMemory mem)
 gfxvm	src/venus/vkr_context.c:312	vkr_gfxvm_alloc(uint64_t size, VkDeviceMemory *mem, void **ptr, int *fd)
