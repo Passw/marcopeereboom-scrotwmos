@@ -869,6 +869,226 @@ diff -ru a/mesa-26.2.3/src/gbm/meson.build b/mesa-26.2.3/src/gbm/meson.build
    libgbm_name,
    files_gbm,
    include_directories : incs_gbm,
+diff -ru a/mesa-26.2.3/src/intel/common/intel_gem.c b/mesa-26.2.3/src/intel/common/intel_gem.c
+--- a/src/intel/common/intel_gem.c
++++ b/src/intel/common/intel_gem.c
+@@ -64,12 +64,21 @@
+ bool
+ intel_gem_create_context(int fd, uint32_t *context_id)
+ {
+-   return i915_gem_create_context(fd, context_id);
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT))
++      return false;
++   if (i915_gem_create_context(fd, context_id))
++      return true;
++   intel_gem_count_give(INTEL_GEM_COUNT_CONTEXT);
++   return false;
+ }
+ 
++/* Given back whether or not the ioctl took: the context goes with its file
++ * at the latest, which the driver closes next.
++ */
+ bool
+ intel_gem_destroy_context(int fd, uint32_t context_id)
+ {
++   intel_gem_count_give(INTEL_GEM_COUNT_CONTEXT);
+    return i915_gem_destroy_context(fd, context_id);
+ }
+ 
+@@ -81,8 +90,13 @@
+                                  uint32_t vm_id,
+                                  uint32_t *context_id)
+ {
+-   return i915_gem_create_context_engines(fd, flags, info, num_engines,
+-                                          engine_classes, vm_id, context_id);
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT))
++      return false;
++   if (i915_gem_create_context_engines(fd, flags, info, num_engines,
++                                       engine_classes, vm_id, context_id))
++      return true;
++   intel_gem_count_give(INTEL_GEM_COUNT_CONTEXT);
++   return false;
+ }
+ 
+ bool
+@@ -145,7 +159,12 @@
+ intel_gem_create_context_ext(int fd, enum intel_gem_create_context_flags flags,
+                              uint32_t *ctx_id)
+ {
+-   return i915_gem_create_context_ext(fd, flags, ctx_id);
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT))
++      return false;
++   if (i915_gem_create_context_ext(fd, flags, ctx_id))
++      return true;
++   intel_gem_count_give(INTEL_GEM_COUNT_CONTEXT);
++   return false;
+ }
+ 
+ bool
+diff -ru a/mesa-26.2.3/src/intel/common/intel_gem.h b/mesa-26.2.3/src/intel/common/intel_gem.h
+--- a/src/intel/common/intel_gem.h
++++ b/src/intel/common/intel_gem.h
+@@ -34,6 +34,7 @@
+ #include <sys/ioctl.h>
+ 
+ #include "intel_engine.h"
++#include "intel_gem_count.h"
+ #include "drm-uapi/drm.h"
+ #include "util/macros.h"
+ 
+diff -ru a/mesa-26.2.3/src/intel/common/intel_gem_count.c b/mesa-26.2.3/src/intel/common/intel_gem_count.c
+--- a/src/intel/common/intel_gem_count.c
++++ b/src/intel/common/intel_gem_count.c
+@@ -0,0 +1,99 @@
++/*
++ * Copyright 2026 Marco Peereboom
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * The count of intel_gem_count.h.  Every create and destroy of a context
++ * (intel_gem.c), of anv's VM (i915/anv_device.c) and every open and close
++ * of a DRM file of anv's takes and gives here.  It takes no other header
++ * of Mesa's, so a test compiles it alone.
++ */
++
++#include "intel_gem_count.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <unistd.h>
++
++static bool intel_gem_counting;
++static uint32_t intel_gem_live[INTEL_GEM_COUNT_KINDS];
++static const uint32_t intel_gem_max[INTEL_GEM_COUNT_KINDS] = {
++   [INTEL_GEM_COUNT_CONTEXT] = INTEL_GEM_CONTEXT_MAX,
++   [INTEL_GEM_COUNT_VM] = INTEL_GEM_VM_MAX,
++   [INTEL_GEM_COUNT_FILE] = INTEL_GEM_FILE_MAX,
++};
++
++/* Called by the program, not the driver: visible in a part that hides the
++ * rest (vmm-gfx's).
++ */
++__attribute__((visibility("default"))) void
++intel_gem_count_on(void)
++{
++   intel_gem_counting = true;
++}
++
++bool
++intel_gem_count_take(enum intel_gem_count what)
++{
++   if (!intel_gem_counting)
++      return true;
++
++   uint32_t n = __atomic_load_n(&intel_gem_live[what], __ATOMIC_ACQUIRE);
++   do {
++      if (n >= intel_gem_max[what]) {
++         errno = ENOSPC;
++         return false;
++      }
++   } while (!__atomic_compare_exchange_n(&intel_gem_live[what], &n, n + 1,
++                                         false, __ATOMIC_ACQ_REL,
++                                         __ATOMIC_ACQUIRE));
++   return true;
++}
++
++void
++intel_gem_count_give(enum intel_gem_count what)
++{
++   if (intel_gem_counting)
++      __atomic_sub_fetch(&intel_gem_live[what], 1, __ATOMIC_ACQ_REL);
++}
++
++/* A DRM file, its default context and VM counted with it: all, or none
++ * and -1.
++ */
++int
++intel_gem_count_open(const char *path, int flags)
++{
++   int fd;
++
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_FILE))
++      return -1;
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT))
++      goto fail_file;
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_VM))
++      goto fail_context;
++
++   fd = open(path, flags);
++   if (fd >= 0)
++      return fd;
++
++   intel_gem_count_give(INTEL_GEM_COUNT_VM);
++fail_context:
++   intel_gem_count_give(INTEL_GEM_COUNT_CONTEXT);
++fail_file:
++   intel_gem_count_give(INTEL_GEM_COUNT_FILE);
++   return -1;
++}
++
++/* Its close frees every object of the file; the driver destroys its own
++ * first, and the default ones are given back here.
++ */
++void
++intel_gem_count_close(int fd)
++{
++   close(fd);
++   intel_gem_count_give(INTEL_GEM_COUNT_VM);
++   intel_gem_count_give(INTEL_GEM_COUNT_CONTEXT);
++   intel_gem_count_give(INTEL_GEM_COUNT_FILE);
++}
+diff -ru a/mesa-26.2.3/src/intel/common/intel_gem_count.h b/mesa-26.2.3/src/intel/common/intel_gem_count.h
+--- a/src/intel/common/intel_gem_count.h
++++ b/src/intel/common/intel_gem_count.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright 2026 Marco Peereboom
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef INTEL_GEM_COUNT_H
++#define INTEL_GEM_COUNT_H
++
++#include <stdbool.h>
++
++/* The process's live i915 objects, held to a bound once it turns the count
++ * on (intel_gem_count_on), before it makes any: vmm-gfx, whose anv a
++ * guest drives through Venus; i915 charges them to no cgroup.  Off,
++ * nothing is counted.  A DRM file's open makes its default context and VM
++ * with it, and counts them.  One past a bound is refused, ENOSPC.
++ */
++#define INTEL_GEM_CONTEXT_MAX 16
++#define INTEL_GEM_VM_MAX 16
++#define INTEL_GEM_FILE_MAX 8
++
++enum intel_gem_count {
++   INTEL_GEM_COUNT_CONTEXT,
++   INTEL_GEM_COUNT_VM,
++   INTEL_GEM_COUNT_FILE,
++   INTEL_GEM_COUNT_KINDS,
++};
++
++void intel_gem_count_on(void);
++bool intel_gem_count_take(enum intel_gem_count what);
++void intel_gem_count_give(enum intel_gem_count what);
++int intel_gem_count_open(const char *path, int flags);
++void intel_gem_count_close(int fd);
++
++#endif /* INTEL_GEM_COUNT_H */
+diff -ru a/mesa-26.2.3/src/intel/common/meson.build b/mesa-26.2.3/src/intel/common/meson.build
+--- a/src/intel/common/meson.build
++++ b/src/intel/common/meson.build
+@@ -29,6 +29,8 @@
+   'intel_engine.h',
+   'intel_gem.c',
+   'intel_gem.h',
++  'intel_gem_count.c',
++  'intel_gem_count.h',
+   'intel_genX_state_brw.h',
+   'intel_genX_state_elk.h',
+   'intel_guardband.h',
 diff -ru a/mesa-26.2.3/src/intel/dev/meson.build b/mesa-26.2.3/src/intel/dev/meson.build
 --- a/src/intel/dev/meson.build
 +++ b/src/intel/dev/meson.build
@@ -992,7 +1212,16 @@ diff -ru a/mesa-26.2.3/src/intel/isl/meson.build b/mesa-26.2.3/src/intel/isl/mes
 diff -ru a/mesa-26.2.3/src/intel/vulkan/anv_device.c b/mesa-26.2.3/src/intel/vulkan/anv_device.c
 --- a/src/intel/vulkan/anv_device.c
 +++ b/src/intel/vulkan/anv_device.c
-@@ -1356,6 +1356,9 @@
+@@ -814,7 +814,7 @@
+    device->kmd_backend = anv_kmd_backend_get(device->info->kmd_type);
+ 
+    /* XXX(chadv): Can we dup() physicalDevice->fd here? */
+-   device->fd = open(physical_device->path, O_RDWR | O_CLOEXEC);
++   device->fd = intel_gem_count_open(physical_device->path, O_RDWR | O_CLOEXEC);
+    if (device->fd == -1) {
+       result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
+       goto fail_device;
+@@ -1356,8 +1356,11 @@
   fail_context_id:
     anv_device_destroy_context_or_vm(device);
   fail_fd:
@@ -1000,12 +1229,16 @@ diff -ru a/mesa-26.2.3/src/intel/vulkan/anv_device.c b/mesa-26.2.3/src/intel/vul
 +   if (physical_device->info.is_virtio)
 +      device->vk.sync = NULL;
     intel_virtio_unref_fd(device->fd);
-    close(device->fd);
+-   close(device->fd);
++   intel_gem_count_close(device->fd);
   fail_device:
-@@ -1510,6 +1513,14 @@
+    vk_device_finish(&device->vk);
+  fail_alloc:
+@@ -1510,7 +1513,15 @@
        }
     }
  
+-   close(device->fd);
 +   /* On Intel's native context the sync provider is the virtio
 +    * device's, finalized by its last unref: the device's reference is
 +    * given back here, as at a failed create, and vk_device_finish must
@@ -1014,16 +1247,80 @@ diff -ru a/mesa-26.2.3/src/intel/vulkan/anv_device.c b/mesa-26.2.3/src/intel/vul
 +   if (pdevice->info.is_virtio)
 +      device->vk.sync = NULL;
 +   intel_virtio_unref_fd(device->fd);
-    close(device->fd);
++   intel_gem_count_close(device->fd);
  
     vk_device_finish(&device->vk);
+    vk_free(&device->vk.alloc, device);
+diff -ru a/mesa-26.2.3/src/intel/vulkan/anv_physical_device.c b/mesa-26.2.3/src/intel/vulkan/anv_physical_device.c
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -2827,12 +2827,20 @@
+    int master_fd = -1;
+    int ret;
+ 
+-   fd = open(path, O_RDWR | O_CLOEXEC);
++   fd = intel_gem_count_open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+       if (errno == ENOMEM) {
+          return vk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+                           "Unable to open device %s: out of memory", path);
+       }
++      /* Past the process's bound (intel_gem_count_on): not a driver that
++       * does not fit, which enumeration would skip.
++       */
++      if (errno == ENOSPC) {
++         return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
++                          "Unable to open device %s: %d files live", path,
++                          INTEL_GEM_FILE_MAX);
++      }
+       return vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+                        "Unable to open device %s: %m", path);
+    }
+@@ -3074,11 +3082,11 @@
+    anv_physical_device_init_disk_cache(device);
+ 
+    if (instance->vk.enabled_extensions.KHR_display) {
+-      master_fd = open(primary_path, O_RDWR | O_CLOEXEC);
++      master_fd = intel_gem_count_open(primary_path, O_RDWR | O_CLOEXEC);
+       if (master_fd >= 0) {
+          /* fail if we don't have permission to even render on this device */
+          if (!intel_gem_can_render_on_fd(master_fd, device->info.kmd_type)) {
+-            close(master_fd);
++            intel_gem_count_close(master_fd);
+             master_fd = -1;
+          }
+       }
+@@ -3153,9 +3161,9 @@
+    vk_free(&instance->vk.alloc, device);
+ fail_fd:
+    intel_virtio_unref_fd(fd);
+-   close(fd);
++   intel_gem_count_close(fd);
+    if (master_fd != -1)
+-      close(master_fd);
++      intel_gem_count_close(master_fd);
+    return result;
+ }
+ 
+@@ -3173,9 +3181,9 @@
+    release_physical_device_budget(device->memory.heaps_budget);
+    intel_perf_free(device->perf);
+    intel_virtio_unref_fd(device->local_fd);
+-   close(device->local_fd);
++   intel_gem_count_close(device->local_fd);
+    if (device->master_fd >= 0)
+-      close(device->master_fd);
++      intel_gem_count_close(device->master_fd);
+    vk_physical_device_finish(&device->vk);
+    vk_free(&device->instance->vk.alloc, device);
+ }
 diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c
 --- a/src/intel/vulkan/i915/anv_device.c
 +++ b/src/intel/vulkan/i915/anv_device.c
 @@ -243,6 +243,20 @@
     anv_gem_set_context_param(device->fd, context_id,
                               I915_CONTEXT_PARAM_RECOVERABLE, false);
-
+ 
 +   /* No work of this context runs on once its DRM file is closed: the
 +    * process that owns it may be killed, and its work must go with it.
 +    * i915 makes a context persistent by default when hangcheck is on.
@@ -1041,13 +1338,43 @@ diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_device.c b/mesa-26.2.3/src/inte
     VkQueueGlobalPriority priority =
        queue_priority ? queue_priority->globalPriority :
        VK_QUEUE_GLOBAL_PRIORITY_MEDIUM;
+@@ -405,6 +419,7 @@
+       .vm_id = device->vm_id,
+    };
+ 
++   intel_gem_count_give(INTEL_GEM_COUNT_VM);
+    return intel_ioctl(device->fd, DRM_IOCTL_I915_GEM_VM_DESTROY, &destroy) == 0;
+ }
+ 
+@@ -412,9 +427,14 @@
+ anv_i915_device_setup_vm(struct anv_device *device)
+ {
+    struct drm_i915_gem_vm_control create = {};
+-   if (intel_ioctl(device->fd, DRM_IOCTL_I915_GEM_VM_CREATE, &create))
++   if (!intel_gem_count_take(INTEL_GEM_COUNT_VM))
++      return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
++                       "vm refused: %d live", INTEL_GEM_VM_MAX);
++   if (intel_ioctl(device->fd, DRM_IOCTL_I915_GEM_VM_CREATE, &create)) {
++      intel_gem_count_give(INTEL_GEM_COUNT_VM);
+       return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
+                        "vm creation failed");
++   }
+ 
+    device->vm_id = create.vm_id;
+    return VK_SUCCESS;
 diff -ru a/mesa-26.2.3/src/intel/vulkan/i915/anv_queue.c b/mesa-26.2.3/src/intel/vulkan/i915/anv_queue.c
 --- a/src/intel/vulkan/i915/anv_queue.c
 +++ b/src/intel/vulkan/i915/anv_queue.c
-@@ -91,6 +91,15 @@
-                                                context_id))
+@@ -88,9 +88,20 @@
+                                                physical->engine_info,
+                                                1, engine_classes,
+                                                device->vm_id,
+-                                               context_id))
++                                               context_id)) {
++            intel_gem_destroy_context(device->fd, queue->context_id);
              return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
                               "companion RCS engine creation failed");
++         }
 +         if (!physical->info.is_virtio &&
 +             anv_gem_set_context_param(device->fd, *context_id,
 +                                       I915_CONTEXT_PARAM_PERSISTENCE,

@@ -29,6 +29,12 @@ This tree's own:
     context counted among the contexts, so a file opened past the bound
     is refused; a create past either refused with ENOSPC, and a file's
     own given back at its end;
+  - at most 4 live VkDevices in each vkr context (its VkInstance is one
+    already), and, outside the gfx VM's build, 4 live VkInstances and 4
+    live VkDevices in all of the process's contexts: each is a DRM file
+    of the driver's and its i915 objects; a create past a bound refused
+    with VK_ERROR_INITIALIZATION_FAILED, and a destroy, or the context's
+    end, gives its slot back;
   - no protected content, as a context param or a GEM create extension;
   - the execbuffer flags masked to those Mesa's native-context driver
     sends;
@@ -1063,6 +1069,35 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_common.h b/virglrenderer-1.3.0/src/
     }
     return NULL;
  }
+@@ -300,6 +318,28 @@
+    return obj;
+ }
+ 
++/*
++ * A count of live objects held to max: taken before one is made, given
++ * back when it goes.  The rings of every context dispatch at once.
++ */
++static inline bool
++vkr_count_take(atomic_uint *live, unsigned int max)
++{
++   unsigned int n = atomic_load(live);
++
++   do {
++      if (n >= max)
++         return false;
++   } while (!atomic_compare_exchange_weak(live, &n, n + 1));
++   return true;
++}
++
++static inline void
++vkr_count_give(atomic_uint *live)
++{
++   atomic_fetch_sub(live, 1);
++}
++
+ static inline bool
+ vkr_region_is_valid(const struct vkr_region *region)
+ {
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.c b/virglrenderer-1.3.0/src/venus/vkr_context.c
 --- a/src/venus/vkr_context.c
 +++ b/src/venus/vkr_context.c
@@ -1316,7 +1351,16 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
  };
  
  enum vkr_context_validate_level {
-@@ -167,17 +176,13 @@
+@@ -100,6 +109,8 @@
+ 
+    struct vkr_instance *instance;
+    char *instance_name;
++   /* its live VkDevices (vkr_device.c) */
++   atomic_uint live_devices;
+ 
+    struct list_head head;
+    struct vulkan_library vulkan_library;
+@@ -167,17 +178,13 @@
  }
  
  static inline bool
@@ -1335,7 +1379,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
     return true;
  }
  
-@@ -188,9 +193,6 @@
+@@ -188,9 +195,6 @@
                           const void *id_handle)
  {
     const vkr_object_id id = vkr_cs_handle_load_id((const void **)id_handle, type);
@@ -1345,7 +1389,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
     return vkr_object_alloc(size, type, id);
  }
  
-@@ -201,23 +203,24 @@
+@@ -201,23 +205,24 @@
  vkr_context_add_object(struct vkr_context *ctx, struct vkr_object *obj)
  {
     assert(vkr_is_recognized_object_type(obj->type));
@@ -1511,6 +1555,95 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_cs.h b/virglrenderer-1.3.0/src/venu
  }
  
  static inline bool
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_device.c b/virglrenderer-1.3.0/src/venus/vkr_device.c
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -77,6 +77,43 @@
+                                   api_version, &ext_table, &dev->proc_table);
+ }
+ 
++/*
++ * Live VkDevices in a context and in all of the process's contexts
++ * (doc/design-vmm-gfx.md, "Bounds").  Each is a second DRM file of the
++ * driver's, with its default context and VM, and the driver's own i915
++ * contexts and VM: kernel memory no cgroup holds.  One past either is
++ * refused.  The process's bound is dom0's alone: the gfx VM's build
++ * (SWM_GFXVM) runs on that VM's own kernel.
++ */
++#define VKR_DEVICE_MAX 4
++
++#ifndef SWM_GFXVM
++static atomic_uint vkr_live_devices;
++#endif
++
++static bool
++vkr_device_count_take(struct vkr_context *ctx)
++{
++   if (!vkr_count_take(&ctx->live_devices, VKR_DEVICE_MAX))
++      return false;
++#ifndef SWM_GFXVM
++   if (!vkr_count_take(&vkr_live_devices, VKR_DEVICE_MAX)) {
++      vkr_count_give(&ctx->live_devices);
++      return false;
++   }
++#endif
++   return true;
++}
++
++static void
++vkr_device_count_give(struct vkr_context *ctx)
++{
++   vkr_count_give(&ctx->live_devices);
++#ifndef SWM_GFXVM
++   vkr_count_give(&vkr_live_devices);
++#endif
++}
++
+ static void
+ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+                             struct vn_command_vkCreateDevice *args)
+@@ -154,9 +191,17 @@
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->enabledExtensionCount = ext_count;
+    }
+ 
++   if (!vkr_device_count_take(ctx)) {
++      vkr_log("VkDevice refused: %d live", VKR_DEVICE_MAX);
++      args->ret = VK_ERROR_INITIALIZATION_FAILED;
++      free(exts);
++      return;
++   }
++
+    struct vkr_device *dev =
+       vkr_context_alloc_object(ctx, sizeof(*dev), VK_OBJECT_TYPE_DEVICE, args->pDevice);
+    if (!dev) {
++      vkr_device_count_give(ctx);
+       args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
+       free(exts);
+       return;
+@@ -166,6 +211,7 @@
+    args->ret = vk->CreateDevice(args->physicalDevice, args->pCreateInfo, NULL,
+                                 &dev->base.handle.device);
+    if (args->ret != VK_SUCCESS) {
++      vkr_device_count_give(ctx);
+       free(exts);
+       free(dev);
+       return;
+@@ -184,6 +230,7 @@
+    if (args->ret != VK_SUCCESS) {
+       struct vn_device_proc_table *vk = &dev->proc_table;
+       vk->DestroyDevice(dev->base.handle.device, NULL);
++      vkr_device_count_give(ctx);
+       free(dev);
+       return;
+    }
+@@ -347,6 +394,7 @@
+    list_del(&dev->base.track_head);
+ 
+    vkr_context_remove_object(ctx, &dev->base);
++   vkr_device_count_give(ctx);
+ }
+ 
+ static void
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_device_memory.c b/virglrenderer-1.3.0/src/venus/vkr_device_memory.c
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
@@ -1547,6 +1680,88 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_device_memory.c b/virglrenderer-1.3
              export_info = NULL;
           }
  
+diff -ru a/virglrenderer-1.3.0/src/venus/vkr_instance.c b/virglrenderer-1.3.0/src/venus/vkr_instance.c
+--- a/src/venus/vkr_instance.c
++++ b/src/venus/vkr_instance.c
+@@ -10,6 +10,37 @@
+ #include "vkr_context.h"
+ #include "vkr_physical_device.h"
+ 
++/*
++ * Live VkInstances in all of the process's contexts, a context's own held
++ * to one below (doc/design-vmm-gfx.md, "Bounds").  Each is the driver's
++ * physical device, a DRM file of i915's with its default context and VM:
++ * kernel memory no cgroup holds.  One past is refused.  dom0's alone: the
++ * gfx VM's build (SWM_GFXVM) runs on that VM's own kernel.
++ */
++#define VKR_INSTANCE_MAX 4
++
++#ifndef SWM_GFXVM
++static atomic_uint vkr_live_instances;
++#endif
++
++static bool
++vkr_instance_count_take(void)
++{
++#ifndef SWM_GFXVM
++   return vkr_count_take(&vkr_live_instances, VKR_INSTANCE_MAX);
++#else
++   return true;
++#endif
++}
++
++static void
++vkr_instance_count_give(void)
++{
++#ifndef SWM_GFXVM
++   vkr_count_give(&vkr_live_instances);
++#endif
++}
++
+ static void
+ vkr_dispatch_vkEnumerateInstanceVersion(UNUSED struct vn_dispatch_context *dispatch,
+                                         struct vn_command_vkEnumerateInstanceVersion *args)
+@@ -197,9 +228,16 @@
+    }
+    create_info->pApplicationInfo = &app_info;
+ 
++   if (!vkr_instance_count_take()) {
++      vkr_log("VkInstance refused: %d live", VKR_INSTANCE_MAX);
++      args->ret = VK_ERROR_INITIALIZATION_FAILED;
++      return;
++   }
++
+    struct vkr_instance *instance = vkr_context_alloc_object(
+       ctx, sizeof(*instance), VK_OBJECT_TYPE_INSTANCE, args->pInstance);
+    if (!instance) {
++      vkr_instance_count_give();
+       args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
+       return;
+    }
+@@ -209,6 +247,7 @@
+    vn_replace_vkCreateInstance_args_handle(args);
+    args->ret = vk->CreateInstance(create_info, NULL, &instance->base.handle.instance);
+    if (args->ret != VK_SUCCESS) {
++      vkr_instance_count_give();
+       free(instance);
+       return;
+    }
+@@ -230,6 +269,7 @@
+       if (args->ret != VK_SUCCESS) {
+          struct vn_instance_proc_table *vk = &instance->proc_table;
+          vk->DestroyInstance(instance->base.handle.instance, NULL);
++         vkr_instance_count_give();
+          free(instance);
+          return;
+       }
+@@ -265,6 +305,7 @@
+    free(instance->physical_devices);
+ 
+    vkr_context_remove_instance(ctx, instance);
++   vkr_instance_count_give();
+ }
+ 
+ static void
 diff -ru a/virglrenderer-1.3.0/src/venus/vkr_physical_device.c b/virglrenderer-1.3.0/src/venus/vkr_physical_device.c
 --- a/src/venus/vkr_physical_device.c
 +++ b/src/venus/vkr_physical_device.c

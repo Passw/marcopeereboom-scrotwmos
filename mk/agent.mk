@@ -199,6 +199,13 @@ IRIS_PRIO = src/gallium/drivers/iris/i915/iris_batch.c \
 ANV_PERSIST = src/intel/vulkan/i915/anv_device.c \
 	src/intel/vulkan/i915/anv_queue.c
 
+# And for anv's i915 objects, counted where it makes each (mesa.patch;
+# doc/design-vmm-gfx.md, "Bounds"): its contexts, its VM and its DRM
+# files, held to the process's bound once vmm-gfx turns the count on.
+ANV_COUNT = src/intel/common/intel_gem.c src/intel/vulkan/anv_device.c \
+	src/intel/vulkan/anv_physical_device.c \
+	src/intel/vulkan/i915/anv_device.c
+
 # And for anv's build id in a static binary (mesa.patch): without it anv
 # makes no physical device, and Venus's probe finds none.
 BUILD_ID = src/util/build_id.c
@@ -252,6 +259,12 @@ VIRGL_LINES = \
 	count:src/drm/i915/i915_ccmd.c:live_vm@>=@I915_CCMD_VM_MAX) \
 	count:src/drm/i915/i915_ccmd.c:rsp->ret@=@i915_ccmd_vm_room(); \
 	count:src/drm/i915/i915_renderer.c:i915_ccmd_context_fini(ictx); \
+	vkcount:src/venus/vkr_instance.c:define@VKR_INSTANCE_MAX@4^ \
+	vkcount:src/venus/vkr_instance.c:if@(!vkr_instance_count_take())@{ \
+	vkcount:src/venus/vkr_instance.c:remove_instance(ctx,@instance);^@@@vkr_instance_count_give(); \
+	vkcount:src/venus/vkr_device.c:define@VKR_DEVICE_MAX@4^ \
+	vkcount:src/venus/vkr_device.c:if@(!vkr_device_count_take(ctx))@{ \
+	vkcount:src/venus/vkr_device.c:&dev->base);^@@@vkr_device_count_give(ctx); \
 	protected:src/drm/i915/i915_ccmd.c:protected@context@refused \
 	protected:src/drm/i915/i915_ccmd.c:protected@object@refused \
 	flags:src/drm/i915/i915_ccmd.c:~(uint64_t)I915_CCMD_EXEC_FLAGS)@{ \
@@ -657,6 +670,13 @@ define LIB_SRC
 			    { echo "agent: mesa: $$f lacks anv's" \
 			    "non-persistent context (mesa.patch lost" \
 			    "it?)" >&2; exit 1; }; \
+		done; \
+		for f in $(ANV_COUNT); do \
+			grep -q 'intel_gem_count_' \
+			    $(SRC)/$(NAME)-$(VER)/$$f || \
+			    { echo "agent: mesa: $$f lacks the count of" \
+			    "anv's i915 objects (mesa.patch lost it?)" \
+			    >&2; exit 1; }; \
 		done; \
 		grep -q '\.addr = addr,' $(SRC)/$(NAME)-$(VER)/$(BUILD_ID) || \
 		    { echo "agent: mesa: $(BUILD_ID) lacks the build id by" \

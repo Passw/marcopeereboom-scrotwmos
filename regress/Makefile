@@ -88,7 +88,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_gfxvm_agent $(B)/test_gfxvm_map $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i915 $(B)/test_vgfx_vkr $(B)/test_vgfx_vkr_gfxvm $(B)/test_vgfx_anv $(B)/test_vcon $(B)/test_vmm_serial $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vgfx_trunk $(B)/test_gfxvm_agent $(B)/test_gfxvm_map $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_pci $(B)/test_vrng $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -1114,6 +1114,40 @@ $(B)/test_vgfx_i915: test_vgfx_i915.c $(B)/i915_ccmd.o | $(B)
 		-DENABLE_DRM_I915 $(I915_INC) $(LDFLAGS) -o $@ \
 		test_vgfx_i915.c $(B)/i915_ccmd.o
 
+# vkr's bound of VkInstances and VkDevices: vkr_instance.c, vkr_device.c
+# and vkr_physical_device.c from the same patched host source, on a fake
+# driver and stubs of the rest of vkr (test_vgfx_vkr.c).
+VKRC_OBJS = $(B)/vkrc_instance.o $(B)/vkrc_device.o \
+	$(B)/vkrc_physical_device.o
+$(B)/vkrc_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
+	$(CC) -std=gnu11 -w -D_GNU_SOURCE $(VKR_INC) -c -o $@ \
+		$(VKR_SRC)/venus/vkr_$*.c
+$(B)/test_vgfx_vkr: test_vgfx_vkr.c $(VKRC_OBJS) | $(B)
+	$(CC) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE $(VKR_INC) $(LDFLAGS) \
+		-o $@ test_vgfx_vkr.c $(VKRC_OBJS) -pthread
+# The same, as the gfx VM's virglrenderer compiles them (SWM_GFXVM).
+VKRG_OBJS = $(VKRC_OBJS:$(B)/vkrc_%=$(B)/vkrg_%)
+$(B)/vkrg_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
+	$(CC) -std=gnu11 -w -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) -c -o $@ \
+		$(VKR_SRC)/venus/vkr_$*.c
+$(B)/test_vgfx_vkr_gfxvm: test_vgfx_vkr.c $(VKRG_OBJS) | $(B)
+	$(CC) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) \
+		$(LDFLAGS) -o $@ test_vgfx_vkr.c $(VKRG_OBJS) -pthread
+
+# anv's count of its i915 objects: intel_gem_count.c and its header, new
+# files of mesa.patch, taken from it alone into $(B)/mesa-count (patch
+# makes them from nothing; no tarball, nothing fetched) and compiled
+# alone (test_vgfx_anv.c).
+MESA_COUNT = $(B)/mesa-count/src/intel/common
+$(MESA_COUNT)/intel_gem_count.c: ../bin/swm-wl/mesa.patch | $(B)
+	rm -rf $(B)/mesa-count && mkdir -p $(B)/mesa-count
+	awk '/^diff -ru /{ p = ($$0 ~ /intel_gem_count\.[ch] /) } p' \
+	    ../bin/swm-wl/mesa.patch | patch -p1 -s -d $(B)/mesa-count
+	test -f $(MESA_COUNT)/intel_gem_count.h && test -f $@
+$(B)/test_vgfx_anv: test_vgfx_anv.c $(MESA_COUNT)/intel_gem_count.c | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -isystem $(MESA_COUNT) $(LDFLAGS) \
+		-o $@ test_vgfx_anv.c $(MESA_COUNT)/intel_gem_count.c
+
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
     $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
@@ -1685,6 +1719,9 @@ SUITES = test_tally \
 	test_vgpu \
 	test_vgfx \
 	test_vgfx_i915 \
+	test_vgfx_vkr \
+	test_vgfx_vkr_gfxvm \
+	test_vgfx_anv \
 	test_vcon \
 	test_vblk \
 	test_vballoon \
@@ -2225,6 +2262,24 @@ $(OK)/test_vgfx: $(B)/test_vgfx | $(OK)
 $(OK)/test_vgfx_i915: $(B)/test_vgfx_i915 | $(OK)
 	@echo "=== Running test_vgfx_i915 ==="
 	@$(B)/test_vgfx_i915
+	@echo ""
+	@touch $@
+
+$(OK)/test_vgfx_vkr: $(B)/test_vgfx_vkr | $(OK)
+	@echo "=== Running test_vgfx_vkr ==="
+	@$(B)/test_vgfx_vkr
+	@echo ""
+	@touch $@
+
+$(OK)/test_vgfx_vkr_gfxvm: $(B)/test_vgfx_vkr_gfxvm | $(OK)
+	@echo "=== Running test_vgfx_vkr_gfxvm ==="
+	@$(B)/test_vgfx_vkr_gfxvm
+	@echo ""
+	@touch $@
+
+$(OK)/test_vgfx_anv: $(B)/test_vgfx_anv | $(OK)
+	@echo "=== Running test_vgfx_anv ==="
+	@$(B)/test_vgfx_anv
 	@echo ""
 	@touch $@
 

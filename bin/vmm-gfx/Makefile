@@ -68,8 +68,9 @@ BIN =		$(B)/vmm-gfx
 
 # The two libraries, each linked whole into one object that keeps global
 # only what its own build marks visible: virglrenderer's API and vkr's
-# (virglrenderer.patch), anv's vk_icd* entry points.  Their shared builds
-# hide the rest the same way.  Static, unhidden, they would meet: each
+# (virglrenderer.patch), anv's vk_icd* entry points and its count's
+# switch, intel_gem_count_on (mesa.patch).  Their shared builds hide the
+# rest the same way.  Static, unhidden, they would meet: each
 # carries its own copy of Mesa's util code under the same names
 # (_mesa_hash_table_create and a hundred more), and one library's calls
 # would bind to the other's copy, of another version.  The final link's
@@ -104,7 +105,7 @@ GFX_API =	virgl_renderer_init virgl_renderer_context_create_with_flags \
 		vkr_renderer_submit_cmd vkr_renderer_destroy_context \
 		vkr_renderer_submit_fence vkr_renderer_create_resource \
 		vkr_renderer_import_resource vkr_renderer_destroy_resource \
-		vk_icdGetInstanceProcAddr
+		vk_icdGetInstanceProcAddr intel_gem_count_on
 GFX_LDFLAGS =	-static-pie -Wl,--gc-sections \
 		$(foreach s,$(GFX_API),-Wl,--require-defined=$(s))
 

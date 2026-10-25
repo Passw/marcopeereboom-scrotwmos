@@ -40,6 +40,13 @@
  * vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
  * without vulkan-dload), and that is anv's own vk_icdGetInstanceProcAddr;
  * gfx.c's Venus probe calls it too.
+ *
+ * anv's own i915 contexts, VMs and DRM files, which a guest's Venus makes
+ * and dom0's i915 charges to no cgroup, are held to a bound on dom0's
+ * Venus path alone: intel_gem_count_on (mesa.patch) turns the count on
+ * there, before any Vulkan call (doc/design-vmm-gfx.md, "Bounds").  The
+ * gfx VM's anv runs on that VM's own kernel, and native context makes no
+ * Vulkan call.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -61,6 +68,8 @@
 #include <vulkan/vk_icd.h>
 
 #define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd [-S | -I fd]] -n name"
+
+void	intel_gem_count_on(void);
 
 PFN_vkVoidFunction
 vkGetInstanceProcAddr(VkInstance instance, const char *name)
@@ -140,6 +149,10 @@ main(int argc, char **argv)
 		capset = VGPU_CAPSET_VENUS;
 	else
 		errx(1, "-G %s: not a 3D path; %s", path, USAGE);
+#ifndef GFXVM
+	if (capset == VGPU_CAPSET_VENUS)
+		intel_gem_count_on();
+#endif
 	/* Its end takes no descriptor: none can come from the VMM. */
 	if (!net_sock_ok(fd, 0))
 		errx(1, "-R %d: not a connected SOCK_SEQPACKET end that takes "
