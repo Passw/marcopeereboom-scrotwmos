@@ -375,7 +375,8 @@ const struct gpu_row	gpu_rows[] = {
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_UNMEASURED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one client and up to four, rendering only: one and two meet the "
-	    "bar; three Chromium and four miss in one run, so off (below)",
+	    "bar; three miss a p99, four Chromium a p99 and joules a frame, "
+	    "so off (below)",
 	    NOSCRUB },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
