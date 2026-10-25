@@ -10002,6 +10002,7 @@ dom0_pid1_bringup(void)
 	struct passwd	*pw;
 	struct statvfs	 sv;
 	char		 buf[32];
+	int		 kfd;
 
 	/* Nothing the kernel handed init survives, on any path out of here. */
 	if (clearenv() != 0)
@@ -10031,6 +10032,27 @@ dom0_pid1_bringup(void)
 		warnx("dom0 init: mounted /dev (devtmpfs%s%s)",
 		    (sv.f_flag & ST_NOSUID) ? ",nosuid" : "",
 		    (sv.f_flag & ST_NOEXEC) ? ",noexec" : "");
+	/*
+	 * The dom0's log (doc/open-questions.html #open-log): every log line
+	 * from here -- ours, the monitor's, the compositor's, the sessions'
+	 * -- goes into the kernel log, which the kernel still echoes to the
+	 * serial console, the F3 panel reads back through the monitor, and
+	 * the monitor saves to swmdata at poweroff/reboot.  As soon as /dev
+	 * is up, before the GPUs' lines: a line written to the console
+	 * itself can take a kernel line inside it, a kernel record cannot.
+	 * Lift the /dev/kmsg rate limit first, or bursts of lines are
+	 * dropped.
+	 */
+	if ((kfd = open("/proc/sys/kernel/printk_devkmsg",
+	    O_WRONLY | O_CLOEXEC)) >= 0) {
+		(void)write(kfd, "on\n", 3);
+		(void)close(kfd);
+	}
+	if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0) {
+		(void)dup2(kfd, STDERR_FILENO);
+		if (kfd != STDERR_FILENO)
+			(void)close(kfd);
+	}
 	/*
 	 * The GPUs pci-stub holds from boot (host.fragment): the display GPU
 	 * released to its driver, the rest kept for VMs (device_gpu_hold).
@@ -10513,27 +10535,6 @@ main(int argc, char **argv)
 		if (conf_early_each(conf_file, session_pin_line,
 		    &privsep_pins) != 0)
 			privsep_pins.bad = 1;
-		/*
-		 * The dom0's log: every
-		 * log line -- ours, the monitor's, the compositor's, the
-		 * sessions' -- goes into the kernel log, which the kernel still
-		 * echoes to the serial console, the F3 panel reads back
-		 * through the monitor, and the monitor saves to swmdata at
-		 * poweroff/reboot.  Lift the /dev/kmsg rate limit first, or
-		 * bursts of lines are dropped.  There is no boot_log key:
-		 * it is always so.
-		 */
-		kfd = open("/proc/sys/kernel/printk_devkmsg",
-		    O_WRONLY | O_CLOEXEC);
-		if (kfd >= 0) {
-			(void)write(kfd, "on\n", 3);
-			(void)close(kfd);
-		}
-		if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0) {
-			(void)dup2(kfd, STDERR_FILENO);
-			if (kfd != STDERR_FILENO)
-				(void)close(kfd);
-		}
 	}
 #endif
 
