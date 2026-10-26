@@ -46,6 +46,7 @@
 #include "lib/libsession/mon_log.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_place.h"
+#include "lib/libsession/mon_tm.h"
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -976,33 +977,14 @@ static void
 monitor_store_time_init(void)
 {
 	struct timespec	 ts[2];
-	struct dirent	*de;
-	struct stat	 st;
-	DIR		*d;
-	size_t		 len;
-	int		 fd, dfd;
+	int		 fd, n;
 
 	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
-	if ((dfd = fcntl(fd, F_DUPFD_CLOEXEC, 3)) < 0) {
-		(void)close(fd);
-		return;
-	}
-	if ((d = fdopendir(dfd)) == NULL) {
-		(void)close(dfd);
-		(void)close(fd);
-		return;
-	}
-	while ((de = readdir(d)) != NULL) {
-		len = strlen(de->d_name);
-		if (len > 5 && strcmp(de->d_name + len - 5, ".part") == 0 &&
-		    fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
-		    S_ISREG(st.st_mode) && unlinkat(fd, de->d_name, 0) == 0)
-			warnx("monitor: points: a point a power cut left, "
-			    "removed");
-	}
-	(void)closedir(d);
+	if ((n = tm_parts_sweep(fd)) > 0)
+		warnx("monitor: points: %d point%s a power cut left, removed",
+		    n, n == 1 ? "" : "s");
 	if (points_oldest(fd, &monitor_store_one) != 0) {
 		(void)close(fd);
 		return;
@@ -1035,7 +1017,6 @@ monitor_store_time_put(void)
 
 /* A home's backup place's job (monitor_place_start, below). */
 #define MONITOR_PLACE_RETRY_MS	(15 * 60 * 1000)	/* after a failure */
-#define MONITOR_PLACE_SCRUB_S	(24 * 3600)	/* a scrub a day, wall clock */
 #define MONITOR_PLACE_DISKS	8
 struct monitor_place_disk {
 	dev_t	dev;
@@ -1349,10 +1330,9 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 	struct points_found	*f = monitor_point_found;
 	struct statvfs		 sv;
 	char			 h[POINTS_HOUR_LEN + 1];
-	time_t			 t[POINTS_MAX + 1], now = time(NULL);
-	int			 keep[POINTS_MAX + 1], sfd;
+	int			 sfd, plan;
 	const char		*label;
-	long			 n, i;
+	long			 n;
 
 	if ((label = monitor_points_label(ms->name)) == NULL)
 		return;
@@ -1373,48 +1353,26 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 		(void)close(sfd);
 		return;
 	}
-	for (i = 0; i < n && take; i++)
-		if (f[i].hour == hour) {	/* an earlier boot's */
-			warnx("monitor: points: this hour's is there");
-			(void)close(sfd);
-			return;
-		}
 	memset(j, 0, sizeof(*j));
-	if (!take) {
-		j->img_fd = -1;
-		j->store_fd = sfd;
-		for (i = 0; i < n; i++)
-			t[i] = f[i].hour;
-		(void)points_keep(t, (size_t)n, now, keep);
-		for (i = 0; i < n; i++)
-			if (!keep[i])
-				memcpy(j->thin[j->nthin++], f[i].name,
-				    POINTS_NAME_LEN + 1);
-		if (j->nthin == 0) {
-			(void)close(sfd);
-			return;
-		}
+	j->img_fd = -1;
+	j->store_fd = sfd;
+	plan = tm_points_plan(f, n, hour, time(NULL), take, j);
+	if (plan == TM_PT_EXISTS)
+		warnx("monitor: points: this hour's is there");
+	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE) {
+		(void)close(sfd);
+		return;
+	}
+	if (plan == TM_PT_THIN) {
 		monitor_points_start(-1, "", "");
 		return;
 	}
 	j->img_fd = ms->dc_home.img_fd;
-	j->store_fd = sfd;
 	(void)strlcpy(j->dm, ms->dc_home.name, sizeof(j->dm));
 	if (monitor_points_name(NULL, label, h, j->name) != 0) {
 		(void)close(sfd);
 		return;
 	}
-	if (n > 0)
-		memcpy(j->newest, f[0].name, sizeof(j->newest));
-	/* Thinned as if this hour's is taken: it is kept, alone in its band. */
-	for (i = 0; i < n; i++)
-		t[i] = f[i].hour;
-	t[n] = hour;
-	(void)points_keep(t, (size_t)n + 1, now, keep);
-	for (i = 0; i < n; i++)
-		if (!keep[i])
-			memcpy(j->thin[j->nthin++], f[i].name,
-			    POINTS_NAME_LEN + 1);
 	monitor_points_start((int)(ms - msessions), j->dm, j->name);
 }
 
@@ -1568,19 +1526,6 @@ monitor_points_tick(void)
  * the record before it starts, so a power cut leaves it so; a job that
  * wrote nothing puts the flag back.  No log line names a home or an hour.
  */
-
-/*
- * A scrub due: none yet, a day since the record's last by the wall clock,
- * or the clock before it (set back: one scrub more, never one less).
- */
-static int
-monitor_place_scrub_due(int64_t scrubbed)
-{
-	int64_t	now = (int64_t)time(NULL);
-
-	return (scrubbed == 0 || now < scrubbed ||
-	    now - scrubbed >= MONITOR_PLACE_SCRUB_S);
-}
 
 /*
  * The USB disks the box authorized: /sys/block's whole disks under a USB
@@ -1846,15 +1791,13 @@ monitor_place_start(int mode)
 		goto out;
 	afd = openat(sfd, j.anchor, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	/* Unclean until it ends: a power cut leaves it so. */
-	monitor_place.was = j.rec.flags & KEYS_PLACE_UNCLEAN;
-	j.rec.flags |= KEYS_PLACE_UNCLEAN;
+	monitor_place.was = tm_place_mark(&j.rec);
 	if (monitor_keys_place_write(sfd, &j.rec) != 0) {
 		warnx("monitor: place: the record is not written");
 		goto out;
 	}
 	monitor_store_time_put();
-	/* The child's the flag as it was: set, the last job cut short. */
-	j.rec.flags = (j.rec.flags & ~KEYS_PLACE_UNCLEAN) | monitor_place.was;
+	tm_place_unmark(&j.rec, monitor_place.was);
 	j.mode = mode;
 	j.point_fd = pfd;
 	j.anchor_fd = afd;
@@ -1886,8 +1829,9 @@ monitor_place_finish(void)
 {
 	struct keys_place_rec	 r;
 	struct place_out	 o;
+	struct tm_merged	 m;
 	ssize_t			 got;
-	int			 sfd, wrote_nothing, due = 0;
+	int			 sfd, have;
 
 	memset(&o, 0, sizeof(o));
 	got = read(monitor_place.ch, &o, sizeof(o));
@@ -1916,37 +1860,15 @@ monitor_place_finish(void)
 	    o.code == PLACE_COPIED && o.whole ? ", whole" : "",
 	    o.checked ? ", its base read back whole first (cut short last "
 	    "time)" : "");
-	wrote_nothing = !monitor_place.killed && (o.code == PLACE_ABSENT ||
-	    o.code == PLACE_REFUSED || o.code == PLACE_LOCKED ||
-	    o.code == PLACE_FULL || o.code == PLACE_BEHIND ||
-	    o.code == PLACE_EXISTS || o.code == PLACE_SKIPPED);
 	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	/* The record as it is now: a password change may have moved it. */
-	if (monitor_keys_place(sfd, &r) == 0) {
-		if (o.code == PLACE_COPIED)
-			r.anchor = o.anchor;
-		/* A damaged newest copy: the next copy whole, no base. */
-		if (o.code == PLACE_DAMAGED && monitor_place.mode ==
-		    PLACE_JOB_SCRUB)
-			memset(&r.anchor, 0, sizeof(r.anchor));
-		if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED)
-			r.scrubbed = (int64_t)time(NULL);
-		else if (o.code == PLACE_COPIED)
-			due = monitor_place_scrub_due(r.scrubbed);
-		if (o.clean)
-			r.flags &= ~KEYS_PLACE_UNCLEAN;
-		else if (wrote_nothing)
-			r.flags = (r.flags & ~KEYS_PLACE_UNCLEAN) |
-			    monitor_place.was;
-		/* The new header on the place: the old master goes. */
-		if (o.rewrapped != 0 && (r.flags & KEYS_PLACE_PENDING) &&
-		    r.place.gen == o.rewrapped) {
-			r.flags &= ~KEYS_PLACE_PENDING;
-			explicit_bzero(r.old, sizeof(r.old));
-			explicit_bzero(r.hdr, sizeof(r.hdr));
-		}
+	if ((have = monitor_keys_place(sfd, &r) == 0) == 0)
+		memset(&r, 0, sizeof(r));	/* the merge's verdicts alone */
+	tm_place_merge(&r, &o, monitor_place.mode, monitor_place.was,
+	    monitor_place.killed, (int64_t)time(NULL), &m);
+	if (have) {
 		monitor_place.pending = (r.flags & KEYS_PLACE_PENDING) != 0;
 		if (monitor_keys_place_write(sfd, &r) != 0)
 			warnx("monitor: place: the record is not written");
@@ -1965,12 +1887,11 @@ monitor_place_finish(void)
 		monitor_place.found = monitor_place.disk;
 	if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED)
 		monitor_place.scrub_due = 0;
-	else if (due) {
+	else if (m.due) {
 		monitor_place.scrub_due = 1;
 		warnx("monitor: place: a scrub is due");
 	}
-	if (!wrote_nothing && o.code != PLACE_COPIED &&
-	    o.code != PLACE_SCRUBBED)
+	if (m.retry)
 		monitor_place.not_before = (uint64_t)monitor_now_ms() +
 		    MONITOR_PLACE_RETRY_MS;
 }
