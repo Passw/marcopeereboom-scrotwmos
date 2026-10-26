@@ -1530,8 +1530,13 @@ monitor_anchor_check(time_t hour)
 		explicit_bzero(&r, sizeof(r));
 		tm_clock(time(NULL), monitor_time_synced, ms->pt_newest_known ?
 		    ms->pt_newest : 0, monitor_store_one.tv_sec, &ck);
+		/*
+		 * The age's clock trusted only once the boot knows its newest
+		 * point: "none" would pass a clock that jumped.
+		 */
 		why = tm_anchor_drop(monitor_points_on(), points_room(
-		    sv.f_bavail, sv.f_blocks), ck.thin, time(NULL), copied);
+		    sv.f_bavail, sv.f_blocks), ck.thin && ms->pt_newest_known,
+		    time(NULL), copied);
 	}
 	if (why == NULL) {
 		/* Kept: what it alone holds, F11's. */

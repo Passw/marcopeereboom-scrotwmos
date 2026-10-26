@@ -1117,7 +1117,7 @@ anchor_look(int k, long long now)
 		tm_clock((time_t)now, synced, boot_known ? boot_newest : 0, 0,
 		    &ck);
 		why = tm_anchor_drop(points_on, points_room(sv.f_bavail,
-		    sv.f_blocks), ck.thin, (time_t)now, copied);
+		    sv.f_blocks), ck.thin && boot_known, (time_t)now, copied);
 	}
 	low = k >= 55 * 24 && k < 55 * 24 + 6;
 	off = k >= 60 * 24 + 8 && k < 61 * 24 + 8;
