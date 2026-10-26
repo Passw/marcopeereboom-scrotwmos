@@ -634,6 +634,10 @@ check-backup-vm: libcompat libsession libkeys vmm swm-backup swmtool
 	$(MAKE) $(call KDONE,backup)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-backup-vm
 
+check-months: libcompat libsession libkeys vmm swm-backup swmtool
+	$(MAKE) $(call KDONE,backup)
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-months
+
 check-vm: swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS) \
 	    MUSLROOT="$(MUSLROOT)"
@@ -2519,4 +2523,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup

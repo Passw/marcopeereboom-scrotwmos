@@ -399,6 +399,12 @@ $(B)/test_place_tool: test_place_tool.c netplace.c netplace.h $(LIBSESSION) $(LI
 		netplace.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
 		$(COMPAT)
 
+# The Time Machine over months on a clock of its own (make check-months).
+$(B)/test_months: test_months.c ../lib/libdigest/sha256.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_months.c \
+		../lib/libdigest/sha256.c -L$(BUILDDIR)/lib/libsession -lsession \
+		$(LIBKEYS) $(COMPAT)
+
 # The copy child's work on the backup VM (make check-backup-vm).
 $(B)/test_mon_place: test_mon_place.c netplace.c netplace.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_mon_place.c \
@@ -2635,6 +2641,13 @@ $(NP)/base.qcow2: $(NP)/alpine.qcow2 netplace.user-data
 	mv $@.part $@
 netplace-vm: $(NP)/base.qcow2
 
+# TM_DAYS (92), TM_STEP_S (0) and TM_SEED (1) through the environment.
+check-months: $(B)/test_months
+	@echo "=== Running test_months ==="
+	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 TM_DAYS=$${TM_DAYS:-92} \
+	    TM_STEP_S=$${TM_STEP_S:-0} TM_SEED=$${TM_SEED:-1} $(B)/test_months \
+	    $(abspath ..)
+
 check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
     $(NP)/base.qcow2
 	@echo "=== Running test_backup_vm ==="
@@ -2990,7 +3003,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: netplace-vm check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

@@ -347,6 +347,7 @@ main(int argc, char *argv[])
 			break;
 		case 'k':
 			kern = 1;
+			break;
 		case 'C':
 			cin = 1;
 			break;

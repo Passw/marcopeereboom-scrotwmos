@@ -1,0 +1,1440 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_months -- the Time Machine over months, end to end, on a clock of
+ * its own (make check-months; doc/design-timemachine.md,
+ * doc/design-timemachine-place.md).  A step is an hour: a home is worked
+ * in (files made, changed, renamed and removed by a seeded generator, an
+ * idle night now and then, the hour added to travel.log), then the point
+ * child's work (points_run, in a child, the home's dm-crypt device
+ * suspended), then, a point taken, the copy child's work (place_run, in a
+ * child, over a backup VM booted from the tree's signed image) and the
+ * scrub when one is due.  What to take, what to thin, how a job marks and
+ * merges the record and when a scrub is due are the monitor's own code
+ * (mon_tm.h); the clock alone is this test's.  The store and the place
+ * are XFS images with reflink, loop-mounted beside this binary (never in
+ * /tmp); the home is a LUKS image in the store, XFS inside, as a world's.
+ *
+ * Faults, on fixed days (TM_DAYS shorter: the ones past it not run):
+ *   d1    a boot each day at 08Z: the monitor's state anew, .part swept
+ *   d3    the place's disk pulled mid-copy (the VM killed): the next copy
+ *         reads its base back first, a delta
+ *   d10   the power cut mid-copy (the child and the VM killed, nothing
+ *         merged): the same after the boot
+ *   d15   a byte of the newest copy's first chunk changed on the place
+ *   d20   the newest copy and its manifest removed from the place: the
+ *         next copy whole
+ *   d25   the clock 30 hours back for an hour: the copy refused, behind
+ *   d30   the place out for 30 hours: points go on, copies after
+ *   d40   a block under the newest copy rotted on the place's disk (every
+ *         copy sharing it)
+ *   d50   the place full for 10 hours: refused, nothing published
+ *   d55   the store under 5% free for 6 hours: no point
+ *   d60   points off in F11 for a day: thinned only, no copy
+ *   d70   the password changed: the next job writes the new header
+ *   d80   the power cut mid-point: the device resumed, .part swept
+ *   d85   the disk pulled mid-scrub: the next copy's base read back first
+ *
+ * Each step checks: a delta reads its base back first exactly when the
+ * last job was cut short; a copy is whole exactly when it must be (no
+ * anchor, the anchor's copy gone or damaged); a scrub runs once a day and
+ * finds each damage; a full place and a clock behind write nothing.  At
+ * the end: every point in the store is the bytes it was taken with, holds
+ * its hour's travel.log, and the store keeps every point of the last 24
+ * hours, at most one of each older day and week and at least one; every
+ * copy on the place, restored by swmtool place open with the password
+ * alone (the new one; the old refused), is the bytes of the point it was
+ * copied from, or refused as damaged when (and only when) its first block
+ * is a damaged one; the place keeps every copy of its last 24 hours.
+ *
+ * TM_DAYS (92), TM_STEP_S (0: an hour as fast as it runs; else the least
+ * wall-clock seconds a simulated hour takes) and TM_SEED (1) in the
+ * environment.  Root, KVM, device-mapper and mkfs.xfs, or SKIP.
+ *
+ * usage: test_months tree (its swm-vmm, backup blob and swmtool)
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "lib/libdigest/sha256.h"
+#include "lib/libkeys/keys.h"
+#include "lib/libsession/backup_vm.h"
+#include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/mon_place.h"
+#include "lib/libsession/mon_points.h"
+#include "lib/libsession/mon_tm.h"
+
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/wait.h>
+
+#include <linux/fiemap.h>
+#include <linux/fs.h>
+#include <linux/loop.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <limits.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MIB		(1024 * 1024)
+#define HOME_SIZE	(320LL * MIB)
+#define STORE_SIZE	(8LL << 30)
+#define PLACE_SIZE	(6LL << 30)
+#define LABEL		"home-marco"
+#define USER		"marco"
+#define PASS1		"pw one"
+#define PASS2		"pw two"
+#define T0		1792886400	/* 2026-10-25T00Z, a Sunday */
+#define DAYS_MAX	400
+#define HOURS_MAX	(DAYS_MAX * 24)
+#define BAD_MAX		4
+#define JOBS_MAX	4
+#define HOME_FILES	64
+#define HOME_DATA_MAX	(160LL * MIB)
+#define VIOL_MAX	64
+
+static int		 tests, failures, skipped;
+static const char	*tree;
+static char		 dir[PATH_MAX], simg[2 * PATH_MAX], store[2 * PATH_MAX];
+static char		 homemnt[2 * PATH_MAX], place[2 * PATH_MAX];
+static char		 mnt[2 * PATH_MAX], vmlog[2 * PATH_MAX];
+static char		 node[64], swmtool[2 * PATH_MAX], pwf[2 * PATH_MAX];
+static char		 oldpwf[2 * PATH_MAX], rstore[2 * PATH_MAX];
+static char		 out[2 * PATH_MAX];
+static uint8_t		 master[KEYS_MASTER_LEN];
+static uint8_t		 homekey[KEYS_HOME_KEY_LEN];
+static char		 anchor[KEYS_POINT_NAME_LEN + 1];
+static struct dmcrypt	 dc;
+static int		 sfd = -1, home_on, store_on, slfd = -1;
+static uint64_t		 rng;
+
+/* The record as the store holds it, and the monitor's place state. */
+static struct keys_place_rec	rec;
+static int		 poke, scrub_due, retry_at = -1, place_in = 1;
+static int		 points_on = 1, whole_due = 1;
+static long long	 last_scrub = -1;	/* the step's sim seconds */
+
+/* Per hour of the run (k): what was taken and copied, and from what. */
+struct hour {
+	int	taken;		/* a point of it in the store, its hash ph */
+	uint8_t	ph[SHA256_LEN];
+	int	njobs;		/* copy jobs of it: the points they read */
+	uint8_t	jh[JOBS_MAX][SHA256_LEN];
+	int	copied;		/* a job of it merged PLACE_COPIED */
+	long long now;		/* that job's now */
+};
+static struct hour	 hrs[HOURS_MAX + 64];
+
+/* Blocks of the place's disk made bad (their byte offsets in it). */
+static uint64_t		 bad[BAD_MAX];
+static int		 nbad;
+
+static char		 viol[VIOL_MAX][200];
+static int		 nviol, nviolall;
+
+/* The run's tallies. */
+static int		 n_points, n_copies, n_whole, n_checked, n_scrubs;
+static int		 n_damaged, n_behind, n_full, n_lowstore, n_killed;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+	fflush(stdout);
+}
+
+/* A step's broken rule: kept for its leg's check, the first few said. */
+static void
+say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+static void
+say(const char *fmt, ...)
+{
+	va_list	ap;
+
+	nviolall++;
+	if (nviol == VIOL_MAX)
+		return;
+	va_start(ap, fmt);
+	(void)vsnprintf(viol[nviol], sizeof(viol[nviol]), fmt, ap);
+	va_end(ap);
+	printf("    %s\n", viol[nviol++]);
+	fflush(stdout);
+}
+
+static uint64_t
+rnd(void)
+{
+	rng ^= rng << 13;
+	rng ^= rng >> 7;
+	rng ^= rng << 17;
+	return (rng);
+}
+
+static int
+run(const char *const argv[], const char *log)
+{
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open(log != NULL ? log : "/dev/null", O_WRONLY |
+		    O_CREAT | O_TRUNC, 0600)) >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execvp(argv[0], (char *const *)(uintptr_t)argv);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
+}
+
+static int
+put(const char *path, const char *s)
+{
+	int	fd, ok;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
+		return (-1);
+	ok = write(fd, s, strlen(s)) == (ssize_t)strlen(s);
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/* The hour of step k, by the run's clock, as a point names it. */
+static void
+hour_of(long long t, char out16[16])
+{
+	memset(out16, 0, 16);
+	(void)points_hour((time_t)t, out16);
+}
+
+/* A loop device on img: its fd, the node in dev. */
+static int
+loop_on(const char *img, int ro, char *dev, size_t len)
+{
+	struct loop_config	lc;
+	int			cfd, nr, lfd, ffd;
+
+	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
+	(void)close(cfd);
+	(void)snprintf(dev, len, "/dev/loop%d", nr);
+	if (nr < 0 || (lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((ffd = open(img, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC)) < 0) {
+		(void)close(lfd);
+		return (-1);
+	}
+	memset(&lc, 0, sizeof(lc));
+	lc.fd = (unsigned int)ffd;
+	if (ro)
+		lc.info.lo_flags = LO_FLAGS_READ_ONLY;
+	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
+		(void)close(ffd);
+		(void)close(lfd);
+		return (-1);
+	}
+	(void)close(ffd);
+	return (lfd);
+}
+
+static void
+loop_off(int lfd)
+{
+	if (lfd >= 0) {
+		(void)ioctl(lfd, LOOP_CLR_FD, 0);
+		(void)close(lfd);
+	}
+}
+
+/* An XFS with reflink at path, size bytes; proto: a directory backups. */
+static int
+make_fs(const char *path, long long size)
+{
+	int	fd;
+
+	if ((fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600)) < 0 ||
+	    ftruncate(fd, size) != 0 || close(fd) != 0)
+		return (-1);
+	return (run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m",
+	    "reflink=1", path, NULL }, NULL) == 0 ? 0 : -1);
+}
+
+/*
+ * A file's bytes as this test hashes them: SHA-256 over each 64 KiB
+ * block not all zeros, its offset before it, so a hole and zeros are
+ * one.  0, or -1.
+ */
+static int
+hash_fd(int fd, uint8_t outh[SHA256_LEN])
+{
+	static uint8_t		 b[64 * 1024];
+	static const uint8_t	 z[64 * 1024];
+	struct sha256_ctx	 c;
+	uint64_t		 off = 0, le;
+	ssize_t			 n;
+
+	sha256_init(&c);
+	while ((n = pread(fd, b, sizeof(b), (off_t)off)) > 0) {
+		if (memcmp(b, z, (size_t)n) != 0) {
+			le = htole64(off);
+			sha256_update(&c, &le, sizeof(le));
+			sha256_update(&c, b, (size_t)n);
+		}
+		off += (uint64_t)n;
+	}
+	sha256_final(&c, outh);
+	return (n < 0 ? -1 : 0);
+}
+
+static int
+hash_at(int dfd, const char *name, uint8_t outh[SHA256_LEN])
+{
+	int	fd, rc;
+
+	if ((fd = openat(dfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = hash_fd(fd, outh);
+	(void)close(fd);
+	return (rc);
+}
+
+/* The points' names: keys_point_name under this run's master. */
+static int
+pname(const void *arg, const char *label, const char *hour,
+    char o[POINTS_NAME_LEN + 1])
+{
+	(void)arg;
+	return (keys_point_name(master, label, hour, o));
+}
+
+/* The home's points in the store, newest first, as the monitor finds. */
+static long
+points_now(long long now, struct points_found *f)
+{
+	return (points_find(sfd, pname, NULL, LABEL, T0 - 3600,
+	    (time_t)now + POINTS_HOURLY, f, POINTS_MAX));
+}
+
+/*
+ * An hour's work in the home: travel.log gets the hour; then, unless
+ * idle, a few files made, rewritten in part, renamed or removed, the
+ * home kept under HOME_DATA_MAX.  syncfs after.
+ */
+static int
+work(const char *h, int idle)
+{
+	static uint8_t	b[1 * MIB];
+	char		p[3 * PATH_MAX], q[3 * PATH_MAX];
+	struct stat	st;
+	long long	total = 0;
+	int		i, ops, fd, id, ok = 1;
+	size_t		len, k;
+
+	if (idle)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/travel.log", homemnt);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0644)) < 0 ||
+	    dprintf(fd, "%s\n", h) < 0 || close(fd) != 0)
+		return (-1);
+	for (i = 0; i < HOME_FILES; i++) {
+		(void)snprintf(p, sizeof(p), "%s/f%02d", homemnt, i);
+		if (stat(p, &st) == 0)
+			total += st.st_size;
+	}
+	ops = (int)(rnd() % 4);
+	for (i = 0; i < ops && ok; i++) {
+		id = (int)(rnd() % HOME_FILES);
+		(void)snprintf(p, sizeof(p), "%s/f%02d", homemnt, id);
+		switch (rnd() % 5) {
+		case 0:		/* removed */
+			(void)unlink(p);
+			break;
+		case 1:		/* renamed onto another */
+			(void)snprintf(q, sizeof(q), "%s/f%02d", homemnt,
+			    (int)(rnd() % HOME_FILES));
+			(void)rename(p, q);
+			break;
+		default:	/* made, or a part of it written over */
+			len = (size_t)(4096 + rnd() % (2 * MIB));
+			if (total + (long long)len > HOME_DATA_MAX) {
+				(void)unlink(p);
+				break;
+			}
+			for (k = 0; k < sizeof(b); k += 8)
+				*(uint64_t *)(void *)(b + k) = rnd();
+			if ((fd = open(p, O_WRONLY | O_CREAT, 0644)) < 0) {
+				ok = 0;
+				break;
+			}
+			for (k = 0; k < len && ok; k += sizeof(b))
+				ok = pwrite(fd, b, len - k < sizeof(b) ?
+				    len - k : sizeof(b), (off_t)(k + (rnd() %
+				    4) * MIB)) > 0;
+			ok = close(fd) == 0 && ok;
+			total += (long long)len;
+			break;
+		}
+	}
+	if ((fd = open(homemnt, O_RDONLY | O_DIRECTORY)) < 0)
+		return (-1);
+	ok = syncfs(fd) == 0 && ok;
+	(void)close(fd);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * The hour's point, the monitor's way: the plan, then points_run in a
+ * child, the device resumed and the .part gone after, as
+ * monitor_points_finish does.  cut: the child killed after that many
+ * microseconds (the power cut mid-point).  The child's code, or -1.
+ */
+static int
+point(int k, long long t, long long now, int cut)
+{
+	static struct points_job	j;
+	static struct points_found	f[POINTS_MAX];
+	struct statvfs			sv;
+	char				h[16], part[POINTS_NAME_LEN + 8];
+	long				n;
+	pid_t				pid;
+	int				plan, st, code = -1;
+
+	hour_of(t, h);
+	if (points_on && fstatvfs(sfd, &sv) == 0 &&
+	    points_room(sv.f_bavail, sv.f_blocks) != POINTS_ROOM_OK) {
+		n_lowstore++;
+		return (-2);			/* no point: the store low */
+	}
+	if ((n = points_now(now, f)) < 0)
+		return (-1);
+	memset(&j, 0, sizeof(j));
+	j.img_fd = -1;
+	j.store_fd = sfd;
+	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on, &j);
+	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE)
+		return (plan == TM_PT_EXISTS ? POINTS_EXISTS : POINTS_UNCHANGED);
+	if (plan == TM_PT_TAKE) {
+		j.img_fd = dc.img_fd;
+		(void)snprintf(j.dm, sizeof(j.dm), "%s", dc.name);
+		if (pname(NULL, LABEL, h, j.name) != 0)
+			return (-1);
+	}
+	if ((pid = fork()) == 0)
+		_exit(points_run(&j));
+	if (pid < 0)
+		return (-1);
+	if (cut > 0) {
+		(void)usleep((useconds_t)cut);
+		(void)kill(pid, SIGKILL);
+	}
+	if (waitpid(pid, &st, 0) == pid && WIFEXITED(st))
+		code = WEXITSTATUS(st);
+	if (j.dm[0] != '\0')
+		(void)dmcrypt_resume(j.dm);
+	if (j.name[0] != '\0') {
+		(void)snprintf(part, sizeof(part), "%s.part", j.name);
+		(void)unlinkat(sfd, part, 0);
+	}
+	if (code == POINTS_TAKEN) {
+		hrs[k].taken = 1;
+		if (hash_at(sfd, j.name, hrs[k].ph) != 0)
+			say("%s: the point taken does not read", h);
+		n_points++;
+	}
+	return (code);
+}
+
+/* The VM up on the place (the point's fd, -1 none); 0, or -1. */
+static int
+vm_up(struct backup_vm *vm, int pfd)
+{
+	char	err[256];
+	int	dfd, lfd, rc;
+
+	if ((lfd = open(vmlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	if ((dfd = open(place, O_RDWR | O_CLOEXEC)) < 0) {
+		(void)close(lfd);
+		return (-1);
+	}
+	rc = backup_vm_start_tree_net(vm, tree, dfd, pfd, lfd, -1, NULL, err,
+	    sizeof(err));
+	(void)close(dfd);
+	(void)close(lfd);
+	if (rc != 0)
+		say("the backup VM: %s", err);
+	return (rc);
+}
+
+/*
+ * A job, the monitor's way: the VM launched here, its bus to a child
+ * that runs place_run and answers on a pipe; the record marked before,
+ * the result merged after (unless the power is cut).  kill_ms: the VM
+ * killed that long in (the disk pulled); cut_ms: the child and the VM
+ * killed (the power cut: nothing merged).  The merged verdicts in *m;
+ * the result in *o.  0, or -1 (the rig).
+ */
+static int
+job(int mode, int pfd, const char *h, long long now, int kill_ms,
+    int cut_ms, struct place_out *o, struct tm_merged *m, uint32_t *wasp)
+{
+	struct backup_vm	vm;
+	struct place_job	j;
+	uint32_t		was;
+	ssize_t			got;
+	pid_t			pid;
+	int			ch[2], afd, st, killed = 0, ms;
+
+	memset(o, 0, sizeof(*o));
+	memset(m, 0, sizeof(*m));
+	if (vm_up(&vm, pfd) != 0)
+		return (-1);
+	memset(&j, 0, sizeof(j));
+	j.mode = mode;
+	was = tm_place_mark(&rec);		/* written: the store's now */
+	*wasp = was;
+	j.rec = rec;
+	tm_place_unmark(&j.rec, was);
+	j.point_fd = pfd;
+	if (h != NULL)
+		memcpy(j.hour, h, sizeof(j.hour));
+	afd = openat(sfd, anchor, O_RDONLY | O_CLOEXEC);
+	j.anchor_fd = afd;
+	j.store_fd = sfd;
+	memcpy(j.anchor, anchor, sizeof(anchor));
+	j.now = (time_t)now;
+	if (pipe2(ch, O_CLOEXEC) != 0) {
+		backup_vm_kill(&vm);
+		return (-1);
+	}
+	if ((pid = fork()) == 0) {
+		struct backup_vm	cv;
+		struct place_out	co;
+
+		(void)close(ch[0]);
+		if (backup_vm_attach(&cv, vm.bus) != 0)
+			_exit(1);
+		(void)place_run(&cv, &j, &co);
+		_exit(write(ch[1], &co, sizeof(co)) == (ssize_t)sizeof(co) ?
+		    0 : 1);
+	}
+	(void)close(ch[1]);
+	if (afd >= 0)
+		(void)close(afd);
+	ms = kill_ms > 0 ? kill_ms : cut_ms;
+	if (ms > 0) {
+		(void)usleep((useconds_t)ms * 1000);
+		if (waitpid(pid, &st, WNOHANG) == 0) {
+			(void)kill(vm.pid, SIGKILL);
+			if (cut_ms > 0)
+				(void)kill(pid, SIGKILL);
+			killed = 1;
+			n_killed++;
+		}
+	}
+	got = read(ch[0], o, sizeof(*o));
+	(void)close(ch[0]);
+	(void)waitpid(pid, &st, 0);
+	backup_vm_kill(&vm);
+	if (got != (ssize_t)sizeof(*o)) {
+		memset(o, 0, sizeof(*o));
+		o->code = killed ? PLACE_UNREACHABLE : PLACE_FAILED;
+	}
+	if (cut_ms > 0 && killed)
+		return (0);	/* the power cut: the record as marked */
+	tm_place_merge(&rec, o, mode, was, killed, now, m);
+	return (0);
+}
+
+/* The place mounted on this host at mnt (no VM running); its fd. */
+static int	plfd = -1;
+
+static int
+place_mount(void)
+{
+	char	dev[64];
+	int	fd;
+
+	if ((plfd = loop_on(place, 0, dev, sizeof(dev))) < 0)
+		return (-1);
+	if (mount(dev, mnt, "xfs", 0, NULL) != 0) {
+		loop_off(plfd);
+		plfd = -1;
+		return (-1);
+	}
+	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		(void)umount(mnt);
+		loop_off(plfd);
+		plfd = -1;
+	}
+	return (fd);
+}
+
+static void
+place_umount(int fd)
+{
+	if (fd >= 0) {
+		(void)syncfs(fd);
+		(void)close(fd);
+	}
+	(void)umount(mnt);
+	loop_off(plfd);
+	plfd = -1;
+}
+
+/* The physical byte offset of name's block at off on the place, or 0. */
+static uint64_t
+phys_of(int dfd, const char *name, uint64_t off)
+{
+	struct {
+		struct fiemap		fm;
+		struct fiemap_extent	fe[1];
+	} q;
+	uint64_t	p = 0;
+	int		fd;
+
+	if ((fd = openat(dfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	memset(&q, 0, sizeof(q));
+	q.fm.fm_start = off;
+	q.fm.fm_length = 1;
+	q.fm.fm_flags = FIEMAP_FLAG_SYNC;
+	q.fm.fm_extent_count = 1;
+	if (ioctl(fd, FS_IOC_FIEMAP, &q.fm) == 0 && q.fm.fm_mapped_extents ==
+	    1 && q.fe[0].fe_logical <= off)
+		p = q.fe[0].fe_physical + (off - q.fe[0].fe_logical);
+	(void)close(fd);
+	return (p & ~(uint64_t)4095);
+}
+
+/* The newest copy's name on the place: the record's anchor's. */
+static int
+newest_copy(char name[KEYS_COPY_NAME_LEN + 1])
+{
+	if (rec.anchor.copy[0] == '\0')
+		return (-1);
+	memcpy(name, rec.anchor.copy, KEYS_COPY_NAME_LEN + 1);
+	return (0);
+}
+
+/* d15: a byte of the newest copy's first chunk changed, on the place. */
+static int
+spoil_newest(void)
+{
+	char		name[KEYS_COPY_NAME_LEN + 1];
+	uint8_t		c;
+	int		dfd, fd, ok = 0;
+
+	if (newest_copy(name) != 0 || (dfd = place_mount()) < 0)
+		return (-1);
+	if ((fd = openat(dfd, name, O_RDWR | O_CLOEXEC)) >= 0) {
+		ok = pread(fd, &c, 1, 100) == 1 && (c ^= 0x5a, pwrite(fd, &c,
+		    1, 100) == 1) && fsync(fd) == 0;
+		(void)close(fd);
+	}
+	if (ok && nbad < BAD_MAX)
+		bad[nbad++] = phys_of(dfd, name, 100);
+	place_umount(dfd);
+	return (ok ? 0 : -1);
+}
+
+/* d40: the place disk's block under the newest copy's first, rotted. */
+static int
+rot_newest(void)
+{
+	char		name[KEYS_COPY_NAME_LEN + 1];
+	uint64_t	p;
+	uint8_t		c;
+	int		dfd, fd, ok;
+
+	if (newest_copy(name) != 0 || (dfd = place_mount()) < 0)
+		return (-1);
+	p = phys_of(dfd, name, 100);
+	place_umount(dfd);
+	if (p == 0 || (fd = open(place, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	ok = pread(fd, &c, 1, (off_t)(p + 100)) == 1 && (c ^= 0xa5,
+	    pwrite(fd, &c, 1, (off_t)(p + 100)) == 1) && fsync(fd) == 0;
+	(void)close(fd);
+	if (ok && nbad < BAD_MAX)
+		bad[nbad++] = p;
+	return (ok ? 0 : -1);
+}
+
+/* d20: the newest copy and its manifest gone from the place. */
+static int
+drop_newest(void)
+{
+	char	name[KEYS_COPY_NAME_LEN + 1], mn[KEYS_COPY_NAME_LEN + 3];
+	int	dfd, ok;
+
+	if (newest_copy(name) != 0 || (dfd = place_mount()) < 0)
+		return (-1);
+	(void)snprintf(mn, sizeof(mn), "%s.m", name);
+	ok = unlinkat(dfd, mn, 0) == 0 && unlinkat(dfd, name, 0) == 0;
+	place_umount(dfd);
+	return (ok ? 0 : -1);
+}
+
+/* A filler file of the place or the store, leaving left bytes free. */
+static int
+fill_to(int dfd, uint64_t left)
+{
+	struct statvfs	sv;
+	uint64_t	avail;
+	int		fd, ok;
+
+	if (fstatvfs(dfd, &sv) != 0)
+		return (-1);
+	avail = (uint64_t)sv.f_bavail * sv.f_frsize;
+	if (avail <= left)
+		return (0);
+	if ((fd = openat(dfd, "filler", O_WRONLY | O_CREAT | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	ok = fallocate(fd, 0, 0, (off_t)(avail - left)) == 0;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+static int
+place_fill(int on)
+{
+	int	dfd, ok;
+
+	if ((dfd = place_mount()) < 0)
+		return (-1);
+	ok = on ? fill_to(dfd, 100ULL * MIB) == 0 : (unlinkat(dfd, "filler",
+	    0) == 0);
+	place_umount(dfd);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * d70: a password change as the monitor's re-wrap leaves the record:
+ * pending, the old master kept, a new place master and generation, the
+ * new header made under the new password, to go to the place next job.
+ */
+static int
+rekey(void)
+{
+	memcpy(rec.old, rec.place.master, sizeof(rec.old));
+	if (keys_place_rekey(&rec.place) != 0 ||
+	    keys_place_header(&rec.place, PASS2, rec.hdr, sizeof(rec.hdr)) !=
+	    sizeof(rec.hdr))
+		return (-1);
+	rec.flags |= KEYS_PLACE_PENDING;
+	return (0);
+}
+
+/* The day and hour of step k's fault; and whether one is today. */
+static int
+at(int k, int day, int hr)
+{
+	return (k == day * 24 + hr);
+}
+
+/*
+ * One hour: the work, the point, the copy and a scrub due.  The rules
+ * each step checks are said as they break.
+ */
+static void
+step(int k, int days)
+{
+	struct place_out	o;
+	struct tm_merged	m;
+	struct points_found	f[POINTS_MAX];
+	char			h[16], fh[16];
+	long long		t, now;
+	uint32_t		was;
+	long			n;
+	int			pfd, code, kill_ms = 0, cut_ms = 0, idle;
+	int			cut_pt = 0, hr = k % 24;
+
+	(void)days;
+	t = T0 + (long long)k * 3600;
+	if (at(k, 25, 12))
+		t -= 30 * 3600;		/* the clock set back */
+	now = t + 120;
+	hour_of(t, h);
+
+	/* A boot each morning: the monitor's state anew. */
+	if (hr == 8) {
+		poke = 1;
+		scrub_due = 0;
+		retry_at = -1;
+		(void)tm_parts_sweep(sfd);
+	}
+	if (at(k, 30, 6))
+		place_in = 0;
+	if (at(k, 31, 12)) {
+		place_in = 1;
+		poke = 1;
+	}
+	if (at(k, 50, 10) && place_fill(1) != 0)
+		say("d50: the place not filled");
+	if (at(k, 50, 20)) {
+		if (place_fill(0) != 0)
+			say("d50: the place's filler not removed");
+		poke = 1;
+	}
+	if (at(k, 55, 0) && fill_to(sfd, 0) != 0)
+		say("d55: the store not filled");
+	if (at(k, 55, 6) && unlinkat(sfd, "filler", 0) != 0)
+		say("d55: the store's filler not removed");
+	if (at(k, 60, 8))
+		points_on = 0;
+	if (at(k, 61, 8))
+		points_on = 1;
+	if (at(k, 70, 9) && rekey() != 0)
+		say("d70: the password change's record");
+	if (at(k, 15, 11)) {
+		if (spoil_newest() != 0)
+			say("d15: the newest copy not spoiled");
+	}
+	if (at(k, 40, 9)) {
+		if (rot_newest() != 0)
+			say("d40: the place's block not rotted");
+	}
+	if (at(k, 20, 10)) {
+		if (drop_newest() != 0)
+			say("d20: the newest copy not removed");
+		else
+			whole_due = 1;
+	}
+	if (at(k, 3, 14))
+		kill_ms = 2500;
+	if (at(k, 10, 15))
+		cut_ms = 2500;
+	if (at(k, 80, 13))
+		cut_pt = 1 + (int)(rnd() % 20000);
+
+	/* The work: a quiet night now and then; nights mostly idle. */
+	idle = (hr < 6 && rnd() % 10 < 7) || (rnd() % 20 == 0);
+	if (work(h, idle) != 0)
+		say("%s: the work failed", h);
+	code = points_on || hr == 0 ? point(k, t, now, cut_pt) : -3;
+	if (cut_pt) {
+		/* After the cut, a boot: the point there whole, or none. */
+		(void)tm_parts_sweep(sfd);
+		poke = 1;
+		scrub_due = 0;
+	}
+	if (code == POINTS_TAKEN) {
+		poke = 1;
+		retry_at = -1;
+	}
+	if (!place_in || (!poke && !scrub_due) || (retry_at >= 0 &&
+	    k < retry_at))
+		goto pace;
+
+	/* The copy: the newest point, as monitor_place_start finds it. */
+	if (poke) {
+		poke = 0;
+		if ((n = points_now(now, f)) <= 0)
+			goto scrub;
+		hour_of(f[0].hour, fh);
+		if ((pfd = openat(sfd, f[0].name, O_RDONLY | O_CLOEXEC)) < 0)
+			goto scrub;
+		{
+			long long	kk = ((long long)f[0].hour - T0) /
+					    3600;
+
+			if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs <
+			    JOBS_MAX && hash_fd(pfd, hrs[kk].jh[
+			    hrs[kk].njobs]) == 0)
+				hrs[kk].njobs++;
+		}
+		if (job(PLACE_JOB_COPY, pfd, fh, now, kill_ms, cut_ms, &o, &m,
+		    &was) != 0)
+			say("%s: the copy's rig", h);
+		(void)close(pfd);
+		if (cut_ms > 0) {
+			/* The power cut: a boot after, the record as marked. */
+			poke = 1;
+			scrub_due = 0;
+			goto pace;
+		}
+		if (o.code == PLACE_COPIED) {
+			long long	kk = ((long long)f[0].hour - T0) /
+					    3600;
+
+			n_copies++;
+			n_whole += o.whole;
+			n_checked += o.checked;
+			if (kk >= 0 && kk < HOURS_MAX) {
+				hrs[kk].copied = 1;
+				hrs[kk].now = now;
+			}
+			if (!o.whole && o.checked != (was != 0))
+				say("%s: the base read back first %s, the last "
+				    "job %s", fh, o.checked ? "yes" : "no",
+				    was ? "cut short" : "clean");
+			if (o.whole != whole_due && o.bad[0] == '\0')
+				say("%s: the copy %s, %s", fh, o.whole ?
+				    "whole" : "a delta", whole_due ?
+				    "a whole one due" : "a delta due");
+			whole_due = 0;
+		} else if (o.code == PLACE_BEHIND)
+			n_behind++;
+		else if (o.code == PLACE_FULL)
+			n_full++;
+		if (at(k, 25, 12) && o.code != PLACE_BEHIND)
+			say("d25: the clock behind, the copy %s",
+			    place_code_name(o.code));
+		if (k > 50 * 24 + 10 && k < 50 * 24 + 20 && o.code !=
+		    PLACE_FULL && o.code != PLACE_EXISTS)
+			say("d50: the place full, the copy %s",
+			    place_code_name(o.code));
+		if (at(k, 70, 9) && (rec.flags & KEYS_PLACE_PENDING) &&
+		    o.code == PLACE_COPIED)
+			say("d70: copied, the header still pending");
+		if (o.code == PLACE_DAMAGED || o.bad[0] != '\0')
+			whole_due = 1;
+		if (m.due)
+			scrub_due = 1;
+		if (m.retry)
+			retry_at = k + 1;	/* the 15 minutes: the next hour */
+	}
+scrub:
+	if (scrub_due && (retry_at < 0 || k >= retry_at)) {
+		scrub_due = 0;
+		if (job(PLACE_JOB_SCRUB, -1, NULL, now, at(k, 85, 14) ? 2500 :
+		    0, 0, &o, &m, &was) != 0)
+			say("%s: the scrub's rig", h);
+		if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED) {
+			if (last_scrub >= 0 && now - last_scrub < TM_SCRUB_S &&
+			    now > last_scrub)
+				say("%s: a scrub %lld s after the last", h,
+				    now - last_scrub);
+			last_scrub = now;
+			n_scrubs++;
+		}
+		if (o.code == PLACE_DAMAGED) {
+			n_damaged++;
+			whole_due = 1;
+		}
+		if (m.retry)
+			retry_at = k + 1;
+	}
+pace:
+	return;
+}
+
+/* The copies the place lists, by swmtool place list: their hours. */
+static int
+place_hours(const char *pf, char hours[][16], int max)
+{
+	char	line[256];
+	FILE	*fp;
+	int	n = 0;
+
+	if (run((const char *[]){ swmtool, "place", "list", "--passwords", pf,
+	    place, "", USER, NULL }, out) != 0 || (fp = fopen(out, "r")) ==
+	    NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), fp) != NULL && n < max) {
+		char	*p = line;
+
+		while (*p == ' ')
+			p++;
+		if (strlen(p) >= 12 && p[8] == 'T' && p[11] == 'Z') {
+			memcpy(hours[n], p, 12);
+			hours[n++][12] = '\0';
+		}
+	}
+	(void)fclose(fp);
+	return (n);
+}
+
+/* The one file in the restore's store, hashed. */
+static int
+restored_hash(uint8_t outh[SHA256_LEN])
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 dfd, rc = -1;
+
+	if ((d = opendir(rstore)) == NULL)
+		return (-1);
+	dfd = dirfd(d);
+	while ((de = readdir(d)) != NULL)
+		if (de->d_name[0] != '.' && rc != 0)
+			rc = hash_at(dfd, de->d_name, outh);
+	(void)closedir(d);
+	return (rc);
+}
+
+/*
+ * The end, in a mount namespace of its own (/mnt a tmpfs, as rescue has
+ * it): every copy the place lists opened by swmtool with the new
+ * password, compared or refused; the old password refused.  The rules
+ * broken, said; their count is the exit.
+ */
+static int
+restores(int last)
+{
+	static char	hours[512][16];
+	uint8_t		got[SHA256_LEN];
+	char		name[KEYS_COPY_NAME_LEN + 1], ofile[3 * PATH_MAX];
+	uint64_t	p;
+	long long	kk;
+	time_t		ht;
+	int		n, i, b, dfd, isbad, opened, any, recent, bads = 0;
+	int		phys_bad[512];
+
+	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
+	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/mnt", "tmpfs",
+	    MS_NOSUID, "mode=0755") != 0)
+		return (1);
+	if ((n = place_hours(last >= 70 * 24 + 9 ? pwf : oldpwf, hours,
+	    512)) < 0) {
+		say("the end: swmtool place list failed (see %s)", out);
+		return (1);
+	}
+	printf("    the place lists %d copies\n", n);
+	if (n == 0)
+		say("the end: the place lists no copy");
+	if ((dfd = place_mount()) < 0) {
+		say("the end: the place not mounted");
+		return (1);
+	}
+	for (i = 0; i < n; i++) {
+		phys_bad[i] = 0;
+		if (keys_copy_name(rec.place.names, hours[i], name) != 0)
+			continue;
+		p = phys_of(dfd, name, 100);
+		for (b = 0; b < nbad; b++)
+			if (p != 0 && p == bad[b])
+				phys_bad[i] = 1;
+	}
+	place_umount(dfd);
+	for (i = 0; i < n; i++) {
+		if (points_hour_parse(hours[i], &ht) != 0)
+			continue;
+		kk = ((long long)ht - T0) / 3600;
+		isbad = phys_bad[i];
+		(void)snprintf(ofile, sizeof(ofile), "%s.%d", out, i);
+		opened = run((const char *[]){ swmtool, "place", "open",
+		    "--passwords", last >= 70 * 24 + 9 ? pwf : oldpwf,
+		    "--store", rstore, hours[i], place, "", USER, NULL },
+		    ofile) == 0;
+		if (opened) {
+			if (restored_hash(got) != 0)
+				say("%s: restored, not read", hours[i]);
+			else {
+				any = 0;
+				for (b = 0; kk >= 0 && kk < HOURS_MAX &&
+				    b < hrs[kk].njobs; b++)
+					any |= memcmp(got, hrs[kk].jh[b],
+					    SHA256_LEN) == 0;
+				if (!any) {
+					say("%s: restored WRONG BYTES (no "
+					    "point it was copied from)",
+					    hours[i]);
+					bads++;
+				}
+			}
+			if (isbad)
+				say("%s: its first block is a bad one, yet "
+				    "opened", hours[i]);
+			(void)run((const char *[]){ swmtool, "close", USER,
+			    NULL }, NULL);
+		} else if (!isbad)
+			say("%s: refused, its blocks good (see %s)", hours[i],
+			    ofile);
+	}
+	/* Every copy of the last 24 hours the run copied is listed. */
+	for (kk = 0; kk <= last; kk++) {
+		char	hh[16];
+
+		if (!hrs[kk].copied || hrs[kk].now <= T0 + (long long)last *
+		    3600 - POINTS_HOURLY)
+			continue;
+		hour_of(T0 + kk * 3600, hh);
+		recent = 0;
+		for (i = 0; i < n; i++)
+			recent |= strcmp(hours[i], hh) == 0;
+		if (!recent)
+			say("%s: copied within the last day, not on the place",
+			    hh);
+	}
+	if (last >= 70 * 24 + 9 && place_hours(oldpwf, hours, 512) >= 0)
+		say("the old password still opens the place");
+	return (bads);
+}
+
+/*
+ * The last line of travel.log in the home image name in the store, the
+ * image mapped under the home key and mounted: recover 0, read-only with
+ * norecovery (rescue's way); 1, a scratch clone of it mounted with its
+ * log replayed.  Into lastl ("" none); 0, or -1 (not mapped or mounted).
+ */
+static int
+last_line(const char *name, int recover, char *lastl, size_t len)
+{
+	struct dmcrypt	pc;
+	char		pt[2 * PATH_MAX], p[3 * PATH_MAX], line[64];
+	char		pnode[64];
+	FILE		*fp;
+	int		fd, rc = -1;
+
+	lastl[0] = '\0';
+	(void)snprintf(pt, sizeof(pt), "%s/pt", dir);
+	(void)mkdir(pt, 0700);
+	(void)snprintf(pnode, sizeof(pnode), "/dev/tmon-pt-%d", (int)getpid());
+	if (recover) {
+		int	src;
+
+		(void)unlinkat(sfd, "scratch.img", 0);
+		if ((src = openat(sfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+			return (-1);
+		fd = openat(sfd, "scratch.img", O_RDWR | O_CREAT | O_EXCL |
+		    O_CLOEXEC, 0600);
+		if (fd >= 0 && ioctl(fd, FICLONE, src) != 0) {
+			(void)close(fd);
+			fd = -1;
+		}
+		(void)close(src);
+	} else
+		fd = openat(sfd, name, O_RDONLY | O_CLOEXEC);
+	if (fd < 0 || dmcrypt_open(fd, homekey, sizeof(homekey),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, pnode, NULL, &pc) != 0) {
+		if (fd >= 0)
+			(void)close(fd);
+		goto out;
+	}
+	if (mount(pnode, pt, "xfs", recover ? 0 : MS_RDONLY, recover ?
+	    "nouuid" : "norecovery,nouuid") == 0) {
+		(void)snprintf(p, sizeof(p), "%s/travel.log", pt);
+		if ((fp = fopen(p, "r")) != NULL) {
+			while (fgets(line, sizeof(line), fp) != NULL)
+				(void)snprintf(lastl, len, "%s", line);
+			(void)fclose(fp);
+		}
+		(void)umount(pt);
+		rc = 0;
+	}
+	(void)dmcrypt_close(&pc);
+	(void)unlink(pnode);
+	lastl[strcspn(lastl, "\n")] = '\0';
+out:
+	if (recover)
+		(void)unlinkat(sfd, "scratch.img", 0);
+	return (rc);
+}
+
+static int	n_norec_bad, n_rec_bad;
+
+/*
+ * The store at the end: each point the bytes it was taken with, holding
+ * its hour last in travel.log, mapped and mounted read-only; the keep
+ * rule's three promises at now.
+ */
+static void
+points_end(long long now)
+{
+	static struct points_found	f[POINTS_MAX];
+	uint8_t				got[SHA256_LEN];
+	char				h[16], lastl[64], rl[64];
+	long long			kk, dk[POINTS_MAX], wk[POINTS_MAX];
+	long				n, i, j;
+
+	if ((n = points_now(now, f)) < 0) {
+		say("the end: the points not found");
+		return;
+	}
+	printf("    the store keeps %ld points\n", n);
+	for (i = 0; i < n; i++) {
+		kk = ((long long)f[i].hour - T0) / 3600;
+		hour_of(f[i].hour, h);
+		if (kk < 0 || kk >= HOURS_MAX || !hrs[kk].taken) {
+			say("%s: a point the run did not take", h);
+			continue;
+		}
+		if (hash_at(sfd, f[i].name, got) != 0 ||
+		    memcmp(got, hrs[kk].ph, SHA256_LEN) != 0) {
+			say("%s: the point's bytes CHANGED since taken", h);
+			continue;
+		}
+		if (last_line(f[i].name, 0, lastl, sizeof(lastl)) != 0) {
+			say("%s: the point does not map or mount", h);
+			continue;
+		}
+		if (strcmp(lastl, h) != 0) {
+			n_norec_bad++;
+			(void)last_line(f[i].name, 1, rl, sizeof(rl));
+			if (strcmp(rl, h) != 0)
+				n_rec_bad++;
+			say("%s: the point's travel.log, read as rescue does "
+			    "(norecovery), ends \"%s\"; its log replayed, \"%s\"",
+			    h, lastl, rl);
+		}
+	}
+	/* Every hour of the last day taken is kept. */
+	for (kk = 0; kk < HOURS_MAX; kk++) {
+		int	there = 0;
+
+		if (!hrs[kk].taken || T0 + kk * 3600 <= now - POINTS_HOURLY ||
+		    T0 + kk * 3600 > now)
+			continue;
+		for (i = 0; i < n; i++)
+			there |= f[i].hour == T0 + kk * 3600;
+		if (!there) {
+			hour_of(T0 + kk * 3600, h);
+			say("%s: taken within the last day, not kept", h);
+		}
+	}
+	/* Older: at most one a UTC day (the last week), one a week. */
+	for (i = 0; i < n; i++) {
+		dk[i] = (long long)f[i].hour / 86400;
+		wk[i] = ((long long)f[i].hour - 4 * 86400) / (7 * 86400);
+	}
+	for (i = 0; i < n; i++)
+		for (j = i + 1; j < n; j++) {
+			int	ia = f[i].hour <= now - POINTS_HOURLY;
+			int	ja = f[j].hour <= now - POINTS_HOURLY;
+			int	iw = f[i].hour <= now - POINTS_DAILY;
+			int	jw = f[j].hour <= now - POINTS_DAILY;
+
+			if (!ia || !ja || iw != jw)
+				continue;
+			if ((!iw && dk[i] == dk[j]) || (iw && wk[i] == wk[j])) {
+				hour_of(f[j].hour, h);
+				say("%s: kept beside a newer point of its %s",
+				    h, iw ? "week" : "day");
+			}
+		}
+}
+
+int
+main(int argc, char **argv)
+{
+	char		 self[3 * PATH_MAX], sdev[64];
+	struct place_out o;
+	const char	*e;
+	time_t		 w0;
+	int		 days = 92, step_s = 0, k, fd, st, bads;
+	pid_t		 pid;
+
+	printf("the Time Machine over months, for real:\n");
+	if (argc != 2) {
+		fprintf(stderr, "usage: test_months tree\n");
+		return (2);
+	}
+	tree = argv[1];
+	if ((e = getenv("TM_DAYS")) != NULL)
+		days = atoi(e);
+	if ((e = getenv("TM_STEP_S")) != NULL)
+		step_s = atoi(e);
+	rng = (e = getenv("TM_SEED")) != NULL ? strtoull(e, NULL, 0) : 1;
+	if (rng == 0)
+		rng = 1;
+	if (days < 1 || days > DAYS_MAX || step_s < 0) {
+		fprintf(stderr, "test_months: TM_DAYS 1-%d, TM_STEP_S >= 0\n",
+		    DAYS_MAX);
+		return (2);
+	}
+	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
+	    access("/dev/mapper/control", F_OK) != 0 ||
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }, NULL) != 0) {
+		printf("  SKIP: needs root, /dev/kvm, device-mapper and "
+		    "mkfs.xfs\n");
+		skipped++;
+		goto done;
+	}
+	(void)snprintf(self, sizeof(self), "%s", argv[0]);
+	(void)snprintf(dir, sizeof(dir), "%s/months.XXXXXX", dirname(self));
+	if (mkdtemp(dir) == NULL) {
+		perror("mkdtemp");
+		return (1);
+	}
+	(void)snprintf(simg, sizeof(simg), "%s/store.img", dir);
+	(void)snprintf(store, sizeof(store), "%s/store", dir);
+	(void)snprintf(homemnt, sizeof(homemnt), "%s/home", dir);
+	(void)snprintf(place, sizeof(place), "%s/place.img", dir);
+	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", dir);
+	(void)snprintf(vmlog, sizeof(vmlog), "%s/vm.log", dir);
+	(void)snprintf(pwf, sizeof(pwf), "%s/pw", dir);
+	(void)snprintf(oldpwf, sizeof(oldpwf), "%s/oldpw", dir);
+	(void)snprintf(rstore, sizeof(rstore), "%s/rstore", dir);
+	(void)snprintf(out, sizeof(out), "%s/out", dir);
+	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
+	    tree);
+	(void)snprintf(node, sizeof(node), "/dev/tmon-home-%d", (int)getpid());
+	arc4random_buf(master, sizeof(master));
+	arc4random_buf(homekey, sizeof(homekey));
+	if (mkdir(store, 0700) != 0 || mkdir(homemnt, 0700) != 0 ||
+	    mkdir(mnt, 0700) != 0 || mkdir(rstore, 0700) != 0 ||
+	    put(pwf, USER " " PASS2 "\n") != 0 ||
+	    put(oldpwf, USER " " PASS1 "\n") != 0 ||
+	    setenv("SWM_TREE", tree, 1) != 0 ||
+	    setenv("SWM_VMLOG", vmlog, 1) != 0 ||
+	    make_fs(simg, STORE_SIZE) != 0 || make_fs(place, PLACE_SIZE) != 0 ||
+	    (slfd = loop_on(simg, 0, sdev, sizeof(sdev))) < 0 ||
+	    mount(sdev, store, "xfs", 0, NULL) != 0) {
+		check(0, "rig: the store and the place, XFS with reflink");
+		goto clean;
+	}
+	store_on = 1;
+	sfd = open(store, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (keys_anchor_name(master, LABEL, anchor) != 0 || sfd < 0 ||
+	    (fd = openat(sfd, "home", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) < 0 || ftruncate(fd, HOME_SIZE) != 0 ||
+	    pwrite(fd, "LUKS\xba\xbe", 6, 0) != 6 || fsync(fd) != 0 ||
+	    dmcrypt_open(fd, homekey, sizeof(homekey),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0) {
+		check(0, "rig: the home image, LUKS-framed, mapped");
+		goto clean;
+	}
+	/* fd is dc.img_fd now: its flock held for the mapping's life. */
+	if (run((const char *[]){ "mkfs.xfs", "-q", "-f", node, NULL },
+	    NULL) != 0 || mount(node, homemnt, "xfs", 0, NULL) != 0) {
+		check(0, "rig: the home's XFS");
+		goto clean;
+	}
+	home_on = 1;
+
+	/* The place made, F11's way: a job of its own, the record after. */
+	{
+		struct backup_vm	vm;
+		struct place_job	j;
+
+		memset(&j, 0, sizeof(j));
+		j.mode = PLACE_JOB_MAKE;
+		j.point_fd = j.anchor_fd = j.store_fd = -1;
+		(void)snprintf(j.pass, sizeof(j.pass), "%s", PASS1);
+		memcpy(j.home, homekey, sizeof(j.home));
+		(void)snprintf(j.label, sizeof(j.label), "%s", LABEL);
+		if (vm_up(&vm, -1) != 0) {
+			check(0, "rig: the backup VM");
+			goto clean;
+		}
+		(void)place_run(&vm, &j, &o);
+		backup_vm_kill(&vm);
+		explicit_bzero(&j, sizeof(j));
+		memset(&rec, 0, sizeof(rec));
+		rec.kind = KEYS_PLACE_USB;
+		rec.place = o.made;
+		(void)snprintf(rec.addr, sizeof(rec.addr), "usb:%s/", o.uuid);
+		check(o.code == PLACE_MADE, "rig: the place made on a blank "
+		    "XFS, its header under the password");
+		if (o.code != PLACE_MADE)
+			goto clean;
+	}
+
+	printf("  %d days, an hour a step%s (seed %llu):\n", days,
+	    step_s > 0 ? ", paced" : "", (unsigned long long)rng);
+	for (k = 0; k < days * 24; k++) {
+		w0 = time(NULL);
+		step(k, days);
+		if (k % 24 == 23) {
+			printf("    day %d: %d points, %d copies (%d whole, %d "
+			    "base read first), %d scrubs (%d damaged), %d "
+			    "behind, %d full, %d store low, %d killed\n",
+			    k / 24, n_points, n_copies, n_whole, n_checked,
+			    n_scrubs, n_damaged, n_behind, n_full, n_lowstore,
+			    n_killed);
+			fflush(stdout);
+		}
+		while (step_s > 0 && time(NULL) - w0 < step_s)
+			(void)usleep(100000);
+	}
+	k = days * 24 - 1;
+	/* Never a pass with nothing done: most hours worked are points. */
+	check(n_points >= days * 12 && n_copies >= days * 10,
+	    "the hours worked taken as points and copied (not a run of "
+	    "nothing)");
+	check(nviolall == 0, "every hour's rules held: a base read first only "
+	    "after a cut, a whole copy only when due, a scrub a day, a clock "
+	    "behind and a full place writing nothing");
+	if (days > 15)
+		check(n_damaged >= 1, "the spoiled copy found by the scrub, the "
+		    "next copy whole");
+	if (days > 40)
+		check(n_damaged >= 2, "the rotted block found by the scrub");
+	check(n_scrubs >= days - 2 && n_scrubs <= days + 4, "a scrub a day");
+
+	nviol = nviolall = 0;
+	printf("  the end: the store\n");
+	points_end(T0 + (long long)k * 3600 + 120);
+	printf("    %d points read wrong as rescue reads them (norecovery), "
+	    "%d wrong with their log replayed\n", n_norec_bad, n_rec_bad);
+	check(nviolall == 0, "every point the bytes it was taken with, its "
+	    "travel.log its hour's; the last day's all kept, one a day and a "
+	    "week before");
+
+	nviol = nviolall = 0;
+	printf("  the end: the place, restored by swmtool place open\n");
+	if (home_on && umount(homemnt) == 0)
+		home_on = 0;
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		st = restores(k) != 0 || nviolall != 0 ? 1 : 0;
+		fflush(stdout);
+		_exit(st);
+	}
+	bads = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) ?
+	    WEXITSTATUS(st) : 1;
+	check(bads == 0, "every copy on the place restores to the point it "
+	    "was copied from, or is refused when its block is a bad one; "
+	    "the last day's copies all there; the old password refused");
+
+clean:
+	if (home_on)
+		(void)umount(homemnt);
+	if (dc.name[0] != '\0')
+		(void)dmcrypt_close(&dc);
+	(void)unlink(node);
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (store_on)
+		(void)umount(store);
+	loop_off(slfd);
+	if (failures == 0)
+		(void)run((const char *[]){ "rm", "-rf", "--one-file-system",
+		    dir, NULL }, NULL);
+	else
+		printf("  (the scratch kept: %s)\n", dir);
+done:
+	printf("\n%d tests, %d passed, %d failed, %d skipped\n", tests,
+	    tests - failures, failures, skipped);
+	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL)
+		return (1);
+	return (failures > 0 ? 1 : 0);
+}
