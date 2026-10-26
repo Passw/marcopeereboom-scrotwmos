@@ -628,11 +628,12 @@ place_read(int dfd, const char *name, uint64_t off, uint32_t len,
 	if (!backup_name_ok(name) || len > BACKUP_READ_MAX ||
 	    (direct && (off % 512 != 0 || len % 512 != 0)))
 		return (BACKUP_BAD);
-	if (direct)
-		fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC |
-		    O_DIRECT);
-	if (fd < 0 && (fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0)
+	/*
+	 * Direct: O_DIRECT or nothing.  A buffered read in its place would
+	 * be this guest's cache answering for the place: no check at all.
+	 */
+	if ((fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC |
+	    (direct ? O_DIRECT : 0))) < 0)
 		return (errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO);
 	/* Nothing of it from the cache: what is on the place, read now. */
 	(void)posix_fadvise(fd, (off_t)off, (off_t)len, POSIX_FADV_DONTNEED);

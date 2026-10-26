@@ -34,13 +34,16 @@
 
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #include <linux/falloc.h>	/* FALLOC_FL_PUNCH_HOLE */
 #include <linux/fs.h>		/* FICLONE */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +66,30 @@ check(int ok, const char *what)
 	if (!ok)
 		failures++;
 	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+}
+
+/*
+ * A place whose file system refuses O_DIRECT, while refuse_direct: every
+ * openat of place.c here, the rest as the kernel answers.
+ */
+static int	refuse_direct;
+
+int
+openat(int at, const char *path, int flags, ...)
+{
+	va_list	ap;
+	int	mode = 0;
+
+	if (flags & (O_CREAT | O_TMPFILE)) {
+		va_start(ap, flags);
+		mode = va_arg(ap, int);
+		va_end(ap);
+	}
+	if (refuse_direct && (flags & O_DIRECT)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	return ((int)syscall(SYS_openat, at, path, flags, mode));
 }
 
 #define BLK	4096
@@ -345,6 +372,11 @@ test_copies(void)
 	    got == BLK, "read: past the end, only what is there");
 	check(place_read(dfd, C1, 1, 512, 1, rb, &got) == BACKUP_BAD,
 	    "read: O_DIRECT off a sector, refused");
+	refuse_direct = 1;
+	check(place_read(dfd, C1, 0, MIB, 1, rb, &got) == BACKUP_IO,
+	    "read: a place that refuses O_DIRECT, IO: never a buffered read "
+	    "(this guest's cache) answering for the place");
+	refuse_direct = 0;
 
 	/* The anchor: a clone of the point as copied, then the point moves. */
 	anchor = openat(dfd, "anchor", O_CREAT | O_RDWR, 0600);
