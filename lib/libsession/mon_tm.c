@@ -280,7 +280,7 @@ anchor_new(const char *n, size_t len)
 }
 
 int
-tm_uevent(const char *buf, size_t n, dev_t place)
+tm_uevent(const char *buf, size_t n, dev_t place, int busy)
 {
 	const char	*p, *end = buf + n;
 	unsigned	 maj = 0, mi = 0;
@@ -299,7 +299,8 @@ tm_uevent(const char *buf, size_t n, dev_t place)
 	}
 	/* A USB disk's: a loop's or a mapper's is never a place. */
 	if (strncmp(buf, "add@", 4) == 0 && memmem(buf, n, "/usb", 4) != NULL)
-		return (TM_UE_USB_ADD);
+		return (busy && have == 3 && place != 0 && makedev(maj, mi) ==
+		    place ? TM_UE_NONE : TM_UE_USB_ADD);
 	if (have != 3 || place == 0 || makedev(maj, mi) != place)
 		return (TM_UE_NONE);
 	if (strncmp(buf, "remove@", 7) == 0)

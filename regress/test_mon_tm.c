@@ -386,23 +386,28 @@ uevent_tests(void)
 	    "usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sdb",
 	    "ACTION=add", "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8",
 	    "MINOR=16", NULL });
-	check(tm_uevent(b, n, 0) == TM_UE_USB_ADD, "uevent: a USB disk come");
+	check(tm_uevent(b, n, 0, 0) == TM_UE_USB_ADD, "uevent: a USB disk come");
+	check(tm_uevent(b, n, pl, 1) == TM_UE_NONE &&
+	    tm_uevent(b, n, pl, 0) == TM_UE_USB_ADD &&
+	    tm_uevent(b, n, makedev(8, 32), 1) == TM_UE_USB_ADD,
+	    "uevent: the place's own disk come while its job holds it: no "
+	    "round (no second job after); idle, or another disk: a round");
 	n = ue(b, (const char *[]){ "add@/devices/virtual/block/loop3",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=7", "MINOR=3", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a loop's add, none");
+	check(tm_uevent(b, n, pl, 0) == TM_UE_NONE, "uevent: a loop's add, none");
 	n = ue(b, (const char *[]){ "remove@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_PULLED &&
-	    tm_uevent(b, n, makedev(8, 32)) == TM_UE_NONE,
+	check(tm_uevent(b, n, pl, 0) == TM_UE_PULLED &&
+	    tm_uevent(b, n, makedev(8, 32), 0) == TM_UE_NONE,
 	    "uevent: the place's disk pulled; another's, none");
 	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "DISK_MEDIA_CHANGE=1",
 	    "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_CHANGED, "uevent: the place's "
+	check(tm_uevent(b, n, pl, 0) == TM_UE_CHANGED, "uevent: the place's "
 	    "medium changed under its dev_t (a card swapped): its job dies");
 	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a change not the "
+	check(tm_uevent(b, n, pl, 0) == TM_UE_NONE, "uevent: a change not the "
 	    "medium's, none");
 }
 

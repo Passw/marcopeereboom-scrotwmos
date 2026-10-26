@@ -2359,7 +2359,8 @@ monitor_place_tick(void)
 static void
 monitor_place_uevent(const char *buf, size_t n)
 {
-	switch (tm_uevent(buf, n, monitor_place.disk)) {
+	switch (tm_uevent(buf, n, monitor_place.disk, monitor_place.child !=
+	    -1)) {
 	case TM_UE_USB_ADD:
 		monitor_place.r.poke = 1;
 		monitor_place.r.ntried = 0;
