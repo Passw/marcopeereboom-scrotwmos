@@ -1716,6 +1716,32 @@ out:
 	return (rc);
 }
 
+/* tm_place_begin's write and launch, for monitor_place_start. */
+struct monitor_place_go {
+	int		 sfd, dfd;
+	struct place_job *j;
+};
+
+static int
+monitor_place_rec_put(void *arg, const struct keys_place_rec *r)
+{
+	const struct monitor_place_go	*bc = arg;
+	int				 rc;
+
+	rc = monitor_keys_place_write(bc->sfd, r);
+	monitor_store_time_put();
+	return (rc);
+}
+
+static int
+monitor_place_go(void *arg, const struct keys_place_rec *r)
+{
+	const struct monitor_place_go	*bc = arg;
+
+	bc->j->rec = *r;
+	return (monitor_place_launch(bc->j, bc->dfd));
+}
+
 /*
  * A job on the place: the record read (none: nothing), a candidate disk
  * not tried this round, the record marked unclean, the VM launched, the
@@ -1731,6 +1757,8 @@ monitor_place_start(int mode)
 	char				 dev[64];
 	const char			*label;
 	dev_t				 devs[MONITOR_PLACE_DISKS];
+	struct keys_place_rec		 disk_rec;
+	struct monitor_place_go		 bc;
 	size_t				 n, i;
 	long				 np, pick;
 	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
@@ -1784,20 +1812,21 @@ monitor_place_start(int mode)
 	if (monitor_keys_anchor_name(label, j.anchor) != 0)
 		goto out;
 	afd = openat(sfd, j.anchor, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-	/* Unclean until it ends: a power cut leaves it so. */
-	monitor_place.was = tm_place_mark(&j.rec);
-	if (monitor_keys_place_write(sfd, &j.rec) != 0) {
-		warnx("monitor: place: the record is not written");
-		goto out;
-	}
-	monitor_store_time_put();
-	tm_place_unmark(&j.rec, monitor_place.was);
 	j.mode = mode;
 	j.point_fd = pfd;
 	j.anchor_fd = afd;
 	j.store_fd = sfd;
 	j.now = time(NULL);
-	rc = monitor_place_launch(&j, dfd);
+	/* Unclean until it ends, a power cut leaving it so; unless no VM. */
+	bc.sfd = sfd;
+	bc.dfd = dfd;
+	bc.j = &j;
+	disk_rec = j.rec;
+	if ((r = tm_place_begin(&disk_rec, &j.rec, &monitor_place.was,
+	    monitor_place_rec_put, monitor_place_go, &bc)) == -1)
+		warnx("monitor: place: the record is not written");
+	rc = r == 0 ? 0 : -1;
+	explicit_bzero(&disk_rec, sizeof(disk_rec));
 	goto out;
 absent:
 	if (!monitor_place.have_last)

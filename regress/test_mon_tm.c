@@ -151,6 +151,55 @@ round_tests(void)
 	    "round: full, wrote nothing: no retry of itself");
 }
 
+/* begin's callbacks: the store's record as written, a launch's fate. */
+static struct keys_place_rec	stored;
+static int			nwrites, launch_rc;
+
+static int
+fake_write(void *arg, const struct keys_place_rec *r)
+{
+	(void)arg;
+	stored = *r;
+	nwrites++;
+	return (0);
+}
+
+static int
+fake_launch(void *arg, const struct keys_place_rec *j)
+{
+	(void)arg;
+	return ((j->flags & KEYS_PLACE_UNCLEAN) ? -1 : launch_rc);
+}
+
+static void
+begin_tests(void)
+{
+	struct keys_place_rec	r, j;
+	uint32_t		was;
+
+	memset(&r, 0, sizeof(r));
+	nwrites = 0;
+	launch_rc = 0;
+	check(tm_place_begin(&r, &j, &was, fake_write, fake_launch, NULL) ==
+	    0 && (stored.flags & KEYS_PLACE_UNCLEAN) &&
+	    !(j.flags & KEYS_PLACE_UNCLEAN) && nwrites == 1,
+	    "begin: the store's record unclean before the job, the job's "
+	    "clean as it was");
+	memset(&r, 0, sizeof(r));
+	nwrites = 0;
+	launch_rc = -1;
+	check(tm_place_begin(&r, &j, &was, fake_write, fake_launch, NULL) ==
+	    -2 && !(stored.flags & KEYS_PLACE_UNCLEAN) && nwrites == 2,
+	    "begin: the launch failed, the store's record clean again (no "
+	    "base read back for nothing)");
+	memset(&r, 0, sizeof(r));
+	r.flags = KEYS_PLACE_UNCLEAN;
+	launch_rc = -1;
+	(void)tm_place_begin(&r, &j, &was, fake_write, fake_launch, NULL);
+	check((stored.flags & KEYS_PLACE_UNCLEAN) != 0, "begin: cut short "
+	    "before, a failed launch leaves it so");
+}
+
 static void
 merge_tests(void)
 {
@@ -258,6 +307,7 @@ main(void)
 {
 	printf("the Time Machine's decisions:\n");
 	round_tests();
+	begin_tests();
 	merge_tests();
 	plan_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

@@ -73,6 +73,25 @@ tm_place_unmark(struct keys_place_rec *r, uint32_t was)
 }
 
 int
+tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
+    uint32_t *was, int (*write)(void *, const struct keys_place_rec *),
+    int (*launch)(void *, const struct keys_place_rec *), void *arg)
+{
+	*was = tm_place_mark(r);
+	if (write(arg, r) != 0) {
+		tm_place_unmark(r, *was);
+		return (-1);
+	}
+	*j = *r;
+	tm_place_unmark(j, *was);
+	if (launch(arg, j) == 0)
+		return (0);
+	tm_place_unmark(r, *was);
+	(void)write(arg, r);
+	return (-2);
+}
+
+int
 tm_scrub_due(int64_t scrubbed, int64_t now)
 {
 	return (scrubbed == 0 || now < scrubbed ||
