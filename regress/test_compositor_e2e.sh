@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=84
+PLAN=85
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -862,6 +862,102 @@ overlay_case() {
 }
 overlay_case 9c host 2 off
 overlay_case 9g bound 1 on
+
+# ── Test 9p: a session's window lands where the session is shown ────
+#
+# Two monitors (two regions of one output): ws 1, the host's, on the
+# left with a window; ws 3 on the right.  The session `bound` owns ws 2
+# and ws 3.  A program started inside the session with no workspace
+# hint -- Firefox typed into a terminal on ws 3 -- comes up while the
+# pointer has gone left, so the focus is on ws 1, which is not the
+# session's.  The window belongs on ws 3, the session's workspace on
+# screen.  It landed on ws 2, the session's first, which no monitor
+# shows: the user saw nothing open.
+echo ""
+echo "--- test 9p: an unhinted window lands on its session's workspace on screen ---"
+
+WLRCTL="$(command -v wlrctl 2>/dev/null || true)"
+if [ -z "$WLRCTL" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ]; then
+	skip_note "need wlrctl, wtype and wl_testapp" 1
+else
+	SWORK=$(mktemp -d /tmp/swmshown.XXXXXX)
+	leg_dir "$SWORK"
+	cat > "$SWORK/swm.conf" <<EOF2
+modkey			= Mod4
+bar_enabled		= 0
+wayland_output_width	= 2560
+wayland_output_height	= 800
+region			= screen[1]:1280x800+0+0
+region			= screen[1]:1280x800+1280+0
+session_default		= host
+session_isolation[bound]	= none
+session_daemon[bound]	= $SCROTWMD
+workspace_session[2]	= bound
+workspace_session[3]	= bound
+bind[rg_1]		= MOD+q
+bind[rg_2]		= MOD+w
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$SWORK" \
+	"$SWM_WL" -f "$SWORK/swm.conf" > "$SWORK/wm.log" 2>&1 &
+	SWM=$!
+	leg_started "$SWM"
+	senv() {
+		_ss="$1"
+		shift
+		env -u DISPLAY WAYLAND_DISPLAY="$_ss" XDG_RUNTIME_DIR="$SWORK" \
+		    "$@" 2>> "$SWORK/wm.log" || true
+	}
+	SSOCK=""
+	BSOCK=""
+	wait_for_log "$SWORK/wm.log" 'Running on Wayland display' 100 &&
+	    SSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$SWORK/wm.log" | head -1)
+	wait_for_log "$SWORK/wm.log" 'wayland socket: ' 100 &&
+	    BSOCK=$(sed -n 's/.*wayland socket: //p' "$SWORK/wm.log" | head -1)
+	SAPP=""
+	SCLI=""
+	if [ -z "$SSOCK" ] || [ -z "$BSOCK" ]; then
+		tail -5 "$SWORK/wm.log" | sed 's/^/    /'
+		fail "9p: the compositor or the session did not start"
+	else
+		# ws 1, left: a host window.
+		senv "$SSOCK" "$WTYPE" -M logo -k q -m logo
+		leg_spawn "$SWORK" "$SSOCK" \
+		    "$TESTAPP" -t host -c 336699 -d 60000 \
+		    > "$SWORK/app.log" &
+		SAPP=$!
+		leg_started "$SAPP"
+		sleep 1
+		# ws 3, right.
+		senv "$SSOCK" "$WTYPE" -M logo -k w -m logo
+		sleep 0.3
+		senv "$SSOCK" "$WTYPE" -M logo -k 3 -m logo
+		sleep 0.5
+		# The pointer goes left, over the host window: its focus.
+		senv "$SSOCK" "$WLRCTL" pointer move -9000 -9000
+		senv "$SSOCK" "$WLRCTL" pointer move 640 400
+		sleep 1
+		# A program the session starts by itself: no spawn, no hint.
+		env -u DISPLAY WAYLAND_DISPLAY="$BSOCK" \
+		    XDG_RUNTIME_DIR="$SWORK" \
+		    "$TEST_CLIENT" -t unhinted -d 8000 > "$SWORK/cli.log" 2>&1 &
+		SCLI=$!
+		leg_started "$SCLI"
+		if wait_for_log "$SWORK/wm.log" \
+		    'session bound: surface [0-9]+ created' 100 &&
+		    grep -qE 'session bound: surface [0-9]+ created .* on ws 3$' \
+		    "$SWORK/wm.log"; then
+			pass "9p: an unhinted window lands on ws 3, its session's on screen"
+		else
+			grep 'session bound: surface' "$SWORK/wm.log" |
+			    sed 's/^/    /'
+			fail "9p: an unhinted window did not land on ws 3, its session's on screen"
+		fi
+	fi
+	leg_stop $SCLI $SAPP $SWM
+fi
 
 # ── Test 9f: the lock screen keeps the keyboard ─────────────────────
 #

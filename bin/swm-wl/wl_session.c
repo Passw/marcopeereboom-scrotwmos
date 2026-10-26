@@ -2914,18 +2914,21 @@ ws_runs_session(struct swm_workspace *ws, struct bus_session *bs)
 
 /*
  * A workspace that runs this session, for a surface to land on: the
- * focused one if it runs the session, else the first that does.  NULL
- * when no workspace names it.  One of possibly several — which is
- * what a surface needs, and not what anything asking where a session
- * lives should be built on, because that question has no single
- * answer.
+ * focused one if it runs the session, else the first that does and is
+ * on screen, else the first that does.  The focus is the pointer's: a
+ * program started on one monitor while the pointer went to the other
+ * comes up where the session is shown, not on a workspace no monitor
+ * shows.  NULL when no workspace names it.  One of possibly several —
+ * which is what a surface needs, and not what anything asking where a
+ * session lives should be built on, because that question has no
+ * single answer.
  */
 static struct swm_workspace *
 ws_running_session(struct swm_screen *s, struct bus_session *bs)
 {
 	extern int		 workspace_limit;
 	struct swm_region	*pr;
-	struct swm_workspace	*cand;
+	struct swm_workspace	*cand, *first = NULL;
 	int			 wi;
 
 	pr = s->r_focus;
@@ -2933,10 +2936,14 @@ ws_running_session(struct swm_screen *s, struct bus_session *bs)
 		return (pr->ws);
 	for (wi = 0; wi < workspace_limit; wi++) {
 		cand = get_workspace(s, wi);
-		if (ws_runs_session(cand, bs))
+		if (!ws_runs_session(cand, bs))
+			continue;
+		if (cand->r != NULL)
 			return (cand);
+		if (first == NULL)
+			first = cand;
 	}
-	return (NULL);
+	return (first);
 }
 
 /*
