@@ -24,6 +24,7 @@
 #include "lib/libsession/mon_tm.h"
 
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #include <fcntl.h>
 #include <limits.h>
@@ -321,6 +322,50 @@ clock_tests(void)
 	}
 }
 
+/* A uevent as NUL-separated text, its length. */
+static size_t
+ue(char *b, const char *const *f)
+{
+	size_t	n = 0;
+
+	for (; *f != NULL; f++) {
+		memcpy(b + n, *f, strlen(*f) + 1);
+		n += strlen(*f) + 1;
+	}
+	return (n);
+}
+
+static void
+uevent_tests(void)
+{
+	char		b[512];
+	size_t		n;
+	const dev_t	pl = makedev(8, 16);
+
+	n = ue(b, (const char *[]){ "add@/devices/pci0000:00/0000:00:14.0/"
+	    "usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sdb",
+	    "ACTION=add", "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8",
+	    "MINOR=16", NULL });
+	check(tm_uevent(b, n, 0) == TM_UE_USB_ADD, "uevent: a USB disk come");
+	n = ue(b, (const char *[]){ "add@/devices/virtual/block/loop3",
+	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=7", "MINOR=3", NULL });
+	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a loop's add, none");
+	n = ue(b, (const char *[]){ "remove@/devices/x/block/sdb",
+	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
+	check(tm_uevent(b, n, pl) == TM_UE_PULLED &&
+	    tm_uevent(b, n, makedev(8, 32)) == TM_UE_NONE,
+	    "uevent: the place's disk pulled; another's, none");
+	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
+	    "SUBSYSTEM=block", "DEVTYPE=disk", "DISK_MEDIA_CHANGE=1",
+	    "MAJOR=8", "MINOR=16", NULL });
+	check(tm_uevent(b, n, pl) == TM_UE_CHANGED, "uevent: the place's "
+	    "medium changed under its dev_t (a card swapped): its job dies");
+	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
+	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
+	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a change not the "
+	    "medium's, none");
+}
+
 static void
 drop_tests(void)
 {
@@ -412,6 +457,7 @@ main(void)
 	merge_tests();
 	plan_tests();
 	clock_tests();
+	uevent_tests();
 	drop_tests();
 	sweep_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

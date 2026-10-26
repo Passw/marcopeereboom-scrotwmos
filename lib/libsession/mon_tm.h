@@ -162,6 +162,19 @@ void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 	    uint64_t retry_ms);
 
 /*
+ * A block uevent (a NETLINK_KOBJECT_UEVENT message, NUL-separated) as
+ * the place's round reads it: a USB whole disk come (a round starts);
+ * the place's disk, place, gone; or its medium changed under the same
+ * dev_t (a card reader's card swapped: DISK_MEDIA_CHANGE=1), whose job
+ * dies at once, its writes else the other card's.
+ */
+#define TM_UE_NONE	0
+#define TM_UE_USB_ADD	1
+#define TM_UE_PULLED	2
+#define TM_UE_CHANGED	3
+int	tm_uevent(const char *buf, size_t n, dev_t place);
+
+/*
  * What a power cut or a killed job left in the store, unlinked: a
  * point's .part, and <anchor>.new (a whole home's clone the anchor's move
  * had not renamed).  How many.

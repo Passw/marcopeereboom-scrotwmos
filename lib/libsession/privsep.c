@@ -2143,30 +2143,27 @@ monitor_place_tick(void)
 static void
 monitor_place_uevent(const char *buf, size_t n)
 {
-	const char	*p, *end = buf + n;
-	unsigned	 maj = 0, mi = 0;
-	int		 have = 0;
-
-	if (memmem(buf, n, "SUBSYSTEM=block", 16) == NULL ||
-	    memmem(buf, n, "DEVTYPE=disk", 13) == NULL)
-		return;
-	for (p = buf; p < end; p += strnlen(p, (size_t)(end - p)) + 1) {
-		if (strncmp(p, "MAJOR=", 6) == 0)
-			have |= sscanf(p + 6, "%u", &maj) == 1;
-		else if (strncmp(p, "MINOR=", 6) == 0)
-			have |= (sscanf(p + 6, "%u", &mi) == 1) << 1;
-	}
-	/* A USB disk's: a loop's or a mapper's is never a place. */
-	if (strncmp(buf, "add@", 4) == 0 && memmem(buf, n, "/usb", 4) != NULL) {
+	switch (tm_uevent(buf, n, monitor_place.disk)) {
+	case TM_UE_USB_ADD:
 		monitor_place.r.poke = 1;
 		monitor_place.r.ntried = 0;
-	} else if (strncmp(buf, "remove@", 7) == 0 && have == 3 &&
-	    makedev(maj, mi) == monitor_place.disk) {
+		break;
+	case TM_UE_PULLED:
 		/* Said with no copy too: one may have failed on it first. */
 		if (monitor_place.child != -1)
 			monitor_place_kill("the place's disk was pulled");
 		else
 			warnx("monitor: place: the place's disk was pulled");
+		break;
+	case TM_UE_CHANGED:
+		/* Its writes else the other card's: the job dies now. */
+		if (monitor_place.child != -1)
+			monitor_place_kill("the place's medium changed");
+		else
+			warnx("monitor: place: the place's medium changed");
+		monitor_place.r.poke = 1;	/* the round finds it anew */
+		monitor_place.r.ntried = 0;
+		break;
 	}
 }
 
