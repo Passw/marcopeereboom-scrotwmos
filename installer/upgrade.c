@@ -81,6 +81,7 @@
 #include <sys/wait.h>
 
 #include <linux/capability.h>	/* CAP_* */
+#include <linux/fs.h>		/* FICLONE: a point's clone */
 #include <linux/if_tun.h>	/* swmtool place's tap */
 #include <net/if.h>
 
@@ -3947,12 +3948,37 @@ add_close(const char *top)
 }
 
 /*
+ * A point's clone in the store sfd, for its log's replay: <point>.open.part
+ * (a .part, so a boot's sweep takes one a crash left), a reflink of it,
+ * open read-write, then unlinked, the fd its last name.  The fd, or -1.
+ */
+static int
+point_clone(int sfd, const char *point)
+{
+	char	c[KEYS_POINT_NAME_LEN + 16];
+	int	src, fd;
+
+	if (snprintf(c, sizeof(c), "%s.open.part", point) >= (int)sizeof(c) ||
+	    (src = openat(sfd, point, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	(void)unlinkat(sfd, c, 0);
+	if ((fd = openat(sfd, c, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) >= 0 && ioctl(fd, FICLONE, src) != 0) {
+		(void)close(fd);
+		fd = -1;
+	}
+	(void)close(src);
+	(void)unlinkat(sfd, c, 0);
+	return (fd);
+}
+
+/*
  * swmtool open: in's world at top/{root,home}, read-only unless in->rw,
  * in rescue's namespace; mapped by dmcrypt_open, the loop holds the flock
  * while the mapping lives.  --point's at top/point under the home's key,
- * always read-only: the file opened so, so mapped read-only, and mounted
- * with no log replay and beside the home's UUID.  top/.store names the
- * store.  0, or 1 said.
+ * always read-only, its log replayed on a clone of it (point_clone), the
+ * point itself never written, beside the home's UUID.  top/.store names
+ * the store.  0, or 1 said.
  */
 static int
 add_open(struct add_in *in, const char *esp, const char *efi,
@@ -3985,13 +4011,21 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 		    sizeof(SESSION_IMAGE_ROOT);
 		(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
 		(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[k]);
-		if (mkdir(d, 0755) != 0 || (fd = openat(in->sfd, img, (pt ?
-		    O_RDONLY : O_RDWR) | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+		/*
+		 * A point: a reflink clone of it mapped read-write, mounted
+		 * read-only with its log replayed, the replay in
+		 * the clone's blocks alone, the point never written; the
+		 * clone unlinked once open, so the mapping holds the last of
+		 * it and nothing stays after a crash.
+		 */
+		fd = pt ? point_clone(in->sfd, img) : openat(in->sfd, img,
+		    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+		if (mkdir(d, 0755) != 0 || fd < 0 ||
 		    dmcrypt_open(fd, in->keys + (k ? KEYS_DATA_KEY_LEN : 0),
 		    KEYS_DATA_KEY_LEN, DMCRYPT_LUKS2_OFFSET_SECTORS, n,
 		    DMCRYPT_OPEN_PREFIX, &dc) != 0 || mount(n, d, "xfs",
 		    (in->rw && !pt ? 0 : MS_RDONLY) | MS_NOSUID | MS_NODEV, pt ?
-		    "norecovery,nouuid" : NULL) != 0) {
+		    "nouuid" : NULL) != 0) {
 			warn("open: the %s: in use, or does not open",
 			    add_part[k]);
 			rc = 1;
@@ -5073,11 +5107,16 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	if (symlink(name, n) != 0)
 		goto gone;
 	(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[ADD_PLACE]);
-	if (mkdir(d, 0755) != 0 || (fd = openat(sfd, name, O_RDONLY |
+	/*
+	 * Read-only, its log replayed: the restored file is a
+	 * scratch close removes, checked whole above, so the replay writes
+	 * into it alone; norecovery would show stale metadata over new data.
+	 */
+	if (mkdir(d, 0755) != 0 || (fd = openat(sfd, name, O_RDWR |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0 || dmcrypt_open(fd, p.home,
 	    KEYS_HOME_KEY_LEN, DMCRYPT_LUKS2_OFFSET_SECTORS, n,
 	    DMCRYPT_OPEN_PREFIX, &dc) != 0 || mount(n, d, "xfs", MS_RDONLY |
-	    MS_NOSUID | MS_NODEV, "norecovery,nouuid") != 0) {
+	    MS_NOSUID | MS_NODEV, "nouuid") != 0) {
 		warn("place open: the copy does not open as a home");
 		goto gone;
 	}

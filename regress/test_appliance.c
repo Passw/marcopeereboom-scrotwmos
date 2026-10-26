@@ -3438,6 +3438,27 @@ point_run(const char *log, const char *espdev, const char *pf,
  * takes it down with the rest.  An hour with no point opens nothing; a
  * word not an hour is refused.  The point removed after.  0, or -1.
  */
+/* A file's bytes summed (FNV-1a): the same bytes, the same sum. */
+static int
+file_sum(int dfd, const char *name, uint64_t *sum)
+{
+	static uint8_t	b[1 << 20];
+	uint64_t	h = 1469598103934665603ULL;
+	ssize_t		n, i;
+	int		fd;
+
+	if ((fd = openat(dfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	while ((n = read(fd, b, sizeof(b))) > 0)
+		for (i = 0; i < n; i++) {
+			h ^= b[i];
+			h *= 1099511628211ULL;
+		}
+	(void)close(fd);
+	*sum = h;
+	return (n < 0 ? -1 : 0);
+}
+
 static int
 point_legs(const char *espdev, const char *store, const char *pf,
     const uint8_t master[KEYS_MASTER_LEN], const char *home, int maps)
@@ -3485,6 +3506,49 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    0) == 1 && stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
 	ok = ok && point_run("lp6", espdev, pf, "today", users[0], 0) == 2 &&
 	    logged("lp6", "not an hour");
+	/*
+	 * A point whose log was never replayed: a file written
+	 * in the home, the file system shut down hard (the file in its log
+	 * alone), the image made the hour's point.  Rescue's open --point
+	 * replays the log on a clone of its own: the file there, the
+	 * point's bytes as they were.  Read norecovery, the file was not.
+	 */
+	if (ok && in >= 0) {
+		uint64_t	s0 = 0, s1 = 0;
+
+		(void)unlinkat(in, pn, 0);
+		ok = open_run("lpd0", espdev, pf, "open", users[0], passes[0],
+		    1) == 0 && (fd = open("/mnt/marco/home/in-the-log",
+		    O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) >= 0 &&
+		    write(fd, "log", 3) == 3 && fsync(fd) == 0 &&
+		    close(fd) == 0 &&
+		    run_log("lpd1", NULL, NULL, (char *[]){ (char *)"xfs_io",
+		    (char *)"-x", (char *)"-c", (char *)"shutdown -f",
+		    (char *)"/mnt/marco/home", NULL }) == 0 &&
+		    open_run("lpd2", espdev, pf, "close", users[0], "", 0) == 0;
+		if (ok) {
+			fd = openat(in, home, O_RDONLY | O_CLOEXEC);
+			out = openat(in, pn, O_WRONLY | O_CREAT | O_EXCL |
+			    O_CLOEXEC, 0600);
+			ok = fd >= 0 && out >= 0 && fstat(fd, &sb) == 0;
+			for (left = ok ? sb.st_size : 0; ok && left > 0;
+			    left -= n)
+				ok = (n = copy_file_range(fd, NULL, out, NULL,
+				    (size_t)left, 0)) > 0;
+			if (fd >= 0)
+				(void)close(fd);
+			if (out >= 0)
+				ok = close(out) == 0 && ok;
+		}
+		ok = ok && file_sum(in, pn, &s0) == 0 &&
+		    point_run("lpd3", espdev, pf, h, users[0], 0) == 0 &&
+		    stat("/mnt/marco/point/in-the-log", &sb) == 0 &&
+		    open_run("lpd4", espdev, pf, "close", users[0], "", 0) ==
+		    0 && file_sum(in, pn, &s1) == 0 && s0 == s1 &&
+		    count_maps() == maps;
+		if (!ok)
+			printf("    a point's log replayed on a clone: no\n");
+	}
 	if (in >= 0) {
 		(void)unlinkat(in, pn, 0);
 		(void)close(in);

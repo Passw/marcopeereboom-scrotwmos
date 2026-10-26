@@ -161,7 +161,8 @@ make_place(void)
 
 /*
  * A home image as the store has one: the LUKS magic at 0, XFS under the
- * home key past the LUKS data offset, its file "hello" saying text.
+ * home key past the LUKS data offset, its file "hello" saying text, in
+ * the file system's log alone (shut down hard, not replayed).
  */
 static int
 make_home(const char *text)
@@ -182,7 +183,21 @@ make_home(const char *text)
 	if (run((const char *[]){ "mkfs.xfs", "-q", "-f", node, NULL },
 	    NULL) == 0 && (mkdir(hm, 0700) == 0 || errno == EEXIST) &&
 	    mount(node, hm, "xfs", 0, NULL) == 0) {
-		ok = put(f, text, 0644) == 0;
+		/*
+		 * Shut down hard, its log forced, not replayed:
+		 * the file is in the log alone, as after a crash; restore
+		 * must replay it, never read the copy norecovery.
+		 */
+		int	hf;
+
+		/* Its data fsynced: on the disk, its inode in the log. */
+		ok = (hf = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0 &&
+		    write(hf, text, strlen(text)) == (ssize_t)strlen(text) &&
+		    fsync(hf) == 0;
+		if (hf >= 0)
+			ok = close(hf) == 0 && ok;
+		ok = ok && run((const char *[]){ "xfs_io", "-x", "-c",
+		    "shutdown -f", hm, NULL }, NULL) == 0;
 		ok = umount(hm) == 0 && ok;
 	}
 	(void)dmcrypt_close(&dc);
@@ -370,6 +385,7 @@ static int
 legs(void)
 {
 	struct stat	 sb;
+	char		 oout[3 * PATH_MAX];
 	int		 bad = 0, fd;
 
 	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
@@ -380,8 +396,9 @@ legs(void)
 	    place, "backups", "marco", NULL }, out) != 0 ||
 	    !logged(out, HOUR))
 		bad |= 1 << 0;
+	(void)snprintf(oout, sizeof(oout), "%s.open", out);
 	if (run((const char *[]){ swmtool, "place", "open", "--passwords", pf,
-	    "--store", store, HOUR, place, "backups", "marco", NULL }, out) !=
+	    "--store", store, HOUR, place, "backups", "marco", NULL }, oout) !=
 	    0 || !logged("/mnt/marco/place/hello", "the home at nine") ||
 	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||
 	    errno != EROFS)
