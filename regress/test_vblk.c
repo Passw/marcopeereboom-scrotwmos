@@ -123,6 +123,7 @@ vm_stopping(void)
 static int	line;		/* the line, as the device last set it */
 static int	line_sets;	/* KVM_IRQ_LINE calls */
 static int	syncs;		/* fdatasync(2) calls */
+static int	sync_fail;	/* the next fdatasync fails, once, EIO */
 /* The device's window: the disk's, or the read-only disk's. */
 static uint64_t	dev_base = VBLK_MMIO_BASE;
 
@@ -150,6 +151,11 @@ fdatasync(int fd)
 	if (fd < 0)
 		errx(1, "fdatasync on a closed fd");
 	syncs++;
+	if (sync_fail) {
+		sync_fail = 0;
+		errno = EIO;
+		return (-1);
+	}
 	return (0);
 }
 
@@ -1072,6 +1078,20 @@ test_direct(void)
 	CHECK(blk == 512 || submit(VIRTIO_BLK_T_IN, 9, 1, VBLK_SECTOR,
 	    DESC_F_WRITE, &ul) == VIRTIO_BLK_S_IOERR,
 	    "direct: a request not whole blocks is IOERR, no syscall");
+	/*
+	 * A flush that failed is the disk's for good: the
+	 * kernel reported the lost write once, and the next fdatasync of
+	 * the fd says 0 over it.  Every later flush and write is IOERR.
+	 */
+	memset(gpa(DATA_BUF), 0x73, blk);
+	sync_fail = 1;
+	CHECK(submit(VIRTIO_BLK_T_OUT, 8, 1, blk, 0, &ul) ==
+	    VIRTIO_BLK_S_OK && submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &ul) ==
+	    VIRTIO_BLK_S_IOERR, "flush: a failed fdatasync is IOERR");
+	CHECK(submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &ul) ==
+	    VIRTIO_BLK_S_IOERR && submit(VIRTIO_BLK_T_OUT, 8, 1, blk, 0,
+	    &ul) == VIRTIO_BLK_S_IOERR, "flush: then every flush and write "
+	    "IOERR, never an OK over the lost write");
 	vblk_stop();
 	close(disk);
 	/* The next disk, not direct, is offered exactly its own bits. */

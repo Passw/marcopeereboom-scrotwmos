@@ -97,6 +97,12 @@ struct vblk {
 	int		dirty;		/* written since the last fdatasync */
 	int		refused;	/* the first refusal was logged */
 	/*
+	 * A flush failed: the kernel told this fd of a lost write once,
+	 * and its next fdatasync says 0 over it.  So the disk's for good:
+	 * every later flush and write IOERR, never an OK over the loss.
+	 */
+	int		lost;
+	/*
 	 * O_DIRECT (the backup VM's place disk): every request through
 	 * one bounce buffer of VBLK_REQ_MAX, page-aligned, its offset and
 	 * length whole blocks of blk bytes (the disk's own alignment).
@@ -252,7 +258,7 @@ execute(struct vblk *vb, const struct virtio_blk_req *hdr,
 	case VIRTIO_BLK_T_OUT:
 		to_file = hdr->type == VIRTIO_BLK_T_OUT;
 		/* Read-only: refused before a syscall; the fd refuses too. */
-		if (to_file && vb->ro)
+		if (to_file && (vb->ro || vb->lost))
 			return (VIRTIO_BLK_S_IOERR);
 		if ((to_file ? vb->writable : vb->readable) != 0 ||
 		    vb->oversize)
@@ -275,12 +281,14 @@ execute(struct vblk *vb, const struct virtio_blk_req *hdr,
 		return (VIRTIO_BLK_S_OK);
 	case VIRTIO_BLK_T_FLUSH:
 		/* No data, and the spec has the driver name sector 0. */
-		if (vb->ro || vb->total != 0 || hdr->sector != 0)
+		if (vb->ro || vb->total != 0 || hdr->sector != 0 || vb->lost)
 			return (VIRTIO_BLK_S_IOERR);
 		if (!vb->dirty)
 			return (VIRTIO_BLK_S_OK);
-		if (fdatasync(vb->fd) != 0)
+		if (fdatasync(vb->fd) != 0) {
+			vb->lost = 1;
 			return (VIRTIO_BLK_S_IOERR);
+		}
 		vb->dirty = 0;
 		return (VIRTIO_BLK_S_OK);
 	case VIRTIO_BLK_T_GET_ID:
@@ -724,6 +732,7 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	/* What the launcher wrote and did not sync, the first FLUSH does. */
 	vb->dirty = 1;
 	vb->refused = 0;
+	vb->lost = 0;
 	vb->direct = direct;
 	vb->blk = blk;
 	vb->features = ro ? VBRO_FEATURES : VBLK_FEATURES |
