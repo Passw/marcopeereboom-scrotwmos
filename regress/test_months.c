@@ -63,9 +63,11 @@
  * its hour's travel.log, and the store keeps every point of the last 24
  * hours, at most one of each older day and week and at least one; every
  * copy on the place, restored by swmtool place open with the password
- * alone (the new one; the old refused), is the bytes of the point it was
- * copied from, or refused as damaged when (and only when) its first block
- * is a damaged one; the place keeps every copy of its last 24 hours.
+ * alone (the new one; the old refused), holds the files of the point it
+ * was copied from as rescue shows them (mounted read-only, the log
+ * replayed: a replay rewrites the log, never the same bytes twice), or
+ * is refused as damaged when (and only when) its first block is a
+ * damaged one; the place keeps every copy of its last 24 hours.
  *
  * TM_DAYS (92), TM_STEP_S (0: an hour as fast as it runs; else the least
  * wall-clock seconds a simulated hour takes) and TM_SEED (1) in the
@@ -159,6 +161,12 @@ struct hour {
 	uint8_t	ph[SHA256_LEN];
 	int	njobs;		/* copy jobs of it: the points they read */
 	uint8_t	jh[JOBS_MAX][SHA256_LEN];
+	/*
+	 * Each as rescue shows a restored copy: mounted read-only, its log
+	 * replayed, its files (tree_hash).  A replay rewrites the log and
+	 * the superblock, not the same bytes twice, so the files it is.
+	 */
+	uint8_t	jr[JOBS_MAX][SHA256_LEN];
 	int	copied;		/* a job of it merged PLACE_COPIED */
 	long long now;		/* that job's now */
 };
@@ -816,6 +824,16 @@ fill_to(int dfd, uint64_t left)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
+/* pct of the store's size, in bytes. */
+static uint64_t
+store_pct(unsigned pct)
+{
+	struct statvfs	sv;
+
+	return (fstatvfs(sfd, &sv) == 0 ? (uint64_t)sv.f_blocks *
+	    sv.f_frsize / 100 * pct : 0);
+}
+
 static int
 place_fill(int on)
 {
@@ -863,6 +881,112 @@ boot(void)
 	(void)tm_parts_sweep(sfd);
 }
 
+/* The tree under dfd into c: each name, type and size, a file's bytes. */
+static int
+tree_walk(int dfd, struct sha256_ctx *c)
+{
+	struct dirent	**ents;
+	struct stat	  st;
+	uint8_t		  b[64 * 1024];
+	ssize_t		  r;
+	uint64_t	  le;
+	int		  n, i, fd, rc = 0;
+
+	if ((n = scandirat(dfd, ".", &ents, NULL, alphasort)) < 0)
+		return (-1);
+	for (i = 0; i < n; i++) {
+		if (strcmp(ents[i]->d_name, ".") == 0 ||
+		    strcmp(ents[i]->d_name, "..") == 0 || rc != 0)
+			continue;
+		if (fstatat(dfd, ents[i]->d_name, &st, AT_SYMLINK_NOFOLLOW) !=
+		    0) {
+			rc = -1;
+			continue;
+		}
+		sha256_update(c, ents[i]->d_name, strlen(ents[i]->d_name) + 1);
+		le = htole64((uint64_t)(st.st_mode & S_IFMT));
+		sha256_update(c, &le, sizeof(le));
+		le = htole64((uint64_t)st.st_size);
+		sha256_update(c, &le, sizeof(le));
+		if (S_ISDIR(st.st_mode)) {
+			if ((fd = openat(dfd, ents[i]->d_name, O_RDONLY |
+			    O_DIRECTORY | O_CLOEXEC)) < 0 || tree_walk(fd, c) !=
+			    0)
+				rc = -1;
+			if (fd >= 0)
+				(void)close(fd);
+		} else if (S_ISREG(st.st_mode)) {
+			if ((fd = openat(dfd, ents[i]->d_name, O_RDONLY |
+			    O_CLOEXEC)) < 0) {
+				rc = -1;
+				continue;
+			}
+			while ((r = read(fd, b, sizeof(b))) > 0)
+				sha256_update(c, b, (size_t)r);
+			if (r < 0)
+				rc = -1;
+			(void)close(fd);
+		}
+	}
+	for (i = 0; i < n; i++)
+		free(ents[i]);
+	free(ents);
+	return (rc);
+}
+
+/* The files under the mount at path, as tree_walk sees them.  0, or -1. */
+static int
+tree_hash(const char *path, uint8_t sum[SHA256_LEN])
+{
+	struct sha256_ctx	c;
+	int			dfd, rc;
+
+	if ((dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	sha256_init(&c);
+	rc = tree_walk(dfd, &c);
+	sha256_final(&c, sum);
+	(void)close(dfd);
+	return (rc);
+}
+
+/*
+ * The point at pfd as swmtool place open shows a restored copy of it: a
+ * clone mapped under the home key and mounted read-only, its log
+ * replayed; its files' tree_hash.  0, or -1.
+ */
+static int
+replayed_hash(int pfd, uint8_t sum[SHA256_LEN])
+{
+	struct dmcrypt	pc;
+	char		pt[2 * PATH_MAX], pnode[64];
+	int		fd, rc = -1;
+
+	(void)snprintf(pt, sizeof(pt), "%s/pt", dir);
+	(void)mkdir(pt, 0700);
+	(void)snprintf(pnode, sizeof(pnode), "/dev/tmon-rp-%d", (int)getpid());
+	(void)unlinkat(sfd, "replay.img", 0);
+	if ((fd = openat(sfd, "replay.img", O_RDWR | O_CREAT | O_EXCL |
+	    O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	if (ioctl(fd, FICLONE, pfd) != 0 || dmcrypt_open(fd, homekey,
+	    sizeof(homekey), DMCRYPT_LUKS2_OFFSET_SECTORS, pnode, NULL,
+	    &pc) != 0) {
+		(void)close(fd);
+		goto out;
+	}
+	if (mount(pnode, pt, "xfs", MS_RDONLY | MS_NOSUID | MS_NODEV,
+	    "nouuid") == 0) {
+		rc = tree_hash(pt, sum);
+		(void)umount(pt);
+	}
+	(void)dmcrypt_close(&pc);
+	(void)unlink(pnode);
+out:
+	(void)unlinkat(sfd, "replay.img", 0);
+	return (rc);
+}
+
 /*
  * A copy job of the newest point, as monitor_place_start finds it, and
  * the rules its result must keep.  0, or -1: no point to copy.
@@ -886,8 +1010,11 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 		return (-1);
 	kk = ((long long)f[nw].hour - T0) / 3600;
 	if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs < JOBS_MAX &&
-	    hash_fd(pfd, hrs[kk].jh[hrs[kk].njobs]) == 0)
+	    hash_fd(pfd, hrs[kk].jh[hrs[kk].njobs]) == 0) {
+		if (replayed_hash(pfd, hrs[kk].jr[hrs[kk].njobs]) != 0)
+			say("%s: the point not replayed as rescue does", fh);
 		hrs[kk].njobs++;
+	}
 	if (job(PLACE_JOB_COPY, pfd, fh, now, kill_ms, cut_ms, o, m,
 	    &was) != 0)
 		say("%s: the copy's rig", fh);
@@ -1049,7 +1176,8 @@ step(int k, int days)
 		if (place_fill(0) != 0)
 			say("d50: the place's filler not removed");
 	}
-	if (at(k, 55, 0) && fill_to(sfd, 0) != 0)
+	/* 2% free: under the 5% rule, over the 1% one (every point gone). */
+	if (at(k, 55, 0) && fill_to(sfd, store_pct(2)) != 0)
 		say("d55: the store not filled");
 	if (at(k, 55, 6) && unlinkat(sfd, "filler", 0) != 0)
 		say("d55: the store's filler not removed");
@@ -1082,7 +1210,8 @@ step(int k, int days)
 
 	/* The work: a quiet night now and then; nights mostly idle. */
 	idle = (hr < 6 && rnd() % 10 < 7) || (rnd() % 20 == 0);
-	if (kill_ms > 0 || cut_ms > 0)
+	/* The first hour works: its point, the first, holds its line. */
+	if (kill_ms > 0 || cut_ms > 0 || k == 0)
 		idle = 0;
 	if (work(h, idle) != 0 || ((kill_ms > 0 || cut_ms > 0) &&
 	    big_write() != 0))
@@ -1159,24 +1288,6 @@ place_hours(const char *pf, char hours[][16], int max)
 	return (n);
 }
 
-/* The one file in the restore's store, hashed. */
-static int
-restored_hash(uint8_t outh[SHA256_LEN])
-{
-	struct dirent	*de;
-	DIR		*d;
-	int		 dfd, rc = -1;
-
-	if ((d = opendir(rstore)) == NULL)
-		return (-1);
-	dfd = dirfd(d);
-	while ((de = readdir(d)) != NULL)
-		if (de->d_name[0] != '.' && rc != 0)
-			rc = hash_at(dfd, de->d_name, outh);
-	(void)closedir(d);
-	return (rc);
-}
-
 /*
  * The end, in a mount namespace of its own (/mnt a tmpfs, as rescue has
  * it): every copy the place lists opened by swmtool with the new
@@ -1232,13 +1343,14 @@ restores(int last)
 		    "--store", rstore, hours[i], place, "", USER, NULL },
 		    ofile) == 0;
 		if (opened) {
-			if (restored_hash(got) != 0)
+			/* What rescue shows: the files, the log replayed. */
+			if (tree_hash("/mnt/" USER "/place", got) != 0)
 				say("%s: restored, not read", hours[i]);
 			else {
 				any = 0;
 				for (b = 0; kk >= 0 && kk < HOURS_MAX &&
 				    b < hrs[kk].njobs; b++)
-					any |= memcmp(got, hrs[kk].jh[b],
+					any |= memcmp(got, hrs[kk].jr[b],
 					    SHA256_LEN) == 0;
 				if (!any) {
 					say("%s: restored WRONG BYTES (no "
@@ -1573,6 +1685,13 @@ main(int argc, char **argv)
 	if (days > 61)
 		check(n_anchor >= 3, "the anchor dropped: the store low, "
 		    "points off, 14 days with no copy");
+	/* The faults fired: a store low and a place full that never were
+	 * test nothing. */
+	if (days > 56)
+		check(n_lowstore >= 5, "d55: the store under 5% free, no point "
+		    "those hours");
+	if (days > 51)
+		check(n_full >= 1, "d50: the place full, the copy refused");
 
 	nviol = nviolall = 0;
 	printf("  the end: the store\n");
