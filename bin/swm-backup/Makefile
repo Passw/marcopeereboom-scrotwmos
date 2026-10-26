@@ -30,9 +30,9 @@ CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -O2 -g -fno-omit-frame-pointer
-CFLAGS += -D_GNU_SOURCE -I../..
+CFLAGS += -D_GNU_SOURCE -pthread -I../..
 CFLAGS += -MMD -MP
-LDFLAGS += -static -Wl,--gc-sections
+LDFLAGS += -static -pthread -Wl,--gc-sections
 
 SRCS = main.c place.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))

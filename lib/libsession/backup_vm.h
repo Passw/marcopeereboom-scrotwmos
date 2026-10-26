@@ -50,6 +50,7 @@ struct backup_vm {
 	uint64_t written;	/* a COPY's last PROGRESS */
 	uint64_t by_ms;		/* the job's end, 0 none */
 	int	late;		/* by_ms passed */
+	uint32_t beats;		/* the PROGRESS records heard */
 };
 
 /*

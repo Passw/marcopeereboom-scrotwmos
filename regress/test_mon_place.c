@@ -47,6 +47,15 @@
  *              old hours unlinked with their manifests
  *   progress   a reply limit (2.5 s) shorter than the copy (some 4 s):
  *              PROGRESS keeps it
+ *   silent     the place under dm-delay, each flush 4 s, the limit 2.5 s:
+ *              the agent's PROGRESS beats inside the fsync and the
+ *              publish, copied; one sent only between writes
+ *              left the limit to the fsync, unreachable
+ *   suspend    the place under dm-linear, suspended mid-copy for 7.5 s,
+ *              the limit 2.5 s, the VMM's disk thread blocked: 5 beats or
+ *              more, the job alive, copied after the resume;
+ *              a disk served on the vcpu froze the guest, unreachable.
+ *              Suspended past the job's end: took too long, no hang
  *   rewrap     a password change pending: the next job writes h1 then
  *              h0; cut after h1, each opens with its own password
  *   noreflink  an ext4 place: whole copies, one a day
@@ -69,8 +78,8 @@
  * reflink where this binary is, or SKIP.
  *
  * usage: test_mon_place tree (its swm-vmm and signed backup blob)
- *   env: MON_PLACE_ONLY=lying, full, ahead, bighome or unwritten  that
- *        leg alone
+ *   env: MON_PLACE_ONLY=lying, full, ahead, bighome, unwritten,
+ *        progress, silent or suspend  that leg alone
  */
 
 #ifndef _GNU_SOURCE
@@ -92,6 +101,7 @@
 #include <linux/fs.h>		/* FICLONE */
 #include <linux/loop.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
@@ -100,6 +110,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MIB		(1024 * 1024)
@@ -1324,6 +1335,237 @@ leg_lying_disk(void)
 	rec = saved;
 }
 
+/*
+ * A place whose flushes take 4 s (dm-delay's third device, its flush
+ * delay) and a reply limit of 2.5 s: the copy's last fsync, and the
+ * publish's, are silences longer than the limit.  The agent's PROGRESS
+ * beats from a thread through them: copied.
+ */
+static void
+leg_silent(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX], loopdev[64], name[64];
+	char			node[96], tbl[320];
+	FILE			*f;
+	long long		sectors = PLACE_SIZE / 512;
+	int			rc = -1, have_dm = 0, pfd;
+
+	memset(&o, 0, sizeof(o));
+	(void)snprintf(img, sizeof(img), "%s/silent.img", dir);
+	(void)snprintf(name, sizeof(name), "tmp-silent-%d", (int)getpid());
+	(void)snprintf(node, sizeof(node), "/dev/mapper/%s", name);
+	loopdev[0] = '\0';
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "5e5e5e5e5e5e5e5e"
+	    "5e5e5e5e5e5e5e5e");
+	if (make_fs(img, PLACE_SIZE, 0) == 0 && rec_for(&rec, img) == 0) {
+		char	cmd[3 * PATH_MAX + 32];
+
+		(void)snprintf(cmd, sizeof(cmd), "losetup -f --show %s", img);
+		if ((f = popen(cmd, "r")) != NULL) {
+			if (fgets(loopdev, sizeof(loopdev), f) == NULL)
+				loopdev[0] = '\0';
+			(void)pclose(f);
+		}
+		loopdev[strcspn(loopdev, "\n")] = '\0';
+		(void)snprintf(tbl, sizeof(tbl), "0 %lld delay %s 0 0 %s 0 0 "
+		    "%s 0 4000", sectors, loopdev, loopdev, loopdev);
+		have_dm = loopdev[0] != '\0' && run((const char *[]){
+		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
+		if (have_dm && (pfd = point_of(home, 0)) >= 0) {
+			rc = job(node, PLACE_JOB_COPY, pfd, 0, 2500, &o);
+			(void)close(pfd);
+			printf("    silent: %s%s%s\n", rc >= 0 ?
+			    place_code_name(rc) : "the rig", o.why[0] != '\0' ?
+			    ": " : "", o.why);
+		}
+	}
+	if (!have_dm) {
+		printf("  SKIP: silent: no dm-delay flush delay here\n");
+		skipped++;
+	} else
+		check(rc == PLACE_COPIED, "silent: flushes of 4 s, a limit of "
+		    "2.5 s: the PROGRESS beat through the fsync and the "
+		    "publish, copied");
+	if (have_dm)
+		(void)run((const char *[]){ "dmsetup", "remove", name, NULL });
+	if (loopdev[0] != '\0')
+		(void)run((const char *[]){ "losetup", "-d", loopdev, NULL });
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
+/* 1 when a thread of pid is in the kernel's uninterruptible sleep. */
+static int
+in_d(pid_t pid)
+{
+	struct dirent	*de;
+	char		 p[384], b[512], *c;
+	DIR		*d;
+	int		 fd, n, hit = 0;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/task", (int)pid);
+	if ((d = opendir(p)) == NULL)
+		return (0);
+	while (!hit && (de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)snprintf(p, sizeof(p), "/proc/%d/task/%s/stat", (int)pid,
+		    de->d_name);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		n = (int)read(fd, b, sizeof(b) - 1);
+		(void)close(fd);
+		b[n > 0 ? n : 0] = '\0';
+		if ((c = strrchr(b, ')')) != NULL && c[1] == ' ' && c[2] == 'D')
+			hit = 1;
+	}
+	(void)closedir(d);
+	return (hit);
+}
+
+/*
+ * The place on dm-linear, suspended once the copy has written 64 MiB to
+ * it: I/O held with no time limit, not a delay that may fit.  The job in
+ * a child of its own: its VMM's pid, then its code and the beats heard,
+ * written before the VM is killed (a VMM in D dies at the resume).  past
+ * 0: held 7.5 s (3 limits), the VMM's disk thread seen in D, resumed:
+ * copied, 5 beats or more.  past 1: the job's end 8 s in, held until the
+ * child says: took too long, then resumed.
+ */
+static void
+leg_suspend(int past)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	struct stat		st;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX], loopdev[64], name[64];
+	char			node[96], tbl[160];
+	const char		*what = past ? "suspend-late" : "suspend";
+	FILE			*f;
+	long long		sectors = BIGPLACE_SIZE / 512, u0;
+	uint32_t		res[3];
+	pid_t			pid = -1, vmm = -1;
+	int			rc = -1, have_dm = 0, held = 0, sawd = 0;
+	int			pfd = -1, ch[2] = { -1, -1 }, i, st2;
+
+	memset(&o, 0, sizeof(o));
+	memset(res, 0, sizeof(res));
+	(void)snprintf(img, sizeof(img), "%s/susp.img", dir);
+	(void)snprintf(name, sizeof(name), "tmp-susp-%d", (int)getpid());
+	(void)snprintf(node, sizeof(node), "/dev/mapper/%s", name);
+	loopdev[0] = '\0';
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "5a5a5a5a5a5a5a5a"
+	    "5a5a5a5a5a5a5a5a");
+	if (make_fs(img, BIGPLACE_SIZE, 0) == 0 && rec_for(&rec, img) == 0) {
+		char	cmd[3 * PATH_MAX + 32];
+
+		(void)snprintf(cmd, sizeof(cmd), "losetup -f --show %s", img);
+		if ((f = popen(cmd, "r")) != NULL) {
+			if (fgets(loopdev, sizeof(loopdev), f) == NULL)
+				loopdev[0] = '\0';
+			(void)pclose(f);
+		}
+		loopdev[strcspn(loopdev, "\n")] = '\0';
+		(void)snprintf(tbl, sizeof(tbl), "0 %lld linear %s 0", sectors,
+		    loopdev);
+		have_dm = loopdev[0] != '\0' && run((const char *[]){
+		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
+	}
+	if (!have_dm || (pfd = point_of(big, 0)) < 0 || pipe(ch) != 0) {
+		check(0, "suspend: the rig (dm-linear, the big point)");
+		goto out;
+	}
+	u0 = stat(img, &st) == 0 ? (long long)st.st_blocks * 512 : 0;
+	if ((pid = fork()) == 0) {
+		struct backup_vm	vm;
+		struct place_job	j;
+		struct timespec		ts;
+		pid_t			vp;
+
+		(void)close(ch[0]);
+		if (vm_up(&vm, node, pfd, NULL) != 0)
+			_exit(1);
+		vp = vm.pid;
+		(void)write(ch[1], &vp, sizeof(vp));
+		vm.ms = 2500;
+		memset(&j, 0, sizeof(j));
+		j.mode = PLACE_JOB_COPY;
+		j.rec = rec;
+		j.point_fd = pfd;
+		hour(0, j.hour);
+		j.anchor_fd = -1;
+		j.now = T0 + 60;
+		(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+		if (past)
+			j.by_ms = (uint64_t)ts.tv_sec * 1000 +
+			    (uint64_t)ts.tv_nsec / 1000000 + 8000;
+		res[0] = (uint32_t)place_run(&vm, &j, &o);
+		res[1] = vm.beats;
+		(void)write(ch[1], res, sizeof(res));
+		backup_vm_kill(&vm);
+		_exit(0);
+	}
+	(void)close(ch[1]);
+	ch[1] = -1;
+	if (pid < 0 || read(ch[0], &vmm, sizeof(vmm)) != (ssize_t)sizeof(vmm))
+		goto out;
+	/* Mid-copy: 64 MiB on the place, at most 60 s. */
+	for (i = 0; i < 600 && stat(img, &st) == 0 && (long long)st.st_blocks *
+	    512 - u0 < 64 * MIB; i++)
+		(void)usleep(100000);
+	held = i < 600 && run((const char *[]){ "dmsetup", "suspend", name,
+	    NULL }) == 0;
+	if (held && !past) {
+		for (i = 0; i < 75; i++) {
+			sawd |= in_d(vmm);
+			(void)usleep(100000);
+		}
+		(void)run((const char *[]){ "dmsetup", "resume", name, NULL });
+		held = 0;
+	}
+	if (read(ch[0], res, sizeof(res)) != (ssize_t)sizeof(res))
+		res[0] = (uint32_t)-1;
+	if (held)
+		(void)run((const char *[]){ "dmsetup", "resume", name, NULL });
+	held = 0;
+	rc = (int)res[0];
+	printf("    %s: %s, %u beats%s\n", what, rc >= 0 ? place_code_name(rc) :
+	    "the rig", res[1], sawd ? ", the VMM's disk thread seen in D" :
+	    "");
+	if (past)
+		check(rc == PLACE_LATE, "suspend-late: the place held past the "
+		    "job's end: took too long, no hang");
+	else
+		check(sawd && rc == PLACE_COPIED && res[1] >= 5, "suspend: the "
+		    "place held 7.5 s mid-copy, the limit 2.5 s: the beats "
+		    "went on, copied after the resume");
+out:
+	if (held)
+		(void)run((const char *[]){ "dmsetup", "resume", name, NULL });
+	if (pid > 0)
+		(void)waitpid(pid, &st2, 0);
+	if (ch[0] >= 0)
+		(void)close(ch[0]);
+	if (pfd >= 0)
+		(void)close(pfd);
+	if (have_dm)
+		(void)run((const char *[]){ "dmsetup", "remove", name, NULL });
+	if (loopdev[0] != '\0')
+		(void)run((const char *[]){ "losetup", "-d", loopdev, NULL });
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1404,6 +1646,19 @@ main(int argc, char **argv)
 		leg_unwritten();
 		goto clean;
 	}
+	if (strict != NULL && strcmp(strict, "progress") == 0) {
+		leg_progress();
+		goto clean;
+	}
+	if (strict != NULL && strcmp(strict, "silent") == 0) {
+		leg_silent();
+		goto clean;
+	}
+	if (strict != NULL && strcmp(strict, "suspend") == 0) {
+		leg_suspend(0);
+		leg_suspend(1);
+		goto clean;
+	}
 	legs_copies();
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
@@ -1419,6 +1674,9 @@ main(int argc, char **argv)
 	netplace_stop(&np, 0);
 	leg_rewrap();
 	leg_progress();
+	leg_silent();
+	leg_suspend(0);
+	leg_suspend(1);
 	leg_noreflink();
 	leg_lying_disk();
 	leg_full();

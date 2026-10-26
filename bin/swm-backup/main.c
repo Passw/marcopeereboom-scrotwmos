@@ -43,6 +43,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,12 +142,72 @@ write_full(int fd, const void *buf, size_t len)
 	return (0);
 }
 
+/*
+ * The beat: while a command runs, a thread of its own sends a
+ * PROGRESS each BACKUP_PROGRESS_S, inside a long system call too (a
+ * mount's log replay, the base's clone, a punch, the last fsync, the
+ * rename), so dom0's limit times the silence of this agent, not of the
+ * place's disk.  Only the thread writes the bus while it beats; reply
+ * stops it first.  dom0's own end for the job caps the whole.
+ */
+static _Atomic uint64_t	beat_written;
+static atomic_int	beat_on;
+static pthread_t	beat_thr;
+static int		beating;
+
+static void
+progress_send(uint64_t written)
+{
+	struct backup_hdr	h;
+	uint64_t		le;
+
+	backup_hdr_set(&h, BACKUP_PROGRESS, sizeof(le));
+	le = htole64(written);
+	(void)write_full(port_fd, &h, sizeof(h));
+	(void)write_full(port_fd, &le, sizeof(le));
+}
+
+static void *
+beat(void *arg)
+{
+	int	i;
+
+	(void)arg;
+	while (atomic_load(&beat_on)) {
+		for (i = 0; i < BACKUP_PROGRESS_S * 10 &&
+		    atomic_load(&beat_on); i++)
+			(void)poll(NULL, 0, 100);
+		if (atomic_load(&beat_on))
+			progress_send(atomic_load(&beat_written));
+	}
+	return (NULL);
+}
+
+static void
+beat_start(void)
+{
+	atomic_store(&beat_written, 0);
+	atomic_store(&beat_on, 1);
+	beating = pthread_create(&beat_thr, NULL, beat, NULL) == 0;
+}
+
+static void
+beat_stop(void)
+{
+	atomic_store(&beat_on, 0);
+	if (beating)
+		(void)pthread_join(beat_thr, NULL);
+	beating = 0;
+}
+
 static int
 reply(unsigned code, unsigned flags, uint64_t a, uint64_t b,
     const void *extra, size_t elen)
 {
 	struct backup_hdr	h;
 	struct backup_reply	r;
+
+	beat_stop();
 
 	backup_hdr_set(&h, BACKUP_REPLY, (uint32_t)(sizeof(r) + elen));
 	memset(&r, 0, sizeof(r));
@@ -160,23 +222,11 @@ reply(unsigned code, unsigned flags, uint64_t a, uint64_t b,
 	return (0);
 }
 
-/* A PROGRESS, BACKUP_PROGRESS_S since the last at most: dom0's limit. */
+/* A COPY's bytes so far, for the beat's next PROGRESS. */
 static void
 progress(uint64_t written)
 {
-	static struct timespec	last;
-	struct backup_hdr	h;
-	struct timespec		now;
-	uint64_t		le;
-
-	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
-	    now.tv_sec - last.tv_sec < BACKUP_PROGRESS_S)
-		return;
-	last = now;
-	backup_hdr_set(&h, BACKUP_PROGRESS, sizeof(le));
-	le = htole64(written);
-	(void)write_full(port_fd, &h, sizeof(h));
-	(void)write_full(port_fd, &le, sizeof(le));
+	atomic_store(&beat_written, written);
 }
 
 /* sysfs's one-line file, its first byte, or -1. */
@@ -695,6 +745,7 @@ serve(void)
 		    h.zero != 0 || h.len > BACKUP_PAYLOAD_MAX ||
 		    read_full(port_fd, pl, h.len) != 0)
 			break;
+		beat_start();
 		switch (h.type) {
 		case BACKUP_MOUNT:
 			do_mount(pl, h.len);
