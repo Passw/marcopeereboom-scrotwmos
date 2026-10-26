@@ -44,7 +44,11 @@
 #include "lib/libsession/mon_place.h"
 
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+
+#include <linux/fiemap.h>
+#include <linux/fs.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -315,6 +319,25 @@ cage_test(void)
 	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
 	    WTERMSIG(st) == SIGSYS, "cage: an openat in the copy child's "
 	    "filter kills it (SIGSYS)");
+
+	/* FIEMAP as musl's ioctl(int, int) passes it: sign-extended. */
+	if ((pid = fork()) == 0) {
+		struct fiemap	fm;
+		int		fd;
+
+		if ((fd = open("/proc/self/exe", O_RDONLY)) < 0 ||
+		    place_cage() != 0)
+			_exit(2);
+		memset(&fm, 0, sizeof(fm));
+		fm.fm_length = 4096;
+		(void)syscall(SYS_ioctl, fd, (long)(int)FS_IOC_FIEMAP, &fm);
+		(void)syscall(SYS_ioctl, fd, (unsigned long)FS_IOC_FIEMAP,
+		    &fm);
+		_exit(0);
+	}
+	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "cage: FIEMAP, its request sign-extended "
+	    "as musl passes it or not as glibc: allowed");
 }
 
 static int
