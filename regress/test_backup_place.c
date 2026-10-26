@@ -53,6 +53,7 @@
 #define C8	"c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 #define C9	"c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
+static int	skipped;
 static int	tests, failures;
 
 static void
@@ -313,6 +314,7 @@ test_copies(void)
 	    "probe: holes, a punch, SEEK_DATA and a link, nothing left");
 	if ((p & BACKUP_P_CLONE) == 0) {
 		printf("  SKIP: copies: no reflink here\n");
+		skipped++;
 		return;
 	}
 
@@ -436,5 +438,8 @@ main(int argc, char **argv)
 	if (rmdir(d) != 0)
 		perror(d);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	/* FAIL_ON_SKIP (check-root, check-backup-vm): a skip is a failure. */
+	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL)
+		return (1);
 	return (failures > 0);
 }

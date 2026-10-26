@@ -45,6 +45,7 @@
 #include <string.h>
 #include <unistd.h>
 
+static int	skipped;
 static int	tests, failures;
 
 static void
@@ -328,6 +329,7 @@ test_ranges(const char *self)
 	c = openat(dfd, "clone", O_CREAT | O_RDWR, 0600);
 	if (c < 0 || ioctl(c, FICLONE, f) != 0) {
 		printf("  SKIP: ranges of a clone: no reflink here\n");
+		skipped++;
 		goto out;
 	}
 	check(ranges(f, c, &r) == 0 && r.n == 0,
@@ -367,5 +369,8 @@ main(int argc, char **argv)
 	test_oldest(argv[0]);
 	test_ranges(argv[0]);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	/* FAIL_ON_SKIP (check-root, check-backup-vm): a skip is a failure. */
+	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL)
+		return (1);
 	return (failures > 0);
 }
