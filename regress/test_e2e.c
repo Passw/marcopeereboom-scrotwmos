@@ -110,6 +110,8 @@ static pid_t		 client2_pid = -1;
 static int		 client_pipefd = -1;
 static const char	*scrotwmd_path;
 static const char	*client_path;
+static const char	*preload_path;	/* egl_release.so, for the copy leg */
+static int		 preload_on;	/* the next scrotwmd preloads it */
 
 /* --- helpers ------------------------------------------------------------- */
 
@@ -265,7 +267,7 @@ static pid_t
 launch_scrotwmd(int *out_bus_fd)
 {
 	pid_t	pid;
-	char	fdstr[16];
+	char	fdstr[16], rel_path[512];
 	int	sv[2], flags, logfd;
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
@@ -294,6 +296,14 @@ launch_scrotwmd(int *out_bus_fd)
 		/* Force pixman renderer — no GPU needed. */
 		setenv("WLR_RENDERER", "pixman", 1);
 		setenv("WLR_BACKENDS", "headless", 1);
+
+		/* The copy leg's: its releases counted (egl_release.c). */
+		if (preload_on) {
+			(void)snprintf(rel_path, sizeof(rel_path),
+			    "%s/egl.releases", tmpdir);
+			setenv("LD_PRELOAD", preload_path, 1);
+			setenv("SWM_EGL_RELEASES", rel_path, 1);
+		}
 
 		/* Redirect stderr to log file. */
 		logfd = open(logpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -4004,8 +4014,28 @@ win_px(uint32_t w, uint32_t x, uint32_t y)
  * those, the rest the fill;
  * grim's screencopy of the output the same (a pack buffer left bound
  * would write the read into a PBO, and grim's image would be wrong); the
- * log names the fence (want) and has no "with a wait" line.
+ * log names the fence (want) and has no "with a wait" line; and from
+ * the first frame read to the last, no GL context released (NVIDIA's
+ * release waits for the context's work; egl_release.c counts them).
  */
+
+/* The releases egl_release.so counted in this scrotwmd, or -1. */
+static int
+egl_releases(void)
+{
+	char	path[512], buf[256];
+	FILE	*f;
+	int	n = 0;
+
+	(void)snprintf(path, sizeof(path), "%s/egl.releases", tmpdir);
+	if ((f = fopen(path, "r")) == NULL)
+		return (errno == ENOENT ? 0 : -1);
+	while (fgets(buf, sizeof(buf), f) != NULL)
+		n++;
+	(void)fclose(f);
+	return (n);
+}
+
 static void
 test_copy_read_one(const char *bin, const char *want, const char *name)
 {
@@ -4021,11 +4051,14 @@ test_copy_read_one(const char *bin, const char *want, const char *name)
 	uint32_t		 W = 640, H = 480;
 	int			 rv, i, cpipe = -1, full = 0, rows = 0, ok;
 	int			 said = 0, waited = 0, pw, ph, pm;
+	int			 rel_full = -1, rel_rows = -1;
 
 	rv = setup_tmpdir();
 	ASSERT(rv == 0, "setup tmpdir");
 	scrotwmd_path = bin;
+	preload_on = preload_path != NULL;
 	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	preload_on = 0;
 	scrotwmd_path = saved;
 	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
 	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
@@ -4074,6 +4107,7 @@ test_copy_read_one(const char *bin, const char *want, const char *name)
 			    win_px(W, W - 1, H - 1) == 0x445566;
 	}
 	ASSERT(full, "copy: the client's fill in the window, whole");
+	rel_full = egl_releases();
 
 	/* Its first and last rows changed: only those rows copied. */
 	ASSERT(wait_for_line(cpipe, "ROWS", line, sizeof(line),
@@ -4092,6 +4126,10 @@ test_copy_read_one(const char *bin, const char *want, const char *name)
 	}
 	ASSERT(rows, "copy: damage at the top and bottom rows, those rows "
 	    "in the window, the rest kept");
+	rel_rows = egl_releases();
+	ASSERT(preload_path != NULL && rel_full >= 0 && rel_rows == rel_full,
+	    "copy: no GL context released from the first frame read to the "
+	    "next (the renderer's kept current)");
 
 	/* grim's screencopy after a copied frame: the client's pixels. */
 	if (access("/usr/bin/grim", X_OK) == 0) {
@@ -5138,6 +5176,10 @@ main(void)
 	if (scrotwmd_path == NULL)
 		return (skip_all("scrotwmd not found"));
 
+	/* find_test_binary's buffer is one: the client's looked up last. */
+	if ((preload_path = find_test_binary("egl_release.so")) != NULL &&
+	    (preload_path = strdup(preload_path)) == NULL)
+		return (skip_all("out of memory"));
 	client_path = find_test_binary("wl_test_client");
 	if (client_path == NULL)
 		return (skip_all("wl_test_client not found"));

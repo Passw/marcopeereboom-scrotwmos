@@ -1490,9 +1490,13 @@ $(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 # GBM: the test plays a dom0 that gives its buffers (dmabuf_given).
-$(B)/test_e2e: test_e2e.c $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
+$(B)/test_e2e: test_e2e.c $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client $(B)/egl_release.so | $(B)
 	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) $(LDFLAGS) -o $@ test_e2e.c \
 	    -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT) $$(pkg-config --libs gbm)
+
+# The copy leg preloads it into scrotwmd to count its GL context releases.
+$(B)/egl_release.so: egl_release.c | $(B)
+	$(CC) $(CFLAGS) -fPIC -shared $(LDFLAGS) -o $@ egl_release.c -ldl
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 WP_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
