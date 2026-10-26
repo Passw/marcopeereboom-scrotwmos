@@ -93,7 +93,9 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 	/* A damaged newest copy: the next copy whole, no base. */
 	if (o->code == PLACE_DAMAGED && mode == PLACE_JOB_SCRUB)
 		memset(&r->anchor, 0, sizeof(r->anchor));
-	if (o->code == PLACE_SCRUBBED || o->code == PLACE_DAMAGED)
+	/* A scrub's end, not a copy's damaged base: that is no scrub. */
+	if (mode == PLACE_JOB_SCRUB && (o->code == PLACE_SCRUBBED ||
+	    o->code == PLACE_DAMAGED))
 		r->scrubbed = now;
 	else if (o->code == PLACE_COPIED)
 		m->due = tm_scrub_due(r->scrubbed, now);
@@ -170,7 +172,8 @@ tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 		r->found = disk;
 	if (o->code == PLACE_COPIED)
 		r->ntried = 0;
-	if (o->code == PLACE_SCRUBBED || o->code == PLACE_DAMAGED)
+	if (mode == PLACE_JOB_SCRUB && (o->code == PLACE_SCRUBBED ||
+	    o->code == PLACE_DAMAGED))
 		r->scrub_due = 0;
 	else if (m->due)
 		r->scrub_due = 1;

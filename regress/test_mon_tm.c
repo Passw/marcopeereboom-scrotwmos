@@ -204,6 +204,14 @@ merge_tests(void)
 	check(r.anchor.copy[0] == '\0' && r.anchor.hour[0] == '\0' &&
 	    m.retry, "merge: damaged, the anchor dropped");
 
+	/* A copy's base found damaged is no scrub: its day not moved. */
+	memset(&r, 0, sizeof(r));
+	r.scrubbed = 1000;
+	o.code = PLACE_DAMAGED;
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 5000, &m);
+	check(r.scrubbed == 1000, "merge: a copy's damage, the scrub's time "
+	    "not moved");
+
 	/* Wrote nothing: the flag back as it was; killed: unclean. */
 	memset(&r, 0, sizeof(r));
 	was = tm_place_mark(&r);
