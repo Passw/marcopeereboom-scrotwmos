@@ -281,6 +281,46 @@ merge_tests(void)
 	    "merge: killed, unclean kept, a retry");
 }
 
+/* The clock's gate: a table. */
+static void
+clock_tests(void)
+{
+	struct tm_clock	c;
+	time_t		h = 1792900800, one = h - 30 * 86400;
+
+	tm_clock(h + 400 * 86400, 0, h, one, &c);
+	check(c.point && !c.thin, "clock: 400 days ahead, not confirmed: a "
+	    "point, no thinning");
+	tm_clock(h + 400 * 86400, 1, h, one, &c);
+	check(c.point && c.thin, "clock: 400 days ahead, network time: "
+	    "thinning");
+	tm_clock(h + 3 * 86400, 0, h, one, &c);
+	check(c.point && c.thin, "clock: 3 days on, not confirmed: within "
+	    "the slack, thinning");
+	tm_clock(h - 2 * 86400, 0, h, one, &c);
+	check(!c.point && !c.thin, "clock: 2 days behind the newest point: "
+	    "no point, no thinning");
+	tm_clock(one - 3600, 1, 0, one, &c);
+	check(!c.point, "clock: before the store's one time: no point");
+	tm_clock(h, 1, h + 400 * 86400, one, &c);
+	check(c.point && c.thin, "clock: synced, the newest 400 days ahead "
+	    "of it: not the newest, points go on");
+	check(c.top >= h + 400 * 86400, "clock: the search reaches a point "
+	    "named 400 days ahead");
+	{
+		struct points_found	f[2];
+
+		memset(f, 0, sizeof(f));
+		f[0].hour = h + 400 * 86400;	/* a clock ahead named it */
+		f[1].hour = h - 3600;
+		check(tm_points_newest(f, 2, h, 1) == 1 &&
+		    tm_points_newest(f, 2, h, 0) == 0 &&
+		    tm_points_newest(f, 1, h, 1) == -1,
+		    "clock: a point ahead of a synced clock is never the "
+		    "newest a copy takes; unsynced, it may be");
+	}
+}
+
 static void
 drop_tests(void)
 {
@@ -308,17 +348,20 @@ plan_tests(void)
 	(void)snprintf(f[1].name, sizeof(f[1].name), "b");
 	f[2].hour = h - 2 * 86400 - 3600;
 	(void)snprintf(f[2].name, sizeof(f[2].name), "c");
-	check(tm_points_plan(f, 3, h, h + 60, 1, &j) == TM_PT_TAKE &&
+	check(tm_points_plan(f, 3, h, h + 60, 1, 1, 0, &j) == TM_PT_TAKE &&
 	    strcmp(j.newest, "a") == 0 && j.nthin == 1 &&
 	    strcmp(j.thin[0], "c") == 0, "plan: a point, the newest given, "
 	    "the older of one day thinned");
-	check(tm_points_plan(f, 3, h - 3600, h + 60, 1, &j) == TM_PT_EXISTS,
+	check(tm_points_plan(f, 3, h - 3600, h + 60, 1, 1, 0, &j) == TM_PT_EXISTS,
 	    "plan: this hour's there, none taken");
-	check(tm_points_plan(f, 3, h, h + 60, 0, &j) == TM_PT_THIN &&
+	check(tm_points_plan(f, 3, h, h + 60, 0, 1, 0, &j) == TM_PT_THIN &&
 	    j.nthin == 1 && j.newest[0] == '\0', "plan: points off, thinned "
 	    "only");
-	check(tm_points_plan(f, 2, h, h + 60, 0, &j) == TM_PT_NONE,
+	check(tm_points_plan(f, 2, h, h + 60, 0, 1, 0, &j) == TM_PT_NONE,
 	    "plan: points off, nothing to thin, no job");
+	check(tm_points_plan(f, 3, h, h + 60, 1, 0, 0, &j) == TM_PT_TAKE &&
+	    j.nthin == 0, "plan: the clock not confirmed: a point, nothing "
+	    "thinned");
 }
 
 /* The sweep: a power cut's .part points and a half-moved anchor. */
@@ -368,6 +411,7 @@ main(void)
 	begin_tests();
 	merge_tests();
 	plan_tests();
+	clock_tests();
 	drop_tests();
 	sweep_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

@@ -153,6 +153,8 @@ struct monitor_session {
 	struct dmcrypt	dc_home;
 	/* The hour a point of its home was last tried (monitor_points_tick). */
 	time_t		pt_hour;
+	time_t		pt_newest;	/* the newest point at the boot, 0 */
+	int		pt_newest_known;
 	/*
 	 * A VM's vmm-gfx on a 3D path (mon_gfx.h): its pid, its end pipe's
 	 * read end, whether the monitor killed it, and whether for the pipe's
@@ -367,6 +369,7 @@ static uint64_t			monitor_upl_said[MONITOR_UPL_ALERTS];
 static struct net_time		monitor_time;
 static int			monitor_time_dir = -1;
 static int			monitor_time_init;	/* the box's init */
+static int			monitor_time_synced;	/* net time taken */
 static long long		monitor_time_floor_ms;	/* last written */
 #define MONITOR_TIME_FLOOR_MS	(3600LL * 1000)		/* hourly */
 
@@ -1191,7 +1194,8 @@ monitor_tm_list(void)
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	n = points_find(sfd, monitor_points_name, NULL, label,
-	    monitor_store_one.tv_sec, time(NULL) + POINTS_HOURLY, f,
+	    monitor_store_one.tv_sec, time(NULL) + POINTS_AHEAD +
+	    POINTS_HOURLY, f,
 	    POINTS_MAX);
 	(void)close(sfd);
 	for (i = 0; i < n; i++)
@@ -1269,6 +1273,8 @@ monitor_points_start(int slot, const char *dm, const char *name)
 	(void)strlcpy(monitor_point.name, name, sizeof(monitor_point.name));
 }
 
+static int	monitor_points_thin_said;	/* "thinning waits", once */
+
 /* Every point of the world's homes deleted, in a point child. */
 static void
 monitor_points_drop(const char *why)
@@ -1300,7 +1306,8 @@ monitor_points_drop(const char *why)
 		    AT_SYMLINK_NOFOLLOW) == 0)
 			j->nthin++;
 		if ((n = points_find(sfd, monitor_points_name,
-		    NULL, l, monitor_store_one.tv_sec, now + POINTS_HOURLY,
+		    NULL, l, monitor_store_one.tv_sec, now + POINTS_AHEAD +
+		    POINTS_HOURLY,
 		    monitor_point_found, POINTS_MAX - j->nthin)) <= 0)
 			continue;
 		for (k = 0; k < (size_t)n; k++)
@@ -1327,6 +1334,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 	struct points_job	*j = &monitor_point_job;
 	struct points_found	*f = monitor_point_found;
 	struct statvfs		 sv;
+	struct tm_clock		 ck;
 	char			 h[POINTS_HOUR_LEN + 1];
 	int			 sfd, plan;
 	const char		*label;
@@ -1345,16 +1353,36 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	if ((n = points_find(sfd, monitor_points_name, NULL, label,
-	    monitor_store_one.tv_sec, hour + POINTS_HOURLY, f,
+	    monitor_store_one.tv_sec, hour + POINTS_AHEAD + POINTS_HOURLY,
+	    f,
 	    POINTS_MAX)) < 0 || points_hour(hour, h) != 0) {
 		warnx("monitor: points: the points' names");
 		(void)close(sfd);
 		return;
 	}
+	/* The clock's gate: the newest as the boot found it. */
+	if (!ms->pt_newest_known) {
+		ms->pt_newest = n > 0 ? f[0].hour : 0;
+		ms->pt_newest_known = 1;
+	}
+	tm_clock(time(NULL), monitor_time_synced, ms->pt_newest,
+	    monitor_store_one.tv_sec, &ck);
+	if (take && !ck.point) {
+		warnx("monitor: points: the clock is behind the newest point: "
+		    "no point");
+		(void)close(sfd);
+		return;
+	}
+	if (!ck.thin && !monitor_points_thin_said) {
+		monitor_points_thin_said = 1;
+		warnx("monitor: points: thinning waits: the clock is not "
+		    "confirmed");
+	}
 	memset(j, 0, sizeof(*j));
 	j->img_fd = -1;
 	j->store_fd = sfd;
-	plan = tm_points_plan(f, n, hour, time(NULL), take, j);
+	plan = tm_points_plan(f, n, hour, time(NULL), take, ck.thin,
+	    tm_points_newest(f, n, time(NULL), monitor_time_synced), j);
 	if (plan == TM_PT_EXISTS)
 		warnx("monitor: points: this hour's is there");
 	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE) {
@@ -1787,10 +1815,11 @@ monitor_place_start(int mode)
 	char				 dev[64];
 	const char			*label;
 	dev_t				 devs[MONITOR_PLACE_DISKS];
+	struct tm_clock			 ck;
 	struct keys_place_rec		 disk_rec;
 	struct monitor_place_go		 bc;
 	size_t				 n, i;
-	long				 np, pick;
+	long				 np, pick, nw;
 	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
 	int				 rc = -1, r;
 
@@ -1819,9 +1848,12 @@ monitor_place_start(int mode)
 		goto absent;
 	if (mode == PLACE_JOB_COPY) {
 		if ((np = points_find(sfd, monitor_points_name, NULL, label,
-		    monitor_store_one.tv_sec, time(NULL) + POINTS_HOURLY, f,
-		    POINTS_MAX)) <= 0 || points_hour(f[0].hour, j.hour) != 0 ||
-		    (pfd = openat(sfd, f[0].name, O_RDONLY | O_NOFOLLOW |
+		    monitor_store_one.tv_sec, time(NULL) + POINTS_AHEAD +
+		    POINTS_HOURLY, f,
+		    POINTS_MAX)) <= 0 || (nw = tm_points_newest(f, np,
+		    time(NULL), monitor_time_synced)) < 0 ||
+		    points_hour(f[nw].hour, j.hour) != 0 ||
+		    (pfd = openat(sfd, f[nw].name, O_RDONLY | O_NOFOLLOW |
 		    O_CLOEXEC)) < 0)
 			goto out;		/* no point yet: nothing to copy */
 	}
@@ -1847,6 +1879,10 @@ monitor_place_start(int mode)
 	j.anchor_fd = afd;
 	j.store_fd = sfd;
 	j.now = time(NULL);
+	/* The place's thinning waits for the clock as the store's does. */
+	tm_clock(j.now, monitor_time_synced, ms->pt_newest_known ?
+	    ms->pt_newest : 0, monitor_store_one.tv_sec, &ck);
+	j.thin_wait = !ck.thin;
 	/* Unclean until it ends, a power cut leaving it so; unless no VM. */
 	bc.sfd = sfd;
 	bc.dfd = dfd;
@@ -7773,6 +7809,8 @@ monitor_time_rec(const struct mon_sync_rec *r)
 	now = monitor_boot_ns();
 	why = net_time_take(&monitor_time, r->tag, d, now, monitor_time_init,
 	    clock_adjtime, &rc);
+	if (why == NULL)
+		monitor_time_synced = 1;	/* the clock's gate (mon_tm) */
 	if (why != NULL) {
 		if ((n = net_time_say(&say, now)) > 0)
 			warnx("time: %s of %lld ns refused, %s (%d refused)",

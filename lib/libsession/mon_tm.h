@@ -37,7 +37,8 @@
 
 /*
  * The hour's points job from the home's points f[0..n) (newest first,
- * points_find's) at now.  take: newest and the thinning as if this hour's
+ * points_find's) at now; thin 0 (tm_clock's): nothing thinned; newest
+ * the index tm_points_newest gave (-1 none), "unchanged" compared with.  take: newest and the thinning as if this hour's
  * is taken (it is kept, alone in its band); TM_PT_EXISTS when an earlier
  * boot took this hour's.  take 0 (points off in F11): no point, the kept
  * ones thinned, TM_PT_NONE when none goes.  j's newest, thin and nthin
@@ -48,7 +49,35 @@
 #define TM_PT_THIN	2
 #define TM_PT_NONE	3
 int	tm_points_plan(const struct points_found *f, long n, time_t hour,
-	    time_t now, int take, struct points_job *j);
+	    time_t now, int take, int thin, long newest, struct points_job *j);
+
+/*
+ * The clock's gate, one for the store and the place: now, the
+ * wall clock's; synced, network time taken this boot; newest, the newest
+ * point's hour as the boot found it (0 none), before its own first; one,
+ * the store's one time.  point: not behind the newest point nor the one
+ * time (a point ahead of a synced clock by more than a day is not "the
+ * newest").  thin: the keep set may unlink, the clock confirmed or at
+ * most TM_CLOCK_SLACK past the newest point; else every point and copy
+ * stays and the log says thinning waits.  top: points_find's end, past
+ * any point a clock ahead by up to POINTS_AHEAD named.
+ */
+#define TM_CLOCK_SLACK	(8 * 86400)
+/*
+ * Of f[0..n) (newest first), the newest a copy takes and an hour's
+ * "unchanged" compares with: on a synced clock not one ahead of now by
+ * over a day (a clock ahead named it; it is kept, never "the newest").
+ * Its index, or -1 for none.
+ */
+long	tm_points_newest(const struct points_found *f, long n, time_t now,
+	    int synced);
+struct tm_clock {
+	int	point;
+	int	thin;
+	time_t	top;
+};
+void	tm_clock(time_t now, int synced, time_t newest, time_t one,
+	    struct tm_clock *c);
 
 /*
  * A place job's start: r marked unclean, to be written before the job,

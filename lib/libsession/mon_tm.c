@@ -25,9 +25,34 @@
 #include <string.h>
 #include <unistd.h>
 
+long
+tm_points_newest(const struct points_found *f, long n, time_t now,
+    int synced)
+{
+	long	i;
+
+	for (i = 0; i < n; i++)
+		if (!synced || f[i].hour <= now + POINTS_HOURLY)
+			return (i);
+	return (-1);
+}
+
+void
+tm_clock(time_t now, int synced, time_t newest, time_t one,
+    struct tm_clock *c)
+{
+	/* Ahead of a synced clock by over a day: never "the newest". */
+	if (synced && newest > now + POINTS_HOURLY)
+		newest = 0;
+	c->point = !(newest != 0 && now < newest) && !(one != 0 && now < one);
+	c->thin = synced || newest == 0 || (newest <= now &&
+	    now <= newest + TM_CLOCK_SLACK);
+	c->top = (time_t)((long long)now + POINTS_AHEAD + POINTS_HOURLY);
+}
+
 int
 tm_points_plan(const struct points_found *f, long n, time_t hour,
-    time_t now, int take, struct points_job *j)
+    time_t now, int take, int thin, long newest, struct points_job *j)
 {
 	time_t	t[POINTS_MAX + 1];
 	int	keep[POINTS_MAX + 1];
@@ -45,13 +70,13 @@ tm_points_plan(const struct points_found *f, long n, time_t hour,
 	if (take)
 		t[n] = hour;
 	(void)points_keep(t, (size_t)n + (take ? 1 : 0), now, keep);
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n && thin; i++)
 		if (!keep[i])
 			memcpy(j->thin[j->nthin++], f[i].name,
 			    POINTS_NAME_LEN + 1);
 	if (take) {
-		if (n > 0)
-			memcpy(j->newest, f[0].name, sizeof(j->newest));
+		if (newest >= 0 && newest < n)
+			memcpy(j->newest, f[newest].name, sizeof(j->newest));
 		return (TM_PT_TAKE);
 	}
 	return (j->nthin > 0 ? TM_PT_THIN : TM_PT_NONE);

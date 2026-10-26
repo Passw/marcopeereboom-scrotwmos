@@ -45,6 +45,9 @@
  *   d50   the place full for 10 hours: refused, nothing published
  *   d55   the store under 5% free for 6 hours: no point
  *   d60   points off in F11 for a day: thinned only, no copy
+ *   d65   an hour 400 days ahead, unconfirmed: a point, nothing thinned
+ *         in the store or on the place; then the clock right, points
+ *         and copies go on, the copy named ahead blocking nothing
  *   d70   the password changed: the next job writes the new header
  *   d80   the power cut mid-point: the device resumed, .part swept
  *   d85   the disk pulled mid-scrub: the next copy's base read back first
@@ -114,7 +117,7 @@
 #define PASS2		"pw two"
 #define T0		1792886400	/* 2026-10-25T00Z, a Sunday */
 #define DAYS_MAX	400
-#define HOURS_MAX	(DAYS_MAX * 24)
+#define HOURS_MAX	(2 * DAYS_MAX * 24)	/* a clock 400 days ahead too */
 #define BAD_MAX		4
 #define JOBS_MAX	4
 #define HOME_FILES	64
@@ -139,6 +142,9 @@ static uint64_t		 rng;
 /* The record as the store holds it, and the monitor's place state. */
 static struct keys_place_rec	rec;
 static struct tm_round	 rd = { .poke = 1 };
+static int		 synced = 1;	/* network time taken this boot */
+static time_t		 boot_newest;	/* the newest point at the boot */
+static int		 boot_known;
 static const dev_t	 disk = 0x0801;	/* the place's, the one there is */
 static int		 place_in = 1;
 static int		 points_on = 1, whole_due = 1;
@@ -349,7 +355,7 @@ static long
 points_now(long long now, struct points_found *f)
 {
 	return (points_find(sfd, pname, NULL, LABEL, T0 - 3600,
-	    (time_t)now + POINTS_HOURLY, f, POINTS_MAX));
+	    (time_t)now + POINTS_AHEAD + POINTS_HOURLY, f, POINTS_MAX));
 }
 
 /*
@@ -419,6 +425,27 @@ work(const char *h, int idle)
 	return (ok ? 0 : -1);
 }
 
+/* A big change: a copy long enough to be cut mid-write. */
+static int
+big_write(void)
+{
+	static uint8_t	b[1 * MIB];
+	char		p[3 * PATH_MAX];
+	size_t		k;
+	int		fd, i, ok = 1;
+
+	(void)snprintf(p, sizeof(p), "%s/big", homemnt);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
+		return (-1);
+	for (i = 0; i < 64 && ok; i++) {
+		for (k = 0; k < sizeof(b); k += 8)
+			*(uint64_t *)(void *)(b + k) = rnd();
+		ok = write(fd, b, sizeof(b)) == (ssize_t)sizeof(b);
+	}
+	ok = fsync(fd) == 0 && ok;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
 /*
  * The hour's point, the monitor's way: the plan, then points_run in a
  * child, the device resumed and the .part gone after, as
@@ -430,6 +457,7 @@ point(int k, long long t, long long now, int cut)
 {
 	static struct points_job	j;
 	static struct points_found	f[POINTS_MAX];
+	struct tm_clock			ck;
 	struct statvfs			sv;
 	char				h[16], part[POINTS_NAME_LEN + 8];
 	long				n;
@@ -447,7 +475,18 @@ point(int k, long long t, long long now, int cut)
 	memset(&j, 0, sizeof(j));
 	j.img_fd = -1;
 	j.store_fd = sfd;
-	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on, &j);
+	/* The clock's gate, the monitor's (mon_tm). */
+	if (!boot_known) {
+		boot_newest = n > 0 ? f[0].hour : 0;
+		boot_known = 1;
+	}
+	tm_clock((time_t)now, synced, boot_newest, 0, &ck);
+	if (points_on && !ck.point)
+		return (-4);		/* behind the newest point */
+	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on, ck.thin,
+	    tm_points_newest(f, n, (time_t)now, synced), &j);
+	if (!ck.thin && j.nthin > 0)
+		say("the clock not confirmed, yet a point thinned");
 	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE)
 		return (plan == TM_PT_EXISTS ? POINTS_EXISTS : POINTS_UNCHANGED);
 	if (plan == TM_PT_TAKE) {
@@ -508,10 +547,24 @@ vm_up(struct backup_vm *vm, int pfd)
  * A job, the monitor's way: the VM launched here, its bus to a child
  * that runs place_run and answers on a pipe; the record marked before,
  * the result merged after (unless the power is cut).  kill_ms: the VM
- * killed that long in (the disk pulled); cut_ms: the child and the VM
- * killed (the power cut: nothing merged).  The merged verdicts in *m;
- * the result in *o.  0, or -1 (the rig).
+ * killed (the disk pulled); cut_ms: the child and the VM killed (the
+ * power cut: nothing merged).  A copy's are killed once the place's disk
+ * has taken COPY_IN bytes of it, so the fault is mid-write; a scrub's
+ * that many ms in.  job_killed says whether one was.  The merged
+ * verdicts in *m; the result in *o.  0, or -1 (the rig).
  */
+#define COPY_IN		(8LL * MIB)
+static int	job_killed;
+
+/* The place's disk's allocated bytes: what the VM has written to it. */
+static long long
+place_used(void)
+{
+	struct stat	st;
+
+	return (stat(place, &st) == 0 ? (long long)st.st_blocks * 512 : -1);
+}
+
 static int
 job(int mode, int pfd, const char *h, long long now, int kill_ms,
     int cut_ms, struct place_out *o, struct tm_merged *m, uint32_t *wasp)
@@ -541,6 +594,12 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	j.store_fd = sfd;
 	memcpy(j.anchor, anchor, sizeof(anchor));
 	j.now = (time_t)now;
+	{
+		struct tm_clock	ck;
+
+		tm_clock(j.now, synced, boot_known ? boot_newest : 0, 0, &ck);
+		j.thin_wait = !ck.thin;
+	}
 	if (pipe2(ch, O_CLOEXEC) != 0) {
 		backup_vm_kill(&vm);
 		return (-1);
@@ -560,13 +619,23 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	if (afd >= 0)
 		(void)close(afd);
 	ms = kill_ms > 0 ? kill_ms : cut_ms;
+	job_killed = 0;
 	if (ms > 0) {
-		(void)usleep((useconds_t)ms * 1000);
+		long long	u0 = place_used();
+		int		w;
+
+		if (mode == PLACE_JOB_COPY)
+			for (w = 0; w < 120000 / 10 && place_used() - u0 <
+			    COPY_IN && waitpid(pid, &st, WNOHANG) == 0; w++)
+				(void)usleep(10000);
+		else
+			(void)usleep((useconds_t)ms * 1000);
 		if (waitpid(pid, &st, WNOHANG) == 0) {
 			(void)kill(vm.pid, SIGKILL);
 			if (cut_ms > 0)
 				(void)kill(pid, SIGKILL);
 			killed = 1;
+			job_killed = 1;
 			n_killed++;
 		}
 	}
@@ -777,6 +846,7 @@ boot(void)
 {
 	memset(&rd, 0, sizeof(rd));
 	rd.poke = 1;
+	boot_known = 0;		/* the boot finds its newest anew */
 	(void)tm_parts_sweep(sfd);
 }
 
@@ -792,14 +862,16 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	char				fh[16];
 	long long			kk;
 	uint32_t			was;
+	long				n, nw;
 	int				pfd;
 
-	if (points_now(now, f) <= 0)
+	if ((n = points_now(now, f)) <= 0 ||
+	    (nw = tm_points_newest(f, n, (time_t)now, synced)) < 0)
 		return (-1);
-	hour_of(f[0].hour, fh);
-	if ((pfd = openat(sfd, f[0].name, O_RDONLY | O_CLOEXEC)) < 0)
+	hour_of(f[nw].hour, fh);
+	if ((pfd = openat(sfd, f[nw].name, O_RDONLY | O_CLOEXEC)) < 0)
 		return (-1);
-	kk = ((long long)f[0].hour - T0) / 3600;
+	kk = ((long long)f[nw].hour - T0) / 3600;
 	if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs < JOBS_MAX &&
 	    hash_fd(pfd, hrs[kk].jh[hrs[kk].njobs]) == 0)
 		hrs[kk].njobs++;
@@ -807,6 +879,9 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	    &was) != 0)
 		say("%s: the copy's rig", fh);
 	(void)close(pfd);
+	if ((kill_ms > 0 || cut_ms > 0) && !job_killed)
+		say("%s: the %s came after the copy ended: no fault mid-write",
+		    fh, kill_ms > 0 ? "pull" : "power cut");
 	if (cut_ms > 0)
 		return (0);
 	if (o->code == PLACE_COPIED) {
@@ -830,6 +905,12 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 		n_behind++;
 	else if (o->code == PLACE_FULL)
 		n_full++;
+	if (at(k, 65, 12) && o->thinned > 0)
+		say("d65: the clock not confirmed, yet %u copies thinned",
+		    o->thinned);
+	if (k > 65 * 24 + 12 && k < 65 * 24 + 20 && o->code == PLACE_BEHIND)
+		say("d65: the clock put right, the copy behind the one named "
+		    "ahead");
 	if (at(k, 25, 12) && o->code != PLACE_BEHIND)
 		say("d25: the clock behind, the copy %s",
 		    place_code_name(o->code));
@@ -883,6 +964,12 @@ step(int k, int days)
 	t = T0 + (long long)k * 3600;
 	if (at(k, 25, 12))
 		t -= 30 * 3600;		/* the clock set back */
+	/* d65: an hour 400 days ahead, no network time to confirm it. */
+	synced = !at(k, 65, 12);
+	if (at(k, 65, 12)) {
+		t += 400LL * 86400;
+		boot_known = 0;		/* a boot on the wrong clock */
+	}
 	now = t + 120;
 	hour_of(t, h);
 
@@ -935,7 +1022,10 @@ step(int k, int days)
 
 	/* The work: a quiet night now and then; nights mostly idle. */
 	idle = (hr < 6 && rnd() % 10 < 7) || (rnd() % 20 == 0);
-	if (work(h, idle) != 0)
+	if (kill_ms > 0 || cut_ms > 0)
+		idle = 0;
+	if (work(h, idle) != 0 || ((kill_ms > 0 || cut_ms > 0) &&
+	    big_write() != 0))
 		say("%s: the work failed", h);
 	code = point(k, t, now, cut_pt);
 	if (cut_pt)
@@ -965,8 +1055,12 @@ step(int k, int days)
 			if (job(PLACE_JOB_SCRUB, -1, NULL, now, at(k, 85, 14) &&
 			    !scrub_pulled ? 2500 : 0, 0, &o, &m, &was) != 0)
 				say("%s: the scrub's rig", h);
-			if (at(k, 85, 14))
+			if (at(k, 85, 14) && !scrub_pulled) {
 				scrub_pulled = 1;
+				if (!job_killed)
+					say("%s: the pull came after the "
+					    "scrub ended", h);
+			}
 			scrubbed(h, now, &o);
 		}
 		tm_round_end(&rd, mode, &o, &m, disk, (uint64_t)now * 1000,
@@ -1404,10 +1498,11 @@ main(int argc, char **argv)
 	check(nviolall == 0, "every hour's rules held: a base read first only "
 	    "after a cut, a whole copy only when due, a scrub a day, a clock "
 	    "behind and a full place writing nothing");
-	if (days > 15)
+	/* Each damage is found by the scrub a day after it, at the latest. */
+	if (days > 16)
 		check(n_damaged >= 1, "the spoiled copy found by the scrub, the "
 		    "next copy whole");
-	if (days > 40)
+	if (days > 41)
 		check(n_damaged >= 2, "the rotted block found by the scrub");
 	check(n_scrubs >= days - 2 && n_scrubs <= days + 4, "a scrub a day");
 

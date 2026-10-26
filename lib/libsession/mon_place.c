@@ -571,18 +571,28 @@ thin(struct work *w, const char *keep_name, time_t keep_t)
 	char		mn[BACKUP_NAME_MAX];
 	size_t		i;
 
+	uint64_t	top = seq_max(w);
+
+	/* The clock not confirmed: every copy stays. */
+	if (w->j->thin_wait)
+		return;
 	for (i = 0; i < w->nc; i++)
 		t[i] = w->c[i].t;
 	t[w->nc] = keep_t;
 	(void)points_keep(t, w->nc + 1, w->j->now, keep);
 	for (i = 0; i < w->nc; i++) {
-		if (keep[i] || strcmp(w->c[i].name, keep_name) == 0)
+		/* Never the base, the newest, nor one already gone. */
+		if (keep[i] || strcmp(w->c[i].name, keep_name) == 0 ||
+		    strcmp(w->c[i].name, w->j->rec.anchor.copy) == 0 ||
+		    w->c[i].seq == top || w->c[i].name[0] == '\0')
 			continue;
 		/* The manifest first: the data alone is an orphan, swept. */
 		(void)snprintf(mn, sizeof(mn), "%s.m", w->c[i].name);
 		if (backup_vm_unlink(w->vm, mn) == BACKUP_OK &&
-		    backup_vm_unlink(w->vm, w->c[i].name) == BACKUP_OK)
+		    backup_vm_unlink(w->vm, w->c[i].name) == BACKUP_OK) {
 			w->o->thinned++;
+			w->c[i].name[0] = '\0';	/* gone: never again */
+		}
 	}
 }
 
@@ -736,6 +746,7 @@ copy(struct work *w)
 	char			 name[KEYS_COPY_NAME_LEN + 1];
 	char			 part[BACKUP_PART_LEN], pn[BACKUP_NAME_MAX];
 	const char		*why;
+	int			 ahead = 0;
 	uint8_t			*pt = NULL, *sealed = NULL;
 	size_t			 i, ptlen, slen = 0;
 	time_t			 pt_t, day;
@@ -753,11 +764,22 @@ copy(struct work *w)
 		return (end(w, PLACE_FAILED, "the copy's name"));
 	if ((rc = list_copies(w)) != PLACE_COPIED)
 		return (rc);
+	/*
+	 * Behind is the base's alone: another copy at an hour
+	 * past this one blocks nothing, and its sequence is passed
+	 * (seq_max + 1).  Nor does the base, once the clock is confirmed
+	 * (thin_wait 0) and the base more than a day ahead of it: a clock
+	 * that ran ahead named it, and real time is now.
+	 */
 	for (i = 0; i < w->nc; i++) {
 		if (strcmp(w->c[i].name, name) == 0)
 			return (end(w, PLACE_EXISTS, NULL));
-		if (w->c[i].t >= pt_t)
+		if (w->c[i].t < pt_t || strcmp(w->c[i].name,
+		    j->rec.anchor.copy) != 0)
+			continue;
+		if (j->thin_wait || w->c[i].t <= j->now + POINTS_HOURLY)
 			return (end(w, PLACE_BEHIND, NULL));
+		ahead = 1;
 	}
 	/* No reflink: whole copies, one a day, the first point of it. */
 	if (w->o->noreflink) {
@@ -768,6 +790,15 @@ copy(struct work *w)
 		why = "no reflink: a whole copy a day";
 	} else if ((rc = find_base(w, &why)) < 0)
 		return (end(w, PLACE_UNREACHABLE, NULL));
+	if (ahead && why == NULL)
+		why = "the last copy is ahead of the clock";
+	/*
+	 * Room first: what the keep set lets go, the new copy
+	 * counted, before COPY's fit, so a place full of copies the keep
+	 * set no longer holds is a mode with an exit; never the base nor
+	 * the newest.  Then, still not fitting, FULL as ever.
+	 */
+	thin(w, name, pt_t);
 	/* The runs: a delta's off the anchor, else the point's data. */
 	w->nr = 0;
 	/*
@@ -883,6 +914,7 @@ scrub(struct work *w)
 
 	if ((rc = list_copies(w)) != PLACE_COPIED)
 		return (rc);
+	thin(w, "", w->j->now);		/* as a copy's, first */
 	if (a->copy[0] == '\0')
 		return (end(w, PLACE_SCRUBBED, "no copy to scrub"));
 	for (i = 0; i < w->nc; i++)

@@ -60,6 +60,11 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
  * UTC) before that.  Returns how many are kept.
  */
 #define POINTS_HOURLY		(24 * 3600)
+/*
+ * How far past now every lister looks (points_find's to): a point a
+ * clock ahead by up to this named is still found, thinned and deleted.
+ */
+#define POINTS_AHEAD		(400LL * 86400)
 #define POINTS_DAILY		(7 * 24 * 3600)
 size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep);
 

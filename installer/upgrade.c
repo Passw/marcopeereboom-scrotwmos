@@ -2975,7 +2975,7 @@ world_points_del(int sfd, const uint8_t *master, const char *label)
 
 	if (points_oldest(sfd, &one) != 0 || (n = points_find(sfd,
 	    add_point_name, master, label, one.tv_sec, time(NULL) +
-	    POINTS_HOURLY, f, POINTS_MAX)) < 0) {
+	    POINTS_AHEAD + POINTS_HOURLY, f, POINTS_MAX)) < 0) {
 		warnx("world: its points not found: they stay");
 		return (-1);
 	}
@@ -3459,7 +3459,8 @@ add_points(struct add_in *in, const uint8_t *master)
 		return (-1);
 	}
 	n = points_find(sfd, add_point_name, master, in->home +
-	    sizeof(SESSION_IMAGE_ROOT), one.tv_sec, now + POINTS_HOURLY, f,
+	    sizeof(SESSION_IMAGE_ROOT), one.tv_sec, now + POINTS_AHEAD +
+	    POINTS_HOURLY, f,
 	    POINTS_MAX);
 	(void)close(sfd);
 	if (n < 0) {

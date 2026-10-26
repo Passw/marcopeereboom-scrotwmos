@@ -50,6 +50,9 @@
  *   rewrap     a password change pending: the next job writes h1 then
  *              h0; cut after h1, each opens with its own password
  *   noreflink  an ext4 place: whole copies, one a day
+ *   full       a place at its fit margin: the job thins first, copies
+ *   ahead      a base 400 days ahead, the clock put right: behind until
+ *              the clock is confirmed, then copied
  *   lying      a place disk that drops writes and acknowledges the
  *              flush (dm-flakey): the read-back reaches the medium,
  *              the copy failed, nothing published
@@ -63,7 +66,7 @@
  * reflink where this binary is, or SKIP.
  *
  * usage: test_mon_place tree (its swm-vmm and signed backup blob)
- *   env: MON_PLACE_ONLY=lying  that leg alone
+ *   env: MON_PLACE_ONLY=lying, full or ahead  that leg alone
  */
 
 #ifndef _GNU_SOURCE
@@ -79,6 +82,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 
 #include <linux/fs.h>		/* FICLONE */
@@ -111,6 +115,7 @@ static char		 big[2 * PATH_MAX];
 static char		 anchor[KEYS_POINT_NAME_LEN + 1];
 static struct keys_place_rec	rec;
 static size_t		 runs_cap;	/* a job's runs_max: 0, the payload's */
+static int		 thin_wait;	/* a job's: the clock unconfirmed */
 static int		 store = -1;
 static uint8_t		*rbuf, *pbuf;
 
@@ -321,6 +326,7 @@ job(const char *img, int mode, int pfd, int k, int ms,
 	memcpy(j.anchor, anchor, sizeof(anchor));
 	j.now = T0 + (time_t)k * 3600 + 60;
 	j.runs_max = runs_cap;
+	j.thin_wait = thin_wait;
 	rc = place_run(&vm, &j, o);
 	if (afd >= 0)
 		(void)close(afd);
@@ -974,6 +980,113 @@ leg_noreflink(void)
 	rec = saved;
 }
 
+/* on_place's: a filler leaving the fit margin less 8 MiB free. */
+static int
+fill_near(int dfd, const char *name)
+{
+	struct statvfs	sv;
+	uint64_t	avail, keep;
+	int		fd, ok;
+
+	(void)name;
+	if (fstatvfs(dfd, &sv) != 0)
+		return (-1);
+	avail = (uint64_t)sv.f_bavail * sv.f_frsize;
+	keep = (uint64_t)sv.f_blocks * sv.f_frsize / 100 * 5 + 8ULL * MIB;
+	if (avail <= keep || (fd = openat(dfd, "filler", O_WRONLY | O_CREAT |
+	    O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	ok = fallocate(fd, 0, 0, (off_t)(avail - keep)) == 0;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/*
+ * A base named ahead of the clock: a copy taken 400 days
+ * ahead, then the clock put right.  Unconfirmed, the next copy is behind
+ * (the clock may be the wrong one); confirmed, the base ahead blocks
+ * nothing: copied, its sequence past the base's, not behind for 400
+ * days.
+ */
+static void
+leg_ahead(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX];
+	uint64_t		seq0 = 0;
+	int			rc = -1, rc2 = -1;
+
+	(void)snprintf(img, sizeof(img), "%s/ahead.img", dir);
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "f3f3f3f3f3f3f3f3"
+	    "f3f3f3f3f3f3f3f3");
+	if (make_fs(img, PLACE_SIZE, 0) == 0 && rec_for(&rec, img) == 0 &&
+	    copy_at(img, 400 * 24, &o) == PLACE_COPIED) {
+		seq0 = rec.anchor.seq;
+		thin_wait = 1;
+		rc2 = fill(home, 21 * MIB, 4096, 'A') == 0 ? copy_at(img, 1,
+		    &o) : -1;
+		thin_wait = 0;
+		rc = copy_at(img, 2, &o);
+		printf("    ahead: unconfirmed %s, confirmed %s%s%s\n", rc2 >= 0 ?
+		    place_code_name(rc2) : "the rig", rc >= 0 ?
+		    place_code_name(rc) : "the rig", o.why[0] != '\0' ? ": " :
+		    "", o.why);
+	}
+	check(rc2 == PLACE_BEHIND && rc == PLACE_COPIED &&
+	    rec.anchor.seq > seq0 && copy_is(img, 2),
+	    "ahead: a base 400 days ahead, the clock put right: behind while "
+	    "unconfirmed, copied once confirmed, its sequence past the base's");
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
+/*
+ * A full place recovers: thirty hourly copies, each 16 MiB of
+ * its own, and a filler to the fit margin; two days on, the job thins
+ * the hourlies the keep set no longer holds before its fit check, and
+ * copies; it does not end full with every copy kept.
+ */
+static void
+leg_full(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX];
+	int			k, rc = -1, before = -1;
+
+	(void)snprintf(img, sizeof(img), "%s/full.img", dir);
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "f2f2f2f2f2f2f2f2"
+	    "f2f2f2f2f2f2f2f2");
+	if (make_fs(img, 1024LL * MIB, 0) == 0 && rec_for(&rec, img) == 0) {
+		for (k = 0, rc = PLACE_COPIED; k < 30 && rc == PLACE_COPIED;
+		    k++)
+			rc = fill(home, 20 * MIB, 16 * MIB, 'a' + k % 26) == 0 ?
+			    copy_at(img, k, &o) : -1;
+		if (rc == PLACE_COPIED && on_place(img, 0, count) == 0)
+			before = ncopies;
+		rc = before >= 20 && on_place(img, 0, fill_near) == 0 &&
+		    fill(home, 20 * MIB, 16 * MIB, 'Z') == 0 ?
+		    copy_at(img, 29 + 48, &o) : -1;
+		printf("    full: %s%s%s, %u thinned\n", rc >= 0 ?
+		    place_code_name(rc) : "the rig", o.why[0] != '\0' ? ": " :
+		    "", o.why, o.thinned);
+	}
+	check(before >= 20 && rc == PLACE_COPIED && on_place(img, 0, count) ==
+	    0 && ncopies < before && copy_is(img, 29 + 48),
+	    "full: the place at its margin, the job thins what the keep set "
+	    "no longer holds first, and copies");
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
 /*
  * A disk that lies: the place on a loop under dm-flakey, every write
  * dropped and every flush acknowledged.  The copy's read-back must reach
@@ -1103,6 +1216,14 @@ main(int argc, char **argv)
 		leg_lying_disk();
 		goto clean;
 	}
+	if (strict != NULL && strcmp(strict, "full") == 0) {
+		leg_full();
+		goto clean;
+	}
+	if (strict != NULL && strcmp(strict, "ahead") == 0) {
+		leg_ahead();
+		goto clean;
+	}
 	legs_copies();
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
@@ -1120,6 +1241,8 @@ main(int argc, char **argv)
 	leg_progress();
 	leg_noreflink();
 	leg_lying_disk();
+	leg_full();
+	leg_ahead();
 	if (failures > 0)
 		printf("  (the VMs' log: %s)\n", vmlog);
 clean:
