@@ -44,7 +44,7 @@ Check: kernel-open/Kbuild NV_KERNEL_MODULES := nvidia nvidia-modeset nvidia-drm
  ccflags-y += -Wall $(DEFINES) $(INCLUDES) -Wno-cast-qual -Wno-format-extra-args
 -ccflags-y += -D__KERNEL__ -DMODULE -DNVRM
 +ccflags-y += -D__KERNEL__ -DNVRM
- ccflags-y += -DNV_VERSION_STRING=\"595.104.02\"
+ ccflags-y += -DNV_VERSION_STRING=\"595.112.07\"
  
  # Include and link Tegra out-of-tree modules.
 --- a/kernel-open/conftest.sh

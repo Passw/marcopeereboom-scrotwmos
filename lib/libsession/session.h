@@ -379,10 +379,10 @@ int	session_store_stamp(int dirfd);
  * The most the GSP firmware archive may be (doc/design-vfio-copyout.md,
  * "The guest image for a VM with a whole GPU"): scripts/kernel-verify.sh's
  * GPU_FW_MAX, the same number, which test_session holds the two to; the
- * same rule as NCTX_MESA_MAX's.  102914928 bytes of NVIDIA's two GSP
- * files at 595.104.02, and a tenth more.
+ * same rule as NCTX_MESA_MAX's.  102935408 bytes of NVIDIA's two GSP
+ * files at 595.112.07, and a tenth more.
  */
-#define GPU_FW_MAX		113206421ULL
+#define GPU_FW_MAX		113228949ULL
 /*
  * The guest RAM a VM gets when session_ram names none: the VMM's own
  * default.  MUST equal vmm/vmm.h VMM_RAM_SIZE -- the launcher validates

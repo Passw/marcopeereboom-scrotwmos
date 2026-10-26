@@ -42,7 +42,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VER	"595.104.02"
+#define VER	"595.112.07"
 
 static int	failures, tests, skips;
 static char	said[4096], top[64];

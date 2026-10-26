@@ -64,10 +64,10 @@ die() {
 }
 
 # What each archive may unpack to, and its file's own size: 64 MiB for
-# the Mesa overlay; for the firmware, 102914928 bytes of NVIDIA's two
-# GSP files at 595.104.02, and a tenth more.
+# the Mesa overlay; for the firmware, 102935408 bytes of NVIDIA's two
+# GSP files at 595.112.07, and a tenth more.
 NCTX_MESA_MAX=67108864
-GPU_FW_MAX=113206421
+GPU_FW_MAX=113228949
 
 # Why the archive $1, of kind $2, may not be unpacked over a guest's
 # initramfs, or nothing.  The guest's kernel unpacks every newc archive

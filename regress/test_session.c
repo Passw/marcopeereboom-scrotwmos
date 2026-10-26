@@ -727,7 +727,7 @@ test_gpufw_open(void)
 	    "-s %s/kernel/keys/kernel.sec", tree, tree, tree, tree);
 	if (system(cmd) != 0)
 		FAIL("gpufw: the tree's key");
-	(void)snprintf(p, sizeof(p), "%s/build/kernel/gpu-fw-595.104.02."
+	(void)snprintf(p, sizeof(p), "%s/build/kernel/gpu-fw-595.112.07."
 	    "cpio.zst", tree);
 	if (write_file(p, "a firmware\n", 0644) != 0)
 		FAIL("gpufw: the archive");
@@ -742,8 +742,8 @@ test_gpufw_open(void)
 	(void)fclose(fp);
 	dg[strcspn(dg, "\n")] = '\0';
 	(void)snprintf(text, sizeof(text), "guest-std 7.3 %064d "
-	    "Image-guest-std-7.3\ngpu-fw 595.104.02 %s "
-	    "gpu-fw-595.104.02.cpio.zst\n", 0, dg);
+	    "Image-guest-std-7.3\ngpu-fw 595.112.07 %s "
+	    "gpu-fw-595.112.07.cpio.zst\n", 0, dg);
 	(void)snprintf(cmd, sizeof(cmd), "%s/build/kernel/index", tree);
 	if (write_file(cmd, text, 0644) != 0 || nctx_sign(tree) != 0)
 		FAIL("gpufw: the index");
