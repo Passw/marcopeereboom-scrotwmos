@@ -57,6 +57,11 @@
  *             record: F11's Tab, the disk, Enter, the password: the place
  *             made, the hour's point copied to it whole, and read back
  *             off it with rescue's password alone
+ *   f7        allow_hotplug dropped from the first world's sealed config
+ *             (an install's default); boot 14 with the place out, plugged
+ *             past the boot's window: no backup VM until F7's r (scan)
+ *             and Enter (accept); then copied, read back, the press boot
+ *             12 made in it
  *
  * Every boot is checked by its exit, its log's wanted lines and its
  * forbidden ones; a leg not reached is a failure (tally's fixed plan),
@@ -99,8 +104,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		8
-#define BOOTS		14
+#define PLAN		9
+#define BOOTS		15
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
 #define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
@@ -849,6 +854,95 @@ place_sum(char *out, size_t len)
 	    len));
 }
 
+/*
+ * The first world's config with allow_hotplug off, as an install that
+ * answered no (the default) writes it: its dom0.conf out of the sealed
+ * config (keys_open_disk -c), the line dropped, sealed back (-C) on the
+ * disk's ESP.  0, or -1.
+ */
+static int
+hotplug_off(void)
+{
+	static const char	 line[] = "allow_hotplug\t\t= 1\n";
+	char			 out[PATH_MAX + 32], conf[PATH_MAX + 32];
+	char			 esp[PATH_MAX + 32], loop[64], part[80];
+	char			 penv[160], *c = NULL, *l;
+	size_t			 n;
+	int			 fd, on = 0, rc = -1;
+
+	(void)snprintf(out, sizeof(out), "%s/hotplug-off.out", outdir);
+	(void)snprintf(conf, sizeof(conf), "%s/dom0.conf", w);
+	(void)snprintf(esp, sizeof(esp), "%s/esp", w);
+	(void)snprintf(penv, sizeof(penv), "SWM_WPASS=%s", pass1);
+	loop[0] = '\0';
+	if (attach(img, 0, loop, sizeof(loop)) != 0) {
+		loop[0] = '\0';
+		goto out;
+	}
+	(void)snprintf(part, sizeof(part), "%sp1", loop);
+	if (mount(part, esp, "vfat", MS_NODEV | MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0)
+		goto out;
+	on = 1;
+	if (cmd((const char *[]){ keys_open, "-c", esp, WORLD, conf, NULL },
+	    (const char *[]){ penv, NULL }, out, CMD_S) != 0 ||
+	    (c = slurp(conf)) == NULL || (l = strstr(c, line)) == NULL)
+		goto out;
+	memmove(l, l + sizeof(line) - 1, strlen(l + sizeof(line) - 1) + 1);
+	(void)unlink(conf);
+	n = strlen(c);
+	if ((fd = open(conf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) < 0)
+		goto out;
+	if (write(fd, c, n) != (ssize_t)n) {
+		(void)close(fd);
+		goto out;
+	}
+	if (close(fd) == 0 && cmd((const char *[]){ keys_open, "-C", esp,
+	    WORLD, conf, NULL }, (const char *[]){ penv, NULL }, out,
+	    CMD_S) == 0)
+		rc = 0;
+out:
+	free(c);
+	(void)unlink(conf);
+	if (on && umount(esp) != 0)
+		rc = -1;
+	if (loop[0] != '\0')
+		detach(loop);
+	explicit_bzero(penv, sizeof(penv));
+	return (rc);
+}
+
+/*
+ * f7's order and copy: no backup VM before F7's accept (the place waited),
+ * and hour 14's copy off the place holds boot 12's press.  Why not, or "".
+ */
+static void
+f7_why(char *why, size_t len)
+{
+	char	*t, *a, *v, *c = NULL;
+
+	if ((t = slurp(boots[14].log)) == NULL) {
+		(void)snprintf(why, len, "no log of boot 14");
+		return;
+	}
+	a = strstr(t, ": accept: yes");
+	v = strstr(t, "session place.backup: kernel");
+	if (a == NULL || v == NULL || v < a)
+		(void)snprintf(why, len, "a backup VM before F7's accept: the "
+		    "place was let in without it");
+	free(t);
+	if (why[0] != '\0')
+		return;
+	if (place_read(hours[14], &c) != 0)
+		(void)snprintf(why, len, "no copy of %s at the place",
+		    hours[14]);
+	else if (strstr(c, hours[12]) == NULL)
+		(void)snprintf(why, len, "the copy of %s does not hold boot "
+		    "12's press", hours[14]);
+	free(c);
+}
+
 /* Why boot b failed, or "": a boot never run failed too. */
 static const char *
 boot_why(int b)
@@ -865,7 +959,7 @@ main(int argc, char *argv[])
 	/* MOD+Shift+F6 adds the hour to ~/travel.log; boot 7's power cut is
 	 * before it, boot 9 is the decoy's. */
 	static const int	 pressed[BOOTS] = { 1, 1, 1, 1, 1, 1, 1, 0, 1,
-				    0, 0, 0, 0 };
+				    0, 0, 0, 1 };
 	struct tm		 tm;
 	char			 why[512], s0[160], s1[160];
 	char			 vlog[PATH_MAX + 32];
@@ -988,7 +1082,7 @@ main(int argc, char *argv[])
 	/*
 	 * hotplug: out at the boot, then in, after the boot's window.  The
 	 * install proof's box takes a device then (allow_hotplug=1, its
-	 * answer); F7's scan is the way in on a box that does not.
+	 * answer); F7's scan is the way in on a box that does not (f7).
 	 */
 	boot(4, WORLD, pass1, "session ab: launched", 1, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
@@ -1147,8 +1241,9 @@ main(int argc, char *argv[])
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "F11 refused", NULL });
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--until", "session vm3: launched", "--until",
-	    "monitor: place: copied", "--powerdown", NULL }, (const char *[]){
+	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
+	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
+	    NULL }, (const char *[]){
 	    "monitor: points: on, set in F11",
 	    "monitor: points: a point taken",
 	    "monitor: place: copied, whole", NULL }, (const char *[]){
@@ -1197,6 +1292,30 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "f11 place: rescue's F11 made a blank "
 	    "disk its place, the hour's point copied whole and read back off "
 	    "it, the password alone%s%s", why[0] != '\0' ? ": " : "", why);
+	/* f7: a box that takes no device after its boot, as installed. */
+	if (hotplug_off() != 0)
+		say(&boots[14], "allow_hotplug not dropped from the config "
+		    "(see %s/hotplug-off.out)", outdir);
+	else
+		boot(14, WORLD, pass1, "session ab: launched", 1,
+		    (const char *[]){ "--until", "session vm3: launched",
+		    "--wait", "10", "--plug", "--wait", "20", "--key",
+		    "meta_l f7", "--wait", "3", "--key", "r", "--wait", "3",
+		    "--key", "ret", "--until", "monitor: place: copied",
+		    "--key", "esc", "--wait", "2", "--powerdown", NULL },
+		    (const char *[]){ "monitor: points: a point taken",
+		    "qemu_console: the place plugged", "panel 7: scanning",
+		    ": accept: yes", "monitor: place: copied", NULL },
+		    (const char *[]){ "runtime hotplug allowed",
+		    "the copy child died", "a scrub is due",
+		    "the monitor refused", NULL });
+	(void)snprintf(why, sizeof(why), "%s", boot_why(14));
+	if (why[0] == '\0')
+		f7_why(why, sizeof(why));
+	tally_check(why[0] == '\0', "f7: allow_hotplug off, the place "
+	    "plugged past the boot's window waited for F7, its scan and "
+	    "accept let it in, the hour copied and read back%s%s",
+	    why[0] != '\0' ? ": " : "", why);
 done:
 	(void)unlink(pwf);
 	(void)unlink(pwf4);

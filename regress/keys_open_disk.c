@@ -31,6 +31,9 @@
  * With -k it writes the key of the world's kernel store, keys_data_key of
  * the name its master gives it (KEYS_BLOB_KERNELS), and that name, a
  * line: the host can then open the store in swmdata's image store.
+ * With -C it seals the slot's world config again with its dom0.conf
+ * taken from <in.conf>, every other field as it was: a test's setting
+ * changed on an installed disk (test_travel's allow_hotplug off).
  *
  * With -s it opens the world's sealed share blob in swmdata's image store
  * (<imagesdir>, swmdata mounted), the monitor's way (monitor_keys_share),
@@ -46,6 +49,7 @@
  *        SWM_WPASS=... keys_open_disk -c <espdir> <username> <out.conf>
  *        SWM_WPASS=... keys_open_disk -k <espdir> <username> <out.key>
  *            <out.name>
+ *        SWM_WPASS=... keys_open_disk -C <espdir> <username> <in.conf>
  *        SWM_WPASS=... keys_open_disk -s <espdir> <username> <imagesdir>
  *            <out.key> <out.label>
  *        SWM_WPASS=... keys_open_disk -p <espdir> <username> <imagesdir>
@@ -119,6 +123,73 @@ conf_out(const uint8_t master[KEYS_MASTER_LEN], const char *esp,
 	rc = 0;
 out:
 	explicit_bzero(blob, sizeof(blob));
+	return (rc);
+}
+
+/*
+ * -C: the slot's sealed world config opened under master, its dom0.conf
+ * replaced by in's bytes, built and sealed again under the same name, and
+ * written over the old by a new file and a rename.  0, or 1.
+ */
+static int
+conf_in(const uint8_t master[KEYS_MASTER_LEN], const char *esp,
+    const char *user, const char *in)
+{
+	static uint8_t		 blob[KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD];
+	static uint8_t		 pt2[KEYS_CONFIG_MAX], conf[KEYS_CONFIG_MAX];
+	static uint8_t		 env[KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD];
+	struct keys_config	 c;
+	uint8_t			*pt;
+	size_t			 len, n2, e;
+	char			 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	char			 tmp[4096 + 8];
+	ssize_t			 n, cn;
+	int			 fd, rc = 1;
+
+	if (keys_blob_name(master, KEYS_BLOB_CONFIG, user, name) != 0) {
+		warnx("config blob name");
+		return (1);
+	}
+	(void)snprintf(path, sizeof(path), "%s/%s", esp, name);
+	(void)snprintf(tmp, sizeof(tmp), "%s.new", path);
+	n = slurp(path, blob, sizeof(blob));
+	if (n <= 0 || keys_blob_open(master, name, blob, (size_t)n, &pt,
+	    &len) != 0 || keys_config_parse(pt, len, &c) != 0) {
+		warnx("config blob failed");
+		goto out;
+	}
+	if ((cn = slurp(in, conf, sizeof(conf))) <= 0 ||
+	    (size_t)cn >= sizeof(conf)) {
+		warnx("%s: no dom0.conf", in);
+		goto out;
+	}
+	c.f[KEYS_CONFIG_CONF] = conf;
+	c.len[KEYS_CONFIG_CONF] = (size_t)cn;
+	if ((n2 = keys_config_build(&c, pt2, sizeof(pt2))) == 0 ||
+	    (e = keys_blob_seal(master, name, pt2, n2, env,
+	    sizeof(env))) == 0) {
+		warnx("the config not built or sealed");
+		goto out;
+	}
+	fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	if (fd < 0 || write(fd, env, e) != (ssize_t)e || fsync(fd) != 0) {
+		warn("%s", tmp);
+		if (fd >= 0)
+			(void)close(fd);
+		(void)unlink(tmp);
+		goto out;
+	}
+	(void)close(fd);
+	if (rename(tmp, path) != 0) {
+		warn("%s", path);
+		(void)unlink(tmp);
+		goto out;
+	}
+	rc = 0;
+out:
+	explicit_bzero(blob, sizeof(blob));
+	explicit_bzero(pt2, sizeof(pt2));
+	explicit_bzero(conf, sizeof(conf));
 	return (rc);
 }
 
@@ -246,6 +317,8 @@ usage(void)
 	    "<out.conf>" "\n"
 	    "       SWM_WPASS=... keys_open_disk -k <espdir> <username> "
 	    "<out.key> <out.name>\n"
+	    "       SWM_WPASS=... keys_open_disk -C <espdir> <username> "
+	    "<in.conf>" "\n"
 	    "       SWM_WPASS=... keys_open_disk -s <espdir> <username> "
 	    "<imagesdir> <out.key> <out.label>\n"
 	    "       SWM_WPASS=... keys_open_disk -p <espdir> <username> "
@@ -265,15 +338,17 @@ main(int argc, char *argv[])
 	size_t			 klen;
 	ssize_t			 n;
 	int			 fd, rc = 1, conf = 0, share = 0, kern = 0, pts = 0;
-	int			 ch;
+	int			 cin = 0, ch;
 
-	while ((ch = getopt(argc, argv, "ckps")) != -1)
+	while ((ch = getopt(argc, argv, "cCkps")) != -1)
 		switch (ch) {
 		case 'c':
 			conf = 1;
 			break;
 		case 'k':
 			kern = 1;
+		case 'C':
+			cin = 1;
 			break;
 		case 's':
 			share = 1;
@@ -286,10 +361,10 @@ main(int argc, char *argv[])
 		}
 	argc -= optind;
 	argv += optind;
-	if (conf + share + kern + pts > 1)
+	if (conf + cin + share + kern + pts > 1)
 		usage();
 	if (share ? argc != 5 : kern || pts ? argc != 4 :
-	    argc != 3 && (conf || argc != 4))
+	    argc != 3 && (conf || cin || argc != 4))
 		usage();
 	if ((pass = getenv("SWM_WPASS")) == NULL || pass[0] == '\0')
 		errx(2, "SWM_WPASS must be set");
@@ -304,6 +379,10 @@ main(int argc, char *argv[])
 	}
 	if (conf) {
 		rc = conf_out(master, argv[0], argv[1], argv[2]);
+		goto out;
+	}
+	if (cin) {
+		rc = conf_in(master, argv[0], argv[1], argv[2]);
 		goto out;
 	}
 	if (share) {

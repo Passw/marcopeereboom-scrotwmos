@@ -361,10 +361,10 @@ DISK_BUS=usb OTHER_DISK=$OTHER sh \
 rm -f "$OTHER"
 
 # Time travel (doc/design-timemachine.md, doc/design-timemachine-place.md):
-# the home's points and a USB backup place over fourteen boots an hour apart
+# the home's points and a USB backup place over fifteen boots an hour apart
 # by the guest's clock (regress/test_travel.c: the place plugged in, cut
-# off mid-copy, and booted by the decoy), on a copy of the disk -- its
-# clock runs ahead, and the floor it leaves would carry the disk's later
+# off mid-copy, booted by the decoy, let in by F7), on a copy of the disk
+# -- its clock runs ahead, and the floor it leaves would carry the disk's later
 # boots ahead too.  The copy is a reflink where the disk's file system
 # has them.  The passwords go by the environment, never sudo's argv.
 echo "run-install-proof: phase 2 -- time travel, on a copy of the disk"
