@@ -144,6 +144,43 @@ test_keep(void)
 	    keep[n - 3] == 0 && keep[n - 2] == 1 && keep[n - 1] == 0,
 	    "keep: the newest of each week before, Monday to Sunday");
 
+	/*
+	 * The tiers' edges: a point a second inside the last 24 hours is
+	 * hourly (kept beside a newer of its day); one at 24 hours exactly
+	 * is not; one inside 7 days is daily, at 7 days weekly.
+	 */
+	{
+		time_t	e[4];
+		int	ek[4];
+
+		e[0] = NOW - DAY + 1;		/* hourly */
+		e[1] = NOW - DAY + 1 - HOUR;	/* hourly too */
+		(void)points_keep(e, 2, NOW, ek);
+		ok = ek[0] && ek[1];
+		e[0] = NOW - DAY;		/* daily, the newest of its day */
+		e[1] = NOW - DAY - HOUR;	/* daily, an older of that day */
+		(void)points_keep(e, 2, NOW, ek);
+		/* NOW is 14:00 UTC: the two are of one day. */
+		ok = ok && ek[0] && !ek[1];
+		e[0] = NOW - 7 * DAY + 1;	/* daily: alone in its tier */
+		e[1] = NOW - 7 * DAY;		/* weekly */
+		e[2] = NOW - 7 * DAY - HOUR;	/* weekly, an older */
+		(void)points_keep(e, 3, NOW, ek);
+		ok = ok && ek[0] && ek[1] && !ek[2];
+		check(ok, "keep: the tiers' edges, 24 hours and 7 days, exact");
+	}
+
+	/* Thirteen weeks back, a point a week: every one kept. */
+	{
+		time_t	e[13];
+		int	ek[13];
+
+		for (i = 0; i < 13; i++)
+			e[i] = NOW - 8 * DAY - (time_t)i * 7 * DAY;
+		ok = points_keep(e, 13, NOW, ek) == 13;
+		check(ok, "keep: a point a week, thirteen weeks back, all kept");
+	}
+
 	/* A clock set back: a point after now is kept. */
 	t[0] = NOW + 5 * HOUR;
 	(void)points_keep(t, n, NOW, keep);
