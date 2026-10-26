@@ -2337,8 +2337,7 @@ bus_readable(int fd, uint32_t mask, void *data)
 /* --- the renderer -------------------------------------------------------- */
 
 /*
- * The renderer and its allocator, built together, as dom0's pair
- * (bin/swm-wl/main.c, dom0_renderer_pair): GLES2 through Mesa on the
+ * The renderer and its allocator, built together: GLES2 through Mesa on the
  * session's render node, else pixman.  There is one node: dom0 gives
  * every other GPU no driver (doc/gpu.md, rule 2).  Each choice is one
  * line, its reason fixed text and the open's errno by name.  A GPU lost
@@ -3613,12 +3612,20 @@ fcopy_end(void *arg)
 	fcopy_leave(&fcopy_held);
 }
 
-/* No reset since the context began; asked with it current. */
+/*
+ * No reset since the context began; asked with it current.  Mesa says a
+ * reset to one ask alone (st_get_graphics_reset_status), and wlroots
+ * asks too, as a render pass begins: when this read is the one told,
+ * it tells the renderer's loss, or the pair is never rebuilt.
+ */
 static int
 fcopy_no_reset(void)
 {
-	return (gl.GetGraphicsResetStatus == NULL ||
-	    gl.GetGraphicsResetStatus() == GL_NO_ERROR);
+	if (gl.GetGraphicsResetStatus == NULL ||
+	    gl.GetGraphicsResetStatus() == GL_NO_ERROR)
+		return (1);
+	swd_renderer_lost(NULL, NULL);
+	return (0);
 }
 
 static int
