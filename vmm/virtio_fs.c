@@ -27,7 +27,7 @@
  * decision about what the request may reach is the server's; this file
  * only moves bytes and answers the ring.
  *
- * Threading: no io thread, as virtio-blk.  Every access is an MMIO exit
+ * Threading: no io thread (virtio-blk has one).  Every access is an MMIO exit
  * on whichever vcpu thread took it, under the device's mutex, and a
  * request is served synchronously inside the QueueNotify exit -- the
  * FUSE server's scratch (vfs_req, vfs_rep) with it.

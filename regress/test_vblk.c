@@ -51,6 +51,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -124,6 +125,7 @@ static int	line;		/* the line, as the device last set it */
 static int	line_sets;	/* KVM_IRQ_LINE calls */
 static int	syncs;		/* fdatasync(2) calls */
 static int	sync_fail;	/* the next fdatasync fails, once, EIO */
+static atomic_int	sync_hold;	/* fdatasync waits while set */
 /* The device's window: the disk's, or the read-only disk's. */
 static uint64_t	dev_base = VBLK_MMIO_BASE;
 
@@ -151,6 +153,8 @@ fdatasync(int fd)
 	if (fd < 0)
 		errx(1, "fdatasync on a closed fd");
 	syncs++;
+	while (atomic_load(&sync_hold))
+		(void)usleep(1000);
 	if (sync_fail) {
 		sync_fail = 0;
 		errno = EIO;
@@ -198,6 +202,9 @@ reg_write_len(uint64_t off, uint32_t v, uint32_t len)
 	memcpy(data, &v, sizeof(v));
 	if (vblk_mmio(&vm, dev_base + off, len, data, 1) != 1)
 		errx(1, "write 0x%llx not ours", (unsigned long long)off);
+	/* The disk's io thread serves what the notify kicked. */
+	if (off == R_QUEUE_NOTIFY)
+		vblk_settle();
 }
 
 static void
@@ -985,6 +992,64 @@ two_vcpus_used(void)
 
 #include "two_vcpus.h"
 
+/* Two seconds on, the held fdatasync let go. */
+static atomic_int	released;
+
+static void *
+release_later(void *arg)
+{
+	(void)arg;
+	(void)sleep(2);
+	atomic_store(&released, 1);
+	atomic_store(&sync_hold, 0);
+	return (NULL);
+}
+
+/*
+ * A host flush that takes long (a slow place's): the vcpu's
+ * QueueNotify exit and its register reads come back while it runs, so a
+ * guest with one vcpu still runs; the answer comes when it ends.  On the
+ * vcpu, the notify returned only after the flush.
+ */
+static void
+test_flush_async(void)
+{
+	pthread_t	t;
+	uint32_t	len, isr;
+	uint8_t		data[8];
+	uint16_t	want;
+	int		back_early, st;
+
+	memset(gpa(DATA_BUF), 0x3c, VBLK_SECTOR);
+	st = submit(VIRTIO_BLK_T_OUT, 30, 1, VBLK_SECTOR, 0, &len);
+	CHECK(st == VIRTIO_BLK_S_OK, "async: a write first, so a flush syncs");
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_FLUSH, 0);
+	*gpa(STATUS_BUF) = 0xff;
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	desc_set(1, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	want = (uint16_t)(next_used + 1);
+	avail_push(0);
+	atomic_store(&sync_hold, 1);
+	atomic_store(&released, 0);
+	if (pthread_create(&t, NULL, release_later, NULL) != 0)
+		errx(1, "pthread_create");
+	/* The notify straight: reg_write would wait for the answer. */
+	memset(data, 0, sizeof(data));
+	(void)vblk_mmio(&vm, dev_base + R_QUEUE_NOTIFY, 4, data, 1);
+	isr = reg_read(R_INT_STATUS);
+	back_early = !atomic_load(&released);
+	CHECK(back_early && isr == 0, "async: the notify and a register read "
+	    "back while the flush is held, nothing answered yet");
+	(void)pthread_join(t, NULL);
+	vblk_settle();
+	CHECK(used_idx() == want && *gpa(STATUS_BUF) == VIRTIO_BLK_S_OK,
+	    "async: the flush answered OK once it ends");
+	next_used = want;
+	(void)reg_read(R_INT_STATUS);
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+}
+
 static void
 test_two_vcpus(void)
 {
@@ -1144,6 +1209,7 @@ main(void)
 	test_probe();
 	test_io();
 	test_two_vcpus();
+	test_flush_async();
 	test_framing();
 	test_wrong();
 	test_alias();

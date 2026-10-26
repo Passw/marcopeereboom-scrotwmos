@@ -27,15 +27,18 @@
  * The file is leased for the VMM's lifetime: a second VMM handed the
  * same file is refused before its guest exists.
  *
- * Threading: no io thread.  Every access is an MMIO exit on whichever
- * vcpu thread took it, under the device's mutex, as the console's and
- * the net's are, and a request is served synchronously inside the
- * QueueNotify exit with preadv(2)/pwritev(2) straight into the guest's
- * buffers, its interrupt raised under the same mutex.  The guest waits
- * on its own I/O, as it would on a disk; another vcpu touching this
- * device meanwhile -- its interrupt handler reading InterruptStatus, too
- * -- waits for the request to finish.  The console is different because
- * its peer is a socket that may not be ready.
+ * Threading: an io thread for each disk.  Every register
+ * access is an MMIO exit on whichever vcpu thread took it, under the
+ * device's mutex, as the console's and the net's are.  QueueNotify only
+ * wakes the disk's thread, which serves the ring in order, one request at
+ * a time, with preadv(2)/pwritev(2) straight into the guest's buffers,
+ * and raises the interrupt after each pass.  The mutex is held while the
+ * thread reads and writes the ring, never across the disk's syscalls, so
+ * a vcpu reading InterruptStatus or acking never waits for the host's
+ * disk: a place whose flush takes minutes stalls the guest's I/O, not
+ * its vcpus.  The ring's layout changes only after a QueueReady write,
+ * and a reset clears it: both wait for the request in flight, and a
+ * chain not yet served stays unconsumed.
  *
  * Trust boundary: as the console's, and this device is the newer and
  * larger guest-to-host surface, because a request names sectors and
@@ -87,6 +90,14 @@
 
 struct vblk {
 	pthread_mutex_t	mtx;		/* any vcpu's MMIO access */
+	pthread_cond_t	cv;		/* kick, busy and quit changed */
+	pthread_t	thr;		/* the io thread, when have_thr */
+	int		have_thr;
+	struct vm	*vm;
+	int		kick;		/* a QueueNotify not yet served */
+	int		busy;		/* a pass under way, the mutex out */
+	int		hold;		/* a reset or QueueReady waits */
+	int		quit;
 	uint64_t	base;		/* its window */
 	uint32_t	irq;
 	uint32_t	features;	/* what it offers, word 0 */
@@ -136,10 +147,12 @@ struct vblk {
 
 /* The disk (-b), and the read-only one (-r) beside it. */
 static struct vblk vbs[VBLK_NDEVS] = {
-	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .fd = -1, .base = VBLK_MMIO_BASE,
-	  .irq = VBLK_IRQ, .features = VBLK_FEATURES },
-	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .fd = -1, .base = VBRO_MMIO_BASE,
-	  .irq = VBRO_IRQ, .features = VBRO_FEATURES, .ro = 1 },
+	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
+	  .fd = -1, .base = VBLK_MMIO_BASE, .irq = VBLK_IRQ,
+	  .features = VBLK_FEATURES },
+	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
+	  .fd = -1, .base = VBRO_MMIO_BASE, .irq = VBRO_IRQ,
+	  .features = VBRO_FEATURES, .ro = 1 },
 };
 
 /* The used-buffer interrupt: note it in the isr, then raise the line. */
@@ -403,13 +416,12 @@ request(struct vblk *vb, uint32_t n, uint32_t *used)
 }
 
 /*
- * The request queue, one ring's worth per pass: the driver spins on
- * the used ring for each chain, so everything is served inside the
- * notify exit that announced it.  A pass can be a ring's worth of
- * megabytes of synchronous I/O, so a stop that arrived — TERM, the
- * deadline, a halt — is honoured between chains rather than after
- * the whole pass; a chain not yet served is not consumed, so nothing
- * is lost by leaving.
+ * The request queue, one ring's worth per pass, on the io thread with
+ * the mutex held, let go only while a request is served.  A pass can be
+ * a ring's worth of megabytes of I/O, so a stop that arrived — TERM, the
+ * deadline, a halt — or a reset that waits is honoured between chains
+ * rather than after the whole pass; a chain not yet served is not
+ * consumed, so nothing is lost by leaving.
  */
 static void
 vblk_drain(struct vblk *vb, struct vm *vm)
@@ -419,8 +431,8 @@ vblk_drain(struct vblk *vb, struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vb->status) && !vm_stopping();
-	    k++) {
+	for (k = 0; k < q->num && vq_live(q, vb->status) && !vm_stopping() &&
+	    !vb->hold && !vb->quit; k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vb, vm, "avail ring");
@@ -430,7 +442,11 @@ vblk_drain(struct vblk *vb, struct vm *vm)
 			wedge(vb, vm, "descriptor chain");
 			break;
 		}
-		if (request(vb, n, &used) != 0) {
+		/* The ring's layout holds: QueueReady and reset wait (busy). */
+		(void)pthread_mutex_unlock(&vb->mtx);
+		rv = request(vb, n, &used);
+		(void)pthread_mutex_lock(&vb->mtx);
+		if (rv != 0) {
 			wedge(vb, vm, "request framing");
 			break;
 		}
@@ -445,6 +461,42 @@ vblk_drain(struct vblk *vb, struct vm *vm)
 		raise_irq(vb, vm);
 }
 
+/* The disk's io thread: each kick a pass, until quit. */
+static void *
+vblk_thread(void *arg)
+{
+	struct vblk	*vb = arg;
+
+	(void)pthread_mutex_lock(&vb->mtx);
+	while (!vb->quit) {
+		if (!vb->kick || vb->hold) {
+			(void)pthread_cond_wait(&vb->cv, &vb->mtx);
+			continue;
+		}
+		vb->kick = 0;
+		vb->busy = 1;
+		vblk_drain(vb, vb->vm);
+		vb->busy = 0;
+		(void)pthread_cond_broadcast(&vb->cv);
+	}
+	(void)pthread_mutex_unlock(&vb->mtx);
+	return (NULL);
+}
+
+/*
+ * The request in flight served before a reset or QueueReady changes the
+ * ring under it; the mutex held, as the caller's.  The thread stops
+ * between chains for it (hold).
+ */
+static void
+vblk_idle(struct vblk *vb)
+{
+	vb->hold++;
+	while (vb->busy)
+		(void)pthread_cond_wait(&vb->cv, &vb->mtx);
+	vb->hold--;
+}
+
 /*
  * Driver status writes.  FEATURES_OK is granted only when the driver
  * accepted exactly what we offered; NEEDS_RESET is the device's bit,
@@ -455,6 +507,7 @@ static void
 status_write(struct vblk *vb, uint32_t v)
 {
 	if (v == 0) {
+		vblk_idle(vb);
 		vblk_reset(vb);
 		return;
 	}
@@ -538,8 +591,10 @@ mmio_write(struct vblk *vb, struct vm *vm, uint64_t off,
 		vb->queue_sel = v;
 		break;
 	case R_QUEUE_NOTIFY:
-		if (v == 0)
-			vblk_drain(vb, vm);
+		if (v == 0) {
+			vb->kick = 1;
+			(void)pthread_cond_broadcast(&vb->cv);
+		}
 		break;
 	case R_INT_ACK:
 		vb->isr &= ~v;
@@ -549,8 +604,10 @@ mmio_write(struct vblk *vb, struct vm *vm, uint64_t off,
 	case R_STATUS:
 		status_write(vb, v);
 		break;
-	case R_QUEUE_NUM:
 	case R_QUEUE_READY:
+		vblk_idle(vb);
+		/* FALLTHROUGH */
+	case R_QUEUE_NUM:
 	case R_QUEUE_DESC_LO:
 	case R_QUEUE_DESC_HI:
 	case R_QUEUE_DRV_LO:
@@ -687,6 +744,7 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	struct flock	 fl;
 	off_t		 size;
 	uint32_t	 blk = VBLK_SECTOR;
+	int		 rv;
 	int		 f;
 
 	if (disk_check(fd, ro, &size) != 0)
@@ -737,8 +795,30 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	vb->blk = blk;
 	vb->features = ro ? VBRO_FEATURES : VBLK_FEATURES |
 	    (direct ? VBLK_F_BLK_SIZE : 0);
+	vb->vm = vm;
+	vb->kick = vb->busy = vb->hold = vb->quit = 0;
+	/* Before the filter, which the thread then shares (TSYNC). */
+	if ((rv = vm_io_thread(&vb->thr, vblk_thread, vb)) != 0) {
+		warnx("virtio-blk: pthread_create: %s", strerror(rv));
+		return (-1);
+	}
+	vb->have_thr = 1;
 	vb->enabled = 1;
 	return (0);
+}
+
+void
+vblk_settle(void)
+{
+	size_t	k;
+
+	for (k = 0; k < VBLK_NDEVS; k++) {
+		(void)pthread_mutex_lock(&vbs[k].mtx);
+		while (vbs[k].have_thr && !vbs[k].quit && (vbs[k].kick ||
+		    vbs[k].busy))
+			(void)pthread_cond_wait(&vbs[k].cv, &vbs[k].mtx);
+		(void)pthread_mutex_unlock(&vbs[k].mtx);
+	}
 }
 
 /* Both disks.  Closing a descriptor releases its lease with it. */
@@ -750,6 +830,15 @@ vblk_stop(void)
 	for (k = 0; k < VBLK_NDEVS; k++) {
 		if (!vbs[k].enabled)
 			continue;
+		/* The request in flight ends, the rest stays unconsumed. */
+		if (vbs[k].have_thr) {
+			(void)pthread_mutex_lock(&vbs[k].mtx);
+			vbs[k].quit = 1;
+			(void)pthread_cond_broadcast(&vbs[k].cv);
+			(void)pthread_mutex_unlock(&vbs[k].mtx);
+			(void)pthread_join(vbs[k].thr, NULL);
+			vbs[k].have_thr = 0;
+		}
 		vbs[k].enabled = 0;
 		(void)close(vbs[k].fd);
 		vbs[k].fd = -1;
