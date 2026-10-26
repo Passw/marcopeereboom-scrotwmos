@@ -4319,6 +4319,13 @@ gpu_status_box(struct helper_gpu_status *s)
 	}
 	mem_box(&b, fn, HELPER_GPUS, 0);
 	b.g[1].first = 0;
+	/* The Ada in use by "work": the hand-off's fields. */
+	b.g[1].hand = GPU_HAND_IN_USE;
+	b.g[1].hand_at.proven = 1U << 3 | 1U << 5;
+	b.g[1].rom.src = GPU_ROM_SRC_CARD;
+	b.g[1].rom.watched = 62 * 1024;
+	b.g[1].rom_bar = 1024 * 1024;
+	(void)strlcpy(b.g[1].user, "work", sizeof(b.g[1].user));
 	b.g[2].first = 3;
 	b.g[2].fails = 1U << 3 | 1U << 6;
 	b.g[3].first = 0;
@@ -4352,7 +4359,7 @@ test_gpu_status(void)
 	struct helper_cmd		cmd;
 	pid_t				pid;
 	int				sv[2], i, status, rv;
-	const int			cases = 29;
+	const int			cases = 36;
 
 	for (i = 0; i < cases; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
@@ -4456,6 +4463,27 @@ test_gpu_status(void)
 			case 28:
 				sent.g[1].cls = 0x04;
 				break;
+			case 29:
+				sent.g[1].hand = GPU_HAND_ENDED + 1;
+				break;
+			case 30:
+				sent.g[1].hand_why = GPU_HELD_MAX + 1;
+				break;
+			case 31:
+				sent.g[1].hand_check = 9;
+				break;
+			case 32:
+				sent.g[1].rom_src = GPU_ROM_SRC_BOOT + 1;
+				break;
+			case 33:
+				sent.g[1].refused = 1U << 3;
+				break;
+			case 34:
+				sent.g[1].rom_kib = sent.g[1].bar_kib + 1;
+				break;
+			case 35:
+				memset(sent.g[1].user, 'u', HELPER_GPU_USER);
+				break;
 			default:
 				break;
 			}
@@ -4497,6 +4525,13 @@ test_gpu_status(void)
 			    s.g[5].cls == GPU_CLASS_ACCEL,
 			    "each GPU's class carried: F9's \"gpu\", an "
 			    "NPU's \"accel\"");
+			ASSERT(s.g[1].hand == GPU_HAND_IN_USE &&
+			    s.g[1].proven == (1U << 3 | 1U << 5) &&
+			    s.g[1].rom_src == GPU_ROM_SRC_CARD &&
+			    s.g[1].rom_kib == 62 && s.g[1].bar_kib == 1024 &&
+			    strcmp(s.g[1].user, "work") == 0,
+			    "the hand-off carried: in use by work, the "
+			    "probe's proofs, the ROM's source and lengths");
 		} else if (i == 1) {
 			ASSERT(rv == 0 && strlen(s.g[1].drv) ==
 			    HELPER_GPU_DRV - 1, "an unterminated drv is cut");
@@ -4505,7 +4540,8 @@ test_gpu_status(void)
 			    "a code out of range: the reply refused, zeroed");
 		}
 	}
-	PASS("gpu: GPU_STATUS, 16 GPUs whole; each bad code refused");
+	PASS("gpu: GPU_STATUS, 16 GPUs whole, the hand-off's fields; each "
+	    "bad code refused");
 }
 
 /*
@@ -4528,7 +4564,7 @@ test_gpu_hang_lines(void)
 	size_t				k;
 	int				ok = 1;
 
-	ASSERT(sizeof(struct helper_gpu_status) == 16 + 16 * 60 + 768,
+	ASSERT(sizeof(struct helper_gpu_status) == 16 + 16 * 108 + 768,
 	    "gpu: GPU_STATUS's record is its 16 GPUs and its hang part");
 	gpu_status_box(&s);
 	for (k = 0; k < sizeof(want) / sizeof(want[0]); k++)

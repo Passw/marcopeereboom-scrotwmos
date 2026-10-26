@@ -326,6 +326,14 @@ void	gpu_scrub_line(const struct helper_gpu *h, char *buf, size_t len);
  */
 struct gpu_one;
 void	gpu_hand_line(const struct gpu_one *o, char *buf, size_t len);
+/*
+ * F9's words for a GPU's hand-off, from GPU_STATUS, into buf: as
+ * gpu_hand_line's; a ROM reason adds where the ROM came from and how
+ * much of it is watched, and the guest it was last given to; "" for a
+ * GPU that never goes round the cycle.
+ */
+void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
+	    size_t len);
 
 struct helper_gpu_hangs;
 /*
@@ -423,7 +431,8 @@ struct gpu_one {
 	uint8_t			 hand_check;	/* the check refused, failed */
 	uint16_t		 hand_said;	/* class 5's codes raised */
 	struct gpu_attach	 hand_at;	/* the probe's proofs */
-	struct gpu_rom_rec	 rom;		/* the first probe's reading */
+	struct gpu_rom_rec	 rom;		/* the last probe's reading */
+	uint64_t		 rom_bar;	/* its ROM region's size */
 	int			 ready[2];	/* container, group; -1 */
 	uint8_t			 alone;		/* the probe: alone on its bus */
 	uint32_t		 end_alert;	/* raised after the hold */

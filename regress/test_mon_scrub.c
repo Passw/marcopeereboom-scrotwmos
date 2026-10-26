@@ -2260,10 +2260,13 @@ test_f9(void)
 	size_t				 r;
 
 	printf("helper_gpu and F9's words:\n");
-	check(sizeof(struct helper_gpu) == 60 &&
+	check(sizeof(struct helper_gpu) == 108 &&
 	    offsetof(struct helper_gpu, scrub) == 52 &&
-	    offsetof(struct helper_gpu, scrub_ms) == 56,
-	    "helper_gpu: the scrub's three bytes, the class and its time");
+	    offsetof(struct helper_gpu, scrub_ms) == 56 &&
+	    offsetof(struct helper_gpu, hand) == 60 &&
+	    offsetof(struct helper_gpu, user) == 76,
+	    "helper_gpu: the scrub's three bytes, the class and its time; "
+	    "the hand-off's 48");
 	for (r = 0; r < gpu_nrows; r++)
 		if ((gpu_rows[r].paths & GPU_VFIO) &&
 		    gpu_rows[r].state == GPU_ALLOWED)
@@ -2314,6 +2317,94 @@ test_f9(void)
 	gpu_scrub_line(h, b, sizeof(b));
 	check(b[0] == '\0', "a GPU that failed the gate, not scrubbed: no "
 	    "words");
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(b[0] == '\0', "a GPU that failed the gate, never in the "
+	    "cycle: no hand-off words");
+
+	/* The hand-off's words in F9, and what GPU_STATUS may carry. */
+	h->fails = 0;
+	h->first = 0;
+	h->scrub = GPU_SCRUB_CLEAN;
+	h->scrub_why = SCRUB_W_CLEAN;
+	h->hand = GPU_HAND_READY;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "ready") == 0 && gpu_status_check(&st) == 0,
+	    "\"ready\"");
+	h->hand = GPU_HAND_IN_USE;
+	(void)strlcpy(h->user, "work", sizeof(h->user));
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "in use by work") == 0 && gpu_status_check(&st) == 0,
+	    "\"in use by work\"");
+	h->hand = GPU_HAND_PROBING;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "checking") == 0, "the take, the probe, the hold: "
+	    "\"checking\"");
+	h->hand = GPU_HAND_HELD;
+	h->hand_why = GPU_HELD_NO_RECORD;
+	h->rom_src = GPU_ROM_SRC_CARD;
+	h->rom_kib = 62;
+	h->bar_kib = 1024;
+	h->user[0] = '\0';
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "held: no recorded ROM (Enter to approve); ROM "
+	    "watched: 62 of 1024 KiB") == 0 && gpu_status_check(&st) == 0,
+	    "no record: what an approval records, the card's ROM watched");
+	(void)strlcpy(h->user, "work", sizeof(h->user));
+	h->hand_why = GPU_HELD_ROM_CHANGED;
+	h->rom_src = GPU_ROM_SRC_BOOT;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "held: ROM changed (Enter to approve); boot copy: "
+	    "checked once a boot; last given to work") == 0,
+	    "a changed ROM, the boot copy: its words, the last guest named");
+	h->hand_why = GPU_HELD_ROM_CHANGED_VM;
+	h->rom_src = GPU_ROM_SRC_NONE;
+	h->rom_kib = 0;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "held: ROM changed after work: power off, then "
+	    "approve; no ROM image: firmware not watched") == 0,
+	    "changed after a guest: power off first; no ROM image");
+	h->hand_why = GPU_HELD_REFUSED;
+	h->hand_check = GPU_GATE_ATS;
+	h->refused = 1U << GPU_GATE_ATS;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strncmp(b, "held: 8: ", 9) == 0 &&
+	    strstr(b, ", refused at attach") != NULL &&
+	    gpu_status_check(&st) == 0, "\"held: <check> refused at "
+	    "attach\"");
+	h->hand_why = GPU_HELD_FD_LIVES;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "held: a descriptor outlives its VM") == 0,
+	    "\"held: a descriptor outlives its VM\"");
+	h->hand_why = GPU_HELD_TAKEN;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "held: taken by another") == 0,
+	    "\"held: taken by another\"");
+#define REFUSED(what, set, unset) do {					\
+		set;							\
+		check(gpu_status_check(&st) != 0, what);		\
+		unset;							\
+	} while (0)
+	REFUSED("a hand-off state out of range: refused",
+	    h->hand = GPU_HAND_ENDED + 1, h->hand = GPU_HAND_HELD);
+	REFUSED("a reason out of range: refused",
+	    h->hand_why = GPU_HELD_MAX + 1, h->hand_why = GPU_HELD_TAKEN);
+	REFUSED("a check out of range: refused",
+	    h->hand_check = GPU_GATE_ATS + 1, h->hand_check = GPU_GATE_ATS);
+	REFUSED("a source out of range: refused",
+	    h->rom_src = GPU_ROM_SRC_BOOT + 1, h->rom_src = 0);
+	REFUSED("a check both proven and refused: refused",
+	    h->proven = 1U << GPU_GATE_ATS, h->proven = 0);
+	REFUSED("watched past the ROM region: refused",
+	    h->rom_kib = 2048, h->rom_kib = 0);
+	REFUSED("a name with no NUL: refused",
+	    memset(h->user, 'a', sizeof(h->user)), h->user[0] = '\0');
+#undef REFUSED
+	check(gpu_status_check(&st) == 0, "and back: taken");
+	memset(h->user, 0, sizeof(h->user));
+	h->hand = 0;
+	h->hand_why = h->hand_check = 0;
+	h->refused = 0;
+	h->bar_kib = 0;
 	h->scrub = 5;
 	check(gpu_status_check(&st) != 0, "a state out of range: refused");
 	h->scrub = 0;

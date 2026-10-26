@@ -1312,6 +1312,7 @@ decide(struct mon_scrub *s)
 	o->hand_at.proven = a->proven & ~a->refused;
 	o->alone = a->alone;
 	s->job.alone = a->alone;	/* this run's hold resets the bus too */
+	o->rom_bar = a->bar;
 	say(s, "probed%s: %s; ATS on %#x", s->second ? " again" : "",
 	    a->text[0] != '\0' ? a->text : "no answer", a->ats);
 	if (a->refused != 0) {
@@ -1375,6 +1376,8 @@ decide(struct mon_scrub *s)
 	}
 	if (ans < 0 || (size_t)ans >= sizeof(held) / sizeof(held[0]))
 		ans = GPU_ROM_UNJUDGED;
+	/* What F9 says an approval would record: this reading. */
+	o->rom = seen;
 	held_for(s, held[ans], 0, alert[ans]);
 hold:
 	vfio_close(s);

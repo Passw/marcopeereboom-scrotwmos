@@ -42,7 +42,15 @@
 #      device-iotlb on: check 8 fails at boot, its alert, the root port
 #      in the line;
 #   unsafe: allow_unsafe_interrupts written Y after boot: check 3 fails
-#      at the gate before the take.
+#      at the gate before the take;
+#   guest: the second boot's record; "ready"; the GPU named for a guest
+#      and given, its note written; a guest VMM on its descriptors with
+#      the tree's guest-std (the scrub image here, which waits for a
+#      bus that sends nothing), its VFIO device attached, killed; the
+#      hold (the bus reset, the error bits, pci-stub); the full cycle
+#      again, its first probe removing the note; "ready" again;
+#   busy: the guest's, the init keeping a copy of the group: the hold
+#      finds a descriptor alive, no reset, held, its alert.
 #
 # Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-handoff
 # builds first what it boots (the top Makefile's nested builds): L1's
@@ -58,7 +66,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=44
 
 [ $# -eq 3 ] || { echo "usage: test_handoff_boot.sh <nested dir>" \
     "<out dir> <build dir>" >&2; exit 1; }
@@ -112,6 +120,10 @@ K=$OUT/rd/tree/build/kernel
 cp "$L2KERNEL" "$K/blob-scrub"
 printf 'scrub %s %s blob-scrub\n' "$KVER" \
     "$(sha256sum "$K/blob-scrub" | cut -d' ' -f1)" > "$K/index"
+# The guest legs' guest-std: the same image, a guest that never ends.
+cp "$L2KERNEL" "$K/blob-guest"
+printf 'guest-std %s %s blob-guest\n' "$KVER" \
+    "$(sha256sum "$K/blob-guest" | cut -d' ' -f1)" >> "$K/index"
 signify -S -s "$OUT/key/kernel.sec" -m "$K/index" -x "$K/index.sig" ||
     die "signing the index"
 rm -f "$OUT/key/kernel.sec"
@@ -193,6 +205,14 @@ disk unsafe
 boot unsafe intremap=on $(drive unsafe) \
     -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
     -device "$CARD,bus=rp1,addr=0x0"
+cp "$OUT/swmdata.img" "$OUT/guest.img" || die "no guest disk"
+boot guest intremap=on $(drive guest) \
+    -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
+    -device "$CARD,bus=rp1,addr=0x0"
+cp "$OUT/swmdata.img" "$OUT/busy.img" || die "no busy disk"
+boot busy intremap=on $(drive busy) \
+    -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
+    -device "$CARD,bus=rp1,addr=0x0"
 
 has first "gpu: $GPU gate not proven; reset not proven: bus only" \
     "first: the card held; check 5 \"bus only\" at boot"
@@ -251,5 +271,39 @@ has unsafe "allow_unsafe_interrupts Y written" "unsafe: written after boot"
 has unsafe "the gate before the take: 3: " \
     "unsafe: check 3 fails at the gate before the take"
 hasnt unsafe "scrub: taken: " "unsafe: never taken"
+
+has guest "handoffinit: guest named $GPU; net -1 scrub -1 gfx -1" \
+    "guest: the ready GPU named for a guest, for no other role"
+has guest "handoffinit: guest gate fails 0x000" \
+    "guest: the gate again at its start, vfio-pci expected: passed"
+has guest "handoffinit: guest given $GPU" "guest: given"
+has guest "handoffinit: note written work" "guest: its note, the guest's name"
+if sed -n '/^handoffinit: guest launched/,/^handoffinit: guest ended/p' \
+    "$OUT/guest.log" | grep -qF "vfio: KVM's VFIO device has the group"; then
+	pass "guest: its VMM attaches the card on the given descriptors"
+else
+	fail "guest: its VMM attaches the card on the given descriptors" \
+	    "no attach between the guest's launch and its end"
+fi
+has guest "handoffinit: guest ended " "guest: it ends, reaped"
+has guest "the hold after work" "guest: the hold after it"
+has guest "reset_subordinate <- 1" "guest: the bus reset (no FLR)"
+has guest "$GPU errors " "guest: the card's error bits read"
+has guest "held again after work" "guest: held on pci-stub, to check"
+has guest "handoffinit: note removed" \
+    "guest: the next first probe matches: its note removed"
+if [ "$(grep -c 'ready: the monitor holds its container and group' \
+    "$OUT/guest.log")" -eq 2 ]; then
+	pass "guest: the full cycle again: ready twice"
+else
+	fail "guest: the full cycle again: ready twice" "$(grep -c \
+	    'ready: the monitor holds' "$OUT/guest.log") times"
+fi
+has guest "handoffinit: gpu $GPU hand 5 why 0 " "guest: \"ready\" at the end"
+
+has busy "busy: a descriptor lives" "busy: the hold finds the group open"
+has busy "handoffinit: gpu $GPU hand 7 why 15 " \
+    "busy: held, \"a descriptor outlives its VM\""
+has busy "handoffinit: alert #08050009 " "busy: its alert"
 
 tally_done

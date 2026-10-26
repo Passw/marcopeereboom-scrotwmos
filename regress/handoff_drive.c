@@ -42,6 +42,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,8 +110,45 @@ static int
 hd_rom(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
     struct gpu_rom_note *note, int *has_note)
 {
-	*has_note = 0;
+	int	rc;
+
+	if ((rc = gpu_rom_note_read(dirfd, master, id, note)) == -1)
+		return (-1);
+	*has_note = rc == 0;
 	return (gpu_rom_rec_read(dirfd, master, id, rec));
+}
+
+/* The note, sealed and written into the test world's directory. */
+static void
+hd_note(const struct gpu_rom_note *note)
+{
+	uint8_t	blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	n;
+	int	fd;
+
+	if ((n = gpu_rom_note_seal(master, note, name, blob,
+	    sizeof(blob))) == 0 || (fd = openat(dirfd, name, O_WRONLY |
+	    O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) < 0) {
+		printf("handoffinit: note FAIL\n");
+		return;
+	}
+	n = write(fd, blob, n) == (ssize_t)n;
+	(void)close(fd);
+	printf("handoffinit: note %s %s%s\n", n ? "written" : "FAIL",
+	    note->session, note->changed ? " changed" : "");
+}
+
+static void
+hd_note_drop(const struct gpu_rom_id *id)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (gpu_rom_note_name(master, id, name) == 0 &&
+	    unlinkat(dirfd, name, 0) == 0)
+		printf("handoffinit: note removed\n");
+	else
+		printf("handoffinit: note FAIL not removed\n");
 }
 
 static const struct mon_scrub_ops	hd_ops = {
@@ -121,7 +159,95 @@ static const struct mon_scrub_ops	hd_ops = {
 	.alert = hd_alert,
 	.say = hd_say,
 	.rom_read = hd_rom,
+	.note = hd_note,
+	.note_drop = hd_note_drop,
 };
+
+/*
+ * The guest legs (doc/design-gpu-handoff.md, "Tests"): the ready
+ * GPU named for a guest, its gate read again, the tree, the give; a
+ * guest VMM launched on its descriptors with the tree's guest-std,
+ * here the scrub image, which waits on a bus that sends nothing; killed
+ * after HD_GUEST_S; its end back to the cycle.  On "busy" the init
+ * keeps a copy of the group, so the hold finds a descriptor alive.
+ * The GPU's index, or -1; *keep the copy, or -1.
+ */
+#define HD_GUEST_S	20
+static int
+guest(struct mon_scrub *s, struct gpu_box *box, int busy, int *keep)
+{
+	struct session_config	 cfg;
+	struct gpu_pick		 pick;
+	struct gpu_vm		 vm;
+	static char		 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
+	char			 err[256];
+	uint32_t		 alert;
+	time_t			 t0;
+	pid_t			 pid, r;
+	int			 g, c, gr, st = 0, why, check;
+
+	*keep = -1;
+	if ((g = gpu_name(box, GPU_ROLE_GUEST)) < 0) {
+		printf("handoffinit: guest FAIL no ready GPU\n");
+		return (-1);
+	}
+	printf("handoffinit: guest named %s; net %d scrub %d gfx %d\n",
+	    box->fn[box->g[g].fi].addr, gpu_name(box, GPU_ROLE_NET),
+	    gpu_name(box, GPU_ROLE_SCRUB), gpu_name(box, GPU_ROLE_GFX));
+	gpu_gate("/sys", box, (size_t)g, GPU_EXPECT_VFIO);
+	printf("handoffinit: guest gate fails 0x%03x\n", box->g[g].fails);
+	vm.gpu = box->fn[box->g[g].fi].addr;
+	vm.nctx = vm.gfxvm = 0;
+	gpu_tree(box, &vm, &box->g[g].hand_at, &pick);
+	if (pick.path != GPU_VFIO || mon_scrub_give(s, box, (size_t)g,
+	    "work", (uint64_t)time(NULL), &c, &gr, fns, sizeof(fns)) != 0) {
+		printf("handoffinit: guest FAIL not given (path %#x fell "
+		    "%#x)\n", pick.path, pick.fell);
+		return (-1);
+	}
+	printf("handoffinit: guest given %s\n", fns);
+	if (busy && (*keep = dup(gr)) < 0)
+		printf("handoffinit: guest FAIL no copy kept\n");
+	if (session_scrub_config(&cfg, "/tree/bin/swm-vmm", c, gr, fns, err,
+	    sizeof(err)) != 0) {
+		printf("handoffinit: guest FAIL config: %s\n", err);
+		goto end;
+	}
+	cfg.scrub = 0;
+	cfg.name = "work";
+	/* A guest's identity, never the scrub's (session_uid's rule). */
+	cfg.session_uid = cfg.run_uid = cfg.run_gid = 500100;
+	if (session_vm_files_open(&cfg, err, sizeof(err)) != 0) {
+		printf("handoffinit: guest FAIL files: %s\n", err);
+		(void)close(c);
+		(void)close(gr);
+		goto end;
+	}
+	pid = session_launch(&cfg);
+	session_vm_files_close(&cfg);
+	if (pid < 0) {
+		printf("handoffinit: guest FAIL launch\n");
+		goto end;
+	}
+	printf("handoffinit: guest launched %d\n", (int)pid);
+	fflush(stdout);
+	t0 = time(NULL);
+	while ((r = waitpid(pid, &st, WNOHANG)) == 0 &&
+	    time(NULL) - t0 < HD_GUEST_S)
+		(void)usleep(200000);
+	if (r == 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &st, 0);
+	}
+	(void)session_cleanup("work");
+	printf("handoffinit: guest ended %s %d\n", WIFSIGNALED(st) ?
+	    "signal" : "exit", WIFSIGNALED(st) ? WTERMSIG(st) :
+	    WEXITSTATUS(st));
+end:
+	why = mon_scrub_end_why(st, &check, &alert);
+	mon_scrub_end(box, (size_t)g, why, check, alert);
+	return (g);
+}
 
 /* The record on the disk, if any, into the directory: its name. */
 static void
@@ -215,7 +341,8 @@ main(void)
 	time_t			 t0;
 	pid_t			 pid;
 	size_t			 g;
-	int			 fd, st, wait_ms = 0, wrote = 0;
+	int			 fd, st, wait_ms = 0, wrote = 0, gave = 0;
+	int			 keep = -1;
 
 	(void)mkdir("/dev", 0755);
 	(void)mkdir("/sys", 0755);
@@ -280,6 +407,14 @@ main(void)
 	t0 = time(NULL);
 	for (;;) {
 		wait_ms = mon_scrub_tick(&s, box, 0, 0);
+		/* The guest legs: a guest takes the ready GPU, once. */
+		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0 &&
+		    !gave && (strcmp(leg, "guest") == 0 ||
+		    strcmp(leg, "busy") == 0)) {
+			gave = 1;
+			(void)guest(&s, box, strcmp(leg, "busy") == 0, &keep);
+			continue;
+		}
 		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0)
 			break;
 		if (time(NULL) - t0 > HD_RUN_S) {
@@ -318,6 +453,8 @@ main(void)
 		    o->first, o->fails, o->hand_at.proven,
 		    o->hand_at.refused, w);
 	}
+	if (keep >= 0)
+		(void)close(keep);
 	printf("handoffinit: done\n");
 	off();
 	return (0);

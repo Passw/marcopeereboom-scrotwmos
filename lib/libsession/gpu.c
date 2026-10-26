@@ -1598,6 +1598,15 @@ gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
 		h->scrub_why = o->scrub_why;
 		h->scrub_guest = o->scrub_guest;
 		h->scrub_ms = o->scrub_ms;
+		h->hand = o->hand;
+		h->hand_why = o->hand_why;
+		h->hand_check = o->hand_check;
+		h->rom_src = (uint8_t)o->rom.src;
+		h->proven = o->hand_at.proven & GPU_CHECKS;
+		h->refused = o->hand_at.refused & GPU_CHECKS;
+		h->rom_kib = (uint32_t)(o->rom.watched >> 10);
+		h->bar_kib = (uint32_t)(o->rom_bar >> 10);
+		(void)strlcpy(h->user, o->user, sizeof(h->user));
 	}
 }
 
@@ -1653,6 +1662,24 @@ gpu_scrub_check(const struct helper_gpu *h)
 	    (h->scrub == GPU_SCRUB_LEFT) != (h->scrub_why == SCRUB_W_LEFT) ||
 	    h->scrub_why > SCRUB_W_LEFT || h->scrub_guest > SCRUB_R_LOCK_TOP ||
 	    (h->scrub_guest != SCRUB_R_OK && h->scrub_why != SCRUB_W_GUEST))
+		return (-1);
+	return (0);
+}
+
+/*
+ * A GPU's hand-off as the compositor takes it: a state, a reason, a check
+ * and a source in range; no check both proven and refused; a watched
+ * length within the ROM region's size; a name with its NUL.  0, or -1.
+ */
+static int
+gpu_hand_check(const struct helper_gpu *h)
+{
+	if (h->hand > GPU_HAND_ENDED || h->hand_why > GPU_HELD_MAX ||
+	    h->hand_check > GPU_GATE_ATS || h->rom_src > GPU_ROM_SRC_BOOT ||
+	    (h->proven & ~GPU_CHECKS) != 0 ||
+	    (h->refused & ~GPU_CHECKS) != 0 ||
+	    (h->proven & h->refused) != 0 || h->rom_kib > h->bar_kib ||
+	    memchr(h->user, '\0', sizeof(h->user)) == NULL)
 		return (-1);
 	return (0);
 }
@@ -1716,10 +1743,16 @@ static const char *const	gpu_held_words[] = {
 	[GPU_HELD_TAKEN] = "taken by another",
 };
 
-void
-gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
+/* What the hand-off's words are made of: the box's, or GPU_STATUS's. */
+struct hand_w {
+	uint8_t		 hand, why, check, why7, scrub_why, scrub_guest;
+	const char	*user;
+};
+
+static void
+hand_words(const struct hand_w *h, char *buf, size_t len)
 {
-	switch (o->hand) {
+	switch (h->hand) {
 	case GPU_HAND_READY:
 		(void)strlcpy(buf, "ready", len);
 		return;
@@ -1727,7 +1760,7 @@ gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
 		(void)strlcpy(buf, "scrubbing", len);
 		return;
 	case GPU_HAND_IN_USE:
-		(void)snprintf(buf, len, "in use by %s", o->user);
+		(void)snprintf(buf, len, "in use by %s", h->user);
 		return;
 	case GPU_HAND_HELD:
 		break;
@@ -1735,23 +1768,84 @@ gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
 		(void)strlcpy(buf, "checking", len);
 		return;
 	}
-	if (o->hand_why > GPU_HELD_MAX)
+	if (h->why > GPU_HELD_MAX)
 		(void)strlcpy(buf, "held: ?", len);
-	else if (o->hand_why == GPU_HELD_REFUSED ||
-	    o->hand_why == GPU_HELD_GATE)
-		(void)snprintf(buf, len, "held: %u: %s%s", o->hand_check,
-		    gpu_check_words(o->hand_check, o->why7),
-		    o->hand_why == GPU_HELD_REFUSED ? ", refused at attach" :
-		    "");
-	else if (o->hand_why == GPU_HELD_ROM_CHANGED_VM && o->user[0] != '\0')
+	else if (h->why == GPU_HELD_REFUSED || h->why == GPU_HELD_GATE)
+		(void)snprintf(buf, len, "held: %u: %s%s", h->check,
+		    gpu_check_words(h->check, h->why7),
+		    h->why == GPU_HELD_REFUSED ? ", refused at attach" : "");
+	else if (h->why == GPU_HELD_ROM_CHANGED_VM && h->user[0] != '\0')
 		(void)snprintf(buf, len, "held: ROM changed after %s: power "
-		    "off, then approve", o->user);
-	else if (o->hand_why == GPU_HELD_NOT_CLEAN)
+		    "off, then approve", h->user);
+	else if (h->why == GPU_HELD_NOT_CLEAN)
 		(void)snprintf(buf, len, "held: scrub not clean (%s)",
-		    scrub_why_words(o->scrub_why, o->scrub_guest));
+		    scrub_why_words(h->scrub_why, h->scrub_guest));
 	else
-		(void)snprintf(buf, len, "held: %s",
-		    gpu_held_words[o->hand_why]);
+		(void)snprintf(buf, len, "held: %s", gpu_held_words[h->why]);
+}
+
+void
+gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
+{
+	struct hand_w	h;
+
+	h.hand = o->hand;
+	h.why = o->hand_why;
+	h.check = o->hand_check;
+	h.why7 = o->why7;
+	h.scrub_why = o->scrub_why;
+	h.scrub_guest = o->scrub_guest;
+	h.user = o->user;
+	hand_words(&h, buf, len);
+}
+
+void
+gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
+{
+	const struct gpu_row	*r = NULL;
+	struct hand_w		 h;
+	char			 w[96];
+	size_t			 p, n;
+
+	buf[0] = '\0';
+	for (p = 0; p < HELPER_GPU_PATHS; p++)
+		if (status_path[p] == GPU_VFIO && g->row[p] != GPU_ROW_NONE &&
+		    g->row[p] < gpu_nrows)
+			r = &gpu_rows[g->row[p]];
+	/* Never in the cycle: not held, no row, no gate; or failed it. */
+	if (r == NULL || r->state != GPU_ALLOWED || !g->held ||
+	    g->first == GPU_GATE_NOT_RUN || (g->hand == GPU_HAND_CHECK &&
+	    g->fails != 0))
+		return;
+	h.hand = g->hand;
+	h.why = g->hand_why;
+	h.check = g->hand_check;
+	h.why7 = GPU_WHY7_SHARED;	/* topology has its own reason */
+	h.scrub_why = g->scrub_why;
+	h.scrub_guest = g->scrub_guest;
+	h.user = g->user;
+	hand_words(&h, buf, len);
+	if (g->hand != GPU_HAND_HELD || (g->hand_why != GPU_HELD_NO_RECORD &&
+	    g->hand_why != GPU_HELD_ROM_CHANGED &&
+	    g->hand_why != GPU_HELD_ROM_CHANGED_VM &&
+	    g->hand_why != GPU_HELD_RECORD_BAD))
+		return;
+	/* What an approval would record (step 24b's key). */
+	if (g->rom_src == GPU_ROM_SRC_CARD)
+		(void)snprintf(w, sizeof(w), "; ROM watched: %u of %u KiB",
+		    g->rom_kib, g->bar_kib);
+	else if (g->rom_src == GPU_ROM_SRC_BOOT)
+		(void)strlcpy(w, "; boot copy: checked once a boot", sizeof(w));
+	else
+		(void)strlcpy(w, "; no ROM image: firmware not watched",
+		    sizeof(w));
+	n = strlen(buf);
+	if (n < len)
+		(void)strlcpy(buf + n, w, len - n);
+	if (g->user[0] != '\0' && g->hand_why != GPU_HELD_ROM_CHANGED_VM &&
+	    (n = strlen(buf)) < len)
+		(void)snprintf(buf + n, len - n, "; last given to %s",
+		    g->user);
 }
 
 /*
@@ -1802,7 +1896,7 @@ gpu_status_check(struct helper_gpu_status *s)
 		    (h->ats & ~(HELPER_ATS_CAP | HELPER_ATS_ON |
 		    HELPER_ATS_UNREAD)) != 0 ||
 		    ((h->ats & HELPER_ATS_ON) && !(h->ats & HELPER_ATS_CAP)) ||
-		    gpu_scrub_check(h) != 0)
+		    gpu_scrub_check(h) != 0 || gpu_hand_check(h) != 0)
 			return (-1);
 		for (p = 0; p < HELPER_GPU_PATHS; p++)
 			if (h->row[p] != GPU_ROW_NONE &&
