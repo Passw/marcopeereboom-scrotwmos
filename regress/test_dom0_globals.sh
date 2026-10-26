@@ -19,20 +19,21 @@
 # globals (doc/design-dom0-gpu.md).
 #
 # The fully-static musl dom0 swm-wl is run headless, as an ordinary
-# process, from an empty environment.  Headless has no DRM device, so the
-# pair takes pixman and says why in its fixed words.  Its registry offers
+# process, from an empty environment.  It draws with pixman alone, and
+# says so.  Its registry offers
 # wl_shm with the two formats the dom0 fixes, and neither linux-dmabuf
 # nor export-dmabuf: the dom0 imports only buffers it makes, and its
 # output buffers, every session's pixels, are never handed out (its
 # screencopy can copy only into a client's shared memory).
 #
 # Two fake sessions (buf_session) say bus minors 5 and 6.  Each gets
-# BUF_FORMATS with n 0 at the screen's size: pixman imports no dma-buf.
+# BUF_FORMATS with n 0 at the screen's size: with no screen VM to draw
+# them, dom0 takes no dma-buf (doc/design-gfx-all-vm.md, decision 19).
 # The minor 6 one sends four buffers anyway; dom0 refuses them, and at
 # the third says its frames are copied for good and raises the alert
 # (#02040001), once, and the session lives on.
-# On pixman every one is refused at the mode (n 0), before check 0: the
-# checks themselves need dom0 on GLES2 on i915, on real hardware.
+# With n 0 every one is refused at the mode, before check 0: the checks
+# themselves need the screen VM up on i915, a booted box's test.
 #
 # usage: test_dom0_globals.sh <wl_globals> <buf_session>
 
@@ -94,11 +95,11 @@ done
 [ -n "$SOCK" ] || { tail -5 "$WORK/wm.log" | sed 's/^/    /';
     fail "the dom0 compositor served no socket"; tally_done; }
 
-if grep -qF "dom0: renderer pixman (no DRM device)" "$WORK/wm.log"; then
-	pass "the pair took pixman, headless: no DRM device"
+if grep -qF "dom0: renderer pixman" "$WORK/wm.log"; then
+	pass "dom0 draws with pixman alone"
 else
 	grep 'dom0:' "$WORK/wm.log" | sed 's/^/    /'
-	fail "the pair did not say pixman (no DRM device)"
+	fail "dom0 did not say pixman"
 fi
 
 env -i XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" timeout 10 \

@@ -35,13 +35,7 @@
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
 
 struct session_config;
-
-/*
- * Whether the monitor starts the screen VM: 0 until it draws the
- * desktop; swm-wl hands it
- * the scanout once it is up, so it starts only when it can draw.
- */
-#define SCREEN_VM_ON		0
+struct gpu_box;
 
 /*
  * The screen VM's size: guest-std's kernel and swm-screen with its Mesa,
@@ -85,10 +79,28 @@ struct mon_screen {
 void	mon_screen_init(struct mon_screen *s);
 
 /*
+ * Whether the screen VM can start this boot, and if not, why
+ * (doc/design-gfx-all-vm.md, decision 19): 0, it can.  Else the band
+ * that names why -- ALERT_SCREEN_OFF_GPU, the box has no display GPU on
+ * i915 whose GPU table row allows native context, with a render node
+ * (render: the display GPU's was found);
+ * ALERT_SCREEN_OFF_GATE, it fails the GPU sharing gate, gate_why its
+ * reason; ALERT_GPU_HANGS_OFF, hangs tripped the shared paths off,
+ * whose band the trip raised -- or MON_SCREEN_OFF_DEV, a dev run, which
+ * holds no GPU and raises no band.  None of these changes before
+ * reboot: the monitor makes no start and waits for none.  why gets the
+ * log's words.
+ */
+#define MON_SCREEN_OFF_DEV	1U
+uint32_t	mon_screen_off(const struct gpu_box *box, int render,
+		    int gate_ok, const char *gate_why, int tripped, char *why,
+		    size_t len);
+
+/*
  * Milliseconds until the screen VM is due to start: 0 when due now (none
- * runs, its vmm-gfx of the last start reaped, on -- the shared paths on,
- * the display GPU's render node and vmm-gfx found -- and the wait over),
- * MON_SCREEN_NOT_DUE when it will not be.  It starts with the monitor.
+ * runs, its vmm-gfx of the last start reaped, on -- mon_screen_off 0,
+ * the monitor not ending -- and the wait over), MON_SCREEN_NOT_DUE when
+ * it will not be.  It starts with the monitor.
  */
 #define MON_SCREEN_NOT_DUE	UINT64_MAX
 uint64_t	mon_screen_due_ms(const struct mon_screen *s, int on,

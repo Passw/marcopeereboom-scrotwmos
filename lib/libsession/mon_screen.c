@@ -19,7 +19,8 @@
  * doc/design-gfx-all-vm.md, "The screen VM").  The screen VM is the
  * monitor's own child, as the net VM and the gfx VM are: a fixed config,
  * a fixed uid, the signed screen image, swm-screen its PID 1, started
- * with the monitor while the shared paths are on.  Its vmm-gfx is a VM's
+ * with the monitor while the shared paths are on; on a box where it can
+ * never start, one band says why, and no start is made (mon_screen_off).  Its vmm-gfx is a VM's
  * (mon_gfx_launch) with the screen's differences: its uid, CAP_SYS_NICE
  * kept and decision 11's refusals, and the import channel.
  *
@@ -33,6 +34,8 @@
  */
 
 #include "lib/libsession/mon_screen.h"
+#include "lib/libsession/alert.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_switch.h"	/* net_rec_send */
 #include "lib/libsession/session.h"
@@ -55,6 +58,47 @@ mon_screen_init(struct mon_screen *s)
 	memset(s, 0, sizeof(*s));
 	s->pid = -1;
 	mon_gfx_init(&s->gfx);
+}
+
+uint32_t
+mon_screen_off(const struct gpu_box *box, int render, int gate_ok,
+    const char *gate_why, int tripped, char *why, size_t len)
+{
+	const struct gpu_one	*disp = NULL;
+	size_t			 i;
+	int			 slot;
+
+	if (box->box == GPU_BOX_NOT_PID1) {
+		(void)snprintf(why, len, "a dev run holds no GPU");
+		return (MON_SCREEN_OFF_DEV);
+	}
+	/*
+	 * The screen draws on native context alone: the display GPU's row
+	 * of the GPU table allows it (i915's generation 12 parts), and its
+	 * render node is there.
+	 */
+	if (box->box == GPU_BOX_READ && box->disp >= 0 && render)
+		for (i = 0; i < box->ng && disp == NULL; i++)
+			if ((int)box->g[i].fi == box->disp)
+				disp = &box->g[i];
+	if (disp == NULL || (slot = gpu_path_slot(GPU_NCTX)) < 0 ||
+	    disp->row[slot] == NULL || disp->row[slot]->state != GPU_ALLOWED ||
+	    strcmp(box->fn[box->disp].drv, "i915") != 0) {
+		(void)snprintf(why, len, "no display GPU on i915 whose row "
+		    "allows native context, with a render node");
+		return (ALERT_SCREEN_OFF_GPU);
+	}
+	if (!gate_ok) {
+		(void)snprintf(why, len, "the GPU sharing gate fails: %s",
+		    gate_why);
+		return (ALERT_SCREEN_OFF_GATE);
+	}
+	if (tripped) {
+		(void)snprintf(why, len, "GPU hangs tripped the shared paths "
+		    "off until reboot");
+		return (ALERT_GPU_HANGS_OFF);
+	}
+	return (0);
 }
 
 uint64_t

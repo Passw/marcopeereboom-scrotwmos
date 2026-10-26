@@ -66,8 +66,16 @@
  *
  * The sessions whose sources the last SCENEs held are told the monitor
  * when they change (SCREEN_SCENE): at each end of the screen it counts
- * them, and names one at its third end in a row (decision 12).  A modifier the plane refuses is never tried that way
- * again on the output; the screen draws it.
+ * them, and names one at its third end in a row (decision 12).  A
+ * modifier the plane refuses is never tried that way again on the
+ * output; the screen draws it.
+ *
+ * dom0 draws with pixman alone (decision 19), which draws no GPU buffer:
+ * a session sends its frames as dma-bufs only while the screen draws
+ * them.  From the screen's first frame its outputs' modifiers are the
+ * sessions' offer (screen_modifiers, decision 20); at its end, or its
+ * end for one output, every session is told to copy again
+ * (session_bus_offer_changed), and the scene draws their pixels.
  */
 
 #include "wl_screen.h"
@@ -186,6 +194,8 @@ static struct {
 	struct wl_event_source	*isource;
 	struct imp		 imp;
 	int			 up;	/* the handshake done */
+	int			 drew;	/* a frame of its taken */
+	int			 draws;	/* the sessions were told it draws */
 	uint64_t		 epoch;	/* the last given, across outputs */
 	uint32_t		 next_id;	/* the last id given */
 	int			 ids_said;
@@ -207,6 +217,8 @@ static struct {
 #define SCREEN_FIRST_MS		1000
 
 static int	screen_owner;	/* the addons' owner */
+
+static void	draws_check(void);
 
 static void	src_free(struct screen_src *);
 
@@ -747,6 +759,7 @@ mod_failed(struct screen_out *so, uint64_t mod)
 		warnx("screen: output %s takes no frame of the screen's, "
 		    "LINEAR neither: the scene draws it", so->o->name);
 		so->ended = 1;
+		draws_check();
 	} else
 		warnx("screen: output %s refused modifier %#llx: a new epoch "
 		    "without it", so->o->name, (unsigned long long)mod);
@@ -948,6 +961,9 @@ out_destroy(struct wl_listener *l, void *data)
 	if (so->fs.ops != NULL)
 		fbuf_gone(&so->fs);
 	memset(so, 0, sizeof(*so));
+	/* An output gone by itself, not by the close: one ended goes too. */
+	if (data != NULL)
+		draws_check();
 }
 
 /*
@@ -1009,6 +1025,7 @@ out_first_late(void *data)
 	warnx("screen: output %s: no frame in %d ms of its epoch: the scene "
 	    "draws it", so->o->name, SCREEN_FIRST_MS);
 	so->ended = 1;
+	draws_check();
 	wlr_output_schedule_frame(so->o);
 	return (0);
 }
@@ -1248,6 +1265,53 @@ screen_frame(struct wlr_output *o)
 	scene_told();
 }
 
+/* --- What the sessions are offered ------------------------------------ */
+
+bool
+screen_draws(void)
+{
+	size_t	i;
+
+	if (!screen.up || !screen.drew)
+		return (false);
+	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
+		if (screen.out[i].o != NULL && screen.out[i].ended)
+			return (false);
+	return (true);
+}
+
+size_t
+screen_modifiers(uint64_t *mod, size_t max)
+{
+	size_t	i, k, n = 0;
+
+	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
+		for (k = 0; screen.out[i].o != NULL && screen.out[i].epoch != 0 &&
+		    k < screen.out[i].ep.n && n < max; k++)
+			if (!mod_in(mod, n, screen.out[i].ep.l[k].modifier))
+				mod[n++] = screen.out[i].ep.l[k].modifier;
+	return (n);
+}
+
+/*
+ * The sessions told when screen_draws changes (decisions 12 and 19):
+ * every session's offer made again, modifiers from the screen's first
+ * frame on, none -- copy mode -- once it ends, or ends for an output.
+ */
+static void
+draws_check(void)
+{
+	bool	d = screen_draws();
+
+	if (d == (screen.draws != 0))
+		return;
+	screen.draws = d;
+	warnx("screen: %s", d ? "it draws the desktop: the sessions may "
+	    "send their frames as dma-bufs" : "it draws no more: the "
+	    "sessions copy their frames");
+	session_bus_offer_changed();
+}
+
 /* --- The screen's messages ---------------------------------------------- */
 
 static struct screen_out *
@@ -1296,6 +1360,9 @@ frame_take(struct screen_out *so, const struct bus_buf_add *ba, int fd)
 		return (0);
 	if (fbuf_add(&so->fs, ba->serial, ba->width, ba->height, fb) != 0)
 		wlr_buffer_drop(&fb->d.base);
+	/* Its first frame: the sessions' modifiers follow it. */
+	screen.drew = 1;
+	draws_check();
 	return (0);
 }
 
@@ -1502,6 +1569,9 @@ screen_close(const char *why)
 	screen.ntold = 0;
 	memset(&screen.bucket, 0, sizeof(screen.bucket));
 	screen.up = 0;
+	screen.drew = 0;
+	/* Every session in copy mode till the next screen's first frame. */
+	draws_check();
 }
 
 /* An import answered: OK, its SRC_ADD; refused, its item stays out. */

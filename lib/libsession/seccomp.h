@@ -87,7 +87,27 @@ struct seccomp_mask {
 	int		arg;		/* 0..5 */
 	uint64_t	mask;
 };
+/*
+ * And, with io not NULL, an allow list of the ioctl requests of one type
+ * (the request's bits 8 to 15, _IOC_TYPE: 'd' for DRM's): a request of
+ * that type not on it gets io->deny; an ioctl of any other type passes.
+ * The request is the argument's low word, as the kernel's ioctl takes an
+ * unsigned int (musl sign-extends it).  A request is matched by its
+ * direction, type and number, not its size (SECCOMP_IOC_KEY): a library
+ * built against other headers than the list's may name the same call
+ * with another size of its struct, and DRM's dispatch reads the number
+ * alone (drm_ioctl, drivers/gpu/drm/drm_ioctl.c).
+ */
+#define SECCOMP_IOC_KEY		0xc000ffffU
+#define SECCOMP_IOCTLS_MAX	200
+struct seccomp_ioctls {
+	uint32_t	 type;
+	const uint32_t	*allow;
+	int		 nallow;
+	uint32_t	 deny;
+};
 int	seccomp_install_deny_masked(const int *denylist, int ndeny,
-	    const struct seccomp_mask *masks, int nmasks, uint32_t deny);
+	    const struct seccomp_mask *masks, int nmasks,
+	    const struct seccomp_ioctls *io, uint32_t deny);
 
 #endif

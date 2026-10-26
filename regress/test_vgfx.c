@@ -2276,6 +2276,56 @@ test_import(void)
 	(void)close(d);
 }
 
+/*
+ * The screen's role takes i915's native context alone (decision 19):
+ * this vmm-gfx carries Venus until Mesa leaves it, and the screen never
+ * reaches it.  A Venus context, as its first or after the native one,
+ * is refused with nothing called; a screen's vmm-gfx started on Venus
+ * does not start at all.
+ */
+static void
+test_screen_venus(void)
+{
+	uint32_t	n;
+	int		ws;
+
+	printf("--- the screen's role: native context alone ---\n");
+	fake_reset();
+	frames = imports = 1;
+	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
+		frames = imports = 0;
+		printf("  FAIL: the server would not start\n");
+		tests_run++;
+		return;
+	}
+	frames = imports = 0;
+	n = vf->ncalls;
+	CHECK(ctx_create(H0, VGPU_CAPSET_VENUS, "venus") ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && vf->ncalls == n &&
+	    strstr(log_text(), "native context's alone") != NULL,
+	    "a Venus context as the screen's first: refused, no call, said");
+	CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "screen") ==
+	    VGPU_RESP_OK_NODATA, "then i915's native context: taken");
+	n = vf->ncalls;
+	CHECK(ctx_create(H2, VGPU_CAPSET_VENUS, "venus") ==
+	    VGPU_RESP_ERR_INVALID_PARAMETER && vf->ncalls == n,
+	    "a Venus context beside it: refused, no call");
+	CHECK(ended(stop(), 0), "it ends 0 when the VMM hangs up");
+	(void)close(logfd);
+
+	fake_reset();
+	frames = imports = 1;
+	gpath = VGPU_CAPSET_VENUS;
+	ws = start(NULL, 0) == 0 ? stop() : -1;
+	frames = imports = 0;
+	gpath = VGPU_CAPSET_DRM;
+	CHECK(ended(ws, 1) && vf->ncalls == 0 &&
+	    strstr(log_text(), "serves native context alone") != NULL,
+	    "a screen's vmm-gfx on Venus: it does not start, nothing "
+	    "called, said");
+	(void)close(logfd);
+}
+
 /* A descriptor sent to vmm-gfx's end fails at the sender. */
 static void
 test_rights(void)
@@ -2588,6 +2638,7 @@ main(void)
 	test_export_bad();
 	test_export_order();
 	test_import();
+	test_screen_venus();
 	test_rights();
 	test_probe();
 	test_list_first();

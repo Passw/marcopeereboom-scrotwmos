@@ -23,6 +23,7 @@
 #define WL_SCREEN_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <pixman.h>
@@ -47,11 +48,21 @@ struct wlr_buffer;
 const struct bus_session *bus_buffer_given(struct wlr_buffer *);
 /* The session whose window a scene buffer is, by name (wl_session.c). */
 const char	*screen_node_session(struct wlr_scene_buffer *);
+/* What dom0 offers every session changed: each is offered again. */
+void	session_bus_offer_changed(void);
 
 /* An end of start gen, from the monitor's SCREEN record (tag 1 to 3). */
 void	screen_end(uint64_t gen, uint64_t tag, int fd);
 /* The link closed, its sources and frames gone; why said, if not NULL. */
 void	screen_close(const char *why);
+/*
+ * Whether the screen draws the sessions' buffers: up, a frame of its
+ * taken, ended for no output.  dom0's renderer is pixman, so only then
+ * may a session send dma-bufs; screen_modifiers gives the ones it may
+ * use, the modifiers of the screen's outputs, at most max, their count.
+ */
+bool	screen_draws(void);
+size_t	screen_modifiers(uint64_t *mod, size_t max);
 /* An output's frame as a SCENE, when the screen is up and it changed. */
 void	screen_frame(struct wlr_output *);
 /* A buffer node's damage, as wlroots' scene is given it; NULL, whole. */

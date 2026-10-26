@@ -30,6 +30,8 @@
  *     of SCREEN_STABLE_MS, not after a take; its vmm-gfx's end ends it
  *   the named: a session's sources in the last SCENE at three ends in a
  *     row, named once; an end without them starts it over
+ *   why it cannot start: a dev run, quiet; no display GPU on i915 with a
+ *     render node, the gate, the trip, each its band, the GPU first
  *   the ends: its bus, frame channel and import channel to the
  *     compositor, three SCREEN records of the start's gen in order, each
  *     with its descriptor, all closed here; a channel gone, -1 and all
@@ -39,6 +41,8 @@
 #define _GNU_SOURCE
 
 #include "lib/libsession/mon_screen.h"
+#include "lib/libsession/alert.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/session.h"
@@ -336,6 +340,76 @@ test_named(void)
 	    "named: the last index counts; out of range forgets nothing");
 }
 
+/*
+ * Why it cannot start: a dev run, quiet; no display GPU on
+ * i915, or none with a render node; the gate, its reason said; the
+ * trip, the trip's own band; else it can.  The GPU is asked first.
+ */
+static void
+test_off(void)
+{
+	struct gpu_fn	fn[1];
+	struct gpu_box	box;
+	struct gpu_row	row;
+	char		why[256];
+
+	fprintf(stderr, "--- why it cannot start ---\n");
+	memset(fn, 0, sizeof(fn));
+	memset(&box, 0, sizeof(box));
+	memset(&row, 0, sizeof(row));
+	(void)strlcpy(fn[0].drv, "i915", sizeof(fn[0].drv));
+	row.paths = GPU_NCTX;
+	row.state = GPU_ALLOWED;
+	box.fn = fn;
+	box.n = 1;
+	box.disp = 0;
+	box.ng = 1;
+	box.g[0].fi = 0;
+	box.g[0].row[gpu_path_slot(GPU_NCTX)] = &row;
+	box.box = GPU_BOX_READ;
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) == 0,
+	    "off: i915 with its render node, the gate, no trip: it starts");
+	box.box = GPU_BOX_NOT_PID1;
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    MON_SCREEN_OFF_DEV && strstr(why, "dev run") != NULL,
+	    "off: a dev run: no start, no band");
+	box.box = GPU_BOX_NO_DISPLAY;
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU, "off: no display GPU: its band");
+	box.box = GPU_BOX_READ;
+	box.disp = -1;
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU, "off: none found as the display: its band");
+	box.disp = 0;
+	(void)strlcpy(fn[0].drv, "amdgpu", sizeof(fn[0].drv));
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU && strstr(why, "i915") != NULL,
+	    "off: a display GPU on another driver: its band, i915 named");
+	(void)strlcpy(fn[0].drv, "i915", sizeof(fn[0].drv));
+	CHECK(mon_screen_off(&box, 0, 1, "", 0, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU, "off: i915 with no render node: its band");
+	row.state = GPU_UNMEASURED;
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU, "off: i915 whose row does not allow native "
+	    "context (not generation 12): its band");
+	box.g[0].row[gpu_path_slot(GPU_NCTX)] = NULL;
+	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU, "off: i915 with no native-context row: "
+	    "its band");
+	row.state = GPU_ALLOWED;
+	box.g[0].row[gpu_path_slot(GPU_NCTX)] = &row;
+	CHECK(mon_screen_off(&box, 0, 0, "x", 1, why, sizeof(why)) ==
+	    ALERT_SCREEN_OFF_GPU, "off: the GPU named before the gate and "
+	    "the trip");
+	CHECK(mon_screen_off(&box, 1, 0, "i915's hang check is off", 1, why,
+	    sizeof(why)) == ALERT_SCREEN_OFF_GATE &&
+	    strstr(why, "i915's hang check is off") != NULL,
+	    "off: the gate fails: its band, the gate's reason in the line");
+	CHECK(mon_screen_off(&box, 1, 1, "", 1, why, sizeof(why)) ==
+	    ALERT_GPU_HANGS_OFF && strstr(why, "until reboot") != NULL,
+	    "off: the trip: the trip's band, said until reboot");
+}
+
 static void
 test_ends(void)
 {
@@ -393,6 +467,7 @@ main(void)
 	test_config();
 	test_book();
 	test_named();
+	test_off();
 	test_ends();
 	fprintf(stderr, "%d of %d passed\n", tests - failures, tests);
 	return (failures != 0);

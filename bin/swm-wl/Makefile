@@ -35,7 +35,7 @@ CFLAGS +=	-I$(B)
 LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LIBS	=	-lswm -lbus -lsession -lkeys -lcompat $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 
-SRCS	= main.c stubs.c keysym.c guru_set.c dom0_prio.c wl_bar.c wl_clip.c wl_cursor.c wl_dmabuf.c wl_fbuf.c wl_fchan.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
+SRCS	= main.c stubs.c keysym.c guru_set.c wl_bar.c wl_clip.c wl_cursor.c wl_dmabuf.c wl_fbuf.c wl_fchan.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
 BIN	= $(B)/swm-wl
 
@@ -83,17 +83,19 @@ clean:
 	rm -rf $(D)
 
 # --- the dom0 compositor: static, minimal wlroots --------------------------
-# mk/agent.mk FLAVOR=dom0 builds the static stack (drm+
-# libinput backends, the pixman and GLES2 renderers, GBM on a static Mesa
-# with iris alone and no LLVM, no vulkan/xwayland, libseat client-only)
-# into DOM0_PREFIX.  This target links swm-wl against
-# those archives with the XWayland stub (wl_xwayland_stub.c) and no
-# fontconfig/xcb -- the dom0 has no gbm probe (it refuses linux-dmabuf), wl_bar.c is
-# freetype-only, and main.c/wl.h are X11-free.  Fully static: libudev is
-# libudev-zero (static, daemonless, built into the prefix by mk/agent.mk), so
-# libinput/wlroots link libudev.a and the -static-pie link below leaves NO
-# interpreter and NO DT_NEEDED -- one binary, the initramfs-as-OS TCB --
-# and is loaded at a random address, as Mesa makes it nine times larger.
+# mk/agent.mk FLAVOR=dom0 builds the static stack (drm+libinput backends,
+# libseat client-only, no vulkan/xwayland) into DOM0_PREFIX, and wlroots
+# again with no renderer and no allocator named into DOM0_WLR
+# (doc/design-gfx-all-vm.md, decision 19): pixman, dumb buffers and shared
+# memory alone, no EGL, GBM or GLES2, so no Mesa.  pkg-config reads
+# DOM0_WLR first: this target links swm-wl against that wlroots and the
+# stack's other archives, with the XWayland stub (wl_xwayland_stub.c) and
+# no fontconfig/xcb -- the dom0 has no gbm probe (it refuses
+# linux-dmabuf), wl_bar.c is freetype-only, and main.c/wl.h are X11-free.
+# Fully static: libudev is libudev-zero (static, daemonless, built into
+# the prefix by mk/agent.mk), so libinput/wlroots link libudev.a and the
+# -static-pie link below leaves NO interpreter and NO DT_NEEDED -- one
+# binary, the initramfs-as-OS TCB -- and is loaded at a random address.
 # The prefix is DOM0's, the root's, every tree's (the top Makefile
 # passes DOM0).  Its stamp, written last by each build of it, is a
 # prerequisite of each object and of the link: not the times of the
@@ -101,10 +103,11 @@ clean:
 # build, older than a swm-wl made before the install.
 DOM0 ?=		$(BUILDDIR)/dom0
 DOM0_PREFIX =	$(DOM0)/prefix
+DOM0_WLR =	$(DOM0)/wlr-pixman/prefix
 PREFIX_DONE =	$(DOM0)/.prefix-done
 D =		$(BUILDDIR)/bin/swm-wl/dom0
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
-DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
+DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_WLR)/lib/pkgconfig:$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 DOM0_LIBS =	wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 libdrm libinput
 DOM0_CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
@@ -122,20 +125,15 @@ TEST_CRASH ?=	0
 ifeq ($(TEST_CRASH),1)
 DOM0_CFLAGS +=	-DSWM_TEST_CRASH
 endif
-DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c dom0_prio.c dom0_record.c \
+DOM0_SRCS =	main.c stubs.c keysym.c guru_set.c \
 		wl_bar.c wl_clip.c wl_cursor.c wl_dmabuf.c wl_guru.c wl_fbuf.c \
 		wl_fchan.c \
 		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
 		wl_log.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
-# Mesa is static too (mk/agent.mk, mesa.patch), pulled in by wlroots'
-# private requires in link order; Intel's compiler is C++.  Mesa's threads
-# take the default stack, musl's small one unless the binary names its
-# own (PT_GNU_STACK's size).
-DOM0_THREAD_STACK = 2097152
+# wlroots' private requires come in link order; none is Mesa's.
 DOM0_LDLIBS =	-lswm -lbus -lsession -lkeys -lcompat \
-		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) \
-		-lstdc++ -lm -Wl,-z,stack-size=$(DOM0_THREAD_STACK)
+		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) -lm
 
 static: $(D)/swm-wl
 
@@ -160,7 +158,7 @@ $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
 	$(CC) $(LDFLAGS) -static-pie -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS) \
 	    2> $@.link || { cat $@.link >&2; exit 1; }
 	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	    echo "swm-wl: the static link warns (Mesa is in it)" >&2; exit 1; }
+	    echo "swm-wl: the static link warns" >&2; exit 1; }
 
 .PHONY: all clean buildstr-stamp static
 

@@ -43,6 +43,8 @@
 #include "lib/libsession/seccomp_app.h"
 #include "lib/libsession/seccomp_dom0.h"
 
+#include <drm/drm.h>
+#include <drm/i915_drm.h>
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
 #include <sys/ioctl.h>
@@ -55,6 +57,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -304,6 +307,77 @@ probe_dom0(int out)
 	_exit(0);
 }
 
+/*
+ * The dom0 compositor's DRM call list (doc/design-gfx-all-vm.md, Rule 1),
+ * on /dev/null, where every ioctl the filter passes fails ENOTTY: one it
+ * lists passes to the kernel, KMS's, a dumb buffer's, PRIME's, a
+ * timeline's, i915's GEM_CREATE and GETPARAM; an ioctl of another type
+ * passes; then the one of probe_drm_kill's argument, which must kill.
+ */
+static unsigned long	drm_kill_req;
+
+static char
+dom0_passed(long rv)
+{
+	return ((rv == -1 && errno == ENOTTY) ? '1' : '0');
+}
+
+static void
+probe_drm(int out)
+{
+	static const unsigned long	ok[] = {
+		DRM_IOCTL_VERSION, DRM_IOCTL_MODE_ATOMIC,
+		DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_CREATE_DUMB,
+		DRM_IOCTL_PRIME_HANDLE_TO_FD, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL,
+		DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_I915_GEM_CREATE,
+		DRM_IOCTL_I915_GETPARAM,
+		/* Not DRM's: FIONREAD's type is the tty's. */
+		FIONREAD,
+		/* ADDFB2 with another size of its struct: the same call. */
+		(DRM_IOCTL_MODE_ADDFB2 & ~(0x3fffUL << 16)) | (8UL << 16),
+	};
+	char	r[16];
+	size_t	i;
+	int	n = 0, fd, v = 0;
+
+	if ((fd = open("/dev/null", O_RDWR | O_CLOEXEC)) == -1 ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_dom0_compositor(SECCOMP_RET_ERRNO | DOM0_ERRNO) != 0)
+		_exit(2);
+	for (i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
+		r[n++] = dom0_passed(ioctl(fd, ok[i], &v));
+	(void)write(out, r, (size_t)n);
+	/* musl's ioctl takes an int: the request sign-extended. */
+	if (drm_kill_req != 0)
+		(void)syscall(SYS_ioctl, fd, (long)(int)drm_kill_req, &v);
+	(void)write(out, "!", 1);
+	_exit(0);
+}
+
+/* The status of a child under the dom0 filter that makes req last. */
+static int
+drm_killed(unsigned long req, char *buf, size_t len)
+{
+	ssize_t	n;
+	pid_t	pid;
+	int	p[2], status = 0;
+
+	buf[0] = '\0';
+	drm_kill_req = req;
+	if (pipe(p) != 0 || (pid = fork()) < 0)
+		return (0);
+	if (pid == 0) {
+		(void)close(p[0]);
+		probe_drm(p[1]);
+	}
+	(void)close(p[1]);
+	n = read(p[0], buf, len - 1);
+	buf[n > 0 ? n : 0] = '\0';
+	(void)close(p[0]);
+	(void)waitpid(pid, &status, 0);
+	return (WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS);
+}
+
 /* Run a child, collect its bytes; "" when it did not report. */
 static const char *
 run(void (*fn)(int), char *buf, size_t len)
@@ -393,6 +467,27 @@ main(void)
 		    "the dom0 filter lets an unlisted call through");
 		if (strlen(r) == 22 && strspn(r, "1") != 22)
 			fprintf(stderr, "    dom0 probes: %s\n", r);
+
+		CHECK(!drm_killed(0, dbuf, sizeof(dbuf)) &&
+		    strcmp(dbuf, "11111111111!") == 0,
+		    "the dom0 filter's DRM call list: KMS, a dumb buffer, "
+		    "PRIME, a timeline, a handle's close, i915's GEM_CREATE "
+		    "and GETPARAM pass, an ioctl not DRM's, and one of the "
+		    "list with another struct size");
+		if (strcmp(dbuf, "11111111111!") != 0)
+			fprintf(stderr, "    DRM probes: %s\n", dbuf);
+		CHECK(drm_killed(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, dbuf,
+		    sizeof(dbuf)) && strchr(dbuf, '!') == NULL,
+		    "the dom0 filter kills i915's GPU context create");
+		CHECK(drm_killed(DRM_IOCTL_I915_GEM_EXECBUFFER2_WR, dbuf,
+		    sizeof(dbuf)) && strchr(dbuf, '!') == NULL,
+		    "the dom0 filter kills i915's execbuffer");
+		CHECK(drm_killed(DRM_IOCTL_GEM_OPEN, dbuf, sizeof(dbuf)) &&
+		    strchr(dbuf, '!') == NULL,
+		    "the dom0 filter kills a DRM ioctl off its list (GEM_OPEN)");
+		CHECK(drm_killed(DRM_IOCTL_I915_GEM_MMAP_OFFSET, dbuf,
+		    sizeof(dbuf)) && strchr(dbuf, '!') == NULL,
+		    "the dom0 filter kills another i915 ioctl (MMAP_OFFSET)");
 	}
 
 	r = run(probe_app, buf, sizeof(buf));

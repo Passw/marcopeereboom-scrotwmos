@@ -79,9 +79,9 @@ int	fbuf_make(int fd, const struct fbuf_layout *l);
 /*
  * Checks 1 to 5 on a BUF_ADD that passed bus_msg_validate_buf_add, and
  * whose epoch is ep's.  fd is the descriptor that came with it, -1 for
- * none; driver is the exporter dom0's renderer runs on ("i915");
- * fdinfo is the directory of fd's info ("/proc/self/fdinfo").  0 for a
- * buffer dom0 may import, else -1 and *why the failed check, in words.
+ * none; driver is the exporter of the display GPU ("i915"); fdinfo is
+ * the directory of fd's info ("/proc/self/fdinfo").  0 for a buffer dom0
+ * may hand the screen VM, else -1 and *why the failed check, in words.
  * A layout with no size refuses every buffer.
  */
 int	fbuf_check(int fd, const struct bus_buf_add *ba,
@@ -201,9 +201,6 @@ int	fbuf_remove(struct fbuf_sess *fs, uint64_t serial);
  * frame is shown.
  */
 void	fbuf_epoch(struct fbuf_sess *fs, uint64_t epoch, uint64_t n);
-
-/* dom0's renderer changed: the shown buffer set again, whole. */
-void	fbuf_renderer(struct fbuf_sess *fs);
 
 /*
  * A copied frame (FRAME_DAMAGE) was shown in its place: the pending and

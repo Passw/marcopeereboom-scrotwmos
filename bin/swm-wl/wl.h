@@ -93,7 +93,6 @@ struct wlr_xwayland_surface;
 
 struct wl_win;
 struct wlr_surface;
-struct dom0_rec;
 /*
  * The cordoned XWayland window ops.  Real bodies in wl_xwayland.c;
  * no-op bodies in wl_xwayland_stub.c (dom0).  A caller guards each with
@@ -219,14 +218,6 @@ struct wl_output {
 	bool			composited;	/* the screen's frame shown */
 	struct wlr_output_state	*modeset;	/* held for dom0's frame */
 	struct wl_listener	commit;
-#ifdef SWM_TEST_CRASH
-	/* A TEST release's record of its frames (dom0_record.h). */
-	struct dom0_rec		*rec;
-	struct wlr_scene_timer	rtimer;		/* the last frame's */
-	int			rtimer_live;	/* not yet read */
-	int			rtimer_tries;	/* reads too early */
-	struct wl_listener	present;
-#endif
 };
 
 /* Linux evdev keycodes fit in 0..KEY_MAX (0x2FF = 767). */
@@ -391,7 +382,6 @@ void	dom0_lock_cleanup(void);
 
 /* The dom0 lock's line of alerts waiting: redrawn when the count changes. */
 void	dom0_lock_alerts_changed(void);
-void	dom0_lock_redraw(void);
 
 /* --- wl_guru.c ----------------------------------------------------------- */
 
@@ -596,7 +586,6 @@ int	session_bus_end(const char *name);
 bool	ws_accepts_session(struct swm_workspace *, struct bus_session *);
 /* What a session is, for the spawn path that must not enter a VM. */
 int	bus_session_is_vm(const struct bus_session *);
-void	session_bus_renderer_changed(void);
 const char *bus_session_name(const struct bus_session *);
 /* The session a buffer was given to by dom0 (minor 7), or NULL: any other. */
 const struct bus_session *bus_buffer_given(struct wlr_buffer *);

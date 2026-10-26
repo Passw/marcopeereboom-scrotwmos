@@ -6418,19 +6418,41 @@ fail:
 }
 
 /*
- * The screen, each pass of the loop: its start when due -- the screen
- * VM built to run (SCREEN_VM_ON), the shared paths on (the gate, no
- * trip), the monitor not ending.
- * The poll's wait: 1 s, sooner when a start comes due.
+ * The screen, each pass of the loop: its start when due -- the box can
+ * start it (mon_screen_off: a display GPU on i915 with its render node,
+ * the shared paths on, no trip), the monitor not ending.  A box that
+ * cannot is said once a boot, the log's line and the band that names
+ * why, and makes no start: no wait, no backoff band.  The poll's wait:
+ * 1 s, sooner when a start comes due.
  */
 static int
 monitor_screen_tick(void)
 {
+	static int	render = -1, said;
+	struct mon_gfx_gpu gpu;
 	uint64_t	now = (uint64_t)monitor_now_ms(), due;
+	uint32_t	off;
+	char		node[64], why[sizeof(monitor_hang_book.why) + 64];
 	int		on;
 
-	on = !monitor_quit && SCREEN_VM_ON && monitor_hang_gate_ok &&
-	    !monitor_hang_trip.tripped;
+	/* The display GPU's render node, found once: it stays. */
+	if (render == -1) {
+		monitor_gfx_node(&gpu, node, sizeof(node));
+		render = gpu.minor >= 0;
+	}
+	off = mon_screen_off(device_gpu_box(), render, monitor_hang_gate_ok,
+	    monitor_hang_book.why, monitor_hang_trip.tripped, why,
+	    sizeof(why));
+	if (off != 0 && !said && !monitor_quit) {
+		said = 1;
+		warnx("screen: not started: %s; the desktop draws with the "
+		    "CPU", why);
+		/* The trip raised its own band; a dev run raises none. */
+		if (off != MON_SCREEN_OFF_DEV && off != ALERT_GPU_HANGS_OFF)
+			mon_async_raise(&monitor_alerts, off, ALERT_OBJ_NONE,
+			    MON_ASYNC_NAME_NONE, now);
+	}
+	on = !monitor_quit && off == 0;
 	if (mon_screen_due_ms(&monitor_screen, on, now) == 0)
 		monitor_screen_start(now);
 	due = mon_screen_due_ms(&monitor_screen, on, now);
@@ -6499,7 +6521,8 @@ monitor_screen_reaped(pid_t pid, int status)
 	}
 	if (vmm && ran && !monitor_quit)
 		monitor_screen_named(now);
-	if (ran && !monitor_quit)
+	/* After a trip it does not start again: the trip's band says so. */
+	if (ran && !monitor_quit && !monitor_hang_trip.tripped)
 		mon_async_raise(&monitor_alerts, ALERT_SCREEN_ENDED,
 		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
 	return (1);

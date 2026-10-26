@@ -80,7 +80,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=31
+PLAN=33
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -267,10 +267,10 @@ done
 # framebuffer is not its BAR, so it has neither boot_vga nor boot_display:
 # the dom0 names no display GPU and gives no render node out (a glass
 # iGPU has boot_vga; its render node's mode is the glass checklist's).
-for _r in "dom0: the compositor runs under its filter (exec, ptrace, bpf, mounts, namespaces, io_uring refused)" \
+for _r in "dom0: the compositor runs under its filter (exec, ptrace, bpf, mounts, namespaces, io_uring refused; a DRM ioctl off its list kills)" \
     "dom0 init: mounted /dev (devtmpfs,nosuid,noexec)" \
     "dom0 init: no display GPU named" \
-    "dom0: renderer pixman (no GLES2 on the display GPU)" \
+    "dom0: renderer pixman" \
     "dom0: first frame"; do
 	if grep -aqF "$_r" "$LOG" 2>/dev/null; then
 		pass "$_r"
@@ -279,6 +279,31 @@ for _r in "dom0: the compositor runs under its filter (exec, ptrace, bpf, mounts
 		fail "no line: $_r"
 	fi
 done
+# The screen VM (doc/design-gfx-all-vm.md, decision 19): virtio-gpu is
+# no display GPU on i915, so the monitor makes no start, says why once,
+# and raises the band that says so, #08030008; no start fails, so no
+# backoff band (#08030005) and no end band (#08030004).  The compositor
+# drew under its DRM call list: had it made a GPU context or another
+# ioctl off the list, the kernel would have killed it, and the monitor
+# would have said so.
+if grep -aqF "screen: not started: no display GPU on i915" \
+    "$LOG" && grep -aqF "#08030008" "$LOG" &&
+    ! grep -aqE "screen: started|#08030005|#08030004" "$LOG"; then
+	pass "no i915: no screen VM, said once, its band, no start, no backoff"
+else
+	grep -aE 'screen:|#0803' "$LOG" | head -8 | sed 's/^/    /'
+	fail "no i915: the screen VM's start was not refused once, banded"
+fi
+if [ "$(grep -acF "screen: not started:" "$LOG")" -eq 1 ] &&
+    ! grep -aqF "monitor: swm-wl crashed" "$LOG"
+then
+	pass "the screen's refusal said once; swm-wl never crashed (its filter)"
+else
+	grep -aE 'screen: not started|swm-wl crashed' "$LOG" | head -5 |
+	    sed 's/^/    /'
+	fail "the screen's refusal said more than once, or swm-wl crashed"
+fi
+
 # Every exec-failure line a fork of these would leave: autorun's, a
 # spawn's, the search menu's, bar_action's, and a session daemon's exit.
 EXECFAIL="spawn: execvp|: exec '|bar_action: exec|execve failed"
@@ -408,12 +433,15 @@ RC=$?
 	     sed 's/^/    /'; \
 	     fail "a GPU with no driver: no display on simpledrm (rc=$RC)"; }
 
-# No GLES2 on simpledrm either (Mesa here is iris alone): pixman, said.
-grep -aqF "dom0: renderer pixman (no GLES2 on the display GPU)" "$VLOG" &&
-    grep -aqF "dom0: first frame" "$VLOG" \
-	&& pass "simpledrm: the renderer pair took pixman and drew a frame" \
-	|| { grep -a 'dom0:' "$VLOG" | tail -8 | sed 's/^/    /'; \
-	     fail "simpledrm: no pixman pair or no first frame"; }
+# dom0 draws with pixman alone, on simpledrm too, under its DRM call
+# list; no screen VM, said, its band.
+grep -aqF "dom0: renderer pixman" "$VLOG" &&
+    grep -aqF "dom0: first frame" "$VLOG" &&
+    grep -aqF "screen: not started: no display GPU on i915" "$VLOG" &&
+    grep -aqF "#08030008" "$VLOG" \
+	&& pass "simpledrm: pixman drew a frame; no screen VM, its band" \
+	|| { grep -aE 'dom0:|screen:' "$VLOG" | tail -8 | sed 's/^/    /'; \
+	     fail "simpledrm: no pixman frame, or no screen VM refusal"; }
 
 # simpledrm has no cursor plane: no tag, said in the log, and no band,
 # which would take the keys F9 needs below (doc/design-gfx-all-vm.md,

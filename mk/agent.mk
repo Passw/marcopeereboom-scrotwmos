@@ -182,17 +182,11 @@ $(foreach n,$(NAMES),$(eval PATCH_$(n) := $(wildcard $(dir $(PINS))$(n).patch)))
 $(foreach n,$(NAMES),$(if $(PATCH_$(n)),$(eval PSUM_$(n) := patch \
 	$(shell sha256sum $(PATCH_$(n)) | cut -c1-64))))
 
-# The patch's line that dom0's frame depends on, checked in the patched
-# source: an imported buffer that a batch only reads does not wait on its
-# writers, in a binary that defines swm_iris_read_async (swm-wl).  A
+# The patch's line that the screen's frame depends on, checked in the
+# patched source: an imported buffer that a batch only reads does not wait on its
+# writers, in a binary that defines swm_iris_read_async (swm-screen).  A
 # patch made again for a new Mesa that drops it fails here, not on glass.
 IRIS_SUBMIT = src/gallium/drivers/iris/i915/iris_kmd_backend.c
-
-# And for dom0's priority line:
-# each of iris's kernel backends tells swm_iris_priority what its context
-# got, i915's read back, xe's from the create that succeeded.
-IRIS_PRIO = src/gallium/drivers/iris/i915/iris_batch.c \
-	src/gallium/drivers/iris/xe/iris_batch.c
 
 # The same for anv's contexts, made non-persistent (mesa.patch): the work
 # of a killed vmm-gfx goes with it.
@@ -658,12 +652,6 @@ define LIB_SRC
 		    $(SRC)/$(NAME)-$(VER)/$(IRIS_SUBMIT) || \
 		    { echo "agent: mesa: $(IRIS_SUBMIT) lacks the read-async" \
 		    "line (bin/swm-wl/mesa.patch lost it?)" >&2; exit 1; }; \
-		for f in $(IRIS_PRIO); do \
-			grep -q 'swm_iris_priority(priority,' \
-			    $(SRC)/$(NAME)-$(VER)/$$f || \
-			    { echo "agent: mesa: $$f lacks the priority" \
-			    "report (mesa.patch lost it?)" >&2; exit 1; }; \
-		done; \
 		for f in $(ANV_PERSIST); do \
 			grep -q 'I915_CONTEXT_PARAM_PERSISTENCE' \
 			    $(SRC)/$(NAME)-$(VER)/$$f || \
@@ -902,6 +890,64 @@ all: $(STACK)
 	    { echo "agent: no wayland-scanner in the prefix" >&2; exit 1; }
 	@echo "agent: dom0 static stack built at $(PREFIX)"
 
+# --- wlroots again, for swm-wl: no renderer, no allocator --------------------
+
+# The patched source as the stack built it, built again with no renderer
+# and no allocator named: wlroots
+# then builds pixman, dumb buffers and shared memory alone, which it
+# always builds, and no EGL, GBM or GLES2, so nothing of Mesa's.
+# Installed in a prefix of its own, which swm-wl's static link reads
+# before the stack's (bin/swm-wl/Makefile); the agent and swm-screen keep
+# the stack's GLES2 wlroots.  Its pkg-config file and its config.h are
+# held to that: no EGL, GBM or GLES2 named, no renderer on.  The recipe
+# and the options are its want.
+WLR_PIX = $(OUT)/wlr-pixman
+WLR_PIX_PREFIX = $(WLR_PIX)/prefix
+WLR_PIX_WANT = $(WLR_PIX)/.want
+OPT_wlroots_pixman = $(filter-out -Drenderers=% -Dallocators=%,\
+	$(OPT_wlroots)) -Drenderers=[] -Dallocators=[]
+WLR_PIX_CONFIG = $(WLR_PIX_PREFIX)/include/wlroots-$(basename \
+	$(VER_wlroots))/wlr/config.h
+define WLR_PIX_BUILD
+	rm -rf $(WLR_PIX)/build $(WLR_PIX_PREFIX) $@
+	mkdir -p $(WLR_PIX)
+	@echo "agent: building wlroots for swm-wl: no renderer, no allocator"
+	@meson setup $(WLR_PIX)/build $(SRC)/wlroots-$(VER_wlroots) \
+	    $(subst --prefix=$(PREFIX),--prefix=$(WLR_PIX_PREFIX),$(COMMON)) \
+	    $(OPT_wlroots_pixman) > $(WLR_PIX)/setup.log 2>&1 || \
+	    { echo "agent: meson setup of swm-wl's wlroots failed: see" \
+	    "$(WLR_PIX)/setup.log" >&2; exit 1; }
+	@ninja -C $(WLR_PIX)/build > $(WLR_PIX)/build.log 2>&1 && \
+	    ninja -C $(WLR_PIX)/build install >> $(WLR_PIX)/build.log 2>&1 || \
+	    { echo "agent: swm-wl's wlroots failed: see" \
+	    "$(WLR_PIX)/build.log" >&2; exit 1; }
+	@! grep -E '^(Requires|Libs)' \
+	    $(WLR_PIX_PREFIX)/lib/pkgconfig/wlroots-*.pc | \
+	    grep -qiE 'egl|gbm|glesv2' || \
+	    { echo "agent: swm-wl's wlroots names EGL, GBM or GLES2" >&2; \
+	    exit 1; }
+	@grep -q 'define WLR_HAS_GLES2_RENDERER 0' $(WLR_PIX_CONFIG) && \
+	    grep -q 'define WLR_HAS_GBM_ALLOCATOR 0' $(WLR_PIX_CONFIG) || \
+	    { echo "agent: swm-wl's wlroots has GLES2 or GBM on" \
+	    "($(WLR_PIX_CONFIG))" >&2; exit 1; }
+	cp $(WLR_PIX_WANT) $@
+endef
+WLR_PIX_SUM := $(shell printf '%s' '$(subst ','\'',$(value WLR_PIX_BUILD) \
+	$(OPT_wlroots_pixman) $(COMMON) $(CFLAGS))' | sha256sum | \
+	cut -c1-16)
+
+$(WLR_PIX_WANT): agent-want
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(WLR_PIX_SUM)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(WLR_PIX_SUM)' > $@
+
+$(WLR_PIX)/.stamp: $(OUT)/wlroots.stamp $(WLR_PIX_WANT)
+	$(WLR_PIX_BUILD)
+wlr-pixman: $(WLR_PIX)/.stamp
+ifneq ($(filter wlroots,$(NAMES)),)
+all: $(WLR_PIX)/.stamp
+endif
+
 # --- virglrenderer again, for the gfx VM's vmm-gfx ---------------------------
 
 # The patched source as the stack built it, built again with the gfx VM's
@@ -1022,6 +1068,6 @@ $(FUZZ_V)/gfxvm.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
 fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp \
     $(FUZZ_V)/gfxvm.stamp
 
-.PHONY: all agent-tools agent-want agent-gone fuzz-virgl gfxvm-virgl nctx-mesa \
+.PHONY: all agent-tools agent-want agent-gone fuzz-virgl gfxvm-virgl wlr-pixman nctx-mesa \
     nctx-shaders clc-host
 .DELETE_ON_ERROR:

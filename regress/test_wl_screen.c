@@ -128,6 +128,15 @@ privsep_screen_scene(const char *const *names, size_t n)
 	return (0);
 }
 
+/* The sessions told the screen's drawing changed: how many times. */
+static int	offer_calls;
+
+void
+session_bus_offer_changed(void)
+{
+	offer_calls++;
+}
+
 /* Step 2's allow list: the one buffer the test says dom0 gave. */
 static struct wlr_buffer	*given;
 
@@ -851,9 +860,9 @@ test_frames(void)
 {
 	struct wlr_scene_rect	*r;
 	struct bus_msg		 m, last;
-	uint64_t		 t[64], s1, s2, s3, seq;
+	uint64_t		 t[64], s1, s2, s3, seq, mod[8];
 	uint32_t		 res, type;
-	int			 n, nfd, k1 = -1, k2 = -1, buf;
+	int			 n, nfd, k1 = -1, k2 = -1, buf, calls;
 	float			 red[4] = { 1, 0, 0, 1 };
 
 	if (render < 0) {
@@ -867,9 +876,17 @@ test_frames(void)
 	if (fo.frame_pending)
 		fo_flip();
 	fo_tests = fo_commits = fo_waited = 0;
+	calls = offer_calls;
+	check(!screen_draws(), "up, no frame yet: the sessions copy "
+	    "(decision 19)");
 
 	/* The first frame: tested, committed at once, its wait signaled. */
 	s1 = scr_add(DRM_FORMAT_MOD_LINEAR, &k1);
+	check(screen_draws() && offer_calls == calls + 1,
+	    "its first BUF_ADD: it draws, the sessions told once");
+	check(screen_modifiers(mod, 8) == 2 && mod[0] ==
+	    DRM_FORMAT_MOD_LINEAR && mod[1] == I915_FORMAT_MOD_X_TILED,
+	    "the sessions' modifiers: the output's, LINEAR and X");
 	scr_frame(s1);
 	check(fo_tests == 1 && fo_commits == 1 &&
 	    buf_ino(fo_committed) == fd_ino(k1) && screen_shows(&fo),
@@ -955,6 +972,8 @@ test_frames(void)
 	n = scr_drain(t, 64, NULL);
 	check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
 	    "LINEAR refused too: the scene draws the output, no SCENE");
+	check(!screen_draws() && offer_calls == calls + 2,
+	    "ended for the output: every session copies, told once");
 	fo_refuse[0] = fo_refuse[1] = DRM_FORMAT_MOD_INVALID;
 	wlr_scene_node_destroy(&r->node);
 	(void)close(k1);

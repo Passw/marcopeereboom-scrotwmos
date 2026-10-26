@@ -18,7 +18,7 @@
 
 #
 # test_vm_dmabuf.sh -- a VM's frames as dma-bufs, end to end
-# (doc/design-vm-frames.md): the tree's swm-wl, headless, GLES2 on the box's Intel display GPU, its
+# (doc/design-vm-frames.md): the tree's swm-wl, headless, its
 # monitor root (sudo -n); one VM on the path the monitor picks, its
 # vmm-gfx the musl one the monitor finds in the tree
 # (build/vmm-gfx/vmm-gfx); the guest the agent's own, its root a volume
@@ -27,6 +27,11 @@
 # as PID 1 on a kernel with pci-stub: a VM it gives none (-G none), or a
 # vmm-gfx it may not run, the script says and skips.  make
 # check-vm-dmabuf runs it with FAIL_ON_SKIP=1, so there a skip fails.
+# dom0 draws with pixman alone, which imports no GPU buffer: a VM's frames
+# reach dom0's output as dma-bufs only through the screen VM
+# (doc/design-gfx-all-vm.md, decision 19), which a run that is not PID 1
+# never starts.  With dom0 saying no screen VM draws the desktop, the
+# legs after the launch stand skipped, said: the booted box's.
 #
 #   1. The VM launched through the monitor, its vmm-gfx given -F, the
 #      frame channel's end.
@@ -233,6 +238,10 @@ else
 fi
 
 # 2 and 3. The offer and the guest's answer.
+if grep -q 'sessions copy their frames (no screen VM draws the desktop)' \
+    "$LOG"; then
+	skip_rest "no screen VM draws the desktop: dom0 offers no modifier"
+fi
 if wait_lines_above "$LOG" 'session vm1: its frames may come as dma-bufs' \
     0 300; then
 	pass "dom0 offers the VM modifiers"

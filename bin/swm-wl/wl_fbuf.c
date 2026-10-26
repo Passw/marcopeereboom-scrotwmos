@@ -526,15 +526,6 @@ fbuf_epoch(struct fbuf_sess *fs, uint64_t epoch, uint64_t n)
 }
 
 void
-fbuf_renderer(struct fbuf_sess *fs)
-{
-	struct fbuf_slot	*s = fbuf_in(fs, FBUF_SHOWN);
-
-	if (s != NULL)
-		fs->ops->show(s->h, NULL, 0);
-}
-
-void
 fbuf_copied(struct fbuf_sess *fs)
 {
 	size_t	i;

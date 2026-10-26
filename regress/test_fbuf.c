@@ -439,12 +439,8 @@ states(void)
 	    owed(&fs, 1, 0), "the shown 4 framed again: pending 1 released, "
 	    "4 damaged again, no new lock");
 
-	/* A renderer change: the shown one set again, whole. */
+	/* 2 framed, not ready: pending. */
 	(void)fbuf_frame(&fs, 2, NULL, 0, 0);
-	fbuf_renderer(&fs);
-	check(b[4].shown == 3 && b[4].whole && b[2].watched == 1 &&
-	    b[2].shown == 1, "a renderer change: 4 set again whole, pending "
-	    "2 stays pending");
 
 	/* BUF_REMOVE: pending freed, no release; shown kept until replaced. */
 	check(fbuf_remove(&fs, 2) == 0 && b[2].freed && owed(&fs, 0, 0),

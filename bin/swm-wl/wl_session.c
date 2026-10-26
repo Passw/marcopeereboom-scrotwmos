@@ -55,11 +55,9 @@
 
 #include <drm_fourcc.h>
 #include <i915_drm.h>
-#include <linux/udmabuf.h>
 #include <xf86drm.h>
 #include <sys/ioctl.h>
 #include <wlr/interfaces/wlr_buffer.h>
-#include <wlr/render/gles2.h>
 #include <wlr/types/wlr_buffer.h>
 
 /* --- constants ----------------------------------------------------------- */
@@ -83,18 +81,14 @@
 
 /*
  * Custom wlr_buffer that wraps a pointer into the shared memory region.
- * pixman reads its pixels via begin_data_ptr_access.  A container
- * session's window also offers the same pixels as a dma-buf: the
- * region's udmabuf at the window's offset, which GLES2 imports once and
- * samples in place, with no upload.
+ * pixman reads its pixels via begin_data_ptr_access; the screen VM gets
+ * a copy of them (wl_screen.c, decision 6).
  */
 struct bus_pixel_buffer {
 	struct wlr_buffer	base;
 	void			*data;		/* into SHM mmap */
 	size_t			stride;
 	uint32_t		format;		/* DRM_FORMAT_* */
-	int			dmabuf_fd;	/* bs's udmabuf, or -1 */
-	uint32_t		offset;		/* data's, in the region */
 	uint32_t		gen;		/* the region's */
 };
 
@@ -130,30 +124,8 @@ bus_pbuf_end_data_ptr_access(struct wlr_buffer *buffer)
 	(void)buffer;
 }
 
-static bool
-bus_pbuf_get_dmabuf(struct wlr_buffer *buffer,
-    struct wlr_dmabuf_attributes *attribs)
-{
-	struct bus_pixel_buffer	*pb;
-
-	pb = wl_container_of(buffer, pb, base);
-	if (pb->dmabuf_fd < 0)
-		return (false);
-	memset(attribs, 0, sizeof(*attribs));
-	attribs->width = buffer->width;
-	attribs->height = buffer->height;
-	attribs->format = pb->format;
-	attribs->modifier = DRM_FORMAT_MOD_LINEAR;
-	attribs->n_planes = 1;
-	attribs->offset[0] = pb->offset;
-	attribs->stride[0] = (uint32_t)pb->stride;
-	attribs->fd[0] = pb->dmabuf_fd;
-	return (true);
-}
-
 static const struct wlr_buffer_impl bus_pbuf_impl = {
 	.destroy = bus_pbuf_destroy,
-	.get_dmabuf = bus_pbuf_get_dmabuf,
 	.begin_data_ptr_access = bus_pbuf_begin_data_ptr_access,
 	.end_data_ptr_access = bus_pbuf_end_data_ptr_access,
 };
@@ -171,7 +143,6 @@ bus_pbuf_create(void *data, uint32_t width, uint32_t height, uint32_t format,
 	pb->data = data;
 	pb->stride = stride > 0 ? stride : (size_t)width * BUS_BYTES_PER_PIXEL;
 	pb->format = format;
-	pb->dmabuf_fd = -1;
 	wlr_buffer_init(&pb->base, &bus_pbuf_impl, (int)width, (int)height);
 	return (pb);
 }
@@ -205,12 +176,8 @@ struct bus_session {
 
 	int			 bus_fd;
 	int			 shm_fd;
-	int			 udmabuf_fd;	/* the region, a dma-buf */
-	bool			 udmabuf_tried;	/* for this renderer */
-	int			 dmabuf_refused; /* imports refused */
 	uint32_t		 shm_gen;	/* bumped a region */
 	bool			 said_reuse;
-	bool			 said_upload;
 	uint32_t		 surface_count;
 
 	/* Frames as dma-bufs: the last BUF_FORMATS, the buffers dom0 holds. */
@@ -359,27 +326,6 @@ wl_win_is_bus(struct wl_win *ww)
  * Must be called before unmapping SHM so the scene graph does
  * not dereference dangling pointers into the old region.
  */
-/*
- * A buffer borrows its session's udmabuf: it stops offering it before
- * the udmabuf can close, and is a data pointer alone from then on.
- */
-static void
-bus_pbuf_unoffer(struct wlr_buffer *buffer)
-{
-	struct bus_pixel_buffer	*pb;
-
-	pb = wl_container_of(buffer, pb, base);
-	pb->dmabuf_fd = -1;
-}
-
-/* A window's buffer let go of: no longer offering the udmabuf first. */
-static void
-bus_pbuf_drop(struct wlr_buffer *buffer)
-{
-	bus_pbuf_unoffer(buffer);
-	wlr_buffer_drop(buffer);
-}
-
 static void
 bus_session_invalidate_buffers(struct bus_session *bs)
 {
@@ -393,80 +339,12 @@ bus_session_invalidate_buffers(struct bus_session *bs)
 		if (ww->bus_session != bs)
 			continue;
 		if (ww->bus_buffer != NULL) {
-			bus_pbuf_drop(ww->bus_buffer);
+			wlr_buffer_drop(ww->bus_buffer);
 			ww->bus_buffer = NULL;
 		}
 		if (ww->bus_scene_buf != NULL)
 			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
 	}
-}
-
-/* Why a session's windows are uploaded, once a session. */
-static void
-bus_say_upload(struct bus_session *bs, const char *why)
-{
-	if (bs->said_upload)
-		return;
-	bs->said_upload = true;
-	warnx("session %s: windows uploaded: %s", bs->name, why);
-}
-
-/*
- * The whole region as one dma-buf (udmabuf), for a container session
- * under GLES2, made the first time a window would use it: the renderer
- * then samples each window where the session wrote it.  udmabuf pins
- * the region's 64 MiB, charged to dom0, so pixman never makes one, and
- * a session has one region (bus_session_msg).  udmabuf wants the region
- * shrink-sealed and refuses one sealed against writes: a VM's window is
- * (the VMM's rule that the compositor cannot write guest memory), so a
- * VM gets none and its windows are uploaded.
- */
-static void
-bus_udmabuf(struct bus_session *bs)
-{
-	struct udmabuf_create	 c;
-	long			 pg;
-	int			 dev;
-
-	if (bs->udmabuf_tried)
-		return;
-	bs->udmabuf_tried = true;
-	if (bus_session_is_vm(bs)) {
-		bus_say_upload(bs, "a VM's window is sealed against writes");
-		return;
-	}
-	pg = sysconf(_SC_PAGESIZE);
-	if (pg <= 0 || bs->shm_size % (size_t)pg != 0) {
-		bus_say_upload(bs, "its region is not whole pages");
-		return;
-	}
-	if ((dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC)) < 0) {
-		bus_say_upload(bs, strerror(errno));
-		return;
-	}
-	memset(&c, 0, sizeof(c));
-	c.memfd = (uint32_t)bs->shm_fd;
-	c.flags = UDMABUF_FLAGS_CLOEXEC;
-	c.offset = 0;
-	c.size = bs->shm_size;
-	bs->udmabuf_fd = ioctl(dev, UDMABUF_CREATE, &c);
-	if (bs->udmabuf_fd < 0)
-		bus_say_upload(bs, strerror(errno));
-	else
-		warnx("session %s: its region is a udmabuf, windows sampled "
-		    "in place", bs->name);
-	(void)close(dev);
-}
-
-/* The region's dma-buf goes with the region. */
-static void
-bus_udmabuf_close(struct bus_session *bs)
-{
-	if (bs->udmabuf_fd >= 0) {
-		(void)close(bs->udmabuf_fd);
-		bs->udmabuf_fd = -1;
-	}
-	bs->udmabuf_tried = false;
 }
 
 static int
@@ -537,7 +415,6 @@ handle_shm_create(struct bus_session *bs, struct bus_msg *msg, int fd)
 	/* Unmap previous region if any. */
 	if (bs->shm_base != NULL && bs->shm_base != MAP_FAILED)
 		munmap(bs->shm_base, bs->shm_size);
-	bus_udmabuf_close(bs);
 	if (bs->shm_fd >= 0)
 		close(bs->shm_fd);
 
@@ -1056,7 +933,7 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
 		return;
 
 	if (ww->bus_buffer != NULL)
-		bus_pbuf_drop(ww->bus_buffer);
+		wlr_buffer_drop(ww->bus_buffer);
 	ww->bus_buffer = &pb->base;
 
 	/* Set damage region and update scene buffer. */
@@ -1076,21 +953,9 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
 }
 
 /*
- * Offer a window's buffer as the region's dma-buf at offset, once the
- * renderer has imported it: wlroots draws nothing for a buffer whose
- * dma-buf it cannot import (it does not fall back to the pixels), so a
- * refused import leaves the buffer to be uploaded.  The import stays on
- * the buffer for the frames after.
- */
-#define BUS_DMABUF_REFUSALS	3	/* imports refused, then uploads */
-
-/*
- * Whether the GPU sees what the CPU wrote to a session's region without a
- * flush.  The session writes it through the CPU's caches and flushes
- * nothing; an i915 part with an LLC shares the cache and sees it, one
- * without (MTL and after) reads memory and shows old pixels (measured on
- * an MTL part: stale samples, none after clflush).  Asked once a
- * renderer; -1 not asked.
+ * Whether the display GPU shares the CPU's last-level cache (LLC): one
+ * without (MTL and after) reads memory, not the CPU's cache.  Asked
+ * once; -1 not asked.
  */
 static int	gpu_coherent = -1;
 
@@ -1105,6 +970,30 @@ static int	gpu_coherent = -1;
  */
 #define BUS_ASYNC_NO_LLC	1
 
+/*
+ * dom0's own file of the display GPU's render node, opened once: for the
+ * buffers it makes sessions (fbuf_make) and its reads of the GPU.  dom0
+ * draws with pixman, which holds no DRM file.  -1, none.
+ */
+static int
+bus_render_fd(void)
+{
+	static int	 fd = -2;
+	char		*name;
+	int		 card;
+
+	if (fd != -2)
+		return (fd);
+	fd = -1;
+	if ((card = wlr_backend_get_drm_fd(backend)) < 0 ||
+	    (name = drmGetRenderDeviceNameFromFd(card)) == NULL)
+		return (-1);
+	if ((fd = open(name, O_RDWR | O_CLOEXEC)) < 0)
+		warn("dom0: %s, dom0's render node file", name);
+	free(name);
+	return (fd);
+}
+
 static int
 bus_gpu_coherent(void)
 {
@@ -1114,7 +1003,7 @@ bus_gpu_coherent(void)
 
 	if (gpu_coherent != -1)
 		return (gpu_coherent);
-	fd = wlr_renderer_get_drm_fd(renderer);
+	fd = bus_render_fd();
 	if (fd >= 0 && (v = drmGetVersion(fd)) != NULL) {
 		if (v->name != NULL && strcmp(v->name, "i915") == 0) {
 			memset(&gp, 0, sizeof(gp));
@@ -1129,49 +1018,15 @@ bus_gpu_coherent(void)
 	return (gpu_coherent);
 }
 
-static void
-bus_pbuf_offer_dmabuf(struct bus_session *bs, struct bus_pixel_buffer *pb,
-    size_t offset)
-{
-	struct wlr_texture	*t;
-
-	if (!wlr_renderer_is_gles2(renderer) ||
-	    bs->dmabuf_refused >= BUS_DMABUF_REFUSALS || pb->stride % 4 != 0)
-		return;
-	if (!bus_gpu_coherent()) {
-		bus_say_upload(bs, "the GPU does not see the CPU's writes "
-		    "unflushed (no LLC)");
-		return;
-	}
-	bus_udmabuf(bs);
-	if (bs->udmabuf_fd < 0)
-		return;
-	pb->dmabuf_fd = bs->udmabuf_fd;
-	pb->offset = (uint32_t)offset;
-	if ((t = wlr_texture_from_buffer(renderer, &pb->base)) == NULL) {
-		pb->dmabuf_fd = -1;
-		if (++bs->dmabuf_refused == 1)
-			warnx("session %s: a window's dma-buf was not imported "
-			    "(%dx%d at %zu, stride %zu); uploaded", bs->name,
-			    pb->base.width, pb->base.height, offset,
-			    pb->stride);
-		if (bs->dmabuf_refused == BUS_DMABUF_REFUSALS)
-			bus_say_upload(bs, "its dma-bufs were not imported");
-		return;
-	}
-	wlr_texture_destroy(t);
-}
-
 /* --- a session's frames as dma-bufs (doc/design-containers-gpu.md) -------- */
 
 /*
  * A session's frame buffer, taken at BUF_ADD: the session's own GPU
  * memory, every plane in the one fd, which dom0 owns and the destroy
- * closes.  It is not a bus_pixel_buffer, whose fd is borrowed (its
- * unoffer forgets it with no close): nothing of that buffer's touches
- * this one.  It has no data pointer, so pixman never draws it; dom0
- * offers modifiers only on GLES2.  The scene may hold it past its
- * session: its destroy touches nothing of the session's.
+ * closes.  It has no data pointer, so pixman never draws it: dom0
+ * offers modifiers only while the screen VM draws the desktop.  The
+ * scene may hold it past its session: its destroy touches nothing of
+ * the session's.
  */
 struct bus_frame_buffer {
 	struct wl_dmabuf		 d;	/* first: its destroy frees */
@@ -1331,7 +1186,7 @@ bus_fb_show(void *h, const struct bus_buf_rect *r, size_t n)
 		wlr_scene_node_set_position(&ww->bus_scene_buf->node,
 		    gx - ww->w.g.x, gy - ww->w.g.y);
 		if (ww->bus_buffer != NULL) {
-			bus_pbuf_drop(ww->bus_buffer);
+			wlr_buffer_drop(ww->bus_buffer);
 			ww->bus_buffer = NULL;
 		}
 		box.x = gx;
@@ -1389,10 +1244,10 @@ static const struct fbuf_ops bus_fb_ops = {
 };
 
 /*
- * What dom0 offers a session of minor 6 at a size: the modifiers its
- * renderer imports XRGB8888 with and its own layout knows
- * (fbuf_layout_of), each with that layout (check 5), or none and why.
- * Made once a size and renderer, for every session.  Only i915: xe and
+ * What dom0 offers a session of minor 6 at a size: while the screen VM
+ * draws the desktop, the modifiers of its outputs that dom0's own layout
+ * knows (fbuf_layout_of), each with that layout (check 5), or none and
+ * why.  Made once a size and screen, for every session.  Only i915: xe and
  * amdgpu name every dma-buf "drm" (check 2), and dom0 makes its given
  * buffers with i915's own call.  Only the uncompressed modifiers
  * (decision 4).
@@ -1407,17 +1262,18 @@ static struct {
 static const char *
 bus_buf_offer_make(void)
 {
-	const struct wlr_drm_format_set	*set;
-	const struct wlr_drm_format	*f;
-	drmVersionPtr			 v;
-	struct stat			 st;
-	char				*node;
-	size_t				 i;
-	int				 fd, i915;
+	uint64_t		 mod[BUS_BUF_MODIFIERS];
+	drmVersionPtr		 v;
+	struct stat		 st;
+	char			*node;
+	size_t			 i, n;
+	int			 fd, i915;
 
-	if (!wlr_renderer_is_gles2(renderer))
-		return ("pixman");
-	fd = wlr_renderer_get_drm_fd(renderer);
+	/* dom0's pixman draws no GPU buffer: the screen VM draws them. */
+	if (!screen_draws())
+		return ("no screen VM draws the desktop");
+	if ((fd = bus_render_fd()) < 0)
+		return ("no render node");
 	if ((node = drmGetRenderDeviceNameFromFd(fd)) != NULL) {
 		if (stat(node, &st) == 0)
 			buf_offer.rdev = (uint64_t)st.st_rdev;
@@ -1433,16 +1289,14 @@ bus_buf_offer_make(void)
 		return ("not i915: its dma-bufs do not name their exporter");
 	if (!bus_gpu_coherent() && !BUS_ASYNC_NO_LLC)
 		return ("no LLC, and no kernel to keep its reads async");
-	set = wlr_renderer_get_texture_formats(renderer, WLR_BUFFER_CAP_DMABUF);
-	if (set == NULL ||
-	    (f = wlr_drm_format_set_get(set, DRM_FORMAT_XRGB8888)) == NULL)
-		return ("no XRGB8888 import");
-	for (i = 0; i < f->len && buf_offer.ep.n < BUS_BUF_MODIFIERS; i++)
-		if (fbuf_layout_of(buf_offer.width, buf_offer.height,
-		    f->modifiers[i], &buf_offer.ep.l[buf_offer.ep.n]) == 0)
+	/* The screen's outputs' modifiers (decision 20), dom0's layouts. */
+	n = screen_modifiers(mod, BUS_BUF_MODIFIERS);
+	for (i = 0; i < n && buf_offer.ep.n < BUS_BUF_MODIFIERS; i++)
+		if (fbuf_layout_of(buf_offer.width, buf_offer.height, mod[i],
+		    &buf_offer.ep.l[buf_offer.ep.n]) == 0)
 			buf_offer.ep.n++;
 	if (buf_offer.ep.n == 0)
-		return ("no modifier dom0 both makes and imports");
+		return ("no modifier dom0 both makes and the screen shows");
 	return (NULL);
 }
 
@@ -1510,14 +1364,16 @@ bus_buf_refuse(struct bus_session *bs, const char *why)
 }
 
 /*
- * Checks 1 to 6 on fd, ba's descriptor, its source the bus or a VM's
- * frame channel, each a refusal; then held.  fd is taken.
+ * Checks 1 to 5 on fd, ba's descriptor, its source the bus or a VM's
+ * frame channel, each a refusal; then held.  fd is taken.  Check 6, the
+ * import, is the screen VM's vmm-gfx's: dom0's pixman imports no GPU
+ * buffer, and one the screen's vmm-gfx refuses stays out of its SCENE
+ * (wl_screen.c).
  */
 static void
 bus_buf_take(struct bus_session *bs, const struct bus_buf_add *ba, int fd)
 {
 	struct bus_frame_buffer		*fb;
-	struct wlr_texture		*t;
 	const char			*why;
 
 	if (fbuf_check(fd, ba, &bs->buf_ep, "i915", "/proc/self/fdinfo",
@@ -1531,13 +1387,6 @@ bus_buf_take(struct bus_session *bs, const struct bus_buf_add *ba, int fd)
 		warnx("session %s: a buffer closed: no memory", bs->name);
 		return;
 	}
-	/* 6: it imports.  The import stays on the buffer for its frames. */
-	if ((t = wlr_texture_from_buffer(renderer, &fb->d.base)) == NULL) {
-		wlr_buffer_drop(&fb->d.base);
-		bus_buf_refuse(bs, "not imported");
-		return;
-	}
-	wlr_texture_destroy(t);
 	if (fbuf_add(&bs->fbuf, ba->serial, ba->width, ba->height, fb) != 0)
 		wlr_buffer_drop(&fb->d.base);
 }
@@ -1596,7 +1445,7 @@ bus_buf_capped(struct bus_session *bs)
 /*
  * One buffer of the epoch at the size and the modifier picked, made by
  * dom0 itself in that modifier's layout (fbuf_make: a new GEM object on
- * the renderer's DRM file, exported as it is made), held as a serial
+ * dom0's render node file, exported as it is made), held as a serial
  * above every one before (fbuf_admit, fbuf_add), its fd kept to count
  * (fbuf_give) and given (BUF_GIVE).  0, or -1: none made.
  */
@@ -1615,7 +1464,7 @@ bus_buf_give_one(struct bus_session *bs)
 		if (bs->buf_ep.l[i].modifier == bs->buf_pick)
 			l = &bs->buf_ep.l[i];
 	if (l == NULL ||
-	    (fd = fbuf_make(wlr_renderer_get_drm_fd(renderer), l)) < 0)
+	    (fd = fbuf_make(bus_render_fd(), l)) < 0)
 		return (-1);
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_BUF_GIVE;
@@ -2076,9 +1925,7 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		/*
 		 * One buffer a window: the last one again while the window
 		 * sits where it did, in the same region at the same stride.
-		 * Setting it again marks the window damaged; GLES2 keeps
-		 * its dma-buf import on the buffer, so a frame costs no
-		 * upload.
+		 * Setting it again marks the window damaged.
 		 */
 		if (ww->bus_buffer != NULL) {
 			wpb = wl_container_of(ww->bus_buffer, wpb, base);
@@ -2089,9 +1936,7 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 				if (!bs->said_reuse) {
 					bs->said_reuse = true;
 					warnx("session %s: a window's buffer "
-					    "reused%s", bs->name,
-					    wpb->dmabuf_fd >= 0 ?
-					    ", sampled in place" : "");
+					    "reused", bs->name);
 				}
 				wlr_scene_buffer_set_buffer(ww->bus_scene_buf,
 				    &wpb->base);
@@ -2104,23 +1949,22 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		if (wpb == NULL) {
 			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
 			if (ww->bus_buffer != NULL) {
-				bus_pbuf_drop(ww->bus_buffer);
+				wlr_buffer_drop(ww->bus_buffer);
 				ww->bus_buffer = NULL;
 			}
 			continue;
 		}
 		wpb->gen = bs->shm_gen;
-		bus_pbuf_offer_dmabuf(bs, wpb, off);
 
 		wlr_scene_buffer_set_buffer(ww->bus_scene_buf, &wpb->base);
 		/*
 		 * Keep ours until the next frame replaces it, as the damage
 		 * path does: the scene lets go of a buffer once it is a
-		 * texture, and a texture dies with its renderer (the dom0
-		 * replaces a lost one); the buffer is what draws it again.
+		 * texture, and the screen copies a window's pixels from
+		 * the buffer (wl_screen.c).
 		 */
 		if (ww->bus_buffer != NULL)
-			bus_pbuf_drop(ww->bus_buffer);
+			wlr_buffer_drop(ww->bus_buffer);
 		ww->bus_buffer = &wpb->base;
 	}
 }
@@ -2241,7 +2085,7 @@ handle_surface_resize(struct bus_session *bs, struct bus_msg *msg)
 
 	/* Drop old buffer — next DAMAGE will create a correctly-sized one. */
 	if (ww->bus_buffer != NULL) {
-		bus_pbuf_drop(ww->bus_buffer);
+		wlr_buffer_drop(ww->bus_buffer);
 		ww->bus_buffer = NULL;
 		wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
 	}
@@ -2300,7 +2144,7 @@ bus_surface_teardown(struct wl_win *ww)
 
 	/* Destroy scene nodes. */
 	if (ww->bus_buffer != NULL) {
-		bus_pbuf_drop(ww->bus_buffer);
+		wlr_buffer_drop(ww->bus_buffer);
 		ww->bus_buffer = NULL;
 	}
 	if (ww->scene_tree != NULL) {
@@ -2518,11 +2362,8 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	if (msg->hdr.type == BUS_MSG_BUF_ADD)
 		return (handle_buf_add(bs, msg, shm_fd));
 	if (msg->hdr.type == BUS_MSG_SHM_CREATE) {
-		/*
-		 * One region a session (scrotwmd sends one, a VM's comes
-		 * from its VMM): each would be pinned and charged to dom0
-		 * under GLES2 (bus_udmabuf).
-		 */
+		/* One region a session (scrotwmd sends one, a VM's comes
+		 * from its VMM). */
 		if (bs->shm_base != NULL) {
 			warnx("session %s: a second region, refused", bs->name);
 			if (shm_fd >= 0)
@@ -3130,37 +2971,22 @@ session_bus_end(const char *name)
 }
 
 /*
- * The renderer changed (the dom0 replaced it): an import was the old
- * renderer's, and pixman pins nothing.  Every window's buffer stops
- * offering its dma-buf and is made again on its next frame, imported
- * once more if the new renderer is GLES2; until then its pixels draw it.
+ * Whether the screen VM draws the sessions' buffers changed (wl_screen.c,
+ * screen_draws): every session is offered again, modifiers while it
+ * does, n 0 -- copy mode, every buffer freed -- while it does not
+ * (doc/design-gfx-all-vm.md, decisions 12 and 19).  A VM whose vmm-gfx
+ * ended keeps its shown buffer only while the screen draws it.
  */
 void
-session_bus_renderer_changed(void)
+session_bus_offer_changed(void)
 {
 	struct bus_session	*bs;
-	struct swm_win		*w;
-	struct wl_win		*ww;
 
-	TAILQ_FOREACH(w, &wscr.base.managed, manage_entry) {
-		ww = WL_WIN(w);
-		if (ww->bus_session == NULL || ww->bus_buffer == NULL)
-			continue;
-		bus_pbuf_unoffer(ww->bus_buffer);
-	}
-	gpu_coherent = -1;
 	buf_offer.valid = 0;
 	wl_list_for_each(bs, &bus_sessions, link) {
-		bus_udmabuf_close(bs);
-		bs->dmabuf_refused = 0;
-		bs->shm_gen++;
-		/* A dead vmm-gfx's kept buffer stays on GLES2 alone. */
 		if (bs->gfx_ended)
 			bs->epoch_owed = true;
-		/* n 0 on pixman frees them first: none set again. */
 		bus_session_send_buf_formats(bs);
-		if (!bs->formats_owed)
-			fbuf_renderer(&bs->fbuf);
 	}
 }
 
@@ -3233,7 +3059,7 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
  * has no node of dom0's, its device stands for dom0's GPU.  The
  * epoch's buffers go as the state table says (wl_fbuf.h): with n 0 all
  * of them, else all but the shown; a VM whose vmm-gfx ended keeps its
- * shown one too, on GLES2, which can show it.  To a session dom0 gives
+ * shown one too, while the screen VM draws it.  To a session dom0 gives
  * to (minor 7), no modifiers when it keeps too many of them
  * (bus_buf_capped) or the epoch before could not be made (buf_nomem);
  * the buffers owed of the old epoch are owed no more.
@@ -3286,7 +3112,7 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	bs->gives_owed = 0;
 	bs->buf_nomem = false;
 	fbuf_epoch(&bs->fbuf, ep.epoch, ep.n > 0 || (bs->gfx_ended &&
-	    wlr_renderer_is_gles2(renderer)) ? 1 : 0);
+	    screen_draws()) ? 1 : 0);
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_BUF_FORMATS;
@@ -3438,11 +3264,6 @@ bus_session_destroy(struct bus_session *bs)
 			warnx("session %s: destroy failed", bs->name);
 	}
 
-	/*
-	 * All surfaces already destroyed above: their pixel buffers are let
-	 * go of and offer no udmabuf.  One a scanout or a texture still
-	 * locks reads the pinned pages, not this mapping.
-	 */
 	/* Its frame channel, then its buffers; the scene may keep one. */
 	bus_fchan_close(bs);
 	fbuf_gone(&bs->fbuf);
@@ -3456,7 +3277,6 @@ bus_session_destroy(struct bus_session *bs)
 	}
 	if (bs->shm_base != NULL && bs->shm_base != MAP_FAILED)
 		munmap(bs->shm_base, bs->shm_size);
-	bus_udmabuf_close(bs);
 	if (bs->shm_fd >= 0)
 		close(bs->shm_fd);
 	if (bs->bus_fd >= 0)
@@ -3548,7 +3368,6 @@ session_bus_launch(struct swm_session *ss)
 	strlcpy(bs->name, ss->name, sizeof(bs->name));
 	bs->driver = drv;
 	bs->shm_fd = -1;
-	bs->udmabuf_fd = -1;
 	bs->bus_fd = -1;
 	fbuf_init(&bs->fbuf, &bus_fb_ops, 0);
 	fchan_init(&bs->fchan, -1);

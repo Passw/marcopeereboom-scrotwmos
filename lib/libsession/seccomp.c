@@ -189,13 +189,21 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
  */
 #define JSET(k, jt, jf)	JUMP(BPF_JMP | BPF_JSET | BPF_K, (k), (jt), (jf))
 #define MASK_CLAUSE	8
+/*
+ * The ioctl clause: the number; the request's type, any other passed;
+ * then the request's key, each request allowed, a match jumping to the
+ * clause's allow; the deny; the allow.  Its length past the list.
+ */
+#define IOCTL_CLAUSE	9
 
 int
 seccomp_install_deny_masked(const int *denylist, int ndeny,
-    const struct seccomp_mask *masks, int nmasks, uint32_t deny)
+    const struct seccomp_mask *masks, int nmasks,
+    const struct seccomp_ioctls *io, uint32_t deny)
 {
 	struct sock_filter	filter[PREAMBLE_MAX + SECCOMP_MAX_RULES * 2 +
-				    SECCOMP_MAX_RULES * MASK_CLAUSE + 1];
+				    SECCOMP_MAX_RULES * MASK_CLAUSE +
+				    SECCOMP_IOCTLS_MAX + IOCTL_CLAUSE + 1];
 	struct sock_fprog	prog;
 	long			rv;
 	int			i, off;
@@ -206,6 +214,9 @@ seccomp_install_deny_masked(const int *denylist, int ndeny,
 	for (i = 0; i < nmasks; i++)
 		if (masks[i].arg < 0 || masks[i].arg > 5 || masks[i].mask == 0)
 			return (-1);
+	if (io != NULL && (io->nallow <= 0 || io->nallow >
+	    SECCOMP_IOCTLS_MAX || io->type > 0xff))
+		return (-1);
 
 	off = 0;
 	filter[off++] = LD_W(DATA_ARCH);
@@ -230,6 +241,22 @@ seccomp_install_deny_masked(const int *denylist, int ndeny,
 		filter[off++] = LD_W(ARG_HI(m->arg));
 		filter[off++] = JSET((uint32_t)(m->mask >> 32), 0, 1);
 		filter[off++] = RET(deny);
+		filter[off++] = RET(SECCOMP_RET_ALLOW);
+	}
+	if (io != NULL) {
+		filter[off++] = JEQ(SYS_ioctl, 0,
+		    (uint8_t)(io->nallow + IOCTL_CLAUSE - 1));
+		filter[off++] = LD_W(ARG_LO(1));
+		filter[off++] = STMT(BPF_ALU | BPF_AND | BPF_K, 0xff00);
+		filter[off++] = JEQ(io->type << 8, 1, 0);
+		filter[off++] = RET(SECCOMP_RET_ALLOW);
+		filter[off++] = LD_W(ARG_LO(1));
+		filter[off++] = STMT(BPF_ALU | BPF_AND | BPF_K,
+		    SECCOMP_IOC_KEY);
+		for (i = 0; i < io->nallow; i++)
+			filter[off++] = JEQ(io->allow[i] & SECCOMP_IOC_KEY,
+			    (uint8_t)(io->nallow - i), 0);
+		filter[off++] = RET(io->deny);
 		filter[off++] = RET(SECCOMP_RET_ALLOW);
 	}
 	filter[off++] = RET(SECCOMP_RET_ALLOW);

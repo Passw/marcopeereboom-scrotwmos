@@ -18,9 +18,10 @@
 #
 # test_fork_sites.sh -- every fork of the monitor and the compositor, and
 # what its child closes before it runs other code
-# (doc/design-dom0-priority.md, Rule 3).  The display's master file and
-# dom0's renderer files raise GPU priority for whoever holds them, so a
-# child holds them only until its sweep or its close-on-exec execve, and
+# (doc/design-dom0-priority.md, Rule 3).  The display's master file
+# raises GPU priority for whoever holds it, and dom0's render node file
+# makes GPU objects, so a child holds them only until its sweep or its
+# close-on-exec execve, and
 # runs only the tree's code in between.  The table names each fork by its
 # file and function (a line number drifts), how many that function has,
 # and the function whose sweep the child runs, with the call it sweeps

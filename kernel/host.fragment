@@ -101,8 +101,8 @@ CONFIG_VIRTIO_INPUT=y
 CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
 # CONFIG_DRM_FBDEV_EMULATION is not set
-# A container session's window memory as a dma-buf the GPU samples in
-# place (bin/swm-wl/wl_session.c, bus_udmabuf).  DRM selects SYNC_FILE.
+# udmabuf: a dma-buf of a memfd's pages.  dom0's compositor makes none
+# (doc/design-gfx-all-vm.md, decision 20).  DRM selects SYNC_FILE.
 CONFIG_UDMABUF=y
 
 # Input: libinput reads evdev; the compositor needs keyboard + pointer.

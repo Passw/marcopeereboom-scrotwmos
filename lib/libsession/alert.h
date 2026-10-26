@@ -205,7 +205,8 @@
  * GPU hangs that named no VM tripped every VM's shared path off until
  * reboot (doc/design-gpu-blame.md, "The trip"): no object at the trip,
  * then the session's slot at each VM start, in place of
- * ALERT_GPU_SHARED_OFF.
+ * ALERT_GPU_SHARED_OFF.  The screen VM is off with them: the band at the
+ * trip is also the one that says the desktop draws with the CPU.
  */
 #define ALERT_GPU_HANGS_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 3)
 /* A VM's GPU process ended; the VM runs on with no GPU.  The session. */
@@ -223,6 +224,15 @@
 #define ALERT_SCREEN_ENDED	ALERT_CODE(0, ALERT_S_GPU, 3, 4)
 #define ALERT_SCREEN_BACKOFF	ALERT_CODE(0, ALERT_S_GPU, 3, 5)
 #define ALERT_SCREEN_NAMED	ALERT_CODE(0, ALERT_S_GPU, 3, 6)
+/*
+ * The screen VM cannot start this boot, and the desktop draws with the
+ * CPU (doc/design-gfx-all-vm.md, decision 19): the box fails the GPU
+ * sharing gate; its display GPU has no native context (no i915 GPU whose
+ * row of the GPU table allows it).  Once a boot, no object.
+ * A trip's is ALERT_GPU_HANGS_OFF.
+ */
+#define ALERT_SCREEN_OFF_GATE	ALERT_CODE(0, ALERT_S_GPU, 3, 7)
+#define ALERT_SCREEN_OFF_GPU	ALERT_CODE(0, ALERT_S_GPU, 3, 8)
 /*
  * A GPU as an alert's object: its address packed, domain << 16 | bus << 8
  * | devfn, for a domain up to 0xfffe; else this | its index in the

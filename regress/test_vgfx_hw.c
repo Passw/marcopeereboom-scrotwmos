@@ -42,7 +42,9 @@
  * -F (doc/design-vm-frames.md), as i915's dma-buf.  Its fences
  * signal, and it ends 0 when the VMM hangs up: no call of all that met
  * the list.  A root with two render nodes it refuses, and an end of
- * either socket that takes descriptors.
+ * either socket that takes descriptors.  The screen's vmm-gfx (-I) takes
+ * i915's native context alone: a Venus context refused, and on -G venus
+ * it will not start.
  *
  * In this process, with the same virglrenderer: every i915 context the
  * guest makes is non-persistent, its DRM file's default one too; and
@@ -178,6 +180,7 @@ static uint32_t	device_id;		/* its PCI device id */
 
 static int	vmm = -1;		/* the VMM's end */
 static int	chan = -1;		/* the compositor's end of -F */
+static int	ichan = -1;		/* swm-wl's end of -I */
 static const char *gpath = "nctx";	/* vmm-gfx's -G */
 static uint64_t	seq;
 static uint8_t	*shm;			/* the shared page, mapped */
@@ -218,22 +221,26 @@ now_ms(void)
 /*
  * vmm-gfx on a fresh pair, its log into the memfd *log; the VMM's end in
  * vmm, and with SP_FRAMES the compositor's end of the frame channel, -F
- * 4, in chan.  Its pid, or -1 when this box gives no user namespace.
+ * 4, in chan; with SP_IMPORT the screen's import channel too, -I 5, its
+ * end taking descriptors, swm-wl's in ichan.  Its pid, or -1 when this
+ * box gives no user namespace.
  */
 #define SP_ALL		1	/* every render node of the host's */
 #define SP_RIGHTS	2	/* its end taking descriptors */
 #define SP_FRAMES	4	/* a frame channel */
 #define SP_FRAMES_RIGHTS 8	/* its end of that taking descriptors */
 #define SP_FRAMES_WIRE	16	/* -F 4 a copy of the wire's end */
+#define SP_IMPORT	32	/* -I 5, the screen's import channel */
 
 static pid_t
 spawn(const char *bin, int flags, int *log)
 {
 	char	*argv[] = { (char *)bin, (char *)"-G", (char *)gpath,
 		    (char *)"-R", (char *)"3", (char *)"-n", (char *)"hwtest",
-		    NULL, NULL, NULL };
+		    NULL, NULL, NULL, NULL, NULL };
 	char	*envp[] = { NULL };
-	int	 sv[2], fv[2] = { -1, -1 }, off = 0, ok[2], a, f;
+	int	 sv[2], fv[2] = { -1, -1 }, iv[2] = { -1, -1 }, off = 0, ok[2];
+	int	 a, f, i;
 	pid_t	 pid;
 	char	 b;
 
@@ -248,9 +255,16 @@ spawn(const char *bin, int flags, int *log)
 	    (!(flags & SP_FRAMES_RIGHTS) && setsockopt(fv[1], SOL_SOCKET,
 	    SO_PASSRIGHTS, &off, sizeof(off)) != 0)))
 		return (-1);
+	if ((flags & SP_IMPORT) && socketpair(AF_UNIX, SOCK_SEQPACKET |
+	    SOCK_CLOEXEC, 0, iv) != 0)
+		return (-1);
 	if (fv[1] != -1 || (flags & SP_FRAMES_WIRE)) {
 		argv[7] = (char *)"-F";
 		argv[8] = (char *)"4";
+	}
+	if (iv[1] != -1) {
+		argv[9] = (char *)"-I";
+		argv[10] = (char *)"5";
 	}
 	if ((pid = fork()) == -1)
 		return (-1);
@@ -266,7 +280,10 @@ spawn(const char *bin, int flags, int *log)
 		if (dup2(*log, 2) != 2 ||
 		    (a = fcntl(sv[1], F_DUPFD_CLOEXEC, 10)) == -1 ||
 		    (fv[1] != -1 && ((f = fcntl(fv[1], F_DUPFD_CLOEXEC,
-		    10)) == -1 || dup2(f, 4) != 4)) || dup2(a, 3) != 3 ||
+		    10)) == -1)) ||
+		    (iv[1] != -1 && ((i = fcntl(iv[1], F_DUPFD_CLOEXEC,
+		    10)) == -1 || dup2(i, 5) != 5)) ||
+		    (fv[1] != -1 && dup2(f, 4) != 4) || dup2(a, 3) != 3 ||
 		    ((flags & SP_FRAMES_WIRE) && dup2(a, 4) != 4))
 			_exit(126);
 		execve(bin, argv, envp);
@@ -276,8 +293,11 @@ spawn(const char *bin, int flags, int *log)
 	(void)close(sv[1]);
 	if (fv[1] != -1)
 		(void)close(fv[1]);
+	if (iv[1] != -1)
+		(void)close(iv[1]);
 	vmm = sv[0];
 	chan = fv[0];
+	ichan = iv[0];
 	if (read(ok[0], &b, 1) != 1) {
 		(void)close(ok[0]);
 		(void)waitpid(pid, NULL, 0);
@@ -1181,6 +1201,85 @@ test_end_rights(const char *bin)
 	(void)close(log);
 }
 
+/*
+ * The screen's vmm-gfx (-I) on this GPU takes i915's native context
+ * alone (doc/design-gfx-all-vm.md, decision 19): this vmm-gfx carries
+ * Venus until Mesa leaves it, and the screen's role never reaches it.  A
+ * Venus context is refused, the native one then taken; started on Venus
+ * it will not start.
+ */
+static void
+test_screen_role(const char *bin)
+{
+	struct {
+		struct vgw_capset	c;
+		uint8_t			b[VGW_CAPSET_MAX];
+	} cap;
+	struct vgw_hello	 h;
+	struct vgw_ctx_create	 cc;
+	ssize_t			 n;
+	pid_t			 pid;
+	int			 log, fd, ws;
+
+	printf("--- the screen's vmm-gfx: native context alone ---\n");
+	if ((pid = spawn(bin, SP_FRAMES | SP_IMPORT, &log)) == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.version = VGW_VERSION;
+	h.capset = VGPU_CAPSET_DRM;
+	(void)send_msg(VGW_HELLO, &h, sizeof(h));
+	n = recv_msg((uint8_t *)&cap, sizeof(cap), SETUP_MS, &fd);
+	CHECK(n > 0 && vgw_check((uint8_t *)&cap, (size_t)n) == VGW_CAPSET &&
+	    cap.c.id == VGPU_CAPSET_DRM, "-I: HELLO, native context's capset");
+	memset(&cc, 0, sizeof(cc));
+	cc.ctx = HANDLE;
+	cc.capset = VGPU_CAPSET_VENUS;
+	cc.nlen = 5;
+	memcpy(cc.name, "venus", 5);
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	CHECK(reply_code() == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	    strstr(log_read(log), "native context's alone") != NULL,
+	    "a Venus context: refused, and said");
+	cc.ctx = HANDLE + 1;
+	cc.capset = VGPU_CAPSET_DRM;
+	cc.nlen = 6;
+	memcpy(cc.name, "screen", 6);
+	(void)send_msg(VGW_CTX_CREATE, &cc, sizeof(cc));
+	CHECK(reply_code() == VGPU_RESP_OK_NODATA,
+	    "then i915's native context: taken");
+	(void)close(vmm);
+	vmm = -1;
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0,
+	    "it ends 0 when the VMM hangs up");
+	(void)close(chan);
+	chan = -1;
+	(void)close(ichan);
+	ichan = -1;
+	(void)close(log);
+
+	gpath = "venus";
+	pid = spawn(bin, SP_FRAMES | SP_IMPORT, &log);
+	gpath = "nctx";
+	if (pid == -1) {
+		printf("SKIP: no user namespace for vmm-gfx's root\n");
+		return;
+	}
+	ws = reap(pid, 5000);
+	CHECK(ws != -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 1 &&
+	    strstr(log_read(log), "-I needs -G nctx") != NULL,
+	    "-I with -G venus: vmm-gfx will not start");
+	(void)close(vmm);
+	vmm = -1;
+	(void)close(chan);
+	chan = -1;
+	(void)close(ichan);
+	ichan = -1;
+	(void)close(log);
+}
+
 /* Venus's commands to vkr (vn_cs.h), put together here. */
 static struct vn_cs	vn;
 
@@ -2072,6 +2171,7 @@ main(int argc, char **argv)
 	test_wire(argv[1]);
 	test_two_nodes(argv[1]);
 	test_end_rights(argv[1]);
+	test_screen_role(argv[1]);
 	test_venus(argv[1]);
 	test_anv();
 	test_thread();

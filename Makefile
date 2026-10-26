@@ -390,6 +390,7 @@ $(KOUT)/init: $(BUILDDIR)/agent/scrotwmd
 $(KOUT)/swm-ntp: $(BUILDDIR)/bin/swm-ntp/swm-ntp
 	@! readelf -l $< | grep -q INTERP || \
 	    { echo "kernel: $< is not static" >&2; exit 1; }
+	@$(call b1_no_mesa,$<,swm-ntp)
 	mkdir -p $(@D)
 	cmp -s $< $@ || cp -p $< $@
 $(KOUT)/swm-scrub: $(BUILDDIR)/bin/swm-scrub/swm-scrub
@@ -1562,8 +1563,9 @@ gpu-fw-noread: $(GPUFW_NOREAD)
 .PHONY: gpu-fw-noread
 
 # What each static binary of the one Mesa build links: the agent iris,
-# zink and the Venus driver; swm-wl and vmm-gfx none of zink or the Venus
-# driver; none a vtest socket client, RenderDoc or a Vulkan loader
+# zink and the Venus driver; vmm-gfx none of zink or the Venus driver
+# (swm-wl links no Mesa at all, B1); none a vtest socket client,
+# RenderDoc or a Vulkan loader
 # (scripts/mesa-links.sh, doc/design-vm-guest-gpu.md), held against
 # zink's archives, from the build tree, and the Venus driver's.
 MESA_LINKS = sh scripts/mesa-links.sh \
@@ -1575,9 +1577,9 @@ MESA_LINKS = sh scripts/mesa-links.sh \
 # Mesa and pins as swm-wl, one static Mesa build for both.  Its checks
 # are the dom0's that apply to a guest's PID 1: fully static and W^X,
 # no LLVM, nothing it could load, a bound on what runs before main, and
-# none of dom0's own symbols: swm_iris_read_async turns implicit sync
-# off in dom0 alone, and the agent's clients' buffers keep implicit
-# sync; and the guest's own Mesa, zink and the Venus driver, with none
+# none of swm-screen's own symbols: swm_iris_read_async turns implicit
+# sync off in the screen alone, and the agent's clients' buffers keep
+# implicit sync; and the guest's own Mesa, zink and the Venus driver, with none
 # of anv (mesa-links.sh).  Its size printed.  Then split, out of the
 # root, into the stripped agent and its symbols, each replaced only when
 # its bytes change: an unchanged agent is an unchanged initramfs; the
@@ -1630,11 +1632,8 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	    grep -qvxE '$(AGENT_BOUND)' || \
 	    { echo "scrotwmd can load a library" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' swm_iris_read_async$$' || \
-	    { echo "scrotwmd defines swm_iris_read_async: dom0's alone" >&2; \
-	    exit 1; }; } && \
-	{ ! nm $(MUSL_AGENT_FULL) | grep -qE ' [Tt] swm_iris_priority$$' || \
-	    { echo "scrotwmd defines swm_iris_priority: dom0's alone" >&2; \
-	    exit 1; }; } && \
+	    { echo "scrotwmd defines swm_iris_read_async: swm-screen's" \
+	    "alone" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_AGENT_FULL) | \
 	    grep -qE ' [Tt] wlr_export_dmabuf_manager_v1_create$$' || \
 	    { echo "scrotwmd offers export-dmabuf: a capture would read a" \
@@ -1760,13 +1759,25 @@ $(DOM0_VER_STAMP): dom0-stamp
 	@printf '%s %s\n' '$(DOM0_VER)' '$(DOM0_DATE)' | cmp -s - $@ \
 	    2>/dev/null || printf '%s %s\n' '$(DOM0_VER)' '$(DOM0_DATE)' > $@
 
+# B1 (doc/design-gfx-all-vm.md, "The measure"): a dom0 binary, $(1), named
+# $(2), holds none of Mesa's: iris, GBM, EGL, a Vulkan driver, the shader
+# compiler.  nm must read its symbols, or an absence would prove nothing.
+B1_MESA = iris_screen_create|gbmint_get_backend|eglGetDisplay|\
+	vk_icdGetInstanceProcAddr|nir_shader_create
+b1_no_mesa = { nm $(1) | grep -qE ' [Tt] main$$' || \
+	    { echo "nm cannot read $(2)'s symbols" >&2; exit 1; }; } && \
+	m=$$(nm $(1) | grep -E ' [A-Za-z] ($(B1_MESA))$$' | \
+	    awk '{ print $$NF }' | head -1) && \
+	{ [ -z "$$m" ] || { echo "$(2) has Mesa in it: $$m (B1)" >&2; \
+	    exit 1; }; }
+
 # The checks of what was built; a binary that fails one is removed (it is
 # root's: make's own delete on error cannot), or the next make would
 # trust it.
-# What runs before main in PID 1: libstdc++'s and Mesa's constructors
-# (the generated shaders' printf tables, libstdc++'s exception pool), 158
-# with Mesa 26.2.3.  A new one is read before this number moves.
-DOM0_INIT_MAX = 158
+# What runs before main in PID 1: its libraries' constructors (no Mesa,
+# no libstdc++), 2 with the pins of bin/swm-wl/upstream, 158 when Mesa
+# was linked in.  A new one is read before this number moves.
+DOM0_INIT_MAX = 2
 DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	$(call dom0_static,$(MUSL_VMM),swm-vmm) && \
 	{ nm $(MUSL_WL) | grep -q ' T main$$' || \
@@ -1780,29 +1791,23 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    t=1; } && \
 	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the crash key:" \
 	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
-	t=0 && { ! grep -qa 'dom0: record %s: ' $(MUSL_WL) || t=1; } && \
-	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the frame record:" \
-	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
-	{ nm $(MUSL_WL) | grep -qE ' [Tt] iris_screen_create$$' && \
-	    nm $(MUSL_WL) | grep -qE ' [Tt] gbmint_get_backend$$' || \
-	    { echo "swm-wl has not Mesa's iris or GBM built in" >&2; exit 1; }; } && \
-	for f in init settype destroy; do nm $(MUSL_WL) | \
-	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
-	    { echo "swm-wl: Mesa's weak pthread_mutexattr_$$f is null" >&2; \
-	    exit 1; }; done && \
-	{ nm $(MUSL_WL) | grep -qE ' [RrDd] swm_iris_read_async$$' || \
-	    { echo "swm-wl does not define swm_iris_read_async: dom0 would" \
-	    "wait on a session's GPU work" >&2; exit 1; }; } && \
-	{ nm $(MUSL_WL) | grep -qE ' [Tt] swm_iris_priority$$' || \
-	    { echo "swm-wl does not define swm_iris_priority: dom0's" \
-	    "priority line would be gone" >&2; exit 1; }; } && \
+	$(call b1_no_mesa,$(MUSL_WL),swm-wl) && \
+	$(call b1_no_mesa,$(MUSL_VMM),swm-vmm) && \
+	{ ! nm $(MUSL_WL) | grep -qE ' [A-Za-z] (gbm_[a-z]|egl[A-Z]|gl[A-Z])' || \
+	    { echo "swm-wl calls GBM, EGL or GL: dom0 draws with the CPU" \
+	    "alone (Rule 1)" >&2; exit 1; }; } && \
+	{ nm $(MUSL_WL) | grep -qE ' [Tt] wlr_pixman_renderer_create$$' && \
+	    ! nm $(MUSL_WL) | grep -qE \
+	    ' [Tt] wlr_(gles2_renderer|gbm_allocator)_create' || \
+	    { echo "swm-wl does not link the wlroots with no renderer named" \
+	    >&2; exit 1; }; } && \
+	{ ! nm $(MUSL_WL) | grep -qE ' swm_iris_read_async$$' || \
+	    { echo "swm-wl defines a hook of Mesa's: swm-screen's alone" \
+	    >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | \
 	    grep -qE ' [Tt] wlr_drm_lease_v1_manager_create$$' || \
 	    { echo "swm-wl offers DRM leases: a client would hold a file of" \
 	    "dom0's master (doc/design-dom0-priority.md, Rule 3)" >&2; \
-	    exit 1; }; } && \
-	{ ! nm $(MUSL_WL) | grep -qE ' [Tt] vk_icdGetInstanceProcAddr$$' || \
-	    { echo "swm-wl has anv in it: vmm-gfx's alone" >&2; \
 	    exit 1; }; } && \
 	{ ! nm $(MUSL_WL) | grep -qiE 'llvm|clang' || \
 	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
@@ -1820,29 +1825,23 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
 	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
 	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
-	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }; } && \
-	$(MESA_LINKS) swm-wl $(MUSL_WL)
+	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }; }
 
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says (net_dhcp_parse
 # is extern only in a DHCP build); nm must read its symbols, or an absence
 # would prove nothing.  The host-root flag is a dev build's
 # (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The crash
-# key's words are in swm-wl exactly when DOM0_TEST says.  Mesa is in
-# swm-wl static (bin/swm-wl/mesa.patch): iris and the GBM backend linked
-# in, no LLVM, no library named to load (there is no loader); and the
-# pthread calls Mesa declares weak are there, as a weak reference pulls
-# nothing from libc.a and a missing one is a call to address 0.  swm-wl
-# defines swm_iris_read_async, which turns implicit sync off for what it
-# only reads (bin/swm-wl/mesa.patch).  anv shares the Mesa build and is
-# vmm-gfx's: swm-wl calls none of it, so its link takes none; zink and
-# the Venus driver are the guest's, and it takes none of them either
-# (mesa-links.sh); the native-context backend comes with iris, and runs
-# only on a virtio_gpu device, which dom0 never renders on.  The VMM's
-# filter kills it on mmap: its heap is the brk heap, and musl's
-# allocator, which maps, is not in it at all.  Built as BUILD_UID in the
-# chroot; check-vm-switch runs swm-vmm as the user.
+# key's words are in swm-wl exactly when DOM0_TEST says.  swm-wl and
+# swm-vmm hold no Mesa:
+# swm-wl draws with pixman alone, on the wlroots built with no renderer
+# named (mk/agent.mk, wlr-pixman), and calls no GBM, EGL or GL; nor does
+# it define the hooks Mesa's iris reads (bin/swm-wl/mesa.patch), which
+# are swm-screen's; no LLVM, no library named to load (there is no
+# loader).  The VMM's filter kills it on mmap: its heap is the brk heap,
+# and musl's allocator, which maps, is not in it at all.  Built as
+# BUILD_UID in the chroot; check-vm-switch runs swm-vmm as the user.
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
-    $(DOM0_VER_STAMP) scripts/mesa-links.sh
+    $(DOM0_VER_STAMP)
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
@@ -1890,9 +1889,6 @@ gfx_checks = $(call dom0_static,$(1),$(2)) && \
 	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
 	{ ! nm $(1) | grep -qE ' [Tt] iris_screen_create$$' || \
 	    { echo "$(2) has iris in it" >&2; exit 1; }; } && \
-	{ ! nm $(1) | grep -qE ' [Tt] swm_iris_priority$$' || \
-	    { echo "$(2) defines swm_iris_priority: dom0's alone" >&2; \
-	    exit 1; }; } && \
 	for f in init settype destroy; do nm $(1) | \
 	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
 	    { echo "$(2): Mesa's weak pthread_mutexattr_$$f is null" >&2; \

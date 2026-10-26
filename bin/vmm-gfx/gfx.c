@@ -1196,6 +1196,17 @@ ctx_create(const uint8_t *buf)
 	fence_forget(m.ctx % VGW_CTX_MAX);
 	memset(c, 0, sizeof(*c));
 	c->handle = m.ctx;
+	/*
+	 * The screen's context is i915's native context and no other: this
+	 * vmm-gfx has Venus until Mesa leaves it (doc/design-gfx-all-vm.md),
+	 * and the screen's role never reaches it (decision 19).
+	 */
+	if (g.screen && m.capset != VGPU_CAPSET_DRM) {
+		g.st.refused++;
+		gfx_log("the screen's CTX_CREATE of capset %u refused: native "
+		    "context's alone", m.capset);
+		return (reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER));
+	}
 	if (m.capset != g.capset || m.nlen > VGW_NAME_MAX) {
 		g.st.refused++;
 		return (reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER));
@@ -2087,6 +2098,16 @@ gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 	g.nimps = 0;
 	g.node = -1;
 	g.capset = capset;
+#ifndef GFXVM
+	/* The screen's: native context alone, never Venus. */
+	if (g.screen && capset != VGPU_CAPSET_DRM) {
+		gfx_log("the screen's vmm-gfx serves native context alone, "
+		    "not capset %u", capset);
+		frame_close("the server did not start");
+		imp_close("the server did not start");
+		return (-1);
+	}
+#endif
 	g.wake[0] = g.wake[1] = -1;
 	g.name = name;
 	g.ready = 0;

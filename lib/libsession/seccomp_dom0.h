@@ -20,7 +20,10 @@
 
 #include <stdint.h>
 
-/* The dom0 compositor's filter (seccomp_dom0.c); deny is its action. */
+/*
+ * The dom0 compositor's filter (seccomp_dom0.c): deny is the action of
+ * each call it refuses; a DRM ioctl off its call list kills.
+ */
 int	seccomp_dom0_compositor(uint32_t deny);
 
 #endif
