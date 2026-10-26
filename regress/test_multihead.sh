@@ -51,7 +51,7 @@ SHARE_MAX=65
 GONE_PCT=5			# not on this monitor at all
 
 . "$ROOT/regress/tally.sh"
-PLAN=10
+PLAN=12
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 
@@ -162,13 +162,14 @@ fi
 # the other must stay, keeping the monitor it is on.
 
 if [ ! -x "$TESTAPP" ] || [ ! -x "$PPM_REGION" ]; then
-	skip_note "wl_testapp or ppm_region not built" 7
+	skip_note "wl_testapp or ppm_region not built" 9
 	tally_done
 fi
 GRIM="$(command -v grim 2> /dev/null || true)"
 WTYPE="$(command -v wtype 2> /dev/null || true)"
-if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
-	skip_note "grim or wtype not installed" 7
+WLRCTL="$(command -v wlrctl 2> /dev/null || true)"
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ -z "$WLRCTL" ]; then
+	skip_note "grim, wtype or wlrctl not installed" 9
 	tally_done
 fi
 
@@ -187,7 +188,7 @@ while [ $_i -lt 100 ]; do
 done
 if [ -z "$SOCK" ]; then
 	tail -3 "$WORK/move.log" | sed 's/^/    /'
-	skip_note "the compositor did not start" 7
+	skip_note "the compositor did not start" 9
 	tally_done
 fi
 
@@ -274,6 +275,8 @@ if [ -z "$HOME_OUT" ]; then
 	fail "the window left behind keeps its monitor (no window)"
 	fail "the opposite key brings it back (no window)"
 	fail "each monitor answers with its own number (no window)"
+	fail "the pointer back on the focused window focuses its monitor (no window)"
+	fail "a window opens on the empty monitor under the pointer (no window)"
 	tally_done
 fi
 pass "a window opens on the monitor that has the focus ($HOME_OUT)"
@@ -357,6 +360,78 @@ else
 	echo "    region_index said: $(tr '\n' ' ' < "$WORK/idx.txt" \
 	    2> /dev/null), want 1 then 2"
 	fail "the monitors did not number themselves"
+fi
+
+# Focus follows the pointer onto a monitor with no window on it.  Both
+# windows are home now and the other monitor is bare.  Home is
+# focused, the pointer goes over a window there, then onto the bare
+# monitor, and the spawn key opens a window.  It opens where the
+# pointer is, as swm-x11's and spectrwm's do.  swm-wl's pointer moved
+# the focus only to a window under it: over bare glass nothing
+# changed, and the window opened back home, on the monitor the pointer
+# had come from.
+#
+# On the way the pointer goes back over the window it left: the bare
+# monitor took the focus but not the keyboard, so that window is still
+# the focused one, and its monitor has to be the focused one again.
+#
+# Monitors are told apart here by where they sit, not by name: grim
+# reads a box of the layout, and the headless monitors sit side by side
+# from 0.  Which one is home is read off the glass first.
+_p() {
+	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
+	    "$WLRCTL" pointer move "$@" 2>> "$WORK/move.log" || true
+}
+# <x> <color> <minpct>: how much of the monitor at layout x is that client?
+_at() {
+	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
+	    "$GRIM" -g "$1,0 ${OUT_W}x$OUT_H" -t ppm "$WORK/at.ppm" \
+	    2>> "$WORK/move.log" || return 2
+	"$PPM_REGION" -c "$2" "$WORK/at.ppm" 4 4 \
+	    $((OUT_W - 4)) $((OUT_H - 4)) "$3" > "$WORK/region.txt" 2>&1
+}
+if _at 0 "$A_COLOR" "$SHARE_PCT"; then
+	HOME_X=0
+	AWAY_X=$OUT_W
+else
+	HOME_X=$OUT_W
+	AWAY_X=0
+fi
+_k -M logo -k q -m logo
+sleep 1
+_p -9000 -9000
+sleep 0.3
+_p $((HOME_X + OUT_W / 4)) $((OUT_H / 2))
+sleep 1
+_p $((AWAY_X - HOME_X)) 0
+sleep 1
+_p $((HOME_X - AWAY_X)) 0
+sleep 1
+_k -M logo -k i -m logo
+sleep 1
+if [ "$(sed -n 3p "$WORK/idx.txt" 2> /dev/null)" = 1 ]; then
+	pass "the pointer back on the focused window focuses its monitor"
+else
+	echo "    region_index said: $(sed -n 3p "$WORK/idx.txt" \
+	    2> /dev/null), want 1"
+	fail "the pointer back on the focused window left the focus away"
+fi
+_p $((AWAY_X - HOME_X)) 0
+sleep 1
+_k -M logo -M shift -k Return -m shift -m logo
+_j=0
+_ok=1
+while [ $_j -lt 20 ]; do
+	_at "$AWAY_X" "$A_COLOR" "$ALONE_PCT" && { _ok=0; break; }
+	sleep 0.5
+	_j=$((_j + 1))
+done
+if [ $_ok -eq 0 ]; then
+	pass "a window opens on the empty monitor under the pointer"
+	_shot "$AWAY_OUT" mh_05_pointer_spawn
+else
+	_why
+	fail "the window opened away from the pointer's empty monitor"
 fi
 
 tally_done

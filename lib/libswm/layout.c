@@ -141,7 +141,11 @@ kill_refs_region(struct swm_region *r)
 			ws->old_r = NULL;
 }
 
-static struct swm_region *
+/*
+ * The monitor under a point, or NULL: both backends' focus follows the
+ * pointer onto a region with no window under it, as spectrwm's does.
+ */
+struct swm_region *
 region_under(struct swm_screen *s, int x, int y)
 {
 	struct swm_region	*r;

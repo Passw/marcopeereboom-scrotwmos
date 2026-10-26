@@ -84,7 +84,7 @@ static struct swm_screen *find_screen_by_root(xcb_window_t);
  * kill_refs()'s "w->main = find_main_window(w)" (spectrwm.c:6740). */
 static struct swm_win	*find_main_window(struct swm_win *);
 
-/* focus_window_region, region_under, get_pointer_region, etc.:
+/* focus_window_region, get_pointer_region, etc.:
  * defined later in this file, prototyped in x11.h. */
 
 /* =========================================================================
@@ -2103,22 +2103,6 @@ append_descendants(struct swm_win *parent, struct swm_win_list *ordered,
 }
 
 /* --- Region lookup / focus helpers --------------------------------------- */
-
-struct swm_region *
-region_under(struct swm_screen *s, int x, int y)
-{
-	struct swm_region	*r;
-
-	if (s == NULL)
-		return (NULL);
-
-	TAILQ_FOREACH(r, &s->rl, entry)
-		if (X(r) <= x && x < X(r) + (int32_t)WIDTH(r) &&
-		    Y(r) <= y && y < Y(r) + (int32_t)HEIGHT(r))
-			break;
-
-	return (r);
-}
 
 struct swm_region *
 find_region(xcb_window_t id)

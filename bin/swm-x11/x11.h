@@ -510,7 +510,6 @@ const char	*get_wm_state_label(uint32_t);
 void		 click_focus(struct swm_screen *, xcb_window_t, int, int);
 struct swm_region *find_region(xcb_window_t);
 struct x11_bar	*find_bar(xcb_window_t);
-struct swm_region *region_under(struct swm_screen *, int, int);
 struct swm_region *get_pointer_region(struct swm_screen *);
 void		 focus_window_region(xcb_window_t);
 uint32_t	 getcolorpixel(struct swm_screen *, int, int);

@@ -126,7 +126,7 @@ extern int			layout_order_count;
  *     get_win_state, client_msg, kill_refs               (x11_manage.c)
  *   contain_window, get_boundary                         (libswm/layout.c)
  *   store_float_geom, load_float_geom                    (libswm/layout.c)
- *   region_under                                         (x11_manage.c)
+ *   region_under                                         (libswm/layout.c)
  */
 
 /* Internal forward declarations (defined later in this file).

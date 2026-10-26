@@ -5957,6 +5957,43 @@ recheck_pointer_focus(void)
 
 /* --- Pointer events ------------------------------------------------------ */
 
+/*
+ * Focus-follows-pointer: the window under the pointer, or, when there
+ * is none that takes the keyboard -- an empty workspace, the bar, a
+ * gap, a wallpaper -- the region under it, as swm-x11's motionnotify
+ * and spectrwm's do.  The region is where a spawn goes (r_focus), so
+ * a terminal opened on an empty monitor opens where the pointer is.
+ * Not a window on no workspace (an override-redirect menu), and not
+ * while dom0 holds the seat.
+ */
+static void
+pointer_focus(struct wl_win *ww)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+
+	if (dom0_owns_input())
+		return;
+	if (ww != NULL) {
+		if (ww->w.ws == NULL || (ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
+			return;
+		/*
+		 * The focused window again, but from an empty region the
+		 * pointer focused (the keyboard stays where it was): its
+		 * region is the focused one again.
+		 */
+		if (&ww->w == s->focus && ww->w.ws->r == s->r_focus)
+			return;
+		if (!win_noinput(&ww->w)) {
+			focus_view(ww);
+			return;
+		}
+	}
+	r = region_under(s, (int)cursor->x, (int)cursor->y);
+	if (r != NULL && r != s->r_focus)
+		focus_region(r);
+}
+
 static void
 process_cursor_motion(uint32_t time)
 {
@@ -5975,6 +6012,7 @@ process_cursor_motion(uint32_t time)
 	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
 		cursor_shape("default");
 		wlr_seat_pointer_notify_clear_focus(seat);
+		pointer_focus(NULL);
 		return;
 	}
 
@@ -6000,9 +6038,7 @@ process_cursor_motion(uint32_t time)
 		bus_session_send_pointer(ww->bus_session,
 		    ww->bus_surface_id, sx, sy, 0, 0);
 		wlr_seat_pointer_notify_clear_focus(seat);
-		if (&ww->w != wscr.base.focus && ww->w.ws != NULL &&
-		    !(ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
-			focus_view(ww);
+		pointer_focus(ww);
 		return;
 	}
 
@@ -6013,13 +6049,7 @@ process_cursor_motion(uint32_t time)
 		wlr_seat_pointer_notify_clear_focus(seat);
 	}
 
-	/* Focus-follows-pointer: focus the window under the cursor. */
-	if (!session_locked()) {
-		if (ww != NULL && &ww->w != wscr.base.focus &&
-		    ww->w.ws != NULL &&	/* skip override-redirect */
-		    !(ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
-			focus_view(ww);
-	}
+	pointer_focus(ww);
 }
 
 /*
