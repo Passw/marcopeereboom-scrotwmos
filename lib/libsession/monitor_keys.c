@@ -305,6 +305,23 @@ monitor_keys_gpu(int dirfd, const struct gpu_rom_id *id,
 	return (gpu_rom_rec_read(dirfd, ms->master, id, rec));
 }
 
+size_t
+monitor_keys_gpu_note(const struct gpu_rom_note *note, char *name,
+    uint8_t *out, size_t cap)
+{
+	if (!monitor_keys_have())
+		return (0);
+	return (gpu_rom_note_seal(ms->master, note, name, out, cap));
+}
+
+int
+monitor_keys_gpu_note_name(const struct gpu_rom_id *id, char *name)
+{
+	if (!monitor_keys_have())
+		return (-1);
+	return (gpu_rom_note_name(ms->master, id, name));
+}
+
 int
 monitor_keys_share(int storefd, uint8_t *key, size_t keylen, char *label,
     size_t labellen)

@@ -332,6 +332,19 @@ gpu_rom_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
 	    out, cap));
 }
 
+int
+gpu_rom_note_name(const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1])
+{
+	char	ident[GPU_ROM_ID_LEN];
+
+	name[0] = '\0';
+	if (gpu_rom_ident(id, ident, sizeof(ident)) != 0 ||
+	    keys_blob_name(master, KEYS_BLOB_GPU_NOTE, ident, name) != 0)
+		return (-1);
+	return (0);
+}
+
 size_t
 gpu_rom_note_seal(const uint8_t master[KEYS_MASTER_LEN],
     const struct gpu_rom_note *note, char name[KEYS_BLOB_NAME_LEN + 1],

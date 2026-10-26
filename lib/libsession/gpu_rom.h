@@ -115,6 +115,9 @@ size_t	gpu_rom_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
 size_t	gpu_rom_note_seal(const uint8_t master[KEYS_MASTER_LEN],
 	    const struct gpu_rom_note *note,
 	    char name[KEYS_BLOB_NAME_LEN + 1], uint8_t *out, size_t cap);
+/* The note's file name for GPU id under master: 0, or -1. */
+int	gpu_rom_note_name(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1]);
 
 /*
  * A probe's reading against the record and the note.  0 is no answer,

@@ -77,6 +77,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
@@ -159,6 +160,19 @@ struct monitor_session {
 	struct mon_log	gfx_out;
 	/* Its GPU hangs (mon_hang.h): zeroed with the slot at each launch. */
 	struct mon_hang_tally	hangs;
+	/*
+	 * The box's GPU its VMM was given whole, its index + 1, 0 none (a
+	 * zeroed slot has none).  Such a VM is never
+	 * waited on: its VMM's exit runs VFIO's close reset, which can wait
+	 * 60 s.  A destroy sends SIGTERM at gpu_term_at and SIGKILL at
+	 * gpu_kill_at (ms, 0 done) from the loop, and its reap gives the GPU
+	 * back (monitor_vm_gpu_end); gpu_sig is the last signal sent.
+	 */
+	int		gpu;
+	int		gpu_destroy;
+	int		gpu_sig;
+	uint64_t	gpu_term_at;
+	uint64_t	gpu_kill_at;
 };
 
 int				privsep_monitor_fd = -1;
@@ -953,10 +967,15 @@ monitor_gfx_cgroup_ends(struct monitor_session *ms)
 		warnx("vmm-gfx %s: its cgroup stays", ms->name);
 }
 
+static void	monitor_vm_gpu_end(struct monitor_session *, int);
+
 static void
 monitor_session_release(struct monitor_session *ms)
 {
 	int	mapped = ms->have_dc || ms->have_dc_home, slot;
+
+	/* A whole GPU not given back by its reap: a launch that never ran. */
+	monitor_vm_gpu_end(ms, -1);
 
 	/* Its last lines out, before its end's own. */
 	monitor_out_close(&ms->out);
@@ -2428,8 +2447,17 @@ monitor_gpu_gate(void)
 {
 	uint32_t	code;
 	size_t		i;
+	int		f;
 
 	device_gpu_gate("/sys");
+	/* Whether the firmware fenced DMA before the kernel (Risk 6). */
+	if (gpu_box.box == GPU_BOX_READ) {
+		if ((f = gpu_dmar_flags("/sys")) < 0)
+			warnx("gpu: no DMAR table");
+		else
+			warnx("gpu: DMAR flags %#x: the firmware's DMA opt-in "
+			    "%s", f, (f & GPU_DMAR_OPT_IN) ? "set" : "not set");
+	}
 	for (i = 0; gpu_box.box == GPU_BOX_READ && i < gpu_box.ng; i++)
 		if ((int)gpu_box.g[i].fi != gpu_box.disp &&
 		    gpu_box.fn[gpu_box.g[i].fi].held &&
@@ -3244,7 +3272,13 @@ reap_sessions(void)
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
-				monitor_session_ended(&msessions[i], status);
+				/* A destroy's own signal is the end asked for. */
+				if (!(msessions[i].gpu_destroy &&
+				    WIFSIGNALED(status) && WTERMSIG(status) ==
+				    msessions[i].gpu_sig))
+					monitor_session_ended(&msessions[i],
+					    status);
+				monitor_vm_gpu_end(&msessions[i], status);
 				/*
 				 * A template's monitor lock and its dirty
 				 * mark: a clean exit (exit 0) clears the mark,
@@ -4123,6 +4157,69 @@ monitor_gpu_dir_open(void)
 	}
 }
 
+/*
+ * A GPU's note (doc/design-gpu-handoff.md, "The note"): sealed here, then
+ * written by a child of the monitor's, which closes every descriptor but
+ * the directory's first: a new file, fsync, a rename, the directory's
+ * fsync, as the clock's floor is.  The give never waits for it; its
+ * child's reap is the loop's.  No world, no directory: none written.
+ */
+static void
+monitor_gpu_note(const struct gpu_rom_note *note)
+{
+	uint8_t	 blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN];
+	char	 name[KEYS_BLOB_NAME_LEN + 1], tmp[KEYS_BLOB_NAME_LEN + 8];
+	size_t	 n;
+	pid_t	 pid;
+	int	 fd, ok;
+
+	if (monitor_gpu_dir < 0 || (n = monitor_keys_gpu_note(note, name,
+	    blob, sizeof(blob))) == 0) {
+		warnx("gpu: %s: no note written: no world", note->id.addr);
+		return;
+	}
+	(void)snprintf(tmp, sizeof(tmp), "%s.new", name);
+	if ((pid = fork()) == -1) {
+		warn("gpu: %s: no note written", note->id.addr);
+		explicit_bzero(blob, sizeof(blob));
+		return;
+	}
+	if (pid == 0) {
+		if (dup2(monitor_gpu_dir, 3) != 3)
+			_exit(1);
+		closefrom(4);
+		(void)unlinkat(3, tmp, 0);
+		if ((fd = openat(3, tmp, O_WRONLY | O_CREAT | O_EXCL |
+		    O_NOFOLLOW | O_CLOEXEC, 0600)) == -1)
+			_exit(1);
+		ok = write(fd, blob, n) == (ssize_t)n && fsync(fd) == 0;
+		(void)close(fd);
+		if (!ok || renameat(3, tmp, 3, name) != 0) {
+			(void)unlinkat(3, tmp, 0);
+			_exit(1);
+		}
+		_exit(fsync(3) == 0 ? 0 : 1);
+	}
+	explicit_bzero(blob, sizeof(blob));
+	warnx("gpu: %s: its note: %s%s", note->id.addr, note->session,
+	    note->changed ? ", the ROM changed after it" : "");
+}
+
+/* A GPU's note removed: its guest's use was checked. */
+static void
+monitor_gpu_note_drop(const struct gpu_rom_id *id)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (monitor_gpu_dir < 0 || monitor_keys_gpu_note_name(id, name) != 0)
+		return;
+	if (unlinkat(monitor_gpu_dir, name, 0) != 0 && errno != ENOENT)
+		warn("gpu: %s: its note stays", id->addr);
+	else
+		warnx("gpu: %s: its note removed: its last guest's use "
+		    "checked", id->addr);
+}
+
 static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.files = session_vm_files_open,
 	.vmm_ok = monitor_scrub_vmm_ok,
@@ -4132,7 +4229,170 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.alert = monitor_scrub_alert,
 	.say = monitor_scrub_say,
 	.rom_read = monitor_scrub_rom,
+	.note = monitor_gpu_note,
+	.note_drop = monitor_gpu_note_drop,
 };
+
+/* A VM's functions on -F: the launch reads them, after the give. */
+static char	monitor_vm_fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
+
+/*
+ * Why no GPU is ready for vm, in one line: the first GPU of the cycle's,
+ * in use by another or not ready, and its state.  No alert: no check
+ * failed.  A box whose GPUs never go round the cycle says nothing.
+ */
+static void
+monitor_vm_no_gpu(const char *vm)
+{
+	const struct gpu_one	*o;
+	char			 w[160];
+	size_t			 g;
+
+	for (g = 0; g < gpu_box.ng; g++) {
+		if (!mon_scrub_cycles(&gpu_box, g))
+			continue;
+		o = &gpu_box.g[g];
+		if (o->hand == GPU_HAND_HELD)
+			continue;
+		gpu_hand_line(o, w, sizeof(w));
+		warnx("gpu: %s: %s %s%s%s", vm, gpu_box.fn[o->fi].addr,
+		    o->hand == GPU_HAND_IN_USE ? "" : "not ready (", w,
+		    o->hand == GPU_HAND_IN_USE ? "" : ")");
+		return;
+	}
+}
+
+/*
+ * The whole GPU for a guest VM (doc/design-gpu-handoff.md, "A VM's
+ * start"): the GPU gpu_name names; its gate and topology read again,
+ * expecting vfio-pci; the tree with its probe's proofs; then given, its
+ * container, group and functions into cfg and its index into *given.  A
+ * gate that fails holds the GPU for the boot; a tree that falls leaves
+ * it ready; each says its line and raises its alert, the GPU its object
+ * and the VM's name.  The VM falls to the next path.
+ */
+static void
+monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
+    int *given)
+{
+	struct gpu_vm	 vm;
+	struct gpu_one	*o;
+	const char	*addr;
+	char		 line[GPU_VMM_LINE_MAX + GPU_TOPO_LINE];
+	uint32_t	 code = 0;
+	int		 g, c, gr, n;
+
+	*given = -1;
+	pick->path = GPU_NONE;
+	if ((g = gpu_name(&gpu_box, GPU_ROLE_GUEST)) < 0) {
+		monitor_vm_no_gpu(cfg->name);
+		return;
+	}
+	o = &gpu_box.g[g];
+	addr = gpu_box.fn[o->fi].addr;
+	gpu_gate("/sys", &gpu_box, (size_t)g, GPU_EXPECT_VFIO);
+	if (o->fails != 0) {
+		(void)snprintf(line, sizeof(line), "gpu: %s: %s: the gate at "
+		    "its start: %u: %s%s%s; held for the boot", cfg->name,
+		    addr, o->first, gpu_check_words(o->first, o->why7),
+		    o->why7 == GPU_WHY7_TOPOLOGY ? ", " : "",
+		    o->why7 == GPU_WHY7_TOPOLOGY ? o->topo : "");
+		code = ALERT_GPU_CHECK(o->first);
+		mon_scrub_end(&gpu_box, (size_t)g, o->why7 ==
+		    GPU_WHY7_TOPOLOGY ? GPU_HELD_TOPOLOGY : GPU_HELD_GATE,
+		    o->first, 0);
+		goto said;
+	}
+	vm.gpu = addr;
+	vm.nctx = 0;
+	vm.gfxvm = 0;
+	gpu_tree(&gpu_box, &vm, &o->hand_at, pick);
+	if (pick->path != GPU_VFIO) {
+		n = pick->fell & 0x0f;
+		if (pick->fell & GPU_FELL_UNPROVEN)
+			(void)snprintf(line, sizeof(line), "gpu: %s: %s not "
+			    "given: %u: %s, not proven", cfg->name, addr, n,
+			    gpu_check_words((uint8_t)n, o->why7));
+		else
+			(void)snprintf(line, sizeof(line), "gpu: %s: %s not "
+			    "given: %#x", cfg->name, addr, pick->fell);
+		code = n >= 1 && n <= 8 ? ALERT_GPU_CHECK(n) :
+		    ALERT_GPU_NOT_GIVEN;
+		pick->path = GPU_NONE;
+		goto said;
+	}
+	if (mon_scrub_give(&monitor_scrub, &gpu_box, (size_t)g, cfg->name,
+	    (uint64_t)time(NULL), &c, &gr, monitor_vm_fns,
+	    sizeof(monitor_vm_fns)) != 0) {
+		warnx("gpu: %s: %s not given: not ready", cfg->name, addr);
+		pick->path = GPU_NONE;
+		return;
+	}
+	cfg->vfio_container = c;
+	cfg->vfio_group = gr;
+	cfg->vfio_fns = monitor_vm_fns;
+	*given = g;
+	return;
+said:
+	warnx("%s", line);
+	mon_async_raise(&monitor_alerts, code, alert_gpu_obj(addr, (size_t)g),
+	    cfg->name, (uint64_t)monitor_now_ms());
+}
+
+/*
+ * A VM's end, its VMM's raw wait status, or -1 for a launch that never
+ * ran: its whole GPU, if it had one, goes to the hold (the end's table,
+ * mon_scrub_end_why); every end goes through it.
+ */
+static void
+monitor_vm_gpu_end(struct monitor_session *ms, int status)
+{
+	uint32_t	alert = 0;
+	int		why = GPU_HELD_NONE, check = 0;
+
+	size_t		g;
+
+	if (ms->gpu <= 0)
+		return;
+	g = (size_t)ms->gpu - 1;
+	if (status != -1)
+		why = mon_scrub_end_why(status, &check, &alert);
+	mon_scrub_end(&gpu_box, g, why, check, alert);
+	warnx("gpu: %s: %s back: the hold next%s", ms->name,
+	    gpu_box.fn[gpu_box.g[g].fi].addr,
+	    why != GPU_HELD_NONE ? ", then held for the boot" : "");
+	ms->gpu = 0;
+	ms->gpu_destroy = ms->gpu_sig = 0;
+	ms->gpu_term_at = ms->gpu_kill_at = 0;
+}
+
+/*
+ * A destroy's signals to VMs with a GPU, each at its time, from the loop:
+ * never a wait.  The reap ends them.
+ */
+static void
+monitor_vm_gpu_kills(void)
+{
+	struct monitor_session	*ms;
+	uint64_t		 now = (uint64_t)monitor_now_ms();
+	int			 i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		ms = &msessions[i];
+		if (!ms->active || !ms->gpu_destroy)
+			continue;
+		if (ms->gpu_term_at != 0 && now >= ms->gpu_term_at) {
+			ms->gpu_term_at = 0;
+			ms->gpu_sig = SIGTERM;
+			(void)kill(ms->child_pid, SIGTERM);
+		}
+		if (ms->gpu_kill_at != 0 && now >= ms->gpu_kill_at) {
+			ms->gpu_kill_at = 0;
+			ms->gpu_sig = SIGKILL;
+			(void)kill(ms->child_pid, SIGKILL);
+		}
+	}
+}
 
 /*
  * A VM's GPU device: the tree asked for its path and the path its VMM is
@@ -4147,11 +4407,12 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
  * into line, and its alert (gpu_vmm_path), said and raised once the VM
  * has started; else 0.  The gfx VM's pick (doc/design-gfx-vm.md, decision
  * 7), while a slot of it is free: its slot into *gfxvm, and the next path
- * down into *fallback, for an ADD that fails; else *gfxvm 0.
+ * down into *fallback, for an ADD that fails; else *gfxvm 0.  The whole
+ * GPU first (monitor_vm_whole): given, its index into *given, else -1.
  */
 static uint32_t
 monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
-    int *gfxvm, const char **fallback)
+    int *gfxvm, const char **fallback, int *given)
 {
 	struct gpu_vm	vm;
 	struct gpu_pick	pick;
@@ -4166,6 +4427,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	*gfxvm = 0;
 	*fallback = "none";
 	why[0] = '\0';
+	monitor_vm_whole(cfg, &pick, given);
 	if (cfg->kernel_path == NULL) {
 		if (session_launcher_tree(root, sizeof(root), NULL, line,
 		    len) != 0)
@@ -4180,7 +4442,8 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	}
 	if (why[0] != '\0')
 		warnx("session %s: %s", cfg->name, why);
-	gpu_tree(device_gpu_box(), &vm, NULL, &pick);
+	if (*given < 0)
+		gpu_tree(device_gpu_box(), &vm, NULL, &pick);
 	/*
 	 * The shared paths only with the gate and no trip
 	 * (doc/design-gpu-blame.md, "Turning the shared paths on"): the
@@ -4377,14 +4640,14 @@ handle_create(int ctl_fd)
 	uint8_t			*strtab;
 	char			 errbuf[256];
 	char			 name_copy[SESSION_NAME_MAX];
-	char			 gpuline[GPU_VMM_LINE_MAX];
+	char			 gpuline[GPU_VMM_LINE_MAX] = "";
 	char			 gfxnode[SESSION_PATH_MAX];
 	struct mon_gfx_gpu	 gfxgpu;
 	pid_t			 child_pid;
-	int			 i, lock_fd = -1, ct;
+	int			 i, lock_fd = -1, ct, st;
 	uint32_t		 gpucode = 0, gfxcode = 0;
 	const char		*gfxvm_down = "none";
-	int			 gfxvm_slot = 0;
+	int			 gfxvm_slot = 0, given = -1;
 
 	/* Read request header. */
 	strtab = NULL;
@@ -4591,7 +4854,9 @@ handle_create(int ctl_fd)
 	/* Never the net VM: no CREATE asks for the trunk (helper_validate). */
 	if (cfg.kind == SESSION_KIND_VM)
 		gpucode = monitor_vm_gpu(&cfg, gpuline, sizeof(gpuline),
-		    &gfxvm_slot, &gfxvm_down);
+		    &gfxvm_slot, &gfxvm_down, &given);
+	/* Its whole GPU, the slot's from here: every end gives it back. */
+	ms->gpu = given + 1;
 
 	/*
 	 * The share is opened and validated here, by the monitor, not the
@@ -4739,7 +5004,8 @@ handle_create(int ctl_fd)
 
 	/* The answer: the bus's end, a VM's frame channel's; neither kept. */
 	if (monitor_create_answer(ctl_fd, child_pid, &cfg) != 0) {
-		(void)session_kill(child_pid, 0, 5000, NULL);
+		(void)session_kill(child_pid, 0, 5000, &st);
+		monitor_vm_gpu_end(ms, st);
 		mon_gfx_kill(&ms->gfx);
 		/* Killed mid-update: leave the template dirty. */
 		session_template_unlock(ms->lock_fd, 0);
@@ -4751,7 +5017,9 @@ handle_create(int ctl_fd)
 		warnx("%s", gpuline);
 		mon_async_raise(&monitor_alerts, gpucode, monitor_slot_tag(ms),
 		    name_copy, (uint64_t)monitor_now_ms());
-	} else if (gfxcode != 0) {
+	} else if (gpuline[0] != '\0' && gfxcode == 0)
+		warnx("%s", gpuline);
+	else if (gfxcode != 0) {
 		/* Its vmm-gfx did not start: the next path down, said. */
 		mon_async_raise(&monitor_alerts, gfxcode, monitor_slot_tag(ms),
 		    name_copy, (uint64_t)monitor_now_ms());
@@ -4868,6 +5136,18 @@ handle_destroy(int ctl_fd)
 	 * compositor sent the session its SHUTDOWN first, so it has the
 	 * timeout to end itself before any signal.
 	 */
+	/*
+	 * A VM with a whole GPU is never waited on: its VMM's exit runs
+	 * VFIO's close reset, which can wait 60 s.  Its signals come from
+	 * the loop at the times session_kill keeps (monitor_vm_gpu_kills),
+	 * and its reap ends it and gives the GPU back.
+	 */
+	if (ms->gpu > 0) {
+		ms->gpu_destroy = 1;
+		ms->gpu_term_at = (uint64_t)monitor_now_ms() + (uint64_t)timeout;
+		ms->gpu_kill_at = ms->gpu_term_at + (uint64_t)timeout;
+		goto answer;
+	}
 	(void)session_kill(ms->child_pid, timeout, timeout, &st);
 	if (st != -1)
 		monitor_session_ended(ms, st);
@@ -4892,6 +5172,7 @@ handle_destroy(int ctl_fd)
 	mon_gfx_kill(&ms->gfx);
 	monitor_gfx_cgroup_ends(ms);
 
+answer:
 	/* Send success. */
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
@@ -7157,6 +7438,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		/* The trunk: started, sent, and its end polled for room only
 		 * while an ADD waits -- never for input (net_trunk.c). */
 		trunk_wait = monitor_trunk_tick();
+		/* A destroy's signals to VMs with a GPU, at their times. */
+		monitor_vm_gpu_kills();
 		/* The GPU scrub: one at a time, after the gate, never waited. */
 		scrub_wait = monitor_quit ? mon_scrub_step(&monitor_scrub, 0, 0) :
 		    mon_scrub_tick(&monitor_scrub, &gpu_box, 0, 0);

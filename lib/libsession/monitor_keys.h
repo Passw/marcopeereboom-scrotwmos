@@ -103,6 +103,14 @@ struct gpu_rom_note;
  */
 int	monitor_keys_gpu(int dirfd, const struct gpu_rom_id *id,
 	    struct gpu_rom_rec *rec, struct gpu_rom_note *note, int *has_note);
+/*
+ * A GPU's note sealed under the world's master into out (cap bytes), its
+ * file's name into name: the envelope's length, or 0 (no master, no
+ * room).  The name alone: 0, or -1.
+ */
+size_t	monitor_keys_gpu_note(const struct gpu_rom_note *note, char *name,
+	    uint8_t *out, size_t cap);
+int	monitor_keys_gpu_note_name(const struct gpu_rom_id *id, char *name);
 
 /*
  * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held

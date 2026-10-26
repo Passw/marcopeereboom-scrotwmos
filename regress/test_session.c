@@ -3145,8 +3145,8 @@ test_bus_argv(void)
  * A VM's GPU device path, for each pick of the tree, the shared paths on
  * or off: native context and Venus their path and no alert when
  * the shared paths are on, else -G none, the monitor's line and
- * ALERT_GPU_SHARED_OFF; the whole GPU and anything else -G none and
- * ALERT_GPU_NOT_GIVEN; none neither.
+ * ALERT_GPU_SHARED_OFF; the whole GPU -G none, its line and no alert;
+ * anything else -G none and ALERT_GPU_NOT_GIVEN; none neither.
  */
 static void
 test_vm_gpu_path(void)
@@ -3169,10 +3169,10 @@ test_vm_gpu_path(void)
 		{ GPU_GFXVM, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: gfx VM "
 		    "(Venus) is off, the shared paths off; no GPU given" },
 		{ GPU_GFXVM, 1, "venus", 0, "" },
-		{ GPU_VFIO, 0, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
-		    "whole GPU is not given to a VM; no GPU given" },
-		{ GPU_VFIO, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: the "
-		    "whole GPU is not given to a VM; no GPU given" },
+		{ GPU_VFIO, 0, "none", 0, "gpu: vm1: the whole GPU "
+		    "0000:01:00.0" },
+		{ GPU_VFIO, 1, "none", 0, "gpu: vm1: the whole GPU "
+		    "0000:01:00.0" },
 		{ GPU_SRIOV, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: "
 		    "SR-IOV is not given to a VM; no GPU given" },
 		{ 0x40, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: path 0x40 "
@@ -3189,6 +3189,7 @@ test_vm_gpu_path(void)
 	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
 		memset(&pick, 0, sizeof(pick));
 		pick.path = c[i].path;
+		pick.gpu = c[i].path == GPU_VFIO ? "0000:01:00.0" : NULL;
 		path = NULL;
 		code = gpu_vmm_path(&pick, "vm1", c[i].shared, &path, line,
 		    sizeof(line));

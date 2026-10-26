@@ -39,6 +39,7 @@
 
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/strl.h"
+#include "vmm/vmm_exit.h"
 
 /* A child's answer: HAND_* bits, and its writes in words. */
 struct hand_ans {
@@ -48,6 +49,7 @@ struct hand_ans {
 #define HAND_FAIL	0x1	/* the take: not bound, or not opened */
 #define HAND_RESET	0x1	/* the hold: a reset failed */
 #define HAND_LEFT	0x2	/* the hold: a function not held, twice */
+#define HAND_BUSY	0x4	/* the hold: the group's open said EBUSY */
 /* A child's answer end, past stdio; every descriptor above it closed. */
 #define HAND_FD		3
 
@@ -137,13 +139,15 @@ hand_write(const struct mon_scrub *s, char *text, const char *rel,
     const char *val)
 {
 	uint64_t	t0 = now_ms(s);
-	int		rc;
+	int		rc, saved;
 
 	rc = s->ops->write != NULL ? s->ops->write(s->sysroot, rel, val) :
 	    real_write(s->sysroot, rel, val);
+	saved = errno;
 	text_add(text, MON_SCRUB_TEXT, "%s %s %s %llu ms", rel,
 	    rc == 0 ? "<-" : "REFUSED", val,
 	    (unsigned long long)(now_ms(s) - t0));
+	errno = saved;
 	return (rc);
 }
 
@@ -260,30 +264,95 @@ out:
 	_exit(1);
 }
 
-/* The reset after: 1 into each reset, else the bridge's.  0, or -1. */
+/*
+ * The reset after (doc/design-gpu-handoff.md, "The reset after stop and
+ * the hold"): 1 into each function's reset when check 5 passed by FLR;
+ * then 1 into the bridge's reset_subordinate when the probe found the
+ * card alone on its bus, and always without FLR, its EAGAIN (the
+ * kernel's trylock) tried again HAND_EAGAIN_TRIES times.  0, or -1.
+ */
 static int
 hold_reset(const struct mon_scrub *s, char *text)
 {
-	char	rel[PATH_MAX];
-	size_t	i;
-	int	rc = 0;
+	struct timespec	ts;
+	char		rel[PATH_MAX];
+	size_t		i;
+	int		rc = 0, n;
 
-	if (s->job.flr) {
-		for (i = 0; i < s->job.nfn; i++) {
-			(void)snprintf(rel, sizeof(rel),
-			    "bus/pci/devices/%s/reset", s->job.fn[i]);
-			if (hand_write(s, text, rel, "1") != 0)
-				rc = -1;
-		}
-		return (rc);
+	for (i = 0; s->job.flr && i < s->job.nfn; i++) {
+		(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/reset",
+		    s->job.fn[i]);
+		if (hand_write(s, text, rel, "1") != 0)
+			rc = -1;
 	}
+	if (s->job.flr && (!s->job.alone || s->job.bridge[0] == '\0'))
+		return (rc);
 	if (s->job.bridge[0] == '\0') {
 		text_add(text, MON_SCRUB_TEXT, "no reset: no FLR, no bridge");
 		return (-1);
 	}
 	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/reset_subordinate",
 	    s->job.bridge);
-	return (hand_write(s, text, rel, "1"));
+	for (n = 1; hand_write(s, text, rel, "1") != 0; n++) {
+		if (errno != EAGAIN || n == HAND_EAGAIN_TRIES)
+			return (-1);
+		ts.tv_sec = 0;
+		ts.tv_nsec = HAND_EAGAIN_MS * 1000000L;
+		while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+			continue;
+	}
+	return (rc);
+}
+
+/* The Device Status register's error bits: CED, NFED, FED, URD. */
+#define DEVSTA_ERRS	0x000f
+
+/*
+ * Function addr's error bits, from its PCI Express capability's Device
+ * Status in its config space through sysfs: said, and cleared by
+ * writing them back (they are write-1-to-clear).  AER is off; these
+ * are plain registers.
+ */
+static void
+hold_errs(const struct mon_scrub *s, char *text, const char *addr)
+{
+	char		path[PATH_MAX];
+	uint8_t		cfg[256], b[2];
+	unsigned int	p, hops;
+	uint16_t	e;
+	int		fd;
+
+	if (addr[0] == '\0')
+		return;
+	if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
+	    s->sysroot, addr) >= (int)sizeof(path) ||
+	    (fd = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY)) == -1) {
+		text_add(text, MON_SCRUB_TEXT, "%s: errors not read", addr);
+		return;
+	}
+	p = 0;
+	if (pread(fd, cfg, sizeof(cfg), 0) == (ssize_t)sizeof(cfg) &&
+	    (cfg[0x06] & 0x10) != 0)
+		for (p = cfg[0x34] & 0xfc, hops = 0; p >= 0x40 && hops < 48;
+		    p = cfg[p + 1] & 0xfc, hops++)
+			if (cfg[p] == 0x10)
+				break;
+	if (p < 0x40 || p > 0xff - 0x0b || cfg[p] != 0x10) {
+		text_add(text, MON_SCRUB_TEXT, "%s: no PCI Express "
+		    "capability", addr);
+		(void)close(fd);
+		return;
+	}
+	e = (uint16_t)(cfg[p + 0x0a] | cfg[p + 0x0b] << 8) & DEVSTA_ERRS;
+	b[0] = (uint8_t)e;
+	b[1] = 0;
+	if (e == 0)
+		text_add(text, MON_SCRUB_TEXT, "%s errors 0", addr);
+	else
+		text_add(text, MON_SCRUB_TEXT, "%s errors %#x %s", addr, e,
+		    pwrite(fd, b, sizeof(b), p + 0x0a) == (ssize_t)sizeof(b) ?
+		    "cleared" : "NOT cleared");
+	(void)close(fd);
 }
 
 /* Function addr held now: override pci-stub, no driver but pci-stub. */
@@ -329,15 +398,36 @@ hold_fns(const struct mon_scrub *s, char *text)
 	return (bad);
 }
 
-/* The hold: the reset, the hold; once more, reset and hold, if not held. */
+/*
+ * The hold: no descriptor left, the reset, the error bits, the hold; once
+ * more, reset and hold, if not held.  A descriptor that lives (the
+ * group's open says EBUSY) stops it before any reset or unbind, which
+ * would hang in the kernel: the card stays on vfio-pci.
+ */
 static void
 hold_child(const struct mon_scrub *s, int ch)
 {
 	struct hand_ans	a;
+	char		rel[PATH_MAX];
+	int		fd;
 
 	memset(&a, 0, sizeof(a));
+	(void)snprintf(rel, sizeof(rel), "%s/vfio/%d", s->dev, s->job.group);
+	fd = s->ops->open != NULL ? s->ops->open(rel, O_RDWR | O_CLOEXEC) :
+	    open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY);
+	if (fd == -1 && errno == EBUSY) {
+		text_add(a.text, sizeof(a.text), "%s: busy: a descriptor "
+		    "lives", rel);
+		a.code |= HAND_BUSY;
+		hand_send(ch, &a, NULL, 0);
+		_exit(0);
+	}
+	if (fd >= 0)
+		(void)close(fd);
 	if (hold_reset(s, a.text) != 0)
 		a.code |= HAND_RESET;
+	hold_errs(s, a.text, s->job.fn[0]);
+	hold_errs(s, a.text, s->job.root);
 	if (hold_fns(s, a.text) != 0) {
 		text_add(a.text, sizeof(a.text), "again");
 		if (hold_reset(s, a.text) != 0)
@@ -401,23 +491,31 @@ mon_scrub_hand_ok(uint8_t state, int guest)
 }
 
 int
+mon_scrub_cycles(const struct gpu_box *box, size_t g)
+{
+	const struct gpu_one	*o = &box->g[g];
+	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
+
+	return (box->box == GPU_BOX_READ && (int)o->fi != box->disp &&
+	    box->fn[o->fi].held && o->first == 0 && o->fails == 0 &&
+	    o->boot_fails == 0 && r != NULL && r->state == GPU_ALLOWED);
+}
+
+int
 mon_scrub_pick(const struct gpu_box *box)
 {
-	const struct gpu_one	*o;
-	const struct gpu_row	*r;
-	size_t			 g;
+	size_t	g;
 
 	if (box->box != GPU_BOX_READ)
 		return (-1);
-	for (g = 0; g < box->ng; g++) {
-		o = &box->g[g];
-		r = o->row[gpu_path_slot(GPU_VFIO)];
-		if ((int)o->fi != box->disp && box->fn[o->fi].held &&
-		    o->first == 0 && o->fails == 0 && o->boot_fails == 0 &&
-		    r != NULL && r->state == GPU_ALLOWED &&
-		    mon_scrub_hand_ok(o->hand, 0))
+	/* A guest's end first: its card is on vfio-pci until the hold. */
+	for (g = 0; g < box->ng; g++)
+		if (box->g[g].hand == GPU_HAND_ENDED)
 			return ((int)g);
-	}
+	for (g = 0; g < box->ng; g++)
+		if (mon_scrub_cycles(box, g) &&
+		    mon_scrub_hand_ok(box->g[g].hand, 0))
+			return ((int)g);
 	return (-1);
 }
 
@@ -450,6 +548,11 @@ mon_scrub_job_of(const struct gpu_box *box, size_t g, struct mon_scrub_job *job)
 	if (gf->parent >= 0)
 		(void)strlcpy(job->bridge, box->fn[gf->parent].addr,
 		    sizeof(job->bridge));
+	/* The root port: the last bridge of the facts, read at boot. */
+	if (o->facts.nbr > 0)
+		(void)strlcpy(job->root, o->facts.br[o->facts.nbr - 1].addr,
+		    sizeof(job->root));
+	job->alone = o->alone;
 	/* The BAR its backend reaches VRAM through, as the row says. */
 	job->win = r->scrub_win;
 	job->row.size = r->scrub_size;
@@ -963,8 +1066,21 @@ hold_start(struct mon_scrub *s)
 static void
 hold_done(struct mon_scrub *s)
 {
-	size_t	i;
+	struct gpu_one	*o = s->o;
+	size_t		 i;
 
+	/* A descriptor lives: no reset ran, the card stays on vfio-pci. */
+	if (s->busy) {
+		o->boot_fails |= 1U << GPU_GATE_HELD;
+		o->fails |= 1U << GPU_GATE_HELD;
+		if (o->first == 0 || o->first > GPU_GATE_HELD)
+			o->first = GPU_GATE_HELD;
+		s->held = GPU_HELD_FD_LIVES;
+		s->held_check = 0;
+		s->held_alert = ALERT_GPU_FD_LIVES;
+		held_end(s);
+		return;
+	}
 	for (i = 0; i < s->job.nfn; i++)
 		if (!hand_held(s, s->job.fn[i])) {
 			say(s, "%s is not held: left on vfio-pci",
@@ -972,12 +1088,25 @@ hold_done(struct mon_scrub *s)
 			s->left = 1;
 		}
 	s->seen.reset = !s->reset_bad && !s->left;
+	/* After a guest: a reset that failed holds it for the boot. */
+	if (s->after && s->reset_bad && s->held == GPU_HELD_NONE) {
+		s->held = GPU_HELD_RESET;
+		s->held_alert = ALERT_GPU_RESET_FAILED;
+	}
 	if (s->held != GPU_HELD_NONE) {
 		held_end(s);
 		return;
 	}
+	if (s->after) {
+		o->hand = GPU_HAND_CHECK;
+		say(s, "held again after %s; the writes: %s", o->user,
+		    s->text[0] != '\0' ? s->text : "none");
+		s->phase = MON_SCRUB_IDLE;
+		return;
+	}
 	finish(s, SCRUB_W_CLEAN);
 }
+
 
 /* A run's own state, none of the last run's: for GPU o, index g. */
 static void
@@ -1000,10 +1129,42 @@ run_reset(struct mon_scrub *s, const struct mon_scrub_job *job,
 	s->held_check = 0;
 	s->held_alert = 0;
 	s->vfio[0] = s->vfio[1] = -1;
+	s->after = s->busy = 0;
 	s->second = o->hand == GPU_HAND_CLEAN;
 	if (!s->second)
 		o->scrub = GPU_SCRUB_RUNNING;
 	o->hand = GPU_HAND_TAKING;
+}
+
+/*
+ * The hold after a guest's end (doc/design-gpu-handoff.md, "When the VMM
+ * ends"): no take, no probe; the hold child, then to check, or held for
+ * the boot for the end's reason with its alert.
+ */
+static void
+hold_after(struct mon_scrub *s, struct gpu_box *box, size_t g)
+{
+	struct mon_scrub_job	 job;
+	struct gpu_one		*o = &box->g[g];
+	uint8_t			 scrub = o->scrub;
+
+	if (mon_scrub_job_of(box, g, &job) != 0) {
+		memset(&job, 0, sizeof(job));
+		(void)strlcpy(job.fn[0], box->fn[o->fi].addr,
+		    sizeof(job.fn[0]));
+		job.group = box->fn[o->fi].group;
+	}
+	run_reset(s, &job, o, g);
+	o->scrub = scrub;
+	s->after = 1;
+	s->held = o->hand_why;
+	s->held_check = o->hand_check;
+	s->held_alert = o->end_alert;
+	o->end_alert = 0;
+	o->hand = GPU_HAND_HOLDING;
+	say(s, "the hold after %s", o->user[0] != '\0' ? o->user :
+	    "its guest");
+	hold_start(s);
 }
 
 /* The proofs a probe must make before the ROM counts: checks 3 and 5. */
@@ -1149,6 +1310,8 @@ decide(struct mon_scrub *s)
 	/* This probe's proofs: they hold until the next probe. */
 	o->hand_at.refused = a->refused;
 	o->hand_at.proven = a->proven & ~a->refused;
+	o->alone = a->alone;
+	s->job.alone = a->alone;	/* this run's hold resets the bus too */
 	say(s, "probed%s: %s; ATS on %#x", s->second ? " again" : "",
 	    a->text[0] != '\0' ? a->text : "no answer", a->ats);
 	if (a->refused != 0) {
@@ -1177,6 +1340,22 @@ decide(struct mon_scrub *s)
 	if (ans == GPU_ROM_APPROVED && s->second && !rom_same(&seen, &o->rom))
 		ans = has ? GPU_ROM_CHANGED_VM : GPU_ROM_CHANGED;
 	say(s, "the ROM: %s", gpu_rom_words(ans));
+	/*
+	 * The note (doc/design-gpu-handoff.md, "The note"): its guest's use
+	 * checked, removed; a change after it, written again with the
+	 * changed digest, so a later boot's approval can match it.
+	 */
+	if (has && ans == GPU_ROM_APPROVED && !s->second &&
+	    s->ops->note_drop != NULL)
+		s->ops->note_drop(&s->job.id);
+	if (has && ans == GPU_ROM_CHANGED_VM && !note.changed &&
+	    s->ops->note != NULL) {
+		note.changed = 1;
+		memcpy(note.sha, seen.sha, sizeof(note.sha));
+		s->ops->note(&note);
+	}
+	if (has && ans == GPU_ROM_CHANGED_VM)
+		(void)strlcpy(o->user, note.session, sizeof(o->user));
 	if (ans == GPU_ROM_APPROVED && !s->second) {
 		o->rom = seen;
 		o->hand = GPU_HAND_SCRUBBING;
@@ -1376,6 +1555,8 @@ mon_scrub_step(struct mon_scrub *s, int ch, int bus)
 			if (hand_recv(s, &a, NULL, 0) != 0 ||
 			    (a.code & HAND_RESET))
 				s->reset_bad = 1;
+			if (a.code & HAND_BUSY)
+				s->busy = 1;
 			text_add(s->text, sizeof(s->text), "hold: %s", a.text);
 			say(s, "held again: %s", a.text);
 		} else if (now >= s->by) {
@@ -1414,6 +1595,11 @@ mon_scrub_tick(struct mon_scrub *s, struct gpu_box *box, int ch, int bus)
 	struct gpu_one		*o;
 	int			 g;
 
+	if (s->phase == MON_SCRUB_IDLE && (g = mon_scrub_pick(box)) >= 0 &&
+	    box->g[g].hand == GPU_HAND_ENDED) {
+		hold_after(s, box, (size_t)g);
+		return (mon_scrub_step(s, ch, bus));
+	}
 	if (s->phase == MON_SCRUB_IDLE && (g = mon_scrub_pick(box)) >= 0) {
 		o = &box->g[g];
 		/* The gate and the topology again, before every take. */
@@ -1509,6 +1695,96 @@ mon_scrub_bus(const struct mon_scrub *s)
 {
 	/* After a kill its hang-up would wake every pass: the reap reads it. */
 	return (s->phase == MON_SCRUB_RUN ? s->bus : -1);
+}
+
+int
+mon_scrub_give(struct mon_scrub *s, struct gpu_box *box, size_t g,
+    const char *vm, uint64_t now, int *container, int *group, char *fns,
+    size_t len)
+{
+	struct mon_scrub_job	 job;
+	struct gpu_rom_note	 note;
+	struct gpu_one		*o;
+	size_t			 i, n = 0;
+	int			 k;
+
+	if (g >= box->ng || (o = &box->g[g])->hand != GPU_HAND_READY ||
+	    o->ready[0] < 0 || o->ready[1] < 0 || len == 0 ||
+	    mon_scrub_job_of(box, g, &job) != 0)
+		return (-1);
+	fns[0] = '\0';
+	for (i = 0; i < job.nfn; i++) {
+		k = snprintf(fns + n, len - n, "%s%s", i != 0 ? "," : "",
+		    job.fn[i]);
+		if (k < 0 || (size_t)k >= len - n)
+			return (-1);
+		n += (size_t)k;
+	}
+	*container = o->ready[0];
+	*group = o->ready[1];
+	o->ready[0] = o->ready[1] = -1;
+	o->hand = GPU_HAND_IN_USE;
+	o->hand_why = GPU_HELD_NONE;
+	(void)strlcpy(o->user, vm, sizeof(o->user));
+	memset(&note, 0, sizeof(note));
+	note.id = o->rom.id;
+	(void)strlcpy(note.session, vm, sizeof(note.session));
+	note.when = now;
+	if (s->ops->note != NULL)
+		s->ops->note(&note);
+	return (0);
+}
+
+void
+mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
+    uint32_t alert)
+{
+	struct gpu_one	*o;
+
+	if (g >= box->ng)
+		return;
+	o = &box->g[g];
+	if (o->ready[0] >= 0)
+		(void)close(o->ready[0]);
+	if (o->ready[1] >= 0)
+		(void)close(o->ready[1]);
+	o->ready[0] = o->ready[1] = -1;
+	if (why == GPU_HELD_REFUSED && check > 0 && check < 16)
+		o->hand_at.refused |= (uint16_t)(1U << check);
+	o->hand = GPU_HAND_ENDED;
+	o->hand_why = (uint8_t)why;
+	o->hand_check = (uint8_t)check;
+	o->end_alert = alert;
+}
+
+int
+mon_scrub_end_why(int status, int *check, uint32_t *alert)
+{
+	*check = 0;
+	*alert = 0;
+	if (!WIFEXITED(status))
+		return (GPU_HELD_NONE);
+	switch (WEXITSTATUS(status)) {
+	case VMM_EXIT_GPU:
+		*alert = ALERT_GPU_SETUP_FAILED;
+		return (GPU_HELD_SETUP);
+	case VMM_EXIT_GPU_IR:
+		*check = GPU_GATE_IRQ;
+		break;
+	case VMM_EXIT_GPU_RESET:
+		*check = GPU_GATE_RESET;
+		break;
+	case VMM_EXIT_GPU_ATS:
+		*check = GPU_GATE_ATS;
+		break;
+	case VMM_EXIT_GPU_TAKEN:
+		*alert = ALERT_GPU_HAND_TAKEN;
+		return (GPU_HELD_TAKEN);
+	default:
+		return (GPU_HELD_NONE);
+	}
+	*alert = ALERT_GPU_CHECK(*check);
+	return (GPU_HELD_REFUSED);
 }
 
 void

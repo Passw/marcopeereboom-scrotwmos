@@ -638,7 +638,40 @@ gpu_tree_named(const struct gpu_box *box, const char *name,
 	else {
 		pick->path = GPU_VFIO;
 		pick->row = r;
+		pick->gpu = box->fn[g->fi].addr;
 	}
+}
+
+int
+gpu_dmar_flags(const char *sysroot)
+{
+	char	path[PATH_MAX];
+	uint8_t	hdr[38];
+	ssize_t	n;
+	int	fd;
+
+	if (snprintf(path, sizeof(path), "%s/firmware/acpi/tables/DMAR",
+	    sysroot) >= (int)sizeof(path) ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) == -1)
+		return (-1);
+	n = pread(fd, hdr, sizeof(hdr), 0);
+	(void)close(fd);
+	if (n != (ssize_t)sizeof(hdr) || memcmp(hdr, "DMAR", 4) != 0)
+		return (-1);
+	return (hdr[37]);
+}
+
+int
+gpu_name(const struct gpu_box *box, int role)
+{
+	size_t	g;
+
+	if (role != GPU_ROLE_GUEST || box->box != GPU_BOX_READ)
+		return (-1);
+	for (g = 0; g < box->ng; g++)
+		if (box->g[g].hand == GPU_HAND_READY)
+			return ((int)g);
+	return (-1);
 }
 
 void
@@ -1485,10 +1518,13 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, int shared,
 		    gpu_path_words((size_t)gpu_path_slot(pick->path)));
 		return (ALERT_GPU_SHARED_OFF);
 	}
-	if (pick->path == GPU_VFIO)
-		(void)snprintf(line, len, "gpu: %s: the whole GPU is not given "
-		    "to a VM; no GPU given", vm);
-	else if ((slot = gpu_path_slot(pick->path)) < 0)
+	if (pick->path == GPU_VFIO) {
+		/* -G none: the VMM takes the GPU by -C and -V. */
+		(void)snprintf(line, len, "gpu: %s: the whole GPU %s", vm,
+		    pick->gpu != NULL ? pick->gpu : "?");
+		return (0);
+	}
+	if ((slot = gpu_path_slot(pick->path)) < 0)
 		(void)snprintf(line, len, "gpu: %s: path %#x unknown; no GPU "
 		    "given", vm, (unsigned)pick->path);
 	else
@@ -1676,6 +1712,8 @@ static const char *const	gpu_held_words[] = {
 	[GPU_HELD_LEFT] = "left on vfio-pci",
 	[GPU_HELD_HANDOFF] = "hand-off",
 	[GPU_HELD_GATE] = "the gate failed",
+	[GPU_HELD_FD_LIVES] = "a descriptor outlives its VM",
+	[GPU_HELD_TAKEN] = "taken by another",
 };
 
 void
@@ -1687,6 +1725,9 @@ gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
 		return;
 	case GPU_HAND_SCRUBBING:
 		(void)strlcpy(buf, "scrubbing", len);
+		return;
+	case GPU_HAND_IN_USE:
+		(void)snprintf(buf, len, "in use by %s", o->user);
 		return;
 	case GPU_HAND_HELD:
 		break;
@@ -1702,6 +1743,9 @@ gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
 		    gpu_check_words(o->hand_check, o->why7),
 		    o->hand_why == GPU_HELD_REFUSED ? ", refused at attach" :
 		    "");
+	else if (o->hand_why == GPU_HELD_ROM_CHANGED_VM && o->user[0] != '\0')
+		(void)snprintf(buf, len, "held: ROM changed after %s: power "
+		    "off, then approve", o->user);
 	else if (o->hand_why == GPU_HELD_NOT_CLEAN)
 		(void)snprintf(buf, len, "held: scrub not clean (%s)",
 		    scrub_why_words(o->scrub_why, o->scrub_guest));

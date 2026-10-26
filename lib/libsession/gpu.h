@@ -367,6 +367,8 @@ struct gpu_attach {
 #define GPU_HAND_READY		5	/* the monitor holds the descriptors */
 #define GPU_HAND_HOLDING	6
 #define GPU_HAND_HELD		7	/* hand_why */
+#define GPU_HAND_IN_USE		8	/* a guest's VMM has the descriptors */
+#define GPU_HAND_ENDED		9	/* its guest ended: the hold next */
 
 /* Why a GPU is held for the boot. */
 #define GPU_HELD_NONE		0
@@ -384,7 +386,18 @@ struct gpu_attach {
 #define GPU_HELD_LEFT		12	/* left on vfio-pci */
 #define GPU_HELD_HANDOFF	13
 #define GPU_HELD_GATE		14	/* the gate again: hand_check */
-#define GPU_HELD_MAX		14
+#define GPU_HELD_FD_LIVES	15	/* a descriptor outlives its VM */
+#define GPU_HELD_TAKEN		16	/* taken by another */
+#define GPU_HELD_MAX		16
+
+/*
+ * Who asks gpu_name for a GPU: only a guest VM is named one; the net VM,
+ * the scrub VM, vmm-gfx's and the gfx and screen VMs never.
+ */
+#define GPU_ROLE_GUEST		0
+#define GPU_ROLE_NET		1
+#define GPU_ROLE_SCRUB		2
+#define GPU_ROLE_GFX		3
 
 /* One GPU of the box. */
 struct gpu_one {
@@ -412,6 +425,9 @@ struct gpu_one {
 	struct gpu_attach	 hand_at;	/* the probe's proofs */
 	struct gpu_rom_rec	 rom;		/* the first probe's reading */
 	int			 ready[2];	/* container, group; -1 */
+	uint8_t			 alone;		/* the probe: alone on its bus */
+	uint32_t		 end_alert;	/* raised after the hold */
+	char			 user[GPU_ROM_SESSION];	/* given to, last */
 };
 
 /* The box's GPUs. */
@@ -480,6 +496,7 @@ struct gpu_pick {
 	uint8_t			 path;	/* GPU_VFIO, NCTX, VENUS, NONE */
 	uint8_t			 fell;	/* why a named GPU was not given */
 	const struct gpu_row	*row;
+	const char		*gpu;	/* GPU_VFIO's: its address */
 };
 /*
  * doc/gpu.md's tree for one VM: the whole GPU, native context, the gfx
@@ -490,6 +507,22 @@ struct gpu_pick {
  */
 void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 	    const struct gpu_attach *at, struct gpu_pick *pick);
+/*
+ * The GPU the monitor names for a VM of role (GPU_ROLE_*), the one place
+ * a VM is named a whole GPU (doc/design-gpu-handoff.md, "Which VM gets
+ * the GPU"): for a guest the first "ready" GPU by its place in the box;
+ * for any other role none.  Its index, or -1.  No I/O.
+ */
+int	gpu_name(const struct gpu_box *box, int role);
+
+/*
+ * The DMAR table's flags byte (ACPI's DMA remapping table, offset 37),
+ * from sysroot's firmware/acpi/tables/DMAR: 0 to 255, or -1 with no
+ * table (no Intel IOMMU) or a short one.  GPU_DMAR_OPT_IN says the
+ * firmware fenced DMA before the kernel took over.
+ */
+#define GPU_DMAR_OPT_IN		0x04	/* DMA_CTRL_PLATFORM_OPT_IN_FLAG */
+int	gpu_dmar_flags(const char *sysroot);
 /*
  * Whether the display GPU's gfx VM row is allowed: the monitor starts a
  * gfx VM, its display backend, only then.  1 or 0.  No I/O.
@@ -533,10 +566,11 @@ int	gpu_hang_gate(const char *sysroot, const char *proc,
 /*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
  * "nctx" or "venus" for those picks when shared is 1 (the monitor passes
- * gpu_shared's), served by the VM's vmm-gfx; else "none", as for every
- * other pick until a VM is given its whole GPU.  The gfx VM's
- * pick is "venus" too, a shared path, served by the gfx VM.  For a pick
- * it is not given, the line the monitor says into line, and the alert:
+ * gpu_shared's), served by the VM's vmm-gfx; else "none".  The gfx VM's
+ * pick is "venus" too, a shared path, served by the gfx VM.  The whole
+ * GPU is "none" too, its VMM taking it by -C and -V, its line "gpu:
+ * <vm>: the whole GPU <address>" and no alert.  For a pick it is not
+ * given, the line the monitor says into line, and the alert:
  * ALERT_GPU_SHARED_OFF for a shared path, ALERT_GPU_NOT_GIVEN for the
  * rest; and a pick that fell from the gfx VM (GPU_FELL_GFXVM) to
  * Venus or none, given, its line and ALERT_GPU_NOT_GIVEN; else line is

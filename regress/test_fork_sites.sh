@@ -46,6 +46,7 @@ lib/libsession/driver_none.c|none_create|1|-|-|the session daemon on the host, c
 lib/libsession/dbus.c|session_dbus_system_start|1|session_dbus_system_start|closefrom|
 lib/libsession/net_uplink.c|net_uplink_open_start|1|uplink_child|closefrom|
 lib/libsession/mon_scrub.c|hand_fork|1|hand_fork|closefrom|
+lib/libsession/privsep.c|monitor_gpu_note|1|monitor_gpu_note|closefrom|
 lib/libsession/gfxvm_jail.c|gfxvm_jail_start|1|jail_outer|closefrom|
 lib/libsession/gfxvm_jail.c|jail_outer|1|-|-|the jail's vmm-gfx, after jail_outer's sweep
 lib/libsession/driver_container.c|have_cap_sys_admin|1|-|-|a probe: unshare, _exit; no other code, no execve

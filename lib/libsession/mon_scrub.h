@@ -52,6 +52,9 @@
  */
 #define HAND_HOLD_MS		125000
 #define HAND_REAP_MS		65000
+/* A bus reset's trylock that is busy (EAGAIN): tried this often, apart. */
+#define HAND_EAGAIN_TRIES	5
+#define HAND_EAGAIN_MS		200
 
 _Static_assert(MON_SCRUB_FNS == MON_PROBE_FNS &&
     MON_SCRUB_ADDR == MON_PROBE_ADDR, "the probe takes the job's functions");
@@ -62,7 +65,9 @@ struct mon_scrub_job {
 	size_t			nfn;
 	int			group;		/* its IOMMU group */
 	int			flr;		/* check 5 passed by FLR */
-	char			bridge[MON_SCRUB_ADDR];	/* else its reset */
+	char			bridge[MON_SCRUB_ADDR];	/* its bus's reset */
+	char			root[MON_SCRUB_ADDR];	/* its root port, or "" */
+	int			alone;		/* alone on its bus */
 	int			win;		/* the window BAR: 1, BAR1 */
 	struct scrub_row	row;
 	struct gpu_rom_id	id;		/* its record's; ids read */
@@ -78,7 +83,10 @@ struct mon_scrub_job {
  * cleanup ends the scrub's cgroup, alert raises a GPU's alert, say logs
  * a "gpu:" line.  vfio is the probe child's VFIO (NULL: the kernel's);
  * rom_read reads a GPU's record and note (gpu_rom_rec_read's 0, 1 or
- * -1; *has_note 1 with a note), NULL as no world: no record.
+ * -1; *has_note 1 with a note), NULL as no world: no record.  note
+ * writes a GPU's note (sealed by the monitor, written by a child of its
+ * own), note_drop removes it; NULL writes none.  open is the hold
+ * child's open of the group (NULL: open).
  */
 struct mon_scrub_ops {
 	uint64_t	(*now)(void);
@@ -97,6 +105,9 @@ struct mon_scrub_ops {
 	int		(*rom_read)(const struct gpu_rom_id *,
 			    struct gpu_rom_rec *, struct gpu_rom_note *,
 			    int *has_note);
+	void		(*note)(const struct gpu_rom_note *);
+	void		(*note_drop)(const struct gpu_rom_id *);
+	int		(*open)(const char *, int);
 };
 
 /* Where a hand-off is. */
@@ -138,6 +149,8 @@ struct mon_scrub {
 	int			 reset_bad;
 	int			 force;		/* a reason found first */
 	int			 second;	/* the second probe's cycle */
+	int			 after;		/* the hold after a guest */
+	int			 busy;		/* the hold: a descriptor lives */
 	int			 vfio[2];	/* the take's container, group */
 	struct mon_probe_ans	 probe;
 	int			 held;		/* GPU_HELD_*, for the hold */
@@ -158,9 +171,16 @@ void	mon_scrub_init(struct mon_scrub *, const struct mon_scrub_ops *,
 int	mon_scrub_hand_ok(uint8_t state, int guest);
 
 /*
+ * Whether GPU g goes round the cycle at all: held, its gate run at boot
+ * with no check failed, its VFIO row allowed, not the display GPU.  1 or
+ * 0; 0 on a box not read.
+ */
+int	mon_scrub_cycles(const struct gpu_box *, size_t g);
+
+/*
  * The GPU the cycle takes next: held, its gate run at boot with no check
- * failed, its VFIO row allowed, to check or clean; the first, or -1.
- * None on a box not read.
+ * failed, its VFIO row allowed, to check, clean, or its guest ended; the
+ * first, or -1.  None on a box not read.
  */
 int	mon_scrub_pick(const struct gpu_box *);
 
@@ -200,5 +220,34 @@ int	mon_scrub_bus(const struct mon_scrub *);
 
 /* The monitor stops: its VMM and child killed, no hold after. */
 void	mon_scrub_stop(struct mon_scrub *);
+
+/*
+ * Ready GPU g of box given to the guest VM vm (doc/design-gpu-handoff.md,
+ * "A VM's start"): the monitor's container and group moved into
+ * *container and *group, its card's functions into fns, the GPU "in use"
+ * by vm, its note (ops->note) with vm's name and now (s since 1970).
+ * 0, or -1 when g is not ready or fns has no room, nothing moved.
+ */
+int	mon_scrub_give(struct mon_scrub *, struct gpu_box *box, size_t g,
+	    const char *vm, uint64_t now, int *container, int *group,
+	    char *fns, size_t len);
+
+/*
+ * The end of the guest that had GPU g: why it ends (GPU_HELD_*, NONE for
+ * the full cycle), the check a refusal names, the alert to raise after
+ * the hold (0 for none).  The GPU goes to "ended", its descriptors, if
+ * the monitor still held them, closed; the cycle's tick runs its hold,
+ * then the full cycle, or holds it for the boot for why.
+ */
+void	mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
+	    uint32_t alert);
+
+/*
+ * A guest's VMM's end, its raw wait status, as the monitor takes it
+ * (doc/design-gpu-handoff.md, "When the VMM ends"): GPU_HELD_NONE for
+ * exits 0 to 4, 9 and a signal; SETUP for 5; REFUSED, *check 3, 5 or 8,
+ * for 6, 7 and 8; TAKEN for 10; the alert into *alert.  Pure.
+ */
+int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
 
 #endif /* _SESSION_MON_SCRUB_H_ */
