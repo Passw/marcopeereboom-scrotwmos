@@ -314,7 +314,7 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *  16 addr[KEYS_PLACE_ADDR_MAX]  user[KEYS_PLACE_USER_MAX]
  *     pass[KEYS_PLACE_PASS_MAX]
  *     master, old, manifest, names [KEYS_PLACE_KEY_LEN each]  gen u64
- *     screen[KEYS_SCREEN_HASH_LEN]
+ *     screen[KEYS_SCREEN_HASH_LEN]  scrubbed s64
  *     the anchor: copy[KEYS_COPY_NAME_LEN] (hex, or zeros)  hour[16]
  *     seq u64  man[KEYS_PLACE_MAN_HASH_LEN]  ino u64  size u64
  *     btime s64  btime_ns u32  zero u32
@@ -373,6 +373,12 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	n += 8;
 	memcpy(out + n, r->screen, KEYS_SCREEN_HASH_LEN);
 	n += KEYS_SCREEN_HASH_LEN;
+	if (r->scrubbed < 0) {
+		explicit_bzero(out, KEYS_PLACE_REC_LEN);
+		return (-1);
+	}
+	le64(out + n, (uint64_t)r->scrubbed);
+	n += 8;
 	if (anchor_build(&r->anchor, out + n) != 0 ||
 	    hdr_zero(r->hdr) == ((r->flags & KEYS_PLACE_PENDING) != 0)) {
 		explicit_bzero(out, KEYS_PLACE_REC_LEN);
@@ -424,6 +430,9 @@ keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r)
 	n += 8;
 	memcpy(r->screen, in + n, KEYS_SCREEN_HASH_LEN);
 	n += KEYS_SCREEN_HASH_LEN;
+	if ((r->scrubbed = (int64_t)get64(in + n)) < 0)
+		goto bad;
+	n += 8;
 	if (anchor_parse(in + n, &r->anchor) != 0)
 		goto bad;
 	n += KEYS_PLACE_ANCHOR_LEN;

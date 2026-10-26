@@ -1035,7 +1035,7 @@ monitor_store_time_put(void)
 
 /* A home's backup place's job (monitor_place_start, below). */
 #define MONITOR_PLACE_RETRY_MS	(15 * 60 * 1000)	/* after a failure */
-#define MONITOR_PLACE_SCRUB_S	(24 * 3600)		/* a scrub a day */
+#define MONITOR_PLACE_SCRUB_S	(24 * 3600)	/* a scrub a day, wall clock */
 #define MONITOR_PLACE_DISKS	8
 struct monitor_place_disk {
 	dev_t	dev;
@@ -1054,7 +1054,6 @@ static struct {
 	int		poke;		/* a point taken, a disk come, a boot */
 	int		scrub_due;
 	uint64_t	not_before;	/* ms: after a failure */
-	time_t		scrubbed;	/* CLOCK_MONOTONIC s of the last; 0 */
 	dev_t		found;		/* the place's disk last time */
 	dev_t		tried[MONITOR_PLACE_DISKS];
 	size_t		ntried;		/* this round's */
@@ -1064,7 +1063,7 @@ static struct {
 	int		pending;	/* F6: a header under an old password */
 	uint32_t	kind;		/* F6: the record's KEYS_PLACE_*, 0 none */
 	char		newest[16];	/* F6: the record's newest copy's hour */
-} monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, { 0 },
+} monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, { 0 },
     0, { 0 }, 0, 0, 0, 0, { 0 } };
 
 /*
@@ -1570,14 +1569,17 @@ monitor_points_tick(void)
  * wrote nothing puts the flag back.  No log line names a home or an hour.
  */
 
-/* CLOCK_MONOTONIC seconds: the scrub's day is not the wall clock's. */
-static time_t
-monitor_mono_s(void)
+/*
+ * A scrub due: none yet, a day since the record's last by the wall clock,
+ * or the clock before it (set back: one scrub more, never one less).
+ */
+static int
+monitor_place_scrub_due(int64_t scrubbed)
 {
-	struct timespec	ts;
+	int64_t	now = (int64_t)time(NULL);
 
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (ts.tv_sec);
+	return (scrubbed == 0 || now < scrubbed ||
+	    now - scrubbed >= MONITOR_PLACE_SCRUB_S);
 }
 
 /*
@@ -1851,6 +1853,8 @@ monitor_place_start(int mode)
 		goto out;
 	}
 	monitor_store_time_put();
+	/* The child's the flag as it was: set, the last job cut short. */
+	j.rec.flags = (j.rec.flags & ~KEYS_PLACE_UNCLEAN) | monitor_place.was;
 	j.mode = mode;
 	j.point_fd = pfd;
 	j.anchor_fd = afd;
@@ -1883,7 +1887,7 @@ monitor_place_finish(void)
 	struct keys_place_rec	 r;
 	struct place_out	 o;
 	ssize_t			 got;
-	int			 sfd, wrote_nothing;
+	int			 sfd, wrote_nothing, due = 0;
 
 	memset(&o, 0, sizeof(o));
 	got = read(monitor_place.ch, &o, sizeof(o));
@@ -1927,6 +1931,10 @@ monitor_place_finish(void)
 		if (o.code == PLACE_DAMAGED && monitor_place.mode ==
 		    PLACE_JOB_SCRUB)
 			memset(&r.anchor, 0, sizeof(r.anchor));
+		if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED)
+			r.scrubbed = (int64_t)time(NULL);
+		else if (o.code == PLACE_COPIED)
+			due = monitor_place_scrub_due(r.scrubbed);
 		if (o.clean)
 			r.flags &= ~KEYS_PLACE_UNCLEAN;
 		else if (wrote_nothing)
@@ -1955,13 +1963,12 @@ monitor_place_finish(void)
 	if (o.code == PLACE_COPIED || o.code == PLACE_SCRUBBED ||
 	    o.code == PLACE_DAMAGED)
 		monitor_place.found = monitor_place.disk;
-	if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED) {
-		monitor_place.scrubbed = monitor_mono_s();
+	if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED)
 		monitor_place.scrub_due = 0;
-	} else if (o.code == PLACE_COPIED && (monitor_place.scrubbed == 0 ||
-	    monitor_mono_s() - monitor_place.scrubbed >=
-	    MONITOR_PLACE_SCRUB_S))
+	else if (due) {
 		monitor_place.scrub_due = 1;
+		warnx("monitor: place: a scrub is due");
+	}
 	if (!wrote_nothing && o.code != PLACE_COPIED &&
 	    o.code != PLACE_SCRUBBED)
 		monitor_place.not_before = (uint64_t)monitor_now_ms() +
@@ -2131,7 +2138,7 @@ monitor_place_tick(void)
 }
 
 /*
- * A block device's uevent: a whole disk's add starts a round; the
+ * A block device's uevent: a USB whole disk's add starts a round; the
  * place's disk's remove said, and its job killed (the place unclean: its
  * flag stays).
  */
@@ -2151,7 +2158,8 @@ monitor_place_uevent(const char *buf, size_t n)
 		else if (strncmp(p, "MINOR=", 6) == 0)
 			have |= (sscanf(p + 6, "%u", &mi) == 1) << 1;
 	}
-	if (strncmp(buf, "add@", 4) == 0) {
+	/* A USB disk's: a loop's or a mapper's is never a place. */
+	if (strncmp(buf, "add@", 4) == 0 && memmem(buf, n, "/usb", 4) != NULL) {
 		monitor_place.poke = 1;
 		monitor_place.ntried = 0;
 	} else if (strncmp(buf, "remove@", 7) == 0 && have == 3 &&

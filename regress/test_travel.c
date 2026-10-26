@@ -30,7 +30,9 @@
  *             the first holds travel.log as the boot before left it (the
  *             hours pressed before its own, in order); each copied to the
  *             place ("monitor: place: copied") and read back off it, the
- *             password alone (swmtool place open), its point's travel.log
+ *             password alone (swmtool place open), its point's travel.log;
+ *             boot 0's whole copy scrubbed, boots 1-3 (and 12) in its day
+ *             not, each a delta on a clean base, not read back first
  *   hotplug   boot 4 with the place out; then plugged (QMP device_add)
  *             past the boot's window, taken as the install's answer says
  *             (allow_hotplug=1), copied, read back
@@ -956,20 +958,33 @@ main(int argc, char *argv[])
 		goto done;
 	}
 
-	/* travel: boots 0-3, each after the first copied to the place. */
+	/*
+	 * travel: boots 0-3, each copied to the place.  Boot 0's whole
+	 * copy is scrubbed; boots 1-3, within its day, are not, and each
+	 * builds on a clean base, never read back first.
+	 */
 	for (k = 0; k < 4; k++)
 		boot(k, WORLD, pass1, "session ab: launched", 0,
 		    k == 0 ? (const char *[]){ "--until",
 		    "session vm3: launched", "--key", "meta_l shift f6",
-		    "--wait", "5", "--powerdown", NULL } :
+		    "--wait", "5", "--until", "monitor: place: scrubbed",
+		    "--powerdown", NULL } :
 		    (const char *[]){ "--until", "session vm3: launched",
 		    "--key", "meta_l shift f6", "--wait", "5", "--until",
 		    "monitor: place: copied", "--powerdown", NULL },
-		    k == 0 ? NULL : (const char *[]){
+		    k == 0 ? (const char *[]){
+		    "monitor: points: a point taken",
+		    "monitor: place: copied, whole",
+		    "monitor: place: a scrub is due",
+		    "monitor: place: scrubbed", NULL } : (const char *[]){
 		    "monitor: points: a point taken",
 		    "monitor: place: copied", NULL },
-		    (const char *[]){ "monitor: points: this hour's is there",
-		    "the copy child died", NULL });
+		    k == 0 ? (const char *[]){
+		    "monitor: points: this hour's is there",
+		    "the copy child died", NULL } : (const char *[]){
+		    "monitor: points: this hour's is there",
+		    "the copy child died", "a scrub is due",
+		    "its base read back whole first", NULL });
 	/*
 	 * hotplug: out at the boot, then in, after the boot's window.  The
 	 * install proof's box takes a device then (allow_hotplug=1, its
@@ -1054,7 +1069,8 @@ main(int argc, char *argv[])
 		copy_why(k, why, sizeof(why));
 	tally_check(why[0] == '\0', "travel: four boots an hour apart, each "
 	    "point the home as the boot before left it, each copied to the "
-	    "USB place and read back off it, the password alone the same%s%s",
+	    "USB place and read back off it, the password alone the same, "
+	    "scrubbed once in its day, each delta on a clean base%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* hotplug */
 	(void)snprintf(why, sizeof(why), "%s", boot_why(4));
@@ -1136,7 +1152,7 @@ main(int argc, char *argv[])
 	    "monitor: points: on, set in F11",
 	    "monitor: points: a point taken",
 	    "monitor: place: copied, whole", NULL }, (const char *[]){
-	    "the copy child died", NULL });
+	    "the copy child died", "a scrub is due", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));

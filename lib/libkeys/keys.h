@@ -916,7 +916,9 @@ int	keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
  * (doc/design-timemachine-place.md, D21): the copy the home's anchor was
  * last copied as, its hour and sequence, the SHA-512 of its sealed
  * manifest as the place holds it, and the anchor's inode, birth time and
- * size in the store; copy "" before the first.  KEYS_PLACE_REC_LEN
+ * size in the store; copy "" before the first.  Scrubbed: the wall
+ * clock's seconds at the newest copy's last scrub, 0 before the first,
+ * so the scrub runs once a day across boots.  KEYS_PLACE_REC_LEN
  * bytes, all zeros for none with no switch set.  Parse: 0 (kind NONE
  * for none, its TM flags kept), or -1 with r zeroed.
  */
@@ -940,7 +942,8 @@ int	keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 #define KEYS_PLACE_REC_LEN	(16 + KEYS_PLACE_ADDR_MAX + \
 				    KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX + \
 				    4 * KEYS_PLACE_KEY_LEN + 8 + \
-				    KEYS_SCREEN_HASH_LEN + KEYS_PLACE_ANCHOR_LEN + \
+				    KEYS_SCREEN_HASH_LEN + 8 + \
+				    KEYS_PLACE_ANCHOR_LEN + \
 				    KEYS_PLACE_HDR_LEN)
 struct keys_place_anchor {
 	char		copy[KEYS_COPY_NAME_LEN + 1];	/* "": none yet */
@@ -961,6 +964,7 @@ struct keys_place_rec {
 	char			pass[KEYS_PLACE_PASS_MAX];
 	struct keys_place	place;	/* master, manifest, names, gen */
 	uint8_t			screen[KEYS_SCREEN_HASH_LEN];
+	int64_t			scrubbed;	/* s, 0: none yet */
 	struct keys_place_anchor anchor;
 	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* pending */
 };

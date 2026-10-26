@@ -228,6 +228,21 @@ test_record(void)
 	    keys_place_rec_parse(buf, &s) == 0 && strcmp(s.addr, r.addr) == 0,
 	    "record: the longest address, back whole");
 
+	/* The last scrub's time: kept, and never before the epoch. */
+	r.scrubbed = 1792900000;
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && s.scrubbed == r.scrubbed,
+	    "record: the last scrub's time, back as it was");
+	r.scrubbed = -1;
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: a scrub before the epoch, refused");
+	r.scrubbed = 0;
+	(void)keys_place_rec_build(&r, buf);
+	buf[KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN -
+	    KEYS_PLACE_ANCHOR_LEN - 1] = 0x80;
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "record: a scrub time with its sign bit set, refused");
+
 	/* The anchor's fields (D21). */
 	(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/backups");
 	memset(r.anchor.copy, 'a', KEYS_COPY_NAME_LEN);
