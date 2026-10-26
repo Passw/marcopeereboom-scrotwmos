@@ -473,7 +473,7 @@ point(int k, long long t, long long now, int cut)
 	if ((n = points_now(now, f)) < 0)
 		return (-1);
 	memset(&j, 0, sizeof(j));
-	j.img_fd = -1;
+	j.img_fd = j.dev_fd = -1;
 	j.store_fd = sfd;
 	/* The clock's gate, the monitor's (mon_tm). */
 	if (!boot_known) {
@@ -491,6 +491,7 @@ point(int k, long long t, long long now, int cut)
 		return (plan == TM_PT_EXISTS ? POINTS_EXISTS : POINTS_UNCHANGED);
 	if (plan == TM_PT_TAKE) {
 		j.img_fd = dc.img_fd;
+		j.dev_fd = open(dc.node, O_RDONLY | O_CLOEXEC);
 		(void)snprintf(j.dm, sizeof(j.dm), "%s", dc.name);
 		if (pname(NULL, LABEL, h, j.name) != 0)
 			return (-1);
@@ -505,6 +506,8 @@ point(int k, long long t, long long now, int cut)
 	}
 	if (waitpid(pid, &st, 0) == pid && WIFEXITED(st))
 		code = WEXITSTATUS(st);
+	if (j.dev_fd >= 0)
+		(void)close(j.dev_fd);
 	if (j.dm[0] != '\0')
 		(void)dmcrypt_resume(j.dm);
 	if (j.name[0] != '\0') {

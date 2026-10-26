@@ -453,11 +453,23 @@ points_run(const struct points_job *j)
 {
 	char	part[POINTS_NAME_LEN + sizeof(".part")];
 	size_t	i;
-	int	rc = POINTS_THINNED, fd, same, e = 0;
+	int	rc = POINTS_THINNED, fd, same, e = 0, j_newest_skip = 0;
 
 	if (j->name[0] != '\0' && j->dm[0] != '\0') {
 		same = 0;
-		if (j->newest[0] != '\0' && (fd = openat(j->store_fd,
+		/*
+		 * The home's file system synced first: a write
+		 * still in its page cache is not on the image, and the hour
+		 * would be called unchanged with it missing.  BLKFLSBUF on
+		 * the mounted device syncs the file system on it and writes
+		 * nothing when it is clean; a freeze would write its log
+		 * each time, so no hour would be unchanged.  Not synced: no
+		 * compare, a point.
+		 */
+		if (j->dev_fd < 0 || ioctl(j->dev_fd, BLKFLSBUF, 0) != 0)
+			j_newest_skip = 1;
+		if (!j_newest_skip && j->newest[0] != '\0' &&
+		    (fd = openat(j->store_fd,
 		    j->newest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
 			same = points_same(j->img_fd, fd);
 			(void)close(fd);

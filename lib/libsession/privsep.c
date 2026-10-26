@@ -1234,23 +1234,28 @@ monitor_tm_read(void)
  */
 #define POINT_FD_STORE	3
 #define POINT_FD_IMG	4
+#define POINT_FD_DEV	5	/* the home's device, synced before a compare */
 static int
 monitor_points_fork(void)
 {
 	struct points_job	*j = &monitor_point_job;
 	pid_t			 pid;
-	int			 hs, hi = -1;
+	int			 hs, hi = -1, hd = -1;
 
 	if ((pid = fork()) != 0)
 		return (pid < 0 ? -1 : (int)pid);
 	if ((hs = fcntl(j->store_fd, F_DUPFD_CLOEXEC, 10)) < 0 ||
 	    (j->img_fd >= 0 && (hi = fcntl(j->img_fd, F_DUPFD_CLOEXEC, 10)) <
-	    0) || dup3(hs, POINT_FD_STORE, O_CLOEXEC) != POINT_FD_STORE ||
-	    (hi >= 0 && dup3(hi, POINT_FD_IMG, O_CLOEXEC) != POINT_FD_IMG))
+	    0) || (j->dev_fd >= 0 && (hd = fcntl(j->dev_fd, F_DUPFD_CLOEXEC,
+	    10)) < 0) || dup3(hs, POINT_FD_STORE, O_CLOEXEC) !=
+	    POINT_FD_STORE || (hi >= 0 && dup3(hi, POINT_FD_IMG, O_CLOEXEC) !=
+	    POINT_FD_IMG) || (hd >= 0 && dup3(hd, POINT_FD_DEV, O_CLOEXEC) !=
+	    POINT_FD_DEV))
 		_exit(POINTS_FAILED);
-	closefrom(POINT_FD_IMG + 1);
+	closefrom(POINT_FD_DEV + 1);
 	j->store_fd = POINT_FD_STORE;
 	j->img_fd = hi >= 0 ? POINT_FD_IMG : -1;
+	j->dev_fd = hd >= 0 ? POINT_FD_DEV : -1;
 	_exit(points_run(j));
 }
 
@@ -1261,6 +1266,9 @@ monitor_points_start(int slot, const char *dm, const char *name)
 	int	pid = monitor_points_fork();
 
 	(void)close(monitor_point_job.store_fd);
+	if (monitor_point_job.dev_fd >= 0)
+		(void)close(monitor_point_job.dev_fd);
+	monitor_point_job.dev_fd = -1;
 	if (pid < 0) {
 		warn("monitor: points: fork");
 		return;
@@ -1291,7 +1299,7 @@ monitor_points_drop(const char *why)
 	/* No point or copy runs: what a killed one left goes first. */
 	(void)tm_parts_sweep(sfd);
 	memset(j, 0, sizeof(*j));
-	j->img_fd = -1;
+	j->img_fd = j->dev_fd = -1;
 	j->store_fd = sfd;
 	for (i = 0; i < privsep_pins.n && j->nthin < POINTS_MAX; i++) {
 		const char	*l = monitor_points_label(
@@ -1379,7 +1387,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 		    "confirmed");
 	}
 	memset(j, 0, sizeof(*j));
-	j->img_fd = -1;
+	j->img_fd = j->dev_fd = -1;
 	j->store_fd = sfd;
 	plan = tm_points_plan(f, n, hour, time(NULL), take, ck.thin,
 	    tm_points_newest(f, n, time(NULL), monitor_time_synced), j);
@@ -1394,8 +1402,12 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 		return;
 	}
 	j->img_fd = ms->dc_home.img_fd;
+	/* Its file system synced before the compare (mon_points.h). */
+	j->dev_fd = open(ms->dc_home.node, O_RDONLY | O_CLOEXEC);
 	(void)strlcpy(j->dm, ms->dc_home.name, sizeof(j->dm));
 	if (monitor_points_name(NULL, label, h, j->name) != 0) {
+		if (j->dev_fd >= 0)
+			(void)close(j->dev_fd);
 		(void)close(sfd);
 		return;
 	}

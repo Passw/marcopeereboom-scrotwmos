@@ -119,8 +119,10 @@ int	points_ranges(int a, int b, points_range_fn fn, void *arg);
 
 /*
  * A point child's work (doc/design-timemachine.md, "Taking a point"), in
- * the store store_fd: with a name, skip it when newest is the same as the
- * image (UNCHANGED), else suspend the home's device dm with lockfs, clone
+ * the store store_fd: with a name, the home's file system synced through
+ * dev_fd (BLKFLSBUF; -1, or a failure: no compare), skip it when newest
+ * is the same as the image (UNCHANGED), else suspend the home's device
+ * dm with lockfs, clone
  * the image into <name>.part, resume, fsync, rename it to name with no
  * replace (EXISTS when there is one), fsync the store.  Then unlink each
  * name in thin and syncfs the store.  dm "": no device, no point.  The
@@ -135,6 +137,7 @@ int	points_ranges(int a, int b, points_range_fn fn, void *arg);
 struct points_job {
 	int		img_fd;
 	int		store_fd;
+	int		dev_fd;		/* the home's mapped device: synced */
 	char		dm[128];
 	char		name[POINTS_NAME_LEN + 1];	/* "": thin only */
 	char		newest[POINTS_NAME_LEN + 1];	/* "": none */

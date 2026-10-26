@@ -159,6 +159,8 @@ point_has(int sfd, const char *name, int a, int b)
 	return (ok);
 }
 
+static int	devfd = -1;	/* the home's dm node, held */
+
 static void
 job(struct points_job *j, const struct dmcrypt *dc, int sfd,
     const char *name, const char *newest)
@@ -166,6 +168,10 @@ job(struct points_job *j, const struct dmcrypt *dc, int sfd,
 	memset(j, 0, sizeof(*j));
 	j->img_fd = dc->img_fd;
 	j->store_fd = sfd;
+	/* The home's device, as the monitor gives it: synced first. */
+	if (devfd < 0)
+		devfd = open(dc->node, O_RDONLY | O_CLOEXEC);
+	j->dev_fd = name[0] != '\0' ? devfd : -1;
 	(void)snprintf(j->dm, sizeof(j->dm), "%s", dc->name);
 	(void)snprintf(j->name, sizeof(j->name), "%s", name);
 	(void)snprintf(j->newest, sizeof(j->newest), "%s", newest);
@@ -302,6 +308,26 @@ main(int argc, char **argv)
 	check(there(home, "c") || write_within(3000),
 	    "the write goes through after the resume");
 
+	/*
+	 * A write still in the home's page cache (no fsync): the image
+	 * has not got it, and a compare with no freeze calls the hour
+	 * unchanged.  BLKFLSBUF syncs it first.
+	 */
+	job(&j, &dc, sfd, "p8", "");
+	rc = points_run(&j);
+	{
+		char	p[3 * PATH_MAX];
+		int	dfd;
+
+		(void)snprintf(p, sizeof(p), "%s/dirty", home);
+		dfd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		check(rc == POINTS_TAKEN && dfd >= 0 && write(dfd, "dirty", 5) ==
+		    5 && close(dfd) == 0, "rig: a point, then a write not "
+		    "synced");
+	}
+	job(&j, &dc, sfd, "p9", "p8");
+	check(points_run(&j) == POINTS_TAKEN && there(store, "p9"),
+	    "a write not yet on the image: synced first, a point taken");
 	check(umount(home) == 0 && dmcrypt_mounted(hnode) == 0,
 	    "mounted: unmounted, not so again");
 	(void)dmcrypt_close(&dc);
