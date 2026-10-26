@@ -133,9 +133,26 @@ dmcrypt_name(struct dmcrypt *dc, const char *prefix)
 
 /* Attach an already-open image fd to a free loop device (single fd -- the
  * caller opened and validated it, so there is no path to re-resolve).  Fills
- * *nr and *fd; the caller keeps ownership of ifd.  ro: the loop read-only. */
+ * *nr and *fd; the caller keeps ownership of ifd.  ro: the loop read-only.
+ * Another process may take the free loop between GET_FREE and CONFIGURE
+ * (EBUSY): the next free one, DMCRYPT_LOOP_TRIES in all. */
+#define DMCRYPT_LOOP_TRIES	8
+static int	loop_attach_once(int, int, int *, int *);
+
 static int
 loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
+{
+	int	i, rc = -1;
+
+	for (i = 0; i < DMCRYPT_LOOP_TRIES; i++)
+		if ((rc = loop_attach_once(ifd, ro, nr_out, fd_out)) != 1)
+			break;
+	return (rc == 0 ? 0 : -1);
+}
+
+/* loop_attach's one try: 0, -1, or 1 the loop taken under it (EBUSY). */
+static int
+loop_attach_once(int ifd, int ro, int *nr_out, int *fd_out)
 {
 	struct loop_config	lc;
 	char			path[DMCRYPT_DEVPATH_MAX];
@@ -177,6 +194,10 @@ loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
 	 */
 	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR | (ro ? LO_FLAGS_READ_ONLY : 0);
 	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
+		if (errno == EBUSY) {
+			(void)close(lfd);
+			return (1);	/* taken under us: the next */
+		}
 		warn("dmcrypt: LOOP_CONFIGURE %s", path);
 		(void)close(lfd);
 		return (-1);

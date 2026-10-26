@@ -38,6 +38,7 @@
 
 #include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>	/* major, minor */
 #include <sys/wait.h>
@@ -47,6 +48,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +56,29 @@
 #include <unistd.h>
 
 static int	tests_run, tests_passed, tests_skipped;
+
+/*
+ * The loop another process takes between LOOP_CTL_GET_FREE and
+ * LOOP_CONFIGURE: while busy_loops, each LOOP_CONFIGURE is EBUSY, once.
+ */
+static int	busy_loops;
+
+int
+ioctl(int fd, unsigned long req, ...)
+{
+	va_list	ap;
+	void	*arg;
+
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	if (req == LOOP_CONFIGURE && busy_loops > 0) {
+		busy_loops--;
+		errno = EBUSY;
+		return (-1);
+	}
+	return ((int)syscall(SYS_ioctl, fd, req, arg));
+}
 
 #define TEST(name)	do { printf("  %-52s ", name); tests_run++; } while (0)
 #define PASS()		do { tests_passed++; printf("PASS\n"); } while (0)
@@ -241,6 +266,19 @@ main(void)
 		goto cleanup;
 	}
 	PASS();
+
+	(void)dmcrypt_close(&dc);
+	TEST("a loop taken under the open (EBUSY twice): the next one");
+	busy_loops = 2;
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node, NULL,
+	    &dc) != 0 || busy_loops != 0) {
+		busy_loops = 0;
+		FAILM("the open failed on a loop another took");
+		if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0,
+		    node, NULL, &dc) != 0)
+			goto cleanup;
+	} else
+		PASS();
 
 	TEST("the mknod'd node exists and the name is opaque");
 	if (access(node, F_OK) == 0 && strncmp(dc.name, "swm-", 4) == 0)
