@@ -162,7 +162,21 @@ struct tm_round {
 	dev_t		tried[TM_PLACE_DISKS];
 	size_t		ntried;		/* this round's */
 	int		off;		/* points off: a poke waits */
+	int		nlate;		/* PLACE_LATE in a row, till a copy */
 };
+/*
+ * A job's end on CLOCK_MONOTONIC, from what the monitor knows,
+ * never what the child says: 10 minutes, and the home image's allocated
+ * bytes at TM_PLACE_RATE (a whole copy, or a scrub, of all of it).  The
+ * child's bus calls fail past it (PLACE_LATE); the monitor kills the job
+ * TM_PLACE_GRACE_MS after.  TM_PLACE_LATE_ALERT kills in a row and F6
+ * says copies keep timing out, until a copy is made.
+ */
+#define TM_PLACE_BASE_MS	(10ULL * 60 * 1000)
+#define TM_PLACE_RATE		(2ULL << 20)	/* bytes a second */
+#define TM_PLACE_GRACE_MS	30000
+#define TM_PLACE_LATE_ALERT	3
+uint64_t	tm_place_by(uint64_t now_ms, uint64_t alloc);
 /*
  * The next job at now_ms: PLACE_JOB_COPY or _SCRUB, or -1 for none.  off
  * (the caller's: points off and no header pending) holds a poke until

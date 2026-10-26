@@ -170,6 +170,32 @@ round_tests(void)
 	r.off = 0;
 	check(tm_round_next(&r, 0) == PLACE_JOB_COPY,
 	    "round: points on again, the kept poke's copy");
+
+	/* Past its end: retried, and a streak F6 says. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	ended(&r, PLACE_JOB_COPY, PLACE_LATE, 0, 0);
+	check(r.nlate == 1 && tm_round_next(&r, RETRY) == PLACE_JOB_COPY,
+	    "round: a copy past its end, tried again after the wait");
+	ended(&r, PLACE_JOB_COPY, PLACE_LATE, 0, RETRY);
+	ended(&r, PLACE_JOB_SCRUB, PLACE_SCRUBBED, 0, RETRY);
+	ended(&r, PLACE_JOB_COPY, PLACE_LATE, 0, RETRY);
+	check(r.nlate == TM_PLACE_LATE_ALERT, "round: three past their end, "
+	    "a scrub between: the alert's count");
+	ended(&r, PLACE_JOB_COPY, PLACE_COPIED, 0, RETRY);
+	check(r.nlate == 0, "round: a copy made ends the streak");
+}
+
+static void
+by_tests(void)
+{
+	check(tm_place_by(1000, 0) == 1000 + 10 * 60 * 1000,
+	    "by: an empty home, 10 minutes");
+	check(tm_place_by(0, 100ULL << 30) == 10 * 60 * 1000 + 51200ULL *
+	    1000, "by: 100 GiB allocated, 10 minutes and 100 GiB at 2 MiB/s");
+	check(tm_place_by(0, 1ULL << 20) == 10 * 60 * 1000 + 500,
+	    "by: 1 MiB, half a second more");
 }
 
 /* begin's callbacks: the store's record as written, a launch's fate. */
@@ -499,6 +525,7 @@ main(void)
 	uevent_tests();
 	drop_tests();
 	anchor_tests();
+	by_tests();
 	sweep_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

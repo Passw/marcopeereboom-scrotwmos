@@ -52,7 +52,8 @@
 #define PLACE_FAILED		12	/* any other end */
 #define PLACE_MADE		13	/* a place made, its header put */
 #define PLACE_ADOPTED		14	/* this home's header there */
-#define PLACE_CODES		15
+#define PLACE_LATE		15	/* past the job's end */
+#define PLACE_CODES		16
 
 #define PLACE_JOB_COPY		0
 #define PLACE_JOB_SCRUB		1
@@ -75,6 +76,7 @@ struct place_job {
 	time_t			now;	/* the keep set's */
 	size_t			runs_max;	/* 0: the payload's; a test's */
 	int			thin_wait;	/* the clock unconfirmed: none */
+	uint64_t		by_ms;	/* the job's end, CLOCK_MONOTONIC; 0 */
 	/* A make's: the world's password, its home key and label. */
 	char			pass[KEYS_SCREEN_PASS_MAX + 1];
 	uint8_t			home[KEYS_HOME_KEY_LEN];

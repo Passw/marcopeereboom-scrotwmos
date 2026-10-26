@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "lib/libsession/backup_vm.h"
@@ -48,19 +49,46 @@
 #define BACKUP_VM_RAM	"536870912"	/* 512 MiB */
 #define BACKUP_VM_FD	20		/* the fds' floor before the exec */
 
+static uint64_t
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+/* A message's end: vm->ms from now, never past the job's. */
+static uint64_t
+msg_end(const struct backup_vm *vm)
+{
+	uint64_t	e = now_ms() + (uint64_t)vm->ms;
+
+	return (vm->by_ms != 0 && vm->by_ms < e ? vm->by_ms : e);
+}
+
+/* len bytes of one message, all by end (msg_end's), not each poll's. */
 static int
-io_full(struct backup_vm *vm, void *p, size_t len, int wr)
+io_full(struct backup_vm *vm, void *p, size_t len, int wr, uint64_t end)
 {
 	char		*c = p;
 	struct pollfd	 pf;
 	ssize_t		 n;
+	uint64_t	 t;
 	int		 rv;
 
 	while (len > 0) {
+		if ((t = now_ms()) >= end) {
+			if (vm->by_ms != 0 && t >= vm->by_ms)
+				vm->late = 1;
+			return (-1);
+		}
 		pf.fd = vm->bus;
 		pf.events = wr ? POLLOUT : POLLIN;
-		if ((rv = poll(&pf, 1, vm->ms)) < 0 && errno == EINTR)
+		if ((rv = poll(&pf, 1, (int)(end - t))) < 0 && errno == EINTR)
 			continue;
+		if (rv == 0)
+			continue;	/* the end's check above */
 		if (rv != 1)
 			return (-1);
 		n = wr ? send(vm->bus, c, len, MSG_NOSIGNAL) :
@@ -81,33 +109,38 @@ backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
     size_t *extra, uint32_t max)
 {
 	struct backup_hdr	h;
+	uint64_t		end;
 
 	*extra = 0;
 	memset(r, 0, sizeof(*r));
 	if (vm->bus < 0 || l1 + l2 > BACKUP_PAYLOAD_MAX)
 		return (-1);
 	backup_hdr_set(&h, type, (uint32_t)(l1 + l2));
-	if (io_full(vm, &h, sizeof(h), 1) != 0 ||
-	    (l1 > 0 && io_full(vm, (void *)(uintptr_t)p1, l1, 1) != 0) ||
-	    (l2 > 0 && io_full(vm, (void *)(uintptr_t)p2, l2, 1) != 0))
+	end = msg_end(vm);
+	if (io_full(vm, &h, sizeof(h), 1, end) != 0 ||
+	    (l1 > 0 && io_full(vm, (void *)(uintptr_t)p1, l1, 1, end) != 0) ||
+	    (l2 > 0 && io_full(vm, (void *)(uintptr_t)p2, l2, 1, end) != 0))
 		return (-1);
 	if (max > BACKUP_PAYLOAD_MAX - sizeof(*r))
 		max = BACKUP_PAYLOAD_MAX - sizeof(*r);
 	/* Each PROGRESS restarts the limit; anything else is the reply. */
 	for (;;) {
-		if (io_full(vm, &h, sizeof(h), 0) != 0)
+		end = msg_end(vm);
+		if (io_full(vm, &h, sizeof(h), 0, end) != 0)
 			return (-1);
 		if (type != BACKUP_COPY || !backup_hdr_ok(&h, BACKUP_PROGRESS) ||
 		    h.len != sizeof(vm->written))
 			break;
-		if (io_full(vm, &vm->written, sizeof(vm->written), 0) != 0)
+		if (io_full(vm, &vm->written, sizeof(vm->written), 0,
+		    end) != 0)
 			return (-1);
 		vm->written = le64toh(vm->written);
 	}
-	if (!backup_reply_ok(&h, max) || io_full(vm, r, sizeof(*r), 0) != 0)
+	if (!backup_reply_ok(&h, max) || io_full(vm, r, sizeof(*r), 0,
+	    end) != 0)
 		return (-1);
 	*extra = h.len - sizeof(*r);
-	if (*extra > 0 && io_full(vm, vm->buf, *extra, 0) != 0)
+	if (*extra > 0 && io_full(vm, vm->buf, *extra, 0, end) != 0)
 		return (-1);
 	return (r->code > BACKUP_OTHER ? -1 : (int)r->code);
 }

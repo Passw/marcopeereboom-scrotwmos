@@ -1034,6 +1034,10 @@ f6_place(char *raw, size_t len, const struct helper_disk_place *p)
 	if (p->flags & HELPER_PLACE_F_OLDHDR)
 		(void)snprintf(raw, len, "  place: header under an old "
 		    "password, until the place is reached");
+	else if (p->flags & HELPER_PLACE_F_LATE && p->state !=
+	    HELPER_PLACE_RUNNING)
+		(void)snprintf(raw, len, "  place: copies keep timing out, "
+		    "last copy %s", p->last[0] != '\0' ? p->last : "none");
 	else if (p->state == HELPER_PLACE_NONE)
 		(void)snprintf(raw, len, "  place: none");
 	else if (p->state == HELPER_PLACE_ABSENT)

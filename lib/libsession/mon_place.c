@@ -94,7 +94,7 @@ static const char *const	code_names[PLACE_CODES] = {
 	"absent", "refused", "locked by another box", "full",
 	"another writer", "the clock is behind the last copy",
 	"this hour's copy is there", "a copy damaged", "unreachable",
-	"failed", "made", "adopted, its copies kept"
+	"failed", "made", "adopted, its copies kept", "took too long"
 };
 
 const char *
@@ -130,8 +130,14 @@ place_kind_name(uint32_t kind)
 static int
 end(struct work *w, int code, const char *why)
 {
+	/* No reply because the job's end passed: that, not the VM's. */
+	if (code == PLACE_UNREACHABLE && w->vm != NULL && w->vm->late)
+		code = PLACE_LATE;
 	w->o->code = code;
-	if (why == NULL && code == PLACE_UNREACHABLE && w->stage != NULL)
+	if (why == NULL && code == PLACE_LATE && w->stage != NULL)
+		(void)snprintf(w->o->why, sizeof(w->o->why),
+		    "took too long: past its end at %s", w->stage);
+	else if (why == NULL && code == PLACE_UNREACHABLE && w->stage != NULL)
 		(void)snprintf(w->o->why, sizeof(w->o->why),
 		    "unreachable: no reply to %s", w->stage);
 	else if (why != NULL)
@@ -994,6 +1000,8 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	w->vm = vm;
 	w->j = j;
 	w->o = o;
+	if (j->by_ms != 0)
+		vm->by_ms = j->by_ms;
 	if ((w->man = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
 	    (w->base_buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
 	    (w->buf = malloc(BACKUP_READ_MAX)) == NULL)
@@ -1005,7 +1013,7 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	    (rc = rewrap(w)) == PLACE_COPIED))
 		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
 	/* The VM syncs, unmounts and powers off; a copy is already whole. */
-	if (rc != PLACE_UNREACHABLE)
+	if (rc != PLACE_UNREACHABLE && rc != PLACE_LATE)
 		(void)backup_vm_done(vm);
 	free(w->man);
 	free(w->base_buf);

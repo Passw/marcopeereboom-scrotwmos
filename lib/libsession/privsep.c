@@ -1042,8 +1042,10 @@ static struct {
 	int		pending;	/* F6: a header under an old password */
 	uint32_t	kind;		/* F6: the record's KEYS_PLACE_*, 0 none */
 	char		newest[16];	/* F6: the record's newest copy's hour */
+	uint64_t	by_ms;		/* the job's end (tm_place_by) */
+	int		late;		/* killed past by_ms */
 } monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, { 1, 0, 0, 0, { 0 },
-    0, 0 }, { 0 }, 0, 0, 0, 0, { 0 } };
+    0, 0, 0 }, { 0 }, 0, 0, 0, 0, { 0 }, 0, 0 };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1855,6 +1857,8 @@ monitor_place_launch(struct place_job *j, int dfd)
 	monitor_place.ch = cv[0];
 	cv[0] = -1;
 	monitor_place.child_done = monitor_place.killed = 0;
+	monitor_place.by_ms = j->by_ms;		/* a make's 0: none */
+	monitor_place.late = 0;
 	monitor_place.mode = j->mode;
 	monitor_place.running = 1;
 	rc = 0;
@@ -1910,6 +1914,7 @@ monitor_place_start(int mode)
 	struct tm_clock			 ck;
 	struct keys_place_rec		 disk_rec;
 	struct monitor_place_go		 bc;
+	struct stat			 st;
 	size_t				 n, i;
 	long				 np, pick, nw;
 	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
@@ -1971,6 +1976,10 @@ monitor_place_start(int mode)
 	j.anchor_fd = afd;
 	j.store_fd = sfd;
 	j.now = time(NULL);
+	/* Its end from the home's size, not from anything the child says. */
+	j.by_ms = tm_place_by((uint64_t)monitor_now_ms(),
+	    fstat(ms->dc_home.img_fd, &st) == 0 ? (uint64_t)st.st_blocks *
+	    512 : 0);
 	/* The place's thinning waits for the clock as the store's does. */
 	tm_clock(j.now, monitor_time_synced, ms->pt_newest_known ?
 	    ms->pt_newest : 0, monitor_store_one.tv_sec, &ck);
@@ -2020,9 +2029,10 @@ monitor_place_finish(void)
 	monitor_place.ch = -1;
 	if (got != (ssize_t)sizeof(o)) {
 		memset(&o, 0, sizeof(o));
-		o.code = monitor_place.killed ? PLACE_UNREACHABLE :
-		    PLACE_FAILED;
+		o.code = monitor_place.late ? PLACE_LATE :
+		    monitor_place.killed ? PLACE_UNREACHABLE : PLACE_FAILED;
 		(void)snprintf(o.why, sizeof(o.why), "%s",
+		    monitor_place.late ? "took too long: killed past its end" :
 		    monitor_place.killed ? "the copy killed" :
 		    "the copy child died");
 	}
@@ -2217,6 +2227,12 @@ monitor_place_tick(void)
 	if (monitor_place.child != -1) {
 		if (monitor_place.child_done && monitor_place.vmm == -1)
 			monitor_place_finish();
+		else if (!monitor_place.killed && monitor_place.by_ms != 0 &&
+		    (uint64_t)monitor_now_ms() >= monitor_place.by_ms +
+		    TM_PLACE_GRACE_MS) {
+			monitor_place.late = 1;
+			monitor_place_kill("past its time");
+		}
 		return;
 	}
 	/* Points off: no copy, but a header the place still needs. */
@@ -4397,6 +4413,8 @@ monitor_place_status(struct helper_disk_place *p)
 	memset(p, 0, sizeof(*p));
 	if (monitor_place.pending)
 		p->flags |= HELPER_PLACE_F_OLDHDR;
+	if (monitor_place.r.nlate >= TM_PLACE_LATE_ALERT)
+		p->flags |= HELPER_PLACE_F_LATE;
 	p->kind = monitor_place.kind;
 	if (monitor_place.running)
 		p->state = HELPER_PLACE_RUNNING;

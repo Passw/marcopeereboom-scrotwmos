@@ -37,12 +37,19 @@
 
 #include "vmm/backup_wire.h"
 
+/*
+ * ms holds each message whole, out or back (a PROGRESS is one, so each
+ * restarts it); by_ms, when not 0, is the job's end on CLOCK_MONOTONIC:
+ * past it every call fails, and late says so.
+ */
 struct backup_vm {
 	pid_t	pid;		/* -1 when not ours to reap */
 	int	bus;		/* dom0's end */
-	int	ms;		/* a reply's limit */
+	int	ms;		/* a message's limit */
 	char	*buf;		/* a reply's payload, BACKUP_PAYLOAD_MAX */
 	uint64_t written;	/* a COPY's last PROGRESS */
+	uint64_t by_ms;		/* the job's end, 0 none */
+	int	late;		/* by_ms passed */
 };
 
 /*

@@ -181,6 +181,13 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 	    o->code != PLACE_SCRUBBED;
 }
 
+uint64_t
+tm_place_by(uint64_t now_ms, uint64_t alloc)
+{
+	return (now_ms + TM_PLACE_BASE_MS + alloc / TM_PLACE_RATE * 1000 +
+	    alloc % TM_PLACE_RATE * 1000 / TM_PLACE_RATE);
+}
+
 int
 tm_round_next(struct tm_round *r, uint64_t now_ms)
 {
@@ -234,6 +241,10 @@ tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 		r->poke = 1;		/* the round's next disk */
 		return;
 	}
+	if (o->code == PLACE_LATE)
+		r->nlate++;
+	else if (o->code == PLACE_COPIED)
+		r->nlate = 0;
 	if (o->code == PLACE_COPIED || o->code == PLACE_SCRUBBED ||
 	    o->code == PLACE_DAMAGED)
 		r->found = disk;
