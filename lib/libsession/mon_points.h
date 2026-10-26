@@ -96,6 +96,13 @@ long	points_find(int store_fd, points_name_fn name, const void *arg,
 int	points_oldest(int store_fd, struct timespec *ts);
 
 /*
+ * The bytes of fd's extents no other file shares (FIEMAP_EXTENT_SHARED
+ * not set): what deleting it would free, as F11 says of the anchor.  -1
+ * on an error.
+ */
+int64_t	points_unshared(int fd);
+
+/*
  * 1 when the files a and b have every block in the same place (a clone
  * not written since), 0 when not, -1 on an error.  FIEMAP with
  * FIEMAP_FLAG_SYNC, so pending writes are in; read in chunks and stopped

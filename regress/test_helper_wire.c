@@ -1424,6 +1424,7 @@ test_tm(void)
 			memset(sent.place.last, '9', sizeof(sent.place.last));
 			sent.ndisks = 1;
 			memset(sent.disks[0].name, 'd', sizeof(sent.disks[0].name));
+			sent.anchor_bytes = 5ULL << 30;
 			switch (i) {
 			case 1:
 				sent.nfree = HELPER_TM_FREES + 1;
@@ -1465,6 +1466,7 @@ test_tm(void)
 		if (i == 0)
 			ASSERT(rv == 0 && s.on == 1 && s.frees[1] == 7 &&
 			    s.npoints == 3 && s.hours[2] == 1792900800 &&
+			    s.anchor_bytes == 5ULL << 30 &&
 			    strlen(s.place.last) == sizeof(s.place.last) - 1 &&
 			    strlen(s.disks[0].name) ==
 			    sizeof(s.disks[0].name) - 1,

@@ -348,6 +348,8 @@ test_ranges(const char *self)
 	    r.len[0] == 64 * 1024 && r.off[1] == 2 * MIB && r.len[1] == BLK &&
 	    r.data[0] && r.data[1], "ranges: a whole copy is the data only");
 	check(ranges(f, f, &r) == 0 && r.n == 0, "ranges: a file and itself");
+	check(points_unshared(f) == 64 * 1024 + BLK,
+	    "unshared: a file no other shares, its data alone");
 
 	/* Not a clone: every byte of data is elsewhere. */
 	c = openat(dfd, "copy", O_CREAT | O_RDWR, 0600);
@@ -371,10 +373,16 @@ test_ranges(const char *self)
 	}
 	check(ranges(f, c, &r) == 0 && r.n == 0,
 	    "ranges: a clone unchanged, nothing");
+	check(points_unshared(f) == 0 && points_unshared(c) == 0,
+	    "unshared: a clone and its source, nothing of their own");
 	check(fill(c, 32 * 1024, BLK, 'x') == 0 && ranges(f, c, &r) == 0 &&
 	    r.n == 1 && r.data[0] && r.off[0] <= 32 * 1024 &&
 	    r.off[0] + r.len[0] >= 32 * 1024 + BLK && r.len[0] <= 64 * 1024,
 	    "ranges: one block written, one run over it");
+	check(points_unshared(c) >= BLK && points_unshared(c) < 64 * 1024 &&
+	    points_unshared(f) >= BLK && points_unshared(f) < 64 * 1024,
+	    "unshared: one block written in the clone: that block its own, "
+	    "the one it hid the source's");
 	check(fallocate(c, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
 	    2 * MIB, BLK) == 0 && ranges(f, c, &r) == 0 && r.n == 2 &&
 	    !r.data[1] && r.off[1] == 2 * MIB && r.len[1] == BLK,

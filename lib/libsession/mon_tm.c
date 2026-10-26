@@ -91,6 +91,20 @@ tm_points_drop_now(int points_on, uint32_t tm, int dropped, int copying)
 	    !copying);
 }
 
+const char *
+tm_anchor_drop(int points_on, int room, int thin, time_t now, time_t copied)
+{
+	if (!points_on)
+		return ("points are off");
+	if (room != POINTS_ROOM_OK)
+		return ("the store is under 5% free");
+	if (copied == 0)
+		return ("the record names no copy");
+	if (thin && now - copied > TM_ANCHOR_AGE)
+		return ("no copy for 14 days");
+	return (NULL);
+}
+
 uint32_t
 tm_place_mark(struct keys_place_rec *r)
 {
@@ -174,7 +188,7 @@ tm_round_next(struct tm_round *r, uint64_t now_ms)
 		return (-1);
 	if (r->scrub_due)
 		return (PLACE_JOB_SCRUB);	/* the poke kept for after */
-	if (!r->poke)
+	if (!r->poke || r->off)
 		return (-1);
 	r->poke = 0;
 	return (PLACE_JOB_COPY);

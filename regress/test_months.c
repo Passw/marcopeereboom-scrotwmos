@@ -39,12 +39,15 @@
  *   d20   the newest copy and its manifest removed from the place: the
  *         next copy whole
  *   d25   the clock 30 hours back for an hour: the copy refused, behind
- *   d30   the place out for 30 hours: points go on, copies after
- *   d40   a block under the newest copy rotted on the place's disk (every
+ *   d30   the place out for 15 days: points go on; past 14 days with no
+ *         copy the anchor dropped, so the copy after is whole
+ *   d47   a block under the newest copy rotted on the place's disk (every
  *         copy sharing it)
  *   d50   the place full for 10 hours: refused, nothing published
- *   d55   the store under 5% free for 6 hours: no point
- *   d60   points off in F11 for a day: thinned only, no copy
+ *   d55   the store under 5% free for 6 hours: the anchor dropped, no
+ *         point
+ *   d60   points off in F11 for a day: the anchor dropped, thinned
+ *         only, no copy
  *   d65   an hour 400 days ahead, unconfirmed: a point, nothing thinned
  *         in the store or on the place; then the clock right, points
  *         and copies go on, the copy named ahead blocking nothing
@@ -171,6 +174,7 @@ static int		 nviol, nviolall;
 /* The run's tallies. */
 static int		 n_points, n_copies, n_whole, n_checked, n_scrubs;
 static int		 n_damaged, n_behind, n_full, n_lowstore, n_killed;
+static int		 n_anchor;	/* the anchor's drops (Q8) */
 
 static void
 check(int ok, const char *what)
@@ -748,7 +752,7 @@ spoil_newest(void)
 	return (ok ? 0 : -1);
 }
 
-/* d40: the place disk's block under the newest copy's first, rotted. */
+/* d47: the place disk's block under the newest copy's first, rotted. */
 static int
 rot_newest(void)
 {
@@ -948,6 +952,53 @@ scrubbed(const char *h, long long now, const struct place_out *o)
 }
 
 /*
+ * The hour's look at the anchor, as monitor_anchor_check: it
+ * goes when tm_anchor_drop says why, the next copy then whole.  Each drop
+ * must have its cause in the faults (the store low on d55, points off on
+ * d60, the place out past 14 days from d44); each such hour must find it
+ * gone.
+ */
+static void
+anchor_look(int k, long long now)
+{
+	struct statvfs	 sv;
+	struct tm_clock	 ck;
+	const char	*why = NULL;
+	time_t		 copied = 0;
+	char		 h[16];
+	int		 have, low, off, gone, late;
+
+	hour_of(T0 + (long long)k * 3600, h);
+	have = faccessat(sfd, anchor, F_OK, AT_SYMLINK_NOFOLLOW) == 0;
+	if (have && fstatvfs(sfd, &sv) == 0) {
+		if (rec.anchor.copy[0] != '\0' &&
+		    points_hour_parse(rec.anchor.hour, &copied) != 0)
+			copied = 0;
+		tm_clock((time_t)now, synced, boot_known ? boot_newest : 0, 0,
+		    &ck);
+		why = tm_anchor_drop(points_on, points_room(sv.f_bavail,
+		    sv.f_blocks), ck.thin, (time_t)now, copied);
+	}
+	low = k >= 55 * 24 && k < 55 * 24 + 6;
+	off = k >= 60 * 24 + 8 && k < 61 * 24 + 8;
+	/* The last copy d30 05Z or so: due from d44 on, gone by 08Z. */
+	gone = k >= 44 * 24 && k < 45 * 24 + 12;
+	late = k >= 44 * 24 + 8 && k < 45 * 24 + 12;
+	if (why != NULL) {
+		if (!low && !off && !gone && copied != 0)
+			say("%s: the anchor dropped with no cause: %s", h, why);
+		if (unlinkat(sfd, anchor, 0) != 0)
+			say("%s: the anchor not dropped", h);
+		n_anchor++;
+		whole_due = 1;
+		return;
+	}
+	if (have && (low || off || late))
+		say("%s: the anchor kept: %s", h, low ? "the store under 5%" :
+		    off ? "points off" : "no copy for over 14 days");
+}
+
+/*
  * One hour: the work, the point, the copy and a scrub due.  The rules
  * each step checks are said as they break.
  */
@@ -981,7 +1032,7 @@ step(int k, int days)
 		boot();
 	if (at(k, 30, 6))
 		place_in = 0;
-	if (at(k, 31, 12)) {
+	if (at(k, 45, 12)) {
 		place_in = 1;
 		rd.poke = 1;		/* the disk's add */
 		rd.ntried = 0;
@@ -1006,9 +1057,9 @@ step(int k, int days)
 		if (spoil_newest() != 0)
 			say("d15: the newest copy not spoiled");
 	}
-	if (at(k, 40, 9)) {
+	if (at(k, 47, 9)) {
 		if (rot_newest() != 0)
-			say("d40: the place's block not rotted");
+			say("d47: the place's block not rotted");
 	}
 	if (at(k, 20, 10)) {
 		if (drop_newest() != 0)
@@ -1030,6 +1081,7 @@ step(int k, int days)
 	if (work(h, idle) != 0 || ((kill_ms > 0 || cut_ms > 0) &&
 	    big_write() != 0))
 		say("%s: the work failed", h);
+	anchor_look(k, now);
 	code = point(k, t, now, cut_pt);
 	if (cut_pt)
 		boot();		/* after the cut: the point whole, or none */
@@ -1038,6 +1090,7 @@ step(int k, int days)
 		rd.ntried = 0;
 	}
 	/* The monitor's round: the jobs the tick runs this hour. */
+	rd.off = !points_on && !(rec.flags & KEYS_PLACE_PENDING);
 	for (jobs = 0; jobs < 4 && (mode = tm_round_next(&rd,
 	    (uint64_t)now * 1000)) >= 0; jobs++) {
 		if (tm_round_pick(&rd, mode, &disk, place_in ? 1 : 0) < 0) {
@@ -1367,7 +1420,7 @@ main(int argc, char **argv)
 	struct place_out o;
 	const char	*e;
 	time_t		 w0;
-	int		 days = 92, step_s = 0, k, fd, st, bads;
+	int		 days = 92, step_s = 0, k, fd, st, bads, nout;
 	pid_t		 pid;
 
 	printf("the Time Machine over months, for real:\n");
@@ -1484,10 +1537,10 @@ main(int argc, char **argv)
 		if (k % 24 == 23) {
 			printf("    day %d: %d points, %d copies (%d whole, %d "
 			    "base read first), %d scrubs (%d damaged), %d "
-			    "behind, %d full, %d store low, %d killed\n",
-			    k / 24, n_points, n_copies, n_whole, n_checked,
-			    n_scrubs, n_damaged, n_behind, n_full, n_lowstore,
-			    n_killed);
+			    "behind, %d full, %d store low, %d killed, %d "
+			    "anchor drops\n", k / 24, n_points, n_copies,
+			    n_whole, n_checked, n_scrubs, n_damaged, n_behind,
+			    n_full, n_lowstore, n_killed, n_anchor);
 			fflush(stdout);
 		}
 		while (step_s > 0 && time(NULL) - w0 < step_s)
@@ -1505,9 +1558,15 @@ main(int argc, char **argv)
 	if (days > 16)
 		check(n_damaged >= 1, "the spoiled copy found by the scrub, the "
 		    "next copy whole");
-	if (days > 41)
+	if (days > 48)
 		check(n_damaged >= 2, "the rotted block found by the scrub");
-	check(n_scrubs >= days - 2 && n_scrubs <= days + 4, "a scrub a day");
+	/* None while the place is out, d30 06Z to d45 12Z. */
+	nout = days > 45 ? 15 : days > 30 ? days - 30 : 0;
+	check(n_scrubs >= days - 2 - nout && n_scrubs <= days + 4,
+	    "a scrub a day the place is in");
+	if (days > 61)
+		check(n_anchor >= 3, "the anchor dropped: the store low, "
+		    "points off, 14 days with no copy");
 
 	nviol = nviolall = 0;
 	printf("  the end: the store\n");

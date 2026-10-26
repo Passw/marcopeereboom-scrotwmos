@@ -1043,7 +1043,7 @@ static struct {
 	uint32_t	kind;		/* F6: the record's KEYS_PLACE_*, 0 none */
 	char		newest[16];	/* F6: the record's newest copy's hour */
 } monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, { 1, 0, 0, 0, { 0 },
-    0 }, { 0 }, 0, 0, 0, 0, { 0 } };
+    0, 0 }, { 0 }, 0, 0, 0, 0, { 0 } };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1141,6 +1141,7 @@ static struct {
 	uint32_t	last;		/* the last child's POINTS_* + 1 */
 	uint32_t	make;		/* HELPER_TM_MAKE_*: F11's place */
 	char		make_why[160];
+	uint64_t	anchor_bytes;	/* the hour's look's: its own */
 } monitor_tm = { .npoints = -1 };
 _Static_assert(POINTS_MAX == HELPER_TM_POINTS, "F11's points are POINTS_MAX");
 
@@ -1481,10 +1482,86 @@ monitor_points_finish(void)
 	monitor_tm_list();
 }
 
+static time_t	monitor_anchor_hour;	/* the anchor's last look */
+
+/*
+ * Once an hour, before the hour's point: the booted world's anchor
+ * dropped, in a point child, when tm_anchor_drop says why.
+ * Points off kills a running copy first, as the 1% rule does; for the
+ * rest a copy runs to its end, and the look is tried each pass after.  1
+ * when the pass is the drop's.
+ */
+static int
+monitor_anchor_check(time_t hour)
+{
+	struct points_job	*j = &monitor_point_job;
+	struct keys_place_rec	 r;
+	struct monitor_session	*ms;
+	struct statvfs		 sv;
+	struct tm_clock		 ck;
+	const char		*label, *why = NULL;
+	char			 a[POINTS_NAME_LEN + 1];
+	time_t			 copied = 0;
+	int			 sfd, rc, afd;
+	int64_t			 own;
+
+	if ((ms = monitor_place_home(&label)) == NULL ||
+	    monitor_keys_anchor_name(label, a) != 0 ||
+	    statvfs(SESSION_IMAGE_ROOT, &sv) != 0 ||
+	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		monitor_tm.anchor_bytes = 0;
+		monitor_anchor_hour = hour;
+		return (0);
+	}
+	/* A record that does not open: nothing known, the anchor kept. */
+	if (faccessat(sfd, a, F_OK, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    (rc = monitor_keys_place(sfd, &r)) >= 0) {
+		if (rc == 0 && r.anchor.copy[0] != '\0' &&
+		    points_hour_parse(r.anchor.hour, &copied) != 0)
+			copied = 0;
+		explicit_bzero(&r, sizeof(r));
+		tm_clock(time(NULL), monitor_time_synced, ms->pt_newest_known ?
+		    ms->pt_newest : 0, monitor_store_one.tv_sec, &ck);
+		why = tm_anchor_drop(monitor_points_on(), points_room(
+		    sv.f_bavail, sv.f_blocks), ck.thin, time(NULL), copied);
+	}
+	if (why == NULL) {
+		/* Kept: what it alone holds, F11's. */
+		monitor_tm.anchor_bytes = 0;
+		if ((afd = openat(sfd, a, O_RDONLY | O_NOFOLLOW |
+		    O_CLOEXEC)) >= 0) {
+			if ((own = points_unshared(afd)) > 0)
+				monitor_tm.anchor_bytes = (uint64_t)own;
+			(void)close(afd);
+		}
+		(void)close(sfd);
+		monitor_anchor_hour = hour;
+		return (0);
+	}
+	if (monitor_place.child != -1) {
+		if (!monitor_points_on())
+			monitor_place_kill(why);
+		(void)close(sfd);
+		return (0);
+	}
+	warnx("monitor: place: the anchor dropped: %s", why);
+	monitor_tm.anchor_bytes = 0;
+	memset(j, 0, sizeof(*j));
+	j->img_fd = j->dev_fd = -1;
+	j->store_fd = sfd;
+	memcpy(j->thin[0], a, sizeof(a));
+	j->nthin = 1;
+	monitor_anchor_hour = hour;
+	monitor_points_start(-1, "", "");
+	return (1);
+}
+
 /*
  * Each pass: a live child finished or, past its time, killed; each
- * minute the 1% rule; points = 0 drops the points once; each hour, the
- * first mapped home with no try this hour gets its point.  One at a time.
+ * minute the 1% rule; each hour the anchor's look; points = 0 drops the
+ * points once; each hour, the first mapped home with no try this hour
+ * gets its point.  One at a time.
  */
 static void
 monitor_points_tick(void)
@@ -1542,6 +1619,11 @@ monitor_points_tick(void)
 	/* The home mapped after that pass: F11's list once more, its. */
 	if (monitor_tm.read && !monitor_tm.homed)
 		monitor_tm_list();
+	t = time(NULL);
+	hour = t - t % 3600;
+	if (monitor_tm.read && monitor_anchor_hour != hour &&
+	    monitor_anchor_check(hour))
+		return;
 	/*
 	 * Off by dom0.conf, F11 not set: every point goes, once, and never
 	 * under a running copy, which holds a point and moves the anchor.
@@ -1556,8 +1638,6 @@ monitor_points_tick(void)
 	}
 	if (monitor_points_noreflink)
 		return;
-	t = time(NULL);
-	hour = t - t % 3600;
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ms = &msessions[i];
 		if (!ms->have_dc_home || ms->pt_hour == hour)
@@ -2139,6 +2219,8 @@ monitor_place_tick(void)
 			monitor_place_finish();
 		return;
 	}
+	/* Points off: no copy, but a header the place still needs. */
+	monitor_place.r.off = !monitor_points_on() && !monitor_place.pending;
 	if (monitor_quit || !monitor_store_timed || monitor_point.pid != -1 ||
 	    (mode = tm_round_next(&monitor_place.r,
 	    (uint64_t)monitor_now_ms())) < 0)
@@ -4406,6 +4488,7 @@ handle_tm_status(int ctl_fd)
 		out.npoints = monitor_tm.npoints > 0 ?
 		    (uint32_t)monitor_tm.npoints : 0;
 		out.make = monitor_tm.make;
+		out.anchor_bytes = monitor_tm.anchor_bytes;
 		memcpy(out.make_why, monitor_tm.make_why,
 		    sizeof(out.make_why));
 		/* No place: the disks F11 offers. */

@@ -156,6 +156,20 @@ round_tests(void)
 	ended(&r, PLACE_JOB_COPY, PLACE_FULL, 0, 0);
 	check(tm_round_next(&r, RETRY * 10) == -1,
 	    "round: full, wrote nothing: no retry of itself");
+
+	/* Points off: a poke waits, a scrub still runs. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	r.off = 1;
+	check(tm_round_next(&r, 0) == -1 && r.poke == 1,
+	    "round: points off, no copy (no anchor made again), the poke kept");
+	r.scrub_due = 1;
+	check(tm_round_next(&r, 0) == PLACE_JOB_SCRUB,
+	    "round: points off, the scrub runs");
+	r.scrub_due = 0;
+	r.off = 0;
+	check(tm_round_next(&r, 0) == PLACE_JOB_COPY,
+	    "round: points on again, the kept poke's copy");
 }
 
 /* begin's callbacks: the store's record as written, a launch's fate. */
@@ -380,6 +394,31 @@ drop_tests(void)
 }
 
 static void
+anchor_tests(void)
+{
+	const time_t	now = 1792764000, day = 86400;
+
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 3600) == NULL,
+	    "anchor: points on, room, a copy an hour ago: kept");
+	check(tm_anchor_drop(0, POINTS_ROOM_OK, 1, now, now - 3600) != NULL,
+	    "anchor: points off: it goes");
+	check(tm_anchor_drop(1, POINTS_ROOM_LOW, 1, now, now - 3600) != NULL &&
+	    tm_anchor_drop(1, POINTS_ROOM_FULL, 1, now, now - 3600) != NULL,
+	    "anchor: the store under 5% (or 1%) free: it goes");
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, 0) != NULL,
+	    "anchor: the record names no copy (a scrub's damaged newest): "
+	    "it goes");
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 15 * day) !=
+	    NULL, "anchor: no copy for 15 days, the clock trusted: it goes");
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 14 * day) ==
+	    NULL, "anchor: 14 days to the hour: kept");
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, 0, now, now - 15 * day) ==
+	    NULL, "anchor: 15 days on a clock not trusted (a jump): kept");
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now + 30 * day) ==
+	    NULL, "anchor: a copy named ahead of the clock: kept");
+}
+
+static void
 plan_tests(void)
 {
 	static struct points_job	j;
@@ -459,6 +498,7 @@ main(void)
 	clock_tests();
 	uevent_tests();
 	drop_tests();
+	anchor_tests();
 	sweep_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

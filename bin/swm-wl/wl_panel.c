@@ -4047,8 +4047,14 @@ f11_line(char *raw, size_t len, int idx)
 		    "points" : "under 1%: every point was deleted");
 		return;
 	case 4:
-		(void)snprintf(raw, len, "  home      %s on the disk",
-		    f11_gib(a, sizeof(a), f11.home_bytes));
+		if (f11.anchor_bytes > 0)
+			(void)snprintf(raw, len, "  home      %s on the disk; "
+			    "%s more kept as the base of the place's next "
+			    "copy", f11_gib(a, sizeof(a), f11.home_bytes),
+			    f11_gib(b, sizeof(b), f11.anchor_bytes));
+		else
+			(void)snprintf(raw, len, "  home      %s on the disk",
+			    f11_gib(a, sizeof(a), f11.home_bytes));
 		return;
 	case 5:
 		(void)snprintf(raw, len, "  last      %s", f11_last(f11.last));

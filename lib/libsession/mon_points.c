@@ -234,6 +234,44 @@ struct points_map {
 	int			 last, synced;
 };
 
+int64_t
+points_unshared(int fd)
+{
+	struct fiemap_extent	*e;
+	struct fiemap		*fm;
+	struct stat		 st;
+	uint64_t		 off = 0, n = 0;
+	uint32_t		 i;
+	int			 last = 0;
+
+	if (fstat(fd, &st) != 0 || (fm = calloc(1, sizeof(*fm) +
+	    POINTS_FIEMAP_N * sizeof(fm->fm_extents[0]))) == NULL)
+		return (-1);
+	while (!last && off < (uint64_t)st.st_size) {
+		memset(fm, 0, sizeof(*fm));
+		fm->fm_start = off;
+		fm->fm_length = (uint64_t)st.st_size - off;
+		fm->fm_flags = FIEMAP_FLAG_SYNC;
+		fm->fm_extent_count = POINTS_FIEMAP_N;
+		if (ioctl(fd, FS_IOC_FIEMAP, fm) != 0) {
+			free(fm);
+			return (-1);
+		}
+		if (fm->fm_mapped_extents == 0)
+			break;
+		for (i = 0; i < fm->fm_mapped_extents; i++) {
+			e = &fm->fm_extents[i];
+			if (!(e->fe_flags & FIEMAP_EXTENT_SHARED))
+				n += e->fe_length;
+			off = e->fe_logical + e->fe_length;
+			if (e->fe_flags & FIEMAP_EXTENT_LAST)
+				last = 1;
+		}
+	}
+	free(fm);
+	return ((int64_t)n);
+}
+
 static int
 points_map_fetch(struct points_map *m)
 {

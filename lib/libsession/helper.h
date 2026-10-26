@@ -50,11 +50,11 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		37	/* v37: TM_STATUS and TM_SET, F11's;
+#define HELPER_VERSION		38	/* v38: TM_STATUS's anchor_bytes;
+					 * v37: TM_STATUS and TM_SET, F11's;
 					 * v36: GPU_STATUS's middle path the
 					 * gfx VM's, no Venus in dom0;
 					 * v35: GPU_STATUS without a scrub;
-					 * v34: GPU_APPROVE, F9's approval;
 					 * v33: GPU_STATUS's hand-off, each
 					 * GPU's;
 					 * v32: GPU_STATUS's cls, each GPU's;
@@ -415,9 +415,11 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
  * 0 none this boot), the place as DISK_STATUS has it, the keep set's
  * count after a week (the worst case's K), and the points' hours, newest
  * first, as the monitor last found them.  Then a place made in F11: the
- * job's state and its words; and the USB disks the box admitted, each
+ * job's state and its words; the USB disks the box admitted, each
  * its device number, size and name, which F11 offers when there is no
- * place.
+ * place; and the bytes only the anchor holds (the place's next copy's
+ * base, mon_points.h points_unshared), as the hour's look last found
+ * them, 0 none.
  */
 #define HELPER_TM_SRC_CONF	0	/* dom0.conf's points line */
 #define HELPER_TM_SRC_F11	1	/* set in F11 */
@@ -452,10 +454,11 @@ struct helper_tm_status {
 	uint32_t			ndisks;	/* <= HELPER_TM_DISKS */
 	char				make_why[160];
 	struct helper_tm_disk		disks[HELPER_TM_DISKS];
+	uint64_t			anchor_bytes;
 };
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS, "helper_tm_status is packed");
+    32 * HELPER_TM_DISKS + 8, "helper_tm_status is packed");
 
 /*
  * TM_SET: points on, off, every point deleted (count the points the

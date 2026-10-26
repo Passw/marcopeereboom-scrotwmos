@@ -97,6 +97,19 @@ int	tm_points_drop_now(int points_on, uint32_t tm, int dropped,
 	    int copying);
 
 /*
+ * Why the anchor goes, NULL when it stays; the next copy is
+ * then whole.  Points off (F11 or dom0.conf); the store's room (mon_points
+ * POINTS_ROOM_*) under 5% free; the record naming no copy (copied 0: a
+ * scrub found the newest damaged, the anchor matches nothing); or, on a
+ * clock the gate trusts (thin, tm_clock), the record's last copy, at
+ * hour copied, more than TM_ANCHOR_AGE old.  An anchor pins every block
+ * the home overwrote since that copy, up to a whole home.
+ */
+#define TM_ANCHOR_AGE	(14 * 86400)
+const char	*tm_anchor_drop(int points_on, int room, int thin, time_t now,
+		    time_t copied);
+
+/*
  * A job's start: r (the store's record) marked and written, the job's
  * copy *j of it as it was; then launch.  A launch that fails puts the
  * store's record back as it was: no job ran, nothing was cut short.
@@ -148,8 +161,13 @@ struct tm_round {
 	dev_t		found;		/* the place's disk last time, 0 none */
 	dev_t		tried[TM_PLACE_DISKS];
 	size_t		ntried;		/* this round's */
+	int		off;		/* points off: a poke waits */
 };
-/* The next job at now_ms: PLACE_JOB_COPY or _SCRUB, or -1 for none. */
+/*
+ * The next job at now_ms: PLACE_JOB_COPY or _SCRUB, or -1 for none.  off
+ * (the caller's: points off and no header pending) holds a poke until
+ * points are on: a copy would make the anchor again.
+ */
 int	tm_round_next(struct tm_round *r, uint64_t now_ms);
 /* The disk of d[0..n) the job opens: its index, or -1 for none left. */
 long	tm_round_pick(struct tm_round *r, int mode, const dev_t *d,
