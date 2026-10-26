@@ -570,7 +570,7 @@ int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 /* Refuses a disk fd that is not a file or block device of sectors, open
  * read-write (ro: read-only). */
 int	vblk_check_fd(int fd, int ro);
-int	vblk_start(struct vm *vm, int fd, int ro);
+int	vblk_start(struct vm *vm, int fd, int ro, int direct);
 void	vblk_stop(void);
 int	vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

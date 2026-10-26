@@ -63,6 +63,7 @@
  * reflink where this binary is, or SKIP.
  *
  * usage: test_mon_place tree (its swm-vmm and signed backup blob)
+ *   env: MON_PLACE_ONLY=lying  that leg alone
  */
 
 #ifndef _GNU_SOURCE
@@ -1013,14 +1014,18 @@ leg_lying_disk(void)
 		    "1000000 1 drop_writes", sectors, loopdev);
 		have_dm = loopdev[0] != '\0' && run((const char *[]){
 		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
-		if (have_dm)
+		if (have_dm) {
 			rc = copy_at(node, 0, &o);
+			printf("    lying: %s%s%s\n", rc >= 0 ?
+			    place_code_name(rc) : "the rig", o.why[0] != '\0' ?
+			    ": " : "", o.why);
+		}
 	}
 	if (!have_dm) {
 		printf("  SKIP: lying: no dm-flakey target here\n");
 		skipped++;
 	} else
-		check(rc == PLACE_FAILED && strstr(o.why, "did not read back") !=
+		check(rc == PLACE_DAMAGED && strstr(o.why, "did not read back") !=
 		    NULL, "lying: a disk that drops writes and acknowledges "
 		    "the flush: the read-back reaches it, failed, nothing "
 		    "published");
@@ -1090,6 +1095,12 @@ main(int argc, char **argv)
 	    make_fs(bigplace, BIGPLACE_SIZE, 0) != 0 ||
 	    make_fs(extplace, PLACE_SIZE, 1) != 0 || rec_for(&rec, place) != 0) {
 		check(0, "rig: the places' file systems, the record");
+		goto clean;
+	}
+	/* MON_PLACE_ONLY=lying: that leg alone, the rig as ever. */
+	if ((strict = getenv("MON_PLACE_ONLY")) != NULL &&
+	    strcmp(strict, "lying") == 0) {
+		leg_lying_disk();
 		goto clean;
 	}
 	legs_copies();

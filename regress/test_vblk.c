@@ -516,10 +516,10 @@ test_fd(void)
 	fl.l_whence = SEEK_SET;
 	if (fcntl(other, F_OFD_SETLK, &fl) != 0)
 		err(1, "F_OFD_SETLK");
-	CHECK(vblk_start(&vm, fd, 0) == -1,
+	CHECK(vblk_start(&vm, fd, 0, 0) == -1,
 	    "lease: a file another description holds locked is refused");
 	close(other);
-	CHECK(vblk_start(&vm, fd, 0) == 0,
+	CHECK(vblk_start(&vm, fd, 0, 0) == 0,
 	    "lease: the same file is taken once the other lock is gone");
 	other = open(path, O_RDWR);
 	CHECK(other >= 0 && fcntl(other, F_OFD_SETLK, &fl) == -1,
@@ -921,7 +921,7 @@ test_big(void)
 
 	fd = scratch(path, (off_t)((1ULL << 32) + 1) * VBLK_SECTOR);
 	unlink(path);
-	CHECK(vblk_start(&vm, fd, 0) == 0, "big: a two-tebibyte disk is taken");
+	CHECK(vblk_start(&vm, fd, 0, 0) == 0, "big: a two-tebibyte disk is taken");
 	driver_up();
 	CHECK(reg_read(R_CONFIG + VBLK_CFG_CAPACITY) == 1 &&
 	    reg_read(R_CONFIG + VBLK_CFG_CAPACITY + 4) == 1,
@@ -1012,7 +1012,7 @@ test_ro(void)
 	CHECK(ro >= 0 && vblk_check_fd(ro, 1) == 0 &&
 	    vblk_check_fd(ro, 0) == -1 && vblk_check_fd(disk, 1) == -1,
 	    "ro: only a read-only descriptor is a read-only disk");
-	CHECK(vblk_start(&vm, ro, 1) == 0, "ro: the device takes it");
+	CHECK(vblk_start(&vm, ro, 1, 0) == 0, "ro: the device takes it");
 	dev_base = VBRO_MMIO_BASE;
 	CHECK((dev_feat(0) & VBLK_F_RO) != 0 &&
 	    (dev_feat(0) & VBLK_F_FLUSH) == 0,
@@ -1032,6 +1032,56 @@ test_ro(void)
 	vblk_stop();
 	close(disk);
 	dev_base = VBLK_MMIO_BASE;
+}
+
+/*
+ * The backup VM's place disk (direct): the fd set O_DIRECT, the block
+ * size offered, and data through the bounce buffer both ways, from
+ * guest buffers at no alignment of their own.  The medium itself (a
+ * write dropped under dom0's cache) is test_mon_place's lying leg.
+ */
+static void
+test_direct(void)
+{
+	char		path[] = "/var/tmp/vblk-direct-XXXXXX";
+	char		path2[] = "/var/tmp/vblk-plain-XXXXXX";
+	uint32_t	ul, blk;
+	int		fl;
+
+	disk = scratch(path, (off_t)(FILE_SECTORS * VBLK_SECTOR));
+	fill_file();
+	(void)fsync(disk);
+	unlink(path);
+	CHECK(vblk_start(&vm, disk, 0, 1) == 0 && (fl = fcntl(disk,
+	    F_GETFL)) != -1 && (fl & O_DIRECT) != 0,
+	    "direct: the place disk taken, set O_DIRECT");
+	blk = reg_read(R_CONFIG + VBLK_CFG_BLK_SIZE);
+	CHECK((dev_feat(0) & VBLK_F_BLK_SIZE) != 0 && (blk == 512 ||
+	    blk == 4096), "direct: the block size offered, 512 or 4096");
+	driver_up();
+	/* Two descriptors of half a block each: the bounce gathers them. */
+	memset(gpa(DATA_BUF), 0x71, blk / 2);
+	memset(gpa(DATA_BUF + blk / 2), 0x72, blk / 2);
+	CHECK(submit(VIRTIO_BLK_T_OUT, 8, 2, blk / 2, 0, &ul) ==
+	    VIRTIO_BLK_S_OK && submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &ul) ==
+	    VIRTIO_BLK_S_OK, "direct: a write of one block and its flush");
+	memset(gpa(DATA_BUF), 0, blk);
+	CHECK(submit(VIRTIO_BLK_T_IN, 8, 2, blk / 2, DESC_F_WRITE, &ul) ==
+	    VIRTIO_BLK_S_OK && data_is(0, blk / 2, 0x71) && data_is(blk / 2,
+	    blk / 2, 0x72), "direct: read back, scattered to both");
+	CHECK(blk == 512 || submit(VIRTIO_BLK_T_IN, 9, 1, VBLK_SECTOR,
+	    DESC_F_WRITE, &ul) == VIRTIO_BLK_S_IOERR,
+	    "direct: a request not whole blocks is IOERR, no syscall");
+	vblk_stop();
+	close(disk);
+	/* The next disk, not direct, is offered exactly its own bits. */
+	disk = scratch(path2, (off_t)(FILE_SECTORS * VBLK_SECTOR));
+	unlink(path2);
+	CHECK(vblk_start(&vm, disk, 0, 0) == 0 &&
+	    (dev_feat(0) & VBLK_F_BLK_SIZE) == 0 && (fcntl(disk, F_GETFL) &
+	    O_DIRECT) == 0, "direct: a disk after it plain, no block size");
+	vblk_stop();
+	close(disk);
 }
 
 int
@@ -1069,7 +1119,7 @@ main(void)
 	fprintf(stderr, "--- test_vblk ---\n");
 	test_fd();
 	test_big();
-	CHECK(vblk_start(&vm, disk, 0) == 0,
+	CHECK(vblk_start(&vm, disk, 0, 0) == 0,
 	    "start: the device takes the disk");
 	test_probe();
 	test_io();
@@ -1082,6 +1132,7 @@ main(void)
 	CHECK(halts == 10, "halt: one halt per hostile chain or layout, ten");
 	vblk_stop();
 	test_ro();
+	test_direct();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

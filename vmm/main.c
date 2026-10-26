@@ -1147,9 +1147,15 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */
-	if (disk >= 0 && vblk_start(&vm, disk, 0) != 0)
+	/*
+	 * The backup VM's place disk (-p -b) is read and written O_DIRECT:
+	 * dom0 caches none of the place, so the read-back before a publish
+	 * and the scrub read the medium, never dom0's copy of what the guest
+	 * wrote (doc/design-timemachine-place.md, "The scrub").
+	 */
+	if (disk >= 0 && vblk_start(&vm, disk, 0, place) != 0)
 		errx(VMM_EXIT_FAILURE, "disk setup failed");
-	if (rodisk >= 0 && vblk_start(&vm, rodisk, 1) != 0)
+	if (rodisk >= 0 && vblk_start(&vm, rodisk, 1, 0) != 0)
 		errx(VMM_EXIT_FAILURE, "read-only disk setup failed");
 
 	/* A share that is not a directory is refused the same way. */

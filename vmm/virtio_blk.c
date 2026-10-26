@@ -61,6 +61,7 @@
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 
@@ -95,6 +96,14 @@ struct vblk {
 	uint64_t	capacity;	/* sectors */
 	int		dirty;		/* written since the last fdatasync */
 	int		refused;	/* the first refusal was logged */
+	/*
+	 * O_DIRECT (the backup VM's place disk): every request through
+	 * one bounce buffer of VBLK_REQ_MAX, page-aligned, its offset and
+	 * length whole blocks of blk bytes (the disk's own alignment).
+	 */
+	int		direct;
+	uint32_t	blk;
+	uint8_t		*bounce;
 
 	uint32_t	status;
 	uint32_t	dev_feat_sel;
@@ -160,6 +169,39 @@ vblk_reset(struct vblk *vb)
 }
 
 /*
+ * transfer's O_DIRECT path: the guest's buffers gathered into the bounce
+ * buffer and written, or the bounce read and scattered to them.  The
+ * offset and length are whole blocks (execute refused any other).
+ */
+static int
+transfer_direct(struct vblk *vb, int to_file, off_t off)
+{
+	ssize_t	rv;
+	size_t	at, n;
+	uint32_t i;
+
+	if (to_file)
+		for (i = 0, at = 0; i < vb->niov; at += vb->iov[i++].iov_len)
+			memcpy(vb->bounce + at, vb->iov[i].iov_base,
+			    vb->iov[i].iov_len);
+	for (;;) {
+		rv = to_file ? pwrite(vb->fd, vb->bounce, (size_t)vb->total,
+		    off) : pread(vb->fd, vb->bounce, (size_t)vb->total, off);
+		if (rv < 0 && errno == EINTR)
+			continue;
+		break;
+	}
+	if (rv < 0 || (uint64_t)rv != vb->total)
+		return (-1);
+	if (!to_file)
+		for (i = 0, at = 0; i < vb->niov; at += n, i++) {
+			n = vb->iov[i].iov_len;
+			memcpy(vb->iov[i].iov_base, vb->bounce + at, n);
+		}
+	return (0);
+}
+
+/*
  * Move the whole request between the file and the guest's buffers at
  * the sector offset.  -1 on any short or failed transfer: a regular
  * file inside its size has no honest reason for either, and a
@@ -177,6 +219,8 @@ transfer(struct vblk *vb, int to_file, uint64_t sector)
 	off = sector * VBLK_SECTOR;
 	if (to_file)
 		vb->dirty = 1;
+	if (vb->direct)
+		return (transfer_direct(vb, to_file, off));
 	for (;;) {
 		rv = to_file ? pwritev(vb->fd, vb->iov, (int)vb->niov, off) :
 		    preadv(vb->fd, vb->iov, (int)vb->niov, off);
@@ -219,6 +263,10 @@ execute(struct vblk *vb, const struct virtio_blk_req *hdr,
 		sectors = vb->total / VBLK_SECTOR;
 		if (hdr->sector >= vb->capacity ||
 		    sectors > vb->capacity - hdr->sector)
+			return (VIRTIO_BLK_S_IOERR);
+		/* O_DIRECT: whole blocks or nothing, before a syscall. */
+		if (vb->direct && ((hdr->sector * VBLK_SECTOR) % vb->blk != 0 ||
+		    vb->total % vb->blk != 0))
 			return (VIRTIO_BLK_S_IOERR);
 		if (transfer(vb, to_file, hdr->sector) != 0)
 			return (VIRTIO_BLK_S_IOERR);
@@ -452,6 +500,8 @@ mmio_read(struct vblk *vb, uint64_t off)
 		return (VBLK_SIZE_MAX);
 	case R_CONFIG + VBLK_CFG_SEG_MAX:
 		return (VBLK_SEG_MAX);
+	case R_CONFIG + VBLK_CFG_BLK_SIZE:
+		return (vb->direct ? vb->blk : VBLK_SECTOR);
 	case R_CONFIG_GEN:
 	default:
 		return (0);
@@ -623,14 +673,44 @@ vblk_check_fd(int fd, int ro)
  * corrupt one another.
  */
 int
-vblk_start(struct vm *vm, int fd, int ro)
+vblk_start(struct vm *vm, int fd, int ro, int direct)
 {
 	struct vblk	*vb = &vbs[ro ? 1 : 0];
 	struct flock	 fl;
 	off_t		 size;
+	uint32_t	 blk = VBLK_SECTOR;
+	int		 f;
 
 	if (disk_check(fd, ro, &size) != 0)
 		return (-1);
+	/*
+	 * direct: O_DIRECT set here, or the disk refused -- never a
+	 * silent buffered fallback; its alignment the least of 512 and
+	 * 4096 a direct read of block 0 takes, the block size the guest is
+	 * told; the bounce mapped before seccomp.
+	 */
+	if (direct) {
+		if ((f = fcntl(fd, F_GETFL)) == -1 ||
+		    fcntl(fd, F_SETFL, f | O_DIRECT) != 0) {
+			warn("disk fd %d: O_DIRECT", fd);
+			return (-1);
+		}
+		vb->bounce = mmap(NULL, (size_t)VBLK_REQ_MAX, PROT_READ |
+		    PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (vb->bounce == MAP_FAILED) {
+			vb->bounce = NULL;
+			warn("disk fd %d: the bounce buffer", fd);
+			return (-1);
+		}
+		while (blk <= 4096 && pread(fd, vb->bounce, blk, 0) !=
+		    (ssize_t)blk)
+			blk *= 2;
+		if (blk > 4096 || size % blk != 0) {
+			warnx("disk fd %d: no direct read of 512 or 4096 bytes",
+			    fd);
+			return (-1);
+		}
+	}
 	memset(&fl, 0, sizeof(fl));
 	fl.l_type = ro ? F_RDLCK : F_WRLCK;
 	fl.l_whence = SEEK_SET;
@@ -644,6 +724,10 @@ vblk_start(struct vm *vm, int fd, int ro)
 	/* What the launcher wrote and did not sync, the first FLUSH does. */
 	vb->dirty = 1;
 	vb->refused = 0;
+	vb->direct = direct;
+	vb->blk = blk;
+	vb->features = ro ? VBRO_FEATURES : VBLK_FEATURES |
+	    (direct ? VBLK_F_BLK_SIZE : 0);
 	vb->enabled = 1;
 	return (0);
 }
