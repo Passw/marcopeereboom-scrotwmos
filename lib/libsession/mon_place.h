@@ -63,16 +63,13 @@ struct place_job {
 	int			mode;	/* PLACE_JOB_COPY, _SCRUB */
 	struct keys_place_rec	rec;	/* the place's keys, the anchor */
 	/*
-	 * A copy's: the newest point, read-only, and its hour; the anchor
-	 * (-1: none) and its name in the store, open as store_fd, where
-	 * the point is cloned to <anchor>.new and renamed over it.  A
-	 * scrub's are -1.
+	 * A copy's: the newest point, read-only, and its hour; the anchor,
+	 * read-only (-1: none).  A scrub's are -1.  The job has no store:
+	 * its caller moves the anchor after (place_anchor_move).
 	 */
 	int			point_fd;
 	char			hour[16];
 	int			anchor_fd;
-	int			store_fd;
-	char			anchor[KEYS_POINT_NAME_LEN + 1];
 	time_t			now;	/* the keep set's */
 	size_t			runs_max;	/* 0: the payload's; a test's */
 	int			thin_wait;	/* the clock unconfirmed: none */
@@ -140,5 +137,28 @@ const char	*place_code_name(int code);
 const char	*place_probe_lack(uint32_t flags);
 /* A record's KEYS_PLACE_* as a word: usb, nfs, smb; "?" any other. */
 const char	*place_kind_name(uint32_t kind);
+
+/*
+ * The copy child's filter, after its fds are set and before
+ * backup_vm_attach: the bus and the two read-only disks' fds it holds,
+ * memory, the clock and randomness; FIEMAP the one ioctl; no open, no
+ * other file.  Any other call kills it.  0, or -1.
+ */
+int	place_cage(void);
+
+/*
+ * A copy's anchor moved, by the job's caller once it is reaped (the
+ * copy child holds no store): the point (point_fd, the one the
+ * copy took) cloned to <anchor>.new in store_fd, fsynced, renamed over
+ * anchor, the store fsynced; a's inode, birth and size the new anchor's.
+ * Then the record (D21).  0, or -1.
+ */
+int	place_anchor_move(int store_fd, const char *anchor, int point_fd,
+	    struct keys_place_anchor *a);
+/*
+ * o, a PLACE_COPIED copy's, after its anchor's move: moved, as it is; not,
+ * failed, the record left unclean and the next copy whole.
+ */
+void	place_anchor_end(struct place_out *o, int moved);
 
 #endif /* _MON_PLACE_H_ */

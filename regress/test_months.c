@@ -598,8 +598,6 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 		memcpy(j.hour, h, sizeof(j.hour));
 	afd = openat(sfd, anchor, O_RDONLY | O_CLOEXEC);
 	j.anchor_fd = afd;
-	j.store_fd = sfd;
-	memcpy(j.anchor, anchor, sizeof(anchor));
 	j.now = (time_t)now;
 	{
 		struct tm_clock	ck;
@@ -616,7 +614,8 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 		struct place_out	co;
 
 		(void)close(ch[0]);
-		if (backup_vm_attach(&cv, vm.bus) != 0)
+		/* Caged as the monitor's copy child. */
+		if (place_cage() != 0 || backup_vm_attach(&cv, vm.bus) != 0)
 			_exit(1);
 		(void)place_run(&cv, &j, &co);
 		_exit(write(ch[1], &co, sizeof(co)) == (ssize_t)sizeof(co) ?
@@ -648,7 +647,10 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	}
 	got = read(ch[0], o, sizeof(*o));
 	(void)close(ch[0]);
-	(void)waitpid(pid, &st, 0);
+	if (waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	    WTERMSIG(st) == SIGSYS)
+		say("%s: the job's child killed by its filter (place_cage)",
+		    h != NULL ? h : "a scrub");
 	backup_vm_kill(&vm);
 	if (got != (ssize_t)sizeof(*o)) {
 		memset(o, 0, sizeof(*o));
@@ -656,6 +658,10 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	}
 	if (cut_ms > 0 && killed)
 		return (0);	/* the power cut: the record as marked */
+	/* The anchor child's move, then the record (D21). */
+	if (o->code == PLACE_COPIED && mode == PLACE_JOB_COPY && !killed)
+		place_anchor_end(o, place_anchor_move(sfd, anchor, pfd,
+		    &o->anchor) == 0);
 	tm_place_merge(&rec, o, mode, was, killed, now, m);
 	return (0);
 }
@@ -1508,7 +1514,7 @@ main(int argc, char **argv)
 
 		memset(&j, 0, sizeof(j));
 		j.mode = PLACE_JOB_MAKE;
-		j.point_fd = j.anchor_fd = j.store_fd = -1;
+		j.point_fd = j.anchor_fd = -1;
 		(void)snprintf(j.pass, sizeof(j.pass), "%s", PASS1);
 		memcpy(j.home, homekey, sizeof(j.home));
 		(void)snprintf(j.label, sizeof(j.label), "%s", LABEL);

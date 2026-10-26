@@ -314,8 +314,9 @@ mount_any(struct backup_vm *vm, const char *img, struct backup_reply *r)
 
 /*
  * One job on the place at img: the VM booted with img and the point
- * (pfd, -1 for a scrub), place_run, the VM gone after.  ms 0: the limit
- * as it is.
+ * (pfd, -1 for a scrub), place_run, the VM gone after; a copy's anchor
+ * moved then, as the monitor's anchor child does.  ms 0: the limit as it
+ * is.
  */
 static int
 job(const char *img, int mode, int pfd, int k, int ms,
@@ -337,8 +338,6 @@ job(const char *img, int mode, int pfd, int k, int ms,
 	hour(k, j.hour);
 	afd = openat(store, anchor, O_RDONLY | O_CLOEXEC);
 	j.anchor_fd = afd;
-	j.store_fd = store;
-	memcpy(j.anchor, anchor, sizeof(anchor));
 	j.now = T0 + (time_t)k * 3600 + 60;
 	j.runs_max = runs_cap;
 	j.thin_wait = thin_wait;
@@ -346,6 +345,11 @@ job(const char *img, int mode, int pfd, int k, int ms,
 	if (afd >= 0)
 		(void)close(afd);
 	backup_vm_kill(&vm);
+	if (rc == PLACE_COPIED && mode == PLACE_JOB_COPY) {
+		place_anchor_end(o, place_anchor_move(store, anchor, pfd,
+		    &o->anchor) == 0);
+		rc = o->code;
+	}
 	return (rc);
 }
 

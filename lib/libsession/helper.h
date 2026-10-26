@@ -55,6 +55,7 @@
 					 * v36: GPU_STATUS's middle path the
 					 * gfx VM's, no Venus in dom0;
 					 * v35: GPU_STATUS without a scrub;
+					 * v34: GPU_APPROVE, F9's approval;
 					 * v33: GPU_STATUS's hand-off, each
 					 * GPU's;
 					 * v32: GPU_STATUS's cls, each GPU's;

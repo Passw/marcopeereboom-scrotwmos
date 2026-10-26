@@ -1044,8 +1044,13 @@ static struct {
 	char		newest[16];	/* F6: the record's newest copy's hour */
 	uint64_t	by_ms;		/* the job's end (tm_place_by) */
 	int		late;		/* killed past by_ms */
+	/* A copy's: its point and the anchor, by name, for the move after. */
+	char		point[POINTS_NAME_LEN + 1];
+	char		anchor[POINTS_NAME_LEN + 1];
+	int		moving;		/* child: the anchor's, o its copy's */
+	struct place_out o;
 } monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, { 1, 0, 0, 0, { 0 },
-    0, 0, 0 }, { 0 }, 0, 0, 0, 0, { 0 }, 0, 0 };
+    0, 0, 0 }, { 0 }, 0, 0, 0, 0, { 0 }, 0, 0, { 0 }, { 0 }, 0, { 0 } };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1748,48 +1753,45 @@ monitor_place_home(const char **label)
 
 /*
  * The copy child: the job, its fds at 3 (the answer), 4 (the bus), 5 (the
- * store), 6 (the point) and 7 (the anchor), nothing else of the
- * monitor's past stdio; the result written to 3.
+ * point) and 6 (the anchor), both read-only, nothing else of the
+ * monitor's past stdio, no store (the anchor moves after, in a child of
+ * its own); the result written to 3.
  */
 #define PLACE_FD_CH	3
 #define PLACE_FD_BUS	4
-#define PLACE_FD_STORE	5
-#define PLACE_FD_POINT	6
-#define PLACE_FD_ANCHOR	7
+#define PLACE_FD_POINT	5
+#define PLACE_FD_ANCHOR	6
 static pid_t
 monitor_place_fork(struct place_job *j, int ch, int bus)
 {
 	struct backup_vm	vm;
 	struct place_out	o;
-	int			src[5], dst[5] = { PLACE_FD_CH, PLACE_FD_BUS,
-				    PLACE_FD_STORE, PLACE_FD_POINT,
-				    PLACE_FD_ANCHOR }, h[5], i;
+	int			src[4], dst[4] = { PLACE_FD_CH, PLACE_FD_BUS,
+				    PLACE_FD_POINT, PLACE_FD_ANCHOR }, h[4], i;
 	pid_t			pid;
 
 	if ((pid = fork()) != 0)
 		return (pid);
 	src[0] = ch;
 	src[1] = bus;
-	src[2] = j->store_fd;
-	src[3] = j->point_fd;
-	src[4] = j->anchor_fd;
+	src[2] = j->point_fd;
+	src[3] = j->anchor_fd;
 	/* Out of the way first, so no dup lands on another. */
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < 4; i++)
 		if ((h[i] = src[i] < 0 ? -1 : fcntl(src[i], F_DUPFD_CLOEXEC,
 		    10)) < 0 && src[i] >= 0)
 			_exit(PLACE_FAILED);
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < 4; i++)
 		if (h[i] >= 0 && dup3(h[i], dst[i], O_CLOEXEC) != dst[i])
 			_exit(PLACE_FAILED);
 	closefrom(PLACE_FD_ANCHOR + 1);
-	if (h[4] < 0)
-		(void)close(PLACE_FD_ANCHOR);
 	if (h[3] < 0)
+		(void)close(PLACE_FD_ANCHOR);
+	if (h[2] < 0)
 		(void)close(PLACE_FD_POINT);
-	j->store_fd = PLACE_FD_STORE;
-	j->point_fd = h[3] >= 0 ? PLACE_FD_POINT : -1;
-	j->anchor_fd = h[4] >= 0 ? PLACE_FD_ANCHOR : -1;
-	if (backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
+	j->point_fd = h[2] >= 0 ? PLACE_FD_POINT : -1;
+	j->anchor_fd = h[3] >= 0 ? PLACE_FD_ANCHOR : -1;
+	if (place_cage() != 0 || backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
 		_exit(PLACE_FAILED);
 	(void)place_run(&vm, j, &o);
 	explicit_bzero(j, sizeof(*j));
@@ -1857,6 +1859,7 @@ monitor_place_launch(struct place_job *j, int dfd)
 	monitor_place.ch = cv[0];
 	cv[0] = -1;
 	monitor_place.child_done = monitor_place.killed = 0;
+	monitor_place.moving = 0;
 	monitor_place.by_ms = j->by_ms;		/* a make's 0: none */
 	monitor_place.late = 0;
 	monitor_place.mode = j->mode;
@@ -1968,13 +1971,16 @@ monitor_place_start(int mode)
 	}
 	if (dfd < 0)
 		goto absent;			/* no disk to try: the round ends */
-	if (monitor_keys_anchor_name(label, j.anchor) != 0)
+	if (monitor_keys_anchor_name(label, monitor_place.anchor) != 0)
 		goto out;
-	afd = openat(sfd, j.anchor, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	afd = openat(sfd, monitor_place.anchor, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	monitor_place.point[0] = '\0';
+	if (mode == PLACE_JOB_COPY)
+		memcpy(monitor_place.point, f[nw].name, POINTS_NAME_LEN + 1);
 	j.mode = mode;
 	j.point_fd = pfd;
 	j.anchor_fd = afd;
-	j.store_fd = sfd;
 	j.now = time(NULL);
 	/* Its end from the home's size, not from anything the child says. */
 	j.by_ms = tm_place_by((uint64_t)monitor_now_ms(),
@@ -2013,17 +2019,106 @@ out:
 	return (rc);
 }
 
-/* The child and the VM reaped: the result merged into the record. */
+/*
+ * The anchor child: the copy's point, by its name, cloned over
+ * the anchor in the store (place_anchor_move), its fields from a, written
+ * to 3.  Its fds at 3 (the answer), 4 (the store) and 5 (the point); no
+ * bus, nothing of the VM's: the copy child that spoke to it is gone.
+ */
+static pid_t
+monitor_anchor_fork(int ch, int sfd, int pfd,
+    const struct keys_place_anchor *a)
+{
+	struct keys_place_anchor	na = *a;
+	int				src[3], h[3], i;
+	pid_t				pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	src[0] = ch;
+	src[1] = sfd;
+	src[2] = pfd;
+	for (i = 0; i < 3; i++)
+		if ((h[i] = fcntl(src[i], F_DUPFD_CLOEXEC, 10)) < 0)
+			_exit(1);
+	for (i = 0; i < 3; i++)
+		if (dup3(h[i], 3 + i, O_CLOEXEC) != 3 + i)
+			_exit(1);
+	closefrom(6);
+	if (place_anchor_move(4, monitor_place.anchor, 5, &na) != 0)
+		_exit(1);
+	_exit(writen(3, &na, sizeof(na)) == 0 ? 0 : 1);
+}
+
+/*
+ * A copy's published (monitor_place.o): its anchor moved next, in the
+ * anchor child, the job's slot its until it is reaped.  0, or -1: no
+ * child, the anchor not moved.
+ */
+static int
+monitor_place_move(void)
+{
+	int	sfd, pfd = -1, cv[2] = { -1, -1 }, rc = -1;
+	pid_t	pid;
+
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((pfd = openat(sfd, monitor_place.point, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC,
+	    0, cv) != 0 || fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
+		goto out;
+	if ((pid = monitor_anchor_fork(cv[1], sfd, pfd,
+	    &monitor_place.o.anchor)) < 0) {
+		warn("monitor: place: the anchor's fork");
+		goto out;
+	}
+	monitor_place.child = pid;
+	monitor_place.ch = cv[0];
+	cv[0] = -1;
+	monitor_place.child_done = 0;
+	monitor_place.moving = 1;
+	rc = 0;
+out:
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	if (pfd >= 0)
+		(void)close(pfd);
+	(void)close(sfd);
+	return (rc);
+}
+
+/*
+ * The child and the VM reaped: a copy's anchor moved next (the anchor
+ * child, monitor_place_move); then the result merged into the record.
+ */
 static void
 monitor_place_finish(void)
 {
-	struct keys_place_rec	 r;
-	struct place_out	 o;
-	struct tm_merged	 m;
-	ssize_t			 got;
-	int			 sfd, have;
+	struct keys_place_rec		 r;
+	struct keys_place_anchor	 a;
+	struct place_out		 o;
+	struct tm_merged		 m;
+	ssize_t				 got;
+	int				 sfd, have;
 
 	memset(&o, 0, sizeof(o));
+	if (monitor_place.moving) {
+		/* The anchor child's: the new anchor's fields, or nothing. */
+		got = read(monitor_place.ch, &a, sizeof(a));
+		(void)close(monitor_place.ch);
+		monitor_place.ch = -1;
+		monitor_place.moving = 0;
+		monitor_place.child = -1;
+		o = monitor_place.o;
+		explicit_bzero(&monitor_place.o, sizeof(monitor_place.o));
+		if (got == (ssize_t)sizeof(a))
+			o.anchor = a;
+		place_anchor_end(&o, got == (ssize_t)sizeof(a));
+		goto merge;
+	}
 	got = read(monitor_place.ch, &o, sizeof(o));
 	(void)close(monitor_place.ch);
 	monitor_place.ch = -1;
@@ -2039,12 +2134,23 @@ monitor_place_finish(void)
 	monitor_out_close(&monitor_place_out);
 	(void)session_cleanup(BACKUP_NAME);
 	monitor_place.child = -1;
-	monitor_place.running = 0;
 	if (monitor_place.mode == PLACE_JOB_MAKE) {
+		monitor_place.running = 0;
 		monitor_place_made(&o);
 		explicit_bzero(&o, sizeof(o));	/* the place's keys */
 		return;
 	}
+	/* Published: the anchor next, before the record. */
+	if (o.code == PLACE_COPIED && monitor_place.mode == PLACE_JOB_COPY &&
+	    !monitor_place.killed) {
+		monitor_place.o = o;
+		if (monitor_place_move() == 0)
+			return;
+		explicit_bzero(&monitor_place.o, sizeof(monitor_place.o));
+		place_anchor_end(&o, 0);
+	}
+merge:
+	monitor_place.running = 0;
 	monitor_place.last = o;
 	monitor_place.have_last = 1;
 	/* A scrub's why: "no copy to scrub" is not a scrub of one. */
@@ -2259,15 +2365,18 @@ monitor_place_uevent(const char *buf, size_t n)
 		monitor_place.r.ntried = 0;
 		break;
 	case TM_UE_PULLED:
-		/* Said with no copy too: one may have failed on it first. */
-		if (monitor_place.child != -1)
+		/*
+		 * Said with no copy too: one may have failed on it first.
+		 * The anchor's move needs no disk: the copy is published.
+		 */
+		if (monitor_place.child != -1 && !monitor_place.moving)
 			monitor_place_kill("the place's disk was pulled");
 		else
 			warnx("monitor: place: the place's disk was pulled");
 		break;
 	case TM_UE_CHANGED:
 		/* Its writes else the other card's: the job dies now. */
-		if (monitor_place.child != -1)
+		if (monitor_place.child != -1 && !monitor_place.moving)
 			monitor_place_kill("the place's medium changed");
 		else
 			warnx("monitor: place: the place's medium changed");
@@ -4561,7 +4670,7 @@ monitor_place_make(dev_t dev, const char *pass, const char **why)
 	int				 dfd = -1, rc = -1;
 
 	memset(&j, 0, sizeof(j));
-	j.point_fd = j.anchor_fd = j.store_fd = -1;
+	j.point_fd = j.anchor_fd = -1;
 	*why = "the backup VM did not start";
 	if (monitor_place_home(&label) == NULL) {
 		*why = "this world has no home image";

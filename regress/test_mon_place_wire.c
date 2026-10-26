@@ -17,8 +17,11 @@
 /*
  * test_mon_place_wire -- the copy child's work (mon_place.c) against a
  * backup agent of this test's own on a socket pair: a hostile or broken
- * VM, each answer scripted, each command it was sent kept.  No root, no
- * KVM.
+ * VM, each answer scripted, each command it was sent kept; each job in
+ * a child caged as the monitor's copy child is (place_cage), so a call
+ * its filter lacks fails the leg.  No root, no KVM.
+ *
+ *   cage       an openat after place_cage: the child dies of SIGSYS
  *
  *   list-hang  the scrub: the record's copy listed, its manifest's GET
  *              never answered: the job unreachable, never a scrub of
@@ -219,9 +222,11 @@ agent(int fd, int get, int how, int log)
 }
 
 /*
- * One job against the agent: its code, and in sent[] the commands the
- * agent was given, *nsent of them.
+ * One job against the agent, in a child caged as the monitor's copy
+ * child is (place_cage): its code (JOB_CAGED: its filter killed it), and
+ * in sent[] the commands the agent was given, *nsent of them.
  */
+#define JOB_CAGED	-200
 static int
 run_job(int mode, int get, int how, int vm_ms, int by_s, int pfd,
     uint16_t *sent, size_t *nsent)
@@ -231,9 +236,9 @@ run_job(int mode, int get, int how, int vm_ms, int by_s, int pfd,
 	struct place_job	j;
 	struct place_out	o;
 	uint8_t			hk[KEYS_HOME_KEY_LEN];
-	int			sv[2], lg[2], st;
+	int			sv[2], lg[2], rs[2], st, code = -100;
 	ssize_t			n;
-	pid_t			pid;
+	pid_t			pid, jp;
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    pipe(lg) != 0)
@@ -259,17 +264,31 @@ run_job(int mode, int get, int how, int vm_ms, int by_s, int pfd,
 	j.point_fd = pfd;
 	(void)snprintf(j.hour, sizeof(j.hour), "20261025T09Z");
 	j.anchor_fd = -1;
-	j.store_fd = -1;
 	j.now = 1792900800 + 3600 + 60;
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	if (by_s > 0)
 		j.by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
 		    1000000 + (uint64_t)by_s * 1000;
-	if (backup_vm_attach(&vm, sv[0]) != 0)
+	if (pipe(rs) != 0)
 		return (-100);
-	vm.ms = vm_ms;
-	(void)place_run(&vm, &j, &o);
-	backup_vm_kill(&vm);
+	if ((jp = fork()) == 0) {
+		(void)close(rs[0]);
+		if (place_cage() != 0 || backup_vm_attach(&vm, sv[0]) != 0)
+			_exit(1);
+		vm.ms = vm_ms;
+		(void)place_run(&vm, &j, &o);
+		backup_vm_kill(&vm);
+		_exit(write(rs[1], &o.code, sizeof(o.code)) ==
+		    (ssize_t)sizeof(o.code) ? 0 : 1);
+	}
+	(void)close(rs[1]);
+	(void)close(sv[0]);
+	if (read(rs[0], &code, sizeof(code)) != (ssize_t)sizeof(code))
+		code = -100;
+	(void)close(rs[0]);
+	if (jp > 0 && waitpid(jp, &st, 0) == jp && WIFSIGNALED(st) &&
+	    WTERMSIG(st) == SIGSYS)
+		code = JOB_CAGED;
 	(void)kill(pid, SIGKILL);
 	(void)waitpid(pid, &st, 0);
 	*nsent = 0;
@@ -277,7 +296,25 @@ run_job(int mode, int get, int how, int vm_ms, int by_s, int pfd,
 	    (ssize_t)sizeof(sent[0]) && *nsent < 63)
 		(*nsent)++;
 	(void)close(lg[0]);
-	return (o.code);
+	return (code);
+}
+
+/* The cage itself: an open after it, and the child dies of SIGSYS. */
+static void
+cage_test(void)
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = fork()) == 0) {
+		if (place_cage() != 0)
+			_exit(2);
+		(void)openat(AT_FDCWD, "/", O_RDONLY | O_DIRECTORY);
+		_exit(0);
+	}
+	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	    WTERMSIG(st) == SIGSYS, "cage: an openat in the copy child's "
+	    "filter kills it (SIGSYS)");
 }
 
 static int
@@ -302,6 +339,7 @@ main(void)
 
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
+	cage_test();
 
 	rc = run_job(PLACE_JOB_SCRUB, GET_HANG, 0, 500, 0, -1, sent, &nsent);
 	printf("    the job: %s, %zu commands\n", rc >= 0 ? place_code_name(rc) :

@@ -21,7 +21,9 @@
  * sealed manifest held to the record's hash; the runs a copy writes;
  * the new manifest, its chunks hashed off the point; COPY; every chunk
  * the copy wrote read back off the place and checked; PUBLISH; the
- * anchor moved; the copies thinned by the keep set.
+ * copies thinned by the keep set.  The anchor moves after, in the
+ * caller (place_anchor_move): the copy child has no store, and its
+ * filter (place_cage) no open.
  */
 
 #ifndef _GNU_SOURCE
@@ -29,9 +31,14 @@
 #endif
 
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
+#include <linux/fiemap.h>
 #include <linux/fs.h>
+#include <linux/seccomp.h>
 
 #include <endian.h>
 #include <errno.h>
@@ -39,10 +46,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/seccomp.h"
 
 _Static_assert(BACKUP_COPY_NAME == KEYS_COPY_NAME_LEN,
     "the wire's copy name is keys_copy_name's");
@@ -550,34 +559,31 @@ hash_chunks(struct work *w)
 	return (0);
 }
 
-/*
- * The anchor moved: the point cloned to <anchor>.new, fsynced, renamed
- * over the anchor, the store fsynced; its inode, birth and size the new
- * anchor's.  0, or -1.
- */
-static int
-anchor_move(struct work *w, struct keys_place_anchor *a)
+int
+place_anchor_move(int store_fd, const char *anchor, int point_fd,
+    struct keys_place_anchor *a)
 {
 	char		tmp[KEYS_POINT_NAME_LEN + sizeof(".new")];
 	struct statx	sx;
 	int		fd, rv = -1;
 
-	(void)snprintf(tmp, sizeof(tmp), "%s.new", w->j->anchor);
-	(void)unlinkat(w->j->store_fd, tmp, 0);
-	if ((fd = openat(w->j->store_fd, tmp, O_WRONLY | O_CREAT | O_EXCL |
+	if (snprintf(tmp, sizeof(tmp), "%s.new", anchor) >= (int)sizeof(tmp))
+		return (-1);
+	(void)unlinkat(store_fd, tmp, 0);
+	if ((fd = openat(store_fd, tmp, O_WRONLY | O_CREAT | O_EXCL |
 	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
 		return (-1);
-	if (ioctl(fd, FICLONE, w->j->point_fd) == 0 && fsync(fd) == 0 &&
+	if (ioctl(fd, FICLONE, point_fd) == 0 && fsync(fd) == 0 &&
 	    statx(fd, "", AT_EMPTY_PATH, STATX_INO | STATX_SIZE |
 	    STATX_BTIME, &sx) == 0 && (sx.stx_mask & STATX_BTIME) != 0)
 		rv = 0;
 	if (close(fd) != 0)
 		rv = -1;
-	if (rv == 0 && (renameat(w->j->store_fd, tmp, w->j->store_fd,
-	    w->j->anchor) != 0 || fsync(w->j->store_fd) != 0))
+	if (rv == 0 && (renameat(store_fd, tmp, store_fd, anchor) != 0 ||
+	    fsync(store_fd) != 0))
 		rv = -1;
 	if (rv != 0) {
-		(void)unlinkat(w->j->store_fd, tmp, 0);
+		(void)unlinkat(store_fd, tmp, 0);
 		return (-1);
 	}
 	a->ino = sx.stx_ino;
@@ -585,6 +591,69 @@ anchor_move(struct work *w, struct keys_place_anchor *a)
 	a->btime = sx.stx_btime.tv_sec;
 	a->btime_ns = sx.stx_btime.tv_nsec;
 	return (0);
+}
+
+int
+place_cage(void)
+{
+	static const struct seccomp_rule	rules[] = {
+		SECCOMP_ALLOW(SYS_read),
+		SECCOMP_ALLOW(SYS_write),
+		SECCOMP_ALLOW(SYS_readv),
+		SECCOMP_ALLOW(SYS_writev),
+		SECCOMP_ALLOW(SYS_pread64),
+		SECCOMP_ALLOW(SYS_preadv),
+		SECCOMP_ALLOW(SYS_lseek),
+		SECCOMP_ALLOW(SYS_close),
+		SECCOMP_ALLOW(SYS_sendto),	/* send(2) on the bus */
+#ifdef SYS_poll
+		SECCOMP_ALLOW(SYS_poll),
+#endif
+		SECCOMP_ALLOW(SYS_ppoll),
+#ifdef SYS_fstat
+		SECCOMP_ALLOW(SYS_fstat),
+#endif
+		SECCOMP_ALLOW_ARG(SYS_newfstatat, 3, AT_EMPTY_PATH),
+		SECCOMP_ALLOW_ARG(SYS_statx, 2, AT_EMPTY_PATH),
+		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, FS_IOC_FIEMAP),
+		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_NONE),
+		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ),
+		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ | PROT_WRITE),
+		SECCOMP_ALLOW_ARG(SYS_mprotect, 2, PROT_NONE),
+		SECCOMP_ALLOW_ARG(SYS_mprotect, 2, PROT_READ),
+		SECCOMP_ALLOW_ARG(SYS_mprotect, 2, PROT_READ | PROT_WRITE),
+		SECCOMP_ALLOW(SYS_munmap),
+		SECCOMP_ALLOW(SYS_mremap),
+		SECCOMP_ALLOW(SYS_brk),
+		SECCOMP_ALLOW(SYS_madvise),
+		SECCOMP_ALLOW(SYS_clock_gettime),
+		SECCOMP_ALLOW(SYS_getrandom),
+		SECCOMP_ALLOW(SYS_getpid),
+		SECCOMP_ALLOW(SYS_rt_sigprocmask),
+		SECCOMP_ALLOW(SYS_rt_sigreturn),
+		SECCOMP_ALLOW(SYS_restart_syscall),
+		SECCOMP_ALLOW(SYS_exit),
+		SECCOMP_ALLOW(SYS_exit_group),
+	};
+
+	/* The zone read now: glibc's first gmtime_r opens /etc/localtime. */
+	tzset();
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
+		return (-1);
+	return (seccomp_install_rules(rules, (int)(sizeof(rules) /
+	    sizeof(rules[0])), SECCOMP_RET_KILL_PROCESS));
+}
+
+void
+place_anchor_end(struct place_out *o, int moved)
+{
+	if (o->code != PLACE_COPIED || moved)
+		return;
+	o->code = PLACE_FAILED;
+	o->clean = 0;
+	memset(&o->anchor, 0, sizeof(o->anchor));
+	(void)snprintf(o->why, sizeof(o->why), "copied; the anchor did not "
+	    "move: the next copy whole");
 }
 
 /* The copies the keep set lets go, the new one counted: unlinked. */
@@ -912,10 +981,7 @@ copy(struct work *w)
 	keys_place_man_hash(sealed, slen, na.man);
 	free(sealed);
 	memcpy(w->o->last, j->hour, sizeof(w->o->last));
-	if (anchor_move(w, &na) != 0)
-		return (end(w, PLACE_FAILED, "copied; the anchor did not move: "
-		    "the next copy whole"));
-	w->o->anchor = na;
+	w->o->anchor = na;		/* its file's fields: the caller's move */
 	w->o->clean = 1;
 	thin(w, name, pt_t);
 	(void)snprintf(w->o->why, sizeof(w->o->why), "copied%s%s%s",
