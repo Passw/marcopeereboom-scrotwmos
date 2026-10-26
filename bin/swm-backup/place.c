@@ -187,6 +187,38 @@ copy_of(const char *name, char base[BACKUP_COPY_NAME + 1], int *man)
 	return (backup_copy_name_ok(base) ? 0 : -1);
 }
 
+/*
+ * A .part this agent writes: the probe's, a header's (h0, h1), a copy's
+ * data or manifest (<copy>.<8 hex>.part, <copy>.<8 hex>.m.part).  Any
+ * other .part in the place's directory is the owner's own: never swept.
+ */
+static int
+ours_part(const char *n)
+{
+	static const char *const	fixed[] = { "probe.part", "probe2.part",
+					    "probe3.part", "h0.part",
+					    "h1.part" };
+	char				name[BACKUP_COPY_NAME + 1];
+	size_t				i, len = strlen(n);
+
+	for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++)
+		if (strcmp(n, fixed[i]) == 0)
+			return (1);
+	if (len != BACKUP_COPY_NAME + 1 + 8 + 5 &&
+	    len != BACKUP_COPY_NAME + 1 + 8 + 7)
+		return (0);
+	memcpy(name, n, BACKUP_COPY_NAME);
+	name[BACKUP_COPY_NAME] = '\0';
+	if (!backup_copy_name_ok(name) || n[BACKUP_COPY_NAME] != '.')
+		return (0);
+	for (i = BACKUP_COPY_NAME + 1; i < BACKUP_COPY_NAME + 9; i++)
+		if (!((n[i] >= '0' && n[i] <= '9') ||
+		    (n[i] >= 'a' && n[i] <= 'f')))
+			return (0);
+	return (strcmp(n + BACKUP_COPY_NAME + 9, ".part") == 0 ||
+	    strcmp(n + BACKUP_COPY_NAME + 9, ".m.part") == 0);
+}
+
 void
 place_sweep(int dfd)
 {
@@ -207,7 +239,8 @@ place_sweep(int dfd)
 		if (de->d_name[0] == '.')
 			continue;
 		if (n > 5 && strcmp(de->d_name + n - 5, ".part") == 0) {
-			(void)unlinkat(dfd, de->d_name, 0);
+			if (ours_part(de->d_name))
+				(void)unlinkat(dfd, de->d_name, 0);
 			continue;
 		}
 		/* An orphan: the other half of its copy not there. */

@@ -46,6 +46,13 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Copies' names: BACKUP_COPY_NAME hex digits, as keys_copy_name's. */
+#define C1	"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+#define C2	"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+#define C3	"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+#define C8	"c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+#define C9	"c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
+
 static int	tests, failures;
 
 static void
@@ -205,13 +212,39 @@ test_small(void)
 	check(place_unlink(dfd, "h0") == BACKUP_OK &&
 	    place_unlink(dfd, "h0") == BACKUP_ENOENT, "small: unlinked");
 
-	fd = openat(dfd, "old.part", O_CREAT | O_WRONLY, 0600);
-	(void)close(fd);
-	fd = openat(dfd, "keep", O_CREAT | O_WRONLY, 0600);
-	(void)close(fd);
-	place_sweep(dfd);
-	check(!there("old.part") && there("keep"),
-	    "sweep: a .part gone, a copy kept");
+	{
+		static const char *const	ours[] = { "h0.part", "h1.part",
+					    "probe.part", "probe3.part",
+					    C1 ".0123abcd.part",
+					    C1 ".0123abcd.m.part" };
+		static const char *const	theirs[] = { "old.part",
+					    "notes.part", C1 ".part",
+					    C1 ".0123ABCD.part", "x." C1
+					    ".0123abcd.part" };
+		size_t				i;
+		int				ok = 1;
+
+		for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
+			(void)close(openat(dfd, ours[i], O_CREAT | O_WRONLY,
+			    0600));
+		for (i = 0; i < sizeof(theirs) / sizeof(theirs[0]); i++)
+			(void)close(openat(dfd, theirs[i], O_CREAT | O_WRONLY,
+			    0600));
+		fd = openat(dfd, "keep", O_CREAT | O_WRONLY, 0600);
+		(void)close(fd);
+		place_sweep(dfd);
+		for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
+			ok = ok && !there(ours[i]);
+		check(ok && there("keep"), "sweep: the agent's own .part "
+		    "files gone, a file kept");
+		ok = 1;
+		for (i = 0; i < sizeof(theirs) / sizeof(theirs[0]); i++) {
+			ok = ok && there(theirs[i]);
+			(void)unlinkat(dfd, theirs[i], 0);
+		}
+		check(ok, "sweep: a .part not the agent's (the owner's own "
+		    "in the place's directory) kept");
+	}
 	(void)unlinkat(dfd, "keep", 0);
 
 	l1 = place_lock(dfd);
@@ -230,12 +263,6 @@ test_small(void)
 	    "fit: the smaller of 5% and 64 GiB kept free");
 }
 
-/* Copies' names: BACKUP_COPY_NAME hex digits, as keys_copy_name's. */
-#define C1	"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
-#define C2	"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
-#define C3	"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
-#define C8	"c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
-#define C9	"c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
 /* 1 when no file of the place ends in ".part". */
 static int
