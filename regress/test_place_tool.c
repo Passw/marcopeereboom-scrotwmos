@@ -274,7 +274,9 @@ copy_home(int kind)
 	m.seq = 1;
 	m.size = HOME_SIZE;
 	m.nruns = (uint32_t)ru.n;
-	len = keys_manifest_len(m.nruns, m.size);
+	m.shift = keys_manifest_shift(m.size);
+	len = keys_manifest_len(m.nruns, m.size, m.shift,
+	    keys_manifest_touched(rw, m.nruns, m.shift));
 	if ((pt = malloc(len)) == NULL || (sealed = malloc(len +
 	    KEYS_BLOB_OVERHEAD)) == NULL || keys_manifest_build(&m, rw, hashes,
 	    pt, len) != len) {

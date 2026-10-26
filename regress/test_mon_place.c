@@ -51,6 +51,9 @@
  *              h0; cut after h1, each opens with its own password
  *   noreflink  an ext4 place: whole copies, one a day
  *   full       a place at its fit margin: the job thins first, copies
+ *   bighome    a 1.5 TiB home of 40 MiB of data: whole, then a delta
+ *   unwritten  a home's range unwritten, read through the point (a hole
+ *              in the clone): the copy scrubs whole
  *   ahead      a base 400 days ahead, the clock put right: behind until
  *              the clock is confirmed, then copied
  *   lying      a place disk that drops writes and acknowledges the
@@ -66,7 +69,8 @@
  * reflink where this binary is, or SKIP.
  *
  * usage: test_mon_place tree (its swm-vmm and signed backup blob)
- *   env: MON_PLACE_ONLY=lying, full or ahead  that leg alone
+ *   env: MON_PLACE_ONLY=lying, full, ahead, bighome or unwritten  that
+ *        leg alone
  */
 
 #ifndef _GNU_SOURCE
@@ -1001,6 +1005,174 @@ fill_near(int dfd, const char *name)
 }
 
 /*
+ * A file's data as a sum: each 64 KiB block of its data extents that is
+ * not all zeros, by offset, so a hole and zeros are one and a sparse
+ * file of terabytes sums in the time of its data.
+ */
+static int
+sparse_sum(int fd, uint64_t *sum)
+{
+	static uint8_t	b[64 * 1024];
+	static const uint8_t z[64 * 1024];
+	off_t		d, e, o;
+	ssize_t		n;
+	uint64_t	h = 1469598103934665603ULL;
+	size_t		i;
+
+	for (d = lseek(fd, 0, SEEK_DATA); d >= 0; d = lseek(fd, e,
+	    SEEK_DATA)) {
+		if ((e = lseek(fd, d, SEEK_HOLE)) < 0)
+			return (-1);
+		for (o = d - d % (off_t)sizeof(b); o < e; o += n) {
+			if ((n = pread(fd, b, sizeof(b), o)) <= 0)
+				return (n == 0 ? 0 : -1);
+			if (memcmp(b, z, (size_t)n) == 0)
+				continue;
+			h ^= (uint64_t)o;
+			h *= 1099511628211ULL;
+			for (i = 0; i < (size_t)n; i++) {
+				h ^= b[i];
+				h *= 1099511628211ULL;
+			}
+		}
+	}
+	*sum = h;
+	return (0);
+}
+
+static uint64_t	want_sum;
+
+/* on_place's: the copy's sum is want_sum. */
+static int
+sum_is(int dfd, const char *name)
+{
+	uint64_t	got;
+	int		fd, rc;
+
+	if ((fd = openat(dfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = sparse_sum(fd, &got);
+	(void)close(fd);
+	return (rc == 0 && got == want_sum ? 0 : -1);
+}
+
+/* The copy of hour k on the place at img is the point of hour k. */
+static int
+copy_is_sparse(const char *img, int k)
+{
+	char	p[3 * PATH_MAX];
+	int	fd, rc;
+
+	(void)snprintf(p, sizeof(p), "%s/point.%d", dir, k);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	rc = sparse_sum(fd, &want_sum);
+	(void)close(fd);
+	return (rc == 0 && on_place(img, k, sum_is) == 0);
+}
+
+/*
+ * A home bigger than a 1 MiB chunk's manifest holds: 1.5 TiB
+ * of image, some 40 MiB of data.  A whole copy, then a delta, each the
+ * point's bytes.
+ */
+static void
+leg_big_home(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX], h0[2 * PATH_MAX];
+	int			fd, rc = -1, rc2 = -1;
+
+	(void)snprintf(img, sizeof(img), "%s/bighome-place.img", dir);
+	memcpy(h0, home, sizeof(h0));
+	(void)snprintf(home, sizeof(home), "%s/bighome.img", dir);
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "f4f4f4f4f4f4f4f4"
+	    "f4f4f4f4f4f4f4f4");
+	if ((fd = open(home, O_CREAT | O_TRUNC | O_RDWR, 0600)) >= 0 &&
+	    ftruncate(fd, 1536LL << 30) == 0 && close(fd) == 0 &&
+	    fill(home, 0, 8 * MIB, 'L') == 0 &&
+	    fill(home, 700LL << 30, 16 * MIB, 'M') == 0 &&
+	    fill(home, (1536LL << 30) - 16 * MIB, 16 * MIB, 'N') == 0 &&
+	    make_fs(img, PLACE_SIZE, 0) == 0 && rec_for(&rec, img) == 0) {
+		rc = copy_at(img, 0, &o);
+		printf("    bighome: %s%s%s\n", rc >= 0 ? place_code_name(rc) :
+		    "the rig", o.why[0] != '\0' ? ": " : "", o.why);
+		if (rc == PLACE_COPIED && fill(home, (700LL << 30) + 4 * MIB,
+		    MIB, 'O') == 0)
+			rc2 = copy_at(img, 1, &o);
+	}
+	check(rc == PLACE_COPIED && copy_is_sparse(img, 0) &&
+	    rc2 == PLACE_COPIED && !o.whole && copy_is_sparse(img, 1),
+	    "bighome: a 1.5 TiB home, 40 MiB of data: copied whole, then a "
+	    "delta, each its point's bytes");
+	(void)unlink(home);
+	memcpy(home, h0, sizeof(home));
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
+/*
+ * An unwritten extent read into the page cache: SEEK_DATA
+ * calls cached pages over one data, FIEMAP a hole, and a manifest built
+ * from both could hold a run with a hole's hash.  A point is a reflink
+ * clone, and XFS remaps an unwritten extent as a hole, so a point holds
+ * none: a whole copy, the home's range then fallocated unwritten and
+ * read through the point, a delta; the scrub finds it whole.  A guard,
+ * should a point ever be made some other way.
+ */
+static void
+leg_unwritten(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX];
+	static char		b[2 * MIB];
+	int			fd, pfd, rc = -1, rc2 = -1, rc3 = -1;
+
+	(void)snprintf(img, sizeof(img), "%s/unwritten.img", dir);
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "f5f5f5f5f5f5f5f5"
+	    "f5f5f5f5f5f5f5f5");
+	if (make_fs(img, PLACE_SIZE, 0) == 0 && rec_for(&rec, img) == 0 &&
+	    (fd = open(home, O_RDWR)) >= 0) {
+		/* A hole there in the base. */
+		(void)fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+		    50 * MIB, 2 * MIB);
+		(void)fsync(fd);
+		rc = copy_at(img, 0, &o);
+		rc2 = fallocate(fd, FALLOC_FL_KEEP_SIZE, 50 * MIB, 2 * MIB) ==
+		    0 && fsync(fd) == 0 ? 0 : -1;
+		(void)close(fd);
+		if (rc == PLACE_COPIED && rc2 == 0 && fill(home, 30 * MIB, 4096,
+		    'U') == 0 && (pfd = point_of(home, 1)) >= 0) {
+			(void)pread(pfd, b, sizeof(b), 50 * MIB);
+			rc2 = job_merged(img, PLACE_JOB_COPY, pfd, 1, &o);
+			(void)close(pfd);
+			rc3 = rc2 == PLACE_COPIED ? job_merged(img,
+			    PLACE_JOB_SCRUB, -1, 1, &o) : -1;
+			printf("    unwritten: %s, then %s%s%s\n",
+			    place_code_name(rc2), rc3 >= 0 ?
+			    place_code_name(rc3) : "no scrub", o.why[0] !=
+			    '\0' ? ": " : "", o.why);
+		}
+	}
+	check(rc == PLACE_COPIED && rc2 == PLACE_COPIED &&
+	    rc3 == PLACE_SCRUBBED, "unwritten: a home's range unwritten, "
+	    "read through its point: the point holds a hole, the copy "
+	    "scrubs whole");
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
+/*
  * A base named ahead of the clock: a copy taken 400 days
  * ahead, then the clock put right.  Unconfirmed, the next copy is behind
  * (the clock may be the wrong one); confirmed, the base ahead blocks
@@ -1224,6 +1396,14 @@ main(int argc, char **argv)
 		leg_ahead();
 		goto clean;
 	}
+	if (strict != NULL && strcmp(strict, "bighome") == 0) {
+		leg_big_home();
+		goto clean;
+	}
+	if (strict != NULL && strcmp(strict, "unwritten") == 0) {
+		leg_unwritten();
+		goto clean;
+	}
 	legs_copies();
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
@@ -1243,6 +1423,8 @@ main(int argc, char **argv)
 	leg_lying_disk();
 	leg_full();
 	leg_ahead();
+	leg_big_home();
+	leg_unwritten();
 	if (failures > 0)
 		printf("  (the VMs' log: %s)\n", vmlog);
 clean:

@@ -473,35 +473,93 @@ keys_place_man_hash(const void *sealed, size_t len,
 	sha512(sealed, len, out);
 }
 
-size_t
-keys_manifest_len(uint32_t nruns, uint64_t size)
+uint32_t
+keys_manifest_shift(uint64_t size)
 {
-	uint64_t	nchunks = (size + KEYS_CHUNK - 1) / KEYS_CHUNK;
+	uint32_t	sh;
 
-	if (nruns > KEYS_MANIFEST_RUNS_MAX ||
-	    nchunks > KEYS_MANIFEST_CHUNKS_MAX)
+	for (sh = KEYS_CHUNK_SHIFT_MIN; sh <= KEYS_CHUNK_SHIFT_MAX; sh++)
+		if (keys_manifest_nchunks(size, sh) <= KEYS_MANIFEST_CHUNKS_MAX)
+			return (sh);
+	return (0);
+}
+
+uint64_t
+keys_manifest_nchunks(uint64_t size, uint32_t shift)
+{
+	return ((size >> shift) + ((size & ((1ULL << shift) - 1)) != 0));
+}
+
+/* The chunks touched, runs (off, len) in order, by get(i) of each. */
+static uint64_t
+touched_of(const void *runs, uint32_t nruns, uint32_t shift,
+    uint64_t (*get)(const void *, size_t))
+{
+	uint64_t	n = 0, last = UINT64_MAX, a, b, off, len;
+	uint32_t	i;
+
+	for (i = 0; i < nruns; i++) {
+		off = get(runs, 2 * (size_t)i);
+		len = get(runs, 2 * (size_t)i + 1);
+		if (len == 0)
+			continue;
+		a = off >> shift;
+		b = (off + len - 1) >> shift;
+		n += b - a + 1 - (a == last ? 1 : 0);
+		last = b;
+	}
+	return (n);
+}
+
+static uint64_t
+host_at(const void *p, size_t i)
+{
+	return (((const uint64_t *)p)[i]);
+}
+
+static uint64_t
+le_at(const void *p, size_t i)
+{
+	return (get64((const uint8_t *)p + 8 * i));
+}
+
+uint64_t
+keys_manifest_touched(const uint64_t *runs, uint32_t nruns, uint32_t shift)
+{
+	return (touched_of(runs, nruns, shift, host_at));
+}
+
+size_t
+keys_manifest_len(uint32_t nruns, uint64_t size, uint32_t shift,
+    uint64_t touched)
+{
+	if (nruns > KEYS_MANIFEST_RUNS_MAX || shift < KEYS_CHUNK_SHIFT_MIN ||
+	    shift > KEYS_CHUNK_SHIFT_MAX ||
+	    keys_manifest_nchunks(size, shift) > KEYS_MANIFEST_CHUNKS_MAX ||
+	    touched > keys_manifest_nchunks(size, shift))
 		return (0);
 	return (MAN_HDR_LEN + (size_t)nruns * 16 +
-	    (size_t)nchunks * KEYS_CHUNK_HASH_LEN);
+	    (size_t)touched * KEYS_CHUNK_HASH_LEN);
 }
 
 /*
  * The manifest's plaintext:
  *   0 magic "SWMMANI1"  8 version u32  12 nruns u32  16 hour[16]
- *  32 seq u64  40 size u64  48 zero[16]
- *  64 runs (off u64, len u64) ...  then one hash per chunk, KEYS_CHUNK
- *  bytes each, the last one short; an all-hole chunk's all zeros.
+ *  32 seq u64  40 size u64  48 shift u32  52 zero[12]
+ *  64 runs (off u64, len u64) ...  then one hash for each chunk a run
+ *  touches, in chunk order, 1 << shift bytes each, the last one short.
  */
 size_t
 keys_manifest_build(const struct keys_manifest *m, const uint64_t *runs,
     const uint8_t *chunks, uint8_t *out, size_t cap)
 {
-	size_t		len, nchunks, i;
+	uint64_t	last = UINT64_MAX, a, b, c;
+	size_t		len, i, at;
 
-	if ((len = keys_manifest_len(m->nruns, m->size)) == 0 || cap < len ||
-	    strlen(m->hour) >= sizeof(m->hour))
+	if ((len = keys_manifest_len(m->nruns, m->size, m->shift,
+	    keys_manifest_touched(runs, m->nruns, m->shift))) == 0 ||
+	    cap < len || strlen(m->hour) >= sizeof(m->hour))
 		return (0);
-	nchunks = (size_t)((m->size + KEYS_CHUNK - 1) / KEYS_CHUNK);
 	memset(out, 0, MAN_HDR_LEN);
 	memcpy(out, KEYS_MANIFEST_MAGIC, 8);
 	le32(out + 8, KEYS_PLACE_VERSION);
@@ -509,10 +567,28 @@ keys_manifest_build(const struct keys_manifest *m, const uint64_t *runs,
 	memcpy(out + 16, m->hour, strlen(m->hour));
 	le64(out + 32, m->seq);
 	le64(out + 40, m->size);
+	le32(out + 48, m->shift);
 	for (i = 0; i < 2 * (size_t)m->nruns; i++)
 		le64(out + MAN_HDR_LEN + 8 * i, runs[i]);
-	memcpy(out + MAN_HDR_LEN + 16 * (size_t)m->nruns, chunks,
-	    nchunks * KEYS_CHUNK_HASH_LEN);
+	at = MAN_HDR_LEN + 16 * (size_t)m->nruns;
+	for (i = 0; i < m->nruns; i++) {
+		if (runs[2 * i + 1] == 0)
+			continue;
+		/* Inside the size: no hash read past the table given. */
+		if (runs[2 * i] > m->size || runs[2 * i + 1] > m->size -
+		    runs[2 * i]) {
+			explicit_bzero(out, len);
+			return (0);
+		}
+		a = runs[2 * i] >> m->shift;
+		b = (runs[2 * i] + runs[2 * i + 1] - 1) >> m->shift;
+		for (c = a == last ? a + 1 : a; c <= b; c++) {
+			memcpy(out + at, chunks + c * KEYS_CHUNK_HASH_LEN,
+			    KEYS_CHUNK_HASH_LEN);
+			at += KEYS_CHUNK_HASH_LEN;
+		}
+		last = b;
+	}
 	return (len);
 }
 
@@ -520,21 +596,27 @@ int
 keys_manifest_parse(const uint8_t *pt, size_t len, struct keys_manifest *m,
     const uint8_t **runs, const uint8_t **chunks)
 {
-	static const uint8_t	zero[16];
+	static const uint8_t	zero[12];
 	uint64_t		end = 0, off, rl;
 	uint32_t		i;
 
 	memset(m, 0, sizeof(*m));
 	if (len < MAN_HDR_LEN || memcmp(pt, KEYS_MANIFEST_MAGIC, 8) != 0 ||
 	    get32(pt + 8) != KEYS_PLACE_VERSION ||
-	    memcmp(pt + 48, zero, sizeof(zero)) != 0 ||
+	    memcmp(pt + 52, zero, sizeof(zero)) != 0 ||
 	    memchr(pt + 16, '\0', sizeof(m->hour)) == NULL)
 		return (-1);
 	m->nruns = get32(pt + 12);
 	memcpy(m->hour, pt + 16, sizeof(m->hour));
 	m->seq = get64(pt + 32);
 	m->size = get64(pt + 40);
-	if (keys_manifest_len(m->nruns, m->size) != len)
+	m->shift = get32(pt + 48);
+	/* The one chunk the size gives: never another, nor one past 16 TiB. */
+	if (m->shift == 0 || m->shift != keys_manifest_shift(m->size))
+		return (-1);
+	/* The runs' bytes there before they are read. */
+	if (m->nruns > KEYS_MANIFEST_RUNS_MAX ||
+	    len < MAN_HDR_LEN + 16 * (size_t)m->nruns)
 		return (-1);
 	/* The runs in order, apart, inside the size. */
 	for (i = 0; i < m->nruns; i++) {
@@ -545,7 +627,38 @@ keys_manifest_parse(const uint8_t *pt, size_t len, struct keys_manifest *m,
 			return (-1);
 		end = off + rl;
 	}
+	/* One hash for each chunk the runs touch, no more, no fewer. */
+	if (keys_manifest_len(m->nruns, m->size, m->shift,
+	    touched_of(pt + MAN_HDR_LEN, m->nruns, m->shift, le_at)) != len)
+		return (-1);
 	*runs = pt + MAN_HDR_LEN;
 	*chunks = pt + MAN_HDR_LEN + 16 * (size_t)m->nruns;
+	return (0);
+}
+
+int
+keys_manifest_expand(const struct keys_manifest *m, const uint8_t *runs,
+    const uint8_t *chunks, uint8_t *dense)
+{
+	uint64_t	last = UINT64_MAX, a, b, c, n, off, rl;
+	size_t		at = 0;
+	uint32_t	i;
+
+	n = keys_manifest_nchunks(m->size, m->shift);
+	memset(dense, 0, (size_t)n * KEYS_CHUNK_HASH_LEN);
+	for (i = 0; i < m->nruns; i++) {
+		off = get64(runs + 16 * (size_t)i);
+		rl = get64(runs + 16 * (size_t)i + 8);
+		a = off >> m->shift;
+		b = (off + rl - 1) >> m->shift;
+		if (b >= n)
+			return (-1);
+		for (c = a == last ? a + 1 : a; c <= b; c++) {
+			memcpy(dense + c * KEYS_CHUNK_HASH_LEN, chunks + at,
+			    KEYS_CHUNK_HASH_LEN);
+			at += KEYS_CHUNK_HASH_LEN;
+		}
+		last = b;
+	}
 	return (0);
 }

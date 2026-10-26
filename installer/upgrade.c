@@ -4929,6 +4929,7 @@ place_restore(struct backup_vm *vm, const char *name, int fd,
 	static uint8_t	 b[BACKUP_READ_MAX];
 	uint8_t		 h[KEYS_CHUNK_HASH_LEN];
 	uint64_t	 off, end, done = 0, said = 0, c, ce, last = UINT64_MAX;
+	uint64_t	 ch = 1ULL << m->shift, k = 0;
 	uint32_t	 n, got, i;
 
 	for (i = 0; i < m->nruns; i++) {
@@ -4964,23 +4965,22 @@ place_restore(struct backup_vm *vm, const char *name, int fd,
 		memcpy(&end, runs + 16 * (size_t)i + 8, 8);
 		off = le64toh(off);
 		end = off + le64toh(end);
-		for (c = off / KEYS_CHUNK; c * KEYS_CHUNK < end; c++) {
+		/* The hashes are the touched chunks', in order. */
+		for (c = off / ch; c * ch < end; c++) {
 			if (c == last)
 				continue;
 			last = c;
-			ce = (c + 1) * KEYS_CHUNK < m->size ?
-			    (c + 1) * KEYS_CHUNK : m->size;
-			if (pread(fd, b, (size_t)(ce - c * KEYS_CHUNK),
-			    (off_t)(c * KEYS_CHUNK)) != (ssize_t)(ce - c *
-			    KEYS_CHUNK))
+			ce = (c + 1) * ch < m->size ? (c + 1) * ch : m->size;
+			if (pread(fd, b, (size_t)(ce - c * ch),
+			    (off_t)(c * ch)) != (ssize_t)(ce - c * ch))
 				return (-1);
-			keys_chunk_hash(b, (size_t)(ce - c * KEYS_CHUNK), h);
-			if (memcmp(h, chunks + c * KEYS_CHUNK_HASH_LEN,
+			keys_chunk_hash(b, (size_t)(ce - c * ch), h);
+			if (memcmp(h, chunks + k++ * KEYS_CHUNK_HASH_LEN,
 			    sizeof(h)) != 0) {
 				warnx("place open: the copy is damaged: its "
 				    "chunk %llu (byte %llu) is not its "
 				    "manifest's", (unsigned long long)c,
-				    (unsigned long long)(c * KEYS_CHUNK));
+				    (unsigned long long)(c * ch));
 				return (-1);
 			}
 		}

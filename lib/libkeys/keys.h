@@ -974,34 +974,59 @@ int	keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r);
 /*
  * A copy's manifest, sealed with keys_blob_seal under the manifest key
  * and named for its copy (so a copy renamed does not open): its hour,
- * sequence and size, the copy's data runs, and one hash per
- * KEYS_CHUNK of it (keys_chunk_hash, the first KEYS_CHUNK_HASH_LEN bytes
- * of SHA-512; all zeros for a chunk all hole).  keys_manifest_len: its
- * plaintext's length, or 0 past the limits.  Parse: 0 with the runs (off
- * and len, le64 each) and the hashes pointed into pt, or -1.
+ * sequence and size, its chunk's shift, the copy's data runs, and one
+ * hash for each chunk a data run touches, in chunk order
+ * (keys_chunk_hash, the first KEYS_CHUNK_HASH_LEN bytes of SHA-512; a
+ * chunk's holes are zeros in it); a chunk all hole has none.
+ * The chunk is 1 << shift bytes, the least of 1 MiB to 16 MiB that keeps
+ * the image at KEYS_MANIFEST_CHUNKS_MAX chunks (keys_manifest_shift): an
+ * image up to 16 TiB.  keys_manifest_len: its plaintext's length, or 0
+ * past the limits.  Parse: 0 with the runs (off and len, le64 each) and
+ * the touched chunks' hashes pointed into pt, or -1; keys_manifest_expand
+ * lays those out one a chunk, zeros for a chunk all hole, for the
+ * readers that index by chunk.
  */
 #define KEYS_MANIFEST_MAGIC	"SWMMANI1"
-#define KEYS_CHUNK		(1U << 20)
+#define KEYS_CHUNK		(1U << 20)	/* the least chunk */
+#define KEYS_CHUNK_SHIFT_MIN	20
+#define KEYS_CHUNK_SHIFT_MAX	24		/* a READ's most */
 #define KEYS_CHUNK_HASH_LEN	32
 #define KEYS_MANIFEST_RUNS_MAX	(1U << 20)
-#define KEYS_MANIFEST_CHUNKS_MAX (1U << 20)	/* 1 TiB of home */
+#define KEYS_MANIFEST_CHUNKS_MAX (1U << 20)
 struct keys_manifest {
 	char		hour[16];
 	uint64_t	seq;
 	uint64_t	size;
 	uint32_t	nruns;
+	uint32_t	shift;		/* the chunk's: 1 << shift bytes */
 };
 void	keys_chunk_hash(const void *buf, size_t len,
 	    uint8_t out[KEYS_CHUNK_HASH_LEN]);
 /* A sealed manifest's SHA-512, as the place holds it: the anchor's man. */
 void	keys_place_man_hash(const void *sealed, size_t len,
 	    uint8_t out[KEYS_PLACE_MAN_HASH_LEN]);
-size_t	keys_manifest_len(uint32_t nruns, uint64_t size);
+/* The chunk's shift for an image of size bytes, or 0: past 16 TiB. */
+uint32_t	keys_manifest_shift(uint64_t size);
+/* The chunks of size at shift, every one: an expanded table's count. */
+uint64_t	keys_manifest_nchunks(uint64_t size, uint32_t shift);
+/* The chunks runs (off, len pairs, host order) touch at shift. */
+uint64_t	keys_manifest_touched(const uint64_t *runs, uint32_t nruns,
+	    uint32_t shift);
+size_t	keys_manifest_len(uint32_t nruns, uint64_t size, uint32_t shift,
+	    uint64_t touched);
+/* Built from runs (host order) and one hash a chunk (zeros, all hole). */
 size_t	keys_manifest_build(const struct keys_manifest *m,
 	    const uint64_t *runs, const uint8_t *chunks, uint8_t *out,
 	    size_t cap);
 int	keys_manifest_parse(const uint8_t *pt, size_t len,
 	    struct keys_manifest *m, const uint8_t **runs,
 	    const uint8_t **chunks);
+/*
+ * The parsed manifest's hashes, one a chunk, into dense
+ * (keys_manifest_nchunks of them, KEYS_CHUNK_HASH_LEN each), zeros for a
+ * chunk all hole.  0, or -1.
+ */
+int	keys_manifest_expand(const struct keys_manifest *m,
+	    const uint8_t *runs, const uint8_t *chunks, uint8_t *dense);
 
 #endif /* LIBKEYS_KEYS_H */

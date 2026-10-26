@@ -318,19 +318,31 @@ test_manifest(void)
 	m.seq = 3;
 	m.size = 3 * KEYS_CHUNK + 8192;		/* four chunks, one short */
 	m.nruns = 2;
+	m.shift = keys_manifest_shift(m.size);
 	memset(chunks, 0, sizeof(chunks));
 	keys_chunk_hash("abc", 3, chunks);
-	len = keys_manifest_len(m.nruns, m.size);
-	check(len == 64 + 2 * 16 + 4 * KEYS_CHUNK_HASH_LEN,
-	    "manifest: its length, the runs and a hash a chunk");
+	keys_chunk_hash("def", 3, chunks + 3 * KEYS_CHUNK_HASH_LEN);
+	len = keys_manifest_len(m.nruns, m.size, m.shift,
+	    keys_manifest_touched(runs, m.nruns, m.shift));
+	check(m.shift == 20 && len == 64 + 2 * 16 + 2 * KEYS_CHUNK_HASH_LEN,
+	    "manifest: its length, the runs and a hash a chunk they touch");
 	pt = malloc(len);
 	sealed = malloc(len + KEYS_BLOB_OVERHEAD);
 	check(pt != NULL && sealed != NULL &&
 	    keys_manifest_build(&m, runs, chunks, pt, len) == len &&
 	    keys_manifest_parse(pt, len, &n, &r, &c) == 0 && n.seq == 3 &&
-	    n.size == m.size && n.nruns == 2 &&
+	    n.size == m.size && n.nruns == 2 && n.shift == 20 &&
 	    strcmp(n.hour, m.hour) == 0 && memcmp(c, chunks,
-	    sizeof(chunks)) == 0, "manifest: built and parsed back");
+	    KEYS_CHUNK_HASH_LEN) == 0 && memcmp(c + KEYS_CHUNK_HASH_LEN,
+	    chunks + 3 * KEYS_CHUNK_HASH_LEN, KEYS_CHUNK_HASH_LEN) == 0,
+	    "manifest: built and parsed back, the hashes of chunks 0 and 3");
+	{
+		uint8_t	dense[4 * KEYS_CHUNK_HASH_LEN];
+
+		check(keys_manifest_expand(&n, r, c, dense) == 0 &&
+		    memcmp(dense, chunks, sizeof(dense)) == 0,
+		    "manifest: expanded, a hash a chunk, zeros for the holes");
+	}
 	/* Sealed for its copy's name, as keys_copy_name makes one. */
 	memset(key, 3, sizeof(key));
 	(void)keys_copy_name(key, "20261024T20Z", cname);
@@ -346,21 +358,86 @@ test_manifest(void)
 	check(keys_blob_open(key, cname, open, slen, &got, &olen) == 0 &&
 	    olen == len, "manifest: under its own, opened");
 	runs[2] = 2048;			/* the second before the first ends */
-	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
-	    keys_manifest_parse(pt, len, &n, &r, &c) == -1,
-	    "manifest: runs out of order, refused");
+	{
+		size_t	l2 = keys_manifest_build(&m, runs, chunks, pt, len);
+
+		check(l2 != 0 && keys_manifest_parse(pt, l2, &n, &r, &c) == -1,
+		    "manifest: runs out of order, refused");
+	}
 	runs[2] = 3 << 20;
 	runs[3] = m.size;		/* past the size */
-	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
-	    keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	check(keys_manifest_build(&m, runs, chunks, pt, len) == 0,
 	    "manifest: a run past the size, refused");
 	runs[3] = 8192;
+	(void)keys_manifest_build(&m, runs, chunks, pt, len);
+	pt[48] = 19;			/* a chunk under 1 MiB */
+	check(keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	    "manifest: a shift not one, refused");
+	pt[48] = 21;			/* not the size's own chunk */
+	check(keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	    "manifest: a shift not the size's, refused");
 	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
 	    keys_manifest_parse(pt, len - 1, &n, &r, &c) == -1,
 	    "manifest: a length not its own, refused");
 	free(pt);
 	free(open);
 	free(sealed);
+
+	/*
+	 * A 2 TiB image, three data runs: a 2 MiB chunk, three
+	 * hashes, a manifest of bytes, not of 2 TiB's chunks.
+	 */
+	{
+		uint64_t	big[6] = { 0, 4096, 1ULL << 40, 3 << 20,
+				    (2ULL << 40) - 8192, 8192 };
+		uint8_t		*dense, *bpt;
+		size_t		 blen;
+		uint64_t	 nch, i;
+		int		 ok;
+
+		memset(&m, 0, sizeof(m));
+		(void)snprintf(m.hour, sizeof(m.hour), "20261024T21Z");
+		m.seq = 4;
+		m.size = 2ULL << 40;
+		m.nruns = 3;
+		m.shift = keys_manifest_shift(m.size);
+		nch = keys_manifest_nchunks(m.size, m.shift);
+		dense = calloc((size_t)nch, KEYS_CHUNK_HASH_LEN);
+		blen = keys_manifest_len(m.nruns, m.size, m.shift,
+		    keys_manifest_touched(big, m.nruns, m.shift));
+		check(m.shift == 21 && nch == 1ULL << 20 && blen == 64 +
+		    3 * 16 + 4 * KEYS_CHUNK_HASH_LEN,
+		    "manifest: 2 TiB, 2 MiB chunks, four touched, a small one");
+		ok = dense != NULL && (bpt = malloc(blen)) != NULL;
+		if (ok) {
+			for (i = 0; i < nch; i++)
+				if (i == 0 || i == (1ULL << 19) ||
+				    i == (1ULL << 19) + 1 || i == nch - 1)
+					keys_chunk_hash(&i, sizeof(i), dense +
+					    i * KEYS_CHUNK_HASH_LEN);
+			ok = keys_manifest_build(&m, big, dense, bpt, blen) ==
+			    blen && keys_manifest_parse(bpt, blen, &n, &r,
+			    &c) == 0 && n.shift == 21;
+			memset(dense, 0xee, (size_t)nch * KEYS_CHUNK_HASH_LEN);
+			ok = ok && keys_manifest_expand(&n, r, c, dense) == 0;
+			for (i = 0; ok && i < nch; i++) {
+				uint8_t	want[KEYS_CHUNK_HASH_LEN];
+
+				memset(want, 0, sizeof(want));
+				if (i == 0 || i == (1ULL << 19) ||
+				    i == (1ULL << 19) + 1 || i == nch - 1)
+					keys_chunk_hash(&i, sizeof(i), want);
+				ok = memcmp(dense + i * KEYS_CHUNK_HASH_LEN,
+				    want, sizeof(want)) == 0;
+			}
+			free(bpt);
+		}
+		check(ok, "manifest: 2 TiB built, parsed, expanded back whole");
+		free(dense);
+		check(keys_manifest_shift(16ULL << 40) == 24 &&
+		    keys_manifest_shift((16ULL << 40) + 1) == 0,
+		    "manifest: 16 TiB the most, past it refused");
+	}
 }
 
 static void
