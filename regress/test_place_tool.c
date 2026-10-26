@@ -403,6 +403,24 @@ legs(void)
 	    NULL }, out) != 1 ||
 	    !logged(out, "no copy of") || stat("/mnt/marco", &sb) == 0)
 		bad |= 1 << 4;
+	/* A store with no room for the copy: refused, nothing written. */
+	{
+		char	small[3 * PATH_MAX];
+
+		(void)snprintf(small, sizeof(small), "%s/small", dir);
+		if (mkdir(small, 0700) != 0 || mount("tmpfs", small, "tmpfs",
+		    0, "size=4m") != 0 ||
+		    run((const char *[]){ swmtool, "place", "open",
+		    "--passwords", pf, "--store", small, HOUR, place,
+		    "backups", "marco", NULL }, out) != 1 ||
+		    !logged(out, "the store has no room") ||
+		    stat("/mnt/marco", &sb) == 0 || run((const char *[]){
+		    "sh", "-c", "ls \"$0\" | grep -q .", small, NULL }, NULL) ==
+		    0)
+			bad |= 1 << 5;
+		(void)umount(small);
+		(void)rmdir(small);
+	}
 	return (bad);
 }
 
@@ -491,6 +509,8 @@ main(int argc, char **argv)
 		"damaged: a byte changed on the place, refused, the chunk "
 		"named, nothing left",
 		"refused: a wrong password; an hour with no copy",
+		"room: a store with no room for the copy, refused, nothing "
+		"written",
 	};
 	static const char *const	net[] = {
 		"list: the copy's hour, off the network target",
