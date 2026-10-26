@@ -1,0 +1,257 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_tm -- the Time Machine's decisions (lib/libsession/mon_tm.c),
+ * the monitor's own: the place's round (which job next, on which disk,
+ * what a job's end leaves), the record's mark and merge, the scrub's day,
+ * the hour's points plan.  No I/O, no root.
+ */
+
+#include "lib/libsession/mon_tm.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int	tests, failures;
+
+static void
+check(int ok, const char *what)
+{
+	tests++;
+	if (!ok)
+		failures++;
+	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+}
+
+#define DISK	0x0810		/* the place's */
+#define OTHER	0x0820
+#define RETRY	(15 * 60 * 1000ULL)
+
+/* A job that ended with code, merged into a fresh record at now. */
+static void
+ended(struct tm_round *r, int mode, int code, int due, uint64_t now_ms)
+{
+	struct place_out	o;
+	struct tm_merged	m;
+
+	memset(&o, 0, sizeof(o));
+	memset(&m, 0, sizeof(m));
+	o.code = code;
+	m.due = due;
+	m.retry = code != PLACE_COPIED && code != PLACE_SCRUBBED &&
+	    code != PLACE_ABSENT && code != PLACE_FULL;
+	tm_round_end(r, mode, &o, &m, DISK, now_ms, RETRY);
+}
+
+static void
+round_tests(void)
+{
+	struct tm_round	r;
+	const dev_t	one[] = { DISK }, two[] = { DISK, OTHER };
+	long		i;
+
+	/* A copy, a scrub due after it: the scrub on the same disk. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	check(tm_round_next(&r, 0) == PLACE_JOB_COPY && r.poke == 0,
+	    "round: poked, a copy next, the poke taken");
+	i = tm_round_pick(&r, PLACE_JOB_COPY, one, 1);
+	check(i == 0 && r.ntried == 1, "round: the copy on the disk, tried");
+	ended(&r, PLACE_JOB_COPY, PLACE_COPIED, 1, 1000);
+	check(r.found == DISK && r.scrub_due && r.ntried == 0,
+	    "round: copied, a scrub due, the disk the place's, the round over");
+	check(tm_round_next(&r, 1000) == PLACE_JOB_SCRUB, "round: the scrub "
+	    "next");
+	/* The tried list as it was before the fix: the scrub still finds it. */
+	r.tried[0] = DISK;
+	r.ntried = 1;
+	check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == 0,
+	    "round: the scrub on the place's disk, tried this round or not");
+
+	/* A point taken during the copy: its copy after the scrub. */
+	memset(&r, 0, sizeof(r));
+	r.found = DISK;
+	r.scrub_due = 1;
+	r.poke = 1;
+	check(tm_round_next(&r, 0) == PLACE_JOB_SCRUB && r.poke == 1,
+	    "round: a scrub due first, the copy's poke kept");
+	ended(&r, PLACE_JOB_SCRUB, PLACE_SCRUBBED, 0, 1000);
+	check(!r.scrub_due && tm_round_next(&r, 1000) == PLACE_JOB_COPY,
+	    "round: scrubbed, then the copy poked before it");
+
+	/* A copy that failed: the same copy again after the wait. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	(void)tm_round_pick(&r, PLACE_JOB_COPY, one, 1);
+	ended(&r, PLACE_JOB_COPY, PLACE_UNREACHABLE, 0, 5000);
+	check(tm_round_next(&r, 5000 + RETRY - 1) == -1,
+	    "round: a failed copy, nothing within the wait");
+	check(tm_round_next(&r, 5000 + RETRY) == PLACE_JOB_COPY &&
+	    tm_round_pick(&r, PLACE_JOB_COPY, one, 1) == 0,
+	    "round: after the wait, the copy again, on the same disk");
+
+	/* A failed scrub: due still, after the wait. */
+	memset(&r, 0, sizeof(r));
+	r.found = DISK;
+	r.scrub_due = 1;
+	(void)tm_round_next(&r, 0);
+	ended(&r, PLACE_JOB_SCRUB, PLACE_UNREACHABLE, 0, 5000);
+	check(r.scrub_due && tm_round_next(&r, 5000) == -1 &&
+	    tm_round_next(&r, 5000 + RETRY) == PLACE_JOB_SCRUB,
+	    "round: a failed scrub, due again after the wait");
+
+	/* Absent on one disk: the next disk, then the round over. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	check(tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 0, "round: the "
+	    "first disk tried");
+	ended(&r, PLACE_JOB_COPY, PLACE_ABSENT, 0, 0);
+	check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
+	    tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 1,
+	    "round: absent there, the next disk");
+	ended(&r, PLACE_JOB_COPY, PLACE_ABSENT, 0, 0);
+	check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
+	    tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == -1,
+	    "round: every disk tried, none left");
+	tm_round_over(&r, PLACE_JOB_COPY);
+	check(r.ntried == 0 && tm_round_next(&r, 0) == -1,
+	    "round: over, nothing more until a poke");
+
+	/* A scrub whose disk is not in: the scrub dropped, the round over. */
+	memset(&r, 0, sizeof(r));
+	r.found = OTHER;
+	r.scrub_due = 1;
+	check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == -1,
+	    "round: the place's disk out, no scrub on another");
+	tm_round_over(&r, PLACE_JOB_SCRUB);
+	check(!r.scrub_due, "round: the scrub dropped till the next copy");
+
+	/* A full place: no retry storm, nothing until the next poke. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	ended(&r, PLACE_JOB_COPY, PLACE_FULL, 0, 0);
+	check(tm_round_next(&r, RETRY * 10) == -1,
+	    "round: full, wrote nothing: no retry of itself");
+}
+
+static void
+merge_tests(void)
+{
+	struct keys_place_rec	r, c;
+	struct place_out	o;
+	struct tm_merged	m;
+	uint32_t		was;
+
+	/* The mark: the store's unclean, the job's the flag as it was. */
+	memset(&r, 0, sizeof(r));
+	was = tm_place_mark(&r);
+	c = r;
+	tm_place_unmark(&c, was);
+	check(was == 0 && (r.flags & KEYS_PLACE_UNCLEAN) &&
+	    !(c.flags & KEYS_PLACE_UNCLEAN), "mark: the store's record "
+	    "unclean, the job's clean as it was");
+	r.flags = KEYS_PLACE_UNCLEAN;
+	was = tm_place_mark(&r);
+	c = r;
+	tm_place_unmark(&c, was);
+	check(was != 0 && (c.flags & KEYS_PLACE_UNCLEAN), "mark: cut short "
+	    "last time, the job's unclean too (its base read first)");
+
+	/* A copy: the anchor moves, clean, a scrub due the first time. */
+	memset(&r, 0, sizeof(r));
+	r.flags = KEYS_PLACE_UNCLEAN;
+	memset(&o, 0, sizeof(o));
+	o.code = PLACE_COPIED;
+	o.clean = 1;
+	(void)snprintf(o.anchor.hour, sizeof(o.anchor.hour), "20261025T09Z");
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000000, &m);
+	check(strcmp(r.anchor.hour, "20261025T09Z") == 0 &&
+	    !(r.flags & KEYS_PLACE_UNCLEAN) && m.due && !m.retry,
+	    "merge: copied, the anchor moved, clean, the first scrub due");
+	o.code = PLACE_SCRUBBED;
+	tm_place_merge(&r, &o, PLACE_JOB_SCRUB, 0, 0, 1000100, &m);
+	check(r.scrubbed == 1000100, "merge: scrubbed, its time kept");
+	o.code = PLACE_COPIED;
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000100 + TM_SCRUB_S - 1,
+	    &m);
+	check(!m.due, "merge: a copy within the scrub's day, none due");
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000100 + TM_SCRUB_S, &m);
+	check(m.due, "merge: a day after, due");
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000000, &m);
+	check(m.due, "merge: the clock before the last scrub, due");
+
+	/* A damaged newest copy: the anchor gone, the next copy whole. */
+	o.code = PLACE_DAMAGED;
+	o.clean = 0;
+	tm_place_merge(&r, &o, PLACE_JOB_SCRUB, 0, 0, 2000000, &m);
+	check(r.anchor.copy[0] == '\0' && r.anchor.hour[0] == '\0' &&
+	    m.retry, "merge: damaged, the anchor dropped");
+
+	/* Wrote nothing: the flag back as it was; killed: unclean. */
+	memset(&r, 0, sizeof(r));
+	was = tm_place_mark(&r);
+	o.code = PLACE_FULL;
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, was, 0, 0, &m);
+	check(!(r.flags & KEYS_PLACE_UNCLEAN) && m.wrote_nothing && !m.retry,
+	    "merge: full, wrote nothing, clean again, no retry");
+	was = tm_place_mark(&r);
+	o.code = PLACE_UNREACHABLE;
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, was, 1, 0, &m);
+	check((r.flags & KEYS_PLACE_UNCLEAN) && m.retry,
+	    "merge: killed, unclean kept, a retry");
+}
+
+static void
+plan_tests(void)
+{
+	static struct points_job	j;
+	struct points_found		f[3];
+	time_t				h = 1792900800;
+
+	memset(f, 0, sizeof(f));
+	f[0].hour = h - 3600;
+	(void)snprintf(f[0].name, sizeof(f[0].name), "a");
+	f[1].hour = h - 2 * 86400;
+	(void)snprintf(f[1].name, sizeof(f[1].name), "b");
+	f[2].hour = h - 2 * 86400 - 3600;
+	(void)snprintf(f[2].name, sizeof(f[2].name), "c");
+	check(tm_points_plan(f, 3, h, h + 60, 1, &j) == TM_PT_TAKE &&
+	    strcmp(j.newest, "a") == 0 && j.nthin == 1 &&
+	    strcmp(j.thin[0], "c") == 0, "plan: a point, the newest given, "
+	    "the older of one day thinned");
+	check(tm_points_plan(f, 3, h - 3600, h + 60, 1, &j) == TM_PT_EXISTS,
+	    "plan: this hour's there, none taken");
+	check(tm_points_plan(f, 3, h, h + 60, 0, &j) == TM_PT_THIN &&
+	    j.nthin == 1 && j.newest[0] == '\0', "plan: points off, thinned "
+	    "only");
+	check(tm_points_plan(f, 2, h, h + 60, 0, &j) == TM_PT_NONE,
+	    "plan: points off, nothing to thin, no job");
+}
+
+int
+main(void)
+{
+	printf("the Time Machine's decisions:\n");
+	round_tests();
+	merge_tests();
+	plan_tests();
+	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures > 0 ? 1 : 0);
+}

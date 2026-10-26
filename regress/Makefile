@@ -73,7 +73,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_backup_place $(B)/test_points_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_backup_place $(B)/test_points_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -378,6 +378,10 @@ $(B)/test_mon_sync: test_mon_sync.c ../lib/libsession/mon_sync.c ../lib/libsessi
 $(B)/test_mon_log: test_mon_log.c ../lib/libsession/mon_log.c ../lib/libsession/mon_log.h $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_log.c \
 		../lib/libsession/mon_log.c $(COMPAT)
+
+$(B)/test_mon_tm: test_mon_tm.c ../lib/libsession/mon_tm.c ../lib/libsession/mon_tm.h ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_tm.c \
+		../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(COMPAT)
 
 $(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_points.c \
@@ -1709,6 +1713,7 @@ SUITES = test_tally \
 	test_mon_screen \
 	test_mon_log \
 	test_mon_points \
+	test_mon_tm \
 	test_backup_place \
 	test_net_dhcp \
 	test_dhcp_flags \
@@ -2162,6 +2167,11 @@ $(OK)/test_mon_log: $(B)/test_mon_log | $(OK)
 	@echo "=== Running test_mon_log ==="
 	@$(B)/test_mon_log
 	@echo ""
+	@touch $@
+
+$(OK)/test_mon_tm: $(B)/test_mon_tm | $(OK)
+	@echo "=== Running test_mon_tm ==="
+	@$(B)/test_mon_tm
 	@touch $@
 
 $(OK)/test_mon_points: $(B)/test_mon_points | $(OK)

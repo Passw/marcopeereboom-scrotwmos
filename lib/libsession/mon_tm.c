@@ -113,6 +113,76 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 }
 
 int
+tm_round_next(struct tm_round *r, uint64_t now_ms)
+{
+	if (now_ms < r->not_before)
+		return (-1);
+	if (r->scrub_due)
+		return (PLACE_JOB_SCRUB);	/* the poke kept for after */
+	if (!r->poke)
+		return (-1);
+	r->poke = 0;
+	return (PLACE_JOB_COPY);
+}
+
+long
+tm_round_pick(struct tm_round *r, int mode, const dev_t *d, size_t n)
+{
+	size_t	i, k;
+
+	for (i = 0; i < n; i++) {
+		if (mode == PLACE_JOB_SCRUB) {
+			if (r->found != 0 && d[i] == r->found)
+				return ((long)i);
+			continue;
+		}
+		for (k = 0; k < r->ntried; k++)
+			if (r->tried[k] == d[i])
+				break;
+		if (k < r->ntried)
+			continue;
+		if (r->ntried < TM_PLACE_DISKS)
+			r->tried[r->ntried++] = d[i];
+		return ((long)i);
+	}
+	return (-1);
+}
+
+void
+tm_round_over(struct tm_round *r, int mode)
+{
+	r->ntried = 0;
+	if (mode == PLACE_JOB_SCRUB)
+		r->scrub_due = 0;	/* the place's disk not here */
+}
+
+void
+tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
+    const struct tm_merged *m, dev_t disk, uint64_t now_ms,
+    uint64_t retry_ms)
+{
+	if (o->code == PLACE_ABSENT) {
+		r->poke = 1;		/* the round's next disk */
+		return;
+	}
+	if (o->code == PLACE_COPIED || o->code == PLACE_SCRUBBED ||
+	    o->code == PLACE_DAMAGED)
+		r->found = disk;
+	if (o->code == PLACE_COPIED)
+		r->ntried = 0;
+	if (o->code == PLACE_SCRUBBED || o->code == PLACE_DAMAGED)
+		r->scrub_due = 0;
+	else if (m->due)
+		r->scrub_due = 1;
+	if (m->retry) {
+		r->not_before = now_ms + retry_ms;
+		r->ntried = 0;
+		if (mode == PLACE_JOB_COPY)
+			r->poke = 1;	/* the copy again after the wait */
+	}
+}
+
+int
 tm_parts_sweep(int store_fd)
 {
 	struct dirent	*de;

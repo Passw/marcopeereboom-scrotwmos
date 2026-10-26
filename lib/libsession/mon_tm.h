@@ -26,6 +26,8 @@
  * left.  No I/O but tm_parts_sweep's; the clock is the caller's.
  */
 
+#include <sys/types.h>
+
 #include <stdint.h>
 #include <time.h>
 
@@ -81,6 +83,35 @@ void	tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
  */
 #define TM_SCRUB_S	(24 * 3600)
 int	tm_scrub_due(int64_t scrubbed, int64_t now);
+
+/*
+ * The place's round (monitor_place_tick, _start, _finish): which job
+ * runs next, on which disk, and what its end leaves.  A scrub due runs
+ * first and a copy poked stays poked through it; a scrub goes to the
+ * place's own disk (found), tried this round or not; a copy to the next
+ * disk not tried this round.  A failure waits retry_ms, then the job
+ * again: a copy poked once more, the round's disks untried.
+ */
+#define TM_PLACE_DISKS	8
+struct tm_round {
+	int		poke;		/* a point taken, a disk come, a boot */
+	int		scrub_due;
+	uint64_t	not_before;	/* ms: after a failure */
+	dev_t		found;		/* the place's disk last time, 0 none */
+	dev_t		tried[TM_PLACE_DISKS];
+	size_t		ntried;		/* this round's */
+};
+/* The next job at now_ms: PLACE_JOB_COPY or _SCRUB, or -1 for none. */
+int	tm_round_next(struct tm_round *r, uint64_t now_ms);
+/* The disk of d[0..n) the job opens: its index, or -1 for none left. */
+long	tm_round_pick(struct tm_round *r, int mode, const dev_t *d,
+	    size_t n);
+/* The job did not start (no disk, no point): the round is over. */
+void	tm_round_over(struct tm_round *r, int mode);
+/* A job on disk ended with o, merged as m. */
+void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
+	    const struct tm_merged *m, dev_t disk, uint64_t now_ms,
+	    uint64_t retry_ms);
 
 /* The .part files a power cut left in the store, unlinked: how many. */
 int	tm_parts_sweep(int store_fd);

@@ -1017,7 +1017,7 @@ monitor_store_time_put(void)
 
 /* A home's backup place's job (monitor_place_start, below). */
 #define MONITOR_PLACE_RETRY_MS	(15 * 60 * 1000)	/* after a failure */
-#define MONITOR_PLACE_DISKS	8
+#define MONITOR_PLACE_DISKS	TM_PLACE_DISKS
 struct monitor_place_disk {
 	dev_t	dev;
 	char	name[32];		/* /dev/<name>, a whole disk's */
@@ -1032,20 +1032,15 @@ static struct {
 	int		mode;		/* PLACE_JOB_COPY, _SCRUB */
 	dev_t		disk;		/* the disk the job has */
 	uint32_t	was;		/* the record's unclean flag before */
-	int		poke;		/* a point taken, a disk come, a boot */
-	int		scrub_due;
-	uint64_t	not_before;	/* ms: after a failure */
-	dev_t		found;		/* the place's disk last time */
-	dev_t		tried[MONITOR_PLACE_DISKS];
-	size_t		ntried;		/* this round's */
+	struct tm_round	r;		/* the round: poked at the boot */
 	struct place_out last;		/* F6's */
 	int		have_last;
 	int		running;	/* F6: a job under way */
 	int		pending;	/* F6: a header under an old password */
 	uint32_t	kind;		/* F6: the record's KEYS_PLACE_*, 0 none */
 	char		newest[16];	/* F6: the record's newest copy's hour */
-} monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, { 0 },
-    0, { 0 }, 0, 0, 0, 0, { 0 } };
+} monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, { 1, 0, 0, 0, { 0 },
+    0 }, { 0 }, 0, 0, 0, 0, { 0 } };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1426,8 +1421,8 @@ monitor_points_finish(void)
 		monitor_store_time_put();
 	}
 	if (code == POINTS_TAKEN) {
-		monitor_place.poke = 1;
-		monitor_place.ntried = 0;
+		monitor_place.r.poke = 1;
+		monitor_place.r.ntried = 0;
 	}
 	monitor_point.pid = -1;
 	monitor_point.slot = -1;
@@ -1576,7 +1571,7 @@ monitor_place_disks(struct monitor_place_disk *d, size_t max)
 	}
 	(void)closedir(dir);
 	for (i = 1; i < n; i++)
-		if (d[i].dev == monitor_place.found) {
+		if (d[i].dev == monitor_place.r.found) {
 			struct monitor_place_disk	t = d[0];
 
 			d[0] = d[i];
@@ -1735,8 +1730,9 @@ monitor_place_start(int mode)
 	struct place_job		 j;
 	char				 dev[64];
 	const char			*label;
-	size_t				 n, i, k;
-	long				 np;
+	dev_t				 devs[MONITOR_PLACE_DISKS];
+	size_t				 n, i;
+	long				 np, pick;
 	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
 	int				 rc = -1, r;
 
@@ -1772,18 +1768,16 @@ monitor_place_start(int mode)
 			goto out;		/* no point yet: nothing to copy */
 	}
 	n = monitor_place_disks(d, MONITOR_PLACE_DISKS);
-	for (i = 0; i < n && dfd < 0; i++) {
-		for (k = 0; k < monitor_place.ntried; k++)
-			if (monitor_place.tried[k] == d[i].dev)
-				break;
-		if (k < monitor_place.ntried)
-			continue;
-		if (monitor_place.ntried < MONITOR_PLACE_DISKS)
-			monitor_place.tried[monitor_place.ntried++] = d[i].dev;
-		(void)snprintf(dev, sizeof(dev), "/dev/%s", d[i].name);
+	for (i = 0; i < n; i++)
+		devs[i] = d[i].dev;
+	while (dfd < 0 && (pick = tm_round_pick(&monitor_place.r, mode, devs,
+	    n)) >= 0) {
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", d[pick].name);
 		if ((dfd = open(dev, O_RDWR | O_EXCL | O_CLOEXEC |
 		    O_NOCTTY)) >= 0)
-			monitor_place.disk = d[i].dev;
+			monitor_place.disk = d[pick].dev;
+		else if (mode == PLACE_JOB_SCRUB)
+			break;		/* the place's own disk alone */
 	}
 	if (dfd < 0)
 		goto absent;			/* no disk to try: the round ends */
@@ -1878,22 +1872,11 @@ monitor_place_finish(void)
 	(void)close(sfd);
 	if (o.code == PLACE_DAMAGED || o.bad[0] != '\0')
 		warnx("monitor: place: a copy is damaged: the next copy whole");
-	if (o.code == PLACE_ABSENT) {
-		monitor_place.poke = 1;		/* the round's next disk */
-		return;
-	}
-	if (o.code == PLACE_COPIED || o.code == PLACE_SCRUBBED ||
-	    o.code == PLACE_DAMAGED)
-		monitor_place.found = monitor_place.disk;
-	if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED)
-		monitor_place.scrub_due = 0;
-	else if (m.due) {
-		monitor_place.scrub_due = 1;
+	if (m.due && o.code == PLACE_COPIED)
 		warnx("monitor: place: a scrub is due");
-	}
-	if (m.retry)
-		monitor_place.not_before = (uint64_t)monitor_now_ms() +
-		    MONITOR_PLACE_RETRY_MS;
+	tm_round_end(&monitor_place.r, monitor_place.mode, &o, &m,
+	    monitor_place.disk, (uint64_t)monitor_now_ms(),
+	    MONITOR_PLACE_RETRY_MS);
 }
 
 /*
@@ -2020,7 +2003,7 @@ monitor_rewrap_finish(void)
 			warnx("monitor: place: the record is not written");
 		else {
 			monitor_place.pending = 1;
-			monitor_place.poke = 1;	/* the headers to the place */
+			monitor_place.r.poke = 1;	/* the headers to the place */
 		}
 		monitor_store_time_put();
 	}
@@ -2047,15 +2030,11 @@ monitor_place_tick(void)
 		return;
 	}
 	if (monitor_quit || !monitor_store_timed || monitor_point.pid != -1 ||
-	    (!monitor_place.poke && !monitor_place.scrub_due) ||
-	    (uint64_t)monitor_now_ms() < monitor_place.not_before)
+	    (mode = tm_round_next(&monitor_place.r,
+	    (uint64_t)monitor_now_ms())) < 0)
 		return;
-	mode = monitor_place.scrub_due ? PLACE_JOB_SCRUB : PLACE_JOB_COPY;
-	monitor_place.poke = 0;
-	if (monitor_place_start(mode) != 0) {
-		monitor_place.ntried = 0;	/* the round is over */
-		monitor_place.scrub_due = 0;
-	}
+	if (monitor_place_start(mode) != 0)
+		tm_round_over(&monitor_place.r, mode);
 }
 
 /*
@@ -2081,8 +2060,8 @@ monitor_place_uevent(const char *buf, size_t n)
 	}
 	/* A USB disk's: a loop's or a mapper's is never a place. */
 	if (strncmp(buf, "add@", 4) == 0 && memmem(buf, n, "/usb", 4) != NULL) {
-		monitor_place.poke = 1;
-		monitor_place.ntried = 0;
+		monitor_place.r.poke = 1;
+		monitor_place.r.ntried = 0;
 	} else if (strncmp(buf, "remove@", 7) == 0 && have == 3 &&
 	    makedev(maj, mi) == monitor_place.disk) {
 		/* Said with no copy too: one may have failed on it first. */
@@ -4470,9 +4449,9 @@ monitor_place_made(struct place_out *o)
 		    "the place is adopted, its copies kept");
 		monitor_place.kind = KEYS_PLACE_USB;
 		monitor_place.newest[0] = '\0';
-		monitor_place.found = monitor_place.disk;
-		monitor_place.poke = 1;
-		monitor_place.ntried = 0;
+		monitor_place.r.found = monitor_place.disk;
+		monitor_place.r.poke = 1;
+		monitor_place.r.ntried = 0;
 	}
 	warnx("monitor: place: F11: %s", monitor_tm.make_why);
 }

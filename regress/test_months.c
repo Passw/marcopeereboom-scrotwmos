@@ -138,7 +138,9 @@ static uint64_t		 rng;
 
 /* The record as the store holds it, and the monitor's place state. */
 static struct keys_place_rec	rec;
-static int		 poke, scrub_due, retry_at = -1, place_in = 1;
+static struct tm_round	 rd = { .poke = 1 };
+static const dev_t	 disk = 0x0801;	/* the place's, the one there is */
+static int		 place_in = 1;
 static int		 points_on = 1, whole_due = 1;
 static long long	 last_scrub = -1;	/* the step's sim seconds */
 
@@ -769,6 +771,98 @@ at(int k, int day, int hr)
 	return (k == day * 24 + hr);
 }
 
+/* A boot: the monitor's round anew (poked), the .part files swept. */
+static void
+boot(void)
+{
+	memset(&rd, 0, sizeof(rd));
+	rd.poke = 1;
+	(void)tm_parts_sweep(sfd);
+}
+
+/*
+ * A copy job of the newest point, as monitor_place_start finds it, and
+ * the rules its result must keep.  0, or -1: no point to copy.
+ */
+static int
+copy_hour(int k, long long now, int kill_ms, int cut_ms,
+    struct place_out *o, struct tm_merged *m)
+{
+	static struct points_found	f[POINTS_MAX];
+	char				fh[16];
+	long long			kk;
+	uint32_t			was;
+	int				pfd;
+
+	if (points_now(now, f) <= 0)
+		return (-1);
+	hour_of(f[0].hour, fh);
+	if ((pfd = openat(sfd, f[0].name, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	kk = ((long long)f[0].hour - T0) / 3600;
+	if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs < JOBS_MAX &&
+	    hash_fd(pfd, hrs[kk].jh[hrs[kk].njobs]) == 0)
+		hrs[kk].njobs++;
+	if (job(PLACE_JOB_COPY, pfd, fh, now, kill_ms, cut_ms, o, m,
+	    &was) != 0)
+		say("%s: the copy's rig", fh);
+	(void)close(pfd);
+	if (cut_ms > 0)
+		return (0);
+	if (o->code == PLACE_COPIED) {
+		n_copies++;
+		n_whole += o->whole;
+		n_checked += o->checked;
+		if (kk >= 0 && kk < HOURS_MAX) {
+			hrs[kk].copied = 1;
+			hrs[kk].now = now;
+		}
+		if (!o->whole && o->checked != (was != 0))
+			say("%s: the base read back first %s, the last job %s",
+			    fh, o->checked ? "yes" : "no", was ? "cut short" :
+			    "clean");
+		if (o->whole != whole_due && o->bad[0] == '\0')
+			say("%s: the copy %s, %s", fh, o->whole ? "whole" :
+			    "a delta", whole_due ? "a whole one due" :
+			    "a delta due");
+		whole_due = 0;
+	} else if (o->code == PLACE_BEHIND)
+		n_behind++;
+	else if (o->code == PLACE_FULL)
+		n_full++;
+	if (at(k, 25, 12) && o->code != PLACE_BEHIND)
+		say("d25: the clock behind, the copy %s",
+		    place_code_name(o->code));
+	if (k > 50 * 24 + 10 && k < 50 * 24 + 20 && o->code != PLACE_FULL &&
+	    o->code != PLACE_EXISTS)
+		say("d50: the place full, the copy %s",
+		    place_code_name(o->code));
+	if (k >= 70 * 24 + 9 && (rec.flags & KEYS_PLACE_PENDING) &&
+	    o->code == PLACE_COPIED)
+		say("d70: copied, the header still pending");
+	if (o->code == PLACE_DAMAGED || o->bad[0] != '\0')
+		whole_due = 1;
+	return (0);
+}
+
+/* A scrub's result: once a day, and each damage found. */
+static void
+scrubbed(const char *h, long long now, const struct place_out *o)
+{
+	if (o->code == PLACE_SCRUBBED || o->code == PLACE_DAMAGED) {
+		if (last_scrub >= 0 && now - last_scrub < TM_SCRUB_S &&
+		    now > last_scrub)
+			say("%s: a scrub %lld s after the last", h,
+			    now - last_scrub);
+		last_scrub = now;
+		n_scrubs++;
+	}
+	if (o->code == PLACE_DAMAGED) {
+		n_damaged++;
+		whole_due = 1;
+	}
+}
+
 /*
  * One hour: the work, the point, the copy and a scrub due.  The rules
  * each step checks are said as they break.
@@ -778,13 +872,12 @@ step(int k, int days)
 {
 	struct place_out	o;
 	struct tm_merged	m;
-	struct points_found	f[POINTS_MAX];
-	char			h[16], fh[16];
+	char			h[16];
 	long long		t, now;
 	uint32_t		was;
-	long			n;
-	int			pfd, code, kill_ms = 0, cut_ms = 0, idle;
+	int			code, kill_ms = 0, cut_ms = 0, idle, mode, jobs;
 	int			cut_pt = 0, hr = k % 24;
+	static int		scrub_pulled;
 
 	(void)days;
 	t = T0 + (long long)k * 3600;
@@ -794,24 +887,20 @@ step(int k, int days)
 	hour_of(t, h);
 
 	/* A boot each morning: the monitor's state anew. */
-	if (hr == 8) {
-		poke = 1;
-		scrub_due = 0;
-		retry_at = -1;
-		(void)tm_parts_sweep(sfd);
-	}
+	if (hr == 8)
+		boot();
 	if (at(k, 30, 6))
 		place_in = 0;
 	if (at(k, 31, 12)) {
 		place_in = 1;
-		poke = 1;
+		rd.poke = 1;		/* the disk's add */
+		rd.ntried = 0;
 	}
 	if (at(k, 50, 10) && place_fill(1) != 0)
 		say("d50: the place not filled");
 	if (at(k, 50, 20)) {
 		if (place_fill(0) != 0)
 			say("d50: the place's filler not removed");
-		poke = 1;
 	}
 	if (at(k, 55, 0) && fill_to(sfd, 0) != 0)
 		say("d55: the store not filled");
@@ -848,113 +937,45 @@ step(int k, int days)
 	idle = (hr < 6 && rnd() % 10 < 7) || (rnd() % 20 == 0);
 	if (work(h, idle) != 0)
 		say("%s: the work failed", h);
-	code = points_on || hr == 0 ? point(k, t, now, cut_pt) : -3;
-	if (cut_pt) {
-		/* After the cut, a boot: the point there whole, or none. */
-		(void)tm_parts_sweep(sfd);
-		poke = 1;
-		scrub_due = 0;
-	}
+	code = point(k, t, now, cut_pt);
+	if (cut_pt)
+		boot();		/* after the cut: the point whole, or none */
 	if (code == POINTS_TAKEN) {
-		poke = 1;
-		retry_at = -1;
+		rd.poke = 1;	/* as monitor_points_finish */
+		rd.ntried = 0;
 	}
-	if (!place_in || (!poke && !scrub_due) || (retry_at >= 0 &&
-	    k < retry_at))
-		goto pace;
-
-	/* The copy: the newest point, as monitor_place_start finds it. */
-	if (poke) {
-		poke = 0;
-		if ((n = points_now(now, f)) <= 0)
-			goto scrub;
-		hour_of(f[0].hour, fh);
-		if ((pfd = openat(sfd, f[0].name, O_RDONLY | O_CLOEXEC)) < 0)
-			goto scrub;
-		{
-			long long	kk = ((long long)f[0].hour - T0) /
-					    3600;
-
-			if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs <
-			    JOBS_MAX && hash_fd(pfd, hrs[kk].jh[
-			    hrs[kk].njobs]) == 0)
-				hrs[kk].njobs++;
+	/* The monitor's round: the jobs the tick runs this hour. */
+	for (jobs = 0; jobs < 4 && (mode = tm_round_next(&rd,
+	    (uint64_t)now * 1000)) >= 0; jobs++) {
+		if (tm_round_pick(&rd, mode, &disk, place_in ? 1 : 0) < 0) {
+			tm_round_over(&rd, mode);
+			break;
 		}
-		if (job(PLACE_JOB_COPY, pfd, fh, now, kill_ms, cut_ms, &o, &m,
-		    &was) != 0)
-			say("%s: the copy's rig", h);
-		(void)close(pfd);
-		if (cut_ms > 0) {
-			/* The power cut: a boot after, the record as marked. */
-			poke = 1;
-			scrub_due = 0;
-			goto pace;
-		}
-		if (o.code == PLACE_COPIED) {
-			long long	kk = ((long long)f[0].hour - T0) /
-					    3600;
-
-			n_copies++;
-			n_whole += o.whole;
-			n_checked += o.checked;
-			if (kk >= 0 && kk < HOURS_MAX) {
-				hrs[kk].copied = 1;
-				hrs[kk].now = now;
+		if (mode == PLACE_JOB_COPY) {
+			if (copy_hour(k, now, kill_ms, cut_ms, &o, &m) != 0) {
+				tm_round_over(&rd, mode);
+				break;
 			}
-			if (!o.whole && o.checked != (was != 0))
-				say("%s: the base read back first %s, the last "
-				    "job %s", fh, o.checked ? "yes" : "no",
-				    was ? "cut short" : "clean");
-			if (o.whole != whole_due && o.bad[0] == '\0')
-				say("%s: the copy %s, %s", fh, o.whole ?
-				    "whole" : "a delta", whole_due ?
-				    "a whole one due" : "a delta due");
-			whole_due = 0;
-		} else if (o.code == PLACE_BEHIND)
-			n_behind++;
-		else if (o.code == PLACE_FULL)
-			n_full++;
-		if (at(k, 25, 12) && o.code != PLACE_BEHIND)
-			say("d25: the clock behind, the copy %s",
-			    place_code_name(o.code));
-		if (k > 50 * 24 + 10 && k < 50 * 24 + 20 && o.code !=
-		    PLACE_FULL && o.code != PLACE_EXISTS)
-			say("d50: the place full, the copy %s",
-			    place_code_name(o.code));
-		if (at(k, 70, 9) && (rec.flags & KEYS_PLACE_PENDING) &&
-		    o.code == PLACE_COPIED)
-			say("d70: copied, the header still pending");
-		if (o.code == PLACE_DAMAGED || o.bad[0] != '\0')
-			whole_due = 1;
-		if (m.due)
-			scrub_due = 1;
-		if (m.retry)
-			retry_at = k + 1;	/* the 15 minutes: the next hour */
-	}
-scrub:
-	if (scrub_due && (retry_at < 0 || k >= retry_at)) {
-		scrub_due = 0;
-		if (job(PLACE_JOB_SCRUB, -1, NULL, now, at(k, 85, 14) ? 2500 :
-		    0, 0, &o, &m, &was) != 0)
-			say("%s: the scrub's rig", h);
-		if (o.code == PLACE_SCRUBBED || o.code == PLACE_DAMAGED) {
-			if (last_scrub >= 0 && now - last_scrub < TM_SCRUB_S &&
-			    now > last_scrub)
-				say("%s: a scrub %lld s after the last", h,
-				    now - last_scrub);
-			last_scrub = now;
-			n_scrubs++;
+			kill_ms = 0;
+			if (cut_ms > 0) {
+				boot();	/* the power cut: the record as marked */
+				break;
+			}
+		} else {
+			if (job(PLACE_JOB_SCRUB, -1, NULL, now, at(k, 85, 14) &&
+			    !scrub_pulled ? 2500 : 0, 0, &o, &m, &was) != 0)
+				say("%s: the scrub's rig", h);
+			if (at(k, 85, 14))
+				scrub_pulled = 1;
+			scrubbed(h, now, &o);
 		}
-		if (o.code == PLACE_DAMAGED) {
-			n_damaged++;
-			whole_due = 1;
-		}
-		if (m.retry)
-			retry_at = k + 1;
+		tm_round_end(&rd, mode, &o, &m, disk, (uint64_t)now * 1000,
+		    15 * 60 * 1000);
 	}
-pace:
 	return;
 }
+
+
 
 /* The copies the place lists, by swmtool place list: their hours. */
 static int
