@@ -588,6 +588,21 @@ dmcrypt_resume(const char *name)
 }
 
 int
+dmcrypt_mounted(const char *node)
+{
+	int	fd;
+
+	if (node[0] == '\0')
+		return (-1);
+	/* A mounted file system holds its device exclusively: EBUSY. */
+	if ((fd = open(node, O_RDONLY | O_EXCL | O_CLOEXEC)) >= 0) {
+		(void)close(fd);
+		return (0);
+	}
+	return (errno == EBUSY ? 1 : -1);
+}
+
+int
 dmcrypt_suspended(const char *name)
 {
 	struct dm_ioctl	di;

@@ -1522,6 +1522,14 @@ monitor_points_tick(void)
 		ms = &msessions[i];
 		if (!ms->have_dc_home || ms->pt_hour == hour)
 			continue;
+		/*
+		 * Mapped is not mounted: a home the session has
+		 * not mounted has no live log to freeze, and after a crash
+		 * its image holds a log no one replayed.  Its point waits for
+		 * the mount, tried each pass.
+		 */
+		if (dmcrypt_mounted(ms->dc_home.node) != 1)
+			continue;
 		ms->pt_hour = hour;
 		monitor_points_take(ms, hour, monitor_points_on());
 		return;

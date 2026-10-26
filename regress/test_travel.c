@@ -21,8 +21,9 @@
  * disk the install proof laid down, each an hour after the last by the
  * guest's clock (qemu_console --rtc: no kvmclock, the CMOS clock set) and
  * none on a network, so no NTP steps it back.  Each boot of the first
- * world takes a point of its hour as the home maps, before the session
- * launches; then MOD+Shift+F6 adds that hour to ~/travel.log.  The place,
+ * world takes a point of its hour as the home mounts (its log live, the
+ * freeze a clean one), before the session writes; then MOD+Shift+F6 adds
+ * that hour to ~/travel.log.  The place,
  * a USB disk with an XFS, is made the world's on the host first as rescue
  * makes one (swmtool place init, its backup VM booted from this tree).
  *

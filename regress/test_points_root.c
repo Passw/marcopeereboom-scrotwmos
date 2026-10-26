@@ -248,12 +248,17 @@ main(int argc, char **argv)
 		goto clean;
 	}
 	mk[3] = "-m"; mk[4] = "reflink=1"; mk[5] = hnode;
-	if (run(mk) != 0 || mount(hnode, home, "xfs", 0, NULL) != 0) {
+	/* Mapped, not mounted: no point until the home mounts. */
+	check(run(mk) == 0 && dmcrypt_mounted(hnode) == 0,
+	    "mounted: a home mapped and not mounted says so");
+	if (mount(hnode, home, "xfs", 0, NULL) != 0) {
 		check(0, "rig: the home's XFS");
 		(void)dmcrypt_close(&dc);
 		goto clean;
 	}
 
+	check(dmcrypt_mounted(hnode) == 1, "mounted: the home mounted says "
+	    "so, its log live, a freeze to take");
 	check(put("a", "a") == 0, "rig: a file in the home");
 	job(&j, &dc, sfd, "p1", "");
 	check(points_run(&j) == POINTS_TAKEN && there(store, "p1") &&
@@ -297,7 +302,8 @@ main(int argc, char **argv)
 	check(there(home, "c") || write_within(3000),
 	    "the write goes through after the resume");
 
-	(void)umount(home);
+	check(umount(home) == 0 && dmcrypt_mounted(hnode) == 0,
+	    "mounted: unmounted, not so again");
 	(void)dmcrypt_close(&dc);
 clean:
 	if (sfd >= 0)
