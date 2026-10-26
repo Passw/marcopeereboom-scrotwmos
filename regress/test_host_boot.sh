@@ -204,6 +204,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --key esc --wait 1 --key "alt f10" --wait 2 --key ret --wait 2 \
     --type-env SWM_TEST_PASS --key ret --wait 2 \
     --key "alt shift delete" --wait 2 --keyshot "$WORK/lock.ppm" \
+    --key "alt shift delete" --wait 1 \
     --type-env SWM_TEST_PASS --key ret --wait 3 \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
@@ -365,24 +366,27 @@ f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
 	|| fail "F9 under VT-d: not the IOMMU line or no shared mark (f9.ppm)"
 
 # The trusted path (doc/design-gfx-all-vm.md, decision 8), on qemu's
-# keyboard, a real one: F10's lock takes no key before the lock key, so
-# the world's password typed at it goes nowhere and Enter submits
-# nothing; the lock key under that lock arms its field; the lock shows
+# keyboard, a real one: F10's lock takes the world's password at once
+# and unlocks; the lock key raises the lock again, and the key pressed
+# under it reaches dom0, not the field (nothing is refused); the lock shows
 # the world's mark, which the monitor derived from the master it holds,
 # in one of the mark's eight colors (lib/libsession/world_mark.c), a
-# color the lock has nowhere else; the password typed after the key
-# unlocks.
+# color the lock has nowhere else; the password typed at it unlocks.
 has() {
 	grep -aqF "$1" "$LOG" 2>/dev/null
 }
+count() {
+	grep -acF "$1" "$LOG" 2>/dev/null
+}
 has "panel 10: locking the screen" &&
-    has "lock: a key before the lock key, dropped" &&
+    [ "$(count "lock: the screen is unlocked")" -ge 1 ] &&
     ! has "lock: the password was refused" \
-	&& pass "F10's lock takes no key before the lock key" \
-	|| fail "F10's lock: a key before the lock key was taken, or no lock"
-has "lock: the lock key: the field takes keys" \
-	&& pass "the lock key under the lock arms its field" \
-	|| fail "the lock key under the lock did not arm its field"
+	&& pass "F10's lock takes the world's password at once" \
+	|| fail "F10's lock: the password typed at it did not unlock"
+[ "$(count "spawn_custom: lock: the dom0's own lock")" = 2 ] &&
+    [ "$(count "lock: the screen is locked")" = 2 ] \
+	&& pass "the lock key locks; under the lock it reaches dom0 alone" \
+	|| fail "the lock key did not lock, or locked twice"
 # The cursor's tag goes on the cursor plane (wl_cursor.c): virtio-gpu
 # has one, and once the mouse moved the arrow is on it, with no band.
 has "cursor: output Virtual-1 takes the cursor plane" &&
@@ -398,9 +402,9 @@ has "monitor: the world's mark sent" && has "lock: the world's mark came" &&
     [ -n "$_mark" ] \
 	&& pass "the lock shows the world's mark, from the monitor" \
 	|| fail "the lock shows no world's mark (lock.ppm)"
-has "lock: the screen is unlocked" \
-	&& pass "the world's password after the lock key unlocks" \
-	|| fail "the world's password after the lock key did not unlock"
+[ "$(count "lock: the screen is unlocked")" = 2 ] \
+	&& pass "the world's password unlocks the lock the lock key raised" \
+	|| fail "the world's password did not unlock the lock key's lock"
 
 # The password must never appear on the console, on any path.
 if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then

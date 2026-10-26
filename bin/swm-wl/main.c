@@ -5577,8 +5577,8 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		}
 		/*
 		 * The lock key always reaches dom0 (doc/design-gfx-all-vm.md,
-		 * "The trusted path"): ahead of the lock's field, which takes
-		 * keys only after it, and of a shortcut inhibitor.  An open
+		 * "The trusted path"): ahead of the lock's field and of a
+		 * shortcut inhibitor, so a session never has it.  An open
 		 * panel or a band has the keys first, as for any binding.
 		 */
 		if (bp != NULL && bp->action == FN_SPAWN_CUSTOM &&

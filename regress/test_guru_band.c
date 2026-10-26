@@ -1590,20 +1590,18 @@ lock_legs(void)
 	check(seen(log, "lock: committed to 2 outputs in one commit", 0),
 	    "the lock is committed to both outputs in one call");
 	/*
-	 * The lock the lock key raised takes keys: Enter submits what was
-	 * typed to the verifier, which is not here.  The key again under
-	 * the lock reaches dom0, not the field.  A lock raised another way
-	 * (F10, the lid) takes none before it: a real keyboard's.
+	 * The lock takes keys from the start: Enter submits what was typed
+	 * to the verifier, which is not here.  The key again under the lock
+	 * reaches dom0, not the field: Enter alone submits nothing.
 	 */
-	check(seen(log, "lock: the lock key: the field takes keys", 0) &&
-	    run((const char *[]){ "wtype", "x", "-k", "Return", NULL }) == 0 &&
-	    seen(log, "driver-privsep: no screen verifier", 0) &&
-	    lines(log, "lock: a key before the lock key") == 0,
-	    "the lock the lock key raised takes keys");
+	check(run((const char *[]){ "wtype", "x", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "driver-privsep: no screen verifier", 0),
+	    "the lock takes keys from the start");
 	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
-	    "Delete", "-m", "shift", "-m", "alt", NULL }) == 0 &&
-	    seen(log, "spawn_custom: lock: the dom0.s own lock", 1) &&
-	    lines(log, "lock: the lock key: the field takes keys") == 1 &&
+	    "Delete", "-m", "shift", "-m", "alt", "-k", "Return", NULL }) ==
+	    0 && seen(log, "spawn_custom: lock: the dom0.s own lock", 1) &&
+	    lines(log, "lock: the screen is locked") == 1 &&
+	    lines(log, "driver-privsep: no screen verifier") == 1 &&
 	    alive(), "the lock key under the lock reaches dom0, not the field");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
 	    green("klock10") == 1 && rows("klock10r", F10_FOURTH) == 0 &&
