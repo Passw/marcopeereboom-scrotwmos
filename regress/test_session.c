@@ -2020,6 +2020,24 @@ test_store_stamp(void)
 	    so.st_mtim.tv_sec == moved[1].tv_sec &&
 	    sd.st_mtim.tv_sec == moved[1].tv_sec;
 #undef AT
+	/*
+	 * A rescue write (place open's .part renamed in, place init's
+	 * record): the store's mtime is now's; the stamp after gives every
+	 * file the one time still, never the write's (the points before it
+	 * would go missing from every lister).
+	 */
+	if (ok) {
+		char	q[256];
+
+		(void)snprintf(p, sizeof(p), "%s/c.part", dir);
+		(void)snprintf(q, sizeof(q), "%s/c", dir);
+		(void)close(open(p, O_WRONLY | O_CREAT, 0600));
+		ok = rename(p, q) == 0 && session_store_stamp(dfd) == 0 &&
+		    stat(q, &sa) == 0 && fstat(dfd, &ss) == 0 &&
+		    sa.st_mtim.tv_sec == anchor[0].tv_sec &&
+		    ss.st_mtim.tv_sec == anchor[0].tv_sec;
+		(void)unlink(q);
+	}
 	if (dfd >= 0)
 		(void)close(dfd);
 	/* Not a directory: refused. */

@@ -351,12 +351,14 @@ session_store_path_valid(const char *store, const char *path)
 	    session_image_label_valid(path + rl + 1));
 }
 /*
- * Every image in the store opened as dirfd given the store's own time,
- * access and modify, and the store its own access time the same (one
- * time for all).  A world's
- * use moves its images' times; the store's keeps the install's, for only
- * an install or an update adds to it.  Regular files alone, never through
- * a link.  0, or -1 when any was not stamped.
+ * Every image in the store opened as dirfd given the store's one time,
+ * access and modify, and the store its own the same (one time for
+ * all).  The one time
+ * is the oldest modify time of the store and its files (a .part passed
+ * by), as points_oldest reads it at boot: a write just now, an update's
+ * or a rescue's, moved the store's own to now, and the points before it
+ * would leave every lister.  Regular files alone, never through a link.
+ * 0, or -1 when any was not stamped.
  */
 int	session_store_stamp(int dirfd);
 /*

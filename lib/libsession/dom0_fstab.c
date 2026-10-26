@@ -435,6 +435,25 @@ session_store_stamp(int dirfd)
 		(void)close(fd);
 		return (-1);
 	}
+	/*
+	 * The one time is the oldest of the store's and its files' (as
+	 * points_oldest reads it at boot), never the store's own alone: a
+	 * write just now (a rescue's rename in) moved that to now, and the
+	 * points before it would leave every lister.  A .part is passed by.
+	 */
+	rewinddir(d);
+	while ((de = readdir(d)) != NULL) {
+		size_t	len = strlen(de->d_name);
+
+		if ((len > 5 && strcmp(de->d_name + len - 5, ".part") == 0) ||
+		    fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) !=
+		    0 || !S_ISREG(st.st_mode))
+			continue;
+		if (st.st_mtim.tv_sec < ts[0].tv_sec ||
+		    (st.st_mtim.tv_sec == ts[0].tv_sec &&
+		    st.st_mtim.tv_nsec < ts[0].tv_nsec))
+			ts[0] = ts[1] = st.st_mtim;
+	}
 	rewinddir(d);
 	while ((de = readdir(d)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 ||
