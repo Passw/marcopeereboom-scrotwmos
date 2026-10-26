@@ -105,9 +105,10 @@
 #      refused; its ring blob made (a memfd vkr makes, sealed by
 #      vmm-gfx), a reply stream and a ring on it, the ring ended, and a
 #      command naming a blob the context lacks, fenced; the ring blob
-#      mapped, the memfd vmm-gfx sealed; vmm-gfx's last line counts
-#      that one failed command alone, and it ends 0, no call off Venus's
-#      list.  Else said and skipped, as 7.
+#      mapped, the memfd vmm-gfx sealed; then the ring and its reply
+#      stream mapped, and the frame blob: four maps.  vmm-gfx's last
+#      line counts that one failed command alone and the four maps, and
+#      it ends 0, no call off Venus's list.  Else said and skipped, as 7.
 #   9. The agent's session of 4 on -G nctx, the fake hanging up at the
 #      guest's first SUBMIT, its first request, as a vmm-gfx that dies
 #      while the compositor's Mesa waits on it
@@ -683,8 +684,8 @@ else
 	has "$WORK/venus.log" "vmm-gfx vmtest: ended: the VMM hung up" \
 	    "vmm-gfx, Venus: it ends when the VMM hangs up"
 	has "$WORK/venus.log" \
-	    "1 submits failed, 0 fences failed, 1 maps, 0 imports failed" \
-	    "vmm-gfx, Venus: vkr took all but the bad command; one map"
+	    "1 submits failed, 0 fences failed, 4 maps, 0 imports failed" \
+	    "vmm-gfx, Venus: vkr took all but the bad command; four maps"
 	has "$WORK/venus.log" "VGFX GFX EXIT 0" \
 	    "vmm-gfx, Venus: it exits 0, no call off its list"
 	has "$WORK/venus.log" "WIRE VMM EXIT 0" \
