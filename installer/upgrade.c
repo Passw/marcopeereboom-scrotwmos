@@ -2960,13 +2960,16 @@ add_point_name(const void *master, const char *label, const char *hour,
 /*
  * The points of the home label under master (doc/design-timemachine.md),
  * removed: each hour's name made from the store's one time on, as the
- * monitor makes it, and unlinked.  0, or -1 said.
+ * monitor makes it, and unlinked; then its anchor and <anchor>.new.  0,
+ * or -1 said.
  */
 static int
 world_points_del(int sfd, const uint8_t *master, const char *label)
 {
 	static struct points_found	 f[POINTS_MAX];
 	struct timespec			 one;
+	char				 an[KEYS_POINT_NAME_LEN + 1];
+	char				 an_new[KEYS_POINT_NAME_LEN + 8];
 	long				 n, i;
 	int				 rc = 0;
 
@@ -2979,6 +2982,12 @@ world_points_del(int sfd, const uint8_t *master, const char *label)
 	for (i = 0; i < n; i++)
 		if (unlink_said(sfd, f[i].name, "a point of the world") != 0)
 			rc = -1;
+	/* Its anchor, a whole home's clone, and one a cut left half moved. */
+	if (keys_anchor_name(master, label, an) != 0 ||
+	    snprintf(an_new, sizeof(an_new), "%s.new", an) >=
+	    (int)sizeof(an_new) || unlink_said(sfd, an, "the world's anchor") !=
+	    0 || unlink_said(sfd, an_new, "the world's anchor") != 0)
+		rc = -1;
 	return (rc);
 }
 

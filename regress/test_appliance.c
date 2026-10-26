@@ -5481,6 +5481,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	    "\n\n\n\n\nyes\nyes\n\n";
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
 	char			 sd[600], g[3][KEYS_BLOB_NAME_LEN + 1];
+	char			 an[KEYS_POINT_NAME_LEN + 1], anp[2][700];
 	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
 	uint8_t			 m2[KEYS_MASTER_LEN], kk[KEYS_DATA_KEY_LEN];
 	char			 sname[KEYS_BLOB_NAME_LEN + 1];
@@ -5490,7 +5491,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	char			 p[700], *wv[9];
 	uint8_t			 b[KEYS_CONFIG_BOOT_LEN];
 	struct stat		 sb;
-	int			 ok, s, ne, ns, n0;
+	int			 ok, s, ne, ns, n0, fd;
 
 	TEST("swmtool world add: an A/B world, its configs, roots and home");
 	at("pwwo", pf, sizeof(pf));
@@ -5759,6 +5760,14 @@ world_legs(char *espdev, const char *efi, const char *store)
 			dom0_umount(kmnt, &kdc);
 		}
 		explicit_bzero(kk, sizeof(kk));
+
+		/* Its home's anchor, and one a cut left half moved. */
+		ok = ok && keys_anchor_name(m2, lab[2], an) == 0;
+		(void)snprintf(anp[0], sizeof(anp[0]), "%s/%s", store, an);
+		(void)snprintf(anp[1], sizeof(anp[1]), "%s/%s.new", store, an);
+		for (s = 0; ok && s < 2; s++)
+			ok = (fd = open(anp[s], O_WRONLY | O_CREAT | O_EXCL |
+			    O_CLOEXEC, 0600)) >= 0 && close(fd) == 0;
 		explicit_bzero(m2, sizeof(m2));
 		explicit_bzero(m0, sizeof(m0));
 		(void)setenv("SWM_SWMDATA", sd, 1);
@@ -5773,6 +5782,9 @@ world_legs(char *espdev, const char *efi, const char *store)
 		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s]);
 		ok = lstat(p, &sb) != 0 && errno == ENOENT;
 	}
+	/* Its home's anchor and a half-moved one go with it. */
+	for (s = 0; ok && s < 2; s++)
+		ok = lstat(anp[s], &sb) != 0 && errno == ENOENT;
 	/* Its share stays: share data is never deleted. */
 	(void)snprintf(p, sizeof(p), "%s/%s", store, lab[3]);
 	ok = ok && lstat(p, &sb) == 0;
