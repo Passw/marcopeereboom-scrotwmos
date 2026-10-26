@@ -170,6 +170,9 @@
  *   - ab's VM sessions laid down: each slot's config names its own image
  *     for each, and each opens under ab's master (keys_data_key) with
  *     its fill's mark, the session's name, nohome;
+ *   - swmtool add --session vm1: the packages in vm1's root, not in the
+ *     world's own or vm2's; a session the world has not, and --session
+ *     on update-root, refused;
  *   - swmtool add on the install, the stand-in xbps-install (xbps_standin)
  *     laid in the roots and run as the root's own (SWM_XBPS, the hook),
  *     which holds its sandbox to the root alone (xbps_standin.c says how):
@@ -5919,6 +5922,71 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	}
 }
 
+/*
+ * swmtool add --session: the packages in the VM session vm1's root and
+ * not in the world's own (root); a name no session of the world has, and
+ * --session on update-root, refused with nothing installed.
+ */
+static void
+add_session(char *espdev, const char *efi, const char *smnt,
+    const uint8_t master[KEYS_MASTER_LEN], char lab[2][2][64],
+    const char *root)
+{
+	char	 pf[600], store[300], got[600], *av[11];
+	int	 ok;
+
+	TEST("swmtool add --session: the packages in that session's root");
+	at("pwas", pf, sizeof(pf));
+	puts_to(pf, "marco banana12\n", 0600);
+	(void)snprintf(store, sizeof(store), "%s/images", smnt);
+	(void)setenv("SWM_EFI", efi, 1);
+	(void)setenv("SWM_STORE", store, 1);
+	(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+	av[0] = swmtool;
+	av[1] = w_add;
+	av[2] = w_esp;
+	av[3] = espdev;
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)"--session";
+	av[7] = (char *)"vm1";
+	av[8] = (char *)users[0];
+	av[9] = (char *)"chromium";
+	av[10] = NULL;
+	ok = root_standin(smnt, master, lab[0][0]) == 0 &&
+	    root_standin(smnt, master, root) == 0;
+	ok = ok && run_log("las0", NULL, NULL, av) == 0 &&
+	    logged("las0", "chromium: ok\n") && no_mappers() &&
+	    root_holds(smnt, master, lab[0][0], "added", got, sizeof(got)) &&
+	    strcmp(got, "-R /.swmrepo chromium\n") == 0 &&
+	    !root_has(smnt, master, root, "added") &&
+	    !root_has(smnt, master, lab[0][1], "added");
+	/* No session nope: refused, nothing installed. */
+	av[7] = (char *)"nope";
+	ok = ok && run_log("las1", NULL, NULL, av) == 1 &&
+	    logged("las1", "add: that world has no session nope") &&
+	    !logged_quiet("las1", "xbps: done") && no_mappers() &&
+	    !root_has(smnt, master, root, "added");
+	/* update-root updates every root: --session is add's alone. */
+	av[1] = w_update;
+	av[7] = (char *)"vm1";
+	av[9] = NULL;
+	ok = ok && run_log("las2", NULL, NULL, av) == 2 &&
+	    logged("las2", "usage: swmtool add");
+	(void)unsetenv("SWM_EFI");
+	(void)unsetenv("SWM_STORE");
+	(void)unsetenv("SWM_XBPS");
+	explicit_bzero(pf, sizeof(pf));
+	if (ok)
+		PASS();
+	else {
+		show_log("las0");
+		show_log("las1");
+		show_log("las2");
+		FAILM("not in vm1's root alone, or a wrong name not refused");
+	}
+}
+
 static void
 session_legs(void)
 {
@@ -6003,6 +6071,7 @@ session_legs(void)
 		if (ok) {
 			(void)snprintf(p, sizeof(p), "%s/images", smnt);
 			(void)snprintf(mnt2, sizeof(mnt2), "%sp1", dev);
+			add_session(mnt2, esp, smnt, m[0], lab, root);
 			session_change(mnt2, esp, p, lab);
 		}
 		dom0_umount(smnt, &dcs);

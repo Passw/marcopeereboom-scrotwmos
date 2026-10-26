@@ -3161,6 +3161,7 @@ struct add_root {
 struct add_in {
 	const char	*store, *xbps, *repo;
 	const char	*own;		/* the worlds' repo, in the jail */
+	const char	*sess;		/* add --session: its root, not the world's */
 	char		*user, *pass;	/* the password wiped at its last use */
 	char *const	*pkg;		/* npkg, then NULL */
 	size_t		 npkg;
@@ -3215,7 +3216,8 @@ conf_take(const char *name, const char *sel, enum conf_asop op,
 			return (-1);
 		}
 		to = a->r[a->nr++].img;
-	} else if (a->lex == 1 && sel != NULL && strcmp(sel, a->world) == 0)
+	} else if (a->lex == 1 && sel != NULL && strcmp(sel, a->sess != NULL ?
+	    a->sess : a->world) == 0)
 		to = strcmp(name, "session_isolation") == 0 ? a->iso :
 		    strcmp(name, "session_image") == 0 ? a->img :
 		    strcmp(name, "session_home") == 0 ? a->home : NULL;
@@ -3287,6 +3289,10 @@ add_on(int espfd, void *arg)
 	 */
 	blob_free(&cfg);
 	explicit_bzero(in->user, strlen(in->user));
+	if (in->sess != NULL && in->img[0] == '\0') {
+		warnx("add: that world has no session %s", in->sess);
+		goto out;
+	}
 	(void)strlcpy(in->r[0].img, in->img, sizeof(in->r[0].img));
 	for (k = 0; k < in->nr; k++)
 		if (!session_image_path_valid(in->r[k].img))
@@ -4209,6 +4215,8 @@ cmd_add(int argc, char **argv)
 			esp = argv[++i];
 		else if (strcmp(argv[i], "--repo") == 0)
 			in.repo = argv[++i];
+		else if (strcmp(argv[i], "--session") == 0)
+			in.sess = argv[++i];
 		else
 			break;
 	/* share's words: join U S, part U S -- one session of a world. */
@@ -4222,9 +4230,12 @@ cmd_add(int argc, char **argv)
 	    strchr(argv[i], '/') != NULL :
 	    i + 2 > argc) || (in.repo != NULL && (in.open || shut || sh ||
 	    in.unlock ||
-	    !answer_valid("repo", in.repo)))) {
+	    !answer_valid("repo", in.repo))) || (in.sess != NULL &&
+	    (in.open || shut || sh || in.unlock || in.update ||
+	    !answer_valid_world_name(in.sess)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
-		    "[--esp <dev>] [--repo <url>] <user> <pkg> ...\n"
+		    "[--esp <dev>] [--repo <url>] [--session <name>] <user> "
+		    "<pkg> ...\n"
 		    "       swmtool update-root [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] <user>\n"
 		    "       swmtool open [--rw] [--passwords <file>] "
