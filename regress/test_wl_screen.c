@@ -673,11 +673,17 @@ export_answer(uint64_t seq, uint32_t res, int buf)
 	pump();
 }
 
-/* Three ends of start gen, and the handshake: the link up, 0. */
+/*
+ * Three ends of start gen, the VMM's prologue first on the bus when pro
+ * (vmm/main.c's fb_announce: SHM_CREATE and its memfd, on a sequence of
+ * its own), and the handshake: the link up, 0.
+ */
 static int
-link_up(uint64_t gen)
+link_open(uint64_t gen, int pro)
 {
-	int	bus[2], imp[2], frm[2];
+	struct bus_conn	vmm;
+	struct bus_msg	m;
+	int		bus[2], imp[2], frm[2], mfd;
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, bus) != 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, imp) != 0 ||
@@ -693,6 +699,20 @@ link_up(uint64_t gen)
 	frame_fd = frm[1];
 	inflight = 0;
 	held = 0;
+	if (pro) {
+		if ((mfd = memfd_create("fb", MFD_CLOEXEC)) < 0 ||
+		    ftruncate(mfd, 4096) != 0)
+			err(1, "the fake VMM's window");
+		memset(&m, 0, sizeof(m));
+		m.hdr.type = BUS_MSG_SHM_CREATE;
+		m.hdr.len = sizeof(m.u.shm_create);
+		m.u.shm_create.shm_id = 1;
+		m.u.shm_create.size = 4096;
+		bus_conn_init(&vmm, bus[1], BUS_ROLE_SESSION);
+		if (bus_conn_send_fd(&vmm, &m, mfd) != 0)
+			err(1, "the fake VMM's prologue");
+		(void)close(mfd);
+	}
 	screen_end(gen, 1, bus[0]);
 	screen_end(gen, 2, frm[0]);
 	screen_end(gen, 3, imp[0]);
@@ -701,6 +721,12 @@ link_up(uint64_t gen)
 		return (-1);
 	pump();
 	return (bus_conn_set_nonblock(&scr));
+}
+
+static int
+link_up(uint64_t gen)
+{
+	return (link_open(gen, 1));
 }
 
 /* The output's next frame, as main.c's handler takes it. */
@@ -1167,6 +1193,10 @@ test_ends(void)
 	uint32_t		 id, type;
 	int			 nfd, fd;
 	float			 red[4] = { 1, 0, 0, 1 };
+
+	/* No prologue from the VMM: its first message is no window. */
+	check(link_open(8, 0) == 0 && bus_conn_recv_nb(&scr, &m) == -1,
+	    "a bus whose first message is not the VMM's window closes");
 
 	/* A frame that fails fbuf_check: a udmabuf is not i915's. */
 	check(link_up(3) == 0, "a new start");

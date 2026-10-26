@@ -193,6 +193,7 @@ static struct {
 	struct wl_event_source	*source;
 	struct wl_event_source	*isource;
 	struct imp		 imp;
+	int			 pro;	/* the VMM's prologue taken */
 	int			 up;	/* the handshake done */
 	int			 drew;	/* a frame of its taken */
 	int			 draws;	/* the sessions were told it draws */
@@ -1568,6 +1569,7 @@ screen_close(const char *why)
 	screen.ids_said = 0;
 	screen.ntold = 0;
 	memset(&screen.bucket, 0, sizeof(screen.bucket));
+	screen.pro = 0;
 	screen.up = 0;
 	screen.drew = 0;
 	/* Every session in copy mode till the next screen's first frame. */
@@ -1652,6 +1654,26 @@ screen_readable(int fd, uint32_t mask, void *data)
 			return (0);
 		}
 		wl_event_source_fd_update(screen.source, WL_EVENT_READABLE);
+	}
+	/*
+	 * The VMM's prologue first, as a VM session's (wl_session.c,
+	 * bus_session_take_fb): its pixel window, sent before the guest
+	 * exists, on a connection of its own so the guest's sequence starts
+	 * fresh.  The screen draws by its GPU: the window is dropped.
+	 */
+	if (!screen.pro && (mask & WL_EVENT_READABLE)) {
+		struct bus_conn	pro;
+		int		pfd;
+
+		bus_conn_init(&pro, screen.conn.fd, BUS_ROLE_COMPOSITOR);
+		rv = bus_conn_recv_fd(&pro, &msg, &pfd);
+		if (pfd >= 0)
+			(void)close(pfd);
+		if (rv != 0 || msg.hdr.type != BUS_MSG_SHM_CREATE) {
+			screen_close("no pixel window from its VMM");
+			return (0);
+		}
+		screen.pro = 1;
 	}
 	while ((rv = bus_conn_recv_nb(&screen.conn, &msg)) == 0) {
 		if (screen.up) {
