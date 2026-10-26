@@ -371,8 +371,10 @@ echo "run-install-proof: phase 2 -- time travel, on a copy of the disk"
 cp --reflink=auto --sparse=always "$DISK" "$W/travel.img" ||
     die "phase 2: could not copy the disk for the time travel leg"
 mkdir -p "$OUTDIR/travel"
-OVMF=$OVMF OVMF_VARS=$OVMF_VARS sudo -n \
-    --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS \
+# FAIL_ON_SKIP: a leg that cannot run (no root, a password not passed)
+# fails the proof, never passes it.
+FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS sudo -n \
+    --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP \
     "$BUILD/regress/test_travel" "$W/travel.img" "$OUTDIR/travel" ||
     die "phase 2: time travel failed (see $OUTDIR/travel)"
 rm -f "$W/travel.img"

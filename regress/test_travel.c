@@ -1078,7 +1078,8 @@ main(int argc, char *argv[])
 		    "the copy child died", NULL } : (const char *[]){
 		    "monitor: points: this hour's is there",
 		    "the copy child died", "a scrub is due",
-		    "its base read back whole first", NULL });
+		    "its base read back whole first", "copied, whole",
+		    NULL });
 	/*
 	 * hotplug: out at the boot, then in, after the boot's window.  The
 	 * install proof's box takes a device then (allow_hotplug=1, its
@@ -1092,7 +1093,8 @@ main(int argc, char *argv[])
 	    "runtime hotplug allowed (allow_hotplug=1)",
 	    "qemu_console: the place plugged", "monitor: place: copied",
 	    NULL }, (const char *[]){ "monitor: points: this hour's is there",
-	    "the copy child died", NULL });
+	    "the copy child died", "copied, whole",
+	    "its base read back whole first", NULL });
 	/* pulled: while the job runs; the next boot's copy a delta. */
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session place.backup: kernel", "--wait", "2",
@@ -1159,7 +1161,7 @@ main(int argc, char *argv[])
 		    "own hour", hours[0]);
 	for (k = 1; k < 4 && why[0] == '\0'; k++)
 		point_why(k, pressed, why, sizeof(why));
-	for (k = 1; k < 4 && why[0] == '\0'; k++)
+	for (k = 0; k < 4 && why[0] == '\0'; k++)
 		copy_why(k, why, sizeof(why));
 	tally_check(why[0] == '\0', "travel: four boots an hour apart, each "
 	    "point the home as the boot before left it, each copied to the "
@@ -1183,7 +1185,7 @@ main(int argc, char *argv[])
 		point_why(k, pressed, why, sizeof(why));
 	if (why[0] == '\0')
 		nocopy_why(5, why, sizeof(why));
-	for (k = 1; k <= 6 && why[0] == '\0'; k++)
+	for (k = 0; k <= 6 && why[0] == '\0'; k++)
 		if (k != 5)
 			copy_why(k, why, sizeof(why));
 	tally_check(why[0] == '\0', "pulled: the disk pulled while the job "
@@ -1199,11 +1201,11 @@ main(int argc, char *argv[])
 	if (why[0] == '\0' && point_text(hours[8]) != NULL)
 		(void)snprintf(why, sizeof(why), "a point of %s, the home "
 		    "unchanged since %s", hours[8], hours[7]);
-	for (k = 1; k <= 7 && why[0] == '\0'; k++)
+	for (k = 0; k <= 7 && why[0] == '\0'; k++)
 		if (k != 5)
 			copy_why(k, why, sizeof(why));
 	if (why[0] == '\0') {
-		want_text(BOOTS, pressed, s0, sizeof(s0));
+		want_text(10, pressed, s0, sizeof(s0));	/* read after 9 */
 		if (home_text == NULL || strcmp(home_text, s0) != 0)
 			(void)snprintf(why, sizeof(why), "the home does not "
 			    "hold the hours pressed");
@@ -1247,7 +1249,8 @@ main(int argc, char *argv[])
 	    "monitor: points: on, set in F11",
 	    "monitor: points: a point taken",
 	    "monitor: place: copied, whole", NULL }, (const char *[]){
-	    "the copy child died", "a scrub is due", NULL });
+	    "the copy child died", "a scrub is due",
+	    "its base read back whole first", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));
@@ -1307,7 +1310,8 @@ main(int argc, char *argv[])
 		    "qemu_console: the place plugged", "panel 7: scanning",
 		    ": accept: yes", "monitor: place: copied", NULL },
 		    (const char *[]){ "runtime hotplug allowed",
-		    "the copy child died", "a scrub is due",
+		    "the copy child died", "a scrub is due", "copied, whole",
+		    "its base read back whole first",
 		    "the monitor refused", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(14));
 	if (why[0] == '\0')
