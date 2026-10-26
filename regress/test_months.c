@@ -38,7 +38,8 @@
  *   d15   a byte of the newest copy's first chunk changed on the place
  *   d20   the newest copy and its manifest removed from the place: the
  *         next copy whole
- *   d25   the clock 30 hours back for an hour: the copy refused, behind
+ *   d25   the clock 30 hours back for an hour: no point, nothing copied
+ *         (behind, or the hour it falls on there already)
  *   d30   the place out for 15 days: points go on; past 14 days with no
  *         copy the anchor dropped, so the copy after is whole
  *   d47   a block under the newest copy rotted on the place's disk (every
@@ -1051,7 +1052,13 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	if (k > 65 * 24 + 12 && k < 65 * 24 + 20 && o->code == PLACE_BEHIND)
 		say("d65: the clock put right, the copy behind the one named "
 		    "ahead");
-	if (at(k, 25, 12) && o->code != PLACE_BEHIND)
+	/*
+	 * Nothing written: behind, or a point more than a day
+	 * ahead of a synced clock is not the newest, so the copy is of an
+	 * hour the place has.
+	 */
+	if (at(k, 25, 12) && o->code != PLACE_BEHIND &&
+	    o->code != PLACE_EXISTS)
 		say("d25: the clock behind, the copy %s",
 		    place_code_name(o->code));
 	if (k > 50 * 24 + 10 && k < 50 * 24 + 20 && o->code != PLACE_FULL &&
