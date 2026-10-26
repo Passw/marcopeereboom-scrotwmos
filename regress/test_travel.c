@@ -1111,8 +1111,8 @@ main(int argc, char *argv[])
 	    "the copy child died", NULL });
 	/* powercut: while the job runs; the next boot the same. */
 	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--until", "session place.backup: kernel", "--wait", "2", "--cut",
-	    NULL }, (const char *[]){ "monitor: points: a point taken",
+	    "--until", "session place.backup: kernel", "--cut", NULL },
+	    (const char *[]){ "monitor: points: a point taken",
 	    "qemu_console: the power cut", NULL }, (const char *[]){
 	    "monitor: place: copied", NULL });
 	/* qemu_console after a cut: qemu gone under it, its exit no reason. */
