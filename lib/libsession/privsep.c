@@ -983,8 +983,8 @@ monitor_store_time_init(void)
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	if ((n = tm_parts_sweep(fd)) > 0)
-		warnx("monitor: points: %d point%s a power cut left, removed",
-		    n, n == 1 ? "" : "s");
+		warnx("monitor: points: %d file%s a power cut left (a point "
+		    "or the anchor half made), removed", n, n == 1 ? "" : "s");
 	if (points_oldest(fd, &monitor_store_one) != 0) {
 		(void)close(fd);
 		return;
@@ -1281,6 +1281,8 @@ monitor_points_drop(const char *why)
 	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
+	/* No point or copy runs: what a killed one left goes first. */
+	(void)tm_parts_sweep(sfd);
 	memset(j, 0, sizeof(*j));
 	j->img_fd = -1;
 	j->store_fd = sfd;
@@ -1484,9 +1486,13 @@ monitor_points_tick(void)
 	/* The home mapped after that pass: F11's list once more, its. */
 	if (monitor_tm.read && !monitor_tm.homed)
 		monitor_tm_list();
-	/* Off by dom0.conf, F11 not set: every point goes, once. */
+	/*
+	 * Off by dom0.conf, F11 not set: every point goes, once, and never
+	 * under a running copy, which holds a point and moves the anchor.
+	 */
 	if (!monitor_points_on() && !(monitor_tm.tm & KEYS_PLACE_TM_SET)) {
-		if (!monitor_points_dropped) {
+		if (tm_points_drop_now(0, monitor_tm.tm,
+		    monitor_points_dropped, monitor_place.child != -1)) {
 			monitor_points_dropped = 1;
 			monitor_points_drop("points = 0");
 		}

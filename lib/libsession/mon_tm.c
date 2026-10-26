@@ -57,6 +57,13 @@ tm_points_plan(const struct points_found *f, long n, time_t hour,
 	return (j->nthin > 0 ? TM_PT_THIN : TM_PT_NONE);
 }
 
+int
+tm_points_drop_now(int points_on, uint32_t tm, int dropped, int copying)
+{
+	return (!points_on && !(tm & KEYS_PLACE_TM_SET) && !dropped &&
+	    !copying);
+}
+
 uint32_t
 tm_place_mark(struct keys_place_rec *r)
 {
@@ -204,6 +211,22 @@ tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 	}
 }
 
+/* <anchor>.new: a point's name, KEYS_POINT_NAME_LEN hex, and .new. */
+static int
+anchor_new(const char *n, size_t len)
+{
+	size_t	i;
+
+	if (len != KEYS_POINT_NAME_LEN + 4 ||
+	    strcmp(n + KEYS_POINT_NAME_LEN, ".new") != 0)
+		return (0);
+	for (i = 0; i < KEYS_POINT_NAME_LEN; i++)
+		if (!((n[i] >= '0' && n[i] <= '9') ||
+		    (n[i] >= 'a' && n[i] <= 'f')))
+			return (0);
+	return (1);
+}
+
 int
 tm_parts_sweep(int store_fd)
 {
@@ -221,8 +244,10 @@ tm_parts_sweep(int store_fd)
 	}
 	while ((de = readdir(d)) != NULL) {
 		len = strlen(de->d_name);
-		if (len > 5 && strcmp(de->d_name + len - 5, ".part") == 0 &&
-		    fstatat(store_fd, de->d_name, &st,
+		if (!((len > 5 && strcmp(de->d_name + len - 5, ".part") ==
+		    0) || anchor_new(de->d_name, len)))
+			continue;
+		if (fstatat(store_fd, de->d_name, &st,
 		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
 		    unlinkat(store_fd, de->d_name, 0) == 0)
 			n++;

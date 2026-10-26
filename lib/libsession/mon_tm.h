@@ -59,6 +59,15 @@ int	tm_points_plan(const struct points_found *f, long n, time_t hour,
 uint32_t	tm_place_mark(struct keys_place_rec *r);
 void		tm_place_unmark(struct keys_place_rec *r, uint32_t was);
 /*
+ * Points off by dom0.conf (points_on 0) and F11's switch not set (tm the
+ * record's KEYS_PLACE_TM): every point goes, once (dropped), and never
+ * while a copy runs (copying), which holds a point and moves the anchor.
+ * 1 when the drop runs now.
+ */
+int	tm_points_drop_now(int points_on, uint32_t tm, int dropped,
+	    int copying);
+
+/*
  * A job's start: r (the store's record) marked and written, the job's
  * copy *j of it as it was; then launch.  A launch that fails puts the
  * store's record back as it was: no job ran, nothing was cut short.
@@ -123,7 +132,11 @@ void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 	    const struct tm_merged *m, dev_t disk, uint64_t now_ms,
 	    uint64_t retry_ms);
 
-/* The .part files a power cut left in the store, unlinked: how many. */
+/*
+ * What a power cut or a killed job left in the store, unlinked: a
+ * point's .part, and <anchor>.new (a whole home's clone the anchor's move
+ * had not renamed).  How many.
+ */
 int	tm_parts_sweep(int store_fd);
 
 #endif /* _MON_TM_H_ */

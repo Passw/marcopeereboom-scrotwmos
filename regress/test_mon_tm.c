@@ -23,8 +23,14 @@
 
 #include "lib/libsession/mon_tm.h"
 
+#include <sys/stat.h>
+
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int	tests, failures;
 
@@ -276,6 +282,19 @@ merge_tests(void)
 }
 
 static void
+drop_tests(void)
+{
+	check(tm_points_drop_now(0, 0, 0, 0), "drop: points = 0, nothing "
+	    "set in F11: every point goes");
+	check(!tm_points_drop_now(0, 0, 0, 1), "drop: not while a copy runs "
+	    "(it holds a point and moves the anchor)");
+	check(!tm_points_drop_now(0, 0, 1, 0), "drop: once");
+	check(!tm_points_drop_now(0, KEYS_PLACE_TM_SET, 0, 0) &&
+	    !tm_points_drop_now(1, 0, 0, 0), "drop: F11's switch, or points "
+	    "on, keeps them");
+}
+
+static void
 plan_tests(void)
 {
 	static struct points_job	j;
@@ -302,6 +321,45 @@ plan_tests(void)
 	    "plan: points off, nothing to thin, no job");
 }
 
+/* The sweep: a power cut's .part points and a half-moved anchor. */
+static void
+sweep_tests(void)
+{
+	static const char *const	gone[] = { "0123456789abcdef0123456789"
+					    "abcdef.part", "x.part",
+					    "0123456789abcdef0123456789abcdef"
+					    ".new" };
+	static const char *const	kept[] = { "0123456789abcdef0123456789"
+					    "abcdef", "notes.new",
+					    "0123456789ABCDEF0123456789ABCDEF"
+					    ".new", "0123.new" };
+	char				d[] = "/var/tmp/test_mon_tm.XXXXXX";
+	size_t				i;
+	int				dfd, ok = 1, n;
+
+	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <
+	    0) {
+		check(0, "sweep: a scratch directory");
+		return;
+	}
+	for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++)
+		(void)close(openat(dfd, gone[i], O_CREAT | O_WRONLY, 0600));
+	for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++)
+		(void)close(openat(dfd, kept[i], O_CREAT | O_WRONLY, 0600));
+	n = tm_parts_sweep(dfd);
+	for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++)
+		ok = ok && faccessat(dfd, gone[i], F_OK, 0) != 0;
+	check(ok && n == 3, "sweep: the .part points and <anchor>.new gone");
+	ok = 1;
+	for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
+		ok = ok && faccessat(dfd, kept[i], F_OK, 0) == 0;
+		(void)unlinkat(dfd, kept[i], 0);
+	}
+	check(ok, "sweep: a point, and a .new not an anchor's, kept");
+	(void)close(dfd);
+	(void)rmdir(d);
+}
+
 int
 main(void)
 {
@@ -310,6 +368,8 @@ main(void)
 	begin_tests();
 	merge_tests();
 	plan_tests();
+	drop_tests();
+	sweep_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
 }
