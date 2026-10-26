@@ -2017,7 +2017,7 @@ PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
 	'($$1 == "guest-std" || $$1 == "netvm" || $$1 == "scrub" || \
 	$$1 == "nctx-mesa" || $$1 == "nctx-mesa-manifest" || \
-	$$1 == "gpu-fw") && \
+	$$1 == "gpu-fw" || $$1 == "screen" || $$1 == "gfxvm") && \
 	!s[$$1]++ { print $$4 }' \
 	$(BUILDDIR)/kernel/index 2>/dev/null))
 PKG_KT = $(PKG_STAGE)/usr/local
@@ -2046,14 +2046,16 @@ PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
 $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
-    $(call KDONE,netvm) $(call KDONE,scrub) $(KOUT)/.indexed-nctx-mesa \
+    $(call KDONE,netvm) $(call KDONE,scrub) $(call KDONE,screen) \
+    $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
     $(KOUT)/.indexed-gpu-fw \
     $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
-	@[ $(words $(PKG_BLOBS)) -eq 6 ] || { echo "pkg: no guest-std, netvm" \
-	    "and scrub blobs, no nctx-mesa and its manifest, or no gpu-fw," \
+	@[ $(words $(PKG_BLOBS)) -eq 8 ] || { echo "pkg: no guest-std, netvm," \
+	    "scrub, screen and gfxvm blobs, no nctx-mesa and its manifest," \
+	    "or no gpu-fw," \
 	    "in $(BUILDDIR)/kernel (make kernel nctx-mesa gpu-fw)" >&2; \
 	    exit 1; }
 	rm -rf $(PKG_STAGE)
@@ -2071,7 +2073,8 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
 		install -D -m 0644 $(BUILDDIR)/kernel/$$f \
 		    $(PKG_KT)/build/kernel/$$f || exit 1; \
 	done
-	for f in guest-std netvm scrub nctx-mesa nctx-mesa-manifest gpu-fw; do \
+	for f in guest-std netvm scrub screen gfxvm nctx-mesa \
+	    nctx-mesa-manifest gpu-fw; do \
 		sh $(PKG_KT)/scripts/kernel-verify.sh $$f \
 		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
 		    "packed $$f tree does not verify" >&2; exit 1; }; \

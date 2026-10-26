@@ -645,11 +645,11 @@ fi
 _pb=$(mkvar PKG_BLOBS)
 if [ "$(for _b in $_pb; do basename "$_b"; done | grep '^Image-' | sort |
     tr '\n' ' ')" = \
-    "Image-guest-std-$_ver Image-netvm-$_ver Image-scrub-$_ver " ]; then
-	pass "the package carries three kernel blobs: guest-std, netvm and scrub"
+    "Image-gfxvm-$_ver Image-guest-std-$_ver Image-netvm-$_ver Image-screen-$_ver Image-scrub-$_ver " ]; then
+	pass "the package carries five kernel blobs: gfxvm, guest-std, netvm, screen and scrub"
 else
 	echo "    $_pb"
-	fail "the package's kernel blobs are not guest-std, netvm and scrub"
+	fail "the package's kernel blobs are not gfxvm, guest-std, netvm, screen and scrub"
 fi
 
 
