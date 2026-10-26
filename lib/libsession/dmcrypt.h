@@ -120,6 +120,8 @@ int	dmcrypt_reap(const char *prefix);
  */
 int	dmcrypt_suspend(const char *name);
 int	dmcrypt_resume(const char *name);
+/* The mapping still suspended: 1; resumed: 0; no such mapping: -1. */
+int	dmcrypt_suspended(const char *name);
 
 /*
  * Tear a mapping down: remove the dm device, detach + close the loop, unlink

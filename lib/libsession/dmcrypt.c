@@ -588,6 +588,23 @@ dmcrypt_resume(const char *name)
 }
 
 int
+dmcrypt_suspended(const char *name)
+{
+	struct dm_ioctl	di;
+	int		cfd, rc;
+
+	if (name[0] == '\0' || (cfd = open("/dev/mapper/control", O_RDWR |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	memset(&di, 0, sizeof(di));
+	dm_hdr(&di, (uint32_t)sizeof(di), 0, name);
+	rc = ioctl(cfd, DM_DEV_STATUS, &di) != 0 ? -1 :
+	    (di.flags & DM_SUSPEND_FLAG) != 0;
+	(void)close(cfd);
+	return (rc);
+}
+
+int
 dmcrypt_reap(const char *prefix)
 {
 	struct dirent	*de;

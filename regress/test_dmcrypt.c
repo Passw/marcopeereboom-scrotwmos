@@ -27,7 +27,8 @@
  *       loop of dmcrypt's own, and round-trips through its own key,
  *   (7) an O_RDONLY fd maps read-only: it reads, it is not written,
  *   (8) a suspend holds a write until the resume, and a resume of a device
- *       not suspended is 0 (a home's point, doc/design-timemachine.md).
+ *       not suspended is 0 (a home's point, doc/design-timemachine.md);
+ *       dmcrypt_suspended says which it is.
  * All of it needs root + the kernel dm-crypt target, so `make check` (no root)
  * SKIPs; `make check-root` runs it for real under FAIL_ON_SKIP=1.  No cryptsetup
  * anywhere -- same ioctl path the dom0 uses.
@@ -516,7 +517,8 @@ main(void)
 		int	ok, st = 0, i;
 		pid_t	pid, w = 0;
 
-		ok = dmcrypt_suspend(dc.name) == 0;
+		ok = dmcrypt_suspend(dc.name) == 0 &&
+		    dmcrypt_suspended(dc.name) == 1;
 		pid = ok ? fork() : -1;
 		if (pid == 0)
 			_exit(write_pattern(0x55) == 0 ? 0 : 1);
@@ -536,7 +538,8 @@ main(void)
 		}
 		ok = ok && w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
 		    read_head(node, back) == 0 && all_val(back, 0x55) &&
-		    dmcrypt_resume(dc.name) == 0;
+		    dmcrypt_resume(dc.name) == 0 &&
+		    dmcrypt_suspended(dc.name) == 0;
 		(void)dmcrypt_close(&dc);
 		if (ok)
 			PASS();
@@ -547,7 +550,8 @@ main(void)
 
 	TEST("a suspend or resume of no mapping is refused");
 	if (dmcrypt_suspend("") == -1 && dmcrypt_resume("") == -1 &&
-	    dmcrypt_resume("swm-0000000000000000") == -1)
+	    dmcrypt_resume("swm-0000000000000000") == -1 &&
+	    dmcrypt_suspended("swm-0000000000000000") == -1)
 		PASS();
 	else
 		FAILM("no mapping was taken as one");

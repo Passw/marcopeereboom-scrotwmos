@@ -1075,7 +1075,8 @@ main(int argc, char *argv[])
 		    "monitor: place: copied", NULL },
 		    k == 0 ? (const char *[]){
 		    "monitor: points: this hour's is there",
-		    "the copy child died", NULL } : (const char *[]){
+		    "the copy child died", "no copy to scrub", NULL } :
+		    (const char *[]){
 		    "monitor: points: this hour's is there",
 		    "the copy child died", "a scrub is due",
 		    "its base read back whole first", "copied, whole",

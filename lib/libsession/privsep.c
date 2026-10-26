@@ -1088,8 +1088,9 @@ static struct {
 	char		name[POINTS_NAME_LEN + 1];
 	struct dmcrypt	held;		/* released during the point */
 	int		have_held;
+	char		unresumed[128];	/* a home a resume left suspended */
 } monitor_point = { -1, 0, 0, 0, 0, -1, "", "", { "", -1, -1, -1, 0, "" },
-    0 };
+    0, "" };
 static struct points_job	monitor_point_job;
 static struct points_found	monitor_point_found[POINTS_MAX];
 static uint64_t			monitor_point_room_ms;
@@ -1385,8 +1386,14 @@ monitor_points_finish(void)
 	char				 part[POINTS_NAME_LEN + sizeof(".part")];
 	int				 code = -1, fd;
 
-	if (monitor_point.dm[0] != '\0')
-		(void)dmcrypt_resume(monitor_point.dm);
+	/* Resumed, and seen so: else kept, and tried each pass after. */
+	if (monitor_point.dm[0] != '\0' &&
+	    (dmcrypt_resume(monitor_point.dm) != 0 ||
+	    dmcrypt_suspended(monitor_point.dm) == 1)) {
+		warnx("monitor: points: the home did not resume: trying again");
+		(void)strlcpy(monitor_point.unresumed, monitor_point.dm,
+		    sizeof(monitor_point.unresumed));
+	}
 	if (monitor_point.have_held) {
 		(void)dmcrypt_close(&monitor_point.held);
 		monitor_point.have_held = 0;
@@ -1448,6 +1455,15 @@ monitor_points_tick(void)
 	time_t			 t, hour;
 	size_t			 i;
 
+	/* A home left suspended: resumed before anything else, no point. */
+	if (monitor_point.unresumed[0] != '\0') {
+		if (dmcrypt_resume(monitor_point.unresumed) == 0 &&
+		    dmcrypt_suspended(monitor_point.unresumed) != 1) {
+			warnx("monitor: points: the home resumed");
+			monitor_point.unresumed[0] = '\0';
+		}
+		return;
+	}
 	if (monitor_point.pid != -1) {
 		if (monitor_point.reaped)
 			monitor_points_finish();
@@ -1885,10 +1901,13 @@ monitor_place_finish(void)
 	}
 	monitor_place.last = o;
 	monitor_place.have_last = 1;
-	warnx("monitor: place: %s%s%s", place_code_name(o.code),
+	/* A scrub's why: "no copy to scrub" is not a scrub of one. */
+	warnx("monitor: place: %s%s%s%s%s", place_code_name(o.code),
 	    o.code == PLACE_COPIED && o.whole ? ", whole" : "",
 	    o.checked ? ", its base read back whole first (cut short last "
-	    "time)" : "");
+	    "time)" : "", monitor_place.mode == PLACE_JOB_SCRUB &&
+	    o.why[0] != '\0' ? ": " : "", monitor_place.mode ==
+	    PLACE_JOB_SCRUB ? o.why : "");
 	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
