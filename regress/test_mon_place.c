@@ -50,6 +50,9 @@
  *   rewrap     a password change pending: the next job writes h1 then
  *              h0; cut after h1, each opens with its own password
  *   noreflink  an ext4 place: whole copies, one a day
+ *   lying      a place disk that drops writes and acknowledges the
+ *              flush (dm-flakey): the read-back reaches the medium,
+ *              the copy failed, nothing published
  *   nfs, smb   a temporary NFS and Samba server VM on this test's own
  *              network (100.127.250.2; make -C regress netplace-vm): a first
  *              copy and the next hour's, a scrub; NFS too: two writers,
@@ -69,6 +72,7 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/mon_tm.h"
 #include "regress/netplace.h"
 
 #include <sys/ioctl.h>
@@ -105,6 +109,7 @@ static char		 bigplace[2 * PATH_MAX], extplace[2 * PATH_MAX];
 static char		 big[2 * PATH_MAX];
 static char		 anchor[KEYS_POINT_NAME_LEN + 1];
 static struct keys_place_rec	rec;
+static size_t		 runs_cap;	/* a job's runs_max: 0, the payload's */
 static int		 store = -1;
 static uint8_t		*rbuf, *pbuf;
 
@@ -314,6 +319,7 @@ job(const char *img, int mode, int pfd, int k, int ms,
 	j.store_fd = store;
 	memcpy(j.anchor, anchor, sizeof(anchor));
 	j.now = T0 + (time_t)k * 3600 + 60;
+	j.runs_max = runs_cap;
 	rc = place_run(&vm, &j, o);
 	if (afd >= 0)
 		(void)close(afd);
@@ -321,14 +327,25 @@ job(const char *img, int mode, int pfd, int k, int ms,
 	return (rc);
 }
 
-/* What the monitor does with a result: the anchor's fields merged. */
-static void
-merge(const struct place_out *o)
+/*
+ * A job as the monitor runs one (mon_tm): the record marked unclean
+ * before, the job given it as it was, the result merged after.
+ */
+static int
+job_merged(const char *img, int mode, int pfd, int k, struct place_out *o)
 {
-	if (o->code == PLACE_COPIED)
-		rec.anchor = o->anchor;
-	if (o->clean)
-		rec.flags &= ~KEYS_PLACE_UNCLEAN;
+	struct keys_place_rec	marked;
+	struct tm_merged	m;
+	uint32_t		was;
+	int			rc;
+
+	was = tm_place_mark(&rec);
+	marked = rec;
+	tm_place_unmark(&rec, was);
+	rc = job(img, mode, pfd, k, 0, o);
+	rec = marked;
+	tm_place_merge(&rec, o, mode, was, 0, T0 + (time_t)k * 3600 + 60, &m);
+	return (rc);
 }
 
 /* A copy job for hour k, its point the home now; the record merged. */
@@ -339,10 +356,31 @@ copy_at(const char *img, int k, struct place_out *o)
 
 	if ((pfd = point_of(home, k)) < 0)
 		return (-1);
-	rc = job(img, PLACE_JOB_COPY, pfd, k, 0, o);
+	rc = job_merged(img, PLACE_JOB_COPY, pfd, k, o);
 	(void)close(pfd);
-	merge(o);
 	return (rc);
+}
+
+/* points_ranges' callback: counted. */
+static int
+count_run(void *arg, uint64_t off, uint64_t len, int data)
+{
+	(void)off;
+	(void)len;
+	(void)data;
+	(*(size_t *)arg)++;
+	return (0);
+}
+
+/* The newest copy and its manifest removed from the place. */
+static int
+drop(int dfd, const char *name)
+{
+	char	mn[KEYS_COPY_NAME_LEN + 3];
+
+	(void)snprintf(mn, sizeof(mn), "%s.m", name);
+	return (unlinkat(dfd, mn, 0) == 0 && unlinkat(dfd, name, 0) == 0 ?
+	    0 : -1);
 }
 
 /*
@@ -500,7 +538,7 @@ legs_copies(void)
 	/* Two chunks of the home changed, one of them past its data. */
 	rc = fill(home, 3 * MIB + 100, 9000, 'q') == 0 &&
 	    fill(home, 40 * MIB, MIB, 'r') == 0 ? copy_at(place, 1, &o) : -1;
-	check(rc == PLACE_COPIED && !o.whole && o.written > 0 &&
+	check(rc == PLACE_COPIED && !o.whole && !o.checked && o.written > 0 &&
 	    o.written <= 2 * MIB + 9000 && rec.anchor.seq == 2 &&
 	    copy_is(place, 1) && copy_is(place, 0),
 	    "delta: only what changed written, the copy its point, the "
@@ -509,9 +547,19 @@ legs_copies(void)
 	rc = copy_at(place, -1, &o);
 	check(rc == PLACE_BEHIND && rec.anchor.seq == 2,
 	    "behind: the clock behind the last copy, refused");
-	rc = copy_at(place, 1, &o);
-	check(rc == PLACE_EXISTS && copy_is(place, 1),
-	    "exists: this hour's copy there, refused, kept");
+	/* The home changed since: a publish over the copy would show. */
+	{
+		char	p1[3 * PATH_MAX], old1[3 * PATH_MAX + 8];
+
+		(void)snprintf(p1, sizeof(p1), "%s/point.1", dir);
+		(void)snprintf(old1, sizeof(old1), "%s.old", p1);
+		rc = rename(p1, old1) == 0 && fill(home, 2 * MIB, 4096, 'E') ==
+		    0 ? copy_at(place, 1, &o) : -1;
+		rc = rename(old1, p1) == 0 ? rc : -1;
+		check(rc == PLACE_EXISTS && copy_is(place, 1),
+		    "exists: this hour's copy there, the home changed since: "
+		    "refused, the copy as it was");
+	}
 
 	rec.anchor.ino ^= 1;
 	rc = fill(home, 5 * MIB, 4096, 's') == 0 ? copy_at(place, 2, &o) :
@@ -541,11 +589,11 @@ legs_copies(void)
 		    "record clean");
 	}
 
-	rc = job(place, PLACE_JOB_SCRUB, -1, 4, 0, &o);
-	check(rc == PLACE_SCRUBBED && o.clean,
-	    "scrub: the newest copy read back whole");
+	rc = job_merged(place, PLACE_JOB_SCRUB, -1, 4, &o);
+	check(rc == PLACE_SCRUBBED && o.clean && rec.scrubbed != 0,
+	    "scrub: the newest copy read back whole, its time kept");
 	rc = on_place(place, 4, rot) == 0 ?
-	    job(place, PLACE_JOB_SCRUB, -1, 4, 0, &o) : -1;
+	    job_merged(place, PLACE_JOB_SCRUB, -1, 4, &o) : -1;
 	{
 		char	h4[16];
 
@@ -553,8 +601,9 @@ legs_copies(void)
 		check(rc == PLACE_DAMAGED && strcmp(o.bad, h4) == 0,
 		    "scrub: a rotted block found, its copy's hour named");
 	}
-	/* The newest is damaged: the next copy whole (the monitor's rule). */
-	memset(&rec.anchor, 0, sizeof(rec.anchor));
+	/* The newest is damaged: the monitor's merge drops the anchor. */
+	check(rec.anchor.copy[0] == '\0', "scrub: damaged, the anchor "
+	    "dropped by the monitor's merge");
 	rc = fill(home, 8 * MIB, 4096, 'v') == 0 ? copy_at(place, 5, &o) :
 	    -1;
 	check(rc == PLACE_COPIED && o.whole && copy_is(place, 5),
@@ -572,7 +621,8 @@ legs_copies(void)
 
 		rc = rc && fill(home, 10 * MIB, 4096, 'x') == 0 ?
 		    copy_at(place, 7, &o) : -1;
-		check(rc == PLACE_COPIED && !o.whole && rec.anchor.seq > pub &&
+		check(rc == PLACE_COPIED && !o.whole && !o.checked &&
+		    rec.anchor.seq > pub &&
 		    copy_is(place, 7) && copy_is(place, 6),
 		    "pre-move: the old pair still matches, a delta, its "
 		    "sequence past the one published");
@@ -604,6 +654,39 @@ legs_copies(void)
 	    (rec.flags & KEYS_PLACE_UNCLEAN) == 0 && copy_is(place, 11),
 	    "unclean: the base read back whole first, then a delta, the "
 	    "record clean");
+
+	/*
+	 * More changes than a delta's runs hold: a whole copy, whose runs
+	 * are the point's data alone, never a failure (the anchor stuck).
+	 */
+	{
+		size_t	whole_runs = 0;
+		int	hfd, i;
+
+		if ((hfd = open(home, O_RDONLY)) >= 0) {
+			(void)points_ranges(-1, hfd, count_run, &whole_runs);
+			(void)close(hfd);
+		}
+		runs_cap = whole_runs + 2;
+		for (i = 0, rc = 0; i < 64 && rc == 0; i++)
+			rc = fill(home, 40 * MIB + (off_t)i * 16384, 512, 'R');
+		rc = rc == 0 ? copy_at(place, 12, &o) : -1;
+		runs_cap = 0;
+		check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+		    "too many changes") != NULL && copy_is(place, 12),
+		    "runs: more changes than a delta holds, a whole copy, the "
+		    "copy its point");
+	}
+
+	/*
+	 * The record's copy gone from the place, an older good one there:
+	 * the scrub is of the record's copy, never another the place lists.
+	 */
+	rc = on_place(place, 12, drop) == 0 ?
+	    job_merged(place, PLACE_JOB_SCRUB, -1, 12, &o) : -1;
+	check(rc == PLACE_DAMAGED && rec.anchor.copy[0] == '\0',
+	    "scrub: the record's copy gone, damaged, not a scrub of an "
+	    "older one; the anchor dropped");
 
 	/* A month on: the hourly copies of day one thinned. */
 	rc = fill(home, 13 * MIB, 4096, '1') == 0 ?
@@ -890,6 +973,67 @@ leg_noreflink(void)
 	rec = saved;
 }
 
+/*
+ * A disk that lies: the place on a loop under dm-flakey, every write
+ * dropped and every flush acknowledged.  The copy's read-back must reach
+ * the medium (swm-vmm's place disk O_DIRECT: dom0 caches none of it) and
+ * find the copy not there: failed, nothing published.  Read from dom0's
+ * page cache, it would match what was written and publish.
+ */
+static void
+leg_lying_disk(void)
+{
+	struct keys_place_rec	saved = rec;
+	struct place_out	o;
+	char			keep[KEYS_POINT_NAME_LEN + 1];
+	char			img[3 * PATH_MAX], loopdev[64], name[64];
+	char			node[96], tbl[160];
+	FILE			*f;
+	long long		sectors = PLACE_SIZE / 512;
+	int			rc = -1, have_dm = 0;
+
+	(void)snprintf(img, sizeof(img), "%s/lying.img", dir);
+	(void)snprintf(name, sizeof(name), "tmp-lying-%d", (int)getpid());
+	(void)snprintf(node, sizeof(node), "/dev/mapper/%s", name);
+	loopdev[0] = '\0';
+	memcpy(keep, anchor, sizeof(keep));
+	(void)snprintf(anchor, sizeof(anchor), "%s", "f1f1f1f1f1f1f1f1"
+	    "f1f1f1f1f1f1f1f1");
+	if (make_fs(img, PLACE_SIZE, 0) == 0 && rec_for(&rec, img) == 0) {
+		char	cmd[3 * PATH_MAX + 32];
+
+		(void)snprintf(cmd, sizeof(cmd), "losetup -f --show %s", img);
+		if ((f = popen(cmd, "r")) != NULL) {
+			if (fgets(loopdev, sizeof(loopdev), f) == NULL)
+				loopdev[0] = '\0';
+			(void)pclose(f);
+		}
+		loopdev[strcspn(loopdev, "\n")] = '\0';
+		(void)snprintf(tbl, sizeof(tbl), "0 %lld flakey %s 0 0 "
+		    "1000000 1 drop_writes", sectors, loopdev);
+		have_dm = loopdev[0] != '\0' && run((const char *[]){
+		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
+		if (have_dm)
+			rc = copy_at(node, 0, &o);
+	}
+	if (!have_dm) {
+		printf("  SKIP: lying: no dm-flakey target here\n");
+		skipped++;
+	} else
+		check(rc == PLACE_FAILED && strstr(o.why, "did not read back") !=
+		    NULL, "lying: a disk that drops writes and acknowledges "
+		    "the flush: the read-back reaches it, failed, nothing "
+		    "published");
+	if (have_dm)
+		(void)run((const char *[]){ "dmsetup", "remove", name, NULL });
+	if (loopdev[0] != '\0')
+		(void)run((const char *[]){ "losetup", "-d", loopdev, NULL });
+	(void)unlink(img);
+	(void)unlinkat(store, anchor, 0);
+	memcpy(anchor, keep, sizeof(keep));
+	rec = saved;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -964,6 +1108,7 @@ main(int argc, char **argv)
 	leg_rewrap();
 	leg_progress();
 	leg_noreflink();
+	leg_lying_disk();
 	if (failures > 0)
 		printf("  (the VMs' log: %s)\n", vmlog);
 clean:

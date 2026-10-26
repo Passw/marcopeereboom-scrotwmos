@@ -73,6 +73,7 @@ struct place_job {
 	int			store_fd;
 	char			anchor[KEYS_POINT_NAME_LEN + 1];
 	time_t			now;	/* the keep set's */
+	size_t			runs_max;	/* 0: the payload's; a test's */
 	/* A make's: the world's password, its home key and label. */
 	char			pass[KEYS_SCREEN_PASS_MAX + 1];
 	uint8_t			home[KEYS_HOME_KEY_LEN];

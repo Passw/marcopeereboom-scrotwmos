@@ -219,7 +219,8 @@ mount_place(struct work *w)
  * GET a copy's manifest and open it under the manifest key, bound to its
  * name: into w->man, m and its runs and chunks pointing there.  sha the
  * sealed bytes' SHA-512, as the place holds them, before the open
- * rewrites them.  0, or -1: not a copy.
+ * rewrites them.  0; -1, not a copy (no such file, or it does not open);
+ * -2, the VM did not answer, or answered anything else: no verdict.
  */
 static int
 manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
@@ -229,11 +230,12 @@ manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
 	char	 mn[BACKUP_NAME_MAX];
 	uint8_t	*pt;
 	size_t	 len, ptlen;
+	int	 rc;
 
 	(void)snprintf(mn, sizeof(mn), "%s.m", name);
 	w->stage = "GET";
-	if (backup_vm_get(w->vm, mn, into, cap, &len) != BACKUP_OK)
-		return (-1);
+	if ((rc = backup_vm_get(w->vm, mn, into, cap, &len)) != BACKUP_OK)
+		return (rc == BACKUP_ENOENT ? -1 : -2);
 	if (sha != NULL)
 		keys_place_man_hash(into, len, sha);
 	if (keys_blob_open(w->j->rec.place.manifest, name, into, len, &pt,
@@ -270,10 +272,15 @@ list_copies(struct work *w)
 		if (!backup_copy_name_ok(names + i) ||
 		    w->nc == PLACE_COPIES_MAX)
 			continue;
-		if (manifest_get(w, names + i, w->man, BACKUP_PAYLOAD_MAX, &m,
-		    &runs, &chunks, NULL) != 0 ||
-		    points_hour_parse(m.hour, &w->c[w->nc].t) != 0 ||
-		    m.seq == 0)
+		/* No answer, or one not "no such file": no list at all. */
+		if ((rc = manifest_get(w, names + i, w->man,
+		    BACKUP_PAYLOAD_MAX, &m, &runs, &chunks, NULL)) == -2) {
+			free(names);
+			return (end(w, PLACE_UNREACHABLE, "a copy's manifest "
+			    "not read"));
+		}
+		if (rc != 0 || points_hour_parse(m.hour, &w->c[w->nc].t) !=
+		    0 || m.seq == 0)
 			continue;	/* not a copy: never a base, never kept */
 		memcpy(w->c[w->nc].name, names + i, KEYS_COPY_NAME_LEN + 1);
 		memcpy(w->c[w->nc].hour, m.hour, sizeof(m.hour));
@@ -405,6 +412,8 @@ range_add(void *arg, uint64_t off, uint64_t len, int data)
 	struct work		*w = arg;
 	struct backup_range	*n;
 
+	if (w->j->runs_max != 0 && w->nr >= w->j->runs_max)
+		return (-1);
 	if (w->nr == w->rcap) {
 		if (w->rcap >= (BACKUP_PAYLOAD_MAX / 2) / sizeof(*n) ||
 		    (n = reallocarray(w->r, w->rcap ? w->rcap * 2 : 1024,
@@ -761,13 +770,17 @@ copy(struct work *w)
 		return (end(w, PLACE_UNREACHABLE, NULL));
 	/* The runs: a delta's off the anchor, else the point's data. */
 	w->nr = 0;
+	/*
+	 * Too many runs for a delta (a week's random writes off the anchor)
+	 * or an extent not known: a whole copy, whose runs are the point's
+	 * data alone; never a failure that leaves the anchor where it is.
+	 */
 	if (w->have_base &&
 	    (rc = points_ranges(j->anchor_fd, j->point_fd, range_add, w)) != 0) {
-		if (rc < 0)
-			return (end(w, PLACE_FAILED, "the point's ranges"));
 		w->have_base = 0;
 		w->nr = 0;
-		why = "an extent not known: a whole copy";
+		why = rc < 0 ? "too many changes since the last copy: a whole "
+		    "copy" : "an extent not known: a whole copy";
 	}
 	if (!w->have_base &&
 	    points_ranges(-1, j->point_fd, range_add, w) != 0)
@@ -849,41 +862,58 @@ copy(struct work *w)
 	return (PLACE_COPIED);
 }
 
-/* The place's newest copy, every chunk, off the place. */
+/*
+ * The record's newest copy, the anchor's, every chunk off the place
+ * (D18): the copy a delta builds on next, never one the place picks.
+ * Gone, a manifest not the record's, or a chunk not its hash: damaged,
+ * so the monitor drops the anchor and the next copy is whole.  No anchor
+ * yet: nothing a delta builds on, "no copy to scrub".
+ */
 static int
 scrub(struct work *w)
 {
-	struct keys_manifest	 m;
-	const uint8_t		*runs, *chunks;
-	uint64_t		 best = 0;
-	size_t			 i, b = 0;
-	long long		 bad;
-	int			 rc;
+	const struct keys_place_anchor	*a = &w->j->rec.anchor;
+	struct keys_manifest		 m;
+	const uint8_t			*runs, *chunks;
+	uint8_t				 sha[KEYS_PLACE_MAN_HASH_LEN];
+	const char			*why = NULL;
+	size_t				 i;
+	long long			 bad;
+	int				 rc;
 
 	if ((rc = list_copies(w)) != PLACE_COPIED)
 		return (rc);
-	for (i = 0; i < w->nc; i++)
-		if (w->c[i].seq > best) {
-			best = w->c[i].seq;
-			b = i;
-		}
-	if (w->nc == 0)
+	if (a->copy[0] == '\0')
 		return (end(w, PLACE_SCRUBBED, "no copy to scrub"));
-	if (manifest_get(w, w->c[b].name, w->base_buf, BACKUP_PAYLOAD_MAX, &m,
-	    &runs, &chunks, NULL) != 0)
+	for (i = 0; i < w->nc; i++)
+		if (strcmp(w->c[i].name, a->copy) == 0)
+			break;
+	if (i == w->nc)
+		why = "gone from the place";
+	else if ((rc = manifest_get(w, a->copy, w->base_buf,
+	    BACKUP_PAYLOAD_MAX, &m, &runs, &chunks, sha)) == -2)
 		return (end(w, PLACE_UNREACHABLE, NULL));
-	if ((bad = check_chunks(w, w->c[b].name, m.size, runs, m.nruns,
-	    chunks, NULL)) < 0)
-		return (end(w, PLACE_UNREACHABLE, NULL));
-	if (bad > 0) {
-		memcpy(w->o->bad, w->c[b].hour, sizeof(w->o->bad));
-		(void)snprintf(w->o->why, sizeof(w->o->why),
-		    "copy %s damaged: chunk %lld", w->c[b].hour, bad - 1);
-		w->o->code = PLACE_DAMAGED;
-		return (PLACE_DAMAGED);
+	else if (rc != 0 || memcmp(sha, a->man, sizeof(sha)) != 0 ||
+	    m.seq != a->seq || strcmp(m.hour, a->hour) != 0)
+		why = "its manifest not the record's";
+	if (why == NULL) {
+		if ((bad = check_chunks(w, a->copy, m.size, runs, m.nruns,
+		    chunks, NULL)) < 0)
+			return (end(w, PLACE_UNREACHABLE, NULL));
+		if (bad == 0) {
+			w->o->clean = 1;
+			return (end(w, PLACE_SCRUBBED, NULL));
+		}
 	}
-	w->o->clean = 1;
-	return (end(w, PLACE_SCRUBBED, NULL));
+	memcpy(w->o->bad, a->hour, sizeof(w->o->bad));
+	if (why != NULL)
+		(void)snprintf(w->o->why, sizeof(w->o->why), "copy %s damaged: "
+		    "%s", a->hour, why);
+	else
+		(void)snprintf(w->o->why, sizeof(w->o->why), "copy %s damaged: "
+		    "chunk %lld", a->hour, bad - 1);
+	w->o->code = PLACE_DAMAGED;
+	return (PLACE_DAMAGED);
 }
 
 int
