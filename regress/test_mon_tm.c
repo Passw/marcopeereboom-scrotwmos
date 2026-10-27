@@ -581,20 +581,34 @@ plan_tests(void)
 	(void)snprintf(f[1].name, sizeof(f[1].name), "b");
 	f[2].hour = h - 2 * 86400 - 3600;
 	(void)snprintf(f[2].name, sizeof(f[2].name), "c");
-	check(tm_points_plan(f, 3, h, h + 60, 1, 1, 0, &j) == TM_PT_TAKE &&
+	check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_OK,
+	    1, 0, &j) == TM_PT_TAKE &&
 	    strcmp(j.newest, "a") == 0 && j.nthin == 1 &&
 	    strcmp(j.thin[0], "c") == 0, "plan: a point, the newest given, "
 	    "the older of one day thinned");
-	check(tm_points_plan(f, 3, h - 3600, h + 60, 1, 1, 0, &j) == TM_PT_EXISTS,
+	check(tm_points_plan(f, 3, h - 3600, h + 60, 1, POINTS_ROOM_OK,
+	    1, 0, &j) == TM_PT_EXISTS,
 	    "plan: this hour's there, none taken");
-	check(tm_points_plan(f, 3, h, h + 60, 0, 1, 0, &j) == TM_PT_THIN &&
+	check(tm_points_plan(f, 3, h, h + 60, 0, POINTS_ROOM_OK,
+	    1, 0, &j) == TM_PT_THIN &&
 	    j.nthin == 1 && j.newest[0] == '\0', "plan: points off, thinned "
 	    "only");
-	check(tm_points_plan(f, 2, h, h + 60, 0, 1, 0, &j) == TM_PT_NONE,
+	check(tm_points_plan(f, 2, h, h + 60, 0, POINTS_ROOM_OK,
+	    1, 0, &j) == TM_PT_NONE,
 	    "plan: points off, nothing to thin, no job");
-	check(tm_points_plan(f, 3, h, h + 60, 1, 0, 0, &j) == TM_PT_TAKE &&
+	check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_OK,
+	    0, 0, &j) == TM_PT_TAKE &&
 	    j.nthin == 0, "plan: the clock not confirmed: a point, nothing "
 	    "thinned");
+	/* Under 5% free: no point, but the keep set's thinning still. */
+	check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_LOW,
+	    1, 0, &j) == TM_PT_LOW && j.nthin == 1 &&
+	    strcmp(j.thin[0], "c") == 0 && j.newest[0] == '\0',
+	    "plan: the store under 5% free: no point, the older of one day "
+	    "thinned all the same");
+	check(tm_points_plan(f, 2, h, h + 60, 1, POINTS_ROOM_LOW,
+	    1, 0, &j) == TM_PT_LOW && j.nthin == 0,
+	    "plan: under 5% free, nothing to thin: no point, no job");
 }
 
 /* The sweep: a power cut's .part points and a half-moved anchor. */

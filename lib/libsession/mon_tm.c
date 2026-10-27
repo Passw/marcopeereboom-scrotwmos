@@ -55,16 +55,19 @@ tm_clock(time_t now, int synced, int known, time_t newest, time_t one,
 
 int
 tm_points_plan(const struct points_found *f, long n, time_t hour,
-    time_t now, int take, int thin, long newest, struct points_job *j)
+    time_t now, int take, int room, int thin, long newest,
+    struct points_job *j)
 {
 	time_t	t[POINTS_MAX + 1];
-	int	keep[POINTS_MAX + 1];
+	int	keep[POINTS_MAX + 1], low = take && room != POINTS_ROOM_OK;
 	long	i;
 
 	j->newest[0] = '\0';
 	j->nthin = 0;
 	if (n < 0 || n > POINTS_MAX)
 		return (TM_PT_NONE);
+	if (low)
+		take = 0;
 	for (i = 0; i < n && take; i++)
 		if (f[i].hour == hour)
 			return (TM_PT_EXISTS);	/* an earlier boot's */
@@ -82,6 +85,8 @@ tm_points_plan(const struct points_found *f, long n, time_t hour,
 			memcpy(j->newest, f[newest].name, sizeof(j->newest));
 		return (TM_PT_TAKE);
 	}
+	if (low)
+		return (TM_PT_LOW);
 	return (j->nthin > 0 ? TM_PT_THIN : TM_PT_NONE);
 }
 

@@ -1363,9 +1363,9 @@ monitor_points_drop(const char *why)
 
 /*
  * A point of ms's home for the hour: none when one is there, or the store
- * is under 5% free; else the child, with the thinning's list.  take 0
- * (points off in F11): no point, the kept ones thinned as the keep set
- * says, the child only when one goes.
+ * is under 5% free (its thinning still runs); else the child, with the
+ * thinning's list.  take 0 (points off in F11): no point, the kept ones
+ * thinned as the keep set says, the child only when one goes.
  */
 static void
 monitor_points_take(struct monitor_session *ms, time_t hour, int take)
@@ -1383,11 +1383,6 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 		return;
 	if (statvfs(SESSION_IMAGE_ROOT, &sv) != 0)
 		return;
-	if (take && points_room(sv.f_bavail, sv.f_blocks) != POINTS_ROOM_OK) {
-		warnx("monitor: points: the store is under %d%% free: "
-		    "no point", POINTS_LOW_PCT);
-		return;
-	}
 	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
@@ -1418,15 +1413,20 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 	memset(j, 0, sizeof(*j));
 	j->img_fd = j->dev_fd = -1;
 	j->store_fd = sfd;
-	plan = tm_points_plan(f, n, hour, time(NULL), take, ck.thin,
-	    tm_points_newest(f, n, time(NULL), monitor_time_synced), j);
+	plan = tm_points_plan(f, n, hour, time(NULL), take, points_room(
+	    sv.f_bavail, sv.f_blocks), ck.thin, tm_points_newest(f, n,
+	    time(NULL), monitor_time_synced), j);
 	if (plan == TM_PT_EXISTS)
 		warnx("monitor: points: this hour's is there");
-	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE) {
+	if (plan == TM_PT_LOW)
+		warnx("monitor: points: the store is under %d%% free: "
+		    "no point", POINTS_LOW_PCT);
+	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE ||
+	    (plan == TM_PT_LOW && j->nthin == 0)) {
 		(void)close(sfd);
 		return;
 	}
-	if (plan == TM_PT_THIN) {
+	if (plan == TM_PT_THIN || plan == TM_PT_LOW) {
 		monitor_points_start(-1, "", "");
 		return;
 	}

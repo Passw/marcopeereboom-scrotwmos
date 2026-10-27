@@ -38,18 +38,22 @@
 /*
  * The hour's points job from the home's points f[0..n) (newest first,
  * points_find's) at now; thin 0 (tm_clock's): nothing thinned; newest
- * the index tm_points_newest gave (-1 none), "unchanged" compared with.  take: newest and the thinning as if this hour's
- * is taken (it is kept, alone in its band); TM_PT_EXISTS when an earlier
- * boot took this hour's.  take 0 (points off in F11): no point, the kept
- * ones thinned, TM_PT_NONE when none goes.  j's newest, thin and nthin
- * set; its fds, dm and name are the caller's.
+ * the index tm_points_newest gave (-1 none), "unchanged" compared with.
+ * take: newest and the thinning as if this hour's is taken (it is kept,
+ * alone in its band); TM_PT_EXISTS when an earlier boot took this hour's.
+ * take 0 (points off in F11): no point, the kept ones thinned, TM_PT_NONE
+ * when none goes.  room (points_room's) not OK: no point, the thinning
+ * as take 0 (thinning is what keeps the store off 1%), TM_PT_LOW.  j's
+ * newest, thin and nthin set; its fds, dm and name are the caller's.
  */
 #define TM_PT_TAKE	0
 #define TM_PT_EXISTS	1
 #define TM_PT_THIN	2
 #define TM_PT_NONE	3
+#define TM_PT_LOW	4	/* under 5% free: j's thinning alone, if any */
 int	tm_points_plan(const struct points_found *f, long n, time_t hour,
-	    time_t now, int take, int thin, long newest, struct points_job *j);
+	    time_t now, int take, int room, int thin, long newest,
+	    struct points_job *j);
 
 /*
  * Of f[0..n) (newest first), the newest a copy takes and an hour's

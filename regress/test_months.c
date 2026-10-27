@@ -491,12 +491,7 @@ point(int k, long long t, long long now, int cut)
 	int				plan, st, code = -1;
 
 	hour_of(t, h);
-	if (points_on && fstatvfs(sfd, &sv) == 0 &&
-	    points_room(sv.f_bavail, sv.f_blocks) != POINTS_ROOM_OK) {
-		n_lowstore++;
-		return (-2);			/* no point: the store low */
-	}
-	if ((n = points_now(now, f)) < 0)
+	if (fstatvfs(sfd, &sv) != 0 || (n = points_now(now, f)) < 0)
 		return (-1);
 	memset(&j, 0, sizeof(j));
 	j.img_fd = j.dev_fd = -1;
@@ -509,12 +504,17 @@ point(int k, long long t, long long now, int cut)
 	clock_at(now, 0, &ck);
 	if (points_on && !ck.point)
 		return (-4);		/* behind the newest point */
-	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on, ck.thin,
+	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on,
+	    points_room(sv.f_bavail, sv.f_blocks), ck.thin,
 	    tm_points_newest(f, n, (time_t)now, synced), &j);
 	if (!ck.thin && j.nthin > 0)
 		say("the clock not confirmed, yet a point thinned");
-	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE)
-		return (plan == TM_PT_EXISTS ? POINTS_EXISTS : POINTS_UNCHANGED);
+	if (plan == TM_PT_LOW)
+		n_lowstore++;		/* no point: the store low */
+	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE ||
+	    (plan == TM_PT_LOW && j.nthin == 0))
+		return (plan == TM_PT_EXISTS ? POINTS_EXISTS : plan ==
+		    TM_PT_LOW ? -2 : POINTS_UNCHANGED);
 	if (plan == TM_PT_TAKE) {
 		j.img_fd = dc.img_fd;
 		j.dev_fd = open(dc.node, O_RDONLY | O_CLOEXEC);
