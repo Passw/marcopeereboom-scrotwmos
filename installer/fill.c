@@ -555,12 +555,8 @@ root_session(int rootfd, const char *mnt, const char *own,
 	return (0);
 }
 
-/*
- * The flat directory path gone: its entries, then it.  One not there is
- * gone already.  0, or -1.
- */
-static int
-dir_gone(const char *path)
+int
+fill_dir_gone(const char *path)
 {
 	struct dirent	*de;
 	DIR		*d;
@@ -604,7 +600,7 @@ fill_dir_replace(const char *path, const char *next,
 		return (-1);
 	}
 	*slash = '\0';
-	if (dir_gone(next) != 0) {
+	if (fill_dir_gone(next) != 0) {
 		warn("%s", next);
 		return (-1);
 	}
@@ -613,7 +609,7 @@ fill_dir_replace(const char *path, const char *next,
 		return (-1);
 	}
 	if (make(next, arg) != 0) {
-		(void)dir_gone(next);
+		(void)fill_dir_gone(next);
 		return (-1);
 	}
 	if ((rc = renameat2(AT_FDCWD, next, AT_FDCWD, path,
@@ -621,11 +617,11 @@ fill_dir_replace(const char *path, const char *next,
 		rc = rename(next, path);
 	if (rc != 0) {
 		warn("%s", path);
-		(void)dir_gone(next);
+		(void)fill_dir_gone(next);
 		return (-1);
 	}
 	/* next holds the old one now, or nothing. */
-	(void)dir_gone(next);
+	(void)fill_dir_gone(next);
 	if ((fd = open(up[0] != '\0' ? up : "/", O_RDONLY | O_DIRECTORY |
 	    O_CLOEXEC)) < 0 || fsync(fd) != 0) {
 		warn("%s", up);

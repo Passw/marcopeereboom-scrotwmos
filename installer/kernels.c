@@ -539,3 +539,71 @@ fill_kernels(const char *src, const char *mnt)
 		return (1);
 	return (kernels_lay(src, mnt, pub, publen) != 0);
 }
+
+/* url/name fetched by curl (argv, no shell) to dir/name, at most max. */
+static int
+fetch_one(const char *url, const char *name, const char *dir, uint64_t max)
+{
+	char	u[PATH_MAX], p[PATH_MAX], m[32];
+
+	if (snprintf(u, sizeof(u), "%s/%s", url, name) >= (int)sizeof(u) ||
+	    snprintf(p, sizeof(p), "%s/%s", dir, name) >= (int)sizeof(p)) {
+		warnx("kernels: %s/%s: too long", url, name);
+		return (-1);
+	}
+	(void)snprintf(m, sizeof(m), "%llu", (unsigned long long)max);
+	{
+		const char *const	av[] = { "curl", "-fsS",
+		    "--max-filesize", m, "-o", p, u, NULL };
+
+		return (run_tool("fetch the VM kernels", av, NULL));
+	}
+}
+
+int
+kernels_fetch(const char *url, const char *dir)
+{
+	struct kernels_lay	 l;
+	const uint8_t		*pub;
+	char			 zst[SHA256_HEX + sizeof(".zst")], why[256];
+	size_t			 publen, i;
+	int			 dirfd, sigfd, good, rc = -1;
+
+	memset(&l, 0, sizeof(l));
+	if ((pub = appliance_kernel_key(&publen)) == NULL ||
+	    fetch_one(url, "index", dir, KERNELS_INDEX_MAX) != 0 ||
+	    fetch_one(url, "index.sig", dir, KERNELS_SIG_MAX) != 0)
+		return (-1);
+	if ((dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("kernels: %s", dir);
+		return (-1);
+	}
+	l.index = provision_read(dirfd, "index", "kernels: the index", 1,
+	    KERNELS_INDEX_MAX, &l.ilen);
+	sigfd = blob_open(dirfd, "index.sig", KERNELS_SIG_MAX);
+	(void)close(dirfd);
+	if (l.index == NULL || sigfd < 0) {
+		if (sigfd >= 0)
+			(void)close(sigfd);
+		goto out;
+	}
+	/* The index checked before a blob is asked for by its name. */
+	good = signify_verify_key(pub, publen, sigfd, "index.sig", l.index,
+	    l.ilen, why, sizeof(why)) == 0;
+	(void)close(sigfd);
+	if (!good) {
+		warnx("kernels: %s/index: %s", url, why);
+		goto out;
+	}
+	if (index_parse(&l) != 0)
+		goto out;
+	for (i = 0; i < l.nent; i++) {
+		(void)snprintf(zst, sizeof(zst), "%s.zst", l.ent[i].sha);
+		if (fetch_one(url, zst, dir, KERNELS_BLOB_MAX) != 0)
+			goto out;
+	}
+	rc = 0;
+out:
+	free(l.index);
+	return (rc);
+}

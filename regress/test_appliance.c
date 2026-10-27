@@ -3602,6 +3602,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "marco banana12\n", 0600);
 	rc = run_log("lu0", NULL, NULL, av);
 	ok = rc == 0 &&
+	    logged("lu0", "swmtool: the VM kernels\n") &&
 	    logged("lu0", "swmtool: package update complete\n") &&
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
@@ -3614,6 +3615,16 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[10] = NULL;
 	ok = ok && run_log("lu1", NULL, NULL, av) == 2 &&
 	    logged("lu1", "usage: swmtool add");
+	/* --kernels: a dir with no VM kernels refused before a password. */
+	av[4] = (char *)"--kernels";
+	av[5] = (char *)"/nonexistent";
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = (char *)users[0];
+	av[9] = NULL;
+	ok = ok && run_log("lu2", NULL, NULL, av) == 1 &&
+	    logged("lu2", "/nonexistent: no VM kernels there") &&
+	    no_mappers() && dev_hash(espdev) == h0;
 	av[1] = w_add;
 	av[4] = w_passwords;
 	av[5] = pf;

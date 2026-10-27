@@ -661,7 +661,8 @@ static void
 upgrade_usage(void)
 {
 	fprintf(stderr, "usage: swmtool update [--force] "
-	    "[--passwords <file>] [--esp <dev>] [--repo <url>] [<release>]\n"
+	    "[--passwords <file>] [--esp <dev>] [--repo <url>]\n"
+	    "                      [--kernels <dir|url>] [<release>]\n"
 	    "       swmtool update-boot [--force] "
 	    "[--passwords <file>] [--esp <dev>] [<release>]\n"
 	    "the release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
@@ -984,6 +985,36 @@ own_repo(const char *esp, int kernels, char **p)
 }
 
 /*
+ * update's VM kernels: given, an http(s) URL fetched into a private
+ * directory made in tmp (sizeof(UPGRADE_FETCH_TEMPLATE); "" when none,
+ * else the caller removes it), or a path; none given, own_repo's.  The
+ * directory, or NULL said.
+ */
+static const char *
+kernels_src(const char *esp, const char *given, char **p, char *tmp)
+{
+	tmp[0] = '\0';
+	if (given == NULL)
+		return (own_repo(esp, 1, p));
+	if (strncmp(given, "https://", 8) == 0 ||
+	    strncmp(given, "http://", 7) == 0) {
+		(void)strlcpy(tmp, UPGRADE_FETCH_TEMPLATE,
+		    sizeof(UPGRADE_FETCH_TEMPLATE));
+		if (mkdtemp(tmp) == NULL) {
+			warn("mkdtemp");
+			tmp[0] = '\0';
+			return (NULL);
+		}
+		return (kernels_fetch(given, tmp) == 0 ? tmp : NULL);
+	}
+	if (kernels_is(given) != 0) {
+		warnx("%s: no VM kernels there (make release)", given);
+		return (NULL);
+	}
+	return (given);
+}
+
+/*
  * Mount esp at efi in a mount namespace of our own, private (nothing
  * mounted reaches the host, or outlives us), run fn on it, unmount it and
  * flush the device: vfat has no sync_fs, and what the unmount writes
@@ -1052,7 +1083,8 @@ repo_ask(void)
 }
 
 static int	update_roots(const char *, const char *, const char *,
-		    const char *, char *, char *, struct dmcrypt *);
+		    const char *, const char *, char *, char *,
+		    struct dmcrypt *);
 
 /* upgrade_boot, on the ESP upgrade_mounted opened. */
 static int
@@ -1110,7 +1142,10 @@ cmd_upgrade(int argc, char **argv)
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
 	const char		*repo = NULL, *ownr = NULL, *mnt = NULL;
+	const char		*kgiven = NULL, *kern = NULL;
 	char			*own = NULL, *ownp = NULL, *asked = NULL, *t;
+	char			*kernp = NULL;
+	char			 ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
 	char			*rk[4] = { NULL, NULL, NULL, NULL };
 	size_t			 rklen[4] = { 0, 0, 0, 0 };
 	uint8_t			*img = NULL;
@@ -1136,6 +1171,9 @@ cmd_upgrade(int argc, char **argv)
 		else if (roots && strcmp(argv[i], "--repo") == 0 &&
 		    i + 1 < argc && answer_valid("repo", argv[i + 1]))
 			repo = argv[++i];
+		else if (roots && strcmp(argv[i], "--kernels") == 0 &&
+		    i + 1 < argc)
+			kgiven = argv[++i];
 		else
 			break;
 	}
@@ -1196,6 +1234,8 @@ cmd_upgrade(int argc, char **argv)
 	/* update's roots: the worlds' repo and the repo, before a password. */
 	if (roots && (ownr = own_repo(esp, 0, &ownp)) == NULL)
 		goto out;
+	if (roots && (kern = kernels_src(esp, kgiven, &kernp, ktmp)) == NULL)
+		goto out;
 	if (roots && repo == NULL && passfile == NULL) {
 		if ((asked = repo_ask()) == NULL)
 			goto out;
@@ -1229,8 +1269,8 @@ cmd_upgrade(int argc, char **argv)
 			goto out;
 	}
 	/* swmdata open before anything is written: the roots are in it. */
-	if (roots && update_roots(esp, efi, ownr, repo, rk[0], rk[1], &dc) !=
-	    0)
+	if (roots && update_roots(esp, efi, ownr, kern, repo, rk[0], rk[1],
+	    &dc) != 0)
 		goto out;
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
@@ -1244,7 +1284,8 @@ cmd_upgrade(int argc, char **argv)
 	else
 		printf("slot B unchanged\n");
 	/* Then the world's roots, opened by slot A's credentials. */
-	if (roots && update_roots(esp, efi, ownr, repo, rk[2], rk[3], NULL) !=
+	if (roots && update_roots(esp, efi, ownr, kern, repo, rk[2], rk[3],
+	    NULL) !=
 	    0)
 		goto out;
 	ok_said(img, &h);
@@ -1268,6 +1309,9 @@ out:
 		cred_free(rk[s], rklen[s]);
 	free(img);
 	free(ownp);
+	free(kernp);
+	if (ktmp[0] != '\0')
+		(void)fill_dir_gone(ktmp);
 	free(asked);
 	return (rc);
 }
@@ -3188,6 +3232,8 @@ struct add_in {
 	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
 	struct add_root	 r[ADD_ROOTS_MAX];	/* add's one; update's all */
 	size_t		 nr;
+	const char	*kernels;	/* update's: the release's VM kernels */
+	struct add_root	 kr;		/* update's: the world's kernel store */
 };
 /* The root's own xbps-install, its root /. */
 #define ADD_XBPS	"/usr/bin/xbps-install"
@@ -3236,6 +3282,40 @@ conf_take(const char *name, const char *sel, enum conf_asop op,
 	if (to != NULL && strlcpy(to, value, ADD_CONF_MAX) >= ADD_CONF_MAX)
 		to[0] = '\0';
 	return (0);
+}
+
+/*
+ * update's: the world's kernel store, named by its master, flocked, mapped
+ * and mounted at in->kr, as a root is; made empty first on a world from
+ * before the store (its blobs come with the lay).  0, or -1 said.
+ */
+static int
+add_kernels_on(struct add_in *in, const uint8_t *master)
+{
+	struct statvfs	sv;
+	char		*label = in->kr.img;
+
+	if (keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, label) != 0) {
+		warnx("update: keys_blob_name");
+		return (-1);
+	}
+	if ((in->kr.fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 && errno == ENOENT) {
+		printf("update: the world's kernel store, made\n");
+		if (fstatvfs(in->sfd, &sv) != 0 || provision_image_make(in->sfd,
+		    master, NULL, label, (uint64_t)sv.f_blocks * sv.f_frsize,
+		    NULL) != 0)
+			return (-1);
+		in->kr.fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
+		    O_CLOEXEC);
+	}
+	if (in->kr.fd < 0 || flock(in->kr.fd, LOCK_EX | LOCK_NB) != 0) {
+		warn("update: the world's kernel store: not in the store, or "
+		    "in use");
+		return (-1);
+	}
+	return (provision_image_open(in->kr.fd, master, label, in->kr.map,
+	    in->kr.mnt));
 }
 
 /*
@@ -3355,6 +3435,8 @@ add_on(int espfd, void *arg)
 		    in->r[k].map, in->r[k].mnt) != 0)
 			goto out;
 	}
+	if (in->update && add_kernels_on(in, master) != 0)
+		goto out;
 	rc = 0;
 out:
 	blob_free(&cfg);
@@ -4095,24 +4177,27 @@ add_repo_refresh(struct add_in *in, const char *mnt)
 static int
 add_close_roots(struct add_in *in)
 {
-	char	dm[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
-	size_t	k;
-	int	rc = 0;
+	char		 dm[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	struct add_root	*r;
+	size_t		 k;
+	int		 rc = 0;
 
-	for (k = 0; k < in->nr; k++) {
-		(void)snprintf(dm, sizeof(dm), "%s%s", in->r[k].map[0] !=
-		    '\0' ? "/dev/mapper/" : "", in->r[k].map);
-		if (provision_image_close(in->r[k].mnt, in->r[k].map, 0) != 0 &&
-		    provision_image_close(in->r[k].mnt, in->r[k].map, 1) != 0)
+	/* Every root, then update's kernel store, r[nr]'s place. */
+	for (k = 0; k <= in->nr; k++) {
+		r = k < in->nr ? &in->r[k] : &in->kr;
+		(void)snprintf(dm, sizeof(dm), "%s%s", r->map[0] != '\0' ?
+		    "/dev/mapper/" : "", r->map);
+		if (provision_image_close(r->mnt, r->map, 0) != 0 &&
+		    provision_image_close(r->mnt, r->map, 1) != 0)
 			rc = 1;
-		if (in->r[k].map[0] != '\0' || access(dm, F_OK) == 0) {
+		if (r->map[0] != '\0' || access(dm, F_OK) == 0) {
 			warnx("the root is still mapped: reboot rescue before "
 			    "using it");
 			exit(1);
 		}
-		if (in->r[k].fd >= 0)
-			(void)close(in->r[k].fd);
-		in->r[k].fd = -1;
+		if (r->fd >= 0)
+			(void)close(r->fd);
+		r->fd = -1;
 	}
 	if (in->sfd >= 0 && session_store_stamp(in->sfd) != 0) {
 		warnx("add: the store's times are not one");
@@ -4139,6 +4224,11 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 	if (provision_hold(&sig) != 0)
 		return (1);
 	rc = upgrade_mounted(esp, efi, add_on, in) != 0;
+	/* update's VM kernels before its packages: each stands alone. */
+	if (rc == 0 && in->update) {
+		printf("swmtool: the VM kernels\n");
+		rc = fill_kernels(in->kernels, in->kr.mnt) != 0;
+	}
 	for (n = 0; rc == 0 && n < in->nr; n++) {
 		if (in->nr > 1) {
 			printf("swmtool: root %zu of %zu\n", n + 1, in->nr);
@@ -4156,13 +4246,15 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 /*
  * swmtool update's roots, after its boot image: update-root's, the world
  * user and pass open (kept as cred_keep keeps them, the originals wiped),
- * with the worlds' repo own and repo.  With dc, before the boot image:
- * swmdata opened by them as swmtool unlock opens it, on the ESP's disk,
- * its mapping in *dc for update to close.  0, or 1, said.
+ * with the worlds' repo own, the VM kernels kernels and repo.  With dc,
+ * before the boot image: swmdata opened by them as swmtool unlock opens
+ * it, on the ESP's disk, its mapping in *dc for update to close.  0, or
+ * 1, said.
  */
 static int
 update_roots(const char *esp, const char *efi, const char *own,
-    const char *repo, char *user, char *pass, struct dmcrypt *dc)
+    const char *kernels, const char *repo, char *user, char *pass,
+    struct dmcrypt *dc)
 {
 	static char *const	 none[] = { NULL };
 	struct add_in		 in;
@@ -4174,11 +4266,13 @@ update_roots(const char *esp, const char *efi, const char *own,
 	in.sfd = -1;
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
+	in.kr.fd = -1;
 	in.update = 1;
 	in.unlock = unlock;
 	in.dc = dc;
 	in.pkg = none;
 	in.own = own;
+	in.kernels = kernels;
 	in.repo = repo;
 	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
 	if (!unlock && (in.store = store_on(esp)) == NULL)
@@ -4204,7 +4298,8 @@ cmd_add(int argc, char **argv)
 	struct prov_sig	 sig;
 	char		 dev[UPGRADE_DEV_MAX], *buf, *cur, *u, *p;
 	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
-	const char	*passfile = NULL, *esp = NULL, *efi;
+	char		*kernp = NULL, ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
+	const char	*passfile = NULL, *esp = NULL, *efi, *kgiven = NULL;
 	size_t		 ulen = 0, plen = 0;
 	int		 i, n, rc = 1, shut = strcmp(argv[0], "close") == 0;
 	int		 sh = strcmp(argv[0], "share") == 0;
@@ -4213,6 +4308,7 @@ cmd_add(int argc, char **argv)
 	in.sfd = -1;
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
+	in.kr.fd = -1;
 	in.open = strcmp(argv[0], "open") == 0;
 	in.update = strcmp(argv[0], "update-root") == 0;
 	in.unlock = strcmp(argv[0], "unlock") == 0;
@@ -4229,6 +4325,8 @@ cmd_add(int argc, char **argv)
 			in.repo = argv[++i];
 		else if (strcmp(argv[i], "--session") == 0)
 			in.sess = argv[++i];
+		else if (in.update && strcmp(argv[i], "--kernels") == 0)
+			kgiven = argv[++i];
 		else
 			break;
 	/* share's words: join U S, part U S -- one session of a world. */
@@ -4249,7 +4347,8 @@ cmd_add(int argc, char **argv)
 		    "[--esp <dev>] [--repo <url>] [--session <name>] <user> "
 		    "<pkg> ...\n"
 		    "       swmtool update-root [--passwords <file>] "
-		    "[--esp <dev>] [--repo <url>] <user>\n"
+		    "[--esp <dev>] [--repo <url>] [--kernels <dir|url>] "
+		    "<user>\n"
 		    "       swmtool open [--rw] [--passwords <file>] "
 		    "[--esp <dev>] <user>\n       swmtool close <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
@@ -4295,6 +4394,10 @@ cmd_add(int argc, char **argv)
 		free(ownp);
 		return (1);
 	}
+	/* update's VM kernels: rescue's copy, --kernels' dir or URL. */
+	if (in.update && (in.kernels = kernels_src(esp, kgiven, &kernp,
+	    ktmp)) == NULL)
+		goto out;
 	/* No --repo, and the password asked, not read: the repo asked too. */
 	if (!in.open && !in.unlock && passfile == NULL && in.repo == NULL &&
 	    (asked = repo_ask()) != NULL)
@@ -4329,9 +4432,13 @@ cmd_add(int argc, char **argv)
 	else if (rc == 0 && !in.open && !in.unlock)
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf("%s: ok\n", in.pkg[i]);
+out:
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	free(ownp);
+	free(kernp);
+	if (ktmp[0] != '\0')
+		(void)fill_dir_gone(ktmp);
 	free(asked);
 	return (rc);
 }

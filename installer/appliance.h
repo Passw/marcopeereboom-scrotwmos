@@ -398,6 +398,11 @@ int	fill_repo_copy(int rootfd, const char *mnt, const char *from,
 int	fill_dir_replace(const char *path, const char *next,
 	    int (*make)(const char *, void *), void *arg);
 /*
+ * The flat directory path gone: its entries, then it.  One not there is
+ * gone already.  0, or -1.
+ */
+int	fill_dir_gone(const char *path);
+/*
  * The kernel store at mnt/KERNELS_DIR laid from src, a release's VM
  * kernels (APPLIANCE_KERNELS_NAME): its index verified under pub (publen
  * bytes, a signify public key's body) before anything is written; each
@@ -413,6 +418,13 @@ int	fill_dir_replace(const char *path, const char *next,
 int	kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
 	    size_t publen);
 int	fill_kernels(const char *src, const char *mnt);
+/*
+ * The release's VM kernels at url, http or https, fetched by curl into
+ * dir, a private directory: the index and its signature, checked under
+ * the kernel key built in, then each blob it names as <sha256>.zst, for
+ * kernels_lay to lay (it checks every byte again).  0, or -1 said.
+ */
+int	kernels_fetch(const char *url, const char *dir);
 /*
  * The kernel key built in (KERNEL_PUB, the tree's kernel/keys/kernel.pub):
  * the signify public key's body, its length in *len.  NULL, said, when
