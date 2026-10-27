@@ -178,14 +178,30 @@ test_tree(void)
 	const struct gpu_row		*r;
 
 	fprintf(stderr, "--- the tree ---\n");
-	/* The code's table: Rocket Lake's gfx VM row is "none". */
+	/* The code's table: Tiger, Rocket and Meteor Lake's gfx VM rows. */
+	box_of(&b, &fn, 0x9a49, NULL, NULL, NULL);
+	r = b.g[0].row[gpu_path_slot(GPU_GFXVM)];
+	CHECK(r != NULL && r->state == GPU_ALLOWED && gpu_gfxvm_allowed(&b),
+	    "tree: Tiger Lake's gfx VM row is allowed: the gfx VM starts");
+	box_of(&b, &fn, 0x7d55, NULL, NULL, NULL);
+	r = b.g[0].row[gpu_path_slot(GPU_GFXVM)];
+	CHECK(r != NULL && r->state == GPU_ALLOWED && gpu_gfxvm_allowed(&b),
+	    "tree: Meteor Lake's gfx VM row is allowed: the gfx VM starts");
 	box_of(&b, &fn, 0x4c8a, NULL, NULL, NULL);
 	r = b.g[0].row[gpu_path_slot(GPU_GFXVM)];
-	CHECK(r != NULL && r->state == GPU_UNMEASURED &&
+	CHECK(r != NULL && r->state == GPU_ALLOWED &&
 	    strcmp(gpu_path_words((size_t)gpu_path_slot(GPU_GFXVM)),
-	    "gfx VM (Venus)") == 0 && !gpu_gfxvm_allowed(&b),
-	    "tree: Rocket Lake's gfx VM row is none: no gfx VM starts");
+	    "gfx VM (Venus)") == 0 && gpu_gfxvm_allowed(&b),
+	    "tree: Rocket Lake's gfx VM row is allowed: the gfx VM starts");
 	vm.gfxvm = 1;
+	gpu_tree(&b, &vm, NULL, &p);
+	CHECK(p.path == GPU_GFXVM && p.fell == 0,
+	    "tree: Rocket Lake, a slot: the gfx VM");
+
+	/* A row of none, by a row of the test's: Venus, no fall said. */
+	box_of(&b, &fn, 0x4c8a, &on, &on, &off);
+	CHECK(!gpu_gfxvm_allowed(&b), "tree: a row of none: no gfx VM "
+	    "starts");
 	gpu_tree(&b, &vm, NULL, &p);
 	CHECK(p.path == GPU_VENUS && p.fell == 0,
 	    "tree: a row of none gives nothing: Venus, no fall said");

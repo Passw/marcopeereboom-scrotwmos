@@ -357,6 +357,9 @@ const struct gpu_row	gpu_rows[] = {
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
 	    "one VM with dom0" },
+	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
+	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
+	    "not measured" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one VM with dom0; three VMs; two screens; hang test" },
@@ -364,16 +367,19 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one VM with dom0" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
-	    GPU_UNMEASURED, "Intel Gen12 Rocket Lake, display GPU",
-	    "one client and up to four, rendering only: one and two meet the "
-	    "bar; three miss a p99, four Chromium a p99 and joules a frame, "
-	    "so off (below)" },
+	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
+	    "one client and up to four, rendering only: frame rates meet the "
+	    "bar; Chromium's canvas p99 misses it at three and four clients "
+	    "(below)" },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
 	    "one VM with dom0; three VMs; hang test" },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
 	    "one VM, rendering only, 30 min a browser (below)" },
+	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
+	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
+	    "not measured" },
 	{ PCI_VENDOR_INTEL, ANYID, GPU_DISPLAY, drv_intel, GPU_SRIOV,
 	    GPU_IMPOSSIBLE, "Any Intel, SR-IOV",
 	    "`PCI_IOV` is off in the kernel; on Tiger Lake it also failed "
