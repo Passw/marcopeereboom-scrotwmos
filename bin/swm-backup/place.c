@@ -342,6 +342,30 @@ place_fits(uint64_t need, uint64_t free, uint64_t size)
 	return (need <= free && free - need >= reserve);
 }
 
+/*
+ * name of the place open to read, with flags, no link followed; only a
+ * regular file.  O_NONBLOCK, so a FIFO's open does not wait for a writer
+ * that never comes (on a regular file it means nothing).  The fd, or -1:
+ * ENOENT for no such name, IO otherwise.
+ */
+static int
+open_file(int dfd, const char *name, int flags, struct stat *st, int *code)
+{
+	int	fd;
+
+	if ((fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC | flags)) < 0) {
+		*code = errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO;
+		return (-1);
+	}
+	if (fstat(fd, st) != 0 || !S_ISREG(st->st_mode)) {
+		(void)close(fd);
+		*code = BACKUP_IO;
+		return (-1);
+	}
+	return (fd);
+}
+
 int
 place_get(int dfd, const char *name, void *buf, size_t max, size_t *len)
 {
@@ -353,10 +377,10 @@ place_get(int dfd, const char *name, void *buf, size_t max, size_t *len)
 	*len = 0;
 	if (!backup_name_ok(name))
 		return (BACKUP_BAD);
-	if ((fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
-		return (errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO);
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-	    (uint64_t)st.st_size > max)
+	if ((fd = open_file(dfd, name, 0, &st, &rv)) < 0)
+		return (rv);
+	rv = BACKUP_IO;
+	if ((uint64_t)st.st_size > max)
 		goto out;
 	while (got < (size_t)st.st_size) {
 		n = pread(fd, (char *)buf + got, (size_t)st.st_size - got,
@@ -542,6 +566,7 @@ place_write(int dfd, int src, const struct backup_copy *c,
     const struct backup_range *r, const void *man,
     char part[BACKUP_PART_LEN], uint64_t *written)
 {
+	struct stat	st;
 	char		dp[BACKUP_NAME_MAX], mp[BACKUP_NAME_MAX];
 	uint8_t		rnd[4];
 	off_t		srcsize;
@@ -570,11 +595,8 @@ place_write(int dfd, int src, const struct backup_copy *c,
 	if ((fd = create(dfd, dp)) < 0)
 		return (code_of(errno));
 	if (c->base[0] != '\0') {
-		if ((bfd = openat(dfd, c->base, O_RDONLY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0) {
-			rv = errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO;
+		if ((bfd = open_file(dfd, c->base, 0, &st, &rv)) < 0)
 			goto fail;
-		}
 		rv = ioctl(fd, FICLONE, bfd) == 0 ? BACKUP_OK : BACKUP_IO;
 		(void)close(bfd);
 		if (rv != BACKUP_OK)
@@ -653,8 +675,9 @@ int
 place_read(int dfd, const char *name, uint64_t off, uint32_t len,
     int direct, void *buf, uint32_t *got)
 {
-	ssize_t	n;
-	int	fd = -1, rv = BACKUP_IO;
+	struct stat	st;
+	ssize_t		n;
+	int		fd = -1, rv = BACKUP_IO;
 
 	*got = 0;
 	if (!backup_name_ok(name) || len > BACKUP_READ_MAX ||
@@ -664,9 +687,9 @@ place_read(int dfd, const char *name, uint64_t off, uint32_t len,
 	 * Direct: O_DIRECT or nothing.  A buffered read in its place would
 	 * be this guest's cache answering for the place: no check at all.
 	 */
-	if ((fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC |
-	    (direct ? O_DIRECT : 0))) < 0)
-		return (errno == ENOENT ? BACKUP_ENOENT : BACKUP_IO);
+	if ((fd = open_file(dfd, name, direct ? O_DIRECT : 0, &st, &rv)) < 0)
+		return (rv);
+	rv = BACKUP_IO;
 	/* Nothing of it from the cache: what is on the place, read now. */
 	(void)posix_fadvise(fd, (off_t)off, (off_t)len, POSIX_FADV_DONTNEED);
 	while (*got < len) {

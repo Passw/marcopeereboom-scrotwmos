@@ -55,10 +55,12 @@
 #define C1	"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 #define C2	"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 #define C3	"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+#define C7	"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
 #define C8	"c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 #define C9	"c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
 static int	skipped;
+static int	no_part(void);
 static int	tests, failures;
 
 static void
@@ -378,6 +380,44 @@ test_stat_errors(void)
 	(void)unlinkat(dfd, C8 ".m", 0);
 }
 
+/*
+ * A FIFO where a file of the place is read (h0, a base, a copy read
+ * back): IO at once, never an open that waits for a writer.  The alarm
+ * fails the test on a hang.
+ */
+static void
+test_fifo(void)
+{
+	struct backup_copy	c;
+	char			buf[64], part[BACKUP_PART_LEN];
+	uint64_t		w;
+	uint32_t		got;
+	size_t			len;
+	int			src;
+
+	if (mkfifoat(dfd, "h0", 0600) != 0 || mkfifoat(dfd, C7, 0600) != 0) {
+		perror("mkfifoat");
+		failures++;
+		return;
+	}
+	(void)alarm(10);
+	check(place_get(dfd, "h0", buf, sizeof(buf), &len) == BACKUP_IO,
+	    "fifo: GET of a FIFO, IO at once");
+	check(place_read(dfd, "h0", 0, 512, 0, buf, &got) == BACKUP_IO,
+	    "fifo: READ of a FIFO, IO at once");
+	src = openat(dfd, "point2", O_CREAT | O_RDWR, 0600);
+	copy_set(&c, C3, C7, 0, 0);
+	check(src >= 0 && ftruncate(src, SIZE) == 0 && place_write(dfd, src,
+	    &c, NULL, "", part, &w) == BACKUP_IO && !there(C3) && no_part(),
+	    "fifo: a base that is a FIFO, IO at once, nothing left");
+	(void)alarm(0);
+	if (src >= 0)
+		(void)close(src);
+	(void)unlinkat(dfd, "point2", 0);
+	(void)unlinkat(dfd, "h0", 0);
+	(void)unlinkat(dfd, C7, 0);
+}
+
 /* 1 when no file of the place ends in ".part". */
 static int
 no_part(void)
@@ -550,6 +590,7 @@ main(int argc, char **argv)
 	test_wire();
 	test_small();
 	test_stat_errors();
+	test_fifo();
 	test_copies();
 	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
 		(void)unlinkat(dfd, names[i], 0);
