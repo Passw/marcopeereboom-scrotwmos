@@ -293,8 +293,10 @@ static const struct seccomp_rule trunk_rules[] = {
  * sendmsg, held to MSG_DONTWAIT | MSG_NOSIGNAL, and that dma-buf checked
  * first with fstatfs (decision 37).  sendmsg can pass any descriptor the
  * VMM holds to any port: an escaped VMM could give one client another's
- * port, but it speaks to every client already.  The slots' devices'
- * calls are the GPU's tail, below.
+ * port, but it speaks to every client already.  -W's record is read with
+ * the switch's record read, whose look at an empty read is ioctl
+ * FIONREAD, as the trunk's (net_switch.c); the monitor's end closed
+ * reads empty.  The slots' devices' calls are the GPU's tail, below.
  */
 static const struct seccomp_rule gfxvm_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_sendmsg, 2, MSG_DONTWAIT | MSG_NOSIGNAL),
@@ -304,6 +306,7 @@ static const struct seccomp_rule gfxvm_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_PASSRIGHTS),
 	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_COOKIE),
 	SECCOMP_ALLOW(SYS_getpeername),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, FIONREAD),
 };
 
 /*

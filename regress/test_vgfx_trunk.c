@@ -852,6 +852,36 @@ test_filter(void)
 	(void)close(sv[1]);
 }
 
+/*
+ * The gfx VM's VMM's filter, the monitor's end of -W closed: the trunk
+ * reads that end with the switch's record read, which asks FIONREAD
+ * whether bytes are left (lib/libsession/net_switch.c, peer_gone).  Under
+ * the gfx VM's list that passes and the read says the end; with FIONREAD
+ * off the list the gfx VM's VMM was killed at every monitor's end.
+ */
+static void
+test_filter_end(void)
+{
+	pid_t		pid;
+	uint32_t	slot;
+	int		st;
+
+	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
+	(void)close(mon);
+	mon = -1;
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		if (vmm_seccomp_install(0, ctl, NULL, 0, 0, NULL, 0) != 0)
+			_exit(3);
+		_exit(vgt_ctl(&t, ctl, now, &slot) == -1 ? 0 : 5);
+	}
+	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0,
+	    "filter: the monitor's end of -W read under the gfx VM's list: "
+	    "said, the VMM alive");
+}
+
 int
 main(void)
 {
@@ -865,6 +895,7 @@ main(void)
 	test_fair();
 	test_sndbuf();
 	test_filter();
+	test_filter_end();
 	fprintf(stderr, "test_vgfx_trunk: %d/%d passed\n", tests - failures,
 	    tests);
 	return (failures != 0);
