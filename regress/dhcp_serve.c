@@ -32,6 +32,8 @@
  *	nodns		no name servers at all
  *	badntp		the time server is 127.0.0.123, refused as a
  *			resolver is
+ *	nontp		no time server: a test whose clock is its own
+ *			(test_travel's nfs leg) has no NTP step it
  *
  * The INIT-REBOOT modes (4c-2, test_dhcp_link.c) tell a reboot REQUEST
  * -- ciaddr 0, option 50, no option 54 -- from a select one (option 54)
@@ -288,8 +290,9 @@ main(int argc, char *argv[])
 				inet_pton(AF_INET, dns_second(mode), o + 4);
 				o += 8;
 			}
-			opt4(&o, 42, strcmp(mode, "badntp") == 0 ?
-			    "127.0.0.123" : "10.9.0.123");
+			if (strcmp(mode, "nontp") != 0)
+				opt4(&o, 42, strcmp(mode, "badntp") == 0 ?
+				    "127.0.0.123" : "10.9.0.123");
 		}
 		*o++ = 255;
 

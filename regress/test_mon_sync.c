@@ -228,8 +228,12 @@ test_checks(void)
 	    "comp: ADD at the tag's plan, never with a descriptor");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(4));
 	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD at another's plan");
-	r = rec(MON_SYNC_ADD, 1, 33, plan(33));
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD tag 33, past the ports");
+	r = rec(MON_SYNC_ADD, 1, NET_SWITCH_PORTS + 1, plan(NET_SWITCH_PORTS +
+	    1));
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD a tag past the ports");
+	r = rec(MON_SYNC_ADD, 1, NET_TAG_BACKUP, plan(NET_TAG_BACKUP));
+	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD the backup VM's tag, "
+	    "past the sessions'");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
 	r.reach = SESSION_REACH_LAN;
 	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD of reach lan");
@@ -299,8 +303,8 @@ test_checks(void)
 	CHECK(mon_sync_mon_valid(&r, -1), "mon: LOST");
 	r = rec(MON_SYNC_DROPPED, 1, 32, 0);
 	CHECK(mon_sync_mon_valid(&r, -1), "mon: DROPPED tag 32");
-	r = rec(MON_SYNC_DROPPED, 1, 33, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED tag 33");
+	r = rec(MON_SYNC_DROPPED, 1, NET_SWITCH_PORTS + 1, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED a tag past the ports");
 	r = rec(MON_SYNC_DROPPED, 1, 3, 1);
 	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED with a stray addr");
 	r = rec(MON_SYNC_DROPPED, 0, 3, 0);

@@ -344,6 +344,7 @@ struct helper_disk_session {
 #define HELPER_PLACE_F_NOREFLINK 0x1
 #define HELPER_PLACE_F_OLDHDR	0x2	/* its header under an old password */
 #define HELPER_PLACE_F_LATE	0x4	/* copies keep timing out (Q9) */
+#define HELPER_PLACE_F_NONET	0x8	/* an NFS or SMB place, no network */
 struct helper_disk_place {
 	uint32_t	state;		/* HELPER_PLACE_* */
 	uint32_t	code;		/* DONE's: PLACE_* */

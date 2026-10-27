@@ -17,6 +17,7 @@
 /* mon_tm -- the Time Machine's decisions (mon_tm.h). */
 
 #include "lib/libsession/mon_tm.h"
+#include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -187,6 +188,15 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 	    o->code != PLACE_SCRUBBED;
 }
 
+int
+tm_place_net(uint32_t kind, int switch_path, int reach)
+{
+	if (kind != KEYS_PLACE_NFS && kind != KEYS_PLACE_SMB)
+		return (TM_NET_NONE);
+	return (switch_path && reach >= SESSION_REACH_GUEST &&
+	    reach <= SESSION_REACH_FULL ? TM_NET_SWITCH : TM_NET_NO);
+}
+
 uint64_t
 tm_place_by(uint64_t now_ms, uint64_t alloc)
 {
@@ -231,6 +241,15 @@ tm_round_pick(struct tm_round *r, int mode, const dev_t *d, size_t n)
 }
 
 void
+tm_round_wait(struct tm_round *r, int mode, uint64_t now_ms,
+    uint64_t wait_ms)
+{
+	if (mode == PLACE_JOB_COPY)
+		r->poke = 1;		/* tm_round_next took it */
+	r->not_before = now_ms + wait_ms;
+}
+
+void
 tm_round_over(struct tm_round *r, int mode)
 {
 	r->ntried = 0;
@@ -245,6 +264,9 @@ tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 {
 	if (o->code == PLACE_ABSENT) {
 		r->poke = 1;		/* the round's next disk */
+		/* A network place (no disk): no next one, the retry's wait. */
+		if (disk == 0)
+			r->not_before = now_ms + retry_ms;
 		return;
 	}
 	if (o->code == PLACE_LATE)

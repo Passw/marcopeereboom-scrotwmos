@@ -2789,9 +2789,9 @@ appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
 # place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy
 # of the disk the install proof laid down, run by run-install-proof.sh
 # (make check-appliance) as root.
-$(B)/test_travel: test_travel.c $(RO)/e2e.o $(RO)/tally.o $(LIBCOMPAT) | $(B) $(B)/qemu_console $(B)/keys_open_disk
+$(B)/test_travel: test_travel.c netplace.c netplace.h $(RO)/e2e.o $(RO)/tally.o $(LIBCOMPAT) | $(B) $(B)/qemu_console $(B)/keys_open_disk $(B)/dhcp_serve
 	$(CC) $(CFLAGS) -DREGRESS_DIR=\"$(CURDIR)\" $(LDFLAGS) -o $@ \
-		test_travel.c $(RO)/e2e.o $(RO)/tally.o $(COMPAT)
+		test_travel.c netplace.c $(RO)/e2e.o $(RO)/tally.o $(COMPAT)
 
 # F10's sleep and the switch's resume under QEMU (S3, then a QMP wake),
 # on a disk the install proof kept.  KVM box only: /dev/kvm with nested

@@ -2498,7 +2498,7 @@ release-stamps:
 # swmtool and swm-vmm on the host: the time travel leg makes its backup
 # place there, as rescue does, and reads each hour back off it.
 check-appliance: media swmtool vmm
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
 	timeout 1200 sh scripts/appliance/shot-install-media.sh
 	env -u DISPLAY MIRROR="$(MIRROR)" sh scripts/appliance/run-install-proof.sh
 	sh scripts/appliance/run-install-negative.sh

@@ -1871,12 +1871,14 @@ session_config_validate(const struct session_config *cfg,
 	 * monitor's own, as the trunk is: a VM with its name and uid, the
 	 * tree's signed backup image, its place's disk or point (the
 	 * monitor's fds), and nothing else a guest could reach -- no
-	 * network (XXX a network place needs one), share, disk path,
-	 * image, kernel or initramfs of its own, no GPU.  Its name and uid,
-	 * and its disks, given without it, are refused too.
+	 * network but its own port on the switch, NET_TAG_BACKUP, for an
+	 * NFS or SMB place, no share, disk path, image, kernel
+	 * or initramfs of its own, no GPU.  Its name, uid, disks and tag,
+	 * given without it, are refused too.
 	 */
 	if ((cfg->backup && (cfg->kind != SESSION_KIND_VM ||
-	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    (cfg->net != SESSION_NET_NONE && (cfg->net != SESSION_NET_SWITCH ||
+	    cfg->net_tag != NET_TAG_BACKUP)) || cfg->kernel_path != NULL ||
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->vfio_group != 0 || cfg->vfio_container != 0 ||
@@ -1888,7 +1890,8 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->run_gid != BACKUP_UID)) ||
 	    (!cfg->backup && (cfg->session_uid == BACKUP_UID ||
 	    strcmp(cfg->name, BACKUP_NAME) == 0 || cfg->backup_place != 0 ||
-	    cfg->backup_point != 0))) {
+	    cfg->backup_point != 0 || (cfg->net == SESSION_NET_SWITCH &&
+	    cfg->net_tag == NET_TAG_BACKUP)))) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "the backup VM is the "
 			    "monitor's: a VM with its own name and uid, the "
@@ -2389,7 +2392,7 @@ session_gpufw_open(const char *root, struct session_config *cfg, char *line,
 
 int
 session_backup_config(struct session_config *cfg, const char *daemon,
-    int place, int point, char *errbuf, size_t errlen)
+    int place, int point, int reach, char *errbuf, size_t errlen)
 {
 	const char	*real;
 
@@ -2417,6 +2420,11 @@ session_backup_config(struct session_config *cfg, const char *daemon,
 	cfg->backup = 1;
 	cfg->backup_place = place > 0 ? place : 0;
 	cfg->backup_point = point > 0 ? point : 0;
+	if (reach != 0) {
+		cfg->net = SESSION_NET_SWITCH;
+		cfg->net_tag = NET_TAG_BACKUP;
+		cfg->reach = reach;
+	}
 	return (0);
 }
 

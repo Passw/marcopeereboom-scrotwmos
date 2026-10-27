@@ -22,6 +22,7 @@
  */
 
 #include "lib/libsession/mon_tm.h"
+#include "lib/libsession/session.h"
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -171,6 +172,37 @@ round_tests(void)
 	check(tm_round_next(&r, 0) == PLACE_JOB_COPY,
 	    "round: points on again, the kept poke's copy");
 
+	/* A network place: the net VM not ready, the job waits. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	check(tm_round_next(&r, 0) == PLACE_JOB_COPY, "round: a copy taken");
+	tm_round_wait(&r, PLACE_JOB_COPY, 0, 2000);
+	check(tm_round_next(&r, 1999) == -1 && tm_round_next(&r, 2000) ==
+	    PLACE_JOB_COPY, "round: the net VM not ready: the copy kept, "
+	    "tried after the wait");
+	/* Absent with no disk: no next disk, the retry's wait. */
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	{
+		struct place_out	o;
+		struct tm_merged	m;
+
+		memset(&o, 0, sizeof(o));
+		memset(&m, 0, sizeof(m));
+		o.code = PLACE_ABSENT;
+		tm_round_end(&r, PLACE_JOB_COPY, &o, &m, 0, 100, RETRY);
+	}
+	check(tm_round_next(&r, 100) == -1 && tm_round_next(&r, 100 + RETRY) ==
+	    PLACE_JOB_COPY, "round: a network place absent: again after the "
+	    "retry's wait, not at once");
+	memset(&r, 0, sizeof(r));
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	ended(&r, PLACE_JOB_COPY, PLACE_ABSENT, 0, 100);
+	check(tm_round_next(&r, 100) == PLACE_JOB_COPY, "round: a USB disk "
+	    "absent: the next disk at once");
+
 	/* Past its end: retried, and a streak F6 says. */
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
@@ -185,6 +217,38 @@ round_tests(void)
 	    "a scrub between: the alert's count");
 	ended(&r, PLACE_JOB_COPY, PLACE_COPIED, 0, RETRY);
 	check(r.nlate == 0, "round: a copy made ends the streak");
+}
+
+/* The backup VM's network: kind x the switch path x reach. */
+static void
+net_tests(void)
+{
+	static const uint32_t	kinds[] = { KEYS_PLACE_USB, KEYS_PLACE_NFS,
+				    KEYS_PLACE_SMB };
+	int			k, sw, reach, want, bad = 0;
+
+	for (k = 0; k < 3; k++)
+		for (sw = 0; sw < 2; sw++)
+			for (reach = 0; reach <= SESSION_REACH_FULL; reach++) {
+				want = kinds[k] == KEYS_PLACE_USB ?
+				    TM_NET_NONE : sw && reach >=
+				    SESSION_REACH_GUEST ? TM_NET_SWITCH :
+				    TM_NET_NO;
+				if (tm_place_net(kinds[k], sw, reach) != want)
+					bad++;
+			}
+	check(bad == 0, "net: the table, kind x switch x reach: USB none; "
+	    "NFS and SMB a switch port with the net VM and reach, else no "
+	    "network");
+	check(tm_place_net(KEYS_PLACE_USB, 0, SESSION_REACH_NONE) ==
+	    TM_NET_NONE, "net: a USB place needs none, a world with no "
+	    "reach or no net VM");
+	check(tm_place_net(KEYS_PLACE_NFS, 1, SESSION_REACH_NONE) ==
+	    TM_NET_NO && tm_place_net(KEYS_PLACE_SMB, 0, SESSION_REACH_FULL) ==
+	    TM_NET_NO, "net: NFS with a world of no reach, SMB with no "
+	    "switch: no network, never dom0's tap");
+	check(tm_place_net(KEYS_PLACE_SMB, 1, SESSION_REACH_LAN) ==
+	    TM_NET_SWITCH, "net: SMB, the switch, the LAN: its port");
 }
 
 static void
@@ -545,6 +609,7 @@ main(void)
 	drop_tests();
 	anchor_tests();
 	by_tests();
+	net_tests();
 	sweep_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

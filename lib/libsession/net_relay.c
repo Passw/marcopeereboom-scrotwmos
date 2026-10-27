@@ -71,7 +71,7 @@ net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 	}
 	if (in->op != MON_SYNC_DEL)
 		return (0);
-	r->dels |= 1U << (in->tag - 1);
+	r->dels |= 1ULL << (in->tag - 1);
 	out->hdr.type = BUS_MSG_NET_PORT_DEL;
 	out->hdr.len = sizeof(out->u.net_port_del);
 	out->u.net_port_del.tag = in->tag;
@@ -113,9 +113,9 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	    NET_SWITCH_PORTS) != 0)
 		return (-1);
 	tag = m->u.net_port_dropped.tag;
-	if ((r->dels & 1U << (tag - 1)) == 0)
+	if ((r->dels & 1ULL << (tag - 1)) == 0)
 		return (-1);
-	r->dels &= ~(1U << (tag - 1));
+	r->dels &= ~(1ULL << (tag - 1));
 	out->op = MON_SYNC_DROPPED;
 	out->tag = tag;
 	return (1);

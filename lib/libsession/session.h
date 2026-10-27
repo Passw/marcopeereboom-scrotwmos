@@ -884,13 +884,16 @@ int	session_gpufw_open(const char *root, struct session_config *cfg,
  * The backup VM's config, fixed in
  * code as the trunk's: BACKUP_NAME, a VM, uid and gid BACKUP_UID,
  * BACKUP_RAM, one vCPU, memory.max BACKUP_RAM + BACKUP_VMM_MEM,
- * cpu.weight BACKUP_CPU_WEIGHT, the idle I/O class, no network or share,
- * the "backup" blob and -p, place its place's disk (0 none) and point
- * its point (0 none), and a bus that takes no descriptor either way.  0,
- * or -1 with errbuf: the uid is a real user's or group's.
+ * cpu.weight BACKUP_CPU_WEIGHT, the idle I/O class, no share, the
+ * "backup" blob and -p, place its place's disk (0 none) and point its
+ * point (0 none), and a bus that takes no descriptor either way.  reach
+ * 0: no network (a USB place); else, an NFS or SMB place's, a
+ * port on the net VM's switch, tag NET_TAG_BACKUP, of that reach (the
+ * booted world's); session_net_open makes it.  0, or -1 with errbuf: the
+ * uid is a real user's or group's.
  */
 int	session_backup_config(struct session_config *cfg, const char *daemon,
-	    int place, int point, char *errbuf, size_t errlen);
+	    int place, int point, int reach, char *errbuf, size_t errlen);
 
 /*
  * Bring up a VM's NIC as the monitor, before the launch fork, on the

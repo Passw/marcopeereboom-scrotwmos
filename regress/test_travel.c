@@ -43,9 +43,12 @@
  *             read whole first, never "whole"), read back, and every copy
  *             before it still reads back
  *   powercut  boot 7: the power cut (QMP quit) while the job runs,
- *             before its MOD+Shift+F6; boot 8: the home unchanged since,
- *             so no point, and the hour cut short copied then, a delta,
- *             read back, every copy before it still reads back
+ *             before its MOD+Shift+F6, so hour 7 has no copy; boot 8: the
+ *             home mounted, its log replayed (the point waits
+ *             for the mount), so a point of it, the same files as hour
+ *             7's, copied then, a delta, its base read back first (the
+ *             cut left the record unclean), every copy before it still
+ *             reads back
  *   decoy     boot 9, the decoy world, the place in: no backup VM, and
  *             the place's bytes the same after as before
  *   f11 off   after the read back, boot 10: F11 (MOD+F11), Enter, y:
@@ -63,6 +66,17 @@
  *             past the boot's window: no backup VM until F7's r (scan)
  *             and Enter (accept); then copied, read back, the press boot
  *             12 made in it
+ *   nfs       the rig's network (regress/netplace.c): the
+ *             NFS server on its bridge, the box's uplink on tap1 leased
+ *             by dhcp_serve (no time server: the clock stays the test's),
+ *             the place NFS_ADDR, an address past the LAN this network
+ *             forwards to the server (the net VM refuses 100.64.0.0/10,
+ *             and the world reaches the internet, not the LAN).  Rescue
+ *             makes it the world's (--tap tap2); boot 15 presses; boots
+ *             16-18 each copied through the net VM, 17 and 18 deltas,
+ *             each read back by rescue, its point's travel.log
+ *   nonet     boot 19 with no uplink: "no network for the backup VM",
+ *             never "not there", no backup VM
  *
  * Every boot is checked by its exit, its log's wanted lines and its
  * forbidden ones; a leg not reached is a failure (tally's fixed plan),
@@ -79,6 +93,7 @@
  *        SWM_WPASS3  the decoy's
  *        SWM_WPASS4  rescue's
  *        OVMF, OVMF_VARS  the firmware and its vars template
+ *        TRAVEL_ONLY=nfs  the nfs and nonet legs alone
  */
 
 #ifndef _GNU_SOURCE
@@ -86,6 +101,7 @@
 #endif
 
 #include "regress/e2e.h"
+#include "regress/netplace.h"
 #include "regress/tally.h"
 
 #include <sys/mount.h>
@@ -105,8 +121,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		9
-#define BOOTS		15
+#define PLAN		11
+#define BOOTS		20
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
 #define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
@@ -121,8 +137,10 @@ static char		 place2[PATH_MAX + 32], pwf4[PATH_MAX + 32];
 static char		 driver[PATH_MAX + 32], keys_open[PATH_MAX + 32];
 static char		 swmtool[PATH_MAX + 32], tree[PATH_MAX];
 static char		 hours[BOOTS][16];
+static char		 nfsimg[PATH_MAX + 32];	/* nfs's disk: no place */
 static time_t		 t0;
 static int		 nokvm;
+static int		 only_nfs;	/* TRAVEL_ONLY=nfs */
 
 /* What a boot leaves: its log's path and whether it ran clean. */
 struct boot {
@@ -486,6 +504,130 @@ place_init(void)
 	}
 	disk_close(&d);
 	return (rc);
+}
+
+/*
+ * nfs: the rig's network, dhcp_serve on its bridge, the
+ * place's address forwarded to the server.  The process enters the
+ * rig's network namespace (netplace_up): the last legs' alone.  0; 1 no
+ * server image (make -C regress netplace-vm); -1 failed.
+ */
+#define NFS_ADDR	"nfs:198.51.100.2:/"
+#define NFS_PATH	"n"		/* the export's NFS directory */
+static struct netplace	np;
+static pid_t		dhcp_pid = -1;
+
+static int
+nfs_rig(void)
+{
+	char			 out[PATH_MAX + 32];
+	char			 ds[PATH_MAX + 32], dl[PATH_MAX + 32], *sl;
+	ssize_t			 n;
+	int			 fd, k;
+
+	(void)snprintf(out, sizeof(out), "%s/nfs-rig.out", outdir);
+	/* dhcp_serve beside this binary, as the Makefile builds them. */
+	if ((n = readlink("/proc/self/exe", ds, sizeof(ds) - 16)) <= 0)
+		return (-1);
+	ds[n] = '\0';
+	if ((sl = strrchr(ds, '/')) == NULL)
+		return (-1);
+	(void)snprintf(sl + 1, (size_t)(ds + sizeof(ds) - sl - 1),
+	    "dhcp_serve");
+	(void)snprintf(dl, sizeof(dl), "%s/dhcp.log", outdir);
+	if ((k = netplace_up(&np, w, tree)) != 0)
+		return (k);
+	/* The place's address to the server, its replies back through here. */
+	if (cmd((const char *[]){ "ip", "addr", "add", "10.9.0.1/24", "dev",
+	    "br0", NULL }, NULL, out, CMD_S) != 0 ||
+	    (fd = open("/proc/sys/net/ipv4/ip_forward", O_WRONLY |
+	    O_CLOEXEC)) < 0 || write(fd, "1\n", 2) != 2 || close(fd) != 0 ||
+	    cmd((const char *[]){ "iptables", "-t", "nat", "-A", "PREROUTING",
+	    "-d", "198.51.100.2", "-j", "DNAT", "--to-destination",
+	    NETPLACE_SRV, NULL }, NULL, out, CMD_S) != 0 ||
+	    cmd((const char *[]){ "iptables", "-t", "nat", "-A", "POSTROUTING",
+	    "-m", "conntrack", "--ctstate", "DNAT", "-j", "SNAT",
+	    "--to-source", "100.127.250.1", NULL }, NULL, out, CMD_S) != 0)
+		return (-1);
+	if ((dhcp_pid = fork()) == 0) {
+		if ((fd = open(dl, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execl(ds, ds, "br0", "nontp", "3600", "7200", (char *)NULL);
+		_exit(127);
+	}
+
+	return (dhcp_pid > 0 ? 0 : -1);
+}
+
+static void
+nfs_rig_down(void)
+{
+	int	st;
+
+	if (dhcp_pid > 0) {
+		(void)kill(dhcp_pid, SIGTERM);
+		(void)waitpid(dhcp_pid, &st, 0);
+		dhcp_pid = -1;
+	}
+
+	netplace_stop(&np, 0);
+}
+
+/* The NFS place made the world's by rescue, its backup VM on tap2. */
+static int
+place_init_nfs(void)
+{
+	struct disk	 d;
+	char		 out[PATH_MAX + 32], st[PATH_MAX + 64];
+	char		 efi[PATH_MAX + 64], tr[PATH_MAX + 32];
+	char		 vl[PATH_MAX + 64];
+	int		 rc;
+
+	(void)snprintf(out, sizeof(out), "%s/place-init-nfs.out", outdir);
+	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
+	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
+	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
+	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	if (disk_open(&d, 1, 0, out) != 0)
+		return (-1);
+	rc = cmd((const char *[]){ swmtool, "place", "init", "--passwords",
+	    pwf, "--esp", d.esp, "--tap", NETPLACE_TAP2, "--ip", NETPLACE_IP2,
+	    WORLD, NFS_ADDR, NFS_PATH, NULL }, (const char *[]){ st, efi, tr,
+	    vl, NULL }, out, CMD_S) == 0 && has(out, "place: made at nfs:") ?
+	    0 : -1;
+	disk_close(&d);
+	return (rc);
+}
+
+/* Hour h's copy off the NFS place, rescue's way (--tap tap2). */
+static int
+place_read_nfs(const char *h, char **text)
+{
+	char	out[PATH_MAX + 32], st[PATH_MAX + 32];
+	char	tr[PATH_MAX + 32], vl[PATH_MAX + 64], tl[PATH_MAX];
+	int	rc;
+
+	*text = NULL;
+	(void)snprintf(out, sizeof(out), "%s/place-read-nfs-%s.out", outdir,
+	    h);
+	(void)snprintf(st, sizeof(st), "%s/store", w);
+	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
+	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", WORLD);
+	rc = cmd((const char *[]){ swmtool, "place", "open", "--passwords",
+	    pwf, "--store", st, "--tap", NETPLACE_TAP2, "--ip", NETPLACE_IP2,
+	    h, NFS_ADDR, NFS_PATH, WORLD, NULL }, (const char *[]){ tr, vl,
+	    NULL }, out, CMD_S);
+	if (rc == 0) {
+		if ((*text = slurp(tl)) == NULL)
+			*text = strdup("none\n");
+		(void)cmd((const char *[]){ swmtool, "close", WORLD, NULL },
+		    (const char *[]){ tr, NULL }, NULL, CMD_S);
+		return (*text != NULL ? 0 : -1);
+	}
+	return (has(out, "no copy of") ? 1 : -1);
 }
 
 /*
@@ -880,6 +1022,9 @@ hotplug_off(void)
 		loop[0] = '\0';
 		goto out;
 	}
+	/* The partitions there first (disk_open's wait), then the ESP. */
+	if (part_named(loop, "swmdata", part, sizeof(part)) != 0)
+		goto out;
 	(void)snprintf(part, sizeof(part), "%sp1", loop);
 	if (mount(part, esp, "vfat", MS_NODEV | MS_NOSUID | MS_NOEXEC,
 	    NULL) != 0)
@@ -967,7 +1112,10 @@ main(int argc, char *argv[])
 	const char		*e;
 	int			 k, fd;
 
-	tally_plan(PLAN);
+	/* TRAVEL_ONLY=nfs: the network legs alone, on the disk as given. */
+	only_nfs = getenv("TRAVEL_ONLY") != NULL &&
+	    strcmp(getenv("TRAVEL_ONLY"), "nfs") == 0;
+	tally_plan(only_nfs ? 2 : PLAN);
 	e2e_signals();
 	if (argc != 3) {
 		fprintf(stderr, "usage: test_travel IMG OUTDIR\n");
@@ -1045,6 +1193,23 @@ main(int argc, char *argv[])
 		(void)strftime(hours[k], sizeof(hours[k]), "%Y%m%dT%HZ", &tm);
 	}
 
+	/*
+	 * nfs's own disk, a copy before the USB place: rescue makes a place
+	 * only for a world with none, as a user who starts with NFS has.
+	 */
+	(void)snprintf(nfsimg, sizeof(nfsimg), "%s/nfs.img", w);
+	if (cmd((const char *[]){ "cp", "--reflink=auto", "--sparse=always",
+	    img, nfsimg, NULL }, NULL, NULL, CMD_S) != 0)
+		nfsimg[0] = '\0';
+	/* The boots' USB disk, blank: no USB place made in this mode. */
+	if (only_nfs) {
+		int	pf;
+
+		if ((pf = open(place, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 ||
+		    ftruncate(pf, PLACE_SIZE) != 0 || close(pf) != 0)
+			nfsimg[0] = '\0';
+		goto nfs_leg;
+	}
 	if (place_init() != 0) {
 		tally_fail("the place made the world's (see %s/place-init.out)",
 		    outdir);
@@ -1099,7 +1264,7 @@ main(int argc, char *argv[])
 	    "its base read back whole first", NULL });
 	/* pulled: while the job runs; the next boot's copy a delta. */
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--until", "session place.backup: kernel", "--wait", "2",
+	    "--until", "session place.backup: kernel",
 	    "--unplug", "--until", "the place's disk was pulled", "--until",
 	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
 	    "--powerdown", NULL }, (const char *[]){
@@ -1128,9 +1293,9 @@ main(int argc, char *argv[])
 	boot(8, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
 	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
-	    NULL }, (const char *[]){ "monitor: points: unchanged: no point",
+	    NULL }, (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied, its base read back whole first",
-	    NULL }, (const char *[]){
+	    NULL }, (const char *[]){ "monitor: points: unchanged: no point",
 	    "monitor: place: copied, whole", "the copy child died", NULL });
 	/* decoy: the place in, no backup VM, its bytes the same. */
 	s0[0] = s1[0] = '\0';
@@ -1200,11 +1365,16 @@ main(int argc, char *argv[])
 		(void)snprintf(why, sizeof(why), "%s", boot_why(8));
 	if (why[0] == '\0')
 		point_why(7, pressed, why, sizeof(why));
-	if (why[0] == '\0' && point_text(hours[8]) != NULL)
-		(void)snprintf(why, sizeof(why), "a point of %s, the home "
-		    "unchanged since %s", hours[8], hours[7]);
-	for (k = 0; k <= 7 && why[0] == '\0'; k++)
-		if (k != 5)
+	/* The replay changed the home's log, not its files. */
+	if (why[0] == '\0' && (point_text(hours[8]) == NULL ||
+	    point_text(hours[7]) == NULL || strcmp(point_text(hours[8]),
+	    point_text(hours[7])) != 0))
+		(void)snprintf(why, sizeof(why), "no point of %s holding %s's "
+		    "files (its log replayed)", hours[8], hours[7]);
+	for (k = 0; k <= 8 && why[0] == '\0'; k++)
+		if (k == 7)
+			nocopy_why(k, why, sizeof(why));
+		else if (k != 5)
 			copy_why(k, why, sizeof(why));
 	if (why[0] == '\0') {
 		want_text(10, pressed, s0, sizeof(s0));	/* read after 9 */
@@ -1213,8 +1383,9 @@ main(int argc, char *argv[])
 			    "hold the hours pressed");
 	}
 	tally_check(why[0] == '\0', "powercut: the power cut while the job "
-	    "ran; the next boot copies that hour then, a delta, and every copy "
-	    "before reads back, the home every hour pressed%s%s",
+	    "ran, no copy of that hour; the next boot's point the home its "
+	    "log replayed, copied a delta, and every copy before reads back, "
+	    "the home every hour pressed%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* decoy */
 	(void)snprintf(why, sizeof(why), "%s", boot_why(9));
@@ -1322,6 +1493,98 @@ main(int argc, char *argv[])
 	    "plugged past the boot's window waited for F7, its scan and "
 	    "accept let it in, the hour copied and read back%s%s",
 	    why[0] != '\0' ? ": " : "", why);
+
+	/* nfs: the place over the network, through the net VM. */
+nfs_leg:
+	why[0] = '\0';
+	if (nfsimg[0] == '\0')
+		(void)snprintf(why, sizeof(why), "no copy of the disk for it");
+	else if ((img = nfsimg, k = nfs_rig()) != 0)
+		(void)snprintf(why, sizeof(why), "the rig: %s", k > 0 ?
+		    "no NFS server image (make -C regress netplace-vm)" :
+		    "not up (see nfs-rig.out)");
+	else if (place_init_nfs() != 0)
+		(void)snprintf(why, sizeof(why), "the NFS place not made the "
+		    "world's (see place-init-nfs.out)");
+	else {
+		/* 15: a press, so 16 has a point; its own copy whatever. */
+		boot(15, WORLD, pass1, "session ab: launched", 0,
+		    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
+		    "session vm3: launched", "--key", "meta_l shift f6",
+		    "--wait", "5", "--powerdown", NULL }, NULL,
+		    (const char *[]){ "no network for the backup VM",
+		    "not there", NULL });
+		for (k = 16; k < 19; k++)
+			boot(k, WORLD, pass1, "session ab: launched", 0,
+			    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
+			    "session vm3: launched", "--key", "meta_l shift f6",
+			    "--wait", "5", "--until", "monitor: place: copied",
+			    "--powerdown", NULL }, (const char *[]){
+			    "monitor: points: a point taken",
+			    "monitor: place: copied", NULL }, k == 16 ?
+			    (const char *[]){ "no network for the backup VM",
+			    "not there", "the copy child died", NULL } :
+			    (const char *[]){ "no network for the backup VM",
+			    "not there", "the copy child died", "copied, whole",
+			    "its base read back whole first", NULL });
+		for (k = 15; k < 19 && why[0] == '\0'; k++)
+			(void)snprintf(why, sizeof(why), "%s", boot_why(k));
+		/* What the rig saw: its NAT's counts, the taps' packets. */
+		if (why[0] != '\0') {
+			char	dg[PATH_MAX + 32];
+
+			(void)snprintf(dg, sizeof(dg), "%s/nfs-nat.out", outdir);
+			(void)cmd((const char *[]){ "iptables", "-t", "nat", "-L",
+			    "-v", "-n", NULL }, NULL, dg, CMD_S);
+			(void)snprintf(dg, sizeof(dg), "%s/nfs-links.out",
+			    outdir);
+			(void)cmd((const char *[]){ "ip", "-s", "link", NULL },
+			    NULL, dg, CMD_S);
+		}
+		npts = 0;
+		if (why[0] == '\0' && read_back() != 0)
+			(void)snprintf(why, sizeof(why), "the disk read back "
+			    "(see read.out)");
+		for (k = 16; k < 19 && why[0] == '\0'; k++) {
+			const char	*t = point_text(hours[k]);
+			char		*c = NULL;
+			int		 r;
+
+			if (t == NULL)
+				(void)snprintf(why, sizeof(why), "no point of "
+				    "%s", hours[k]);
+			else if ((r = place_read_nfs(hours[k], &c)) != 0)
+				(void)snprintf(why, sizeof(why), "the NFS copy "
+				    "of %s: %s", hours[k], r > 0 ? "none" :
+				    "the open failed");
+			else if (strcmp(c, t) != 0)
+				(void)snprintf(why, sizeof(why), "the NFS copy "
+				    "of %s is not its point", hours[k]);
+			free(c);
+		}
+	}
+	tally_check(why[0] == '\0', "nfs: the place over NFS through the net "
+	    "VM: three boots each copied, the last two deltas, each read back "
+	    "by rescue, its point's travel.log%s%s", why[0] != '\0' ? ": " :
+	    "", why);
+	/* nonet: no uplink, so no path for the backup VM. */
+	if (dhcp_pid > 0)
+		boot(19, WORLD, pass1, "session ab: launched", 0,
+		    (const char *[]){ "--no-nic", "--until",
+		    "session vm3: launched",
+		    "--key", "meta_l shift f6", "--wait", "5", "--until",
+		    "no network for the backup VM", "--powerdown", NULL },
+		    (const char *[]){ "monitor: points: a point taken",
+		    "monitor: place: no network for the backup VM", NULL },
+		    (const char *[]){ "not there", "session place.backup:",
+		    "monitor: place: copied", NULL });
+	else
+		say(&boots[19], "not reached: the rig not up");
+	(void)snprintf(why, sizeof(why), "%s", boot_why(19));
+	tally_check(why[0] == '\0', "nonet: an NFS place and no uplink: no "
+	    "network for the backup VM, never absent, no VM%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	nfs_rig_down();
 done:
 	(void)unlink(pwf);
 	(void)unlink(pwf4);

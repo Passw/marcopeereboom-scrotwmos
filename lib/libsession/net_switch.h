@@ -162,7 +162,12 @@
 #define SCM_PIDFD	0x04
 #endif
 
-#define NET_SWITCH_PORTS	MONITOR_MAX_SESSIONS	/* one a session */
+/*
+ * One a session, a tag its slot + 1; and one past them, NET_TAG_BACKUP,
+ * the backup VM's when its place is NFS or SMB.
+ */
+#define NET_SWITCH_PORTS	(MONITOR_MAX_SESSIONS + 1)
+#define NET_TAG_BACKUP		NET_SWITCH_PORTS
 #define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
 #define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */
 #define NET_SWITCH_MACS		(2 * ETH_ALEN)	/* the tag goes after */

@@ -770,11 +770,12 @@ test_chan_ports(void)
 	    "ports: DEL of generation 1, tag 2");
 	CHECK(got(&tr, MON_SYNC_DROPPED, 1, 3) == NET_TRUNK_REC_BAD &&
 	    got(&tr, MON_SYNC_DROPPED, 1, 0) == NET_TRUNK_REC_BAD &&
-	    got(&tr, MON_SYNC_DROPPED, 1, 33) == NET_TRUNK_REC_BAD &&
+	    got(&tr, MON_SYNC_DROPPED, 1, NET_SWITCH_PORTS + 1) ==
+	    NET_TRUNK_REC_BAD &&
 	    got(&tr, MON_SYNC_DROPPED, 2, 2) == NET_TRUNK_REC_NONE &&
 	    tr.dropping == BIT(2),
-	    "ports: a DROPPED of a live tag, of 0, of 33: refused; of another "
-	    "generation: stale");
+	    "ports: a DROPPED of a live tag, of 0, past the ports: refused; of "
+	    "another generation: stale");
 	errno = 0;
 	CHECK(take(&sw, t, &tag) == EAGAIN,
 	    "ports: and no control DEL for any of them");
@@ -790,7 +791,8 @@ test_chan_ports(void)
 	CHECK(net_trunk_release(&tr, 5, T0) == 0 && tr.dropping == 0,
 	    "ports: a tag never on the channel: free at once");
 	CHECK(net_trunk_release(&tr, 0, T0) == 0 &&
-	    net_trunk_release(&tr, 33, T0) == 0, "ports: tag 0, 33: nothing");
+	    net_trunk_release(&tr, NET_SWITCH_PORTS + 1, T0) == 0,
+	    "ports: tag 0, a tag past the ports: nothing");
 
 	/* A DEL owed goes before any ADD; the reap forgets the drop. */
 	(void)close(ports[1]);

@@ -811,9 +811,9 @@ test_agent(int s, const char *lower)
 	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 4, p3.guest_addr, &r) == 0 &&
 	    strstr(said, "refused") != NULL && a.held == 1ULL << 2,
 	    "agent: ADD tag 4 at tag 3's address: refused");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 33, p4.guest_addr, &r) == 0 &&
-	    strstr(said, "refused") != NULL,
-	    "agent: ADD tag 33: past the ports, refused");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, NET_SWITCH_PORTS + 1,
+	    p4.guest_addr, &r) == 0 && strstr(said, "refused") != NULL,
+	    "agent: ADD a tag past the ports: refused");
 	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 3, 0, &r) == 1 &&
 	    r.hdr.type == BUS_MSG_NET_PORT_DROPPED &&
 	    r.hdr.len == sizeof(r.u.net_port_dropped) &&
@@ -823,9 +823,9 @@ test_agent(int s, const char *lower)
 	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
 	    r.u.net_port_dropped.tag == 5,
 	    "agent: DEL tag 5, never up: DROPPED all the same");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 33, 0, &r) == 0 &&
-	    r.hdr.type == 0 && strstr(said, "refused") != NULL,
-	    "agent: DEL tag 33: past the ports, refused, no reply");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, NET_SWITCH_PORTS + 1, 0, &r) ==
+	    0 && r.hdr.type == 0 && strstr(said, "refused") != NULL,
+	    "agent: DEL a tag past the ports: refused, no reply");
 	a.peer_minor = 1;
 	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 0 &&
 	    r.hdr.type == 0, "agent: DEL to a minor 1 peer: no DROPPED");

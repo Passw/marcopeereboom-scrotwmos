@@ -1020,6 +1020,7 @@ monitor_store_time_put(void)
 
 /* A home's backup place's job (monitor_place_start, below). */
 #define MONITOR_PLACE_RETRY_MS	(15 * 60 * 1000)	/* after a failure */
+#define MONITOR_PLACE_WAIT_MS	2000	/* the net VM not ready yet */
 #define MONITOR_PLACE_DISKS	TM_PLACE_DISKS
 struct monitor_place_disk {
 	dev_t	dev;
@@ -1049,8 +1050,18 @@ static struct {
 	char		anchor[POINTS_NAME_LEN + 1];
 	int		moving;		/* child: the anchor's, o its copy's */
 	struct place_out o;
+	/*
+	 * An NFS or SMB place's VM: its switch end, NET_TAG_BACKUP,
+	 * -1 none; held from the reap until the net VM drops the tag; the
+	 * world's reach it had; and F6's "no network for the backup VM".
+	 */
+	int		port;
+	int		held;
+	int		reach;
+	int		nonet;
 } monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, { 1, 0, 0, 0, { 0 },
-    0, 0, 0 }, { 0 }, 0, 0, 0, 0, { 0 }, 0, 0, { 0 }, { 0 }, 0, { 0 } };
+    0, 0, 0 }, { 0 }, 0, 0, 0, 0, { 0 }, 0, 0, { 0 }, { 0 }, 0, { 0 }, -1, 0,
+    0, 0 };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1820,10 +1831,13 @@ monitor_place_kill(const char *why)
 /*
  * The backup VM launched on dfd (the place's disk, -1 none; the VMM's
  * open is this one, so its O_EXCL holds) and j's point, and the child
- * forked on j: the job runs.  0, or -1 said.  The caller closes its fds.
+ * forked on j: the job runs.  reach 0: no NIC; else an NFS or SMB place's
+ * port on the switch, NET_TAG_BACKUP, its switch end kept in
+ * monitor_place.port for the trunk's tick until the reap releases it.  0,
+ * or -1 said.  The caller closes its fds.
  */
 static int
-monitor_place_launch(struct place_job *j, int dfd)
+monitor_place_launch(struct place_job *j, int dfd, int reach)
 {
 	struct session_config	cfg;
 	char			errbuf[256];
@@ -1832,13 +1846,26 @@ monitor_place_launch(struct place_job *j, int dfd)
 
 	if (!monitor_tree_bin_ok(monitor_trunk_vmm, errbuf, sizeof(errbuf)) ||
 	    session_backup_config(&cfg, monitor_trunk_vmm, dfd, j->point_fd,
-	    errbuf, sizeof(errbuf)) != 0 ||
+	    reach, errbuf, sizeof(errbuf)) != 0 ||
 	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		warnx("monitor: place: no backup VM: %s", errbuf);
 		return (-1);
 	}
+	if (reach != 0 && session_net_open(&cfg, errbuf, sizeof(errbuf)) !=
+	    0) {
+		warnx("monitor: place: no port for the backup VM: %s", errbuf);
+		session_vm_files_close(&cfg);
+		return (-1);
+	}
 	pid = monitor_launch(&cfg);
 	session_vm_files_close(&cfg);
+	/* The switch end the trunk's, the VMM's end its own now. */
+	if (pid >= 0 && cfg.net_port > 0) {
+		monitor_place.port = cfg.net_port;
+		monitor_place.reach = cfg.reach;
+		cfg.net_port = 0;
+	}
+	session_net_close(&cfg);
 	if (pid < 0) {
 		warnx("monitor: place: the backup VM did not start");
 		(void)session_cleanup(BACKUP_NAME);
@@ -1880,7 +1907,7 @@ out:
 
 /* tm_place_begin's write and launch, for monitor_place_start. */
 struct monitor_place_go {
-	int		 sfd, dfd;
+	int		 sfd, dfd, reach;
 	struct place_job *j;
 };
 
@@ -1901,13 +1928,15 @@ monitor_place_go(void *arg, const struct keys_place_rec *r)
 	const struct monitor_place_go	*bc = arg;
 
 	bc->j->rec = *r;
-	return (monitor_place_launch(bc->j, bc->dfd));
+	return (monitor_place_launch(bc->j, bc->dfd, bc->reach));
 }
 
 /*
  * A job on the place: the record read (none: nothing), a candidate disk
  * not tried this round, the record marked unclean, the VM launched, the
- * child forked.  0 when one runs, -1 when none could.
+ * child forked.  0 when one runs, -1 when none could, 1 when it waits (a
+ * network place's port, the net VM or the uplink's carrier not ready
+ * yet), 2 a network place with no network: again at the retry.
  */
 static int
 monitor_place_start(int mode)
@@ -1926,7 +1955,7 @@ monitor_place_start(int mode)
 	size_t				 n, i;
 	long				 np, pick, nw;
 	int				 sfd = -1, dfd = -1, pfd = -1, afd = -1;
-	int				 rc = -1, r;
+	int				 rc = -1, r, net;
 
 	memset(&j, 0, sizeof(j));
 	if ((ms = monitor_place_home(&label)) == NULL ||
@@ -1945,12 +1974,33 @@ monitor_place_start(int mode)
 	monitor_place.newest[sizeof(monitor_place.newest) - 1] = '\0';
 	monitor_place.pending = (j.rec.flags & KEYS_PLACE_PENDING) != 0;
 	/*
-	 * A network place is reached through the VM's NIC, which the world's
-	 * network setting gives; until it does, the place is not there, as
-	 * a USB place with no disk in.
+	 * An NFS or SMB place: the backup VM's own port on the net
+	 * VM's switch, of the booted world's reach.  With no such path no
+	 * job runs, and F6 says so: never "absent", never dom0's tap.  A port
+	 * the net VM has not dropped yet waits for the next round.
 	 */
-	if (j.rec.kind != KEYS_PLACE_USB)
-		goto absent;
+	/* An uplink with no carrier routes nothing; one unread yet, wait. */
+	net = tm_place_net(j.rec.kind, net_trunk_nat_path(0,
+	    monitor_trunk_can_run(), monitor_uplink > 0 &&
+	    monitor_carrier.state != 0, 0, 0, BACKUP_UID) ==
+	    SESSION_NET_SWITCH, ms->reach);
+	if (net == TM_NET_NO) {
+		if (!monitor_place.nonet)
+			warnx("monitor: place: no network for the backup VM");
+		monitor_place.nonet = 1;
+		rc = 2;			/* again at the retry */
+		goto out;
+	}
+	monitor_place.nonet = 0;
+	if (net == TM_NET_SWITCH && (monitor_place.port != -1 ||
+	    monitor_place.held))
+		goto out;
+	/* The net VM routes the port once it is ready: the job waits. */
+	if (net == TM_NET_SWITCH && (!monitor_trunk.ready ||
+	    monitor_carrier.state != 1)) {
+		rc = 1;
+		goto out;
+	}
 	if (mode == PLACE_JOB_COPY) {
 		if ((np = points_find(sfd, monitor_points_name, NULL, label,
 		    monitor_store_one.tv_sec, time(NULL) + POINTS_AHEAD +
@@ -1962,7 +2012,9 @@ monitor_place_start(int mode)
 		    O_CLOEXEC)) < 0)
 			goto out;		/* no point yet: nothing to copy */
 	}
-	n = monitor_place_disks(d, MONITOR_PLACE_DISKS);
+	/* A USB place's disk; a network place has none. */
+	n = net == TM_NET_NONE ? monitor_place_disks(d, MONITOR_PLACE_DISKS) :
+	    0;
 	for (i = 0; i < n; i++)
 		devs[i] = d[i].dev;
 	while (dfd < 0 && (pick = tm_round_pick(&monitor_place.r, mode, devs,
@@ -1974,8 +2026,10 @@ monitor_place_start(int mode)
 		else if (mode == PLACE_JOB_SCRUB)
 			break;		/* the place's own disk alone */
 	}
-	if (dfd < 0)
+	if (dfd < 0 && net == TM_NET_NONE)
 		goto absent;			/* no disk to try: the round ends */
+	if (net == TM_NET_SWITCH)
+		monitor_place.disk = 0;
 	if (monitor_keys_anchor_name(label, monitor_place.anchor) != 0)
 		goto out;
 	afd = openat(sfd, monitor_place.anchor, O_RDONLY | O_NOFOLLOW |
@@ -1998,6 +2052,7 @@ monitor_place_start(int mode)
 	/* Unclean until it ends, a power cut leaving it so; unless no VM. */
 	bc.sfd = sfd;
 	bc.dfd = dfd;
+	bc.reach = net == TM_NET_SWITCH ? ms->reach : 0;
 	bc.j = &j;
 	disk_rec = j.rec;
 	if ((r = tm_place_begin(&disk_rec, &j.rec, mode, &monitor_place.was,
@@ -2331,7 +2386,7 @@ monitor_rewrap_finish(void)
 static void
 monitor_place_tick(void)
 {
-	int	mode;
+	int	mode, r;
 
 	if (monitor_rewrap.pid != -1 && monitor_rewrap.done)
 		monitor_rewrap_finish();
@@ -2352,7 +2407,11 @@ monitor_place_tick(void)
 	    (mode = tm_round_next(&monitor_place.r,
 	    (uint64_t)monitor_now_ms())) < 0)
 		return;
-	if (monitor_place_start(mode) != 0)
+	if ((r = monitor_place_start(mode)) == 1 || r == 2)
+		tm_round_wait(&monitor_place.r, mode,
+		    (uint64_t)monitor_now_ms(), r == 1 ?
+		    MONITOR_PLACE_WAIT_MS : MONITOR_PLACE_RETRY_MS);
+	else if (r != 0)
 		tm_round_over(&monitor_place.r, mode);
 }
 
@@ -2509,6 +2568,43 @@ monitor_held_free(struct monitor_session *ms)
 	ms->held = 0;
 }
 
+/*
+ * The backup VM gone: its port, NET_TAG_BACKUP, released as a session's
+ * is (monitor_session_release): held until the net VM drops the tag, or
+ * closed now.
+ */
+static void
+monitor_place_port_release(void)
+{
+	if (monitor_place.port == -1 || monitor_place.held)
+		return;
+	switch (net_trunk_release(&monitor_trunk, NET_TAG_BACKUP,
+	    (uint64_t)monitor_now_ms())) {
+	case 1:
+		monitor_place.held = 1;
+		break;
+	case -1:
+		monitor_trunk_kill("failed a control DEL");
+		/* FALLTHROUGH */
+	default:
+		(void)close(monitor_place.port);
+		monitor_place.port = -1;
+		break;
+	}
+}
+
+/* The backup VM's held port freed, as monitor_held_free a slot's. */
+static void
+monitor_place_port_free(void)
+{
+	if (!monitor_place.held)
+		return;
+	if (monitor_place.port != -1)
+		(void)close(monitor_place.port);
+	monitor_place.port = -1;
+	monitor_place.held = 0;
+}
+
 /* Every held slot freed: the trunk's reap, the monitor's end. */
 static void
 monitor_held_free_all(void)
@@ -2517,6 +2613,7 @@ monitor_held_free_all(void)
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 		monitor_held_free(&msessions[i]);
+	monitor_place_port_free();
 }
 
 static void
@@ -4530,6 +4627,8 @@ monitor_place_status(struct helper_disk_place *p)
 		p->flags |= HELPER_PLACE_F_OLDHDR;
 	if (monitor_place.r.nlate >= TM_PLACE_LATE_ALERT)
 		p->flags |= HELPER_PLACE_F_LATE;
+	if (monitor_place.nonet)
+		p->flags |= HELPER_PLACE_F_NONET;
 	p->kind = monitor_place.kind;
 	if (monitor_place.running)
 		p->state = HELPER_PLACE_RUNNING;
@@ -4708,7 +4807,7 @@ monitor_place_make(dev_t dev, const char *pass, const char **why)
 		goto out;
 	}
 	j.now = time(NULL);
-	if ((rc = monitor_place_launch(&j, dfd)) == 0) {
+	if ((rc = monitor_place_launch(&j, dfd, 0)) == 0) {
 		*why = NULL;
 		monitor_place.disk = dev;
 		monitor_tm.make = HELPER_TM_MAKE_RUNNING;
@@ -5022,6 +5121,7 @@ reap_sessions(void)
 		}
 		if (pid == monitor_place.vmm) {
 			monitor_place.vmm = -1;
+			monitor_place_port_release();
 			continue;
 		}
 		if (pid == monitor_rewrap.pid) {
@@ -8097,7 +8197,10 @@ monitor_chan_drain(void)
 			break;
 		case NET_TRUNK_REC_FREE:
 		case NET_TRUNK_REC_FREE_KILL:
-			monitor_held_free(&msessions[r.tag - 1]);
+			if (r.tag == NET_TAG_BACKUP)
+				monitor_place_port_free();
+			else
+				monitor_held_free(&msessions[r.tag - 1]);
 			warnx("trunk: tag %llu dropped by the net VM; control "
 			    "DEL sent, slot free", (unsigned long long)r.tag);
 			if (act == NET_TRUNK_REC_FREE_KILL)
@@ -8189,8 +8292,8 @@ monitor_trunk_tick(void)
 	char			errbuf[256], bad[SESSION_PATH_MAX] = "";
 	uint64_t		now, due;
 	pid_t			pid;
-	int			ports[MONITOR_MAX_SESSIONS];
-	int			reach[MONITOR_MAX_SESSIONS];
+	int			ports[NET_SWITCH_PORTS];
+	int			reach[NET_SWITCH_PORTS];
 	int			i, ctl, live = 0;
 	int			startable;
 	uint64_t		taps = 0;
@@ -8215,6 +8318,12 @@ monitor_trunk_tick(void)
 		if (ports[i] >= 0)
 			live++;
 	}
+	/* The backup VM's, while its VM runs. */
+	ports[NET_TAG_BACKUP - 1] = monitor_place.held ? -1 :
+	    monitor_place.port;
+	reach[NET_TAG_BACKUP - 1] = monitor_place.reach;
+	if (ports[NET_TAG_BACKUP - 1] >= 0)
+		live++;
 	startable = monitor_trunk_can_run();
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;

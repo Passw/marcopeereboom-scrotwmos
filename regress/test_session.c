@@ -820,7 +820,7 @@ test_backup_config(void)
 	int			keep[SESSION_KEEP_MAX];
 
 	tests_run++;
-	ASSERT(session_backup_config(&cfg, "/usr/bin/swm-vmm", 11, 12,
+	ASSERT(session_backup_config(&cfg, "/usr/bin/swm-vmm", 11, 12, 0,
 	    errbuf, sizeof(errbuf)) == 0, "backup: the config");
 	ASSERT(strcmp(cfg.name, BACKUP_NAME) == 0 && cfg.backup &&
 	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_NONE &&
@@ -878,6 +878,19 @@ test_backup_config(void)
 		ASSERT(session_config_validate(&c, errbuf,		\
 		    sizeof(errbuf)) != 0, "backup: refused " what);	\
 	} while (0)
+	/* An NFS or SMB place's: its own switch port alone. */
+	c = cfg;
+	ASSERT(session_backup_config(&c, "/usr/bin/swm-vmm", 0, 0,
+	    SESSION_REACH_LAN, errbuf, sizeof(errbuf)) == 0 &&
+	    c.net == SESSION_NET_SWITCH && c.net_tag == NET_TAG_BACKUP &&
+	    c.reach == SESSION_REACH_LAN &&
+	    session_config_validate(&c, errbuf, sizeof(errbuf)) == 0,
+	    "backup: a network place's, its own port, NET_TAG_BACKUP");
+	BACKUP_REFUSED("on a session's port", (c.net = SESSION_NET_SWITCH,
+	    c.net_tag = 3, c.reach = SESSION_REACH_LAN));
+	BACKUP_REFUSED("on its port with no reach", (c.net =
+	    SESSION_NET_SWITCH, c.net_tag = NET_TAG_BACKUP,
+	    c.reach = SESSION_REACH_NONE));
 	BACKUP_REFUSED("on a container", c.kind = SESSION_KIND_CONTAINER);
 	BACKUP_REFUSED("with a NIC", c.net = SESSION_NET_NAT);
 	BACKUP_REFUSED("as the net VM", c.net = SESSION_NET_TRUNK);
@@ -892,6 +905,11 @@ test_backup_config(void)
 	    c.session_uid = c.run_uid = c.run_gid = 500100);
 	BACKUP_REFUSED("its uid without it",
 	    (c.backup = 0, c.backup_place = c.backup_point = 0));
+	BACKUP_REFUSED("its tag without it",
+	    (c.backup = 0, c.backup_place = c.backup_point = 0,
+	    c.name = "w1", c.session_uid = c.run_uid = c.run_gid = 500100,
+	    c.net = SESSION_NET_SWITCH, c.net_tag = NET_TAG_BACKUP,
+	    c.reach = SESSION_REACH_LAN));
 	BACKUP_REFUSED("its name without it",
 	    (c.backup = 0, c.backup_place = c.backup_point = 0,
 	    c.session_uid = c.run_uid = c.run_gid = 500100));

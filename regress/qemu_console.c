@@ -52,7 +52,7 @@
  *                     [--max-answers N] [--viommu] [--rtc BASE]
  *                     [--usb-disk | --nvme-disk] [--place IMG [--place-out]]
  *                     [--net]
- *                     [--lan]
+ *                     [--lan] [--tap IFNAME] [--no-nic]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --move | --memdump F | --wait N | --until LINE |
@@ -91,6 +91,13 @@
  * --lan: --net addressed as a home LAN is: 192.168.1.0/24, router
  * 192.168.1.1, name server 192.168.1.3, the lease from 192.168.1.145, the
  * domain localdomain; the HTTP answer at 192.168.1.100:80.
+ *
+ * --no-nic: no NIC at all (qemu's -nic none), not even qemu's default one
+ * on its user network, which a box takes as an uplink.
+ *
+ * --tap IFNAME: the NIC on the tap IFNAME instead, which the caller made
+ * in its own network namespace (regress/netplace.c's bridge): the test's
+ * own network, its own DHCP, no qemu user network.
  *
  * --nic MODEL: the --net NIC is MODEL, a NIC metal has (e1000e, igb, e1000,
  * rtl8139), not virtio: its own driver, offloads and link timing.
@@ -746,7 +753,7 @@ main(int argc, char **argv)
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
-	static char	 nicarg[64], rtcarg[64];
+	static char	 nicarg[192], rtcarg[64];
 	const char	*nic = "virtio-net-pci", *rtc = NULL;
 	static char	 diskbuf[8][600], placebuf[600];
 	const char	*place = NULL;
@@ -756,6 +763,9 @@ main(int argc, char **argv)
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
 	int		 place_out = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
+	const char	*tapif = NULL;
+	int		 nonic = 0;
+	char		 taparg[96];
 	int		 vga_std = 0, gpu2 = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
@@ -872,6 +882,12 @@ main(int argc, char **argv)
 			net = 1;
 		else if (strcmp(argv[i], "--lan") == 0)
 			net = lan = 1;
+		else if (strcmp(argv[i], "--no-nic") == 0)
+			nonic = 1;
+		else if (strcmp(argv[i], "--tap") == 0) {
+			tapif = arg_after(argc, argv, &i, "--tap");
+			net = 1;
+		}
 		else if (strcmp(argv[i], "--nic") == 0) {
 			nic = arg_after(argc, argv, &i, "--nic");
 			net = 1;
@@ -950,7 +966,7 @@ main(int argc, char **argv)
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--rtc BASE] "
 		    "[--usb-disk | --nvme-disk] [--place IMG [--place-out]] "
-		    "[--net] [--lan] "
+		    "[--net] [--lan] [--tap IFNAME] [--no-nic] "
 		    "[--nic MODEL] "
 		    "[--s3] [--vga-std] [--gpu2] [--key CHORD | --keyshot F | "
 		    "--type-env VAR | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
@@ -1016,17 +1032,38 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-global");
 		qadd(qargv, &qn, (char *)"virtio-net-pci.iommu_platform=on");
 	}
+	if (nonic && !net) {
+		qadd(qargv, &qn, (char *)"-nic");
+		qadd(qargv, &qn, (char *)"none");
+	}
 	if (net) {
 		/* guestfwd's cmd runs per connection, on the socket. */
+		if (tapif != NULL && snprintf(taparg, sizeof(taparg),
+		    "tap,id=n0,ifname=%s,script=no,downscript=no", tapif) >=
+		    (int)sizeof(taparg))
+			errx(2, "tap too long");
 		qadd(qargv, &qn, (char *)"-netdev");
-		qadd(qargv, &qn, lan ? (char *)"user,id=n0,net=192.168.1.0/24,"
+		qadd(qargv, &qn, tapif != NULL ? taparg : lan ?
+		    (char *)"user,id=n0,net=192.168.1.0/24,"
 		    "host=192.168.1.1,dns=192.168.1.3,dhcpstart=192.168.1.145,"
 		    "domainname=localdomain,guestfwd=tcp:192.168.1.100:80-"
 		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'" :
 		    (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
 		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'");
-		if (snprintf(nicarg, sizeof(nicarg), "%s,netdev=n0", nic) >=
-		    (int)sizeof(nicarg))
+		/*
+		 * On a tap: a MAC of its own, not qemu's default, which the
+		 * other VMs on the caller's bridge have too (the bridge
+		 * would send their frames here); and every frame's checksum
+		 * whole (guest_csum off), as a real NIC gives it: a frame
+		 * the bridge forwards from another VM may hold one still to
+		 * be filled, which the box's uplink, read off a packet
+		 * socket, cannot tell.
+		 */
+		if (snprintf(nicarg, sizeof(nicarg), "%s,netdev=n0%s", nic,
+		    tapif == NULL ? "" : strncmp(nic, "virtio", 6) == 0 ?
+		    ",mac=52:54:00:5a:4e:01,guest_csum=off,guest_tso4=off,"
+		    "guest_tso6=off,guest_ecn=off,guest_ufo=off" :
+		    ",mac=52:54:00:5a:4e:01") >= (int)sizeof(nicarg))
 			errx(2, "nic too long");
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, nicarg);

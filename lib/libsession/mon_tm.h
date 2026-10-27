@@ -175,6 +175,20 @@ struct tm_round {
  * TM_PLACE_GRACE_MS after.  TM_PLACE_LATE_ALERT kills in a row and F6
  * says copies keep timing out, until a copy is made.
  */
+/*
+ * The backup VM's network for a place of kind KEYS_PLACE_*:
+ * TM_NET_NONE, a USB place's, none needed; TM_NET_SWITCH, an NFS or SMB
+ * place's port on the net VM's switch, when the trunk's path is the switch
+ * (net_trunk_nat_path: the net VM can run, an uplink) and the booted world
+ * reaches past itself (reach SESSION_REACH_GUEST..FULL); else TM_NET_NO:
+ * the job does not start, F6 says "no network for the backup VM", never
+ * "absent", and dom0's own tap is never used.
+ */
+#define TM_NET_NONE	0
+#define TM_NET_SWITCH	1
+#define TM_NET_NO	2
+int	tm_place_net(uint32_t kind, int switch_path, int reach);
+
 #define TM_PLACE_BASE_MS	(10ULL * 60 * 1000)
 #define TM_PLACE_RATE		(2ULL << 20)	/* bytes a second */
 #define TM_PLACE_GRACE_MS	30000
@@ -191,7 +205,17 @@ long	tm_round_pick(struct tm_round *r, int mode, const dev_t *d,
 	    size_t n);
 /* The job did not start (no disk, no point): the round is over. */
 void	tm_round_over(struct tm_round *r, int mode);
-/* A job on disk ended with o, merged as m. */
+/*
+ * The job not started yet, to be tried wait_ms on (a network place's port
+ * before the net VM is ready): the round's job kept.
+ */
+void	tm_round_wait(struct tm_round *r, int mode, uint64_t now_ms,
+	    uint64_t wait_ms);
+/*
+ * A job on disk (0: a network place's, which has none) ended with o,
+ * merged as m.  Absent: the round's next disk at once; a network place,
+ * the retry's wait.
+ */
 void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 	    const struct tm_merged *m, dev_t disk, uint64_t now_ms,
 	    uint64_t retry_ms);
