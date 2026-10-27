@@ -3892,64 +3892,67 @@ static const char *const	add_part[ADD_PARTS] = { "root", "home",
 #define ADD_PLACE	3		/* swmtool place open's, not open's */
 
 /*
- * The world open at top closed: each image unmounted, never lazily (one
- * in use is said and stays), and unmapped, its flock with it; the store
- * top/.store names given its one time.  0, or 1 said.
+ * Part k of the world open at top closed: unmounted, never lazily (one
+ * in use is said and stays), and unmapped, its flock with it.  0, or 1
+ * said.
  */
 static int
-add_close(const char *top)
+close_part(const char *top, int k)
 {
 	struct dmcrypt	 dc;
 	struct stat	 sb, ds, ts;
 	char		 d[PATH_MAX], s[PATH_MAX];
 	ssize_t		 n = -1;
-	int		 k, fd, rc = 0;
+	int		 fd;
 
-	for (k = 0; k < ADD_PARTS; k++, n = -1) {
-		memset(&dc, 0, sizeof(dc));
-		dc.img_fd = dc.loop_fd = -1;
-		(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
-		(void)snprintf(dc.node, sizeof(dc.node), "%s/.%s", top,
-		    add_part[k]);
-		if (lstat(dc.node, &sb) != 0) {
-			(void)rmdir(d);
-			continue;
-		}
-		/* Open's own: a block node, mounted here or not at all. */
-		(void)snprintf(s, sizeof(s), "/sys/dev/block/%u:%u/dm/name",
-		    major(sb.st_rdev), minor(sb.st_rdev));
-		if (S_ISBLK(sb.st_mode) && stat(top, &ts) == 0 && stat(d,
-		    &ds) == 0 && (ds.st_dev == sb.st_rdev || ds.st_dev ==
-		    ts.st_dev) && (fd = open(s, O_RDONLY | O_CLOEXEC)) >= 0) {
-			n = read(fd, dc.name, sizeof(dc.name) - 1);
-			(void)close(fd);
-		}
-		if (n <= 0 || (dc.name[n - 1] = '\0', strncmp(dc.name,
-		    DMCRYPT_OPEN_PREFIX, 4)) != 0) {
-			warnx("close: the %s's node is not open's: it alone is "
-			    "removed", add_part[k]);
-			(void)unlink(dc.node);
-			rc = 1;
-		} else if ((ds.st_dev == sb.st_rdev && umount2(d,
-		    UMOUNT_NOFOLLOW) != 0) || dmcrypt_close(&dc) != 0 ||
-		    rmdir(d) != 0) {
-			warn("close: the %s: in use", add_part[k]);
-			rc = 1;
-		}
+	memset(&dc, 0, sizeof(dc));
+	dc.img_fd = dc.loop_fd = -1;
+	(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[k]);
+	(void)snprintf(dc.node, sizeof(dc.node), "%s/.%s", top, add_part[k]);
+	if (lstat(dc.node, &sb) != 0) {
+		(void)rmdir(d);
+		return (0);
 	}
+	/* Open's own: a block node, mounted here or not at all. */
+	(void)snprintf(s, sizeof(s), "/sys/dev/block/%u:%u/dm/name",
+	    major(sb.st_rdev), minor(sb.st_rdev));
+	if (S_ISBLK(sb.st_mode) && stat(top, &ts) == 0 && stat(d, &ds) == 0 &&
+	    (ds.st_dev == sb.st_rdev || ds.st_dev == ts.st_dev) &&
+	    (fd = open(s, O_RDONLY | O_CLOEXEC)) >= 0) {
+		n = read(fd, dc.name, sizeof(dc.name) - 1);
+		(void)close(fd);
+	}
+	if (n <= 0 || (dc.name[n - 1] = '\0', strncmp(dc.name,
+	    DMCRYPT_OPEN_PREFIX, 4)) != 0) {
+		warnx("close: the %s's node is not open's: it alone is "
+		    "removed", add_part[k]);
+		(void)unlink(dc.node);
+		return (1);
+	}
+	if ((ds.st_dev == sb.st_rdev && umount2(d, UMOUNT_NOFOLLOW) != 0) ||
+	    dmcrypt_close(&dc) != 0 || rmdir(d) != 0) {
+		warn("close: the %s: in use", add_part[k]);
+		return (1);
+	}
+	return (0);
+}
+
+/*
+ * The world open at top closed (close_part, each part); the store
+ * top/.store names given its one time.  0, or 1 said.
+ */
+static int
+add_close(const char *top)
+{
+	char	d[PATH_MAX], s[PATH_MAX];
+	ssize_t	n;
+	int	k, fd, rc = 0;
+
+	for (k = 0; k < ADD_PARTS; k++)
+		rc |= close_part(top, k);
 	(void)snprintf(d, sizeof(d), "%s/.store", top);
 	if ((n = readlink(d, s, sizeof(s) - 1)) > 0 && (s[n] = '\0', fd =
 	    open(s, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
-		/* place open's copy, restored into the store: gone with it. */
-		(void)snprintf(d, sizeof(d), "%s/.restored", top);
-		if ((n = readlink(d, s, sizeof(s) - 1)) > 0 &&
-		    (s[n] = '\0', strchr(s, '/') == NULL) &&
-		    unlinkat(fd, s, 0) != 0 && errno != ENOENT) {
-			warn("close: the copy restored into the store");
-			rc = 1;
-		}
-		(void)unlink(d);
-		(void)snprintf(d, sizeof(d), "%s/.store", top);
 		rc |= session_store_stamp(fd) != 0;
 		(void)close(fd);
 	}
@@ -5057,8 +5060,8 @@ place_restore(struct backup_vm *vm, const char *name, int fd,
 /*
  * swmtool place open: the copy of hour restored into the store, checked
  * whole against its manifest, mapped under the home key the place's
- * header holds, read-only, and mounted at top/place; top/.restored names
- * it for close.  0, or 1 said.
+ * header holds, its file unlinked, and mounted read-only at top/place,
+ * beside an open of the world at top or alone.  0, or 1 said.
  */
 static int
 place_open(const char *tree, const struct place_at *at, const char *hour,
@@ -5074,11 +5077,12 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	uint64_t		 need = 0, l;
 	char			 uuid[BACKUP_UUID_TEXT];
 	char			 name[KEYS_COPY_NAME_LEN + 1];
-	char			 part[KEYS_COPY_NAME_LEN + 8], d[PATH_MAX];
+	char			 part[KEYS_COPY_NAME_LEN + 16], d[PATH_MAX];
 	char			 n[PATH_MAX];
 	size_t			 ptlen;
 	uint32_t		 i;
 	int			 dfd = -1, sfd = -1, fd = -1, made = 0, rc = 1;
+	int			 placed = 0, mapped;
 
 	memset(&vm, 0, sizeof(vm));
 	vm.pid = vm.bus = -1;
@@ -5088,11 +5092,14 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 		warn("place open: the store %s", store);
 		return (1);
 	}
-	if (((void)mkdir("/mnt", 0755), mkdir(top, 0700)) != 0) {
-		warn("place open: %s: open already, or no /mnt", top);
+	/* Beside an open of the world, or alone: top/place its own. */
+	(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[ADD_PLACE]);
+	made = ((void)mkdir("/mnt", 0755), mkdir(top, 0700)) == 0;
+	if ((!made && errno != EEXIST) || mkdir(d, 0755) != 0) {
+		warn("place open: %s: open already, or no /mnt", d);
 		goto out;
 	}
-	made = 1;
+	placed = 1;
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, "", uuid, &dfd) != 0)
 		goto out;
 	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
@@ -5117,50 +5124,50 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	}
 	/* The restore's end, from the bytes it reads. */
 	place_by(&vm, need);
-	(void)snprintf(part, sizeof(part), "%s.part", name);
+	/*
+	 * Into <name>.open.part, as point_clone's clone: a .part, so a boot's
+	 * sweep takes what a crash left; unlinked once mapped below, so the
+	 * mapping holds the last of it and nothing outlives the open.
+	 */
+	(void)snprintf(part, sizeof(part), "%s.open.part", name);
 	(void)unlinkat(sfd, part, 0);
 	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, (off_t)m.size) != 0 ||
-	    place_restore(&vm, name, fd, &m, runs, chunks) != 0 ||
-	    renameat(sfd, part, sfd, name) != 0) {
+	    place_restore(&vm, name, fd, &m, runs, chunks) != 0) {
 		warnx("place open: the copy of %s is not restored", hour);
-		(void)unlinkat(sfd, part, 0);
-		goto out;
+		goto gone;
 	}
-	(void)close(fd);
-	fd = -1;
 	if (place_vm_done(&vm, &dfd) != 0)
 		goto gone;
-	/* Mapped and mounted as open --point mounts a point. */
-	(void)snprintf(d, sizeof(d), "%s/%s", top, add_part[ADD_PLACE]);
-	(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[ADD_PLACE]);
 	(void)snprintf(n, sizeof(n), "%s/.store", top);
-	if (symlink(store, n) != 0)
-		goto gone;
-	(void)snprintf(n, sizeof(n), "%s/.restored", top);
-	if (symlink(name, n) != 0)
+	if (made && symlink(store, n) != 0)
 		goto gone;
 	(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[ADD_PLACE]);
 	/*
-	 * Read-only, its log replayed: the restored file is a
-	 * scratch close removes, checked whole above, so the replay writes
-	 * into it alone; norecovery would show stale metadata over new data.
+	 * Mapped and mounted as open --point mounts a point: read-only, its
+	 * log replayed, checked whole above, so the replay writes
+	 * into the restored file alone; norecovery would show stale metadata
+	 * over new data.
 	 */
-	if (mkdir(d, 0755) != 0 || (fd = openat(sfd, name, O_RDWR |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0 || dmcrypt_open(fd, p.home,
-	    KEYS_HOME_KEY_LEN, DMCRYPT_LUKS2_OFFSET_SECTORS, n,
-	    DMCRYPT_OPEN_PREFIX, &dc) != 0 || mount(n, d, "xfs", MS_RDONLY |
-	    MS_NOSUID | MS_NODEV, "nouuid") != 0) {
-		warn("place open: the copy does not open as a home");
-		goto gone;
+	mapped = dmcrypt_open(fd, p.home, KEYS_HOME_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, n, DMCRYPT_OPEN_PREFIX, &dc) == 0;
+	fd = -1;		/* dmcrypt_open's, mapped or not */
+	(void)unlinkat(sfd, part, 0);
+	if (!mapped) {
+		warnx("place open: the copy does not map");
+		goto out;
 	}
-	fd = -1;		/* the mapping's now */
-	made = 0;
+	if (mount(n, d, "xfs", MS_RDONLY | MS_NOSUID | MS_NODEV, "nouuid") !=
+	    0) {
+		warn("place open: the copy does not open as a home");
+		goto out;
+	}
+	placed = made = 0;
 	rc = 0;
 	printf("place: the copy of %s is open, read-only, at %s\n", hour, d);
 	goto out;
 gone:
-	(void)unlinkat(sfd, name, 0);
+	(void)unlinkat(sfd, part, 0);
 out:
 	if (fd >= 0)
 		(void)close(fd);
@@ -5169,15 +5176,17 @@ out:
 	free(man);
 	if (made)
 		(void)add_close(top);
+	else if (placed)
+		(void)close_part(top, ADD_PLACE);
 	if (sfd >= 0)
 		(void)close(sfd);
 	return (rc);
 }
 
 /*
- * The place a user names: a disk, "nfs:<IP>:/<export>" or
- * "smb://[<user>@]<IP>/<share>", with path in it, into at; a network's
- * through tap and ip.  0, or -1 said.
+ * The place a user names: a disk, its file system uuid (NULL: the disk's
+ * one), or "nfs:<IP>:/<export>" or "smb://[<user>@]<IP>/<share>", with
+ * path in it, into at; a network's through tap and ip.  0, or -1 said.
  */
 static int
 place_at_parse(struct place_at *at, const char *where, const char *path,

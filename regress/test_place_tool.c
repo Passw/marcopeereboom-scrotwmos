@@ -26,7 +26,8 @@
  *   list     the copy's hour listed
  *   open     the copy restored into the store, checked chunk by chunk,
  *            mapped and mounted read-only at /mnt/marco/place, the
- *            home's file there and the mount refusing a write
+ *            home's file there and the mount refusing a write, the
+ *            store naming nothing
  *   close    the mount and the mapping gone, and the restored copy
  *   damaged  one byte of the copy changed on the place: refused, the
  *            chunk named, nothing left in the store or /mnt
@@ -541,6 +542,17 @@ slow_end(pid_t pid, time_t t0)
 }
 
 /*
+ * 1 when the store dir names nothing: a restored copy, open or not,
+ * holds no name there.
+ */
+static int
+store_empty(const char *d)
+{
+	return (run((const char *[]){ "sh", "-c", "ls -A \"$0\" | grep -q .",
+	    d, NULL }, NULL) != 0);
+}
+
+/*
  * The test's knobs are options, never the environment: swmtool-nokey
  * refuses --tree as a bad command line (2); SWM_TREE naming this tree
  * leaves swmtool-test on rescue's /scrotwmos.  0, or -1.
@@ -590,18 +602,33 @@ legs(void)
 	    "marco", NULL }, oout) != 0 ||
 	    !logged("/mnt/marco/place/hello", "the home at nine") ||
 	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||
-	    errno != EROFS)
+	    errno != EROFS || !store_empty(store))
 		bad |= 1 << 1;
 	if (run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
-	    0 || stat("/mnt/marco", &sb) == 0 ||
-	    run((const char *[]){ "sh", "-c", "ls \"$0\" | grep -q .", store,
-	    NULL }, NULL) == 0)
+	    0 || stat("/mnt/marco", &sb) == 0 || !store_empty(store))
 		bad |= 1 << 2;
-	if (spoil() != 0 || run((const char *[]){ swmtool, "place", "open",
+	/*
+	 * Beside an open of the world (its /mnt/marco there, a root's mount
+	 * point in it): the copy at /mnt/marco/place; a second place open
+	 * refused, the first kept; close takes both.
+	 */
+	if (mkdir("/mnt/marco", 0700) != 0 || mkdir("/mnt/marco/root",
+	    0755) != 0 || run((const char *[]){ swmtool, "place", "open",
+	    PLACE_T, "--passwords", pf, "--store", store, HOUR, place,
+	    "backups", "marco", NULL }, out) != 0 ||
+	    !logged("/mnt/marco/place/hello", "the home at nine") ||
+	    run((const char *[]){ swmtool, "place", "open", PLACE_T,
 	    "--passwords", pf, "--store", store, HOUR, place, "backups",
-	    "marco", NULL }, out) != 1 || !logged(out, "damaged: its chunk") ||
-	    stat("/mnt/marco", &sb) == 0 || run((const char *[]){ "sh", "-c",
-	    "ls \"$0\" | grep -q .", store, NULL }, NULL) == 0)
+	    "marco", NULL }, out) != 1 || !logged(out, "open already") ||
+	    !logged("/mnt/marco/place/hello", "the home at nine") ||
+	    run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
+	    0 || stat("/mnt/marco", &sb) == 0 || !store_empty(store))
+		bad |= 1 << 6;
+	if (spoil() != 0 || run((const char *[]){ swmtool, "place", "open",
+	    PLACE_T, "--passwords", pf, "--store", store, HOUR, place,
+	    "backups", "marco", NULL }, out) != 1 ||
+	    !logged(out, "damaged: its chunk") ||
+	    stat("/mnt/marco", &sb) == 0 || !store_empty(store))
 		bad |= 1 << 3;
 	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
 	    "--passwords", badpf, place, "backups", "marco", NULL }, out) !=
@@ -622,9 +649,7 @@ legs(void)
 		    "--passwords", pf, "--store", small, HOUR, place,
 		    "backups", "marco", NULL }, out) != 1 ||
 		    !logged(out, "the store has no room") ||
-		    stat("/mnt/marco", &sb) == 0 || run((const char *[]){
-		    "sh", "-c", "ls \"$0\" | grep -q .", small, NULL }, NULL) ==
-		    0)
+		    stat("/mnt/marco", &sb) == 0 || !store_empty(small))
 			bad |= 1 << 5;
 		(void)umount(small);
 		(void)rmdir(small);
@@ -697,12 +722,10 @@ legs_net(int kind)
 	if (run(net_argv(av, "open", kind, acctf, where, path), out) != 0 ||
 	    !logged("/mnt/marco/place/hello", "the home at nine") ||
 	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||
-	    errno != EROFS)
+	    errno != EROFS || !store_empty(store))
 		bad |= 1 << 1;
 	if (run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
-	    0 || stat("/mnt/marco", &sb) == 0 ||
-	    run((const char *[]){ "sh", "-c", "ls \"$0\" | grep -q .", store,
-	    NULL }, NULL) == 0)
+	    0 || stat("/mnt/marco", &sb) == 0 || !store_empty(store))
 		bad |= 1 << 2;
 	if (kind == KEYS_PLACE_SMB && (run(net_argv(av, "list", kind,
 	    badacctf, where, path), out) != 1 || logged(out, HOUR)))
@@ -716,13 +739,15 @@ main(int argc, char **argv)
 	static const char *const	what[] = {
 		"list: the copy's hour, from the place and the password alone",
 		"open: restored, checked, the home's file at /mnt/marco/place, "
-		"read-only",
+		"read-only, its file in the store unlinked",
 		"close: unmounted, unmapped, the restored copy gone",
 		"damaged: a byte changed on the place, refused, the chunk "
 		"named, nothing left",
 		"refused: a wrong password; an hour with no copy",
 		"room: a store with no room for the copy, refused, nothing "
 		"written",
+		"beside: the copy at /mnt/marco/place beside an open; again "
+		"refused; close takes both; the store names nothing",
 	};
 	static const char *const	net[] = {
 		"list: the copy's hour, off the network target",
@@ -733,7 +758,8 @@ main(int argc, char **argv)
 	};
 	struct netplace	 np = { .pid = -1 };
 	int		 kind, k;
-	char		 self[PATH_MAX], exe[PATH_MAX], *bin;
+	char		 self[PATH_MAX], exe[PATH_MAX], oout[3 * PATH_MAX];
+	char		*bin;
 	const char	*strict;
 	pid_t		 pid, slow;
 	time_t		 t0 = 0;
@@ -861,6 +887,8 @@ clean:
 		(void)unlink(np.exp);
 		(void)unlink(vmlog);
 		(void)unlink(out);
+		(void)snprintf(oout, sizeof(oout), "%s.open", out);
+		(void)unlink(oout);
 		(void)rmdir(store);
 		fake_rm();
 		(void)rmdir(dir);

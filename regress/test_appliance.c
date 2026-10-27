@@ -3398,7 +3398,8 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open: a VM world, its one image at root",
 	"swmtool close: a node not open's removed alone, its mapping kept",
 	"swmtool points, open --point: the hour's point, read-only, closed",
-	"swmtool place: none; made on a disk, shown; again refused; adopted",
+	"swmtool place: none; made on a disk, shown; again refused; adopted; "
+	"open beside an open",
 };
 
 /*
@@ -3562,7 +3563,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
  * for a USB disk, a backups directory on it: the world has none, the
  * installer's; init makes it there and show says where; init again is
  * refused, the world has one; with the world's record gone (a
- * reinstall), init adopts the place's header, its copies kept.  The
+ * reinstall), init adopts the place's header, its copies kept; place
+ * open beside an open of the world reaches the place, the open kept.  The
  * place is a file, so not the boot disk.  No /dev/kvm: said, passed
  * over.  0, or -1.
  */
@@ -3625,6 +3627,28 @@ place_legs(const char *espdev, const char *pf,
 	    unlink(strcat(rec, name)) == 0 &&
 	    run_log("lp14", NULL, NULL, av) == 0 &&
 	    logged("lp14", "adopted, its copies kept");
+	/*
+	 * place open beside an open of the world (rescue's dead-box story):
+	 * past /mnt/marco to the place, which has no copy yet, the world's
+	 * open kept; close takes it all.
+	 */
+	{
+		struct stat	 sb;
+		char		*ao[] = { swmtool, (char *)"place",
+		    (char *)"open", (char *)"--tree", (char *)REGRESS_DIR "/..",
+		    (char *)"--vmlog", vlog, w_passwords, (char *)pf,
+		    (char *)"--store", (char *)store, (char *)"20261025T09Z",
+		    img, (char *)"backups", (char *)users[0], NULL };
+
+		ok = ok && open_run("lp15", espdev, pf, "open", users[0],
+		    passes[0], 0) == 0 &&
+		    run_log("lp16", NULL, NULL, ao) == 1 &&
+		    logged("lp16", "no copy of 20261025T09Z") &&
+		    stat("/mnt/marco/root/mark", &sb) == 0 &&
+		    stat("/mnt/marco/place", &sb) != 0 &&
+		    open_run("lp17", espdev, pf, "close", users[0], "",
+		    0) == 0 && stat("/mnt/marco", &sb) != 0;
+	}
 	(void)unlink(img);
 	(void)unlink(proto);
 	return (ok ? 0 : -1);
