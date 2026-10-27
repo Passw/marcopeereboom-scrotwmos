@@ -74,6 +74,8 @@
  * controller of its own: a backup place (doc/design-timemachine-place.md),
  * there from the boot, so the box authorizes it in its boot window.
  * --place-out: its controller there, the disk not in until a --plug.
+ * --place-slow: the place's disk throttled to 256 KB/s (qemu's own drive
+ * throttling), so a copy to it runs long enough to be cut or pulled.
  *
  * --plug, --unplug: the place's disk put in (QMP device_add) or pulled
  * (device_del) as a hand does on metal, the kernel told by a hot-plug.
@@ -761,7 +763,7 @@ main(int argc, char **argv)
 	int		 settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
-	int		 place_out = 0;
+	int		 place_out = 0, place_slow = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
 	const char	*tapif = NULL;
 	int		 nonic = 0;
@@ -869,6 +871,8 @@ main(int argc, char **argv)
 			place = arg_after(argc, argv, &i, "--place");
 		else if (strcmp(argv[i], "--place-out") == 0)
 			place_out = 1;
+		else if (strcmp(argv[i], "--place-slow") == 0)
+			place_slow = 1;
 		else if (strcmp(argv[i], "--plug") == 0 ||
 		    strcmp(argv[i], "--unplug") == 0 ||
 		    strcmp(argv[i], "--cut") == 0) {
@@ -985,6 +989,8 @@ main(int argc, char **argv)
 		else if ((steps[i].kind == STEP_PLUG ||
 		    steps[i].kind == STEP_UNPLUG) && place == NULL)
 			errx(2, "--plug and --unplug need --place");
+	if (place_slow && place == NULL)
+		errx(2, "--place-slow needs --place");
 	if (place_out && place == NULL)
 		errx(2, "--place-out needs --place");
 	if (mem == 0)
@@ -1112,7 +1118,8 @@ main(int argc, char **argv)
 	}
 	if (place != NULL) {
 		if (snprintf(placebuf, sizeof(placebuf),
-		    "file=%s,format=raw,if=none,id=place", place) >=
+		    "file=%s,format=raw,if=none,id=place%s", place,
+		    place_slow ? ",throttling.bps-total=262144" : "") >=
 		    (int)sizeof(placebuf))
 			errx(2, "place path too long");
 		qadd(qargv, &qn, (char *)"-drive");
