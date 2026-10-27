@@ -26,8 +26,9 @@
 # usr/local/bin/swm-wl, usr/local/bin/swm-vmm and usr/local/bin/vmm-gfx
 # are regular, executable and fully static ELF; no other file is an ELF
 # or has an execute bit; nothing is setuid or setgid, nor writable by the
-# group or others; a kernel image (PE or bzImage) is only under
-# usr/local/build/kernel/, the guests'; nothing is a device node, FIFO
+# group or others; no file is a kernel image (PE or bzImage), and
+# usr/local/build/ is empty, the world's kernel store's mount point (the
+# guests' kernels are the store's); nothing is a device node, FIFO
 # or socket; nothing is a link but, in an image, /init naming
 # usr/local/bin/swm-wl; a package holds only usr and etc at its top, as
 # the image takes it (no INSTALL or REMOVE for xbps to run); and no path
@@ -166,9 +167,16 @@ dom0_payload_why() {
 		return 1
 	fi
 
-	# A kernel image (PE, or a bzImage's HdrS at 0x202) is a guest's.
-	_dp_k=$(cd "$_dp_root" && find . -type f \
-	    ! -path './usr/local/build/kernel/*' -exec sh -c '
+	# The guests' kernels are the world's kernel store's, mounted over an
+	# empty usr/local/build/: none here, nor a kernel image anywhere (PE,
+	# or a bzImage's HdrS at 0x202).
+	_dp_b=$(cd "$_dp_root" && find ./usr/local/build -mindepth 1 \
+	    -print 2> /dev/null | head -1)
+	if [ -n "$_dp_b" ]; then
+		echo "a file under usr/local/build, the kernel store's: $_dp_b"
+		return 1
+	fi
+	_dp_k=$(cd "$_dp_root" && find . -type f -exec sh -c '
 	    for f; do
 		m=$(od -An -c -N2 "$f" | tr -d " \n")
 		# A file shorter than 0x206 holds no bzImage header;
@@ -177,7 +185,7 @@ dom0_payload_why() {
 		{ [ "$m" = MZ ] || [ "$h" = HdrS ]; } && printf "%s\n" "$f"
 	    done; true' _ {} + | head -1)
 	if [ -n "$_dp_k" ]; then
-		echo "a kernel image outside usr/local/build/kernel: $_dp_k"
+		echo "a kernel image in the dom0's tree: $_dp_k"
 		return 1
 	fi
 	return 0

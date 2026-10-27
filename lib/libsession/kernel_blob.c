@@ -159,7 +159,10 @@ read_index(int dfd, const char *dir, char *buf, size_t len, char *errbuf,
  * this only for a tree session_launcher_tree_root vouched for (root
  * owned, its marker not writable by others), so keys/ inside it inherits
  * that trust -- do not move keys/ to a less protected directory.  The
- * signature is the blob directory's, opened beneath it as the index is.
+ * blob directory is not trusted: on an appliance it is the world's kernel
+ * store, mounted over build/, which an offline writer with the world's
+ * credentials can change.  The signature is the blob directory's, opened
+ * beneath it as the index is.
  */
 static int
 verify_blob(const char *root, const char *flavor, int dfd, const char *dir,

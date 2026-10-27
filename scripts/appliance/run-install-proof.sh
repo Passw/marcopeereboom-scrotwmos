@@ -54,7 +54,8 @@
 #        DISK   the target disk file, made new (default: in the run's
 #               temporary directory, removed at the end)
 #        KEEP_DISK=1  keep the target disk; its path is said at the end
-#        DISK_GB its size (default 16)
+#        DISK_GB its size (default 24: swap is RAM-sized, and swmdata
+#                holds every world's images and kernel store)
 #        MIRROR the repo the installer fetches the worlds' packages from
 #               (default the installer's, repo-fastly.voidlinux.org)
 #        BASE   dom0 (default) or byol
@@ -75,7 +76,7 @@ MEDIA="${MEDIA:-$BUILD/install-media.img}"
 LIVE="${LIVE:-$(dirname "$MEDIA")/media/live}"
 OUTDIR="${1:-$BUILD/install-proof}"
 KEEP_DISK="${KEEP_DISK:-0}"
-DISK_GB="${DISK_GB:-16}"
+DISK_GB="${DISK_GB:-24}"
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 BASE="${BASE:-dom0}"

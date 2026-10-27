@@ -694,14 +694,13 @@ else
 	echo "    files: $_files"
 	fail "the screen initramfs is not the static swm-screen alone"
 fi
-_pb=$(mkvar PKG_BLOBS)
-if [ "$(for _b in $_pb; do basename "$_b"; done | grep '^Image-' | sort |
-    tr '\n' ' ')" = \
-    "Image-gfxvm-$_ver Image-guest-std-$_ver Image-netvm-$_ver Image-screen-$_ver Image-scrub-$_ver " ]; then
-	pass "the package carries five kernel blobs: gfxvm, guest-std, netvm, screen and scrub"
+_vf=$(mkvar VM_FLAVORS)
+if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \
+    "gfxvm gpu-fw guest-std nctx-mesa nctx-mesa-manifest netvm screen scrub " ]; then
+	pass "the release's VM kernels: the five kernels, nctx-mesa and its manifest, gpu-fw"
 else
-	echo "    $_pb"
-	fail "the package's kernel blobs are not gfxvm, guest-std, netvm, screen and scrub"
+	echo "    $_vf"
+	fail "the release's VM kernels are not the five kernels, nctx-mesa and its manifest, gpu-fw"
 fi
 
 
@@ -1832,35 +1831,34 @@ else
 	else
 		tail -3 "$WORK/pkg.log" | sed 's/^/    /'
 	fi
+	# The VM kernels are the world's kernel store's, not the package's:
+	# it carries an empty usr/local/build/, the store's mount point.
 	if [ -n "$_pkg" ] && zstd -dcq "$_pkg" | tar -tf - |
-	    grep -qx "./usr/local/build/kernel/$NCPIO" && zstd -dcq "$_pkg" |
-	    tar -tf - | grep -qx "./usr/local/build/kernel/$NMAN"; then
-		pass "the package carries the overlay and its manifest"
+	    grep -qx "./usr/local/build/" && ! zstd -dcq "$_pkg" |
+	    tar -tf - | grep -q "^\./usr/local/build/."; then
+		pass "the package carries no VM kernel, an empty build/"
 	else
-		fail "the package does not carry the overlay and its manifest"
+		fail "the package carries a VM kernel, or no build/"
 	fi
-	# The GSP firmware too, its gpu-fw line verified from the packed
-	# tree, its files NVIDIA's at the graft's version.
+	# The GSP firmware, its gpu-fw line verified, its files NVIDIA's
+	# at the graft's version.
 	_fv=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
 	_fw=gpu-fw-$_fv.cpio.zst
-	if [ -n "$_pkg" ] && zstd -dcq "$_pkg" | tar -tf - |
-	    grep -qx "./usr/local/build/kernel/$_fw" &&
-	    sh "$KV" gpu-fw "$OUT" > /dev/null 2>&1 &&
+	if sh "$KV" gpu-fw "$OUT" > /dev/null 2>&1 &&
 	    zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
 	    grep -qx "lib/firmware/nvidia/$_fv/gsp_ga10x\.bin"; then
-		pass "gpu-fw: the package carries the firmware, verified"
+		pass "gpu-fw: the firmware, verified"
 	else
-		fail "gpu-fw: the package does not carry the verified firmware"
+		fail "gpu-fw: the firmware does not verify"
 	fi
-	_img=$OUT/dom0root/usr/local/build/kernel
+	_img=$OUT/dom0root/usr/local/build
 	if [ -n "$_pkg" ] && (cd "$ROOT" && make "$OUT/dom0root.done") \
-	    > "$WORK/img.log" 2>&1 && cmp -s "$_img/$NCPIO" "$OUT/$NCPIO" &&
-	    cmp -s "$_img/$NMAN" "$OUT/$NMAN" &&
-	    sh "$KV" nctx-mesa "$_img" > /dev/null 2>&1; then
-		pass "the dom0 image the media boots carries them, verified"
+	    > "$WORK/img.log" 2>&1 && [ -d "$_img" ] &&
+	    [ -z "$(ls -A "$_img")" ]; then
+		pass "the dom0 image the media boots: build/ empty, the mount point"
 	else
 		tail -3 "$WORK/img.log" | sed 's/^/    /'
-		fail "the dom0 image does not carry the overlay, verified"
+		fail "the dom0 image's build/ is not there, or not empty"
 	fi
 fi
 

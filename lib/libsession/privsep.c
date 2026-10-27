@@ -3660,6 +3660,7 @@ monitor_disks_open(int sync_fd)
 	if (monitor_ndisks > 0) {
 		monitor_store_stamp();
 		(void)monitor_share_open();
+		(void)monitor_kernels_open();
 		(void)monitor_swap_open();
 	}
 }
@@ -3698,6 +3699,37 @@ monitor_image_map(const char *path, const uint8_t *key, size_t keylen,
 	}
 }
 
+/*
+ * One of the world's images up for the box's life: label's, in the store,
+ * mapped under key at the node .<what> into dc, its xfs mounted at dir
+ * with flags.  The caller wipes key.  0, or -1 said.
+ */
+static int
+monitor_image_up(const char *label, const uint8_t *key, size_t keylen,
+    const char *what, struct dmcrypt *dc, const char *dir,
+    unsigned long flags)
+{
+	char	path[SESSION_PATH_MAX], node[SESSION_PATH_MAX], err[128];
+
+	(void)snprintf(path, sizeof(path), "%s/%s", SESSION_IMAGE_ROOT, label);
+	(void)snprintf(node, sizeof(node), "%s/.%s", MONITOR_IMAGE_NODE_DIR,
+	    what);
+	if (monitor_node_dir(err, sizeof(err)) != 0 ||
+	    monitor_image_map(path, key, keylen, node, dc, what, err,
+	    sizeof(err)) != 0) {
+		warnx("monitor: %s", err);
+		return (-1);
+	}
+	(void)mkdir(dir, 0755);
+	if (mount(dc->node, dir, "xfs", flags, NULL) != 0) {
+		warn("monitor: mount the %s at %s", what, dir);
+		(void)dmcrypt_close(dc);
+		return (-1);
+	}
+	warnx("monitor: %s on", what);
+	return (0);
+}
+
 /* The world's share, up for the box's life (privsep.h). */
 static struct dmcrypt	monitor_share;
 static int		monitor_share_up;
@@ -3706,8 +3738,7 @@ int
 monitor_share_open(void)
 {
 	uint8_t	key[KEYS_SHARE_KEY_LEN];
-	char	label[SESSION_IMAGE_LABEL_MAX + 1], path[SESSION_PATH_MAX];
-	char	node[SESSION_PATH_MAX], err[128];
+	char	label[SESSION_IMAGE_LABEL_MAX + 1];
 	int	fd, rc;
 
 	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
@@ -3715,32 +3746,14 @@ monitor_share_open(void)
 		return (1);
 	rc = monitor_keys_share(fd, key, sizeof(key), label, sizeof(label));
 	(void)close(fd);
-	if (rc == 0) {
-		(void)snprintf(path, sizeof(path), "%s/%s",
-		    SESSION_IMAGE_ROOT, label);
-		(void)snprintf(node, sizeof(node), "%s/.share",
-		    MONITOR_IMAGE_NODE_DIR);
-		if (monitor_node_dir(err, sizeof(err)) != 0 ||
-		    monitor_image_map(path, key, sizeof(key), node,
-		    &monitor_share, "share", err, sizeof(err)) != 0) {
-			warnx("monitor: %s", err);
-			rc = -1;
-		}
-	} else if (rc < 0)
+	if (rc < 0)
 		warnx("monitor: the share's blob does not open");
+	else if (rc == 0 && monitor_image_up(label, key, sizeof(key), "share",
+	    &monitor_share, SESSION_SHARE_ROOT, MS_NOSUID | MS_NODEV) != 0)
+		rc = -1;
 	explicit_bzero(key, sizeof(key));	/* its last use */
-	if (rc != 0)
-		return (rc);
-	(void)mkdir(SESSION_SHARE_ROOT, 0755);
-	if (mount(monitor_share.node, SESSION_SHARE_ROOT, "xfs",
-	    MS_NOSUID | MS_NODEV, NULL) != 0) {
-		warn("monitor: mount the share at %s", SESSION_SHARE_ROOT);
-		(void)dmcrypt_close(&monitor_share);
-		return (-1);
-	}
-	monitor_share_up = 1;
-	warnx("monitor: share on");
-	return (0);
+	monitor_share_up = rc == 0;
+	return (rc);
 }
 
 void
@@ -3753,6 +3766,51 @@ monitor_share_close(void)
 	(void)dmcrypt_close(&monitor_share);
 	monitor_share_up = 0;
 	monitor_store_stamp();	/* its use moved the share's times */
+}
+
+/* The world's VM kernels, up for the box's life (privsep.h). */
+static struct dmcrypt	monitor_kernels;
+static char		monitor_kernels_dir[SESSION_PATH_MAX];
+
+int
+monitor_kernels_open(void)
+{
+	uint8_t	key[KEYS_DATA_KEY_LEN];
+	char	label[KEYS_BLOB_NAME_LEN + 1], tree[SESSION_PATH_MAX];
+	char	err[128];
+	int	rc;
+
+	if ((rc = monitor_keys_kernels(label, key, sizeof(key))) != 0)
+		return (rc);
+	if (session_launcher_tree(tree, sizeof(tree), NULL, err,
+	    sizeof(err)) != 0) {
+		warnx("monitor: the kernels: %s", err);
+		rc = -1;
+	} else if (snprintf(monitor_kernels_dir, sizeof(monitor_kernels_dir),
+	    "%s/build", tree) >= (int)sizeof(monitor_kernels_dir)) {
+		warnx("monitor: the kernels: %s/build: too long", tree);
+		rc = -1;
+	} else {
+		rc = monitor_image_up(label, key, sizeof(key), "kernels",
+		    &monitor_kernels, monitor_kernels_dir, MS_RDONLY |
+		    MS_NOSUID | MS_NODEV | MS_NOEXEC);
+	}
+	explicit_bzero(key, sizeof(key));	/* its last use */
+	if (rc != 0)
+		monitor_kernels_dir[0] = '\0';
+	return (rc);
+}
+
+void
+monitor_kernels_close(void)
+{
+	if (monitor_kernels_dir[0] == '\0')
+		return;
+	if (umount2(monitor_kernels_dir, 0) != 0)
+		warn("monitor: umount %s", monitor_kernels_dir);
+	(void)dmcrypt_close(&monitor_kernels);
+	monitor_kernels_dir[0] = '\0';
+	monitor_store_stamp();	/* its use moved the store's times */
 }
 
 /* The world's swap, up for the box's life (privsep.h). */
@@ -7860,6 +7918,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 */
 	sync();
 	monitor_swap_close();
+	monitor_kernels_close();
 	monitor_share_close();
 	while (monitor_ndisks > 0) {
 		monitor_ndisks--;

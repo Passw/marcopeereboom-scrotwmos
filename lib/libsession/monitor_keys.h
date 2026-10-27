@@ -133,6 +133,15 @@ int	monitor_keys_share(int storefd, uint8_t *key, size_t keylen,
  */
 int	monitor_keys_swap(int storefd, uint8_t *key, size_t keylen);
 
+/*
+ * The world's kernel store (KEYS_BLOB_KERNELS): its image's name in the
+ * store, derived from the held master (KEYS_BLOB_NAME_LEN + 1 bytes),
+ * and its key as a root's, keys_data_key of that name (KEYS_DATA_KEY_LEN
+ * bytes).  0 on success; 1 when no master is held (no world); -1 on bad
+ * args.  Caller wipes key.
+ */
+int	monitor_keys_kernels(char *name, uint8_t *key, size_t keylen);
+
 /* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 

@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/scripts/appliance/dom0-payload.sh"
 
-PLAN=33
+PLAN=34
 PKG=${1:-}
 [ -z "$PKG" ] || [ ! -f "$PKG" ] ||
     PKG="$(cd "$(dirname "$PKG")" && pwd)/$(basename "$PKG")"
@@ -57,12 +57,10 @@ good() {
 	install -D -m 0755 "$WORK/static" "$1/usr/local/bin/swm-vmm"
 	install -D -m 0755 "$WORK/static" "$1/usr/local/bin/vmm-gfx"
 	install -D -m 0644 /dev/null "$1/etc/scrotwmos/dom0.conf"
-	mkdir -p "$1/usr/local/scripts" "$1/usr/local/build/kernel"
+	# build/ empty: the world's kernel store mounts over it.
+	mkdir -p "$1/usr/local/scripts" "$1/usr/local/build"
 	# A script with no execute bit is data: nothing on the dom0 runs it.
 	printf '#!/bin/sh\n' > "$1/usr/local/scripts/kernel-verify.sh"
-	# A guest's kernel: MZ, and HdrS at 0x202.
-	{ printf 'MZ'; head -c 512 /dev/zero; printf 'HdrS'; } \
-	    > "$1/usr/local/build/kernel/Image-guest-std"
 	[ "$2" = image ] && ln -s usr/local/bin/swm-wl "$1/init"
 	return 0
 }
@@ -138,19 +136,23 @@ good "$T" package; ln -s /bin/sh "$T/usr/local/bin/sh"
 refused "a link in the package" package 'link in the package.*bin/sh'
 good "$T" image; ln -sf /bin/sh "$T/init"
 refused "an /init naming anything but swm-wl" image 'links other than'
-good "$T" package
-cp "$T/usr/local/build/kernel/Image-guest-std" "$T/etc/scrotwmos/vmlinuz"
-refused "a kernel image outside the guests'" package \
-    'kernel image outside.*vmlinuz'
+# A guest's kernel: MZ, and HdrS at 0x202.
+good "$T" package; { printf 'MZ'; head -c 512 /dev/zero; printf 'HdrS'; } \
+    > "$T/etc/scrotwmos/vmlinuz"
+refused "a kernel image in the tree" package \
+    'kernel image in the dom0.s tree.*vmlinuz'
+good "$T" package; printf 'x' > "$T/usr/local/build/index"
+refused "a file under usr/local/build, the kernel store's" package \
+    'under usr/local/build.*index'
 # Each detector alone: a PE with no bzImage header, and a bzImage header
 # with no MZ at 0 (a plain bzImage's boot sector is not MZ).
 good "$T" package; { printf 'MZ'; head -c 600 /dev/zero; } \
     > "$T/etc/scrotwmos/pe"
-refused "a PE (MZ) alone" package 'kernel image outside.*pe'
+refused "a PE (MZ) alone" package 'kernel image in the dom0.s tree.*pe'
 good "$T" package; { head -c 514 /dev/zero; printf 'HdrS'; } \
     > "$T/etc/scrotwmos/bz"
 refused "a bzImage header (HdrS at 0x202) alone" package \
-    'kernel image outside.*bz'
+    'kernel image in the dom0.s tree.*bz'
 
 # A name with a newline: a directory "swm-vmm<newline>." holding a
 # program whose path spells two of the three's: the newline rule refuses

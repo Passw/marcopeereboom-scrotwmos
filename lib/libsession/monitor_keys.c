@@ -394,6 +394,19 @@ monitor_keys_swap(int storefd, uint8_t *key, size_t keylen)
 	return (rv);
 }
 
+int
+monitor_keys_kernels(char *name, uint8_t *key, size_t keylen)
+{
+	if (name == NULL || key == NULL || keylen != KEYS_DATA_KEY_LEN)
+		return (-1);
+	if (!monitor_keys_have())
+		return (1);
+	if (keys_blob_name(ms->master, KEYS_BLOB_KERNELS, NULL, name) != 0 ||
+	    keys_data_key(ms->master, name, key) != 0)
+		return (-1);
+	return (0);
+}
+
 void
 monitor_keys_clear(void)
 {

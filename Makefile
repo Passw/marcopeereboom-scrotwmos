@@ -2047,9 +2047,10 @@ PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
 PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
-# The VM kernels and archives, each a line of the kernel index: what the
-# package carries, and the release's kernels/ ($(REL)/kernels).  VM_LINES
-# prints the first line of each, as the launcher takes it.
+# The VM kernels and archives, each a line of the kernel index: the
+# release's kernels/ ($(REL)/kernels), which swmtool lays in each world's
+# kernel store; the package carries none.  VM_LINES prints the first line
+# of each, as the launcher takes it.
 VM_FLAVORS = guest-std netvm scrub screen gfxvm nctx-mesa nctx-mesa-manifest \
 	gpu-fw
 VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,scrub) \
@@ -2058,8 +2059,6 @@ VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,scrub) \
 VM_LINES = awk -v f='$(VM_FLAVORS)' 'BEGIN { n = split(f, a, " "); \
 	for (i = 1; i <= n; i++) w[a[i]] = 1 } ($$1 in w) && !s[$$1]++' \
 	$(KOUT)/index
-PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell $(VM_LINES) \
-	2>/dev/null | cut -d' ' -f4))
 PKG_KT = $(PKG_STAGE)/usr/local
 # The bar font: terminus-font's .xbps, downloaded once (into a private
 # root, so xbps writes its metadata there and uses only the musl repos
@@ -2085,16 +2084,11 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
-$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(VM_KDONE) \
+$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) \
     $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
-	@[ $(words $(PKG_BLOBS)) -eq 8 ] || { echo "pkg: no guest-std, netvm," \
-	    "scrub, screen and gfxvm blobs, no nctx-mesa and its manifest," \
-	    "or no gpu-fw," \
-	    "in $(BUILDDIR)/kernel (make kernel nctx-mesa gpu-fw)" >&2; \
-	    exit 1; }
 	rm -rf $(PKG_STAGE)
 	install -D -m 0755 $(MUSL_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
@@ -2106,15 +2100,8 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(VM_KDONE) \
 	    $(PKG_KT)/scripts/kernel-verify.sh
 	install -D -m 0644 kernel/keys/kernel.pub \
 	    $(PKG_KT)/kernel/keys/kernel.pub
-	for f in index index.sig $(notdir $(PKG_BLOBS)); do \
-		install -D -m 0644 $(BUILDDIR)/kernel/$$f \
-		    $(PKG_KT)/build/kernel/$$f || exit 1; \
-	done
-	for f in $(VM_FLAVORS); do \
-		sh $(PKG_KT)/scripts/kernel-verify.sh $$f \
-		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
-		    "packed $$f tree does not verify" >&2; exit 1; }; \
-	done
+# build/, empty: the world's kernel store mounts over it (the monitor).
+	install -d -m 0755 $(PKG_KT)/build
 # The bar font's files, from the kept .xbps.
 	zstd -dcq $(FONT_XBPS) | \
 	    tar -C $(PKG_STAGE) -xf - ./usr/share/fonts/terminus

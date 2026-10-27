@@ -183,15 +183,16 @@ EOS
 
 # <log> <session> <isolation>: why the session is not what its slot says,
 # or nothing.  A vm: the launcher gave the VMM the decrypted image as its
-# disk and the packaged guest-std blob it verified, the guest answered the
-# bus, and the guest rooted on that disk.  A container: none of those lines.
+# disk and the guest-std blob it verified from the world's kernel store
+# (named by its digest), the guest answered the bus, and the guest rooted
+# on that disk.  A container: none of those lines.
 iso_why() {
 	case $3 in
 	vm)
 		if ! grep -aq "session $2: disk (encrypted image) " "$1"; then
 			echo "vm $2: its disk is not the mapped image"
-		elif ! grep -aqE "session $2: kernel /usr/local/build/kernel/Image-guest-std-[^ ]+ [0-9]+ bytes sha256=[0-9a-f]{64} \(signed blob\)" "$1"; then
-			echo "vm $2: not the packaged, verified guest-std blob"
+		elif ! grep -aqE "session $2: kernel /usr/local/build/kernel/([0-9a-f]{64}) [0-9]+ bytes sha256=\1 \(signed blob\)" "$1"; then
+			echo "vm $2: not the store's verified guest-std blob"
 		elif ! grep -aq "session $2: handshake ok" "$1"; then
 			echo "vm $2: the guest never answered the bus"
 		elif ! grep -aq "guest-std $2 root on /dev/vda" "$1"; then
@@ -719,6 +720,11 @@ boot_world() {
 		elif [ "$_u" != decoy ] && [ "$_sw" = 0 ]; then
 			_why="swap not on"
 		fi
+	fi
+	# The world's VM kernels: its kernel store, mounted once.
+	if [ -z "$_why" ] && [ "$(tr -d '\r' < "$_log" |
+	    grep -ac "monitor: kernels on$")" != 1 ]; then
+		_why="the kernel store is not mounted once"
 	fi
 	# The share: ab's alone, mounted once by its monitor; no other world
 	# mounts one.  vm3, an ab session not in it, has no route to it: its

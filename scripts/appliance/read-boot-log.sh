@@ -109,6 +109,8 @@ done
 
 mount -o ro "$P1" "$W/esp"
 "$TOOL" "$W/esp" "$USER_" "$W/disk.key" ${READ_HOME:+"$W/home.key"}
+[ -z "${READ_KERNELS:-}" ] ||
+    "$TOOL" -k "$W/esp" "$USER_" "$W/kern.key" "$W/kern.name"
 # The home's name is random: the slot's own config names it, and only a
 # name as the installer makes them (32 hex) is taken.  The world's own
 # session's home (session_default), not a session added to the world.
@@ -129,6 +131,7 @@ shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
 mount -o ro,norecovery,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP" \
     "$W/swm"
 mkdir -p "$OUTDIR"
+chown "${SUDO_USER:-root}" "$OUTDIR" 2>/dev/null || true
 # The image store's times (one time): the store's
 # own and each image's access and modify, in seconds, no link followed.
 # The names are random, and every world holding the disk key sees them.

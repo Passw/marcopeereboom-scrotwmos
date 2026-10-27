@@ -661,6 +661,7 @@ main(void)
 	uint8_t	zero[KEYS_DISK_KEY_LEN];
 	uint8_t	blob[KEYS_HANDOFF_LEN], nohome[KEYS_HANDOFF_LEN];
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
+	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
 	const char	*fos;
 
 	printf("=== monitor_keys ===\n");
@@ -702,6 +703,15 @@ main(void)
 	/* Wrong outlen refused. */
 	check(monitor_keys_session_key("work", got, sizeof(got) - 1) == -1,
 	    "session_key refuses wrong outlen");
+
+	/* The kernel store: its name and its key, as swmtool makes them. */
+	check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, kwant) == 0 &&
+	    monitor_keys_kernels(kname, got, sizeof(got)) == 0 &&
+	    strcmp(kname, kwant) == 0, "kernels: the name keys_blob_name's");
+	check(keys_data_key(master, kwant, want) == 0 && eq(got, want,
+	    sizeof(got)), "kernels: the key keys_data_key of the name");
+	check(monitor_keys_kernels(kname, got, sizeof(got) - 1) == -1,
+	    "kernels: a wrong keylen refused");
 
 	/* Screen verify: right vs wrong password. */
 	check(monitor_keys_screen_verify("hunter2") == 0,
@@ -764,6 +774,8 @@ main(void)
 	check(monitor_keys_have() == 0, "cleared");
 	check(monitor_keys_session_key("work", got, sizeof(got)) == -1,
 	    "session_key fails after clear");
+	check(monitor_keys_kernels(kname, got, sizeof(got)) == 1,
+	    "kernels: no world held, 1");
 	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
 	    "home_key fails after clear");
 

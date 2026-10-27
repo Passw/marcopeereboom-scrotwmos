@@ -149,6 +149,17 @@ int	monitor_swap_open(void);
 void	monitor_swap_close(void);
 
 /*
+ * The world's VM kernels (privsep.c), the monitor's at boot: its kernel
+ * store (monitor_keys_kernels) mapped and mounted xfs read-only, nosuid,
+ * nodev and noexec over the launcher's tree's build/, so the launcher
+ * reads build/kernel from it.  0 mounted, 1 no world held (the tree's
+ * own build/ stays), -1 failed (nothing left: no VM starts).
+ * monitor_kernels_close unmounts and unmaps it.
+ */
+int	monitor_kernels_open(void);
+void	monitor_kernels_close(void);
+
+/*
  * dom0_net = dhcp in dom0.conf (default none): the root monitor takes a
  * wired address itself (net_dhcp; only in a build with SWM_DOM0_DHCP, and
  * only as PID 1).
