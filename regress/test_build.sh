@@ -554,11 +554,12 @@ fi
 # kernel/scrub.fragment turns off read back off, beside what it rests on
 # read back on; its initramfs one file, /init, the static swm-scrub as
 # it ships, with no test backend in it; and the package's three kernel
-# blobs.  The guest's Mesa overlay indexes and packs files of its own
-# (nctx-mesa), and so does the GSP firmware (gpu-fw), each held by its
-# own cases: these read the kernels' alone.  The make kernel above has
-# made it.
-if [ "$(awk '$1 !~ /^nctx-mesa/ && $1 != "gpu-fw" { print $1 }' \
+# blobs.  The index holds lines of others too: the Mesa overlay's
+# (nctx-mesa), the GSP firmware's (gpu-fw), each held by its own cases,
+# and the host's and the installer's kernels once make kernel-host or
+# make install-media ran in the tree: these read the five VM flavors'
+# alone.  The make kernel above has made it.
+if [ "$(awk '$1 ~ /^(guest-std|netvm|scrub|gfxvm|screen)$/ { print $1 }' \
     "$OUT/index" | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
     "gfxvm:1 guest-std:1 netvm:1 screen:1 scrub:1 " ]
 then
