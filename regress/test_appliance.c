@@ -3436,8 +3436,9 @@ point_run(const char *log, const char *espdev, const char *pf,
  * the point holds the home before it.  swmtool points lists the hour;
  * open --point mounts the point read-only at /mnt/marco/point without
  * the file, the home with it, and a write to the point is refused; close
- * takes it down with the rest.  An hour with no point opens nothing; a
- * word not an hour is refused.  The point removed after.  0, or -1.
+ * takes it down with the rest.  An hour with no point opens nothing and
+ * says so; a word not an hour is refused.  The point removed after.  0,
+ * or -1.
  */
 /* A file's bytes summed (FNV-1a): the same bytes, the same sum. */
 static int
@@ -3504,7 +3505,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    open_run("lp4", espdev, pf, "close", users[0], "", 0) == 0 &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
 	ok = ok && point_run("lp5", espdev, pf, "20000101T00Z", users[0],
-	    0) == 1 && stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
+	    0) == 1 && logged("lp5", "no point at 20000101T00Z") &&
+	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
 	ok = ok && point_run("lp6", espdev, pf, "today", users[0], 0) == 2 &&
 	    logged("lp6", "not an hour");
 	/*

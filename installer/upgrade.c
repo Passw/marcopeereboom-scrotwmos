@@ -4036,7 +4036,11 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 		 */
 		fd = pt ? point_clone(in->sfd, img) : openat(in->sfd, img,
 		    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
-		if (mkdir(d, 0755) != 0 || fd < 0 ||
+		if (pt && fd < 0 && errno == ENOENT) {
+			warnx("open: no point at %s: swmtool points lists them",
+			    in->pt);
+			rc = 1;
+		} else if (mkdir(d, 0755) != 0 || fd < 0 ||
 		    dmcrypt_open(fd, in->keys + (k ? KEYS_DATA_KEY_LEN : 0),
 		    KEYS_DATA_KEY_LEN, DMCRYPT_LUKS2_OFFSET_SECTORS, n,
 		    DMCRYPT_OPEN_PREFIX, &dc) != 0 || mount(n, d, "xfs",
@@ -4754,6 +4758,9 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		    "btrfs or ext4)", place_probe_lack(r.flags));
 	else if (rc == BACKUP_LOCKED)
 		warnx("place: another writer holds it");
+	else if (rc == BACKUP_BAD && at->kind == KEYS_PLACE_SMB)
+		warnx("place: the share's account, password or path has a "
+		    "comma: the SMB mount takes none");
 	else
 		warnx("place: the backup VM answers %d to its mount", rc);
 	backup_vm_kill(vm);

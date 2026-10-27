@@ -32,6 +32,15 @@
  *   damaged  one byte of the copy changed on the place: refused, the
  *            chunk named, nothing left in the store or /mnt
  *   refused  a wrong password; an hour with no copy
+ *   beside   the copy beside an open's /mnt/marco; a second refused
+ *   uuid     a disk of two file systems: refused, then by --uuid
+ *   tap      --tap of no tap refused, none made; an SMB password with a
+ *            comma refused, said why
+ *
+ * Beside them: the VMM's identity (BACKUP_UID alone); --tree a TEST
+ * build's, never the environment's; and a fake VM that beats forever,
+ * which place list outlasts only to its job's end (PLACE_TOOL_SLOW=0
+ * passes that one over: it takes minutes).
  *
  * Then the same copy on an NFS and an SMB target (regress/netplace.h's
  * server on this test's own network; make -C regress netplace-vm), and
@@ -612,8 +621,8 @@ tap_keep(const char *name, int up)
 
 /*
  * --tap: a name with no tap refused before any VM, and no tap made of it;
- * one there and up taken; --ip outside the VMs' client block refused.
- * 0, or -1.
+ * --ip outside the VMs' client block refused; an SMB account's password
+ * with a comma refused, said why.  0, or -1.
  */
 static int
 tap_legs(void)
@@ -644,8 +653,8 @@ tap_legs(void)
 	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
 	    "--passwords", pf, "--tap", tap, "--ip", TAP_IP, "--account", acct,
 	    "smb://u@100.126.0.1/share", "p", "marco", NULL }, out) != 1 ||
-	    logged(out, "no such tap")) {
-		printf("    --tap %s: there and up, refused\n", tap);
+	    !logged(out, "has a comma")) {
+		printf("    a comma in the share's password: not said\n");
 		ok = 0;
 	}
 	(void)tap_keep(tap, 0);
@@ -967,7 +976,7 @@ main(int argc, char **argv)
 	for (i = 0; i < sizeof(what) / sizeof(what[0]); i++)
 		check((WEXITSTATUS(st) & (1 << i)) == 0, what[i]);
 	check(tap_legs() == 0, "tap: one not there refused, none made; an "
-	    "--ip outside 100.64/10 refused; one there taken");
+	    "--ip outside 100.64/10 refused; a comma in the password said");
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
 		printf("  SKIP: no NFS and Samba server VM (make -C regress "
