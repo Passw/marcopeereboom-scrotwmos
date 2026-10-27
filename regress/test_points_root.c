@@ -21,7 +21,8 @@
  * point child's work run on it: a point taken; an unchanged hour skipped;
  * an hour that has its point kept as it was; the points mapped read-only
  * and mounted clean, each with the home as it was; the thinning; a child
- * killed in its suspend, the home resumed after by name.  Root, mkfs.xfs
+ * killed in its suspend, the home resumed after by name; at the end no
+ * mapping, mount or loop left.  Root, mkfs.xfs
  * and the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in check-root).  The
  * mounts are under this binary's directory, never /tmp.
  */
@@ -111,6 +112,18 @@ loop_on(const char *path, char *dev, size_t len)
 	}
 	(void)close(ffd);
 	return (lfd);
+}
+
+/* 1 when /dev/loop<nr> has no file behind it (nr -1: none was made). */
+static int
+loop_gone(int nr)
+{
+	char		p[64];
+	struct stat	st;
+
+	(void)snprintf(p, sizeof(p), "/sys/block/loop%d/loop/backing_file",
+	    nr);
+	return (nr < 0 || stat(p, &st) != 0);
 }
 
 static int
@@ -204,6 +217,7 @@ main(int argc, char **argv)
 	const char			*strict;
 	pid_t				pid;
 	int				lfd = -1, sfd = -1, fd, st, rc;
+	int				lnr = -1, hloop = -1, store_on = 0;
 
 	(void)argc;
 	printf("a home's point, for real:\n");
@@ -237,11 +251,13 @@ main(int argc, char **argv)
 	mk[0] = "mkfs.xfs"; mk[1] = "-q"; mk[2] = "-f"; mk[3] = "-m";
 	mk[4] = "reflink=1"; mk[5] = simg; mk[6] = NULL;
 	if (run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
+	    sscanf(ldev, "/dev/loop%d", &lnr) != 1 ||
 	    mount(ldev, store, "xfs", 0, NULL) != 0) {
 		printf("  SKIP: no XFS with reflink on a loop here\n");
 		skipped++;
 		goto clean;
 	}
+	store_on = 1;
 	sfd = open(store, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (sfd < 0 || (fd = openat(sfd, "home", O_RDWR | O_CREAT | O_EXCL |
 	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, 512LL << 20) != 0) {
@@ -330,16 +346,35 @@ main(int argc, char **argv)
 	    "a write not yet on the image: synced first, a point taken");
 	check(umount(home) == 0 && dmcrypt_mounted(hnode) == 0,
 	    "mounted: unmounted, not so again");
+	/*
+	 * The node closed before the mapping: one held defers the dm
+	 * remove, the mapping holds the home's loop, and the loop holds
+	 * store/home, so the store would not unmount.
+	 */
+	(void)close(devfd);
+	devfd = -1;
+	hloop = dc.loop_nr;
 	(void)dmcrypt_close(&dc);
+	(void)close(sfd);
+	sfd = -1;
+	check(loop_gone(hloop), "the end: the home's loop gone");
+	store_on = umount(store) != 0;
+	check(!store_on, "the end: the store unmounted");
 clean:
+	if (devfd >= 0)
+		(void)close(devfd);
 	if (sfd >= 0)
 		(void)close(sfd);
 	(void)umount(pt);
 	(void)umount(home);
-	(void)umount(store);
+	if (store_on)
+		(void)umount(store);
 	if (lfd >= 0) {
 		(void)ioctl(lfd, LOOP_CLR_FD, 0);
 		(void)close(lfd);
+		if (hloop >= 0 && !store_on)
+			check(loop_gone(lnr), "the end: the store's loop "
+			    "gone");
 	}
 	(void)unlink(simg);
 	(void)rmdir(pt);
