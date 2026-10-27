@@ -239,8 +239,13 @@ test_record(void)
 	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
 	    "record: a kind not one, refused, nothing out");
 	(void)keys_place_rec_build(&r, buf);
-	memset(buf + 8, 'a', KEYS_PLACE_ADDR_MAX);
-	check(keys_place_rec_parse(buf, &s) == -1,
+	buf[12] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
+	    "record: its zero word not zero, refused");
+	/* The address at 16, the flags and the zero word before it intact. */
+	(void)keys_place_rec_build(&r, buf);
+	memset(buf + 16, 'a', KEYS_PLACE_ADDR_MAX);
+	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
 	    "record: an address with no NUL, refused");
 	memset(r.addr, 'a', sizeof(r.addr) - 1);
 	r.addr[sizeof(r.addr) - 1] = '\0';
