@@ -609,6 +609,7 @@ boot_world() {
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
 	    --settle 12 ${_pd:+--usb-kbd} ${_pd:+--gpu2} \
+	    --key esc \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
@@ -658,6 +659,15 @@ boot_world() {
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
 	[ -n "$_why" ] || _why=$(fw_why "$_log")
+	# QEMU's display GPU has no native context: the screen VM's band,
+	# alone, which the Esc after the boot continued (a band has the
+	# keys, the lock key's too).
+	[ -n "$_why" ] || [ "$(tr -d '\r' < "$_log" |
+	    grep -aE 'init: alert #[0-9A-F]{8}\.[0-9A-F]{8} .*raised$' |
+	    grep -avc '#08030008\.')" = 0 ] ||
+	    _why="a band other than the screen VM's: $(tr -d '\r' < "$_log" |
+	    grep -aE 'init: alert #.*raised$' | grep -av '#08030008\.' |
+	    head -1)"
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
 	    _why=$(panel_why "$_log" "$OUTDIR/$_u")

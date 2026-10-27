@@ -6948,11 +6948,12 @@ main(int argc, char **argv)
 		n = appliance_esp_mib(&b.app);
 		b.app.media.imagelen = save;
 		/*
-		 * Four slots of 300 MiB, and a quarter again: no less, and
-		 * no more than the configs, keys and keys.wrap add (a MiB).
+		 * Four slots of 300 MiB, a quarter again, and one image more
+		 * for the stamp's copy: no less, and no more than the
+		 * configs, keys and keys.wrap add (a MiB).
 		 */
-		if (n > APPLIANCE_ESP_MIN_MIB && n >= 4 * 300 * 5 / 4 &&
-		    n <= 4 * 300 * 5 / 4 + 2)
+		if (n > APPLIANCE_ESP_MIN_MIB && n >= 4 * 300 * 5 / 4 + 300 &&
+		    n <= 4 * 300 * 5 / 4 + 300 + 2)
 			PASS();
 		else
 			FAILM("out of its bounds");

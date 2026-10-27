@@ -113,7 +113,7 @@ boot_leg() {
 	cp "$OVMF_VARS" "$W/vars.fd"
 	rm -f "$W/target.img"
 	truncate -s "${DISK_GB}G" "$W/target.img"
-	timeout 300 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host \
+	timeout 900 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host \
 	    -smp 2 -m 2G \
 	    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
 	    -drive if=pflash,format=raw,file="$W/vars.fd" \
@@ -134,9 +134,11 @@ boot_leg() {
 			_why="qemu exited before INSTALL FAILED"
 			return
 		fi
-		if [ "$_t" -ge 180 ]; then
+		# no-repo seals and writes every slot's image (four of 229
+		# MB) before the fill fails, which takes minutes.
+		if [ "$_t" -ge 600 ]; then
 			stop
-			_why="no INSTALL FAILED in 3 minutes"
+			_why="no INSTALL FAILED in 10 minutes"
 			return
 		fi
 		sleep 2

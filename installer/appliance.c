@@ -998,7 +998,10 @@ appliance_passwords(struct appliance *a, const char *file, int batch)
  * The ESP for a stub of stub bytes and nslot slots, each with a signed
  * image of image bytes and its config sealed, and nworld worlds, each with
  * its disk and home keys sealed, and keys.wrap: a quarter again for the
- * filesystem, in MiB rounded up, and never under APPLIANCE_ESP_MIN_MIB.
+ * filesystem, and room for one more image, since every stamp of the ESP
+ * writes each file again through a copy beside it (provision_stamp_tree)
+ * and an image is the largest; in MiB rounded up, and never under
+ * APPLIANCE_ESP_MIN_MIB.
  */
 static unsigned long
 esp_mib(unsigned long long stub, unsigned long long image,
@@ -1009,7 +1012,7 @@ esp_mib(unsigned long long stub, unsigned long long image,
 	b = stub + nslot * (image + KEYS_CONFIG_MAX + 2 * KEYS_BLOB_OVERHEAD) +
 	    nworld * 2 * (KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD) +
 	    KEYS_WRAP_WIRE_LEN + (fw != 0 ? fw + KEYS_BLOB_OVERHEAD : 0);
-	b = (b + b / 4 + (1ULL << 20) - 1) >> 20;
+	b = (b + b / 4 + image + KEYS_BLOB_OVERHEAD + (1ULL << 20) - 1) >> 20;
 	return (b < APPLIANCE_ESP_MIN_MIB ? APPLIANCE_ESP_MIN_MIB :
 	    (unsigned long)b);
 }
