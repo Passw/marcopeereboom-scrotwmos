@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=91
+PLAN=95
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -384,6 +384,57 @@ elif ! grep -qaF "$MARK" "$AOUT/scrotwmd" &&
 	pass "this tree's agent is its own, not the second tree's"
 else
 	fail "this tree took the second tree's agent"
+fi
+
+# ── The swmtool the build ships ──────────────────────────────────────
+
+# One static binary, the media's and the release's (make swmtool-static,
+# in the musl root): no interpreter and no DT_NEEDED; it runs from a
+# root that holds it alone and /dev/null, no loader and no library; and the
+# plan suite passes on it, the byol password's $6$ hash musl's crypt(3).
+# Its device table is the host kernel's build (FWMAP_REQUIRE).
+STOOL=$(mkvar SWMTOOL_STATIC)
+if [ ! -s "$OUT/obj/host/modules.builtin.modinfo" ]; then
+	skip_note "no host kernel build for swmtool's table (make kernel-host)" 4
+elif ! (cd "$ROOT" && make RELEASE_KEY=test swmtool-static) \
+    > "$WORK/stool.log" 2>&1 || [ ! -x "$STOOL" ]; then
+	tail -3 "$WORK/stool.log" | sed 's/^/    /'
+	fail "make swmtool-static failed"
+	skip_note "no static swmtool to read" 3
+else
+	pass "make swmtool-static makes $STOOL"
+	_i=$(readelf -l "$STOOL" 2> /dev/null | grep -c INTERP)
+	_n=$(readelf -d "$STOOL" 2> /dev/null | grep -c NEEDED)
+	if readelf -h "$STOOL" > /dev/null 2>&1 && [ "$_i" -eq 0 ] &&
+	    [ "$_n" -eq 0 ]; then
+		pass "swmtool is static: no interpreter, no DT_NEEDED"
+	else
+		fail "swmtool is not static (INTERP $_i, DT_NEEDED $_n)"
+	fi
+	# Its one file, and /dev/null, which swmtool opens first: the
+	# host's bound in a mount namespace of the run's own (WORK may be
+	# nodev), gone with it.
+	mkdir -p "$WORK/bare/dev"
+	cp "$STOOL" "$WORK/bare/swmtool"
+	: > "$WORK/bare/dev/null"
+	sudo -n unshare -m sh -c 'mount --bind /dev/null "$1/dev/null" &&
+	    exec chroot --userspec="$2" "$1" /swmtool' sh "$WORK/bare" \
+	    "$(id -u):$(id -g)" > "$WORK/bare.log" 2>&1
+	if [ "$(find "$WORK/bare" -type f -size +0)" = \
+	    "$WORK/bare/swmtool" ] &&
+	    grep -q '^usage: swmtool survey' "$WORK/bare.log"; then
+		pass "swmtool runs in a root that holds it alone"
+	else
+		sed 's/^/    /' "$WORK/bare.log"
+		fail "swmtool did not run in a root that holds it alone"
+	fi
+	if sh "$ROOT/regress/test_plan_gen.sh" "$STOOL" \
+	    > "$WORK/stool-plan.log" 2>&1; then
+		pass "the plan suite passes on the static swmtool"
+	else
+		grep 'FAIL' "$WORK/stool-plan.log" | sed 's/^/    /'
+		fail "the plan suite fails on the static swmtool"
+	fi
 fi
 
 # ── The Mesa for a guest (doc/design-vm-guest-gpu.md) ────────────────

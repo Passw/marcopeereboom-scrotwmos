@@ -54,10 +54,10 @@
 /* The worlds a wizard's dom0 always has: ask_worlds asks an A/B first. */
 #define WIZARD_DOM0_WORLDS_MIN	1
 /*
- * The longest secret asked for: what crypt(3) takes (libxcrypt's
- * CRYPT_MAX_PASSPHRASE_SIZE, less its NUL); a longer line is refused.
+ * The longest secret asked for: what musl's crypt(3) takes for a $6$
+ * (SHA-512) hash, every secret held to it; a longer line is refused.
  */
-#define ASK_SECRET_MAX	511
+#define ASK_SECRET_MAX	256
 /* A prompt built of a list, the package sets' (ask_sets). */
 #define ASK_PROMPT_MAX	512
 

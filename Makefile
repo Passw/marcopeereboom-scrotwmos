@@ -1698,6 +1698,38 @@ $(BUILDDIR)/agent/scrotwmd-swap: $(MUSL_AGENT_SWAP)
 	objcopy --strip-all $< $@
 agent-swap: $(BUILDDIR)/agent/scrotwmd-swap
 
+# The swmtool the build ships, the media's and the release's (the
+# worlds' repo, rescue's): one static binary that runs wherever it is
+# copied, no library beside it.  Linked in the musl root, crypt(3) in
+# musl's libc, its libkeys the root's; it needs no prefix.  The root
+# sees this tree read-only at /scrotwmos, the host kernel's build in it
+# (the device table, FWMAP_REQUIRE), but not the key directory: the keys
+# release.mk reads from it here are given to the make inside, which
+# keeps its own stamp of them and relinks only what changed.  Held to a
+# dom0 binary's checks (static, W^X), then copied out when its bytes
+# change.
+include lib/libkeys/release.mk
+SWMTOOL_STATIC = $(BUILDDIR)/static/swmtool
+MUSL_SWMTOOL = $(MUSLTREE)/installer/swmtool
+SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
+	make -C installer BUILDDIR=$(MUSL_TBD) LDFLAGS=-static-pie \
+	    FWMAP_REQUIRE=1 \
+	    FWMAP_KOBJ=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/host \
+	    RELEASE_KEY=$(RELEASE_KEY) RELEASE_PK="$(RELEASE_PK)" \
+	    INSTALLER_PK="$(INSTALLER_PK)" \
+	    RELEASE_PK_NOTREL=$(RELEASE_PK_NOTREL)
+swmtool-static: | musl-root-mirror
+	@case '$(KOBJ)' in $(CURDIR)/*) ;; *) echo "swmtool-static: the" \
+	    "root sees no $(KOBJ), not in this tree" >&2; exit 1 ;; esac
+	$(call musl_chroot,$(SWMTOOL_BUILD))
+	@( $(call dom0_static,$(MUSL_SWMTOOL),swmtool) ) || \
+	    { sudo -n rm -f $(MUSL_SWMTOOL); exit 1; }
+	mkdir -p $(dir $(SWMTOOL_STATIC))
+	cp $(MUSL_SWMTOOL) $(SWMTOOL_STATIC).tmp
+	if cmp -s $(SWMTOOL_STATIC).tmp $(SWMTOOL_STATIC); then \
+		rm -f $(SWMTOOL_STATIC).tmp; \
+	else mv $(SWMTOOL_STATIC).tmp $(SWMTOOL_STATIC); fi
+
 # The static swm-wl and swm-vmm, from the sources the host kernel holds the
 # package to: the C, the Makefiles, the protocol XML the headers are made
 # from, ge25519_base.data (mod_ge25519.c includes it), and this Makefile.
@@ -2201,8 +2233,7 @@ install-media: libkeys
 ifeq ($(MEDIA_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
 endif
-	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(MEDIA_KEY) \
-	    PROG=$(MEDIA_DIR)/swmtool FWMAP_REQUIRE=1
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) swmtool-static
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) INSTALLER_ROOT=$(LIVE) media-files
 
 media-files: $(MEDIA_OUT).sha256
@@ -2246,12 +2277,12 @@ $(MEDIA_DIR)/media-key: media-stamps
 # swmtool and its manual (man swmtool: mandoc as man), the release
 # (byol's tree and the worlds' repo with it), and media-init as /init;
 # poweroff, halt and reboot, as the media has no init system to ask.
-$(LIVE)/.staged: $(LIVE)/.base $(MEDIA_DIR)/swmtool $(MEDIA_DIR)/media-key \
+$(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
     $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power \
     installer/swmtool.8
 	@echo "install-media: swmtool, the release, media-init"
 	rm -f $@
-	install -D -m 0755 $(MEDIA_DIR)/swmtool $(LIVE)/opt/scrotwmos/bin/swmtool
+	install -D -m 0755 $(SWMTOOL_STATIC) $(LIVE)/opt/scrotwmos/bin/swmtool
 	install -D -m 0644 installer/swmtool.8 \
 	    $(LIVE)/usr/share/man/man8/swmtool.8
 	ln -sf mandoc $(LIVE)/usr/bin/man
@@ -2295,7 +2326,7 @@ $(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign
 		    $(BUILDDIR)/regress/mkkeys -i $@.d $(call KBLOB,installer) && \
 		mv $@.d/installer.signed $@ && rm -rf $@.d; \
 	else \
-		$(MEDIA_DIR)/swmtool release sign -i -s $(INSTALLER_SEC) \
+		$(SWMTOOL_STATIC) release sign -i -s $(INSTALLER_SEC) \
 		    -p $(MEDIA_KEY)/installer.pub -v $$v -d $$d -o $@ \
 		    $(call KBLOB,installer); \
 	fi
@@ -2392,8 +2423,7 @@ release: all vmm kernel stub swmtool agent kernel-host
 ifeq ($(RELEASE_KEY),test)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
 endif
-	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY) \
-	    PROG=$(BUILDDIR)/release-tool/swmtool FWMAP_REQUIRE=1
+	$(MAKE) RELEASE_KEY=$(RELEASE_KEY) swmtool-static
 	$(MAKE) release-files
 
 # The release's files, each made again only from what changed: the stub
@@ -2471,7 +2501,7 @@ $(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh
 	done
 	rm -rf $(REL)/kernels.check $(REL)/kernels
 	mv $(REL)/kernels.new $(REL)/kernels
-# The worlds' repo: the agent and the release's swmtool, versioned by the
+# The worlds' repo: the agent and the static swmtool, versioned by the
 # commit count and SWM_PKG_REV.
 $(REL)/.repo: release-stamps
 	@mkdir -p $(@D)
@@ -2479,9 +2509,9 @@ $(REL)/.repo: release-stamps
 	    printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' "$$v" > $@
 $(REL)/repo/x86_64-repodata: scripts/appliance/mk-world-repo.sh \
-    $(BUILDDIR)/agent/scrotwmd $(BUILDDIR)/release-tool/swmtool $(REL)/.repo
+    $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(REL)/.repo
 	sh scripts/appliance/mk-world-repo.sh $(REL)/repo \
-	    $(BUILDDIR)/agent/scrotwmd $(BUILDDIR)/release-tool/swmtool
+	    $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC)
 release-stamps:
 
 # The media proven in qemu: its screens, an install onto a disk and every
@@ -2513,4 +2543,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: agent-swap check-tsan check-gpu-hold check-vfio check-scrub check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-scrub check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

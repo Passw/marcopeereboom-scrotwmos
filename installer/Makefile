@@ -95,10 +95,11 @@ SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
 SIG_OBJS = $(addprefix $(OBJDIR)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
     -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
-LDLIBS += -Wl,-Bstatic -lzstd -Wl,-Bdynamic
+LDLIBS += -l:libzstd.a
 
 # crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in
-# libc on musl (empty there).  swmtool is host/installer tooling (glibc).
+# libc on musl (empty there).  The swmtool the build ships is static, made in
+# the musl root with LDFLAGS=-static-pie (the top Makefile's swmtool-static).
 LDLIBS += -lcrypt
 
 all: $(PROG)
@@ -120,7 +121,8 @@ $(OBJDIR)/%.o: %.c Makefile | $(OBJDIR)
 $(APP_OBJ): appliance.c $(PROG).release Makefile | $(PROGDIR)
 	$(CC) $(CFLAGS) $(KEY_CFLAGS) -MMD -MP -c -o $@ appliance.c
 $(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) | $(PROGDIR)
-	$(CC) $(CFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) $(LDLIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) \
+	    $(LDLIBS)
 $(OBJDIR)/sig_%.o: $(SIGDIR)/%.c Makefile | $(OBJDIR)
 	$(CC) $(SIGVCFLAGS) -c -o $@ $<
 -include $(wildcard $(OBJDIR)/*.d $(PROG).appliance.d)

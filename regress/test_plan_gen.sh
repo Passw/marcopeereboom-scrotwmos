@@ -372,23 +372,23 @@ wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"
     { show "$W/rdir.out"; fail "a directory with the repodata was refused"; }
 
 # --- a password at ask_secret's cap (crypt's) is taken; one past, refused -
-_pw511=$(printf '%511s' '' | tr ' ' a)
-_pw512="${_pw511}a"
-printf '%s\n' byol "" "" u "$_pw511" "$_pw511" "" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap511.in"
-wizard "$W/cap511.in" "$W/cap511.out" "$W/cap511.plan"
-[ "$_rc" = 0 ] && grep -q "^password_hash  = \\\$6\\\$" "$W/cap511.plan" &&
-    pass "a password of 511 characters, the cap (crypt), is taken" ||
-    { show "$W/cap511.out"; fail "a 511-character password was refused"; }
-printf '%s\n' byol "" "" u "$_pw512" "$_pw512" "" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap512.in"
-wizard "$W/cap512.in" "$W/cap512.out" "$W/cap512.plan"
+_pw256=$(printf '%256s' '' | tr ' ' a)
+_pw257="${_pw256}a"
+printf '%s\n' byol "" "" u "$_pw256" "$_pw256" "" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap256.in"
+wizard "$W/cap256.in" "$W/cap256.out" "$W/cap256.plan"
+[ "$_rc" = 0 ] && grep -q "^password_hash  = \\\$6\\\$" "$W/cap256.plan" &&
+    pass "a password of 256 characters, the cap (crypt), is taken" ||
+    { show "$W/cap256.out"; fail "a 256-character password was refused"; }
+printf '%s\n' byol "" "" u "$_pw257" "$_pw257" "" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap257.in"
+wizard "$W/cap257.in" "$W/cap257.out" "$W/cap257.plan"
 on_media
 [ "$_rc" != 0 ] &&
-    grep -q "longer than 511 characters: refused" "$W/cap512.out" &&
-    [ ! -e "$W/cap512.plan" ] &&
+    grep -q "longer than 256 characters: refused" "$W/cap257.out" &&
+    [ ! -e "$W/cap257.plan" ] &&
     pass "a password past the cap is refused, and no plan is written" ||
-    { show "$W/cap512.out"; fail "a 512-character password was taken"; }
+    { show "$W/cap257.out"; fail "a 257-character password was taken"; }
 # A NUL typed: refused, not kept -- the wipe (strlen) stops at a NUL.
 {
 	printf '%s\n' byol "" "" u
