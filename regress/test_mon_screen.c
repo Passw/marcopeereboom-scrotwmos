@@ -214,7 +214,7 @@ test_config(void)
 	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a VM's vmm-gfx with the screen's uid: refused");
 	CHECK(SCREEN_UID < SESSION_UID_FLOOR && SCREEN_GFX_UID != SCREEN_UID &&
-	    SCREEN_UID != GFXVM_VMM_UID && SCREEN_UID != SCRUB_UID &&
+	    SCREEN_UID != GFXVM_VMM_UID &&
 	    SCREEN_UID != NET_TRUNK_UID,
 	    "config: the screen's uids below the floor, each its own");
 }

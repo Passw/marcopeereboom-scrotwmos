@@ -50,7 +50,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		34	/* v34: GPU_APPROVE, F9's approval;
+#define HELPER_VERSION		35	/* v35: GPU_STATUS without a scrub;
+					 * v34: GPU_APPROVE, F9's approval;
 					 * v33: GPU_STATUS's hand-off, each
 					 * GPU's;
 					 * v32: GPU_STATUS's cls, each GPU's;
@@ -479,16 +480,8 @@ struct helper_gpu {
 	uint16_t	unproven;	/* bit N: check N not proven */
 	uint16_t	ats;		/* HELPER_ATS_*, the GPU's own */
 	char		drv[HELPER_GPU_DRV];	/* "" for none */
-	/*
-	 * Its scrub (doc/design-gpu-scrub.md, "What F4 and F9 show"):
-	 * gpu.h GPU_SCRUB_*, the reason (gpu_scrub.h SCRUB_W_*) and the
-	 * REPORT's own (SCRUB_R_*) when not clean, and a clean run's time.
-	 */
-	uint8_t		scrub;
-	uint8_t		scrub_why;
-	uint8_t		scrub_guest;
 	uint8_t		cls;		/* gpu.h GPU_CLASS_*, F9's word */
-	uint32_t	scrub_ms;
+	uint8_t		pad[3];		/* 0 */
 	/*
 	 * Its hand-off (doc/design-gpu-handoff.md, "What F4, F9 and the log
 	 * show"): gpu.h GPU_HAND_* and GPU_HELD_*, the check a hold names,
@@ -572,19 +565,18 @@ struct helper_gpu_status {
 	struct helper_gpu	g[HELPER_GPUS];
 	struct helper_gpu_hangs	hangs;
 };
-_Static_assert(sizeof(struct helper_gpu) == 108, "helper_gpu is packed");
+_Static_assert(sizeof(struct helper_gpu) == 104, "helper_gpu is packed");
 _Static_assert(offsetof(struct helper_gpu, vendor) == 16 &&
     offsetof(struct helper_gpu, where) == 20 &&
     offsetof(struct helper_gpu, row) == 24 &&
     offsetof(struct helper_gpu, fails) == 30 &&
     offsetof(struct helper_gpu, unproven) == 32 &&
     offsetof(struct helper_gpu, drv) == 36 &&
-    offsetof(struct helper_gpu, scrub) == 52 &&
-    offsetof(struct helper_gpu, scrub_ms) == 56 &&
-    offsetof(struct helper_gpu, hand) == 60 &&
-    offsetof(struct helper_gpu, proven) == 64 &&
-    offsetof(struct helper_gpu, rom_kib) == 68 &&
-    offsetof(struct helper_gpu, user) == 76, "helper_gpu's fields");
+    offsetof(struct helper_gpu, cls) == 52 &&
+    offsetof(struct helper_gpu, hand) == 56 &&
+    offsetof(struct helper_gpu, proven) == 60 &&
+    offsetof(struct helper_gpu, rom_kib) == 64 &&
+    offsetof(struct helper_gpu, user) == 72, "helper_gpu's fields");
 _Static_assert(sizeof(struct helper_gpu_status) ==
     16 + HELPER_GPUS * sizeof(struct helper_gpu) +
     sizeof(struct helper_gpu_hangs), "helper_gpu_status is packed");

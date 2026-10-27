@@ -25,9 +25,7 @@
  * DMA map's size and time, DMA's coherence, the VMM's "booting" line and
  * the guest's first line; VmLck at "booting".  -t sets the guest's own
  * end, 30 s by default.  The function is on vfio-pci already
- * (regress/vfio_start.sh; regress/scrub_probe.sh runs its VM A as one
- * start with its own guest, every line of it kept).  One "name value"
- * line each,
+ * (regress/vfio_start.sh).  One "name value" line each,
  * then the medians.  The exit is 0 when every start reached the guest's
  * first line with VmLck equal to its RAM.
  */

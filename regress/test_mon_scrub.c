@@ -15,23 +15,15 @@
  */
 
 /*
- * test_mon_scrub -- the monitor's GPU scrub (doc/design-gpu-scrub.md).
- * Its checks (lib/libsession/gpu_scrub.c): the records off the
- * bus, whole, one each, in order, this run's, zeros past their fields, a
- * record cut short or bytes past the ANSWER malformed; the REPORT's
- * fields each off by one against the row and BAR1, each its reason; the
- * challenge's addresses below the size, outside the remainder, words;
- * the ANSWER's words; the deadlines; the VMM's exits and the gate's
- * refused bits; the verdict's order; the reasons' words.  Its routine
- * (lib/libsession/mon_scrub.c), on a fake sysroot whose writes a
- * fake kernel takes, a fake clock, a fake launch whose VMM is this test
- * on a real socketpair, and real take and hold children: the order, each
- * reason, the deadlines, the hold, the states, the alerts, F9's words.
+ * test_mon_scrub -- the monitor's hand-off of a held GPU
+ * (lib/libsession/mon_scrub.c, doc/design-gpu-handoff.md), on a fake
+ * sysroot whose writes a fake kernel takes, a fake clock, a fake VFIO,
+ * and real take, probe and hold children: the order, each reason, the
+ * deadlines, the hold, the states, the alerts, F9's words.
  */
 
 #define _GNU_SOURCE	/* mkdtemp, symlink, nftw */
 
-#include "lib/libsession/gpu_scrub.h"
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
@@ -75,404 +67,19 @@ check(int ok, const char *what)
 	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
 }
 
-#define S	(64ULL << 20)		/* the size */
-#define LEFT	(1ULL << 20)		/* MMU_LOCK's, at the top */
-#define LO	(S - LEFT)
-
-static const uint8_t	seed[SCRUB_SEED_LEN] = {
-	1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-	17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32
-};
-static const struct scrub_row	row = { S, 2 * LEFT, 3 };
-
-/* A good REPORT: every byte but MMU_LOCK's top MiB, the masks whole. */
-static void
-good(struct scrub_report *r)
-{
-	memset(r, 0, sizeof(*r));
-	scrub_hdr_set(r, SCRUB_REPORT);
-	memcpy(r->seed, seed, sizeof(seed));
-	r->size = S;
-	r->written = r->verified = S - LEFT;
-	r->first = ~0ULL;
-	r->left[0].off = LO;
-	r->left[0].len = LEFT;
-	r->left[0].kind = SCRUB_K_MMU_LOCK;
-	r->regs_written = r->regs_verified = 7;
-	r->locks[2] = 1;				/* the PLM's bit 0 */
-	r->locks[3] = (uint32_t)((LO >> 12) << 4);
-	r->locks[4] = (uint32_t)(((S - 0x1000) >> 12) << 4);
-	r->parts = 1;
-}
-
-static int
-rcheck(const struct scrub_report *r)
-{
-	return (scrub_report_check(r, seed, S, &row, S));
-}
-
-static void
-size_rec(uint8_t *rec, uint64_t size)
-{
-	struct scrub_size	s;
-
-	memset(&s, 0, sizeof(s));
-	scrub_hdr_set(&s, SCRUB_SIZE);
-	memcpy(s.seed, seed, sizeof(seed));
-	s.size = size;
-	memcpy(rec, &s, SCRUB_REC);
-}
-
-/* rec put in pieces of piece bytes; the last event. */
-static int
-put(struct scrub_rx *rx, const void *rec, size_t len, size_t piece)
-{
-	const uint8_t	*p = rec;
-	size_t		 off, n;
-	int		 ev = SCRUB_RX_MORE;
-
-	for (off = 0; off < len; off += n) {
-		n = len - off < piece ? len - off : piece;
-		if (scrub_rx_put(rx, p + off, n) == SCRUB_RX_BAD)
-			return (SCRUB_RX_BAD);
-		if ((ev = scrub_rx_next(rx)) != SCRUB_RX_MORE)
-			return (ev);
-	}
-	return (ev);
-}
-
-static void
-test_reader(void)
-{
-	struct scrub_rx		rx;
-	struct scrub_report	r;
-	struct scrub_answer	a;
-	uint8_t			sz[SCRUB_REC], two[2 * SCRUB_REC];
-
-	printf("the records off the bus:\n");
-	good(&r);
-	size_rec(sz, S);
-	memset(&a, 0, sizeof(a));
-	scrub_hdr_set(&a, SCRUB_ANSWER);
-	memcpy(a.seed, seed, sizeof(seed));
-
-	scrub_rx_init(&rx, seed);
-	check(put(&rx, sz, SCRUB_REC, 1) == SCRUB_RX_SIZE && rx.size == S,
-	    "SIZE taken a byte at a time, its size kept");
-	check(put(&rx, &r, SCRUB_REC, 100) == SCRUB_RX_REPORT &&
-	    rx.report.written == S - LEFT, "REPORT taken in three reads");
-	check(put(&rx, &a, SCRUB_REC, SCRUB_REC) == SCRUB_RX_BAD,
-	    "an ANSWER before the CHALLENGE: malformed");
-
-	scrub_rx_init(&rx, seed);
-	memcpy(two, sz, SCRUB_REC);
-	memcpy(two + SCRUB_REC, &r, SCRUB_REC);
-	check(scrub_rx_put(&rx, two, SCRUB_REC) == SCRUB_RX_MORE &&
-	    scrub_rx_put(&rx, two + SCRUB_REC, SCRUB_REC) == SCRUB_RX_MORE &&
-	    scrub_rx_next(&rx) == SCRUB_RX_SIZE &&
-	    scrub_rx_next(&rx) == SCRUB_RX_REPORT &&
-	    scrub_rx_next(&rx) == SCRUB_RX_MORE,
-	    "SIZE and REPORT in one buffer: each taken whole, in order");
-	scrub_rx_asked(&rx);
-	check(put(&rx, &a, SCRUB_REC, 7) == SCRUB_RX_ANSWER &&
-	    scrub_rx_eof(&rx) == SCRUB_RX_MORE,
-	    "the ANSWER after the CHALLENGE, then a clean end");
-	check(scrub_rx_put(&rx, "x", 1) == SCRUB_RX_MORE &&
-	    scrub_rx_next(&rx) == SCRUB_RX_BAD,
-	    "a byte past the ANSWER: malformed");
-
-	scrub_rx_init(&rx, seed);
-	check(scrub_rx_put(&rx, two, SCRUB_REC + 1) == SCRUB_RX_BAD,
-	    "a read past SCRUB_REC bytes: malformed");
-	scrub_rx_init(&rx, seed);
-	check(put(&rx, &r, SCRUB_REC, SCRUB_REC) == SCRUB_RX_BAD,
-	    "a REPORT first: malformed");
-	scrub_rx_init(&rx, seed);
-	(void)put(&rx, sz, SCRUB_REC, SCRUB_REC);
-	(void)put(&rx, &r, SCRUB_REC, SCRUB_REC);
-	scrub_rx_asked(&rx);
-	check(put(&rx, &r, SCRUB_REC, SCRUB_REC) == SCRUB_RX_BAD,
-	    "a second REPORT: malformed");
-	scrub_rx_init(&rx, seed);
-	check(put(&rx, sz, SCRUB_REC - 1, SCRUB_REC) == SCRUB_RX_MORE &&
-	    scrub_rx_eof(&rx) == SCRUB_RX_BAD,
-	    "a record cut short at the VMM's end: malformed");
-	scrub_rx_init(&rx, seed);
-	sz[8] ^= 1;
-	check(put(&rx, sz, SCRUB_REC, SCRUB_REC) == SCRUB_RX_BAD,
-	    "a SIZE of another seed: malformed");
-	sz[8] ^= 1;
-	scrub_rx_init(&rx, seed);
-	sz[SCRUB_REC - 1] = 1;
-	check(put(&rx, sz, SCRUB_REC, SCRUB_REC) == SCRUB_RX_BAD,
-	    "a byte set past SIZE's fields: malformed");
-	sz[SCRUB_REC - 1] = 0;
-	scrub_rx_init(&rx, seed);
-	sz[4] = 9;			/* the type */
-	check(put(&rx, sz, SCRUB_REC, SCRUB_REC) == SCRUB_RX_BAD,
-	    "an unknown type: malformed");
-}
-
-/* r with mut applied: its check's reason is want. */
-#define OFF(what, want, mut) do {					\
-		good(&r);						\
-		mut;							\
-		check(rcheck(&r) == (want), what);			\
-	} while (0)
-
-static void
-test_report(void)
-{
-	struct scrub_report	r;
-
-	printf("the REPORT against the row and BAR1:\n");
-	good(&r);
-	check(rcheck(&r) == SCRUB_W_CLEAN, "a good REPORT: clean");
-	OFF("the guest's reason (WPR2 locked)", SCRUB_W_GUEST,
-	    r.reason = SCRUB_R_WPR2);
-	OFF("a size one more than SIZE's and the row's", SCRUB_W_SIZE,
-	    r.size++);
-	OFF("a size one less", SCRUB_W_SIZE, r.size--);
-	check(scrub_report_check((good(&r), &r), seed, S, &row, S - 1) ==
-	    SCRUB_W_SIZE, "BAR1 a byte short of the size, one part: size");
-	check(scrub_report_check((good(&r), r.parts = 2, &r), seed, S, &row,
-	    S / 2) == SCRUB_W_CLEAN, "two parts of BAR1's length: clean");
-	OFF("no parts", SCRUB_W_SIZE, r.parts = 0);
-	OFF("written one more", SCRUB_W_MISMATCH, r.written++);
-	OFF("verified one less", SCRUB_W_MISMATCH, r.verified--);
-	OFF("both one less", SCRUB_W_MISMATCH, (r.written--, r.verified--));
-	OFF("a word mismatched", SCRUB_W_MISMATCH,
-	    (r.mismatched = 1, r.first = 0x1000));
-	OFF("a first mismatch with none counted", SCRUB_W_MISMATCH,
-	    r.first = 0);
-	OFF("a scratch register not written", SCRUB_W_SCRATCH,
-	    r.regs_written = 3);
-	OFF("a scratch register not verified", SCRUB_W_SCRATCH,
-	    r.regs_verified = 5);
-	OFF("a scratch register more than the row's", SCRUB_W_SCRATCH,
-	    (r.regs_written = r.regs_verified = 15));
-	OFF("a remainder over the row's scrub_left", SCRUB_W_REMAINDER,
-	    (r.left[0].off = S - 3 * LEFT, r.left[0].len = 3 * LEFT,
-	    r.locks[3] = (uint32_t)(((S - 3 * LEFT) >> 12) << 4),
-	    r.written = r.verified = S - 3 * LEFT));
-	OFF("MMU_LOCK's range not at the top", SCRUB_W_REMAINDER,
-	    (r.left[0].off = 0, r.locks[3] = 0));
-	OFF("MMU_LOCK's raw high bound short of the size", SCRUB_W_REMAINDER,
-	    r.locks[4] = (uint32_t)(((S - 0x3000) >> 12) << 4));
-	OFF("MMU_LOCK's range not its raw low bound", SCRUB_W_REMAINDER,
-	    r.locks[3] -= 0x10);
-	OFF("an unknown kind", SCRUB_W_REMAINDER, r.left[0].kind = 7);
-	OFF("overlapping ranges", SCRUB_W_REMAINDER,
-	    (r.left[1] = r.left[0], r.written = r.verified = S - 2 * LEFT));
-	OFF("an unused range not all zero", SCRUB_W_REMAINDER,
-	    r.left[2].kind = SCRUB_K_MMU_LOCK);
-	OFF("a range past the size", SCRUB_W_REMAINDER, r.left[0].len++);
-	OFF("another seed", SCRUB_W_MALFORMED, r.seed[0] ^= 1);
-}
-
-static void
-test_challenge(void)
-{
-	struct scrub_report	r;
-	struct scrub_answer	a;
-	struct scrub_key	k;
-	uint64_t		addr[SCRUB_WORDS];
-	uint8_t			rnd[SCRUB_WORDS * 8];
-	int			i, ok;
-
-	printf("the challenge and the ANSWER:\n");
-	good(&r);
-	for (i = 0; i < (int)sizeof(rnd); i++)
-		rnd[i] = (uint8_t)(i * 37 + 11);
-	memset(rnd, 0xff, 8);			/* the last word at most */
-	check(scrub_challenge_make(&r, rnd, addr) == 0, "24 addresses made");
-	for (ok = 1, i = 0; i < SCRUB_WORDS; i++)
-		if (addr[i] % 8 != 0 || addr[i] >= LO)
-			ok = 0;
-	check(ok, "each a multiple of 8, below the size, outside the "
-	    "remainder");
-	/* A remainder at the bottom: every address above it. */
-	r.left[0].off = 0;
-	for (i = 0; i < 64; i++) {
-		memset(rnd, (uint8_t)i, 8);
-		(void)scrub_challenge_make(&r, rnd, addr);
-		if (addr[0] < LEFT || addr[0] >= S)
-			break;
-	}
-	check(i == 64, "a remainder at the bottom: none inside it");
-	good(&r);
-	r.left[0].off = 0;
-	r.left[0].len = S;
-	check(scrub_challenge_make(&r, rnd, addr) == -1,
-	    "a remainder of the whole size: no address, refused");
-
-	good(&r);
-	(void)scrub_challenge_make(&r, rnd, addr);
-	memset(&a, 0, sizeof(a));
-	scrub_hdr_set(&a, SCRUB_ANSWER);
-	memcpy(a.seed, seed, sizeof(seed));
-	scrub_keys(seed, &k);
-	for (i = 0; i < SCRUB_WORDS; i++)
-		a.word[i] = scrub_word(&k, addr[i]);
-	check(scrub_answer_ok(&a, seed, addr), "the right words: held");
-	a.word[13] ^= 1;
-	check(!scrub_answer_ok(&a, seed, addr), "one word wrong: refused");
-	a.word[13] ^= 1;
-	a.seed[31] ^= 1;
-	check(!scrub_answer_ok(&a, seed, addr), "another seed: refused");
-}
-
-static void
-test_exits(void)
-{
-	uint16_t	ref;
-
-	printf("the deadlines and the VMM's exit:\n");
-	check(scrub_report_ms(8ULL << 30) == 8 * SCRUB_MS_PER_GIB +
-	    SCRUB_TAIL_MS && scrub_report_ms((8ULL << 30) + 1) ==
-	    9 * SCRUB_MS_PER_GIB + SCRUB_TAIL_MS,
-	    "the REPORT's deadline: SCRUB_MS_PER_GIB a GiB, rounded up, "
-	    "and the tail");
-	check(scrub_exit_why(0, 1, &ref) == SCRUB_W_CLEAN && ref == 0,
-	    "exit 0: clean");
-	check(scrub_exit_why(VMM_EXIT_FAILURE << 8, 0, &ref) ==
-	    SCRUB_W_SETUP && scrub_exit_why(VMM_EXIT_FAILURE << 8, 1, &ref) ==
-	    SCRUB_W_CRASH, "exit 1: setup before SIZE, a crash after");
-	check(scrub_exit_why(VMM_EXIT_HOSTILE << 8, 1, &ref) ==
-	    SCRUB_W_CRASH && scrub_exit_why(VMM_EXIT_CRASH << 8, 0, &ref) ==
-	    SCRUB_W_CRASH && scrub_exit_why(VMM_EXIT_REBOOT << 8, 1, &ref) ==
-	    SCRUB_W_CRASH, "exit 2, 3, 4: crash");
-	check(scrub_exit_why(SIGKILL, 1, &ref) == SCRUB_W_CRASH,
-	    "a signal: crash");
-	check(scrub_exit_why(VMM_EXIT_GPU_ERROR << 8, 1, &ref) ==
-	    SCRUB_W_DEVICE, "exit 9: device error");
-	check(scrub_exit_why(VMM_EXIT_GPU_IR << 8, 0, &ref) == SCRUB_W_SETUP &&
-	    ref == 1U << 3, "exit 6: setup, check 3 refused");
-	check(scrub_exit_why(VMM_EXIT_GPU_RESET << 8, 0, &ref) ==
-	    SCRUB_W_SETUP && ref == 1U << 5, "exit 7: check 5 refused");
-	check(scrub_exit_why(VMM_EXIT_GPU_ATS << 8, 0, &ref) ==
-	    SCRUB_W_SETUP && ref == 1U << 8, "exit 8: check 8 refused");
-	check(scrub_exit_why(VMM_EXIT_GPU_TAKEN << 8, 0, &ref) ==
-	    SCRUB_W_SETUP && ref == 0, "exit 10 before SIZE: setup");
-	check(SCRUB_PROVEN == (1U << 3 | 1U << 5 | 1U << 8),
-	    "a clean run proves checks 3, 5 and 8");
-}
-
-static void
-test_verdict(void)
-{
-	struct scrub_seen	s, g;
-
-	printf("the verdict, the first that failed:\n");
-	memset(&g, 0, sizeof(g));
-	g.signature = g.handoff = g.exited = g.sized = g.answered = 1;
-	g.reset = 1;
-	g.report = SCRUB_W_CLEAN;
-	s = g;
-	check(scrub_verdict(&s) == SCRUB_W_CLEAN, "every step held: clean");
-	s = g;
-	s.signature = 0;
-	s.handoff = 0;
-	check(scrub_verdict(&s) == SCRUB_W_SIGNATURE,
-	    "the blob refused, nothing bound: signature first");
-	s = g;
-	s.handoff = 0;
-	check(scrub_verdict(&s) == SCRUB_W_HANDOFF, "hand-off");
-	s = g;
-	s.sized = 0;
-	s.status = VMM_EXIT_GPU_RESET << 8;
-	s.report = -1;
-	check(scrub_verdict(&s) == SCRUB_W_SETUP,
-	    "exit 7 before SIZE: setup, before the missing REPORT");
-	s = g;
-	s.status = VMM_EXIT_GPU_ERROR << 8;
-	s.timeout = 1;
-	check(scrub_verdict(&s) == SCRUB_W_DEVICE, "exit 9: device error, "
-	    "before a timeout");
-	s = g;
-	s.timeout = 1;
-	s.status = SIGKILL;
-	check(scrub_verdict(&s) == SCRUB_W_TIMEOUT,
-	    "a deadline missed, killed: timeout, not crash");
-	s = g;
-	s.status = VMM_EXIT_REBOOT << 8;
-	s.malformed = 1;
-	check(scrub_verdict(&s) == SCRUB_W_CRASH, "a panic: crash, before "
-	    "malformed");
-	s = g;
-	s.malformed = 1;
-	s.report = SCRUB_W_SIZE;
-	check(scrub_verdict(&s) == SCRUB_W_MALFORMED, "malformed, before "
-	    "the REPORT's checks");
-	s = g;
-	s.report = -1;
-	check(scrub_verdict(&s) == SCRUB_W_MALFORMED,
-	    "exit 0 with no REPORT: malformed");
-	s = g;
-	s.report = SCRUB_W_MISMATCH;
-	s.answered = 0;
-	check(scrub_verdict(&s) == SCRUB_W_MISMATCH,
-	    "mismatch, before the challenge");
-	s = g;
-	s.report = SCRUB_W_SCRATCH;
-	s.answered = 0;
-	check(scrub_verdict(&s) == SCRUB_W_CHALLENGE,
-	    "the challenge, before scratch");
-	s = g;
-	s.report = SCRUB_W_REMAINDER;
-	s.reset = 0;
-	check(scrub_verdict(&s) == SCRUB_W_REMAINDER,
-	    "remainder, before reset");
-	s = g;
-	s.reset = 0;
-	check(scrub_verdict(&s) == SCRUB_W_RESET, "reset last");
-	s = g;
-	s.exited = 0;
-	check(scrub_verdict(&s) == SCRUB_W_TIMEOUT, "never reaped: timeout");
-}
-
-static void
-test_words(void)
-{
-	int		i, ok;
-	uint32_t	g;
-
-	printf("the reasons' words:\n");
-	for (ok = 1, i = SCRUB_W_CLEAN; i <= SCRUB_W_LEFT; i++)
-		if (strcmp(scrub_why_words(i, 0), "?") == 0)
-			ok = 0;
-	check(ok, "every reason has its word");
-	for (ok = 1, g = SCRUB_R_OK; g <= SCRUB_R_LOCK_TOP; g++)
-		if (strcmp(scrub_why_words(SCRUB_W_GUEST, g),
-		    "the guest's own") == 0)
-			ok = 0;
-	check(ok, "every guest reason has its word");
-	check(strcmp(scrub_why_words(SCRUB_W_GUEST, SCRUB_R_LOCK_TOP),
-	    "MMU_LOCK ends below the size") == 0 &&
-	    strcmp(scrub_why_words(SCRUB_W_LEFT, 0), "left on vfio-pci") == 0,
-	    "the design's words");
-}
-
-/* ------------------------------------------------------------------ */
-/* The routine                                                        */
-/* ------------------------------------------------------------------ */
-
 #define GPU0	"0000:01:00.0"
 #define AUD0	"0000:01:00.1"
 #define BRIDGE	"0000:00:01.0"
 #define GROUP	14
-#define VMPID	424242		/* the fake launch's VMM */
 
 /* The fake world: its roots, the kernel's faults, what was seen. */
 static char	root[64], sysr[96], devr[96], wlog[128];
 static uint64_t	clk;			/* the fake clock, ms */
-static int	f_files = 0;		/* the image refused */
 static int	f_bind = 0;		/* a bind not taken */
 static int	f_unbind = 0;		/* vfio-pci's unbinds not taken */
 static int	f_reset = 0;		/* a reset refused */
 static int	f_hang = 0;		/* the take hangs at its override */
 static int	f_hold_hang = 0;	/* the hold hangs at its reset */
-static int	f_launch = 0;		/* the launch fails */
 static int	f_nokill = 0;		/* a child SIGKILL does not end */
 static int	f_busy = 0;		/* the group's open says EBUSY */
 static int	f_eagain = 0;		/* the bus reset's EAGAINs first */
@@ -480,9 +87,7 @@ static struct gpu_rom_note	notes[4];	/* the notes written */
 static int	nnote, ndrop;
 static struct gpu_rom_rec	recorded;	/* F9's approval, written */
 static int	nrecord, f_record;	/* written; the write fails */
-static int	vmm_end = -1;		/* the fake VMM's end of the bus */
-static int	launched, closed_copies, cleaned, killed_vmm;
-static int	got_container, got_group, forks;
+static int	forks;
 static uint32_t	alerts[8];
 static size_t	nalert;
 static char	lines[64][1600];
@@ -504,20 +109,6 @@ fk_now(void)
 	return (clk);
 }
 
-/* The seed this test's records carry; the challenge's bytes. */
-static int
-fk_rnd(void *buf, size_t n)
-{
-	size_t	i;
-
-	if (n == SCRUB_SEED_LEN)
-		memcpy(buf, seed, n);
-	else
-		for (i = 0; i < n; i++)
-			((uint8_t *)buf)[i] = (uint8_t)(i * 37 + 11);
-	return (0);
-}
-
 static pid_t	last_child = -1;
 
 static pid_t
@@ -534,10 +125,6 @@ fk_fork(void)
 static int
 fk_kill(pid_t pid, int sig)
 {
-	if (pid == VMPID) {
-		killed_vmm = 1;
-		return (0);
-	}
 	if (f_nokill)
 		return (0);	/* a child the kernel holds: no end */
 	return (kill(pid, sig));
@@ -635,54 +222,6 @@ fk_write(const char *sysroot, const char *rel, const char *val)
 		return (-1);
 	fprintf(f, "%s\n", val);
 	return (fclose(f) == 0 ? 0 : -1);
-}
-
-static int
-fk_files(struct session_config *cfg, char *errbuf, size_t len)
-{
-	if (f_files) {
-		(void)snprintf(errbuf, len, "scrub: not the digest the signed "
-		    "index names");
-		return (-1);
-	}
-	return (0);
-}
-
-static void
-fk_files_close(struct session_config *cfg)
-{
-	if (cfg->vfio_container > 0 || cfg->vfio_group > 0)
-		closed_copies++;
-	session_vm_files_close(cfg);
-}
-
-/* The VMM's: the container and group are the fake /dev's, the bus made. */
-static pid_t
-fk_launch(struct session_config *cfg)
-{
-	struct stat	a, b;
-	char		p[PATH_MAX];
-	int		sv[2];
-
-	launched++;
-	(void)snprintf(p, sizeof(p), "%s/vfio/vfio", devr);
-	got_container = fstat(cfg->vfio_container, &a) == 0 &&
-	    stat(p, &b) == 0 && a.st_ino == b.st_ino;
-	(void)snprintf(p, sizeof(p), "%s/vfio/%d", devr, GROUP);
-	got_group = fstat(cfg->vfio_group, &a) == 0 && stat(p, &b) == 0 &&
-	    a.st_ino == b.st_ino;
-	if (f_launch || !cfg->scrub || strcmp(cfg->vfio_fns, GPU0 "," AUD0) ||
-	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
-		return (-1);
-	cfg->bus_fd = sv[0];
-	vmm_end = sv[1];
-	return (VMPID);
-}
-
-static void
-fk_cleanup(void)
-{
-	cleaned++;
 }
 
 static void
@@ -954,14 +493,9 @@ fk_open(const char *path, int flags)
 
 static const struct mon_scrub_ops	fk_ops = {
 	.now = fk_now,
-	.rnd = fk_rnd,
 	.fork = fk_fork,
 	.kill = fk_kill,
 	.write = fk_write,
-	.files = fk_files,
-	.files_close = fk_files_close,
-	.launch = fk_launch,
-	.cleanup = fk_cleanup,
 	.alert = fk_alert,
 	.say = fk_say,
 	.vfio = &fk_vfio,
@@ -1098,20 +632,15 @@ world(void)
 	(void)mkfile(devr, t, "");
 	(void)mkfile(root, "writes", "");
 	clk = 1000;
-	launched = closed_copies = cleaned = killed_vmm = 0;
-	got_container = got_group = forks = 0;
+	forks = 0;
 	nalert = nline = 0;
-	if (vmm_end >= 0)
-		(void)close(vmm_end);
-	vmm_end = -1;
 }
 
 /* The fake kernel's faults off. */
 static void
 faults_off(void)
 {
-	f_files = f_bind = f_unbind = f_reset = f_hang = f_hold_hang = 0;
-	f_launch = 0;
+	f_bind = f_unbind = f_reset = f_hang = f_hold_hang = 0;
 	f_eperm = f_noreset = f_hot_other = f_romshort = f_probe_hang = 0;
 	f_romerr = 0;
 	f_nokill = 0;
@@ -1148,84 +677,6 @@ writes(char *buf, size_t len, int *mine)
 	return (n);
 }
 
-/* What the fake VMM does: its faults, by stage. */
-struct vm {
-	int	silent;		/* sends nothing */
-	int	exit_first;	/* exits at once with status */
-	int	status;		/* its exit's */
-	uint64_t size;		/* SIZE's and the REPORT's */
-	int	no_report;
-	int	no_answer;
-	int	no_exit;
-	int	bad_word;
-	int	junk;		/* bytes past the ANSWER */
-	int	two_reports;
-	int	cut;		/* half a REPORT, then its end */
-	int	mute_after;	/* the guest says it is done: no ANSWER */
-	void	(*mut)(struct scrub_report *);
-};
-
-/* The fake VMM's turn: what came in, answered as v says. */
-static int
-vm_turn(const struct vm *v, int *stage)
-{
-	struct scrub_report	r;
-	struct scrub_answer	a;
-	struct scrub_key	k;
-	uint8_t			rec[SCRUB_REC];
-	struct scrub_challenge	c;
-	ssize_t			n;
-	int			i;
-
-	if (vmm_end < 0)
-		return (0);
-	if ((n = recv(vmm_end, rec, sizeof(rec), MSG_DONTWAIT | MSG_WAITALL))
-	    != SCRUB_REC)
-		return (0);
-	if (*stage == 0 && scrub_hdr_ok(rec, SCRUB_SEED)) {
-		*stage = 1;
-		if (v->silent || v->exit_first)
-			return (v->exit_first);
-		size_rec(rec, v->size);
-		(void)send(vmm_end, rec, SCRUB_REC, MSG_NOSIGNAL);
-		if (v->no_report)
-			return (0);
-		good(&r);
-		r.size = v->size;
-		if (v->mut != NULL)
-			v->mut(&r);
-		if (v->cut) {
-			(void)send(vmm_end, &r, SCRUB_REC / 2, MSG_NOSIGNAL);
-			return (1);
-		}
-		(void)send(vmm_end, &r, SCRUB_REC, MSG_NOSIGNAL);
-		if (v->two_reports)
-			(void)send(vmm_end, &r, SCRUB_REC, MSG_NOSIGNAL);
-		if (v->two_reports || v->mute_after)
-			return (1);
-		return (0);
-	}
-	if (*stage == 1 && scrub_hdr_ok(rec, SCRUB_CHALLENGE)) {
-		*stage = 2;
-		if (v->no_answer)
-			return (0);
-		memcpy(&c, rec, sizeof(c));
-		memset(&a, 0, sizeof(a));
-		scrub_hdr_set(&a, SCRUB_ANSWER);
-		memcpy(a.seed, seed, sizeof(seed));
-		scrub_keys(seed, &k);
-		for (i = 0; i < SCRUB_WORDS; i++)
-			a.word[i] = scrub_word(&k, c.addr[i]);
-		if (v->bad_word)
-			a.word[5] ^= 1;
-		(void)send(vmm_end, &a, SCRUB_REC, MSG_NOSIGNAL);
-		if (v->junk)
-			(void)send(vmm_end, "xyz", 3, MSG_NOSIGNAL);
-		return (!v->no_exit);
-	}
-	return (0);
-}
-
 /* Children reaped, each told to the routine; the VMM's when it ends. */
 static void
 reap(struct mon_scrub *s)
@@ -1239,37 +690,21 @@ reap(struct mon_scrub *s)
 
 /*
  * One run to its end: the routine stepped as the monitor's loop would,
- * the fake VMM answering, the clock moved on 500 ms whenever nothing is
- * ready.  The GPU's state after.
+ * the clock moved on 500 ms whenever nothing is ready.  Whether it ended.
  */
 static int
-drive(struct mon_scrub *s, const struct vm *v)
+drive(struct mon_scrub *s)
 {
-	struct pollfd	pfd[3];
-	int		i, stage = 0, ended = 0, rc, ch, bus;
+	struct pollfd	pfd;
+	int		i, rc;
 
 	for (i = 0; i < 2000 && s->phase != MON_SCRUB_IDLE; i++) {
-		pfd[0].fd = mon_scrub_ch(s);
-		pfd[1].fd = mon_scrub_bus(s);
-		pfd[2].fd = ended ? -1 : vmm_end;
-		pfd[0].events = pfd[1].events = pfd[2].events = POLLIN;
-		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
-		rc = poll(pfd, 3, 20);
+		pfd.fd = mon_scrub_ch(s);
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		rc = poll(&pfd, 1, 20);
 		reap(s);
-		if (pfd[2].revents != 0 && !ended && vm_turn(v, &stage)) {
-			/* Its end: the reap may come before the last read. */
-			ended = 1;
-			(void)mon_scrub_reaped(s, VMPID, v->exit_first ?
-			    v->status : v->status);
-		}
-		ch = pfd[0].fd >= 0 && pfd[0].revents != 0;
-		bus = pfd[1].fd >= 0 && pfd[1].revents != 0;
-		(void)mon_scrub_step(s, ch, bus);
-		if (killed_vmm && !ended) {
-			ended = 1;
-			killed_vmm = 0;
-			(void)mon_scrub_reaped(s, VMPID, SIGKILL);
-		}
+		(void)mon_scrub_step(s, pfd.fd >= 0 && pfd.revents != 0);
 		/*
 		 * The clock moves on only while no child of the hand-off
 		 * works, or one is meant to hang: a slow fork is not a
@@ -1280,10 +715,6 @@ drive(struct mon_scrub *s, const struct vm *v)
 			clk += 500;
 	}
 	reap(s);
-	/* The fake VMM's end goes with its run: the next starts with none. */
-	if (vmm_end >= 0)
-		(void)close(vmm_end);
-	vmm_end = -1;
 	return (s->phase == MON_SCRUB_IDLE);
 }
 
@@ -1302,21 +733,19 @@ job_set(void)
 	job.flr = 1;
 	(void)strlcpy(job.bridge, BRIDGE, sizeof(job.bridge));
 	(void)strlcpy(job.root, BRIDGE, sizeof(job.root));
-	job.win = 1;
-	job.row = row;
 	memset(&one, 0, sizeof(one));
 }
 
-/* A run of v on a fresh world: started, driven to its end. */
+/* A run on a fresh world: started, driven to its end. */
 static int
-run(struct mon_scrub *s, const struct vm *v)
+run(struct mon_scrub *s)
 {
 	world();
 	job_set();
-	mon_scrub_init(s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	mon_scrub_init(s, &fk_ops, sysr, devr);
 	if (mon_scrub_start(s, &job, &one, 3) != 0)
 		return (0);
-	return (drive(s, v));
+	return (drive(s));
 }
 
 /* Whether any line said holds w. */
@@ -1341,49 +770,22 @@ drv_of(const char *addr)
 	return (d);
 }
 
-static void	mut_left(struct scrub_report *r)
-{
-	r->left[0].off = S - 3 * LEFT;
-	r->left[0].len = 3 * LEFT;
-	r->written = r->verified = S - 3 * LEFT;
-	r->locks[3] = (uint32_t)(((S - 3 * LEFT) >> 12) << 4);
-}
-static void	mut_regs(struct scrub_report *r) { r->regs_verified = 3; }
-static void	mut_all_left(struct scrub_report *r)
-{
-	r->left[0].off = 0;
-	r->left[0].len = S;
-	r->written = r->verified = 0;
-	r->locks[3] = 0;
-}
-static void	mut_guest(struct scrub_report *r)
-{
-	r->reason = SCRUB_R_WPR2;
-}
-static void	mut_mism(struct scrub_report *r)
-{
-	r->mismatched = 1;
-	r->verified -= 8;
-	r->first = 0x1000;
-}
-
 static void	box_of(struct gpu_box *, struct gpu_fn *, size_t);
 
 static void
 test_routine(void)
 {
 	struct mon_scrub	s;
-	struct vm		v;
-	struct pollfd		pfd;
 	char			w[4096], exp[1024];
 	int			mine, n;
 
-	printf("the routine:\n");
+	printf("the cycle: the take, the probe, ready or held:\n");
 	faults_off();
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	check(run(&s, &v) && one.scrub == GPU_SCRUB_CLEAN &&
-	    one.scrub_why == SCRUB_W_CLEAN, "a good run: clean");
+	check(run(&s) && one.hand == GPU_HAND_READY && one.ready[0] >= 0 &&
+	    one.ready[1] >= 0 && nalert == 0 &&
+	    said("ready: the monitor holds its container and group"),
+	    "its ROM the record's: taken, probed, ready; no VM of the "
+	    "monitor's launched");
 	n = writes(w, sizeof(w), &mine);
 	(void)snprintf(exp, sizeof(exp),
 	    "bus/pci/devices/%s/reset_method flr\n"
@@ -1392,198 +794,92 @@ test_routine(void)
 	    "bus/pci/drivers/pci-stub/unbind %s\n"
 	    "bus/pci/drivers/vfio-pci/bind %s\n"
 	    "bus/pci/devices/%s/driver_override vfio-pci\n"
-	    "bus/pci/drivers/vfio-pci/bind %s\n"
-	    "bus/pci/devices/%s/reset 1\n"
-	    "bus/pci/devices/%s/reset 1\n"
-	    "bus/pci/devices/%s/reset_subordinate 1\n"
-	    "bus/pci/devices/%s/driver_override pci-stub\n"
-	    "bus/pci/drivers/vfio-pci/unbind %s\n"
-	    "bus/pci/devices/%s/driver_override pci-stub\n"
-	    "bus/pci/drivers/vfio-pci/unbind %s\n",
-	    GPU0, AUD0, GPU0, GPU0, GPU0, AUD0, AUD0, GPU0, AUD0, BRIDGE,
-	    GPU0, GPU0, AUD0, AUD0);
-	check(strcmp(w, exp) == 0, "the order: reset_method's word, override, "
-	    "unbind, bind; then FLR, the bus reset (the probe found the card "
-	    "alone), override pci-stub, unbind");
+	    "bus/pci/drivers/vfio-pci/bind %s\n",
+	    GPU0, AUD0, GPU0, GPU0, GPU0, AUD0, AUD0);
+	check(strcmp(w, exp) == 0, "the take's writes in order: "
+	    "reset_method's word, override, unbind, bind");
 	if (strcmp(w, exp) != 0)
 		fprintf(stderr, "    the writes:\n%s", w);
-	check(n == 14 && !mine, "no sysfs write in the loop's own process");
-	check(said(GPU0 " errors 0x5 cleared") && said(BRIDGE " errors 0;") &&
+	check(n == 7 && !mine, "no sysfs write in the loop's own process");
+	check(strcmp(drv_of(GPU0), "vfio-pci") == 0 &&
+	    strcmp(drv_of(AUD0), "vfio-pci") == 0 &&
+	    one.hand_at.proven == ((1U << 3) | (1U << 5)),
+	    "ready: both functions on vfio-pci, checks 3 and 5 proven");
+	(void)close(one.ready[0]);
+	(void)close(one.ready[1]);
+
+	faults_off();
+	f_rec_rc = 1;
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_NO_RECORD && nalert == 1 &&
+	    alerts[0] == ALERT_GPU_ROM_NEW &&
+	    strcmp(drv_of(GPU0), "") == 0 && strcmp(drv_of(AUD0), "") == 0,
+	    "no record: held on pci-stub, its alert");
+	(void)writes(w, sizeof(w), &mine);
+	check(strstr(w, GPU0 "/reset 1") != NULL &&
+	    strstr(w, BRIDGE "/reset_subordinate 1") != NULL && !mine &&
+	    said(GPU0 " errors 0x5 cleared") && said(BRIDGE " errors 0;") &&
 	    cfg_errs(GPU0) == 0x0005 && cfg_errs(BRIDGE) == 0xc000,
-	    "the error bits: the GPU's and its root port's read, set ones "
-	    "written back to clear");
-	check(launched == 1 && got_container && got_group &&
-	    closed_copies >= 1 && cleaned == 1, "the launch on the take's "
-	    "container and group; the monitor's copies closed; the cgroup "
-	    "ended");
-	check(said("driver_override <- vfio-pci 0 ms") &&
-	    said("reset <- 1 0 ms"), "each write's time in a gpu: line");
-	check(said("SIZE 67108864 bytes") && said("the CHALLENGE sent") &&
-	    said("every word holds") && said("the VMM exited 0") &&
-	    said("clean; ") && said("seed 0102030405"),
-	    "a gpu: line a step, and the run's with the seed");
-	check(one.scrub_at.proven == SCRUB_PROVEN &&
-	    one.scrub_at.refused == 0 && nalert == 0,
-	    "clean: checks 3, 5 and 8 proven, no alert");
-	check(strcmp(drv_of(GPU0), "") == 0 && strcmp(drv_of(AUD0), "") == 0,
-	    "held again: no driver bound, overrides pci-stub");
+	    "its hold: FLR, the bus reset (the card alone), the error bits "
+	    "read and cleared, by the child alone");
 
-	/* Each REPORT the monitor finds not clean, by its reason. */
-#define NOT(what, want, set) do {					\
-		faults_off();						\
-		memset(&v, 0, sizeof(v));				\
-		v.size = S;						\
-		set;							\
-		check(run(&s, &v) && one.scrub == GPU_SCRUB_DIRTY &&	\
-		    one.scrub_why == (want) && nalert == 1 &&		\
-		    alerts[0] == ALERT_GPU_SCRUB(want), what);		\
-	} while (0)
-	NOT("a size other than the row's: \"size\"", SCRUB_W_SIZE,
-	    v.size = S + 0x1000);
-	NOT("a remainder over the row's: \"remainder\"", SCRUB_W_REMAINDER,
-	    v.mut = mut_left);
-	NOT("a scratch mask short: \"scratch\"", SCRUB_W_SCRATCH,
-	    v.mut = mut_regs);
-	NOT("one ANSWER word wrong: \"challenge\"", SCRUB_W_CHALLENGE,
-	    v.bad_word = 1);
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	v.mut = mut_all_left;
 	faults_off();
-	check(run(&s, &v) && one.scrub == GPU_SCRUB_DIRTY &&
-	    one.scrub_why != SCRUB_W_TIMEOUT &&
-	    said("no CHALLENGE could go out"), "a REPORT with no word to "
-	    "challenge: the VMM ended at once, its own reason, no timeout");
-	NOT("the guest's own reason: its words", SCRUB_W_GUEST,
-	    (v.mut = mut_guest, v.mute_after = 1));
-	check(one.scrub_guest == SCRUB_R_WPR2, "the REPORT's reason kept");
-	NOT("a mismatch: \"mismatch\"", SCRUB_W_MISMATCH,
-	    (v.mut = mut_mism, v.mute_after = 1));
-	NOT("a second REPORT: \"malformed\"", SCRUB_W_MALFORMED,
-	    v.two_reports = 1);
-	NOT("bytes past the ANSWER: \"malformed\"", SCRUB_W_MALFORMED,
-	    v.junk = 1);
-	NOT("a record cut short: \"malformed\"", SCRUB_W_MALFORMED,
-	    v.cut = 1);
+	f_bind = 1;
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_HANDOFF && nalert == 1 &&
+	    alerts[0] == ALERT_GPU_HANDOFF_FAILED &&
+	    strcmp(drv_of(GPU0), "") == 0, "a bind that does not read back: "
+	    "\"hand-off\", then the hold");
 
-	/* The deadlines: SIGKILL, "timeout". */
-	NOT("no SIZE in SCRUB_BOOT_MS: killed, \"timeout\"", SCRUB_W_TIMEOUT,
-	    v.silent = 1);
-	NOT("no REPORT by its deadline: killed, \"timeout\"",
-	    SCRUB_W_TIMEOUT, v.no_report = 1);
-	NOT("no ANSWER: killed, \"timeout\"", SCRUB_W_TIMEOUT,
-	    v.no_answer = 1);
-	NOT("no exit after the ANSWER: killed, \"timeout\"", SCRUB_W_TIMEOUT,
-	    v.no_exit = 1);
-	check(said("a deadline passed") && cleaned == 1,
-	    "the kill said, the reap after it");
 	faults_off();
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	v.silent = 1;
-	world();
-	job_set();
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	(void)mon_scrub_start(&s, &job, &one, 3);
-	for (n = 0; n < 400 && s.phase != MON_SCRUB_VMM_REAP; n++) {
-		pfd.fd = mon_scrub_ch(&s);
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		(void)poll(&pfd, 1, 5);
-		reap(&s);
-		(void)mon_scrub_step(&s, pfd.fd >= 0 && pfd.revents != 0, 0);
-		if (s.phase == MON_SCRUB_RUN)
-			clk += 1000;
-	}
-	check(s.phase == MON_SCRUB_VMM_REAP && mon_scrub_step(&s, 0, 0) ==
-	    1000, "a kill's reap awaited: the loop's poll not spun");
-	(void)mon_scrub_reaped(&s, VMPID, SIGKILL);
-	check(drive(&s, &v) && one.scrub_why == SCRUB_W_TIMEOUT,
-	    "then the hold, \"timeout\"");
+	f_hang = 1;
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_HANDOFF &&
+	    said("the take child gave no answer"), "a take child past its "
+	    "deadline: killed, \"hand-off\", the hold");
 
-	/* The VMM's exits. */
-	NOT("exit 1 before SIZE: \"setup\"", SCRUB_W_SETUP,
-	    (v.exit_first = 1, v.status = 1 << 8));
-	NOT("exit 9: \"device error\"", SCRUB_W_DEVICE,
-	    (v.exit_first = 1, v.status = 9 << 8));
-	NOT("exit 4, a panic: \"crash\"", SCRUB_W_CRASH,
-	    (v.mute_after = 1, v.status = 4 << 8));
-	NOT("a signal: \"crash\"", SCRUB_W_CRASH,
-	    (v.mute_after = 1, v.status = SIGSEGV));
-	NOT("exit 7 before SIZE: \"setup\"", SCRUB_W_SETUP,
-	    (v.exit_first = 1, v.status = 7 << 8));
-	check(one.scrub_at.refused == 1U << 5 && one.scrub_at.proven == 0,
-	    "exit 7: check 5 refused");
-	NOT("exit 6: \"setup\"", SCRUB_W_SETUP,
-	    (v.exit_first = 1, v.status = 6 << 8));
-	check(one.scrub_at.refused == 1U << 3, "exit 6: check 3 refused");
-	NOT("exit 8: \"setup\"", SCRUB_W_SETUP,
-	    (v.exit_first = 1, v.status = 8 << 8));
-	check(one.scrub_at.refused == 1U << 8, "exit 8: check 8 refused");
-
-	/* The image, the take, the hold. */
-	world();
-	job_set();
 	faults_off();
-	f_files = 1;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 &&
-	    s.phase == MON_SCRUB_IDLE && one.scrub == GPU_SCRUB_DIRTY &&
-	    one.scrub_why == SCRUB_W_SIGNATURE && forks == 0 &&
-	    writes(w, sizeof(w), &mine) == 0 && nalert == 1 &&
-	    alerts[0] == ALERT_GPU_SCRUB(SCRUB_W_SIGNATURE),
-	    "a blob the index refuses: \"signature\", no child, no write");
-
-	NOT("a bind that does not read back: \"hand-off\", then the hold",
-	    SCRUB_W_HANDOFF, f_bind = 1);
-	check(launched == 0 && strstr((writes(w, sizeof(w), &mine), w),
-	    "driver_override pci-stub") != NULL, "no launch; held again");
-	NOT("a take child past SCRUB_HAND_MS: killed, \"hand-off\"",
-	    SCRUB_W_HANDOFF, f_hang = 1);
-	check(launched == 0 && said("the take child gave no answer") &&
-	    strcmp(drv_of(GPU0), "pci-stub") == 0, "no launch; the hold "
-	    "after the reap: still on pci-stub, never bound");
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	world();
-	job_set();
-	faults_off();
+	f_rec_rc = 1;
 	f_hold_hang = 1;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.scrub == GPU_SCRUB_LEFT && said("the hold child gave no "
-	    "answer") && nalert == 1, "a hold child past SCRUB_HAND_MS: "
-	    "killed, the card read back: \"left on vfio-pci\"");
-	NOT("a reset that fails: \"reset\"", SCRUB_W_RESET, f_reset = 1);
-	NOT("the launch fails: \"setup\"", SCRUB_W_SETUP, f_launch = 1);
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_LEFT &&
+	    said("the hold child gave no answer") &&
+	    (one.fails & (1U << GPU_GATE_HELD)),
+	    "a hold child past HAND_HOLD_MS: killed, the card read back: "
+	    "\"left on vfio-pci\", check 1 failed");
 
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	world();
-	job_set();
 	faults_off();
+	f_hang = 1;
+	f_nokill = 1;
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_WEDGED &&
+	    alerts[nalert - 1] == ALERT_GPU_WEDGED &&
+	    (one.boot_fails & (1U << GPU_GATE_HELD)),
+	    "a child that a kill does not end: \"hand-off wedged\" at "
+	    "HAND_REAP_MS, held for the boot");
+	/* That child, paused for good, ended by this test. */
+	if (last_child > 0) {
+		(void)kill(last_child, SIGKILL);
+		(void)waitpid(last_child, NULL, 0);
+	}
+
+	faults_off();
+	f_rec_rc = 1;
 	f_unbind = 1;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.scrub == GPU_SCRUB_CLEAN && said("; again; "),
-	    "an unbind that reads back at its retry: held, clean");
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_NO_RECORD && said("; again; "),
+	    "an unbind that reads back at its retry: held on pci-stub");
 
-	world();
-	job_set();
 	faults_off();
+	f_rec_rc = 1;
 	f_unbind = 99;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.scrub == GPU_SCRUB_LEFT && one.scrub_why == SCRUB_W_LEFT &&
-	    nalert == 1 && alerts[0] == ALERT_GPU_SCRUB(SCRUB_W_LEFT) &&
+	check(run(&s) && one.hand == GPU_HAND_HELD &&
+	    one.hand_why == GPU_HELD_LEFT &&
 	    (one.fails & (1U << GPU_GATE_HELD)) &&
-	    one.first == GPU_GATE_HELD,
+	    one.first == GPU_GATE_HELD &&
+	    mon_scrub_start(&s, &job, &one, 3) == -1,
 	    "an unbind that does not read back twice: \"left on vfio-pci\", "
-	    "its alert, check 1 failed");
-	check(mon_scrub_start(&s, &job, &one, 3) == -1 &&
-	    one.hand == GPU_HAND_HELD && one.hand_why == GPU_HELD_LEFT &&
-	    !mon_scrub_hand_ok(one.hand, 0) && !mon_scrub_hand_ok(one.hand,
-	    1), "left: held for the boot, no later hand-off, scrub or guest");
+	    "check 1 failed, no later hand-off");
 
 	/* The next GPU's run carries nothing of this one's. */
 	{
@@ -1594,30 +890,19 @@ test_routine(void)
 		fn[0].group = -1;
 		nalert = 0;
 		forks = 0;
-		check(mon_scrub_tick(&s, &box, 0, 0) >= 0 &&
+		check(mon_scrub_tick(&s, &box, 0) >= 0 &&
 		    s.phase == MON_SCRUB_IDLE && forks == 0 &&
 		    box.g[0].hand == GPU_HAND_HELD &&
 		    box.g[0].hand_why == GPU_HELD_GATE &&
-		    box.g[0].hand_check == box.g[0].first &&
-		    box.g[0].scrub == GPU_SCRUB_NOT &&
-		    box.g[0].scrub_at.refused == 0 && nalert == 1 &&
+		    box.g[0].hand_check == box.g[0].first && nalert == 1 &&
 		    alerts[0] == ALERT_GPU_CHECK(box.g[0].first),
 		    "a card with no group after one left: the gate before the "
 		    "take holds it, its check's alert, no child, none "
 		    "of the last run's state");
 	}
-
 	faults_off();
-	world();
-	job_set();
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 &&
-	    one.scrub_why == SCRUB_W_SETUP && forks == 0 &&
-	    writes(w, sizeof(w), &mine) == 0, "no VMM: \"setup\", the card "
-	    "never taken");
 	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 	root[0] = '\0';
-#undef NOT
 }
 
 /*
@@ -1626,18 +911,14 @@ test_routine(void)
  */
 #define PROBE(what, set, why, alert) do {				\
 		faults_off();						\
-		memset(&v, 0, sizeof(v));				\
-		v.size = S;						\
 		world();						\
 		job_set();						\
 		set;							\
-		mon_scrub_init(&s, &fk_ops, sysr, devr,			\
-		    "/usr/bin/swm-vmm");					\
+		mon_scrub_init(&s, &fk_ops, sysr, devr);		\
 		check(mon_scrub_start(&s, &job, &one, 3) == 0 &&	\
-		    drive(&s, &v) && one.hand == GPU_HAND_HELD &&	\
+		    drive(&s) && one.hand == GPU_HAND_HELD &&	\
 		    one.hand_why == (why) && nalert >= 1 &&		\
-		    alerts[0] == (alert) && launched == 0 &&		\
-		    one.scrub == GPU_SCRUB_NOT &&			\
+		    alerts[0] == (alert) &&				\
 		    strstr((writes(w, sizeof(w), &mine), w),		\
 		    "driver_override pci-stub") != NULL && !mine, what);	\
 	} while (0)
@@ -1668,7 +949,6 @@ static void
 test_probe(void)
 {
 	struct mon_scrub	s;
-	struct vm		v;
 	char			w[4096], t[128];
 	int			mine, st;
 
@@ -1722,48 +1002,45 @@ test_probe(void)
 	PROBE("a short read: \"ROM unreadable\"", f_romshort = 1,
 	    GPU_HELD_ROM_UNREAD, ALERT_GPU_ROM_UNREAD);
 
-	/* Each source matches its own record: the scrub goes on. */
+	/* Each source matches its own record: ready. */
 	faults_off();
-	memset(&v, 0, sizeof(v));
-	v.size = S;
 	world();
 	job_set();
 	f_romsize = 0;
 	f_rec_src = GPU_ROM_SRC_NONE;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.hand == GPU_HAND_CLEAN && launched == 1,
-	    "no ROM image against a record of none: scrubbed");
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s) &&
+	    one.hand == GPU_HAND_READY,
+	    "no ROM image against a record of none: ready");
+	(void)close(one.ready[0]);
+	(void)close(one.ready[1]);
 	faults_off();
 	world();
 	job_set();
 	boot_copy();
 	f_rec_src = GPU_ROM_SRC_BOOT;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.hand == GPU_HAND_CLEAN && one.rom.src == GPU_ROM_SRC_BOOT,
-	    "the boot copy against a record of it: scrubbed");
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s) &&
+	    one.hand == GPU_HAND_READY && one.rom.src == GPU_ROM_SRC_BOOT,
+	    "the boot copy against a record of it: ready");
+	(void)close(one.ready[0]);
+	(void)close(one.ready[1]);
 
-	/* The cycle: the first probe, the scrub, the second, ready. */
+	/* The cycle: the probe matches, ready on its descriptors. */
 	faults_off();
 	world();
 	job_set();
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.hand == GPU_HAND_CLEAN && one.scrub == GPU_SCRUB_CLEAN &&
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s) &&
+	    one.hand == GPU_HAND_READY &&
+	    fcntl(one.ready[0], F_GETFD) != -1 &&
+	    fcntl(one.ready[1], F_GETFD) != -1 &&
+	    strcmp(drv_of(GPU0), "vfio-pci") == 0 &&
 	    one.rom.watched == 32 * 1024 && one.rom.len == ROM_LEN &&
 	    (one.hand_at.proven & (1U << 3)) && (one.hand_at.proven &
 	    (1U << 5)) && one.hand_at.refused == 0,
-	    "the first probe matches: scrubbed clean on its descriptors; "
-	    "checks 3 and 5 proven, the walk's 32 KiB of 64");
-	launched = 0;
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
-	    one.hand == GPU_HAND_READY && launched == 0 &&
-	    fcntl(one.ready[0], F_GETFD) != -1 &&
-	    fcntl(one.ready[1], F_GETFD) != -1 &&
-	    strcmp(drv_of(GPU0), "vfio-pci") == 0,
-	    "the second probe, the same: ready, the container and the group "
-	    "kept, vfio-pci bound, no launch");
+	    "the probe matches: ready, the container and the group kept, "
+	    "vfio-pci bound; checks 3 and 5 proven, the walk's 32 KiB of 64");
 	check(!mon_scrub_hand_ok(one.hand, 0) && mon_scrub_hand_ok(one.hand,
 	    1), "ready: a guest's, never taken again by the monitor");
 	check(strstr((writes(w, sizeof(w), &mine), w), "VIOLATION") == NULL,
@@ -1774,32 +1051,17 @@ test_probe(void)
 	(void)close(one.ready[0]);
 	(void)close(one.ready[1]);
 
-	faults_off();
-	world();
-	job_set();
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	(void)mon_scrub_start(&s, &job, &one, 3);
-	(void)drive(&s, &v);
-	fk_romb[100] ^= 1;		/* served from state a guest can write */
-	nalert = 0;
-	check(one.hand == GPU_HAND_CLEAN && mon_scrub_start(&s, &job, &one,
-	    3) == 0 && drive(&s, &v) && one.hand == GPU_HAND_HELD &&
-	    one.hand_why == GPU_HELD_ROM_CHANGED && nalert == 1 &&
-	    alerts[0] == ALERT_GPU_ROM_CHANGED,
-	    "a second probe whose digest is not the first's: \"ROM changed\","
-	    " held, no ready");
-
 	/* A probe past its deadline; one the kernel never lets go. */
 	PROBE("a probe past SCRUB_HAND_MS: killed, its descriptors closed, "
 	    "the hold after its reap", f_probe_hang = 1, GPU_HELD_HANDOFF,
-	    ALERT_GPU_SCRUB(SCRUB_W_HANDOFF));
+	    ALERT_GPU_HANDOFF_FAILED);
 	faults_off();
 	world();
 	job_set();
 	f_probe_hang = 1;
 	f_nokill = 1;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
-	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s, &v) &&
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	check(mon_scrub_start(&s, &job, &one, 3) == 0 && drive(&s) &&
 	    one.hand == GPU_HAND_HELD && one.hand_why == GPU_HELD_WEDGED &&
 	    nalert == 1 && alerts[0] == ALERT_GPU_WEDGED &&
 	    (one.boot_fails & (1U << GPU_GATE_HELD)) &&
@@ -1943,14 +1205,14 @@ tick_run(struct mon_scrub *s)
 	struct pollfd	pfd;
 	int		i, rc;
 
-	(void)mon_scrub_tick(s, &hbox, 0, 0);
+	(void)mon_scrub_tick(s, &hbox, 0);
 	for (i = 0; i < 2000 && s->phase != MON_SCRUB_IDLE; i++) {
 		pfd.fd = mon_scrub_ch(s);
 		pfd.events = POLLIN;
 		pfd.revents = 0;
 		rc = poll(&pfd, 1, 20);
 		reap(s);
-		(void)mon_scrub_step(s, pfd.fd >= 0 && pfd.revents != 0, 0);
+		(void)mon_scrub_step(s, pfd.fd >= 0 && pfd.revents != 0);
 		if (rc == 0 && s->child == -1)
 			clk += 500;
 	}
@@ -1968,7 +1230,7 @@ hand_ended(struct mon_scrub *s, int status)
 
 	world();
 	hand_box();
-	mon_scrub_init(s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	mon_scrub_init(s, &fk_ops, sysr, devr);
 	if (mon_scrub_give(s, &hbox, 0, "work", 1234, &c, &g, fns,
 	    sizeof(fns)) != 0)
 		return (0);
@@ -2006,7 +1268,6 @@ test_hand(void)
 		    ALERT_GPU_HAND_TAKEN },
 	};
 	struct mon_scrub	 s;
-	struct vm		 v;
 	struct stat		 a, b;
 	uint32_t		 alert;
 	char			 fns[64], w[4096], p[PATH_MAX];
@@ -2019,15 +1280,13 @@ test_hand(void)
 	hand_box();
 	check(gpu_name(&hbox, GPU_ROLE_GUEST) == 0 &&
 	    gpu_name(&hbox, GPU_ROLE_NET) == -1 &&
-	    gpu_name(&hbox, GPU_ROLE_SCRUB) == -1 &&
 	    gpu_name(&hbox, GPU_ROLE_GFX) == -1,
-	    "a guest VM is named the ready GPU; the net, scrub and gfx VMs "
-	    "never");
-	hbox.g[0].hand = GPU_HAND_SCRUBBING;
+	    "a guest VM is named the ready GPU; the net and gfx VMs never");
+	hbox.g[0].hand = GPU_HAND_PROBING;
 	check(gpu_name(&hbox, GPU_ROLE_GUEST) == -1, "a GPU not ready is "
 	    "named for no VM");
 	hbox.g[0].hand = GPU_HAND_READY;
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
 	c = g = -1;
 	(void)snprintf(p, sizeof(p), "%s/vfio/%d", devr, GROUP);
 	ok = mon_scrub_give(&s, &hbox, 0, "work", 1234, &c, &g, fns,
@@ -2066,16 +1325,17 @@ test_hand(void)
 
 	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
 	(void)writes(w, sizeof(w), &mine);
-	check(ok && hbox.g[0].hand == GPU_HAND_CHECK && nalert == 0 &&
-	    said("held again after work") && !mine &&
+	check(ok && hbox.g[0].hand == GPU_HAND_HELD &&
+	    hbox.g[0].hand_why == GPU_HELD_USED && nalert == 0 &&
+	    said("the hold after work") && !mine &&
 	    strstr(w, GPU0 "/reset 1") != NULL &&
 	    strstr(w, AUD0 "/reset 1") != NULL &&
 	    strstr(w, BRIDGE "/reset_subordinate 1") != NULL &&
 	    strstr(w, "vfio-pci/unbind " GPU0) != NULL &&
 	    strstr(w, "vfio-pci/bind") == NULL &&
 	    strcmp(drv_of(GPU0), "") == 0 && strcmp(drv_of(AUD0), "") == 0,
-	    "a clean end: the hold (FLR, the bus reset, pci-stub), no take, "
-	    "then \"to check\" for the full cycle");
+	    "a clean end: the hold (FLR, the bus reset, pci-stub), no take; "
+	    "held as used for the rest of the boot, no alert");
 	hbox.g[0].hand = GPU_HAND_ENDED;
 	hbox.g[0].fails = 1U << GPU_GATE_HELD;
 	check(mon_scrub_pick(&hbox) == 0, "an ended GPU's hold first, "
@@ -2121,9 +1381,10 @@ test_hand(void)
 	f_eagain = HAND_EAGAIN_TRIES - 1;
 	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
 	(void)writes(w, sizeof(w), &mine);
-	check(ok && hbox.g[0].hand == GPU_HAND_CHECK &&
-	    count_in(w, "reset_subordinate") == HAND_EAGAIN_TRIES, "the bus reset's EAGAIN tried again: "
-	    "taken on its last try");
+	check(ok && hbox.g[0].hand == GPU_HAND_HELD &&
+	    hbox.g[0].hand_why == GPU_HELD_USED &&
+	    count_in(w, "reset_subordinate") == HAND_EAGAIN_TRIES,
+	    "the bus reset's EAGAIN tried again: taken on its last try");
 	f_eagain = HAND_EAGAIN_TRIES;
 	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
 	check(ok && hbox.g[0].hand == GPU_HAND_HELD &&
@@ -2134,7 +1395,7 @@ test_hand(void)
 	/* F9's approval: a GPU held for its ROM, its reading recorded. */
 	world();
 	hand_box();
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
 	hbox.g[0].hand = GPU_HAND_HELD;
 	hbox.g[0].hand_why = GPU_HELD_NO_RECORD;
 	hbox.g[0].rom.src = GPU_ROM_SRC_CARD;
@@ -2173,7 +1434,7 @@ test_hand(void)
 		struct mon_scrub_ops	no = fk_ops;
 
 		no.record = NULL;
-		mon_scrub_init(&s, &no, sysr, devr, "/usr/bin/swm-vmm");
+		mon_scrub_init(&s, &no, sysr, devr);
 		check(mon_scrub_approve(&s, &hbox, GPU0, 8) ==
 		    HELPER_APPROVE_NO_WORLD, "approve: no world: refused");
 	}
@@ -2207,17 +1468,15 @@ test_hand(void)
 	/* The note at the first probe: removed when the ROM matches. */
 	faults_off();
 	f_note = 1;
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	check(run(&s, &v) && one.scrub == GPU_SCRUB_CLEAN && ndrop == 1 &&
+	check(run(&s) && one.hand == GPU_HAND_READY && ndrop == 1 &&
 	    nnote == 0, "the first probe after a guest matches: its note "
 	    "removed");
+	(void)close(one.ready[0]);
+	(void)close(one.ready[1]);
 	faults_off();
 	f_note = 1;
 	f_rec_off = 1;
-	memset(&v, 0, sizeof(v));
-	v.size = S;
-	ok = run(&s, &v);
+	ok = run(&s);
 	gpu_hand_line(&one, w, sizeof(w));
 	check(ok && one.hand == GPU_HAND_HELD &&
 	    one.hand_why == GPU_HELD_ROM_CHANGED_VM && ndrop == 0 &&
@@ -2246,20 +1505,20 @@ test_pick(void)
 	box_of(&box, fn, 3);
 	check(box.g[0].row[gpu_path_slot(GPU_VFIO)] != NULL &&
 	    mon_scrub_pick(&box) == 0, "a held GPU, its gate passed, its "
-	    "VFIO row allowed: scrubbed");
-	box.g[0].hand = GPU_HAND_SCRUBBING;
+	    "VFIO row allowed: taken");
+	box.g[0].hand = GPU_HAND_PROBING;
 	check(mon_scrub_pick(&box) == 1, "the next waits its turn");
 	box.g[0].hand = GPU_HAND_READY;
 	box.g[1].fails = 1U << GPU_GATE_IRQ;
 	box.g[1].first = GPU_GATE_IRQ;
 	check(mon_scrub_pick(&box) == 2, "a GPU that failed the gate: never "
-	    "scrubbed");
+	    "taken");
 	box.g[2].first = GPU_GATE_NOT_RUN;
-	check(mon_scrub_pick(&box) == -1, "the gate not run: never scrubbed");
+	check(mon_scrub_pick(&box) == -1, "the gate not run: never taken");
 	box.g[2].first = 0;
 	box.g[2].row[gpu_path_slot(GPU_VFIO)] = NULL;
 	check(mon_scrub_pick(&box) == -1, "no allowed VFIO row: never "
-	    "scrubbed");
+	    "taken");
 	box.g[2].hand = GPU_HAND_HELD;
 	box.box = GPU_BOX_NO_STUB;
 	check(mon_scrub_pick(&box) == -1, "a box not read: none");
@@ -2267,9 +1526,8 @@ test_pick(void)
 	box_of(&box, fn, 1);
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.nfn == 1 &&
 	    strcmp(j.fn[0], "0000:01:00.0") == 0 && j.group == 20 &&
-	    j.flr && j.win == 1 && j.bridge[0] == '\0' &&
-	    j.row.size == 0 && j.row.left == 0 && j.row.regs == 0,
-	    "its job: the card, its group, FLR, BAR1, the Ada row's fields");
+	    j.flr && j.bridge[0] == '\0',
+	    "its job: the card, its group, FLR");
 	box.g[0].unproven = 1U << GPU_GATE_RESET;
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && !j.flr,
 	    "check 5 unproven: the bridge's reset");
@@ -2277,38 +1535,33 @@ test_pick(void)
 	check(mon_scrub_job_of(&box, 0, &j) == -1, "no group: no job");
 
 	check(mon_scrub_hand_ok(GPU_HAND_CHECK, 0) &&
-	    mon_scrub_hand_ok(GPU_HAND_CLEAN, 0) &&
 	    !mon_scrub_hand_ok(GPU_HAND_CHECK, 1) &&
-	    !mon_scrub_hand_ok(GPU_HAND_CLEAN, 1) &&
-	    !mon_scrub_hand_ok(GPU_HAND_SCRUBBING, 1) &&
 	    !mon_scrub_hand_ok(GPU_HAND_PROBING, 1) &&
-	    !mon_scrub_hand_ok(GPU_HAND_SCRUBBING, 0) &&
+	    !mon_scrub_hand_ok(GPU_HAND_PROBING, 0) &&
 	    mon_scrub_hand_ok(GPU_HAND_READY, 1) &&
 	    !mon_scrub_hand_ok(GPU_HAND_READY, 0) &&
 	    !mon_scrub_hand_ok(GPU_HAND_HELD, 1) &&
 	    !mon_scrub_hand_ok(GPU_HAND_HELD, 0),
-	    "a guest VM only on \"ready\", refused on \"to check\", "
-	    "\"probing\" and \"scrubbing\"; the take only to check or clean");
+	    "a guest VM only on \"ready\", refused on \"to check\" and "
+	    "\"probing\"; the take only to check");
 	memset(&o, 0, sizeof(o));
-	o.hand = GPU_HAND_SCRUBBING;
+	o.hand = GPU_HAND_PROBING;
 	world();
 	job_set();
-	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
 	check(mon_scrub_start(&s, &job, &o, 0) == -1 && forks == 0,
-	    "a GPU scrubbing: no second hand-off");
+	    "a GPU probing: no second hand-off");
 	o.hand = GPU_HAND_CHECK;
-	s.phase = MON_SCRUB_RUN;
+	s.phase = MON_SCRUB_PROBE;
 	check(mon_scrub_start(&s, &job, &o, 0) == -1 && forks == 0,
 	    "one GPU at a time");
 	s.phase = MON_SCRUB_IDLE;
 	box_of(&box, fn, 1);
 	box.g[0].hand = GPU_HAND_HELD;
-	box.g[0].hand_why = GPU_HELD_NOT_CLEAN;
-	check(mon_scrub_pick(&box) == -1, "not clean: held for the boot, "
-	    "never scrubbed again");
-	box.g[0].hand = GPU_HAND_CLEAN;
-	check(mon_scrub_pick(&box) == 0, "clean: taken again for its "
-	    "second probe");
+	box.g[0].hand_why = GPU_HELD_USED;
+	check(mon_scrub_pick(&box) == -1, "used: held for the boot, never "
+	    "taken again");
+	box.g[0].hand = GPU_HAND_CHECK;
 	box.g[0].boot_fails = 1U << GPU_GATE_HELD;
 	check(mon_scrub_pick(&box) == -1, "failed for the boot: never "
 	    "taken");
@@ -2326,13 +1579,11 @@ test_f9(void)
 	int				 ok;
 
 	printf("helper_gpu and F9's words:\n");
-	check(sizeof(struct helper_gpu) == 108 &&
-	    offsetof(struct helper_gpu, scrub) == 52 &&
-	    offsetof(struct helper_gpu, scrub_ms) == 56 &&
-	    offsetof(struct helper_gpu, hand) == 60 &&
-	    offsetof(struct helper_gpu, user) == 76,
-	    "helper_gpu: the scrub's three bytes, the class and its time; "
-	    "the hand-off's 48");
+	check(sizeof(struct helper_gpu) == 104 &&
+	    offsetof(struct helper_gpu, cls) == 52 &&
+	    offsetof(struct helper_gpu, hand) == 56 &&
+	    offsetof(struct helper_gpu, user) == 72,
+	    "helper_gpu: the class and its pad; the hand-off's 48");
 	for (r = 0; r < gpu_nrows; r++)
 		if ((gpu_rows[r].paths & GPU_VFIO) &&
 		    gpu_rows[r].state == GPU_ALLOWED)
@@ -2348,41 +1599,13 @@ test_f9(void)
 	h->row[0] = h->row[1] = GPU_ROW_NONE;
 	h->row[2] = (uint16_t)r;
 	h->cls = GPU_CLASS_DISPLAY;
-	gpu_scrub_line(h, b, sizeof(b));
-	check(strcmp(b, "not scrubbed") == 0 && gpu_status_check(&st) == 0,
-	    "a GPU the scrub takes: \"not scrubbed\"");
-	h->scrub = GPU_SCRUB_RUNNING;
-	gpu_scrub_line(h, b, sizeof(b));
-	check(strcmp(b, "scrubbing") == 0, "\"scrubbing\"");
-	h->scrub = GPU_SCRUB_CLEAN;
-	h->scrub_ms = 31400;
-	gpu_scrub_line(h, b, sizeof(b));
-	check(strncmp(b, "scrubbed clean, ", 16) == 0 &&
-	    strstr(b, " MiB in 31.4 s") != NULL && gpu_status_check(&st) == 0,
-	    "\"scrubbed clean, <MiB> MiB in <s> s\"");
-	h->scrub = GPU_SCRUB_DIRTY;
-	h->scrub_why = SCRUB_W_GUEST;
-	h->scrub_guest = SCRUB_R_WPR2;
-	gpu_scrub_line(h, b, sizeof(b));
-	check(strcmp(b, "held: scrub not clean (WPR2 locked)") == 0 &&
-	    gpu_status_check(&st) == 0, "\"held: scrub not clean (<reason>)\"");
-	h->scrub_why = SCRUB_W_TIMEOUT;
-	check(gpu_status_check(&st) != 0, "the guest's reason without "
-	    "\"guest\": refused");
-	h->scrub_guest = 0;
-	h->scrub = GPU_SCRUB_LEFT;
-	check(gpu_status_check(&st) != 0, "left without its reason: refused");
-	h->scrub_why = SCRUB_W_LEFT;
+	check(gpu_status_check(&st) == 0, "a held GPU of an allowed VFIO "
+	    "row: taken as it is");
+	h->pad[1] = 1;
+	check(gpu_status_check(&st) != 0, "a pad byte not 0: refused");
+	h->pad[1] = 0;
 	h->fails = 1U << GPU_GATE_HELD;
 	h->first = GPU_GATE_HELD;
-	gpu_scrub_line(h, b, sizeof(b));
-	check(strcmp(b, "held: left on vfio-pci") == 0 &&
-	    gpu_status_check(&st) == 0, "\"held: left on vfio-pci\"");
-	h->scrub = GPU_SCRUB_NOT;
-	h->scrub_why = 0;
-	gpu_scrub_line(h, b, sizeof(b));
-	check(b[0] == '\0', "a GPU that failed the gate, not scrubbed: no "
-	    "words");
 	gpu_hand_status_line(h, b, sizeof(b));
 	check(b[0] == '\0', "a GPU that failed the gate, never in the "
 	    "cycle: no hand-off words");
@@ -2390,8 +1613,6 @@ test_f9(void)
 	/* The hand-off's words in F9, and what GPU_STATUS may carry. */
 	h->fails = 0;
 	h->first = 0;
-	h->scrub = GPU_SCRUB_CLEAN;
-	h->scrub_why = SCRUB_W_CLEAN;
 	h->hand = GPU_HAND_READY;
 	gpu_hand_status_line(h, b, sizeof(b));
 	check(strcmp(b, "ready") == 0 && gpu_status_check(&st) == 0,
@@ -2445,6 +1666,11 @@ test_f9(void)
 	gpu_hand_status_line(h, b, sizeof(b));
 	check(strcmp(b, "held: taken by another") == 0,
 	    "\"held: taken by another\"");
+	h->hand_why = GPU_HELD_USED;
+	gpu_hand_status_line(h, b, sizeof(b));
+	check(strcmp(b, "held: used this boot; power off to give it to "
+	    "another VM") == 0 && gpu_status_check(&st) == 0 &&
+	    !gpu_approvable(h), "\"held: used this boot\", not approvable");
 #define REFUSED(what, set, unset) do {					\
 		set;							\
 		check(gpu_status_check(&st) != 0, what);		\
@@ -2453,7 +1679,7 @@ test_f9(void)
 	REFUSED("a hand-off state out of range: refused",
 	    h->hand = GPU_HAND_ENDED + 1, h->hand = GPU_HAND_HELD);
 	REFUSED("a reason out of range: refused",
-	    h->hand_why = GPU_HELD_MAX + 1, h->hand_why = GPU_HELD_TAKEN);
+	    h->hand_why = GPU_HELD_MAX + 1, h->hand_why = GPU_HELD_USED);
 	REFUSED("a check out of range: refused",
 	    h->hand_check = GPU_GATE_ATS + 1, h->hand_check = GPU_GATE_ATS);
 	REFUSED("a source out of range: refused",
@@ -2488,29 +1714,19 @@ test_f9(void)
 	h->hand_why = h->hand_check = 0;
 	h->refused = 0;
 	h->bar_kib = 0;
-	h->scrub = 5;
-	check(gpu_status_check(&st) != 0, "a state out of range: refused");
-	h->scrub = 0;
 	h->cls = 0x04;
 	check(gpu_status_check(&st) != 0, "a class not a GPU's: refused");
-	check(alert_obj_is_gpu(ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT)) &&
+	check(alert_obj_is_gpu(ALERT_GPU_WEDGED) &&
 	    alert_obj_is_gpu(ALERT_GPU_CHECK(1)) &&
+	    alert_obj_is_gpu(ALERT_GPU_HANDOFF_FAILED) &&
 	    !alert_obj_is_gpu(ALERT_GPU_LOST), "alert_obj_is_gpu: the gate's "
-	    "class and the scrub's");
-	check(SCRUB_VMM_S * 1000 == SCRUB_MAX_MS, "the VMM's -t is "
-	    "SCRUB_MAX_MS");
+	    "class and the hand-off's");
 }
 
 int
 main(void)
 {
-	printf("the monitor's GPU scrub:\n");
-	test_reader();
-	test_report();
-	test_challenge();
-	test_exits();
-	test_verdict();
-	test_words();
+	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
 	test_pick();

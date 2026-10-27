@@ -295,13 +295,11 @@ static struct mon_log		monitor_trunk_out;	/* the VMM's stderr */
  */
 static int			monitor_out_main = -1, monitor_out_gfx = -1;
 /*
- * The GPU scrub (mon_scrub.h, doc/design-gpu-scrub.md): one hand-off at a
- * time, its VMM's stderr.
+ * The held GPUs' hand-off (mon_scrub.h, doc/design-gpu-handoff.md): one
+ * GPU at a time.
  */
 static struct mon_scrub		monitor_scrub = { .phase = MON_SCRUB_IDLE,
-				    .child = -1, .ch = -1, .vmm_pid = -1,
-				    .bus = -1 };
-static struct mon_log		monitor_scrub_out;
+				    .child = -1, .ch = -1 };
 /*
  * The gfx VM (mon_gfxvm.h, doc/design-gfx-vm.md): the monitor's own child,
  * its display backend, its slots' vmm-gfx beside it; its VMM's stderr and
@@ -3204,7 +3202,7 @@ reap_sessions(void)
 			monitor_take.pid = -1;	/* its answer's end says */
 			continue;
 		}
-		/* The scrub's VMM, its take or hold child: the hand-off's. */
+		/* The hand-off's take, probe or hold child. */
 		if (mon_scrub_reaped(&monitor_scrub, pid, status))
 			continue;
 		quiet = monitor_trunk.quiet && pid == monitor_trunk.pid;
@@ -3340,13 +3338,7 @@ kill_all_sessions(void)
 	monitor_gfxvm_stop();
 	/* The screen VM and its vmm-gfx, for good. */
 	monitor_screen_stop();
-	/* The scrub's VMM, its child: killed, no hold after. */
-	if ((pid = monitor_scrub.vmm_pid) > 0) {
-		monitor_scrub.vmm_pid = -1;	/* reaped here */
-		(void)session_kill(pid, 0, 5000, NULL);
-		monitor_out_close(&monitor_scrub_out);
-		(void)session_cleanup(SCRUB_NAME);
-	}
+	/* The hand-off's child: killed, no hold after. */
 	mon_scrub_stop(&monitor_scrub);
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
@@ -4097,48 +4089,7 @@ monitor_launch(struct session_config *cfg)
 	return (pid);
 }
 
-/*
- * The GPU scrub's parts (mon_scrub.h): its VMM from the monitor's own
- * tree, as the trunk's, launched with its stderr a pipe of its own; its
- * cgroup and pipe at its end; its alert, the GPU its object; its lines.
- */
-static pid_t
-monitor_scrub_launch(struct session_config *cfg)
-{
-	char	bad[SESSION_PATH_MAX] = "";
-	pid_t	pid;
-
-	if (!monitor_tree_bin_ok(cfg->daemon_path, bad, sizeof(bad))) {
-		warnx("gpu: scrub: %s: %s is not trusted, or cannot be run",
-		    cfg->daemon_path, bad);
-		return (-1);
-	}
-	if ((pid = monitor_launch(cfg)) < 0)
-		(void)session_cleanup(SCRUB_NAME);
-	else
-		monitor_out_take(&monitor_scrub_out, &monitor_out_main,
-		    SCRUB_NAME);
-	return (pid);
-}
-
-static int
-monitor_scrub_vmm_ok(const char *vmm)
-{
-	char	bad[SESSION_PATH_MAX] = "";
-
-	if (monitor_tree_bin_ok(vmm, bad, sizeof(bad)))
-		return (1);
-	warnx("gpu: scrub: %s: %s is not trusted, or cannot be run", vmm, bad);
-	return (0);
-}
-
-static void
-monitor_scrub_cleanup(void)
-{
-	monitor_out_close(&monitor_scrub_out);
-	(void)session_cleanup(SCRUB_NAME);
-}
-
+/* The hand-off's parts (mon_scrub.h): its alert, the GPU its object. */
 static void
 monitor_scrub_alert(uint32_t code, size_t g)
 {
@@ -4294,11 +4245,6 @@ monitor_gpu_note_drop(const struct gpu_rom_id *id)
 }
 
 static const struct mon_scrub_ops	monitor_scrub_ops = {
-	.files = session_vm_files_open,
-	.vmm_ok = monitor_scrub_vmm_ok,
-	.files_close = session_vm_files_close,
-	.launch = monitor_scrub_launch,
-	.cleanup = monitor_scrub_cleanup,
 	.alert = monitor_scrub_alert,
 	.say = monitor_scrub_say,
 	.rom_read = monitor_scrub_rom,
@@ -7277,9 +7223,6 @@ monitor_out_pass(const struct pollfd *pfd)
 	if (pfd[9].fd >= 0 && pfd[9].revents != 0)
 		(void)mon_log_read(&monitor_trunk_out, now, &pass,
 		    monitor_out_line, NULL);
-	if (pfd[13].fd >= 0 && pfd[13].revents != 0)
-		(void)mon_log_read(&monitor_scrub_out, now, &pass,
-		    monitor_out_line, NULL);
 	k = MONITOR_PFD_GFXVM;
 	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
 		(void)mon_log_read(&monitor_gfxvm_out, now, &pass,
@@ -7325,7 +7268,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	int			child_gone;	/* broke on compositor EOF/HUP */
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
 	int			gfxvm_wait;	/* ms, monitor_gfxvm_tick */
-	int			scrub_wait;	/* ms, mon_scrub_tick */
+	int			hand_wait;	/* ms, mon_scrub_tick */
 
 	/*
 	 * The floor, before any record: after monitor_disks_open mounted a
@@ -7432,10 +7375,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		mon_log_init(&msessions[i].gfx_out);
 	}
 	mon_log_init(&monitor_trunk_out);
-	/* The scrub, on the box's held GPUs, with the trunk's VMM. */
-	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev",
-	    monitor_trunk_vmm);
-	mon_log_init(&monitor_scrub_out);
+	/* The hand-off, on the box's held GPUs. */
+	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
 	monitor_uplink_open();
 	net_carrier_line_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -7542,11 +7483,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		trunk_wait = monitor_trunk_tick();
 		/* A destroy's signals to VMs with a GPU, at their times. */
 		monitor_vm_gpu_kills();
-		/* The GPU scrub: one at a time, after the gate, never waited. */
-		scrub_wait = monitor_quit ? mon_scrub_step(&monitor_scrub, 0, 0) :
-		    mon_scrub_tick(&monitor_scrub, &gpu_box, 0, 0);
-		if (scrub_wait < trunk_wait)
-			trunk_wait = scrub_wait;
+		/* The hand-off: one at a time, after the gate, never waited. */
+		hand_wait = monitor_quit ? mon_scrub_step(&monitor_scrub, 0) :
+		    mon_scrub_tick(&monitor_scrub, &gpu_box, 0);
+		if (hand_wait < trunk_wait)
+			trunk_wait = hand_wait;
 		/* The gfx VM: its DELs, its end, its start (mon_gfxvm.h). */
 		gfxvm_wait = monitor_gfxvm_tick();
 		if (gfxvm_wait < trunk_wait)
@@ -7598,13 +7539,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[10].fd = monitor_hang_fd;	/* -1 => poll ignores it */
 		pfd[10].events = POLLIN;
 		pfd[10].revents = 0;
-		/* The scrub: its child's answer, its bus, its VMM's stderr. */
+		/* The hand-off: its child's answer.  12 and 13 not used. */
 		pfd[11].fd = mon_scrub_ch(&monitor_scrub);
 		pfd[11].events = POLLIN;
 		pfd[11].revents = 0;
-		pfd[12].fd = mon_scrub_bus(&monitor_scrub);
-		pfd[12].events = POLLIN;
-		pfd[12].revents = 0;
+		pfd[12].fd = pfd[13].fd = -1;
+		pfd[12].revents = pfd[13].revents = 0;
 		/*
 		 * Each VM's end pipe, any event its end (mon_gfx.h); never
 		 * read.  At most one wake a VM: its first event closes it.
@@ -7624,10 +7564,6 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		    monitor_trunk_out.fd : -1;
 		pfd[9].events = POLLIN;
 		pfd[9].revents = 0;
-		pfd[13].fd = mon_log_wants(&monitor_scrub_out, lnow) ?
-		    monitor_scrub_out.fd : -1;
-		pfd[13].events = POLLIN;
-		pfd[13].revents = 0;
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
 			pfd[k].fd = mon_log_wants(&msessions[i].out, lnow) ?
@@ -7763,12 +7699,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		if (pfd[7].fd >= 0 && pfd[7].revents != 0)
 			monitor_uplink_took(1, (uint64_t)monitor_now_ms());
 
-		/* The scrub's child answered, or its VMM sent a record. */
-		if ((pfd[11].fd >= 0 && pfd[11].revents != 0) ||
-		    (pfd[12].fd >= 0 && pfd[12].revents != 0))
-			(void)mon_scrub_step(&monitor_scrub,
-			    pfd[11].fd >= 0 && pfd[11].revents != 0,
-			    pfd[12].fd >= 0 && pfd[12].revents != 0);
+		/* The hand-off's child answered. */
+		if (pfd[11].fd >= 0 && pfd[11].revents != 0)
+			(void)mon_scrub_step(&monitor_scrub, 1);
 
 		/* A lease from the DHCP engine, or its end. */
 		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {

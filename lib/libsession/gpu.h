@@ -133,17 +133,6 @@ struct gpu_row {
 	uint8_t			 state;		/* GPU_ALLOWED, ... */
 	const char		*gpu;		/* the doc's GPU column */
 	const char		*why;		/* the doc's measured column */
-	/*
-	 * A VFIO row's scrub (doc/design-gpu-scrub.md, "The remainder"),
-	 * each from its measure, 0 until then: the VRAM size the scrub
-	 * takes, the most bytes the card may keep, and its backend's
-	 * scratch registers, and the BAR its backend reaches VRAM through.  A
-	 * size of 0 is never clean.
-	 */
-	uint64_t		 scrub_size;
-	uint64_t		 scrub_left;
-	unsigned int		 scrub_regs;
-	uint8_t			 scrub_win;	/* its window BAR, the backend's */
 };
 extern const struct gpu_row	gpu_rows[];
 extern const size_t		gpu_nrows;
@@ -310,18 +299,11 @@ void	gpu_status_ats(const char *sysroot, struct helper_gpu_status *s);
 int	gpu_status_check(struct helper_gpu_status *s);
 
 struct helper_gpu;
-/*
- * F9's words for a GPU's scrub into buf (doc/design-gpu-scrub.md, "What
- * F4 and F9 show"): "scrubbed clean, <MiB> MiB in <s> s", "scrubbing",
- * "held: scrub not clean (<reason>)", "held: left on vfio-pci", or "not
- * scrubbed" for a GPU the scrub takes; "" for one it never takes.
- */
-void	gpu_scrub_line(const struct helper_gpu *h, char *buf, size_t len);
 
 /*
  * F9's and the log's words for a GPU's hand-off cycle into buf
  * (doc/design-gpu-handoff.md, "What F4, F9 and the log show"): "ready",
- * "checking" (to check, taking, probing, clean, holding), "scrubbing",
+ * "checking" (to check, taking, probing, holding), "in use by <guest>",
  * or "held: <reason>".
  */
 struct gpu_one;
@@ -358,27 +340,13 @@ struct gpu_attach {
 };
 
 /*
- * A held GPU's scrub (doc/design-gpu-scrub.md, "At boot, and after each
- * VM"), in the monitor's memory: a reboot forgets it.  Only a GPU whose
- * gate failed no check and whose VFIO row is allowed is scrubbed; the
- * rest stay GPU_SCRUB_NOT, and F9 says nothing of it.
- */
-#define GPU_SCRUB_NOT		0	/* not scrubbed */
-#define GPU_SCRUB_RUNNING	1	/* scrubbing */
-#define GPU_SCRUB_CLEAN		2
-#define GPU_SCRUB_DIRTY		3	/* not clean: scrub_why */
-#define GPU_SCRUB_LEFT		4	/* left on vfio-pci, for the boot */
-
-/*
  * A held GPU's hand-off cycle (doc/design-gpu-handoff.md, "The cycle of
- * one held GPU"): every boot starts at "to check"; the first probe, the
- * scrub, the second probe, "ready"; or held for the boot with a reason.
+ * one held GPU"): every boot starts at "to check"; the take, the probe,
+ * "ready"; or held for the boot with a reason.  3 and 4 are not used.
  */
 #define GPU_HAND_CHECK		0	/* to check */
 #define GPU_HAND_TAKING		1
 #define GPU_HAND_PROBING	2
-#define GPU_HAND_SCRUBBING	3
-#define GPU_HAND_CLEAN		4	/* the take and second probe next */
 #define GPU_HAND_READY		5	/* the monitor holds the descriptors */
 #define GPU_HAND_HOLDING	6
 #define GPU_HAND_HELD		7	/* hand_why */
@@ -397,21 +365,21 @@ struct gpu_attach {
 #define GPU_HELD_WEDGED		8	/* a child past HAND_REAP_MS */
 #define GPU_HELD_TOPOLOGY	9	/* topology changed since boot */
 #define GPU_HELD_REFUSED	10	/* hand_check refused at attach */
-#define GPU_HELD_NOT_CLEAN	11	/* the scrub's: scrub_why */
+/* 11 is not used. */
 #define GPU_HELD_LEFT		12	/* left on vfio-pci */
 #define GPU_HELD_HANDOFF	13
 #define GPU_HELD_GATE		14	/* the gate again: hand_check */
 #define GPU_HELD_FD_LIVES	15	/* a descriptor outlives its VM */
 #define GPU_HELD_TAKEN		16	/* taken by another */
-#define GPU_HELD_MAX		16
+#define GPU_HELD_USED		17	/* a guest had it: until power-off */
+#define GPU_HELD_MAX		17
 
 /*
  * Who asks gpu_name for a GPU: only a guest VM is named one; the net VM,
- * the scrub VM, vmm-gfx's and the gfx and screen VMs never.
+ * vmm-gfx's and the gfx and screen VMs never.
  */
 #define GPU_ROLE_GUEST		0
 #define GPU_ROLE_NET		1
-#define GPU_ROLE_SCRUB		2
 #define GPU_ROLE_GFX		3
 
 /* One GPU of the box. */
@@ -427,12 +395,6 @@ struct gpu_one {
 	uint8_t			 expect;	/* GPU_EXPECT_*, last gate's */
 	uint8_t			 why7;		/* GPU_WHY7_* */
 	char			 topo[GPU_TOPO_LINE];	/* what changed */
-	uint8_t			 scrub;		/* GPU_SCRUB_* */
-	uint8_t			 scrub_why;	/* gpu_scrub.h SCRUB_W_* */
-	uint8_t			 scrub_guest;	/* the REPORT's SCRUB_R_* */
-	uint8_t			 scrub_said;	/* its alert raised */
-	uint32_t		 scrub_ms;	/* the run: launch to exit */
-	struct gpu_attach	 scrub_at;	/* what its exit proved */
 	uint8_t			 hand;		/* GPU_HAND_* */
 	uint8_t			 hand_why;	/* GPU_HELD_* */
 	uint8_t			 hand_check;	/* the check refused, failed */

@@ -18,8 +18,8 @@
  * vmjail_probe: launched as a VM-kind session's daemon (test_session's
  * vm_jail), it looks at its jail from inside -- what an escaped guest in
  * the VMM would find -- and writes one line per check to the bus (-f):
- * "ok <what>" or "bad <what>", then "memlock <soft> <hard>", "scrub
- * <0 or 1>" (whether it was given -X) and "uid <uid>", then "ns <name>
+ * "ok <what>" or "bad <what>", then "memlock <soft> <hard>" and "uid
+ * <uid>", then "ns <name>
  * <link>" for each namespace the test compares with its own, then
  * "end".  Static: its root has no loader.
  */
@@ -85,16 +85,13 @@ main(int argc, char *argv[])
 	const char	*ns[] = { "mnt", "ipc", "uts", "cgroup" };
 	struct rlimit	 rl;
 	int		 bus = -1, kvm = -1, share = -1, ch, fd, ok;
-	int		 vfc = -1, vfg = -1, scrub = 0;
+	int		 vfc = -1, vfg = -1;
 	size_t		 i;
 	struct dirent	*de;
 	DIR		*d;
 
-	while ((ch = getopt(argc, argv, "A:C:f:g:M:s:u:V:X")) != -1) {
+	while ((ch = getopt(argc, argv, "A:C:f:g:M:s:u:V:")) != -1) {
 		switch (ch) {
-		case 'X':
-			scrub = 1;
-			break;
 		case 'C':
 			vfc = atoi(optarg);
 			break;
@@ -185,7 +182,7 @@ main(int argc, char *argv[])
 		fprintf(out, "memlock %llu %llu\n",
 		    (unsigned long long)rl.rlim_cur,
 		    (unsigned long long)rl.rlim_max);
-	fprintf(out, "scrub %d\nuid %u\n", scrub, (unsigned)getuid());
+	fprintf(out, "uid %u\n", (unsigned)getuid());
 
 	for (i = 0; i < sizeof(ns) / sizeof(ns[0]); i++) {
 		ssize_t	n;

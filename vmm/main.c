@@ -106,18 +106,11 @@
  * own, 5 to 8 (vmm_exit.h); a device error and the host's request for
  * the device end a running guest with 9 and 10.
  *
- * -X runs the scrub (doc/design-gpu-scrub.md, "The VMM's part"): with -V
- * and -f, and no -G, -T, -L, -n, -s or -b.  Its bus is headless, as the
- * trunk's, and takes no descriptor; the GPU gets no DMA map, so the
- * group's IOMMU domain stays empty and the card reaches no byte of the
- * guest, and no interrupt; of the Command register only Memory Space
- * Enable reaches it.  The flavor, standalone, is "scrub".
- *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-B] [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-M fd] [-m bytes] [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
- *                [-C fd -V fd -A addr[,addr...] [-X]]
+ *                [-C fd -V fd -A addr[,addr...]]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]] | -W fd]
  */
@@ -366,8 +359,8 @@ netip_addr(const char *ipcfg)
 }
 
 /*
- * The trunks' buses, the net VM's (-T) and the gfx VM's (-W), and the
- * scrub's (-X) take no descriptor: the monitor made both ends with
+ * The trunks' buses, the net VM's (-T) and the gfx VM's (-W), take no
+ * descriptor: the monitor made both ends with
  * SO_PASSRIGHTS off, so nothing sent can queue a descriptor in the
  * process that holds every port, or the GPU.  A bus that would -- or a
  * kernel that cannot say, before 6.16 -- is refused.
@@ -377,8 +370,8 @@ bus_takes_no_rights(int fd)
 {
 	if (net_sock_rights(fd) != 0)
 		errx(VMM_EXIT_FAILURE,
-		    "the bus -f %d takes descriptors; the trunks' and the "
-		    "scrub's take none", fd);
+		    "the bus -f %d takes descriptors; the trunks' take none",
+		    fd);
 }
 
 /*
@@ -734,7 +727,6 @@ main(int argc, char **argv)
 	int			 i;
 	int			 vfc = -1;	/* -C: the VFIO container */
 	int			 vfg = -1;	/* -V: the GPU's group */
-	int			 scrub = 0;	/* -X: the scrub */
 	const char		*vfa = NULL;	/* -A: its functions */
 	int			 vfd[VFIO_FN_MAX], nvfd = 0;
 	const char		*why;
@@ -787,7 +779,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:W:XY:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:R:S:s:T:t:u:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -801,9 +793,6 @@ main(int argc, char **argv)
 			break;
 		case 'V':
 			vfg = parse_num(optarg, 0, "V");
-			break;
-		case 'X':
-			scrub = 1;
 			break;
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -919,7 +908,7 @@ main(int argc, char **argv)
 			    " [-t seconds] [-b fd] [-M fd] [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
-			    " [-C fd -V fd -A addr[,addr...] [-X]]"
+			    " [-C fd -V fd -A addr[,addr...]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]] |"
 			    " -W fd [-Y n:fd:fd:fd ...]]");
@@ -988,28 +977,15 @@ main(int argc, char **argv)
 	/*
 	 * No GPU device at all beside a whole GPU, -G none too: the guest
 	 * copies its frames into the window itself (doc/design-vfio-copyout.md,
-	 * decision 4), and a 3D path would want a host-visible region.  The
-	 * scrub (-X) says its own line below.
+	 * decision 4), and a 3D path would want a host-visible region.
 	 */
-	if (vfg >= 0 && gpath != NULL && !scrub)
+	if (vfg >= 0 && gpath != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -G: a VM with a whole GPU has no virtio-gpu "
 		    "device");
 	if (vfg >= 0 && (ctl >= 0 || upl >= 0))
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -T or -L: the net VM has no GPU");
-	/*
-	 * The scrub: a whole GPU and a bus, nothing else a guest could use
-	 * in it.
-	 */
-	if (scrub && (vfg < 0 || bus < 0))
-		errx(VMM_EXIT_FAILURE,
-		    "-X needs -V and -f: the scrub has a GPU and a bus");
-	if (scrub && (gpath != NULL || ctl >= 0 || upl >= 0 || net >= 0 ||
-	    share >= 0 || disk >= 0))
-		errx(VMM_EXIT_FAILURE,
-		    "-X takes no -G, -T, -L, -n, -s or -b: the scrub has no "
-		    "screen, network, share or disk");
 	/* The gfx VM's: one refusal a group, each with its line. */
 	if (wct >= 0 && ctl >= 0)
 		errx(VMM_EXIT_FAILURE,
@@ -1040,7 +1016,7 @@ main(int argc, char **argv)
 		    "-Y: %d slots of %d; every slot or none", ny, VGPU_DEVS);
 	if (ctl >= 0 || wct >= 0)
 		stdio_no_socket(ctl >= 0 ? "T" : "W");
-	if ((ctl >= 0 || wct >= 0 || scrub) && bus >= 0)
+	if ((ctl >= 0 || wct >= 0) && bus >= 0)
 		bus_takes_no_rights(bus);
 	/*
 	 * vkr's ring waits run inside the gfx VM as guest timers: each
@@ -1050,8 +1026,8 @@ main(int argc, char **argv)
 	if (wct >= 0 && prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0) != 0)
 		err(VMM_EXIT_FAILURE, "PR_SET_TIMERSLACK");
 	if (flavor == NULL)
-		flavor = ctl >= 0 ? "netvm" : scrub ? "scrub" :
-		    wct >= 0 ? "gfxvm" : "guest-std";
+		flavor = ctl >= 0 ? "netvm" : wct >= 0 ? "gfxvm" :
+		    "guest-std";
 	as_is = kernel >= 0;
 
 	/* Every descriptor option, before anything is opened. */
@@ -1170,7 +1146,7 @@ main(int argc, char **argv)
 	 * before the guest exists, its functions on bus 0 at 00:02; the group
 	 * and the container closed.
 	 */
-	if (vfg >= 0 && (rv = vfio_start(&vm, vfc, vfg, scrub)) != 0)
+	if (vfg >= 0 && (rv = vfio_start(&vm, vfc, vfg)) != 0)
 		exit(rv);
 
 	/*
@@ -1208,7 +1184,7 @@ main(int argc, char **argv)
 		if (vcon_check_fd(bus) != 0)
 			errx(VMM_EXIT_FAILURE, "wire setup failed");
 	}
-	if (bus >= 0 && ctl < 0 && wct < 0 && !scrub) {
+	if (bus >= 0 && ctl < 0 && wct < 0) {
 		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
 			errx(VMM_EXIT_FAILURE,
 			    "pixel window: refusing to boot a blind guest");

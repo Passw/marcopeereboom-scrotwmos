@@ -95,8 +95,7 @@ VMM_TESTS = $(B)/test_virtqueue $(B)/test_vgpu $(B)/test_vgfx $(B)/test_vgfx_i91
 ifeq ($(shell uname -m),x86_64)
 KVM_TESTS = $(B)/test_vmm_halt
 # The bzImage loader: the x86_64 backend, but no KVM, so `check` runs it.
-X86_TESTS = $(B)/test_vmm_load $(B)/test_vfio $(B)/test_scrub \
-	$(B)/test_gpu_table
+X86_TESTS = $(B)/test_vmm_load $(B)/test_vfio
 endif
 
 # Namespace tests require CAP_SYS_ADMIN to run; `check` builds them but
@@ -105,7 +104,7 @@ endif
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan $(B)/scrub_drive
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these include; see lib/libswm/Makefile.  A key name resolves through the
@@ -125,13 +124,13 @@ $(B)/test_frame_copy: test_frame_copy.c ../bin/scrotwmd/frame_copy.c \
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
 		$(LDFLAGS) -o $@ test_frame_copy.c ../bin/scrotwmd/frame_copy.c
 
-# The monitor's GPU scrub (doc/design-gpu-scrub.md): its checks,
-# then its routine on a fake sysroot, clock and launch.
 # A held GPU's ROM record and note (doc/design-gpu-handoff.md).
 $(B)/test_gpu_rom: test_gpu_rom.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_gpu_rom.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
+# The monitor's hand-off of a held GPU (doc/design-gpu-handoff.md): its
+# cycle on a fake sysroot, clock and children.
 $(B)/test_mon_scrub: test_mon_scrub.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_mon_scrub.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
@@ -206,8 +205,8 @@ $(B)/test_guest_nvver: test_guest_nvver.c ../bin/scrotwmd/guest_nv.c \
 	    ../bin/scrotwmd/guest_nv.c $(COMPAT)
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
-$(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c $(COMPAT)
+$(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c $(COMPAT)
 
 
 # The guru's set: what waits to be shown, what goes when it is full.
@@ -419,29 +418,18 @@ $(B)/keys_open_disk: keys_open_disk.c $(LIBKEYS) | $(B)
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
 # boot test and verify-appliance-usb.sh).
-# The monitor's scrub routine run as root on one held card, for
-# check-scrub's monitor legs (doc/design-gpu-scrub.md, "Tests").
-$(B)/scrub_drive: scrub_drive.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ scrub_drive.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
-
-# check-scrub's and check-handoff's own programs (the top Makefile's
-# nested builds): L1's /init and what it runs, static, as L1's initramfs
-# has no library to load, and scrub_pattern, which L0 runs on the file
-# that is the device's memory; mkrom makes the bochs-display's ROM on
-# L0.  handoff_drive has gpu.c built again with the test rows
-# (GPU_TEST_ROWS), linked ahead of libsession's own.
+# check-handoff's own programs (the top Makefile's nested builds): L1's
+# /init, static, as L1's initramfs has no library to load; L2's /init,
+# l2_idle, static, built by the top Makefile into L2's initramfs; mkrom
+# makes the bochs-display's ROM on L0.  handoff_drive has gpu.c built
+# again with the test rows (GPU_TEST_ROWS), linked ahead of
+# libsession's own.
 NB = $(B)/nested
 NESTED_LIBS = $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 $(NB):
 	mkdir -p $@
-$(NB)/scrub_init: scrub_init.c | $(NB)
-	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ scrub_init.c
-$(NB)/scrub_pattern: scrub_pattern.c | $(NB)
-	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ scrub_pattern.c
-$(NB)/scrub_drive: scrub_drive.c $(NESTED_LIBS) | $(NB)
-	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ scrub_drive.c \
-	    $(NESTED_LIBS)
+$(NB)/l2_idle: l2_idle.c | $(NB)
+	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ l2_idle.c
 $(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
     | $(NB)
 	$(CC) $(CFLAGS) -O2 -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
@@ -449,8 +437,7 @@ $(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
 	    $(NESTED_LIBS)
 $(NB)/mkrom: mkrom.c | $(NB)
 	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -o $@ mkrom.c
-nested-scrub: $(NB)/scrub_init $(NB)/scrub_pattern $(NB)/scrub_drive
-nested-handoff: $(NB)/handoff_drive $(NB)/mkrom
+nested-handoff: $(NB)/handoff_drive $(NB)/mkrom $(NB)/l2_idle
 
 $(B)/handoff_scan: handoff_scan.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
@@ -814,43 +801,6 @@ $(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
 $(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
     ../lib/libsession/seccomp.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VFIO_SRCS)
-
-# swm-scrub on a fake Ada: its backend as it ships, the pattern,
-# the test build's ivshmem backend and the program over a socket pair.
-# Optimized: the fake takes every word of 32 MiB through a call.
-SCRUB_SRCS = test_scrub.c ../bin/swm-scrub/ada.c ../bin/swm-scrub/scrub.c \
-    ../bin/swm-scrub/pattern.c ../bin/swm-scrub/ivshmem.c
-$(B)/test_scrub: $(SCRUB_SRCS) ../bin/swm-scrub/scrub.h \
-    ../bin/swm-scrub/ada_regs.h ../vmm/scrub_wire.h $(RO)/tally.o | $(B)
-	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ $(SCRUB_SRCS) \
-	    $(RO)/tally.o
-
-# M0, the scrub's probe on the Ada: root, on the host,
-# through swm-scrub's own io.c and pattern.c (regress/scrub_probe.sh).
-SCRUB_PROBE_SRCS = scrub_probe.c ../bin/swm-scrub/io.c \
-    ../bin/swm-scrub/pattern.c ../bin/swm-scrub/scrub.c \
-    ../bin/swm-scrub/ada.c
-$(B)/scrub_probe: $(SCRUB_PROBE_SRCS) ../bin/swm-scrub/scrub.h \
-    ../bin/swm-scrub/ada_regs.h ../vmm/scrub_wire.h | $(B)
-	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ $(SCRUB_PROBE_SRCS)
-
-# The probe's VM A program: BAR1's rates from a guest through NVIDIA's Vulkan,
-# in VM A's guest, whose initramfs scrub_probe.sh is given (it holds
-# NVIDIA's driver and Vulkan; doc/design-gpu-scrub.md, "The measure").
-$(B)/scrub_probe_vk: scrub_probe_vk.c | $(B)
-	$(CC) $(CFLAGS) -O2 -D_GNU_SOURCE $(LDFLAGS) -o $@ scrub_probe_vk.c \
-	    -lvulkan
-
-# The GPU table against swm-scrub's backends and doc/gpu.md: each
-# allowed VFIO row's backend and scrub fields.
-GPU_TABLE_SRCS = test_gpu_table.c ../lib/libsession/gpu.c \
-    ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c \
-    ../bin/swm-scrub/ada.c ../bin/swm-scrub/scrub.c \
-    ../bin/swm-scrub/pattern.c
-$(B)/test_gpu_table: $(GPU_TABLE_SRCS) ../lib/libsession/gpu.h \
-    ../bin/swm-scrub/scrub.h ../bin/swm-scrub/ada_regs.h $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. -D_GNU_SOURCE $(LDFLAGS) -o $@ \
-	    $(GPU_TABLE_SRCS) $(COMPAT)
 
 $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
@@ -1462,8 +1412,8 @@ measure-volume: $(B)/vm_color_client $(B)/gl_probe
 	    $(VOL) $${VOLSIZE:-8G}
 
 # What the card probes run as root on the host (regress/ada_hold.sh and
-# its callers), and what VM A's guest runs (scrub_probe_vk, Vulkan).
-ada-probes: $(B)/scrub_probe $(B)/scrub_probe_vk $(B)/vfio_start \
+# its callers).
+ada-probes: $(B)/vfio_start \
     $(B)/pci_client $(B)/gpu_rom_probe $(B)/vm_wire_test $(B)/vm_d0 \
     $(B)/win_copy
 
@@ -1653,7 +1603,6 @@ $(X86_OKS): $(OK)/%: $(B)/% | $(OK)
 	@$<
 	@echo ""
 	@touch $@
-$(OK)/test_gpu_table: ../doc/gpu.md
 SUITES = test_tally \
 	test_e2elib \
 	test_dom0_payload \
@@ -1814,7 +1763,7 @@ $(OK)/test_gpu_rom: $(B)/test_gpu_rom ../lib/libsession/gpu_rom.c | $(OK)
 	@touch $@
 
 $(OK)/test_mon_scrub: $(B)/test_mon_scrub | $(OK)
-	@echo "=== Running the monitor's GPU scrub: its checks and its routine ==="
+	@echo "=== Running the monitor's GPU hand-off: its cycle ==="
 	@$(B)/test_mon_scrub
 	@echo ""
 	@touch $@
@@ -2925,7 +2874,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-scrub nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

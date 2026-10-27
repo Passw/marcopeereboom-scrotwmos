@@ -1291,7 +1291,7 @@ pstart(struct pci_func *f)
 	pk.nslot = pk.intx = pk.nkefd = 0;
 	pk.kind = -1;
 	if (vfio_addrs(P_ADDR) != NULL ||
-	    vfio_start(&vm, pk.container, pk.group, 0) != 0)
+	    vfio_start(&vm, pk.container, pk.group) != 0)
 		BUG("vfio_start refused P");
 	if (!pk.intx || pk.kind != VFIO_PCI_INTX_IRQ_INDEX)
 		BUG("P's INTx not on after vfio_start");

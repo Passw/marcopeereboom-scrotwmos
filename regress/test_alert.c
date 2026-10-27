@@ -25,7 +25,6 @@
  */
 
 #include "lib/libsession/alert.h"
-#include "lib/libsession/gpu_scrub.h"
 #include "vmm/vmm_exit.h"
 
 #include <signal.h>
@@ -164,26 +163,12 @@ defined_legs(void)
 		ALERT_GPU_LOST, ALERT_GPU_HANG, ALERT_GPU_TAKEN,
 		ALERT_SCREEN_ENDED, ALERT_SCREEN_BACKOFF, ALERT_SCREEN_NAMED,
 		ALERT_SCREEN_OFF_GATE, ALERT_SCREEN_OFF_GPU,
-		ALERT_GPU_SCRUB(SCRUB_W_SIGNATURE),
-		ALERT_GPU_SCRUB(SCRUB_W_HANDOFF),
-		ALERT_GPU_SCRUB(SCRUB_W_SETUP),
-		ALERT_GPU_SCRUB(SCRUB_W_DEVICE),
-		ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT),
-		ALERT_GPU_SCRUB(SCRUB_W_CRASH),
-		ALERT_GPU_SCRUB(SCRUB_W_MALFORMED),
-		ALERT_GPU_SCRUB(SCRUB_W_GUEST),
-		ALERT_GPU_SCRUB(SCRUB_W_SIZE),
-		ALERT_GPU_SCRUB(SCRUB_W_MISMATCH),
-		ALERT_GPU_SCRUB(SCRUB_W_CHALLENGE),
-		ALERT_GPU_SCRUB(SCRUB_W_SCRATCH),
-		ALERT_GPU_SCRUB(SCRUB_W_REMAINDER),
-		ALERT_GPU_SCRUB(SCRUB_W_RESET),
-		ALERT_GPU_SCRUB(SCRUB_W_LEFT),
 		ALERT_GPU_ROM_NEW, ALERT_GPU_ROM_CHANGED,
 		ALERT_GPU_ROM_CHANGED_VM, ALERT_GPU_ROM_UNREAD,
 		ALERT_GPU_RECORD_BAD, ALERT_GPU_RESET_FAILED,
 		ALERT_GPU_SETUP_FAILED, ALERT_GPU_HAND_TAKEN,
-		ALERT_GPU_FD_LIVES, ALERT_GPU_WEDGED,
+		ALERT_GPU_FD_LIVES, ALERT_GPU_WEDGED, ALERT_GPU_HANDOFF_FAILED,
+		ALERT_GPU_LEFT,
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};
@@ -245,10 +230,10 @@ id_legs(void)
 	check(strcmp(id, "gpu 0000:01:00.0") == 0, "its words: the address");
 	alert_object(id, sizeof(id), ALERT_GPU_RESET, ALERT_GPU_OBJ_INDEX | 5);
 	check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
-	alert_object(id, sizeof(id), ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT),
+	alert_object(id, sizeof(id), ALERT_GPU_WEDGED,
 	    0x00000100U);
 	check(strcmp(id, "gpu 0000:01:00.0") == 0,
-	    "a scrub not clean: the GPU's address");
+	    "a hand-off alert: the GPU's address");
 	alert_object(id, sizeof(id), ALERT_GPU_ROM_NEW, 0x00000100U);
 	check(strcmp(id, "gpu 0000:01:00.0") == 0,
 	    "a hand-off alert: the GPU's address");

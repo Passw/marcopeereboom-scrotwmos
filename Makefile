@@ -42,12 +42,6 @@ scrotwmd: libbus libcompat
 swm-ntp: libsession libcompat
 	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
 
-# The GPU scrub VM's /init: static, for its initramfs.  SCRUB_TEST
-# names a mode of its test build (bin/swm-scrub/Makefile), built apart.
-swm-scrub:
-	cd bin/swm-scrub && $(MAKE) BUILDDIR=$(BUILDDIR) \
-	    SCRUB_TEST=$(SCRUB_TEST)
-
 scrotwmctl: libbus libcompat
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 
@@ -137,9 +131,6 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #   guest-std   a guest's: the static agent as /init
 #   netvm       guest-std's config and kernel/netvm.fragment (802.1Q, no
 #               IPv6); the agent and the static swm-ntp
-#   scrub       guest-std's config and kernel/scrub.fragment (no network,
-#               DRM, disk or share); the static swm-scrub alone as /init,
-#               the GPU scrub VM's (x86_64 only)
 #   gfxvm       guest-std's config and kernel/gfxvm.fragment (memcg and
 #               bandwidth, no IP, disk or share); the agent as /init and
 #               the gfx VM's static vmm-gfx (MUSL_GFXVM), the gfx VM's
@@ -174,7 +165,7 @@ SWM_KEYMAP_LAYOUT ?= us
 
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
 kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
-	scrub gfxvm screen,$(1)),guest-std,$(1)))
+	gfxvm screen,$(1)),guest-std,$(1)))
 kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
 kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
@@ -182,11 +173,11 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
 kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
-	$(filter netvm scrub gfxvm screen,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
+	$(filter netvm gfxvm screen,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
 	$(KOUT)/installer.devnodes)))
-kiuid = $(if $(filter guest-std netvm scrub gfxvm screen,$(1)),0,$(shell id -u))
-kigid = $(if $(filter guest-std netvm scrub gfxvm screen,$(1)),0,$(shell id -g))
+kiuid = $(if $(filter guest-std netvm gfxvm screen,$(1)),0,$(shell id -u))
+kigid = $(if $(filter guest-std netvm gfxvm screen,$(1)),0,$(shell id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
 
@@ -378,7 +369,7 @@ $(KBASE): | $(KSRC)/Makefile
 	make -C $(KSRC) O=$(KOBJ)/defconfig ARCH=$(KARCH) defconfig >/dev/null
 	cp $(KOBJ)/defconfig/.config $@
 
-# A guest's /init, the net VM's swm-ntp and the scrub VM's /init: static,
+# A guest's /init and the net VM's swm-ntp: static,
 # copied only when they change (mtime kept), so an unchanged agent is an
 # unchanged initramfs.  The lists are written only when their lines
 # change: kbuild names them as the cpio's prerequisites.
@@ -391,11 +382,6 @@ $(KOUT)/swm-ntp: $(BUILDDIR)/bin/swm-ntp/swm-ntp
 	@! readelf -l $< | grep -q INTERP || \
 	    { echo "kernel: $< is not static" >&2; exit 1; }
 	@$(call b1_no_mesa,$<,swm-ntp)
-	mkdir -p $(@D)
-	cmp -s $< $@ || cp -p $< $@
-$(KOUT)/swm-scrub: $(BUILDDIR)/bin/swm-scrub/swm-scrub
-	@! readelf -l $< | grep -q INTERP || \
-	    { echo "kernel: $< is not static" >&2; exit 1; }
 	mkdir -p $(@D)
 	cmp -s $< $@ || cp -p $< $@
 # The screen VM's /init: the agent build's swm-screen, its checks passed
@@ -419,9 +405,6 @@ $(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx kernel-lists
 	@printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
 	    printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' > $@
-$(KOUT)/initramfs-scrub.list: $(KOUT)/swm-scrub kernel-lists
-	@printf '$(call klist,$(KOUT)/swm-scrub)' | cmp -s - $@ 2>/dev/null || \
-	    printf '$(call klist,$(KOUT)/swm-scrub)' > $@
 $(KOUT)/initramfs-screen.list: $(KOUT)/swm-screen kernel-lists
 	@printf '$(call klist,$(KOUT)/swm-screen)' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(call klist,$(KOUT)/swm-screen)' > $@
@@ -502,7 +485,6 @@ kernel-image:
 # Each flavor's initramfs, there before kbuild packs it.
 $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
-$(KOBJ)/scrub/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-scrub.list
 $(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-gfxvm.list
 $(KOBJ)/screen/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-screen.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
@@ -553,8 +535,7 @@ endef
 # index as the launcher will.  The stamp is newer than every input the
 # flavor was made from (its config too), even when the blob's bytes did
 # not change: the suites hold their sources to it.  A guest's blob is
-# held to GUEST_STD_MAX first: its kernel and the agent, every VM's (the
-# scrub VM's, with no agent, far under it).
+# held to GUEST_STD_MAX first: its kernel and the agent, every VM's.
 # 33817600 bytes for guest-std with its Mesa in the agent and
 # NVIDIA's open driver built in (10887168 bytes of it,
 # from 22930432), and a tenth more; the net VM's, the same agent, is
@@ -574,7 +555,7 @@ SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config
 	rm -f $@
-	@case $* in guest-std|netvm|scrub) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; gfxvm) n=$$(wc -c < $<); \
@@ -597,14 +578,13 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
 # Every VM's kernel: guest-std, the net VM's (the trunk, -T), and on x86_64
-# the GPU scrub VM's, whose program is x86_64's, and the gfx
-# VM's (-W; doc/design-gfx-vm.md, decision 23), whose image
+# the gfx VM's (-W; doc/design-gfx-vm.md, decision 23), whose image
 # carries the gfx VM's static vmm-gfx: on x86_64 make kernel builds the
 # musl root's whole static Mesa prefix first, when it is not there.  And
 # the screen VM's, whose swm-screen draws on the display GPU
 # through native context, Intel's alone.
-KX86 = $(if $(filter x86_64,$(KHOSTARCH)),scrub gfxvm screen)
-kernel: agent swm-ntp $(if $(KX86),swm-scrub musl-gfxvm)
+KX86 = $(if $(filter x86_64,$(KHOSTARCH)),gfxvm screen)
+kernel: agent swm-ntp $(if $(KX86),musl-gfxvm)
 	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
 	    $(foreach f,$(KX86),$(call KDONE,$(f)))
 
@@ -671,24 +651,20 @@ check-vfio: $(KSRC)/Makefile vmm
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)/vfiocensus VMM_CENSUS=1
 	sh regress/test_vfio_boot.sh $(KSRC) $(KOUT)/vfio $(BUILDDIR)
 
-# The nested suites' builds (check-scrub, check-handoff), made here so
-# the suites only boot them: L1's kernel, the host's config with no
-# initramfs; L2's, the scrub flavor's fragments (guest-std's and
-# kernel/scrub.fragment, not the per-arch one) with a test build of
-# swm-scrub as /init (bin/swm-scrub/Makefile, SCRUB_TEST), built once a
-# mode in one tree, each kept as $(NEST)/blob-<mode>; and the suites'
-# own programs, static for L1's initramfs (regress/Makefile, nested-*).
-# Each config is the base, its fragments merged over it, its initramfs
-# lines last, olddefconfig, every fragment's line read back.  x86_64
-# only: L1 is QEMU q35 with an Intel IOMMU.
+# check-handoff's nested builds, made here so the suite only boots them:
+# L1's kernel, the host's config with no initramfs; L2's, guest-std's
+# fragment with regress/l2_idle as its /init, a guest that only waits;
+# and the suite's own programs, static for L1's initramfs
+# (regress/Makefile, nested-handoff).  Each config is the base, its
+# fragments merged over it, its initramfs lines last, olddefconfig, every
+# fragment's line read back.  x86_64 only: L1 is QEMU q35 with an Intel
+# IOMMU.
 NEST = $(KOUT)/nested
 NEST_IMAGE = arch/x86/boot/bzImage
 NEST_L1 = $(NEST)/l1/$(NEST_IMAGE)
 NEST_BASE = kernel/config.base.x86_64
 NEST_L1_FRAGS = kernel/host.fragment kernel/host.fragment.x86_64
-NEST_L2_FRAGS = kernel/guest-std.fragment kernel/scrub.fragment
-NEST_MODES = report silent panic stale
-NEST_L2_MODES = $(NEST_MODES)
+NEST_L2_FRAGS = kernel/guest-std.fragment
 # nest_config <obj> <check overlay or none> <initramfs list or none>
 # <fragments>
 nest_config = mkdir -p $(1) && \
@@ -711,42 +687,26 @@ $(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) scripts/kconfig-check.sh \
 $(NEST_L1): $(NEST)/l1/.config kernel-image
 	@echo "nested: L1's kernel"
 	@$(call nest_image,$(NEST)/l1)
+L2_IDLE = $(BUILDDIR)/regress/nested/l2_idle
+$(NEST)/l2.list: kernel-lists
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(L2_IDLE)
+	@mkdir -p $(@D)
+	@printf '$(call klist,$(L2_IDLE))' | cmp -s - $@ 2>/dev/null || \
+	    printf '$(call klist,$(L2_IDLE))' > $@
 $(NEST)/l2/.config: $(NEST_BASE) $(NEST_L2_FRAGS) scripts/kconfig-check.sh \
     $(KSRC)/Makefile
-	$(call nest_config,$(@D),kernel/scrub.fragment,$(NEST)/l2.list,$(NEST_L2_FRAGS))
-# L2 once a mode, its list naming that mode's swm-scrub: one tree, so
-# after the first only the initramfs and the link are made again.
-nest-l2: $(NEST)/l2/.config
-	@for m in $(NEST_L2_MODES); do \
-		(cd bin/swm-scrub && $(MAKE) BUILDDIR=$(BUILDDIR) \
-		    SCRUB_TEST=$$m) || exit 1; \
-	done
-	@for m in $(NEST_L2_MODES); do \
-		printf '$(kdevs)file /init %s 0755 0 0\n' \
-		    $(BUILDDIR)/bin/swm-scrub-test-$$m/swm-scrub \
-		    > $(NEST)/l2.list || exit 1; \
-		echo "nested: L2's kernel, swm-scrub's $$m mode"; \
-		$(call nest_image,$(NEST)/l2); \
-		cp $(NEST)/l2/$(NEST_IMAGE) $(NEST)/blob-$$m || exit 1; \
-	done
+	$(call nest_config,$(@D),,$(NEST)/l2.list,$(NEST_L2_FRAGS))
+# Always kbuild, which finds nothing to do when l2_idle is the same.
+nest-l2: $(NEST)/l2/.config $(NEST)/l2.list
+	@echo "nested: L2's kernel, l2_idle as its /init"
+	@$(call nest_image,$(NEST)/l2)
 
-# The GPU scrub (doc/design-gpu-scrub.md, "check-scrub") in nested qemu:
-# the host config under an emulated IOMMU, an ivshmem device as the GPU,
-# a test /init that holds it and runs the monitor's scrub routine once a
-# leg on swm-scrub's test builds, signed with a key of the suite's own.
-# Builds two kernels (above) and needs nested KVM: not in check-all.
-check-scrub: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) nested-scrub
-	sh regress/test_scrub_boot.sh $(NEST) $(KOUT)/scrub-check $(BUILDDIR)
-
-# The GPU hand-off's probe (doc/design-gpu-handoff.md, "Tests") in
-# nested qemu: the host config under an emulated IOMMU, a bochs-display
-# as the held card with a ROM the suite makes, the test build's GPU rows,
-# a test init that holds it and runs the monitor's cycle, the scrub on
-# swm-scrub's test build signed with the suite's own key; six boots.
-# Builds two kernels (above), L2 for the report mode alone, and needs
-# nested KVM: not in check-all.
-check-handoff: NEST_L2_MODES = report
+# The GPU hand-off (doc/design-gpu-handoff.md, "Tests") in nested qemu:
+# the host config under an emulated IOMMU, a bochs-display as the held
+# card with a ROM the suite makes, the test build's GPU rows, a test init
+# that holds it and runs the monitor's cycle, and gives it to a guest VM
+# on L2's kernel, signed with the suite's own key.  Builds two kernels
+# (above) and needs nested KVM: not in check-all.
 check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) nested-handoff
 	sh regress/test_handoff_boot.sh $(NEST) $(KOUT)/handoff-check $(BUILDDIR)
@@ -2030,7 +1990,7 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm $(if $(KX86),kernel)
 # default is the build tree, not there on the appliance); and the tree a
 # VM's kernel is found and verified in, as the launcher walks up to it
 # from swm-wl (kernel-verify.sh, the marker; kernel.pub; the signed index
-# and the guest-std, netvm and scrub blobs), verified here as the launcher
+# and the guest-std, netvm, screen and gfxvm blobs), verified here as the launcher
 # will; and beside the blobs the guest's native-context Mesa and the
 # manifest of the glibc root that built it (make nctx-mesa), verified the
 # same way: dom0 only carries them, for a VM.  Its version is the commit
@@ -2051,9 +2011,9 @@ PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 # release's kernels/ ($(REL)/kernels), which swmtool lays in each world's
 # kernel store; the package carries none.  VM_LINES prints the first line
 # of each, as the launcher takes it.
-VM_FLAVORS = guest-std netvm scrub screen gfxvm nctx-mesa nctx-mesa-manifest \
+VM_FLAVORS = guest-std netvm screen gfxvm nctx-mesa nctx-mesa-manifest \
 	gpu-fw
-VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,scrub) \
+VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) \
 	$(call KDONE,screen) $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
 	$(KOUT)/.indexed-gpu-fw
 VM_LINES = awk -v f='$(VM_FLAVORS)' 'BEGIN { n = split(f, a, " "); \
@@ -2530,4 +2490,4 @@ regress: swm-x11
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-scrub check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp swm-scrub agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp
+.PHONY: agent-swap swmtool-static check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp

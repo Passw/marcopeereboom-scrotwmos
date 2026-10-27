@@ -26,7 +26,7 @@
  * port too, 0p1, added after the bus, so the bus is the lowest port, not
  * the first a directory lists.  The port shows a moment after the device
  * probes: the scan is tried tries times, pace_ms apart.  Each of the
- * agent, swm-scrub and swm-screen opens its bus this way.  The port open,
+ * agent and swm-screen opens its bus this way.  The port open,
  * O_RDWR and close-on-exec, or -1.
  */
 #define BUS_PORT_TRIES		50

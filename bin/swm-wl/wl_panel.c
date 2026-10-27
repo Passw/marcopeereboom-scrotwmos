@@ -2794,7 +2794,7 @@ static void
 f9_gpu_one(const struct helper_gpu *h)
 {
 	const struct gpu_row	*r = NULL;
-	char			 w[96], why[F9_GPU_COLS], sw[96], hw[160];
+	char			 w[96], why[F9_GPU_COLS], hw[160];
 	size_t			 p, k;
 
 	for (p = HELPER_GPU_PATHS; r == NULL && p-- > 0;)
@@ -2831,18 +2831,11 @@ f9_gpu_one(const struct helper_gpu *h)
 		    gpu_checks[k].unproven != NULL)
 			f9_cat(why, sizeof(why), "; %s",
 			    gpu_checks[k].unproven);
-	/*
-	 * The hand-off's words, a clean scrub's after "ready" or "in use";
-	 * else the scrub's alone (doc/design-gpu-handoff.md, "What F4, F9
-	 * and the log show").
-	 */
+	/* The hand-off's words (doc/design-gpu-handoff.md, "What F4, F9
+	 * and the log show"). */
 	gpu_hand_status_line(h, hw, sizeof(hw));
-	gpu_scrub_line(h, sw, sizeof(sw));
 	if (hw[0] != '\0')
 		f9_cat(why, sizeof(why), "; %s", hw);
-	if (sw[0] != '\0' && (hw[0] == '\0' || (h->scrub == GPU_SCRUB_CLEAN &&
-	    (h->hand == GPU_HAND_READY || h->hand == GPU_HAND_IN_USE))))
-		f9_cat(why, sizeof(why), "; %s", sw);
 	f9_gpu_add("  %-8s %s%s", "", w, why);
 }
 

@@ -48,13 +48,7 @@
  */
 #define NET_TRUNK_UID		(SESSION_UID_FLOOR - 2U)
 
-/*
- * The uid the GPU scrub's VMM runs as (doc/design-gpu-scrub.md, "How the
- * monitor runs it"): the monitor's alone, below the floor and apart from
- * the trunk's and the DHCP engine's, so no session's config can name it
- * and the scrub VM shares no uid with the net VM.
- */
-#define SCRUB_UID		(SESSION_UID_FLOOR - 3U)
+/* SESSION_UID_FLOOR - 3 is not used. */
 
 /*
  * The uids of the VMs' vmm-gfx processes (doc/design-vmm-gfx.md, decision
@@ -67,12 +61,10 @@
 #define SESSION_GFX_UID(slot)	(SESSION_GFX_UID_BASE + (unsigned)(slot))
 _Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS < NET_TRUNK_UID - 1U,
     "vmm-gfx's uids are below the trunk's and the DHCP engine's");
-_Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS <= SCRUB_UID,
-    "vmm-gfx's uids are below the scrub's");
 
 /*
  * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's uid, the
- * monitor's alone as the trunk's and the scrub's are; and one uid for
+ * monitor's alone as the trunk's is; and one uid for
  * each of its slots' vmm-gfx in dom0, below the VMs' vmm-gfx uids, so no
  * session's config names one and no slot shares one with a VM's vmm-gfx
  * or with another slot's.  Slot 1 to GFXVM_GFX_UIDS (vmm/vgpu_trunk.h
@@ -82,7 +74,7 @@ _Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS <= SCRUB_UID,
 #define GFXVM_GFX_UIDS		4U
 #define GFXVM_GFX_UID_BASE	(SESSION_GFX_UID_BASE - GFXVM_GFX_UIDS)
 #define GFXVM_GFX_UID(slot)	(GFXVM_GFX_UID_BASE + (unsigned)(slot) - 1U)
-_Static_assert(GFXVM_VMM_UID < SCRUB_UID &&
+_Static_assert(GFXVM_VMM_UID < NET_TRUNK_UID - 1U &&
     GFXVM_VMM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
     "the gfx VM's uid is its own");
 

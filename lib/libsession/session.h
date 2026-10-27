@@ -58,12 +58,6 @@
  * CREATE or DESTROY names it and no session shares its cgroup.
  */
 #define NET_TRUNK_NAME		"net.trunk"
-/* The GPU scrub's VM: its name, outside the wire's grammar as the trunk's. */
-#define SCRUB_NAME		"gpu.scrub"
-#define SCRUB_RAM		(128ULL << 20)
-#define SCRUB_VMM_MEM		(64ULL << 20)	/* the VMM's own, over it */
-#define SCRUB_CPU_WEIGHT	50	/* dom0's compositor, 100, wins */
-#define SCRUB_VMM_S		600	/* -t: gpu_scrub.h SCRUB_MAX_MS */
 /*
  * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's name,
  * outside the wire's grammar as the trunk's; and its slots' vmm-gfx,
@@ -577,13 +571,6 @@ struct session_config {
 	int			 vfio_group;
 	const char		*vfio_fns;
 	/*
-	 * The GPU scrub (doc/design-gpu-scrub.md): the monitor's own VM,
-	 * made by session_scrub_config alone, with a whole GPU, the signed
-	 * "scrub" image and -X.  No config file, command line or bus message
-	 * sets it.
-	 */
-	int			 scrub;
-	/*
 	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor"), the
 	 * monitor's alone (mon_gfxvm.c): 1 for its VMM and for each slot's
 	 * vmm-gfx, whose cgroups are under SESSION_CGROUP_GFXVM_ROOT.  Its
@@ -863,19 +850,6 @@ int	session_nctx_open(const char *root, struct session_config *cfg,
  */
 int	session_gpufw_open(const char *root, struct session_config *cfg,
 	    char *line, size_t len);
-/*
- * The GPU scrub's config (doc/design-gpu-scrub.md, "How the monitor runs
- * it"), fixed in code as the trunk's: SCRUB_NAME, a VM, uid and gid
- * SCRUB_UID, SCRUB_RAM, one vCPU, memory.max SCRUB_RAM + SCRUB_VMM_MEM,
- * cpu.weight SCRUB_CPU_WEIGHT, no network, share or disk, the GPU's
- * container, group and functions, and scrub set: the "scrub" blob and
- * -X, RLIMIT_MEMLOCK 0, and a bus that takes no descriptor either way
- * (session_bus_pair).  0, or -1 with errbuf: the uid is a real
- * user's or group's.
- */
-int	session_scrub_config(struct session_config *cfg, const char *daemon,
-	    int container, int group, const char *fns, char *errbuf,
-	    size_t errlen);
 
 /*
  * Bring up a VM's NIC as the monitor, before the launch fork, on the

@@ -161,15 +161,6 @@
 #define ALERT_GPU_GROUP		ALERT_GPU_CHECK(7)
 #define ALERT_GPU_ATS		ALERT_GPU_CHECK(8)
 /*
- * A held GPU's scrub was not clean (doc/design-gpu-scrub.md, "What F4 and
- * F9 show"): its code the reason, gpu_scrub.h SCRUB_W_SIGNATURE to
- * SCRUB_W_LEFT, the last "left on vfio-pci".  Raised once a boot a GPU,
- * its object the GPU, its name ".", as the gate's.
- */
-#define ALERT_GPU_C_SCRUB	4
-#define ALERT_GPU_SCRUB(why)						\
-	ALERT_CODE(0, ALERT_S_GPU, ALERT_GPU_C_SCRUB, (why))
-/*
  * The hand-off's (doc/design-gpu-handoff.md, "What F4, F9 and the log
  * show"): a held GPU's ROM and its cycle, raised once a boot a GPU and a
  * code, its object the GPU, its name "." or the session's.  A ROM that
@@ -188,6 +179,8 @@
 #define ALERT_GPU_HAND_TAKEN	ALERT_GPU_HAND(8)	/* by another */
 #define ALERT_GPU_FD_LIVES	ALERT_GPU_HAND(9)	/* a descriptor */
 #define ALERT_GPU_WEDGED	ALERT_GPU_HAND(10)
+#define ALERT_GPU_HANDOFF_FAILED ALERT_GPU_HAND(11)	/* take or probe */
+#define ALERT_GPU_LEFT		ALERT_GPU_HAND(12)	/* on vfio-pci */
 /*
  * A VM started with no GPU: the tree picked a path this build cannot give
  * (doc/design-vm-gpu.md, "The monitor"), and it got -G none.  Its object
@@ -282,13 +275,12 @@ int				 alert_rank(uint32_t code);
  */
 uint32_t			 alert_gpu_obj(const char *addr, size_t index);
 /*
- * Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate,
- * scrub and hand-off classes.
+ * Whether code's object is a GPU (alert_gpu_obj): ALERT_S_GPU's gate and
+ * hand-off classes.
  */
 #define alert_obj_is_gpu(code)						\
 	(ALERT_SUB(code) == ALERT_S_GPU &&				\
 	(ALERT_CLASS(code) == ALERT_GPU_C_GATE ||			\
-	ALERT_CLASS(code) == ALERT_GPU_C_SCRUB ||			\
 	ALERT_CLASS(code) == ALERT_GPU_C_HAND))
 /* Whether object is a GPU's, either form. */
 int				 alert_gpu_obj_ok(uint32_t object);

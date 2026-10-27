@@ -22,8 +22,7 @@
 # alone; -A with nine functions, on two slots, or not 0000:bb:dd.f; -V
 # with any -G, none, nctx or venus (the copy-out's rule
 # 4), with -T, with -T and -L; a descriptor of stdio, two options on one
-# file, a container open read-only; -X without -V or -f, with -G, -n,
-# -s, -b, -T or -L (doc/design-gpu-scrub.md); -Y, the gfx VM's
+# file, a container open read-only; -X, not an option; -Y, the gfx VM's
 # slots' devices, without -W, not
 # n:rfd:ffd:efd, a slot past 4 or twice, three slots of four, an end
 # that is not a pipe; the GPU devices' state in .bss, not the binary
@@ -36,7 +35,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=31
+PLAN=24
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -89,18 +88,9 @@ refused "-V on stdio" "-V 0: stdio is not an option" -C 7 -V 0 -A "$FN"
 refused "-C and -V one descriptor" "-C 7 and -V 7 name the same file" \
     -C 7 -V 7 -A "$FN"
 
-# The scrub (-X, doc/design-gpu-scrub.md): a GPU and a bus, nothing
-# a guest could use besides.
-XNEEDS="-X needs -V and -f"
-XNO="-X takes no -G, -T, -L, -n, -s or -b"
-refused "-X without -V" "$XNEEDS" -X -f 9
-refused "-X without -f" "$XNEEDS" -X -C 7 -V 8 -A "$FN"
-refused "-X with -G" "$XNO" -X -C 7 -V 8 -A "$FN" -f 9 -G none
-refused "-X with -n" "$XNO" -X -C 7 -V 8 -A "$FN" -f 9 -n 9
-refused "-X with -s" "$XNO" -X -C 7 -V 8 -A "$FN" -f 9 -s 9 -g 500
-refused "-X with -b" "$XNO" -X -C 7 -V 8 -A "$FN" -f 9 -b 9
-refused "-X with -T" "-V takes no -T or -L" -X -C 7 -V 8 -A "$FN" -T 9
-refused "-X with -L" "-L needs -T" -X -C 7 -V 8 -A "$FN" -f 9 -L 9
+# -X, a mode of a VMM with a whole GPU and no DMA map, is gone: a usage
+# error, as any option the VMM does not take.
+refused "-X: not an option" "usage: swm-vmm" -X -C 7 -V 8 -A "$FN" -f 9
 
 # A container open for reading alone is not one the VMM can use.
 timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \

@@ -864,12 +864,9 @@ fresh(int n)
 	vm.vfio = 0;
 }
 
-/*
- * -A's list for the fake's functions, then the setup, its lines caught;
- * with scrub, the scrub's (-X).
- */
+/* -A's list for the fake's functions, then the setup, its lines caught. */
 static int
-setup_as(int scrub)
+setup(void)
 {
 	char		list[128];
 	int		i, rv;
@@ -883,15 +880,9 @@ setup_as(int scrub)
 	if (vfio_addrs(list) != NULL)
 		errx(1, "vfio_addrs %s", list);
 	said_begin();
-	rv = vfio_start(&vm, fk.container, fk.group, scrub);
+	rv = vfio_start(&vm, fk.container, fk.group);
 	said_end();
 	return (rv);
-}
-
-static int
-setup(void)
-{
-	return (setup_as(0));
 }
 
 static int
@@ -1326,63 +1317,6 @@ test_config(void)
  * the BARs' memslots come after Memory Space Enable reaches it and go
  * before, and move with a BAR.
  */
-/*
- * The scrub (-X, doc/design-gpu-scrub.md) on a card with MSI and
- * MSI-X and an INTx pin, the memlock limit 0: VFIO_SET_IOMMU and no map,
- * no limit check, no INTx, MSI or MSI-X, no irqfd; the error and request
- * eventfds set; the guest's config space the PCI Express capability
- * alone and Interrupt Pin 0; a Command write of all three bits reaching
- * the card with Memory Space Enable alone.
- */
-static void
-test_scrub_x(void)
-{
-	char		want[64];
-	uint32_t	at, next;
-	uint16_t	cmd;
-	uint8_t		cfg[4096];
-	int		rv;
-
-	printf("the scrub (-X): no map, no interrupt, Memory Space alone\n");
-	fresh(1);
-	fk.msix = 8;
-	fk.msi_n = 4;
-	(void)limit(0);
-	rv = setup_as(1);
-	CHECK(rv == 0, "the scrub's setup, with RLIMIT_MEMLOCK 0: no limit "
-	    "check");
-	CHECK(strstr(fk.log, "iommu") != NULL && fk.nmap == 0 &&
-	    strstr(fk.log, "map") == NULL,
-	    "VFIO_SET_IOMMU called, no VFIO_IOMMU_MAP_DMA");
-	(void)snprintf(want, sizeof(want), "irqs:0000:01:00.0:%u",
-	    VFIO_PCI_INTX_IRQ_INDEX);
-	CHECK(strstr(fk.log, "irqfd") == NULL && strstr(fk.log, want) ==
-	    NULL && fk.dev[0].type == -1,
-	    "no irqfd, no INTx, MSI or MSI-X on the card");
-	(void)snprintf(want, sizeof(want), "irqs:0000:01:00.0:%u",
-	    VFIO_PCI_ERR_IRQ_INDEX);
-	CHECK(strstr(fk.log, want) != NULL &&
-	    (snprintf(want, sizeof(want), "irqs:0000:01:00.0:%u",
-	    VFIO_PCI_REQ_IRQ_INDEX), strstr(fk.log, want) != NULL),
-	    "the error and request eventfds set");
-	at = cfg_rd(0, PCI_CAPABILITY_LIST, 1) & ~3U;
-	next = at != 0 ? cfg_rd(0, at + PCI_CAP_LIST_NEXT, 1) : 0xff;
-	CHECK((cfg_rd(0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) && at != 0 &&
-	    cfg_rd(0, at, 1) == PCI_CAP_ID_EXP && next == 0,
-	    "the guest's capability list: PCI Express alone, no MSI or MSI-X");
-	CHECK(cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 0, "Interrupt Pin 0");
-	fk.log[0] = '\0';
-	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
-	    PCI_COMMAND_INTX_DISABLE);
-	dev_cfg(0, cfg);
-	cmd = (uint16_t)(cfg[PCI_COMMAND] | cfg[PCI_COMMAND + 1] << 8);
-	CHECK(cmd == (DEV_CMD | PCI_COMMAND_MEMORY),
-	    "a Command write of all three bits: the card hears Memory Space "
-	    "Enable alone");
-	teardown();
-	(void)limit(RAM);
-}
-
 static void
 test_command(void)
 {
@@ -2654,7 +2588,6 @@ main(void)
 	test_reset();
 	test_config();
 	test_command();
-	test_scrub_x();
 	test_bars();
 	test_intx();
 	test_msi();

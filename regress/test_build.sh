@@ -23,8 +23,8 @@
 # on the agent's and the guest-std blob's sizes; and the glibc root
 # the guest's Mesa is built in, its manifest, when it is made again
 # from empty, and the build roots made again from their caches.
-# Between them, the GPU scrub VM's image: its index line,
-# its config, its initramfs and the package's three blobs.
+# Between them, the VMs' images: their index lines, the screen VM's
+# config and initramfs, and the package's blobs.
 #
 # usage: sh test_build.sh
 
@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=95
+PLAN=92
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -596,68 +596,26 @@ else
 	fail "the guest-std blob was not signed and indexed again"
 fi
 
-# ── The GPU scrub VM's image (doc/design-gpu-scrub.md) ───────────────
+# ── The VMs' images ─────────────────────────────────────────────────
 
 # make kernel's flavors on x86_64: one line each of guest-std, netvm,
-# scrub, the gfx VM's gfxvm (doc/design-gfx-vm.md) and the screen VM's
-# screen (doc/design-gfx-all-vm.md) in the index, the
-# scrub's checked from it as the launcher will; its config with what
-# kernel/scrub.fragment turns off read back off, beside what it rests on
-# read back on; its initramfs one file, /init, the static swm-scrub as
-# it ships, with no test backend in it; and the package's three kernel
-# blobs.  The index holds lines of others too: the Mesa overlay's
-# (nctx-mesa), the GSP firmware's (gpu-fw), each held by its own cases,
+# the gfx VM's gfxvm (doc/design-gfx-vm.md) and the screen VM's
+# screen (doc/design-gfx-all-vm.md) in the index.  The index holds
+# lines of others too: the Mesa overlay's (nctx-mesa), the GSP
+# firmware's (gpu-fw), each held by its own cases,
 # and the host's and the installer's kernels once make kernel-host or
-# make install-media ran in the tree: these read the five VM flavors'
+# make install-media ran in the tree: these read the four VM flavors'
 # alone.  The make kernel above has made it.
-if [ "$(awk '$1 ~ /^(guest-std|netvm|scrub|gfxvm|screen)$/ { print $1 }' \
+if [ "$(awk '$1 ~ /^(guest-std|netvm|gfxvm|screen)$/ { print $1 }' \
     "$OUT/index" | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
-    "gfxvm:1 guest-std:1 netvm:1 screen:1 scrub:1 " ]
+    "gfxvm:1 guest-std:1 netvm:1 screen:1 " ]
 then
-	pass "make kernel indexes five flavors, guest-std, netvm, scrub," \
-	    "gfxvm, screen"
+	pass "make kernel indexes four flavors, guest-std, netvm, gfxvm," \
+	    "screen"
 else
 	sed 's/^/    /' "$OUT/index"
-	fail "the index is not one line each of guest-std, netvm, scrub," \
-	    "gfxvm, screen"
-fi
-if sh "$ROOT/scripts/kernel-verify.sh" scrub "$OUT" > "$WORK/kv.out" 2>&1
-then
-	pass "kernel-verify.sh scrub passes on the signed index"
-else
-	sed 's/^/    /' "$WORK/kv.out"
-	fail "kernel-verify.sh scrub failed"
-fi
-_scfg="$OUT/obj/scrub/.config"
-_on=0
-for _s in PCI VIRTIO_PCI VIRTIO_CONSOLE SYSFS DEVTMPFS_MOUNT X86_PAT; do
-	grep -q "^CONFIG_$_s=y" "$_scfg" 2> /dev/null || _on=1
-done
-_off=$(grep -E \
-    '^CONFIG_(NET|DRM|USER_NS|DEVMEM|MODULES|SECURITY_LOCKDOWN_LSM)=' \
-    "$_scfg" 2> /dev/null)
-if [ "$_on" -eq 0 ] && [ -z "$_off" ]; then
-	pass "the scrub config: what scrub.fragment turns off is off"
-else
-	echo "$_off" | sed 's/^/    /'
-	fail "the scrub config is not what kernel/scrub.fragment states"
-fi
-mkdir -p "$WORK/scrubrd"
-_cpio=$OUT/obj/scrub/usr/initramfs_data.cpio
-_files=$(cpio -it < "$_cpio" 2> /dev/null |
-    while read -r _f; do
-	[ "$_f" = dev ] || [ "$_f" = proc ] || [ "$_f" = dev/console ] ||
-	    printf '%s ' "$_f"
-done)
-(cd "$WORK/scrubrd" && cpio -id init < "$_cpio") 2> /dev/null
-if [ "$_files" = "init " ] && [ -f "$WORK/scrubrd/init" ] &&
-    ! readelf -l "$WORK/scrubrd/init" | grep -q INTERP &&
-    cmp -s "$WORK/scrubrd/init" "$ROOT/build/bin/swm-scrub/swm-scrub" &&
-    ! strings "$WORK/scrubrd/init" | grep -q 'test: ivshmem'; then
-	pass "the scrub initramfs: /init alone, the static swm-scrub"
-else
-	echo "    files: $_files"
-	fail "the scrub initramfs is not the static swm-scrub alone"
+	fail "the index is not one line each of guest-std, netvm, gfxvm," \
+	    "screen"
 fi
 # The screen VM's image (doc/design-gfx-all-vm.md): its config
 # what kernel/screen.fragment states, virtio-gpu with no KMS beside no
@@ -696,11 +654,11 @@ else
 fi
 _vf=$(mkvar VM_FLAVORS)
 if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \
-    "gfxvm gpu-fw guest-std nctx-mesa nctx-mesa-manifest netvm screen scrub " ]; then
-	pass "the release's VM kernels: the five kernels, nctx-mesa and its manifest, gpu-fw"
+    "gfxvm gpu-fw guest-std nctx-mesa nctx-mesa-manifest netvm screen " ]; then
+	pass "the release's VM kernels: the four kernels, nctx-mesa and its manifest, gpu-fw"
 else
 	echo "    $_vf"
-	fail "the release's VM kernels are not the five kernels, nctx-mesa and its manifest, gpu-fw"
+	fail "the release's VM kernels are not the four kernels, nctx-mesa and its manifest, gpu-fw"
 fi
 
 

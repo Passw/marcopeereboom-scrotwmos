@@ -1306,14 +1306,14 @@ session_share_peers(struct session_config *cfg, const struct session_pins *p,
 }
 
 /*
- * A VM the monitor makes for itself: the trunk, the scrub, the gfx VM, the
- * screen VM.  Its uid is below the floor, kept for it; it boots its own
+ * A VM the monitor makes for itself: the trunk, the gfx VM, the screen
+ * VM.  Its uid is below the floor, kept for it; it boots its own
  * signed image; its guest has no user.  1 or 0.
  */
 static int
 monitor_vm(const struct session_config *cfg)
 {
-	return (cfg->net == SESSION_NET_TRUNK || cfg->scrub || cfg->gfxvm ||
+	return (cfg->net == SESSION_NET_TRUNK || cfg->gfxvm ||
 	    (cfg->screen && cfg->kind == SESSION_KIND_VM));
 }
 
@@ -1368,7 +1368,7 @@ gfxvm_role_bad(const struct session_config *cfg)
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group != 0 ||
-	    cfg->vfio_container != 0 || cfg->scrub || cfg->rescue);
+	    cfg->vfio_container != 0 || cfg->rescue);
 }
 
 /* Whether cfg breaks the screen VM role's rules (session_config_validate). */
@@ -1381,7 +1381,7 @@ screen_role_bad(const struct session_config *cfg)
 		    strcmp(cfg->name, SCREEN_GFX_NAME) == 0 ||
 		    cfg->session_uid == SCREEN_UID ||
 		    cfg->session_uid == SCREEN_GFX_UID);
-	if (cfg->gfxvm || cfg->scrub || cfg->rescue)
+	if (cfg->gfxvm || cfg->rescue)
 		return (1);
 	if (cfg->kind == SESSION_KIND_GFX)
 		return (strcmp(cfg->name, SCREEN_GFX_NAME) != 0 ||
@@ -1857,34 +1857,8 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * The GPU scrub (doc/design-gpu-scrub.md) is the monitor's own VM,
-	 * as the trunk is: a VM with a whole GPU and a bus, its name and its
-	 * uid, the tree's signed scrub image, and nothing a guest could
-	 * reach besides -- no network, share, disk, kernel or initramfs of
-	 * its own, no GPU device.  Its name and uid, given without it, are
-	 * refused too, so neither passes alone.
-	 */
-	if ((cfg->scrub && (cfg->kind != SESSION_KIND_VM ||
-	    cfg->net != SESSION_NET_NONE || cfg->vfio_group <= 0 ||
-	    cfg->kernel_path != NULL ||
-	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
-	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
-	    cfg->rescue || strcmp(cfg->name, SCRUB_NAME) != 0 ||
-	    cfg->session_uid != SCRUB_UID || cfg->run_uid != SCRUB_UID ||
-	    cfg->run_gid != SCRUB_UID)) ||
-	    (!cfg->scrub && (cfg->session_uid == SCRUB_UID ||
-	    strcmp(cfg->name, SCRUB_NAME) == 0))) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "the GPU scrub is the "
-			    "monitor's: a VM with a whole GPU and a bus, its "
-			    "own name and uid, the signed scrub image, and "
-			    "nothing else");
-		return (-1);
-	}
-
-	/*
 	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor") is the
-	 * monitor's own, as the scrub is.  Its VMM: a VM with its name and
+	 * monitor's own, as the trunk is.  Its VMM: a VM with its name and
 	 * uid, the tree's signed gfxvm image, -W and its slots' devices, all
 	 * four or none, and nothing a guest could reach besides -- no
 	 * network, share, disk, kernel or initramfs of its own, no GPU
@@ -2296,26 +2270,6 @@ session_blob_open(struct session_config *cfg, const char *name,
 	    (off_t)SESSION_VM_FILE_MAX, blob, sizeof(blob), cfg->kernel_hash,
 	    sizeof(cfg->kernel_hash), &n, errbuf, errlen)) < 0)
 		return (-1);
-	/*
-	 * The scrub's blob held to the index's digest here too, before the
-	 * monitor binds the card for it (doc/design-gpu-scrub.md, "How the
-	 * monitor runs it"): the VMM's own check would come only
-	 * after the take.
-	 */
-	if (cfg->scrub) {
-		char	got[SESSION_HASH_MAX];
-
-		if (vm_file_hash(fd, "kernel", blob, (off_t)SESSION_VM_FILE_MAX,
-		    cfg->kernel_hash, got, &n, errbuf, errlen) != 0) {
-			(void)close(fd);
-			return (-1);
-		}
-		cfg->kernel_fd = fd;
-		warnx("session %s: kernel %s %lld bytes sha256=%s (signed "
-		    "blob, held to it)", name, blob, (long long)n,
-		    cfg->kernel_hash);
-		return (0);
-	}
 	cfg->kernel_fd = fd;
 	warnx("session %s: kernel %s %lld bytes sha256=%s (signed blob)",
 	    name, blob, (long long)n, cfg->kernel_hash);
@@ -2361,7 +2315,7 @@ vm_archive_open(const char *root, struct session_config *cfg,
 /*
  * A VM that may take an archive: the tree's guest-std, a plain VM's, no
  * initramfs of its own yet.  A config's own kernel is not ours to vouch
- * for, and the net VM, the scrub and the gfx VM boot other flavors.
+ * for, and the net VM and the gfx VM boot other flavors.
  */
 static int
 vm_archive_may(const struct session_config *cfg)
@@ -2393,40 +2347,6 @@ session_gpufw_open(const char *root, struct session_config *cfg, char *line,
 }
 
 int
-session_scrub_config(struct session_config *cfg, const char *daemon,
-    int container, int group, const char *fns, char *errbuf, size_t errlen)
-{
-	const char	*real;
-
-	/* As the trunk's: a passwd or group entry would share its identity. */
-	if ((real = session_id_real(SCRUB_UID)) != NULL) {
-		(void)snprintf(errbuf, errlen, "the scrub's uid %u is a real "
-		    "%s", (unsigned)SCRUB_UID, real);
-		return (-1);
-	}
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = SCRUB_NAME;
-	cfg->rootfs = "/";		/* a VM never pivots */
-	cfg->daemon_path = daemon;
-	cfg->kind = SESSION_KIND_VM;
-	cfg->net = SESSION_NET_NONE;
-	cfg->seccomp = SESSION_SECCOMP_BASIC;
-	cfg->session_uid = SCRUB_UID;
-	cfg->run_uid = SCRUB_UID;
-	cfg->run_gid = SCRUB_UID;
-	cfg->vm_ram = SCRUB_RAM;
-	cfg->vm_vcpus = 1;
-	cfg->cg_mem_max = SCRUB_RAM + SCRUB_VMM_MEM;
-	cfg->cg_cpu_weight = SCRUB_CPU_WEIGHT;
-	cfg->bus_fd = -1;		/* the launch makes it, rights off */
-	cfg->vfio_container = container;
-	cfg->vfio_group = group;
-	cfg->vfio_fns = fns;
-	cfg->scrub = 1;
-	return (0);
-}
-
-int
 session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct as_session	 as;
@@ -2454,11 +2374,11 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
 		/*
-		 * The net VM, the scrub, the gfx VM and the screen VM boot
-		 * their own; each a literal.
+		 * The net VM, the gfx VM and the screen VM boot their own;
+		 * each a literal.
 		 */
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
-		    "netvm" : cfg->scrub ? "scrub" : cfg->gfxvm ? "gfxvm" :
+		    "netvm" : cfg->gfxvm ? "gfxvm" :
 		    cfg->screen ? "screen" : "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
@@ -3608,8 +3528,7 @@ archive_given(const struct session_config *cfg)
 
 	if (fstat(cfg->initrd_fd, &st) != 0 || !S_ISREG(st.st_mode))
 		return (0);
-	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0 &&
-	    !cfg->scrub)
+	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0)
 		return (st.st_size <= (off_t)GPU_FW_MAX);
 	return (cfg->vm_gpu != NULL && strcmp(cfg->vm_gpu, "nctx") == 0 &&
 	    st.st_size <= (off_t)NCTX_MESA_MAX);
@@ -3867,17 +3786,6 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			return (-1);
 		argv[ac++] = (char *)"-A";
 		argv[ac++] = (char *)cfg->vfio_fns;
-		/*
-		 * The scrub: no map, no interrupt, a headless bus; -t, a
-		 * fence behind the monitor's own deadlines.
-		 */
-		if (cfg->scrub) {
-			argv[ac++] = (char *)"-X";
-			argv[ac++] = (char *)"-t";
-			if ((argv[ac++] = argfmt(buf, len, &off, "%d",
-			    SCRUB_VMM_S)) == NULL)
-				return (-1);
-		}
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the
@@ -3969,8 +3877,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	}
 	/*
 	 * A VM's user: the session's own uid, gid the same, which the
-	 * VMM forwards to the guest verbatim.  The scrub's guest runs its
-	 * /init alone and has no user, nor have the gfx VM and the screen.
+	 * VMM forwards to the guest verbatim.  The gfx VM and the screen VM
+	 * have no user.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && !monitor_vm(cfg)) {
 		argv[ac++] = (char *)"-u";
@@ -5355,9 +5263,8 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0) {
 		struct rlimit	memlock;
 
-		/* The scrub maps nothing (-X), so it may pin nothing. */
-		memlock.rlim_cur = memlock.rlim_max = cfg->scrub ? 0 :
-		    cfg->vm_ram != 0 ? cfg->vm_ram : SESSION_VM_RAM_DEFAULT;
+		memlock.rlim_cur = memlock.rlim_max = cfg->vm_ram != 0 ?
+		    cfg->vm_ram : SESSION_VM_RAM_DEFAULT;
 		if (setrlimit(RLIMIT_MEMLOCK, &memlock) != 0)
 			_exit(SESSION_EXIT_RLIMIT);
 	}
@@ -6076,15 +5983,15 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * The trunk's bus takes no descriptor either way: the kernel
 	 * checks the receiver's flag, so the compositor's end stops a port
 	 * leaving the process that holds them all, and the VMM's end, which
-	 * -T checks, stops a descriptor queueing in it; the GPU scrub's the
-	 * same, its VMM's -X checks it.  Both, before the fork.  A VM's
+	 * -T checks, stops a descriptor queueing in it.  Both, before the
+	 * fork.  A VM's
 	 * carries its framebuffer's descriptor to the compositor, whose end
 	 * takes it; the VMM's end takes none, which a VMM on a 3D GPU path
 	 * checks (doc/design-vmm-gfx.md, decision 1).  A container's or a
 	 * daemon's end takes the frame buffers dom0 gives it, each beside
 	 * its BUF_GIVE (doc/design-dom0-buffers.md); dom0 sends no other.
 	 */
-	if (cfg->net == SESSION_NET_TRUNK || cfg->scrub)
+	if (cfg->net == SESSION_NET_TRUNK)
 		return (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, sv));
 	return (net_rights_pair(SOCK_STREAM, cfg->kind == SESSION_KIND_VM ?
 	    NET_RIGHTS_OFF_1 : 0, sv));

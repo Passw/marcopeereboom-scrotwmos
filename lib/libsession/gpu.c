@@ -23,7 +23,6 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
-#include "lib/libsession/gpu_scrub.h"
 
 _Static_assert(GPU_MAX <= ALERT_GPU_INDEX_MAX, "an alert names every GPU kept");
 _Static_assert(GPU_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
@@ -336,9 +335,6 @@ static const char *const	drv_intel[] = { "i915", "xe", NULL };
 static const char *const	drv_nvidia[] = { "nvidia", "nouveau", NULL };
 static const char *const	drv_amd[] = { "amdgpu", "radeon", NULL };
 
-/* A row the scrub never takes: no VFIO, or not allowed. */
-#define NOSCRUB		0, 0, 0, 0
-
 /*
  * doc/gpu.md's table, row for row (test_helper_wire's table_doc_cases
  * holds the two together).  An allowlist: only a GPU_ALLOWED row gives a path.
@@ -348,86 +344,80 @@ const struct gpu_row	gpu_rows[] = {
 	/*
 	 * check-handoff's emulated cards, given whole: never in a shipped
 	 * build (the Makefile builds none with GPU_TEST_ROWS), never in
-	 * doc/gpu.md.  The bochs-display's 16 MiB framebuffer is what the
-	 * scrub's test backend takes as its "VRAM".
+	 * doc/gpu.md.
 	 */
 	{ 0x1234, IDS(ids_test_bochs), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
-	    GPU_ALLOWED, "test: bochs-display", "check-handoff only",
-	    16 << 20, 0, 0, 0 },
+	    GPU_ALLOWED, "test: bochs-display", "check-handoff only" },
 	{ 0x1af4, IDS(ids_test_virtio), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
-	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only",
-	    NOSCRUB },
+	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only" },
 #endif
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
-	    "one VM with dom0, 1080p and 4K; hang test", NOSCRUB },
+	    "one VM with dom0, 1080p and 4K; hang test" },
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
-	    "one VM with dom0", NOSCRUB },
+	    "one VM with dom0" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
-	    "one VM with dom0; three VMs; two screens; hang test", NOSCRUB },
+	    "one VM with dom0; three VMs; two screens; hang test" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
-	    "one VM with dom0", NOSCRUB },
+	    "one VM with dom0" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_UNMEASURED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one client and up to four, rendering only: one and two meet the "
 	    "bar; three miss a p99, four Chromium a p99 and joules a frame, "
-	    "so off (below)",
-	    NOSCRUB },
+	    "so off (below)" },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
-	    "one VM with dom0; three VMs; hang test", NOSCRUB },
+	    "one VM with dom0; three VMs; hang test" },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
-	    "one VM, rendering only, 30 min a browser (below)", NOSCRUB },
+	    "one VM, rendering only, 30 min a browser (below)" },
 	{ PCI_VENDOR_INTEL, ANYID, GPU_DISPLAY, drv_intel, GPU_SRIOV,
 	    GPU_IMPOSSIBLE, "Any Intel, SR-IOV",
 	    "`PCI_IOV` is off in the kernel; on Tiger Lake it also failed "
-	    "(below)", NOSCRUB },
+	    "(below)" },
 	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_NCTX,
 	    GPU_EXCLUDED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
-	    "display GPU", "not in Mesa or virglrenderer", NOSCRUB },
+	    "display GPU", "not in Mesa or virglrenderer" },
 	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_VENUS,
 	    GPU_UNMEASURED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
-	    "display GPU", "not measured", NOSCRUB },
+	    "display GPU", "not measured" },
 	{ PCI_VENDOR_NVIDIA, ANYID, GPU_DISPLAY, drv_nvidia,
 	    GPU_NCTX | GPU_VENUS, GPU_EXCLUDED, "Nvidia, display GPU",
-	    "no native context; Venus refused (below)", NOSCRUB },
+	    "no native context; Venus refused (below)" },
 	{ PCI_VENDOR_AMD, ANYID, GPU_DISPLAY, drv_amd,
 	    GPU_NCTX | GPU_VENUS | GPU_VFIO, GPU_DEFERRED,
-	    "AMD, display GPU", "", NOSCRUB },
+	    "AMD, display GPU", "" },
 	{ PCI_VENDOR_NVIDIA, IDS(ids_ada), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
 	    "the display GPU", "rendering only and with dom0, 1080p and 4K; "
-	    "hang test on the 5060 Ti only; scrub: not measured",
-	    0, 0, 0, 1 },		/* the scrub's: M1 measures; BAR1 */
+	    "hang test on the 5060 Ti only" },
 	{ PCI_VENDOR_NVIDIA, IDS(ids_ada), GPU_SECOND, GPU_DRV_HELD, GPU_GFXVM,
 	    GPU_UNMEASURED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
-	    "the display GPU", "not measured", NOSCRUB },
+	    "the display GPU", "not measured" },
 	{ PCI_VENDOR_NVIDIA, RANGE(GPU_NV_TURING_FIRST, 0xffff), GPU_SECOND,
 	    GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Other Nvidia Turing and later, discrete, PCIe",
-	    "not measured on PCIe; a row per measured card", NOSCRUB },
+	    "not measured on PCIe; a row per measured card" },
 	{ GPU_VENDOR_ANY, ANYID, GPU_EXTERNAL, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_DEFERRED, "Any GPU on Thunderbolt",
-	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only",
-	    NOSCRUB },
+	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only" },
 	{ PCI_VENDOR_INTEL, IDS(ids_npu), GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Intel NPU, onboard, an AI accelerator, not a GPU",
-	    "not measured; no VM is given one", NOSCRUB },
+	    "not measured; no VM is given one" },
 	{ GPU_VENDOR_ANY, ANYID, GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any onboard GPU, not the display GPU",
 	    "not measured; an Intel onboard GPU always fails the gate "
-	    "(relaxable reserved region)", NOSCRUB },
+	    "(relaxable reserved region)" },
 	{ PCI_VENDOR_NVIDIA, RANGE(0, GPU_NV_TURING_FIRST - 1), GPU_SECOND,
 	    GPU_DRV_HELD, GPU_VFIO, GPU_EXCLUDED,
 	    "Nvidia before Turing, discrete",
-	    "its firmware updates are not signed (below)", NOSCRUB },
+	    "its firmware updates are not signed (below)" },
 	{ GPU_VENDOR_ANY, ANYID, GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any other discrete GPU (AMD, Intel Arc)",
-	    "not measured; firmware signing not checked", NOSCRUB },
+	    "not measured; firmware signing not checked" },
 };
 const size_t	gpu_nrows = sizeof(gpu_rows) / sizeof(gpu_rows[0]);
 
@@ -1594,10 +1584,6 @@ gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
 		h->fails = o->fails & GPU_CHECKS;
 		h->unproven = o->unproven & GPU_CHECKS;
 		(void)strlcpy(h->drv, f->drv, sizeof(h->drv));
-		h->scrub = o->scrub;
-		h->scrub_why = o->scrub_why;
-		h->scrub_guest = o->scrub_guest;
-		h->scrub_ms = o->scrub_ms;
 		h->hand = o->hand;
 		h->hand_why = o->hand_why;
 		h->hand_check = o->hand_check;
@@ -1649,24 +1635,6 @@ gpu_addr_ok(const char *a)
 }
 
 /*
- * A GPU's scrub as the compositor takes it: a state; a reason only when
- * not clean, and "left on vfio-pci" only when left; the REPORT's own
- * only with the guest's reason.  0, or -1.
- */
-static int
-gpu_scrub_check(const struct helper_gpu *h)
-{
-	if (h->scrub > GPU_SCRUB_LEFT ||
-	    (h->scrub == GPU_SCRUB_DIRTY) != (h->scrub_why != SCRUB_W_CLEAN &&
-	    h->scrub_why < SCRUB_W_LEFT) ||
-	    (h->scrub == GPU_SCRUB_LEFT) != (h->scrub_why == SCRUB_W_LEFT) ||
-	    h->scrub_why > SCRUB_W_LEFT || h->scrub_guest > SCRUB_R_LOCK_TOP ||
-	    (h->scrub_guest != SCRUB_R_OK && h->scrub_why != SCRUB_W_GUEST))
-		return (-1);
-	return (0);
-}
-
-/*
  * A GPU's hand-off as the compositor takes it: a state, a reason, a check
  * and a source in range; no check both proven and refused; a watched
  * length within the ROM region's size; a name with its NUL.  0, or -1.
@@ -1684,42 +1652,6 @@ gpu_hand_check(const struct helper_gpu *h)
 	return (0);
 }
 
-/* F9's scrub words, by GPU_SCRUB_* (a clean run's carry its numbers). */
-static const char *const	gpu_scrub_states[] = {
-	[GPU_SCRUB_NOT] = "not scrubbed",
-	[GPU_SCRUB_RUNNING] = "scrubbing",
-	[GPU_SCRUB_CLEAN] = "scrubbed clean",
-	[GPU_SCRUB_DIRTY] = "held: scrub not clean",
-	[GPU_SCRUB_LEFT] = "held: left on vfio-pci",
-};
-
-void
-gpu_scrub_line(const struct helper_gpu *h, char *buf, size_t len)
-{
-	const struct gpu_row	*r = NULL;
-	size_t			 p;
-
-	buf[0] = '\0';
-	for (p = 0; p < HELPER_GPU_PATHS; p++)
-		if (status_path[p] == GPU_VFIO && h->row[p] != GPU_ROW_NONE &&
-		    h->row[p] < gpu_nrows)
-			r = &gpu_rows[h->row[p]];
-	if (h->scrub > GPU_SCRUB_LEFT || (h->scrub == GPU_SCRUB_NOT &&
-	    (r == NULL || r->state != GPU_ALLOWED || !h->held ||
-	    h->fails != 0 || h->first == GPU_GATE_NOT_RUN)))
-		return;
-	if (h->scrub == GPU_SCRUB_CLEAN && r != NULL)
-		(void)snprintf(buf, len, "%s, %llu MiB in %u.%u s",
-		    gpu_scrub_states[h->scrub],
-		    (unsigned long long)(r->scrub_size >> 20),
-		    h->scrub_ms / 1000, h->scrub_ms % 1000 / 100);
-	else if (h->scrub == GPU_SCRUB_DIRTY)
-		(void)snprintf(buf, len, "%s (%s)", gpu_scrub_states[h->scrub],
-		    scrub_why_words(h->scrub_why, h->scrub_guest));
-	else
-		(void)strlcpy(buf, gpu_scrub_states[h->scrub], len);
-}
-
 /* The held reasons' words (GPU_HELD_*), a table as the checks' are. */
 static const char *const	gpu_held_words[] = {
 	[GPU_HELD_NONE] = "",
@@ -1735,17 +1667,17 @@ static const char *const	gpu_held_words[] = {
 	[GPU_HELD_WEDGED] = "hand-off wedged",
 	[GPU_HELD_TOPOLOGY] = "topology changed since boot",
 	[GPU_HELD_REFUSED] = "refused at attach",
-	[GPU_HELD_NOT_CLEAN] = "scrub not clean",
 	[GPU_HELD_LEFT] = "left on vfio-pci",
 	[GPU_HELD_HANDOFF] = "hand-off",
 	[GPU_HELD_GATE] = "the gate failed",
 	[GPU_HELD_FD_LIVES] = "a descriptor outlives its VM",
 	[GPU_HELD_TAKEN] = "taken by another",
+	[GPU_HELD_USED] = "used this boot; power off to give it to another VM",
 };
 
 /* What the hand-off's words are made of: the box's, or GPU_STATUS's. */
 struct hand_w {
-	uint8_t		 hand, why, check, why7, scrub_why, scrub_guest;
+	uint8_t		 hand, why, check, why7;
 	const char	*user;
 };
 
@@ -1755,9 +1687,6 @@ hand_words(const struct hand_w *h, char *buf, size_t len)
 	switch (h->hand) {
 	case GPU_HAND_READY:
 		(void)strlcpy(buf, "ready", len);
-		return;
-	case GPU_HAND_SCRUBBING:
-		(void)strlcpy(buf, "scrubbing", len);
 		return;
 	case GPU_HAND_IN_USE:
 		(void)snprintf(buf, len, "in use by %s", h->user);
@@ -1777,9 +1706,6 @@ hand_words(const struct hand_w *h, char *buf, size_t len)
 	else if (h->why == GPU_HELD_ROM_CHANGED_VM && h->user[0] != '\0')
 		(void)snprintf(buf, len, "held: ROM changed after %s: power "
 		    "off, then approve", h->user);
-	else if (h->why == GPU_HELD_NOT_CLEAN)
-		(void)snprintf(buf, len, "held: scrub not clean (%s)",
-		    scrub_why_words(h->scrub_why, h->scrub_guest));
 	else
 		(void)snprintf(buf, len, "held: %s", gpu_held_words[h->why]);
 }
@@ -1793,8 +1719,6 @@ gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
 	h.why = o->hand_why;
 	h.check = o->hand_check;
 	h.why7 = o->why7;
-	h.scrub_why = o->scrub_why;
-	h.scrub_guest = o->scrub_guest;
 	h.user = o->user;
 	hand_words(&h, buf, len);
 }
@@ -1851,8 +1775,6 @@ gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 	h.why = g->hand_why;
 	h.check = g->hand_check;
 	h.why7 = GPU_WHY7_SHARED;	/* topology has its own reason */
-	h.scrub_why = g->scrub_why;
-	h.scrub_guest = g->scrub_guest;
 	h.user = g->user;
 	hand_words(&h, buf, len);
 	if (g->hand != GPU_HAND_HELD || (g->hand_why != GPU_HELD_NO_RECORD &&
@@ -1926,7 +1848,8 @@ gpu_status_check(struct helper_gpu_status *s)
 		    (h->ats & ~(HELPER_ATS_CAP | HELPER_ATS_ON |
 		    HELPER_ATS_UNREAD)) != 0 ||
 		    ((h->ats & HELPER_ATS_ON) && !(h->ats & HELPER_ATS_CAP)) ||
-		    gpu_scrub_check(h) != 0 || gpu_hand_check(h) != 0)
+		    h->pad[0] != 0 || h->pad[1] != 0 || h->pad[2] != 0 ||
+		    gpu_hand_check(h) != 0)
 			return (-1);
 		for (p = 0; p < HELPER_GPU_PATHS; p++)
 			if (h->row[p] != GPU_ROW_NONE &&

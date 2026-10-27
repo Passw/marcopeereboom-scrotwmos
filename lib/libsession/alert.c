@@ -17,7 +17,6 @@
 /* The dom0's alert codes and their words.  See alert.h. */
 
 #include "lib/libsession/alert.h"
-#include "lib/libsession/gpu_scrub.h"
 #include "vmm/vmm_exit.h"
 
 #include <sys/wait.h>
@@ -43,8 +42,6 @@
 	"Log: MOD+F3, 'vmm-gfx <name>:', 'gpu:' and 'vgpu:' lines."
 #define GPU_FIX							\
 	"F9 says why; until fixed, VMs get a shared path or none."
-#define GPU_SCRUB_FIX							\
-	"It stays held this boot, given to no VM; F9 says why."
 
 /* In code order; doc/installing.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -244,52 +241,6 @@ static const struct alert_words	table[] = {
 	    "No screen VM this boot: no native context on the display GPU.",
 	    "The desktop draws with the CPU until reboot; F9 shows the paths.",
 	    LOG_SCREEN },
-	{ ALERT_GPU_SCRUB(SCRUB_W_SIGNATURE),
-	    "A held GPU was not wiped: the scrub image is not signed.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_HANDOFF),
-	    "A held GPU was not wiped: its hand-off to the scrub failed.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_SETUP),
-	    "A held GPU was not wiped: the scrub VM could not set it up.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_DEVICE),
-	    "A held GPU had a device error while it was wiped.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_TIMEOUT),
-	    "A held GPU's wipe did not finish in time.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_CRASH),
-	    "A held GPU's scrub VM crashed.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_MALFORMED),
-	    "A held GPU's scrub VM sent a malformed report.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_GUEST),
-	    "A held GPU's scrub VM could not wipe all of its memory.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_SIZE),
-	    "A held GPU's memory size is not its table row's.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_MISMATCH),
-	    "A held GPU's memory did not read back what the wipe wrote.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_CHALLENGE),
-	    "A held GPU's memory failed the monitor's spot check.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_SCRATCH),
-	    "A held GPU's scratch registers did not read back.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_REMAINDER),
-	    "A held GPU keeps more memory than its table row allows.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_RESET),
-	    "A held GPU did not reset after its wipe.",
-	    GPU_SCRUB_FIX, LOG_GPU },
-	{ ALERT_GPU_SCRUB(SCRUB_W_LEFT),
-	    "A held GPU stays on vfio-pci: it could not be held again.",
-	    "No VM gets it this boot; power off and on to hold it again.",
-	    LOG_GPU },
 	{ ALERT_GPU_ROM_NEW,
 	    "A held GPU's ROM is not recorded: no VM gets it.",
 	    "Check the GPU, then approve its ROM in F9 with Enter.",
@@ -329,6 +280,14 @@ static const struct alert_words	table[] = {
 	{ ALERT_GPU_WEDGED,
 	    "A held GPU's hand-off is stuck in the kernel.",
 	    "It stays held this boot; power off and on to use it.",
+	    LOG_GPU },
+	{ ALERT_GPU_HANDOFF_FAILED,
+	    "A held GPU could not be taken or checked for a VM.",
+	    "It stays held this boot, given to no VM; F9 says why.",
+	    LOG_GPU },
+	{ ALERT_GPU_LEFT,
+	    "A held GPU stays on vfio-pci: it could not be held again.",
+	    "No VM gets it this boot; power off and on to hold it again.",
 	    LOG_GPU },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",

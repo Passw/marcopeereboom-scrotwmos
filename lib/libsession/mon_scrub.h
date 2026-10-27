@@ -18,16 +18,14 @@
 #define _SESSION_MON_SCRUB_H_
 
 /*
- * mon_scrub -- the monitor's hand-off of a held GPU, run for its scrub
- * (doc/design-gpu-scrub.md, "How the monitor runs it"): the image opened
- * first; a take child binds vfio-pci and opens the container and the
- * group; the launch; SEED, SIZE, REPORT, CHALLENGE, ANSWER on the
- * monitor's end of the bus, each under its deadline; the reap; a hold
- * child resets the card and holds it again on pci-stub.  One GPU at a
- * time, never blocking: the loop calls mon_scrub_tick each pass, and
- * every sysfs write is in a child.  gpu_scrub.c checks what comes back.
- * The hand-off has no scrub-only branch in the bind, the reset or the
- * hold: a guest VM's hand-off runs it as it is.
+ * mon_scrub -- the monitor's hand-off of a held GPU (doc/design-gpu-
+ * handoff.md, "The cycle of one held GPU"): a take child binds vfio-pci
+ * and opens the container and the group; a probe child proves checks 3
+ * and 5 and reads the ROM on them; ready, the monitor keeps both for a
+ * guest VM; or a hold child resets the card and holds it again on
+ * pci-stub.  After a guest's end, the hold, and the card held for the
+ * rest of the boot.  One GPU at a time, never blocking: the loop calls
+ * mon_scrub_tick each pass, and every sysfs write is in a child.
  */
 
 #include <sys/types.h>
@@ -36,7 +34,6 @@
 #include <stdint.h>
 
 #include "lib/libsession/gpu.h"
-#include "lib/libsession/gpu_scrub.h"
 #include "lib/libsession/mon_probe.h"
 #include "lib/libsession/session.h"
 
@@ -45,6 +42,8 @@
 #define MON_SCRUB_ADDR		16	/* dddd:bb:dd.f */
 /* What a child says of its writes: each one and its time. */
 #define MON_SCRUB_TEXT		480
+/* The take's and the probe's child's deadline. */
+#define HAND_MS			10000
 /*
  * The hold child's deadline: an FLR's and a bus reset's 60 s waits, and
  * 5 s; a child's reap after SIGKILL: the kernel's 60 s wait, and 5 s,
@@ -68,20 +67,14 @@ struct mon_scrub_job {
 	char			bridge[MON_SCRUB_ADDR];	/* its bus's reset */
 	char			root[MON_SCRUB_ADDR];	/* its root port, or "" */
 	int			alone;		/* alone on its bus */
-	int			win;		/* the window BAR: 1, BAR1 */
-	struct scrub_row	row;
 	struct gpu_rom_id	id;		/* its record's; ids read */
 };
 
 /*
- * The monitor's parts, and the tests' fakes of them.  A NULL now, rnd,
- * fork, kill or write is the real one: CLOCK_MONOTONIC in ms, getrandom,
- * fork, kill, and a write of a sysfs file (the children's).  files opens
- * the launcher's files (session_vm_files_open), vmm_ok tells whether the
- * VMM may run (NULL: it may), files_close closes the
- * monitor's copies (session_vm_files_close), launch is monitor_launch,
- * cleanup ends the scrub's cgroup, alert raises a GPU's alert, say logs
- * a "gpu:" line.  vfio is the probe child's VFIO (NULL: the kernel's);
+ * The monitor's parts, and the tests' fakes of them.  A NULL now, fork,
+ * kill or write is the real one: CLOCK_MONOTONIC in ms, fork, kill, and
+ * a write of a sysfs file (the children's).  alert raises a GPU's alert,
+ * say logs a "gpu:" line.  vfio is the probe child's VFIO (NULL: the kernel's);
  * rom_read reads a GPU's record and note (gpu_rom_rec_read's 0, 1 or
  * -1; *has_note 1 with a note), NULL as no world: no record.  note
  * writes a GPU's note (sealed by the monitor, written by a child of its
@@ -91,15 +84,9 @@ struct mon_scrub_job {
  */
 struct mon_scrub_ops {
 	uint64_t	(*now)(void);
-	int		(*rnd)(void *, size_t);
 	pid_t		(*fork)(void);
 	int		(*kill)(pid_t, int);
 	int		(*write)(const char *, const char *, const char *);
-	int		(*files)(struct session_config *, char *, size_t);
-	int		(*vmm_ok)(const char *);
-	void		(*files_close)(struct session_config *);
-	pid_t		(*launch)(struct session_config *);
-	void		(*cleanup)(void);
 	void		(*alert)(uint32_t, size_t);
 	void		(*say)(const char *);
 	const struct mon_vfio_ops *vfio;
@@ -116,8 +103,6 @@ struct mon_scrub_ops {
 #define MON_SCRUB_IDLE		0
 #define MON_SCRUB_TAKE		1	/* the take child's answer */
 #define MON_SCRUB_TAKE_REAP	2	/* a killed take child's reap */
-#define MON_SCRUB_RUN		3	/* the VMM, its records */
-#define MON_SCRUB_VMM_REAP	4	/* a killed VMM's reap */
 #define MON_SCRUB_HOLD		5	/* the hold child's answer */
 #define MON_SCRUB_HOLD_REAP	6	/* the hold child's reap */
 #define MON_SCRUB_PROBE		7	/* the probe child's answer */
@@ -128,29 +113,17 @@ struct mon_scrub {
 	const struct mon_scrub_ops	*ops;
 	const char		*sysroot;	/* /sys */
 	const char		*dev;		/* /dev */
-	const char		*vmm;		/* swm-vmm */
 	int			 phase;		/* MON_SCRUB_* */
 	struct gpu_one		*o;		/* the GPU's state */
 	size_t			 g;		/* its index, for its alert */
 	struct mon_scrub_job	 job;
 	char			 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
-	struct session_config	 cfg;
-	uint64_t		 bar1;		/* the window's length */
-	pid_t			 child;		/* take or hold, or -1 */
+	pid_t			 child;		/* take, probe or hold, or -1 */
 	int			 ch;		/* its answer's end, or -1 */
 	int			 retried;	/* the hold's second try */
-	pid_t			 vmm_pid;	/* or -1 */
-	int			 bus;		/* the monitor's end, or -1 */
-	uint64_t		 t_launch, by;	/* ms: the next deadline */
-	uint64_t		 t_end;
-	struct scrub_rx		 rx;
-	uint8_t			 seed[SCRUB_SEED_LEN];
-	uint64_t		 addr[SCRUB_WORDS];	/* the challenge */
-	struct scrub_seen	 seen;
+	uint64_t		 by;		/* ms: the next deadline */
 	int			 left;		/* not held after the hold */
 	int			 reset_bad;
-	int			 force;		/* a reason found first */
-	int			 second;	/* the second probe's cycle */
 	int			 after;		/* the hold after a guest */
 	int			 busy;		/* the hold: a descriptor lives */
 	int			 vfio[2];	/* the take's container, group */
@@ -163,12 +136,12 @@ struct mon_scrub {
 };
 
 void	mon_scrub_init(struct mon_scrub *, const struct mon_scrub_ops *,
-	    const char *sysroot, const char *dev, const char *vmm);
+	    const char *sysroot, const char *dev);
 
 /*
  * Whether a hand-off may take a GPU in hand-off state (GPU_HAND_*): the
- * monitor's take only one to check (the first probe) or clean (the
- * second); a guest VM (guest 1) only a ready one.  1 or 0.
+ * monitor's take only one to check; a guest VM (guest 1) only a ready
+ * one.  1 or 0.
  */
 int	mon_scrub_hand_ok(uint8_t state, int guest);
 
@@ -181,46 +154,44 @@ int	mon_scrub_cycles(const struct gpu_box *, size_t g);
 
 /*
  * The GPU the cycle takes next: held, its gate run at boot with no check
- * failed, its VFIO row allowed, to check, clean, or its guest ended; the
- * first, or -1.  None on a box not read.
+ * failed, its VFIO row allowed, to check, or its guest ended; the first,
+ * or -1.  None on a box not read.
  */
 int	mon_scrub_pick(const struct gpu_box *);
 
 /*
  * GPU g's hand-off from the box: its card's functions as held, its
- * group, its reset, its row's scrub.  0, or -1 (too many functions, no
+ * group, its reset.  0, or -1 (too many functions, no
  * group).
  */
 int	mon_scrub_job_of(const struct gpu_box *, size_t g,
 	    struct mon_scrub_job *);
 
 /*
- * The scrub of one GPU, its state o (index g, for its alert): refused
- * (-1) unless idle and o's state is not scrubbed.  The image is opened
- * here, before anything is written; a refusal ends it "signature".
+ * The hand-off of one GPU to check, its state o (index g, for its
+ * alert): the take, then the probe.  Refused (-1) unless idle and o is to
+ * check.
  */
 int	mon_scrub_start(struct mon_scrub *, const struct mon_scrub_job *,
 	    struct gpu_one *o, size_t g);
 
 /*
- * A pass of the loop: what the child's end (ch) or the bus (bus) has,
- * each 1 when the poll found it ready, then the deadlines.  The wait
- * the loop may poll for, in ms, at most 1000.
+ * A pass of the loop: what the child's end has, ch 1 when the poll found
+ * it ready, then the deadlines.  The wait the loop may poll for, in ms,
+ * at most 1000.
  */
-int	mon_scrub_step(struct mon_scrub *, int ch, int bus);
+int	mon_scrub_step(struct mon_scrub *, int ch);
 
 /* At the loop's pass: start the next GPU of box if idle, then step. */
-int	mon_scrub_tick(struct mon_scrub *, struct gpu_box *, int ch,
-	    int bus);
+int	mon_scrub_tick(struct mon_scrub *, struct gpu_box *, int ch);
 
 /* A child reaped: 1 when it was the hand-off's (the VMM, a child). */
 int	mon_scrub_reaped(struct mon_scrub *, pid_t, int status);
 
-/* The descriptors the loop polls: the child's answer, the bus; -1. */
+/* The descriptor the loop polls: the child's answer; -1. */
 int	mon_scrub_ch(const struct mon_scrub *);
-int	mon_scrub_bus(const struct mon_scrub *);
 
-/* The monitor stops: its VMM and child killed, no hold after. */
+/* The monitor stops: its child killed, no hold after. */
 void	mon_scrub_stop(struct mon_scrub *);
 
 /*
@@ -236,10 +207,10 @@ int	mon_scrub_give(struct mon_scrub *, struct gpu_box *box, size_t g,
 
 /*
  * The end of the guest that had GPU g: why it ends (GPU_HELD_*, NONE for
- * the full cycle), the check a refusal names, the alert to raise after
- * the hold (0 for none).  The GPU goes to "ended", its descriptors, if
- * the monitor still held them, closed; the cycle's tick runs its hold,
- * then the full cycle, or holds it for the boot for why.
+ * a plain end), the check a refusal names, the alert to raise after the
+ * hold (0 for none).  The GPU goes to "ended", its descriptors, if the
+ * monitor still held them, closed; the cycle's tick runs its hold, then
+ * holds it for the rest of the boot, used, or for why.
  */
 void	mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
 	    uint32_t alert);
@@ -256,8 +227,7 @@ int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
  * F9's approval of the GPU at addr (doc/design-gpu-approval.md): held
  * for its ROM (no record, changed, or a record that does not open), its
  * last probe's reading, as of now (s since 1970), recorded through
- * ops->record; then "to check", for the full cycle, whose first probe
- * finds the record.  A ROM changed after a guest is refused in this boot.
+ * ops->record; then "to check", whose probe finds the record.  A ROM changed after a guest is refused in this boot.
  * HELPER_APPROVE_OK, or the refusal (helper.h HELPER_APPROVE_*).
  */
 int	mon_scrub_approve(struct mon_scrub *, struct gpu_box *box,

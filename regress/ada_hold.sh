@@ -15,8 +15,8 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # ada_hold.sh -- an Ada card taken from nvidia for a root test, and
-# given back, sourced by regress/scrub_probe.sh, regress/vfio_start.sh
-# and regress/gpu_rom_probe.sh.  The caller sets ME (its name, for its
+# given back, sourced by regress/vfio_start.sh and
+# regress/gpu_rom_probe.sh.  The caller sets ME (its name, for its
 # lines), DEV (the card's PCI address, its argument), OUT (its directory)
 # and NEED (the regress programs it runs), then calls ada_take, which
 # refuses unless only nvidia-powerd holds the card, stops it, keeps the
