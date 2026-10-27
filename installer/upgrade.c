@@ -57,6 +57,7 @@
 
 #include "installer/appliance.h"
 #include "installer/firmware.h"
+#include "lib/libbus/bus_msg.h"	/* BUS_NET_BLOCK: the VM's address */
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/backup_vm.h"	/* swmtool place's backup VM */
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
@@ -4619,18 +4620,37 @@ disk_holds(const char *esp, const char *dev)
 	    makedev(ma, mi) == dd.st_rdev);
 }
 
-/* The user's tap, by name, as swm-vmm takes one (-n): fd, or -1 said. */
+/*
+ * The user's tap, by name, as swm-vmm takes one (-n): fd, or -1 said.
+ * One there and up, never one made: TUNSETIFF makes a tap of any name,
+ * and a mistyped one would reach nothing.
+ */
 static int
 place_tap(const char *name)
 {
 	struct ifreq	ifr;
+	char		dir[64], line[32];
 	int		fd;
 
 	memset(&ifr, 0, sizeof(ifr));
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
-	if (strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name)) >=
+	if (name[0] == '\0' || strchr(name, '/') != NULL ||
+	    strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+	    strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name)) >=
 	    sizeof(ifr.ifr_name)) {
 		warnx("place: --tap %s: not a tap's name", name);
+		return (-1);
+	}
+	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s", name);
+	if (sys_line(dir, "tun_flags", line, sizeof(line)) != 0 ||
+	    (strtoul(line, NULL, 16) & IFF_TAP) == 0) {
+		warnx("place: --tap %s: no such tap: make it and bridge it "
+		    "first (swmtool(8), \"A network place in rescue\")", name);
+		return (-1);
+	}
+	if (sys_line(dir, "flags", line, sizeof(line)) != 0 ||
+	    (strtoul(line, NULL, 16) & IFF_UP) == 0) {
+		warnx("place: --tap %s: down: ip link set %s up", name, name);
 		return (-1);
 	}
 	if ((fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0 ||
@@ -5261,6 +5281,16 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 	if (tap == NULL || ip == NULL) {
 		warnx("place: %s: a network place takes --tap and --ip, the "
 		    "VM's NIC", where);
+		return (-1);
+	}
+	/* swm-vmm's rule (netip_addr): the VM's address a client block's. */
+	n = (int)strcspn(ip, ":");
+	if (n == 0 || (size_t)n >= sizeof(host) || (memcpy(host, ip,
+	    (size_t)n), host[n] = '\0', inet_pton(AF_INET, host, &a)) != 1 ||
+	    ntohl(a.s_addr) >> (32 - BUS_NET_BLOCK_BITS) != BUS_NET_BLOCK >>
+	    (32 - BUS_NET_BLOCK_BITS)) {
+		warnx("place: --ip %s: not <client>::<gateway>:<netmask>"
+		    ":::off, the client in 100.64.0.0/10", ip);
 		return (-1);
 	}
 	at->tap = tap;

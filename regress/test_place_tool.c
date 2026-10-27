@@ -58,10 +58,14 @@
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
 #include "regress/netplace.h"
 
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+
+#include <linux/if_tun.h>
+#include <net/if.h>
 
 #include <endian.h>
 #include <errno.h>
@@ -576,6 +580,80 @@ slow_end(pid_t pid, time_t t0)
 }
 
 /*
+ * A tap of name made and kept (TUNSETPERSIST), up, bridged to nothing:
+ * one a user made in rescue (up 1), or taken away again (up 0).  0, or -1.
+ */
+static int
+tap_keep(const char *name, int up)
+{
+	struct ifreq	ifr;
+	int		fd, s, ok;
+
+	memset(&ifr, 0, sizeof(ifr));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+	if ((fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	ok = ioctl(fd, TUNSETIFF, &ifr) == 0 &&
+	    ioctl(fd, TUNSETPERSIST, up) == 0;
+	(void)close(fd);
+	if (!ok || !up)
+		return (ok ? 0 : -1);
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
+		return (-1);
+	ok = ioctl(s, SIOCGIFFLAGS, &ifr) == 0 && (ifr.ifr_flags |= IFF_UP,
+	    ioctl(s, SIOCSIFFLAGS, &ifr) == 0);
+	(void)close(s);
+	return (ok ? 0 : -1);
+}
+
+/* An NFS target on tap, the VM's ip= on it: place list's av. */
+#define TAP_IP		"100.126.0.2::100.126.0.1:255.255.255.252:::off"
+
+/*
+ * --tap: a name with no tap refused before any VM, and no tap made of it;
+ * one there and up taken; --ip outside the VMs' client block refused.
+ * 0, or -1.
+ */
+static int
+tap_legs(void)
+{
+	char	tap[IFNAMSIZ], bad[IFNAMSIZ], sys[64], acct[3 * PATH_MAX];
+	int	ok;
+
+	(void)snprintf(tap, sizeof(tap), "ttpl%d", (int)getpid() % 100000);
+	(void)snprintf(bad, sizeof(bad), "ttno%d", (int)getpid() % 100000);
+	(void)snprintf(sys, sizeof(sys), "/sys/class/net/%s", bad);
+	(void)snprintf(acct, sizeof(acct), "%s/comma", dir);
+	ok = run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--passwords", pf, "--tap", bad, "--ip", TAP_IP,
+	    "nfs:100.126.0.1:/x", "p", "marco", NULL }, out) == 1 &&
+	    logged(out, "no such tap") && access(sys, F_OK) != 0;
+	if (!ok)
+		printf("    --tap %s: not refused, or made\n", bad);
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--passwords", pf, "--tap", bad, "--ip",
+	    "192.168.1.50::192.168.1.1:255.255.255.0:::off",
+	    "nfs:100.126.0.1:/x", "p", "marco", NULL }, out) != 1 ||
+	    !logged(out, "100.64.0.0/10")) {
+		printf("    --ip outside the client block: not refused\n");
+		ok = 0;
+	}
+	if (put(acct, "u pass,word\n", 0600) != 0 || tap_keep(tap, 1) != 0)
+		return (-1);
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--passwords", pf, "--tap", tap, "--ip", TAP_IP, "--account", acct,
+	    "smb://u@100.126.0.1/share", "p", "marco", NULL }, out) != 1 ||
+	    logged(out, "no such tap")) {
+		printf("    --tap %s: there and up, refused\n", tap);
+		ok = 0;
+	}
+	(void)tap_keep(tap, 0);
+	(void)unlink(acct);
+	return (ok ? 0 : -1);
+}
+
+/*
  * 1 when the store dir names nothing: a restored copy, open or not,
  * holds no name there.
  */
@@ -888,6 +966,8 @@ main(int argc, char **argv)
 		st = 0xff << 8;
 	for (i = 0; i < sizeof(what) / sizeof(what[0]); i++)
 		check((WEXITSTATUS(st) & (1 << i)) == 0, what[i]);
+	check(tap_legs() == 0, "tap: one not there refused, none made; an "
+	    "--ip outside 100.64/10 refused; one there taken");
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
 		printf("  SKIP: no NFS and Samba server VM (make -C regress "
