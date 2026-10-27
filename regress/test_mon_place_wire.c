@@ -719,6 +719,24 @@ place_setup(void)
 	    sizeof(phdr) || file_put(pdfd, "h0", phdr, sizeof(phdr)) != 0 ||
 	    file_put(pdfd, "h1", phdr, sizeof(phdr)) != 0)
 		return (-1);
+	memcpy(prec.hdr, phdr, sizeof(prec.hdr));
+	return (0);
+}
+
+/* tm_place_begin's write and launch: the store is prec, the job r's. */
+static int
+pjob_write(void *arg, const struct keys_place_rec *r)
+{
+	(void)arg;
+	(void)r;
+	return (0);
+}
+
+static int
+pjob_launch(void *arg, const struct keys_place_rec *j)
+{
+	(void)arg;
+	(void)j;
 	return (0);
 }
 
@@ -739,7 +757,8 @@ point(int k)
 }
 
 /*
- * A job at hour k on the place, the record prec as it is: a copy's of
+ * A job at hour k on the place, the record prec as it is, the job's copy
+ * of it as the monitor's (tm_place_begin: no place master): a copy's of
  * the home's point now, its anchor moved after as the monitor's anchor
  * child moves it; the result merged into prec.  The rig's faults as set.
  */
@@ -747,6 +766,7 @@ static int
 pjob(struct rig *r, int mode, int k)
 {
 	struct tm_merged	m;
+	uint32_t		was;
 	int			pfd = -1, rc;
 
 	if (mode == PLACE_JOB_COPY && (pfd = point(k)) < 0)
@@ -754,7 +774,12 @@ pjob(struct rig *r, int mode, int k)
 	r->dfd = pdfd;
 	r->vm_ms = 30000;	/* the place's fsyncs on a busy disk */
 	r->j.mode = mode;
-	r->j.rec = prec;
+	if (tm_place_begin(&prec, &r->j.rec, mode, &was, pjob_write,
+	    pjob_launch, NULL) != 0) {
+		if (pfd >= 0)
+			(void)close(pfd);
+		return (-100);
+	}
 	r->j.point_fd = pfd;
 	hour(k, r->j.hour);
 	r->j.now = T0 + (time_t)k * 3600 + 60;
@@ -767,8 +792,7 @@ pjob(struct rig *r, int mode, int k)
 		rc = r->o.code;
 	}
 	if (rc >= 0)
-		tm_place_merge(&prec, &r->o, mode, prec.flags &
-		    KEYS_PLACE_UNCLEAN, 0, r->j.now, &m);
+		tm_place_merge(&prec, &r->o, mode, was, 0, r->j.now, &m);
 	if (r->j.anchor_fd >= 0)
 		(void)close(r->j.anchor_fd);
 	if (pfd >= 0)
@@ -975,11 +999,48 @@ hdrs_are(const uint8_t *want)
 }
 
 /*
- * The place's headers at each job's mount (hdr_check): one gone, one
- * rotted, one another place's: written again from the other; both
- * gone: the job fails, nothing copied.  A password change's (rewrap):
- * h1 then h0, each read back off the place: a write the disk lost while
- * its cache answers is found, not called done.
+ * The place's newest copy restores through h0 and h1 alone, as rescue's
+ * place list and open do: each opens under the password "pw" to the
+ * place's keys and the home's key, and copy k's manifest opens under it.
+ */
+static int
+restores(int k)
+{
+	static uint8_t		h[KEYS_PLACE_HDR_LEN + 1], m[1 << 20];
+	struct keys_place	p;
+	char			hr[16], name[KEYS_COPY_NAME_LEN + 1];
+	char			mn[sizeof(name) + 2];
+	uint8_t			*pt;
+	size_t			ptlen;
+	ssize_t			n;
+	int			i, ok = 1;
+
+	hour(k, hr);
+	for (i = 0; i < 2 && ok; i++) {
+		ok = file_get(pdfd, i == 0 ? "h0" : "h1", h, sizeof(h)) ==
+		    KEYS_PLACE_HDR_LEN && keys_place_open(h, KEYS_PLACE_HDR_LEN,
+		    "pw", NULL, &p) == 0 && memcmp(p.manifest,
+		    prec.place.manifest, sizeof(p.manifest)) == 0 &&
+		    memcmp(p.home, prec.place.home, sizeof(p.home)) == 0 &&
+		    keys_copy_name(p.names, hr, name) == 0;
+		(void)snprintf(mn, sizeof(mn), "%s.m", name);
+		ok = ok && (n = file_get(pdfd, mn, m, sizeof(m))) > 0 &&
+		    keys_blob_open(p.manifest, name, m, (size_t)n, &pt,
+		    &ptlen) == 0;
+	}
+	explicit_bzero(&p, sizeof(p));
+	return (ok);
+}
+
+/*
+ * The place's headers at each job's mount (hdr_check), held to the
+ * record's, with no place master (the job's copy has none): one gone,
+ * one rotted, one another place's, both gone: each written again from
+ * the record, and the place restores after.  A record that keeps no
+ * header (made before it did): nothing to hold them to, the job goes
+ * on.  A password change's: h1 then h0, each read back off the place: a
+ * write the disk lost while its cache answers is found, not called
+ * done; once done, the record keeps the new header.
  */
 static void
 hdr_rows(void)
@@ -995,7 +1056,7 @@ hdr_rows(void)
 	    -100;
 	check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
 	    "header h0 written again") != NULL, "hdr: h0 gone: written "
-	    "again from h1, the copy made, the log says so");
+	    "again from the record, the copy made, the log says so");
 
 	b = phdr[sizeof(phdr) - 30] ^ 1;
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
@@ -1003,7 +1064,7 @@ hdr_rows(void)
 	    pjob(&r, PLACE_JOB_SCRUB, k++) : -100;
 	check(rc == PLACE_SCRUBBED && hdrs_are(phdr) && strstr(r.o.why,
 	    "header h1 written again") != NULL, "hdr: a byte of h1's sealed "
-	    "part rotted: the scrub writes it again from h0");
+	    "part rotted: the scrub writes it again");
 
 	memset(op.home, 0, sizeof(op.home));
 	rig_init(&r, PLACE_JOB_COPY, -1);
@@ -1013,17 +1074,29 @@ hdr_rows(void)
 	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
 	check(rc == PLACE_COPIED && hdrs_are(phdr), "hdr: h0 another "
 	    "place's, under the same password: not this record's, written "
-	    "again from h1");
+	    "again");
 
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = unlinkat(pdfd, "h0", 0) == 0 && unlinkat(pdfd, "h1", 0) == 0 ?
 	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
-	check(rc == PLACE_FAILED && strstr(r.o.why, "h0 and h1") != NULL &&
-	    !sent_has(r.sent, r.nsent, BACKUP_COPY) &&
-	    !sent_has(r.sent, r.nsent, BACKUP_PUT), "hdr: both gone: the job "
-	    "fails, F6's why says no copy restores, nothing copied");
+	check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
+	    "headers h1 and h0 written again") != NULL, "hdr: both gone: "
+	    "written again from the record, the copy made, F6's why says so");
+	check(restores(k - 1), "hdr: both gone, written again: each opens "
+	    "with the password, the copy made after restores");
+
+	/* Made before the record kept it: held to nothing, no PUT. */
+	memcpy(other, prec.hdr, sizeof(other));
+	memset(prec.hdr, 0, sizeof(prec.hdr));
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = unlinkat(pdfd, "h0", 0) == 0 ? pjob(&r, PLACE_JOB_COPY, k++) :
+	    -100;
+	check(rc == PLACE_COPIED && !sent_has(r.sent, r.nsent, BACKUP_PUT) &&
+	    keys_place_hdr_none(prec.hdr), "hdr: a record that keeps no "
+	    "header: the job goes on, nothing written (the unlock's re-wrap "
+	    "fills it)");
+	memcpy(prec.hdr, other, sizeof(prec.hdr));
 	(void)file_put(pdfd, "h0", phdr, sizeof(phdr));
-	(void)file_put(pdfd, "h1", phdr, sizeof(phdr));
 
 	/* A password change pending: the new master, the new header. */
 	np = prec.place;
@@ -1049,8 +1122,9 @@ hdr_rows(void)
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, k++);
 	check(rc == PLACE_COPIED && r.o.rewrapped == np.gen &&
-	    !(prec.flags & KEYS_PLACE_PENDING) && hdrs_are(nhdr),
-	    "hdr: the change done, h1 and h0 the new header");
+	    !(prec.flags & KEYS_PLACE_PENDING) && hdrs_are(nhdr) &&
+	    memcmp(prec.hdr, nhdr, sizeof(nhdr)) == 0, "hdr: the change "
+	    "done, h1 and h0 the new header, the record keeps it");
 	memcpy(phdr, nhdr, sizeof(phdr));
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = pjob(&r, PLACE_JOB_SCRUB, k++);
@@ -1208,6 +1282,7 @@ main(void)
 		check(0, "the scripted agent's header");
 		return (1);
 	}
+	memcpy(rec0.hdr, hdr0, sizeof(rec0.hdr));
 
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	r.get = GET_HANG;

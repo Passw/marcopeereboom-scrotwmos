@@ -208,12 +208,11 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 		r->flags &= ~KEYS_PLACE_UNCLEAN;
 	else if (m->wrote_nothing)
 		tm_place_unmark(r, was);
-	/* The new header on the place: the old master goes. */
+	/* The new header on the place: the old master goes, it stays. */
 	if (o->rewrapped != 0 && (r->flags & KEYS_PLACE_PENDING) &&
 	    r->place.gen == o->rewrapped) {
 		r->flags &= ~KEYS_PLACE_PENDING;
 		explicit_bzero(r->old, sizeof(r->old));
-		explicit_bzero(r->hdr, sizeof(r->hdr));
 	}
 	m->retry = !m->wrote_nothing && o->code != PLACE_COPIED &&
 	    o->code != PLACE_SCRUBBED;

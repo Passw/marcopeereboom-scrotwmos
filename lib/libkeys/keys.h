@@ -904,6 +904,8 @@ int	keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
  */
 int	keys_place_verify(const uint8_t *hdr, size_t len,
 	    const struct keys_place *p);
+/* 1 when a header's bytes are all zeros: none. */
+int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 
 /*
  * The place record (KEYS_BLOB_PLACE): the place's kind and address, an
@@ -911,10 +913,18 @@ int	keys_place_verify(const uint8_t *hdr, size_t len,
  * hash its header was last wrapped under.  KEYS_PLACE_PENDING: a password
  * change under way (doc/design-timemachine-place.md, "A password
  * change"): place.master and gen the new ones, old the master before, so
- * a header of either opens and a redo has every key, and hdr the new
- * header itself, made at the change under the new password (the place
- * may not be there then), written to the place as h1 then h0 at its next
- * job; zeros when not pending.  KEYS_PLACE_UNCLEAN:
+ * a header of either opens and a redo has every key.  hdr: the place's
+ * current header, the bytes h0 and h1 hold, so each job holds them to it
+ * and writes again any it lost, both too, with no password; pending, the
+ * new one, made at the change under the new password (the place may not
+ * be there then), written as h1 then h0 at the place's next job, and kept
+ * once the change is done.  It is sealed under the password at
+ * KEYS_PLACE_ROUNDS and under the place master, both of which the record
+ * holds a better key to (the screen hash at fewer rounds, the master
+ * itself): it adds nothing to what the record opens.  Zeros only in a
+ * record made before it was kept: the next unlock's re-wrap fills it.
+ * Build refuses one the record's place does not verify.
+ * KEYS_PLACE_UNCLEAN:
  * a copy ended uncleanly (the disk pulled, the VM killed, the power cut),
  * so the next copy scrubs its base before it builds on it.
  * KEYS_PLACE_TM_SET: F11 set the points' switch (doc/design-timemachine.md,
@@ -974,7 +984,7 @@ struct keys_place_rec {
 	uint8_t			screen[KEYS_SCREEN_HASH_LEN];
 	int64_t			scrubbed;	/* s, 0: none yet */
 	struct keys_place_anchor anchor;
-	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* pending */
+	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* current */
 };
 int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
 int	keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r);

@@ -462,6 +462,21 @@ merge_tests(void)
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, was, 1, 0, &m);
 	check((r.flags & KEYS_PLACE_UNCLEAN) && m.retry,
 	    "merge: killed, unclean kept, a retry");
+
+	/* A change's header on the place: done, and the record keeps it. */
+	memset(&r, 0, sizeof(r));
+	memset(&o, 0, sizeof(o));
+	r.flags = KEYS_PLACE_PENDING;
+	r.place.gen = 2;
+	memset(r.old, 1, sizeof(r.old));
+	memset(r.hdr, 7, sizeof(r.hdr));
+	o.code = PLACE_COPIED;
+	o.rewrapped = 2;
+	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 0, &m);
+	check(!(r.flags & KEYS_PLACE_PENDING) && r.old[0] == 0 &&
+	    r.hdr[0] == 7 && r.hdr[sizeof(r.hdr) - 1] == 7, "merge: the "
+	    "change's header written: not pending, the old master gone, the "
+	    "header kept as the place's current one");
 }
 
 /* Fakes for the point's gate and the resume after it. */

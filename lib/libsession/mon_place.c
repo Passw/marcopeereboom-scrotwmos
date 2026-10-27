@@ -844,26 +844,6 @@ thin(struct work *w, const char *keep_name, time_t keep_t)
 }
 
 /*
- * A password change's header: the record's, made at the change,
- * written as h1 then h0, each read back.  The record's own write, the
- * old master gone, is the monitor's after the reap.
- */
-static int
-rewrap(struct work *w)
-{
-	int	rc;
-
-	w->stage = "PUT";
-	if ((rc = place_hdr_put(w->vm, w->j->rec.hdr)) == BACKUP_IO)
-		return (end(w, PLACE_FAILED, "the new header did not read "
-		    "back"));
-	if (rc != BACKUP_OK)
-		return (end(w, code_of(rc), NULL));
-	w->o->rewrapped = w->j->rec.place.gen;
-	return (PLACE_COPIED);
-}
-
-/*
  * name's bytes read back off the place, nothing cached (READ: O_DIRECT,
  * whole 4 KiB blocks, a 4Kn disk's, one past the end so a longer file
  * shows), against want's len bytes: 0 the same; 1 not, or no such file;
@@ -927,20 +907,24 @@ place_hdr_put(struct backup_vm *vm, const uint8_t hdr[KEYS_PLACE_HDR_LEN])
 
 /*
  * The place's headers, read back off the place at each job (the VM's
- * READ, O_DIRECT: the medium, not a cache), each held to the record's
- * place master and generation (keys_place_verify): the copies on the
- * place restore only through one.  One gone or not the record's is
- * written again from the other, read back; neither, and the job fails:
- * nothing on the place can be restored, and F6 says so.
+ * READ, O_DIRECT: the medium, not a cache), each held to the record's,
+ * the place's current header (keys.h): the copies on the place restore
+ * only through one.  Each not the record's (gone, rotted, another's) is
+ * written again from it, h1 before h0 (D19), and read back, both too; a
+ * password change pending puts its new header so, and is done.  A record
+ * made before it kept the header holds them to nothing: the next
+ * unlock's re-wrap gives it one.
  */
 static int
 hdr_check(struct work *w)
 {
-	static const char *const	hn[2] = { "h0", "h1" };
-	uint8_t				h[2][KEYS_PLACE_HDR_LEN];
-	uint32_t			got;
-	int				ok[2], k, rc;
+	static const char *const	 hn[2] = { "h0", "h1" };
+	const uint8_t			*want = w->j->rec.hdr;
+	uint32_t			 got;
+	int				 bad[2], k, rc;
 
+	if (keys_place_hdr_none(want))
+		return (PLACE_COPIED);
 	for (k = 0; k < 2; k++) {
 		w->stage = "READ";
 		if ((rc = backup_vm_read(w->vm, hn[k], 0, HDR_READ, w->buf,
@@ -948,31 +932,27 @@ hdr_check(struct work *w)
 			return (end(w, PLACE_UNREACHABLE, NULL));
 		if (rc != BACKUP_OK && rc != BACKUP_ENOENT)
 			return (end(w, PLACE_UNREACHABLE, CHUNKS_ERROR_WHY));
-		ok[k] = rc == BACKUP_OK && got == KEYS_PLACE_HDR_LEN &&
-		    keys_place_verify(w->buf, got, &w->j->rec.place) == 0;
-		if (ok[k])
-			memcpy(h[k], w->buf, KEYS_PLACE_HDR_LEN);
+		bad[k] = rc != BACKUP_OK || got != KEYS_PLACE_HDR_LEN ||
+		    memcmp(w->buf, want, KEYS_PLACE_HDR_LEN) != 0;
 	}
-	if (ok[0] && ok[1])
-		return (PLACE_COPIED);
-	if (!ok[0] && !ok[1])
-		return (end(w, PLACE_FAILED, "its headers h0 and h1 gone or "
-		    "not this world's: no copy on it can be restored"));
-	k = ok[0] ? 1 : 0;
 	w->stage = "PUT";
-	if ((rc = hdr_write(w->vm, hn[k], h[1 - k])) != BACKUP_OK) {
-		explicit_bzero(h, sizeof(h));
-		return (end(w, rc == BACKUP_IO ? PLACE_FAILED : code_of(rc),
-		    rc == BACKUP_IO ? "a header written again did not read "
-		    "back" : NULL));
-	}
-	explicit_bzero(h, sizeof(h));
-	w->hdr_fixed = hn[k];
+	for (k = 1; k >= 0; k--)
+		if (bad[k] && (rc = hdr_write(w->vm, hn[k], want)) !=
+		    BACKUP_OK)
+			return (end(w, rc == BACKUP_IO ? PLACE_FAILED :
+			    code_of(rc), rc == BACKUP_IO ? "a header written "
+			    "did not read back" : NULL));
+	if (w->j->rec.flags & KEYS_PLACE_PENDING)
+		w->o->rewrapped = w->j->rec.place.gen;
+	else if (bad[0] || bad[1])
+		w->hdr_fixed = bad[0] && bad[1] ? "headers h1 and h0" :
+		    bad[0] ? "header h0" : "header h1";
 	return (PLACE_COPIED);
 }
 
 int
-place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p)
+place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p,
+    uint8_t hdr[KEYS_PLACE_HDR_LEN])
 {
 	static const char *const	hn[2] = { "h0", "h1" };
 	static uint8_t			h[KEYS_PLACE_HDR_LEN];
@@ -991,6 +971,8 @@ place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p)
 		if (rc == BACKUP_OK && len == sizeof(h) && keys_place_open(h,
 		    len, pass, NULL, &q) == 0 && (!got || q.gen > p->gen)) {
 			*p = q;
+			if (hdr != NULL)
+				memcpy(hdr, h, sizeof(h));
 			got = 1;
 		}
 		explicit_bzero(&q, sizeof(q));
@@ -1002,13 +984,13 @@ place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p)
 int
 place_make(struct backup_vm *vm, const char *pass,
     const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
-    struct keys_place *p, char *why, size_t whylen)
+    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN], char *why,
+    size_t whylen)
 {
-	static uint8_t	hdr[KEYS_PLACE_HDR_LEN];
-	int		h, rc;
+	int	h, rc;
 
 	why[0] = '\0';
-	if ((h = place_hdr_open(vm, pass, p)) == -2) {
+	if ((h = place_hdr_open(vm, pass, p, hdr)) == -2) {
 		(void)snprintf(why, whylen, "the backup VM did not answer");
 		return (-1);
 	}
@@ -1020,19 +1002,21 @@ place_make(struct backup_vm *vm, const char *pass,
 	}
 	if (h > 0 && strcmp(p->label, label) != 0) {
 		explicit_bzero(p, sizeof(*p));
+		explicit_bzero(hdr, KEYS_PLACE_HDR_LEN);
 		(void)snprintf(why, whylen, "the place is another home's");
 		return (-1);
 	}
 	if (h > 0)
 		return (1);		/* adopted: its copies kept */
 	if (keys_place_new(p, home, label) != 0 ||
-	    keys_place_header(p, pass, hdr, sizeof(hdr)) != sizeof(hdr))
+	    keys_place_header(p, pass, hdr, KEYS_PLACE_HDR_LEN) !=
+	    KEYS_PLACE_HDR_LEN)
 		rc = -1;
 	else
 		rc = place_hdr_put(vm, hdr) == BACKUP_OK ? 0 : -1;
-	explicit_bzero(hdr, sizeof(hdr));
 	if (rc != 0) {
 		explicit_bzero(p, sizeof(*p));
+		explicit_bzero(hdr, KEYS_PLACE_HDR_LEN);
 		(void)snprintf(why, whylen, "the place's header is not "
 		    "written");
 	}
@@ -1062,7 +1046,7 @@ make(struct work *w)
 	w->o->free = r.a;
 	w->stage = "the header";
 	if ((rc = place_make(w->vm, w->j->pass, w->j->home, w->j->label,
-	    &w->o->made, w->o->why, sizeof(w->o->why))) < 0) {
+	    &w->o->made, w->o->hdr, w->o->why, sizeof(w->o->why))) < 0) {
 		w->o->code = PLACE_REFUSED;
 		return (PLACE_REFUSED);
 	}
@@ -1306,11 +1290,10 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	else if (j->mode == PLACE_JOB_MAKE)
 		rc = make(w);
 	else if ((rc = mount_place(w)) == PLACE_COPIED &&
-	    (rc = (j->rec.flags & KEYS_PLACE_PENDING) ? rewrap(w) :
-	    hdr_check(w)) == PLACE_COPIED)
+	    (rc = hdr_check(w)) == PLACE_COPIED)
 		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
 	if (w->hdr_fixed != NULL) {
-		(void)strlcat(o->why, "; header ", sizeof(o->why));
+		(void)strlcat(o->why, "; ", sizeof(o->why));
 		(void)strlcat(o->why, w->hdr_fixed, sizeof(o->why));
 		(void)strlcat(o->why, " written again", sizeof(o->why));
 	}

@@ -2353,8 +2353,8 @@ monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
 /*
  * An unlock granted with pass: when the world's place's header was
  * wrapped under another password (the record's screen hash not the
- * boot's), the re-wrap child.  One at a time; the next unlock tries
- * again.
+ * boot's), or the record keeps none (made before it did: keys.h), the
+ * re-wrap child.  One at a time; the next unlock tries again.
  */
 static void
 monitor_place_rewrap(const char *pass)
@@ -2375,8 +2375,9 @@ monitor_place_rewrap(const char *pass)
 		return;
 	memset(&p, 0, sizeof(p));
 	if (monitor_keys_place(sfd, &r) != 0 ||
-	    timingsafe_bcmp(r.screen, sh, sizeof(sh)) == 0)
-		goto out;		/* none, or wrapped under this one */
+	    (timingsafe_bcmp(r.screen, sh, sizeof(sh)) == 0 &&
+	    !keys_place_hdr_none(r.hdr)))
+		goto out;		/* none, or kept under this one */
 	p = r.place;
 	(void)strlcpy(p.label, label, sizeof(p.label));
 	if (monitor_keys_home_key(p.home, sizeof(p.home)) != 0 ||
@@ -2387,7 +2388,9 @@ monitor_place_rewrap(const char *pass)
 		warn("monitor: place: the re-wrap's fork");
 		goto out;
 	}
-	warnx("monitor: place: a new password: the header re-wrapped");
+	warnx("monitor: place: %s: the header re-wrapped",
+	    keys_place_hdr_none(r.hdr) ? "the record keeps no header" :
+	    "a new password");
 	monitor_rewrap.pid = pid;
 	monitor_rewrap.ch = cv[0];
 	monitor_rewrap.done = 0;
@@ -4941,6 +4944,7 @@ monitor_place_made(struct place_out *o)
 			r.kind = KEYS_PLACE_USB;
 			r.flags = tm;
 			r.place = o->made;
+			memcpy(r.hdr, o->hdr, sizeof(r.hdr));
 			ok = snprintf(r.addr, sizeof(r.addr), "usb:%s/",
 			    o->uuid) < (int)sizeof(r.addr) &&
 			    monitor_keys_screen_hash(r.screen,

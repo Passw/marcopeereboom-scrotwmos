@@ -4797,7 +4797,7 @@ place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p)
 {
 	int	h;
 
-	if ((h = place_hdr_open(vm, pass, p)) == -1)
+	if ((h = place_hdr_open(vm, pass, p, NULL)) == -1)
 		warnx("place: its header does not open with this password: "
 		    "another world's place, or another password");
 	else if (h == -2)
@@ -4817,6 +4817,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	struct backup_vm	 vm;
 	struct upgrade_blob	 hk;
 	static uint8_t		 buf[KEYS_PLACE_REC_LEN];
+	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	char			 uuid[BACKUP_UUID_TEXT], why[160];
 	const char		*label;
 	uint32_t		 tm;
@@ -4864,7 +4865,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	    0)
 		goto out;
 	/* A place with this home's header already: adopted, never written. */
-	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, why,
+	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, hdr, why,
 	    sizeof(why))) < 0) {
 		warnx("place init: %s: refused", why);
 		goto vm;
@@ -4876,6 +4877,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	rec.kind = in->at->kind;
 	rec.flags = tm;
 	rec.place = p;
+	memcpy(rec.hdr, hdr, sizeof(rec.hdr));
 	if (in->at->user != NULL)
 		(void)strlcpy(rec.user, in->at->user, sizeof(rec.user));
 	if (in->at->pass != NULL)
@@ -4899,6 +4901,7 @@ vm:
 out:
 	explicit_bzero(&rec, sizeof(rec));
 	explicit_bzero(&p, sizeof(p));
+	explicit_bzero(hdr, sizeof(hdr));
 	explicit_bzero(buf, sizeof(buf));
 	blob_free(&hk);
 	(void)close(sfd);

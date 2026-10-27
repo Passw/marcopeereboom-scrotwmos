@@ -1706,6 +1706,7 @@ suite(int argc, char **argv)
 		memset(&rec, 0, sizeof(rec));
 		rec.kind = KEYS_PLACE_USB;
 		rec.place = o.made;
+		memcpy(rec.hdr, o.hdr, sizeof(rec.hdr));
 		(void)snprintf(rec.addr, sizeof(rec.addr), "usb:%s/", o.uuid);
 		check(o.code == PLACE_MADE, "rig: the place made on a blank "
 		    "XFS, its header under the password");

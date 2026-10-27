@@ -262,9 +262,8 @@ copy_name_ok(const char *s, size_t len)
 	return (1);
 }
 
-/* 1 when a pending header's bytes are all zeros: none. */
-static int
-hdr_zero(const uint8_t h[KEYS_PLACE_HDR_LEN])
+int
+keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN])
 {
 	size_t	i;
 	uint8_t	o = 0;
@@ -343,7 +342,8 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *     the anchor: copy[KEYS_COPY_NAME_LEN] (hex, or zeros)  hour[16]
  *     seq u64  man[KEYS_PLACE_MAN_HASH_LEN]  ino u64  size u64
  *     btime s64  btime_ns u32  zero u32
- *     hdr[KEYS_PLACE_HDR_LEN]: pending's, else zeros
+ *     hdr[KEYS_PLACE_HDR_LEN]: the current header, zeros in a record
+ *     made before it was kept
  * All zeros: none.  None with F11's switch set: version, kind 0, the TM
  * flags, the rest zeros.
  */
@@ -404,8 +404,9 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	}
 	le64(out + n, (uint64_t)r->scrubbed);
 	n += 8;
-	if (anchor_build(&r->anchor, out + n) != 0 ||
-	    hdr_zero(r->hdr) == ((r->flags & KEYS_PLACE_PENDING) != 0)) {
+	if (anchor_build(&r->anchor, out + n) != 0 || (keys_place_hdr_none(
+	    r->hdr) ? (r->flags & KEYS_PLACE_PENDING) != 0 :
+	    keys_place_verify(r->hdr, KEYS_PLACE_HDR_LEN, &r->place) != 0)) {
 		explicit_bzero(out, KEYS_PLACE_REC_LEN);
 		return (-1);
 	}
@@ -462,8 +463,8 @@ keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r)
 		goto bad;
 	n += KEYS_PLACE_ANCHOR_LEN;
 	memcpy(r->hdr, in + n, KEYS_PLACE_HDR_LEN);
-	/* A header only while pending, and always then. */
-	if (hdr_zero(r->hdr) == ((r->flags & KEYS_PLACE_PENDING) != 0))
+	/* Always a header while pending. */
+	if (keys_place_hdr_none(r->hdr) && (r->flags & KEYS_PLACE_PENDING))
 		goto bad;
 	return (0);
 bad:

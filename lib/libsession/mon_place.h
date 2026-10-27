@@ -94,17 +94,21 @@ struct place_out {
 	unsigned		thinned;
 	uint64_t		rewrapped;	/* the gen whose h1, h0 went */
 	char			why[160];	/* a log line's words */
-	/* A make's: the place, made or adopted; its file system's UUID. */
+	/*
+	 * A make's: the place, made or adopted, and its header as the place
+	 * holds it; its file system's UUID.
+	 */
 	struct keys_place	made;
+	uint8_t			hdr[KEYS_PLACE_HDR_LEN];
 	char			uuid[BACKUP_UUID_TEXT];
 };
 
 /*
  * One job, over vm (attached, its place's disk and the point its own):
- * MOUNT; a password change pending in the record, its header written as
- * h1 then h0, each read back, else h0 and h1 read back and held to
- * the record (one bad written again from the other; both, the job
- * fails); then the copy or the scrub; DONE.  A
+ * MOUNT; h0 and h1 read back and held to the record's header, each not
+ * it written again from it, h1 before h0, and read back (a password
+ * change pending: its new header so, D19); then the copy or the scrub;
+ * DONE.  A
  * make's (F11): the disk's one file system mounted at its root, then
  * place_make.  The result in *o; returns o->code.  The VM is the
  * caller's to reap or kill after.
@@ -117,22 +121,25 @@ int	place_run(struct backup_vm *vm, const struct place_job *j,
  * read back off the place, nothing cached (BACKUP_OK; a reply's code; -1
  * no answer; BACKUP_IO one did not read back, or the READ failed);
  * opened, h0 or h1, the higher generation pass opens
- * (1 into p; 0 none there; -1 there, not opened; -2 no answer).
+ * (1 into p, its bytes into hdr when not NULL; 0 none there; -1 there,
+ * not opened; -2 no answer).
  */
 int	place_hdr_put(struct backup_vm *vm,
 	    const uint8_t hdr[KEYS_PLACE_HDR_LEN]);
 int	place_hdr_open(struct backup_vm *vm, const char *pass,
-	    struct keys_place *p);
+	    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN]);
 /*
  * A place made on a place vm has mounted (swmtool place init's, F11's):
  * a header pass opens is adopted when its label is label, refused when
  * another home's; one it does not open is refused, never written over;
  * none, a new place under the home key, its header written.  0 made, 1
- * adopted (p the place either way), -1 refused, the reason in why.
+ * adopted (p the place and hdr its header as the place holds it, either
+ * way: the record's), -1 refused, the reason in why.
  */
 int	place_make(struct backup_vm *vm, const char *pass,
 	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
-	    struct keys_place *p, char *why, size_t whylen);
+	    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN], char *why,
+	    size_t whylen);
 
 /*
  * A place_out as the monitor reads it off the copy child, which faces

@@ -155,7 +155,7 @@ int	tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
  * damaged newest copy drops the anchor (the next copy whole); a scrub's
  * time; the unclean flag cleared, or put back as it was when the job
  * wrote nothing; a pending header's old master gone once the place has
- * the new one.  mode the job's, was tm_place_mark's, killed the job's
+ * the new one, the header kept as the place's current one.  mode the job's, was tm_place_mark's, killed the job's
  * kill (an answer it gave first is merged, but not its anchor nor its
  * clean: the anchor's move never ran), now the wall clock's seconds.
  */

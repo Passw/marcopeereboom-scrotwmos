@@ -160,7 +160,9 @@ static void
 test_record(void)
 {
 	static uint8_t		buf[KEYS_PLACE_REC_LEN];
+	static uint8_t		other[KEYS_PLACE_HDR_LEN];
 	struct keys_place_rec	r, s;
+	struct keys_place	q;
 
 	memset(&r, 0, sizeof(r));
 	check(keys_place_rec_build(&r, buf) == 0 &&
@@ -195,7 +197,7 @@ test_record(void)
 	memset(r.screen, 7, sizeof(r.screen));
 	r.flags = KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN;
 	memset(r.old, 4, sizeof(r.old));
-	memset(r.hdr, 0x33, sizeof(r.hdr));
+	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
 	check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, &s) == 0 && s.kind == r.kind &&
 	    strcmp(s.addr, r.addr) == 0 && strcmp(s.pass, r.pass) == 0 &&
@@ -207,13 +209,26 @@ test_record(void)
 	    memcmp(s.old, r.old, sizeof(r.old)) == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "record: an SMB place, a change pending, unclean, back as it was");
+	memcpy(other, r.hdr, sizeof(other));
 	memset(r.hdr, 0, sizeof(r.hdr));
 	check(keys_place_rec_build(&r, buf) == -1,
 	    "record: pending with no header, refused");
 	r.flags = 0;
+	memcpy(r.hdr, other, sizeof(r.hdr));
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && s.flags == 0 &&
+	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
+	    "record: no change pending, the current header kept, back as it "
+	    "was");
 	memset(r.hdr, 0x33, sizeof(r.hdr));
 	check(keys_place_rec_build(&r, buf) == -1,
-	    "record: a header not pending, refused");
+	    "record: a header of no place, refused");
+	q = r.place;
+	(void)keys_place_rekey(&q);
+	(void)keys_place_header(&q, "pw", r.hdr, sizeof(r.hdr));
+	check(keys_place_rec_build(&r, buf) == -1,
+	    "record: a header of another generation, refused");
+	memcpy(r.hdr, other, sizeof(r.hdr));
 	r.flags = KEYS_PLACE_PENDING;
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN, 0,
@@ -221,6 +236,12 @@ test_record(void)
 	check(keys_place_rec_parse(buf, &s) == -1,
 	    "record: pending, its header gone, refused");
 	r.flags = 0;
+	(void)keys_place_rec_build(&r, buf);
+	memset(buf + KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN, 0,
+	    KEYS_PLACE_HDR_LEN);
+	check(keys_place_rec_parse(buf, &s) == 0 &&
+	    keys_place_hdr_none(s.hdr), "record: made before it kept the "
+	    "header (none, not pending): read, its header none");
 	memset(r.hdr, 0, sizeof(r.hdr));
 	r.flags = 0x10;
 	check(keys_place_rec_build(&r, buf) == -1,
