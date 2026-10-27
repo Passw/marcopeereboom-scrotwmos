@@ -753,6 +753,7 @@ pjob(struct rig *r, int mode, int k)
 	if (mode == PLACE_JOB_COPY && (pfd = point(k)) < 0)
 		return (-100);
 	r->dfd = pdfd;
+	r->vm_ms = 30000;	/* the place's fsyncs on a busy disk */
 	r->j.mode = mode;
 	r->j.rec = prec;
 	r->j.point_fd = pfd;
@@ -776,6 +777,14 @@ pjob(struct rig *r, int mode, int k)
 	printf("    the job: %s: %s\n", rc >= 0 ? place_code_name(rc) :
 	    "the rig", r->o.why);
 	return (rc);
+}
+
+/* A copy job whose COPY holds max ranges (runs_max). */
+static int
+pjob_max(struct rig *r, int k, size_t max)
+{
+	r->j.runs_max = max;
+	return (pjob(r, PLACE_JOB_COPY, k));
 }
 
 /* The place's copy of hour k is the home's point of hour k, byte for byte. */
@@ -1050,6 +1059,37 @@ hdr_rows(void)
 	    NULL, "hdr: the next job's check: both the record's");
 }
 
+/*
+ * More data runs than a COPY holds (a home of 1.4M runs and more; here
+ * runs_max lowers the bound): the whole copy's runs at chunk grain, the
+ * copy its point's bytes, its manifest whole to the scrub; the delta
+ * after it off that base.
+ */
+static void
+runs_rows(void)
+{
+	struct rig	r;
+	int		i, rc, k = 50;
+
+	for (i = 0; i < 32; i++)
+		(void)pwrite(hfd, "r", 1, (1 << 20) + (off_t)i * 16384);
+	memset(&prec.anchor, 0, sizeof(prec.anchor));
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob_max(&r, k++, 8);
+	check(rc == PLACE_COPIED && r.o.whole && copy_is(k - 1),
+	    "runs: 49 data runs, a COPY holding 8: the whole copy at chunk "
+	    "grain, its point's bytes");
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	rc = pjob(&r, PLACE_JOB_SCRUB, k++);
+	check(rc == PLACE_SCRUBBED, "runs: that copy's manifest and chunks "
+	    "whole to the scrub");
+	(void)pwrite(hfd, "s", 1, (1 << 20) + 5);
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob_max(&r, k++, 8);
+	check(rc == PLACE_COPIED && !r.o.whole && copy_is(k - 1),
+	    "runs: the next copy a delta off it");
+}
+
 static void
 place_rows(void)
 {
@@ -1096,6 +1136,8 @@ place_rows(void)
 	rc = pjob(&r, PLACE_JOB_COPY, 41);
 	check(rc == PLACE_COPIED && copy_is(41), "man-part: the next copy "
 	    "made");
+
+	runs_rows();
 }
 
 /* The scratch directory gone, every file in it and in place/. */
@@ -1194,7 +1236,7 @@ main(void)
 	(void)alarm(0);
 	(void)close(pfd);
 
-	(void)alarm(120);
+	(void)alarm(600);
 	place_rows();
 	(void)alarm(0);
 	place_teardown();

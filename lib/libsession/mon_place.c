@@ -85,9 +85,10 @@ struct work {
 	int			 have_base;
 	/* What the copy writes, and the new manifest. */
 	struct backup_range	*r;
-	size_t			 nr, rcap;
+	size_t			 nr, rcap, rmax;
 	uint64_t		*runs;		/* off, len pairs */
 	size_t			 nruns, runcap;
+	int			 coarse;	/* the runs at chunk grain */
 	uint8_t			*chunks;	/* the new hashes, one a chunk */
 	uint8_t			*touched;	/* a chunk the copy rewrote */
 	/* The new manifest: its plaintext, parsed back, and sealed. */
@@ -480,18 +481,44 @@ find_base(struct work *w, const char **whole)
 	return (0);
 }
 
-/* points_ranges' callback: a run the copy writes. */
+/*
+ * What one COPY holds (its payload, BACKUP_PAYLOAD_MAX): the record,
+ * the ranges, and the sealed manifest (its header, 16 bytes a run, 32 a
+ * touched chunk).  A whole copy's ranges are its runs, so runs at most
+ * runs_cap, every chunk counted touched, always fit; the test's
+ * runs_max lowers both.
+ */
+#define COPY_FIXED	(sizeof(struct backup_copy) + 64 + KEYS_BLOB_OVERHEAD)
+static size_t
+runs_cap(const struct work *w)
+{
+	uint64_t	n = (BACKUP_PAYLOAD_MAX - COPY_FIXED -
+			    w->nchunks * KEYS_CHUNK_HASH_LEN) /
+			    (sizeof(struct backup_range) + 16);
+
+	if (n > KEYS_MANIFEST_RUNS_MAX)
+		n = KEYS_MANIFEST_RUNS_MAX;
+	if (w->j->runs_max != 0 && n > w->j->runs_max)
+		n = w->j->runs_max;
+	return ((size_t)n);
+}
+
+_Static_assert((BACKUP_PAYLOAD_MAX - COPY_FIXED - (uint64_t)
+    KEYS_MANIFEST_CHUNKS_MAX * KEYS_CHUNK_HASH_LEN) /
+    (sizeof(struct backup_range) + 16) > KEYS_MANIFEST_CHUNKS_MAX / 2,
+    "a whole copy's runs at chunk grain fit one COPY");
+
+/* points_ranges' callback: a run a delta writes, up to w->rmax. */
 static int
 range_add(void *arg, uint64_t off, uint64_t len, int data)
 {
 	struct work		*w = arg;
 	struct backup_range	*n;
 
-	if (w->j->runs_max != 0 && w->nr >= w->j->runs_max)
+	if (w->nr >= w->rmax)
 		return (-1);
 	if (w->nr == w->rcap) {
-		if (w->rcap >= (BACKUP_PAYLOAD_MAX / 2) / sizeof(*n) ||
-		    (n = reallocarray(w->r, w->rcap ? w->rcap * 2 : 1024,
+		if ((n = reallocarray(w->r, w->rcap ? w->rcap * 2 : 1024,
 		    sizeof(*n))) == NULL)
 			return (-1);
 		w->r = n;
@@ -505,15 +532,50 @@ range_add(void *arg, uint64_t off, uint64_t len, int data)
 	return (0);
 }
 
-/* The point's data runs (where it is not a hole), the manifest's. */
+/*
+ * The runs widened to whole chunks, those that meet merged: the chunks
+ * they touch the same, holes inside a chunk read as the zeros they are.
+ * Runs a chunk's hole apart number half the chunks at most.
+ */
+static void
+runs_coarsen(struct work *w)
+{
+	uint64_t	d, e;
+	size_t		i, n = 0;
+
+	for (i = 0; i < w->nruns; i++) {
+		d = w->runs[2 * i] & ~(w->chunk - 1);
+		e = (w->runs[2 * i] + w->runs[2 * i + 1] + w->chunk - 1) &
+		    ~(w->chunk - 1);
+		if (e > w->size)
+			e = w->size;
+		if (n > 0 && d <= w->runs[2 * (n - 1)] + w->runs[2 * n - 1]) {
+			w->runs[2 * n - 1] = e - w->runs[2 * (n - 1)];
+			continue;
+		}
+		w->runs[2 * n] = d;
+		w->runs[2 * n + 1] = e - d;
+		n++;
+	}
+	w->nruns = n;
+	w->coarse = 1;
+}
+
+/*
+ * The point's data runs (where it is not a hole), the manifest's; past
+ * runs_cap, at chunk grain (runs_coarsen), so a whole copy of any home
+ * fits one COPY.
+ */
 static int
 data_runs(struct work *w)
 {
 	off_t		d, h = 0;
 	uint64_t	*n;
+	size_t		cap = runs_cap(w);
 	int		fd = w->j->point_fd;
 
 	w->nruns = 0;
+	w->coarse = 0;
 	while ((uint64_t)h < w->size) {
 		if ((d = lseek(fd, h, SEEK_DATA)) < 0) {
 			if (errno == ENXIO)
@@ -522,8 +584,8 @@ data_runs(struct work *w)
 		}
 		if ((h = lseek(fd, d, SEEK_HOLE)) < 0)
 			return (-1);
-		if (w->nruns == KEYS_MANIFEST_RUNS_MAX)
-			return (-1);
+		if (w->nruns == cap && !w->coarse)
+			runs_coarsen(w);
 		if (w->nruns == w->runcap) {
 			if ((n = reallocarray(w->runs, w->runcap ? w->runcap *
 			    2 : 1024, 2 * sizeof(*n))) == NULL)
@@ -534,7 +596,25 @@ data_runs(struct work *w)
 		w->runs[2 * w->nruns] = (uint64_t)d;
 		w->runs[2 * w->nruns + 1] = (uint64_t)(h - d);
 		w->nruns++;
+		if (w->coarse)
+			runs_coarsen(w);
+		if (w->nruns > cap)
+			return (-1);
 	}
+	return (0);
+}
+
+/* A whole copy's ranges: its runs, each written. */
+static int
+ranges_whole(struct work *w)
+{
+	size_t	i;
+
+	w->nr = 0;
+	w->rmax = w->nruns;
+	for (i = 0; i < w->nruns; i++)
+		if (range_add(w, w->runs[2 * i], w->runs[2 * i + 1], 1) != 0)
+			return (-1);
 	return (0);
 }
 
@@ -1055,27 +1135,32 @@ copy(struct work *w)
 	 * the newest.  Then, still not fitting, FULL as ever.
 	 */
 	thin(w, name, pt_t);
-	/* The runs: a delta's off the anchor, else the point's data. */
-	w->nr = 0;
+	if (data_runs(w) != 0)
+		return (end(w, PLACE_FAILED, "the point's runs"));
 	/*
-	 * Too many runs for a delta (a week's random writes off the anchor)
-	 * or an extent not known: a whole copy, whose runs are the point's
-	 * data alone; never a failure that leaves the anchor where it is.
+	 * The ranges: a delta's off the anchor, as many as fit beside the
+	 * manifest; too many (a week's random writes off the anchor) or an
+	 * extent not known, a whole copy, whose ranges are its runs: never
+	 * a failure that leaves the anchor where it is.
 	 */
+	w->nr = 0;
+	w->rmax = (BACKUP_PAYLOAD_MAX - COPY_FIXED - 16 * w->nruns -
+	    KEYS_CHUNK_HASH_LEN * keys_manifest_touched(w->runs,
+	    (uint32_t)w->nruns, w->shift)) / sizeof(*w->r);
+	if (j->runs_max != 0 && w->rmax > j->runs_max)
+		w->rmax = j->runs_max;
 	if (w->have_base &&
 	    (rc = points_ranges(j->anchor_fd, j->point_fd, range_add, w)) != 0) {
 		w->have_base = 0;
-		w->nr = 0;
 		why = rc < 0 ? "too many changes since the last copy: a whole "
 		    "copy" : "an extent not known: a whole copy";
 	}
-	if (!w->have_base &&
-	    points_ranges(-1, j->point_fd, range_add, w) != 0)
+	if (!w->have_base && ranges_whole(w) != 0)
 		return (end(w, PLACE_FAILED, "the point's ranges"));
 	w->o->whole = !w->have_base;
 	if ((w->chunks = calloc((size_t)w->nchunks, KEYS_CHUNK_HASH_LEN)) ==
 	    NULL || (w->touched = calloc((size_t)w->nchunks + 1, 1)) == NULL ||
-	    data_runs(w) != 0 || hash_chunks(w) != 0)
+	    hash_chunks(w) != 0)
 		return (end(w, PLACE_FAILED, "the point's chunks"));
 	if (manifest_make(w, name) != 0 || (uint64_t)w->nr * sizeof(*w->r) +
 	    w->slen + sizeof(bc) > BACKUP_PAYLOAD_MAX)
