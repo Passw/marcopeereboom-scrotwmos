@@ -52,7 +52,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy \
@@ -830,6 +830,10 @@ vmm-brk:
 
 $(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) $(VMM_BRK)
+
+# The keyboard F2's and F11's asked acts take (bin/swm-wl/wl_gate.h).
+$(B)/test_panel_gate: test_panel_gate.c ../bin/swm-wl/wl_gate.h $(RO)/tally.o | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_panel_gate.c $(RO)/tally.o
 
 $(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h $(RO)/tally.o | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_serial.c ../vmm/serial.c $(RO)/tally.o
@@ -1726,6 +1730,7 @@ SUITES = test_tally \
 	test_mon_screen \
 	test_mon_log \
 	test_mon_points \
+	test_panel_gate \
 	test_mon_tm \
 	test_mon_place_wire \
 	test_backup_place \
@@ -2192,6 +2197,12 @@ $(OK)/test_mon_place_wire: $(B)/test_mon_place_wire | $(OK)
 $(OK)/test_mon_tm: $(B)/test_mon_tm | $(OK)
 	@echo "=== Running test_mon_tm ==="
 	@$(B)/test_mon_tm
+	@touch $@
+
+$(OK)/test_panel_gate: $(B)/test_panel_gate | $(OK)
+	@echo "=== Running test_panel_gate ==="
+	@$(B)/test_panel_gate
+	@echo ""
 	@touch $@
 
 $(OK)/test_mon_points: $(B)/test_mon_points | $(OK)

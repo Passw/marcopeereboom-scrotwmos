@@ -32,6 +32,7 @@
 
 #include "wl.h"
 #include "bin/swm-wl/guru_set.h"
+#include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
@@ -4190,8 +4191,8 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 	if (f11_ask != 0) {
 		mode = f11_ask;
 		f11_ask = 0;
-		if (sym != XKB_KEY_y || !real || !panel_real ||
-		    !panel_drawn) {
+		if (sym != XKB_KEY_y || !panel_may_act(real, panel_real,
+		    panel_drawn)) {
 			warnx("panel 11: kept as it is");
 			panel_draw();
 			return;
@@ -4227,7 +4228,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 			f11_dsel++;
 		else if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
 		    f11_dsel < (int)f11.ndisks) {
-			if (!real || !panel_real || !panel_drawn) {
+			if (!panel_may_act(real, panel_real, panel_drawn)) {
 				warnx("panel 11: a client's keyboard cannot "
 				    "ask");
 				return;
@@ -4254,7 +4255,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 	case XKB_KEY_KP_Enter:
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
-		if (!real || !panel_real || !panel_drawn) {
+		if (!panel_may_act(real, panel_real, panel_drawn)) {
 			warnx("panel 11: a client's keyboard cannot ask");
 			return;
 		}
@@ -4823,7 +4824,8 @@ f2_key(xkb_keysym_t sym, bool real)
 	 * a drawn F2 a real keyboard opened.
 	 */
 	if (f2_ask[0] != '\0') {
-		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
+		if (sym == XKB_KEY_y && panel_may_act(real, panel_real,
+		    panel_drawn)) {
 			warnx("panel 2: ending session %s", f2_ask);
 			(void)session_bus_end(f2_ask);
 			f2_ask[0] = '\0';
