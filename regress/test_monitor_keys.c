@@ -747,19 +747,27 @@ main(void)
 	 * from.
 	 */
 	{
-		pid_t	pid;
-		int	st;
+		struct keys_place_rec	*pr = monitor_keys_place_scratch();
+		pid_t			 pid;
+		int			 st;
 
+		check(pr != NULL, "the place record's scratch, the master "
+		    "held");
+		if (pr != NULL)
+			memset(pr->place.master, 0x5a,
+			    sizeof(pr->place.master));
 		fflush(stdout);
 		if ((pid = fork()) == 0)
-			_exit(monitor_keys_have() == 0 &&
+			_exit(pr != NULL && pr->place.master[0] == 0 &&
+			    monitor_keys_have() == 0 &&
 			    monitor_keys_session_key("work", got,
 			    sizeof(got)) == -1 &&
 			    monitor_keys_home_key(hgot, sizeof(hgot)) == -1 &&
 			    monitor_keys_screen_verify("hunter2") == -1 ? 0 : 1);
 		check(pid > 0 && waitpid(pid, &st, 0) == pid &&
 		    WIFEXITED(st) && WEXITSTATUS(st) == 0,
-		    "a forked child holds no master (WIPEONFORK)");
+		    "a forked child holds no master (WIPEONFORK), nor the "
+		    "place record a job forked from");
 		check(monitor_keys_have() == 1,
 		    "the parent still holds the master after fork");
 	}

@@ -126,6 +126,15 @@ tm_place_unmark(struct keys_place_rec *r, uint32_t was)
 	r->flags = (r->flags & ~KEYS_PLACE_UNCLEAN) | was;
 }
 
+/* The job's copy: no key that opens the place's header (the child's). */
+static void
+place_strip(struct keys_place_rec *j)
+{
+	explicit_bzero(j->place.master, sizeof(j->place.master));
+	explicit_bzero(j->old, sizeof(j->old));
+	explicit_bzero(j->screen, sizeof(j->screen));
+}
+
 int
 tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
     int mode, uint32_t *was,
@@ -135,6 +144,7 @@ tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
 	if (mode != PLACE_JOB_COPY) {
 		*was = r->flags & KEYS_PLACE_UNCLEAN;
 		*j = *r;
+		place_strip(j);
 		return (launch(arg, j) == 0 ? 0 : -2);
 	}
 	*was = tm_place_mark(r);
@@ -144,6 +154,7 @@ tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
 	}
 	*j = *r;
 	tm_place_unmark(j, *was);
+	place_strip(j);
 	if (launch(arg, j) == 0)
 		return (0);
 	tm_place_unmark(r, *was);

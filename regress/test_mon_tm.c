@@ -277,6 +277,20 @@ by_tests(void)
 static struct keys_place_rec	stored;
 static int			nwrites, launch_rc;
 
+static struct keys_place_rec	launched;
+
+/* 1 when b[0..n) is all zeros. */
+static int
+zero(const uint8_t *b, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (b[i] != 0)
+			return (0);
+	return (1);
+}
+
 static int
 fake_write(void *arg, const struct keys_place_rec *r)
 {
@@ -290,6 +304,7 @@ static int
 fake_launch(void *arg, const struct keys_place_rec *j)
 {
 	(void)arg;
+	launched = *j;
 	return ((j->flags & KEYS_PLACE_UNCLEAN) ? -1 : launch_rc);
 }
 
@@ -302,15 +317,40 @@ begin_tests(void)
 	memset(&r, 0, sizeof(r));
 	nwrites = 0;
 	launch_rc = 0;
-	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write, fake_launch, NULL) ==
+	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
+	    fake_launch, NULL) ==
 	    0 && (stored.flags & KEYS_PLACE_UNCLEAN) &&
 	    !(j.flags & KEYS_PLACE_UNCLEAN) && nwrites == 1,
 	    "begin: the store's record unclean before the job, the job's "
 	    "clean as it was");
+	/* The job's copy: no key that opens the header. */
+	memset(&r, 0, sizeof(r));
+	memset(r.place.master, 0x11, sizeof(r.place.master));
+	memset(r.old, 0x22, sizeof(r.old));
+	memset(r.screen, 0x33, sizeof(r.screen));
+	memset(r.place.manifest, 0x44, sizeof(r.place.manifest));
+	memset(r.place.names, 0x55, sizeof(r.place.names));
+	launch_rc = 0;
+	(void)tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
+	    fake_launch, NULL);
+	check(zero(launched.place.master, sizeof(launched.place.master)) &&
+	    zero(launched.old, sizeof(launched.old)) &&
+	    zero(launched.screen, sizeof(launched.screen)) &&
+	    launched.place.manifest[0] == 0x44 && launched.place.names[0] ==
+	    0x55 && stored.place.master[0] == 0x11 && stored.old[0] == 0x22,
+	    "begin: the job has no place master, old master or screen hash, "
+	    "its manifest and names keys; the store's record keeps them");
+	(void)tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
+	    fake_launch, NULL);
+	check(zero(launched.place.master, sizeof(launched.place.master)) &&
+	    zero(launched.old, sizeof(launched.old)) &&
+	    launched.place.manifest[0] == 0x44, "begin: a scrub's job "
+	    "stripped the same");
 	memset(&r, 0, sizeof(r));
 	nwrites = 0;
 	launch_rc = -1;
-	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write, fake_launch, NULL) ==
+	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
+	    fake_launch, NULL) ==
 	    -2 && !(stored.flags & KEYS_PLACE_UNCLEAN) && nwrites == 2,
 	    "begin: the launch failed, the store's record clean again (no "
 	    "base read back for nothing)");

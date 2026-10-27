@@ -1973,7 +1973,7 @@ monitor_place_start(int mode)
 	const char			*label;
 	dev_t				 devs[MONITOR_PLACE_DISKS];
 	struct tm_clock			 ck;
-	struct keys_place_rec		 disk_rec;
+	struct keys_place_rec		*rec;
 	time_t				 copied;
 	struct monitor_place_go		 bc;
 	struct stat			 st;
@@ -1983,21 +1983,24 @@ monitor_place_start(int mode)
 	int				 rc = -1, r, net;
 
 	memset(&j, 0, sizeof(j));
+	/* The record on the secrets' page: the copy child forks with it. */
 	if ((ms = monitor_place_home(&label)) == NULL ||
-	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    (rec = monitor_keys_place_scratch()) == NULL)
+		return (-1);
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return (-1);
-	if ((r = monitor_keys_place(sfd, &j.rec)) != 0) {
+	if ((r = monitor_keys_place(sfd, rec)) != 0) {
 		if (r < 0)
 			warnx("monitor: place: the record does not open");
 		goto out;			/* none: no VM, ever */
 	}
 	/* F6's absent: the place the record names, and its newest copy. */
-	monitor_place.kind = j.rec.kind;
-	memcpy(monitor_place.newest, j.rec.anchor.hour,
+	monitor_place.kind = rec->kind;
+	memcpy(monitor_place.newest, rec->anchor.hour,
 	    sizeof(monitor_place.newest));
 	monitor_place.newest[sizeof(monitor_place.newest) - 1] = '\0';
-	monitor_place.pending = (j.rec.flags & KEYS_PLACE_PENDING) != 0;
+	monitor_place.pending = (rec->flags & KEYS_PLACE_PENDING) != 0;
 	/*
 	 * An NFS or SMB place: the backup VM's own port on the net
 	 * VM's switch, of the booted world's reach.  With no such path no
@@ -2005,7 +2008,7 @@ monitor_place_start(int mode)
 	 * the net VM has not dropped yet waits for the next round.
 	 */
 	/* An uplink with no carrier routes nothing; one unread yet, wait. */
-	net = tm_place_net(j.rec.kind, net_trunk_nat_path(0,
+	net = tm_place_net(rec->kind, net_trunk_nat_path(0,
 	    monitor_trunk_can_run(), monitor_uplink > 0 &&
 	    monitor_carrier.state != 0, 0, 0, BACKUP_UID) ==
 	    SESSION_NET_SWITCH, ms->reach);
@@ -2032,7 +2035,7 @@ monitor_place_start(int mode)
 		    POINTS_MAX)) <= 0 || (nw = tm_points_newest(f, np,
 		    time(NULL), monitor_time_synced)) < 0 ||
 		    points_hour(f[nw].hour, j.hour) != 0 ||
-		    !tm_copy_new(&j.rec, j.hour) ||
+		    !tm_copy_new(rec, j.hour) ||
 		    (pfd = openat(sfd, f[nw].name, O_RDONLY | O_NOFOLLOW |
 		    O_CLOEXEC)) < 0)
 			goto out;		/* nothing new to copy: no VM */
@@ -2071,8 +2074,8 @@ monitor_place_start(int mode)
 	    fstat(ms->dc_home.img_fd, &st) == 0 ? (uint64_t)st.st_blocks *
 	    512 : 0);
 	/* The place's thinning waits for the clock as the store's does. */
-	if (j.rec.anchor.copy[0] == '\0' ||
-	    points_hour_parse(j.rec.anchor.hour, &copied) != 0)
+	if (rec->anchor.copy[0] == '\0' ||
+	    points_hour_parse(rec->anchor.hour, &copied) != 0)
 		copied = 0;
 	monitor_clock(ms, copied, &ck);
 	j.thin_wait = !ck.thin;
@@ -2081,19 +2084,18 @@ monitor_place_start(int mode)
 	bc.dfd = dfd;
 	bc.reach = net == TM_NET_SWITCH ? ms->reach : 0;
 	bc.j = &j;
-	disk_rec = j.rec;
-	if ((r = tm_place_begin(&disk_rec, &j.rec, mode, &monitor_place.was,
+	if ((r = tm_place_begin(rec, &j.rec, mode, &monitor_place.was,
 	    monitor_place_rec_put, monitor_place_go, &bc)) == -1)
 		warnx("monitor: place: the record is not written");
 	rc = r == 0 ? 0 : -1;
-	explicit_bzero(&disk_rec, sizeof(disk_rec));
 	goto out;
 absent:
 	if (!monitor_place.have_last)
 		warnx("monitor: place: %s not there, newest copy %s",
-		    place_kind_name(j.rec.kind), monitor_place.newest[0] !=
+		    place_kind_name(rec->kind), monitor_place.newest[0] !=
 		    '\0' ? monitor_place.newest : "none");
 out:
+	explicit_bzero(rec, sizeof(*rec));
 	explicit_bzero(&j, sizeof(j));
 	if (dfd >= 0)
 		(void)close(dfd);	/* the VMM's open holds O_EXCL */

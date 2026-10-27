@@ -176,6 +176,13 @@ int	monitor_keys_place_write(int storefd, const struct keys_place_rec *r);
  * seal (no blob, no master); -1.
  */
 int	monitor_keys_place_reseal(int storefd);
+/*
+ * A place record's room on the held secrets' page, wiped in a forked
+ * child as they are: a job's copy child, forked while the record (its
+ * place master) is in use, finds zeros there.  NULL when no master is
+ * held.  The caller wipes it after.
+ */
+struct keys_place_rec	*monitor_keys_place_scratch(void);
 /* The anchor's name in the store for the home of label (keys_anchor_name). */
 int	monitor_keys_anchor_name(const char *label, char *out);
 

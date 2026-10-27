@@ -58,6 +58,8 @@ struct monitor_secrets {
 	int	present;
 	int	disk_present;
 	int	home_present;
+	/* The place record a job starts from (monitor_keys_place_scratch). */
+	struct keys_place_rec	place;
 };
 static struct monitor_secrets	*ms;
 
@@ -535,6 +537,14 @@ monitor_keys_anchor_name(const char *label, char *out)
 	if (!monitor_keys_have())
 		return (-1);
 	return (keys_anchor_name(ms->master, label, out));
+}
+
+struct keys_place_rec *
+monitor_keys_place_scratch(void)
+{
+	if (ms == NULL || !ms->present)
+		return (NULL);
+	return (&ms->place);
 }
 
 void

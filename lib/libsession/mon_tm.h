@@ -117,7 +117,9 @@ const char	*tm_anchor_drop(int points_on, int room, int thin, time_t now,
 
 /*
  * A job's start: a copy's, r (the store's record) marked and written,
- * the job's copy *j of it as it was; then launch.  A launch that fails
+ * the job's copy *j of it as it was, with no key that opens the place's
+ * header (place.master, old, the screen hash: the child facing the VM
+ * needs none); then launch.  A launch that fails
  * puts the store's record back as it was: no job ran, nothing was cut
  * short.  Any other job (a scrub) writes no copy, so nothing it leaves
  * cut short needs a read-back: r neither marked nor written.  write and
