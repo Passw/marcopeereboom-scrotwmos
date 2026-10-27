@@ -53,6 +53,7 @@
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
+#include "lib/libsession/session_uid.h"	/* BACKUP_UID */
 #include "regress/netplace.h"
 
 #include <sys/mount.h>
@@ -98,6 +99,7 @@ static char	vmlog[2 * PATH_MAX], mnt[2 * PATH_MAX], out[2 * PATH_MAX];
 static char	swmtool[2 * PATH_MAX], acctf[2 * PATH_MAX];
 static char	badacctf[2 * PATH_MAX];
 static uint8_t	homekey[KEYS_HOME_KEY_LEN];
+static int	jailed;		/* the copy's VMM: vmm_jailed's */
 
 static int
 run(const char *const argv[], const char *log)
@@ -208,6 +210,35 @@ make_home(const char *text)
 	(void)rmdir(hm);
 	(void)unlink(node);
 	return (ok ? 0 : -1);
+}
+
+/*
+ * 1 when the VMM pid runs as the monitor runs the backup VM's: uid and
+ * gid BACKUP_UID (real, effective, saved, file system), no group, no new
+ * privileges.
+ */
+static int
+vmm_jailed(pid_t pid)
+{
+	char	 p[64], line[256], want[64];
+	FILE	*fp;
+	int	 n = 0;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/status", (int)pid);
+	if ((fp = fopen(p, "r")) == NULL)
+		return (0);
+	(void)snprintf(want, sizeof(want), "\t%u\t%u\t%u\t%u\n", BACKUP_UID,
+	    BACKUP_UID, BACKUP_UID, BACKUP_UID);
+	while (fgets(line, sizeof(line), fp) != NULL)
+		if (((strncmp(line, "Uid:", 4) == 0 ||
+		    strncmp(line, "Gid:", 4) == 0) &&
+		    strcmp(line + 4, want) == 0) ||
+		    (strncmp(line, "Groups:", 7) == 0 &&
+		    line[7 + strspn(line + 7, " \t\n")] == '\0') ||
+		    strcmp(line, "NoNewPrivs:\t1\n") == 0)
+			n++;
+	(void)fclose(fp);
+	return (n == 4);
 }
 
 /* points_ranges' runs, in the wire's form. */
@@ -326,11 +357,13 @@ copy_home(int kind)
 	c.size = HOME_SIZE;
 	c.nranges = (uint32_t)ru.n;
 	c.manlen = (uint32_t)slen;
-	if ((st = kind == KEYS_PLACE_USB ? backup_vm_mount_usb(&vm, "",
-	    "backups", &r, uuid) : backup_vm_mount_net(&vm, kind ==
-	    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, kind == KEYS_PLACE_NFS ?
-	    NETPLACE_NFS + 4 : NETPLACE_SMB + 4, NETPLACE_SMB_USER,
-	    NETPLACE_SMB_PASS, &r)) != BACKUP_OK)
+	st = kind == KEYS_PLACE_USB ? backup_vm_mount_usb(&vm, "", "backups",
+	    &r, uuid) : backup_vm_mount_net(&vm, kind == KEYS_PLACE_NFS ?
+	    BACKUP_NFS : BACKUP_SMB, kind == KEYS_PLACE_NFS ? NETPLACE_NFS + 4 :
+	    NETPLACE_SMB + 4, NETPLACE_SMB_USER, NETPLACE_SMB_PASS, &r);
+	/* Its VMM running now: the identity it runs as. */
+	jailed = st == BACKUP_OK && vmm_jailed(vm.pid);
+	if (st != BACKUP_OK)
 		printf("    the place's mount: %d\n", st);
 	else if (backup_vm_put(&vm, "h1", hdr, sizeof(hdr)) != BACKUP_OK ||
 	    backup_vm_put(&vm, "h0", hdr, sizeof(hdr)) != BACKUP_OK)
@@ -628,6 +661,7 @@ main(int argc, char **argv)
 	    "header, its manifest");
 	if (failures > 0)
 		goto clean;
+	check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
 	check(knobs() == 0, "--tree and --vmlog: a TEST build's alone; the "
 	    "environment names no tree");
 	if ((pid = fork()) == 0)

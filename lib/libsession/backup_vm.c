@@ -25,11 +25,13 @@
 #define _GNU_SOURCE
 #endif
 
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -41,6 +43,7 @@
 
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/kernel_blob.h"
+#include "lib/libsession/session_uid.h"	/* BACKUP_UID */
 #include "lib/libcompat/closefrom.h"
 #include "lib/libdigest/sha256.h"
 
@@ -153,21 +156,52 @@ high(int fd)
 	return (h);
 }
 
+/* path opened with flags, above BACKUP_VM_FD (high): its fd, or -1. */
+static int
+high_open(const char *path, int flags)
+{
+	int	fd, h;
+
+	if ((fd = open(path, flags | O_CLOEXEC)) < 0)
+		return (-1);
+	h = high(fd);
+	(void)close(fd);
+	return (h);
+}
+
+/*
+ * The VMM's identity, as the monitor's launch gives the backup VM
+ * (session_backup_config): BACKUP_UID and its group, no other group, no
+ * new privileges.  A caller that is not root has none to drop.
+ */
+static int
+drop(void)
+{
+	uid_t	u = BACKUP_UID;
+
+	if (geteuid() == 0 && (setgroups(0, NULL) != 0 ||
+	    setresgid(u, u, u) != 0 || setresuid(u, u, u) != 0))
+		return (-1);
+	return (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+}
+
 /*
  * swm-vmm (vmm) as the backup VM, booting kernel, the tree's signed blob
  * held to hash (-k -B -K, as the monitor launches a VM): place_fd its
  * place disk (-b; -1 none: a network place), point_fd its point (-r; -1
  * none), log its console's file (-1 dom0's stderr), net_fd a NIC's tap
  * (-n, with the kernel's ip= as -N; -1 none).  The fds are the caller's,
- * still open after.  0, or -1.
+ * still open after.  swm-vmm and /dev/kvm are opened as the caller (11,
+ * run by its fd; 10, -M): BACKUP_UID (drop) may reach neither by its
+ * path.  0, or -1.
  */
 static int
 start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
     int place_fd, int point_fd, int log, int net_fd, const char *netip)
 {
-	char	*argv[24];
+	char	*argv[26];
 	int	 sv[2], pf = -1, rf = -1, lf = -1, bf = -1, kf = -1, nf = -1;
-	int	 i = 0, nul;
+	int	 xf = -1, mf = -1, i = 0, nul;
 
 	memset(vm, 0, sizeof(*vm));
 	vm->pid = -1;
@@ -185,7 +219,9 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 	    (point_fd >= 0 && (rf = high(point_fd)) < 0) ||
 	    (log >= 0 && (lf = high(log)) < 0) || (bf = high(sv[1])) < 0 ||
 	    (kf = high(kernel)) < 0 || (net_fd >= 0 && (nf = high(net_fd)) <
-	    0) || (net_fd >= 0 && netip == NULL))
+	    0) || (net_fd >= 0 && netip == NULL) ||
+	    (xf = high_open(vmm, O_RDONLY)) < 0 ||
+	    (mf = high_open("/dev/kvm", O_RDWR)) < 0)
 		goto fail;
 	/* The tree's signed blob, resolved and held to its digest. */
 	argv[i++] = (char *)vmm;
@@ -199,6 +235,8 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 	argv[i++] = (char *)BACKUP_VM_RAM;
 	argv[i++] = (char *)"-f";
 	argv[i++] = (char *)"7";
+	argv[i++] = (char *)"-M";
+	argv[i++] = (char *)"10";
 	if (pf >= 0) {
 		argv[i++] = (char *)"-b";
 		argv[i++] = (char *)"5";
@@ -227,6 +265,8 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 		    dup2(nul, 0) < 0 || (pf >= 0 && dup2(pf, 5) < 0) ||
 		    (rf >= 0 && dup2(rf, 6) < 0) || dup2(bf, 7) < 0 ||
 		    dup2(kf, 8) < 0 || (nf >= 0 && dup2(nf, 9) < 0) ||
+		    dup2(mf, 10) < 0 || dup2(xf, 11) < 0 ||
+		    fcntl(11, F_SETFD, FD_CLOEXEC) != 0 ||
 		    (lf >= 0 && (dup2(lf, 1) < 0 || dup2(lf, 2) < 0)))
 			_exit(127);
 		(void)close(3);
@@ -237,9 +277,11 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 			(void)close(6);
 		if (nf < 0)
 			(void)close(9);
-		closefrom(10);
+		closefrom(12);
 		(void)setpgid(0, 0);
-		execv(vmm, argv);
+		if (drop() != 0)
+			_exit(127);
+		fexecve(11, argv, environ);
 		_exit(127);
 	}
 	(void)close(sv[1]);
@@ -259,6 +301,10 @@ fail:
 		(void)close(kf);
 	if (nf >= 0)
 		(void)close(nf);
+	if (xf >= 0)
+		(void)close(xf);
+	if (mf >= 0)
+		(void)close(mf);
 	if (sv[0] >= 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
