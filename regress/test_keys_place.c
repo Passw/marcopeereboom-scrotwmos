@@ -326,6 +326,40 @@ test_anchor_name(void)
 	    "anchor name: no label, or one with a space, refused");
 }
 
+/*
+ * The runs' one decoder and one walk: a chunk shared with the run before
+ * walked once, a run inside a chunk walked already none, each chunk's
+ * hash the next in the table.
+ */
+static void
+test_walk(void)
+{
+	static const uint64_t	host[8] = {
+		0, 4096, 8192, 1 << 20, (1 << 20) + 4096, 100, 3 << 20, 8192
+	};
+	struct keys_chunk_walk	w;
+	uint8_t			le[sizeof(host)];
+	uint64_t		c, k, got[8], off, len;
+	size_t			i, n = 0;
+
+	for (i = 0; i < 8; i++)
+		for (k = 0; k < 8; k++)
+			le[8 * i + k] = (uint8_t)(host[i] >> (8 * k));
+	keys_manifest_run(le, 3, &off, &len);
+	check(off == 3 << 20 && len == 8192, "walk: a run decoded, le64");
+	keys_chunk_walk_init(&w, le, 4, 20);
+	while (n < 8 && keys_chunk_walk_next(&w, &c, &k)) {
+		got[n++] = c;
+		got[n++] = k;
+	}
+	check(n == 6 && got[0] == 0 && got[1] == 0 && got[2] == 1 &&
+	    got[3] == 1 && got[4] == 3 && got[5] == 2 &&
+	    !keys_chunk_walk_next(&w, &c, &k), "walk: chunks 0, 1 and 3, "
+	    "hashes 0, 1 and 2: the shared chunk and the one inside it once");
+	check(keys_manifest_touched(host, 4, 20) == 3,
+	    "walk: the build's count, host order, the same");
+}
+
 static void
 test_manifest(void)
 {
@@ -501,6 +535,7 @@ main(void)
 	test_header();
 	test_record();
 	test_manifest();
+	test_walk();
 	test_names();
 	test_anchor_name();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

@@ -816,6 +816,76 @@ code_rows(void)
 	    "no place's: failed, no MOUNT sent");
 }
 
+/* A byte of the place's copy of hour k changed, at off: rot. */
+static int
+rot(int k, off_t off)
+{
+	char	h[16], name[KEYS_COPY_NAME_LEN + 1];
+	uint8_t	b;
+	int	fd, rv = -1;
+
+	hour(k, h);
+	if (keys_copy_name(prec.place.names, h, name) != 0 ||
+	    (fd = openat(pdfd, name, O_RDWR)) < 0)
+		return (-1);
+	if (pread(fd, &b, 1, off) == 1) {
+		b ^= 0x80;
+		rv = pwrite(fd, &b, 1, off) == 1 && fsync(fd) == 0 ? 0 : -1;
+	}
+	(void)close(fd);
+	return (rv);
+}
+
+/*
+ * The record's copy as the scrub and a copy's base read it (base_check):
+ * rotted, the scrub names its chunk and hour; the next copy whole; that
+ * one rotted and the record unclean, the copy after reads it first and
+ * is whole; its manifest gone, the scrub says gone.
+ */
+static void
+base_rows(void)
+{
+	struct rig	r;
+	char		h[16], name[KEYS_COPY_NAME_LEN + 3];
+	int		rc;
+
+	hour(2, h);
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	rc = rot(2, 4096 + 7) == 0 ? pjob(&r, PLACE_JOB_SCRUB, 20) : -100;
+	check(rc == PLACE_DAMAGED && strcmp(r.o.bad, h) == 0 &&
+	    strstr(r.o.why, "chunk 0") != NULL && prec.anchor.copy[0] == '\0',
+	    "base: the record's copy rotted: the scrub damaged, its chunk and "
+	    "hour named, the anchor dropped");
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, 21);
+	check(rc == PLACE_COPIED && r.o.whole && copy_is(21),
+	    "base: the copy after, whole");
+
+	hour(21, h);
+	prec.flags |= KEYS_PLACE_UNCLEAN;
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = rot(21, (2 << 20) + 9) == 0 ? pjob(&r, PLACE_JOB_COPY, 22) :
+	    -100;
+	check(rc == PLACE_COPIED && r.o.whole && strcmp(r.o.bad, h) == 0 &&
+	    strstr(r.o.why, "the last copy is damaged") != NULL &&
+	    copy_is(22), "base: the record unclean, its copy rotted: read "
+	    "back first, the copy whole");
+
+	hour(22, h);
+	(void)keys_copy_name(prec.place.names, h, name);
+	(void)strlcat(name, ".m", sizeof(name));
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	rc = unlinkat(pdfd, name, 0) == 0 ? pjob(&r, PLACE_JOB_SCRUB, 23) :
+	    -100;
+	check(rc == PLACE_DAMAGED && strstr(r.o.why, "gone from the place") !=
+	    NULL, "base: the record's copy's manifest gone: the scrub says "
+	    "gone");
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, 24);
+	check(rc == PLACE_COPIED && r.o.whole && copy_is(24),
+	    "base: the copy after, whole");
+}
+
 static void
 place_rows(void)
 {
@@ -845,6 +915,7 @@ place_rows(void)
 	    "copy read back whole");
 
 	code_rows();
+	base_rows();
 }
 
 /* The scratch directory gone, every file in it and in place/. */

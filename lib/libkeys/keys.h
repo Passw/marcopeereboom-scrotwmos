@@ -1036,5 +1036,24 @@ int	keys_manifest_parse(const uint8_t *pt, size_t len,
  */
 int	keys_manifest_expand(const struct keys_manifest *m,
 	    const uint8_t *runs, const uint8_t *chunks, uint8_t *dense);
+/* Run i of a parsed manifest's runs (le64 off, then len): off and len. */
+void	keys_manifest_run(const uint8_t *runs, uint32_t i, uint64_t *off,
+	    uint64_t *len);
+/*
+ * The chunks a parsed manifest's runs touch, each once, in order: a run
+ * that starts in the chunk the run before ended in shares it.  next: 1
+ * with the chunk's index in the image (*c) and its hash's in the
+ * manifest's table (*k), or 0 past the last.  Its fields are its own.
+ */
+struct keys_chunk_walk {
+	const void	*runs;
+	int		 host;		/* runs host-order uint64s: the build's */
+	uint32_t	 nruns, shift, i;
+	uint64_t	 c, b, k, last;
+};
+void	keys_chunk_walk_init(struct keys_chunk_walk *w, const uint8_t *runs,
+	    uint32_t nruns, uint32_t shift);
+int	keys_chunk_walk_next(struct keys_chunk_walk *w, uint64_t *c,
+	    uint64_t *k);
 
 #endif /* LIBKEYS_KEYS_H */
