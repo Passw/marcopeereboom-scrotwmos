@@ -85,6 +85,40 @@
 #define RET(k)			STMT(BPF_RET | BPF_K, (k))
 
 /*
+ * The words of an argument a rule compares: both, but ioctl's request
+ * the low word alone.  The kernel's ioctl takes the request as an unsigned
+ * int, and musl's ioctl(int, int) sign-extends it, so every _IOR and
+ * _IOWR request (its top bit set) reaches the filter with a high word of
+ * ones from musl and of zeros from glibc.
+ */
+static int
+arg_words(int nr, int arg)
+{
+	return (nr == SYS_ioctl && arg == 1 ? 1 : 2);
+}
+
+/*
+ * An argument's compare in a clause, a word at a time: each mismatch
+ * jumps past the clause's end, *left instructions after the clause's
+ * number compare.  The next free slot.
+ */
+static int
+arg_clause(struct sock_filter *filter, int off, int *left, int nr, int arg,
+    uint64_t value)
+{
+	if (arg_words(nr, arg) == 2) {
+		filter[off++] = LD_W(ARG_HI(arg));
+		*left -= 2;
+		filter[off++] = JEQ((uint32_t)(value >> 32), 0,
+		    (uint8_t)*left);
+	}
+	filter[off++] = LD_W(ARG_LO(arg));
+	*left -= 2;
+	filter[off++] = JEQ((uint32_t)value, 0, (uint8_t)*left);
+	return (off);
+}
+
+/*
  * Install a filter.  Every clause returns match when its rule matches
  * and falls through when it does not, and no jump reaches past its
  * own clause, so the program grows with the list without a jump
@@ -100,7 +134,7 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 	long			rv;
 	struct sock_filter	filter[PROG_MAX];
 	struct sock_fprog	prog;
-	int			i, k, off, acc_nr;
+	int			i, off, left, acc_nr;
 
 	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
 		return (-1);
@@ -134,23 +168,17 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 			continue;
 		}
 		/*
-		 * The number, then the argument in two words, then the
-		 * second's; a mismatch at any step skips the rest of the
-		 * clause.  An argument read leaves the accumulator without
-		 * the number.
+		 * The number, then each argument a word at a time, high word
+		 * first; a mismatch at any step skips the rest of the clause.
+		 * An argument read leaves the accumulator without the number.
 		 */
-		k = r->arg2 != 0 ? 4 : 0;
-		filter[off++] = JEQ((uint32_t)r->nr, 0, 5 + k);
-		filter[off++] = LD_W(ARG_HI(r->arg));
-		filter[off++] = JEQ((uint32_t)(r->value >> 32), 0, 3 + k);
-		filter[off++] = LD_W(ARG_LO(r->arg));
-		filter[off++] = JEQ((uint32_t)r->value, 0, 1 + k);
-		if (r->arg2 != 0) {
-			filter[off++] = LD_W(ARG_HI(r->arg2));
-			filter[off++] = JEQ((uint32_t)(r->value2 >> 32), 0, 3);
-			filter[off++] = LD_W(ARG_LO(r->arg2));
-			filter[off++] = JEQ((uint32_t)r->value2, 0, 1);
-		}
+		left = 2 * arg_words(r->nr, r->arg) + (r->arg2 != 0 ?
+		    2 * arg_words(r->nr, r->arg2) : 0) + 1;
+		filter[off++] = JEQ((uint32_t)r->nr, 0, (uint8_t)left);
+		off = arg_clause(filter, off, &left, r->nr, r->arg, r->value);
+		if (r->arg2 != 0)
+			off = arg_clause(filter, off, &left, r->nr, r->arg2,
+			    r->value2);
 		filter[off++] = RET(match);
 		acc_nr = 0;
 	}

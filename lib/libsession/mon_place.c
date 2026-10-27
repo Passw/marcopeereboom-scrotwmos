@@ -615,14 +615,7 @@ place_cage(void)
 #endif
 		SECCOMP_ALLOW_ARG(SYS_newfstatat, 3, AT_EMPTY_PATH),
 		SECCOMP_ALLOW_ARG(SYS_statx, 2, AT_EMPTY_PATH),
-		/*
-		 * The request both ways: glibc passes it unsigned, musl's
-		 * ioctl(int, int) sign-extends it (FIEMAP's top bit is set);
-		 * the kernel reads its low word alone.
-		 */
 		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, FS_IOC_FIEMAP),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1,
-		    (uint64_t)(int64_t)(int32_t)FS_IOC_FIEMAP),
 		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_NONE),
 		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ),
 		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ | PROT_WRITE),

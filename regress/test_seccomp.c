@@ -75,7 +75,7 @@ static int	tests;
 	}								\
 } while (0)
 
-/* A request whose low word is KVM_RUN's and whose high word is not 0. */
+/* KVM_RUN's request with a high word: the kernel reads the low one alone. */
 #define KVM_RUN_HIGH	(((uint64_t)1 << 32) | KVM_RUN)
 
 /*
@@ -92,7 +92,7 @@ probe_rules(int out)
 		SECCOMP_ALLOW(SYS_rt_sigreturn),
 		SECCOMP_ALLOW(SYS_getpid),
 		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_GET_API_VERSION),
-		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_RUN_HIGH),
+		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_GET_REGS),
 	};
 	char	r[8];
 	int	n = 0;
@@ -105,9 +105,15 @@ probe_rules(int out)
 	    '1' : '0';
 	/* The same syscall with another request is denied. */
 	r[n++] = (ioctl(-1, KVM_RUN) == -1 && errno == EPERM) ? '1' : '0';
-	/* A 64-bit request matches only whole: the high word counts. */
-	r[n++] = (ioctl(-1, (unsigned long)KVM_RUN_HIGH) == -1 &&
+	/* An _IOR request sign-extended, as musl's ioctl(int, int) sends it. */
+	r[n++] = (syscall(SYS_ioctl, -1, (long)(int)KVM_GET_REGS) == -1 &&
 	    errno == EBADF) ? '1' : '0';
+	/* And not, as glibc's sends it. */
+	r[n++] = (syscall(SYS_ioctl, -1, (unsigned long)KVM_GET_REGS) == -1 &&
+	    errno == EBADF) ? '1' : '0';
+	/* A high word makes no other request one the list names. */
+	r[n++] = (syscall(SYS_ioctl, -1, KVM_RUN_HIGH) == -1 &&
+	    errno == EPERM) ? '1' : '0';
 	/* A plain rule. */
 	r[n++] = (syscall(SYS_getpid) > 0) ? '1' : '0';
 	/* Unlisted. */
@@ -416,15 +422,20 @@ main(void)
 	fprintf(stderr, "--- test_seccomp ---\n");
 
 	r = run(probe_rules, buf, sizeof(buf));
-	CHECK(strlen(r) == 5, "the filtered child ran every probe and reported");
-	CHECK(r[0] == '1',
+	CHECK(strlen(r) == 7, "the filtered child ran every probe and reported");
+	CHECK(strlen(r) == 7 && r[0] == '1',
 	    "an argument rule lets ioctl through for the request it names");
-	CHECK(r[1] == '1',
+	CHECK(strlen(r) == 7 && r[1] == '1',
 	    "the same syscall with another request is denied");
-	CHECK(r[2] == '1',
-	    "a 64-bit argument value is matched whole, high word included");
-	CHECK(r[3] == '1', "a plain rule lets its syscall through");
-	CHECK(r[4] == '1', "an unlisted syscall gets the deny action");
+	CHECK(strlen(r) == 7 && r[2] == '1' && r[3] == '1',
+	    "an _IOR request matched on its low word: sign-extended as musl "
+	    "sends it, or not as glibc does");
+	CHECK(strlen(r) == 7 && r[4] == '1',
+	    "a request's high word lets no other request through");
+	CHECK(strlen(r) == 7 && r[5] == '1',
+	    "a plain rule lets its syscall through");
+	CHECK(strlen(r) == 7 && r[6] == '1',
+	    "an unlisted syscall gets the deny action");
 
 	r = run(probe_two, buf, sizeof(buf));
 	CHECK(strlen(r) == 8, "the two-argument child ran every probe");

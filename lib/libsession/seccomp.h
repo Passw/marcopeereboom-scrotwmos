@@ -56,7 +56,10 @@
  * A rule: the syscall, and which argument must equal which value; and a
  * second argument after the first, arg2, which must equal value2 too.
  * The second always comes after the first, so it is never 0, and 0 says
- * there is none: a rule written with two fields or three has none.
+ * there is none: a rule written with two fields or three has none.  An
+ * argument is matched whole, but ioctl's request on its low word alone,
+ * as the kernel takes it (musl sign-extends it): one rule holds a request
+ * from either libc.
  */
 #define SECCOMP_ARG_ANY		(-1)
 struct seccomp_rule {
