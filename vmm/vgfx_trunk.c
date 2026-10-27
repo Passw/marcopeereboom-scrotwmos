@@ -41,12 +41,12 @@
  * The GEM leg (doc/design-gfx-vm.md, decisions 37 to 45): a client's
  * MAP is kept with its size until its MAP_REPLY.  The gfx VM answers it
  * with a GEM record naming G, which must be a blob of the slot's device
- * (vgt_ops), made after the ADD, MAPPABLE, of the kept size; the VMM then
- * asks the slot's vmm-gfx in dom0 for G's dma-buf on the slot's frame
- * channel (MAPX), and sends the client its MAP_REPLY with it.  One MAPX
- * is out a slot; the tag's later records wait in its port's queue, in
- * order, and the others go on.  A G that is not one, a reply's
- * descriptor that is not a dma-buf of the size, or no reply in
+ * (vgt_ops), made after the ADD, MAPPABLE, of at least the kept size;
+ * the VMM then asks the slot's vmm-gfx in dom0 for G's dma-buf on the
+ * slot's frame channel (MAPX), and sends the client its MAP_REPLY with
+ * it.  One MAPX is out a slot; the tag's later records wait in its
+ * port's queue, in order, and the others go on.  A G that is not one, a
+ * reply's descriptor that is not a dma-buf of the size, or no reply in
  * GFXVM_MAPX_MS closes the port; a dead slot closes it with no strike;
  * a reply of UNKNOWN, KIND or FAILED, an honest race with the gfx VM's
  * unref, is a MAP_REPLY not OK to the client, its port kept.  So is an
@@ -676,9 +676,9 @@ frame_send(struct vgt_trunk *t, struct vgt_port *p, int again)
 
 /*
  * A GEM record (decision 43): the MAP it answers kept, G a blob of the
- * slot's device, made after the ADD, MAPPABLE, of the kept size; then
- * MAPX on the slot's channel.  No -Y: bad content; the rest is
- * frame_send's.
+ * slot's device, made after the ADD, MAPPABLE, of at least the kept
+ * size; then MAPX on the slot's channel.  No -Y: bad content; the rest
+ * is frame_send's.
  */
 static void
 gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,

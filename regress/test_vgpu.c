@@ -2981,6 +2981,10 @@ test_slot_made(void)
 	CHECK(before == 1 && beforex == 1 && after == 0 && afterx == 0,
 	    "a slot's blob: 1 to the trunk while its BLOB_CREATE waits for "
 	    "vmm-gfx's REPLY, 0 once it came OK");
+	CHECK(ops->gem(s, 901, 4096, mark, &cache) == 0 &&
+	    ops->gem(s, 901, 12288, mark, &cache) == -1,
+	    "a MAP smaller than its G, anv's compression data behind the "
+	    "memory: 0; one larger: -1");
 	blob_unref(901);
 	CHECK(next_msg(1000) == VGW_RES_UNREF &&
 	    ops->gem(s, 901, 8192, mark, &cache) == -1,

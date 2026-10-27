@@ -22,7 +22,7 @@
  * the gfx VM's GEM record for it, the MAPX on that slot's channel alone,
  * and the client's MAP_REPLY with the dma-buf (a udmabuf, where
  * /dev/udmabuf opens) and the cache type; every G refused -- not held,
- * made before the ADD, another size, not MAPPABLE, of a MAP never made,
+ * made before the ADD, smaller, not MAPPABLE, of a MAP never made,
  * with no -Y -- and the dead slot's port closed with no strike; every
  * reply refused -- another size, a memfd, no descriptor, two, one that
  * answers no MAPX -- and UNKNOWN, an honest race, and a cache type not
@@ -124,7 +124,7 @@ fake_gem(uint32_t slot, uint32_t res, uint64_t size,
 		return (-2);
 	for (i = 0; i < BLOBS; i++)
 		if (blob[i].slot == slot && blob[i].res == res &&
-		    blob[i].born > mark && blob[i].size == size &&
+		    blob[i].born > mark && blob[i].size >= size &&
 		    (blob[i].flags & VGPU_BLOB_FLAG_MAPPABLE)) {
 			*cache = blob[i].cache;
 			return (blob[i].unmade ? 1 : 0);
@@ -521,7 +521,11 @@ test_good(void)
 	(void)close(c2);
 }
 
-/* Each G refused: not held, too old, another size, not MAPPABLE. */
+/*
+ * Each G refused: not held, too old, smaller than the MAP, not MAPPABLE.
+ * A larger one is taken, the MAPX of the MAP's size: anv puts its
+ * compression data behind the memory on Meteor Lake and later.
+ */
 static void
 test_refused_g(void)
 {
@@ -560,10 +564,19 @@ test_refused_g(void)
 	fresh(1);
 	c = client(1);
 	up_all();
-	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, 2 * SIZE);
+	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, SIZE / 2);
 	map(c, 1, 0, SIZE);
 	CHECK(gem(0, 1, 10) == 0 && hung(c) && t.strikes == 1,
-	    "a G of another size than the MAP kept: a strike, closed");
+	    "a G smaller than the MAP kept: a strike, closed");
+	(void)close(c);
+	fresh(1);
+	c = client(1);
+	up_all();
+	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, 2 * SIZE);
+	map(c, 1, 0, SIZE);
+	CHECK(gem(0, 1, 10) == 0 && !hung(c) && t.strikes == 0 &&
+	    mapx_got(1, &x) && x.res == 10 && x.size == SIZE,
+	    "a G larger than the MAP kept: MAPX of the MAP's size");
 	(void)close(c);
 	fresh(1);
 	c = client(1);

@@ -78,8 +78,8 @@
  *
  * A gfx VM slot's vmm-gfx (-S, gfx_set_slot; doc/design-gfx-vm.md,
  * decision 40) takes MAPX on that channel instead, from the gfx VM's
- * VMM, and never EXPORT: a live MAPPABLE blob of exactly the size, its
- * dma-buf made as MAP makes it, its pages faulted in, with its cache
+ * VMM, and never EXPORT: a live MAPPABLE blob of at least the size, its
+ * dma-buf made as MAP makes it, the size's pages faulted in, with its cache
  * type, for a client of the gfx VM to map.  A channel that is not a
  * slot's closes at a MAPX, as a slot's does at an EXPORT.
  *
@@ -1901,9 +1901,12 @@ frame_export(const uint8_t *buf, uint32_t rtype)
 
 /*
  * MAPX, a gfx VM slot's VMM's (decision 40): the dma-buf of a live
- * MAPPABLE blob of exactly the size, with its cache type, made as MAP
- * makes its descriptor, its pages faulted in.  An id never named or a
- * blob gone: UNKNOWN; not MAPPABLE, another size, or no dma-buf: KIND;
+ * MAPPABLE blob of at least the size, with its cache type, made as MAP
+ * makes its descriptor, the size's pages faulted in.  The blob may be
+ * larger: anv puts its compression data behind a client's memory on
+ * Meteor Lake and later, and the client maps its own size alone
+ * (doc/design-gfx-vm.md, decision 40).  An id never named or a blob
+ * gone: UNKNOWN; not MAPPABLE, no size, a larger one, or no dma-buf: KIND;
  * the export or the fault-in failed: FAILED.
  */
 static int
@@ -1917,8 +1920,8 @@ frame_mapx(const uint8_t *buf)
 	memcpy(&m, buf, sizeof(m));
 	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
 		return (mapx_reply(m.hdr.seq, VGF_UNKNOWN, m.res, 0, 0, -1));
-	if (!(b->flags & VGPU_BLOB_FLAG_MAPPABLE) || m.size != b->size ||
-	    m.pad != 0)
+	if (!(b->flags & VGPU_BLOB_FLAG_MAPPABLE) || m.size == 0 ||
+	    m.size > b->size || m.pad != 0)
 		return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0, -1));
 	/*
 	 * The type its VM's own MAP got, when it has one: the host keeps an
@@ -1939,11 +1942,11 @@ frame_mapx(const uint8_t *buf)
 	}
 	info &= VIRGL_RENDERER_MAP_CACHE_MASK;
 	if (info < VGW_CACHE_CACHED || info > VGW_CACHE_WC ||
-	    fault_in(fd, b->size) != 0) {
+	    fault_in(fd, m.size) != 0) {
 		(void)close(fd);
 		return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0, -1));
 	}
-	rv = mapx_reply(m.hdr.seq, VGF_OK, m.res, info, b->size, fd);
+	rv = mapx_reply(m.hdr.seq, VGF_OK, m.res, info, m.size, fd);
 	(void)close(fd);
 	return (rv);
 }

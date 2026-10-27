@@ -1427,8 +1427,15 @@ test_mapx(void)
 	    "the guest's mode changed after: MAPX says its own MAP's type");
 	if (fd >= 0)
 		(void)close(fd);
-	CHECK(mapx_is(7, 2 << 20, VGF_KIND),
-	    "of another size than the blob's: KIND");
+	CHECK(mapx(7, 1 << 19, &r, &fd) == VGF_OK && fd >= 0 &&
+	    r.size == 1 << 19,
+	    "of less than the blob's size, anv's compression data behind "
+	    "the memory: OK, of the MAPX's size");
+	if (fd >= 0)
+		(void)close(fd);
+	fd = -1;
+	CHECK(mapx_is(7, 2 << 20, VGF_KIND) && mapx_is(7, 0, VGF_KIND),
+	    "of more than the blob's size, or none: KIND");
 	CHECK(mapx_is(8, 1 << 20, VGF_KIND), "of a blob not MAPPABLE: KIND");
 	vf->export_fd = sfd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
@@ -1454,7 +1461,7 @@ test_mapx(void)
 	vf->export_fd = -1;
 	CHECK(export_is(7, 0) && chan_closed() && sync_point(),
 	    "an EXPORT on a slot's channel: closed, the wire served on");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "2 mapxs, 6 mapxs "
+	CHECK(ended(stop(), 0) && strstr(log_text(), "3 mapxs, 7 mapxs "
 	    "refused") != NULL, "it ends 0; the MAPXs counted, said");
 	(void)close(logfd);
 

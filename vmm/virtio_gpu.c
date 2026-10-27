@@ -2900,7 +2900,10 @@ vgpu_stop(void)
  * refuses every other kind.  Both the blob and the context it was made
  * in must be made after the ADD's mark: a blob id names an object of its
  * context in vmm-gfx, so a new resource in a context older than the
- * client could name memory a client before it had.
+ * client could name memory a client before it had.  A G may be larger
+ * than the client's MAP: anv puts its compression data behind the memory
+ * on Meteor Lake and later (alloc_aux_tt_mem), and the client maps only
+ * its own size of it (doc/design-gfx-vm.md, decision 43).
  */
 static uint64_t
 slot_mark(uint32_t slot)
@@ -2927,7 +2930,7 @@ slot_gem(uint32_t slot, uint32_t res, uint64_t size,
 	if (!vg->enabled || !vg->slot || vg->dead)
 		rv = -2;
 	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
-	    b->cborn > mark && b->size == size &&
+	    b->cborn > mark && b->size >= size &&
 	    (b->flags & VGPU_BLOB_FLAG_MAPPABLE) != 0) {
 		rv = b->made ? 0 : 1;
 		if (b->map != 0 && vg->map[b->map - 1].state == VGPU_MAP_LIVE)
