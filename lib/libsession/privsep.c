@@ -2000,7 +2000,7 @@ monitor_place_start(int mode)
 	bc.dfd = dfd;
 	bc.j = &j;
 	disk_rec = j.rec;
-	if ((r = tm_place_begin(&disk_rec, &j.rec, &monitor_place.was,
+	if ((r = tm_place_begin(&disk_rec, &j.rec, mode, &monitor_place.was,
 	    monitor_place_rec_put, monitor_place_go, &bc)) == -1)
 		warnx("monitor: place: the record is not written");
 	rc = r == 0 ? 0 : -1;

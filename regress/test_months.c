@@ -54,7 +54,8 @@
  *         and copies go on, the copy named ahead blocking nothing
  *   d70   the password changed: the next job writes the new header
  *   d80   the power cut mid-point: the device resumed, .part swept
- *   d85   the disk pulled mid-scrub: the next copy's base read back first
+ *   d85   the disk pulled mid-scrub: a scrub writes no copy, so the next
+ *         copy is a delta, its base not read back first
  *
  * Each step checks: a delta reads its base back first exactly when the
  * last job was cut short; a copy is whole exactly when it must be (no
@@ -598,7 +599,9 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 		return (-1);
 	memset(&j, 0, sizeof(j));
 	j.mode = mode;
-	was = tm_place_mark(&rec);		/* written: the store's now */
+	/* A copy's marked (written: the store's now); a scrub's, not. */
+	was = mode == PLACE_JOB_COPY ? tm_place_mark(&rec) : rec.flags &
+	    KEYS_PLACE_UNCLEAN;
 	*wasp = was;
 	j.rec = rec;
 	tm_place_unmark(&j.rec, was);

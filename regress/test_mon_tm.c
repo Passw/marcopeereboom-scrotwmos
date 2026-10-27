@@ -227,7 +227,7 @@ begin_tests(void)
 	memset(&r, 0, sizeof(r));
 	nwrites = 0;
 	launch_rc = 0;
-	check(tm_place_begin(&r, &j, &was, fake_write, fake_launch, NULL) ==
+	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write, fake_launch, NULL) ==
 	    0 && (stored.flags & KEYS_PLACE_UNCLEAN) &&
 	    !(j.flags & KEYS_PLACE_UNCLEAN) && nwrites == 1,
 	    "begin: the store's record unclean before the job, the job's "
@@ -235,16 +235,30 @@ begin_tests(void)
 	memset(&r, 0, sizeof(r));
 	nwrites = 0;
 	launch_rc = -1;
-	check(tm_place_begin(&r, &j, &was, fake_write, fake_launch, NULL) ==
+	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write, fake_launch, NULL) ==
 	    -2 && !(stored.flags & KEYS_PLACE_UNCLEAN) && nwrites == 2,
 	    "begin: the launch failed, the store's record clean again (no "
 	    "base read back for nothing)");
 	memset(&r, 0, sizeof(r));
 	r.flags = KEYS_PLACE_UNCLEAN;
 	launch_rc = -1;
-	(void)tm_place_begin(&r, &j, &was, fake_write, fake_launch, NULL);
+	(void)tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write, fake_launch, NULL);
 	check((stored.flags & KEYS_PLACE_UNCLEAN) != 0, "begin: cut short "
 	    "before, a failed launch leaves it so");
+	/* A scrub writes no copy: no mark, no write before it. */
+	memset(&r, 0, sizeof(r));
+	memset(&stored, 0, sizeof(stored));
+	nwrites = 0;
+	launch_rc = 0;
+	check(tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
+	    fake_launch, NULL) == 0 && nwrites == 0 && was == 0 &&
+	    !(r.flags & KEYS_PLACE_UNCLEAN), "begin: a scrub marks nothing "
+	    "(killed at the end, no base read back after for nothing)");
+	r.flags = KEYS_PLACE_UNCLEAN;
+	(void)tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
+	    fake_launch, NULL);
+	check(was == KEYS_PLACE_UNCLEAN && (j.flags & KEYS_PLACE_UNCLEAN),
+	    "begin: a scrub after a cut copy: the mark kept, the job sees it");
 }
 
 static void

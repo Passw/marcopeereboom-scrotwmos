@@ -365,7 +365,9 @@ job_merged(const char *img, int mode, int pfd, int k, struct place_out *o)
 	uint32_t		was;
 	int			rc;
 
-	was = tm_place_mark(&rec);
+	/* As tm_place_begin: a copy's marked, a scrub's not. */
+	was = mode == PLACE_JOB_COPY ? tm_place_mark(&rec) : rec.flags &
+	    KEYS_PLACE_UNCLEAN;
 	marked = rec;
 	tm_place_unmark(&rec, was);
 	rc = job(img, mode, pfd, k, 0, o);

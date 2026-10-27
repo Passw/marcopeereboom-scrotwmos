@@ -110,14 +110,17 @@ const char	*tm_anchor_drop(int points_on, int room, int thin, time_t now,
 		    time_t copied);
 
 /*
- * A job's start: r (the store's record) marked and written, the job's
- * copy *j of it as it was; then launch.  A launch that fails puts the
- * store's record back as it was: no job ran, nothing was cut short.
- * write and launch are the caller's (0, or -1); *was the mark's.  0,
- * -1 the write failed (no launch), -2 the launch failed.
+ * A job's start: a copy's, r (the store's record) marked and written,
+ * the job's copy *j of it as it was; then launch.  A launch that fails
+ * puts the store's record back as it was: no job ran, nothing was cut
+ * short.  Any other job (a scrub) writes no copy, so nothing it leaves
+ * cut short needs a read-back: r neither marked nor written.  write and
+ * launch are the caller's (0, or -1); *was the mark's.  0, -1 the write
+ * failed (no launch), -2 the launch failed.
  */
 int	tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
-	    uint32_t *was, int (*write)(void *, const struct keys_place_rec *),
+	    int mode, uint32_t *was,
+	    int (*write)(void *, const struct keys_place_rec *),
 	    int (*launch)(void *, const struct keys_place_rec *), void *arg);
 
 /*
