@@ -112,7 +112,8 @@ backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
 
 	*extra = 0;
 	memset(r, 0, sizeof(*r));
-	if (vm->bus < 0 || l1 + l2 > BACKUP_PAYLOAD_MAX)
+	/* A job with no end (by_ms 0) is a bug: one PROGRESS holds it. */
+	if (vm->bus < 0 || vm->by_ms == 0 || l1 + l2 > BACKUP_PAYLOAD_MAX)
 		return (-1);
 	backup_hdr_set(&h, type, (uint32_t)(l1 + l2));
 	end = msg_end(vm);

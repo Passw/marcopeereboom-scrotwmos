@@ -255,6 +255,16 @@ put(const char *path, const char *s)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
+/* CLOCK_MONOTONIC in ms: a job's end (by_ms) is on it. */
+static uint64_t
+mono_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
 /* The hour of step k, by the run's clock, as a point names it. */
 static void
 hour_of(long long t, char out16[16])
@@ -611,6 +621,7 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 		return (-1);
 	memset(&j, 0, sizeof(j));
 	j.mode = mode;
+	j.by_ms = tm_place_by(mono_ms(), (uint64_t)HOME_SIZE);
 	/* A copy's marked (written: the store's now); a scrub's, not. */
 	was = mode == PLACE_JOB_COPY ? tm_place_mark(&rec) : rec.flags &
 	    KEYS_PLACE_UNCLEAN;
@@ -1651,6 +1662,7 @@ main(int argc, char **argv)
 
 		memset(&j, 0, sizeof(j));
 		j.mode = PLACE_JOB_MAKE;
+		j.by_ms = mono_ms() + TM_PLACE_MAKE_MS;
 		j.point_fd = j.anchor_fd = -1;
 		(void)snprintf(j.pass, sizeof(j.pass), "%s", PASS1);
 		memcpy(j.home, homekey, sizeof(j.home));

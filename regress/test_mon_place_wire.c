@@ -475,6 +475,7 @@ rig_init(struct rig *r, int mode, int pfd)
 	memset(r, 0, sizeof(*r));
 	r->dfd = -1;
 	r->vm_ms = 500;
+	r->by_s = 60;		/* every job has an end; 0 is refused */
 	r->j.mode = mode;
 	r->j.rec = rec0;
 	r->j.point_fd = pfd;
@@ -1261,6 +1262,14 @@ main(void)
 	check(rc == PLACE_UNREACHABLE && time(NULL) - t0 <= 6, "drip: the "
 	    "LIST's reply a byte a second: unreachable at the message's "
 	    "limit, not a byte's");
+	/* A job with no end is a bug: refused before a word to the VM. */
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	r.how = AG_ENDLESS;
+	r.vm_ms = 2000;
+	r.by_s = 0;
+	rc = run_job(&r);
+	check(rc == PLACE_UNREACHABLE && r.nsent == 0, "no end: a job with "
+	    "by_ms 0 sends nothing (backup_vm_cmd refuses it)");
 	(void)alarm(0);
 	(void)close(pfd);
 

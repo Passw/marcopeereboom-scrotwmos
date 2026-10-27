@@ -1921,7 +1921,7 @@ monitor_place_launch(struct place_job *j, int dfd, int reach)
 	cv[0] = -1;
 	monitor_place.child_done = monitor_place.killed = 0;
 	monitor_place.moving = 0;
-	monitor_place.by_ms = j->by_ms;		/* a make's 0: none */
+	monitor_place.by_ms = j->by_ms;
 	monitor_place.late = 0;
 	monitor_place.mode = j->mode;
 	monitor_place.running = 1;
@@ -4848,6 +4848,7 @@ monitor_place_make(dev_t dev, const char *pass, const char **why)
 		goto out;
 	}
 	j.now = time(NULL);
+	j.by_ms = (uint64_t)monitor_now_ms() + TM_PLACE_MAKE_MS;
 	if ((rc = monitor_place_launch(&j, dfd, 0)) == 0) {
 		*why = NULL;
 		monitor_place.disk = dev;

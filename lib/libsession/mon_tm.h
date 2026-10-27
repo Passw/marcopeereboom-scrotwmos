@@ -204,6 +204,11 @@ int	tm_place_net(uint32_t kind, int switch_path, int reach);
 #define TM_PLACE_LATE_ALERT	3
 uint64_t	tm_place_by(uint64_t now_ms, uint64_t alloc);
 /*
+ * An F11 make's end: a MOUNT, two PUTs and two GETs of the header, and
+ * the probe; a hostile stick's PROGRESS holds it no longer.
+ */
+#define TM_PLACE_MAKE_MS	(5ULL * 60 * 1000)
+/*
  * A running job at now_ms (CLOCK_MONOTONIC): its child and VM both
  * reaped, TM_TICK_END (the merge); past by_ms + TM_PLACE_GRACE_MS and
  * not killed yet, TM_TICK_LATE (kill both); the child ended at done_ms
