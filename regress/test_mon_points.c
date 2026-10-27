@@ -201,6 +201,58 @@ fake_name(const void *arg, const char *label, const char *hour,
 	return (0);
 }
 
+/*
+ * More points than one list holds (POINTS_MAX + 88): paged as the
+ * deleters page (world_points_del, monitor_points_drop), older each
+ * page, every one is found once.
+ */
+#define FIND_MANY	(POINTS_MAX + 88)
+static void
+test_find_pages(const char *self)
+{
+	static struct points_found	f[POINTS_MAX];
+	char				d[PATH_MAX], b[PATH_MAX];
+	char				h[POINTS_HOUR_LEN + 1];
+	char				nm[POINTS_NAME_LEN + 1];
+	time_t				to = points_top(NOW);
+	long				n, total = 0, i;
+	int				sfd, fd, pages = 0, ok = 1;
+
+	(void)snprintf(b, sizeof(b), "%s", self);
+	(void)snprintf(d, sizeof(d), "%s/points-pages.XXXXXX", dirname(b));
+	if (mkdtemp(d) == NULL || (sfd = open(d, O_RDONLY | O_DIRECTORY)) <
+	    0) {
+		check(0, "pages: a scratch store");
+		return;
+	}
+	for (i = 0; i < FIND_MANY; i++) {
+		(void)points_hour(NOW - (time_t)i * HOUR, h);
+		(void)snprintf(nm, sizeof(nm), "h-%s", h);
+		if ((fd = openat(sfd, nm, O_CREAT | O_WRONLY, 0600)) >= 0)
+			(void)close(fd);
+	}
+	do {
+		n = points_find(sfd, fake_name, NULL, "h", NOW - FIND_MANY *
+		    HOUR, to, f, POINTS_MAX);
+		ok = ok && n >= 0 && (n == 0 || f[0].hour == NOW - total *
+		    HOUR);
+		if (n > 0) {
+			total += n;
+			to = f[n - 1].hour - HOUR;
+		}
+		pages++;
+	} while (n == POINTS_MAX && pages < 4);
+	check(ok && total == FIND_MANY && pages == 2, "pages: past "
+	    "POINTS_MAX, two pages find every point once, newest first");
+	for (i = 0; i < FIND_MANY; i++) {
+		(void)points_hour(NOW - (time_t)i * HOUR, h);
+		(void)snprintf(nm, sizeof(nm), "h-%s", h);
+		(void)unlinkat(sfd, nm, 0);
+	}
+	(void)close(sfd);
+	(void)rmdir(d);
+}
+
 static void
 test_find(const char *self)
 {
@@ -424,6 +476,7 @@ main(int argc, char **argv)
 	test_room();
 	test_keep();
 	test_find(argv[0]);
+	test_find_pages(argv[0]);
 	test_oldest(argv[0]);
 	test_ranges(argv[0]);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

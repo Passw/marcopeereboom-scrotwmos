@@ -1315,11 +1315,22 @@ monitor_clock(const struct monitor_session *ms, time_t copied,
 	    monitor_store_one.tv_sec, ck);
 }
 
-/* Every point of the world's homes deleted, in a point child. */
+/*
+ * A drop's why while more points wait than one child's list holds
+ * (POINTS_MAX): monitor_points_finish drops the rest.  "" none.
+ */
+static char	monitor_points_more[96];
+
+/*
+ * Every point of the world's homes deleted, in point children, a list
+ * of POINTS_MAX each; again, the rest after a full one: a list whose
+ * first name is the last one's means its unlinks failed, and it stops.
+ */
 static void
-monitor_points_drop(const char *why)
+monitor_points_drop(const char *why, int again)
 {
 	struct points_job	*j = &monitor_point_job;
+	static char		 first[POINTS_NAME_LEN + 1];
 	size_t			 i, k;
 	long			 n;
 	time_t			 now = time(NULL);
@@ -1353,11 +1364,16 @@ monitor_points_drop(const char *why)
 			memcpy(j->thin[j->nthin++], monitor_point_found[k].name,
 			    POINTS_NAME_LEN + 1);
 	}
-	if (j->nthin == 0) {
+	if (j->nthin == 0 || (again && strcmp(j->thin[0], first) == 0)) {
 		(void)close(sfd);
 		return;
 	}
-	warnx("monitor: points: %s: every point goes", why);
+	memcpy(first, j->thin[0], sizeof(first));
+	if (j->nthin == POINTS_MAX)
+		(void)strlcpy(monitor_points_more, why,
+		    sizeof(monitor_points_more));
+	if (!again)
+		warnx("monitor: points: %s: every point goes", why);
 	monitor_points_start(-1, "", "");
 }
 
@@ -1453,6 +1469,7 @@ monitor_points_finish(void)
 					    "the store has no reflink: no points",
 					    "points thinned", "a point failed" };
 	char				 part[POINTS_NAME_LEN + sizeof(".part")];
+	char				 why[sizeof(monitor_points_more)];
 	int				 code = -1, fd;
 
 	/* Resumed, and seen so: else kept, and tried each pass after. */
@@ -1505,6 +1522,11 @@ monitor_points_finish(void)
 	monitor_point.dm[0] = monitor_point.name[0] = '\0';
 	monitor_tm.last = code >= POINTS_TAKEN && code <= POINTS_FAILED &&
 	    !monitor_point.killed ? (uint32_t)code + 1 : POINTS_FAILED + 1;
+	/* A drop with more than one list holds: the rest now. */
+	(void)strlcpy(why, monitor_points_more, sizeof(why));
+	monitor_points_more[0] = '\0';
+	if (why[0] != '\0' && code == POINTS_THINNED && !monitor_point.killed)
+		monitor_points_drop(why, 1);
 	monitor_tm_list();
 }
 
@@ -1632,7 +1654,7 @@ monitor_points_tick(void)
 				monitor_point_room_ms = 0;
 				return;
 			}
-			monitor_points_drop("the store is under 1% free");
+			monitor_points_drop("the store is under 1% free", 0);
 			return;
 		}
 	}
@@ -1657,7 +1679,7 @@ monitor_points_tick(void)
 		if (tm_points_drop_now(0, monitor_tm.tm,
 		    monitor_points_dropped, monitor_place.child != -1)) {
 			monitor_points_dropped = 1;
-			monitor_points_drop("points = 0");
+			monitor_points_drop("points = 0", 0);
 		}
 		return;
 	}
@@ -4958,7 +4980,7 @@ handle_tm_set(int ctl_fd)
 	if (b.mode == HELPER_TM_DELETE) {
 		(void)snprintf(msg, sizeof(msg), "points: %u deleted in F11",
 		    b.count);
-		monitor_points_drop(msg);
+		monitor_points_drop(msg, 0);
 	} else if (b.mode != HELPER_TM_PLACE) {
 		monitor_tm.tm = KEYS_PLACE_TM_SET | (b.mode == HELPER_TM_ON ?
 		    KEYS_PLACE_TM_ON : 0);

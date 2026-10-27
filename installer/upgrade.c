@@ -2971,18 +2971,28 @@ world_points_del(int sfd, const uint8_t *master, const char *label)
 	struct timespec			 one;
 	char				 an[KEYS_POINT_NAME_LEN + 1];
 	char				 an_new[KEYS_POINT_NAME_LEN + 8];
+	time_t				 to = points_top(time(NULL));
 	long				 n, i;
 	int				 rc = 0;
 
-	if (points_oldest(sfd, &one) != 0 || (n = points_find(sfd,
-	    add_point_name, master, label, one.tv_sec, points_top(time(NULL)),
-	    f, POINTS_MAX)) < 0) {
+	if (points_oldest(sfd, &one) != 0) {
 		warnx("world: its points not found: they stay");
 		return (-1);
 	}
-	for (i = 0; i < n; i++)
-		if (unlink_said(sfd, f[i].name, "a point of the world") != 0)
-			rc = -1;
+	/* A page of POINTS_MAX at a time, older each: every point goes. */
+	do {
+		if ((n = points_find(sfd, add_point_name, master, label,
+		    one.tv_sec, to, f, POINTS_MAX)) < 0) {
+			warnx("world: its points not found: they stay");
+			return (-1);
+		}
+		for (i = 0; i < n; i++)
+			if (unlink_said(sfd, f[i].name, "a point of the "
+			    "world") != 0)
+				rc = -1;
+		if (n > 0)
+			to = f[n - 1].hour - 3600;
+	} while (n == POINTS_MAX);
 	/* Its anchor, a whole home's clone, and one a cut left half moved. */
 	if (keys_anchor_name(master, label, an) != 0 ||
 	    snprintf(an_new, sizeof(an_new), "%s.new", an) >=
