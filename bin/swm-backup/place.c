@@ -522,13 +522,9 @@ run(int src, int dst, const struct backup_range *r, uint64_t *written)
 		*written += (uint64_t)n;
 		if (write_behind(dst, *written) != 0)
 			return (code_of(errno));
-		if (place_tick != NULL)
-			place_tick(*written);
 	}
 	return (BACKUP_OK);
 }
-
-void	(*place_tick)(uint64_t);
 
 /* The .part names of name and part: its data's and its manifest's. */
 static int

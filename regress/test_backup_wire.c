@@ -20,8 +20,11 @@
  * (bin/swm-backup/serve.c) in a child on a socket pair, its mount this
  * test's (a scratch directory beside this binary), fed records that are
  * short, long, of no known type, cut off, or with fields that do not
- * end.  Each must be refused (BAD) or end the bus, never used.  No root,
- * no KVM.
+ * end.  Each must be refused (BAD) or end the bus, never used.  And at
+ * dom0's end (lib/libsession/backup_vm.c), against an agent of this
+ * test's that answers each command with the bytes a row gives: replies
+ * out of shape must give -1 (the VM killed), never a field used.  No
+ * root, no KVM.
  */
 
 #ifndef _GNU_SOURCE
@@ -30,6 +33,7 @@
 
 #include "bin/swm-backup/place.h"
 #include "bin/swm-backup/serve.h"
+#include "lib/libsession/backup_vm.h"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -465,6 +469,117 @@ test_net(void)
 	    BACKUP_BAD, "net: not a network kind: BAD");
 }
 
+/*
+ * The bytes the fake agent answers its one command with: records built
+ * by ans_hdr, ans_put and ans_reply.
+ */
+static uint8_t	ans[1024];
+static size_t	nans;
+
+static void
+ans_put(const void *p, size_t n)
+{
+	if (nans + n <= sizeof(ans)) {
+		memcpy(ans + nans, p, n);
+		nans += n;
+	}
+}
+
+static void
+ans_hdr(uint16_t t, uint32_t len)
+{
+	struct backup_hdr	h;
+
+	backup_hdr_set(&h, t, len);
+	ans_put(&h, sizeof(h));
+}
+
+/* A REPLY's header and fixed part: code, then extra bytes to follow. */
+static void
+ans_reply(uint32_t code, size_t extra)
+{
+	struct backup_reply	r;
+
+	ans_hdr(BACKUP_REPLY, (uint32_t)(sizeof(r) + extra));
+	memset(&r, 0, sizeof(r));
+	r.code = code;
+	ans_put(&r, sizeof(r));
+}
+
+/*
+ * The fake agent: one command read whole, ans written, its end closed.
+ * dom0's end, attached as the monitor attaches its VM's, into vm.
+ */
+static pid_t
+fake(struct backup_vm *vm)
+{
+	static char		pl[4096];
+	struct backup_hdr	h;
+	pid_t			pid;
+	int			sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		if (readn(sv[1], &h, sizeof(h)) == 0 && h.len <= sizeof(pl) &&
+		    (h.len == 0 || readn(sv[1], pl, h.len) == 0))
+			(void)write(sv[1], ans, nans);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	if (backup_vm_attach(vm, sv[0]) != 0)
+		return (-1);
+	vm->ms = WAIT_MS;
+	return (pid);
+}
+
+static void
+fake_end(struct backup_vm *vm, pid_t pid)
+{
+	int	st;
+
+	backup_vm_kill(vm);
+	if (pid > 0)
+		(void)waitpid(pid, &st, 0);
+}
+
+/* A LIST answered with ans: its code, the beats heard into *beats. */
+static int
+dom0_list(uint32_t *beats)
+{
+	struct backup_vm	vm;
+	size_t			len;
+	pid_t			pid;
+	int			rc;
+
+	pid = fake(&vm);
+	rc = backup_vm_list(&vm, &len);
+	*beats = vm.beats;
+	fake_end(&vm, pid);
+	nans = 0;
+	return (rc);
+}
+
+/* PROGRESS: a header alone, each one a beat; one with a payload, -1. */
+static void
+test_progress(void)
+{
+	uint64_t	n = 1 << 20;
+	uint32_t	beats;
+
+	ans_hdr(BACKUP_PROGRESS, 0);
+	ans_hdr(BACKUP_PROGRESS, 0);
+	ans_reply(BACKUP_OK, 0);
+	check(dom0_list(&beats) == BACKUP_OK && beats == 2,
+	    "dom0: two PROGRESS then the REPLY: two beats, OK");
+	ans_hdr(BACKUP_PROGRESS, sizeof(n));
+	ans_put(&n, sizeof(n));
+	ans_reply(BACKUP_OK, 0);
+	check(dom0_list(&beats) == -1 && beats == 0,
+	    "dom0: a PROGRESS with a payload: -1, out of shape");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -484,6 +599,7 @@ main(int argc, char **argv)
 	test_commands();
 	test_mount_failed();
 	test_net();
+	test_progress();
 	(void)close(root_fd);
 	if (rmdir(d) != 0)
 		perror(d);

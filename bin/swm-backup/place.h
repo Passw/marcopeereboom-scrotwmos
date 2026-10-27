@@ -74,8 +74,6 @@ int	place_unlink(int dfd, const char *name);
  * orphan).  Any error from a write, an fsync or a close removes both;
  * no fsync is tried twice.  *written the bytes written.
  */
-/* Called with the bytes written so far after each piece; NULL none. */
-extern void	(*place_tick)(uint64_t written);
 int	place_write(int dfd, int src, const struct backup_copy *c,
 	    const struct backup_range *r, const void *man,
 	    char part[BACKUP_PART_LEN], uint64_t *written);

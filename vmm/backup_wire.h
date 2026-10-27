@@ -25,12 +25,11 @@
  * the offsets asserted below.  dom0 sends one command and reads one
  * REPLY before the next; the guest sends nothing else but PROGRESS while
  * a command runs, one each BACKUP_PROGRESS_S from a thread of its own,
- * its payload a COPY's bytes written so far (le64; 0 for the others), so
- * dom0's reply limit times the agent's silence, not the place's disk's
- * (a whole home takes half an hour, a slow disk's fsync long).  dom0's
- * end for the job caps the whole.  dom0 trusts no
- * byte of a REPLY: backup_reply_ok holds its length to what the command
- * allows before a field is read.
+ * a header with no payload, so dom0's reply limit times the agent's
+ * silence, not the place's disk's (a whole home takes half an hour, a
+ * slow disk's fsync long).  dom0's end for the job caps the whole.  dom0
+ * trusts no byte of a REPLY: backup_reply_ok holds its length to what
+ * the command allows before a field is read.
  *
  * The commands: MOUNT the place (and run the probe, take the lock file,
  * sweep the .part files and the orphans), GET or PUT a small file, LIST

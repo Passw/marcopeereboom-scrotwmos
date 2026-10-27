@@ -22,7 +22,6 @@
 
 #include <arpa/inet.h>
 
-#include <endian.h>
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -87,21 +86,17 @@ write_full(int fd, const void *buf, size_t len)
  * place's disk.  Only the thread writes the bus while it beats; reply
  * stops it first.  dom0's own end for the job caps the whole.
  */
-static _Atomic uint64_t	beat_written;
 static atomic_int	beat_on;
 static pthread_t	beat_thr;
 static int		beating;
 
 static void
-progress_send(uint64_t written)
+progress_send(void)
 {
 	struct backup_hdr	h;
-	uint64_t		le;
 
-	backup_hdr_set(&h, BACKUP_PROGRESS, sizeof(le));
-	le = htole64(written);
+	backup_hdr_set(&h, BACKUP_PROGRESS, 0);
 	(void)write_full(port_fd, &h, sizeof(h));
-	(void)write_full(port_fd, &le, sizeof(le));
 }
 
 static void *
@@ -115,7 +110,7 @@ beat(void *arg)
 		    atomic_load(&beat_on); i++)
 			(void)poll(NULL, 0, 100);
 		if (atomic_load(&beat_on))
-			progress_send(atomic_load(&beat_written));
+			progress_send();
 	}
 	return (NULL);
 }
@@ -123,7 +118,6 @@ beat(void *arg)
 static void
 beat_start(void)
 {
-	atomic_store(&beat_written, 0);
 	atomic_store(&beat_on, 1);
 	beating = pthread_create(&beat_thr, NULL, beat, NULL) == 0;
 }
@@ -157,13 +151,6 @@ reply(unsigned code, unsigned flags, uint64_t a, uint64_t b,
 	    (elen > 0 && write_full(port_fd, extra, elen) != 0))
 		return (-1);
 	return (0);
-}
-
-/* A COPY's bytes so far, for the beat's next PROGRESS. */
-static void
-progress(uint64_t written)
-{
-	atomic_store(&beat_written, written);
 }
 
 /* MOUNT's fields NUL-ended, its kind one the agent knows: 1 when so. */
@@ -455,7 +442,6 @@ serve(int port)
 	char			*pl;
 
 	port_fd = port;
-	place_tick = progress;
 	if ((pl = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return;
 	for (;;) {

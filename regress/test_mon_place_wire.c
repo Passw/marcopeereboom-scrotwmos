@@ -137,9 +137,9 @@ reply(int fd, uint32_t code, uint32_t flags, uint64_t a, const void *p,
 	    write(fd, p, len) == (ssize_t)len) ? 0 : -1);
 }
 
-/* A PROGRESS, as the agent sends one during a COPY. */
+/* A PROGRESS, as the agent sends one while a command runs. */
 static int
-progress(int fd, uint64_t written)
+progress(int fd)
 {
 	struct backup_hdr	h;
 
@@ -147,10 +147,7 @@ progress(int fd, uint64_t written)
 	h.magic = BACKUP_MAGIC;
 	h.type = BACKUP_PROGRESS;
 	h.version = BACKUP_VERSION;
-	h.len = sizeof(written);
-	return (write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) &&
-	    write(fd, &written, sizeof(written)) == (ssize_t)sizeof(written) ?
-	    0 : -1);
+	return (write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) ? 0 : -1);
 }
 
 /* The LIST's reply one byte a second. */
@@ -195,7 +192,6 @@ static uint8_t	hdr0[KEYS_PLACE_HDR_LEN];
 static void
 agent(int fd, int get, int how, int log)
 {
-	uint64_t		w = 0;
 	static uint8_t		pl[64 * 1024];
 	struct backup_hdr	h;
 	char			uuid[BACKUP_UUID_TEXT];
@@ -228,7 +224,7 @@ agent(int fd, int get, int how, int log)
 				break;
 			}
 			for (;;) {
-				if (progress(fd, w += 1 << 20) != 0)
+				if (progress(fd) != 0)
 					_exit(0);
 				(void)sleep(1);
 			}

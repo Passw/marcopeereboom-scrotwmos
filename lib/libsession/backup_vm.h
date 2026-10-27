@@ -47,10 +47,9 @@ struct backup_vm {
 	int	bus;		/* dom0's end */
 	int	ms;		/* a message's limit */
 	char	*buf;		/* a reply's payload, BACKUP_PAYLOAD_MAX */
-	uint64_t written;	/* a COPY's last PROGRESS */
 	uint64_t by_ms;		/* the job's end, 0 none */
 	int	late;		/* by_ms passed */
-	uint32_t beats;		/* the PROGRESS records heard */
+	uint32_t beats;		/* PROGRESS heard: test_mon_place's suspend leg */
 };
 
 /*

@@ -28,7 +28,6 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
-#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -128,13 +127,8 @@ backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
 		end = msg_end(vm);
 		if (io_full(vm, &h, sizeof(h), 0, end) != 0)
 			return (-1);
-		if (!backup_hdr_ok(&h, BACKUP_PROGRESS) ||
-		    h.len != sizeof(vm->written))
+		if (!backup_hdr_ok(&h, BACKUP_PROGRESS) || h.len != 0)
 			break;
-		if (io_full(vm, &vm->written, sizeof(vm->written), 0,
-		    end) != 0)
-			return (-1);
-		vm->written = le64toh(vm->written);
 		vm->beats++;
 	}
 	if (!backup_reply_ok(&h, max) || io_full(vm, r, sizeof(*r), 0,
