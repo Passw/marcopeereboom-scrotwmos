@@ -32,7 +32,9 @@
  * the command allows before a field is read.
  *
  * The commands: MOUNT the place (and run the probe, take the lock file,
- * sweep the .part files and the orphans), GET or PUT a small file, LIST
+ * sweep the .part files and the orphans; with BACKUP_MOUNT_RO none of
+ * these, the file system mounted read-only, and no command that writes
+ * taken: rescue's list and open), GET or PUT a small file, LIST
  * the place, UNLINK names, COPY a point from the read-only disk into a
  * copy and its manifest as .part files, READ a range of a file back
  * (nothing cached), PUBLISH a copy COPY wrote, DONE (sync, unmount,
@@ -60,6 +62,7 @@
 #define BACKUP_READ_MAX		(16U << 20)
 #define BACKUP_UUID_TEXT	40	/* MOUNT's reply: the UUID, NUL-padded */
 #define BACKUP_READ_DIRECT	0x1	/* O_DIRECT where the place has it */
+#define BACKUP_MOUNT_RO		0x1	/* MOUNT's flags: read the place only */
 
 /* dom0's. */
 #define BACKUP_MOUNT		1
@@ -120,7 +123,7 @@ struct backup_hdr {
  */
 struct backup_mount {
 	uint32_t	kind;
-	uint32_t	zero;
+	uint32_t	flags;		/* BACKUP_MOUNT_RO, else 0 */
 	char		uuid[40];
 	char		path[256];
 	char		addr[256];

@@ -370,12 +370,21 @@ int
 backup_vm_mount_usb(struct backup_vm *vm, const char *uuid, const char *path,
     struct backup_reply *r, char *uuid_out)
 {
+	return (backup_vm_mount_usb_flags(vm, 0, uuid, path, r, uuid_out));
+}
+
+int
+backup_vm_mount_usb_flags(struct backup_vm *vm, unsigned flags,
+    const char *uuid, const char *path, struct backup_reply *r,
+    char *uuid_out)
+{
 	struct backup_mount	m;
 	size_t			extra;
 	int			rc;
 
 	memset(&m, 0, sizeof(m));
 	m.kind = BACKUP_USB;
+	m.flags = flags;
 	if (snprintf(m.uuid, sizeof(m.uuid), "%s", uuid) >=
 	    (int)sizeof(m.uuid) || snprintf(m.path, sizeof(m.path), "%s",
 	    path) >= (int)sizeof(m.path))
@@ -395,12 +404,21 @@ int
 backup_vm_mount_net(struct backup_vm *vm, unsigned kind, const char *addr,
     const char *user, const char *pass, struct backup_reply *r)
 {
+	return (backup_vm_mount_net_flags(vm, 0, kind, addr, user, pass, r));
+}
+
+int
+backup_vm_mount_net_flags(struct backup_vm *vm, unsigned flags,
+    unsigned kind, const char *addr, const char *user, const char *pass,
+    struct backup_reply *r)
+{
 	struct backup_mount	m;
 	size_t			extra;
 	int			rc;
 
 	memset(&m, 0, sizeof(m));
 	m.kind = kind;
+	m.flags = flags;
 	if ((kind != BACKUP_NFS && kind != BACKUP_SMB) ||
 	    snprintf(m.addr, sizeof(m.addr), "%s", addr) >=
 	    (int)sizeof(m.addr) || snprintf(m.user, sizeof(m.user), "%s",

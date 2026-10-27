@@ -39,6 +39,7 @@ static int	place_fd = -1;		/* the place's directory */
 static int	lock_fd = -1;
 static int	src_fd = -1;		/* the point */
 static unsigned	probe;
+static int	ro;		/* MOUNT's BACKUP_MOUNT_RO: nothing written */
 static int	netpub;		/* NFS and SMB: no RENAME_NOREPLACE there */
 /* The copies at MOUNT, and those published since: any other is a writer's. */
 static char	*known;
@@ -158,7 +159,7 @@ static int
 mount_ok(const struct backup_mount *m)
 {
 	return ((m->kind == BACKUP_USB || m->kind == BACKUP_NFS ||
-	    m->kind == BACKUP_SMB) && m->zero == 0 &&
+	    m->kind == BACKUP_SMB) && (m->flags & ~BACKUP_MOUNT_RO) == 0 &&
 	    memchr(m->uuid, '\0', sizeof(m->uuid)) != NULL &&
 	    memchr(m->path, '\0', sizeof(m->path)) != NULL &&
 	    memchr(m->addr, '\0', sizeof(m->addr)) != NULL &&
@@ -185,6 +186,7 @@ place_drop(void)
 	nknown = known_max = 0;
 	probe = 0;
 	netpub = 0;
+	ro = 0;
 	agent_unmount();
 }
 
@@ -204,17 +206,23 @@ do_mount(const void *pl, uint32_t len)
 	memset(uuid, 0, sizeof(uuid));
 	code = mount_ok(&m) ? agent_mount(&m, uuid, &place_fd, &netpub) :
 	    BACKUP_BAD;
+	ro = (m.flags & BACKUP_MOUNT_RO) != 0;
 	explicit_bzero(&m, sizeof(m));
-	if (code == BACKUP_OK)
+	/*
+	 * Read-only: no point, no probe (it writes), no lock (it is a file
+	 * made), no sweep (it unlinks): a full, capped or read-only place
+	 * reads back, and nothing on it changes.
+	 */
+	if (code == BACKUP_OK && !ro)
 		code = agent_point(&src_fd);
-	if (code == BACKUP_OK) {
+	if (code == BACKUP_OK && !ro) {
 		probe = place_probe(place_fd);
 		if ((probe & BACKUP_P_NEED) != BACKUP_P_NEED)
 			code = BACKUP_REFUSED;
 	}
-	if (code == BACKUP_OK && (lock_fd = place_lock(place_fd)) < 0)
+	if (code == BACKUP_OK && !ro && (lock_fd = place_lock(place_fd)) < 0)
 		code = BACKUP_LOCKED;
-	if (code == BACKUP_OK) {
+	if (code == BACKUP_OK && !ro) {
 		place_sweep(place_fd);
 		known_max = BACKUP_PAYLOAD_MAX;
 		if ((known = malloc(known_max)) == NULL ||
@@ -451,6 +459,12 @@ serve(int port)
 		    read_full(port_fd, pl, h.len) != 0)
 			break;
 		beat_start();
+		/* A read-only place: no command that writes. */
+		if (ro && (h.type == BACKUP_PUT || h.type == BACKUP_UNLINK ||
+		    h.type == BACKUP_COPY || h.type == BACKUP_PUBLISH)) {
+			(void)reply(BACKUP_BAD, 0, 0, 0, NULL, 0);
+			continue;
+		}
 		switch (h.type) {
 		case BACKUP_MOUNT:
 			do_mount(pl, h.len);

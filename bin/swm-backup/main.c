@@ -176,7 +176,7 @@ place_dir(const char *path, int *dfd)
  * answer.
  */
 static unsigned
-mount_net(const struct backup_mount *m)
+mount_net(const struct backup_mount *m, unsigned long mf)
 {
 	char		 opts[640], src[300];
 	const char	*type;
@@ -187,8 +187,7 @@ mount_net(const struct backup_mount *m)
 	    sizeof(opts))) != BACKUP_OK)
 		return (code);
 	if ((mkdir(PLACE_MNT, 0700) != 0 && errno != EEXIST) ||
-	    mount(src, PLACE_MNT, type, MS_NOSUID | MS_NODEV | MS_NOEXEC,
-	    opts) != 0) {
+	    mount(src, PLACE_MNT, type, mf, opts) != 0) {
 		e = errno;
 		explicit_bzero(opts, sizeof(opts));
 		warnx("mount %s: %s", type, strerror(e));
@@ -206,7 +205,8 @@ mount_net(const struct backup_mount *m)
  * directory open; the UUID into got.
  */
 static unsigned
-mount_usb(const struct backup_mount *m, char got[UUID_TEXT])
+mount_usb(const struct backup_mount *m, unsigned long mf,
+    char got[UUID_TEXT])
 {
 	struct dirent	*de;
 	const char	*type, *ft = NULL;
@@ -246,8 +246,7 @@ mount_usb(const struct backup_mount *m, char got[UUID_TEXT])
 	if (n != 1)
 		return (BACKUP_ABSENT);
 	if ((mkdir(PLACE_MNT, 0700) != 0 && errno != EEXIST) ||
-	    mount(fdev, PLACE_MNT, ft, MS_NOSUID | MS_NODEV | MS_NOEXEC,
-	    NULL) != 0) {
+	    mount(fdev, PLACE_MNT, ft, mf, NULL) != 0) {
 		warn("mount %s", fdev);
 		return (BACKUP_IO);
 	}
@@ -258,10 +257,15 @@ unsigned
 agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
     int *dfd, int *net)
 {
+	unsigned long	mf = MS_NOSUID | MS_NODEV | MS_NOEXEC;
 	unsigned	code;
 
+	/* Read-only: the journal's replay is the kernel's, nothing else. */
+	if (m->flags & BACKUP_MOUNT_RO)
+		mf |= MS_RDONLY;
 	*net = m->kind != BACKUP_USB;
-	code = m->kind == BACKUP_USB ? mount_usb(m, uuid) : mount_net(m);
+	code = m->kind == BACKUP_USB ? mount_usb(m, mf, uuid) :
+	    mount_net(m, mf);
 	if (code == BACKUP_OK)
 		code = place_dir(m->path, dfd);
 	return (code);

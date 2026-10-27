@@ -95,6 +95,7 @@ int	backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
 /*
  * MOUNT a USB place: uuid "" for the one file system on the disk, whose
  * UUID then lands in uuid_out (BACKUP_UUID_TEXT).  r's flags the probe's.
+ * A copy's mount: the probe, the lock, the sweep.
  */
 int	backup_vm_mount_usb(struct backup_vm *vm, const char *uuid,
 	    const char *path, struct backup_reply *r, char *uuid_out);
@@ -105,6 +106,18 @@ int	backup_vm_mount_usb(struct backup_vm *vm, const char *uuid,
 int	backup_vm_mount_net(struct backup_vm *vm, unsigned kind,
 	    const char *addr, const char *user, const char *pass,
 	    struct backup_reply *r);
+/*
+ * The same with MOUNT's flags: BACKUP_MOUNT_RO reads the place only (no
+ * probe, lock or sweep, the file system read-only; r's flags 0), so a
+ * full, capped or read-only place lists and restores, and PUT, UNLINK,
+ * COPY and PUBLISH answer BAD.
+ */
+int	backup_vm_mount_usb_flags(struct backup_vm *vm, unsigned flags,
+	    const char *uuid, const char *path, struct backup_reply *r,
+	    char *uuid_out);
+int	backup_vm_mount_net_flags(struct backup_vm *vm, unsigned flags,
+	    unsigned kind, const char *addr, const char *user,
+	    const char *pass, struct backup_reply *r);
 /* GET name into out, at most max bytes, *len its length. */
 int	backup_vm_get(struct backup_vm *vm, const char *name, void *out,
 	    size_t max, size_t *len);

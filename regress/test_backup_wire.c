@@ -69,11 +69,24 @@ check(int ok, const char *what)
 /* The scratch directory: the "file system" this test's mount gives. */
 static int	root_fd = -1;
 
-/* The agent's mount here: m's path below the scratch directory. */
+static uint32_t	mounted_flags(void);
+
+/*
+ * The agent's mount here: m's path below the scratch directory.  Its
+ * flags written to the scratch's "flags" file, for the test to read: the
+ * agent's child has no other way back.
+ */
 unsigned
 agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
     int *dfd, int *net)
 {
+	int	fd;
+
+	if ((fd = openat(root_fd, "flags", O_CREAT | O_TRUNC | O_WRONLY |
+	    O_CLOEXEC, 0600)) >= 0) {
+		(void)write(fd, &m->flags, sizeof(m->flags));
+		(void)close(fd);
+	}
 	*net = m->kind != BACKUP_USB;
 	(void)snprintf(uuid, BACKUP_UUID_TEXT, "%s", UUID);
 	*dfd = openat(root_fd, m->path[0] != '\0' ? m->path : ".",
@@ -317,7 +330,7 @@ test_commands(void)
 	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT whose password does not end: BAD");
 	mount_set(&m, BACKUP_USB, "");
-	m.zero = 0x80;
+	m.flags = 0x80;
 	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT with a bit it does not know: BAD");
 
@@ -376,6 +389,7 @@ test_commands(void)
 	    "guest: still served after each, DONE the end");
 	agent_end(fd, pid);
 	(void)unlinkat(root_fd, "lock", 0);
+	(void)mounted_flags();
 }
 
 /*
@@ -409,6 +423,130 @@ test_mount_failed(void)
 	(void)cmd(fd, BACKUP_DONE, NULL, 0);
 	agent_end(fd, pid);
 	(void)unlinkat(root_fd, "lock", 0);
+	(void)mounted_flags();
+}
+
+/* The flags the last MOUNT handed the agent's mount; ~0 none. */
+static uint32_t
+mounted_flags(void)
+{
+	uint32_t	f = ~0U;
+	int		fd;
+
+	if ((fd = openat(root_fd, "flags", O_RDONLY | O_CLOEXEC)) >= 0) {
+		if (read(fd, &f, sizeof(f)) != (ssize_t)sizeof(f))
+			f = ~0U;
+		(void)close(fd);
+	}
+	(void)unlinkat(root_fd, "flags", 0);
+	return (f);
+}
+
+/* A file below the scratch directory, made with its bytes. */
+static void
+put_bytes(const char *name, const void *p, size_t n)
+{
+	int	fd;
+
+	if ((fd = openat(root_fd, name, O_CREAT | O_TRUNC | O_WRONLY |
+	    O_CLOEXEC, 0600)) >= 0) {
+		(void)write(fd, p, n);
+		(void)close(fd);
+	}
+}
+
+static void
+put_file(const char *name, const char *text)
+{
+	put_bytes(name, text, strlen(text));
+}
+
+static int
+exists(const char *name)
+{
+	struct stat	st;
+
+	return (fstatat(root_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0);
+}
+
+/*
+ * A read-only MOUNT (rescue's list and open): mounted read-only, no
+ * probe, no lock, no sweep, every command that writes refused; one on a
+ * directory the agent cannot write mounts, where a copy's mount is
+ * refused.
+ */
+static void
+test_mount_ro(void)
+{
+	struct backup_mount	m;
+	struct backup_reply	r;
+	struct backup_hdr	h;
+	struct backup_copy	c;
+	struct backup_publish	pb;
+	char			name[BACKUP_NAME_MAX], x[256];
+	char			put[BACKUP_NAME_MAX + 2];
+	size_t			xl;
+	pid_t			pid;
+	int			fd;
+
+	(void)mkdirat(root_fd, "ro", 0700);
+	put_file("ro/h0", "header");
+	put_file("ro/" C1, "data, its manifest lost");
+	fd = agent(&pid);
+	mount_set(&m, BACKUP_USB, "ro");
+	m.flags = BACKUP_MOUNT_RO;
+	backup_hdr_set(&h, BACKUP_MOUNT, sizeof(m));
+	check(send_hdr(fd, &h, &m, sizeof(m), &r, x, sizeof(x), &xl) ==
+	    BACKUP_OK && r.flags == 0 && xl == BACKUP_UUID_TEXT &&
+	    mounted_flags() == BACKUP_MOUNT_RO,
+	    "ro: MOUNT read-only: mounted so, no probe's flags");
+	check(!exists("ro/lock") && !exists("ro/probe.part") &&
+	    exists("ro/" C1), "ro: no lock made, no probe, the orphan kept "
+	    "(no sweep)");
+	memset(name, 0, sizeof(name));
+	(void)snprintf(name, sizeof(name), "h0");
+	backup_hdr_set(&h, BACKUP_GET, sizeof(name));
+	check(send_hdr(fd, &h, name, sizeof(name), &r, x, sizeof(x), &xl) ==
+	    BACKUP_OK && xl == 6 && memcmp(x, "header", 6) == 0 &&
+	    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_OK,
+	    "ro: GET and LIST served");
+	memset(put, 0, sizeof(put));
+	(void)snprintf(put, sizeof(put), "h1");
+	memset(&c, 0, sizeof(c));
+	memset(&pb, 0, sizeof(pb));
+	(void)snprintf(pb.name, sizeof(pb.name), "%s", C1);
+	(void)snprintf(pb.part, sizeof(pb.part), "0123abcd");
+	check(cmd(fd, BACKUP_PUT, put, sizeof(put)) == BACKUP_BAD &&
+	    cmd(fd, BACKUP_UNLINK, name, sizeof(name)) == BACKUP_BAD &&
+	    cmd(fd, BACKUP_COPY, &c, sizeof(c)) == BACKUP_BAD &&
+	    cmd(fd, BACKUP_PUBLISH, &pb, sizeof(pb)) == BACKUP_BAD &&
+	    !exists("ro/h1") && exists("ro/h0"),
+	    "ro: PUT, UNLINK, COPY, PUBLISH: BAD, nothing changed");
+	(void)cmd(fd, BACKUP_DONE, NULL, 0);
+	agent_end(fd, pid);
+
+	/* A place this agent cannot write: a full or read-only one. */
+	if (geteuid() != 0 && fchmodat(root_fd, "ro", 0500, 0) == 0) {
+		fd = agent(&pid);
+		mount_set(&m, BACKUP_USB, "ro");
+		check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_REFUSED,
+		    "ro: a place not writable, a copy's MOUNT: REFUSED");
+		m.flags = BACKUP_MOUNT_RO;
+		check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK &&
+		    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_OK,
+		    "ro: a place not writable, a read-only MOUNT: mounted, "
+		    "listed");
+		(void)cmd(fd, BACKUP_DONE, NULL, 0);
+		agent_end(fd, pid);
+		(void)fchmodat(root_fd, "ro", 0700, 0);
+	} else
+		printf("  SKIP: ro: as root a mode does not stop a write\n");
+	(void)mounted_flags();
+	(void)unlinkat(root_fd, "ro/h0", 0);
+	(void)unlinkat(root_fd, "ro/" C1, 0);
+	(void)unlinkat(root_fd, "ro/h1", 0);
+	(void)unlinkat(root_fd, "ro/lock", 0);
+	(void)unlinkat(root_fd, "ro", AT_REMOVEDIR);
 }
 
 /* An NFS or SMB MOUNT as the agent hands it to mount(2). */
@@ -507,7 +645,8 @@ ans_reply(uint32_t code, size_t extra)
 }
 
 /*
- * The fake agent: one command read whole, ans written, its end closed.
+ * The fake agent: one command read whole, its payload kept in the
+ * scratch's "seen" file (seen() reads it), ans written, its end closed.
  * dom0's end, attached as the monitor attaches its VM's, into vm.
  */
 static pid_t
@@ -523,8 +662,10 @@ fake(struct backup_vm *vm)
 	if ((pid = fork()) == 0) {
 		(void)close(sv[0]);
 		if (readn(sv[1], &h, sizeof(h)) == 0 && h.len <= sizeof(pl) &&
-		    (h.len == 0 || readn(sv[1], pl, h.len) == 0))
+		    (h.len == 0 || readn(sv[1], pl, h.len) == 0)) {
+			put_bytes("seen", pl, h.len);
 			(void)write(sv[1], ans, nans);
+		}
 		_exit(0);
 	}
 	(void)close(sv[1]);
@@ -532,6 +673,21 @@ fake(struct backup_vm *vm)
 		return (-1);
 	vm->ms = WAIT_MS;
 	return (pid);
+}
+
+/* The payload the fake agent was last sent, at most n bytes; its length. */
+static size_t
+seen(void *p, size_t n)
+{
+	ssize_t	got = -1;
+	int	fd;
+
+	if ((fd = openat(root_fd, "seen", O_RDONLY | O_CLOEXEC)) >= 0) {
+		got = read(fd, p, n);
+		(void)close(fd);
+	}
+	(void)unlinkat(root_fd, "seen", 0);
+	return (got > 0 ? (size_t)got : 0);
 }
 
 static void
@@ -580,6 +736,41 @@ test_progress(void)
 	    "dom0: a PROGRESS with a payload: -1, out of shape");
 }
 
+/* dom0's read-only MOUNT: the flag on the wire, the UUID taken. */
+static void
+test_dom0_mount_ro(void)
+{
+	struct backup_mount	m;
+	struct backup_reply	r;
+	struct backup_vm	vm;
+	char			uuid[BACKUP_UUID_TEXT], out[BACKUP_UUID_TEXT];
+	pid_t			pid;
+	int			rc;
+
+	memset(uuid, 0, sizeof(uuid));
+	(void)snprintf(uuid, sizeof(uuid), "%s", UUID);
+	ans_reply(BACKUP_OK, sizeof(uuid));
+	ans_put(uuid, sizeof(uuid));
+	pid = fake(&vm);
+	rc = backup_vm_mount_usb_flags(&vm, BACKUP_MOUNT_RO, "", "backups",
+	    &r, out);
+	fake_end(&vm, pid);
+	nans = 0;
+	check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
+	    m.kind == BACKUP_USB && m.flags == BACKUP_MOUNT_RO &&
+	    strcmp(m.path, "backups") == 0 && strcmp(out, UUID) == 0,
+	    "dom0: a read-only USB MOUNT: BACKUP_MOUNT_RO on the wire");
+	ans_reply(BACKUP_OK, 0);
+	pid = fake(&vm);
+	rc = backup_vm_mount_net_flags(&vm, BACKUP_MOUNT_RO, BACKUP_NFS,
+	    "10.0.0.1:/x", "", "", &r);
+	fake_end(&vm, pid);
+	nans = 0;
+	check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
+	    m.kind == BACKUP_NFS && m.flags == BACKUP_MOUNT_RO,
+	    "dom0: a read-only NFS MOUNT: BACKUP_MOUNT_RO on the wire");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -598,8 +789,10 @@ main(int argc, char **argv)
 	test_headers();
 	test_commands();
 	test_mount_failed();
+	test_mount_ro();
 	test_net();
 	test_progress();
+	test_dom0_mount_ro();
 	(void)close(root_fd);
 	if (rmdir(d) != 0)
 		perror(d);

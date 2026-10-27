@@ -4632,12 +4632,13 @@ place_tap(const char *name)
  * The backup VM booted from tree on the place at: a USB disk (opened
  * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
  * system uuid ("" the disk's one) at its path, the UUID into out; or a
- * network target, through the user's tap, out "".  Mounted.  0, or -1
- * said, nothing left running.
+ * network target, through the user's tap, out "".  Mounted with MOUNT's
+ * flags (BACKUP_MOUNT_RO for list and open).  0, or -1 said, nothing
+ * left running.
  */
 static int
 place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
-    const char *uuid, char out[BACKUP_UUID_TEXT], int *dfd)
+    unsigned flags, const char *uuid, char out[BACKUP_UUID_TEXT], int *dfd)
 {
 	struct backup_reply	r;
 	char			err[256];
@@ -4670,13 +4671,16 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		goto fail;
 	}
 	if (at->kind == KEYS_PLACE_USB)
-		rc = backup_vm_mount_usb(vm, uuid, at->path, &r, out);
+		rc = backup_vm_mount_usb_flags(vm, flags, uuid, at->path, &r,
+		    out);
 	else
-		rc = backup_vm_mount_net(vm, at->kind == KEYS_PLACE_NFS ?
-		    BACKUP_NFS : BACKUP_SMB, at->addr + 4, at->user != NULL ?
-		    at->user : "", at->pass != NULL ? at->pass : "", &r);
+		rc = backup_vm_mount_net_flags(vm, flags, at->kind ==
+		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, at->addr + 4,
+		    at->user != NULL ? at->user : "", at->pass != NULL ?
+		    at->pass : "", &r);
 	if (rc == BACKUP_OK) {
-		if ((r.flags & BACKUP_P_CLONE) == 0)
+		if ((flags & BACKUP_MOUNT_RO) == 0 &&
+		    (r.flags & BACKUP_P_CLONE) == 0)
 			printf("place: its file system has no reflink: one "
 			    "whole copy a day\n");
 		return (0);
@@ -4792,7 +4796,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		warnx("place init: %s is the boot disk: refused", in->at->dev);
 		goto out;
 	}
-	if (place_vm(&vm, in->tree, in->at, "", uuid, &dfd) != 0)
+	if (place_vm(&vm, in->tree, in->at, 0, "", uuid, &dfd) != 0)
 		goto out;
 	/* A place with this home's header already: adopted, never written. */
 	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, why,
@@ -4895,7 +4899,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 
 	memset(&vm, 0, sizeof(vm));
 	vm.pid = vm.bus = -1;
-	if (place_vm(&vm, tree, at, "", uuid, &dfd) != 0)
+	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, "", uuid, &dfd) != 0)
 		return (1);
 	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
 	    backup_vm_list(&vm, &len) != BACKUP_OK ||
@@ -5061,7 +5065,7 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 		goto out;
 	}
 	made = 1;
-	if (place_vm(&vm, tree, at, "", uuid, &dfd) != 0)
+	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, "", uuid, &dfd) != 0)
 		goto out;
 	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
 	    keys_copy_name(p.names, hour, name) != 0 ||

@@ -31,10 +31,10 @@
 void	serve(int port);
 
 /*
- * main.c's: the place m names mounted, its directory open into *dfd, a
- * USB place's UUID into uuid; *net 1 for NFS and SMB (no
- * RENAME_NOREPLACE there).  m's fields are NUL-ended and its kind known.
- * A BACKUP_* code.
+ * main.c's: the place m names mounted (read-only with BACKUP_MOUNT_RO),
+ * its directory open into *dfd, a USB place's UUID into uuid; *net 1 for
+ * NFS and SMB (no RENAME_NOREPLACE there).  m's fields are NUL-ended,
+ * its kind and flags known.  A BACKUP_* code.
  */
 unsigned	agent_mount(const struct backup_mount *m,
 		    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net);
