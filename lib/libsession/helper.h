@@ -50,7 +50,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		35	/* v35: GPU_STATUS without a scrub;
+#define HELPER_VERSION		36	/* v36: GPU_STATUS's middle path the
+					 * gfx VM's, no Venus in dom0;
+					 * v35: GPU_STATUS without a scrub;
 					 * v34: GPU_APPROVE, F9's approval;
 					 * v33: GPU_STATUS's hand-off, each
 					 * GPU's;
@@ -453,11 +455,12 @@ _Static_assert(sizeof(struct helper_fw_status) ==
  * the one way the gate's results leave the monitor.  Codes, not words:
  * the compositor turns them into words from gpu.c's table, and refuses
  * the whole reply when a code is out of range (gpu_status_check).  row[]
- * is each path's row, an index into gpu_rows, for native context, Venus
- * and VFIO; paths is the set of paths some VM could get on the GPU.
+ * is each path's row, an index into gpu_rows, for native context, the
+ * gfx VM (Venus) and VFIO; paths is the set of paths some VM could get on
+ * the GPU.
  */
 #define HELPER_GPUS		16	/* gpu.h GPU_MAX: every GPU kept */
-#define HELPER_GPU_PATHS	3	/* row[]: NCTX, VENUS, VFIO */
+#define HELPER_GPU_PATHS	3	/* row[]: NCTX, GFXVM, VFIO */
 #define HELPER_GPU_ADDR		16
 #define HELPER_GPU_DRV		16
 #define HELPER_GPU_USER		32	/* gpu_rom.h GPU_ROM_SESSION */
@@ -474,7 +477,7 @@ struct helper_gpu {
 	uint8_t		where;		/* GPU_EXTERNAL ... GPU_SECOND */
 	uint8_t		held;		/* read back: 0 or 1 */
 	uint8_t		first;		/* 0, 1-8, GPU_GATE_NOT_RUN */
-	uint8_t		paths;		/* GPU_NCTX | GPU_VENUS | GPU_VFIO */
+	uint8_t		paths;		/* GPU_NCTX | GPU_GFXVM | GPU_VFIO */
 	uint16_t	row[HELPER_GPU_PATHS];	/* or GPU_ROW_NONE */
 	uint16_t	fails;		/* bit N: check N failed */
 	uint16_t	unproven;	/* bit N: check N not proven */

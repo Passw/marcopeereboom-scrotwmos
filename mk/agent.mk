@@ -123,17 +123,18 @@ OPT_mesa = -Dgallium-drivers=iris,zink -Dvulkan-drivers=intel,virtio \
 	--native-file $(CLC_NATIVE)
 OPT_mtdev =
 OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
-# render-server-worker=thread: vkr frees each context's driver objects
-# (its instance, devices, memory) at the context's end, as it does when the
-# render server's contexts share a process; they share vmm-gfx's.  The
-# default, a process a context, leaves them to that process's exit.
-OPT_virglrenderer = -Dvenus=true -Dvulkan-dload=false \
-	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false \
-	-Drender-server-worker=thread
+# dom0's vmm-gfx's: native context alone, no Venus
+# (doc/design-gfx-all-vm.md); Venus runs in the gfx VM's build below.
+OPT_virglrenderer = -Dvenus=false \
+	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false
 # The gfx VM's vmm-gfx's (doc/design-gfx-vm.md, decisions 38 and 47): Venus
 # alone, no native-context renderer, built again from the same patched
 # source (GFXVM_V, below); SWM_GFXVM, in its CFLAGS, the patch's gfx VM
 # lines.  -Dc_args would drop the exported CFLAGS, and their section gc.
+# render-server-worker=thread: vkr frees each context's driver objects
+# (its instance, devices, memory) at the context's end, as it does when the
+# render server's contexts share a process; they share vmm-gfx's.  The
+# default, a process a context, leaves them to that process's exit.
 OPT_virglrenderer_gfxvm = -Dvenus=true -Dvulkan-dload=false \
 	-Ddrm-renderers=[] -Dplatforms= -Dtests=false \
 	-Drender-server-worker=thread

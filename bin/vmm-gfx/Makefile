@@ -16,8 +16,9 @@
 #
 #
 # Static only: linked in the musl root against the dom0 prefix that
-# mk/agent.mk builds (virglrenderer, anv, libepoxy, libdrm); the top
-# Makefile's musl-dom0 makes it, beside swm-wl and swm-vmm.
+# mk/agent.mk builds (virglrenderer, libepoxy, libdrm; anv for the gfx
+# VM's build alone); the top Makefile's musl-dom0 makes it, beside swm-wl
+# and swm-vmm.
 
 include ../../mk/jobs.mk
 CC ?=		cc
@@ -66,16 +67,16 @@ endif
 CENSUS_STAMP =	$(B)/.census.$(if $(VMM_GFX_CENSUS),on,off)
 BIN =		$(B)/vmm-gfx
 
-# The two libraries, each linked whole into one object that keeps global
-# only what its own build marks visible: virglrenderer's API and vkr's
-# (virglrenderer.patch), anv's vk_icd* entry points and its count's
-# switch, intel_gem_count_on (mesa.patch).  Their shared builds hide the
-# rest the same way.  Static, unhidden, they would meet: each
-# carries its own copy of Mesa's util code under the same names
-# (_mesa_hash_table_create and a hundred more), and one library's calls
-# would bind to the other's copy, of another version.  The final link's
-# section gc then drops what nothing calls.
-PARTS =		$(B)/virglrenderer.o $(B)/anv.o
+# Each library linked whole into one object that keeps global only what
+# its own build marks visible: virglrenderer's API and vkr's
+# (virglrenderer.patch), anv's vk_icd* entry points.  Their shared builds
+# hide the rest the same way.  Static, unhidden, the gfx VM's two would
+# meet: each carries its own copy of Mesa's util code under the same
+# names (_mesa_hash_table_create and a hundred more), and one library's
+# calls would bind to the other's copy, of another version.  The final
+# link's section gc then drops what nothing calls.  dom0's vmm-gfx is
+# native context alone: virglrenderer, no anv.
+PARTS =		$(B)/virglrenderer.o
 
 # The link, stated, in order: the two parts, then the archives they call
 # (vrend's libepoxy, both's libdrm, and libudev-zero for the display
@@ -89,8 +90,8 @@ GFX_LIBS =	$(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
 		-Wl,-z,stack-size=$(GFX_THREAD_STACK)
 GFX_LDLIBS =	$(PARTS) $(GFX_LIBS)
 
-# The calls vmm-gfx makes, and vkr's for its Venus path: the link fails
-# if one is missing, and section gc keeps each one and what it reaches.
+# The calls dom0's vmm-gfx makes: the link fails if one is missing, and
+# section gc keeps each one and what it reaches.
 GFX_API =	virgl_renderer_init virgl_renderer_context_create_with_flags \
 		virgl_renderer_submit_cmd virgl_renderer_resource_create_blob \
 		virgl_renderer_resource_export_blob \
@@ -99,15 +100,17 @@ GFX_API =	virgl_renderer_init virgl_renderer_context_create_with_flags \
 		virgl_renderer_fill_caps virgl_renderer_context_create_fence \
 		virgl_renderer_ctx_attach_resource \
 		virgl_renderer_ctx_detach_resource \
-		virgl_set_log_callback \
-		virgl_renderer_context_destroy vkr_get_capset \
-		vkr_renderer_init vkr_renderer_create_context \
-		vkr_renderer_submit_cmd vkr_renderer_destroy_context \
-		vkr_renderer_submit_fence vkr_renderer_create_resource \
-		vkr_renderer_import_resource vkr_renderer_destroy_resource \
-		vk_icdGetInstanceProcAddr intel_gem_count_on
+		virgl_set_log_callback virgl_renderer_context_destroy
 GFX_LDFLAGS =	-static-pie -Wl,--gc-sections \
 		$(foreach s,$(GFX_API),-Wl,--require-defined=$(s))
+# The gfx VM's: vkr's calls and anv's entry point.
+GFXVM_API =	vkr_get_capset vkr_renderer_init \
+		vkr_renderer_create_context vkr_renderer_submit_cmd \
+		vkr_renderer_destroy_context vkr_renderer_submit_fence \
+		vkr_renderer_create_resource vkr_renderer_import_resource \
+		vkr_renderer_destroy_resource vk_icdGetInstanceProcAddr
+GFXVM_LDFLAGS =	-static-pie -Wl,--gc-sections \
+		$(foreach s,$(GFXVM_API),-Wl,--require-defined=$(s))
 
 all: static
 static: $(BIN)
@@ -298,7 +301,7 @@ $(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 
 $(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) | $(GB)
 	@$(call PARTS_CHECK,$(GPARTS))
-	$(CC) $(GFX_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
+	$(CC) $(GFXVM_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
 	    2> $@.link || \
 	    { cat $@.link >&2; exit 1; }
 	@! grep -qi warning $@.link || { cat $@.link >&2; \

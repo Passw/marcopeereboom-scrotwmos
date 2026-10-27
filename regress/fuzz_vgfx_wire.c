@@ -29,9 +29,8 @@
  *			bit 2: no fence made (signaled at once),
  *			bit 3: a blob's descriptor an opaque handle, not a
  *			memfd, bit 4: no cache type, bit 5: SUBMIT refused,
- *			bit 6: the Venus path, on the fake vkr, its blobs
- *			memfds it makes (bit 1 refuses a third of them, bit
- *			3 makes a third unsealable)
+ *			bit 6 not used (dom0's vmm-gfx serves native
+ *			context alone)
  *	u16	len	the message's length, little-endian, cut to the
  *			read buffer as a read would cut it
  *	len bytes	the message, as the VMM wrote it
@@ -74,7 +73,6 @@
 #define F_OPAQUE	0x08
 #define F_NO_CACHE	0x10
 #define F_SUBMIT_ERR	0x20
-#define F_VENUS		0x40
 #define REC_HDR		2
 #define MEMFD_SIZE	(1 << 20)
 
@@ -251,7 +249,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (size < 1)
 		return (0);
 	flags = data[0];
-	capset = (flags & F_VENUS) ? VGPU_CAPSET_VENUS : VGPU_CAPSET_DRM;
+	capset = VGPU_CAPSET_DRM;
 	if (memfd == -1 && ((memfd = memfd_create("fuzz", MFD_CLOEXEC |
 	    MFD_ALLOW_SEALING)) == -1 || ftruncate(memfd, MEMFD_SIZE) != 0 ||
 	    fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0))
@@ -296,8 +294,6 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			nblob++;
 			if ((flags & F_BLOB_ERR) && nblob % 3 == 0)
 				vfake->blob_err = -ENOMEM;
-			if ((flags & F_OPAQUE) && nblob % 3 == 1)
-				vfake->vk_unsealable = 1;
 		}
 		if (type == VGW_MAP) {
 			memcpy(&m, buf, sizeof(m));

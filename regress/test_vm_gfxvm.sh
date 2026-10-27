@@ -67,9 +67,9 @@
 #      writes are read by vkr in the gfx VM, vkr's reply is in its
 #      stream at the place it sought, and the ring's round trip is
 #      timed.  Venus's fence and
-#      ring round trips said, then the same client on dom0's vmm-gfx -G
-#      venus directly, the baseline; no vmm-gfx in the gfx VM killed by
-#      its filter, no strike; each slot's vmm-gfx ends clean.  A given
+#      ring round trips said; dom0's vmm-gfx on -G venus does not start
+#      (Venus runs in the gfx VM alone); no vmm-gfx in the gfx VM killed
+#      by its filter, no strike; each slot's vmm-gfx ends clean.  A given
 #      vmm-gfx and no Intel render node fails.
 #   9. A hostile image: the same, with an initramfs appended
 #      that holds the swap agent (make agent-swap, GFXVM_SWAP) as /init,
@@ -81,7 +81,7 @@
 #  10. As the monitor starts it, as root: regress/trunk_bench -M
 #      runs the monitor's own book and configs (lib/libsession/
 #      mon_gfxvm.c) through the launcher.  Before the start a client
-#      falls to Venus in dom0, said; then the role's parent cgroup, each
+#      gets no GPU, said; then the role's parent cgroup, each
 #      slot's vmm-gfx (-G nctx -S, its uid, its jail with the render
 #      node) and the VMM (-W, the four -Y, the signed gfxvm image), each
 #      in the role's cgroup; two clients' ports by mon_gfxvm_port and
@@ -100,7 +100,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=72
+PLAN=71
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -384,21 +384,15 @@ else
 	fi
 	verdict "$L" "-Y: each slot's vmm-gfx ended clean"
 
-	# The baseline: the same client on dom0's vmm-gfx -G venus.
+	# dom0's vmm-gfx on Venus: it does not start, and says why.
 	L="$WORK/dom0.log"
 	timeout 120 "$YFAKE" -g "unshare -Urm sh $WORK/slot.sh dom0 venus" \
 	    -R 9 "$WIRE" -P -G venus -R 9 -k 8 -B -K "$SSUM" -i 7 \
 	    -I "$VSUM" -t 60 8< "$ROOT/build/kernel/$SBLOB" \
 	    7< "$WORK/vclient.cpio" < /dev/null > "$L" 2>&1
 	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
-	V=$(grep -F 'vgpu_client: venus fence p50' "$L")
-	echo "    dom0's Venus: ${V:-no fence line}"
-	has "$L" "vgpu_client: venus fence p50" \
-	    "the baseline: Venus's fence round trip on dom0's vmm-gfx"
-	V=$(grep -F 'vgpu_client: venus ring p50' "$L")
-	echo "    dom0's Venus: ${V:-no ring timing}"
-	has "$L" "vgpu_client: venus ring p50" \
-	    "the baseline: the ring's round trip on dom0's vmm-gfx"
+	has "$L" "serves native context alone" \
+	    "dom0's vmm-gfx on -G venus: it does not start, Venus is the gfx VM's"
 
 	# 9. A hostile image: its agent names client a's G for client b.
 	if [ -z "$SWAP" ] || [ ! -x "$SWAP" ]; then

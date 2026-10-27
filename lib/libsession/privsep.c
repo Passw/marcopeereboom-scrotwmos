@@ -4499,8 +4499,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	 */
 	if (monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped &&
-	    (pick.path == GPU_NCTX || pick.path == GPU_VENUS ||
-	    pick.path == GPU_GFXVM))
+	    (pick.path == GPU_NCTX || pick.path == GPU_GFXVM))
 		monitor_hang_gate();
 	shared = gpu_shared(monitor_hang_gate_ok, monitor_hang_trip.tripped);
 	code = gpu_vmm_path(&pick, cfg->name, shared, &cfg->vm_gpu, line,

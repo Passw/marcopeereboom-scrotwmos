@@ -26,12 +26,11 @@
  *
  * An input is a byte of flags, then a run of records:
  *
- *	u8	flags	bit 0: the Venus path, on the fake vkr; bit 1: the
- *			blobs' descriptors dma-bufs (native context: the
- *			export's kind; Venus: vkr's), else memfds; bit 2:
- *			Venus's of the opaque kind; bit 3: native context's
- *			export fails; bit 4: its fault-in fails (a memfd
- *			sealed against writes)
+ *	u8	flags	bit 1: the blobs' descriptors dma-bufs (the
+ *			export's kind), else memfds; bit 3: the export
+ *			fails; bit 4: its fault-in fails (a memfd sealed
+ *			against writes); bits 0 and 2 not used (dom0's
+ *			vmm-gfx serves native context alone)
  *	u8	op	op % 4: 0 a BLOB_CREATE, 1 a RES_UNREF, 2 an EXPORT,
  *			each of the id 1 + the next byte % 16 (a create
  *			SHAREABLE when the byte after is odd); 3 raw bytes
@@ -74,9 +73,7 @@
 
 #include <virglrenderer.h>
 
-#define F_VENUS		0x01
 #define F_DMABUF	0x02
-#define F_OPAQUE	0x04
 #define F_EXPORT_ERR	0x08
 #define F_FAULT_ERR	0x10
 #define IDS		16
@@ -231,9 +228,6 @@ expected(uint8_t flags, uint32_t id)
 		return (VGF_UNKNOWN);
 	if (state[id] != 2)
 		return (VGF_KIND);
-	if (flags & F_VENUS)
-		return ((flags & F_OPAQUE) || !(flags & F_DMABUF) ? VGF_KIND :
-		    VGF_OK);
 	if (flags & F_EXPORT_ERR)
 		return (VGF_FAILED);
 	if (!(flags & F_DMABUF))
@@ -279,7 +273,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (size < 1)
 		return (0);
 	flags = data[0];
-	capset = (flags & F_VENUS) ? VGPU_CAPSET_VENUS : VGPU_CAPSET_DRM;
+	capset = VGPU_CAPSET_DRM;
 	if (memfd == -1 && ((memfd = memfd_create("fuzz", MFD_CLOEXEC)) ==
 	    -1 || ftruncate(memfd, BLOB_SIZE) != 0))
 		BUG("no memfd");
@@ -297,8 +291,6 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	    VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF :
 	    VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
 	vfake->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
-	vfake->vk_dmabuf = (flags & F_DMABUF) != 0;
-	vfake->vk_opaque = (flags & F_OPAQUE) != 0;
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fv) != 0 ||
 	    gfx_start(sv[1], fv[1], capset, "fz") != 0)

@@ -3167,6 +3167,17 @@ pick_of(const struct gpu_box *b, const char *name, int nctx,
 	return (pk);
 }
 
+/* A pick for a guest with no native context, a slot of the gfx VM free. */
+static struct gpu_pick
+pick_gfx(const struct gpu_box *b)
+{
+	struct gpu_pick	pk;
+	struct gpu_vm	vm = { NULL, 0, 1 };
+
+	gpu_tree(b, &vm, NULL, &pk);
+	return (pk);
+}
+
 /* The display GPU alone, an Intel id on drv: its rows and its picks. */
 static void
 display_cases(void)
@@ -3184,13 +3195,18 @@ display_cases(void)
 	ASSERT(r != NULL && r->state == GPU_ALLOWED &&
 	    strcmp(r->gpu, "Intel Gen12 Tiger Lake, display GPU") == 0,
 	    "Tiger Lake: native context allowed");
-	ASSERT((r = row_of(&b, 0, GPU_VENUS)) != NULL &&
-	    r->state == GPU_ALLOWED, "Tiger Lake: Venus allowed");
+	ASSERT(row_of(&b, 0, GPU_VENUS) == NULL &&
+	    (r = row_of(&b, 0, GPU_GFXVM)) != NULL && r->state == GPU_ALLOWED,
+	    "Tiger Lake: no Venus in dom0; the gfx VM allowed");
 	pk = pick_of(&b, NULL, 1, NULL);
 	ASSERT(pk.path == GPU_NCTX && pk.fell == 0,
 	    "Tiger Lake, a guest with native context: native context");
+	pk = pick_gfx(&b);
+	ASSERT(pk.path == GPU_GFXVM, "Tiger Lake, no native context: the gfx "
+	    "VM");
 	pk = pick_of(&b, NULL, 0, NULL);
-	ASSERT(pk.path == GPU_VENUS, "Tiger Lake, no native context: Venus");
+	ASSERT(pk.path == GPU_NONE && pk.fell == GPU_FELL_GFXVM,
+	    "Tiger Lake, no native context, no slot free: no GPU, said");
 
 	/*
 	 * Rocket Lake (8086:4c8a), the measured row: a guest the
@@ -3202,8 +3218,9 @@ display_cases(void)
 	pk = pick_of(&b, NULL, 1, NULL);
 	ASSERT(pk.path == GPU_NCTX && pk.fell == 0,
 	    "Rocket Lake, a guest with native context: native context");
-	pk = pick_of(&b, NULL, 0, NULL);
-	ASSERT(pk.path == GPU_VENUS, "Rocket Lake, no overlay held: Venus");
+	pk = pick_gfx(&b);
+	ASSERT(pk.path == GPU_GFXVM, "Rocket Lake, no overlay held: the gfx "
+	    "VM");
 
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x7d55, "i915",
 	    GPU_PARENT_ROOT, 0);
@@ -3215,8 +3232,9 @@ display_cases(void)
 	ASSERT(pk.path == GPU_NCTX && pk.fell == 0,
 	    "Meteor Lake on i915, a guest with native context: native "
 	    "context");
-	pk = pick_of(&b, NULL, 0, NULL);
-	ASSERT(pk.path == GPU_VENUS, "Meteor Lake, no overlay held: Venus");
+	pk = pick_gfx(&b);
+	ASSERT(pk.path == GPU_GFXVM, "Meteor Lake, no overlay held: the gfx "
+	    "VM");
 
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x7d55, "xe", GPU_PARENT_ROOT,
 	    0);
@@ -3238,10 +3256,11 @@ display_cases(void)
 	    r->state == GPU_EXCLUDED &&
 	    strcmp(r->why, "not in Mesa or virglrenderer") == 0,
 	    "Lunar Lake on xe: native context excluded");
-	ASSERT((r = row_of(&b, 0, GPU_VENUS)) != NULL &&
+	ASSERT((r = row_of(&b, 0, GPU_GFXVM)) != NULL &&
 	    r->state == GPU_UNMEASURED &&
-	    pick_of(&b, NULL, 1, NULL).path == GPU_NONE,
-	    "Lunar Lake on xe: Venus not measured, no GPU");
+	    pick_of(&b, NULL, 1, NULL).path == GPU_NONE &&
+	    pick_gfx(&b).path == GPU_NONE,
+	    "Lunar Lake on xe: the gfx VM not measured, no GPU");
 
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x9a4a, "i915",
 	    GPU_PARENT_ROOT, 0);
@@ -3305,7 +3324,7 @@ held_cases(void)
 	/* Unproven checks 5 and 8, each alone. */
 	b.g[1].unproven = 1U << 5;
 	pk = pick_of(&b, "0000:01:00.0", 0, NULL);
-	ASSERT(pk.path == GPU_VENUS && pk.fell == (GPU_FELL_UNPROVEN | 5),
+	ASSERT(pk.path == GPU_NONE && pk.fell == (GPU_FELL_UNPROVEN | 5),
 	    "bus only, no attach result: falls through, unproven 5");
 	at.proven = 1U << 5;
 	at.refused = 0;
@@ -3314,7 +3333,7 @@ held_cases(void)
 	at.proven = 0;
 	at.refused = 1U << 5;
 	pk = pick_of(&b, "0000:01:00.0", 0, &at);
-	ASSERT(pk.path == GPU_VENUS && pk.fell == 5,
+	ASSERT(pk.path == GPU_NONE && pk.fell == 5,
 	    "bus only, the probe refused: fell 5");
 	b.g[1].unproven = 1U << 8;
 	ASSERT(pick_of(&b, "0000:01:00.0", 0, NULL).fell ==
@@ -4155,7 +4174,7 @@ gate_cases(void)
 	vm.nctx = 0;
 	vm.gfxvm = 0;
 	gpu_tree(&b, &vm, NULL, &pk);
-	ASSERT(pk.path == GPU_VENUS && pk.fell == 2, "then Venus, fell 2");
+	ASSERT(pk.path == GPU_NONE && pk.fell == 2, "then none, fell 2");
 	gpu_box_free(&b);
 	ASSERT(fake_sys(r, "kernel/iommu_groups/1/type", "DMA") == 0 &&
 	    fake_sys(r, "devices/" G_GPU "/reset_method", "bus") == 0 &&
@@ -4564,11 +4583,11 @@ test_gpu_status(void)
 			    memcmp(&s, &sent, sizeof(s)) == 0,
 			    "16 GPUs arrive whole");
 			ASSERT(s.g[0].where == GPU_DISPLAY &&
-			    (s.g[0].paths & GPU_VENUS) &&
+			    (s.g[0].paths & GPU_GFXVM) &&
 			    (s.g[0].paths & GPU_NCTX) &&
 			    s.g[0].row[0] != GPU_ROW_NONE &&
 			    gpu_rows[s.g[0].row[0]].state == GPU_ALLOWED,
-			    "Meteor Lake: Venus and native context given, "
+			    "Meteor Lake: the gfx VM and native context given, "
 			    "both rows carried");
 			ASSERT(s.g[1].paths == GPU_VFIO &&
 			    s.g[2].paths == 0 && s.g[2].first == 3 &&

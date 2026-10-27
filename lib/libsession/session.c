@@ -1790,7 +1790,8 @@ session_config_validate(const struct session_config *cfg,
 	 * A 3D path's descriptors are a VM's or its vmm-gfx's alone, the end
 	 * pipe the VM's, the frame channel's end vmm-gfx's: no VMM is
 	 * launched with it.  A vmm-gfx is the monitor's (mon_gfx_config),
-	 * all of it checked here as one: a 3D path, its socket, its frame
+	 * all of it checked here as one: native context, the one path dom0's
+	 * vmm-gfx serves (Venus runs in the gfx VM), its socket, its frame
 	 * channel's end when it has one, another descriptor, its render node
 	 * and sysfs, a uid of the range kept for it, run as itself -- and
 	 * nothing a session's config brings: no argv, environment, share,
@@ -1806,7 +1807,8 @@ session_config_validate(const struct session_config *cfg,
 			    "frame channel's end vmm-gfx's");
 		return (-1);
 	}
-	if (cfg->kind == SESSION_KIND_GFX && (!mon_gfx_path(cfg->vm_gpu) ||
+	if (cfg->kind == SESSION_KIND_GFX && (cfg->vm_gpu == NULL ||
+	    strcmp(cfg->vm_gpu, "nctx") != 0 ||
 	    cfg->gfx_fd <= STDERR_FILENO || (cfg->gfx_frame != 0 &&
 	    (cfg->gfx_frame <= STDERR_FILENO ||
 	    cfg->gfx_frame == cfg->gfx_fd)) || cfg->gfx_node == NULL ||
@@ -1824,8 +1826,8 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->net_fd != 0 || cfg->rescue)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "vmm-gfx is the monitor's: "
-			    "a 3D path, its socket and frame channel, its node "
-			    "and sysfs, its own uid, and nothing else");
+			    "native context, its socket and frame channel, its "
+			    "node and sysfs, its own uid, and nothing else");
 		return (-1);
 	}
 

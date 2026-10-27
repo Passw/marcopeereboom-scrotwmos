@@ -478,9 +478,9 @@ struct gpu_pick {
 };
 /*
  * doc/gpu.md's tree for one VM: the whole GPU, native context, the gfx
- * VM, Venus, none.  The gfx VM when the display GPU's row for it is
- * allowed and vm->gfxvm; with that row allowed and no slot, the next
- * path and pick->fell GPU_FELL_GFXVM.
+ * VM (Venus), none.  The gfx VM when the display GPU's row for it is
+ * allowed and vm->gfxvm; with that row allowed and no slot, none and
+ * pick->fell GPU_FELL_GFXVM (doc/design-gfx-vm.md, decision 7).
  * No I/O.
  */
 void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
@@ -543,16 +543,15 @@ int	gpu_hang_gate(const char *sysroot, const char *proc,
 	    size_t len);
 /*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
- * "nctx" or "venus" for those picks when shared is 1 (the monitor passes
- * gpu_shared's), served by the VM's vmm-gfx; else "none".  The gfx VM's
- * pick is "venus" too, a shared path, served by the gfx VM.  The whole
+ * "nctx" for native context when shared is 1 (the monitor passes
+ * gpu_shared's), served by the VM's vmm-gfx in dom0; "venus" for the gfx
+ * VM's pick, a shared path, served by the gfx VM; else "none".  The whole
  * GPU is "none" too, its VMM taking it by -C and -V, its line "gpu:
  * <vm>: the whole GPU <address>" and no alert.  For a pick it is not
  * given, the line the monitor says into line, and the alert:
  * ALERT_GPU_SHARED_OFF for a shared path, ALERT_GPU_NOT_GIVEN for the
- * rest; and a pick that fell from the gfx VM (GPU_FELL_GFXVM) to
- * Venus or none, given, its line and ALERT_GPU_NOT_GIVEN; else line is
- * "" and 0.
+ * rest; and a pick that fell from the gfx VM (GPU_FELL_GFXVM) to none,
+ * its line and ALERT_GPU_NOT_GIVEN; else line is "" and 0.
  */
 /* The line: "gpu: ", a session name, the reason. */
 #define GPU_VMM_LINE_MAX	160

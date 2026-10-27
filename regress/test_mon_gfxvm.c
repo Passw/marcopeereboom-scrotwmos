@@ -198,13 +198,16 @@ test_tree(void)
 	CHECK(p.path == GPU_GFXVM && p.fell == 0,
 	    "tree: Rocket Lake, a slot: the gfx VM");
 
-	/* A row of none, by a row of the test's: Venus, no fall said. */
+	/*
+	 * A row of none, by a row of the test's: none, no fall said, even
+	 * with a Venus row allowed: dom0 serves no Venus.
+	 */
 	box_of(&b, &fn, 0x4c8a, &on, &on, &off);
 	CHECK(!gpu_gfxvm_allowed(&b), "tree: a row of none: no gfx VM "
 	    "starts");
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_VENUS && p.fell == 0,
-	    "tree: a row of none gives nothing: Venus, no fall said");
+	CHECK(p.path == GPU_NONE && p.fell == 0,
+	    "tree: a row of none gives nothing: none, no Venus in dom0");
 
 	/* Its row allowed, by a row of the test's. */
 	box_of(&b, &fn, 0x4c8a, &on, &on, &on);
@@ -221,8 +224,8 @@ test_tree(void)
 	    "tree: no native context, a slot: the gfx VM");
 	vm.gfxvm = 0;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_VENUS && p.fell == GPU_FELL_GFXVM,
-	    "tree: no slot (a fifth client, a gfx VM not ready): Venus, the "
+	CHECK(p.path == GPU_NONE && p.fell == GPU_FELL_GFXVM,
+	    "tree: no slot (a fifth client, a gfx VM not ready): none, the "
 	    "fall said");
 	box_of(&b, &fn, 0x4c8a, &on, &off, &on);
 	gpu_tree(&b, &vm, NULL, &p);
@@ -231,8 +234,8 @@ test_tree(void)
 	box_of(&b, &fn, 0x4c8a, &on, &on, &off);
 	vm.gfxvm = 1;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_VENUS && p.fell == 0,
-	    "tree: the gfx VM's row off: Venus");
+	CHECK(p.path == GPU_NONE && p.fell == 0,
+	    "tree: the gfx VM's row off: none, no Venus in dom0");
 	b.box = GPU_BOX_NOT_PID1;
 	box_of(&b, &fn, 0x4c8a, &on, &on, &on);
 	b.box = GPU_BOX_NOT_PID1;

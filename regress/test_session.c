@@ -3111,10 +3111,11 @@ test_bus_argv(void)
 
 /*
  * A VM's GPU device path, for each pick of the tree, the shared paths on
- * or off: native context and Venus their path and no alert when
+ * or off: native context and the gfx VM their path and no alert when
  * the shared paths are on, else -G none, the monitor's line and
  * ALERT_GPU_SHARED_OFF; the whole GPU -G none, its line and no alert;
- * anything else -G none and ALERT_GPU_NOT_GIVEN; none neither.
+ * anything else, Venus in dom0 too, -G none and ALERT_GPU_NOT_GIVEN;
+ * none neither.
  */
 static void
 test_vm_gpu_path(void)
@@ -3130,10 +3131,11 @@ test_vm_gpu_path(void)
 		{ GPU_NONE, 1, "none", 0, "" },
 		{ GPU_NCTX, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: native "
 		    "context is off, the shared paths off; no GPU given" },
-		{ GPU_VENUS, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: Venus "
-		    "is off, the shared paths off; no GPU given" },
+		{ GPU_VENUS, 0, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: Venus "
+		    "is not given to a VM; no GPU given" },
 		{ GPU_NCTX, 1, "nctx", 0, "" },
-		{ GPU_VENUS, 1, "venus", 0, "" },
+		{ GPU_VENUS, 1, "none", ALERT_GPU_NOT_GIVEN, "gpu: vm1: Venus "
+		    "is not given to a VM; no GPU given" },
 		{ GPU_GFXVM, 0, "none", ALERT_GPU_SHARED_OFF, "gpu: vm1: gfx VM "
 		    "(Venus) is off, the shared paths off; no GPU given" },
 		{ GPU_GFXVM, 1, "venus", 0, "" },
@@ -3169,28 +3171,22 @@ test_vm_gpu_path(void)
 			ok = 0;
 		}
 	}
-	/* Fell from the gfx VM: the next path given, its line and alert. */
+	/* Fell from the gfx VM: none, its line and alert. */
 	memset(&pick, 0, sizeof(pick));
-	pick.path = GPU_VENUS;
 	pick.fell = GPU_FELL_GFXVM;
-	code = gpu_vmm_path(&pick, "vm1", 1, &path, line, sizeof(line));
-	if (strcmp(path, "venus") != 0 || code != ALERT_GPU_NOT_GIVEN ||
-	    strcmp(line, "gpu: vm1: no slot in the gfx VM; Venus in dom0") !=
-	    0)
-		ok = 0;
 	pick.path = GPU_NONE;
 	code = gpu_vmm_path(&pick, "vm1", 1, &path, line, sizeof(line));
 	if (strcmp(path, "none") != 0 || code != ALERT_GPU_NOT_GIVEN ||
 	    strcmp(line, "gpu: vm1: no slot in the gfx VM; no GPU given") !=
 	    0)
 		ok = 0;
-	pick.path = GPU_VENUS;
+	pick.path = GPU_GFXVM;
 	code = gpu_vmm_path(&pick, "vm1", 0, &path, line, sizeof(line));
 	if (strcmp(path, "none") != 0 || code != ALERT_GPU_SHARED_OFF)
 		ok = 0;
 	ASSERT(ok, "vm gpu: a shared pick its path when on, else -G none and "
-	    "ALERT_GPU_SHARED_OFF; the whole GPU -G none and "
-	    "ALERT_GPU_NOT_GIVEN; none neither");
+	    "ALERT_GPU_SHARED_OFF; Venus in dom0 never given; the whole GPU "
+	    "-G none; none neither");
 	tests_passed++;
 	printf("PASS: a VM's GPU device path for each pick\n");
 }
@@ -7779,6 +7775,12 @@ test_gfx_config(void)
 	vm.kind = SESSION_KIND_VM;
 	vm.vm_gpu = "venus";
 	vm.cg_cpu_max = 250;
+	/* Venus runs in the gfx VM: dom0's vmm-gfx for it, refused. */
+	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 0, err,
+	    sizeof(err)) == -1 && strstr(err, "native context") != NULL,
+	    "gfx config: a vmm-gfx on Venus: refused, dom0's serves native "
+	    "context alone");
+	vm.vm_gpu = "nctx";
 	vm.cg_cpu_weight = 300;
 	for (slot = 0; slot < 32 && ok; slot++) {
 		if (mon_gfx_config(&g, &vm, slot, &gpu, 7, 0, err,
@@ -7802,10 +7804,10 @@ test_gfx_config(void)
 	ASSERT(mon_gfx_config(&g, &vm, 3, &gpu, 7, 0, err, sizeof(err)) == 0 &&
 	    session_bus_argv(&g, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[0], "/x/vmm-gfx") == 0 &&
-	    strcmp(argv[1], "-G") == 0 && strcmp(argv[2], "venus") == 0 &&
+	    strcmp(argv[1], "-G") == 0 && strcmp(argv[2], "nctx") == 0 &&
 	    strcmp(argv[3], "-R") == 0 && strcmp(argv[4], "7") == 0 &&
 	    strcmp(argv[5], "-n") == 0 && strcmp(argv[6], "vm1") == 0 &&
-	    argv[7] == NULL, "gfx config: argv -G venus -R 7 -n vm1, no more");
+	    argv[7] == NULL, "gfx config: argv -G nctx -R 7 -n vm1, no more");
 	n = session_bus_fds(&g, keep);
 	ASSERT(n == 1 && keep[0] == 7, "gfx config: it keeps its socket end "
 	    "alone");
@@ -8035,7 +8037,7 @@ test_vfio_config(void)
 	b = vm;
 	b.vfio_container = b.vfio_group = 0;
 	b.vfio_fns = NULL;
-	b.vm_gpu = "venus";
+	b.vm_gpu = "nctx";
 	ASSERT(mon_gfx_config(&g, &b, 3, &gpu, 7, 0, err, sizeof(err)) == 0,
 	    err);
 	g.vfio_container = 9;
@@ -8085,7 +8087,7 @@ test_gfx_cgroup_unwind(void)
 	default_config(&vm);
 	vm.name = "gfxunwind";
 	vm.kind = SESSION_KIND_VM;
-	vm.vm_gpu = "venus";
+	vm.vm_gpu = "nctx";
 	vm.vm_ram = 1ULL << 30;
 	(void)snprintf(p, sizeof(p), "%s/gfxunwind/cgroup.subtree_control",
 	    SESSION_CGROUP_GFX_ROOT);
@@ -8247,7 +8249,7 @@ test_gfx_jail(void)
 	default_config(&vm);
 	vm.name = "gfxjail";
 	vm.kind = SESSION_KIND_VM;
-	vm.vm_gpu = "venus";
+	vm.vm_gpu = "nctx";
 	vm.vm_ram = 1ULL << 30;
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, sv) != 0 ||
 	    net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0 ||

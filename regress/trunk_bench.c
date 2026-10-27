@@ -423,10 +423,11 @@ start_mon(const char *vpath)
 	memset(&vm, 0, sizeof(vm));
 	vm.gfxvm = mon_gfxvm_free(&book) != 0;
 	gpu_tree(&b, &vm, NULL, &p);
-	verdict(!vm.gfxvm && p.path == GPU_VENUS && p.fell == GPU_FELL_GFXVM &&
+	verdict(!vm.gfxvm && p.path == GPU_NONE && p.fell == GPU_FELL_GFXVM &&
 	    gpu_vmm_path(&p, "client", 1, &path, line, sizeof(line)) ==
-	    ALERT_GPU_NOT_GIVEN && strcmp(path, "venus") == 0, "-M: before "
-	    "the gfx VM is ready, a client falls to Venus in dom0, said");
+	    ALERT_GPU_NOT_GIVEN && strcmp(path, "none") == 0, "-M: before "
+	    "the gfx VM is ready, a client gets no GPU (no Venus in dom0), "
+	    "said");
 	if (session_gfxvm_parent(mon_gfxvm_parent_max()) != 0)
 		err(1, "the role's parent cgroup");
 	gpu.daemon = mpath;

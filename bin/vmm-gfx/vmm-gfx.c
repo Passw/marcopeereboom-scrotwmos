@@ -19,9 +19,11 @@
  * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
  * path, one process a VM, in a jail of its own.
  *
- *	vmm-gfx -G nctx|venus -R fd [-F fd [-S | -I fd]] -n name
+ *	vmm-gfx -G nctx -R fd [-F fd [-S | -I fd]] -n name
+ *	vmm-gfx -G venus -R fd -n name		(the gfx VM's)
  *
- * -G is the one path, the word the VMM gets; -R the socket to the VMM,
+ * -G is the one path, the word the VMM gets: dom0's build serves native
+ * context alone, the gfx VM's Venus alone; -R the socket to the VMM,
  * a connected SOCK_SEQPACKET end that takes no descriptor; -F the frame
  * channel to the compositor (vmm/vgpu_frame.h), an end of the same kind
  * on another socket, without which the wire is served alone; -S makes
@@ -33,20 +35,14 @@
  * the log lines alone.  There is no other option:
  * every bound is a constant or the VM's own (decision 6).  The gfx VM's
  * build (GFXVM; doc/design-gfx-vm.md, decision 47) runs one client's
- * Venus on its slot's device, -G venus alone, with no -F, -S or -I.  The server
- * is gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
+ * Venus on its slot's device, with no -F, -S or -I.  The server is
+ * gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
  *
- * anv is found without a Vulkan loader: vkr asks for
- * vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
+ * In the gfx VM's build anv is found without a Vulkan loader: vkr asks
+ * for vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
  * without vulkan-dload), and that is anv's own vk_icdGetInstanceProcAddr;
- * gfx.c's Venus probe calls it too.
- *
- * anv's own i915 contexts, VMs and DRM files, which a guest's Venus makes
- * and dom0's i915 charges to no cgroup, are held to a bound on dom0's
- * Venus path alone: intel_gem_count_on (mesa.patch) turns the count on
- * there, before any Vulkan call (doc/design-vmm-gfx.md, "Bounds").  The
- * gfx VM's anv runs on that VM's own kernel, and native context makes no
- * Vulkan call.
+ * gfx.c's Venus probe calls it too.  dom0's build has no anv and no vkr
+ * (doc/design-gfx-all-vm.md).
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -64,18 +60,20 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef GFXVM
 #include <vulkan/vulkan_core.h>
 #include <vulkan/vk_icd.h>
 
-#define USAGE	"usage: vmm-gfx -G nctx|venus -R fd [-F fd [-S | -I fd]] -n name"
-
-void	intel_gem_count_on(void);
+#define USAGE	"usage: vmm-gfx -G venus -R fd -n name"
 
 PFN_vkVoidFunction
 vkGetInstanceProcAddr(VkInstance instance, const char *name)
 {
 	return (vk_icdGetInstanceProcAddr(instance, name));
 }
+#else
+#define USAGE	"usage: vmm-gfx -G nctx -R fd [-F fd [-S | -I fd]] -n name"
+#endif
 
 /* -opt's descriptor, past the three standard ones; else it exits. */
 static int
@@ -142,16 +140,14 @@ main(int argc, char **argv)
 		errx(1, "-I needs -G nctx and -F, and no -S");
 	if (!session_name_valid(name))
 		errx(1, "-n: not a session's name; %s", USAGE);
-	/* The two 3D paths, by the word the VMM gets for each. */
-	if (strcmp(path, "nctx") == 0)
-		capset = VGPU_CAPSET_DRM;
-	else if (strcmp(path, "venus") == 0)
-		capset = VGPU_CAPSET_VENUS;
-	else
-		errx(1, "-G %s: not a 3D path; %s", path, USAGE);
-#ifndef GFXVM
-	if (capset == VGPU_CAPSET_VENUS)
-		intel_gem_count_on();
+	/* The build's one 3D path, by the word the VMM gets for it. */
+#ifdef GFXVM
+	capset = VGPU_CAPSET_VENUS;
+#else
+	if (strcmp(path, "nctx") != 0)
+		errx(1, "-G %s: dom0's vmm-gfx serves native context alone; %s",
+		    path, USAGE);
+	capset = VGPU_CAPSET_DRM;
 #endif
 	/* Its end takes no descriptor: none can come from the VMM. */
 	if (!net_sock_ok(fd, 0))

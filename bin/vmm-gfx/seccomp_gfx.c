@@ -228,17 +228,16 @@ static const struct seccomp_rule nctx_rules[] = {
 };
 #endif
 
+#ifdef GFXVM
 /*
- * Venus's: anv's, as vkr drives it for the guest.  Its census: the real
- * vmm-gfx on Venus under regress/test_vgfx_hw (vkr's contexts, a ring
- * and its thread, the blob imported, an instance, a device and a compute
- * pipeline made through vkr) and anv in a process of its own under
- * this list there (an instance, a device and its queue, memory mapped
- * and exported, a submit and its fence), each in a root as the
- * monitor's (a uid not 0, no /proc), traced with strace on Intel Rocket
- * Lake; then each line read at its caller in anv.  What a guest's own
- * Vulkan work adds beyond that is anv's synchronization, listed from
- * the source (Mesa's vk_drm_syncobj.c, anv's i915 backend).
+ * Venus's, the gfx VM's vmm-gfx's alone: anv's, as vkr drives it for the
+ * guest, on its slot's virtio-gpu node.  Its census: vkr's contexts, a
+ * ring and its thread, the blob imported, an instance, a device and a
+ * compute pipeline made through vkr, and anv's own device, queue,
+ * memory, submits and fences, traced with strace on Intel Rocket Lake;
+ * then each line read at its caller in anv.  What a guest's own Vulkan
+ * work adds beyond that is anv's synchronization, listed from the
+ * source (Mesa's vk_drm_syncobj.c).
  */
 static const struct seccomp_rule venus_rules[] = {
 	/*
@@ -313,7 +312,6 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_GEM_CLOSE),
 	GFX_IOCTL(DRM_IOCTL_PRIME_HANDLE_TO_FD),
 	GFX_IOCTL(DRM_IOCTL_PRIME_FD_TO_HANDLE),
-#ifdef GFXVM
 	/*
 	 * The gfx VM's (doc/design-gfx-vm.md, decision 49): anv on its
 	 * slot's virtio-gpu node, Intel's native context (Mesa's vdrm,
@@ -338,32 +336,6 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_EXECBUFFER),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_WAIT),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_RESOURCE_INFO),
-#else
-	/* anv's i915 requests (i915/anv_*.c, intel_gem.c, the device info). */
-	GFX_IOCTL(DRM_IOCTL_I915_GETPARAM),
-	GFX_IOCTL(DRM_IOCTL_I915_QUERY),
-	GFX_IOCTL(DRM_IOCTL_I915_REG_READ),
-	GFX_IOCTL(DRM_IOCTL_I915_GET_RESET_STATS),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_GET_APERTURE),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CREATE),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CREATE_EXT),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_MMAP),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_MMAP_OFFSET),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_SET_CACHING),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_SET_TILING),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_GET_TILING),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_WAIT),
-	/* The device info's probe of it, with a pointer of its own. */
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_USERPTR),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_CREATE),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_DESTROY),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_GETPARAM),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_VM_CREATE),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_VM_DESTROY),
-	GFX_IOCTL(DRM_IOCTL_I915_GEM_EXECBUFFER2),
-#endif
 	/* Fences: DRM syncobjs, and a dma-buf's implicit ones as files. */
 	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_CREATE),
 	GFX_IOCTL(DRM_IOCTL_SYNCOBJ_DESTROY),
@@ -381,6 +353,7 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(SYNC_IOC_MERGE),
 	GFX_IOCTL(SYNC_IOC_FILE_INFO),
 };
+#endif
 
 #ifndef GFXVM
 /*
@@ -436,25 +409,21 @@ static const struct seccomp_rule screen_rules[] = {
 #endif
 
 #define NGFX_RULES	(int)(sizeof(gfx_rules) / sizeof(gfx_rules[0]))
+/* The build's one list after the shared one: Venus's, or native context's. */
 #ifdef GFXVM
-#define NNCTX_RULES	0
+#define NVENUS_RULES	(int)(sizeof(venus_rules) / sizeof(venus_rules[0]))
+#define NLIST_RULES	(NVENUS_RULES + 1)
 #else
 #define NNCTX_RULES	(int)(sizeof(nctx_rules) / sizeof(nctx_rules[0]))
+#define NLIST_RULES	(NNCTX_RULES + NSCREEN_RULES)
 #endif
-#define NVENUS_RULES	(int)(sizeof(venus_rules) / sizeof(venus_rules[0]))
-_Static_assert(sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
-    NNCTX_RULES + NSCREEN_RULES <= SECCOMP_MAX_RULES &&
-    sizeof(gfx_rules) / sizeof(gfx_rules[0]) +
-    sizeof(venus_rules) / sizeof(venus_rules[0]) + 1 <= SECCOMP_MAX_RULES,
+_Static_assert(NGFX_RULES + NLIST_RULES <= SECCOMP_MAX_RULES,
     "vmm-gfx's rules exceed SECCOMP_MAX_RULES");
 
 int
 gfx_seccomp_install(uint32_t capset, int screen)
 {
-	struct seccomp_rule	rules[NGFX_RULES +
-				    (NNCTX_RULES + NSCREEN_RULES >
-				    NVENUS_RULES + 1 ? NNCTX_RULES +
-				    NSCREEN_RULES : NVENUS_RULES + 1)];
+	struct seccomp_rule	rules[NGFX_RULES + NLIST_RULES];
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NGFX_RULES;
 
@@ -464,7 +433,18 @@ gfx_seccomp_install(uint32_t capset, int screen)
 	deny = SECCOMP_RET_LOG;
 #endif
 	memcpy(rules, gfx_rules, sizeof(gfx_rules));
-#ifndef GFXVM
+#ifdef GFXVM
+	if (capset == VGPU_CAPSET_VENUS && !screen) {
+		memcpy(rules + n, venus_rules, sizeof(venus_rules));
+		n += NVENUS_RULES;
+		/* sched_getaffinity of its own pid (venus_rules). */
+		rules[n++] = (struct seccomp_rule)SECCOMP_ALLOW_ARG(
+		    SYS_sched_getaffinity, 0, (uint64_t)getpid());
+	} else {
+		gfx_log("seccomp: the gfx VM's list is Venus's alone");
+		return (-1);
+	}
+#else
 	if (capset == VGPU_CAPSET_DRM) {
 		memcpy(rules + n, nctx_rules, sizeof(nctx_rules));
 		n += NNCTX_RULES;
@@ -478,22 +458,11 @@ gfx_seccomp_install(uint32_t capset, int screen)
 				rules[n++] = (struct seccomp_rule)SECCOMP_ALLOW(
 				    screen_refused[i]);
 		}
-	} else
-#endif
-	if (capset == VGPU_CAPSET_VENUS) {
-		memcpy(rules + n, venus_rules, sizeof(venus_rules));
-		n += NVENUS_RULES;
-		/* sched_getaffinity of its own pid (venus_rules). */
-		rules[n++] = (struct seccomp_rule)SECCOMP_ALLOW_ARG(
-		    SYS_sched_getaffinity, 0, (uint64_t)getpid());
 	} else {
-		gfx_log("seccomp: no list for capset %u", capset);
+		gfx_log("seccomp: dom0's list is native context's alone");
 		return (-1);
 	}
-	if (screen && capset != VGPU_CAPSET_DRM) {
-		gfx_log("seccomp: the screen's list is native context's");
-		return (-1);
-	}
+#endif
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
 		gfx_log("PR_SET_NO_NEW_PRIVS: %s", strerror(errno));
 		return (-1);

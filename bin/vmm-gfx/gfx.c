@@ -167,8 +167,6 @@
 
 /* An import's check (decision 5): a dma-buf. */
 
-#define VENUS		(g.capset == VGPU_CAPSET_VENUS)
-
 _Static_assert((GFX_BLOB_HASH & (GFX_BLOB_HASH - 1)) == 0,
     "the blob table is not a power of two");
 _Static_assert(GFX_TOMB_MAX > VGW_HOLD_MAX,
@@ -915,6 +913,7 @@ virgl_log_cb(enum virgl_log_level_flags level, const char *msg, void *arg)
 	gfx_log("virglrenderer: %.*s", (int)n, msg);
 }
 
+#ifndef GFXVM
 /* The render node for each DRM file virglrenderer opens. */
 static int
 drm_fd_cb(void *cookie)
@@ -928,7 +927,7 @@ static struct virgl_renderer_callbacks gfx_cbs = {
 	.get_drm_fd = drm_fd_cb,
 	.write_context_fence = fence_cb,
 };
-
+#else
 /* vkr's fence callback: the same table, the same wake. */
 static void
 retire_cb(uint32_t ctx, uint32_t ring, uint64_t fence)
@@ -1049,6 +1048,7 @@ venus_fds(void)
 	    (uint32_t)(rl.rlim_cur - GFX_FD_SLACK);
 	return (0);
 }
+#endif
 
 /*
  * HELLO: the path proved (no LMEM; on Venus, anv on the node), then
@@ -1086,6 +1086,10 @@ hello(const uint8_t *buf)
 		(void)close(fd);
 		return (-1);
 	}
+	if (venus_probe(fd) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
 #else
 	if ((lmem = gfx_node_lmem(fd)) != 0) {
 		gfx_log("%s", lmem > 0 ? "the GPU has memory of its own "
@@ -1095,10 +1099,6 @@ hello(const uint8_t *buf)
 		return (-1);
 	}
 #endif
-	if (VENUS && venus_probe(fd) != 0) {
-		(void)close(fd);
-		return (-1);
-	}
 #ifdef GFXVM
 	/* Kept: a MAP finds its blob's G on it (map). */
 	g.node = fd;
@@ -1106,7 +1106,8 @@ hello(const uint8_t *buf)
 	(void)close(fd);
 #endif
 	memset(out, 0, sizeof(out));
-	if (VENUS) {
+#ifdef GFXVM
+	{
 		if (venus_fds() != 0)
 			return (-1);
 		/*
@@ -1130,13 +1131,13 @@ hello(const uint8_t *buf)
 		size = (uint32_t)vkr_get_capset(NULL, 0);
 		if (size != 0 && size <= VGW_CAPSET_MAX)
 			(void)vkr_get_capset(out + sizeof(c), 0);
-	} else {
+	}
+#else
+	{
 		virgl_set_log_callback(virgl_log_cb, NULL, NULL);
-#ifndef GFXVM
 		/* The screen role, before the first context (decision 5). */
 		if (g.screen)
 			virgl_renderer_screen_role(imp_take);
-#endif
 		if (virgl_renderer_init(NULL, VIRGL_RENDERER_NO_VIRGL |
 		    VIRGL_RENDERER_DRM | VIRGL_RENDERER_ASYNC_FENCE_CB,
 		    &gfx_cbs) != 0) {
@@ -1149,6 +1150,7 @@ hello(const uint8_t *buf)
 			virgl_renderer_fill_caps(g.capset, ver,
 			    out + sizeof(c));
 	}
+#endif
 	if (size == 0 || size > VGW_CAPSET_MAX) {
 		gfx_log("capset %u of %u bytes", g.capset, size);
 		return (-1);
@@ -1216,12 +1218,13 @@ ctx_create(const uint8_t *buf)
 		g.st.refused++;
 		return (reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC));
 	}
-	if (VENUS)
-		rv = vkr_renderer_create_context(m.ctx, m.capset, m.nlen,
-		    m.name) ? 0 : EINVAL;
-	else
-		rv = virgl_renderer_context_create_with_flags(m.ctx, m.capset,
-		    m.nlen, m.name);
+#ifdef GFXVM
+	rv = vkr_renderer_create_context(m.ctx, m.capset, m.nlen, m.name) ?
+	    0 : EINVAL;
+#else
+	rv = virgl_renderer_context_create_with_flags(m.ctx, m.capset, m.nlen,
+	    m.name);
+#endif
 	if (rv != 0) {
 		g.st.refused++;
 		return (reply(m.hdr.seq, rv == ENOMEM ?
@@ -1231,6 +1234,7 @@ ctx_create(const uint8_t *buf)
 	return (reply(m.hdr.seq, VGPU_RESP_OK_NODATA));
 }
 
+#ifdef GFXVM
 /*
  * A Venus context gone: the copies vkr kept of the blobs imported into
  * it went with it.
@@ -1248,6 +1252,7 @@ venus_forget(struct gfx_ctx *c)
 			g.nfds--;
 		}
 }
+#endif
 
 /* A context's end: every FENCE still waiting on it signaled. */
 static int
@@ -1255,11 +1260,12 @@ ctx_end(struct gfx_ctx *c)
 {
 	uint32_t	r;
 
-	if (VENUS) {
-		vkr_renderer_destroy_context(c->handle);
-		venus_forget(c);
-	} else
-		virgl_renderer_context_destroy(c->handle);
+#ifdef GFXVM
+	vkr_renderer_destroy_context(c->handle);
+	venus_forget(c);
+#else
+	virgl_renderer_context_destroy(c->handle);
+#endif
 	fence_forget(c->handle % VGW_CTX_MAX);
 	c->live = 0;
 	for (r = 0; r < VGW_RINGS; r++)
@@ -1286,6 +1292,7 @@ ctx_destroy(const uint8_t *buf)
 	return (ctx_end(c));
 }
 
+#ifdef GFXVM
 /*
  * Venus's attach and detach.  In the blob's creating context vkr holds
  * it already: nothing.  In another, the kept descriptor imported, a copy
@@ -1329,6 +1336,7 @@ venus_res(struct gfx_ctx *c, struct gfx_blob *b, uint32_t attach)
 		g.nfds++;
 	}
 }
+#endif
 
 static int
 ctx_res(const uint8_t *buf)
@@ -1347,15 +1355,18 @@ ctx_res(const uint8_t *buf)
 		g.st.dropped++;
 		return (0);
 	}
-	if (VENUS)
-		venus_res(c, b, m.attach);
-	else if (m.attach)
+#ifdef GFXVM
+	venus_res(c, b, m.attach);
+#else
+	if (m.attach)
 		virgl_renderer_ctx_attach_resource((int)m.ctx, (int)m.res);
 	else
 		virgl_renderer_ctx_detach_resource((int)m.ctx, (int)m.res);
+#endif
 	return (0);
 }
 
+#ifdef GFXVM
 /*
  * Venus's BLOB_CREATE: vkr makes the blob in its context and gives its
  * descriptor, its kind and cache type.  A memfd (a blob of id 0, only
@@ -1389,6 +1400,7 @@ venus_blob(const struct vgw_blob_create *m, int *fd, uint32_t *ftype,
 	*ftype = (uint32_t)t;
 	return (VGPU_RESP_OK_NODATA);
 }
+#endif
 
 /*
  * BLOB_CREATE: memory the host's GPU code makes (HOST3D), no entries:
@@ -1398,13 +1410,16 @@ venus_blob(const struct vgw_blob_create *m, int *fd, uint32_t *ftype,
 static int
 blob_create(const uint8_t *buf)
 {
+#ifndef GFXVM
 	struct virgl_renderer_resource_create_blob_args	 a;
+	int						 rv;
+#endif
 	struct vgw_blob_create				 m;
 	struct gfx_ctx					*c;
 	struct gfx_blob					*b;
 	uint32_t					 at, code, ftype = 0;
 	uint32_t					 info = 0;
-	int						 rv, fd = -1;
+	int						 fd = -1;
 
 	memcpy(&m, buf, sizeof(m));
 	if ((c = ctx_find(m.ctx)) == NULL || m.res == 0) {
@@ -1420,17 +1435,21 @@ blob_create(const uint8_t *buf)
 	}
 	g.creates++;
 	code = VGPU_RESP_OK_NODATA;
-	if (!c->live || g.nlive == VGW_BLOBS_MAX ||
-	    (VENUS && g.fds_max - g.nfds < 2))
+	if (!c->live || g.nlive == VGW_BLOBS_MAX
+#ifdef GFXVM
+	    || g.fds_max - g.nfds < 2
+#endif
+	    )
 		code = c->live ? VGPU_RESP_ERR_OUT_OF_MEMORY :
 		    VGPU_RESP_ERR_UNSPEC;
 	else if (m.size < GFX_PAGE || m.size > VGW_BLOB_MAX ||
 	    m.size % GFX_PAGE != 0 || (m.flags & ~(VGPU_BLOB_FLAG_MAPPABLE |
 	    VGPU_BLOB_FLAG_SHAREABLE)) != 0)
 		code = VGPU_RESP_ERR_INVALID_PARAMETER;
-	else if (VENUS)
-		code = venus_blob(&m, &fd, &ftype, &info);
 	else {
+#ifdef GFXVM
+		code = venus_blob(&m, &fd, &ftype, &info);
+#else
 		memset(&a, 0, sizeof(a));
 		a.res_handle = m.res;
 		a.ctx_id = m.ctx;
@@ -1441,6 +1460,7 @@ blob_create(const uint8_t *buf)
 		if ((rv = virgl_renderer_resource_create_blob(&a)) != 0)
 			code = rv == -ENOMEM ? VGPU_RESP_ERR_OUT_OF_MEMORY :
 			    VGPU_RESP_ERR_UNSPEC;
+#endif
 	}
 	b = blob_add(m.res, code == VGPU_RESP_OK_NODATA);
 	if (code != VGPU_RESP_OK_NODATA)
@@ -1452,11 +1472,11 @@ blob_create(const uint8_t *buf)
 		b->ftype = ftype;
 		b->cache = info & VIRGL_RENDERER_MAP_CACHE_MASK;
 		b->ctx = m.ctx;
-		if (VENUS)
-			g.nfds += ftype == VIRGL_RESOURCE_FD_SHM ? 1 : 2;
-#ifndef GFXVM
+#ifdef GFXVM
+		g.nfds += ftype == VIRGL_RESOURCE_FD_SHM ? 1 : 2;
+#else
 		/* Made of an import (imp_take): DROP takes it back. */
-		else if ((m.blob_id & VGF_IMPORT_BLOB) && imp_find((uint32_t)
+		if ((m.blob_id & VGF_IMPORT_BLOB) && imp_find((uint32_t)
 		    m.blob_id & ~VGF_IMPORT_BLOB) != NULL) {
 			b->import = (uint32_t)m.blob_id & ~VGF_IMPORT_BLOB;
 			imp_find(b->import)->res = m.res;
@@ -1466,6 +1486,7 @@ blob_create(const uint8_t *buf)
 	return (reply(m.hdr.seq, code));
 }
 
+#ifdef GFXVM
 /*
  * A Venus blob's end: destroyed in each live context, the ones that do
  * not hold it a lookup that finds nothing in vkr, and its descriptor
@@ -1489,6 +1510,7 @@ venus_unref(struct gfx_blob *b)
 		(void)close(b->fd);
 	b->fd = -1;
 }
+#endif
 
 static int
 res_unref(const uint8_t *buf)
@@ -1502,11 +1524,11 @@ res_unref(const uint8_t *buf)
 		gfx_log("RES_UNREF of a blob never named");
 		return (-1);
 	}
-	if (b->live && VENUS)
+	if (b->live) {
+#ifdef GFXVM
 		venus_unref(b);
-	else if (b->live) {
+#else
 		virgl_renderer_resource_unref(m.res);
-#ifndef GFXVM
 		if (b->import != 0 && imp_find(b->import) != NULL)
 			imp_find(b->import)->res = 0;
 #endif
@@ -1569,11 +1591,12 @@ submit(const uint8_t *buf)
 		g.st.submit_dropped++;
 		return (0);
 	}
-	if (VENUS)
-		rv = vkr_renderer_submit_cmd(m.ctx, sbuf, m.total) ? 0 : -1;
-	else
-		rv = virgl_renderer_submit_cmd(sbuf, (int)m.ctx,
-		    (int)(m.total / sizeof(uint32_t)));
+#ifdef GFXVM
+	rv = vkr_renderer_submit_cmd(m.ctx, sbuf, m.total) ? 0 : -1;
+#else
+	rv = virgl_renderer_submit_cmd(sbuf, (int)m.ctx,
+	    (int)(m.total / sizeof(uint32_t)));
+#endif
 	if (rv != 0)
 		g.st.submit_failed++;
 	return (0);
@@ -1604,13 +1627,13 @@ fence(const uint8_t *buf)
 	}
 	if (m.fence > c->sent[m.ring])
 		c->sent[m.ring] = m.fence;
-	if (VENUS)
-		rv = vkr_renderer_submit_fence(m.ctx,
-		    VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, m.ring, m.fence) ? 0 :
-		    -1;
-	else
-		rv = virgl_renderer_context_create_fence(m.ctx,
-		    VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, m.ring, m.fence);
+#ifdef GFXVM
+	rv = vkr_renderer_submit_fence(m.ctx,
+	    VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, m.ring, m.fence) ? 0 : -1;
+#else
+	rv = virgl_renderer_context_create_fence(m.ctx,
+	    VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, m.ring, m.fence);
+#endif
 	if (rv != 0) {
 		g.st.fence_failed++;
 		return (ctx_signal(c, m.ring, m.fence));
@@ -1804,28 +1827,15 @@ map(const uint8_t *buf)
 	/* An import is never mapped (decision 5). */
 	if (b->import != 0)
 		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
-	if (VENUS) {
-		/* The descriptor kept at BLOB_CREATE, a copy of it. */
-		info = b->cache;
-		if (info < VGW_CACHE_CACHED || info > VGW_CACHE_WC ||
-		    (b->ftype != VIRGL_RESOURCE_FD_SHM &&
-		    b->ftype != VIRGL_RESOURCE_FD_DMABUF) ||
-		    (fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
-			return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0,
-			    -1));
-	} else {
-		if (virgl_renderer_resource_get_map_info(m.res, &info) != 0 ||
-		    (info & VIRGL_RENDERER_MAP_CACHE_MASK) < VGW_CACHE_CACHED ||
-		    (info & VIRGL_RENDERER_MAP_CACHE_MASK) > VGW_CACHE_WC ||
-		    virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
-			return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0,
-			    -1));
-		if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF &&
-		    type != VIRGL_RENDERER_BLOB_FD_TYPE_SHM) {
-			(void)close(fd);
-			return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0,
-			    -1));
-		}
+	if (virgl_renderer_resource_get_map_info(m.res, &info) != 0 ||
+	    (info & VIRGL_RENDERER_MAP_CACHE_MASK) < VGW_CACHE_CACHED ||
+	    (info & VIRGL_RENDERER_MAP_CACHE_MASK) > VGW_CACHE_WC ||
+	    virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
+		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
+	if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF &&
+	    type != VIRGL_RENDERER_BLOB_FD_TYPE_SHM) {
+		(void)close(fd);
+		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
 	}
 	if (fault_in(fd, b->size) != 0) {
 		code = errno == ENOMEM ? VGPU_RESP_ERR_OUT_OF_MEMORY :
@@ -1833,8 +1843,7 @@ map(const uint8_t *buf)
 		(void)close(fd);
 		return (map_reply(m.hdr.seq, code, 0, 0, -1));
 	}
-	if (!VENUS)
-		b->cache = info & VIRGL_RENDERER_MAP_CACHE_MASK;
+	b->cache = info & VIRGL_RENDERER_MAP_CACHE_MASK;
 	rv = map_reply(m.hdr.seq, VGPU_RESP_OK_NODATA,
 	    info & VIRGL_RENDERER_MAP_CACHE_MASK, b->size, fd);
 	(void)close(fd);
@@ -1873,22 +1882,11 @@ frame_export(const uint8_t *buf, uint32_t rtype)
 	if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE) || b->import != 0)
 		return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
 		    -1));
-	if (VENUS) {
-		if (b->ftype != VIRGL_RESOURCE_FD_DMABUF)
-			return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
-			    -1));
-		if ((fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
-			return (export_reply(rtype, m.hdr.seq, VGF_FAILED,
-			    m.res, -1));
-	} else {
-		if (virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
-			return (export_reply(rtype, m.hdr.seq, VGF_FAILED,
-			    m.res, -1));
-		if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
-			(void)close(fd);
-			return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
-			    -1));
-		}
+	if (virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
+		return (export_reply(rtype, m.hdr.seq, VGF_FAILED, m.res, -1));
+	if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
+		(void)close(fd);
+		return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res, -1));
 	}
 	if ((size = lseek(fd, 0, SEEK_END)) <= 0 ||
 	    fault_in(fd, (uint64_t)size) != 0) {
@@ -1922,38 +1920,22 @@ frame_mapx(const uint8_t *buf)
 	if (!(b->flags & VGPU_BLOB_FLAG_MAPPABLE) || m.size != b->size ||
 	    m.pad != 0)
 		return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0, -1));
-	if (VENUS) {
+	/*
+	 * The type its VM's own MAP got, when it has one: the host keeps an
+	 * object's type only once virglrenderer maps it, which this server
+	 * never asks, so a mode the guest sets after its MAP (Mesa's
+	 * GEM_SET_MMAP_MODE comes async) would give the client another type
+	 * than the guest's own map has (doc/design-gfx-vm.md, decision 52).
+	 */
+	if (b->cache != 0)
 		info = b->cache;
-		if (b->ftype != VIRGL_RESOURCE_FD_DMABUF)
-			return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0,
-			    -1));
-		if ((fd = fcntl(b->fd, F_DUPFD_CLOEXEC, 0)) == -1)
-			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
-			    -1));
-	} else {
-		/*
-		 * The type its VM's own MAP got, when it has one: the host
-		 * keeps an object's type only once virglrenderer maps it,
-		 * which this server never asks, so a mode the guest sets
-		 * after its MAP (Mesa's GEM_SET_MMAP_MODE comes async) would
-		 * give the client another type than the guest's own map has
-		 * for it.
-		 */
-		if (b->cache != 0)
-			info = b->cache;
-		else if (virgl_renderer_resource_get_map_info(m.res,
-		    &info) != 0)
-			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
-			    -1));
-		if (virgl_renderer_resource_export_blob(m.res, &type, &fd) !=
-		    0)
-			return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0,
-			    -1));
-		if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
-			(void)close(fd);
-			return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0,
-			    -1));
-		}
+	else if (virgl_renderer_resource_get_map_info(m.res, &info) != 0)
+		return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0, -1));
+	if (virgl_renderer_resource_export_blob(m.res, &type, &fd) != 0)
+		return (mapx_reply(m.hdr.seq, VGF_FAILED, m.res, 0, 0, -1));
+	if (type != VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF) {
+		(void)close(fd);
+		return (mapx_reply(m.hdr.seq, VGF_KIND, m.res, 0, 0, -1));
 	}
 	info &= VIRGL_RENDERER_MAP_CACHE_MASK;
 	if (info < VGW_CACHE_CACHED || info > VGW_CACHE_WC ||
@@ -2099,10 +2081,13 @@ gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 	g.node = -1;
 	g.capset = capset;
 #ifndef GFXVM
-	/* The screen's: native context alone, never Venus. */
-	if (g.screen && capset != VGPU_CAPSET_DRM) {
-		gfx_log("the screen's vmm-gfx serves native context alone, "
-		    "not capset %u", capset);
+	/*
+	 * dom0's: native context alone, the screen's too; Venus runs in the
+	 * gfx VM (doc/design-gfx-all-vm.md).
+	 */
+	if (capset != VGPU_CAPSET_DRM) {
+		gfx_log("dom0's vmm-gfx serves native context alone, not "
+		    "capset %u", capset);
 		frame_close("the server did not start");
 		imp_close("the server did not start");
 		return (-1);
@@ -2139,11 +2124,11 @@ gfx_stop(void)
 
 	for (i = 0; i < VGW_CTX_MAX; i++)
 		if (g.ctx[i].live) {
-			if (VENUS)
-				vkr_renderer_destroy_context(g.ctx[i].handle);
-			else
-				virgl_renderer_context_destroy(
-				    g.ctx[i].handle);
+#ifdef GFXVM
+			vkr_renderer_destroy_context(g.ctx[i].handle);
+#else
+			virgl_renderer_context_destroy(g.ctx[i].handle);
+#endif
 			fence_forget(i);
 		}
 	memset(g.ctx, 0, sizeof(g.ctx));
@@ -2154,10 +2139,13 @@ gfx_stop(void)
 	for (i = 0; i < GFX_BLOB_HASH; i++) {
 		if (g.blob[i].id == 0)
 			continue;
-		if (g.blob[i].live && VENUS)
+#ifdef GFXVM
+		if (g.blob[i].live)
 			venus_unref(&g.blob[i]);
-		else if (g.blob[i].live)
+#else
+		if (g.blob[i].live)
 			virgl_renderer_resource_unref(g.blob[i].id);
+#endif
 		memset(&g.blob[i], 0, sizeof(g.blob[i]));
 	}
 	g.nlive = g.ntomb = 0;

@@ -2692,11 +2692,11 @@ f9_len(void)
 	return (f9g_n + 1 + f9d_n + (f9d_more > 0));
 }
 
-/* A path set in words: "native context, Venus", "no path". */
+/* A path set in words: "native context, gfx VM (Venus)", "no path". */
 static void
 f9_paths(char *buf, size_t len, uint8_t paths)
 {
-	static const uint8_t	bit[] = { GPU_NCTX, GPU_VENUS, GPU_VFIO };
+	static const uint8_t	bit[] = { GPU_NCTX, GPU_GFXVM, GPU_VFIO };
 	size_t			i;
 
 	buf[0] = '\0';

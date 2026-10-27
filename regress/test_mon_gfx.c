@@ -53,6 +53,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -228,7 +229,11 @@ vm_config(struct session_config *vm, const char *path)
 	vm->bus_fd = -1;
 }
 
-/* A VM and its vmm-gfx started; g's book, the VMM's pid. */
+/*
+ * A VM and its vmm-gfx started; g's book, the VMM's pid.  A start that
+ * fails ends the test here: a pid of -1 given to kill(2) would signal
+ * every process of the user.
+ */
 static pid_t
 start(struct mon_gfx *g, struct session_config *vm)
 {
@@ -237,9 +242,13 @@ start(struct mon_gfx *g, struct session_config *vm)
 
 	nseen = 0;
 	mon_gfx_init(g);
-	vm_config(vm, "venus");
+	vm_config(vm, "nctx");
 	pid = mon_gfx_launch(g, vm, 3, &gpu, fake_launch, &alert);
-	return (alert == 0 ? pid : -1);
+	if (alert != 0 || pid <= 0 || g->pid <= 0)
+		errx(1, "start: the VM and its vmm-gfx did not launch "
+		    "(pid %d, vmm-gfx %d, alert %#x)", (int)pid, (int)g->pid,
+		    (unsigned)alert);
+	return (pid);
 }
 
 /*
@@ -327,7 +336,7 @@ test_start(void)
 	CHECK(seen[0].nkeep == 2 && seen[0].rights == 0 &&
 	    seen[0].frame && seen[0].frights == 0 && seen[0].dash_f &&
 	    seen[0].fino != seen[0].ino[0] &&
-	    strcmp(seen[0].gpu, "venus") == 0,
+	    strcmp(seen[0].gpu, "nctx") == 0,
 	    "start: vmm-gfx keeps its socket end and its frame channel's end, "
 	    "-F, neither taking a descriptor, on the VM's path");
 	CHECK(strcmp(seen[0].node, gpu.node) == 0 && seen[0].minor == gpu.minor,
@@ -705,11 +714,28 @@ test_fails(void)
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
 
+	/*
+	 * Venus: dom0's vmm-gfx serves native context alone, so a VM on
+	 * Venus that is no client of the gfx VM gets none of it: -G none,
+	 * the alert.
+	 */
+	nseen = 0;
+	mon_gfx_init(&g);
+	vm_config(&vm, "venus");
+	vpid = mon_gfx_launch(&g, &vm, 3, &gpu, fake_launch, &alert);
+	CHECK(vpid > 0 && nseen == 1 && strcmp(seen[0].gpu, "none") == 0 &&
+	    alert == ALERT_GPU_LOST, "Venus: no vmm-gfx in dom0 for it, the VM "
+	    "-G none, the alert");
+	if (vpid > 0) {
+		(void)kill(vpid, SIGKILL);
+		(void)reap(vpid);
+	}
+
 	/* No vmm-gfx found, or no render node: the same. */
 	none.daemon = NULL;
 	nseen = 0;
 	mon_gfx_init(&g);
-	vm_config(&vm, "venus");
+	vm_config(&vm, "nctx");
 	vpid = mon_gfx_launch(&g, &vm, 3, &none, fake_launch, &alert);
 	CHECK(vpid > 0 && nseen == 1 && strcmp(seen[0].gpu, "none") == 0 &&
 	    alert == ALERT_GPU_LOST, "fails: no vmm-gfx found: the VM -G "
@@ -721,7 +747,7 @@ test_fails(void)
 	fail_kind = SESSION_KIND_VM;
 	nseen = 0;
 	mon_gfx_init(&g);
-	vm_config(&vm, "venus");
+	vm_config(&vm, "nctx");
 	vpid = mon_gfx_launch(&g, &vm, 3, &gpu, fake_launch, &alert);
 	fail_kind = -1;
 	if (seen[0].fdup >= 0)
@@ -780,7 +806,7 @@ pair_fails(int nr)
 			_exit(2);
 		nseen = 0;
 		mon_gfx_init(&g);
-		vm_config(&vm, "venus");
+		vm_config(&vm, "nctx");
 		/* exit, not _exit: a coverage build writes its counts. */
 		exit(mon_gfx_launch(&g, &vm, 3, &gpu, record_launch,
 		    &alert) == 1 << 30 && nseen == 1 &&
@@ -834,7 +860,7 @@ frame_fails(void)
 			_exit(2);
 		nseen = 0;
 		mon_gfx_init(&g);
-		vm_config(&vm, "venus");
+		vm_config(&vm, "nctx");
 		vpid = mon_gfx_launch(&g, &vm, 3, &gpu, record_launch, &alert);
 		n = pread(STDERR_FILENO, log, sizeof(log) - 1, 0);
 		log[n > 0 ? n : 0] = '\0';
@@ -844,7 +870,7 @@ frame_fails(void)
 		/* exit, not _exit: a coverage build writes its counts. */
 		exit(vpid == 1 << 30 && nseen == 2 && !seen[0].frame &&
 		    seen[1].kind == SESSION_KIND_VM &&
-		    strcmp(seen[1].gpu, "venus") == 0 && alert == 0 &&
+		    strcmp(seen[1].gpu, "nctx") == 0 && alert == 0 &&
 		    vm.gfx_frame == 0 && g.end >= 0 &&
 		    open_fds() == before + 1 && lines == 1 &&
 		    strstr(log, "no GPU given") == NULL ? 0 : 1);
@@ -1029,7 +1055,7 @@ test_config(void)
 	int			fd, st = -1;
 
 	fprintf(stderr, "--- the config ---\n");
-	vm_config(&vm, "venus");
+	vm_config(&vm, "nctx");
 	vm.vm_ram = 2ULL << 30;
 	vm.cg_cpu_max = 150;
 	vm.cg_cpu_weight = 200;
@@ -1054,7 +1080,7 @@ test_config(void)
 	bad.node = "dev/dri/renderD128";
 	nseen = 0;
 	mon_gfx_init(&b);
-	vm_config(&vm, "venus");
+	vm_config(&vm, "nctx");
 	CHECK(mon_gfx_launch(&b, &vm, 3, &bad, record_launch, &alert) ==
 	    1 << 30 && nseen == 1 && alert == ALERT_GPU_LOST &&
 	    strcmp(seen[0].gpu, "none") == 0, "config: refused: the VM -G "
@@ -1079,7 +1105,7 @@ test_config(void)
 	    (unsigned)SESSION_GFX_UID(5), (unsigned)SESSION_GFX_UID(5)) < 0)
 		exit(1);
 	(void)close(fd);
-	vm_config(&vm, "venus");
+	vm_config(&vm, "nctx");
 	if ((pid = fork()) == 0) {
 		if (geteuid() != 0 && own_ns() != 0)
 			_exit(3);

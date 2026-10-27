@@ -1842,19 +1842,17 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 	    < $(MUSL_WL)) bytes, text $$t data $$d bss $$b"; }
 
 # vmm-gfx (doc/design-vmm-gfx.md), static in the same root against the
-# same prefix: virglrenderer and anv, no iris.  Its own link proves what
-# is in it: each call it makes, anv's ICD entry point, and the two
-# libraries kept apart (bin/vmm-gfx/Makefile).  Its checks: a dom0
+# same prefix: virglrenderer for native context alone, no Venus, no
+# Mesa (doc/design-gfx-all-vm.md).  Its own link proves what is
+# in it: each call it makes (bin/vmm-gfx/Makefile).  Its checks: a dom0
 # binary's (static, W^X, position independent); no iris (native context
-# runs no Mesa driver on the host, and nothing in vmm-gfx calls iris);
-# Mesa's weak pthread calls there, as in swm-wl; no LLVM; none of zink or
-# the Venus driver, no vtest socket client, no RenderDoc (mesa-links.sh);
-# a bound on what runs before main.  It keeps a dlopen: anv's part is
-# its archive whole, Mesa's util_dl_open with it, and vrend's libepoxy
-# loads GL by name; vmm-gfx calls neither, and its root has no library
-# to load.  Its size printed: it may be big.  The binary's time is when
-# its checks last passed: the make inside relinks only for its own
-# inputs.
+# runs no Mesa driver on the host); no LLVM; none of zink or the Venus
+# driver, no vtest socket client, no RenderDoc (mesa-links.sh); no vkr,
+# no anv, no Vulkan entry point (Venus runs in the gfx VM); a bound on
+# what runs before main.  vrend's libepoxy loads GL by name; vmm-gfx
+# never calls it, and its root has no library to load.  Its size
+# printed.  The binary's time is when its checks last passed: the make
+# inside relinks only for its own inputs.
 GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
 	-name Makefile \)) mk/part.mk vmm/vgpu_wire.h vmm/vgpu_frame.h \
 	vmm/virtio_mmio.h \
@@ -1871,10 +1869,10 @@ $(GFX_CENSUS):
 	@mkdir -p $(BUILDDIR)
 	@rm -f $(BUILDDIR)/.gfx-census.on $(BUILDDIR)/.gfx-census.off
 	@touch $@
-# What runs before main in vmm-gfx: anv's, virglrenderer's and
-# libstdc++'s constructors, 76 with Mesa 26.2.3 and virglrenderer 1.3.0.
-# A new one is read before this number moves.
-GFX_INIT_MAX = 76
+# What runs before main in dom0's vmm-gfx: virglrenderer's constructors,
+# 2 with virglrenderer 1.3.0 and no anv.  A new one is read before this
+# number moves.
+GFX_INIT_MAX = 2
 # Each vmm-gfx's checks, $(1) the binary, $(2) its name, $(3) its
 # constructors' bound, $(4) that bound's name.
 gfx_checks = $(call dom0_static,$(1),$(2)) && \
@@ -1882,10 +1880,6 @@ gfx_checks = $(call dom0_static,$(1),$(2)) && \
 	    { echo "nm cannot read vmm-gfx's symbols" >&2; exit 1; }; } && \
 	{ ! nm $(1) | grep -qE ' [Tt] iris_screen_create$$' || \
 	    { echo "$(2) has iris in it" >&2; exit 1; }; } && \
-	for f in init settype destroy; do nm $(1) | \
-	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
-	    { echo "$(2): Mesa's weak pthread_mutexattr_$$f is null" >&2; \
-	    exit 1; }; done && \
 	{ ! nm $(1) | grep -qiE 'llvm|clang' || \
 	    { echo "$(2) has LLVM or clang in it" >&2; exit 1; }; } && \
 	{ readelf -h $(1) | grep -q 'Type: *DYN' || \
@@ -1901,7 +1895,10 @@ GFX_CHECKS = $(call gfx_checks,$(MUSL_GFX),vmm-gfx,$(GFX_INIT_MAX), \
 	GFX_INIT_MAX) \
 	&& { nm $(MUSL_GFX) | grep -qE ' [Tt] frame_mapx$$' || \
 	    { echo "vmm-gfx has no frame_mapx: is it the gfx VM's?" >&2; \
-	    exit 1; }; }
+	    exit 1; }; } \
+	&& { ! nm $(MUSL_GFX) | grep -qE ' [TtDdBbRr] (vkr_[a-z_]+|anv_[a-z_]+|vk_icdGetInstanceProcAddr)$$' || \
+	    { echo "vmm-gfx has Venus or anv in it: the gfx VM's alone" \
+	    >&2; exit 1; }; }
 $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
     $(GFX_CENSUS) scripts/mesa-links.sh
 	$(call musl_chroot,$(GFX_BUILD))
@@ -1920,10 +1917,14 @@ musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
 # It goes into the gfx VM's image, not dom0's package.
 GFXVM_BUILD = make -C bin/vmm-gfx gfxvm $(MUSL_DOM0) \
 	$(if $(VMM_GFX_CENSUS),VMM_GFX_CENSUS=1)
-# Measured: 76, as dom0's; anv's and libstdc++'s are most of them.
+# Measured: 76; anv's and libstdc++'s are most of them.
 GFXVM_INIT_MAX = 76
 GFXVM_CHECKS = $(call gfx_checks,$(MUSL_GFXVM),vmm-gfx (gfx VM), \
 	$(GFXVM_INIT_MAX),GFXVM_INIT_MAX) && \
+	for f in init settype destroy; do nm $(MUSL_GFXVM) | \
+	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
+	    { echo "vmm-gfx (gfx VM): Mesa's weak pthread_mutexattr_$$f" \
+	    "is null" >&2; exit 1; }; done && \
 	{ ! nm $(MUSL_GFXVM) | grep -qE ' [Tt] (frame_mapx|frame_export)$$' || \
 	    { echo "the gfx VM's vmm-gfx has a frame channel" >&2; \
 	    exit 1; }; } && \

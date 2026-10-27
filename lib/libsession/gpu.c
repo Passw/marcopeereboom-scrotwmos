@@ -354,26 +354,17 @@ const struct gpu_row	gpu_rows[] = {
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
 	    "one VM with dom0, 1080p and 4K; hang test" },
-	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_VENUS,
-	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
-	    "one VM with dom0" },
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
 	    "not measured" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one VM with dom0; three VMs; two screens; hang test" },
-	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_VENUS,
-	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
-	    "one VM with dom0" },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one client and up to four, rendering only: frame rates meet the "
 	    "bar; Chromium's canvas p99 misses it at three and four clients "
 	    "(below)" },
-	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_VENUS,
-	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
-	    "one VM with dom0; three VMs; hang test" },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
 	    "one VM, rendering only, 30 min a browser (below)" },
@@ -387,7 +378,7 @@ const struct gpu_row	gpu_rows[] = {
 	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_NCTX,
 	    GPU_EXCLUDED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
 	    "display GPU", "not in Mesa or virglrenderer" },
-	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_VENUS,
+	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_GFXVM,
 	    GPU_UNMEASURED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
 	    "display GPU", "not measured" },
 	{ PCI_VENDOR_NVIDIA, ANYID, GPU_DISPLAY, drv_nvidia,
@@ -698,6 +689,7 @@ gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 		pick->path = GPU_NCTX;
 		return;
 	}
+	/* Venus only in the gfx VM, never in dom0 (doc/design-gfx-all-vm.md). */
 	if ((pick->row = gpu_allowed(disp, GPU_GFXVM)) != NULL) {
 		if (vm->gfxvm) {
 			pick->path = GPU_GFXVM;
@@ -706,8 +698,7 @@ gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 		if (pick->fell == 0)
 			pick->fell = GPU_FELL_GFXVM;
 	}
-	if ((pick->row = gpu_allowed(disp, GPU_VENUS)) != NULL)
-		pick->path = GPU_VENUS;
+	pick->row = NULL;
 }
 
 int
@@ -1479,9 +1470,9 @@ gpu_box_rows_by_id(struct gpu_box *box)
 	gpu_box_rows(box);
 }
 
-/* The path bits of row slot s of a helper_gpu (NCTX, VENUS, VFIO). */
+/* The path bits of row slot s of a helper_gpu (NCTX, GFXVM, VFIO). */
 static const uint8_t	status_path[HELPER_GPU_PATHS] = {
-	GPU_NCTX, GPU_VENUS, GPU_VFIO
+	GPU_NCTX, GPU_GFXVM, GPU_VFIO
 };
 
 uint32_t
@@ -1499,15 +1490,10 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, int shared,
 		    "no GPU given", vm);
 		return (ALERT_GPU_NOT_GIVEN);
 	}
-	if (pick->path == GPU_NCTX || pick->path == GPU_VENUS ||
-	    pick->path == GPU_GFXVM) {
+	if (pick->path == GPU_NCTX || pick->path == GPU_GFXVM) {
 		if (shared) {
 			*path = pick->path == GPU_NCTX ? "nctx" : "venus";
-			if (pick->fell != GPU_FELL_GFXVM)
-				return (0);
-			(void)snprintf(line, len, "gpu: %s: no slot in the "
-			    "gfx VM; Venus in dom0", vm);
-			return (ALERT_GPU_NOT_GIVEN);
+			return (0);
 		}
 		(void)snprintf(line, len, "gpu: %s: %s is off, the shared "
 		    "paths off; no GPU given", vm,
@@ -1543,7 +1529,9 @@ gpu_status_paths(const struct gpu_box *box, size_t g)
 		vm.gfxvm = 0;
 		gpu_tree(box, &vm, NULL, &pk);
 		paths |= pk.path;
+		/* A guest with no native context, a slot of the gfx VM free. */
 		vm.nctx = 0;
+		vm.gfxvm = 1;
 		gpu_tree(box, &vm, NULL, &pk);
 		paths |= pk.path;
 	} else {
@@ -1847,7 +1835,7 @@ gpu_status_check(struct helper_gpu_status *s)
 		    h->cls != GPU_CLASS_ACCEL) || h->where < GPU_EXTERNAL ||
 		    h->where > GPU_SECOND || h->held > 1 ||
 		    (h->first > GPU_GATE_ATS && h->first != GPU_GATE_NOT_RUN) ||
-		    (h->paths & ~(GPU_NCTX | GPU_VENUS | GPU_VFIO)) != 0 ||
+		    (h->paths & ~(GPU_NCTX | GPU_GFXVM | GPU_VFIO)) != 0 ||
 		    (h->fails & ~GPU_CHECKS) != 0 ||
 		    (h->unproven & ~GPU_CHECKS) != 0 ||
 		    (h->fails & h->unproven) != 0 ||
