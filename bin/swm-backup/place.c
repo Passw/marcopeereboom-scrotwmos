@@ -38,7 +38,9 @@
 
 #include <linux/falloc.h>	/* FALLOC_FL_PUNCH_HOLE */
 #include <linux/fs.h>		/* FICLONE, RENAME_NOREPLACE */
-#include <linux/openat2.h>	/* RESOLVE_* */
+#include <linux/openat2.h>	/* RESOLVE_NO_XDEV */
+
+#include "lib/libsession/beneath.h"
 
 #include "place.h"
 
@@ -101,16 +103,11 @@ write_all(int fd, const void *buf, size_t len, off_t off)
 int
 place_open(int mnt, const char *path, int make)
 {
-	struct open_how	 how;
 	char		 c[NAME_MAX + 1];
 	const char	*p = path, *e;
 	size_t		 n;
 	int		 fd, next;
 
-	memset(&how, 0, sizeof(how));
-	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
 	if ((fd = fcntl(mnt, F_DUPFD_CLOEXEC, 0)) < 0)
 		return (-1);
 	for (;;) {
@@ -132,7 +129,8 @@ place_open(int mnt, const char *path, int make)
 			(void)close(fd);
 			return (-1);
 		}
-		next = (int)syscall(SYS_openat2, fd, c, &how, sizeof(how));
+		next = openat_beneath(fd, c, O_RDONLY | O_DIRECTORY, 0,
+		    RESOLVE_NO_XDEV);
 		(void)close(fd);
 		if ((fd = next) < 0)
 			return (-1);

@@ -388,9 +388,9 @@ $(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/li
 		../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(RO)/tally.o $(COMPAT)
 
 # The backup VM's place work, on the host (bin/swm-backup/place.c).
-$(B)/test_backup_place: test_backup_place.c ../bin/swm-backup/place.c ../bin/swm-backup/place.h ../vmm/backup_wire.h ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(RO)/tally.o $(LIBCOMPAT) | $(B)
+$(B)/test_backup_place: test_backup_place.c ../bin/swm-backup/place.c ../bin/swm-backup/place.h ../vmm/backup_wire.h ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c ../lib/libsession/beneath.h $(RO)/tally.o $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_backup_place.c \
-		../bin/swm-backup/place.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(RO)/tally.o $(COMPAT)
+		../bin/swm-backup/place.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(RO)/tally.o $(COMPAT)
 
 # The backup VM's wire parsed at both ends, on the host: the agent's
 # command loop (bin/swm-backup/serve.c) and dom0's (backup_vm.c).

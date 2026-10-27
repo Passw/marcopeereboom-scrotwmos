@@ -34,9 +34,11 @@ CFLAGS += -D_GNU_SOURCE -pthread -I../..
 CFLAGS += -MMD -MP
 LDFLAGS += -static -pthread -Wl,--gc-sections
 
-# The bus's port, the agent's and swm-scrub's scan (lib/libbus/bus_port.c).
+# The bus's port, the agent's scan (lib/libbus/bus_port.c), and the one
+# beneath rule (lib/libsession/beneath.c).
 vpath bus_port.c ../../lib/libbus
-SRCS = main.c serve.c place.c bus_port.c
+vpath beneath.c ../../lib/libsession
+SRCS = main.c serve.c place.c bus_port.c beneath.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 
 PROG = $(B)/swm-backup
