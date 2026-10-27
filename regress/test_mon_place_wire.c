@@ -1054,6 +1054,7 @@ static void
 place_rows(void)
 {
 	struct rig	r;
+	char		h[16], name[KEYS_COPY_NAME_LEN + 1];
 	int		rc;
 
 	if (place_setup() != 0) {
@@ -1081,6 +1082,20 @@ place_rows(void)
 	code_rows();
 	base_rows();
 	hdr_rows();
+
+	/* The manifest's .part read back before the publish. */
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	r.f[0] = (struct fault){ BACKUP_COPY, "", FAULT_FLIP, 1 };
+	rc = pjob(&r, PLACE_JOB_COPY, 40);
+	hour(40, h);
+	check(rc == PLACE_DAMAGED && !sent_has(r.sent, r.nsent,
+	    BACKUP_PUBLISH) && keys_copy_name(prec.place.names, h, name) ==
+	    0 && faccessat(pdfd, name, F_OK, 0) != 0, "man-part: a byte of "
+	    "the manifest's .part lost after COPY: found, nothing published");
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, 41);
+	check(rc == PLACE_COPIED && copy_is(41), "man-part: the next copy "
+	    "made");
 }
 
 /* The scratch directory gone, every file in it and in place/. */

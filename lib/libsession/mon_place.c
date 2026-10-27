@@ -1094,11 +1094,16 @@ copy(struct work *w)
 		return (end(w, code_of(rc), NULL));
 	/*
 	 * What it wrote, off the place, nothing cached: each chunk it
-	 * rewrote, against the new manifest.
+	 * rewrote, against the new manifest; then the sealed manifest,
+	 * byte for byte, which every later copy and restore opens.
 	 */
 	(void)snprintf(pn, sizeof(pn), "%s.%s.part", name, part);
 	if ((bad = check_chunks(w, pn, &w->nm, w->nruns_le, w->nhashes,
-	    w->touched)) != 0)
+	    w->touched)) == 0) {
+		(void)snprintf(pn, sizeof(pn), "%s.%s.m.part", name, part);
+		bad = read_back(w->vm, pn, w->sealed, w->slen, w->buf);
+	}
+	if (bad != 0)
 		return (end(w, bad < 0 ? PLACE_UNREACHABLE : PLACE_DAMAGED,
 		    bad == CHUNKS_ERROR ? CHUNKS_ERROR_WHY : bad < 0 ? NULL :
 		    "the copy did not read back as written"));
