@@ -112,10 +112,30 @@ test_header(void)
 	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
 	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
 	    &q) == -1, "header: 8 rounds, not the place's, refused");
+	check(keys_place_verify(bad, sizeof(bad), &p) == -1,
+	    "verify: its sealed part whole, its container of 8 rounds: "
+	    "refused");
 	memcpy(bad, hdr, sizeof(bad));
 	bad[sizeof(bad) - 20] ^= 1;
 	check(keys_place_open(bad, sizeof(bad), "pw", NULL, &q) == -1,
 	    "header: a byte of its sealed part changed, refused");
+	check(keys_place_verify(bad, sizeof(bad), &p) == -1,
+	    "verify: a byte of its sealed part changed, refused");
+
+	/* The monitor's check, no password: the record's master and gen. */
+	check(keys_place_verify(hdr, sizeof(hdr), &p) == 0,
+	    "verify: the header the record's, no password");
+	check(keys_place_verify(hdr, sizeof(hdr) - 1, &p) == -1,
+	    "verify: short, refused");
+	q = p;
+	q.gen = 5;
+	check(keys_place_header(&q, "pw", bad, sizeof(bad)) ==
+	    KEYS_PLACE_HDR_LEN && keys_place_verify(bad, sizeof(bad), &p) == -1,
+	    "verify: the record's master, another generation: refused");
+	q = p;
+	q.names[0] ^= 1;
+	check(keys_place_verify(hdr, sizeof(hdr), &q) == -1,
+	    "verify: a names key not the record's, refused");
 
 	/* A password change: a new place master, one more generation. */
 	memcpy(old, hdr, sizeof(old));

@@ -170,6 +170,21 @@ out:
 	return (rv);
 }
 
+/*
+ * The header's container, the place's own: one slot at the place's
+ * rounds, refused before any bcrypt_pbkdf otherwise, so a header the place
+ * shaped cannot make the box hash eight times or at 8 rounds.  0, or -1.
+ */
+static int
+hdr_wrap(const uint8_t *hdr, struct keys_wrap *kw)
+{
+	if (keys_deserialize(kw, hdr + HDR_OFF_WRAP, KEYS_WRAP_WIRE_LEN) !=
+	    0 || kw->nslots != 1 || kw->slot[0].type != KEYS_SLOT_PASSWORD ||
+	    kw->slot[0].rounds != KEYS_PLACE_ROUNDS)
+		return (-1);
+	return (0);
+}
+
 int
 keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
     const uint8_t master[KEYS_PLACE_KEY_LEN], struct keys_place *p)
@@ -186,15 +201,7 @@ keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	    get32(hdr + 8) != KEYS_PLACE_VERSION || get32(hdr + 12) != 0)
 		return (-1);
 	if (pass != NULL) {
-		/*
-		 * The place's own: one slot at the place's rounds, refused
-		 * before any bcrypt_pbkdf otherwise, so a header the place
-		 * shaped cannot make the box hash eight times or at 8 rounds.
-		 */
-		if (keys_deserialize(&kw, hdr + HDR_OFF_WRAP,
-		    KEYS_WRAP_WIRE_LEN) != 0 || kw.nslots != 1 ||
-		    kw.slot[0].type != KEYS_SLOT_PASSWORD ||
-		    kw.slot[0].rounds != KEYS_PLACE_ROUNDS ||
+		if (hdr_wrap(hdr, &kw) != 0 ||
 		    keys_unwrap(&kw, "", pass, p->master) != 0)
 			goto out;
 	} else
@@ -221,6 +228,24 @@ out:
 	explicit_bzero(sealed, sizeof(sealed));
 	if (rv != 0)
 		explicit_bzero(p, sizeof(*p));
+	return (rv);
+}
+
+int
+keys_place_verify(const uint8_t *hdr, size_t len, const struct keys_place *p)
+{
+	struct keys_wrap	kw;
+	struct keys_place	q;
+	int			rv = -1;
+
+	memset(&kw, 0, sizeof(kw));
+	if (keys_place_open(hdr, len, NULL, p->master, &q) == 0 &&
+	    hdr_wrap(hdr, &kw) == 0 && q.gen == p->gen &&
+	    memcmp(q.manifest, p->manifest, sizeof(q.manifest)) == 0 &&
+	    memcmp(q.names, p->names, sizeof(q.names)) == 0)
+		rv = 0;
+	explicit_bzero(&kw, sizeof(kw));
+	explicit_bzero(&q, sizeof(q));
 	return (rv);
 }
 

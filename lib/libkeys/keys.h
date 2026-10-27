@@ -896,6 +896,14 @@ size_t	keys_place_header(const struct keys_place *p, const char *pass,
 /* A header opened by pass, or with pass NULL by master.  0, or -1. */
 int	keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	    const uint8_t master[KEYS_PLACE_KEY_LEN], struct keys_place *p);
+/*
+ * A header checked with no password, as the monitor holds the place (the
+ * record's p): its container one slot at the place's rounds, its sealed
+ * part opening under p's master to p's generation, manifest and names
+ * keys.  The slot itself opens only with the password.  0, or -1.
+ */
+int	keys_place_verify(const uint8_t *hdr, size_t len,
+	    const struct keys_place *p);
 
 /*
  * The place record (KEYS_BLOB_PLACE): the place's kind and address, an
