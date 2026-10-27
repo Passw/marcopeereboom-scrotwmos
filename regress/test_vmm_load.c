@@ -29,7 +29,8 @@
  * than its header's count by 512 bytes or by one, a header no build
  * makes (an alignment of 0, of 3M, below the least the kernel names;
  * init_size 0; a kernel that unpacks past RAM or past the address
- * space), a digest that is not the index's, an initrd the kernel
+ * space), a digest that is not the index's (for that, before the
+ * magic is read or an initrd placed), an initrd the kernel
  * would unpack over, one above where it allows, one larger than the
  * room above the kernel or than RAM (by size, unread), one that is a
  * device, and a command line longer than its slot.  Taken: the right
@@ -519,6 +520,32 @@ main(void)
 	    "and gets no record");
 
 	/*
+	 * The digest is held before the header is read: a file that is
+	 * neither the index's nor a bzImage is refused for its digest,
+	 * and one that is the index's but no bzImage for its magic.
+	 */
+	{
+		char	badhex[SHA256_HEX];
+		int	bad;
+
+		good(img);
+		wr16(img, SH_BOOT_FLAG, 0x1234);
+		sha256_hex(img, IMAGE_SIZE, badhex);
+		bad = image(img, IMAGE_SIZE);
+		CHECK(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE, hex) == -1 &&
+		    says("kernel: sha256") && says("is not the expected") &&
+		    !says("bad magic"),
+		    "load: a kernel neither the index's nor a bzImage is "
+		    "refused for its digest, before its magic is read");
+		CHECK(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE, badhex) ==
+		    -1 && says("bad magic") && !says("is not the expected") &&
+		    !says("sha256="),
+		    "load: a kernel that is the index's but no bzImage is "
+		    "refused for its magic, and gets no record");
+		(void)close(bad);
+	}
+
+	/*
 	 * An initrd is held the same way, to the digest the launcher
 	 * that opened and hashed it says: the kernel passes and is
 	 * recorded, the initrd is not.
@@ -526,7 +553,7 @@ main(void)
 	{
 		static uint8_t	rdbuf[4096];
 		char		rdhex[SHA256_HEX];
-		int		rdfd;
+		int		rdfd, low;
 
 		memset(rdbuf, 0xa5, sizeof(rdbuf));
 		sha256_hex(rdbuf, sizeof(rdbuf), rdhex);
@@ -540,6 +567,26 @@ main(void)
 		    says("is not the expected") && !says("initrd 4096 bytes"),
 		    "load: an initrd whose digest is not the launcher's is "
 		    "refused, and gets no record");
+		/*
+		 * Held before it is placed: under a kernel whose
+		 * initrd_addr_max leaves it no place, an initrd that is
+		 * not the launcher's is refused for its digest, and one
+		 * that is for its place, without a record.
+		 */
+		good(img);
+		wr32(img, SH_INITRD_MAX, (uint32_t)(4 << 20));
+		low = image(img, IMAGE_SIZE);
+		CHECK(load_held(&vm, low, rdfd,
+		    "0000000000000000000000000000000000000000000000000000000000000000")
+		    == -1 && says("initrd: sha256") && !says("does not fit"),
+		    "load: an initrd neither the launcher's nor placeable is "
+		    "refused for its digest");
+		CHECK(load_held(&vm, low, rdfd, rdhex) == -1 &&
+		    says("does not fit") && !says("initrd: sha256") &&
+		    !says("initrd 4096 bytes"),
+		    "load: an initrd that is the launcher's but not placeable "
+		    "is refused for its place, and gets no record");
+		(void)close(low);
 		(void)close(rdfd);
 	}
 	(void)close(fd);

@@ -479,8 +479,9 @@ int	arch_vm_init(struct vm *vm);
  * sha256 are said once it has passed every check, and the kernel's
  * digest must equal expect and the initrd's rd_expect (64 hex digits
  * each: the signed index's for the blob, the launcher's for files it
- * opened and hashed, or NULL for a file taken as it is) or nothing
- * boots.  Returns 0, or -1 with the reason said.
+ * opened and hashed, or NULL for a file taken as it is), held as
+ * soon as the file is read and before a byte of it is parsed, or
+ * nothing boots.  Returns 0, or -1 with the reason said.
  */
 int	arch_load_kernel(struct vm *vm, int kernel, int initrd,
 	    const char *cmdline, unsigned devs, const char *expect,

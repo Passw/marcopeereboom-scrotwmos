@@ -286,26 +286,33 @@ slurp(int fd, const char *what, size_t min, size_t max, size_t *len)
 }
 
 /*
- * The record of what was loaded — the file's length and digest —
- * said once it has passed every check, and held against the digest
- * expected of it when there is one: the signed index's for the blob,
- * the launcher's for a file it opened and hashed itself.  The bytes
- * that go into guest RAM are the bytes vouched for, or nothing
- * boots.  A refused file gets no line, so the record is complete
- * with the exit code.
+ * A file's digest, held against the one expected of it when there is
+ * one: the signed index's for the blob, the launcher's for a file it
+ * opened and hashed itself.  Held as soon as the file is read, before
+ * a byte of it is parsed, so a file that is not the one expected
+ * never reaches the header code.  hex gets the digest, for the record.
  */
 static int
-loaded(const char *what, const uint8_t *buf, size_t len, const char *expect)
+vouched(const char *what, const uint8_t *buf, size_t len, const char *expect,
+    char hex[SHA256_HEX])
 {
-	char	hex[SHA256_HEX];
-
 	sha256_hex(buf, len, hex);
 	if (expect != NULL && strcmp(hex, expect) != 0) {
 		warnx("%s: sha256 %s is not the expected %s", what, hex, expect);
 		return (-1);
 	}
-	warnx("%s %zu bytes sha256=%s", what, len, hex);
 	return (0);
+}
+
+/*
+ * The record of what was loaded, the file's length and digest, said
+ * once it has passed every check.  A refused file gets no line, so
+ * the record is complete with the exit code.
+ */
+static void
+loaded(const char *what, size_t len, const char *hex)
+{
+	warnx("%s %zu bytes sha256=%s", what, len, hex);
 }
 
 /*
@@ -387,6 +394,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	uint32_t	 align;
 	uint8_t		 sects;
 	int		 n, nprt;
+	char		 hex[SHA256_HEX];
 
 	/* The command line first: it depends on nothing in the image. */
 	n = snprintf((char *)vm->ram + CMDLINE_GPA, CMDLINE_MAX, "%s", cmdline);
@@ -402,6 +410,10 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	img = slurp(kernel, "kernel", SH_END, vm->ram_size, &img_len);
 	if (img == NULL)
 		return (-1);
+	if (vouched("kernel", img, img_len, expect, hex) != 0) {
+		free(img);
+		return (-1);
+	}
 
 	if (rd16(img, SH_BOOT_FLAG) != SH_BOOT_MAGIC ||
 	    rd32(img, SH_HEADER) != SH_HEADER_MAGIC) {
@@ -473,11 +485,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	if (KERNEL_GPA + plen > need)
 		need = KERNEL_GPA + plen;
 
-	/* Every check passed: the record, and for the blob the digest. */
-	if (loaded("kernel", img, img_len, expect) != 0) {
-		free(img);
-		return (-1);
-	}
+	loaded("kernel", img_len, hex);
 
 	/* Protected-mode kernel to 1M. */
 	memcpy(vm->ram + KERNEL_GPA, img + setup_len, plen);
@@ -506,6 +514,11 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 			free(img);
 			return (-1);
 		}
+		if (vouched("initrd", rd, rd_len, rd_expect, hex) != 0) {
+			free(rd);
+			free(img);
+			return (-1);
+		}
 		rd_gpa = place_initrd(vm, img, plen, rd_len);
 		if (rd_gpa == 0) {
 			warnx("initrd does not fit");
@@ -513,11 +526,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 			free(img);
 			return (-1);
 		}
-		if (loaded("initrd", rd, rd_len, rd_expect) != 0) {
-			free(rd);
-			free(img);
-			return (-1);
-		}
+		loaded("initrd", rd_len, hex);
 		memcpy(vm->ram + rd_gpa, rd, rd_len);
 		free(rd);
 	}
