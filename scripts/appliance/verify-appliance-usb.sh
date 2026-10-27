@@ -824,6 +824,11 @@ boot_world() {
 		    _rg=1
 		if [ "$_ss" = rescue ] && [ "$_rg" = 0 ]; then
 			_why="the rescue session was not given its power"
+		elif [ "$_ss" = rescue ] && ! tr -d '\r' < "$_log" |
+		    grep -aq "rescue: dom0's tree at /scrotwmos, the world's VM kernels in it"; then
+			# The kernel store, a submount of the tree: swmtool
+			# place boots the backup VM from it in rescue.
+			_why="rescue's /scrotwmos has no VM kernels"
 		elif [ "$_ss" != rescue ] && [ "$_rg" = 1 ]; then
 			_why="a session not rescue was given rescue's power"
 		fi

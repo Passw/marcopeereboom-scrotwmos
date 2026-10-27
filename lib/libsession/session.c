@@ -316,6 +316,8 @@ static int
 setup_rescue(void)
 {
 	char	tree[SESSION_PATH_MAX], why[SESSION_PATH_MAX];
+	char	exe[SESSION_PATH_MAX], old[SESSION_PATH_MAX];
+	ssize_t	n;
 
 	if (mount(OLD_ROOT "/dev", "/dev", NULL, MS_BIND | MS_REC, NULL) != 0) {
 		warn("rescue: bind /dev");
@@ -342,13 +344,29 @@ setup_rescue(void)
 		warn("rescue: its own /mnt");
 		return (-1);
 	}
-	if (session_launcher_tree(tree, sizeof(tree), NULL, why,
-	    sizeof(why)) != 0)
+	/*
+	 * dom0's tree, its submounts with it: the world's kernel store is
+	 * mounted read-only over its build/, and swmtool place boots the
+	 * backup VM from there (backup_vm_start_tree).
+	 */
+	(void)strlcpy(why, "the launcher's path too long", sizeof(why));
+	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0 ||
+	    (size_t)n >= sizeof(exe) - 1)
+		warnx("rescue: dom0's tree: the launcher's path not resolved");
+	else if ((exe[n] = '\0', snprintf(old, sizeof(old), OLD_ROOT "%s",
+	    exe)) >= (int)sizeof(old) || session_launcher_tree_root(old, tree,
+	    sizeof(tree), NULL, why, sizeof(why)) != 0)
 		warnx("rescue: dom0's tree: %s", why);
-	else if (mount(tree, SESSION_TREE_ROOT, NULL, MS_BIND, NULL) != 0 ||
-	    mount(NULL, SESSION_TREE_ROOT, NULL, MS_BIND | MS_REMOUNT |
-	    MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) != 0)
+	else if (mount(tree, SESSION_TREE_ROOT, NULL, MS_BIND | MS_REC,
+	    NULL) != 0 || mount(NULL, SESSION_TREE_ROOT, NULL, MS_BIND |
+	    MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) != 0)
 		warn("rescue: dom0's tree at " SESSION_TREE_ROOT);
+	else if (access(SESSION_TREE_ROOT "/build/kernel/index", R_OK) == 0)
+		warnx("rescue: dom0's tree at " SESSION_TREE_ROOT ", the "
+		    "world's VM kernels in it");
+	else
+		warnx("rescue: dom0's tree at " SESSION_TREE_ROOT ", but no "
+		    "VM kernels in it: swmtool place cannot boot the backup VM");
 	return (0);
 }
 
