@@ -56,6 +56,9 @@
 #include "lib/libcompat/strl.h"
 
 #define HD_DISK		"/dev/vda"	/* the record's, across boots */
+#define HD_SLOT		512		/* a blob's: the record's, the note's */
+#define HD_REC_AT	0
+#define HD_NOTE_AT	HD_SLOT
 #define HD_DIR		"/tmp/gpu"
 #define HD_MAGIC	"SWMGPUR1"
 #define HD_RUN_S	900		/* the cycles, at most */
@@ -112,14 +115,19 @@ hd_rom(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
 	return (gpu_rom_rec_read(dirfd, master, id, rec));
 }
 
-/* The note, sealed and written into the test world's directory. */
+static int	slot_out(off_t, const char *, const uint8_t *, size_t);
+
+/*
+ * The note, sealed and written into the test world's directory, and onto
+ * the disk for the next boot's first probe.
+ */
 static void
 hd_note(const struct gpu_rom_note *note)
 {
 	uint8_t	blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN];
 	char	name[KEYS_BLOB_NAME_LEN + 1];
 	size_t	n;
-	int	fd;
+	int	fd, ok;
 
 	if ((n = gpu_rom_note_seal(master, note, name, blob,
 	    sizeof(blob))) == 0 || (fd = openat(dirfd, name, O_WRONLY |
@@ -127,9 +135,10 @@ hd_note(const struct gpu_rom_note *note)
 		printf("handoffinit: note FAIL\n");
 		return;
 	}
-	n = write(fd, blob, n) == (ssize_t)n;
+	ok = write(fd, blob, n) == (ssize_t)n;
 	(void)close(fd);
-	printf("handoffinit: note %s %s%s\n", n ? "written" : "FAIL",
+	ok = ok && slot_out(HD_NOTE_AT, name, blob, n) == 0;
+	printf("handoffinit: note %s %s%s\n", ok ? "written" : "FAIL",
 	    note->session, note->changed ? " changed" : "");
 }
 
@@ -139,7 +148,8 @@ hd_note_drop(const struct gpu_rom_id *id)
 	char	name[KEYS_BLOB_NAME_LEN + 1];
 
 	if (gpu_rom_note_name(master, id, name) == 0 &&
-	    unlinkat(dirfd, name, 0) == 0)
+	    unlinkat(dirfd, name, 0) == 0 &&
+	    slot_out(HD_NOTE_AT, NULL, NULL, 0) == 0)
 		printf("handoffinit: note removed\n");
 	else
 		printf("handoffinit: note FAIL not removed\n");
@@ -250,18 +260,18 @@ end:
 	return (g);
 }
 
-/* The record on the disk, if any, into the directory: its name. */
+/* The blob in the disk's slot at off, if any, into the directory. */
 static void
-record_in(void)
+slot_in(off_t off, const char *what)
 {
-	uint8_t		buf[512];
+	uint8_t		buf[HD_SLOT];
 	char		name[KEYS_BLOB_NAME_LEN + 1];
 	uint32_t	len;
 	int		fd, out;
 
 	if ((fd = open(HD_DISK, O_RDONLY | O_CLOEXEC)) < 0 ||
-	    read(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
-		printf("handoffinit: record none (no disk)\n");
+	    pread(fd, buf, sizeof(buf), off) != (ssize_t)sizeof(buf)) {
+		printf("handoffinit: %s none (no disk)\n", what);
 		if (fd >= 0)
 			(void)close(fd);
 		return;
@@ -269,25 +279,53 @@ record_in(void)
 	(void)close(fd);
 	memcpy(&len, buf + 8, sizeof(len));
 	if (memcmp(buf, HD_MAGIC, 8) != 0 || len > sizeof(buf) - 32) {
-		printf("handoffinit: record none\n");
+		printf("handoffinit: %s none\n", what);
 		return;
 	}
 	memcpy(name, buf + 12, KEYS_BLOB_NAME_LEN);
 	name[KEYS_BLOB_NAME_LEN] = '\0';
 	if (strspn(name, "0123456789abcdef") != KEYS_BLOB_NAME_LEN) {
-		printf("handoffinit: record FAIL: a name not a blob's\n");
+		printf("handoffinit: %s FAIL: a name not a blob's\n", what);
 		return;
 	}
 	if ((out = openat(dirfd, name, O_WRONLY | O_CREAT | O_TRUNC |
 	    O_CLOEXEC, 0600)) < 0 || write(out, buf + 32, len) !=
 	    (ssize_t)len) {
-		printf("handoffinit: record FAIL: %s\n", strerror(errno));
+		printf("handoffinit: %s FAIL: %s\n", what, strerror(errno));
 		if (out >= 0)
 			(void)close(out);
 		return;
 	}
 	(void)close(out);
-	printf("handoffinit: record read %s\n", name);
+	printf("handoffinit: %s read %s\n", what, name);
+}
+
+/*
+ * The blob named name, len bytes, into the disk's slot at off, synced;
+ * with no name the slot emptied.  0, or -1.
+ */
+static int
+slot_out(off_t off, const char *name, const uint8_t *blob, size_t len)
+{
+	uint8_t		buf[HD_SLOT];
+	uint32_t	l = (uint32_t)len;
+	int		fd, ok;
+
+	memset(buf, 0, sizeof(buf));
+	if (name != NULL) {
+		if (len > sizeof(buf) - 32)
+			return (-1);
+		memcpy(buf, HD_MAGIC, 8);
+		memcpy(buf + 8, &l, sizeof(l));
+		memcpy(buf + 12, name, KEYS_BLOB_NAME_LEN);
+		memcpy(buf + 32, blob, len);
+	}
+	if ((fd = open(HD_DISK, O_WRONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	ok = pwrite(fd, buf, sizeof(buf), off) == (ssize_t)sizeof(buf) &&
+	    fsync(fd) == 0;
+	(void)close(fd);
+	return (ok ? 0 : -1);
 }
 
 /*
@@ -301,8 +339,7 @@ hd_record(const struct gpu_rom_rec *rec)
 	uint8_t		buf[512];
 	char		name[KEYS_BLOB_NAME_LEN + 1];
 	size_t		len;
-	uint32_t	l;
-	int		fd, out;
+	int		out;
 
 	memset(buf, 0, sizeof(buf));
 	if ((len = gpu_rom_rec_seal(master, rec, name, buf + 32,
@@ -319,19 +356,10 @@ hd_record(const struct gpu_rom_rec *rec)
 		return (-1);
 	}
 	(void)close(out);
-	memcpy(buf, HD_MAGIC, 8);
-	l = (uint32_t)len;
-	memcpy(buf + 8, &l, sizeof(l));
-	memcpy(buf + 12, name, KEYS_BLOB_NAME_LEN);
-	if ((fd = open(HD_DISK, O_WRONLY | O_CLOEXEC)) < 0 ||
-	    write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf) ||
-	    fsync(fd) != 0) {
+	if (slot_out(HD_REC_AT, name, buf + 32, len) != 0) {
 		printf("handoffinit: record FAIL: %s\n", strerror(errno));
-		if (fd >= 0)
-			(void)close(fd);
 		return (-1);
 	}
-	(void)close(fd);
 	printf("handoffinit: record written %s src %s len %llu watched %llu "
 	    "sha %02x%02x%02x%02x%02x%02x%02x%02x\n", name,
 	    gpu_rom_src_words(rec->src), (unsigned long long)rec->len,
@@ -388,8 +416,10 @@ main(void)
 	(void)mkdir(HD_DIR, 0700);
 	if ((dirfd = open(HD_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		printf("handoffinit: FAIL %s: %s\n", HD_DIR, strerror(errno));
-	else
-		record_in();
+	else {
+		slot_in(HD_REC_AT, "record");
+		slot_in(HD_NOTE_AT, "note");
+	}
 
 	printf("handoffinit: held %d\n", device_gpu_hold("/sys",
 	    "/proc/iomem", "/proc/cmdline"));

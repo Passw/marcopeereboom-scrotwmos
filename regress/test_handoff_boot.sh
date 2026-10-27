@@ -65,7 +65,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=48
+PLAN=47
 
 [ $# -eq 3 ] || { echo "usage: test_handoff_boot.sh <nested dir>" \
     "<out dir> <build dir>" >&2; exit 1; }
@@ -296,6 +296,7 @@ else
 fi
 hasnt guest "handoffinit: note removed" "guest: its note kept this boot"
 
+has after "handoffinit: note read" "after: the guest's note kept on the disk"
 has after "the ROM: approved" "after: the next boot's probe matches"
 has after "handoffinit: note removed" "after: its note removed"
 has after "handoffinit: gpu $GPU hand 5 why 0 " "after: \"ready\""
