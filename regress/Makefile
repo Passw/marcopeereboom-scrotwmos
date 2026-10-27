@@ -2678,14 +2678,14 @@ $(NP)/base.qcow2: $(NP)/alpine.qcow2 netplace.user-data
 netplace-vm: $(NP)/base.qcow2
 
 # TM_DAYS (92), TM_STEP_S (0) and TM_SEED (1) through the environment.
-check-months: $(B)/test_months
+check-months: $(B)/test_months swmtool-test
 	@echo "=== Running test_months ==="
 	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 TM_DAYS=$${TM_DAYS:-92} \
 	    TM_STEP_S=$${TM_STEP_S:-0} TM_SEED=$${TM_SEED:-1} $(B)/test_months \
 	    $(abspath ..)
 
 check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
-    $(NP)/base.qcow2
+    $(NP)/base.qcow2 swmtool-test swmtool-nokey
 	@echo "=== Running test_backup_vm ==="
 	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
 	    $(abspath ..)
@@ -2798,7 +2798,7 @@ $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../install
 # serial console driver, the RAM scan, the stub-way key reader, and the
 # time travel suite.
 appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
-    $(B)/ppm_region $(B)/test_travel
+    $(B)/ppm_region $(B)/test_travel swmtool-test
 
 # Time travel on the installed box, through its points and a USB backup
 # place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy

@@ -3331,6 +3331,7 @@ struct place_at {
 	const char	*tap, *ip;
 	char		*user, *pass;	/* SMB's, cred_keep's */
 	size_t		 ulen, plen;
+	const char	*vmlog;		/* the VM's console: --vmlog, or none */
 };
 struct add_in {
 	const char	*store, *xbps, *repo;
@@ -4664,11 +4665,11 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		return (-1);
 	/*
 	 * The VM's console is its kernel's and its agent's, not the user's:
-	 * every refusal comes back over its bus.  SWM_VMLOG keeps it.
+	 * every refusal comes back over its bus.  A test's --vmlog keeps it.
 	 */
-	log = getenv("SWM_VMLOG") != NULL ? open(getenv("SWM_VMLOG"),
-	    O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600) :
-	    open("/dev/null", O_WRONLY | O_CLOEXEC);
+	log = at->vmlog != NULL ? open(at->vmlog, O_WRONLY | O_CREAT |
+	    O_APPEND | O_CLOEXEC, 0600) : open("/dev/null", O_WRONLY |
+	    O_CLOEXEC);
 	rc = backup_vm_start_tree_net(vm, tree, *dfd, -1, log, nfd,
 	    nfd >= 0 ? at->ip : NULL, err, sizeof(err));
 	if (log >= 0)
@@ -5262,16 +5263,19 @@ cmd_place(int argc, char **argv)
 	struct place_at	 at;
 	char		 dev[UPGRADE_DEV_MAX], top[PATH_MAX], *user, *pass;
 	const char	*passfile = NULL, *esp = NULL, *store = NULL, *efi;
-	const char	*verb, *tree, *tap = NULL, *ip = NULL, *acct = NULL;
+	const char	*verb, *tap = NULL, *ip = NULL, *acct = NULL;
+	const char	*tree = SESSION_TREE_ROOT, *vmlog = NULL;
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
-	int		 i, n, rc = 1;
+	int		 i, n, test = 0, rc = 1;
 
 	if (argc < 2) {
 		usage_place();
 		return (2);
 	}
 	verb = argv[1];
+	/* --tree and --vmlog, a test's: a TEST-key build's alone. */
+	(void)appliance_release_key(&test);
 	for (i = 2; i + 1 < argc && argv[i][0] == '-'; i++)
 		if (strcmp(argv[i], "--passwords") == 0)
 			passfile = argv[++i];
@@ -5285,6 +5289,10 @@ cmd_place(int argc, char **argv)
 			ip = argv[++i];
 		else if (strcmp(argv[i], "--account") == 0)
 			acct = argv[++i];
+		else if (strcmp(argv[i], "--tree") == 0 && test)
+			tree = argv[++i];
+		else if (strcmp(argv[i], "--vmlog") == 0 && test)
+			vmlog = argv[++i];
 		else
 			break;
 	memset(&at, 0, sizeof(at));
@@ -5313,14 +5321,13 @@ cmd_place(int argc, char **argv)
 		warnx("must run as root (the place's disk, the store)");
 		return (1);
 	}
-	tree = getenv("SWM_TREE") != NULL ? getenv("SWM_TREE") :
-	    SESSION_TREE_ROOT;
 	/* The place: init's after the world, list's first, open's after HOUR. */
 	if (strcmp(verb, "show") != 0) {
 		n = strcmp(verb, "init") == 0 || strcmp(verb, "open") == 0 ?
 		    i + 1 : i;
 		if (place_at_parse(&at, argv[n], argv[n + 1], tap, ip) != 0)
 			goto out;
+		at.vmlog = vmlog;
 		if (at.kind != KEYS_PLACE_SMB && acct != NULL) {
 			warnx("place: --account is an SMB share's");
 			goto out;

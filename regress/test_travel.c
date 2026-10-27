@@ -474,15 +474,14 @@ place_init(void)
 	struct disk		 d;
 	char			 pr[PATH_MAX + 32], out[PATH_MAX + 32];
 	char			 pl[64], st[PATH_MAX + 64], efi[PATH_MAX + 64];
-	char			 tr[PATH_MAX + 32], vl[PATH_MAX + 64];
+	char			 vl[PATH_MAX + 64];
 	int			 fd, rc = -1;
 
 	(void)snprintf(pr, sizeof(pr), "%s/place.proto", w);
 	(void)snprintf(out, sizeof(out), "%s/place-init.out", outdir);
 	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
 	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
-	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
-	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
 	if ((fd = open(pr, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0 ||
 	    write(fd, proto, sizeof(proto) - 1) != sizeof(proto) - 1 ||
 	    close(fd) != 0 ||
@@ -497,9 +496,10 @@ place_init(void)
 		return (-1);
 	if (attach(place, 0, pl, sizeof(pl)) == 0) {
 		rc = cmd((const char *[]){ swmtool, "place", "init",
-		    "--passwords", pwf, "--esp", d.esp, WORLD, pl, "backups",
-		    NULL }, (const char *[]){ st, efi, tr, vl, NULL }, out,
-		    CMD_S) == 0 && has(out, "place: made at usb:") ? 0 : -1;
+		    "--tree", tree, "--vmlog", vl, "--passwords", pwf, "--esp",
+		    d.esp, WORLD, pl, "backups", NULL }, (const char *[]){ st,
+		    efi, NULL }, out, CMD_S) == 0 && has(out,
+		    "place: made at usb:") ? 0 : -1;
 		detach(pl);
 	}
 	disk_close(&d);
@@ -581,22 +581,21 @@ place_init_nfs(void)
 {
 	struct disk	 d;
 	char		 out[PATH_MAX + 32], st[PATH_MAX + 64];
-	char		 efi[PATH_MAX + 64], tr[PATH_MAX + 32];
+	char		 efi[PATH_MAX + 64];
 	char		 vl[PATH_MAX + 64];
 	int		 rc;
 
 	(void)snprintf(out, sizeof(out), "%s/place-init-nfs.out", outdir);
 	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
 	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
-	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
-	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
 	if (disk_open(&d, 1, 0, out) != 0)
 		return (-1);
-	rc = cmd((const char *[]){ swmtool, "place", "init", "--passwords",
-	    pwf, "--esp", d.esp, "--tap", NETPLACE_TAP2, "--ip", NETPLACE_IP2,
-	    WORLD, NFS_ADDR, NFS_PATH, NULL }, (const char *[]){ st, efi, tr,
-	    vl, NULL }, out, CMD_S) == 0 && has(out, "place: made at nfs:") ?
-	    0 : -1;
+	rc = cmd((const char *[]){ swmtool, "place", "init", "--tree", tree,
+	    "--vmlog", vl, "--passwords", pwf, "--esp", d.esp, "--tap",
+	    NETPLACE_TAP2, "--ip", NETPLACE_IP2, WORLD, NFS_ADDR, NFS_PATH,
+	    NULL }, (const char *[]){ st, efi, NULL }, out, CMD_S) == 0 &&
+	    has(out, "place: made at nfs:") ? 0 : -1;
 	disk_close(&d);
 	return (rc);
 }
@@ -606,25 +605,24 @@ static int
 place_read_nfs(const char *h, char **text)
 {
 	char	out[PATH_MAX + 32], st[PATH_MAX + 32];
-	char	tr[PATH_MAX + 32], vl[PATH_MAX + 64], tl[PATH_MAX];
+	char	vl[PATH_MAX + 64], tl[PATH_MAX];
 	int	rc;
 
 	*text = NULL;
 	(void)snprintf(out, sizeof(out), "%s/place-read-nfs-%s.out", outdir,
 	    h);
 	(void)snprintf(st, sizeof(st), "%s/store", w);
-	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
-	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
 	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", WORLD);
-	rc = cmd((const char *[]){ swmtool, "place", "open", "--passwords",
-	    pwf, "--store", st, "--tap", NETPLACE_TAP2, "--ip", NETPLACE_IP2,
-	    h, NFS_ADDR, NFS_PATH, WORLD, NULL }, (const char *[]){ tr, vl,
-	    NULL }, out, CMD_S);
+	rc = cmd((const char *[]){ swmtool, "place", "open", "--tree", tree,
+	    "--vmlog", vl, "--passwords", pwf, "--store", st, "--tap",
+	    NETPLACE_TAP2, "--ip", NETPLACE_IP2, h, NFS_ADDR, NFS_PATH, WORLD,
+	    NULL }, NULL, out, CMD_S);
 	if (rc == 0) {
 		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
 		(void)cmd((const char *[]){ swmtool, "close", WORLD, NULL },
-		    (const char *[]){ tr, NULL }, NULL, CMD_S);
+		    NULL, NULL, CMD_S);
 		return (*text != NULL ? 0 : -1);
 	}
 	return (has(out, "no copy of") ? 1 : -1);
@@ -780,25 +778,24 @@ place_read_at(const char *image, const char *path, const char *user,
     const char *pw, const char *h, char **text)
 {
 	char	pl[64], out[PATH_MAX + 32], st[PATH_MAX + 32];
-	char	tr[PATH_MAX + 32], vl[PATH_MAX + 64], tl[PATH_MAX];
+	char	vl[PATH_MAX + 64], tl[PATH_MAX];
 	int	rc;
 
 	*text = NULL;
 	(void)snprintf(out, sizeof(out), "%s/place-read-%s.out", outdir, h);
 	(void)snprintf(st, sizeof(st), "%s/store", w);
-	(void)snprintf(tr, sizeof(tr), "SWM_TREE=%s", tree);
-	(void)snprintf(vl, sizeof(vl), "SWM_VMLOG=%s/vm.log", w);
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
 	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", user);
 	if (attach(image, 0, pl, sizeof(pl)) != 0)
 		return (-1);
-	rc = cmd((const char *[]){ swmtool, "place", "open", "--passwords",
-	    pw, "--store", st, h, pl, path, user, NULL },
-	    (const char *[]){ tr, vl, NULL }, out, CMD_S);
+	rc = cmd((const char *[]){ swmtool, "place", "open", "--tree", tree,
+	    "--vmlog", vl, "--passwords", pw, "--store", st, h, pl, path, user,
+	    NULL }, NULL, out, CMD_S);
 	if (rc == 0) {
 		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
 		(void)cmd((const char *[]){ swmtool, "close", user, NULL },
-		    (const char *[]){ tr, NULL }, NULL, CMD_S);
+		    NULL, NULL, CMD_S);
 		rc = *text != NULL ? 0 : -1;
 	} else
 		rc = has(out, "no copy of") ? 1 : -1;
@@ -1145,8 +1142,9 @@ main(int argc, char *argv[])
 	    tree);
 	(void)snprintf(keys_open, sizeof(keys_open),
 	    "%s/build/regress/keys_open_disk", tree);
-	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
-	    tree);
+	/* swmtool built with the TEST key: its --tree and --vmlog. */
+	(void)snprintf(swmtool, sizeof(swmtool),
+	    "%s/build/regress/swmtool-test", tree);
 	if (geteuid() != 0 || pass1 == NULL || pass3 == NULL ||
 	    pass4 == NULL || access(img, R_OK | W_OK) != 0 ||
 	    access(driver, X_OK) != 0 || access(keys_open, X_OK) != 0 ||

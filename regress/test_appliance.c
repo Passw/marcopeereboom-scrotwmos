@@ -3558,7 +3558,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 
 /*
  * swmtool place init and show (doc/design-timemachine-place.md), the
- * backup VM booted from this tree (SWM_TREE) on an XFS image standing
+ * backup VM booted from this tree (--tree) on an XFS image standing
  * for a USB disk, a backups directory on it: the world has none, the
  * installer's; init makes it there and show says where; init again is
  * refused, the world has one; with the world's record gone (a
@@ -3574,7 +3574,7 @@ place_legs(const char *espdev, const char *pf,
 	char	name[KEYS_BLOB_NAME_LEN + 1];
 	char	*mk[] = { (char *)"mkfs.xfs", (char *)"-q", (char *)"-m",
 	    (char *)"reflink=1", (char *)"-p", proto, img, NULL };
-	char	*av[12];
+	char	*av[16];
 	int	fd, ok;
 
 	if (access("/dev/kvm", R_OK | W_OK) != 0) {
@@ -3588,33 +3588,35 @@ place_legs(const char *espdev, const char *pf,
 	    0644);
 	if ((fd = open(img, O_CREAT | O_TRUNC | O_RDWR, 0600)) < 0 ||
 	    ftruncate(fd, 512LL << 20) != 0 || close(fd) != 0 ||
-	    run_log("lpm", NULL, NULL, mk) != 0 ||
-	    setenv("SWM_TREE", REGRESS_DIR "/..", 1) != 0 ||
-	    setenv("SWM_VMLOG", vlog, 1) != 0)
+	    run_log("lpm", NULL, NULL, mk) != 0)
 		return (-1);
 	av[0] = swmtool;
 	av[1] = (char *)"place";
 	av[2] = (char *)"show";
-	av[3] = w_esp;
-	av[4] = (char *)espdev;
-	av[5] = w_passwords;
-	av[6] = (char *)pf;
-	av[7] = (char *)users[0];
-	av[8] = NULL;
+	av[3] = (char *)"--tree";
+	av[4] = (char *)REGRESS_DIR "/..";
+	av[5] = (char *)"--vmlog";
+	av[6] = vlog;
+	av[7] = w_esp;
+	av[8] = (char *)espdev;
+	av[9] = w_passwords;
+	av[10] = (char *)pf;
+	av[11] = (char *)users[0];
+	av[12] = NULL;
 	ok = run_log("lp10", NULL, NULL, av) == 0 &&
 	    logged("lp10", "no place");
 	av[2] = (char *)"init";
-	av[8] = img;
-	av[9] = (char *)"backups";
-	av[10] = NULL;
+	av[12] = img;
+	av[13] = (char *)"backups";
+	av[14] = NULL;
 	ok = ok && run_log("lp11", NULL, NULL, av) == 0 &&
 	    logged("lp11", "place: made at usb:");
 	av[2] = (char *)"show";
-	av[8] = NULL;
+	av[12] = NULL;
 	ok = ok && run_log("lp12", NULL, NULL, av) == 0 &&
 	    logged("lp12", "usb:") && logged("lp12", "/backups");
 	av[2] = (char *)"init";
-	av[8] = img;
+	av[12] = img;
 	ok = ok && run_log("lp13", NULL, NULL, av) == 1 &&
 	    logged("lp13", "the world has a place");
 	/* A reinstall: the record gone, the place's header there. */

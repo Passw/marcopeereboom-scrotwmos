@@ -40,7 +40,8 @@
  * Root, KVM, device-mapper and mkfs.xfs, or SKIP.  In a scratch directory
  * beside this binary.
  *
- * usage: test_place_tool tree (its swm-vmm, backup blob and swmtool)
+ * usage: test_place_tool tree (its swm-vmm and backup blob; swmtool-test
+ * beside this binary)
  */
 
 #ifndef _GNU_SOURCE
@@ -51,6 +52,7 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
 #include "regress/netplace.h"
 
 #include <sys/mount.h>
@@ -86,6 +88,8 @@ check(int ok, const char *what)
 #define PLACE_SIZE	(1024LL * MIB)
 #define HOUR		"20261025T09Z"
 #define RMAX		256
+/* swmtool-test's: the VM booted from this tree, its console kept. */
+#define PLACE_T		"--tree", tree, "--vmlog", vmlog
 
 static const char	*tree;
 static char	dir[PATH_MAX], place[2 * PATH_MAX], home[2 * PATH_MAX];
@@ -378,6 +382,31 @@ spoil(void)
 }
 
 /*
+ * The test's knobs are options, never the environment: swmtool-nokey
+ * refuses --tree as a bad command line (2); SWM_TREE naming this tree
+ * leaves swmtool-test on rescue's /scrotwmos.  0, or -1.
+ */
+static int
+knobs(void)
+{
+	char	nokey[2 * PATH_MAX];
+	int	rc;
+
+	(void)snprintf(nokey, sizeof(nokey), "%.*s-nokey",
+	    (int)(strlen(swmtool) - strlen("-test")), swmtool);
+	if (run((const char *[]){ nokey, "place", "list", PLACE_T,
+	    "--passwords", pf, place, "backups", "marco", NULL }, out) != 2)
+		return (-1);
+	if (setenv("SWM_TREE", tree, 1) != 0)
+		return (-1);
+	rc = run((const char *[]){ swmtool, "place", "list", "--passwords", pf,
+	    place, "backups", "marco", NULL }, out);
+	(void)unsetenv("SWM_TREE");
+	return (rc == 1 && logged(out, "no swm-vmm in " SESSION_TREE_ROOT) ?
+	    0 : -1);
+}
+
+/*
  * swmtool's legs in a mount namespace of their own, /mnt a tmpfs of its
  * own (as rescue has it): the failed legs' bits.
  */
@@ -392,14 +421,15 @@ legs(void)
 	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/mnt", "tmpfs",
 	    MS_NOSUID, "mode=0755") != 0)
 		return (0xff);
-	if (run((const char *[]){ swmtool, "place", "list", "--passwords", pf,
-	    place, "backups", "marco", NULL }, out) != 0 ||
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--passwords", pf, place, "backups", "marco", NULL }, out) != 0 ||
 	    !logged(out, HOUR))
 		bad |= 1 << 0;
 	(void)snprintf(oout, sizeof(oout), "%s.open", out);
-	if (run((const char *[]){ swmtool, "place", "open", "--passwords", pf,
-	    "--store", store, HOUR, place, "backups", "marco", NULL }, oout) !=
-	    0 || !logged("/mnt/marco/place/hello", "the home at nine") ||
+	if (run((const char *[]){ swmtool, "place", "open", PLACE_T,
+	    "--passwords", pf, "--store", store, HOUR, place, "backups",
+	    "marco", NULL }, oout) != 0 ||
+	    !logged("/mnt/marco/place/hello", "the home at nine") ||
 	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||
 	    errno != EROFS)
 		bad |= 1 << 1;
@@ -414,12 +444,12 @@ legs(void)
 	    stat("/mnt/marco", &sb) == 0 || run((const char *[]){ "sh", "-c",
 	    "ls \"$0\" | grep -q .", store, NULL }, NULL) == 0)
 		bad |= 1 << 3;
-	if (run((const char *[]){ swmtool, "place", "list", "--passwords",
-	    badpf, place, "backups", "marco", NULL }, out) != 1 ||
-	    !logged(out, "does not open with this password") ||
-	    run((const char *[]){ swmtool, "place", "open", "--passwords", pf,
-	    "--store", store, "20261025T10Z", place, "backups", "marco",
-	    NULL }, out) != 1 ||
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--passwords", badpf, place, "backups", "marco", NULL }, out) !=
+	    1 || !logged(out, "does not open with this password") ||
+	    run((const char *[]){ swmtool, "place", "open", PLACE_T,
+	    "--passwords", pf, "--store", store, "20261025T10Z", place,
+	    "backups", "marco", NULL }, out) != 1 ||
 	    !logged(out, "no copy of") || stat("/mnt/marco", &sb) == 0)
 		bad |= 1 << 4;
 	/* A store with no room for the copy: refused, nothing written. */
@@ -429,7 +459,7 @@ legs(void)
 		(void)snprintf(small, sizeof(small), "%s/small", dir);
 		if (mkdir(small, 0700) != 0 || mount("tmpfs", small, "tmpfs",
 		    0, "size=4m") != 0 ||
-		    run((const char *[]){ swmtool, "place", "open",
+		    run((const char *[]){ swmtool, "place", "open", PLACE_T,
 		    "--passwords", pf, "--store", small, HOUR, place,
 		    "backups", "marco", NULL }, out) != 1 ||
 		    !logged(out, "the store has no room") ||
@@ -456,6 +486,10 @@ net_argv(const char **av, const char *verb, int kind, const char *account,
 	av[n++] = swmtool;
 	av[n++] = "place";
 	av[n++] = verb;
+	av[n++] = "--tree";
+	av[n++] = tree;
+	av[n++] = "--vmlog";
+	av[n++] = vmlog;
 	av[n++] = "--passwords";
 	av[n++] = pf;
 	if (strcmp(verb, "open") == 0) {
@@ -540,7 +574,7 @@ main(int argc, char **argv)
 	};
 	struct netplace	 np = { .pid = -1 };
 	int		 kind, k;
-	char		 self[PATH_MAX];
+	char		 self[PATH_MAX], *bin;
 	const char	*strict;
 	pid_t		 pid;
 	size_t		 i;
@@ -560,11 +594,11 @@ main(int argc, char **argv)
 		skipped++;
 		goto done;
 	}
-	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
-	    tree);
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
-	(void)snprintf(dir, sizeof(dir), "%s/place-tool.XXXXXX",
-	    dirname(self));
+	bin = dirname(self);
+	/* swmtool built with the TEST key, beside this test: its --tree. */
+	(void)snprintf(swmtool, sizeof(swmtool), "%s/swmtool-test", bin);
+	(void)snprintf(dir, sizeof(dir), "%s/place-tool.XXXXXX", bin);
 	if (mkdtemp(dir) == NULL) {
 		perror("mkdtemp");
 		return (1);
@@ -580,8 +614,7 @@ main(int argc, char **argv)
 	(void)snprintf(acctf, sizeof(acctf), "%s/acctf", dir);
 	(void)snprintf(badacctf, sizeof(badacctf), "%s/badacctf", dir);
 	memset(homekey, 0x6b, sizeof(homekey));
-	if (setenv("SWM_TREE", tree, 1) != 0 ||
-	    setenv("SWM_VMLOG", vmlog, 1) != 0 || mkdir(store, 0700) != 0 ||
+	if (mkdir(store, 0700) != 0 ||
 	    put(pf, "marco pw\n", 0600) != 0 ||
 	    put(badpf, "marco nope\n", 0600) != 0 ||
 	    put(acctf, NETPLACE_SMB_USER " " NETPLACE_SMB_PASS "\n", 0600) !=
@@ -595,6 +628,8 @@ main(int argc, char **argv)
 	    "header, its manifest");
 	if (failures > 0)
 		goto clean;
+	check(knobs() == 0, "--tree and --vmlog: a TEST build's alone; the "
+	    "environment names no tree");
 	if ((pid = fork()) == 0)
 		_exit(legs());
 	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))

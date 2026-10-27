@@ -1331,9 +1331,9 @@ place_hours(const char *pf, char hours[][16], int max)
 	FILE	*fp;
 	int	n = 0;
 
-	if (run((const char *[]){ swmtool, "place", "list", "--passwords", pf,
-	    place, "", USER, NULL }, out) != 0 || (fp = fopen(out, "r")) ==
-	    NULL)
+	if (run((const char *[]){ swmtool, "place", "list", "--tree", tree,
+	    "--vmlog", vmlog, "--passwords", pf, place, "", USER, NULL },
+	    out) != 0 || (fp = fopen(out, "r")) == NULL)
 		return (-1);
 	while (fgets(line, sizeof(line), fp) != NULL && n < max) {
 		char	*p = line;
@@ -1400,7 +1400,8 @@ restores(int last)
 		isbad = phys_bad[i];
 		(void)snprintf(ofile, sizeof(ofile), "%s.%d", out, i);
 		opened = run((const char *[]){ swmtool, "place", "open",
-		    "--passwords", last >= 70 * 24 + 9 ? pwf : oldpwf,
+		    "--tree", tree, "--vmlog", vmlog, "--passwords",
+		    last >= 70 * 24 + 9 ? pwf : oldpwf,
 		    "--store", rstore, hours[i], place, "", USER, NULL },
 		    ofile) == 0;
 		if (opened) {
@@ -1644,8 +1645,9 @@ main(int argc, char **argv)
 	(void)snprintf(oldpwf, sizeof(oldpwf), "%s/oldpw", dir);
 	(void)snprintf(rstore, sizeof(rstore), "%s/rstore", dir);
 	(void)snprintf(out, sizeof(out), "%s/out", dir);
-	(void)snprintf(swmtool, sizeof(swmtool), "%s/build/installer/swmtool",
-	    tree);
+	/* swmtool built with the TEST key: its --tree and --vmlog. */
+	(void)snprintf(swmtool, sizeof(swmtool),
+	    "%s/build/regress/swmtool-test", tree);
 	(void)snprintf(node, sizeof(node), "/dev/tmon-home-%d", (int)getpid());
 	arc4random_buf(master, sizeof(master));
 	arc4random_buf(homekey, sizeof(homekey));
@@ -1653,8 +1655,6 @@ main(int argc, char **argv)
 	    mkdir(mnt, 0700) != 0 || mkdir(rstore, 0700) != 0 ||
 	    put(pwf, USER " " PASS2 "\n") != 0 ||
 	    put(oldpwf, USER " " PASS1 "\n") != 0 ||
-	    setenv("SWM_TREE", tree, 1) != 0 ||
-	    setenv("SWM_VMLOG", vmlog, 1) != 0 ||
 	    make_fs(simg, STORE_SIZE) != 0 || make_fs(place, PLACE_SIZE) != 0 ||
 	    (slfd = loop_on(simg, 0, sdev, sizeof(sdev))) < 0 ||
 	    mount(sdev, store, "xfs", 0, NULL) != 0) {
