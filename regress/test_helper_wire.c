@@ -1556,6 +1556,94 @@ test_tm(void)
 }
 
 /*
+ * TM_SET's answers the helper refuses, each alone, against a fake
+ * monitor: a bad magic; a reason longer than HELPER_ERR_MAX; a refusal
+ * with no reason; a reason cut short; no answer.  Each is -1, said.  A
+ * place's password past KEYS_SCREEN_PASS_MAX is refused here, nothing
+ * sent.  The monitor's own checks (handle_tm_set) need a monitor: the
+ * helper end is what this wire holds.
+ */
+static void
+test_tm_set_refused(void)
+{
+	static const struct {
+		uint32_t	 magic, status, errlen;
+		const char	*body;	/* what follows the reply */
+		const char	*why;
+	} rows[] = {
+		{ ~HELPER_MAGIC_RESP, 0, 0, "", "a bad answer from the monitor" },
+		{ HELPER_MAGIC_RESP, 1, HELPER_ERR_MAX + 1, "",
+		    "a bad answer from the monitor" },
+		{ HELPER_MAGIC_RESP, 1, 0, "", "the monitor refused" },
+		{ HELPER_MAGIC_RESP, 1, 20, "busy", "the monitor did not answer" },
+		{ 0, 0, 0, NULL, "the monitor did not answer" },
+	};
+	struct helper_resp	resp;
+	struct helper_cmd	cmd;
+	struct helper_tm_set	b;
+	char			err[HELPER_ERR_MAX + 1];
+	char			pass[KEYS_SCREEN_PASS_MAX + 2];
+	pid_t			pid;
+	size_t			i;
+	ssize_t			n;
+	int			sv[2], status, rv;
+
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.op != HELPER_OP_TM_SET ||
+			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+			    b.mode != HELPER_TM_OFF)
+				_exit(1);
+			if (rows[i].body == NULL)
+				_exit(0);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = rows[i].magic;
+			resp.pid = -1;
+			resp.status = rows[i].status;
+			resp.errlen = rows[i].errlen;
+			/* No body where the helper stops at the reply. */
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) || (rows[i].body[0] != '\0' &&
+			    write(sv[1], rows[i].body, strlen(rows[i].body)) !=
+			    (ssize_t)strlen(rows[i].body)))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_tm_set(HELPER_TM_OFF, 0, err, sizeof(err));
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the TM_SET request on the wire was malformed");
+		ASSERT(rv == -1, "TM_SET: a bad answer taken as done");
+		ASSERT_STR(err, rows[i].why, "TM_SET: the refusal said");
+	}
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	memset(pass, 'p', sizeof(pass) - 1);
+	pass[sizeof(pass) - 1] = '\0';
+	privsep_monitor_fd = sv[0];
+	rv = privsep_tm_place(0x810, pass, err, sizeof(err));
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	n = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT);
+	(void)close(sv[1]);
+	ASSERT(rv == -1 && n <= 0, "TM_SET PLACE: a password past the "
+	    "longest, sent");
+	ASSERT_STR(err, "no password, or one too long",
+	    "TM_SET PLACE: the long password's refusal said");
+	PASS("test_tm_set_refused");
+}
+
+/*
  * SLEEP against a fake monitor: the request is the bare command; a wake
  * is 0; a refusal is -1 with its words, read whole, so a second request
  * on the same stream finds its own answer; an errlen past the bound is
@@ -2108,6 +2196,7 @@ main(void)
 	test_net_status();
 	test_disk_status();
 	test_tm();
+	test_tm_set_refused();
 	test_battery();
 	test_fans();
 	test_fan_status();
