@@ -4139,10 +4139,11 @@ out:
 }
 
 /*
- * Rescue's root (its swmtool there, a package's) has the worlds' repo
- * beside it replaced by in's, the one this update installed from, so the
- * roots rescue makes take the same -- one lost or half made is laid anew.
- * Another root: nothing.  0, or -1 said.
+ * Rescue's root (its swmtool there, a package's) has the worlds' repo and
+ * the VM kernels beside it replaced by in's, the ones this update laid
+ * from, so the roots and kernel stores rescue makes take the same -- one
+ * lost or half made is laid anew.  Another root: nothing.  0, or -1
+ * said.
  */
 static int
 add_repo_refresh(struct add_in *in, const char *mnt)
@@ -4163,10 +4164,12 @@ add_repo_refresh(struct add_in *in, const char *mnt)
 		warn("%s", mnt);
 		return (-1);
 	}
-	rc = fill_repo_copy(fd, mnt, in->own, APPLIANCE_REPO_NAME);
+	rc = fill_repo_copy(fd, mnt, in->own, APPLIANCE_REPO_NAME) != 0 ||
+	    fill_repo_copy(fd, mnt, in->kernels, APPLIANCE_KERNELS_NAME) != 0 ?
+	    -1 : 0;
 	(void)close(fd);
 	if (rc == 0)
-		printf("swmtool: rescue repo: current\n");
+		printf("swmtool: rescue repo and kernels: current\n");
 	return (rc);
 }
 

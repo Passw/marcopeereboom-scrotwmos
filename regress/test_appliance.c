@@ -3649,24 +3649,30 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    root_standin(smnt, wm[2], roots[3]) == 0;
 	/*
 	 * Rescue's root as the packages leave it: its swmtool, and the
-	 * worlds' repo beside it, here stale (an old package): update
-	 * replaces it whole with the one it installed from.
+	 * worlds' repo and the VM kernels beside it, here stale (an old
+	 * package): update replaces each whole with the one it laid from.
 	 */
 	ok = ok && root_plant(smnt, wm[1], roots[2], APPLIANCE_TOOL_DIR "/"
 	    APPLIANCE_TOOL, "#!/bin/sh\n") == 0 && root_plant(smnt, wm[1],
 	    roots[2], APPLIANCE_REPO_DIR "/" APPLIANCE_REPO_NAME "/old.xbps",
+	    "old\n") == 0 && root_plant(smnt, wm[1], roots[2],
+	    APPLIANCE_REPO_DIR "/" APPLIANCE_KERNELS_NAME "/old.zst",
 	    "old\n") == 0;
 	puts_to(pf, "rescue rescue12\n", 0600);
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
 	    logged("lu2", "swmtool: package update complete\n") &&
 	    !logged_quiet("lu2", "xbps: done") &&
-	    logged("lu2", "swmtool: rescue repo: current\n") &&
+	    logged("lu2", "swmtool: rescue repo and kernels: current\n") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
 	    APPLIANCE_REPO_NAME "/x86_64-repodata", got, sizeof(got)) &&
 	    strcmp(got, "the test repo\n") == 0 &&
 	    !root_has(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
 	    APPLIANCE_REPO_NAME "/old.xbps") &&
+	    root_has(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
+	    APPLIANCE_KERNELS_NAME "/index.sig") &&
+	    !root_has(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
+	    APPLIANCE_KERNELS_NAME "/old.zst") &&
 	    !root_has(smnt, wm[1], roots[2], ".swmrepo") &&
 	    root_holds(smnt, wm[1], roots[2], "added", got, sizeof(got)) &&
 	    strcmp(got, UPDATED_R) == 0;
