@@ -52,11 +52,13 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/mon_tm.h"	/* TM_PLACE_BASE_MS */
 #include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
 #include "regress/netplace.h"
 
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -66,10 +68,12 @@
 #include <libgen.h>
 #include <limits.h>
 #include <sched.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static int	tests, failures, skipped;
@@ -279,6 +283,7 @@ copy_home(int kind)
 	struct keys_place	 p;
 	struct keys_manifest	 m;
 	struct runs		 ru;
+	struct timespec		 ts;
 	uint64_t		*rw = NULL, w, nch, i, k, lo, hi, n;
 	uint8_t			*hashes = NULL, *pt = NULL, *sealed = NULL;
 	char			 uuid[BACKUP_UUID_TEXT], err[256];
@@ -352,6 +357,10 @@ copy_home(int kind)
 	if (nfd >= 0)
 		(void)close(nfd);
 	(void)close(lfd);
+	/* Its end as the monitor sets a copy's: every job has one. */
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	vm.by_ms = tm_place_by((uint64_t)ts.tv_sec * 1000 +
+	    (uint64_t)ts.tv_nsec / 1000000, HOME_SIZE);
 	memset(&c, 0, sizeof(c));
 	(void)snprintf(c.name, sizeof(c.name), "%s", name);
 	c.size = HOME_SIZE;
@@ -412,6 +421,123 @@ spoil(void)
 	ok = run((const char *[]){ "umount", pm, NULL }, NULL) == 0 && ok;
 	(void)rmdir(pm);
 	return (ok ? 0 : -1);
+}
+
+/*
+ * This binary as a fake swm-vmm (argv[0] .../swm-vmm, a fake tree's): a
+ * VM that beats PROGRESS on its bus (7) each second and never answers,
+ * until the bus is gone.
+ */
+static int
+fake_vmm(void)
+{
+	struct backup_hdr	h;
+	uint64_t		w = 0;
+
+	for (;;) {
+		backup_hdr_set(&h, BACKUP_PROGRESS, sizeof(w));
+		if (send(7, &h, sizeof(h), MSG_NOSIGNAL) != sizeof(h) ||
+		    send(7, &w, sizeof(w), MSG_NOSIGNAL) != sizeof(w))
+			return (0);
+		(void)poll(NULL, 0, 1000);
+	}
+}
+
+/* The slow leg's bound: the job's end, then the message's 120 s, and some. */
+#define SLOW_S		((time_t)(TM_PLACE_BASE_MS / 1000 + 120 + 60))
+
+/*
+ * A VM that beats forever, booted from a fake tree (this binary its
+ * swm-vmm; the real tree's signed blob): place list ends of itself, said
+ * "took too long", after the job's end and before SLOW_S; killed at
+ * SLOW_S, it failed.  Its child's pid; slow_end's 0, or -1.
+ */
+static pid_t
+slow_start(const char *self, time_t *t0)
+{
+	char	f[3 * PATH_MAX], p[4 * PATH_MAX], sout[3 * PATH_MAX];
+	pid_t	pid;
+
+	(void)snprintf(f, sizeof(f), "%s/fake", dir);
+	(void)snprintf(sout, sizeof(sout), "%s.slow", out);
+	(void)snprintf(p, sizeof(p), "%s/bin", f);
+	if (mkdir(f, 0755) != 0 || mkdir(p, 0755) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/bin/swm-vmm", f);
+	if (symlink(self, p) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/kernel", f);
+	(void)snprintf(sout, sizeof(sout), "%s/kernel", tree);
+	if (symlink(sout, p) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/build", f);
+	(void)snprintf(sout, sizeof(sout), "%s/build", tree);
+	if (symlink(sout, p) != 0)
+		return (-1);
+	(void)snprintf(sout, sizeof(sout), "%s.slow", out);
+	*t0 = time(NULL);
+	/* swmtool itself the child, so a kill at SLOW_S ends its bus. */
+	if ((pid = fork()) == 0) {
+		int	fd;
+
+		if ((fd = open(sout, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0 ||
+		    dup2(fd, 1) < 0 || dup2(fd, 2) < 0)
+			_exit(127);
+		execv(swmtool, (char *const *)(uintptr_t)(const char *[]){
+		    swmtool, "place", "list", "--tree", f, "--vmlog", vmlog,
+		    "--passwords", pf, place, "backups", "marco", NULL });
+		_exit(127);
+	}
+	return (pid);
+}
+
+/* The fake tree gone. */
+static void
+fake_rm(void)
+{
+	static const char *const	name[] = { "bin/swm-vmm", "kernel",
+	    "build" };
+	char				p[4 * PATH_MAX];
+	size_t				i;
+
+	for (i = 0; i < sizeof(name) / sizeof(name[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/fake/%s", dir, name[i]);
+		(void)unlink(p);
+	}
+	(void)snprintf(p, sizeof(p), "%s/fake/bin", dir);
+	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s/fake", dir);
+	(void)rmdir(p);
+}
+
+static int
+slow_end(pid_t pid, time_t t0)
+{
+	char	sout[3 * PATH_MAX];
+	time_t	t;
+	int	st = -1;
+
+	(void)snprintf(sout, sizeof(sout), "%s.slow", out);
+	while (waitpid(pid, &st, WNOHANG) == 0) {
+		if (time(NULL) - t0 > SLOW_S) {
+			printf("    place list: still beating after %lld s\n",
+			    (long long)SLOW_S);
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, &st, 0);
+			return (-1);
+		}
+		(void)poll(NULL, 0, 1000);
+	}
+	t = time(NULL) - t0;
+	if (!WIFEXITED(st) || WEXITSTATUS(st) != 1 ||
+	    !logged(sout, "took too long") ||
+	    t < (time_t)(TM_PLACE_BASE_MS / 1000)) {
+		printf("    place list: %d after %lld s\n", WIFEXITED(st) ?
+		    WEXITSTATUS(st) : -1, (long long)t);
+		return (-1);
+	}
+	(void)unlink(sout);
+	return (0);
 }
 
 /*
@@ -607,12 +733,16 @@ main(int argc, char **argv)
 	};
 	struct netplace	 np = { .pid = -1 };
 	int		 kind, k;
-	char		 self[PATH_MAX], *bin;
+	char		 self[PATH_MAX], exe[PATH_MAX], *bin;
 	const char	*strict;
-	pid_t		 pid;
+	pid_t		 pid, slow;
+	time_t		 t0 = 0;
+	ssize_t		 n;
 	size_t		 i;
 	int		 st;
 
+	if (strcmp(basename(argv[0]), "swm-vmm") == 0)
+		return (fake_vmm());
 	printf("swmtool place list and open, for real:\n");
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_place_tool tree\n");
@@ -664,6 +794,20 @@ main(int argc, char **argv)
 	check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
 	check(knobs() == 0, "--tree and --vmlog: a TEST build's alone; the "
 	    "environment names no tree");
+	/*
+	 * The slow leg runs beside the others, its job's end minutes off;
+	 * PLACE_TOOL_SLOW=0 passes it over.
+	 */
+	slow = 0;
+	if ((strict = getenv("PLACE_TOOL_SLOW")) != NULL &&
+	    strcmp(strict, "0") == 0) {
+		printf("  SKIP: slow: PLACE_TOOL_SLOW=0\n");
+		skipped++;
+	} else if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <=
+	    0 || (exe[n] = '\0', slow = slow_start(exe, &t0)) < 0) {
+		check(0, "slow: the fake tree, its VM beating forever");
+		goto clean;
+	}
 	if ((pid = fork()) == 0)
 		_exit(legs());
 	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
@@ -698,6 +842,9 @@ main(int argc, char **argv)
 		}
 	}
 	netplace_stop(&np, 0);
+	if (slow > 0)
+		check(slow_end(slow, t0) == 0, "slow: a VM that beats forever: "
+		    "place list ends at its job's end, said");
 	if (failures > 0)
 		printf("  (swmtool's last output: %s; the VMs' log: %s)\n", out,
 		    vmlog);
@@ -715,6 +862,7 @@ clean:
 		(void)unlink(vmlog);
 		(void)unlink(out);
 		(void)rmdir(store);
+		fake_rm();
 		(void)rmdir(dir);
 	}
 done:

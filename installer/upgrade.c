@@ -64,6 +64,7 @@
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
 #include "lib/libsession/mon_place.h"	/* a place's header */
 #include "lib/libsession/mon_points.h"	/* a home's points */
+#include "lib/libsession/mon_tm.h"	/* tm_place_by: a job's end */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/sysfs.h"	/* sys_uevent: the ESP's PARTUUID */
@@ -4639,6 +4640,20 @@ place_tap(const char *name)
 }
 
 /*
+ * vm's job's end, alloc bytes to move, as the monitor sets a copy's
+ * (tm_place_by): past it every call fails, a VM that beats forever too.
+ */
+static void
+place_by(struct backup_vm *vm, uint64_t alloc)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	vm->by_ms = tm_place_by((uint64_t)ts.tv_sec * 1000 +
+	    (uint64_t)ts.tv_nsec / 1000000, alloc);
+}
+
+/*
  * The backup VM booted from tree on the place at: a USB disk (opened
  * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
  * system uuid ("" the disk's one) at its path, the UUID into out; or a
@@ -4680,6 +4695,7 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		warnx("place: the backup VM: %s", err);
 		goto fail;
 	}
+	place_by(vm, 0);
 	if (at->kind == KEYS_PLACE_USB)
 		rc = backup_vm_mount_usb_flags(vm, flags, uuid, at->path, &r,
 		    out);
@@ -4701,7 +4717,8 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	else if (rc == BACKUP_ABSENT)
 		warnx("place: %s: not there, or no such directory", at->addr);
 	else if (rc < 0)
-		warnx("place: the backup VM gave no answer to its mount");
+		warnx("place: the backup VM %s its mount", vm->late ?
+		    "took too long for" : "gave no answer to");
 	else if (rc == BACKUP_REFUSED)
 		warnx("place: its file system keeps no %s: refused (XFS, "
 		    "btrfs or ext4)", place_probe_lack(r.flags));
@@ -5098,6 +5115,8 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 		    "MiB", (unsigned long long)(need >> 20));
 		goto out;
 	}
+	/* The restore's end, from the bytes it reads. */
+	place_by(&vm, need);
 	(void)snprintf(part, sizeof(part), "%s.part", name);
 	(void)unlinkat(sfd, part, 0);
 	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
