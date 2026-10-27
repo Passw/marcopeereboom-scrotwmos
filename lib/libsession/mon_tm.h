@@ -52,17 +52,6 @@ int	tm_points_plan(const struct points_found *f, long n, time_t hour,
 	    time_t now, int take, int thin, long newest, struct points_job *j);
 
 /*
- * The clock's gate, one for the store and the place: now, the
- * wall clock's; synced, network time taken this boot; newest, the newest
- * point's hour as the boot found it (0 none), before its own first; one,
- * the store's one time.  point: not behind the newest point nor the one
- * time (a point ahead of a synced clock by more than a day is not "the
- * newest").  thin: the keep set may unlink, the clock confirmed or at
- * most TM_CLOCK_SLACK past the newest point; else every point and copy
- * stays and the log says thinning waits.
- */
-#define TM_CLOCK_SLACK	(8 * 86400)
-/*
  * Of f[0..n) (newest first), the newest a copy takes and an hour's
  * "unchanged" compares with: on a synced clock not one ahead of now by
  * over a day (a clock ahead named it; it is kept, never "the newest").
@@ -70,12 +59,27 @@ int	tm_points_plan(const struct points_found *f, long n, time_t hour,
  */
 long	tm_points_newest(const struct points_found *f, long n, time_t now,
 	    int synced);
+
+/*
+ * The clock's gate, one for the store and the place: now, the
+ * wall clock's; synced, network time taken this boot; newest, the newest
+ * hour the box holds as the boot found it (a point's, or the record's
+ * last copy's; 0 none), and known 0 when the boot has not looked yet
+ * (the home not mounted): unknown is never "none"; one, the store's one
+ * time.  point: newest known and the clock not behind it nor the one
+ * time (a point ahead of a synced clock by more than a day is not "the
+ * newest").  thin: the keep set may unlink, the clock synced, or newest
+ * known and the clock at most TM_CLOCK_SLACK past it (none: nothing older
+ * to lose); else every point and copy stays and the log says thinning
+ * waits.
+ */
+#define TM_CLOCK_SLACK	(8 * 86400)
 struct tm_clock {
 	int	point;
 	int	thin;
 };
-void	tm_clock(time_t now, int synced, time_t newest, time_t one,
-	    struct tm_clock *c);
+void	tm_clock(time_t now, int synced, int known, time_t newest,
+	    time_t one, struct tm_clock *c);
 
 /*
  * A place job's start: r marked unclean, to be written before the job,

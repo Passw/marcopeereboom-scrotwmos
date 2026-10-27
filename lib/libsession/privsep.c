@@ -1300,6 +1300,21 @@ monitor_points_start(int slot, const char *dm, const char *name)
 
 static int	monitor_points_thin_said;	/* "thinning waits", once */
 
+/*
+ * The clock's gate (tm_clock) for ms's home: the newest hour is its
+ * newest point as the boot found it, or copied, the record's last copy
+ * (0 none), when that is newer: a store with no points still has the
+ * place's history to lose.  Unknown until the home's first point tick.
+ */
+static void
+monitor_clock(const struct monitor_session *ms, time_t copied,
+    struct tm_clock *ck)
+{
+	tm_clock(time(NULL), monitor_time_synced, ms->pt_newest_known,
+	    ms->pt_newest > copied ? ms->pt_newest : copied,
+	    monitor_store_one.tv_sec, ck);
+}
+
 /* Every point of the world's homes deleted, in a point child. */
 static void
 monitor_points_drop(const char *why)
@@ -1388,8 +1403,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 		ms->pt_newest = n > 0 ? f[0].hour : 0;
 		ms->pt_newest_known = 1;
 	}
-	tm_clock(time(NULL), monitor_time_synced, ms->pt_newest,
-	    monitor_store_one.tv_sec, &ck);
+	monitor_clock(ms, 0, &ck);
 	if (take && !ck.point) {
 		warnx("monitor: points: the clock is behind the newest point: "
 		    "no point");
@@ -1535,15 +1549,9 @@ monitor_anchor_check(time_t hour)
 		    points_hour_parse(r.anchor.hour, &copied) != 0)
 			copied = 0;
 		explicit_bzero(&r, sizeof(r));
-		tm_clock(time(NULL), monitor_time_synced, ms->pt_newest_known ?
-		    ms->pt_newest : 0, monitor_store_one.tv_sec, &ck);
-		/*
-		 * The age's clock trusted only once the boot knows its newest
-		 * point: "none" would pass a clock that jumped.
-		 */
+		monitor_clock(ms, copied, &ck);
 		why = tm_anchor_drop(monitor_points_on(), points_room(
-		    sv.f_bavail, sv.f_blocks), ck.thin && ms->pt_newest_known,
-		    time(NULL), copied);
+		    sv.f_bavail, sv.f_blocks), ck.thin, time(NULL), copied);
 	}
 	if (why == NULL) {
 		/* Kept: what it alone holds, F11's. */
@@ -1946,6 +1954,7 @@ monitor_place_start(int mode)
 	dev_t				 devs[MONITOR_PLACE_DISKS];
 	struct tm_clock			 ck;
 	struct keys_place_rec		 disk_rec;
+	time_t				 copied;
 	struct monitor_place_go		 bc;
 	struct stat			 st;
 	size_t				 n, i;
@@ -2041,8 +2050,10 @@ monitor_place_start(int mode)
 	    fstat(ms->dc_home.img_fd, &st) == 0 ? (uint64_t)st.st_blocks *
 	    512 : 0);
 	/* The place's thinning waits for the clock as the store's does. */
-	tm_clock(j.now, monitor_time_synced, ms->pt_newest_known ?
-	    ms->pt_newest : 0, monitor_store_one.tv_sec, &ck);
+	if (j.rec.anchor.copy[0] == '\0' ||
+	    points_hour_parse(j.rec.anchor.hour, &copied) != 0)
+		copied = 0;
+	monitor_clock(ms, copied, &ck);
 	j.thin_wait = !ck.thin;
 	/* Unclean until it ends, a power cut leaving it so; unless no VM. */
 	bc.sfd = sfd;

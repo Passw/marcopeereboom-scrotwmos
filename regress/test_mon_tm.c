@@ -407,23 +407,37 @@ clock_tests(void)
 	struct tm_clock	c;
 	time_t		h = 1792900800, one = h - 30 * 86400;
 
-	tm_clock(h + 400 * 86400, 0, h, one, &c);
+	tm_clock(h + 400 * 86400, 0, 1, h, one, &c);
 	check(c.point && !c.thin, "clock: 400 days ahead, not confirmed: a "
 	    "point, no thinning");
-	tm_clock(h + 400 * 86400, 1, h, one, &c);
+	tm_clock(h + 400 * 86400, 1, 1, h, one, &c);
 	check(c.point && c.thin, "clock: 400 days ahead, network time: "
 	    "thinning");
-	tm_clock(h + 3 * 86400, 0, h, one, &c);
+	tm_clock(h + 3 * 86400, 0, 1, h, one, &c);
 	check(c.point && c.thin, "clock: 3 days on, not confirmed: within "
 	    "the slack, thinning");
-	tm_clock(h - 2 * 86400, 0, h, one, &c);
+	tm_clock(h - 2 * 86400, 0, 1, h, one, &c);
 	check(!c.point && !c.thin, "clock: 2 days behind the newest point: "
 	    "no point, no thinning");
-	tm_clock(one - 3600, 1, 0, one, &c);
+	tm_clock(one - 3600, 1, 1, 0, one, &c);
 	check(!c.point, "clock: before the store's one time: no point");
-	tm_clock(h, 1, h + 400 * 86400, one, &c);
+	tm_clock(h, 1, 1, h + 400 * 86400, one, &c);
 	check(c.point && c.thin, "clock: synced, the newest 400 days ahead "
 	    "of it: not the newest, points go on");
+	/* The boot has not looked yet (the home not mounted): not "none". */
+	tm_clock(h + 400 * 86400, 0, 0, 0, one, &c);
+	check(!c.point && !c.thin, "clock: the newest not known yet, not "
+	    "confirmed: no point, no thinning (store or place)");
+	tm_clock(h + 400 * 86400, 1, 0, 0, one, &c);
+	check(c.thin, "clock: the newest not known yet, synced: thinning");
+	tm_clock(h + 400 * 86400, 0, 1, 0, one, &c);
+	check(c.point && c.thin, "clock: known, no point and no copy: "
+	    "nothing older to lose, thinning");
+	/* The anchor's age: on that clock, never by age. */
+	tm_clock(h + 400 * 86400, 0, 0, 0, one, &c);
+	check(tm_anchor_drop(1, POINTS_ROOM_OK, c.thin, h + 400 * 86400, h) ==
+	    NULL, "clock: the newest not known, 400 days ahead: the anchor "
+	    "kept, no age");
 	{
 		struct points_found	f[2];
 

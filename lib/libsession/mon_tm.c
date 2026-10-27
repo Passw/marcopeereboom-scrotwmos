@@ -41,15 +41,16 @@ tm_points_newest(const struct points_found *f, long n, time_t now,
 }
 
 void
-tm_clock(time_t now, int synced, time_t newest, time_t one,
+tm_clock(time_t now, int synced, int known, time_t newest, time_t one,
     struct tm_clock *c)
 {
 	/* Ahead of a synced clock by over a day: never "the newest". */
 	if (synced && newest > now + POINTS_HOURLY)
 		newest = 0;
-	c->point = !(newest != 0 && now < newest) && !(one != 0 && now < one);
-	c->thin = synced || newest == 0 || (newest <= now &&
-	    now <= newest + TM_CLOCK_SLACK);
+	c->point = known && !(newest != 0 && now < newest) &&
+	    !(one != 0 && now < one);
+	c->thin = synced || (known && (newest == 0 || (newest <= now &&
+	    now <= newest + TM_CLOCK_SLACK)));
 }
 
 int

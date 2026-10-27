@@ -461,6 +461,18 @@ big_write(void)
 }
 
 /*
+ * The clock's gate as monitor_clock gives it: the newest point the boot
+ * found, or the record's last copy (copied) when newer; unknown before
+ * the boot's first point.
+ */
+static void
+clock_at(long long now, time_t copied, struct tm_clock *ck)
+{
+	tm_clock((time_t)now, synced, boot_known, boot_newest > copied ?
+	    boot_newest : copied, 0, ck);
+}
+
+/*
  * The hour's point, the monitor's way: the plan, then points_run in a
  * child, the device resumed and the .part gone after, as
  * monitor_points_finish does.  cut: the child killed after that many
@@ -494,7 +506,7 @@ point(int k, long long t, long long now, int cut)
 		boot_newest = n > 0 ? f[0].hour : 0;
 		boot_known = 1;
 	}
-	tm_clock((time_t)now, synced, boot_newest, 0, &ck);
+	clock_at(now, 0, &ck);
 	if (points_on && !ck.point)
 		return (-4);		/* behind the newest point */
 	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on, ck.thin,
@@ -613,8 +625,12 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	j.now = (time_t)now;
 	{
 		struct tm_clock	ck;
+		time_t		copied;
 
-		tm_clock(j.now, synced, boot_known ? boot_newest : 0, 0, &ck);
+		if (rec.anchor.copy[0] == '\0' ||
+		    points_hour_parse(rec.anchor.hour, &copied) != 0)
+			copied = 0;
+		clock_at(now, copied, &ck);
 		j.thin_wait = !ck.thin;
 	}
 	if (pipe2(ch, O_CLOEXEC) != 0) {
@@ -1117,10 +1133,9 @@ anchor_look(int k, long long now)
 		if (rec.anchor.copy[0] != '\0' &&
 		    points_hour_parse(rec.anchor.hour, &copied) != 0)
 			copied = 0;
-		tm_clock((time_t)now, synced, boot_known ? boot_newest : 0, 0,
-		    &ck);
+		clock_at(now, copied, &ck);
 		why = tm_anchor_drop(points_on, points_room(sv.f_bavail,
-		    sv.f_blocks), ck.thin && boot_known, (time_t)now, copied);
+		    sv.f_blocks), ck.thin, (time_t)now, copied);
 	}
 	low = k >= 55 * 24 && k < 55 * 24 + 6;
 	off = k >= 60 * 24 + 8 && k < 61 * 24 + 8;
