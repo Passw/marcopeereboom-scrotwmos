@@ -481,12 +481,11 @@ static int
 fake_vmm(void)
 {
 	struct backup_hdr	h;
-	uint64_t		w = 0;
 
 	for (;;) {
-		backup_hdr_set(&h, BACKUP_PROGRESS, sizeof(w));
-		if (send(7, &h, sizeof(h), MSG_NOSIGNAL) != sizeof(h) ||
-		    send(7, &w, sizeof(w), MSG_NOSIGNAL) != sizeof(w))
+		/* A PROGRESS is its header alone (backup_wire.h). */
+		backup_hdr_set(&h, BACKUP_PROGRESS, 0);
+		if (send(7, &h, sizeof(h), MSG_NOSIGNAL) != sizeof(h))
 			return (0);
 		(void)poll(NULL, 0, 1000);
 	}
@@ -829,6 +828,20 @@ net_argv(const char **av, const char *verb, int kind, const char *account,
 	return (av);
 }
 
+/* What swmtool said, indented, when a leg fails: its why is the clue. */
+static void
+said(const char *path)
+{
+	char	line[512];
+	FILE	*f;
+
+	if ((f = fopen(path, "r")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), f) != NULL)
+		printf("      | %s", line);
+	(void)fclose(f);
+}
+
 /*
  * The same over a network target (kind), through tap1, in a mount
  * namespace of its own: list, open, close; SMB's with its account's
@@ -849,8 +862,10 @@ legs_net(int kind)
 	    MS_NOSUID, "mode=0755") != 0)
 		return (0xff);
 	if (run(net_argv(av, "list", kind, acctf, where, path), out) != 0 ||
-	    !logged(out, HOUR))
+	    !logged(out, HOUR)) {
 		bad |= 1 << 0;
+		said(out);
+	}
 	if (run(net_argv(av, "open", kind, acctf, where, path), out) != 0 ||
 	    !logged("/mnt/marco/place/hello", "the home at nine") ||
 	    (fd = open("/mnt/marco/place/x", O_WRONLY | O_CREAT, 0644)) >= 0 ||

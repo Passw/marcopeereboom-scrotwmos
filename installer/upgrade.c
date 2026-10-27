@@ -4627,14 +4627,16 @@ disk_holds(const char *esp, const char *dev)
 /*
  * The user's tap, by name, as swm-vmm takes one (-n): fd, or -1 said.
  * One there and up, never one made: TUNSETIFF makes a tap of any name,
- * and a mistyped one would reach nothing.
+ * and a mistyped one would reach nothing.  Asked by ioctl on this
+ * process's network namespace, never /sys/class/net, which shows the
+ * namespace that mounted /sys: rescue's, or a test rig's, may be another.
+ * A name that is there but no tap, TUNSETIFF refuses.
  */
 static int
 place_tap(const char *name)
 {
-	struct ifreq	ifr;
-	char		dir[64], line[32];
-	int		fd;
+	struct ifreq	ifr, q;
+	int		fd, s;
 
 	memset(&ifr, 0, sizeof(ifr));
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
@@ -4645,21 +4647,26 @@ place_tap(const char *name)
 		warnx("place: --tap %s: not a tap's name", name);
 		return (-1);
 	}
-	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s", name);
-	if (sys_line(dir, "tun_flags", line, sizeof(line)) != 0 ||
-	    (strtoul(line, NULL, 16) & IFF_TAP) == 0) {
+	memset(&q, 0, sizeof(q));
+	(void)strlcpy(q.ifr_name, name, sizeof(q.ifr_name));
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0) {
+		warn("place: --tap %s", name);
+		return (-1);
+	}
+	if (ioctl(s, SIOCGIFFLAGS, &q) != 0) {
+		(void)close(s);
 		warnx("place: --tap %s: no such tap: make it and bridge it "
 		    "first (swmtool(8), \"A network place in rescue\")", name);
 		return (-1);
 	}
-	if (sys_line(dir, "flags", line, sizeof(line)) != 0 ||
-	    (strtoul(line, NULL, 16) & IFF_UP) == 0) {
+	(void)close(s);
+	if ((q.ifr_flags & IFF_UP) == 0) {
 		warnx("place: --tap %s: down: ip link set %s up", name, name);
 		return (-1);
 	}
 	if ((fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0 ||
 	    ioctl(fd, TUNSETIFF, &ifr) != 0) {
-		warn("place: --tap %s", name);
+		warnx("place: --tap %s: not a tap", name);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
