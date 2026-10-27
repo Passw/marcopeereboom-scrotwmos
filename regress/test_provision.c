@@ -2207,9 +2207,12 @@ main(void)
 	else
 		FAILM("an image's time is not the install's");
 
-	/* And a share blob a world (none here), the same shape. */
-	TEST("the store: eight images, a blob a world, each 0600, no label");
-	ok = count_all(store) == 8 + NWORLD && all_mode(store, 0600);
+	/*
+	 * And two blobs a world, the same shape: its share's and its backup
+	 * place's record, each "none" here (KEYS_BLOB_SHARE, _PLACE).
+	 */
+	TEST("the store: eight images, two blobs a world, each 0600, no label");
+	ok = count_all(store) == 8 + 2 * NWORLD && all_mode(store, 0600);
 	for (i = 0; ok && i < 5; i++) {
 		(void)snprintf(p, sizeof(p), "%s/%s", store, im[i].label);
 		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
@@ -2436,7 +2439,7 @@ main(void)
 	swm_mounted = 0;
 
 	/* ---- a swmdata with no images: formatted, its store empty ---- */
-	TEST("a swmdata with no images: its store holds a blob a world only");
+	TEST("a swmdata with no images: its store holds two blobs a world only");
 	(void)snprintf(q, sizeof(q), "%s/swm-empty.img", dir);
 	stick(w);
 	in = install_of(esp, w, NWORLD);
@@ -2456,7 +2459,7 @@ main(void)
 		    SESSION_IMAGE_STORE);
 		ok = lstat(store, &sb) == 0 && S_ISDIR(sb.st_mode) &&
 		    (sb.st_mode & 07777) == 0755 &&
-		    count_all(store) == NWORLD;
+		    count_all(store) == 2 * NWORLD;
 		dom0_umount(smnt, &dcs);
 	}
 	if (ok && nothing_left())
