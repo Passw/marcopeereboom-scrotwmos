@@ -931,6 +931,38 @@ out:
 	return (rv);
 }
 
+int
+privsep_gpu_approve(const char *addr)
+{
+	struct helper_cmd		cmd;
+	struct helper_gpu_approve	body;
+	struct helper_resp		resp;
+	int				fd;
+
+	memset(&body, 0, sizeof(body));
+	if (privsep_monitor_fd < 0 ||
+	    strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_GPU_APPROVE;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0 ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
+		warnx("driver-privsep: GPU_APPROVE: no answer");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0 ||
+	    resp.status > HELPER_APPROVE_MAX) {
+		warnx("driver-privsep: bad GPU_APPROVE response");
+		return (-1);
+	}
+	return ((int)resp.status);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

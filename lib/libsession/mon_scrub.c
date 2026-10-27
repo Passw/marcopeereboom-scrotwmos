@@ -20,6 +20,7 @@
 
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/alert.h"
+#include "lib/libsession/helper.h"
 #include "lib/libsession/sysfs.h"
 
 #include <sys/random.h>
@@ -1758,6 +1759,41 @@ mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
 	o->hand_why = (uint8_t)why;
 	o->hand_check = (uint8_t)check;
 	o->end_alert = alert;
+}
+
+int
+mon_scrub_approve(struct mon_scrub *s, struct gpu_box *box, const char *addr,
+    uint64_t now)
+{
+	struct gpu_rom_rec	 rec;
+	struct gpu_one		*o = NULL;
+	size_t			 g;
+
+	for (g = 0; g < box->ng && o == NULL; g++)
+		if (strcmp(box->fn[box->g[g].fi].addr, addr) == 0)
+			o = &box->g[g];
+	if (o == NULL)
+		return (HELPER_APPROVE_NONE);
+	if (o->hand != GPU_HAND_HELD ||
+	    strcmp(o->rom.id.addr, addr) != 0)
+		return (HELPER_APPROVE_NOT_ROM);
+	if (o->hand_why == GPU_HELD_ROM_CHANGED_VM)
+		return (HELPER_APPROVE_AFTER_VM);
+	if (o->hand_why != GPU_HELD_NO_RECORD &&
+	    o->hand_why != GPU_HELD_ROM_CHANGED &&
+	    o->hand_why != GPU_HELD_RECORD_BAD)
+		return (HELPER_APPROVE_NOT_ROM);
+	if (s->ops->record == NULL)
+		return (HELPER_APPROVE_NO_WORLD);
+	rec = o->rom;
+	rec.when = now;
+	if (s->ops->record(&rec) != 0)
+		return (HELPER_APPROVE_WRITE);
+	/* The full cycle again: its first probe finds the record. */
+	o->hand = GPU_HAND_CHECK;
+	o->hand_why = GPU_HELD_NONE;
+	o->hand_check = 0;
+	return (HELPER_APPROVE_OK);
 }
 
 int

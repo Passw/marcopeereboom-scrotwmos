@@ -4348,6 +4348,61 @@ gpu_status_box(struct helper_gpu_status *s)
 }
 
 /*
+ * GPU_APPROVE against a fake monitor: the command and the GPU's address
+ * whole; the monitor's answer, approved or each refusal, returned; an
+ * answer past HELPER_APPROVE_MAX refused (-1).
+ */
+static void
+test_gpu_approve(void)
+{
+	static const uint32_t		answer[] = { HELPER_APPROVE_OK,
+					    HELPER_APPROVE_AFTER_VM,
+					    HELPER_APPROVE_WRITE,
+					    HELPER_APPROVE_MAX + 1 };
+	struct helper_gpu_approve	body;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	size_t				i;
+	int				sv[2], status, rv;
+
+	for (i = 0; i < sizeof(answer) / sizeof(answer[0]); i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_GPU_APPROVE ||
+			    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+			    strcmp(body.addr, "0000:01:00.0") != 0)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			resp.status = answer[i];
+			_exit(write(sv[1], &resp, sizeof(resp)) ==
+			    (ssize_t)sizeof(resp) ? 0 : 1);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_gpu_approve("0000:01:00.0");
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "gpu: GPU_APPROVE: the command and the address whole");
+		ASSERT(answer[i] <= HELPER_APPROVE_MAX ?
+		    rv == (int)answer[i] : rv == -1,
+		    "gpu: GPU_APPROVE: the answer returned, one past the "
+		    "refusals refused");
+	}
+	PASS("gpu: GPU_APPROVE, its address and its answers");
+}
+
+/*
  * GPU_STATUS against a fake monitor: the bare command; 16 GPUs whole;
  * an unterminated drv cut; each code out of range refused, zeroed.
  */
@@ -4610,6 +4665,7 @@ test_gpu_hold(void)
 	gate_cases();
 	swmtool_cases();
 	test_gpu_status();
+	test_gpu_approve();
 	test_gpu_hang_lines();
 	gpu_root_rm();
 }

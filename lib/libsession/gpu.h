@@ -334,6 +334,13 @@ void	gpu_hand_line(const struct gpu_one *o, char *buf, size_t len);
  */
 void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
 	    size_t len);
+/*
+ * Whether F9 may ask to approve h's ROM: held for it, no record, a
+ * changed ROM, or a record that does not open.  1 or 0.
+ */
+int	gpu_approvable(const struct helper_gpu *h);
+/* GPU_APPROVE's answer (helper.h HELPER_APPROVE_*) in F9's words. */
+const char	*gpu_approve_words(uint32_t code);
 
 struct helper_gpu_hangs;
 /*

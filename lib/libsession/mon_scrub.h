@@ -85,8 +85,9 @@ struct mon_scrub_job {
  * rom_read reads a GPU's record and note (gpu_rom_rec_read's 0, 1 or
  * -1; *has_note 1 with a note), NULL as no world: no record.  note
  * writes a GPU's note (sealed by the monitor, written by a child of its
- * own), note_drop removes it; NULL writes none.  open is the hold
- * child's open of the group (NULL: open).
+ * own), note_drop removes it; NULL writes none.  record seals and
+ * writes an approved record (F9's), 0 or -1; NULL: no world, none.
+ * open is the hold child's open of the group (NULL: open).
  */
 struct mon_scrub_ops {
 	uint64_t	(*now)(void);
@@ -106,6 +107,7 @@ struct mon_scrub_ops {
 			    struct gpu_rom_rec *, struct gpu_rom_note *,
 			    int *has_note);
 	void		(*note)(const struct gpu_rom_note *);
+	int		(*record)(const struct gpu_rom_rec *);
 	void		(*note_drop)(const struct gpu_rom_id *);
 	int		(*open)(const char *, int);
 };
@@ -249,5 +251,16 @@ void	mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
  * for 6, 7 and 8; TAKEN for 10; the alert into *alert.  Pure.
  */
 int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
+
+/*
+ * F9's approval of the GPU at addr (doc/design-gpu-approval.md): held
+ * for its ROM (no record, changed, or a record that does not open), its
+ * last probe's reading, as of now (s since 1970), recorded through
+ * ops->record; then "to check", for the full cycle, whose first probe
+ * finds the record.  A ROM changed after a guest is refused in this boot.
+ * HELPER_APPROVE_OK, or the refusal (helper.h HELPER_APPROVE_*).
+ */
+int	mon_scrub_approve(struct mon_scrub *, struct gpu_box *box,
+	    const char *addr, uint64_t now);
 
 #endif /* _SESSION_MON_SCRUB_H_ */

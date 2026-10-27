@@ -298,6 +298,11 @@ int	privsep_device(const char *name, uint32_t mode, uint32_t id);
  * SCENEs held.  0, or -1 for no monitor or no answer.
  */
 int	privsep_screen_scene(const char *const *names, size_t n);
+/*
+ * F9's approval of the held GPU at addr (GPU_APPROVE): the monitor's
+ * answer, HELPER_APPROVE_*, or -1 with no answer.
+ */
+int	privsep_gpu_approve(const char *addr);
 
 /*
  * The monitor's side of DEVICE (privsep.c), and its unit test's, under

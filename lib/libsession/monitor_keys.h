@@ -111,6 +111,9 @@ int	monitor_keys_gpu(int dirfd, const struct gpu_rom_id *id,
 size_t	monitor_keys_gpu_note(const struct gpu_rom_note *note, char *name,
 	    uint8_t *out, size_t cap);
 int	monitor_keys_gpu_note_name(const struct gpu_rom_id *id, char *name);
+/* A GPU's approved record sealed as the note is: its length, or 0. */
+size_t	monitor_keys_gpu_rec(const struct gpu_rom_rec *rec, char *name,
+	    uint8_t *out, size_t cap);
 
 /*
  * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held

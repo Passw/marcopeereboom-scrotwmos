@@ -4191,27 +4191,50 @@ monitor_gpu_dir_open(void)
 }
 
 /*
+ * A sealed file of /swmdata/gpu, as the clock's floor is written: a new
+ * file beside it, written and fsync'd, renamed over it, the directory
+ * fsync'd.  0, or -1.
+ */
+static int
+monitor_gpu_put(int dir, const char *name, const uint8_t *blob, size_t n)
+{
+	char	tmp[KEYS_BLOB_NAME_LEN + 8];
+	int	fd, ok;
+
+	if (snprintf(tmp, sizeof(tmp), "%s.new", name) >= (int)sizeof(tmp))
+		return (-1);
+	(void)unlinkat(dir, tmp, 0);
+	if ((fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) == -1)
+		return (-1);
+	ok = write(fd, blob, n) == (ssize_t)n && fsync(fd) == 0;
+	(void)close(fd);
+	if (!ok || renameat(dir, tmp, dir, name) != 0) {
+		(void)unlinkat(dir, tmp, 0);
+		return (-1);
+	}
+	return (fsync(dir) == 0 ? 0 : -1);
+}
+
+/*
  * A GPU's note (doc/design-gpu-handoff.md, "The note"): sealed here, then
  * written by a child of the monitor's, which closes every descriptor but
- * the directory's first: a new file, fsync, a rename, the directory's
- * fsync, as the clock's floor is.  The give never waits for it; its
- * child's reap is the loop's.  No world, no directory: none written.
+ * the directory's first (monitor_gpu_put).  The give never waits for it;
+ * its child's reap is the loop's.  No world, no directory: none written.
  */
 static void
 monitor_gpu_note(const struct gpu_rom_note *note)
 {
 	uint8_t	 blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN];
-	char	 name[KEYS_BLOB_NAME_LEN + 1], tmp[KEYS_BLOB_NAME_LEN + 8];
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
 	size_t	 n;
 	pid_t	 pid;
-	int	 fd, ok;
 
 	if (monitor_gpu_dir < 0 || (n = monitor_keys_gpu_note(note, name,
 	    blob, sizeof(blob))) == 0) {
 		warnx("gpu: %s: no note written: no world", note->id.addr);
 		return;
 	}
-	(void)snprintf(tmp, sizeof(tmp), "%s.new", name);
 	if ((pid = fork()) == -1) {
 		warn("gpu: %s: no note written", note->id.addr);
 		explicit_bzero(blob, sizeof(blob));
@@ -4221,21 +4244,38 @@ monitor_gpu_note(const struct gpu_rom_note *note)
 		if (dup2(monitor_gpu_dir, 3) != 3)
 			_exit(1);
 		closefrom(4);
-		(void)unlinkat(3, tmp, 0);
-		if ((fd = openat(3, tmp, O_WRONLY | O_CREAT | O_EXCL |
-		    O_NOFOLLOW | O_CLOEXEC, 0600)) == -1)
-			_exit(1);
-		ok = write(fd, blob, n) == (ssize_t)n && fsync(fd) == 0;
-		(void)close(fd);
-		if (!ok || renameat(3, tmp, 3, name) != 0) {
-			(void)unlinkat(3, tmp, 0);
-			_exit(1);
-		}
-		_exit(fsync(3) == 0 ? 0 : 1);
+		_exit(monitor_gpu_put(3, name, blob, n) == 0 ? 0 : 1);
 	}
 	explicit_bzero(blob, sizeof(blob));
 	warnx("gpu: %s: its note: %s%s", note->id.addr, note->session,
 	    note->changed ? ", the ROM changed after it" : "");
+}
+
+/*
+ * F9's approval: the record sealed and written here, the user's answer
+ * waiting on it (a file of a few hundred bytes).  0, or -1.
+ */
+static int
+monitor_gpu_record(const struct gpu_rom_rec *rec)
+{
+	uint8_t	blob[KEYS_BLOB_OVERHEAD + GPU_ROM_REC_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	n;
+	int	rc;
+
+	if (monitor_gpu_dir < 0 || (n = monitor_keys_gpu_rec(rec, name, blob,
+	    sizeof(blob))) == 0)
+		return (-1);
+	rc = monitor_gpu_put(monitor_gpu_dir, name, blob, n);
+	explicit_bzero(blob, sizeof(blob));
+	warnx("gpu: %s: %s: its ROM (%s, %llu bytes, %llu watched, "
+	    "%02x%02x%02x%02x%02x%02x%02x%02x)", rec->id.addr, rc == 0 ?
+	    "approved in F9, recorded" : "the approval's record not written",
+	    gpu_rom_src_words(rec->src), (unsigned long long)rec->len,
+	    (unsigned long long)rec->watched, rec->sha[0], rec->sha[1],
+	    rec->sha[2], rec->sha[3], rec->sha[4], rec->sha[5], rec->sha[6],
+	    rec->sha[7]);
+	return (rc);
 }
 
 /* A GPU's note removed: its guest's use was checked. */
@@ -4264,7 +4304,36 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.rom_read = monitor_scrub_rom,
 	.note = monitor_gpu_note,
 	.note_drop = monitor_gpu_note_drop,
+	.record = monitor_gpu_record,
 };
+
+/*
+ * GPU_APPROVE (F9): the held GPU named approved, its ROM as its last
+ * probe read it recorded (mon_scrub_approve).  The reply's status is the
+ * answer.
+ */
+static int
+handle_gpu_approve(int ctl_fd)
+{
+	struct helper_gpu_approve	body;
+	struct helper_resp		resp;
+
+	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		warnx("monitor: failed to read GPU_APPROVE body");
+		return (-1);	/* stream dead */
+	}
+	body.addr[sizeof(body.addr) - 1] = '\0';
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	resp.status = gpu_addr_ok(body.addr) ? mon_scrub_approve(
+	    &monitor_scrub, &gpu_box, body.addr, (uint64_t)time(NULL)) :
+	    HELPER_APPROVE_NONE;
+	if (resp.status != HELPER_APPROVE_OK)
+		warnx("gpu: %s: %s", body.addr,
+		    gpu_approve_words((uint32_t)resp.status));
+	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
+}
 
 /* A VM's functions on -F: the launch reads them, after the give. */
 static char	monitor_vm_fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
@@ -7812,6 +7881,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_SCREEN_SCENE:
 				if (handle_screen_scene(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_GPU_APPROVE:
+				if (handle_gpu_approve(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SLEEP:

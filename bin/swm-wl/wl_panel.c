@@ -2850,47 +2850,61 @@ f9_gpu_one(const struct helper_gpu *h)
  * The GPU part: GPU_STATUS from the monitor, in words, its first line
  * its header.  Its length printed when it changes, for the tests.
  */
+/*
+ * F9's approval (doc/design-gpu-approval.md): the GPU Enter asked about,
+ * "" none; the last answer's words, until F9 closes.
+ */
+static struct helper_gpu_status	 f9_gs;
+static char			 f9_ask[HELPER_GPU_ADDR];
+static char			 f9_answer[96];
+
 static void
 f9_gpu_sample(void)
 {
-	static struct helper_gpu_status	 s;
+	struct helper_gpu_status	*sp = &f9_gs;
 	static int			 said = -1;
 	char				 w[96], hw[F9_GPU_COLS - 12];
 	uint32_t			 i, gave = 0;
 	int				 ok, nh, k;
 
 	f9g_n = 0;
-	ok = privsep_gpu_status(&s) == 0;
-	for (i = 0; ok && i < s.n; i++)
-		gave |= s.g[i].paths;
+	ok = privsep_gpu_status(sp) == 0;
+	for (i = 0; ok && i < sp->n; i++)
+		gave |= sp->g[i].paths;
 	f9_paths(w, sizeof(w), (uint8_t)gave);
 	if (!ok)
 		f9_gpu_add("  %-8s not read (no monitor, or a bad reply)",
 		    "gpus");
-	else if (s.box == GPU_BOX_NOT_PID1)
+	else if (sp->box == GPU_BOX_NOT_PID1)
 		f9_gpu_add("  %-8s not held (not PID 1)", "gpus");
-	else if (s.box == GPU_BOX_NO_STUB)
+	else if (sp->box == GPU_BOX_NO_STUB)
 		f9_gpu_add("  %-8s not held (no pci-stub)", "gpus");
-	else if (s.box == GPU_BOX_SCAN_FAILED)
+	else if (sp->box == GPU_BOX_SCAN_FAILED)
 		f9_gpu_add("  %-8s none (PCI not read)", "gpus");
-	else if (s.box == GPU_BOX_NO_DISPLAY)
+	else if (sp->box == GPU_BOX_NO_DISPLAY)
 		f9_gpu_add("  %-8s none (no display GPU)", "gpus");
 	else
 		f9_gpu_add("  %-8s %s", "gpus", w);
-	for (i = 0; ok && i < s.n; i++)
-		if (s.g[i].where == GPU_DISPLAY)
-			f9_gpu_preempt(s.g[i].addr);
+	for (i = 0; ok && i < sp->n; i++)
+		if (sp->g[i].where == GPU_DISPLAY)
+			f9_gpu_preempt(sp->g[i].addr);
 	/* Room kept for the hangs' lines below the GPUs. */
-	nh = ok ? 3 + (int)s.hangs.nlast : 0;
-	for (i = 0; ok && i < s.n && f9g_n + 2 + nh < F9_GPU_LINES; i++)
-		f9_gpu_one(&s.g[i]);
-	if (ok && s.n - i + s.more > 0)
+	nh = ok ? 3 + (int)sp->hangs.nlast : 0;
+	for (i = 0; ok && i < sp->n && f9g_n + 2 + nh < F9_GPU_LINES; i++)
+		f9_gpu_one(&sp->g[i]);
+	if (ok && sp->n - i + sp->more > 0)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %u more", "",
-		    s.n - i + s.more);
+		    sp->n - i + sp->more);
 	for (k = 0; ok && f9g_n < F9_GPU_LINES &&
-	    gpu_hang_line(&s.hangs, k, hw, sizeof(hw)); k++)
+	    gpu_hang_line(&sp->hangs, k, hw, sizeof(hw)); k++)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %s",
 		    k == 0 ? "hangs" : "", hw);
+	/* The approval asked, or its answer. */
+	if (ok && f9_ask[0] != '\0')
+		f9_gpu_add("  %-8s %s: approve its ROM as it reads now?  y "
+		    "approves, any other key does not", "approve", f9_ask);
+	else if (f9_answer[0] != '\0')
+		f9_gpu_add("  %-8s %s", "approve", f9_answer);
 	if (said != f9g_n) {
 		warnx("panel 9: gpu part %d lines", f9g_n);
 		said = f9g_n;
@@ -3219,6 +3233,50 @@ f9_line(char *raw, size_t len, int idx)
  * Down a page; only a real keyboard's on an F9 a real keyboard opened,
  * as F1's.
  */
+/*
+ * Enter asks to approve the first GPU held for its ROM; y then approves
+ * it (GPU_APPROVE), any other key asks no more.  A real keyboard's
+ * alone, on an F9 a real keyboard opened and drew, as F10's Enter.
+ */
+static bool
+f9_approve_key(xkb_keysym_t sym, bool real)
+{
+	uint32_t	i;
+	int		rc;
+
+	if (f9_ask[0] != '\0') {
+		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
+			rc = privsep_gpu_approve(f9_ask);
+			(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ?
+			    HELPER_APPROVE_MAX + 1 : (uint32_t)rc),
+			    sizeof(f9_answer));
+			warnx("panel 9: %s: %s", f9_ask, f9_answer);
+		} else
+			warnx("panel 9: %s: not approved", f9_ask);
+		f9_ask[0] = '\0';
+		f9_sample();
+		panel_draw();
+		return (true);
+	}
+	if (sym != XKB_KEY_Return && sym != XKB_KEY_KP_Enter)
+		return (false);
+	if (!real || !panel_real || !panel_drawn) {
+		warnx("panel 9: a client's keyboard approves nothing");
+		return (true);
+	}
+	f9_answer[0] = '\0';
+	for (i = 0; i < f9_gs.n && !gpu_approvable(&f9_gs.g[i]); i++)
+		;
+	if (i == f9_gs.n)
+		(void)strlcpy(f9_answer, "no GPU waits to be approved",
+		    sizeof(f9_answer));
+	else
+		(void)strlcpy(f9_ask, f9_gs.g[i].addr, sizeof(f9_ask));
+	f9_sample();
+	panel_draw();
+	return (true);
+}
+
 static void
 f9_key(xkb_keysym_t sym, bool real)
 {
@@ -3228,6 +3286,8 @@ f9_key(xkb_keysym_t sym, bool real)
 		warnx("panel 9: a client's keyboard cannot scroll");
 		return;
 	}
+	if (f9_approve_key(sym, real))
+		return;
 	if (max < 0)
 		max = 0;
 	page = f9_rows() > 1 ? f9_rows() - 1 : 1;
@@ -4661,6 +4721,7 @@ panel_toggle(int n, bool real)
 		break;
 	case 9:
 		f9_top = 0;
+		f9_ask[0] = f9_answer[0] = '\0';
 		f9_sample();
 		panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 		break;

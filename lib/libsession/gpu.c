@@ -1799,6 +1799,36 @@ gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
 	hand_words(&h, buf, len);
 }
 
+int
+gpu_approvable(const struct helper_gpu *h)
+{
+	return (h->hand == GPU_HAND_HELD &&
+	    (h->hand_why == GPU_HELD_NO_RECORD ||
+	    h->hand_why == GPU_HELD_ROM_CHANGED ||
+	    h->hand_why == GPU_HELD_RECORD_BAD));
+}
+
+const char *
+gpu_approve_words(uint32_t code)
+{
+	static const char *const	w[] = {
+		[HELPER_APPROVE_OK] = "approved: its ROM recorded; it is "
+		    "checked again",
+		[HELPER_APPROVE_NONE] = "not approved: no such GPU",
+		[HELPER_APPROVE_NOT_ROM] = "not approved: it is not held "
+		    "for its ROM",
+		[HELPER_APPROVE_AFTER_VM] = "not approved: its ROM changed "
+		    "after a guest; power off first",
+		[HELPER_APPROVE_NO_WORLD] = "not approved: no world's "
+		    "swmdata to record it in",
+		[HELPER_APPROVE_WRITE] = "not approved: the record could "
+		    "not be written",
+	};
+
+	return (code <= HELPER_APPROVE_MAX ? w[code] : "not approved: no "
+	    "answer");
+}
+
 void
 gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 {

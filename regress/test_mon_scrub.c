@@ -478,6 +478,8 @@ static int	f_busy = 0;		/* the group's open says EBUSY */
 static int	f_eagain = 0;		/* the bus reset's EAGAINs first */
 static struct gpu_rom_note	notes[4];	/* the notes written */
 static int	nnote, ndrop;
+static struct gpu_rom_rec	recorded;	/* F9's approval, written */
+static int	nrecord, f_record;	/* written; the write fails */
 static int	vmm_end = -1;		/* the fake VMM's end of the bus */
 static int	launched, closed_copies, cleaned, killed_vmm;
 static int	got_container, got_group, forks;
@@ -929,6 +931,16 @@ fk_note_drop(const struct gpu_rom_id *id)
 	ndrop++;
 }
 
+static int
+fk_record(const struct gpu_rom_rec *rec)
+{
+	if (f_record)
+		return (-1);
+	recorded = *rec;
+	nrecord++;
+	return (0);
+}
+
 /* The hold child's open of the group: EBUSY when a descriptor lives. */
 static int
 fk_open(const char *path, int flags)
@@ -956,6 +968,7 @@ static const struct mon_scrub_ops	fk_ops = {
 	.rom_read = fk_rom_read,
 	.note = fk_note,
 	.note_drop = fk_note_drop,
+	.record = fk_record,
 	.open = fk_open,
 };
 
@@ -1104,6 +1117,7 @@ faults_off(void)
 	f_nokill = 0;
 	f_busy = f_eagain = 0;
 	nnote = ndrop = 0;
+	nrecord = f_record = 0;
 	f_viable = 1;
 	f_romsize = ROM_LEN;
 	f_rec_rc = f_rec_off = f_note = 0;
@@ -2117,6 +2131,57 @@ test_hand(void)
 	    "EAGAIN past its tries: \"reset failed\"");
 	f_eagain = 0;
 
+	/* F9's approval: a GPU held for its ROM, its reading recorded. */
+	world();
+	hand_box();
+	mon_scrub_init(&s, &fk_ops, sysr, devr, "/usr/bin/swm-vmm");
+	hbox.g[0].hand = GPU_HAND_HELD;
+	hbox.g[0].hand_why = GPU_HELD_NO_RECORD;
+	hbox.g[0].rom.src = GPU_ROM_SRC_CARD;
+	hbox.g[0].rom.len = 65536;
+	hbox.g[0].rom.watched = 32768;
+	hbox.g[0].rom.sha[0] = 0xab;
+	check(mon_scrub_approve(&s, &hbox, "0000:09:00.0", 7) ==
+	    HELPER_APPROVE_NONE && nrecord == 0, "approve: no such GPU");
+	ok = mon_scrub_approve(&s, &hbox, GPU0, 1793000000) ==
+	    HELPER_APPROVE_OK;
+	check(ok && nrecord == 1 && strcmp(recorded.id.addr, GPU0) == 0 &&
+	    recorded.src == GPU_ROM_SRC_CARD && recorded.len == 65536 &&
+	    recorded.watched == 32768 && recorded.sha[0] == 0xab &&
+	    recorded.when == 1793000000 && hbox.g[0].hand == GPU_HAND_CHECK &&
+	    hbox.g[0].hand_why == GPU_HELD_NONE && mon_scrub_pick(&hbox) == 0,
+	    "approve: its last reading recorded, as of now; to check, "
+	    "for the full cycle");
+	check(mon_scrub_approve(&s, &hbox, GPU0, 8) ==
+	    HELPER_APPROVE_NOT_ROM && nrecord == 1,
+	    "approve: a GPU not held for its ROM: refused");
+	hbox.g[0].hand = GPU_HAND_HELD;
+	hbox.g[0].hand_why = GPU_HELD_ROM_CHANGED_VM;
+	check(mon_scrub_approve(&s, &hbox, GPU0, 8) ==
+	    HELPER_APPROVE_AFTER_VM && nrecord == 1,
+	    "approve: changed after a guest: refused in this boot");
+	hbox.g[0].hand_why = GPU_HELD_RESET;
+	check(mon_scrub_approve(&s, &hbox, GPU0, 8) ==
+	    HELPER_APPROVE_NOT_ROM, "approve: held for its reset: refused");
+	hbox.g[0].hand_why = GPU_HELD_ROM_CHANGED;
+	f_record = 1;
+	check(mon_scrub_approve(&s, &hbox, GPU0, 8) == HELPER_APPROVE_WRITE &&
+	    hbox.g[0].hand == GPU_HAND_HELD, "approve: the record not "
+	    "written: still held");
+	f_record = 0;
+	{
+		struct mon_scrub_ops	no = fk_ops;
+
+		no.record = NULL;
+		mon_scrub_init(&s, &no, sysr, devr, "/usr/bin/swm-vmm");
+		check(mon_scrub_approve(&s, &hbox, GPU0, 8) ==
+		    HELPER_APPROVE_NO_WORLD, "approve: no world: refused");
+	}
+	if (hbox.g[0].ready[0] >= 0)
+		(void)close(hbox.g[0].ready[0]);
+	if (hbox.g[0].ready[1] >= 0)
+		(void)close(hbox.g[0].ready[1]);
+
 	/* The DMAR table's flags byte, for the boot's line. */
 	world();
 	check(gpu_dmar_flags(sysr) == -1, "no DMAR table: -1");
@@ -2258,6 +2323,7 @@ test_f9(void)
 	struct helper_gpu		*h;
 	char				 b[128];
 	size_t				 r;
+	int				 ok;
 
 	printf("helper_gpu and F9's words:\n");
 	check(sizeof(struct helper_gpu) == 108 &&
@@ -2400,6 +2466,23 @@ test_f9(void)
 	    memset(h->user, 'a', sizeof(h->user)), h->user[0] = '\0');
 #undef REFUSED
 	check(gpu_status_check(&st) == 0, "and back: taken");
+	h->hand = GPU_HAND_HELD;
+	h->hand_why = GPU_HELD_NO_RECORD;
+	ok = gpu_approvable(h);
+	h->hand_why = GPU_HELD_RECORD_BAD;
+	ok = ok && gpu_approvable(h);
+	h->hand_why = GPU_HELD_ROM_CHANGED_VM;
+	ok = ok && !gpu_approvable(h);
+	h->hand_why = GPU_HELD_RESET;
+	ok = ok && !gpu_approvable(h);
+	h->hand = GPU_HAND_READY;
+	h->hand_why = GPU_HELD_NONE;
+	check(ok && !gpu_approvable(h) &&
+	    strncmp(gpu_approve_words(HELPER_APPROVE_OK), "approved", 8) == 0 &&
+	    strstr(gpu_approve_words(HELPER_APPROVE_AFTER_VM), "power off") !=
+	    NULL && strcmp(gpu_approve_words(99), "not approved: no answer") ==
+	    0, "F9 asks only for a GPU held for its ROM (none after a guest); "
+	    "each answer in words");
 	memset(h->user, 0, sizeof(h->user));
 	h->hand = 0;
 	h->hand_why = h->hand_check = 0;

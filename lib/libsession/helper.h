@@ -50,7 +50,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		33	/* v33: GPU_STATUS's hand-off, each
+#define HELPER_VERSION		34	/* v34: GPU_APPROVE, F9's approval;
+					 * v33: GPU_STATUS's hand-off, each
 					 * GPU's;
 					 * v32: GPU_STATUS's cls, each GPU's;
 					 * v31: SCREEN_SCENE, whose sources
@@ -97,6 +98,7 @@
 #define HELPER_OP_FW_STATUS	10	/* the firmware's versions */
 #define HELPER_OP_GPU_STATUS	11	/* the GPUs, their rows and gate */
 #define HELPER_OP_SCREEN_SCENE	12	/* whose sources the screen draws */
+#define HELPER_OP_GPU_APPROVE	13	/* a held GPU's ROM approved in F9 */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -544,6 +546,23 @@ _Static_assert(sizeof(struct helper_gpu_hang) == 80,
 _Static_assert(sizeof(struct helper_gpu_hangs) ==
     32 + HELPER_HANG_WHY + HELPER_HANGS_LAST * 80,
     "helper_gpu_hangs is packed");
+
+/*
+ * GPU_APPROVE (F9, doc/design-gpu-approval.md): the held GPU at addr, its
+ * ROM as its last probe read it, recorded as approved.  The reply is a
+ * helper_resp whose status is 0, approved, or the refusal, one of
+ * HELPER_APPROVE_*; gpu.c has their words.
+ */
+struct helper_gpu_approve {
+	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
+};
+#define HELPER_APPROVE_OK	0
+#define HELPER_APPROVE_NONE	1	/* no such GPU */
+#define HELPER_APPROVE_NOT_ROM	2	/* not held for its ROM */
+#define HELPER_APPROVE_AFTER_VM	3	/* changed after a guest: power off */
+#define HELPER_APPROVE_NO_WORLD	4	/* no world's master, no swmdata */
+#define HELPER_APPROVE_WRITE	5	/* the record not written */
+#define HELPER_APPROVE_MAX	5
 
 struct helper_gpu_status {
 	uint32_t		n;	/* <= HELPER_GPUS */
