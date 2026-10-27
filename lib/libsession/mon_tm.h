@@ -212,6 +212,12 @@ int	tm_round_next(struct tm_round *r, uint64_t now_ms);
 /* The disk of d[0..n) the job opens: its index, or -1 for none left. */
 long	tm_round_pick(struct tm_round *r, int mode, const dev_t *d,
 	    size_t n);
+/*
+ * A poke (a point taken, a disk come, a medium changed, a header to
+ * write, a place made): a copy wanted, the round anew, its disks
+ * untried.
+ */
+void	tm_round_poke(struct tm_round *r);
 /* The job did not start (no disk, no point): the round is over. */
 void	tm_round_over(struct tm_round *r, int mode);
 /*

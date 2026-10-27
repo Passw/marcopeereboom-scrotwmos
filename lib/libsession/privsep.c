@@ -1498,10 +1498,8 @@ monitor_points_finish(void)
 		(void)close(fd);
 		monitor_store_time_put();
 	}
-	if (code == POINTS_TAKEN) {
-		monitor_place.r.poke = 1;
-		monitor_place.r.ntried = 0;
-	}
+	if (code == POINTS_TAKEN)
+		tm_round_poke(&monitor_place.r);
 	monitor_point.pid = -1;
 	monitor_point.slot = -1;
 	monitor_point.dm[0] = monitor_point.name[0] = '\0';
@@ -2378,7 +2376,7 @@ monitor_rewrap_finish(void)
 			warnx("monitor: place: the record is not written");
 		else {
 			monitor_place.pending = 1;
-			monitor_place.r.poke = 1;	/* the headers to the place */
+			tm_round_poke(&monitor_place.r);	/* the headers */
 		}
 		monitor_store_time_put();
 	}
@@ -2435,8 +2433,7 @@ monitor_place_uevent(const char *buf, size_t n)
 {
 	switch (tm_uevent(buf, n, monitor_place.disk)) {
 	case TM_UE_USB_ADD:
-		monitor_place.r.poke = 1;
-		monitor_place.r.ntried = 0;
+		tm_round_poke(&monitor_place.r);
 		break;
 	case TM_UE_PULLED:
 		/*
@@ -2454,8 +2451,7 @@ monitor_place_uevent(const char *buf, size_t n)
 			monitor_place_kill("the place's medium changed");
 		else
 			warnx("monitor: place: the place's medium changed");
-		monitor_place.r.poke = 1;	/* the round finds it anew */
-		monitor_place.r.ntried = 0;
+		tm_round_poke(&monitor_place.r);	/* found anew */
 		break;
 	}
 }
@@ -4881,8 +4877,7 @@ monitor_place_made(struct place_out *o)
 		monitor_place.kind = KEYS_PLACE_USB;
 		monitor_place.newest[0] = '\0';
 		monitor_place.r.found = monitor_place.disk;
-		monitor_place.r.poke = 1;
-		monitor_place.r.ntried = 0;
+		tm_round_poke(&monitor_place.r);
 	}
 	warnx("monitor: place: F11: %s", monitor_tm.make_why);
 }

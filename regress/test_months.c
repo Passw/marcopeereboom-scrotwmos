@@ -1194,8 +1194,7 @@ step(int k, int days)
 		place_in = 0;
 	if (at(k, 45, 12)) {
 		place_in = 1;
-		rd.poke = 1;		/* the disk's add */
-		rd.ntried = 0;
+		tm_round_poke(&rd);	/* the disk's add */
 	}
 	if (at(k, 50, 10) && place_fill(1) != 0)
 		say("d50: the place not filled");
@@ -1248,8 +1247,7 @@ step(int k, int days)
 	if (cut_pt)
 		boot();		/* after the cut: the point whole, or none */
 	if (code == POINTS_TAKEN) {
-		rd.poke = 1;	/* as monitor_points_finish */
-		rd.ntried = 0;
+		tm_round_poke(&rd);	/* as monitor_points_finish */
 	}
 	/* The monitor's round: the jobs the tick runs this hour. */
 	rd.off = !points_on && !(rec.flags & KEYS_PLACE_PENDING);

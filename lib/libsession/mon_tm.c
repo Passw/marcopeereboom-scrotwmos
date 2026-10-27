@@ -248,6 +248,13 @@ tm_round_pick(struct tm_round *r, int mode, const dev_t *d, size_t n)
 }
 
 void
+tm_round_poke(struct tm_round *r)
+{
+	r->poke = 1;
+	r->ntried = 0;
+}
+
+void
 tm_round_wait(struct tm_round *r, int mode, uint64_t now_ms,
     uint64_t wait_ms)
 {

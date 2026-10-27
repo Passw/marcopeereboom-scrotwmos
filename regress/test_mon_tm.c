@@ -141,6 +141,17 @@ round_tests(void)
 	check(r.ntried == 0 && tm_round_next(&r, 0) == -1,
 	    "round: over, nothing more until a poke");
 
+	/* A poke mid-round (a header to write): every disk again. */
+	r.poke = 1;
+	(void)tm_round_next(&r, 0);
+	(void)tm_round_pick(&r, PLACE_JOB_COPY, two, 2);
+	(void)tm_round_pick(&r, PLACE_JOB_COPY, two, 2);
+	tm_round_poke(&r);
+	check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
+	    tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 0,
+	    "round: poked with every disk tried: the round anew, the first "
+	    "disk again");
+
 	/* A scrub whose disk is not in: the scrub dropped, the round over. */
 	memset(&r, 0, sizeof(r));
 	r.found = OTHER;
