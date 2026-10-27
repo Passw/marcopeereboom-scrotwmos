@@ -71,7 +71,7 @@ OBJS += $(B)/seccomp.o $(B)/net_switch.o
 OBJS += $(B)/fb_cmdline.o $(B)/session_uid.o
 # The signed-blob resolver, shared with the launcher so both verify the
 # same way; the VMM uses it only when run standalone (no monitor -k).
-OBJS += $(B)/kernel_blob.o
+OBJS += $(B)/kernel_blob.o $(B)/beneath.o
 # The in-process signify verifier the resolver calls: our glue (verify.c
 # and file.c, our warnings) over the vendored OpenBSD ed25519 + sha512
 # (compiled verbatim, upstream's warnings; see lib/libsignify/VENDOR), plus
@@ -144,6 +144,9 @@ $(B)/fb_cmdline.o: ../kernel/fb_cmdline.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/session_uid.o: ../lib/libsession/session_uid.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/beneath.o: ../lib/libsession/beneath.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c Makefile | $(B)

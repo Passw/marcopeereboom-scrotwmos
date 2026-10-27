@@ -14,7 +14,9 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE	/* O_PATH */
+#endif
 
 /*
  * The signed guest blob: resolution and signature verification, shared
@@ -28,9 +30,6 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
-
-#include <linux/openat2.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +39,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "beneath.h"
 #include "kernel_blob.h"
 #include "../libdigest/sha256.h"
 #include "../libsignify/verify.h"
@@ -99,14 +99,9 @@ int
 blob_openat(int dirfd, const char *rel, const char *name, int flags,
     off_t max, struct stat *st, char *errbuf, size_t errlen)
 {
-	struct open_how	how;
-	int		fd;
+	int	fd;
 
-	memset(&how, 0, sizeof(how));
-	how.flags = (uint64_t)(flags | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS;
-	fd = (int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
+	fd = openat_beneath(dirfd, rel, flags | O_NONBLOCK | O_NOCTTY, 0, 0);
 	return (blob_fdcheck(fd, name, max, st, errbuf, errlen));
 }
 

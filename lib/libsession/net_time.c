@@ -15,7 +15,6 @@
  */
 
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/timex.h>
 
 #include <linux/openat2.h>
@@ -28,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/net_time.h"
 
 void
@@ -218,19 +218,6 @@ net_time_floor_parse(const char *buf, size_t n, int64_t *sec)
 	return (0);
 }
 
-static int
-beneath(int dir, const char *path, uint64_t flags, uint64_t mode)
-{
-	struct open_how	how;
-
-	memset(&how, 0, sizeof(how));
-	how.flags = flags | O_CLOEXEC | O_NOFOLLOW;
-	how.mode = mode;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
-	return ((int)syscall(SYS_openat2, dir, path, &how, sizeof(how)));
-}
-
 /* The floor's directory: root's, 0700, a directory. */
 static int
 floor_dir(int dir, int make, const char **why)
@@ -243,8 +230,8 @@ floor_dir(int dir, int make, const char **why)
 		*why = "its directory could not be made";
 		return (-1);
 	}
-	if ((fd = beneath(dir, NET_TIME_FLOOR_DIR, O_RDONLY | O_DIRECTORY,
-	    0)) == -1) {
+	if ((fd = openat_beneath(dir, NET_TIME_FLOOR_DIR,
+	    O_RDONLY | O_DIRECTORY, 0, RESOLVE_NO_XDEV)) == -1) {
 		*why = errno == ENOENT ? "none" : "its directory would not open";
 		return (-1);
 	}
@@ -267,7 +254,8 @@ net_time_floor_read(int dir, int64_t *sec, const char **why)
 
 	if ((d = floor_dir(dir, 0, why)) == -1)
 		return (-1);
-	fd = beneath(d, NET_TIME_FLOOR_FILE, O_RDONLY | O_NONBLOCK, 0);
+	fd = openat_beneath(d, NET_TIME_FLOOR_FILE, O_RDONLY | O_NONBLOCK, 0,
+	    RESOLVE_NO_XDEV);
 	(void)close(d);
 	if (fd == -1) {
 		*why = errno == ENOENT ? "none" : "it would not open";
@@ -303,8 +291,8 @@ net_time_floor_write(int dir, int64_t sec, const char **why)
 		return (-1);
 	len = snprintf(buf, sizeof(buf), "%" PRId64 "\n", sec);
 	(void)unlinkat(d, NET_TIME_FLOOR_TMP, 0);
-	if ((fd = beneath(d, NET_TIME_FLOOR_TMP, O_WRONLY | O_CREAT | O_EXCL,
-	    0600)) == -1) {
+	if ((fd = openat_beneath(d, NET_TIME_FLOOR_TMP,
+	    O_WRONLY | O_CREAT | O_EXCL, 0600, RESOLVE_NO_XDEV)) == -1) {
 		*why = "its new file could not be made";
 		goto out;
 	}

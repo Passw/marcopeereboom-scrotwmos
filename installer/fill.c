@@ -57,13 +57,11 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
 
 #include <sys/stat.h>
-#include <sys/syscall.h>
-
-#include <linux/openat2.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -139,13 +137,7 @@ under(char *buf, size_t cap, const char *mnt, const char *rel)
 static int
 dir_in(int rootfd, const char *rel)
 {
-	struct open_how	how;
-
-	memset(&how, 0, sizeof(how));
-	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS;
-	return ((int)syscall(SYS_openat2, rootfd, rel, &how, sizeof(how)));
+	return (openat_beneath(rootfd, rel, O_RDONLY | O_DIRECTORY, 0, 0));
 }
 
 /*

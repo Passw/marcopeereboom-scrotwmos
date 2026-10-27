@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE	/* unshare(2), sethostname(2), pipe2(2) */
 
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"
 #include "vmm/vmm_exit.h"
 #include "lib/libsession/session_caps.h"
@@ -442,27 +443,22 @@ path_at_or_under(const char *path, const char *p)
 static int
 mount_dst_open(const char *dst, int isdir)
 {
-	struct open_how	 how;
 	const char	*top;
 	char		 walk[SESSION_PATH_MAX], *part, *next, *save;
 	mode_t		 mask;
 	int		 fd, nfd, cfd, e;
 
-	memset(&how, 0, sizeof(how));
-	how.flags = O_PATH | O_NOFOLLOW | O_CLOEXEC;
 	top = path_at_or_under(dst, "/tmp") ? "/tmp" :
 	    path_at_or_under(dst, "/run") ? "/run" : NULL;
 	if (top == NULL) {
-		how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
 		if ((fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) == -1)
 			return (-1);
-		nfd = (int)syscall(SYS_openat2, fd, dst + 1, &how, sizeof(how));
+		nfd = openat_beneath(fd, dst + 1, O_PATH | O_NOFOLLOW, 0, 0);
 		e = errno;
 		(void)close(fd);
 		errno = e;
 		return (nfd);
 	}
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV;
 	if (strlcpy(walk, dst + strlen(top), sizeof(walk)) >= sizeof(walk) ||
 	    (fd = open(top, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) ==
 	    -1)
@@ -474,13 +470,13 @@ mount_dst_open(const char *dst, int isdir)
 		nfd = -1;
 		if (next != NULL || isdir) {
 			if (mkdirat(fd, part, 0755) == 0 || errno == EEXIST)
-				nfd = (int)syscall(SYS_openat2, fd, part, &how,
-				    sizeof(how));
+				nfd = openat_beneath(fd, part, O_PATH |
+				    O_NOFOLLOW, 0, RESOLVE_NO_XDEV);
 		} else if ((cfd = openat(fd, part, O_WRONLY | O_CREAT |
 		    O_NOFOLLOW | O_CLOEXEC, 0600)) != -1) {
 			(void)close(cfd);
-			nfd = (int)syscall(SYS_openat2, fd, part, &how,
-			    sizeof(how));
+			nfd = openat_beneath(fd, part, O_PATH | O_NOFOLLOW, 0,
+			    RESOLVE_NO_XDEV);
 		}
 		e = errno;
 		(void)close(fd);
@@ -4739,7 +4735,6 @@ fail:
 static int
 mount_home(const struct session_config *cfg, const char *staging)
 {
-	struct open_how	how;
 	char		hdir[SESSION_PATH_MAX], proc[64];
 	int		rfd, hfd, rv = -1;
 
@@ -4748,10 +4743,8 @@ mount_home(const struct session_config *cfg, const char *staging)
 		return (-1);
 	if ((rfd = open(staging, O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	memset(&how, 0, sizeof(how));
-	how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV;
-	hfd = (int)syscall(SYS_openat2, rfd, hdir + 1, &how, sizeof(how));
+	hfd = openat_beneath(rfd, hdir + 1, O_PATH | O_DIRECTORY, 0,
+	    RESOLVE_NO_XDEV);
 	(void)close(rfd);
 	if (hfd < 0)
 		return (-1);

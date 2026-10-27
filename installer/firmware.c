@@ -19,12 +19,10 @@
 #include "firmware.h"
 #include "install.h"
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/beneath.h"
 
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/utsname.h>
-
-#include <linux/openat2.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -361,13 +359,7 @@ fw_cmp(const void *a, const void *b)
 static int
 fw_open(int rootfd, const char *rel)
 {
-	struct open_how	how;
-
-	memset(&how, 0, sizeof(how));
-	how.flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS;
-	return ((int)syscall(SYS_openat2, rootfd, rel, &how, sizeof(how)));
+	return (openat_beneath(rootfd, rel, O_RDONLY, 0, 0));
 }
 
 /* name in root's firmware as it is, or zstd'd: f filled, 0; -1 not there. */

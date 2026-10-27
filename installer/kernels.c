@@ -27,6 +27,7 @@
 
 #include "installer/appliance.h"
 #include "lib/libdigest/sha256.h"
+#include "lib/libsession/kernel_blob.h"
 #include "lib/libsignify/verify.h"
 
 #include <sys/stat.h>
@@ -68,30 +69,6 @@ struct kernels_lay {
 	struct kernels_ent	 ent[KERNELS_ENTRIES_MAX];
 	size_t			 nent;
 };
-
-/*
- * name under dirfd, opened never through a link and never blocking, a
- * regular file of at most max bytes.  Its fd, or -1 (errno kept for a
- * file not there), unsaid: a blob the old store lacks is no error, and
- * the caller names what it was looking for.
- */
-static int
-blob_open(int dirfd, const char *name, uint64_t max)
-{
-	struct stat	sb;
-	int		fd;
-
-	if ((fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
-	    O_NOCTTY | O_CLOEXEC)) < 0)
-		return (-1);
-	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-	    (uint64_t)sb.st_size > max) {
-		(void)close(fd);
-		errno = EINVAL;
-		return (-1);
-	}
-	return (fd);
-}
 
 /* Whether fd's bytes, from the disk and not the cache, hash to sha. */
 static int
@@ -180,10 +157,11 @@ static int
 plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 {
 	struct statvfs		 sv;
+	struct stat		 st;
 	unsigned long long	 n;
 	uint64_t		 need;
 	uint8_t			 head[KERNELS_ZHEAD_MAX];
-	char			 zst[SHA256_HEX + 4];
+	char			 zst[SHA256_HEX + 4], why[256];
 	ssize_t			 r;
 	size_t			 i;
 	int			 fd;
@@ -192,16 +170,18 @@ plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 	for (i = 0; i < l->nent; i++) {
 		struct kernels_ent	*e = &l->ent[i];
 
-		if (oldfd >= 0 && (fd = blob_open(oldfd, e->sha,
-		    KERNELS_BLOB_MAX)) >= 0) {
+		/* A blob the old store lacks is no error: it is laid. */
+		if (oldfd >= 0 && (fd = blob_openat(oldfd, e->sha, e->sha,
+		    O_RDONLY, KERNELS_BLOB_MAX, &st, why, sizeof(why))) >= 0) {
 			e->keep = blob_good(fd, e->sha);
 			(void)close(fd);
 			if (e->keep)
 				continue;
 		}
 		(void)snprintf(zst, sizeof(zst), "%s.zst", e->sha);
-		if ((fd = blob_open(srcfd, zst, KERNELS_BLOB_MAX)) < 0) {
-			warn("kernels: %s", zst);
+		if ((fd = blob_openat(srcfd, zst, zst, O_RDONLY,
+		    KERNELS_BLOB_MAX, &st, why, sizeof(why))) < 0) {
+			warnx("kernels: %s", why);
 			return (-1);
 		}
 		r = pread(fd, head, sizeof(head), 0);
@@ -321,13 +301,16 @@ out:
 static int
 unpack(const struct kernels_ent *e, int srcfd, int newfd)
 {
-	char	zst[SHA256_HEX + 4], part[SHA256_HEX + 8], hex[SHA256_HEX];
-	int	zfd, fd, rc = -1;
+	struct stat	st;
+	char		zst[SHA256_HEX + 4], part[SHA256_HEX + 8], hex[SHA256_HEX];
+	char		why[256];
+	int		zfd, fd, rc = -1;
 
 	(void)snprintf(zst, sizeof(zst), "%s.zst", e->sha);
 	(void)snprintf(part, sizeof(part), "%s.partial", e->sha);
-	if ((zfd = blob_open(srcfd, zst, KERNELS_BLOB_MAX)) < 0) {
-		warn("kernels: %s", zst);
+	if ((zfd = blob_openat(srcfd, zst, zst, O_RDONLY, KERNELS_BLOB_MAX,
+	    &st, why, sizeof(why))) < 0) {
+		warnx("kernels: %s", why);
 		return (-1);
 	}
 	if ((fd = openat(newfd, part, O_WRONLY | O_CREAT | O_EXCL |
@@ -393,13 +376,14 @@ lay_blobs(const struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 static int
 read_back(const struct kernels_lay *l, const char *next, int newfd)
 {
-	char	why[256];
-	size_t	i;
-	int	fd, good;
+	struct stat	st;
+	char		why[256];
+	size_t		i;
+	int		fd, good;
 
 	for (i = 0; i < l->nent; i++) {
-		if ((fd = blob_open(newfd, l->ent[i].sha,
-		    KERNELS_BLOB_MAX)) < 0)
+		if ((fd = blob_openat(newfd, l->ent[i].sha, l->ent[i].sha,
+		    O_RDONLY, KERNELS_BLOB_MAX, &st, why, sizeof(why))) < 0)
 			good = 0;
 		else {
 			good = blob_good(fd, l->ent[i].sha);
@@ -411,8 +395,9 @@ read_back(const struct kernels_lay *l, const char *next, int newfd)
 			return (-1);
 		}
 	}
-	if ((fd = blob_open(newfd, "index.sig", KERNELS_SIG_MAX)) < 0) {
-		warn("kernels: %s/index.sig", next);
+	if ((fd = blob_openat(newfd, "index.sig", "index.sig", O_RDONLY,
+	    KERNELS_SIG_MAX, &st, why, sizeof(why))) < 0) {
+		warnx("kernels: %s/%s", next, why);
 		return (-1);
 	}
 	good = signify_verify_key(l->pub, l->publen, fd, "index.sig",
@@ -476,6 +461,7 @@ kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
     size_t publen)
 {
 	struct kernels_lay	 l;
+	struct stat		 st;
 	char			 path[PATH_MAX], next[PATH_MAX];
 	char			 why[256];
 	int			 srcfd, sigfd, good, rc = -1;
@@ -502,7 +488,8 @@ kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
 	    KERNELS_INDEX_MAX, &l.ilen);
 	l.sig = provision_read(srcfd, "index.sig", "kernels: its signature",
 	    1, KERNELS_SIG_MAX, &l.slen);
-	sigfd = blob_open(srcfd, "index.sig", KERNELS_SIG_MAX);
+	sigfd = blob_openat(srcfd, "index.sig", "index.sig", O_RDONLY,
+	    KERNELS_SIG_MAX, &st, why, sizeof(why));
 	(void)close(srcfd);
 	if (l.index == NULL || l.sig == NULL || sigfd < 0) {
 		if (sigfd >= 0)
@@ -564,6 +551,7 @@ int
 kernels_fetch(const char *url, const char *dir)
 {
 	struct kernels_lay	 l;
+	struct stat		 st;
 	const uint8_t		*pub;
 	char			 zst[SHA256_HEX + sizeof(".zst")], why[256];
 	size_t			 publen, i;
@@ -580,7 +568,8 @@ kernels_fetch(const char *url, const char *dir)
 	}
 	l.index = provision_read(dirfd, "index", "kernels: the index", 1,
 	    KERNELS_INDEX_MAX, &l.ilen);
-	sigfd = blob_open(dirfd, "index.sig", KERNELS_SIG_MAX);
+	sigfd = blob_openat(dirfd, "index.sig", "index.sig", O_RDONLY,
+	    KERNELS_SIG_MAX, &st, why, sizeof(why));
 	(void)close(dirfd);
 	if (l.index == NULL || sigfd < 0) {
 		if (sigfd >= 0)

@@ -327,8 +327,8 @@ $(B)/test_net_dns: test_net_dns.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # net_time.c linked in, not from the library, so --wrap reaches the
 # calls a row makes fail.
 TIME_WRAP = -Wl,--wrap=mkdirat,--wrap=fstat,--wrap=read,--wrap=fchmod,--wrap=write,--wrap=fsync
-$(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsession/net_time.h | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) $(TIME_WRAP) -o $@ test_net_time.c ../lib/libsession/net_time.c
+$(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsession/net_time.h ../lib/libsession/beneath.c | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) $(TIME_WRAP) -o $@ test_net_time.c ../lib/libsession/net_time.c ../lib/libsession/beneath.c
 
 # The appliance's swap: its header and its partition, no root.
 $(B)/test_swap_part: test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/swap_part.h ../lib/libsession/sysfs.c ../lib/libsession/sysfs.h | $(B)
@@ -477,8 +477,8 @@ APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kerne
 $(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
-$(B)/test_firmware: test_firmware.c ../installer/firmware.c ../installer/execute.c ../installer/firmware.h ../installer/install.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_firmware.c ../installer/firmware.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
+$(B)/test_firmware: test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../installer/execute.c ../installer/firmware.h ../installer/install.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
 
 # The root's own xbps-install for swmtool add's legs: static, as a test
 # world root has no libc of its own.
@@ -1288,7 +1288,7 @@ cover: | $(B)
 	gcov -n -b -c $(COVER)/trunk-net_trunk.gcda > $(COVER)/trunk.txt 2>&1
 	@$(call COVER_GATE,net_trunk.c,$(COVER)/trunk.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage $(TIME_WRAP) -o $(COVER)/time \
-		test_net_time.c ../lib/libsession/net_time.c
+		test_net_time.c ../lib/libsession/net_time.c ../lib/libsession/beneath.c
 	$(COVER)/time
 	gcov -n -b -c $(COVER)/time-net_time.gcda > $(COVER)/time.txt 2>&1
 	@$(call COVER_GATE,net_time.c,$(COVER)/time.txt)
