@@ -53,19 +53,14 @@ struct backup_vm {
 };
 
 /*
- * swm-vmm (vmm) as the backup VM, booting kernel, the tree's signed blob
- * held to hash (-k -B -K, as the monitor launches a VM): place_fd its
- * place disk (-1 none: a network place), point_fd its point (-1 none),
- * log its console's file (-1 dom0's stderr).  The fds are the caller's,
- * still open after: swm-vmm's lease on a disk is its open file's, so it
- * lasts until the caller closes it too.  0, or -1.
- */
-int	backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
-	    const char *hash, int place_fd, int point_fd, int log);
-/*
- * The same from the tree at root: its swm-vmm (bin/, or a build's
- * build/vmm/), the backup blob its signed index names (kernel_blob.h).
- * 0, or -1 with why in err.
+ * swm-vmm as the backup VM from the tree at root: its swm-vmm (bin/, or
+ * a build's build/vmm/) booting the backup blob its signed index names
+ * (kernel_blob.h), held to its digest (-k -B -K, as the monitor launches
+ * a VM): place_fd its place disk (-1 none: a network place), point_fd
+ * its point (-1 none), log its console's file (-1 dom0's stderr); its
+ * stdin /dev/null.  The fds are the caller's, still open after: swm-vmm's
+ * lease on a disk is its open file's, so it lasts until the caller
+ * closes it too.  0, or -1 with why in err.
  */
 int	backup_vm_start_tree(struct backup_vm *vm, const char *root,
 	    int place_fd, int point_fd, int log, char *err, size_t errlen);

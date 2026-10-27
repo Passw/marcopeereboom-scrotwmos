@@ -153,8 +153,12 @@ high(int fd)
 }
 
 /*
- * backup_vm_start's, with a NIC (-n, its tap at 9) and the kernel's ip=
- * (-N) for an NFS or SMB target; net_fd -1 none.
+ * swm-vmm (vmm) as the backup VM, booting kernel, the tree's signed blob
+ * held to hash (-k -B -K, as the monitor launches a VM): place_fd its
+ * place disk (-b; -1 none: a network place), point_fd its point (-r; -1
+ * none), log its console's file (-1 dom0's stderr), net_fd a NIC's tap
+ * (-n, with the kernel's ip= as -N; -1 none).  The fds are the caller's,
+ * still open after.  0, or -1.
  */
 static int
 start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
@@ -162,15 +166,19 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 {
 	char	*argv[24];
 	int	 sv[2], pf = -1, rf = -1, lf = -1, bf = -1, kf = -1, nf = -1;
-	int	 i = 0;
+	int	 i = 0, nul;
 
 	memset(vm, 0, sizeof(*vm));
 	vm->pid = -1;
 	vm->bus = -1;
 	vm->ms = BACKUP_VM_MS;
-	if ((vm->buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
-	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+	if ((vm->buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return (-1);
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		free(vm->buf);
+		vm->buf = NULL;
+		return (-1);
+	}
 	/* Out of the way of 5 to 8 first, so no dup2 lands on another. */
 	if ((place_fd >= 0 && (pf = high(place_fd)) < 0) ||
 	    (point_fd >= 0 && (rf = high(point_fd)) < 0) ||
@@ -211,9 +219,11 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 		/*
 		 * The child holds only stdio, the disks and the bus before it
 		 * runs swm-vmm: a monitor's GPU files and every other, swept
-		 * (doc/design-dom0-priority.md, Rule 3).
+		 * (doc/design-dom0-priority.md, Rule 3).  Its stdin /dev/null:
+		 * never rescue's terminal.
 		 */
-		if ((pf >= 0 && dup2(pf, 5) < 0) ||
+		if ((nul = open("/dev/null", O_RDONLY)) < 0 ||
+		    dup2(nul, 0) < 0 || (pf >= 0 && dup2(pf, 5) < 0) ||
 		    (rf >= 0 && dup2(rf, 6) < 0) || dup2(bf, 7) < 0 ||
 		    dup2(kf, 8) < 0 || (nf >= 0 && dup2(nf, 9) < 0) ||
 		    (lf >= 0 && (dup2(lf, 1) < 0 || dup2(lf, 2) < 0)))
@@ -256,14 +266,6 @@ fail:
 		return (-1);
 	}
 	return (0);
-}
-
-int
-backup_vm_start(struct backup_vm *vm, const char *vmm, int kernel,
-    const char *hash, int place_fd, int point_fd, int log)
-{
-	return (start(vm, vmm, kernel, hash, place_fd, point_fd, log, -1,
-	    NULL));
 }
 
 int

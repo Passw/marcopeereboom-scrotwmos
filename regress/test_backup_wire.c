@@ -23,8 +23,10 @@
  * end.  Each must be refused (BAD) or end the bus, never used.  And at
  * dom0's end (lib/libsession/backup_vm.c), against an agent of this
  * test's that answers each command with the bytes a row gives: replies
- * out of shape must give -1 (the VM killed), never a field used.  No
- * root, no KVM.
+ * out of shape must give -1 (the VM killed), never a field used.  And
+ * the VM's start: a tree of this test's, signed with a key made here
+ * (signify, or SKIP), its swm-vmm a script that says what its stdin is.
+ * No root, no KVM.
  */
 
 #ifndef _GNU_SOURCE
@@ -35,6 +37,7 @@
 #include "bin/swm-backup/serve.h"
 #include "lib/libsession/backup_vm.h"
 
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -43,6 +46,7 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
+#include <malloc.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -998,6 +1002,165 @@ test_dom0_mount_ro(void)
 	    "dom0: a read-only NFS MOUNT: BACKUP_MOUNT_RO on the wire");
 }
 
+static char	tree[PATH_MAX];
+
+/* argv run to its end: 0 when it exited 0. */
+static int
+run(char *const argv[])
+{
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open("/dev/null", O_RDWR)) >= 0) {
+			(void)dup2(fd, 0);
+			(void)dup2(fd, 1);
+		}
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+static int
+tree_file(const char *rel, const char *text, mode_t mode)
+{
+	char	p[2 * PATH_MAX];
+	int	fd, ok;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", tree, rel);
+	if ((fd = open(p, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, mode)) < 0)
+		return (-1);
+	ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/*
+ * A tree backup_vm_start_tree takes: a signed index naming a backup blob
+ * (any bytes: this swm-vmm boots nothing), the key that signed it, and
+ * bin/swm-vmm a script writing where its stdin goes to its bus (fd 7).
+ * 0, or -1 (no signify here: SKIP).
+ */
+static int
+tree_make(const char *scratch)
+{
+	static const char *const	dirs[] = { "", "/bin", "/kernel",
+	    "/kernel/keys", "/build", "/build/kernel" };
+	char				p[2 * PATH_MAX], sec[2 * PATH_MAX];
+	char				pub[2 * PATH_MAX], idx[2 * PATH_MAX];
+	char				sig[2 * PATH_MAX];
+	size_t				i;
+
+	(void)snprintf(tree, sizeof(tree), "%s/tree", scratch);
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s%s", tree, dirs[i]);
+		if (mkdir(p, 0700) != 0)
+			return (-1);
+	}
+	(void)snprintf(sec, sizeof(sec), "%s/kernel.sec", tree);
+	(void)snprintf(pub, sizeof(pub), "%s/kernel/keys/kernel.pub", tree);
+	(void)snprintf(idx, sizeof(idx), "%s/build/kernel/index", tree);
+	(void)snprintf(sig, sizeof(sig), "%s/build/kernel/index.sig", tree);
+	{
+		char *const	gen[] = { (char *)"signify", (char *)"-G",
+		    (char *)"-n", (char *)"-p", pub, (char *)"-s", sec, NULL };
+		char *const	sign[] = { (char *)"signify", (char *)"-S",
+		    (char *)"-s", sec, (char *)"-m", idx, (char *)"-x", sig,
+		    NULL };
+
+		if (tree_file("bin/swm-vmm", "#!/bin/sh\n"
+		    "readlink /proc/self/fd/0 >&7\n", 0700) != 0 ||
+		    tree_file("build/kernel/blob", "not a kernel", 0600) != 0 ||
+		    tree_file("build/kernel/index", "backup 1 "
+		    "0000000000000000000000000000000000000000000000000000000000000000"
+		    " blob\n", 0600) != 0 || run(gen) != 0 || run(sign) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+static void
+tree_rm(void)
+{
+	static const char *const	files[] = { "bin/swm-vmm",
+	    "build/kernel/blob", "build/kernel/index",
+	    "build/kernel/index.sig", "kernel/keys/kernel.pub",
+	    "kernel.sec" };
+	static const char *const	dirs[] = { "/build/kernel", "/build",
+	    "/kernel/keys", "/kernel", "/bin", "" };
+	char				p[2 * PATH_MAX];
+	size_t				i;
+
+	for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", tree, files[i]);
+		(void)unlink(p);
+	}
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s%s", tree, dirs[i]);
+		(void)rmdir(p);
+	}
+}
+
+/*
+ * The VM started from a tree: its stdin /dev/null, never the caller's
+ * (rescue's terminal); a start that fails after the reply's buffer is
+ * made frees it.
+ */
+static void
+test_dom0_start(const char *scratch)
+{
+	struct backup_vm	vm;
+	struct rlimit		rl, low;
+	struct pollfd		pf;
+	char			err[256], said[64];
+	size_t			before;
+	ssize_t			n = -1;
+	int			pp[2], saved, k, rc;
+
+	if (tree_make(scratch) != 0) {
+		printf("  SKIP: start: no signed tree (signify)\n");
+		tree_rm();
+		return;
+	}
+	memset(said, 0, sizeof(said));
+	if (pipe(pp) != 0 || (saved = dup(0)) < 0 || dup2(pp[0], 0) < 0) {
+		check(0, "start: a pipe as this test's stdin");
+		return;
+	}
+	rc = backup_vm_start_tree(&vm, tree, -1, -1, -1, err, sizeof(err));
+	(void)dup2(saved, 0);
+	(void)close(saved);
+	(void)close(pp[0]);
+	(void)close(pp[1]);
+	if (rc == 0) {
+		pf.fd = vm.bus;
+		pf.events = POLLIN;
+		if (poll(&pf, 1, WAIT_MS) == 1)
+			n = read(vm.bus, said, sizeof(said) - 1);
+		backup_vm_kill(&vm);
+	}
+	check(rc == 0 && n > 0 && strcmp(said, "/dev/null\n") == 0,
+	    "start: swm-vmm's stdin /dev/null, not the caller's");
+
+	/* One fd left: the kernel's open takes it, the socket pair fails. */
+	if ((k = dup(0)) < 0 || getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+		check(0, "start: the fd limit");
+		return;
+	}
+	(void)close(k);
+	low = rl;
+	low.rlim_cur = (rlim_t)k + 2;
+	memset(&vm, 0, sizeof(vm));
+	before = mallinfo2().hblkhd;
+	rc = setrlimit(RLIMIT_NOFILE, &low) == 0 ? backup_vm_start_tree(&vm,
+	    tree, -1, -1, -1, err, sizeof(err)) : 0;
+	(void)setrlimit(RLIMIT_NOFILE, &rl);
+	check(rc == -1 && vm.buf == NULL && mallinfo2().hblkhd == before,
+	    "start: no socket pair: -1, the reply's buffer freed");
+	tree_rm();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1022,6 +1185,7 @@ main(int argc, char **argv)
 	test_progress();
 	test_dom0_mount_ro();
 	test_dom0_replies();
+	test_dom0_start(d);
 	(void)close(root_fd);
 	if (rmdir(d) != 0)
 		perror(d);
