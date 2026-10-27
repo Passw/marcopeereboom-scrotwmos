@@ -205,6 +205,13 @@ tm_place_by(uint64_t now_ms, uint64_t alloc)
 }
 
 int
+tm_copy_new(const struct keys_place_rec *r, const char *hour)
+{
+	return ((r->flags & KEYS_PLACE_PENDING) != 0 ||
+	    strncmp(r->anchor.hour, hour, sizeof(r->anchor.hour)) != 0);
+}
+
+int
 tm_round_next(struct tm_round *r, uint64_t now_ms)
 {
 	if (now_ms < r->not_before)
@@ -308,7 +315,7 @@ anchor_new(const char *n, size_t len)
 }
 
 int
-tm_uevent(const char *buf, size_t n, dev_t place, int busy)
+tm_uevent(const char *buf, size_t n, dev_t place)
 {
 	const char	*p, *end = buf + n;
 	unsigned	 maj = 0, mi = 0;
@@ -327,8 +334,7 @@ tm_uevent(const char *buf, size_t n, dev_t place, int busy)
 	}
 	/* A USB disk's: a loop's or a mapper's is never a place. */
 	if (strncmp(buf, "add@", 4) == 0 && memmem(buf, n, "/usb", 4) != NULL)
-		return (busy && have == 3 && place != 0 && makedev(maj, mi) ==
-		    place ? TM_UE_NONE : TM_UE_USB_ADD);
+		return (TM_UE_USB_ADD);
 	if (have != 3 || place == 0 || makedev(maj, mi) != place)
 		return (TM_UE_NONE);
 	if (strncmp(buf, "remove@", 7) == 0)

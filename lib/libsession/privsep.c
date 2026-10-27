@@ -2012,9 +2012,10 @@ monitor_place_start(int mode)
 		    POINTS_MAX)) <= 0 || (nw = tm_points_newest(f, np,
 		    time(NULL), monitor_time_synced)) < 0 ||
 		    points_hour(f[nw].hour, j.hour) != 0 ||
+		    !tm_copy_new(&j.rec, j.hour) ||
 		    (pfd = openat(sfd, f[nw].name, O_RDONLY | O_NOFOLLOW |
 		    O_CLOEXEC)) < 0)
-			goto out;		/* no point yet: nothing to copy */
+			goto out;		/* nothing new to copy: no VM */
 	}
 	/* A USB place's disk; a network place has none. */
 	n = net == TM_NET_NONE ? monitor_place_disks(d, MONITOR_PLACE_DISKS) :
@@ -2424,15 +2425,15 @@ monitor_place_tick(void)
 }
 
 /*
- * A block device's uevent: a USB whole disk's add starts a round; the
- * place's disk's remove said, and its job killed (the place unclean: its
- * flag stays).
+ * A block device's uevent: a USB whole disk's add starts a round (a job
+ * runs only with something new, tm_copy_new); the place's disk's remove
+ * said, and its job killed (the place unclean: its flag stays); its
+ * medium changed, its job killed and the round anew.
  */
 static void
 monitor_place_uevent(const char *buf, size_t n)
 {
-	switch (tm_uevent(buf, n, monitor_place.disk, monitor_place.child !=
-	    -1)) {
+	switch (tm_uevent(buf, n, monitor_place.disk)) {
 	case TM_UE_USB_ADD:
 		monitor_place.r.poke = 1;
 		monitor_place.r.ntried = 0;

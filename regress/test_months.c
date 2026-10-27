@@ -1026,7 +1026,9 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	    (nw = tm_points_newest(f, n, (time_t)now, synced)) < 0)
 		return (-1);
 	hour_of(f[nw].hour, fh);
-	if ((pfd = openat(sfd, f[nw].name, O_RDONLY | O_CLOEXEC)) < 0)
+	/* Nothing new (the record's last copy is of it): no job. */
+	if (!tm_copy_new(&rec, fh) ||
+	    (pfd = openat(sfd, f[nw].name, O_RDONLY | O_CLOEXEC)) < 0)
 		return (-1);
 	kk = ((long long)f[nw].hour - T0) / 3600;
 	if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs < JOBS_MAX &&

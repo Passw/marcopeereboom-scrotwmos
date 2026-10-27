@@ -400,6 +400,26 @@ merge_tests(void)
 	    "merge: killed, unclean kept, a retry");
 }
 
+/* A copy job only with something new (no VM for "already there"). */
+static void
+copy_new_tests(void)
+{
+	struct keys_place_rec	r;
+
+	memset(&r, 0, sizeof(r));
+	check(tm_copy_new(&r, "20261025T10Z"), "copy new: no copy yet: a "
+	    "job");
+	(void)snprintf(r.anchor.copy, sizeof(r.anchor.copy), "c");
+	(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour), "20261025T10Z");
+	check(!tm_copy_new(&r, "20261025T10Z"), "copy new: the newest point "
+	    "is the record's last copy: no job, no VM");
+	check(tm_copy_new(&r, "20261025T11Z"), "copy new: a newer point: a "
+	    "job");
+	r.flags |= KEYS_PLACE_PENDING;
+	check(tm_copy_new(&r, "20261025T10Z"), "copy new: nothing new but a "
+	    "header waits for the place: a job");
+}
+
 /* The clock's gate: a table. */
 static void
 clock_tests(void)
@@ -476,28 +496,25 @@ uevent_tests(void)
 	    "usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sdb",
 	    "ACTION=add", "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8",
 	    "MINOR=16", NULL });
-	check(tm_uevent(b, n, 0, 0) == TM_UE_USB_ADD, "uevent: a USB disk come");
-	check(tm_uevent(b, n, pl, 1) == TM_UE_NONE &&
-	    tm_uevent(b, n, pl, 0) == TM_UE_USB_ADD &&
-	    tm_uevent(b, n, makedev(8, 32), 1) == TM_UE_USB_ADD,
-	    "uevent: the place's own disk come while its job holds it: no "
-	    "round (no second job after); idle, or another disk: a round");
+	check(tm_uevent(b, n, 0) == TM_UE_USB_ADD && tm_uevent(b, n, pl) ==
+	    TM_UE_USB_ADD, "uevent: a USB disk come, the place's own too (a "
+	    "job after it with nothing new does not start)");
 	n = ue(b, (const char *[]){ "add@/devices/virtual/block/loop3",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=7", "MINOR=3", NULL });
-	check(tm_uevent(b, n, pl, 0) == TM_UE_NONE, "uevent: a loop's add, none");
+	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a loop's add, none");
 	n = ue(b, (const char *[]){ "remove@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl, 0) == TM_UE_PULLED &&
-	    tm_uevent(b, n, makedev(8, 32), 0) == TM_UE_NONE,
+	check(tm_uevent(b, n, pl) == TM_UE_PULLED &&
+	    tm_uevent(b, n, makedev(8, 32)) == TM_UE_NONE,
 	    "uevent: the place's disk pulled; another's, none");
 	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "DISK_MEDIA_CHANGE=1",
 	    "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl, 0) == TM_UE_CHANGED, "uevent: the place's "
+	check(tm_uevent(b, n, pl) == TM_UE_CHANGED, "uevent: the place's "
 	    "medium changed under its dev_t (a card swapped): its job dies");
 	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl, 0) == TM_UE_NONE, "uevent: a change not the "
+	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a change not the "
 	    "medium's, none");
 }
 
@@ -617,6 +634,7 @@ main(void)
 	merge_tests();
 	plan_tests();
 	clock_tests();
+	copy_new_tests();
 	uevent_tests();
 	drop_tests();
 	anchor_tests();

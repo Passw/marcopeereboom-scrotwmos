@@ -197,6 +197,13 @@ int	tm_place_net(uint32_t kind, int switch_path, int reach);
 #define TM_PLACE_LATE_ALERT	3
 uint64_t	tm_place_by(uint64_t now_ms, uint64_t alloc);
 /*
+ * A copy job for the newest point, of hour (points_hour's text), against
+ * the record r: 1 when r's last copy is of another hour or a header
+ * waits for the place (KEYS_PLACE_PENDING); 0, nothing new: no job, no
+ * VM.  A copy gone from the place is the daily scrub's to find.
+ */
+int	tm_copy_new(const struct keys_place_rec *r, const char *hour);
+/*
  * The next job at now_ms: PLACE_JOB_COPY or _SCRUB, or -1 for none.  off
  * (the caller's: points off and no header pending) holds a poke until
  * points are on: a copy would make the anchor again.
@@ -224,18 +231,16 @@ void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 
 /*
  * A block uevent (a NETLINK_KOBJECT_UEVENT message, NUL-separated) as
- * the place's round reads it: a USB whole disk come (a round starts),
- * unless it is place while a job holds it (busy: the job's own disk, an
- * add of it no news, a second job after for nothing); the place's disk,
- * place, gone; or its medium changed under the same dev_t (a card
- * reader's card swapped: DISK_MEDIA_CHANGE=1), whose job dies at once,
- * its writes else the other card's.
+ * the place's round reads it: a USB whole disk come (a round starts);
+ * the place's disk, place, gone; or its medium changed under the same
+ * dev_t (a card reader's card swapped: DISK_MEDIA_CHANGE=1), whose job
+ * dies at once, its writes else the other card's.
  */
 #define TM_UE_NONE	0
 #define TM_UE_USB_ADD	1
 #define TM_UE_PULLED	2
 #define TM_UE_CHANGED	3
-int	tm_uevent(const char *buf, size_t n, dev_t place, int busy);
+int	tm_uevent(const char *buf, size_t n, dev_t place);
 
 /*
  * What a power cut or a killed job left in the store, unlinked: a
