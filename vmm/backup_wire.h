@@ -254,6 +254,25 @@ backup_copy_name_ok(const char *n)
 }
 
 /*
+ * A file system's UUID as MOUNT's reply gives it: 1 to 36 of
+ * [0-9A-Fa-f-], NUL-ended inside BACKUP_UUID_TEXT (it goes into the
+ * record's address, "usb:<UUID>/<path>", and onto rescue's screen).
+ * 1 when it is.
+ */
+static inline int
+backup_uuid_ok(const char *u)
+{
+	size_t	i;
+
+	for (i = 0; i < BACKUP_UUID_TEXT && u[i] != '\0'; i++)
+		if (!((u[i] >= '0' && u[i] <= '9') ||
+		    (u[i] >= 'a' && u[i] <= 'f') ||
+		    (u[i] >= 'A' && u[i] <= 'F') || u[i] == '-'))
+			return (0);
+	return (i > 0 && i <= 36);
+}
+
+/*
  * A REPLY as dom0 reads it: the header a REPLY's, its payload at least
  * the fixed part and at most max beyond it.  1 when it is.
  */

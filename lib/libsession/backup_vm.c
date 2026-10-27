@@ -391,12 +391,12 @@ backup_vm_mount_usb_flags(struct backup_vm *vm, unsigned flags,
 		return (BACKUP_BAD);
 	rc = backup_vm_cmd(vm, BACKUP_MOUNT, &m, sizeof(m), NULL, 0, r, &extra,
 	    BACKUP_UUID_TEXT);
-	if (rc == BACKUP_OK && uuid_out != NULL) {
-		if (extra != BACKUP_UUID_TEXT ||
-		    memchr(vm->buf, '\0', BACKUP_UUID_TEXT) == NULL)
-			return (-1);
+	/* The UUID is the record's address: out of shape, -1. */
+	if (rc == BACKUP_OK && (extra != BACKUP_UUID_TEXT ||
+	    !backup_uuid_ok(vm->buf)))
+		return (-1);
+	if (rc == BACKUP_OK && uuid_out != NULL)
 		memcpy(uuid_out, vm->buf, BACKUP_UUID_TEXT);
-	}
 	return (rc);
 }
 

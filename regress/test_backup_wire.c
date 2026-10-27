@@ -718,7 +718,8 @@ seen(void *p, size_t n)
 	ssize_t	got = -1;
 	int	fd;
 
-	if ((fd = openat(root_fd, "seen", O_RDONLY | O_CLOEXEC)) >= 0) {
+	if (p != NULL && (fd = openat(root_fd, "seen", O_RDONLY |
+	    O_CLOEXEC)) >= 0) {
 		got = read(fd, p, n);
 		(void)close(fd);
 	}
@@ -770,6 +771,196 @@ test_progress(void)
 	ans_reply(BACKUP_OK, 0);
 	check(dom0_list(&beats) == -1 && beats == 0,
 	    "dom0: a PROGRESS with a payload: -1, out of shape");
+}
+
+/* A header of the agent's, its every field as given. */
+static void
+ans_raw(uint32_t magic, uint16_t t, uint16_t version, uint32_t len,
+    uint32_t zero)
+{
+	struct backup_hdr	h;
+
+	h.magic = magic;
+	h.type = t;
+	h.version = version;
+	h.len = len;
+	h.zero = zero;
+	ans_put(&h, sizeof(h));
+}
+
+/* dom0's calls, each against ans: its code. */
+static int
+call_list(struct backup_vm *vm)
+{
+	size_t	len;
+
+	return (backup_vm_list(vm, &len));
+}
+
+static int
+call_get(struct backup_vm *vm)
+{
+	char	out[4];
+	size_t	len;
+
+	return (backup_vm_get(vm, "h0", out, sizeof(out), &len));
+}
+
+static char	got_uuid[BACKUP_UUID_TEXT];
+
+static int
+call_mount(struct backup_vm *vm)
+{
+	struct backup_reply	r;
+
+	memset(got_uuid, 0, sizeof(got_uuid));
+	return (backup_vm_mount_usb(vm, "", "", &r, got_uuid));
+}
+
+static int
+call_copy(struct backup_vm *vm)
+{
+	struct backup_copy	c;
+	char			part[BACKUP_PART_LEN];
+	uint64_t		w;
+
+	memset(&c, 0, sizeof(c));
+	(void)snprintf(c.name, sizeof(c.name), "%s", C1);
+	return (backup_vm_copy(vm, &c, NULL, "", part, &w));
+}
+
+static uint32_t	got_read;
+
+static int
+call_read(struct backup_vm *vm)
+{
+	char	out[512];
+
+	return (backup_vm_read(vm, "h0", 0, sizeof(out), out, &got_read));
+}
+
+/* One call against the bytes in ans; ans emptied after. */
+static int
+dom0(int (*call)(struct backup_vm *))
+{
+	struct backup_vm	vm;
+	pid_t			pid;
+	int			rc;
+
+	pid = fake(&vm);
+	rc = call(&vm);
+	fake_end(&vm, pid);
+	nans = 0;
+	(void)seen(NULL, 0);
+	return (rc);
+}
+
+/* A MOUNT's reply with uuid (BACKUP_UUID_TEXT bytes) after it. */
+static void
+ans_uuid(const char *uuid, size_t n)
+{
+	char	u[BACKUP_UUID_TEXT];
+
+	memset(u, 0, sizeof(u));
+	memcpy(u, uuid, n);
+	ans_reply(BACKUP_OK, sizeof(u));
+	ans_put(u, sizeof(u));
+}
+
+/*
+ * dom0's parse of a hostile agent's replies: each out of shape gives -1
+ * (the caller kills the VM) and no field of it is used.
+ */
+static void
+test_dom0_replies(void)
+{
+	struct backup_reply	r;
+	char			x[64];
+
+	ans_raw(0x12345678, BACKUP_REPLY, BACKUP_VERSION, sizeof(r), 0);
+	ans_put(&r, sizeof(r));
+	check(dom0(call_list) == -1, "dom0: a reply's magic not BKUP: -1");
+	ans_raw(BACKUP_MAGIC, BACKUP_LIST, BACKUP_VERSION, sizeof(r), 0);
+	memset(&r, 0, sizeof(r));
+	ans_put(&r, sizeof(r));
+	check(dom0(call_list) == -1, "dom0: a record not a REPLY: -1");
+	ans_raw(BACKUP_MAGIC, BACKUP_REPLY, BACKUP_VERSION + 1, sizeof(r),
+	    0);
+	ans_put(&r, sizeof(r));
+	check(dom0(call_list) == -1, "dom0: a reply of another version: -1");
+	ans_raw(BACKUP_MAGIC, BACKUP_REPLY, BACKUP_VERSION, sizeof(r), 1);
+	ans_put(&r, sizeof(r));
+	check(dom0(call_list) == -1, "dom0: a reply's zero word set: -1");
+	ans_raw(BACKUP_MAGIC, BACKUP_REPLY, BACKUP_VERSION, sizeof(r) - 1,
+	    0);
+	ans_put(&r, sizeof(r) - 1);
+	check(dom0(call_list) == -1,
+	    "dom0: a reply shorter than its fixed part: -1");
+	ans_reply(BACKUP_OK, 8);
+	ans_put("12345678", 8);
+	check(dom0(call_get) == -1,
+	    "dom0: a GET's file longer than the caller takes: -1");
+	ans_reply(BACKUP_OK, 10);
+	ans_put("abc", 3);
+	check(dom0(call_list) == -1, "dom0: a reply cut mid-payload: -1");
+	ans_reply(BACKUP_OK, 0);
+	nans -= sizeof(r) / 2;
+	check(dom0(call_list) == -1, "dom0: a reply cut in its fixed part: "
+	    "-1");
+	check(dom0(call_list) == -1, "dom0: no reply at all, the bus "
+	    "closed: -1");
+	ans_reply(BACKUP_OTHER + 1, 0);
+	check(dom0(call_list) == -1, "dom0: a code past the last: -1");
+	ans_reply(BACKUP_OK, 4);
+	ans_put("a\0bc", 4);
+	check(dom0(call_list) == -1, "dom0: a LIST whose last name does not "
+	    "end: -1");
+	ans_reply(BACKUP_OK, 4);
+	ans_put("a\0b\0", 4);
+	check(dom0(call_list) == BACKUP_OK, "dom0: a LIST in shape: OK");
+
+	ans_reply(BACKUP_OK, 0);
+	check(dom0(call_mount) == -1, "dom0: a MOUNT's reply with no UUID: "
+	    "-1");
+	memset(x, 'a', sizeof(x));
+	ans_reply(BACKUP_OK, BACKUP_UUID_TEXT);
+	ans_put(x, BACKUP_UUID_TEXT);
+	check(dom0(call_mount) == -1, "dom0: a MOUNT's UUID that does not "
+	    "end: -1");
+	ans_uuid("", 0);
+	check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
+	    "dom0: an empty UUID: -1 (usb:/ a dead record)");
+	ans_uuid("a/b", 3);
+	check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
+	    "dom0: a UUID with a slash: -1, not used");
+	ans_uuid("\x1b[2J", 4);
+	check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
+	    "dom0: a UUID with a terminal escape: -1, not used");
+	ans_uuid("0123456789abcdef0123456789abcdef01234", 37);
+	check(dom0(call_mount) == -1, "dom0: a UUID of 37 bytes: -1");
+	ans_uuid(UUID, strlen(UUID));
+	check(dom0(call_mount) == BACKUP_OK && strcmp(got_uuid, UUID) == 0,
+	    "dom0: a UUID in shape: OK, taken");
+	ans_uuid("ABCD-1234", 9);
+	check(dom0(call_mount) == BACKUP_OK && strcmp(got_uuid, "ABCD-1234") ==
+	    0, "dom0: an upper-case UUID: OK");
+
+	memset(x, 'a', sizeof(x));
+	ans_reply(BACKUP_OK, BACKUP_PART_LEN);
+	ans_put(x, BACKUP_PART_LEN);
+	check(dom0(call_copy) == -1, "dom0: a COPY's part that does not end: "
+	    "-1");
+	ans_reply(BACKUP_OK, 0);
+	check(dom0(call_copy) == -1, "dom0: a COPY's reply with no part: -1");
+	ans_reply(BACKUP_OK, 600);
+	check(dom0(call_read) == -1, "dom0: a READ's bytes past its length: "
+	    "-1");
+	ans_reply(BACKUP_OK, 100);
+	memset(x, 'r', sizeof(x));
+	ans_put(x, 64);
+	ans_put(x, 36);
+	check(dom0(call_read) == BACKUP_OK && got_read == 100,
+	    "dom0: a short READ (the file's end): OK, its length");
 }
 
 /* dom0's read-only MOUNT: the flag on the wire, the UUID taken. */
@@ -830,6 +1021,7 @@ main(int argc, char **argv)
 	test_net();
 	test_progress();
 	test_dom0_mount_ro();
+	test_dom0_replies();
 	(void)close(root_fd);
 	if (rmdir(d) != 0)
 		perror(d);
