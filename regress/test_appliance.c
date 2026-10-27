@@ -3581,10 +3581,8 @@ place_legs(const char *espdev, const char *pf,
 	char	*av[16];
 	int	fd, ok;
 
-	if (access("/dev/kvm", R_OK | W_OK) != 0) {
-		printf("  (place legs: no /dev/kvm here, passed over)\n");
-		return (0);
-	}
+	if (access("/dev/kvm", R_OK | W_OK) != 0)
+		return (1);
 	at("place.img", img, sizeof(img));
 	at("place.proto", proto, sizeof(proto));
 	at("place.vm", vlog, sizeof(vlog));
@@ -3660,8 +3658,12 @@ place_legs(const char *espdev, const char *pf,
  * The open legs, in a child in a mount namespace of its own with a tmpfs
  * on /mnt (what they open never reaches this host's): the store at
  * store under swmdata at smnt, the ESP espdev (SWM_EFI and SWM_STORE
- * set), marco's home image home.  The failed legs' bits.
+ * set), marco's home image home.  The failed legs' bits; the legs this
+ * host cannot run (no /dev/kvm: the place), open_skip's.  OPEN_LEGS bits
+ * are more than an exit status holds: both go back over a pipe.
  */
+static int	open_skip;
+
 static int
 open_legs(const char *espdev, const char *smnt, const char *store,
     const uint8_t master[KEYS_MASTER_LEN], char roots[4][64],
@@ -3755,7 +3757,9 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 		bad |= 1 << 7;
 	if (point_legs(espdev, store, pf, master, home, maps) != 0)
 		bad |= 1 << 8;
-	if (place_legs(espdev, pf, master, store) != 0)
+	if ((rc = place_legs(espdev, pf, master, store)) == 1)
+		open_skip |= 1 << 9;
+	else if (rc != 0)
 		bad |= 1 << 9;
 	return (bad);
 }
@@ -4142,23 +4146,35 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 
 	/* swmtool open and close, in a child: its mounts never reach here. */
 	{
-		pid_t	op;
-		int	st = -1;
+		pid_t	op = -1;
+		ssize_t	n = -1;
+		int	st, pp[2], r[2] = { (1 << OPEN_LEGS) - 1, 0 };
 
 		(void)fflush(stdout);
-		if ((op = fork()) == 0) {
-			st = open_legs(espdev, smnt, store, master, roots,
-			    home);
-			(void)fflush(stdout);
-			_exit(st);
+		if (pipe2(pp, O_CLOEXEC) == 0) {
+			if ((op = fork()) == 0) {
+				(void)close(pp[0]);
+				r[0] = open_legs(espdev, smnt, store, master,
+				    roots, home);
+				r[1] = open_skip;
+				(void)fflush(stdout);
+				_exit(write(pp[1], r, sizeof(r)) != sizeof(r));
+			}
+			(void)close(pp[1]);
+			if (op > 0)
+				n = read(pp[0], r, sizeof(r));
+			(void)close(pp[0]);
 		}
-		if (op < 0 || waitpid(op, &st, 0) != op || !WIFEXITED(st))
-			st = 0xff;
-		else
-			st = WEXITSTATUS(st);
+		if (op < 0 || waitpid(op, &st, 0) != op || !WIFEXITED(st) ||
+		    WEXITSTATUS(st) != 0 || n != (ssize_t)sizeof(r)) {
+			r[0] = (1 << OPEN_LEGS) - 1;
+			r[1] = 0;
+		}
 		for (k = 0; k < OPEN_LEGS; k++) {
 			TEST(open_leg[k]);
-			if (st & 1 << k)
+			if (r[1] & 1 << k)
+				SKIPM("no /dev/kvm here");
+			else if (r[0] & 1 << k)
 				FAILM("see the lo* logs");
 			else
 				PASS();
