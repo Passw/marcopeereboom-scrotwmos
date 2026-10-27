@@ -382,6 +382,19 @@ merge_tests(void)
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000000, &m);
 	check(m.due, "merge: the clock before the last scrub, due");
 
+	/* Killed after it answered: its anchor did not move, unclean kept. */
+	memset(&c, 0, sizeof(c));
+	c.flags = KEYS_PLACE_UNCLEAN;
+	(void)snprintf(c.anchor.hour, sizeof(c.anchor.hour), "20261025T08Z");
+	c.anchor.ino = 42;
+	o.code = PLACE_COPIED;
+	o.clean = 1;
+	tm_place_merge(&c, &o, PLACE_JOB_COPY, 0, 1, 1000200, &m);
+	check(strcmp(c.anchor.hour, "20261025T08Z") == 0 && c.anchor.ino ==
+	    42 && (c.flags & KEYS_PLACE_UNCLEAN), "merge: killed after it "
+	    "answered copied: the old anchor kept (no zero fields), unclean "
+	    "kept");
+
 	/* A damaged newest copy: the anchor gone, the next copy whole. */
 	o.code = PLACE_DAMAGED;
 	o.clean = 0;

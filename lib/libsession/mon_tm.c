@@ -167,7 +167,8 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 	    o->code == PLACE_REFUSED || o->code == PLACE_LOCKED ||
 	    o->code == PLACE_FULL || o->code == PLACE_BEHIND ||
 	    o->code == PLACE_EXISTS || o->code == PLACE_SKIPPED);
-	if (o->code == PLACE_COPIED)
+	/* Killed after its answer: its anchor never moved (no fields). */
+	if (o->code == PLACE_COPIED && !killed)
 		r->anchor = o->anchor;
 	/* A damaged newest copy: the next copy whole, no base. */
 	if (o->code == PLACE_DAMAGED && mode == PLACE_JOB_SCRUB)
@@ -178,7 +179,7 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 		r->scrubbed = now;
 	else if (o->code == PLACE_COPIED)
 		m->due = tm_scrub_due(r->scrubbed, now);
-	if (o->clean)
+	if (o->clean && !killed)
 		r->flags &= ~KEYS_PLACE_UNCLEAN;
 	else if (m->wrote_nothing)
 		tm_place_unmark(r, was);

@@ -136,7 +136,8 @@ int	tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
  * time; the unclean flag cleared, or put back as it was when the job
  * wrote nothing; a pending header's old master gone once the place has
  * the new one.  mode the job's, was tm_place_mark's, killed the job's
- * kill, now the wall clock's seconds.
+ * kill (an answer it gave first is merged, but not its anchor nor its
+ * clean: the anchor's move never ran), now the wall clock's seconds.
  */
 struct tm_merged {
 	int	wrote_nothing;
