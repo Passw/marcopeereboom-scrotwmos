@@ -938,16 +938,6 @@ monitor_alloc_session(void)
 }
 
 /*
- * Release what a session holds in the monitor: its port and its layer-2
- * dm-crypt mappings.  Called from every session-exit path (reap,
- * kill-all, DESTROY, and the create failure paths), and by
- * monitor_image_setup on its own failure, before the port is made: the
- * mapping is host-global kernel state, so it must come down
- * unconditionally whenever the session it belongs to goes away.  Safe to
- * call twice.  The template lock is not here: each path says whether its
- * end was clean.
- */
-/*
  * The image store's one time, kept (session_store_stamp): after swmdata is
  * mounted -- a crash, or a boot before this one, leaves moved times -- and
  * after a session's mappings close.  No store (no swmdata), nothing to do.
@@ -1087,7 +1077,7 @@ static struct {
 	int		ch;
 	int		done;
 	uint64_t	from;		/* the gen it rekeyed */
-} monitor_rewrap = { -1, -1, 0, 0 };
+} monitor_rewrap = { .pid = -1, .ch = -1 };
 static struct mon_log		monitor_place_out;
 static pid_t	monitor_launch(struct session_config *cfg);
 static void	monitor_place_kill(const char *why);
@@ -1114,8 +1104,8 @@ static struct {
 	struct dmcrypt	held;		/* released during the point */
 	int		have_held;
 	char		unresumed[128];	/* a home a resume left suspended */
-} monitor_point = { -1, 0, 0, 0, 0, -1, "", "", { "", -1, -1, -1, 0, "" },
-    0, "" };
+} monitor_point = { .pid = -1, .slot = -1, .held = { .img_fd = -1,
+    .loop_fd = -1, .loop_nr = -1 } };
 static struct points_job	monitor_point_job;
 static struct points_found	monitor_point_found[POINTS_MAX];
 static uint64_t			monitor_point_room_ms;
@@ -1996,11 +1986,13 @@ monitor_place_go(void *arg, const struct keys_place_rec *r)
 }
 
 /*
- * A job on the place: the record read (none: nothing), a candidate disk
- * not tried this round, the record marked unclean, the VM launched, the
- * child forked.  0 when one runs, -1 when none could, 1 when it waits (a
- * network place's port, the net VM or the uplink's carrier not ready
- * yet), 2 a network place with no network: again at the retry.
+ * A job on the place: the record read (none: nothing), something new
+ * for a copy (tm_copy_new), a candidate disk not tried this round, a
+ * copy's record marked unclean (a scrub's not: it writes no copy), the
+ * VM launched, the child forked.  0 when one runs, -1 when none could,
+ * 1 when it waits (a network place's port, the net VM or the uplink's
+ * carrier not ready yet), 2 a network place with no network: again at
+ * the retry.
  */
 static int
 monitor_place_start(int mode)
@@ -2116,7 +2108,7 @@ monitor_place_start(int mode)
 		copied = 0;
 	monitor_clock(ms, copied, &ck);
 	j.thin_wait = !ck.thin;
-	/* Unclean until it ends, a power cut leaving it so; unless no VM. */
+	/* A copy unclean until it ends, a power cut leaving it so (begin). */
 	bc.sfd = sfd;
 	bc.dfd = dfd;
 	bc.reach = net == TM_NET_SWITCH ? ms->reach : 0;
@@ -2314,7 +2306,8 @@ merge:
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	/* The record as it is now: a password change may have moved it. */
-	if ((have = monitor_keys_place(sfd, &r) == 0) == 0)
+	have = monitor_keys_place(sfd, &r) == 0;
+	if (!have)
 		memset(&r, 0, sizeof(r));	/* the merge's verdicts alone */
 	tm_place_merge(&r, &o, monitor_place.mode, monitor_place.was,
 	    monitor_place.killed, (int64_t)time(NULL), &m);
@@ -2561,6 +2554,16 @@ monitor_gfx_cgroup_ends(struct monitor_session *ms)
 
 static void	monitor_vm_gpu_end(struct monitor_session *, int);
 
+/*
+ * Release what a session holds in the monitor: its port and its layer-2
+ * dm-crypt mappings.  Called from every session-exit path (reap,
+ * kill-all, DESTROY, and the create failure paths), and by
+ * monitor_image_setup on its own failure, before the port is made: the
+ * mapping is host-global kernel state, so it must come down
+ * unconditionally whenever the session it belongs to goes away.  Safe to
+ * call twice.  The template lock is not here: each path says whether its
+ * end was clean.
+ */
 static void
 monitor_session_release(struct monitor_session *ms)
 {

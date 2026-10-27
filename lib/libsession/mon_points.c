@@ -492,74 +492,86 @@ out:
 	return (rv);
 }
 
+/*
+ * 1 when the home is as its newest point: its file system synced first
+ * (a write still in its page cache is not on the image, and the hour
+ * would be called unchanged with it missing).  BLKFLSBUF on the mounted
+ * device syncs the file system on it and writes nothing when it is
+ * clean; a freeze would write its log each time, so no hour would be
+ * unchanged.  Not synced, or no newest: 0, a point.
+ */
+static int
+point_unchanged(const struct points_job *j)
+{
+	int	fd, same;
+
+	if (j->dev_fd < 0 || ioctl(j->dev_fd, BLKFLSBUF, 0) != 0 ||
+	    j->newest[0] == '\0' || (fd = openat(j->store_fd, j->newest,
+	    O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (0);
+	same = points_same(j->img_fd, fd);
+	(void)close(fd);
+	return (same == 1);
+}
+
+/*
+ * The point: the image cloned into <name>.part under the device's
+ * suspend, resumed always, fsynced, renamed to name with no replace,
+ * the store fsynced.  POINTS_TAKEN, _EXISTS, _NOREFLINK or _FAILED.
+ */
+static int
+point_take(const struct points_job *j)
+{
+	char	part[POINTS_NAME_LEN + sizeof(".part")];
+	int	fd, e = 0;
+
+	(void)snprintf(part, sizeof(part), "%s.part", j->name);
+	if ((fd = openat(j->store_fd, part, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) {
+		warn("points: %s", part);
+		return (POINTS_FAILED);
+	}
+	if (dmcrypt_suspend(j->dm) != 0) {
+		(void)close(fd);
+		(void)unlinkat(j->store_fd, part, 0);
+		return (POINTS_FAILED);
+	}
+	if (ioctl(fd, FICLONE, j->img_fd) != 0)
+		e = errno;
+	/* Always: the home's writes wait on this. */
+	if (dmcrypt_resume(j->dm) != 0 && e == 0)
+		e = EIO;
+	if (e == 0 && fsync(fd) != 0)
+		e = errno;
+	(void)close(fd);
+	if (e == 0 && syscall(SYS_renameat2, j->store_fd, part, j->store_fd,
+	    j->name, RENAME_NOREPLACE) != 0)
+		e = errno;
+	if (e != 0) {
+		(void)unlinkat(j->store_fd, part, 0);
+		errno = e;
+		if (e == EEXIST)
+			return (POINTS_EXISTS);
+		if (e == EOPNOTSUPP || e == EXDEV || e == EINVAL)
+			return (POINTS_NOREFLINK);
+		warn("points: %s", j->name);
+		return (POINTS_FAILED);
+	}
+	if (fsync(j->store_fd) != 0) {
+		warn("points: the store's fsync");
+		return (POINTS_FAILED);
+	}
+	return (POINTS_TAKEN);
+}
+
 int
 points_run(const struct points_job *j)
 {
-	char	part[POINTS_NAME_LEN + sizeof(".part")];
 	size_t	i;
-	int	rc = POINTS_THINNED, fd, same, e = 0, j_newest_skip = 0;
+	int	rc = POINTS_THINNED;
 
-	if (j->name[0] != '\0' && j->dm[0] != '\0') {
-		same = 0;
-		/*
-		 * The home's file system synced first: a write
-		 * still in its page cache is not on the image, and the hour
-		 * would be called unchanged with it missing.  BLKFLSBUF on
-		 * the mounted device syncs the file system on it and writes
-		 * nothing when it is clean; a freeze would write its log
-		 * each time, so no hour would be unchanged.  Not synced: no
-		 * compare, a point.
-		 */
-		if (j->dev_fd < 0 || ioctl(j->dev_fd, BLKFLSBUF, 0) != 0)
-			j_newest_skip = 1;
-		if (!j_newest_skip && j->newest[0] != '\0' &&
-		    (fd = openat(j->store_fd,
-		    j->newest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
-			same = points_same(j->img_fd, fd);
-			(void)close(fd);
-		}
-		if (same == 1)
-			rc = POINTS_UNCHANGED;
-		else
-			rc = POINTS_FAILED;
-	}
-	if (rc == POINTS_FAILED) {
-		(void)snprintf(part, sizeof(part), "%s.part", j->name);
-		if ((fd = openat(j->store_fd, part, O_WRONLY | O_CREAT |
-		    O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) {
-			warn("points: %s", part);
-			return (POINTS_FAILED);
-		}
-		if (dmcrypt_suspend(j->dm) != 0) {
-			(void)close(fd);
-			(void)unlinkat(j->store_fd, part, 0);
-			return (POINTS_FAILED);
-		}
-		if (ioctl(fd, FICLONE, j->img_fd) != 0)
-			e = errno;
-		/* Always: the home's writes wait on this. */
-		if (dmcrypt_resume(j->dm) != 0 && e == 0)
-			e = EIO;
-		if (e == 0 && fsync(fd) != 0)
-			e = errno;
-		(void)close(fd);
-		if (e == 0 && syscall(SYS_renameat2, j->store_fd, part,
-		    j->store_fd, j->name, RENAME_NOREPLACE) != 0)
-			e = errno;
-		if (e != 0) {
-			(void)unlinkat(j->store_fd, part, 0);
-			errno = e;
-			if (e == EEXIST)
-				rc = POINTS_EXISTS;
-			else if (e == EOPNOTSUPP || e == EXDEV || e == EINVAL)
-				rc = POINTS_NOREFLINK;
-			else
-				warn("points: %s", j->name);
-		} else if (fsync(j->store_fd) != 0)
-			warn("points: the store's fsync");
-		else
-			rc = POINTS_TAKEN;
-	}
+	if (j->name[0] != '\0' && j->dm[0] != '\0')
+		rc = point_unchanged(j) ? POINTS_UNCHANGED : point_take(j);
 	for (i = 0; i < j->nthin && i < POINTS_MAX; i++)
 		if (unlinkat(j->store_fd, j->thin[i], 0) != 0 &&
 		    errno != ENOENT)
