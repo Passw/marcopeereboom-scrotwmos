@@ -63,13 +63,26 @@ MAP="swm-bootlog-$$"
 HMAP="swm-bootlog-home-$$"
 KMAP="swm-bootlog-kern-$$"
 LOOP=""
+# A mapping closed, waiting out udev's probe of it: a close while udev
+# still holds it says busy, and the image under it would stay open.
+close_map() {
+	_i=0
+	while [ -e "/dev/mapper/$1" ] && [ $_i -lt 20 ]; do
+		udevadm settle 2>/dev/null
+		cryptsetup close "$1" 2>/dev/null && return 0
+		sleep 0.5
+		_i=$((_i + 1))
+	done
+	[ ! -e "/dev/mapper/$1" ] ||
+	    echo "read-boot-log: $1 stays open" >&2
+}
 cleanup() {
 	umount "$W/kern" 2>/dev/null || true
 	cryptsetup close "$KMAP" 2>/dev/null || true
 	umount "$W/home" 2>/dev/null || true
-	cryptsetup close "$HMAP" 2>/dev/null || true
+	close_map "$HMAP"
 	umount "$W/swm" 2>/dev/null || true
-	cryptsetup close "$MAP" 2>/dev/null || true
+	close_map "$MAP"
 	umount "$W/esp" 2>/dev/null || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
 	command -v shred >/dev/null 2>&1 &&
