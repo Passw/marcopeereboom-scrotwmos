@@ -141,6 +141,20 @@ int	place_make(struct backup_vm *vm, const char *pass,
  */
 void	place_out_take(struct place_out *o);
 
+/*
+ * Copy name's manifest GET off a place vm has mounted, into into (cap
+ * bytes), opened in place under the manifest key key, bound to its name:
+ * m, and its runs and chunks' hashes pointing into into.  sha, when not
+ * NULL, the sealed bytes' SHA-512 as the place holds them (the record's
+ * anchor's man).  0; -1, not a copy (no such file, or it does not open);
+ * -2, no answer or an error answered: no verdict.
+ */
+int	place_manifest_get(struct backup_vm *vm,
+	    const uint8_t key[KEYS_PLACE_KEY_LEN], const char *name,
+	    uint8_t *into, size_t cap, struct keys_manifest *m,
+	    const uint8_t **runs, const uint8_t **chunks,
+	    uint8_t sha[KEYS_PLACE_MAN_HASH_LEN]);
+
 /* A code's words for the log and F6: "copied", "full", ... */
 const char	*place_code_name(int code);
 /* What a refused probe's flags (BACKUP_P_*) lack, as words: "holes"... */

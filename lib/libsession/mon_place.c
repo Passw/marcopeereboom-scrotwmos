@@ -260,16 +260,10 @@ mount_place(struct work *w)
 	return (PLACE_COPIED);
 }
 
-/*
- * GET a copy's manifest and open it under the manifest key, bound to its
- * name: into w->man, m and its runs and chunks pointing there.  sha the
- * sealed bytes' SHA-512, as the place holds them, before the open
- * rewrites them.  0; -1, not a copy (no such file, or it does not open);
- * -2, the VM did not answer, or answered anything else: no verdict.
- */
-static int
-manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
-    struct keys_manifest *m, const uint8_t **runs, const uint8_t **chunks,
+int
+place_manifest_get(struct backup_vm *vm, const uint8_t key[KEYS_PLACE_KEY_LEN],
+    const char *name, uint8_t *into, size_t cap, struct keys_manifest *m,
+    const uint8_t **runs, const uint8_t **chunks,
     uint8_t sha[KEYS_PLACE_MAN_HASH_LEN])
 {
 	char	 mn[BACKUP_NAME_MAX];
@@ -278,16 +272,25 @@ manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
 	int	 rc;
 
 	(void)snprintf(mn, sizeof(mn), "%s.m", name);
-	w->stage = "GET";
-	if ((rc = backup_vm_get(w->vm, mn, into, cap, &len)) != BACKUP_OK)
+	if ((rc = backup_vm_get(vm, mn, into, cap, &len)) != BACKUP_OK)
 		return (rc == BACKUP_ENOENT ? -1 : -2);
 	if (sha != NULL)
 		keys_place_man_hash(into, len, sha);
-	if (keys_blob_open(w->j->rec.place.manifest, name, into, len, &pt,
-	    &ptlen) != 0 || keys_manifest_parse(pt, ptlen, m, runs, chunks) !=
-	    0)
+	if (keys_blob_open(key, name, into, len, &pt, &ptlen) != 0 ||
+	    keys_manifest_parse(pt, ptlen, m, runs, chunks) != 0)
 		return (-1);
 	return (0);
+}
+
+/* place_manifest_get under the record's manifest key, its stage GET. */
+static int
+manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
+    struct keys_manifest *m, const uint8_t **runs, const uint8_t **chunks,
+    uint8_t sha[KEYS_PLACE_MAN_HASH_LEN])
+{
+	w->stage = "GET";
+	return (place_manifest_get(w->vm, w->j->rec.place.manifest, name,
+	    into, cap, m, runs, chunks, sha));
 }
 
 /*
