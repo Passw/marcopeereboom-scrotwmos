@@ -186,9 +186,10 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 
 /*
  * Zero the stack crypto_hash ran on.  TweetNaCl (vendored, byte-identical)
- * leaves the last block in its locals: for a short message that is the
- * master itself, and the monitor names points all its life, so the copy
- * would stay.  Called right after, from the same frame, its array lies on
+ * leaves the last block in its locals, and each block's words: for a
+ * message with a secret in it (a master, a disk key) that is a copy of
+ * it, and the monitor hashes the master all its life, so the copy would
+ * stay.  Called right after, from the same frame, its array lies on
  * crypto_hash's freed frames (bin/swmstub/rt.c stack_wipe, for bcrypt).
  */
 #define HASH_WIPE_SPAN	4096
@@ -199,6 +200,14 @@ hash_stack_wipe(void)
 	uint8_t	buf[HASH_WIPE_SPAN];
 
 	explicit_bzero(buf, sizeof(buf));
+}
+
+/* SHA-512 of a message with a secret in it: crypto_hash, then the wipe. */
+static void __attribute__((noinline))
+secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n)
+{
+	crypto_hash(dg, m, (unsigned long long)n);
+	hash_stack_wipe();
 }
 
 /*
@@ -227,8 +236,7 @@ name_hash(const uint8_t master[KEYS_MASTER_LEN], const char *label,
 		memcpy(buf + n, user, ulen);
 		n += ulen;
 	}
-	crypto_hash(dg, buf, (unsigned long long)n);
-	hash_stack_wipe();
+	secret_hash(dg, buf, n);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	return (0);
 }
@@ -413,7 +421,7 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	n += flen;
 	memcpy(buf + n, salt, saltlen);
 	n += saltlen;
-	crypto_hash(dg, buf, (unsigned long long)n);
+	secret_hash(dg, buf, n);
 	memcpy(key_out, dg, KEYS_KEK_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
@@ -461,7 +469,7 @@ keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 	n += 8;
 	memcpy(buf + n, id, idlen);
 	n += idlen;
-	crypto_hash(dg, buf, (unsigned long long)n);
+	secret_hash(dg, buf, n);
 	memcpy(key_out, dg, KEYS_DATA_KEY_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
@@ -496,7 +504,7 @@ keys_screen_hash(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 		return (-1);
 	memcpy(sbuf, master, KEYS_MASTER_LEN);
 	memcpy(sbuf + KEYS_MASTER_LEN, screen_salt_label, llen);
-	crypto_hash(dg, sbuf, (unsigned long long)(KEYS_MASTER_LEN + llen));
+	secret_hash(dg, sbuf, KEYS_MASTER_LEN + llen);
 	memcpy(salt, dg, KEYS_SALT_LEN);
 	rv = bcrypt_pbkdf(pass, plen, salt, KEYS_SALT_LEN, out,
 	    KEYS_SCREEN_HASH_LEN, KEYS_DEFAULT_ROUNDS);
@@ -839,7 +847,7 @@ keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	n += sizeof(fw_master_label) - 1;
 	memcpy(buf + n, fw, KEYS_CONFIG_FW_LEN);
 	n += KEYS_CONFIG_FW_LEN;
-	crypto_hash(dg, buf, (unsigned long long)n);
+	secret_hash(dg, buf, n);
 	memcpy(out, dg, KEYS_MASTER_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the disk key */
 	explicit_bzero(dg, sizeof(dg));

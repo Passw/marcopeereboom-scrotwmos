@@ -1921,6 +1921,85 @@ test_image_version(void)
 	    "each bound, and what is neither");
 }
 
+/*
+ * The master left on the stack by a hash of it: TweetNaCl's
+ * crypto_hash keeps the last block in x[] and each block's words in w[]
+ * (loaded big-endian).  After the call, the frames it freed are read
+ * back below residue_left's own (called from the same frame, the
+ * hashes' frames lie under it): any 8 bytes of the master, as they were
+ * or word-swapped, is a copy left.
+ */
+#define RESIDUE_SPAN	16384
+static const uint8_t	residue_master[KEYS_MASTER_LEN] = {
+	0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18,
+	0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90,
+	0x13, 0x24, 0x35, 0x46, 0x57, 0x68, 0x79, 0x8a,
+	0x9b, 0xac, 0xbd, 0xce, 0xdf, 0xe0, 0xf1, 0x02
+};
+
+static int __attribute__((noinline))
+residue_left(void)
+{
+	static uint8_t		 w[8];	/* not on the stack read */
+	const volatile uint8_t	*probe = (const volatile uint8_t *)
+				    __builtin_frame_address(0) - RESIDUE_SPAN;
+	size_t			 i, k, b;
+	int			 swap, same;
+
+	for (k = 0; k + 8 <= KEYS_MASTER_LEN; k += 8)
+		for (swap = 0; swap < 2; swap++) {
+			for (b = 0; b < 8; b++)
+				w[b] = residue_master[k + (swap ? 7 - b : b)];
+			for (i = 0; i + 8 <= RESIDUE_SPAN; i++) {
+				same = 1;
+				for (b = 0; b < 8 && same; b++)
+					same = probe[i + b] == w[b];
+				if (same)
+					return (1);
+			}
+		}
+	return (0);
+}
+
+static void __attribute__((noinline))
+residue_blob_key(void)
+{
+	uint8_t	salt[16] = { 0 }, key[KEYS_KEK_LEN];
+
+	(void)keys_blob_key(residue_master, "keys.cfg", salt, sizeof(salt),
+	    key);
+}
+
+static void __attribute__((noinline))
+residue_data_key(void)
+{
+	uint8_t	key[KEYS_DATA_KEY_LEN];
+
+	(void)keys_data_key(residue_master, "home-marco", key);
+}
+
+static void __attribute__((noinline))
+residue_point_name(void)
+{
+	char	n[KEYS_POINT_NAME_LEN + 1];
+
+	(void)keys_point_name(residue_master, "home-marco", "20261025T10Z", n);
+}
+
+static void
+test_hash_residue(void)
+{
+	residue_point_name();
+	check(!residue_left(), "residue: a point's name leaves no master on "
+	    "the stack");
+	residue_blob_key();
+	check(!residue_left(), "residue: keys_blob_key leaves no master on "
+	    "the stack");
+	residue_data_key();
+	check(!residue_left(), "residue: keys_data_key leaves no master on "
+	    "the stack");
+}
+
 int
 main(void)
 {
@@ -1938,6 +2017,7 @@ main(void)
 	(void)alarm(WATCHDOG_S);
 
 	kat_sha512();
+	test_hash_residue();
 	kat_poly1305();
 	kat_ed25519();
 	kat_secretbox();
