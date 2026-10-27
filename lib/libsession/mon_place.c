@@ -341,8 +341,14 @@ seq_max(const struct work *w)
  * Read every chunk of copy name that m's runs touch back off the place,
  * nothing cached, each against its hash in the manifest's table (with
  * only, the chunks it marks alone): 0, or the first bad chunk's index
- * plus one.  -1 when the VM did not answer.
+ * plus one: its hash not the manifest's, its file ended short of it, or
+ * gone.  No verdict: CHUNKS_NONE, the VM did not answer; CHUNKS_ERROR,
+ * the place answered an error (an NFS timeout, a USB disk's I/O error),
+ * which says nothing of the bytes.
  */
+#define CHUNKS_NONE	(-1)
+#define CHUNKS_ERROR	(-2)
+#define CHUNKS_ERROR_WHY "the place failed a READ: no verdict, tried again"
 static long long
 check_chunks(struct work *w, const char *name, const struct keys_manifest *m,
     const uint8_t *runs, const uint8_t *hashes, const uint8_t *only)
@@ -363,7 +369,9 @@ check_chunks(struct work *w, const char *name, const struct keys_manifest *m,
 		rc = backup_vm_read(w->vm, name, cs, (uint32_t)(ce - cs),
 		    w->buf, &got);
 		if (rc == -1)
-			return (-1);
+			return (CHUNKS_NONE);
+		if (rc != BACKUP_OK && rc != BACKUP_ENOENT)
+			return (CHUNKS_ERROR);
 		if (rc != BACKUP_OK || got != ce - cs)
 			return ((long long)c + 1);
 		keys_chunk_hash(w->buf, (size_t)(ce - cs), h);
@@ -385,7 +393,8 @@ check_chunks(struct work *w, const char *name, const struct keys_manifest *m,
 #define BASE_DIFFERS	2
 #define BASE_LAYOUT	3
 #define BASE_BAD	4
-#define BASE_NONE	(-1)		/* no reply */
+#define BASE_NONE	CHUNKS_NONE	/* no verdict */
+#define BASE_ERROR	CHUNKS_ERROR
 static int
 base_check(struct work *w, int read, long long *bad)
 {
@@ -415,14 +424,14 @@ base_check(struct work *w, int read, long long *bad)
 	w->bchunks = w->bdense;
 	if (read && (*bad = check_chunks(w, a->copy, &w->bm, w->bruns, packed,
 	    NULL)) != 0)
-		return (*bad < 0 ? BASE_NONE : BASE_BAD);
+		return (*bad < 0 ? (int)*bad : BASE_BAD);
 	return (BASE_OK);
 }
 
 /*
  * The base: the copy the record's anchor names, there, its sealed
  * manifest the record's.  0 with w's base set; 1, none (a whole copy,
- * said in o->why); -1, the VM gone.
+ * said in o->why); BASE_NONE or BASE_ERROR, no verdict.
  */
 static int
 find_base(struct work *w, const char **whole)
@@ -452,8 +461,8 @@ find_base(struct work *w, const char **whole)
 	}
 	/* Cut short last time: the base read back whole before it is used. */
 	unclean = (w->j->rec.flags & KEYS_PLACE_UNCLEAN) != 0;
-	if ((rc = base_check(w, unclean, &bad)) == BASE_NONE)
-		return (-1);
+	if ((rc = base_check(w, unclean, &bad)) < 0)
+		return (rc);
 	if (rc == BASE_BAD)
 		memcpy(w->o->bad, a->hour, sizeof(w->o->bad));
 	if (rc != BASE_OK) {
@@ -947,7 +956,8 @@ copy(struct work *w)
 				return (end(w, PLACE_SKIPPED, NULL));
 		why = "no reflink: a whole copy a day";
 	} else if ((rc = find_base(w, &why)) < 0)
-		return (end(w, PLACE_UNREACHABLE, NULL));
+		return (end(w, PLACE_UNREACHABLE, rc == BASE_ERROR ?
+		    CHUNKS_ERROR_WHY : NULL));
 	if (ahead && why == NULL)
 		why = "the last copy is ahead of the clock";
 	/*
@@ -1002,7 +1012,8 @@ copy(struct work *w)
 	if ((bad = check_chunks(w, pn, &w->nm, w->nruns_le, w->nhashes,
 	    w->touched)) != 0)
 		return (end(w, bad < 0 ? PLACE_UNREACHABLE : PLACE_DAMAGED,
-		    bad < 0 ? NULL : "the copy did not read back as written"));
+		    bad == CHUNKS_ERROR ? CHUNKS_ERROR_WHY : bad < 0 ? NULL :
+		    "the copy did not read back as written"));
 	w->stage = "PUBLISH";
 	if ((rc = backup_vm_publish(w->vm, name, part)) != BACKUP_OK)
 		return (end(w, code_of(rc), NULL));
@@ -1047,8 +1058,9 @@ scrub(struct work *w)
 	thin(w, "", w->j->now);		/* as a copy's, first */
 	if (a->copy[0] == '\0')
 		return (end(w, PLACE_SCRUBBED, "no copy to scrub"));
-	if ((rc = base_check(w, 1, &bad)) == BASE_NONE)
-		return (end(w, PLACE_UNREACHABLE, NULL));
+	if ((rc = base_check(w, 1, &bad)) < 0)
+		return (end(w, PLACE_UNREACHABLE, rc == BASE_ERROR ?
+		    CHUNKS_ERROR_WHY : NULL));
 	if (rc == BASE_OK) {
 		w->o->clean = 1;
 		return (end(w, PLACE_SCRUBBED, NULL));

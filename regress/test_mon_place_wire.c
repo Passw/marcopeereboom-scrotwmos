@@ -849,7 +849,29 @@ base_rows(void)
 	char		h[16], name[KEYS_COPY_NAME_LEN + 3];
 	int		rc;
 
+	/* A READ the place fails (an NFS timeout): no verdict, kept. */
 	hour(2, h);
+	(void)keys_copy_name(prec.place.names, h, name);
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	r.f[0].type = BACKUP_READ;
+	r.f[0].name = name;
+	r.f[0].code = BACKUP_IO;
+	r.f[0].once = 1;
+	rc = pjob(&r, PLACE_JOB_SCRUB, 19);
+	check(rc == PLACE_UNREACHABLE && r.o.bad[0] == '\0' &&
+	    strcmp(prec.anchor.hour, h) == 0, "base: a READ of the record's "
+	    "copy failing with an I/O error: unreachable, no copy called "
+	    "damaged, the anchor kept");
+	prec.flags |= KEYS_PLACE_UNCLEAN;
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	r.f[0] = (struct fault){ BACKUP_READ, name, BACKUP_IO, 1 };
+	rc = pjob(&r, PLACE_JOB_COPY, 19);
+	prec.flags &= ~KEYS_PLACE_UNCLEAN;
+	check(rc == PLACE_UNREACHABLE && r.o.bad[0] == '\0' &&
+	    !sent_has(r.sent, r.nsent, BACKUP_COPY) &&
+	    strcmp(prec.anchor.hour, h) == 0, "base: unclean, its base's "
+	    "READ failing: unreachable, no whole copy for it");
+
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = rot(2, 4096 + 7) == 0 ? pjob(&r, PLACE_JOB_SCRUB, 20) : -100;
 	check(rc == PLACE_DAMAGED && strcmp(r.o.bad, h) == 0 &&
