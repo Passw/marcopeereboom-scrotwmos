@@ -105,12 +105,18 @@ dom0_frame_up(struct wlr_output *o)
 	return (dom0_up != 0);
 }
 
-/* The session a buffer node is: the test's one named node. */
-static struct wlr_scene_buffer	*named_sb;
+/*
+ * The session a buffer node is: the test's one named node.  A call with
+ * a node already destroyed is counted: swm-wl's would read freed memory.
+ */
+static struct wlr_scene_buffer	*named_sb, *gone_sb;
+static int			 gone_calls;
 
 const char *
 screen_node_session(struct wlr_scene_buffer *sb)
 {
+	if (sb != NULL && sb == gone_sb)
+		gone_calls++;
 	return (sb != NULL && sb == named_sb ? "work" : NULL);
 }
 
@@ -180,7 +186,7 @@ static struct wlr_backend	fake;
 
 /* --- An output whose plane, tests and flips are the test's --------------- */
 
-static struct wlr_output	 fo;
+static struct wlr_output	 fo, fo2;
 static struct wlr_drm_format_set fo_formats;
 static uint64_t			 fo_refuse[2] = { DRM_FORMAT_MOD_INVALID,
     DRM_FORMAT_MOD_INVALID };	/* modifiers its test fails */
@@ -732,6 +738,36 @@ link_up(uint64_t gen)
 	return (link_open(gen, 1));
 }
 
+/* The second output is static: its destroy frees nothing. */
+static void
+fo2_destroy(struct wlr_output *o)
+{
+	(void)o;
+}
+
+static const struct wlr_output_impl fo2_impl = {
+	.destroy = fo2_destroy,
+	.test = fo_test,
+	.commit = fo_commit,
+	.get_primary_formats = fo_primary,
+};
+
+/* A second output, right of the first, on the same fake backend. */
+static void
+fo2_add(void)
+{
+	struct wlr_output_state	st;
+
+	wlr_output_state_init(&st);
+	wlr_output_state_set_enabled(&st, true);
+	wlr_output_state_set_custom_mode(&st, 200, 160, 60000);
+	wlr_output_init(&fo2, backend, &fo2_impl, wl_display_get_event_loop(
+	    wl_dpy), &st);
+	wlr_output_state_finish(&st);
+	wlr_output_set_name(&fo2, "FAKE-2");
+	(void)wlr_output_layout_add_auto(output_layout, &fo2);
+}
+
 /* The output's next frame, as main.c's handler takes it. */
 static void
 frame(void)
@@ -808,7 +844,20 @@ test_sources(int card)
 	check(scr_drain(t, 64, NULL) == 0 && told_calls == 1,
 	    "nothing changed: no SCENE, the monitor not told again");
 
+	/*
+	 * The buffer gone, then another output's first SCENE: the first
+	 * output's last SCENE still held the node, which is never read
+	 * again (with the end's windows destroyed, it crashed swm-wl).
+	 */
 	wlr_scene_node_destroy(&sb->node);
+	gone_sb = sb;
+	gone_calls = 0;
+	fo2_add();
+	screen_frame(&fo2);
+	check(gone_calls == 0, "another output's SCENE after a buffer is "
+	    "gone: no node of the last SCENE read");
+	wlr_output_destroy(&fo2);
+	gone_sb = NULL;
 	n = scr_drain(t, 64, NULL);
 	type = imp_recv(&id2, &seq2, &nfd, NULL);
 	check(has(t, n, BUS_MSG_SRC_DROP) == 1 && type == VGF_DROP &&

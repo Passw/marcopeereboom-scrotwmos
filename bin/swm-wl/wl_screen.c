@@ -164,7 +164,11 @@ struct screen_out {
 	int			 over_said;
 	size_t			 n;
 	struct bus_scene_item	 item[BUS_SCENE_ITEMS_MAX];
+	/* Its last SCENE's nodes: compared, never followed, as they go. */
 	const void		*who[BUS_SCENE_ITEMS_MAX];
+	/* The sessions whose sources that SCENE held, named as it went. */
+	char			 names[HELPER_SCENE_NAMES][SESSION_NAME_MAX];
+	size_t			 nnames;
 	/* Its composited frames, as a session's (wl_fbuf.c). */
 	struct fbuf_sess	 fs;
 	struct fbuf_epoch	 ep;
@@ -1211,6 +1215,31 @@ name_in(char (*set)[SESSION_NAME_MAX], size_t n, const char *name)
 }
 
 /*
+ * The sessions whose sources so's SCENE holds, named from its nodes
+ * while they live: as it goes out.  Another output's nodes may be gone
+ * by its next SCENE, so only these names are kept.
+ */
+static void
+out_names(struct screen_out *so, const struct bus_scene_item *it,
+    const void **who, size_t n)
+{
+	const char	*nm;
+	size_t		 k;
+
+	so->nnames = 0;
+	for (k = 0; k < n; k++) {
+		if (it[k].kind != BUS_ITEM_SRC ||
+		    (nm = screen_node_session((struct wlr_scene_buffer *)
+		    who[k])) == NULL ||
+		    name_in(so->names, so->nnames, nm) ||
+		    so->nnames == HELPER_SCENE_NAMES)
+			continue;
+		(void)strlcpy(so->names[so->nnames++], nm,
+		    sizeof(so->names[0]));
+	}
+}
+
+/*
  * The sessions whose sources the outputs' last SCENEs held: told the
  * monitor when they are not those it was told last (SCREEN_SCENE).
  */
@@ -1224,11 +1253,9 @@ scene_told(void)
 
 	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
 		for (k = 0; screen.out[i].o != NULL && screen.out[i].sent &&
-		    k < screen.out[i].n; k++) {
-			if (screen.out[i].item[k].kind != BUS_ITEM_SRC ||
-			    (nm = screen_node_session((struct wlr_scene_buffer *)
-			    screen.out[i].who[k])) == NULL ||
-			    name_in(set, n, nm) || n == HELPER_SCENE_NAMES)
+		    k < screen.out[i].nnames; k++) {
+			nm = screen.out[i].names[k];
+			if (name_in(set, n, nm) || n == HELPER_SCENE_NAMES)
 				continue;
 			(void)strlcpy(set[n++], nm, sizeof(set[0]));
 		}
@@ -1282,6 +1309,7 @@ screen_frame(struct wlr_output *o)
 	}
 	memcpy(so->item, it, n * sizeof(it[0]));
 	memcpy(so->who, who, n * sizeof(who[0]));
+	out_names(so, it, who, n);
 	so->n = n;
 	so->sent = 1;
 	so->inflight = 1;
