@@ -892,6 +892,13 @@ boot(int k, const char *user, const char *pass, const char *done,
 	av[n++] = "300";
 	av[n++] = "--settle";
 	av[n++] = "12";
+	/*
+	 * QEMU's display GPU has no native context: each boot raises the
+	 * screen VM's band, which has the keys; Esc continues it, or the
+	 * session never sees a press (verify-appliance-usb.sh's the same).
+	 */
+	av[n++] = "--key";
+	av[n++] = "esc";
 	for (; *extra != NULL && n < 94; extra++)
 		av[n++] = *extra;
 	av[n] = NULL;
