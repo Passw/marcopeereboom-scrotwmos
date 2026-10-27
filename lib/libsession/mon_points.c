@@ -186,6 +186,12 @@ points_find(int store_fd, points_name_fn name, const void *arg,
 	return ((long)n);
 }
 
+time_t
+points_top(time_t now)
+{
+	return ((time_t)((long long)now + POINTS_AHEAD + POINTS_HOURLY));
+}
+
 int
 points_oldest(int store_fd, struct timespec *ts)
 {

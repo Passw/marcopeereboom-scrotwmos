@@ -59,8 +59,7 @@ int	tm_points_plan(const struct points_found *f, long n, time_t hour,
  * time (a point ahead of a synced clock by more than a day is not "the
  * newest").  thin: the keep set may unlink, the clock confirmed or at
  * most TM_CLOCK_SLACK past the newest point; else every point and copy
- * stays and the log says thinning waits.  top: points_find's end, past
- * any point a clock ahead by up to POINTS_AHEAD named.
+ * stays and the log says thinning waits.
  */
 #define TM_CLOCK_SLACK	(8 * 86400)
 /*
@@ -74,7 +73,6 @@ long	tm_points_newest(const struct points_found *f, long n, time_t now,
 struct tm_clock {
 	int	point;
 	int	thin;
-	time_t	top;
 };
 void	tm_clock(time_t now, int synced, time_t newest, time_t one,
 	    struct tm_clock *c);

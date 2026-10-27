@@ -296,8 +296,8 @@ points_out(const uint8_t master[KEYS_MASTER_LEN], const char *images,
 
 	if ((sfd = open(images, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
 	    points_oldest(sfd, &one) != 0 || (n = points_find(sfd,
-	    point_name, master, label, one.tv_sec, time(NULL) + POINTS_AHEAD +
-	    POINTS_HOURLY, f, POINTS_MAX)) < 0) {
+	    point_name, master, label, one.tv_sec, points_top(time(NULL)),
+	    f, POINTS_MAX)) < 0) {
 		warnx("%s: its points not found", images);
 		return (1);
 	}

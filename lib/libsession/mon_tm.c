@@ -50,7 +50,6 @@ tm_clock(time_t now, int synced, time_t newest, time_t one,
 	c->point = !(newest != 0 && now < newest) && !(one != 0 && now < one);
 	c->thin = synced || newest == 0 || (newest <= now &&
 	    now <= newest + TM_CLOCK_SLACK);
-	c->top = (time_t)((long long)now + POINTS_AHEAD + POINTS_HOURLY);
 }
 
 int

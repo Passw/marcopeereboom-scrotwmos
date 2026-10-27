@@ -206,6 +206,8 @@ test_find(const char *self)
 {
 	struct points_found	f[8];
 	char			d[PATH_MAX], b[PATH_MAX];
+	char			ah[POINTS_HOUR_LEN + 1];
+	char			an[POINTS_NAME_LEN + 1];
 	int			sfd, fd;
 	long			n;
 
@@ -236,6 +238,17 @@ test_find(const char *self)
 	check(points_find(sfd, fake_name, "key", "h", NOW - 5 * HOUR, NOW, f,
 	    8) == 2 && points_find(sfd, fake_name, "other", "h", NOW - HOUR,
 	    NOW, f, 8) == -1, "find: the caller's arg given to its name");
+	/* A clock 400 days ahead named one: points_top reaches it. */
+	(void)points_hour(NOW + (time_t)POINTS_AHEAD, ah);
+	(void)snprintf(an, sizeof(an), "h-%s", ah);
+	fd = openat(sfd, an, O_CREAT | O_WRONLY, 0600);
+	(void)close(fd);
+	check(points_top(NOW) == NOW + (time_t)(POINTS_AHEAD + POINTS_HOURLY) &&
+	    points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR,
+	    points_top(NOW), f, 8) == 3 && f[0].hour == NOW +
+	    (time_t)POINTS_AHEAD, "find: to points_top, a point named "
+	    "POINTS_AHEAD ahead found");
+	(void)unlinkat(sfd, an, 0);
 	(void)unlinkat(sfd, "h-20261023T14Z", 0);
 	(void)unlinkat(sfd, "h-20261023T11Z", 0);
 	(void)unlinkat(sfd, "o-20261023T13Z", 0);

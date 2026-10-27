@@ -424,8 +424,6 @@ clock_tests(void)
 	tm_clock(h, 1, h + 400 * 86400, one, &c);
 	check(c.point && c.thin, "clock: synced, the newest 400 days ahead "
 	    "of it: not the newest, points go on");
-	check(c.top >= h + 400 * 86400, "clock: the search reaches a point "
-	    "named 400 days ahead");
 	{
 		struct points_found	f[2];
 

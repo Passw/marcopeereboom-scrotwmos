@@ -61,8 +61,9 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
  */
 #define POINTS_HOURLY		(24 * 3600)
 /*
- * How far past now every lister looks (points_find's to): a point a
- * clock ahead by up to this named is still found, thinned and deleted.
+ * How far past now every lister looks (points_top, points_find's to): a
+ * point a clock ahead by up to this named is still found, thinned and
+ * deleted.
  */
 #define POINTS_AHEAD		(400LL * 86400)
 #define POINTS_DAILY		(7 * 24 * 3600)
@@ -86,6 +87,8 @@ typedef int	(*points_name_fn)(const void *arg, const char *label,
 long	points_find(int store_fd, points_name_fn name, const void *arg,
 	    const char *label, time_t from, time_t to,
 	    struct points_found *found, size_t max);
+/* Every lister's to at now: past any point POINTS_AHEAD ahead named. */
+time_t	points_top(time_t now);
 
 /*
  * The store's one time (doc/design-timemachine.md, "The store's one

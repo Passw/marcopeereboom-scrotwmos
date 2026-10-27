@@ -1213,9 +1213,7 @@ monitor_tm_list(void)
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	n = points_find(sfd, monitor_points_name, NULL, label,
-	    monitor_store_one.tv_sec, time(NULL) + POINTS_AHEAD +
-	    POINTS_HOURLY, f,
-	    POINTS_MAX);
+	    monitor_store_one.tv_sec, points_top(time(NULL)), f, POINTS_MAX);
 	(void)close(sfd);
 	for (i = 0; i < n; i++)
 		monitor_tm.hours[i] = f[i].hour;
@@ -1333,8 +1331,7 @@ monitor_points_drop(const char *why)
 		    AT_SYMLINK_NOFOLLOW) == 0)
 			j->nthin++;
 		if ((n = points_find(sfd, monitor_points_name,
-		    NULL, l, monitor_store_one.tv_sec, now + POINTS_AHEAD +
-		    POINTS_HOURLY,
+		    NULL, l, monitor_store_one.tv_sec, points_top(now),
 		    monitor_point_found, POINTS_MAX - j->nthin)) <= 0)
 			continue;
 		for (k = 0; k < (size_t)n; k++)
@@ -1380,8 +1377,7 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	if ((n = points_find(sfd, monitor_points_name, NULL, label,
-	    monitor_store_one.tv_sec, hour + POINTS_AHEAD + POINTS_HOURLY,
-	    f,
+	    monitor_store_one.tv_sec, points_top(time(NULL)), f,
 	    POINTS_MAX)) < 0 || points_hour(hour, h) != 0) {
 		warnx("monitor: points: the points' names");
 		(void)close(sfd);
@@ -2003,8 +1999,7 @@ monitor_place_start(int mode)
 	}
 	if (mode == PLACE_JOB_COPY) {
 		if ((np = points_find(sfd, monitor_points_name, NULL, label,
-		    monitor_store_one.tv_sec, time(NULL) + POINTS_AHEAD +
-		    POINTS_HOURLY, f,
+		    monitor_store_one.tv_sec, points_top(time(NULL)), f,
 		    POINTS_MAX)) <= 0 || (nw = tm_points_newest(f, np,
 		    time(NULL), monitor_time_synced)) < 0 ||
 		    points_hour(f[nw].hour, j.hour) != 0 ||

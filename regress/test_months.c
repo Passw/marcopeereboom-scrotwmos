@@ -369,7 +369,7 @@ static long
 points_now(long long now, struct points_found *f)
 {
 	return (points_find(sfd, pname, NULL, LABEL, T0 - 3600,
-	    (time_t)now + POINTS_AHEAD + POINTS_HOURLY, f, POINTS_MAX));
+	    points_top((time_t)now), f, POINTS_MAX));
 }
 
 /*
