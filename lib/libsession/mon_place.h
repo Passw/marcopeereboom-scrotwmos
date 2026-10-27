@@ -74,10 +74,11 @@ struct place_job {
 	size_t			runs_max;	/* 0: the payload's; a test's */
 	int			thin_wait;	/* the clock unconfirmed: none */
 	uint64_t		by_ms;	/* the job's end, CLOCK_MONOTONIC; 0 */
-	/* A make's: the world's password, its home key and label. */
-	char			pass[KEYS_SCREEN_PASS_MAX + 1];
-	uint8_t			home[KEYS_HOME_KEY_LEN];
-	char			label[KEYS_DATA_ID_MAX + 1];
+	/*
+	 * A make's: the key child's socket (place_make_child), which holds
+	 * the password and the home key this child never sees.
+	 */
+	int			keys_fd;
 };
 
 struct place_out {
@@ -94,13 +95,7 @@ struct place_out {
 	unsigned		thinned;
 	uint64_t		rewrapped;	/* the gen whose h1, h0 went */
 	char			why[160];	/* a log line's words */
-	/*
-	 * A make's: the place, made or adopted, and its header as the place
-	 * holds it; its file system's UUID.
-	 */
-	struct keys_place	made;
-	uint8_t			hdr[KEYS_PLACE_HDR_LEN];
-	char			uuid[BACKUP_UUID_TEXT];
+	char			uuid[BACKUP_UUID_TEXT];	/* a make's disk's */
 };
 
 /*
@@ -109,9 +104,10 @@ struct place_out {
  * it written again from it, h1 before h0, and read back (a password
  * change pending: its new header so, D19); then the copy or the scrub;
  * DONE.  A
- * make's (F11): the disk's one file system mounted at its root, then
- * place_make.  The result in *o; returns o->code.  The VM is the
- * caller's to reap or kill after.
+ * make's (F11): the disk's one file system mounted at its root, its
+ * headers fetched and sent to the key child on keys_fd, and its verdict
+ * done: a new header put (PLACE_MADE), adopted, or refused.  The result
+ * in *o; returns o->code.  The VM is the caller's to reap or kill after.
  */
 int	place_run(struct backup_vm *vm, const struct place_job *j,
 	    struct place_out *o);
@@ -129,12 +125,52 @@ int	place_hdr_put(struct backup_vm *vm,
 int	place_hdr_open(struct backup_vm *vm, const char *pass,
 	    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN]);
 /*
- * A place made on a place vm has mounted (swmtool place init's, F11's):
- * a header pass opens is adopted when its label is label, refused when
- * another home's; one it does not open is refused, never written over;
- * none, a new place under the home key, its header written.  0 made, 1
- * adopted (p the place and hdr its header as the place holds it, either
- * way: the record's), -1 refused, the reason in why.
+ * A place's h0 and h1 as GET gives them, untrusted: there[k] the file
+ * there, len[k] KEYS_PLACE_HDR_LEN when it came whole, else 0.
+ * place_hdr_fetch: 0, or -1 no answer.  place_hdr_pick: place_hdr_open's
+ * opening of them, with no VM.
+ */
+struct place_seen {
+	uint32_t	there[2];
+	uint32_t	len[2];
+	uint8_t		h[2][KEYS_PLACE_HDR_LEN];
+};
+int	place_hdr_fetch(struct backup_vm *vm, struct place_seen *s);
+int	place_hdr_pick(const struct place_seen *s, const char *pass,
+	    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN]);
+
+/*
+ * A make's verdict on a place's headers s (place_make_keys, no VM): a
+ * header pass opens is adopted (1) when its label is label and its home
+ * key home, refused (-1) when another home's or one of this name under
+ * another home key; one pass does not open is refused, never written
+ * over; none, a new place under the home key (0), hdr its header to
+ * put.  place the place and hdr its header as the place will hold it,
+ * the record's; on a refusal zeros, and why says it.
+ */
+struct place_made {
+	int32_t			verdict;
+	char			why[160];
+	uint8_t			hdr[KEYS_PLACE_HDR_LEN];
+	struct keys_place	place;
+};
+int	place_make_keys(const struct place_seen *s, const char *pass,
+	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+	    struct place_made *m);
+/*
+ * The make's key child (F11), no bus, no VM: the bus child's place_seen
+ * read off fd (a SOCK_SEQPACKET socket), place_make_keys, m the whole
+ * written to out (the monitor's) and then the verdict sent back on fd
+ * with no place key (hdr only for a new place, to put).  Its verdict.
+ */
+int	place_make_child(int fd, int out, const char *pass,
+	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+	    struct place_made *m);
+/*
+ * A place made on a place vm has mounted, in one process (swmtool place
+ * init's): place_hdr_fetch, place_make_keys, a new header put.  0 made,
+ * 1 adopted (p the place and hdr its header as the place holds it,
+ * either way: the record's), -1 refused, the reason in why.
  */
 int	place_make(struct backup_vm *vm, const char *pass,
 	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,

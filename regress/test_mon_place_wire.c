@@ -481,6 +481,7 @@ rig_init(struct rig *r, int mode, int pfd)
 	r->j.point_fd = pfd;
 	(void)snprintf(r->j.hour, sizeof(r->j.hour), "20261025T09Z");
 	r->j.anchor_fd = -1;
+	r->j.keys_fd = -1;
 	r->j.now = 1792900800 + 3600 + 60;
 }
 
@@ -1133,6 +1134,131 @@ hdr_rows(void)
 }
 
 /*
+ * An F11 make on the place directory dfd: the key child forked here
+ * (place_make_child, the password and home key its own), the bus child
+ * the rig's caged one, its job's keys_fd the key child's socket; m the
+ * key child's answer to the monitor.
+ */
+#define MAKE_PASS	"a make's password, the key child's"
+static int
+mjob(struct rig *r, int dfd, const uint8_t *home, struct place_made *m)
+{
+	int	kv[2], mo[2], st, rc;
+	pid_t	kp;
+
+	rig_init(r, PLACE_JOB_MAKE, -1);
+	r->dfd = dfd;
+	r->vm_ms = 30000;
+	memset(m, 0, sizeof(*m));
+	m->verdict = -2;
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, kv) != 0)
+		return (-100);
+	if (pipe(mo) != 0 || (kp = fork()) < 0)
+		return (-100);
+	if (kp == 0) {
+		(void)close(kv[0]);
+		(void)close(mo[0]);
+		(void)place_make_child(kv[1], mo[1], MAKE_PASS, home, "home",
+		    m);
+		_exit(0);
+	}
+	(void)close(kv[1]);
+	(void)close(mo[1]);
+	r->j.keys_fd = kv[0];
+	rc = run_job(r);
+	(void)close(kv[0]);
+	if (read(mo[0], m, sizeof(*m)) != (ssize_t)sizeof(*m))
+		m->verdict = -2;
+	(void)close(mo[0]);
+	(void)waitpid(kp, &st, 0);
+	printf("    the make: %s: %s\n", rc >= 0 ? place_code_name(rc) :
+	    "the rig", r->o.why);
+	return (rc);
+}
+
+/* The bus child's job and result hold none of the make's secrets. */
+static int
+no_secrets(const struct rig *r, const uint8_t *home, const uint8_t *master)
+{
+	return (memmem(&r->j, sizeof(r->j), MAKE_PASS,
+	    strlen(MAKE_PASS)) == NULL && memmem(&r->o, sizeof(r->o),
+	    MAKE_PASS, strlen(MAKE_PASS)) == NULL && memmem(&r->j,
+	    sizeof(r->j), home, KEYS_HOME_KEY_LEN) == NULL &&
+	    memmem(&r->o, sizeof(r->o), home, KEYS_HOME_KEY_LEN) == NULL &&
+	    memmem(&r->o, sizeof(r->o), master, KEYS_PLACE_KEY_LEN) == NULL);
+}
+
+/*
+ * F11's make: the bus child gets the disk's headers and puts
+ * the key child's new header; the key child alone holds the password
+ * and the home key and judges.  Made on an empty place; adopted after;
+ * a place of this label under another home key refused; one
+ * another password made refused, never written over.
+ */
+static void
+make_rows(void)
+{
+	static uint8_t		h[KEYS_PLACE_HDR_LEN + 1];
+	struct place_made	m, a;
+	struct keys_place	p;
+	struct rig		r;
+	uint8_t			hk[KEYS_HOME_KEY_LEN], other[KEYS_HOME_KEY_LEN];
+	int			mfd, rc;
+
+	memset(hk, 0x5a, sizeof(hk));
+	memset(other, 0x6b, sizeof(other));
+	if (mkdirat(sdfd, "mk", 0700) != 0 || (mfd = openat(sdfd, "mk",
+	    O_RDONLY | O_DIRECTORY)) < 0) {
+		check(0, "make: a place directory");
+		return;
+	}
+	rc = mjob(&r, mfd, hk, &m);
+	check(rc == PLACE_MADE && m.verdict == 0 && file_get(mfd, "h0", h,
+	    sizeof(h)) == KEYS_PLACE_HDR_LEN && memcmp(h, m.hdr,
+	    KEYS_PLACE_HDR_LEN) == 0 && file_get(mfd, "h1", h, sizeof(h)) ==
+	    KEYS_PLACE_HDR_LEN && memcmp(h, m.hdr, KEYS_PLACE_HDR_LEN) == 0 &&
+	    keys_place_open(h, KEYS_PLACE_HDR_LEN, MAKE_PASS, NULL, &p) == 0 &&
+	    memcmp(p.home, hk, sizeof(hk)) == 0 &&
+	    memcmp(p.master, m.place.master, sizeof(p.master)) == 0,
+	    "make: an empty place made: the key child's header on it, h0 and "
+	    "h1, the home key in it, the place's keys the monitor's");
+	check(rc == PLACE_MADE && no_secrets(&r, hk, m.place.master),
+	    "make: the bus child's job and result hold no password, home key "
+	    "nor place master");
+
+	rc = mjob(&r, mfd, hk, &a);
+	check(rc == PLACE_ADOPTED && a.verdict == 1 && memcmp(a.place.master,
+	    m.place.master, sizeof(a.place.master)) == 0 && memcmp(a.hdr,
+	    m.hdr, sizeof(a.hdr)) == 0 && no_secrets(&r, hk, a.place.master),
+	    "make: the same home's place adopted, its keys and header the "
+	    "record's, nothing secret in the bus child's");
+
+	rc = mjob(&r, mfd, other, &a);
+	check(rc == PLACE_REFUSED && a.verdict == -1 && strstr(r.o.why,
+	    "another home key") != NULL && file_get(mfd, "h0", h, sizeof(h)) ==
+	    KEYS_PLACE_HDR_LEN && memcmp(h, m.hdr, KEYS_PLACE_HDR_LEN) == 0,
+	    "make: a place of this home's label under another home key "
+	    "refused, said so, its header kept");
+
+	memset(&p, 0, sizeof(p));
+	if (keys_place_new(&p, hk, "home") != 0 || keys_place_header(&p,
+	    "another password", h, KEYS_PLACE_HDR_LEN) != KEYS_PLACE_HDR_LEN ||
+	    file_put(mfd, "h0", h, KEYS_PLACE_HDR_LEN) != 0 ||
+	    file_put(mfd, "h1", h, KEYS_PLACE_HDR_LEN) != 0) {
+		check(0, "make: a header under another password");
+		return;
+	}
+	rc = mjob(&r, mfd, hk, &a);
+	check(rc == PLACE_REFUSED && a.verdict == -1 && strstr(r.o.why,
+	    "does not open") != NULL && !sent_has(r.sent, r.nsent, BACKUP_PUT),
+	    "make: a header another password made refused, nothing put");
+	explicit_bzero(&p, sizeof(p));
+	explicit_bzero(&m, sizeof(m));
+	explicit_bzero(&a, sizeof(a));
+	(void)close(mfd);
+}
+
+/*
  * More data runs than a COPY holds (a home of 1.4M runs and more; here
  * runs_max lowers the bound): the whole copy's runs at chunk grain, the
  * copy its point's bytes, its manifest whole to the scrub; the delta
@@ -1195,6 +1321,7 @@ place_rows(void)
 	code_rows();
 	base_rows();
 	hdr_rows();
+	make_rows();
 
 	/* The manifest's .part read back before the publish. */
 	rig_init(&r, PLACE_JOB_COPY, -1);
@@ -1242,9 +1369,8 @@ out_take_test(void)
 	    strnlen(o.uuid, sizeof(o.uuid)) < sizeof(o.uuid) &&
 	    strnlen(o.anchor.copy, sizeof(o.anchor.copy)) <
 	    sizeof(o.anchor.copy) && strnlen(o.anchor.hour,
-	    sizeof(o.anchor.hour)) < sizeof(o.anchor.hour) &&
-	    strnlen(o.made.label, sizeof(o.made.label)) <
-	    sizeof(o.made.label), "out: a child's result, every byte set: "
+	    sizeof(o.anchor.hour)) < sizeof(o.anchor.hour),
+	    "out: a child's result, every byte set: "
 	    "its code failed, each string ended in its field");
 	o.code = -1;
 	place_out_take(&o);

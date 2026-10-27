@@ -97,6 +97,7 @@
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -1688,25 +1689,45 @@ suite(int argc, char **argv)
 	{
 		struct backup_vm	vm;
 		struct place_job	j;
+		struct place_made	pm;
+		int			kv[2], mo[2], ks;
+		pid_t			kp;
 
 		memset(&j, 0, sizeof(j));
+		memset(&pm, 0, sizeof(pm));
 		j.mode = PLACE_JOB_MAKE;
 		j.by_ms = mono_ms() + TM_PLACE_MAKE_MS;
 		j.point_fd = j.anchor_fd = -1;
-		(void)snprintf(j.pass, sizeof(j.pass), "%s", PASS1);
-		memcpy(j.home, homekey, sizeof(j.home));
-		(void)snprintf(j.label, sizeof(j.label), "%s", LABEL);
-		if (vm_up(&vm, -1) != 0) {
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+		    kv) != 0 || pipe(mo) != 0 || vm_up(&vm, -1) != 0) {
 			check(0, "rig: the backup VM");
 			goto clean;
 		}
+		/* The key child, as the monitor's: the password its own. */
+		if ((kp = fork()) == 0) {
+			(void)close(kv[0]);
+			(void)close(mo[0]);
+			(void)place_make_child(kv[1], mo[1], PASS1, homekey,
+			    LABEL, &pm);
+			_exit(0);
+		}
+		(void)close(kv[1]);
+		(void)close(mo[1]);
+		j.keys_fd = kv[0];
 		(void)place_run(&vm, &j, &o);
 		backup_vm_kill(&vm);
+		(void)close(kv[0]);
+		if (read(mo[0], &pm, sizeof(pm)) != (ssize_t)sizeof(pm) ||
+		    pm.verdict != 0)
+			o.code = PLACE_FAILED;
+		(void)close(mo[0]);
+		(void)waitpid(kp, &ks, 0);
 		explicit_bzero(&j, sizeof(j));
 		memset(&rec, 0, sizeof(rec));
 		rec.kind = KEYS_PLACE_USB;
-		rec.place = o.made;
-		memcpy(rec.hdr, o.hdr, sizeof(rec.hdr));
+		rec.place = pm.place;
+		memcpy(rec.hdr, pm.hdr, sizeof(rec.hdr));
+		explicit_bzero(&pm, sizeof(pm));
 		(void)snprintf(rec.addr, sizeof(rec.addr), "usb:%s/", o.uuid);
 		check(o.code == PLACE_MADE, "rig: the place made on a blank "
 		    "XFS, its header under the password");

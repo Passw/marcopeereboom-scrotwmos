@@ -1054,8 +1054,14 @@ static struct {
 	int		held;
 	int		reach;
 	int		nonet;
+	/*
+	 * An F11 make's key child (place_make_child): the password and the
+	 * home key, no bus; its answer, the place's keys and header.
+	 */
+	pid_t		keys;
+	int		keys_ch;
 } monitor_place = { .child = -1, .vmm = -1, .ch = -1, .r = { .poke = 1 },
-    .point_fd = -1, .port = -1 };
+    .point_fd = -1, .port = -1, .keys = -1, .keys_ch = -1 };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1811,21 +1817,25 @@ monitor_place_home(const char **label)
 
 /*
  * The copy child: the job, its fds at 3 (the answer), 4 (the bus), 5 (the
- * point) and 6 (the anchor), both read-only, nothing else of the
- * monitor's past stdio, no store (the anchor moves after, in a child of
- * its own); the result written to 3.
+ * point), 6 (the anchor), both read-only, and 7 (a make's key child),
+ * nothing else of the monitor's past stdio, no store (the anchor moves
+ * after, in a child of its own); the result written to 3.
  */
 #define PLACE_FD_CH	3
 #define PLACE_FD_BUS	4
 #define PLACE_FD_POINT	5
 #define PLACE_FD_ANCHOR	6
+#define PLACE_FD_KEYS	7
+#define PLACE_FDS	5
 static pid_t
 monitor_place_fork(struct place_job *j, int ch, int bus)
 {
 	struct backup_vm	vm;
 	struct place_out	o;
-	int			src[4], dst[4] = { PLACE_FD_CH, PLACE_FD_BUS,
-				    PLACE_FD_POINT, PLACE_FD_ANCHOR }, h[4], i;
+	int			src[PLACE_FDS], h[PLACE_FDS], i;
+	int			dst[PLACE_FDS] = { PLACE_FD_CH, PLACE_FD_BUS,
+				    PLACE_FD_POINT, PLACE_FD_ANCHOR,
+				    PLACE_FD_KEYS };
 	pid_t			pid;
 
 	if ((pid = fork()) != 0)
@@ -1834,21 +1844,22 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 	src[1] = bus;
 	src[2] = j->point_fd;
 	src[3] = j->anchor_fd;
+	src[4] = j->keys_fd;
 	/* Out of the way first, so no dup lands on another. */
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < PLACE_FDS; i++)
 		if ((h[i] = src[i] < 0 ? -1 : fcntl(src[i], F_DUPFD_CLOEXEC,
 		    10)) < 0 && src[i] >= 0)
 			_exit(PLACE_FAILED);
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < PLACE_FDS; i++)
 		if (h[i] >= 0 && dup3(h[i], dst[i], O_CLOEXEC) != dst[i])
 			_exit(PLACE_FAILED);
-	closefrom(PLACE_FD_ANCHOR + 1);
-	if (h[3] < 0)
-		(void)close(PLACE_FD_ANCHOR);
-	if (h[2] < 0)
-		(void)close(PLACE_FD_POINT);
+	closefrom(PLACE_FD_KEYS + 1);
+	for (i = 2; i < PLACE_FDS; i++)
+		if (h[i] < 0)
+			(void)close(dst[i]);
 	j->point_fd = h[2] >= 0 ? PLACE_FD_POINT : -1;
 	j->anchor_fd = h[3] >= 0 ? PLACE_FD_ANCHOR : -1;
+	j->keys_fd = h[4] >= 0 ? PLACE_FD_KEYS : -1;
 	if (place_cage() != 0 || backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
 		_exit(PLACE_FAILED);
 	(void)place_run(&vm, j, &o);
@@ -2008,6 +2019,7 @@ monitor_place_start(int mode)
 	int				 rc = -1, r, net;
 
 	memset(&j, 0, sizeof(j));
+	j.keys_fd = -1;
 	/* The record on the secrets' page: the copy child forks with it. */
 	if ((ms = monitor_place_home(&label)) == NULL ||
 	    (rec = monitor_keys_place_scratch()) == NULL)
@@ -2272,7 +2284,6 @@ monitor_place_finish(void)
 	if (monitor_place.mode == PLACE_JOB_MAKE) {
 		monitor_place.running = 0;
 		monitor_place_made(&o);
-		explicit_bzero(&o, sizeof(o));	/* the place's keys */
 		return;
 	}
 	/* Published: the anchor next, before the record. */
@@ -4851,25 +4862,57 @@ monitor_tm_write(uint32_t tm)
 }
 
 /*
+ * The make's key child (place_make_child): the password, the home key
+ * and label, the bus child's socket at 4, its answer to the monitor at
+ * 3, nothing else of the monitor's; no bus, no VM.
+ */
+static pid_t
+monitor_place_keys_fork(const char *pass, const uint8_t *home,
+    const char *label, int kfd, int ch)
+{
+	struct place_made	m;
+	pid_t			pid;
+	int			h[2];
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	if ((h[0] = fcntl(ch, F_DUPFD_CLOEXEC, 10)) < 0 ||
+	    (h[1] = fcntl(kfd, F_DUPFD_CLOEXEC, 10)) < 0 ||
+	    dup3(h[0], PLACE_FD_CH, O_CLOEXEC) != PLACE_FD_CH ||
+	    dup3(h[1], PLACE_FD_BUS, O_CLOEXEC) != PLACE_FD_BUS)
+		_exit(1);
+	closefrom(PLACE_FD_BUS + 1);
+	(void)place_make_child(PLACE_FD_BUS, PLACE_FD_CH, pass, home, label,
+	    &m);
+	explicit_bzero(&m, sizeof(m));
+	_exit(0);
+}
+
+/*
  * F11's make (doc/design-timemachine.md, "A USB disk made the place at
  * run time"): dev one of the USB disks the box admitted, opened O_EXCL
  * (the boot disk and a mounted one refuse it) and checked to be dev, that
- * open the backup VM's; the job a make, under the world's password, home
- * key and label.  0 started, or -1 with the reason in *why.
+ * open the backup VM's; the job a make.  The password and the home key
+ * go to the key child alone, and pass is wiped here before the bus child
+ * forks: the child that parses the disk's replies never holds them.  0
+ * started, or -1 with the reason in *why.
  */
 static int
-monitor_place_make(dev_t dev, const char *pass, const char **why)
+monitor_place_make(dev_t dev, char *pass, const char **why)
 {
 	struct monitor_place_disk	 d[MONITOR_PLACE_DISKS];
 	struct place_job		 j;
 	struct stat			 st;
+	uint8_t				 home[KEYS_HOME_KEY_LEN];
 	char				 path[64];
 	const char			*label;
 	size_t				 n, i;
+	int				 kv[2] = { -1, -1 }, cm[2] = { -1, -1 };
 	int				 dfd = -1, rc = -1;
+	pid_t				 pid;
 
 	memset(&j, 0, sizeof(j));
-	j.point_fd = j.anchor_fd = -1;
+	j.point_fd = j.anchor_fd = j.keys_fd = -1;
 	*why = "the backup VM did not start";
 	if (monitor_place_home(&label) == NULL) {
 		*why = "this world has no home image";
@@ -4893,13 +4936,27 @@ monitor_place_make(dev_t dev, const char *pass, const char **why)
 		*why = "the disk changed: look again";
 		goto out;
 	}
-	j.mode = PLACE_JOB_MAKE;
-	if (strlcpy(j.pass, pass, sizeof(j.pass)) >= sizeof(j.pass) ||
-	    strlcpy(j.label, label, sizeof(j.label)) >= sizeof(j.label) ||
-	    monitor_keys_home_key(j.home, sizeof(j.home)) != 0) {
+	if (monitor_keys_home_key(home, sizeof(home)) != 0) {
 		*why = "the home's key is not held";
 		goto out;
 	}
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, kv) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cm) != 0 ||
+	    fcntl(cm[0], F_SETFL, O_NONBLOCK) != 0 ||
+	    (pid = monitor_place_keys_fork(pass, home, label, kv[1],
+	    cm[1])) < 0) {
+		*why = "no key child for it";
+		goto out;
+	}
+	explicit_bzero(pass, strlen(pass));
+	explicit_bzero(home, sizeof(home));
+	monitor_place.keys = pid;
+	monitor_place.keys_ch = cm[0];
+	cm[0] = -1;
+	(void)close(kv[1]);	/* the bus child's end its alone: EOF ends it */
+	kv[1] = -1;
+	j.mode = PLACE_JOB_MAKE;
+	j.keys_fd = kv[0];
 	j.now = time(NULL);
 	j.by_ms = (uint64_t)monitor_now_ms() + TM_PLACE_MAKE_MS;
 	if ((rc = monitor_place_launch(&j, dfd, 0)) == 0) {
@@ -4908,30 +4965,69 @@ monitor_place_make(dev_t dev, const char *pass, const char **why)
 		monitor_tm.make = HELPER_TM_MAKE_RUNNING;
 		monitor_tm.make_why[0] = '\0';
 		warnx("monitor: place: F11 makes one");
+	} else {
+		(void)kill(monitor_place.keys, SIGKILL);	/* the reap's */
+		(void)close(monitor_place.keys_ch);
+		monitor_place.keys_ch = -1;
 	}
 out:
-	explicit_bzero(&j, sizeof(j));
+	explicit_bzero(home, sizeof(home));
+	for (i = 0; i < 2; i++) {
+		if (kv[i] >= 0)
+			(void)close(kv[i]);
+		if (cm[i] >= 0)
+			(void)close(cm[i]);
+	}
 	(void)close(dfd);	/* the VMM's open holds O_EXCL */
 	return (rc);
 }
 
 /*
- * F11's make reaped: a place made or adopted written into the record (the
- * world's must still have none), its address the disk's file system by
- * UUID, its screen hash the one the password matched; the next copy
- * poked.  Its words for TM_STATUS.
+ * The make's key child's answer, once the bus child is reaped (it wrote
+ * the monitor's first, then the bus child's): m, or a refusal.  The key
+ * child killed if it is still there.
+ */
+static void
+monitor_place_keys_take(struct place_made *m)
+{
+	if (monitor_place.keys_ch == -1 || read(monitor_place.keys_ch, m,
+	    sizeof(*m)) != (ssize_t)sizeof(*m)) {
+		memset(m, 0, sizeof(*m));
+		m->verdict = -1;
+	}
+	m->why[sizeof(m->why) - 1] = '\0';
+	if (monitor_place.keys_ch != -1)
+		(void)close(monitor_place.keys_ch);
+	monitor_place.keys_ch = -1;
+	if (monitor_place.keys != -1)
+		(void)kill(monitor_place.keys, SIGKILL);	/* the reap's */
+}
+
+/*
+ * F11's make reaped: a place made or adopted, as the bus child put it
+ * and the key child judged it, written into the record (the world's must
+ * still have none): the key child's keys and header, its address the
+ * disk's file system by UUID, its screen hash the one the password
+ * matched; the next copy poked.  Its words for TM_STATUS.
  */
 static void
 monitor_place_made(struct place_out *o)
 {
 	struct keys_place_rec	r;
+	struct place_made	m;
 	uint32_t		tm;
 	int			sfd = -1, ok = 0;
 
+	monitor_place_keys_take(&m);
 	monitor_tm.make = HELPER_TM_MAKE_REFUSED;
 	(void)snprintf(monitor_tm.make_why, sizeof(monitor_tm.make_why),
 	    "%s", o->why[0] != '\0' ? o->why : place_code_name(o->code));
-	if ((o->code == PLACE_MADE || o->code == PLACE_ADOPTED) &&
+	if ((o->code == PLACE_MADE && m.verdict != 0) ||
+	    (o->code == PLACE_ADOPTED && m.verdict != 1))
+		(void)snprintf(monitor_tm.make_why,
+		    sizeof(monitor_tm.make_why), "the key child's verdict is "
+		    "not the make's");
+	else if ((o->code == PLACE_MADE || o->code == PLACE_ADOPTED) &&
 	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) >= 0) {
 		if (monitor_keys_place(sfd, &r) != 1)
@@ -4943,8 +5039,8 @@ monitor_place_made(struct place_out *o)
 			memset(&r, 0, sizeof(r));
 			r.kind = KEYS_PLACE_USB;
 			r.flags = tm;
-			r.place = o->made;
-			memcpy(r.hdr, o->hdr, sizeof(r.hdr));
+			r.place = m.place;
+			memcpy(r.hdr, m.hdr, sizeof(r.hdr));
 			ok = snprintf(r.addr, sizeof(r.addr), "usb:%s/",
 			    o->uuid) < (int)sizeof(r.addr) &&
 			    monitor_keys_screen_hash(r.screen,
@@ -4959,6 +5055,7 @@ monitor_place_made(struct place_out *o)
 		explicit_bzero(&r, sizeof(r));
 		(void)close(sfd);
 	}
+	explicit_bzero(&m, sizeof(m));
 	if (ok) {
 		monitor_tm.make = HELPER_TM_MAKE_DONE;
 		(void)snprintf(monitor_tm.make_why,
@@ -5229,6 +5326,10 @@ reap_sessions(void)
 			monitor_rewrap.done = 1;
 			continue;
 		}
+		if (pid == monitor_place.keys) {	/* its answer is read */
+			monitor_place.keys = -1;
+			continue;
+		}
 		/* The hand-off's take, probe or hold child. */
 		if (mon_scrub_reaped(&monitor_scrub, pid, status))
 			continue;
@@ -5373,6 +5474,15 @@ kill_all_sessions(void)
 		(void)close(monitor_rewrap.ch);
 		monitor_rewrap.ch = -1;
 		monitor_rewrap.pid = -1;
+	}
+	/* A make's key child: killed, reaped; nothing written. */
+	if (monitor_place.keys != -1) {
+		(void)session_kill(monitor_place.keys, 0, 5000, NULL);
+		monitor_place.keys = -1;
+	}
+	if (monitor_place.keys_ch != -1) {
+		(void)close(monitor_place.keys_ch);
+		monitor_place.keys_ch = -1;
 	}
 	/* A copy, its child and VM: killed, reaped here, the place unclean. */
 	if (monitor_place.child != -1 || monitor_place.vmm != -1) {

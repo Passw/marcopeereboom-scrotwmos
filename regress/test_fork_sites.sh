@@ -59,6 +59,7 @@ lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|
 lib/libsession/privsep.c|monitor_place_fork|1|monitor_place_fork|closefrom|
 lib/libsession/privsep.c|monitor_anchor_fork|1|monitor_anchor_fork|closefrom|
 lib/libsession/privsep.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
+lib/libsession/privsep.c|monitor_place_keys_fork|1|monitor_place_keys_fork|closefrom|
 lib/libsession/backup_vm.c|start|1|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.

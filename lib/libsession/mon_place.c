@@ -33,6 +33,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
@@ -48,6 +49,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/seccomp.h"
@@ -129,7 +131,6 @@ place_out_take(struct place_out *o)
 	o->uuid[sizeof(o->uuid) - 1] = '\0';
 	o->anchor.copy[sizeof(o->anchor.copy) - 1] = '\0';
 	o->anchor.hour[sizeof(o->anchor.hour) - 1] = '\0';
-	o->made.label[sizeof(o->made.label) - 1] = '\0';
 }
 
 const char *
@@ -951,34 +952,99 @@ hdr_check(struct work *w)
 }
 
 int
-place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p,
-    uint8_t hdr[KEYS_PLACE_HDR_LEN])
+place_hdr_fetch(struct backup_vm *vm, struct place_seen *s)
 {
 	static const char *const	hn[2] = { "h0", "h1" };
-	static uint8_t			h[KEYS_PLACE_HDR_LEN];
-	struct keys_place		q;
 	size_t				len;
-	int				k, rc, there = 0, got = 0;
+	int				k, rc;
+
+	memset(s, 0, sizeof(*s));
+	for (k = 0; k < 2; k++) {
+		if ((rc = backup_vm_get(vm, hn[k], s->h[k], sizeof(s->h[k]),
+		    &len)) == BACKUP_ENOENT)
+			continue;
+		if (rc < 0)
+			return (-1);
+		s->there[k] = 1;
+		if (rc == BACKUP_OK && len == sizeof(s->h[k]))
+			s->len[k] = (uint32_t)len;
+	}
+	return (0);
+}
+
+int
+place_hdr_pick(const struct place_seen *s, const char *pass,
+    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN])
+{
+	struct keys_place	q;
+	int			k, there = 0, got = 0;
 
 	memset(p, 0, sizeof(*p));
 	for (k = 0; k < 2; k++) {
-		if ((rc = backup_vm_get(vm, hn[k], h, sizeof(h), &len)) ==
-		    BACKUP_ENOENT)
-			continue;
-		if (rc < 0)
-			return (-2);
-		there = 1;
-		if (rc == BACKUP_OK && len == sizeof(h) && keys_place_open(h,
-		    len, pass, NULL, &q) == 0 && (!got || q.gen > p->gen)) {
+		there |= s->there[k] != 0;
+		if (s->len[k] == KEYS_PLACE_HDR_LEN && keys_place_open(s->h[k],
+		    KEYS_PLACE_HDR_LEN, pass, NULL, &q) == 0 &&
+		    (!got || q.gen > p->gen)) {
 			*p = q;
 			if (hdr != NULL)
-				memcpy(hdr, h, sizeof(h));
+				memcpy(hdr, s->h[k], KEYS_PLACE_HDR_LEN);
 			got = 1;
 		}
 		explicit_bzero(&q, sizeof(q));
 	}
-	explicit_bzero(h, sizeof(h));
 	return (got ? 1 : there ? -1 : 0);
+}
+
+int
+place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p,
+    uint8_t hdr[KEYS_PLACE_HDR_LEN])
+{
+	static struct place_seen	s;
+	int				h;
+
+	memset(p, 0, sizeof(*p));
+	h = place_hdr_fetch(vm, &s) != 0 ? -2 : place_hdr_pick(&s, pass, p,
+	    hdr);
+	explicit_bzero(&s, sizeof(s));
+	return (h);
+}
+
+int
+place_make_keys(const struct place_seen *s, const char *pass,
+    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+    struct place_made *m)
+{
+	struct keys_place	*p = &m->place;
+	int			 h;
+
+	memset(m, 0, sizeof(*m));
+	m->verdict = -1;
+	if ((h = place_hdr_pick(s, pass, p, m->hdr)) < 0)
+		(void)snprintf(m->why, sizeof(m->why), "its header does not "
+		    "open with this password: another world's place, or this "
+		    "world's under an older password");
+	else if (h > 0 && strcmp(p->label, label) != 0)
+		(void)snprintf(m->why, sizeof(m->why), "the place is another "
+		    "home's");
+	else if (h > 0 && timingsafe_bcmp(p->home, home, KEYS_HOME_KEY_LEN) !=
+	    0)
+		(void)snprintf(m->why, sizeof(m->why), "the place is of a home "
+		    "of this name under another home key (this home made "
+		    "again): use another disk");
+	else if (h > 0)
+		m->verdict = 1;		/* adopted: its copies kept */
+	else if (keys_place_new(p, home, label) != 0 ||
+	    keys_place_header(p, pass, m->hdr, sizeof(m->hdr)) !=
+	    sizeof(m->hdr))
+		(void)snprintf(m->why, sizeof(m->why), "the place's keys are "
+		    "not made");
+	else
+		m->verdict = 0;
+	if (m->verdict < 0) {
+		explicit_bzero(p, sizeof(*p));
+		explicit_bzero(m->hdr, sizeof(m->hdr));
+	}
+	return (m->verdict);
 }
 
 int
@@ -987,48 +1053,71 @@ place_make(struct backup_vm *vm, const char *pass,
     struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN], char *why,
     size_t whylen)
 {
-	int	h, rc;
+	static struct place_seen	s;
+	static struct place_made	m;
+	int				rc;
 
 	why[0] = '\0';
-	if ((h = place_hdr_open(vm, pass, p, hdr)) == -2) {
+	if (place_hdr_fetch(vm, &s) != 0) {
 		(void)snprintf(why, whylen, "the backup VM did not answer");
 		return (-1);
 	}
-	if (h < 0) {
-		(void)snprintf(why, whylen, "its header does not open with "
-		    "this password: another world's place, or this world's "
-		    "under an older password");
-		return (-1);
-	}
-	if (h > 0 && strcmp(p->label, label) != 0) {
-		explicit_bzero(p, sizeof(*p));
-		explicit_bzero(hdr, KEYS_PLACE_HDR_LEN);
-		(void)snprintf(why, whylen, "the place is another home's");
-		return (-1);
-	}
-	if (h > 0)
-		return (1);		/* adopted: its copies kept */
-	if (keys_place_new(p, home, label) != 0 ||
-	    keys_place_header(p, pass, hdr, KEYS_PLACE_HDR_LEN) !=
-	    KEYS_PLACE_HDR_LEN)
+	if ((rc = place_make_keys(&s, pass, home, label, &m)) == 0 &&
+	    place_hdr_put(vm, m.hdr) != BACKUP_OK) {
 		rc = -1;
-	else
-		rc = place_hdr_put(vm, hdr) == BACKUP_OK ? 0 : -1;
-	if (rc != 0) {
-		explicit_bzero(p, sizeof(*p));
-		explicit_bzero(hdr, KEYS_PLACE_HDR_LEN);
-		(void)snprintf(why, whylen, "the place's header is not "
-		    "written");
+		(void)snprintf(m.why, sizeof(m.why), "the place's header is "
+		    "not written");
 	}
+	if (rc >= 0) {
+		*p = m.place;
+		memcpy(hdr, m.hdr, KEYS_PLACE_HDR_LEN);
+	} else
+		(void)snprintf(why, whylen, "%s", m.why);
+	explicit_bzero(&s, sizeof(s));
+	explicit_bzero(&m, sizeof(m));
 	return (rc);
 }
 
-/* A make (F11): the disk's one file system, then place_make. */
+int
+place_make_child(int fd, int out, const char *pass,
+    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+    struct place_made *m)
+{
+	static struct place_seen	s;
+	static struct place_made	b;
+
+	memset(m, 0, sizeof(*m));
+	m->verdict = -1;
+	if (read(fd, &s, sizeof(s)) != (ssize_t)sizeof(s))
+		(void)snprintf(m->why, sizeof(m->why), "no headers from the "
+		    "backup VM's child");
+	else
+		(void)place_make_keys(&s, pass, home, label, m);
+	explicit_bzero(&s, sizeof(s));
+	/* The monitor's first: it reads it once the bus child is done. */
+	if (write(out, m, sizeof(*m)) != (ssize_t)sizeof(*m))
+		m->verdict = -1;
+	b = *m;
+	explicit_bzero(&b.place, sizeof(b.place));
+	if (b.verdict != 0)		/* the bus child puts a new one only */
+		explicit_bzero(b.hdr, sizeof(b.hdr));
+	(void)send(fd, &b, sizeof(b), MSG_NOSIGNAL);
+	explicit_bzero(&b, sizeof(b));
+	return (m->verdict);
+}
+
+/*
+ * A make (F11): the disk's one file system; its headers to the key
+ * child, and its verdict back: a new header put, an adoption, or a
+ * refusal.  This child holds no password, home key nor place key.
+ */
 static int
 make(struct work *w)
 {
-	struct backup_reply	r;
-	int			rc;
+	static struct place_seen	s;
+	static struct place_made	m;
+	struct backup_reply		r;
+	int				rc;
 
 	w->stage = "MOUNT";
 	if ((rc = backup_vm_mount_usb(w->vm, "", "", &r, w->o->uuid)) ==
@@ -1044,13 +1133,28 @@ make(struct work *w)
 		    "system on this disk: make one in rescue" : NULL));
 	w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
 	w->o->free = r.a;
+	w->stage = "GET";
+	if (place_hdr_fetch(w->vm, &s) != 0)
+		return (end(w, PLACE_UNREACHABLE, NULL));
 	w->stage = "the header";
-	if ((rc = place_make(w->vm, w->j->pass, w->j->home, w->j->label,
-	    &w->o->made, w->o->hdr, w->o->why, sizeof(w->o->why))) < 0) {
-		w->o->code = PLACE_REFUSED;
-		return (PLACE_REFUSED);
+	rc = send(w->j->keys_fd, &s, sizeof(s), MSG_NOSIGNAL) ==
+	    (ssize_t)sizeof(s) &&
+	    read(w->j->keys_fd, &m, sizeof(m)) == (ssize_t)sizeof(m);
+	explicit_bzero(&s, sizeof(s));
+	if (!rc)
+		return (end(w, PLACE_FAILED, "the key child did not answer"));
+	if (m.verdict == 0 && (rc = place_hdr_put(w->vm, m.hdr)) !=
+	    BACKUP_OK) {
+		explicit_bzero(&m, sizeof(m));
+		return (end(w, rc == BACKUP_IO ? PLACE_REFUSED : code_of(rc),
+		    "the place's header is not written"));
 	}
-	return (end(w, rc > 0 ? PLACE_ADOPTED : PLACE_MADE, NULL));
+	rc = m.verdict == 0 ? PLACE_MADE : m.verdict == 1 ? PLACE_ADOPTED :
+	    PLACE_REFUSED;
+	m.why[sizeof(m.why) - 1] = '\0';
+	rc = end(w, rc, rc == PLACE_REFUSED ? m.why : NULL);
+	explicit_bzero(&m, sizeof(m));
+	return (rc);
 }
 
 /*
