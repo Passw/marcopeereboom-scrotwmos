@@ -36,6 +36,15 @@
  *   drip       the LIST's reply a byte a second, the message limit 3 s:
  *              unreachable by 6 s, where a limit for each byte took the
  *              whole reply at last
+ *
+ * Then against the place agent (the guest's place.c on a directory):
+ *
+ *   place-*    a first copy whole, a delta off the anchor, a scrub, each
+ *              caged, each copy its point's bytes
+ *   codes      MOUNT refused or absent, COPY full or failing, PUBLISH
+ *              finding another writer, the place's lock held by another,
+ *              a record's address no place's: each its own code, DONE
+ *              sent, nothing copied, the record's anchor kept
  */
 
 #ifndef _GNU_SOURCE
@@ -412,6 +421,8 @@ pagent(int fd, int dfd, int src, struct fault *f, int log)
  * (JOB_CAGED: its filter killed it; -100 the rig), and in sent[] the
  * commands the agent was given, nsent of them.
  */
+static int	sent_has(const uint16_t *, size_t, uint16_t);
+
 #define JOB_CAGED	-200
 struct rig {
 	int		 get, how;
@@ -736,6 +747,75 @@ copy_is(int k)
 	    memcmp(a, b, HOME_SIZE) == 0);
 }
 
+/* A job's end with nothing written: no copy, DONE sent, the anchor kept. */
+static int
+nothing(const struct rig *r)
+{
+	static const struct keys_place_anchor	none;
+
+	return (!r->o.clean && memcmp(&r->o.anchor, &none,
+	    sizeof(none)) == 0 && sent_has(r->sent, r->nsent, BACKUP_DONE));
+}
+
+/*
+ * Each code a job ends with that no other row gives: a MOUNT refused,
+ * absent, or locked by another (the lock held here); a COPY full or
+ * failing; a PUBLISH that finds another writer; a record whose address
+ * is no place's.
+ */
+static void
+code_rows(void)
+{
+	static const struct {
+		uint16_t	 type;
+		uint32_t	 code;
+		int		 want;
+		const char	*what;
+	} row[] = {
+		{ BACKUP_MOUNT, BACKUP_REFUSED, PLACE_REFUSED,
+		    "codes: MOUNT refused (the probe): refused" },
+		{ BACKUP_MOUNT, BACKUP_ABSENT, PLACE_ABSENT,
+		    "codes: MOUNT absent: absent" },
+		{ BACKUP_COPY, BACKUP_FULL, PLACE_FULL,
+		    "codes: COPY full: full" },
+		{ BACKUP_COPY, BACKUP_IO, PLACE_FAILED,
+		    "codes: COPY failing: failed" },
+		{ BACKUP_PUBLISH, BACKUP_OTHER, PLACE_WRITER,
+		    "codes: PUBLISH finds another writer: another writer" },
+	};
+	struct keys_place_anchor	was = prec.anchor;
+	struct rig			r;
+	size_t				i;
+	int				rc, lk, k = 10;
+
+	for (i = 0; i < sizeof(row) / sizeof(row[0]); i++, k++) {
+		rig_init(&r, PLACE_JOB_COPY, -1);
+		r.f[0].type = row[i].type;
+		r.f[0].code = row[i].code;
+		rc = pjob(&r, PLACE_JOB_COPY, k);
+		check(rc == row[i].want && nothing(&r) &&
+		    (row[i].type != BACKUP_MOUNT || r.nsent == 2) &&
+		    memcmp(&prec.anchor, &was, sizeof(was)) == 0, row[i].what);
+	}
+	if ((lk = place_lock(pdfd)) < 0) {
+		check(0, "codes: the place's lock held here");
+		return;
+	}
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, k++);
+	(void)close(lk);
+	check(rc == PLACE_LOCKED && nothing(&r) && r.nsent == 2,
+	    "codes: the place's lock another's: locked, MOUNT and DONE alone");
+
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	(void)snprintf(prec.addr, sizeof(prec.addr), "usb:no-slash");
+	rc = pjob(&r, PLACE_JOB_COPY, k++);
+	(void)snprintf(prec.addr, sizeof(prec.addr), "usb:1234/");
+	check(rc == PLACE_FAILED && nothing(&r) && r.nsent == 1 &&
+	    strstr(r.o.why, "address") != NULL, "codes: a record's address "
+	    "no place's: failed, no MOUNT sent");
+}
+
 static void
 place_rows(void)
 {
@@ -763,6 +843,8 @@ place_rows(void)
 	rc = pjob(&r, PLACE_JOB_SCRUB, 3);
 	check(rc == PLACE_SCRUBBED && r.o.clean, "place-scrub: the newest "
 	    "copy read back whole");
+
+	code_rows();
 }
 
 /* The scratch directory gone, every file in it and in place/. */
