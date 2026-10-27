@@ -162,14 +162,19 @@ place_lock(int dfd)
 	return (fd);
 }
 
-/* 1 when name is there, a regular file, no link followed. */
+/*
+ * 1 when name is there, a regular file, no link followed; 0 when it is
+ * not (no such name, or not a file); -1 when the place did not say (an
+ * NFS server's EIO, a timeout), never taken for "not there".
+ */
 static int
 there(int dfd, const char *name)
 {
 	struct stat	st;
 
-	return (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
-	    S_ISREG(st.st_mode));
+	if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0)
+		return (S_ISREG(st.st_mode));
+	return (errno == ENOENT ? 0 : -1);
 }
 
 /* name as a copy's data (base) or manifest (base and ".m"); else -1. */
@@ -243,12 +248,12 @@ place_sweep(int dfd)
 				(void)unlinkat(dfd, de->d_name, 0);
 			continue;
 		}
-		/* An orphan: the other half of its copy not there. */
+		/* An orphan: the other half of its copy surely not there. */
 		if (copy_of(de->d_name, base, &man) != 0)
 			continue;
 		(void)snprintf(other, sizeof(other), "%s%s", base,
 		    man ? "" : ".m");
-		if (!there(dfd, other))
+		if (there(dfd, other) == 0)
 			(void)unlinkat(dfd, de->d_name, 0);
 	}
 	(void)closedir(d);
@@ -261,7 +266,7 @@ place_copies(int dfd, char *buf, size_t max, size_t *len)
 	struct dirent	*de;
 	DIR		*d;
 	char		 base[BACKUP_COPY_NAME + 1], m[BACKUP_COPY_NAME + 3];
-	int		 fd, man, rv = BACKUP_OK;
+	int		 fd, man, t, rv = BACKUP_OK;
 
 	*len = 0;
 	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
@@ -271,11 +276,17 @@ place_copies(int dfd, char *buf, size_t max, size_t *len)
 		return (BACKUP_IO);
 	}
 	while ((de = readdir(d)) != NULL) {
-		if (copy_of(de->d_name, base, &man) != 0 || man ||
-		    !there(dfd, de->d_name))
+		if (copy_of(de->d_name, base, &man) != 0 || man)
 			continue;
 		(void)snprintf(m, sizeof(m), "%s.m", base);
-		if (!there(dfd, m))
+		/* A half the place did not answer for: no listing at all. */
+		if ((t = there(dfd, de->d_name)) == 1)
+			t = there(dfd, m);
+		if (t < 0) {
+			rv = BACKUP_IO;
+			break;
+		}
+		if (t == 0)
 			continue;
 		if (*len + sizeof(base) > max) {
 			rv = BACKUP_IO;
@@ -590,8 +601,10 @@ place_publish(int dfd, const char *name, const char *part, int linkpub)
 	if (part_names(name, part, dp, mp) != 0)
 		return (BACKUP_BAD);
 	(void)snprintf(mname, sizeof(mname), "%s.m", name);
-	if (!there(dfd, dp) || !there(dfd, mp))
-		return (BACKUP_ENOENT);
+	if ((rv = there(dfd, dp)) == 1)
+		rv = there(dfd, mp);
+	if (rv != 1)
+		return (rv == 0 ? BACKUP_ENOENT : BACKUP_IO);
 	if ((rv = publish(dfd, dp, name, linkpub)) != BACKUP_OK)
 		goto fail;
 	if ((rv = publish(dfd, mp, mname, linkpub)) != BACKUP_OK) {

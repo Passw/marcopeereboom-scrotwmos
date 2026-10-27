@@ -92,6 +92,22 @@ openat(int at, const char *path, int flags, ...)
 	return ((int)syscall(SYS_openat, at, path, flags, mode));
 }
 
+/*
+ * A place whose server does not answer for one name, while stat_fail
+ * names it: fstatat of it fails EIO, every other as the kernel answers.
+ */
+static const char	*stat_fail;
+
+int
+fstatat(int at, const char *path, struct stat *st, int flags)
+{
+	if (stat_fail != NULL && strcmp(path, stat_fail) == 0) {
+		errno = EIO;
+		return (-1);
+	}
+	return ((int)syscall(SYS_newfstatat, at, path, st, flags));
+}
+
 #define BLK	4096
 #define MIB	(1024 * 1024)
 #define SIZE	(4 * MIB)
@@ -291,6 +307,46 @@ test_small(void)
 	    "fit: the smaller of 5% and 64 GiB kept free");
 }
 
+/* A file of the place made, empty. */
+static void
+touch(const char *name)
+{
+	(void)close(openat(dfd, name, O_CREAT | O_WRONLY, 0600));
+}
+
+/*
+ * A half of a copy whose stat fails EIO: neither half swept, the listing
+ * failed; an orphan, its other half ENOENT, still swept.
+ */
+static void
+test_stat_errors(void)
+{
+	char	lst[256];
+	size_t	ll;
+
+	touch(C8);
+	touch(C8 ".m");
+	touch(C9);
+	stat_fail = C8 ".m";
+	place_sweep(dfd);
+	stat_fail = NULL;
+	check(there(C8) && there(C8 ".m"), "sweep: a manifest's stat EIO, "
+	    "its copy's data kept");
+	stat_fail = C8;
+	place_sweep(dfd);
+	stat_fail = NULL;
+	check(there(C8) && there(C8 ".m") && !there(C9), "sweep: a data "
+	    "file's stat EIO, its manifest kept; an orphan swept");
+	stat_fail = C8 ".m";
+	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
+	    "copies: a half's stat EIO, the listing failed");
+	stat_fail = NULL;
+	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_OK &&
+	    ll == BACKUP_COPY_NAME + 1 && strcmp(lst, C8) == 0,
+	    "copies: answered, the copy listed");
+	(void)unlinkat(dfd, C8, 0);
+	(void)unlinkat(dfd, C8 ".m", 0);
+}
 
 /* 1 when no file of the place ends in ".part". */
 static int
@@ -463,6 +519,7 @@ main(int argc, char **argv)
 	}
 	test_wire();
 	test_small();
+	test_stat_errors();
 	test_copies();
 	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
 		(void)unlinkat(dfd, names[i], 0);

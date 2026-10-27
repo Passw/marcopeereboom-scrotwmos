@@ -42,11 +42,15 @@ int	place_held(int fd);
 int	place_lock(int dfd);
 /*
  * Every *.part removed, and every orphan: a copy's data with no manifest
- * or a manifest with no data (backup_copy_name_ok); .nfs* (a file open
- * when unlinked) left.
+ * or a manifest with no data (backup_copy_name_ok), the other half's
+ * stat ENOENT, nothing else (an error is the place's, not an orphan's);
+ * .nfs* (a file open when unlinked) left.
  */
 void	place_sweep(int dfd);
-/* The copies there, those with both files, each name NUL-ended. */
+/*
+ * The copies there, those with both files, each name NUL-ended; IO when
+ * a half's stat fails other than ENOENT.
+ */
 int	place_copies(int dfd, char *buf, size_t max, size_t *len);
 /* free and size, bytes, of the place's filesystem. */
 int	place_room(int dfd, uint64_t *free, uint64_t *size);
