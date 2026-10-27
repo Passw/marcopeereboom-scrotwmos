@@ -193,6 +193,21 @@ get64le(const uint8_t *p)
 }
 
 /*
+ * The anchor's inode, size and birth, by its fd: the path NULL, so
+ * nothing is resolved (Linux 6.11), the one statx place_cage allows.
+ * 0, or -1 (no birth time among them).
+ */
+static int
+fd_statx(int fd, struct statx *sx)
+{
+	if (syscall(SYS_statx, fd, NULL, AT_EMPTY_PATH, STATX_INO |
+	    STATX_SIZE | STATX_BTIME, sx) != 0 ||
+	    (sx->stx_mask & STATX_BTIME) == 0)
+		return (-1);
+	return (0);
+}
+
+/*
  * MOUNT the place the record names: "usb:<UUID>/<path>".  The probe's
  * flags say whether it can reflink.
  */
@@ -387,9 +402,8 @@ find_base(struct work *w, const char **whole)
 		*whole = "the first copy";
 		return (1);
 	}
-	if (w->j->anchor_fd < 0 || statx(w->j->anchor_fd, "", AT_EMPTY_PATH,
-	    STATX_INO | STATX_SIZE | STATX_BTIME, &sx) != 0 ||
-	    (sx.stx_mask & STATX_BTIME) == 0 || sx.stx_ino != a->ino ||
+	if (w->j->anchor_fd < 0 || fd_statx(w->j->anchor_fd, &sx) != 0 ||
+	    sx.stx_ino != a->ino ||
 	    sx.stx_size != a->size || sx.stx_btime.tv_sec != a->btime ||
 	    sx.stx_btime.tv_nsec != a->btime_ns) {
 		*whole = "the anchor is not the record's";
@@ -574,8 +588,7 @@ place_anchor_move(int store_fd, const char *anchor, int point_fd,
 	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
 		return (-1);
 	if (ioctl(fd, FICLONE, point_fd) == 0 && fsync(fd) == 0 &&
-	    statx(fd, "", AT_EMPTY_PATH, STATX_INO | STATX_SIZE |
-	    STATX_BTIME, &sx) == 0 && (sx.stx_mask & STATX_BTIME) != 0)
+	    fd_statx(fd, &sx) == 0)
 		rv = 0;
 	if (close(fd) != 0)
 		rv = -1;
@@ -610,11 +623,14 @@ place_cage(void)
 		SECCOMP_ALLOW(SYS_poll),
 #endif
 		SECCOMP_ALLOW(SYS_ppoll),
+		/*
+		 * A stat of an fd alone: AT_EMPTY_PATH with a path still
+		 * resolves the path, so statx's must be NULL (fd_statx).
+		 */
 #ifdef SYS_fstat
 		SECCOMP_ALLOW(SYS_fstat),
 #endif
-		SECCOMP_ALLOW_ARG(SYS_newfstatat, 3, AT_EMPTY_PATH),
-		SECCOMP_ALLOW_ARG(SYS_statx, 2, AT_EMPTY_PATH),
+		SECCOMP_ALLOW_ARG2(SYS_statx, 1, 0, 2, AT_EMPTY_PATH),
 		SECCOMP_ALLOW_ARG(SYS_ioctl, 1, FS_IOC_FIEMAP),
 		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_NONE),
 		SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ),

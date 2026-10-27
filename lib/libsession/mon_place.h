@@ -141,8 +141,9 @@ const char	*place_kind_name(uint32_t kind);
 /*
  * The copy child's filter, after its fds are set and before
  * backup_vm_attach: the bus and the two read-only disks' fds it holds,
- * memory, the clock and randomness; FIEMAP the one ioctl; no open, no
- * other file.  Any other call kills it.  0, or -1.
+ * memory, the clock and randomness; FIEMAP the one ioctl; a stat of an
+ * fd it holds, never of a path; no open, no other file.  Any other call
+ * kills it.  0, or -1.
  */
 int	place_cage(void);
 

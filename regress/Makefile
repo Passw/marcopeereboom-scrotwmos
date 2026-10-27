@@ -404,8 +404,9 @@ $(B)/test_place_tool: test_place_tool.c netplace.c netplace.h $(LIBSESSION) $(LI
 		$(COMPAT)
 
 # The copy child against an agent of the test's own (make test).
-$(B)/test_mon_place_wire: test_mon_place_wire.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_mon_place_wire: test_mon_place_wire.c ../bin/swm-backup/place.c ../bin/swm-backup/place.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_mon_place_wire.c \
+		../bin/swm-backup/place.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The Time Machine over months on a clock of its own (make check-months).

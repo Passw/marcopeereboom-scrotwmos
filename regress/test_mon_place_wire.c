@@ -21,7 +21,9 @@
  * a child caged as the monitor's copy child is (place_cage), so a call
  * its filter lacks fails the leg.  No root, no KVM.
  *
- *   cage       an openat after place_cage: the child dies of SIGSYS
+ *   cage       an openat after place_cage: the child dies of SIGSYS;
+ *              a stat of a path too, AT_EMPTY_PATH given; a statx of
+ *              an fd, its path NULL, allowed
  *
  *   list-hang  the scrub: the record's copy listed, its manifest's GET
  *              never answered: the job unreachable, never a scrub of
@@ -41,9 +43,14 @@
 #endif
 
 #include "lib/libsession/backup_vm.h"
+#include "bin/swm-backup/place.h"
 #include "lib/libsession/mon_place.h"
+#include "lib/libsession/mon_points.h"
+#include "lib/libsession/mon_tm.h"
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
@@ -226,81 +233,305 @@ agent(int fd, int get, int how, int log)
 }
 
 /*
- * One job against the agent, in a child caged as the monitor's copy
- * child is (place_cage): its code (JOB_CAGED: its filter killed it), and
- * in sent[] the commands the agent was given, *nsent of them.
+ * The place agent: the guest's own work in a place (bin/swm-backup/
+ * place.c) on a directory of this test's, the point read from src, each
+ * command as swm-backup's main.c takes it, the lock taken and the place
+ * swept at MOUNT.  A fault answers a command of its type, and name when
+ * not "", with its code instead (once, when once); FAULT_FLIP leaves a
+ * COPY written and its manifest's .part changed after, a dropped write.
+ */
+#define FAULT_FLIP	1000
+#define FAULTS_MAX	4
+struct fault {
+	uint16_t	 type;
+	const char	*name;
+	uint32_t	 code;
+	int		 once;
+};
+
+/* A command's name, as its payload holds it; "" for one with none. */
+static const char *
+pl_name(uint16_t type, const uint8_t *pl, uint32_t len)
+{
+	size_t	at = type == BACKUP_GET || type == BACKUP_PUT ||
+		    type == BACKUP_UNLINK || type == BACKUP_COPY ||
+		    type == BACKUP_READ || type == BACKUP_PUBLISH ? 0 : len;
+
+	if (at + BACKUP_NAME_MAX > len ||
+	    memchr(pl + at, '\0', BACKUP_NAME_MAX) == NULL)
+		return ("");
+	return ((const char *)pl + at);
+}
+
+static struct fault *
+fault_of(struct fault *f, uint16_t type, const char *name)
+{
+	int	i;
+
+	for (i = 0; i < FAULTS_MAX; i++)
+		if (f[i].type == type && (f[i].name == NULL ||
+		    f[i].name[0] == '\0' || strcmp(f[i].name, name) == 0))
+			return (&f[i]);
+	return (NULL);
+}
+
+/* A COPY's manifest .part, its last byte changed: a write the disk lost. */
+static void
+flip_man(int dfd, const char *name, const char *part)
+{
+	char	mp[BACKUP_NAME_MAX];
+	uint8_t	b;
+	off_t	end;
+	int	fd;
+
+	(void)snprintf(mp, sizeof(mp), "%s.%s.m.part", name, part);
+	if ((fd = openat(dfd, mp, O_RDWR)) < 0)
+		return;
+	if ((end = lseek(fd, 0, SEEK_END)) > 0 &&
+	    pread(fd, &b, 1, end - 1) == 1) {
+		b ^= 0x5a;
+		(void)pwrite(fd, &b, 1, end - 1);
+		(void)fsync(fd);
+	}
+	(void)close(fd);
+}
+
+static void
+pagent_cmd(int fd, int dfd, int src, int *lock, uint16_t type, uint8_t *pl,
+    uint32_t len, uint8_t *buf, int flip)
+{
+	struct backup_copy	c;
+	struct backup_read	rd;
+	struct backup_publish	pb;
+	char			uuid[BACKUP_UUID_TEXT], part[BACKUP_PART_LEN];
+	uint64_t		room, size, written = 0;
+	uint32_t		i, got32 = 0, probe;
+	size_t			got = 0;
+	unsigned		code;
+
+	switch (type) {
+	case BACKUP_MOUNT:
+		probe = place_probe(dfd);
+		memset(uuid, 0, sizeof(uuid));
+		(void)snprintf(uuid, sizeof(uuid), "1234");
+		if ((*lock = place_lock(dfd)) < 0) {
+			(void)reply(fd, BACKUP_LOCKED, probe, 0, NULL, 0);
+			break;
+		}
+		place_sweep(dfd);
+		code = place_room(dfd, &room, &size);
+		(void)reply(fd, code, probe, room, uuid, sizeof(uuid));
+		break;
+	case BACKUP_GET:
+		code = place_get(dfd, (char *)pl, buf, BACKUP_PAYLOAD_MAX -
+		    sizeof(struct backup_reply), &got);
+		(void)reply(fd, code, 0, got, buf, code == BACKUP_OK ? got : 0);
+		break;
+	case BACKUP_PUT:
+		(void)reply(fd, place_put(dfd, (char *)pl, pl + BACKUP_NAME_MAX,
+		    len - BACKUP_NAME_MAX), 0, 0, NULL, 0);
+		break;
+	case BACKUP_LIST:
+		code = place_list(dfd, (char *)buf, BACKUP_PAYLOAD_MAX -
+		    sizeof(struct backup_reply), &got);
+		(void)reply(fd, code, 0, got, buf, code == BACKUP_OK ? got : 0);
+		break;
+	case BACKUP_UNLINK:
+		for (i = 0; i + BACKUP_NAME_MAX <= len; i += BACKUP_NAME_MAX)
+			(void)place_unlink(dfd, (char *)pl + i);
+		(void)reply(fd, BACKUP_OK, 0, 0, NULL, 0);
+		break;
+	case BACKUP_COPY:
+		memcpy(&c, pl, sizeof(c));
+		code = place_write(dfd, src, &c, (const void *)(pl + sizeof(c)),
+		    pl + sizeof(c) + (size_t)c.nranges *
+		    sizeof(struct backup_range), part, &written);
+		if (code == BACKUP_OK && flip)
+			flip_man(dfd, c.name, part);
+		(void)reply(fd, code, 0, written, part, code == BACKUP_OK ?
+		    sizeof(part) : 0);
+		break;
+	case BACKUP_READ:
+		memcpy(&rd, pl, sizeof(rd));
+		code = place_read(dfd, rd.name, rd.off, rd.len,
+		    (rd.flags & BACKUP_READ_DIRECT) != 0, buf, &got32);
+		(void)reply(fd, code, 0, got32, buf, code == BACKUP_OK ?
+		    got32 : 0);
+		break;
+	case BACKUP_PUBLISH:
+		memcpy(&pb, pl, sizeof(pb));
+		(void)reply(fd, place_publish(dfd, pb.name, pb.part, 0), 0, 0,
+		    NULL, 0);
+		break;
+	default:
+		(void)reply(fd, BACKUP_BAD, 0, 0, NULL, 0);
+	}
+}
+
+static void
+pagent(int fd, int dfd, int src, struct fault *f, int log)
+{
+	struct backup_hdr	 h;
+	struct fault		*hit;
+	uint8_t			*pl, *buf;
+	uint16_t		 t;
+	int			 lock = -1, flip;
+
+	if ((pl = malloc(BACKUP_PAYLOAD_MAX)) == NULL ||
+	    posix_memalign((void **)&buf, 4096, BACKUP_PAYLOAD_MAX) != 0)
+		_exit(0);
+	for (;;) {
+		if (readn(fd, &h, sizeof(h)) != 0 ||
+		    h.len > BACKUP_PAYLOAD_MAX || readn(fd, pl, h.len) != 0)
+			_exit(0);
+		t = h.type;
+		(void)write(log, &t, sizeof(t));
+		if (h.type == BACKUP_DONE) {
+			(void)reply(fd, BACKUP_OK, 0, 0, NULL, 0);
+			_exit(0);
+		}
+		flip = 0;
+		if ((hit = fault_of(f, h.type, pl_name(h.type, pl,
+		    h.len))) != NULL) {
+			if (hit->once)
+				hit->type = 0;
+			if (hit->code != FAULT_FLIP) {
+				(void)reply(fd, hit->code, 0, 0, NULL, 0);
+				continue;
+			}
+			flip = 1;
+		}
+		pagent_cmd(fd, dfd, src, &lock, h.type, pl, h.len, buf, flip);
+	}
+}
+
+/*
+ * One job: the agent (the place agent on dfd when it is not -1, else the
+ * scripted one, get and how), and the job in a child caged as the
+ * monitor's copy child is (place_cage), its result in o.  Its code
+ * (JOB_CAGED: its filter killed it; -100 the rig), and in sent[] the
+ * commands the agent was given, nsent of them.
  */
 #define JOB_CAGED	-200
+struct rig {
+	int		 get, how;
+	int		 dfd;
+	struct fault	 f[FAULTS_MAX];
+	int		 vm_ms, by_s;
+	struct place_job j;
+	struct place_out o;
+	uint16_t	 sent[64];
+	size_t		 nsent;
+};
+
+/* The record a rig's job starts from: the place usb:1234/, C1 newest. */
+static struct keys_place_rec	rec0;
+
+static void
+rig_init(struct rig *r, int mode, int pfd)
+{
+	memset(r, 0, sizeof(*r));
+	r->dfd = -1;
+	r->vm_ms = 500;
+	r->j.mode = mode;
+	r->j.rec = rec0;
+	r->j.point_fd = pfd;
+	(void)snprintf(r->j.hour, sizeof(r->j.hour), "20261025T09Z");
+	r->j.anchor_fd = -1;
+	r->j.now = 1792900800 + 3600 + 60;
+}
+
 static int
-run_job(int mode, int get, int how, int vm_ms, int by_s, int pfd,
-    uint16_t *sent, size_t *nsent)
+run_job(struct rig *r)
 {
 	struct timespec		ts;
 	struct backup_vm	vm;
-	struct place_job	j;
-	struct place_out	o;
-	uint8_t			hk[KEYS_HOME_KEY_LEN];
-	int			sv[2], lg[2], rs[2], st, code = -100;
+	int			sv[2], lg[2], rs[2], st, src, code = -100;
 	ssize_t			n;
 	pid_t			pid, jp;
 
+	memset(&r->o, 0, sizeof(r->o));
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    pipe(lg) != 0)
 		return (-100);
 	if ((pid = fork()) == 0) {
 		(void)close(sv[0]);
 		(void)close(lg[0]);
-		agent(sv[1], get, how, lg[1]);
+		if (r->dfd < 0)
+			agent(sv[1], r->get, r->how, lg[1]);
+		/* The point its own open file, as the VM's disk is. */
+		src = -1;
+		if (r->j.point_fd >= 0) {
+			char	pp[64];
+
+			(void)snprintf(pp, sizeof(pp), "/proc/self/fd/%d",
+			    r->j.point_fd);
+			src = open(pp, O_RDONLY | O_CLOEXEC);
+		}
+		pagent(sv[1], r->dfd, src, r->f, lg[1]);
 	}
 	(void)close(sv[1]);
 	(void)close(lg[1]);
-	memset(&j, 0, sizeof(j));
-	j.mode = mode;
-	memset(hk, 0x42, sizeof(hk));
-	j.rec.kind = KEYS_PLACE_USB;
-	(void)snprintf(j.rec.addr, sizeof(j.rec.addr), "usb:1234/");
-	(void)keys_place_new(&j.rec.place, hk, "home");
-	/* The record's newest copy is C1. */
-	memcpy(j.rec.anchor.copy, C1, sizeof(C1));
-	(void)snprintf(j.rec.anchor.hour, sizeof(j.rec.anchor.hour),
-	    "20261025T08Z");
-	j.rec.anchor.seq = 1;
-	j.point_fd = pfd;
-	(void)snprintf(j.hour, sizeof(j.hour), "20261025T09Z");
-	j.anchor_fd = -1;
-	j.now = 1792900800 + 3600 + 60;
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	if (by_s > 0)
-		j.by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
-		    1000000 + (uint64_t)by_s * 1000;
+	if (r->by_s > 0)
+		r->j.by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
+		    1000000 + (uint64_t)r->by_s * 1000;
 	if (pipe(rs) != 0)
 		return (-100);
 	if ((jp = fork()) == 0) {
 		(void)close(rs[0]);
 		if (place_cage() != 0 || backup_vm_attach(&vm, sv[0]) != 0)
 			_exit(1);
-		vm.ms = vm_ms;
-		(void)place_run(&vm, &j, &o);
+		vm.ms = r->vm_ms;
+		(void)place_run(&vm, &r->j, &r->o);
 		backup_vm_kill(&vm);
-		_exit(write(rs[1], &o.code, sizeof(o.code)) ==
-		    (ssize_t)sizeof(o.code) ? 0 : 1);
+		_exit(write(rs[1], &r->o, sizeof(r->o)) ==
+		    (ssize_t)sizeof(r->o) ? 0 : 1);
 	}
 	(void)close(rs[1]);
 	(void)close(sv[0]);
-	if (read(rs[0], &code, sizeof(code)) != (ssize_t)sizeof(code))
-		code = -100;
+	if (read(rs[0], &r->o, sizeof(r->o)) == (ssize_t)sizeof(r->o))
+		code = r->o.code;
 	(void)close(rs[0]);
 	if (jp > 0 && waitpid(jp, &st, 0) == jp && WIFSIGNALED(st) &&
 	    WTERMSIG(st) == SIGSYS)
 		code = JOB_CAGED;
 	(void)kill(pid, SIGKILL);
 	(void)waitpid(pid, &st, 0);
-	*nsent = 0;
-	while ((n = read(lg[0], &sent[*nsent], sizeof(sent[0]))) ==
-	    (ssize_t)sizeof(sent[0]) && *nsent < 63)
-		(*nsent)++;
+	r->nsent = 0;
+	while ((n = read(lg[0], &r->sent[r->nsent], sizeof(r->sent[0]))) ==
+	    (ssize_t)sizeof(r->sent[0]) && r->nsent < 63)
+		r->nsent++;
 	(void)close(lg[0]);
 	return (code);
+}
+
+/*
+ * A stat in a caged child: of "/" with AT_EMPTY_PATH, or with fd of
+ * /proc/self/exe and a NULL path.  Its signal, or 0 when it exited 0.
+ */
+static int
+caged_stat(long nr, int fd_only)
+{
+	struct statx	sx;
+	struct stat	sb;
+	pid_t		pid;
+	int		fd, st;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open("/proc/self/exe", O_RDONLY)) < 0 ||
+		    place_cage() != 0)
+			_exit(2);
+		if (nr == SYS_statx)
+			(void)syscall(nr, fd_only ? fd : AT_FDCWD, fd_only ?
+			    NULL : "/", AT_EMPTY_PATH, STATX_INO, &sx);
+		else
+			(void)syscall(nr, AT_FDCWD, "/", &sb, AT_EMPTY_PATH);
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		return (-1);
+	return (WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
 }
 
 /* The cage itself: an open after it, and the child dies of SIGSYS. */
@@ -338,6 +569,13 @@ cage_test(void)
 	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0, "cage: FIEMAP, its request sign-extended "
 	    "as musl passes it or not as glibc: allowed");
+
+	/* A stat by fd alone: AT_EMPTY_PATH with a path resolves it. */
+	check(caged_stat(SYS_statx, 0) == SIGSYS && caged_stat(SYS_newfstatat,
+	    0) == SIGSYS, "cage: statx and newfstatat of a path, AT_EMPTY_PATH "
+	    "given: killed (SIGSYS)");
+	check(caged_stat(SYS_statx, 1) == 0, "cage: statx of an fd, its path "
+	    "NULL: allowed");
 }
 
 static int
@@ -351,11 +589,199 @@ sent_has(const uint16_t *sent, size_t n, uint16_t t)
 	return (0);
 }
 
+/*
+ * The place agent's place: a directory, its headers written as a place
+ * init writes them, a home beside it whose points are its clones, and the
+ * record (prec) each job starts from and is merged into after.
+ */
+#define T0		1792900800	/* 2026-10-25T08Z */
+#define HOME_SIZE	(4 << 20)
+static char			 top[] = "/var/tmp/test_mon_place_wire.XXXXXX";
+static int			 pdfd = -1, sdfd = -1, hfd = -1;
+static struct keys_place_rec	 prec;
+static uint8_t			 phdr[KEYS_PLACE_HDR_LEN];
+
+static void
+hour(int k, char out[16])
+{
+	memset(out, 0, 16);
+	(void)points_hour(T0 + (time_t)k * 3600, out);
+}
+
+static int
+file_put(int dfd, const char *name, const void *p, size_t len)
+{
+	int	fd, rv;
+
+	(void)unlinkat(dfd, name, 0);
+	if ((fd = openat(dfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0)
+		return (-1);
+	rv = write(fd, p, len) == (ssize_t)len ? 0 : -1;
+	(void)close(fd);
+	return (rv);
+}
+
+/* name's bytes in dfd, at most max; its length, or -1. */
+static ssize_t
+file_get(int dfd, const char *name, void *p, size_t max)
+{
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = openat(dfd, name, O_RDONLY)) < 0)
+		return (-1);
+	n = read(fd, p, max);
+	(void)close(fd);
+	return (n);
+}
+
+static int
+place_setup(void)
+{
+	uint8_t	hk[KEYS_HOME_KEY_LEN], b[4096];
+	int	i;
+
+	if (mkdtemp(top) == NULL || (sdfd = open(top, O_RDONLY |
+	    O_DIRECTORY)) < 0 || mkdirat(sdfd, "place", 0700) != 0 ||
+	    (pdfd = openat(sdfd, "place", O_RDONLY | O_DIRECTORY)) < 0 ||
+	    (hfd = openat(sdfd, "home", O_RDWR | O_CREAT | O_EXCL, 0600)) < 0 ||
+	    ftruncate(hfd, HOME_SIZE) != 0)
+		return (-1);
+	/* Data in the first and third chunks, holes between. */
+	memset(b, 'h', sizeof(b));
+	for (i = 0; i < 8; i++)
+		if (pwrite(hfd, b, sizeof(b), (off_t)i * 65536) != sizeof(b) ||
+		    pwrite(hfd, b, sizeof(b), (2 << 20) + (off_t)i * 8192) !=
+		    sizeof(b))
+			return (-1);
+	memset(&prec, 0, sizeof(prec));
+	memset(hk, 0x42, sizeof(hk));
+	prec.kind = KEYS_PLACE_USB;
+	(void)snprintf(prec.addr, sizeof(prec.addr), "usb:1234/");
+	if (keys_place_new(&prec.place, hk, "home") != 0 ||
+	    keys_place_header(&prec.place, "pw", phdr, sizeof(phdr)) !=
+	    sizeof(phdr) || file_put(pdfd, "h0", phdr, sizeof(phdr)) != 0 ||
+	    file_put(pdfd, "h1", phdr, sizeof(phdr)) != 0)
+		return (-1);
+	return (0);
+}
+
+/* The home cloned to point.<k> beside it, open read-only. */
+static int
+point(int k)
+{
+	char	n[32];
+	int	fd, ok;
+
+	(void)snprintf(n, sizeof(n), "point.%d", k);
+	(void)unlinkat(sdfd, n, 0);
+	if ((fd = openat(sdfd, n, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0)
+		return (-1);
+	ok = ioctl(fd, FICLONE, hfd) == 0;
+	(void)close(fd);
+	return (ok ? openat(sdfd, n, O_RDONLY | O_CLOEXEC) : -1);
+}
+
+/*
+ * A job at hour k on the place, the record prec as it is: a copy's of
+ * the home's point now, its anchor moved after as the monitor's anchor
+ * child moves it; the result merged into prec.  The rig's faults as set.
+ */
+static int
+pjob(struct rig *r, int mode, int k)
+{
+	struct tm_merged	m;
+	int			pfd = -1, rc;
+
+	if (mode == PLACE_JOB_COPY && (pfd = point(k)) < 0)
+		return (-100);
+	r->dfd = pdfd;
+	r->j.mode = mode;
+	r->j.rec = prec;
+	r->j.point_fd = pfd;
+	hour(k, r->j.hour);
+	r->j.now = T0 + (time_t)k * 3600 + 60;
+	r->j.anchor_fd = mode == PLACE_JOB_COPY ? openat(sdfd, "anchor",
+	    O_RDONLY | O_CLOEXEC) : -1;
+	rc = run_job(r);
+	if (rc == PLACE_COPIED && mode == PLACE_JOB_COPY) {
+		place_anchor_end(&r->o, place_anchor_move(sdfd, "anchor", pfd,
+		    &r->o.anchor) == 0);
+		rc = r->o.code;
+	}
+	if (rc >= 0)
+		tm_place_merge(&prec, &r->o, mode, prec.flags &
+		    KEYS_PLACE_UNCLEAN, 0, r->j.now, &m);
+	if (r->j.anchor_fd >= 0)
+		(void)close(r->j.anchor_fd);
+	if (pfd >= 0)
+		(void)close(pfd);
+	printf("    the job: %s: %s\n", rc >= 0 ? place_code_name(rc) :
+	    "the rig", r->o.why);
+	return (rc);
+}
+
+/* The place's copy of hour k is the home's point of hour k, byte for byte. */
+static int
+copy_is(int k)
+{
+	static uint8_t	a[HOME_SIZE + 1], b[HOME_SIZE + 1];
+	char		h[16], name[KEYS_COPY_NAME_LEN + 1], pn[32];
+
+	hour(k, h);
+	(void)snprintf(pn, sizeof(pn), "point.%d", k);
+	return (keys_copy_name(prec.place.names, h, name) == 0 &&
+	    file_get(pdfd, name, a, sizeof(a)) == HOME_SIZE &&
+	    file_get(sdfd, pn, b, sizeof(b)) == HOME_SIZE &&
+	    memcmp(a, b, HOME_SIZE) == 0);
+}
+
+static void
+place_rows(void)
+{
+	struct rig	r;
+	int		rc;
+
+	if (place_setup() != 0) {
+		check(0, "place: the place, its headers and a home");
+		return;
+	}
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, 1);
+	check(rc == PLACE_COPIED && r.o.whole && copy_is(1),
+	    "place-first: the first copy whole, caged, its point's bytes");
+
+	/* A delta: the anchor's statx and the runs' FIEMAP, caged. */
+	(void)pwrite(hfd, "delta", 5, 3 << 20);
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, 2);
+	check(rc == PLACE_COPIED && !r.o.whole && copy_is(2),
+	    "place-delta: the next copy a delta off the anchor, caged, its "
+	    "point's bytes");
+
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	rc = pjob(&r, PLACE_JOB_SCRUB, 3);
+	check(rc == PLACE_SCRUBBED && r.o.clean, "place-scrub: the newest "
+	    "copy read back whole");
+}
+
+/* The scratch directory gone, every file in it and in place/. */
+static void
+place_teardown(void)
+{
+	char	cmd[64 + sizeof(top)];
+
+	if (sdfd < 0)
+		return;
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf -- '%s'", top);
+	(void)system(cmd);
+}
+
 int
 main(void)
 {
-	uint16_t	sent[64];
-	size_t		nsent;
+	struct rig	r;
+	uint8_t		hk[KEYS_HOME_KEY_LEN];
 	char		pt[] = "/var/tmp/test_mon_place_wire.XXXXXX";
 	time_t		t0;
 	int		rc, pfd;
@@ -364,9 +790,21 @@ main(void)
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();
 
-	rc = run_job(PLACE_JOB_SCRUB, GET_HANG, 0, 500, 0, -1, sent, &nsent);
+	/* The scripted agent's record: its newest copy is C1. */
+	memset(hk, 0x42, sizeof(hk));
+	rec0.kind = KEYS_PLACE_USB;
+	(void)snprintf(rec0.addr, sizeof(rec0.addr), "usb:1234/");
+	(void)keys_place_new(&rec0.place, hk, "home");
+	memcpy(rec0.anchor.copy, C1, sizeof(C1));
+	(void)snprintf(rec0.anchor.hour, sizeof(rec0.anchor.hour),
+	    "20261025T08Z");
+	rec0.anchor.seq = 1;
+
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	r.get = GET_HANG;
+	rc = run_job(&r);
 	printf("    the job: %s, %zu commands\n", rc >= 0 ? place_code_name(rc) :
-	    "the rig", nsent);
+	    "the rig", r.nsent);
 	check(rc == PLACE_UNREACHABLE, "list-hang: the scrub's manifest "
 	    "never answered: unreachable, not a scrub nor a damage");
 
@@ -376,29 +814,38 @@ main(void)
 		return (1);
 	}
 	(void)unlink(pt);
-	rc = run_job(PLACE_JOB_COPY, BACKUP_IO, 0, 500, 0, pfd, sent, &nsent);
+	rig_init(&r, PLACE_JOB_COPY, pfd);
+	r.get = BACKUP_IO;
+	rc = run_job(&r);
 	printf("    the job: %s, %zu commands%s\n", rc >= 0 ?
-	    place_code_name(rc) : "the rig", nsent, sent_has(sent, nsent,
+	    place_code_name(rc) : "the rig", r.nsent, sent_has(r.sent, r.nsent,
 	    BACKUP_COPY) ? ", a COPY among them" : "");
-	check(rc == PLACE_UNREACHABLE && !sent_has(sent, nsent, BACKUP_COPY),
-	    "list-io: a listed copy's manifest not read: unreachable, no "
-	    "COPY on a list it could not read");
+	check(rc == PLACE_UNREACHABLE && !sent_has(r.sent, r.nsent,
+	    BACKUP_COPY), "list-io: a listed copy's manifest not read: "
+	    "unreachable, no COPY on a list it could not read");
 
 	/* Old code ran these on forever: the alarm fails the test then. */
 	(void)alarm(60);
 	t0 = time(NULL);
-	rc = run_job(PLACE_JOB_COPY, BACKUP_OK, AG_EMPTY | AG_ENDLESS, 2000,
-	    4, pfd, sent, &nsent);
+	rig_init(&r, PLACE_JOB_COPY, pfd);
+	r.get = BACKUP_OK;
+	r.how = AG_EMPTY | AG_ENDLESS;
+	r.vm_ms = 2000;
+	r.by_s = 4;
+	rc = run_job(&r);
 	printf("    the job: %s after %lld s%s\n", rc >= 0 ?
 	    place_code_name(rc) : "the rig", (long long)(time(NULL) - t0),
-	    sent_has(sent, nsent, BACKUP_COPY) ? ", in its COPY" : "");
-	check(rc == PLACE_LATE && time(NULL) - t0 <= 6 && sent_has(sent,
-	    nsent, BACKUP_COPY), "endless: a PROGRESS each second, never the "
-	    "end: took too long at the job's end");
+	    sent_has(r.sent, r.nsent, BACKUP_COPY) ? ", in its COPY" : "");
+	check(rc == PLACE_LATE && time(NULL) - t0 <= 6 && sent_has(r.sent,
+	    r.nsent, BACKUP_COPY), "endless: a PROGRESS each second, never "
+	    "the end: took too long at the job's end");
 
 	t0 = time(NULL);
-	rc = run_job(PLACE_JOB_SCRUB, BACKUP_OK, AG_DRIP, 3000, 0, -1, sent,
-	    &nsent);
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	r.get = BACKUP_OK;
+	r.how = AG_DRIP;
+	r.vm_ms = 3000;
+	rc = run_job(&r);
 	printf("    the job: %s after %lld s\n", rc >= 0 ? place_code_name(rc) :
 	    "the rig", (long long)(time(NULL) - t0));
 	check(rc == PLACE_UNREACHABLE && time(NULL) - t0 <= 6, "drip: the "
@@ -406,6 +853,11 @@ main(void)
 	    "limit, not a byte's");
 	(void)alarm(0);
 	(void)close(pfd);
+
+	(void)alarm(120);
+	place_rows();
+	(void)alarm(0);
+	place_teardown();
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
