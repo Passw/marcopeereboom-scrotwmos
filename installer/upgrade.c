@@ -3328,6 +3328,7 @@ struct add_root {
 struct place_at {
 	uint32_t	 kind;		/* KEYS_PLACE_* */
 	const char	*dev, *path;	/* USB's */
+	const char	*uuid;		/* its file system, "": its one */
 	char		 addr[KEYS_PLACE_ADDR_MAX];	/* a network's */
 	const char	*tap, *ip;
 	char		*user, *pass;	/* SMB's, cred_keep's */
@@ -4659,14 +4660,14 @@ place_by(struct backup_vm *vm, uint64_t alloc)
 /*
  * The backup VM booted from tree on the place at: a USB disk (opened
  * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
- * system uuid ("" the disk's one) at its path, the UUID into out; or a
+ * system at->uuid ("" the disk's one) at its path, the UUID into out; or a
  * network target, through the user's tap, out "".  Mounted with MOUNT's
- * flags (BACKUP_MOUNT_RO for list and open).  0, or -1 said, nothing
- * left running.
+ * flags (BACKUP_MOUNT_RO for list and open, BACKUP_MOUNT_MAKE for init).
+ * 0, or -1 said, nothing left running.
  */
 static int
 place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
-    unsigned flags, const char *uuid, char out[BACKUP_UUID_TEXT], int *dfd)
+    unsigned flags, char out[BACKUP_UUID_TEXT], int *dfd)
 {
 	struct backup_reply	r;
 	char			err[256];
@@ -4700,8 +4701,8 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	}
 	place_by(vm, 0);
 	if (at->kind == KEYS_PLACE_USB)
-		rc = backup_vm_mount_usb_flags(vm, flags, uuid, at->path, &r,
-		    out);
+		rc = backup_vm_mount_usb_flags(vm, flags, at->uuid, at->path,
+		    &r, out);
 	else
 		rc = backup_vm_mount_net_flags(vm, flags, at->kind ==
 		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, at->addr + 4,
@@ -4714,9 +4715,15 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 			    "whole copy a day\n");
 		return (0);
 	}
-	if (rc == BACKUP_ABSENT && at->kind == KEYS_PLACE_USB)
-		warnx("place: %s: no one file system there%s%s", at->dev,
+	if (rc == BACKUP_ABSENT && at->kind == KEYS_PLACE_USB &&
+	    *at->uuid != '\0')
+		warnx("place: %s: no file system %s there%s%s", at->dev,
+		    at->uuid,
 		    *at->path != '\0' ? ", or no directory " : "", at->path);
+	else if (rc == BACKUP_ABSENT && at->kind == KEYS_PLACE_USB)
+		warnx("place: %s: no one file system there (two: --uuid "
+		    "names one)%s%s", at->dev, *at->path != '\0' ?
+		    ", or no directory " : "", at->path);
 	else if (rc == BACKUP_ABSENT)
 		warnx("place: %s: not there, or no such directory", at->addr);
 	else if (rc < 0)
@@ -4826,8 +4833,8 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		warnx("place init: %s is the boot disk: refused", in->at->dev);
 		goto out;
 	}
-	if (place_vm(&vm, in->tree, in->at, BACKUP_MOUNT_MAKE, "", uuid,
-	    &dfd) != 0)
+	if (place_vm(&vm, in->tree, in->at, BACKUP_MOUNT_MAKE, uuid, &dfd) !=
+	    0)
 		goto out;
 	/* A place with this home's header already: adopted, never written. */
 	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, why,
@@ -4930,7 +4937,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 
 	memset(&vm, 0, sizeof(vm));
 	vm.pid = vm.bus = -1;
-	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, "", uuid, &dfd) != 0)
+	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		return (1);
 	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
 	    backup_vm_list(&vm, &len) != BACKUP_OK ||
@@ -5100,7 +5107,7 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 		goto out;
 	}
 	placed = 1;
-	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, "", uuid, &dfd) != 0)
+	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		goto out;
 	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
 	    keys_copy_name(p.names, hour, name) != 0 ||
@@ -5190,7 +5197,7 @@ out:
  */
 static int
 place_at_parse(struct place_at *at, const char *where, const char *path,
-    const char *tap, const char *ip)
+    const char *uuid, const char *tap, const char *ip)
 {
 	struct in_addr	 a;
 	const char	*h, *e, *at_sign;
@@ -5200,6 +5207,14 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 	memset(at, 0, sizeof(*at));
 	at->dev = where;
 	at->path = path;
+	at->uuid = uuid != NULL ? uuid : "";
+	/* As the agent writes one (uuid_text): lower hex and dashes. */
+	if (strlen(at->uuid) >= BACKUP_UUID_TEXT || strspn(at->uuid,
+	    "0123456789abcdef-") != strlen(at->uuid) || (uuid != NULL &&
+	    *uuid == '\0')) {
+		warnx("place: --uuid %s: not a file system's UUID", at->uuid);
+		return (-1);
+	}
 	if (strncmp(where, "nfs:", 4) == 0) {
 		at->kind = KEYS_PLACE_NFS;
 		h = where + 4;
@@ -5226,6 +5241,10 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 			return (-1);
 		}
 		return (0);
+	}
+	if (uuid != NULL) {
+		warnx("place: %s: a network place takes no --uuid", where);
+		return (-1);
 	}
 	/* By its address alone: the VM resolves no name. */
 	if (e != NULL && (size_t)(e - h) < sizeof(host)) {
@@ -5260,29 +5279,32 @@ static void
 usage_place(void)
 {
 	fprintf(stderr, "usage: swmtool place init [--passwords <file>] "
-	    "[--esp <dev>] [<nic>] <user> <place> <path>\n"
+	    "[--esp <dev>] [<at>] <user> <place> <path>\n"
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
-	    "       swmtool place list [--passwords <file>] [<nic>] <place> "
+	    "       swmtool place list [--passwords <file>] [<at>] <place> "
 	    "<path> <user>\n"
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
-	    "[<nic>] <hour> <place>\n"
+	    "[<at>] <hour> <place>\n"
 	    "                          <path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
-	    "smb://[<account>@]<IP>/<share>\n"
-	    "  <nic>: a network place's: --tap <tap> --ip <kernel ip=> "
-	    "[--account <file>]\n");
+	    "smb://<account>@<IP>/<share>\n"
+	    "  <at>: a disk's: [--uuid <uuid>]; a network place's: --tap <tap> "
+	    "--ip <kernel ip=>\n"
+	    "        [--account <file>]\n");
 }
 
 /*
- * swmtool place init [--passwords F] [--esp DEV] [NIC] USER PLACE PATH
+ * swmtool place init [--passwords F] [--esp DEV] [AT] USER PLACE PATH
  * swmtool place show [--passwords F] [--esp DEV] USER
- * swmtool place list [--passwords F] [NIC] PLACE PATH USER
- * swmtool place open [--passwords F] [--store DIR] [NIC] HOUR PLACE PATH USER
+ * swmtool place list [--passwords F] [AT] PLACE PATH USER
+ * swmtool place open [--passwords F] [--store DIR] [AT] HOUR PLACE PATH USER
  *
- * NIC: --tap T --ip V, the user's tap and the VM's ip= on it; an SMB
- * share's account password from --account F (its line "account
- * password", as --passwords), or asked.
+ * AT: a disk's --uuid U, its file system (none: the disk's one); a
+ * network's --tap T --ip V, the user's tap and the VM's ip= on it, and an
+ * SMB share's account password from --account F (its line "account
+ * password", as --passwords), or asked.  A TEST build's --tree DIR and
+ * --vmlog F: the VM booted from DIR, its console into F.
  */
 int
 cmd_place(int argc, char **argv)
@@ -5292,7 +5314,7 @@ cmd_place(int argc, char **argv)
 	char		 dev[UPGRADE_DEV_MAX], top[PATH_MAX], *user, *pass;
 	const char	*passfile = NULL, *esp = NULL, *store = NULL, *efi;
 	const char	*verb, *tap = NULL, *ip = NULL, *acct = NULL;
-	const char	*tree = SESSION_TREE_ROOT, *vmlog = NULL;
+	const char	*tree = SESSION_TREE_ROOT, *vmlog = NULL, *uuid = NULL;
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
 	int		 i, n, test = 0, rc = 1;
@@ -5317,6 +5339,8 @@ cmd_place(int argc, char **argv)
 			ip = argv[++i];
 		else if (strcmp(argv[i], "--account") == 0)
 			acct = argv[++i];
+		else if (strcmp(argv[i], "--uuid") == 0)
+			uuid = argv[++i];
 		else if (strcmp(argv[i], "--tree") == 0 && test)
 			tree = argv[++i];
 		else if (strcmp(argv[i], "--vmlog") == 0 && test)
@@ -5330,7 +5354,7 @@ cmd_place(int argc, char **argv)
 	    strcmp(verb, "open") != 0) || (esp != NULL &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
-	    acct != NULL))) {
+	    acct != NULL || uuid != NULL))) {
 		usage_place();
 		return (2);
 	}
@@ -5353,7 +5377,8 @@ cmd_place(int argc, char **argv)
 	if (strcmp(verb, "show") != 0) {
 		n = strcmp(verb, "init") == 0 || strcmp(verb, "open") == 0 ?
 		    i + 1 : i;
-		if (place_at_parse(&at, argv[n], argv[n + 1], tap, ip) != 0)
+		if (place_at_parse(&at, argv[n], argv[n + 1], uuid, tap,
+		    ip) != 0)
 			goto out;
 		at.vmlog = vmlog;
 		if (at.kind != KEYS_PLACE_SMB && acct != NULL) {

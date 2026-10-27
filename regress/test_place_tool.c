@@ -105,6 +105,8 @@ static char	swmtool[2 * PATH_MAX], acctf[2 * PATH_MAX];
 static char	badacctf[2 * PATH_MAX];
 static uint8_t	homekey[KEYS_HOME_KEY_LEN];
 static int	jailed;		/* the copy's VMM: vmm_jailed's */
+static char	place_uuid[BACKUP_UUID_TEXT];	/* the place's XFS */
+static char	two[2 * PATH_MAX];	/* a disk with it and an ext4 */
 
 static int
 run(const char *const argv[], const char *log)
@@ -373,6 +375,8 @@ copy_home(int kind)
 	    NETPLACE_SMB + 4, NETPLACE_SMB_USER, NETPLACE_SMB_PASS, &r);
 	/* Its VMM running now: the identity it runs as. */
 	jailed = st == BACKUP_OK && vmm_jailed(vm.pid);
+	if (st == BACKUP_OK && kind == KEYS_PLACE_USB)
+		(void)snprintf(place_uuid, sizeof(place_uuid), "%s", uuid);
 	if (st != BACKUP_OK)
 		printf("    the place's mount: %d\n", st);
 	else if (backup_vm_put(&vm, "h1", hdr, sizeof(hdr)) != BACKUP_OK ||
@@ -397,6 +401,36 @@ out:
 	free(sealed);
 	explicit_bzero(&p, sizeof(p));
 	return (rc);
+}
+
+/*
+ * A disk of two file systems, as an owner may make the place's later: a
+ * GPT, an ext4 in its first partition, the place's XFS, its copy in it,
+ * in its second.  0, or -1.
+ */
+#define TWO_P1		2048		/* sectors */
+#define TWO_P1_LEN	32768
+#define TWO_P2		(TWO_P1 + TWO_P1_LEN)
+static int
+make_two(void)
+{
+	char	p1[3 * PATH_MAX], cmd[12 * PATH_MAX];
+	int	fd, ok;
+
+	(void)snprintf(p1, sizeof(p1), "%s/p1.img", dir);
+	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\nstart=%d, "
+	    "size=%d\\nstart=%d, size=%lld\\n' | sfdisk -q %s && "
+	    "dd if=%s of=%s bs=512 seek=%d conv=notrunc,sparse status=none && "
+	    "dd if=%s of=%s bs=512 seek=%d conv=notrunc,sparse status=none",
+	    TWO_P1, TWO_P1_LEN, TWO_P2, (long long)(PLACE_SIZE / 512), two,
+	    p1, two, TWO_P1, place, two, TWO_P2);
+	ok = (fd = open(two, O_CREAT | O_TRUNC | O_RDWR, 0600)) >= 0 &&
+	    ftruncate(fd, (TWO_P2 + 2048) * 512LL + PLACE_SIZE) == 0 &&
+	    close(fd) == 0 && run((const char *[]){ "mkfs.ext4", "-q", "-F",
+	    p1, "16M", NULL }, NULL) == 0 && run((const char *[]){ "sh", "-c",
+	    cmd, NULL }, NULL) == 0;
+	(void)unlink(p1);
+	return (ok ? 0 : -1);
 }
 
 /*
@@ -624,6 +658,16 @@ legs(void)
 	    run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
 	    0 || stat("/mnt/marco", &sb) == 0 || !store_empty(store))
 		bad |= 1 << 6;
+	/*
+	 * Two file systems on the disk: refused, --uuid named; the place's
+	 * found by its UUID, as the running world finds it.
+	 */
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--passwords", pf, two, "backups", "marco", NULL }, out) != 1 ||
+	    !logged(out, "--uuid") || run((const char *[]){ swmtool, "place",
+	    "list", PLACE_T, "--uuid", place_uuid, "--passwords", pf, two,
+	    "backups", "marco", NULL }, out) != 0 || !logged(out, HOUR))
+		bad |= 1 << 7;
 	if (spoil() != 0 || run((const char *[]){ swmtool, "place", "open",
 	    PLACE_T, "--passwords", pf, "--store", store, HOUR, place,
 	    "backups", "marco", NULL }, out) != 1 ||
@@ -748,6 +792,7 @@ main(int argc, char **argv)
 		"written",
 		"beside: the copy at /mnt/marco/place beside an open; again "
 		"refused; close takes both; the store names nothing",
+		"uuid: a disk of two file systems: --uuid names the place's",
 	};
 	static const char *const	net[] = {
 		"list: the copy's hour, off the network target",
@@ -802,6 +847,7 @@ main(int argc, char **argv)
 	(void)snprintf(out, sizeof(out), "%s/out", dir);
 	(void)snprintf(acctf, sizeof(acctf), "%s/acctf", dir);
 	(void)snprintf(badacctf, sizeof(badacctf), "%s/badacctf", dir);
+	(void)snprintf(two, sizeof(two), "%s/two.img", dir);
 	memset(homekey, 0x6b, sizeof(homekey));
 	if (mkdir(store, 0700) != 0 ||
 	    put(pf, "marco pw\n", 0600) != 0 ||
@@ -818,6 +864,8 @@ main(int argc, char **argv)
 	if (failures > 0)
 		goto clean;
 	check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
+	check(make_two() == 0, "rig: a disk of two file systems, the place's "
+	    "XFS the second");
 	check(knobs() == 0, "--tree and --vmlog: a TEST build's alone; the "
 	    "environment names no tree");
 	/*
@@ -877,6 +925,7 @@ main(int argc, char **argv)
 clean:
 	if (failures == 0) {
 		(void)unlink(place);
+		(void)unlink(two);
 		(void)unlink(home);
 		(void)unlink(pf);
 		(void)unlink(badpf);
